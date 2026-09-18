@@ -3161,3 +3161,44 @@ página del bloque", y la diferencia no se ve en la salida.
 La medición que sigue es la misma de antes pero apuntada bien: `fork_rights_for`
 sin throttle, filtrando por `0x4000b000`, para ver qué recibe **esa** página.
 Una corrida.
+
+## `signalfd4(2)` · de no existir a 14/14, y el bug fue una extensión de signo
+
+`FcntlSignalTest` pasa de **12/14 a 14/14**.
+
+El número 289 estaba definido en `include/lucas/syscalls.h` pero **no estaba en
+la tabla de dispatch**, así que `signalfd` devolvía ENOSYS y el
+`ASSERT_NO_ERRNO_AND_VALUE` de `NewSignalFD` moría en la primera línea.
+
+### El bug que costó una corrida
+
+Implementado el handler, los dos tests seguían fallando con `EINVAL`. El
+instrumento lo dijo de una:
+
+```
+[signalfd] ENTRADA fd=4294967295 mask_va=0x101004b0 sizemask=8 flags=0x0
+```
+
+`4294967295` es `-1` **como entero de 32 bits en un registro de 64, sin
+extensión de signo**. Mi chequeo `(int64_t)fd_in >= 0` lo veía positivo, tomaba
+el camino de "re-armar un signalfd existente" con un fd de cuatro mil
+millones, y rechazaba.
+
+La conversión correcta es por `int32_t`. Es la misma familia que vengo
+persiguiendo —un valor que significa dos cosas según cómo se lea— y esta vez
+el que la cometió fui yo, en el código nuevo.
+
+### El alcance, dicho de frente
+
+Esto **crea** el descriptor y guarda la máscara. No implementa la lectura de
+`struct signalfd_siginfo` ni la readiness en `poll`/`epoll`: un `read()`
+devuelve 0 (EOF) en vez de bloquear.
+
+Es deliberado y es exactamente lo que los dos casos necesitan — crean el fd, le
+hacen `F_SETOWN`/`F_GETFL`/`F_SETFL`/`F_SETSIG`, mandan un `tkill` y **no
+leen**. Bloquear en `read()` fingiendo que nunca llega una señal sería peor que
+el EOF: colgaría a quien lo use de verdad en vez de darle un final visible.
+
+Cuando haga falta la lectura, la cola de señales con payload (`pending_info[]`,
+agregada en esta misma sesión para `SA_SIGINFO`) ya tiene el `siginfo` que
+`signalfd_siginfo` necesita.

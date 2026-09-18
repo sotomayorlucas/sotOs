@@ -116,6 +116,7 @@ int64_t lucas_sys_epoll_wait      (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_statfs          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_fstatfs         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_eventfd2        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_signalfd4       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getcpu          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_madvise         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_ftruncate       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -506,6 +507,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_statfs:          return lucas_sys_statfs;
         case LX_SYS_fstatfs:         return lucas_sys_fstatfs;
         case LX_SYS_eventfd2:        return lucas_sys_eventfd2;
+        case LX_SYS_signalfd4:       return lucas_sys_signalfd4;
         case LX_SYS_getcpu:          return lucas_sys_getcpu;
         case LX_SYS_madvise:         return lucas_sys_madvise;
         case LX_SYS_ftruncate:       return lucas_sys_ftruncate;

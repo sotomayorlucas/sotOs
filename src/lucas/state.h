@@ -184,7 +184,12 @@ typedef enum {
      * the counter, and nothing seeks an eventfd (it answers ESPIPE). */
     LUCAS_FD_EVENTFD    = 12,
     LUCAS_FD_ZERO       = 13,  /* /dev/zero · reads return zeros, writes discarded */
+    LUCAS_FD_SIGNALFD   = 14,  /* signalfd4(2) · señales entregadas como lecturas */
 } lucas_fd_kind_t;
+
+/* signalfd4 flags (include/uapi/linux/signalfd.h) · mismos bits que eventfd2 */
+#define LX_SFD_NONBLOCK   0x00000800
+#define LX_SFD_CLOEXEC    0x00080000
 
 /* eventfd2 flags (include/uapi/linux/eventfd.h) */
 #define LX_EFD_SEMAPHORE  0x00000001

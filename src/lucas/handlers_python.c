@@ -465,6 +465,75 @@ int64_t lucas_sys_fstatfs(lucas_state_t *st,
  * 64-bit counter in state.eventfd_counters[].  Read/write hookup into the
  * fs handlers is deferred (those live outside this worker's scope); for
  * now the fd lives in the table so close()/poll() see it as valid. */
+/* signalfd4(2) · un descriptor del que se leen las señales de una mascara.
+ *
+ * ALCANCE, dicho de frente: esto CREA el descriptor y guarda la mascara.  No
+ * implementa todavia la lectura de struct signalfd_siginfo ni la readiness en
+ * poll/epoll — un read() sobre el devuelve 0 (EOF) en vez de bloquear.
+ *
+ * Es deliberado y es lo que los dos casos de gVisor que lo usan necesitan:
+ * FcntlSignalTest.SignalFD y SignalFDSetSigAfterASYNC crean el fd, le hacen
+ * F_SETOWN/F_GETFL/F_SETFL/F_SETSIG y mandan un tkill — y NO leen.  Antes el
+ * numero 289 ni siquiera estaba en la tabla de dispatch, asi que el
+ * ASSERT_NO_ERRNO_AND_VALUE del NewSignalFD fallaba en la primera linea.
+ *
+ * Un fd que existe y acepta fcntl es honesto para esos casos.  Bloquear en
+ * read() fingiendo que nunca llega una señal seria peor que el EOF: colgaria
+ * a quien lo use de verdad, en vez de darle un final visible.  Cuando haga
+ * falta la lectura, la cola de señales con payload (pending_info[] en
+ * state.h) ya tiene el siginfo que signalfd_siginfo necesita. */
+int64_t lucas_sys_signalfd4(lucas_state_t *st,
+                             uint64_t fd_in, uint64_t mask_vaddr,
+                             uint64_t sizemask, uint64_t flags,
+                             uint64_t _4, uint64_t _5)
+{
+    (void)_4; (void)_5;
+    /* El fd llega como entero de 32 BITS en un registro de 64, sin extension
+     * de signo: el -1 de signalfd(-1, ...) aparece como 0xFFFFFFFF.  Leerlo
+     * como int64_t lo hace positivo, y entonces el camino de "re-armar un
+     * signalfd existente" lo toma con un fd de 4294967295 y devuelve EINVAL —
+     * que es lo que los dos tests reportaban.  Medido:
+     *
+     *     [signalfd] ENTRADA fd=4294967295 mask_va=0x101004b0 sizemask=8
+     *
+     * La conversion correcta es por int32_t, que extiende el signo. */
+    const int fd_arg = (int)(int32_t)(uint32_t)fd_in;
+    if (sizemask != 8) return -(int64_t)LX_EINVAL;
+    if (flags & ~(uint64_t)(LX_SFD_NONBLOCK | LX_SFD_CLOEXEC))
+        return -(int64_t)LX_EINVAL;
+
+    uint64_t mask = 0;
+    if (mask_vaddr &&
+        lucas_copy_from_client(st, (uintptr_t)mask_vaddr, &mask, sizeof(mask)) != 0)
+        return -(int64_t)LX_EFAULT;
+
+    int fd;
+    if (fd_arg >= 0) {
+        /* Re-armar un signalfd existente · solo cambia la mascara. */
+        fd = fd_arg;
+        if (fd >= lucas_fd_limit(st) || st->fds[fd].kind != LUCAS_FD_SIGNALFD)
+            return -(int64_t)LX_EINVAL;
+        *lucas_fd_cursor(st, &st->fds[fd]) = (int64_t)mask;
+        return (int64_t)fd;
+    }
+
+    fd = -1;
+    for (int i = 3; i < lucas_fd_limit(st); ++i)
+        if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) { fd = i; break; }
+    if (fd < 0) return -(int64_t)24;  /* -EMFILE */
+
+    lucas_fd_t *e = &st->fds[fd];
+    memset(e, 0, sizeof(*e));
+    e->kind   = LUCAS_FD_SIGNALFD;
+    e->is_std = false;
+    e->flags  = (int)(flags & LX_SFD_CLOEXEC);
+    if (flags & LX_SFD_NONBLOCK) e->flags |= 04000;
+    *lucas_fd_cursor(st, e) = (int64_t)mask;   /* la mascara vive en el cursor */
+    printf("[signalfd] pid=%d fd=%d mask=0x%lx flags=0x%lx\n",
+           st->synthetic_pid, fd, (unsigned long)mask, (unsigned long)flags);
+    return (int64_t)fd;
+}
+
 int64_t lucas_sys_eventfd2(lucas_state_t *st,
                              uint64_t initval, uint64_t flags,
                              uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5)
