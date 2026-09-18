@@ -2258,3 +2258,85 @@ usa 65536. Con lecturas bloqueantes un buffer de 4 KiB no se notaba; con
 `O_NONBLOCK` real el pipeline queda limitado por syscalls. Además es un
 defecto de compatibilidad por sí solo, porque `F_GETPIPE_SZ` lo reporta al
 guest. Agrandarlo son 4 MiB estáticos en orch y hay que medir el pool antes.
+
+## SA_SIGINFO y fasync · lo que funcionó, y el defecto que quedó debajo
+
+`fr27` → `fr29`, mismo tamaño de suite:
+
+| run | comparable | coinciden | divergen | sin ejecutar |
+|---|---|---|---|---|
+| fr27 (antes) | 531 | 436 | 85 | 94 |
+| fr29 (después) | 531 | **437** | 84 | 94 |
+
+Una coincidencia. La implementación de `SA_SIGINFO` + `fasync` es correcta y
+está verificada pieza por pieza en el serial, pero los 14 casos de
+`FcntlSignalTest` siguen fallando por un defecto que está **debajo** de ella.
+
+### Lo que sí quedó funcionando, medido
+
+```
+[fasync] registrado fd=3  pid=43465 sig=0  read-end
+[fasync] notify     fd=3  pid=43465 sig=29 band=0x41
+[fasync] registrado fd=30 pid=43465 sig=10 read-end
+[fasync] notify     fd=30 pid=43465 sig=10 band=0x41
+[fasync] registrado fd=32 pid=43465 sig=10 read-end
+[fasync] notify     fd=32 pid=43465 sig=29 band=0x41
+```
+
+El fd correcto, la banda correcta (`0x41` = `EPOLLIN|EPOLLRDNORM`), y la
+tercera línea es el caso fino: registrado con SIGUSR1 (10) y después
+`F_SETSIG 0`, notifica con SIGIO (29). Esa distinción es
+`SetSigWithSigioStillGetsSiginfo` contra `SetSigUnregisterStillGetsSigio`.
+
+### El defecto que queda: la máscara de señales es por sotBox, no por hilo
+
+Los contadores del serial son inequívocos:
+
+| | |
+|---|---|
+| `[fasync] notify` | 13 |
+| `[signals] queue` | 3 |
+| `[signals] deliver` | **0** |
+
+Los 14 casos tardan ~1027 ms cada uno, que es su `WaitForSignalDelivery` de un
+segundo expirando. La señal se encola y no se entrega. Las 3 encoladas de 13
+son consecuencia, no causa: las señales estándar coalescen y la cola nunca se
+drena.
+
+El handler está instalado (`rt_sigaction pid=1 sig=29 handler=0x5d7c20
+flags=0x4000004` — `SA_SIGINFO|SA_RESTORER`) y el punto de entrega corre en
+cada retorno de syscall. Lo que falta es la máscara:
+
+```
+[signals] rt_sigprocmask pid=1 how=0 mask=0xfffffffffffbfeff
+```
+
+`how=0` es `SIG_BLOCK`, y esa máscara tiene puestos tanto el bit 9 (SIGUSR1)
+como el bit 28 (SIGIO). En Linux ese bloqueo es **por hilo** — glibc lo hace
+alrededor de `pthread_create` y lo restaura en el hilo que lo puso — y la
+señal se entrega a cualquier otro hilo que la tenga abierta. En sotOs
+`signal_mask` es un campo por sotBox, así que el bloqueo temporal de un hilo
+tapa a todos los demás y la señal no tiene a quién ir.
+
+**Es la misma forma de defecto que el modelo formal encontró para `state` y
+`waiting_reply_cap`: un hecho por hilo guardado por caja.** Tercera instancia
+de la misma familia en esta sesión, y la primera que aparece en un subsistema
+que el modelo no cubre. El arreglo es el mismo patrón que `parks[]`: mover
+`signal_mask` (y `pending_signals`/`pending_info` con él) a la tabla de hilos.
+
+Un detalle menor pero anotado: `[fasync] notify pid=43465` contra
+`[signals] queue pid=1`. El `getpid()` del guest no es el `synthetic_pid` de
+la caja, así que la búsqueda del destinatario por pid falla y cae al fallback
+por slot. Funciona porque hay una sola caja, y es frágil por la misma razón.
+
+### fr28 fue un flake, y se confirmó re-corriendo
+
+fr28 dio 276 comparable / 351 sin ejecutar, con el guest trabado en el caso
+359 (`FsyncTest.TempDirSucceeds`). Antes de atribuirlo al cambio de señales:
+el serial mostraba **cero** señales entregadas hasta ese punto, o sea que el
+código nuevo no se había ejecutado. Se re-corrió el build idéntico (fr29) y
+llegó a 622 casos. El cuelgue es no determinista y de la familia fork/wait4,
+la misma del caso 565.
+
+Es la tercera vez en la sesión que la regla "re-correr el build idéntico antes
+de creerle a un delta de una corrida" evita una conclusión falsa.
