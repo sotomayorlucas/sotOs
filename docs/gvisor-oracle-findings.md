@@ -2752,3 +2752,48 @@ pregunta más precisa que responder: **¿un `seL4_X86_Page_Map` sobre un frame y
 mapeado cambia los derechos, o los ignora?** Si los ignora, `mprotect` nunca
 restringió nada en este árbol, y eso es bastante más grande que tres death
 tests.
+
+## El diagnóstico de derechos de página · incompleto, y un hallazgo lateral
+
+`src/orch/page_rights_diag.c`, detrás de `cmake -DSOTOS_DIAG=ON`. Apagado por
+defecto; el build normal no lo incluye (verificado: el símbolo no está en el
+binario).
+
+Corre y llega hasta el mapeo, pero se frena antes de la prueba:
+
+```
+[diag-rights] mapeada RW en 0x21000000 · escrita · lee 0xa11ce
+[diag-rights] vspace_get_cap dio 0 · omitido        ← v1
+[diag-rights] reserve fallo · omitido               ← v2 y v3
+```
+
+### El hallazgo lateral, que vale más que el experimento
+
+**v1 mapeó una página, escribió en ella con éxito, y después `vspace_get_cap`
+devolvió 0 para esa misma página.**
+
+Eso importa más allá del diagnóstico: todo el árbol guarda sus caminos de
+re-mapeo detrás de
+
+```c
+if (!lucas_is_real_frame(vspace_get_cap(&st->client_vspace_abs, (void *)va))) continue;
+```
+
+Si esa consulta puede dar 0 para una página que está mapeada, esos caminos
+**se saltean páginas en silencio** — `mprotect`, el commit de reservas, el
+reciclado de `munmap` y `MADV_DONTNEED`. Es candidato directo a explicar por
+qué `mprotect(PROT_READ)` no restringe: el bucle no encuentra el frame y no
+hace nada, sin decirlo.
+
+No lo afirmo: lo mido el próximo, y ahora hay una pregunta de una línea para
+hacerlo — *¿para qué páginas de un mapeo vivo `vspace_get_cap` devuelve 0?*
+
+### Dónde se frenó, exactamente
+
+- v1 · `vspace_new_pages` + `vspace_get_cap` → la consulta dio 0.
+- v2 · dirección fija `0x30000000` → ya ocupada en el vspace de orch.
+- v3 · `vspace_reserve_range` (que elija el allocator) → también falló.
+
+Falta saber qué vspace devuelve `orch_parent_vspace_ptr()` y si admite
+reservas nuevas en esa etapa del bootstrap. Es plomería de orch, no del
+experimento: la lógica de los pasos 2–4 está escrita y no cambia.

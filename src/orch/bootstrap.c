@@ -407,6 +407,11 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         printf("[orch] sanity vka_alloc_endpoint failed (err=%d)\n", err);
         return err;
     }
+#ifdef SOTOS_DIAG_PAGE_RIGHTS
+    /* Diagnostico de una corrida · ver src/orch/page_rights_diag.c.
+     * Puede MATAR a orch, y esa es una de las dos respuestas posibles. */
+    { extern void orch_page_rights_diag(void); orch_page_rights_diag(); }
+#endif
     printf("[orch] vka ready · sanity EP cap=%lu (from delegated untypeds)\n",
            (unsigned long)ep_obj.cptr);
 

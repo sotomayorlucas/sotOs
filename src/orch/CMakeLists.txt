@@ -188,7 +188,11 @@ add_custom_command(
     COMMENT "Embed vdso.so into orch (vdso_blob.o · .incbin)"
 )
 
-add_executable(sotOs-lucas-orch main.c bootstrap.c arena.c cap_invariants.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c canary_screenshot.c keymap.c virtio_gpu.c console_fb.c fb_blit.c virtio_input.c virtio_mouse.c fs_gate_selftest.c lwip_egress.c serial_aux.c vdso_map.c orch_archive.o vdso_blob.o
+# Diagnostico de una corrida · -DSOTOS_DIAG=ON activa page_rights_diag.c, que
+# puede matar a orch a proposito.  Apagado por defecto.
+option(SOTOS_DIAG "diagnosticos de una corrida (pueden tumbar orch)" OFF)
+
+add_executable(sotOs-lucas-orch main.c bootstrap.c arena.c cap_invariants.c page_rights_diag.c spawn.c spawn_native.c sotbox_table.c fork.c fault_loop.c execve.c pipe.c backends_sotnet.c tpm.c sotguard_pump.c procd_client.c simreboot.c shm_pool.c canary_screenshot.c keymap.c virtio_gpu.c console_fb.c fb_blit.c virtio_input.c virtio_mouse.c fs_gate_selftest.c lwip_egress.c serial_aux.c vdso_map.c orch_archive.o vdso_blob.o
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/virtio_pci_modern.c
@@ -330,3 +334,7 @@ target_link_libraries(sotOs-lucas-orch
     ethdrivers
     platsupport
     sotos-sotguard)      # SG-NET Phase 2 · sotGuard event-bus producers
+
+if(SOTOS_DIAG)
+    target_compile_definitions(sotOs-lucas-orch PRIVATE SOTOS_DIAG_PAGE_RIGHTS)
+endif()
