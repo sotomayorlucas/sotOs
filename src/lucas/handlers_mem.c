@@ -1110,6 +1110,29 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         vspace_free_reservation(&st->client_vspace_abs, res);
         return -(int64_t)LX_ENOMEM;
     }
+#ifdef SOTOS_DIAG_PAGE_RIGHTS
+    /* DIAGNOSTICO · ¿la cap que devuelve vspace_get_cap es la del mapeo REAL?
+     *
+     * Cinco hipotesis sobre por que mprotect(PROT_READ) no restringe fueron
+     * refutadas por medicion.  La unica que queda: esa cap no es con la que la
+     * pagina esta mapeada de verdad, asi que Unmap/Map sobre ella son
+     * operaciones validas sobre OTRA cosa — y seL4 devuelve 0 con razon
+     * mientras la PTE del guest no se toca.
+     *
+     * La prueba mas simple es desmapear y NO volver a mapear.  Si la cap es la
+     * del mapeo, la pagina queda inaccesible y el primer acceso DEBE faultar.
+     * Si el acceso sigue funcionando, la cap no es esa · queda probado.
+     *
+     * Solo para mapeos PROT_READ chicos, que es lo que usa
+     * MMapTest.ReadOnlyDeath, para no tocar nada mas. */
+    if (prot == LX_PROT_READ && pages == 1) {
+        seL4_CPtr c = vspace_get_cap(&st->client_vspace_abs, (void *)chosen_vaddr);
+        int ue = lucas_is_real_frame(c) ? seL4_X86_Page_Unmap(c) : -1;
+        printf("[diag-cap] va=0x%lx cap=0x%lx unmap_err=%d · si el acceso "
+               "siguiente NO faulta, la cap no es la del mapeo\n",
+               (unsigned long)chosen_vaddr, (unsigned long)c, ue);
+    }
+#endif
     }
 
 #ifdef CONFIG_X86_MPK

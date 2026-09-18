@@ -2854,3 +2854,65 @@ La medición que lo cerraría: comparar la cap que `vspace_get_cap` devuelve con
 la que realmente se usó al mapear — registrando esta última en el momento del
 `mmap` y contrastándolas en `mprotect`. Es acotada y no necesita el guest más
 de una corrida.
+
+## CERRADO · la cap que `vspace_get_cap` devuelve no es la del mapeo
+
+La medición que quedaba planteada se hizo, y con una forma más simple que la
+que había propuesto: **desmapear con esa cap y no volver a mapear.** Si es la
+cap del mapeo, la página queda inaccesible y el siguiente acceso *tiene* que
+faltar.
+
+```
+[diag-cap] va=0x40003000 cap=0x17ce9 unmap_err=0
+faults totales: 0
+```
+
+`seL4_X86_Page_Unmap` devolvió **éxito**, y el guest siguió leyendo y
+escribiendo esa página **sin un solo fault**.
+
+**La cap que `vspace_get_cap` devuelve no es la cap con la que la página está
+mapeada.** Desmapearla es una operación válida sobre otro objeto; la PTE del
+guest no se toca. Por eso seL4 devolvía 0 en las cinco mediciones anteriores
+— tenía razón en todas.
+
+### Qué explica
+
+Todo lo que venía sin explicación en este hilo, de una sola vez:
+
+- `mprotect(PROT_READ)` no restringe — opera sobre la cap equivocada.
+- `mmap` PROT_READ queda escribible — mismo motivo.
+- `Unmap`+`Map` no cambió nada — las dos sobre la cap equivocada.
+- `vspace_get_cap` devolvió 0 en orch para una página mapeada y escrita — la
+  contabilidad y la realidad ya divergían ahí, solo que en la otra dirección.
+
+Y tiene alcance más allá de los tres death tests. Estos caminos usan
+`vspace_get_cap` como si fuera la fuente de verdad del mapeo:
+
+| camino | qué hace con la cap |
+|---|---|
+| `mprotect` | re-mapea para cambiar derechos |
+| `lucas_mmap_commit_reserved` | re-mapea al comprometer una reserva |
+| `munmap` | recicla el frame al arena |
+| `MADV_DONTNEED` | descarta y recicla |
+| W⊕X / páginas de guarda | descansan sobre los dos primeros |
+
+Si la cap no es la del mapeo, **`munmap` y `MADV_DONTNEED` estarían reciclando
+frames que no son los que el guest tiene mapeados** — que es bastante más
+grave que un test de permisos, y explicaría por qué el reciclado convive con
+faults extraños.
+
+No lo afirmo: lo señalo como lo próximo a medir, con el mismo diagnóstico ya
+escrito (`SOTOS_DIAG_PAGE_RIGHTS` en `handlers_mem.c`) apuntado a esos
+caminos.
+
+### Por qué costó seis hipótesis
+
+Las cinco anteriores compartían una premisa que nunca puse a prueba: **que la
+cap que la contabilidad devuelve es la del mapeo.** Es la misma forma que los
+siete defectos de "un campo con dos significados" de esta sesión — una
+estructura que dice representar algo y representa otra cosa — solo que acá el
+campo es de una biblioteca y la premisa está escrita como un hecho en los
+comentarios del árbol.
+
+La que la rompió no fue una hipótesis más astuta: fue la única medición que no
+asumía la premisa.
