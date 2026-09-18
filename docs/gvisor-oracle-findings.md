@@ -3405,3 +3405,51 @@ De 99 coincidencias a 500, y de 390 casos que nunca se ejecutaban a ninguno.
 Las dos las detectó la misma herramienta, que existe porque una corrida
 anterior me dejó sin poder diagnosticar. Y las dos comparten la forma: **usé
 una estructura correcta para responder una pregunta que no contesta.**
+
+## `RLIMIT_AS` · dos intentos, dos veces 84 casos, y lo que queda medido
+
+| run | qué tenía | resultado |
+|---|---|---|
+| fr41 | aplicación con contabilidad propia | 541 / 456 / **84 sin ejecutar** |
+| fr43 | aplicación + `VmSize` unificado | 541 / 456 / **84 sin ejecutar** |
+| **fr44** | sin aplicación, `VmSize` unificado | **625 / 500 / 0** |
+
+### Lo que la sonda angosta no ve y la suite sí
+
+```
+aislado       [mmap] RLIMIT_AS 26214400 · en uso 184320      → 4/4 pasan
+suite entera  [mmap] RLIMIT_AS 26214400 · en uso 577003520
+```
+
+**577 MB acumulados contra 180 KB.** Ese factor de tres mil es el defecto, y no
+lo entiendo todavía. Además el límite sigue activo después del test que lo puso,
+así que todo `mmap` posterior falla y se lleva la corrida.
+
+### Lo que sí quedó
+
+`VmSize` reportaba `2 MiB + heap + (mmap_high_water − 0x40000000)` — un **span**
+con los huecos adentro, que solo crece. En Linux `VmSize` es la **suma** de los
+tamaños de las VMAs. Ahora lo es acá también.
+
+Eso es una corrección real e independiente de `RLIMIT_AS`: un prober que lee
+`/proc/self/status` recibía un número inventado y ahora recibe el de verdad.
+
+### Lo que hay que medir antes de un tercer intento
+
+1. **De dónde salen los 577 MB.** Imprimir las *entradas* de la tabla al llegar
+   a `ExceedLimitAS`, no el total. El total ya sé que está mal; lo que falta es
+   cuál rango lo infla.
+2. **Si el restore del límite llega.** El test usa `Cleanup` y debería volver a
+   `RLIM_INFINITY`; no hay línea `[rlimit]` que lo confirme.
+
+Las dos son de una corrida y ninguna requiere tocar código de producción.
+
+### Por qué paro acá este frente
+
+Dos intentos, 84 casos cada uno. Aplicar un límite con una contabilidad que se
+comporta distinto en aislamiento que en la suite es exactamente el error que ya
+cometí; repetirlo una tercera vez sin entender **por qué** difiere sería peor
+que dejar el hueco nombrado.
+
+`ExceedLimitAS` diverge y dice la verdad: sotOs no aplica `RLIMIT_AS`. Eso es
+mejor que un verde accidental y mucho mejor que 84 casos sin medir.

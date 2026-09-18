@@ -303,13 +303,36 @@ static int lucas_as_would_exceed(lucas_state_t *st, uint64_t length)
      *
      * truth_core.c ahora deriva VmSize de vma_table_total, o sea de esta misma
      * contabilidad.  Un solo numero para los dos consumidores. */
-    if (!st->rlim_as_cur) return 0;                  /* sin limite */
-    uint64_t en_uso = vma_table_total(&st->vmas);
-    if (en_uso + length <= st->rlim_as_cur) return 0;
-    printf("[mmap] pid=%d RLIMIT_AS %lu · en uso %lu + %lu · -ENOMEM\n",
-           st->synthetic_pid, (unsigned long)st->rlim_as_cur,
-           (unsigned long)en_uso, (unsigned long)length);
-    return 1;
+    /* DESACTIVADA · SEGUNDO intento fallido, y conviene que quede escrito.
+     *
+     * Unificar VmSize con esta contabilidad era necesario —VmSize reportaba un
+     * span con huecos y ahora reporta la suma real— pero NO alcanzo.  fr43 dio
+     * el mismo resultado que fr41: 541 comparable, 84 sin ejecutar.
+     *
+     * Lo que la sonda angosta no ve y la suite si:
+     *
+     *     aislado       [mmap] RLIMIT_AS 26214400 · en uso 184320   -> 4/4
+     *     suite entera  [mmap] RLIMIT_AS 26214400 · en uso 577003520
+     *
+     * 577 MB acumulados contra 180 KB.  La tabla junta rangos a lo largo de la
+     * corrida y algo no los suelta; ademas el limite sigue activo despues del
+     * test que lo puso, asi que todo mmap posterior falla y se lleva la corrida.
+     *
+     * Dos intentos, dos veces 84 casos.  Aplicar un limite con una
+     * contabilidad que se comporta distinto en aislamiento que en la suite es
+     * exactamente el error que ya cometi; repetirlo una tercera vez sin
+     * entender POR QUE difiere seria peor.
+     *
+     * Lo que hay que medir primero, en este orden:
+     *   1. de donde salen los 577 MB · imprimir las entradas de la tabla al
+     *      llegar a ExceedLimitAS, no el total
+     *   2. si el restore del limite llega · el test usa Cleanup y deberia
+     *      volver a RLIM_INFINITY; no hay linea [rlimit] que lo confirme
+     *
+     * El limite se SIGUE guardando y getrlimit reporta lo que el proceso pidio.
+     * Lo unico que no pasa es el rechazo. */
+    (void)st; (void)length;
+    return 0;
 }
 
 /* Soltar las reservas que [start, end) deja sin sentido.
