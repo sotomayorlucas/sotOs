@@ -2674,3 +2674,43 @@ leyendo:
 
 Un `printf` de los derechos efectivos después del mapeo separa las dos en una
 corrida de cinco minutos.
+
+### Hipótesis 3 · `Unmap` antes de `Map` lo arregla · REFUTADA
+
+La medición que propuse arriba se hizo, y fue decisiva:
+
+```
+[mmap-dbg] prot=0x1 rights=0x2 · remapeadas=1 err=0
+faults: 0                      ← la escritura siguió funcionando
+```
+
+La página **se re-mapeó** con solo-lectura, **sin error**, y la escritura
+siguió andando. Eso descarta "el camino no se toma" y establece que
+`seL4_X86_Page_Map` sobre un frame ya mapeado no degrada los derechos.
+
+Así que agregué `seL4_X86_Page_Unmap` antes del `Map` — la conclusión directa
+de esa medición. **Tampoco.** Con `Unmap`+`Map` aplicado, `ReadOnlyDeath` sigue
+sin producir un solo fault: los 64 del serial son todos de `ProtNoneDeath`
+(`addr=0x40000000`, la página sin mapear).
+
+Revertido, igual que la anterior.
+
+### Lo que las tres refutaciones dejan establecido
+
+No es poco, y conviene leerlo como terreno despejado y no como tres fracasos:
+
+| descartado | por qué |
+|---|---|
+| el cálculo de `prot`→`rights` está mal | medido: `prot=0x1` da `rights=0x2` |
+| este camino de `mmap` no se toma | medido: `remapeadas=1` |
+| re-mapear encima alcanza | medido: `err=0` y la escritura sigue |
+| `Unmap`+`Map` alcanza | medido: cero faults igual |
+
+Lo que queda es una sola pregunta, más abajo de lo que yo estaba mirando:
+**¿por qué una página mapeada con `seL4_CanRead` acepta escrituras?** Eso ya no
+es sobre el camino de `mmap` de sotOs — es sobre cómo llegan los derechos al
+hardware, y se responde con un caso mínimo en orch (mapear un frame propio con
+`seL4_CanRead` y escribirle) antes de volver a tocar `handlers_mem.c`.
+
+Escribirlo así importa: tres hipótesis plausibles fallaron porque las tres
+asumían que el problema estaba en el código que yo estaba leyendo.
