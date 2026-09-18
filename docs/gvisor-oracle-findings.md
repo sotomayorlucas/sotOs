@@ -2629,3 +2629,48 @@ programa puede hacer `exit(139)` y eso no es una muerte por señal.
 Esto **no** movió los death tests todavía, porque el defecto 2 está delante: el
 hijo ni siquiera muere. Es una pieza necesaria que sola no alcanza, y decirlo
 así es más útil que contarlo como una victoria.
+
+## Los tres death tests que quedan · lo que se midió y lo que falló
+
+`ProtNoneDeath` pasa. `MprotectReadOnlyDeath`, `NoProtExecDeath` y
+`ReadOnlyDeath` no, y las dos hipótesis que probé fallaron. Vale dejar las dos
+escritas, porque la segunda parecía obvia.
+
+### Hipótesis 1 · el cálculo de derechos está mal · REFUTADA
+
+Instrumenté el sitio del `mmap` anónimo:
+
+```
+[mmap-dbg] anon prot=0x1 rights=0x2 pages=1
+```
+
+`PROT_READ` produce `rights = 0x2`, que es solo-lectura. **El cálculo es
+correcto.** Los derechos se pierden después, no antes — exactamente lo
+contrario de lo que sugería el bloque de código.
+
+### Hipótesis 2 · re-mapear con los derechos correctos lo arregla · REFUTADA
+
+`vspace_new_pages_at_vaddr` no aplica los derechos de la reserva, así que
+agregué un `seL4_X86_Page_Map` por página con el `rights` calculado — el mismo
+idioma que `lucas_mmap_commit_reserved` usa para una página ya mapeada.
+
+Sin cambio: 1 pasa, 3 divergen, igual que antes. O ese camino no se toma para
+estos mapeos, o `seL4_X86_Page_Map` sobre un frame ya mapeado no degrada los
+derechos sin desmapear primero.
+
+**Lo revertí.** Un cambio que no mueve ningún test y agrega un bucle por `mmap`
+no se queda en el árbol "por si acaso": eso es cómo se acumula código que nadie
+puede explicar después.
+
+### Lo que sigue, para quien lo retome
+
+La pregunta concreta es una: **¿dónde se pierden los derechos entre la reserva
+y el mapeo efectivo?** Las dos respuestas posibles se distinguen midiendo, no
+leyendo:
+
+- si `vspace_new_pages_at_vaddr` mapea con `seL4_AllRights` ignorando la
+  reserva, hay que mapear a mano con `sel4utils_map_page` o equivalente;
+- si el re-mapeo no degrada, hay que `seL4_X86_Page_Unmap` antes de re-mapear.
+
+Un `printf` de los derechos efectivos después del mapeo separa las dos en una
+corrida de cinco minutos.
