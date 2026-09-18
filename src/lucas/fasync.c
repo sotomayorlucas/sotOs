@@ -56,11 +56,34 @@ extern lucas_state_t *sotbox_get_slot(int idx);
 #define FASYNC_POLL_IN   1
 #define FASYNC_POLL_OUT  2
 
-static int fasync_find(struct lucas_pipe *p, int read_end, int fd)
+/* UNA entrada por (archivo, extremo) — NO por fd.
+ *
+ * Esto estaba mal en la primera version: indexaba por (pipe, extremo, fd) y
+ * creaba una entrada por descriptor.  Los tests lo rechazan de tres maneras,
+ * y la mas clara es SetSigDupBothRegistered:
+ *
+ *     RegisterFD(pipe_read_fd_,     SIGUSR1);
+ *     DupReadFD();
+ *     RegisterFD(pipe_read_fd_dup_, SIGUSR2);
+ *     ASSERT_EQ(num_signals_received_, 1);      // UNA sola señal
+ *     EXPECT_EQ(sig.num,         SIGUSR2);      // la señal NUEVA
+ *     EXPECT_EQ(sig.info.si_fd,  pipe_read_fd_); // el fd VIEJO
+ *
+ * Una señal, con el numero nuevo y el fd viejo.  Eso es exactamente lo que
+ * sale de la estructura de Linux: fasync_insert_entry busca la entrada cuyo
+ * fa_file == filp y la ACTUALIZA en vez de agregar otra, porque un dup
+ * comparte el struct file.  El fa_fd se fijo al crearla y no se toca; el
+ * numero de señal y el dueño viven en filp->f_owner, que tambien es
+ * compartido, asi que cualquiera de los dos fds los cambia para ambos.
+ *
+ * Mi version por-fd era la MISMA clase de error que este arbol ya tenia tres
+ * veces (un hecho de un nivel guardado en otro), solo que al reves: un hecho
+ * POR ARCHIVO guardado POR DESCRIPTOR.  La escribi yo, en el mismo dia en que
+ * documente la familia. */
+static int fasync_find(struct lucas_pipe *p, int read_end)
 {
     for (int i = 0; i < LUCAS_FASYNC_MAX; ++i)
-        if (g_fasync[i].pipe == p && g_fasync[i].read_end == (uint8_t)!!read_end
-            && g_fasync[i].fd == (int32_t)fd)
+        if (g_fasync[i].pipe == p && g_fasync[i].read_end == (uint8_t)!!read_end)
             return i;
     return -1;
 }
@@ -76,8 +99,9 @@ void lucas_fasync_register(lucas_state_t *st, int fd)
     if (!e->pipe) return;
     int read_end = (e->kind == LUCAS_FD_PIPE_READ);
 
-    int idx = fasync_find(e->pipe, read_end, fd);
-    if (idx < 0) {
+    int idx = fasync_find(e->pipe, read_end);
+    const int nueva = (idx < 0);
+    if (nueva) {
         for (int i = 0; i < LUCAS_FASYNC_MAX; ++i)
             if (g_fasync[i].pipe == NULL) { idx = i; break; }
     }
@@ -88,11 +112,16 @@ void lucas_fasync_register(lucas_state_t *st, int fd)
     }
     g_fasync[idx].pipe      = e->pipe;
     g_fasync[idx].read_end  = (uint8_t)read_end;
-    g_fasync[idx].fd        = (int32_t)fd;
+    /* El fa_fd se fija UNA vez, al crear la entrada.  Un segundo O_ASYNC por
+     * otro descriptor del mismo archivo actualiza dueño y señal y deja el fd
+     * como estaba — es lo que hace que SetSigDupThenCloseOld reciba el numero
+     * de un fd que ya se cerro. */
+    if (nueva) g_fasync[idx].fd = (int32_t)fd;
     g_fasync[idx].owner_pid = e->owner_set ? e->owner_pid : st->synthetic_pid;
     g_fasync[idx].signum    = e->io_signal;
     g_fasync[idx].slot      = st->slot_index;
-    printf("[fasync] registrado fd=%d pid=%d sig=%d %s\n", fd,
+    printf("[fasync] %s fd=%d (fa_fd=%d) pid=%d sig=%d %s\n",
+           nueva ? "registrado" : "actualizado", fd, g_fasync[idx].fd,
            g_fasync[idx].owner_pid, g_fasync[idx].signum,
            read_end ? "read-end" : "write-end");
 }
@@ -104,9 +133,9 @@ void lucas_fasync_unregister(lucas_state_t *st, int fd)
     lucas_fd_t *e = &st->fds[fd];
     if (!e->pipe) return;
     int read_end = (e->kind == LUCAS_FD_PIPE_READ);
-    int idx = fasync_find(e->pipe, read_end, fd);
+    int idx = fasync_find(e->pipe, read_end);
     if (idx < 0) return;
-    printf("[fasync] baja fd=%d\n", fd);
+    printf("[fasync] baja fd=%d (fa_fd=%d)\n", fd, g_fasync[idx].fd);
     memset(&g_fasync[idx], 0, sizeof(g_fasync[idx]));
 }
 
@@ -119,8 +148,10 @@ void lucas_fasync_refresh(lucas_state_t *st, int fd)
     lucas_fd_t *e = &st->fds[fd];
     if (!e->pipe) return;
     int read_end = (e->kind == LUCAS_FD_PIPE_READ);
-    int idx = fasync_find(e->pipe, read_end, fd);
+    int idx = fasync_find(e->pipe, read_end);
     if (idx < 0) return;
+    /* Dueño y señal son del ARCHIVO (filp->f_owner), asi que cualquiera de
+     * sus descriptores los cambia para todos.  El fa_fd no se toca. */
     g_fasync[idx].owner_pid = e->owner_set ? e->owner_pid : st->synthetic_pid;
     g_fasync[idx].signum    = e->io_signal;
 }
