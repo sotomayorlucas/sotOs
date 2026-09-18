@@ -857,6 +857,15 @@ test-sotlibc-unit:
     cc -I include src/test/sotlibc_unit/sotlibc_unit.c src/sotlibc/sotlibc.c -o /tmp/sotlibc_unit
     /tmp/sotlibc_unit
 
+# Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
+#
+# Existe porque el defecto que cubre — la clave indexada por descriptor en vez
+# de por archivo — tardo DOS corridas de oraculo de ~50 minutos en aparecer.
+# Verificado con filo: con la clave vieja, 3 de los 9 grupos fallan.
+test-fasync-unit:
+    cc -I include -o /tmp/fasync_unit src/test/fasync_unit/fasync_unit.c src/lucas/fasync_table.c
+    /tmp/fasync_unit
+
 # arc β · host unit test for the pure TCP/IP fingerprint logic (the primary β gate).
 test-sotnet-fp-unit:
     cc -I include src/test/sotnet_fp_unit/sotnet_fp_unit.c src/sotnet/tcp_fp.c -o /tmp/sotnet_fp_unit

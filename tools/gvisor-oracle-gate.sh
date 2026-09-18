@@ -57,6 +57,49 @@ s.sendall((sys.argv[2]+"\n").encode()); time.sleep(0.2); s.close()
 PY
 }
 waitfor(){ for i in $(seq 1 "${2:-60}"); do LC_ALL=C grep -qa "$1" "$SLOG" 2>/dev/null && return 0; sleep 1; done; return 1; }
+
+# Esperar a que el serial deje de crecer · $1 = segundos de silencio, $2 = tope.
+#
+# Hace falta porque el console del operador y el log de sotcron comparten la
+# consola: si se teclea mientras sotcron escupe su rafaga de arranque, el
+# tipeo se pierde a medias.  Medido: 'syscalltest FcntlSignalTest.*' llegaba
+# como 'syscalltest Fc', DOS veces seguidas, con el mismo build con el que la
+# misma linea habia funcionado antes.  No es el truncado por longitud que
+# describe build.sh — es una carrera.
+quiesce(){
+  local want="${1:-3}" cap="${2:-30}" last=-1 same=0
+  for i in $(seq 1 "$cap"); do
+    local now; now=$(wc -c < "$SLOG" 2>/dev/null || echo 0)
+    if [ "$now" = "$last" ]; then same=$((same+1)); else same=0; fi
+    [ "$same" -ge "$want" ] && return 0
+    last="$now"; sleep 1
+  done
+  return 0   # nunca se calla · seguir igual, con la verificacion de abajo
+}
+
+# Teclear y CONFIRMAR que el guest recibio la linea completa.  Sin esto, un
+# tipeo perdido se ve exactamente igual que un guest que ignora el filtro, que
+# es el modo de falla mas caro: la corrida entera mide otra cosa y el gate
+# reporta el filtro que creia haber mandado.
+typeline_verified(){
+  local line="$1" tries="${2:-3}" i
+  for i in $(seq 1 "$tries"); do
+    quiesce 3 30
+    typeline "$line"
+    sleep 2
+    # El eco tiene que contener la linea COMPLETA.  Se busca literal.
+    if LC_ALL=C grep -qaF "$line" "$SLOG" 2>/dev/null; then
+      [ "$i" -gt 1 ] && echo "[oracle] tipeo OK en el intento $i"
+      return 0
+    fi
+    echo "[oracle] WARN · el tipeo se corto (intento $i/$tries) · reintentando"
+    # Limpiar la linea a medias antes de reintentar.
+    mon "sendkey ctrl-c" >/dev/null 2>&1 || true
+    sleep 1
+  done
+  echo "[oracle] WARN · no se pudo confirmar el tipeo del filtro tras $tries intentos"
+  return 1
+}
 # HMP `sendkey` takes key NAMES, not characters.
 typeline(){ python3 - "$MON" "$1" <<'PY' 2>/dev/null || true
 import socket,sys,time
@@ -144,9 +187,37 @@ mon "sendkey f12"; sleep 2
 waitfor 'OPERATOR CONSOLE' 15 || echo "[oracle] WARN · operator console banner not seen (continuing)"
 sleep 1
 echo "[oracle] typing 'syscalltest $FILTER'…"
-typeline "syscalltest $FILTER"
-waitfor 'syscalltest\] handler DONE' $((BUDGET - 60)) \
-  || echo "[oracle] WARN · handler DONE not seen inside the budget"
+typeline_verified "syscalltest $FILTER" 3
+
+# Salir cuando la suite termina O cuando el guest se atasca · lo segundo es
+# tiempo puramente perdido.
+#
+# La espera por 'handler DONE' ya salia temprano en una corrida sana.  El caso
+# que costaba caro era el otro: cuando el guest se traba a mitad de suite ese
+# marcador no llega nunca y el gate dormia el presupuesto entero.  Medido en
+# fr19-fr22, fr28 y fr30: ~40 minutos de reloj por corrida, esperando a algo
+# que ya no iba a pasar.
+#
+# Un atasco se reconoce sin ambiguedad: el serial deja de crecer.  El umbral
+# es generoso a proposito (90 s) porque hay casos legitimamente lentos —
+# GetdentsTest sobre directorios grandes tarda minutos sin imprimir— y cortar
+# una corrida sana por impaciencia seria peor que esperar.
+stall_or_done(){
+  local marker="$1" cap="$2" stall="${3:-90}" last=-1 same=0 i
+  for i in $(seq 1 "$cap"); do
+    LC_ALL=C grep -qa "$marker" "$SLOG" 2>/dev/null && { echo "[oracle] suite terminada"; return 0; }
+    local now; now=$(wc -c < "$SLOG" 2>/dev/null || echo 0)
+    if [ "$now" = "$last" ]; then same=$((same+1)); else same=0; fi
+    if [ "$same" -ge "$stall" ]; then
+      echo "[oracle] guest ATASCADO · $stall s sin salida en el serial · comparando lo que hay"
+      return 2
+    fi
+    last="$now"; sleep 1
+  done
+  echo "[oracle] WARN · handler DONE not seen inside the budget"
+  return 1
+}
+stall_or_done 'syscalltest\] handler DONE' $((BUDGET - 60)) 90
 sleep 2; kill $QPID 2>/dev/null; wait $QPID 2>/dev/null
 
 # ---- verdict ------------------------------------------------------------
