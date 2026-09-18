@@ -3804,6 +3804,51 @@ nodos no se devuelven nunca.
 El parche del SIGBUS queda guardado aparte. No entra al árbol hasta que el
 arranque deje de depender de dos kilobytes de código.
 
+### El experimento controlado · no es tamaño, es el segmento de TEXTO
+
+Dos padding muertos en `src/orch/bootstrap.c`, cada uno medido dos veces:
+
+| padding en orch | text | bss | arranque |
+|---|---|---|---|
+| ninguno | 1 385 792 | 45 717 960 | **arranca** (3/3) |
+| `volatile char pad[8192]` (BSS) | 1 385 792 | 45 726 152 | **arranca** (2/2) |
+| `.space 4096` (TEXTO) | 1 389 888 | 45 717 960 | **muere** (2/2) |
+| el parche del SIGBUS (+2016 B de text) | 1 387 808 | 45 717 960 | **muere** (3/3) |
+
+**Ocho kilobytes de BSS muerto no rompen nada. Cuatro de texto muerto sí.** Y
+los 8 KiB de BSS agregan **dos** páginas al segmento RW, mientras los 4 KiB de
+texto agregan **una** al de texto. O sea que no es el número de páginas ni el
+tamaño total de la imagen: es **qué segmento crece**.
+
+Lo que se mueve al crecer el texto:
+
+```
+arranca:  R E 0x401000 sz 0x101b44 · R 0x503000 · RW 0x554fd8
+muere:    R E 0x401000 sz 0x102b44 · R 0x504000 · RW 0x555fd8
+```
+
+El segmento de texto pasa de 258 a 259 páginas y arrastra a los otros dos una
+página hacia arriba. Ninguno se solapa ni en un caso ni en el otro, y el final
+del RW (≈0x35A0000) queda lejísimos de las ventanas fijas de
+`procd_shm_map.c` (0x800000000). Así que la colisión, si la hay, no es con
+esas.
+
+Esto cambia el diagnóstico por completo: **el parche del SIGBUS es inocente en
+su especie.** No rompe el arranque por lo que hace ni por lo que pesa en datos
+— rompe porque sus dos kilobytes de código cruzan un acantilado que ya estaba
+ahí, a 1 386 KiB de texto de orch, y que cualquier cambio de código va a
+cruzar tarde o temprano.
+
+### Lo que hay que medir ahora
+
+1. **Por qué una página más de texto mata a `sel4utils_allocated_object`.** El
+   sondeo dice que hay ~960 KiB de heap libres antes del spawn, así que no es
+   presupuesto. Imprimir, dentro del bucle de carga, el vaddr y el tipo de cada
+   objeto asignado en las dos configuraciones y comparar dónde divergen.
+2. **Si el acantilado se mueve con el layout.** Agregar 4 KiB de texto *y*
+   restar 4 KiB en otra parte: si vuelve a arrancar, el umbral es absoluto
+   (1 386 KiB) y no incremental.
+
 ### Por qué esto se detiene acá y no se fuerza
 
 Cuatro modos de falla distintos y ninguna explicación medida es exactamente la
