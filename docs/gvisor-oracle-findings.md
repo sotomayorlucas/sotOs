@@ -3745,18 +3745,61 @@ O sea: hay un acantilado de recursos en el arranque, sensible al **layout** y
 no solo al tamaño, y toquetear constantes a ciegas produce cuatro fallas
 distintas sin explicar ninguna.
 
-### Lo que hay que medir antes de volver
+### La primera medición, hecha · y refuta la hipótesis principal
 
-1. **Cuántos nodos pide realmente la carga de orch.** Un contador en
-   `sel4utils_allocated_object` (o `mallinfo` antes y después del spawn) dice
-   si 1 MiB está al 90 % o al 99,8 %.
+**Antes de cargar orch el heap del root task tiene ~960 KiB libres de 1 MiB.**
+No está al 99 %: está casi vacío. La hipótesis de "se llena cargando orch y
+faltan dos kilobytes" queda descartada.
+
+Cómo se midió, y por qué el primer intento mintió. Leer la dirección que
+devuelve `malloc` no sirve: muslc sirve los bloques chicos desde el brk (hacia
+arriba) y los grandes desde `morecore_top` (hacia abajo), así que un puntero
+cerca del final no dice cuánto se usó — el primer sondeo reportó "99 %" y era
+un artefacto de eso. Lo que sí dice la verdad es **pedir hasta que falle**:
+bloques de 4 KiB contando éxitos. Salieron 240.
+
+Y el sondeo destapó el mecanismo de al lado, que es el que importa:
+
+```c
+long sys_munmap(va_list ap)
+{
+    ZF_LOGE("%s is unsupported. This may have been called due to a "
+            "large malloc'd region being free'd.", __func__);
+    return 0;
+}
+```
+
+**`free()` de un bloque grande no devuelve nada.** El heap del root task es
+*solo-asignar*: nunca se encoge. Por eso el propio sondeo —que reserva 240
+bloques y los libera— rompió la carga de orch que venía después: los 960 KiB
+quedaron consumidos para siempre.
+
+Eso reencuadra el arreglo. El problema no es "falta heap" sino **cuánto espacio
+irrecuperable necesita la carga**, y por eso subir `morecore_area` empeora las
+cosas: es un arreglo estático en el BSS de *todos* los binarios que enlazan
+`sel4muslcsys`, así que engorda orch, agrega páginas, agrega nodos — y los
+nodos no se devuelven nunca.
+
+### Lo que queda por medir
+
+1. ~~Cuántos nodos pide la carga de orch~~ · medido: el margen es de ~960 KiB
+   y el heap no se recupera. Falta el desglose: cuántos de esos bytes son
+   nodos de `sel4utils_allocated_object` y cuántos son bookkeeping del vspace.
 2. **Por qué un heap mayor empeora.** Imprimir el rango de cada imagen y el
    final del BSS del root con cada tamaño, y compararlo contra las ventanas
    fijas. Si hay colisión, aparece ahí.
-3. **El camino sin techo:** orch nunca se destruye, así que registrar sus
-   objetos es costo puro. `CONFIG_LIB_SEL4_MUSLC_SYS_MORECORE_BYTES = 0`
-   habilita el morecore dinámico respaldado por el vspace, que es la solución
-   que la biblioteca ya trae y no engorda ningún BSS.
+3. **El camino sin techo, ahora con una razón medida para preferirlo:**
+   con `CONFIG_LIB_SEL4_MUSLC_SYS_MORECORE_BYTES = 0` la biblioteca declara
+   `char *morecore_area = NULL; size_t morecore_size = 0;` como **globales que
+   la aplicación fija**. Eso permite darle al root task un heap grande **sin
+   tocar el BSS de orch ni de ningún otro binario** — exactamente lo que el
+   bump uniforme no podía hacer. El costo: cada binario que enlaza
+   `sel4muslcsys` (procd, wal, sotnano, sotinit, sotcron, wayland, shadow,
+   sotshell, …) tiene que aportar la definición, así que va en un archivo
+   compartido enlazado a todos, no en uno.
+
+   Y orch nunca se destruye, así que registrar sus objetos es costo puro: la
+   otra mitad del arreglo es no registrarlos.
 
 El parche del SIGBUS queda guardado aparte. No entra al árbol hasta que el
 arranque deje de depender de dos kilobytes de código.
