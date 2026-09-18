@@ -3574,3 +3574,131 @@ de otro proceso). Lo que no pueden compartir es la identidad del dueño. Van
 separados por signo: **pid positivo, descripción negativa**. Nunca colisionan,
 y el signo es lo que `F_GETLK` necesita para contestar `l_pid = -1` ante un
 dueño OFD (`TestOFDGetLkReturnsNegPID`).
+
+---
+
+## fr45 → fr48 · de 500 a 552 coincidencias
+
+| corrida | comparables | coinciden | divergen | sin reportar |
+|---|---|---|---|---|
+| fr44 (inicio de la sesión) | 625 | 500 | 115 | 0 |
+| fr45 | 527 | 463 | 64 | **98** |
+| fr46 | 625 | 516 | 109 | 0 |
+| fr47 | 624 | 542 | 82 | 0 |
+| **fr48** | **624** | **552** | **72** | **0** |
+
+`capinv`: **cero violaciones** en los 717 casos de fr48 — el criterio ejecutable
+del Objetivo 4, sobre una corrida completa.
+
+### El techo que se comía 98 casos
+
+fr45 no midió menos porque el código empeorara: **abortó** en el caso 619.
+`MMapTest.ProtNoneDeath` pidió un pipe, no encontró dos huecos en la tabla de
+fds y recibió EMFILE.
+
+El suite pierde 30 descriptores **a propósito**: el fixture de `FcntlSignalTest`
+no tiene `TearDown` y deja 2 por caso, más 2 de `MMapTest.MapPipe`. Linux los
+absorbe contra su límite de 1024; la mesa de sotOs tenía 64.
+
+Aislado, `ProtNoneDeath` encuentra la mesa vacía y pasa. Solo aparece con la
+historia de 618 casos encima — la clase exacta de falla para la que un
+reproductor angosto es estructuralmente ciego.
+
+Queda nombrado un hueco vecino: `getrlimit(RLIMIT_NOFILE)` contesta **524288**
+mientras la mesa tiene 128. Son dos números para un hecho y el que manda es el
+segundo; un programa que confía en el primero se estrella en el fd 129.
+
+### La referencia también se puede envenenar
+
+Diez `FcntlLockTest` aparecían en fr46 como `host=FAILED sotOs=OK`.
+`UnlinkTest.ChdirProcSelfFdParentDeleted` hace `rmdir` de dos directorios y
+después `chdir` a `/proc/self/fd/N/..` — deja el cwd del **proceso** dentro de un
+directorio borrado y no lo restaura. Desde ahí, en el host, todo hijo que el
+suite arranca con fork+exec muere apenas arranca:
+
+```
+[ FATAL ] Condition !original_working_dir_.IsEmpty() failed.
+          Failed to get the current working directory.
+```
+
+Medido: **15 casos posteriores del host** caen por eso. En sotOs no pasa —
+`getcwd` sigue contestando aunque el directorio ya no esté — así que el efecto
+es asimétrico. Saltear uno para recuperar quince medibles es la cuenta correcta,
+y el SKIP se aplica a las dos patas.
+
+De paso queda anotado que **sotOs no invalida el cwd cuando el directorio se
+borra**: eso sí es una diferencia de semántica y merece su propia medición.
+
+### `execve` reemplaza la imagen; los permisos viejos no sobrevivían
+
+El síntoma llegó por dos caminos distintos y era el mismo:
+
+```
+FAULT VMFault addr=0xa47da8 fsr=0x7    (present + write + user)
+```
+
+78 veces en el mismo lugar. `0xa47da8` cae en `.data.rel.ro`, dentro del
+`GNU_RELRO` del binario, y `strace` en el host confirma que el programa pide
+exactamente `mprotect(0xa1b000, 184320, PROT_READ)`: sotOs leía los argumentos
+bien.
+
+El reinicio en el mismo vspace (la optimización "in-place restart") recargaba
+los **bytes** del segmento y heredaba los **derechos de página** de la imagen
+anterior. Con el RELRO de la imagen vieja todavía puesto, el arranque de musl de
+la imagen nueva moría escribiendo `__environ`.
+
+Se llevaba por delante los 10 casos de `FcntlLockTest` que arrancan un ayudante
+vía `/proc/self/exe`, y bajó el smoke de 41/12 a 28/25.
+
+### Lo que la familia mmap escondía
+
+- **`/dev/zero`** (7) · es memoria anónima con otro nombre. Iba al camino de
+  archivo, que pide un fd de VFS, y contestaba ENOSYS.
+- **`MAP_FIXED_NOREPLACE`** (5) · estaba implementado en el camino *eager*, y
+  los cinco tests piden `PROT_NONE`, que va por el camino **sin frames**. Dos
+  caminos para un mapeo y la regla escrita en uno solo.
+- **El orden de los rechazos es parte de la ABI** (10) · `MapPipe` mapea los dos
+  extremos del mismo pipe y espera **dos errores distintos**: ENODEV por el de
+  lectura, EACCES por el de escritura. sotOs contestaba ENOSYS para todo — un
+  errno que Linux no usa ahí.
+- **`mprotect` redondea el largo, no lo rechaza** · estaba al revés y a
+  propósito ("el contrato U5 es más estricto"). Más estricto que el kernel no es
+  más seguro, es otra ABI.
+- **`munmap` recortaba la contabilidad junto con el reciclaje** · el clamp a
+  `[0x40000000, SHM_POOL)` protege el reciclado de frames; se aplicaba también a
+  `vma_table_clear`, así que un `munmap` de `[0x30000000,0x30001000)` se volvía
+  un rango **vacío** y el mapeo quedaba registrado para siempre. Esto además
+  inflaba `VmSize`.
+- **`fork` aplicaba una protección por región a páginas que la tienen por
+  página** · `copy_region` reserva con los derechos de la **primera** página. Una
+  página de solo lectura en el medio llegaba al hijo **escribible**: forkear y
+  escribir donde el padre no puede es una fuga de contención.
+
+### La cola larga · diez casos
+
+`epoll_create` (existía solo `epoll_create1`); dos reglas de `O_PATH` (no pide
+permiso sobre el objeto, e ignora el modo de acceso); `STATX_MNT_ID`;
+`RLIMIT_FSIZE` en `write`/`truncate`/`ftruncate`; y `rt_sigtimedwait`, que
+estaba solo como número de syscall — un programa que bloquea `SIGXFSZ`, provoca
+la condición y después pregunta si llegó recibía ENOSYS **con la señal realmente
+encolada**.
+
+Dos que valen más que su cuenta:
+
+**Los nanosegundos estaban ahí y se tiraban.** `lucas_now_realtime()` devuelve
+segundos *y* nanosegundos; `sotfs_now_sec()` hacía `(void)n`. Con resolución de
+un segundo, dos operaciones dentro del mismo segundo dejan la misma marca y
+cualquiera que compare "¿esto es más nuevo?" —make, rsync, un build— se equivoca
+en silencio. Y ningún sistema de archivos de Linux tiene resolución de un
+segundo desde hace veinte años: es una huella.
+
+**`O_TRUNC` modifica el archivo aunque el modo de apertura sea de lectura.** El
+chequeo DAC miraba solo `O_ACCMODE`, así que `open(O_RDONLY|O_TRUNC)` sobre un
+archivo sin permiso de escritura lo vaciaba. No es un errno equivocado: es una
+escritura concedida.
+
+### Herramienta
+
+`scripts/smoke-l1-l8.sh` borraba su serial **siempre** al salir y solo mostraba
+50 líneas. `SOTOS_SMOKE_KEEP=1` lo conserva. Diagnosticar no debería costar otra
+corrida de diez minutos.

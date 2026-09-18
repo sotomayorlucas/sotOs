@@ -81,6 +81,13 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
         lucas_reclock_release_owner(st->synthetic_pid);
     }
 
+    /* Un MAP_SHARED escribible vuelve al archivo al salir el proceso · Linux
+     * escribe las paginas sucias en el unmap implicito del exit. */
+    {
+        extern void lucas_fmap_release_owner(lucas_state_t *);
+        lucas_fmap_release_owner(st);
+    }
+
     /* M2-bug-5 · suspend any pthread child TCBs BEFORE the parent's TCB
      * is suspended.  Without this, the children outlive the parent and
      * keep issuing syscalls under the parent's badge, contaminating the

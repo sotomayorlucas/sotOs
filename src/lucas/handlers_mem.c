@@ -468,6 +468,135 @@ int lucas_mmap_commit_reserved(lucas_state_t *st, uintptr_t va, uint64_t prot) {
     return 1;
 }
 
+/* ── MAP_SHARED escribible sobre archivo · el registro y la vuelta a disco ──
+ *
+ * Hasta ahora esto contestaba -ENOSYS, y el comentario que lo justificaba tenia
+ * razon en lo importante: entregar en silencio una copia PRIVADA a alguien que
+ * pidio compartir es peor que un error limpio, porque el error se maneja y la
+ * mentira no.
+ *
+ * Lo que cambia es que ahora hay una tercera opcion.  Un mapeo MAP_SHARED
+ * escribible de UN SOLO proceso no comparte nada con nadie: lo unico
+ * observable es que los cambios lleguen AL ARCHIVO.  Eso se puede cumplir de
+ * verdad — se copian las paginas de vuelta al archivo en msync, en munmap y al
+ * salir el proceso, que es exactamente el minimo que POSIX promete ("puede que
+ * el archivo no se actualice hasta msync").
+ *
+ * La garantia vieja se conserva donde importa: si OTRO proceso ya tiene un
+ * mapeo compartido escribible del MISMO inodo, se sigue contestando -ENOSYS.
+ * Ahi si hay algo que compartir, y una copia privada seria la mentira que el
+ * comentario anterior queria evitar.  Cuando exista el cache de paginas por
+ * inodo, ese caso deja de ser un rechazo y pasa a ser una consulta al cache.
+ *
+ * Lo que NO se escribe de vuelta: nada mas alla del fin del archivo.  Un mapeo
+ * cubre la pagina entera y el archivo puede terminar en la mitad; escribir el
+ * resto agrandaria el archivo, que es justo lo que MMapFileTest.
+ * WriteSharedBeyondEnd comprueba que no pasa. */
+#define LUCAS_MAX_SHARED_FMAPS 16
+typedef struct {
+    int                in_use;
+    int                owner_pid;   /* synthetic_pid del dueño */
+    int                inode;       /* clave entre procesos */
+    uintptr_t          vstart, vend;
+    uint64_t           file_off;
+    const vfs_mount_t *mount;
+    void              *handle;
+} lucas_shared_fmap_t;
+static lucas_shared_fmap_t g_shared_fmaps[LUCAS_MAX_SHARED_FMAPS];
+
+/* El inodo detras de un fd de VFS, o -1.  Misma idea que reclock_inode_of. */
+static int fmap_inode_of(lucas_state_t *st, int fd)
+{
+    if (fd < 0 || fd >= LUCAS_MAX_FDS) return -1;
+    lucas_fd_t *e = &st->fds[fd];
+    if (e->kind != LUCAS_FD_VFS || !e->mount || !e->mount->ops ||
+        !e->mount->ops->fstat || !e->handle) return -1;
+    struct lx_stat sb;
+    if (e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb) != 0) return -1;
+    return (int)sb.st_ino;
+}
+
+/* ¿Hay OTRO proceso con un mapeo compartido escribible de este inodo? */
+static int fmap_shared_elsewhere(int inode, int my_pid)
+{
+    if (inode < 0) return 0;
+    for (int i = 0; i < LUCAS_MAX_SHARED_FMAPS; ++i)
+        if (g_shared_fmaps[i].in_use && g_shared_fmaps[i].inode == inode &&
+            g_shared_fmaps[i].owner_pid != my_pid) return 1;
+    return 0;
+}
+
+static int fmap_register(lucas_state_t *st, int inode, uintptr_t vstart,
+                         uintptr_t vend, uint64_t file_off,
+                         const vfs_mount_t *mount, void *handle)
+{
+    for (int i = 0; i < LUCAS_MAX_SHARED_FMAPS; ++i) {
+        if (g_shared_fmaps[i].in_use) continue;
+        g_shared_fmaps[i] = (lucas_shared_fmap_t){
+            .in_use = 1, .owner_pid = (int)st->synthetic_pid, .inode = inode,
+            .vstart = vstart, .vend = vend, .file_off = file_off,
+            .mount = mount, .handle = handle };
+        return 0;
+    }
+    return -1;   /* tabla llena · el llamador se niega, no miente */
+}
+
+/* Copia [start,end) de vuelta al archivo, recortado al tamaño actual. */
+static void fmap_writeback_one(lucas_state_t *st, lucas_shared_fmap_t *r,
+                               uintptr_t start, uintptr_t end)
+{
+    if (!r->mount || !r->mount->ops || !r->mount->ops->write || !r->handle) return;
+    struct lx_stat sb;
+    memset(&sb, 0, sizeof(sb));
+    int64_t fsize = 0;
+    if (r->mount->ops->fstat &&
+        r->mount->ops->fstat(r->mount->backend_state, r->handle, &sb) == 0)
+        fsize = sb.st_size;
+
+    uintptr_t a = start > r->vstart ? start : r->vstart;
+    uintptr_t b = end   < r->vend   ? end   : r->vend;
+    static uint8_t page[4096];
+    int wrote = 0;
+    for (uintptr_t va = a & ~4095UL; va < b; va += 4096) {
+        const int64_t off = (int64_t)r->file_off + (int64_t)(va - r->vstart);
+        if (off >= fsize) break;                 /* nada mas alla del fin */
+        size_t n = 4096;
+        if (off + (int64_t)n > fsize) n = (size_t)(fsize - off);
+        if (lucas_copy_from_client(st, va, page, 4096) != 0) continue;
+        if (r->mount->ops->write(r->mount->backend_state, r->handle,
+                                 page, n, off) > 0) wrote++;
+    }
+    if (wrote)
+        printf("[mmap-shared] pid=%d · %d pagina(s) devueltas al archivo "
+               "(inodo %d)\n", st->synthetic_pid, wrote, r->inode);
+}
+
+/* msync / munmap / salida del proceso · todo lo de ESTE proceso que caiga en
+ * [start,end).  `drop` saca la entrada (munmap y salida; msync la conserva). */
+void lucas_fmap_writeback(lucas_state_t *st, uintptr_t start, uintptr_t end,
+                          int drop)
+{
+    if (!st) return;
+    for (int i = 0; i < LUCAS_MAX_SHARED_FMAPS; ++i) {
+        lucas_shared_fmap_t *r = &g_shared_fmaps[i];
+        if (!r->in_use || r->owner_pid != (int)st->synthetic_pid) continue;
+        if (start >= r->vend || r->vstart >= end) continue;
+        fmap_writeback_one(st, r, start, end);
+        if (drop && start <= r->vstart && end >= r->vend)
+            memset(r, 0, sizeof(*r));
+    }
+}
+
+void lucas_fmap_release_owner(lucas_state_t *st)
+{
+    if (!st) return;
+    lucas_fmap_writeback(st, 0, UINTPTR_MAX, 0);
+    for (int i = 0; i < LUCAS_MAX_SHARED_FMAPS; ++i)
+        if (g_shared_fmaps[i].in_use &&
+            g_shared_fmaps[i].owner_pid == (int)st->synthetic_pid)
+            memset(&g_shared_fmaps[i], 0, sizeof(g_shared_fmaps[i]));
+}
+
 /* U5 · MS-M5 partial · file-backed mmap (MAP_PRIVATE only).
  *
  * Allocates frames in the client's vspace and seeds them with file content
@@ -544,6 +673,8 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
      * rules/keymap files MAP_SHARED|PROT_READ (GTK keymap compile).  The musl
      * dynamic linker uses MAP_PRIVATE for code+data. */
     bool wine_shared_zero_ok = false;   /* wine writable MAP_SHARED · tolerate a failed seed-read (zeroed section) */
+    int  shared_inode    = -1;   /* MAP_SHARED escribible · inodo a registrar */
+    int  register_shared = 0;
     if (!(flags & LX_MAP_PRIVATE)) {
         /* Linux requires EXACTLY one of MAP_PRIVATE / MAP_SHARED (/SHARED_VALIDATE,
          * which includes the MAP_SHARED bit) · neither → EINVAL.  Don't silently
@@ -583,6 +714,18 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                 return -(int64_t)75;   /* -EOVERFLOW */
             }
         }
+        /* Un MAP_SHARED escribible ESCRIBE EN EL ARCHIVO, asi que necesita un
+         * descriptor abierto para escribir.  Linux contesta EACCES — y aca
+         * importa doble: sin el chequeo, un fd de solo lectura terminaba
+         * registrado para vuelta a disco.  El caso privado es distinto y sigue
+         * permitido: MAP_PRIVATE no toca el archivo.
+         * (gVisor: MMapFileTest.WriteSharedOnReadOnlyFd.) */
+        if ((prot & LX_PROT_WRITE) && !fd_dir_writable(fde)) {
+            printf("[mmap] MAP_SHARED escribible sobre un fd no escribible "
+                   "· -EACCES\n");
+            return -(int64_t)LX_EACCES;
+        }
+
         int is_wine = 0;
         for (const char *p = st->exe_path; *p; ++p)
             if (p[0]=='w'&&p[1]=='i'&&p[2]=='n'&&p[3]=='e') { is_wine = 1; break; }
@@ -596,8 +739,24 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
              * user must NOT silently get a private copy (worse than a clean
              * failure it can handle).  Falls through to the seed/overlay path. */
             if (!is_wine) {
-                printf("[mmap] file-backed · writable MAP_SHARED write-back not supported · -ENOSYS\n");
-                return -(int64_t)LX_ENOSYS;
+                /* Ver el bloque grande arriba de lucas_mmap_file_backed: se
+                 * acepta cuando NADIE MAS tiene el mismo inodo mapeado
+                 * compartido y escribible, y se devuelve al archivo en msync /
+                 * munmap / salida.  Si hay otro proceso, el -ENOSYS honesto
+                 * sigue siendo la respuesta correcta. */
+                shared_inode = fmap_inode_of(st, fd);
+                if (shared_inode < 0) {
+                    printf("[mmap] MAP_SHARED escribible sobre un fd sin inodo "
+                           "· -ENOSYS\n");
+                    return -(int64_t)LX_ENOSYS;
+                }
+                if (fmap_shared_elsewhere(shared_inode, (int)st->synthetic_pid)) {
+                    printf("[mmap] MAP_SHARED escribible · inodo %d ya mapeado por "
+                           "otro proceso · -ENOSYS (no hay cache de paginas)\n",
+                           shared_inode);
+                    return -(int64_t)LX_ENOSYS;
+                }
+                register_shared = 1;
             }
             printf("[mmap] file-backed · writable MAP_SHARED · WINE per-process seeded copy "
                    "(cross-process sharing TODO) · pid=%d fd=%d len=%lu\n",
@@ -943,6 +1102,22 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
      * mas permisos que los que el padre tiene (ver include/lucas/vma_table.h). */
     (void)vma_table_set(&st->vmas, chosen_vaddr,
                         (chosen_vaddr + pages * 4096), (int)prot);
+    if (register_shared) {
+        if (fmap_register(st, shared_inode, chosen_vaddr,
+                          chosen_vaddr + pages * 4096, offset,
+                          fde->mount, fde->handle) != 0) {
+            /* Sin lugar en el registro no hay vuelta a disco, y un mapeo
+             * compartido que nunca llega al archivo es la mentira que este
+             * camino existe para no contar. */
+            printf("[mmap] MAP_SHARED escribible · registro lleno · -ENOMEM\n");
+            return -(int64_t)LX_ENOMEM;
+        }
+        printf("[mmap-shared] pid=%d inodo=%d [0x%lx,0x%lx) off=%lu · vuelve al "
+               "archivo en msync/munmap/exit\n", st->synthetic_pid, shared_inode,
+               (unsigned long)chosen_vaddr,
+               (unsigned long)(chosen_vaddr + pages * 4096),
+               (unsigned long)offset);
+    }
     return (int64_t)chosen_vaddr;
 
 seed_fail:
@@ -1613,6 +1788,27 @@ static void lucas_free_reclaimed_reservations(lucas_state_t *st,
     }
 }
 
+/* msync(addr, len, flags) · "poné en el archivo lo que escribí en el mapeo".
+ *
+ * No existia, asi que contestaba ENOSYS — y un programa que escribe sobre un
+ * MAP_SHARED y llama a msync para asegurarse recibia un error por hacer
+ * exactamente lo que el manual le dice que haga.  MS_INVALIDATE (0x2) no tiene
+ * nada que invalidar mientras cada proceso tenga su copia; MS_SYNC (0x4) y
+ * MS_ASYNC (0x1) hacen lo mismo aca, porque la escritura al archivo es
+ * sincronica de todos modos. */
+int64_t lucas_sys_msync(lucas_state_t *st, uint64_t addr, uint64_t length,
+                        uint64_t flags, uint64_t _a3, uint64_t _a4, uint64_t _a5)
+{
+    (void)_a3; (void)_a4; (void)_a5;
+    if (addr & 4095UL) return -(int64_t)LX_EINVAL;
+    if ((flags & ~0x7UL) != 0) return -(int64_t)LX_EINVAL;
+    if ((flags & 0x1) && (flags & 0x4)) return -(int64_t)LX_EINVAL;  /* ASYNC|SYNC */
+    const uintptr_t start = (uintptr_t)addr;
+    const uintptr_t end   = (uintptr_t)((addr + length + 0xFFFUL) & ~0xFFFUL);
+    lucas_fmap_writeback(st, start, end, /*drop=*/0);
+    return 0;
+}
+
 int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                          uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
@@ -1676,6 +1872,10 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * inflaba VmSize, que se calcula sumando esta tabla. */
     const uintptr_t req_start = addr & ~(uintptr_t)0xFFFu;
     const uintptr_t req_end   = (addr + length + 0xFFFu) & ~(uintptr_t)0xFFFu;
+
+    /* Un mapeo MAP_SHARED escribible vuelve al archivo ANTES de que se
+     * desmapeen sus paginas · despues ya no hay de donde leerlas. */
+    lucas_fmap_writeback(st, req_start, req_end, /*drop=*/1);
 
     uintptr_t start = req_start;
     uintptr_t end   = req_end;

@@ -110,6 +110,7 @@ int64_t lucas_sys_pread64         (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_pwrite64        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* L11-α-1 · Python compatibility stubs (handlers_python.c) */
 int64_t lucas_sys_futex           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_msync           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_rt_sigtimedwait (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_epoll_create    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_epoll_create1   (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -503,6 +504,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_getsockopt:   return lucas_sys_getsockopt;
         /* L11-α-1 · Python compatibility stubs */
         case LX_SYS_futex:           return lucas_sys_futex;
+        case LX_SYS_msync:           return lucas_sys_msync;
         case LX_SYS_rt_sigtimedwait: return lucas_sys_rt_sigtimedwait;
         case LX_SYS_epoll_create:    return lucas_sys_epoll_create;
         case LX_SYS_epoll_create1:   return lucas_sys_epoll_create1;
