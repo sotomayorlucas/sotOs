@@ -1043,7 +1043,18 @@ test-dave-frame:
     cc -O1 -Wall -o /tmp/dave_frame_unit src/test/dave_frame_unit/dave_frame_unit.c dave/nt/frame.c dave/nt/io.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_frame_unit
 
-test-dave: test-dave-pe test-dave-map test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame
+# daVE · aplicar el plan sobre un backend falso.
+#
+# Los dos defectos reales de lucAs en este terreno no fueron de aritmetica:
+# mapear todo con seL4_AllRights (el binario arranca igual · por eso nadie
+# noto que NO HABIA DEP) y liberar antes de reservar un rango ya reservado.
+# Los dos son de SECUENCIA y DERECHOS, y contra un backend que registra lo
+# que le piden se prueban sin arrancar una maquina.
+test-dave-mapper:
+    cc -O1 -Wall -o /tmp/dave_mapper_unit src/test/dave_mapper_unit/dave_mapper_unit.c dave/vm/mapper.c dave/vm/map_plan.c dave/pe/pe.c
+    /tmp/dave_mapper_unit
+
+test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #

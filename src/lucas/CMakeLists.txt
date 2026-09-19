@@ -221,7 +221,28 @@ add_custom_command(
     VERBATIM)
 add_custom_target(apk-basedb-header DEPENDS "${APK_BASEDB_HEADER}")
 
+# ── daVE ───────────────────────────────────────────────────────────────────
+# Los modulos PORTABLES de daVE (sin dependencias de seL4) se compilan aqui
+# ademas de en sus pruebas de host, para que no se separen: un archivo que solo
+# construye el test de host se rompe en el build real sin que nadie lo note.
+# mapper_sel4.c es el unico que toca seL4.
+set(DAVE_SOURCES
+    ${CMAKE_SOURCE_DIR}/dave/pe/pe.c
+    ${CMAKE_SOURCE_DIR}/dave/vm/map_plan.c
+    ${CMAKE_SOURCE_DIR}/dave/vm/mapper.c
+    ${CMAKE_SOURCE_DIR}/dave/vm/mapper_sel4.c
+    ${CMAKE_SOURCE_DIR}/dave/handle/handle_table.c
+    ${CMAKE_SOURCE_DIR}/dave/nt_table.c
+    ${CMAKE_SOURCE_DIR}/dave/nt_syscalls.c
+    ${CMAKE_SOURCE_DIR}/dave/nt_syscalls_26100.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/io.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/frame.c
+    ${CMAKE_SOURCE_DIR}/dave/deception/policy.c
+    ${CMAKE_SOURCE_DIR}/dave/telemetry/prov.c
+)
+
 add_library(sotOs-lucas STATIC
+    ${DAVE_SOURCES}
     functor.c
     truth_core.c
     ${CMAKE_SOURCE_DIR}/src/libsot/sot_session.c   # libsot · native operator API (sotctl) over truth-core
