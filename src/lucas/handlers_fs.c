@@ -2704,6 +2704,20 @@ int64_t lucas_fstat_fill(lucas_state_t *st, uint64_t fd, struct lx_stat *out) {
             sb.st_blksize = 4096;
             sb.st_nlink   = 1;
             break;
+        case LUCAS_FD_SOCKET:
+            /* Un socket TIENE stat · caia al `default` y contestaba EBADF, o
+             * sea que el descriptor existia para leer y escribir pero no para
+             * preguntarle que era.  Dos sockets distintos son dos inodos
+             * distintos en el dispositivo anonimo, que es lo unico que el
+             * llamador puede comprobar sin exponer nada de adentro.
+             * (gVisor: SimpleStatTest.AnonDeviceAllocatesUniqueInodesAcross-
+             *  SaveRestore abre dos AF_UNIX y compara sus st_ino.) */
+            sb.st_mode    = LX_S_IFSOCK | 0777;
+            sb.st_blksize = 4096;
+            sb.st_nlink   = 1;
+            sb.st_dev     = 8;                    /* dispositivo anonimo */
+            sb.st_ino     = 30000ULL + (uint64_t)fd;
+            break;
         case LUCAS_FD_VFS:
             if (e->mount && e->mount->ops->fstat) {
                 int r = e->mount->ops->fstat(e->mount->backend_state, e->handle, &sb);
