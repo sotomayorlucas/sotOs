@@ -61,6 +61,10 @@ _Static_assert(sizeof(dave_io_status_block_t) == 16,
 #define DAVE_STATUS_PARTIAL_COPY         0x8000000Du
 #define DAVE_STATUS_INVALID_INFO_CLASS   0xC0000003u
 #define DAVE_STATUS_PORT_NOT_SET         0xC0000353u
+/* Exito CON informacion · el bit 0x40000000 no es un error, y es justo el que
+ * lee una muestra para saber si ya hay otra copia suya en la maquina. */
+#define DAVE_STATUS_OBJECT_NAME_EXISTS   0x40000000u
+#define DAVE_STATUS_OBJECT_NAME_NOT_FOUND 0xC0000034u
 #define DAVE_STATUS_OBJECT_TYPE_MISMATCH 0xC0000024u
 #define DAVE_STATUS_NOT_IMPLEMENTED      0xC0000002u
 
@@ -158,6 +162,11 @@ typedef struct {
     /* ThreadHideFromDebugger · pedirlo ES la señal, aunque no haya nada que
      * ocultar. */
     uint32_t n_hide_from_debugger;
+
+    /* Archivos · dave/fs/store.c.  Compartido entre cajas como el almacen de
+     * objetos: un archivo existe PARA LA MAQUINA, y que dos procesos vean el
+     * mismo es justo lo que hace observable a un ransomware. */
+    struct dave_fs *fs;
 } dave_io_ctx_t;
 
 /* Registra las implementaciones en la tabla Nt*.  Devuelve cuantas registro.
@@ -180,6 +189,19 @@ int dave_vmem_register(void);
 /* Registra las Nt*Query*Information · dave/nt/info.c.  Es la superficie que
  * la cadena de deception del Hito 5 transforma. */
 int dave_info_register(void);
+
+/* Registra las Nt* de archivos · dave/nt/file.c. */
+int dave_file_register(void);
+
+/* Lee el nombre de un OBJECT_ATTRIBUTES · layout verificado contra
+ * um/winternl.h.  Vive en sync.c y lo usan tambien los archivos: DOS lectores
+ * del mismo formato se separan en cuanto alguien arregle uno. */
+int dave_nt_read_oa_name(dave_io_ctx_t *c, uint64_t oa, char *out, size_t cap);
+
+/* La escritura cuando el handle es un ARCHIVO · la llama NtWriteFile. */
+struct dave_handle_entry;
+uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
+                         const uint64_t *args);
 
 /* Abre un handle a la consola con `access`.  Es lo que el cargador hace antes
  * de darle el control al binario, en lugar del NtCreateFile sobre

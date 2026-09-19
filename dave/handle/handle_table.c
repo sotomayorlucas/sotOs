@@ -276,3 +276,18 @@ int dave_ht_inv_count(const dave_handle_table_t *t)
     for (int i = 0; i < DAVE_HANDLE_MAX; ++i) if (t->e[i].in_use) n++;
     return n == t->n_open;
 }
+
+uint32_t dave_ht_get_cursor(const dave_handle_table_t *t, dave_handle_t h)
+{
+    const dave_handle_entry_t *e = dave_ht_lookup(t, h);
+    return e ? e->dir_cursor : 0;
+}
+
+void dave_ht_set_cursor(dave_handle_table_t *t, dave_handle_t h, uint32_t v)
+{
+    const dave_handle_entry_t *e = dave_ht_lookup(t, h);
+    if (!e) return;
+    /* El const del lookup es para los llamadores; el cursor es estado del
+     * handle y se escribe por el MISMO indice, no por otro camino. */
+    ((dave_handle_entry_t *)e)->dir_cursor = v;
+}

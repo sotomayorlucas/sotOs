@@ -2,6 +2,7 @@
  * daVE · E/S minima sobre la consola · el porque esta en io.h.
  */
 #include "io.h"
+#include "../fs/store.h"
 #include "../nt_table.h"
 #include <string.h>
 
@@ -115,6 +116,13 @@ static uint32_t nt_write_file(void *ctx, const uint64_t *args, uint64_t *out)
         io_prov(c, DAVE_PRED_WRITE, myid, args[0], 0, st, 0);
         return st;
     }
+
+    /* UNA sola NtWriteFile, dos respaldos · la consola y el almacen de
+     * archivos.  Tener dos entradas en la tabla para la misma funcion de NT
+     * seria mentir sobre la superficie, y ademas dejaria que las dos se
+     * separen: un arreglo en una no llegaria a la otra. */
+    if (c->fs && e->obj_id != c->con->obj_id)
+        return dave_file_write(c, e, args);
 
     if (iosb == 0) return DAVE_STATUS_ACCESS_VIOLATION;
     if (length > 0 && buf == 0) return DAVE_STATUS_ACCESS_VIOLATION;

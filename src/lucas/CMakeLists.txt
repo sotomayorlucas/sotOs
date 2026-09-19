@@ -244,6 +244,9 @@ set(DAVE_SOURCES
     ${CMAKE_SOURCE_DIR}/dave/vm/vad.c
     ${CMAKE_SOURCE_DIR}/dave/nt/info.c
     ${CMAKE_SOURCE_DIR}/dave/nt/peb.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/file.c
+    ${CMAKE_SOURCE_DIR}/dave/fs/store.c
+    ${CMAKE_SOURCE_DIR}/dave/telemetry/detect.c
     ${CMAKE_SOURCE_DIR}/src/orch/dave_box.c
     ${CMAKE_SOURCE_DIR}/dave/deception/policy.c
     ${CMAKE_SOURCE_DIR}/dave/telemetry/prov.c

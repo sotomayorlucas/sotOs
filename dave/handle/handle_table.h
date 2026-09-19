@@ -129,6 +129,13 @@ typedef struct {
      * arista que el grafo de procedencia del goal necesita. */
     dave_handle_t   derived_from;
     uint32_t        derived_from_gen;
+
+    /* Cursor de enumeracion de directorio · NtQueryDirectoryFile continua
+     * desde donde quedo ESTE handle.  Vive aqui y no en el almacen porque dos
+     * handles al mismo directorio enumeran por separado, que es lo que hace
+     * NT; un cursor compartido haria que dos recorridos simultaneos se coman
+     * entradas el uno al otro, y el sintoma seria «a veces faltan archivos». */
+    uint32_t        dir_cursor;
 } dave_handle_entry_t;
 
 typedef struct {
@@ -212,5 +219,9 @@ int dave_ht_inv_no_escalation_transitive(const dave_handle_table_t *t);
 int dave_ht_inv_no_generic(const dave_handle_table_t *t);
 /* I3 · n_open coincide con las entradas realmente en uso. */
 int dave_ht_inv_count(const dave_handle_table_t *t);
+
+/* Cursor de enumeracion · 0 si el handle no existe. */
+uint32_t dave_ht_get_cursor(const dave_handle_table_t *t, dave_handle_t h);
+void     dave_ht_set_cursor(dave_handle_table_t *t, dave_handle_t h, uint32_t v);
 
 #endif /* DAVE_HANDLE_TABLE_H */

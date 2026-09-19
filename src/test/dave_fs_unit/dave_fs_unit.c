@@ -1,0 +1,382 @@
+/*
+ * daVE · archivos y DETECCION SOBRE EL GRAFO · el criterio global del goal.
+ *
+ * Dos cosas se prueban aqui, y la segunda es la que importa:
+ *
+ *   1 · las Nt* de archivos hacen lo que NT hace (disposiciones, lectura,
+ *       sobreescritura, renombrado, borrado, enumeracion);
+ *   2 · el grafo de procedencia DETECTA SOLO el patron de cifrado masivo,
+ *       sin que nadie le diga que busque y sin conocer la muestra.
+ *
+ * Y lo que se ataca del detector es que NO marque cosas normales: un log que
+ * escribe mil veces el mismo archivo, un instalador que crea archivos que
+ * nunca leyo, y actividad repartida en el tiempo.  Un detector que marca todo
+ * es tan inutil como uno que no marca nada, y mas caro.
+ */
+#include "../../../dave/fs/store.h"
+#include "../../../dave/nt/io.h"
+#include "../../../dave/telemetry/detect.h"
+#include "../../../dave/nt_table.h"
+#include <stdio.h>
+#include <string.h>
+
+static int fails = 0, groups = 0;
+static void grp(const char *g) { groups++; printf("  %s\n", g); }
+static void chk(int c, const char *w)
+{ if (!c) { printf("    FALLA · %s\n", w); fails++; } }
+
+#define GBASE 0x60000u
+#define GSIZE 16384u
+static uint8_t gm[GSIZE];
+static int g_ok(uint64_t a, size_t n){ return a >= GBASE && a + n <= GBASE + GSIZE; }
+static int g_read(void *u, uint64_t a, void *d, size_t n)
+{ (void)u; if (!g_ok(a,n)) return -1; memcpy(d, gm + (a-GBASE), n); return 0; }
+static int g_write(void *u, uint64_t a, const void *s, size_t n)
+{ (void)u; if (!g_ok(a,n)) return -1; memcpy(gm + (a-GBASE), s, n); return 0; }
+
+static dave_handle_table_t HT;
+static dave_fs_t           FS;
+static dave_console_t      CON;
+static dave_prov_t         PROV;
+static dave_io_ctx_t       C;
+
+static void reset(uint32_t pid)
+{
+    memset(gm, 0, sizeof(gm));
+    dave_ht_init(&HT); dave_fs_init(&FS); dave_prov_init(&PROV);
+    memset(&CON, 0, sizeof(CON)); CON.obj_id = 0xC0DE;
+    memset(&C, 0, sizeof(C));
+    C.ht = &HT; C.fs = &FS; C.con = &CON; C.prov = &PROV;
+    C.mem.read = g_read; C.mem.write = g_write;
+    C.pid = pid; C.tid = pid;
+}
+
+/* OBJECT_ATTRIBUTES con nombre · layout verificado (winternl.h:213 y :70). */
+#define OA   ((uint64_t)GBASE + 0x100)
+#define US   ((uint64_t)GBASE + 0x180)
+#define NM   ((uint64_t)GBASE + 0x200)
+#define HOUT ((uint64_t)GBASE + 0x300)
+#define IOSB ((uint64_t)GBASE + 0x310)
+#define BUF  ((uint64_t)GBASE + 0x400)
+#define OFF  ((uint64_t)GBASE + 0x380)
+#define REN  ((uint64_t)GBASE + 0x800)
+#define DIR  ((uint64_t)GBASE + 0x1000)
+
+static uint64_t mk_oa(const char *path)
+{
+    size_t n = strlen(path);
+    for (size_t i = 0; i < n; ++i) {
+        uint16_t wc = (uint16_t)(unsigned char)path[i];
+        memcpy(gm + (NM - GBASE) + i * 2, &wc, 2);
+    }
+    uint16_t len = (uint16_t)(n * 2), ml = (uint16_t)(n * 2 + 2);
+    uint64_t buf = NM, us = US;
+    memcpy(gm + (US - GBASE), &len, 2);
+    memcpy(gm + (US - GBASE) + 2, &ml, 2);
+    memcpy(gm + (US - GBASE) + 8, &buf, 8);
+    memset(gm + (OA - GBASE), 0, 48);
+    memcpy(gm + (OA - GBASE) + 16, &us, 8);
+    return OA;
+}
+static dave_handle_t hout(void)
+{ dave_handle_t h; memcpy(&h, gm + (HOUT - GBASE), 4); return h; }
+static uint64_t iosb_info(void)
+{ uint64_t v; memcpy(&v, gm + (IOSB - GBASE) + 8, 8); return v; }
+static void put64(uint64_t at, uint64_t v){ memcpy(gm + (at-GBASE), &v, 8); }
+
+#define ALL (DAVE_STANDARD_RIGHTS_ALL | 0xFFu)
+
+static uint32_t call(const char *name, const uint64_t *a)
+{
+    uint64_t out = 0;
+    return dave_nt_dispatch(&C, dave_nt_by_name(name)->id, (uint64_t *)a, &out);
+}
+static uint32_t open_file(const char *path, uint32_t disp, dave_handle_t *h)
+{
+    uint64_t a[11] = { HOUT, ALL, mk_oa(path), IOSB, 0, 0, 0, disp, 0, 0, 0 };
+    uint32_t st = call("NtCreateFile", a);
+    if (h) *h = hout();
+    return st;
+}
+static uint32_t rd(dave_handle_t h, uint64_t off, uint32_t len)
+{
+    put64(OFF, off);
+    uint64_t a[9] = { h, 0, 0, 0, IOSB, BUF, len, OFF, 0 };
+    return call("NtReadFile", a);
+}
+static uint32_t wr(dave_handle_t h, uint64_t off, uint32_t len)
+{
+    put64(OFF, off);
+    uint64_t a[9] = { h, 0, 0, 0, IOSB, BUF, len, OFF, 0 };
+    return call("NtWriteFile", a);
+}
+static uint32_t rename_to(dave_handle_t h, const char *newname)
+{
+    size_t n = strlen(newname);
+    memset(gm + (REN - GBASE), 0, 20);
+    uint32_t nl = (uint32_t)(n * 2);
+    memcpy(gm + (REN - GBASE) + 16, &nl, 4);
+    for (size_t i = 0; i < n; ++i) {
+        uint16_t wc = (uint16_t)(unsigned char)newname[i];
+        memcpy(gm + (REN - GBASE) + 20 + i * 2, &wc, 2);
+    }
+    uint64_t a[5] = { h, IOSB, REN, 20 + n * 2, 10 /*FileRenameInformation*/ };
+    return call("NtSetInformationFile", a);
+}
+
+int main(void)
+{
+    printf("dave_fs_unit\n");
+    chk(dave_file_register() == 4, "se registran las 4 Nt* de archivos");
+    chk(dave_io_register() == 3, "y las de E/S, que comparten NtWriteFile");
+
+    grp("1 · disposiciones · cada una hace lo que NT hace");
+    {
+        reset(7);
+        dave_handle_t h = 0;
+        chk(open_file("\\??\\C:\\docs\\a.txt", 1 /*FILE_OPEN*/, &h)
+                == DAVE_STATUS_OBJECT_NAME_NOT_FOUND,
+            "FILE_OPEN de algo que no existe · NO lo crea");
+        chk(open_file("\\??\\C:\\docs\\a.txt", 2 /*FILE_CREATE*/, &h) == 0,
+            "FILE_CREATE lo crea");
+        chk(iosb_info() == 2 /*FILE_CREATED*/, "y el IOSB dice FILE_CREATED");
+        chk(open_file("\\??\\C:\\docs\\a.txt", 2, &h)
+                == 0xC0000035u /*OBJECT_NAME_COLLISION*/,
+            "un segundo FILE_CREATE choca · pisarlo en silencio haria "
+            "desaparecer un archivo sin que ningun evento lo diga");
+        chk(open_file("\\??\\C:\\docs\\a.txt", 3 /*FILE_OPEN_IF*/, &h) == 0,
+            "FILE_OPEN_IF lo abre");
+        chk(iosb_info() == 1 /*FILE_OPENED*/, "y dice FILE_OPENED");
+        chk(FS.n_live == 1, "un solo archivo · el camino se normaliza igual");
+        chk(dave_fs_check(&FS), "el almacen es coherente");
+    }
+
+    grp("2 · leer, sobreescribir, y el tamaño");
+    {
+        reset(7);
+        dave_handle_t h = 0;
+        open_file("a.txt", 2, &h);
+        memcpy(gm + (BUF - GBASE), "hola mundo", 10);
+        chk(wr(h, 0, 10) == 0, "escribe 10 bytes");
+        chk(iosb_info() == 10, "el IOSB dice cuantos");
+        memset(gm + (BUF - GBASE), 0, 64);
+        chk(rd(h, 0, 64) == 0, "lee");
+        chk(iosb_info() == 10, "y solo salen los 10 que hay");
+        chk(memcmp(gm + (BUF - GBASE), "hola mundo", 10) == 0, "con el contenido");
+        chk(rd(h, 10, 8) == 0xC0000011u /*END_OF_FILE*/,
+            "leer pasado el final dice END_OF_FILE, no cero bytes con exito");
+        /* Sobreescribir en el sitio · lo que hace un cifrador. */
+        memcpy(gm + (BUF - GBASE), "XXXXXXXXXX", 10);
+        chk(wr(h, 0, 10) == 0, "sobreescribe");
+        memset(gm + (BUF - GBASE), 0, 64);
+        rd(h, 0, 64);
+        chk(memcmp(gm + (BUF - GBASE), "XXXXXXXXXX", 10) == 0, "el contenido cambio");
+        /* Escribir mas de lo que cabe escribe lo que cabe y LO DICE · un write
+         * que informa haber escrito mas deja al programa creyendo que su
+         * archivo esta completo, y el dato se pierde sin que nadie lo sepa. */
+        chk(wr(h, DAVE_FS_MAX_BYTES - 4, 64) == 0, "escribe cerca del tope");
+        chk(iosb_info() == 4,
+            "y el IOSB dice 4, no 64 · lo que de verdad entro");
+        chk(dave_fs_check(&FS), "coherente");
+    }
+
+    grp("3 · renombrar NO cambia la identidad del objeto");
+    {
+        reset(7);
+        dave_handle_t h = 0;
+        open_file("a.txt", 2, &h);
+        uint64_t id_antes = dave_ht_lookup(&HT, h)->obj_id;
+        chk(rename_to(h, "a.txt.cifrado") == 0, "renombra");
+        chk(dave_fs_open(&FS, "a.txt") == NULL, "el nombre viejo ya no resuelve");
+        dave_fs_file_t *f = dave_fs_open(&FS, "a.txt.cifrado");
+        chk(f != NULL, "el nuevo si");
+        chk(f && f->obj_id == id_antes,
+            "y es EL MISMO objeto · si la identidad fuera el nombre, el grafo "
+            "leeria un rename como «murio uno y nacio otro» y perderia la "
+            "arista que delata al ransomware");
+        chk(rename_to(h, "a.txt.cifrado") == 0xC0000035u,
+            "renombrar sobre un nombre que ya existe choca");
+    }
+
+    grp("4 · borrar deja LAPIDA");
+    {
+        reset(7);
+        dave_handle_t h = 0;
+        open_file("a.txt", 2, &h);
+        uint64_t id = dave_ht_lookup(&HT, h)->obj_id;
+        gm[(BUF - GBASE)] = 1;
+        uint64_t a[5] = { h, IOSB, BUF, 1, 13 /*FileDispositionInformation*/ };
+        chk(call("NtSetInformationFile", a) == 0, "borra");
+        chk(FS.n_deleted == 1 && FS.n_live == 0, "contado");
+        chk(open_file("a.txt", 1 /*FILE_OPEN*/, &h)
+                == DAVE_STATUS_OBJECT_NAME_NOT_FOUND,
+            "abrirlo despues dice que no existe · no lo recrea");
+        /* LA LAPIDA · el id sigue resolviendo, con el nombre.  Es lo que el
+         * grafo necesita para poder decir QUE archivo desaparecio: sin esto,
+         * un evento de borrado apunta a un id que ya no resuelve y el informe
+         * dice «se borro algo». */
+        dave_fs_file_t *t = dave_fs_by_id(&FS, id);
+        chk(t != NULL, "el id del borrado SIGUE resolviendo");
+        chk(t && strcmp(t->name, "a.txt") == 0, "y conserva su nombre");
+        chk(t && t->deleted, "marcado como borrado");
+        chk(t && t->size == 0, "y sin contenido");
+        chk(dave_fs_check(&FS), "coherente");
+    }
+
+    grp("5 · enumerar · el cursor es del HANDLE, no del almacen");
+    {
+        reset(7);
+        dave_handle_t h1 = 0, h2 = 0;
+        open_file("a.txt", 2, NULL);
+        open_file("b.txt", 2, NULL);
+        open_file("c.txt", 2, NULL);
+        /* Dos handles al "directorio" · aqui cualquier handle de archivo
+         * sirve como cursor, y lo que se prueba es que no se pisen. */
+        open_file("a.txt", 1, &h1);
+        open_file("a.txt", 1, &h2);
+        uint64_t a1[11] = { h1, 0,0,0, IOSB, DIR, 256, 1 /*FileDirectoryInformation*/, 1, 0, 0 };
+        uint64_t a2[11] = { h2, 0,0,0, IOSB, DIR, 256, 1, 1, 0, 0 };
+        chk(call("NtQueryDirectoryFile", a1) == 0, "el primer handle enumera");
+        uint32_t nl; memcpy(&nl, gm + (DIR - GBASE) + 60, 4);
+        chk(nl == 10, "FileNameLength en BYTES · 'a.txt' son 5 chars = 10 B");
+        chk(gm[(DIR - GBASE) + 64] == 'a', "y el nombre esta en UTF-16 detras");
+        chk(call("NtQueryDirectoryFile", a1) == 0, "sigue con el segundo");
+        chk(gm[(DIR - GBASE) + 64] == 'b', "que es 'b.txt'");
+        chk(call("NtQueryDirectoryFile", a2) == 0, "el OTRO handle empieza de cero");
+        chk(gm[(DIR - GBASE) + 64] == 'a',
+            "y da 'a.txt' · un cursor compartido se habria comido esa entrada");
+        while (call("NtQueryDirectoryFile", a1) == 0) { }
+        a1[10] = 0;
+        chk(call("NtQueryDirectoryFile", a1) == 0x80000006u /*NO_MORE_FILES*/,
+            "al final, NO_MORE_FILES");
+    }
+
+    grp("6 · EL CRITERIO GLOBAL · el grafo detecta el cifrado masivo SOLO");
+    {
+        reset(7);
+        dave_prov_install(&PROV, 7, 7);
+        /* Seis archivos con contenido. */
+        for (int i = 0; i < 6; ++i) {
+            char nm[16]; snprintf(nm, sizeof(nm), "doc%d.txt", i);
+            dave_handle_t h = 0;
+            open_file(nm, 2, &h);
+            memcpy(gm + (BUF - GBASE), "contenido original", 18);
+            wr(h, 0, 18);
+        }
+        /* Y ahora el ciclo del ransomware: abrir, leer, sobreescribir,
+         * renombrar.  Nadie le dice al detector que esto es lo que busca. */
+        for (int i = 0; i < 6; ++i) {
+            char nm[16], cf[24];
+            snprintf(nm, sizeof(nm), "doc%d.txt", i);
+            snprintf(cf, sizeof(cf), "doc%d.txt.lock", i);
+            dave_handle_t h = 0;
+            if (open_file(nm, 1, &h) != 0) continue;
+            rd(h, 0, 64);
+            for (int k = 0; k < 18; ++k) gm[(BUF - GBASE) + k] ^= 0x5A;
+            wr(h, 0, 18);
+            rename_to(h, cf);
+        }
+        dave_prov_install(NULL, 0, 0);
+
+        dave_detect_t d;
+        int hit = dave_detect_mass_encrypt(&PROV, 0, 5, &d);
+        char line[256];
+        dave_detect_render(&d, line, sizeof(line));
+        printf("      %s\n", line);
+        chk(hit, "DETECTADO · sin que nadie le dijera que buscar");
+        chk(d.pid == 7, "y con el sujeto correcto");
+        chk(d.n_read_then_written == 6,
+            "seis objetos leidos Y DESPUES sobreescritos");
+        chk(d.n_renamed == 6, "los seis renombrados");
+        chk(d.graph_complete, "sobre un grafo completo");
+    }
+
+    grp("7 · lo que NO tiene que marcar · un detector que marca todo es inutil");
+    {
+        /* Un LOG · mil escrituras sobre UN archivo. */
+        reset(8);
+        dave_prov_install(&PROV, 8, 8);
+        dave_handle_t h = 0;
+        open_file("app.log", 2, &h);
+        memcpy(gm + (BUF - GBASE), "linea", 5);
+        for (int i = 0; i < 40; ++i) { rd(h, 0, 5); wr(h, 0, 5); }
+        dave_prov_install(NULL, 0, 0);
+        dave_detect_t d;
+        chk(!dave_detect_mass_encrypt(&PROV, 0, 5, &d),
+            "un log que reescribe el MISMO archivo 40 veces NO se marca · "
+            "contar eventos en vez de objetos distintos lo habria marcado");
+        chk(d.n_read_then_written == 1, "es un solo objeto");
+    }
+    {
+        /* Un INSTALADOR · crea diez archivos que nunca leyo. */
+        reset(9);
+        dave_prov_install(&PROV, 9, 9);
+        for (int i = 0; i < 10; ++i) {
+            char nm[16]; snprintf(nm, sizeof(nm), "lib%d.dll", i);
+            dave_handle_t h = 0;
+            open_file(nm, 2, &h);
+            memcpy(gm + (BUF - GBASE), "binario", 7);
+            wr(h, 0, 7);
+        }
+        dave_prov_install(NULL, 0, 0);
+        dave_detect_t d;
+        chk(!dave_detect_mass_encrypt(&PROV, 0, 5, &d),
+            "un instalador que ESCRIBE sin LEER no se marca · cifrar en el "
+            "sitio obliga a leer primero, y ese orden es la firma");
+        chk(d.n_read_then_written == 0, "ningun objeto leido-y-sobreescrito");
+    }
+    {
+        /* La misma actividad, pero REPARTIDA · fuera de la ventana. */
+        reset(10);
+        dave_prov_install(&PROV, 10, 10);
+        for (int i = 0; i < 6; ++i) {
+            char nm[16]; snprintf(nm, sizeof(nm), "f%d.txt", i);
+            dave_handle_t h = 0;
+            open_file(nm, 2, &h);
+            memcpy(gm + (BUF - GBASE), "x", 1);
+            wr(h, 0, 1);
+            rd(h, 0, 1);
+            wr(h, 0, 1);
+            /* Ruido entre medio · separa los seq */
+            for (int k = 0; k < 20; ++k) rd(h, 0, 1);
+        }
+        dave_prov_install(NULL, 0, 0);
+        dave_detect_t d;
+        chk(!dave_detect_mass_encrypt(&PROV, 20, 5, &d),
+            "con una ventana estrecha, actividad repartida NO se marca");
+        chk(dave_detect_mass_encrypt(&PROV, 0, 5, &d),
+            "y sin ventana, el patron sigue ahi · la ventana es lo que "
+            "distingue una rafaga de uso normal");
+    }
+
+    grp("8 · un grafo INCOMPLETO no puede sostener un «no hay nada»");
+    {
+        reset(11);
+        dave_prov_install(&PROV, 11, 11);
+        /* Se desborda el anillo a proposito. */
+        dave_handle_t h = 0;
+        open_file("z.txt", 2, &h);
+        memcpy(gm + (BUF - GBASE), "x", 1);
+        for (int i = 0; i < DAVE_PROV_RING + 50; ++i) wr(h, 0, 1);
+        dave_prov_install(NULL, 0, 0);
+        dave_detect_t d;
+        (void)dave_detect_mass_encrypt(&PROV, 0, 5, &d);
+        chk(PROV.dropped_events > 0, "el anillo descarto");
+        chk(!d.graph_complete,
+            "y el resultado lo DICE · fundir «no paso» con «no lo vi» "
+            "convierte una perdida de telemetria en una afirmacion de inocencia");
+        chk(d.dropped == PROV.dropped_events, "con el numero exacto");
+        char line[256];
+        dave_detect_render(&d, line, sizeof(line));
+        chk(strstr(line, "INCOMPLETO") != NULL, "y la linea del operador tambien");
+    }
+
+    {
+        size_t cov[4];
+        dave_nt_coverage(cov);
+        printf("      cobertura · sin soporte=%zu stub=%zu parcial=%zu impl=%zu\n",
+               cov[0], cov[1], cov[2], cov[3]);
+    }
+    printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
+    return fails ? 1 : 0;
+}

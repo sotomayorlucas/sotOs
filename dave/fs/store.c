@@ -1,0 +1,160 @@
+/*
+ * daVE · almacen de archivos · el porque esta en store.h.
+ */
+#include "store.h"
+#include <string.h>
+
+static uint64_t pack_id(int slot, uint32_t gen)
+{ return ((uint64_t)gen << 32) | (uint64_t)(slot + 1); }
+static int id_slot(uint64_t id) { return (int)(id & 0xFFFFFFFFu) - 1; }
+static uint32_t id_gen(uint64_t id) { return (uint32_t)(id >> 32); }
+
+void dave_fs_init(dave_fs_t *s)
+{ if (s) memset(s, 0, sizeof(*s)); }
+
+void dave_fs_basename(const char *path, char *out, size_t cap)
+{
+    out[0] = 0;
+    if (!path) return;
+    const char *p = path, *last = path;
+    for (; *p; ++p)
+        if (*p == '\\' || *p == '/') last = p + 1;
+    size_t n = strlen(last);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, last, n);
+    out[n] = 0;
+}
+
+dave_fs_file_t *dave_fs_open(dave_fs_t *s, const char *name)
+{
+    if (!s || !name || !name[0]) return NULL;
+    for (int i = 0; i < DAVE_FS_MAX_FILES; ++i)
+        if (s->f[i].in_use && !s->f[i].deleted &&
+            strncmp(s->f[i].name, name, DAVE_FS_NAME_MAX) == 0)
+            return &s->f[i];
+    return NULL;
+}
+
+dave_fs_file_t *dave_fs_create(dave_fs_t *s, const char *name, int *existed)
+{
+    if (existed) *existed = 0;
+    if (!s || !name || !name[0]) return NULL;
+
+    dave_fs_file_t *have = dave_fs_open(s, name);
+    if (have) { if (existed) *existed = 1; return have; }
+
+    for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
+        if (s->f[i].in_use) continue;
+        uint32_t g = ++s->gen[i];
+        memset(&s->f[i], 0, sizeof(s->f[i]));
+        s->f[i].in_use = 1;
+        s->f[i].generation = g;
+        s->f[i].obj_id = pack_id(i, g);
+        size_t n = strlen(name);
+        if (n >= DAVE_FS_NAME_MAX) n = DAVE_FS_NAME_MAX - 1;
+        memcpy(s->f[i].name, name, n);
+        s->f[i].name[n] = 0;
+        s->n_live++;
+        return &s->f[i];
+    }
+    s->n_exhausted++;
+    return NULL;
+}
+
+dave_fs_file_t *dave_fs_by_id(dave_fs_t *s, uint64_t obj_id)
+{
+    if (!s || obj_id == 0) return NULL;
+    int i = id_slot(obj_id);
+    if (i < 0 || i >= DAVE_FS_MAX_FILES) return NULL;
+    if (!s->f[i].in_use) return NULL;
+    if (s->f[i].generation != id_gen(obj_id)) return NULL;
+    return &s->f[i];
+}
+
+uint32_t dave_fs_read(dave_fs_file_t *f, uint64_t off, void *dst, uint32_t n)
+{
+    if (!f || !dst || f->deleted) return 0;
+    if (off >= f->size) return 0;
+    uint64_t avail = f->size - off;
+    if (n > avail) n = (uint32_t)avail;
+    memcpy(dst, f->data + off, n);
+    f->n_reads++;
+    f->bytes_read += n;
+    return n;
+}
+
+uint32_t dave_fs_write(dave_fs_file_t *f, uint64_t off, const void *src, uint32_t n)
+{
+    if (!f || !src || f->deleted) return 0;
+    if (off >= DAVE_FS_MAX_BYTES) return 0;
+    uint64_t room = DAVE_FS_MAX_BYTES - off;
+    if (n > room) n = (uint32_t)room;
+    memcpy(f->data + off, src, n);
+    if (off + n > f->size) f->size = (uint32_t)(off + n);
+    f->n_writes++;
+    f->bytes_written += n;
+    return n;
+}
+
+int dave_fs_rename(dave_fs_t *s, dave_fs_file_t *f, const char *newname)
+{
+    if (!s || !f || !newname || !newname[0] || f->deleted) return 0;
+    /* El destino no puede existir ya · pisarlo en silencio haria desaparecer
+     * un archivo sin que ningun evento lo diga. */
+    if (dave_fs_open(s, newname)) return 0;
+    size_t n = strlen(newname);
+    if (n >= DAVE_FS_NAME_MAX) n = DAVE_FS_NAME_MAX - 1;
+    memset(f->name, 0, sizeof(f->name));
+    memcpy(f->name, newname, n);
+    f->n_renames++;
+    /* El obj_id NO cambia · el archivo renombrado es EL MISMO objeto, y de eso
+     * depende que el grafo vea «leer X, escribir X, renombrar X» como una
+     * cadena y no como tres hechos sueltos. */
+    return 1;
+}
+
+void dave_fs_delete(dave_fs_t *s, dave_fs_file_t *f)
+{
+    if (!s || !f || f->deleted) return;
+    f->deleted = 1;
+    f->size = 0;
+    if (s->n_live) s->n_live--;
+    s->n_deleted++;
+    /* El contenido se borra, el NOMBRE y el ID se quedan · la lapida es lo que
+     * hace que abrirlo despues diga "no existe" en vez de crearlo, y lo que
+     * deja contar cuantos archivos desaparecieron. */
+    memset(f->data, 0, sizeof(f->data));
+}
+
+int dave_fs_next(const dave_fs_t *s, int from)
+{
+    if (!s) return -1;
+    for (int i = from; i < DAVE_FS_MAX_FILES; ++i)
+        if (s->f[i].in_use && !s->f[i].deleted) return i;
+    return -1;
+}
+
+int dave_fs_check(const dave_fs_t *s)
+{
+    if (!s) return 0;
+    uint32_t live = 0;
+    for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
+        const dave_fs_file_t *a = &s->f[i];
+        if (!a->in_use) continue;
+        if (a->size > DAVE_FS_MAX_BYTES) return 0;
+        if (a->obj_id == 0) return 0;
+        if (!a->deleted) {
+            live++;
+            if (!a->name[0]) return 0;
+        }
+        for (int j = i + 1; j < DAVE_FS_MAX_FILES; ++j) {
+            const dave_fs_file_t *b = &s->f[j];
+            if (!b->in_use) continue;
+            if (a->obj_id == b->obj_id) return 0;          /* ids repetidos */
+            if (!a->deleted && !b->deleted &&
+                strncmp(a->name, b->name, DAVE_FS_NAME_MAX) == 0)
+                return 0;                                   /* nombres repetidos */
+        }
+    }
+    return live == s->n_live;
+}

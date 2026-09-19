@@ -1,0 +1,367 @@
+/*
+ * daVE · Nt* de archivos · Hito 4 (la parte de archivos)
+ *
+ * Es lo que hace falta para el CRITERIO GLOBAL del goal: una muestra que cifra
+ * archivos necesita archivos que abrir, leer, sobreescribir y renombrar — y
+ * cada uno de esos pasos tiene que dejar su arista en el grafo.
+ *
+ * LO QUE ESTA Y LO QUE NO
+ *
+ * Esta: abrir con disposicion, leer, escribir, renombrar, borrar, enumerar un
+ * directorio.  No esta el Object Manager — el namespace NT como arbol de STOs
+ * con directorios y enlaces es el resto del Hito 4.  Aqui los caminos se
+ * normalizan a la ultima componente, y esta dicho: fingir un arbol haria que
+ * dos archivos de directorios distintos con el mismo nombre colapsen en uno,
+ * que es peor que no tener directorios.
+ *
+ * CONSTANTES VERIFICADAS
+ *
+ *   FILE_SUPERSEDE=0 · FILE_OPEN=1 · FILE_CREATE=2 · FILE_OPEN_IF=3 ·
+ *   FILE_OVERWRITE=4 · FILE_OVERWRITE_IF=5           (um/winternl.h:989)
+ *   FILE_SUPERSEDED=0 · FILE_OPENED=1 · FILE_CREATED=2 ·
+ *   FILE_OVERWRITTEN=3                                (um/winternl.h:1039)
+ *   FileDirectoryInformation = 1                      (um/winternl.h:349)
+ *   FILE_DIRECTORY_INFORMATION · cabecera de 64 B     (ddk/ntifs.h:2941)
+ *   FILE_RENAME_INFORMATION · nombre en +20           (ddk/ntifs.h:3125)
+ *
+ * FileRenameInformation (10) y FileDispositionInformation (13) NO estan en las
+ * cabeceras de este disco · llevan su marca.
+ */
+#include "../fs/store.h"
+#include "io.h"
+#include "../nt_table.h"
+#include <string.h>
+
+/* um/winternl.h:989 */
+#define DAVE_FILE_SUPERSEDE     0u
+#define DAVE_FILE_OPEN          1u
+#define DAVE_FILE_CREATE        2u
+#define DAVE_FILE_OPEN_IF       3u
+#define DAVE_FILE_OVERWRITE     4u
+#define DAVE_FILE_OVERWRITE_IF  5u
+/* um/winternl.h:1039 · lo que va en IoStatusBlock.Information */
+#define DAVE_FILE_SUPERSEDED    0u
+#define DAVE_FILE_OPENED        1u
+#define DAVE_FILE_CREATED       2u
+#define DAVE_FILE_OVERWRITTEN   3u
+/* um/winternl.h:349 */
+#define DAVE_FileDirectoryInformation 1
+/* SIN VERIFICAR en este disco · no estan en winternl.h ni en el ntifs.h de
+ * mingw.  Si alguno fuera otro, la operacion se rechaza con
+ * INVALID_INFO_CLASS y se cuenta · no se ejecuta la equivocada. */
+#define DAVE_FileRenameInformation      10
+#define DAVE_FileDispositionInformation 13
+
+#define DAVE_STATUS_OBJECT_NAME_COLLISION 0xC0000035u
+#define DAVE_STATUS_END_OF_FILE           0xC0000011u
+#define DAVE_STATUS_NO_MORE_FILES         0x80000006u
+
+static uint16_t id_of(const char *n)
+{ const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }
+
+static void file_prov(dave_io_ctx_t *c, uint8_t pred, const char *name,
+                      uint64_t obj_id, uint64_t cap, uint32_t st, uint64_t extra)
+{
+    if (!c->prov) return;
+    dave_prov_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.subj_pid = c->pid; ev.subj_tid = c->tid;
+    ev.nt_id = id_of(name);
+    ev.pred = pred;
+    /* El OBJETO es el id del archivo, NO el handle · un handle es un nombre
+     * local y efimero, y el grafo tiene que poder decir «este proceso leyo y
+     * despues sobreescribio EL MISMO archivo» aunque lo abriera dos veces. */
+    ev.objkind = DAVE_OBJK_STO;
+    ev.object = obj_id;
+    ev.status = st;
+    ev.extra = extra;
+    ev.capset = cap ? dave_prov_capset(c->prov, &cap, 1) : DAVE_CAPSET_NONE;
+    ev.timestamp = c->prov->next_seq;
+    dave_prov_emit(c->prov, &ev);
+}
+
+/* Lee un nombre de OBJECT_ATTRIBUTES · mismo layout verificado que en sync.c.
+ * Vive aqui otra vez a proposito NO: se comparte.  Ver dave_nt_read_oa_name. */
+extern int dave_nt_read_oa_name(dave_io_ctx_t *c, uint64_t oa, char *out, size_t cap);
+
+static uint32_t iosb2(dave_io_ctx_t *c, uint64_t iosb, uint32_t st, uint64_t info)
+{
+    if (!iosb) return DAVE_STATUS_SUCCESS;
+    if (c->mem.write(c->mem.user, iosb, &st, 4) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.write(c->mem.user, iosb + 8, &info, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
+ *              AllocationSize, FileAttributes, ShareAccess, CreateDisposition,
+ *              CreateOptions, EaBuffer, EaLength) */
+static uint32_t nt_create_file(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    char path[DAVE_FS_NAME_MAX], name[DAVE_FS_NAME_MAX];
+    if (dave_nt_read_oa_name(c, args[2], path, sizeof(path)) < 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    dave_fs_basename(path, name, sizeof(name));
+    if (!name[0]) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+
+    uint32_t disp = (uint32_t)args[7];
+    dave_fs_file_t *f = dave_fs_open(c->fs, name);
+    uint64_t info = 0;
+
+    switch (disp) {
+    case DAVE_FILE_OPEN:
+        if (!f) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+        info = DAVE_FILE_OPENED;
+        break;
+    case DAVE_FILE_CREATE:
+        /* CREATE exige que NO exista · devolver el que hay seria pisar un
+         * archivo del usuario sin que ningun evento lo diga. */
+        if (f) return DAVE_STATUS_OBJECT_NAME_COLLISION;
+        f = dave_fs_create(c->fs, name, NULL);
+        info = DAVE_FILE_CREATED;
+        break;
+    case DAVE_FILE_OPEN_IF:
+        if (f) info = DAVE_FILE_OPENED;
+        else { f = dave_fs_create(c->fs, name, NULL); info = DAVE_FILE_CREATED; }
+        break;
+    case DAVE_FILE_OVERWRITE:
+        if (!f) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+        f->size = 0; info = DAVE_FILE_OVERWRITTEN;
+        break;
+    case DAVE_FILE_OVERWRITE_IF:
+    case DAVE_FILE_SUPERSEDE:
+        if (f) { f->size = 0; info = (disp == DAVE_FILE_SUPERSEDE)
+                                     ? DAVE_FILE_SUPERSEDED : DAVE_FILE_OVERWRITTEN; }
+        else { f = dave_fs_create(c->fs, name, NULL); info = DAVE_FILE_CREATED; }
+        break;
+    default:
+        return DAVE_STATUS_INVALID_PARAMETER;
+    }
+    if (!f) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+
+    dave_handle_t h = 0;
+    uint32_t st = dave_ht_create(c->ht, DAVE_OBJ_FILE, f->obj_id, f->obj_id,
+                                 (dave_access_t)args[1], 0, &h);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    if (c->mem.write(c->mem.user, args[0], &h, sizeof(h)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    st = iosb2(c, args[3], DAVE_STATUS_SUCCESS, info);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    file_prov(c, (info == DAVE_FILE_CREATED) ? DAVE_PRED_CREATE : DAVE_PRED_OPEN,
+              "NtCreateFile", f->obj_id, f->obj_id, DAVE_STATUS_SUCCESS, info);
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer,
+ *            Length, ByteOffset, Key) */
+static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (args[1] || args[2]) return DAVE_STATUS_NOT_IMPLEMENTED;   /* Event/APC · Hito 3 */
+
+    dave_handle_t h = (dave_handle_t)args[0];
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, h);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    if (e->type != DAVE_OBJ_FILE) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+    uint32_t st = dave_ht_check_access(c->ht, h, DAVE_FILE_READ_DATA);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    dave_fs_file_t *f = dave_fs_by_id(c->fs, e->obj_id);
+    if (!f) return DAVE_STATUS_INVALID_HANDLE;
+
+    uint64_t off = 0;
+    if (args[7] && c->mem.read(c->mem.user, args[7], &off, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint32_t len = (uint32_t)args[6];
+    if (len > DAVE_FS_MAX_BYTES) len = DAVE_FS_MAX_BYTES;
+    static uint8_t tmp[DAVE_FS_MAX_BYTES];
+    uint32_t got = dave_fs_read(f, off, tmp, len);
+    if (got == 0 && len > 0) {
+        (void)iosb2(c, args[4], DAVE_STATUS_END_OF_FILE, 0);
+        return DAVE_STATUS_END_OF_FILE;
+    }
+    if (got && c->mem.write(c->mem.user, args[5], tmp, got) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    st = iosb2(c, args[4], DAVE_STATUS_SUCCESS, got);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    file_prov(c, DAVE_PRED_READ, "NtReadFile", f->obj_id, e->cap,
+              DAVE_STATUS_SUCCESS, got);
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* La escritura a un archivo · la llama io.c cuando el handle no es la consola.
+ * UNA sola NtWriteFile, dos respaldos: tener dos entradas en la tabla para la
+ * misma funcion de NT seria mentir sobre la superficie. */
+uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
+                         const uint64_t *args)
+{
+    dave_fs_file_t *f = dave_fs_by_id(c->fs, e->obj_id);
+    if (!f) return DAVE_STATUS_INVALID_HANDLE;
+
+    uint64_t off = 0;
+    if (args[7] && c->mem.read(c->mem.user, args[7], &off, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint32_t len = (uint32_t)args[6];
+    if (len > DAVE_FS_MAX_BYTES) len = DAVE_FS_MAX_BYTES;
+    static uint8_t tmp[DAVE_FS_MAX_BYTES];
+    if (len && c->mem.read(c->mem.user, args[5], tmp, len) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint32_t put = dave_fs_write(f, off, tmp, len);
+    uint32_t st = iosb2(c, args[4], DAVE_STATUS_SUCCESS, put);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    file_prov(c, DAVE_PRED_WRITE, "NtWriteFile", f->obj_id, e->cap,
+              DAVE_STATUS_SUCCESS, put);
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtSetInformationFile(FileHandle, IoStatusBlock, FileInformation, Length,
+ *                      FileInformationClass) */
+static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    dave_handle_t h = (dave_handle_t)args[0];
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, h);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    if (e->type != DAVE_OBJ_FILE) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+    dave_fs_file_t *f = dave_fs_by_id(c->fs, e->obj_id);
+    if (!f) return DAVE_STATUS_INVALID_HANDLE;
+
+    switch ((uint32_t)args[4]) {
+    case DAVE_FileRenameInformation: {
+        /* FILE_RENAME_INFORMATION · ddk/ntifs.h:3125 · en x64:
+         *   ReplaceIfExists(1) pad(7) RootDirectory(8)@8 FileNameLength(4)@16
+         *   FileName@20, en UTF-16 y con el largo en BYTES. */
+        if (args[3] < 20) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        uint32_t nlen = 0;
+        if (c->mem.read(c->mem.user, args[2] + 16, &nlen, 4) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        size_t chars = nlen / 2;
+        if (chars == 0 || chars >= DAVE_FS_NAME_MAX) return DAVE_STATUS_INVALID_PARAMETER;
+        char path[DAVE_FS_NAME_MAX];
+        for (size_t i = 0; i < chars; ++i) {
+            uint16_t wc = 0;
+            if (c->mem.read(c->mem.user, args[2] + 20 + i * 2, &wc, 2) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+            path[i] = (wc < 0x80) ? (char)wc : '?';
+        }
+        path[chars] = 0;
+        char name[DAVE_FS_NAME_MAX];
+        dave_fs_basename(path, name, sizeof(name));
+        uint64_t oid = f->obj_id;
+        if (!dave_fs_rename(c->fs, f, name))
+            return DAVE_STATUS_OBJECT_NAME_COLLISION;
+        (void)iosb2(c, args[1], DAVE_STATUS_SUCCESS, 0);
+        /* El id NO cambia · por eso el evento habla del MISMO objeto, y el
+         * grafo puede encadenar leer→escribir→renombrar sobre un solo nodo. */
+        file_prov(c, DAVE_PRED_DUPLICATE, "NtSetInformationFile", oid, e->cap,
+                  DAVE_STATUS_SUCCESS, chars);
+        return DAVE_STATUS_SUCCESS;
+    }
+    case DAVE_FileDispositionInformation: {
+        /* FILE_DISPOSITION_INFORMATION · un BOOLEAN DeleteFile. */
+        if (args[3] < 1) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        uint8_t del = 0;
+        if (c->mem.read(c->mem.user, args[2], &del, 1) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        if (!del) return DAVE_STATUS_SUCCESS;
+        uint64_t oid = f->obj_id;
+        dave_fs_delete(c->fs, f);
+        (void)iosb2(c, args[1], DAVE_STATUS_SUCCESS, 0);
+        file_prov(c, DAVE_PRED_DELETE, "NtSetInformationFile", oid, e->cap,
+                  DAVE_STATUS_SUCCESS, 0);
+        return DAVE_STATUS_SUCCESS;
+    }
+    default:
+        c->n_info_unmodeled++;
+        return DAVE_STATUS_INVALID_INFO_CLASS;
+    }
+}
+
+/* NtQueryDirectoryFile(FileHandle, Event, ApcRoutine, ApcContext,
+ *                      IoStatusBlock, FileInformation, Length,
+ *                      FileInformationClass, ReturnSingleEntry, FileName,
+ *                      RestartScan)
+ *
+ * FILE_DIRECTORY_INFORMATION · ddk/ntifs.h:2941 · cabecera de 64 bytes y el
+ * nombre en UTF-16 detras.  `NextEntryOffset` 0 marca la ultima entrada. */
+#define DAVE_FDI_HDR 64
+static uint32_t nt_query_dir(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (args[1] || args[2]) return DAVE_STATUS_NOT_IMPLEMENTED;
+    if (args[7] != DAVE_FileDirectoryInformation) {
+        c->n_info_unmodeled++;
+        return DAVE_STATUS_INVALID_INFO_CLASS;
+    }
+
+    /* El cursor vive en la ENTRADA DE HANDLE, no en el almacen · dos handles
+     * al mismo directorio enumeran por separado, que es lo que hace NT.  Un
+     * cursor global haria que dos enumeraciones simultaneas se coman entradas
+     * la una a la otra, y el sintoma seria "a veces faltan archivos". */
+    dave_handle_t h = (dave_handle_t)args[0];
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, h);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    if (args[10]) dave_ht_set_cursor(c->ht, h, 0);      /* RestartScan */
+    int from = (int)dave_ht_get_cursor(c->ht, h);
+
+    int i = dave_fs_next(c->fs, from);
+    if (i < 0) {
+        (void)iosb2(c, args[4], DAVE_STATUS_NO_MORE_FILES, 0);
+        return DAVE_STATUS_NO_MORE_FILES;
+    }
+    const dave_fs_file_t *f = &c->fs->f[i];
+    size_t nlen = strlen(f->name);
+    uint64_t need = DAVE_FDI_HDR + nlen * 2;
+    if (args[6] < need) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+
+    uint8_t hdr[DAVE_FDI_HDR];
+    memset(hdr, 0, sizeof(hdr));
+    { uint32_t z = 0;  memcpy(hdr + 0, &z, 4); }          /* NextEntryOffset */
+    { uint32_t ix = (uint32_t)i; memcpy(hdr + 4, &ix, 4); }
+    { uint64_t sz = f->size; memcpy(hdr + 40, &sz, 8); }  /* EndOfFile */
+    { uint64_t al = f->size; memcpy(hdr + 48, &al, 8); }  /* AllocationSize */
+    { uint32_t at = 0x80;    memcpy(hdr + 56, &at, 4); }  /* FILE_ATTRIBUTE_NORMAL */
+    { uint32_t nl = (uint32_t)(nlen * 2); memcpy(hdr + 60, &nl, 4); }
+    if (c->mem.write(c->mem.user, args[5], hdr, sizeof(hdr)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    for (size_t k = 0; k < nlen; ++k) {
+        uint16_t wc = (uint16_t)(unsigned char)f->name[k];
+        if (c->mem.write(c->mem.user, args[5] + DAVE_FDI_HDR + k * 2, &wc, 2) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    dave_ht_set_cursor(c->ht, h, (uint32_t)(i + 1));
+    (void)iosb2(c, args[4], DAVE_STATUS_SUCCESS, need);
+    return DAVE_STATUS_SUCCESS;
+}
+
+int dave_file_register(void)
+{
+    static const struct { const char *n; dave_nt_handler_t f; } m[] = {
+        { "NtCreateFile",          nt_create_file },
+        { "NtReadFile",            nt_read_file },
+        { "NtSetInformationFile",  nt_set_info_file },
+        { "NtQueryDirectoryFile",  nt_query_dir },
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {
+        uint16_t id = id_of(m[i].n);
+        if (id == DAVE_NT_ID_NONE) continue;
+        if (dave_nt_register(id, m[i].f)) n++;
+    }
+    return n;
+}

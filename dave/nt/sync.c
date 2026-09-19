@@ -71,7 +71,7 @@ static uint16_t id_of(const char *n)
  * caracteres fuera de ASCII se marca truncado en vez de convertirse a la
  * brava: dos nombres distintos que colapsan al mismo harian que una muestra
  * encuentre un mutex que no es el suyo. */
-static int read_object_name(dave_io_ctx_t *c, uint64_t oa, char *out, size_t cap)
+int dave_nt_read_oa_name(dave_io_ctx_t *c, uint64_t oa, char *out, size_t cap)
 {
     out[0] = 0;
     if (!oa) return 0;                      /* sin atributos · anonimo */
@@ -109,7 +109,7 @@ static uint32_t create_common(dave_io_ctx_t *c, const uint64_t *args,
                               dave_nt_obj_t **out_obj)
 {
     char name[DAVE_NT_OBJ_NAME_MAX];
-    if (read_object_name(c, args[2], name, sizeof(name)) < 0)
+    if (dave_nt_read_oa_name(c, args[2], name, sizeof(name)) < 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
 
     int existed = 0;
@@ -149,7 +149,7 @@ static uint32_t open_common(dave_io_ctx_t *c, const uint64_t *args,
                             dave_obj_type_t type)
 {
     char name[DAVE_NT_OBJ_NAME_MAX];
-    if (read_object_name(c, args[2], name, sizeof(name)) < 0)
+    if (dave_nt_read_oa_name(c, args[2], name, sizeof(name)) < 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     if (!name[0]) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
 

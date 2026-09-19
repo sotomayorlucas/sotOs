@@ -58,8 +58,6 @@
 #define DAVE_STATUS_PENDING            0x00000103u
 #define DAVE_STATUS_MUTANT_NOT_OWNED   0xC0000046u
 #define DAVE_STATUS_SEMAPHORE_LIMIT_EXCEEDED 0xC0000047u
-#define DAVE_STATUS_OBJECT_NAME_EXISTS 0x40000000u   /* exito CON informacion */
-#define DAVE_STATUS_OBJECT_NAME_NOT_FOUND 0xC0000034u
 
 typedef struct {
     int             in_use;
