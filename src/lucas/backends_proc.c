@@ -743,9 +743,36 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
     if (strcmp(path, "/self/statm") == 0) {
         int rc = alloc_handle(1, &h);
         if (rc) return rc;
-        const char s[] = "1280 612 110 5 0 60 0\n";
-        memcpy(h->buf, s, sizeof(s));
-        h->buf_len = sizeof(s) - 1;
+        /* SALE DE LA MISMA CONTABILIDAD QUE /self/status · no de un literal.
+         *
+         * Era la cadena fija "1280 612 110 5 0 60 0", o sea 1280 paginas =
+         * 5 MiB de VmSize, SIEMPRE, midiera lo que midiera el proceso.  Y
+         * VmSize tambien lo publica /self/status, que SI se habia unificado
+         * con vma_table_total.  Dos registros para un mismo hecho, y uno era
+         * una constante — el defecto de siempre.
+         *
+         * No es cosmetico: MMapTest.ExceedLimitAS LEE ESTE ARCHIVO
+         * (VirtualMemorySize() abre /proc/self/statm, no status), fija
+         * RLIMIT_AS en lo leido + 20 MiB, y despues mmapea 200 MiB esperando
+         * ENOMEM.  Con el literal, el test acotaba el proceso a 25 MiB
+         * mientras lucas_as_would_exceed medía 577 MB por otro lado: el
+         * limite y la regla que lo aplica usaban REGLAS DISTINTAS, y por eso
+         * aplicarlo tumbaba 84 casos (fr41 y fr43).  El diagnostico anotado
+         * entonces —"si el numero que lee no es el que se aplica, el
+         * resultado es arbitrario"— era correcto; lo que faltaba era ver que
+         * el numero que lee sale de ACA.
+         *
+         * Campos (en paginas): size resident shared text lib data dt. */
+        proc_state_t *ps = (proc_state_t *)backend;
+        struct lucas_state *st = proc_caller_st(ps);
+        struct truth_process tp; truth_get_process(st, &tp);
+        unsigned long size_pg = tp.vm_size_kb / 4;
+        unsigned long res_pg  = tp.vm_rss_kb  / 4;
+        unsigned long text_pg = 110;                      /* .text del ELF */
+        unsigned long data_pg = (size_pg > text_pg) ? (size_pg - text_pg) : 0;
+        int n = snprintf(h->buf, sizeof(h->buf), "%lu %lu %lu %lu 0 %lu 0\n",
+                         size_pg, res_pg, res_pg / 5, text_pg, data_pg);
+        h->buf_len = (n > 0 && n < (int)sizeof(h->buf)) ? (size_t)n : 0;
         *out_handle = h;
         return 0;
     }

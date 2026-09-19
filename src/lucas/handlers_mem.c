@@ -372,8 +372,48 @@ static int lucas_as_would_exceed(lucas_state_t *st, uint64_t length)
      *
      * El limite se SIGUE guardando y getrlimit reporta lo que el proceso pidio.
      * Lo unico que no pasa es el rechazo. */
-    (void)st; (void)length;
-    return 0;
+    /* REACTIVADA en fr63, con la causa raiz encontrada.
+     *
+     * El numero que el test LEE y el que se APLICA salian de lugares
+     * distintos: VirtualMemorySize() abre /proc/self/statm, y statm era una
+     * CADENA FIJA ("1280 612 110 5 0 60 0" = 5 MiB de VmSize, siempre),
+     * mientras /proc/self/status si se habia unificado con vma_table_total.
+     * Por eso el test acotaba el proceso a 25 MiB mientras esta funcion medía
+     * 577 MB: no eran dos mediciones distintas del mismo espacio, eran dos
+     * REGLAS distintas.  El diagnostico de fr43 —"si el numero que lee no es
+     * el que se aplica, el resultado es arbitrario"— era correcto; lo que
+     * faltaba era ver que el numero que lee sale de statm.
+     *
+     * Arreglado eso (backends_proc.c), los dos lados leen vma_table_total y el
+     * limite queda medido con la misma regla que lo aplica.
+     *
+     * Si esto vuelve a tumbar la corrida, el diagnostico de abajo imprime las
+     * ENTRADAS de la tabla —no el total—, que es exactamente lo que fr43 dejo
+     * anotado como el paso siguiente y lo que faltaba para no intentarlo a
+     * ciegas una tercera vez. */
+    if (!st || st->rlim_as_cur == 0) return 0;      /* sin limite */
+    const uint64_t in_use = vma_table_total(&st->vmas);
+    if (in_use + length <= st->rlim_as_cur) return 0;
+
+    printf("[mmap] pid=%d RLIMIT_AS %lu · en uso %lu + %lu · -ENOMEM\n",
+           st->synthetic_pid, (unsigned long)st->rlim_as_cur,
+           (unsigned long)in_use, (unsigned long)length);
+    /* Las ENTRADAS, no el total · acotado a las 12 mas grandes para no inundar
+     * el serial si la tabla esta llena. */
+    {
+        int shown = 0;
+        for (int i = 0; i < VMA_TABLE_MAX && shown < 12; ++i) {
+            const vma_entry_t *v = &st->vmas.e[i];
+            if (v->end == 0) continue;
+            printf("[mmap]   vma[%d] 0x%lx..0x%lx (%lu KiB) prot=%d\n", i,
+                   (unsigned long)v->start, (unsigned long)v->end,
+                   (unsigned long)((v->end - v->start) / 1024), v->prot);
+            shown++;
+        }
+        printf("[mmap]   total %d entradas · %lu KiB\n",
+               vma_table_count(&st->vmas), (unsigned long)(in_use / 1024));
+    }
+    return 1;
 }
 
 /* Soltar las reservas que [start, end) deja sin sentido.
