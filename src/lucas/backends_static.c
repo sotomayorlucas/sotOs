@@ -274,6 +274,19 @@ static const static_entry_t alpine_entries[] = {
      * console and a guest `ls /` (tmp is also the writable sotfs mount). */
     ENTRY("/tmp",                "",                 LX_S_IFDIR | 01777, LX_DT_DIR),
     ENTRY("/dev",                "",                 LX_S_IFDIR | 0755,  LX_DT_DIR),
+    /* Los nodos de /dev que sotOs SI sirve, listados para que `ls /dev` los
+     * vea.  open() los venia sintetizando por nombre uno por uno, asi que
+     * existian para quien ya sabia como se llamaban y no existian para quien
+     * miraba el directorio — y un /dev VACIO es de las huellas mas baratas de
+     * leer.  (gVisor: ReaddirTest.Bug24096713Dev solo pide que no este
+     * vacio.) */
+    ENTRY("/dev/null",           "",                 LX_S_IFCHR | 0666,  LX_DT_CHR),
+    ENTRY("/dev/zero",           "",                 LX_S_IFCHR | 0666,  LX_DT_CHR),
+    ENTRY("/dev/full",           "",                 LX_S_IFCHR | 0666,  LX_DT_CHR),
+    ENTRY("/dev/random",         "",                 LX_S_IFCHR | 0666,  LX_DT_CHR),
+    ENTRY("/dev/urandom",        "",                 LX_S_IFCHR | 0666,  LX_DT_CHR),
+    ENTRY("/dev/tty",            "",                 LX_S_IFCHR | 0666,  LX_DT_CHR),
+    ENTRY("/dev/shm",            "",                 LX_S_IFDIR | 01777, LX_DT_DIR),
     ENTRY("/var",                "",                 LX_S_IFDIR | 0755,  LX_DT_DIR),
     ENTRY("/run",                "",                 LX_S_IFDIR | 0755,  LX_DT_DIR),
     ENTRY("/mnt",                "",                 LX_S_IFDIR | 0755,  LX_DT_DIR),

@@ -165,7 +165,17 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
     const int O_EXCL  = 0x80;
 
     const char *name = normalise_name(path);
-    if (!name) return -22;                     /* -EINVAL */
+    if (!name) {
+        /* "/dev/shm" A SECAS es un DIRECTORIO y se puede abrir como tal ·
+         * op_stat ya lo anunciaba asi, pero open contestaba EINVAL, que es la
+         * clase de desacuerdo que hace que un programa crea que el directorio
+         * existe y no pueda entrar.  Sin handle: es solo un nombre que se
+         * puede abrir para fstat/fstatfs.
+         * (gVisor: FstatfsTest.InternalDevShm abre /dev/shm y le hace
+         *  fstatfs.) */
+        *out_handle = NULL;
+        return 0;
+    }
     if (strlen(name) > LUCAS_SHM_NAME_MAX) return -36;  /* -ENAMETOOLONG */
 
     /* Caller state needed for vka_alloc_frame on first-create. */
