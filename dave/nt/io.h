@@ -372,6 +372,10 @@ int dave_thread_register(void);
 struct dave_nt_obj;
 uint32_t dave_thread_died(dave_io_ctx_t *c, struct dave_nt_obj *o, uint32_t status);
 
+/* El proceso muere · sus hilos mueren con el.  La llama el teardown de la
+ * caja, que es el unico sitio por donde pasa toda la destruccion. */
+int dave_threads_reap_process(dave_io_ctx_t *c);
+
 /* Crea un objeto CON NOMBRE y le ata un handle · `args` en el layout de
  * NtCreate* (handle-out, access, OBJECT_ATTRIBUTES).  Vive en sync.c y la usan
  * tambien las secciones: dos copias se separarian justo donde importa. */

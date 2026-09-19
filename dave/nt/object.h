@@ -89,6 +89,21 @@ typedef struct dave_nt_obj {
      * `thr_start` es la direccion donde ARRANCO.  Se guarda porque es el dato
      * con el que se ve una inyeccion: un hilo que empieza fuera de todo
      * modulo mapeado. */
+    /* DE QUE PROCESO ES.
+     *
+     * El almacen de objetos es de la MAQUINA a proposito: un evento o un
+     * mutex CON NOMBRE existe para todos, y que una segunda caja vea el que
+     * dejo la primera es justo lo que hace observable a un ransomware.
+     *
+     * Un hilo no.  Un hilo pertenece a su proceso, y cuando el proceso muere
+     * sus hilos mueren con el — arrastrando sus mutants a ABANDONADO, que es
+     * medio punto de todo esto.
+     *
+     * Sin este campo los hilos sobrevivian a su caja, y no fallaba: hacia
+     * PASAR tres aserciones de `NtOpenThread` en el binario SIGUIENTE, que
+     * encontraba un hilo de la corrida anterior.  Un falso verde, que es
+     * peor que un rojo. */
+    uint64_t        thr_owner_pid;
     uint64_t        thr_tid;
     uint64_t        thr_start;
     uint64_t        thr_param;

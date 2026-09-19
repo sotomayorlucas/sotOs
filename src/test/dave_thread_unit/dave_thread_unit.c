@@ -314,6 +314,38 @@ int main(void)
         put64(CID + 8, 0xDEAD);
         chk(ntN("NtOpenThread", a) == DAVE_STATUS_OBJECT_NAME_NOT_FOUND,
             "un tid que no existe: NOT_FOUND");
+
+        /* Y UN HILO DE OTRO PROCESO TAMPOCO.
+         *
+         * El almacen de objetos es de la MAQUINA a proposito —un mutex con
+         * nombre existe para todos— pero un hilo es de su proceso.  Sin esta
+         * regla los hilos sobrevivian a su caja y hacian PASAR tres
+         * aserciones de NtOpenThread en el binario siguiente, que encontraba
+         * un hilo de la corrida anterior.  Un falso verde, que es peor que
+         * un rojo: lo descubri porque cambie el ORDEN de las corridas. */
+        t->thr_owner_pid = 0x9999;           /* ahora es de otro proceso */
+        put64(CID + 8, t->thr_tid);
+        chk(ntN("NtOpenThread", a) == DAVE_STATUS_OBJECT_NAME_NOT_FOUND,
+            "un hilo de OTRO proceso no se encuentra");
+    }
+
+    grp("9 · el PROCESO muere · sus hilos mueren con el");
+    {
+        reset();
+        dave_nt_obj_t *m = dave_objs_create(&OBJS, DAVE_OBJ_MUTANT, "lock", 0);
+        uint32_t h = mk_thread(MODBASE, 0, 0);
+        dave_nt_obj_t *t = dave_objs_by_id(&OBJS, dave_ht_lookup(&HT, h)->obj_id);
+        m->owner_tid = t->thr_tid;
+        chk(tb_running() == 1, "el hilo corre");
+
+        chk(dave_threads_reap_process(&C) == 1, "muere un hilo con la caja");
+        chk(tb_running() == 0, "y se para de verdad");
+        chk(m->abandoned == 1,
+            "Y SU MUTEX QUEDA ABANDONADO · es como una muestra se entera de "
+            "que la copia anterior se murio a medias");
+        chk(dave_objs_by_id(&OBJS, t->obj_id) == 0,
+            "el objeto se destruye · si sobrevive, el binario siguiente lo "
+            "encuentra");
     }
 
     grp("8 · si el respaldo no puede arrancarlo, queda CREADO Y SUSPENDIDO");

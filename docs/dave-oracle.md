@@ -650,3 +650,61 @@ cadena vacía, que no coincide con nada. El coste era el de siempre: el test hac
 `RtlImageNtHeader(GetModuleHandleA(0))` y lee
 `nt->OptionalHeader.AddressOfEntryPoint` sin mirar si vino NULL — la corrida
 moría leyendo la dirección `0x28`.
+
+---
+
+## Octava tanda · hilos de verdad, y un FALSO VERDE
+
+### O25 · un hilo pertenece a su proceso, no a la máquina
+
+El almacén de objetos de daVE es compartido entre cajas **a propósito**: un
+evento o un mutex *con nombre* existe para toda la máquina, y que una segunda
+caja vea el que dejó la primera es justo lo que hace observable a un ransomware
+preguntándose «¿ya estoy corriendo aquí?».
+
+Metí los hilos en ese almacén sin pensarlo, y no falló nada. Hizo algo peor:
+**hizo pasar tres aserciones.** `inject.exe` creaba un hilo, su objeto sobrevivía
+a la caja, y el binario siguiente —`info.c`— encontraba ese hilo con
+`NtOpenThread` y pasaba tres comprobaciones que en Windows fallan. El tope de
+fallos bajó de 499 a 497 y lo leí como una mejora.
+
+Lo descubrí cambiando el **orden** de las corridas. No estaba buscando esto:
+moví los oráculos delante de las muestras nuevas para que un cuelgue costara
+menos, y de paso el falso verde se cayó solo.
+
+La lección no es sobre hilos. Es que **un contador de fallos que baja puede ser
+estado que se filtró entre corridas**, y que reordenar el experimento a
+propósito es barato y encuentra cosas que ninguna aserción busca.
+
+El arreglo es además semántica de NT que faltaba: cuando el proceso muere, sus
+hilos mueren con él —arrastrando sus mutants a ABANDONADO, que es medio punto de
+todo esto.
+
+### Y un binario del oráculo que todavía no se puede correr
+
+`reg.c` compila freestanding (hicieron falta nueve stubs y dos funciones de
+cadena UTF-16) y arranca. Se detiene en su primera línea:
+
+```
+reg.c:183: GetProcAddress(RtlCreateUnicodeStringFromAsciiz) failed
+0001:reg: 0 tests executed
+```
+
+Pide siete `Rtl*` de usuario que el ntdll sintetizado no tiene. Y no las tiene
+por una razón estructural, no por falta de ganas: hoy esas funciones se emiten
+**escribiendo código máquina a mano**. Eso alcanzó para `RtlInitUnicodeString` y
+`RtlImageNtHeader` —y la prueba de mutación confirma que están bien— pero no
+escala a una superficie con `RtlCreateUnicodeStringFromAsciiz`,
+`RtlQueryRegistryValues`, `RtlNtStatusToDosError`…
+
+Lo que lo desbloquea es **compilar** ese trozo de ntdll en vez de escribirlo, y
+el árbol ya tiene la cadena para hacerlo (mingw bajo wine, que es como se
+compilan los binarios del oráculo). Es el próximo trozo grande del Hito 2, y
+desbloquea de una vez `reg.c`, `error.c`, `large_int.c`, `rtlstr.c` y `string.c`
+— además de cualquier binario real, porque todos usan esas ayudas.
+
+Correrlo igual costaba caro y conviene decir por qué: la caja se queda viva sin
+faultear, y **orch no tiene temporizador con que desalojarla**. Un binario que
+gira sin hacer syscalls no se puede preemptar con la plataforma como está
+configurada. Por eso los oráculos corren ahora *antes* que las muestras nuevas:
+un cuelgue en algo experimental no puede costar la medición que ya funcionaba.

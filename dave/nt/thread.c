@@ -86,7 +86,8 @@ static dave_nt_obj_t *thread_of(dave_io_ctx_t *c, uint64_t h, uint32_t *st)
          * las operaciones que lo aceptan se resuelve por tid. */
         for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
             dave_nt_obj_t *o = &c->objs->o[i];
-            if (o->in_use && o->type == DAVE_OBJ_THREAD && o->thr_tid == c->tid)
+            if (o->in_use && o->type == DAVE_OBJ_THREAD &&
+                o->thr_tid == c->tid && o->thr_owner_pid == c->self_process_id)
             { *st = DAVE_STATUS_SUCCESS; return o; }
         }
         *st = DAVE_STATUS_INVALID_HANDLE;
@@ -150,6 +151,7 @@ static uint32_t nt_create_thread_ex(void *ctx, const uint64_t *args, uint64_t *o
         (void)dave_vm_free(c->vm, &fb, &fs, DAVE_MEM_RELEASE);
         return DAVE_STATUS_INSUFFICIENT_RESOURCES;
     }
+    o->thr_owner_pid = c->self_process_id;
     o->thr_tid    = ++c->next_tid;
     o->thr_start  = args[4];
     o->thr_param  = args[5];
@@ -300,7 +302,12 @@ static uint32_t nt_open_thread(void *ctx, const uint64_t *args, uint64_t *out)
     dave_nt_obj_t *o = 0;
     for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
         dave_nt_obj_t *q = &c->objs->o[i];
-        if (q->in_use && q->type == DAVE_OBJ_THREAD && q->thr_tid == tid)
+        /* Solo los del proceso propio · buscar en los de otro es exactamente
+         * lo que NtOpenThread hace en Windows con los permisos adecuados, y
+         * daVE no tiene modelo de procesos todavia: contestar que si seria
+         * inventar un proceso ajeno. */
+        if (q->in_use && q->type == DAVE_OBJ_THREAD && q->thr_tid == tid &&
+            q->thr_owner_pid == c->self_process_id)
         { o = q; break; }
     }
     if (!o) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
@@ -314,6 +321,28 @@ static uint32_t nt_open_thread(void *ctx, const uint64_t *args, uint64_t *out)
         return DAVE_STATUS_ACCESS_VIOLATION;
     thr_prov(c, DAVE_PRED_OPEN, "NtOpenThread", o->obj_id, st, tid);
     return DAVE_STATUS_SUCCESS;
+}
+
+/* EL PROCESO MUERE · sus hilos mueren con el.
+ *
+ * Es semantica de NT y ademas hace falta para que el almacen compartido no
+ * mienta: los objetos con nombre son de la maquina, los hilos son del
+ * proceso.  Arrastra lo mismo que una muerte individual — sobre todo los
+ * mutants a ABANDONADO, que es como una muestra se entera de que la copia
+ * anterior se murio a medias. */
+int dave_threads_reap_process(dave_io_ctx_t *c)
+{
+    if (!c || !c->objs) return 0;
+    int n = 0;
+    for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
+        dave_nt_obj_t *o = &c->objs->o[i];
+        if (!o->in_use || o->type != DAVE_OBJ_THREAD) continue;
+        if (o->thr_owner_pid != c->self_process_id) continue;
+        dave_thread_died(c, o, 0);
+        dave_objs_destroy(c->objs, o->obj_id);
+        n++;
+    }
+    return n;
 }
 
 int dave_thread_register(void)

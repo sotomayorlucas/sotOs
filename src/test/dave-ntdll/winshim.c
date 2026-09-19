@@ -925,6 +925,44 @@ void _pei386_runtime_relocator(void)
  * GetSystemWow64DirectoryW, GetVolumePathNameW, IsWow64Process) NO estan: el
  * arnes no las implementa, y ponerlas devolviendo algo seria decidir un
  * resultado en vez de medirlo. */
+/* ── lo que reg.c pide y el arnes no tiene ───────────────────────────────
+ *
+ * Las `Reg*` de advapi32 y las de archivos temporales.  Van al stub de «no
+ * implementada», que falla y pone ERROR_CALL_NOT_IMPLEMENTED — o sea que la
+ * asercion sale roja EN SU LINEA, que es un hallazgo medido.  Es la misma
+ * decision que O14: lo que NO se puede hacer es devolver NULL y que la
+ * corrida muera, porque eso decide que todo lo que viene detras no se mida.
+ *
+ * Ninguna de estas DECIDE un resultado: todas dicen que no. */
+IMP(DeleteFileW, ds_not_impl);
+IMP(GetTempPathW, ds_not_impl);
+IMP(GetTempFileNameW, ds_not_impl);
+IMP(RegSetKeyValueW, ds_not_impl);
+IMP(RegSaveKeyW, ds_not_impl);
+IMP(RegDeleteTreeW, ds_not_impl);
+IMP(RegDeleteKeyValueW, ds_not_impl);
+IMP(LookupPrivilegeValueA, ds_not_impl);
+IMP(AdjustTokenPrivileges, ds_not_impl);
+
+/* wcschr y wcsstr SI son de verdad · son CRT pura sobre la memoria del
+ * propio test, no una respuesta del sistema.  Implementarlas no decide nada;
+ * dejarlas fuera deja el archivo entero sin compilar. */
+unsigned short *wcschr(const unsigned short *s, unsigned short c)
+{
+    for (; *s; ++s) if (*s == c) return (unsigned short *)s;
+    return c ? 0 : (unsigned short *)s;
+}
+unsigned short *wcsstr(const unsigned short *h, const unsigned short *n)
+{
+    if (!*n) return (unsigned short *)h;
+    for (; *h; ++h) {
+        const unsigned short *a = h, *b = n;
+        while (*a && *b && *a == *b) { ++a; ++b; }
+        if (!*b) return (unsigned short *)h;
+    }
+    return 0;
+}
+
 #define K32(n) { #n, &__imp_##n }
 static const struct { const char *name; void **fn; } DS_K32[] = {
     K32(GetSystemInfo),

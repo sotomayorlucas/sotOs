@@ -182,6 +182,17 @@ case "$r3" in *EVASION*) echo "PASS · bajo HONEY vuelve a EVADIR · la rama de 
   && echo "PASS · el contador de persistencia distingue las dos corridas" \
   || { echo "FAIL · el contador no distingue"; fail=1; }
 
+# Y UNA ADVERTENCIA SOBRE ESTE TOPE.
+#
+# Bajo de 499 a 497 y parecia una mejora.  No lo era: los objetos-hilo de
+# inject.exe sobrevivian a su caja, y el binario SIGUIENTE encontraba uno de la
+# corrida anterior — tres aserciones de NtOpenThread pasaban por accidente.
+# Arreglado el dueño de los hilos, volvio a 499, que es la verdad.
+#
+# La leccion no es sobre hilos: un tope que BAJA puede ser estado que se filtro
+# entre corridas.  Lo descubri cambiando el ORDEN de las corridas, que es algo
+# que conviene hacer a proposito de vez en cuando.
+#
 # El tope va POR ARCHIVO · un solo numero global dejaria que una mejora en uno
 # tape un retroceso en el otro, que es como se pierde una regresion sin que
 # nadie la vea.
@@ -237,7 +248,7 @@ ntreach() {
 
 ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-25}"
 ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-21}"
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-497}"
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-499}"
 ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \

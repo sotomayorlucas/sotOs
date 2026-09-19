@@ -271,6 +271,13 @@ void dave_box_reap(lucas_state_t *st)
      * corrida mejoro, porque bajar puede ser «hay menos defectos» o «se murio
      * antes».  Las syscalls despachadas suben con lo que se ejecuto y no con
      * lo que fallo, asi que las dos juntas si dicen algo. */
+    /* Los hilos de ESTA caja mueren con ella · el almacen de objetos es de la
+     * maquina para los objetos CON NOMBRE, no para los hilos.  Sin esto
+     * sobrevivian al binario que los creo y hacian pasar aserciones del
+     * siguiente — un falso verde. */
+    { int nt_ = dave_threads_reap_process(&b->ctx);
+      if (nt_) printf("[dave] %d hilo(s) murieron con la caja\n", nt_); }
+
     if (!b->ctx.exit_requested)
     if (b->ctx.n_thread_outside_module)
         printf("[dave] INYECCION · %u hilo(s) arrancaron FUERA de todo modulo mapeado\n",

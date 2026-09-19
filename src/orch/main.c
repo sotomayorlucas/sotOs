@@ -1513,27 +1513,21 @@ static void orch_handle_dave(void)
         printf("[dave] 'ransom.exe' no esta en el binstore · se salta el criterio global\n");
     }
 
-    /* ── LA INYECCION ────────────────────────────────────────────────────
-     * RWX + escribir + un hilo que arranca ahi.  La señal no necesita que el
-     * proceso sea otro: un hilo que empieza en memoria que el programa acaba
-     * de escribir esta ejecutando codigo que nadie cargo. */
-    const void *ij = NULL; unsigned long ijsz = 0; const char *ijsrc = "?";
-    if (spawn_load_elf("inject.exe", &ij, &ijsz, &ijsrc) == 0) {
-        printf("[dave] inject.exe via %s · %lu bytes\n", ijsrc, ijsz);
-        dave_run("inject.exe", ij, ijsz, 0,
-                 "INYECCION · un hilo fuera de todo modulo mapeado");
-    } else {
-        printf("[dave] 'inject.exe' no esta en el binstore · se salta la inyeccion\n");
-    }
+    /* reg.c NO se corre todavia · ver docs/dave-oracle.md.
+     *
+     * Compila y arranca, y se detiene en su primera linea:
+     * `GetProcAddress(RtlCreateUnicodeStringFromAsciiz) failed`.  Pide siete
+     * Rtl* de usuario que el ntdll sintetizado no tiene, y no las tiene
+     * porque hoy se emiten ESCRIBIENDO CODIGO MAQUINA A MANO — lo cual
+     * alcanza para RtlInitUnicodeString y RtlImageNtHeader y no escala a la
+     * superficie de verdad.  Correrlo igual costaba la corrida entera: la
+     * caja se queda viva sin faultear y orch no tiene temporizador con que
+     * desalojarla.
+     *
+     * Lo que lo desbloquea es COMPILAR ese trozo de ntdll en vez de
+     * escribirlo a mano.  Esta puesto aqui y no escondido porque es el
+     * proximo trozo grande del Hito 2. */
 
-    /* ── EL ORACULO SOBRE seL4 ────────────────────────────────────────────
-     *
-     * sync.c de la suite ntdll de Wine · 308 aserciones escritas por gente que
-     * lleva 25 años desarmando NT, corriendo sobre daVE.  El binario importa
-     * SOLO ntdll.dll, que es exactamente la superficie que daVE presenta.
-     *
-     * Aqui el rojo es el PUNTO, no un gate roto: cada asercion que falla es un
-     * hallazgo, igual que fr44 con gVisor. */
     const void *nt = NULL; unsigned long ntsz = 0; const char *ntsrc = "?";
     if (spawn_load_elf("ntdll_sync.exe", &nt, &ntsz, &ntsrc) == 0) {
         printf("[dave] ntdll_sync.exe via %s · %lu bytes\n", ntsrc, ntsz);
@@ -1556,6 +1550,29 @@ static void orch_handle_dave(void)
         dave_run("ntdll_info.exe", nt, ntsz, 0,
                  "ORACULO · info.c · Query*Information");
     }
+
+    /* ── LA INYECCION ────────────────────────────────────────────────────
+     * RWX + escribir + un hilo que arranca ahi.  La señal no necesita que el
+     * proceso sea otro: un hilo que empieza en memoria que el programa acaba
+     * de escribir esta ejecutando codigo que nadie cargo. */
+    const void *ij = NULL; unsigned long ijsz = 0; const char *ijsrc = "?";
+    if (spawn_load_elf("inject.exe", &ij, &ijsz, &ijsrc) == 0) {
+        printf("[dave] inject.exe via %s · %lu bytes\n", ijsrc, ijsz);
+        dave_run("inject.exe", ij, ijsz, 0,
+                 "INYECCION · un hilo fuera de todo modulo mapeado");
+    } else {
+        printf("[dave] 'inject.exe' no esta en el binstore · se salta la inyeccion\n");
+    }
+
+    /* ── EL ORACULO SOBRE seL4 ────────────────────────────────────────────
+     *
+     * sync.c de la suite ntdll de Wine · 308 aserciones escritas por gente que
+     * lleva 25 años desarmando NT, corriendo sobre daVE.  El binario importa
+     * SOLO ntdll.dll, que es exactamente la superficie que daVE presenta.
+     *
+     * Aqui el rojo es el PUNTO, no un gate roto: cada asercion que falla es un
+     * hallazgo, igual que fr44 con gVisor. */
+
 
     printf("[dave] handler DONE alive=%d\n", sotbox_alive_count());
 }
