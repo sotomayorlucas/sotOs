@@ -4,6 +4,7 @@
 #include "module.h"
 #include "../nt_table.h"
 #include "../nt_syscalls.h"
+#include "native/ntdll_native_blob.h"
 #include <string.h>
 
 /* ── ALIAS · un nombre mas para una direccion QUE YA EXISTE ───────────
@@ -122,46 +123,19 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
 
     /* ── exportaciones con CODIGO DE VERDAD, no stubs de syscall ──────────
      *
-     * Hay funciones de ntdll que NO son syscalls: se ejecutan en usuario.  El
-     * oraculo pidio la primera (RtlInitUnicodeString, que usa sync.c) y el
-     * hallazgo F1 ya habia señalado otras dos (NtGetTickCount,
-     * NtQuerySystemTime, que leen KUSER_SHARED_DATA).
+     * Hay funciones de ntdll que NO son syscalls: se ejecutan en usuario.
      *
-     * Exportarlas como stubs de syscall seria inventar una diferencia que un
-     * binario puede medir comparando el codigo de ntdll.  Asi que se emiten
-     * como lo que son: codigo.
+     * La mayoria ya NO se escriben aqui.  Se COMPILAN — ver
+     * dave/nt/native/ntdll_native.c — y llegan como un blob que se copia tal
+     * cual unos renglones mas abajo.  Escribir codigo maquina a mano alcanzo
+     * para dos funciones y no escala: `reg.c` del oraculo se detenia en su
+     * primera linea pidiendo RtlCreateUnicodeStringFromAsciiz, y detras venian
+     * seis mas.
      *
-     * RtlInitUnicodeString(dst en rcx, src en rdx)
-     *
-     *   31 c0              xor  eax,eax
-     *   66 89 01           mov  [rcx],ax        Length = 0
-     *   66 89 41 02        mov  [rcx+2],ax      MaximumLength = 0
-     *   48 89 51 08        mov  [rcx+8],rdx     Buffer = src
-     *   48 85 d2           test rdx,rdx
-     *   74 18              je   done            (src NULL · longitud 0)
-     * loop:
-     *   66 83 3c 42 00     cmpw [rdx+rax*2],0
-     *   74 05              je   set
-     *   48 ff c0           inc  rax
-     *   eb f4              jmp  loop
-     * set:
-     *   01 c0              add  eax,eax         caracteres → BYTES
-     *   66 89 01           mov  [rcx],ax        Length
-     *   83 c0 02           add  eax,2           + el NUL
-     *   66 89 41 02        mov  [rcx+2],ax      MaximumLength
-     * done:
-     *   c3                 ret
-     *
-     * El `add eax,eax` es lo que importa: `Length` va en BYTES y no en
-     * caracteres.  Confundirlo hace que el nombre se lea a la mitad o al
-     * doble, y las dos cosas producen un nombre que «casi» coincide. */
-    static const uint8_t RTL_INIT_US[] = {
-        0x31,0xC0, 0x66,0x89,0x01, 0x66,0x89,0x41,0x02, 0x48,0x89,0x51,0x08,
-        0x48,0x85,0xD2, 0x74,0x18,
-        0x66,0x83,0x3C,0x42,0x00, 0x74,0x05, 0x48,0xFF,0xC0, 0xEB,0xF4,
-        0x01,0xC0, 0x66,0x89,0x01, 0x83,0xC0,0x02, 0x66,0x89,0x41,0x02,
-        0xC3
-    };
+     * Lo que queda a mano es lo que NO conviene compilar: el stub de «no
+     * implementada», que son seis bytes y tiene que estar aunque el blob
+     * falte, y RtlImageNtHeader, que es aritmetica pura sobre una cabecera y
+     * cuya version a mano ya tiene su prueba de mutacion. */
     /* El stub de «no implementada» · b8 02 00 00 c0 · c3
      *   mov eax, 0xC0000002   (STATUS_NOT_IMPLEMENTED)
      *   ret
@@ -242,11 +216,45 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
 
     static const struct { const char *name; const uint8_t *code; uint32_t len; }
     NATIVE[] = {
-        { "RtlInitUnicodeString", RTL_INIT_US, (uint32_t)sizeof(RTL_INIT_US) },
         { "RtlImageNtHeader", RTL_IMAGE_NT_HDR, (uint32_t)sizeof(RTL_IMAGE_NT_HDR) },
         { "DaveNotImplemented",   NOT_IMPL,    (uint32_t)sizeof(NOT_IMPL) },
     };
     const uint32_t n_native = (uint32_t)(sizeof(NATIVE) / sizeof(NATIVE[0]));
+
+    /* ── EL BLOB COMPILADO ────────────────────────────────────────────────
+     *
+     * Se copia tal cual · va enlazado a `base + DAVE_MODULE_NATIVE_RVA`, asi
+     * que no lleva reubicaciones.  Eso funciona porque daVE no le pone ASLR a
+     * su ntdll, que es una divergencia que ya estaba anotada; aqui se cobra.
+     *
+     * Si el blob no cupiera se ABORTA la construccion en vez de dejarlo
+     * afuera: un ntdll al que le faltan las Rtl* arranca igual y falla mucho
+     * despues, en la primera cadena que alguien intente crear. */
+    if ((size_t)DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_BLOB_SIZE > cap) return -7;
+    memcpy(img + DAVE_NATIVE_BLOB_RVA, DAVE_NATIVE_BLOB, DAVE_NATIVE_BLOB_SIZE);
+
+    /* La IAT hecha a mano · module.c la rellena porque es quien sabe donde
+     * quedaron los stubs.  El ORDEN es el contrato, y esta escrito en el enum
+     * de ntdll_native.c: agregar una en el medio las corre todas. */
+    {
+        static const char *const IMP[] = {
+            "NtAllocateVirtualMemory",   /* DN_IMP_AllocVM */
+            "NtFreeVirtualMemory",       /* DN_IMP_FreeVM  */
+            "NtOpenKey",                 /* DN_IMP_OpenKey */
+            "NtCreateKey",               /* DN_IMP_CreateKey */
+        };
+        uint8_t *itbl = img + DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_IMP_OFF;
+        for (uint32_t i = 0; i < sizeof(IMP) / sizeof(IMP[0]); ++i) {
+            uint32_t k = 0;
+            for (; k < n; ++k) if (!strcmp(tbl[idx[k]].name, IMP[i])) break;
+            /* Si una importacion no existe se ABORTA · dejarla en cero haria
+             * que el codigo compilado salte a la direccion 0 la primera vez
+             * que alguien pida una cadena, y el fault no diria de donde
+             * viene. */
+            if (k == n) return -8;
+            w64(itbl + i * 8, base + text_rva + k * DAVE_MODULE_STUB_SIZE);
+        }
+    }
 
     uint32_t nat_rva = (text_rva + text_size + 15u) & ~15u;
     uint32_t nat_off[8];
@@ -264,7 +272,9 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     /* ── el directorio de exportaciones ───────────────────────────────────
      * IMAGE_EXPORT_DIRECTORY (40 B) · AddressOfFunctions (4*n) ·
      * AddressOfNames (4*n) · AddressOfNameOrdinals (2*n) · los nombres. */
-    uint32_t total = n + n_native + n_notimpl + n_alias;
+    const uint32_t n_blob = (uint32_t)(sizeof(DAVE_NATIVE_EXPORTS) /
+                                       sizeof(DAVE_NATIVE_EXPORTS[0]));
+    uint32_t total = n + n_native + n_notimpl + n_alias + n_blob;
     uint32_t ed = DAVE_MODULE_EDATA_RVA;
     uint32_t afun = ed + 40;
     uint32_t anam = afun + total * 4;
@@ -301,12 +311,19 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     /* El alias NO copia codigo · busca la RVA que ya se emitio y la repite.
      * Si el nombre apuntado no esta en la tabla se ABORTA la construccion:
      * un alias que resuelve a 0 seria peor que no exportarlo. */
+    /* Las del blob · nombre y offset salen de la tabla de exportaciones del
+     * PE recien enlazado (ver el script), no de una lista escrita al lado. */
+    for (uint32_t i = 0; i < n_blob; ++i) {
+        names[n + n_native + n_notimpl + i] = DAVE_NATIVE_EXPORTS[i].name;
+        rvas[n + n_native + n_notimpl + i]  =
+            DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_EXPORTS[i].off;
+    }
     for (uint32_t i = 0; i < n_alias; ++i) {
         uint32_t k = 0;
         for (; k < n; ++k) if (!strcmp(tbl[idx[k]].name, ALIAS[i].of)) break;
         if (k == n) return -6;
-        names[n + n_native + n_notimpl + i] = ALIAS[i].name;
-        rvas[n + n_native + n_notimpl + i]  = text_rva + k * DAVE_MODULE_STUB_SIZE;
+        names[n + n_native + n_notimpl + n_blob + i] = ALIAS[i].name;
+        rvas[n + n_native + n_notimpl + n_blob + i]  = text_rva + k * DAVE_MODULE_STUB_SIZE;
     }
     for (uint32_t i = 1; i < total; ++i) {
         const char *kn = names[i]; uint32_t kr = rvas[i];
@@ -339,7 +356,16 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     w32(img + ed + 32, anam);
     w32(img + ed + 36, aord);
 
-    uint32_t size_of_image = (p + 0xFFFu) & ~0xFFFu;
+    /* EL TAMAÑO TIENE QUE CUBRIR EL BLOB.
+     *
+     *  va contando lo que se emite en orden, y el blob compilado NO esta
+     * en ese orden: vive en una RVA fija, por encima de todo.  Sin este
+     * maximo la imagen decia medir 20 KiB, la caja mapeaba esos 20 KiB, y el
+     * blob quedaba fuera — el primer binario que pidiera una cadena saltaria
+     * a memoria sin mapear.  Y no lo habria dicho ninguna asercion de las de
+     * construir: el modulo se construye igual de bien. */
+    uint32_t end_blob = DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_BLOB_VSIZE;
+    uint32_t size_of_image = ((p > end_blob ? p : end_blob) + 0xFFFu) & ~0xFFFu;
     if (size_of_image > cap) return -5;
 
     /* ── las cabeceras ────────────────────────────────────────────────────*/
@@ -348,7 +374,7 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     uint8_t *pe = img + 0x80;
     pe[0] = 'P'; pe[1] = 'E';
     w16(pe + 4, 0x8664);            /* Machine */
-    w16(pe + 6, 2);                 /* NumberOfSections · .text y .edata */
+    w16(pe + 6, 3);                 /* NumberOfSections · .text, .edata y .dnat */
     w16(pe + 20, 240);              /* SizeOfOptionalHeader */
     w16(pe + 22, 0x2022);           /* DLL | EXECUTABLE | LARGE_ADDRESS */
     uint8_t *opt = pe + 24;
@@ -382,12 +408,38 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     w32(sec + 16, p - ed);
     w32(sec + 20, ed);
     w32(sec + 36, 0x40000040);      /* INITIALIZED_DATA | READ */
+    sec += 40;
+
+    /* ── LA TERCERA SECCION · el blob compilado ───────────────────────────
+     *
+     * Sin ella el blob esta EN el buffer pero fuera de toda seccion, y el
+     * plan de mapeo va por secciones: la caja mapeaba .text y .edata, y el
+     * primer binario que llamara a RtlInitUnicodeString saltaba a una pagina
+     * sin mapear.  El fault decia `faultIP=0x7ffe000200bb ifetch=1` — la
+     * direccion exacta de la funcion, y ni una palabra sobre secciones.
+     *
+     * Va EJECUTABLE y ESCRIBIBLE: ejecutable porque es codigo, y escribible
+     * porque lleva adentro la tabla de importaciones y el estado del monton.
+     * Un ntdll real tiene eso en secciones separadas y daVE no: queda
+     * ANOTADO, porque una pagina de codigo escribible es justo lo que un
+     * detector de W^X marcaria — y aqui la marca seria correcta. */
+    memcpy(sec, ".dnat\0\0\0", 8);
+    /* VirtualSize incluye el .bss · SizeOfRawData solo lo que hay en el
+     * buffer.  Es la distincion de siempre del formato PE, y aqui hace falta
+     * de verdad: `dn_arena` vive en .bss, y declarar solo los bytes copiados
+     * hace que la caja mapee de menos y que la primera llamada que toque una
+     * estatica falle LEYENDO justo detras del blob. */
+    w32(sec + 8,  DAVE_NATIVE_BLOB_VSIZE);
+    w32(sec + 12, DAVE_NATIVE_BLOB_RVA);
+    w32(sec + 16, DAVE_NATIVE_BLOB_SIZE);
+    w32(sec + 20, DAVE_NATIVE_BLOB_RVA);
+    w32(sec + 36, 0xE0000020);      /* CODE | EXECUTE | READ | WRITE */
 
     g_notimpl_rva = nat_off[n_native - 1];
     if (out) {
         out->n_exported = total;
         out->n_stubs = n;
-        out->n_native = n_native + n_notimpl + n_alias;
+        out->n_native = n_native + n_notimpl + n_alias + n_blob;
         out->n_no_syscall = skipped;
         out->size = size_of_image;
     }

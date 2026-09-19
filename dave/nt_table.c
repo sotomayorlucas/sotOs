@@ -198,6 +198,18 @@ static dave_nt_entry_t g_tbl[] = {
     E("NtEnumerateKey",            6, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
     E("NtEnumerateValueKey",       6, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
     E("NtFlushKey",                1, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    /* Las dos que reg.c pide por GetProcAddress y daVE no declaraba.
+     *
+     * Declararlas no es implementarlas: quedan como STUB, y llamarlas dice
+     * STATUS_NOT_IMPLEMENTED y lo cuenta.  Lo que cambia es que
+     * `GetProcAddress` las ENCUENTRA, que es lo que hace Windows — y por no
+     * encontrarlas, reg.c se saltaba el archivo ENTERO sin ejecutar una sola
+     * asercion.  Es el hallazgo O9 otra vez, ahora del lado de la tabla.
+     *
+     * Los argc salen de ntdll real y estan comprobados por
+     * tools/dave-argc-check.py, igual que los 121 de arriba. */
+    E("NtNotifyChangeKey",        10, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtLoadKeyEx",               8, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
 };
 
 #define NTBL_N (sizeof(g_tbl) / sizeof(g_tbl[0]))

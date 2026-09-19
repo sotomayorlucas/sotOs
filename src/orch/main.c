@@ -1513,20 +1513,14 @@ static void orch_handle_dave(void)
         printf("[dave] 'ransom.exe' no esta en el binstore · se salta el criterio global\n");
     }
 
-    /* reg.c NO se corre todavia · ver docs/dave-oracle.md.
-     *
-     * Compila y arranca, y se detiene en su primera linea:
-     * `GetProcAddress(RtlCreateUnicodeStringFromAsciiz) failed`.  Pide siete
-     * Rtl* de usuario que el ntdll sintetizado no tiene, y no las tiene
-     * porque hoy se emiten ESCRIBIENDO CODIGO MAQUINA A MANO — lo cual
-     * alcanza para RtlInitUnicodeString y RtlImageNtHeader y no escala a la
-     * superficie de verdad.  Correrlo igual costaba la corrida entera: la
-     * caja se queda viva sin faultear y orch no tiene temporizador con que
-     * desalojarla.
-     *
-     * Lo que lo desbloquea es COMPILAR ese trozo de ntdll en vez de
-     * escribirlo a mano.  Esta puesto aqui y no escondido porque es el
-     * proximo trozo grande del Hito 2. */
+    /* reg.c · el registro.  Corria 0 aserciones porque se detenia en su
+     * primera linea pidiendo Rtl* que el ntdll sintetizado no tenia.  Ahora
+     * esas Rtl* se COMPILAN (dave/nt/native/), asi que el archivo arranca. */
+    const void *rg = NULL; unsigned long rgsz = 0; const char *rgsrc = "?";
+    if (spawn_load_elf("ntdll_reg.exe", &rg, &rgsz, &rgsrc) == 0) {
+        printf("[dave] ntdll_reg.exe via %s · %lu bytes\n", rgsrc, rgsz);
+        dave_run("ntdll_reg.exe", rg, rgsz, 0, "ORACULO · reg.c · el registro");
+    }
 
     const void *nt = NULL; unsigned long ntsz = 0; const char *ntsrc = "?";
     if (spawn_load_elf("ntdll_sync.exe", &nt, &ntsz, &ntsrc) == 0) {

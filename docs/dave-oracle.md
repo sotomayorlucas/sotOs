@@ -708,3 +708,62 @@ faultear, y **orch no tiene temporizador con que desalojarla**. Un binario que
 gira sin hacer syscalls no se puede preemptar con la plataforma como está
 configurada. Por eso los oráculos corren ahora *antes* que las muestras nuevas:
 un cuelgue en algo experimental no puede costar la medición que ya funcionaba.
+
+---
+
+## Novena tanda · el ntdll que se COMPILA · `reg.c` pasa de 0 a 25 hallazgos
+
+Un ntdll real exporta cientos de funciones que **no** son syscalls: se ejecutan
+enteras en usuario. daVE las venía emitiendo escribiendo código máquina a mano,
+byte a byte. Eso alcanzó para dos —`RtlInitUnicodeString` y `RtlImageNtHeader`,
+las dos con su prueba de mutación— y no escala: `reg.c` se detenía en su primera
+línea pidiendo `RtlCreateUnicodeStringFromAsciiz`, y detrás venían dieciséis más.
+
+Ahora se compila. El árbol ya tenía la cadena —mingw-w64 bajo wine, la misma con
+la que se compilan los binarios del oráculo— y el resultado es un blob plano que
+`module.c` coloca en una RVA fija.
+
+**La decisión que lo hace simple** es enlazar a dirección fija (`ntdll + 0x20000`)
+y no llevar reubicaciones. Funciona porque daVE no le pone ASLR a su ntdll, que
+ya estaba anotado como divergencia; aquí se cobra. El precio es que la dirección
+la saben dos sitios —`module.h` y el script— y lo único que impide que se
+separen es una aserción que los compara.
+
+**Cómo llama a las syscalls.** No cableando la dirección del stub: el orden de
+los stubs depende del orden alfabético de la tabla, y cablearlo ataría el código
+compilado a un detalle que cambia solo. Hay una tabla de importaciones propia al
+principio de los datos, en un offset conocido, que `module.c` rellena con las
+direcciones de los stubs que acaba de emitir. Es una IAT hecha a mano de cuatro
+entradas, y su contrato es un `enum`.
+
+### Tres defectos, cada uno con el síntoma en otro sitio
+
+**El blob estaba en la imagen y fuera de toda sección.** `SizeOfImage` lo cubría,
+pero el plan de mapeo va por **secciones**: la caja mapeaba `.text` y `.edata`, y
+el primer binario que llamó a `RtlInitUnicodeString` saltó a una página sin
+mapear. El fault decía `faultIP=0x7ffe000200bb ifetch=1` —la dirección exacta de
+la función— y ni una palabra sobre secciones.
+
+**La sección no cubría el `.bss`.** `dn_arena` vive ahí. Declarar como tamaño
+sólo los bytes copiados hizo que la primera llamada que tocara una estática
+fallara *leyendo* `0x7ffe00023008`, justo detrás del blob. `VirtualSize` incluye
+el `.bss`; `SizeOfRawData`, no. Es la distinción de siempre del formato PE, y
+aquí hacía falta de verdad.
+
+**Y el gate premiaba morirse temprano.** `sync.c` pasó de 184 syscalls a 8
+—murió en esa misma página sin mapear— y el gate dijo PASS, porque 0 fallos es
+≤ 25. **Un tope máximo pasa igual si la corrida no llega a empezar.** Ahora cada
+archivo lleva también un piso de syscalls. Es la cuarta vez en esta sesión que el
+instrumento tiene el mismo defecto que persigo.
+
+### El resultado
+
+| | antes | ahora |
+|---|---|---|
+| `reg.c` · aserciones ejecutadas | 0 | **las del archivo** |
+| `reg.c` · hallazgos medidos | — | **25** |
+| `reg.c` · syscalls | 2 (moría) | **203** |
+| exportaciones del ntdll sintetizado | 128 | **152** |
+
+Y lo que se abre: `error.c`, `large_int.c`, `rtlstr.c` y `string.c` esperan las
+mismas `Rtl*`, y ahora agregarlas es escribir C.

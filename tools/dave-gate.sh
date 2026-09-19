@@ -246,8 +246,33 @@ ntreach() {
     fi
 }
 
+# UN TOPE SOLO NO ALCANZA, Y ESTA VEZ SE VIO.
+#
+# sync.c paso de 184 syscalls a 8 —murio en su primera llamada a
+# RtlInitUnicodeString, que habia quedado en una pagina sin mapear— y el gate
+# dijo PASS: 0 fallos es <= 25.  Un tope MAXIMO premia morirse temprano.
+#
+# Asi que cada archivo lleva tambien un PISO de syscalls despachadas.  No es
+# perfecto (bajar puede ser una mejora, ver el comentario de ntreach) pero un
+# derrumbe de 184 a 8 no es ninguna mejora.
+ntfloor() {
+    local f="$1" min="$2"
+    local n; n="$(LC_ALL=C grep -a "ntdll_$f.exe-syscalls=" "$SLOG" | tail -1 | sed 's/.*=//')"
+    n="${n:-0}"
+    if [ "$n" -ge "$min" ]; then
+        echo "PASS · $f.c · la caja despacho $n syscalls (piso $min)"
+    else
+        echo "FAIL · $f.c · solo $n syscalls, menos que el piso $min · se murio temprano"
+        fail=1
+    fi
+}
+
 ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-25}"
+ntfloor sync    "${DAVE_NTDLL_MIN_SYNC:-150}"
+ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-100}"
 ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-21}"
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-25}"
+ntfloor reg     "${DAVE_NTDLL_MIN_REG:-190}"
 ntcheck info    "${DAVE_NTDLL_MAX_INFO:-499}"
 ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
 

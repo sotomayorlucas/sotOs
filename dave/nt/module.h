@@ -55,7 +55,12 @@
 #define DAVE_MODULE_STUB_SIZE   16      /* 12 bytes de codigo, alineado a 16 */
 #define DAVE_MODULE_TEXT_RVA    0x1000
 #define DAVE_MODULE_EDATA_RVA   0x4000
-#define DAVE_MODULE_MIN_SIZE    0x8000
+/* La imagen crece porque ahora lleva el trozo COMPILADO de ntdll · ver
+ * dave/nt/native/.  El blob va en DAVE_MODULE_NATIVE_RVA, que esta escrito
+ * tambien en tools/dave-build-native.sh porque es donde se ENLAZA — y el
+ * test lo COMPRUEBA, que es lo unico que impide que los dos se separen. */
+#define DAVE_MODULE_NATIVE_RVA  0x00020000
+#define DAVE_MODULE_MIN_SIZE    0x28000
 
 typedef struct {
     uint32_t n_exported;     /* TODAS las exportaciones con nombre */

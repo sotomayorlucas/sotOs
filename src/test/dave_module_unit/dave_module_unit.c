@@ -17,6 +17,7 @@
  * la caja.
  */
 #include "../../../dave/nt/module.h"
+#include "../../../dave/nt/native/ntdll_native_blob.h"
 #include "../../../dave/pe/pe.h"
 #include "../../../dave/nt_table.h"
 #include "../../../dave/nt_syscalls.h"
@@ -204,10 +205,18 @@ int main(void)
         chk(dave_module_stub_sysno(MOD, sizeof(MOD), r) < 0,
             "y NO es un stub de syscall · exportarla como tal inventaria una "
             "diferencia que un binario puede medir comparando el codigo");
-        /* El primer byte es `xor eax,eax` · si fuera otra cosa, el modulo
-         * estaria exportando un RVA que no es el del codigo. */
-        chk(r != 0 && MOD[r] == 0x31 && MOD[r + 1] == 0xC0,
-            "empieza donde tiene que empezar");
+        /* Esta asercion comparaba el PRIMER BYTE con `xor eax,eax`, porque
+         * yo habia escrito esa funcion a mano.  Ahora se COMPILA, y el byte
+         * cambio — como tenia que cambiar.
+         *
+         * Comprobar bytes concretos de codigo generado es justo el defecto
+         * que este archivo se cansa de señalar en otros sitios: mide el
+         * volcado y no el comportamiento, y se rompe cuando algo mejora.  Lo
+         * que si se puede afirmar sin atarse a la forma es DONDE vive: dentro
+         * del blob compilado, no en el area de stubs.  Y ejecutarla es el
+         * grupo 5b2. */
+        chk(r >= DAVE_MODULE_NATIVE_RVA,
+            "y vive en el blob COMPILADO, no entre los stubs");
         chk(INFO.n_native >= 2, "hay nativas · RtlInitUnicodeString y el stub");
         chk(INFO.n_stubs + INFO.n_native == INFO.n_exported,
             "stubs + nativas = todas · ninguna exportacion sin clasificar");
@@ -281,6 +290,34 @@ int main(void)
             "pasar cualquier cosa con dos bytes al principio");
         fake[0x80] = 'P';
 
+        /* Y LA COMPILADA TAMBIEN SE EJECUTA · es la misma prueba, sobre el
+         * codigo que ya no escribo yo.  Que venga de un compilador no la hace
+         * correcta: la ABI tiene que ser ms_abi (el argumento en rcx/rdx) y
+         * `Length` tiene que ir en BYTES. */
+        {
+            uint32_t ru = getproc("RtlInitUnicodeString");
+            chk(ru >= DAVE_MODULE_NATIVE_RVA, "RtlInitUnicodeString compilada");
+            /* Trampolin de dos argumentos · rdi→rcx, rsi→rdx. */
+            static uint8_t tr2[24];
+            memcpy(tr2, "\x48\x89\xF9\x48\x89\xF2", 6);   /* mov rcx,rdi · mov rdx,rsi */
+            tr2[6] = 0xE9;
+            uintptr_t t2 = (uintptr_t)tr2 & ~(uintptr_t)(pg - 1);
+            mprotect((void *)t2, pg, PROT_READ | PROT_WRITE | PROT_EXEC);
+            { int32_t rl = (int32_t)((intptr_t)(MOD + ru) - (intptr_t)(tr2 + 11));
+              memcpy(tr2 + 7, &rl, 4); }
+
+            struct { uint16_t len, max; uint16_t *buf; } us;
+            static uint16_t w[] = { 'd','a','V','E',0 };
+            typedef void (*init_t)(void *, const uint16_t *);
+            ((init_t)(void *)tr2)(&us, w);
+            chk(us.len == 8,
+                "Length en BYTES y sin el NUL · 4 caracteres son 8, y "
+                "confundirlo da un nombre que «casi» coincide");
+            chk(us.max == 10, "MaximumLength incluye el NUL");
+            chk(us.buf == w, "y Buffer APUNTA, no copia · esa es la "
+                "diferencia con RtlCreateUnicodeString");
+        }
+
         /* e_lfanew NEGATIVO · es un LONG con signo, y ampliarlo a cero
          * funciona para todo PE sensato.  Deja de funcionar exactamente en la
          * muestra que uno queria analizar. */
@@ -309,6 +346,123 @@ int main(void)
         chk(dave_module_stub_sysno(MOD, sizeof(MOD), g) ==
             dave_module_stub_sysno(MOD, sizeof(MOD), q),
             "mismo numero de syscall · es el mismo codigo, no una copia");
+    }
+
+    grp("5d · el blob COMPILADO esta donde el enlazador lo puso");
+    {
+        /* DOS SITIOS SABEN ESTA DIRECCION: dave/nt/module.h la declara y
+         * tools/dave-build-native.sh ENLAZA ahi.  Es el defecto que este
+         * arbol persigue —dos registros del mismo hecho— y aqui no se puede
+         * evitar, porque uno es C y el otro un script.  Lo unico que impide
+         * que se separen es esta asercion: si el script cambia la direccion y
+         * module.h no, el codigo compilado llamaria a sus propias funciones a
+         * traves de punteros que apuntan al vacio. */
+        chk(DAVE_NATIVE_BLOB_RVA == (uint32_t)DAVE_MODULE_NATIVE_RVA,
+            "la RVA del blob coincide con la que module.h declara");
+
+        /* Y LA IMAGEN TIENE QUE CUBRIRLO.  Decia medir 20 KiB con el blob en
+         * 0x20000: la caja mapeaba 20 KiB y el blob quedaba afuera, y el
+         * primer binario que pidiera una cadena saltaba a memoria sin mapear.
+         * Ninguna asercion de las de construir lo habria dicho. */
+        chk(INFO.size >= DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_BLOB_VSIZE,
+            "SizeOfImage cubre el blob · si no, la caja no lo mapea");
+
+        /* Y TIENE QUE ESTAR EN UNA SECCION.  SizeOfImage no alcanza: el plan
+         * de mapeo va por SECCIONES, asi que el blob puede estar dentro de la
+         * imagen y fuera de todo lo que se mapea.  Paso: la caja mapeaba
+         * .text y .edata, y el primer binario que llamo a
+         * RtlInitUnicodeString salto a una pagina sin mapear.  El fault decia
+         * la direccion de la funcion y ni una palabra sobre secciones. */
+        {
+            dave_pe_image_t bi;
+            chk(dave_pe_parse(MOD, sizeof(MOD), &bi) == DAVE_PE_OK, "parsea");
+            int cubierto = 0;
+            for (int i = 0; i < bi.n_sections; ++i) {
+                uint32_t sv = bi.sections[i].rva, ss = bi.sections[i].virtual_size;
+                if (DAVE_NATIVE_BLOB_RVA >= sv &&
+                    DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_BLOB_VSIZE <= sv + ss)
+                { cubierto = 1;
+                  chk((bi.sections[i].prot & DAVE_PROT_EXEC) != 0,
+                      "y su seccion es EJECUTABLE · es codigo"); }
+            }
+            chk(cubierto, "el blob cae DENTRO de una seccion · si no, no se mapea");
+        }
+
+        /* La IAT hecha a mano quedo RELLENA · en cero, la primera cadena que
+         * alguien pida salta a la direccion 0. */
+        uint64_t imp0 = 0;
+        memcpy(&imp0, MOD + DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_IMP_OFF, 8);
+        chk(imp0 != 0, "la importacion 0 esta resuelta");
+        chk(imp0 >= BASE && imp0 < BASE + INFO.size,
+            "y apunta DENTRO de la imagen");
+        chk(dave_module_stub_sysno(MOD, sizeof(MOD),
+                                   (uint32_t)(imp0 - BASE)) ==
+            dave_module_stub_sysno(MOD, sizeof(MOD),
+                                   getproc("NtAllocateVirtualMemory")),
+            "y es NtAllocateVirtualMemory · el orden del enum de "
+            "ntdll_native.c es el contrato");
+    }
+
+    grp("5d · el blob COMPILADO esta donde el enlazador lo puso");
+    {
+        /* DOS SITIOS SABEN ESTA DIRECCION: dave/nt/module.h la declara y
+         * tools/dave-build-native.sh ENLAZA ahi.  Es el defecto que este
+         * arbol persigue —dos registros del mismo hecho— y aqui no se puede
+         * evitar, porque uno es C y el otro un script.  Lo unico que impide
+         * que se separen es esta asercion. */
+        chk(DAVE_NATIVE_BLOB_RVA == (uint32_t)DAVE_MODULE_NATIVE_RVA,
+            "la RVA del blob coincide con la que module.h declara");
+
+        /* Y LA IMAGEN TIENE QUE CUBRIRLO.  Decia medir 20 KiB con el blob en
+         * 0x20000: la caja mapeaba 20 KiB y el blob quedaba afuera, y el
+         * primer binario que pidiera una cadena saltaba a memoria sin mapear.
+         * Ninguna asercion de las de construir lo habria dicho. */
+        chk(INFO.size >= DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_BLOB_SIZE,
+            "SizeOfImage cubre el blob · si no, la caja no lo mapea");
+
+        /* La IAT hecha a mano quedo RELLENA · en cero, la primera cadena que
+         * alguien pida salta a la direccion 0. */
+        uint64_t imp0 = 0;
+        memcpy(&imp0, MOD + DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_IMP_OFF, 8);
+        chk(imp0 != 0, "la importacion 0 esta resuelta");
+        chk(imp0 >= BASE && imp0 < BASE + INFO.size,
+            "y apunta DENTRO de la imagen");
+        chk(dave_module_stub_sysno(MOD, sizeof(MOD), (uint32_t)(imp0 - BASE)) ==
+            dave_module_stub_sysno(MOD, sizeof(MOD),
+                                   getproc("NtAllocateVirtualMemory")),
+            "y es NtAllocateVirtualMemory · el orden del enum de "
+            "ntdll_native.c es el contrato");
+    }
+
+    grp("5d · el blob COMPILADO esta donde el enlazador lo puso");
+    {
+        /* DOS SITIOS SABEN ESTA DIRECCION: dave/nt/module.h la declara y
+         * tools/dave-build-native.sh ENLAZA ahi.  Es el defecto que este
+         * arbol persigue —dos registros del mismo hecho— y aqui no se puede
+         * evitar, porque uno es C y el otro un script.  Lo unico que impide
+         * que se separen es esta asercion. */
+        chk(DAVE_NATIVE_BLOB_RVA == (uint32_t)DAVE_MODULE_NATIVE_RVA,
+            "la RVA del blob coincide con la que module.h declara");
+
+        /* Y LA IMAGEN TIENE QUE CUBRIRLO.  Decia medir 20 KiB con el blob en
+         * 0x20000: la caja mapeaba 20 KiB y el blob quedaba afuera, y el
+         * primer binario que pidiera una cadena saltaba a memoria sin mapear.
+         * Ninguna asercion de las de construir lo habria dicho. */
+        chk(INFO.size >= DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_BLOB_SIZE,
+            "SizeOfImage cubre el blob · si no, la caja no lo mapea");
+
+        /* La IAT hecha a mano quedo RELLENA · en cero, la primera cadena que
+         * alguien pida salta a la direccion 0. */
+        uint64_t imp0 = 0;
+        memcpy(&imp0, MOD + DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_IMP_OFF, 8);
+        chk(imp0 != 0, "la importacion 0 esta resuelta");
+        chk(imp0 >= BASE && imp0 < BASE + INFO.size,
+            "y apunta DENTRO de la imagen");
+        chk(dave_module_stub_sysno(MOD, sizeof(MOD), (uint32_t)(imp0 - BASE)) ==
+            dave_module_stub_sysno(MOD, sizeof(MOD),
+                                   getproc("NtAllocateVirtualMemory")),
+            "y es NtAllocateVirtualMemory · el orden del enum de "
+            "ntdll_native.c es el contrato");
     }
 
     grp("6 · el relleno de los stubs PARA la ejecucion");
