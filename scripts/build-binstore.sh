@@ -60,17 +60,28 @@ for bin in "$@"; do
     echo "[binstore-pack] $name · off=$((offs[-1])) size=$size"
 done
 
-python3 - "$IMG" "$BIN_OFFSET" "${#names[@]}" "${names[@]}" "${offs[@]}" "${sizes[@]}" <<'PY'
+python3 - "$IMG" "$BIN_OFFSET" "$MAX_ENTRIES" "${#names[@]}" "${names[@]}" "${offs[@]}" "${sizes[@]}" <<'PY'
 import struct, sys
 img = sys.argv[1]
 hdr_off = int(sys.argv[2])
-count = int(sys.argv[3])
-rest = sys.argv[4:]
+MAX_ENTRIES_ARG = int(sys.argv[3])
+count = int(sys.argv[4])
+rest = sys.argv[5:]
 names = rest[0:count]
 offs  = rest[count:2*count]
 sizes = rest[2*count:3*count]
 
-MAGIC = 0x4e494253; VERSION = 1; MAX_ENTRIES = 96; NAME = 64  # MUST match binstore.h
+# DOS REGISTROS DEL MISMO HECHO, y se separaron.
+#
+# MAX_ENTRIES esta aqui Y arriba en la variable del shell Y en binstore.h.
+# Subi las otras dos a 128 y esta se quedo en 96: el packer ESCRIBIO los bytes
+# de ntdll_large_int.exe en la imagen y NO escribio su entrada de cabecera.
+# El binario estaba ahi y no existia — `spawn_load_elf` no lo encontraba, la
+# corrida se lo saltaba sin decir nada, y el gate lo reporto como «se murio
+# temprano» sobre un binario que nunca arranco.
+#
+# Ahora sale de la variable del shell, que es UNA sola fuente para el script.
+MAGIC = 0x4e494253; VERSION = 1; MAX_ENTRIES = MAX_ENTRIES_ARG; NAME = 64
 buf = struct.pack('<IIII', MAGIC, VERSION, count, 0)
 for i in range(MAX_ENTRIES):
     if i < count:

@@ -115,6 +115,12 @@ static dave_nt_entry_t g_tbl[] = {
     E("NtTestAlert",               0, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtQueueApcThread",          5, DAVE_NT_STUB, DAVE_HOOK_NONE),
 
+    /* ── excepciones · Hito 3 ─────────────────────────────────────────────
+     * El porque esta en dave/nt/except.h.  Los argc salen del ntdll real y
+     * los comprueba tools/dave-argc-check.py, igual que los demas. */
+    E("NtContinue",                2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtRaiseException",          3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+
     /* ── procesos ─────────────────────────────────────────────────────── */
     E("NtCreateUserProcess",      11, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtTerminateProcess",        2, DAVE_NT_STUB, DAVE_HOOK_NONE),

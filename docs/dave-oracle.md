@@ -818,3 +818,66 @@ o sea de nada.
 Lo cazó la aserción del orden alfabético —dos iguales no son «estrictamente
 creciente»— pero eso sólo si alguien la corre. Ahora el constructor se niega a
 emitir un módulo con nombres repetidos, que es más barato y llega antes.
+
+---
+
+## Undécima tanda · HITO 3 · un fault ya no es el final
+
+```
+[dave] EXCEPCION 0x80000003 en 0x140001027 · despachada a 1 manejador(es)
+[dave] NtContinue · el hilo vuelve a 0x140001028
+daVE/seh: sobrevivi a mi propio int3
+```
+
+Un `int3` real sobre seL4, convertido en excepción de NT, entregado a un
+manejador vectorizado que el binario registró **por su IAT**, y el programa
+siguió.
+
+### Por qué esto no es compatibilidad, es medición
+
+Un `int3` suelto es el anti-debug más viejo que hay. Sin depurador, la
+excepción vuelve al programa; con depurador, se la queda el depurador y el
+programa nunca la ve. Una muestra que no recibe su propia excepción sabe que la
+están mirando.
+
+Un sandbox que mata al proceso en el primer fault produce **el mismo resultado
+que un depurador**: el binario no sigue. O sea que sin excepciones, daVE era
+indistinguible de lo que la muestra está buscando.
+
+### O26 · `int3` es un TRAP, y Windows retrocede el RIP
+
+El procesador guarda el RIP **después** de la instrucción. Windows lo retrocede
+un byte antes de entregar la excepción, de modo que `ExceptionAddress` y
+`Context.Rip` señalan al propio `int3`.
+
+No es un detalle: **todo** manejador de puntos de ruptura hace `ctx->Rip++` para
+saltárselo, porque ese es el idioma que Windows hizo correcto. Entregando el RIP
+ya adelantado, ese `++` salta el *primer byte* de la instrucción siguiente — y lo
+que se ejecuta después es una instrucción distinta, válida, y equivocada.
+
+No falla: hace otra cosa. El síntoma fue un programa que terminaba limpiamente
+—tres syscalls, código 0— **sin imprimir nada**.
+
+### Lo que hay y lo que no
+
+**Hay** manejadores vectorizados (`RtlAddVectoredExceptionHandler`), que es la
+lista que NT consulta antes que nada, y `NtContinue` para volver. Con eso un
+binario sobrevive a su propio fault, que es la parte observable.
+
+**No hay** el SEH con tablas de desenrollado (`.pdata`/`.xdata`). Eso es un motor
+entero —buscar la función, correr los filtros, desenrollar marcos— y queda dicho:
+un `__try/__except` compilado todavía no se ejecuta.
+
+### Dos registros del mismo hecho, otra vez, y en dos sitios nuevos
+
+**El enlazador reordenó `.dndata`.** La tabla de importaciones del blob se
+localizaba por la dirección de la *sección*, dando por hecho que era lo primero
+que había ahí. En cuanto entró `dave_native_veh_count`, el enlazador lo puso
+antes — y `module.c` habría escrito las direcciones de los stubs **encima de la
+cuenta de manejadores**. Ahora el offset sale del símbolo.
+
+**Y el empaquetador tenía el tope de entradas escrito tres veces.** Subí dos a
+128 y la tercera se quedó en 96: el packer escribió los bytes de
+`ntdll_large_int.exe` en la imagen y **no escribió su entrada de cabecera**. El
+binario estaba ahí y no existía. El gate lo reportó como «se murió temprano»
+sobre un binario que nunca arrancó.

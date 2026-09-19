@@ -87,6 +87,7 @@ def r2o(rva):
 first_va = min(va for _, va, _, _, _ in secs if va)
 
 names = []
+_allnames = []
 if edir_rva:
     eo = r2o(edir_rva)
     nnam = struct.unpack_from("<I", dll, eo + 24)[0]
@@ -96,20 +97,27 @@ if edir_rva:
         o = r2o(nr); e = dll.index(b"\0", o); nm = dll[o:e].decode()
         oi = struct.unpack_from("<H", dll, r2o(aord) + i * 2)[0]
         fr = struct.unpack_from("<I", dll, r2o(afun) + oi * 4)[0]
-        #  NO se exporta al binario: es fontaneria
-        # interna, y un ntdll real no tiene ese simbolo.  Exportarlo seria
-        # regalar una HUELLA — una muestra que enumere las exportaciones ve un
-        # nombre que no existe en ninguna maquina de verdad.
+        # _allnames lleva TODOS los simbolos · el lado del nucleo necesita los
+        # offsets de la fontaneria interna (la IAT, la cuenta de manejadores).
+        _allnames.append((nm, fr - first_va))
+        # Pero los `dave_native_*` NO se exportan al binario: son fontaneria, y
+        # un ntdll real no tiene esos simbolos.  Exportarlos seria regalar una
+        # HUELLA — una muestra que enumere las exportaciones veria nombres que
+        # no existen en ninguna maquina de verdad.
         if nm.startswith("dave_native_"): continue
         names.append((nm, fr - first_va))
 
-# La tabla de importaciones · su offset DENTRO del blob.  module.c la rellena.
-imp_off = None
-for nm, va, vs, ra, rs in secs:
-    if nm == ".dndata": imp_off = va - first_va
-if imp_off is None:
-    print("no encontre .dndata · la tabla de importaciones no quedo separada")
-    sys.exit(1)
+# La tabla de importaciones · su offset DENTRO del blob.
+#
+# SALE DEL SIMBOLO, no del principio de la seccion.  La primera version tomaba
+# la VA de `.dndata` dando por hecho que `dave_native_imports` era lo primero
+# que hay ahi.  El enlazador no promete nada de eso: en cuanto entro
+# `dave_native_veh_count` lo puso ANTES, y module.c habria escrito las
+# direcciones de los stubs encima de la cuenta de manejadores.
+#
+# Es el defecto de siempre —dos registros del mismo hecho, la direccion de la
+# tabla derivada de otra cosa— y este se rompia en silencio: la cuenta habria
+# valido lo que valiera el puntero de la primera syscall.
 
 w = open(out, "w")
 w.write("""/* GENERADO por tools/dave-build-native.sh · NO SE EDITA.
@@ -119,8 +127,9 @@ w.write("""/* GENERADO por tools/dave-build-native.sh · NO SE EDITA.
  *
  * Va enlazado a una direccion FIJA (ntdll + DAVE_MODULE_NATIVE_RVA), asi que
  * no lleva reubicaciones: se copia tal cual.  Lo unico que module.c escribe
- * despues son las entradas de `dave_native_imports`, que es una IAT de siete
- * entradas hecha a mano — ver el enum del .c. */
+ * despues son las entradas de `dave_native_imports`, que es una IAT hecha a
+ * mano — ver el enum del .c.  Su offset sale del SIMBOLO y no del principio
+ * de la seccion: el enlazador reordena `.dndata` a su gusto. */
 #ifndef DAVE_NTDLL_NATIVE_BLOB_H
 #define DAVE_NTDLL_NATIVE_BLOB_H
 
@@ -141,7 +150,19 @@ w.write("#define DAVE_NATIVE_BLOB_SIZE  %du\n" % len(blob))
 w.write("/* El tramo VIRTUAL · incluye .bss, que no tiene bytes en el archivo\n"
         " * pero si ocupa direcciones.  Ver el comentario del generador. */\n")
 w.write("#define DAVE_NATIVE_BLOB_VSIZE %du\n" % (vend - first_va))
-w.write("#define DAVE_NATIVE_IMP_OFF    0x%Xu   /* dave_native_imports */\n\n" % imp_off)
+_sym = dict(_allnames)
+for _need in ("dave_native_imports", "dave_native_veh_count"):
+    if _need not in _sym:
+        print("falta el simbolo %s en el PE enlazado" % _need); sys.exit(1)
+w.write("#define DAVE_NATIVE_IMP_OFF    0x%Xu   /* dave_native_imports */\n"
+        % _sym["dave_native_imports"])
+# El offset de la CUENTA de manejadores · el lado del nucleo la lee para saber
+# si vale la pena despachar.  Sale de los simbolos del PE, no de una cuenta a
+# mano: la lista crece y el offset se mueve.
+veh_off = _sym["dave_native_veh_count"]
+w.write("/* La CUENTA de manejadores vectorizados · la lista vive en usuario\n"
+        " * (es donde vive en Windows) y lo que cruza es este entero. */\n")
+w.write("#define DAVE_NATIVE_VEH_COUNT_OFF 0x%Xu\n\n" % veh_off)
 w.write("static const uint8_t DAVE_NATIVE_BLOB[%d] = {\n" % len(blob))
 for i in range(0, len(blob), 12):
     w.write("    " + " ".join("0x%02X," % b for b in blob[i:i+12]) + "\n")
@@ -156,5 +177,5 @@ for nm, off in sorted(names):
 w.write("};\n\n#endif /* DAVE_NTDLL_NATIVE_BLOB_H */\n")
 w.close()
 print("[dave-native] %s · %d bytes · %d exportaciones · imports en +0x%X"
-      % (out, len(blob), len(names), imp_off))
+      % (out, len(blob), len(names), _sym["dave_native_imports"]))
 PY

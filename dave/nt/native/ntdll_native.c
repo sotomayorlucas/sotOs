@@ -62,6 +62,8 @@ enum {
     DN_IMP_FreeVM,          /* NtFreeVirtualMemory     */
     DN_IMP_OpenKey,         /* NtOpenKey               */
     DN_IMP_CreateKey,       /* NtCreateKey             */
+    DN_IMP_Continue_,       /* NtContinue              */
+    DN_IMP_RaiseException_, /* NtRaiseException        */
     DN_IMP_COUNT
 };
 
@@ -527,4 +529,98 @@ DN_EXPORT s64 RtlExtendedMagicDivide(s64 dividend, s64 magic, u8 shift)
     unsigned __int128 p = (unsigned __int128)d * (unsigned __int128)(u64)magic;
     u64 q = (u64)(p >> (64 + shift));
     return neg ? -(s64)q : (s64)q;
+}
+
+/* ── EL DESPACHADOR DE EXCEPCIONES ────────────────────────────────────────
+ *
+ * Aqui entra el hilo cuando daVE le convierte un fault en una excepcion de
+ * NT.  Su trabajo es ofrecerla a los manejadores VECTORIZADOS en orden y, si
+ * alguno dice que continue, volver con NtContinue.
+ *
+ * LA LISTA VIVE AQUI, EN USUARIO, que es donde vive en Windows —
+ * `RtlAddVectoredExceptionHandler` no es una syscall.  Pero daVE necesita
+ * saber si hay alguno ANTES de despachar (si no hay, no vale la pena pisar la
+ * pila del hilo para nada), asi que la cuenta se publica en un entero que el
+ * lado del nucleo lee.  Es el mismo hecho en dos sitios, y por eso lo que se
+ * comparte es la CUENTA y no la lista: un numero que solo este lado escribe.
+ */
+#define DN_VEH_MAX 8
+__attribute__((section(".dndata"), used))
+volatile u64 dave_native_veh[DN_VEH_MAX];
+__attribute__((section(".dndata"), used))
+volatile u32 dave_native_veh_count;
+
+/* Lo que devuelve un manejador · winnt.h. */
+#define EXCEPTION_CONTINUE_EXECUTION  (-1)
+#define EXCEPTION_CONTINUE_SEARCH     0
+
+typedef struct { void *rec; void *ctx; } DN_EXC_POINTERS;
+typedef int (__attribute__((ms_abi)) *veh_fn)(DN_EXC_POINTERS *);
+
+DN_EXPORT void *RtlAddVectoredExceptionHandler(u32 first, void *handler)
+{
+    if (!handler || dave_native_veh_count >= DN_VEH_MAX) return 0;
+    if (first) {
+        for (u32 i = dave_native_veh_count; i > 0; --i)
+            dave_native_veh[i] = dave_native_veh[i - 1];
+        dave_native_veh[0] = (u64)handler;
+    } else {
+        dave_native_veh[dave_native_veh_count] = (u64)handler;
+    }
+    dave_native_veh_count++;
+    return handler;
+}
+
+DN_EXPORT u32 RtlRemoveVectoredExceptionHandler(void *h)
+{
+    for (u32 i = 0; i < dave_native_veh_count; ++i) {
+        if (dave_native_veh[i] != (u64)h) continue;
+        for (u32 j = i; j + 1 < dave_native_veh_count; ++j)
+            dave_native_veh[j] = dave_native_veh[j + 1];
+        dave_native_veh_count--;
+        return 1;
+    }
+    return 0;
+}
+
+typedef NTSTATUS (__attribute__((ms_abi)) *cont_fn)(void *, u8);
+typedef NTSTATUS (__attribute__((ms_abi)) *raise_fn)(void *, void *, u8);
+
+/* Los indices son los del enum de arriba · repetirlos aqui como numeros
+ * seria el defecto de siempre, asi que se toman de el. */
+enum { DN_IMP_Continue = DN_IMP_Continue_,
+       DN_IMP_RaiseException = DN_IMP_RaiseException_ };
+
+/* KiUserExceptionDispatcher(record, context).
+ *
+ * NO es una funcion corriente: el hilo ENTRA aqui, no la llama.  No hay
+ * direccion de retorno en la pila y no se puede volver — o se continua con
+ * NtContinue, o se levanta la excepcion en segunda oportunidad y el proceso
+ * muere.  Que caiga en el `for(;;)` del final seria el peor final posible, y
+ * por eso ahi hay una escritura a cero: si se llega, se muere ruidosamente.
+ */
+DN_EXPORT void KiUserExceptionDispatcher(void *rec, void *ctx)
+{
+    DN_EXC_POINTERS p;
+    p.rec = rec; p.ctx = ctx;
+
+    for (u32 i = 0; i < dave_native_veh_count; ++i) {
+        veh_fn h = (veh_fn)(void *)(u64)dave_native_veh[i];
+        if (!h) continue;
+        if (h(&p) == EXCEPTION_CONTINUE_EXECUTION) {
+            cont_fn c = (cont_fn)dave_native_imports[DN_IMP_Continue];
+            if (c) c(ctx, 0);
+            break;   /* NtContinue no vuelve · si volvio, algo esta mal */
+        }
+    }
+
+    /* Nadie la quiso · SEGUNDA OPORTUNIDAD, que en NT significa que el
+     * proceso muere.  Se pasa FirstChance = 0 justamente para decir «ya se la
+     * ofreci a todos». */
+    raise_fn r = (raise_fn)dave_native_imports[DN_IMP_RaiseException];
+    if (r) r(rec, ctx, 0);
+
+    /* Si se llega aqui, ni continuar ni morir funcionaron.  Morir ruidoso es
+     * mejor que girar: una caja que no faultea no se puede desalojar. */
+    *(volatile int *)0 = 0xDEAD;
 }

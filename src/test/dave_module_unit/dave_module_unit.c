@@ -127,8 +127,15 @@ int main(void)
                  * Ldr*, las DbgUi*, y el stub de «no implementada» — que es la
                  * unica exportacion sin contraparte en Windows, con un nombre
                  * que ningun ntdll real usa justo para que se note. */
+                /* `Ki*` son las entradas por las que el NUCLEO llama al
+                 * proceso —KiUserExceptionDispatcher es la de las
+                 * excepciones— y no funciones que el programa invoque.  El
+                 * clasificador no las conocia y las conto como «Nt* que se
+                 * quedo sin numero», que es un fallo bien puesto sobre una
+                 * premisa incompleta. */
                 if (strncmp(E[i].name, "Rtl", 3) != 0 &&
                     strncmp(E[i].name, "Ldr", 3) != 0 &&
+                    strncmp(E[i].name, "Ki", 2) != 0 &&
                     strncmp(E[i].name, "DbgUi", 5) != 0 &&
                     strcmp(E[i].name, "DaveNotImplemented") != 0) bad++;
                 native++;

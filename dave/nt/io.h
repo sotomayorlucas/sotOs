@@ -252,6 +252,22 @@ typedef struct {
     uint32_t n_mutant_abandoned;
     uint32_t n_thread_start_refused;
 
+    /* ── EXCEPCIONES · Hito 3 ─────────────────────────────────────────────
+     *
+     * `exc` es el estado (la lista de manejadores vectorizados y las
+     * cuentas).  `cont_regs` es donde NtContinue deja los registros con los
+     * que hay que reanudar el hilo, y `continue_requested` la señal de que
+     * ahi hay algo — porque un NtContinue NO vuelve por el camino normal de
+     * una syscall: hay que REESCRIBIR los registros del hilo, y eso lo sabe
+     * hacer la caja, no el modelo. */
+    void *exc;
+    /* Donde vive KiUserExceptionDispatcher dentro del ntdll sintetizado · lo
+     * resuelve la caja al construirlo.  En cero, no se despacha nada y se
+     * DICE: saltar a la direccion 0 con la pila ya pisada es el peor final. */
+    uint32_t exc_dispatcher_rva;
+    void *cont_regs;
+    int   continue_requested;
+
     /* Llamadas que nombraban OTRO proceso · la inyeccion clasica es
      * NtAllocateVirtualMemory + NtWriteVirtualMemory + NtCreateThreadEx sobre
      * un proceso ajeno.  daVE no tiene modelo de procesos todavia, asi que
@@ -365,6 +381,9 @@ int dave_reg_register(void);
 
 /* Registra las Nt* de hilos · dave/nt/thread.c. */
 int dave_thread_register(void);
+
+/* Registra NtContinue y NtRaiseException · dave/nt/except.c. */
+int dave_except_register(void);
 
 /* Lo que pasa cuando un hilo muere · en UN solo sitio, porque se llega por
  * dos caminos (NtTerminateThread y el hilo acabandose).  Arrastra los mutants

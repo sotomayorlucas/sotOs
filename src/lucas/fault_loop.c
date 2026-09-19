@@ -259,6 +259,15 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
             ntr.rbp = mr_rbp;            ntr.r8  = mr_r8;    ntr.r9  = mr_r9;
             ntr.r10 = mr_r10;            ntr.r11 = mr_flags; ntr.r12 = mr_r12;
             ntr.r13 = mr_r13;            ntr.r14 = mr_r14;   ntr.r15 = mr_r15;
+            /* …salvo que haya sido un NtContinue.  Ese NO vuelve al sitio
+             * de siempre: vuelve a donde diga el CONTEXT, que es lo que le
+             * permite a un manejador saltar a cualquier lado — y es justo la
+             * tecnica de ofuscacion que hay que poder ver. */
+            { extern int dave_box_take_continue(lucas_state_t *,
+                                                seL4_UserContext *);
+              seL4_UserContext cregs;
+              if (dave_box_take_continue(st, &cregs)) ntr = cregs; }
+
             int nterr = seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &ntr);
             if (nterr) printf("[dave] WriteRegisters fallo (err=%d)\n", nterr);
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
@@ -805,6 +814,30 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
      * cap (else libcrypto's first page-faults would suspend the box) and BEFORE
      * the noisy fault logging below (libcrypto lazily faults many pages).  Gated
      * on is_dynamic so the static/trusted hot path is untouched. */
+    /* ── daVE · UN FAULT NO ES EL FINAL ──────────────────────────────────
+     *
+     * En una caja NT, un fault puede ser una EXCEPCION que el programa
+     * espera.  Fallar a proposito es una tecnica —un `int3` suelto es el
+     * anti-debug mas viejo que hay— y matar al proceso en el primer fault
+     * convierte eso en «el binario se rompio», que es justo lo contrario de
+     * lo que pasa.
+     *
+     * Si daVE encuentra un manejador, reescribe los registros del hilo para
+     * que entre al despachador y contesta: la caja SIGUE.  Si no lo hay,
+     * devuelve 0 y esto cae al camino de siempre, que la mata.
+     *
+     * Va ANTES de todo lo de Linux (respaldo perezoso, reservas, SIGBUS):
+     * esos caminos interpretan el fault con la semantica de mmap, y para una
+     * caja NT registrarian un respaldo que nadie pidio. */
+    if (st->abi == LUCAS_ABI_NT &&
+        (label == LUCAS_FAULT_VM || label == LUCAS_FAULT_USER_EXCEPTION)) {
+        extern int dave_box_exception(lucas_state_t *, int, uint64_t, uint64_t);
+        if (dave_box_exception(st, label, (uint64_t)mr1, (uint64_t)mr3)) {
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            return 0;
+        }
+    }
+
     if (label == LUCAS_FAULT_VM && st->is_dynamic) {
         extern int lucas_lazy_back_page_ex(lucas_state_t *st, uintptr_t fault_vaddr, int is_write);
         /* x86-64 VMFault MR3 = page-fault error code; bit1 = write access. */

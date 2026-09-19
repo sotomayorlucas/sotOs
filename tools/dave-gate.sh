@@ -148,6 +148,21 @@ case "$r3" in *EVASION*) echo "PASS · bajo HONEY vuelve a EVADIR · la rama de 
   && echo "PASS · la IAT se resolvio en los dos binarios del oraculo" \
   || { echo "FAIL · la IAT no se resolvio"; fail=1; }
 
+# ── LAS EXCEPCIONES · un fault NO es el final ───────────────────────────────
+#
+# Un `int3` suelto es el anti-debug mas viejo que hay: sin depurador la
+# excepcion vuelve al programa, con depurador se la queda el.  Un sandbox que
+# mata al proceso en el primer fault produce EL MISMO RESULTADO que un
+# depurador — o sea que sin esto, daVE es indistinguible de lo que la muestra
+# esta buscando.
+[ "$(g 'EXCEPCION 0x80000003')" -ge 1 ] \
+  && echo "PASS · el int3 se convirtio en excepcion NT y se despacho" \
+  || { echo "FAIL · el int3 no se despacho"; fail=1; }
+
+[ "$(g 'daVE/seh: sobrevivi a mi propio int3')" -ge 1 ] \
+  && echo "PASS · EL PROGRAMA SOBREVIVIO A SU PROPIO FAULT y siguio" \
+  || { echo "FAIL · el programa no sobrevivio"; fail=1; }
+
 # ── LA INYECCION ────────────────────────────────────────────────────────────
 #
 # RWX + escribir + un hilo que arranca ahi.  La señal no necesita que el

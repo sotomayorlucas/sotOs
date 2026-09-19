@@ -35,6 +35,8 @@
 #include "../../dave/vm/vad.h"
 #include "../../dave/fs/store.h"
 #include "../../dave/reg/store.h"
+#include "../../dave/nt/except.h"
+#include "../../dave/nt/native/ntdll_native_blob.h"
 #include "../../dave/telemetry/detect.h"
 #include "../../dave/deception/policy.h"
 #include "../../dave/nt_table.h"
@@ -225,6 +227,8 @@ typedef struct dave_box {
     uint64_t            pages_committed;
     uint32_t            n_over_budget;
     uint32_t            n_thr_stop_pending;
+    dave_exc_t          exc;
+    dave_exc_regs_t     cont_regs;
     /* tid de daVE → el TCB de verdad.  Hace falta para poder PARARLO: sin
      * esto `NtTerminateThread` solo anotaba, y un hilo que daVE cree muerto y
      * sigue girando se lleva por delante lo que venga despues — se llevo la
@@ -885,6 +889,17 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.thrback.start   = dave_thr_start;
     b->ctx.thrback.stop    = dave_thr_stop;
     b->ctx.thrback.user    = b;
+    b->ctx.exc       = &b->exc;
+    /* Donde quedo el despachador · se busca en la tabla de exportaciones del
+     * ntdll que se acaba de sintetizar, no se cablea: su RVA depende de como
+     * el compilador ordeno el blob. */
+    { struct find_ctx fx = { "KiUserExceptionDispatcher", 0 };
+      dave_pe_exports_foreach(g_ntdll, sizeof(g_ntdll), &g_ntimg,
+                              find_export_cb, &fx);
+      b->ctx.exc_dispatcher_rva = fx.rva;
+      if (!fx.rva)
+          printf("[dave] aviso · sin KiUserExceptionDispatcher · los faults matan la caja\n"); }
+    b->ctx.cont_regs = &b->cont_regs;
     b->ctx.pid    = (uint32_t)st->synthetic_pid;
     b->ctx.tid    = (uint32_t)st->synthetic_pid;
     b->ctx.self_process_id = 0x9000 + (uint64_t)st->slot_index;
@@ -893,6 +908,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * apagarlo y daVE se lo da —para poder ver que hace despues— pero el
      * estado de partida no se regala. */
     b->ctx.execute_flags = DAVE_MEM_EXECUTE_OPTION_DISABLE;
+    dave_exc_init(&b->exc);
     dave_reg_seed();
     b->ctx.reg = &g_reg;
     b->ctx.image_base  = img.image_base;
@@ -936,7 +952,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                 dave_sync_register() + dave_vmem_register() +
                 dave_info_register() + dave_file_register() +
                 dave_section_register() + dave_reg_register() +
-                dave_thread_register();
+                dave_thread_register() + dave_except_register();
         size_t cov[4];
         dave_nt_coverage(cov);
         printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",
@@ -1034,4 +1050,132 @@ int dave_box_syscall(lucas_state_t *st, uint64_t rax, uint64_t r10,
         return 1;
     }
     return 0;
+}
+
+
+/* ── UN FAULT QUE PUEDE NO SER EL FINAL ───────────────────────────────────
+ *
+ * El porque esta en dave/nt/except.h.  Esto es la traduccion: se leen los
+ * registros del TCB, se le pregunta al modelo, y si dice que despache se
+ * reescriben.
+ *
+ * Devuelve 1 si la caja SIGUE (ya se le reescribieron los registros) y 0 si
+ * no hay manejador y tiene que morir por el camino de siempre.
+ */
+int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
+                       uint64_t errcode)
+{
+    if (!st || st->abi != LUCAS_ABI_NT || !st->dave) return 0;
+    dave_box_t *b = (dave_box_t *)st->dave;
+    if (!b->ctx.mem.read) return 0;
+
+    /* La lista de manejadores vive EN USUARIO (es donde vive en Windows), y
+     * lo que cruza es la CUENTA · un entero que solo el lado de usuario
+     * escribe.  Se lee de la imagen de ntdll, en el offset que el blob
+     * publica.  Si no hay ninguno, no vale la pena pisar la pila del hilo. */
+    uint32_t nveh = 0;
+    uint64_t veh_at = b->ntdll_base + DAVE_NATIVE_BLOB_RVA +
+                      DAVE_NATIVE_VEH_COUNT_OFF;
+    if (b->ctx.mem.read(b->ctx.mem.user, veh_at, &nveh, 4) != 0 || nveh == 0)
+        return 0;
+    /* El modelo lleva su propia cuenta para poder decidir sin leer memoria
+     * del cliente en cada fault · aqui se sincroniza con la de verdad. */
+    b->exc.n_veh = nveh > DAVE_VEH_MAX ? DAVE_VEH_MAX : nveh;
+
+    seL4_UserContext r;
+    if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
+                               sizeof(r) / sizeof(seL4_Word), &r) != 0)
+        return 0;
+
+    /* El CODIGO de excepcion.  Un VMFault es siempre ACCESS_VIOLATION; un
+     * UserException puede ser varias cosas y seL4 no las distingue del todo,
+     * asi que se mira el numero de vector que trae — 3 es int3.
+     *
+     * Mapear todo a ACCESS_VIOLATION seria mas simple y estaria MAL: un
+     * manejador que decide por el codigo —y los de anti-debug deciden por el
+     * codigo— tomaria la rama equivocada. */
+    uint32_t code = DAVE_EXC_ACCESS_VIOLATION;
+    if (label == 3 /* UserException */) {
+        code = (errcode == 3) ? DAVE_EXC_BREAKPOINT
+             : (errcode == 1) ? DAVE_EXC_SINGLE_STEP
+             : (errcode == 0) ? DAVE_EXC_INT_DIVIDE_BY_ZERO
+             : (errcode == 6) ? DAVE_EXC_ILLEGAL_INSTRUCTION
+                              : DAVE_EXC_PRIV_INSTRUCTION;
+        addr = r.rip;
+
+        /* `int3` ES UN TRAP, no un fault · el RIP guardado apunta DESPUES de
+         * la instruccion.  Windows lo RETROCEDE un byte antes de entregar la
+         * excepcion, de modo que `ExceptionAddress` y `Context.Rip` señalan
+         * al propio `int3`.
+         *
+         * No es un detalle: TODO manejador de puntos de ruptura hace
+         * `ctx->Rip++` para saltarselo, porque ese es el idioma que Windows
+         * hizo correcto.  Entregando el RIP ya adelantado, ese `++` salta el
+         * PRIMER BYTE de la instruccion siguiente — y lo que se ejecuta
+         * despues es una instruccion distinta, valida, y equivocada.  No
+         * falla: hace otra cosa.
+         *
+         * Lo encontro seh.exe: el manejador adelantaba, la corrida volvia a
+         * 0x…029 en vez de 0x…028, y el programa terminaba limpiamente sin
+         * imprimir nada. */
+        if (code == DAVE_EXC_BREAKPOINT && r.rip) {
+            addr = r.rip - 1;
+            r.rip = r.rip - 1;
+        }
+    }
+
+    dave_exc_regs_t in, out;
+    in.rax = r.rax; in.rcx = r.rcx; in.rdx = r.rdx; in.rbx = r.rbx;
+    in.rsp = r.rsp; in.rbp = r.rbp; in.rsi = r.rsi; in.rdi = r.rdi;
+    in.r8 = r.r8; in.r9 = r.r9; in.r10 = r.r10; in.r11 = r.r11;
+    in.r12 = r.r12; in.r13 = r.r13; in.r14 = r.r14; in.r15 = r.r15;
+    in.rip = r.rip; in.eflags = (uint32_t)r.rflags;
+
+    uint64_t disp = b->ntdll_base + b->ctx.exc_dispatcher_rva;
+    if (!b->ctx.exc_dispatcher_rva) return 0;
+    if (!dave_exc_raise(&b->ctx, &b->exc, code, addr, &in, disp, &out))
+        return 0;
+
+    r.rax = out.rax; r.rcx = out.rcx; r.rdx = out.rdx; r.rbx = out.rbx;
+    r.rsp = out.rsp; r.rbp = out.rbp; r.rsi = out.rsi; r.rdi = out.rdi;
+    r.r8 = out.r8; r.r9 = out.r9; r.r10 = out.r10; r.r11 = out.r11;
+    r.r12 = out.r12; r.r13 = out.r13; r.r14 = out.r14; r.r15 = out.r15;
+    r.rip = out.rip; r.rflags = out.eflags;
+    if (seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
+                                sizeof(r) / sizeof(seL4_Word), &r) != 0)
+        return 0;
+    printf("[dave] EXCEPCION 0x%x en 0x%llx · despachada a %u manejador(es)\n",
+           code, (unsigned long long)addr, nveh);
+    return 1;
+}
+
+
+/* ── LA VUELTA DE NtContinue ──────────────────────────────────────────────
+ *
+ * Un NtContinue NO vuelve por el camino normal de una syscall.  El camino
+ * normal deja `rip = faultip + 2` —justo despues del `syscall`— y eso, dentro
+ * del despachador, significa seguir ejecutando el despachador.  Lo que el
+ * programa pidio es volver a DONDE DIGA EL CONTEXTO, que puede ser cualquier
+ * sitio.
+ *
+ * Devuelve 1 si hay un continue pendiente (y llena `out`), 0 si no.  Consume
+ * la señal: dejarla puesta haria que el siguiente syscall cualquiera saltara
+ * al contexto de una excepcion vieja.
+ */
+int dave_box_take_continue(lucas_state_t *st, seL4_UserContext *out)
+{
+    if (!st || st->abi != LUCAS_ABI_NT || !st->dave || !out) return 0;
+    dave_box_t *b = (dave_box_t *)st->dave;
+    if (!b->ctx.continue_requested) return 0;
+    b->ctx.continue_requested = 0;
+
+    const dave_exc_regs_t *r = &b->cont_regs;
+    out->rax = r->rax; out->rcx = r->rcx; out->rdx = r->rdx; out->rbx = r->rbx;
+    out->rsp = r->rsp; out->rbp = r->rbp; out->rsi = r->rsi; out->rdi = r->rdi;
+    out->r8 = r->r8; out->r9 = r->r9; out->r10 = r->r10; out->r11 = r->r11;
+    out->r12 = r->r12; out->r13 = r->r13; out->r14 = r->r14; out->r15 = r->r15;
+    out->rip = r->rip; out->rflags = r->eflags;
+    printf("[dave] NtContinue · el hilo vuelve a 0x%llx\n",
+           (unsigned long long)r->rip);
+    return 1;
 }
