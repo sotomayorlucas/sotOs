@@ -4624,3 +4624,72 @@ Sólo la corrida completa distingue "lo arreglé" de "lo moví de lugar".
 |---|---|
 | `TruncateTest.TruncateNonWriteable` | **fuera de alcance por arquitectura** · necesita `unshare` y user namespaces, que sotOS no implementa por decisión (ver el ALCANCE Docker del goal). No es deuda técnica. |
 | `MMapTest.ExceedLimitAS` | único pendiente real · la aplicación de `RLIMIT_AS` está desactivada desde fr43 con la evidencia escrita en `lucas_as_would_exceed` |
+
+---
+
+## fr63 · 623 de 624 · todo lo que está en alcance
+
+| corrida | comparables | coinciden | divergen | sin reportar |
+|---|---|---|---|---|
+| fr44 (inicio de la sesión) | 625 | 500 | 115 | 0 |
+| fr60 | 624 | 619 | 5 | 0 |
+| fr61 | 624 | 611 | 13 | 0 |
+| fr62 | 624 | 622 | 2 | 0 |
+| **fr63** | **624** | **623** | **1** | **0** |
+
+`capinv`: `alloc=30 release=30 check=29 · invoke-dead=0 double-free=0 orphan=0`.
+
+La única divergencia es `TruncateTest.TruncateNonWriteable`, que necesita
+`unshare` y user namespaces — **fuera de alcance por arquitectura**, no deuda
+técnica. Sobre lo que está en alcance: **623 de 623**.
+
+### `statm` era un literal · por qué RLIMIT_AS falló dos veces
+
+Tercer intento de aplicar `RLIMIT_AS`. Los dos anteriores costaron **84 casos
+cada uno**, y la causa no era la contabilidad.
+
+`MMapTest.ExceedLimitAS` llama a `VirtualMemorySize()`, que abre
+**`/proc/self/statm`**. Y `statm` era una cadena fija:
+
+```c
+const char s[] = "1280 612 110 5 0 60 0\n";   /* 1280 páginas = 5 MiB, siempre */
+```
+
+`/proc/self/status` **sí** se había unificado con `vma_table_total` en el
+intento anterior. `statm` no. Así que el test acotaba el proceso a 25 MiB
+mientras `lucas_as_would_exceed` medía 577 MB por otro lado.
+
+No eran dos mediciones distintas del mismo espacio: eran **dos reglas
+distintas**. El diagnóstico de fr43 —«si el número que lee no es el que se
+aplica, el resultado es arbitrario»— era correcto; lo que faltaba era ver que
+el número que lee sale de `statm`, no de `status`.
+
+Y **los 577 MB eran reales**:
+
+```
+[rlimit] RLIMIT_AS = 810409984      NoExceedLimitAS (vss+220M) · pasa
+[rlimit] RLIMIT_AS = 600694784      ExceedLimitAS   (vss+20M)
+[mmap]   en uso 576978944 + 209715200 · -ENOMEM
+```
+
+La contabilidad nunca estuvo mal. Lo que estaba mal era **lo que el proceso
+podía leer sobre sí mismo** — que es, además, exactamente la clase de mentira
+que el objetivo 3 existe para eliminar: un proceso que pregunta cuánta memoria
+usa y recibe una constante.
+
+### El defecto, una sola vez
+
+Los diecinueve casos cerrados en esta sesión son **el mismo error**: *un hecho
+guardado donde no vive, o dos registros del mismo hecho que se separan*.
+
+| dónde | el hecho | dónde estaba |
+|---|---|---|
+| `getdents` | posición de directorio | contada en registros, no en ranuras de arista |
+| `mmap` compartido | qué archivo mapea | resuelto sólo en la rama `PROT_WRITE` |
+| `wait4` parkeado | señal de muerte del hijo | leída del campo del padre |
+| `brk` | hasta dónde hay memoria | mezclado con dónde está el break |
+| `fork` + `brk` | ídem, en el hijo | copiado sin las páginas |
+| `fork` + NX | página no ejecutable | heredada sin su atributo |
+| `fork` + truncado | página desprendida | heredada antes de existir |
+| `symlink_expand_once` | cuánto entra | un parámetro y una constante a la vez |
+| `statm` vs `status` | tamaño del proceso | dos generadores, uno literal |
