@@ -1016,7 +1016,7 @@ test-dave-map:
 # un duplicado recortado no recupera los derechos del origen, y lo que no esta
 # implementado (Event, APC) lo DICE en vez de ignorarlo y devolver exito.
 test-dave-io:
-    cc -O1 -Wall -o /tmp/dave_io_unit src/test/dave_io_unit/dave_io_unit.c dave/nt/io.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_io_unit src/test/dave_io_unit/dave_io_unit.c dave/nt/io.c dave/nt/proc.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_io_unit
 
 # daVE · ORACULO de la columna argc · compara la tabla Nt* contra los
@@ -1054,7 +1054,28 @@ test-dave-mapper:
     cc -O1 -Wall -o /tmp/dave_mapper_unit src/test/dave_mapper_unit/dave_mapper_unit.c dave/vm/mapper.c dave/vm/map_plan.c dave/pe/pe.c
     /tmp/dave_mapper_unit
 
-test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame
+# daVE · regenera el PE32+ minimo del Hito 1a.
+#
+# No importa nada: ejecuta `syscall` directamente, que es la tecnica que usa el
+# malware para saltear los hooks de userland.  Probarlo primero no es un
+# atajo — es el caso dificil, y ademas el Hito 1a no tiene ntdll todavia.
+dave-pe:
+    @python3 tools/dave-make-hello-pe.py src/test/dave-pe/hello_syscall.exe
+
+# daVE · HITO 1a · la prueba de aceptacion del hito, menos la capa de seL4.
+#
+# PE real -> parse -> materializar -> plan -> mapear -> el frame que el propio
+# codigo del PE deja en la pila -> despacho por numero de syscall -> el texto
+# sale por la consola -> el proceso termina -> el grafo lo vio entero.
+#
+# Ata el generador del .exe con el decodificador de frames: el test LEE los
+# numeros de syscall del binario y los resuelve contra la tabla extraida del
+# ntdll real.  Si uno de los dos se mueve, esto falla.
+test-dave-hito1a:
+    cc -O1 -Wall -o /tmp/dave_hito1a src/test/dave_hito1a/dave_hito1a.c dave/pe/pe.c dave/vm/mapper.c dave/vm/map_plan.c dave/nt/frame.c dave/nt/io.c dave/nt/proc.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/handle/handle_table.c dave/telemetry/prov.c
+    /tmp/dave_hito1a
+
+test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-hito1a
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #

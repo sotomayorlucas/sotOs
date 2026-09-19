@@ -92,6 +92,17 @@ typedef struct {
      * telemetria, no de depuracion: un binario que pasa punteros invalidos a
      * proposito esta midiendo el kernel. */
     uint32_t n_probe_faults;
+
+    /* Identidad del proceso como OBJETO · un handle a "mi mismo" tiene que
+     * poder distinguirse de uno a otro proceso, y el id vive aqui porque el
+     * contexto ES la caja.  0 significa "sin objeto de proceso todavia". */
+    uint64_t self_process_id;
+
+    /* Terminacion · la marca NtTerminateProcess y la consume el bucle de
+     * faults, que es el unico que sabe desmontar una caja.  Matar desde el
+     * handler dejaria la llamada a medio contestar y la reply cap colgada. */
+    int      exit_requested;
+    uint32_t exit_status;
 } dave_io_ctx_t;
 
 /* Registra las implementaciones en la tabla Nt*.  Devuelve cuantas registro.
@@ -99,6 +110,11 @@ typedef struct {
  * alguien inserta una entrada, asi que cablearlo seria fijar un numero que no
  * es estable. */
 int dave_io_register(void);
+
+/* Registra NtTerminateProcess · dave/nt/proc.c.  Aparte de dave_io_register
+ * porque son familias distintas, y el numero que devuelve cada una es lo que
+ * hace que la cobertura no se declare a mano. */
+int dave_proc_register(void);
 
 /* Abre un handle a la consola con `access`.  Es lo que el cargador hace antes
  * de darle el control al binario, en lugar del NtCreateFile sobre
