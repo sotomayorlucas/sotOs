@@ -1,0 +1,199 @@
+/*
+ * daVE · prueba de host de la cadena de deception.
+ *
+ * La propiedad central es la que NO se ve: F_0 tiene que ser identidad
+ * EXACTA.  De eso depende que la cadena pueda existir desde el dia uno en las
+ * 103 Nt* sin cambiar el comportamiento — y por lo tanto que el Hito 5 sea
+ * «escribir politicas» y no «instrumentar 103 funciones».
+ *
+ * Una propiedad que no se ataca no esta probada, asi que se barre la tabla
+ * ENTERA comparando con y sin politica.
+ */
+#include "../../../dave/deception/policy.h"
+#include <stdio.h>
+#include <string.h>
+
+static int fails = 0, groups = 0;
+static void grp(const char *g) { groups++; printf("  %s\n", g); }
+static void chk(int c, const char *w)
+{ if (!c) { printf("    FALLA · %s\n", w); fails++; } }
+
+/* Una Nt* de mentira que devuelve algo reconocible · asi se puede comprobar
+ * que la politica transforma el resultado REAL y no uno inventado. */
+static uint32_t fake_query(void *ctx, const uint64_t *a, uint64_t *o)
+{ (void)ctx; (void)a; if (o) *o = 0xBEEFu; return DAVE_NT_STATUS_SUCCESS; }
+
+/* Un funtor que CORRE y decide no tocar nada · distinto de no correr. */
+static int count_pass;
+static uint32_t f_passive(void *u, const dave_deception_ctx_t *c,
+                          uint32_t st, uint64_t *o)
+{ (void)u; (void)c; (void)o; count_pass++; return st; }
+
+static int count_a, count_b;
+static uint32_t f_a(void *u, const dave_deception_ctx_t *c, uint32_t st, uint64_t *o)
+{ (void)u; (void)c; count_a++; if (o) *o += 1; return st; }
+static uint32_t f_b(void *u, const dave_deception_ctx_t *c, uint32_t st, uint64_t *o)
+{ (void)u; (void)c; count_b++; if (o) *o *= 2; return st; }
+
+int main(void)
+{
+    printf("dave_policy_unit\n");
+    dave_policy_t P;
+
+    grp("1 · F_0 ES IDENTIDAD · una politica vacia no cambia NADA");
+    dave_policy_init(&P, "vacia");
+    {
+        size_t n = 0;
+        const dave_nt_entry_t *t = dave_nt_table(&n);
+        int diff = 0;
+        /* Se barre la tabla ENTERA · la propiedad vale para las 103 o no vale. */
+        for (size_t i = 0; i < n; ++i) {
+            uint64_t args[DAVE_NT_MAX_ARGS] = {0};
+            dave_deception_ctx_t c = { t[i].hook, t[i].id, t[i].name, args, t[i].argc };
+            for (uint32_t st = 0; st < 3; ++st) {
+                uint64_t out = 0x5A5Au;
+                uint32_t r = dave_policy_apply(&P, &c, st, &out);
+                if (r != st || out != 0x5A5Au) diff++;
+            }
+        }
+        chk(diff == 0, "ni el status ni `out` cambian, en ninguna de las 103");
+        int any = 0;
+        for (int k = 0; k < DAVE_HOOK_MAX; ++k) if (P.applied[k]) any = 1;
+        chk(!any, "y no se cuenta ninguna aplicacion · no corrio nada");
+    }
+
+    grp("2 · los funtores componen EN ORDEN DE INSERCION");
+    dave_policy_init(&P, "compuesta");
+    chk(dave_policy_add(&P, DAVE_HOOK_TIMING, f_a, NULL, "a") == 1, "agrega a");
+    chk(dave_policy_add(&P, DAVE_HOOK_TIMING, f_b, NULL, "b") == 1, "agrega b");
+    {
+        count_a = count_b = 0;
+        uint64_t out = 10;
+        dave_deception_ctx_t c = { DAVE_HOOK_TIMING, 1, "x", NULL, 0 };
+        (void)dave_policy_apply(&P, &c, 0, &out);
+        chk(count_a == 1 && count_b == 1, "los dos corrieron");
+        /* a suma 1, b duplica · (10+1)*2 = 22.  Al reves seria 10*2+1 = 21. */
+        chk(out == 22, "a antes que b · el orden es el de insercion, no el inverso");
+    }
+
+    grp("3 · una politica solo toca SU categoria");
+    {
+        count_a = count_b = 0;
+        uint64_t out = 10;
+        dave_deception_ctx_t c = { DAVE_HOOK_REGISTRY, 1, "x", NULL, 0 };
+        (void)dave_policy_apply(&P, &c, 0, &out);
+        chk(count_a == 0 && count_b == 0, "otra categoria no dispara los funtores");
+        chk(out == 10, "y no toca el resultado");
+    }
+
+    grp("4 · «se aplico» y «mintio» son hechos distintos");
+    {
+        dave_policy_t Q;
+        dave_policy_init(&Q, "pasiva");
+        count_pass = 0;
+        dave_policy_add(&Q, DAVE_HOOK_SYSINFO, f_passive, NULL, "pasivo");
+        uint64_t out = 7;
+        dave_deception_ctx_t c = { DAVE_HOOK_SYSINFO, 1, "x", NULL, 0 };
+        (void)dave_policy_apply(&Q, &c, 0, &out);
+        chk(count_pass == 1, "el funtor corrio");
+        chk(Q.applied[DAVE_HOOK_SYSINFO] == 1, "se aplico");
+        chk(Q.mutated[DAVE_HOOK_SYSINFO] == 0, "pero NO mintio · se cuentan aparte");
+    }
+
+    grp("5 · quedarse sin lugar se CUENTA · una politica no miente sobre su mentira");
+    {
+        dave_policy_t R;
+        dave_policy_init(&R, "llena");
+        int ok = 0;
+        for (int i = 0; i < DAVE_POLICY_MAX_PER_CAT + 3; ++i)
+            ok += dave_policy_add(&R, DAVE_HOOK_TIMING, f_a, NULL, "x");
+        chk(ok == DAVE_POLICY_MAX_PER_CAT, "entran exactamente los que caben");
+        chk(R.overflow == 3, "los 3 rechazados quedaron contados");
+    }
+
+    grp("6 · SANDBOX LIMPIO · las tres consultas de depuracion contestan «no»");
+    {
+        dave_policy_t C;
+        dave_policy_clean_sandbox(&C);
+        const dave_nt_entry_t *q = dave_nt_by_name("NtQueryInformationProcess");
+        chk(q != NULL && q->hook == DAVE_HOOK_PROCINFO, "la Nt* esta y es PROCINFO");
+        struct { uint64_t cls; uint64_t want; const char *w; } cases[] = {
+            { DAVE_PROCESS_DEBUG_PORT,           0, "DebugPort = 0" },
+            { DAVE_PROCESS_DEBUG_OBJECT_HANDLE,  0, "DebugObjectHandle = 0" },
+            { DAVE_PROCESS_DEBUG_FLAGS,          1, "DebugFlags = 1 (invertido · 1 = sin depurador)" },
+        };
+        for (size_t i = 0; i < 3; ++i) {
+            uint64_t args[5] = { 0, cases[i].cls, 0, 0, 0 };
+            uint64_t out = 0xFFFFu;
+            dave_deception_ctx_t c = { DAVE_HOOK_PROCINFO, q->id, q->name, args, q->argc };
+            uint32_t st = dave_policy_apply(&C, &c, DAVE_NT_STATUS_NOT_IMPLEMENTED, &out);
+            chk(st == DAVE_NT_STATUS_SUCCESS, "contesta con exito");
+            chk(out == cases[i].want, cases[i].w);
+        }
+        /* Y una clase que NO es de depuracion tiene que pasar intacta · un
+         * binario que pide su nombre de imagen y recibe cero sabe tanto como
+         * uno que detecta el depurador. */
+        {
+            uint64_t args[5] = { 0, 27 /*ProcessImageFileName*/, 0, 0, 0 };
+            uint64_t out = 0xBEEFu;
+            dave_deception_ctx_t c = { DAVE_HOOK_PROCINFO, q->id, q->name, args, q->argc };
+            uint32_t st = dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+            chk(out == 0xBEEFu, "una clase que no es de depuracion pasa INTACTA");
+            chk(st == DAVE_NT_STATUS_SUCCESS, "y con su status");
+        }
+    }
+
+    grp("7 · HONEY · el reflejo exacto · y el grafo puede ver la diferencia");
+    {
+        dave_policy_t H;
+        dave_policy_honey(&H);
+        const dave_nt_entry_t *q = dave_nt_by_name("NtQueryInformationProcess");
+        uint64_t args[5] = { 0, DAVE_PROCESS_DEBUG_PORT, 0, 0, 0 };
+        uint64_t out = 0;
+        dave_deception_ctx_t c = { DAVE_HOOK_PROCINFO, q->id, q->name, args, q->argc };
+        (void)dave_policy_apply(&H, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        chk(out != 0, "bajo honey el binario VE un depurador");
+        chk(H.mutated[DAVE_HOOK_PROCINFO] == 1, "y la mentira quedo registrada");
+    }
+
+    grp("8 · el reloj AVANZA · un QPC congelado delata mas que cualquier VM");
+    {
+        dave_policy_t C;
+        dave_policy_clean_sandbox(&C);
+        const dave_nt_entry_t *q = dave_nt_by_name("NtQueryPerformanceCounter");
+        dave_deception_ctx_t c = { DAVE_HOOK_TIMING, q->id, q->name, NULL, q->argc };
+        uint64_t prev = 0; int mono = 1, same = 0;
+        for (int i = 0; i < 64; ++i) {
+            uint64_t out = 0;
+            (void)dave_policy_apply(&C, &c, 0, &out);
+            if (i && out <= prev) mono = 0;
+            if (i && out == prev) same++;
+            prev = out;
+        }
+        chk(mono, "estrictamente creciente en 64 lecturas");
+        chk(same == 0, "nunca devuelve dos veces lo mismo");
+    }
+
+    grp("9 · instalada en el despachador, la politica transforma el resultado REAL");
+    {
+        dave_policy_t C;
+        dave_policy_clean_sandbox(&C);
+        const dave_nt_entry_t *q = dave_nt_by_name("NtQueryInformationProcess");
+        chk(dave_nt_register(q->id, fake_query) == 1, "registra una implementacion");
+        dave_policy_install(&C);
+        uint64_t args[5] = { 0, DAVE_PROCESS_DEBUG_PORT, 0, 0, 0 };
+        uint64_t out = 0;
+        uint32_t st = dave_nt_dispatch(NULL, q->id, args, &out);
+        chk(st == DAVE_NT_STATUS_SUCCESS, "despacha con exito");
+        chk(out == 0, "la politica piso el 0xBEEF de la implementacion");
+        /* Sin politica, la misma llamada devuelve lo de la implementacion. */
+        dave_policy_install(NULL);
+        out = 0;
+        (void)dave_nt_dispatch(NULL, q->id, args, &out);
+        chk(out == 0xBEEFu, "sin politica, pasa el resultado real · F_0 otra vez");
+        dave_nt_register(q->id, NULL);
+    }
+
+    printf("dave_policy_unit · %d grupos · %s\n", groups, fails ? "FALLA" : "OK");
+    return fails ? 1 : 0;
+}

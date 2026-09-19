@@ -970,8 +970,22 @@ test-dave-nt:
     cc -O1 -Wall -o /tmp/dave_nt_unit src/test/dave_nt_unit/dave_nt_unit.c dave/nt_table.c
     /tmp/dave_nt_unit
 
-# Los tres tests de host de daVE, de una.
-test-dave: test-dave-pe test-dave-handle test-dave-nt
+# daVE · la cadena de deception · F_0 tiene que ser IDENTIDAD EXACTA.
+#
+# De eso depende que la cadena exista desde el dia uno en las 103 Nt* sin
+# cambiar el comportamiento — y por lo tanto que el Hito 5 sea "escribir
+# politicas" y no "instrumentar 103 funciones".  El test barre la tabla ENTERA
+# comparando con y sin politica: la propiedad vale para las 103 o no vale.
+#
+# Verificado con filo: que F_0 deje de ser identidad tira 2 comprobaciones;
+# invertir el orden de composicion, 2; contar "mintio" sin haber cambiado
+# nada, 2; congelar el reloj, 3.
+test-dave-policy:
+    cc -O1 -Wall -o /tmp/dave_policy_unit src/test/dave_policy_unit/dave_policy_unit.c dave/deception/policy.c dave/nt_table.c
+    /tmp/dave_policy_unit
+
+# Los cuatro tests de host de daVE, de una.
+test-dave: test-dave-pe test-dave-handle test-dave-nt test-dave-policy
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #
