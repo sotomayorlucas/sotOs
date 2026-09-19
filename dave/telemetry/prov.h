@@ -64,6 +64,10 @@ typedef enum {
     DAVE_OBJK_PATH    = 3,     /* hash del camino · el texto no entra */
     DAVE_OBJK_ADDRESS = 4,
     DAVE_OBJK_PROCESS = 5,
+    /* Un HILO es su propia clase y no un STO cualquiera: el consumidor del
+     * grafo necesita poder preguntar «¿que hilos nacieron?» sin tener que
+     * adivinarlo por el nt_id de la llamada que los creo. */
+    DAVE_OBJK_THREAD  = 6,
 } dave_objkind_t;
 
 #define DAVE_CAPSET_NONE  ((uint64_t)0)

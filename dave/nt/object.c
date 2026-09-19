@@ -116,6 +116,12 @@ int dave_obj_signaled_for(const dave_nt_obj_t *o, uint64_t tid)
         /* Libre, o ya es MIO · un lock recursivo no se bloquea contra si
          * mismo, y olvidarlo produce un cuelgue que parece del scheduler. */
         return o->owner_tid == 0 || o->owner_tid == tid;
+    case DAVE_OBJ_THREAD:
+        /* Un hilo esta señalado cuando TERMINO · antes no.  Al reves —decir
+         * que si mientras corre— hace que un `WaitForSingleObject(hilo)`
+         * vuelva enseguida y el codigo siga como si el trabajo estuviera
+         * hecho, que es un defecto que solo aparece bajo carga. */
+        return o->thr_exited != 0;
     case DAVE_OBJ_EVENT:
     default:
         return o->signaled != 0;

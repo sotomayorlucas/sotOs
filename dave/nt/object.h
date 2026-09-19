@@ -78,6 +78,25 @@ typedef struct dave_nt_obj {
     int32_t         recursion;
     int             abandoned;
 
+    /* ── THREAD · Hito 2/3 ───────────────────────────────────────────────
+     *
+     * Un hilo ES un objeto esperable: señalado cuando TERMINO.  Modelarlo
+     * como «siempre señalado» o «nunca» es tentador porque casi nadie espera
+     * un hilo… salvo el codigo que lo crea para hacer una cosa y esperarlo —
+     * que es la forma normal de un worker, y la que deja un mutant
+     * ABANDONADO cuando el hilo muere sin soltarlo.
+     *
+     * `thr_start` es la direccion donde ARRANCO.  Se guarda porque es el dato
+     * con el que se ve una inyeccion: un hilo que empieza fuera de todo
+     * modulo mapeado. */
+    uint64_t        thr_tid;
+    uint64_t        thr_start;
+    uint64_t        thr_param;
+    uint64_t        thr_stack;      /* base de la pila que se le reservo */
+    uint32_t        thr_suspend;    /* cuenta de suspension · 0 = corriendo */
+    int             thr_exited;
+    uint32_t        thr_exit_status;
+
     /* ── SECTION · Hito 4 ────────────────────────────────────────────────
      *
      * Lo que se guarda es el EXTENTO, no el contenido.  Los bytes de una

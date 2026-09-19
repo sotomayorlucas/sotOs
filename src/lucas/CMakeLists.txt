@@ -245,6 +245,7 @@ set(DAVE_SOURCES
     ${CMAKE_SOURCE_DIR}/dave/nt/info.c
     ${CMAKE_SOURCE_DIR}/dave/nt/section.c
     ${CMAKE_SOURCE_DIR}/dave/nt/reg.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/thread.c
     ${CMAKE_SOURCE_DIR}/dave/reg/store.c
     ${CMAKE_SOURCE_DIR}/dave/nt/peb.c
     ${CMAKE_SOURCE_DIR}/dave/nt/file.c

@@ -219,6 +219,39 @@ typedef struct {
         void *user;
     } vmback;
 
+    /* ── EL RESPALDO DE LOS HILOS ─────────────────────────────────────────
+     *
+     * Poner un hilo A CORRER es del respaldo, igual que poner paginas.  La
+     * SEMANTICA —el objeto, la suspension, la muerte y lo que arrastra— vive
+     * en dave/nt/thread.c y se prueba en el host; esto es la traduccion.
+     *
+     * `start` devuelve 0 si el hilo quedo corriendo.  Si no puede, el hilo
+     * queda CREADO Y SUSPENDIDO en vez de desaparecer: el handle ya se le
+     * dio al programa, y retirarlo seria peor que no haberlo dado. */
+    struct {
+        int  (*start)(void *user, uint64_t tid, uint64_t entry,
+                      uint64_t param, uint64_t stack_top);
+        void (*stop)(void *user, uint64_t tid);
+        void *user;
+    } thrback;
+
+    /* El proximo tid · los hilos se numeran por caja, no globalmente. */
+    uint64_t next_tid;
+
+    /* ── LO QUE LOS HILOS HACEN OBSERVABLE ────────────────────────────────
+     *
+     * `n_thread_outside_module` es LA SEÑAL DE INYECCION: un hilo cuya
+     * direccion de inicio cae fuera de todo modulo mapeado no esta
+     * ejecutando codigo de nadie, esta ejecutando codigo que alguien
+     * escribio ahi.  Es lo que paga la atribucion direccion → modulo.
+     *
+     * `n_mutant_abandoned` cuenta los mutants que quedaron abandonados
+     * porque su dueño murio · es lo que hace que una muestra que pregunta
+     * «¿ya estoy corriendo aqui?» reciba una respuesta distinta. */
+    uint32_t n_thread_outside_module;
+    uint32_t n_mutant_abandoned;
+    uint32_t n_thread_start_refused;
+
     /* Llamadas que nombraban OTRO proceso · la inyeccion clasica es
      * NtAllocateVirtualMemory + NtWriteVirtualMemory + NtCreateThreadEx sobre
      * un proceso ajeno.  daVE no tiene modelo de procesos todavia, asi que
@@ -330,6 +363,15 @@ int dave_section_register(void);
 /* Registra las Nt* del registro · dave/nt/reg.c. */
 int dave_reg_register(void);
 
+/* Registra las Nt* de hilos · dave/nt/thread.c. */
+int dave_thread_register(void);
+
+/* Lo que pasa cuando un hilo muere · en UN solo sitio, porque se llega por
+ * dos caminos (NtTerminateThread y el hilo acabandose).  Arrastra los mutants
+ * a ABANDONADO y devuelve la pila. */
+struct dave_nt_obj;
+uint32_t dave_thread_died(dave_io_ctx_t *c, struct dave_nt_obj *o, uint32_t status);
+
 /* Crea un objeto CON NOMBRE y le ata un handle · `args` en el layout de
  * NtCreate* (handle-out, access, OBJECT_ATTRIBUTES).  Vive en sync.c y la usan
  * tambien las secciones: dos copias se separarian justo donde importa. */
@@ -386,6 +428,10 @@ uint32_t dave_nt_create_named(dave_io_ctx_t *c, const uint64_t *args,
  *
  * Devuelve: 1 = es el proceso propio · 0 = es OTRO proceso · -1 = invalido. */
 #define DAVE_CURRENT_PROCESS ((uint64_t)0xFFFFFFFFFFFFFFFFull)
+/* Y el hilo actual es -2, no -1 · confundirlos hace que una operacion sobre
+ * «este hilo» caiga sobre «este proceso», que a veces funciona y por eso es
+ * peor. */
+#define DAVE_CURRENT_THREAD  ((uint64_t)0xFFFFFFFFFFFFFFFEull)
 int dave_nt_process_self(dave_io_ctx_t *c, uint64_t h);
 
 /* Lee el nombre de un OBJECT_ATTRIBUTES · layout verificado contra

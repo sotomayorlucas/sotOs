@@ -215,6 +215,7 @@ typedef struct dave_box {
     uint64_t            ntdll_base;
     uint32_t            n_syscalls;
     /* PRESUPUESTO DE PAGINAS · ver dave_vm_commit. */
+    dave_peb_t          peb_desc;   /* lo que se le PRESENTA · ver mas abajo */
     uint64_t            pages_committed;
     uint32_t            n_over_budget;
 } dave_box_t;
@@ -646,10 +647,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                 printf("[dave] no se pudo mapear el bloque TEB/PEB\n");
                 dave_box_release(b); return -1;
             }
-        if (dave_peb_write(&b->ctx, &P) != DAVE_STATUS_SUCCESS) {
-            printf("[dave] no se pudo escribir el PEB/TEB\n");
-            dave_box_release(b); return -1;
-        }
+        /* LA ESCRITURA VA DESPUES, cuando exista la pila.
+         *
+         * El TEB lleva StackBase y StackLimit, y aqui todavia no hay pila:
+         * escribirlo ahora los dejaria en cero, y en cero el codigo que
+         * consulta su propia pila —un sondeo de desbordamiento, un recorrido
+         * de marcos— concluye que mide cero bytes.  Asi que aqui se MAPEA y
+         * se describe; se escribe abajo, con los limites de verdad. */
+        b->peb_desc = P;
         b->ctx.peb_base = DAVE_PEB_BASE;
         b->ctx.teb_base = DAVE_TEB_BASE;
         st->dave_gs_base = DAVE_TEB_BASE;
@@ -705,6 +710,17 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                                        DAVE_PAGE_READWRITE, DAVE_MEM_PRIVATE);
         if (rs != DAVE_STATUS_SUCCESS)
             printf("[dave] aviso · no se registro la pila en el modelo (0x%x)\n", rs);
+
+        /* Y AHORA SI el TEB/PEB, con los limites de la pila puestos.  En NT
+         * `StackBase` es el TOPE y `StackLimit` el fondo — al reves de lo que
+         * los nombres sugieren, y cambiarlo «porque suena mejor» manda a
+         * mirar al lado equivocado a todo el que sondee su pila. */
+        b->peb_desc.stack_base  = (uint64_t)(uintptr_t)stack_top;
+        b->peb_desc.stack_limit = sbase;
+        if (dave_peb_write(&b->ctx, &b->peb_desc) != DAVE_STATUS_SUCCESS) {
+            printf("[dave] no se pudo escribir el PEB/TEB\n");
+            dave_box_release(b); return -1;
+        }
     }
     st->entry_point = (uintptr_t)(img.image_base + img.entry_rva);
 
@@ -787,7 +803,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         int n = dave_io_register() + dave_proc_register() +
                 dave_sync_register() + dave_vmem_register() +
                 dave_info_register() + dave_file_register() +
-                dave_section_register() + dave_reg_register();
+                dave_section_register() + dave_reg_register() +
+                dave_thread_register();
         size_t cov[4];
         dave_nt_coverage(cov);
         printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",

@@ -1,0 +1,335 @@
+/*
+ * daVE · prueba de host de los HILOS · Hito 2/3.
+ *
+ * Las tres cosas que solo existen porque existen los hilos, y que son las tres
+ * que daVE necesita para OBSERVAR:
+ *
+ *   · EL MUTANT ABANDONADO · si el dueño de un mutex muere sin soltarlo, el
+ *     siguiente lo consigue con ABANDONED_WAIT_0.  El mutex con nombre es EL
+ *     patron del ransomware commodity, y una muestra que encuentra uno
+ *     abandonado se comporta distinto que una que lo encuentra libre.  Sin
+ *     hilos que mueran, daVE no puede producir la diferencia ni observarla.
+ *   · LA INYECCION · un hilo que arranca FUERA de todo modulo mapeado esta
+ *     ejecutando codigo que alguien escribio ahi.  Es el cobro de la
+ *     atribucion direccion → modulo.
+ *   · ESPERAR UN HILO · señalado cuando TERMINO, no antes.
+ */
+#include "../../../dave/nt/io.h"
+#include "../../../dave/nt/object.h"
+#include "../../../dave/vm/vad.h"
+#include "../../../dave/nt_table.h"
+#include <stdio.h>
+#include <string.h>
+
+static int fails = 0, groups = 0;
+static void grp(const char *g) { groups++; printf("  %s\n", g); }
+static void chk(int c, const char *w)
+{ if (!c) { printf("    FALLA · %s\n", w); fails++; } }
+
+#define GBASE 0x10000u
+#define GSIZE 8192u
+static uint8_t gm[GSIZE];
+static int g_ok(uint64_t a, size_t n){ return a >= GBASE && a + n <= GBASE + GSIZE; }
+static int g_read(void *u, uint64_t a, void *d, size_t n)
+{ (void)u; if (!g_ok(a,n)) return -1; memcpy(d, gm + (a-GBASE), n); return 0; }
+static int g_write(void *u, uint64_t a, const void *s, size_t n)
+{ (void)u; if (!g_ok(a,n)) return -1; memcpy(gm + (a-GBASE), s, n); return 0; }
+
+/* Respaldo falso · lleva la cuenta de los hilos CORRIENDO, que es lo que el
+ * modelo dice que debe pasar.  Un contador de llamadas no alcanza: start y
+ * stop tienen que quedar emparejados. */
+#define TB_MAX 8
+static struct { uint64_t tid, entry, param, stack; int running; } tb[TB_MAX];
+static uint32_t tb_starts, tb_stops, tb_refuse;
+/* Paradas sobre un hilo que NO estaba corriendo.
+ *
+ * El respaldo falso era indulgente —las ignoraba— y eso enmascaraba un
+ * defecto: sin el guardia de «ya murio», NtTerminateThread llamaba a `stop`
+ * dos veces y el test no lo notaba.  Lo dijo la prueba de mutacion.  En seL4
+ * esa segunda parada es tocar un TCB que ya no existe, asi que aqui se cuenta
+ * como lo que es. */
+static uint32_t tb_bad_stops;
+static int tb_start(void *u, uint64_t tid, uint64_t e, uint64_t p, uint64_t s)
+{
+    (void)u;
+    if (tb_refuse) return -1;
+    for (int i = 0; i < TB_MAX; ++i)
+        if (!tb[i].tid || tb[i].tid == tid) {
+            tb[i].tid = tid; tb[i].entry = e; tb[i].param = p;
+            tb[i].stack = s; tb[i].running = 1; tb_starts++; return 0;
+        }
+    return -1;
+}
+static void tb_stop(void *u, uint64_t tid)
+{
+    (void)u;
+    for (int i = 0; i < TB_MAX; ++i)
+        if (tb[i].tid == tid) {
+            if (!tb[i].running) { tb_bad_stops++; return; }
+            tb[i].running = 0; tb_stops++; return;
+        }
+    tb_bad_stops++;
+}
+static int tb_running(void)
+{ int n = 0; for (int i = 0; i < TB_MAX; ++i) n += tb[i].running; return n; }
+static void tb_reset(void)
+{ memset(tb, 0, sizeof(tb)); tb_starts = tb_stops = tb_refuse = 0; tb_bad_stops = 0; }
+
+/* Respaldo de memoria · basta con decir que si, la pila no se toca aqui. */
+static uint32_t vb_commits, vb_decommits;
+static int vb_commit(void *u, uint64_t b, uint64_t n, int p)
+{ (void)u;(void)b;(void)n;(void)p; vb_commits++; return 0; }
+static int vb_decommit(void *u, uint64_t b, uint64_t n)
+{ (void)u;(void)b;(void)n; vb_decommits++; return 0; }
+
+static dave_handle_table_t HT;
+static dave_nt_objstore_t  OBJS;
+static dave_vm_t           VM;
+static dave_prov_t         PROV;
+static dave_io_ctx_t       C;
+
+#define VLO 0x00100000ull
+#define VHI 0x40000000ull
+#define MODBASE 0x140000000ull
+#define MODSIZE 0x10000ull
+
+#define PH  ((uint64_t)GBASE + 0x10)
+#define PPC ((uint64_t)GBASE + 0x20)   /* *PreviousCount */
+#define CID ((uint64_t)GBASE + 0x30)   /* CLIENT_ID */
+
+static uint32_t get32(uint64_t at){ uint32_t v; memcpy(&v, gm + (at-GBASE), 4); return v; }
+static void put64(uint64_t at, uint64_t v){ memcpy(gm + (at-GBASE), &v, 8); }
+
+static void reset(void)
+{
+    memset(gm, 0xEE, sizeof(gm));
+    tb_reset(); vb_commits = vb_decommits = 0;
+    dave_ht_init(&HT); dave_objs_init(&OBJS); dave_vm_init(&VM, VLO, VHI);
+    dave_prov_init(&PROV);
+    memset(&C, 0, sizeof(C));
+    C.ht = &HT; C.objs = &OBJS; C.vm = &VM; C.prov = &PROV;
+    C.mem.read = g_read; C.mem.write = g_write;
+    C.pid = 3; C.tid = 3; C.self_process_id = 0x9001;
+    C.thrback.start = tb_start; C.thrback.stop = tb_stop;
+    C.vmback.commit = vb_commit; C.vmback.decommit = vb_decommit;
+    /* Un modulo mapeado · para poder preguntar si un hilo arranca adentro. */
+    C.mod[0].base = MODBASE; C.mod[0].size = MODSIZE; C.mod[0].name = "x.exe";
+    C.n_mod = 1;
+    dave_nt_stats_reset();
+}
+
+static uint32_t ntN(const char *name, const uint64_t *a)
+{ uint64_t out = 0; return dave_nt_dispatch(&C, dave_nt_by_name(name)->id,
+                                            (uint64_t *)a, &out); }
+
+#define SELF 0xFFFFFFFFFFFFFFFFull
+#define S_OK             0x00000000u
+#define S_INVALID_HANDLE 0xC0000008u
+#define S_TYPE_MISMATCH  0xC0000024u
+#define S_NOT_IMPL       0xC0000002u
+#define S_TERMINATING    0xC000004Bu
+#define SUSPENDED        0x00000001u
+
+static uint32_t mk_thread(uint64_t entry, uint64_t param, uint32_t flags)
+{
+    uint64_t a[11] = { PH, 0x1FFFFF, 0, SELF, entry, param, flags, 0, 0, 0, 0 };
+    uint32_t st = ntN("NtCreateThreadEx", a);
+    return st == S_OK ? get32(PH) : 0;
+}
+
+int main(void)
+{
+    printf("dave_thread_unit\n");
+    chk(dave_thread_register() == 5, "se registran las 5 Nt* de hilos");
+
+    grp("1 · crear · pila, tid y arranque");
+    {
+        reset();
+        uint32_t h = mk_thread(MODBASE + 0x100, 0xABCD, 0);
+        chk(h != 0, "se crea un hilo");
+        chk(tb_starts == 1 && tb_running() == 1, "y ARRANCA");
+        chk(tb[0].entry == MODBASE + 0x100 && tb[0].param == 0xABCD,
+            "con su entrada y su parametro");
+        chk(vb_commits >= 1, "y con PILA comprometida de verdad");
+        chk(tb[0].stack > tb[0].tid, "el respaldo recibe el TOPE de la pila");
+        chk(dave_vm_check(&VM), "el modelo sigue siendo una particion");
+
+        /* La pila esta EN EL MODELO · un hilo cuya pila no ve VirtualQuery es
+         * un hilo cuyo origen de llamada no se puede atribuir. */
+        dave_vm_query_t q;
+        chk(dave_vm_query(&VM, tb[0].stack - 8, &q) == S_OK &&
+            q.state == DAVE_MEM_COMMIT,
+            "y VirtualQuery la ve · sin eso no se puede decir de donde salio "
+            "una llamada");
+    }
+
+    grp("2 · CREATE_SUSPENDED no arranca · y resume cuenta");
+    {
+        reset();
+        uint32_t h = mk_thread(MODBASE + 0x100, 0, SUSPENDED);
+        chk(h != 0 && tb_starts == 0, "suspendido: NO arranca");
+
+        uint64_t a[2] = { h, PPC };
+        chk(ntN("NtResumeThread", a) == S_OK, "se reanuda");
+        chk(get32(PPC) == 1, "y devuelve la cuenta ANTERIOR");
+        chk(tb_starts == 1, "ahora si arranca");
+
+        /* Dos suspensiones piden dos resumes. */
+        reset();
+        h = mk_thread(MODBASE + 0x100, 0, SUSPENDED);
+        uint64_t s[2] = { h, PPC };
+        ntN("NtSuspendThread", s);          /* cuenta 1 → 2 */
+        chk(ntN("NtResumeThread", a) == S_OK, "primer resume");
+        chk(tb_starts == 0,
+            "y NO arranca todavia · arrancar en el primero hace que el hilo "
+            "corra mientras alguien lo cree parado");
+        uint64_t a2[2] = { h, PPC };
+        chk(ntN("NtResumeThread", a2) == S_OK, "segundo resume");
+        chk(tb_starts == 1, "ahora si");
+    }
+
+    grp("3 · EL MUTANT ABANDONADO · lo que deja un hilo que muere");
+    {
+        reset();
+        /* Un mutant que el hilo 7 toma y no suelta. */
+        dave_nt_obj_t *m = dave_objs_create(&OBJS, DAVE_OBJ_MUTANT, "global-lock", 0);
+        chk(m != 0, "hay un mutex con nombre");
+        uint32_t h = mk_thread(MODBASE + 0x100, 0, 0);
+        dave_nt_obj_t *t = dave_objs_by_id(&OBJS, dave_ht_lookup(&HT, h)->obj_id);
+        chk(t != 0, "y un hilo");
+        m->owner_tid = t->thr_tid;          /* el hilo lo tomo */
+        m->recursion = 1;
+
+        chk(!dave_obj_signaled_for(m, 99), "el mutex esta tomado");
+        uint64_t a[2] = { h, 0 };
+        chk(ntN("NtTerminateThread", a) == S_OK, "el hilo muere sin soltarlo");
+
+        chk(m->owner_tid == 0, "el mutex queda LIBRE");
+        chk(m->abandoned == 1,
+            "pero ABANDONADO · la diferencia es todo el punto: el siguiente "
+            "recibe ABANDONED_WAIT_0 y sabe que el estado puede estar a "
+            "medias.  Soltarlo como si nada le haria creer que hereda un "
+            "estado consistente");
+        chk(C.n_mutant_abandoned == 1, "y queda CONTADO");
+        chk(tb_stops == 1, "el respaldo se entera de la muerte");
+        chk(vb_decommits >= 1, "se le avisa al respaldo de la pila");
+        /* Y EL MODELO LA SUELTA · avisar al respaldo no alcanza: si la region
+         * sigue en el VAD, el espacio de direcciones se come 64 KiB por cada
+         * worker que muere y VirtualQuery sigue diciendo que son suyos.  Lo
+         * dijo la prueba de mutacion — con solo `vb_decommits >= 1` el
+         * mutante que quita el free sobrevivia. */
+        { uint64_t sb = tb[0].stack - 0x1000;
+          dave_vm_query_t q;
+          chk(dave_vm_query(&VM, sb, &q) == S_OK && q.state == DAVE_MEM_FREE,
+              "y el MODELO la suelta · 64 KiB por worker muerto es una fuga "
+              "que crece y cuyo sintoma llega mucho despues"); }
+
+        /* Matarlo DOS VECES no vuelve a avisar · un `stop` sobre un hilo que
+         * ya paro es una mentira al respaldo, y en seL4 significa tocar un
+         * TCB que ya no existe. */
+        uint32_t s0 = tb_stops, m0 = C.n_mutant_abandoned;
+        chk(ntN("NtTerminateThread", a) == S_OK, "matarlo otra vez no falla");
+        chk(tb_stops == s0 && C.n_mutant_abandoned == m0 && tb_bad_stops == 0,
+            "pero NO vuelve a arrastrar nada · un stop sobre un hilo ya "
+            "parado es tocar un TCB que ya no existe");
+    }
+
+    grp("4 · un hilo esta señalado cuando TERMINO, no antes");
+    {
+        reset();
+        uint32_t h = mk_thread(MODBASE + 0x100, 0, 0);
+        dave_nt_obj_t *t = dave_objs_by_id(&OBJS, dave_ht_lookup(&HT, h)->obj_id);
+        chk(!dave_obj_signaled_for(t, C.tid),
+            "mientras corre NO esta señalado · decir que si hace que el que "
+            "espera siga como si el trabajo estuviera hecho");
+        uint64_t a[2] = { h, 0 };
+        ntN("NtTerminateThread", a);
+        chk(dave_obj_signaled_for(t, C.tid), "y al terminar, si");
+        chk(t->thr_exit_status == 0, "con su codigo de salida");
+    }
+
+    grp("5 · LA SEÑAL DE INYECCION · un hilo fuera de todo modulo");
+    {
+        reset();
+        mk_thread(MODBASE + 0x100, 0, 0);
+        chk(C.n_thread_outside_module == 0,
+            "un hilo que arranca DENTRO de un modulo no dice nada");
+
+        /* Y ahora uno que arranca en memoria que alguien escribio. */
+        mk_thread(VLO + 0x5000, 0, 0);
+        chk(C.n_thread_outside_module == 1,
+            "uno que arranca FUERA si · no esta ejecutando codigo de nadie, "
+            "esta ejecutando codigo que alguien escribio ahi");
+
+        /* El borde cuenta · la ultima direccion del modulo esta DENTRO. */
+        reset();
+        mk_thread(MODBASE + MODSIZE - 1, 0, 0);
+        chk(C.n_thread_outside_module == 0, "el ultimo byte del modulo es dentro");
+        mk_thread(MODBASE + MODSIZE, 0, 0);
+        chk(C.n_thread_outside_module == 1, "y el siguiente, fuera");
+    }
+
+    grp("6 · lo que se rechaza, y con que codigo");
+    {
+        reset();
+        { uint64_t a[11] = { PH, 0x1FFFFF, 0, 0, MODBASE, 0, 0, 0, 0, 0, 0 };
+          chk(ntN("NtCreateThreadEx", a) == S_INVALID_HANDLE,
+              "handle de proceso 0: INVALID_HANDLE"); }
+
+        /* Un hilo en OTRO proceso · es la mitad final de la inyeccion. */
+        dave_handle_t hp = 0;
+        dave_ht_create(&HT, DAVE_OBJ_PROCESS, 1, 0x7777, 0x1FFFFF, 0, &hp);
+        { uint64_t a[11] = { PH, 0x1FFFFF, 0, hp, MODBASE, 0, 0, 0, 0, 0, 0 };
+          chk(ntN("NtCreateThreadEx", a) == S_NOT_IMPL,
+              "sobre OTRO proceso: NOT_IMPLEMENTED · decir que si sin crear "
+              "nada haria que el analisis reporte una inyeccion que no ocurrio");
+          chk(C.n_cross_process == 1, "y queda contado"); }
+
+        uint32_t h = mk_thread(MODBASE, 0, 0);
+        uint64_t a[2] = { h, 0 };
+        ntN("NtTerminateThread", a);
+        chk(ntN("NtResumeThread", a) == S_TERMINATING,
+            "reanudar uno que ya murio: THREAD_IS_TERMINATING");
+        chk(ntN("NtTerminateThread", a) == S_OK, "matarlo dos veces no falla");
+
+        dave_handle_t hev = 0;
+        dave_ht_create(&HT, DAVE_OBJ_EVENT, 1, 0x555, 3, 0, &hev);
+        uint64_t ae[2] = { hev, 0 };
+        chk(ntN("NtTerminateThread", ae) == S_TYPE_MISMATCH,
+            "un handle de EVENTO no es un hilo");
+    }
+
+    grp("7 · NtOpenThread · por TID, que es la identidad que NT expone");
+    {
+        reset();
+        uint32_t h = mk_thread(MODBASE, 0, 0);
+        dave_nt_obj_t *t = dave_objs_by_id(&OBJS, dave_ht_lookup(&HT, h)->obj_id);
+        put64(CID, 0); put64(CID + 8, t->thr_tid);
+        uint64_t a[4] = { PH, 0x1FFFFF, 0, CID };
+        chk(ntN("NtOpenThread", a) == S_OK, "se abre por CLIENT_ID");
+        uint32_t h2 = get32(PH);
+        chk(h2 != 0 && h2 != h, "y es OTRO handle al MISMO hilo");
+        chk(dave_ht_lookup(&HT, h2)->obj_id == t->obj_id, "mismo objeto");
+
+        put64(CID + 8, 0xDEAD);
+        chk(ntN("NtOpenThread", a) == DAVE_STATUS_OBJECT_NAME_NOT_FOUND,
+            "un tid que no existe: NOT_FOUND");
+    }
+
+    grp("8 · si el respaldo no puede arrancarlo, queda CREADO Y SUSPENDIDO");
+    {
+        reset();
+        tb_refuse = 1;
+        uint32_t h = mk_thread(MODBASE, 0, 0);
+        chk(h != 0,
+            "el handle SE DA igual · retirarlo seria peor que no haberlo "
+            "dado, porque el programa ya lo recibio");
+        dave_nt_obj_t *t = dave_objs_by_id(&OBJS, dave_ht_lookup(&HT, h)->obj_id);
+        chk(t && t->thr_suspend == 1, "y queda suspendido");
+        chk(C.n_thread_start_refused == 1, "contado");
+        chk(tb_running() == 0, "sin correr");
+    }
+
+    printf("dave_thread_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
+    return fails ? 1 : 0;
+}

@@ -95,7 +95,6 @@ static uint32_t put_out(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
                         const void *src, uint64_t n, uint64_t retlen_ptr)
 { return put_out_ex(c, buf, buflen, src, n, retlen_ptr, 1); }
 
-#define DAVE_CURRENT_THREAD  ((uint64_t)0xFFFFFFFFFFFFFFFEull)
 
 static uint16_t id_of(const char *n)
 { const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }

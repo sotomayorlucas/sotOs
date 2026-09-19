@@ -87,7 +87,19 @@ typedef struct {
     uint64_t image_base;
     uint64_t ntdll_base;
     uint32_t pid, tid;
+    /* La pila del hilo PRINCIPAL · `stack_base` es el TOPE y `stack_limit` el
+     * fondo, que es al reves de lo que los nombres sugieren.  Es el convenio
+     * de NT y cambiarlo «porque suena mejor» hace que un sondeo de pila mire
+     * al lado equivocado. */
+    uint64_t stack_base, stack_limit;
 } dave_peb_t;
+
+/* Escribe UN TEB · lo usan el hilo principal y cada hilo nuevo.  Ver el
+ * comentario en peb.c: dos escritores se separan, y separarse aqui significa
+ * que el hilo principal y los demas tengan TEBs distintos. */
+uint32_t dave_teb_write(dave_io_ctx_t *c, uint64_t teb_base, uint64_t peb_base,
+                        uint32_t pid, uint32_t tid,
+                        uint64_t stack_base, uint64_t stack_limit);
 
 /* Escribe el PEB y el TEB en la memoria de la caja.  La cadena que un binario
  * recorre es TEB(gs:0) → +0x60 → PEB → +2, asi que los dos tienen que estar y
