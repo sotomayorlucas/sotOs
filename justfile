@@ -935,6 +935,26 @@ test-dave-pe:
     cc -O1 -Wall -o /tmp/dave_pe_unit src/test/dave_pe_unit/dave_pe_unit.c dave/pe/pe.c
     /tmp/dave_pe_unit
 
+# daVE · tabla de handles · la propiedad, no la API.
+#
+# "NtDuplicateObject solo reduce derechos" es lo unico que hace que la tabla
+# sea una particion de capabilities y no una tabla de punteros con nombre
+# elegante.  Una propiedad que no se ataca no esta probada, asi que la mitad
+# del test son intentos de escalar, incluida una busqueda sobre miles de
+# mascaras.  Verificado con filo: quitar el recorte de derechos tira 9
+# comprobaciones; aflojar check_access, 4; SAME_ACCESS como puerta trasera, 2.
+test-dave-handle:
+    cc -O1 -Wall -o /tmp/dave_handle_unit src/test/dave_handle_unit/dave_handle_unit.c dave/handle/handle_table.c
+    /tmp/dave_handle_unit
+
+# daVE · el modelo formal de la tabla de handles.
+#
+# Encontro un defecto de diseño real, no de sintaxis: un valor de handle se
+# recicla al liberarse la ranura, y usarlo como referencia duradera crea
+# CICLOS en la cadena de derivacion.  Ver docs/dave-tla/TLC-STATUS.md.
+tlc-dave:
+    @TLA_DIR=docs/dave-tla bash tools/tlc.sh HandleTable.cfg HandleTable.tla
+
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #
 # Existe porque el defecto que cubre — la clave indexada por descriptor en vez

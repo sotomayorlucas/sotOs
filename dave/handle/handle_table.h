@@ -1,0 +1,216 @@
+/*
+ * daVE · tabla de handles · HANDLE → (cap, ACCESS_MASK)
+ *
+ * Es el centro del diseño: el goal dice «handles = capabilities» y pide que la
+ * no-escalacion sea verificable formalmente.  La spec vive en
+ * docs/dave-tla/HandleTable.tla y este modulo es su espejo ejecutable, igual
+ * que cap_invariants.h lo es de CSpaceLifecycle.tla.
+ *
+ * LA PROPIEDAD QUE HAY QUE SOSTENER
+ *
+ *   Para todo handle d derivado de s por NtDuplicateObject:
+ *       d.access ⊆ s.access
+ *
+ * Y por transitividad, el acceso de cualquier handle esta contenido en el que
+ * tenia el handle original.  Duplicar NUNCA agrega derechos.  Eso no es una
+ * comodidad de API: es lo unico que hace que la tabla de handles sea una
+ * particion de capabilities y no una tabla de punteros con nombre elegante.
+ *
+ * POR QUE NO SE REUSA lucas_fd_t
+ *
+ * La tabla de fds de lucAs no tiene cap ni ACCESS_MASK, y si tiene `mount`,
+ * `pipe`, `sock_typefam`, `writes_denied` — especificidades de VFS y de tiers.
+ * Meter HANDLE ahi seria dos significados en un campo, que es el defecto que
+ * aparece diecinueve veces en docs/gvisor-oracle-findings.md.  Lo que SI se
+ * copia es su forma, y por las razones ya pagadas:
+ *
+ *   · array por proceso indexado por entero y NO por puntero, porque el estado
+ *     del proceso se copia entero al forkear y un puntero dejaria al hijo
+ *     apuntando al padre;
+ *   · indirección a una entrada compartida, que es lo que NtDuplicateObject
+ *     necesita para que dos handles nombren el mismo objeto.
+ *
+ * Sin dependencias de seL4: la cap es un entero opaco.  Se compila igual
+ * dentro de daVE y en el test de host.
+ */
+#ifndef DAVE_HANDLE_TABLE_H
+#define DAVE_HANDLE_TABLE_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+/* ── ACCESS_MASK ───────────────────────────────────────────────────────────
+ * Los bits estandar de NT.  Solo estan los que el Hito 1-2 necesita; el resto
+ * se agrega cuando haya una Nt* que los mire, no antes. */
+#define DAVE_DELETE                 0x00010000u
+#define DAVE_READ_CONTROL           0x00020000u
+#define DAVE_WRITE_DAC              0x00040000u
+#define DAVE_WRITE_OWNER            0x00080000u
+#define DAVE_SYNCHRONIZE            0x00100000u
+#define DAVE_STANDARD_RIGHTS_ALL    0x001F0000u
+
+#define DAVE_FILE_READ_DATA         0x00000001u
+#define DAVE_FILE_WRITE_DATA        0x00000002u
+#define DAVE_FILE_APPEND_DATA       0x00000004u
+#define DAVE_FILE_READ_ATTRIBUTES   0x00000080u
+#define DAVE_FILE_WRITE_ATTRIBUTES  0x00000100u
+
+#define DAVE_EVENT_MODIFY_STATE     0x00000002u
+#define DAVE_EVENT_ALL_ACCESS       (DAVE_STANDARD_RIGHTS_ALL | 0x3u)
+
+/* GENERIC_* · en NT los expande el Object Manager segun el tipo, ANTES de
+ * guardar el ACCESS_MASK.  Un handle nunca guarda un GENERIC_ sin expandir:
+ * si lo hiciera, dos handles con la misma mascara significarian cosas
+ * distintas segun el tipo, y la comparacion de subconjunto —que es toda la
+ * propiedad de este modulo— dejaria de tener sentido. */
+#define DAVE_GENERIC_READ           0x80000000u
+#define DAVE_GENERIC_WRITE          0x40000000u
+#define DAVE_GENERIC_EXECUTE        0x20000000u
+#define DAVE_GENERIC_ALL            0x10000000u
+#define DAVE_GENERIC_ANY            0xF0000000u
+
+/* Tipos de objeto NT · cada uno mapea a un STO. */
+typedef enum {
+    DAVE_OBJ_NONE      = 0,
+    DAVE_OBJ_FILE      = 1,
+    DAVE_OBJ_EVENT     = 2,
+    DAVE_OBJ_MUTANT    = 3,
+    DAVE_OBJ_SEMAPHORE = 4,
+    DAVE_OBJ_SECTION   = 5,
+    DAVE_OBJ_KEY       = 6,
+    DAVE_OBJ_PROCESS   = 7,
+    DAVE_OBJ_THREAD    = 8,
+    DAVE_OBJ_TOKEN     = 9,
+} dave_obj_type_t;
+
+/* Banderas de NtDuplicateObject. */
+#define DAVE_DUP_CLOSE_SOURCE   0x00000001u
+#define DAVE_DUP_SAME_ACCESS    0x00000002u
+
+/* Atributos de handle (OBJ_*). */
+#define DAVE_OBJ_INHERIT        0x00000002u
+#define DAVE_OBJ_PROTECT_CLOSE  0x00000001u
+
+#define DAVE_HANDLE_MAX  1024
+
+typedef uint32_t dave_handle_t;      /* el valor que ve el binario */
+typedef uint32_t dave_access_t;
+
+/* HANDLE nulo · NT usa 0 para "ninguno" y nunca lo asigna. */
+#define DAVE_HANDLE_NULL     ((dave_handle_t)0)
+
+typedef struct {
+    int             in_use;
+    dave_obj_type_t type;
+    uint64_t        cap;         /* seL4_CPtr · opaco aca */
+    uint64_t        obj_id;      /* id del STO que respalda al objeto */
+    dave_access_t   access;      /* ACCESS_MASK ya expandido */
+    uint32_t        attrs;       /* DAVE_OBJ_* */
+    /* GENERACION de esta ranura · sube cada vez que se reusa.
+     *
+     * Existe por un defecto que encontro TLC, no por prolijidad: un valor de
+     * handle se RECICLA cuando su ranura se libera, asi que usarlo como
+     * referencia duradera crea ciclos.  La secuencia es corta — crear h1,
+     * duplicar a h2, cerrar h1, duplicar h2 (que reusa la ranura de h1) — y
+     * deja h1.parent = h2 con h2.parent = h1.  El model checker se colgo
+     * recorriendo esa cadena.
+     *
+     * Es la misma clase de defecto que la sesion de lucAs pago varias veces:
+     * una identidad reutilizable guardada como si fuera estable (el registro
+     * de mapeos indexado por pid, el cursor de directorio contando registros).
+     *
+     * Con la generacion, una referencia a una ranura reusada NO resuelve, y la
+     * cadena se corta en vez de morderse la cola. */
+    uint32_t        generation;
+
+    /* De que handle se derivo, o 0 si es original · con la generacion que ese
+     * handle tenia.  NO se usa para nada funcional: existe para que el test y
+     * la telemetria reconstruyan la cadena de derivacion, que es justo la
+     * arista que el grafo de procedencia del goal necesita. */
+    dave_handle_t   derived_from;
+    uint32_t        derived_from_gen;
+} dave_handle_entry_t;
+
+typedef struct {
+    dave_handle_entry_t e[DAVE_HANDLE_MAX];
+    /* Generacion POR RANURA · vive fuera de la entrada porque dave_ht_close
+     * cera la entrada entera, y si viviera adentro se perderia justo cuando
+     * hace falta: al reusar la ranura. */
+    uint32_t            gen[DAVE_HANDLE_MAX];
+    /* Contadores · la telemetria del goal los necesita y ademas hacen visible
+     * el agotamiento, que si no se nota se diagnostica como otra cosa. */
+    uint32_t n_open;
+    uint32_t n_exhausted;      /* veces que la tabla estaba llena */
+    uint32_t n_escalation_att; /* intentos de duplicar PIDIENDO MAS derechos */
+} dave_handle_table_t;
+
+/* NTSTATUS · solo los que este modulo devuelve. */
+#define DAVE_STATUS_SUCCESS               0x00000000u
+#define DAVE_STATUS_INVALID_HANDLE        0xC0000008u
+#define DAVE_STATUS_ACCESS_DENIED         0xC0000022u
+#define DAVE_STATUS_INSUFFICIENT_RESOURCES 0xC000009Au
+#define DAVE_STATUS_INVALID_PARAMETER     0xC000000Du
+
+void     dave_ht_init(dave_handle_table_t *t);
+
+/* Expande los GENERIC_* segun el tipo.  Se aplica SIEMPRE antes de guardar. */
+dave_access_t dave_ht_expand_generic(dave_obj_type_t type, dave_access_t mask);
+
+/* Crea un handle original.  `access` se expande antes de guardarse.
+ * Devuelve NTSTATUS y escribe el handle en `out`. */
+uint32_t dave_ht_create(dave_handle_table_t *t, dave_obj_type_t type,
+                        uint64_t cap, uint64_t obj_id, dave_access_t access,
+                        uint32_t attrs, dave_handle_t *out);
+
+/* Busca.  Devuelve NULL si el handle no existe.  No valida acceso: eso es
+ * dave_ht_check_access, y estan separadas a proposito — fundirlas invita a
+ * que un llamador use la entrada sin haber pedido derechos. */
+const dave_handle_entry_t *dave_ht_lookup(const dave_handle_table_t *t,
+                                          dave_handle_t h);
+
+/* ¿El handle tiene TODOS los derechos de `want`?  STATUS_ACCESS_DENIED si no.
+ * Es la unica forma correcta de preguntar: comparar por igualdad dejaria pasar
+ * un handle con mas derechos y rechazaria uno con exactamente los pedidos. */
+uint32_t dave_ht_check_access(const dave_handle_table_t *t, dave_handle_t h,
+                              dave_access_t want);
+
+uint32_t dave_ht_close(dave_handle_table_t *t, dave_handle_t h);
+
+/* NtDuplicateObject.
+ *
+ * `desired` se INTERSECA con el acceso del origen · nunca lo amplia.  Con
+ * DAVE_DUP_SAME_ACCESS se copia el del origen (que ya es un subconjunto de si
+ * mismo, o sea que la propiedad se mantiene por construccion).
+ *
+ * Pedir mas derechos de los que el origen tiene NO es un error silencioso ni
+ * una concesion: se cuenta en n_escalation_att y se recorta.  NT hace lo mismo
+ * —recorta—, y el contador existe porque un binario que pide mas de lo que
+ * tiene es exactamente la señal que el grafo de procedencia quiere ver. */
+uint32_t dave_ht_duplicate(dave_handle_table_t *src_t, dave_handle_t src,
+                           dave_handle_table_t *dst_t, dave_access_t desired,
+                           uint32_t options, uint32_t attrs,
+                           dave_handle_t *out);
+
+/* ── invariantes ejecutables ───────────────────────────────────────────────
+ * Espejo de los de docs/dave-tla/HandleTable.tla.  Devuelven 1 si se
+ * sostienen.  Se llaman desde el test y —cuando daVE corra— desde el camino de
+ * Nt*, igual que SOTOS_ASSERT_CAP_LIVE en lucAs. */
+
+/* I1 · ningun handle en uso tiene acceso fuera del de su origen VIVO.
+ * Un origen cuya ranura se reuso no cuenta: la generacion no coincide y la
+ * cadena se corta ahi, que es lo correcto — el derecho quedo fijado al
+ * duplicar y no depende de quien ocupe la ranura despues. */
+int dave_ht_inv_no_escalation(const dave_handle_table_t *t);
+
+/* I1b · TRANSITIVA · ninguna cadena de duplicaciones recupera un derecho
+ * perdido en el camino.  Recorre hasta la raiz con cota, y la cota no es
+ * decorativa: sin la generacion, la cadena PUEDE tener ciclos (lo encontro
+ * TLC).  Con ella no deberia, y la cota esta igual porque una cota que nunca
+ * se alcanza no cuesta nada y una que falta cuelga el supervisor. */
+int dave_ht_inv_no_escalation_transitive(const dave_handle_table_t *t);
+/* I2 · ningun handle en uso guarda un GENERIC_ sin expandir. */
+int dave_ht_inv_no_generic(const dave_handle_table_t *t);
+/* I3 · n_open coincide con las entradas realmente en uso. */
+int dave_ht_inv_count(const dave_handle_table_t *t);
+
+#endif /* DAVE_HANDLE_TABLE_H */

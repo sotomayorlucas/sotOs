@@ -30,7 +30,13 @@ if [ ! -f "$JAR" ]; then
     exit 1
 fi
 
-cd "$(dirname "$0")/../formal/tla"
-echo "[tlc] $SPEC · $CFG"
+# El directorio del modelo · por defecto formal/tla, donde viven los de sotOs.
+# daVE guarda los suyos en docs/dave-tla/ porque su goal lo pide ahi, asi que
+# el directorio es un parametro y no una constante: tener dos copias de este
+# script para dos carpetas es exactamente el defecto que el arbol viene
+# pagando — dos caminos para el mismo hecho.
+DIR="${TLA_DIR:-$(dirname "$0")/../formal/tla}"
+cd "$DIR"
+echo "[tlc] $SPEC · $CFG  (en $DIR)"
 exec "$JAVA" -XX:+UseParallelGC -Xmx3g -jar "$JAR" \
      -deadlock -nowarning -workers 4 -config "$CFG" "$SPEC"
