@@ -1,0 +1,286 @@
+/*
+ * daVE · la tabla Nt* · el porque y el contrato estan en nt_table.h.
+ *
+ * El ID interno es el INDICE + 1 de esta tabla y no un numero de Windows · ver
+ * la nota de nt_table.h sobre por que los numeros de syscall no se inventan.
+ */
+#include "nt_table.h"
+#include <string.h>
+
+#define E(nm, ac, st, hk)  { 0, nm, (ac), (st), (hk) }
+
+/* Las ~95 funciones que nombran los Hitos 2 y 4.  Estan TODAS declaradas desde
+ * el dia uno aunque ninguna este implementada: una funcion ausente de la tabla
+ * cae en "ID desconocido" y se pierde como ruido, mientras que una declarada
+ * como STUB devuelve NOT_IMPLEMENTED, se loguea y aparece en la cobertura.
+ *
+ * Esa diferencia es el mapa del proyecto: `dave_nt_coverage()` contesta
+ * "cuanto falta" sin que nadie lo cuente a mano. */
+static dave_nt_entry_t g_tbl[] = {
+    /* ── memoria virtual ──────────────────────────────────────────────── */
+    E("NtAllocateVirtualMemory",   6, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtFreeVirtualMemory",       4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtProtectVirtualMemory",    5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueryVirtualMemory",      6, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtReadVirtualMemory",       5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtWriteVirtualMemory",      5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtFlushVirtualMemory",      4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtLockVirtualMemory",       4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtUnlockVirtualMemory",     4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+
+    /* ── secciones ────────────────────────────────────────────────────── */
+    E("NtCreateSection",           7, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtOpenSection",             3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtMapViewOfSection",       10, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtUnmapViewOfSection",      2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtExtendSection",           2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQuerySection",            5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+
+    /* ── archivos ─────────────────────────────────────────────────────── */
+    E("NtCreateFile",             11, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
+    E("NtOpenFile",                6, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
+    E("NtReadFile",                9, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtWriteFile",               9, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtDeviceIoControlFile",    10, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtFsControlFile",          10, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueryInformationFile",    5, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
+    E("NtSetInformationFile",      5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueryDirectoryFile",     11, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
+    E("NtFlushBuffersFile",        2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueryVolumeInformationFile", 5, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+    E("NtSetVolumeInformationFile",   5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtLockFile",               10, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtUnlockFile",              5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtDeleteFile",              1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueryAttributesFile",     2, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
+    E("NtQueryFullAttributesFile", 2, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
+    E("NtCancelIoFile",            2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+
+    /* ── sincronizacion ───────────────────────────────────────────────── */
+    E("NtCreateEvent",             5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtOpenEvent",               3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtSetEvent",                2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtResetEvent",              2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtClearEvent",              1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtPulseEvent",              2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueryEvent",              5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtCreateMutant",            4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtOpenMutant",              3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtReleaseMutant",           2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueryMutant",             5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtCreateSemaphore",         5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtOpenSemaphore",           3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtReleaseSemaphore",        3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQuerySemaphore",          5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtCreateTimer",             4, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+    E("NtOpenTimer",               3, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+    E("NtSetTimer",                7, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+    E("NtCancelTimer",             2, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+    E("NtQueryTimer",              5, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+    E("NtCreateKeyedEvent",        4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtWaitForSingleObject",     3, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+    E("NtWaitForMultipleObjects",  5, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+    E("NtSignalAndWaitForSingleObject", 4, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+    E("NtDelayExecution",          2, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+    E("NtYieldExecution",          0, DAVE_NT_STUB, DAVE_HOOK_NONE),
+
+    /* ── hilos ────────────────────────────────────────────────────────── */
+    E("NtCreateThreadEx",         11, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtTerminateThread",         2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtSuspendThread",           2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtResumeThread",            2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtGetContextThread",        2, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtSetContextThread",        2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueryInformationThread",  5, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtSetInformationThread",    4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtOpenThread",              4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtAlertThread",             1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtTestAlert",               0, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueueApcThread",          5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+
+    /* ── procesos ─────────────────────────────────────────────────────── */
+    E("NtCreateUserProcess",      11, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtTerminateProcess",        2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueryInformationProcess", 5, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtSetInformationProcess",   4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtOpenProcess",             4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtSuspendProcess",          1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtResumeProcess",           1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtFlushInstructionCache",   3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+
+    /* ── tokens ───────────────────────────────────────────────────────── */
+    E("NtOpenProcessToken",        3, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtOpenThreadToken",         4, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtQueryInformationToken",   5, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtDuplicateToken",          6, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
+    E("NtAdjustPrivilegesToken",   6, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+
+    /* ── sistema ──────────────────────────────────────────────────────── */
+    E("NtQuerySystemInformation",  4, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+    E("NtSetSystemInformation",    3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueryPerformanceCounter", 2, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+    E("NtQuerySystemTime",         1, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+    E("NtGetTickCount",            0, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+
+    /* ── objetos ──────────────────────────────────────────────────────── */
+    E("NtClose",                   1, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
+    E("NtDuplicateObject",         7, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
+    E("NtQueryObject",             5, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
+    E("NtSetInformationObject",    4, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
+
+    /* ── registro · Hito 4 ────────────────────────────────────────────── */
+    E("NtCreateKey",               7, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtOpenKey",                 3, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtQueryKey",                5, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtSetValueKey",             6, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtQueryValueKey",           6, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtDeleteKey",               1, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtDeleteValueKey",          2, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtEnumerateKey",            6, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtEnumerateValueKey",       6, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtFlushKey",                1, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+};
+
+#define NTBL_N (sizeof(g_tbl) / sizeof(g_tbl[0]))
+
+static dave_nt_stats_t g_stats;
+static int g_ids_assigned;
+
+/* Los IDs se asignan una vez, del indice · asi el orden de la tabla puede
+ * cambiar sin romper nada que guarde IDs, mientras nadie REORDENE entradas ya
+ * publicadas.  Cuando haya consumidores externos esto pasa a ser una columna
+ * explicita; hoy seria ceremonia. */
+static void assign_ids(void)
+{
+    if (g_ids_assigned) return;
+    for (size_t i = 0; i < NTBL_N; ++i) g_tbl[i].id = (uint16_t)(i + 1);
+    g_ids_assigned = 1;
+}
+
+const dave_nt_entry_t *dave_nt_table(size_t *n)
+{
+    assign_ids();
+    if (n) *n = NTBL_N;
+    return g_tbl;
+}
+
+const dave_nt_entry_t *dave_nt_by_id(uint16_t id)
+{
+    assign_ids();
+    if (id == 0 || id > NTBL_N) return NULL;
+    return &g_tbl[id - 1];
+}
+
+const dave_nt_entry_t *dave_nt_by_name(const char *name)
+{
+    assign_ids();
+    if (!name) return NULL;
+    for (size_t i = 0; i < NTBL_N; ++i)
+        if (strcmp(g_tbl[i].name, name) == 0) return &g_tbl[i];
+    return NULL;
+}
+
+uint16_t dave_nt_id_from_raw_syscall(uint32_t build, uint32_t sysno)
+{
+    (void)build; (void)sysno;
+    /* VACIA A PROPOSITO · ver la nota de nt_table.h.
+     *
+     * Rellenarla de memoria haria que daVE despache la funcion EQUIVOCADA para
+     * una muestra que usa syscalls crudas —la tecnica exacta que se usa para
+     * saltear hooks de userland— y eso no se nota: se analiza mal.  Hasta que
+     * los numeros salgan de un sistema real o de un volcado de ntdll, una
+     * syscall cruda se cuenta y se rechaza. */
+    g_stats.unmapped_raw++;
+    return DAVE_NT_ID_NONE;
+}
+
+void dave_nt_stats_reset(void) { memset(&g_stats, 0, sizeof(g_stats)); }
+const dave_nt_stats_t *dave_nt_stats(void) { return &g_stats; }
+
+void dave_nt_coverage(size_t out[4])
+{
+    assign_ids();
+    for (int i = 0; i < 4; ++i) out[i] = 0;
+    for (size_t i = 0; i < NTBL_N; ++i) {
+        int s = (int)g_tbl[i].status;
+        if (s >= 0 && s < 4) out[s]++;
+    }
+}
+
+/* ── despacho ───────────────────────────────────────────────────────────── */
+
+static dave_nt_handler_t g_handlers[NTBL_N];
+static dave_nt_hook_t    g_hook;      static void *g_policy;
+static dave_nt_trace_t   g_trace;     static void *g_sink;
+
+void dave_nt_set_hook(dave_nt_hook_t h, void *p)  { g_hook = h;  g_policy = p; }
+void dave_nt_set_trace(dave_nt_trace_t t, void *s){ g_trace = t; g_sink = s; }
+
+int dave_nt_register(uint16_t id, dave_nt_handler_t fn)
+{
+    assign_ids();
+    if (id == 0 || id > NTBL_N) return 0;
+    g_handlers[id - 1] = fn;
+    /* El estado sigue a la implementacion · que la tabla diga IMPL sin handler
+     * (o al reves) es exactamente la incoherencia que la cobertura existe para
+     * no tener.  Se deriva, no se declara por separado. */
+    g_tbl[id - 1].status = fn ? DAVE_NT_IMPL : DAVE_NT_STUB;
+    return 1;
+}
+
+uint32_t dave_nt_dispatch(void *ctx, uint16_t id, const uint64_t *args,
+                          uint64_t *out)
+{
+    assign_ids();
+    const dave_nt_entry_t *e = dave_nt_by_id(id);
+    if (!e) {
+        g_stats.unknown_id++;
+        /* Tambien se traza · una llamada a un ID que no existe es una señal,
+         * no ruido: un binario probando la superficie es justo lo que el grafo
+         * quiere ver. */
+        if (g_trace) g_trace(g_sink, 0, id, "(desconocida)", args,
+                             DAVE_NT_STATUS_INVALID_SYSCALL);
+        return DAVE_NT_STATUS_INVALID_SYSCALL;
+    }
+
+    /* ENTRADA antes de ejecutar · ver la nota de nt_table.h. */
+    if (g_trace) g_trace(g_sink, 0, e->id, e->name, args, 0);
+
+    uint32_t st;
+    dave_nt_handler_t fn = g_handlers[id - 1];
+    if (!fn) {
+        /* CERO STUBS SILENCIOSOS.  Se cuenta, se traza y se contesta
+         * NOT_IMPLEMENTED.  Devolver exito seria peor que fallar: el binario
+         * sigue, se corrompe mas adelante, y el analisis apunta al lugar
+         * equivocado — que es lo que costo caro en lucAs con un newfstatat que
+         * truncaba el camino y devolvia EXITO sobre otro archivo. */
+        g_stats.not_implemented++;
+        st = DAVE_NT_STATUS_NOT_IMPLEMENTED;
+    } else {
+        st = fn(ctx, args, out);
+    }
+    g_stats.calls[(int)e->status]++;
+
+    /* El hook se aplica SIEMPRE, tambien sobre NOT_IMPLEMENTED · una politica
+     * puede querer que cierta Nt* ausente se vea como presente-y-vacia en vez
+     * de como ausente, y eso es una decision de deception, no del despacho. */
+    if (g_hook) st = g_hook(g_policy, e->hook, e->id, st, args, out);
+
+    if (g_trace) g_trace(g_sink, 1, e->id, e->name, args, st);
+    return st;
+}
+
+uint32_t dave_nt_dispatch_raw(void *ctx, uint32_t build, uint32_t sysno,
+                              const uint64_t *args, uint64_t *out)
+{
+    uint16_t id = dave_nt_id_from_raw_syscall(build, sysno);
+    if (id == DAVE_NT_ID_NONE) {
+        /* El contador ya subio dentro de id_from_raw_syscall.  Se traza igual:
+         * una syscall cruda sin mapeo es la firma de una muestra que evita los
+         * hooks de userland, y perderla es perder el caso que mas importa. */
+        if (g_trace) g_trace(g_sink, 0, 0, "(syscall cruda sin mapeo)", args,
+                             DAVE_NT_STATUS_INVALID_SYSCALL);
+        return DAVE_NT_STATUS_INVALID_SYSCALL;
+    }
+    return dave_nt_dispatch(ctx, id, args, out);
+}

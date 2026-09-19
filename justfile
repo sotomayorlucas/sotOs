@@ -955,6 +955,24 @@ test-dave-handle:
 tlc-dave:
     @TLA_DIR=docs/dave-tla bash tools/tlc.sh HandleTable.cfg HandleTable.tla
 
+# daVE · la tabla Nt* y su despachador · las TRES reglas del goal, ejecutables.
+#
+#   1. cero stubs silenciosos · lo no implementado NO devuelve exito
+#   2. todo Nt* traza · y la ENTRADA se emite ANTES de ejecutar, porque un
+#      grafo que solo registra lo que TERMINO pierde justo las llamadas que
+#      mas dicen: la que colgo, la que mato al proceso, la que evadio
+#   3. todo Nt* tiene hook F_n, aplicado tambien sobre NOT_IMPLEMENTED
+#
+# Imprime la cobertura, que es el numero que contesta "cuanto falta" sin que
+# nadie lo cuente a mano.  Verificado con filo: un stub que devuelve exito tira
+# 3 comprobaciones; no trazar la entrada, 3; no aplicar el hook, 4.
+test-dave-nt:
+    cc -O1 -Wall -o /tmp/dave_nt_unit src/test/dave_nt_unit/dave_nt_unit.c dave/nt_table.c
+    /tmp/dave_nt_unit
+
+# Los tres tests de host de daVE, de una.
+test-dave: test-dave-pe test-dave-handle test-dave-nt
+
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #
 # Existe porque el defecto que cubre — la clave indexada por descriptor en vez
