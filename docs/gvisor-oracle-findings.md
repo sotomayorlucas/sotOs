@@ -4230,3 +4230,54 @@ mismo filtro y binario, y con eso la corrida sobrevive.
 | 10 | caché de páginas por inodo (`ReadSharedConsistent*`, `*Truncate*`) |
 | 5 | señales síncronas a un manejador del guest · `NoProtExecDeath` además necesita NX por página, que seL4 en x86_64 no expone por `VMAttributes` |
 | 9 | singles (ELOOP en cadenas de symlinks, `/proc/self` como symlink, `PartialBuffer` de getdents, `ftruncate` a 2^63−1 sobre memfd, atime al seguir un symlink, `unshare` para `TruncateNonWriteable`) |
+
+
+---
+
+## fr57 · 602 de 624 · el estado al cierre de la sesión
+
+| corrida | comparables | coinciden | divergen | sin reportar |
+|---|---|---|---|---|
+| fr44 (inicio de la sesión) | 625 | 500 | 115 | 0 |
+| fr56 | 624 | 600 | 24 | 0 |
+| **fr57** | **624** | **602** | **22** | **0** |
+
+`capinv`: cero violaciones en los 715 casos. Smoke 41/12, diff vacío.
+
+**500 → 602 coincidencias · 115 → 22 divergencias.**
+
+### Los 22 que quedan
+
+| cuántos | qué hace falta | ¿es un defecto de sotOs? |
+|---|---|---|
+| 10 | caché de páginas por inodo · `MMapFileTest.ReadSharedConsistent*` y `*Truncate*` | sí · subsistema faltante, no un parche |
+| 5 | señales síncronas a un manejador del guest (`SIGSEGV` con `si_code` correcto, salida por `siglongjmp`) | sí, salvo `NoProtExecDeath` |
+| 2 | resolución de symlinks · ELOOP en cadenas largas, doble enlace absoluto | sí |
+| 2 | `GetdentsTest.PartialBuffer` · el buffer declarado es mayor que el accesible | sí |
+| 1 | `SymlinkTest.FollowUpdatesATime` · atime del enlace al seguirlo | sí |
+| 1 | `MMapDeathTest.TruncateAfterCOWBreak` | sí |
+| 1 | `TruncateTest.TruncateNonWriteable` · necesita `unshare` (namespaces de usuario) | fuera de alcance de este frente |
+
+`NoProtExecDeath` necesita el bit NX **por página** y seL4 en x86_64 no lo
+expone por `VMAttributes`. Si se confirma, es un límite del microkernel y hay
+que escribirlo como tal, no forzarlo.
+
+### Lo que esta sesión cambió sobre cómo se mide
+
+Tres instrumentos estaban mintiendo, y cada uno costó tiempo antes de que se
+notara:
+
+1. **El contador de kilometraje del gate** se guiaba por la fecha del archivo;
+   `build-full` reescribe `sotfs.img` sin tocar el sistema de archivos, así que
+   el aviso "esta imagen lleva N boots" no se disparó nunca. Ahora usa el inodo.
+2. **El gate pedía dos picos de memoria** (la referencia del host es un segundo
+   proceso gtest completo). `SOTOS_ORACLE_REUSE_HOST=1` + `SOTOS_ORACLE_MEM`
+   hacen que una corrida completa sobreviva en una máquina cargada.
+3. **`scripts/smoke-l1-l8.sh` borraba su serial siempre**; `SOTOS_SMOKE_KEEP=1`
+   lo conserva.
+
+Y uno que no era instrumento sino creencia: **la guarda de
+`sel4utils_allocated_object`** abortaba el root server ante cualquier
+reentrada, con una premisa que no se cumple con un morecore estático. Eso era
+el "muro del arranque" — un techo duro de 1386 KiB en el texto de orch que
+decidía si una regla de compatibilidad entraba o no.
