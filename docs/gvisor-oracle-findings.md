@@ -4389,3 +4389,43 @@ empezaba después de ellos. Un error tiene que dejar las cosas como estaban;
 ahora restaura la posición de entrada.
 
 `GetdentsTest`: **28 de 28** (eran 26).
+
+### Corrección a un diagnóstico propio · no hacía falta un caché de páginas
+
+En fr58 anoté que los nueve `MMapFileTest` de coherencia y truncado necesitan
+«un caché de páginas por inodo · **subsistema faltante, no un parche**». Fui a
+escribirlo y lo primero que hice fue leer lo que ya había. Es falso.
+
+`g_file_maps` **ya está indexado por inodo y ya cruza procesos**: cada entrada
+guarda `inode`, `owner_pid`, `vstart/vend` y `file_off`. El registro que hace
+falta para empujar una escritura a todos los que mapean ese archivo **ya
+existe**. Lo que no existe es que alguien lo consulte *desde el lado de la
+escritura*.
+
+Un `write(2)` sobre un fd y un `MAP_SHARED` del mismo archivo son, para Linux,
+**dos vistas de la misma página**. Acá eran dos copias que nadie reconciliaba.
+Lo que falta no es un caché: es una **primitiva de invalidación** —desmapear
+las páginas afectadas en todos los mapeos vivos de ese inodo, para que el
+próximo acceso vuelva a fallar y lea de nuevo.
+
+Es exactamente el mismo error de método que ya me anoté con el muro de
+arranque: *cambié constantes tres veces antes de leer la función que abortaba*.
+Acá estuve a punto de escribir un subsistema entero antes de leer la tabla que
+ya estaba.
+
+La mitad que se puede verificar sin la máquina —**cuáles** páginas, de **qué**
+proceso— está en `src/lucas/fmap_invalidate.{h,c}` con prueba de host
+(`just test-fmap-unit`, 12 grupos). Verificada con filo: redondeando al byte en
+vez de a la página caen 6 comprobaciones, ignorando `file_off` caen 13,
+devolviendo un parcial en vez de `-1` cae la 10. La ejecución —desmapear en el
+vspace ajeno— necesita seL4 y necesita la máquina para medirse.
+
+### Nota de método · el instrumento se comía el recurso que medía
+
+`/tmp` en este host es **tmpfs**, o sea RAM. El gate preserva el serial de cada
+corrida fallida: **51 MB cada uno, 112 acumulados, 1.5 GB de memoria del host**.
+Cada corrida que fallaba dejaba menos memoria para la siguiente, y las corridas
+grandes empezaron a morir por falta de memoria en vez de por lo que medían.
+
+Los tres OOM kills que anoté antes los achaqué sólo al tamaño de la VM y bajé
+`SOTOS_ORACLE_MEM` a 3072. Era la mitad de la explicación.
