@@ -134,6 +134,31 @@ static dave_nt_entry_t g_tbl[] = {
 
     /* ── sistema ──────────────────────────────────────────────────────── */
     E("NtQuerySystemInformation",  4, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+    E("NtQuerySystemInformationEx", 6, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+    E("NtGetCurrentProcessorNumber", 0, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+    E("NtPowerInformation",        5, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
+
+    /* ── objetos de depuracion ────────────────────────────────────────────
+     *
+     * Las pidio el oraculo (info.c las resuelve con GetProcAddress) y son
+     * exactamente la superficie que una muestra mira para saber si la estan
+     * depurando.  Declararlas hace dos cosas:
+     *
+     *   · el ntdll sintetizado las EXPORTA, asi que GetProcAddress devuelve
+     *     algo · antes devolvia NULL y el test llamaba a la direccion 0, lo
+     *     que mataba la corrida entera en la primera de ellas;
+     *   · una llamada contesta NOT_IMPLEMENTED y aparece en la cobertura, en
+     *     vez de perderse como «ID desconocido».
+     *
+     * Y quedan en la categoria PROCINFO: cuando el Hito 5 quiera mentir sobre
+     * la depuracion, estas entran solas en la politica. */
+    E("NtCreateDebugObject",       4, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtSetInformationDebugObject", 5, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtDebugActiveProcess",      2, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtRemoveProcessDebug",      2, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtWaitForDebugEvent",       4, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtQueryDebugFilterState",   2, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    E("NtSystemDebugControl",      6, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
     E("NtSetSystemInformation",    3, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtQueryPerformanceCounter", 2, DAVE_NT_STUB, DAVE_HOOK_TIMING),
 

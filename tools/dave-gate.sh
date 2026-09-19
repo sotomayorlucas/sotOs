@@ -162,10 +162,11 @@ ntcheck() {
 }
 ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-25}"
 ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-21}"
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-318}"
 
-[ "$(g 'ORACULO · virtual.c')" -ge 1 ] \
-  && echo "PASS · virtual.c tambien corrio · 1780 aserciones sobre la memoria virtual" \
-  || { echo "FAIL · virtual.c no corrio"; fail=1; }
+[ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \
+  && echo "PASS · virtual.c e info.c tambien corrieron · 4550 aserciones mas" \
+  || { echo "FAIL · falto alguno de los binarios del oraculo"; fail=1; }
 
 echo "--- lineas de daVE ---"
 LC_ALL=C grep -a '══\|daVE/\|daVE:\|deception ·\|grafo ·' "$SLOG" | head -26

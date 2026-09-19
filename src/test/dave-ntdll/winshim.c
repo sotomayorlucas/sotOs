@@ -394,7 +394,28 @@ static void *ds_get_proc(void *mod, const char *name)
     return 0;
 }
 
-static void *WINAPI ds_GetModuleHandleA(const char *n) { return ds_get_module(n); }
+static void *WINAPI ds_GetModuleHandleA(const char *n)
+{
+    if (!n) return ds_get_module("");
+    void *m = ds_get_module(n);
+    if (m) return m;
+
+    /* Windows le AGREGA `.dll` al nombre que no trae extension.
+     *
+     * info.c pide `GetModuleHandleA("ntdll")` —sin extension— y sin esto
+     * devolvia NULL: los veinte GetProcAddress de despues fallaban y el
+     * archivo entero se saltaba sin ejecutar una sola asercion.  El sintoma
+     * era «GetProcAddress(NtQuerySystemInformation) failed» sobre una funcion
+     * que daVE SI exporta. */
+    const char *dot = 0, *p = n;
+    for (; *p; ++p) if (*p == '.') dot = p;
+    if (dot) return 0;
+    char with[64];
+    size_t i = 0;
+    for (; i < sizeof(with) - 5 && n[i]; ++i) with[i] = n[i];
+    with[i++] = '.'; with[i++] = 'd'; with[i++] = 'l'; with[i++] = 'l'; with[i] = 0;
+    return ds_get_module(with);
+}
 static void *WINAPI ds_GetProcAddress(void *m, const char *n) { return ds_get_proc(m, n); }
 static BOOL  WINAPI ds_FreeLibrary(void *m) { (void)m; return TRUE; }
 
@@ -735,3 +756,95 @@ static BOOL WINAPI ds_WriteFile(HANDLE h, const void *buf, DWORD n,
     return st == DS_SUCCESS;
 }
 IMP(WriteFile, ds_WriteFile);
+
+/* ══ tercera tanda · lo que pide info.c ════════════════════════════════════
+ *
+ * info.c mide la familia Query*Information — la superficie que la cadena de
+ * deception transforma.  Casi todo lo que le falta al arnes es depuracion,
+ * tokens y descriptores de seguridad: daVE no tiene ninguna de las tres, asi
+ * que la respuesta honesta es FALLAR.  Un GetTokenInformation que devolviera
+ * un token inventado haria que el test mida sobre datos que nadie produjo. */
+
+unsigned long strtoul(const char *s, char **end, int base)
+{ return (unsigned long)strtol(s, end, base); }
+
+int wcscmp(const unsigned short *a, const unsigned short *b)
+{ while (*a && *a == *b) { ++a; ++b; } return (int)*a - (int)*b; }
+
+static HANDLE WINAPI ds_OpenProcess(DWORD acc, BOOL inh, DWORD pid)
+{
+    (void)acc; (void)inh;
+    /* Solo «yo mismo» · abrir OTRO proceso pide un modelo de procesos que no
+     * existe todavia, y devolver un handle que apunta a uno mismo haria que un
+     * test de inyeccion crea que abrio a la victima. */
+    if (pid == ds_GetCurrentProcessId()) return CURRENT_PROCESS;
+    ds_SetLastError(87 /*ERROR_INVALID_PARAMETER*/);
+    return 0;
+}
+
+static BOOL WINAPI ds_IsWow64Process(HANDLE h, BOOL *out)
+{
+    /* La VERDAD · un proceso x64 nativo.  Lo dice NtQueryInformationProcess
+     * (ProcessWow64Information), no una constante escrita aqui: asi la
+     * respuesta sale del mismo sitio que la que ve una muestra. */
+    ULONG_PTR peb32 = 0;
+    (void)h;
+    if (NtQueryInformationProcess(CURRENT_PROCESS, 26 /*Wow64Information*/,
+                                  &peb32, sizeof(peb32), 0) != DS_SUCCESS)
+        return FALSE;
+    if (out) *out = peb32 != 0;
+    return TRUE;
+}
+
+static BOOL WINAPI ds_FileTimeToSystemTime(const void *ft, void *st)
+{ (void)ft; if (st) memset(st, 0, 16); return TRUE; }
+static BOOL WINAPI ds_SystemTimeToTzSpecificLocalTime(const void *tz, const void *in, void *out)
+{ (void)tz; if (out && in) memcpy(out, in, 16); return TRUE; }
+
+IMP(OpenProcess, ds_OpenProcess);
+IMP(IsWow64Process, ds_IsWow64Process);
+IMP(FileTimeToSystemTime, ds_FileTimeToSystemTime);
+IMP(SystemTimeToTzSpecificLocalTime, ds_SystemTimeToTzSpecificLocalTime);
+
+/* Depuracion, tokens y seguridad · daVE no tiene ninguna de las tres.
+ * Fallar es la respuesta honesta y ademas la util: el test lo dice y sigue. */
+IMP(AddAccessAllowedAce, ds_not_impl);
+IMP(ContinueDebugEvent, ds_not_impl);
+IMP(DebugActiveProcess, ds_not_impl);
+IMP(DebugActiveProcessStop, ds_not_impl);
+IMP(WaitForDebugEvent, ds_not_impl);
+IMP(DuplicateTokenEx, ds_not_impl);
+IMP(GetTokenInformation, ds_not_impl);
+IMP(OpenProcessToken, ds_not_impl);
+IMP(InitializeAcl, ds_not_impl);
+IMP(InitializeSecurityDescriptor, ds_not_impl);
+IMP(SetSecurityDescriptorDacl, ds_not_impl);
+IMP(SetHandleInformation, ds_not_impl);
+IMP(GetPriorityClass, ds_not_impl);
+IMP(SetPriorityClass, ds_not_impl);
+IMP(SuspendThread, ds_not_impl);
+IMP(ResumeThread, ds_not_impl);
+IMP(K32EnumProcesses, ds_not_impl);
+
+/* _pei386_runtime_relocator · las pseudo-relocaciones de mingw.
+ *
+ * mingw las usa cuando un dato importado se referencia como si fuera local.
+ * Su CRT las aplica al arrancar; con `-nostdlib` esa parte no viene y el
+ * enlazador se queja.
+ *
+ * NO se pone un `ret` a ciegas: si la lista trajera entradas y no se
+ * aplicaran, quedarian punteros apuntando al sitio equivocado — un fallo
+ * silencioso y difuso, justo el peor tipo.  Asi que se MIRA la lista, y si
+ * tiene algo se DICE en vez de seguir como si nada.
+ *
+ * El enlazador define los dos simbolos siempre, aunque la lista este vacia. */
+extern char __RUNTIME_PSEUDO_RELOC_LIST__[];
+extern char __RUNTIME_PSEUDO_RELOC_LIST_END__[];
+
+void _pei386_runtime_relocator(void)
+{
+    long n = __RUNTIME_PSEUDO_RELOC_LIST_END__ - __RUNTIME_PSEUDO_RELOC_LIST__;
+    if (n > 0)
+        printf("[arnes] AVISO · %ld bytes de pseudo-relocaciones SIN aplicar · "
+               "los datos importados por auto-import apuntan mal\n", n);
+}

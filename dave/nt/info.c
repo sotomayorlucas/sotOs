@@ -53,14 +53,25 @@ static int proc_is_self(dave_io_ctx_t *c, uint64_t h)
     return e && e->type == DAVE_OBJ_PROCESS && e->obj_id == c->self_process_id;
 }
 
-static uint32_t put_out(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
-                        const void *src, uint64_t n, uint64_t retlen_ptr)
+/* `fixed` = la clase tiene un tamaño FIJO.
+ *
+ * Para esas, NT exige que el largo sea EXACTO: un buffer mas grande tambien
+ * devuelve STATUS_INFO_LENGTH_MISMATCH.  daVE solo rechazaba los cortos, asi
+ * que un programa que pasa de mas recibia exito donde Windows le da un error —
+ * lo marco el oraculo (info.c:163).
+ *
+ * Para las clases de tamaño variable (listas de procesos, de handles) un
+ * buffer mas grande SI es valido, y tratarlas igual romperia justo las que
+ * mas se usan. */
+static uint32_t put_out_ex(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
+                           const void *src, uint64_t n, uint64_t retlen_ptr,
+                           int fixed)
 {
     /* El largo se comprueba ANTES de escribir · escribir lo que quepa y
      * devolver error dejaria al programa con media estructura y un codigo de
      * error que dice "pasame un buffer mas grande", o sea con basura que el
      * cree descartada. */
-    if (DAVE_ARG_U32(buflen) < n) {
+    if (DAVE_ARG_U32(buflen) < n || (fixed && DAVE_ARG_U32(buflen) != n)) {
         if (retlen_ptr) c->mem.write(c->mem.user, retlen_ptr, &n, 8);
         return DAVE_STATUS_INFO_LENGTH_MISMATCH;
     }
@@ -70,6 +81,11 @@ static uint32_t put_out(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
         return DAVE_STATUS_ACCESS_VIOLATION;
     return DAVE_STATUS_SUCCESS;
 }
+
+/* Las clases que daVE contesta hoy son TODAS de tamaño fijo. */
+static uint32_t put_out(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
+                        const void *src, uint64_t n, uint64_t retlen_ptr)
+{ return put_out_ex(c, buf, buflen, src, n, retlen_ptr, 1); }
 
 /* NtQueryInformationProcess(ProcessHandle, Class, Buffer, Length, *ReturnLength)
  *

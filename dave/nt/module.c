@@ -134,6 +134,30 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
      * un nombre que ningun ntdll real exporta, justo para que se note. */
     static const uint8_t NOT_IMPL[] = { 0xB8, 0x02, 0x00, 0x00, 0xC0, 0xC3 };
 
+    /* Funciones que EXISTEN en un ntdll real pero NO son syscalls · se
+     * ejecutan en usuario.  daVE todavia no las implementa, asi que se
+     * exportan apuntando al stub de «no implementada».
+     *
+     * Exportarlas es MAS fiel que no hacerlo: en Windows `GetProcAddress` las
+     * encuentra, asi que devolver NULL seria la divergencia.  Y devolver NULL
+     * tenia ademas un coste concreto — info.c llamaba al puntero igual y la
+     * corrida moria en la direccion 0, perdiendo las 2770 aserciones que
+     * venian detras.
+     *
+     * Cada nombre esta COMPROBADO contra la tabla de exportaciones del ntdll
+     * real de este disco, no escrito de memoria. */
+    static const char *const NOT_IMPL_EXPORTS[] = {
+        "RtlGetNativeSystemInformation",
+        "RtlImageNtHeader",
+        "RtlNtStatusToDosError",
+        "LdrProcessRelocationBlock",
+        "DbgUiConvertStateChangeStructure",
+        "DbgUiGetThreadDebugObject",
+        "DbgUiSetThreadDebugObject",
+    };
+    const uint32_t n_notimpl = (uint32_t)(sizeof(NOT_IMPL_EXPORTS) /
+                                          sizeof(NOT_IMPL_EXPORTS[0]));
+
     static const struct { const char *name; const uint8_t *code; uint32_t len; }
     NATIVE[] = {
         { "RtlInitUnicodeString", RTL_INIT_US, (uint32_t)sizeof(RTL_INIT_US) },
@@ -157,7 +181,7 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     /* ── el directorio de exportaciones ───────────────────────────────────
      * IMAGE_EXPORT_DIRECTORY (40 B) · AddressOfFunctions (4*n) ·
      * AddressOfNames (4*n) · AddressOfNameOrdinals (2*n) · los nombres. */
-    uint32_t total = n + n_native;
+    uint32_t total = n + n_native + n_notimpl;
     uint32_t ed = DAVE_MODULE_EDATA_RVA;
     uint32_t afun = ed + 40;
     uint32_t anam = afun + total * 4;
@@ -176,8 +200,8 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     /* Las nativas se MEZCLAN en el orden alfabetico, no se pegan al final ·
      * AddressOfNames tiene que salir ordenado ENTERO o la busqueda binaria
      * falla justo en las que se agregaron. */
-    static const char *names[512 + 8];
-    static uint32_t    rvas[512 + 8];
+    static const char *names[512 + 32];
+    static uint32_t    rvas[512 + 32];
     for (uint32_t i = 0; i < n; ++i) {
         names[i] = tbl[idx[i]].name;
         rvas[i]  = text_rva + i * DAVE_MODULE_STUB_SIZE;
@@ -185,6 +209,11 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     for (uint32_t i = 0; i < n_native; ++i) {
         names[n + i] = NATIVE[i].name;
         rvas[n + i]  = nat_off[i];
+    }
+    /* Todas al MISMO stub · comparten codigo porque comparten respuesta. */
+    for (uint32_t i = 0; i < n_notimpl; ++i) {
+        names[n + n_native + i] = NOT_IMPL_EXPORTS[i];
+        rvas[n + n_native + i]  = nat_off[n_native - 1];
     }
     for (uint32_t i = 1; i < total; ++i) {
         const char *kn = names[i]; uint32_t kr = rvas[i];
@@ -265,7 +294,7 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     if (out) {
         out->n_exported = total;
         out->n_stubs = n;
-        out->n_native = n_native;
+        out->n_native = n_native + n_notimpl;
         out->n_no_syscall = skipped;
         out->size = size_of_image;
     }

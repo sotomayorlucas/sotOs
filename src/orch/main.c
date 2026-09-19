@@ -1530,6 +1530,15 @@ static void orch_handle_dave(void)
         dave_run("ntdll_virtual.exe", nt, ntsz, 0,
                  "ORACULO · virtual.c · memoria virtual");
     }
+    /* info.c mide la familia Query*Information · la superficie EXACTA que la
+     * cadena de deception transforma.  Corre SIN politica a proposito: lo que
+     * se esta midiendo es la VERDAD que daVE contesta, antes de que ninguna
+     * politica la toque.  Medir con la mentira puesta seria medir la mentira. */
+    if (spawn_load_elf("ntdll_info.exe", &nt, &ntsz, &ntsrc) == 0) {
+        printf("[dave] ntdll_info.exe via %s · %lu bytes\n", ntsrc, ntsz);
+        dave_run("ntdll_info.exe", nt, ntsz, 0,
+                 "ORACULO · info.c · Query*Information");
+    }
 
     printf("[dave] handler DONE alive=%d\n", sotbox_alive_count());
 }

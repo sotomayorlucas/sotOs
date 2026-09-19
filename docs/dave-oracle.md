@@ -269,3 +269,56 @@ Un proceso que no arranca no dice **nada** sobre la muestra; uno que arranca y
 falla en una función concreta dice exactamente cuál falta. La divergencia se
 cuenta para que nadie la confunda con compatibilidad, y el stub lleva un nombre
 que ningún ntdll real exporta (`DaveNotImplemented`) justo para que se note.
+
+---
+
+## info.c · la superficie de la deception, medida
+
+`info.c` (2770 aserciones sobre `NtQuerySystemInformation`,
+`NtQueryInformationProcess` y `NtQueryInformationThread`) corre sobre daVE.
+Es, literalmente, la superficie que la cadena de deception transforma — y por
+eso corre **sin política**: lo que se mide es la *verdad* que daVE contesta,
+antes de que ninguna política la toque. Medir con la mentira puesta sería medir
+la mentira.
+
+| archivo | fallan |
+|---|---|
+| `sync.c` | 25 |
+| `virtual.c` | 21 |
+| `info.c` | **318** |
+
+### Dos cosas tuvieron que cambiar antes de poder medir nada
+
+**O8 · un buffer DEMASIADO GRANDE devolvía éxito.** Para las clases de tamaño
+fijo, NT exige que el largo sea *exacto*: pasar de más también da
+`STATUS_INFO_LENGTH_MISMATCH`. daVE sólo rechazaba los cortos. Las clases de
+tamaño variable (listas de procesos, de handles) sí aceptan un buffer mayor, así
+que la regla es por clase y no global.
+
+**O9 · `GetProcAddress` devolvía NULL para funciones que en Windows existen.**
+`RtlGetNativeSystemInformation`, `RtlNtStatusToDosError`, las `DbgUi*`… son
+código de usuario en el ntdll real, no syscalls, así que el ntdll sintetizado
+no las exportaba. El test llamaba al puntero igual y **la corrida moría en la
+dirección 0**, perdiendo las 2770 aserciones que venían detrás.
+
+Ahora se exportan apuntando al stub de «no implementada». Exportarlas es *más*
+fiel que no hacerlo —en Windows `GetProcAddress` las encuentra— y cada nombre
+está comprobado contra la tabla de exportaciones del ntdll real de este disco.
+
+Y se declararon las `Nt*` de depuración que el oráculo resuelve
+(`NtCreateDebugObject`, `NtWaitForDebugEvent`, `NtSystemDebugControl`…), en la
+categoría `PROCINFO`: cuando el Hito 5 quiera mentir sobre la depuración, entran
+solas en la política.
+
+### Un defecto de infraestructura que sólo aparece al correr muchos binarios
+
+El estado de una caja daVE (~110 KiB: la tabla de handles son 52, el anillo de
+procedencia 37) salía del heap de orch y **nadie lo liberaba al reapear**. La
+sexta caja se quedó sin memoria, y el síntoma apareció en un binario que no
+tenía nada que ver con la causa.
+
+Ahora sale de un pool estático acotado, y la ranura se devuelve en
+`sotbox_destroy` — el único sitio por donde pasa *toda* la destrucción. La
+primera versión la devolvía sólo en el camino de `NtTerminateProcess`, y una
+caja que muere por un fault —que es como termina un binario que encuentra un
+defecto, o sea **el caso normal de un oráculo**— no la devolvía.

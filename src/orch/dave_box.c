@@ -121,6 +121,11 @@ const char *dave_box_policy_name(int which)
 #define DAVE_PEB_BASE     0x00007FFE10002000ull
 #define DAVE_LDR_BASE     0x00007FFE10003000ull
 
+/* El pool · una caja daVE ocupa ~110 KiB de estado (tabla de handles, anillo
+ * de procedencia, modelo de VADs, plan de mapeo).  Hoy corre una por vez; el
+ * pool deja margen sin que el tamaño dependa de cuantas se hayan lanzado. */
+#define DAVE_BOX_POOL 2
+
 typedef struct dave_box {
     dave_handle_table_t ht;
     dave_vm_t           vm;
@@ -137,6 +142,35 @@ typedef struct dave_box {
     uint64_t            ntdll_base;
     uint32_t            n_syscalls;
 } dave_box_t;
+
+static dave_box_t g_box_pool[DAVE_BOX_POOL];
+static int        g_box_used[DAVE_BOX_POOL];
+
+static dave_box_t *dave_box_acquire(void)
+{
+    for (int i = 0; i < DAVE_BOX_POOL; ++i)
+        if (!g_box_used[i]) {
+            g_box_used[i] = 1;
+            memset(&g_box_pool[i], 0, sizeof(g_box_pool[i]));
+            return &g_box_pool[i];
+        }
+    return NULL;
+}
+
+static void dave_box_release(dave_box_t *b)
+{
+    for (int i = 0; i < DAVE_BOX_POOL; ++i)
+        if (&g_box_pool[i] == b) { g_box_used[i] = 0; return; }
+}
+
+/* La llama el bucle de faults al reapear · sin esto la ranura no vuelve y la
+ * tercera caja se queda sin pool. */
+void dave_box_reap(lucas_state_t *st)
+{
+    if (!st || st->abi != LUCAS_ABI_NT || !st->dave) return;
+    dave_box_release((dave_box_t *)st->dave);
+    st->dave = NULL;
+}
 
 /* ── la consola ───────────────────────────────────────────────────────────*/
 static void dave_console_out(void *user, const uint8_t *buf, size_t n)
@@ -274,8 +308,19 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
            (unsigned long long)img.image_base, img.entry_rva,
            img.size_of_image, img.n_sections);
 
-    dave_box_t *b = (dave_box_t *)calloc(1, sizeof(*b));
-    if (!b) { printf("[dave] sin memoria para el estado de la caja\n"); return -1; }
+    /* El estado de la caja sale de un POOL ESTATICO, no del heap de orch.
+     *
+     * Con calloc, cada corrida se quedaba con ~110 KiB (la tabla de handles
+     * son 52, el anillo de procedencia 37) porque nadie lo liberaba al
+     * reapear: la sexta caja se quedo sin memoria.  El sintoma fue «sin
+     * memoria para el estado de la caja» en el SEXTO binario, no en el
+     * primero — un agotamiento progresivo, que es la clase de fallo que se
+     * diagnostica como «el ultimo cambio rompio algo».
+     *
+     * Un pool acotado ademas no puede filtrar: la ranura se reusa o no hay. */
+    dave_box_t *b = dave_box_acquire();
+    if (!b) { printf("[dave] sin ranura de caja daVE (pool de %d)\n",
+                     DAVE_BOX_POOL); return -1; }
     b->st = st;
     b->image_base = img.image_base;
     /* El acceso a la memoria de la caja se configura YA · el PEB y la IAT se
@@ -315,7 +360,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     if (!image) {
         printf("[dave] sin espacio de staging para la imagen (%u bytes)\n",
                img.size_of_image);
-        free(b);
+        dave_box_release(b);
         return -1;
     }
     memset(image, 0, img.size_of_image);
@@ -329,11 +374,11 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         if (dave_module_build_ntdll(g_ntdll, sizeof(g_ntdll), DAVE_NTDLL_BASE,
                                     DAVE_BUILD, &g_ntinfo) != 0) {
             printf("[dave] no se pudo sintetizar ntdll\n");
-            free(b); return -1;
+            dave_box_release(b); return -1;
         }
         if (dave_pe_parse(g_ntdll, sizeof(g_ntdll), &g_ntimg) != DAVE_PE_OK) {
             printf("[dave] el ntdll sintetizado no parsea · se aborta\n");
-            free(b); return -1;
+            dave_box_release(b); return -1;
         }
         g_ntdll_built = 1;
         printf("[dave] ntdll sintetizado · %u exportaciones (%u stubs + %u nativas)"
@@ -351,14 +396,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                         dave_resolve_import, &rctx);
     if (rc != DAVE_PE_OK) {
         printf("[dave] materializar fallo · %s\n", dave_pe_strerror(rc));
-        free(b);
+        dave_box_release(b);
         return -1;
     }
 
     rc = dave_map_plan(&img, img.image_base, &b->plan);
     if (rc != DAVE_MAP_OK) {
         printf("[dave] plan de mapeo fallo · %s\n", dave_map_strerror(rc));
-        free(b);
+        dave_box_release(b);
         return -1;
     }
     printf("[dave] plan · %d corridas · %llu paginas ejecutables · "
@@ -378,7 +423,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     if (rc != DAVE_MAPPER_OK) {
         printf("[dave] mapear fallo · %s (deshechas %d corridas)\n",
                dave_mapper_strerror(rc), unwound);
-        free(b);
+        dave_box_release(b);
         return -1;
     }
 
@@ -400,7 +445,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
             dave_map_apply(&np, g_ntdll, sizeof(g_ntdll), &b->be, NULL)
                 != DAVE_MAPPER_OK) {
             printf("[dave] no se pudo mapear ntdll en la caja\n");
-            free(b); return -1;
+            dave_box_release(b); return -1;
         }
         b->ntdll_base = DAVE_NTDLL_BASE;
     }
@@ -426,11 +471,11 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
             if (b->be.map_run(b->be.user, pages[i], i == 0 ? 2 : 1,
                               DAVE_PROT_READ | DAVE_PROT_WRITE) != 0) {
                 printf("[dave] no se pudo mapear el bloque TEB/PEB\n");
-                free(b); return -1;
+                dave_box_release(b); return -1;
             }
         if (dave_peb_write(&b->ctx, &P) != DAVE_STATUS_SUCCESS) {
             printf("[dave] no se pudo escribir el PEB/TEB\n");
-            free(b); return -1;
+            dave_box_release(b); return -1;
         }
         b->ctx.peb_base = DAVE_PEB_BASE;
         b->ctx.teb_base = DAVE_TEB_BASE;
@@ -471,7 +516,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                                              DAVE_STACK_PAGES);
     if (!stack_top) {
         printf("[dave] no se pudo reservar la pila\n");
-        free(b);
+        dave_box_release(b);
         return -1;
     }
     uintptr_t sp = (uintptr_t)stack_top;
@@ -557,7 +602,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     uint32_t hs = dave_io_console_open(&b->ctx, DAVE_GENERIC_WRITE, &h);
     if (hs != DAVE_STATUS_SUCCESS) {
         printf("[dave] no se pudo abrir la consola (0x%x)\n", hs);
-        free(b);
+        dave_box_release(b);
         return -1;
     }
     st->dave_entry_rcx = (uintptr_t)h;

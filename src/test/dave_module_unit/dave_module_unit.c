@@ -106,7 +106,13 @@ int main(void)
                  * de «no implementada», que es la unica exportacion que no
                  * corresponde a ninguna funcion de Windows — y lleva un nombre
                  * que ningun ntdll real exporta, justo para que se note. */
+                /* Las nativas son las que NO son syscalls: las Rtl*, las
+                 * Ldr*, las DbgUi*, y el stub de «no implementada» — que es la
+                 * unica exportacion sin contraparte en Windows, con un nombre
+                 * que ningun ntdll real usa justo para que se note. */
                 if (strncmp(E[i].name, "Rtl", 3) != 0 &&
+                    strncmp(E[i].name, "Ldr", 3) != 0 &&
+                    strncmp(E[i].name, "DbgUi", 5) != 0 &&
                     strcmp(E[i].name, "DaveNotImplemented") != 0) bad++;
                 native++;
                 continue;
@@ -184,7 +190,17 @@ int main(void)
          * estaria exportando un RVA que no es el del codigo. */
         chk(r != 0 && MOD[r] == 0x31 && MOD[r + 1] == 0xC0,
             "empieza donde tiene que empezar");
-        chk(INFO.n_native == 2, "dos nativas · RtlInitUnicodeString y el stub");
+        chk(INFO.n_native >= 2, "hay nativas · RtlInitUnicodeString y el stub");
+        chk(INFO.n_stubs + INFO.n_native == INFO.n_exported,
+            "stubs + nativas = todas · ninguna exportacion sin clasificar");
+        /* Las que existen en Windows pero daVE no implementa comparten el
+         * MISMO stub · exportarlas es mas fiel que devolver NULL, porque en
+         * Windows GetProcAddress las encuentra. */
+        uint32_t a = getproc("RtlNtStatusToDosError");
+        uint32_t bq = getproc("DbgUiGetThreadDebugObject");
+        chk(a != 0 && bq != 0, "las no-implementadas se exportan igual");
+        chk(a == bq && a == dave_module_notimpl_rva(),
+            "y todas apuntan al mismo stub · comparten respuesta");
         uint32_t ni = getproc("DaveNotImplemented");
         chk(ni != 0 && ni == dave_module_notimpl_rva(),
             "el stub de «no implementada» se exporta y el cargador lo encuentra");

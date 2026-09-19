@@ -288,6 +288,16 @@ void sotbox_destroy(int slot) {
     lucas_state_t *st = g_slots[slot];
     if (!st || !st->seL4_objects_owned) return;
 
+    /* El estado de una caja daVE vuelve a su pool AQUI, que es el unico sitio
+     * por donde pasa TODA la destruccion.
+     *
+     * La primera version lo soltaba solo en el camino de NtTerminateProcess, y
+     * una caja que muere por un fault —que es como termina un binario que
+     * encuentra un defecto, o sea el caso normal de un oraculo— no lo soltaba.
+     * El pool se agotaba en la tercera corrida y el sintoma aparecia en un
+     * binario que no tenia nada que ver. */
+    { extern void dave_box_reap(lucas_state_t *); dave_box_reap(st); }
+
     /* P2b · forked children now acquire their OWN arena (fork.c), and the shared-TEXT
      * cap-copies live in the child arena's cslot range so the uniform delete-sweep in
      * sotbox_arena_revoke reclaims them.  So a forked child is reclaimed like any sotbox;

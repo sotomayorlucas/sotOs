@@ -269,7 +269,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
                  * cuelga un endpoint, y el diagnostico apunta a otro sitio. */
                 st->exited = 1;
                 st->exit_code = 0;
-                return 1;
+                return 1;   /* el pool lo suelta sotbox_destroy */
             }
             return 0;
         }
