@@ -126,6 +126,17 @@ static inline int lucas_is_real_frame(seL4_CPtr cap)
     return cap != 0 && cap != (seL4_CPtr)UINTPTR_MAX;
 }
 
+/* LIMITE CONOCIDO · el PATH_MAX de Linux son 4096, este son 256.
+ *
+ * No se cierra con una constante: fd_path vive DENTRO de lucas_fd_t, asi que
+ * subirlo multiplica el BSS por cada descriptor de cada caja (256 fds x N
+ * cajas).  Cerrarlo de verdad pide sacar el camino del struct y ponerlo en
+ * una tabla aparte.
+ *
+ * Lo que SI esta cerrado es el borde: un camino mas largo se contesta con
+ * ENAMETOOLONG en vez de truncarse en silencio, porque un camino truncado
+ * NOMBRA OTRO ARCHIVO y la llamada tendria exito sobre el equivocado.
+ * (gVisor: StatTest.LstatELOOPPath construye un camino de ~4000 bytes.) */
 #define LUCAS_PATH_MAX        256
 /* Concurrent threads per sotbox · see thread_list[] below for why it is 64. */
 #define LUCAS_MAX_THREADS     64

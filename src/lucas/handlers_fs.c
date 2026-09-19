@@ -2486,8 +2486,26 @@ static int64_t lucas_stat_path_ex(lucas_state_t *st, const char *path_in,
 static int64_t stat_common(lucas_state_t *st, uint64_t path_vaddr,
                            uint64_t out_statbuf, int follow_final) {
     char rawpath[LUCAS_PATH_MAX];
-    if (lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath)) < 0)
-        return -(int64_t)LX_EFAULT;
+    {
+        int slen = lucas_copy_cstr_from_client(st, path_vaddr, rawpath,
+                                               sizeof(rawpath));
+        if (slen < 0) return -(int64_t)LX_EFAULT;
+        /* UN CAMINO TRUNCADO NOMBRA OTRO ARCHIVO.
+         *
+         * lucas_copy_cstr_from_client corta en silencio y devuelve el largo
+         * del buffer, asi que un camino mas largo que LUCAS_PATH_MAX se
+         * convertia en un PREFIJO suyo — y el stat contestaba sobre lo que
+         * hubiera ahi.  Eso es peor que cualquier errno: la llamada tiene
+         * exito sobre un archivo que no es el que se pidio.
+         *
+         * LUCAS_PATH_MAX son 256 y el de Linux son 4096.  Ese hueco esta
+         * nombrado en state.h y no se cierra con una constante: fd_path vive
+         * DENTRO de lucas_fd_t, asi que subirlo multiplica el BSS por cada
+         * descriptor de cada caja.  Hasta que eso se reestructure, la
+         * respuesta correcta al borde es ENAMETOOLONG. */
+        if (slen >= (int)sizeof(rawpath) - 1)
+            return -(int64_t)LX_ENAMETOOLONG;
+    }
     /* Check the walk itself before trusting a result computed from a textually
      * cleaned path.  Only when the path has something the cleaning could hide:
      * a ".." component (which may be skipping over a directory that is not
