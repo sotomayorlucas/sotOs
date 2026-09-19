@@ -4281,3 +4281,53 @@ Y uno que no era instrumento sino creencia: **la guarda de
 reentrada, con una premisa que no se cumple con un morecore estático. Eso era
 el "muro del arranque" — un techo duro de 1386 KiB en el texto de orch que
 decidía si una regla de compatibilidad entraba o no.
+
+
+---
+
+## fr58 · 604 de 624 · y el `sleep` que no dormía
+
+| corrida | comparables | coinciden | divergen |
+|---|---|---|---|
+| fr44 (inicio de la sesión) | 625 | 500 | 115 |
+| fr57 | 624 | 602 | 22 |
+| **fr58** | **624** | **604** | **20** |
+
+`capinv`: cero violaciones. Smoke 41/12, diff vacío. `SymlinkTest` desapareció
+entera de la lista.
+
+### `nanosleep` devolvía 0 de inmediato
+
+Sin esperar nada. Dos consecuencias, y la segunda es peor que la primera:
+
+- Todo programa que coordina por tiempo —reintentos con espera, sondeos,
+  productores y consumidores— corre en otro orden del que pidió, y no tiene
+  forma de notarlo.
+- Y es **una huella de libro**: dormir diez segundos y mirar si el reloj de
+  pared avanzó es la comprobación anti-sandbox más vieja que hay. Un `sleep`
+  que no duerme la contesta sola.
+
+Y había un segundo defecto encima del primero. El despacho mandaba
+`clock_nanosleep` al **mismo** manejador *"ignorando el clockid"*, pero los
+argumentos no están en el mismo lugar: en `clock_nanosleep` el primero es un
+entero, no un puntero. Era inofensivo mientras el manejador ignoraba todo, y
+dejaba de serlo en cuanto leía `req`. Como **musl implementa `sleep()` sobre
+`clock_nanosleep`**, ése es el camino real — sin arreglarlo, el arreglo del
+sleep no se notaba.
+
+La espera va contra el reloj real con un **tope por llamada**, porque orch
+atiende a todas las cajas desde un solo hilo. Más allá del tope vuelve con el
+resto en `rem` y `EINTR`, que es lo que Linux hace cuando una señal interrumpe
+la espera: el que llama reintenta, y ése es un contrato que ya sabe manejar.
+Mentirle sobre cuánto durmió no lo es.
+
+### Los 20 que quedan
+
+| cuántos | qué |
+|---|---|
+| 10 | caché de páginas por inodo · `MMapFileTest.ReadSharedConsistent*` y `*Truncate*` |
+| 5 | `MMapTest` · señales síncronas a un manejador del guest, `RLIMIT_AS`, y `NoProtExecDeath` (NX por página, que seL4 en x86_64 no expone) |
+| 2 | `GetdentsTest.PartialBuffer` · el buffer declarado es mayor que el accesible |
+| 1 | `StatTest.LstatELOOPPath` · ELOOP en cadenas largas de symlinks |
+| 1 | `MMapDeathTest.TruncateAfterCOWBreak` |
+| 1 | `TruncateTest.TruncateNonWriteable` · necesita `unshare` · fuera de alcance |
