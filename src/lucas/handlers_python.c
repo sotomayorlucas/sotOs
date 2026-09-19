@@ -821,6 +821,16 @@ int64_t lucas_sys_ftruncate(lucas_state_t *st,
                                          (int64_t)length);
         lucas_set_current_caller(NULL);
         if (rc == 0 && (int64_t)length >= 0) *lucas_fd_cursor(st, e) = 0;  /* O_TRUNC resets cursor */
+        /* Un mapeo del archivo deja de nombrar lo que nombraba a partir del
+         * nuevo tamaño: mas alla del fin no hay datos viejos, hay cero (o
+         * SIGBUS).  Sin este aviso el MAP_SHARED seguia sirviendo los bytes de
+         * antes despues de truncar — MMapFileTest.*Truncate*. */
+        if (rc == 0) {
+            extern void lucas_fmap_invalidate_truncate(int inode, uint64_t new_size);
+            extern int  lucas_fmap_inode_of_fd(lucas_state_t *st, int fd);
+            int ino = lucas_fmap_inode_of_fd(st, (int)fd);
+            if (ino >= 0) lucas_fmap_invalidate_truncate(ino, (uint64_t)length);
+        }
         printf("[l11-ftruncate] fd=%lu length=%lu · backend truncate rc=%d\n",
                (unsigned long)fd, (unsigned long)length, rc);
         return (rc < 0) ? (int64_t)rc : 0;

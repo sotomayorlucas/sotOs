@@ -502,6 +502,22 @@ extern int64_t lucas_eventfd_read(lucas_state_t *, lucas_fd_t *, uint64_t, uint6
 extern int64_t lucas_eventfd_write(lucas_state_t *, lucas_fd_t *, uint64_t, uint64_t);
 extern int     lucas_eventfd_readable(const lucas_state_t *, int);
 
+/* Un write(2) sobre un fd y un MAP_SHARED del mismo archivo son, para Linux,
+ * dos vistas de la MISMA pagina.  El registro de mapeos esta en handlers_mem.c
+ * y esta indexado por inodo; esto es el aviso desde el lado que escribe.  Sin
+ * el, el mapeo sigue mostrando lo viejo (MMapFileTest.ReadSharedConsistent*). */
+extern void lucas_fmap_invalidate(int inode, uint64_t off, uint64_t len, int skip_pid);
+extern int  lucas_fmap_inode_of_fd(lucas_state_t *st, int fd);
+
+static void fmap_wrote(lucas_state_t *st, int fd, int64_t off, int64_t len)
+{
+    if (len <= 0 || off < 0) return;
+    int ino = lucas_fmap_inode_of_fd(st, fd);
+    /* skip_pid = -1 · el que escribe NO se excluye: su propio mapeo tambien
+     * tiene que ver lo que acaba de escribir. */
+    if (ino >= 0) lucas_fmap_invalidate(ino, (uint64_t)off, (uint64_t)len, -1);
+}
+
 int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                         uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5)
 {
@@ -657,6 +673,7 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                                              e->handle, &asb) >= 0)
                         *lucas_fd_cursor(st, e) = (int64_t)asb.st_size;
                 }
+                const int64_t wr_off0 = *lucas_fd_cursor(st, e);
                 while (total < (size_t)count) {
                     size_t rem  = (size_t)count - total;
                     size_t want = (rem < sizeof(wbounce)) ? rem : sizeof(wbounce);
@@ -675,6 +692,7 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                     if ((size_t)w < want) break;   /* genuine backend short write */
                 }
                 lucas_set_current_caller(NULL);
+                fmap_wrote(st, (int)fd, wr_off0, (int64_t)total);
                 break;
             }
             return -(int64_t)LX_EBADF;

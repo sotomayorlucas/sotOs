@@ -9,6 +9,7 @@
 
 #include "handlers.h"
 #include "state.h"
+#include "fmap_invalidate.h"
 #include <lucas/linux_abi.h>
 #include <lucas/mpk.h>
 #include <sotos/random.h>
@@ -41,6 +42,7 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
         st->brk_base = LUCAS_BRK_BASE;
         st->brk_top  = LUCAS_BRK_BASE;
     }
+    if (st->brk_mapped_top < st->brk_top) st->brk_mapped_top = st->brk_top;
 
     if (new_brk == 0) {
         /* Query · return current brk_top. */
@@ -71,10 +73,29 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
                    (unsigned long)st->rlim_data_cur);
             return (int64_t)st->brk_top;
         }
-        /* Grow. Map pages from brk_top up to round(new_brk, page). */
-        uintptr_t cur_top   = (st->brk_top + 4095) & ~4095UL;
+        /* Se reserva desde donde REALMENTE llega la memoria, no desde donde
+         * esta el break.  Si el programa achico y vuelve a crecer, las paginas
+         * de esa franja ya son suyas: pedirlas de nuevo es pedir un rango que
+         * ya tiene, y sel4utils contesta "Range not available". */
+        uintptr_t cur_top    = (st->brk_mapped_top + 4095) & ~4095UL;
         uintptr_t target_top = (new_brk + 4095) & ~4095UL;
-        size_t bytes_needed = target_top - cur_top;
+        size_t bytes_needed = (target_top > cur_top) ? (target_top - cur_top) : 0;
+
+        /* Crecer sobre una franja que ya estaba reservada (achicar y volver a
+         * crecer) tiene que entregar CEROS, igual que en Linux: ahi el achique
+         * desmapea y el crecimiento trae paginas limpias.  Aca las paginas
+         * sobreviven, asi que hay que limpiarlas a mano — si no, un calloc
+         * posterior recibe restos del heap anterior.  Es la misma clase de
+         * fuga que el agujero de archivo que devolvia bytes de otro archivo:
+         * memoria que el programa cree virgen y no lo es. */
+        {
+            extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+            static const uint8_t zero_pg[4096];
+            uintptr_t reuse_lo = (st->brk_top + 4095) & ~4095UL;
+            uintptr_t reuse_hi = target_top < cur_top ? target_top : cur_top;
+            for (uintptr_t va = reuse_lo; va < reuse_hi; va += 4096u)
+                (void)lucas_copy_to_client(st, va, zero_pg, 4096);
+        }
 
         if (bytes_needed > 0) {
             /* L2 fix: use vspace API (with reservation) so the mapping is
@@ -99,10 +120,13 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
             }
         }
     } else {
-        /* Shrink not supported in L1 (we leak pages until L2 munmap). */
+        /* El achique NO devuelve paginas (no hay munmap de heap todavia), pero
+         * el break SI baja: eso es lo que brk(2) promete, y malloc lo usa.  La
+         * memoria sigue reservada — por eso brk_mapped_top no se toca. */
     }
 
     st->brk_top = new_brk;
+    if (st->brk_mapped_top < st->brk_top) st->brk_mapped_top = st->brk_top;
     return (int64_t)st->brk_top;
 }
 
@@ -509,6 +533,11 @@ typedef struct {
     uint64_t           file_off;
     const vfs_mount_t *mount;
     void              *handle;
+    /* El DUEÑO, no solo su pid.  Para re-sembrar la vista de otro proceso hace
+     * falta su vspace, y `owner_pid` no lleva a el: en lucas no hay tabla de
+     * pid -> estado.  La entrada se limpia en lucas_fmap_release_owner, asi que
+     * el puntero no sobrevive a la caja que lo puso. */
+    lucas_state_t     *owner;
 } lucas_file_map_t;
 static lucas_file_map_t g_file_maps[LUCAS_MAX_FILE_MAPS];
 
@@ -554,7 +583,8 @@ static int fmap_track(lucas_state_t *st, int inode, int shared_wr,
         g_file_maps[i] = (lucas_file_map_t){
             .in_use = 1, .owner_pid = (int)st->synthetic_pid, .inode = inode,
             .shared_wr = shared_wr, .vstart = vstart, .vend = vend,
-            .file_off = file_off, .mount = mount, .handle = handle };
+            .file_off = file_off, .mount = mount, .handle = handle,
+            .owner = st };
         return 0;
     }
     return -1;   /* tabla llena · el llamador decide */
@@ -620,6 +650,121 @@ void lucas_fmap_inherit(lucas_state_t *parent, lucas_state_t *child)
         (void)fmap_track(child, r->inode, r->shared_wr, r->vstart, r->vend,
                          r->file_off, r->mount, r->handle);
     }
+}
+
+/* ── coherencia · un write(2) y un MAP_SHARED son la MISMA pagina ───────── */
+
+/*
+ * Vuelve a sembrar, desde el archivo, las paginas de TODOS los mapeos vivos de
+ * `inode` que cubren los bytes [off, off+len).
+ *
+ * El registro ya estaba indexado por inodo y ya cruzaba procesos; lo que no
+ * habia era quien lo consultara DESDE EL LADO DE LA ESCRITURA.  Para Linux un
+ * write(2) sobre el fd y un MAP_SHARED del mismo archivo son dos vistas de la
+ * misma pagina; aca eran dos copias que nadie reconciliaba, y el mapeo seguia
+ * mostrando lo viejo.  Son los MMapFileTest.ReadSharedConsistent*.
+ *
+ * Se RE-SIEMBRA, no se desmapea.  Los mapeos de estos casos son de una o dos
+ * paginas — por debajo del umbral perezoso de 64 KiB— asi que van por el camino
+ * ANSIOSO y no tienen region perezosa detras: desmapear los dejaria sin nadie
+ * que los respalde en el proximo fault, y el proceso moriria reintentando.  Es
+ * el mismo defecto que ya costo el caso 663 con MAP_SHARED escribible.
+ *
+ * La cola de una pagina parcial se rellena con CEROS y no con lo que hubiera
+ * antes: mas alla del fin del archivo no hay datos viejos, hay cero — y servir
+ * lo de antes seria entregar bytes que el archivo ya no tiene
+ * (MMapFileTest.{Read,Write}SharedTruncatePartialPage).
+ *
+ * `skip_pid` (-1 = ninguno) excluye a un proceso.  El que escribe NO se excluye
+ * por defecto: su propio mapeo tambien tiene que ver lo que acaba de escribir.
+ */
+static void fmap_reseed_range(lucas_file_map_t *r, uintptr_t va_start,
+                              uintptr_t va_end)
+{
+    lucas_state_t *own = r->owner;
+    if (!own || !r->mount || !r->mount->ops || !r->mount->ops->read) return;
+    const int64_t fsize = fmap_size(r);
+    if (fsize < 0) return;
+
+    extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+
+    static uint8_t buf[4096];
+    for (uintptr_t va = va_start; va < va_end; va += 4096u) {
+        /* Sin frame no hay nada que re-sembrar · la pagina todavia no se toco
+         * y el proximo acceso la traera por el camino de siempre. */
+        if (!lucas_is_real_frame(vspace_get_cap(&own->client_vspace_abs, (void *)va)))
+            continue;
+
+        const uint64_t foff = r->file_off + (uint64_t)(va - r->vstart);
+        memset(buf, 0, sizeof(buf));
+        if ((int64_t)foff < fsize) {
+            size_t want = 4096;
+            if (foff + want > (uint64_t)fsize) want = (size_t)((uint64_t)fsize - foff);
+            lucas_set_current_caller(own);
+            (void)r->mount->ops->read(r->mount->backend_state, r->handle,
+                                      buf, want, (int64_t)foff);
+            lucas_set_current_caller(NULL);
+        }
+        (void)lucas_copy_to_client(own, va, buf, 4096);
+    }
+}
+
+/* El registro, en los tipos planos que entiende la aritmetica. */
+static void fmap_flatten(fmap_ent_t *flat)
+{
+    for (int i = 0; i < LUCAS_MAX_FILE_MAPS; ++i) {
+        const lucas_file_map_t *r = &g_file_maps[i];
+        flat[i] = (fmap_ent_t){ .in_use = r->in_use && r->owner != NULL,
+                                .owner_pid = r->owner_pid, .inode = r->inode,
+                                .vstart = r->vstart, .vend = r->vend,
+                                .file_off = r->file_off };
+    }
+}
+
+static void fmap_apply(const fmap_inval_t *out, int n, int inode)
+{
+    for (int k = 0; k < n; ++k)
+        for (int i = 0; i < LUCAS_MAX_FILE_MAPS; ++i) {
+            lucas_file_map_t *r = &g_file_maps[i];
+            if (!r->in_use || r->inode != inode) continue;
+            if (r->owner_pid != out[k].owner_pid) continue;
+            if (out[k].va_start < r->vstart || out[k].va_end > r->vend) continue;
+            fmap_reseed_range(r, out[k].va_start, out[k].va_end);
+            break;
+        }
+}
+
+/* Aviso desde el lado de la escritura · se escribieron los bytes
+ * [off, off+len) de `inode`. */
+void lucas_fmap_invalidate(int inode, uint64_t off, uint64_t len, int skip_pid)
+{
+    if (inode < 0 || len == 0) return;
+    fmap_ent_t   flat[LUCAS_MAX_FILE_MAPS];
+    fmap_inval_t out[LUCAS_MAX_FILE_MAPS];
+    fmap_flatten(flat);
+    int n = fmap_invalidations(flat, LUCAS_MAX_FILE_MAPS, inode, off, len,
+                               skip_pid, out, LUCAS_MAX_FILE_MAPS);
+    if (n > 0) fmap_apply(out, n, inode);
+}
+
+/* Aviso desde el lado del truncado · el archivo mide ahora `new_size`.  Todo
+ * mapeo desde ahi en adelante deja de nombrar lo que nombraba. */
+void lucas_fmap_invalidate_truncate(int inode, uint64_t new_size)
+{
+    if (inode < 0) return;
+    fmap_ent_t   flat[LUCAS_MAX_FILE_MAPS];
+    fmap_inval_t out[LUCAS_MAX_FILE_MAPS];
+    fmap_flatten(flat);
+    int n = fmap_invalidations_truncate(flat, LUCAS_MAX_FILE_MAPS, inode,
+                                        new_size, -1, out, LUCAS_MAX_FILE_MAPS);
+    if (n > 0) fmap_apply(out, n, inode);
+}
+
+/* El inodo de un fd, para que el lado de la escritura pueda avisar sin conocer
+ * la tabla.  -1 si el fd no tiene inodo (pipe, socket, ...). */
+int lucas_fmap_inode_of_fd(lucas_state_t *st, int fd)
+{
+    return st ? fmap_inode_of(st, fd) : -1;
 }
 
 /* ¿`va` cae en un mapeo de archivo, en una pagina enteramente mas alla del
@@ -715,8 +860,17 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
      * rules/keymap files MAP_SHARED|PROT_READ (GTK keymap compile).  The musl
      * dynamic linker uses MAP_PRIVATE for code+data. */
     bool wine_shared_zero_ok = false;   /* wine writable MAP_SHARED · tolerate a failed seed-read (zeroed section) */
-    int  shared_inode    = -1;   /* MAP_SHARED escribible · inodo a registrar */
-    int  register_shared = 0;
+    /* DOS HECHOS DISTINTOS, y por eso dos variables.
+     *
+     * `shared_inode` es QUE ARCHIVO mapea esto, y sirve para que una escritura
+     * al archivo pueda encontrar esta vista y refrescarla.  `register_shared`
+     * es si hay que DEVOLVER las paginas al archivo.  Vivian juntos: el inodo
+     * solo se resolvia en la rama PROT_WRITE, asi que un MAP_SHARED de SOLO
+     * LECTURA —que es exactamente lo que hacen los MMapFileTest.ReadShared*—
+     * quedaba registrado con inode = -1, o sea invisible para el lado de la
+     * escritura.  El aviso de coherencia nunca lo habria encontrado. */
+    int  shared_inode    = -1;   /* que archivo mapea · -1 = ninguno */
+    int  register_shared = 0;    /* hay que escribirlo de vuelta */
     if (!(flags & LX_MAP_PRIVATE)) {
         /* Linux requires EXACTLY one of MAP_PRIVATE / MAP_SHARED (/SHARED_VALIDATE,
          * which includes the MAP_SHARED bit) · neither → EINVAL.  Don't silently
@@ -771,6 +925,14 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
         int is_wine = 0;
         for (const char *p = st->exe_path; *p; ++p)
             if (p[0]=='w'&&p[1]=='i'&&p[2]=='n'&&p[3]=='e') { is_wine = 1; break; }
+
+        /* Cualquier mapeo compartido de archivo se anota con su inodo, escriba
+         * o no.
+         * Un MAP_SHARED de solo lectura tiene que ver lo que otro escriba en el
+         * archivo — es la definicion de compartido — y para eso el lado de la
+         * escritura tiene que poder encontrarlo. */
+        shared_inode = fmap_inode_of(st, fd);
+
         if (prot & LX_PROT_WRITE) {
             /* WINE-M1 · writable MAP_SHARED file-backed.  TRUE cross-process
              * shared-frame write-back is a larger feature (a global inode→frames
@@ -786,7 +948,6 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                  * compartido y escribible, y se devuelve al archivo en msync /
                  * munmap / salida.  Si hay otro proceso, el -ENOSYS honesto
                  * sigue siendo la respuesta correcta. */
-                shared_inode = fmap_inode_of(st, fd);
                 if (shared_inode < 0) {
                     printf("[mmap] MAP_SHARED escribible sobre un fd sin inodo "
                            "· -ENOSYS\n");

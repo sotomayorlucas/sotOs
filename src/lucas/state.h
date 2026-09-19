@@ -531,6 +531,23 @@ typedef struct lucas_state {
     uintptr_t   stack_region_top;   /* Top of the allocated stack region (highest vaddr) */
     uintptr_t   brk_base;
     uintptr_t   brk_top;
+    /* DOS HECHOS DISTINTOS.
+     *
+     * `brk_top` es DONDE ESTA EL BREAK del programa — lo que brk(0) contesta y
+     * lo que malloc mueve para arriba y para abajo.  `brk_mapped_top` es HASTA
+     * DONDE HAY MEMORIA RESERVADA de verdad, y solo sube.
+     *
+     * Vivian en el mismo campo, y el defecto es que brk SI anotaba los
+     * achiques aunque no los ejecutara ("shrink not supported"): malloc libera
+     * la cola del heap, brk_top baja, la reserva del vspace sigue donde
+     * estaba, y el proximo crecimiento intenta reservar un rango QUE YA ES
+     * SUYO.  sel4utils contesta "Range not available" y brk devuelve ENOMEM
+     * para siempre — un heap que se murio de exito.
+     *
+     * Se vio en MMapTest.NoExceedLimitData, que pide UN BYTE con el limite en
+     * infinito y se lo comieron con ENOMEM.  El test se llama "NoExceedLimit"
+     * y el motivo del fallo no tenia nada que ver con el limite. */
+    uintptr_t   brk_mapped_top;
     uintptr_t   mmap_high_water;
     /* vDSO arc · Task 4 · actual [vvar][vdso] mapping recorded by lucas_map_vdso
      * so /proc/self/maps emits the REAL span.  vvar_base == SOTOS_VDSO_BASE,

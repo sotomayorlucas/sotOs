@@ -277,6 +277,7 @@ add_library(sotOs-lucas STATIC
     fasync_table.c
     vma_table.c
     reclock_table.c
+    fmap_invalidate.c
     procd_view.c
     shellhook.c
     path_matcher.c
