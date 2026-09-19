@@ -4110,3 +4110,60 @@ Dos corridas completas murieron por **OOM del host** sin llegar al caso 25 (el
 escritorio tenía ~2,5 GB tomados). Eso no es una medición, es la máquina.
 `SOTOS_ORACLE_MEM` lo hace configurable, default 4096 sin cambios. Medido: con
 2560 MiB el arranque no llega al shell interactivo; con 3072 sí.
+
+
+---
+
+## fr55 · 597 de 624 · 500 → 597 en la sesión
+
+| corrida | comparables | coinciden | divergen |
+|---|---|---|---|
+| fr44 (inicio de la sesión) | 625 | 500 | 115 |
+| fr54 | 624 | 593 | 31 |
+| **fr55** | **624** | **597** | **27** |
+
+`capinv`: cero violaciones. Smoke 41/12, diff vacío.
+
+Desaparecieron de la lista, enteras: `RenameTest`, `Renameat2Test`,
+`ReaddirTest`, `FstatfsTest`, `DupTest`, `ReadvTest`.
+
+### El instrumento que tapaba lo que venía a avisar
+
+El contador de kilometraje del gate existe porque `sotfs.img` es persistente y
+"una medición sobre una imagen usada no mide el código, mide el código más la
+historia de la imagen". Se guiaba por la **fecha** del archivo.
+
+`just build-full` **reescribe** partes de `sotfs.img` (binstore, sysroot) sin
+tocar la región del sistema de archivos. La mtime se actualiza en cada
+compilación, el contador se reseteaba a cero, y el gate decía *"imagen recién
+regenerada"* sobre una imagen con cientos de `gvisor_test_temp_*` encima. **El
+aviso no se disparó nunca.**
+
+Costo medido: seis compilaciones y cuarenta minutos persiguiendo una regresión
+inexistente. El síntoma era que el tipeo de la consola se cortaba — el arranque
+del shell se vuelve lento con la imagen sucia — y estuve revirtiendo commits
+inocentes uno por uno hasta que el commit donde fr54 había medido bien también
+falló. Ahí el problema deja de poder ser el código.
+
+El **inodo** sí dice la verdad: verificado, `build-full` reescribe en el lugar
+(mismo inodo, distinta mtime) y solo `oracle-fresh` lo cambia.
+
+### La coherencia de `MAP_SHARED` · intentada y retirada
+
+El atajo era empujar los bytes escritos a los mapeos vivos del mismo proceso
+desde `op_write`/`op_truncate`. **Rompe el arranque**: el hook corre también
+durante el boot, cuando el que escribe no es el dueño del mapeo, y termina
+copiando a direcciones que no le corresponden.
+
+La lección quedó en el código, donde va: *el empuje necesita saber a quién le
+está escribiendo, y eso es exactamente lo que un caché de páginas por inodo
+sabe y una tabla de rangos por proceso no.* Los ~10 casos que faltan ahí son de
+ese subsistema, no de un parche.
+
+### Los 27 que quedan
+
+| cuántos | qué hace falta |
+|---|---|
+| 10 | caché de páginas por inodo (`ReadSharedConsistent*`, `*Truncate*`) |
+| 5 | señales síncronas a un manejador del guest · `NoProtExecDeath` además necesita NX por página, que seL4 en x86_64 no expone por `VMAttributes` |
+| 12 | singles con regla propia (ELOOP en cadenas de symlinks, `/proc/self` como symlink, `PartialBuffer` de getdents, `ftruncate` a 2^63−1 sobre memfd, atime al seguir un symlink, …) |
