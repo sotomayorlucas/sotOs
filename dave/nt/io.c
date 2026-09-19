@@ -272,3 +272,72 @@ uint32_t dave_nt_backend_prot(const dave_io_ctx_t *c, uint32_t page_protect)
         p |= DAVE_PROT_EXEC;
     return p;
 }
+
+/* ── una UNICODE_STRING SEGUIDA DE SU TEXTO ──────────────────────────────
+ *
+ * Es el formato de ProcessImageFileName y de media docena de clases mas: la
+ * estructura primero, y el texto justo detras, con `Buffer` apuntando ahi
+ * DENTRO DEL BUFFER DEL CLIENTE.  O sea que el puntero que se escribe depende
+ * de la direccion que el cliente paso, y no puede calcularse antes.
+ *
+ * UNICODE_STRING en x64 son 16 bytes: Length(2) MaximumLength(2) relleno(4)
+ * Buffer(8).  Los 4 de relleno importan — sin ellos `Buffer` cae en el offset
+ * 4, se lee medio puntero, y lo que el test recibe es una direccion que casi
+ * siempre apunta a algo mapeado.
+ *
+ * `Length` va en BYTES y sin el NUL; `MaximumLength` lo incluye.  Es la misma
+ * distincion que RtlInitUnicodeString, y confundirla da un nombre que «casi»
+ * coincide — la mitad o el doble de largo. */
+uint32_t dave_nt_put_unicode_string(dave_io_ctx_t *c, uint64_t buf,
+                                    uint64_t buflen, uint64_t retlen_ptr,
+                                    const char *ascii, int lenw)
+{
+    uint16_t nch = 0;
+    while (ascii[nch] && nch < 500) nch++;
+    uint64_t bytes = (uint64_t)nch * 2;
+    uint64_t need  = 16 + bytes + 2;              /* + el NUL de terminacion */
+
+    if (DAVE_ARG_U32(buflen) < need) {
+        /* EL LARGO VIENE CON EL ERROR · el que llama lo usa para reservar y
+         * reintentar, y si no se escribe usa lo que tenia en la variable.
+         * Esa linea, ausente, es la que mataba la corrida de info.c. */
+        if (retlen_ptr) c->mem.write(c->mem.user, retlen_ptr, &need, (size_t)lenw);
+        return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    }
+
+    uint8_t us[16];
+    memset(us, 0, sizeof(us));
+    { uint16_t l = (uint16_t)bytes, m = (uint16_t)(bytes + 2);
+      memcpy(us + 0, &l, 2); memcpy(us + 2, &m, 2); }
+    { uint64_t p = buf + 16; memcpy(us + 8, &p, 8); }
+    if (c->mem.write(c->mem.user, buf, us, sizeof(us)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    /* El texto, carácter a carácter · ASCII a UTF-16 es una ampliacion a cero
+     * y no una conversion, porque las rutas que daVE arma son ASCII por
+     * construccion.  Un byte >= 0x80 aqui seria un nombre que daVE mismo
+     * invento, asi que no hay nada que decodificar. */
+    for (uint16_t i = 0; i < nch; ++i) {
+        uint16_t w = (uint8_t)ascii[i];
+        if (c->mem.write(c->mem.user, buf + 16 + (uint64_t)i * 2, &w, 2) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    { uint16_t z = 0;
+      if (c->mem.write(c->mem.user, buf + 16 + bytes, &z, 2) != 0)
+          return DAVE_STATUS_ACCESS_VIOLATION; }
+
+    if (retlen_ptr && c->mem.write(c->mem.user, retlen_ptr, &need, (size_t)lenw) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
+
+/* Arma una ruta con prefijo en un buffer del llamador · sin snprintf, que no
+ * hay libc aqui. */
+void dave_nt_path_join(char *out, size_t cap, const char *pfx, const char *name)
+{
+    size_t i = 0;
+    for (; pfx[i] && i + 1 < cap; ++i) out[i] = pfx[i];
+    for (size_t j = 0; name[j] && i + 1 < cap; ++j, ++i) out[i] = name[j];
+    out[i] = 0;
+}

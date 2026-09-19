@@ -136,6 +136,31 @@ typedef struct {
      * puede quedarse vieja. */
     const char *image_name;
 
+    /* Donde arranca la imagen · base y punto de entrada absoluto.
+     *
+     * Lo pide ThreadQuerySetWin32StartAddress, y el oraculo lo comprueba
+     * contra `module + AddressOfEntryPoint` leido del PE — asi que no vale un
+     * valor plausible, tiene que ser el de ESTA imagen.  Ademas es el dato
+     * con el que se ve una inyeccion: un hilo que empieza fuera de todo
+     * modulo mapeado. */
+    uint64_t image_base;
+    uint64_t image_entry;
+
+    /* ── LOS MODULOS MAPEADOS, POR DIRECCION ─────────────────────────────
+     *
+     * Que modulo hay en una direccion.  Lo pide
+     * `MemoryMappedFilenameInformation`, y es ademas la primitiva con la que
+     * se ATRIBUYE codigo: una direccion de retorno, o la direccion donde
+     * empieza un hilo, dicen poco sueltas y lo dicen todo cuando se sabe a
+     * que modulo caen — un hilo que arranca FUERA de todo modulo mapeado es
+     * la firma de una inyeccion.
+     *
+     * Es una tabla y no dos campos sueltos porque el numero de modulos crece
+     * en cuanto haya LoadLibrary, y dos campos se convierten en cuatro y
+     * despues en una tabla con la mitad de los usos sin migrar. */
+    struct { uint64_t base, size; const char *name; } mod[8];
+    uint32_t n_mod;
+
     /* Terminacion · la marca NtTerminateProcess y la consume el bucle de
      * faults, que es el unico que sabe desmontar una caja.  Matar desde el
      * handler dejaria la llamada a medio contestar y la reply cap colgada. */
@@ -313,6 +338,25 @@ int dave_section_register(void);
  * politica del proceso permite son DOS HECHOS.  Fundirlos rompe la asercion
  * de info.c:2868, que comprueba exactamente eso despues de apagar DEP. */
 uint32_t dave_nt_backend_prot(const dave_io_ctx_t *c, uint32_t page_protect);
+
+/* Escribe una UNICODE_STRING SEGUIDA DE SU TEXTO en el buffer del cliente ·
+ * es el formato de ProcessImageFileName, MemoryMappedFilenameInformation y
+ * media docena mas.  `Buffer` apunta DENTRO del buffer del cliente, justo
+ * detras de la estructura, asi que el puntero depende de la direccion que
+ * paso el cliente y no puede calcularse antes.
+ *
+ * `lenw` es el ancho de ReturnLength · 4 para las Nt*Query*Information
+ * (PULONG), 8 para NtQueryVirtualMemory (SIZE_T*).  UNA implementacion para
+ * los dos: dos copias del mismo formato se separan, y aqui separarse
+ * significa que `Buffer` apunte a otro sitio.
+ *
+ * Si no cabe devuelve `short_status` y NO escribe nada de la estructura. */
+uint32_t dave_nt_put_unicode_string(dave_io_ctx_t *c, uint64_t buf,
+                                    uint64_t buflen, uint64_t retlen_ptr,
+                                    const char *ascii, int lenw);
+
+/* Arma una ruta con prefijo · sin snprintf, que no hay libc aqui. */
+void dave_nt_path_join(char *out, size_t cap, const char *pfx, const char *name);
 
 struct dave_nt_obj;
 uint32_t dave_nt_create_named(dave_io_ctx_t *c, const uint64_t *args,

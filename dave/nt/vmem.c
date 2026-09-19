@@ -237,14 +237,58 @@ static uint32_t nt_protect_vm(void *ctx, const uint64_t *args, uint64_t *out)
  *   BaseAddress(8) AllocationBase(8) AllocationProtect(4) PartitionId(2)
  *   pad(2) RegionSize(8) State(4) Protect(4) Type(4) pad(4)  = 48 bytes */
 #define DAVE_MBI_SIZE 48
+#define DAVE_MEMORY_MAPPED_FILENAME_CLASS 2
+/* Comprobados en ntstatus.h de este disco, no escritos de memoria. */
+#define DAVE_STATUS_BUFFER_OVERFLOW 0x80000005u
+#define DAVE_STATUS_INVALID_ADDRESS 0xC0000141u
+
+/* MemoryMappedFilenameInformation · que ARCHIVO hay mapeado en una direccion.
+ *
+ * MEMORY_SECTION_NAME es una UNICODE_STRING seguida de su texto, igual que
+ * ProcessImageFileName — misma funcion, un solo formateador.
+ *
+ * Dos cosas que el oraculo fija y que es facil hacer distinto:
+ *
+ *   · si no cabe, el codigo es STATUS_BUFFER_OVERFLOW y NO
+ *     INFO_LENGTH_MISMATCH, y la estructura NO se toca (el test comprueba que
+ *     su veneno 0xcccc siga ahi).  Son errores distintos porque dicen cosas
+ *     distintas: uno es «el largo esta mal», el otro «hay mas de lo que pediste»;
+ *   · ReturnLength aqui son OCHO bytes · NtQueryVirtualMemory lo declara
+ *     SIZE_T*, al reves que las Nt*Query*Information.
+ *
+ * Y vale para CUALQUIER direccion dentro del modulo, no solo su base: el
+ * oraculo consulta `module + 1234`. */
+static uint32_t query_mapped_filename(dave_io_ctx_t *c, const uint64_t *args)
+{
+    const char *name = 0;
+    for (uint32_t i = 0; i < c->n_mod; ++i)
+        if (args[1] >= c->mod[i].base && args[1] < c->mod[i].base + c->mod[i].size)
+        { name = c->mod[i].name; break; }
+
+    /* Una direccion que no cae en ningun modulo no es un error de largo: es
+     * que ahi no hay archivo.  NT lo dice con INVALID_ADDRESS. */
+    if (!name) return DAVE_STATUS_INVALID_ADDRESS;
+
+    char path[160];
+    dave_nt_path_join(path, sizeof(path), "\\Device\\HarddiskVolume1\\sotOs\\", name);
+
+    uint32_t st = dave_nt_put_unicode_string(c, args[3], args[4], args[5], path, 8);
+    if (st == DAVE_STATUS_INFO_LENGTH_MISMATCH) return DAVE_STATUS_BUFFER_OVERFLOW;
+    return st;
+}
+
 static uint32_t nt_query_vm(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !c->vm || !args) return DAVE_STATUS_INVALID_PARAMETER;
     if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
-    if (DAVE_ARG_U32(args[2]) != DAVE_MEMORY_BASIC_INFORMATION_CLASS)
+    if (DAVE_ARG_U32(args[2]) == DAVE_MEMORY_MAPPED_FILENAME_CLASS)
+        return query_mapped_filename(c, args);
+    if (DAVE_ARG_U32(args[2]) != DAVE_MEMORY_BASIC_INFORMATION_CLASS) {
+        c->n_info_unmodeled++;
         return DAVE_STATUS_NOT_IMPLEMENTED;   /* las demas clases, Hito 4 */
+    }
     if (DAVE_ARG_U32(args[4]) < DAVE_MBI_SIZE) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
 
     dave_vm_query_t q;

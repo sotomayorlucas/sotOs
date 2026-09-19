@@ -622,6 +622,56 @@ int main(void)
         C.vmback.commit = 0; C.vmback.decommit = 0;
     }
 
+    grp("M · MemoryMappedFilenameInformation · atribuir una direccion a su modulo");
+    {
+        /* Es lo que hace falta para decir a QUE modulo cae una direccion.
+         * Suelta dice poco; con el modulo dice todo — un hilo que arranca
+         * fuera de todos ellos es la firma de una inyeccion. */
+        reset();
+        C.mod[0].base = VLO; C.mod[0].size = 0x10000; C.mod[0].name = "prueba.exe";
+        C.n_mod = 1;
+
+        /* Una direccion DENTRO del modulo, no su base · el oraculo consulta
+         * `module + 1234` (info.c:3062). */
+        chk(nt("NtQueryVirtualMemory", SELF, VLO + 1234, 2, MBI, 4096, PRL) == 0,
+            "una direccion de enmedio del modulo contesta");
+        chk(get64(MBI + 8) == MBI + 16,
+            "Buffer apunta justo detras de la UNICODE_STRING");
+        { uint16_t len = (uint16_t)get32(MBI), maxl = (uint16_t)(get32(MBI) >> 16);
+          chk(len != 0 && maxl == len + 2,
+              "MaximumLength = Length + el NUL · el oraculo lo comprueba");
+          chk(get64(PRL) == 16u + maxl,
+              "ReturnLength = la estructura + MaximumLength"); }
+
+        /* Y son OCHO bytes · NtQueryVirtualMemory declara SIZE_T*, al reves
+         * que las Nt*Query*Information.  Aqui escribir 4 dejaria la mitad
+         * alta con lo que hubiera. */
+        put64(PRL, 0xAAAAAAAAAAAAAAAAull);
+        nt("NtQueryVirtualMemory", SELF, VLO, 2, MBI, 4096, PRL);
+        chk((get64(PRL) >> 32) == 0,
+            "los 8 bytes se escriben enteros · SIZE_T*, no PULONG");
+
+        /* Si no cabe: BUFFER_OVERFLOW, y la estructura SIN TOCAR. */
+        reset();
+        C.mod[0].base = VLO; C.mod[0].size = 0x10000; C.mod[0].name = "prueba.exe";
+        C.n_mod = 1;
+        memset(gm + (MBI - GBASE), 0xCC, 64);
+        chk(nt("NtQueryVirtualMemory", SELF, VLO, 2, MBI, 16 + 16, PRL)
+            == 0x80000005u,
+            "no cabe: BUFFER_OVERFLOW · no INFO_LENGTH_MISMATCH · son errores "
+            "distintos porque dicen cosas distintas");
+        chk((uint16_t)get32(MBI) == 0xCCCC,
+            "y la estructura queda SIN TOCAR · el test comprueba que su veneno "
+            "siga ahi");
+        chk(get64(PRL) > 16, "pero el largo SI viene");
+
+        /* Una direccion sin modulo no es un error de largo. */
+        chk(nt("NtQueryVirtualMemory", SELF, VLO + 0x900000, 2, MBI, 4096, PRL)
+            == 0xC0000141u,
+            "sin modulo ahi: INVALID_ADDRESS · decir que el buffer esta mal "
+            "mandaria al programa a reintentar con uno mas grande para siempre");
+    }
+
     {
         size_t cov[4];
         dave_nt_coverage(cov);

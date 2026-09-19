@@ -679,6 +679,20 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * apagarlo y daVE se lo da —para poder ver que hace despues— pero el
      * estado de partida no se regala. */
     b->ctx.execute_flags = DAVE_MEM_EXECUTE_OPTION_DISABLE;
+    b->ctx.image_base  = img.image_base;
+    b->ctx.image_entry = img.image_base + img.entry_rva;
+    /* Los modulos mapeados, por direccion · con esto una direccion cualquiera
+     * se puede ATRIBUIR a su modulo, que es lo que hace falta para decir que
+     * un hilo arranco fuera de todos ellos. */
+    b->ctx.n_mod = 0;
+    b->ctx.mod[b->ctx.n_mod].base = img.image_base;
+    b->ctx.mod[b->ctx.n_mod].size = img.size_of_image;
+    b->ctx.mod[b->ctx.n_mod].name = g_next_image;
+    b->ctx.n_mod++;
+    b->ctx.mod[b->ctx.n_mod].base = DAVE_NTDLL_BASE;
+    b->ctx.mod[b->ctx.n_mod].size = DAVE_MODULE_MIN_SIZE;
+    b->ctx.mod[b->ctx.n_mod].name = "ntdll.dll";
+    b->ctx.n_mod++;
 
     /* LA VERDAD DE ESTA CAJA · lo que daVE ES, antes de que ninguna politica
      * lo transforme.  Un procesador (el despacho es de un solo hilo), sin

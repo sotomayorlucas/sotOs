@@ -55,6 +55,22 @@
  * Para las clases de tamaño variable (listas de procesos, de handles) un
  * buffer mas grande SI es valido, y tratarlas igual romperia justo las que
  * mas se usan. */
+/* EL ANCHO DE ReturnLength · CUATRO BYTES, no ocho.
+ *
+ * `NtQuerySystemInformation`, `NtQueryInformationProcess` y
+ * `NtQueryInformationThread` lo declaran PULONG (winternl.h:4623, 4624,
+ * 4641).  Los que lo declaran SIZE_T* son otros — `NtQuerySection` y
+ * `NtQueryVirtualMemory` — y esos viven en otro archivo.
+ *
+ * daVE escribia 8 en todos.  Eso no falla: escribe los 4 bytes buenos y
+ * ademas PISA LOS 4 DE AL LADO en la pila del que llama.  El sintoma aparece
+ * en la variable siguiente, que es el peor sitio donde puede aparecer — el
+ * test declara `ULONG len;` junto a `ULONG data;` y de golpe `data` vale otra
+ * cosa sin que nadie la haya tocado.
+ *
+ * Es el mismo defecto de siempre con otra cara: un campo con DOS ANCHOS. */
+#define RETLEN_W 4
+
 static uint32_t put_out_ex(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
                            const void *src, uint64_t n, uint64_t retlen_ptr,
                            int fixed)
@@ -64,12 +80,12 @@ static uint32_t put_out_ex(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
      * error que dice "pasame un buffer mas grande", o sea con basura que el
      * cree descartada. */
     if (DAVE_ARG_U32(buflen) < n || (fixed && DAVE_ARG_U32(buflen) != n)) {
-        if (retlen_ptr) c->mem.write(c->mem.user, retlen_ptr, &n, 8);
+        if (retlen_ptr) c->mem.write(c->mem.user, retlen_ptr, &n, RETLEN_W);
         return DAVE_STATUS_INFO_LENGTH_MISMATCH;
     }
     if (c->mem.write(c->mem.user, buf, src, (size_t)n) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
-    if (retlen_ptr && c->mem.write(c->mem.user, retlen_ptr, &n, 8) != 0)
+    if (retlen_ptr && c->mem.write(c->mem.user, retlen_ptr, &n, RETLEN_W) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     return DAVE_STATUS_SUCCESS;
 }
@@ -83,74 +99,6 @@ static uint32_t put_out(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
 
 static uint16_t id_of(const char *n)
 { const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }
-
-/* ── una UNICODE_STRING SEGUIDA DE SU TEXTO ──────────────────────────────
- *
- * Es el formato de ProcessImageFileName y de media docena de clases mas: la
- * estructura primero, y el texto justo detras, con `Buffer` apuntando ahi
- * DENTRO DEL BUFFER DEL CLIENTE.  O sea que el puntero que se escribe depende
- * de la direccion que el cliente paso, y no puede calcularse antes.
- *
- * UNICODE_STRING en x64 son 16 bytes: Length(2) MaximumLength(2) relleno(4)
- * Buffer(8).  Los 4 de relleno importan — sin ellos `Buffer` cae en el offset
- * 4, se lee medio puntero, y lo que el test recibe es una direccion que casi
- * siempre apunta a algo mapeado.
- *
- * `Length` va en BYTES y sin el NUL; `MaximumLength` lo incluye.  Es la misma
- * distincion que RtlInitUnicodeString, y confundirla da un nombre que «casi»
- * coincide — la mitad o el doble de largo. */
-static uint32_t put_unicode_string(dave_io_ctx_t *c, uint64_t buf,
-                                   uint64_t buflen, uint64_t retlen_ptr,
-                                   const char *ascii)
-{
-    uint16_t nch = 0;
-    while (ascii[nch] && nch < 500) nch++;
-    uint64_t bytes = (uint64_t)nch * 2;
-    uint64_t need  = 16 + bytes + 2;              /* + el NUL de terminacion */
-
-    if (DAVE_ARG_U32(buflen) < need) {
-        /* EL LARGO VIENE CON EL ERROR · el que llama lo usa para reservar y
-         * reintentar, y si no se escribe usa lo que tenia en la variable.
-         * Esa linea, ausente, es la que mataba la corrida de info.c. */
-        if (retlen_ptr) c->mem.write(c->mem.user, retlen_ptr, &need, 8);
-        return DAVE_STATUS_INFO_LENGTH_MISMATCH;
-    }
-
-    uint8_t us[16];
-    memset(us, 0, sizeof(us));
-    { uint16_t l = (uint16_t)bytes, m = (uint16_t)(bytes + 2);
-      memcpy(us + 0, &l, 2); memcpy(us + 2, &m, 2); }
-    { uint64_t p = buf + 16; memcpy(us + 8, &p, 8); }
-    if (c->mem.write(c->mem.user, buf, us, sizeof(us)) != 0)
-        return DAVE_STATUS_ACCESS_VIOLATION;
-
-    /* El texto, carácter a carácter · ASCII a UTF-16 es una ampliacion a cero
-     * y no una conversion, porque las rutas que daVE arma son ASCII por
-     * construccion.  Un byte >= 0x80 aqui seria un nombre que daVE mismo
-     * invento, asi que no hay nada que decodificar. */
-    for (uint16_t i = 0; i < nch; ++i) {
-        uint16_t w = (uint8_t)ascii[i];
-        if (c->mem.write(c->mem.user, buf + 16 + (uint64_t)i * 2, &w, 2) != 0)
-            return DAVE_STATUS_ACCESS_VIOLATION;
-    }
-    { uint16_t z = 0;
-      if (c->mem.write(c->mem.user, buf + 16 + bytes, &z, 2) != 0)
-          return DAVE_STATUS_ACCESS_VIOLATION; }
-
-    if (retlen_ptr && c->mem.write(c->mem.user, retlen_ptr, &need, 8) != 0)
-        return DAVE_STATUS_ACCESS_VIOLATION;
-    return DAVE_STATUS_SUCCESS;
-}
-
-/* Arma una ruta con prefijo en un buffer del llamador · sin snprintf, que no
- * hay libc aqui. */
-static void path_join(char *out, size_t cap, const char *pfx, const char *name)
-{
-    size_t i = 0;
-    for (; pfx[i] && i + 1 < cap; ++i) out[i] = pfx[i];
-    for (size_t j = 0; name[j] && i + 1 < cap; ++j, ++i) out[i] = name[j];
-    out[i] = 0;
-}
 
 /* NtQueryInformationProcess(ProcessHandle, Class, Buffer, Length, *ReturnLength)
  *
@@ -239,12 +187,13 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
          * prueba detras no llegaron a correr nunca. */
         char path[160];
         const char *nm = c->image_name ? c->image_name : "sotos.exe";
-        path_join(path, sizeof(path),
+        dave_nt_path_join(path, sizeof(path),
                   DAVE_ARG_U32(args[1]) == DAVE_ProcessImageFileName
                       ? "\\Device\\HarddiskVolume1\\sotOs\\"
                       : "C:\\sotOs\\",
                   nm);
-        return put_unicode_string(c, args[2], args[3], args[4], path);
+        return dave_nt_put_unicode_string(c, args[2], args[3], args[4], path,
+                                         RETLEN_W);
     }
     default:
         c->n_info_unmodeled++;
@@ -347,7 +296,7 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
          * ReturnLength no es un error: es un error que ademas miente, porque
          * el que llama usa lo que haya en la variable. */
         if (DAVE_ARG_U32(args[2]) < need) {
-            if (args[3]) c->mem.write(c->mem.user, args[3], &need, 8);
+            if (args[3]) c->mem.write(c->mem.user, args[3], &need, RETLEN_W);
             return DAVE_STATUS_INFO_LENGTH_MISMATCH;
         }
 
@@ -387,7 +336,7 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
                 return DAVE_STATUS_ACCESS_VIOLATION;
             k++;
         }
-        if (args[3] && c->mem.write(c->mem.user, args[3], &need, 8) != 0)
+        if (args[3] && c->mem.write(c->mem.user, args[3], &need, RETLEN_W) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
         return DAVE_STATUS_SUCCESS;
     }
@@ -425,13 +374,109 @@ static uint32_t nt_qpc(void *ctx, const uint64_t *args, uint64_t *out)
  * THREAD_BASIC_INFORMATION no esta en winternl.h · solo se implementa lo que
  * se puede fundamentar, y el resto dice INVALID_INFO_CLASS en vez de
  * devolver ceros con pinta de dato. */
+/* THREADINFOCLASS · winternl.h:2183.  Los indices se contaron sobre ESA
+ * enumeracion y no de memoria: van seguidos y un error de uno no falla, hace
+ * que se conteste otra pregunta. */
+#define DAVE_ThreadBasicInformation        0
+#define DAVE_ThreadAffinityMask            4
+#define DAVE_ThreadQuerySetWin32StartAddr  9
+#define DAVE_ThreadAmILastThread          12
+#define DAVE_ThreadIdealProcessor         13
+#define DAVE_ThreadIsTerminated           20
+
+/* Como put_out, pero SIN escribir ReturnLength cuando el largo no cuadra.
+ *
+ * Lo dice el oraculo y es al reves de lo que hacen las clases de tamaño
+ * variable: `info.c:3186` llama con `sizeof(data)-1` y despues comprueba que
+ * `len` siguiera valiendo su centinela `0xdeadbeef`.  Tiene sentido — para
+ * una clase de tamaño fijo no hay nada que negociar, el que llama ya sabia
+ * cuanto medía — pero es una regla POR CLASE y no global, y se aplica solo
+ * donde esta medida. */
+static uint32_t put_fixed_quiet(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
+                                const void *src, uint64_t n, uint64_t retlen_ptr)
+{
+    if (DAVE_ARG_U32(buflen) != n) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    if (c->mem.write(c->mem.user, buf, src, (size_t)n) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (retlen_ptr && c->mem.write(c->mem.user, retlen_ptr, &n, RETLEN_W) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtQueryInformationThread(ThreadHandle, Class, Buffer, Length, *ReturnLength) */
 static uint32_t nt_qit(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
-    c->n_info_unmodeled++;
-    return DAVE_STATUS_INVALID_INFO_CLASS;
+
+    /* El handle antes que la clase · igual que en los procesos (O15).  El 0
+     * no es «este hilo»: NtCurrentThread() es (HANDLE)-2. */
+    if (args[0] == 0) return DAVE_STATUS_INVALID_HANDLE;
+    if (args[0] != DAVE_CURRENT_THREAD) {
+        const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
+        if (!e) return DAVE_STATUS_INVALID_HANDLE;
+        if (e->type != DAVE_OBJ_THREAD) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+        /* Otro hilo · daVE despacha en uno solo, asi que no hay estado ajeno
+         * que contar.  Se dice y se cuenta en vez de inventarlo. */
+        c->n_cross_process++;
+        return DAVE_STATUS_NOT_IMPLEMENTED;
+    }
+
+    switch (DAVE_ARG_U32(args[1])) {
+    case DAVE_ThreadBasicInformation: {
+        /* THREAD_BASIC_INFORMATION en x64 · 48 bytes:
+         *   +0  NTSTATUS  ExitStatus      (+4 de relleno · lo que sigue es un
+         *                                  puntero y se alinea a 8)
+         *   +8  PVOID     TebBaseAddress
+         *   +16 CLIENT_ID { UniqueProcess, UniqueThread }
+         *   +32 ULONG_PTR AffinityMask
+         *   +40 LONG      Priority
+         *   +44 LONG      BasePriority   */
+        uint8_t tbi[48];
+        memset(tbi, 0, sizeof(tbi));
+        memcpy(tbi + 8, &c->teb_base, 8);
+        { uint64_t p = c->self_process_id, t = c->tid;
+          memcpy(tbi + 16, &p, 8); memcpy(tbi + 24, &t, 8); }
+        { uint64_t aff = 1; memcpy(tbi + 32, &aff, 8); }   /* un procesador */
+        { int32_t pr = 8; memcpy(tbi + 40, &pr, 4); memcpy(tbi + 44, &pr, 4); }
+        return put_fixed_quiet(c, args[2], args[3], tbi, sizeof(tbi), args[4]);
+    }
+    case DAVE_ThreadAffinityMask: {
+        uint64_t aff = 1;
+        return put_fixed_quiet(c, args[2], args[3], &aff, 8, args[4]);
+    }
+    case DAVE_ThreadQuerySetWin32StartAddr: {
+        /* La direccion donde EMPEZO el hilo.  Para el principal es el punto
+         * de entrada de la imagen, y el oraculo lo comprueba contra
+         * `module + nt->OptionalHeader.AddressOfEntryPoint` — o sea que
+         * inventar un valor plausible no alcanza: tiene que ser EL de esta
+         * imagen.
+         *
+         * Y es un dato que el analisis quiere de verdad: un hilo cuya
+         * direccion de inicio cae FUERA de cualquier modulo mapeado es la
+         * firma de una inyeccion, y sin esta clase no se puede mirar. */
+        uint64_t entry = c->image_entry;
+        return put_fixed_quiet(c, args[2], args[3], &entry, 8, args[4]);
+    }
+    case DAVE_ThreadAmILastThread: {
+        /* daVE despacha en un solo hilo · la verdad es que SI es el ultimo. */
+        uint32_t last = 1;
+        return put_fixed_quiet(c, args[2], args[3], &last, 4, args[4]);
+    }
+    case DAVE_ThreadIdealProcessor: {
+        uint32_t idp = 0;
+        return put_fixed_quiet(c, args[2], args[3], &idp, 4, args[4]);
+    }
+    case DAVE_ThreadIsTerminated: {
+        /* Si estuviera terminado no estaria preguntando. */
+        uint32_t term = 0;
+        return put_fixed_quiet(c, args[2], args[3], &term, 4, args[4]);
+    }
+    default:
+        c->n_info_unmodeled++;
+        return DAVE_STATUS_INVALID_INFO_CLASS;
+    }
 }
 
 /* NtSetInformationThread(ThreadHandle, Class, Buffer, Length)

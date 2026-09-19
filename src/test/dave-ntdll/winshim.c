@@ -414,9 +414,23 @@ static void *ds_get_proc(void *mod, const char *name)
     return 0;
 }
 
+/* GetModuleHandle(NULL) devuelve la IMAGEN PRINCIPAL, no «el modulo que se
+ * llama vacio».  Sale del PEB, en `ImageBaseAddress` (offset 0x10 en x64).
+ *
+ * Se buscaba por nombre con la cadena vacia, que no coincide con nada, asi
+ * que daba NULL.  El coste era el de siempre: el test hace
+ * `RtlImageNtHeader(GetModuleHandleA(0))` y despues lee
+ * `nt->OptionalHeader.AddressOfEntryPoint` sin mirar si vino NULL — la
+ * corrida moria leyendo la direccion 0x28. */
+static void *ds_main_module(void)
+{
+    char *peb = ds_peb();
+    return peb ? *(void **)(peb + 0x10) : 0;
+}
+
 static void *WINAPI ds_GetModuleHandleA(const char *n)
 {
-    if (!n) return ds_get_module("");
+    if (!n || !*n) return ds_main_module();
     void *m = ds_get_module(n);
     if (m) return m;
 
@@ -697,7 +711,7 @@ static void *WINAPI ds_GetModuleHandleW(const unsigned short *n)
      * ASCII en la practica, y un caracter fuera de rango hace que NO coincida
      * en vez de coincidir con otro. */
     char buf[64]; size_t i = 0;
-    if (!n) return ds_get_module("");
+    if (!n) return ds_main_module();
     for (; i < sizeof(buf) - 1 && n[i]; ++i) buf[i] = n[i] < 0x80 ? (char)n[i] : '?';
     buf[i] = 0;
     return ds_get_module(buf);

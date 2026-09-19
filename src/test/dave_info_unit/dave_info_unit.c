@@ -107,6 +107,13 @@ static int starts(const char *s, const char *p)
 #define ProcessBasicInformation    0u
 #define ProcessImageFileName      27u
 #define ProcessImageFileNameWin32 43u
+#define CURRENT_THREAD   0xFFFFFFFFFFFFFFFEull
+#define ThreadBasicInformation  0u
+#define ThreadQuerySetWin32StartAddress 9u
+#define ThreadAmILastThread    12u
+
+#define QIT(h, cls, buf, len, rl) \
+    nt5("NtQueryInformationThread", (h), (cls), (buf), (len), (rl))
 #define CURRENT_PROCESS  0xFFFFFFFFFFFFFFFFull
 
 #define S_INVALID_HANDLE 0xC0000008u
@@ -137,7 +144,7 @@ int main(void)
         put64(RLEN, 0xDEADBEEFull);          /* el centinela DEL ORACULO */
         chk(QSI(SystemHandleInformation, BUF, 0, RLEN) == S_LEN_MISMATCH,
             "con buffer de 0 dice INFO_LENGTH_MISMATCH");
-        uint64_t need = get64(RLEN);
+        uint64_t need = get32(RLEN);
         chk(need != 0xDEADBEEFull,
             "y DEJA EL LARGO · esta era la linea que faltaba · sin ella el "
             "que llama toma su propio centinela por un tamaño y pide 3,7 GiB");
@@ -158,7 +165,7 @@ int main(void)
         chk(QSI(SystemHandleInformation, BUF, 8 + 2 * 24, RLEN) == S_SUCCESS,
             "con el largo justo, exito");
         chk(get32(BUF) == 2, "Count = 2");
-        chk(get64(RLEN) == 8 + 2 * 24, "y ReturnLength es el que se escribio");
+        chk(get32(RLEN) == 8 + 2 * 24, "y ReturnLength es el que se escribio");
 
         /* La primera entrada · h1, el evento. */
         uint64_t e0 = BUF + 8;
@@ -191,7 +198,7 @@ int main(void)
         chk(QSI(SystemHandleInformation, BUF, 4096, RLEN) == S_SUCCESS,
             "pasar de mas es valido · exigir largo exacto aqui romperia la "
             "forma normal de llamarla (pedir largo, redondear, reintentar)");
-        chk(get64(RLEN) == 8 + 24, "y ReturnLength es lo USADO, no lo dado");
+        chk(get32(RLEN) == 8 + 24, "y ReturnLength es lo USADO, no lo dado");
     }
 
     grp("4 · la tabla vacia es una respuesta, no un error");
@@ -200,7 +207,7 @@ int main(void)
         chk(QSI(SystemHandleInformation, BUF, 8, RLEN) == S_SUCCESS,
             "sin handles, exito");
         chk(get32(BUF) == 0, "Count = 0");
-        chk(get64(RLEN) == 8, "y el largo es solo la cabecera");
+        chk(get32(RLEN) == 8, "y el largo es solo la cabecera");
     }
 
     grp("5 · las de tamaño FIJO siguen exigiendo largo EXACTO");
@@ -224,14 +231,14 @@ int main(void)
         for (unsigned len = 64; len <= 128; ++len) {
             put64(RLEN, 0xDEADBEEFull);
             if (QSI(SystemFileCacheInformation, BUF, len, RLEN) != S_SUCCESS ||
-                get64(RLEN) != 64) {
+                get32(RLEN) != 64) {
                 chk(0, "exito con ReturnLength 64 para CADA largo de 64 a 128");
                 break;
             }
         }
         chk(QSI(SystemFileCacheInformation, BUF, 63, RLEN) == S_LEN_MISMATCH,
             "y con 63 no · por debajo del struct si es un error");
-        chk(get64(RLEN) == 64, "que tambien trae el largo");
+        chk(get32(RLEN) == 64, "que tambien trae el largo");
     }
 
     grp("P1 · el HANDLE se valida ANTES que la clase · CERO no es «yo»");
@@ -276,7 +283,7 @@ int main(void)
         put64(RLEN, 0xDEADBEEFull);
         chk(QIP(CURRENT_PROCESS, ProcessImageFileName, BUF, 16, RLEN)
             == S_LEN_MISMATCH, "con 16 bytes no cabe");
-        uint64_t need = get64(RLEN);
+        uint64_t need = get32(RLEN);
         chk(need != 0xDEADBEEFull && need > 16,
             "y TRAE el largo · sin el, el test reserva con su centinela y "
             "despues hace memcmp sobre lo que salga");
@@ -301,7 +308,7 @@ int main(void)
         reset(); C.image_name = "ntdll_info.exe";
         put64(RLEN, 0);
         QIP(CURRENT_PROCESS, ProcessImageFileNameWin32, BUF, 16, RLEN);
-        uint64_t need2 = get64(RLEN);
+        uint64_t need2 = get32(RLEN);
         chk(QIP(CURRENT_PROCESS, ProcessImageFileNameWin32, BUF, need2, RLEN)
             == S_SUCCESS, "la Win32 tambien contesta");
         chk(!starts(read_us(BUF, txt, sizeof(txt)), "\\Device\\"),
@@ -350,6 +357,85 @@ int main(void)
                                a, &out) != S_SUCCESS,
               "con PERMANENT no se deja cambiar · regalar una vuelta atras que "
               "Windows no da es una diferencia que un binario puede medir"); }
+    }
+
+    grp("L · ReturnLength son CUATRO bytes, no ocho");
+    {
+        /* NtQuerySystemInformation / ...InformationProcess / ...Thread lo
+         * declaran PULONG (winternl.h:4641, 4623, 4624).  Los de SIZE_T* son
+         * otros (NtQuerySection, NtQueryVirtualMemory) y viven en otro sitio.
+         *
+         * Escribir 8 no falla: escribe los 4 buenos y PISA LOS 4 DE AL LADO
+         * en la pila del que llama.  El sintoma sale en la variable
+         * siguiente, que es el peor sitio posible — el test declara
+         * `ULONG len;` junto a `ULONG data;` y de golpe `data` vale otra cosa
+         * sin que nadie la haya tocado. */
+        reset();
+        put64(RLEN, 0xAAAAAAAAAAAAAAAAull);   /* VENENO en los 8 */
+        chk(QSI(SystemBasicInformation, BUF, 64, RLEN) == S_SUCCESS, "consulta");
+        chk(get32(RLEN) == 64, "los 4 bajos llevan el largo");
+        chk(get32(RLEN + 4) == 0xAAAAAAAAu,
+            "y LOS 4 DE ARRIBA NO SE TOCAN · ahi vive la variable siguiente "
+            "del que llama");
+
+        reset();
+        put64(RLEN, 0xAAAAAAAAAAAAAAAAull);
+        QIP(CURRENT_PROCESS, ProcessBasicInformation, BUF, 48, RLEN);
+        chk(get32(RLEN + 4) == 0xAAAAAAAAu, "lo mismo en los procesos");
+    }
+
+    grp("T · NtQueryInformationThread · no modelaba NI UNA clase");
+    {
+        reset();
+        C.teb_base = 0x7FFE10000000ull;
+        C.image_entry = 0x140001500ull;
+        C.tid = 7;
+
+        chk(QIT(0, ThreadBasicInformation, BUF, 48, RLEN) == S_INVALID_HANDLE,
+            "handle 0: INVALID_HANDLE · NtCurrentThread() es (HANDLE)-2");
+
+        chk(QIT(CURRENT_THREAD, ThreadBasicInformation, BUF, 48, RLEN) == S_SUCCESS,
+            "ThreadBasicInformation");
+        chk(get64(BUF + 8) == C.teb_base,
+            "TebBaseAddress en +8 · en +4 caeria medio puntero, y los 4 de "
+            "relleno tras el NTSTATUS son parte del contrato de x64");
+        chk(get64(BUF + 16) == 0x9001 && get64(BUF + 24) == 7,
+            "el CLIENT_ID lleva proceso y hilo, en ese orden");
+        chk(get64(BUF + 32) == 1, "AffinityMask · un procesador");
+
+        /* La que mataba la corrida. */
+        chk(QIT(CURRENT_THREAD, ThreadQuerySetWin32StartAddress, BUF, 8, RLEN)
+            == S_SUCCESS, "ThreadQuerySetWin32StartAddress");
+        chk(get64(BUF) == 0x140001500ull,
+            "y es EL punto de entrada de esta imagen · el oraculo lo compara "
+            "contra module+AddressOfEntryPoint, asi que un valor plausible no "
+            "alcanza.  Es ademas con lo que se ve una inyeccion: un hilo que "
+            "empieza fuera de todo modulo mapeado");
+
+        /* En el exito SI se escribe · «no tocarlo» vale solo cuando el largo
+         * no cuadra.  Las dos mitades de la regla hacen falta: con solo una,
+         * una clase que nunca escribiera ReturnLength pasaria igual, y el
+         * oraculo lo comprueba (info.c:3181). */
+        reset();
+        C.teb_base = 0x7FFE10000000ull;
+        put64(RLEN, 0xDEADBEEFull);
+        chk(QIT(CURRENT_THREAD, ThreadAmILastThread, BUF, 4, RLEN) == S_SUCCESS,
+            "con el largo justo, exito");
+        chk(get32(RLEN) == 4, "y ReturnLength queda escrito");
+
+        /* Y el largo equivocado NO toca ReturnLength · al reves que las de
+         * tamaño variable.  Lo dice info.c:3186. */
+        reset();
+        put64(RLEN, 0xDEADBEEFull);
+        chk(QIT(CURRENT_THREAD, ThreadAmILastThread, BUF, 3, RLEN) == S_LEN_MISMATCH,
+            "un largo corto falla");
+        chk(get32(RLEN) == 0xDEADBEEFu,
+            "y DEJA ReturnLength como estaba · para una clase de tamaño fijo "
+            "no hay nada que negociar, y el oraculo comprueba justo eso");
+        put64(RLEN, 0xDEADBEEFull);
+        chk(QIT(CURRENT_THREAD, ThreadAmILastThread, BUF, 5, RLEN) == S_LEN_MISMATCH,
+            "y uno largo tambien falla");
+        chk(get32(RLEN) == 0xDEADBEEFu, "sin tocarlo tampoco");
     }
 
     grp("6 · CERO STUBS SILENCIOSOS · lo que no se modela se cuenta");

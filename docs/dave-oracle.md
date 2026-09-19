@@ -584,3 +584,69 @@ de datos. daVE lo honra —para poder ver qué hace después— y lo cuenta.
 no modela devuelve `INVALID_INFO_CLASS` sin poner `ReturnLength`, el test se
 queda con su `0xdeadbeef` y lo usa. Es la misma forma que O13 y O16 — un error
 que además miente.
+
+---
+
+## Séptima tanda · O21–O24 · `info.c` llega al final
+
+| | tras O15–O18 | con secciones | **ahora** |
+|---|---|---|---|
+| `info.c` · fallos | 265 | 291 | **499** |
+| `info.c` · syscalls | 2179 | 2337 | **3577** |
+| `info.c` · línea alcanzada | 3480 | 3429 | **4017** |
+
+El archivo tiene ~4000 líneas. La corrida las recorre casi enteras.
+
+**O21 · `ReturnLength` son CUATRO bytes, no ocho.** `NtQuerySystemInformation`,
+`NtQueryInformationProcess` y `NtQueryInformationThread` lo declaran `PULONG`
+(winternl.h:4641, 4623, 4624). Los que lo declaran `SIZE_T*` son otros —
+`NtQuerySection`, `NtQueryVirtualMemory`— y viven en otro archivo.
+
+daVE escribía 8 en todos. Eso **no falla**: escribe los 4 buenos y pisa los 4 de
+al lado en la pila del que llama. El síntoma sale en la variable siguiente, que
+es el peor sitio posible: el test declara `ULONG len;` junto a `ULONG data;` y de
+golpe `data` vale otra cosa sin que nadie la haya tocado.
+
+El mismo defecto de siempre con otra cara: **un campo con dos anchos**. Y dos de
+mis propias aserciones leían ese `ReturnLength` con `get64` — pasaban porque
+medían el error.
+
+**O22 · con el largo equivocado, una clase de tamaño fijo NO toca
+`ReturnLength`.** Es al revés que las de tamaño variable, y el oráculo lo dice
+sin ambigüedad: `info.c:3186` llama con `sizeof(data)-1` y después comprueba que
+`len` siguiera valiendo su centinela. Tiene sentido —para un tamaño fijo no hay
+nada que negociar— pero es una regla **por clase**, no global, y se aplicó sólo
+donde está medida.
+
+**O23 · `NtQueryInformationThread` no modelaba ni una clase.** Un
+`INVALID_INFO_CLASS` para todo. Ahora seis, y la que desbloqueaba la corrida es
+`ThreadQuerySetWin32StartAddress`: el oráculo la compara contra
+`module + AddressOfEntryPoint` leído del PE, así que un valor plausible no
+alcanza — tiene que ser el de *esta* imagen.
+
+Es además el dato con el que se ve una inyección: **un hilo cuya dirección de
+inicio cae fuera de todo módulo mapeado**. Sin esta clase no se puede ni mirar.
+
+**O24 · `MemoryMappedFilenameInformation` · atribuir una dirección a su
+módulo.** La otra mitad de lo anterior. Una dirección suelta dice poco; con el
+módulo al que cae, lo dice todo.
+
+Dos cosas que el oráculo fija y que es fácil hacer distinto: si no cabe, el
+código es `STATUS_BUFFER_OVERFLOW` y **no** `INFO_LENGTH_MISMATCH` —son errores
+distintos porque dicen cosas distintas, «el largo está mal» contra «hay más de lo
+que pediste»— y la estructura **no se toca** (el test comprueba que su veneno
+`0xcccc` siga ahí). Y vale para cualquier dirección dentro del módulo, no sólo su
+base: el oráculo consulta `module + 1234`.
+
+El formateador de `UNICODE_STRING`-seguida-de-texto es ahora uno solo para
+`ProcessImageFileName` y para esta. Dos copias del mismo formato se separan, y
+aquí separarse significa que `Buffer` apunte a otro sitio.
+
+### Y una del arnés
+
+`GetModuleHandle(NULL)` devuelve la **imagen principal**, no «el módulo que se
+llama vacío». Sale del PEB, en `ImageBaseAddress`. Se buscaba por nombre con la
+cadena vacía, que no coincide con nada. El coste era el de siempre: el test hace
+`RtlImageNtHeader(GetModuleHandleA(0))` y lee
+`nt->OptionalHeader.AddressOfEntryPoint` sin mirar si vino NULL — la corrida
+moría leyendo la dirección `0x28`.
