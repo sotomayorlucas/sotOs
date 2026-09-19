@@ -430,5 +430,23 @@ sotfs_rewrite_rename(sotfs_graph_t *g, int p_src, const char *old_name,
     /* R: free old edge (all-or-nothing: new edge already allocated above) */
     sotfs_free_edge(g, old_edge_id);
 
+    /* Mover un DIRECTORIO entre padres distintos mueve tambien su "..", y el
+     * conteo de enlaces de los dos padres tiene que seguirlo: el viejo pierde
+     * uno, el nuevo gana uno.  mkdir y rmdir ya lo hacian; rename no tocaba
+     * nlink, asi que despues de mover un directorio los dos padres quedaban
+     * mintiendo — y "¿este directorio tiene subdirectorios?" (nlink > 2, el
+     * atajo que usan find(1) y du) contestaba mal en los dos.
+     * (gVisor: RenameTest.DirectoryOverwritesDirectoryLinkCount.) */
+    if (p_src != p_dst) {
+        const int child_slot = _inode_slot(child_id);
+        if (child_slot >= 0 && g->inodes[child_slot].kind == SOTFS_KIND_DIR) {
+            const int src_slot = _inode_slot(p_src);
+            const int dst_slot = _inode_slot(p_dst);
+            if (src_slot >= 0 && g->inodes[src_slot].nlink > 2)
+                g->inodes[src_slot].nlink--;
+            if (dst_slot >= 0) g->inodes[dst_slot].nlink++;
+        }
+    }
+
     return SOTFS_OK;
 }

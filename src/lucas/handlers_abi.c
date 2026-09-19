@@ -277,7 +277,15 @@ static int64_t rename_check(lucas_state_t *st, const char *oldraw, const char *n
     /* A directory cannot be moved inside itself, and cannot be replaced by one
      * of its own ancestors. */
     if (path_is_ancestor(oldp, newp)) return -(int64_t)LX_EINVAL;
-    if (path_is_ancestor(newp, oldp)) return -(int64_t)LX_ENOTEMPTY;
+    /* Mover un directorio ENCIMA de un ancestro suyo es ENOTEMPTY (el ancestro
+     * no esta vacio: contiene justamente al que se quiere mover).  Pero con
+     * RENAME_EXCHANGE no hay nada que vaciar —se intercambian los dos nombres—
+     * y lo que falla es que el arbol quedaria colgando de si mismo: EINVAL.
+     * El mismo par de rutas, dos errores distintos segun la operacion.
+     * (gVisor: Renameat2Test.ExchangeWithAncestorDirectory prueba las cuatro
+     *  combinaciones y espera EINVAL en todas.) */
+    if (path_is_ancestor(newp, oldp))
+        return (flags & 0x2u) ? -(int64_t)LX_EINVAL : -(int64_t)LX_ENOTEMPTY;
 
     /* Los permisos de los padres se miran ANTES de preguntar si los nombres
      * existen.  Al reves, un padre sin permiso de busqueda hace fallar el stat
