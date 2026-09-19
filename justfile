@@ -1009,7 +1009,27 @@ test-dave-map:
     cc -O1 -Wall -o /tmp/dave_map_unit src/test/dave_map_unit/dave_map_unit.c dave/vm/map_plan.c dave/pe/pe.c
     /tmp/dave_map_unit
 
-test-dave: test-dave-pe test-dave-map test-dave-handle test-dave-nt test-dave-policy test-dave-prov
+# daVE · Hito 1a · NtWriteFile minimo sobre la consola.
+#
+# Lo que se prueba no es "imprime".  Es que el HANDLE se comporte como una
+# capability: sin FILE_WRITE_DATA no escribe NADA, un handle cerrado no vuelve,
+# un duplicado recortado no recupera los derechos del origen, y lo que no esta
+# implementado (Event, APC) lo DICE en vez de ignorarlo y devolver exito.
+test-dave-io:
+    cc -O1 -Wall -o /tmp/dave_io_unit src/test/dave_io_unit/dave_io_unit.c dave/nt/io.c dave/nt_table.c dave/handle/handle_table.c dave/telemetry/prov.c
+    /tmp/dave_io_unit
+
+# daVE · ORACULO de la columna argc · compara la tabla Nt* contra los
+# prototipos de Microsoft (ddk/ntifs.h y um/winternl.h).  Un argc equivocado
+# hace que el despachador lea basura del stack y el fallo aparece adentro de
+# la Nt*, lejos de la causa.
+#
+# Depende de tener las cabeceras montadas · fuera de `test-dave` a proposito:
+# una prueba que pasa porque no encontro contra que comparar no es una prueba.
+check-dave-argc:
+    @python3 tools/dave-argc-check.py
+
+test-dave: test-dave-pe test-dave-map test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #

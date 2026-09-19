@@ -1,0 +1,235 @@
+/*
+ * daVE · E/S minima sobre la consola · el porque esta en io.h.
+ */
+#include "io.h"
+#include "../nt_table.h"
+#include <string.h>
+
+#define CHUNK 256
+
+/* Emite un evento de procedencia con el OBJETO exacto y la cap involucrada.
+ *
+ * El despachador ya emite entrada y salida por cada Nt*, y esto NO es una
+ * segunda copia de ese hecho: aquellos describen el flujo de control (que se
+ * llamo, que devolvio) y este describe la RELACION (este sujeto escribio en
+ * este objeto con esta cap).  El puente generico adivina el objeto mirando
+ * args[0]; aca no hay que adivinar. */
+static void io_prov(dave_io_ctx_t *c, uint8_t pred, uint16_t nt_id,
+                    uint64_t object, uint64_t cap, uint32_t status,
+                    uint64_t extra)
+{
+    if (!c->prov) return;
+    dave_prov_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.subj_pid = c->pid;
+    ev.subj_tid = c->tid;
+    ev.nt_id    = nt_id;
+    ev.pred     = pred;
+    ev.objkind  = DAVE_OBJK_HANDLE;
+    ev.object   = object;
+    ev.status   = status;
+    ev.extra    = extra;
+    ev.capset   = cap ? dave_prov_capset(c->prov, &cap, 1) : DAVE_CAPSET_NONE;
+    ev.timestamp = c->prov->next_seq;
+    dave_prov_emit(c->prov, &ev);
+}
+
+static uint16_t id_of(const char *name)
+{
+    const dave_nt_entry_t *e = dave_nt_by_name(name);
+    return e ? e->id : DAVE_NT_ID_NONE;
+}
+
+/* Escribe el IO_STATUS_BLOCK.
+ *
+ * Se escriben el NTSTATUS (4 bytes bajos) y `Information` (8 bytes), y los 4
+ * bytes de en medio NO se tocan.  En el ABI de Windows esos 4 bytes solo
+ * existen porque el campo es una union con un puntero, y su contenido en el
+ * camino sincrono no esta documentado: cerarlos seria afirmar un hecho que no
+ * medi, y escribirlos con cualquier cosa seria peor. */
+static int iosb_write(dave_io_ctx_t *c, uint64_t iosb, uint32_t status,
+                      uint64_t information)
+{
+    uint32_t st32 = status;
+    if (c->mem.write(c->mem.user, iosb, &st32, sizeof(st32)) != 0) return -1;
+    if (c->mem.write(c->mem.user, iosb + 8, &information, sizeof(information)) != 0)
+        return -1;
+    return 0;
+}
+
+/* El handle tiene que existir, ser un archivo y traer los derechos pedidos.
+ *
+ * Las tres preguntas estan separadas porque las tres respuestas son NTSTATUS
+ * distintos y un binario los distingue: fundirlas en "fallo" le daria al
+ * programa —y al analisis— menos informacion de la que NT da. */
+static uint32_t file_handle(dave_io_ctx_t *c, uint64_t raw, dave_access_t want,
+                            const dave_handle_entry_t **out)
+{
+    dave_handle_t h = (dave_handle_t)raw;
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, h);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    if (e->type != DAVE_OBJ_FILE) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+    uint32_t st = dave_ht_check_access(c->ht, h, want);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    *out = e;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* ── NtWriteFile ──────────────────────────────────────────────────────────
+ * ddk/ntifs.h:2114 · nueve argumentos:
+ *   0 FileHandle  1 Event  2 ApcRoutine  3 ApcContext  4 IoStatusBlock
+ *   5 Buffer      6 Length 7 ByteOffset  8 Key
+ */
+static uint32_t nt_write_file(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = (dave_io_ctx_t *)ctx;
+    if (!c || !c->ht || !c->con || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    const uint64_t iosb   = args[4];
+    const uint64_t buf    = args[5];
+    const uint32_t length = (uint32_t)args[6];
+    const uint16_t myid   = id_of("NtWriteFile");
+
+    /* Un Event o una APC que no se honran NO se ignoran.  Ignorarlos seria el
+     * stub silencioso exacto: el binario espera a un evento que nadie va a
+     * señalar, o a una APC que nadie va a encolar, y el cuelgue aparece lejos
+     * de aca.  El Hito 2 los implementa; hasta entonces se dicen. */
+    if (args[1] != 0 || args[2] != 0) {
+        io_prov(c, DAVE_PRED_WRITE, myid, args[0], 0,
+                DAVE_STATUS_NOT_IMPLEMENTED, 0);
+        return DAVE_STATUS_NOT_IMPLEMENTED;
+    }
+
+    /* Escribir necesita FILE_WRITE_DATA **o** FILE_APPEND_DATA · en NT un
+     * handle abierto solo para agregar escribe igual.  Exigir unicamente
+     * WRITE_DATA le negaria el servicio a un handle que en Windows funciona,
+     * y una negacion inventada es tan divergente como un permiso inventado. */
+    const dave_handle_entry_t *e = NULL;
+    uint32_t st = file_handle(c, args[0], DAVE_FILE_WRITE_DATA, &e);
+    if (st == DAVE_STATUS_ACCESS_DENIED)
+        st = file_handle(c, args[0], DAVE_FILE_APPEND_DATA, &e);
+    if (st != DAVE_STATUS_SUCCESS) {
+        /* Ni una escritura ni un IO_STATUS_BLOCK: NT no toca el IOSB cuando
+         * el fallo es de validacion de parametros. */
+        io_prov(c, DAVE_PRED_WRITE, myid, args[0], 0, st, 0);
+        return st;
+    }
+
+    if (iosb == 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (length > 0 && buf == 0) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint8_t tmp[CHUNK];
+
+    /* SONDEO · se lee el buffer entero ANTES de escribir un solo byte.
+     *
+     * NT valida todo el buffer por adelantado, asi que un buffer que se corta
+     * a la mitad no escribe NADA.  Sin esta pasada, daVE escribiria la primera
+     * mitad y despues fallaria — una divergencia observable desde el binario,
+     * que es justo lo que el Hito 5 no se puede permitir.
+     *
+     * Dos pasadas y no un buffer grande porque este codigo corre en el camino
+     * de fault y ahi no se reserva memoria.  Es seguro releer porque el
+     * despacho es de un solo hilo (documento compartido §3.4): nadie puede
+     * cambiar el mapeo entre las dos pasadas. */
+    for (uint32_t off = 0; off < length; off += CHUNK) {
+        uint32_t n = length - off < CHUNK ? length - off : CHUNK;
+        if (c->mem.read(c->mem.user, buf + off, tmp, n) != 0) {
+            c->n_probe_faults++;
+            io_prov(c, DAVE_PRED_WRITE, myid, args[0], e->cap,
+                    DAVE_STATUS_ACCESS_VIOLATION, 0);
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        }
+    }
+
+    for (uint32_t off = 0; off < length; off += CHUNK) {
+        uint32_t n = length - off < CHUNK ? length - off : CHUNK;
+        if (c->mem.read(c->mem.user, buf + off, tmp, n) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;   /* no puede pasar · ver arriba */
+        if (c->con->out) c->con->out(c->con->user, tmp, n);
+    }
+
+    c->con->bytes_written += length;
+    c->con->n_writes++;
+
+    if (iosb_write(c, iosb, DAVE_STATUS_SUCCESS, length) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    io_prov(c, DAVE_PRED_WRITE, myid, args[0], e->cap,
+            DAVE_STATUS_SUCCESS, length);
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* ── NtFlushBuffersFile ───────────────────────────────────────────────────
+ *   0 FileHandle  1 IoStatusBlock
+ *
+ * Sobre una consola no hay nada que vaciar, y devolver exito es la respuesta
+ * CORRECTA, no un stub: la funcion valida el handle, comprueba el derecho y
+ * escribe el IOSB.  La diferencia con un stub silencioso es que un handle
+ * invalido aca falla — un stub que devuelve exito sin mirar nada hace que un
+ * binario crea que un handle cerrado sigue vivo. */
+static uint32_t nt_flush_buffers_file(void *ctx, const uint64_t *args,
+                                      uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = (dave_io_ctx_t *)ctx;
+    if (!c || !c->ht || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    const dave_handle_entry_t *e = NULL;
+    uint32_t st = file_handle(c, args[0], DAVE_FILE_WRITE_DATA, &e);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    if (args[1] && iosb_write(c, args[1], DAVE_STATUS_SUCCESS, 0) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* ── NtClose ──────────────────────────────────────────────────────────────
+ *   0 Handle
+ *
+ * El cierre es el punto donde una cap deja de existir para el proceso, asi
+ * que es el que el grafo necesita para cerrar la arista.  Sin este evento, un
+ * grafo de procedencia muestra objetos que el proceso todavia tiene abiertos
+ * cuando ya los solto. */
+static uint32_t nt_close(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = (dave_io_ctx_t *)ctx;
+    if (!c || !c->ht || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    dave_handle_t h = (dave_handle_t)args[0];
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, h);
+    uint64_t cap = e ? e->cap : 0;
+
+    uint32_t st = dave_ht_close(c->ht, h);
+    io_prov(c, DAVE_PRED_DELETE, id_of("NtClose"), args[0], cap, st, 0);
+    return st;
+}
+
+int dave_io_register(void)
+{
+    static const struct { const char *name; dave_nt_handler_t fn; } m[] = {
+        { "NtWriteFile",        nt_write_file },
+        { "NtFlushBuffersFile", nt_flush_buffers_file },
+        { "NtClose",            nt_close },
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {
+        uint16_t id = id_of(m[i].name);
+        if (id == DAVE_NT_ID_NONE) continue;   /* la tabla manda · no se inventa */
+        if (dave_nt_register(id, m[i].fn)) n++;
+    }
+    return n;
+}
+
+uint32_t dave_io_console_open(dave_io_ctx_t *c, dave_access_t access,
+                              dave_handle_t *out)
+{
+    if (!c || !c->ht || !c->con || !out) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t st = dave_ht_create(c->ht, DAVE_OBJ_FILE, c->con->cap,
+                                 c->con->obj_id, access, 0, out);
+    if (st == DAVE_STATUS_SUCCESS)
+        io_prov(c, DAVE_PRED_OPEN, id_of("NtCreateFile"), *out, c->con->cap,
+                st, access);
+    return st;
+}

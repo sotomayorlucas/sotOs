@@ -1,0 +1,109 @@
+/*
+ * daVE · E/S minima sobre un objeto de consola · Hito 1a
+ *
+ * El criterio de aceptacion del Hito 1a es «el cargador carga y el .exe
+ * imprime por un NtWriteFile minimo sobre un STO de consola».  Esto es ese
+ * NtWriteFile, y las dos Nt* que un programa real necesita alrededor
+ * (NtClose, NtFlushBuffersFile).
+ *
+ * LAS FIRMAS NO SE ESCRIBEN DE MEMORIA
+ *
+ * `NtWriteFile` tiene NUEVE argumentos y `IO_STATUS_BLOCK` son dos campos de
+ * 8 bytes.  Los dos salen de cabeceras de Microsoft en este disco
+ * (`ddk/ntifs.h` y `um/winternl.h` del Windows Kit), no de la memoria: un
+ * argumento de mas o de menos hace que el despachador lea basura y el error
+ * aparece lejos de la causa.  Ver tools/dave-argc-check.sh, que compara la
+ * columna `argc` de la tabla contra esas mismas cabeceras.
+ *
+ * EL ESTADO VIENE POR PARAMETRO, NO POR GLOBAL
+ *
+ * `dave_io_ctx_t` viaja como el `ctx` del despachador.  Es la forma que
+ * `truth_get_machine(st, ...)` tomo en lucAs —la caja que pregunta, no un
+ * global— y es lo que hace que dos cajas daVE en el mismo orch no compartan
+ * consola ni tabla de handles sin que nadie lo haya decidido.
+ *
+ * LA MEMORIA DE LA CAJA SE TOCA POR UN SOLO CAMINO
+ *
+ * `dave_nt_mem_t` es la unica via.  En el host es un memcpy y en seL4 apunta a
+ * `lucas_copy_{to,from}_client`, que ya honran `lucas_client_page_denied`.
+ * No hay —ni va a haber— una copia propia de daVE: en lucAs existian DOS
+ * implementaciones de copy_from_client y la segunda dejaba que el kernel
+ * leyera paginas PROT_NONE.
+ */
+#ifndef DAVE_IO_H
+#define DAVE_IO_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include "../handle/handle_table.h"
+#include "../telemetry/prov.h"
+
+/* IO_STATUS_BLOCK · um/winternl.h:223
+ *
+ *   union { NTSTATUS Status; PVOID Pointer; };
+ *   ULONG_PTR Information;
+ *
+ * En x64 la union ocupa 8 bytes por el puntero.  Aca se modela como dos
+ * enteros de 64 para no depender de como el compilador del host empaqueta una
+ * union anonima — el layout es un hecho del ABI de Windows, no del host. */
+typedef struct {
+    uint64_t status_ptr;   /* NTSTATUS en los 4 bytes bajos */
+    uint64_t information;  /* bytes transferidos */
+} dave_io_status_block_t;
+
+_Static_assert(sizeof(dave_io_status_block_t) == 16,
+    "IO_STATUS_BLOCK en x64 son 16 bytes · union de puntero + ULONG_PTR");
+
+/* NTSTATUS que esta capa devuelve.  Los valores son los de Windows. */
+#define DAVE_STATUS_ACCESS_VIOLATION     0xC0000005u
+#define DAVE_STATUS_OBJECT_TYPE_MISMATCH 0xC0000024u
+#define DAVE_STATUS_NOT_IMPLEMENTED      0xC0000002u
+
+/* ── acceso a la memoria de la caja ───────────────────────────────────────*/
+typedef struct {
+    int (*read)(void *user, uint64_t addr, void *dst, size_t n);
+    int (*write)(void *user, uint64_t addr, const void *src, size_t n);
+    void *user;
+} dave_nt_mem_t;
+
+/* ── el objeto consola ────────────────────────────────────────────────────
+ * `obj_id` es el id del STO que lo respalda.  La decision §3.3 del documento
+ * compartido separa IDENTIDAD (todo objeto NT tiene id de STO) de
+ * TRANSACCIONALIDAD (solo abre tx lo que la necesita): una consola es un
+ * objeto de vida larga sin transaccion natural, asi que tiene id y no tx. */
+typedef struct {
+    void   (*out)(void *user, const uint8_t *buf, size_t n);
+    void    *user;
+    uint64_t obj_id;
+    uint64_t cap;              /* la cap que respalda al objeto */
+    uint64_t bytes_written;
+    uint32_t n_writes;
+} dave_console_t;
+
+typedef struct {
+    dave_handle_table_t *ht;
+    dave_console_t      *con;
+    dave_prov_t         *prov;    /* puede ser NULL */
+    dave_nt_mem_t        mem;
+    uint32_t             pid, tid;
+
+    /* Cuantas veces una escritura fallo en la fase de SONDEO · o sea, cuantas
+     * veces el buffer del cliente no era legible entero.  Es un numero de
+     * telemetria, no de depuracion: un binario que pasa punteros invalidos a
+     * proposito esta midiendo el kernel. */
+    uint32_t n_probe_faults;
+} dave_io_ctx_t;
+
+/* Registra las implementaciones en la tabla Nt*.  Devuelve cuantas registro.
+ * Se buscan POR NOMBRE: el ID interno es el indice de la tabla y cambia si
+ * alguien inserta una entrada, asi que cablearlo seria fijar un numero que no
+ * es estable. */
+int dave_io_register(void);
+
+/* Abre un handle a la consola con `access`.  Es lo que el cargador hace antes
+ * de darle el control al binario, en lugar del NtCreateFile sobre
+ * \Device\ConDrv que hara el Hito 2. */
+uint32_t dave_io_console_open(dave_io_ctx_t *c, dave_access_t access,
+                              dave_handle_t *out);
+
+#endif /* DAVE_IO_H */
