@@ -1,0 +1,76 @@
+/*
+ * daVE · el ntdll.dll que daVE le presenta a la caja
+ *
+ * POR QUE HACE FALTA, Y POR QUE LO DIJO EL ORACULO
+ *
+ * La suite de conformidad de Wine no IMPORTA las Nt*: las resuelve en tiempo
+ * de ejecucion con `GetModuleHandleA("ntdll.dll")` + `GetProcAddress`.  Los
+ * dieciocho binarios, sin excepcion (ver docs/dave-oracle.md).  O sea que sin
+ * un modulo ntdll con una TABLA DE EXPORTACIONES DE VERDAD en la memoria de la
+ * caja, ni uno solo de los tests puede empezar.
+ *
+ * Y no es solo el oraculo: una muestra que camina la tabla de exportaciones a
+ * mano —para no dejar rastro en su IAT— es tecnica de rutina en malware.  Un
+ * ntdll sin exportaciones reales la deja ciega, y lo que se pierde es
+ * justamente el analisis de la muestra que mas se esconde.
+ *
+ * QUE SE SINTETIZA
+ *
+ * Una imagen PE32+ minima pero VALIDA: cabeceras DOS y PE, una seccion de
+ * codigo con un stub por funcion, y un IMAGE_EXPORT_DIRECTORY con nombres
+ * ordenados, ordinales y RVAs.  Cada stub es el de ntdll de verdad, copiado
+ * byte a byte:
+ *
+ *     4c 8b d1        mov r10, rcx
+ *     b8 NN 00 00 00  mov eax, <numero de syscall del build>
+ *     0f 05           syscall
+ *     c3              ret
+ *
+ * LO QUE **NO** SE EXPORTA, Y POR QUE ESO IMPORTA
+ *
+ * Solo se exportan las funciones que SON syscalls en el build elegido.
+ * `NtGetTickCount` y `NtQuerySystemTime` estan en ntdll pero NO son syscalls
+ * en x64 — son `jmp` a codigo de usuario que lee KUSER_SHARED_DATA (hallazgo
+ * F1, docs/dave-findings.md).  Exportarlas como stubs de syscall seria
+ * inventar una diferencia observable: un binario que compare el codigo de
+ * ntdll veria una syscall donde Windows tiene una lectura de memoria.
+ *
+ * Se quedan fuera y se cuentan.  Implementarlas pide codigo de usuario de
+ * verdad, que es el trabajo que el hallazgo F1 ya anticipo.
+ *
+ * LOS NOMBRES VAN ORDENADOS
+ *
+ * `AddressOfNames` esta ordenado alfabeticamente en todo PE real, y hay codigo
+ * —empezando por el propio cargador de Windows— que hace BUSQUEDA BINARIA
+ * sobre el.  Emitirlo sin ordenar funciona con quien recorre linealmente y
+ * falla con quien no, que es la peor clase de fallo: intermitente y dependiente
+ * de quien pregunte.
+ */
+#ifndef DAVE_MODULE_H
+#define DAVE_MODULE_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#define DAVE_MODULE_STUB_SIZE   16      /* 12 bytes de codigo, alineado a 16 */
+#define DAVE_MODULE_TEXT_RVA    0x1000
+#define DAVE_MODULE_EDATA_RVA   0x4000
+#define DAVE_MODULE_MIN_SIZE    0x8000
+
+typedef struct {
+    uint32_t n_exported;     /* funciones con stub y nombre */
+    uint32_t n_no_syscall;   /* en la tabla pero NO son syscalls (ver F1) */
+    uint32_t size;           /* SizeOfImage del modulo sintetizado */
+} dave_module_info_t;
+
+/* Sintetiza ntdll.dll en `img` (>= DAVE_MODULE_MIN_SIZE), para cargarse en
+ * `base`.  Devuelve 0 o negativo. */
+int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
+                            uint32_t build, dave_module_info_t *out);
+
+/* El numero de syscall que lleva el stub de `rva`, o -1 si ahi no hay un stub
+ * con la forma esperada.  Es lo que permite comprobar el modulo con su propio
+ * lector en vez de con una copia de la misma aritmetica. */
+long dave_module_stub_sysno(const uint8_t *img, size_t cap, uint32_t rva);
+
+#endif /* DAVE_MODULE_H */

@@ -1116,7 +1116,20 @@ test-dave-fs:
     cc -O1 -Wall -o /tmp/dave_fs_unit src/test/dave_fs_unit/dave_fs_unit.c dave/nt/file.c dave/nt/io.c dave/nt/sync.c dave/nt/object.c dave/fs/store.c dave/telemetry/detect.c dave/telemetry/prov.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/handle/handle_table.c
     /tmp/dave_fs_unit
 
-test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-hito1a
+# daVE · el ntdll que daVE le PRESENTA a la caja.
+#
+# Lo pidio el oraculo: la suite de Wine no importa las Nt*, las resuelve con
+# GetModuleHandleA + GetProcAddress · los 18 binarios, sin excepcion.  Sin una
+# tabla de exportaciones de verdad en la memoria de la caja, ni uno empieza.
+#
+# El modulo se comprueba PARSEANDOLO con el lector de daVE —el mismo camino
+# que recorreran GetProcAddress y una muestra que camina la tabla a mano— y
+# cada stub se coteja contra los numeros del ntdll REAL.
+test-dave-module:
+    cc -O1 -Wall -o /tmp/dave_module_unit src/test/dave_module_unit/dave_module_unit.c dave/nt/module.c dave/pe/pe.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c
+    /tmp/dave_module_unit
+
+test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-hito1a
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #

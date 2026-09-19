@@ -162,6 +162,31 @@ int dave_pe_imports_foreach(const uint8_t *buf, size_t len,
                                         uint32_t iat_rva),
                             void *user);
 
+/* ── exportaciones ─────────────────────────────────────────────────────────
+ *
+ * IMAGE_EXPORT_DIRECTORY · um/winnt.h:20959 · 40 bytes:
+ *   Characteristics(4) TimeDateStamp(4) Major(2) Minor(2) Name(4) Base(4)
+ *   NumberOfFunctions(4) NumberOfNames(4) AddressOfFunctions(4)
+ *   AddressOfNames(4) AddressOfNameOrdinals(4)
+ *
+ * Hace falta por dos caminos distintos y los dos importan:
+ *
+ *   · `GetProcAddress` · que es COMO los tests de conformidad de Wine
+ *     resuelven las Nt* · no las importan, las buscan en tiempo de ejecucion;
+ *   · una muestra que camina la tabla de exportaciones a mano para no dejar
+ *     rastro en la IAT · tecnica de rutina en malware.
+ *
+ * `visit(user, name, ordinal, rva)` por cada exportacion CON NOMBRE.  Las que
+ * solo tienen ordinal se cuentan aparte: fingir un nombre para ellas haria que
+ * una busqueda por nombre encuentre algo que en Windows no encontraria.
+ *
+ * Devuelve el numero de exportaciones con nombre, o un dave_pe_err_t negativo. */
+int dave_pe_exports_foreach(const uint8_t *buf, size_t len,
+                            const dave_pe_image_t *img,
+                            int (*visit)(void *user, const char *name,
+                                         uint16_t ordinal, uint32_t rva),
+                            void *user);
+
 /* Traduce un RVA a offset de archivo.  Devuelve 0 si el RVA no cae en ninguna
  * seccion con bytes en el archivo (p. ej. .bss), o si el rango [rva, rva+need)
  * se sale de los bytes crudos de su seccion.

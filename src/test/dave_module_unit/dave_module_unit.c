@@ -1,0 +1,237 @@
+/*
+ * daVE · el ntdll sintetizado, leido POR EL PROPIO LECTOR DE daVE.
+ *
+ * La propiedad central de este test es que el modulo NO se comprueba con una
+ * copia de la aritmetica que lo construyo: se comprueba PARSEANDOLO con
+ * `dave_pe_parse` + `dave_pe_exports_foreach`, que es el mismo camino que van
+ * a recorrer `GetProcAddress` y una muestra que camina la tabla a mano.
+ *
+ * Si el constructor y el lector se equivocaran igual, el test pasaria — pero
+ * el lector ya esta probado aparte contra PEs REALES (hello.exe, y los 18
+ * binarios de la suite de Wine), asi que no es una comprobacion circular: es
+ * el constructor medido contra un lector con su propia evidencia.
+ *
+ * Y el numero de syscall de cada stub se compara contra la tabla extraida del
+ * ntdll REAL.  Eso ata tres cosas que cada una tenia escrita por su lado: la
+ * tabla Nt* de daVE, los numeros del build, y el codigo que se le presenta a
+ * la caja.
+ */
+#include "../../../dave/nt/module.h"
+#include "../../../dave/pe/pe.h"
+#include "../../../dave/nt_table.h"
+#include "../../../dave/nt_syscalls.h"
+#include <stdio.h>
+#include <string.h>
+
+static int fails = 0, groups = 0;
+static void grp(const char *g) { groups++; printf("  %s\n", g); }
+static void chk(int c, const char *w)
+{ if (!c) { printf("    FALLA · %s\n", w); fails++; } }
+
+#define BUILD 26100
+#define BASE  0x7FFE10000000ull
+
+static uint8_t MOD[DAVE_MODULE_MIN_SIZE];
+static dave_module_info_t INFO;
+
+/* Lo que ve el lector · un espejo de la tabla de exportaciones. */
+#define MAXE 256
+static struct { char name[64]; uint16_t ord; uint32_t rva; } E[MAXE];
+static int EN;
+static int prev_cmp_ok = 1;
+static char prev_name[64];
+
+static int visit(void *u, const char *name, uint16_t ord, uint32_t rva)
+{
+    (void)u;
+    if (EN >= MAXE) return 0;
+    snprintf(E[EN].name, sizeof(E[EN].name), "%s", name);
+    E[EN].ord = ord; E[EN].rva = rva;
+    if (EN && strcmp(prev_name, name) >= 0) prev_cmp_ok = 0;
+    snprintf(prev_name, sizeof(prev_name), "%s", name);
+    EN++;
+    return 0;
+}
+
+/* GetProcAddress, tal como lo hace Windows: busqueda por nombre sobre
+ * AddressOfNames, y el indice se usa contra AddressOfNameOrdinals. */
+static uint32_t getproc(const char *want)
+{
+    for (int i = 0; i < EN; ++i)
+        if (strcmp(E[i].name, want) == 0) return E[i].rva;
+    return 0;
+}
+
+int main(void)
+{
+    printf("dave_module_unit\n");
+
+    grp("1 · se sintetiza, y el LECTOR DE daVE lo parsea");
+    {
+        int rc = dave_module_build_ntdll(MOD, sizeof(MOD), BASE, BUILD, &INFO);
+        chk(rc == 0, "construye");
+        printf("      ntdll sintetizado · %u exportaciones · %u sin syscall · %u bytes\n",
+               INFO.n_exported, INFO.n_no_syscall, INFO.size);
+
+        dave_pe_image_t img;
+        int pr = dave_pe_parse(MOD, sizeof(MOD), &img);
+        chk(pr == DAVE_PE_OK, "y el parser de daVE lo acepta");
+        if (pr != DAVE_PE_OK) { printf("      (%s)\n", dave_pe_strerror(pr)); return 1; }
+        chk(img.is_dll, "es una DLL");
+        chk(img.image_base == BASE, "con la ImageBase pedida");
+        chk(img.export_rva != 0 && img.export_size != 0,
+            "y con directorio de exportaciones");
+        chk(img.entry_rva == 0,
+            "sin entry point · un ntdll sintetico no tiene DllMain, y una "
+            "direccion falsa seria invitar al cargador a saltar a ella");
+
+        EN = 0; prev_cmp_ok = 1;
+        int n = dave_pe_exports_foreach(MOD, sizeof(MOD), &img, visit, NULL);
+        chk(n > 0, "las exportaciones se recorren");
+        chk((uint32_t)n == INFO.n_exported,
+            "y son EXACTAMENTE las que el constructor dijo haber puesto");
+    }
+
+    grp("2 · CADA stub lleva el numero del ntdll REAL");
+    {
+        int bad = 0, checked = 0;
+        for (int i = 0; i < EN; ++i) {
+            long s = dave_module_stub_sysno(MOD, sizeof(MOD), E[i].rva);
+            if (s < 0) { bad++; continue; }
+            const char *real = dave_nt_raw_syscall_name(BUILD, (uint32_t)s);
+            if (!real || strcmp(real, E[i].name) != 0) bad++;
+            checked++;
+        }
+        chk(bad == 0, "ningun stub tiene un numero que no le corresponde");
+        chk(checked == EN, "y todos tienen forma de stub de ntdll");
+        printf("      %d exportaciones verificadas contra la tabla del build %d\n",
+               checked, BUILD);
+    }
+
+    grp("3 · GetProcAddress encuentra lo que tiene que encontrar");
+    {
+        uint32_t r = getproc("NtWriteFile");
+        chk(r != 0, "NtWriteFile se resuelve");
+        chk(dave_module_stub_sysno(MOD, sizeof(MOD), r) == 8,
+            "y su stub lleva el 8 · el numero de NtWriteFile en el build 26100");
+        r = getproc("NtTerminateProcess");
+        chk(r != 0 && dave_module_stub_sysno(MOD, sizeof(MOD), r) == 44,
+            "NtTerminateProcess lleva el 44");
+        chk(getproc("NtNoExisteEstaFuncion") == 0,
+            "y una funcion inventada NO se resuelve");
+    }
+
+    grp("4 · los nombres van ORDENADOS · hay quien hace busqueda binaria");
+    {
+        chk(prev_cmp_ok,
+            "AddressOfNames sale en orden alfabetico estricto · sin ordenar "
+            "funciona con quien recorre linealmente y falla con quien no, "
+            "que es la peor clase de fallo");
+    }
+
+    grp("4b · los ORDINALES empiezan en 1, como en todo ntdll real");
+    {
+        /* GetProcAddress tambien se llama POR ORDINAL (MAKEINTRESOURCE).  Si
+         * `Base` no es 1, cada busqueda por ordinal devuelve la funcion de al
+         * lado · no falla: ejecuta otra cosa. */
+        chk(EN > 0 && E[0].ord == 1, "el primer nombre tiene el ordinal 1");
+        int consec = 1;
+        for (int i = 1; i < EN; ++i) if (E[i].ord != E[i-1].ord + 1) consec = 0;
+        chk(consec, "y van consecutivos");
+    }
+
+    grp("5 · lo que NO se exporta, y por que · el hallazgo F1");
+    {
+        chk(getproc("NtGetTickCount") == 0,
+            "NtGetTickCount NO se exporta");
+        chk(getproc("NtQuerySystemTime") == 0,
+            "NtQuerySystemTime tampoco");
+        chk(INFO.n_no_syscall == 2,
+            "y las dos quedan CONTADAS · en x64 no son syscalls, son `jmp` a "
+            "codigo de usuario que lee KUSER_SHARED_DATA (docs/dave-findings.md F1)");
+        chk(INFO.n_exported + INFO.n_no_syscall == 103,
+            "exportadas + excluidas = la tabla entera · ninguna se pierde "
+            "por el camino sin que nadie lo sepa");
+    }
+
+    grp("6 · el relleno de los stubs PARA la ejecucion");
+    {
+        uint32_t r = getproc("NtClose");
+        chk(r != 0, "NtClose esta");
+        chk(MOD[r + 11] == 0xCC && MOD[r + 15] == 0xCC,
+            "el relleno es int3 y no cero · caer ahi por un salto mal "
+            "calculado tiene que PARAR, no ejecutar `add [rax],al` y seguir");
+    }
+
+    grp("7 · lo que se rechaza");
+    {
+        dave_module_info_t q;
+        static uint8_t small[0x2000];
+        chk(dave_module_build_ntdll(small, sizeof(small), BASE, BUILD, &q) != 0,
+            "un buffer que no da se rechaza · truncar la imagen dejaria una "
+            "tabla de exportaciones apuntando fuera de ella");
+        chk(dave_module_build_ntdll(MOD, sizeof(MOD), BASE, 22621, &q) != 0,
+            "un build sin tabla de numeros tambien · no se inventan");
+        chk(dave_module_build_ntdll(NULL, 0, BASE, BUILD, &q) != 0, "ni sin buffer");
+    }
+
+    grp("8 · EL LECTOR CONTRA UN DIRECTORIO HOSTIL");
+    {
+        /* Un ntdll sintetizado por daVE es confiable; el PE de una muestra NO.
+         * Se corrompe el directorio a mano para comprobar que el lector se
+         * planta en vez de recorrer memoria ajena creyendo que son nombres. */
+        static uint8_t bad[DAVE_MODULE_MIN_SIZE];
+        dave_pe_image_t img;
+        dave_module_info_t q;
+
+        memcpy(bad, MOD, sizeof(bad));
+        chk(dave_pe_parse(bad, sizeof(bad), &img) == DAVE_PE_OK, "parsea la copia");
+        uint32_t ed = img.export_rva;
+
+        /* NumberOfNames absurdo · el caso clasico. */
+        bad[ed + 24] = 0xFF; bad[ed + 25] = 0xFF; bad[ed + 26] = 0xFF; bad[ed + 27] = 0xFF;
+        EN = 0;
+        int r = dave_pe_exports_foreach(bad, sizeof(bad), &img, visit, NULL);
+        chk(r < 0, "un NumberOfNames absurdo se RECHAZA");
+        chk(EN == 0, "y no se visito ni una exportacion antes de darse cuenta");
+
+        /* El valor que DESBORDA la multiplicacion · 0x40000000 * 4 da
+         * exactamente 0 en 32 bits, asi que la comprobacion de rango de
+         * `dave_pe_rva_to_off` recibe un `need` de cero y pasa.  Es el caso
+         * que la cota superior de NumberOfNames existe para atrapar, y el
+         * unico donde se nota que no es redundante. */
+        memcpy(bad, MOD, sizeof(bad));
+        bad[ed + 24] = 0x00; bad[ed + 25] = 0x00; bad[ed + 26] = 0x00; bad[ed + 27] = 0x40;
+        EN = 0;
+        r = dave_pe_exports_foreach(bad, sizeof(bad), &img, visit, NULL);
+        chk(r < 0, "un NumberOfNames que desborda la multiplicacion se rechaza");
+        chk(EN == 0, "y tampoco visita nada");
+
+        /* Un indice de ordinal mas alla de NumberOfFunctions · leeria un RVA
+         * de fuera de AddressOfFunctions. */
+        memcpy(bad, MOD, sizeof(bad));
+        uint32_t aord;
+        memcpy(&aord, bad + ed + 36, 4);
+        size_t oo = dave_pe_rva_to_off(&img, aord, 2);
+        chk(oo != 0, "el array de ordinales se localiza");
+        bad[oo] = 0xFF; bad[oo + 1] = 0xFF;      /* indice 65535 */
+        EN = 0;
+        r = dave_pe_exports_foreach(bad, sizeof(bad), &img, visit, NULL);
+        chk(r >= 0, "un indice fuera de rango no aborta el recorrido");
+        chk(EN == (int)INFO.n_exported - 1,
+            "pero esa entrada se SALTA · resolverla devolveria el RVA de otra "
+            "cosa, y eso no falla: ejecuta otra funcion");
+
+        /* Y un modulo sin exportaciones no es un error. */
+        memcpy(bad, MOD, sizeof(bad));
+        (void)dave_module_build_ntdll(bad, sizeof(bad), BASE, BUILD, &q);
+        dave_pe_image_t none = img;
+        none.export_rva = 0; none.export_size = 0;
+        EN = 0;
+        chk(dave_pe_exports_foreach(bad, sizeof(bad), &none, visit, NULL) == 0,
+            "un modulo sin directorio de exportaciones devuelve 0, no error");
+    }
+
+    printf("dave_module_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
+    return fails ? 1 : 0;
+}

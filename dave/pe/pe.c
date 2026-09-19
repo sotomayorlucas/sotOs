@@ -470,3 +470,74 @@ int dave_pe_layout(const uint8_t *file, size_t file_len,
 
     return DAVE_PE_OK;
 }
+
+/* ── exportaciones · el porque esta en pe.h ───────────────────────────────*/
+int dave_pe_exports_foreach(const uint8_t *buf, size_t len,
+                            const dave_pe_image_t *img,
+                            int (*visit)(void *user, const char *name,
+                                         uint16_t ordinal, uint32_t rva),
+                            void *user)
+{
+    if (!buf || !img || !visit) return DAVE_PE_E_SHORT;
+    if (img->export_rva == 0 || img->export_size == 0) return 0;
+
+    size_t d = dave_pe_rva_to_off(img, img->export_rva, 40);
+    if (!d) return DAVE_PE_E_SECTION_RANGE;
+
+    uint32_t base = 0, nfun = 0, nname = 0, afun = 0, anam = 0, aord = 0;
+    if (!rd32(buf, len, d + 16, &base))  return DAVE_PE_E_SHORT;
+    if (!rd32(buf, len, d + 20, &nfun))  return DAVE_PE_E_SHORT;
+    if (!rd32(buf, len, d + 24, &nname)) return DAVE_PE_E_SHORT;
+    if (!rd32(buf, len, d + 28, &afun))  return DAVE_PE_E_SHORT;
+    if (!rd32(buf, len, d + 32, &anam))  return DAVE_PE_E_SHORT;
+    if (!rd32(buf, len, d + 36, &aord))  return DAVE_PE_E_SHORT;
+
+    /* Cota superior · el archivo es hostil.
+     *
+     * MEDIDO: quitarla no deja leer fuera del buffer.  `rd32` acota cada
+     * lectura y `dave_pe_rva_to_off` acota los arrays, asi que un
+     * NumberOfNames de 0xFFFFFFFF —y hasta el de 0x40000000, que desborda la
+     * multiplicacion por 4 y le pasa un `need` de cero a rva_to_off— termina
+     * en E_SHORT igual.  El test lo comprueba con los dos valores.
+     *
+     * Se queda porque convierte O(tamaño del archivo) en O(1): sin ella, un PE
+     * grande con NumberOfNames absurdo hace que el cargador ejecute cientos de
+     * miles de lecturas acotadas antes de rendirse, una vez por cada recorrido
+     * de exportaciones.  No es memoria ajena, es trabajo regalado a quien trae
+     * el archivo. */
+    if (nname > 0x10000u || nfun > 0x10000u) return DAVE_PE_E_SECTIONS;
+
+    size_t on = nname ? dave_pe_rva_to_off(img, anam, nname * 4) : 0;
+    size_t oo = nname ? dave_pe_rva_to_off(img, aord, nname * 2) : 0;
+    size_t of = nfun  ? dave_pe_rva_to_off(img, afun, nfun * 4)  : 0;
+    if (nname && (!on || !oo)) return DAVE_PE_E_SECTION_RANGE;
+    if (nfun && !of)           return DAVE_PE_E_SECTION_RANGE;
+
+    int seen = 0;
+    for (uint32_t i = 0; i < nname; ++i) {
+        uint32_t nrva = 0;
+        uint16_t ord_idx = 0;
+        if (!rd32(buf, len, on + i * 4, &nrva)) return DAVE_PE_E_SHORT;
+        if (!rd16(buf, len, oo + i * 2, &ord_idx)) return DAVE_PE_E_SHORT;
+
+        size_t noff = dave_pe_rva_to_off(img, nrva, 1);
+        if (!noff) return DAVE_PE_E_SECTION_RANGE;
+        /* El nombre tiene que terminar DENTRO del buffer · un nombre sin NUL
+         * es otro clasico, y copiarlo hasta el primer cero que aparezca lee
+         * mas alla del archivo. */
+        size_t e = noff;
+        while (e < len && buf[e]) ++e;
+        if (e >= len) return DAVE_PE_E_SECTION_RANGE;
+
+        if (ord_idx >= nfun) continue;      /* indice fuera de la tabla */
+        uint32_t frva = 0;
+        if (!rd32(buf, len, of + (size_t)ord_idx * 4, &frva)) return DAVE_PE_E_SHORT;
+        if (frva == 0) continue;            /* hueco */
+
+        int r = visit(user, (const char *)(buf + noff),
+                      (uint16_t)(base + ord_idx), frva);
+        if (r) return r;
+        seen++;
+    }
+    return seen;
+}
