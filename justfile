@@ -1029,7 +1029,21 @@ test-dave-io:
 check-dave-argc:
     @python3 tools/dave-argc-check.py
 
-test-dave: test-dave-pe test-dave-map test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io
+# daVE · del frame de una syscall CRUDA a los argumentos.
+#
+# Las dos formas de equivocarse aqui no fallan, producen argumentos con forma
+# de dato: leer rcx en vez de r10 da como primer argumento el RIP de retorno
+# (`syscall` pisa rcx, por eso todo stub de ntdll hace `mov r10,rcx`), y
+# rellenar con ceros lo que no se pudo leer de la pila convierte una escritura
+# de 4 KiB en un exito vacio.
+#
+# El grupo 8 es el camino entero menos seL4: un `syscall` con rax=8 imprime
+# por la consola, por la MISMA implementacion que alcanzaria ntdll.
+test-dave-frame:
+    cc -O1 -Wall -o /tmp/dave_frame_unit src/test/dave_frame_unit/dave_frame_unit.c dave/nt/frame.c dave/nt/io.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/handle/handle_table.c dave/telemetry/prov.c
+    /tmp/dave_frame_unit
+
+test-dave: test-dave-pe test-dave-map test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #

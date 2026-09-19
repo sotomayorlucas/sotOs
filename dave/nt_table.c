@@ -202,6 +202,8 @@ static const char *g_last_unmodeled;
 
 const char *dave_nt_last_unmodeled(void) { return g_last_unmodeled; }
 
+void dave_nt_count_bad_frame(void) { g_stats.bad_frame++; }
+
 uint16_t dave_nt_id_from_raw_syscall(uint32_t build, uint32_t sysno)
 {
     /* Los numeros vienen de un ntdll REAL · ver nt_syscalls.h.  Los tres
@@ -310,23 +312,32 @@ uint32_t dave_nt_dispatch_raw(void *ctx, uint32_t build, uint32_t sysno,
                               const uint64_t *args, uint64_t *out)
 {
     uint16_t id = dave_nt_id_from_raw_syscall(build, sysno);
-    if (id == DAVE_NT_ID_NONE) {
-        /* El contador ya subio dentro de id_from_raw_syscall.  Se traza igual
-         * —una syscall cruda es la firma de una muestra que evita los hooks de
-         * userland, y perderla es perder el caso que mas importa— y la traza
-         * DICE CUAL de los tres desenlaces fue.  "No se pudo" a secas obligaria
-         * a adivinar si la muestra trae numeros de otra version o si pidio algo
-         * que daVE todavia no modela. */
-        const char *why;
-        if (!dave_syscalls_for_build(build))
-            why = "(cruda · build sin tabla de numeros)";
-        else if (!dave_nt_raw_syscall_name(build, sysno))
-            why = "(cruda · el numero no existe en ese build)";
-        else
-            why = dave_nt_last_unmodeled();   /* existe en Windows · sin modelar */
-        if (g_trace) g_trace(g_sink, 0, 0, why, args,
-                             DAVE_NT_STATUS_INVALID_SYSCALL);
-        return DAVE_NT_STATUS_INVALID_SYSCALL;
-    }
+    if (id == DAVE_NT_ID_NONE)
+        return dave_nt_reject_raw(build, sysno, args);
     return dave_nt_dispatch(ctx, id, args, out);
+}
+
+uint32_t dave_nt_reject_raw(uint32_t build, uint32_t sysno,
+                            const uint64_t *args)
+{
+    /* Los contadores ya subieron dentro de id_from_raw_syscall.  Se traza
+     * igual —una syscall cruda es la firma de una muestra que evita los hooks
+     * de userland, y perderla es perder el caso que mas importa— y la traza
+     * DICE CUAL de los tres desenlaces fue.  "No se pudo" a secas obligaria a
+     * adivinar si la muestra trae numeros de otra version o si pidio algo que
+     * daVE todavia no modela.
+     *
+     * Esta aparte porque la usan DOS caminos de entrada (dispatch_raw y
+     * dispatch_frame).  Copiarla en los dos seria el defecto de siempre: dos
+     * registros del mismo hecho, y solo uno recibe los arreglos. */
+    const char *why;
+    if (!dave_syscalls_for_build(build))
+        why = "(cruda · build sin tabla de numeros)";
+    else if (!dave_nt_raw_syscall_name(build, sysno))
+        why = "(cruda · el numero no existe en ese build)";
+    else
+        why = dave_nt_last_unmodeled();   /* existe en Windows · sin modelar */
+    if (g_trace) g_trace(g_sink, 0, 0, why, args,
+                         DAVE_NT_STATUS_INVALID_SYSCALL);
+    return DAVE_NT_STATUS_INVALID_SYSCALL;
 }

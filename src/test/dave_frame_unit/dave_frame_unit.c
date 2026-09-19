@@ -1,0 +1,295 @@
+/*
+ * daVE · prueba de host del decodificador de frames de syscall cruda.
+ *
+ * El camino que esto habilita es el que el goal pide: un binario que ejecuta
+ * `syscall` con un numero en rax —para saltear los hooks de userland— tiene
+ * que caer en la MISMA tabla Nt* que usa ntdll.
+ *
+ * Las dos formas de equivocarse aqui no fallan: producen argumentos con forma
+ * de dato, y el analisis termina buscando el problema en otro modulo.
+ *
+ *   · leer rcx en vez de r10 da como primer argumento el RIP de retorno;
+ *   · rellenar con ceros lo que no se pudo leer de la pila convierte una
+ *     escritura de 4 KiB en un exito vacio.
+ *
+ * Por eso el test reconstruye un frame REAL —el de NtWriteFile, con los
+ * offsets tomados de un sitio de llamada de ntdll— y comprueba que cada
+ * argumento aparece donde el ABI dice.
+ */
+#include "../../../dave/nt/frame.h"
+#include "../../../dave/nt/io.h"
+#include <stdio.h>
+#include <string.h>
+
+static int fails = 0, groups = 0;
+static void grp(const char *g) { groups++; printf("  %s\n", g); }
+static void chk(int c, const char *w)
+{ if (!c) { printf("    FALLA · %s\n", w); fails++; } }
+
+/* Pila simulada · 0x30000..0x31000. */
+#define SBASE 0x30000u
+#define SSIZE 0x1000u
+static uint8_t stk[SSIZE];
+static uint64_t deny_from = ~0ull;
+static int nreads;
+
+static int st_read(void *u, uint64_t a, void *dst, size_t n)
+{
+    (void)u; nreads++;
+    if (a < SBASE || a + n > SBASE + SSIZE) return -1;
+    if (a + n > deny_from) return -1;
+    memcpy(dst, stk + (a - SBASE), n);
+    return 0;
+}
+
+static void poke(uint64_t addr, uint64_t v)
+{ memcpy(stk + (addr - SBASE), &v, 8); }
+
+/* ── grupo 8 · memoria y consola para el camino completo ──────────────────*/
+#define E2E_BASE 0x400000u
+#define E2E_SIZE 0x2000u
+#define E2E_IOSB ((uint64_t)E2E_BASE)
+#define E2E_BUF  ((uint64_t)E2E_BASE + 0x100)
+static uint8_t e2e_mem[E2E_SIZE];
+static char    e2e_sink[512];
+static size_t  e2e_n;
+static dave_handle_table_t HT;
+static dave_console_t      CON;
+static dave_prov_t         PROV;
+static dave_io_ctx_t       CTX;
+
+static int e2e_ok(uint64_t a, size_t n)
+{ return a >= E2E_BASE && a + n <= E2E_BASE + E2E_SIZE; }
+static int e2e_read(void *u, uint64_t a, void *dst, size_t n)
+{ (void)u; if (!e2e_ok(a,n)) return -1; memcpy(dst, e2e_mem + (a-E2E_BASE), n); return 0; }
+static int e2e_write(void *u, uint64_t a, const void *src, size_t n)
+{ (void)u; if (!e2e_ok(a,n)) return -1; memcpy(e2e_mem + (a-E2E_BASE), src, n); return 0; }
+static void e2e_out(void *u, const uint8_t *b, size_t n)
+{ (void)u; if (e2e_n + n <= sizeof(e2e_sink)) { memcpy(e2e_sink + e2e_n, b, n); e2e_n += n; } }
+static void e2e_poke(uint64_t a, uint64_t v)
+{ memcpy(e2e_mem + (a - E2E_BASE), &v, 8); }
+
+int main(void)
+{
+    printf("dave_frame_unit\n");
+    dave_nt_mem_t mem; memset(&mem, 0, sizeof(mem));
+    mem.read = st_read;
+
+    uint64_t args[DAVE_NT_MAX_ARGS];
+
+    grp("1 · el primer argumento sale de r10 · `syscall` pisa rcx");
+    {
+        dave_nt_frame_t f; memset(&f, 0, sizeof(f));
+        f.rax = 8;                 /* NtWriteFile en el build 26100 */
+        f.r10 = 0xF11E;            /* el HANDLE de verdad */
+        f.rcx = 0x7FF6A0001234;    /* el RIP de retorno que `syscall` dejo ahi */
+        f.rdx = 0; f.r8 = 0; f.r9 = 0;
+        chk(dave_nt_args_from_frame(&f, 4, &mem, args) == DAVE_FRAME_OK, "decodifica");
+        chk(args[0] == 0xF11E, "arg1 = r10");
+        chk(args[0] != f.rcx,
+            "y NO es rcx · leer rcx daria un handle con pinta de puntero y "
+            "INVALID_HANDLE apuntaria al modulo equivocado");
+    }
+
+    grp("2 · NtWriteFile completo · los nueve, con la pila donde el ABI dice");
+    {
+        /* Reconstruido del sitio de llamada 0x18001e840 de ntdll:
+         *     mov %rax,0x20(%rsp)   arg5 IoStatusBlock
+         *     mov %rdi,0x28(%rsp)   arg6 Buffer
+         *     mov %r14d,0x30(%rsp)  arg7 Length
+         *     mov %r13,0x38(%rsp)   arg8 ByteOffset
+         *     mov %r13,0x40(%rsp)   arg9 Key
+         * Dentro del callee, +8 por la direccion de retorno que empuja `call`. */
+        memset(stk, 0xAA, sizeof(stk));   /* veneno · un hueco no leido se nota */
+        deny_from = ~0ull;
+        uint64_t rsp = SBASE + 0x100;
+        poke(rsp + 0x28, 0x5150B10C);   /* IoStatusBlock */
+        poke(rsp + 0x30, 0xB0FFE4);     /* Buffer */
+        poke(rsp + 0x38, 4096);         /* Length */
+        poke(rsp + 0x40, 0);            /* ByteOffset */
+        poke(rsp + 0x48, 0);            /* Key */
+
+        dave_nt_frame_t f; memset(&f, 0, sizeof(f));
+        f.rax = 8; f.rsp = rsp;
+        f.r10 = 0xF11E;   /* FileHandle */
+        f.rdx = 0;        /* Event */
+        f.r8  = 0;        /* ApcRoutine */
+        f.r9  = 0;        /* ApcContext */
+
+        chk(dave_nt_args_from_frame(&f, 9, &mem, args) == DAVE_FRAME_OK,
+            "decodifica los nueve");
+        chk(args[0] == 0xF11E,      "arg1 FileHandle    · r10");
+        chk(args[1] == 0,           "arg2 Event         · rdx");
+        chk(args[2] == 0,           "arg3 ApcRoutine    · r8");
+        chk(args[3] == 0,           "arg4 ApcContext    · r9");
+        chk(args[4] == 0x5150B10C,  "arg5 IoStatusBlock · [rsp+0x28]");
+        chk(args[5] == 0xB0FFE4,    "arg6 Buffer        · [rsp+0x30]");
+        chk(args[6] == 4096,        "arg7 Length        · [rsp+0x38]");
+        chk(args[7] == 0,           "arg8 ByteOffset    · [rsp+0x40]");
+        chk(args[8] == 0,           "arg9 Key           · [rsp+0x48]");
+        chk(args[9] == 0 && args[10] == 0 && args[11] == 0,
+            "y lo que sobra queda en CERO · no restos de la llamada anterior");
+    }
+
+    grp("3 · los offsets son los del ABI, comprobados uno por uno");
+    {
+        chk(DAVE_FRAME_STACK_OFF(4) == 0x28, "el quinto en rsp+0x28");
+        chk(DAVE_FRAME_STACK_OFF(5) == 0x30, "el sexto en rsp+0x30");
+        chk(DAVE_FRAME_STACK_OFF(6) == 0x38, "el septimo");
+        chk(DAVE_FRAME_STACK_OFF(11) == 0x60, "el duodecimo");
+        /* Los cuatro primeros NO tienen hueco en la pila reservado para ellos
+         * como argumentos: el shadow space existe, pero el ABI dice que los
+         * valores viajan en registros.  Empezar en 0x20 seria leer el shadow
+         * space del llamador, que en el momento del fault no tiene nada. */
+        chk(DAVE_FRAME_STACK_OFF(4) != 0x20,
+            "y no en rsp+0x20 · eso es el shadow space del llamador");
+    }
+
+    grp("4 · argc por debajo de cuatro no toca la pila");
+    {
+        nreads = 0;
+        dave_nt_frame_t f; memset(&f, 0, sizeof(f));
+        f.r10 = 1; f.rdx = 2; f.r8 = 3; f.r9 = 4;
+        f.rsp = 0;    /* sin pila valida · y da igual */
+        chk(dave_nt_args_from_frame(&f, 1, &mem, args) == DAVE_FRAME_OK, "argc=1");
+        chk(args[0] == 1 && args[1] == 0, "solo el primero");
+        chk(dave_nt_args_from_frame(&f, 4, &mem, args) == DAVE_FRAME_OK, "argc=4");
+        chk(args[3] == 4, "los cuatro registros");
+        chk(nreads == 0, "no se leyo la pila ni una vez");
+        chk(dave_nt_args_from_frame(&f, 0, &mem, args) == DAVE_FRAME_OK,
+            "argc=0 es valido · NtTestAlert no tiene argumentos");
+    }
+
+    grp("5 · NO SE RELLENA CON CEROS · si la pila no se lee, no hay despacho");
+    {
+        memset(stk, 0, sizeof(stk));
+        uint64_t rsp = SBASE + 0x100;
+        poke(rsp + 0x28, 0x1111);
+        poke(rsp + 0x30, 0x2222);
+        deny_from = rsp + 0x38;      /* el septimo ya no se puede leer */
+
+        dave_nt_frame_t f; memset(&f, 0, sizeof(f));
+        f.rsp = rsp; f.r10 = 0xF11E;
+        int rc = dave_nt_args_from_frame(&f, 9, &mem, args);
+        chk(rc == DAVE_FRAME_E_STACK, "devuelve error, no exito parcial");
+        int all_zero = 1;
+        for (int i = 0; i < DAVE_NT_MAX_ARGS; ++i) if (args[i]) all_zero = 0;
+        chk(all_zero,
+            "y BORRA lo ya leido · devolver argumentos a medias invita a "
+            "despachar con basura a quien ignore el codigo de error");
+        deny_from = ~0ull;
+    }
+
+    grp("6 · una pila que no puede ser la de una llamada se rechaza antes de leerla");
+    {
+        nreads = 0;
+        dave_nt_frame_t f; memset(&f, 0, sizeof(f));
+        f.r10 = 1; f.rsp = 0;
+        chk(dave_nt_args_from_frame(&f, 9, &mem, args) == DAVE_FRAME_E_RSP,
+            "rsp nulo");
+        f.rsp = SBASE + 0x101;
+        chk(dave_nt_args_from_frame(&f, 9, &mem, args) == DAVE_FRAME_E_RSP,
+            "rsp desalineado · ningun `call` deja rsp sin alinear a 8");
+        chk(nreads == 0, "y no se intento leer");
+        f.rsp = ~0ull - 8;
+        chk(dave_nt_args_from_frame(&f, 9, &mem, args) == DAVE_FRAME_E_RSP,
+            "rsp que desborda al sumarle el offset");
+    }
+
+    grp("7 · los limites de argc");
+    {
+        dave_nt_frame_t f; memset(&f, 0, sizeof(f));
+        f.rsp = SBASE + 0x100;
+        memset(stk, 0, sizeof(stk));
+        deny_from = ~0ull;
+        chk(dave_nt_args_from_frame(&f, DAVE_NT_MAX_ARGS, &mem, args)
+                == DAVE_FRAME_OK, "argc = DAVE_NT_MAX_ARGS entra");
+        chk(dave_nt_args_from_frame(&f, DAVE_NT_MAX_ARGS + 1, &mem, args)
+                == DAVE_FRAME_E_ARGC, "uno mas se rechaza · no se desborda out[]");
+        chk(dave_nt_args_from_frame(&f, 9, NULL, args) == DAVE_FRAME_E_ARG,
+            "sin acceso a memoria y con argc>4, se rechaza");
+        chk(dave_nt_args_from_frame(NULL, 4, &mem, args) == DAVE_FRAME_E_ARG,
+            "sin frame tampoco");
+    }
+
+    grp("8 · DE PUNTA A PUNTA · un `syscall` crudo imprime por la consola");
+    {
+        /* Esto es el camino que el goal pide entero, menos la capa de seL4:
+         * un binario que hace `syscall` con rax=8 para saltear los hooks de
+         * userland termina en la MISMA implementacion de NtWriteFile que
+         * habria alcanzado llamando a ntdll. */
+        dave_ht_init(&HT);
+        dave_prov_init(&PROV);
+        memset(&CON, 0, sizeof(CON));
+        CON.out = e2e_out; CON.obj_id = 0x1001; CON.cap = 0xC0FFEE;
+        memset(&CTX, 0, sizeof(CTX));
+        CTX.ht = &HT; CTX.con = &CON; CTX.prov = &PROV;
+        CTX.mem.read = e2e_read; CTX.mem.write = e2e_write;
+        CTX.pid = 11; CTX.tid = 11;
+        dave_io_register();
+        e2e_n = 0;
+
+        dave_handle_t h = 0;
+        chk(dave_io_console_open(&CTX, DAVE_GENERIC_WRITE, &h)
+                == DAVE_STATUS_SUCCESS, "la consola esta abierta");
+
+        static const char msg[] = "daVE via syscall crudo\n";
+        memcpy(e2e_mem + (E2E_BUF - E2E_BASE), msg, sizeof(msg) - 1);
+
+        uint64_t rsp = E2E_BASE + 0x800;
+        e2e_poke(rsp + 0x28, E2E_IOSB);          /* arg5 IoStatusBlock */
+        e2e_poke(rsp + 0x30, E2E_BUF);           /* arg6 Buffer */
+        e2e_poke(rsp + 0x38, sizeof(msg) - 1);   /* arg7 Length */
+        e2e_poke(rsp + 0x40, 0);                 /* arg8 ByteOffset */
+        e2e_poke(rsp + 0x48, 0);                 /* arg9 Key */
+
+        dave_nt_frame_t f; memset(&f, 0, sizeof(f));
+        f.rax = 8;            /* NtWriteFile en el build 26100 · del ntdll real */
+        f.r10 = h;            /* el HANDLE, en r10 y no en rcx */
+        f.rcx = 0x7FF600001234;
+        f.rsp = rsp; f.rip = 0x7FF600001230;
+
+        uint64_t out = 0;
+        chk(dave_nt_dispatch_frame(&CTX, 26100, &f, &CTX.mem, &out)
+                == DAVE_STATUS_SUCCESS, "despacha y devuelve SUCCESS");
+        chk(e2e_n == sizeof(msg) - 1 &&
+            memcmp(e2e_sink, msg, sizeof(msg) - 1) == 0,
+            "y el texto sale por la consola, exacto");
+
+        uint64_t info = 0;
+        memcpy(&info, e2e_mem + (E2E_IOSB - E2E_BASE) + 8, 8);
+        chk(info == sizeof(msg) - 1, "IoStatusBlock.Information correcto");
+
+        /* La misma llamada con el handle en rcx (como si se leyera el registro
+         * equivocado) tiene que FALLAR · es la comprobacion de que arriba no
+         * acerto por casualidad. */
+        e2e_n = 0;
+        f.r10 = f.rcx;
+        chk(dave_nt_dispatch_frame(&CTX, 26100, &f, &CTX.mem, &out)
+                == DAVE_STATUS_INVALID_HANDLE,
+            "con el RIP de retorno como handle, falla · r10 no daba igual");
+        chk(e2e_n == 0, "y no imprime nada");
+
+        /* Un numero que existe en Windows y daVE no modela NO se despacha. */
+        dave_nt_stats_reset();
+        f.r10 = h; f.rax = 0;    /* NtAccessCheck */
+        chk(dave_nt_dispatch_frame(&CTX, 26100, &f, &CTX.mem, &out)
+                == DAVE_NT_STATUS_INVALID_SYSCALL, "sin modelar → INVALID_SYSCALL");
+        chk(dave_nt_stats()->unmodeled_raw == 1, "contado, y con su nombre");
+
+        /* Un frame indecodificable no despacha · si despachara, NtWriteFile
+         * correria con argumentos que el proceso nunca paso. */
+        dave_nt_stats_reset();
+        e2e_n = 0;
+        f.rax = 8; f.rsp = 0;
+        chk(dave_nt_dispatch_frame(&CTX, 26100, &f, &CTX.mem, &out)
+                == DAVE_STATUS_ACCESS_VIOLATION, "frame invalido → ACCESS_VIOLATION");
+        chk(dave_nt_stats()->bad_frame == 1, "contado aparte");
+        chk(dave_nt_stats()->calls[DAVE_NT_IMPL] == 0,
+            "y la Nt* NO llego a ejecutarse");
+        chk(e2e_n == 0, "no imprimio nada");
+    }
+
+    printf("dave_frame_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
+    return fails ? 1 : 0;
+}

@@ -111,12 +111,18 @@ typedef struct {
     uint32_t unknown_build;     /* no hay tabla de numeros para ese build */
     uint32_t unmapped_raw;      /* el numero no existe en ese build */
     uint32_t unmodeled_raw;     /* existe en Windows y no esta en esta tabla */
+    uint32_t bad_frame;         /* el frame no se pudo decodificar en argumentos */
 } dave_nt_stats_t;
 
 /* El ultimo nombre de Windows que se resolvio y daVE no modela · es lo que
  * convierte "una cruda sin mapeo" en una entrada de hoja de ruta.  NULL si
  * todavia no paso ninguna. */
 const char *dave_nt_last_unmodeled(void);
+
+/* Un frame que no se pudo decodificar en argumentos.  Lo cuenta quien
+ * decodifica (dave/nt/frame.c) porque el contador vive con los demas: dos
+ * juegos de estadisticas del mismo despacho se separan. */
+void dave_nt_count_bad_frame(void);
 
 void dave_nt_stats_reset(void);
 const dave_nt_stats_t *dave_nt_stats(void);
@@ -175,5 +181,11 @@ uint32_t dave_nt_dispatch(void *ctx, uint16_t id, const uint64_t *args,
  * dave_nt_id_from_raw_syscall y cae en el mismo despachador. */
 uint32_t dave_nt_dispatch_raw(void *ctx, uint32_t build, uint32_t sysno,
                               const uint64_t *args, uint64_t *out);
+
+/* El rechazo de una syscall cruda · traza el MOTIVO y devuelve INVALID_SYSCALL.
+ * Publica porque la usan los dos caminos de entrada (numero suelto y frame
+ * completo); tenerla copiada en cada uno seria el defecto de siempre. */
+uint32_t dave_nt_reject_raw(uint32_t build, uint32_t sysno,
+                            const uint64_t *args);
 
 #endif /* DAVE_NT_TABLE_H */
