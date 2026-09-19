@@ -5,6 +5,7 @@
  * la nota de nt_table.h sobre por que los numeros de syscall no se inventan.
  */
 #include "nt_table.h"
+#include "nt_syscalls.h"
 #include <string.h>
 
 #define E(nm, ac, st, hk)  { 0, nm, (ac), (st), (hk) }
@@ -119,6 +120,23 @@ static dave_nt_entry_t g_tbl[] = {
     E("NtQuerySystemInformation",  4, DAVE_NT_STUB, DAVE_HOOK_SYSINFO),
     E("NtSetSystemInformation",    3, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtQueryPerformanceCounter", 2, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+
+    /* LAS DOS QUE NO SON SYSCALLS EN x64.
+     *
+     * Estan exportadas por ntdll, pero su implementacion es un `jmp` a codigo
+     * de USUARIO que lee KUSER_SHARED_DATA.  No hay transicion al kernel, asi
+     * que un hook sobre estas entradas NO SE APLICA cuando el binario llama a
+     * GetTickCount() o lee la pagina el mismo — que es lo que hace cualquier
+     * packer.  Decodificado de ntdll 10.0.26100.9444, no supuesto:
+     *
+     *   NtGetTickCount     mov ecx,0x7FFE0320 · mov rcx,[rcx]
+     *                      mov eax,[0x7FFE0004] · imul · shr 24 · ret
+     *   NtQuerySystemTime  mov rax,[0x7FFE0014] · mov [rcx],rax · ret
+     *
+     * Se quedan en la tabla porque la ntdll que daVE provee SI puede rutearlas
+     * por aca, y porque una entrada ausente se pierde como ruido.  Pero el
+     * hook de verdad para la categoria TIMING es la pagina, y eso es un
+     * requisito del Hito 5 · ver docs/dave-findings.md. */
     E("NtQuerySystemTime",         1, DAVE_NT_STUB, DAVE_HOOK_TIMING),
     E("NtGetTickCount",            0, DAVE_NT_STUB, DAVE_HOOK_TIMING),
 
@@ -180,18 +198,36 @@ const dave_nt_entry_t *dave_nt_by_name(const char *name)
     return NULL;
 }
 
+static const char *g_last_unmodeled;
+
+const char *dave_nt_last_unmodeled(void) { return g_last_unmodeled; }
+
 uint16_t dave_nt_id_from_raw_syscall(uint32_t build, uint32_t sysno)
 {
-    (void)build; (void)sysno;
-    /* VACIA A PROPOSITO · ver la nota de nt_table.h.
-     *
-     * Rellenarla de memoria haria que daVE despache la funcion EQUIVOCADA para
-     * una muestra que usa syscalls crudas —la tecnica exacta que se usa para
-     * saltear hooks de userland— y eso no se nota: se analiza mal.  Hasta que
-     * los numeros salgan de un sistema real o de un volcado de ntdll, una
-     * syscall cruda se cuenta y se rechaza. */
-    g_stats.unmapped_raw++;
-    return DAVE_NT_ID_NONE;
+    /* Los numeros vienen de un ntdll REAL · ver nt_syscalls.h.  Los tres
+     * desenlaces se cuentan por separado porque son tres hechos distintos y
+     * fundirlos perderia justo el util. */
+    if (!dave_syscalls_for_build(build)) {
+        g_stats.unknown_build++;
+        return DAVE_NT_ID_NONE;
+    }
+    const char *name = dave_nt_raw_syscall_name(build, sysno);
+    if (!name) {
+        /* El numero no existe en ESE build · o la muestra esta probando la
+         * superficie, o trae numeros de otra version de Windows.  Las dos
+         * cosas son señales, no ruido. */
+        g_stats.unmapped_raw++;
+        return DAVE_NT_ID_NONE;
+    }
+    const dave_nt_entry_t *e = dave_nt_by_name(name);
+    if (!e) {
+        /* Existe en Windows y daVE no la modela.  Se sabe QUE pidio, que es
+         * una entrada de hoja de ruta y no un "fallo generico". */
+        g_stats.unmodeled_raw++;
+        g_last_unmodeled = name;
+        return DAVE_NT_ID_NONE;
+    }
+    return e->id;
 }
 
 void dave_nt_stats_reset(void) { memset(&g_stats, 0, sizeof(g_stats)); }
@@ -275,10 +311,20 @@ uint32_t dave_nt_dispatch_raw(void *ctx, uint32_t build, uint32_t sysno,
 {
     uint16_t id = dave_nt_id_from_raw_syscall(build, sysno);
     if (id == DAVE_NT_ID_NONE) {
-        /* El contador ya subio dentro de id_from_raw_syscall.  Se traza igual:
-         * una syscall cruda sin mapeo es la firma de una muestra que evita los
-         * hooks de userland, y perderla es perder el caso que mas importa. */
-        if (g_trace) g_trace(g_sink, 0, 0, "(syscall cruda sin mapeo)", args,
+        /* El contador ya subio dentro de id_from_raw_syscall.  Se traza igual
+         * —una syscall cruda es la firma de una muestra que evita los hooks de
+         * userland, y perderla es perder el caso que mas importa— y la traza
+         * DICE CUAL de los tres desenlaces fue.  "No se pudo" a secas obligaria
+         * a adivinar si la muestra trae numeros de otra version o si pidio algo
+         * que daVE todavia no modela. */
+        const char *why;
+        if (!dave_syscalls_for_build(build))
+            why = "(cruda · build sin tabla de numeros)";
+        else if (!dave_nt_raw_syscall_name(build, sysno))
+            why = "(cruda · el numero no existe en ese build)";
+        else
+            why = dave_nt_last_unmodeled();   /* existe en Windows · sin modelar */
+        if (g_trace) g_trace(g_sink, 0, 0, why, args,
                              DAVE_NT_STATUS_INVALID_SYSCALL);
         return DAVE_NT_STATUS_INVALID_SYSCALL;
     }

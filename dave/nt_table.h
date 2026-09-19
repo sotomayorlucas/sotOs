@@ -92,11 +92,11 @@ const dave_nt_entry_t *dave_nt_by_name(const char *name);
  * Devuelve el ID interno para un numero de syscall crudo, o 0xFFFF si ese
  * numero no esta mapeado para ese build.
  *
- * NO VERIFICADA todavia · ver dave/nt_syscalls_win10_22h2.c.  Mientras la
- * tabla este vacia, una syscall cruda se cuenta y se rechaza con
- * STATUS_INVALID_SYSCALL en vez de despachar a ciegas.  Despachar con numeros
- * inventados haria que una muestra que evita los hooks de userland ejecute la
- * funcion equivocada, y eso no se nota: se analiza mal. */
+ * Los numeros salen de un ntdll.dll REAL, extraidos por
+ * tools/dave-extract-syscalls.py, y cada tabla lleva su version y su sha256 ·
+ * ver dave/nt_syscalls.h.  Despachar con numeros inventados haria que una
+ * muestra que evita los hooks de userland ejecute la funcion equivocada, y eso
+ * no se nota: se analiza mal. */
 #define DAVE_NT_ID_NONE  ((uint16_t)0xFFFF)
 uint16_t dave_nt_id_from_raw_syscall(uint32_t build, uint32_t sysno);
 
@@ -105,8 +105,18 @@ typedef struct {
     uint32_t calls[4];          /* por dave_nt_status_t */
     uint32_t not_implemented;   /* llamadas a STUB · cada una se loguea */
     uint32_t unknown_id;        /* ID interno inexistente */
-    uint32_t unmapped_raw;      /* syscall cruda sin mapeo para ese build */
+    /* TRES resultados distintos para una syscall cruda · ver nt_syscalls.h.
+     * Fundirlos en "no se pudo" perderia lo unico util: si la muestra trae
+     * numeros de otra version, o si pidio algo que existe y daVE no modela. */
+    uint32_t unknown_build;     /* no hay tabla de numeros para ese build */
+    uint32_t unmapped_raw;      /* el numero no existe en ese build */
+    uint32_t unmodeled_raw;     /* existe en Windows y no esta en esta tabla */
 } dave_nt_stats_t;
+
+/* El ultimo nombre de Windows que se resolvio y daVE no modela · es lo que
+ * convierte "una cruda sin mapeo" en una entrada de hoja de ruta.  NULL si
+ * todavia no paso ninguna. */
+const char *dave_nt_last_unmodeled(void);
 
 void dave_nt_stats_reset(void);
 const dave_nt_stats_t *dave_nt_stats(void);

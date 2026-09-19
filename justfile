@@ -967,7 +967,7 @@ tlc-dave:
 # nadie lo cuente a mano.  Verificado con filo: un stub que devuelve exito tira
 # 3 comprobaciones; no trazar la entrada, 3; no aplicar el hook, 4.
 test-dave-nt:
-    cc -O1 -Wall -o /tmp/dave_nt_unit src/test/dave_nt_unit/dave_nt_unit.c dave/nt_table.c
+    cc -O1 -Wall -o /tmp/dave_nt_unit src/test/dave_nt_unit/dave_nt_unit.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c
     /tmp/dave_nt_unit
 
 # daVE · la cadena de deception · F_0 tiene que ser IDENTIDAD EXACTA.
@@ -981,7 +981,7 @@ test-dave-nt:
 # invertir el orden de composicion, 2; contar "mintio" sin haber cambiado
 # nada, 2; congelar el reloj, 3.
 test-dave-policy:
-    cc -O1 -Wall -o /tmp/dave_policy_unit src/test/dave_policy_unit/dave_policy_unit.c dave/deception/policy.c dave/nt_table.c
+    cc -O1 -Wall -o /tmp/dave_policy_unit src/test/dave_policy_unit/dave_policy_unit.c dave/deception/policy.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c
     /tmp/dave_policy_unit
 
 # daVE · el exportador de procedencia · que el grafo NO MIENTA.
@@ -995,7 +995,7 @@ test-dave-policy:
 # ranura.  Verificado con filo: quitar la generacion tira 2 comprobaciones, no
 # contar los descartes 2, no marcar un conjunto truncado 2, no asignar seq 6.
 test-dave-prov:
-    cc -O1 -Wall -o /tmp/dave_prov_unit src/test/dave_prov_unit/dave_prov_unit.c dave/telemetry/prov.c dave/nt_table.c
+    cc -O1 -Wall -o /tmp/dave_prov_unit src/test/dave_prov_unit/dave_prov_unit.c dave/telemetry/prov.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c
     /tmp/dave_prov_unit
 
 # Los cinco tests de host de daVE, de una.
@@ -1016,7 +1016,7 @@ test-dave-map:
 # un duplicado recortado no recupera los derechos del origen, y lo que no esta
 # implementado (Event, APC) lo DICE en vez de ignorarlo y devolver exito.
 test-dave-io:
-    cc -O1 -Wall -o /tmp/dave_io_unit src/test/dave_io_unit/dave_io_unit.c dave/nt/io.c dave/nt_table.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -o /tmp/dave_io_unit src/test/dave_io_unit/dave_io_unit.c dave/nt/io.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_io_unit
 
 # daVE · ORACULO de la columna argc · compara la tabla Nt* contra los

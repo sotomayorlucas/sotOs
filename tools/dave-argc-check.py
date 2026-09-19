@@ -67,6 +67,46 @@ def protos():
             out.setdefault(name, set()).add(n)
     return out, found
 
+# Exportadas por ntdll pero SIN `syscall` en x64: son `jmp` a codigo de usuario
+# que lee KUSER_SHARED_DATA.  No es un error de la tabla de daVE — es un hecho
+# de Windows, y esta aca con su motivo para que nadie lo "arregle" borrando las
+# entradas ni lo tape agregandolas a una tabla de numeros que no existen.
+# Decodificado de ntdll 10.0.26100.9444 · ver docs/dave-findings.md.
+NO_SYSCALL_X64 = {
+    "NtGetTickCount":    "lee KUSER_SHARED_DATA 0x7FFE0320/0x7FFE0004 en usuario",
+    "NtQuerySystemTime": "lee KUSER_SHARED_DATA 0x7FFE0014 en usuario",
+}
+
+def real_syscall_names():
+    """Los nombres que SI son syscalls, segun las tablas generadas."""
+    names = set()
+    d = os.path.join(os.path.dirname(__file__), "..", "dave")
+    for f in os.listdir(d):
+        if f.startswith("nt_syscalls_") and f.endswith(".c"):
+            names |= set(re.findall(r'"(Nt\w+)"', open(os.path.join(d, f)).read()))
+    return names
+
+def check_names(ent):
+    """Un nombre de la tabla que no existe en ningun ntdll real es inventado.
+
+    Es la otra mitad del oraculo: argc verifica la FORMA de la llamada y esto
+    verifica que la llamada EXISTA.  Un nombre inventado no falla nunca — la
+    entrada simplemente no se usa — y por eso puede quedarse años."""
+    real = real_syscall_names()
+    if not real:
+        print("  (sin tablas de syscalls generadas · nombres SIN VERIFICAR)")
+        return 0
+    unknown = [n for n, _ in ent if n not in real and n not in NO_SYSCALL_X64]
+    known_ns = [n for n, _ in ent if n in NO_SYSCALL_X64]
+    print(f"  nombres · {len(ent) - len(unknown) - len(known_ns)} son syscalls reales · "
+          f"{len(known_ns)} exportadas sin syscall (esperadas) · "
+          f"{len(unknown)} NO aparecen en ningun ntdll")
+    for n in known_ns:
+        print(f"    sin syscall · {n}: {NO_SYSCALL_X64[n]}")
+    for n in unknown:
+        print(f"    DESCONOCIDA · {n}: no existe en ningun ntdll extraido")
+    return 1 if unknown else 0
+
 def main():
     p, nh = protos()
     if nh == 0:
@@ -90,13 +130,14 @@ def main():
         print(f"  DIVERGE · {name}: tabla={ac} cabecera={hdr}")
 
     print(f"dave-argc-check · {len(ent)} entradas · "
-          f"{len(ok)} verificadas contra cabeceras de Microsoft · "
+          f"{len(ok)} argc verificados contra cabeceras de Microsoft · "
           f"{len(bad)} divergen · {len(miss)} sin prototipo publico")
+    rc_names = check_names(ent)
     if miss:
         print("  sin prototipo (NO son 'correctas', son NO VERIFICADAS):")
         for i in range(0, len(miss), 4):
             print("    " + "  ".join(f"{m:<34}" for m in miss[i:i+4]).rstrip())
-    return 1 if bad else 0
+    return 1 if (bad or rc_names) else 0
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -13,6 +13,7 @@
  * "NtClose" no responde "cuanto falta".
  */
 #include "../../../dave/nt_table.h"
+#include "../../../dave/nt_syscalls.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -183,19 +184,74 @@ int main(void)
             "el ID 0 tampoco existe");
     }
 
-    grp("9 · una syscall CRUDA sin mapeo se rechaza, no se despacha a ciegas");
-    dave_nt_stats_reset();
+    grp("9 · una syscall CRUDA cae en la MISMA tabla · y los tres desenlaces se separan");
     {
         uint64_t out = 0;
-        /* Los numeros de syscall cambian por build · la tabla esta vacia a
-         * proposito.  Despachar con numeros inventados haria que una muestra
-         * que evita los hooks de userland ejecute la funcion EQUIVOCADA, y eso
-         * no se nota: se analiza mal. */
-        chk(dave_nt_dispatch_raw(NULL, 22621, 0x0018, NULL, &out)
-            == DAVE_NT_STATUS_INVALID_SYSCALL, "syscall cruda → INVALID_SYSCALL");
-        chk(dave_nt_stats()->unmapped_raw == 1, "contada como no mapeada");
+        const dave_syscall_build_t *b = dave_syscalls_for_build(26100);
+        chk(b != NULL, "hay tabla para el build 26100");
+        chk(b && b->n > 400, "extraida de un ntdll real · cientos de stubs");
+        chk(b && b->sha256 && b->sha256[0],
+            "y lleva el sha256 del archivo de origen · un numero sin procedencia "
+            "no se puede auditar");
+
+        /* NtWriteFile es el numero 8 en 26100.  Sale del ntdll del disco, no
+         * de la memoria de nadie: ver tools/dave-extract-syscalls.py. */
+        chk(dave_nt_raw_syscall_name(26100, 8) &&
+            strcmp(dave_nt_raw_syscall_name(26100, 8), "NtWriteFile") == 0,
+            "el numero 8 es NtWriteFile en ese build");
+        chk(dave_nt_id_from_raw_syscall(26100, 8) ==
+            dave_nt_by_name("NtWriteFile")->id,
+            "y una cruda llega al MISMO ID interno que usa ntdll · un solo camino");
+
+        dave_nt_stats_reset();
+        chk(dave_nt_dispatch_raw(NULL, 26100, 8, NULL, &out)
+            == DAVE_NT_STATUS_NOT_IMPLEMENTED,
+            "despacha de verdad · responde lo que responderia por el otro camino");
+        chk(dave_nt_stats()->not_implemented == 1, "contada como stub, no como cruda");
+
+        /* Desenlace 1 · no hay tabla para ese build. */
+        dave_nt_stats_reset();
+        chk(dave_nt_dispatch_raw(NULL, 22621, 8, NULL, &out)
+            == DAVE_NT_STATUS_INVALID_SYSCALL,
+            "un build sin tabla NO se despacha con los numeros de otro");
+        chk(dave_nt_stats()->unknown_build == 1, "contado como build desconocido");
+        chk(dave_nt_stats()->unmapped_raw == 0,
+            "y no se confunde con un numero inexistente · son hechos distintos");
+
+        /* Desenlace 2 · el numero no existe en ese build. */
+        dave_nt_stats_reset();
+        chk(dave_nt_dispatch_raw(NULL, 26100, 60000, NULL, &out)
+            == DAVE_NT_STATUS_INVALID_SYSCALL, "numero inexistente → INVALID_SYSCALL");
+        chk(dave_nt_stats()->unmapped_raw == 1, "contado como no mapeado");
+
+        /* Desenlace 3 · existe en Windows y daVE no la modela.  Se sabe QUE
+         * pidio, que es una entrada de hoja de ruta y no un fallo generico. */
+        dave_nt_stats_reset();
+        chk(dave_nt_dispatch_raw(NULL, 26100, 0, NULL, &out)
+            == DAVE_NT_STATUS_INVALID_SYSCALL, "sin modelar → INVALID_SYSCALL");
+        chk(dave_nt_stats()->unmodeled_raw == 1, "contado aparte");
+        chk(dave_nt_last_unmodeled() &&
+            strcmp(dave_nt_last_unmodeled(), "NtAccessCheck") == 0,
+            "y se sabe QUE pidio · NtAccessCheck");
         chk(dave_nt_stats()->not_implemented == 0,
-            "y NO se confunde con una Nt* sin implementar · son cosas distintas");
+            "nada de esto se confunde con una Nt* declarada sin implementar");
+    }
+    {
+        /* El registro de builds no puede mentir sobre que build es cada tabla:
+         * un indice que no coincide con el contenido despacha con la tabla
+         * equivocada, y eso no se nota. */
+        size_t n = 0;
+        const dave_syscall_build_t *const *bs = dave_syscall_builds(&n);
+        chk(n >= 1, "hay al menos un build registrado");
+        int coherent = 1, sorted_rows = 1;
+        for (size_t i = 0; i < n; ++i) {
+            if (dave_syscalls_for_build(bs[i]->build) != bs[i]) coherent = 0;
+            for (size_t j = 1; j < bs[i]->n; ++j)
+                if (bs[i]->rows[j].sysno <= bs[i]->rows[j-1].sysno) sorted_rows = 0;
+        }
+        chk(coherent, "cada tabla se encuentra por SU propio build");
+        chk(sorted_rows,
+            "y las filas estan ordenadas · la busqueda binaria lo da por hecho");
     }
 
     grp("10 · los argc declarados coinciden con la firma real de NT");
