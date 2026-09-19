@@ -4577,3 +4577,50 @@ ventana en el primer intento — la explicación era casualidad, no el bucle.
 Lo que sí ayuda: **separar la construcción de la imagen de la medición**. Un
 intento muerto tira ~1 minuto de arranque en vez de ~10 de `build-full`, y el
 `mtime` de la imagen dice si quedó intacta para reusarla.
+
+---
+
+## fr62 · 622 de 624
+
+| corrida | comparables | coinciden | divergen | sin reportar |
+|---|---|---|---|---|
+| fr44 (inicio de la sesión) | 625 | 500 | 115 | 0 |
+| fr60 | 624 | 619 | 5 | 0 |
+| fr61 | 624 | **611** | **13** | 0 |
+| **fr62** | **624** | **622** | **2** | **0** |
+
+`capinv`: `alloc=27 release=27 check=26 · invoke-dead=0 double-free=0 orphan=0`.
+
+### fr61 fue una caída, y vale más que varias subidas
+
+De 619 a 611. Dos familias rotas, las dos por mí, y ninguna visible en las
+sondas angostas que venía usando.
+
+**Mi error de método:** medía **lo que arreglaba, no lo que podía romper**.
+`FcntlLockTest*` no estuvo en ningún filtro. Y `SymlinkTest*` **no matchea**
+`AbsAndRelTarget/ParamSymlinkTest.*`, porque gtest filtra sobre el nombre
+completo — así que la sonda decía 137/137 mientras dos casos se caían justo
+afuera del patrón.
+
+Lo que destapó:
+
+- **`brk_mapped_top` viajaba al hijo sin sus páginas.** `*child = *parent`
+  copia el estado entero; `fork` copia páginas sólo hasta `brk_top`. El hijo
+  creía tener mapeado un tramo que nunca recibió y su siguiente crecimiento de
+  heap lo *salteaba*. Lo introduje yo al separar `brk_top` de `brk_mapped_top`,
+  y **fr60 lo dejó pasar por suerte**: ningún test antes de `FcntlLockTest`
+  achicó y volvió a crecer el heap antes de forkear.
+- **Dos `ParamSymlinkTest` pasaban por accidente.** El truncamiento interno del
+  expansor —el defecto grave que arreglé— los hacía dar la vuelta hasta los 40
+  saltos. Al dejar de truncar, la expansión desborda de verdad. Un caso que
+  pasa *por* un bug no estaba pasando.
+
+La lección operativa: **una sonda angosta no es una medición, es una hipótesis.**
+Sólo la corrida completa distingue "lo arreglé" de "lo moví de lugar".
+
+### Los 2 que quedan
+
+| qué | estado |
+|---|---|
+| `TruncateTest.TruncateNonWriteable` | **fuera de alcance por arquitectura** · necesita `unshare` y user namespaces, que sotOS no implementa por decisión (ver el ALCANCE Docker del goal). No es deuda técnica. |
+| `MMapTest.ExceedLimitAS` | único pendiente real · la aplicación de `RLIMIT_AS` está desactivada desde fr43 con la evidencia escrita en `lucas_as_would_exceed` |
