@@ -4167,3 +4167,66 @@ ese subsistema, no de un parche.
 | 10 | caché de páginas por inodo (`ReadSharedConsistent*`, `*Truncate*`) |
 | 5 | señales síncronas a un manejador del guest · `NoProtExecDeath` además necesita NX por página, que seL4 en x86_64 no expone por `VMAttributes` |
 | 12 | singles con regla propia (ELOOP en cadenas de symlinks, `/proc/self` como symlink, `PartialBuffer` de getdents, `ftruncate` a 2^63−1 sobre memfd, atime al seguir un symlink, …) |
+
+
+---
+
+## fr56 · 600 de 624 · 500 → 600 en la sesión
+
+| corrida | comparables | coinciden | divergen |
+|---|---|---|---|
+| fr44 (inicio de la sesión) | 625 | 500 | 115 |
+| fr55 | 624 | 597 | 27 |
+| **fr56** | **624** | **600** | **24** |
+
+`capinv`: cero violaciones. Smoke 41/12, diff vacío.
+
+### Tres agujeros que no eran casos de test
+
+**Un agujero de archivo devolvía bytes de otro archivo.** El almacén recicla
+bloques y el que sale del asignador trae el contenido anterior, así que un
+`pwrite` en el offset 100 sobre un archivo vacío dejaba los primeros 100 bytes
+con datos ajenos en vez de ceros. No es una diferencia de semántica: es
+contenido de otro archivo saliendo por un agujero, en un sistema cuyo trabajo
+es contener procesos.
+
+**Leer también es acceder.** `copy_to_client` ya respetaba las páginas que el
+cliente marcó inaccesibles; `copy_from_client` no. orch se negaba a *escribir*
+en una página `PROT_NONE` pero la *leía* sin problema — y como lee por su
+propio mapeo del frame, la protección del guest no lo frena solo.
+
+**`PROT_NONE` se aplica desmapeando.** x86 no tiene una codificación de PTE que
+diga "presente pero inaccesible": mapear con `seL4_NoRights` deja la página
+legible. Es el mismo error que ya estaba en el camino de `mmap` y que allí se
+había arreglado igual — el segundo lugar donde la misma creencia falsa estaba
+escrita.
+
+### `preadv` / `pwritev` y la escritura parcial
+
+No existían. Y la escritura parcial es parte del contrato: si un iovec entra a
+medias porque su segunda mitad cae en memoria inaccesible, `write(2)` devuelve
+lo que **sí** escribió y no un error, porque el que llama tiene que poder
+reintentar desde ahí. Por eso el bucle va de a páginas y corta en la primera
+que falla, en vez de pasarle el iovec entero a `pwrite` y perder lo que había
+entrado.
+
+### Un socket tiene `stat`
+
+`fstat` sobre un AF_UNIX caía al `default` del switch y contestaba EBADF: el
+descriptor existía para leer y escribir pero no para preguntarle **qué era**.
+
+### El gate pedía dos picos de memoria donde alcanzaba con uno
+
+Tres corridas completas murieron por OOM del host. Medido: el piso de la VM son
+**3072 MiB** (con 2560 no llega al shell ni con 600 s de presupuesto), y el gate
+corre **la referencia del host** —un segundo proceso gtest completo— antes de
+QEMU. `SOTOS_ORACLE_REUSE_HOST=1` reutiliza la referencia ya calculada para el
+mismo filtro y binario, y con eso la corrida sobrevive.
+
+### Los 24 que quedan
+
+| cuántos | qué hace falta |
+|---|---|
+| 10 | caché de páginas por inodo (`ReadSharedConsistent*`, `*Truncate*`) |
+| 5 | señales síncronas a un manejador del guest · `NoProtExecDeath` además necesita NX por página, que seL4 en x86_64 no expone por `VMAttributes` |
+| 9 | singles (ELOOP en cadenas de symlinks, `/proc/self` como symlink, `PartialBuffer` de getdents, `ftruncate` a 2^63−1 sobre memfd, atime al seguir un symlink, `unshare` para `TruncateNonWriteable`) |
