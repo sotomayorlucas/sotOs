@@ -804,6 +804,19 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
             return 1;
         }
+        /* Dentro del archivo, pero sin frame: la pagina la desmapeo un truncado
+         * y el archivo volvio a crecer.  El mapeo sobrevive al truncado — es el
+         * CONTENIDO el que cambia— asi que la pagina vuelve, sembrada desde el
+         * archivo.  Va ANTES del camino de reservas porque un mmap de archivo
+         * ansioso no deja una lucas_resv_region detras y aquel no la
+         * reconoceria.  (MMapFileTest.*TruncateDownThenUp.) */
+        {
+            extern int lucas_fmap_reback_on_fault(lucas_state_t *, uintptr_t);
+            if (lucas_fmap_reback_on_fault(st, (uintptr_t)mr1)) {
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                return 0;
+            }
+        }
         /* El prot sale de LA RESERVA, no de una constante.  Antes esta linea
          * pasaba READ|WRITE fijo, que es inventarse el permiso: una reserva
          * PROT_NONE quedaba accesible al primer toque. */

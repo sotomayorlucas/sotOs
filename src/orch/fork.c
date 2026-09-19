@@ -771,6 +771,15 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     }
     orch_set_vspace_owner(NULL);   /* child bookkeeping done */
 
+    /* Las copias ya estan hechas · recien AHORA se puede desprender en el hijo
+     * lo que quedo mas alla del fin de un archivo mapeado.  Antes de este punto
+     * el hijo no tiene las paginas y desprenderlas no desprende nada · ver
+     * lucas_fmap_redetach_after_fork.  Sin esto, un hijo que lee un mapeo
+     * truncado leia los datos viejos donde Linux le manda SIGBUS
+     * (MMapFileTest.{Read,Write}SharedTruncateSIGBUS). */
+    { extern void lucas_fmap_redetach_after_fork(lucas_state_t *);
+      lucas_fmap_redetach_after_fork(child); }
+
     /* --- Step 5: lucas_client_setup for child ---
      * Mints a badged copy of the shared fault EP (badge = child->slot_index+1),
      * installs it in child's CNode, allocates IPC buffer, TCB, configures.

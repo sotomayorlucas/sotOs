@@ -538,6 +538,14 @@ typedef struct {
      * pid -> estado.  La entrada se limpia en lucas_fmap_release_owner, asi que
      * el puntero no sobrevive a la caja que lo puso. */
     lucas_state_t     *owner;
+    /* Con que permisos se mapeo · hace falta para volver a mapear una pagina
+     * que se desmapeo al truncar y despues volvio a existir. */
+    int                prot;
+    /* Desde que byte de ARCHIVO hay paginas desprendidas por un truncado.
+     * UINT64_MAX = ninguna.  No alcanza con "no tiene frame": el frame sigue
+     * en la contabilidad del vspace a proposito (es lo que permite volver a
+     * mapearlo), asi que hace falta decir aparte que esta desprendido. */
+    uint64_t           detached_from;
 } lucas_file_map_t;
 static lucas_file_map_t g_file_maps[LUCAS_MAX_FILE_MAPS];
 
@@ -576,7 +584,7 @@ static int fmap_shared_elsewhere(int inode, int my_pid)
 
 static int fmap_track(lucas_state_t *st, int inode, int shared_wr,
                       uintptr_t vstart, uintptr_t vend, uint64_t file_off,
-                      const vfs_mount_t *mount, void *handle)
+                      const vfs_mount_t *mount, void *handle, int prot)
 {
     for (int i = 0; i < LUCAS_MAX_FILE_MAPS; ++i) {
         if (g_file_maps[i].in_use) continue;
@@ -584,7 +592,7 @@ static int fmap_track(lucas_state_t *st, int inode, int shared_wr,
             .in_use = 1, .owner_pid = (int)st->synthetic_pid, .inode = inode,
             .shared_wr = shared_wr, .vstart = vstart, .vend = vend,
             .file_off = file_off, .mount = mount, .handle = handle,
-            .owner = st };
+            .owner = st, .prot = prot, .detached_from = UINT64_MAX };
         return 0;
     }
     return -1;   /* tabla llena · el llamador decide */
@@ -641,14 +649,47 @@ void lucas_fmap_release_owner(lucas_state_t *st)
  *
  * En Linux el hijo hereda el mapeo entero, compartido incluido; aca alcanza
  * con que herede el REGISTRO, porque las paginas ya se las copio fork. */
+static void fmap_reseed_range(lucas_file_map_t *r, uintptr_t va_start,
+                              uintptr_t va_end);   /* definida mas abajo */
+
+/* Despues de que fork COPIO las paginas · vuelve a desprender en el hijo todo
+ * lo que este mas alla del fin del archivo.
+ *
+ * Va aparte de lucas_fmap_inherit y DESPUES de las copias por una razon de
+ * orden: el inherit corre antes de copy_region, cuando el hijo todavia no
+ * tiene las paginas, asi que desprenderlas ahi no desprende nada — y la copia
+ * posterior las mapea igual.  Se vio midiendo: el arreglo "obvio" quedo neutro
+ * dos corridas seguidas porque atendia el hecho correcto en el momento
+ * equivocado.
+ *
+ * Consulta el tamaño VIVO del archivo, no la marca del padre: si el archivo
+ * cambio entre medio, la verdad es el archivo. */
+void lucas_fmap_redetach_after_fork(lucas_state_t *child)
+{
+    if (!child) return;
+    for (int i = 0; i < LUCAS_MAX_FILE_MAPS; ++i) {
+        lucas_file_map_t *r = &g_file_maps[i];
+        if (!r->in_use || r->owner != child) continue;
+        const int64_t fsize = fmap_size(r);
+        if (fsize < 0) continue;
+        const uint64_t eof_pg = (uint64_t)((fsize + 4095) & ~(int64_t)4095);
+        if (r->file_off + (r->vend - r->vstart) <= eof_pg) continue;  /* nada detras del fin */
+        uintptr_t lo = (eof_pg > r->file_off)
+                     ? r->vstart + (uintptr_t)(eof_pg - r->file_off)
+                     : r->vstart;
+        fmap_reseed_range(r, lo & ~4095UL, r->vend);
+    }
+}
+
 void lucas_fmap_inherit(lucas_state_t *parent, lucas_state_t *child)
 {
     if (!parent || !child) return;
     for (int i = 0; i < LUCAS_MAX_FILE_MAPS; ++i) {
         const lucas_file_map_t *r = &g_file_maps[i];
         if (!r->in_use || r->owner_pid != (int)parent->synthetic_pid) continue;
-        (void)fmap_track(child, r->inode, r->shared_wr, r->vstart, r->vend,
-                         r->file_off, r->mount, r->handle);
+        if (fmap_track(child, r->inode, r->shared_wr, r->vstart, r->vend,
+                       r->file_off, r->mount, r->handle, r->prot) != 0) continue;
+
     }
 }
 
@@ -696,6 +737,32 @@ static void fmap_reseed_range(lucas_file_map_t *r, uintptr_t va_start,
             continue;
 
         const uint64_t foff = r->file_off + (uint64_t)(va - r->vstart);
+
+        /* Una pagina ENTERAMENTE mas alla del fin no se re-siembra con ceros:
+         * se DESMAPEA.  Mas alla del fin de un archivo mapeado Linux no da
+         * ceros, da SIGBUS — y una señal solo puede salir de un fault, asi que
+         * la pagina tiene que dejar de estar.  El fault posterior lo atiende
+         * lucas_fmap_is_beyond_eof (fault_loop.c), que consulta el tamaño VIVO
+         * del archivo; si para entonces el archivo volvio a crecer, lo atiende
+         * lucas_fmap_reback_on_fault y la pagina vuelve.
+         * (MMapFileTest.{Read,Write}SharedTruncateSIGBUS.) */
+        if (foff >= (uint64_t)((fsize + 4095) & ~(int64_t)4095)) {
+            seL4_CPtr cap = vspace_get_cap(&own->client_vspace_abs, (void *)va);
+            if (lucas_is_real_frame(cap)) {
+                /* Se DESPRENDE, no se libera · el mismo idioma que mprotect
+                 * PROT_NONE (handlers_proc.c): sacarle el bit de presente sin
+                 * sacarlo de la contabilidad del vspace, que es justo lo que
+                 * permite volver a mapearlo si el archivo vuelve a crecer.
+                 * Soltar el frame y volver a reservar el rango NO funciona: la
+                 * reserva del mmap original sigue viva y reservarlo de nuevo da
+                 * "Range not available" — el mismo defecto que se acaba de
+                 * arreglar en brk. */
+                (void)seL4_X86_Page_Unmap(cap);
+                if (foff < r->detached_from) r->detached_from = foff;
+            }
+            continue;
+        }
+
         memset(buf, 0, sizeof(buf));
         if ((int64_t)foff < fsize) {
             size_t want = 4096;
@@ -758,6 +825,53 @@ void lucas_fmap_invalidate_truncate(int inode, uint64_t new_size)
     int n = fmap_invalidations_truncate(flat, LUCAS_MAX_FILE_MAPS, inode,
                                         new_size, -1, out, LUCAS_MAX_FILE_MAPS);
     if (n > 0) fmap_apply(out, n, inode);
+}
+
+/* Una pagina de un mapeo de archivo que se quedo SIN FRAME (la desmapeo el
+ * truncado de arriba) y que hoy vuelve a caer dentro del archivo.
+ *
+ * Sin esto, truncar para abajo y despues para arriba deja al programa con un
+ * SIGSEGV en una pagina que en Linux es legible — el mapeo sobrevive al
+ * truncado, es el CONTENIDO el que cambia.  El camino de reserva de lucas
+ * (lucas_mmap_commit_on_fault) no sirve: un mmap de archivo ansioso no deja
+ * una lucas_resv_region detras, asi que la pagina no es "reservada" para el.
+ *
+ * Devuelve 1 si respaldo la pagina (el fault esta atendido), 0 si no era suya.
+ * El llamador ya descarto el caso "mas alla del fin" · ese es SIGBUS. */
+int lucas_fmap_reback_on_fault(lucas_state_t *st, uintptr_t va)
+{
+    if (!st) return 0;
+    va &= ~0xFFFUL;
+    for (int i = 0; i < LUCAS_MAX_FILE_MAPS; ++i) {
+        lucas_file_map_t *r = &g_file_maps[i];
+        if (!r->in_use || r->owner != st) continue;
+        if (va < r->vstart || va >= r->vend) continue;
+        if (r->detached_from == UINT64_MAX) return 0;   /* nada desprendido aca */
+
+        const uint64_t foff = r->file_off + (uint64_t)(va - r->vstart);
+        if (foff < r->detached_from) return 0;          /* esta pagina no la desprendimos */
+
+        const int64_t fsize = fmap_size(r);
+        if (fsize < 0) return 0;
+        if (foff >= (uint64_t)((fsize + 4095) & ~(int64_t)4095))
+            return 0;                                   /* sigue mas alla del fin · es SIGBUS */
+
+        seL4_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
+        if (!lucas_is_real_frame(cap)) return 0;        /* no hay frame que devolver */
+
+        int can_read  = (r->prot & (LX_PROT_READ | LX_PROT_EXEC)) ? 1 : 0;
+        int can_write = (r->prot & LX_PROT_WRITE) ? 1 : 0;
+        seL4_CapRights_t rights = seL4_CapRights_new(0, 0, can_read, can_write);
+        if (seL4_X86_Page_Map(cap, st->client_vspace, (seL4_Word)va, rights,
+                              seL4_X86_Default_VMAttributes) != 0)
+            return 0;
+
+        fmap_reseed_range(r, va, va + 4096);
+        printf("[fmap] pid=%d · pagina 0x%lx vuelta a mapear tras un truncado\n",
+               st->synthetic_pid, (unsigned long)va);
+        return 1;
+    }
+    return 0;
 }
 
 /* El inodo de un fd, para que el lado de la escritura pueda avisar sin conocer
@@ -1348,7 +1462,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
      * y esa es la mentira que este camino existe para no contar · se niega. */
     if (fmap_track(st, shared_inode, register_shared, chosen_vaddr,
                    chosen_vaddr + pages * 4096, offset,
-                   fde->mount, fde->handle) != 0 && register_shared)
+                   fde->mount, fde->handle, (int)prot) != 0 && register_shared)
         return -(int64_t)LX_ENOMEM;
     return (int64_t)chosen_vaddr;
 
