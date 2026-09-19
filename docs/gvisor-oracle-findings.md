@@ -4527,3 +4527,53 @@ rangos parciales (`vma_recortar`), así que la explicación vieja —«munmap so
 limpia con coincidencia exacta»— quedó obsoleta cuando se reescribió la tabla.
 `just test-vma-unit` pasa 9 grupos. El sobreconteo viene de otro lado y todavía
 no está identificado.
+
+---
+
+## fr60 · 619 de 624
+
+| corrida | comparables | coinciden | divergen | saltados | sin reportar |
+|---|---|---|---|---|---|
+| fr44 (inicio de la sesión) | 625 | 500 | 115 | — | 0 |
+| fr58 | 624 | 604 | 20 | 8 | 0 |
+| fr59 | 624 | 606 | 18 | 8 | 0 |
+| **fr60** | **624** | **619** | **5** | **8** | **0** |
+
+`capinv`: `alloc=27 release=27 check=26 · invoke-dead=0 double-free=0 orphan=0`.
+Cero violaciones, 39 reportes en la corrida.
+
+Trece casos cerrados desde fr59, y **todos son el mismo defecto**: un hecho
+guardado donde no vive.
+
+| caso | el hecho | dónde estaba |
+|---|---|---|
+| `GetdentsTest.PartialBuffer` ×2 | posición de directorio | contada en registros, no en ranuras de arista |
+| `ReadSharedConsistent*` ×3 | qué archivo mapea esto | resuelto sólo en la rama `PROT_WRITE` |
+| `*TruncateDownThenUp` ×2 · `ReadSharedTruncatePartialPage` | contenido del archivo | dos copias que nadie reconciliaba |
+| `*TruncateSIGBUS` ×2 | página desprendida | heredada por el hijo antes de existir |
+| `WriteSharedTruncatePartialPage` | data sucia del mapeo | pisada al re-leer del archivo |
+| `MapDevZeroSegfaultAfterUnmap` | señal de muerte del hijo | leída del campo del padre |
+| `NoExceedLimitData` | hasta dónde hay memoria | mezclado con dónde está el break |
+| `InternalSigBus` | un fallo de acceso | reportado como éxito de cero bytes |
+| `TruncateAfterCOWBreak` | — | cerró con los anteriores |
+
+### Los 5 que quedan
+
+| qué | por qué no está |
+|---|---|
+| `MMapTest.ExceedLimitAS` | la aplicación del límite está **desactivada a propósito** desde fr43 · ver `lucas_as_would_exceed`, dos intentos y 84 casos perdidos cada uno |
+| `MMapTest.MprotectProtNone` | entrega **síncrona** de `SIGSEGV` a un manejador del invitado, con `siglongjmp` |
+| `MMapTest.NoProtExecDeath` | NX por página · seL4 en x86_64 no lo expone por `VMAttributes` |
+| `StatTest.LstatELOOPPath` | `LUCAS_PATH_MAX` son 256 y `PATH_MAX` son 4096 · estructural, `fd_path` vive dentro de `lucas_fd_t` |
+| `TruncateTest.TruncateNonWriteable` | necesita `unshare` · fuera de alcance |
+
+### Nota de método · el watchdog mata la tarea, no el QEMU
+
+Las corridas grandes mueren por memoria del host (swap 4095/4095). Un bucle de
+reintentos **no** ayuda: el watchdog mata la tarea de fondo entera, así que el
+bucle muere con ella. En las sondas angostas pareció funcionar, pero agarraron
+ventana en el primer intento — la explicación era casualidad, no el bucle.
+
+Lo que sí ayuda: **separar la construcción de la imagen de la medición**. Un
+intento muerto tira ~1 minuto de arranque en vez de ~10 de `build-full`, y el
+`mtime` de la imagen dice si quedó intacta para reusarla.
