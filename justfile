@@ -1453,3 +1453,27 @@ status:
     @test -d external/musllibc && echo "✓ musllibc present"   || echo "✗ musllibc missing"
     @test -d {{BUILD_DIR}}     && echo "✓ Build dir present"  || echo "✗ Build dir absent"
     @git status --short
+
+# ── daVE · el ORACULO de conformidad ───────────────────────────────────────
+#
+# La suite ntdll de Wine, compilada como PE32+ x64.  Es la misma decision que
+# ADR 0008 tomo para lucAs con gVisor: el primer 80% de un ABI es facil, el
+# coste son los casos raros, y esta suite es donde alguien ya los pago — 25
+# años de ingenieria inversa de NT, escritos para correr sobre Windows REAL.
+#
+# El oraculo de verdad es Windows.  `dave-ntdll-ref` corre contra wine, que NO
+# es el oraculo: es una segunda implementacion, util para comprobar que los
+# binarios se construyeron y para tener una referencia a mano.
+dave-ntdll-build:
+    @bash src/test/dave-ntdll/build.sh
+
+dave-ntdll-ref:
+    @bash tools/dave-ntdll-oracle.sh
+
+# Lo que la suite le PIDE a daVE, ordenado por cuantos archivos lo necesitan.
+# Es la hoja de ruta que el oraculo da antes de poder correr uno solo de sus
+# binarios: la lista sale de la demanda real, no de lo que a uno le parezca
+# que sigue.
+dave-ntdll-survey:
+    cc -O1 -Wall -o /tmp/dave_ntdll_survey src/test/dave_ntdll_survey/dave_ntdll_survey.c dave/pe/pe.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c
+    @/tmp/dave_ntdll_survey build/dave-ntdll/*.exe

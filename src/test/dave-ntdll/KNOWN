@@ -1,0 +1,15 @@
+# daVE · archivos de la suite ntdll de Wine que TODAVIA no compilan aqui, con
+# el motivo exacto.  Un archivo que falta sin motivo escrito se lee despues
+# como "no lo probamos" y nadie sabe si importa.
+#
+# formato:  <archivo>  <motivo>
+
+exception   define su propio `exc_filter` y wine/test.h define otro bajo
+            STANDALONE · en el arbol de Wine exception.c nunca se compila
+            standalone, asi que el choque no existe alli.  Arreglarlo pide
+            renombrar uno de los dos, o sea TOCAR el archivo de Wine — y eso
+            es justo lo que un oraculo no permite.  Queda fuera hasta tener
+            una forma de compilarlo sin editarlo (p. ej. el testlist generado
+            de Wine, que es como su propio build lo resuelve).
+            Ademas: las excepciones son el Hito 3, o sea que hoy daVE no
+            tendria nada que contestarle.
