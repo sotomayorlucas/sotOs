@@ -13,6 +13,7 @@
 #include <lucas/vfs.h>
 #include <lucas/clock.h>
 #include "state.h"
+#include <lucas/truth.h>
 #include <string.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -299,6 +300,26 @@ static const static_entry_t alpine_entries[] = {
     ENTRY("/sys/kernel/ostype",    "Linux\n",         LX_S_IFREG | 0444,  LX_DT_REG),
     ENTRY("/sys/kernel/hostname",  "alpine-host\n",   LX_S_IFREG | 0444,  LX_DT_REG),
     /* CPU topology · cpuinfo↔/sys coherence (see canary_entries) · single CPU. */
+    /* cgroup v2 · jerarquia unificada.  Coherente con /proc/self/cgroup (una
+     * linea "0::<path>"), con /proc/self/mountinfo (cgroup2 montado aca con
+     * root = ese mismo path) y con /proc/cgroups.  Los tres tienen que contar
+     * la misma historia: un runtime container-aware los CRUZA, y ese cruce es
+     * lo que destapo el literal de statm.
+     *
+     * Va en LAS DOS tablas de persona · un archivo que existe con Alpine y no
+     * con Debian es la misma clase de incoherencia, vista desde otro angulo.
+     *
+     * memory.max/current/high se renderizan al abrir (ver op_open); lo de aca
+     * es el marcador de existencia. */
+    ENTRY("/sys/fs",                       "",          LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/fs/cgroup",                "",          LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/fs/cgroup/cgroup.controllers",
+          "cpuset cpu io memory hugetlb pids rdma misc\n",
+          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/fs/cgroup/cgroup.type",    "domain\n",  LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/fs/cgroup/memory.max",     "max\n",     LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/sys/fs/cgroup/memory.high",    "max\n",     LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/sys/fs/cgroup/memory.current", "0\n",       LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/sys/devices",                              "",       LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/devices/system",                       "",       LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/devices/system/cpu",                   "",       LX_S_IFDIR | 0555, LX_DT_DIR),
@@ -1322,6 +1343,26 @@ static const static_entry_t canary_entries[] = {
      * + online/present/possible.  Their absence while /proc/cpuinfo shows "processor 0
      * / siblings 1" is a cross-surface tell (cpuinfo↔/sys incoherence).  Single CPU →
      * range "0"; coherent with nproc=1 + cpuinfo's one processor. */
+    /* cgroup v2 · jerarquia unificada.  Coherente con /proc/self/cgroup (una
+     * linea "0::<path>"), con /proc/self/mountinfo (cgroup2 montado aca con
+     * root = ese mismo path) y con /proc/cgroups.  Los tres tienen que contar
+     * la misma historia: un runtime container-aware los CRUZA, y ese cruce es
+     * lo que destapo el literal de statm.
+     *
+     * Va en LAS DOS tablas de persona · un archivo que existe con Alpine y no
+     * con Debian es la misma clase de incoherencia, vista desde otro angulo.
+     *
+     * memory.max/current/high se renderizan al abrir (ver op_open); lo de aca
+     * es el marcador de existencia. */
+    ENTRY("/sys/fs",                       "",          LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/fs/cgroup",                "",          LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/fs/cgroup/cgroup.controllers",
+          "cpuset cpu io memory hugetlb pids rdma misc\n",
+          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/fs/cgroup/cgroup.type",    "domain\n",  LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/fs/cgroup/memory.max",     "max\n",     LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/sys/fs/cgroup/memory.high",    "max\n",     LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/sys/fs/cgroup/memory.current", "0\n",       LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/sys/devices",                              "",       LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/devices/system",                       "",       LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/devices/system/cpu",                   "",       LX_S_IFDIR | 0555, LX_DT_DIR),
@@ -1572,6 +1613,16 @@ typedef struct {
     size_t                next_child_idx;  /* getdents iterator state */
     uint32_t              route_session;   /* apk-fs P2 · base-miss handle (0 = base) */
     char                  route_path[256];
+    /* Contenido RENDERIZADO al abrir · para los archivos cuyo valor cambia y
+     * por lo tanto no pueden vivir en la tabla estatica (memory.current).
+     * dyn_len == 0 significa "usa e->content", que es el camino de siempre. */
+    /* 320 y no 192 · el /proc/meminfo renderizado ocupa ~210 bytes.  Con 192
+     * snprintf truncaba, la guarda `n < cap` daba falso y el lector caia al
+     * LITERAL de la tabla sin decir nada: la consola seguia mostrando 16 GiB
+     * mientras uptime —que entra en 14 bytes— si se renderizaba.  Un buffer
+     * corto de mas convierte un arreglo en un no-op silencioso. */
+    char                  dyn[320];
+    size_t                dyn_len;
 } static_handle_t;
 
 /* Bounded pool of open handles. */
@@ -1642,6 +1693,52 @@ static int is_busybox_path(const char *path){
 }
 
 static static_entry_t g_bb_applet_entry = { 0, bin_busybox_stub, 0, 0100755u, 8 /*LX_DT_REG*/ };
+/* LOS QUE NO PUEDEN SER LITERALES · se renderizan desde truth_get_machine, la
+ * MISMA fuente que /proc/meminfo del backend de proc y que sysinfo(2).
+ *
+ * Este archivo tenia TRES /proc/meminfo estaticos (dos personas + la tabla de
+ * recon) con DOS valores distintos: 2097152 kB y 16777216 kB.  Mas la cuarta
+ * version en backends_proc.c.  Cuatro respuestas a "cuanta RAM hay", y las dos
+ * personas del honeypot se contradecian entre si.
+ *
+ * Lo encontro tools/introspect-probe.sh leyendo los archivos de verdad · el
+ * oraculo de gVisor no los toca, y por eso cinco corridas completas en verde no
+ * dijeron nada sobre ellos.
+ *
+ * Devuelve los bytes escritos en `out`, o 0 si esta entrada no se renderiza. */
+static size_t static_render_dyn(const static_entry_t *e, char *out, size_t cap)
+{
+    if (!e || !e->path || !out || cap == 0) return 0;
+    struct truth_machine tm;
+    const char *ep = e->path;
+    int n = 0;
+
+    if (strcmp(ep, "/proc/meminfo") == 0) {
+        truth_get_machine(lucas_get_current_caller(), &tm);
+        unsigned long tot_kb  = (unsigned long)(tm.ram_total / 1024);
+        unsigned long free_kb = (unsigned long)(tm.ram_free  / 1024);
+        n = snprintf(out, cap,
+            "MemTotal:       %8lu kB\nMemFree:        %8lu kB\n"
+            "MemAvailable:   %8lu kB\nBuffers:               0 kB\n"
+            "Cached:                0 kB\nSwapTotal:             0 kB\n"
+            "SwapFree:              0 kB\n", tot_kb, free_kb, free_kb);
+    } else if (strcmp(ep, "/proc/uptime") == 0) {
+        truth_get_machine(lucas_get_current_caller(), &tm);
+        n = snprintf(out, cap, "%llu.00 %llu.00\n", tm.uptime_sec, tm.uptime_sec);
+    } else if (strcmp(ep, "/sys/fs/cgroup/memory.max") == 0) {
+        truth_get_machine(lucas_get_current_caller(), &tm);
+        /* "max" es lo que Linux escribe SIN cuota · un numero inventado haria
+         * que una JVM dimensionara su heap contra un techo que nadie impuso, y
+         * lo OBEDECERIA. */
+        n = tm.mem_max ? snprintf(out, cap, "%llu\n", tm.mem_max)
+                       : snprintf(out, cap, "max\n");
+    } else if (strcmp(ep, "/sys/fs/cgroup/memory.current") == 0) {
+        truth_get_machine(lucas_get_current_caller(), &tm);
+        n = snprintf(out, cap, "%llu\n", tm.mem_current);
+    }
+    return (n > 0 && n < (int)cap) ? (size_t)n : 0;
+}
+
 static const static_entry_t *find_entry(const char *path) {
     size_t n;
     const static_entry_t *tbl = caller_entries(&n);
@@ -1733,6 +1830,9 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             handle_pool[i].next_child_idx = 0;
             handle_pool[i].route_session  = 0;
             handle_pool[i].route_path[0]  = '\0';
+            handle_pool[i].dyn_len =
+                static_render_dyn(e, handle_pool[i].dyn,
+                                  sizeof(handle_pool[i].dyn));
             *out_handle = &handle_pool[i];
             /* sottrace · P3 · FS_OPEN with the resolved path (the handle's). */
             {
@@ -1792,6 +1892,14 @@ static int64_t op_read(void *backend, void *handle, void *buf,
     const static_entry_t *e = h->entry;
     if ((e->mode & LX_S_IFMT) == LX_S_IFDIR) {
         return -21;  /* -EISDIR · client must use getdents */
+    }
+    /* Renderizado al abrir · ver static_handle_t.dyn. */
+    if (h->dyn_len > 0) {
+        if (cursor < 0 || (size_t)cursor >= h->dyn_len) return 0;
+        size_t n = h->dyn_len - (size_t)cursor;
+        if (n > count) n = count;
+        memcpy(buf, h->dyn + cursor, n);
+        return (int64_t)n;
     }
 
     /* Phase C · per-session COW-lite read-merge.  If this caller belongs to an
@@ -1965,6 +2073,26 @@ int lucas_static_read_file(const char *path, void *buf, size_t max) {
     const static_entry_t *e = find_entry(path);
     if (!e) return -2;                               /* -ENOENT */
     if ((e->mode & LX_S_IFMT) == LX_S_IFDIR) return -21; /* -EISDIR */
+    /* DOS LECTORES DE LA MISMA TABLA · este y op_read.
+     *
+     * Este es el camino DIRECTO que usa la consola de operador
+     * (ORCH_OP_SOTFS_CAT -> oproot_read_file -> aca); op_read es el camino VFS
+     * de los procesos invitados.  El renderizado dinamico estaba solo en el
+     * segundo, asi que `cat /proc/meminfo` en la consola seguia devolviendo el
+     * literal de la tabla —16 GiB— mientras un invitado leia la verdad.
+     *
+     * Es la misma forma que el defecto que este trabajo vino a arreglar, un
+     * nivel mas abajo: dos caminos para el mismo hecho y solo uno corregido.
+     * Por eso el render vive en UNA funcion y no duplicado en cada lector. */
+    {
+        char dyn[320];
+        size_t dn = static_render_dyn(e, dyn, sizeof(dyn));
+        if (dn > 0) {
+            size_t n = dn < max ? dn : max;
+            memcpy(buf, dyn, n);
+            return (int)n;
+        }
+    }
     size_t n = e->size < max ? e->size : max;
     memcpy(buf, e->content, n);
     return (int)n;

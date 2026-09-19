@@ -216,6 +216,7 @@ int truth_list_session_processes(unsigned cow_session,
  */
 unsigned long long orch_ram_total_bytes(void);
 unsigned long long orch_ram_in_use_bytes(void);
+unsigned long long orch_ram_committed_bytes(void);
 extern void lucas_now_realtime(int64_t *sec, int64_t *nsec);
 extern uint64_t lucas_clock_now_tsc(void);
 
@@ -235,11 +236,17 @@ void truth_get_machine(const struct lucas_state *st, struct truth_machine *out)
     memset(out, 0, sizeof(*out));
 
     unsigned long long total = orch_ram_total_bytes();
-    unsigned long long used  = orch_ram_in_use_bytes();
-    if (used > total) used = total;      /* nunca libre negativo */
+    unsigned long long used  = orch_ram_in_use_bytes();      /* por caja */
+    unsigned long long comm  = orch_ram_committed_bytes();   /* por maquina */
+    if (used > total) used = total;
+    if (comm > total) comm = total;      /* nunca libre negativo */
 
     out->ram_total  = total;
-    out->ram_free   = total - used;
+    /* MemFree resta lo COMPROMETIDO, no lo que una caja usa · son dos hechos
+     * distintos.  Con `used` daba MemFree == MemTotal en un sistema arrancado,
+     * que es tan delator como la constante que esto reemplazo: no existe un
+     * Linux donde toda la RAM este libre. */
+    out->ram_free   = total - comm;
     out->cpus       = TRUTH_CPUS;
     /* Uptime real · el TSC desde el arranque, a 2.5 GHz nominales (el mismo
      * reloj que ya usa el resto del sistema).  Era la cadena fija

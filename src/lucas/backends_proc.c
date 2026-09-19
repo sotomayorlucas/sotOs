@@ -534,7 +534,8 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
      * corrida: la deuda de emulacion siempre toma la forma de DOS VERDADES
      * PARA UN MISMO HECHO. */
     if (strcmp(path, "/meminfo") == 0 || strcmp(path, "/uptime") == 0 ||
-        strcmp(path, "/stat")    == 0 || strcmp(path, "/self/cgroup") == 0) {
+        strcmp(path, "/stat")    == 0 || strcmp(path, "/self/cgroup") == 0 ||
+        strcmp(path, "/self/mountinfo") == 0 || strcmp(path, "/cgroups") == 0) {
         proc_state_t *ps = (proc_state_t *)backend;
         struct lucas_state *stc = proc_caller_st(ps);
         struct truth_machine m;
@@ -566,8 +567,35 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                 "procs_running 1\nprocs_blocked 0\n",
                 m.uptime_sec * 100ULL, m.uptime_sec * 100ULL,
                 m.boot_epoch, truth_list_processes(NULL, 0));
-        } else {   /* /self/cgroup · jerarquia unificada v2, una sola linea */
+        } else if (strcmp(path, "/self/cgroup") == 0) {
+            /* Jerarquia unificada v2 · UNA sola linea.  La docena de lineas de
+             * v1 (1:memory:..., 2:cpu:...) ya no es lo que ve un contenedor
+             * moderno, y una raiz pelada ("0::/") le dice a systemd-detect-virt
+             * y a cualquier heuristica anti-analisis que algo no esta bien. */
             n = snprintf(h->buf, sizeof(h->buf), "0::%s\n", m.cgroup_path);
+        } else if (strcmp(path, "/cgroups") == 0) {
+            /* La tabla que un runtime lee PRIMERO para decidir v1 vs v2.  En
+             * v2 todos los controladores viven en la jerarquia 0.  Sin este
+             * archivo, una JVM ni se entera de que hay cgroups y dimensiona su
+             * heap contra la RAM fisica — o sea que servir memory.max sin esto
+             * seria servir un archivo que nadie va a leer. */
+            n = snprintf(h->buf, sizeof(h->buf),
+                "#subsys_name\thierarchy\tnum_cgroups\tenabled\n"
+                "cpuset\t0\t1\t1\ncpu\t0\t1\t1\nio\t0\t1\t1\n"
+                "memory\t0\t1\t1\npids\t0\t1\t1\n");
+        } else {   /* /self/mountinfo */
+            /* Donde esta montado cgroup2 y CON QUE RAIZ · es el segundo cruce.
+             * El campo de raiz es el MISMO path que /proc/self/cgroup, que es
+             * lo que hace que el runtime busque memory.max en
+             * /sys/fs/cgroup/memory.max y no en un subdirectorio que no existe.
+             * Es exactamente como Docker lo presenta sin namespace de cgroup. */
+            n = snprintf(h->buf, sizeof(h->buf),
+                "22 1 0:21 / / rw,relatime - ext4 /dev/vda3 rw\n"
+                "23 22 0:22 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n"
+                "24 22 0:23 / /sys rw,nosuid,nodev,noexec,relatime - sysfs sysfs rw\n"
+                "25 24 0:24 %s /sys/fs/cgroup rw,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw\n"
+                "26 22 0:25 / /tmp rw,nosuid,nodev,relatime - tmpfs tmpfs rw\n",
+                m.cgroup_path);
         }
         h->buf_len = (n > 0 && n < (int)sizeof(h->buf)) ? (size_t)n : 0;
         *out_handle = h;
@@ -617,6 +645,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
               "/dev/vda3 / ext4 rw,relatime 0 0\n"
               "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n"
               "sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0\n"
+              "cgroup2 /sys/fs/cgroup cgroup2 rw,nosuid,nodev,noexec,relatime 0 0\n"
               "devtmpfs /dev devtmpfs rw,nosuid,relatime,size=1010048k,nr_inodes=252512,mode=755 0 0\n"
               "tmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0\n"
               "tmpfs /tmp tmpfs rw,nosuid,nodev,relatime 0 0\n"
@@ -906,7 +935,8 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
         /* the root-listing REG files (so `ls /proc` stats them OK) */
         strcmp(path, "/cpuinfo") == 0 || strcmp(path, "/meminfo") == 0 ||
         strcmp(path, "/version") == 0 || strcmp(path, "/uptime") == 0  ||
-        strcmp(path, "/loadavg") == 0 || strcmp(path, "/mounts") == 0) {
+        strcmp(path, "/loadavg") == 0 || strcmp(path, "/mounts") == 0 ||
+        strcmp(path, "/cgroups") == 0 || strcmp(path, "/self/mountinfo") == 0) {
         out->st_mode    = LX_S_IFREG | 0444;
         out->st_size    = 0;   /* /proc files lie about size */
         out->st_blksize = 4096;

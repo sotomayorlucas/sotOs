@@ -195,6 +195,25 @@ unsigned long long orch_ram_in_use_bytes(void)
     return n;
 }
 
+/* RAM COMPROMETIDA · todo lo que el pool de arenas se llevo, este o no
+ * asignado a una caja.  Es un hecho DISTINTO del anterior y por eso es otra
+ * funcion:
+ *
+ *   in_use     -> cuanto consume una caja  -> memory.current (cgroup)
+ *   committed  -> cuanto dejo de estar disponible -> MemFree (maquina)
+ *
+ * Mezclarlos daba MemFree == MemTotal con el sistema arrancado, que es tan
+ * delator como la constante que reemplazo: no existe un Linux donde toda la
+ * RAM este libre.  Un arena reservado pero sin caja ya no es memoria
+ * disponible para nadie mas. */
+unsigned long long orch_ram_committed_bytes(void)
+{
+    unsigned long long n = 0;
+    for (int i = 0; i < g_arena_count && i < SOTBOX_ARENA_MAX; ++i)
+        n += 1ULL << g_arenas[i].ut_size_bits;
+    return n;
+}
+
 void sotbox_arena_pool_add(seL4_CPtr ut, size_t ut_size_bits, seL4_CPtr cslot_base)
 {
     if (g_arena_count >= SOTBOX_ARENA_MAX) return;
