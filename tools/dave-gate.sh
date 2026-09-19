@@ -168,7 +168,7 @@ case "$r3" in *EVASION*) echo "PASS · bajo HONEY vuelve a EVADIR · la rama de 
 # RWX + escribir + un hilo que arranca ahi.  La señal no necesita que el
 # proceso sea otro: un hilo que empieza en memoria que el programa acaba de
 # escribir esta ejecutando codigo que NADIE cargo.
-[ "$(g 'hilo 1 CORRIENDO')" -ge 1 ] \
+[ "$(g 'CORRIENDO · entry=')" -ge 1 ] \
   && echo "PASS · el hilo CORRIO de verdad · TCB propio, TEB propio" \
   || { echo "FAIL · el hilo no llego a correr"; fail=1; }
 
@@ -178,9 +178,16 @@ case "$r3" in *EVASION*) echo "PASS · bajo HONEY vuelve a EVADIR · la rama de 
 
 # Y se PARA · un hilo que daVE cree muerto y sigue girando se lleva por
 # delante lo que venga despues.  Se llevo la corrida entera del oraculo una vez.
-[ "$(g 'hilo 1 · PARADO')" -ge 1 ] \
+[ "$(g '· PARADO')" -ge 1 ] \
   && echo "PASS · y NtTerminateThread paro el TCB de verdad" \
   || { echo "FAIL · el hilo no se paro"; fail=1; }
+
+# La TERCERA pata · un APC cuya rutina cae fuera de todo modulo.  Junto al
+# hilo remoto y al mapeo de secciones son las tres formas de hacer que otro
+# proceso ejecute codigo tuyo, y daVE ahora observa las tres.
+[ "$(g 'INYECCION · 1 APC(s) con la rutina FUERA de todo modulo')" -ge 1 ] \
+  && echo "PASS · Y el APC tambien · la tercera pata de la inyeccion" \
+  || { echo "FAIL · la señal del APC no se disparo"; fail=1; }
 
 # ── LA PERSISTENCIA · la otra mitad del acto ─────────────────────────────────
 #

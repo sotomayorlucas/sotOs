@@ -624,3 +624,31 @@ DN_EXPORT void KiUserExceptionDispatcher(void *rec, void *ctx)
      * mejor que girar: una caja que no faultea no se puede desalojar. */
     *(volatile int *)0 = 0xDEAD;
 }
+
+/* ── EL DESPACHADOR DE APCs ───────────────────────────────────────────────
+ *
+ * daVE entra aqui con la rutina en rcx y sus tres argumentos en rdx/r8/r9, y
+ * el CONTEXT de vuelta en el quinto hueco de la pila ([rsp+0x28] visto desde
+ * la llamada).
+ *
+ * DIVERGENCIA ANOTADA: en Windows, `KiUserApcDispatcher` recibe el CONTEXT y
+ * saca la rutina de ahi.  daVE pasa la rutina en un registro porque los dos
+ * lados son suyos y asi el contrato cabe en una linea.  Un binario que
+ * DESENSAMBLE este despachador ve algo distinto de Windows — es una huella, y
+ * es la misma clase de huella que los stubs de syscall, que tampoco son
+ * byte a byte los de 26100.  Queda dicho.
+ *
+ * Lo que NO diverge es lo que importa: el APC corre con sus argumentos y
+ * despues el hilo VUELVE a donde estaba.  Un APC que no vuelve convierte una
+ * interrupcion en un secuestro. */
+typedef void (__attribute__((ms_abi)) *apc_fn)(u64, u64, u64);
+
+DN_EXPORT void KiUserApcDispatcher(u64 routine, u64 a1, u64 a2, u64 a3,
+                                   void *ctx)
+{
+    if (routine) ((apc_fn)(void *)routine)(a1, a2, a3);
+    cont_fn c = (cont_fn)dave_native_imports[DN_IMP_Continue];
+    if (c) c(ctx, 0);
+    /* NtContinue no vuelve · si volvio, morir ruidoso es mejor que girar. */
+    *(volatile int *)0 = 0xDEAD;
+}

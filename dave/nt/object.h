@@ -108,6 +108,10 @@ typedef struct dave_nt_obj {
     uint64_t        thr_start;
     uint64_t        thr_param;
     uint64_t        thr_stack;      /* base de la pila que se le reservo */
+    /* El hilo PRINCIPAL no lo creo daVE: su TCB es el de la caja y su pila
+     * tambien.  Pedirle al respaldo que lo pare es pedirle que toque un TCB
+     * que no conoce, y el sintoma es un aviso por cada caja que muere. */
+    int             thr_is_main;
     uint32_t        thr_suspend;    /* cuenta de suspension · 0 = corriendo */
     int             thr_exited;
     uint32_t        thr_exit_status;

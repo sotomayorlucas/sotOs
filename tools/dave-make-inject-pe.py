@@ -40,6 +40,7 @@ MEM_COMMIT_RESERVE = 0x3000
 PAGE_EXECUTE_READWRITE = 0x40
 
 MSG_OK   = b"daVE/inject: hilo creado en memoria propia\n"
+MSG_APC  = b"daVE/inject: APC encolado en memoria propia\n"
 MSG_FAIL = b"daVE/inject: no se pudo\n"
 
 def u32(v): return struct.pack("<I", v & 0xFFFFFFFF)
@@ -120,8 +121,23 @@ def build_text(sys_):
     e(b"\x85\xC0")
     rel(b"\x0F\x85", 6, "fallo")
 
-    rel(b"\x48\x8D\x35", 7, "msg_ok")
-    e(b"\xBA" + u32(len(MSG_OK)))
+    # --- 4) Y UN APC sobre el hilo propio ---------------------------------
+    #
+    # La tercera pata: NtQueueApcThread(NtCurrentThread, rutina, 0,0,0)
+    # apuntando a la MISMA memoria RWX.  Se encola sobre uno mismo porque daVE
+    # no tiene modelo de procesos —sobre un hilo ajeno contesta
+    # NOT_IMPLEMENTED y lo cuenta— y la SEÑAL no depende de eso: una rutina de
+    # APC fuera de todo modulo mapeado es codigo que nadie cargo.
+    e(b"\x48\xC7\xC1\xFE\xFF\xFF\xFF")             # rcx = -2 (este hilo)
+    e(b"\x48\x8B\x94\x24" + u32(BASE))                # rdx = base (rutina)
+    e(b"\x45\x31\xC0")                                 # r8 = 0
+    e(b"\x45\x31\xC9")                                 # r9 = 0
+    e(b"\x48\xC7\x44\x24\x20" + u32(0))              # arg5 = 0
+    e(b"\xB8" + u32(sys_["NtQueueApcThread"]))
+    rel(b"\xE8", 5, "stub")
+
+    rel(b"\x48\x8D\x35", 7, "msg_apc")
+    e(b"\xBA" + u32(len(MSG_APC)))
     rel(b"\xE9", 5, "emit")
 
     here("fallo")
@@ -151,6 +167,8 @@ def build_text(sys_):
     while len(c) % 8: e(b"\x90")
     here("msg_ok");   e(MSG_OK)
     while len(c) % 8: e(b"\x00")
+    here("msg_apc");  e(MSG_APC)
+    while len(c) % 8: e(b"\x00")
     here("msg_fail"); e(MSG_FAIL)
 
     for at, n, name in fix:
@@ -164,14 +182,19 @@ def main():
     tbl = dict((m.group(2), int(m.group(1)))
                for m in re.finditer(r'\{\s*(\d+),\s*"(\w+)"\s*\}', open(src).read()))
     need = ["NtAllocateVirtualMemory", "NtCreateThreadEx", "NtTerminateThread",
-            "NtWriteFile", "NtTerminateProcess"]
+            "NtWriteFile", "NtTerminateProcess", "NtQueueApcThread",
+            "NtTestAlert"]
     for n in need:
         if n not in tbl:
             print("falta %s en la tabla de syscalls" % n); return 1
 
     text = build_text(tbl)
-    if len(text) > FILE_ALIGN:
-        print("no entra en una seccion (%d > %d)" % (len(text), FILE_ALIGN)); return 1
+    # Dos paginas de seccion · la parte de APC hizo pasar los 512 bytes de un
+    # FileAlignment.  El tope esta aqui para que el desbordamiento se diga en
+    # el generador y no aparezca como un fault en QEMU.
+    RAW = FILE_ALIGN * 2
+    if len(text) > RAW:
+        print("no entra en una seccion (%d > %d)" % (len(text), RAW)); return 1
 
     hdr = bytearray(SIZE_HDRS)
     hdr[0:2] = b"MZ"; struct.pack_into("<I", hdr, 0x3C, 0x80)
@@ -195,11 +218,11 @@ def main():
     hdr[sec:sec+8] = b".text\0\0\0"
     struct.pack_into("<I", hdr, sec+8,  len(text))
     struct.pack_into("<I", hdr, sec+12, TEXT_RVA)
-    struct.pack_into("<I", hdr, sec+16, FILE_ALIGN)
+    struct.pack_into("<I", hdr, sec+16, RAW)
     struct.pack_into("<I", hdr, sec+20, TEXT_RAW_OFF)
     struct.pack_into("<I", hdr, sec+36, 0x60000020)
 
-    body = bytearray(FILE_ALIGN); body[0:len(text)] = text
+    body = bytearray(RAW); body[0:len(text)] = text
     with open(sys.argv[1], "wb") as f:
         f.write(bytes(hdr) + bytes(body))
     print("%s · %d bytes · alloc RWX + escribir + hilo fuera de todo modulo"

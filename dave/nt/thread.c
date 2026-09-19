@@ -35,6 +35,7 @@
 #include "object.h"
 #include "../vm/vad.h"
 #include "../nt_table.h"
+#include "except.h"
 #include <string.h>
 
 /* Banderas de NtCreateThreadEx · um/winnt.h y ntddk. */
@@ -206,7 +207,8 @@ uint32_t dave_thread_died(dave_io_ctx_t *c, dave_nt_obj_t *o, uint32_t status)
     int n = dave_objs_abandon_by_tid(c->objs, o->thr_tid);
     if (n) c->n_mutant_abandoned += (uint32_t)n;
 
-    if (c->thrback.stop) c->thrback.stop(c->thrback.user, o->thr_tid);
+    if (c->thrback.stop && !o->thr_is_main)
+        c->thrback.stop(c->thrback.user, o->thr_tid);
 
     /* La pila se devuelve · un hilo que muere y deja 64 KiB puestos es una
      * fuga que crece con cada worker, y el sintoma llega mucho despues. */
@@ -345,9 +347,70 @@ int dave_threads_reap_process(dave_io_ctx_t *c)
     return n;
 }
 
+/* NtQueueApcThread(Thread, ApcRoutine, ApcContext, Arg1, Arg2)
+ *
+ * ENCOLA · no ejecuta.  Un APC corre cuando el hilo entra en una espera
+ * ALERTABLE, y esa distincion ES el mecanismo: el atacante encola y espera a
+ * que la victima se duerma.  Un modelo que lo ejecute al encolarlo contesta
+ * «exito» igual y no puede mostrar el patron. */
+static uint32_t nt_queue_apc(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!args[1]) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t st = 0;
+    dave_nt_obj_t *o = thread_of(c, args[0], &st);
+    if (!o) return st;
+    if (o->thr_exited) return DAVE_STATUS_THREAD_IS_TERMINATING;
+    if (!c->exc) return DAVE_STATUS_NOT_IMPLEMENTED;
+
+    dave_exc_t *e = (dave_exc_t *)c->exc;
+    if (!dave_apc_queue(e, o->thr_tid, args[1], args[2], args[3], args[4]))
+        return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+
+    /* LA SEÑAL · una rutina de APC FUERA de todo modulo mapeado es codigo que
+     * nadie cargo, igual que un hilo que arranca fuera.  Es la MISMA pregunta
+     * y la contesta la MISMA tabla. */
+    if (!addr_in_module(c, args[1])) e->n_apc_outside_module++;
+
+    thr_prov(c, DAVE_PRED_CALL, "NtQueueApcThread", o->obj_id,
+             DAVE_STATUS_SUCCESS, args[1]);
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* EL HILO PRINCIPAL TAMBIEN ES UN HILO.
+ *
+ * Parece obvio y no lo era: los objetos de hilo los creaba NtCreateThreadEx, o
+ * sea que el hilo con el que arranca la caja no tenia ninguno.  Consecuencia:
+ * `NtCurrentThread` no resolvia a nada, y todo lo que se le pregunta a «este
+ * hilo» —su informacion basica, un APC para si mismo, abrirlo por su tid—
+ * contestaba INVALID_HANDLE sobre el unico hilo que seguro existe.
+ *
+ * La llama la caja al arrancar, que es el unico sitio que sabe cuando el hilo
+ * principal empieza a existir. */
+int dave_thread_register_main(dave_io_ctx_t *c, uint64_t entry, uint64_t stack)
+{
+    if (!c || !c->objs) return 0;
+    dave_nt_obj_t *o = dave_objs_create(c->objs, DAVE_OBJ_THREAD, "", 0);
+    if (!o) return 0;
+    o->thr_owner_pid = c->self_process_id;
+    o->thr_tid    = c->tid;
+    o->thr_start  = entry;
+    o->thr_is_main = 1;
+    o->thr_stack  = 0;     /* NO la libera al morir · la pila principal es de
+                            * la caja, no del objeto: soltarla aqui la
+                            * devolveria dos veces. */
+    (void)stack;
+    o->thr_exited = 0;
+    if (c->next_tid < c->tid) c->next_tid = c->tid;
+    return 1;
+}
+
 int dave_thread_register(void)
 {
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
+        { "NtQueueApcThread",   nt_queue_apc },
         { "NtCreateThreadEx",   nt_create_thread_ex },
         { "NtTerminateThread",  nt_terminate_thread },
         { "NtResumeThread",     nt_resume_thread },

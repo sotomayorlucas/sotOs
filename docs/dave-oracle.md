@@ -881,3 +881,59 @@ cuenta de manejadores**. Ahora el offset sale del símbolo.
 `ntdll_large_int.exe` en la imagen y **no escribió su entrada de cabecera**. El
 binario estaba ahí y no existía. El gate lo reportó como «se murió temprano»
 sobre un binario que nunca arrancó.
+
+---
+
+## Duodécima tanda · APCs · las TRES patas de la inyección
+
+```
+[dave] INYECCION · 1 hilo(s) arrancaron FUERA de todo modulo mapeado
+[dave] INYECCION · 1 APC(s) con la rutina FUERA de todo modulo
+```
+
+`QueueUserAPC` sobre un hilo ajeno es el clásico, junto a `CreateRemoteThread` y
+el mapeo de secciones — las tres formas de hacer que otro proceso ejecute código
+tuyo. daVE ya observaba las dos primeras; ésta era la que faltaba, y la contesta
+**la misma tabla**: una rutina de APC fuera de todo módulo mapeado es código que
+nadie cargó, igual que un hilo que arranca fuera.
+
+Un APC **no corre cuando se encola**: corre cuando el hilo entra en una espera
+alertable. Esa distinción es el mecanismo entero —el atacante encola y espera a
+que la víctima se duerma— y un modelo que los ejecute al encolarlos contesta
+«éxito» igual y no puede mostrar el patrón. El contador `n_alertable_ignored` que
+marcaba el hueco desde el Hito 2 queda cerrado.
+
+### El multihilo de verdad empieza aquí, y costó tres defectos de la misma forma
+
+Los tres son «una identidad que se da por única cuando ya no lo es»:
+
+**`c->tid` era siempre el del hilo principal.** Una syscall hecha por el segundo
+TCB se atribuía al primero. Eso no da un error: da una respuesta *correcta sobre
+el hilo equivocado*. Lo encontró `inject.exe` — su carga hacía
+`NtTerminateThread(NtCurrentThread)` y mataba el objeto del hilo **principal**,
+dejando al que de verdad corría girando con la pila en cero.
+
+**El retorno de syscall escribía `st->client_tcb`.** Es la misma cicatriz que
+`lucas_thread_clone` ya llevaba anotada; daVE la repitió por el otro lado. El
+hilo principal quedaba corrupto y el que llamó seguía con los suyos.
+
+**Y `cur_fault_tcb` se asignaba trescientas líneas después de la rama NT.** El
+emparejamiento por RSP existía y corría demasiado tarde para quien lo necesitaba.
+
+**El hilo principal no tenía objeto.** Parece obvio y no lo era: los objetos de
+hilo los creaba `NtCreateThreadEx`, así que el único hilo que seguro existe no
+tenía ninguno — `NtCurrentThread` no resolvía a nada.
+
+### Y un `if` sin llaves
+
+```c
+if (!b->ctx.exit_requested)
+if (b->ctx.n_thread_outside_module)
+    printf("INYECCION · …");
+    printf("la caja MURIO sin terminar · …");
+```
+
+La inserción quedó entre la condición y su cuerpo. El aviso de muerte salía
+**siempre** y la señal de inyección **nunca** — justo al revés. Compila, no
+avisa, y el síntoma («la señal no se disparó») no apunta a un `if`. Un `if` de
+una línea es una trampa puesta para el que venga a agregar algo.

@@ -67,6 +67,10 @@ _Static_assert(sizeof(dave_io_status_block_t) == 16,
 #define DAVE_STATUS_OBJECT_NAME_NOT_FOUND 0xC0000034u
 #define DAVE_STATUS_OBJECT_TYPE_MISMATCH 0xC0000024u
 #define DAVE_STATUS_NOT_IMPLEMENTED      0xC0000002u
+/* «tu espera se interrumpio porque habia un APC» · NO es un error: el que
+ * llama tiene que reintentar.  Devolver exito haria que siga como si el
+ * objeto se hubiera señalado. */
+#define DAVE_STATUS_USER_APC             0x000000C0u
 
 /* ── LOS ARGUMENTOS ESTRECHOS SE ESTRECHAN ───────────────────────────────
  *
@@ -102,6 +106,27 @@ typedef struct {
  * compartido separa IDENTIDAD (todo objeto NT tiene id de STO) de
  * TRANSACCIONALIDAD (solo abre tx lo que la necesita): una consola es un
  * objeto de vida larga sin transaccion natural, asi que tiene id y no tx. */
+/* ── APCs · la tercera pata de la inyeccion ───────────────────────────────
+ *
+ * `QueueUserAPC` sobre un hilo ajeno es el clasico, junto a
+ * CreateRemoteThread y el mapeo de secciones — las tres formas de hacer que
+ * OTRO proceso ejecute codigo tuyo.  daVE ya observa las dos primeras; esta
+ * es la que faltaba.
+ *
+ * Un APC no corre cuando se encola: corre cuando el hilo entra en una espera
+ * ALERTABLE (o llama a NtTestAlert).  Esa distincion es el mecanismo entero —
+ * el atacante encola y espera a que la victima se duerma— y un modelo que los
+ * ejecute al encolarlos no puede mostrarla.
+ *
+ * El tipo vive AQUI y no en except.h porque lo necesitan los dos lados: quien
+ * encola y quien entrega.  Definirlo dos veces es el defecto de siempre con
+ * la peor de las caras — compila. */
+typedef struct {
+    uint64_t tid;          /* a que hilo · 0 = ranura libre */
+    uint64_t routine;
+    uint64_t arg1, arg2, arg3;
+} dave_apc_t;
+
 typedef struct {
     void   (*out)(void *user, const uint8_t *buf, size_t n);
     void    *user;
@@ -265,8 +290,17 @@ typedef struct {
      * resuelve la caja al construirlo.  En cero, no se despacha nada y se
      * DICE: saltar a la direccion 0 con la pila ya pisada es el peor final. */
     uint32_t exc_dispatcher_rva;
+    /* Y el de APCs · misma idea, distinto despachador. */
+    uint32_t apc_dispatcher_rva;
     void *cont_regs;
     int   continue_requested;
+
+    /* Un APC LISTO PARA ENTREGAR · lo deja la espera alertable o NtTestAlert,
+     * y lo consume la caja reescribiendo los registros del hilo.  Es el mismo
+     * camino que NtContinue y por el mismo motivo: entregar un APC no es
+     * volver de una syscall, es SALTAR a otro sitio. */
+    dave_apc_t pending_apc;
+    int   apc_pending;
 
     /* Llamadas que nombraban OTRO proceso · la inyeccion clasica es
      * NtAllocateVirtualMemory + NtWriteVirtualMemory + NtCreateThreadEx sobre
@@ -381,6 +415,10 @@ int dave_reg_register(void);
 
 /* Registra las Nt* de hilos · dave/nt/thread.c. */
 int dave_thread_register(void);
+
+/* Crea el objeto del HILO PRINCIPAL · ver el comentario en thread.c.  Sin el,
+ * NtCurrentThread no resuelve a nada. */
+int dave_thread_register_main(dave_io_ctx_t *c, uint64_t entry, uint64_t stack);
 
 /* Registra NtContinue y NtRaiseException · dave/nt/except.c. */
 int dave_except_register(void);

@@ -45,6 +45,7 @@
 #include "object.h"
 #include "io.h"
 #include "../nt_table.h"
+#include "except.h"
 #include <string.h>
 
 /* Decodificadas de KernelBase.dll · ver la nota de arriba. */
@@ -411,10 +412,27 @@ static uint32_t nt_wait_single(void *ctx, const uint64_t *args, uint64_t *out)
     dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
     if (!o) return DAVE_STATUS_INVALID_HANDLE;
 
-    /* Alertable · args[1].  Sin APCs (Hito 3) no hay nada que entregar, y
-     * decir que si seria mentir sobre una entrega que no ocurre.  No se
-     * rechaza la llamada —esperar funciona— pero se CUENTA. */
-    if (DAVE_ARG_BOOL(args[1])) c->n_alertable_ignored++;
+    /* ALERTABLE · aqui es donde un APC encolado se vuelve real.
+     *
+     * Esa es toda la mecanica: el que inyecta ENCOLA y espera a que la
+     * victima se duerma en una espera alertable.  Si daVE ignora la
+     * alertabilidad, el APC nunca corre y el patron no se puede observar —
+     * que era exactamente el hueco que este contador dejaba anotado.
+     *
+     * STATUS_USER_APC no es un error: es «tu espera se interrumpio porque
+     * habia un APC», y el que llama tiene que reintentar.  Devolver exito
+     * haria que siga como si el objeto se hubiera señalado. */
+    if (DAVE_ARG_BOOL(args[1]) && c->exc) {
+        dave_apc_t a;
+        if (dave_apc_take((dave_exc_t *)c->exc, c->tid, &a)) {
+            c->pending_apc = a;
+            c->apc_pending = 1;
+            return DAVE_STATUS_USER_APC;
+        }
+        c->n_alertable_ignored++;   /* alertable, pero no habia nada */
+    } else if (DAVE_ARG_BOOL(args[1])) {
+        c->n_alertable_ignored++;
+    }
 
     return do_wait(c, &o, 1, 0, args[2], id_of("NtWaitForSingleObject"));
 }
@@ -556,6 +574,25 @@ static uint32_t nt_query_semaphore(void *ctx, const uint64_t *args, uint64_t *ou
     return query_common(c, args, DAVE_OBJ_SEMAPHORE, 0, &info, sizeof(info));
 }
 
+/* NtTestAlert() · «si hay un APC para mi, entregalo ahora».
+ *
+ * Es el punto de entrega EXPLICITO, y existe porque un hilo que no espera
+ * nada igual quiere darles paso.  Un inyector que conoce a su victima a veces
+ * cuenta con el. */
+static uint32_t nt_test_alert(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)args; (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!c->exc) return DAVE_STATUS_SUCCESS;
+    dave_apc_t a;
+    if (dave_apc_take((dave_exc_t *)c->exc, c->tid, &a)) {
+        c->pending_apc = a;
+        c->apc_pending = 1;
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
 int dave_sync_register(void)
 {
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
@@ -574,6 +611,7 @@ int dave_sync_register(void)
         { "NtWaitForSingleObject",    nt_wait_single },
         { "NtWaitForMultipleObjects", nt_wait_multiple },
         { "NtYieldExecution",         nt_yield },
+        { "NtTestAlert",              nt_test_alert },
         { "NtQueryEvent",             nt_query_event },
         { "NtQueryMutant",            nt_query_mutant },
         { "NtQuerySemaphore",         nt_query_semaphore },

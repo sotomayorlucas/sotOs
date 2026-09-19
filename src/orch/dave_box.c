@@ -227,6 +227,7 @@ typedef struct dave_box {
     uint64_t            pages_committed;
     uint32_t            n_over_budget;
     uint32_t            n_thr_stop_pending;
+    uint32_t            main_tid;
     dave_exc_t          exc;
     dave_exc_regs_t     cont_regs;
     /* tid de daVE → el TCB de verdad.  Hace falta para poder PARARLO: sin
@@ -282,14 +283,30 @@ void dave_box_reap(lucas_state_t *st)
     { int nt_ = dave_threads_reap_process(&b->ctx);
       if (nt_) printf("[dave] %d hilo(s) murieron con la caja\n", nt_); }
 
-    if (!b->ctx.exit_requested)
-    if (b->ctx.n_thread_outside_module)
+    /* LAS SEÑALES SE IMPRIMEN MUERA COMO MUERA LA CAJA.
+     *
+     * Estas dos lineas estuvieron un rato pegadas a un `if` de una sola
+     * linea SIN LLAVES: la insercion quedo entre la condicion y su cuerpo, y
+     * el resultado fue que el aviso de muerte salia SIEMPRE y la señal de
+     * inyeccion NUNCA — justo al reves.  Compila, no avisa, y el sintoma
+     * («la señal no se disparo») no apunta a un `if`.
+     *
+     * Ahora llevan llaves las dos.  No es estilo: es que un `if` de una
+     * linea es una trampa puesta para el que venga a agregar algo. */
+    if (b->ctx.n_thread_outside_module) {
         printf("[dave] INYECCION · %u hilo(s) arrancaron FUERA de todo modulo mapeado\n",
                b->ctx.n_thread_outside_module);
+    }
+    if (b->exc.n_apc_outside_module) {
+        printf("[dave] INYECCION · %u APC(s) con la rutina FUERA de todo modulo\n",
+               b->exc.n_apc_outside_module);
+    }
+    if (!b->ctx.exit_requested) {
         printf("[dave] la caja MURIO sin terminar · %u syscalls · "
                "%u eventos de procedencia (%llu descartados)\n",
                b->n_syscalls, b->prov.count,
                (unsigned long long)b->prov.dropped_events);
+    }
     /* La marca que lee tools/dave-gate.sh · sale SIEMPRE, muera como muera la
      * caja, porque el gate necesita comparar corridas y no le sirve un numero
      * que a veces esta. */
@@ -897,6 +914,10 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
       dave_pe_exports_foreach(g_ntdll, sizeof(g_ntdll), &g_ntimg,
                               find_export_cb, &fx);
       b->ctx.exc_dispatcher_rva = fx.rva;
+      struct find_ctx fa = { "KiUserApcDispatcher", 0 };
+      dave_pe_exports_foreach(g_ntdll, sizeof(g_ntdll), &g_ntimg,
+                              find_export_cb, &fa);
+      b->ctx.apc_dispatcher_rva = fa.rva;
       if (!fx.rva)
           printf("[dave] aviso · sin KiUserExceptionDispatcher · los faults matan la caja\n"); }
     b->ctx.cont_regs = &b->cont_regs;
@@ -912,6 +933,11 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     dave_reg_seed();
     b->ctx.reg = &g_reg;
     b->ctx.image_base  = img.image_base;
+    /* EL OBJETO DEL HILO PRINCIPAL · va DESPUES de que el ctx tenga tid y
+     * almacen de objetos.  La primera version lo puso junto a la pila, que se
+     * crea ANTES de que el ctx se inicialice: corria con tid 0, el hilo
+     * siguiente reusaba ese numero, y los dos objetos quedaban con el mismo
+     * tid.  No fallaba nada: la señal de inyeccion dejaba de dispararse. */
     b->ctx.image_entry = img.image_base + img.entry_rva;
     /* Los modulos mapeados, por direccion · con esto una direccion cualquiera
      * se puede ATRIBUIR a su modulo, que es lo que hace falta para decir que
@@ -925,6 +951,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.mod[b->ctx.n_mod].size = DAVE_MODULE_MIN_SIZE;
     b->ctx.mod[b->ctx.n_mod].name = "ntdll.dll";
     b->ctx.n_mod++;
+    b->main_tid = b->ctx.tid;
+    dave_thread_register_main(&b->ctx, img.image_base + img.entry_rva, 0);
 
     /* LA VERDAD DE ESTA CAJA · lo que daVE ES, antes de que ninguna politica
      * lo transforme.  Un procesador (el despacho es de un solo hilo), sin
@@ -1002,6 +1030,26 @@ int dave_box_syscall(lucas_state_t *st, uint64_t rax, uint64_t r10,
 {
     dave_box_t *b = (dave_box_t *)st->dave;
     if (!b) { *out_rax = DAVE_NT_STATUS_INVALID_SYSCALL; return 0; }
+
+    /* QUE HILO ESTA LLAMANDO.
+     *
+     * `c->tid` era SIEMPRE el del hilo principal, asi que una syscall hecha
+     * por el segundo TCB se atribuia al primero.  Eso no da un error: da una
+     * respuesta correcta sobre el hilo equivocado.  Lo encontro inject.exe —
+     * su carga hacia `NtTerminateThread(NtCurrentThread)` y mataba el objeto
+     * del hilo PRINCIPAL, dejando al que de verdad corria girando con la pila
+     * en cero.
+     *
+     * El mapa tid → TCB ya existia para poder PARARLOS; aqui se usa al reves.
+     * `cur_fault_tcb` lo deja el bucle de faults antes de despachar. */
+    if (st->cur_fault_tcb) {
+        b->ctx.tid = b->main_tid;
+        for (int i = 0; i < DAVE_TEB_POOL_N; ++i)
+            if (b->thr[i].tid && b->thr[i].tcb == st->cur_fault_tcb) {
+                b->ctx.tid = (uint32_t)b->thr[i].tid;
+                break;
+            }
+    }
 
     dave_nt_frame_t f;
     memset(&f, 0, sizeof(f));
@@ -1082,8 +1130,10 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
      * del cliente en cada fault · aqui se sincroniza con la de verdad. */
     b->exc.n_veh = nveh > DAVE_VEH_MAX ? DAVE_VEH_MAX : nveh;
 
+    /* El TCB QUE FAULTO · ver la nota en fault_loop.c. */
+    seL4_CPtr tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     seL4_UserContext r;
-    if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
+    if (seL4_TCB_ReadRegisters(tcb, false, 0,
                                sizeof(r) / sizeof(seL4_Word), &r) != 0)
         return 0;
 
@@ -1141,7 +1191,7 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
     r.r8 = out.r8; r.r9 = out.r9; r.r10 = out.r10; r.r11 = out.r11;
     r.r12 = out.r12; r.r13 = out.r13; r.r14 = out.r14; r.r15 = out.r15;
     r.rip = out.rip; r.rflags = out.eflags;
-    if (seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
+    if (seL4_TCB_WriteRegisters(tcb, false, 0,
                                 sizeof(r) / sizeof(seL4_Word), &r) != 0)
         return 0;
     printf("[dave] EXCEPCION 0x%x en 0x%llx · despachada a %u manejador(es)\n",
@@ -1166,6 +1216,45 @@ int dave_box_take_continue(lucas_state_t *st, seL4_UserContext *out)
 {
     if (!st || st->abi != LUCAS_ABI_NT || !st->dave || !out) return 0;
     dave_box_t *b = (dave_box_t *)st->dave;
+
+    /* UN APC PENDIENTE gana · lo dejo la espera alertable o NtTestAlert, y
+     * entregarlo no es volver de una syscall: es SALTAR al despachador con
+     * el contexto de vuelta guardado.  Se mira antes que `continue` porque
+     * los dos escriben los mismos registros y el APC es el que acaba de
+     * pasar. */
+    if (b->ctx.apc_pending && b->ctx.apc_dispatcher_rva) {
+        b->ctx.apc_pending = 0;
+        seL4_UserContext r;
+        if (seL4_TCB_ReadRegisters(st->cur_fault_tcb ? st->cur_fault_tcb
+                                                     : st->client_tcb, false, 0,
+                                   sizeof(r) / sizeof(seL4_Word), &r) != 0)
+            return 0;
+        /* El hilo tiene que volver DESPUES del `syscall` que lo durmio, no
+         * encima de el · si no, al volver del APC reentra en la espera. */
+        dave_exc_regs_t in, o2;
+        in.rax = r.rax; in.rcx = r.rcx; in.rdx = r.rdx; in.rbx = r.rbx;
+        in.rsp = r.rsp; in.rbp = r.rbp; in.rsi = r.rsi; in.rdi = r.rdi;
+        in.r8 = r.r8; in.r9 = r.r9; in.r10 = r.r10; in.r11 = r.r11;
+        in.r12 = r.r12; in.r13 = r.r13; in.r14 = r.r14; in.r15 = r.r15;
+        in.rip = r.rip + 2;            /* pasado el `syscall` */
+        in.rax = DAVE_STATUS_USER_APC; /* lo que la espera devuelve */
+        in.eflags = (uint32_t)r.rflags;
+
+        dave_apc_t a = b->ctx.pending_apc;
+        if (dave_apc_deliver(&b->ctx, &b->exc, &a, &in,
+                             b->ntdll_base + b->ctx.apc_dispatcher_rva, &o2)) {
+            out->rax = o2.rax; out->rcx = o2.rcx; out->rdx = o2.rdx;
+            out->rbx = o2.rbx; out->rsp = o2.rsp; out->rbp = o2.rbp;
+            out->rsi = o2.rsi; out->rdi = o2.rdi; out->r8 = o2.r8;
+            out->r9 = o2.r9; out->r10 = o2.r10; out->r11 = o2.r11;
+            out->r12 = o2.r12; out->r13 = o2.r13; out->r14 = o2.r14;
+            out->r15 = o2.r15; out->rip = o2.rip; out->rflags = o2.eflags;
+            printf("[dave] APC · rutina 0x%llx entregada al hilo %llu\n",
+                   (unsigned long long)a.routine, (unsigned long long)a.tid);
+            return 1;
+        }
+    }
+
     if (!b->ctx.continue_requested) return 0;
     b->ctx.continue_requested = 0;
 

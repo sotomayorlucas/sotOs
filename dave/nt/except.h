@@ -78,6 +78,11 @@ typedef struct {
 } dave_exc_regs_t;
 
 #define DAVE_VEH_MAX 8
+#define DAVE_APC_MAX 8
+
+/* dave_apc_t vive en io.h · lo necesitan los dos lados (quien encola y
+ * quien entrega), y un tipo definido dos veces es el defecto de siempre con
+ * la peor de las caras: compila. */
 
 typedef struct {
     /* Manejadores VECTORIZADOS · NT los consulta ANTES que el SEH, en orden,
@@ -91,6 +96,16 @@ typedef struct {
      * maneja todas esta haciendo algo a proposito. */
     uint32_t n_raised, n_handled;
     uint32_t n_breakpoint;      /* int3 · el anti-debug mas viejo */
+
+    /* La COLA de APCs · por hilo, en orden de llegada.  NT los entrega FIFO y
+     * eso importa: un atacante que encola dos —uno que prepara y otro que
+     * ejecuta— depende del orden. */
+    dave_apc_t apc[DAVE_APC_MAX];
+    uint32_t   n_apc;
+    /* Cuantos se encolaron con la rutina FUERA de todo modulo mapeado · es la
+     * misma señal que un hilo que arranca fuera, y por el mismo motivo. */
+    uint32_t   n_apc_outside_module;
+    uint32_t   n_apc_delivered;
 } dave_exc_t;
 
 void dave_exc_init(dave_exc_t *e);
@@ -111,6 +126,22 @@ int      dave_exc_remove_veh(dave_exc_t *e, uint64_t handle);
 int dave_exc_raise(dave_io_ctx_t *c, dave_exc_t *e, uint32_t code,
                    uint64_t addr, const dave_exc_regs_t *in,
                    uint64_t dispatcher, dave_exc_regs_t *out);
+
+/* Encola un APC para `tid`.  Devuelve 1 si entro. */
+int dave_apc_queue(dave_exc_t *e, uint64_t tid, uint64_t routine,
+                   uint64_t a1, uint64_t a2, uint64_t a3);
+
+/* ¿Hay alguno para `tid`?  Lo SACA de la cola y lo devuelve en `out`.
+ * Sacarlo aqui y no al entregarlo es a proposito: entre «lo tome» y «lo
+ * entregue» no puede pasar nada que lo vuelva a tomar. */
+int dave_apc_take(dave_exc_t *e, uint64_t tid, dave_apc_t *out);
+
+/* Prepara al hilo para ENTRAR al despachador de APCs.  Misma mecanica que una
+ * excepcion —CONTEXT en la pila y los registros reescritos— y por eso comparte
+ * el escritor de CONTEXT: dos serian dos registros del mismo layout. */
+int dave_apc_deliver(dave_io_ctx_t *c, dave_exc_t *e, const dave_apc_t *a,
+                     const dave_exc_regs_t *in, uint64_t dispatcher,
+                     dave_exc_regs_t *out);
 
 /* Registra NtContinue y NtRaiseException · dave/nt/except.c. */
 int dave_except_register(void);

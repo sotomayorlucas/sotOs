@@ -18,6 +18,7 @@
 #include "../../../dave/nt/object.h"
 #include "../../../dave/vm/vad.h"
 #include "../../../dave/nt_table.h"
+#include "../../../dave/nt/except.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -86,6 +87,7 @@ static dave_handle_table_t HT;
 static dave_nt_objstore_t  OBJS;
 static dave_vm_t           VM;
 static dave_prov_t         PROV;
+static dave_exc_t          EXC;
 static dave_io_ctx_t       C;
 
 #define VLO 0x00100000ull
@@ -108,6 +110,7 @@ static void reset(void)
     dave_prov_init(&PROV);
     memset(&C, 0, sizeof(C));
     C.ht = &HT; C.objs = &OBJS; C.vm = &VM; C.prov = &PROV;
+    dave_exc_init(&EXC); C.exc = &EXC;
     C.mem.read = g_read; C.mem.write = g_write;
     C.pid = 3; C.tid = 3; C.self_process_id = 0x9001;
     C.thrback.start = tb_start; C.thrback.stop = tb_stop;
@@ -140,7 +143,7 @@ static uint32_t mk_thread(uint64_t entry, uint64_t param, uint32_t flags)
 int main(void)
 {
     printf("dave_thread_unit\n");
-    chk(dave_thread_register() == 5, "se registran las 5 Nt* de hilos");
+    chk(dave_thread_register() == 6, "se registran las 6 Nt* de hilos");
 
     grp("1 · crear · pila, tid y arranque");
     {

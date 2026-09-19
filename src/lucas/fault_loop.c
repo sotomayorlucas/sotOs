@@ -238,6 +238,36 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
          * y del fast-path, que interpretan `sysno` como numero de syscall de
          * LINUX: para una caja NT registrarian otra llamada con ese nombre. */
         if (st->abi == LUCAS_ABI_NT) {
+            /* QUE HILO LLAMO · se empareja por RSP, igual que hace el camino
+             * de Linux unas doscientas lineas mas abajo.  Aqui hace falta
+             * ANTES: daVE decide con `cur_fault_tcb` a que hilo atribuir la
+             * syscall y a cual responderle, y con el valor viejo atribuia
+             * todo al principal — el sintoma fue un hilo girando con rsp en
+             * cero, que no menciona TCBs por ningun lado.
+             *
+             * Se hace solo si hay mas de un hilo: una caja de un solo hilo
+             * no paga las lecturas de registros. */
+            st->cur_fault_tcb = st->client_tcb;
+            if (st->n_threads > 0) {
+                seL4_UserContext pr;
+                if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0,
+                                           sizeof(pr)/sizeof(seL4_Word), &pr) == 0
+                    && (seL4_Word)pr.rsp != mr_sp) {
+                    for (int ti = 0; ti < LUCAS_MAX_THREADS; ++ti) {
+                        seL4_CPtr tcb = st->thread_list[ti].tcb;
+                        if (!tcb) continue;
+                        seL4_UserContext tr;
+                        if (seL4_TCB_ReadRegisters(tcb, false, 0,
+                                                   sizeof(tr)/sizeof(seL4_Word),
+                                                   &tr) == 0 &&
+                            (seL4_Word)tr.rsp == mr_sp) {
+                            st->cur_fault_tcb = tcb;
+                            break;
+                        }
+                    }
+                }
+            }
+
             extern int dave_box_syscall(lucas_state_t *, uint64_t, uint64_t,
                                         uint64_t, uint64_t, uint64_t, uint64_t,
                                         uint64_t, uint64_t, uint64_t *);
@@ -268,7 +298,17 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
               seL4_UserContext cregs;
               if (dave_box_take_continue(st, &cregs)) ntr = cregs; }
 
-            int nterr = seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &ntr);
+            /* AL TCB QUE LLAMO, no al principal.
+             *
+             * Es la misma cicatriz que `lucas_thread_clone` ya lleva
+             * anotada: `st->client_tcb` es el hilo PRINCIPAL, y una syscall
+             * hecha por un hilo que daVE creo se responde escribiendo los
+             * registros de otro.  El principal queda corrupto y el que llamo
+             * sigue con los suyos — el sintoma fue un hilo girando con rsp
+             * en cero, que no menciona TCBs por ningun lado. */
+            seL4_CPtr nt_tcb = st->cur_fault_tcb ? st->cur_fault_tcb
+                                                 : st->client_tcb;
+            int nterr = seL4_TCB_WriteRegisters(nt_tcb, false, 0, 18, &ntr);
             if (nterr) printf("[dave] WriteRegisters fallo (err=%d)\n", nterr);
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
 

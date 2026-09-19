@@ -214,6 +214,58 @@ int main(void)
         chk(EXC.n_veh == DAVE_VEH_MAX, "sin pasarse");
     }
 
+    grp("7 · APCs · se ENCOLAN, no se ejecutan · y son FIFO");
+    {
+        reset();
+        chk(dave_apc_queue(&EXC, 7, 0x140005000, 1, 2, 3) == 1, "se encola uno");
+        chk(dave_apc_queue(&EXC, 7, 0x140006000, 4, 5, 6) == 1, "y otro");
+        chk(dave_apc_queue(&EXC, 9, 0x140007000, 0, 0, 0) == 1, "y uno de OTRO hilo");
+        /* TRES del mismo hilo, no dos.
+         *
+         * Con dos, el mutante que cambia la cola a LIFO —«pongo el ultimo en
+         * el hueco»— SOBREVIVE: mover el APC del hilo 9 al hueco no altera el
+         * orden de los del 7.  Hace falta un tercero para que el que se mueve
+         * sea uno de ellos.  Lo dijo la prueba de mutacion. */
+        chk(dave_apc_queue(&EXC, 7, 0x140008000, 7, 8, 9) == 1, "y un tercero del 7");
+        chk(EXC.n_apc == 4, "cuatro en la cola");
+
+        dave_apc_t a;
+        chk(dave_apc_take(&EXC, 7, &a) == 1 && a.routine == 0x140005000,
+            "sale el PRIMERO del hilo 7 · FIFO");
+        chk(a.arg1 == 1 && a.arg2 == 2 && a.arg3 == 3, "con sus tres argumentos");
+        chk(dave_apc_take(&EXC, 7, &a) == 1 && a.routine == 0x140006000,
+            "despues el segundo · cambiarlo por LIFO rompe al que encola dos "
+            "contando con el orden: uno que prepara y otro que ejecuta");
+        chk(dave_apc_take(&EXC, 7, &a) == 1 && a.routine == 0x140008000,
+            "y el tercero AL FINAL · con LIFO habria salido antes");
+        chk(dave_apc_take(&EXC, 7, &a) == 0, "y no hay mas para el 7");
+        chk(dave_apc_take(&EXC, 9, &a) == 1 && a.routine == 0x140007000,
+            "pero el del hilo 9 sigue ahi · un APC es DE SU HILO");
+    }
+
+    grp("8 · entregar un APC guarda el contexto de VUELTA");
+    {
+        reset();
+        dave_exc_regs_t in, out;
+        mk_regs(&in);
+        dave_apc_t a = { 7, 0x140005000, 0xAA, 0xBB, 0xCC };
+        chk(dave_apc_deliver(&C, &EXC, &a, &in, DISPATCH, &out) == 1, "se entrega");
+        chk(out.rip == DISPATCH, "el hilo entra al despachador");
+        chk(out.rcx == 0x140005000, "con la rutina en rcx");
+        chk(out.rdx == 0xAA && out.r8 == 0xBB && out.r9 == 0xCC,
+            "y los tres argumentos en rdx/r8/r9");
+        chk(get64(out.rsp + 0x28) != 0,
+            "el CONTEXT de vuelta va en el QUINTO hueco de la pila · que es "
+            "donde el ABI de Windows pone el quinto argumento");
+
+        /* Y ese contexto tiene que ser el de ANTES · un APC que no vuelve
+         * convierte una interrupcion en un secuestro. */
+        uint64_t k = get64(out.rsp + 0x28);
+        chk(get64(k + 0x0F8) == in.rip, "el Rip guardado es el de antes");
+        chk(get64(k + 0x098) == in.rsp, "y el Rsp tambien");
+        chk(EXC.n_apc_delivered == 1, "queda contado");
+    }
+
     printf("dave_except_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

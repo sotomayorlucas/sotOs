@@ -137,6 +137,78 @@ int dave_exc_raise(dave_io_ctx_t *c, dave_exc_t *e, uint32_t code,
     return 1;
 }
 
+int dave_apc_queue(dave_exc_t *e, uint64_t tid, uint64_t routine,
+                   uint64_t a1, uint64_t a2, uint64_t a3)
+{
+    if (!e || !tid || !routine || e->n_apc >= DAVE_APC_MAX) return 0;
+    dave_apc_t *s = &e->apc[e->n_apc++];
+    s->tid = tid; s->routine = routine;
+    s->arg1 = a1; s->arg2 = a2; s->arg3 = a3;
+    return 1;
+}
+
+int dave_apc_take(dave_exc_t *e, uint64_t tid, dave_apc_t *out)
+{
+    if (!e || !out) return 0;
+    for (uint32_t i = 0; i < e->n_apc; ++i) {
+        if (e->apc[i].tid != tid) continue;
+        *out = e->apc[i];
+        /* FIFO · se cierra el hueco corriendo los de atras.  Cambiarlo por
+         * «pongo el ultimo aqui» seria LIFO y mas barato, y rompe al que
+         * encola dos APCs contando con el orden: uno que prepara y otro que
+         * ejecuta. */
+        for (uint32_t j = i; j + 1 < e->n_apc; ++j) e->apc[j] = e->apc[j + 1];
+        e->n_apc--;
+        return 1;
+    }
+    return 0;
+}
+
+int dave_apc_deliver(dave_io_ctx_t *c, dave_exc_t *e, const dave_apc_t *a,
+                     const dave_exc_regs_t *in, uint64_t dispatcher,
+                     dave_exc_regs_t *out)
+{
+    if (!c || !e || !a || !in || !out || !dispatcher) return 0;
+
+    /* El CONTEXT de VUELTA · el APC no reemplaza al hilo, lo interrumpe.  Sin
+     * guardarlo no hay a donde volver, y un APC que no vuelve convierte una
+     * interrupcion en un secuestro — que es lo que hace un inyector, pero no
+     * lo que hace el sistema. */
+    uint64_t sp = in->rsp;
+    sp &= ~(uint64_t)0xF;
+    sp -= DAVE_CONTEXT_SIZE;
+    uint64_t ctx_at = sp;
+    sp -= 0x20;
+    sp &= ~(uint64_t)0xF;
+    sp -= 8;
+    if (put_context(c, ctx_at, in) != 0) return 0;
+
+    *out = *in;
+    out->rip = dispatcher;
+    out->rcx = a->routine;
+    out->rdx = a->arg1;
+    out->r8  = a->arg2;
+    out->r9  = a->arg3;
+    out->rsp = sp;
+    /* El CONTEXT va en el quinto argumento · en la pila, a [rsp+0x20], que es
+     * donde el ABI de Windows pone el quinto. */
+    if (c->mem.write(c->mem.user, sp + 0x28, &ctx_at, 8) != 0) return 0;
+    e->n_apc_delivered++;
+
+    if (c->prov) {
+        dave_prov_event_t ev; memset(&ev, 0, sizeof(ev));
+        ev.subj_pid = c->pid; ev.subj_tid = c->tid;
+        ev.nt_id = id_of("NtQueueApcThread");
+        ev.pred = DAVE_PRED_CALL;
+        ev.objkind = DAVE_OBJK_ADDRESS;
+        ev.object = a->routine;
+        ev.extra = a->tid;
+        ev.timestamp = c->prov->next_seq;
+        dave_prov_emit(c->prov, &ev);
+    }
+    return 1;
+}
+
 /* NtContinue(Context, TestAlert) · vuelve a donde diga el CONTEXT.
  *
  * Es la otra mitad: sin ella un manejador que decide continuar no tiene como
