@@ -90,6 +90,23 @@ int64_t lucas_mkdir_resolved(lucas_state_t *st, const char *rawname,
 
     if (rawname && rawname[0] == '\0') return -(int64_t)LX_ENOENT;
 
+    /* LOS COMPONENTES INTERMEDIOS SE SIGUEN · el ultimo no.
+     *
+     * mkdir CREA el nombre final, asi que ese no se sigue; todo lo que esta
+     * antes es camino y se resuelve como en cualquier otra llamada.  Aca no se
+     * resolvia nada, asi que un camino que pasa POR un enlace contestaba
+     * ENOENT — el directorio no estaba donde el texto decia, y el texto era lo
+     * unico que se miraba.
+     * (gVisor: SymlinkTest.AbsoluteSymlinkDouble hace un enlace a "/" y
+     *  despues mkdir sobre <enlace><enlace>, que resuelto es el enlace mismo:
+     *  EEXIST, no ENOENT.) */
+    char rpath[LUCAS_PATH_MAX];
+    snprintf(rpath, sizeof(rpath), "%s", path);
+    { extern int lucas_follow_symlinks(lucas_state_t *, char *, size_t, int);
+      int frc = lucas_follow_symlinks(st, rpath, sizeof(rpath), 0);
+      if (frc < 0) return (int64_t)frc;
+      path = rpath; }
+
     const char *suffix;
     const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
     if (!m) return -(int64_t)2;            /* -ENOENT */
@@ -118,7 +135,14 @@ int64_t lucas_mkdir_resolved(lucas_state_t *st, const char *rawname,
     { int pr = lucas_dir_permission(st, parent, 1 /*X_OK*/);
       if (pr < 0) return (int64_t)pr; }
 
-    /* 2 · existence · a file by that name counts. */
+    /* 2 · existence · a file by that name counts.  UN ENLACE TAMBIEN ES UN
+     * NOMBRE: los symlinks viven en su propia tabla y no en el backend, asi
+     * que preguntarle solo al backend deja fuera justo los nombres que el
+     * guest acaba de crear con symlink(2).  mkdir sobre un enlace existente es
+     * EEXIST aunque el enlace apunte a un lugar que no existe. */
+    { extern const char *lucas_symlink_get(uint32_t, const char *);
+      if (lucas_symlink_get(st->cow_session, path) != NULL)
+          return -(int64_t)LX_EEXIST; }
     if (m->ops->stat) {
         struct lx_stat sb;
         memset(&sb, 0, sizeof(sb));

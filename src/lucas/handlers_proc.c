@@ -1295,10 +1295,74 @@ int64_t lucas_sys_getcwd(lucas_state_t *st,
 }
 
 /* nanosleep stub: return 0 immediately (no real sleep). */
+/* nanosleep · DORMIR TIENE QUE TARDAR.
+ *
+ * Esto devolvia 0 de inmediato sin esperar nada.  Dos consecuencias, y la
+ * segunda es peor que la primera:
+ *
+ *   · Todo programa que coordina por tiempo —reintentos con espera, sondeos,
+ *     productores y consumidores— corre en otro orden del que pidio, y no
+ *     tiene forma de notarlo.
+ *   · Y es una huella de libro: dormir diez segundos y mirar si el reloj de
+ *     pared avanzo es la comprobacion anti-sandbox mas vieja que hay.  Un
+ *     sleep que no duerme la contesta sola.
+ *
+ * Se implementa esperando contra el reloj real.  orch es de un solo hilo, asi
+ * que la espera lo ocupa: por eso hay un TOPE.  Mas alla del tope se vuelve
+ * con el resto en `rem`, que es exactamente lo que Linux hace cuando una
+ * señal interrumpe la espera — el que llama reintenta, que es el contrato que
+ * ya sabe manejar.  Mentirle sobre cuanto durmio no lo es.
+ * (gVisor: SymlinkTest.FollowUpdatesATime duerme un segundo entre dos lstat
+ *  y compara los segundos.) */
+/* clock_nanosleep(clockid, flags, req, rem) · LOS ARGUMENTOS NO ESTAN EN EL
+ * MISMO LUGAR que en nanosleep(req, rem).  El despacho mandaba las dos al
+ * mismo manejador "ignorando el clockid", lo cual era inofensivo mientras el
+ * manejador ignoraba todo — y deja de serlo en cuanto lee `req`, porque en
+ * esta el primer argumento es un ENTERO, no un puntero.  musl implementa
+ * sleep() sobre clock_nanosleep, asi que este es el camino real. */
+int64_t lucas_sys_clock_nanosleep(lucas_state_t *st,
+                                  uint64_t clockid, uint64_t flags,
+                                  uint64_t req, uint64_t rem,
+                                  uint64_t _a4, uint64_t _a5) {
+    (void)clockid; (void)_a4; (void)_a5;
+    extern int64_t lucas_sys_nanosleep(lucas_state_t *, uint64_t, uint64_t,
+                                       uint64_t, uint64_t, uint64_t, uint64_t);
+    /* TIMER_ABSTIME (1) pide dormir HASTA un instante · sin soporte para la
+     * forma absoluta se contesta lo mismo que una espera ya vencida. */
+    if (flags & 1u) return 0;
+    return lucas_sys_nanosleep(st, req, rem, 0, 0, 0, 0);
+}
+
 int64_t lucas_sys_nanosleep(lucas_state_t *st,
                               uint64_t req, uint64_t rem,
                               uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)st; (void)req; (void)rem; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    struct { int64_t sec; int64_t nsec; } ts = { 0, 0 };
+    if (!req || lucas_copy_from_client(st, (uintptr_t)req, &ts, sizeof(ts)) != 0)
+        return -(int64_t)LX_EFAULT;
+    if (ts.sec < 0 || ts.nsec < 0 || ts.nsec >= 1000000000LL)
+        return -(int64_t)LX_EINVAL;
+
+    /* Tope de espera por llamada · orch atiende a todas las cajas desde un
+     * solo hilo y una espera larga las detiene a todas. */
+    const int64_t CAP_NS = 2LL * 1000000000LL;
+    int64_t want_ns = ts.sec * 1000000000LL + ts.nsec;
+    const int64_t capped = want_ns > CAP_NS ? CAP_NS : want_ns;
+
+    int64_t s0, n0; lucas_now_realtime(&s0, &n0);
+    const int64_t t0 = s0 * 1000000000LL + n0;
+    for (;;) {
+        int64_t s1, n1; lucas_now_realtime(&s1, &n1);
+        if ((s1 * 1000000000LL + n1) - t0 >= capped) break;
+    }
+
+    if (want_ns > capped && rem) {
+        const int64_t left = want_ns - capped;
+        struct { int64_t sec; int64_t nsec; } r = { left / 1000000000LL,
+                                                    left % 1000000000LL };
+        (void)lucas_copy_to_client(st, (uintptr_t)rem, &r, sizeof(r));
+        return -(int64_t)LX_EINTR;
+    }
     return 0;
 }
 

@@ -39,6 +39,7 @@ struct lx_utsname {
 #define LX_ENOSYS        38
 #define LX_EBADF         9
 #define LX_EINVAL        22
+#define LX_EINTR          4   /* interrumpida · nanosleep con resto pendiente */
 #define LX_EFAULT        14
 #define LX_ENOMEM        12
 /* Linux-ABI tiers · realistic errno set so unimplemented/contained syscalls
