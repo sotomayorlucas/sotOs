@@ -170,6 +170,52 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
      * un nombre que ningun ntdll real exporta, justo para que se note. */
     static const uint8_t NOT_IMPL[] = { 0xB8, 0x02, 0x00, 0x00, 0xC0, 0xC3 };
 
+    /* RtlImageNtHeader(Base en rcx) → PIMAGE_NT_HEADERS, o NULL.
+     *
+     * No es una syscall: es aritmetica sobre la cabecera de un modulo que YA
+     * esta mapeado, y se ejecuta entera en usuario.  Se emite como codigo por
+     * el mismo motivo que RtlInitUnicodeString — exportarla como stub de
+     * syscall inventaria una diferencia que un binario puede medir.
+     *
+     * Estaba atada al stub de «no implementada», y eso no fallaba una
+     * asercion: devolvia 0xC0000002 en eax, el test lo tomaba por un puntero
+     * y leia `nt->OptionalHeader.MajorSubsystemVersion` en 0xC000004A.  La
+     * direccion del fault era literalmente esa.  Treinta funciones de prueba
+     * detras.
+     *
+     *   48 85 c9              test rcx,rcx
+     *   74 18                 je   fail
+     *   66 81 39 4d 5a        cmpw [rcx],0x5A4D      ¿«MZ»?
+     *   75 11                 jne  fail
+     *   8b 41 3c              mov  eax,[rcx+0x3C]    e_lfanew
+     *   48 98                 cdqe                   ← SIGNO, no cero
+     *   48 01 c8              add  rax,rcx
+     *   81 38 50 45 00 00     cmpl [rax],0x00004550  ¿«PE\0\0»?
+     *   75 01                 jne  fail
+     *   c3                    ret
+     * fail:
+     *   31 c0                 xor  eax,eax
+     *   c3                    ret
+     *
+     * El `cdqe` es lo que importa y lo que es facil de perder: `e_lfanew` es
+     * un LONG con signo.  Ampliarlo a cero funciona para todo PE sensato y
+     * deja de funcionar exactamente cuando alguien pone un e_lfanew negativo
+     * a proposito — o sea, en la muestra que uno queria analizar. */
+    static const uint8_t RTL_IMAGE_NT_HDR[] = {
+        0x48,0x85,0xC9,
+        0x74,0x18,
+        0x66,0x81,0x39,0x4D,0x5A,
+        0x75,0x11,
+        0x8B,0x41,0x3C,
+        0x48,0x98,
+        0x48,0x01,0xC8,
+        0x81,0x38,0x50,0x45,0x00,0x00,
+        0x75,0x01,
+        0xC3,
+        0x31,0xC0,
+        0xC3
+    };
+
     /* Funciones que EXISTEN en un ntdll real pero NO son syscalls · se
      * ejecutan en usuario.  daVE todavia no las implementa, asi que se
      * exportan apuntando al stub de «no implementada».
@@ -183,7 +229,6 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
      * Cada nombre esta COMPROBADO contra la tabla de exportaciones del ntdll
      * real de este disco, no escrito de memoria. */
     static const char *const NOT_IMPL_EXPORTS[] = {
-        "RtlImageNtHeader",
         "RtlNtStatusToDosError",
         "LdrProcessRelocationBlock",
         "DbgUiConvertStateChangeStructure",
@@ -198,6 +243,7 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     static const struct { const char *name; const uint8_t *code; uint32_t len; }
     NATIVE[] = {
         { "RtlInitUnicodeString", RTL_INIT_US, (uint32_t)sizeof(RTL_INIT_US) },
+        { "RtlImageNtHeader", RTL_IMAGE_NT_HDR, (uint32_t)sizeof(RTL_IMAGE_NT_HDR) },
         { "DaveNotImplemented",   NOT_IMPL,    (uint32_t)sizeof(NOT_IMPL) },
     };
     const uint32_t n_native = (uint32_t)(sizeof(NATIVE) / sizeof(NATIVE[0]));

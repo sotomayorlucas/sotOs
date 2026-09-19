@@ -1431,9 +1431,11 @@ static void dave_run(const char *what, const void *pe, unsigned long sz,
                      int policy, const char *label)
 {
     extern void dave_box_set_policy_next(int);
+    extern void dave_box_set_image_next(const char *);
     extern const char *dave_box_policy_name(int);
     printf("[dave] ══ %s ══ (%s · %s)\n", label, what, dave_box_policy_name(policy));
     dave_box_set_policy_next(policy);
+    dave_box_set_image_next(what);
     memset(&s_dave_st, 0, sizeof(s_dave_st));
     const char *const argv[] = { what, NULL };
     int rc = sotbox_spawn_into(&s_dave_st, pe, sz, argv,

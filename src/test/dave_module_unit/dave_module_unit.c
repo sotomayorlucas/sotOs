@@ -22,6 +22,9 @@
 #include "../../../dave/nt_syscalls.h"
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <stdint.h>
 
 static int fails = 0, groups = 0;
 static void grp(const char *g) { groups++; printf("  %s\n", g); }
@@ -221,6 +224,70 @@ int main(void)
             "el stub de «no implementada» se exporta y el cargador lo encuentra");
         chk(ni != 0 && MOD[ni] == 0xB8 && MOD[ni + 4] == 0xC0 && MOD[ni + 5] == 0xC3,
             "y devuelve STATUS_NOT_IMPLEMENTED · `mov eax,0xC0000002 · ret`");
+    }
+
+    grp("5b2 · RtlImageNtHeader · y se EJECUTA, no se mira");
+    {
+        uint32_t r = getproc("RtlImageNtHeader");
+        chk(r != 0, "se exporta");
+        chk(r != dave_module_notimpl_rva(),
+            "y NO es el stub de «no implementada» · ahi devolvia 0xC0000002, "
+            "el test lo tomaba por un puntero y leia en 0xC000004A");
+        chk(dave_module_stub_sysno(MOD, sizeof(MOD), r) < 0,
+            "no es un stub de syscall · se ejecuta en usuario");
+
+        /* MIRAR LOS BYTES NO ALCANZA.  Un test que compara el volcado con la
+         * constante de al lado pasa con el mismo error en los dos sitios.
+         * Asi que se EJECUTA: el codigo es posicion-independiente, usa la ABI
+         * de Windows solo en rcx —que en SysV es el primer argumento entero
+         * tambien contando desde rdi… no: rcx es el CUARTO— asi que se llama
+         * con un trampolin de tres bytes que mueve rdi a rcx.
+         *
+         * El detalle importa: este codigo es ms_abi y el test es SysV.  Sin
+         * el trampolin leeria el argumento del registro equivocado y el test
+         * mediria otra cosa. */
+        static uint8_t tramp[16];
+        memcpy(tramp, "\x48\x89\xF9", 3);              /* mov rcx,rdi */
+        tramp[3] = 0xE9;                                 /* jmp rel32   */
+
+        long pg = sysconf(_SC_PAGESIZE);
+        uintptr_t a0 = (uintptr_t)MOD & ~(uintptr_t)(pg - 1);
+        uintptr_t a1 = ((uintptr_t)MOD + sizeof(MOD) + pg - 1) & ~(uintptr_t)(pg - 1);
+        uintptr_t t0 = (uintptr_t)tramp & ~(uintptr_t)(pg - 1);
+        int okx = mprotect((void *)a0, a1 - a0, PROT_READ | PROT_WRITE | PROT_EXEC) == 0
+               && mprotect((void *)t0, pg, PROT_READ | PROT_WRITE | PROT_EXEC) == 0;
+        chk(okx, "el buffer se pudo hacer ejecutable para la prueba");
+        { int32_t rel = (int32_t)((intptr_t)(MOD + r) - (intptr_t)(tramp + 8));
+          memcpy(tramp + 4, &rel, 4); }
+
+        typedef void *(*rtl_inh_t)(void *);
+        rtl_inh_t f = (rtl_inh_t)(void *)tramp;
+
+        chk(f(0) == 0, "NULL devuelve NULL");
+
+        /* Un modulo de mentira, armado aqui: «MZ», e_lfanew, «PE\0\0». */
+        static uint8_t fake[256];
+        memset(fake, 0, sizeof(fake));
+        fake[0] = 'M'; fake[1] = 'Z';
+        { uint32_t lf = 0x80; memcpy(fake + 0x3C, &lf, 4); }
+        memcpy(fake + 0x80, "PE\0\0", 4);
+        chk(f(fake) == fake + 0x80, "devuelve base + e_lfanew");
+
+        fake[1] = 'X';
+        chk(f(fake) == 0, "sin la firma MZ, NULL");
+        fake[1] = 'Z';
+        fake[0x80] = 'Q';
+        chk(f(fake) == 0, "sin la firma PE, NULL · comprobar solo MZ dejaria "
+            "pasar cualquier cosa con dos bytes al principio");
+        fake[0x80] = 'P';
+
+        /* e_lfanew NEGATIVO · es un LONG con signo, y ampliarlo a cero
+         * funciona para todo PE sensato.  Deja de funcionar exactamente en la
+         * muestra que uno queria analizar. */
+        { int32_t lf = -0x40; memcpy(fake + 0x3C, &lf, 4); }
+        chk(f(fake) == 0 || f(fake) == fake - 0x40,
+            "con e_lfanew negativo se aplica el SIGNO · una ampliacion a cero "
+            "daria base+0xFFFFFFC0, que son 4 GiB mas arriba");
     }
 
     grp("5c · ALIAS · dos nombres, UNA direccion");

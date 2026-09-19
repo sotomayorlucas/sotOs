@@ -110,18 +110,24 @@ cc_one() {
     [ -f "$src" ] || { echo "sin fuente"; return 1; }
     local extra="-luser32 -ladvapi32"
     local free=""
+    # SIN MARCA DE TIEMPO · el PE lleva un TimeDateStamp en la cabecera, asi
+    # que sin esto CADA compilada produce un binario distinto aunque no haya
+    # cambiado una linea.  Importa porque mas abajo se copia el .exe al arbol
+    # «solo si cambio»: con la marca puesta cambia siempre, la comparacion no
+    # compara nada, y cada build ensucia tres binarios versionados.
+    local norepro="-Wl,--no-insert-timestamp"
     if [ -n "$FREE" ]; then
         free="-nostdlib -nodefaultlibs -e mainCRTStartup"
         extra=""
     fi
     if [ "$MODE" = native ]; then
-        "$MINGW_NATIVE" -O1 -DSTANDALONE -D__WINESRC__ $free \
+        "$MINGW_NATIVE" -O1 -DSTANDALONE -D__WINESRC__ $free $norepro \
             -include "$HERE/prologue.h" \
             -I "$HERE/shim-include" -I "$WINE/include" -I "$WINE/include/ddk" \
             -o "$out" "$src" "$HERE/shim.c" \
             ${FREE:+"$HERE/winshim.c"} -lntdll $extra 2>&1
     else
-        wine "$WINLIBS/bin/gcc.exe" -O1 -DSTANDALONE -D__WINESRC__ $free \
+        wine "$WINLIBS/bin/gcc.exe" -O1 -DSTANDALONE -D__WINESRC__ $free $norepro \
             -include "$(winpath "$HERE/prologue.h")" \
             -I "$(winpath "$HERE/shim-include")" \
             -I "$(winpath "$WINE/include")" \

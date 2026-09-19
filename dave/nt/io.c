@@ -251,3 +251,13 @@ uint32_t dave_io_console_open(dave_io_ctx_t *c, dave_access_t access,
                 st, access);
     return st;
 }
+
+/* Ver el comentario en io.h · la definicion vive aqui para que no haya dos. */
+int dave_nt_process_self(dave_io_ctx_t *c, uint64_t h)
+{
+    if (h == DAVE_CURRENT_PROCESS) return 1;
+    if (h == 0) return -1;
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)h);
+    if (!e || e->type != DAVE_OBJ_PROCESS) return -1;
+    return e->obj_id == c->self_process_id ? 1 : 0;
+}

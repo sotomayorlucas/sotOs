@@ -169,23 +169,27 @@ ntcheck() {
 # que este arbol viene persiguiendo, asi que se mide tambien la linea mas alta
 # del archivo que la corrida llego a ejecutar.  Con las dos juntas, «mejoro»
 # quiere decir algo.
+# El primer intento medio «la linea mas alta del archivo que se reporto», y era
+# malo: el orden en que main() llama a las funciones de prueba NO es el de las
+# lineas, asi que una corrida que llega mas lejos puede dar la misma linea
+# maxima.  Lo que si crece con lo EJECUTADO —y no con lo que falla— son las
+# syscalls que la caja llego a despachar, y las cuenta daVE al reapearla.
 ntreach() {
     local f="$1" min="$2"
-    local n; n="$(LC_ALL=C grep -aoE "$f\.c:[0-9]+" "$SLOG" | sed 's/.*://' \
-                  | sort -n | tail -1)"
+    local n; n="$(LC_ALL=C grep -a "ntdll_$f.exe-syscalls=" "$SLOG" | tail -1 | sed 's/.*=//')"
     n="${n:-0}"
     if [ "$n" -ge "$min" ]; then
-        echo "PASS · $f.c · la corrida llego a la linea $n (piso $min)"
+        echo "PASS · $f.c · la caja despacho $n syscalls (piso $min)"
     else
-        echo "FAIL · $f.c · solo llego a la linea $n, menos que el piso $min · "\
-             "la corrida se murio antes que la vez pasada"; fail=1
+        echo "FAIL · $f.c · solo $n syscalls, menos que el piso $min · la corrida se murio antes que la vez pasada"
+        fail=1
     fi
 }
 
 ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-25}"
 ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-21}"
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-187}"
-ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-3480}"
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-265}"
+ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-2179}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \
   && echo "PASS · virtual.c e info.c tambien corrieron · 4550 aserciones mas" \

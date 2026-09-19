@@ -430,3 +430,75 @@ copias del mismo artefacto. Se separaron, y una vuelta entera del oráculo se
 midió contra un `.exe` viejo — el arreglo estaba compilado y la imagen llevaba el
 de antes, así que la corrida decía que no había servido. La copia se hace ahora
 en el mismo paso que produce el original.
+
+---
+
+## Quinta tanda · O15–O18 · y la medida que sí sirve
+
+| | tras O8/O9 | tras O10–O14 | **tras O15–O18** |
+|---|---|---|---|
+| `info.c` · fallos | 318 | 187 | **265** |
+| `info.c` · syscalls despachadas | — | 2063 | **2179** |
+
+El número de fallos **subió**, y es progreso. Eso solo se puede afirmar porque
+al lado hay un número que crece con lo *ejecutado* y no con lo que falla.
+
+El primer intento de esa segunda medida fue «la línea más alta del archivo que
+se reportó», y era malo: el orden en que `main()` llama a las funciones de
+prueba no es el de las líneas, así que una corrida que llega más lejos puede dar
+la misma línea máxima. La medida buena la tenía daVE desde el principio —las
+syscalls que la caja llegó a despachar— pero solo la imprimía por el camino de
+`NtTerminateProcess`. Una caja que **muere por un fault** no imprimía nada, y ese
+es el final *normal* de un binario del oráculo: corre hasta que encuentra un
+defecto que lo mata. Justo las corridas que más interesa medir eran las únicas
+sin número.
+
+**O15 · cero no es el proceso actual.** `NtCurrentProcess()` es `(HANDLE)-1`;
+el 0 es un handle inválido y NT contesta `STATUS_INVALID_HANDLE` *aunque la clase
+sea válida* — valida el handle antes que la clase, y el oráculo lo mide. daVE
+aceptaba el 0 como «yo», en dos sitios con su propia copia de la constante. Era
+permisividad, no un atajo útil (los binarios reales pasan `-1`), y dejaba que un
+cálculo que produce un 0 pasara por una llamada legítima sobre el proceso propio
+— que es exactamente el error que uno quiere ver. Ahora hay una sola definición,
+y tres respuestas distintas para tres casos distintos: inválido, ajeno, propio.
+
+**O16 · `ProcessImageFileName` · la misma imagen, dos nombres.**
+
+```
+ProcessImageFileName       →  \Device\HarddiskVolume1\...\x.exe
+ProcessImageFileNameWin32  →  C:\...\x.exe
+```
+
+`info.c` exige que la primera empiece por `\Device\` y que la segunda **no**.
+Contestar lo mismo a las dos es el atajo evidente y es además un *tell*: el
+espacio de nombres de NT y el de Win32 son dos espacios.
+
+Ninguna estaba implementada, así que el test se llevaba `INVALID_INFO_CLASS`,
+reservaba con un `ReturnLength` que nadie había escrito, y hacía `memcmp` sobre
+el buffer sin mirar el status. **Treinta funciones de prueba detrás no llegaron a
+correr nunca.**
+
+**O17 · `RtlImageNtHeader` devolvía `0xC0000002` y el test lo usaba de puntero.**
+No es una syscall: es aritmética sobre la cabecera de un módulo ya mapeado.
+Estaba atada al stub de «no implementada», así que devolvía el NTSTATUS en `eax`,
+el test lo tomaba por un `PIMAGE_NT_HEADERS` y leía en `0xC000004A` — la
+dirección del fault era literalmente esa. Ahora se emite como código, y el test
+**lo ejecuta** en vez de mirar los bytes: comparar un volcado con la constante de
+al lado pasa con el mismo error en los dos sitios.
+
+El detalle que la prueba de mutación confirmó que importa es el `cdqe`:
+`e_lfanew` es un `LONG` **con signo**. Ampliarlo a cero funciona para todo PE
+sensato y deja de funcionar exactamente cuando alguien pone un `e_lfanew`
+negativo a propósito — o sea, en la muestra que uno quería analizar.
+
+**O18 · el binario del oráculo cambiaba en cada compilada.** El PE lleva un
+`TimeDateStamp` en la cabecera, así que la copia «solo si cambió» que O-anterior
+había puesto no comparaba nada: cambiaba siempre, y cada build ensuciaba tres
+binarios versionados. Con `-Wl,--no-insert-timestamp` la compilación es
+reproducible y la guarda vuelve a significar algo.
+
+### Dónde muere ahora
+
+`test_mapprotection`, línea 2851: `NtCreateSection` y `NtMapViewOfSection`
+contestan `NOT_IMPLEMENTED`, `addr` se queda en NULL y el test escribe ahí. Es
+Hito 4 — las secciones como STOs — y es el siguiente trozo grande.

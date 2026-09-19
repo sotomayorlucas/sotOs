@@ -71,12 +71,48 @@ static uint32_t nt(const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
     uint64_t out = 0;
     return dave_nt_dispatch(&C, dave_nt_by_name(name)->id, a, &out);
 }
+static uint32_t nt5(const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
+                    uint64_t a3, uint64_t a4)
+{
+    uint64_t a[5] = { a0, a1, a2, a3, a4 };
+    uint64_t out = 0;
+    return dave_nt_dispatch(&C, dave_nt_by_name(name)->id, a, &out);
+}
+
+/* Lee la cadena UTF-16 a la que apunta la UNICODE_STRING escrita en `buf`,
+ * pasandola a ASCII.  Decodificar de verdad no hace falta —daVE arma rutas
+ * ASCII— y un caracter fuera de rango se marca, no se ignora. */
+static const char *read_us(uint64_t buf, char *out, size_t cap)
+{
+    uint16_t len; memcpy(&len, gm + (buf - GBASE), 2);
+    uint64_t p;   memcpy(&p,   gm + (buf - GBASE) + 8, 8);
+    size_t n = len / 2, i = 0;
+    for (; i < n && i + 1 < cap; ++i) {
+        uint16_t w; memcpy(&w, gm + (p - GBASE) + i * 2, 2);
+        out[i] = w < 0x80 ? (char)w : '?';
+    }
+    out[i] = 0;
+    return out;
+}
+static int starts(const char *s, const char *p)
+{ while (*p) { if (*s++ != *p++) return 0; } return 1; }
 
 #define QSI(cls, buf, len, rl) nt("NtQuerySystemInformation", (cls), (buf), (len), (rl))
 
 #define SystemBasicInformation   0u
 #define SystemHandleInformation  16u
 #define SystemFileCacheInformation 21u
+
+#define ProcessBasicInformation    0u
+#define ProcessImageFileName      27u
+#define ProcessImageFileNameWin32 43u
+#define CURRENT_PROCESS  0xFFFFFFFFFFFFFFFFull
+
+#define S_INVALID_HANDLE 0xC0000008u
+#define S_NOT_IMPL       0xC0000002u
+
+#define QIP(h, cls, buf, len, rl) \
+    nt5("NtQueryInformationProcess", (h), (cls), (buf), (len), (rl))
 
 #define S_SUCCESS        0x00000000u
 #define S_LEN_MISMATCH   0xC0000004u
@@ -195,6 +231,80 @@ int main(void)
         chk(QSI(SystemFileCacheInformation, BUF, 63, RLEN) == S_LEN_MISMATCH,
             "y con 63 no · por debajo del struct si es un error");
         chk(get64(RLEN) == 64, "que tambien trae el largo");
+    }
+
+    grp("P1 · el HANDLE se valida ANTES que la clase · CERO no es «yo»");
+    {
+        /* NtCurrentProcess() es (HANDLE)-1.  El 0 es un handle invalido, y NT
+         * contesta INVALID_HANDLE aunque la clase sea perfectamente valida —
+         * valida en ese orden, y el oraculo lo mide.
+         *
+         * daVE aceptaba el 0 como «yo».  Era permisividad, y tenia el coste
+         * de que un calculo que produce un 0 pasara por una llamada legitima
+         * sobre el proceso propio, que es justo el error que uno quiere ver. */
+        reset();
+        chk(QIP(0, ProcessBasicInformation, BUF, 48, RLEN) == S_INVALID_HANDLE,
+            "handle 0 con clase VALIDA: INVALID_HANDLE, no INVALID_INFO_CLASS");
+        chk(QIP(CURRENT_PROCESS, ProcessBasicInformation, BUF, 48, RLEN) == S_SUCCESS,
+            "y -1 si es el proceso propio");
+
+        /* Un handle de proceso AJENO es otra respuesta distinta · tres casos,
+         * tres codigos: invalido, ajeno, propio.  Fundir dos cualesquiera hace
+         * que el analisis no pueda distinguir un error de una inyeccion. */
+        uint32_t hother = 0;
+        dave_ht_create(&HT, DAVE_OBJ_PROCESS, 1, 0x7777, 0x1FFFFF, 0, &hother);
+        chk(QIP(hother, ProcessBasicInformation, BUF, 48, RLEN) == S_NOT_IMPL,
+            "un proceso AJENO dice NOT_IMPLEMENTED y se cuenta");
+        chk(C.n_cross_process == 1, "y queda contado como llamada entre procesos");
+
+        /* Un handle que existe pero NO es un proceso tampoco es «yo». */
+        uint32_t hev = 0;
+        dave_ht_create(&HT, DAVE_OBJ_EVENT, 1, 0x5555, 3, 0, &hev);
+        chk(QIP(hev, ProcessBasicInformation, BUF, 48, RLEN) == S_INVALID_HANDLE,
+            "un handle de EVENTO no sirve de proceso");
+    }
+
+    grp("P2 · ProcessImageFileName · dos nombres para la MISMA imagen");
+    {
+        reset();
+        C.image_name = "ntdll_info.exe";
+        char txt[256];
+
+        /* El largo primero · con un buffer del tamaño de la UNICODE_STRING
+         * sola, que es como el test lo pide. */
+        put64(RLEN, 0xDEADBEEFull);
+        chk(QIP(CURRENT_PROCESS, ProcessImageFileName, BUF, 16, RLEN)
+            == S_LEN_MISMATCH, "con 16 bytes no cabe");
+        uint64_t need = get64(RLEN);
+        chk(need != 0xDEADBEEFull && need > 16,
+            "y TRAE el largo · sin el, el test reserva con su centinela y "
+            "despues hace memcmp sobre lo que salga");
+
+        chk(QIP(CURRENT_PROCESS, ProcessImageFileName, BUF, need, RLEN) == S_SUCCESS,
+            "con el largo que dijo, exito");
+        chk(starts(read_us(BUF, txt, sizeof(txt)), "\\Device\\"),
+            "el nombre NT empieza por \\Device\\");
+
+        /* Y el Buffer apunta DENTRO del buffer del cliente, justo detras de
+         * la estructura · si cayera en el offset 4 (sin el relleno de x64) se
+         * leeria medio puntero, que casi siempre apunta a algo mapeado. */
+        chk(get64(BUF + 8) == BUF + 16,
+            "Buffer apunta justo detras de la UNICODE_STRING · los 4 bytes de "
+            "relleno de x64 son parte del contrato");
+        { uint16_t l = (uint16_t)get32(BUF) & 0xFFFF;
+          chk(l == (uint16_t)((need - 16 - 2)),
+              "Length va en BYTES y SIN el NUL · MaximumLength lo incluye"); }
+
+        /* La de Win32 es OTRA · que sean iguales es el atajo evidente, y es
+         * un tell: el espacio de nombres de NT y el de Win32 son dos. */
+        reset(); C.image_name = "ntdll_info.exe";
+        put64(RLEN, 0);
+        QIP(CURRENT_PROCESS, ProcessImageFileNameWin32, BUF, 16, RLEN);
+        uint64_t need2 = get64(RLEN);
+        chk(QIP(CURRENT_PROCESS, ProcessImageFileNameWin32, BUF, need2, RLEN)
+            == S_SUCCESS, "la Win32 tambien contesta");
+        chk(!starts(read_us(BUF, txt, sizeof(txt)), "\\Device\\"),
+            "y NO empieza por \\Device\\ · el oraculo comprueba exactamente eso");
     }
 
     grp("6 · CERO STUBS SILENCIOSOS · lo que no se modela se cuenta");

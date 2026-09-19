@@ -108,6 +108,13 @@ void dave_box_dump_docs(void)
  * vive en la caja— porque dos cajas tienen que poder mentir distinto. */
 static int g_next_policy;    /* 0 = ninguna · 1 = limpia · 2 = honey */
 void dave_box_set_policy_next(int which) { g_next_policy = which; }
+
+/* El NOMBRE del binario, por el mismo camino y por el mismo motivo: lo sabe el
+ * que lanza, no el cargador.  Lo pide ProcessImageFileName, que es donde la
+ * corrida del oraculo se moria — el test hace memcmp sobre el buffer sin mirar
+ * si la llamada fallo. */
+static const char *g_next_image = "sotos.exe";
+void dave_box_set_image_next(const char *n) { g_next_image = (n && *n) ? n : "sotos.exe"; }
 const char *dave_box_policy_name(int which)
 { return which == 1 ? "sandbox-limpio" : which == 2 ? "honey-environment" : "(sin politica · la verdad)"; }
 
@@ -171,7 +178,32 @@ static void dave_box_release(dave_box_t *b)
 void dave_box_reap(lucas_state_t *st)
 {
     if (!st || st->abi != LUCAS_ABI_NT || !st->dave) return;
-    dave_box_release((dave_box_t *)st->dave);
+    dave_box_t *b = (dave_box_t *)st->dave;
+
+    /* SE DICE CUANTO LLEGO A CORRER, TAMBIEN CUANDO MURIO.
+     *
+     * El resumen solo salia por el camino de NtTerminateProcess.  Una caja que
+     * muere por un fault no lo imprimia — y ese es el final NORMAL de un
+     * binario del oraculo, que corre hasta que encuentra un defecto que lo
+     * mata.  O sea que justo las corridas que mas interesa medir eran las
+     * unicas sin numero.
+     *
+     * Y hace falta un numero asi: «cuantas aserciones fallaron» no dice si la
+     * corrida mejoro, porque bajar puede ser «hay menos defectos» o «se murio
+     * antes».  Las syscalls despachadas suben con lo que se ejecuto y no con
+     * lo que fallo, asi que las dos juntas si dicen algo. */
+    if (!b->ctx.exit_requested)
+        printf("[dave] la caja MURIO sin terminar · %u syscalls · "
+               "%u eventos de procedencia (%llu descartados)\n",
+               b->n_syscalls, b->prov.count,
+               (unsigned long long)b->prov.dropped_events);
+    /* La marca que lee tools/dave-gate.sh · sale SIEMPRE, muera como muera la
+     * caja, porque el gate necesita comparar corridas y no le sirve un numero
+     * que a veces esta. */
+    printf("[dave] %s-syscalls=%u\n",
+           b->ctx.image_name ? b->ctx.image_name : "?", b->n_syscalls);
+
+    dave_box_release(b);
     st->dave = NULL;
 }
 
@@ -605,6 +637,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.pid    = (uint32_t)st->synthetic_pid;
     b->ctx.tid    = (uint32_t)st->synthetic_pid;
     b->ctx.self_process_id = 0x9000 + (uint64_t)st->slot_index;
+    b->ctx.image_name = g_next_image;
 
     /* LA VERDAD DE ESTA CAJA · lo que daVE ES, antes de que ninguna politica
      * lo transforme.  Un procesador (el despacho es de un solo hilo), sin

@@ -129,6 +129,13 @@ typedef struct {
      * contexto ES la caja.  0 significa "sin objeto de proceso todavia". */
     uint64_t self_process_id;
 
+    /* El NOMBRE del binario que corre en esta caja, sin ruta · lo pone el que
+     * lanza.  Con el se arma la ruta que pide ProcessImageFileName, y por eso
+     * es un puntero a algo estatico y no un buffer: el nombre vive mas que la
+     * caja (esta en el binstore), y copiarlo seria una segunda copia que
+     * puede quedarse vieja. */
+    const char *image_name;
+
     /* Terminacion · la marca NtTerminateProcess y la consume el bucle de
      * faults, que es el unico que sabe desmontar una caja.  Matar desde el
      * handler dejaria la llamada a medio contestar y la reply cap colgada. */
@@ -234,6 +241,22 @@ int dave_info_register(void);
 
 /* Registra las Nt* de archivos · dave/nt/file.c. */
 int dave_file_register(void);
+
+/* ── EL HANDLE DE PROCESO · una sola definicion ──────────────────────────
+ *
+ * `NtCurrentProcess()` es (HANDLE)-1.  CERO NO ES EL PROCESO ACTUAL: es un
+ * handle invalido, y NT contesta STATUS_INVALID_HANDLE.
+ *
+ * daVE aceptaba el 0 como «yo» en dos sitios, cada uno con su propia copia de
+ * la constante.  Era permisividad, no un atajo util —los binarios reales pasan
+ * -1— y tenia dos costes: divergia de Windows donde el oraculo lo mide
+ * (info.c espera INVALID_HANDLE), y dejaba que un error de calculo que produce
+ * un 0 pasara por una llamada legitima sobre el proceso propio, que es
+ * exactamente el error que uno quiere ver.
+ *
+ * Devuelve: 1 = es el proceso propio · 0 = es OTRO proceso · -1 = invalido. */
+#define DAVE_CURRENT_PROCESS ((uint64_t)0xFFFFFFFFFFFFFFFFull)
+int dave_nt_process_self(dave_io_ctx_t *c, uint64_t h);
 
 /* Lee el nombre de un OBJECT_ATTRIBUTES · layout verificado contra
  * um/winternl.h.  Vive en sync.c y lo usan tambien los archivos: DOS lectores
