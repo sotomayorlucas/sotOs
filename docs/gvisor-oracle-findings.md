@@ -4429,3 +4429,101 @@ grandes empezaron a morir por falta de memoria en vez de por lo que medían.
 
 Los tres OOM kills que anoté antes los achaqué sólo al tamaño de la VM y bajé
 `SOTOS_ORACLE_MEM` a 3072. Era la mitad de la explicación.
+
+---
+
+## fr59 · 606 de 624 · medido, no proyectado
+
+| corrida | comparables | coinciden | divergen | saltados | sin reportar |
+|---|---|---|---|---|---|
+| fr44 (inicio) | 625 | 500 | 115 | — | 0 |
+| fr57 | 624 | 602 | 22 | 8 | 0 |
+| fr58 | 624 | 604 | 20 | 8 | 0 |
+| **fr59** | **624** | **606** | **18** | **8** | **0** |
+
+Los dos que cerraron son los dos `GetdentsTest.PartialBuffer`. La proyección
+era 606 y la medición dio 606 — pero hasta que la corrida terminó era una
+proyección, y la anoté como tal.
+
+`capinv`: cero violaciones.
+
+### El mapeo de sólo lectura que era invisible
+
+Yendo a escribir el aviso de coherencia apareció un defecto que habría dejado
+todo el trabajo como **código muerto**, y apareció leyendo, no midiendo.
+
+`shared_inode` sólo se resolvía dentro de la rama `prot & PROT_WRITE`. Un
+`MAP_SHARED` de **sólo lectura** —que es exactamente lo que hacen los
+`MMapFileTest.ReadShared*`— se registraba en `g_file_maps` con `inode = -1`, o
+sea **invisible para el lado de la escritura**. El aviso habría corrido, no
+habría encontrado nada, y el resultado habría sido indistinguible de no haber
+escrito el aviso: los nueve casos siguen fallando y yo buscando el error en la
+aritmética, que estaba bien.
+
+Otra vez la misma familia. `shared_inode` contesta *qué archivo mapea esto*;
+`register_shared` contesta *hay que devolverlo al archivo*. Son dos preguntas
+independientes y vivían en una sola rama. Ahora cualquier mapeo compartido se
+anota con su inodo —escriba o no—, y la escritura de vuelta sigue siendo sólo
+para los escribibles.
+
+### Por qué se re-siembra en vez de desmapear
+
+La forma obvia de invalidar es desmapear y dejar que el próximo fault vuelva a
+leer. Acá no sirve, y la razón está en el código: los mapeos de estos casos son
+de **una o dos páginas**, por debajo del umbral perezoso de 64 KiB, así que van
+por el camino **ansioso** y no tienen región perezosa detrás. Desmapearlos los
+dejaría sin nadie que los respalde en el próximo fault y el proceso moriría
+reintentando — que es el defecto que ya costó el caso 663 con `MAP_SHARED`
+escribible.
+
+Así que el aviso **re-siembra en el lugar**: lee del archivo sobre el frame que
+ya está mapeado. Es el dual exacto de `fmap_writeback_one`. La cola de una
+página parcial se rellena con **ceros**, no con lo que hubiera antes: más allá
+del fin del archivo no hay datos viejos, hay cero.
+
+### Lo que cerró de los mapeos, y lo que no
+
+Medido con sonda angosta (`MMap*`, 83 comparables, 0 sin reportar):
+
+| | antes | después |
+|---|---|---|
+| divergencias en `MMap*` | 15 | **8** |
+
+Cerraron ocho: los tres `ReadSharedConsistent*`, `{Read,Write}SharedTruncateDownThenUp`,
+`ReadSharedTruncatePartialPage`, `MapDevZeroSegfaultAfterUnmap` (la señal del
+`wait4` parkeado) y `NoExceedLimitData` (el `brk` que se mataba solo).
+
+**No cerraron los tres `*TruncateSIGBUS`, y conviene que quede escrito por qué.**
+Tres ciclos de medición invertidos, cero casos cerrados por ellos:
+
+1. *Desprender soltando el frame y volver a reservar el rango.* **Regresión**:
+   `vspace_reserve_range_at` sobre un rango que la reserva del mmap original
+   ya ocupa devuelve NULL, el fault queda sin atender y el binario muere con
+   139 — **15 casos dejaron de reportarse**. Es el mismo defecto que acababa de
+   arreglar en `brk`, cometido veinte minutos después. Y el idioma correcto
+   —desmapear conservando el frame— ya estaba escrito y comentado en
+   `mprotect(PROT_NONE)`; lo escribí primero y lo leí después.
+2. *Desprender conservando el frame.* **Neutro**: 8 divergencias, las mismas.
+3. *Heredar el desprendimiento en el fork.* **Neutro** otra vez — y la causa es
+   de orden, no de lógica: `lucas_fmap_inherit` corre en `fork.c:558`, **antes**
+   de que `copy_region` copie las páginas. Desprender ahí no desprende nada
+   porque el hijo todavía no las tiene, y la copia posterior las mapea igual.
+
+El arreglo (un `lucas_fmap_redetach_after_fork` posterior a las copias) está
+escrito y compila, **sin medir**: el host se quedó sin memoria antes de poder
+correrlo. No se comprometió.
+
+### RLIMIT_AS · el tercer intento no se hizo, a propósito
+
+`MMapTest.ExceedLimitAS` sigue divergiendo porque la aplicación del límite está
+**desactivada a propósito** desde fr43, con el motivo escrito en
+`lucas_as_would_exceed`: dos intentos, 84 casos perdidos cada uno, porque la
+contabilidad da 184 KB en aislamiento y 577 MB en la suite entera. La nota deja
+dicho qué medir antes de un tercer intento —imprimir las ENTRADAS de la tabla al
+llegar al caso, no el total— y eso necesita la máquina.
+
+Lo que sí se pudo comprobar leyendo: `vma_table_clear` **ya** recorta y parte
+rangos parciales (`vma_recortar`), así que la explicación vieja —«munmap solo
+limpia con coincidencia exacta»— quedó obsoleta cuando se reescribió la tabla.
+`just test-vma-unit` pasa 9 grupos. El sobreconteo viene de otro lado y todavía
+no está identificado.
