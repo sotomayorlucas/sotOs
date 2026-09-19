@@ -1,8 +1,16 @@
 # daVE ↔ lucAs · qué se comparte y qué no
 
-**Estado: PROPUESTA. No se escribió código de daVE.** El goal pide este
-documento y aprobación antes de tocar nada, así que esto es el resultado de
-leer lucAs, no de empezar a construir.
+**Estado: APROBADO (2026-09-19).** Las tres decisiones que bloqueaban el
+arranque quedaron tomadas:
+
+| decisión | resuelto |
+|---|---|
+| partición (§4) | **aprobada** · arrancar por el Hito **1a** |
+| telemetría (§3.1) | **(c) dos niveles** · evento fijo de 96 B con `cap_set_id`, caps en tabla lateral |
+| bloqueo (§3.4) | **parks, como lucAs** · se guarda la reply cap y se contesta después |
+
+Quedan abiertas §3.2 (el ring es lossy) y §3.3 (alcance transaccional de los
+objetos NT). Ninguna bloquea el Hito 1a.
 
 Lo que sigue tiene tres partes: lo que **se reutiliza tal cual**, lo que se
 reutiliza **como patrón pero no como código**, y lo que **hay que decidir
@@ -304,4 +312,26 @@ día uno —un binario que corre en Windows y en daVE y se compara— y no despu
 
 ---
 
-**Esperando aprobación.** No se tocó código de daVE.
+## 7 · Consecuencias de las decisiones tomadas
+
+**Telemetría (c).** El evento sigue siendo de tamaño fijo y sin `malloc`, que es
+lo que lo hace usable desde el camino de fault. Un `cap_set_id` de 64 bits
+referencia una tabla lateral con las caps involucradas. Consecuencia directa:
+esa tabla también puede perderse, así que §3.2 (contador de descartes) deja de
+ser opcional en cuanto el grafo se use para detección — el id quedaría colgado.
+
+**Bloqueo por parks.** Toda `Nt*` que espera cambia de firma: devuelve
+`STATUS_PENDING` hacia el bucle y la respuesta real viaja por la reply cap
+guardada. `src/lucas/parks.c` ya es **por hilo** y no por caja — esa distinción
+fue un bug real en lucAs y daVE la hereda ya resuelta.
+
+Consecuencia que hay que aceptar explícitamente: **`WaitForMultipleObjects` con
+`WaitAll` necesita un park que despierte con N condiciones**, y el modelo de
+lucAs despierta por *tipo* (`LUCAS_PARK_CHILD`, `LUCAS_PARK_PIPE`…). Eso es
+trabajo nuevo del Hito 2, no reutilización.
+
+**Arrancar por 1a.** El criterio de aceptación del Hito 1 se parte:
+
+- **1a** · el loader carga y un `.exe` imprime por un `NtWriteFile` mínimo.
+  No depende de ninguna decisión abierta.
+- **1b** · el evento aparece en el schema de dos niveles.

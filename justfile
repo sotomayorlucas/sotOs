@@ -911,6 +911,21 @@ test-fmap-unit:
     cc -I include -o /tmp/fmap_unit src/test/fmap_unit/fmap_unit.c src/lucas/fmap_invalidate.c
     /tmp/fmap_unit
 
+# daVE · lector de PE32+ · logica pura, sin QEMU · Hito 1a.
+#
+# Dos mitades: PEs REALES del arbol (valores sacados de `objdump -p`, no del
+# propio parser) y ENTRADAS HOSTILES construidas a mano.  La segunda no es
+# ceremonia: daVE existe para detonar malware, el PE lo elige el atacante y el
+# parser corre ANTES de que exista la caja que lo contiene.
+#
+# Verificado con filo: sin la cota inferior de SizeOfBlock caen 2
+# comprobaciones (y sin el test, el cargador se cuelga con un bloque de tamaño
+# cero); sin exigir que el rango entre en la seccion caen 3; sin validar que la
+# seccion entre en el archivo caen 3.
+test-dave-pe:
+    cc -O1 -Wall -o /tmp/dave_pe_unit src/test/dave_pe_unit/dave_pe_unit.c dave/pe/pe.c
+    /tmp/dave_pe_unit
+
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #
 # Existe porque el defecto que cubre — la clave indexada por descriptor en vez

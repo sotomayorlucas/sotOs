@@ -1,0 +1,335 @@
+/*
+ * daVE · lector de imagen PE32+ · el porque y el contrato estan en pe.h.
+ *
+ * Sin dependencias de sotOs ni de seL4: se compila igual dentro de daVE y en
+ * el test de host (src/test/dave_pe_unit/).
+ */
+#include "pe.h"
+#include <string.h>
+
+/* ── lecturas acotadas ─────────────────────────────────────────────────────
+ *
+ * TODA lectura del archivo pasa por aca.  No es ceremonia: el PE lo elige el
+ * atacante, y un `*(uint32_t*)(buf + off)` con `off` sacado del propio archivo
+ * es exactamente como se lee fuera del buffer.
+ *
+ * Devuelven 0 y dejan el destino intacto cuando la lectura no entra; el
+ * llamador trata eso como truncamiento. */
+static int rd8(const uint8_t *b, size_t len, size_t off, uint8_t *v)
+{ if (off + 1 > len) return 0; *v = b[off]; return 1; }
+
+static int rd16(const uint8_t *b, size_t len, size_t off, uint16_t *v)
+{
+    if (off + 2 > len || off + 2 < off) return 0;
+    *v = (uint16_t)(b[off] | ((uint16_t)b[off+1] << 8));
+    return 1;
+}
+static int rd32(const uint8_t *b, size_t len, size_t off, uint32_t *v)
+{
+    if (off + 4 > len || off + 4 < off) return 0;
+    *v = (uint32_t)b[off] | ((uint32_t)b[off+1] << 8)
+       | ((uint32_t)b[off+2] << 16) | ((uint32_t)b[off+3] << 24);
+    return 1;
+}
+static int rd64(const uint8_t *b, size_t len, size_t off, uint64_t *v)
+{
+    uint32_t lo, hi;
+    if (!rd32(b, len, off, &lo) || !rd32(b, len, off + 4, &hi)) return 0;
+    *v = (uint64_t)lo | ((uint64_t)hi << 32);
+    return 1;
+}
+
+/* Cadena NUL-terminada dentro del buffer, copiada acotada.
+ *
+ * El limite superior importa: un nombre de import sin NUL hasta el final del
+ * archivo haria que el llamador imprima o compare megabytes. */
+static int rd_cstr(const uint8_t *b, size_t len, size_t off, char *out, size_t cap)
+{
+    if (off >= len || cap == 0) return 0;
+    size_t n = 0;
+    while (off + n < len && n < cap - 1 && b[off + n] != 0) { out[n] = (char)b[off + n]; n++; }
+    if (off + n >= len && (off + n < len ? 0 : 1) && n == cap - 1) { /* truncado por cap */ }
+    if (off + n >= len) return 0;        /* se acabo el buffer antes del NUL */
+    out[n] = '\0';
+    return 1;
+}
+
+const char *dave_pe_strerror(int err)
+{
+    switch (err) {
+        case DAVE_PE_OK:              return "ok";
+        case DAVE_PE_E_SHORT:         return "el archivo se corta antes de una cabecera";
+        case DAVE_PE_E_NOT_MZ:        return "sin firma MZ";
+        case DAVE_PE_E_NOT_PE:        return "sin firma PE\\0\\0";
+        case DAVE_PE_E_NOT_X64:       return "Machine no es AMD64";
+        case DAVE_PE_E_NOT_PE32PLUS:  return "no es PE32+ (seria un PE de 32 bits)";
+        case DAVE_PE_E_SECTIONS:      return "NumberOfSections invalido";
+        case DAVE_PE_E_SECTION_RANGE: return "una seccion apunta fuera del archivo";
+        case DAVE_PE_E_ALIGN:         return "alineacion invalida";
+        case DAVE_PE_E_IMAGE_SIZE:    return "una seccion se sale de SizeOfImage";
+        default:                      return "error desconocido";
+    }
+}
+
+int dave_pe_section_prot(uint32_t ch)
+{
+    int p = 0;
+    if (ch & DAVE_SCN_MEM_READ)    p |= DAVE_PROT_READ;
+    if (ch & DAVE_SCN_MEM_WRITE)   p |= DAVE_PROT_WRITE;
+    if (ch & DAVE_SCN_MEM_EXECUTE) p |= DAVE_PROT_EXEC;
+    /* Sin ningun bit de acceso, Windows la deja LEGIBLE · ver pe.h.  Varios
+     * linkers emiten .reloc asi y dejarla inaccesible mata al proceso leyendo
+     * sus propias relocations. */
+    if (p == 0) p = DAVE_PROT_READ;
+    return p;
+}
+
+size_t dave_pe_rva_to_off(const dave_pe_image_t *img, uint32_t rva, uint32_t need)
+{
+    if (!img) return 0;
+    for (int i = 0; i < img->n_sections; ++i) {
+        const dave_pe_section_t *s = &img->sections[i];
+        if (s->raw_size == 0) continue;                 /* .bss · sin bytes */
+        if (rva < s->rva) continue;
+        uint32_t delta = rva - s->rva;
+        if (delta >= s->raw_size) continue;             /* cae en la cola virtual */
+        /* El rango pedido tiene que entrar ENTERO en los bytes crudos de esta
+         * seccion · sin esto se lee la seccion siguiente creyendo que es esta. */
+        if (need > s->raw_size - delta) return 0;
+        return (size_t)s->raw_off + delta;
+    }
+    return 0;
+}
+
+int dave_pe_parse(const uint8_t *buf, size_t len, dave_pe_image_t *out)
+{
+    if (!buf || !out) return DAVE_PE_E_SHORT;
+    memset(out, 0, sizeof(*out));
+
+    uint16_t mz;
+    if (!rd16(buf, len, 0, &mz)) return DAVE_PE_E_SHORT;
+    if (mz != 0x5A4D) return DAVE_PE_E_NOT_MZ;          /* 'MZ' */
+
+    uint32_t e_lfanew;
+    if (!rd32(buf, len, 0x3C, &e_lfanew)) return DAVE_PE_E_SHORT;
+
+    uint32_t sig;
+    if (!rd32(buf, len, e_lfanew, &sig)) return DAVE_PE_E_SHORT;
+    if (sig != 0x00004550) return DAVE_PE_E_NOT_PE;     /* "PE\0\0" */
+
+    const size_t coff = (size_t)e_lfanew + 4;
+    uint16_t machine, n_sec, opt_size, characteristics;
+    if (!rd16(buf, len, coff + 0,  &machine)) return DAVE_PE_E_SHORT;
+    if (!rd16(buf, len, coff + 2,  &n_sec))   return DAVE_PE_E_SHORT;
+    if (!rd16(buf, len, coff + 16, &opt_size)) return DAVE_PE_E_SHORT;
+    if (!rd16(buf, len, coff + 18, &characteristics)) return DAVE_PE_E_SHORT;
+
+    if (machine != 0x8664) return DAVE_PE_E_NOT_X64;
+    if (n_sec == 0 || n_sec > DAVE_PE_MAX_SECTIONS) return DAVE_PE_E_SECTIONS;
+
+    const size_t opt = coff + 20;
+    uint16_t magic;
+    if (!rd16(buf, len, opt, &magic)) return DAVE_PE_E_SHORT;
+    if (magic != 0x020B) return DAVE_PE_E_NOT_PE32PLUS;
+
+    /* Optional header PE32+ (PE/COFF §3.4). */
+    uint32_t entry = 0, sec_align = 0, file_align = 0, img_size = 0, hdr_size = 0;
+    uint64_t base = 0;
+    uint16_t subsys = 0, dllch = 0;
+    uint32_t n_dirs = 0;
+    if (!rd32(buf, len, opt + 16, &entry))      return DAVE_PE_E_SHORT;
+    if (!rd64(buf, len, opt + 24, &base))       return DAVE_PE_E_SHORT;
+    if (!rd32(buf, len, opt + 32, &sec_align))  return DAVE_PE_E_SHORT;
+    if (!rd32(buf, len, opt + 36, &file_align)) return DAVE_PE_E_SHORT;
+    if (!rd32(buf, len, opt + 56, &img_size))   return DAVE_PE_E_SHORT;
+    if (!rd32(buf, len, opt + 60, &hdr_size))   return DAVE_PE_E_SHORT;
+    if (!rd16(buf, len, opt + 68, &subsys))     return DAVE_PE_E_SHORT;
+    if (!rd16(buf, len, opt + 70, &dllch))      return DAVE_PE_E_SHORT;
+    if (!rd32(buf, len, opt + 108, &n_dirs))    return DAVE_PE_E_SHORT;
+
+    /* Alineaciones: potencias de dos, y la de seccion nunca menor que la de
+     * archivo.  Un SectionAlignment de 0 haria division por cero rio abajo; uno
+     * que no es potencia de dos rompe todo el redondeo del cargador. */
+    if (sec_align == 0 || (sec_align & (sec_align - 1)) != 0) return DAVE_PE_E_ALIGN;
+    if (file_align == 0 || (file_align & (file_align - 1)) != 0) return DAVE_PE_E_ALIGN;
+    if (sec_align < file_align) return DAVE_PE_E_ALIGN;
+
+    out->image_base     = base;
+    out->entry_rva      = entry;
+    out->size_of_image  = img_size;
+    out->size_of_headers= hdr_size;
+    out->section_align  = sec_align;
+    out->file_align     = file_align;
+    out->subsystem      = subsys;
+    out->dll_characteristics = dllch;
+    out->is_dll         = (characteristics & 0x2000) ? 1 : 0;  /* IMAGE_FILE_DLL */
+
+    /* Directorios · el array arranca en opt+112 y cada entrada son 8 bytes.
+     * n_dirs viene del archivo, asi que se acota: 16 es el maximo del formato
+     * y un valor mayor solo puede ser basura o un intento de lectura larga. */
+    const size_t dirs = opt + 112;
+    if (n_dirs > 16) n_dirs = 16;
+    struct { uint32_t *rva, *size; int idx; } want[] = {
+        { &out->export_rva, &out->export_size, 0 },
+        { &out->import_rva, &out->import_size, 1 },
+        { &out->reloc_rva,  &out->reloc_size,  5 },
+        { &out->tls_rva,    &out->tls_size,    9 },
+    };
+    for (size_t k = 0; k < sizeof(want)/sizeof(want[0]); ++k) {
+        if ((uint32_t)want[k].idx >= n_dirs) continue;
+        size_t d = dirs + (size_t)want[k].idx * 8;
+        if (!rd32(buf, len, d, want[k].rva))     return DAVE_PE_E_SHORT;
+        if (!rd32(buf, len, d + 4, want[k].size)) return DAVE_PE_E_SHORT;
+    }
+
+    /* Tabla de secciones · arranca DESPUES del optional header, cuyo tamaño lo
+     * declara la COFF.  No se asume 240: un optional header mas corto o mas
+     * largo es legal y asumirlo leeria la tabla del lugar equivocado. */
+    const size_t sects = opt + opt_size;
+    out->n_sections = 0;
+    for (int i = 0; i < (int)n_sec; ++i) {
+        size_t sh = sects + (size_t)i * 40;
+        dave_pe_section_t *s = &out->sections[i];
+
+        for (int c = 0; c < 8; ++c) {
+            uint8_t ch;
+            if (!rd8(buf, len, sh + (size_t)c, &ch)) return DAVE_PE_E_SHORT;
+            s->name[c] = (char)ch;
+        }
+        s->name[8] = '\0';           /* el campo del PE NO garantiza el NUL */
+
+        if (!rd32(buf, len, sh + 8,  &s->virtual_size))    return DAVE_PE_E_SHORT;
+        if (!rd32(buf, len, sh + 12, &s->rva))             return DAVE_PE_E_SHORT;
+        if (!rd32(buf, len, sh + 16, &s->raw_size))        return DAVE_PE_E_SHORT;
+        if (!rd32(buf, len, sh + 20, &s->raw_off))         return DAVE_PE_E_SHORT;
+        if (!rd32(buf, len, sh + 36, &s->characteristics)) return DAVE_PE_E_SHORT;
+
+        /* Los bytes crudos tienen que estar DENTRO del archivo.  Un
+         * PointerToRawData que apunta afuera es el caso clasico de PE
+         * malformado, y sin esto el cargador copiaria desde memoria ajena. */
+        if (s->raw_size > 0) {
+            if ((size_t)s->raw_off > len) return DAVE_PE_E_SECTION_RANGE;
+            if ((size_t)s->raw_size > len - (size_t)s->raw_off)
+                return DAVE_PE_E_SECTION_RANGE;
+        }
+        /* Y el span virtual tiene que entrar en SizeOfImage: el cargador
+         * reserva ese span y nada mas. */
+        {
+            uint32_t vsz = s->virtual_size ? s->virtual_size : s->raw_size;
+            if (vsz > 0) {
+                uint64_t end = (uint64_t)s->rva + vsz;
+                if (end > (uint64_t)img_size) return DAVE_PE_E_IMAGE_SIZE;
+            }
+        }
+
+        s->prot = dave_pe_section_prot(s->characteristics);
+        out->n_sections++;
+    }
+
+    return DAVE_PE_OK;
+}
+
+int dave_pe_relocs_foreach(const uint8_t *buf, size_t len,
+                           const dave_pe_image_t *img,
+                           int (*apply)(void *, uint32_t, int), void *user)
+{
+    if (!buf || !img || !apply) return DAVE_PE_E_SHORT;
+    if (img->reloc_rva == 0 || img->reloc_size == 0) return 0;   /* sin .reloc */
+
+    size_t off = dave_pe_rva_to_off(img, img->reloc_rva, img->reloc_size);
+    if (off == 0) return DAVE_PE_E_SECTION_RANGE;
+
+    const size_t end = off + img->reloc_size;
+    int count = 0;
+    while (off + 8 <= end) {
+        uint32_t page_rva, block_size;
+        if (!rd32(buf, len, off, &page_rva))      return DAVE_PE_E_SHORT;
+        if (!rd32(buf, len, off + 4, &block_size)) return DAVE_PE_E_SHORT;
+
+        /* COTA INFERIOR OBLIGATORIA.  Un SizeOfBlock de 0 —o menor que la
+         * propia cabecera de 8 bytes— deja el offset quieto y el bucle gira
+         * para siempre sobre un PE de 40 bytes.  Es el DoS mas barato contra
+         * un cargador de PE y no cuesta nada cerrarlo. */
+        if (block_size < 8) return DAVE_PE_E_SECTION_RANGE;
+        if (off + block_size > end) return DAVE_PE_E_SECTION_RANGE;
+
+        const uint32_t n = (block_size - 8) / 2;
+        for (uint32_t i = 0; i < n; ++i) {
+            uint16_t e;
+            if (!rd16(buf, len, off + 8 + (size_t)i * 2, &e)) return DAVE_PE_E_SHORT;
+            int type = (int)(e >> 12);
+            if (type == DAVE_REL_ABSOLUTE) continue;     /* relleno de alineacion */
+            uint32_t rva = page_rva + (uint32_t)(e & 0x0FFF);
+            int rc = apply(user, rva, type);
+            if (rc != 0) return rc;
+            count++;
+        }
+        off += block_size;
+    }
+    return count;
+}
+
+int dave_pe_imports_foreach(const uint8_t *buf, size_t len,
+                            const dave_pe_image_t *img,
+                            int (*bind)(void *, const char *, const char *,
+                                        uint16_t, uint32_t),
+                            void *user)
+{
+    if (!buf || !img || !bind) return DAVE_PE_E_SHORT;
+    if (img->import_rva == 0) return 0;                 /* sin importaciones */
+
+    int count = 0;
+    /* Cada descriptor son 20 bytes y la tabla termina con uno todo en cero.
+     * La cota de 4096 descriptores no es decorativa: sin ella, una tabla sin
+     * terminador recorre el archivo entero. */
+    for (int d = 0; d < 4096; ++d) {
+        size_t doff = dave_pe_rva_to_off(img, img->import_rva + (uint32_t)d * 20, 20);
+        if (doff == 0) return DAVE_PE_E_SECTION_RANGE;
+
+        uint32_t orig_thunk, name_rva, first_thunk;
+        if (!rd32(buf, len, doff + 0,  &orig_thunk))  return DAVE_PE_E_SHORT;
+        if (!rd32(buf, len, doff + 12, &name_rva))    return DAVE_PE_E_SHORT;
+        if (!rd32(buf, len, doff + 16, &first_thunk)) return DAVE_PE_E_SHORT;
+        if (orig_thunk == 0 && name_rva == 0 && first_thunk == 0) break;  /* fin */
+
+        char dll[128] = {0};
+        {
+            size_t noff = dave_pe_rva_to_off(img, name_rva, 1);
+            if (noff == 0 || !rd_cstr(buf, len, noff, dll, sizeof(dll)))
+                return DAVE_PE_E_SECTION_RANGE;
+        }
+
+        /* La INT (OriginalFirstThunk) es la lista de nombres; la IAT
+         * (FirstThunk) es donde va la direccion resuelta.  Si no hay INT se usa
+         * la IAT para leer los nombres — es legal y algunos linkers lo hacen. */
+        uint32_t names = orig_thunk ? orig_thunk : first_thunk;
+        if (names == 0 || first_thunk == 0) continue;
+
+        for (int i = 0; i < 65536; ++i) {
+            uint32_t t_rva   = names       + (uint32_t)i * 8;
+            uint32_t iat_rva = first_thunk + (uint32_t)i * 8;
+            size_t toff = dave_pe_rva_to_off(img, t_rva, 8);
+            if (toff == 0) return DAVE_PE_E_SECTION_RANGE;
+
+            uint64_t thunk;
+            if (!rd64(buf, len, toff, &thunk)) return DAVE_PE_E_SHORT;
+            if (thunk == 0) break;                       /* fin de esta DLL */
+
+            int rc;
+            if (thunk & 0x8000000000000000ull) {
+                /* Por ordinal · los 16 bits bajos.  No hay nombre que buscar. */
+                rc = bind(user, dll, NULL, (uint16_t)(thunk & 0xFFFF), iat_rva);
+            } else {
+                /* IMAGE_IMPORT_BY_NAME: Hint(2 bytes) + nombre NUL-terminado. */
+                char fn[256] = {0};
+                size_t hoff = dave_pe_rva_to_off(img, (uint32_t)thunk, 3);
+                if (hoff == 0 || !rd_cstr(buf, len, hoff + 2, fn, sizeof(fn)))
+                    return DAVE_PE_E_SECTION_RANGE;
+                rc = bind(user, dll, fn, 0, iat_rva);
+            }
+            if (rc != 0) return rc;
+            count++;
+        }
+    }
+    return count;
+}
