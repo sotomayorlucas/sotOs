@@ -74,8 +74,19 @@ static void outn(u64 v)
 }
 
 /* ── presentacion ────────────────────────────────────────────────────────
- * La consola de sotOs ya usa ANSI y box-drawing (sotshell: \033[7m, ═), asi
- * que esto se ve igual en el serial y en la pantalla del stand. */
+ *
+ * SOLO ASCII, y el color como unico adorno.
+ *
+ * La primera version usaba box-drawing (╔═╗║) y ✓/✗ porque sotshell los usa y
+ * en el SERIAL se ven perfectos.  Mirando una captura del framebuffer —que es
+ * lo que ve el publico— no aparecen: la fuente de la consola grafica no tiene
+ * esos glifos y los come.  El color SI se renderiza, el video inverso no.
+ *
+ * Se encontro mirando los pixeles, no el log.  Misma leccion que el resto:
+ * verificar en la superficie que importa y no en la comoda.
+ *
+ * La sangria tiene en cuenta que la consola grafica antepone "guest:N " a cada
+ * linea del invitado · ~9 columnas que no estan en el serial. */
 #define C_RST   "\033[0m"
 #define C_BOLD  "\033[1m"
 #define C_DIM   "\033[2m"
@@ -98,16 +109,16 @@ static void padname(const char *name)
 static void pass_(const char *name)
 {
     g_checks++;
-    out("   " C_GRN "✓" C_RST "  ");
+    out("  " C_GRN "[ OK ]" C_RST "  ");
     padname(name);
-    out(C_GRN "OK" C_RST "\n");
+    out("\n");
 }
 static void tell_(const char *name, const char *why)
 {
     g_tells++; g_checks++;
-    out("   " C_RED C_BOLD "✗" C_RST "  ");
+    out("  " C_RED C_BOLD "[TELL]" C_RST "  ");
     padname(name);
-    out(C_RED C_BOLD "TELL" C_RST "  " C_DIM);
+    out(C_RED C_BOLD);
     out(why);
     out(C_RST "\n");
 }
@@ -161,10 +172,11 @@ void tells_main(void);
 void tells_main(void)
 {
     out("\n" C_BOLD
-        "╔═══════════════════════════════════════════════════════════════╗\n"
-        "║  sandbox-tells · lo que un binario evasivo pregunta           ║\n"
-        "║  " C_DIM "un Linux real da 0 · cada tell es una razon para apagarse" C_RST C_BOLD "    ║\n"
-        "╚═══════════════════════════════════════════════════════════════╝" C_RST "\n\n");
+        "  +---------------------------------------------------------+\n"
+        "  |  SANDBOX-TELLS - lo que un binario evasivo pregunta     |\n"
+        "  |  un Linux real da 0. cada tell es una razon para irse.  |\n"
+        "  +---------------------------------------------------------+"
+        C_RST "\n\n");
 
     /* T1 · DORMIR TIENE QUE TARDAR.
      * La comprobacion anti-sandbox mas vieja que hay: pedir dos segundos y
@@ -234,7 +246,7 @@ void tells_main(void)
         int missing = 0;
         for (int i = 0; need[i]; ++i)
             if (slurp(need[i], buf, sizeof(buf)) <= 0) {
-                missing++; out("      " C_DIM "falta: "); out(need[i]); out(C_RST "\n");
+                missing++; out("          falta: "); out(need[i]); out("\n");
             }
         if (missing) tell_("cgroup-v2-presente", "faltan archivos que un runtime lee");
         else pass_("cgroup-v2-presente");
@@ -379,18 +391,24 @@ void tells_main(void)
     }
 
     out("\n");
-    if (g_tells == 0) {
-        out("   " C_INV C_GRN C_BOLD "  0 TELLS  " C_RST "  ");
-        outn((u64)g_checks);
-        out(" comprobaciones · las respuestas cierran entre si\n");
-        out("   " C_DIM "mismo veredicto que un Linux real" C_RST "\n\n");
-    } else {
-        out("   " C_INV C_RED C_BOLD "  ");
+    /* Sin borde derecho, a proposito: el ancho de la linea depende del
+     * numero de tells y del de comprobaciones, asi que un borde a la derecha
+     * exige aritmetica de relleno que se desalinea en cuanto uno de los dos
+     * pasa de un digito.  Con reglas arriba y abajo queda enmarcado igual y no
+     * se puede romper. */
+    {
+        const char *col = (g_tells == 0) ? (C_GRN C_BOLD) : (C_RED C_BOLD);
+        out("  "); out(col);
+        out("=========================================================\n");
+        out("     ");
         outn((u64)g_tells);
-        out(" TELLS  " C_RST "  de ");
+        out(" TELLS   de ");
         outn((u64)g_checks);
-        out(" comprobaciones\n");
-        out("   " C_RED C_BOLD "ESTO SE DETECTA COMO SANDBOX" C_RST "\n\n");
+        out(" comprobaciones\n     ");
+        if (g_tells == 0) out("mismo veredicto que un Linux real\n");
+        else              out("ESTO SE DETECTA COMO SANDBOX\n");
+        out("  =========================================================");
+        out(C_RST "\n\n");
     }
     sc1(SYS_exit_group, g_tells);
 }

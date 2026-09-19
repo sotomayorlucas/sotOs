@@ -163,13 +163,57 @@ flakiness medida del round-trip del shell.
 
 ---
 
-## 3 · Los tres perfiles, y cuando usar cada uno
+## 3 · Los perfiles, y cuando usar cada uno
 
 | perfil | actos | dura | estado | cuando |
 | --- | --- | --- | --- | --- |
 | `safe` | 1 + `gnu` | ~5 min | **verificado** | el defecto · la demo de la mesa |
 | `short` | 1 | ~3 min | **verificado** | el que pasa caminando · el bucle |
+| `fidelity` | 1 + 4 | ~6 min | **no verificado** (el acto 4 va 3/3) | la historia completa mas corta |
+| `tells` | 4 | ~4 min | **no verificado** (3/3) | solo la medicion · para grabar |
 | `full` | 1, 2, 3 | ~26 min | corre entero · **no verificado** (3/6) | la demo del CFP · red real + host sin carga |
+
+### El acto 4 y por que existe
+
+El acto 1 muestra que el atacante esta contenido sin notarlo. La pregunta que
+hace el publico a continuacion es siempre la misma: *«¿y como saben que no lo
+nota?»*. El acto 4 es la respuesta, con numeros en pantalla en vez de una
+afirmacion:
+
+- **`sandbox-tells`** · nueve comprobaciones que hace un binario evasivo antes
+  de decidir si se ejecuta. Un Linux real da **cero**; sotOs da cero. El
+  detector esta calibrado contra el host: *si acusa al host, el que esta mal es
+  el detector* — su primera version le encontro tres tells a Linux y los tres
+  eran bugs del detector.
+- **`antidbg`** · el proceso pregunta si lo observan y `ptrace` le dice que no.
+  Al morir su caja, los invariantes de capacidades se imprimen sobre un ciclo
+  de vida real: `invoke-dead=0 double-free=0 orphan=0`.
+- **`syscalltest GetdentsTest*`** · el oraculo de verdad, en vivo. 28 casos de
+  gVisor en ~16 s. La corrida completa son 624 y ~50 min: **esa va grabada**,
+  no en la mesa.
+
+Es el acto mas barato de sostener: **no pide red, no pide graficos y no depende
+de la calibracion del TSC** — los tres motivos por los que `full` es bimodal.
+
+### La pantalla no es el serial
+
+El detector se dibuja en **ASCII puro** y usa el color como unico adorno. La
+primera version usaba box-drawing (`╔═╗`) y `✓`/`✗`, que en el **serial** se ven
+perfectos — y en el **framebuffer** no aparecen: la fuente de la consola
+grafica no tiene esos glifos y los come. El video inverso tampoco se renderiza;
+el color si.
+
+Se encontro mirando una captura, no el log. Si vas a tocar la presentacion,
+**verificala con `--shots` y abri el PPM**, porque es lo unico que muestra lo
+que ve el publico.
+
+La consola grafica ademas antepone `guest:N ` a cada linea del invitado: ~9
+columnas que en el serial no estan y que hay que descontar al elegir sangrias.
+
+Nota de lo que se ve en pantalla y no es un fallo: la comprobacion `w-xor-x`
+forka un hijo que salta a una pagina de datos y muere de SIGSEGV. El ejecutor
+lo reporta como *«un cliente agoto su cap de faults y fue contenido»*. Es el
+check funcionando.
 
 `safe` existe para un caso concreto: el wifi del venue no coopera o la ventana
 no dibuja. Cuenta la asimetria completa y cierra con coreutils, grep y sed de
