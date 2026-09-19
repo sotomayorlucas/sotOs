@@ -2900,6 +2900,35 @@ static int64_t lucas_stat_path_ex(lucas_state_t *st, const char *path_in,
     if (!follow_final) {
         int64_t sl = symlink_stat_fill(st, path, out_statbuf);
         if (sl != LUCAS_NOT_FDLINK) return sl;
+        /* UN ENLACE QUE EL BACKEND SABE LEER ES UN ENLACE PARA lstat.
+         *
+         * La tabla de symlinks cubre los que creo el guest, pero hay enlaces
+         * que un backend sintetiza —/proc/self es el arquetipo— y para esos
+         * lstat contestaba lo mismo que stat: el TIPO del destino.  Un
+         * programa que distingue "esto es un enlace" de "esto es el directorio
+         * al que apunta" recibia la respuesta equivocada, y esa distincion es
+         * justamente para lo que sirve AT_SYMLINK_NOFOLLOW.
+         *
+         * La regla es general, no un caso especial de /proc/self: si el
+         * backend sabe leer el enlace, el enlace existe.
+         * (gVisor: StatTest.FstatatSymlink hace fstatat de /proc/self con y
+         *  sin AT_SYMLINK_NOFOLLOW y exige respuestas distintas.) */
+        {
+            const char *sfx = NULL;
+            const vfs_mount_t *lm = vfs_resolve(st, path, &sfx);
+            char tgt[LUCAS_PATH_MAX];
+            if (lm && lm->ops->readlink &&
+                lm->ops->readlink(lm->backend_state, sfx, tgt, sizeof(tgt)) > 0) {
+                struct lx_stat lsb;
+                memset(&lsb, 0, sizeof(lsb));
+                lsb.st_mode    = LX_S_IFLNK | 0777;
+                lsb.st_nlink   = 1;
+                lsb.st_size    = (int64_t)strlen(tgt);
+                lsb.st_blksize = 4096;
+                return lucas_copy_to_client(st, out_statbuf, &lsb, sizeof(lsb))
+                        ? -(int64_t)LX_EFAULT : 0;
+            }
+        }
     }
     if (lucas_unveil_check(st, path, UNVEIL_R) < 0)
         return -(int64_t)LUCAS_EACCES_VAL;

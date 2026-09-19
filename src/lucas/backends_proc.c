@@ -1101,6 +1101,17 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
 }
 
 static int op_readlink(void *backend, const char *path, char *buf, size_t size) {
+    /* "/proc/self" ES UN ENLACE · apunta al directorio del proceso que
+     * pregunta.  Sin esto, lstat("/proc/self") contestaba "directorio" igual
+     * que stat, o sea que AT_SYMLINK_NOFOLLOW no cambiaba nada — y esa bandera
+     * existe precisamente para distinguir el enlace del destino.
+     * (gVisor: StatTest.FstatatSymlink.) */
+    if (strcmp(path, "/self") == 0 || strcmp(path, "/self/") == 0) {
+        struct lucas_state *cst = proc_caller_st((proc_state_t *)backend);
+        int n = snprintf(buf, size, "/proc/%u",
+                         cst ? (unsigned)truth_display_pid(cst) : 1u);
+        return (n > 0 && (size_t)n < size) ? n : -22;
+    }
     char rb[160]; path = proc_route_own_pid(backend, path, rb, sizeof(rb));
     /* Synthetic process · /proc/<pid>/{exe,cwd,root}.  Kernel threads (empty
      * cmdline) have no exe → ENOENT, exactly like real Linux. */

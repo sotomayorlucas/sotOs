@@ -776,6 +776,22 @@ int64_t lucas_sys_ftruncate(lucas_state_t *st,
             if ((uint64_t)length > st->fds[fd].shm_pool_size) st->fds[fd].shm_pool_size = (uint64_t)length;
             return 0;
         }
+        /* UN memfd ES DISPERSO · declarar un tamaño no es reservarlo.
+         *
+         * ftruncate sobre un memfd fija el tamaño del archivo; Linux solo
+         * asigna las paginas que alguien toca.  Aca se intentaba reservar el
+         * pool ENTERO, asi que un ftruncate a 2^63-1 —perfectamente legal—
+         * contestaba ENOMEM.  Por encima de lo que un pool puede respaldar se
+         * anota el tamaño y no se reserva nada: si despues alguien lo mapea,
+         * el mmap falla con su propio error, que es donde corresponde.
+         * (gVisor: Pread64Test.Overflow trunca a 2^63-1 y despues comprueba
+         *  que el pread en ese offset da EINVAL.) */
+        if ((uint64_t)length > (256u << 20)) {
+            st->fds[fd].shm_pool_size = (uint64_t)length;
+            printf("[l13-ftruncate] memfd fd=%lu size=%lu · disperso, sin pool\n",
+                   (unsigned long)fd, (unsigned long)length);
+            return 0;
+        }
         /* M4 · owner = this sotbox, for refcounted free + teardown sweep. The
          * pool starts at refcount 1 (the pending wl_shm_pool object, released by
          * wl_shm_pool.destroy); the memfd close is NOT a ref — see shm_pool.c. */
