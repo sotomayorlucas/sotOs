@@ -984,8 +984,22 @@ test-dave-policy:
     cc -O1 -Wall -o /tmp/dave_policy_unit src/test/dave_policy_unit/dave_policy_unit.c dave/deception/policy.c dave/nt_table.c
     /tmp/dave_policy_unit
 
-# Los cuatro tests de host de daVE, de una.
-test-dave: test-dave-pe test-dave-handle test-dave-nt test-dave-policy
+# daVE · el exportador de procedencia · que el grafo NO MIENTA.
+#
+# Un grafo incompleto es manejable: el consumidor lo sabe y lo declara.  Un
+# grafo que AFIRMA una relacion que nunca ocurrio es peor que no tener grafo,
+# porque alimenta al detector con una causa falsa.
+#
+# Las dos formas de mentir que el modulo hace imposibles: perder eventos en
+# silencio, y resolver un cap_set_id RECICLADO al conjunto que hoy ocupa esa
+# ranura.  Verificado con filo: quitar la generacion tira 2 comprobaciones, no
+# contar los descartes 2, no marcar un conjunto truncado 2, no asignar seq 6.
+test-dave-prov:
+    cc -O1 -Wall -o /tmp/dave_prov_unit src/test/dave_prov_unit/dave_prov_unit.c dave/telemetry/prov.c dave/nt_table.c
+    /tmp/dave_prov_unit
+
+# Los cinco tests de host de daVE, de una.
+test-dave: test-dave-pe test-dave-handle test-dave-nt test-dave-policy test-dave-prov
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #
