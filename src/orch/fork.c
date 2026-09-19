@@ -720,6 +720,26 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     if (parent->brk_base != 0 && parent->brk_top > parent->brk_base) {
         copy_region(parent, child, parent->brk_base,
                     parent->brk_top - parent->brk_base, "BRK");
+        /* EL HIJO NO HEREDA LA MEMORIA QUE EL PADRE CONSERVA POR ENCIMA DEL
+         * BREAK.
+         *
+         * `*child = *parent` copia el estado entero, brk_mapped_top incluido —
+         * que dice HASTA DONDE HAY MEMORIA RESERVADA y puede estar por encima
+         * de brk_top cuando malloc achico (lucas_sys_brk no devuelve paginas).
+         * Pero aca arriba se copian paginas solo hasta brk_top.  El hijo
+         * quedaba creyendo que tenia mapeado un tramo que nunca recibio: su
+         * siguiente crecimiento de heap lo SALTEABA por considerarlo ya suyo, y
+         * el primer write ahi faultaba con la pagina ausente (fsr=0x6, P=0).
+         *
+         * Se vio en fr61 · ocho FcntlLockTest, todos con el hijo muriendo en
+         * SIGSEGV sobre una direccion por encima de la region BRK copiada.
+         *
+         * Es la misma forma que ya aparecio con los mapeos de archivo y con el
+         * desprendimiento por truncado: el hijo hereda el HECHO pero no su
+         * ESTADO.  La correccion es del lado del hijo, no copiar mas paginas:
+         * en Linux esa memoria ya no es del heap, y volver a crecer da paginas
+         * limpias. */
+        child->brk_mapped_top = child->brk_top;
     }
     /* STACK: conservative 16 pages below stack_top (grows down) */
     if (parent->stack_top != 0) {

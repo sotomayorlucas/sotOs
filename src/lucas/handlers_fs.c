@@ -1473,7 +1473,28 @@ int lucas_follow_symlinks(lucas_state_t *st, char *path, size_t cap,
                           int follow_final) {
     for (int hop = 0; hop < LUCAS_SYMLINK_MAX; ++hop) {
         int r = symlink_expand_once(st, path, cap, follow_final);
-        if (r < 0) return r;
+        if (r < 0) {
+            /* UN CAMINO QUE CRECE AL EXPANDIRSE ES UN BUCLE, NO UN CAMINO LARGO.
+             *
+             * Si ya seguimos AL MENOS UN enlace y la expansion siguiente no
+             * entra, lo que hay es un enlace que se nombra a si mismo — el
+             * clasico `X -> X/child`, donde cada salto agrega "/child" y el
+             * camino no converge nunca.  Linux contesta ELOOP ahi porque NO
+             * expande textualmente: resuelve componente a componente contando
+             * enlaces, y llega a 40 antes de quedarse sin lugar.
+             *
+             * Si el desborde pasa en el PRIMER salto, el camino ya venia
+             * demasiado largo de entrada y ENAMETOOLONG es la respuesta
+             * correcta.
+             *
+             * Esto lo encontro una regresion propia: al dejar de truncar por
+             * dentro (que era el bug anterior), la expansion empezo a
+             * desbordar de verdad y dos ParamSymlinkTest que pasaban por
+             * ACCIDENTE —el truncamiento los hacia dar la vuelta hasta los 40
+             * saltos— pasaron a contestar ENAMETOOLONG. */
+            if (r == -(int)LX_ENAMETOOLONG && hop > 0) return -(int)LX_ELOOP;
+            return r;
+        }
         if (r == 0) return 0;
     }
     return -(int)LX_ELOOP;
