@@ -39,6 +39,8 @@
 /* um/winternl.h:391 */
 #define DAVE_SystemBasicInformation    0
 #define DAVE_SystemTimeOfDayInformation 3
+#define DAVE_SystemHandleInformation   16
+#define DAVE_SystemFileCacheInformation 21
 
 #define DAVE_CURRENT_PROCESS ((uint64_t)0xFFFFFFFFFFFFFFFFull)
 #define DAVE_CURRENT_THREAD  ((uint64_t)0xFFFFFFFFFFFFFFFEull)
@@ -180,6 +182,110 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
         memcpy(tod + 0, &boot, 8);
         memcpy(tod + 8, &now, 8);
         return put_out(c, args[1], args[2], tod, sizeof(tod), args[3]);
+    }
+    case DAVE_SystemFileCacheInformation: {
+        /* SYSTEM_CACHE_INFORMATION · winternl.h:2870 · 64 bytes en x64.
+         *
+         * Los 64 salen del relleno tanto como de los campos: PageFaultCount
+         * es un ULONG entre dos SIZE_T, asi que arrastra 4 bytes de relleno
+         * detras.  El oraculo lo dice sin rodeos — «expected 64» — y son 65
+         * aserciones de un solo bucle, porque recorre todos los tamaños de
+         * buffer de 128 hasta 64.
+         *
+         * Ese bucle dice ademas COMO es la clase: acepta un buffer mas
+         * grande, pero ReturnLength es SIEMPRE 64.  O sea que no es de las
+         * «fijas» (que exigen largo exacto) ni de las variables de verdad
+         * (cuyo largo depende del contenido).
+         *
+         * daVE no modela cache de archivos, y aqui contesta con ceros: es la
+         * VERDAD de esta caja, no un relleno.  El sitio donde ese numero se
+         * convierte en otro es el hook de deception, igual que con el numero
+         * de nucleos — inventarlo aqui pondria la mentira fuera de la
+         * politica, que es justo lo que el goal no quiere. */
+        uint8_t sci[64];
+        memset(sci, 0, sizeof(sci));
+        return put_out_ex(c, args[1], args[2], sci, sizeof(sci), args[3], 0);
+    }
+    case DAVE_SystemHandleInformation: {
+        /* LA TABLA DE HANDLES DEL SISTEMA.
+         *
+         * daVE puede contestarla de verdad —tiene la tabla— y ademas TIENE
+         * que contestarla: era la que mataba la corrida del oraculo.  Al
+         * devolver INVALID_INFO_CLASS sin poner ReturnLength, info.c se
+         * quedaba con el 0xDEADBEEF que habia dejado de centinela, lo tomaba
+         * por un tamaño y pedia 3,7 GiB.
+         *
+         * SYSTEM_HANDLE_ENTRY en x64 · winternl.h:2935.  24 bytes, y los 24
+         * importan: el campo `ObjectPointer` es un puntero, asi que el
+         * compilador mete 0 de relleno tras los 8 primeros bytes y otros 4
+         * al final.  Contar 20 aqui haria que el test leyera cada entrada
+         * corrida — y como la primera saldria bien, el sintoma seria «a
+         * partir de la segunda los datos son basura».
+         *
+         *   +0  ULONG  OwnerPid
+         *   +4  BYTE   ObjectType
+         *   +5  BYTE   HandleFlags
+         *   +6  USHORT HandleValue
+         *   +8  PVOID  ObjectPointer
+         *   +16 ULONG  AccessMask
+         *   +20 relleno
+         *
+         * Y la cabecera: ULONG Count en +0, el vector en +8 · el mismo
+         * relleno, por el mismo motivo. */
+        enum { HDR = 8, ENT = 24 };
+        uint32_t n = 0;
+        for (int i = 0; i < DAVE_HANDLE_MAX; ++i)
+            if (c->ht && c->ht->e[i].in_use) n++;
+
+        uint64_t need = (uint64_t)HDR + (uint64_t)n * ENT;
+        /* El LARGO PRIMERO · es la mitad util de la respuesta cuando no cabe,
+         * y es exactamente lo que faltaba.  Un INFO_LENGTH_MISMATCH sin
+         * ReturnLength no es un error: es un error que ademas miente, porque
+         * el que llama usa lo que haya en la variable. */
+        if (DAVE_ARG_U32(args[2]) < need) {
+            if (args[3]) c->mem.write(c->mem.user, args[3], &need, 8);
+            return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        }
+
+        if (c->mem.write(c->mem.user, args[1], &n, 4) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        { uint32_t pad = 0;
+          if (c->mem.write(c->mem.user, args[1] + 4, &pad, 4) != 0)
+              return DAVE_STATUS_ACCESS_VIOLATION; }
+
+        uint32_t k = 0;
+        for (int i = 0; i < DAVE_HANDLE_MAX && k < n; ++i) {
+            if (!c->ht->e[i].in_use) continue;
+            const dave_handle_entry_t *e = &c->ht->e[i];
+            uint8_t ent[ENT];
+            memset(ent, 0, sizeof(ent));
+            uint32_t pid = c->self_process_id;
+            memcpy(ent + 0, &pid, 4);
+            ent[4] = (uint8_t)e->type;
+            /* Las banderas se dan tal cual las guarda la tabla · OBJ_INHERIT
+             * y OBJ_PROTECT_CLOSE tienen aqui los mismos bits que en NT, y
+             * traducirlos «por si acaso» es como se pierde el unico dato que
+             * el test comprueba de esta estructura. */
+            ent[5] = (uint8_t)e->attrs;
+            { uint16_t hv = (uint16_t)dave_ht_index_to_handle(i);
+              memcpy(ent + 6, &hv, 2); }
+            /* ObjectPointer · la identidad del STO, no una direccion.  Es lo
+             * que permite ver que dos handles apuntan al MISMO objeto, que es
+             * la arista que el grafo de procedencia necesita.  Inventar un
+             * puntero de kernel seria ademas regalar una direccion que no
+             * existe. */
+            { uint64_t op = e->obj_id;
+              memcpy(ent + 8, &op, 8); }
+            { uint32_t am = e->access;
+              memcpy(ent + 16, &am, 4); }
+            if (c->mem.write(c->mem.user, args[1] + HDR + (uint64_t)k * ENT,
+                             ent, ENT) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+            k++;
+        }
+        if (args[3] && c->mem.write(c->mem.user, args[3], &need, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        return DAVE_STATUS_SUCCESS;
     }
     default:
         c->n_info_unmodeled++;

@@ -96,9 +96,22 @@ int main(void)
 
     grp("2 · CADA stub lleva el numero del ntdll REAL");
     {
-        int bad = 0, stubs = 0, native = 0;
+        int bad = 0, stubs = 0, native = 0, alias = 0;
         for (int i = 0; i < EN; ++i) {
             long s = dave_module_stub_sysno(MOD, sizeof(MOD), E[i].rva);
+            /* Un ALIAS cae en el RVA de un stub, asi que PARSEA como stub —
+             * pero no es uno mas: es el mismo.  Contarlo aparte, y contra la
+             * lista que lleva module.c y no una copia de aqui. */
+            const char *of = dave_module_alias_of(E[i].name);
+            if (of) {
+                if (s < 0) bad++;                      /* apunta a codigo que no es el stub */
+                else {
+                    const char *real = dave_nt_raw_syscall_name(BUILD, (uint32_t)s);
+                    if (!real || strcmp(real, of) != 0) bad++;   /* apunta a OTRA syscall */
+                }
+                alias++; native++;
+                continue;
+            }
             if (s < 0) {
                 /* No es un stub · tiene que ser una de las nativas, y NO una
                  * Nt* que se quedo sin numero por el camino. */
@@ -124,8 +137,10 @@ int main(void)
         chk(bad == 0, "ningun stub tiene un numero que no le corresponde");
         chk((uint32_t)stubs == INFO.n_stubs, "los stubs son los que el constructor dijo");
         chk((uint32_t)native == INFO.n_native, "y las nativas tambien");
-        printf("      %d stubs verificados contra la tabla del build %d · %d nativas\n",
-               stubs, BUILD, native);
+        chk(alias >= 1, "y hay al menos un alias · si la lista se vaciara sin "
+            "querer, este grupo pasaria igual y nadie se enteraria");
+        printf("      %d stubs verificados contra la tabla del build %d · %d nativas "
+               "(%d de ellas alias)\n", stubs, BUILD, native, alias);
     }
 
     grp("3 · GetProcAddress encuentra lo que tiene que encontrar");
@@ -206,6 +221,27 @@ int main(void)
             "el stub de «no implementada» se exporta y el cargador lo encuentra");
         chk(ni != 0 && MOD[ni] == 0xB8 && MOD[ni + 4] == 0xC0 && MOD[ni + 5] == 0xC3,
             "y devuelve STATUS_NOT_IMPLEMENTED · `mov eax,0xC0000002 · ret`");
+    }
+
+    grp("5c · ALIAS · dos nombres, UNA direccion");
+    {
+        /* En el ntdll real de este disco (10.0.26100) las dos exportaciones
+         * comparten RVA 0x161470.  No es un detalle interno: un binario que
+         * compare los dos GetProcAddress ve el mismo puntero, y el oraculo lo
+         * comprueba — info.c recorre las 256 clases llamando a las dos y
+         * exigiendo la MISMA respuesta. */
+        uint32_t q = getproc("NtQuerySystemInformation");
+        uint32_t g = getproc("RtlGetNativeSystemInformation");
+        chk(q != 0 && g != 0, "las dos se exportan");
+        chk(q == g, "y son LA MISMA direccion · como en Windows");
+        /* Con teeth: que coincidan no basta si coinciden en el stub de «no
+         * implementada».  Tiene que ser el syscall de verdad. */
+        chk(g != dave_module_notimpl_rva(),
+            "y NO es el stub de «no implementada» · coincidir ahi seria "
+            "coincidir en no contestar");
+        chk(dave_module_stub_sysno(MOD, sizeof(MOD), g) ==
+            dave_module_stub_sysno(MOD, sizeof(MOD), q),
+            "mismo numero de syscall · es el mismo codigo, no una copia");
     }
 
     grp("6 · el relleno de los stubs PARA la ejecucion");

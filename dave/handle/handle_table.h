@@ -169,6 +169,13 @@ typedef struct {
 #define DAVE_STATUS_INSUFFICIENT_RESOURCES 0xC000009Au
 #define DAVE_STATUS_INVALID_PARAMETER     0xC000000Du
 
+/* El VALOR de handle que le toca a la ranura `i`.  Lo necesita quien enumera
+ * la tabla desde fuera (NtQuerySystemInformation/SystemHandleInformation).
+ * Se exporta en vez de repetirse: dos copias de la misma codificacion es el
+ * defecto que este arbol viene persiguiendo, y esta ademas no avisaria al
+ * separarse — los handles bajos seguirian coincidiendo. */
+dave_handle_t dave_ht_index_to_handle(int i);
+
 void     dave_ht_init(dave_handle_table_t *t);
 
 /* Expande los GENERIC_* segun el tipo.  Se aplica SIEMPRE antes de guardar. */

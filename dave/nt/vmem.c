@@ -106,6 +106,23 @@ static uint32_t nt_alloc_vm(void *ctx, const uint64_t *args, uint64_t *out)
         if (c->vmback.commit(c->vmback.user, base, size / DAVE_VM_PAGE, prot) == 0)
             break;
         c->n_vm_backend_refused++;
+
+        /* EL MODELO TIENE QUE SOLTAR LO QUE EL RESPALDO NO QUISO.
+         *
+         * `dave_vm_alloc` ya apunto la region antes de que el respaldo dijera
+         * que no.  Sin deshacerlo, cada vuelta del reintento deja una region
+         * COMPROMETIDA en el VAD que no tiene ni una pagina detras — y con
+         * base0 == 0 la vuelta siguiente pide otra direccion, asi que son
+         * ocho.  El programa recibe INSUFFICIENT_RESOURCES y se queda con
+         * ocho trozos de su espacio de direcciones ocupados por nada, que es
+         * peor que el fallo: VirtualQuery los reporta como memoria suya.
+         *
+         * Es el mismo defecto que este archivo ya arreglo del otro lado —
+         * modelo y respaldo contandose cosas distintas — solo que aqui la
+         * diferencia la crea el camino de ERROR, que es donde nadie mira. */
+        { uint64_t fb = base, fs = 0;
+          (void)dave_vm_free(c->vm, &fb, &fs, DAVE_MEM_RELEASE); }
+
         if (base0 != 0) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
         st = DAVE_STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -133,6 +150,35 @@ static uint32_t nt_free_vm(void *ctx, const uint64_t *args, uint64_t *out)
 
     uint32_t st = dave_vm_free(c->vm, &base, &size, DAVE_ARG_U32(args[3]));
     if (st != DAVE_STATUS_SUCCESS) return st;
+
+    /* Y AHORA EL RESPALDO · el modelo ya dice que el rango esta libre, pero
+     * los frames siguen puestos hasta que alguien los quite.
+     *
+     * Esto faltaba, y no fallaba nada visible: el binario liberaba, volvia a
+     * pedir, y el modelo contestaba bien SIEMPRE.  Lo que se acababa por
+     * debajo eran los cslots del cspace — un cap por frame, 8192 en total —
+     * y el sintoma llegaba lejisimos del sitio: la suite de conformidad
+     * moria a un tercio de camino con «cspace exhausted» y una asercion
+     * dentro de vspace.c, matando al servidor raiz.
+     *
+     * Es el defecto de siempre: DOS REGISTROS DEL MISMO HECHO —el VAD y el
+     * vspace— separandose, y separandose en una sola direccion, asi que el
+     * final no era un fallo sino un agotamiento.
+     *
+     * `dave_vm_free` deja en base/size el rango REALMENTE liberado, que no
+     * es el que pidio el cliente: NT redondea a pagina y recorta.  Usar los
+     * argumentos crudos aqui desmapearia de mas. */
+    if (c->vmback.decommit && size) {
+        /* El redondeo es REDUNDANTE Y ESTA MEDIDO: `dave_vm_free` ya devuelve
+         * base y tamaño alineados a pagina, y el mutante que lo cambia por
+         * redondeo a la baja SOBREVIVE a la suite.  Se deja porque cuesta dos
+         * operaciones y porque lo que hay al otro lado es un desmapeo — y se
+         * deja ANOTADO, con el invariante fijado en el grupo R5, para que
+         * quien lo lea no crea que aqui se esta corrigiendo algo. */
+        uint64_t pg0 = base & ~(uint64_t)0xFFF;
+        uint64_t pgn = ((base + size + 0xFFFu) & ~(uint64_t)0xFFF) - pg0;
+        c->vmback.decommit(c->vmback.user, pg0, pgn >> 12);
+    }
     if (c->mem.write(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
     if (c->mem.write(c->mem.user, args[2], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
     vm_prov(c, DAVE_PRED_DELETE, "NtFreeVirtualMemory", base, st, size);

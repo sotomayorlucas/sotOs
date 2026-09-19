@@ -80,6 +80,12 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
  * CUENTA (n_import_stubs) para que nadie la confunda con compatibilidad. */
 uint32_t dave_module_notimpl_rva(void);
 
+/* ALIAS · si `name` es otro nombre de una exportacion que ya existe, devuelve
+ * el nombre apuntado; si no, NULL.  Existe para que NADIE MAS tenga que
+ * llevar su propia copia de la lista — que dos registros del mismo hecho se
+ * separen es el defecto que este proyecto viene persiguiendo. */
+const char *dave_module_alias_of(const char *name);
+
 /* El numero de syscall que lleva el stub de `rva`, o -1 si ahi no hay un stub
  * con la forma esperada.  Es lo que permite comprobar el modulo con su propio
  * lector en vez de con una copia de la misma aritmetica. */

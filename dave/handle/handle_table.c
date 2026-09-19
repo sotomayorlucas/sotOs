@@ -18,7 +18,8 @@
  * el llamador leeria como "no hay handle" — el mismo error de un contador
  * 0-based en un campo donde el cero ya significa otra cosa, que en lucAs costo
  * el aliasing de todas las descripciones de archivo. */
-static dave_handle_t idx_to_handle(int i) { return (dave_handle_t)((i + 1) * 4); }
+dave_handle_t dave_ht_index_to_handle(int i) { return (dave_handle_t)((i + 1) * 4); }
+static dave_handle_t idx_to_handle(int i) { return dave_ht_index_to_handle(i); }
 
 static int handle_to_idx(dave_handle_t h)
 {

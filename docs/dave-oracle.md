@@ -322,3 +322,111 @@ Ahora sale de un pool estático acotado, y la ranura se devuelve en
 primera versión la devolvía sólo en el camino de `NtTerminateProcess`, y una
 caja que muere por un fault —que es como termina un binario que encuentra un
 defecto, o sea **el caso normal de un oráculo**— no la devolvía.
+
+---
+
+## Cuarta tanda · `info.c` 869 → 3480, y por qué el número de fallos mentía
+
+| | primera | tras O1–O4 | tras O5 | tras O7 | tras O8/O9 | **tras O10–O14** |
+|---|---|---|---|---|---|---|
+| `sync.c` | 60 | 25 | 25 | 25 | 25 | 25 |
+| `virtual.c` | — | 44 | 39 | 21 | 21 | **12** |
+| `info.c` · fallos | — | — | — | 0 | 318 | **187** |
+| `info.c` · línea alcanzada | — | — | — | 0 | 869 | **3480** |
+
+La fila nueva es el punto. `info.c` fue de 318 fallos a 51, y de ahí volvió a
+187 *arreglando más cosas*: lo que pasaba antes es que la corrida se moría a un
+quinto del archivo, y **lo que no se ejecuta no falla**. El número de fallos
+solo tenía dos significados —«hay menos defectos» y «llegó menos lejos»— que es
+exactamente el defecto que este árbol viene persiguiendo, esta vez en el
+instrumento de medida. `tools/dave-gate.sh` mide ahora las dos cosas.
+
+**O10 · `RtlGetNativeSystemInformation` y `NtQuerySystemInformation` son la
+misma dirección.** No dos funciones parecidas: el *mismo* RVA. Comprobado
+leyendo la tabla de exportaciones del ntdll de este disco (10.0.26100):
+`NtQuerySystemInformation` → `0x161470`, `RtlGetNativeSystemInformation` →
+`0x161470`. Y es observable: un binario que compare los dos `GetProcAddress` ve
+el mismo puntero.
+
+daVE las tenía como dos cosas distintas (una era un stub de syscall, la otra
+apuntaba a «no implementada»), y eso solo costaba **251 aserciones de un único
+bucle** — `info.c:319` recorre las 256 clases llamando a las dos y exigiendo que
+contesten igual. En x64 nativo no hay nada que modelar: «native» y «emulada» son
+la misma máquina. La distinción existe solo bajo WoW64, y el Hito 7 es donde
+esta línea deja de ser un alias.
+
+**O11 · el modelo de VADs liberaba y el vspace no.** `NtFreeVirtualMemory`
+actualizaba el VAD y **no llamaba a nada** del respaldo — no existía la llamada.
+No fallaba nada visible: el binario liberaba, volvía a pedir, y el modelo
+contestaba bien *siempre*. Lo que se acababa por debajo eran los cslots del
+cspace, uno por frame, 8192 en total. El síntoma llegaba lejísimos de la causa:
+la suite moría a un tercio de camino con `cspace exhausted` y una aserción
+dentro de `vspace.c` que **mataba al servidor raíz**, no a la caja.
+
+Dos registros del mismo hecho separándose, y separándose en una sola dirección,
+así que el final no era un fallo sino un agotamiento.
+
+Tres cosas en el mismo sitio:
+
+* el camino de `NtFreeVirtualMemory` avisa al respaldo, con el rango *realmente*
+  liberado (NT redondea y recorta; usar los argumentos crudos desmapearía de
+  más);
+* `s4_unmap_run` desmapea **por página** sobre el rango pedido. Antes buscaba una
+  reserva con `vaddr` exacto y, si no coincidía, se iba sin hacer nada y sin
+  decirlo — o sea que un `MEM_DECOMMIT` de un trozo de enmedio no devolvía ni un
+  frame;
+* `s4_map_run` **devuelve las páginas que ya puso** cuando falla a medias. Antes
+  solo liberaba la reserva. Para cargar una imagen daba igual (si no mapea, la
+  caja no arranca), pero esa misma función atiende ahora cada `MEM_COMMIT`, y ahí
+  fallar es *normal*.
+
+Y no había ni un test de host que tocara `vmback`: por eso el agujero vivió
+tanto. Ahora el grupo `R` del `dave_vmem_unit` lleva un **bitmap por página** —
+un contador de llamadas no sirve, porque un `decommit` con el rango equivocado
+cuenta igual que el correcto.
+
+**O12 · el modelo se quedaba las regiones que el respaldo rechazaba.** En el
+bucle de reintento de `NtAllocateVirtualMemory`, `dave_vm_alloc` ya había
+apuntado la región cuando el respaldo decía que no. Ocho vueltas, ocho regiones
+**comprometidas sin una sola página detrás**, y el programa recibiendo
+`INSUFFICIENT_RESOURCES` con ocho trozos de su espacio de direcciones ocupados
+por nada — que es peor que el fallo, porque `VirtualQuery` los reporta como
+memoria suya. El mismo defecto que O11, del otro lado, y creado por el **camino
+de error**, que es donde nadie mira.
+
+**O13 · una caja podía tumbar al servidor raíz pidiendo memoria.** La causa
+inmediata fue un defecto de daVE (`SystemHandleInformation` devolvía
+`INVALID_INFO_CLASS` *sin poner `ReturnLength`*, así que `info.c` tomaba su
+propio centinela `0xDEADBEEF` por un tamaño y pedía 3,7 GiB), pero lo que eso
+reveló es de contención: la petición se atendía página a página hasta vaciar el
+arena. Una caja de análisis que una muestra puede tumbar a propósito no es una
+caja de análisis. Ahora hay presupuesto por caja (`DAVE_BOX_MAX_PAGES`), y con
+O11 puesto ni siquiera hace falta — el gate lo cuenta en cero.
+
+`SystemHandleInformation` está implementada de verdad: daVE tiene la tabla de
+handles, así que la contesta con lo que hay. `ObjectPointer` lleva la identidad
+del STO y no una dirección inventada — es la arista que deja ver que dos handles
+miran el mismo objeto, que es justo lo que el grafo de procedencia necesita.
+
+**O14 · el arnés devolvía NULL donde Windows nunca lo hace.** El `.exe` importa
+solo ntdll, así que no hay kernel32 cargado y `GetModuleHandleA("kernel32")`
+daba 0. Los tests no lo comprueban, porque en Windows kernel32 *siempre* está:
+`pGetLogicalProcessorInformationEx = GetProcAddress(hkernel32, …)` y se llama sin
+mirar. Mismo coste que O9, y del lado del arnés: la corrida se iba a la dirección
+0 en la línea 1297 de 4000.
+
+El arnés da ahora un handle propio para kernel32, y sobre él `GetProcAddress`
+devuelve el stub de «no implementada» en vez de NULL. Eso **no decide un
+resultado**: el stub falla, pone `ERROR_CALL_NOT_IMPLEMENTED`, y la aserción sale
+roja *en su línea*. Devolver NULL decidía bastante más — que las 2700 aserciones
+siguientes no se midieran nunca.
+
+### Y el `.exe` que se medía no era el que se compilaba
+
+`src/CMakeLists.txt` no empaqueta la salida de `build.sh` sino una copia
+versionada en `src/test/dave-pe/`, para que `just build` funcione sin la
+partición de Windows montada. Es deliberado, y tiene el coste de siempre: dos
+copias del mismo artefacto. Se separaron, y una vuelta entera del oráculo se
+midió contra un `.exe` viejo — el arreglo estaba compilado y la imagen llevaba el
+de antes, así que la corrida decía que no había servido. La copia se hace ahora
+en el mismo paso que produce el original.

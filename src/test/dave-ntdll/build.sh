@@ -146,4 +146,31 @@ done
 
 log "$ok compilan · $bad fallan · $(echo $KNOWN_SKIP | wc -w) saltados a proposito (ver $HERE/KNOWN)"
 log "salida en $OUT/"
+
+# ── LA COPIA QUE ENTRA EN LA IMAGEN ─────────────────────────────────────────
+#
+# src/CMakeLists.txt no empaqueta $OUT sino una copia versionada en
+# src/test/dave-pe/, para que `just build` funcione en una maquina sin la
+# particion de Windows montada ni wine.  Es una decision deliberada y tiene su
+# coste: son DOS COPIAS DEL MISMO ARTEFACTO, y dos registros del mismo hecho se
+# separan.
+#
+# Se separaron.  Una vuelta entera del oraculo se midio contra un .exe viejo —
+# los arreglos del arnes estaban compilados en $OUT y la imagen seguia llevando
+# el de antes, asi que la corrida decia que el arreglo no habia servido.
+#
+# Asi que la copia se hace AQUI, en el mismo paso que produce el original, y no
+# a mano cuando alguien se acuerda.  Solo en modo freestanding: son los unicos
+# que pueden correr sobre daVE, y pisar la copia con un .exe que importa
+# kernel32 dejaria la imagen con un binario que no arranca.
+if [ -n "$FREE" ] && [ "$bad" -eq 0 ]; then
+    for t in sync virtual info; do
+        [ -f "$OUT/$t.exe" ] || continue
+        if ! cmp -s "$OUT/$t.exe" "$HERE/../dave-pe/ntdll_$t.exe"; then
+            cp "$OUT/$t.exe" "$HERE/../dave-pe/ntdll_$t.exe"
+            log "copia para la imagen ACTUALIZADA · ntdll_$t.exe"
+        fi
+    done
+fi
+
 [ "$bad" -eq 0 ]

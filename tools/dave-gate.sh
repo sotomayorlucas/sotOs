@@ -160,9 +160,32 @@ ntcheck() {
         echo "FAIL · $f.c · $n fallos, mas que el tope $max · algo retrocedio"; fail=1
     fi
 }
+# …Y HASTA DONDE LLEGO.
+#
+# El tope de fallos solo NO alcanza, porque el numero tiene dos significados:
+# bajo de 318 a 51 arreglando cosas, y volvio a subir a 187 arreglando MAS —
+# lo que habia pasado es que antes la corrida se moria a un quinto de camino y
+# lo que no se ejecuta no falla.  Un numero con dos significados es el defecto
+# que este arbol viene persiguiendo, asi que se mide tambien la linea mas alta
+# del archivo que la corrida llego a ejecutar.  Con las dos juntas, «mejoro»
+# quiere decir algo.
+ntreach() {
+    local f="$1" min="$2"
+    local n; n="$(LC_ALL=C grep -aoE "$f\.c:[0-9]+" "$SLOG" | sed 's/.*://' \
+                  | sort -n | tail -1)"
+    n="${n:-0}"
+    if [ "$n" -ge "$min" ]; then
+        echo "PASS · $f.c · la corrida llego a la linea $n (piso $min)"
+    else
+        echo "FAIL · $f.c · solo llego a la linea $n, menos que el piso $min · "\
+             "la corrida se murio antes que la vez pasada"; fail=1
+    fi
+}
+
 ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-25}"
 ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-21}"
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-318}"
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-187}"
+ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-3480}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \
   && echo "PASS · virtual.c e info.c tambien corrieron · 4550 aserciones mas" \

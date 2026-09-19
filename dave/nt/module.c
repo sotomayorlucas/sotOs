@@ -6,6 +6,42 @@
 #include "../nt_syscalls.h"
 #include <string.h>
 
+/* ── ALIAS · un nombre mas para una direccion QUE YA EXISTE ───────────
+ *
+ * No toda exportacion de ntdll es una funcion distinta.  Algunas son DOS
+ * NOMBRES DE LA MISMA DIRECCION, y eso no es un detalle interno: es
+ * observable.  `GetProcAddress(ntdll,"RtlGetNativeSystemInformation")` y
+ * `GetProcAddress(ntdll,"NtQuerySystemInformation")` devuelven el MISMO
+ * puntero en Windows, y un binario que los compare lo ve.
+ *
+ * Comprobado sobre el ntdll de este disco (10.0.26100), leyendo su tabla
+ * de exportaciones y no de memoria:
+ *
+ *   NtQuerySystemInformation        RVA 0x161470
+ *   RtlGetNativeSystemInformation   RVA 0x161470   ← la misma
+ *
+ * Tenerlas como dos cosas distintas era el mismo defecto de siempre —
+ * dos registros del mismo hecho — y costaba 251 aserciones de info.c en
+ * un solo bucle: el test recorre las 256 clases llamando a las dos y
+ * exige que contesten IGUAL.  Con una apuntando a «no implementada» no
+ * coincidian en ninguna.
+ *
+ * En x64 nativo no hay diferencia que modelar: «native» y «emulada» son
+ * la misma maquina.  La distincion solo existe bajo WoW64, y cuando el
+ * hito 7 la traiga, ESTA es la linea que deja de ser un alias. */
+static const struct { const char *name; const char *of; } ALIAS[] = {
+    { "RtlGetNativeSystemInformation", "NtQuerySystemInformation" },
+};
+#define DAVE_N_ALIAS ((uint32_t)(sizeof(ALIAS) / sizeof(ALIAS[0])))
+
+const char *dave_module_alias_of(const char *name)
+{
+    if (!name) return 0;
+    for (uint32_t i = 0; i < DAVE_N_ALIAS; ++i)
+        if (!strcmp(ALIAS[i].name, name)) return ALIAS[i].of;
+    return 0;
+}
+
 static uint32_t g_notimpl_rva;
 uint32_t dave_module_notimpl_rva(void) { return g_notimpl_rva; }
 
@@ -147,7 +183,6 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
      * Cada nombre esta COMPROBADO contra la tabla de exportaciones del ntdll
      * real de este disco, no escrito de memoria. */
     static const char *const NOT_IMPL_EXPORTS[] = {
-        "RtlGetNativeSystemInformation",
         "RtlImageNtHeader",
         "RtlNtStatusToDosError",
         "LdrProcessRelocationBlock",
@@ -157,6 +192,8 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     };
     const uint32_t n_notimpl = (uint32_t)(sizeof(NOT_IMPL_EXPORTS) /
                                           sizeof(NOT_IMPL_EXPORTS[0]));
+
+    const uint32_t n_alias = DAVE_N_ALIAS;
 
     static const struct { const char *name; const uint8_t *code; uint32_t len; }
     NATIVE[] = {
@@ -181,7 +218,7 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     /* ── el directorio de exportaciones ───────────────────────────────────
      * IMAGE_EXPORT_DIRECTORY (40 B) · AddressOfFunctions (4*n) ·
      * AddressOfNames (4*n) · AddressOfNameOrdinals (2*n) · los nombres. */
-    uint32_t total = n + n_native + n_notimpl;
+    uint32_t total = n + n_native + n_notimpl + n_alias;
     uint32_t ed = DAVE_MODULE_EDATA_RVA;
     uint32_t afun = ed + 40;
     uint32_t anam = afun + total * 4;
@@ -214,6 +251,16 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     for (uint32_t i = 0; i < n_notimpl; ++i) {
         names[n + n_native + i] = NOT_IMPL_EXPORTS[i];
         rvas[n + n_native + i]  = nat_off[n_native - 1];
+    }
+    /* El alias NO copia codigo · busca la RVA que ya se emitio y la repite.
+     * Si el nombre apuntado no esta en la tabla se ABORTA la construccion:
+     * un alias que resuelve a 0 seria peor que no exportarlo. */
+    for (uint32_t i = 0; i < n_alias; ++i) {
+        uint32_t k = 0;
+        for (; k < n; ++k) if (!strcmp(tbl[idx[k]].name, ALIAS[i].of)) break;
+        if (k == n) return -6;
+        names[n + n_native + n_notimpl + i] = ALIAS[i].name;
+        rvas[n + n_native + n_notimpl + i]  = text_rva + k * DAVE_MODULE_STUB_SIZE;
     }
     for (uint32_t i = 1; i < total; ++i) {
         const char *kn = names[i]; uint32_t kr = rvas[i];
@@ -294,7 +341,7 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     if (out) {
         out->n_exported = total;
         out->n_stubs = n;
-        out->n_native = n_native + n_notimpl;
+        out->n_native = n_native + n_notimpl + n_alias;
         out->n_no_syscall = skipped;
         out->size = size_of_image;
     }

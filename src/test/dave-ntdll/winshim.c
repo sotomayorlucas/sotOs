@@ -346,8 +346,28 @@ static int ds_name_matches(const unsigned short *w, unsigned short wlen_bytes,
     return n == wl || w[n - wl - 1] == '\\' || w[n - wl - 1] == '/';
 }
 
+static char ds_kernel32_module;
+static void *ds_kernel32_by_name(const char *n);
+static BOOL WINAPI ds_not_impl(void);
+
+/* Comparacion ASCII sin distinguir mayusculas · los nombres de modulo llegan
+ * como el test los escribio ("kernel32.dll", "KERNEL32"). */
+static int ds_streq_i(const char *a, const char *b)
+{
+    for (; *a && *b; ++a, ++b) {
+        int x = *a, y = *b;
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y) return 0;
+    }
+    return *a == *b;
+}
+
 static void *ds_get_module(const char *name)
 {
+    /* kernel32 no esta cargado · ver el comentario en ds_GetProcAddress. */
+    if (name && (ds_streq_i(name, "kernel32") || ds_streq_i(name, "kernel32.dll")))
+        return (void *)&ds_kernel32_module;
     char *peb = ds_peb();
     if (!peb) return 0;
     char *ldr = *(char **)(peb + 0x18);
@@ -416,7 +436,36 @@ static void *WINAPI ds_GetModuleHandleA(const char *n)
     with[i++] = '.'; with[i++] = 'd'; with[i++] = 'l'; with[i++] = 'l'; with[i] = 0;
     return ds_get_module(with);
 }
-static void *WINAPI ds_GetProcAddress(void *m, const char *n) { return ds_get_proc(m, n); }
+/* kernel32 · UN MODULO QUE NO EXISTE PERO TIENE QUE TENER DIRECCION.
+ *
+ * El .exe del oraculo importa SOLO ntdll — esa es la superficie que daVE
+ * presenta — asi que no hay ningun kernel32 cargado y GetModuleHandleA
+ * devolvia 0.  Los tests no lo comprueban, porque en Windows kernel32
+ * SIEMPRE esta: `pGetLogicalProcessorInformationEx = GetProcAddress(
+ * hkernel32, ...)` y se llama sin mirar si vino NULL.
+ *
+ * El coste era el mismo que ya se pago del lado de daVE con el hallazgo O9:
+ * la corrida no fallaba una asercion, se iba a la direccion 0 y moria — y
+ * con ella todo lo que venia detras.  info.c llegaba a la linea 1297 de
+ * 4000 y ahi se acababa la medicion.
+ *
+ * Asi que el arnes devuelve un handle propio para kernel32, y sobre ese
+ * handle GetProcAddress devuelve el stub de «no implementada» en vez de
+ * NULL.  Esto NO decide un resultado: el stub falla, pone
+ * ERROR_CALL_NOT_IMPLEMENTED y la asercion del test sale roja — que es un
+ * hallazgo, medido, en su linea.  Devolver NULL decidia bastante mas: que
+ * las 2700 aserciones siguientes no se midieran nunca. */
+static void *WINAPI ds_GetProcAddress(void *m, const char *n)
+{
+    if (m == (void *)&ds_kernel32_module) {
+        void *p = 0;
+        /* Lo que el arnes SI tiene se devuelve de verdad · la lista es la de
+         * los __imp_ de mas abajo, y se consulta por nombre. */
+        p = ds_kernel32_by_name(n);
+        return p ? p : (void *)ds_not_impl;
+    }
+    return ds_get_proc(m, n);
+}
 static BOOL  WINAPI ds_FreeLibrary(void *m) { (void)m; return TRUE; }
 
 /* ── el ultimo error · TEB.LastErrorValue en 0x68 ────────────────────────
@@ -847,4 +896,36 @@ void _pei386_runtime_relocator(void)
     if (n > 0)
         printf("[arnes] AVISO · %ld bytes de pseudo-relocaciones SIN aplicar · "
                "los datos importados por auto-import apuntan mal\n", n);
+}
+
+/* ── lo que el arnes SI tiene de kernel32, por nombre ────────────────────
+ *
+ * La tabla guarda la direccion del puntero `__imp_*` y no su valor, porque
+ * un inicializador de ambito de fichero tiene que ser constante — y de paso
+ * queda UNA sola lista: la de los IMP de arriba.  Un nombre que no este aqui
+ * cae en el stub de «no implementada», que es un fallo medido y no una
+ * muerte en la direccion 0.
+ *
+ * Las cinco que la suite pide por GetProcAddress
+ * (GetLogicalProcessorInformationEx, GetSystemDEPPolicy,
+ * GetSystemWow64DirectoryW, GetVolumePathNameW, IsWow64Process) NO estan: el
+ * arnes no las implementa, y ponerlas devolviendo algo seria decidir un
+ * resultado en vez de medirlo. */
+#define K32(n) { #n, &__imp_##n }
+static const struct { const char *name; void **fn; } DS_K32[] = {
+    K32(GetSystemInfo),
+    K32(GetLastError), K32(SetLastError),
+    K32(GetProcessHeap), K32(HeapAlloc), K32(HeapFree), K32(HeapReAlloc),
+    K32(CloseHandle), K32(GetTickCount), K32(Sleep),
+    K32(WaitForSingleObject), K32(WaitForMultipleObjects),
+    K32(GetModuleHandleA), K32(GetProcAddress), K32(FreeLibrary),
+};
+#undef K32
+
+static void *ds_kernel32_by_name(const char *n)
+{
+    if (!n) return 0;
+    for (unsigned i = 0; i < sizeof(DS_K32) / sizeof(DS_K32[0]); ++i)
+        if (ds_streq_i(DS_K32[i].name, n)) return *DS_K32[i].fn;
+    return 0;
 }

@@ -68,6 +68,65 @@ static void put64(uint64_t at, uint64_t v){ memcpy(gm + (at-GBASE), &v, 8); }
 static uint64_t get64(uint64_t at){ uint64_t v; memcpy(&v, gm + (at-GBASE), 8); return v; }
 static uint32_t get32(uint64_t at){ uint32_t v; memcpy(&v, gm + (at-GBASE), 4); return v; }
 
+/* ── EL RESPALDO FALSO, QUE LLEVA LA CUENTA PAGINA A PAGINA ──────────────
+ *
+ * No existia ningun test que tocara `vmback`, y por eso el agujero vivio
+ * tanto: NtAllocateVirtualMemory llamaba a `commit` y NtFreeVirtualMemory no
+ * llamaba a nada.  El modelo contestaba bien SIEMPRE —decia «libre», y lo
+ * estaba— mientras por debajo los frames se quedaban puestos.  El sintoma
+ * aparecia a media suite de conformidad, con el cspace agotado y una
+ * asercion dentro de vspace.c matando al servidor raiz.
+ *
+ * Un contador de llamadas no lo habria pillado: una llamada a `decommit` con
+ * el rango equivocado cuenta igual que la correcta.  Asi que esto lleva un
+ * BITMAP por pagina, que es el hecho que importa — que no quede ninguna
+ * puesta al final. */
+#define VB_LO   VLO
+#define VB_PGS  4096
+static uint8_t  vb_page[VB_PGS];      /* 1 = comprometida ahora mismo */
+static uint32_t vb_commits, vb_decommits, vb_double_free, vb_out_of_range;
+
+static int vb_idx(uint64_t base, uint64_t n, uint64_t *i0)
+{
+    if (base < VB_LO) return 0;
+    uint64_t i = (base - VB_LO) >> 12;
+    if (i + n > VB_PGS) return 0;
+    *i0 = i; return 1;
+}
+static int vb_commit(void *u, uint64_t base, uint64_t n, int prot)
+{
+    (void)u; (void)prot;
+    uint64_t i0;
+    if (!vb_idx(base, n, &i0)) { vb_out_of_range++; return -1; }
+    for (uint64_t k = 0; k < n; ++k) vb_page[i0 + k] = 1;
+    vb_commits++;
+    return 0;
+}
+static int vb_decommit(void *u, uint64_t base, uint64_t n)
+{
+    (void)u;
+    uint64_t i0;
+    if (!vb_idx(base, n, &i0)) { vb_out_of_range++; return -1; }
+    for (uint64_t k = 0; k < n; ++k) vb_page[i0 + k] = 0;
+    vb_decommits++;
+    return 0;
+}
+/* Un respaldo que SIEMPRE dice que no · es el caso del presupuesto agotado. */
+static uint32_t vb_refusals;
+static int vb_refuse(void *u, uint64_t base, uint64_t n, int prot)
+{ (void)u; (void)base; (void)n; (void)prot; vb_refusals++; return -1; }
+
+static int vb_live(void)
+{ int n = 0; for (int i = 0; i < VB_PGS; ++i) n += vb_page[i]; return n; }
+static void vb_reset(void)
+{
+    memset(vb_page, 0, sizeof(vb_page));
+    vb_commits = vb_decommits = vb_double_free = vb_out_of_range = 0;
+    C.vmback.commit = vb_commit;
+    C.vmback.decommit = vb_decommit;
+    C.vmback.user = 0;
+}
+
 static uint32_t nt(const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
                    uint64_t a3, uint64_t a4, uint64_t a5)
 {
@@ -432,6 +491,135 @@ int main(void)
         q = VM; q.r[0].state = DAVE_MEM_COMMIT;
         chk(!dave_vm_check(&q),
             "y una comprometida con proteccion invalida");
+    }
+
+    grp("R · EL RESPALDO SE DEVUELVE · lo que agotaba el cspace");
+    {
+        /* R1 · un ciclo completo no deja nada puesto. */
+        reset(); vb_reset();
+        put64(PB, 0); put64(PS, 0x10000);
+        chk(nt("NtAllocateVirtualMemory", SELF, PB, 0, PS,
+               DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW) == 0, "compromete 64 KiB");
+        uint64_t b = get64(PB);
+        chk(vb_commits == 1 && vb_live() == 16,
+            "el respaldo puso las 16 paginas");
+
+        /* MEM_RELEASE va con tamaño 0 · lo exige el grupo 3.  Es justo el
+         * caso interesante: el rango a desmapear NO viene en los argumentos,
+         * hay que tomarlo del que `dave_vm_free` reporta de vuelta. */
+        put64(PB, b); put64(PS, 0);
+        chk(nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_RELEASE, 0, 0) == 0,
+            "y se libera");
+        chk(vb_decommits >= 1, "el respaldo SE ENTERA · esta era la llamada que "
+            "no existia, y el modelo no notaba la diferencia");
+        chk(vb_live() == 0,
+            "no queda NI UNA pagina puesta · cada una que sobra es un cslot "
+            "que no vuelve, y 8192 de esos matan al servidor raiz");
+        chk(vb_out_of_range == 0, "y ningun rango cayo fuera · desmapear de mas "
+            "seria peor que no desmapear");
+
+        /* R2 · el bucle que agotaba el cspace · muchas vueltas, cero fuga.
+         * Con el defecto puesto esto llega a 1600 paginas vivas. */
+        reset(); vb_reset();
+        for (int i = 0; i < 100; ++i) {
+            put64(PB, 0); put64(PS, 0x10000);
+            if (nt("NtAllocateVirtualMemory", SELF, PB, 0, PS,
+                   DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW) != 0) break;
+            uint64_t bb = get64(PB);
+            put64(PB, bb); put64(PS, 0);
+            nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_RELEASE, 0, 0);
+        }
+        chk(vb_commits == 100, "100 vueltas de pedir y soltar");
+        chk(vb_live() == 0, "y al final el respaldo esta VACIO · el modelo decia "
+            "que si aun cuando por debajo no quedaba nada libre");
+
+        /* R3 · un DECOMMIT parcial devuelve solo su parte.  El backend de
+         * seL4 buscaba una reserva con base EXACTA y, si no coincidia, se iba
+         * sin hacer nada y sin decirlo — asi que este es el caso que en la
+         * maquina de verdad no devolvia un solo frame. */
+        reset(); vb_reset();
+        put64(PB, 0); put64(PS, 0x10000);
+        nt("NtAllocateVirtualMemory", SELF, PB, 0, PS,
+           DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW);
+        uint64_t b2 = get64(PB);
+        chk(vb_live() == 16, "16 puestas");
+        put64(PB, b2 + 0x2000); put64(PS, 0x2000);   /* dos paginas de enmedio */
+        chk(nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_DECOMMIT, 0, 0) == 0,
+            "se descompromete un trozo de ENMEDIO");
+        chk(vb_live() == 14,
+            "y bajan exactamente 2 · ni 0 (la fuga) ni 16 (desmapear de mas)");
+
+        /* R4 · una llamada que el modelo RECHAZA no toca el respaldo.
+         * Al reves seria peor que la fuga: frames quitados debajo de un rango
+         * que el modelo sigue dando por comprometido. */
+        reset(); vb_reset();
+        put64(PB, 0); put64(PS, 0x10000);
+        nt("NtAllocateVirtualMemory", SELF, PB, 0, PS,
+           DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW);
+        uint64_t b3 = get64(PB);
+        uint32_t d0 = vb_decommits;
+        /* Con TAMAÑO, y no con 0: un rechazo con tamaño 0 deja el rango a
+         * desmapear vacio, asi que el test pasaria aunque la llamada al
+         * respaldo se hiciera igual.  Lo dijo la prueba de mutacion — el
+         * mutante «descompromete aunque el modelo rechace» sobrevivia. */
+        put64(PB, b3 + 0x1000); put64(PS, 0x2000);
+        chk(nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_RELEASE, 0, 0) != 0,
+            "MEM_RELEASE con base a media reserva y tamaño se rechaza");
+        chk(vb_decommits == d0 && vb_live() == 16,
+            "y el respaldo NO se toco · quitar frames bajo un rango que el "
+            "modelo da por vivo es peor que dejarlos puestos");
+
+        /* R5 · el rango que `dave_vm_free` reporta viene SIEMPRE alineado a
+         * pagina.  Se fija aqui porque de ello depende que el redondeo de
+         * vmem.c no tenga nada que redondear: el mutante que lo cambia por
+         * redondeo a la baja sobrevive, y sobrevive CON RAZON.  Si algun dia
+         * esta asercion cae, ese redondeo pasa a importar. */
+        reset(); vb_reset();
+        put64(PB, 0); put64(PS, 0x10000);
+        nt("NtAllocateVirtualMemory", SELF, PB, 0, PS,
+           DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW);
+        uint64_t b4 = get64(PB);
+        put64(PB, b4 + 0x1000); put64(PS, 0x800);   /* tamaño a media pagina */
+        nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_DECOMMIT, 0, 0);
+        chk((get64(PB) & 0xFFF) == 0 && (get64(PS) & 0xFFF) == 0,
+            "base y tamaño devueltos alineados a pagina · el modelo redondea "
+            "antes, asi que el respaldo nunca ve un rango a medias");
+        C.vmback.commit = 0; C.vmback.decommit = 0;
+    }
+
+    grp("R6 · si el RESPALDO dice que no, el modelo no se queda la region");
+    {
+        /* Ocho reintentos, ocho regiones comprometidas en el VAD sin una sola
+         * pagina detras.  El programa recibe el fallo y VirtualQuery le sigue
+         * diciendo que esos trozos son suyos — memoria que no puede usar y
+         * que tampoco puede liberar, porque nunca supo que existia. */
+        reset(); vb_reset();
+        C.vmback.commit = vb_refuse;
+        int n0 = VM.n;
+        put64(PB, 0); put64(PS, 0x10000);
+        chk(nt("NtAllocateVirtualMemory", SELF, PB, 0, PS,
+               DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW)
+            == DAVE_STATUS_INSUFFICIENT_RESOURCES,
+            "la peticion falla · el respaldo no tenia con que");
+        chk(vb_refusals >= 1, "y el respaldo llego a verla");
+        chk(VM.n == n0,
+            "el modelo quedo COMO ESTABA · ni una region comprometida sin "
+            "paginas detras");
+        chk(dave_vm_check(&VM), "y sigue siendo una particion");
+
+        /* Con dientes: que el hueco siga LIBRE de verdad, no solo que el
+         * numero de regiones cuadre.  Una region fantasma de las de antes
+         * hace que esta consulta conteste MEM_COMMIT. */
+        reset(); vb_reset();
+        C.vmback.commit = vb_refuse;
+        put64(PB, 0); put64(PS, 0x10000);
+        nt("NtAllocateVirtualMemory", SELF, PB, 0, PS,
+           DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW);
+        chk(nt("NtQueryVirtualMemory", SELF, VLO + 0x10000, 0, MBI, 48, PRL) == 0,
+            "se puede consultar la zona");
+        chk(get32(MBI + 32) == DAVE_MEM_FREE,
+            "y dice LIBRE · con la region fantasma decia comprometida");
+        C.vmback.commit = 0; C.vmback.decommit = 0;
     }
 
     {

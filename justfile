@@ -1129,7 +1129,11 @@ test-dave-module:
     cc -O1 -Wall -o /tmp/dave_module_unit src/test/dave_module_unit/dave_module_unit.c dave/nt/module.c dave/pe/pe.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c
     /tmp/dave_module_unit
 
-test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-hito1a
+test-dave-info:
+    cc -O1 -Wall -o /tmp/dave_info_unit src/test/dave_info_unit/dave_info_unit.c dave/nt/info.c dave/nt/io.c dave/nt/file.c dave/nt/sync.c dave/nt/object.c dave/fs/store.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/handle/handle_table.c dave/telemetry/prov.c
+    /tmp/dave_info_unit
+
+test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-hito1a
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #

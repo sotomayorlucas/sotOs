@@ -141,6 +141,9 @@ typedef struct dave_box {
     uint64_t            image_base;
     uint64_t            ntdll_base;
     uint32_t            n_syscalls;
+    /* PRESUPUESTO DE PAGINAS · ver dave_vm_commit. */
+    uint64_t            pages_committed;
+    uint32_t            n_over_budget;
 } dave_box_t;
 
 static dave_box_t g_box_pool[DAVE_BOX_POOL];
@@ -277,21 +280,59 @@ static uint64_t dave_resolve_import(void *user, const char *dll,
 /* ── el respaldo de la memoria virtual ────────────────────────────────────
  * Lo que pone frames detras de un MEM_COMMIT.  Va por el MISMO backend que el
  * cargador, asi que los derechos y la secuencia son los ya probados. */
+/* EL PRESUPUESTO · cuantas paginas puede tener puestas una caja a la vez.
+ *
+ * El arena del cliente tiene 8192 cslots y cada frame de 4 KiB se lleva uno,
+ * asi que el techo duro esta ahi.  4096 paginas son 16 MiB para la caja y
+ * dejan la otra mitad para lo que orch necesita mientras la caja vive — que
+ * es justo lo que hace que agotar el presupuesto sea un NO y no una caida.
+ *
+ * Que esto haga falta lo enseño una muestra que no era maliciosa: la suite de
+ * conformidad pidio 0xDEADBEEF bytes de golpe (~3,7 GiB) porque daVE le habia
+ * contestado mal a una consulta.  Sin presupuesto, la peticion se atiende
+ * pagina a pagina hasta vaciar el arena, y el que muere no es quien pidio de
+ * mas sino el servidor raiz.  Una caja de analisis que una muestra puede
+ * tumbar a proposito no es una caja de analisis. */
+#define DAVE_BOX_MAX_PAGES 4096u
+
 static int dave_vm_commit(void *user, uint64_t base, uint64_t n_pages, int prot)
 {
     dave_box_t *b = user;
     if (!n_pages) return 0;
+    if (n_pages > DAVE_BOX_MAX_PAGES ||
+        b->pages_committed + n_pages > DAVE_BOX_MAX_PAGES) {
+        /* Se dice UNA vez y se cuenta · un programa que insiste llenaria la
+         * consola con el mismo renglon y taparia lo que viene detras. */
+        if (!b->n_over_budget)
+            printf("[dave] commit RECHAZADO · %llu paginas sobre un "
+                   "presupuesto de %u (puestas: %llu)\n",
+                   (unsigned long long)n_pages, DAVE_BOX_MAX_PAGES,
+                   (unsigned long long)b->pages_committed);
+        b->n_over_budget++;
+        return -1;
+    }
     /* prot 0 (PAGE_NOACCESS) no se puede mapear como "nada" · se mapea legible
      * y el modelo sigue diciendo NOACCESS.  Es una divergencia ANOTADA: un
      * acceso a una pagina NOACCESS no fallara hasta que el mapeador sepa
      * pedirle a seL4 una pagina sin derechos. */
-    return b->be.map_run(b->be.user, base, n_pages,
-                         prot ? prot : DAVE_PROT_READ);
+    int rc = b->be.map_run(b->be.user, base, n_pages,
+                           prot ? prot : DAVE_PROT_READ);
+    /* La cuenta sube SOLO si el mapeo salio · sumar antes y restar en el
+     * error es la forma de que un fallo a medias deje el presupuesto
+     * mintiendo, y un presupuesto que miente termina rechazando peticiones
+     * legitimas sin que nadie sepa por que. */
+    if (rc == 0) b->pages_committed += n_pages;
+    return rc;
 }
 static int dave_vm_decommit(void *user, uint64_t base, uint64_t n_pages)
 {
     dave_box_t *b = user;
     if (b->be.unmap_run) b->be.unmap_run(b->be.user, base, n_pages);
+    /* Se descuenta con tope inferior: a esta funcion se le pide de mas a
+     * proposito (rangos que nunca se comprometieron), y un contador sin
+     * signo que da la vuelta convertiria el presupuesto en infinito. */
+    b->pages_committed = (b->pages_committed > n_pages)
+                       ? b->pages_committed - n_pages : 0;
     return 0;
 }
 

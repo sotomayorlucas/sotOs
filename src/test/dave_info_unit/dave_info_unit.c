@@ -1,0 +1,226 @@
+/*
+ * daVE · prueba de host de las consultas de informacion · Hito 2.
+ *
+ * dave/nt/info.c no tenia ninguna.  Lo unico que lo miraba era la suite de
+ * conformidad dentro de QEMU, que tarda diez minutos por vuelta y da el
+ * resultado en forma de numero de aserciones rojas — util para SABER que
+ * algo esta mal, inutil para decir QUE.
+ *
+ * Lo que se ataca aqui:
+ *
+ *   · un INFO_LENGTH_MISMATCH sin ReturnLength no es un error, es un error
+ *     que ademas MIENTE · el que llama usa lo que haya en la variable, y lo
+ *     que suele haber es su centinela.  Eso costo la mitad de la corrida del
+ *     oraculo: info.c dejaba 0xDEADBEEF, lo tomaba por tamaño y pedia 3,7 GiB;
+ *   · las clases de tamaño FIJO exigen largo exacto y las de tamaño VARIABLE
+ *     no · tratarlas igual rompe justo las que mas se usan;
+ *   · el RELLENO de las estructuras x64 es parte del contrato · contar 20
+ *     bytes donde hay 24 hace que la primera entrada salga bien y el resto
+ *     salga corrida, que es el sintoma mas caro de diagnosticar;
+ *   · lo que no se modela se DICE · cero stubs silenciosos.
+ */
+#include "../../../dave/nt/io.h"
+#include "../../../dave/nt_table.h"
+#include <stdio.h>
+#include <string.h>
+
+static int fails = 0, groups = 0;
+static void grp(const char *g) { groups++; printf("  %s\n", g); }
+static void chk(int c, const char *w)
+{ if (!c) { printf("    FALLA · %s\n", w); fails++; } }
+
+#define GBASE 0x10000u
+#define GSIZE 16384u
+static uint8_t gm[GSIZE];
+static int g_ok(uint64_t a, size_t n){ return a >= GBASE && a + n <= GBASE + GSIZE; }
+static int g_read(void *u, uint64_t a, void *d, size_t n)
+{ (void)u; if (!g_ok(a,n)) return -1; memcpy(d, gm + (a-GBASE), n); return 0; }
+static int g_write(void *u, uint64_t a, const void *s, size_t n)
+{ (void)u; if (!g_ok(a,n)) return -1; memcpy(gm + (a-GBASE), s, n); return 0; }
+
+static dave_handle_table_t HT;
+static dave_prov_t         PROV;
+static dave_io_ctx_t       C;
+
+#define BUF  ((uint64_t)GBASE + 0x400)
+#define RLEN ((uint64_t)GBASE + 0x100)
+
+static void put64(uint64_t at, uint64_t v){ memcpy(gm + (at-GBASE), &v, 8); }
+static uint64_t get64(uint64_t at){ uint64_t v; memcpy(&v, gm + (at-GBASE), 8); return v; }
+static uint32_t get32(uint64_t at){ uint32_t v; memcpy(&v, gm + (at-GBASE), 4); return v; }
+static uint16_t get16(uint64_t at){ uint16_t v; memcpy(&v, gm + (at-GBASE), 2); return v; }
+
+static void reset(void)
+{
+    memset(gm, 0xEE, sizeof(gm));      /* VENENO · un cero se confunde con
+                                        * «lo escribio y valia cero» */
+    dave_ht_init(&HT);
+    dave_prov_init(&PROV);
+    memset(&C, 0, sizeof(C));
+    C.ht = &HT; C.prov = &PROV;
+    C.mem.read = g_read; C.mem.write = g_write;
+    C.pid = 3; C.tid = 3; C.self_process_id = 0x9001;
+    C.n_processors = 4;
+    dave_nt_stats_reset();
+}
+
+static uint32_t nt(const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
+                   uint64_t a3)
+{
+    uint64_t a[4] = { a0, a1, a2, a3 };
+    uint64_t out = 0;
+    return dave_nt_dispatch(&C, dave_nt_by_name(name)->id, a, &out);
+}
+
+#define QSI(cls, buf, len, rl) nt("NtQuerySystemInformation", (cls), (buf), (len), (rl))
+
+#define SystemBasicInformation   0u
+#define SystemHandleInformation  16u
+#define SystemFileCacheInformation 21u
+
+#define S_SUCCESS        0x00000000u
+#define S_LEN_MISMATCH   0xC0000004u
+#define S_BAD_CLASS      0xC0000003u
+
+int main(void)
+{
+    printf("dave_info_unit\n");
+    chk(dave_info_register() == 5, "se registran las 5 Nt* de informacion");
+
+    grp("1 · SystemHandleInformation · el largo VIENE con el error");
+    {
+        reset();
+        /* Tres handles de tipos distintos · la tabla que se va a enumerar. */
+        uint32_t h1 = 0, h2 = 0, h3 = 0;
+        dave_ht_create(&HT, DAVE_OBJ_EVENT, 1, 11, 0x1F0003, 0, &h1);
+        dave_ht_create(&HT, DAVE_OBJ_FILE,  2, 22, 0x120089, DAVE_OBJ_INHERIT, &h2);
+        dave_ht_create(&HT, DAVE_OBJ_MUTANT,3, 33, 0x1F0001, 0, &h3);
+        chk(h1 && h2 && h3, "tres handles abiertos");
+
+        put64(RLEN, 0xDEADBEEFull);          /* el centinela DEL ORACULO */
+        chk(QSI(SystemHandleInformation, BUF, 0, RLEN) == S_LEN_MISMATCH,
+            "con buffer de 0 dice INFO_LENGTH_MISMATCH");
+        uint64_t need = get64(RLEN);
+        chk(need != 0xDEADBEEFull,
+            "y DEJA EL LARGO · esta era la linea que faltaba · sin ella el "
+            "que llama toma su propio centinela por un tamaño y pide 3,7 GiB");
+        chk(need == 8 + 3 * 24,
+            "y el largo es cabecera(8) + 3 entradas de 24 · el relleno de x64 "
+            "cuenta, contar 20 corre todas las entradas menos la primera");
+    }
+
+    grp("2 · y despues CONTESTA, con lo que la tabla dice de verdad");
+    {
+        reset();
+        uint32_t h1 = 0, h2 = 0;
+        dave_ht_create(&HT, DAVE_OBJ_EVENT, 1, 0xAAAA, 0x1F0003, 0, &h1);
+        dave_ht_create(&HT, DAVE_OBJ_FILE,  2, 0xBBBB, 0x120089,
+                       DAVE_OBJ_INHERIT | DAVE_OBJ_PROTECT_CLOSE, &h2);
+
+        put64(RLEN, 0xDEADBEEFull);
+        chk(QSI(SystemHandleInformation, BUF, 8 + 2 * 24, RLEN) == S_SUCCESS,
+            "con el largo justo, exito");
+        chk(get32(BUF) == 2, "Count = 2");
+        chk(get64(RLEN) == 8 + 2 * 24, "y ReturnLength es el que se escribio");
+
+        /* La primera entrada · h1, el evento. */
+        uint64_t e0 = BUF + 8;
+        chk(get32(e0 + 0) == 0x9001, "OwnerPid es el de la caja");
+        chk(gm[e0 - GBASE + 4] == DAVE_OBJ_EVENT, "ObjectType es el tipo real");
+        chk(get16(e0 + 6) == h1,
+            "HandleValue es EL HANDLE · si la codificacion de ranura a handle "
+            "se separara de la de la tabla, los bajos seguirian coincidiendo "
+            "y esto es lo unico que lo notaria");
+        chk(get64(e0 + 8) == 0xAAAA,
+            "ObjectPointer es la IDENTIDAD del STO · es la arista que deja ver "
+            "que dos handles miran el mismo objeto");
+        chk(get32(e0 + 16) == 0x1F0003, "AccessMask es el ya expandido");
+
+        /* La segunda · h2, el archivo, con banderas. */
+        uint64_t e1 = BUF + 8 + 24;
+        chk(gm[e1 - GBASE + 4] == DAVE_OBJ_FILE, "la SEGUNDA entrada tambien "
+            "cae donde debe · aqui es donde se ve un tamaño de entrada mal");
+        chk(gm[e1 - GBASE + 5] == (DAVE_OBJ_INHERIT | DAVE_OBJ_PROTECT_CLOSE),
+            "HandleFlags llegan tal cual · son el unico campo que el oraculo "
+            "comprueba de esta estructura");
+        chk(get64(e1 + 8) == 0xBBBB, "y su objeto es otro");
+    }
+
+    grp("3 · un buffer MAS GRANDE si vale · es de tamaño variable");
+    {
+        reset();
+        uint32_t h = 0;
+        dave_ht_create(&HT, DAVE_OBJ_EVENT, 1, 7, 3, 0, &h);
+        chk(QSI(SystemHandleInformation, BUF, 4096, RLEN) == S_SUCCESS,
+            "pasar de mas es valido · exigir largo exacto aqui romperia la "
+            "forma normal de llamarla (pedir largo, redondear, reintentar)");
+        chk(get64(RLEN) == 8 + 24, "y ReturnLength es lo USADO, no lo dado");
+    }
+
+    grp("4 · la tabla vacia es una respuesta, no un error");
+    {
+        reset();
+        chk(QSI(SystemHandleInformation, BUF, 8, RLEN) == S_SUCCESS,
+            "sin handles, exito");
+        chk(get32(BUF) == 0, "Count = 0");
+        chk(get64(RLEN) == 8, "y el largo es solo la cabecera");
+    }
+
+    grp("5 · las de tamaño FIJO siguen exigiendo largo EXACTO");
+    {
+        reset();
+        chk(QSI(SystemBasicInformation, BUF, 64 + 8, RLEN) == S_LEN_MISMATCH,
+            "SystemBasicInformation con buffer de mas: MISMATCH · lo marco el "
+            "oraculo (info.c:163) y es al reves que la de handles");
+        chk(QSI(SystemBasicInformation, BUF, 64 - 1, RLEN) == S_LEN_MISMATCH,
+            "y con uno corto tambien");
+    }
+
+    grp("5b · SystemFileCacheInformation · ni fija ni variable");
+    {
+        /* El oraculo recorre TODOS los tamaños de 128 a 64 y exige exito con
+         * ReturnLength 64 en cada uno.  O sea: acepta buffer de mas (no es de
+         * las fijas) pero el largo no depende del contenido (no es de las
+         * variables de verdad).  Se comprueban los dos extremos y el de
+         * debajo, que es donde las tres formas se distinguen. */
+        reset();
+        for (unsigned len = 64; len <= 128; ++len) {
+            put64(RLEN, 0xDEADBEEFull);
+            if (QSI(SystemFileCacheInformation, BUF, len, RLEN) != S_SUCCESS ||
+                get64(RLEN) != 64) {
+                chk(0, "exito con ReturnLength 64 para CADA largo de 64 a 128");
+                break;
+            }
+        }
+        chk(QSI(SystemFileCacheInformation, BUF, 63, RLEN) == S_LEN_MISMATCH,
+            "y con 63 no · por debajo del struct si es un error");
+        chk(get64(RLEN) == 64, "que tambien trae el largo");
+    }
+
+    grp("6 · CERO STUBS SILENCIOSOS · lo que no se modela se cuenta");
+    {
+        reset();
+        uint32_t n0 = C.n_info_unmodeled;
+        chk(QSI(0x7F, BUF, 4096, RLEN) == S_BAD_CLASS,
+            "una clase que daVE no modela dice INVALID_INFO_CLASS");
+        chk(C.n_info_unmodeled == n0 + 1,
+            "y queda CONTADA · un no-implementado que no se cuenta se lee "
+            "despues como «esa clase no la pide nadie»");
+    }
+
+    grp("7 · un buffer que no se puede escribir no deja media respuesta");
+    {
+        reset();
+        uint32_t h = 0;
+        dave_ht_create(&HT, DAVE_OBJ_EVENT, 1, 7, 3, 0, &h);
+        /* Un buffer que ARRANCA dentro y se sale · la cabecera entra, las
+         * entradas no. */
+        uint64_t edge = (uint64_t)GBASE + GSIZE - 16;
+        chk(QSI(SystemHandleInformation, edge, 8 + 24, RLEN) != S_SUCCESS,
+            "no dice que si · escribir lo que quepa y devolver exito deja al "
+            "programa con basura que cree buena");
+    }
+
+    printf("dave_info_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
+    return fails ? 1 : 0;
+}
