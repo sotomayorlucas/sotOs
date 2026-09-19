@@ -189,13 +189,29 @@ echo "[oracle] host: $(LC_ALL=C grep -ac '^\[       OK \]' "$HOSTLOG") ok · $(L
 #
 # Casi bisecciono tres commits inocentes a ~50 minutos por paso.  Por eso el
 # contador esta aca y grita, en vez de estar en la cabeza de alguien.
+# EL CONTADOR SE GUIABA POR LA FECHA, Y LA FECHA MIENTE.
+#
+# `just build-full` REESCRIBE partes de sotfs.img (binstore, sysroot) sin tocar
+# la region del sistema de archivos, asi que la mtime se actualiza en cada
+# compilacion mientras la basura de las corridas anteriores sigue adentro.  Con
+# la comparacion `-nt` el contador se reseteaba a cero en cada build y el aviso
+# no se disparaba NUNCA: el gate decia "imagen recien regenerada" sobre una
+# imagen con cientos de gvisor_test_temp_* encima.
+#
+# Medido: seis compilaciones y cuarenta minutos buscando una regresion de
+# codigo que era exactamente esto — el tipeo de la consola se cortaba porque el
+# arranque del shell se habia vuelto lento con la imagen sucia.  El instrumento
+# que existe para avisar de esto era el que lo tapaba.
+#
+# El INODO si dice la verdad: no cambia cuando build-full reescribe en el lugar
+# y solo cambia cuando la imagen se borra y se crea de nuevo (oracle-fresh).
 MILEAGE="$(dirname "${IMG:-build/images/sotfs.img}")/.oracle-boots"
-boots=$(cat "$MILEAGE" 2>/dev/null || echo 0)
-if [ -f "${IMG:-build/images/sotfs.img}" ] && \
-   [ "${IMG:-build/images/sotfs.img}" -nt "$MILEAGE" ]; then
-    boots=0        # imagen mas nueva que el contador · se regenero
-fi
-boots=$((boots + 1)); echo "$boots" > "$MILEAGE" 2>/dev/null || true
+IMG_INO="$(stat -c %i "${IMG:-build/images/sotfs.img}" 2>/dev/null || echo 0)"
+prev_ino="$(cut -d' ' -f1 "$MILEAGE" 2>/dev/null || echo 0)"
+boots="$(cut -d' ' -f2 "$MILEAGE" 2>/dev/null || echo 0)"
+case "$boots" in ''|*[!0-9]*) boots=0 ;; esac
+[ "$IMG_INO" = "$prev_ino" ] || boots=0      # imagen recreada · a cero
+boots=$((boots + 1)); echo "$IMG_INO $boots" > "$MILEAGE" 2>/dev/null || true
 if [ "$boots" -gt 6 ]; then
     echo "[oracle] ================================================================"
     echo "[oracle] CUIDADO · esta imagen lleva $boots boots sin regenerarse."
