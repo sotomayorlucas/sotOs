@@ -1,0 +1,6 @@
+# -ffreestanding -fno-builtin · sin esto gcc reconoce el bucle de out() y lo
+# reemplaza por una llamada a strlen(), que en un binario -nostdlib no existe.
+sandbox_tells.bin: sandbox_tells.c
+	gcc -no-pie -nostdlib -static -ffreestanding -fno-builtin \
+	    -Wl,--build-id=none -O2 -o sandbox_tells.bin sandbox_tells.c
+	strip sandbox_tells.bin

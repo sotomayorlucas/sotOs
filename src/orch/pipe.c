@@ -161,6 +161,32 @@ static int pipe_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
         size_t    in_page   = 4096 - off;
         if (in_page > size - copied) in_page = size - copied;
 
+        /* PROT_NONE TAMBIEN VALE CUANDO LEE EL KERNEL.
+         *
+         * Una pagina sin permisos sigue teniendo su frame en la contabilidad
+         * del vspace —asi es como un mprotect posterior la recupera— asi que
+         * `vspace_get_cap` devuelve algo y este camino la leia tranquilo.  El
+         * resultado: write(pipe, ptr_protnone, n) copiaba los datos en vez de
+         * contestar EFAULT.  Una pagina de guarda que el kernel SI puede leer
+         * no es una pagina de guarda, y se comprueba sin morir: se le pide al
+         * kernel que lea de ahi y se mira si acepta.
+         *
+         * lucas_copy_from_client (handlers_fs.c) ya lo consultaba.  Este es el
+         * SEGUNDO copy_from_client del sistema y no lo hacia: dos caminos para
+         * el mismo hecho y solo uno corregido — el defecto de siempre.
+         *
+         * Lo encontro sandbox_tells en su PRIMERA corrida dentro de sotOs.  El
+         * oraculo de gVisor no lo ve: MMapFileTest.InternalSigBus prueba el
+         * caso "sin frame" (mas alla del fin de un archivo), no el caso
+         * "frame presente pero denegado". */
+        {
+            extern int lucas_client_page_denied(const lucas_state_t *, uintptr_t);
+            if (lucas_client_page_denied(st, page_base)) {
+                printf("[pipe] copy_from_client: pagina PROT_NONE en 0x%lx · EFAULT\n",
+                       (unsigned long)page_base);
+                return -1;
+            }
+        }
         seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
         if (!frame) {
             printf("[pipe] copy_from_client: no frame at 0x%lx\n",

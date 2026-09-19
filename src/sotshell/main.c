@@ -2283,6 +2283,38 @@ static int cmd_antidbg(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_sandbox_tells · corre el detector de huellas de sandbox DENTRO de una
+ * sotBox, en Tier 0 (superficie de syscalls real).
+ *
+ * Complementa al oraculo de gVisor: aquel mide COMPATIBILIDAD caso por caso,
+ * este mide COHERENCIA entre respuestas.  Un sistema puede pasar los 624 casos
+ * y aun asi decir "tengo 16 GiB" en un archivo y "tengo 2 GiB" en otro — eso es
+ * invisible para el oraculo y obvio para quien cruce las dos fuentes.
+ *
+ * El binario sale con el NUMERO DE TELLS, asi que sirve de gate. */
+static int cmd_sandbox_tells(seL4_CPtr orch_ep)
+{
+    static orch_spawn_msg_t st_msg;
+    memset(&st_msg, 0, sizeof(st_msg));
+    const char *st_argv[] = { "sandbox_tells" };
+    strlcpy(st_msg.binname, "sandbox_tells.bin", ORCH_SPAWN_BINNAME_BYTES);
+    st_msg.argc         = 1;
+    st_msg.profile      = 0;
+    st_msg.initial_tier = 0;            /* untrusted · superficie real */
+    st_msg.trusted      = 0;
+    st_msg.pledge       = (uint64_t)-1; /* PLEDGE_ALL · mmap/fork/open pasan */
+    size_t l = strlen(st_argv[0]) + 1;
+    memcpy(st_msg.argv_pool, st_argv[0], l);
+    size_t nw = sizeof(st_msg) / sizeof(seL4_Word);
+    seL4_Word *src = (seL4_Word *)&st_msg;
+    for (size_t k = 0; k < nw; ++k) seL4_SetMR(k, src[k]);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
+    seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+    seL4_Word rc = seL4_MessageInfo_get_label(reply);
+    printf("[sandbox-tells] spawn sandbox_tells.bin rc=%ld\n", (long)rc);
+    return 0;
+}
+
 /* cmd_wl_shm · L13-D1 · spawn the hand-rolled wl_shm zero-copy pixel client. */
 static int cmd_wl_shm(seL4_CPtr orch_ep)
 {
@@ -4531,6 +4563,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "sotnet") == 0)   return cmd_sotnet(orch_ep);
     if (strcmp(cmd, "fork-bomb") == 0) return cmd_fork_bomb(orch_ep);
     if (strcmp(cmd, "antidbg") == 0)  return cmd_antidbg(orch_ep);
+    if (strcmp(cmd, "sandbox-tells") == 0) return cmd_sandbox_tells(orch_ep);
     if (strcmp(cmd, "churn") == 0)    return cmd_churn(orch_ep);
     if (strcmp(cmd, "soak") == 0)     return cmd_soak(orch_ep);
     if (strcmp(cmd, "clear") == 0) {  /* ANSI clear screen + home cursor */

@@ -54,15 +54,11 @@ FILES="/proc/cgroups /proc/self/cgroup /proc/self/mountinfo
 echo "=== VISTA OPERADOR ==="
 for f in $FILES; do typeline "cat $f"; sleep 2; done
 
-# --- vista del INVITADO (busybox dentro de una sotBox · VFS de lucas) ---
+# --- vista del INVITADO · el detector de huellas dentro de una sotBox ---
 #
-# Son DOS caminos distintos para los mismos archivos, y esa es justamente la
-# pregunta: el operador resuelve por oproot_read_file y el invitado por el
-# mount de /proc.  Si difieren, el sistema se contradice a si mismo segun quien
-# pregunte — que es la forma exacta del defecto que este trabajo persigue.
-echo "=== VISTA INVITADO ==="
-typeline "bbsh"; sleep 12
-for f in $FILES; do typeline "cat $f"; sleep 3; done
-typeline "exit"; sleep 3
+# Mide COHERENCIA, no compatibilidad: que las respuestas del sistema no se
+# contradigan entre si.  Sale con el numero de tells.
+echo "=== DETECTOR DE HUELLAS (invitado) ==="
+typeline "sandbox-tells"; sleep 25
 sleep 3; kill $QPID 2>/dev/null; wait $QPID 2>/dev/null
 echo "serial: $SLOG"

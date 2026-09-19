@@ -77,6 +77,13 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # /proc/self/status's TracerPid + getppid and prints an invisible=YES/NO
     # verdict · drives the black-box anti-ptrace invisibility cert.
     "${LUCAS_ANTIDBG_BIN}"
+    # Detector de HUELLAS DE SANDBOX (basename sandbox_tells.bin) · corre las
+    # comprobaciones que hace un binario evasivo antes de decidir si se ejecuta,
+    # y cuenta cuantas lo delatan.  Complementa al oraculo de gVisor: aquel mide
+    # COMPATIBILIDAD caso por caso, este mide COHERENCIA entre respuestas — que
+    # es invisible para el oraculo (cinco corridas en verde con /proc/meminfo
+    # teniendo cuatro implementaciones y dos valores distintos).
+    "${LUCAS_SANDBOX_TELLS_BIN}"
     # vDSO arc · Task 5 · F1 · boot probe: parses the mapped vDSO ELF manually
     # (Ehdr→PT_LOAD→load_bias→PT_DYNAMIC→DT_SYMTAB/HASH/GNU_HASH), resolves
     # __vdso_clock_gettime by name, calls it for CLOCK_MONOTONIC + CLOCK_REALTIME,
@@ -156,6 +163,7 @@ MakeCPIO(orch_archive.o "${ORCH_CHILD_BINS}"
             "${LUCAS_HELLO_BIN}"
             "${LUCAS_FORK_BOMB_BIN}"
             "${LUCAS_ANTIDBG_BIN}"
+            "${LUCAS_SANDBOX_TELLS_BIN}"
             "$<TARGET_FILE:sotOs-bench_baseline>"
             "$<TARGET_FILE:sotOs-bench_sto_ops>"
             "$<TARGET_FILE:sotOs-bench_throughput>"

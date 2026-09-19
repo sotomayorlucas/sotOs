@@ -4693,3 +4693,63 @@ guardado donde no vive, o dos registros del mismo hecho que se separan*.
 | `fork` + truncado | página desprendida | heredada antes de existir |
 | `symlink_expand_once` | cuánto entra | un parámetro y una constante a la vez |
 | `statm` vs `status` | tamaño del proceso | dos generadores, uno literal |
+
+---
+
+## El detector de huellas · lo que el oráculo no mide
+
+`src/test/sandbox_tells/` · un ELF estático sin libc que corre **dentro de una
+sotBox** y hace las comprobaciones que hace un binario evasivo antes de decidir
+si se ejecuta. Sale con el número de *tells*.
+
+Existe porque el oráculo y esto miden cosas distintas:
+
+| | qué mide | qué no ve |
+|---|---|---|
+| oráculo gVisor | **compatibilidad** · 624 casos contra Linux | que las respuestas se contradigan entre sí |
+| `sandbox_tells` | **coherencia** · que lo que el sistema dice de sí mismo cierre | casos individuales |
+
+Un sistema puede pasar los 624 y decir «tengo 16 GiB» en un archivo y «tengo
+2 GiB» en otro. Medido: **cinco corridas completas en verde** mientras
+`/proc/meminfo` tenía cuatro implementaciones con dos valores distintos.
+
+### Calibrarlo fue la mitad del trabajo
+
+Un host Linux real tiene que dar **cero** tells. La primera versión le encontró
+**tres** — y los tres eran bugs del detector:
+
+1. Leía `si[2]` de `struct sysinfo`, que es `loads[1]`: comparaba el *load
+   average* contra `MemTotal`. `totalram` es `si[4]`.
+2. Exigía `/sys/fs/cgroup/memory.max`, que **no existe en el cgroup raíz** de un
+   host — la raíz no lleva límites. Declaraba sandbox a cualquier Linux.
+3. Comparaba el path de cgroup contra `mountinfo` por igualdad, cuando en un
+   host la raíz del montaje es `/`. La regla correcta es **prefijo**.
+
+Mismo principio que el oráculo: **si el instrumento acusa al host, el que está
+mal es el instrumento.** Sin esa calibración habría sido una máquina de inventar
+hallazgos.
+
+### Lo que encontró en su primera corrida
+
+```
+[tell-check] TELL  protnone · el kernel leyó una pagina PROT_NONE
+```
+
+`write(pipe, ptr_protnone, n)` **copiaba los datos** en vez de contestar
+`EFAULT`. Una página `PROT_NONE` conserva su frame en la contabilidad del
+vspace —así es como un `mprotect` posterior la recupera—, así que
+`vspace_get_cap()` devuelve algo y el camino del pipe la leía sin preguntar.
+
+**Por qué el oráculo no lo ve:** `MMapFileTest.InternalSigBus` prueba el caso
+*«sin frame»* (más allá del fin de un archivo). Éste es *«frame presente pero
+denegado»*. Dos condiciones distintas, la suite cubre una.
+
+**Y es la misma forma de siempre:** hay dos `copy_from_client` en el sistema.
+`lucas_copy_from_client` consultaba `lucas_client_page_denied`; el del pipe no.
+
+No es cosmético: una página de guarda que el kernel sí puede leer **no es una
+página de guarda**. Todo programa que use `PROT_NONE` para aislar un secreto
+—un canario, una clave, el hueco entre stacks de hilos— lo tenía legible a
+través de cualquier syscall que copie desde el usuario.
+
+Arreglado: `sotOs = 0 tells`, el mismo veredicto que Linux real.

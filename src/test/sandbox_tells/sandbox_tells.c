@@ -1,0 +1,347 @@
+/*
+ * sotOs · detector de HUELLAS DE SANDBOX · fixture sin libc.
+ *
+ * Corre DENTRO de una sotBox y hace las comprobaciones que hace un binario
+ * evasivo antes de decidir si se ejecuta o se apaga.  Cuenta "tells": cada
+ * respuesta del sistema que lo delata como entorno de analisis.
+ *
+ * Por que existe, y por que no es escenografia de demo:
+ *
+ *   El oraculo de gVisor mide COMPATIBILIDAD — que sotOs conteste lo mismo que
+ *   Linux en 624 casos.  No mide COHERENCIA: que las respuestas no se
+ *   contradigan ENTRE SI.  Un sistema puede pasar los 624 y aun asi decir
+ *   "tengo 16 GiB" en un archivo y "tengo 2 GiB" en otro.  Eso es invisible
+ *   para el oraculo y obvio para cualquiera que cruce las dos fuentes.
+ *
+ *   Medido: cinco corridas completas en verde mientras /proc/meminfo tenia
+ *   CUATRO implementaciones con DOS valores distintos.  Este binario es la
+ *   prueba de regresion que faltaba para el objetivo 3.
+ *
+ * Cada comprobacion imprime PASS o TELL y una razon.  El veredicto final es el
+ * numero de tells: cero significa que las respuestas cierran entre si.
+ *
+ * Sin libc, sin PT_INTERP, sin reubicaciones.  Build:
+ *   gcc -no-pie -nostdlib -static -Wl,--build-id=none -O2 \
+ *       -o sandbox_tells.bin sandbox_tells.c && strip sandbox_tells.bin
+ */
+
+typedef unsigned long  u64;
+typedef long           s64;
+typedef unsigned int   u32;
+
+static inline s64 sc1(s64 n, s64 a1)
+{ s64 r; __asm__ volatile("syscall":"=a"(r):"a"(n),"D"(a1):"rcx","r11","memory"); return r; }
+static inline s64 sc2(s64 n, s64 a1, s64 a2)
+{ s64 r; __asm__ volatile("syscall":"=a"(r):"a"(n),"D"(a1),"S"(a2):"rcx","r11","memory"); return r; }
+static inline s64 sc3(s64 n, s64 a1, s64 a2, s64 a3)
+{ s64 r; register s64 rdx __asm__("rdx")=a3;
+  __asm__ volatile("syscall":"=a"(r):"a"(n),"D"(a1),"S"(a2),"r"(rdx):"rcx","r11","memory"); return r; }
+static inline s64 sc4(s64 n, s64 a1, s64 a2, s64 a3, s64 a4)
+{ s64 r; register s64 rdx __asm__("rdx")=a3; register s64 r10 __asm__("r10")=a4;
+  __asm__ volatile("syscall":"=a"(r):"a"(n),"D"(a1),"S"(a2),"r"(rdx),"r"(r10):"rcx","r11","memory"); return r; }
+static inline s64 sc6(s64 n, s64 a1, s64 a2, s64 a3, s64 a4, s64 a5, s64 a6)
+{ s64 r; register s64 rdx __asm__("rdx")=a3; register s64 r10 __asm__("r10")=a4;
+  register s64 r8 __asm__("r8")=a5; register s64 r9 __asm__("r9")=a6;
+  __asm__ volatile("syscall":"=a"(r):"a"(n),"D"(a1),"S"(a2),"r"(rdx),"r"(r10),"r"(r8),"r"(r9)
+                   :"rcx","r11","memory"); return r; }
+
+#define SYS_read 0
+#define SYS_write 1
+#define SYS_open 2
+#define SYS_close 3
+#define SYS_mmap 9
+#define SYS_mprotect 10
+#define SYS_pipe 22
+#define SYS_sched_getaffinity 204
+#define SYS_clock_gettime 228
+#define SYS_clock_nanosleep 230
+#define SYS_exit_group 231
+#define SYS_newfstatat 262
+#define SYS_sysinfo 99
+#define SYS_fork 57
+#define SYS_wait4 61
+
+struct timespec64 { s64 sec, nsec; };
+
+/* ── salida minima ──────────────────────────────────────────────────────── */
+static void out(const char *s) { s64 n=0; while (s[n]) n++; (void)sc3(SYS_write,1,(s64)s,n); }
+static void outn(u64 v)
+{
+    char b[24]; int i = 23; b[i--] = 0;
+    if (!v) b[i--] = '0';
+    while (v) { b[i--] = (char)('0' + (v % 10)); v /= 10; }
+    out(&b[i+1]);
+}
+
+static int g_tells = 0;
+static void pass_(const char *name)
+{ out("[tell-check] PASS  "); out(name); out("\n"); }
+static void tell_(const char *name, const char *why)
+{ g_tells++; out("[tell-check] TELL  "); out(name); out("  · "); out(why); out("\n"); }
+
+/* ── utilidades ─────────────────────────────────────────────────────────── */
+static s64 slurp(const char *path, char *buf, s64 cap)
+{
+    s64 fd = sc3(SYS_open, (s64)path, 0 /*O_RDONLY*/, 0);
+    if (fd < 0) return fd;
+    s64 n = sc3(SYS_read, fd, (s64)buf, cap - 1);
+    (void)sc1(SYS_close, fd);
+    if (n < 0) return n;
+    buf[n] = 0;
+    return n;
+}
+static int starts(const char *s, const char *p)
+{ while (*p) { if (*s++ != *p++) return 0; } return 1; }
+static const char *find(const char *h, const char *n)
+{
+    for (; *h; ++h) { const char *a=h,*b=n; while (*b && *a==*b) {a++;b++;} if (!*b) return h; }
+    return 0;
+}
+/* Primer entero decimal a partir de `s`. */
+static u64 num_after(const char *s)
+{
+    while (*s && (*s < '0' || *s > '9')) s++;
+    u64 v = 0; while (*s >= '0' && *s <= '9') { v = v*10 + (u64)(*s - '0'); s++; }
+    return v;
+}
+static u64 now_ms(void)
+{
+    struct timespec64 ts = {0,0};
+    (void)sc2(SYS_clock_gettime, 1 /*CLOCK_MONOTONIC*/, (s64)&ts);
+    return (u64)ts.sec * 1000u + (u64)(ts.nsec / 1000000);
+}
+
+static char buf[8192];
+
+/* A _start se SALTA, no se lo llama, asi que RSP queda 16-alineado — y gcc
+ * genera codigo asumiendo lo contrario (que un `call` ya empujo 8 bytes).  La
+ * primera instruccion SSE sobre el stack falla.  Este stub alinea y llama de
+ * verdad, que es lo unico que gcc necesita para que sus supuestos valgan. */
+__asm__(".globl _start\n"
+        "_start:\n"
+        "  xorq %rbp, %rbp\n"
+        "  andq $-16, %rsp\n"
+        "  call tells_main\n"
+        "  hlt\n");
+
+void tells_main(void);
+void tells_main(void)
+{
+    out("\n=== sandbox-tells · lo que un binario evasivo pregunta ===\n");
+
+    /* T1 · DORMIR TIENE QUE TARDAR.
+     * La comprobacion anti-sandbox mas vieja que hay: pedir dos segundos y
+     * mirar si el reloj avanzo.  Un sandbox que acelera el tiempo para no
+     * esperar al malware se delata en una linea. */
+    {
+        u64 t0 = now_ms();
+        struct timespec64 req = { 2, 0 };
+        (void)sc4(SYS_clock_nanosleep, 1 /*CLOCK_MONOTONIC*/, 0, (s64)&req, 0);
+        u64 dt = now_ms() - t0;
+        if (dt < 1500) { tell_("sleep-real", "sleep(2s) devolvio antes de 1.5s"); }
+        else pass_("sleep-real");
+    }
+
+    /* T2 · DOS FUENTES PARA LA MISMA RAM.
+     * /proc/meminfo y sysinfo(2) describen el mismo hecho.  Si no coinciden,
+     * al menos una esta inventada — y un runtime que dimensione su heap
+     * cruzando las dos toma una decision sobre un sistema que no existe. */
+    u64 meminfo_total = 0, meminfo_free = 0;
+    {
+        if (slurp("/proc/meminfo", buf, sizeof(buf)) > 0) {
+            const char *t = find(buf, "MemTotal:");
+            const char *f = find(buf, "MemFree:");
+            if (t) meminfo_total = num_after(t + 9);
+            if (f) meminfo_free  = num_after(f + 8);
+        }
+        /* struct sysinfo: uptime[0], loads[1..3], totalram[4], freeram[5], ...
+         * Estaba leyendo si[2] — loads[1] — y comparando el load average
+         * contra MemTotal.  Lo encontro correr el detector contra el HOST
+         * Linux real: un host tiene que dar CERO tells, y daba tres. */
+        u64 si[24]; for (int i=0;i<24;i++) si[i]=0;
+        u64 si_total_kb = 0;
+        if (sc1(SYS_sysinfo, (s64)si) == 0) si_total_kb = si[4] / 1024;  /* totalram */
+
+        if (!meminfo_total)      tell_("meminfo-existe", "/proc/meminfo sin MemTotal");
+        else if (!si_total_kb)   tell_("sysinfo-existe", "sysinfo(2) sin totalram");
+        else {
+            u64 a = meminfo_total, b = si_total_kb;
+            u64 d = (a > b) ? (a - b) : (b - a);
+            if (d * 20 > a) tell_("ram-coherente", "/proc/meminfo y sysinfo(2) difieren >5%");
+            else pass_("ram-coherente");
+        }
+    }
+
+    /* T3 · NINGUN LINUX TIENE TODA LA RAM LIBRE.
+     * MemFree == MemTotal es imposible en un sistema arrancado: el kernel
+     * mismo ocupa memoria.  Es un valor "verdadero" segun quien lo calcula y
+     * una mentira como hecho. */
+    if (meminfo_total) {
+        if (meminfo_free >= meminfo_total) tell_("memfree-plausible", "MemFree == MemTotal");
+        else pass_("memfree-plausible");
+    }
+
+    /* T4 · SUPERFICIE cgroup v2.
+     * Lo que un runtime container-aware (JVM, Node, .NET) lee para
+     * dimensionarse.  Ausente = "no estoy en contenedor" y el heap se calcula
+     * contra la RAM fisica; presente pero incoherente es peor, porque lo
+     * obedece. */
+    {
+        /* cgroup.controllers y NO memory.max: el cgroup RAIZ de un host no
+         * tiene memory.max —la raiz no lleva limites— asi que exigirlo
+         * declaraba sandbox a cualquier Linux sin contenedor.  Otro bug que
+         * solo se ve corriendo el detector contra un host de verdad. */
+        static const char *need[] = { "/proc/cgroups", "/proc/self/cgroup",
+                                      "/proc/self/mountinfo",
+                                      "/sys/fs/cgroup/cgroup.controllers", 0 };
+        int missing = 0;
+        for (int i = 0; need[i]; ++i)
+            if (slurp(need[i], buf, sizeof(buf)) <= 0) { missing++; out("           falta: "); out(need[i]); out("\n"); }
+        if (missing) tell_("cgroup-v2-presente", "faltan archivos que un runtime lee");
+        else pass_("cgroup-v2-presente");
+    }
+
+    /* T5 · EL NODO DE cgroup TIENE QUE COINCIDIR CON DONDE ESTA MONTADO.
+     * /proc/self/cgroup dice "0::<path>" y mountinfo dice con que raiz esta
+     * montado cgroup2.  Si difieren, el runtime busca memory.max en un
+     * subdirectorio que no existe y cae al camino de "sin contenedor" — o sea
+     * que el archivo puede estar perfecto y no servir para nada. */
+    {
+        char cg[256]; cg[0] = 0;
+        if (slurp("/proc/self/cgroup", cg, sizeof(cg)) > 0) {
+            char path[192]; int n = 0;
+            const char *p = cg;
+            if (starts(p, "0::")) {
+                p += 3;
+                while (*p && *p != '\n' && n < (int)sizeof(path)-1) path[n++] = *p++;
+            }
+            path[n] = 0;
+            if (!n) tell_("cgroup-path", "/proc/self/cgroup no es una linea 0::<path> de v2");
+            else if (slurp("/proc/self/mountinfo", buf, sizeof(buf)) > 0) {
+                const char *m = find(buf, " - cgroup2 ");
+                if (!m) tell_("cgroup-montado", "mountinfo no menciona cgroup2");
+                else {
+                    /* La RAIZ del montaje es el campo 4 de esa linea.  En un
+                     * host es "/"; en un contenedor sin namespace de cgroup es
+                     * el nodo del contenedor.  La regla correcta no es
+                     * igualdad sino PREFIJO: lo que no puede pasar es que el
+                     * runtime busque memory.max bajo una raiz que no contiene
+                     * su propio nodo.
+                     *
+                     * Comparar el path entero declaraba sandbox a cualquier
+                     * host — tercer bug encontrado corriendolo contra Linux. */
+                    const char *ls = m;
+                    while (ls > buf && ls[-1] != '\n') ls--;   /* inicio de linea */
+                    const char *f = ls; int fld = 1;
+                    while (*f && *f != '\n' && fld < 4) { if (*f == ' ') fld++; f++; }
+                    char root[192]; int rn = 0;
+                    while (*f && *f != ' ' && *f != '\n' && rn < (int)sizeof(root)-1) root[rn++] = *f++;
+                    root[rn] = 0;
+                    if (rn && (starts(path, root) || (rn == 1 && root[0] == '/')))
+                        pass_("cgroup-coherente");
+                    else
+                        tell_("cgroup-coherente", "la raiz de cgroup2 no contiene el nodo de /proc/self/cgroup");
+                }
+            } else tell_("cgroup-coherente", "no se pudo leer mountinfo");
+        } else tell_("cgroup-path", "no se pudo leer /proc/self/cgroup");
+    }
+
+    /* T6 · AFINIDAD PLAUSIBLE Y COHERENTE CON /sys.
+     * Una mascara de 1 CPU no es en si una huella —hay maquinas de un core—
+     * pero SI lo es que contradiga a /sys/devices/system/cpu/online.  Y una
+     * mascara vacia, o un ENOSYS, apagan a Go y a la JVM. */
+    {
+        u64 mask = 0;
+        s64 r = sc3(SYS_sched_getaffinity, 0, 8, (s64)&mask);
+        if (r < 0)        tell_("affinity", "sched_getaffinity fallo");
+        else if (!mask)   tell_("affinity", "mascara de CPUs vacia");
+        else {
+            int bits = 0; for (int i = 0; i < 64; ++i) if (mask & (1ull<<i)) bits++;
+            char on[64]; on[0]=0;
+            u64 online = 1;
+            if (slurp("/sys/devices/system/cpu/online", on, sizeof(on)) > 0) {
+                /* "0" -> 1 cpu; "0-3" -> 4 */
+                const char *d = find(on, "-");
+                online = d ? (num_after(d+1) + 1) : 1;
+            }
+            if ((u64)bits != online) tell_("affinity-coherente", "la mascara no coincide con cpu/online");
+            else pass_("affinity-coherente");
+        }
+    }
+
+    /* T7 · UNA PAGINA PROT_NONE NO SE LEE.
+     * Se comprueba SIN señales: se le pide al kernel que lea de ahi
+     * (write a un pipe).  Tiene que contestar EFAULT.  Una pagina de guarda
+     * que se puede leer no es una pagina de guarda — y se detecta sin morir. */
+    {
+        s64 p = sc6(SYS_mmap, 0, 4096, 3 /*RW*/, 0x22 /*PRIVATE|ANON*/, -1, 0);
+        if (p < 0) tell_("protnone", "mmap fallo");
+        else {
+            *(volatile char *)p = 1;
+            if (sc3(SYS_mprotect, p, 4096, 0) != 0) tell_("protnone", "mprotect(PROT_NONE) fallo");
+            else {
+                int fds[2] = {-1,-1};
+                if (sc1(SYS_pipe, (s64)fds) == 0) {
+                    s64 w = sc3(SYS_write, fds[1], p, 1);
+                    if (w != -14 /*EFAULT*/) tell_("protnone", "el kernel leyo una pagina PROT_NONE");
+                    else pass_("protnone");
+                    (void)sc1(SYS_close, fds[0]); (void)sc1(SYS_close, fds[1]);
+                } else tell_("protnone", "pipe fallo");
+            }
+        }
+    }
+
+    /* T8 · W^X · UNA PAGINA DE DATOS NO SE EJECUTA.
+     * Se escribe `mov eax,42; ret` en una pagina SIN PROT_EXEC y se salta ahi
+     * DESDE UN HIJO, para que la muerte esperada no se lleve al detector.  El
+     * padre mira como murio: SIGSEGV es lo correcto, salir con 42 significa
+     * que W^X no existe.
+     *
+     * No es un detalle de test: si toda pagina es ejecutable, un buffer de
+     * datos con bytes del atacante es codigo. */
+    {
+        s64 p = sc6(SYS_mmap, 0, 4096, 3 /*RW, sin EXEC*/, 0x22, -1, 0);
+        if (p < 0) tell_("w-xor-x", "mmap fallo");
+        else {
+            unsigned char *c = (unsigned char *)p;
+            c[0]=0xb8; c[1]=42; c[2]=0; c[3]=0; c[4]=0; c[5]=0xc3;  /* mov eax,42 ; ret */
+            s64 pid = sc1(SYS_fork, 0);
+            if (pid == 0) {
+                int (*fn)(void) = (int (*)(void))p;
+                int v = fn();                      /* si esto vuelve, no hay NX */
+                sc1(SYS_exit_group, v);            /* sale con 42 */
+            } else if (pid > 0) {
+                int st = 0;
+                (void)sc4(SYS_wait4, pid, (s64)&st, 0, 0);
+                int sig = st & 0x7f;
+                if (sig == 11 /*SIGSEGV*/) pass_("w-xor-x");
+                else { tell_("w-xor-x", "se ejecuto codigo en una pagina sin PROT_EXEC"); }
+            } else tell_("w-xor-x", "fork fallo");
+        }
+    }
+
+    /* T9 · UN CAMINO LARGO NO PUEDE TENER EXITO EN SILENCIO.
+     * Si el kernel trunca un camino demasiado largo, el stat responde sobre
+     * OTRO archivo — y responde que si.  Exito sobre un archivo que no se
+     * pidio es peor que cualquier errno. */
+    {
+        static char longp[1600];
+        int n = 0;
+        longp[n++] = '/';
+        for (int i = 0; i < 160; ++i) {
+            const char *seg = "nope_dir/";
+            for (int k = 0; seg[k]; ++k) longp[n++] = seg[k];
+        }
+        longp[n] = 0;
+        char stbuf[160];
+        s64 r = sc4(SYS_newfstatat, -100 /*AT_FDCWD*/, (s64)longp, (s64)stbuf, 0);
+        if (r == 0) tell_("camino-truncado", "stat de un camino inexistente de 1.4 KB dio EXITO");
+        else pass_("camino-truncado");
+    }
+
+    out("=== veredicto · tells = ");
+    outn((u64)g_tells);
+    if (g_tells == 0) out("  · las respuestas cierran entre si\n\n");
+    else              out("  · ESTO SE DETECTA COMO SANDBOX\n\n");
+    sc1(SYS_exit_group, g_tells);
+}
