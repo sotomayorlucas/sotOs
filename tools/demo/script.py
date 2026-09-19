@@ -291,6 +291,66 @@ ACT3 = [
 ]
 
 
+# ── ACTO 4 · la fidelidad que hace posible el engaño ─────────────────────
+#
+# Por que existe: el acto 1 muestra que el atacante esta contenido sin notarlo.
+# La pregunta obvia del publico es "¿y como sabes que no lo nota?".  Esto es la
+# respuesta medida.
+#
+# No pide red, no pide graficos y no depende de la calibracion del TSC — los
+# tres motivos por los que `full` es bimodal.  Es el acto mas barato de correr
+# y el que mas se sostiene solo.
+ACT4 = [
+    Beat(
+        key="a4.frame", act=4, view="operator",
+        send="banner ACTO 4 - LO QUE UN BINARIO EVASIVO PREGUNTA",
+        say="Un señuelo que se detecta no sirve. Esto es como lo medimos.",
+        expect=OPERATOR_PROMPT, budget=20, settle=1.5,
+    ),
+    # El numero, no la promesa.  El binario sale con el conteo de tells, asi
+    # que este beat es a la vez demo y gate.
+    Beat(
+        key="a4.tells", act=4, view="operator", send="sandbox-tells",
+        say="Nueve comprobaciones que hace un evasivo antes de decidir si se "
+            "ejecuta: si dormir tarda, si la RAM que reportan dos archivos "
+            "coincide, si una pagina sin permisos es de verdad ilegible. "
+            "Un Linux real da cero. Este detector lo calibramos hasta que asi "
+            "fuera: si acusa al host, el que esta mal es el detector.",
+        expect=r"0 TELLS", budget=90, settle=4.0,
+    ),
+    # Objetivo 4 · los invariantes de capacidades, ejecutandose.
+    #
+    # ESTE BEAT TIENE QUE TECLEAR ALGO.  La primera version no mandaba nada y
+    # esperaba la linea de capinv que sale al desarmar la caja del beat
+    # anterior — pero esa linea ya habia pasado cuando empezaba la espera, y el
+    # ejecutor busca desde un offset a proposito (ver README: buscar sobre el
+    # archivo entero pondria en verde cualquier corrida).  Medido: INCOMPLETE
+    # en a4.capinv con la linea presente en el serial.
+    #
+    # `antidbg` es el disparador correcto y no es relleno: levanta una caja,
+    # prueba que el proceso no puede ver que lo observan, y al salir hace que
+    # los invariantes se impriman sobre un ciclo de vida REAL.
+    Beat(
+        key="a4.capinv", act=4, view="operator", send="antidbg",
+        say="Un proceso preguntando si lo estan observando: ptrace le dice que "
+            "no, y su TracerPid es cero. Y al morir la caja, los invariantes "
+            "del modelo formal se verifican solos: cada capacidad que se "
+            "entrega se devuelve, ninguna se invoca muerta, ninguna queda "
+            "huerfana.",
+        expect=r"invoke-dead=0 double-free=0 orphan=0", budget=60, settle=3.0,
+    ),
+    # La suite de gVisor de verdad, en vivo, con un filtro corto.  La corrida
+    # completa son 624 casos y ~50 minutos: esa va grabada, no en la mesa.
+    Beat(
+        key="a4.oracle", act=4, view="operator", send="syscalltest GetdentsTest*",
+        say="Y esto es el oraculo: la MISMA suite de gVisor que corre sobre "
+            "Linux, ejecutandose aqui. Veintiocho casos de getdents, en vivo. "
+            "La corrida completa son seiscientos veinticuatro.",
+        expect=r"\[  PASSED  \] [0-9]+ test", budget=300, settle=4.0,
+    ),
+]
+
+
 # Perfiles con una corrida propia detras, en esta maquina y sobre el arbol que
 # arranca. Es una lista de hechos, no de intenciones: se agrega un perfil aca
 # cuando existe la evidencia, y se saca en cuanto deja de existir.
@@ -332,6 +392,12 @@ PROFILES = {
     # dibuja, esto cuenta la historia y termina en verde igual. Tampoco pide
     # preparacion previa mas alla del build.
     "safe": ACT1 + ACT2_OFFLINE,
+    # La asimetria y por que no se detecta · ~6 min, sin red ni graficos.
+    # Es la historia completa mas corta que existe: el acto 1 plantea que el
+    # atacante esta contenido sin notarlo, y el 4 lo MIDE.
+    "fidelity": ACT1 + ACT4,
+    # Solo la medicion, para quien ya vio el resto o para grabar el video.
+    "tells": ACT4,
 }
 
 

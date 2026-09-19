@@ -73,11 +73,44 @@ static void outn(u64 v)
     out(&b[i+1]);
 }
 
+/* ── presentacion ────────────────────────────────────────────────────────
+ * La consola de sotOs ya usa ANSI y box-drawing (sotshell: \033[7m, ═), asi
+ * que esto se ve igual en el serial y en la pantalla del stand. */
+#define C_RST   "\033[0m"
+#define C_BOLD  "\033[1m"
+#define C_DIM   "\033[2m"
+#define C_GRN   "\033[32m"
+#define C_RED   "\033[31m"
+#define C_INV   "\033[7m"
+
 static int g_tells = 0;
+static int g_checks = 0;
+
+/* Nombre a ancho fijo · una columna que no baila se lee de un vistazo desde
+ * tres metros, que es la distancia real de un stand. */
+static void padname(const char *name)
+{
+    int n = 0;
+    out(name);
+    while (name[n]) n++;
+    for (int i = n; i < 20; ++i) out(" ");
+}
 static void pass_(const char *name)
-{ out("[tell-check] PASS  "); out(name); out("\n"); }
+{
+    g_checks++;
+    out("   " C_GRN "✓" C_RST "  ");
+    padname(name);
+    out(C_GRN "OK" C_RST "\n");
+}
 static void tell_(const char *name, const char *why)
-{ g_tells++; out("[tell-check] TELL  "); out(name); out("  · "); out(why); out("\n"); }
+{
+    g_tells++; g_checks++;
+    out("   " C_RED C_BOLD "✗" C_RST "  ");
+    padname(name);
+    out(C_RED C_BOLD "TELL" C_RST "  " C_DIM);
+    out(why);
+    out(C_RST "\n");
+}
 
 /* ── utilidades ─────────────────────────────────────────────────────────── */
 static s64 slurp(const char *path, char *buf, s64 cap)
@@ -127,7 +160,11 @@ __asm__(".globl _start\n"
 void tells_main(void);
 void tells_main(void)
 {
-    out("\n=== sandbox-tells · lo que un binario evasivo pregunta ===\n");
+    out("\n" C_BOLD
+        "╔═══════════════════════════════════════════════════════════════╗\n"
+        "║  sandbox-tells · lo que un binario evasivo pregunta           ║\n"
+        "║  " C_DIM "un Linux real da 0 · cada tell es una razon para apagarse" C_RST C_BOLD "    ║\n"
+        "╚═══════════════════════════════════════════════════════════════╝" C_RST "\n\n");
 
     /* T1 · DORMIR TIENE QUE TARDAR.
      * La comprobacion anti-sandbox mas vieja que hay: pedir dos segundos y
@@ -196,7 +233,9 @@ void tells_main(void)
                                       "/sys/fs/cgroup/cgroup.controllers", 0 };
         int missing = 0;
         for (int i = 0; need[i]; ++i)
-            if (slurp(need[i], buf, sizeof(buf)) <= 0) { missing++; out("           falta: "); out(need[i]); out("\n"); }
+            if (slurp(need[i], buf, sizeof(buf)) <= 0) {
+                missing++; out("      " C_DIM "falta: "); out(need[i]); out(C_RST "\n");
+            }
         if (missing) tell_("cgroup-v2-presente", "faltan archivos que un runtime lee");
         else pass_("cgroup-v2-presente");
     }
@@ -339,9 +378,19 @@ void tells_main(void)
         else pass_("camino-truncado");
     }
 
-    out("=== veredicto · tells = ");
-    outn((u64)g_tells);
-    if (g_tells == 0) out("  · las respuestas cierran entre si\n\n");
-    else              out("  · ESTO SE DETECTA COMO SANDBOX\n\n");
+    out("\n");
+    if (g_tells == 0) {
+        out("   " C_INV C_GRN C_BOLD "  0 TELLS  " C_RST "  ");
+        outn((u64)g_checks);
+        out(" comprobaciones · las respuestas cierran entre si\n");
+        out("   " C_DIM "mismo veredicto que un Linux real" C_RST "\n\n");
+    } else {
+        out("   " C_INV C_RED C_BOLD "  ");
+        outn((u64)g_tells);
+        out(" TELLS  " C_RST "  de ");
+        outn((u64)g_checks);
+        out(" comprobaciones\n");
+        out("   " C_RED C_BOLD "ESTO SE DETECTA COMO SANDBOX" C_RST "\n\n");
+    }
     sc1(SYS_exit_group, g_tells);
 }
