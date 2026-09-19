@@ -66,10 +66,30 @@ dave_access_t dave_ht_expand_generic(dave_obj_type_t type, dave_access_t m)
                      | DAVE_FILE_READ_ATTRIBUTES | DAVE_FILE_WRITE_ATTRIBUTES;
             break;
         case DAVE_OBJ_EVENT:
-            if (m & DAVE_GENERIC_READ)    out |= DAVE_READ_CONTROL | DAVE_SYNCHRONIZE;
+            if (m & DAVE_GENERIC_READ)    out |= DAVE_EVENT_QUERY_STATE | DAVE_READ_CONTROL | DAVE_SYNCHRONIZE;
             if (m & DAVE_GENERIC_WRITE)   out |= DAVE_EVENT_MODIFY_STATE | DAVE_READ_CONTROL;
             if (m & DAVE_GENERIC_EXECUTE) out |= DAVE_SYNCHRONIZE | DAVE_READ_CONTROL;
             if (m & DAVE_GENERIC_ALL)     out |= DAVE_EVENT_ALL_ACCESS;
+            break;
+        /* Mutant, semaforo y timer CAIAN EN EL `default`, que solo da derechos
+         * estandar.  O sea que un handle abierto con GENERIC_ALL no tenia
+         * SEMAPHORE_MODIFY_STATE y `NtReleaseSemaphore` devolvia ACCESS_DENIED
+         * sobre un handle que en Windows funciona.
+         *
+         * Lo encontro la suite de Wine (sync.c:515) · ninguna prueba propia lo
+         * preguntaba, porque las propias abrian con la mascara exacta.
+         * Mascaras verificadas en um/winnt.h:13921-13945. */
+        case DAVE_OBJ_MUTANT:
+            if (m & DAVE_GENERIC_READ)    out |= DAVE_MUTANT_QUERY_STATE | DAVE_READ_CONTROL | DAVE_SYNCHRONIZE;
+            if (m & DAVE_GENERIC_WRITE)   out |= DAVE_READ_CONTROL;
+            if (m & DAVE_GENERIC_EXECUTE) out |= DAVE_SYNCHRONIZE | DAVE_READ_CONTROL;
+            if (m & DAVE_GENERIC_ALL)     out |= DAVE_MUTANT_ALL_ACCESS;
+            break;
+        case DAVE_OBJ_SEMAPHORE:
+            if (m & DAVE_GENERIC_READ)    out |= DAVE_SEMAPHORE_QUERY_STATE | DAVE_READ_CONTROL | DAVE_SYNCHRONIZE;
+            if (m & DAVE_GENERIC_WRITE)   out |= DAVE_SEMAPHORE_MODIFY_STATE | DAVE_READ_CONTROL;
+            if (m & DAVE_GENERIC_EXECUTE) out |= DAVE_SYNCHRONIZE | DAVE_READ_CONTROL;
+            if (m & DAVE_GENERIC_ALL)     out |= DAVE_SEMAPHORE_ALL_ACCESS;
             break;
         default:
             /* Sin GENERIC_MAPPING conocido para el tipo, GENERIC_ALL da los

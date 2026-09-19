@@ -122,6 +122,11 @@ void dave_vm_init(dave_vm_t *v, uint64_t lo, uint64_t hi);
  * STATUS_INVALID_PAGE_PROTECTION, que NT devuelve y los programas comprueban. */
 int dave_vm_prot_valid(uint32_t protect);
 
+/* PAGE_* → DAVE_PROT_* · la traduccion vive AQUI y no en cada llamador.
+ * Repetida en dos sitios se separa, y el sintoma seria una region con la
+ * proteccion de otra. */
+int dave_vm_prot_to_page(uint32_t protect);
+
 /* NtAllocateVirtualMemory.  `*base` 0 = que elija el sistema.  `*base` y
  * `*size` se devuelven redondeados como los redondea NT. */
 uint32_t dave_vm_alloc(dave_vm_t *v, uint64_t *base, uint64_t *size,

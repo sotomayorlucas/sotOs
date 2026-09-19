@@ -68,6 +68,28 @@ _Static_assert(sizeof(dave_io_status_block_t) == 16,
 #define DAVE_STATUS_OBJECT_TYPE_MISMATCH 0xC0000024u
 #define DAVE_STATUS_NOT_IMPLEMENTED      0xC0000002u
 
+/* ── LOS ARGUMENTOS ESTRECHOS SE ESTRECHAN ───────────────────────────────
+ *
+ * El ABI pasa cada argumento en un registro o una ranura de pila de 64 bits,
+ * pero un `BOOLEAN` son 8 y un `ULONG` son 32.  El llamador NO garantiza que
+ * la parte alta este limpia — y un compilador de verdad la deja sucia.
+ *
+ * Esto lo encontro la suite de Wine, y el sintoma no se parecia a su causa:
+ *
+ *   NtCreateEvent args = ... EventType=0 InitialState=0x100000000
+ *
+ * `InitialState` valia CERO (es un BOOLEAN) pero el bit 32 estaba puesto, asi
+ * que `args[4] ? 1 : 0` daba 1 y el evento nacia señalado.  El test lo vio
+ * como «NtQueryEvent expected 0 0, got 0 1».
+ *
+ * Ninguna prueba propia lo habria encontrado: las de daVE construyen los
+ * argumentos a mano y les ponen ceros arriba.  Hace falta un llamador real.
+ *
+ * Asi que todo argumento mas angosto que 64 bits se estrecha AL LEERLO. */
+#define DAVE_ARG_BOOL(a)   (((a) & 0xFFu) != 0)
+#define DAVE_ARG_U32(a)    ((uint32_t)(a))
+#define DAVE_ARG_I32(a)    ((int32_t)(uint32_t)(a))
+
 /* ── acceso a la memoria de la caja ───────────────────────────────────────*/
 typedef struct {
     int (*read)(void *user, uint64_t addr, void *dst, size_t n);
@@ -127,6 +149,22 @@ typedef struct {
     /* Memoria virtual del proceso · dave/vm/vad.c.  Por CAJA y no global: el
      * espacio de direcciones es lo mas privado que tiene un proceso. */
     struct dave_vm *vm;
+
+    /* El RESPALDO de esa memoria.
+     *
+     * El modelo de VADs dice quien reservo que y con que proteccion; estas
+     * funciones son las que ponen frames de verdad detras.  Estan inyectadas
+     * por la misma razon que el backend del mapeador: en el host se prueban
+     * contra un doble, y en seL4 apuntan al vspace de la caja.
+     *
+     * Sin ellas, NtAllocateVirtualMemory devuelve una direccion PERFECTAMENTE
+     * valida en el modelo y el primer acceso se lleva un VMFault — que fue
+     * exactamente lo que paso la primera vez que corrio un binario con heap. */
+    struct {
+        int (*commit)(void *user, uint64_t base, uint64_t n_pages, int prot);
+        int (*decommit)(void *user, uint64_t base, uint64_t n_pages);
+        void *user;
+    } vmback;
 
     /* Llamadas que nombraban OTRO proceso · la inyeccion clasica es
      * NtAllocateVirtualMemory + NtWriteVirtualMemory + NtCreateThreadEx sobre

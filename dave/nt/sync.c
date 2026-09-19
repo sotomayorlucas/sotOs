@@ -53,9 +53,8 @@
 #define DAVE_WAIT_ALL             0
 #define DAVE_WAIT_ANY             1
 
-#define DAVE_SEMAPHORE_MODIFY_STATE 0x00000002u
-#define DAVE_MUTANT_QUERY_STATE     0x00000001u
-#define DAVE_SYNCHRONIZE_ONLY       DAVE_SYNCHRONIZE
+/* Las mascaras de acceso viven en handle_table.h · tenerlas aqui tambien era
+ * el mismo hecho en dos registros, y el de aqui estaba incompleto. */
 
 static uint16_t id_of(const char *n)
 { const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }
@@ -155,6 +154,7 @@ static uint32_t open_common(dave_io_ctx_t *c, const uint64_t *args,
 
     dave_nt_obj_t *o = dave_objs_open(c->objs, type, name);
     if (!o) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+    o->refs++;                       /* otro handle que lo nombra */
 
     dave_handle_t h = 0;
     uint32_t st = dave_ht_create(c->ht, type, (uint64_t)(uintptr_t)o, o->obj_id,
@@ -195,11 +195,22 @@ static uint32_t nt_create_event(void *ctx, const uint64_t *args, uint64_t *out)
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    /* El EventType se valida ANTES de crear nada.
+     *
+     * Lo encontro la suite de Wine (sync.c:77): NT rechaza un tipo que no sea
+     * NotificationEvent o SynchronizationEvent con STATUS_INVALID_PARAMETER, y
+     * daVE lo ACEPTABA — la comparacion `== NOTIFICATION` convertia cualquier
+     * valor raro en «automatico» en silencio.  Un objeto creado con un tipo
+     * que el programa no pidio no falla: se comporta distinto. */
+    uint32_t etype = DAVE_ARG_U32(args[3]);
+    if (etype != DAVE_EVENT_NOTIFICATION && etype != DAVE_EVENT_SYNCHRONIZATION)
+        return DAVE_STATUS_INVALID_PARAMETER;
+
     dave_nt_obj_t *o = NULL;
     uint32_t st = create_common(c, args, DAVE_OBJ_EVENT, "NtCreateEvent", &o);
     if (o && st != DAVE_STATUS_OBJECT_NAME_EXISTS) {
-        o->manual_reset = (args[3] == DAVE_EVENT_NOTIFICATION);
-        o->signaled     = args[4] ? 1 : 0;
+        o->manual_reset = (etype == DAVE_EVENT_NOTIFICATION);
+        o->signaled     = DAVE_ARG_BOOL(args[4]);
     }
     return st;
 }
@@ -253,7 +264,7 @@ static uint32_t nt_create_mutant(void *ctx, const uint64_t *args, uint64_t *out)
     if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
     dave_nt_obj_t *o = NULL;
     uint32_t st = create_common(c, args, DAVE_OBJ_MUTANT, "NtCreateMutant", &o);
-    if (o && st != DAVE_STATUS_OBJECT_NAME_EXISTS && args[3]) {
+    if (o && st != DAVE_STATUS_OBJECT_NAME_EXISTS && DAVE_ARG_BOOL(args[3])) {
         o->owner_tid = c->tid;
         o->recursion = 1;
     }
@@ -291,7 +302,7 @@ static uint32_t nt_create_semaphore(void *ctx, const uint64_t *args, uint64_t *o
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
-    int32_t init = (int32_t)args[3], max = (int32_t)args[4];
+    int32_t init = DAVE_ARG_I32(args[3]), max = DAVE_ARG_I32(args[4]);
     /* Se valida ANTES de crear · un semaforo con limite 0 o cuenta inicial
      * mayor que el limite no es un objeto degradado, es un objeto imposible, y
      * crearlo dejaria un estado que ninguna operacion posterior puede arreglar. */
@@ -317,7 +328,7 @@ static uint32_t nt_release_semaphore(void *ctx, const uint64_t *args, uint64_t *
                                   DAVE_SEMAPHORE_MODIFY_STATE, &o);
     if (st != DAVE_STATUS_SUCCESS) return st;
     int32_t prev = 0;
-    st = dave_semaphore_release(o, (int32_t)args[1], &prev);
+    st = dave_semaphore_release(o, DAVE_ARG_I32(args[1]), &prev);
     if (st != DAVE_STATUS_SUCCESS) return st;
     if (args[2] && c->mem.write(c->mem.user, args[2], &prev, sizeof(prev)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
@@ -399,7 +410,7 @@ static uint32_t nt_wait_single(void *ctx, const uint64_t *args, uint64_t *out)
     /* Alertable · args[1].  Sin APCs (Hito 3) no hay nada que entregar, y
      * decir que si seria mentir sobre una entrega que no ocurre.  No se
      * rechaza la llamada —esperar funciona— pero se CUENTA. */
-    if (args[1]) c->n_alertable_ignored++;
+    if (DAVE_ARG_BOOL(args[1])) c->n_alertable_ignored++;
 
     return do_wait(c, &o, 1, 0, args[2], id_of("NtWaitForSingleObject"));
 }
@@ -411,9 +422,10 @@ static uint32_t nt_wait_multiple(void *ctx, const uint64_t *args, uint64_t *out)
     dave_io_ctx_t *c = ctx;
     if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
 
-    uint32_t n = (uint32_t)args[0];
+    uint32_t n = DAVE_ARG_U32(args[0]);
     if (n == 0 || n > DAVE_NT_WAIT_MAX) return DAVE_STATUS_INVALID_PARAMETER;
-    if (args[2] != DAVE_WAIT_ALL && args[2] != DAVE_WAIT_ANY)
+    uint32_t wtype = DAVE_ARG_U32(args[2]);
+    if (wtype != DAVE_WAIT_ALL && wtype != DAVE_WAIT_ANY)
         return DAVE_STATUS_INVALID_PARAMETER;
 
     dave_nt_obj_t *objs[DAVE_NT_WAIT_MAX];
@@ -436,9 +448,9 @@ static uint32_t nt_wait_multiple(void *ctx, const uint64_t *args, uint64_t *out)
         if (!objs[i]) return DAVE_STATUS_INVALID_HANDLE;
     }
 
-    if (args[3]) c->n_alertable_ignored++;
+    if (DAVE_ARG_BOOL(args[3])) c->n_alertable_ignored++;
 
-    return do_wait(c, objs, (int)n, args[2] == DAVE_WAIT_ALL, args[4],
+    return do_wait(c, objs, (int)n, wtype == DAVE_WAIT_ALL, args[4],
                    id_of("NtWaitForMultipleObjects"));
 }
 
@@ -450,6 +462,95 @@ static uint32_t nt_wait_multiple(void *ctx, const uint64_t *args, uint64_t *out)
 #define DAVE_STATUS_NO_YIELD_PERFORMED 0x40000024u
 static uint32_t nt_yield(void *ctx, const uint64_t *args, uint64_t *out)
 { (void)ctx; (void)args; (void)out; return DAVE_STATUS_NO_YIELD_PERFORMED; }
+
+/* ── las consultas ────────────────────────────────────────────────────────
+ * Nt{Query}{Event,Mutant,Semaphore}(Handle, Class, Buffer, Length, ReturnLength)
+ *
+ * Los tres structs son `*_BASIC_INFORMATION` y NO estan en las cabeceras de
+ * este disco · la forma sale de como los USA la suite de Wine, que para esto
+ * es una fuente mejor que la memoria de nadie:
+ *
+ *   EVENT_BASIC_INFORMATION     { EVENT_TYPE EventType; LONG EventState; }
+ *   MUTANT_BASIC_INFORMATION    { LONG CurrentCount; BOOLEAN OwnedByCaller;
+ *                                 BOOLEAN AbandonedState; }
+ *   SEMAPHORE_BASIC_INFORMATION { LONG CurrentCount; LONG MaximumCount; }
+ *
+ * Se marcan como derivados del oraculo, no verificados contra una cabecera. */
+static uint32_t query_common(dave_io_ctx_t *c, const uint64_t *args,
+                             dave_obj_type_t type, dave_access_t want,
+                             const void *src, uint64_t n)
+{
+    if (DAVE_ARG_U32(args[1]) != 0) {   /* solo la clase 0 · Basic */
+        c->n_info_unmodeled++;
+        return DAVE_STATUS_INVALID_INFO_CLASS;
+    }
+    /* El largo se comprueba ANTES de escribir · NT devuelve
+     * INFO_LENGTH_MISMATCH y no toca el buffer, y la suite lo comprueba
+     * explicitamente (sync.c:384). */
+    if (DAVE_ARG_U32(args[3]) < n) {
+        if (args[4]) { uint64_t r = n; c->mem.write(c->mem.user, args[4], &r, 8); }
+        return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    }
+    (void)type; (void)want;
+    if (c->mem.write(c->mem.user, args[2], src, (size_t)n) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (args[4]) {
+        uint64_t r = n;
+        if (c->mem.write(c->mem.user, args[4], &r, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
+static uint32_t nt_query_event(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_nt_obj_t *o = NULL;
+    uint32_t st = obj_from_handle(c, args[0], DAVE_OBJ_EVENT,
+                                  DAVE_EVENT_QUERY_STATE, &o);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    struct { int32_t type; int32_t state; } info;
+    info.type  = o->manual_reset ? DAVE_EVENT_NOTIFICATION : DAVE_EVENT_SYNCHRONIZATION;
+    info.state = o->signaled ? 1 : 0;
+    return query_common(c, args, DAVE_OBJ_EVENT, 0, &info, sizeof(info));
+}
+
+static uint32_t nt_query_mutant(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_nt_obj_t *o = NULL;
+    uint32_t st = obj_from_handle(c, args[0], DAVE_OBJ_MUTANT,
+                                  DAVE_MUTANT_QUERY_STATE, &o);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    struct { int32_t count; uint8_t owned; uint8_t abandoned; uint8_t pad[2]; } info;
+    /* `CurrentCount` de un mutant es 1 cuando esta LIBRE y <= 0 cuando lo
+     * tiene alguien · es al reves de lo que sugiere el nombre, y ponerlo al
+     * derecho haria que un programa crea libre lo que esta tomado. */
+    info.count = o->owner_tid ? (int32_t)(1 - o->recursion) : 1;
+    info.owned = (uint8_t)(o->owner_tid == c->tid);
+    info.abandoned = (uint8_t)(o->abandoned != 0);
+    info.pad[0] = info.pad[1] = 0;
+    return query_common(c, args, DAVE_OBJ_MUTANT, 0, &info, sizeof(info));
+}
+
+static uint32_t nt_query_semaphore(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_nt_obj_t *o = NULL;
+    uint32_t st = obj_from_handle(c, args[0], DAVE_OBJ_SEMAPHORE,
+                                  DAVE_SEMAPHORE_QUERY_STATE, &o);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    struct { int32_t current; int32_t maximum; } info;
+    info.current = o->count;
+    info.maximum = o->limit;
+    return query_common(c, args, DAVE_OBJ_SEMAPHORE, 0, &info, sizeof(info));
+}
 
 int dave_sync_register(void)
 {
@@ -469,6 +570,9 @@ int dave_sync_register(void)
         { "NtWaitForSingleObject",    nt_wait_single },
         { "NtWaitForMultipleObjects", nt_wait_multiple },
         { "NtYieldExecution",         nt_yield },
+        { "NtQueryEvent",             nt_query_event },
+        { "NtQueryMutant",            nt_query_mutant },
+        { "NtQuerySemaphore",         nt_query_semaphore },
     };
     int n = 0;
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {

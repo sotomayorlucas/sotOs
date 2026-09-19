@@ -2,6 +2,7 @@
  * daVE · memoria virtual del proceso NT · el porque esta en vad.h.
  */
 #include "vad.h"
+#include "map_plan.h"   /* DAVE_PROT_* */
 #include <string.h>
 
 #define PG   ((uint64_t)DAVE_VM_PAGE)
@@ -27,6 +28,22 @@ int dave_vm_prot_valid(uint32_t p)
      * tiene "sin proteccion", tiene PAGE_NOACCESS, que es un valor. */
     if (base == 0) return 0;
     return (base & (base - 1)) == 0;
+}
+
+int dave_vm_prot_to_page(uint32_t p)
+{
+    switch (p & DAVE_PAGE_BASE_MASK) {
+    case DAVE_PAGE_NOACCESS:           return 0;
+    case DAVE_PAGE_READONLY:           return DAVE_PROT_READ;
+    case DAVE_PAGE_READWRITE:
+    case DAVE_PAGE_WRITECOPY:          return DAVE_PROT_READ | DAVE_PROT_WRITE;
+    case DAVE_PAGE_EXECUTE:            return DAVE_PROT_EXEC;
+    case DAVE_PAGE_EXECUTE_READ:       return DAVE_PROT_READ | DAVE_PROT_EXEC;
+    case DAVE_PAGE_EXECUTE_READWRITE:
+    case DAVE_PAGE_EXECUTE_WRITECOPY:
+        return DAVE_PROT_READ | DAVE_PROT_WRITE | DAVE_PROT_EXEC;
+    default:                           return DAVE_PROT_READ;
+    }
 }
 
 static int is_exec(uint32_t p)

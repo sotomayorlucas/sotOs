@@ -106,7 +106,7 @@ static uint32_t nt_create_file(void *ctx, const uint64_t *args, uint64_t *out)
     dave_fs_basename(path, name, sizeof(name));
     if (!name[0]) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
 
-    uint32_t disp = (uint32_t)args[7];
+    uint32_t disp = DAVE_ARG_U32(args[7]);
     dave_fs_file_t *f = dave_fs_open(c->fs, name);
     uint64_t info = 0;
 
@@ -178,7 +178,7 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
     if (args[7] && c->mem.read(c->mem.user, args[7], &off, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
 
-    uint32_t len = (uint32_t)args[6];
+    uint32_t len = DAVE_ARG_U32(args[6]);
     if (len > DAVE_FS_MAX_BYTES) len = DAVE_FS_MAX_BYTES;
     static uint8_t tmp[DAVE_FS_MAX_BYTES];
     uint32_t got = dave_fs_read(f, off, tmp, len);
@@ -209,7 +209,7 @@ uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
     if (args[7] && c->mem.read(c->mem.user, args[7], &off, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
 
-    uint32_t len = (uint32_t)args[6];
+    uint32_t len = DAVE_ARG_U32(args[6]);
     if (len > DAVE_FS_MAX_BYTES) len = DAVE_FS_MAX_BYTES;
     static uint8_t tmp[DAVE_FS_MAX_BYTES];
     if (len && c->mem.read(c->mem.user, args[5], tmp, len) != 0)
@@ -239,12 +239,12 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
     dave_fs_file_t *f = dave_fs_by_id(c->fs, e->obj_id);
     if (!f) return DAVE_STATUS_INVALID_HANDLE;
 
-    switch ((uint32_t)args[4]) {
+    switch (DAVE_ARG_U32(args[4])) {
     case DAVE_FileRenameInformation: {
         /* FILE_RENAME_INFORMATION · ddk/ntifs.h:3125 · en x64:
          *   ReplaceIfExists(1) pad(7) RootDirectory(8)@8 FileNameLength(4)@16
          *   FileName@20, en UTF-16 y con el largo en BYTES. */
-        if (args[3] < 20) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        if (DAVE_ARG_U32(args[3]) < 20) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
         uint32_t nlen = 0;
         if (c->mem.read(c->mem.user, args[2] + 16, &nlen, 4) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
@@ -272,7 +272,7 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
     }
     case DAVE_FileDispositionInformation: {
         /* FILE_DISPOSITION_INFORMATION · un BOOLEAN DeleteFile. */
-        if (args[3] < 1) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        if (DAVE_ARG_U32(args[3]) < 1) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
         uint8_t del = 0;
         if (c->mem.read(c->mem.user, args[2], &del, 1) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
@@ -304,7 +304,7 @@ static uint32_t nt_query_dir(void *ctx, const uint64_t *args, uint64_t *out)
     dave_io_ctx_t *c = ctx;
     if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
     if (args[1] || args[2]) return DAVE_STATUS_NOT_IMPLEMENTED;
-    if (args[7] != DAVE_FileDirectoryInformation) {
+    if (DAVE_ARG_U32(args[7]) != DAVE_FileDirectoryInformation) {
         c->n_info_unmodeled++;
         return DAVE_STATUS_INVALID_INFO_CLASS;
     }
@@ -316,7 +316,7 @@ static uint32_t nt_query_dir(void *ctx, const uint64_t *args, uint64_t *out)
     dave_handle_t h = (dave_handle_t)args[0];
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, h);
     if (!e) return DAVE_STATUS_INVALID_HANDLE;
-    if (args[10]) dave_ht_set_cursor(c->ht, h, 0);      /* RestartScan */
+    if (DAVE_ARG_BOOL(args[10])) dave_ht_set_cursor(c->ht, h, 0);  /* RestartScan */
     int from = (int)dave_ht_get_cursor(c->ht, h);
 
     int i = dave_fs_next(c->fs, from);
@@ -327,7 +327,7 @@ static uint32_t nt_query_dir(void *ctx, const uint64_t *args, uint64_t *out)
     const dave_fs_file_t *f = &c->fs->f[i];
     size_t nlen = strlen(f->name);
     uint64_t need = DAVE_FDI_HDR + nlen * 2;
-    if (args[6] < need) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    if (DAVE_ARG_U32(args[6]) < need) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
 
     uint8_t hdr[DAVE_FDI_HDR];
     memset(hdr, 0, sizeof(hdr));

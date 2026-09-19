@@ -81,14 +81,76 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
         for (int k = 11; k < DAVE_MODULE_STUB_SIZE; ++k) s[k] = 0xCC;
     }
 
+    /* ── exportaciones con CODIGO DE VERDAD, no stubs de syscall ──────────
+     *
+     * Hay funciones de ntdll que NO son syscalls: se ejecutan en usuario.  El
+     * oraculo pidio la primera (RtlInitUnicodeString, que usa sync.c) y el
+     * hallazgo F1 ya habia señalado otras dos (NtGetTickCount,
+     * NtQuerySystemTime, que leen KUSER_SHARED_DATA).
+     *
+     * Exportarlas como stubs de syscall seria inventar una diferencia que un
+     * binario puede medir comparando el codigo de ntdll.  Asi que se emiten
+     * como lo que son: codigo.
+     *
+     * RtlInitUnicodeString(dst en rcx, src en rdx)
+     *
+     *   31 c0              xor  eax,eax
+     *   66 89 01           mov  [rcx],ax        Length = 0
+     *   66 89 41 02        mov  [rcx+2],ax      MaximumLength = 0
+     *   48 89 51 08        mov  [rcx+8],rdx     Buffer = src
+     *   48 85 d2           test rdx,rdx
+     *   74 18              je   done            (src NULL · longitud 0)
+     * loop:
+     *   66 83 3c 42 00     cmpw [rdx+rax*2],0
+     *   74 05              je   set
+     *   48 ff c0           inc  rax
+     *   eb f4              jmp  loop
+     * set:
+     *   01 c0              add  eax,eax         caracteres → BYTES
+     *   66 89 01           mov  [rcx],ax        Length
+     *   83 c0 02           add  eax,2           + el NUL
+     *   66 89 41 02        mov  [rcx+2],ax      MaximumLength
+     * done:
+     *   c3                 ret
+     *
+     * El `add eax,eax` es lo que importa: `Length` va en BYTES y no en
+     * caracteres.  Confundirlo hace que el nombre se lea a la mitad o al
+     * doble, y las dos cosas producen un nombre que «casi» coincide. */
+    static const uint8_t RTL_INIT_US[] = {
+        0x31,0xC0, 0x66,0x89,0x01, 0x66,0x89,0x41,0x02, 0x48,0x89,0x51,0x08,
+        0x48,0x85,0xD2, 0x74,0x18,
+        0x66,0x83,0x3C,0x42,0x00, 0x74,0x05, 0x48,0xFF,0xC0, 0xEB,0xF4,
+        0x01,0xC0, 0x66,0x89,0x01, 0x83,0xC0,0x02, 0x66,0x89,0x41,0x02,
+        0xC3
+    };
+    static const struct { const char *name; const uint8_t *code; uint32_t len; }
+    NATIVE[] = {
+        { "RtlInitUnicodeString", RTL_INIT_US, (uint32_t)sizeof(RTL_INIT_US) },
+    };
+    const uint32_t n_native = (uint32_t)(sizeof(NATIVE) / sizeof(NATIVE[0]));
+
+    uint32_t nat_rva = (text_rva + text_size + 15u) & ~15u;
+    uint32_t nat_off[8];
+    {
+        uint32_t at = nat_rva;
+        for (uint32_t i = 0; i < n_native; ++i) {
+            if ((size_t)at + NATIVE[i].len > cap) return -5;
+            memcpy(img + at, NATIVE[i].code, NATIVE[i].len);
+            nat_off[i] = at;
+            at = (at + NATIVE[i].len + 15u) & ~15u;
+        }
+        text_size = at - text_rva;
+    }
+
     /* ── el directorio de exportaciones ───────────────────────────────────
      * IMAGE_EXPORT_DIRECTORY (40 B) · AddressOfFunctions (4*n) ·
      * AddressOfNames (4*n) · AddressOfNameOrdinals (2*n) · los nombres. */
+    uint32_t total = n + n_native;
     uint32_t ed = DAVE_MODULE_EDATA_RVA;
     uint32_t afun = ed + 40;
-    uint32_t anam = afun + n * 4;
-    uint32_t aord = anam + n * 4;
-    uint32_t strs = aord + n * 2;
+    uint32_t anam = afun + total * 4;
+    uint32_t aord = anam + total * 4;
+    uint32_t strs = aord + total * 2;
     uint32_t p = strs;
 
     /* El nombre del modulo va primero · `Name` del directorio lo apunta y
@@ -99,13 +161,34 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     memcpy(img + p, MODNAME, sizeof(MODNAME));
     p += (uint32_t)sizeof(MODNAME);
 
+    /* Las nativas se MEZCLAN en el orden alfabetico, no se pegan al final ·
+     * AddressOfNames tiene que salir ordenado ENTERO o la busqueda binaria
+     * falla justo en las que se agregaron. */
+    static const char *names[512 + 8];
+    static uint32_t    rvas[512 + 8];
     for (uint32_t i = 0; i < n; ++i) {
-        const char *nm = tbl[idx[i]].name;
+        names[i] = tbl[idx[i]].name;
+        rvas[i]  = text_rva + i * DAVE_MODULE_STUB_SIZE;
+    }
+    for (uint32_t i = 0; i < n_native; ++i) {
+        names[n + i] = NATIVE[i].name;
+        rvas[n + i]  = nat_off[i];
+    }
+    for (uint32_t i = 1; i < total; ++i) {
+        const char *kn = names[i]; uint32_t kr = rvas[i];
+        int j = (int)i - 1;
+        while (j >= 0 && strcmp(names[j], kn) > 0)
+        { names[j + 1] = names[j]; rvas[j + 1] = rvas[j]; --j; }
+        names[j + 1] = kn; rvas[j + 1] = kr;
+    }
+
+    for (uint32_t i = 0; i < total; ++i) {
+        const char *nm = names[i];
         size_t l = strlen(nm) + 1;
         if ((size_t)p + l > cap) return -5;
         memcpy(img + p, nm, l);
         w32(img + anam + i * 4, p);
-        w32(img + afun + i * 4, text_rva + i * DAVE_MODULE_STUB_SIZE);
+        w32(img + afun + i * 4, rvas[i]);
         /* El ordinal que va en AddressOfNameOrdinals es el INDICE dentro de
          * AddressOfFunctions, no el ordinal publico.  Confundirlos hace que
          * GetProcAddress devuelva la funcion de al lado — y eso no falla:
@@ -116,8 +199,8 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
 
     w32(img + ed + 12, modname_rva);
     w32(img + ed + 16, 1);          /* Base · el primer ordinal publico */
-    w32(img + ed + 20, n);          /* NumberOfFunctions */
-    w32(img + ed + 24, n);          /* NumberOfNames */
+    w32(img + ed + 20, total);      /* NumberOfFunctions */
+    w32(img + ed + 24, total);      /* NumberOfNames */
     w32(img + ed + 28, afun);
     w32(img + ed + 32, anam);
     w32(img + ed + 36, aord);
@@ -167,7 +250,9 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     w32(sec + 36, 0x40000040);      /* INITIALIZED_DATA | READ */
 
     if (out) {
-        out->n_exported = n;
+        out->n_exported = total;
+        out->n_stubs = n;
+        out->n_native = n_native;
         out->n_no_syscall = skipped;
         out->size = size_of_image;
     }

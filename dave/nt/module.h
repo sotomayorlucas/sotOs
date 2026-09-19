@@ -58,8 +58,10 @@
 #define DAVE_MODULE_MIN_SIZE    0x8000
 
 typedef struct {
-    uint32_t n_exported;     /* funciones con stub y nombre */
-    uint32_t n_no_syscall;   /* en la tabla pero NO son syscalls (ver F1) */
+    uint32_t n_exported;     /* TODAS las exportaciones con nombre */
+    uint32_t n_stubs;        /* las que son stubs de syscall */
+    uint32_t n_native;       /* las que son CODIGO · Rtl*, y las de F1 */
+    uint32_t n_no_syscall;   /* en la tabla Nt* pero NO son syscalls (ver F1) */
     uint32_t size;           /* SizeOfImage del modulo sintetizado */
 } dave_module_info_t;
 

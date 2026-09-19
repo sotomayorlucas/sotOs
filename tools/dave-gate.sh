@@ -131,6 +131,26 @@ case "$r3" in *EVASION*) echo "PASS · bajo HONEY vuelve a EVADIR · la rama de 
   && echo "PASS · y lo que la politica mintio para lograrlo quedo auditado" \
   || { echo "FAIL · la mentira no se audito en la corrida del ransomware"; fail=1; }
 
+# ── EL ORACULO SOBRE seL4 ────────────────────────────────────────────────────
+#
+# sync.c de la suite ntdll de Wine, corriendo sobre daVE.  Aqui el rojo es el
+# PUNTO, no un gate roto: cada asercion que falla es un hallazgo, igual que
+# fr44 con gVisor.  Lo que se asegura es que la MEDICION sea confiable —que el
+# binario corrio de verdad y que el numero no empeore sin que nadie lo note.
+[ "$(g 'ORACULO · sync.c de la suite ntdll de Wine')" -ge 1 ] \
+  && echo "PASS · el oraculo corrio sobre daVE" \
+  || { echo "FAIL · el oraculo no corrio"; fail=1; }
+
+[ "$(g 'IAT · 17 importaciones resueltas · 0 sin resolver')" -ge 1 ] \
+  && echo "PASS · las 17 importaciones se resolvieron contra el ntdll sintetizado" \
+  || { echo "FAIL · quedaron importaciones sin resolver"; fail=1; }
+
+NTFAIL="$(LC_ALL=C grep -ac 'Test failed:' "$SLOG")"
+NTMAX="${DAVE_NTDLL_MAX_FAIL:-25}"
+[ "$NTFAIL" -le "$NTMAX" ] \
+  && echo "PASS · $NTFAIL aserciones de Wine fallan (tope $NTMAX) · cada una es un hallazgo" \
+  || { echo "FAIL · $NTFAIL fallos, mas que el tope $NTMAX · algo retrocedio"; fail=1; }
+
 echo "--- lineas de daVE ---"
 LC_ALL=C grep -a '══\|daVE/\|daVE:\|deception ·\|grafo ·' "$SLOG" | head -26
 

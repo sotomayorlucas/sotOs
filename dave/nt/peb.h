@@ -50,6 +50,24 @@
 #define DAVE_PEB_PROCESS_PARAMS_OFF   0x20
 #define DAVE_TEB_PEB_OFF              0x60   /* Reserved1[12] * 8 */
 
+/* PEB_LDR_DATA · um/winternl.h:140
+ *   BYTE Reserved1[8]; PVOID Reserved2[3]; LIST_ENTRY InMemoryOrderModuleList;
+ *   → la lista en 8 + 3*8 = 0x20
+ *
+ * LDR_DATA_TABLE_ENTRY · um/winternl.h:146
+ *   PVOID Reserved1[2]; LIST_ENTRY InMemoryOrderLinks; PVOID Reserved2[2];
+ *   PVOID DllBase; PVOID Reserved3[2]; UNICODE_STRING FullDllName;
+ *   → InMemoryOrderLinks en 0x10 · DllBase en 0x30 · FullDllName en 0x40
+ *
+ * Este recorrido NO es un detalle de compatibilidad: es como una muestra
+ * encuentra ntdll o kernel32 sin importar nada, y como GetModuleHandleA hace
+ * su trabajo.  Un PEB sin lista de modulos deja ciegas a las dos. */
+#define DAVE_LDR_MODULE_LIST_OFF      0x20
+#define DAVE_LDRE_LINKS_OFF           0x10
+#define DAVE_LDRE_DLLBASE_OFF         0x30
+#define DAVE_LDRE_FULLNAME_OFF        0x40
+#define DAVE_LDRE_SIZE                0x80
+
 /* NO VERIFICADO contra las cabeceras de este disco · cae dentro de un
  * Reserved9[45].  El valor por defecto (0) es el de un proceso normal. */
 #define DAVE_PEB_NT_GLOBAL_FLAG_OFF   0xBC   /* SIN VERIFICAR */
@@ -63,9 +81,11 @@
 typedef struct {
     uint64_t peb_base;
     uint64_t teb_base;
+    uint64_t ldr_base;       /* PEB_LDR_DATA + las entradas de modulo */
     uint8_t  being_debugged;
     uint32_t nt_global_flag;
     uint64_t image_base;
+    uint64_t ntdll_base;
     uint32_t pid, tid;
 } dave_peb_t;
 
@@ -74,5 +94,9 @@ typedef struct {
  * el enlace tiene que ser correcto: un PEB sin TEB que lo apunte no lo
  * encuentra nadie. */
 uint32_t dave_peb_write(dave_io_ctx_t *c, const dave_peb_t *p);
+
+/* PEB_LDR_DATA + las entradas de modulo.  La llama dave_peb_write cuando hay
+ * `ldr_base`; esta aparte para poder probarla sola. */
+uint32_t dave_peb_write_ldr(dave_io_ctx_t *c, const dave_peb_t *p);
 
 #endif /* DAVE_PEB_H */

@@ -123,3 +123,93 @@ exactamente lo que el oráculo de gVisor hizo cuando fr44 dio 500 de 625.
 | `om.c` | Object Manager, herencia y duplicación de handles | `NtDuplicateObject` bajando derechos · el corazón de «handles = capabilities» |
 | `exception.c` | AV deliberadas, división por cero | `EXCEPTION_RECORD` + `CONTEXT`, `KiUserExceptionDispatcher`, `.pdata` · **Hito 3** |
 | `reg.c` | `NtOpenKey`, `NtQueryValueKey` | **Hito 4** |
+
+---
+
+## El oráculo corriendo sobre daVE
+
+`sync.c` de la suite ntdll de Wine ejecuta **sobre seL4**, dentro de una caja
+daVE. El binario importa sólo `ntdll.dll` y sus 17 importaciones se resuelven
+contra el ntdll que daVE sintetiza:
+
+```
+[dave] PE32+ · base=0x140000000 entry=0x7b30 SizeOfImage=0x25000 secciones=8
+[dave] IAT · 17 importaciones resueltas · 0 sin resolver
+sync.c:404: Test failed: WaitForSingleObject failed ffffffff
+…
+```
+
+### Cómo se consiguió que un PE normal corra
+
+Tres piezas, y cada una fue pedida por el oráculo, no por intuición:
+
+1. **La CRT y kernel32 se compilan DENTRO del binario de prueba**
+   (`winshim.c`), apoyadas en las mismas `Nt*` que se están midiendo. Los
+   `.exe` pasaban de importar 284 funciones de 13 DLLs a importar 17, todas de
+   ntdll. Los tests miden `ntdll`; lo demás es plomería del arnés.
+2. **daVE sintetiza un `ntdll.dll` real** con tabla de exportaciones, y el
+   cargador **resuelve la IAT** contra ella. Eso es lo que hace que un binario
+   *dinámico* —el caso normal, no la excepción— pueda correr.
+3. **PEB, TEB y la lista de módulos**, para que `GetModuleHandleA` +
+   `GetProcAddress` funcionen. Ese recorrido (`gs:0x60` → PEB → Ldr → lista) es
+   exactamente cómo una muestra encuentra ntdll sin importar nada.
+
+### El marcador, y qué significa
+
+| corrida | aserciones que fallan |
+|---|---|
+| primera | **60** |
+| tras los tres arreglos | **26** |
+| tras estrechar los argumentos | **25** |
+
+El rojo es el punto, no un gate roto. Cada fallo es un hallazgo, igual que
+fr44 con gVisor (500 de 625). Lo que el gate asegura es que la **medición** sea
+confiable: que el binario corrió de verdad, que las importaciones se
+resolvieron, y que el número no empeore sin que nadie lo note.
+
+### Los cuatro hallazgos de la primera corrida
+
+**O1 · `NtCreateEvent` aceptaba un `EventType` inválido.** NT devuelve
+`STATUS_INVALID_PARAMETER` para cualquier valor que no sea `NotificationEvent`
+o `SynchronizationEvent`; daVE lo aceptaba, porque la comparación
+`== NOTIFICATION` convertía cualquier valor raro en «automático» en silencio.
+Un objeto creado con un tipo que el programa no pidió no falla: se comporta
+distinto.
+
+**O2 · un objeto con nombre vivía para siempre.** `NtClose` cerraba el handle y
+nunca destruía el objeto. El test creaba `\BaseNamedObjects\testEvent`, lo
+cerraba, lo volvía a crear — y recibía `STATUS_OBJECT_NAME_EXISTS` sobre un
+objeto que en Windows ya no existía, con el estado de la corrida anterior.
+Ahora los objetos llevan cuenta de referencias.
+
+**O3 · el `GENERIC_MAPPING` de mutant y semáforo estaba incompleto.** Caían en
+el `default`, que sólo da derechos estándar, así que un handle abierto con
+`GENERIC_ALL` no tenía `SEMAPHORE_MODIFY_STATE` y `NtReleaseSemaphore` devolvía
+`ACCESS_DENIED` sobre un handle que en Windows funciona. **Ninguna prueba
+propia lo preguntaba**, porque las propias abrían con la máscara exacta.
+
+**O4 · los argumentos estrechos se leían como de 64 bits.** El más instructivo,
+y el que sólo un llamador real podía encontrar:
+
+```
+NtCreateEvent args = ... EventType=0 InitialState=0x100000000
+```
+
+`InitialState` es un `BOOLEAN` y valía **cero** — pero el bit 32 de la ranura
+de pila estaba sucio, porque el ABI no obliga al llamador a limpiarlo.
+`args[4] ? 1 : 0` daba 1 y el evento nacía señalado. El test lo vio como
+«`NtQueryEvent expected 0 0, got 0 1`», que no se parece a su causa.
+
+Las pruebas propias de daVE construyen los argumentos a mano y les ponen ceros
+arriba: por construcción, no podían encontrarlo. Ahora todo argumento más
+angosto que 64 bits se estrecha al leerlo (`DAVE_ARG_BOOL` / `_U32` / `_I32`).
+
+### Lo que queda de los 25
+
+| causa | aserciones |
+|---|---|
+| `NtCreateKeyedEvent` sin implementar | 2 |
+| `CreateThread` no implementado **en el arnés** (`winshim.c`) → el sub-test del mutant abandonado corre con un handle nulo | 23 |
+
+El segundo no es un defecto del Executive: es una limitación del andamio, y se
+levanta cuando `NtCreateThreadEx` exista (Hito 2).

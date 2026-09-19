@@ -70,8 +70,10 @@ int main(void)
     {
         int rc = dave_module_build_ntdll(MOD, sizeof(MOD), BASE, BUILD, &INFO);
         chk(rc == 0, "construye");
-        printf("      ntdll sintetizado · %u exportaciones · %u sin syscall · %u bytes\n",
-               INFO.n_exported, INFO.n_no_syscall, INFO.size);
+        printf("      ntdll sintetizado · %u exportaciones (%u stubs + %u nativas) · "
+               "%u sin syscall · %u bytes\n",
+               INFO.n_exported, INFO.n_stubs, INFO.n_native,
+               INFO.n_no_syscall, INFO.size);
 
         dave_pe_image_t img;
         int pr = dave_pe_parse(MOD, sizeof(MOD), &img);
@@ -94,18 +96,25 @@ int main(void)
 
     grp("2 · CADA stub lleva el numero del ntdll REAL");
     {
-        int bad = 0, checked = 0;
+        int bad = 0, stubs = 0, native = 0;
         for (int i = 0; i < EN; ++i) {
             long s = dave_module_stub_sysno(MOD, sizeof(MOD), E[i].rva);
-            if (s < 0) { bad++; continue; }
+            if (s < 0) {
+                /* No es un stub · tiene que ser una de las nativas, y NO una
+                 * Nt* que se quedo sin numero por el camino. */
+                if (strncmp(E[i].name, "Rtl", 3) != 0) bad++;
+                native++;
+                continue;
+            }
             const char *real = dave_nt_raw_syscall_name(BUILD, (uint32_t)s);
             if (!real || strcmp(real, E[i].name) != 0) bad++;
-            checked++;
+            stubs++;
         }
         chk(bad == 0, "ningun stub tiene un numero que no le corresponde");
-        chk(checked == EN, "y todos tienen forma de stub de ntdll");
-        printf("      %d exportaciones verificadas contra la tabla del build %d\n",
-               checked, BUILD);
+        chk((uint32_t)stubs == INFO.n_stubs, "los stubs son los que el constructor dijo");
+        chk((uint32_t)native == INFO.n_native, "y las nativas tambien");
+        printf("      %d stubs verificados contra la tabla del build %d · %d nativas\n",
+               stubs, BUILD, native);
     }
 
     grp("3 · GetProcAddress encuentra lo que tiene que encontrar");
@@ -149,9 +158,28 @@ int main(void)
         chk(INFO.n_no_syscall == 2,
             "y las dos quedan CONTADAS · en x64 no son syscalls, son `jmp` a "
             "codigo de usuario que lee KUSER_SHARED_DATA (docs/dave-findings.md F1)");
-        chk(INFO.n_exported + INFO.n_no_syscall == 103,
-            "exportadas + excluidas = la tabla entera · ninguna se pierde "
-            "por el camino sin que nadie lo sepa");
+        {
+            size_t cov[4];
+            dave_nt_coverage(cov);
+            size_t ntab = cov[0] + cov[1] + cov[2] + cov[3];
+            chk(INFO.n_stubs + INFO.n_no_syscall == ntab,
+                "stubs + excluidas = la tabla Nt* entera · ninguna se pierde "
+                "por el camino sin que nadie lo sepa");
+        }
+    }
+
+    grp("5b · las que NO son syscalls se exportan como CODIGO");
+    {
+        uint32_t r = getproc("RtlInitUnicodeString");
+        chk(r != 0, "RtlInitUnicodeString se exporta");
+        chk(dave_module_stub_sysno(MOD, sizeof(MOD), r) < 0,
+            "y NO es un stub de syscall · exportarla como tal inventaria una "
+            "diferencia que un binario puede medir comparando el codigo");
+        /* El primer byte es `xor eax,eax` · si fuera otra cosa, el modulo
+         * estaria exportando un RVA que no es el del codigo. */
+        chk(r != 0 && MOD[r] == 0x31 && MOD[r + 1] == 0xC0,
+            "empieza donde tiene que empezar");
+        chk(INFO.n_native == 1, "hay exactamente una nativa por ahora");
     }
 
     grp("6 · el relleno de los stubs PARA la ejecucion");

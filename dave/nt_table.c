@@ -57,6 +57,18 @@ static dave_nt_entry_t g_tbl[] = {
     E("NtQueryFullAttributesFile", 2, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
     E("NtCancelIoFile",            2, DAVE_NT_STUB, DAVE_HOOK_NONE),
 
+    /* ── puertos de completado ────────────────────────────────────────────
+     * Las pidio el oraculo: sync.c de Wine las usa para probar los waits
+     * asociados a un IoCompletion.  Estan declaradas —no implementadas— para
+     * que una llamada devuelva NOT_IMPLEMENTED y aparezca en la cobertura, en
+     * vez de perderse como «ID desconocido». */
+    E("NtCreateIoCompletion",      4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtOpenIoCompletion",        3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtSetIoCompletion",         5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtRemoveIoCompletion",      5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtRemoveIoCompletionEx",    6, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueryIoCompletion",       5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+
     /* ── sincronizacion ───────────────────────────────────────────────── */
     E("NtCreateEvent",             5, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtOpenEvent",               3, DAVE_NT_STUB, DAVE_HOOK_NONE),

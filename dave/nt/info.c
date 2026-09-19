@@ -60,7 +60,7 @@ static uint32_t put_out(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
      * devolver error dejaria al programa con media estructura y un codigo de
      * error que dice "pasame un buffer mas grande", o sea con basura que el
      * cree descartada. */
-    if (buflen < n) {
+    if (DAVE_ARG_U32(buflen) < n) {
         if (retlen_ptr) c->mem.write(c->mem.user, retlen_ptr, &n, 8);
         return DAVE_STATUS_INFO_LENGTH_MISMATCH;
     }
@@ -83,7 +83,7 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
     if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
     if (!proc_is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
 
-    switch ((uint32_t)args[1]) {
+    switch (DAVE_ARG_U32(args[1])) {
     case DAVE_ProcessBasicInformation: {
         uint8_t pbi[48];
         memset(pbi, 0, sizeof(pbi));
@@ -143,7 +143,7 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
     dave_io_ctx_t *c = ctx;
     if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
 
-    switch ((uint32_t)args[0]) {
+    switch (DAVE_ARG_U32(args[0])) {
     case DAVE_SystemBasicInformation: {
         uint8_t sbi[DAVE_SBI_SIZE];
         memset(sbi, 0, sizeof(sbi));
@@ -220,7 +220,7 @@ static uint32_t nt_sit(void *ctx, const uint64_t *args, uint64_t *out)
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
-    if ((uint32_t)args[1] == DAVE_ThreadHideFromDebugger) {
+    if (DAVE_ARG_U32(args[1]) == DAVE_ThreadHideFromDebugger) {
         c->n_hide_from_debugger++;
         if (c->prov) {
             dave_prov_event_t ev; memset(&ev, 0, sizeof(ev));

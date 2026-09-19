@@ -200,6 +200,16 @@ int lucas_client_setup(lucas_state_t *st) {
            (unsigned long)ctx.rax,
            (unsigned long)ctx.rip);
 #endif
+    if (st->abi == LUCAS_ABI_NT) {
+        /* El TEB de Windows vive en gs:0 · sin esta base, `gs:0x60` lee de la
+         * direccion 0 y el primer GetModuleHandleA se lleva la caja por
+         * delante, con un fallo que no se parece a «falta la base de GS».
+         *
+         * Se escribe el contexto ENTERO (incluye fs_base y gs_base); el resto
+         * de lucAs escribe 18 palabras y deja las dos bases quietas, que es lo
+         * correcto para Linux porque ahi las gobierna arch_prctl. */
+        ctx.gs_base = (seL4_Word)st->dave_gs_base;
+    }
     err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
                                    sizeof(ctx)/sizeof(seL4_Word), &ctx);
     if (err) { printf("[lucas] WriteRegisters failed (%d)\n", err); return err; }

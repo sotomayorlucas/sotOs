@@ -47,7 +47,7 @@ dave_nt_obj_t *dave_objs_create(dave_nt_objstore_t *s, dave_obj_type_t type,
      * muestra se duplicaria — y el analisis veria un comportamiento que en una
      * maquina real no ocurre. */
     dave_nt_obj_t *have = dave_objs_open(s, type, name);
-    if (have) { if (existed) *existed = 1; return have; }
+    if (have) { if (existed) *existed = 1; have->refs++; return have; }
 
     for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
         if (s->o[i].in_use) continue;
@@ -57,6 +57,7 @@ dave_nt_obj_t *dave_objs_create(dave_nt_objstore_t *s, dave_obj_type_t type,
         s->o[i].type       = type;
         s->o[i].generation = gen;
         s->o[i].obj_id     = pack_id(i, gen);
+        s->o[i].refs       = 1;
         if (name && name[0]) {
             size_t n = strlen(name);
             if (n >= DAVE_NT_OBJ_NAME_MAX) n = DAVE_NT_OBJ_NAME_MAX - 1;
@@ -70,6 +71,18 @@ dave_nt_obj_t *dave_objs_create(dave_nt_objstore_t *s, dave_obj_type_t type,
      * diagnostica rio abajo como otra cosa. */
     s->n_exhausted++;
     return NULL;
+}
+
+/* Suelta una referencia · destruye al llegar a cero.
+ *
+ * Un objeto ANONIMO tambien se destruye: nadie puede volver a encontrarlo, asi
+ * que dejarlo vivo es solo ocupar ranura hasta agotar el almacen. */
+void dave_objs_release(dave_nt_objstore_t *s, uint64_t obj_id)
+{
+    dave_nt_obj_t *o = dave_objs_by_id(s, obj_id);
+    if (!o) return;
+    if (o->refs > 1) { o->refs--; return; }
+    dave_objs_destroy(s, obj_id);
 }
 
 dave_nt_obj_t *dave_objs_by_id(dave_nt_objstore_t *s, uint64_t obj_id)

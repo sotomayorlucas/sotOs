@@ -81,6 +81,15 @@ typedef struct {
     /* Nombre · el Object Manager completo es Hito 4; esto es la tabla plana
      * que hace falta para que un mutex con nombre signifique algo. */
     char            name[DAVE_NT_OBJ_NAME_MAX];
+
+    /* Cuantos HANDLES lo nombran.
+     *
+     * Sin esto, un objeto con nombre vivia para siempre: el test creaba
+     * `\BaseNamedObjects\testEvent`, lo cerraba, lo volvia a crear, y la
+     * segunda vez recibia OBJECT_NAME_EXISTS sobre un objeto que en Windows ya
+     * no existia — con el estado de la corrida anterior.  Lo encontro la suite
+     * de Wine (sync.c:80). */
+    uint32_t        refs;
 } dave_nt_obj_t;
 
 typedef struct dave_nt_objstore {
@@ -116,6 +125,11 @@ dave_nt_obj_t *dave_objs_open(dave_nt_objstore_t *s, dave_obj_type_t type,
 dave_nt_obj_t *dave_objs_by_id(dave_nt_objstore_t *s, uint64_t obj_id);
 
 void dave_objs_destroy(dave_nt_objstore_t *s, uint64_t obj_id);
+
+/* Suelta UNA referencia · destruye cuando llega a cero.  Es lo que NtClose
+ * tiene que llamar: cerrar un handle no es destruir el objeto salvo que fuera
+ * el ultimo que lo nombraba. */
+void dave_objs_release(dave_nt_objstore_t *s, uint64_t obj_id);
 
 /* ¿Esta señalado PARA `tid`?  El tid importa: un mutant que ya posee el hilo
  * que pregunta esta señalado para EL, y no para los demas.  Ignorarlo hace

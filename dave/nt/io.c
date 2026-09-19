@@ -3,6 +3,7 @@
  */
 #include "io.h"
 #include "../fs/store.h"
+#include "object.h"
 #include "../nt_table.h"
 #include <string.h>
 
@@ -89,7 +90,7 @@ static uint32_t nt_write_file(void *ctx, const uint64_t *args, uint64_t *out)
 
     const uint64_t iosb   = args[4];
     const uint64_t buf    = args[5];
-    const uint32_t length = (uint32_t)args[6];
+    const uint32_t length = DAVE_ARG_U32(args[6]);
     const uint16_t myid   = id_of("NtWriteFile");
 
     /* Un Event o una APC que no se honran NO se ignoran.  Ignorarlos seria el
@@ -208,8 +209,17 @@ static uint32_t nt_close(void *ctx, const uint64_t *args, uint64_t *out)
     dave_handle_t h = (dave_handle_t)args[0];
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, h);
     uint64_t cap = e ? e->cap : 0;
+    uint64_t oid = e ? e->obj_id : 0;
+    dave_obj_type_t ot = e ? e->type : DAVE_OBJ_NONE;
 
     uint32_t st = dave_ht_close(c->ht, h);
+    /* Cerrar el handle es soltar UNA referencia · el objeto muere cuando era
+     * la ultima.  Sin esto, un objeto con nombre vive para siempre y la
+     * siguiente creacion con ese nombre encuentra el estado de la corrida
+     * anterior. */
+    if (st == DAVE_STATUS_SUCCESS && oid && c->objs &&
+        ot != DAVE_OBJ_FILE && ot != DAVE_OBJ_PROCESS)
+        dave_objs_release(c->objs, oid);
     io_prov(c, DAVE_PRED_DELETE, id_of("NtClose"), args[0], cap, st, 0);
     return st;
 }

@@ -74,10 +74,27 @@ static uint32_t nt_alloc_vm(void *ctx, const uint64_t *args, uint64_t *out)
     if (c->mem.read(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
     if (c->mem.read(c->mem.user, args[3], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
 
-    uint32_t st = dave_vm_alloc(c->vm, &base, &size, (uint32_t)args[4], (uint32_t)args[5]);
+    uint32_t st = dave_vm_alloc(c->vm, &base, &size,
+                                DAVE_ARG_U32(args[4]), DAVE_ARG_U32(args[5]));
     if (st != DAVE_STATUS_SUCCESS) {
         vm_prov(c, DAVE_PRED_MAP, "NtAllocateVirtualMemory", base, st, 0);
         return st;
+    }
+
+    /* Y AHORA EL RESPALDO · el modelo ya dice que la region existe; esto es lo
+     * que pone frames detras.  Solo para MEM_COMMIT: una reserva es espacio de
+     * direcciones y nada mas, y respaldarla seria gastar memoria por un
+     * `VirtualAlloc(MEM_RESERVE)` de un gigabyte que el programa nunca toca. */
+    if ((args[4] & DAVE_MEM_COMMIT) && c->vmback.commit) {
+        int prot = dave_vm_prot_to_page((uint32_t)args[5]);
+        if (c->vmback.commit(c->vmback.user, base, size / DAVE_VM_PAGE, prot) != 0) {
+            /* Se deshace en el MODELO tambien · dejarlo diciendo que la region
+             * existe cuando no tiene respaldo es peor que el fallo: el
+             * siguiente acceso es un VMFault sin explicacion. */
+            uint64_t fb = base, fs = 0;
+            (void)dave_vm_free(c->vm, &fb, &fs, DAVE_MEM_RELEASE);
+            return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+        }
     }
     if (c->mem.write(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
     if (c->mem.write(c->mem.user, args[3], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
@@ -100,7 +117,7 @@ static uint32_t nt_free_vm(void *ctx, const uint64_t *args, uint64_t *out)
     if (c->mem.read(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
     if (c->mem.read(c->mem.user, args[2], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
 
-    uint32_t st = dave_vm_free(c->vm, &base, &size, (uint32_t)args[3]);
+    uint32_t st = dave_vm_free(c->vm, &base, &size, DAVE_ARG_U32(args[3]));
     if (st != DAVE_STATUS_SUCCESS) return st;
     if (c->mem.write(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
     if (c->mem.write(c->mem.user, args[2], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
@@ -124,8 +141,16 @@ static uint32_t nt_protect_vm(void *ctx, const uint64_t *args, uint64_t *out)
 
     uint32_t wx_before = c->vm->n_wx_transition;
     uint32_t old = 0;
-    uint32_t st = dave_vm_protect(c->vm, &base, &size, (uint32_t)args[3], &old);
+    uint32_t st = dave_vm_protect(c->vm, &base, &size, DAVE_ARG_U32(args[3]), &old);
     if (st != DAVE_STATUS_SUCCESS) return st;
+
+    /* La proteccion del MODELO ya cambio · ahora la de verdad.  Si solo
+     * cambiara el modelo, VirtualQuery diria R-X sobre paginas que siguen
+     * siendo RW — y el binario que acaba de «proteger» su codigo seguiria
+     * pudiendo escribirlo. */
+    if (c->vmback.commit)
+        (void)c->vmback.commit(c->vmback.user, base, size / DAVE_VM_PAGE,
+                               dave_vm_prot_to_page((uint32_t)args[3]));
 
     if (c->mem.write(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
     if (c->mem.write(c->mem.user, args[2], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
@@ -158,9 +183,9 @@ static uint32_t nt_query_vm(void *ctx, const uint64_t *args, uint64_t *out)
     dave_io_ctx_t *c = ctx;
     if (!c || !c->vm || !args) return DAVE_STATUS_INVALID_PARAMETER;
     if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
-    if (args[2] != DAVE_MEMORY_BASIC_INFORMATION_CLASS)
+    if (DAVE_ARG_U32(args[2]) != DAVE_MEMORY_BASIC_INFORMATION_CLASS)
         return DAVE_STATUS_NOT_IMPLEMENTED;   /* las demas clases, Hito 4 */
-    if (args[4] < DAVE_MBI_SIZE) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    if (DAVE_ARG_U32(args[4]) < DAVE_MBI_SIZE) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
 
     dave_vm_query_t q;
     uint32_t st = dave_vm_query(c->vm, args[1], &q);
@@ -195,7 +220,7 @@ static uint32_t rw_vm(dave_io_ctx_t *c, const uint64_t *args, int write,
      * nada haria que el analisis reporte una inyeccion que no ocurrio. */
     if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
 
-    uint64_t n = args[3];
+    uint64_t n = DAVE_ARG_U32(args[3]);
     if (n == 0) {
         if (args[4]) { uint64_t z = 0; c->mem.write(c->mem.user, args[4], &z, 8); }
         return DAVE_STATUS_SUCCESS;

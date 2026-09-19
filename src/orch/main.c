@@ -1509,6 +1509,23 @@ static void orch_handle_dave(void)
         printf("[dave] 'ransom.exe' no esta en el binstore · se salta el criterio global\n");
     }
 
+    /* ── EL ORACULO SOBRE seL4 ────────────────────────────────────────────
+     *
+     * sync.c de la suite ntdll de Wine · 308 aserciones escritas por gente que
+     * lleva 25 años desarmando NT, corriendo sobre daVE.  El binario importa
+     * SOLO ntdll.dll, que es exactamente la superficie que daVE presenta.
+     *
+     * Aqui el rojo es el PUNTO, no un gate roto: cada asercion que falla es un
+     * hallazgo, igual que fr44 con gVisor. */
+    const void *nt = NULL; unsigned long ntsz = 0; const char *ntsrc = "?";
+    if (spawn_load_elf("ntdll_sync.exe", &nt, &ntsz, &ntsrc) == 0) {
+        printf("[dave] ntdll_sync.exe via %s · %lu bytes\n", ntsrc, ntsz);
+        dave_run("ntdll_sync.exe", nt, ntsz, 0,
+                 "ORACULO · sync.c de la suite ntdll de Wine");
+    } else {
+        printf("[dave] 'ntdll_sync.exe' no esta en el binstore · sin oraculo\n");
+    }
+
     printf("[dave] handler DONE alive=%d\n", sotbox_alive_count());
 }
 

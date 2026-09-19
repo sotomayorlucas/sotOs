@@ -1,0 +1,586 @@
+/*
+ * daVE · el andamio que la suite de Wine necesita alrededor de las Nt*.
+ *
+ * QUE PROBLEMA RESUELVE
+ *
+ * Los .exe de la suite, compilados como PE normales, importan 721 entradas de
+ * kernel32 y 805 de los apisets de la UCRT.  Implementar eso dentro de daVE
+ * seria escribir `printf` en el supervisor de un microkernel — y ademas
+ * estaria midiendo la CRT, no el NT Executive.
+ *
+ * Los tests miden `ntdll`.  Todo lo demas es plomeria del arnes.
+ *
+ * Asi que la plomeria se compila DENTRO del binario de prueba y se apoya en
+ * las mismas Nt* que se estan midiendo.  El .exe resultante importa SOLO
+ * ntdll.dll, que es exactamente la superficie que daVE presenta.
+ *
+ * EL LIMITE, OTRA VEZ
+ *
+ * Es el mismo trato que `shim.cc` con gVisor: se reemplazan los archivos de
+ * SOPORTE que arrastrarian el sistema de build del proyecto de origen, y el
+ * codigo que MIDE queda intacto.  Ni una asercion se toca.
+ *
+ * Y hay una linea que no se cruza: **nada de aqui puede decidir un
+ * resultado**.  `printf` mal escrito ensucia un mensaje; `CloseHandle`
+ * devolviendo exito sin cerrar nada cambiaria lo que un test observa.  Por eso
+ * todo lo que tiene semantica de NT llama a la Nt* correspondiente y no
+ * inventa: si daVE la tiene mal, el test TIENE que verlo.
+ *
+ * `__imp_X` en vez de `X`: las cabeceras de Wine declaran estas funciones como
+ * dllimport, asi que el compilador emite una llamada indirecta por el puntero
+ * `__imp_X`.  Definir el puntero satisface el enlace sin tocar una sola
+ * cabecera — que es justo lo que no se puede hacer con un oraculo.
+ */
+#define WIN32_NO_STATUS
+#include <windef.h>
+#include <winbase.h>
+#include <winternl.h>
+#include <stdarg.h>
+
+#define DS_SUCCESS          ((NTSTATUS)0x00000000)
+#define DS_TIMEOUT          ((NTSTATUS)0x00000102)
+#define DS_INFO_LEN         ((NTSTATUS)0xC0000004)
+
+/* ── las Nt* sobre las que se apoya todo ─────────────────────────────────
+ * Se declaran a mano y se resuelven por la IAT de ntdll · que es el unico
+ * import que queda en el binario. */
+/* winternl.h de Wine ya las declara TODAS · redeclararlas aqui solo consigue
+ * que el compilador compare firmas y se queje, y peor: invita a escribir una
+ * firma de memoria.  Se usan las de la cabecera. */
+
+#define CURRENT_PROCESS ((HANDLE)(LONG_PTR)-1)
+
+/* ── el heap · un bump sobre NtAllocateVirtualMemory ──────────────────────
+ * No hay `free`.  Es a proposito y esta dicho: un arnes de prueba que corre y
+ * sale no necesita liberar, y un allocator de verdad aqui seria codigo con
+ * bugs propios metido entre las aserciones y el sistema medido. */
+static char  *g_heap;
+static SIZE_T g_heap_left;
+
+static void *ds_alloc(SIZE_T n)
+{
+    n = (n + 15) & ~(SIZE_T)15;
+    if (n > g_heap_left) {
+        PVOID base = 0;
+        SIZE_T want = n > (1u << 20) ? n + 0x10000 : (1u << 20);
+        if (NtAllocateVirtualMemory(CURRENT_PROCESS, &base, 0, &want,
+                                    0x3000 /*COMMIT|RESERVE*/, 4 /*RW*/) != DS_SUCCESS)
+            return 0;
+        g_heap = (char *)base;
+        g_heap_left = want;
+    }
+    void *p = g_heap;
+    g_heap += n;
+    g_heap_left -= n;
+    return p;
+}
+
+/* ── cadenas y memoria ───────────────────────────────────────────────────*/
+void *memcpy(void *d, const void *s, size_t n)
+{ char *a = d; const char *b = s; while (n--) *a++ = *b++; return d; }
+void *memset(void *d, int c, size_t n)
+{ char *a = d; while (n--) *a++ = (char)c; return d; }
+void *memmove(void *d, const void *s, size_t n)
+{
+    char *a = d; const char *b = s;
+    if (a < b) { while (n--) *a++ = *b++; }
+    else { a += n; b += n; while (n--) *--a = *--b; }
+    return d;
+}
+int memcmp(const void *x, const void *y, size_t n)
+{
+    const unsigned char *a = x, *b = y;
+    while (n--) { if (*a != *b) return *a - *b; a++; b++; }
+    return 0;
+}
+size_t strlen(const char *s) { const char *p = s; while (*p) ++p; return (size_t)(p - s); }
+int strcmp(const char *a, const char *b)
+{ while (*a && *a == *b) { ++a; ++b; } return (unsigned char)*a - (unsigned char)*b; }
+int strncmp(const char *a, const char *b, size_t n)
+{ while (n && *a && *a == *b) { ++a; ++b; --n; } return n ? (unsigned char)*a - (unsigned char)*b : 0; }
+char *strcpy(char *d, const char *s) { char *r = d; while ((*d++ = *s++)); return r; }
+char *strcat(char *d, const char *s) { char *r = d; while (*d) ++d; while ((*d++ = *s++)); return r; }
+char *strchr(const char *s, int c)
+{ for (; *s; ++s) if (*s == (char)c) return (char *)s; return c ? 0 : (char *)s; }
+char *strrchr(const char *s, int c)
+{ const char *r = 0; for (; *s; ++s) if (*s == (char)c) r = s; return (char *)r; }
+char *strstr(const char *h, const char *n)
+{
+    if (!*n) return (char *)h;
+    for (; *h; ++h) {
+        const char *a = h, *b = n;
+        while (*a && *b && *a == *b) { ++a; ++b; }
+        if (!*b) return (char *)h;
+    }
+    return 0;
+}
+char *strdup(const char *s)
+{ size_t n = strlen(s) + 1; char *p = ds_alloc(n); if (p) memcpy(p, s, n); return p; }
+int atoi(const char *s)
+{
+    int sign = 1, v = 0;
+    while (*s == ' ' || *s == '\t') ++s;
+    if (*s == '-') { sign = -1; ++s; } else if (*s == '+') ++s;
+    while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+    return v * sign;
+}
+long strtol(const char *s, char **end, int base)
+{
+    long v = 0; int sign = 1;
+    while (*s == ' ' || *s == '\t') ++s;
+    if (*s == '-') { sign = -1; ++s; } else if (*s == '+') ++s;
+    if ((base == 16 || base == 0) && s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+    { s += 2; base = 16; }
+    if (base == 0) base = 10;
+    for (;;) {
+        int d;
+        if (*s >= '0' && *s <= '9') d = *s - '0';
+        else if (*s >= 'a' && *s <= 'z') d = *s - 'a' + 10;
+        else if (*s >= 'A' && *s <= 'Z') d = *s - 'A' + 10;
+        else break;
+        if (d >= base) break;
+        v = v * base + d; ++s;
+    }
+    if (end) *end = (char *)s;
+    return v * sign;
+}
+
+/* ── formato ─────────────────────────────────────────────────────────────
+ * Un vsnprintf compacto.  NO decide resultados: un formato mal implementado
+ * ensucia un MENSAJE, nunca una asercion — `ok()` decide por la condicion y
+ * solo imprime por el formato.  Eso es lo que lo hace aceptable aqui.
+ *
+ * Cubre lo que la suite usa: %s %c %d %i %u %x %X %p %% con ancho, relleno de
+ * ceros, y los modificadores l, ll, z, I64.  Un especificador desconocido se
+ * copia LITERAL en vez de ignorarse: asi un mensaje raro se nota en el log en
+ * vez de desaparecer. */
+static int u_to_buf(char *b, unsigned long long v, unsigned base, int upper)
+{
+    static const char *dl = "0123456789abcdef", *du = "0123456789ABCDEF";
+    const char *dig = upper ? du : dl;
+    char tmp[32]; int n = 0;
+    if (!v) tmp[n++] = '0';
+    while (v) { tmp[n++] = dig[v % base]; v /= base; }
+    for (int i = 0; i < n; ++i) b[i] = tmp[n - 1 - i];
+    return n;
+}
+
+int vsnprintf(char *out, size_t cap, const char *fmt, va_list ap)
+{
+    size_t o = 0;
+    #define PUT(c) do { if (o + 1 < cap) out[o] = (char)(c); ++o; } while (0)
+    for (const char *f = fmt; *f; ++f) {
+        if (*f != '%') { PUT(*f); continue; }
+        const char *start = f;
+        ++f;
+        int zero = 0, left = 0, width = 0, lng = 0;
+        for (;;) {
+            if (*f == '0') { zero = 1; ++f; }
+            else if (*f == '-') { left = 1; ++f; }
+            else if (*f == '+' || *f == ' ' || *f == '#') { ++f; }
+            else break;
+        }
+        if (*f == '*') { width = va_arg(ap, int); ++f; }
+        else while (*f >= '0' && *f <= '9') width = width * 10 + (*f++ - '0');
+        if (*f == '.') { ++f; while (*f >= '0' && *f <= '9') ++f; }  /* precision ignorada */
+        while (*f == 'l') { lng++; ++f; }
+        if (*f == 'z' || *f == 'j' || *f == 't') { lng = 2; ++f; }
+        if (*f == 'h') { ++f; if (*f == 'h') ++f; }
+        if (f[0] == 'I' && f[1] == '6' && f[2] == '4') { lng = 2; f += 3; }
+
+        char buf[64]; int n = 0; const char *src = buf;
+        switch (*f) {
+        case 's': {
+            const char *s = va_arg(ap, const char *);
+            if (!s) s = "(null)";
+            src = s; n = (int)strlen(s);
+            break;
+        }
+        case 'c': buf[0] = (char)va_arg(ap, int); n = 1; break;
+        case 'd': case 'i': {
+            long long v = lng >= 2 ? va_arg(ap, long long)
+                        : lng == 1 ? va_arg(ap, long) : va_arg(ap, int);
+            if (v < 0) { buf[n++] = '-'; n += u_to_buf(buf + n, (unsigned long long)(-v), 10, 0); }
+            else n = u_to_buf(buf, (unsigned long long)v, 10, 0);
+            break;
+        }
+        case 'u': {
+            unsigned long long v = lng >= 2 ? va_arg(ap, unsigned long long)
+                                 : lng == 1 ? va_arg(ap, unsigned long)
+                                            : va_arg(ap, unsigned int);
+            n = u_to_buf(buf, v, 10, 0);
+            break;
+        }
+        case 'x': case 'X': {
+            unsigned long long v = lng >= 2 ? va_arg(ap, unsigned long long)
+                                 : lng == 1 ? va_arg(ap, unsigned long)
+                                            : va_arg(ap, unsigned int);
+            n = u_to_buf(buf, v, 16, *f == 'X');
+            break;
+        }
+        case 'p': {
+            void *v = va_arg(ap, void *);
+            buf[n++] = '0'; buf[n++] = 'X';
+            n += u_to_buf(buf + n, (unsigned long long)(ULONG_PTR)v, 16, 1);
+            break;
+        }
+        case '%': buf[0] = '%'; n = 1; break;
+        default:
+            /* Especificador que no se entiende · se copia LITERAL.  Ignorarlo
+             * lo haria desaparecer del log, y un mensaje que falta se lee como
+             * «no paso nada». */
+            for (const char *q = start; q <= f && *q; ++q) PUT(*q);
+            continue;
+        }
+        int pad = width > n ? width - n : 0;
+        if (!left) { for (int i = 0; i < pad; ++i) PUT(zero ? '0' : ' '); }
+        for (int i = 0; i < n; ++i) PUT(src[i]);
+        if (left)  { for (int i = 0; i < pad; ++i) PUT(' '); }
+    }
+    if (cap) out[o < cap ? o : cap - 1] = 0;
+    #undef PUT
+    return (int)o;
+}
+
+int snprintf(char *b, size_t c, const char *f, ...)
+{ va_list ap; va_start(ap, f); int r = vsnprintf(b, c, f, ap); va_end(ap); return r; }
+int sprintf(char *b, const char *f, ...)
+{ va_list ap; va_start(ap, f); int r = vsnprintf(b, (size_t)-1, f, ap); va_end(ap); return r; }
+int vsprintf(char *b, const char *f, va_list ap)
+{ return vsnprintf(b, (size_t)-1, f, ap); }
+
+/* ── la salida · SIEMPRE por NtWriteFile ─────────────────────────────────
+ * Es lo que hace que el log del arnes pase por el mismo camino que se esta
+ * midiendo, y que el grafo de procedencia lo vea. */
+static HANDLE g_stdout;
+void __ds_set_stdout(HANDLE h) { g_stdout = h; }
+
+static int ds_write(const char *s, int n)
+{
+    if (!g_stdout || n <= 0) return 0;
+    IO_STATUS_BLOCK iosb;
+    LARGE_INTEGER off; off.QuadPart = 0;
+    if (NtWriteFile(g_stdout, 0, 0, 0, &iosb, (PVOID)s, (ULONG)n, &off, 0) != DS_SUCCESS)
+        return 0;
+    return n;
+}
+
+int vprintf(const char *f, va_list ap)
+{
+    static char line[4096];
+    int n = vsnprintf(line, sizeof(line), f, ap);
+    if (n > (int)sizeof(line) - 1) n = (int)sizeof(line) - 1;
+    return ds_write(line, n);
+}
+int printf(const char *f, ...)
+{ va_list ap; va_start(ap, f); int r = vprintf(f, ap); va_end(ap); return r; }
+int puts(const char *s) { ds_write(s, (int)strlen(s)); ds_write("\n", 1); return 0; }
+int fputs(const char *s, void *st) { (void)st; return ds_write(s, (int)strlen(s)); }
+size_t fwrite(const void *p, size_t sz, size_t n, void *st)
+{ (void)st; ds_write((const char *)p, (int)(sz * n)); return n; }
+int fflush(void *st) { (void)st; return 0; }
+int fprintf(void *st, const char *f, ...)
+{ (void)st; va_list ap; va_start(ap, f); int r = vprintf(f, ap); va_end(ap); return r; }
+int setvbuf(void *st, char *b, int m, size_t s) { (void)st; (void)b; (void)m; (void)s; return 0; }
+int fileno(void *st) { (void)st; return 1; }
+int isatty(int fd) { (void)fd; return 0; }
+void *__acrt_iob_func(unsigned i) { (void)i; return (void *)(ULONG_PTR)1; }
+intptr_t _get_osfhandle(int fd) { (void)fd; return (intptr_t)g_stdout; }
+void __main(void) { }
+void abort(void) { NtTerminateProcess(CURRENT_PROCESS, 3); for (;;) { } }
+void exit(int c) { NtTerminateProcess(CURRENT_PROCESS, c); for (;;) { } }
+
+/* ══ la mitad de kernel32 ═══════════════════════════════════════════════════
+ *
+ * Nada de aqui inventa semantica: todo lo que tiene significado de NT llama a
+ * la Nt* correspondiente.  Si daVE la tiene mal, el test TIENE que verlo.
+ */
+
+/* ── el TEB, el PEB y la lista de modulos ────────────────────────────────
+ *
+ * OFFSETS VERIFICADOS contra um/winternl.h del Windows Kit de este disco:
+ *
+ *   _TEB { PVOID Reserved1[12]; PPEB ProcessEnvironmentBlock; }
+ *       → TEB.Peb en 12*8 = 0x60   (y KernelBase.dll hace `mov %gs:0x60,%r13`)
+ *   _PEB { BYTE Reserved1[2]; BYTE BeingDebugged; BYTE Reserved2[1];
+ *          PVOID Reserved3[2]; PPEB_LDR_DATA Ldr; ... }
+ *       → PEB.Ldr en 0x18
+ *   _PEB_LDR_DATA { BYTE Reserved1[8]; PVOID Reserved2[3];
+ *                   LIST_ENTRY InMemoryOrderModuleList; }
+ *       → la lista en 0x20
+ *   _LDR_DATA_TABLE_ENTRY { PVOID Reserved1[2]; LIST_ENTRY InMemoryOrderLinks;
+ *                           PVOID Reserved2[2]; PVOID DllBase;
+ *                           PVOID Reserved3[2]; UNICODE_STRING FullDllName; }
+ *       → InMemoryOrderLinks en 0x10 · DllBase en 0x30 · FullDllName en 0x40
+ *
+ * Este recorrido no es una curiosidad academica: es EXACTAMENTE como una
+ * muestra encuentra ntdll o kernel32 sin importar nada.  Que el arnes lo use
+ * quiere decir que daVE tiene que sostenerlo de verdad.
+ */
+static void *ds_teb(void)
+{
+    void *p;
+    __asm__ __volatile__ ("movq %%gs:0x30, %0" : "=r"(p));
+    return p;
+}
+static void *ds_peb(void)
+{
+    void *p;
+    __asm__ __volatile__ ("movq %%gs:0x60, %0" : "=r"(p));
+    return p;
+}
+
+static int ds_name_matches(const unsigned short *w, unsigned short wlen_bytes,
+                           const char *want)
+{
+    /* Compara el final del camino, sin distinguir mayusculas · GetModuleHandleA
+     * recibe "ntdll.dll" y la lista guarda el camino completo. */
+    int n = wlen_bytes / 2, wl = (int)strlen(want);
+    if (n < wl) return 0;
+    for (int i = 0; i < wl; ++i) {
+        int a = w[n - wl + i], b = (unsigned char)want[i];
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (b >= 'A' && b <= 'Z') b += 32;
+        if (a != b) return 0;
+    }
+    return n == wl || w[n - wl - 1] == '\\' || w[n - wl - 1] == '/';
+}
+
+static void *ds_get_module(const char *name)
+{
+    char *peb = ds_peb();
+    if (!peb) return 0;
+    char *ldr = *(char **)(peb + 0x18);
+    if (!ldr) return 0;
+    char *head = ldr + 0x20;                       /* InMemoryOrderModuleList */
+    char *cur = *(char **)head;
+    for (int guard = 0; cur && cur != head && guard < 256; ++guard) {
+        char *ent = cur - 0x10;                    /* al principio de la entrada */
+        void *dllbase = *(void **)(ent + 0x30);
+        unsigned short len = *(unsigned short *)(ent + 0x40);
+        unsigned short *buf = *(unsigned short **)(ent + 0x48);
+        if (dllbase && buf && ds_name_matches(buf, len, name)) return dllbase;
+        cur = *(char **)cur;
+    }
+    return 0;
+}
+
+/* GetProcAddress · camina el IMAGE_EXPORT_DIRECTORY del modulo.
+ * um/winnt.h:20959 · Name(12) Base(16) NumberOfFunctions(20) NumberOfNames(24)
+ * AddressOfFunctions(28) AddressOfNames(32) AddressOfNameOrdinals(36). */
+static void *ds_get_proc(void *mod, const char *name)
+{
+    if (!mod || !name) return 0;
+    unsigned char *b = mod;
+    unsigned pe = *(unsigned *)(b + 0x3C);
+    if (b[0] != 'M' || b[1] != 'Z' || b[pe] != 'P' || b[pe + 1] != 'E') return 0;
+    unsigned ed = *(unsigned *)(b + pe + 24 + 112);
+    if (!ed) return 0;
+    unsigned char *e = b + ed;
+    unsigned base  = *(unsigned *)(e + 16);
+    unsigned nfun  = *(unsigned *)(e + 20);
+    unsigned nname = *(unsigned *)(e + 24);
+    unsigned *afun = (unsigned *)(b + *(unsigned *)(e + 28));
+    unsigned *anam = (unsigned *)(b + *(unsigned *)(e + 32));
+    unsigned short *aord = (unsigned short *)(b + *(unsigned *)(e + 36));
+    (void)base;
+    for (unsigned i = 0; i < nname; ++i) {
+        const char *s = (const char *)(b + anam[i]);
+        if (strcmp(s, name)) continue;
+        unsigned short k = aord[i];
+        if (k >= nfun) return 0;
+        return b + afun[k];
+    }
+    return 0;
+}
+
+static void *WINAPI ds_GetModuleHandleA(const char *n) { return ds_get_module(n); }
+static void *WINAPI ds_GetProcAddress(void *m, const char *n) { return ds_get_proc(m, n); }
+static BOOL  WINAPI ds_FreeLibrary(void *m) { (void)m; return TRUE; }
+
+/* ── el ultimo error · TEB.LastErrorValue en 0x68 ────────────────────────
+ * Cae dentro de un Reserved de winternl.h, asi que NO esta verificado por la
+ * cabecera.  Se marca, y el efecto de estar mal es acotado: GetLastError
+ * devuelve otra cosa, y los tests que lo miran lo dirian. */
+static DWORD WINAPI ds_GetLastError(void) { return *(DWORD *)((char *)ds_teb() + 0x68); }
+static void  WINAPI ds_SetLastError(DWORD e) { *(DWORD *)((char *)ds_teb() + 0x68) = e; }
+
+static HANDLE WINAPI ds_GetProcessHeap(void) { return (HANDLE)(ULONG_PTR)1; }
+static void * WINAPI ds_HeapAlloc(HANDLE h, DWORD fl, SIZE_T n)
+{
+    (void)h;
+    void *p = ds_alloc(n);
+    if (p && (fl & 8 /*HEAP_ZERO_MEMORY*/)) memset(p, 0, n);
+    return p;
+}
+static BOOL  WINAPI ds_HeapFree(HANDLE h, DWORD fl, void *p)
+{ (void)h; (void)fl; (void)p; return TRUE; }   /* el bump no libera · ver arriba */
+static void *WINAPI ds_HeapReAlloc(HANDLE h, DWORD fl, void *p, SIZE_T n)
+{ void *q = ds_HeapAlloc(h, fl, n); if (q && p) memcpy(q, p, n); return q; }
+
+static BOOL WINAPI ds_CloseHandle(HANDLE h) { return NtClose(h) == DS_SUCCESS; }
+static void WINAPI ds_ExitProcess(UINT c)
+{ NtTerminateProcess(CURRENT_PROCESS, (LONG)c); for (;;) { } }
+
+static DWORD WINAPI ds_GetTickCount(void)
+{
+    LARGE_INTEGER c, f;
+    if (NtQueryPerformanceCounter(&c, &f) != DS_SUCCESS || !f.QuadPart) return 0;
+    return (DWORD)((c.QuadPart * 1000) / f.QuadPart);
+}
+static void WINAPI ds_Sleep(DWORD ms)
+{
+    LARGE_INTEGER t;
+    t.QuadPart = -((LONGLONG)ms * 10000);   /* NEGATIVO = relativo, 100 ns */
+    NtDelayExecution(FALSE, &t);
+}
+
+static DWORD ds_wait(ULONG n, HANDLE *h, BOOL all, DWORD ms)
+{
+    LARGE_INTEGER t, *pt = 0;
+    if (ms != 0xFFFFFFFFu) { t.QuadPart = -((LONGLONG)ms * 10000); pt = &t; }
+    NTSTATUS st = n == 1 && !all
+                  ? NtWaitForSingleObject(h[0], FALSE, pt)
+                  : NtWaitForMultipleObjects(n, h, all ? 0 : 1, FALSE, pt);
+    if (st == DS_TIMEOUT) return 0x00000102u;       /* WAIT_TIMEOUT */
+    if ((int)st < 0) return 0xFFFFFFFFu;            /* WAIT_FAILED */
+    return (DWORD)st;
+}
+static DWORD WINAPI ds_WaitForSingleObject(HANDLE h, DWORD ms)
+{ return ds_wait(1, &h, FALSE, ms); }
+static DWORD WINAPI ds_WaitForMultipleObjects(DWORD n, const HANDLE *h, BOOL all, DWORD ms)
+{ return ds_wait(n, (HANDLE *)h, all, ms); }
+
+static HANDLE WINAPI ds_CreateEventA(void *sa, BOOL manual, BOOL init, const char *nm)
+{
+    (void)sa; (void)nm;   /* con nombre es Hito 4 · sin nombre es lo que usa el arnes */
+    HANDLE h = 0;
+    /* EventType = !bManualReset · decodificado de CreateEventW en KernelBase. */
+    if (NtCreateEvent(&h, 0x1F0003, 0, manual ? 0 : 1, (BOOLEAN)!!init) != DS_SUCCESS)
+        return 0;
+    return h;
+}
+static BOOL WINAPI ds_SetEvent(HANDLE h) { return NtSetEvent(h, 0) == DS_SUCCESS; }
+static HANDLE WINAPI ds_CreateMutexA(void *sa, BOOL owner, const char *nm)
+{
+    (void)sa; (void)nm;
+    HANDLE h = 0;
+    if (NtCreateMutant(&h, 0x1F0001, 0, (BOOLEAN)!!owner) != DS_SUCCESS) return 0;
+    return h;
+}
+static BOOL WINAPI ds_ReleaseMutex(HANDLE h) { return NtReleaseMutant(h, 0) == DS_SUCCESS; }
+
+static DWORD WINAPI ds_GetCurrentProcessId(void)
+{
+    /* PROCESS_BASIC_INFORMATION · UniqueProcessId en +32 (um/winternl.h:243). */
+    unsigned char pbi[48];
+    if (NtQueryInformationProcess(CURRENT_PROCESS, 0, pbi, sizeof(pbi), 0) != DS_SUCCESS)
+        return 0;
+    return (DWORD)*(ULONG_PTR *)(pbi + 32);
+}
+static DWORD WINAPI ds_GetProcessId(HANDLE h) { (void)h; return ds_GetCurrentProcessId(); }
+
+/* Consola y modo de error · daVE no tiene ninguna de las dos cosas todavia, y
+ * el arnes solo las usa para decidir si pinta con color.  Devolver "no hay
+ * consola" es la respuesta VERDADERA, no un stub: el color se apaga y el log
+ * sale limpio, que ademas es lo que hace falta para diffearlo. */
+static BOOL  WINAPI ds_GetConsoleMode(HANDLE h, DWORD *m) { (void)h; (void)m; return FALSE; }
+static BOOL  WINAPI ds_SetConsoleMode(HANDLE h, DWORD m)  { (void)h; (void)m; return FALSE; }
+static UINT  WINAPI ds_SetErrorMode(UINT m) { (void)m; return 0; }
+static void *WINAPI ds_SetUnhandledExceptionFilter(void *f) { (void)f; return 0; }
+
+static DWORD WINAPI ds_GetEnvironmentVariableA(const char *n, char *b, DWORD c)
+{
+    /* Sin bloque de entorno todavia · «no existe» es la verdad, y es ademas lo
+     * que el arnes necesita para tomar sus valores por defecto. */
+    (void)n; (void)b; (void)c;
+    ds_SetLastError(203 /*ERROR_ENVVAR_NOT_FOUND*/);
+    return 0;
+}
+
+/* TLS · los slots viven en el propio arnes.  El TEB de verdad los tiene en
+ * 0x1480, pero ese offset NO esta verificado por ninguna cabecera de este
+ * disco, y un arnes que escribe en un offset inventado del TEB corrompe la
+ * caja en vez de medirla. */
+#define DS_TLS_SLOTS 64
+static void *g_tls[DS_TLS_SLOTS];
+static DWORD g_tls_next;
+static DWORD WINAPI ds_TlsAlloc(void)
+{ return g_tls_next < DS_TLS_SLOTS ? g_tls_next++ : 0xFFFFFFFFu; }
+static void *WINAPI ds_TlsGetValue(DWORD i)
+{ return i < DS_TLS_SLOTS ? g_tls[i] : 0; }
+static BOOL  WINAPI ds_TlsSetValue(DWORD i, void *v)
+{ if (i >= DS_TLS_SLOTS) return FALSE; g_tls[i] = v; return TRUE; }
+
+/* Lo que daVE todavia no tiene · se declara FALLANDO, nunca con exito.
+ *
+ * Un CreateThread que devuelve un handle falso haria que el test espere para
+ * siempre un hilo que no existe; uno que devuelve 0 con ERROR_CALL_NOT_
+ * IMPLEMENTED hace que el test lo diga y siga.  Cero stubs silenciosos vale
+ * para el arnes igual que para el Executive. */
+static BOOL WINAPI ds_not_impl(void)
+{ ds_SetLastError(120 /*ERROR_CALL_NOT_IMPLEMENTED*/); return FALSE; }
+
+#define IMP(name, fn) void *__imp_##name = (void *)(fn)
+IMP(GetModuleHandleA, ds_GetModuleHandleA);
+IMP(GetProcAddress, ds_GetProcAddress);
+IMP(FreeLibrary, ds_FreeLibrary);
+IMP(GetLastError, ds_GetLastError);
+IMP(SetLastError, ds_SetLastError);
+IMP(GetProcessHeap, ds_GetProcessHeap);
+IMP(HeapAlloc, ds_HeapAlloc);
+IMP(HeapFree, ds_HeapFree);
+IMP(HeapReAlloc, ds_HeapReAlloc);
+IMP(CloseHandle, ds_CloseHandle);
+IMP(ExitProcess, ds_ExitProcess);
+IMP(GetTickCount, ds_GetTickCount);
+IMP(Sleep, ds_Sleep);
+IMP(WaitForSingleObject, ds_WaitForSingleObject);
+IMP(WaitForMultipleObjects, ds_WaitForMultipleObjects);
+IMP(CreateEventA, ds_CreateEventA);
+IMP(SetEvent, ds_SetEvent);
+IMP(CreateMutexA, ds_CreateMutexA);
+IMP(ReleaseMutex, ds_ReleaseMutex);
+IMP(GetCurrentProcessId, ds_GetCurrentProcessId);
+IMP(GetProcessId, ds_GetProcessId);
+IMP(GetConsoleMode, ds_GetConsoleMode);
+IMP(SetConsoleMode, ds_SetConsoleMode);
+IMP(SetErrorMode, ds_SetErrorMode);
+IMP(SetUnhandledExceptionFilter, ds_SetUnhandledExceptionFilter);
+IMP(GetEnvironmentVariableA, ds_GetEnvironmentVariableA);
+IMP(TlsAlloc, ds_TlsAlloc);
+IMP(TlsGetValue, ds_TlsGetValue);
+IMP(TlsSetValue, ds_TlsSetValue);
+IMP(CreateThread, ds_not_impl);
+IMP(CreateProcessA, ds_not_impl);
+IMP(GetExitCodeProcess, ds_not_impl);
+IMP(SignalObjectAndWait, ds_not_impl);
+IMP(GetQueuedCompletionStatus, ds_not_impl);
+IMP(GetQueuedCompletionStatusEx, ds_not_impl);
+IMP(PostQueuedCompletionStatus, ds_not_impl);
+
+/* La UCRT tambien declara estas dos como dllimport · el compilador emite la
+ * llamada indirecta igual que para kernel32. */
+IMP(__acrt_iob_func, __acrt_iob_func);
+IMP(_get_osfhandle, _get_osfhandle);
+
+/* ── el arranque ─────────────────────────────────────────────────────────
+ *
+ * CONVENCION DE daVE, y esta escrita en los dos extremos (ver
+ * src/orch/dave_box.c): al entrar, rcx trae el HANDLE de la consola.  Es el
+ * mismo andamio declarado que usan hello_syscall.exe y antivm.exe, y lo
+ * reemplaza NtCreateFile sobre \\Device\\ConDrv cuando el Hito 4 lo tenga. */
+int main(int argc, char **argv);
+
+void mainCRTStartup(void)
+{
+    HANDLE con;
+    __asm__ __volatile__ ("movq %%rcx, %0" : "=r"(con));
+    __ds_set_stdout(con);
+
+    static char arg0[] = "ntdll_test.exe";
+    static char *argv[2] = { arg0, 0 };
+    int rc = main(1, argv);
+    NtTerminateProcess(CURRENT_PROCESS, rc);
+    for (;;) { }
+}

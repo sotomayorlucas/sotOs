@@ -220,8 +220,19 @@ int main(void)
         dave_access_t e = dave_ht_expand_generic(DAVE_OBJ_EVENT, DAVE_GENERIC_READ);
         chk((f & DAVE_GENERIC_ANY) == 0, "no queda GENERIC_ en el resultado");
         chk((f & DAVE_FILE_READ_DATA) != 0, "FILE|GENERIC_READ da lectura de datos");
-        chk((e & DAVE_FILE_READ_DATA) == 0,
-            "EVENT|GENERIC_READ NO da lectura de datos de archivo");
+        /* Lo que se puede afirmar es que la expansion DEPENDE DEL TIPO, no que
+         * un bit concreto no aparezca en el otro: los derechos especificos de
+         * objeto (los 16 bits bajos) significan cosas distintas segun el tipo.
+         * El bit 0 es FILE_READ_DATA para un archivo y EVENT_QUERY_STATE para
+         * un evento · compararlos entre tipos no dice nada.
+         *
+         * La version anterior afirmaba justo eso y pasaba por accidente,
+         * porque el GENERIC_MAPPING de los eventos estaba incompleto.  Al
+         * completarlo —lo pidio la suite de Wine— la afirmacion se cayo y el
+         * defecto era de la afirmacion. */
+        chk(e != f, "la expansion depende del TIPO · dos tipos, dos mascaras");
+        chk((e & DAVE_STANDARD_RIGHTS_ALL) != 0,
+            "y los derechos ESTANDAR (los 16 altos) si son comparables");
         chk(f != e, "el mismo GENERIC_ da distinto segun el tipo");
     }
 

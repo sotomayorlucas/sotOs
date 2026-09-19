@@ -30,6 +30,8 @@
 #include "../../dave/nt/frame.h"
 #include "../../dave/nt/io.h"
 #include "../../dave/nt/object.h"
+#include "../../dave/nt/module.h"
+#include "../../dave/nt/peb.h"
 #include "../../dave/vm/vad.h"
 #include "../../dave/fs/store.h"
 #include "../../dave/telemetry/detect.h"
@@ -109,6 +111,16 @@ void dave_box_set_policy_next(int which) { g_next_policy = which; }
 const char *dave_box_policy_name(int which)
 { return which == 1 ? "sandbox-limpio" : which == 2 ? "honey-environment" : "(sin politica · la verdad)"; }
 
+/* ── donde vive cada cosa en el espacio de la caja ────────────────────────
+ *
+ * Direcciones ALTAS, como en Windows.  No son las de Windows —ntdll real cae
+ * en 0x7FF8xxxxxxxx y varia por ASLR— y eso es una diferencia observable que
+ * queda anotada: el dia que importe, sale de aqui y de ningun otro sitio. */
+#define DAVE_NTDLL_BASE   0x00007FFE00000000ull
+#define DAVE_TEB_BASE     0x00007FFE10000000ull
+#define DAVE_PEB_BASE     0x00007FFE10002000ull
+#define DAVE_LDR_BASE     0x00007FFE10003000ull
+
 typedef struct dave_box {
     dave_handle_table_t ht;
     dave_vm_t           vm;
@@ -122,6 +134,7 @@ typedef struct dave_box {
     dave_map_plan_t     plan;
     lucas_state_t      *st;
     uint64_t            image_base;
+    uint64_t            ntdll_base;
     uint32_t            n_syscalls;
 } dave_box_t;
 
@@ -159,6 +172,83 @@ static int dave_mem_write(void *user, uint64_t addr, const void *src, size_t n)
            == 0 ? 0 : -1;
 }
 
+/* ── ENLACE DINAMICO · resolver la IAT contra el ntdll sintetizado ────────
+ *
+ * Esta es la mitad que hace que un PE NORMAL corra.  Un binario de mingw
+ * importa `NtWriteFile` de `ntdll.dll` y espera que el cargador le deje la
+ * direccion en su IAT; sin esto solo corren binarios que hacen `syscall` a
+ * mano, que es la excepcion y no la regla.
+ *
+ * La direccion sale de caminar la tabla de exportaciones del modulo
+ * sintetizado — el MISMO camino que recorre GetProcAddress — asi que si el
+ * modulo esta mal, las dos cosas fallan juntas en vez de discrepar. */
+struct resolve_ctx {
+    const uint8_t       *mod;
+    size_t               mod_len;
+    dave_pe_image_t      modimg;
+    uint64_t             base;
+    uint32_t             bound, missing;
+    const char          *last_missing;
+};
+
+struct find_ctx { const char *want; uint32_t rva; };
+
+static int find_export_cb(void *u, const char *name, uint16_t ord, uint32_t rva)
+{
+    struct find_ctx *f = u;
+    (void)ord;
+    if (strcmp(name, f->want) == 0) { f->rva = rva; return 1; }   /* corta */
+    return 0;
+}
+
+static uint64_t dave_resolve_import(void *user, const char *dll,
+                                    const char *name, uint16_t ordinal)
+{
+    struct resolve_ctx *c = user;
+    (void)ordinal;
+    if (!name) { c->missing++; c->last_missing = "(por ordinal)"; return 0; }
+    /* Solo ntdll por ahora · un import de otra DLL NO se resuelve a algo
+     * parecido: devolver la direccion de una funcion que no es la pedida
+     * ejecuta otra cosa, y eso no falla — da un resultado equivocado. */
+    if (dll) {
+        const char *p = dll;
+        int is_ntdll = 1;
+        static const char want[] = "ntdll.dll";
+        for (int i = 0; want[i] || p[i]; ++i) {
+            char a = p[i], bch = want[i];
+            if (a >= 'A' && a <= 'Z') a += 32;
+            if (a != bch) { is_ntdll = 0; break; }
+        }
+        if (!is_ntdll) { c->missing++; c->last_missing = name; return 0; }
+    }
+    struct find_ctx f = { name, 0 };
+    dave_pe_exports_foreach(c->mod, c->mod_len, &c->modimg, find_export_cb, &f);
+    if (!f.rva) { c->missing++; c->last_missing = name; return 0; }
+    c->bound++;
+    return c->base + f.rva;
+}
+
+/* ── el respaldo de la memoria virtual ────────────────────────────────────
+ * Lo que pone frames detras de un MEM_COMMIT.  Va por el MISMO backend que el
+ * cargador, asi que los derechos y la secuencia son los ya probados. */
+static int dave_vm_commit(void *user, uint64_t base, uint64_t n_pages, int prot)
+{
+    dave_box_t *b = user;
+    if (!n_pages) return 0;
+    /* prot 0 (PAGE_NOACCESS) no se puede mapear como "nada" · se mapea legible
+     * y el modelo sigue diciendo NOACCESS.  Es una divergencia ANOTADA: un
+     * acceso a una pagina NOACCESS no fallara hasta que el mapeador sepa
+     * pedirle a seL4 una pagina sin derechos. */
+    return b->be.map_run(b->be.user, base, n_pages,
+                         prot ? prot : DAVE_PROT_READ);
+}
+static int dave_vm_decommit(void *user, uint64_t base, uint64_t n_pages)
+{
+    dave_box_t *b = user;
+    if (b->be.unmap_run) b->be.unmap_run(b->be.user, base, n_pages);
+    return 0;
+}
+
 /* ── carga ────────────────────────────────────────────────────────────────*/
 int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
 {
@@ -176,6 +266,12 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     if (!b) { printf("[dave] sin memoria para el estado de la caja\n"); return -1; }
     b->st = st;
     b->image_base = img.image_base;
+    /* El acceso a la memoria de la caja se configura YA · el PEB y la IAT se
+     * escriben antes de llegar al bloque que arma el resto del contexto, y un
+     * `mem` a medio poner ahi escribe en la nada y devuelve exito. */
+    b->ctx.mem.read  = dave_mem_read;
+    b->ctx.mem.write = dave_mem_write;
+    b->ctx.mem.user  = st;
 
     /* La imagen se materializa en un buffer de orch y de ahi se copia al
      * vspace.  Es la misma division que hace el test de host, y es lo que
@@ -188,8 +284,35 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         return -1;
     }
 
+    /* ── ntdll PRIMERO · la IAT del .exe se resuelve contra el ────────────*/
+    static uint8_t g_ntdll[DAVE_MODULE_MIN_SIZE];
+    static dave_module_info_t g_ntinfo;
+    static int g_ntdll_built;
+    static dave_pe_image_t g_ntimg;
+    if (!g_ntdll_built) {
+        if (dave_module_build_ntdll(g_ntdll, sizeof(g_ntdll), DAVE_NTDLL_BASE,
+                                    DAVE_BUILD, &g_ntinfo) != 0) {
+            printf("[dave] no se pudo sintetizar ntdll\n");
+            free(b); return -1;
+        }
+        if (dave_pe_parse(g_ntdll, sizeof(g_ntdll), &g_ntimg) != DAVE_PE_OK) {
+            printf("[dave] el ntdll sintetizado no parsea · se aborta\n");
+            free(b); return -1;
+        }
+        g_ntdll_built = 1;
+        printf("[dave] ntdll sintetizado · %u exportaciones (%u stubs + %u nativas)"
+               " · base=0x%llx\n", g_ntinfo.n_exported, g_ntinfo.n_stubs,
+               g_ntinfo.n_native, (unsigned long long)DAVE_NTDLL_BASE);
+    }
+
+    struct resolve_ctx rctx;
+    memset(&rctx, 0, sizeof(rctx));
+    rctx.mod = g_ntdll; rctx.mod_len = sizeof(g_ntdll);
+    rctx.modimg = g_ntimg; rctx.base = DAVE_NTDLL_BASE;
+
     rc = dave_pe_layout((const uint8_t *)pe_bytes, pe_size, &img,
-                        image, img.size_of_image, img.image_base, NULL, NULL);
+                        image, img.size_of_image, img.image_base,
+                        dave_resolve_import, &rctx);
     if (rc != DAVE_PE_OK) {
         printf("[dave] materializar fallo · %s\n", dave_pe_strerror(rc));
         free(image); free(b);
@@ -207,6 +330,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
            b->plan.n_runs, (unsigned long long)b->plan.n_exec_pages,
            b->plan.n_wx, b->plan.n_gap_runs);
 
+    b->ntdll_base = 0;
     b->map.client      = &st->client_vspace_abs;
     b->map.loader      = st->parent_vspace;
     b->map.client_vroot = st->client_vspace;
@@ -221,6 +345,61 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                dave_mapper_strerror(rc), unwound);
         free(b);
         return -1;
+    }
+
+    if (img.import_rva) {
+        printf("[dave] IAT · %u importaciones resueltas · %u sin resolver%s%s\n",
+               rctx.bound, rctx.missing,
+               rctx.missing ? " · la primera: " : "",
+               rctx.missing && rctx.last_missing ? rctx.last_missing : "");
+        /* Una importacion sin resolver NO se deja en cero: el binario saltaria
+         * a la direccion 0 y el fallo apareceria como un NULL-call sin relacion
+         * con lo que falta.  dave_pe_layout deja un 0 y aqui se DICE; cuando
+         * haya stubs de "no implementada" iran ahi. */
+    }
+
+    /* ── ntdll en el vspace de la caja ────────────────────────────────────*/
+    {
+        dave_map_plan_t np;
+        if (dave_map_plan(&g_ntimg, DAVE_NTDLL_BASE, &np) != DAVE_MAP_OK ||
+            dave_map_apply(&np, g_ntdll, sizeof(g_ntdll), &b->be, NULL)
+                != DAVE_MAPPER_OK) {
+            printf("[dave] no se pudo mapear ntdll en la caja\n");
+            free(b); return -1;
+        }
+        b->ntdll_base = DAVE_NTDLL_BASE;
+    }
+
+    /* ── TEB, PEB y la lista de modulos ───────────────────────────────────
+     * Sin esto, `GetModuleHandleA` no tiene donde mirar · y ese recorrido
+     * (gs:0x60 → PEB → Ldr → lista) es EXACTAMENTE como una muestra encuentra
+     * ntdll sin importar nada. */
+    {
+        dave_peb_t P;
+        memset(&P, 0, sizeof(P));
+        P.peb_base = DAVE_PEB_BASE;
+        P.teb_base = DAVE_TEB_BASE;
+        P.ldr_base = DAVE_LDR_BASE;
+        P.image_base = img.image_base;
+        P.ntdll_base = DAVE_NTDLL_BASE;
+        P.pid = (uint32_t)st->synthetic_pid;
+        P.tid = (uint32_t)st->synthetic_pid;
+        /* being_debugged queda en 0 · es la VERDAD (daVE no es un depurador de
+         * NT) y la politica de deception es la que decide si mentir. */
+        uint64_t pages[3] = { DAVE_TEB_BASE, DAVE_PEB_BASE, DAVE_LDR_BASE };
+        for (int i = 0; i < 3; ++i)
+            if (b->be.map_run(b->be.user, pages[i], i == 0 ? 2 : 1,
+                              DAVE_PROT_READ | DAVE_PROT_WRITE) != 0) {
+                printf("[dave] no se pudo mapear el bloque TEB/PEB\n");
+                free(b); return -1;
+            }
+        if (dave_peb_write(&b->ctx, &P) != DAVE_STATUS_SUCCESS) {
+            printf("[dave] no se pudo escribir el PEB/TEB\n");
+            free(b); return -1;
+        }
+        b->ctx.peb_base = DAVE_PEB_BASE;
+        b->ctx.teb_base = DAVE_TEB_BASE;
+        st->dave_gs_base = DAVE_TEB_BASE;
     }
 
     /* La pila · ms_abi.  Sin argv, sin envp, sin auxv: un PE no los lleva en
@@ -264,8 +443,19 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     /* El espacio de direcciones SI es por caja · es lo mas privado que tiene
      * un proceso.  Arranca por encima de la imagen y del stack para que una
      * reserva no choque con lo que el cargador ya mapeo. */
-    dave_vm_init(&b->vm, 0x10000000ull, 0x70000000ull);
+    /* El rango del heap va ALTO y lejos de todo lo demas.
+     *
+     * La primera version lo puso en 0x10000000 y la pila de la caja cae
+     * exactamente ahi (vspace_new_sized_stack la coloca en la zona baja): la
+     * primera reserva de NtAllocateVirtualMemory choco con la pila y el
+     * programa se quedo sin heap.  El sintoma fue un VMFault escribiendo en
+     * `0x20` —o sea, NULL+offset— que no se parece en nada a «el rango del
+     * heap pisa la pila». */
+    dave_vm_init(&b->vm, 0x0000100000000000ull, 0x0000700000000000ull);
     b->ctx.vm     = &b->vm;
+    b->ctx.vmback.commit   = dave_vm_commit;
+    b->ctx.vmback.decommit = dave_vm_decommit;
+    b->ctx.vmback.user     = b;
     b->ctx.pid    = (uint32_t)st->synthetic_pid;
     b->ctx.tid    = (uint32_t)st->synthetic_pid;
     b->ctx.self_process_id = 0x9000 + (uint64_t)st->slot_index;

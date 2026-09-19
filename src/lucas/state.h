@@ -454,6 +454,10 @@ typedef struct lucas_state {
      * Esta escrito aqui Y en tools/dave-make-hello-pe.py · un andamio que solo
      * esta en un lado es el que nadie quita. */
     uintptr_t   dave_entry_rcx;
+    /* Base de GS · en x64 Windows el TEB vive en `gs:0`, no en fs como en
+     * Linux.  seL4 lo expone en seL4_UserContext.gs_base, asi que hay que
+     * escribir el contexto COMPLETO (20 palabras) y no las 18 de siempre. */
+    uintptr_t   dave_gs_base;
 
     /* Linux process state */
     uintptr_t   entry_point;        /* RIP at start */

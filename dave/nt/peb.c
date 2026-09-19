@@ -32,9 +32,82 @@ uint32_t dave_peb_write(dave_io_ctx_t *c, const dave_peb_t *p)
      * la direccion del TEB sin leer gs dos veces. */
     memcpy(teb + 0x30, &p->teb_base, 8);
 
+    /* PEB.Ldr · sin el, GetModuleHandleA no tiene donde mirar. */
+    memcpy(peb + DAVE_PEB_LDR_OFF, &p->ldr_base, 8);
+
     if (c->mem.write(c->mem.user, p->peb_base, peb, sizeof(peb)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     if (c->mem.write(c->mem.user, p->teb_base, teb, sizeof(teb)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
+
+    if (p->ldr_base) {
+        uint32_t st = dave_peb_write_ldr(c, p);
+        if (st != DAVE_STATUS_SUCCESS) return st;
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* Escribe PEB_LDR_DATA y las entradas de modulo · la imagen principal y ntdll.
+ *
+ * La lista es CIRCULAR y DOBLE, como en NT: el ultimo apunta a la cabeza y la
+ * cabeza al primero.  Un recorrido que espera volver al principio y no vuelve
+ * no falla — se va a recorrer memoria hasta que algo reviente, y el sintoma no
+ * se parece en nada a «la lista de modulos esta mal armada».  Por eso el lado
+ * del arnes lleva ademas un tope de vueltas. */
+uint32_t dave_peb_write_ldr(dave_io_ctx_t *c, const dave_peb_t *p)
+{
+    uint8_t ldr[0x40];
+    memset(ldr, 0, sizeof(ldr));
+
+    uint64_t e0 = p->ldr_base + 0x100;                 /* la imagen principal */
+    uint64_t e1 = p->ldr_base + 0x100 + DAVE_LDRE_SIZE; /* ntdll */
+    uint64_t head = p->ldr_base + DAVE_LDR_MODULE_LIST_OFF;
+    uint64_t l0 = e0 + DAVE_LDRE_LINKS_OFF;
+    uint64_t l1 = e1 + DAVE_LDRE_LINKS_OFF;
+
+    memcpy(ldr + DAVE_LDR_MODULE_LIST_OFF + 0, &l0, 8);   /* Flink */
+    memcpy(ldr + DAVE_LDR_MODULE_LIST_OFF + 8, &l1, 8);   /* Blink */
+    if (c->mem.write(c->mem.user, p->ldr_base, ldr, sizeof(ldr)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    /* Los nombres, en UTF-16, detras de las dos entradas. */
+    uint64_t nm0 = p->ldr_base + 0x100 + 2 * DAVE_LDRE_SIZE;
+    uint64_t nm1 = nm0 + 0x80;
+    static const char *N0 = "C:\\daVE\\image.exe";
+    static const char *N1 = "C:\\Windows\\System32\\ntdll.dll";
+
+    struct { uint64_t at, base, links_next, links_prev, name_at; const char *name; }
+    ent[2] = {
+        { e0, p->image_base, l1, head, nm0, N0 },
+        { e1, p->ntdll_base, head, l0, nm1, N1 },
+    };
+
+    for (int i = 0; i < 2; ++i) {
+        uint8_t e[DAVE_LDRE_SIZE];
+        memset(e, 0, sizeof(e));
+        memcpy(e + DAVE_LDRE_LINKS_OFF + 0, &ent[i].links_next, 8);
+        memcpy(e + DAVE_LDRE_LINKS_OFF + 8, &ent[i].links_prev, 8);
+        memcpy(e + DAVE_LDRE_DLLBASE_OFF, &ent[i].base, 8);
+
+        size_t n = strlen(ent[i].name);
+        uint16_t blen = (uint16_t)(n * 2);
+        uint16_t bmax = (uint16_t)(n * 2 + 2);
+        /* Length en BYTES, no en caracteres · es el mismo error que costo una
+         * mutacion entera en el lado de los objetos con nombre. */
+        memcpy(e + DAVE_LDRE_FULLNAME_OFF + 0, &blen, 2);
+        memcpy(e + DAVE_LDRE_FULLNAME_OFF + 2, &bmax, 2);
+        memcpy(e + DAVE_LDRE_FULLNAME_OFF + 8, &ent[i].name_at, 8);
+        if (c->mem.write(c->mem.user, ent[i].at, e, sizeof(e)) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+
+        for (size_t k = 0; k < n; ++k) {
+            uint16_t wc = (uint16_t)(unsigned char)ent[i].name[k];
+            if (c->mem.write(c->mem.user, ent[i].name_at + k * 2, &wc, 2) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+        }
+        uint16_t z = 0;
+        if (c->mem.write(c->mem.user, ent[i].name_at + n * 2, &z, 2) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
     return DAVE_STATUS_SUCCESS;
 }
