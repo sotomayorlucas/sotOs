@@ -1427,7 +1427,17 @@ static int symlink_expand_once(lucas_state_t *st, char *path, size_t cap,
         if (path[i] != '/' && path[i] != '\0') continue;
         if (path[i] == '\0' && !follow_final) break;
 
-        char prefix[LUCAS_PATH_MAX];
+        /* Los buffers de trabajo van por la CAPACIDAD DEL LLAMADOR, no por
+         * LUCAS_PATH_MAX.  Estaban en 256 y eso truncaba el camino DENTRO del
+         * expansor: con un buffer de 8 KiB, la primera expansion devolvia un
+         * camino de 256 caracteres, las siguientes ya no encontraban enlaces y
+         * la funcion contestaba "no hay nada que expandir" en vez de llegar al
+         * tope de saltos.  Un bucle de enlaces se veia como un camino corto.
+         *
+         * Estaticos porque orch corre en un solo hilo y 24 KiB de marco no
+         * entran en sus 64 KiB de pila; no hay reentrada (lucas_follow_symlinks
+         * llama a esto en un bucle, no anidado). */
+        static char prefix[8192];
         if (i >= sizeof(prefix)) return -(int)LX_ENAMETOOLONG;
         memcpy(prefix, path, i);
         prefix[i] = '\0';
@@ -1435,7 +1445,7 @@ static int symlink_expand_once(lucas_state_t *st, char *path, size_t cap,
         if (!tgt) continue;
 
         /* Rebuild as <target, resolved against the link's directory> + <rest>. */
-        char joined[LUCAS_PATH_MAX * 2];
+        static char joined[16384];
         size_t ji = 0;
         if (tgt[0] == '/') {
             for (size_t k = 0; tgt[k] && ji < sizeof(joined) - 1; ++k) joined[ji++] = tgt[k];
@@ -1449,7 +1459,7 @@ static int symlink_expand_once(lucas_state_t *st, char *path, size_t cap,
         joined[ji] = '\0';
         if (ji >= sizeof(joined) - 1) return -(int)LX_ENAMETOOLONG;
 
-        char out[LUCAS_PATH_MAX];
+        static char out[8192];
         lucas_resolve_path(st, joined, out, sizeof(out));
         if (strlen(out) >= cap) return -(int)LX_ENAMETOOLONG;
         memcpy(path, out, strlen(out) + 1);
@@ -2501,6 +2511,54 @@ static int64_t lucas_stat_path_ex(lucas_state_t *st, const char *path_in,
 /* stat(2) · follows the final symlink.  lstat(2) is the same call with the
  * final link left intact; they used to be the same function, with a comment
  * saying "L2: no symlinks", which was true when nothing followed one. */
+/* Traer un camino del cliente y contestar el BORDE con la causa correcta.
+ *
+ * Dos cosas que hay que decidir antes de tocar el camino, y las dos son
+ * respuestas distintas a "no puedo con esto":
+ *
+ *  · UN CAMINO TRUNCADO NOMBRA OTRO ARCHIVO.  lucas_copy_cstr_from_client
+ *    corta en silencio, asi que un camino mas largo que el buffer se convertia
+ *    en un PREFIJO suyo y la llamada tenia EXITO sobre un archivo que no es el
+ *    que se pidio.  Eso es peor que cualquier errno.
+ *
+ *  · UN CAMINO DE 4 KB HECHO DE ENLACES CIRCULARES NO ES LARGO, ES CIRCULAR.
+ *    Linux cuenta ENLACES SEGUIDOS, no bytes, y llega a 40 mucho antes que a
+ *    PATH_MAX: contesta ELOOP.  ENAMETOOLONG ahi no es conservador, es una
+ *    causa equivocada — y un programa que distingue las dos (acortar el camino
+ *    vs. dejar de seguir enlaces) decide mal.
+ *
+ * El buffer de comprobacion es de 8 KiB y ESTATICO: grande porque cada
+ * expansion de "subdir" -> "../subdir" ALARGA el camino y con 4096 justos se
+ * quedaria sin lugar antes del tope de saltos; estatico porque orch corre en
+ * un solo hilo con 64 KiB de pila.
+ *
+ * Devuelve 0 si `buf` quedo con el camino completo, o un errno negativo.
+ *
+ * VIVE ACA Y NO EN stat_common PORQUE stat_common NO ES EL CAMINO REAL: musl y
+ * glibc implementan lstat() sobre newfstatat(AT_FDCWD, …, AT_SYMLINK_NOFOLLOW),
+ * asi que un chequeo puesto solo en el de stat(2) es CODIGO MUERTO.  Este
+ * archivo ya lo tenia anotado unas lineas mas abajo y aun asi lo repeti. */
+static int64_t path_in_or_error(lucas_state_t *st, uint64_t path_vaddr,
+                                char *buf, size_t cap, int follow_final)
+{
+    int slen = lucas_copy_cstr_from_client(st, path_vaddr, buf, cap);
+    if (slen < 0) return -(int64_t)LX_EFAULT;
+    if (slen < (int)cap - 1) return 0;              /* entro entero */
+
+    static char loopchk[8192];
+    int llen = lucas_copy_cstr_from_client(st, path_vaddr, loopchk,
+                                           sizeof(loopchk));
+    if (llen > 0 && llen < (int)sizeof(loopchk) - 1) {
+        int lrc = lucas_follow_symlinks(st, loopchk, sizeof(loopchk),
+                                        follow_final);
+        if (lrc == -(int)LX_ELOOP) return -(int64_t)LX_ELOOP;
+    }
+    /* Largo de verdad · el hueco de LUCAS_PATH_MAX (256) contra el PATH_MAX de
+     * Linux (4096) sigue abierto, y esta anotado en state.h.  Lo que SI esta
+     * cerrado es el borde: se contesta un error en vez de truncar. */
+    return -(int64_t)LX_ENAMETOOLONG;
+}
+
 static int64_t stat_common(lucas_state_t *st, uint64_t path_vaddr,
                            uint64_t out_statbuf, int follow_final) {
     char rawpath[LUCAS_PATH_MAX];
@@ -2521,8 +2579,11 @@ static int64_t stat_common(lucas_state_t *st, uint64_t path_vaddr,
          * DENTRO de lucas_fd_t, asi que subirlo multiplica el BSS por cada
          * descriptor de cada caja.  Hasta que eso se reestructure, la
          * respuesta correcta al borde es ENAMETOOLONG. */
-        if (slen >= (int)sizeof(rawpath) - 1)
-            return -(int64_t)LX_ENAMETOOLONG;
+        if (slen >= (int)sizeof(rawpath) - 1) {
+            int64_t e = path_in_or_error(st, path_vaddr, rawpath,
+                                         sizeof(rawpath), follow_final);
+            if (e < 0) return e;
+        }
     }
     /* Check the walk itself before trusting a result computed from a textually
      * cleaned path.  Only when the path has something the cleaning could hide:
@@ -2994,8 +3055,14 @@ int64_t lucas_sys_newfstatat(lucas_state_t *st, uint64_t dirfd, uint64_t path_va
                               uint64_t _a4, uint64_t _a5) {
     (void)_a4; (void)_a5;
     char rawpath[LUCAS_PATH_MAX];
-    if (lucas_copy_cstr_from_client(st, path_vaddr, rawpath, sizeof(rawpath)) < 0)
-        return -(int64_t)LX_EFAULT;
+    /* El borde se contesta ACA, que es donde la libc entra de verdad · ver
+     * path_in_or_error.  Antes este camino no miraba el largo en absoluto:
+     * truncaba en silencio y hacia stat sobre OTRO archivo, devolviendo 0. */
+    {
+        int64_t e = path_in_or_error(st, path_vaddr, rawpath, sizeof(rawpath),
+                                     (flags & 0x100) == 0 /*follow_final*/);
+        if (e < 0) return e;
+    }
     if ((flags & LX_AT_EMPTY_PATH) && rawpath[0] == '\0')
         return lucas_sys_fstat(st, dirfd, statbuf, 0, 0, 0, 0);
     /* The walk check belongs HERE as much as in stat(2).  Modern glibc
