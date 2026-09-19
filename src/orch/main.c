@@ -1513,6 +1513,19 @@ static void orch_handle_dave(void)
         printf("[dave] 'ransom.exe' no esta en el binstore · se salta el criterio global\n");
     }
 
+    /* ── LA INYECCION ────────────────────────────────────────────────────
+     * RWX + escribir + un hilo que arranca ahi.  La señal no necesita que el
+     * proceso sea otro: un hilo que empieza en memoria que el programa acaba
+     * de escribir esta ejecutando codigo que nadie cargo. */
+    const void *ij = NULL; unsigned long ijsz = 0; const char *ijsrc = "?";
+    if (spawn_load_elf("inject.exe", &ij, &ijsz, &ijsrc) == 0) {
+        printf("[dave] inject.exe via %s · %lu bytes\n", ijsrc, ijsz);
+        dave_run("inject.exe", ij, ijsz, 0,
+                 "INYECCION · un hilo fuera de todo modulo mapeado");
+    } else {
+        printf("[dave] 'inject.exe' no esta en el binstore · se salta la inyeccion\n");
+    }
+
     /* ── EL ORACULO SOBRE seL4 ────────────────────────────────────────────
      *
      * sync.c de la suite ntdll de Wine · 308 aserciones escritas por gente que

@@ -416,6 +416,19 @@ typedef struct lucas_lazy_region {
 #define LUCAS_ABI_LINUX  0
 #define LUCAS_ABI_NT     1
 
+/* NT · como arranca un hilo que NO reanuda al que lo creo.
+ *
+ * `lucas_thread_clone` acepta esto en vez de tener una segunda copia de si
+ * misma: el TCB, el buffer de IPC privado, el Configure y la prioridad son
+ * IDENTICOS, y lo unico que cambia son los registros iniciales.  Dos
+ * funciones se separarian, y la que se separe es la que nadie ejercita. */
+typedef struct {
+    uint64_t entry;       /* donde empieza */
+    uint64_t arg;         /* rcx · el parametro de LPTHREAD_START_ROUTINE */
+    uint64_t stack_top;   /* el TOPE · se alinea aqui dentro */
+    uint64_t gs_base;     /* su TEB · uno por hilo */
+} lucas_thread_start_t;
+
 typedef struct lucas_state {
     /* Borrowed from root's environment · NOT freed by lucas. */
     simple_t   *simple;

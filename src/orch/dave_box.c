@@ -193,6 +193,12 @@ const char *dave_box_policy_name(int which)
 #define DAVE_TEB_BASE     0x00007FFE10000000ull
 #define DAVE_PEB_BASE     0x00007FFE10002000ull
 #define DAVE_LDR_BASE     0x00007FFE10003000ull
+/* Un TEB POR HILO · el principal usa DAVE_TEB_BASE (dos paginas) y los demas
+ * salen de aqui, uno por pagina.  Van en direcciones fijas y no en el VAD
+ * porque el TEB no es memoria del programa: es memoria que el sistema le
+ * pone, y un programa que la libere por accidente se lleva su propio gs. */
+#define DAVE_TEB_POOL     0x00007FFE10010000ull
+#define DAVE_TEB_POOL_N   8
 
 /* El pool · una caja daVE ocupa ~110 KiB de estado (tabla de handles, anillo
  * de procedencia, modelo de VADs, plan de mapeo).  Hoy corre una por vez; el
@@ -218,6 +224,12 @@ typedef struct dave_box {
     dave_peb_t          peb_desc;   /* lo que se le PRESENTA · ver mas abajo */
     uint64_t            pages_committed;
     uint32_t            n_over_budget;
+    uint32_t            n_thr_stop_pending;
+    /* tid de daVE → el TCB de verdad.  Hace falta para poder PARARLO: sin
+     * esto `NtTerminateThread` solo anotaba, y un hilo que daVE cree muerto y
+     * sigue girando se lleva por delante lo que venga despues — se llevo la
+     * corrida entera del oraculo. */
+    struct { uint64_t tid; seL4_CPtr tcb; } thr[DAVE_TEB_POOL_N];
 } dave_box_t;
 
 static dave_box_t g_box_pool[DAVE_BOX_POOL];
@@ -260,6 +272,9 @@ void dave_box_reap(lucas_state_t *st)
      * antes».  Las syscalls despachadas suben con lo que se ejecuto y no con
      * lo que fallo, asi que las dos juntas si dicen algo. */
     if (!b->ctx.exit_requested)
+    if (b->ctx.n_thread_outside_module)
+        printf("[dave] INYECCION · %u hilo(s) arrancaron FUERA de todo modulo mapeado\n",
+               b->ctx.n_thread_outside_module);
         printf("[dave] la caja MURIO sin terminar · %u syscalls · "
                "%u eventos de procedencia (%llu descartados)\n",
                b->n_syscalls, b->prov.count,
@@ -374,6 +389,113 @@ static uint64_t dave_resolve_import(void *user, const char *dll,
     }
     c->bound++;
     return c->base + f.rva;
+}
+
+/* ── EL RESPALDO DE LOS HILOS ─────────────────────────────────────────────
+ *
+ * La semantica —el objeto, la suspension, la muerte y lo que arrastra— vive
+ * en dave/nt/thread.c y esta probada en el host.  Esto es la traduccion: un
+ * TCB de verdad, con su TEB y su pila.
+ *
+ * El TCB sale de `lucas_thread_clone`, que ya tiene toda la maquinaria (TCB,
+ * buffer de IPC PRIVADO —compartirlo se rompe en cuanto los dos hilos hagan
+ * IPC—, Configure con el mismo cspace y vspace, prioridad).  Se le pasa un
+ * arranque explicito en vez de escribir una segunda copia: la que se separe
+ * es la que nadie ejercita. */
+static int dave_thr_start(void *user, uint64_t tid, uint64_t entry,
+                          uint64_t param, uint64_t stack_top)
+{
+    dave_box_t *b = user;
+    if (tid == 0 || tid > DAVE_TEB_POOL_N) {
+        printf("[dave] hilo %llu · sin TEB libre (tope %d)\n",
+               (unsigned long long)tid, DAVE_TEB_POOL_N);
+        return -1;
+    }
+    uint64_t teb = DAVE_TEB_POOL + (tid - 1) * 0x1000;
+
+    /* El TEB del hilo · SU pila, SU tid, el MISMO PEB.  Se escribe con el
+     * mismo escritor que el del hilo principal — dos escritores se separan, y
+     * separarse aqui significa que un hilo nuevo tenga un TEB con campos que
+     * el principal no tiene. */
+    if (b->be.map_run(b->be.user, teb, 1,
+                      DAVE_PROT_READ | DAVE_PROT_WRITE) != 0) {
+        printf("[dave] hilo %llu · no se pudo mapear su TEB\n",
+               (unsigned long long)tid);
+        return -1;
+    }
+    /* stack_top es el TOPE; el fondo es el que reservo el modelo. */
+    dave_vm_query_t q;
+    uint64_t limit = stack_top;
+    if (dave_vm_query(&b->vm, stack_top - 8, &q) == DAVE_STATUS_SUCCESS)
+        limit = q.alloc_base;
+    if (dave_teb_write(&b->ctx, teb, b->ctx.peb_base, b->ctx.pid,
+                       (uint32_t)tid, stack_top, limit) != DAVE_STATUS_SUCCESS) {
+        printf("[dave] hilo %llu · no se pudo escribir su TEB\n",
+               (unsigned long long)tid);
+        return -1;
+    }
+
+    lucas_thread_start_t ts;
+    ts.entry = entry; ts.arg = param;
+    ts.stack_top = stack_top; ts.gs_base = teb;
+    extern int64_t lucas_thread_clone(lucas_state_t *, uint64_t, uint64_t,
+                                      uint64_t, uint64_t,
+                                      const lucas_thread_start_t *);
+    int n0 = b->st->n_threads;
+    int64_t rc = lucas_thread_clone(b->st, 0, 0, 0, 0, &ts);
+    if (rc < 0) {
+        printf("[dave] hilo %llu · lucas_thread_clone fallo (%lld)\n",
+               (unsigned long long)tid, (long long)rc);
+        return -1;
+    }
+    /* El TCB que acaba de nacer · se anota para poder pararlo despues.  Se
+     * toma del slot que el clone AGREGO y no del ultimo indice a secas: los
+     * slots se reusan, y «el ultimo» deja de ser «el nuevo» en cuanto uno
+     * muera. */
+    if (b->st->n_threads > n0) {
+        for (int i = 0; i < DAVE_TEB_POOL_N; ++i)
+            if (!b->thr[i].tid) {
+                b->thr[i].tid = tid;
+                b->thr[i].tcb = b->st->thread_list[n0].tcb;
+                break;
+            }
+    }
+    printf("[dave] hilo %llu CORRIENDO · entry=0x%llx teb=0x%llx rsp=0x%llx\n",
+           (unsigned long long)tid, (unsigned long long)entry,
+           (unsigned long long)teb, (unsigned long long)stack_top);
+    return 0;
+}
+
+static void dave_thr_stop(void *user, uint64_t tid)
+{
+    dave_box_t *b = user;
+    for (int i = 0; i < DAVE_TEB_POOL_N; ++i) {
+        if (b->thr[i].tid != tid) continue;
+        /* SE PARA DE VERDAD.
+         *
+         * La primera version solo lo ANOTABA, y el comentario decia que un
+         * hilo que daVE cree parado y sigue corriendo es peor que uno que
+         * nunca arranco.  Lo fue: el hilo de inject.exe termino su
+         * NtTerminateThread, volvio al `jmp $` que tenia detras, y siguio
+         * girando — la caja no se murio nunca y la corrida del oraculo que
+         * venia despues no llego a empezar.  El sintoma («info.c: 0
+         * syscalls») no menciona hilos por ningun lado.
+         *
+         * Suspend y no Delete: el TCB se devuelve en el teardown de la caja,
+         * que es el unico sitio por donde pasa toda la destruccion.  Borrarlo
+         * aqui dejaria a lucas_state con un thread_list apuntando a un cap
+         * que ya no existe. */
+        int err = seL4_TCB_Suspend(b->thr[i].tcb);
+        if (err)
+            printf("[dave] hilo %llu · TCB_Suspend fallo (%d)\n",
+                   (unsigned long long)tid, err);
+        b->thr[i].tid = 0;
+        b->n_thr_stop_pending++;
+        printf("[dave] hilo %llu · PARADO\n", (unsigned long long)tid);
+        return;
+    }
+    printf("[dave] hilo %llu · parada sobre un hilo que no esta\n",
+           (unsigned long long)tid);
 }
 
 /* ── el respaldo de la memoria virtual ────────────────────────────────────
@@ -753,6 +875,9 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.vmback.sec_unmap = dave_sec_unmap;
     b->ctx.vmback.sec_free  = dave_sec_free;
     b->ctx.vmback.user     = b;
+    b->ctx.thrback.start   = dave_thr_start;
+    b->ctx.thrback.stop    = dave_thr_stop;
+    b->ctx.thrback.user    = b;
     b->ctx.pid    = (uint32_t)st->synthetic_pid;
     b->ctx.tid    = (uint32_t)st->synthetic_pid;
     b->ctx.self_process_id = 0x9000 + (uint64_t)st->slot_index;

@@ -653,7 +653,8 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
  * Returns the new synthetic_tid on success, or -errno on failure. */
 int64_t lucas_thread_clone(lucas_state_t *st,
                            uint64_t newsp, uint64_t tls,
-                           uint64_t flags, uint64_t ctid) {
+                           uint64_t flags, uint64_t ctid,
+                           const lucas_thread_start_t *start) {
     /* PR 13 · the helper now receives ctid (child_tid_ptr from
      * lucas_sys_clone) so the procd OP_CLONE announce carries the
      * authoritative kernel-side address.  thread_list[slot].clear_tid_ptr
@@ -781,13 +782,39 @@ int64_t lucas_thread_clone(lucas_state_t *st,
         return -(int64_t)5;
     }
 
-    /* The new thread runs the caller's post-syscall code path with
-     * rax = 0 (clone returns 0 in the child) and rsp = newsp. */
-    p_regs.rax = 0;
-    p_regs.rip = p_regs.rip + 2;   /* skip `syscall` */
-    p_regs.rcx = p_regs.rip;
-    p_regs.r11 = p_regs.rflags;
-    if (newsp) p_regs.rsp = (seL4_Word)newsp;
+    if (start) {
+        /* NT · the thread does NOT resume the caller's code path.  It starts
+         * at an address the program chose, with its own stack and its own
+         * TEB — which is what NtCreateThreadEx means and what Linux clone
+         * never needs.  Everything above (TCB, private IPC buffer, Configure,
+         * priority) is identical, which is why this is a parameter and not a
+         * second function: two of these would drift, and the half that drifts
+         * is the one nobody exercises.
+         *
+         * rcx/rdx follow the ms_abi: NT's RtlUserThreadStart receives the
+         * start address in rcx and the parameter in rdx.  daVE jumps straight
+         * to the start address, so rcx IS the parameter — matching what a
+         * LPTHREAD_START_ROUTINE expects.
+         *
+         * rsp is aligned to 16 and then pushed down by 8, so that rsp+8 is a
+         * multiple of 16 at the callee's first instruction — as if a `call`
+         * had pushed a return address.  Get this wrong and nothing fails in
+         * the prologue: it fails at the first SSE instruction, far away. */
+        memset(&p_regs, 0, sizeof(p_regs));
+        p_regs.rip = (seL4_Word)start->entry;
+        p_regs.rcx = (seL4_Word)start->arg;
+        p_regs.rsp = (seL4_Word)((start->stack_top & ~(uint64_t)0xF) - 8);
+        p_regs.gs_base = (seL4_Word)start->gs_base;
+        p_regs.rflags = 0x202;
+    } else {
+        /* The new thread runs the caller's post-syscall code path with
+         * rax = 0 (clone returns 0 in the child) and rsp = newsp. */
+        p_regs.rax = 0;
+        p_regs.rip = p_regs.rip + 2;   /* skip `syscall` */
+        p_regs.rcx = p_regs.rip;
+        p_regs.r11 = p_regs.rflags;
+        if (newsp) p_regs.rsp = (seL4_Word)newsp;
+    }
 
 #ifdef LUCAS_TRACE_L2_WR
     printf("[l:wr-threading:233] tcb=%lu rax=0x%lx rip=0x%lx (clone child)\n",

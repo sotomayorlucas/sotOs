@@ -864,8 +864,11 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
                        below; the thread path doesn't write back. */
         extern int64_t lucas_thread_clone(lucas_state_t *, uint64_t newsp,
                                           uint64_t tls, uint64_t flags,
-                                          uint64_t ctid);
-        return lucas_thread_clone(st, newsp, tls, flags, ctid);
+                                          uint64_t ctid,
+                                          const lucas_thread_start_t *);
+        /* NULL = semantica de clone · el hilo reanuda el camino del que llamo.
+         * El parametro lo usa daVE, que arranca en una direccion elegida. */
+        return lucas_thread_clone(st, newsp, tls, flags, ctid, NULL);
     }
 
     if (is_vfork) {

@@ -148,6 +148,25 @@ case "$r3" in *EVASION*) echo "PASS · bajo HONEY vuelve a EVADIR · la rama de 
   && echo "PASS · la IAT se resolvio en los dos binarios del oraculo" \
   || { echo "FAIL · la IAT no se resolvio"; fail=1; }
 
+# ── LA INYECCION ────────────────────────────────────────────────────────────
+#
+# RWX + escribir + un hilo que arranca ahi.  La señal no necesita que el
+# proceso sea otro: un hilo que empieza en memoria que el programa acaba de
+# escribir esta ejecutando codigo que NADIE cargo.
+[ "$(g 'hilo 1 CORRIENDO')" -ge 1 ] \
+  && echo "PASS · el hilo CORRIO de verdad · TCB propio, TEB propio" \
+  || { echo "FAIL · el hilo no llego a correr"; fail=1; }
+
+[ "$(g 'INYECCION · 1 hilo(s) arrancaron FUERA de todo modulo mapeado')" -ge 1 ] \
+  && echo "PASS · Y SE DETECTO · un hilo fuera de todo modulo mapeado" \
+  || { echo "FAIL · la señal de inyeccion no se disparo"; fail=1; }
+
+# Y se PARA · un hilo que daVE cree muerto y sigue girando se lleva por
+# delante lo que venga despues.  Se llevo la corrida entera del oraculo una vez.
+[ "$(g 'hilo 1 · PARADO')" -ge 1 ] \
+  && echo "PASS · y NtTerminateThread paro el TCB de verdad" \
+  || { echo "FAIL · el hilo no se paro"; fail=1; }
+
 # ── LA PERSISTENCIA · la otra mitad del acto ─────────────────────────────────
 #
 # Cifrar es el ruido; volver despues del reinicio es el negocio.  Una muestra
@@ -191,20 +210,35 @@ ntcheck() {
 # syscalls que la caja llego a despachar, y las cuenta daVE al reapearla.
 ntreach() {
     local f="$1" min="$2"
-    local n; n="$(LC_ALL=C grep -a "ntdll_$f.exe-syscalls=" "$SLOG" | tail -1 | sed 's/.*=//')"
+    # LA LINEA MAS ALTA QUE LA CORRIDA REPORTO, y no las syscalls despachadas.
+    #
+    # Las syscalls fueron el segundo intento y tambien tenian dos
+    # significados, solo que al reves: BAJARON de 3577 a 3568 cuando el TEB
+    # empezo a llevar StackBase/StackLimit, porque tres aserciones dejaron de
+    # fallar y el test dejo de dar vueltas.  Menos trabajo es MEJOR, asi que
+    # un piso sobre ese numero convierte un arreglo en una alarma.
+    #
+    # La linea maxima fue el PRIMER intento y la descarte porque a mitad de
+    # archivo no distingue —el orden de las funciones de prueba no es el de
+    # las lineas—.  Pero la corrida llega ya al final del archivo, y ahi la
+    # pregunta es «¿llego hasta el final?», que es exactamente lo que esta
+    # linea mide.  El numero de syscalls se sigue imprimiendo, como dato.
+    local n; n="$(LC_ALL=C grep -aoE "$f\\.c:[0-9]+" "$SLOG" | sed 's/.*://' \
+                  | sort -n | tail -1)"
     n="${n:-0}"
+    local sc; sc="$(LC_ALL=C grep -a "ntdll_$f.exe-syscalls=" "$SLOG" | tail -1 | sed 's/.*=//')"
     if [ "$n" -ge "$min" ]; then
-        echo "PASS · $f.c · la caja despacho $n syscalls (piso $min)"
+        echo "PASS · $f.c · llego a la linea $n (piso $min) · ${sc:-?} syscalls"
     else
-        echo "FAIL · $f.c · solo $n syscalls, menos que el piso $min · la corrida se murio antes que la vez pasada"
+        echo "FAIL · $f.c · solo llego a la linea $n, menos que el piso $min · la corrida se murio antes"
         fail=1
     fi
 }
 
 ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-25}"
 ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-21}"
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-499}"
-ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-3577}"
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-497}"
+ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \
   && echo "PASS · virtual.c e info.c tambien corrieron · 4550 aserciones mas" \
