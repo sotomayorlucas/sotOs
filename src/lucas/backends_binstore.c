@@ -24,9 +24,13 @@ static int binstore_lazy_init(void)
 
     /* Header lives at SOTFS_BINSTORE_HEADER_OFFSET · read enough sectors to
      * cover sizeof(header), then memcpy. */
-    _Static_assert(sizeof(sotfs_binstore_header_t) <= 16u * 512u,
+    /* 32 sectores · el limite de entradas subio a 128 cuando entraron los
+     * binarios del oraculo de daVE, y la cabecera dejo de caber en 16.  El
+     * buffer y la asercion se mueven JUNTOS a proposito: son dos registros
+     * del mismo hecho, y separarlos hace que se lea media cabecera. */
+    _Static_assert(sizeof(sotfs_binstore_header_t) <= 32u * 512u,
                    "binstore header must fit in the sectors we read");
-    uint8_t buf[16u * 512u];
+    uint8_t buf[32u * 512u];
     uint64_t base_sector = (uint64_t)SOTFS_BINSTORE_HEADER_OFFSET / 512u;
     size_t   nsect = (sizeof(sotfs_binstore_header_t) + 511u) / 512u;
     for (size_t s = 0; s < nsect; ++s) {

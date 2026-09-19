@@ -20,7 +20,7 @@ for t in build/images/kernel-x86_64-pc99 build/images/sotfs.img \
 
 rm -f "$SLOG" "$FIFO"; mkfifo "$FIFO"; : > "$SLOG"
 echo "[dave-gate] arrancando headless…"
-timeout 240 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
+timeout 420 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
   -kernel build/images/kernel-x86_64-pc99 \
   -initrd build/images/sotOs-root-image-x86_64-pc99 \
   -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 \
@@ -32,7 +32,7 @@ exec 3> "$FIFO"
 trap 'exec 3>&- 2>/dev/null; kill $QPID 2>/dev/null; rm -f "$FIFO"' EXIT
 
 # `dave` es el PRIMER comando del guion de arranque · no hay que tipear nada.
-for i in $(seq 1 180); do
+for i in $(seq 1 360); do
   LC_ALL=C grep -qa '\[dave\] handler DONE' "$SLOG" && break; sleep 1; done
 sleep 2; kill $QPID 2>/dev/null; wait $QPID 2>/dev/null || true
 
@@ -273,6 +273,10 @@ ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-100}"
 ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-21}"
 ntcheck reg     "${DAVE_NTDLL_MAX_REG:-25}"
 ntfloor reg     "${DAVE_NTDLL_MIN_REG:-190}"
+ntcheck error   "${DAVE_NTDLL_MAX_ERROR:-524}"
+ntfloor error   "${DAVE_NTDLL_MIN_ERROR:-2500}"
+ntcheck large_int "${DAVE_NTDLL_MAX_LI:-38}"
+ntfloor large_int "${DAVE_NTDLL_MIN_LI:-260}"
 ntcheck info    "${DAVE_NTDLL_MAX_INFO:-499}"
 ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
 

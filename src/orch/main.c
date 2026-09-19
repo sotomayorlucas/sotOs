@@ -1545,6 +1545,14 @@ static void orch_handle_dave(void)
                  "ORACULO · info.c · Query*Information");
     }
 
+    { const void *e2 = NULL; unsigned long e2sz = 0; const char *e2src = "?";
+      if (spawn_load_elf("ntdll_error.exe", &e2, &e2sz, &e2src) == 0)
+          dave_run("ntdll_error.exe", e2, e2sz, 0,
+                   "ORACULO · error.c · NTSTATUS → error Win32");
+      if (spawn_load_elf("ntdll_large_int.exe", &e2, &e2sz, &e2src) == 0)
+          dave_run("ntdll_large_int.exe", e2, e2sz, 0,
+                   "ORACULO · large_int.c · enteros grandes"); }
+
     /* ── LA INYECCION ────────────────────────────────────────────────────
      * RWX + escribir + un hilo que arranca ahi.  La señal no necesita que el
      * proceso sea otro: un hilo que empieza en memoria que el programa acaba

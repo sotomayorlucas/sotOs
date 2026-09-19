@@ -409,3 +409,122 @@ DN_EXPORT NTSTATUS RtlQueryRegistryValues(u32 rel, const u16 *path,
 DN_EXPORT NTSTATUS RtlpNtQueryValueKey(void *key, u32 *type, void *data,
                                        u32 *len, void *unused)
 { (void)key; (void)type; (void)data; (void)len; (void)unused; return (NTSTATUS)0xC0000002; }
+
+/* ── NTSTATUS → codigo de error Win32 ─────────────────────────────────────
+ *
+ * El mapa real tiene miles de entradas y vive en una tabla comprimida dentro
+ * de ntdll.  Aqui estan las que un binario se encuentra de verdad, y las
+ * demas caen en un DEFECTO que NO es cero.
+ *
+ * El defecto importa: `RtlNtStatusToDosError` devolviendo 0 significa
+ * ERROR_SUCCESS, o sea que un fallo se convierte en un exito.  Un programa
+ * que mira GetLastError despues de una llamada fallida seguiria como si nada.
+ * Windows usa ERROR_MR_MID_NOT_FOUND (317) para lo que no sabe traducir, y
+ * eso es lo que se devuelve: un error, y ademas uno que se reconoce.
+ *
+ * Los pares estan comprobados contra shared/ntstatus.h y winerror.h de este
+ * disco · ver tools/dave-argc-check.py, que ya verifica los NTSTATUS. */
+#define ERROR_MR_MID_NOT_FOUND 317
+
+DN_EXPORT u32 RtlNtStatusToDosError(NTSTATUS st)
+{
+    static const struct { u32 nt, dos; } M[] = {
+        { 0x00000000u,   0u },   /* SUCCESS            → ERROR_SUCCESS       */
+        { 0x00000103u, 997u },   /* PENDING            → IO_PENDING         */
+        { 0x40000000u,   0u },   /* OBJECT_NAME_EXISTS → SUCCESS (es exito)  */
+        { 0x80000005u, 234u },   /* BUFFER_OVERFLOW    → MORE_DATA          */
+        { 0x8000001Au, 259u },   /* NO_MORE_ENTRIES    → NO_MORE_ITEMS      */
+        { 0xC0000001u, 31u  },   /* UNSUCCESSFUL       → GEN_FAILURE        */
+        { 0xC0000002u, 1u   },   /* NOT_IMPLEMENTED    → INVALID_FUNCTION   */
+        { 0xC0000005u, 998u },   /* ACCESS_VIOLATION   → NOACCESS           */
+        { 0xC0000008u, 6u   },   /* INVALID_HANDLE     → INVALID_HANDLE     */
+        { 0xC000000Du, 87u  },   /* INVALID_PARAMETER  → INVALID_PARAMETER  */
+        { 0xC000000Fu, 2u   },   /* NO_SUCH_FILE       → FILE_NOT_FOUND     */
+        { 0xC0000017u, 8u   },   /* NO_MEMORY          → NOT_ENOUGH_MEMORY  */
+        { 0xC0000022u, 5u   },   /* ACCESS_DENIED      → ACCESS_DENIED      */
+        { 0xC0000023u, 122u },   /* BUFFER_TOO_SMALL   → INSUFFICIENT_BUFFER*/
+        { 0xC0000034u, 2u   },   /* OBJECT_NAME_NOT_FOUND → FILE_NOT_FOUND  */
+        { 0xC0000035u, 183u },   /* OBJECT_NAME_COLLISION → ALREADY_EXISTS  */
+        { 0xC000003Au, 3u   },   /* OBJECT_PATH_NOT_FOUND → PATH_NOT_FOUND  */
+        { 0xC0000043u, 32u  },   /* SHARING_VIOLATION  → SHARING_VIOLATION  */
+        { 0xC000009Au, 1450u},   /* INSUFFICIENT_RESOURCES → NO_SYSTEM_RES  */
+        { 0xC0000121u, 1010u},   /* CANNOT_DELETE      → BADKEY(registro)   */
+        { 0xC0000225u, 1168u},   /* NOT_FOUND          → NOT_FOUND          */
+    };
+    u32 s = (u32)st;
+    for (u64 i = 0; i < sizeof(M) / sizeof(M[0]); ++i)
+        if (M[i].nt == s) return M[i].dos;
+    return ERROR_MR_MID_NOT_FOUND;
+}
+
+/* ── ENTEROS GRANDES ──────────────────────────────────────────────────────
+ *
+ * `RtlLargeIntegerToChar` escribe un s64 en la base pedida.  Dos cosas que
+ * parecen detalles y no lo son:
+ *
+ *   · la base 0 significa 10 · no «base cero», que no existe;
+ *   · `len` es el tamaño del buffer INCLUYENDO el NUL, y si no cabe NO se
+ *     escribe nada.  Escribir lo que quepa deja un numero TRUNCADO, que es
+ *     un numero distinto y perfectamente plausible — el peor error posible
+ *     en una conversion. */
+static u32 dn_u64_to_str(u64 v, u32 base, char *tmp)
+{
+    static const char D[] = "0123456789abcdef";
+    u32 n = 0;
+    if (!v) { tmp[n++] = '0'; }
+    while (v) { tmp[n++] = D[v % base]; v /= base; }
+    return n;
+}
+
+DN_EXPORT NTSTATUS RtlLargeIntegerToChar(const s64 *val, u32 base,
+                                         u32 len, char *out)
+{
+    if (!val || !out) return STATUS_INVALID_PARAMETER;
+    if (!base) base = 10;
+    if (base != 2 && base != 8 && base != 10 && base != 16)
+        return STATUS_INVALID_PARAMETER;
+
+    char tmp[80];
+    u64 v = (u64)*val;
+    /* En base 10 el valor se trata como SIN signo · es lo que hace NT, y
+     * tratarlo con signo convierte un valor alto en uno negativo. */
+    u32 n = dn_u64_to_str(v, base, tmp);
+    if (n + 1 > len) return STATUS_BUFFER_TOO_SMALL;
+    for (u32 i = 0; i < n; ++i) out[i] = tmp[n - 1 - i];
+    out[n] = 0;
+    return STATUS_SUCCESS;
+}
+
+DN_EXPORT NTSTATUS RtlInt64ToUnicodeString(u64 val, u32 base,
+                                           UNICODE_STRING *str)
+{
+    if (!str) return STATUS_INVALID_PARAMETER;
+    if (!base) base = 10;
+    if (base != 2 && base != 8 && base != 10 && base != 16)
+        return STATUS_INVALID_PARAMETER;
+    char tmp[80];
+    u32 n = dn_u64_to_str(val, base, tmp);
+    /* MaximumLength en BYTES, y hace falta sitio para el NUL · el mismo
+     * criterio que arriba: si no cabe entero, no se escribe nada. */
+    if ((n + 1) * 2 > str->MaximumLength) return STATUS_BUFFER_TOO_SMALL;
+    for (u32 i = 0; i < n; ++i) str->Buffer[i] = (u8)tmp[n - 1 - i];
+    str->Buffer[n] = 0;
+    str->Length = (u16)(n * 2);
+    return STATUS_SUCCESS;
+}
+
+/* La division magica de NT · (dividend * magic) >> (64 + shift), con signo.
+ *
+ * Es la operacion que usa el compilador para dividir por una constante, y
+ * ntdll la exporta porque el kernel la necesita.  La parte que hay que hacer
+ * bien es la multiplicacion de 128 bits: `__int128` del compilador lo hace,
+ * y hacerlo a mano con dos mitades es donde se pierde el acarreo. */
+DN_EXPORT s64 RtlExtendedMagicDivide(s64 dividend, s64 magic, u8 shift)
+{
+    int neg = 0;
+    u64 d = (u64)dividend;
+    if (dividend < 0) { neg = 1; d = (u64)(-dividend); }
+    unsigned __int128 p = (unsigned __int128)d * (unsigned __int128)(u64)magic;
+    u64 q = (u64)(p >> (64 + shift));
+    return neg ? -(s64)q : (s64)q;
+}

@@ -767,3 +767,54 @@ instrumento tiene el mismo defecto que persigo.
 
 Y lo que se abre: `error.c`, `large_int.c`, `rtlstr.c` y `string.c` esperan las
 mismas `Rtl*`, y ahora agregarlas es escribir C.
+
+---
+
+## Décima tanda · se cobra el ntdll compilado · SEIS archivos del oráculo
+
+| archivo | aserciones rojas | syscalls | estado antes |
+|---|---|---|---|
+| `sync.c` | 25 | 184 | ya corría |
+| `virtual.c` | 12 | 130 | ya corría |
+| `info.c` | 499 | 3577 | ya corría |
+| `reg.c` | **25** | 203 | 0 aserciones |
+| `error.c` | **524** | 2627 | no corría |
+| `large_int.c` | **38** | 278 | no corría |
+
+Tres archivos nuevos y **587 hallazgos** que antes no existían, y el trabajo fue
+escribir C: `RtlNtStatusToDosError` con la tabla de pares que un binario se
+encuentra de verdad, y las conversiones de enteros grandes. Eso es exactamente lo
+que la tanda anterior compró.
+
+`error.c` ejecuta **1448 pruebas**. Las 524 rojas son casi todas pares que la
+tabla no tiene, y el defecto por omisión importa: devolver 0 significaría
+`ERROR_SUCCESS`, o sea convertir un fallo en un éxito. Windows usa
+`ERROR_MR_MID_NOT_FOUND` (317) para lo que no sabe traducir, y eso devuelve daVE
+— un error, y además uno reconocible.
+
+### Y dos defectos de contención, del mismo tipo
+
+**El arnés se colgaba en vez de morirse.** `mainCRTStartup` terminaba con
+`NtTerminateProcess(...); for(;;) {}`. Si esa llamada *vuelve*, algo está mal — y
+girar para siempre es la peor respuesta posible: orch no tiene temporizador con
+que desalojar una caja que no faultea, así que la corrida entera se quedaba ahí.
+`error.c` ejecutó sus 1448 pruebas, imprimió su resumen, y se colgó; el síntoma
+era un timeout de QEMU, que no menciona ni la caja ni el binario.
+
+Ahora provoca un fault a propósito. La caja muere, orch la reapea, la corrida
+sigue. Es código del arnés: no decide ningún resultado, sólo decide *cómo* fallar.
+
+**Y el gate mataba QEMU a los 240 s**, que alcanzaba para tres binarios de
+oráculo y no para seis. Ese no era un defecto de daVE sino del banco de pruebas,
+y confundirlos cuesta una tarde.
+
+### Un duplicado que cazó el propio test
+
+`RtlNtStatusToDosError` estaba en la lista de «no implementadas» y al compilarla
+quedó **también** en el blob: dos entradas con el mismo nombre, una apuntando al
+stub que dice que no y otra a la función de verdad. Cuál gana depende del orden,
+o sea de nada.
+
+Lo cazó la aserción del orden alfabético —dos iguales no son «estrictamente
+creciente»— pero eso sólo si alguien la corre. Ahora el constructor se niega a
+emitir un módulo con nombres repetidos, que es más barato y llega antes.

@@ -18,7 +18,7 @@ DATA_OFFSET=$((BIN_OFFSET + 8192))    # SOTFS_BINSTORE_DATA_OFFSET (4 KiB-aligne
 REGION_END=$((96 * 1024 * 1024))      # SOTFS_SYSROOT_OFFSET · binstore must end before this (72->76 · A5 +4 -> 84 · install-arc P0.1 dpkg +8 · 88 -> 96 · apt arc P0)
                                       # (round-11 fix: chocodoom overran 60 MiB into the
                                       # sysroot region → its tail got overwritten with mtio.h)
-MAX_ENTRIES=96                        # MUST match SOTFS_BINSTORE_MAX_ENTRIES (include/sotfs/binstore.h)
+MAX_ENTRIES=128                       # MUST match SOTFS_BINSTORE_MAX_ENTRIES (include/sotfs/binstore.h)
                                       # + the python header loop below.  48→51 for the install-arc
                                       # P0.1 dpkg toolchain (dpkg/dpkg-deb/dpkg-split/tar/xz/gzip/zstd).
                                       # header = 16 + 51*80 = 4096 B == the 4 KiB region (HARD ceiling;

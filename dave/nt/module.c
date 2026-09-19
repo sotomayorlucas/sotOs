@@ -203,7 +203,6 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
      * Cada nombre esta COMPROBADO contra la tabla de exportaciones del ntdll
      * real de este disco, no escrito de memoria. */
     static const char *const NOT_IMPL_EXPORTS[] = {
-        "RtlNtStatusToDosError",
         "LdrProcessRelocationBlock",
         "DbgUiConvertStateChangeStructure",
         "DbgUiGetThreadDebugObject",
@@ -325,6 +324,20 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
         names[n + n_native + n_notimpl + n_blob + i] = ALIAS[i].name;
         rvas[n + n_native + n_notimpl + n_blob + i]  = text_rva + k * DAVE_MODULE_STUB_SIZE;
     }
+    /* NINGUN NOMBRE DOS VECES.
+     *
+     * Paso: `RtlNtStatusToDosError` estaba en la lista de «no implementadas»
+     * y al COMPILARLA quedo tambien en el blob — dos entradas con el mismo
+     * nombre, una apuntando al stub que dice que no y otra a la funcion de
+     * verdad.  Cual gana depende del orden, o sea de nada.
+     *
+     * Lo cazo el test del orden alfabetico (dos iguales no son «estrictamente
+     * creciente»), pero eso solo si alguien lo corre.  Que el constructor se
+     * niegue es mas barato y llega antes. */
+    for (uint32_t i = 0; i < total; ++i)
+        for (uint32_t j = i + 1; j < total; ++j)
+            if (!strcmp(names[i], names[j])) return -9;
+
     for (uint32_t i = 1; i < total; ++i) {
         const char *kn = names[i]; uint32_t kr = rvas[i];
         int j = (int)i - 1;

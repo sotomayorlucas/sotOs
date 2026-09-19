@@ -21,7 +21,7 @@
 
 #define SOTFS_BINSTORE_MAGIC       0x4e494253u  /* "SBIN" on disk (bytes 53 42 49 4e) */
 #define SOTFS_BINSTORE_VERSION     1u
-#define SOTFS_BINSTORE_MAX_ENTRIES 96  /* 32->48->51->64->96 · the header region grew
+#define SOTFS_BINSTORE_MAX_ENTRIES 128 /* 32->48->51->64->96->128 · the header region grew
                                         * 4 KiB->8 KiB (egress P2 openssl was the 52nd
                                         * binary · 51 was the 4 KiB ceiling).  header =
                                         * 16 + 96*80 = 7696 B, STILL fits the 8 KiB region

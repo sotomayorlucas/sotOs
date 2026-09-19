@@ -170,7 +170,7 @@ log "salida en $OUT/"
 # que pueden correr sobre daVE, y pisar la copia con un .exe que importa
 # kernel32 dejaria la imagen con un binario que no arranca.
 if [ -n "$FREE" ] && [ "$bad" -eq 0 ]; then
-    for t in sync virtual info reg; do
+    for t in sync virtual info reg error large_int; do
         [ -f "$OUT/$t.exe" ] || continue
         if ! cmp -s "$OUT/$t.exe" "$HERE/../dave-pe/ntdll_$t.exe"; then
             cp "$OUT/$t.exe" "$HERE/../dave-pe/ntdll_$t.exe"

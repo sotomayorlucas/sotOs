@@ -503,8 +503,26 @@ static void *WINAPI ds_HeapReAlloc(HANDLE h, DWORD fl, void *p, SIZE_T n)
 { void *q = ds_HeapAlloc(h, fl, n); if (q && p) memcpy(q, p, n); return q; }
 
 static BOOL WINAPI ds_CloseHandle(HANDLE h) { return NtClose(h) == DS_SUCCESS; }
+/* SI NtTerminateProcess VUELVE, ALGO ESTA MAL · y colgarse es la peor
+ * respuesta posible.
+ *
+ * El `for(;;)` que habia aqui hacia exactamente eso, y costo caro: error.c
+ * ejecuto sus 1448 pruebas, imprimio su resumen, y despues giro para siempre.
+ * orch no tiene temporizador con que desalojar una caja que no faultea, asi
+ * que la corrida entera se quedo ahi y todo lo que venia detras no se midio.
+ * El sintoma era un timeout de QEMU, que no menciona ni la caja ni el
+ * binario.
+ *
+ * Ahora se provoca un fault a proposito.  La caja MUERE, orch la reapea y la
+ * corrida sigue.  Es codigo del ARNES, no del sistema bajo prueba: no decide
+ * ningun resultado, solo decide como fallar. */
+static void ds_die_loudly(void)
+{
+    *(volatile int *)0 = 0xDEAD;
+}
+
 static void WINAPI ds_ExitProcess(UINT c)
-{ NtTerminateProcess(CURRENT_PROCESS, (LONG)c); for (;;) { } }
+{ NtTerminateProcess(CURRENT_PROCESS, (LONG)c); ds_die_loudly(); }
 
 static DWORD WINAPI ds_GetTickCount(void)
 {
@@ -666,7 +684,7 @@ void mainCRTStartup(void)
     static char *argv[2] = { arg0, 0 };
     int rc = main(1, argv);
     NtTerminateProcess(CURRENT_PROCESS, rc);
-    for (;;) { }
+    ds_die_loudly();   /* ver el comentario de ds_ExitProcess */
 }
 
 /* ══ segunda tanda · lo que piden virtual.c, error.c y large_int.c ═════════
