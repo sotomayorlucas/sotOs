@@ -4048,3 +4048,65 @@ que hacer entrar fusionando dos tablas— habría entrado igual sin apretar nada
 Vale decir cuál fue el error de método: **tres veces cambié constantes
 (morecore 1→2→4→8 MiB) antes de leer la función que abortaba.** El número que
 importaba no era el tamaño de nada; era el `if` de la primera línea.
+
+
+---
+
+## fr54 · 593 de 624 · con el muro levantado
+
+| corrida | comparables | coinciden | divergen |
+|---|---|---|---|
+| fr44 (inicio de la sesión) | 625 | 500 | 115 |
+| fr53 | 624 | 590 | 34 |
+| **fr54** | **624** | **593** | **31** |
+
+`capinv`: cero violaciones. Smoke 41/12, diff vacío.
+
+### La cadena de `DupTest.Rlimit` · cada arreglo destapó el siguiente
+
+Tres defectos encadenados, y ninguno era visible desde el anterior:
+
+1. `dup3(fd, 101)` no fallaba con `RLIMIT_NOFILE=101` → **`dup2`/`dup3` no
+   miraban el límite**, solo el techo de la tabla. Son el único camino que
+   puede saltárselo, porque el número de fd se elige a mano.
+2. Arreglado eso, seguía sin fallar → **`prlimit64` no aceptaba
+   `RLIMIT_NOFILE`**, y musl implementa `setrlimit()` *sobre* `prlimit64`.
+   Estaba cableado solo en `lucas_sys_setrlimit`: dos puertas a un solo hecho,
+   una sin conectar.
+3. Arreglado eso, el test avanzó hasta otra aserción → **`alloc_fd` devolvía
+   descriptores al azar**.
+
+### El descriptor libre más bajo · una decisión de diseño revertida
+
+`alloc_fd` elegía un slot al azar con este argumento en el código:
+
+> `OBSD-ε RANDOM-FD · Defeats emulator-fingerprinting via sequential fd pattern`
+
+El argumento está dado vuelta, y de las dos maneras:
+
+- Linux entrega **siempre el descriptor libre más bajo**, y eso no es un
+  detalle de implementación sino una **garantía de `open(2)`** sobre la que hay
+  software escrito. `close(0); open(...)` para poner un archivo en la entrada
+  estándar es el idioma clásico; la redirección del shell es lo mismo. Con
+  números al azar eso deja de funcionar **en silencio**.
+- Y como huella es al revés de lo que dice el comentario: el sistema que
+  devuelve descriptores salteados **es el raro**. Abrir dos archivos y comparar
+  si los números son consecutivos es una línea de código.
+
+Medido: con el azar, un `open` temprano se llevaba el 104 y el `dup` siguiente
+contestaba 3. Smoke 41/12 con diff vacío después del cambio.
+
+### `readv` valida el arreglo entero antes de mover un byte
+
+Como `import_iovec`. Validar sobre la marcha no es lo mismo: `readv` sobre un
+pipe **consume** los datos, y si el tercer iovec es inválido después de haber
+leído dos, esos bytes ya no están en ningún lado. El test lo mide con un iovec
+de largo **cero** y base `~0` — cero bytes que mover y aun así EFAULT, porque
+lo que falla es el rango, no la copia.
+
+### El gate ya no pide 4 GB fijos
+
+Dos corridas completas murieron por **OOM del host** sin llegar al caso 25 (el
+escritorio tenía ~2,5 GB tomados). Eso no es una medición, es la máquina.
+`SOTOS_ORACLE_MEM` lo hace configurable, default 4096 sin cambios. Medido: con
+2560 MiB el arranque no llega al shell interactivo; con 3072 sí.
