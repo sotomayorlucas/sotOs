@@ -1,0 +1,96 @@
+diff --git a/include/arch/x86/arch/64/mode/object/structures.bf b/include/arch/x86/arch/64/mode/object/structures.bf
+index d24a7d0..cbb1a3f 100644
+--- a/include/arch/x86/arch/64/mode/object/structures.bf
++++ b/include/arch/x86/arch/64/mode/object/structures.bf
+@@ -264,8 +264,18 @@ block VMFault {
+ 
+ -- VM attributes
+ 
++-- PARCHE sotOs · NO BORRAR AL ACTUALIZAR EL KERNEL
++--
++-- x86XDBit · el bit NX (execute-disable) de la PTE.  seL4 en x86_64 lo escribia
++-- como CONSTANTE CERO en makeUserPTE, asi que TODA pagina de usuario era
++-- ejecutable: un W^X que no existia.  El puerto ARM si expone ExecuteNever
++-- (seL4_ARM_ExecuteNever), o sea que la carencia es del puerto x86, no del
++-- modelo.  Se toma uno de los 61 bits de padding; el valor de usuario es 8, que
++-- estaba libre en seL4_X86_VMAttributes.  Default sigue siendo 0 = ejecutable,
++-- asi que ningun mapeo existente cambia de comportamiento.
+ block vm_attributes {
+-    padding         61
++    padding         60
++    field x86XDBit  1
+     field x86PATBit 1
+     field x86PCDBit 1
+     field x86PWTBit 1
+diff --git a/libsel4/arch_include/x86/sel4/arch/types.h b/libsel4/arch_include/x86/sel4/arch/types.h
+index c8e2de6..83932ed 100644
+--- a/libsel4/arch_include/x86/sel4/arch/types.h
++++ b/libsel4/arch_include/x86/sel4/arch/types.h
+@@ -34,6 +34,13 @@ typedef enum {
+     seL4_X86_CacheDisabled = 2,
+     seL4_X86_Uncacheable = 3,
+     seL4_X86_WriteCombining = 4,
++    /* PARCHE sotOs · NO BORRAR AL ACTUALIZAR EL KERNEL.
++     * ExecuteNever · el bit NX de la PTE.  Es ORTOGONAL a los atributos de
++     * cache de arriba (que son un valor de 3 bits), asi que se combina con OR:
++     *   seL4_X86_Default_VMAttributes | seL4_X86_ExecuteNever
++     * El puerto ARM ya tenia seL4_ARM_ExecuteNever; el de x86 no, y por eso
++     * toda pagina de usuario era ejecutable.  Ver structures.bf y makeUserPTE. */
++    seL4_X86_ExecuteNever = 8,
+     SEL4_FORCE_LONG_ENUM(seL4_X86_VMAttributes),
+ } seL4_X86_VMAttributes;
+ 
+diff --git a/src/arch/x86/64/head.S b/src/arch/x86/64/head.S
+index 7853351..1fa16ea 100644
+--- a/src/arch/x86/64/head.S
++++ b/src/arch/x86/64/head.S
+@@ -231,10 +231,30 @@ BEGIN_FUNC(enable_x64_mode)
+     movl %cr4, %eax
+     orl $0x20, %eax
+     movl %eax, %cr4
+-    /* Set LME (bit 8) in the extended feature MSR. */
++    /* PARCHE sotOs · NO BORRAR AL ACTUALIZAR EL KERNEL.
++     *
++     * Set LME (bit 8) AND NXE (bit 11) in the extended feature MSR.
++     *
++     * NXE faltaba, y esa es la razon de fondo por la que makeUserPTE escribia
++     * el bit xd como constante cero: con NXE apagado, el bit 63 de una PTE es
++     * RESERVADO, y ponerlo hace que CUALQUIER acceso a esa pagina —incluso una
++     * lectura— falle con reserved-bit violation.  Medido antes de este parche:
++     *   FAULT VMFault addr=0x40026000 ifetch=0 fsr=0xd   (P=1 U=1 RSVD=1)
++     *
++     * Con NXE encendido el bit 63 pasa a significar execute-disable, que es
++     * para lo que existe.  Las PTEs del kernel lo llevan en cero, asi que
++     * siguen siendo ejecutables y nada del kernel cambia.
++     *
++     * Se llama desde common_init, que recorren TODAS las CPUs (el AP entra por
++     * el mismo camino), asi que no queda ningun core con NXE apagado — que
++     * seria el escenario feo: una PTE con xd=1 valida en un core y reservada
++     * en otro.
++     *
++     * NX es arquitectonico en x86-64 (CPUID.80000001H:EDX.NX); las unicas
++     * excepciones fueron los primeros EM64T de 2004. */
+     movl $IA32_EFER_MSR, %ecx
+     rdmsr
+-    orl $0x100, %eax
++    orl $0x900, %eax
+     wrmsr
+     /* Set PG (bit 31) of cr0 to enable paging. */
+     movl %cr0, %eax
+diff --git a/src/arch/x86/64/kernel/vspace.c b/src/arch/x86/64/kernel/vspace.c
+index 5743926..d41879a 100644
+--- a/src/arch/x86/64/kernel/vspace.c
++++ b/src/arch/x86/64/kernel/vspace.c
+@@ -953,8 +953,11 @@ pde_t CONST makeUserPDEInvalid(void)
+ 
+ pte_t CONST makeUserPTE(paddr_t paddr, vm_attributes_t vm_attr, vm_rights_t vm_rights)
+ {
++    /* PARCHE sotOs · el xd venia como CONSTANTE CERO, o sea que toda pagina de
++     * usuario era ejecutable y W^X no existia en este puerto.  Ahora sale del
++     * atributo, que por defecto es 0 — ningun mapeo que no lo pida cambia. */
+     return pte_new(
+-               0,                                              /* xd                   */
++               vm_attributes_get_x86XDBit(vm_attr),            /* xd                   */
+                paddr,                                          /* page_base_address    */
+                0,                                              /* global               */
+                vm_attributes_get_x86PATBit(vm_attr),          /* pat                  */

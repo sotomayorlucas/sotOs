@@ -1928,6 +1928,36 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         vspace_free_reservation(&st->client_vspace_abs, res);
         return -(int64_t)LX_ENOMEM;
     }
+
+    /* W^X · sin PROT_EXEC, la pagina NO se ejecuta.
+     *
+     * seL4 en x86_64 escribia el bit NX de la PTE como constante cero (ver el
+     * PARCHE sotOs en external/kernel/.../vspace.c makeUserPTE), asi que TODA
+     * pagina de usuario era ejecutable sin importar el prot que el programa
+     * pidio.  Eso no es un caso de test: es DEP apagado.  Un buffer de datos
+     * con bytes controlados por el atacante era codigo ejecutable, y un
+     * programa que se protege pidiendo memoria sin PROT_EXEC no obtenia nada.
+     *
+     * vspace_new_pages_at_vaddr mapea con los atributos por defecto, asi que
+     * se vuelve a mapear con el mismo frame y los mismos derechos, agregando
+     * ExecuteNever — el idioma de mprotect, que ya se usa en este archivo.
+     *
+     * ALCANCE DELIBERADAMENTE ANGOSTO · solo mmap anonimo.  El texto del ELF,
+     * el vdso, los segmentos que arma el loader y los trampolines se mapean
+     * por otros caminos y NO se tocan acá: encender NX en todos de una es
+     * exactamente el cambio que deja la maquina sin arrancar, y la unica forma
+     * honesta de ampliarlo es medir cada camino por separado.
+     * (gVisor: MMapTest.NoProtExecDeath.) */
+    if (!(prot & LX_PROT_EXEC)) {
+        for (size_t i = 0; i < pages; ++i) {
+            uintptr_t pv = chosen_vaddr + i * 4096;
+            seL4_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            if (!lucas_is_real_frame(fr)) continue;
+            (void)seL4_X86_Page_Map(fr, st->client_vspace, (seL4_Word)pv, rights,
+                                    seL4_X86_Default_VMAttributes |
+                                    seL4_X86_ExecuteNever);
+        }
+    }
 #ifdef SOTOS_DIAG_PAGE_RIGHTS
     /* DIAGNOSTICO · ¿la cap que devuelve vspace_get_cap es la del mapeo REAL?
      *

@@ -74,6 +74,7 @@ extern int orch_procd_fork(uint32_t parent_slot,
  * reserves a fresh 4 KiB range for this page.  Returns 0 on success, -1 on
  * error. */
 static seL4_CapRights_t fork_rights_for(lucas_state_t *parent, uintptr_t va);
+static seL4_X86_VMAttributes fork_vmattrs_for(lucas_state_t *parent, uintptr_t va);
 
 static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
                          uintptr_t page_vaddr, reservation_t *shared_res,
@@ -167,12 +168,22 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
      * guest.  (gVisor: MMapTest.ReadOnlyDeath, MprotectReadOnlyDeath,
      * NoProtExecDeath, MapDevZeroSegfaultAfterUnmap — los cuatro escriben
      * DESDE UN HIJO y esperan morir.) */
-    if (shared_res) {
-        seL4_CapRights_t want = fork_rights_for(parent, page_vaddr);
-        if (want.words[0] != shared_rights.words[0]) {
+    {
+        seL4_CapRights_t      want  = fork_rights_for(parent, page_vaddr);
+        seL4_X86_VMAttributes attrs = fork_vmattrs_for(parent, page_vaddr);
+        /* Se re-mapea si difieren los derechos O si la pagina no se ejecuta.
+         *
+         * Antes la condicion miraba SOLO los derechos, asi que una pagina
+         * PROT_READ|PROT_WRITE —cuyos derechos YA coinciden— no se re-mapeaba
+         * nunca y se quedaba con los atributos por defecto, o sea ejecutable.
+         * El NX del padre no llegaba al hijo justamente en el caso mas comun.
+         *
+         * Vale para los dos caminos (reserva compartida o por pagina): el de
+         * por pagina tampoco pasaba atributos. */
+        if (want.words[0] != shared_rights.words[0] ||
+            attrs != seL4_X86_Default_VMAttributes) {
             int rerr = seL4_X86_Page_Map(c_frame, child->client_vspace,
-                                         (seL4_Word)page_vaddr, want,
-                                         seL4_X86_Default_VMAttributes);
+                                         (seL4_Word)page_vaddr, want, attrs);
             if (rerr)
                 printf("[fork] re-map 0x%lx con los derechos del padre falló (%d)\n",
                        (unsigned long)page_vaddr, rerr);
@@ -214,6 +225,30 @@ static seL4_CapRights_t fork_rights_for(lucas_state_t *parent, uintptr_t va)
     if (prot == 0)                    return seL4_CanRead;  /* PROT_NONE */
     if (prot & 2 /*PROT_WRITE*/)      return seL4_ReadWrite;
     return seL4_CanRead;
+}
+
+/* Los ATRIBUTOS con los que el hijo tiene que recibir `va`.
+ *
+ * Los DERECHOS (r/w) y el bit NX son dos cosas distintas y viajan por
+ * parametros distintos de seL4_X86_Page_Map: los derechos salen de
+ * fork_rights_for y esto sale del mismo prot, pero mirando PROT_EXEC.
+ *
+ * Sin esto, el hijo de un fork recibia TODA pagina ejecutable aunque el padre
+ * la tuviera sin PROT_EXEC — o sea que W^X duraba hasta el primer fork, que es
+ * peor que no tenerlo, porque el programa cree que se protegio.  Es la misma
+ * forma de defecto que ya aparecio tres veces hoy: el hijo hereda el hecho
+ * (el mapeo) pero no su estado (que no se ejecuta).
+ *
+ * Una pagina SIN VMA registrada se deja ejecutable, igual que fork_rights_for
+ * la deja RW: degradar a lo de siempre es preferible a romper un proceso por
+ * una VMA que alguien no anoto.  (gVisor: MMapTest.NoProtExecDeath.) */
+static seL4_X86_VMAttributes fork_vmattrs_for(lucas_state_t *parent, uintptr_t va)
+{
+    int prot = vma_table_prot(&parent->vmas, (uint64_t)va);
+    if (prot == VMA_PROT_DESCONOCIDO) return seL4_X86_Default_VMAttributes;
+    if (prot & 4 /*PROT_EXEC*/)       return seL4_X86_Default_VMAttributes;
+    return (seL4_X86_VMAttributes)(seL4_X86_Default_VMAttributes |
+                                   seL4_X86_ExecuteNever);
 }
 
 static int copy_region(lucas_state_t *parent, lucas_state_t *child,

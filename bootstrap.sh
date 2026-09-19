@@ -154,7 +154,8 @@ else
     done
 fi
 
-# sotOs kernel customizations (ADR-005 RSP-save, ADR-006 Linux-ABI syscall route).
+# sotOs kernel customizations (ADR-005 RSP-save, ADR-006 Linux-ABI syscall route,
+# 0003 = NX/W^X · ver docs/gvisor-oracle-findings.md).
 # Tracked under patches/kernel/ (external/kernel is gitignored). --forward = idempotent
 # (a patch already baked into the clone is skipped, not fatal).
 for p in "$SCRIPT_DIR"/patches/kernel/*.patch; do
