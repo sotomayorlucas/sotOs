@@ -4331,3 +4331,61 @@ Mentirle sobre cuánto durmió no lo es.
 | 1 | `StatTest.LstatELOOPPath` · ELOOP en cadenas largas de symlinks |
 | 1 | `MMapDeathTest.TruncateAfterCOWBreak` |
 | 1 | `TruncateTest.TruncateNonWriteable` · necesita `unshare` · fuera de alcance |
+
+---
+
+## fr59 · el cursor de un directorio no cuenta entradas
+
+`GetdentsTest.PartialBuffer` —las dos parametrizaciones, `linux_dirent` y
+`linux_dirent64`— hace una cosa muy concreta: mapea dos páginas, le quita todo
+permiso a la segunda, pone el buffer 256 bytes antes del borde y después le
+**miente** a la llamada, declarando `count = 4096`. El kernel tiene que
+entregar lo que entra, y sólo lo que entra, sin perder nada.
+
+La maquinaria para eso ya estaba: `getdents_fit_before_denied()` corta en el
+primer registro que tocaría una página negada, y el manejador rebobinaba la
+posición del directorio para que los registros no entregados se volvieran a
+leer. El diagnóstico mostró que cortaba bien —`fit=240` sobre 256 útiles, tres
+llamadas seguidas— y que el guest igual terminaba contando **30 entradas de
+102**. No fallaba: *mentía*. Se quedaba sin directorio antes de tiempo y
+devolvía 0, que para quien lee es indistinguible de haber llegado al final.
+
+El rebobinado era esto:
+
+```c
+*cur -= (all - back);      /* registros que no entregué */
+```
+
+y ahí está el defecto, otra vez el mismo de siempre: **un hecho de un nivel
+guardado en el campo de otro**. El cursor de un directorio en sotfs no es un
+contador de registros — la posición `2+i` nombra la **ranura de arista `i`**, y
+el backend salta ranuras libres, nombres ocultos de la raíz del grafo, hijos de
+otra sesión, aristas colgantes y nombres con `/`. Entre dos registros
+consecutivos la posición puede saltar de 5 a 9. Restar "registros" de una
+posición que cuenta ranuras da un número que no significa nada; daba de menos,
+así que el cursor quedaba adelantado y las entradas saltadas no se leían nunca.
+
+No hace falta calcularlo, porque **cada registro ya trae su propia
+posición-siguiente en `d_off`** — para eso existe el campo. El rebobinado ahora
+lee el `d_off` del último registro entregado:
+
+```c
+int64_t off = dirents_next_off(local, fit);
+if (off > 0) *cur = off;
+```
+
+La forma de 32 bits tenía además dos agujeros propios: no consultaba las
+páginas negadas en absoluto (copiaba contra la página sin permiso y contestaba
+`EFAULT` por todo, perdiendo las 102), y cuando la conversión se cortaba a
+media traducción —un registro `linux_dirent` es más ancho que el de 64 bits, así
+que el destino se llena antes que el origen— tampoco rebobinaba: esas entradas
+se perdían en silencio. Ahora los dos motivos para rebobinar pasan por el mismo
+lugar.
+
+Y un tercero, que no era del test: un `getdents` que contesta `EFAULT` **dejaba
+el cursor adelantado**. El backend ya había leído los registros, el llamador no
+los recibía, y el reintento —que es exactamente lo que se hace con `EFAULT`—
+empezaba después de ellos. Un error tiene que dejar las cosas como estaban;
+ahora restaura la posición de entrada.
+
+`GetdentsTest`: **28 de 28** (eran 26).

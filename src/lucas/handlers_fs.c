@@ -3142,6 +3142,35 @@ static size_t getdents_fit_before_denied(lucas_state_t *st, uint64_t dst,
     return fit;
 }
 
+/* La posicion de directorio que sigue al ULTIMO registro de `buf`.
+ *
+ * No se calcula: se LEE.  El cursor de un directorio NO es un contador de
+ * registros — en sotfs la posicion 2+i nombra la RANURA de arista i, y el
+ * backend salta ranuras libres, nombres ocultos de la raiz y hijos de otra
+ * sesion.  Entre dos registros consecutivos la posicion puede saltar de 5 a 9.
+ * Por eso cada registro trae su propia posicion-siguiente en d_off, y rebobinar
+ * restando "registros no entregados" contaba una cosa por otra: el defecto de
+ * siempre — un hecho de un nivel guardado en el campo de otro.
+ *
+ * El sintoma fue GetdentsTest.PartialBuffer: el rebobinado se quedaba CORTO,
+ * el cursor se iba de punta antes de tiempo y un directorio de 102 entradas se
+ * leia entero en 30.  No fallaba: mentia.
+ *
+ * Devuelve 0 si `len` no cubre ni un registro completo. */
+static int64_t dirents_next_off(const uint8_t *buf, size_t len)
+{
+    int64_t off = 0;
+    size_t walked = 0;
+    while (walked + offsetof(struct lx_dirent64, d_name) <= len) {
+        uint16_t rl;
+        memcpy(&rl, buf + walked + 16, 2);
+        if (rl == 0 || walked + rl > len) break;
+        memcpy(&off, buf + walked + 8, 8);          /* d_off · la que sigue */
+        walked += rl;
+    }
+    return off;
+}
+
 int64_t lucas_sys_getdents64(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr,
                               uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a3; (void)_a4; (void)_a5;
@@ -3153,32 +3182,29 @@ int64_t lucas_sys_getdents64(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr
     static uint8_t local[2048];
     size_t local_count = count < sizeof(local) ? count : sizeof(local);
 
+    int64_t *cur  = lucas_fd_cursor(st, e);
+    int64_t  cur0 = cur ? *cur : 0;
+
     int64_t got = e->mount->ops->getdents(e->mount->backend_state,
                                            e->handle, local,
-                                           local_count, lucas_fd_cursor(st, e));
+                                           local_count, cur);
     if (got < 0) return got;
     if (got == 0) return 0;
 
     size_t fit = getdents_fit_before_denied(st, dirp_vaddr, local, (size_t)got);
-    if (fit == 0) return -(int64_t)LX_EFAULT;
-    if (fit < (size_t)got) {
-        /* Hand back only what fits and rewind the directory position so the
-         * records we did not deliver are read again next time. */
-        int64_t *cur = lucas_fd_cursor(st, e);
-        size_t walked = 0; int64_t back = 0;
-        while (walked < fit) {
-            uint16_t rl; memcpy(&rl, local + walked + 16, 2);
-            walked += rl; back++;
-        }
-        size_t total = 0; int64_t all = 0;
-        while (total < (size_t)got) {
-            uint16_t rl; memcpy(&rl, local + total + 16, 2);
-            total += rl; all++;
-        }
-        *cur -= (all - back);
+    /* Ni un registro entra: el directorio no avanzo.  Devolver EFAULT DEJANDO
+     * el cursor adelantado perderia las entradas que el backend ya leyo. */
+    if (fit == 0) { if (cur) *cur = cur0; return -(int64_t)LX_EFAULT; }
+    if (fit < (size_t)got && cur) {
+        /* Entregamos solo lo que entra y volvemos a la posicion que declara el
+         * ultimo registro entregado · ver dirents_next_off. */
+        int64_t off = dirents_next_off(local, fit);
+        if (off > 0) *cur = off;
     }
-    if (lucas_copy_to_client(st, dirp_vaddr, local, fit))
+    if (lucas_copy_to_client(st, dirp_vaddr, local, fit)) {
+        if (cur) *cur = cur0;
         return -(int64_t)LX_EFAULT;
+    }
     return (int64_t)fit;
 }
 
@@ -3201,9 +3227,12 @@ int64_t lucas_sys_getdents(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr,
     static uint8_t dst[2048];
     size_t src_count = count < sizeof(src) ? count : sizeof(src);
 
+    int64_t *cur  = lucas_fd_cursor(st, e);
+    int64_t  cur0 = cur ? *cur : 0;
+
     int64_t got = e->mount->ops->getdents(e->mount->backend_state,
                                           e->handle, src, src_count,
-                                          lucas_fd_cursor(st, e));
+                                          cur);
     if (got < 0) return got;
     if (got == 0) return 0;
 
@@ -3239,10 +3268,25 @@ int64_t lucas_sys_getdents(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr,
         di += need;
         si += d_reclen;
     }
-    if (di == 0) return -(int64_t)LX_EINVAL;   /* not even one entry fits */
-    if (lucas_copy_to_client(st, dirp_vaddr, dst, di))
+    if (di == 0) { if (cur) *cur = cur0; return -(int64_t)LX_EINVAL; }
+
+    /* Esta forma tambien tiene que respetar una pagina negada a media entrega:
+     * count es lo que el llamador DECLARA, no lo que puede escribir, y
+     * GetdentsTest/0.PartialBuffer miente a proposito (dice 4096 sobre 256
+     * utiles).  La conversion ademas puede cortarse antes de consumir todo lo
+     * que trajo el backend (un registro de 32 bits es mas ancho), asi que hay
+     * dos motivos independientes para rebobinar y un solo lugar donde hacerlo. */
+    size_t fit = getdents_fit_before_denied(st, dirp_vaddr, dst, di);
+    if (fit == 0) { if (cur) *cur = cur0; return -(int64_t)LX_EFAULT; }
+    if ((fit < di || si < (size_t)got) && cur) {
+        int64_t off = dirents_next_off(dst, fit);
+        if (off > 0) *cur = off;
+    }
+    if (lucas_copy_to_client(st, dirp_vaddr, dst, fit)) {
+        if (cur) *cur = cur0;
         return -(int64_t)LX_EFAULT;
-    return (int64_t)di;
+    }
+    return (int64_t)fit;
 }
 
 /* Does the caller's mode allow `amode` (R_OK|W_OK|X_OK) on a file of st_mode?
