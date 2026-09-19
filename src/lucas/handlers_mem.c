@@ -803,6 +803,53 @@ static void fmap_apply(const fmap_inval_t *out, int n, int inode)
 
 /* Aviso desde el lado de la escritura · se escribieron los bytes
  * [off, off+len) de `inode`. */
+/* Aplicar un TRUNCADO a un mapeo · NO es lo mismo que re-sembrar.
+ *
+ * Un write(2) ajeno cambia el contenido del archivo, y ahi re-leer del archivo
+ * es exactamente lo correcto.  Un truncado NO: lo unico que cambia es que de
+ * `new_size` en adelante ya no hay archivo.  Lo de antes sigue siendo lo que el
+ * mapeo mostraba — y en un MAP_SHARED escribible eso puede ser data SUCIA que
+ * todavia no bajo a disco, porque la vuelta a disco pasa en msync/munmap.
+ *
+ * Re-leer del archivo ahi PISA esa data con lo que el archivo tiene (ceros), y
+ * es lo que hacia fallar MMapFileTest.WriteSharedTruncatePartialPage: llena la
+ * pagina de 'A' por el mapeo, trunca a la mitad, y exige que la PRIMERA mitad
+ * siga siendo 'A' y la segunda sea cero.
+ *
+ * Entonces, por pagina:
+ *   · entera mas alla del fin  -> se desprende (el proximo toque es SIGBUS)
+ *   · la del corte, parcial    -> se ceran SOLO los bytes de `new_size` en
+ *                                 adelante; el resto no se toca
+ *   · entera antes del fin     -> no se toca
+ */
+static void fmap_truncate_range(lucas_file_map_t *r, uint64_t new_size)
+{
+    lucas_state_t *own = r->owner;
+    if (!own) return;
+    extern int lucas_copy_to_client(lucas_state_t *, uintptr_t, const void *, size_t);
+    static const uint8_t zeros[4096];
+
+    const uint64_t eof_pg = (new_size + 4095u) & ~(uint64_t)4095u;
+
+    for (uintptr_t va = r->vstart; va < r->vend; va += 4096u) {
+        const uint64_t foff = r->file_off + (uint64_t)(va - r->vstart);
+        if (foff + 4096u <= eof_pg && foff + 4096u <= new_size) continue;  /* intacta */
+
+        seL4_CPtr cap = vspace_get_cap(&own->client_vspace_abs, (void *)va);
+        if (!lucas_is_real_frame(cap)) continue;
+
+        if (foff >= eof_pg) {                 /* enteramente detras del fin */
+            (void)seL4_X86_Page_Unmap(cap);
+            if (foff < r->detached_from) r->detached_from = foff;
+            continue;
+        }
+        if (foff < new_size && new_size < foff + 4096u) {   /* la del corte */
+            const size_t keep = (size_t)(new_size - foff);
+            (void)lucas_copy_to_client(own, (uintptr_t)(va + keep), zeros, 4096u - keep);
+        }
+    }
+}
+
 void lucas_fmap_invalidate(int inode, uint64_t off, uint64_t len, int skip_pid)
 {
     if (inode < 0 || len == 0) return;
@@ -819,12 +866,11 @@ void lucas_fmap_invalidate(int inode, uint64_t off, uint64_t len, int skip_pid)
 void lucas_fmap_invalidate_truncate(int inode, uint64_t new_size)
 {
     if (inode < 0) return;
-    fmap_ent_t   flat[LUCAS_MAX_FILE_MAPS];
-    fmap_inval_t out[LUCAS_MAX_FILE_MAPS];
-    fmap_flatten(flat);
-    int n = fmap_invalidations_truncate(flat, LUCAS_MAX_FILE_MAPS, inode,
-                                        new_size, -1, out, LUCAS_MAX_FILE_MAPS);
-    if (n > 0) fmap_apply(out, n, inode);
+    for (int i = 0; i < LUCAS_MAX_FILE_MAPS; ++i) {
+        lucas_file_map_t *r = &g_file_maps[i];
+        if (!r->in_use || r->inode != inode || !r->owner) continue;
+        fmap_truncate_range(r, new_size);
+    }
 }
 
 /* Una pagina de un mapeo de archivo que se quedo SIN FRAME (la desmapeo el
