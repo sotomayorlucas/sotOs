@@ -29,6 +29,7 @@
 #include "../../dave/vm/mapper_sel4.h"
 #include "../../dave/nt/frame.h"
 #include "../../dave/nt/io.h"
+#include "../../dave/nt/object.h"
 #include "../../dave/nt_table.h"
 
 #include <sel4utils/vspace.h>
@@ -39,6 +40,15 @@
 
 #define DAVE_BUILD          26100      /* el build cuya tabla de numeros usamos */
 #define DAVE_STACK_PAGES    64         /* 256 KiB · de sobra para el Hito 1a */
+
+/* El almacen de objetos NT es de la MAQUINA, no de la caja.
+ *
+ * Un mutex con nombre existe para todos los procesos · si cada caja tuviera el
+ * suyo, dos copias de una muestra no se verian entre si y el analisis mostraria
+ * un comportamiento que en una maquina real no ocurre.  La tabla de handles SI
+ * es por caja: el nombre es global, el handle no. */
+static dave_nt_objstore_t g_objs;
+static int                g_objs_inited;
 
 typedef struct dave_box {
     dave_handle_table_t ht;
@@ -185,6 +195,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.mem.read  = dave_mem_read;
     b->ctx.mem.write = dave_mem_write;
     b->ctx.mem.user  = st;
+    if (!g_objs_inited) { dave_objs_init(&g_objs); g_objs_inited = 1; }
+    b->ctx.objs   = &g_objs;
     b->ctx.pid    = (uint32_t)st->synthetic_pid;
     b->ctx.tid    = (uint32_t)st->synthetic_pid;
     b->ctx.self_process_id = 0x9000 + (uint64_t)st->slot_index;
@@ -193,7 +205,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * handlers no llevan estado: el estado viaja en el ctx. */
     static int registered;
     if (!registered) {
-        int n = dave_io_register() + dave_proc_register();
+        int n = dave_io_register() + dave_proc_register() + dave_sync_register();
         size_t cov[4];
         dave_nt_coverage(cov);
         printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",

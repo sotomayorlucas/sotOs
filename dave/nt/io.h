@@ -103,6 +103,17 @@ typedef struct {
      * handler dejaria la llamada a medio contestar y la reply cap colgada. */
     int      exit_requested;
     uint32_t exit_status;
+
+    /* Objetos NT sincronizables · Hito 2.  Puntero y no valor porque varios
+     * procesos comparten el mismo almacen: un mutex con nombre existe PARA LA
+     * MAQUINA, que es justo lo que lo hace util a una muestra que quiere saber
+     * si ya esta corriendo en otro proceso. */
+    struct dave_nt_objstore *objs;
+
+    /* Waits alertables pedidos sin que haya APCs que entregar (Hito 3).
+     * Esperar funciona igual; lo que no se puede es decir que se entrego una
+     * APC que no existe.  Se cuenta en vez de callarlo. */
+    uint32_t n_alertable_ignored;
 } dave_io_ctx_t;
 
 /* Registra las implementaciones en la tabla Nt*.  Devuelve cuantas registro.
@@ -115,6 +126,9 @@ int dave_io_register(void);
  * porque son familias distintas, y el numero que devuelve cada una es lo que
  * hace que la cobertura no se declare a mano. */
 int dave_proc_register(void);
+
+/* Registra las Nt* de sincronizacion · dave/nt/sync.c. */
+int dave_sync_register(void);
 
 /* Abre un handle a la consola con `access`.  Es lo que el cargador hace antes
  * de darle el control al binario, en lugar del NtCreateFile sobre

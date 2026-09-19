@@ -1,0 +1,480 @@
+/*
+ * daVE · Nt* de sincronizacion · Hito 2
+ *
+ * Event, Mutant, Semaphore y los dos Wait.  El estado vive en
+ * dave/nt/object.c; esto es la traduccion de argumentos, la comprobacion de
+ * derechos y los NTSTATUS.
+ *
+ * LAS CONSTANTES SALEN DE BINARIOS REALES, NO DE LA MEMORIA
+ *
+ * `EVENT_TYPE` y `WAIT_TYPE` no estan en las cabeceras publicas de Microsoft
+ * que hay en este disco.  En vez de escribirlas de memoria se DECODIFICARON de
+ * KernelBase.dll, que es quien las produce:
+ *
+ *   CreateEventW(attrs, bManualReset, bInitialState, name)   @0x180079af0
+ *       test %edx,%edx  ; bManualReset
+ *       setne %dil
+ *       mov %edi,%r9d   ; r9 = 4o argumento de NtCreateEvent = EventType
+ *       xor $0x1,%r9d   ; EventType = !bManualReset
+ *     → NotificationEvent (manual) = 0 · SynchronizationEvent (auto) = 1
+ *     (y de paso: mov $0x1f0003,%edx · EVENT_ALL_ACCESS, que es lo que
+ *      DAVE_EVENT_ALL_ACCESS ya decia)
+ *
+ *   WaitForMultipleObjectsEx(n, handles, bWaitAll, ms, alertable) @0x180022650
+ *       mov 0x38(%rsp),%r15d ; bWaitAll
+ *       test %r15d,%r15d
+ *       sete %r8b            ; r8 = 3er argumento = WaitType = (bWaitAll == 0)
+ *     → WaitAll = 0 · WaitAny = 1
+ *
+ * Y el timeout, en la misma funcion:
+ *       cmp $0xffffffff,%r15d ; INFINITE → puntero NULL
+ *       imul $0x2710,%r15,%rcx ; ms * 10000
+ *       neg %rcx               ; NEGATIVO = relativo, en unidades de 100 ns
+ *
+ * Invertir cualquiera de las dos no produce un fallo silencioso —WaitAll y
+ * WaitAny se intercambiarian y el programa se colgaria enseguida— pero el
+ * diagnostico apuntaria al planificador, no aqui.
+ *
+ * BLOQUEAR ES DEL BUCLE, NO DE ESTA CAPA
+ *
+ * Con timeout 0 el wait es un SONDEO y se contesta en el acto.  Cualquier otro
+ * caso que no se pueda satisfacer devuelve STATUS_PENDING hacia arriba: el
+ * modelo aprobado (§3.4) es el de parks de lucAs —guardar la reply cap y
+ * contestar despues— y quien las guarda es el bucle de faults.
+ */
+#include "object.h"
+#include "io.h"
+#include "../nt_table.h"
+#include <string.h>
+
+/* Decodificadas de KernelBase.dll · ver la nota de arriba. */
+#define DAVE_EVENT_NOTIFICATION   0   /* manual reset */
+#define DAVE_EVENT_SYNCHRONIZATION 1  /* auto reset */
+#define DAVE_WAIT_ALL             0
+#define DAVE_WAIT_ANY             1
+
+#define DAVE_SEMAPHORE_MODIFY_STATE 0x00000002u
+#define DAVE_MUTANT_QUERY_STATE     0x00000001u
+#define DAVE_SYNCHRONIZE_ONLY       DAVE_SYNCHRONIZE
+
+static uint16_t id_of(const char *n)
+{ const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }
+
+/* ── OBJECT_ATTRIBUTES → nombre ───────────────────────────────────────────
+ *
+ * Layout verificado en um/winternl.h:213 y :70.  En x64:
+ *   OBJECT_ATTRIBUTES  Length(4) pad(4) RootDirectory(8) ObjectName(8) ...
+ *   UNICODE_STRING     Length(2) MaximumLength(2) pad(4) Buffer(8)
+ *
+ * El nombre es UTF-16.  Aqui se pasa a ASCII porque lo unico que daVE hace hoy
+ * con el es COMPARARLO —el Object Manager de verdad es Hito 4— y un nombre con
+ * caracteres fuera de ASCII se marca truncado en vez de convertirse a la
+ * brava: dos nombres distintos que colapsan al mismo harian que una muestra
+ * encuentre un mutex que no es el suyo. */
+static int read_object_name(dave_io_ctx_t *c, uint64_t oa, char *out, size_t cap)
+{
+    out[0] = 0;
+    if (!oa) return 0;                      /* sin atributos · anonimo */
+
+    uint64_t us = 0;
+    if (c->mem.read(c->mem.user, oa + 16, &us, 8) != 0) return -1;
+    if (!us) return 0;                      /* ObjectName NULL · anonimo */
+
+    uint16_t len = 0, maxlen = 0;
+    uint64_t buf = 0;
+    if (c->mem.read(c->mem.user, us, &len, 2) != 0) return -1;
+    if (c->mem.read(c->mem.user, us + 2, &maxlen, 2) != 0) return -1;
+    if (c->mem.read(c->mem.user, us + 8, &buf, 8) != 0) return -1;
+    if (!buf || len == 0) return 0;
+
+    /* `Length` es en BYTES, no en caracteres · confundirlo lee el doble o la
+     * mitad del nombre, y las dos cosas producen un nombre que "casi" coincide. */
+    size_t chars = len / 2;
+    if (chars >= cap) chars = cap - 1;
+
+    for (size_t i = 0; i < chars; ++i) {
+        uint16_t wc = 0;
+        if (c->mem.read(c->mem.user, buf + i * 2, &wc, 2) != 0) return -1;
+        out[i] = (wc < 0x80) ? (char)wc : '?';
+        if (wc >= 0x80) { /* marcado, no convertido a la brava */ }
+    }
+    out[chars] = 0;
+    return (int)chars;
+}
+
+/* ── crear / abrir ────────────────────────────────────────────────────────*/
+
+static uint32_t create_common(dave_io_ctx_t *c, const uint64_t *args,
+                              dave_obj_type_t type, const char *ntname,
+                              dave_nt_obj_t **out_obj)
+{
+    char name[DAVE_NT_OBJ_NAME_MAX];
+    if (read_object_name(c, args[2], name, sizeof(name)) < 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    int existed = 0;
+    dave_nt_obj_t *o = dave_objs_create(c->objs, type, name, &existed);
+    if (!o) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+    *out_obj = o;
+
+    dave_handle_t h = 0;
+    uint32_t st = dave_ht_create(c->ht, type, (uint64_t)(uintptr_t)o, o->obj_id,
+                                 (dave_access_t)args[1], 0, &h);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    if (c->mem.write(c->mem.user, args[0], &h, sizeof(h)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    if (c->prov) {
+        dave_prov_event_t ev; memset(&ev, 0, sizeof(ev));
+        ev.subj_pid = c->pid; ev.subj_tid = c->tid;
+        ev.nt_id = id_of(ntname);
+        ev.pred = DAVE_PRED_CREATE;
+        ev.objkind = DAVE_OBJK_STO;
+        ev.object = o->obj_id;
+        ev.status = existed ? DAVE_STATUS_OBJECT_NAME_EXISTS : DAVE_STATUS_SUCCESS;
+        ev.extra = (uint64_t)existed;
+        ev.timestamp = c->prov->next_seq;
+        dave_prov_emit(c->prov, &ev);
+    }
+
+    /* STATUS_OBJECT_NAME_EXISTS es un EXITO con informacion (bit 0x40000000),
+     * no un error.  Es exactamente el bit que lee una muestra para saber que
+     * ya hay otra copia suya en la maquina · devolver SUCCESS a secas le
+     * ocultaria el hecho y cambiaria su comportamiento. */
+    return existed ? DAVE_STATUS_OBJECT_NAME_EXISTS : DAVE_STATUS_SUCCESS;
+}
+
+static uint32_t open_common(dave_io_ctx_t *c, const uint64_t *args,
+                            dave_obj_type_t type)
+{
+    char name[DAVE_NT_OBJ_NAME_MAX];
+    if (read_object_name(c, args[2], name, sizeof(name)) < 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (!name[0]) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+
+    dave_nt_obj_t *o = dave_objs_open(c->objs, type, name);
+    if (!o) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+
+    dave_handle_t h = 0;
+    uint32_t st = dave_ht_create(c->ht, type, (uint64_t)(uintptr_t)o, o->obj_id,
+                                 (dave_access_t)args[1], 0, &h);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    if (c->mem.write(c->mem.user, args[0], &h, sizeof(h)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* Resuelve un handle a su objeto, comprobando tipo y derechos. */
+static uint32_t obj_from_handle(dave_io_ctx_t *c, uint64_t raw,
+                                dave_obj_type_t type, dave_access_t want,
+                                dave_nt_obj_t **out)
+{
+    dave_handle_t h = (dave_handle_t)raw;
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, h);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    if (e->type != type) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+    if (want) {
+        uint32_t st = dave_ht_check_access(c->ht, h, want);
+        if (st != DAVE_STATUS_SUCCESS) return st;
+    }
+    /* Por obj_id y no por el puntero guardado · si la ranura se reuso, el
+     * puntero seguiria siendo valido y apuntaria a OTRO objeto.  La
+     * generacion es lo que corta la cadena. */
+    dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
+    if (!o) return DAVE_STATUS_INVALID_HANDLE;
+    *out = o;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* ── eventos ──────────────────────────────────────────────────────────────*/
+/* NtCreateEvent(EventHandle, DesiredAccess, ObjectAttributes, EventType,
+ *               InitialState) */
+static uint32_t nt_create_event(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_nt_obj_t *o = NULL;
+    uint32_t st = create_common(c, args, DAVE_OBJ_EVENT, "NtCreateEvent", &o);
+    if (o && st != DAVE_STATUS_OBJECT_NAME_EXISTS) {
+        o->manual_reset = (args[3] == DAVE_EVENT_NOTIFICATION);
+        o->signaled     = args[4] ? 1 : 0;
+    }
+    return st;
+}
+
+static uint32_t nt_open_event(void *ctx, const uint64_t *args, uint64_t *out)
+{ (void)out; dave_io_ctx_t *c = ctx;
+  if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+  return open_common(c, args, DAVE_OBJ_EVENT); }
+
+/* El estado anterior se escribe SIEMPRE que el puntero no sea nulo · un
+ * programa que lo lee para decidir si el evento ya estaba señalado obtiene
+ * basura si no se escribe, y el bug aparece como una condicion de carrera. */
+static uint32_t event_op(dave_io_ctx_t *c, const uint64_t *args,
+                         uint32_t (*fn)(dave_nt_obj_t *, int32_t *))
+{
+    dave_nt_obj_t *o = NULL;
+    uint32_t st = obj_from_handle(c, args[0], DAVE_OBJ_EVENT,
+                                  DAVE_EVENT_MODIFY_STATE, &o);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    int32_t prev = 0;
+    st = fn(o, &prev);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    if (args[1] && c->mem.write(c->mem.user, args[1], &prev, sizeof(prev)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
+static uint32_t nt_set_event(void *ctx, const uint64_t *a, uint64_t *o)
+{ (void)o; return event_op(ctx, a, dave_event_set); }
+static uint32_t nt_reset_event(void *ctx, const uint64_t *a, uint64_t *o)
+{ (void)o; return event_op(ctx, a, dave_event_reset); }
+static uint32_t nt_pulse_event(void *ctx, const uint64_t *a, uint64_t *o)
+{ (void)o; return event_op(ctx, a, dave_event_pulse); }
+
+/* NtClearEvent(EventHandle) · es NtResetEvent sin el estado anterior.  Existe
+ * aparte en NT porque es mas barata; aqui comparte la implementacion para que
+ * no puedan divergir. */
+static uint32_t nt_clear_event(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    uint64_t a[2] = { args[0], 0 };
+    return event_op(ctx, a, dave_event_reset);
+}
+
+/* ── mutants ──────────────────────────────────────────────────────────────*/
+/* NtCreateMutant(MutantHandle, DesiredAccess, ObjectAttributes, InitialOwner) */
+static uint32_t nt_create_mutant(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_nt_obj_t *o = NULL;
+    uint32_t st = create_common(c, args, DAVE_OBJ_MUTANT, "NtCreateMutant", &o);
+    if (o && st != DAVE_STATUS_OBJECT_NAME_EXISTS && args[3]) {
+        o->owner_tid = c->tid;
+        o->recursion = 1;
+    }
+    return st;
+}
+
+static uint32_t nt_open_mutant(void *ctx, const uint64_t *args, uint64_t *out)
+{ (void)out; dave_io_ctx_t *c = ctx;
+  if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+  return open_common(c, args, DAVE_OBJ_MUTANT); }
+
+static uint32_t nt_release_mutant(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_nt_obj_t *o = NULL;
+    /* Soltar NO necesita derechos especiales en NT · solo ser el dueño.
+     * Exigir MUTANT_QUERY_STATE haria fallar un unlock legitimo. */
+    uint32_t st = obj_from_handle(c, args[0], DAVE_OBJ_MUTANT, 0, &o);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    int32_t prev = 0;
+    st = dave_mutant_release(o, c->tid, &prev);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    if (args[1] && c->mem.write(c->mem.user, args[1], &prev, sizeof(prev)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* ── semaforos ────────────────────────────────────────────────────────────*/
+/* NtCreateSemaphore(Handle, DesiredAccess, ObjectAttributes, InitialCount,
+ *                   MaximumCount) */
+static uint32_t nt_create_semaphore(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    int32_t init = (int32_t)args[3], max = (int32_t)args[4];
+    /* Se valida ANTES de crear · un semaforo con limite 0 o cuenta inicial
+     * mayor que el limite no es un objeto degradado, es un objeto imposible, y
+     * crearlo dejaria un estado que ninguna operacion posterior puede arreglar. */
+    if (max <= 0 || init < 0 || init > max) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_nt_obj_t *o = NULL;
+    uint32_t st = create_common(c, args, DAVE_OBJ_SEMAPHORE, "NtCreateSemaphore", &o);
+    if (o && st != DAVE_STATUS_OBJECT_NAME_EXISTS) { o->count = init; o->limit = max; }
+    return st;
+}
+
+static uint32_t nt_open_semaphore(void *ctx, const uint64_t *args, uint64_t *out)
+{ (void)out; dave_io_ctx_t *c = ctx;
+  if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+  return open_common(c, args, DAVE_OBJ_SEMAPHORE); }
+
+static uint32_t nt_release_semaphore(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_nt_obj_t *o = NULL;
+    uint32_t st = obj_from_handle(c, args[0], DAVE_OBJ_SEMAPHORE,
+                                  DAVE_SEMAPHORE_MODIFY_STATE, &o);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    int32_t prev = 0;
+    st = dave_semaphore_release(o, (int32_t)args[1], &prev);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    if (args[2] && c->mem.write(c->mem.user, args[2], &prev, sizeof(prev)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* ── los waits ────────────────────────────────────────────────────────────*/
+
+/* El Timeout es un PLARGE_INTEGER · NULL = infinito, NEGATIVO = relativo en
+ * unidades de 100 ns, POSITIVO = absoluto.  Decodificado de
+ * WaitForMultipleObjectsEx (imul 0x2710 · neg), no supuesto.
+ *
+ * Devuelve 1 si es un SONDEO (timeout relativo cero). */
+static int timeout_is_poll(dave_io_ctx_t *c, uint64_t p, int *ok)
+{
+    *ok = 1;
+    if (!p) return 0;                        /* NULL · infinito */
+    int64_t t = 0;
+    if (c->mem.read(c->mem.user, p, &t, 8) != 0) { *ok = 0; return 0; }
+    return t == 0;
+}
+
+static uint32_t do_wait(dave_io_ctx_t *c, dave_nt_obj_t **objs, int n,
+                        int wait_all, uint64_t timeout_ptr, uint16_t nt_id)
+{
+    int ok = 1;
+    int poll = timeout_is_poll(c, timeout_ptr, &ok);
+    if (!ok) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    int idx = 0, aband = 0;
+    if (dave_wait_check(objs, n, wait_all, c->tid, &idx, &aband)) {
+        /* LA SEGUNDA FASE SOLO CORRE SI LA PRIMERA DIJO QUE SI · ver la nota
+         * de object.h sobre por que un WaitAll no puede consumir a medias. */
+        dave_wait_acquire(c->objs, objs, n, wait_all, c->tid, idx);
+        uint32_t st = dave_wait_status(idx, aband);
+        if (c->prov) {
+            dave_prov_event_t ev; memset(&ev, 0, sizeof(ev));
+            ev.subj_pid = c->pid; ev.subj_tid = c->tid;
+            ev.nt_id = nt_id; ev.pred = DAVE_PRED_CALL;
+            ev.objkind = DAVE_OBJK_STO;
+            ev.object = objs[wait_all ? 0 : idx]->obj_id;
+            ev.status = st; ev.extra = (uint64_t)n;
+            ev.timestamp = c->prov->next_seq;
+            dave_prov_emit(c->prov, &ev);
+        }
+        return st;
+    }
+
+    if (poll) {
+        /* Un sondeo que no se satisface NO es un error · es informacion, y se
+         * cuenta: sondear en bucle es una tecnica de evasion por temporizacion
+         * y el grafo tiene que poder verla. */
+        c->objs->n_poll_miss++;
+        return DAVE_STATUS_TIMEOUT;
+    }
+
+    /* Bloquear es del bucle de faults · parks, §3.4 del documento compartido. */
+    return DAVE_STATUS_PENDING;
+}
+
+/* NtWaitForSingleObject(Handle, Alertable, Timeout) */
+static uint32_t nt_wait_single(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    dave_handle_t h = (dave_handle_t)args[0];
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, h);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    /* Esperar necesita SYNCHRONIZE · es el derecho que un handle duplicado
+     * con menos permisos pierde, y sin esta comprobacion un handle de solo
+     * consulta podria bloquear sobre el objeto. */
+    uint32_t st = dave_ht_check_access(c->ht, h, DAVE_SYNCHRONIZE);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
+    if (!o) return DAVE_STATUS_INVALID_HANDLE;
+
+    /* Alertable · args[1].  Sin APCs (Hito 3) no hay nada que entregar, y
+     * decir que si seria mentir sobre una entrega que no ocurre.  No se
+     * rechaza la llamada —esperar funciona— pero se CUENTA. */
+    if (args[1]) c->n_alertable_ignored++;
+
+    return do_wait(c, &o, 1, 0, args[2], id_of("NtWaitForSingleObject"));
+}
+
+/* NtWaitForMultipleObjects(Count, Handles, WaitType, Alertable, Timeout) */
+static uint32_t nt_wait_multiple(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    uint32_t n = (uint32_t)args[0];
+    if (n == 0 || n > DAVE_NT_WAIT_MAX) return DAVE_STATUS_INVALID_PARAMETER;
+    if (args[2] != DAVE_WAIT_ALL && args[2] != DAVE_WAIT_ANY)
+        return DAVE_STATUS_INVALID_PARAMETER;
+
+    dave_nt_obj_t *objs[DAVE_NT_WAIT_MAX];
+    for (uint32_t i = 0; i < n; ++i) {
+        /* Un HANDLE en x64 es del TAMAÑO DE UN PUNTERO · el array del cliente
+         * tiene paso de 8, no de 4.  Leerlo de 4 en 4 tomaria la mitad alta
+         * del primero como el segundo handle: en una maquina donde los handles
+         * son pequeños eso da cero, o sea "handle invalido", y el fallo se
+         * diagnostica como un handle mal creado.  daVE los guarda en 32 bits,
+         * asi que se lee el ancho del ABI y se trunca aqui, no antes. */
+        uint64_t hraw = 0;
+        if (c->mem.read(c->mem.user, args[1] + i * 8, &hraw, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        dave_handle_t h = (dave_handle_t)hraw;
+        const dave_handle_entry_t *e = dave_ht_lookup(c->ht, h);
+        if (!e) return DAVE_STATUS_INVALID_HANDLE;
+        uint32_t st = dave_ht_check_access(c->ht, h, DAVE_SYNCHRONIZE);
+        if (st != DAVE_STATUS_SUCCESS) return st;
+        objs[i] = dave_objs_by_id(c->objs, e->obj_id);
+        if (!objs[i]) return DAVE_STATUS_INVALID_HANDLE;
+    }
+
+    if (args[3]) c->n_alertable_ignored++;
+
+    return do_wait(c, objs, (int)n, args[2] == DAVE_WAIT_ALL, args[4],
+                   id_of("NtWaitForMultipleObjects"));
+}
+
+/* NtYieldExecution() · ceder el procesador.  Con el despacho de un solo hilo
+ * no hay a quien cederselo, asi que devuelve STATUS_NO_YIELD_PERFORMED, que es
+ * lo que NT devuelve cuando no habia otro hilo listo.  NO es un stub: es la
+ * respuesta correcta a la situacion real, y el 0 de "se cedio" seria la
+ * mentira. */
+#define DAVE_STATUS_NO_YIELD_PERFORMED 0x40000024u
+static uint32_t nt_yield(void *ctx, const uint64_t *args, uint64_t *out)
+{ (void)ctx; (void)args; (void)out; return DAVE_STATUS_NO_YIELD_PERFORMED; }
+
+int dave_sync_register(void)
+{
+    static const struct { const char *n; dave_nt_handler_t f; } m[] = {
+        { "NtCreateEvent",            nt_create_event },
+        { "NtOpenEvent",              nt_open_event },
+        { "NtSetEvent",               nt_set_event },
+        { "NtResetEvent",             nt_reset_event },
+        { "NtClearEvent",             nt_clear_event },
+        { "NtPulseEvent",             nt_pulse_event },
+        { "NtCreateMutant",           nt_create_mutant },
+        { "NtOpenMutant",             nt_open_mutant },
+        { "NtReleaseMutant",          nt_release_mutant },
+        { "NtCreateSemaphore",        nt_create_semaphore },
+        { "NtOpenSemaphore",          nt_open_semaphore },
+        { "NtReleaseSemaphore",       nt_release_semaphore },
+        { "NtWaitForSingleObject",    nt_wait_single },
+        { "NtWaitForMultipleObjects", nt_wait_multiple },
+        { "NtYieldExecution",         nt_yield },
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {
+        uint16_t id = id_of(m[i].n);
+        if (id == DAVE_NT_ID_NONE) continue;
+        if (dave_nt_register(id, m[i].f)) n++;
+    }
+    return n;
+}

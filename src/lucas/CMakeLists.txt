@@ -238,6 +238,8 @@ set(DAVE_SOURCES
     ${CMAKE_SOURCE_DIR}/dave/nt/io.c
     ${CMAKE_SOURCE_DIR}/dave/nt/frame.c
     ${CMAKE_SOURCE_DIR}/dave/nt/proc.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/object.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/sync.c
     ${CMAKE_SOURCE_DIR}/src/orch/dave_box.c
     ${CMAKE_SOURCE_DIR}/dave/deception/policy.c
     ${CMAKE_SOURCE_DIR}/dave/telemetry/prov.c

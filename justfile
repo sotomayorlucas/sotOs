@@ -1075,7 +1075,23 @@ test-dave-hito1a:
     cc -O1 -Wall -o /tmp/dave_hito1a src/test/dave_hito1a/dave_hito1a.c dave/pe/pe.c dave/vm/mapper.c dave/vm/map_plan.c dave/nt/frame.c dave/nt/io.c dave/nt/proc.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_hito1a
 
-test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-hito1a
+# daVE · Hito 2 · objetos de sincronizacion (Event/Mutant/Semaphore + Wait).
+#
+# Las propiedades que se atacan, rotas, NO fallan aqui: fallan dentro del
+# programa invitado, mucho despues, con forma de "se cuelga a veces".
+#   · un WaitAll que no se satisface no consume NADA;
+#   · el estado señalado se DERIVA · una segunda copia se separa de la primera;
+#   · un mutex con nombre que ya existe devuelve el MISMO objeto — es como una
+#     muestra sabe que ya hay otra copia suya en la maquina;
+#   · un mutant cuyo dueño murio queda ABANDONADO, no bloqueado para siempre.
+#
+# EVENT_TYPE y WAIT_TYPE se decodificaron de KernelBase.dll · no estan en las
+# cabeceras publicas de Microsoft de este disco.
+test-dave-sync:
+    cc -O1 -Wall -o /tmp/dave_sync_unit src/test/dave_sync_unit/dave_sync_unit.c dave/nt/sync.c dave/nt/object.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/handle/handle_table.c dave/telemetry/prov.c
+    /tmp/dave_sync_unit
+
+test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-hito1a
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #
