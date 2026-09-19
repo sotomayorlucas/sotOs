@@ -1,0 +1,156 @@
+/*
+ * daVE · memoria virtual del proceso NT · Hito 2
+ *
+ * RESERVAR Y COMPROMETER SON DOS HECHOS DISTINTOS
+ *
+ * `MEM_RESERVE` toma espacio de DIRECCIONES; `MEM_COMMIT` le pone respaldo.
+ * Fundirlos es tentador —casi todo el mundo pide los dos a la vez— y es
+ * exactamente el error que hace que `VirtualQuery` mienta: una region
+ * reservada y no comprometida tiene que reportar MEM_RESERVE, y un programa
+ * que la lee como MEM_COMMIT escribe en ella y se lleva una violacion de
+ * acceso donde no la esperaba.
+ *
+ * lucAs ya tiene esta distincion implementada (`lucas_resv_region`), porque
+ * `mmap(PROT_NONE)` grande + `mprotect` es el mismo patron que usa
+ * `pthread_create`.  Aqui es la misma idea con los nombres de NT.
+ *
+ * EL MODELO ES UNA PARTICION, IGUAL QUE EL PLAN DE MAPEO
+ *
+ * Las regiones estan ORDENADAS y NO SE SOLAPAN, y lo que no esta cubierto es
+ * MEM_FREE.  El invariante es ejecutable (dave_vm_check) por la misma razon
+ * que en map_plan.c: dos regiones que se solapan hacen que la segunda decida
+ * el estado de la primera en silencio, y `VirtualQuery` empieza a contestar
+ * cosas distintas segun por donde se pregunte.
+ *
+ * W -> X ES LA FIRMA DEL UNPACKER, Y SE CUENTA
+ *
+ * Una region que se pide RW, se rellena, y despues se cambia a RX o RWX es
+ * literalmente lo que hace un packer al desempacar su carga.  daVE no lo
+ * impide —existe para detonar esas muestras— pero lo CUENTA y lo emite al
+ * grafo: una transicion W→X es el momento mas informativo de la corrida.
+ *
+ * LAS CONSTANTES SALEN DE um/winnt.h Y shared/ntstatus.h
+ *
+ * PAGE_*, MEM_* y los NTSTATUS estan verificados contra las cabeceras de
+ * Microsoft de este disco · ver tools/dave-argc-check.py.
+ */
+#ifndef DAVE_VAD_H
+#define DAVE_VAD_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+/* um/winnt.h:14975-14984 */
+#define DAVE_PAGE_NOACCESS           0x01u
+#define DAVE_PAGE_READONLY           0x02u
+#define DAVE_PAGE_READWRITE          0x04u
+#define DAVE_PAGE_WRITECOPY          0x08u
+#define DAVE_PAGE_EXECUTE            0x10u
+#define DAVE_PAGE_EXECUTE_READ       0x20u
+#define DAVE_PAGE_EXECUTE_READWRITE  0x40u
+#define DAVE_PAGE_EXECUTE_WRITECOPY  0x80u
+#define DAVE_PAGE_GUARD             0x100u
+#define DAVE_PAGE_NOCACHE           0x200u
+#define DAVE_PAGE_WRITECOMBINE      0x400u
+
+#define DAVE_PAGE_BASE_MASK   0xFFu     /* los ocho excluyentes */
+#define DAVE_PAGE_MOD_MASK    0x700u    /* GUARD | NOCACHE | WRITECOMBINE */
+
+/* um/winnt.h:15003-15111 */
+#define DAVE_MEM_COMMIT      0x00001000u
+#define DAVE_MEM_RESERVE     0x00002000u
+#define DAVE_MEM_DECOMMIT    0x00004000u
+#define DAVE_MEM_RELEASE     0x00008000u
+#define DAVE_MEM_FREE        0x00010000u
+#define DAVE_MEM_PRIVATE     0x00020000u
+#define DAVE_MEM_MAPPED      0x00040000u
+#define DAVE_MEM_TOP_DOWN    0x00100000u
+#define DAVE_MEM_IMAGE       0x01000000u
+
+/* shared/ntstatus.h · verificados */
+#define DAVE_STATUS_CONFLICTING_ADDRESSES   0xC0000018u
+#define DAVE_STATUS_UNABLE_TO_FREE_VM       0xC000001Au
+#define DAVE_STATUS_ALREADY_COMMITTED       0xC0000021u
+#define DAVE_STATUS_NOT_COMMITTED           0xC000002Du
+#define DAVE_STATUS_INVALID_PAGE_PROTECTION 0xC0000045u
+#define DAVE_STATUS_FREE_VM_NOT_AT_BASE     0xC000009Fu
+#define DAVE_STATUS_MEMORY_NOT_ALLOCATED    0xC00000A0u
+
+#define DAVE_VM_PAGE        0x1000u
+/* La granularidad de reserva de NT · SYSTEM_INFO.dwAllocationGranularity.
+ * Vale 64 KiB en x86 y x64 y NO es lo mismo que el tamaño de pagina: una
+ * reserva se alinea a 64 KiB y un commit a 4 KiB.  Confundirlos hace que dos
+ * reservas seguidas se solapen y que VirtualQuery devuelva bases que el
+ * programa no reconoce. */
+#define DAVE_VM_GRANULARITY 0x10000u
+
+#define DAVE_VM_MAX_REGIONS 256
+
+/* De handle_table.h · los comparte toda la superficie Nt*. */
+#ifndef DAVE_STATUS_SUCCESS
+#define DAVE_STATUS_SUCCESS                0x00000000u
+#define DAVE_STATUS_INVALID_PARAMETER      0xC000000Du
+#define DAVE_STATUS_INSUFFICIENT_RESOURCES 0xC000009Au
+#endif
+
+typedef struct {
+    uint64_t base, size;
+    uint64_t alloc_base;      /* la RESERVA a la que pertenece */
+    uint32_t alloc_protect;   /* la proteccion pedida al reservar */
+    uint32_t state;           /* DAVE_MEM_RESERVE | DAVE_MEM_COMMIT */
+    uint32_t protect;         /* 0 si solo esta reservada */
+    uint32_t type;            /* DAVE_MEM_PRIVATE | DAVE_MEM_IMAGE ... */
+} dave_vm_region_t;
+
+typedef struct dave_vm {
+    dave_vm_region_t r[DAVE_VM_MAX_REGIONS];   /* ORDENADAS · sin solapes */
+    int      n;
+    uint64_t bump;            /* donde se coloca una reserva sin base pedida */
+    uint64_t lo, hi;          /* el espacio que este modelo administra */
+
+    /* Telemetria · describe la forma de la muestra, no el estado del modelo. */
+    uint32_t n_wx_transition;  /* una region escribible paso a ejecutable */
+    uint32_t n_rwx_alloc;      /* se pidio RWX de entrada */
+    uint32_t n_guard;          /* paginas de guarda · deteccion de stack o trampa */
+    uint32_t n_exhausted;
+} dave_vm_t;
+
+void dave_vm_init(dave_vm_t *v, uint64_t lo, uint64_t hi);
+
+/* 1 si `protect` es una combinacion valida · exactamente UNO de los ocho
+ * excluyentes, mas modificadores opcionales.  Lo demas es
+ * STATUS_INVALID_PAGE_PROTECTION, que NT devuelve y los programas comprueban. */
+int dave_vm_prot_valid(uint32_t protect);
+
+/* NtAllocateVirtualMemory.  `*base` 0 = que elija el sistema.  `*base` y
+ * `*size` se devuelven redondeados como los redondea NT. */
+uint32_t dave_vm_alloc(dave_vm_t *v, uint64_t *base, uint64_t *size,
+                       uint32_t alloc_type, uint32_t protect);
+
+/* NtFreeVirtualMemory.  Con MEM_RELEASE, `*base` tiene que ser la base EXACTA
+ * de la reserva y `*size` 0 · NT lo exige, y aceptar otra cosa dejaria media
+ * reserva viva con el programa creyendo que la solto entera. */
+uint32_t dave_vm_free(dave_vm_t *v, uint64_t *base, uint64_t *size,
+                      uint32_t free_type);
+
+/* NtProtectVirtualMemory.  `*old` recibe la proteccion de la PRIMERA pagina
+ * del rango, que es lo que devuelve NT. */
+uint32_t dave_vm_protect(dave_vm_t *v, uint64_t *base, uint64_t *size,
+                         uint32_t newprot, uint32_t *old);
+
+/* NtQueryVirtualMemory · MemoryBasicInformation.  Rellena los campos de
+ * MEMORY_BASIC_INFORMATION para `addr`.  Una direccion no cubierta devuelve
+ * MEM_FREE con el tamaño del hueco: reportar 0 haria que un programa que
+ * recorre el espacio se quede en bucle. */
+typedef struct {
+    uint64_t base, alloc_base, size;
+    uint32_t alloc_protect, state, protect, type;
+} dave_vm_query_t;
+
+uint32_t dave_vm_query(const dave_vm_t *v, uint64_t addr, dave_vm_query_t *q);
+
+/* Invariante ejecutable · 1 si las regiones estan ordenadas, no se solapan,
+ * ninguna esta vacia y cada una cae dentro del espacio administrado. */
+int dave_vm_check(const dave_vm_t *v);
+
+#endif /* DAVE_VAD_H */

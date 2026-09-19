@@ -1,0 +1,393 @@
+/*
+ * daVE · prueba de host de la memoria virtual NT · Hito 2.
+ *
+ * Lo que se ataca:
+ *
+ *   · RESERVAR y COMPROMETER son dos hechos distintos · fundirlos hace que
+ *     VirtualQuery mienta, y un programa que lee MEM_COMMIT donde hay
+ *     MEM_RESERVE escribe y se lleva una violacion donde no la esperaba;
+ *   · el modelo es una PARTICION · dos regiones que se solapan hacen que la
+ *     segunda decida el estado de la primera en silencio;
+ *   · MEM_RELEASE exige base exacta y tamaño 0 · aceptar otra cosa deja media
+ *     reserva viva con el programa creyendo que la solto entera;
+ *   · un hueco se reporta con su TAMAÑO · devolver 0 deja en bucle a quien
+ *     recorre el espacio con VirtualQuery;
+ *   · W→X se cuenta · es literalmente el final de un unpacker, y el momento
+ *     mas informativo de la corrida;
+ *   · una llamada sobre OTRO proceso dice NOT_IMPLEMENTED · decir que si sin
+ *     escribir nada haria que el analisis reporte una inyeccion que no ocurrio.
+ */
+#include "../../../dave/vm/vad.h"
+#include "../../../dave/nt/io.h"
+#include "../../../dave/nt_table.h"
+#include <stdio.h>
+#include <string.h>
+
+static int fails = 0, groups = 0;
+static void grp(const char *g) { groups++; printf("  %s\n", g); }
+static void chk(int c, const char *w)
+{ if (!c) { printf("    FALLA · %s\n", w); fails++; } }
+
+#define GBASE 0x10000u
+#define GSIZE 8192u
+static uint8_t gm[GSIZE];
+static int g_ok(uint64_t a, size_t n){ return a >= GBASE && a + n <= GBASE + GSIZE; }
+static int g_read(void *u, uint64_t a, void *d, size_t n)
+{ (void)u; if (!g_ok(a,n)) return -1; memcpy(d, gm + (a-GBASE), n); return 0; }
+static int g_write(void *u, uint64_t a, const void *s, size_t n)
+{ (void)u; if (!g_ok(a,n)) return -1; memcpy(gm + (a-GBASE), s, n); return 0; }
+
+static dave_handle_table_t HT;
+static dave_vm_t           VM;
+static dave_prov_t         PROV;
+static dave_io_ctx_t       C;
+
+#define VLO 0x00100000ull
+#define VHI 0x80000000ull
+
+static void reset(void)
+{
+    memset(gm, 0, sizeof(gm));
+    dave_ht_init(&HT);
+    dave_vm_init(&VM, VLO, VHI);
+    dave_prov_init(&PROV);
+    memset(&C, 0, sizeof(C));
+    C.ht = &HT; C.vm = &VM; C.prov = &PROV;
+    C.mem.read = g_read; C.mem.write = g_write;
+    C.pid = 3; C.tid = 3; C.self_process_id = 0x9001;
+    dave_nt_stats_reset();
+}
+
+#define PB   ((uint64_t)GBASE + 0x100)   /* *BaseAddress */
+#define PS   ((uint64_t)GBASE + 0x110)   /* *RegionSize  */
+#define POLD ((uint64_t)GBASE + 0x120)   /* *OldProtect  */
+#define MBI  ((uint64_t)GBASE + 0x200)   /* MEMORY_BASIC_INFORMATION */
+#define PRL  ((uint64_t)GBASE + 0x300)
+
+static void put64(uint64_t at, uint64_t v){ memcpy(gm + (at-GBASE), &v, 8); }
+static uint64_t get64(uint64_t at){ uint64_t v; memcpy(&v, gm + (at-GBASE), 8); return v; }
+static uint32_t get32(uint64_t at){ uint32_t v; memcpy(&v, gm + (at-GBASE), 4); return v; }
+
+static uint32_t nt(const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
+                   uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    uint64_t a[6] = { a0, a1, a2, a3, a4, a5 };
+    uint64_t out = 0;
+    return dave_nt_dispatch(&C, dave_nt_by_name(name)->id, a, &out);
+}
+
+#define SELF 0ull
+#define RW   DAVE_PAGE_READWRITE
+#define RX   DAVE_PAGE_EXECUTE_READ
+#define RWX  DAVE_PAGE_EXECUTE_READWRITE
+
+int main(void)
+{
+    printf("dave_vmem_unit\n");
+    chk(dave_vmem_register() == 7, "se registran las 7 Nt* de memoria");
+
+    grp("1 · RESERVAR NO ES COMPROMETER");
+    {
+        reset();
+        put64(PB, 0); put64(PS, 0x20000);
+        chk(nt("NtAllocateVirtualMemory", SELF, PB, 0, PS, DAVE_MEM_RESERVE, RW) == 0,
+            "reserva 128 KiB");
+        uint64_t b = get64(PB);
+        chk(b != 0 && (b % DAVE_VM_GRANULARITY) == 0,
+            "la base viene alineada a 64 KiB · granularidad de reserva, no de pagina");
+        chk(dave_vm_check(&VM), "el modelo sigue siendo una particion");
+
+        chk(nt("NtQueryVirtualMemory", SELF, b, 0, MBI, 48, PRL) == 0, "consulta");
+        chk(get64(MBI) == b, "BaseAddress");
+        chk(get64(MBI + 8) == b, "AllocationBase");
+        chk(get32(MBI + 32) == DAVE_MEM_RESERVE,
+            "State = MEM_RESERVE · NO comprometida");
+        chk(get32(MBI + 36) == 0,
+            "Protect = 0 · una reserva sin respaldo no tiene proteccion");
+        chk(get64(MBI + 24) == 0x20000, "RegionSize");
+        chk(get64(PRL) == 48, "ReturnLength = sizeof(MEMORY_BASIC_INFORMATION)");
+
+        /* Y ahora se compromete la MITAD. */
+        put64(PB, b); put64(PS, 0x10000);
+        chk(nt("NtAllocateVirtualMemory", SELF, PB, 0, PS, DAVE_MEM_COMMIT, RW) == 0,
+            "compromete la primera mitad");
+        chk(dave_vm_check(&VM), "sigue siendo particion");
+        chk(nt("NtQueryVirtualMemory", SELF, b, 0, MBI, 48, PRL) == 0, "consulta");
+        chk(get32(MBI + 32) == DAVE_MEM_COMMIT, "la primera mitad esta comprometida");
+        chk(get64(MBI + 24) == 0x10000, "y la region llega SOLO hasta ahi");
+        chk(nt("NtQueryVirtualMemory", SELF, b + 0x10000, 0, MBI, 48, PRL) == 0,
+            "consulta la segunda mitad");
+        chk(get32(MBI + 32) == DAVE_MEM_RESERVE, "que sigue solo reservada");
+        chk(get64(MBI + 8) == b, "pero con la MISMA AllocationBase · es una reserva");
+    }
+
+    grp("2 · un hueco se reporta con su TAMAÑO");
+    {
+        reset();
+        put64(PB, 0); put64(PS, 0x10000);
+        nt("NtAllocateVirtualMemory", SELF, PB, 0, PS, DAVE_MEM_RESERVE, RW);
+        uint64_t b = get64(PB);
+        chk(nt("NtQueryVirtualMemory", SELF, b + 0x10000, 0, MBI, 48, PRL) == 0,
+            "consulta despues de la reserva");
+        chk(get32(MBI + 32) == DAVE_MEM_FREE, "MEM_FREE");
+        chk(get64(MBI + 24) > 0,
+            "y con tamaño > 0 · devolver 0 deja en bucle a quien recorre el "
+            "espacio, y eso no se parece en nada a su causa");
+        chk(get64(MBI + 24) == VHI - (b + 0x10000), "el hueco llega hasta el final");
+        chk(get32(MBI + 36) == DAVE_PAGE_NOACCESS, "y sin acceso");
+    }
+
+    grp("3 · MEM_RELEASE exige base exacta y tamaño 0");
+    {
+        reset();
+        put64(PB, 0); put64(PS, 0x20000);
+        nt("NtAllocateVirtualMemory", SELF, PB, 0, PS,
+           DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW);
+        uint64_t b = get64(PB);
+
+        put64(PB, b + 0x1000); put64(PS, 0);
+        chk(nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_RELEASE, 0, 0)
+                == DAVE_STATUS_FREE_VM_NOT_AT_BASE,
+            "desde el medio no · STATUS_FREE_VM_NOT_AT_BASE");
+        put64(PB, b); put64(PS, 0x1000);
+        chk(nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_RELEASE, 0, 0)
+                == DAVE_STATUS_UNABLE_TO_FREE_VM,
+            "con tamaño no-cero tampoco · dejaria media reserva viva");
+        put64(PB, b); put64(PS, 0);
+        chk(nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_RELEASE, 0, 0) == 0,
+            "base exacta y tamaño 0");
+        chk(get64(PS) == 0x20000, "y devuelve cuanto libero");
+        chk(nt("NtQueryVirtualMemory", SELF, b, 0, MBI, 48, PRL) == 0, "consulta");
+        chk(get32(MBI + 32) == DAVE_MEM_FREE, "el espacio quedo libre");
+        chk(dave_vm_check(&VM), "particion intacta");
+    }
+    {
+        /* DECOMMIT vuelve a RESERVE · el espacio de direcciones NO se libera. */
+        reset();
+        put64(PB, 0); put64(PS, 0x20000);
+        nt("NtAllocateVirtualMemory", SELF, PB, 0, PS,
+           DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW);
+        uint64_t b = get64(PB);
+        put64(PB, b); put64(PS, 0x1000);
+        chk(nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_DECOMMIT, 0, 0) == 0,
+            "descompromete una pagina");
+        nt("NtQueryVirtualMemory", SELF, b, 0, MBI, 48, PRL);
+        chk(get32(MBI + 32) == DAVE_MEM_RESERVE,
+            "vuelve a MEM_RESERVE · el espacio SIGUE reservado");
+        chk(get32(MBI + 36) == 0, "y pierde la proteccion");
+        nt("NtQueryVirtualMemory", SELF, b + 0x1000, 0, MBI, 48, PRL);
+        chk(get32(MBI + 32) == DAVE_MEM_COMMIT, "el resto sigue comprometido");
+        put64(PB, b); put64(PS, 0);
+        chk(nt("NtFreeVirtualMemory", SELF, PB, PS,
+               DAVE_MEM_RELEASE | DAVE_MEM_DECOMMIT, 0, 0)
+                == DAVE_STATUS_INVALID_PARAMETER,
+            "y pedir los dos a la vez se rechaza · son operaciones distintas");
+    }
+
+    grp("4 · W → X · LA FIRMA DEL UNPACKER");
+    {
+        reset();
+        put64(PB, 0); put64(PS, 0x10000);
+        nt("NtAllocateVirtualMemory", SELF, PB, 0, PS,
+           DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW);
+        uint64_t b = get64(PB);
+        chk(VM.n_wx_transition == 0, "reservar RW no es una transicion");
+
+        put64(PB, b); put64(PS, 0x1000);
+        chk(nt("NtProtectVirtualMemory", SELF, PB, PS, RX, POLD, 0) == 0,
+            "cambia una pagina a R-X");
+        chk(get32(POLD) == RW, "OldProtect = la que habia");
+        chk(VM.n_wx_transition == 1,
+            "y la transicion W→X queda CONTADA · el final de un unpacker");
+        chk(dave_vm_check(&VM), "particion intacta tras partir la region");
+
+        /* Volver a RW no cuenta como W→X. */
+        put64(PB, b); put64(PS, 0x1000);
+        nt("NtProtectVirtualMemory", SELF, PB, PS, RW, POLD, 0);
+        chk(get32(POLD) == RX, "OldProtect de vuelta");
+        chk(VM.n_wx_transition == 1, "X→W no es la señal · la señal es al reves");
+
+        /* OldProtect es el de la PRIMERA pagina, aunque el rango tenga varias
+         * protecciones distintas · es lo que devuelve NT, y devolver la ultima
+         * haria que un programa que restaura la proteccion la restaure mal. */
+        put64(PB, b); put64(PS, 0x1000);
+        nt("NtProtectVirtualMemory", SELF, PB, PS, RX, POLD, 0);
+        chk(get32(POLD) == RW, "la pagina 0 era RW");
+        put64(PB, b); put64(PS, 0x2000);       /* ahora las dos: RX y RW */
+        chk(nt("NtProtectVirtualMemory", SELF, PB, PS, RW, POLD, 0) == 0,
+            "protege un rango con DOS protecciones distintas");
+        chk(get32(POLD) == RX,
+            "y devuelve la de la PRIMERA pagina · la ultima era RW, y devolver "
+            "esa haria que el programa restaure la proteccion equivocada");
+
+        /* Y el grafo lo vio como un evento propio. */
+        dave_prov_install(&PROV, 3, 3);
+        put64(PB, b); put64(PS, 0x1000);
+        nt("NtProtectVirtualMemory", SELF, PB, PS, RWX, POLD, 0);
+        dave_prov_event_t evs[64];
+        size_t n = dave_prov_drain(&PROV, evs, 64);
+        int wx = 0;
+        for (size_t i = 0; i < n; ++i)
+            if (evs[i].pred == DAVE_PRED_DECEIVED &&
+                evs[i].objkind == DAVE_OBJK_ADDRESS) wx++;
+        chk(wx >= 1, "el grafo tiene un evento propio para la transicion");
+        dave_prov_install(NULL, 0, 0);
+    }
+    {
+        reset();
+        put64(PB, 0); put64(PS, 0x10000);
+        nt("NtAllocateVirtualMemory", SELF, PB, 0, PS,
+           DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RWX);
+        chk(VM.n_rwx_alloc == 1, "pedir RWX de entrada tambien se cuenta");
+    }
+
+    grp("5 · protecciones invalidas y rangos sin comprometer");
+    {
+        reset();
+        put64(PB, 0); put64(PS, 0x10000);
+        chk(nt("NtAllocateVirtualMemory", SELF, PB, 0, PS, DAVE_MEM_RESERVE,
+               DAVE_PAGE_READWRITE | DAVE_PAGE_EXECUTE)
+                == DAVE_STATUS_INVALID_PAGE_PROTECTION,
+            "dos protecciones excluyentes a la vez");
+        chk(nt("NtAllocateVirtualMemory", SELF, PB, 0, PS, DAVE_MEM_RESERVE, 0)
+                == DAVE_STATUS_INVALID_PAGE_PROTECTION,
+            "y cero tampoco vale · NT tiene PAGE_NOACCESS, no 'sin proteccion'");
+        chk(dave_vm_prot_valid(DAVE_PAGE_READWRITE | DAVE_PAGE_GUARD),
+            "pero un modificador SI se puede combinar");
+
+        put64(PB, 0); put64(PS, 0x10000);
+        nt("NtAllocateVirtualMemory", SELF, PB, 0, PS, DAVE_MEM_RESERVE, RW);
+        uint64_t b = get64(PB);
+        put64(PB, b); put64(PS, 0x1000);
+        chk(nt("NtProtectVirtualMemory", SELF, PB, PS, RX, POLD, 0)
+                == DAVE_STATUS_NOT_COMMITTED,
+            "proteger lo reservado-y-no-comprometido falla");
+        chk(VM.n_wx_transition == 0,
+            "y NO cuenta una transicion que no ocurrio");
+        put64(PB, VLO - 0x10000); put64(PS, 0x1000);
+        chk(nt("NtProtectVirtualMemory", SELF, PB, PS, RX, POLD, 0)
+                == DAVE_STATUS_MEMORY_NOT_ALLOCATED,
+            "y sobre memoria que no existe, MEMORY_NOT_ALLOCATED");
+    }
+    {
+        /* Una reserva encima de otra choca · si no, la segunda decidiria el
+         * estado de la primera en silencio. */
+        reset();
+        put64(PB, 0); put64(PS, 0x10000);
+        nt("NtAllocateVirtualMemory", SELF, PB, 0, PS, DAVE_MEM_RESERVE, RW);
+        uint64_t b = get64(PB);
+        put64(PB, b); put64(PS, 0x10000);
+        chk(nt("NtAllocateVirtualMemory", SELF, PB, 0, PS, DAVE_MEM_RESERVE, RW)
+                == DAVE_STATUS_CONFLICTING_ADDRESSES,
+            "STATUS_CONFLICTING_ADDRESSES");
+        chk(dave_vm_check(&VM), "y el modelo no se toco");
+    }
+
+    grp("6 · dos reservas seguidas no comparten bloque de 64 KiB");
+    {
+        reset();
+        uint64_t b[4];
+        for (int i = 0; i < 4; ++i) {
+            put64(PB, 0); put64(PS, 0x1000);   /* una pagina cada una */
+            chk(nt("NtAllocateVirtualMemory", SELF, PB, 0, PS,
+                   DAVE_MEM_RESERVE, RW) == 0, "reserva");
+            b[i] = get64(PB);
+        }
+        int distinct = 1, aligned = 1;
+        for (int i = 0; i < 4; ++i) {
+            if (b[i] % DAVE_VM_GRANULARITY) aligned = 0;
+            for (int j = i + 1; j < 4; ++j)
+                if (b[i] == b[j] ||
+                    (b[i] / DAVE_VM_GRANULARITY) == (b[j] / DAVE_VM_GRANULARITY))
+                    distinct = 0;
+        }
+        chk(aligned, "todas alineadas a la granularidad");
+        chk(distinct,
+            "y en bloques DISTINTOS · compartir bloque haria que liberar una "
+            "toque la otra");
+        chk(dave_vm_check(&VM), "particion intacta");
+    }
+
+    grp("7 · leer y escribir memoria · y lo que NO se hace sobre otro proceso");
+    {
+        reset();
+        /* Se copia dentro del espacio simulado · el modelo de VM no controla
+         * la memoria real, esto es el camino de transferencia. */
+        memset(gm + 0x400, 0x5A, 64);
+        put64(PB, 0);
+        uint64_t dst = GBASE + 0x500;
+        uint64_t a[5] = { SELF, dst, GBASE + 0x400, 64, PRL };
+        uint64_t out = 0;
+        chk(dave_nt_dispatch(&C, dave_nt_by_name("NtWriteVirtualMemory")->id,
+                             a, &out) == 0, "escribe 64 bytes");
+        chk(get64(PRL) == 64, "y dice cuantos");
+        int same = 1;
+        for (int i = 0; i < 64; ++i) if (gm[0x500 + i] != 0x5A) same = 0;
+        chk(same, "los bytes llegaron");
+
+        /* Un destino fuera del espacio · copia parcial, y se DICE. */
+        uint64_t a2[5] = { SELF, GBASE + GSIZE - 16, GBASE + 0x400, 64, PRL };
+        chk(dave_nt_dispatch(&C, dave_nt_by_name("NtWriteVirtualMemory")->id,
+                             a2, &out) == DAVE_STATUS_PARTIAL_COPY,
+            "una copia que no cabe devuelve STATUS_PARTIAL_COPY");
+        chk(get64(PRL) < 64,
+            "y el conteo dice hasta donde llego · decir 64 siempre haria que "
+            "el programa lea basura creyendo que esta completa");
+    }
+    {
+        reset();
+        /* OTRO proceso · la inyeccion clasica. */
+        dave_handle_t ph = 0;
+        dave_ht_create(&HT, DAVE_OBJ_PROCESS, 1, 0x7777, DAVE_STANDARD_RIGHTS_ALL,
+                       0, &ph);
+        put64(PB, 0); put64(PS, 0x1000);
+        chk(nt("NtAllocateVirtualMemory", ph, PB, 0, PS,
+               DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RWX)
+                == DAVE_STATUS_NOT_IMPLEMENTED,
+            "reservar en OTRO proceso dice NOT_IMPLEMENTED");
+        uint64_t a[5] = { ph, GBASE + 0x500, GBASE + 0x400, 16, PRL };
+        uint64_t out = 0;
+        chk(dave_nt_dispatch(&C, dave_nt_by_name("NtWriteVirtualMemory")->id,
+                             a, &out) == DAVE_STATUS_NOT_IMPLEMENTED,
+            "y escribir en el, tambien");
+        chk(C.n_cross_process == 2,
+            "las dos quedan CONTADAS · decir que si sin escribir nada haria "
+            "que el analisis reporte una inyeccion que nunca ocurrio");
+        chk(VM.n == 0, "y el modelo de memoria no se toco");
+    }
+
+    grp("8 · el invariante tiene dientes");
+    {
+        reset();
+        put64(PB, 0); put64(PS, 0x20000);
+        nt("NtAllocateVirtualMemory", SELF, PB, 0, PS, DAVE_MEM_RESERVE, RW);
+        put64(PB, 0); put64(PS, 0x20000);
+        nt("NtAllocateVirtualMemory", SELF, PB, 0, PS, DAVE_MEM_RESERVE, RW);
+        chk(VM.n >= 2, "dos regiones");
+        chk(dave_vm_check(&VM), "el modelo bueno pasa");
+
+        dave_vm_t q = VM;
+        q.r[1].base = q.r[0].base;              /* solape */
+        chk(!dave_vm_check(&q), "detecta un SOLAPE");
+        q = VM; q.r[0].size = 0;
+        chk(!dave_vm_check(&q), "detecta una region vacia");
+        q = VM; q.r[0].base += 0x800;           /* desalineada */
+        chk(!dave_vm_check(&q), "detecta una base sin alinear a pagina");
+        q = VM; q.r[0].protect = DAVE_PAGE_READWRITE;  /* reservada CON proteccion */
+        chk(!dave_vm_check(&q),
+            "detecta una reserva con proteccion · diria que una pagina sin "
+            "respaldo es legible");
+        q = VM; q.r[0].state = DAVE_MEM_COMMIT;
+        chk(!dave_vm_check(&q),
+            "y una comprometida con proteccion invalida");
+    }
+
+    {
+        size_t cov[4];
+        dave_nt_coverage(cov);
+        printf("      cobertura · sin soporte=%zu stub=%zu parcial=%zu impl=%zu\n",
+               cov[0], cov[1], cov[2], cov[3]);
+    }
+    printf("dave_vmem_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
+    return fails ? 1 : 0;
+}

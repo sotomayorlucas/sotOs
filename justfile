@@ -1091,7 +1091,22 @@ test-dave-sync:
     cc -O1 -Wall -o /tmp/dave_sync_unit src/test/dave_sync_unit/dave_sync_unit.c dave/nt/sync.c dave/nt/object.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_sync_unit
 
-test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-hito1a
+# daVE · Hito 2 · memoria virtual NT (reserve/commit/protect/query).
+#
+#   · RESERVAR y COMPROMETER son dos hechos distintos · fundirlos hace que
+#     VirtualQuery mienta;
+#   · MEM_RELEASE exige base exacta y tamaño 0 · aceptar otra cosa deja media
+#     reserva viva con el programa creyendo que la solto entera;
+#   · un hueco se reporta con su TAMAÑO · devolver 0 deja en bucle a quien
+#     recorre el espacio;
+#   · W→X se CUENTA · es literalmente el final de un unpacker;
+#   · sobre OTRO proceso se dice NOT_IMPLEMENTED · decir que si sin escribir
+#     nada haria que el analisis reporte una inyeccion que nunca ocurrio.
+test-dave-vmem:
+    cc -O1 -Wall -o /tmp/dave_vmem_unit src/test/dave_vmem_unit/dave_vmem_unit.c dave/nt/vmem.c dave/vm/vad.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/handle/handle_table.c dave/telemetry/prov.c
+    /tmp/dave_vmem_unit
+
+test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-hito1a
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #

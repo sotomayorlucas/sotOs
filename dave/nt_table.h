@@ -77,7 +77,11 @@ typedef struct {
 /* NTSTATUS que esta capa devuelve por si misma. */
 #define DAVE_NT_STATUS_SUCCESS          0x00000000u
 #define DAVE_NT_STATUS_NOT_IMPLEMENTED  0xC0000002u
-#define DAVE_NT_STATUS_INVALID_SYSCALL  0xC000001Cu  /* STATUS_INVALID_SYSTEM_SERVICE */
+/* El nombre de Microsoft, para que el oraculo de NTSTATUS lo pueda comprobar ·
+ * un alias propio se queda fuera de la verificacion, y un valor sin verificar
+ * es un valor que nadie mira. */
+#define DAVE_NT_STATUS_INVALID_SYSTEM_SERVICE  0xC000001Cu
+#define DAVE_NT_STATUS_INVALID_SYSCALL  DAVE_NT_STATUS_INVALID_SYSTEM_SERVICE
 
 /* La tabla · `*n` recibe la cantidad de entradas. */
 const dave_nt_entry_t *dave_nt_table(size_t *n);

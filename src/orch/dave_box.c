@@ -30,6 +30,7 @@
 #include "../../dave/nt/frame.h"
 #include "../../dave/nt/io.h"
 #include "../../dave/nt/object.h"
+#include "../../dave/vm/vad.h"
 #include "../../dave/nt_table.h"
 
 #include <sel4utils/vspace.h>
@@ -52,6 +53,7 @@ static int                g_objs_inited;
 
 typedef struct dave_box {
     dave_handle_table_t ht;
+    dave_vm_t           vm;
     dave_console_t      con;
     dave_prov_t         prov;
     dave_io_ctx_t       ctx;
@@ -197,6 +199,11 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.mem.user  = st;
     if (!g_objs_inited) { dave_objs_init(&g_objs); g_objs_inited = 1; }
     b->ctx.objs   = &g_objs;
+    /* El espacio de direcciones SI es por caja · es lo mas privado que tiene
+     * un proceso.  Arranca por encima de la imagen y del stack para que una
+     * reserva no choque con lo que el cargador ya mapeo. */
+    dave_vm_init(&b->vm, 0x10000000ull, 0x70000000ull);
+    b->ctx.vm     = &b->vm;
     b->ctx.pid    = (uint32_t)st->synthetic_pid;
     b->ctx.tid    = (uint32_t)st->synthetic_pid;
     b->ctx.self_process_id = 0x9000 + (uint64_t)st->slot_index;
@@ -205,7 +212,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * handlers no llevan estado: el estado viaja en el ctx. */
     static int registered;
     if (!registered) {
-        int n = dave_io_register() + dave_proc_register() + dave_sync_register();
+        int n = dave_io_register() + dave_proc_register() +
+                dave_sync_register() + dave_vmem_register();
         size_t cov[4];
         dave_nt_coverage(cov);
         printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",

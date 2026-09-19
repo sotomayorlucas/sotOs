@@ -54,8 +54,11 @@ typedef struct {
 _Static_assert(sizeof(dave_io_status_block_t) == 16,
     "IO_STATUS_BLOCK en x64 son 16 bytes · union de puntero + ULONG_PTR");
 
-/* NTSTATUS que esta capa devuelve.  Los valores son los de Windows. */
+/* NTSTATUS que esta capa devuelve · verificados contra shared/ntstatus.h del
+ * Windows Kit de este disco, no escritos de memoria. */
 #define DAVE_STATUS_ACCESS_VIOLATION     0xC0000005u
+#define DAVE_STATUS_INFO_LENGTH_MISMATCH 0xC0000004u
+#define DAVE_STATUS_PARTIAL_COPY         0x8000000Du
 #define DAVE_STATUS_OBJECT_TYPE_MISMATCH 0xC0000024u
 #define DAVE_STATUS_NOT_IMPLEMENTED      0xC0000002u
 
@@ -114,6 +117,21 @@ typedef struct {
      * Esperar funciona igual; lo que no se puede es decir que se entrego una
      * APC que no existe.  Se cuenta en vez de callarlo. */
     uint32_t n_alertable_ignored;
+
+    /* Memoria virtual del proceso · dave/vm/vad.c.  Por CAJA y no global: el
+     * espacio de direcciones es lo mas privado que tiene un proceso. */
+    struct dave_vm *vm;
+
+    /* Llamadas que nombraban OTRO proceso · la inyeccion clasica es
+     * NtAllocateVirtualMemory + NtWriteVirtualMemory + NtCreateThreadEx sobre
+     * un proceso ajeno.  daVE no tiene modelo de procesos todavia, asi que
+     * devuelve NOT_IMPLEMENTED y lo cuenta.  Decir que si sin escribir nada
+     * haria que el analisis reporte una inyeccion que nunca ocurrio. */
+    uint32_t n_cross_process;
+
+    /* NtFlushInstructionCache · un binario que la invoca acaba de escribir
+     * codigo que va a ejecutar.  Es la misma señal que W→X, por otro camino. */
+    uint32_t n_icache_flush;
 } dave_io_ctx_t;
 
 /* Registra las implementaciones en la tabla Nt*.  Devuelve cuantas registro.
@@ -129,6 +147,9 @@ int dave_proc_register(void);
 
 /* Registra las Nt* de sincronizacion · dave/nt/sync.c. */
 int dave_sync_register(void);
+
+/* Registra las Nt* de memoria virtual · dave/nt/vmem.c. */
+int dave_vmem_register(void);
 
 /* Abre un handle a la consola con `access`.  Es lo que el cargador hace antes
  * de darle el control al binario, en lugar del NtCreateFile sobre

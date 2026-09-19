@@ -1,0 +1,266 @@
+/*
+ * daVE · Nt* de memoria virtual · Hito 2
+ *
+ * El modelo (reservas, commits, protecciones) vive en dave/vm/vad.c y se
+ * prueba aparte; esto es la traduccion de argumentos y los NTSTATUS.
+ *
+ * SOLO EL PROCESO ACTUAL, Y SE DICE
+ *
+ * `ProcessHandle` puede nombrar OTRO proceso · es como funciona la inyeccion
+ * clasica (NtAllocateVirtualMemory + NtWriteVirtualMemory + NtCreateThreadEx
+ * sobre un proceso ajeno).  daVE todavia no tiene modelo de procesos, asi que
+ * un handle que no sea "yo mismo" devuelve NOT_IMPLEMENTED y se CUENTA.
+ *
+ * Callarlo seria el peor caso posible aqui: una muestra que inyecta en otro
+ * proceso recibiria exito, creeria que el payload quedo escrito, y el analisis
+ * diria "la muestra inyecta correctamente" sin que nada se haya escrito en
+ * ninguna parte.
+ *
+ * LOS PUNTEROS DE ENTRADA/SALIDA SE ESCRIBEN SIEMPRE QUE HAYA EXITO
+ *
+ * `BaseAddress` y `RegionSize` son IN/OUT: el programa pasa lo que quiere y
+ * lee lo que le dieron, redondeado.  Un allocator que no lee el valor devuelto
+ * y confia en el que pidio se sale de su propia region — por eso NT los
+ * redondea Y los devuelve, y por eso aqui se escriben los dos.
+ */
+#include "../vm/vad.h"
+#include "io.h"
+#include "../nt_table.h"
+#include <string.h>
+
+/* NtCurrentProcess() · winnt.h lo define como (HANDLE)-1.  Un ProcessHandle
+ * nulo tambien se acepta como "yo mismo", igual que en NtTerminateProcess. */
+#define DAVE_CURRENT_PROCESS  ((uint64_t)0xFFFFFFFFFFFFFFFFull)
+#define DAVE_MEMORY_BASIC_INFORMATION_CLASS 0
+
+static uint16_t id_of(const char *n)
+{ const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }
+
+static int is_self(dave_io_ctx_t *c, uint64_t h)
+{
+    if (h == 0 || h == DAVE_CURRENT_PROCESS) return 1;
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)h);
+    if (!e || e->type != DAVE_OBJ_PROCESS) return 0;
+    return e->obj_id == c->self_process_id;
+}
+
+static void vm_prov(dave_io_ctx_t *c, uint8_t pred, const char *name,
+                    uint64_t base, uint32_t status, uint64_t extra)
+{
+    if (!c->prov) return;
+    dave_prov_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.subj_pid = c->pid; ev.subj_tid = c->tid;
+    ev.nt_id = id_of(name);
+    ev.pred = pred;
+    ev.objkind = DAVE_OBJK_ADDRESS;
+    ev.object = base;
+    ev.status = status;
+    ev.extra = extra;
+    ev.timestamp = c->prov->next_seq;
+    dave_prov_emit(c->prov, &ev);
+}
+
+/* NtAllocateVirtualMemory(ProcessHandle, *BaseAddress, ZeroBits, *RegionSize,
+ *                         AllocationType, Protect) */
+static uint32_t nt_alloc_vm(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->vm || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+    if (!args[1] || !args[3]) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint64_t base = 0, size = 0;
+    if (c->mem.read(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.read(c->mem.user, args[3], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint32_t st = dave_vm_alloc(c->vm, &base, &size, (uint32_t)args[4], (uint32_t)args[5]);
+    if (st != DAVE_STATUS_SUCCESS) {
+        vm_prov(c, DAVE_PRED_MAP, "NtAllocateVirtualMemory", base, st, 0);
+        return st;
+    }
+    if (c->mem.write(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.write(c->mem.user, args[3], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    vm_prov(c, DAVE_PRED_MAP, "NtAllocateVirtualMemory", base, st,
+            ((uint64_t)(uint32_t)args[5] << 32) | (size & 0xFFFFFFFFu));
+    return st;
+}
+
+/* NtFreeVirtualMemory(ProcessHandle, *BaseAddress, *RegionSize, FreeType) */
+static uint32_t nt_free_vm(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->vm || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+    if (!args[1] || !args[2]) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint64_t base = 0, size = 0;
+    if (c->mem.read(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.read(c->mem.user, args[2], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint32_t st = dave_vm_free(c->vm, &base, &size, (uint32_t)args[3]);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    if (c->mem.write(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.write(c->mem.user, args[2], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    vm_prov(c, DAVE_PRED_DELETE, "NtFreeVirtualMemory", base, st, size);
+    return st;
+}
+
+/* NtProtectVirtualMemory(ProcessHandle, *BaseAddress, *RegionSize,
+ *                        NewProtect, *OldProtect) */
+static uint32_t nt_protect_vm(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->vm || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+    if (!args[1] || !args[2]) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint64_t base = 0, size = 0;
+    if (c->mem.read(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.read(c->mem.user, args[2], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint32_t wx_before = c->vm->n_wx_transition;
+    uint32_t old = 0;
+    uint32_t st = dave_vm_protect(c->vm, &base, &size, (uint32_t)args[3], &old);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    if (c->mem.write(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.write(c->mem.user, args[2], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (args[4] && c->mem.write(c->mem.user, args[4], &old, 4) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    /* La transicion W→X se emite como un evento PROPIO y no como un detalle
+     * del cambio de proteccion.  Es el momento mas informativo de una corrida:
+     * una region que se lleno escribiendo y ahora se va a ejecutar es
+     * literalmente el final de un unpacker. */
+    if (c->vm->n_wx_transition > wx_before)
+        vm_prov(c, DAVE_PRED_DECEIVED, "NtProtectVirtualMemory", base, st,
+                ((uint64_t)old << 32) | (uint32_t)args[3]);
+    else
+        vm_prov(c, DAVE_PRED_MAP, "NtProtectVirtualMemory", base, st,
+                ((uint64_t)old << 32) | (uint32_t)args[3]);
+    return st;
+}
+
+/* NtQueryVirtualMemory(ProcessHandle, BaseAddress, Class, Buffer, Length,
+ *                      *ReturnLength)
+ *
+ * MEMORY_BASIC_INFORMATION en x64 · verificado en um/winnt.h:14870:
+ *   BaseAddress(8) AllocationBase(8) AllocationProtect(4) PartitionId(2)
+ *   pad(2) RegionSize(8) State(4) Protect(4) Type(4) pad(4)  = 48 bytes */
+#define DAVE_MBI_SIZE 48
+static uint32_t nt_query_vm(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->vm || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+    if (args[2] != DAVE_MEMORY_BASIC_INFORMATION_CLASS)
+        return DAVE_STATUS_NOT_IMPLEMENTED;   /* las demas clases, Hito 4 */
+    if (args[4] < DAVE_MBI_SIZE) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+
+    dave_vm_query_t q;
+    uint32_t st = dave_vm_query(c->vm, args[1], &q);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    uint8_t mbi[DAVE_MBI_SIZE];
+    memset(mbi, 0, sizeof(mbi));
+    memcpy(mbi + 0,  &q.base, 8);
+    memcpy(mbi + 8,  &q.alloc_base, 8);
+    memcpy(mbi + 16, &q.alloc_protect, 4);
+    memcpy(mbi + 24, &q.size, 8);
+    memcpy(mbi + 32, &q.state, 4);
+    memcpy(mbi + 36, &q.protect, 4);
+    memcpy(mbi + 40, &q.type, 4);
+    if (c->mem.write(c->mem.user, args[3], mbi, sizeof(mbi)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (args[5]) {
+        uint64_t rl = DAVE_MBI_SIZE;
+        if (c->mem.write(c->mem.user, args[5], &rl, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtReadVirtualMemory / NtWriteVirtualMemory(ProcessHandle, BaseAddress,
+ *                                            Buffer, Size, *Transferred) */
+static uint32_t rw_vm(dave_io_ctx_t *c, const uint64_t *args, int write,
+                      const char *name)
+{
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    /* SOBRE OTRO PROCESO ES LA INYECCION CLASICA · y decir que si sin escribir
+     * nada haria que el analisis reporte una inyeccion que no ocurrio. */
+    if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+
+    uint64_t n = args[3];
+    if (n == 0) {
+        if (args[4]) { uint64_t z = 0; c->mem.write(c->mem.user, args[4], &z, 8); }
+        return DAVE_STATUS_SUCCESS;
+    }
+    uint64_t src = write ? args[2] : args[1];
+    uint64_t dst = write ? args[1] : args[2];
+
+    uint8_t tmp[256];
+    uint64_t done = 0;
+    while (done < n) {
+        uint64_t take = (n - done) < sizeof(tmp) ? (n - done) : sizeof(tmp);
+        if (c->mem.read(c->mem.user, src + done, tmp, (size_t)take) != 0) break;
+        if (c->mem.write(c->mem.user, dst + done, tmp, (size_t)take) != 0) break;
+        done += take;
+    }
+    /* Lo TRANSFERIDO de verdad · NT escribe el conteo aunque falle a la mitad,
+     * y un programa que copia una estructura grande usa ese numero para saber
+     * hasta donde llego.  Decir `n` siempre lo haria leer basura. */
+    if (args[4] && c->mem.write(c->mem.user, args[4], &done, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (done != n) return DAVE_STATUS_PARTIAL_COPY;
+    vm_prov(c, write ? DAVE_PRED_WRITE : DAVE_PRED_READ, name, args[1],
+            DAVE_STATUS_SUCCESS, done);
+    return DAVE_STATUS_SUCCESS;
+}
+
+static uint32_t nt_read_vm(void *ctx, const uint64_t *a, uint64_t *o)
+{ (void)o; return rw_vm(ctx, a, 0, "NtReadVirtualMemory"); }
+static uint32_t nt_write_vm(void *ctx, const uint64_t *a, uint64_t *o)
+{ (void)o; return rw_vm(ctx, a, 1, "NtWriteVirtualMemory"); }
+
+/* NtFlushInstructionCache(ProcessHandle, BaseAddress, Length)
+ *
+ * En x86-64 la cache de instrucciones es coherente por hardware, asi que no
+ * hay nada que hacer y el exito es la respuesta CORRECTA.  No es un stub: la
+ * llamada valida el proceso.  Y se CUENTA, porque un binario que la invoca
+ * acaba de escribir codigo que va a ejecutar — la misma señal que W→X. */
+static uint32_t nt_flush_icache(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+    c->n_icache_flush++;
+    vm_prov(c, DAVE_PRED_MAP, "NtFlushInstructionCache", args[1],
+            DAVE_STATUS_SUCCESS, args[2]);
+    return DAVE_STATUS_SUCCESS;
+}
+
+int dave_vmem_register(void)
+{
+    static const struct { const char *n; dave_nt_handler_t f; } m[] = {
+        { "NtAllocateVirtualMemory",  nt_alloc_vm },
+        { "NtFreeVirtualMemory",      nt_free_vm },
+        { "NtProtectVirtualMemory",   nt_protect_vm },
+        { "NtQueryVirtualMemory",     nt_query_vm },
+        { "NtReadVirtualMemory",      nt_read_vm },
+        { "NtWriteVirtualMemory",     nt_write_vm },
+        { "NtFlushInstructionCache",  nt_flush_icache },
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {
+        uint16_t id = id_of(m[i].n);
+        if (id == DAVE_NT_ID_NONE) continue;
+        if (dave_nt_register(id, m[i].f)) n++;
+    }
+    return n;
+}

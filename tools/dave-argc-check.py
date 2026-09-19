@@ -107,6 +107,52 @@ def check_names(ent):
         print(f"    DESCONOCIDA · {n}: no existe en ningun ntdll extraido")
     return 1 if unknown else 0
 
+NTSTATUS_H = ("/mnt/windows/Program Files (x86)/Windows Kits/10/Include/"
+              "10.0.26100.0/shared/ntstatus.h")
+
+def check_statuses():
+    """Cada DAVE_STATUS_* / DAVE_NT_STATUS_* contra shared/ntstatus.h.
+
+    Un NTSTATUS equivocado es la divergencia mas silenciosa que hay: el
+    programa invitado comprueba un valor concreto —STATUS_OBJECT_NAME_EXISTS
+    para saber si ya hay otra copia suya, STATUS_PARTIAL_COPY para saber hasta
+    donde llego una lectura— y uno parecido pero distinto le hace tomar la
+    rama que no es.  No falla: se comporta distinto."""
+    if not os.path.exists(NTSTATUS_H):
+        print("  (sin ntstatus.h · los NTSTATUS quedan SIN VERIFICAR)")
+        return 0
+    real = {}
+    for m in re.finditer(r'#define\s+(STATUS_\w+)\s+\(\(NTSTATUS\)(0x[0-9A-Fa-f]+)L?\)',
+                         open(NTSTATUS_H, errors="ignore").read()):
+        real.setdefault(m.group(1), int(m.group(2), 16))
+
+    root = os.path.join(os.path.dirname(__file__), "..", "dave")
+    ours = {}
+    for dp, _, fns in os.walk(root):
+        for fn in fns:
+            if not fn.endswith((".h", ".c")):
+                continue
+            txt = open(os.path.join(dp, fn), errors="ignore").read()
+            for m in re.finditer(
+                    r'#define\s+DAVE_(?:NT_)?(STATUS_\w+)\s+(0x[0-9A-Fa-f]+)u?', txt):
+                ours.setdefault(m.group(1), int(m.group(2), 16))
+
+    ok, bad, miss = 0, [], []
+    for name, val in sorted(ours.items()):
+        if name not in real:
+            miss.append(name)
+        elif real[name] == val:
+            ok += 1
+        else:
+            bad.append((name, val, real[name]))
+    print(f"  NTSTATUS · {ok} verificados contra shared/ntstatus.h · "
+          f"{len(bad)} divergen · {len(miss)} sin entrada")
+    for name, v, r in bad:
+        print(f"    DIVERGE · DAVE_{name} = 0x{v:08X} · ntstatus.h dice 0x{r:08X}")
+    for name in miss:
+        print(f"    sin entrada · DAVE_{name} (NO es 'correcto', es NO VERIFICADO)")
+    return 1 if bad else 0
+
 def main():
     p, nh = protos()
     if nh == 0:
@@ -133,11 +179,12 @@ def main():
           f"{len(ok)} argc verificados contra cabeceras de Microsoft · "
           f"{len(bad)} divergen · {len(miss)} sin prototipo publico")
     rc_names = check_names(ent)
+    rc_st = check_statuses()
     if miss:
         print("  sin prototipo (NO son 'correctas', son NO VERIFICADAS):")
         for i in range(0, len(miss), 4):
             print("    " + "  ".join(f"{m:<34}" for m in miss[i:i+4]).rstrip())
-    return 1 if (bad or rc_names) else 0
+    return 1 if (bad or rc_names or rc_st) else 0
 
 if __name__ == "__main__":
     sys.exit(main())
