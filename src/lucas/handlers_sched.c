@@ -20,6 +20,7 @@
 #include "state.h"
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
+#include <lucas/truth.h>
 
 #include <stdio.h>
 #include <stdint.h>
@@ -42,12 +43,25 @@ int64_t lucas_sys_sched_getaffinity(lucas_state_t *st,
     if (cpusetsize < sizeof(uint64_t)) return -(int64_t)LX_EINVAL;
     if (mask_vaddr == 0)               return -(int64_t)LX_EFAULT;
 
-    uint64_t one_cpu = 0x1ULL;  /* bit 0 = CPU 0 (the only CPU we model) */
-    if (lucas_copy_to_client(st, mask_vaddr, &one_cpu, sizeof(one_cpu)) != 0)
+    /* LA MASCARA SALE DE LA CAJA, NO DE UNA CONSTANTE.
+     *
+     * Era 0x01 cableado aqui.  El valor de hoy sigue siendo 1 CPU —y es la
+     * VERDAD, seL4 corre sin SMP— pero el numero ahora vive en truth-core junto
+     * a /proc/cpuinfo, que decia "processor: 0" por su cuenta.  Dos constantes
+     * para el mismo hecho es exactamente como empezo el problema de statm.
+     *
+     * Por que importa el valor: con una sola CPU, Go fija GOMAXPROCS=1, la JVM
+     * asigna un unico hilo de GC, y cualquier evasion elemental asume sandbox
+     * de analisis automatizado.  El dia que la caja tenga vCPUs de verdad, se
+     * cambia en truth-core y estos dos renderers la siguen solos. */
+    extern unsigned long long truth_cpu_mask(const lucas_state_t *);
+    uint64_t cpus = (uint64_t)truth_cpu_mask(st);
+    if (lucas_copy_to_client(st, mask_vaddr, &cpus, sizeof(cpus)) != 0)
         return -(int64_t)LX_EFAULT;
 
-    printf("[lucas] sched_getaffinity(pid=%lu, size=%lu) → mask=0x01 (single CPU)\n",
-           (unsigned long)pid, (unsigned long)cpusetsize);
+    printf("[lucas] sched_getaffinity(pid=%lu, size=%lu) → mask=0x%llx\n",
+           (unsigned long)pid, (unsigned long)cpusetsize,
+           (unsigned long long)cpus);
     return (int64_t)sizeof(uint64_t);  /* 8 bytes written */
 }
 

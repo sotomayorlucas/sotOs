@@ -184,6 +184,17 @@ static void arena_vka_init(sotbox_arena_t *a)
 
 /* --- pool management --- */
 
+/* Bytes de RAM que hoy estan entregados a un arena en uso · lo que un
+ * /proc/meminfo honesto tiene que restar de MemTotal.  Se cuenta de la MISMA
+ * tabla que los reparte, no de un contador aparte que se pueda desincronizar. */
+unsigned long long orch_ram_in_use_bytes(void)
+{
+    unsigned long long n = 0;
+    for (int i = 0; i < SOTBOX_ARENA_MAX; ++i)
+        if (g_arenas[i].in_use) n += 1ULL << g_arenas[i].ut_size_bits;
+    return n;
+}
+
 void sotbox_arena_pool_add(seL4_CPtr ut, size_t ut_size_bits, seL4_CPtr cslot_base)
 {
     if (g_arena_count >= SOTBOX_ARENA_MAX) return;

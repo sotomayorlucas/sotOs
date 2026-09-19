@@ -520,8 +520,62 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         return 0;
     }
 
+    /* ── LOS QUE NO PUEDEN SER CONSTANTES ───────────────────────────────────
+     *
+     * Van ANTES de la tabla estatica de abajo, y a proposito: son los numeros
+     * que un programa CRUZA con otra fuente.  /proc/meminfo decia
+     * MemTotal 2048392 kB mientras sysinfo(2) decia 2 GiB — dos constantes que
+     * ni siquiera coincidian entre si—, y /proc/uptime decia 184273 segundos
+     * (mas de dos dias) en una maquina recien arrancada, contradiciendo el
+     * btime de /proc/stat.  Ahora los tres salen de truth-core, que es el unico
+     * que mira el asignador de marcos de seL4 y el reloj.
+     *
+     * Es la leccion de /proc/self/statm aplicada antes de que cueste otra
+     * corrida: la deuda de emulacion siempre toma la forma de DOS VERDADES
+     * PARA UN MISMO HECHO. */
+    if (strcmp(path, "/meminfo") == 0 || strcmp(path, "/uptime") == 0 ||
+        strcmp(path, "/stat")    == 0 || strcmp(path, "/self/cgroup") == 0) {
+        proc_state_t *ps = (proc_state_t *)backend;
+        struct lucas_state *stc = proc_caller_st(ps);
+        struct truth_machine m;
+        truth_get_machine(stc, &m);
+        int rc = alloc_handle(1, &h);
+        if (rc) return rc;
+        const unsigned long tot_kb  = (unsigned long)(m.ram_total / 1024);
+        const unsigned long free_kb = (unsigned long)(m.ram_free  / 1024);
+        int n = 0;
+        if (strcmp(path, "/meminfo") == 0) {
+            /* MemAvailable >= MemFree siempre · un programa que vea lo
+             * contrario sabe que el archivo esta inventado. */
+            n = snprintf(h->buf, sizeof(h->buf),
+                "MemTotal:       %8lu kB\nMemFree:        %8lu kB\n"
+                "MemAvailable:   %8lu kB\nBuffers:               0 kB\n"
+                "Cached:         %8lu kB\nSwapCached:            0 kB\n"
+                "SwapTotal:             0 kB\nSwapFree:              0 kB\n"
+                "Dirty:                 0 kB\nWriteback:             0 kB\n"
+                "Mlocked:               0 kB\nHugePages_Total:       0\n"
+                "Hugepagesize:       2048 kB\n",
+                tot_kb, free_kb, free_kb, (tot_kb - free_kb) / 4);
+        } else if (strcmp(path, "/uptime") == 0) {
+            n = snprintf(h->buf, sizeof(h->buf), "%llu.00 %llu.00\n",
+                         m.uptime_sec, m.uptime_sec);
+        } else if (strcmp(path, "/stat") == 0) {
+            n = snprintf(h->buf, sizeof(h->buf),
+                "cpu  0 0 0 %llu 0 0 0 0 0 0\ncpu0 0 0 0 %llu 0 0 0 0 0 0\n"
+                "intr 0\nctxt 0\nbtime %llu\nprocesses %d\n"
+                "procs_running 1\nprocs_blocked 0\n",
+                m.uptime_sec * 100ULL, m.uptime_sec * 100ULL,
+                m.boot_epoch, truth_list_processes(NULL, 0));
+        } else {   /* /self/cgroup · jerarquia unificada v2, una sola linea */
+            n = snprintf(h->buf, sizeof(h->buf), "0::%s\n", m.cgroup_path);
+        }
+        h->buf_len = (n > 0 && n < (int)sizeof(h->buf)) ? (size_t)n : 0;
+        *out_handle = h;
+        return 0;
+    }
+
     /* Tier-4 · static /proc files · consistent Ubuntu 20.04 / 5.15 response_profile.
-     * (cpuinfo/meminfo/version/uptime/loadavg/mounts/net/tcp are served by the
+     * (cpuinfo/version/loadavg/mounts/net/tcp are served by the
      * static canary backend; we add only the paths recon tools also expect.) */
     {
         static const struct { const char *p; const char *c; } T[] = {
@@ -558,23 +612,6 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
               "cache_alignment\t: 64\n"
               "address sizes\t: 46 bits physical, 48 bits virtual\n"
               "power management:\n\n" },
-            { "/meminfo",
-              "MemTotal:        2048392 kB\nMemFree:         1373820 kB\nMemAvailable:    1716544 kB\n"
-              "Buffers:           24576 kB\nCached:           412160 kB\nSwapCached:            0 kB\n"
-              "Active:           312448 kB\nInactive:         268032 kB\nActive(anon):     144384 kB\n"
-              "Inactive(anon):      512 kB\nActive(file):     168064 kB\nInactive(file):   267520 kB\n"
-              "Unevictable:           0 kB\nMlocked:               0 kB\nSwapTotal:             0 kB\n"
-              "SwapFree:              0 kB\nDirty:                 8 kB\nWriteback:             0 kB\n"
-              "AnonPages:        143872 kB\nMapped:            98304 kB\nShmem:               512 kB\n"
-              "KReclaimable:      28672 kB\nSlab:              57344 kB\nSReclaimable:      28672 kB\n"
-              "SUnreclaim:        28672 kB\nKernelStack:        4096 kB\nPageTables:         6144 kB\n"
-              "NFS_Unstable:          0 kB\nBounce:                0 kB\nWritebackTmp:          0 kB\n"
-              "CommitLimit:     1024196 kB\nCommitted_AS:     524288 kB\nVmallocTotal:   34359738367 kB\n"
-              "VmallocUsed:       16384 kB\nVmallocChunk:          0 kB\nPercpu:             1024 kB\n"
-              "HugePages_Total:       0\nHugePages_Free:        0\nHugePages_Rsvd:        0\n"
-              "HugePages_Surp:        0\nHugepagesize:       2048 kB\nHugetlb:               0 kB\n"
-              "DirectMap4k:       65536 kB\nDirectMap2M:     2031616 kB\n" },
-            { "/uptime",  "184273.45 1472918.32\n" },
             { "/loadavg", "0.08 0.03 0.01 1/142 28471\n" },
             { "/mounts",
               "/dev/vda3 / ext4 rw,relatime 0 0\n"
@@ -589,11 +626,6 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
               "BOOT_IMAGE=vmlinuz-lts root=UUID=4f8d2a1c-9b3e-4c7a-8f1d-2e6b9a0c5d3f ro modules=sd-mod,usb-storage,ext4 quiet rootfstype=ext4\n" },
             { "/filesystems",
               "nodev\tsysfs\nnodev\tproc\nnodev\ttmpfs\nnodev\tdevtmpfs\nnodev\tcgroup\nnodev\tmqueue\n\text3\n\text4\n\txfs\n\tvfat\n" },
-            { "/stat",
-              "cpu  294821 4123 88210 19384726 5821 0 1942 0 0 0\n"
-              "cpu0 294821 4123 88210 19384726 5821 0 1942 0 0 0\n"
-              "intr 38271654\nctxt 91827364\nbtime 1781329727\nprocesses 28471\n"
-              "procs_running 2\nprocs_blocked 0\n" },
             { "/sys/kernel/osrelease",        "6.6.30-0-lts\n" },
             { "/sys/kernel/ostype",           "Linux\n" },
             { "/sys/kernel/hostname",         "alpine-host\n" },
@@ -731,15 +763,6 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
     }
     /* /self/cgroup · a believable single cgroup-v2 line (was ENOENT).  Coherent
      * with a non-containerised host: the unified hierarchy at the root scope. */
-    if (strcmp(path, "/self/cgroup") == 0) {
-        int rc = alloc_handle(1, &h);
-        if (rc) return rc;
-        const char s[] = "0::/\n";
-        memcpy(h->buf, s, sizeof(s));
-        h->buf_len = sizeof(s) - 1;
-        *out_handle = h;
-        return 0;
-    }
     if (strcmp(path, "/self/statm") == 0) {
         int rc = alloc_handle(1, &h);
         if (rc) return rc;

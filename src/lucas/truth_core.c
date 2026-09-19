@@ -207,3 +207,75 @@ int truth_list_session_processes(unsigned cow_session,
     }
     return count;
 }
+
+/* ── la MAQUINA ─────────────────────────────────────────────────────────────
+ *
+ * El porque, y la lista de las cinco constantes que reemplaza, en
+ * include/lucas/truth.h.  Regla: ningun renderer de /proc o /sys vuelve a
+ * escribir un numero de maquina a mano.
+ */
+unsigned long long orch_ram_total_bytes(void);
+unsigned long long orch_ram_in_use_bytes(void);
+extern void lucas_now_realtime(int64_t *sec, int64_t *nsec);
+extern uint64_t lucas_clock_now_tsc(void);
+
+/* CPUs visibles.  Hoy es 1 y es la VERDAD, no una huella: seL4 corre aqui sin
+ * SMP y no hay planificador multi-core detras.  Vive en truth-core igual, con
+ * nombre, para que el dia que la caja tenga vCPUs de verdad haya UN lugar que
+ * cambiar — y no cinco constantes repartidas como paso con la RAM.
+ *
+ * Importa mas de lo que parece: con una sola CPU, Go fija GOMAXPROCS=1, la JVM
+ * asigna un unico hilo de GC, y cualquier evasion elemental asume sandbox de
+ * analisis.  El dia que se pueda dar mas, se da aca. */
+#define TRUTH_CPUS 1
+
+void truth_get_machine(const struct lucas_state *st, struct truth_machine *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+
+    unsigned long long total = orch_ram_total_bytes();
+    unsigned long long used  = orch_ram_in_use_bytes();
+    if (used > total) used = total;      /* nunca libre negativo */
+
+    out->ram_total  = total;
+    out->ram_free   = total - used;
+    out->cpus       = TRUTH_CPUS;
+    /* Uptime real · el TSC desde el arranque, a 2.5 GHz nominales (el mismo
+     * reloj que ya usa el resto del sistema).  Era la cadena fija
+     * "184273.45 1472918.32" en /proc/uptime: mas de dos dias de actividad en
+     * una maquina recien arrancada, que contradice cualquier btime coherente. */
+    {
+        int64_t now_s = 0, now_ns = 0;
+        lucas_now_realtime(&now_s, &now_ns);
+        unsigned long long up = lucas_clock_now_tsc() / 2500000000ULL;
+        out->uptime_sec = up;
+        out->boot_epoch = (now_s > (int64_t)up) ? (unsigned long long)now_s - up
+                                                : (unsigned long long)now_s;
+    }
+
+    /* Cuota de la caja · todavia no hay manifiesto con limites por sotBox, asi
+     * que NO se inventa una: 0 significa "sin cuota" y el renderer de cgroup v2
+     * escribe la cadena literal "max", que es lo que Linux pone cuando no hay
+     * limite.  Un numero inventado aqui haria que una JVM dimensionara su heap
+     * contra un techo que nadie impuso — peor que no tener el archivo. */
+    out->mem_max     = 0;
+    out->mem_current = used;
+
+    /* Identidad en la jerarquia unificada.  Una raiz pelada ("0::/") le dice a
+     * systemd-detect-virt y a cualquier heuristica anti-analisis que algo no
+     * esta bien; una caja modelada como contenedor OCI tiene su propio nodo. */
+    {
+        unsigned pid = (st != NULL) ? (unsigned)truth_display_pid((struct lucas_state *)st) : 1u;
+        snprintf(out->cgroup_path, sizeof(out->cgroup_path),
+                 "/docker/%016llx", (unsigned long long)pid * 0x9E3779B97F4A7C15ULL);
+    }
+}
+
+unsigned long long truth_cpu_mask(const struct lucas_state *st)
+{
+    struct truth_machine m;
+    truth_get_machine(st, &m);
+    int n = (m.cpus > 0 && m.cpus < 64) ? m.cpus : 1;
+    return (n >= 64) ? ~0ULL : ((1ULL << n) - 1ULL);
+}

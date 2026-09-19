@@ -100,4 +100,47 @@ int truth_list_session_processes(unsigned cow_session,
 /* The display pid (== getpid()) of this process, seeding it if unseeded. */
 int truth_display_pid(struct lucas_state *st);
 
+/* ── la MAQUINA · los mismos numeros que un futuro `sotctl machine` ────────
+ *
+ * Existe por lo que costo /proc/self/statm: statm escupia una constante de
+ * 5 MiB mientras /proc/self/status leia la tabla de VMAs, y en cuanto un
+ * programa cruzo las dos fuentes —MMapTest.ExceedLimitAS lo hace— el sistema
+ * se contradijo.  La deuda de emulacion SIEMPRE toma esa forma: dos verdades
+ * para un mismo hecho.
+ *
+ * Habia cinco respuestas distintas a "cuanta RAM hay":
+ *   sysinfo(2).totalram       2 GiB clavado
+ *   /proc/meminfo MemTotal    2048392 kB clavado — ni siquiera coincidia con
+ *                             el anterior: 50 MB de diferencia
+ *   /proc/cpuinfo             1 processor clavado
+ *   sched_getaffinity         0x01 cableado
+ *   /sys/fs/cgroup/memory.max no existia
+ *
+ * y ninguna salia del asignador de marcos de seL4.  Esto es el unico lugar que
+ * lo mira; todo renderer lee de aca.
+ *
+ * El parametro `st` es la CAJA que pregunta, no un global: cuando se active la
+ * cadena de deception hacia daVE, la transformacion se aplica en este punto de
+ * despacho y no hay que tocar ningun renderer.  En F_0 devuelve la verdad. */
+struct truth_machine {
+    unsigned long long ram_total;    /* bytes · suma de untypeds NO-device */
+    unsigned long long ram_free;     /* bytes · lo no entregado a un arena */
+    int                cpus;         /* CPUs visibles para esta caja */
+    unsigned long long uptime_sec;
+    unsigned long long boot_epoch;   /* btime */
+    /* Cuota de la caja · 0 = sin cuota, que en cgroup v2 se escribe "max".
+     * Un runtime container-aware dimensiona su heap con esto. */
+    unsigned long long mem_max;
+    unsigned long long mem_current;
+    /* Identidad de la caja en la jerarquia cgroup v2 · "/docker/<hex>".
+     * Una raiz vacia ("0::/") es sospechosa para systemd-detect-virt y para
+     * cualquier heuristica anti-analisis. */
+    char               cgroup_path[64];
+};
+void truth_get_machine(const struct lucas_state *st, struct truth_machine *out);
+
+/* La mascara de afinidad de la caja · bit i encendido = CPU i visible.
+ * Sale de truth_machine.cpus, NO de una constante en el handler. */
+unsigned long long truth_cpu_mask(const struct lucas_state *st);
+
 #endif /* LUCAS_TRUTH_H */

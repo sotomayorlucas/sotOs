@@ -7,6 +7,7 @@
 
 #include "handlers.h"
 #include "state.h"
+#include <lucas/truth.h>
 #include "antidos.h"        /* P2b · SOTBOX_FORK_QUOTA + lucas_antidos_quarantine */
 #include <lucas/linux_abi.h>
 #include <lucas/tty_termios.h>   /* TUI · per-session termios round-trip helpers */
@@ -768,11 +769,20 @@ int64_t lucas_sys_sysinfo(lucas_state_t *st, uint64_t info_vaddr,
                            uint64_t _a4, uint64_t _a5) {
     (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     struct lx_sysinfo si = { 0 };
-    si.uptime    = 3600;
-    si.totalram  = 2ULL * 1024 * 1024 * 1024;
-    si.freeram   = 1ULL * 1024 * 1024 * 1024;
-    si.procs     = 16;
-    si.mem_unit  = 1;
+    /* DE truth-core, no de constantes · ver include/lucas/truth.h.
+     * sysinfo decia 2 GiB y /proc/meminfo decia 2048392 kB: dos constantes que
+     * ni siquiera coincidian entre si (50 MB de diferencia), y un runtime que
+     * lea las dos para dimensionar su heap ve una contradiccion. */
+    {
+        struct truth_machine m;
+        truth_get_machine(st, &m);
+        si.uptime   = (int64_t)m.uptime_sec;
+        si.totalram = m.ram_total;
+        si.freeram  = m.ram_free;
+        si.procs    = (uint16_t)truth_list_processes(NULL, 0);
+        if (si.procs == 0) si.procs = 1;
+        si.mem_unit = 1;
+    }
     return lucas_copy_to_client(st, info_vaddr, &si, sizeof(si))
             ? -(int64_t)LX_EFAULT : 0;
 }

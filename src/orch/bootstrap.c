@@ -81,8 +81,28 @@ static char allocman_pool[ORCH_ALLOCMAN_POOL_BYTES] __attribute__((aligned(4096)
 static allocman_t *g_allocman = NULL;
 static vka_t       g_vka;
 
+/* La RAM FISICA que seL4 delego, contada de su propio bootinfo.
+ *
+ * Es el unico numero real de memoria total que existe en el sistema.  Antes
+ * nadie lo miraba: sysinfo(2) decia 2 GiB clavados y /proc/meminfo decia
+ * 2048392 kB clavados — dos constantes que ni siquiera coincidian entre si, y
+ * ninguna relacionada con lo que la maquina tiene.  Ver truth_get_machine. */
+static unsigned long long g_ram_total_bytes;
+unsigned long long orch_ram_total_bytes(void) { return g_ram_total_bytes; }
+
 int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
 {
+    /* Los untyped de DISPOSITIVO (MMIO de PCI, TPM) no son RAM: cuentan como
+     * espacio de direcciones fisico, no como memoria disponible. */
+    g_ram_total_bytes = 0;
+    for (uint32_t i = 0; i < bs->untyped_count &&
+                         i < ORCH_MAX_DELEGATED_UNTYPEDS; ++i) {
+        if (bs->ut_is_device[i]) continue;
+        g_ram_total_bytes += 1ULL << bs->ut_size_bits[i];
+    }
+    printf("[orch] RAM delegada por seL4 · %llu MiB (untypeds no-device)\n",
+           (unsigned long long)(g_ram_total_bytes >> 20));
+
     if (bs->untyped_count == 0) {
         printf("[orch] BOOTSTRAP: zero untypeds delegated · cannot build allocman\n");
         return -1;
