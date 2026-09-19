@@ -1940,6 +1940,26 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
             return -(int64_t)13;  /* -EACCES */
         }
 
+        /* PROT_NONE SE APLICA DESMAPEANDO, no mapeando con "sin derechos".
+         *
+         * x86 no tiene una codificacion de PTE que diga "presente pero
+         * inaccesible": la forma de hacer una pagina inaccesible es sacarle el
+         * bit de presente, o sea NO MAPEARLA.  Mapear con seL4_NoRights deja la
+         * pagina legible, que es lo que venia pasando — el mismo error que ya
+         * estaba en el camino de mmap y que alli se arreglo igual.
+         *
+         * Medido: WriteTest.PartialWriteSIGSEGV escribe dos paginas de las
+         * cuales la segunda esta en PROT_NONE y espera que entren 2 de 3; con
+         * la pagina todavia legible entraban las 3.  Y MMapTest.MprotectProtNone
+         * lee una pagina PROT_NONE y espera morir.
+         *
+         * El frame sigue en la contabilidad del vspace, asi que un mprotect
+         * posterior que la vuelva accesible la encuentra y la vuelve a mapear. */
+        if (prot == 0) {
+            (void)seL4_X86_Page_Unmap(frame_cap);
+            continue;
+        }
+
         int err = seL4_X86_Page_Map(frame_cap,
                                     st->client_vspace,
                                     (seL4_Word)va,

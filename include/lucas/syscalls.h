@@ -216,6 +216,8 @@
 #define LX_SYS_getgroups      115  /* getgroups · STUB-AUDIT BUG-1 · was 185 (wrong); Python emits rax=115 */
 #define LX_SYS_eventfd2       290  /* eventfd2 · asyncio self-pipe wakeup */
 #define LX_SYS_msync           26  /* msync · devuelve un MAP_SHARED al archivo */
+#define LX_SYS_preadv         295  /* preadv(fd, iov, cnt, off) */
+#define LX_SYS_pwritev        296  /* pwritev · escritura posicional vectorial */
 #define LX_SYS_epoll_create   213  /* epoll_create · el viejo · `size` se ignora */
 #define LX_SYS_epoll_create1  291  /* epoll_create1 · asyncio event loop */
 #define LX_SYS_getcpu         309  /* getcpu · always cpu=0 node=0 */

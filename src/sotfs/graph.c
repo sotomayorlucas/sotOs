@@ -142,6 +142,20 @@ sotfs_alloc_block(sotfs_graph_t *g, int file_id, uint32_t offset)
                 disk_blk = sotfs_blk_alloc();   /* 0 on ENOSPC */
                 if (disk_blk == 0)
                     return 0;                   /* ENOSPC · roll back: slot left free */
+                /* UN BLOQUE RECIEN ASIGNADO SE PONE EN CERO.
+                 *
+                 * El almacen recicla bloques, asi que el que sale del
+                 * asignador trae los bytes del archivo anterior.  Un archivo
+                 * nuevo con un AGUJERO —pwrite en el offset 100 sobre un
+                 * archivo vacio— leia esos bytes en vez de ceros: no es solo
+                 * una diferencia de semantica, es contenido de OTRO archivo
+                 * saliendo por un agujero.
+                 *
+                 * Linux garantiza que un agujero lee ceros, y un sistema que
+                 * ademas contiene procesos no puede permitirse menos.
+                 * (gVisor: WriteTest.PwriteBeyondEOFCreatesHole.) */
+                static const uint8_t zero_blk[SOTFS_BLOCK_SIZE];
+                (void)sotfs_blk_write(disk_blk, zero_blk);
             }
 
             g->blocks[slot].id       = slot + 1;  /* 1-based id */

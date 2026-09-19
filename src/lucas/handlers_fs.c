@@ -2342,6 +2342,8 @@ void lucas_doom_watch_frame(seL4_CPtr frame, uintptr_t client_vaddr, const char 
 
 /* Copy `size` bytes from the client's vspace at client_vaddr into the local
  * buffer dst_buf.  Returns 0 on success, -1 on EFAULT.  Walks page-by-page. */
+int lucas_client_page_denied(const lucas_state_t *st, uintptr_t page_base);
+
 int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                             void *dst_buf, size_t size) {
     uint8_t *dst = (uint8_t *)dst_buf;
@@ -2349,6 +2351,18 @@ int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
     while (copied < size) {
         uintptr_t addr = client_vaddr + copied;
         uintptr_t page_base = addr & ~0xFFFUL;
+        /* LEER TAMBIEN ES ACCEDER.
+         *
+         * copy_to_client ya respetaba las paginas que el cliente marco
+         * inaccesibles; esta no.  O sea que orch se negaba a ESCRIBIR en una
+         * pagina PROT_NONE pero la LEIA sin problema — y como orch lee por su
+         * propio mapeo del frame, la proteccion del guest no lo frena solo.
+         * El efecto: un write(fd, buf, n) cuyo buffer cruza a una pagina
+         * inaccesible copiaba los bytes igual, cuando Linux corta ahi y
+         * devuelve lo que alcanzo a escribir.
+         * (gVisor: WriteTest.PartialWriteSIGSEGV arma exactamente ese caso.) */
+        if (lucas_client_page_denied(st, page_base))
+            return copied > 0 ? -2 : -1;
         size_t off = (size_t)(addr - page_base);
         size_t in_page = 4096 - off;
         if (in_page > size - copied) in_page = size - copied;
@@ -4383,6 +4397,73 @@ int64_t lucas_sys_readv(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
         if ((uint64_t)n < iov.iov_len) break;          /* short read (EOF) · stop */
     }
     return total;
+}
+
+/* preadv / pwritev · lo mismo que readv/writev pero con posicion explicita.
+ *
+ * No estaban: contestaban ENOSYS, y no son exoticas — es como escribe un
+ * programa que arma un registro en varios buffers y lo pone en un offset sin
+ * mover el cursor (bases de datos, formatos con cabecera + cuerpo).
+ *
+ * LA ESCRITURA PARCIAL ES PARTE DEL CONTRATO.  Si un iovec entra a medias
+ * porque su segunda mitad cae en memoria inaccesible, write(2) devuelve lo que
+ * SI escribio y no un error: el que llama tiene que poder reintentar desde
+ * ahi.  Por eso el bucle va de a paginas y corta en la primera que falla, en
+ * vez de pasarle el iovec entero a pwrite y perder lo que habia entrado.
+ * (gVisor: WriteTest.PartialWriteSIGSEGV arma el caso a proposito — un iovec
+ *  de dos paginas con la segunda en PROT_NONE — y espera exactamente 2
+ *  paginas escritas entre los dos iovecs.) */
+static int64_t lucas_pv_rw(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
+                           uint64_t iovcnt, uint64_t offset, int is_write)
+{
+    if ((int64_t)iovcnt < 0 || iovcnt > LX_IOV_MAX) return -(int64_t)LX_EINVAL;
+    if ((int64_t)offset < 0) return -(int64_t)LX_EINVAL;
+    for (uint64_t i = 0; i < iovcnt; ++i) {
+        struct lx_iovec pv;
+        if (lucas_copy_from_client(st, (uintptr_t)(iov_vaddr + i * sizeof(pv)),
+                                   &pv, sizeof(pv)) != 0)
+            return -(int64_t)LX_EFAULT;
+        if (lucas_iov_range_bad((uint64_t)pv.iov_base, pv.iov_len))
+            return -(int64_t)LX_EFAULT;
+    }
+    int64_t total = 0;
+    for (uint64_t i = 0; i < iovcnt; ++i) {
+        struct lx_iovec iov;
+        if (lucas_copy_from_client(st, (uintptr_t)(iov_vaddr + i * sizeof(iov)),
+                                   &iov, sizeof(iov)) != 0)
+            return total > 0 ? total : -(int64_t)LX_EFAULT;
+        uint64_t done = 0;
+        while (done < iov.iov_len) {
+            uint64_t chunk = iov.iov_len - done;
+            if (chunk > 4096) chunk = 4096;
+            const uint64_t va  = (uint64_t)iov.iov_base + done;
+            const uint64_t off = offset + (uint64_t)total;
+            int64_t n = is_write
+                ? lucas_sys_pwrite64(st, fd, va, chunk, off, 0, 0)
+                : lucas_sys_pread64 (st, fd, va, chunk, off, 0, 0);
+            if (n <= 0) {
+                if (total > 0) return total;   /* parcial · el contrato */
+                return n;
+            }
+            total += n; done += (uint64_t)n;
+            if ((uint64_t)n < chunk) return total;   /* corto · fin de archivo */
+        }
+    }
+    return total;
+}
+
+int64_t lucas_sys_preadv(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
+                         uint64_t iovcnt, uint64_t offset,
+                         uint64_t _a4, uint64_t _a5) {
+    (void)_a4; (void)_a5;
+    return lucas_pv_rw(st, fd, iov_vaddr, iovcnt, offset, 0);
+}
+
+int64_t lucas_sys_pwritev(lucas_state_t *st, uint64_t fd, uint64_t iov_vaddr,
+                          uint64_t iovcnt, uint64_t offset,
+                          uint64_t _a4, uint64_t _a5) {
+    (void)_a4; (void)_a5;
+    return lucas_pv_rw(st, fd, iov_vaddr, iovcnt, offset, 1);
 }
 
 /* === L3b-T4 · pipe() / pipe2() =========================================== */
