@@ -286,6 +286,12 @@ typedef struct {
      * objetos: un archivo existe PARA LA MAQUINA, y que dos procesos vean el
      * mismo es justo lo que hace observable a un ransomware. */
     struct dave_fs *fs;
+
+    /* Registro · dave/reg/store.c.  Compartido por el mismo motivo: una clave
+     * de arranque automatico existe PARA LA MAQUINA, y que una segunda caja
+     * vea la persistencia que dejo la primera es justo lo que hay que poder
+     * observar. */
+    struct dave_reg *reg;
 } dave_io_ctx_t;
 
 /* Registra las implementaciones en la tabla Nt*.  Devuelve cuantas registro.
@@ -320,6 +326,9 @@ int dave_file_register(void);
 
 /* Registra las Nt* de secciones · dave/nt/section.c. */
 int dave_section_register(void);
+
+/* Registra las Nt* del registro · dave/nt/reg.c. */
+int dave_reg_register(void);
 
 /* Crea un objeto CON NOMBRE y le ata un handle · `args` en el layout de
  * NtCreate* (handle-out, access, OBJECT_ATTRIBUTES).  Vive en sync.c y la usan

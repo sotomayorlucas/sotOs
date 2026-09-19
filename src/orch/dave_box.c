@@ -34,6 +34,7 @@
 #include "../../dave/nt/peb.h"
 #include "../../dave/vm/vad.h"
 #include "../../dave/fs/store.h"
+#include "../../dave/reg/store.h"
 #include "../../dave/telemetry/detect.h"
 #include "../../dave/deception/policy.h"
 #include "../../dave/nt_table.h"
@@ -60,6 +61,71 @@ static int                g_objs_inited;
  * vean los mismos es justo lo que hace observable a un ransomware. */
 static dave_fs_t g_fs;
 static int       g_fs_inited;
+
+/* El registro tambien es de la MAQUINA · que una segunda caja vea la
+ * persistencia que dejo la primera es justo lo que hay que poder observar. */
+static dave_reg_t g_reg;
+static int        g_reg_inited;
+
+/* Siembra el REGISTRO · el mismo razonamiento que los documentos, y con mas
+ * filo: una muestra que busca `…\CurrentVersion\Run` y no lo encuentra no se
+ * instala, y el analisis reporta «no intento persistir» cuando lo que pasa es
+ * que no habia donde.  Y las de HARDWARE son las que lee para saber si esta en
+ * una VM — sin ellas la evasion no tiene de que agarrarse y no se puede medir.
+ *
+ * Los valores son LA VERDAD de esta caja.  Que digan «QEMU» no es un descuido:
+ * es lo que la politica de deception esta para transformar, igual que el
+ * numero de nucleos. */
+static void dave_reg_seed(void)
+{
+    if (g_reg_inited) return;
+    dave_reg_init(&g_reg);
+    g_reg_inited = 1;
+
+    static const char *const KEYS[] = {
+        "\\registry",
+        "\\registry\\machine",
+        "\\registry\\machine\\software",
+        "\\registry\\machine\\software\\microsoft",
+        "\\registry\\machine\\software\\microsoft\\windows",
+        "\\registry\\machine\\software\\microsoft\\windows\\currentversion",
+        "\\registry\\machine\\software\\microsoft\\windows\\currentversion\\run",
+        "\\registry\\machine\\hardware",
+        "\\registry\\machine\\hardware\\description",
+        "\\registry\\machine\\hardware\\description\\system",
+        "\\registry\\machine\\system",
+        "\\registry\\machine\\system\\currentcontrolset",
+        "\\registry\\machine\\system\\currentcontrolset\\services",
+        "\\registry\\user",
+    };
+    for (unsigned i = 0; i < sizeof(KEYS) / sizeof(KEYS[0]); ++i)
+        (void)dave_reg_create(&g_reg, KEYS[i], NULL);
+
+    dave_reg_key_t *sys = dave_reg_open(&g_reg,
+        "\\registry\\machine\\hardware\\description\\system");
+    if (sys) {
+        /* UTF-16 a mano · el almacen guarda bytes y el cliente los lee tal
+         * cual, asi que aqui van como los veria un programa de verdad. */
+        static const uint8_t BIOS[] = {
+            'Q',0,'E',0,'M',0,'U',0,' ',0,'0',0,'.',0,'0',0,0,0 };
+        dave_reg_value_set(&g_reg, sys, "SystemBiosVersion",
+                           DAVE_REG_MULTI_SZ, BIOS, sizeof(BIOS));
+        static const uint8_t IDENT[] = {
+            'Q',0,'E',0,'M',0,'U',0,0,0 };
+        dave_reg_value_set(&g_reg, sys, "Identifier",
+                           DAVE_REG_SZ, IDENT, sizeof(IDENT));
+    }
+    /* La siembra NO cuenta como persistencia · es el entorno, no la muestra. */
+    g_reg.n_persistence = 0;
+    printf("[dave] entorno · registro sembrado · %u claves\n", g_reg.n_live);
+}
+
+void dave_box_dump_reg(void)
+{
+    if (!g_reg_inited) return;
+    printf("[dave] registro · %u claves · %u escrituras de PERSISTENCIA\n",
+           g_reg.n_live, g_reg.n_persistence);
+}
 
 /* Siembra documentos · es el ENTORNO que el sandbox provee, no algo que la
  * muestra traiga.  Una caja sin archivos que cifrar no mide nada: el binario
@@ -679,6 +745,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * apagarlo y daVE se lo da —para poder ver que hace despues— pero el
      * estado de partida no se regala. */
     b->ctx.execute_flags = DAVE_MEM_EXECUTE_OPTION_DISABLE;
+    dave_reg_seed();
+    b->ctx.reg = &g_reg;
     b->ctx.image_base  = img.image_base;
     b->ctx.image_entry = img.image_base + img.entry_rva;
     /* Los modulos mapeados, por direccion · con esto una direccion cualquiera
@@ -719,7 +787,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         int n = dave_io_register() + dave_proc_register() +
                 dave_sync_register() + dave_vmem_register() +
                 dave_info_register() + dave_file_register() +
-                dave_section_register();
+                dave_section_register() + dave_reg_register();
         size_t cov[4];
         dave_nt_coverage(cov);
         printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",

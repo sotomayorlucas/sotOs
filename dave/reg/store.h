@@ -1,0 +1,131 @@
+/*
+ * daVE · almacen del REGISTRO · Hito 4.
+ *
+ * POR QUE EL REGISTRO NO ES «UN ALMACEN CLAVE-VALOR MAS»
+ *
+ * Para el objetivo de daVE el registro es donde vive la mitad de lo que una
+ * muestra hace y no se ve en el disco:
+ *
+ *   · LA PERSISTENCIA.  Escribir en `…\CurrentVersion\Run` es, en un solo
+ *     acto, «esto va a volver a arrancar cuando reinicien».  Es una firma tan
+ *     concreta como el cifrado masivo, y mas barata de detectar — una sola
+ *     arista del grafo en vez de un patron temporal.
+ *   · LA DETECCION DE ENTORNO.  `SystemBiosVersion`, `Identifier` de disco,
+ *     `HARDWARE\ACPI\DSDT\VBOX__`… media evasion anti-VM es leer claves.  Por
+ *     eso las Nt* del registro llevan `DAVE_HOOK_REGISTRY` desde antes de que
+ *     existiera este archivo: la politica tiene que poder contestar otra cosa.
+ *
+ * LO QUE ES Y LO QUE NO ES
+ *
+ * Es una tabla PLANA de rutas completas, igual que el almacen de archivos y
+ * por el mismo motivo declarado: el namespace NT completo (enlaces
+ * simbolicos, `\Registry\Machine` contra `HKLM`, vistas de 32 bits) es el
+ * resto del Hito 4.  Las rutas se normalizan a la entrada — mayusculas
+ * plegadas, barras repetidas colapsadas — porque el registro NO distingue
+ * mayusculas y tratarlo como si lo hiciera hace que `\Run` y `\run` sean dos
+ * claves distintas, que es exactamente el agujero por donde se esconde una
+ * persistencia.
+ *
+ * LA IDENTIDAD ES EL id, NO LA RUTA
+ *
+ * Como en los archivos: una clave renombrada sigue siendo la misma, y la
+ * ranura se reusa, asi que el id lleva GENERACION.  Una referencia a una
+ * ranura reusada NO resuelve.
+ */
+#ifndef DAVE_REG_STORE_H
+#define DAVE_REG_STORE_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#define DAVE_REG_MAX_KEYS    48
+#define DAVE_REG_MAX_VALUES  8      /* por clave */
+#define DAVE_REG_PATH_MAX    128
+#define DAVE_REG_NAME_MAX    48
+#define DAVE_REG_DATA_MAX    96
+
+/* REG_* · um/winnt.h. */
+#define DAVE_REG_NONE        0u
+#define DAVE_REG_SZ          1u
+#define DAVE_REG_EXPAND_SZ   2u
+#define DAVE_REG_BINARY      3u
+#define DAVE_REG_DWORD       4u
+#define DAVE_REG_MULTI_SZ    7u
+#define DAVE_REG_QWORD      11u
+
+/* Disposicion de NtCreateKey · lo que distingue «la cree» de «ya estaba».
+ * Una muestra lo lee para saber si ya se instalo en esta maquina. */
+#define DAVE_REG_CREATED_NEW_KEY      1u
+#define DAVE_REG_OPENED_EXISTING_KEY  2u
+
+typedef struct {
+    int      in_use;
+    char     name[DAVE_REG_NAME_MAX];   /* "" = el valor por defecto */
+    uint32_t type;
+    uint32_t size;
+    uint8_t  data[DAVE_REG_DATA_MAX];
+} dave_reg_value_t;
+
+typedef struct {
+    int      in_use;
+    char     path[DAVE_REG_PATH_MAX];   /* ruta COMPLETA, normalizada */
+    uint32_t generation;
+    uint64_t obj_id;
+    uint32_t n_values;
+    dave_reg_value_t v[DAVE_REG_MAX_VALUES];
+    /* Telemetria por clave · «esta clave se leyo» es distinto de «se
+     * escribio», y para las de deteccion de entorno la lectura ES el hecho. */
+    uint32_t n_reads, n_writes;
+} dave_reg_key_t;
+
+typedef struct dave_reg {
+    dave_reg_key_t k[DAVE_REG_MAX_KEYS];
+    uint32_t       gen[DAVE_REG_MAX_KEYS];
+    uint64_t       next_obj_id;
+    uint32_t       n_live, n_exhausted;
+    /* Cuantas veces se escribio en una clave de ARRANQUE AUTOMATICO · es la
+     * firma de persistencia, y se cuenta aparte de las escrituras normales
+     * porque significa otra cosa. */
+    uint32_t       n_persistence;
+} dave_reg_t;
+
+void dave_reg_init(dave_reg_t *r);
+
+/* Normaliza una ruta: pliega mayusculas, colapsa barras, quita la final.
+ * Devuelve el largo, o -1 si no cabe. */
+int dave_reg_normalize(const char *in, char *out, size_t cap);
+
+/* Busca por ruta ya normalizada, o NULL. */
+dave_reg_key_t *dave_reg_open(dave_reg_t *r, const char *path);
+
+/* Crea o abre.  `*created` queda en 1 si no existia.  Las claves PADRE tienen
+ * que existir: NtCreateKey no crea rutas intermedias, y crearlas «por
+ * comodidad» haria que un error de ruta produzca un arbol que nadie pidio. */
+dave_reg_key_t *dave_reg_create(dave_reg_t *r, const char *path, int *created);
+
+dave_reg_key_t *dave_reg_by_id(dave_reg_t *r, uint64_t obj_id);
+
+/* ¿Tiene subclaves?  NT se NIEGA a borrar una clave con hijas
+ * (STATUS_CANNOT_DELETE) · borrarlas en cascada dejaria desaparecer un arbol
+ * entero por una llamada que el programa creia acotada. */
+int dave_reg_has_children(const dave_reg_t *r, const char *path);
+
+/* La subclave numero `index` de `path`, o NULL si ya no hay mas. */
+const dave_reg_key_t *dave_reg_child_at(const dave_reg_t *r, const char *path,
+                                        uint32_t index);
+
+uint32_t dave_reg_delete(dave_reg_t *r, const char *path);
+
+/* Valores. */
+dave_reg_value_t *dave_reg_value_get(dave_reg_key_t *k, const char *name);
+uint32_t dave_reg_value_set(dave_reg_t *r, dave_reg_key_t *k, const char *name,
+                            uint32_t type, const void *data, uint32_t size);
+uint32_t dave_reg_value_del(dave_reg_key_t *k, const char *name);
+const dave_reg_value_t *dave_reg_value_at(const dave_reg_key_t *k, uint32_t index);
+
+/* ¿Es una clave de ARRANQUE AUTOMATICO?  Se pregunta sobre la ruta ya
+ * normalizada.  La lista esta escrita donde se puede leer y no repartida por
+ * los llamadores. */
+int dave_reg_is_autorun(const char *path);
+
+#endif /* DAVE_REG_STORE_H */

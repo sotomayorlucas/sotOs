@@ -1,0 +1,533 @@
+/*
+ * daVE · las Nt* del REGISTRO · Hito 4.
+ *
+ * El porque del registro —persistencia y deteccion de entorno— esta en
+ * dave/reg/store.h.  Aqui esta la traduccion a NT, y lo que importa de esta
+ * capa son tres cosas:
+ *
+ * LA RUTA RELATIVA ES LA FORMA NORMAL DE USARLO
+ *
+ * Casi nadie abre `\Registry\Machine\Software\…\Run` de una vez: abre
+ * `\Registry\Machine` y despues va bajando con `RootDirectory` puesto a un
+ * handle ya abierto.  Un modelo que solo entienda rutas absolutas contesta
+ * OBJECT_NAME_NOT_FOUND a la mitad del mundo real, y lo hace justo en el
+ * segundo paso — cuando el programa ya creia que iba bien.
+ *
+ * LA DISPOSICION NO ES DECORACION
+ *
+ * `NtCreateKey` dice si CREO la clave o ABRIO una que ya estaba.  Es el mismo
+ * mecanismo que `STATUS_OBJECT_NAME_EXISTS` en los objetos con nombre, y lo
+ * usa lo mismo: una muestra que quiere saber si ya se instalo en esta
+ * maquina.  Devolver siempre «la cree» le oculta el hecho y cambia su
+ * comportamiento.
+ *
+ * LOS HANDLES SON CAPACIDADES, TAMBIEN AQUI
+ *
+ * Un handle abierto con KEY_READ no escribe.  Sin eso, el modelo de
+ * capacidades tiene un agujero con forma de registro.
+ */
+#include "io.h"
+#include "../reg/store.h"
+#include "../nt_table.h"
+#include <string.h>
+
+#define DAVE_STATUS_CANNOT_DELETE      0xC0000121u
+#define DAVE_STATUS_NO_MORE_ENTRIES    0x8000001Au
+#define DAVE_STATUS_BUFFER_OVERFLOW    0x80000005u
+#define DAVE_STATUS_BUFFER_TOO_SMALL   0xC0000023u
+
+/* ACCESS_MASK del registro · um/winnt.h. */
+#define DAVE_KEY_QUERY_VALUE       0x0001u
+#define DAVE_KEY_SET_VALUE         0x0002u
+#define DAVE_KEY_CREATE_SUB_KEY    0x0004u
+#define DAVE_KEY_ENUMERATE_SUB_KEYS 0x0008u
+
+static uint16_t id_of(const char *n)
+{ const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }
+
+static void reg_prov(dave_io_ctx_t *c, uint8_t pred, const char *nt,
+                     uint64_t obj, uint32_t st, uint64_t extra)
+{
+    if (!c->prov) return;
+    dave_prov_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.subj_pid = c->pid; ev.subj_tid = c->tid;
+    ev.nt_id = id_of(nt);
+    ev.pred = pred;
+    ev.objkind = DAVE_OBJK_STO;
+    ev.object = obj;
+    ev.status = st;
+    ev.extra = extra;
+    ev.timestamp = c->prov->next_seq;
+    dave_prov_emit(c->prov, &ev);
+}
+
+/* La ruta COMPLETA que nombra un OBJECT_ATTRIBUTES · absoluta, o relativa a
+ * `RootDirectory` si viene puesto.  Ver el comentario de arriba: la relativa
+ * es la forma normal, no el caso raro. */
+static int oa_full_path(dave_io_ctx_t *c, uint64_t oa, char *out, size_t cap)
+{
+    char name[DAVE_REG_PATH_MAX];
+    if (dave_nt_read_oa_name(c, oa, name, sizeof(name)) < 0) return -1;
+
+    uint64_t root = 0;
+    if (oa && c->mem.read(c->mem.user, oa + 8, &root, 8) != 0) return -1;
+
+    if (!root) {
+        if (!name[0]) return -1;
+        return dave_reg_normalize(name, out, cap);
+    }
+
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)root);
+    if (!e || e->type != DAVE_OBJ_KEY) return -2;      /* raiz que no es clave */
+    dave_reg_key_t *k = dave_reg_by_id(c->reg, e->obj_id);
+    if (!k) return -2;
+
+    /* Sin nombre, la ruta ES la de la raiz · `NtOpenKey(root, "")` duplica el
+     * handle, no falla. */
+    char joined[DAVE_REG_PATH_MAX];
+    size_t n = strlen(k->path);
+    if (n + 1 > sizeof(joined)) return -1;
+    memcpy(joined, k->path, n + 1);
+    if (name[0]) {
+        if (n + 1 + strlen(name) + 1 > sizeof(joined)) return -1;
+        joined[n] = '\\';
+        memcpy(joined + n + 1, name, strlen(name) + 1);
+    }
+    return dave_reg_normalize(joined, out, cap);
+}
+
+/* Resuelve un handle a su clave, comprobando el TIPO y el ACCESO pedido. */
+static dave_reg_key_t *key_of(dave_io_ctx_t *c, uint64_t h, uint32_t need,
+                              uint32_t *st)
+{
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)h);
+    if (!e) { *st = DAVE_STATUS_INVALID_HANDLE; return 0; }
+    if (e->type != DAVE_OBJ_KEY) { *st = DAVE_STATUS_OBJECT_TYPE_MISMATCH; return 0; }
+    if (need) {
+        *st = dave_ht_check_access(c->ht, (dave_handle_t)h, need);
+        if (*st != DAVE_STATUS_SUCCESS) return 0;
+    }
+    dave_reg_key_t *k = dave_reg_by_id(c->reg, e->obj_id);
+    if (!k) { *st = DAVE_STATUS_INVALID_HANDLE; return 0; }
+    *st = DAVE_STATUS_SUCCESS;
+    return k;
+}
+
+static uint32_t bind_handle(dave_io_ctx_t *c, uint64_t out_ptr,
+                            dave_reg_key_t *k, uint32_t access)
+{
+    dave_handle_t h = 0;
+    uint32_t st = dave_ht_create(c->ht, DAVE_OBJ_KEY, (uint64_t)(uintptr_t)k,
+                                 k->obj_id, (dave_access_t)access, 0, &h);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    if (c->mem.write(c->mem.user, out_ptr, &h, sizeof(h)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtCreateKey(*Key, Access, OA, TitleIndex, Class, CreateOptions, *Disposition) */
+static uint32_t nt_create_key(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->reg || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    char path[DAVE_REG_PATH_MAX];
+    int n = oa_full_path(c, args[2], path, sizeof(path));
+    if (n == -2) return DAVE_STATUS_INVALID_HANDLE;
+    if (n < 0) return DAVE_STATUS_INVALID_PARAMETER;
+
+    int created = 0;
+    dave_reg_key_t *k = dave_reg_create(c->reg, path, &created);
+    if (!k) {
+        /* Sin padre es OBJECT_NAME_NOT_FOUND y no un error de recursos · NT
+         * no crea rutas intermedias, y decir «no hay memoria» mandaria a
+         * buscar el problema al sitio equivocado. */
+        return c->reg->n_exhausted ? DAVE_STATUS_INSUFFICIENT_RESOURCES
+                                   : DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+
+    uint32_t st = bind_handle(c, args[0], k, DAVE_ARG_U32(args[1]));
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    /* LA DISPOSICION · ver el comentario de arriba.  Es opcional en la
+     * llamada, y cuando viene hay que ponerla: dejarla sin escribir hace que
+     * el programa lea su propia basura y decida con ella. */
+    if (args[6]) {
+        uint32_t disp = created ? DAVE_REG_CREATED_NEW_KEY
+                                : DAVE_REG_OPENED_EXISTING_KEY;
+        if (c->mem.write(c->mem.user, args[6], &disp, 4) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    reg_prov(c, created ? DAVE_PRED_CREATE : DAVE_PRED_OPEN, "NtCreateKey",
+             k->obj_id, DAVE_STATUS_SUCCESS, (uint64_t)created);
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtOpenKey(*Key, Access, OA) */
+static uint32_t nt_open_key(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->reg || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    char path[DAVE_REG_PATH_MAX];
+    int n = oa_full_path(c, args[2], path, sizeof(path));
+    if (n == -2) return DAVE_STATUS_INVALID_HANDLE;
+    if (n < 0) return DAVE_STATUS_INVALID_PARAMETER;
+
+    dave_reg_key_t *k = dave_reg_open(c->reg, path);
+    if (!k) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+    k->n_reads++;
+    uint32_t st = bind_handle(c, args[0], k, DAVE_ARG_U32(args[1]));
+    if (st == DAVE_STATUS_SUCCESS)
+        reg_prov(c, DAVE_PRED_OPEN, "NtOpenKey", k->obj_id, st, 0);
+    return st;
+}
+
+/* NtDeleteKey(Key) */
+static uint32_t nt_delete_key(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->reg || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t st = 0;
+    dave_reg_key_t *k = key_of(c, args[0], 0x10000u /* DELETE */, &st);
+    if (!k) return st;
+    uint64_t id = k->obj_id;
+    st = dave_reg_delete(c->reg, k->path);
+    reg_prov(c, DAVE_PRED_DELETE, "NtDeleteKey", id, st, 0);
+    return st;
+}
+
+/* NtSetValueKey(Key, *Name, TitleIndex, Type, Data, Size) */
+static uint32_t nt_set_value(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->reg || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t st = 0;
+    dave_reg_key_t *k = key_of(c, args[0], DAVE_KEY_SET_VALUE, &st);
+    if (!k) return st;
+
+    char name[DAVE_REG_NAME_MAX];
+    name[0] = 0;
+    if (args[1]) {
+        uint16_t len = 0; uint64_t buf = 0;
+        if (c->mem.read(c->mem.user, args[1], &len, 2) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        if (c->mem.read(c->mem.user, args[1] + 8, &buf, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        size_t chars = len / 2;
+        if (chars >= sizeof(name)) chars = sizeof(name) - 1;
+        for (size_t i = 0; i < chars; ++i) {
+            uint16_t wc = 0;
+            if (c->mem.read(c->mem.user, buf + i * 2, &wc, 2) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+            name[i] = wc < 0x80 ? (char)wc : '?';
+        }
+        name[chars] = 0;
+    }
+
+    uint32_t size = DAVE_ARG_U32(args[5]);
+    uint8_t data[DAVE_REG_DATA_MAX];
+    if (size > sizeof(data)) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+    if (size && (!args[4] ||
+                 c->mem.read(c->mem.user, args[4], data, size) != 0))
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    st = dave_reg_value_set(c->reg, k, name, DAVE_ARG_U32(args[3]), data, size);
+    reg_prov(c, DAVE_PRED_WRITE, "NtSetValueKey", k->obj_id, st,
+             dave_reg_is_autorun(k->path));
+    return st;
+}
+
+/* NtDeleteValueKey(Key, *Name) */
+static uint32_t nt_delete_value(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->reg || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t st = 0;
+    dave_reg_key_t *k = key_of(c, args[0], DAVE_KEY_SET_VALUE, &st);
+    if (!k) return st;
+    char name[DAVE_REG_NAME_MAX]; name[0] = 0;
+    if (args[1]) {
+        uint16_t len = 0; uint64_t buf = 0;
+        if (c->mem.read(c->mem.user, args[1], &len, 2) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        if (c->mem.read(c->mem.user, args[1] + 8, &buf, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        size_t chars = len / 2;
+        if (chars >= sizeof(name)) chars = sizeof(name) - 1;
+        for (size_t i = 0; i < chars; ++i) {
+            uint16_t wc = 0;
+            if (c->mem.read(c->mem.user, buf + i * 2, &wc, 2) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+            name[i] = wc < 0x80 ? (char)wc : '?';
+        }
+        name[chars] = 0;
+    }
+    st = dave_reg_value_del(k, name);
+    reg_prov(c, DAVE_PRED_DELETE, "NtDeleteValueKey", k->obj_id, st, 0);
+    return st;
+}
+
+/* Escribe `src` de `n` bytes en el buffer del cliente con la semantica de
+ * las consultas del registro:
+ *
+ *   · cabe            → SUCCESS
+ *   · cabe la cabecera pero no todo → BUFFER_OVERFLOW (se escribe lo que cabe)
+ *   · no cabe ni eso  → BUFFER_TOO_SMALL (no se escribe nada)
+ *
+ * Son TRES respuestas y no dos, y la del medio es la que se pierde: un
+ * programa que recibe BUFFER_OVERFLOW sabe que lo que leyo es valido hasta
+ * donde llego, y con BUFFER_TOO_SMALL sabe que no leyo nada.  Fundirlas hace
+ * que el caso normal —pedir, ver cuanto hace falta, reintentar— se comporte
+ * distinto segun el tamaño del primer intento. */
+static uint32_t put_reg(dave_io_ctx_t *c, uint64_t buf, uint32_t buflen,
+                        const void *src, uint32_t n, uint32_t hdr,
+                        uint64_t retlen_ptr)
+{
+    if (retlen_ptr && c->mem.write(c->mem.user, retlen_ptr, &n, 4) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (buflen < hdr) return DAVE_STATUS_BUFFER_TOO_SMALL;
+    uint32_t w = buflen < n ? buflen : n;
+    if (w && c->mem.write(c->mem.user, buf, src, w) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return buflen < n ? DAVE_STATUS_BUFFER_OVERFLOW : DAVE_STATUS_SUCCESS;
+}
+
+/* Pasa ASCII a UTF-16 en `dst`, devuelve los BYTES escritos. */
+static uint32_t to_utf16(uint8_t *dst, size_t cap, const char *s)
+{
+    uint32_t o = 0;
+    for (size_t i = 0; s[i] && o + 2 <= cap; ++i) {
+        dst[o++] = (uint8_t)s[i];
+        dst[o++] = 0;
+    }
+    return o;
+}
+
+/* NtQueryValueKey(Key, *Name, Class, Buffer, Length, *ResultLength) */
+static uint32_t nt_query_value(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->reg || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t st = 0;
+    dave_reg_key_t *k = key_of(c, args[0], DAVE_KEY_QUERY_VALUE, &st);
+    if (!k) return st;
+
+    char name[DAVE_REG_NAME_MAX]; name[0] = 0;
+    if (args[1]) {
+        uint16_t len = 0; uint64_t buf = 0;
+        if (c->mem.read(c->mem.user, args[1], &len, 2) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        if (c->mem.read(c->mem.user, args[1] + 8, &buf, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+        size_t chars = len / 2;
+        if (chars >= sizeof(name)) chars = sizeof(name) - 1;
+        for (size_t i = 0; i < chars; ++i) {
+            uint16_t wc = 0;
+            if (c->mem.read(c->mem.user, buf + i * 2, &wc, 2) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+            name[i] = wc < 0x80 ? (char)wc : '?';
+        }
+        name[chars] = 0;
+    }
+
+    const dave_reg_value_t *v = dave_reg_value_get(k, name);
+    if (!v) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+    k->n_reads++;
+
+    uint8_t blob[16 + DAVE_REG_NAME_MAX * 2 + DAVE_REG_DATA_MAX];
+    memset(blob, 0, sizeof(blob));
+    uint32_t n = 0, hdr = 0;
+
+    switch (DAVE_ARG_U32(args[2])) {
+    case 0: {   /* KeyValueBasicInformation · TitleIndex Type NameLength Name[] */
+        hdr = 12;
+        uint32_t nl = to_utf16(blob + 12, sizeof(blob) - 12, v->name);
+        memcpy(blob + 4, &v->type, 4);
+        memcpy(blob + 8, &nl, 4);
+        n = 12 + nl;
+        break;
+    }
+    case 1: {   /* KeyValueFullInformation
+                 * TitleIndex Type DataOffset DataLength NameLength Name[] Data[] */
+        hdr = 20;
+        uint32_t nl = to_utf16(blob + 20, sizeof(blob) - 20, v->name);
+        uint32_t doff = 20 + nl;
+        memcpy(blob + 4, &v->type, 4);
+        memcpy(blob + 8, &doff, 4);
+        memcpy(blob + 12, &v->size, 4);
+        memcpy(blob + 16, &nl, 4);
+        if (v->size) memcpy(blob + doff, v->data, v->size);
+        n = doff + v->size;
+        break;
+    }
+    case 2: {   /* KeyValuePartialInformation · TitleIndex Type DataLength Data[] */
+        hdr = 12;
+        memcpy(blob + 4, &v->type, 4);
+        memcpy(blob + 8, &v->size, 4);
+        if (v->size) memcpy(blob + 12, v->data, v->size);
+        n = 12 + v->size;
+        break;
+    }
+    default:
+        c->n_info_unmodeled++;
+        return DAVE_STATUS_INVALID_INFO_CLASS;
+    }
+
+    st = put_reg(c, args[3], DAVE_ARG_U32(args[4]), blob, n, hdr, args[5]);
+    reg_prov(c, DAVE_PRED_READ, "NtQueryValueKey", k->obj_id, st, 0);
+    return st;
+}
+
+/* NtEnumerateValueKey(Key, Index, Class, Buffer, Length, *ResultLength) */
+static uint32_t nt_enum_value(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->reg || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t st = 0;
+    dave_reg_key_t *k = key_of(c, args[0], DAVE_KEY_QUERY_VALUE, &st);
+    if (!k) return st;
+
+    const dave_reg_value_t *v = dave_reg_value_at(k, DAVE_ARG_U32(args[1]));
+    /* Pasado el final es NO_MORE_ENTRIES y no un error · es como termina un
+     * bucle de enumeracion, y darle un error de verdad haria que el programa
+     * lo reporte como fallo. */
+    if (!v) return DAVE_STATUS_NO_MORE_ENTRIES;
+
+    uint8_t blob[16 + DAVE_REG_NAME_MAX * 2 + DAVE_REG_DATA_MAX];
+    memset(blob, 0, sizeof(blob));
+    uint32_t n = 0, hdr = 12;
+    uint32_t nl = to_utf16(blob + 12, sizeof(blob) - 12, v->name);
+    if (DAVE_ARG_U32(args[2]) != 0) { c->n_info_unmodeled++;
+                                      return DAVE_STATUS_INVALID_INFO_CLASS; }
+    memcpy(blob + 4, &v->type, 4);
+    memcpy(blob + 8, &nl, 4);
+    n = 12 + nl;
+    return put_reg(c, args[3], DAVE_ARG_U32(args[4]), blob, n, hdr, args[5]);
+}
+
+/* NtEnumerateKey(Key, Index, Class, Buffer, Length, *ResultLength) */
+static uint32_t nt_enum_key(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->reg || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t st = 0;
+    dave_reg_key_t *k = key_of(c, args[0], DAVE_KEY_ENUMERATE_SUB_KEYS, &st);
+    if (!k) return st;
+
+    const dave_reg_key_t *ch = dave_reg_child_at(c->reg, k->path,
+                                                 DAVE_ARG_U32(args[1]));
+    if (!ch) return DAVE_STATUS_NO_MORE_ENTRIES;
+    if (DAVE_ARG_U32(args[2]) != 0) { c->n_info_unmodeled++;
+                                      return DAVE_STATUS_INVALID_INFO_CLASS; }
+
+    /* El nombre que devuelve la enumeracion es el ULTIMO COMPONENTE, no la
+     * ruta entera.  Devolver la ruta hace que quien la concatene con la del
+     * padre construya `…\Run\…\Run\foo`, y el error aparece un nivel mas
+     * abajo de donde esta. */
+    const char *leaf = ch->path;
+    for (const char *p = ch->path; *p; ++p) if (*p == '\\') leaf = p + 1;
+
+    /* KEY_BASIC_INFORMATION · LastWriteTime(8) TitleIndex(4) NameLength(4)
+     * Name[] · 16 de cabecera. */
+    uint8_t blob[16 + DAVE_REG_PATH_MAX * 2];
+    memset(blob, 0, sizeof(blob));
+    uint32_t nl = to_utf16(blob + 16, sizeof(blob) - 16, leaf);
+    memcpy(blob + 12, &nl, 4);
+    return put_reg(c, args[3], DAVE_ARG_U32(args[4]), blob, 16 + nl, 16, args[5]);
+}
+
+/* NtQueryKey(Key, Class, Buffer, Length, *ResultLength) */
+static uint32_t nt_query_key(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->reg || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t st = 0;
+    dave_reg_key_t *k = key_of(c, args[0], 0, &st);
+    if (!k) return st;
+
+    uint32_t cls = DAVE_ARG_U32(args[1]);
+    uint8_t blob[64 + DAVE_REG_PATH_MAX * 2];
+    memset(blob, 0, sizeof(blob));
+
+    if (cls == 0) {          /* KeyBasicInformation · el nombre hoja */
+        const char *leaf = k->path;
+        for (const char *p = k->path; *p; ++p) if (*p == '\\') leaf = p + 1;
+        uint32_t nl = to_utf16(blob + 16, sizeof(blob) - 16, leaf);
+        memcpy(blob + 12, &nl, 4);
+        return put_reg(c, args[2], DAVE_ARG_U32(args[3]), blob, 16 + nl, 16, args[4]);
+    }
+    if (cls == 2) {          /* KeyFullInformation · las CUENTAS */
+        /* LastWriteTime(8) TitleIndex(4) ClassOffset(4) ClassLength(4)
+         * SubKeys(4) MaxNameLen(4) MaxClassLen(4) Values(4)
+         * MaxValueNameLen(4) MaxValueDataLen(4) Class[] → 44 de cabecera. */
+        uint32_t subs = 0, maxname = 0;
+        for (uint32_t i = 0; ; ++i) {
+            const dave_reg_key_t *ch = dave_reg_child_at(c->reg, k->path, i);
+            if (!ch) break;
+            subs++;
+            const char *leaf = ch->path;
+            for (const char *p = ch->path; *p; ++p) if (*p == '\\') leaf = p + 1;
+            uint32_t l = (uint32_t)strlen(leaf) * 2;
+            if (l > maxname) maxname = l;
+        }
+        uint32_t vals = 0, maxvn = 0, maxvd = 0;
+        for (uint32_t i = 0; ; ++i) {
+            const dave_reg_value_t *v = dave_reg_value_at(k, i);
+            if (!v) break;
+            vals++;
+            uint32_t l = (uint32_t)strlen(v->name) * 2;
+            if (l > maxvn) maxvn = l;
+            if (v->size > maxvd) maxvd = v->size;
+        }
+        uint32_t coff = 44;
+        memcpy(blob + 12, &coff, 4);
+        memcpy(blob + 20, &subs, 4);
+        memcpy(blob + 24, &maxname, 4);
+        memcpy(blob + 32, &vals, 4);
+        memcpy(blob + 36, &maxvn, 4);
+        memcpy(blob + 40, &maxvd, 4);
+        return put_reg(c, args[2], DAVE_ARG_U32(args[3]), blob, 44, 44, args[4]);
+    }
+    c->n_info_unmodeled++;
+    return DAVE_STATUS_INVALID_INFO_CLASS;
+}
+
+/* NtFlushKey(Key) · daVE no tiene colmena en disco, asi que no hay nada que
+ * vaciar y el exito es la VERDAD, no un stub.  Queda dicho aqui para que no
+ * se lea como un «devolvemos que si y ya». */
+static uint32_t nt_flush_key(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t st = 0;
+    if (!key_of(c, args[0], 0, &st)) return st;
+    return DAVE_STATUS_SUCCESS;
+}
+
+int dave_reg_register(void)
+{
+    static const struct { const char *n; dave_nt_handler_t f; } m[] = {
+        { "NtCreateKey",          nt_create_key },
+        { "NtOpenKey",            nt_open_key },
+        { "NtDeleteKey",          nt_delete_key },
+        { "NtSetValueKey",        nt_set_value },
+        { "NtDeleteValueKey",     nt_delete_value },
+        { "NtQueryValueKey",      nt_query_value },
+        { "NtEnumerateValueKey",  nt_enum_value },
+        { "NtEnumerateKey",       nt_enum_key },
+        { "NtQueryKey",           nt_query_key },
+        { "NtFlushKey",           nt_flush_key },
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {
+        uint16_t id = id_of(m[i].n);
+        if (id == DAVE_NT_ID_NONE) continue;
+        if (dave_nt_register(id, m[i].f)) n++;
+    }
+    return n;
+}

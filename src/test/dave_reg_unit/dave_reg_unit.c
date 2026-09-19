@@ -1,0 +1,376 @@
+/*
+ * daVE · prueba de host del REGISTRO · Hito 4.
+ *
+ * Lo que se ataca:
+ *
+ *   · LA RUTA RELATIVA · casi nadie abre una ruta entera de una vez, va
+ *     bajando con RootDirectory.  Un modelo que solo entienda absolutas
+ *     contesta NOT_FOUND a la mitad del mundo real;
+ *   · LA DISPOSICION · «la cree» contra «ya estaba» es el mecanismo con el
+ *     que una muestra sabe si ya se instalo en esta maquina;
+ *   · MAYUSCULAS · el registro NO las distingue, y tratarlo como si lo
+ *     hiciera deja una persistencia escondida detras de un `\run` en
+ *     minusculas;
+ *   · las TRES respuestas de una consulta que no cabe · SUCCESS,
+ *     BUFFER_OVERFLOW y BUFFER_TOO_SMALL dicen cosas distintas;
+ *   · borrar una clave CON HIJAS no borra un arbol entero;
+ *   · los handles son CAPACIDADES · uno abierto para leer no escribe;
+ *   · LA PERSISTENCIA SE CUENTA · escribir en una clave de arranque
+ *     automatico no es una escritura mas.
+ */
+#include "../../../dave/nt/io.h"
+#include "../../../dave/reg/store.h"
+#include "../../../dave/nt_table.h"
+#include <stdio.h>
+#include <string.h>
+
+static int fails = 0, groups = 0;
+static void grp(const char *g) { groups++; printf("  %s\n", g); }
+static void chk(int c, const char *w)
+{ if (!c) { printf("    FALLA · %s\n", w); fails++; } }
+
+#define GBASE 0x10000u
+#define GSIZE 8192u
+static uint8_t gm[GSIZE];
+static int g_ok(uint64_t a, size_t n){ return a >= GBASE && a + n <= GBASE + GSIZE; }
+static int g_read(void *u, uint64_t a, void *d, size_t n)
+{ (void)u; if (!g_ok(a,n)) return -1; memcpy(d, gm + (a-GBASE), n); return 0; }
+static int g_write(void *u, uint64_t a, const void *s, size_t n)
+{ (void)u; if (!g_ok(a,n)) return -1; memcpy(gm + (a-GBASE), s, n); return 0; }
+
+static dave_handle_table_t HT;
+static dave_reg_t          REG;
+static dave_prov_t         PROV;
+static dave_io_ctx_t       C;
+
+#define PH   ((uint64_t)GBASE + 0x10)
+#define PD   ((uint64_t)GBASE + 0x18)   /* Disposition */
+#define PRL  ((uint64_t)GBASE + 0x20)
+/* Los huecos son GRANDES a proposito.  La primera version los puso justos y
+ * una ruta larga —la de `…\CurrentVersion\Run`, 62 caracteres, 124 bytes en
+ * UTF-16— se comia el OBJECT_ATTRIBUTES de al lado.  El sintoma fue que la
+ * deteccion de persistencia no detectaba nada, o sea en el sitio mas lejano
+ * posible de la causa. */
+#define UNI  ((uint64_t)GBASE + 0x40)   /* UNICODE_STRING del nombre */
+#define WSTR ((uint64_t)GBASE + 0x60)   /* sus caracteres · hasta 0x1E0 */
+#define OA   ((uint64_t)GBASE + 0x200)  /* OBJECT_ATTRIBUTES */
+#define UNI2 ((uint64_t)GBASE + 0x240)  /* segunda UNICODE_STRING */
+#define WST2 ((uint64_t)GBASE + 0x260)
+#define BUF  ((uint64_t)GBASE + 0x400)
+#define DATA ((uint64_t)GBASE + 0x700)
+
+static void put64(uint64_t at, uint64_t v){ memcpy(gm + (at-GBASE), &v, 8); }
+static void put32(uint64_t at, uint32_t v){ memcpy(gm + (at-GBASE), &v, 4); }
+__attribute__((unused)) static uint64_t get64(uint64_t at){ uint64_t v; memcpy(&v, gm + (at-GBASE), 8); return v; }
+static uint32_t get32(uint64_t at){ uint32_t v; memcpy(&v, gm + (at-GBASE), 4); return v; }
+
+/* Arma una UNICODE_STRING en `us` con los caracteres en `ws`. */
+static void mk_us(uint64_t us, uint64_t ws, const char *s)
+{
+    uint16_t n = 0;
+    for (; s[n]; ++n) {
+        uint16_t w = (uint8_t)s[n];
+        memcpy(gm + (ws - GBASE) + n * 2, &w, 2);
+    }
+    uint16_t len = (uint16_t)(n * 2), maxl = (uint16_t)(len + 2);
+    memcpy(gm + (us - GBASE), &len, 2);
+    memcpy(gm + (us - GBASE) + 2, &maxl, 2);
+    put64(us + 8, ws);
+}
+/* OBJECT_ATTRIBUTES: Length(0) RootDirectory(8) ObjectName(16) Attributes(24) */
+static void mk_oa(uint64_t oa, uint64_t root, uint64_t us)
+{
+    memset(gm + (oa - GBASE), 0, 48);
+    put32(oa, 48);
+    put64(oa + 8, root);
+    put64(oa + 16, us);
+}
+
+static void reset(void)
+{
+    memset(gm, 0xEE, sizeof(gm));
+    dave_ht_init(&HT); dave_reg_init(&REG); dave_prov_init(&PROV);
+    memset(&C, 0, sizeof(C));
+    C.ht = &HT; C.reg = &REG; C.prov = &PROV;
+    C.mem.read = g_read; C.mem.write = g_write;
+    C.pid = 3; C.tid = 3;
+    dave_nt_stats_reset();
+}
+
+static uint32_t ntN(const char *name, const uint64_t *a)
+{ uint64_t out = 0; return dave_nt_dispatch(&C, dave_nt_by_name(name)->id,
+                                            (uint64_t *)a, &out); }
+
+#define KEY_ALL  0xF003Fu
+#define KEY_READ 0x20019u
+
+#define S_OK             0x00000000u
+#define S_NOT_FOUND      0xC0000034u
+#define S_ACCESS_DENIED  0xC0000022u
+#define S_TYPE_MISMATCH  0xC0000024u
+#define S_CANNOT_DELETE  0xC0000121u
+#define S_NO_MORE        0x8000001Au
+#define S_OVERFLOW       0x80000005u
+#define S_TOO_SMALL      0xC0000023u
+
+/* Crea una clave por ruta absoluta · devuelve el handle. */
+static uint32_t mk_key(const char *path, uint32_t access, uint32_t *disp)
+{
+    mk_us(UNI, WSTR, path);
+    mk_oa(OA, 0, UNI);
+    put32(PD, 0xDEADBEEF);
+    uint64_t a[7] = { PH, access, OA, 0, 0, 0, PD };
+    uint32_t st = ntN("NtCreateKey", a);
+    if (disp) *disp = get32(PD);
+    return st == S_OK ? get32(PH) : 0;
+}
+
+int main(void)
+{
+    printf("dave_reg_unit\n");
+    chk(dave_reg_register() == 10, "se registran las 10 Nt* del registro");
+
+    grp("1 · normalizar · el registro NO distingue mayusculas");
+    {
+        char out[128];
+        dave_reg_normalize("\\Registry\\Machine\\SOFTWARE", out, sizeof(out));
+        chk(!strcmp(out, "\\registry\\machine\\software"), "se pliega a minusculas");
+        dave_reg_normalize("\\Registry\\\\Machine\\", out, sizeof(out));
+        chk(!strcmp(out, "\\registry\\machine"),
+            "las barras repetidas colapsan y la final se va · `\\Run\\\\foo` y "
+            "`\\Run\\foo` son LA MISMA clave, y tratarlas distinto deja una "
+            "persistencia escondida detras de una barra de mas");
+    }
+
+    grp("2 · la DISPOSICION · «la cree» contra «ya estaba»");
+    {
+        reset();
+        uint32_t d1 = 0, d2 = 0;
+        chk(mk_key("\\registry", KEY_ALL, &d1) != 0, "se crea la raiz");
+        chk(d1 == DAVE_REG_CREATED_NEW_KEY, "la primera vez: CREATED_NEW_KEY");
+        chk(mk_key("\\registry", KEY_ALL, &d2) != 0, "y se vuelve a abrir");
+        chk(d2 == DAVE_REG_OPENED_EXISTING_KEY,
+            "la segunda: OPENED_EXISTING_KEY · es el mecanismo con el que una "
+            "muestra sabe si ya se instalo, y decir siempre «la cree» se lo "
+            "oculta");
+
+        /* Y con distinto uso de mayusculas es LA MISMA. */
+        uint32_t d3 = 0;
+        mk_key("\\REGISTRY", KEY_ALL, &d3);
+        chk(d3 == DAVE_REG_OPENED_EXISTING_KEY,
+            "`\\REGISTRY` es la misma que `\\registry`");
+    }
+
+    grp("3 · el PADRE tiene que existir");
+    {
+        reset();
+        mk_key("\\registry", KEY_ALL, 0);
+        uint32_t d = 0;
+        chk(mk_key("\\registry\\machine\\software", KEY_ALL, &d) == 0,
+            "una clave sin padre NO se crea · crear rutas intermedias «por "
+            "comodidad» haria que una ruta mal escrita produzca un arbol que "
+            "nadie pidio");
+        mk_key("\\registry\\machine", KEY_ALL, 0);
+        chk(mk_key("\\registry\\machine\\software", KEY_ALL, &d) != 0,
+            "con el padre puesto, si");
+    }
+
+    grp("4 · RUTA RELATIVA · la forma normal de usarlo");
+    {
+        reset();
+        uint32_t hroot = mk_key("\\registry", KEY_ALL, 0);
+        mk_key("\\registry\\machine", KEY_ALL, 0);
+
+        /* Abrir "machine" relativo al handle de "\registry". */
+        mk_us(UNI, WSTR, "machine");
+        mk_oa(OA, hroot, UNI);
+        uint64_t a[3] = { PH, KEY_ALL, OA };
+        chk(ntN("NtOpenKey", a) == S_OK,
+            "se abre relativo a un handle · sin esto el segundo paso de cada "
+            "recorrido real falla");
+        uint32_t hm = get32(PH);
+        chk(hm != 0 && hm != hroot, "y es otro handle");
+
+        /* Nombre vacio sobre una raiz = la raiz misma. */
+        mk_us(UNI, WSTR, "");
+        mk_oa(OA, hroot, UNI);
+        chk(ntN("NtOpenKey", a) == S_OK, "nombre vacio sobre una raiz la abre a ella");
+
+        /* Y una raiz que NO es una clave se rechaza. */
+        dave_handle_t hev = 0;
+        dave_ht_create(&HT, DAVE_OBJ_EVENT, 1, 0x555, 3, 0, &hev);
+        mk_us(UNI, WSTR, "machine");
+        mk_oa(OA, hev, UNI);
+        chk(ntN("NtOpenKey", a) == DAVE_STATUS_INVALID_HANDLE,
+            "un handle de EVENTO no sirve de raiz");
+    }
+
+    grp("5 · valores · las TRES respuestas de un buffer que no alcanza");
+    {
+        reset();
+        uint32_t h = mk_key("\\registry", KEY_ALL, 0);
+        uint8_t val[8] = { 1,2,3,4,5,6,7,8 };
+        memcpy(gm + (DATA - GBASE), val, 8);
+        mk_us(UNI2, WST2, "prueba");
+        { uint64_t a[6] = { h, UNI2, 0, DAVE_REG_BINARY, DATA, 8 };
+          chk(ntN("NtSetValueKey", a) == S_OK, "se escribe un valor"); }
+
+        /* KeyValuePartialInformation · 12 de cabecera + 8 de datos. */
+        { uint64_t a[6] = { h, UNI2, 2, BUF, 20, PRL };
+          chk(ntN("NtQueryValueKey", a) == S_OK, "y se lee entero");
+          chk(get32(BUF + 4) == DAVE_REG_BINARY, "con su tipo");
+          chk(get32(BUF + 8) == 8, "y su largo");
+          chk(gm[BUF - GBASE + 12] == 1 && gm[BUF - GBASE + 19] == 8,
+              "y los datos justo detras de los 12 de cabecera");
+          chk(get32(PRL) == 20, "ResultLength = lo que hace falta"); }
+
+        /* Cabe la cabecera pero no todo → OVERFLOW, y lo que cabe SE ESCRIBE. */
+        memset(gm + (BUF - GBASE), 0xEE, 32);
+        { uint64_t a[6] = { h, UNI2, 2, BUF, 14, PRL };
+          chk(ntN("NtQueryValueKey", a) == S_OVERFLOW,
+              "cabe la cabecera pero no todo: BUFFER_OVERFLOW");
+          chk(get32(BUF + 8) == 8,
+              "y lo que cabe SE ESCRIBE · con OVERFLOW el que llama sabe que "
+              "lo leido vale hasta donde llego");
+          chk(get32(PRL) == 20, "y el largo que hace falta tambien"); }
+
+        /* No cabe ni la cabecera → TOO_SMALL, y NO se escribe nada. */
+        memset(gm + (BUF - GBASE), 0xEE, 32);
+        { uint64_t a[6] = { h, UNI2, 2, BUF, 4, PRL };
+          chk(ntN("NtQueryValueKey", a) == S_TOO_SMALL,
+              "no cabe ni la cabecera: BUFFER_TOO_SMALL · es OTRA respuesta, "
+              "no la misma con otro nombre");
+          chk(gm[BUF - GBASE] == 0xEE,
+              "y NO se escribe nada · media cabecera es basura que el "
+              "programa cree descartada");
+          chk(get32(PRL) == 20, "el largo viene igual · es la mitad util"); }
+
+        /* Un valor que no existe. */
+        mk_us(UNI, WSTR, "no-esta");
+        { uint64_t a[6] = { h, UNI, 2, BUF, 64, PRL };
+          chk(ntN("NtQueryValueKey", a) == S_NOT_FOUND, "un valor que no esta"); }
+    }
+
+    grp("6 · los handles son CAPACIDADES, tambien aqui");
+    {
+        reset();
+        mk_key("\\registry", KEY_ALL, 0);
+        mk_us(UNI, WSTR, "\\registry");
+        mk_oa(OA, 0, UNI);
+        uint64_t ao[3] = { PH, KEY_READ, OA };
+        chk(ntN("NtOpenKey", ao) == S_OK, "se abre SOLO para leer");
+        uint32_t hr = get32(PH);
+
+        uint8_t val[4] = { 9,9,9,9 };
+        memcpy(gm + (DATA - GBASE), val, 4);
+        mk_us(UNI2, WST2, "x");
+        { uint64_t a[6] = { hr, UNI2, 0, DAVE_REG_DWORD, DATA, 4 };
+          chk(ntN("NtSetValueKey", a) == S_ACCESS_DENIED,
+              "y NO escribe · sin esto el modelo de capacidades tiene un "
+              "agujero con forma de registro"); }
+    }
+
+    grp("7 · borrar una clave CON HIJAS no borra un arbol");
+    {
+        reset();
+        uint32_t hroot = mk_key("\\registry", KEY_ALL, 0);
+        mk_key("\\registry\\machine", KEY_ALL, 0);
+        { uint64_t a[1] = { hroot };
+          chk(ntN("NtDeleteKey", a) == S_CANNOT_DELETE,
+              "con hijas: CANNOT_DELETE · borrar en cascada haria desaparecer "
+              "un arbol entero por una llamada que el programa creia acotada"); }
+        uint32_t hm = mk_key("\\registry\\machine", KEY_ALL, 0);
+        { uint64_t a[1] = { hm };
+          chk(ntN("NtDeleteKey", a) == S_OK, "la hoja si se borra"); }
+        { uint64_t a[1] = { hroot };
+          chk(ntN("NtDeleteKey", a) == S_OK, "y ahora la raiz tambien"); }
+    }
+
+    grp("8 · enumerar · un nivel, y el NOMBRE HOJA");
+    {
+        reset();
+        uint32_t hroot = mk_key("\\registry", KEY_ALL, 0);
+        mk_key("\\registry\\machine", KEY_ALL, 0);
+        mk_key("\\registry\\user", KEY_ALL, 0);
+        mk_key("\\registry\\machine\\software", KEY_ALL, 0);   /* NIETA */
+
+        { uint64_t a[6] = { hroot, 0, 0, BUF, 128, PRL };
+          chk(ntN("NtEnumerateKey", a) == S_OK, "la primera hija");
+          uint32_t nl = get32(BUF + 12);
+          chk(nl == 7 * 2, "«machine» son 7 caracteres · 14 bytes");
+          chk(gm[BUF - GBASE + 16] == 'm' && gm[BUF - GBASE + 17] == 0,
+              "y es el NOMBRE HOJA en UTF-16, no la ruta · devolver la ruta "
+              "hace que quien la concatene construya `\\registry\\registry\\…`"); }
+        { uint64_t a[6] = { hroot, 1, 0, BUF, 128, PRL };
+          chk(ntN("NtEnumerateKey", a) == S_OK, "la segunda"); }
+        { uint64_t a[6] = { hroot, 2, 0, BUF, 128, PRL };
+          chk(ntN("NtEnumerateKey", a) == S_NO_MORE,
+              "y NO hay tercera · la nieta no cuenta, la enumeracion es de UN "
+              "nivel · devolver nietos haria que un recorrido recursivo las "
+              "visite dos veces"); }
+    }
+
+    grp("9 · NtQueryKey · las cuentas");
+    {
+        reset();
+        uint32_t h = mk_key("\\registry", KEY_ALL, 0);
+        mk_key("\\registry\\a", KEY_ALL, 0);
+        mk_key("\\registry\\bb", KEY_ALL, 0);
+        uint8_t v[4] = { 1,2,3,4 };
+        memcpy(gm + (DATA - GBASE), v, 4);
+        mk_us(UNI2, WST2, "uno");
+        { uint64_t a[6] = { h, UNI2, 0, DAVE_REG_DWORD, DATA, 4 };
+          ntN("NtSetValueKey", a); }
+
+        uint64_t a[5] = { h, 2, BUF, 64, PRL };   /* KeyFullInformation */
+        chk(ntN("NtQueryKey", a) == S_OK, "consulta completa");
+        chk(get32(BUF + 20) == 2, "dos subclaves");
+        chk(get32(BUF + 24) == 2 * 2, "MaxNameLen = «bb» en bytes");
+        chk(get32(BUF + 32) == 1, "un valor");
+        chk(get32(BUF + 36) == 3 * 2, "MaxValueNameLen = «uno» en bytes");
+        chk(get32(BUF + 40) == 4, "MaxValueDataLen");
+    }
+
+    grp("10 · LA PERSISTENCIA se cuenta aparte");
+    {
+        reset();
+        mk_key("\\registry", KEY_ALL, 0);
+        mk_key("\\registry\\machine", KEY_ALL, 0);
+        mk_key("\\registry\\machine\\software", KEY_ALL, 0);
+        mk_key("\\registry\\machine\\software\\microsoft", KEY_ALL, 0);
+        mk_key("\\registry\\machine\\software\\microsoft\\windows", KEY_ALL, 0);
+        mk_key("\\registry\\machine\\software\\microsoft\\windows\\currentversion", KEY_ALL, 0);
+        uint32_t hrun = mk_key(
+            "\\registry\\machine\\software\\microsoft\\windows\\currentversion\\run",
+            KEY_ALL, 0);
+        chk(hrun != 0, "existe la clave Run");
+        chk(REG.n_persistence == 0, "crearla no es persistencia · todavia no dice nada");
+
+        uint8_t path[8] = { 'C',0,':',0,'\\',0,'x',0 };
+        memcpy(gm + (DATA - GBASE), path, 8);
+        mk_us(UNI2, WST2, "maligno");
+        { uint64_t a[6] = { hrun, UNI2, 0, DAVE_REG_SZ, DATA, 8 };
+          chk(ntN("NtSetValueKey", a) == S_OK, "se escribe el valor"); }
+        chk(REG.n_persistence == 1,
+            "ESO SI · escribir en una clave de arranque automatico es, en un "
+            "solo acto, «esto va a volver a arrancar cuando reinicien»");
+
+        /* Y en una clave corriente no. */
+        uint32_t hm = mk_key("\\registry\\machine", KEY_ALL, 0);
+        { uint64_t a[6] = { hm, UNI2, 0, DAVE_REG_SZ, DATA, 8 };
+          ntN("NtSetValueKey", a); }
+        chk(REG.n_persistence == 1, "una escritura corriente no suma");
+
+        /* En MAYUSCULAS tambien cuenta · es el agujero clasico. */
+        uint32_t hrun2 = mk_key(
+            "\\Registry\\Machine\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            KEY_ALL, 0);
+        { uint64_t a[6] = { hrun2, UNI2, 0, DAVE_REG_SZ, DATA, 8 };
+          ntN("NtSetValueKey", a); }
+        chk(REG.n_persistence == 2,
+            "y con otra capitalizacion TAMBIEN · es el agujero clasico");
+    }
+
+    printf("dave_reg_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
+    return fails ? 1 : 0;
+}
