@@ -103,7 +103,11 @@ int dave_nt_read_oa_name(dave_io_ctx_t *c, uint64_t oa, char *out, size_t cap)
 
 /* ── crear / abrir ────────────────────────────────────────────────────────*/
 
-static uint32_t create_common(dave_io_ctx_t *c, const uint64_t *args,
+/* Exportada (io.h) · la usan tambien las secciones.  Dos copias de «crear un
+ * objeto con nombre, atarle un handle y emitir la procedencia» se separarian
+ * justo donde importa: una de las dos dejaria de contar la referencia, y el
+ * objeto con nombre volveria a vivir para siempre — que es el hallazgo O2. */
+uint32_t dave_nt_create_named(dave_io_ctx_t *c, const uint64_t *args,
                               dave_obj_type_t type, const char *ntname,
                               dave_nt_obj_t **out_obj)
 {
@@ -207,7 +211,7 @@ static uint32_t nt_create_event(void *ctx, const uint64_t *args, uint64_t *out)
         return DAVE_STATUS_INVALID_PARAMETER;
 
     dave_nt_obj_t *o = NULL;
-    uint32_t st = create_common(c, args, DAVE_OBJ_EVENT, "NtCreateEvent", &o);
+    uint32_t st = dave_nt_create_named(c, args, DAVE_OBJ_EVENT, "NtCreateEvent", &o);
     if (o && st != DAVE_STATUS_OBJECT_NAME_EXISTS) {
         o->manual_reset = (etype == DAVE_EVENT_NOTIFICATION);
         o->signaled     = DAVE_ARG_BOOL(args[4]);
@@ -263,7 +267,7 @@ static uint32_t nt_create_mutant(void *ctx, const uint64_t *args, uint64_t *out)
     dave_io_ctx_t *c = ctx;
     if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
     dave_nt_obj_t *o = NULL;
-    uint32_t st = create_common(c, args, DAVE_OBJ_MUTANT, "NtCreateMutant", &o);
+    uint32_t st = dave_nt_create_named(c, args, DAVE_OBJ_MUTANT, "NtCreateMutant", &o);
     if (o && st != DAVE_STATUS_OBJECT_NAME_EXISTS && DAVE_ARG_BOOL(args[3])) {
         o->owner_tid = c->tid;
         o->recursion = 1;
@@ -308,7 +312,7 @@ static uint32_t nt_create_semaphore(void *ctx, const uint64_t *args, uint64_t *o
      * crearlo dejaria un estado que ninguna operacion posterior puede arreglar. */
     if (max <= 0 || init < 0 || init > max) return DAVE_STATUS_INVALID_PARAMETER;
     dave_nt_obj_t *o = NULL;
-    uint32_t st = create_common(c, args, DAVE_OBJ_SEMAPHORE, "NtCreateSemaphore", &o);
+    uint32_t st = dave_nt_create_named(c, args, DAVE_OBJ_SEMAPHORE, "NtCreateSemaphore", &o);
     if (o && st != DAVE_STATUS_OBJECT_NAME_EXISTS) { o->count = init; o->limit = max; }
     return st;
 }

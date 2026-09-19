@@ -243,6 +243,7 @@ set(DAVE_SOURCES
     ${CMAKE_SOURCE_DIR}/dave/nt/vmem.c
     ${CMAKE_SOURCE_DIR}/dave/vm/vad.c
     ${CMAKE_SOURCE_DIR}/dave/nt/info.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/section.c
     ${CMAKE_SOURCE_DIR}/dave/nt/peb.c
     ${CMAKE_SOURCE_DIR}/dave/nt/file.c
     ${CMAKE_SOURCE_DIR}/dave/nt/module.c

@@ -356,6 +356,40 @@ static int dave_vm_commit(void *user, uint64_t base, uint64_t n_pages, int prot)
     if (rc == 0) b->pages_committed += n_pages;
     return rc;
 }
+/* Las tres de SECCIONES van directas al backend · lo unico que agrega esta
+ * capa es el PRESUPUESTO, por el mismo motivo que en dave_vm_commit: una
+ * seccion enorme no puede vaciar el arena del cliente. */
+static int dave_sec_map(void *user, uint64_t id, uint64_t off, uint64_t base,
+                        uint64_t n_pages, int prot)
+{
+    dave_box_t *b = user;
+    if (!b->be.sec_map) return -1;
+    if (n_pages > DAVE_BOX_MAX_PAGES ||
+        b->pages_committed + n_pages > DAVE_BOX_MAX_PAGES) {
+        b->n_over_budget++;
+        return -1;
+    }
+    int rc = b->be.sec_map(b->be.user, id, off, base, n_pages,
+                           prot ? prot : DAVE_PROT_READ);
+    if (rc == 0) b->pages_committed += n_pages;
+    return rc;
+}
+static int dave_sec_unmap(void *user, uint64_t id, uint64_t base, uint64_t n_pages)
+{
+    dave_box_t *b = user;
+    if (!b->be.sec_unmap) return -1;
+    int rc = b->be.sec_unmap(b->be.user, id, base, n_pages);
+    if (rc == 0)
+        b->pages_committed = (b->pages_committed > n_pages)
+                           ? b->pages_committed - n_pages : 0;
+    return rc;
+}
+static int dave_sec_free(void *user, uint64_t id)
+{
+    dave_box_t *b = user;
+    return b->be.sec_free ? b->be.sec_free(b->be.user, id) : 0;
+}
+
 static int dave_vm_decommit(void *user, uint64_t base, uint64_t n_pages)
 {
     dave_box_t *b = user;
@@ -633,11 +667,18 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.vm     = &b->vm;
     b->ctx.vmback.commit   = dave_vm_commit;
     b->ctx.vmback.decommit = dave_vm_decommit;
+    b->ctx.vmback.sec_map   = dave_sec_map;
+    b->ctx.vmback.sec_unmap = dave_sec_unmap;
+    b->ctx.vmback.sec_free  = dave_sec_free;
     b->ctx.vmback.user     = b;
     b->ctx.pid    = (uint32_t)st->synthetic_pid;
     b->ctx.tid    = (uint32_t)st->synthetic_pid;
     b->ctx.self_process_id = 0x9000 + (uint64_t)st->slot_index;
     b->ctx.image_name = g_next_image;
+    /* LA VERDAD · NX se aplica en esta caja.  Un binario puede pedir
+     * apagarlo y daVE se lo da —para poder ver que hace despues— pero el
+     * estado de partida no se regala. */
+    b->ctx.execute_flags = DAVE_MEM_EXECUTE_OPTION_DISABLE;
 
     /* LA VERDAD DE ESTA CAJA · lo que daVE ES, antes de que ninguna politica
      * lo transforme.  Un procesador (el despacho es de un solo hilo), sin
@@ -663,7 +704,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     if (!registered) {
         int n = dave_io_register() + dave_proc_register() +
                 dave_sync_register() + dave_vmem_register() +
-                dave_info_register() + dave_file_register();
+                dave_info_register() + dave_file_register() +
+                dave_section_register();
         size_t cov[4];
         dave_nt_coverage(cov);
         printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",

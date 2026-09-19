@@ -101,7 +101,13 @@ static void coalesce(dave_vm_t *v)
         dave_vm_region_t *a = &v->r[i], *b = &v->r[i + 1];
         if (a->base + a->size == b->base && a->state == b->state &&
             a->protect == b->protect && a->alloc_base == b->alloc_base &&
-            a->type == b->type) {
+            a->type == b->type &&
+            /* Y la MISMA vista, contigua tambien EN LA SECCION.  Pegar dos
+             * trozos de secciones distintas —o del mismo objeto pero de
+             * offsets que no se tocan— daria una region que dice venir de un
+             * sitio del que la mitad no viene. */
+            a->sec_id == b->sec_id &&
+            (a->sec_id == 0 || a->sec_off + a->size == b->sec_off)) {
             a->size += b->size;
             remove_at(v, i + 1);
         } else ++i;
@@ -117,6 +123,11 @@ static int split(dave_vm_t *v, int idx, uint64_t at)
     dave_vm_region_t b = *r;
     b.base = at;
     b.size = r->base + r->size - at;
+    /* Si era una VISTA, la mitad de arriba empieza mas adentro de la seccion.
+     * Copiar el sec_off tal cual haria que las dos mitades dijeran venir del
+     * mismo byte — y la de arriba se desmapearia contra las paginas
+     * equivocadas, que es una corrupcion silenciosa y no un fallo. */
+    if (b.sec_id) b.sec_off += at - r->base;
     r->size = at - r->base;
     if (!insert_at(v, idx + 1, &b)) return -1;
     return idx + 1;
@@ -131,8 +142,51 @@ static int range_free(const dave_vm_t *v, uint64_t base, uint64_t size)
     return 1;
 }
 
+static uint32_t vm_register_ex(dave_vm_t *v, uint64_t base, uint64_t size,
+                               uint32_t protect, uint32_t type,
+                               uint64_t sec_id, uint64_t sec_off);
+
 uint32_t dave_vm_register(dave_vm_t *v, uint64_t base, uint64_t size,
                           uint32_t protect, uint32_t type)
+{ return vm_register_ex(v, base, size, protect, type, 0, 0); }
+
+uint32_t dave_vm_register_view(dave_vm_t *v, uint64_t base, uint64_t size,
+                               uint32_t protect, uint64_t sec_id,
+                               uint64_t sec_off)
+{
+    /* Una vista SIN seccion no es una vista · seria una region MEM_MAPPED que
+     * nadie puede desmapear, porque no se sabe que desmapear. */
+    if (!sec_id) return DAVE_STATUS_INVALID_PARAMETER;
+    return vm_register_ex(v, base, size, protect, DAVE_MEM_MAPPED,
+                          sec_id, sec_off);
+}
+
+uint32_t dave_vm_mark_view(dave_vm_t *v, uint64_t base, uint64_t size,
+                           uint64_t sec_id, uint64_t sec_off)
+{
+    if (!v || !sec_id || !size) return DAVE_STATUS_INVALID_PARAMETER;
+    for (int i = 0; i < v->n; ++i) {
+        if (v->r[i].base != base || v->r[i].size != size) continue;
+        v->r[i].type    = DAVE_MEM_MAPPED;
+        v->r[i].sec_id  = sec_id;
+        v->r[i].sec_off = sec_off;
+        return DAVE_STATUS_SUCCESS;
+    }
+    return DAVE_STATUS_CONFLICTING_ADDRESSES;
+}
+
+const dave_vm_region_t *dave_vm_view_at(const dave_vm_t *v, uint64_t addr)
+{
+    if (!v) return 0;
+    for (int i = 0; i < v->n; ++i)
+        if (v->r[i].sec_id && addr >= v->r[i].base &&
+            addr < v->r[i].base + v->r[i].size) return &v->r[i];
+    return 0;
+}
+
+static uint32_t vm_register_ex(dave_vm_t *v, uint64_t base, uint64_t size,
+                               uint32_t protect, uint32_t type,
+                               uint64_t sec_id, uint64_t sec_off)
 {
     if (!v || !size) return DAVE_STATUS_INVALID_PARAMETER;
     uint64_t b = down(base, PG), e = up(base + size, PG);
@@ -147,6 +201,8 @@ uint32_t dave_vm_register(dave_vm_t *v, uint64_t base, uint64_t size,
     r.state = DAVE_MEM_COMMIT;
     r.protect = protect;
     r.type = type;
+    r.sec_id = sec_id;
+    r.sec_off = sec_off;
     if (!insert_at(v, slot_for(v, b), &r)) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
     coalesce(v);
     return DAVE_STATUS_SUCCESS;

@@ -101,6 +101,16 @@ typedef struct {
     uint32_t state;           /* DAVE_MEM_RESERVE | DAVE_MEM_COMMIT */
     uint32_t protect;         /* 0 si solo esta reservada */
     uint32_t type;            /* DAVE_MEM_PRIVATE | DAVE_MEM_IMAGE ... */
+
+    /* VISTA DE UNA SECCION · 0 si no lo es.
+     *
+     * Vive aqui y no en una tabla aparte porque «este rango es una vista de
+     * la seccion S, a partir del byte N» es una propiedad DEL RANGO.  Una
+     * tabla de vistas al lado seria un segundo registro del mismo hecho, y el
+     * dia que una region se parta (NtProtectVirtualMemory sobre media vista)
+     * la tabla no se entera. */
+    uint64_t sec_id;
+    uint64_t sec_off;
 } dave_vm_region_t;
 
 typedef struct dave_vm {
@@ -176,6 +186,39 @@ typedef struct {
 } dave_vm_query_t;
 
 uint32_t dave_vm_query(const dave_vm_t *v, uint64_t addr, dave_vm_query_t *q);
+
+/* Registra una VISTA de seccion · un rango comprometido de tipo MEM_MAPPED
+ * que recuerda de que seccion viene y desde que byte.  Es lo mismo que
+ * dave_vm_register salvo por esos dos datos, y existe separada para que no se
+ * pueda crear una vista «sin querer» pasando un tipo. */
+uint32_t dave_vm_register_view(dave_vm_t *v, uint64_t base, uint64_t size,
+                               uint32_t protect, uint64_t sec_id,
+                               uint64_t sec_off);
+
+/* Convierte en VISTA un rango que dave_vm_alloc acaba de colocar.
+ *
+ * Existe para no tener que hacer el baile de reservar, liberar y volver a
+ * registrar: quien sabe COLOCAR (base pedida o no, ZeroBits, granularidad de
+ * 64 KiB) es dave_vm_alloc, y repetir esa logica en el mapeador de secciones
+ * seria una segunda colocadora que se separa de la primera.  El rango tiene
+ * que coincidir EXACTAMENTE con una region existente; si no, se rechaza en
+ * vez de partir nada. */
+uint32_t dave_vm_mark_view(dave_vm_t *v, uint64_t base, uint64_t size,
+                           uint64_t sec_id, uint64_t sec_off);
+
+/* La vista que CONTIENE `addr`, o NULL.
+ *
+ * Contiene, no empieza en.  Yo habia escrito lo contrario —exigir la base
+ * exacta, razonando que desmapear desde el medio dejaria media vista viva— y
+ * el oraculo dijo que no: `info.c:2874` desmapea con `addr + 0x1050`, sin
+ * alinear siquiera, y espera STATUS_SUCCESS.  NT busca el VAD que contiene la
+ * direccion y suelta la vista ENTERA.
+ *
+ * El razonamiento estaba bien y la premisa mal: no hay media vista que soltar
+ * porque no se suelta un trozo.  Es exactamente para lo que existe el
+ * oraculo — la parte cara de un ABI no son los casos raros que uno imagina,
+ * son los que uno da por obvios. */
+const dave_vm_region_t *dave_vm_view_at(const dave_vm_t *v, uint64_t addr);
 
 /* Invariante ejecutable · 1 si las regiones estan ordenadas, no se solapan,
  * ninguna esta vacia y cada una cae dentro del espacio administrado. */

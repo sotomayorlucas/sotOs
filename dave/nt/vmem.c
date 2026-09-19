@@ -102,7 +102,7 @@ static uint32_t nt_alloc_vm(void *ctx, const uint64_t *args, uint64_t *out)
         }
         if (!(DAVE_ARG_U32(args[4]) & DAVE_MEM_COMMIT) || !c->vmback.commit)
             break;
-        int prot = dave_vm_prot_to_page(DAVE_ARG_U32(args[5]));
+        int prot = (int)dave_nt_backend_prot(c, DAVE_ARG_U32(args[5]));
         if (c->vmback.commit(c->vmback.user, base, size / DAVE_VM_PAGE, prot) == 0)
             break;
         c->n_vm_backend_refused++;

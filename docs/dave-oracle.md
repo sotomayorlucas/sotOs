@@ -502,3 +502,85 @@ reproducible y la guarda vuelve a significar algo.
 `test_mapprotection`, línea 2851: `NtCreateSection` y `NtMapViewOfSection`
 contestan `NOT_IMPLEMENTED`, `addr` se queda en NULL y el test escribe ahí. Es
 Hito 4 — las secciones como STOs — y es el siguiente trozo grande.
+
+---
+
+## Sexta tanda · HITO 4 · las secciones, y un hallazgo contra mí mismo
+
+| | tras O10–O14 | tras O15–O18 | **con secciones** |
+|---|---|---|---|
+| `info.c` · fallos | 187 | 265 | **291** |
+| `info.c` · syscalls | 2063 | 2179 | **2337** |
+
+`test_mapprotection` pasa entera: se crea una sección, se mapea, se apaga DEP,
+se ejecuta desde una página de datos, `VirtualQuery` sigue diciendo
+`PAGE_READWRITE`, y se desmapea. Era donde la corrida moría.
+
+### La propiedad que hace que una sección sea una sección
+
+Dos vistas de la misma sección ven **los mismos bytes**. No es compatibilidad:
+es el mecanismo. Mapear una sección en otro proceso y escribir por la vista
+propia es la inyección clásica, y un modelo donde cada vista tiene memoria
+propia contesta «éxito» a todo, no falla ni una aserción de las que miran
+códigos de error, y no observa nada.
+
+Por eso el objeto **no guarda bytes**. Guarda el extento —tamaño, protección,
+quién la respalda— y el VAD guarda las vistas; el contenido vive en las páginas
+que pone el respaldo, en un solo sitio, y compartir sale solo. En seL4 eso es
+literal: la sección *es* su conjunto de frames, y mapear una vista **copia** el
+cap de cada frame en una ranura nueva. seL4 exige un cap por mapeo, así que la
+copia no es un rodeo — es lo que hace que los dos sitios sean el mismo frame.
+
+El respaldo falso de la prueba de host **aliasa de verdad**: `mem.read`/`write`
+consultan la tabla de vistas y redirigen a los bytes de la sección, que es lo que
+hace una MMU. Un respaldo que sólo contara llamadas dejaría pasar justo el
+defecto que se quiere impedir; la prueba de mutación lo confirma — quitar la
+llamada al respaldo se caza por el grupo 2, no por los contadores.
+
+### O19 · me equivoqué, y el oráculo lo dijo
+
+Escribí que `NtUnmapViewOfSection` exige la base exacta de la vista, razonando
+que desmapear desde el medio dejaría media vista viva con el programa creyendo
+que la soltó entera. Puse la regla en el código y la aserción en el test, y el
+test pasó.
+
+`info.c:2874` desmapea con `addr + 0x1050` —ni siquiera alineado— y espera
+`STATUS_SUCCESS`. NT busca el VAD que contiene la dirección y suelta la vista
+**entera**.
+
+El razonamiento estaba bien y la premisa mal: no hay media vista que quede viva
+porque no se suelta un trozo. Es exactamente para lo que existe el oráculo — la
+parte cara de un ABI no son los casos raros que uno imagina, son los que uno da
+por obvios y no piensa dos veces.
+
+### O20 · apagar DEP se honra, y se cuenta
+
+`test_mapprotection` empieza apagando DEP con
+`NtSetInformationProcess(ProcessExecuteFlags)` y después **ejecuta desde una
+página `PAGE_READWRITE`**. Sin esa llamada implementada, daVE dejaba la página
+con `ExecuteNever` y la corrida moría en un `ifetch` sobre la vista.
+
+Lo interesante es lo que obliga a separar. `NtQueryVirtualMemory` tiene que
+seguir diciendo `PAGE_READWRITE` (`info.c:2868`) mientras la página está puesta
+ejecutable. Lo que el programa pidió y lo que la política del proceso permite son
+**dos hechos**, y fundirlos rompe justo esa aserción — así que el modelo guarda
+lo pedido y sólo el respaldo recibe lo permitido (`dave_nt_backend_prot`).
+
+Y apagar DEP no es un detalle: lo pide justo quien va a ejecutar desde una página
+de datos. daVE lo honra —para poder ver qué hace después— y lo cuenta.
+
+### Lo que todavía no es, dicho y no disimulado
+
+* `SEC_IMAGE` se acepta y se trata como datos: no construye un mapeo de imagen
+  con sus protecciones y relocalizaciones. El cargador de PE de daVE ya sabe
+  hacerlo y es donde tiene que vivir cuando se unan. Se cuenta (`n_sec_image`).
+* Una sección respaldada por archivo copia el contenido al mapear y **no** lo
+  devuelve al STO. Las escrituras se ven entre vistas —que es lo que importa para
+  observar una inyección— pero no llegan al archivo.
+
+### Dónde muere ahora
+
+`test_thread_info`, línea 3429: `NtQueryInformationThread` con una clase que daVE
+no modela devuelve `INVALID_INFO_CLASS` sin poner `ReturnLength`, el test se
+queda con su `0xdeadbeef` y lo usa. Es la misma forma que O13 y O16 — un error
+que además miente.

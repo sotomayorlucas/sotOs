@@ -1,0 +1,393 @@
+/*
+ * daVE · SECCIONES · Hito 4.
+ *
+ * LO QUE HACE FALTA QUE SEA CIERTO
+ *
+ * Una seccion es un objeto compartible: dos vistas de la misma seccion ven
+ * LOS MISMOS BYTES.  Eso no es un detalle de compatibilidad — es el mecanismo.
+ * Mapear una seccion en otro proceso y escribir por la vista propia es la
+ * inyeccion clasica, y un modelo donde cada vista tiene su memoria propia
+ * responde «exito» a todo y no observa nada.
+ *
+ * Por eso aqui NO SE GUARDAN BYTES.  El objeto guarda el EXTENTO (tamaño,
+ * proteccion, quien la respalda) y el VAD guarda las vistas; el contenido vive
+ * en las paginas que pone el respaldo, en un solo sitio, y compartir sale
+ * solo.  Una copia mas aqui seria el defecto que este arbol lleva toda la
+ * sesion pagando, con una consecuencia concreta y facil de no ver: todo
+ * "funciona" hasta que hay dos vistas a la vez.
+ *
+ * LO QUE TODAVIA NO ES
+ *
+ * · SEC_IMAGE no construye un mapeo de imagen (secciones con sus
+ *   protecciones, relocalizaciones): se acepta y se trata como datos, y queda
+ *   DICHO.  El cargador de PE de daVE ya sabe hacer eso y es donde tiene que
+ *   vivir cuando se unan.
+ * · Una seccion respaldada por archivo copia el contenido al mapear y NO lo
+ *   devuelve al archivo.  Las escrituras se ven entre vistas (que es lo que
+ *   importa para observar una inyeccion) pero no llegan al STO.
+ *
+ * Las dos cosas se cuentan, no se disimulan.
+ *
+ * LOS NTSTATUS SALEN DE ntstatus.h DE ESTE DISCO · no de la memoria.
+ */
+#include "io.h"
+#include "object.h"
+#include "../vm/vad.h"
+#include "../fs/store.h"
+#include "../nt_table.h"
+#include <string.h>
+
+#define DAVE_STATUS_SECTION_TOO_BIG          0xC0000040u
+#define DAVE_STATUS_INVALID_VIEW_SIZE        0xC000001Fu
+#define DAVE_STATUS_NOT_MAPPED_VIEW          0xC0000019u
+#define DAVE_STATUS_MAPPED_ALIGNMENT         0xC0000220u
+#define DAVE_STATUS_INVALID_FILE_FOR_SECTION 0xC0000020u
+#define DAVE_STATUS_INVALID_PARAMETER_4      0xC00000F2u
+
+/* AllocationAttributes · um/winnt.h. */
+#define DAVE_SEC_COMMIT    0x08000000u
+#define DAVE_SEC_RESERVE   0x04000000u
+#define DAVE_SEC_IMAGE     0x01000000u
+#define DAVE_SEC_NOCACHE   0x10000000u
+#define DAVE_SEC_FILE      0x00800000u
+#define DAVE_SEC_KNOWN     (DAVE_SEC_COMMIT | DAVE_SEC_RESERVE | DAVE_SEC_IMAGE | \
+                            DAVE_SEC_NOCACHE | DAVE_SEC_FILE)
+
+#define PG   DAVE_VM_PAGE
+#define GRAN DAVE_VM_GRANULARITY
+
+static uint16_t id_of(const char *n)
+{ const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }
+
+static uint64_t up_pg(uint64_t v)  { return (v + PG - 1) & ~(uint64_t)(PG - 1); }
+
+static void sec_prov(dave_io_ctx_t *c, uint8_t pred, const char *nt,
+                     uint64_t obj, uint32_t st, uint64_t extra)
+{
+    if (!c->prov) return;
+    dave_prov_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.subj_pid = c->pid; ev.subj_tid = c->tid;
+    ev.nt_id = id_of(nt);
+    ev.pred = pred;
+    ev.objkind = DAVE_OBJK_STO;
+    ev.object = obj;
+    ev.status = st;
+    ev.extra = extra;
+    ev.timestamp = c->prov->next_seq;
+    dave_prov_emit(c->prov, &ev);
+}
+
+/* Resuelve un handle a su objeto SECCION · comprueba el tipo, porque un
+ * handle de evento que se cuela aqui daria una seccion de tamaño basura. */
+static dave_nt_obj_t *sec_of(dave_io_ctx_t *c, uint64_t h, uint32_t *st)
+{
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)h);
+    if (!e) { *st = DAVE_STATUS_INVALID_HANDLE; return 0; }
+    if (e->type != DAVE_OBJ_SECTION) { *st = DAVE_STATUS_OBJECT_TYPE_MISMATCH; return 0; }
+    dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
+    if (!o) { *st = DAVE_STATUS_INVALID_HANDLE; return 0; }
+    *st = DAVE_STATUS_SUCCESS;
+    return o;
+}
+
+/* NtCreateSection(*Handle, Access, OA, *MaximumSize, PageProtection,
+ *                 AllocationAttributes, FileHandle) */
+static uint32_t nt_create_section(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    /* LA PROTECCION PRIMERO · NT la valida antes de mirar nada mas, y un
+     * valor invalido tiene su propio codigo.  Devolver INVALID_PARAMETER
+     * aqui hace que el programa busque el error en el argumento equivocado. */
+    uint32_t prot = DAVE_ARG_U32(args[4]);
+    if (!dave_vm_prot_valid(prot)) return DAVE_STATUS_INVALID_PAGE_PROTECTION;
+
+    uint32_t attrs = DAVE_ARG_U32(args[5]);
+    if (attrs & ~DAVE_SEC_KNOWN) return DAVE_STATUS_INVALID_PARAMETER;
+
+    uint64_t size = 0;
+    if (args[3]) {
+        if (c->mem.read(c->mem.user, args[3], &size, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+
+    uint64_t file_id = 0;
+    if (args[6]) {
+        const dave_handle_entry_t *fe = dave_ht_lookup(c->ht, (dave_handle_t)args[6]);
+        if (!fe) return DAVE_STATUS_INVALID_HANDLE;
+        if (fe->type != DAVE_OBJ_FILE) return DAVE_STATUS_INVALID_FILE_FOR_SECTION;
+        file_id = fe->obj_id;
+        if (!size) {
+            /* Sin MaximumSize, una seccion de archivo toma el tamaño DEL
+             * ARCHIVO.  Un archivo vacio no da una seccion de 0: da
+             * STATUS_MAPPED_FILE_SIZE_ZERO en NT · aqui se rechaza con el
+             * mismo motivo aunque el codigo todavia no se distinga. */
+            const dave_fs_file_t *f = dave_fs_by_id(c->fs, file_id);
+            if (!f || f->size == 0) return DAVE_STATUS_INVALID_FILE_FOR_SECTION;
+            size = f->size;
+        }
+    } else if (!size) {
+        /* Sin archivo, MaximumSize es OBLIGATORIO · es el argumento 4, y NT
+         * lo dice con ese numero. */
+        return DAVE_STATUS_INVALID_PARAMETER_4;
+    }
+
+    size = up_pg(size);
+    if (!size || size > DAVE_SECTION_MAX_BYTES) return DAVE_STATUS_SECTION_TOO_BIG;
+
+    dave_nt_obj_t *o = NULL;
+    uint32_t st = dave_nt_create_named(c, args, DAVE_OBJ_SECTION,
+                                       "NtCreateSection", &o);
+    if (!o) return st;
+    if (st != DAVE_STATUS_OBJECT_NAME_EXISTS) {
+        o->sec_size    = size;
+        o->sec_protect = prot;
+        o->sec_attrs   = attrs;
+        o->sec_file_id = file_id;
+        if (attrs & DAVE_SEC_IMAGE) c->n_sec_image++;
+    }
+    return st;
+}
+
+/* NtOpenSection(*Handle, Access, OA) */
+static uint32_t nt_open_section(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    char name[DAVE_NT_OBJ_NAME_MAX];
+    if (dave_nt_read_oa_name(c, args[2], name, sizeof(name)) < 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (!name[0]) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+
+    dave_nt_obj_t *o = dave_objs_open(c->objs, DAVE_OBJ_SECTION, name);
+    if (!o) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+    o->refs++;
+
+    dave_handle_t h = 0;
+    uint32_t st = dave_ht_create(c->ht, DAVE_OBJ_SECTION, (uint64_t)(uintptr_t)o,
+                                 o->obj_id, (dave_access_t)args[1], 0, &h);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    if (c->mem.write(c->mem.user, args[0], &h, sizeof(h)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    sec_prov(c, DAVE_PRED_OPEN, "NtOpenSection", o->obj_id, DAVE_STATUS_SUCCESS, 0);
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtMapViewOfSection(Section, Process, *Base, ZeroBits, CommitSize,
+ *                    *SectionOffset, *ViewSize, Inherit, AllocType, Protect) */
+static uint32_t nt_map_view(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !c->vm || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    /* El proceso ANTES que nada · handle 0 es invalido, no «yo» (hallazgo
+     * O15), y el oraculo llama con NULL aqui a proposito. */
+    int who = dave_nt_process_self(c, args[1]);
+    if (who < 0) return DAVE_STATUS_INVALID_HANDLE;
+    if (who == 0) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+
+    uint32_t st = 0;
+    dave_nt_obj_t *o = sec_of(c, args[0], &st);
+    if (!o) return st;
+
+    uint32_t prot = DAVE_ARG_U32(args[9]);
+    if (!dave_vm_prot_valid(prot)) return DAVE_STATUS_INVALID_PAGE_PROTECTION;
+
+    if (!args[2] || !args[6]) return DAVE_STATUS_ACCESS_VIOLATION;
+    uint64_t want_base = 0, view = 0, off = 0;
+    if (c->mem.read(c->mem.user, args[2], &want_base, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.read(c->mem.user, args[6], &view, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (args[5] && c->mem.read(c->mem.user, args[5], &off, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    /* EL OFFSET VA A GRANULARIDAD DE ASIGNACION, no de pagina · 64 KiB.
+     * Aceptar un offset de pagina «porque funciona» es como se pierde la
+     * distincion, y NT tiene un codigo propio para esto. */
+    if (off & (GRAN - 1)) return DAVE_STATUS_MAPPED_ALIGNMENT;
+    if (off >= o->sec_size) return DAVE_STATUS_INVALID_VIEW_SIZE;
+
+    if (view == 0) view = o->sec_size - off;          /* el resto de la seccion */
+    view = up_pg(view);
+    if (off + view > o->sec_size) return DAVE_STATUS_INVALID_VIEW_SIZE;
+
+    uint64_t base = want_base, size = view;
+    st = dave_vm_alloc(c->vm, &base, &size, args[3],
+                       DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, prot);
+    if (st != DAVE_STATUS_SUCCESS) {
+        sec_prov(c, DAVE_PRED_MAP, "NtMapViewOfSection", o->obj_id, st, 0);
+        return st;
+    }
+
+    /* El VAD ya dice que el rango es nuestro · ahora se convierte en VISTA.
+     * Colocar lo hizo dave_vm_alloc, que es quien sabe (base pedida o no,
+     * ZeroBits, granularidad); aqui solo se marca. */
+    st = dave_vm_mark_view(c->vm, base, size, o->obj_id, off);
+    if (st != DAVE_STATUS_SUCCESS) {
+        uint64_t b0 = base, s0 = 0;
+        (void)dave_vm_free(c->vm, &b0, &s0, DAVE_MEM_RELEASE);
+        return st;
+    }
+
+    if (c->vmback.sec_map) {
+        if (c->vmback.sec_map(c->vmback.user, o->obj_id, off, base,
+                              size / PG, (int)dave_nt_backend_prot(c, prot)) != 0) {
+            /* El respaldo dijo que no · el modelo NO se queda la vista.  Es
+             * el mismo hallazgo O12, y aqui tiene ademas un segundo filo:
+             * una vista sin paginas detras se desmapearia despues contra
+             * nada y el contador de vistas de la seccion quedaria alto. */
+            uint64_t b2 = base, s2 = 0;
+            (void)dave_vm_free(c->vm, &b2, &s2, DAVE_MEM_RELEASE);
+            c->n_vm_backend_refused++;
+            return DAVE_STATUS_NO_MEMORY;
+        }
+    }
+
+    /* Una seccion de archivo se rellena LA PRIMERA VEZ que se mapea.  Queda
+     * dicho arriba que las escrituras no vuelven al STO. */
+    if (o->sec_file_id && o->sec_views == 0 && c->fs) {
+        const dave_fs_file_t *f = dave_fs_by_id(c->fs, o->sec_file_id);
+        if (f) {
+            uint64_t n = f->size > off ? f->size - off : 0;
+            if (n > size) n = size;
+            if (n) c->mem.write(c->mem.user, base, f->data + off, (size_t)n);
+        }
+    }
+
+    o->sec_views++;
+    if (c->mem.write(c->mem.user, args[2], &base, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.write(c->mem.user, args[6], &size, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    /* DOS VISTAS VIVAS DE LA MISMA SECCION se cuenta aparte.  Es el paso que
+     * distingue «uso una seccion de memoria» de «tengo dos ventanas al mismo
+     * sitio», que es la forma de la inyeccion. */
+    if (o->sec_views > 1) c->n_sec_multiview++;
+    sec_prov(c, DAVE_PRED_MAP, "NtMapViewOfSection", o->obj_id,
+             DAVE_STATUS_SUCCESS, base);
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtUnmapViewOfSection(Process, BaseAddress) */
+static uint32_t nt_unmap_view(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->vm || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    int who = dave_nt_process_self(c, args[0]);
+    if (who < 0) return DAVE_STATUS_INVALID_HANDLE;
+    if (who == 0) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+
+    /* CUALQUIER direccion DENTRO de la vista sirve · NT busca el VAD que la
+     * contiene y suelta la vista entera.  Yo habia exigido la base exacta,
+     * razonando que desmapear desde el medio dejaria media vista viva, y el
+     * oraculo lo desmintio: info.c:2874 llama con base+0x1050 —sin alinear
+     * siquiera— y espera SUCCESS.  La premisa era falsa, no el razonamiento:
+     * no queda media vista porque no se suelta un trozo. */
+    const dave_vm_region_t *r = dave_vm_view_at(c->vm, args[1]);
+    if (!r) return DAVE_STATUS_NOT_MAPPED_VIEW;
+
+    uint64_t sec_id = r->sec_id, base = r->base, size = r->size;
+    if (c->vmback.sec_unmap)
+        c->vmback.sec_unmap(c->vmback.user, sec_id, base, size / PG);
+
+    uint64_t fb = base, fs = 0;
+    uint32_t st = dave_vm_free(c->vm, &fb, &fs, DAVE_MEM_RELEASE);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    dave_nt_obj_t *o = dave_objs_by_id(c->objs, sec_id);
+    if (o && o->sec_views) o->sec_views--;
+    sec_prov(c, DAVE_PRED_DELETE, "NtUnmapViewOfSection", sec_id,
+             DAVE_STATUS_SUCCESS, base);
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtQuerySection(Handle, Class, Buffer, Length, *ReturnLength) */
+static uint32_t nt_query_section(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t st = 0;
+    dave_nt_obj_t *o = sec_of(c, args[0], &st);
+    if (!o) return st;
+
+    if (DAVE_ARG_U32(args[1]) != 0) {     /* SectionBasicInformation */
+        c->n_info_unmodeled++;
+        return DAVE_STATUS_INVALID_INFO_CLASS;
+    }
+    /* SECTION_BASIC_INFORMATION en x64 · 24 bytes:
+     *   +0  PVOID         BaseAddress   (siempre 0 salvo SEC_BASED)
+     *   +8  ULONG         Attributes
+     *   +12 relleno
+     *   +16 LARGE_INTEGER Size
+     * Los 4 de relleno son parte del contrato: sin ellos `Size` se lee a
+     * caballo y sale un tamaño enorme que el programa usa para reservar. */
+    uint8_t sbi[24];
+    memset(sbi, 0, sizeof(sbi));
+    { uint32_t a = o->sec_attrs; memcpy(sbi + 8, &a, 4); }
+    { uint64_t s = o->sec_size;  memcpy(sbi + 16, &s, 8); }
+
+    uint64_t need = sizeof(sbi);
+    if (DAVE_ARG_U32(args[3]) < need) {
+        if (args[4]) c->mem.write(c->mem.user, args[4], &need, 8);
+        return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    }
+    if (c->mem.write(c->mem.user, args[2], sbi, sizeof(sbi)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (args[4] && c->mem.write(c->mem.user, args[4], &need, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtExtendSection(Handle, *NewSize) */
+static uint32_t nt_extend_section(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t st = 0;
+    dave_nt_obj_t *o = sec_of(c, args[0], &st);
+    if (!o) return st;
+    if (!args[1]) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint64_t want = 0;
+    if (c->mem.read(c->mem.user, args[1], &want, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    want = up_pg(want);
+
+    /* ENCOGER NO ES EXTENDER · NT devuelve el tamaño actual y no toca nada.
+     * Aceptarlo recortaria una seccion por debajo de vistas ya mapeadas. */
+    if (want > o->sec_size) {
+        if (want > DAVE_SECTION_MAX_BYTES) return DAVE_STATUS_SECTION_TOO_BIG;
+        o->sec_size = want;
+    }
+    if (c->mem.write(c->mem.user, args[1], &o->sec_size, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
+int dave_section_register(void)
+{
+    static const struct { const char *n; dave_nt_handler_t f; } m[] = {
+        { "NtCreateSection",      nt_create_section },
+        { "NtOpenSection",        nt_open_section },
+        { "NtMapViewOfSection",   nt_map_view },
+        { "NtUnmapViewOfSection", nt_unmap_view },
+        { "NtQuerySection",       nt_query_section },
+        { "NtExtendSection",      nt_extend_section },
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {
+        uint16_t id = id_of(m[i].n);
+        if (id == DAVE_NT_ID_NONE) continue;
+        if (dave_nt_register(id, m[i].f)) n++;
+    }
+    return n;
+}

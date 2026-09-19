@@ -170,6 +170,27 @@ typedef struct {
     struct {
         int (*commit)(void *user, uint64_t base, uint64_t n_pages, int prot);
         int (*decommit)(void *user, uint64_t base, uint64_t n_pages);
+
+        /* ── SECCIONES · las paginas son DE LA SECCION, no de la vista ────
+         *
+         * `commit` pone paginas nuevas.  Para una vista eso seria justo lo
+         * contrario de lo que hace falta: dos vistas de la misma seccion
+         * tienen que ver LAS MISMAS paginas, o compartir memoria no comparte
+         * nada.  Y compartir es lo que se usa para inyectar — mapear una
+         * seccion en otro proceso y escribir por la propia vista — asi que
+         * una seccion que no comparte no es un detalle de compatibilidad:
+         * es un patron que daVE no podria observar.
+         *
+         * `sec_map` mapea las paginas de `sec_id` desde el byte `off` en
+         * `base`.  La primera vez las crea; despues repite las mismas.
+         * `sec_unmap` quita esa vista y NO destruye las paginas.
+         * `sec_free` las destruye · la llama el cierre del ultimo handle. */
+        int (*sec_map)(void *user, uint64_t sec_id, uint64_t off,
+                       uint64_t base, uint64_t n_pages, int prot);
+        int (*sec_unmap)(void *user, uint64_t sec_id, uint64_t base,
+                         uint64_t n_pages);
+        int (*sec_free)(void *user, uint64_t sec_id);
+
         void *user;
     } vmback;
 
@@ -187,6 +208,30 @@ typedef struct {
     /* Veces que el respaldo real rechazo una direccion que el modelo de VADs
      * daba por libre · mide cuanto se separan las dos contabilidades. */
     uint32_t n_vm_backend_refused;
+
+    /* SECCIONES · dos numeros que describen la forma de la muestra.
+     *
+     * `n_sec_multiview` cuenta las veces que una seccion paso a tener DOS
+     * vistas vivas a la vez.  Es el paso que distingue «uso memoria
+     * compartida» de «tengo dos ventanas al mismo sitio», que es la forma de
+     * una inyeccion.  `n_sec_image` cuenta las SEC_IMAGE, que daVE acepta
+     * pero todavia no construye como imagen — contarlas es lo que impide que
+     * eso se lea despues como «nadie las pide». */
+    uint32_t n_sec_multiview;
+    uint32_t n_sec_image;
+
+    /* ── DEP · ProcessExecuteFlags ───────────────────────────────────────
+     *
+     * La VERDAD de esta caja es que NX se aplica: MEM_EXECUTE_OPTION_DISABLE.
+     * Un proceso puede pedir apagarlo, y NT se lo da salvo que el flag sea
+     * PERMANENT.
+     *
+     * Para daVE apagar DEP no es un detalle de compatibilidad: es una de las
+     * cosas mas informativas que un binario puede hacer, porque lo pide justo
+     * quien va a ejecutar desde una pagina de datos.  Asi que se honra —para
+     * poder observar lo que hace despues— y se CUENTA. */
+    uint32_t execute_flags;
+    uint32_t n_dep_disabled;
 
     /* ── lo que daVE DICE SER ──────────────────────────────────────────────
      *
@@ -241,6 +286,38 @@ int dave_info_register(void);
 
 /* Registra las Nt* de archivos · dave/nt/file.c. */
 int dave_file_register(void);
+
+/* El tope de una seccion · el respaldo real son paginas de verdad, asi que
+ * esto acota lo que una muestra puede pedir de un tirón.  4 MiB alcanza para
+ * todo lo que la suite de conformidad hace y deja el presupuesto de la caja
+ * (DAVE_BOX_MAX_PAGES) con margen. */
+#define DAVE_SECTION_MAX_BYTES  (4u * 1024u * 1024u)
+
+/* Registra las Nt* de secciones · dave/nt/section.c. */
+int dave_section_register(void);
+
+/* Crea un objeto CON NOMBRE y le ata un handle · `args` en el layout de
+ * NtCreate* (handle-out, access, OBJECT_ATTRIBUTES).  Vive en sync.c y la usan
+ * tambien las secciones: dos copias se separarian justo donde importa. */
+/* MEM_EXECUTE_OPTION_* · um/winnt.h. */
+#define DAVE_MEM_EXECUTE_OPTION_DISABLE    0x01u
+#define DAVE_MEM_EXECUTE_OPTION_ENABLE     0x02u
+#define DAVE_MEM_EXECUTE_OPTION_PERMANENT  0x08u
+
+/* La proteccion que se le pide al RESPALDO para un rango que el modelo
+ * registra como `page_protect`.
+ *
+ * NO es lo mismo que lo que el modelo guarda, y esa diferencia es el punto:
+ * `NtQueryVirtualMemory` tiene que seguir diciendo PAGE_READWRITE aunque la
+ * pagina este puesta ejecutable, porque lo que el programa pidio y lo que la
+ * politica del proceso permite son DOS HECHOS.  Fundirlos rompe la asercion
+ * de info.c:2868, que comprueba exactamente eso despues de apagar DEP. */
+uint32_t dave_nt_backend_prot(const dave_io_ctx_t *c, uint32_t page_protect);
+
+struct dave_nt_obj;
+uint32_t dave_nt_create_named(dave_io_ctx_t *c, const uint64_t *args,
+                              dave_obj_type_t type, const char *ntname,
+                              struct dave_nt_obj **out_obj);
 
 /* ── EL HANDLE DE PROCESO · una sola definicion ──────────────────────────
  *

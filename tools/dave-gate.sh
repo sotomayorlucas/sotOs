@@ -188,8 +188,8 @@ ntreach() {
 
 ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-25}"
 ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-21}"
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-265}"
-ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-2179}"
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-291}"
+ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-2337}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \
   && echo "PASS · virtual.c e info.c tambien corrieron · 4550 aserciones mas" \

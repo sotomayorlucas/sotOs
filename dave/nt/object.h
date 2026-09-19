@@ -59,7 +59,7 @@
 #define DAVE_STATUS_MUTANT_NOT_OWNED   0xC0000046u
 #define DAVE_STATUS_SEMAPHORE_LIMIT_EXCEEDED 0xC0000047u
 
-typedef struct {
+typedef struct dave_nt_obj {
     int             in_use;
     dave_obj_type_t type;
     uint64_t        obj_id;       /* id del STO que lo respalda */
@@ -77,6 +77,24 @@ typedef struct {
     uint64_t        owner_tid;
     int32_t         recursion;
     int             abandoned;
+
+    /* ── SECTION · Hito 4 ────────────────────────────────────────────────
+     *
+     * Lo que se guarda es el EXTENTO, no el contenido.  Los bytes de una
+     * seccion viven en UN SOLO SITIO —las paginas que el respaldo pone— y
+     * por eso dos vistas de la misma seccion ven lo mismo sin que nadie
+     * copie nada.  Guardar ademas una copia aqui seria el defecto de
+     * siempre, y con una consecuencia concreta: un inyector escribe por una
+     * vista y lee por la otra, que es justo lo que dejaria de funcionar.
+     *
+     * `sec_file_id` es el STO del archivo que la respalda, o 0 si la
+     * respalda el pagefile.  Es un id y no un puntero por lo mismo que en
+     * todos lados: la ranura se reusa. */
+    uint64_t        sec_size;       /* MaximumSize, redondeado a pagina */
+    uint32_t        sec_protect;    /* SectionPageProtection */
+    uint32_t        sec_attrs;      /* SEC_COMMIT | SEC_IMAGE | SEC_NOCACHE… */
+    uint64_t        sec_file_id;    /* 0 = respaldada por el pagefile */
+    uint32_t        sec_views;      /* vistas mapeadas AHORA MISMO */
 
     /* Nombre · el Object Manager completo es Hito 4; esto es la tabla plana
      * que hace falta para que un mutex con nombre signifique algo. */

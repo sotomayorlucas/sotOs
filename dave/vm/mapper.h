@@ -54,6 +54,13 @@ typedef struct {
      * corrida que nunca se mapeo · el desenrollado no lleva la cuenta de
      * cual fue la que fallo. */
     void (*unmap_run)(void *user, uint64_t vaddr, uint64_t n_pages);
+
+    /* SECCIONES · las paginas son de la SECCION, no de la vista.  Ver el
+     * comentario en dave/nt/io.h · aqui son la traduccion a seL4. */
+    int (*sec_map)(void *user, uint64_t sec_id, uint64_t off, uint64_t base,
+                   uint64_t n_pages, int prot);
+    int (*sec_unmap)(void *user, uint64_t sec_id, uint64_t base, uint64_t n_pages);
+    int (*sec_free)(void *user, uint64_t sec_id);
 } dave_map_backend_t;
 
 typedef enum {

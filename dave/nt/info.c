@@ -38,6 +38,7 @@
 #define DAVE_ProcessWow64Information  26
 #define DAVE_ProcessImageFileName     27
 #define DAVE_ProcessImageFileNameWin32 43
+#define DAVE_ProcessExecuteFlags      34
 /* um/winternl.h:391 */
 #define DAVE_SystemBasicInformation    0
 #define DAVE_SystemTimeOfDayInformation 3
@@ -209,6 +210,14 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
          * es 0 y lo es de verdad. */
         uint64_t z = 0;
         return put_out(c, args[2], args[3], &z, 8, args[4]);
+    }
+    case DAVE_ProcessExecuteFlags: {
+        /* La VERDAD · NX se aplica, asi que la ejecucion esta DESACTIVADA.
+         * Que sea la verdad importa: el test lee esto para decidir si puede
+         * apagar DEP, y contestarle que ya esta apagado le haria saltarse la
+         * llamada y medir sobre una premisa falsa. */
+        uint32_t f = c->execute_flags;
+        return put_out(c, args[2], args[3], &f, 4, args[4]);
     }
     case DAVE_ProcessImageFileName:
     case DAVE_ProcessImageFileNameWin32: {
@@ -456,6 +465,52 @@ static uint32_t nt_sit(void *ctx, const uint64_t *args, uint64_t *out)
     return DAVE_STATUS_INVALID_INFO_CLASS;
 }
 
+/* NtSetInformationProcess(ProcessHandle, Class, Buffer, Length) */
+static uint32_t nt_sip(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    int who = dave_nt_process_self(c, args[0]);
+    if (who < 0) return DAVE_STATUS_INVALID_HANDLE;
+    if (who == 0) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+
+    if (DAVE_ARG_U32(args[1]) == DAVE_ProcessExecuteFlags) {
+        if (DAVE_ARG_U32(args[3]) != 4) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        uint32_t f = 0;
+        if (c->mem.read(c->mem.user, args[2], &f, 4) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+
+        /* PERMANENT es permanente · una vez puesto, NT no deja cambiarlo.
+         * Dejarlo cambiar seria regalar una vuelta atras que Windows no da, y
+         * un binario que la encuentre sabe que no esta en Windows. */
+        if (c->execute_flags & DAVE_MEM_EXECUTE_OPTION_PERMANENT)
+            return DAVE_STATUS_ACCESS_DENIED;
+
+        c->execute_flags = f;
+        if (f & DAVE_MEM_EXECUTE_OPTION_ENABLE) {
+            /* SE CUENTA · lo pide justo quien va a ejecutar desde una pagina
+             * de datos, y es de las cosas mas informativas que un binario
+             * hace antes de desempacarse. */
+            c->n_dep_disabled++;
+            if (c->prov) {
+                dave_prov_event_t ev; memset(&ev, 0, sizeof(ev));
+                ev.subj_pid = c->pid; ev.subj_tid = c->tid;
+                ev.nt_id = id_of("NtSetInformationProcess");
+                ev.pred = DAVE_PRED_MAP;   /* como NtProtectVirtualMemory · es un cambio de lo ejecutable */
+                ev.objkind = DAVE_OBJK_PROCESS;
+                ev.object = c->self_process_id;
+                ev.extra = f;
+                ev.timestamp = c->prov->next_seq;
+                dave_prov_emit(c->prov, &ev);
+            }
+        }
+        return DAVE_STATUS_SUCCESS;
+    }
+    c->n_info_unmodeled++;
+    return DAVE_STATUS_INVALID_INFO_CLASS;
+}
+
 int dave_info_register(void)
 {
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
@@ -464,6 +519,7 @@ int dave_info_register(void)
         { "NtQueryPerformanceCounter", nt_qpc },
         { "NtQueryInformationThread",  nt_qit },
         { "NtSetInformationThread",    nt_sit },
+        { "NtSetInformationProcess",   nt_sip },
     };
     int n = 0;
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {

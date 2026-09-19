@@ -17,6 +17,13 @@
  * presupuesto estatico del servidor raiz aguanta. */
 #define DAVE_SEL4_MAX_RES 512
 
+/* Ver el comentario en `sec[]`.  512 KiB por seccion, cuatro secciones y seis
+ * vistas · ~10 KiB de estado por caja, y un techo que deja el arena entero
+ * fuera del alcance de una sola peticion. */
+#define DAVE_SEC_MAX_PAGES 128
+#define DAVE_SEC_MAX_SEC     4
+#define DAVE_SEC_MAX_VIEW    6
+
 typedef struct {
     vspace_t *client;        /* el vspace de la caja */
     vspace_t *loader;        /* el de orch · por donde se copia */
@@ -42,6 +49,37 @@ typedef struct {
         reservation_t res;
     } res[DAVE_SEL4_MAX_RES];
     int n_res;
+
+    /* ── SECCIONES · las paginas son DE LA SECCION ────────────────────────
+     *
+     * Una seccion ES su conjunto de frames.  Mapear una vista no crea
+     * paginas: COPIA el cap de cada frame en una ranura nueva y mapea la
+     * copia.  seL4 exige un cap por mapeo —un frame cap solo puede estar
+     * mapeado en un sitio— asi que la copia no es un rodeo: es el mecanismo.
+     *
+     * De ahi sale gratis lo unico que importa de verdad: dos vistas de la
+     * misma seccion apuntan a los MISMOS frames, y escribir por una se ve
+     * por la otra.  Un backend que pidiera paginas nuevas por vista
+     * contestaria «exito» a todo y no compartiria nada.
+     *
+     * Los limites son chicos a proposito: cada frame se lleva un cslot de
+     * los 8192 del arena, y una vista mas se lleva otro tanto.  Que una
+     * peticion grande sea un NO —y no un agotamiento— es el hallazgo O13. */
+    struct {
+        uint64_t   id;                       /* obj_id de la seccion · 0 = libre */
+        uint32_t   n_pages;
+        seL4_CPtr  frame[DAVE_SEC_MAX_PAGES];
+    } sec[DAVE_SEC_MAX_SEC];
+
+    struct {
+        uint64_t      id;                    /* 0 = libre */
+        uint64_t      vaddr;
+        uint32_t      n_pages;
+        seL4_CPtr     copy[DAVE_SEC_MAX_PAGES];   /* los caps COPIADOS */
+        reservation_t res;
+    } view[DAVE_SEC_MAX_VIEW];
+
+    uint32_t n_sec_refused;
     /* Veces que se pidio una reserva con el registro lleno · un cero aqui es
      * lo que dice que el limite todavia alcanza.  Contarlo y no solo
      * rechazar: un rechazo silencioso se lee como «el programa pidio de

@@ -21,6 +21,7 @@
  */
 #include "../../../dave/nt/io.h"
 #include "../../../dave/nt_table.h"
+#include "../../../dave/vm/vad.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -121,7 +122,7 @@ static int starts(const char *s, const char *p)
 int main(void)
 {
     printf("dave_info_unit\n");
-    chk(dave_info_register() == 5, "se registran las 5 Nt* de informacion");
+    chk(dave_info_register() == 6, "se registran las 6 Nt* de informacion");
 
     grp("1 · SystemHandleInformation · el largo VIENE con el error");
     {
@@ -305,6 +306,50 @@ int main(void)
             == S_SUCCESS, "la Win32 tambien contesta");
         chk(!starts(read_us(BUF, txt, sizeof(txt)), "\\Device\\"),
             "y NO empieza por \\Device\\ · el oraculo comprueba exactamente eso");
+    }
+
+    grp("D · DEP · apagarlo se honra Y SE CUENTA");
+    {
+        /* Apagar DEP lo pide justo quien va a ejecutar desde una pagina de
+         * datos.  daVE lo honra para poder ver lo que hace despues, y lo
+         * cuenta porque es de las cosas mas informativas que un binario hace
+         * antes de desempacarse. */
+        reset();
+        C.execute_flags = 1;                     /* la VERDAD · NX se aplica */
+        chk(QIP(CURRENT_PROCESS, 34u, BUF, 4, RLEN) == S_SUCCESS,
+            "se puede consultar ProcessExecuteFlags");
+        chk(get32(BUF) == 1,
+            "y dice la VERDAD · contestar «ya esta apagado» haria que el "
+            "programa se saltara la llamada y midiera sobre una premisa falsa");
+
+        uint32_t on = 2;                          /* MEM_EXECUTE_OPTION_ENABLE */
+        memcpy(gm + (BUF - GBASE), &on, 4);
+        { uint64_t a[4] = { CURRENT_PROCESS, 34u, BUF, 4 };
+          uint64_t out = 0;
+          chk(dave_nt_dispatch(&C, dave_nt_by_name("NtSetInformationProcess")->id,
+                               a, &out) == S_SUCCESS, "y se puede apagar"); }
+        chk(C.execute_flags == 2, "el estado cambio");
+        chk(C.n_dep_disabled == 1, "y QUEDO CONTADO");
+
+        /* Con DEP apagado, lo que se le pide al respaldo lleva EXEC · pero
+         * lo que el modelo guarda NO cambia.  Son dos hechos: lo que el
+         * programa pidio y lo que la politica del proceso permite.  Fundirlos
+         * rompe la asercion de info.c:2868, que mira justo eso. */
+        chk((dave_nt_backend_prot(&C, DAVE_PAGE_READWRITE) & 0x4) != 0,
+            "el respaldo recibe EXEC");
+        chk(dave_vm_prot_to_page(DAVE_PAGE_READWRITE) == (0x1 | 0x2),
+            "y la traduccion del MODELO sigue siendo RW a secas · "
+            "VirtualQuery tiene que seguir diciendo PAGE_READWRITE");
+
+        /* PERMANENT es permanente. */
+        reset();
+        C.execute_flags = 1 | 8;
+        memcpy(gm + (BUF - GBASE), &on, 4);
+        { uint64_t a[4] = { CURRENT_PROCESS, 34u, BUF, 4 }; uint64_t out = 0;
+          chk(dave_nt_dispatch(&C, dave_nt_by_name("NtSetInformationProcess")->id,
+                               a, &out) != S_SUCCESS,
+              "con PERMANENT no se deja cambiar · regalar una vuelta atras que "
+              "Windows no da es una diferencia que un binario puede medir"); }
     }
 
     grp("6 · CERO STUBS SILENCIOSOS · lo que no se modela se cuenta");

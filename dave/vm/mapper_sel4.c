@@ -30,6 +30,7 @@
 #include <sel4utils/mapping.h>
 #include <vspace/vspace.h>
 #include <vka/vka.h>
+#include <vka/capops.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -212,10 +213,188 @@ static void s4_unmap_run(void *user, uint64_t vaddr, uint64_t n_pages)
     }
 }
 
+
+
+/* ══ SECCIONES ═══════════════════════════════════════════════════════════
+ *
+ * Ver el comentario largo en mapper_sel4.h.  Lo que hay que sostener es una
+ * sola frase: las paginas son DE LA SECCION, y una vista mapea COPIAS de sus
+ * caps.  Todo lo demas es contabilidad para poder deshacerlo.
+ */
+static int s4_sec_find(dave_sel4_map_t *m, uint64_t id, int make)
+{
+    for (int i = 0; i < DAVE_SEC_MAX_SEC; ++i)
+        if (m->sec[i].id == id) return i;
+    if (!make) return -1;
+    for (int i = 0; i < DAVE_SEC_MAX_SEC; ++i)
+        if (!m->sec[i].id) { m->sec[i].id = id; m->sec[i].n_pages = 0; return i; }
+    return -1;
+}
+
+/* Asegura que la seccion tiene al menos `need` paginas creadas.  Se crean de
+ * una vez y NO se mapean: el master cap se queda sin mapear a proposito, asi
+ * cada vista es una copia y no hay una «vista privilegiada» distinta de las
+ * demas — un caso especial menos es un camino menos donde esconder un error. */
+static int s4_sec_grow(dave_sel4_map_t *m, int k, uint32_t need)
+{
+    if (need > DAVE_SEC_MAX_PAGES) return -1;
+    while (m->sec[k].n_pages < need) {
+        vka_object_t fr;
+        if (vka_alloc_frame(m->vka, seL4_PageBits, &fr) != 0) {
+            printf("[dave] sec_grow · sin frames en la pagina %u de %u\n",
+                   m->sec[k].n_pages, need);
+            return -1;
+        }
+        m->sec[k].frame[m->sec[k].n_pages++] = fr.cptr;
+    }
+    return 0;
+}
+
+static int s4_sec_map(void *user, uint64_t id, uint64_t off, uint64_t base,
+                      uint64_t n_pages, int prot)
+{
+    dave_sel4_map_t *m = (dave_sel4_map_t *)user;
+    uint64_t first = off / DAVE_PAGE_SIZE;
+
+    if (n_pages == 0 || n_pages > DAVE_SEC_MAX_PAGES ||
+        first + n_pages > DAVE_SEC_MAX_PAGES) { m->n_sec_refused++; return -1; }
+
+    int k = s4_sec_find(m, id, 1);
+    if (k < 0) { m->n_sec_refused++; return -1; }
+    if (s4_sec_grow(m, k, (uint32_t)(first + n_pages)) != 0)
+    { m->n_sec_refused++; return -1; }
+
+    int vi = -1;
+    for (int i = 0; i < DAVE_SEC_MAX_VIEW; ++i) if (!m->view[i].id) { vi = i; break; }
+    if (vi < 0) { m->n_sec_refused++; return -1; }
+
+    /* UNA COPIA DEL CAP POR MAPEO · seL4 no deja mapear el mismo frame cap en
+     * dos sitios, y por eso mismo la copia es lo que hace que los dos sitios
+     * sean el mismo frame. */
+    seL4_CPtr caps[DAVE_SEC_MAX_PAGES];
+    uint32_t made = 0;
+    for (; made < n_pages; ++made) {
+        seL4_CPtr slot = 0;
+        if (vka_cspace_alloc(m->vka, &slot) != 0) break;
+        cspacepath_t dst, src;
+        vka_cspace_make_path(m->vka, slot, &dst);
+        vka_cspace_make_path(m->vka, m->sec[k].frame[first + made], &src);
+        if (vka_cnode_copy(&dst, &src, seL4_AllRights) != seL4_NoError) {
+            vka_cspace_free(m->vka, slot);
+            break;
+        }
+        caps[made] = slot;
+    }
+    if (made != n_pages) {
+        /* A MEDIAS NO SIRVE · se devuelven las copias hechas.  Dejarlas seria
+         * la misma fuga de cslots que costo la suite entera (O11), solo que
+         * por un camino nuevo. */
+        for (uint32_t i = 0; i < made; ++i) {
+            cspacepath_t p; vka_cspace_make_path(m->vka, caps[i], &p);
+            vka_cnode_delete(&p);
+            vka_cspace_free(m->vka, caps[i]);
+        }
+        m->n_sec_refused++;
+        return -1;
+    }
+
+    size_t bytes = (size_t)(n_pages * DAVE_PAGE_SIZE);
+    reservation_t res = vspace_reserve_range_at(m->client, (void *)(uintptr_t)base,
+                                                bytes, rights_of(prot), 1);
+    if (res.res == NULL) {
+        for (uint64_t i = 0; i < n_pages; ++i) {
+            cspacepath_t p; vka_cspace_make_path(m->vka, caps[i], &p);
+            vka_cnode_delete(&p); vka_cspace_free(m->vka, caps[i]);
+        }
+        m->n_sec_refused++;
+        return -1;
+    }
+
+    if (vspace_map_pages_at_vaddr(m->client, caps, NULL, (void *)(uintptr_t)base,
+                                  (size_t)n_pages, seL4_PageBits, res) != 0) {
+        vspace_free_reservation(m->client, res);
+        for (uint64_t i = 0; i < n_pages; ++i) {
+            cspacepath_t p; vka_cspace_make_path(m->vka, caps[i], &p);
+            vka_cnode_delete(&p); vka_cspace_free(m->vka, caps[i]);
+        }
+        m->n_sec_refused++;
+        return -1;
+    }
+
+    /* Y AHORA LOS ATRIBUTOS · igual que en s4_map_run, por el mismo motivo:
+     * map_pages_at_vaddr usa los por defecto, que no llevan ExecuteNever. */
+    if (!(prot & DAVE_PROT_EXEC)) {
+        for (uint64_t i = 0; i < n_pages; ++i) {
+            void *pv = (void *)(uintptr_t)(base + i * DAVE_PAGE_SIZE);
+            (void)seL4_X86_Page_Map(caps[i], m->client_vroot,
+                                    (seL4_Word)(uintptr_t)pv,
+                                    rights_of(prot), attrs_of(prot));
+        }
+    }
+
+    m->view[vi].id = id;
+    m->view[vi].vaddr = base;
+    m->view[vi].n_pages = (uint32_t)n_pages;
+    m->view[vi].res = res;
+    for (uint64_t i = 0; i < n_pages; ++i) m->view[vi].copy[i] = caps[i];
+    return 0;
+}
+
+static int s4_sec_unmap(void *user, uint64_t id, uint64_t base, uint64_t n_pages)
+{
+    dave_sel4_map_t *m = (dave_sel4_map_t *)user;
+    (void)n_pages;
+    for (int i = 0; i < DAVE_SEC_MAX_VIEW; ++i) {
+        if (m->view[i].id != id || m->view[i].vaddr != base) continue;
+
+        /* SIN vka · las paginas son de la SECCION y tienen que seguir vivas
+         * para las otras vistas.  Pasar m->vka aqui liberaria los frames
+         * compartidos y las demas vistas leerian memoria reciclada — un
+         * defecto que no falla, sino que devuelve bytes de otro. */
+        vspace_unmap_pages(m->client, (void *)(uintptr_t)base,
+                           (size_t)m->view[i].n_pages, seL4_PageBits,
+                           VSPACE_PRESERVE);
+        vspace_free_reservation(m->client, m->view[i].res);
+
+        /* Las COPIAS si son de la vista · se borran y se devuelve el cslot. */
+        for (uint32_t p = 0; p < m->view[i].n_pages; ++p) {
+            cspacepath_t cp; vka_cspace_make_path(m->vka, m->view[i].copy[p], &cp);
+            vka_cnode_delete(&cp);
+            vka_cspace_free(m->vka, m->view[i].copy[p]);
+        }
+        memset(&m->view[i], 0, sizeof(m->view[i]));
+        return 0;
+    }
+    return -1;
+}
+
+static int s4_sec_free(void *user, uint64_t id)
+{
+    dave_sel4_map_t *m = (dave_sel4_map_t *)user;
+    /* Las vistas primero · destruir los frames con una vista viva dejaria al
+     * cliente con paginas mapeadas a objetos que ya no existen. */
+    for (int i = 0; i < DAVE_SEC_MAX_VIEW; ++i)
+        if (m->view[i].id == id) s4_sec_unmap(user, id, m->view[i].vaddr, 0);
+
+    int k = s4_sec_find(m, id, 0);
+    if (k < 0) return 0;
+    for (uint32_t p = 0; p < m->sec[k].n_pages; ++p) {
+        vka_object_t o;
+        o.cptr = m->sec[k].frame[p];
+        o.ut = 0; o.size_bits = seL4_PageBits; o.type = seL4_X86_4K;
+        vka_free_object(m->vka, &o);
+    }
+    memset(&m->sec[k], 0, sizeof(m->sec[k]));
+    return 0;
+}
+
 void dave_mapper_sel4_bind(dave_map_backend_t *be, dave_sel4_map_t *m)
 {
     be->user      = m;
     be->map_run   = s4_map_run;
     be->copy_in   = s4_copy_in;
     be->unmap_run = s4_unmap_run;
+    be->sec_map   = s4_sec_map;
+    be->sec_unmap = s4_sec_unmap;
+    be->sec_free  = s4_sec_free;
 }

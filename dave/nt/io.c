@@ -5,6 +5,8 @@
 #include "../fs/store.h"
 #include "object.h"
 #include "../nt_table.h"
+#include "../vm/vad.h"
+#include "../pe/pe.h"    /* DAVE_PROT_* · la traduccion que espera el respaldo */
 #include <string.h>
 
 #define CHUNK 256
@@ -260,4 +262,13 @@ int dave_nt_process_self(dave_io_ctx_t *c, uint64_t h)
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)h);
     if (!e || e->type != DAVE_OBJ_PROCESS) return -1;
     return e->obj_id == c->self_process_id ? 1 : 0;
+}
+
+/* Ver io.h · el modelo guarda lo pedido, el respaldo recibe lo permitido. */
+uint32_t dave_nt_backend_prot(const dave_io_ctx_t *c, uint32_t page_protect)
+{
+    uint32_t p = dave_vm_prot_to_page(page_protect);
+    if (c && (c->execute_flags & DAVE_MEM_EXECUTE_OPTION_ENABLE))
+        p |= DAVE_PROT_EXEC;
+    return p;
 }
