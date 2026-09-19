@@ -31,6 +31,8 @@
 #include "../../dave/nt/io.h"
 #include "../../dave/nt/object.h"
 #include "../../dave/vm/vad.h"
+#include "../../dave/fs/store.h"
+#include "../../dave/telemetry/detect.h"
 #include "../../dave/deception/policy.h"
 #include "../../dave/nt_table.h"
 
@@ -51,6 +53,51 @@
  * es por caja: el nombre es global, el handle no. */
 static dave_nt_objstore_t g_objs;
 static int                g_objs_inited;
+
+/* Los archivos tambien son de la MAQUINA, no de la caja · que dos procesos
+ * vean los mismos es justo lo que hace observable a un ransomware. */
+static dave_fs_t g_fs;
+static int       g_fs_inited;
+
+/* Siembra documentos · es el ENTORNO que el sandbox provee, no algo que la
+ * muestra traiga.  Una caja sin archivos que cifrar no mide nada: el binario
+ * correria, no encontraria nada, y el grafo diria «no hizo nada» cuando lo que
+ * pasa es que no habia que hacer. */
+int dave_box_seed_docs(int n)
+{
+    if (!g_fs_inited) { dave_fs_init(&g_fs); g_fs_inited = 1; }
+    int made = 0;
+    for (int i = 0; i < n; ++i) {
+        char nm[32];
+        snprintf(nm, sizeof(nm), "doc%d.txt", i);
+        dave_fs_file_t *f = dave_fs_create(&g_fs, nm, NULL);
+        if (!f) break;
+        char body[96];
+        int bl = snprintf(body, sizeof(body),
+                          "documento %d · contenido original del usuario\n", i);
+        if (bl > 0) dave_fs_write(f, 0, body, (uint32_t)bl);
+        made++;
+    }
+    printf("[dave] entorno · %d documentos sembrados en el almacen\n", made);
+    return made;
+}
+
+/* Lo que quedo de los documentos · se imprime DESPUES de la corrida para que
+ * el operador vea el efecto, no solo el veredicto. */
+void dave_box_dump_docs(void)
+{
+    if (!g_fs_inited) return;
+    printf("[dave] almacen · %u vivos · %u borrados\n", g_fs.n_live, g_fs.n_deleted);
+    for (int i = dave_fs_next(&g_fs, 0); i >= 0; i = dave_fs_next(&g_fs, i + 1)) {
+        const dave_fs_file_t *f = &g_fs.f[i];
+        /* Los primeros bytes, y sin %s: el contenido lo escribio la muestra y
+         * no tiene por que terminar en NUL. */
+        int show = (int)(f->size < 28 ? f->size : 28);
+        printf("[dave]   %-18s %4u B · lee=%u escribe=%u renombra=%u · \"%.*s\"\n",
+               f->name, f->size, f->n_reads, f->n_writes, f->n_renames,
+               show, (const char *)f->data);
+    }
+}
 
 /* La politica de deception con la que arranca la PROXIMA caja.
  *
@@ -211,7 +258,9 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.mem.write = dave_mem_write;
     b->ctx.mem.user  = st;
     if (!g_objs_inited) { dave_objs_init(&g_objs); g_objs_inited = 1; }
+    if (!g_fs_inited)   { dave_fs_init(&g_fs);     g_fs_inited = 1; }
     b->ctx.objs   = &g_objs;
+    b->ctx.fs     = &g_fs;
     /* El espacio de direcciones SI es por caja · es lo mas privado que tiene
      * un proceso.  Arranca por encima de la imagen y del stack para que una
      * reserva no choque con lo que el cargador ya mapeo. */
@@ -245,7 +294,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     if (!registered) {
         int n = dave_io_register() + dave_proc_register() +
                 dave_sync_register() + dave_vmem_register() +
-                dave_info_register();
+                dave_info_register() + dave_file_register();
         size_t cov[4];
         dave_nt_coverage(cov);
         printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",
@@ -328,6 +377,18 @@ int dave_box_syscall(lucas_state_t *st, uint64_t rax, uint64_t r10,
                "info-sin-modelar=%u\n",
                b->vm.n_wx_transition, b->vm.n_rwx_alloc, b->ctx.n_cross_process,
                b->ctx.n_hide_from_debugger, b->ctx.n_info_unmodeled);
+
+        /* EL VEREDICTO · el grafo se examina a si mismo, sin que nadie le diga
+         * que buscar y sin saber que binario corrio.  Es la otra mitad del
+         * criterio global: no alcanza con que la muestra cifre, el grafo tiene
+         * que DARSE CUENTA. */
+        {
+            dave_detect_t d;
+            (void)dave_detect_mass_encrypt(&b->prov, 0, 3, &d);
+            char line[240];
+            dave_detect_render(&d, line, sizeof(line));
+            printf("[dave] grafo · %s\n", line);
+        }
         return 1;
     }
     return 0;

@@ -1478,6 +1478,37 @@ static void orch_handle_dave(void)
     } else {
         printf("[dave] 'antivm.exe' no esta en el binstore · se salta el Hito 5\n");
     }
+    /* ── EL CRITERIO GLOBAL · ransomware sobre el almacen ─────────────────
+     *
+     * ransom.exe hace el ciclo de un cifrador de mercado —abrir, leer,
+     * transformar, SOBREESCRIBIR EN EL SITIO, renombrar— por `syscall` crudo,
+     * sobre documentos que daVE sembro antes de arrancar la caja.
+     *
+     * Y despues el grafo se examina a si mismo.  Que la muestra cifre no
+     * alcanza: la otra mitad del criterio es que el grafo SE DE CUENTA, sin
+     * que nadie le diga que buscar y sin saber que binario corrio. */
+    const void *rw = NULL; unsigned long rwsz = 0; const char *rwsrc = "?";
+    if (spawn_load_elf("ransom.exe", &rw, &rwsz, &rwsrc) == 0) {
+        extern int  dave_box_seed_docs(int);
+        extern void dave_box_dump_docs(void);
+        printf("[dave] ransom.exe via %s · %lu bytes\n", rwsrc, rwsz);
+        /* Primero SIN politica · la caja dice la verdad (un nucleo) y la
+         * muestra se va sin tocar nada.  Ese es el problema que la deception
+         * resuelve: un sandbox honesto no ve el payload. */
+        dave_box_seed_docs(4);
+        dave_run("ransom.exe", rw, rwsz, 0,
+                 "CRITERIO GLOBAL (1/2) · sin politica · la muestra se va");
+        dave_box_dump_docs();
+
+        /* Y ahora bajo la politica limpia · el reconocimiento se desvia, el
+         * payload corre, y el grafo lo ve. */
+        dave_run("ransom.exe", rw, rwsz, 1,
+                 "CRITERIO GLOBAL (2/2) · politica LIMPIA · el payload corre");
+        dave_box_dump_docs();
+    } else {
+        printf("[dave] 'ransom.exe' no esta en el binstore · se salta el criterio global\n");
+    }
+
     printf("[dave] handler DONE alive=%d\n", sotbox_alive_count());
 }
 

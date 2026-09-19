@@ -217,6 +217,7 @@ int lucas_client_resume(lucas_state_t *st) {
     int err = seL4_TCB_Resume(st->client_tcb);
     lucas_doom_probe("client_resume:POST-TCB_Resume");
     if (err) printf("[lucas] TCB_Resume failed (%d)\n", err);
-    else      printf("[lucas] client resumed · executing Linux ELF\n");
+    else      printf("[lucas] client resumed · executing %s\n",
+                     st->abi == LUCAS_ABI_NT ? "PE32+ (ABI NT)" : "Linux ELF");
     return err;
 }

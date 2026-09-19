@@ -36,7 +36,7 @@ for i in $(seq 1 180); do
   LC_ALL=C grep -qa '\[dave\] handler DONE' "$SLOG" && break; sleep 1; done
 sleep 2; kill $QPID 2>/dev/null; wait $QPID 2>/dev/null || true
 
-echo "=== daVE · Hitos 1a y 5 ==="; fail=0
+echo "=== daVE · Hitos 1a, 5 y el CRITERIO GLOBAL ==="; fail=0
 g(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
 
 [ "$(g '\[orch\] sotbox_spawn_into: firma MZ · caja daVE')" -ge 1 ] \
@@ -96,8 +96,43 @@ case "$r3" in *EVASION*) echo "PASS · bajo HONEY vuelve a EVADIR · la rama de 
   && echo "PASS · ThreadHideFromDebugger contado en las tres corridas" \
   || { echo "FAIL · no se conto el anti-debug"; fail=1; }
 
-echo "--- lineas de daVE ---"
-LC_ALL=C grep -a '══\|daVE/antivm:\|daVE:\|deception ·' "$SLOG" | head -20
+# ── EL CRITERIO GLOBAL · ransomware + grafo + deception ──────────────────────
+#
+# Las dos mitades en una corrida, y la primera es la que le da sentido a la
+# segunda: sin politica la caja dice la verdad (un nucleo), la muestra huele el
+# sandbox y se va SIN TOCAR NADA — o sea que un sandbox honesto no ve el
+# payload.  Eso es lo que la deception resuelve.
+[ "$(g 'CRITERIO GLOBAL (1/2)')" -ge 1 ] \
+  && echo "PASS · la muestra corrio sin politica" \
+  || { echo "FAIL · no corrio la primera mitad"; fail=1; }
 
-[ $fail -eq 0 ] && echo "=== daVE Hitos 1a+5 · PASS ===" || echo "=== daVE Hitos 1a+5 · FAIL ==="
+[ "$(g 'daVE/ransom: entorno sospechoso')" -ge 1 ] \
+  && echo "PASS · SIN politica la muestra detecta el sandbox y NO cifra" \
+  || { echo "FAIL · sin politica la muestra no se fue"; fail=1; }
+
+[ "$(g 'daVE/ransom: 4 documentos cifrados')" -ge 1 ] \
+  && echo "PASS · bajo politica LIMPIA el payload SI corre · el reconocimiento se desvio" \
+  || { echo "FAIL · el payload no corrio bajo politica limpia"; fail=1; }
+
+[ "$(g 'grafo · CIFRADO MASIVO · pid=1 · 4 objetos')" -ge 1 ] \
+  && echo "PASS · EL GRAFO DETECTA EL PATRON SOLO · 4 objetos leidos-y-sobreescritos" \
+  || { echo "FAIL · el grafo no detecto el cifrado masivo"; fail=1; }
+
+[ "$(g 'doc0.txt.lock')" -ge 1 ] \
+  && echo "PASS · los documentos quedaron cifrados y renombrados a .lock" \
+  || { echo "FAIL · los documentos no se renombraron"; fail=1; }
+
+# Y el grafo NO tiene que marcar la corrida en la que no paso nada.
+[ "$(g 'grafo · sin patron')" -ge 1 ] \
+  && echo "PASS · y en la corrida sin payload el grafo dice que NO hubo patron" \
+  || { echo "FAIL · el grafo marco una corrida sin cifrado"; fail=1; }
+
+[ "$(g 'deception · sandbox-limpio · aplicada 2 veces · mintio 2')" -ge 1 ] \
+  && echo "PASS · y lo que la politica mintio para lograrlo quedo auditado" \
+  || { echo "FAIL · la mentira no se audito en la corrida del ransomware"; fail=1; }
+
+echo "--- lineas de daVE ---"
+LC_ALL=C grep -a '══\|daVE/\|daVE:\|deception ·\|grafo ·' "$SLOG" | head -26
+
+[ $fail -eq 0 ] && echo "=== daVE · PASS ===" || echo "=== daVE · FAIL ==="
 exit $fail
