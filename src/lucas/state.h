@@ -943,6 +943,13 @@ typedef struct lucas_state {
         int32_t  code;      /* si_code  · POLL_IN / SI_USER / ... */
         int32_t  fd;        /* si_fd    · solo para POLL_*        */
         int64_t  band;      /* si_band  · solo para POLL_*        */
+        /* si_addr · la direccion que fallo, solo para SIGSEGV/SIGBUS/SIGILL/
+         * SIGFPE.  Campo PROPIO y no reusando si_band aunque en el siginfo_t
+         * real compartan offset (son una union): si_band responde "que evento
+         * de I/O" y si_addr "que direccion", y meterlos en el mismo campo es
+         * exactamente el defecto que se viene arreglando caso por caso.  El
+         * offset compartido lo resuelve siginfo_build, que es quien serializa. */
+        uint64_t addr;
         uint8_t  present;   /* 0 = sin payload · siginfo indefinido */
     } pending_info[8];
     uint64_t sigaltstack_sp;       /* alt stack pointer (0 if not set) */

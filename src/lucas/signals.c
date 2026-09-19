@@ -273,6 +273,7 @@ uint64_t *lucas_thread_sigmask(lucas_state_t *st)
 #define LUCAS_SI_OFF_ERRNO      4
 #define LUCAS_SI_OFF_CODE       8
 #define LUCAS_SI_OFF_BAND      16
+#define LUCAS_SI_OFF_ADDR      16   /* union con si_band · ver siginfo_build */
 #define LUCAS_SI_OFF_FD        24
 
 /* si_code · valores de uapi/asm-generic/siginfo.h */
@@ -280,8 +281,17 @@ uint64_t *lucas_thread_sigmask(lucas_state_t *st)
 #define LUCAS_POLL_OUT          2
 #define LUCAS_SI_KERNEL      0x80
 
+/* Una señal de FALLO trae si_addr donde una de I/O trae si_band · en el
+ * siginfo_t real es la misma union, y este es el unico lugar que tiene que
+ * saberlo.  Arriba, en pending_info, son dos campos distintos a proposito. */
+static int siginfo_is_fault(int signo)
+{
+    return signo == 11 /*SEGV*/ || signo == 7 /*BUS*/ ||
+           signo == 4  /*ILL*/  || signo == 8 /*FPE*/;
+}
+
 static void siginfo_build(uint8_t buf[LUCAS_SIGINFO_BYTES], int signo,
-                          int code, int fd, long band)
+                          int code, int fd, long band, uint64_t addr)
 {
     memset(buf, 0, LUCAS_SIGINFO_BYTES);
     int32_t v32;
@@ -289,6 +299,10 @@ static void siginfo_build(uint8_t buf[LUCAS_SIGINFO_BYTES], int signo,
     v32 = (int32_t)signo; memcpy(buf + LUCAS_SI_OFF_SIGNO, &v32, 4);
     v32 = 0;              memcpy(buf + LUCAS_SI_OFF_ERRNO, &v32, 4);
     v32 = (int32_t)code;  memcpy(buf + LUCAS_SI_OFF_CODE,  &v32, 4);
+    if (siginfo_is_fault(signo)) {
+        memcpy(buf + LUCAS_SI_OFF_ADDR, &addr, 8);   /* si_addr */
+        return;
+    }
     v64 = (int64_t)band;  memcpy(buf + LUCAS_SI_OFF_BAND,  &v64, 8);
     v32 = (int32_t)fd;    memcpy(buf + LUCAS_SI_OFF_FD,    &v32, 4);
 }
@@ -397,6 +411,7 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
 
     /* El payload de la entrada elegida, ANTES de compactar. */
     int32_t  pi_code    = st->pending_info[picked_idx].code;
+    uint64_t pi_addr    = st->pending_info[picked_idx].addr;
     int32_t  pi_fd      = st->pending_info[picked_idx].fd;
     int64_t  pi_band    = st->pending_info[picked_idx].band;
     uint8_t  pi_present = st->pending_info[picked_idx].present;
@@ -516,9 +531,9 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
     {
         uint8_t si[LUCAS_SIGINFO_BYTES];
         if (pi_present)
-            siginfo_build(si, picked_sig, pi_code, pi_fd, (long)pi_band);
+            siginfo_build(si, picked_sig, pi_code, pi_fd, (long)pi_band, pi_addr);
         else
-            siginfo_build(si, picked_sig, LUCAS_SI_KERNEL, 0, 0);
+            siginfo_build(si, picked_sig, LUCAS_SI_KERNEL, 0, 0, 0);
         if (lucas_copy_to_client(st, (uintptr_t)siginfo_addr, si, sizeof(si)) != 0) {
             printf("[signals] deliver pid=%d sig=%d · siginfo copy_to_client FAILED · skip\n",
                    st->synthetic_pid, picked_sig);
@@ -658,6 +673,43 @@ void lucas_signals_queue_sigio(lucas_state_t *st, int sig, int code,
     st->pending_info[i].present = 1;
 }
 
+/* Encola una señal de FALLO · SIGSEGV/SIGBUS con su si_code y su si_addr.
+ *
+ * Existe para que el camino de VMFault pueda entregarle la señal a un
+ * manejador del invitado en vez de matar la caja.  Un sandbox que no puede
+ * entregar SIGSEGV a un handler se detecta en tres lineas —es de las huellas
+ * anti-sandbox mas viejas que hay— y ademas rompe software real: los guard
+ * pages de un JIT, las barreras de escritura de un GC y el crecimiento de
+ * stack de un runtime usan exactamente esto.
+ *
+ * NO coalesce con una entrada previa del mismo numero: dos faults en
+ * direcciones distintas son dos hechos distintos, y coalescerlos entregaria
+ * la direccion equivocada.  Por eso escribe el payload despues de encolar y
+ * verifica que la entrada sea nueva. */
+void lucas_signals_queue_fault(lucas_state_t *st, int sig, int code,
+                               uint64_t addr)
+{
+    if (!st) return;
+    int before = st->n_pending;
+    lucas_signals_queue_pending(st, sig);
+    if (st->n_pending == before) {
+        /* Coalescio con una pendiente · al menos que lleve ESTE payload, que
+         * es el del fault que acaba de ocurrir. */
+        for (int i = 0; i < st->n_pending; ++i)
+            if (st->pending_signals[i] == (uint8_t)sig) {
+                st->pending_info[i].code    = (int32_t)code;
+                st->pending_info[i].addr    = addr;
+                st->pending_info[i].present = 1;
+                break;
+            }
+        return;
+    }
+    int i = st->n_pending - 1;
+    st->pending_info[i].code    = (int32_t)code;
+    st->pending_info[i].addr    = addr;
+    st->pending_info[i].present = 1;
+}
+
 void lucas_signals_queue_pending(lucas_state_t *st, int sig) {
     if (sig < 1 || sig > 64) return;
     /* Standard (non-RT) signals coalesce: at most ONE pending instance.  Without
@@ -678,6 +730,7 @@ void lucas_signals_queue_pending(lucas_state_t *st, int sig) {
     st->pending_info[st->n_pending].code    = 0;
     st->pending_info[st->n_pending].fd      = 0;
     st->pending_info[st->n_pending].band    = 0;
+    st->pending_info[st->n_pending].addr    = 0;
     st->pending_info[st->n_pending].present = 0;
     st->pending_signals[st->n_pending++] = (uint8_t)sig;
     printf("[signals] queue pid=%d sig=%d · n_pending=%d\n",

@@ -1116,6 +1116,59 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         }
     }
 
+    /* EL PROGRAMA PUEDE QUERER ATENDER SU PROPIO FALLO.
+     *
+     * Si el invitado instalo un manejador para SIGSEGV, un acceso invalido no
+     * es el final de la caja: es una señal, entregada de forma SINCRONA, con
+     * si_code y si_addr.  La maquinaria de entrega ya existia entera
+     * (lucas_signals_try_deliver arma el frame, rt_sigreturn lo restaura); lo
+     * unico que faltaba era llamarla desde el camino de fault en vez de matar.
+     *
+     * Por que importa mas que un caso del oraculo:
+     *
+     *   · Un sandbox que no entrega SIGSEGV a un handler se detecta en tres
+     *     lineas — instalar el handler, tocar una pagina PROT_NONE, ver si
+     *     vuelve.  Es de las huellas anti-sandbox mas viejas que hay.
+     *   · Y rompe software real que NO esta escondiendose: los guard pages de
+     *     un JIT, las barreras de escritura de un GC, el crecimiento de stack
+     *     de un runtime.  Todos usan un fallo como flujo de control normal.
+     *
+     * si_code sale de la tabla de VMAs, que es la que sabe si la direccion
+     * esta mapeada: dentro de un rango conocido es SEGV_ACCERR (el permiso no
+     * alcanza), fuera es SEGV_MAPERR (no hay nada ahi).  Son dos causas
+     * distintas y el programa las distingue — MMapTest.MprotectProtNone
+     * comprueba exactamente ACCERR.
+     *
+     * Si el handler RETORNA en vez de saltar, se vuelve a ejecutar la
+     * instruccion que fallo y se vuelve a fallar.  Eso es lo que hace Linux
+     * tambien; el tope de faults de abajo sigue ahi como red. */
+    if (label == LUCAS_FAULT_VM && err == 0 && !st->exited &&
+        !st->in_signal_handler) {
+        uint64_t h = st->signal_handlers[11 - 1];
+        if (h != 0 && h != 1 /* SIG_DFL / SIG_IGN */) {
+            extern void lucas_signals_queue_fault(lucas_state_t *, int, int, uint64_t);
+            extern int  lucas_signals_try_deliver(lucas_state_t *, seL4_UserContext *);
+            const int mapped = vma_table_prot(&st->vmas, (uint64_t)mr1)
+                               != VMA_PROT_DESCONOCIDO;
+            lucas_signals_queue_fault(st, 11 /*SIGSEGV*/,
+                                      mapped ? 2 /*SEGV_ACCERR*/
+                                             : 1 /*SEGV_MAPERR*/,
+                                      (uint64_t)mr1);
+            if (lucas_signals_try_deliver(st, &regs)) {
+                seL4_TCB_WriteRegisters(fault_tcb, false, 0,
+                                        sizeof(regs)/sizeof(seL4_Word), &regs);
+                printf("[lucas] pid=%d SIGSEGV 0x%lx · entregado al handler "
+                       "(si_code=%d)\n", st->synthetic_pid,
+                       (unsigned long)mr1, mapped ? 2 : 1);
+                seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                return 0;
+            }
+            /* No se pudo entregar (mascarada, ya en un handler, stack
+             * ilegible) · sigue por el camino de siempre.  La señal queda
+             * encolada, que es lo que Linux hace tambien. */
+        }
+    }
+
     if (--g_vm_fault_cap[slot] <= 0) {
         printf("[lucas] non-syscall fault cap reached (slot=%d) · suspending client\n",
                st->slot_index);
