@@ -999,7 +999,17 @@ test-dave-prov:
     /tmp/dave_prov_unit
 
 # Los cinco tests de host de daVE, de una.
-test-dave: test-dave-pe test-dave-handle test-dave-nt test-dave-policy test-dave-prov
+# daVE · plan de mapeo · la PARTICION de [base, base+SizeOfImage).
+#
+# Un hueco dentro de la imagen es una huella (VirtualQuery devuelve MEM_FREE
+# donde NT tiene memoria) y una cobertura doble deja que la segunda corrida
+# decida los derechos de la primera en silencio.  El invariante es ejecutable
+# y el test lo rompe a mano para comprobar que tiene dientes.
+test-dave-map:
+    cc -O1 -Wall -o /tmp/dave_map_unit src/test/dave_map_unit/dave_map_unit.c dave/vm/map_plan.c dave/pe/pe.c
+    /tmp/dave_map_unit
+
+test-dave: test-dave-pe test-dave-map test-dave-handle test-dave-nt test-dave-policy test-dave-prov
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #

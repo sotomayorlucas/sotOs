@@ -116,6 +116,22 @@ const char *dave_pe_strerror(int err);
  * inaccesible y el proceso moriria leyendo sus propias relocations. */
 int dave_pe_section_prot(uint32_t characteristics);
 
+/* El span VIRTUAL de una seccion, en bytes.
+ *
+ * `VirtualSize == 0` no significa «seccion vacia»: en imagenes emitidas por
+ * linkers viejos significa «usar SizeOfRawData», y es lo que hace Windows.
+ * Tratarlo como cero dejaria la seccion sin paginas y el proceso saltaria a
+ * memoria no mapeada.
+ *
+ * Esta como funcion y no repetido en cada lugar porque ya estaba escrito dos
+ * veces en pe.c y una tercera copia en el planificador de mapeo lo habria
+ * convertido en lo de siempre: el mismo hecho en tres registros que se
+ * separan cuando alguien arregla uno. */
+static inline uint32_t dave_pe_vsize(const dave_pe_section_t *s)
+{
+    return s->virtual_size ? s->virtual_size : s->raw_size;
+}
+
 /* Analiza y valida.  `out` queda completo solo si devuelve DAVE_PE_OK. */
 int dave_pe_parse(const uint8_t *buf, size_t len, dave_pe_image_t *out);
 

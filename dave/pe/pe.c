@@ -218,7 +218,7 @@ int dave_pe_parse(const uint8_t *buf, size_t len, dave_pe_image_t *out)
         /* Y el span virtual tiene que entrar en SizeOfImage: el cargador
          * reserva ese span y nada mas. */
         {
-            uint32_t vsz = s->virtual_size ? s->virtual_size : s->raw_size;
+            uint32_t vsz = dave_pe_vsize(s);
             if (vsz > 0) {
                 uint64_t end = (uint64_t)s->rva + vsz;
                 if (end > (uint64_t)img_size) return DAVE_PE_E_IMAGE_SIZE;
@@ -445,7 +445,7 @@ int dave_pe_layout(const uint8_t *file, size_t file_len,
         /* Se copia el MINIMO entre raw y virtual.  raw_size esta redondeado a
          * FileAlignment y suele ser MAYOR que virtual_size: copiar raw_size
          * entero pisaria el principio de la seccion siguiente con relleno. */
-        uint32_t vsz = s->virtual_size ? s->virtual_size : s->raw_size;
+        uint32_t vsz = dave_pe_vsize(s);
         uint32_t n   = (s->raw_size < vsz) ? s->raw_size : vsz;
 
         if ((size_t)s->raw_off > file_len || (size_t)n > file_len - (size_t)s->raw_off)
