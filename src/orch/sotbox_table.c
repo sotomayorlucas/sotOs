@@ -808,9 +808,25 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
 
         /* Match · unblock this parent. */
         /* WIFSIGNALED vs WIFEXITED · un hijo matado por una señal NO salio
-         * normalmente, y gtest (KilledBySignal) pregunta exactamente eso. */
-        int wstatus = st->exit_signal ? (st->exit_signal & 0x7f)
-                                      : ((exit_code & 0xff) << 8);
+         * normalmente, y gtest (KilledBySignal) pregunta exactamente eso.
+         *
+         * LA SEÑAL ES LA DEL HIJO, NO LA DEL QUE ESPERA.  Esto leia
+         * `st->exit_signal`, y `st` es EL PADRE — el que esta parkeado en
+         * wait4.  El padre esta vivo, asi que su exit_signal es siempre 0, y
+         * por lo tanto TODO hijo muerto por señal se reportaba como salida
+         * normal con codigo 128+señal.  Un hecho de un proceso leido del campo
+         * de otro: el mismo defecto que el cursor de directorio y que el
+         * registro de parks.
+         *
+         * El camino de reap INMEDIATO (lucas_sys_wait4) ya lo hacia bien,
+         * porque consulta la señal del ZOMBI.  Eran dos caminos para la misma
+         * pregunta y solo uno estaba bien.
+         *
+         * Se vio en MMapTest.MapDevZeroSegfaultAfterUnmap, que comprueba
+         * WIFSIGNALED && WTERMSIG == SIGSEGV y recibia WIFEXITED con 139. */
+        extern int sotbox_exit_signal_of(int pid);   /* definido mas abajo */
+        int csig = sotbox_exit_signal_of(exited_pid);
+        int wstatus = csig ? (csig & 0x7f) : ((exit_code & 0xff) << 8);
         if (st->waiting_status_vaddr) {
             (void)lucas_copy_to_client(st, st->waiting_status_vaddr,
                                         &wstatus, sizeof(wstatus));
@@ -863,6 +879,26 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
         return 1;
     }
     }
+    return 0;
+}
+
+/* La señal con la que murio `pid`, o 0 si salio normalmente / no se sabe.
+ *
+ * Se busca primero en la caja viva (el camino de muerte por fault todavia no
+ * la destruyo cuando despierta al padre) y despues en la tabla de zombies (si
+ * el orden fue al reves).  Dos lugares porque el hecho VIVE en dos lugares
+ * segun el momento; lo que no puede pasar es preguntarselo a un tercero. */
+int sotbox_exit_signal_of(int pid)
+{
+    if (pid <= 0) return 0;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        const lucas_state_t *c = g_slots[i];
+        if (c && c->synthetic_pid == pid && c->exit_signal)
+            return (int)c->exit_signal;
+    }
+    for (int i = 0; i < MAX_ZOMBIES; ++i)
+        if (g_zombies[i].waiting && g_zombies[i].pid == pid)
+            return g_zombies[i].exit_signal;
     return 0;
 }
 
