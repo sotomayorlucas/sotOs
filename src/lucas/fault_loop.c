@@ -226,6 +226,54 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
             return 0;
         }
 
+        /* ── daVE · una caja de ABI NT sale a la tabla Nt* ─────────────────
+         *
+         * El MISMO bucle, el mismo endpoint badgeado, el mismo snapshot de
+         * MRs.  Lo unico que cambia es a donde va el despacho — que es lo que
+         * pide el documento compartido §1.1, y lo que NO hay que hacer es un
+         * segundo bucle de faults.
+         *
+         * Va aqui, despues de las dos guardas de re-entrega obsoleta (que son
+         * del kernel y valen para cualquier ABI) y ANTES del trace de sottrace
+         * y del fast-path, que interpretan `sysno` como numero de syscall de
+         * LINUX: para una caja NT registrarian otra llamada con ese nombre. */
+        if (st->abi == LUCAS_ABI_NT) {
+            extern int dave_box_syscall(lucas_state_t *, uint64_t, uint64_t,
+                                        uint64_t, uint64_t, uint64_t, uint64_t,
+                                        uint64_t, uint64_t, uint64_t *);
+            uint64_t nt_rax = 0;
+            int done = dave_box_syscall(st, (uint64_t)mr_rax, (uint64_t)mr_r10,
+                                        (uint64_t)mr_rdx, (uint64_t)mr_r8,
+                                        (uint64_t)mr_r9, (uint64_t)mr_rcx,
+                                        (uint64_t)mr_sp, (uint64_t)mr_faultip,
+                                        &nt_rax);
+
+            /* La instruccion `syscall` son DOS bytes · avanzar mas o menos
+             * dejaria el RIP en medio de una instruccion, y el sintoma seria
+             * una excepcion en un sitio que no tiene nada que ver. */
+            seL4_Word nrip = (seL4_Word)mr_faultip + 2;
+            seL4_UserContext ntr;
+            ntr.rip = nrip;              ntr.rsp = mr_sp;    ntr.rflags = mr_flags;
+            ntr.rax = (seL4_Word)nt_rax; ntr.rbx = mr_rbx;   ntr.rcx = nrip;
+            ntr.rdx = mr_rdx;            ntr.rsi = mr_rsi;   ntr.rdi = mr_rdi;
+            ntr.rbp = mr_rbp;            ntr.r8  = mr_r8;    ntr.r9  = mr_r9;
+            ntr.r10 = mr_r10;            ntr.r11 = mr_flags; ntr.r12 = mr_r12;
+            ntr.r13 = mr_r13;            ntr.r14 = mr_r14;   ntr.r15 = mr_r15;
+            int nterr = seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &ntr);
+            if (nterr) printf("[dave] WriteRegisters fallo (err=%d)\n", nterr);
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+
+            if (done) {
+                /* Se contesta la llamada IGUAL antes de reapear · dejar al
+                 * kernel esperando una respuesta que no llega es como se
+                 * cuelga un endpoint, y el diagnostico apunta a otro sitio. */
+                st->exited = 1;
+                st->exit_code = 0;
+                return 1;
+            }
+            return 0;
+        }
+
         /* sottrace · syscall ENTER. Read args from the MR snapshot locals
          * (mr_rdi..mr_r9 captured @126-133), NEVER regs.* — ReadRegisters
          * (next line) clobbers MR[4..17] (the K6 bug). Sits AFTER both

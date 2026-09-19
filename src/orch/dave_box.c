@@ -1,0 +1,251 @@
+/*
+ * daVE · la caja de ABI NT dentro de orch · Hito 1a
+ *
+ * UNA SOLA MAQUINARIA, RAMIFICADA POR ABI
+ *
+ * Una caja daVE usa la MISMA ranura de sotbox, la misma arena, el mismo vspace
+ * de cliente, el mismo TCB, el mismo endpoint de fault badgeado y el mismo
+ * bucle.  Lo unico distinto son tres cosas:
+ *
+ *   · como se carga la imagen  (PE32+ en vez de ELF);
+ *   · como arranca la pila     (ms_abi: sin argv/envp/auxv);
+ *   · a donde sale el despacho (tabla Nt* en vez de lucas_dispatch).
+ *
+ * El documento compartido (§1.1) lo dice sin adornos: lo que NO hay que hacer
+ * es un segundo bucle de faults.  Dos caminos para el mismo hecho, y solo uno
+ * recibe los arreglos — es el defecto que este arbol lleva toda la sesion
+ * pagando en otras formas.
+ *
+ * LA CONSOLA DE HOY
+ *
+ * El sink es la consola del operador (el printf de orch, que sale por serie y
+ * por framebuffer).  El objeto de consola ya tiene su `obj_id` y su cap, que
+ * es la mitad de "identidad" de la decision §3.3; la mitad transaccional —el
+ * STO de verdad— llega con el Object Manager del Hito 4.  Esta escrito asi y
+ * no disimulado: un andamio que se presenta como terminado no se quita nunca.
+ */
+#include "../lucas/state.h"
+#include "../../dave/pe/pe.h"
+#include "../../dave/vm/mapper_sel4.h"
+#include "../../dave/nt/frame.h"
+#include "../../dave/nt/io.h"
+#include "../../dave/nt_table.h"
+
+#include <sel4utils/vspace.h>
+#include <vspace/vspace.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define DAVE_BUILD          26100      /* el build cuya tabla de numeros usamos */
+#define DAVE_STACK_PAGES    64         /* 256 KiB · de sobra para el Hito 1a */
+
+typedef struct dave_box {
+    dave_handle_table_t ht;
+    dave_console_t      con;
+    dave_prov_t         prov;
+    dave_io_ctx_t       ctx;
+    dave_sel4_map_t     map;
+    dave_map_backend_t  be;
+    dave_map_plan_t     plan;
+    lucas_state_t      *st;
+    uint64_t            image_base;
+    uint32_t            n_syscalls;
+} dave_box_t;
+
+/* ── la consola ───────────────────────────────────────────────────────────*/
+static void dave_console_out(void *user, const uint8_t *buf, size_t n)
+{
+    (void)user;
+    /* Sin %s: el buffer viene del cliente y no tiene por que estar terminado
+     * en NUL.  Un printf("%s") sobre memoria de una muestra lee hasta el
+     * primer cero que encuentre, que puede estar muy lejos. */
+    printf("%.*s", (int)n, (const char *)buf);
+}
+
+/* ── acceso a la memoria de la caja ───────────────────────────────────────
+ * UN SOLO CAMINO · los de lucAs, que ya honran client_page_denied.  En lucAs
+ * llegaron a existir DOS implementaciones de copy_from_client y la segunda
+ * dejaba que el kernel leyera paginas PROT_NONE; daVE no agrega una tercera. */
+extern int lucas_copy_from_client(lucas_state_t *st, uintptr_t uaddr,
+                                  void *dst, size_t n);
+extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t uaddr,
+                                const void *src, size_t n);
+
+/* Las dos devuelven 0 si copiaron TODO y negativo si no · -2 significa
+ * "copie algo y despues no pude", que para daVE es lo mismo que fallar: el
+ * sondeo de NtWriteFile existe justo para que una copia parcial no llegue a
+ * convertirse en media escritura. */
+static int dave_mem_read(void *user, uint64_t addr, void *dst, size_t n)
+{
+    return lucas_copy_from_client((lucas_state_t *)user, (uintptr_t)addr, dst, n)
+           == 0 ? 0 : -1;
+}
+static int dave_mem_write(void *user, uint64_t addr, const void *src, size_t n)
+{
+    return lucas_copy_to_client((lucas_state_t *)user, (uintptr_t)addr, src, n)
+           == 0 ? 0 : -1;
+}
+
+/* ── carga ────────────────────────────────────────────────────────────────*/
+int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
+{
+    dave_pe_image_t img;
+    int rc = dave_pe_parse((const uint8_t *)pe_bytes, pe_size, &img);
+    if (rc != DAVE_PE_OK) {
+        printf("[dave] PE invalido · %s\n", dave_pe_strerror(rc));
+        return -1;
+    }
+    printf("[dave] PE32+ · base=0x%llx entry=0x%x SizeOfImage=0x%x secciones=%d\n",
+           (unsigned long long)img.image_base, img.entry_rva,
+           img.size_of_image, img.n_sections);
+
+    dave_box_t *b = (dave_box_t *)calloc(1, sizeof(*b));
+    if (!b) { printf("[dave] sin memoria para el estado de la caja\n"); return -1; }
+    b->st = st;
+    b->image_base = img.image_base;
+
+    /* La imagen se materializa en un buffer de orch y de ahi se copia al
+     * vspace.  Es la misma division que hace el test de host, y es lo que
+     * permite que TODO el cargador menos el mapeo final se pruebe sin
+     * arrancar una maquina. */
+    uint8_t *image = (uint8_t *)calloc(1, img.size_of_image);
+    if (!image) {
+        printf("[dave] sin memoria para la imagen (%u bytes)\n", img.size_of_image);
+        free(b);
+        return -1;
+    }
+
+    rc = dave_pe_layout((const uint8_t *)pe_bytes, pe_size, &img,
+                        image, img.size_of_image, img.image_base, NULL, NULL);
+    if (rc != DAVE_PE_OK) {
+        printf("[dave] materializar fallo · %s\n", dave_pe_strerror(rc));
+        free(image); free(b);
+        return -1;
+    }
+
+    rc = dave_map_plan(&img, img.image_base, &b->plan);
+    if (rc != DAVE_MAP_OK) {
+        printf("[dave] plan de mapeo fallo · %s\n", dave_map_strerror(rc));
+        free(image); free(b);
+        return -1;
+    }
+    printf("[dave] plan · %d corridas · %llu paginas ejecutables · "
+           "%u W^X · %u huecos\n",
+           b->plan.n_runs, (unsigned long long)b->plan.n_exec_pages,
+           b->plan.n_wx, b->plan.n_gap_runs);
+
+    b->map.client      = &st->client_vspace_abs;
+    b->map.loader      = st->parent_vspace;
+    b->map.client_vroot = st->client_vspace;
+    b->map.vka         = st->vka;
+    dave_mapper_sel4_bind(&b->be, &b->map);
+
+    int unwound = 0;
+    rc = dave_map_apply(&b->plan, image, img.size_of_image, &b->be, &unwound);
+    free(image);
+    if (rc != DAVE_MAPPER_OK) {
+        printf("[dave] mapear fallo · %s (deshechas %d corridas)\n",
+               dave_mapper_strerror(rc), unwound);
+        free(b);
+        return -1;
+    }
+
+    /* La pila · ms_abi.  Sin argv, sin envp, sin auxv: un PE no los lleva en
+     * la pila.  Lo que SI hace falta es la alineacion, y no es cosmetica —
+     * el ABI de Microsoft garantiza rsp+8 multiplo de 16 a la entrada de una
+     * funcion, y el codigo generado usa `movaps` sobre locales confiando en
+     * eso.  Una pila desalineada no falla en el prologo: falla en la primera
+     * instruccion SSE, lejos. */
+    void *stack_top = vspace_new_sized_stack(&st->client_vspace_abs,
+                                             DAVE_STACK_PAGES);
+    if (!stack_top) {
+        printf("[dave] no se pudo reservar la pila\n");
+        free(b);
+        return -1;
+    }
+    uintptr_t sp = (uintptr_t)stack_top;
+    sp &= ~(uintptr_t)0xF;          /* 16 */
+    sp -= 8;                        /* como si un `call` hubiera empujado el
+                                     * retorno · deja rsp+8 multiplo de 16 */
+    st->stack_top   = sp;
+    st->entry_point = (uintptr_t)(img.image_base + img.entry_rva);
+
+    /* El estado NT de la caja.  Nada de esto es global: dos cajas daVE en el
+     * mismo orch no comparten consola ni tabla de handles. */
+    dave_ht_init(&b->ht);
+    dave_prov_init(&b->prov);
+    b->con.out    = dave_console_out;
+    b->con.user   = b;
+    b->con.obj_id = 0x1000 + (uint64_t)st->slot_index;
+    b->con.cap    = (uint64_t)st->client_vspace;   /* respaldo real por ahora */
+    b->ctx.ht     = &b->ht;
+    b->ctx.con    = &b->con;
+    b->ctx.prov   = &b->prov;
+    b->ctx.mem.read  = dave_mem_read;
+    b->ctx.mem.write = dave_mem_write;
+    b->ctx.mem.user  = st;
+    b->ctx.pid    = (uint32_t)st->synthetic_pid;
+    b->ctx.tid    = (uint32_t)st->synthetic_pid;
+    b->ctx.self_process_id = 0x9000 + (uint64_t)st->slot_index;
+
+    /* Las implementaciones se registran una vez · la tabla es global y los
+     * handlers no llevan estado: el estado viaja en el ctx. */
+    static int registered;
+    if (!registered) {
+        int n = dave_io_register() + dave_proc_register();
+        size_t cov[4];
+        dave_nt_coverage(cov);
+        printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",
+               n, cov[DAVE_NT_IMPL], cov[DAVE_NT_STUB],
+               cov[0] + cov[1] + cov[2] + cov[3]);
+        registered = 1;
+    }
+
+    dave_handle_t h = 0;
+    uint32_t hs = dave_io_console_open(&b->ctx, DAVE_GENERIC_WRITE, &h);
+    if (hs != DAVE_STATUS_SUCCESS) {
+        printf("[dave] no se pudo abrir la consola (0x%x)\n", hs);
+        free(b);
+        return -1;
+    }
+    st->dave_entry_rcx = (uintptr_t)h;
+
+    st->dave = b;
+    st->abi  = LUCAS_ABI_NT;
+    printf("[dave] caja lista · entry=0x%lx rsp=0x%lx consola=handle %u\n",
+           (unsigned long)st->entry_point, (unsigned long)st->stack_top,
+           (unsigned)h);
+    return 0;
+}
+
+/* ── el despacho ──────────────────────────────────────────────────────────
+ * Lo llama el bucle de faults cuando la caja es de ABI NT.  Devuelve 1 si la
+ * caja pidio terminar. */
+int dave_box_syscall(lucas_state_t *st, uint64_t rax, uint64_t r10,
+                     uint64_t rdx, uint64_t r8, uint64_t r9, uint64_t rcx,
+                     uint64_t rsp, uint64_t rip, uint64_t *out_rax)
+{
+    dave_box_t *b = (dave_box_t *)st->dave;
+    if (!b) { *out_rax = DAVE_NT_STATUS_INVALID_SYSCALL; return 0; }
+
+    dave_nt_frame_t f;
+    memset(&f, 0, sizeof(f));
+    f.rax = rax; f.r10 = r10; f.rdx = rdx; f.r8 = r8; f.r9 = r9;
+    f.rcx = rcx; f.rsp = rsp; f.rip = rip;
+
+    b->n_syscalls++;
+    uint64_t out = 0;
+    uint32_t status = dave_nt_dispatch_frame(&b->ctx, DAVE_BUILD, &f,
+                                             &b->ctx.mem, &out);
+    *out_rax = status;
+
+    if (b->ctx.exit_requested) {
+        printf("[dave] la caja termino · status=0x%x · %u syscalls · "
+               "%u eventos de procedencia (%llu descartados)\n",
+               b->ctx.exit_status, b->n_syscalls, b->prov.count,
+               (unsigned long long)b->prov.dropped_events);
+        return 1;
+    }
+    return 0;
+}

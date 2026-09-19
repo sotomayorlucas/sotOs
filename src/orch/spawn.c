@@ -751,6 +751,36 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
     st->vka = &st->arena->vka;   /* overrides the default st->vka for this sotbox */
     orch_set_vspace_owner(st);   /* zero-leak · charge client-vspace bookkeeping to st's window+arena */
 
+    /* ── daVE · un PE32+ se carga por otro camino ──────────────────────────
+     *
+     * La MISMA ranura, la misma arena, el mismo vspace, el mismo TCB, el mismo
+     * endpoint de fault y el mismo bucle.  Lo distinto es como se carga la
+     * imagen y a donde sale el despacho.  Un segundo camino de spawn seria el
+     * defecto de siempre: dos sitios donde arreglar lo mismo. */
+    if (elf_size >= 2 && ((const unsigned char *)elf_bytes)[0] == 'M'
+                      && ((const unsigned char *)elf_bytes)[1] == 'Z') {
+        extern int dave_box_load(lucas_state_t *, const void *, size_t);
+        printf("[orch] sotbox_spawn_into: firma MZ · caja daVE (ABI NT)\n");
+        if (create_client_vspace(st) != 0) {
+            printf("[orch] sotbox_spawn_into: create_client_vspace failed\n");
+            goto fail;
+        }
+        if (dave_box_load(st, elf_bytes, (size_t)elf_size) != 0) goto fail;
+        if (lucas_client_setup(st) != 0) {
+            printf("[orch] sotbox_spawn_into: client_setup failed\n");
+            goto fail;
+        }
+        if (lucas_client_resume(st) != 0) {
+            printf("[orch] sotbox_spawn_into: client_resume failed\n");
+            goto fail;
+        }
+        st->seL4_objects_owned = 1;
+        st->forked             = 0;
+        orch_set_vspace_owner(NULL);
+        printf("[orch] sotbox_spawn_into done · slot=%d · daVE\n", slot);
+        return 0;
+    }
+
     if (!lucas_elf_validate(elf_bytes, elf_size)) {
         printf("[orch] sotbox_spawn_into: ELF validation failed\n");
         goto fail;

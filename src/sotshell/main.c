@@ -250,6 +250,7 @@ static int cmd_arena_churn(seL4_CPtr orch_ep);
 static int cmd_glibc(seL4_CPtr orch_ep);
 static int cmd_gnu(seL4_CPtr orch_ep);
 static int cmd_glibcdyn(seL4_CPtr orch_ep);
+static int cmd_dave(seL4_CPtr orch_ep);
 static int cmd_dpkg_install(seL4_CPtr orch_ep);
 static int cmd_doomwl(seL4_CPtr orch_ep);
 static int cmd_gtkspike(seL4_CPtr orch_ep);
@@ -4096,6 +4097,28 @@ static int cmd_glibcdyn(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
+/* cmd_dave · ORCH_OP_DAVE · daVE Hito 1a                              */
+/* ------------------------------------------------------------------ */
+/* Carga y ejecuta un PE32+ x64 como caja de ABI NT: la misma ranura   */
+/* de sotbox y el mismo bucle de faults que una caja Linux, con el     */
+/* despacho saliendo a la tabla Nt*.  El binario no importa nada —     */
+/* hace `syscall` directo, que es como el malware saltea los hooks de  */
+/* userland.                                                           */
+/* ------------------------------------------------------------------ */
+static int cmd_dave(seL4_CPtr orch_ep)
+{
+    printf("[sotshell] dave · cargando un PE32+ x64 como caja de ABI NT\n");
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_DAVE, 0, 0, 0);
+    info = seL4_Call(orch_ep, info);
+    if (seL4_MessageInfo_get_label(info) != 0) {
+        printf("[sotshell] dave · orch rechazo (¿el .exe no esta en el binstore?)\n");
+        return -1;
+    }
+    printf("[sotshell] dave · handler returned\n");
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* cmd_install · ORCH_OP_INSTALL · install-arc P0.2                    */
 /* ------------------------------------------------------------------ */
 /* Drives a real `dpkg-deb -x /tmp/hello.deb /tmp/root` at Tier-0:     */
@@ -4603,6 +4626,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "glibc") == 0)    return cmd_glibc(orch_ep);
     if (strcmp(cmd, "gnu") == 0)      return cmd_gnu(orch_ep);
     if (strcmp(cmd, "glibcdyn") == 0) return cmd_glibcdyn(orch_ep);
+    if (strcmp(cmd, "dave") == 0)     return cmd_dave(orch_ep);
     if (strcmp(cmd, "dpkg-install") == 0) return cmd_dpkg_install(orch_ep);
     if (strcmp(cmd, "doomwl") == 0)   return cmd_doomwl(orch_ep);
     if (strcmp(cmd, "gtkspike") == 0) return cmd_gtkspike(orch_ep);
@@ -5223,6 +5247,12 @@ int main(int argc, char *argv[]) {
 #  define FULL(s) ((const char *)0)
 #endif
     static const char *demo_commands[] = {
+        /* daVE · Hito 1a · un PE32+ x64 corre como caja de ABI NT y escribe por
+         * NtWriteFile.  NO va envuelto en FULL(): es rapido (un .exe de 1.5 KiB
+         * sin importaciones, dos syscalls) y es la prueba de que el segundo
+         * personality del kernel arranca.  Primero, para que caiga bien dentro
+         * de la ventana del arranque headless. */
+        "dave",
         /* Wine M1 SPIKE · `wine` (cmd_wine · ORCH_OP_WINE) is NOT in the auto-demo:
          * wine progresses far (preloader reserves + maps the loader chain) but the
          * re-launched ld-musl #GPs — the spike frontier — so it would stall the

@@ -188,6 +188,12 @@ int lucas_client_setup(lucas_state_t *st) {
     memset(&ctx, 0, sizeof(ctx));
     ctx.rip = (seL4_Word)st->entry_point;
     ctx.rsp = (seL4_Word)st->stack_top;
+    if (st->abi == LUCAS_ABI_NT) {
+        /* Andamio del Hito 1a · el HANDLE de la consola entra en rcx.  Lo
+         * reemplaza NtCreateFile sobre \Device\ConDrv en el Hito 2, y hasta
+         * entonces la convencion esta escrita en los dos extremos. */
+        ctx.rcx = (seL4_Word)st->dave_entry_rcx;
+    }
 #ifdef LUCAS_TRACE_L2_WR
     printf("[l:wr-client_setup:182] tcb=%lu rax=0x%lx rip=0x%lx (initial)\n",
            (unsigned long)st->client_tcb,

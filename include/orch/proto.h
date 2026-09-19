@@ -798,6 +798,15 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
 #define SOTOS_SYSCALLTEST_FILTER_WORDS  31
 #define SOTOS_SYSCALLTEST_FILTER_MAX    (SOTOS_SYSCALLTEST_FILTER_WORDS * 8)
 
+/* daVE · Hito 1a · cargar y ejecutar un PE32+ x64 como una caja de ABI NT.
+ *
+ * La MISMA ranura de sotbox y el MISMO bucle de faults que una caja Linux: lo
+ * que cambia es que la imagen es un PE y que el despacho sale a la tabla Nt*
+ * en vez de a lucas_dispatch (ver el discriminante `abi` en state.h).  orch
+ * contesta despues del spawn y corre el bucle hasta que la caja termina.
+ * Sin payload. */
+#define ORCH_OP_DAVE 72
+
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
     uint32_t pid;          /* synthetic_pid (0 for system ring, e.g. DNS) */

@@ -1415,6 +1415,37 @@ static void orch_handle_toolsfs(void)
     printf("[tools-fs] handler DONE alive=%d\n", sotbox_alive_count());
 }
 
+/* daVE · Hito 1a · un PE32+ x64 corriendo como caja de ABI NT.
+ *
+ * El criterio del hito: el cargador carga y el .exe imprime por un NtWriteFile
+ * minimo.  El binario no importa NADA — ejecuta `syscall` directamente, que es
+ * la tecnica que usa el malware para saltear los hooks de userland, y el goal
+ * la pide explicitamente.  Ver tools/dave-make-hello-pe.py. */
+static lucas_state_t s_dave_st;
+static void orch_handle_dave(void)
+{
+    printf("[dave] handler START\n");
+    const void *pe = NULL; unsigned long sz = 0; const char *src = "?";
+    if (spawn_load_elf("hello_syscall.exe", &pe, &sz, &src) != 0) {
+        printf("[dave] 'hello_syscall.exe' no esta en el binstore · ABORT\n");
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+    printf("[dave] hello_syscall.exe via %s · %lu bytes\n", src, sz);
+    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+
+    if (g_validate_used[0]) { printf("[dave] pool slot 0 ocupado · ABORT\n"); return; }
+    memset(&s_dave_st, 0, sizeof(s_dave_st));
+    static const char *const DAVE_ARGV[] = { "hello_syscall.exe", NULL };
+    int rc = sotbox_spawn_into(&s_dave_st, pe, sz, DAVE_ARGV,
+                               /*tier=*/0, /*pledge=*/0, /*trusted=*/true);
+    if (rc != 0) { printf("[dave] spawn rc=%d · ABORT\n", rc); return; }
+    g_validate_used[0] = true;
+    orch_fault_loop(orch_get_fault_ep());
+    g_validate_used[0] = false;
+    printf("[dave] handler DONE alive=%d\n", sotbox_alive_count());
+}
+
 static void orch_handle_glibcdyn(void)
 {
     printf("[glibcdyn] handler START\n");
@@ -4169,6 +4200,11 @@ int main(int argc, char *argv[]) {
                 orch_handle_glibcdyn(); /* glibc-dynamic PIE via real ld-linux */
                 break;
             }
+            case ORCH_OP_DAVE: {
+                if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
+                orch_handle_dave();     /* daVE Hito 1a · un PE32+ como caja NT */
+                break;
+            }
             case ORCH_OP_INSTALL: {
                 if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
                 orch_handle_install(); /* install-arc P0.2 · dpkg-deb -x extracts a real tree */
@@ -5364,6 +5400,9 @@ int main(int argc, char *argv[]) {
                         } else if (shell_op == ORCH_OP_GNU) {
                             /* compat-host · GNU coreutils/grep/sed/gawk at Tier-0 · same contract. */
                             orch_handle_gnu();
+                        } else if (shell_op == ORCH_OP_DAVE) {
+                            /* daVE Hito 1a · un PE32+ x64 como caja de ABI NT. */
+                            orch_handle_dave();
                         } else if (shell_op == ORCH_OP_GLIBCDYN) {
                             /* compat-host · glibc-dynamic PIE via real ld-linux · same contract. */
                             orch_handle_glibcdyn();

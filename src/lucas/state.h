@@ -405,6 +405,17 @@ typedef struct lucas_lazy_region {
     void            *handle;     /* pinned backend handle */
 } lucas_lazy_region_t;
 
+/* ── ABI de la caja ────────────────────────────────────────────────────────
+ * El discriminante que el documento compartido (§1.1) pide leer en la RAIZ del
+ * despacho.  Una caja daVE entra por el MISMO bucle de faults y sale a la
+ * tabla Nt* en vez de a lucas_dispatch.
+ *
+ * LINUX vale 0 a proposito: un lucas_state_t recien puesto a cero sigue siendo
+ * una caja Linux, asi que nada de lo que ya funcionaba cambia de significado
+ * por existir este campo. */
+#define LUCAS_ABI_LINUX  0
+#define LUCAS_ABI_NT     1
+
 typedef struct lucas_state {
     /* Borrowed from root's environment · NOT freed by lucas. */
     simple_t   *simple;
@@ -434,6 +445,15 @@ typedef struct lucas_state {
     vka_object_t client_cnode_obj;
     vka_object_t client_vspace_obj;       /* PML4 / vspace root */
     vka_object_t client_ipc_buffer_obj;
+
+    /* ── daVE ──────────────────────────────────────────────────────────── */
+    int         abi;                /* LUCAS_ABI_LINUX | LUCAS_ABI_NT */
+    void       *dave;               /* struct dave_box * · NULL si no es NT */
+    /* Andamio declarado del Hito 1a: daVE deja el HANDLE de la consola en rcx
+     * al arrancar la caja, porque NtCreateFile sobre \Device\ConDrv es Hito 2.
+     * Esta escrito aqui Y en tools/dave-make-hello-pe.py · un andamio que solo
+     * esta en un lado es el que nadie quita. */
+    uintptr_t   dave_entry_rcx;
 
     /* Linux process state */
     uintptr_t   entry_point;        /* RIP at start */
