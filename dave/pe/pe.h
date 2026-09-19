@@ -102,6 +102,9 @@ typedef enum {
     DAVE_PE_E_SECTION_RANGE = -7,  /* una seccion apunta fuera del archivo */
     DAVE_PE_E_ALIGN         = -8,  /* SectionAlignment/FileAlignment invalidos */
     DAVE_PE_E_IMAGE_SIZE    = -9,  /* una seccion se sale de SizeOfImage */
+    DAVE_PE_E_NO_RELOC      = -10, /* hay que rebasar y no hay .reloc */
+    DAVE_PE_E_IMAGE_BUF     = -11, /* el buffer de imagen es menor que SizeOfImage */
+    DAVE_PE_E_RELOC_TYPE    = -12, /* tipo de relocation no soportado en x64 */
 } dave_pe_err_t;
 
 const char *dave_pe_strerror(int err);
@@ -151,5 +154,34 @@ int dave_pe_imports_foreach(const uint8_t *buf, size_t len,
  * hasta mas alla del final de la seccion, que es como se lee memoria de otra
  * seccion creyendo que es la propia. */
 size_t dave_pe_rva_to_off(const dave_pe_image_t *img, uint32_t rva, uint32_t need);
+
+/* ── materializar la imagen ────────────────────────────────────────────────
+ *
+ * Convierte el archivo en la IMAGEN que el proceso va a ver: secciones en su
+ * RVA, cola virtual en cero, relocations aplicadas y IAT resuelta.
+ *
+ * Trabaja sobre un buffer plano de `image_len` bytes (>= SizeOfImage).  Eso es
+ * a proposito: TODO el cargador menos el mapeo final es aritmetica, y en un
+ * buffer se prueba en el host contra PEs reales.  Lo unico que necesita seL4
+ * despues es reservar el span, copiar este buffer y poner las protecciones.
+ *
+ * `resolve(user, dll, name, ordinal)` devuelve la direccion con la que se
+ * llena cada entrada de la IAT.  Devolver 0 es legal y significa "no
+ * resuelta": el Hito 1 la deja apuntando a un stub que registra
+ * STATUS_NOT_IMPLEMENTED en vez de saltar a cero, porque el goal pide CERO
+ * stubs silenciosos.
+ *
+ * `load_base` puede diferir de img->image_base: el delta se aplica por
+ * relocations.  Si el PE no tiene .reloc y load_base != image_base, se
+ * rechaza con DAVE_PE_E_NO_RELOC — cargarlo igual dejaria punteros absolutos
+ * apuntando a memoria ajena, que es peor que no cargarlo.
+ */
+int dave_pe_layout(const uint8_t *file, size_t file_len,
+                   const dave_pe_image_t *img,
+                   uint8_t *image, size_t image_len,
+                   uint64_t load_base,
+                   uint64_t (*resolve)(void *user, const char *dll,
+                                       const char *name, uint16_t ordinal),
+                   void *user);
 
 #endif /* DAVE_PE_H */

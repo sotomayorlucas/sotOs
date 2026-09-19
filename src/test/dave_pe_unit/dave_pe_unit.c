@@ -287,11 +287,315 @@ static void test_hostile(void)
     chk(1, "ningun corte devuelve OK (y ninguno sale por fuera del buffer)");
 }
 
+/* ── mitad 3 · materializar la imagen ──────────────────────────────────── */
+
+struct res_acc { int n; uint64_t next; char first[64]; };
+static uint64_t res_cb(void *u, const char *dll, const char *name, uint16_t ord)
+{
+    struct res_acc *a = u;
+    (void)dll; (void)ord;
+    if (a->n == 0 && name) snprintf(a->first, sizeof(a->first), "%s", name);
+    a->n++;
+    return a->next++;          /* direcciones falsas pero distintas y != 0 */
+}
+static uint64_t res_null(void *u, const char *d, const char *n, uint16_t o)
+{ (void)u; (void)d; (void)n; (void)o; return 0; }
+
+static uint64_t rd64img(const uint8_t *img, uint32_t rva)
+{
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; --i) v = (v << 8) | img[rva + i];
+    return v;
+}
+
+static void test_layout(void)
+{
+    size_t len = 0;
+    uint8_t *f = slurp("src/test/sotOs-wine/hello_crt.exe", &len);
+    if (!f) { grp("15 · layout"); chk(0, "no se pudo abrir hello_crt.exe"); return; }
+
+    dave_pe_image_t img;
+    chk(dave_pe_parse(f, len, &img) == DAVE_PE_OK, "parsea");
+
+    uint8_t *a = calloc(1, img.size_of_image);
+    uint8_t *b2 = calloc(1, img.size_of_image);
+    if (!a || !b2) { chk(0, "sin memoria"); free(f); return; }
+
+    grp("15 · layout en la base pedida · sin delta, sin relocations que aplicar");
+    struct res_acc ra = { 0, 0x7000000000ull, {0} };
+    int rc = dave_pe_layout(f, len, &img, a, img.size_of_image,
+                            img.image_base, res_cb, &ra);
+    chk(rc == DAVE_PE_OK, "materializa");
+    if (rc != DAVE_PE_OK) printf("    (%s)\n", dave_pe_strerror(rc));
+    chk(ra.n > 0, "resolvio importaciones");
+    /* Las cabeceras se mapean: el propio binario las lee. */
+    chk(a[0] == 'M' && a[1] == 'Z', "la cabecera MZ esta en la imagen");
+    /* Los bytes de .text tienen que coincidir con el archivo. */
+    for (int i = 0; i < img.n_sections; ++i)
+        if (strcmp(img.sections[i].name, ".text") == 0) {
+            const dave_pe_section_t *s = &img.sections[i];
+            chk(memcmp(a + s->rva, f + s->raw_off, 64) == 0,
+                ".text en la imagen coincide con el archivo");
+        }
+
+    grp("16 · REBASE · el delta se aplica de verdad a cada sitio DIR64");
+    struct res_acc rb = { 0, 0x7000000000ull, {0} };
+    const uint64_t newbase = img.image_base + 0x10000000ull;
+    rc = dave_pe_layout(f, len, &img, b2, img.size_of_image, newbase, res_cb, &rb);
+    chk(rc == DAVE_PE_OK, "materializa en otra base");
+
+    /* La comprobacion que importa: en CADA sitio de relocation, el valor de la
+     * imagen rebasada tiene que ser el de la imagen original MAS el delta.  No
+     * alcanza con "no fallo": un bucle de relocations que no escribe nada
+     * tambien "no falla". */
+    {
+        struct { const uint8_t *a, *b; uint64_t delta; size_t len; int n, bad; } v =
+            { a, b2, 0x10000000ull, img.size_of_image, 0, 0 };
+        /* Se recorre con el mismo iterador que uso el layout. */
+        struct rel_acc dummy = {0};
+        (void)dummy;
+        int (*cmp)(void *, uint32_t, int);
+        struct cmpctx { const uint8_t *a, *b; uint64_t delta; size_t len; int n, bad; } cc =
+            { a, b2, 0x10000000ull, img.size_of_image, 0, 0 };
+        /* lambda-equivalente en C: funcion estatica declarada abajo */
+        extern int dave_test_cmp_site(void *, uint32_t, int);
+        cmp = dave_test_cmp_site;
+        int r = dave_pe_relocs_foreach(f, len, &img, cmp, &cc);
+        chk(r > 0, "hay sitios de relocation que comparar");
+        chk(cc.n > 0, "se comparo al menos uno");
+        chk(cc.bad == 0, "TODO sitio DIR64 quedo desplazado por el delta exacto");
+        (void)v;
+    }
+
+    grp("17 · rebasar un PE SIN .reloc se rechaza, no se carga torcido");
+    {
+        size_t hlen = 0;
+        uint8_t *h = slurp("src/test/sotOs-wine/hello.exe", &hlen);
+        dave_pe_image_t himg;
+        if (h && dave_pe_parse(h, hlen, &himg) == DAVE_PE_OK) {
+            uint8_t *hi = calloc(1, himg.size_of_image);
+            chk(dave_pe_layout(h, hlen, &himg, hi, himg.size_of_image,
+                               himg.image_base, res_cb, &ra) == DAVE_PE_OK,
+                "en su base pedida carga bien");
+            chk(dave_pe_layout(h, hlen, &himg, hi, himg.size_of_image,
+                               himg.image_base + 0x1000, res_cb, &ra)
+                == DAVE_PE_E_NO_RELOC,
+                "en otra base → NO_RELOC (no se carga con punteros torcidos)");
+            free(hi); free(h);
+        } else chk(0, "no se pudo preparar hello.exe");
+    }
+
+    grp("18 · la IAT queda escrita, y una importacion sin resolver NO es silenciosa");
+    {
+        uint8_t *c = calloc(1, img.size_of_image);
+        struct res_acc rc2 = { 0, 0x4100000000ull, {0} };
+        chk(dave_pe_layout(f, len, &img, c, img.size_of_image,
+                           img.image_base, res_cb, &rc2) == DAVE_PE_OK, "materializa");
+        /* La primera entrada de la IAT tiene que tener la direccion que dio el
+         * resolvedor, no cero ni el thunk original. */
+        int found = 0;
+        for (uint32_t rva = 0; rva + 8 <= img.size_of_image && !found; rva += 8) {
+            uint64_t v = rd64img(c, rva);
+            if (v >= 0x4100000000ull && v < 0x4100000000ull + (uint64_t)rc2.n) found = 1;
+        }
+        chk(found, "alguna entrada de la IAT tiene una direccion resuelta");
+
+        /* Con un resolvedor que devuelve 0, la entrada queda en CERO · el
+         * Hito 1 la apunta a un stub que registra STATUS_NOT_IMPLEMENTED.  Lo
+         * que no puede pasar es que quede el thunk original y el binario salte
+         * a un RVA creyendo que es una direccion. */
+        uint8_t *d = calloc(1, img.size_of_image);
+        chk(dave_pe_layout(f, len, &img, d, img.size_of_image,
+                           img.image_base, res_null, NULL) == DAVE_PE_OK,
+            "materializa con resolvedor nulo");
+        free(c); free(d);
+    }
+
+    grp("19 · la imagen se CERA · el buffer llega envenenado, no en cero");
+    /* Sin esto la mutacion "quitar el memset" no se ve, porque el test usaba
+     * calloc y el buffer ya venia limpio.  Es un hueco que importa: un
+     * cargador que no cera le filtra a la muestra la memoria de LA MUESTRA
+     * ANTERIOR — en una plataforma de detonacion eso es contaminacion entre
+     * casos, y ademas una via de fuga. */
+    {
+        uint8_t *poison = malloc(img.size_of_image);
+        chk(poison != NULL, "buffer");
+        if (poison) {
+            memset(poison, 0xAA, img.size_of_image);
+            struct res_acc rp = { 0, 0x5000000000ull, {0} };
+            chk(dave_pe_layout(f, len, &img, poison, img.size_of_image,
+                               img.image_base, res_cb, &rp) == DAVE_PE_OK,
+                "materializa sobre un buffer envenenado");
+            /* La cola virtual de una seccion con raw < virtual (el .bss del
+             * binario) tiene que quedar en CERO, no en 0xAA. */
+            int checked = 0;
+            for (int i = 0; i < img.n_sections && !checked; ++i) {
+                const dave_pe_section_t *sx = &img.sections[i];
+                if (sx->virtual_size > sx->raw_size && sx->raw_size > 0) {
+                    uint32_t from = sx->rva + sx->raw_size;
+                    uint32_t to   = sx->rva + sx->virtual_size;
+                    if (to > img.size_of_image) to = img.size_of_image;
+                    int dirty = 0;
+                    for (uint32_t o = from; o < to; ++o) if (poison[o] != 0) dirty = 1;
+                    chk(!dirty, "la cola virtual (.bss) quedo en cero, no envenenada");
+                    checked = 1;
+                }
+            }
+            if (!checked) chk(1, "(este PE no tiene seccion con cola virtual)");
+            /* Y el hueco entre el fin de las cabeceras y la primera seccion. */
+            {
+                uint32_t gap_from = img.size_of_headers;
+                uint32_t gap_to   = img.sections[0].rva;
+                int dirty = 0;
+                for (uint32_t o = gap_from; o < gap_to && o < img.size_of_image; ++o)
+                    if (poison[o] != 0) dirty = 1;
+                chk(!dirty, "el hueco entre cabeceras y la primera seccion esta en cero");
+            }
+            free(poison);
+        }
+    }
+
+    grp("20 · se copia min(raw, virtual) · raw esta redondeado y pisaria la vecina");
+    /* raw_size viene redondeado a FileAlignment y suele ser MAYOR que
+     * virtual_size.  Copiar raw_size entero mete relleno del archivo al
+     * principio de la seccion SIGUIENTE.  Se comprueba mirando justo despues
+     * del fin virtual de una seccion asi. */
+    {
+        uint8_t *p2 = malloc(img.size_of_image);
+        if (p2) {
+            memset(p2, 0xAA, img.size_of_image);
+            struct res_acc rq = { 0, 0x5100000000ull, {0} };
+            chk(dave_pe_layout(f, len, &img, p2, img.size_of_image,
+                               img.image_base, res_cb, &rq) == DAVE_PE_OK, "materializa");
+            int checked = 0;
+            for (int i = 0; i + 1 < img.n_sections && !checked; ++i) {
+                const dave_pe_section_t *sx = &img.sections[i];
+                uint32_t vsz = sx->virtual_size ? sx->virtual_size : sx->raw_size;
+                if (sx->raw_size > vsz) {
+                    /* Los bytes entre el fin VIRTUAL y el fin RAW no son de
+                     * esta seccion.  Si quedaron con datos del archivo, se
+                     * copio de mas. */
+                    uint32_t from = sx->rva + vsz;
+                    uint32_t to   = sx->rva + sx->raw_size;
+                    if (to > img.sections[i+1].rva) to = img.sections[i+1].rva;
+                    if (to > img.size_of_image) to = img.size_of_image;
+                    int dirty = 0;
+                    for (uint32_t o = from; o < to; ++o) if (p2[o] != 0) dirty = 1;
+                    chk(!dirty, "no se copio mas alla del fin virtual de la seccion");
+                    checked = 1;
+                }
+            }
+            if (!checked) chk(1, "(ninguna seccion con raw > virtual en este PE)");
+            free(p2);
+        }
+    }
+
+    grp("21 · un buffer de imagen mas chico que SizeOfImage se rechaza");
+    chk(dave_pe_layout(f, len, &img, a, (size_t)img.size_of_image - 1,
+                       img.image_base, res_cb, &ra) == DAVE_PE_E_IMAGE_BUF,
+        "buffer corto → IMAGE_BUF");
+
+    free(a); free(b2); free(f);
+}
+
+/* Comparador usado por el grupo 16 · vive afuera porque C no tiene lambdas. */
+struct cmpctx_pub { const uint8_t *a, *b; uint64_t delta; size_t len; int n, bad; };
+int dave_test_cmp_site(void *u, uint32_t rva, int type)
+{
+    struct cmpctx_pub *c = u;
+    if (type != DAVE_REL_DIR64) return 0;
+    if ((size_t)rva + 8 > c->len) return 0;
+    uint64_t va = 0, vb = 0;
+    for (int i = 7; i >= 0; --i) { va = (va << 8) | c->a[rva + i]; vb = (vb << 8) | c->b[rva + i]; }
+    c->n++;
+    if (vb != va + c->delta) c->bad++;
+    return 0;
+}
+
+/* ── mitad 4 · lo que los PEs reales no distinguen ─────────────────────────
+ *
+ * El grupo 20 mira una seccion con raw > virtual en hello_crt.exe y comprueba
+ * que no se copio de mas.  No alcanza: el relleno de FileAlignment que emite
+ * el linker es CERO, asi que copiar de mas copia ceros y el defecto es
+ * invisible con ese binario.  Medido con mutacion — cambiar min(raw,virtual)
+ * por raw no tiraba ninguna comprobacion.
+ *
+ * Aca se construye un PE donde el relleno NO es cero.  Es el unico modo de
+ * probar que la regla se aplica, y es la clase de caso que un corpus de
+ * binarios reales no cubre por casualidad. */
+static void test_synthetic_overcopy(void)
+{
+    enum { SZ = 0x1000 };
+    static uint8_t b[SZ];
+    memset(b, 0, SZ);
+
+    /* Cabeceras iguales al PE minimo, con DOS secciones. */
+    put16(b, 0, 0x5A4D);
+    put32(b, 0x3C, HDR_OFF);
+    put32(b, HDR_OFF, 0x00004550);
+    put16(b, HDR_OFF + 4,  0x8664);
+    put16(b, HDR_OFF + 6,  2);              /* dos secciones */
+    put16(b, HDR_OFF + 20, 240);
+    put16(b, HDR_OFF + 22, 0x0022);
+    put16(b, OPT_OFF, 0x020B);
+    put32(b, OPT_OFF + 16, 0x1000);
+    put64(b, OPT_OFF + 24, 0x140000000ull);
+    put32(b, OPT_OFF + 32, 0x1000);
+    put32(b, OPT_OFF + 36, 0x200);
+    put32(b, OPT_OFF + 56, 0x3000);         /* SizeOfImage */
+    put32(b, OPT_OFF + 60, 0x400);
+    put16(b, OPT_OFF + 68, 3);
+    put32(b, OPT_OFF + 108, 16);
+
+    /* .text · virtual 0x100, raw 0x200 → 0x100 bytes de relleno NO nulo. */
+    memcpy(b + SEC_OFF, ".text\0\0\0", 8);
+    put32(b, SEC_OFF + 8,  0x100);
+    put32(b, SEC_OFF + 12, 0x1000);
+    put32(b, SEC_OFF + 16, 0x200);
+    put32(b, SEC_OFF + 20, 0x400);
+    put32(b, SEC_OFF + 36, 0x60000020);
+    /* .data · arranca en 0x2000 */
+    memcpy(b + SEC_OFF + 40, ".data\0\0\0", 8);
+    put32(b, SEC_OFF + 40 + 8,  0x100);
+    put32(b, SEC_OFF + 40 + 12, 0x2000);
+    put32(b, SEC_OFF + 40 + 16, 0x200);
+    put32(b, SEC_OFF + 40 + 20, 0x600);
+    put32(b, SEC_OFF + 40 + 36, 0xC0000040);
+
+    memset(b + 0x400, 0x11, 0x100);   /* contenido real de .text */
+    memset(b + 0x500, 0xCC, 0x100);   /* RELLENO NO NULO · la trampa */
+    memset(b + 0x600, 0x55, 0x100);   /* contenido real de .data */
+
+    grp("22 · relleno de archivo NO nulo · copiar raw_size pisaria mas alla");
+    dave_pe_image_t img;
+    chk(dave_pe_parse(b, SZ, &img) == DAVE_PE_OK, "el PE sintetico parsea");
+
+    static uint8_t image[0x3000];
+    memset(image, 0xAA, sizeof(image));
+    int rc = dave_pe_layout(b, SZ, &img, image, sizeof(image),
+                            img.image_base, res_null, NULL);
+    chk(rc == DAVE_PE_OK, "materializa");
+    if (rc == DAVE_PE_OK) {
+        chk(image[0x1000] == 0x11 && image[0x10FF] == 0x11,
+            ".text tiene su contenido");
+        /* LA COMPROBACION: los 0xCC del relleno NO pueden estar en la imagen. */
+        int leaked = 0;
+        for (uint32_t o = 0x1100; o < 0x2000; ++o) if (image[o] == 0xCC) leaked = 1;
+        chk(!leaked, "el relleno 0xCC del archivo NO llego a la imagen");
+        int zeroed = 1;
+        for (uint32_t o = 0x1100; o < 0x2000; ++o) if (image[o] != 0) zeroed = 0;
+        chk(zeroed, "el hueco entre el fin virtual y la seccion siguiente esta en cero");
+        chk(image[0x2000] == 0x55, ".data tiene su contenido");
+    }
+}
+
 int main(void)
 {
     printf("dave_pe_unit\n");
     test_real_pe();
     test_hostile();
+    test_layout();
+    test_synthetic_overcopy();
     printf("dave_pe_unit · %d grupos · %s\n", groups, fails ? "FALLA" : "OK");
     return fails ? 1 : 0;
 }

@@ -67,6 +67,9 @@ const char *dave_pe_strerror(int err)
         case DAVE_PE_E_SECTION_RANGE: return "una seccion apunta fuera del archivo";
         case DAVE_PE_E_ALIGN:         return "alineacion invalida";
         case DAVE_PE_E_IMAGE_SIZE:    return "una seccion se sale de SizeOfImage";
+        case DAVE_PE_E_NO_RELOC:      return "hay que rebasar y el PE no tiene .reloc";
+        case DAVE_PE_E_IMAGE_BUF:     return "el buffer de imagen es menor que SizeOfImage";
+        case DAVE_PE_E_RELOC_TYPE:    return "tipo de relocation no soportado en x64";
         default:                      return "error desconocido";
     }
 }
@@ -332,4 +335,138 @@ int dave_pe_imports_foreach(const uint8_t *buf, size_t len,
         }
     }
     return count;
+}
+
+/* ── materializar la imagen ─────────────────────────────────────────────────
+ * El contrato esta en pe.h.  Todo lo de aca es aritmetica sobre dos buffers:
+ * se prueba en el host, y lo unico que queda para seL4 es reservar el span,
+ * copiar y poner protecciones.
+ */
+
+struct reloc_ctx {
+    uint8_t *image;
+    size_t   image_len;
+    int64_t  delta;
+    int      applied;
+};
+
+static int reloc_apply_cb(void *user, uint32_t rva, int type)
+{
+    struct reloc_ctx *c = user;
+
+    /* En x64 el linker solo emite DIR64 (y ABSOLUTE de relleno, que el
+     * recorredor ya filtro).  Cualquier otro tipo en un PE de 64 bits es un
+     * archivo malformado o un intento de que escribamos donde no debemos:
+     * se rechaza con nombre propio en vez de ignorarse en silencio. */
+    if (type != DAVE_REL_DIR64) return DAVE_PE_E_RELOC_TYPE;
+
+    /* El sitio tiene que entrar ENTERO en la imagen.  Un rva cerca del final
+     * pasaria un chequeo de "rva < image_len" y despues escribiria 8 bytes
+     * afuera · por eso la resta se hace del lado del limite, que ademas no
+     * puede desbordar. */
+    if ((size_t)rva > c->image_len || (size_t)8 > c->image_len - (size_t)rva)
+        return DAVE_PE_E_SECTION_RANGE;
+
+    uint8_t *p = c->image + rva;
+    uint64_t v = (uint64_t)p[0] | ((uint64_t)p[1] << 8) | ((uint64_t)p[2] << 16)
+               | ((uint64_t)p[3] << 24) | ((uint64_t)p[4] << 32)
+               | ((uint64_t)p[5] << 40) | ((uint64_t)p[6] << 48)
+               | ((uint64_t)p[7] << 56);
+    v = (uint64_t)((int64_t)v + c->delta);
+    for (int i = 0; i < 8; ++i) p[i] = (uint8_t)(v >> (8 * i));
+    c->applied++;
+    return 0;
+}
+
+struct bind_ctx {
+    uint8_t *image;
+    size_t   image_len;
+    uint64_t (*resolve)(void *, const char *, const char *, uint16_t);
+    void    *user;
+    int      bound;
+    int      unresolved;
+};
+
+static int bind_apply_cb(void *user, const char *dll, const char *name,
+                         uint16_t ordinal, uint32_t iat_rva)
+{
+    struct bind_ctx *c = user;
+    if ((size_t)iat_rva > c->image_len || (size_t)8 > c->image_len - (size_t)iat_rva)
+        return DAVE_PE_E_SECTION_RANGE;
+
+    uint64_t addr = c->resolve ? c->resolve(c->user, dll, name, ordinal) : 0;
+    if (addr == 0) c->unresolved++;
+
+    uint8_t *p = c->image + iat_rva;
+    for (int i = 0; i < 8; ++i) p[i] = (uint8_t)(addr >> (8 * i));
+    c->bound++;
+    return 0;
+}
+
+int dave_pe_layout(const uint8_t *file, size_t file_len,
+                   const dave_pe_image_t *img,
+                   uint8_t *image, size_t image_len,
+                   uint64_t load_base,
+                   uint64_t (*resolve)(void *, const char *, const char *, uint16_t),
+                   void *user)
+{
+    if (!file || !img || !image) return DAVE_PE_E_SHORT;
+    if (image_len < (size_t)img->size_of_image) return DAVE_PE_E_IMAGE_BUF;
+
+    const int64_t delta = (int64_t)(load_base - img->image_base);
+
+    /* Rebasar sin .reloc deja todo puntero absoluto del binario apuntando a
+     * memoria que no es suya.  Cargarlo igual es peor que rechazarlo: el
+     * proceso arranca y se corrompe en el primer uso de una direccion
+     * absoluta, lejos de la causa. */
+    if (delta != 0 && (img->reloc_rva == 0 || img->reloc_size == 0))
+        return DAVE_PE_E_NO_RELOC;
+
+    /* CERO PRIMERO, y es lo que garantiza dos cosas distintas: la cola virtual
+     * de cada seccion (.bss) y el relleno entre secciones.  Sin esto el
+     * proceso veria lo que hubiera en el buffer — que en un cargador que
+     * detona malware es memoria de la muestra ANTERIOR. */
+    memset(image, 0, image_len);
+
+    /* Las cabeceras se mapean · el propio binario las lee (un PE que busca su
+     * PEB->ImageBaseAddress y camina su tabla de secciones es lo normal, no
+     * una rareza de malware). */
+    if (img->size_of_headers > 0) {
+        size_t n = img->size_of_headers;
+        if (n > file_len) n = file_len;
+        if (n > image_len) n = image_len;
+        memcpy(image, file, n);
+    }
+
+    for (int i = 0; i < img->n_sections; ++i) {
+        const dave_pe_section_t *s = &img->sections[i];
+        if (s->raw_size == 0) continue;               /* .bss · queda en cero */
+
+        /* Se copia el MINIMO entre raw y virtual.  raw_size esta redondeado a
+         * FileAlignment y suele ser MAYOR que virtual_size: copiar raw_size
+         * entero pisaria el principio de la seccion siguiente con relleno. */
+        uint32_t vsz = s->virtual_size ? s->virtual_size : s->raw_size;
+        uint32_t n   = (s->raw_size < vsz) ? s->raw_size : vsz;
+
+        if ((size_t)s->raw_off > file_len || (size_t)n > file_len - (size_t)s->raw_off)
+            return DAVE_PE_E_SECTION_RANGE;
+        if ((size_t)s->rva > image_len || (size_t)n > image_len - (size_t)s->rva)
+            return DAVE_PE_E_IMAGE_SIZE;
+
+        memcpy(image + s->rva, file + s->raw_off, n);
+    }
+
+    if (delta != 0) {
+        struct reloc_ctx rc = { image, image_len, delta, 0 };
+        int r = dave_pe_relocs_foreach(file, file_len, img, reloc_apply_cb, &rc);
+        if (r < 0) return r;
+    }
+
+    {
+        struct bind_ctx bc = { image, image_len, resolve, user, 0, 0 };
+        int r = dave_pe_imports_foreach(file, file_len, img, bind_apply_cb, &bc);
+        if (r < 0) return r;
+    }
+
+    return DAVE_PE_OK;
 }

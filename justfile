@@ -918,10 +918,19 @@ test-fmap-unit:
 # ceremonia: daVE existe para detonar malware, el PE lo elige el atacante y el
 # parser corre ANTES de que exista la caja que lo contiene.
 #
-# Verificado con filo: sin la cota inferior de SizeOfBlock caen 2
-# comprobaciones (y sin el test, el cargador se cuelga con un bloque de tamaño
-# cero); sin exigir que el rango entre en la seccion caen 3; sin validar que la
-# seccion entre en el archivo caen 3.
+# Verificado con filo · cada mutacion tira comprobaciones:
+#   sin la cota inferior de SizeOfBlock      2   (y sin el test, CUELGA)
+#   sin exigir que el rango entre en seccion 3
+#   sin validar que la seccion este en archivo 3
+#   relocations que no escriben (no-op)      2
+#   rebasar sin .reloc permitido             2
+#   sin cerar la imagen                      3
+#   copiar raw_size entero                   2
+#
+# Las dos ultimas necesitaron PEs a medida.  El relleno de FileAlignment que
+# emite el linker es CERO, asi que sobre binarios reales copiar de mas copia
+# ceros y el defecto es invisible; y el test usaba calloc, asi que no cerar
+# tampoco se veia.  Un corpus real no cubre esos casos por casualidad.
 test-dave-pe:
     cc -O1 -Wall -o /tmp/dave_pe_unit src/test/dave_pe_unit/dave_pe_unit.c dave/pe/pe.c
     /tmp/dave_pe_unit
