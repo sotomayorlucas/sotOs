@@ -223,7 +223,19 @@ static uint64_t dave_resolve_import(void *user, const char *dll,
     }
     struct find_ctx f = { name, 0 };
     dave_pe_exports_foreach(c->mod, c->mod_len, &c->modimg, find_export_cb, &f);
-    if (!f.rva) { c->missing++; c->last_missing = name; return 0; }
+    if (!f.rva) {
+        /* No se deja en CERO · el binario saltaria a la direccion 0 y el fallo
+         * aparece como un NULL-call que no dice nada.  Se ata al stub de «no
+         * implementada», que devuelve STATUS_NOT_IMPLEMENTED y deja al
+         * programa decidir.
+         *
+         * Windows se negaria a arrancar el proceso.  daVE diverge a proposito:
+         * un proceso que no arranca no dice NADA sobre la muestra. */
+        c->missing++;
+        c->last_missing = name;
+        uint32_t nrva = dave_module_notimpl_rva();
+        return nrva ? c->base + nrva : 0;
+    }
     c->bound++;
     return c->base + f.rva;
 }
@@ -273,16 +285,40 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.mem.write = dave_mem_write;
     b->ctx.mem.user  = st;
 
+    /* El rango de usuario de NT · 64 KiB hasta el tope canonico.  Antes
+     * arrancaba alto para no chocar con la pila; ahora no hace falta, porque
+     * TODO lo que el cargador mapea se REGISTRA en el modelo (ver abajo) y la
+     * busqueda de huecos lo esquiva sola.
+     *
+     * Y hace falta que arranque bajo: una reserva con `ZeroBits` pide una
+     * direccion que entre en pocos bits, y con el rango alto no habia ninguna
+     * — el oraculo lo marca veinte veces seguidas (virtual.c:159). */
+    dave_vm_init(&b->vm, 0x0000000000010000ull, 0x00007FFFFFFE0000ull);
+
+    /* El modelo de VADs se inicializa AQUI y no mas abajo · todo lo que el
+     * cargador mapea se registra en el, y registrar contra un modelo sin rango
+     * devuelve CONFLICTING_ADDRESSES sobre direcciones perfectamente validas.
+     * El aviso decia «no se registro la imagen» y la causa era el ORDEN. */
+
     /* La imagen se materializa en un buffer de orch y de ahi se copia al
      * vspace.  Es la misma division que hace el test de host, y es lo que
      * permite que TODO el cargador menos el mapeo final se pruebe sin
      * arrancar una maquina. */
-    uint8_t *image = (uint8_t *)calloc(1, img.size_of_image);
+    /* La imagen se materializa en la REGION DE STAGING de orch, no en su heap.
+     *
+     * calloc alcanzaba para un .exe de dos paginas y se quedo corto con el
+     * primer binario de verdad (virtual.c de la suite pide 188 KiB).  El heap
+     * de orch no es el sitio: la region de staging existe justo para esto y ya
+     * la usa el spawn de ELFs. */
+    extern void *orch_spawn_stage(size_t bytes);
+    uint8_t *image = (uint8_t *)orch_spawn_stage(img.size_of_image);
     if (!image) {
-        printf("[dave] sin memoria para la imagen (%u bytes)\n", img.size_of_image);
+        printf("[dave] sin espacio de staging para la imagen (%u bytes)\n",
+               img.size_of_image);
         free(b);
         return -1;
     }
+    memset(image, 0, img.size_of_image);
 
     /* ── ntdll PRIMERO · la IAT del .exe se resuelve contra el ────────────*/
     static uint8_t g_ntdll[DAVE_MODULE_MIN_SIZE];
@@ -315,14 +351,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                         dave_resolve_import, &rctx);
     if (rc != DAVE_PE_OK) {
         printf("[dave] materializar fallo · %s\n", dave_pe_strerror(rc));
-        free(image); free(b);
+        free(b);
         return -1;
     }
 
     rc = dave_map_plan(&img, img.image_base, &b->plan);
     if (rc != DAVE_MAP_OK) {
         printf("[dave] plan de mapeo fallo · %s\n", dave_map_strerror(rc));
-        free(image); free(b);
+        free(b);
         return -1;
     }
     printf("[dave] plan · %d corridas · %llu paginas ejecutables · "
@@ -339,7 +375,6 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
 
     int unwound = 0;
     rc = dave_map_apply(&b->plan, image, img.size_of_image, &b->be, &unwound);
-    free(image);
     if (rc != DAVE_MAPPER_OK) {
         printf("[dave] mapear fallo · %s (deshechas %d corridas)\n",
                dave_mapper_strerror(rc), unwound);
@@ -348,10 +383,10 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     }
 
     if (img.import_rva) {
-        printf("[dave] IAT · %u importaciones resueltas · %u sin resolver%s%s\n",
+        printf("[dave] IAT · %u resueltas · %u atadas al stub NOT_IMPLEMENTED%s%s\n",
                rctx.bound, rctx.missing,
-               rctx.missing ? " · la primera: " : "",
-               rctx.missing && rctx.last_missing ? rctx.last_missing : "");
+               rctx.missing ? " · la ultima: " : "",
+               rctx.missing && rctx.last_missing ? rctx.last_missing : "(?)");
         /* Una importacion sin resolver NO se deja en cero: el binario saltaria
          * a la direccion 0 y el fallo apareceria como un NULL-call sin relacion
          * con lo que falta.  dave_pe_layout deja un 0 y aqui se DICE; cuando
@@ -402,6 +437,30 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         st->dave_gs_base = DAVE_TEB_BASE;
     }
 
+    /* ── lo que el cargador mapeo, EN EL MODELO ───────────────────────────
+     *
+     * `VirtualQuery` sobre la propia imagen de un proceso devuelve
+     * MEM_IMAGE/MEM_COMMIT en cualquier Windows.  Si daVE dijera MEM_FREE
+     * seria una huella enorme — no hay proceso real donde eso pase — y ademas
+     * una reserva automatica podria elegir una direccion ya ocupada. */
+    {
+        struct { uint64_t base, size; uint32_t prot, type; const char *what; } reg[] = {
+            { img.image_base, img.size_of_image, DAVE_PAGE_EXECUTE_READ,
+              DAVE_MEM_IMAGE, "imagen" },
+            { DAVE_NTDLL_BASE, g_ntinfo.size, DAVE_PAGE_EXECUTE_READ,
+              DAVE_MEM_IMAGE, "ntdll" },
+            { DAVE_TEB_BASE, 0x4000, DAVE_PAGE_READWRITE,
+              DAVE_MEM_PRIVATE, "TEB/PEB/Ldr" },
+        };
+        for (unsigned i = 0; i < sizeof(reg) / sizeof(reg[0]); ++i) {
+            uint32_t rs = dave_vm_register(&b->vm, reg[i].base, reg[i].size,
+                                           reg[i].prot, reg[i].type);
+            if (rs != DAVE_STATUS_SUCCESS)
+                printf("[dave] aviso · no se registro %s en el modelo (0x%x)\n",
+                       reg[i].what, rs);
+        }
+    }
+
     /* La pila · ms_abi.  Sin argv, sin envp, sin auxv: un PE no los lleva en
      * la pila.  Lo que SI hace falta es la alineacion, y no es cosmetica —
      * el ABI de Microsoft garantiza rsp+8 multiplo de 16 a la entrada de una
@@ -420,6 +479,15 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     sp -= 8;                        /* como si un `call` hubiera empujado el
                                      * retorno · deja rsp+8 multiplo de 16 */
     st->stack_top   = sp;
+    /* Y la pila tambien · un programa que consulta su propia pila con
+     * VirtualQuery tiene que verla comprometida, no libre. */
+    {
+        uint64_t sbase = ((uintptr_t)stack_top - DAVE_STACK_PAGES * 0x1000) & ~0xFFFull;
+        uint32_t rs = dave_vm_register(&b->vm, sbase, DAVE_STACK_PAGES * 0x1000,
+                                       DAVE_PAGE_READWRITE, DAVE_MEM_PRIVATE);
+        if (rs != DAVE_STATUS_SUCCESS)
+            printf("[dave] aviso · no se registro la pila en el modelo (0x%x)\n", rs);
+    }
     st->entry_point = (uintptr_t)(img.image_base + img.entry_rva);
 
     /* El estado NT de la caja.  Nada de esto es global: dos cajas daVE en el
@@ -441,17 +509,9 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.objs   = &g_objs;
     b->ctx.fs     = &g_fs;
     /* El espacio de direcciones SI es por caja · es lo mas privado que tiene
-     * un proceso.  Arranca por encima de la imagen y del stack para que una
-     * reserva no choque con lo que el cargador ya mapeo. */
-    /* El rango del heap va ALTO y lejos de todo lo demas.
-     *
-     * La primera version lo puso en 0x10000000 y la pila de la caja cae
-     * exactamente ahi (vspace_new_sized_stack la coloca en la zona baja): la
-     * primera reserva de NtAllocateVirtualMemory choco con la pila y el
-     * programa se quedo sin heap.  El sintoma fue un VMFault escribiendo en
-     * `0x20` —o sea, NULL+offset— que no se parece en nada a «el rango del
-     * heap pisa la pila». */
-    dave_vm_init(&b->vm, 0x0000100000000000ull, 0x0000700000000000ull);
+     * un proceso.  El rango y el registro de lo ya mapeado se hicieron arriba,
+     * antes de cargar nada, porque el cargador registra en el a medida que
+     * mapea. */
     b->ctx.vm     = &b->vm;
     b->ctx.vmback.commit   = dave_vm_commit;
     b->ctx.vmback.decommit = dave_vm_decommit;

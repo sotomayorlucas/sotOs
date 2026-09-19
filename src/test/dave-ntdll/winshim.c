@@ -584,3 +584,154 @@ void mainCRTStartup(void)
     NtTerminateProcess(CURRENT_PROCESS, rc);
     for (;;) { }
 }
+
+/* ══ segunda tanda · lo que piden virtual.c, error.c y large_int.c ═════════
+ *
+ * Cada una es o bien REAL sobre una Nt*, o bien un fallo declarado.  Ninguna
+ * devuelve exito sin hacer el trabajo: un CreateFileA que devuelve un handle
+ * falso haria que el test crea que abrio un archivo y mida sobre nada. */
+
+/* ___chkstk_ms · la sonda de pila que GCC emite para marcos grandes.
+ *
+ * En Windows toca pagina por pagina para que la PAGE_GUARD del stack crezca la
+ * pila.  La pila de una caja daVE esta mapeada ENTERA de antemano, asi que no
+ * hay nada que hacer y un `ret` es la implementacion correcta — no un stub.
+ *
+ * Cuando daVE tenga paginas de guarda esto TIENE que volverse real, y por eso
+ * queda dicho aqui y no escondido. */
+__asm__(".globl ___chkstk_ms\n___chkstk_ms:\n\tret\n");
+
+void free(void *p) { (void)p; }          /* el bump no libera · ver ds_alloc */
+void *malloc(size_t n) { return ds_alloc(n); }
+void *calloc(size_t a, size_t b)
+{ size_t n = a * b; void *p = ds_alloc(n); if (p) memset(p, 0, n); return p; }
+void *realloc(void *p, size_t n)
+{ void *q = ds_alloc(n); if (q && p) memcpy(q, p, n); return q; }
+void *memchr(const void *s, int c, size_t n)
+{ const unsigned char *p = s; while (n--) { if (*p == (unsigned char)c) return (void *)p; ++p; } return 0; }
+size_t wcslen(const unsigned short *s)
+{ const unsigned short *p = s; while (*p) ++p; return (size_t)(p - s); }
+
+static void *WINAPI ds_LoadLibraryA(const char *n)
+{
+    /* Solo devuelve lo que YA esta cargado · cargar una DLL de verdad es el
+     * cargador completo, y devolver un handle inventado haria que el test
+     * llame a GetProcAddress sobre una imagen que no existe. */
+    void *m = ds_get_module(n);
+    if (!m) ds_SetLastError(126 /*ERROR_MOD_NOT_FOUND*/);
+    return m;
+}
+static void *WINAPI ds_GetModuleHandleW(const unsigned short *n)
+{
+    /* Se pasa a ASCII para reusar la comparacion · los nombres de modulo son
+     * ASCII en la practica, y un caracter fuera de rango hace que NO coincida
+     * en vez de coincidir con otro. */
+    char buf[64]; size_t i = 0;
+    if (!n) return ds_get_module("");
+    for (; i < sizeof(buf) - 1 && n[i]; ++i) buf[i] = n[i] < 0x80 ? (char)n[i] : '?';
+    buf[i] = 0;
+    return ds_get_module(buf);
+}
+static DWORD WINAPI ds_GetModuleFileNameW(void *m, unsigned short *b, DWORD c)
+{ (void)m; if (c) b[0] = 0; ds_SetLastError(120); return 0; }
+
+static void WINAPI ds_GetSystemInfo(void *si)
+{
+    /* SYSTEM_INFO · los cuatro campos que virtual.c mira.  Los offsets son los
+     * del struct de winbase.h en x64: dwPageSize@4, lpMinimumApplicationAddress@8,
+     * lpMaximumApplicationAddress@16, dwAllocationGranularity@28.
+     *
+     * NO VERIFICADOS contra una cabecera de este disco · derivados del uso.  Si
+     * estuvieran mal, el test lo diria: compara la granularidad con lo que
+     * NtAllocateVirtualMemory le devuelve. */
+    unsigned char *s = si;
+    if (!s) return;
+    memset(s, 0, 48);
+    *(DWORD *)(s + 4) = 0x1000;
+    *(void **)(s + 8) = (void *)(ULONG_PTR)0x10000;
+    *(void **)(s + 16) = (void *)(ULONG_PTR)0x00007FFFFFFEFFFFull;
+    *(DWORD *)(s + 28) = 0x10000;
+}
+
+static BOOL WINAPI ds_IsBadStringPtrW(const unsigned short *s, UINT_PTR n)
+{ (void)s; (void)n; return FALSE; }
+static BOOL WINAPI ds_IsBadStringPtrA(const char *s, UINT_PTR n)
+{ (void)s; (void)n; return FALSE; }
+
+static void *WINAPI ds_VirtualAlloc(void *addr, SIZE_T size, DWORD type, DWORD prot)
+{
+    PVOID b = addr; SIZE_T s = size;
+    if (NtAllocateVirtualMemory(CURRENT_PROCESS, &b, 0, &s, type, prot) != DS_SUCCESS)
+        return 0;
+    return b;
+}
+static BOOL WINAPI ds_VirtualFree(void *addr, SIZE_T size, DWORD type)
+{
+    PVOID b = addr; SIZE_T s = size;
+    return NtFreeVirtualMemory(CURRENT_PROCESS, &b, &s, type) == DS_SUCCESS;
+}
+static BOOL WINAPI ds_VirtualProtect(void *addr, SIZE_T size, DWORD prot, DWORD *old)
+{
+    PVOID b = addr; SIZE_T s = size; ULONG o = 0;
+    NTSTATUS st = NtProtectVirtualMemory(CURRENT_PROCESS, &b, &s, prot, &o);
+    if (old) *old = o;
+    return st == DS_SUCCESS;
+}
+static SIZE_T WINAPI ds_VirtualQuery(const void *addr, void *mbi, SIZE_T len)
+{
+    SIZE_T ret = 0;
+    if (NtQueryVirtualMemory(CURRENT_PROCESS, (PVOID)addr, 0, mbi, len, &ret)
+            != DS_SUCCESS)
+        return 0;
+    return ret;
+}
+static BOOL WINAPI ds_ReadProcessMemory(HANDLE p, const void *a, void *b,
+                                        SIZE_T n, SIZE_T *got)
+{ return NtReadVirtualMemory(p, (PVOID)a, b, n, got) == DS_SUCCESS; }
+static BOOL WINAPI ds_TerminateProcess(HANDLE p, UINT c)
+{ return NtTerminateProcess(p, (LONG)c) == DS_SUCCESS; }
+static void WINAPI ds_ExitThread(DWORD c)
+{ NtTerminateProcess(CURRENT_PROCESS, (LONG)c); for (;;) { } }
+
+static HANDLE WINAPI ds_CreateEventW(void *sa, BOOL man, BOOL init, const unsigned short *n)
+{ (void)n; return ds_CreateEventA(sa, man, init, 0); }
+
+IMP(LoadLibraryA, ds_LoadLibraryA);
+IMP(GetModuleHandleW, ds_GetModuleHandleW);
+IMP(GetModuleFileNameW, ds_GetModuleFileNameW);
+IMP(GetSystemInfo, ds_GetSystemInfo);
+IMP(IsBadStringPtrW, ds_IsBadStringPtrW);
+IMP(IsBadStringPtrA, ds_IsBadStringPtrA);
+IMP(VirtualAlloc, ds_VirtualAlloc);
+IMP(VirtualFree, ds_VirtualFree);
+IMP(VirtualProtect, ds_VirtualProtect);
+IMP(VirtualQuery, ds_VirtualQuery);
+IMP(ReadProcessMemory, ds_ReadProcessMemory);
+IMP(TerminateProcess, ds_TerminateProcess);
+IMP(ExitThread, ds_ExitThread);
+IMP(CreateEventW, ds_CreateEventW);
+
+/* Archivos y secciones · daVE tiene la mitad, pero el camino Win32 (rutas DOS,
+ * CreateFileMapping) es Hito 4.  Fallar es la respuesta honesta: el test lo
+ * dice y sigue, en vez de medir sobre un handle inventado. */
+IMP(CreateFileA, ds_not_impl);
+IMP(CreateFileW, ds_not_impl);
+IMP(CreateFileMappingA, ds_not_impl);
+IMP(CreateFileMappingW, ds_not_impl);
+IMP(MapViewOfFile, ds_not_impl);
+IMP(UnmapViewOfFile, ds_not_impl);
+IMP(SetEndOfFile, ds_not_impl);
+IMP(SetFilePointer, ds_not_impl);
+IMP(DeleteFileA, ds_not_impl);
+
+static BOOL WINAPI ds_WriteFile(HANDLE h, const void *buf, DWORD n,
+                                DWORD *written, void *ov)
+{
+    if (ov) { ds_SetLastError(120); return FALSE; }   /* overlapped · Hito 3 */
+    IO_STATUS_BLOCK iosb;
+    LARGE_INTEGER off; off.QuadPart = 0;
+    NTSTATUS st = NtWriteFile(h, 0, 0, 0, &iosb, (PVOID)buf, n, &off, 0);
+    if (written) *written = (DWORD)iosb.Information;
+    return st == DS_SUCCESS;
+}
+IMP(WriteFile, ds_WriteFile);

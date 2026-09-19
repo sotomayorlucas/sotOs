@@ -27,6 +27,10 @@ static dave_nt_entry_t g_tbl[] = {
     E("NtWriteVirtualMemory",      5, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtFlushVirtualMemory",      4, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtLockVirtualMemory",       4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    /* Las pidio virtual.c · declaradas para que la llamada aparezca en la
+     * cobertura en vez de perderse como «ID desconocido». */
+    E("NtGetWriteWatch",           7, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtResetWriteWatch",         3, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtUnlockVirtualMemory",     4, DAVE_NT_STUB, DAVE_HOOK_NONE),
 
     /* ── secciones ────────────────────────────────────────────────────── */

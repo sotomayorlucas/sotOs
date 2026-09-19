@@ -70,6 +70,16 @@ typedef struct {
 int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
                             uint32_t build, dave_module_info_t *out);
 
+/* El RVA del stub «no implementada» · devuelve STATUS_NOT_IMPLEMENTED y nada
+ * mas.  El cargador ata ahi toda importacion que no sepa resolver.
+ *
+ * Windows haria otra cosa: se NIEGA a arrancar el proceso si le falta una
+ * importacion.  daVE diverge a proposito, y esta dicho — un proceso que no
+ * arranca no dice NADA sobre la muestra, mientras que uno que arranca y falla
+ * en una funcion concreta dice exactamente cual falta.  La divergencia se
+ * CUENTA (n_import_stubs) para que nadie la confunda con compatibilidad. */
+uint32_t dave_module_notimpl_rva(void);
+
 /* El numero de syscall que lleva el stub de `rva`, o -1 si ahi no hay un stub
  * con la forma esperada.  Es lo que permite comprobar el modulo con su propio
  * lector en vez de con una copia de la misma aritmetica. */

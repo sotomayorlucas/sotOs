@@ -74,28 +74,42 @@ static uint32_t nt_alloc_vm(void *ctx, const uint64_t *args, uint64_t *out)
     if (c->mem.read(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
     if (c->mem.read(c->mem.user, args[3], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
 
-    uint32_t st = dave_vm_alloc(c->vm, &base, &size,
-                                DAVE_ARG_U32(args[4]), DAVE_ARG_U32(args[5]));
-    if (st != DAVE_STATUS_SUCCESS) {
-        vm_prov(c, DAVE_PRED_MAP, "NtAllocateVirtualMemory", base, st, 0);
-        return st;
-    }
-
-    /* Y AHORA EL RESPALDO · el modelo ya dice que la region existe; esto es lo
-     * que pone frames detras.  Solo para MEM_COMMIT: una reserva es espacio de
-     * direcciones y nada mas, y respaldarla seria gastar memoria por un
-     * `VirtualAlloc(MEM_RESERVE)` de un gigabyte que el programa nunca toca. */
-    if ((args[4] & DAVE_MEM_COMMIT) && c->vmback.commit) {
-        int prot = dave_vm_prot_to_page((uint32_t)args[5]);
-        if (c->vmback.commit(c->vmback.user, base, size / DAVE_VM_PAGE, prot) != 0) {
-            /* Se deshace en el MODELO tambien · dejarlo diciendo que la region
-             * existe cuando no tiene respaldo es peor que el fallo: el
-             * siguiente acceso es un VMFault sin explicacion. */
-            uint64_t fb = base, fs = 0;
-            (void)dave_vm_free(c->vm, &fb, &fs, DAVE_MEM_RELEASE);
-            return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+    /* EL MODELO Y EL VSPACE NO SABEN LO MISMO.
+     *
+     * El modelo de VADs dice que un rango esta libre porque nadie lo reservo
+     * POR ESTE CAMINO.  El vspace de verdad puede tener ahi su propia
+     * contabilidad, y entonces el respaldo falla sobre una direccion que el
+     * modelo acababa de dar por buena — el oraculo lo marca como
+     * INSUFFICIENT_RESOURCES sobre reservas perfectamente razonables
+     * (virtual.c:154).
+     *
+     * Cuando eso pasa, la region NO se devuelve al modelo: desde el punto de
+     * vista del proceso ese espacio de direcciones ESTA ocupado, aunque lo
+     * ocupe algo que el no pidio.  Dejarla marcada hace dos cosas a la vez —
+     * no vuelve a elegirse, y `VirtualQuery` deja de decir que esta libre— y
+     * se reintenta mas arriba.
+     *
+     * Con una base FIJA no hay donde reintentar y el fallo es el fallo. */
+    const uint64_t base0 = base, size0 = size;
+    uint32_t st = DAVE_STATUS_INSUFFICIENT_RESOURCES;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        base = base0; size = size0;
+        st = dave_vm_alloc(c->vm, &base, &size, args[2],
+                           DAVE_ARG_U32(args[4]), DAVE_ARG_U32(args[5]));
+        if (st != DAVE_STATUS_SUCCESS) {
+            vm_prov(c, DAVE_PRED_MAP, "NtAllocateVirtualMemory", base, st, 0);
+            return st;
         }
+        if (!(DAVE_ARG_U32(args[4]) & DAVE_MEM_COMMIT) || !c->vmback.commit)
+            break;
+        int prot = dave_vm_prot_to_page(DAVE_ARG_U32(args[5]));
+        if (c->vmback.commit(c->vmback.user, base, size / DAVE_VM_PAGE, prot) == 0)
+            break;
+        c->n_vm_backend_refused++;
+        if (base0 != 0) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+        st = DAVE_STATUS_INSUFFICIENT_RESOURCES;
     }
+    if (st != DAVE_STATUS_SUCCESS) return st;
     if (c->mem.write(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
     if (c->mem.write(c->mem.user, args[3], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
 

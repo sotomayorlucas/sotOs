@@ -177,6 +177,10 @@ typedef struct {
      * codigo que va a ejecutar.  Es la misma señal que W→X, por otro camino. */
     uint32_t n_icache_flush;
 
+    /* Veces que el respaldo real rechazo una direccion que el modelo de VADs
+     * daba por libre · mide cuanto se separan las dos contabilidades. */
+    uint32_t n_vm_backend_refused;
+
     /* ── lo que daVE DICE SER ──────────────────────────────────────────────
      *
      * Estos son los valores VERDADEROS de esta caja.  La mentira, si la hay,

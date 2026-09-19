@@ -44,8 +44,11 @@ WINE_REF="${WINE_REF:-wine-10.0}"
 # Los archivos de la suite, y en que estado esta cada uno.  KNOWN registra los
 # que todavia NO compilan con su motivo exacto · un archivo que falta sin
 # motivo escrito se lee despues como «no lo probamos» y nadie sabe si importa.
+# En modo freestanding solo entran los que enlazan hoy · los demas piden mas
+# superficie Win32 en el arnes, y esta escrito cual falta en cada caso.
 TESTS="sync virtual info file directory om error env time atom path string \
        rtlstr large_int reg pipe threadpool thread"
+[ -n "${DAVE_NTDLL_FREESTANDING:-}" ] && TESTS="sync virtual error large_int"
 KNOWN_SKIP="exception"   # ver KNOWN
 
 log() { echo "[dave-ntdll] $*"; }
@@ -85,6 +88,17 @@ mkdir -p "$OUT"
 
 winpath() { printf 'Z:%s' "$(readlink -f "$1" | tr '/' '\\')"; }
 
+# ── el modo FREESTANDING ─────────────────────────────────────────────────────
+#
+# El mismo .c, pero sin la CRT ni kernel32 del sistema: winshim.c los aporta
+# DENTRO del binario, apoyados en las mismas Nt* que se estan midiendo.  El
+# .exe resultante importa SOLO ntdll.dll — que es exactamente la superficie que
+# daVE presenta, asi que es el que puede correr SOBRE daVE.
+#
+# El otro modo (con la CRT del sistema) sigue existiendo porque es el que corre
+# en el ORACULO: en Windows real hay que usar su kernel32, no el nuestro.
+FREE="${DAVE_NTDLL_FREESTANDING:-}"
+
 cc_one() {
     # Tres `local` y no uno: bash expande TODAS las palabras de un `local`
     # antes de asignar ninguna, asi que `out="$OUT/$name.exe"` en la misma
@@ -94,19 +108,27 @@ cc_one() {
     local out="$OUT/$name.exe"
     local src="$WINE/dlls/ntdll/tests/$name.c"
     [ -f "$src" ] || { echo "sin fuente"; return 1; }
+    local extra="-luser32 -ladvapi32"
+    local free=""
+    if [ -n "$FREE" ]; then
+        free="-nostdlib -nodefaultlibs -e mainCRTStartup"
+        extra=""
+    fi
     if [ "$MODE" = native ]; then
-        "$MINGW_NATIVE" -O1 -DSTANDALONE -D__WINESRC__ \
+        "$MINGW_NATIVE" -O1 -DSTANDALONE -D__WINESRC__ $free \
             -include "$HERE/prologue.h" \
             -I "$HERE/shim-include" -I "$WINE/include" -I "$WINE/include/ddk" \
-            -o "$out" "$src" "$HERE/shim.c" -lntdll -luser32 -ladvapi32 2>&1
+            -o "$out" "$src" "$HERE/shim.c" \
+            ${FREE:+"$HERE/winshim.c"} -lntdll $extra 2>&1
     else
-        wine "$WINLIBS/bin/gcc.exe" -O1 -DSTANDALONE -D__WINESRC__ \
+        wine "$WINLIBS/bin/gcc.exe" -O1 -DSTANDALONE -D__WINESRC__ $free \
             -include "$(winpath "$HERE/prologue.h")" \
             -I "$(winpath "$HERE/shim-include")" \
             -I "$(winpath "$WINE/include")" \
             -I "$(winpath "$WINE/include/ddk")" \
             -o "$(winpath "$out")" "$(winpath "$src")" \
-            "$(winpath "$HERE/shim.c")" -lntdll -luser32 -ladvapi32 2>&1
+            "$(winpath "$HERE/shim.c")" \
+            ${FREE:+"$(winpath "$HERE/winshim.c")"} -lntdll $extra 2>&1
     fi
 }
 

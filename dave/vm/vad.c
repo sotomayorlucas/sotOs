@@ -131,8 +131,29 @@ static int range_free(const dave_vm_t *v, uint64_t base, uint64_t size)
     return 1;
 }
 
+uint32_t dave_vm_register(dave_vm_t *v, uint64_t base, uint64_t size,
+                          uint32_t protect, uint32_t type)
+{
+    if (!v || !size) return DAVE_STATUS_INVALID_PARAMETER;
+    uint64_t b = down(base, PG), e = up(base + size, PG);
+    if (b < v->lo || e > v->hi) return DAVE_STATUS_CONFLICTING_ADDRESSES;
+    if (!range_free(v, b, e - b)) return DAVE_STATUS_CONFLICTING_ADDRESSES;
+
+    dave_vm_region_t r;
+    memset(&r, 0, sizeof(r));
+    r.base = b; r.size = e - b;
+    r.alloc_base = b;
+    r.alloc_protect = protect;
+    r.state = DAVE_MEM_COMMIT;
+    r.protect = protect;
+    r.type = type;
+    if (!insert_at(v, slot_for(v, b), &r)) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+    coalesce(v);
+    return DAVE_STATUS_SUCCESS;
+}
+
 uint32_t dave_vm_alloc(dave_vm_t *v, uint64_t *base, uint64_t *size,
-                       uint32_t type, uint32_t protect)
+                       uint64_t zero_bits, uint32_t type, uint32_t protect)
 {
     if (!v || !base || !size) return DAVE_STATUS_INVALID_PARAMETER;
     if (*size == 0) return DAVE_STATUS_INVALID_PARAMETER;
@@ -156,11 +177,29 @@ uint32_t dave_vm_alloc(dave_vm_t *v, uint64_t *base, uint64_t *size,
             /* Sin base pedida · se busca un hueco.  Se avanza en granularidad
              * para que dos reservas seguidas no compartan bloque de 64 KiB. */
             uint64_t want = up(sz, GRAN);
-            uint64_t at = v->bump;
-            while (at + want <= v->hi && !range_free(v, at, want)) at += GRAN;
-            if (at + want > v->hi) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+
+            /* El techo que impone zero_bits · la direccion tiene que entrar en
+             * (32 - zero_bits) bits.  Con 21 o mas no queda nada por debajo de
+             * una pagina, y ahi NT devuelve NO_MEMORY — que es lo que el
+             * oraculo acepta. */
+            uint64_t ceiling = v->hi;
+            if (zero_bits) {
+                if (zero_bits >= 32) return DAVE_STATUS_NO_MEMORY;
+                uint64_t lim = 1ull << (32 - zero_bits);
+                if (lim <= PG) return DAVE_STATUS_NO_MEMORY;
+                if (lim < ceiling) ceiling = lim;
+            }
+
+            /* La busqueda arranca del BUMP salvo que el techo lo deje fuera ·
+             * una peticion con zero_bits no puede heredar el bump de una sin
+             * el, o siempre fallaria despues de la primera reserva alta. */
+            uint64_t at = (v->bump < ceiling) ? v->bump : v->lo;
+            while (at + want <= ceiling && !range_free(v, at, want)) at += GRAN;
+            if (at + want > ceiling)
+                return zero_bits ? DAVE_STATUS_NO_MEMORY
+                                 : DAVE_STATUS_INSUFFICIENT_RESOURCES;
             b = at;
-            v->bump = at + want;
+            if (!zero_bits) v->bump = at + want;
         } else {
             if (b < v->lo || b + sz > v->hi)
                 return DAVE_STATUS_CONFLICTING_ADDRESSES;

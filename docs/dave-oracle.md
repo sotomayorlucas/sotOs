@@ -213,3 +213,59 @@ angosto que 64 bits se estrecha al leerlo (`DAVE_ARG_BOOL` / `_U32` / `_I32`).
 
 El segundo no es un defecto del Executive: es una limitación del andamio, y se
 levanta cuando `NtCreateThreadEx` exista (Hito 2).
+
+---
+
+## virtual.c · la segunda medición
+
+`virtual.c` (1780 aserciones sobre exactamente lo que daVE implementó) corre
+también sobre seL4.
+
+| corrida | `sync.c` | `virtual.c` |
+|---|---|---|
+| primera | 60 | — |
+| tras O1–O4 | 25 | 44 |
+| tras O5 (ZeroBits) | 25 | 39 |
+| tras O7 (reintento) | 25 | **21** |
+
+### Tres hallazgos más
+
+**O5 · `ZeroBits` se ignoraba.** El segundo argumento de
+`NtAllocateVirtualMemory` restringe dónde puede caer una dirección elegida por
+el sistema. daVE lo ignoraba por completo. La semántica la afirma el propio
+oráculo sin ambigüedad:
+
+```c
+ok(((UINT_PTR)addr2 >> (32 - zero_bits)) == 0, ...)   /* virtual.c:139 */
+```
+
+No falla: le devuelve una dirección **alta** a un programa que pidió una baja
+—típicamente por compatibilidad de 32 bits— y el error aparece cuando ese
+programa trunca el puntero. Veinte aserciones seguidas lo marcaban.
+
+**O6 · `VirtualQuery` sobre la propia imagen decía `MEM_FREE`.** El modelo de
+VADs sólo conocía lo que había pedido `NtAllocateVirtualMemory`; la imagen,
+ntdll, la pila y el PEB no estaban en él. No hay proceso real donde eso pase,
+así que era una huella enorme — y además una reserva automática podía elegir
+una dirección ya ocupada. Ahora el cargador registra todo lo que mapea.
+
+**O7 · el modelo y el vspace no sabían lo mismo.** El modelo daba un rango por
+libre porque nadie lo había reservado *por ese camino*; el vspace real tenía
+ahí su propia contabilidad y el respaldo fallaba sobre una dirección que el
+modelo acababa de aprobar. Cuando eso pasa, la región **no** se devuelve al
+modelo —desde el punto de vista del proceso ese espacio *está* ocupado, aunque
+lo ocupe algo que él no pidió— y se reintenta más arriba. Dieciocho aserciones.
+
+### Una divergencia deliberada, y contada
+
+Windows se **niega a arrancar** un proceso al que le falta una importación.
+daVE ata esas entradas a un stub que devuelve `STATUS_NOT_IMPLEMENTED`:
+
+```
+[dave] IAT · 22 resueltas · 3 atadas al stub NOT_IMPLEMENTED
+```
+
+Un proceso que no arranca no dice **nada** sobre la muestra; uno que arranca y
+falla en una función concreta dice exactamente cuál falta. La divergencia se
+cuenta para que nadie la confunda con compatibilidad, y el stub lleva un nombre
+que ningún ntdll real exporta (`DaveNotImplemented`) justo para que se note.

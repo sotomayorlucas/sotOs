@@ -75,6 +75,7 @@
 #define DAVE_STATUS_INVALID_PAGE_PROTECTION 0xC0000045u
 #define DAVE_STATUS_FREE_VM_NOT_AT_BASE     0xC000009Fu
 #define DAVE_STATUS_MEMORY_NOT_ALLOCATED    0xC00000A0u
+#define DAVE_STATUS_NO_MEMORY               0xC0000017u
 
 #define DAVE_VM_PAGE        0x1000u
 /* La granularidad de reserva de NT · SYSTEM_INFO.dwAllocationGranularity.
@@ -128,9 +129,31 @@ int dave_vm_prot_valid(uint32_t protect);
 int dave_vm_prot_to_page(uint32_t protect);
 
 /* NtAllocateVirtualMemory.  `*base` 0 = que elija el sistema.  `*base` y
- * `*size` se devuelven redondeados como los redondea NT. */
+ * `*size` se devuelven redondeados como los redondea NT.
+ *
+ * `zero_bits` restringe DONDE puede caer una direccion elegida por el sistema:
+ * la direccion tiene que entrar en (32 - zero_bits) bits.  La semantica sale
+ * del propio oraculo, que la afirma sin ambiguedad:
+ *
+ *     ok(((UINT_PTR)addr >> (32 - zero_bits)) == 0, ...)   virtual.c:139
+ *
+ * Ignorarlo no falla: devuelve una direccion ALTA a un programa que pidio una
+ * baja —tipicamente por compatibilidad de 32 bits— y el error aparece cuando
+ * ese programa trunca el puntero.  Si no hay hueco que cumpla, NT devuelve
+ * STATUS_NO_MEMORY, y el test lo acepta como respuesta valida. */
 uint32_t dave_vm_alloc(dave_vm_t *v, uint64_t *base, uint64_t *size,
-                       uint32_t alloc_type, uint32_t protect);
+                       uint64_t zero_bits, uint32_t alloc_type,
+                       uint32_t protect);
+
+/* Registra una region que YA esta mapeada por fuera del modelo · la imagen,
+ * ntdll, la pila, el PEB.
+ *
+ * Sin esto el modelo solo conoce lo que pidio NtAllocateVirtualMemory, asi que
+ * `VirtualQuery` sobre la propia imagen del proceso devuelve MEM_FREE — una
+ * huella enorme, porque no hay proceso real donde eso pase — y ademas una
+ * reserva del sistema puede elegir una direccion que ya esta ocupada. */
+uint32_t dave_vm_register(dave_vm_t *v, uint64_t base, uint64_t size,
+                          uint32_t protect, uint32_t type);
 
 /* NtFreeVirtualMemory.  Con MEM_RELEASE, `*base` tiene que ser la base EXACTA
  * de la reserva y `*size` 0 · NT lo exige, y aceptar otra cosa dejaria media

@@ -6,6 +6,9 @@
 #include "../nt_syscalls.h"
 #include <string.h>
 
+static uint32_t g_notimpl_rva;
+uint32_t dave_module_notimpl_rva(void) { return g_notimpl_rva; }
+
 static void w16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void w32(uint8_t *p, uint32_t v)
 { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
@@ -123,9 +126,18 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
         0x01,0xC0, 0x66,0x89,0x01, 0x83,0xC0,0x02, 0x66,0x89,0x41,0x02,
         0xC3
     };
+    /* El stub de «no implementada» · b8 02 00 00 c0 · c3
+     *   mov eax, 0xC0000002   (STATUS_NOT_IMPLEMENTED)
+     *   ret
+     * Es la unica exportacion que NO corresponde a una funcion de Windows: es
+     * el destino de las importaciones que el cargador no sabe resolver.  Lleva
+     * un nombre que ningun ntdll real exporta, justo para que se note. */
+    static const uint8_t NOT_IMPL[] = { 0xB8, 0x02, 0x00, 0x00, 0xC0, 0xC3 };
+
     static const struct { const char *name; const uint8_t *code; uint32_t len; }
     NATIVE[] = {
         { "RtlInitUnicodeString", RTL_INIT_US, (uint32_t)sizeof(RTL_INIT_US) },
+        { "DaveNotImplemented",   NOT_IMPL,    (uint32_t)sizeof(NOT_IMPL) },
     };
     const uint32_t n_native = (uint32_t)(sizeof(NATIVE) / sizeof(NATIVE[0]));
 
@@ -249,6 +261,7 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     w32(sec + 20, ed);
     w32(sec + 36, 0x40000040);      /* INITIALIZED_DATA | READ */
 
+    g_notimpl_rva = nat_off[n_native - 1];
     if (out) {
         out->n_exported = total;
         out->n_stubs = n;

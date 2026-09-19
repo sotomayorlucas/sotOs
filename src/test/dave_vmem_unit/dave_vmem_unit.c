@@ -356,6 +356,58 @@ int main(void)
         chk(VM.n == 0, "y el modelo de memoria no se toco");
     }
 
+    grp("7b · ZeroBits · la direccion tiene que entrar donde el programa pidio");
+    {
+        /* Semantica tomada del oraculo (virtual.c:139):
+         *     ok(((UINT_PTR)addr >> (32 - zero_bits)) == 0, ...) */
+        reset();
+        for (uint64_t zb = 1; zb <= 8; ++zb) {
+            uint64_t b = 0, sz = 0x1000;
+            uint32_t st = dave_vm_alloc(&VM, &b, &sz, zb,
+                                        DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW);
+            if (st == DAVE_STATUS_NO_MEMORY) continue;   /* respuesta valida */
+            chk(st == 0, "reserva con zero_bits");
+            chk((b >> (32 - zb)) == 0,
+                "y la direccion entra en (32 - zero_bits) bits");
+        }
+        uint64_t b = 0, sz = 0x1000;
+        chk(dave_vm_alloc(&VM, &b, &sz, 21, DAVE_MEM_RESERVE, RW)
+                == DAVE_STATUS_NO_MEMORY,
+            "con 21 bits en cero no queda nada · NO_MEMORY, no una direccion "
+            "que no cumple");
+        chk(dave_vm_check(&VM), "particion intacta");
+    }
+
+    grp("7c · lo que ya esta mapeado por fuera SE REGISTRA");
+    {
+        /* Sin esto, VirtualQuery sobre la propia imagen del proceso devuelve
+         * MEM_FREE · no hay proceso real donde eso pase, asi que es una huella
+         * enorme.  Y ademas una reserva del sistema podria elegir una
+         * direccion que ya esta ocupada. */
+        reset();
+        /* Dentro del rango que administra ESTE modelo (VLO..VHI) · registrar
+         * fuera de el es CONFLICTING_ADDRESSES, que se prueba aparte. */
+        uint64_t IMG = 0x40000000ull;
+        chk(dave_vm_register(&VM, IMG, 0x3000, RX, DAVE_MEM_IMAGE) == 0,
+            "se registra la imagen");
+        chk(dave_vm_check(&VM), "particion intacta");
+        dave_vm_query_t q;
+        chk(dave_vm_query(&VM, IMG + 0x100, &q) == 0, "se consulta");
+        chk(q.state == DAVE_MEM_COMMIT, "y sale COMPROMETIDA, no libre");
+        chk(q.type == DAVE_MEM_IMAGE, "y de tipo IMAGE");
+        chk(q.alloc_base == IMG, "con la AllocationBase correcta");
+        chk(dave_vm_register(&VM, IMG + 0x1000, 0x1000, RW, DAVE_MEM_PRIVATE)
+                == DAVE_STATUS_CONFLICTING_ADDRESSES,
+            "y registrar encima de algo ya registrado choca");
+        /* Y una reserva automatica NO puede caer ahi. */
+        for (int i = 0; i < 8; ++i) {
+            uint64_t b = 0, sz = 0x10000;
+            if (dave_vm_alloc(&VM, &b, &sz, 0, DAVE_MEM_RESERVE, RW) != 0) break;
+            chk(!(b < IMG + 0x3000 && IMG < b + sz),
+                "ninguna reserva automatica pisa la imagen registrada");
+        }
+    }
+
     grp("8 · el invariante tiene dientes");
     {
         reset();

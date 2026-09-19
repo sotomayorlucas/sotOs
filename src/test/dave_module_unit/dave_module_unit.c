@@ -102,7 +102,12 @@ int main(void)
             if (s < 0) {
                 /* No es un stub · tiene que ser una de las nativas, y NO una
                  * Nt* que se quedo sin numero por el camino. */
-                if (strncmp(E[i].name, "Rtl", 3) != 0) bad++;
+                /* Las nativas son las que NO son syscalls: las Rtl* y el stub
+                 * de «no implementada», que es la unica exportacion que no
+                 * corresponde a ninguna funcion de Windows — y lleva un nombre
+                 * que ningun ntdll real exporta, justo para que se note. */
+                if (strncmp(E[i].name, "Rtl", 3) != 0 &&
+                    strcmp(E[i].name, "DaveNotImplemented") != 0) bad++;
                 native++;
                 continue;
             }
@@ -179,7 +184,12 @@ int main(void)
          * estaria exportando un RVA que no es el del codigo. */
         chk(r != 0 && MOD[r] == 0x31 && MOD[r + 1] == 0xC0,
             "empieza donde tiene que empezar");
-        chk(INFO.n_native == 1, "hay exactamente una nativa por ahora");
+        chk(INFO.n_native == 2, "dos nativas · RtlInitUnicodeString y el stub");
+        uint32_t ni = getproc("DaveNotImplemented");
+        chk(ni != 0 && ni == dave_module_notimpl_rva(),
+            "el stub de «no implementada» se exporta y el cargador lo encuentra");
+        chk(ni != 0 && MOD[ni] == 0xB8 && MOD[ni + 4] == 0xC0 && MOD[ni + 5] == 0xC3,
+            "y devuelve STATUS_NOT_IMPLEMENTED · `mov eax,0xC0000002 · ret`");
     }
 
     grp("6 · el relleno de los stubs PARA la ejecucion");

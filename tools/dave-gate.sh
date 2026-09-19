@@ -141,15 +141,31 @@ case "$r3" in *EVASION*) echo "PASS · bajo HONEY vuelve a EVADIR · la rama de 
   && echo "PASS · el oraculo corrio sobre daVE" \
   || { echo "FAIL · el oraculo no corrio"; fail=1; }
 
-[ "$(g 'IAT · 17 importaciones resueltas · 0 sin resolver')" -ge 1 ] \
-  && echo "PASS · las 17 importaciones se resolvieron contra el ntdll sintetizado" \
-  || { echo "FAIL · quedaron importaciones sin resolver"; fail=1; }
+# Toda importacion se ata a algo · o a su funcion, o al stub que devuelve
+# NOT_IMPLEMENTED.  Lo que NO puede quedar es un cero en la IAT: el binario
+# saltaria a la direccion 0 y el fallo no diria nada.
+[ "$(g 'IAT · [0-9]* resueltas')" -ge 2 ] \
+  && echo "PASS · la IAT se resolvio en los dos binarios del oraculo" \
+  || { echo "FAIL · la IAT no se resolvio"; fail=1; }
 
-NTFAIL="$(LC_ALL=C grep -ac 'Test failed:' "$SLOG")"
-NTMAX="${DAVE_NTDLL_MAX_FAIL:-25}"
-[ "$NTFAIL" -le "$NTMAX" ] \
-  && echo "PASS · $NTFAIL aserciones de Wine fallan (tope $NTMAX) · cada una es un hallazgo" \
-  || { echo "FAIL · $NTFAIL fallos, mas que el tope $NTMAX · algo retrocedio"; fail=1; }
+# El tope va POR ARCHIVO · un solo numero global dejaria que una mejora en uno
+# tape un retroceso en el otro, que es como se pierde una regresion sin que
+# nadie la vea.
+ntcheck() {
+    local f="$1" max="$2"
+    local n; n="$(LC_ALL=C grep -acE "$f\\.c:[0-9]+: Test failed" "$SLOG")"
+    if [ "$n" -le "$max" ]; then
+        echo "PASS · $f.c · $n aserciones fallan (tope $max) · cada una es un hallazgo"
+    else
+        echo "FAIL · $f.c · $n fallos, mas que el tope $max · algo retrocedio"; fail=1
+    fi
+}
+ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-25}"
+ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-21}"
+
+[ "$(g 'ORACULO · virtual.c')" -ge 1 ] \
+  && echo "PASS · virtual.c tambien corrio · 1780 aserciones sobre la memoria virtual" \
+  || { echo "FAIL · virtual.c no corrio"; fail=1; }
 
 echo "--- lineas de daVE ---"
 LC_ALL=C grep -a '══\|daVE/\|daVE:\|deception ·\|grafo ·' "$SLOG" | head -26

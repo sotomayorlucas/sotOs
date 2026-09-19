@@ -1525,6 +1525,11 @@ static void orch_handle_dave(void)
     } else {
         printf("[dave] 'ntdll_sync.exe' no esta en el binstore · sin oraculo\n");
     }
+    if (spawn_load_elf("ntdll_virtual.exe", &nt, &ntsz, &ntsrc) == 0) {
+        printf("[dave] ntdll_virtual.exe via %s · %lu bytes\n", ntsrc, ntsz);
+        dave_run("ntdll_virtual.exe", nt, ntsz, 0,
+                 "ORACULO · virtual.c · memoria virtual");
+    }
 
     printf("[dave] handler DONE alive=%d\n", sotbox_alive_count());
 }
