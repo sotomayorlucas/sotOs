@@ -10,8 +10,25 @@
  * ENTERA comparando con y sin politica.
  */
 #include "../../../dave/deception/policy.h"
+#include "../../../dave/nt/io.h"
 #include <stdio.h>
 #include <string.h>
+
+/* Memoria simulada de la caja · los funtores escriben AHI, que es donde la
+ * Nt* dejo su respuesta y donde el binario la lee. */
+#define GBASE 0x50000u
+#define GSIZE 512u
+#define BUF   ((uint64_t)GBASE + 0x40)
+static uint8_t gm[GSIZE];
+static int gw(void *u, uint64_t a, const void *s, size_t n)
+{ (void)u; if (a < GBASE || a + n > GBASE + GSIZE) return -1;
+  memcpy(gm + (a - GBASE), s, n); return 0; }
+static int gr(void *u, uint64_t a, void *d, size_t n)
+{ (void)u; if (a < GBASE || a + n > GBASE + GSIZE) return -1;
+  memcpy(d, gm + (a - GBASE), n); return 0; }
+static uint64_t g64(uint64_t a){ uint64_t v; memcpy(&v, gm + (a-GBASE), 8); return v; }
+static uint32_t g32(uint64_t a){ uint32_t v; memcpy(&v, gm + (a-GBASE), 4); return v; }
+static dave_io_ctx_t BOX;
 
 static int fails = 0, groups = 0;
 static void grp(const char *g) { groups++; printf("  %s\n", g); }
@@ -37,6 +54,9 @@ static uint32_t f_b(void *u, const dave_deception_ctx_t *c, uint32_t st, uint64_
 
 int main(void)
 {
+    memset(&BOX, 0, sizeof(BOX));
+    BOX.mem.write = gw; BOX.mem.read = gr;
+
     printf("dave_policy_unit\n");
     dave_policy_t P;
 
@@ -117,30 +137,80 @@ int main(void)
         dave_policy_clean_sandbox(&C);
         const dave_nt_entry_t *q = dave_nt_by_name("NtQueryInformationProcess");
         chk(q != NULL && q->hook == DAVE_HOOK_PROCINFO, "la Nt* esta y es PROCINFO");
-        struct { uint64_t cls; uint64_t want; const char *w; } cases[] = {
-            { DAVE_PROCESS_DEBUG_PORT,           0, "DebugPort = 0" },
-            { DAVE_PROCESS_DEBUG_OBJECT_HANDLE,  0, "DebugObjectHandle = 0" },
-            { DAVE_PROCESS_DEBUG_FLAGS,          1, "DebugFlags = 1 (invertido · 1 = sin depurador)" },
-        };
-        for (size_t i = 0; i < 3; ++i) {
-            uint64_t args[5] = { 0, cases[i].cls, 0, 0, 0 };
-            uint64_t out = 0xFFFFu;
-            dave_deception_ctx_t c = { DAVE_HOOK_PROCINFO, q->id, q->name, args, q->argc };
+        /* La respuesta de NtQueryInformationProcess va en un BUFFER del
+         * cliente, no en el valor de retorno.  Un funtor que solo tocara `out`
+         * no cambiaria nada de lo que el binario lee — y eso es exactamente
+         * lo que esta version arregla, asi que el test tiene que mirar el
+         * buffer o no prueba nada. */
+        memset(gm, 0xAA, sizeof(gm));   /* veneno · un campo sin tocar se nota */
+        {
+            uint64_t args[5] = { 0, DAVE_PROCESS_DEBUG_PORT, BUF, 8, 0 };
+            uint64_t out = 0;
+            dave_deception_ctx_t c = { DAVE_HOOK_PROCINFO, q->id, q->name,
+                                       args, q->argc, &BOX };
             uint32_t st = dave_policy_apply(&C, &c, DAVE_NT_STATUS_NOT_IMPLEMENTED, &out);
-            chk(st == DAVE_NT_STATUS_SUCCESS, "contesta con exito");
-            chk(out == cases[i].want, cases[i].w);
+            chk(st == DAVE_NT_STATUS_SUCCESS, "DebugPort contesta con exito");
+            chk(g64(BUF) == 0, "y el BUFFER dice 0 · sin puerto de depuracion");
+        }
+        {
+            uint64_t args[5] = { 0, DAVE_PROCESS_DEBUG_OBJECT_HANDLE, BUF, 8, 0 };
+            uint64_t out = 0;
+            dave_deception_ctx_t c = { DAVE_HOOK_PROCINFO, q->id, q->name,
+                                       args, q->argc, &BOX };
+            uint32_t st = dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+            chk(st == DAVE_STATUS_PORT_NOT_SET,
+                "DebugObjectHandle devuelve PORT_NOT_SET · el malware mira el "
+                "NTSTATUS, no el valor, asi que exito con handle 0 seria el tell");
+        }
+        {
+            uint64_t args[5] = { 0, DAVE_PROCESS_DEBUG_FLAGS, BUF, 4, 0 };
+            uint64_t out = 0;
+            dave_deception_ctx_t c = { DAVE_HOOK_PROCINFO, q->id, q->name,
+                                       args, q->argc, &BOX };
+            uint32_t st = dave_policy_apply(&C, &c, DAVE_NT_STATUS_NOT_IMPLEMENTED, &out);
+            chk(st == DAVE_NT_STATUS_SUCCESS, "DebugFlags contesta con exito");
+            chk(g32(BUF) == 1,
+                "y el buffer dice 1 · invertido respecto de los otros dos: "
+                "aqui 1 = sin depurador");
         }
         /* Y una clase que NO es de depuracion tiene que pasar intacta · un
          * binario que pide su nombre de imagen y recibe cero sabe tanto como
          * uno que detecta el depurador. */
         {
-            uint64_t args[5] = { 0, 27 /*ProcessImageFileName*/, 0, 0, 0 };
+            memset(gm, 0xAA, sizeof(gm));
+            uint64_t args[5] = { 0, 27 /*ProcessImageFileName*/, BUF, 8, 0 };
             uint64_t out = 0xBEEFu;
-            dave_deception_ctx_t c = { DAVE_HOOK_PROCINFO, q->id, q->name, args, q->argc };
+            dave_deception_ctx_t c = { DAVE_HOOK_PROCINFO, q->id, q->name,
+                                       args, q->argc, &BOX };
             uint32_t st = dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
-            chk(out == 0xBEEFu, "una clase que no es de depuracion pasa INTACTA");
+            chk(g64(BUF) == 0xAAAAAAAAAAAAAAAAull,
+                "una clase que no es de depuracion pasa INTACTA · el buffer "
+                "conserva el veneno");
+            chk(out == 0xBEEFu, "y el valor de retorno tampoco se toca");
             chk(st == DAVE_NT_STATUS_SUCCESS, "y con su status");
         }
+    }
+    {
+        /* La otra mitad de la politica · cuantos nucleos DICE tener la maquina.
+         * «Menos de dos» es de las comprobaciones anti-sandbox mas baratas. */
+        dave_policy_t C, H;
+        dave_policy_clean_sandbox(&C);
+        dave_policy_honey(&H);
+        const dave_nt_entry_t *q = dave_nt_by_name("NtQuerySystemInformation");
+        chk(q && q->hook == DAVE_HOOK_SYSINFO, "NtQuerySystemInformation es SYSINFO");
+        uint64_t args[4] = { 0 /*SystemBasicInformation*/, BUF, 64, 0 };
+        uint64_t out = 0;
+        memset(gm, 0, sizeof(gm));
+        gm[(BUF - GBASE) + 56] = 2;      /* la VERDAD de esta caja */
+        dave_deception_ctx_t c = { DAVE_HOOK_SYSINFO, q->id, q->name,
+                                   args, q->argc, &BOX };
+        dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        chk(gm[(BUF - GBASE) + 56] == 8,
+            "la politica limpia muestra un escritorio normal · 8 nucleos");
+        gm[(BUF - GBASE) + 56] = 2;
+        dave_policy_apply(&H, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        chk(gm[(BUF - GBASE) + 56] == 1,
+            "y la honey, la VM de un analista · 1 nucleo");
     }
 
     grp("7 · HONEY · el reflejo exacto · y el grafo puede ver la diferencia");
@@ -148,11 +218,13 @@ int main(void)
         dave_policy_t H;
         dave_policy_honey(&H);
         const dave_nt_entry_t *q = dave_nt_by_name("NtQueryInformationProcess");
-        uint64_t args[5] = { 0, DAVE_PROCESS_DEBUG_PORT, 0, 0, 0 };
+        memset(gm, 0, sizeof(gm));
+        uint64_t args[5] = { 0, DAVE_PROCESS_DEBUG_PORT, BUF, 8, 0 };
         uint64_t out = 0;
-        dave_deception_ctx_t c = { DAVE_HOOK_PROCINFO, q->id, q->name, args, q->argc };
+        dave_deception_ctx_t c = { DAVE_HOOK_PROCINFO, q->id, q->name,
+                                   args, q->argc, &BOX };
         (void)dave_policy_apply(&H, &c, DAVE_NT_STATUS_SUCCESS, &out);
-        chk(out != 0, "bajo honey el binario VE un depurador");
+        chk(g64(BUF) != 0, "bajo honey el binario VE un depurador en el buffer");
         chk(H.mutated[DAVE_HOOK_PROCINFO] == 1, "y la mentira quedo registrada");
     }
 
@@ -161,7 +233,7 @@ int main(void)
         dave_policy_t C;
         dave_policy_clean_sandbox(&C);
         const dave_nt_entry_t *q = dave_nt_by_name("NtQueryPerformanceCounter");
-        dave_deception_ctx_t c = { DAVE_HOOK_TIMING, q->id, q->name, NULL, q->argc };
+        dave_deception_ctx_t c = { DAVE_HOOK_TIMING, q->id, q->name, NULL, q->argc, &BOX };
         uint64_t prev = 0; int mono = 1, same = 0;
         for (int i = 0; i < 64; ++i) {
             uint64_t out = 0;
@@ -181,16 +253,23 @@ int main(void)
         const dave_nt_entry_t *q = dave_nt_by_name("NtQueryInformationProcess");
         chk(dave_nt_register(q->id, fake_query) == 1, "registra una implementacion");
         dave_policy_install(&C);
-        uint64_t args[5] = { 0, DAVE_PROCESS_DEBUG_PORT, 0, 0, 0 };
+        /* El despachador pasa SU ctx al hook · es lo que deja al funtor
+         * reescribir el buffer donde la implementacion dejo la respuesta. */
+        memset(gm, 0, sizeof(gm));
+        { uint64_t real = 0xDEADBEEFull; memcpy(gm + (BUF - GBASE), &real, 8); }
+        uint64_t args[5] = { 0, DAVE_PROCESS_DEBUG_PORT, BUF, 8, 0 };
         uint64_t out = 0;
-        uint32_t st = dave_nt_dispatch(NULL, q->id, args, &out);
+        uint32_t st = dave_nt_dispatch(&BOX, q->id, args, &out);
         chk(st == DAVE_NT_STATUS_SUCCESS, "despacha con exito");
-        chk(out == 0, "la politica piso el 0xBEEF de la implementacion");
+        chk(g64(BUF) == 0,
+            "la politica piso en el BUFFER lo que la implementacion escribio");
         /* Sin politica, la misma llamada devuelve lo de la implementacion. */
         dave_policy_install(NULL);
         out = 0;
-        (void)dave_nt_dispatch(NULL, q->id, args, &out);
+        { uint64_t real = 0xDEADBEEFull; memcpy(gm + (BUF - GBASE), &real, 8); }
+        (void)dave_nt_dispatch(&BOX, q->id, args, &out);
         chk(out == 0xBEEFu, "sin politica, pasa el resultado real · F_0 otra vez");
+        chk(g64(BUF) == 0xDEADBEEFull, "y el buffer queda intacto");
         dave_nt_register(q->id, NULL);
     }
 

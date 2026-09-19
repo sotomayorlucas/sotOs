@@ -160,7 +160,13 @@ typedef uint32_t (*dave_nt_handler_t)(void *ctx, const uint64_t *args,
 /* El hook F_n · recibe el resultado y puede transformarlo.  F_0 es identidad y
  * es lo que hay por defecto: la cadena existe desde el dia uno aunque no mienta
  * todavia, porque agregarla despues obliga a tocar cada Nt*. */
-typedef uint32_t (*dave_nt_hook_t)(void *policy, dave_hook_cat_t cat,
+/* `call_ctx` es el MISMO ctx que recibio la Nt* · sin el, un funtor solo puede
+ * transformar el valor de retorno, y casi ninguna Nt* de consulta devuelve su
+ * respuesta por ahi: la escriben en un buffer del cliente.  Un hook que
+ * transforma algo que el binario no lee es un no-op silencioso, que es
+ * exactamente el defecto que esta capa existe para no tener. */
+typedef uint32_t (*dave_nt_hook_t)(void *policy, void *call_ctx,
+                                   dave_hook_cat_t cat,
                                    uint16_t id, uint32_t status,
                                    const uint64_t *args, uint64_t *out);
 

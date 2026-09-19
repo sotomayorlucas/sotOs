@@ -59,6 +59,8 @@ _Static_assert(sizeof(dave_io_status_block_t) == 16,
 #define DAVE_STATUS_ACCESS_VIOLATION     0xC0000005u
 #define DAVE_STATUS_INFO_LENGTH_MISMATCH 0xC0000004u
 #define DAVE_STATUS_PARTIAL_COPY         0x8000000Du
+#define DAVE_STATUS_INVALID_INFO_CLASS   0xC0000003u
+#define DAVE_STATUS_PORT_NOT_SET         0xC0000353u
 #define DAVE_STATUS_OBJECT_TYPE_MISMATCH 0xC0000024u
 #define DAVE_STATUS_NOT_IMPLEMENTED      0xC0000002u
 
@@ -132,6 +134,30 @@ typedef struct {
     /* NtFlushInstructionCache · un binario que la invoca acaba de escribir
      * codigo que va a ejecutar.  Es la misma señal que W→X, por otro camino. */
     uint32_t n_icache_flush;
+
+    /* ── lo que daVE DICE SER ──────────────────────────────────────────────
+     *
+     * Estos son los valores VERDADEROS de esta caja.  La mentira, si la hay,
+     * la aplica el hook F_n sobre el resultado — no se escribe aqui.  Tenerlos
+     * en el contexto y no en globales es lo que permite que dos cajas mientan
+     * distinto sin que una pise a la otra, que es la forma que
+     * truth_get_machine(st, ...) tomo en lucAs. */
+    uint64_t peb_base, teb_base;
+    uint64_t debug_port;       /* 0 · daVE no es un depurador de NT */
+    uint64_t debug_object;     /* 0 · sin objeto de depuracion */
+    uint32_t debug_flags;      /* bit 0 = NO heredar el depurador */
+    uint32_t n_processors;
+    uint64_t boot_time_100ns, uptime_100ns;
+    uint64_t qpc, qpc_step, qpc_freq;
+
+    /* Clases de informacion que se pidieron y daVE no modela · se dicen con
+     * INVALID_INFO_CLASS y se cuentan.  Devolver ceros con pinta de dato seria
+     * el stub silencioso mas caro de todos: el binario tomaria decisiones
+     * sobre una maquina que no existe. */
+    uint32_t n_info_unmodeled;
+    /* ThreadHideFromDebugger · pedirlo ES la señal, aunque no haya nada que
+     * ocultar. */
+    uint32_t n_hide_from_debugger;
 } dave_io_ctx_t;
 
 /* Registra las implementaciones en la tabla Nt*.  Devuelve cuantas registro.
@@ -150,6 +176,10 @@ int dave_sync_register(void);
 
 /* Registra las Nt* de memoria virtual · dave/nt/vmem.c. */
 int dave_vmem_register(void);
+
+/* Registra las Nt*Query*Information · dave/nt/info.c.  Es la superficie que
+ * la cadena de deception del Hito 5 transforma. */
+int dave_info_register(void);
 
 /* Abre un handle a la consola con `access`.  Es lo que el cargador hace antes
  * de darle el control al binario, en lugar del NtCreateFile sobre

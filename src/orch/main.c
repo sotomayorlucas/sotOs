@@ -1422,6 +1422,28 @@ static void orch_handle_toolsfs(void)
  * la tecnica que usa el malware para saltear los hooks de userland, y el goal
  * la pide explicitamente.  Ver tools/dave-make-hello-pe.py. */
 static lucas_state_t s_dave_st;
+
+/* Una corrida de daVE · carga el PE con la politica pedida y corre el bucle
+ * hasta que la caja sale.  Sale aparte porque el Hito 5 corre EL MISMO binario
+ * tres veces con tres politicas, y tener el spawn copiado tres veces seria el
+ * defecto de siempre: tres sitios donde arreglar lo mismo. */
+static void dave_run(const char *what, const void *pe, unsigned long sz,
+                     int policy, const char *label)
+{
+    extern void dave_box_set_policy_next(int);
+    extern const char *dave_box_policy_name(int);
+    printf("[dave] ══ %s ══ (%s · %s)\n", label, what, dave_box_policy_name(policy));
+    dave_box_set_policy_next(policy);
+    memset(&s_dave_st, 0, sizeof(s_dave_st));
+    const char *const argv[] = { what, NULL };
+    int rc = sotbox_spawn_into(&s_dave_st, pe, sz, argv,
+                               /*tier=*/0, /*pledge=*/0, /*trusted=*/true);
+    if (rc != 0) { printf("[dave] spawn rc=%d · ABORT\n", rc); return; }
+    g_validate_used[0] = true;
+    orch_fault_loop(orch_get_fault_ep());
+    g_validate_used[0] = false;
+}
+
 static void orch_handle_dave(void)
 {
     printf("[dave] handler START\n");
@@ -1435,14 +1457,27 @@ static void orch_handle_dave(void)
     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
 
     if (g_validate_used[0]) { printf("[dave] pool slot 0 ocupado · ABORT\n"); return; }
-    memset(&s_dave_st, 0, sizeof(s_dave_st));
-    static const char *const DAVE_ARGV[] = { "hello_syscall.exe", NULL };
-    int rc = sotbox_spawn_into(&s_dave_st, pe, sz, DAVE_ARGV,
-                               /*tier=*/0, /*pledge=*/0, /*trusted=*/true);
-    if (rc != 0) { printf("[dave] spawn rc=%d · ABORT\n", rc); return; }
-    g_validate_used[0] = true;
-    orch_fault_loop(orch_get_fault_ep());
-    g_validate_used[0] = false;
+    dave_run("hello_syscall.exe", pe, sz, 0, "Hito 1a · el .exe imprime");
+
+    /* ── HITO 5 · la misma muestra evasiva bajo tres realidades ───────────
+     *
+     * antivm.exe hace las tres comprobaciones de verdad —esconderse del
+     * depurador, preguntar por el puerto de depuracion, contar nucleos— y
+     * elige rama.  Lo que cambia entre las tres corridas NO es el binario:
+     * es lo que daVE le contesta.
+     *
+     * La primera corre SIN politica, y ahi la caja dice la verdad: un nucleo.
+     * Que el binario acierte y tome la rama de evasion es el punto — es lo
+     * que hace que la politica limpia signifique algo. */
+    const void *av = NULL; unsigned long avsz = 0; const char *avsrc = "?";
+    if (spawn_load_elf("antivm.exe", &av, &avsz, &avsrc) == 0) {
+        printf("[dave] antivm.exe via %s · %lu bytes\n", avsrc, avsz);
+        dave_run("antivm.exe", av, avsz, 0, "Hito 5 · sin politica · la VERDAD");
+        dave_run("antivm.exe", av, avsz, 1, "Hito 5 · politica LIMPIA");
+        dave_run("antivm.exe", av, avsz, 2, "Hito 5 · politica HONEY");
+    } else {
+        printf("[dave] 'antivm.exe' no esta en el binstore · se salta el Hito 5\n");
+    }
     printf("[dave] handler DONE alive=%d\n", sotbox_alive_count());
 }
 

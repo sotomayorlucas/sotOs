@@ -31,6 +31,7 @@
 #include "../../dave/nt/io.h"
 #include "../../dave/nt/object.h"
 #include "../../dave/vm/vad.h"
+#include "../../dave/deception/policy.h"
 #include "../../dave/nt_table.h"
 
 #include <sel4utils/vspace.h>
@@ -51,9 +52,21 @@
 static dave_nt_objstore_t g_objs;
 static int                g_objs_inited;
 
+/* La politica de deception con la que arranca la PROXIMA caja.
+ *
+ * Global y de un solo uso, como sotbox_spawn_set_envp_next en lucAs: el
+ * llamador la fija justo antes de lanzar.  La politica en si NO es global —
+ * vive en la caja— porque dos cajas tienen que poder mentir distinto. */
+static int g_next_policy;    /* 0 = ninguna · 1 = limpia · 2 = honey */
+void dave_box_set_policy_next(int which) { g_next_policy = which; }
+const char *dave_box_policy_name(int which)
+{ return which == 1 ? "sandbox-limpio" : which == 2 ? "honey-environment" : "(sin politica · la verdad)"; }
+
 typedef struct dave_box {
     dave_handle_table_t ht;
     dave_vm_t           vm;
+    dave_policy_t       policy;
+    int                 policy_kind;
     dave_console_t      con;
     dave_prov_t         prov;
     dave_io_ctx_t       ctx;
@@ -208,12 +221,31 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.tid    = (uint32_t)st->synthetic_pid;
     b->ctx.self_process_id = 0x9000 + (uint64_t)st->slot_index;
 
+    /* LA VERDAD DE ESTA CAJA · lo que daVE ES, antes de que ninguna politica
+     * lo transforme.  Un procesador (el despacho es de un solo hilo), sin
+     * puerto de depuracion, y el bit 0 de DebugFlags puesto — que es lo que
+     * tiene un proceso al que nadie depura.
+     *
+     * Que la verdad sea "un nucleo" no es un descuido: es justo el valor que
+     * una muestra evasiva lee como «esto es un sandbox».  Sin politica, el
+     * binario ACIERTA, y eso es lo que hace que la politica limpia signifique
+     * algo. */
+    b->ctx.n_processors = 1;
+    b->ctx.debug_port   = 0;
+    b->ctx.debug_object = 0;
+    b->ctx.debug_flags  = 1;
+    b->ctx.qpc_step     = 10000;
+    b->ctx.qpc_freq     = 10000000ull;
+    b->ctx.boot_time_100ns = 133000000000000000ull;   /* ~2022, en 100 ns */
+    b->ctx.uptime_100ns    = 36000000000ull;          /* una hora */
+
     /* Las implementaciones se registran una vez · la tabla es global y los
      * handlers no llevan estado: el estado viaja en el ctx. */
     static int registered;
     if (!registered) {
         int n = dave_io_register() + dave_proc_register() +
-                dave_sync_register() + dave_vmem_register();
+                dave_sync_register() + dave_vmem_register() +
+                dave_info_register();
         size_t cov[4];
         dave_nt_coverage(cov);
         printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",
@@ -230,6 +262,21 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         return -1;
     }
     st->dave_entry_rcx = (uintptr_t)h;
+
+    /* La politica se instala DESPUES de registrar las implementaciones y antes
+     * de arrancar la caja · instalarla antes no tendria a quien transformar, y
+     * despues de arrancar dejaria pasar las primeras llamadas sin ella. */
+    b->policy_kind = g_next_policy;
+    g_next_policy = 0;                 /* de un solo uso */
+    if (b->policy_kind == 1)      dave_policy_clean_sandbox(&b->policy);
+    else if (b->policy_kind == 2) dave_policy_honey(&b->policy);
+    if (b->policy_kind) {
+        dave_policy_install(&b->policy);
+        printf("[dave] politica · %s\n", b->policy.name);
+    } else {
+        dave_policy_install(NULL);
+        printf("[dave] politica · ninguna · la caja contesta la VERDAD\n");
+    }
 
     st->dave = b;
     st->abi  = LUCAS_ABI_NT;
@@ -265,6 +312,22 @@ int dave_box_syscall(lucas_state_t *st, uint64_t rax, uint64_t r10,
                "%u eventos de procedencia (%llu descartados)\n",
                b->ctx.exit_status, b->n_syscalls, b->prov.count,
                (unsigned long long)b->prov.dropped_events);
+        /* La auditoria de la mentira · «lo que una politica miente, queda
+         * registrado».  Sin esto, cuando el grafo muestre que la muestra tomo
+         * la rama de evasion no se podria decir QUE se le mostro. */
+        if (b->policy_kind) {
+            unsigned ap = 0, mu = 0;
+            for (int i = 0; i < DAVE_HOOK_MAX; ++i) {
+                ap += b->policy.applied[i];
+                mu += b->policy.mutated[i];
+            }
+            printf("[dave] deception · %s · aplicada %u veces · mintio %u\n",
+                   b->policy.name, ap, mu);
+        }
+        printf("[dave] señales · W^X=%u RWX=%u cross-proc=%u hide-dbg=%u "
+               "info-sin-modelar=%u\n",
+               b->vm.n_wx_transition, b->vm.n_rwx_alloc, b->ctx.n_cross_process,
+               b->ctx.n_hide_from_debugger, b->ctx.n_info_unmodeled);
         return 1;
     }
     return 0;

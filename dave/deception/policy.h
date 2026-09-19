@@ -42,6 +42,16 @@ typedef struct {
     const char      *name;
     const uint64_t  *args;      /* puede ser NULL */
     uint8_t          argc;
+    /* La CAJA que pregunto (dave_io_ctx_t *) · es lo que permite a un funtor
+     * reescribir el buffer donde la Nt* dejo su respuesta.  Sin esto solo se
+     * puede tocar el valor de retorno, y casi ninguna consulta contesta por
+     * ahi — o sea que la cadena transformaria algo que el binario no lee. */
+    void            *box;
+    /* Lo pone la capa, no el funtor: una escritura en el buffer del cliente
+     * ES una mutacion, y la auditoria («que mintio esta politica») no puede
+     * depender de que cada funtor se acuerde de declararlo.  dave_policy_apply
+     * lo apunta a una variable suya y lo lee al terminar. */
+    int             *wrote;
 } dave_deception_ctx_t;
 
 /* Un funtor F_n · recibe el resultado y puede transformarlo.

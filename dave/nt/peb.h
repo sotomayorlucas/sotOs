@@ -1,0 +1,78 @@
+/*
+ * daVE · PEB y TEB · Hito 1/3, y la superficie de deception del Hito 5
+ *
+ * LOS OFFSETS NO SE INVENTAN · Y AQUI HAY DOS FUENTES QUE COINCIDEN
+ *
+ * El goal exige que los offsets esten verificados.  Estos salen de dos sitios
+ * independientes de este disco:
+ *
+ *   1 · um/winternl.h del Windows Kit 10.0.26100, que declara los campos
+ *       publicos con `Reserved` alrededor:
+ *
+ *         _PEB { BYTE Reserved1[2]; BYTE BeingDebugged; ... }
+ *             → PEB.BeingDebugged en el offset 2
+ *
+ *         _TEB { PVOID Reserved1[12]; PPEB ProcessEnvironmentBlock; ... }
+ *             → TEB.ProcessEnvironmentBlock en 12*8 = 0x60
+ *
+ *   2 · KernelBase.dll, que lo USA:
+ *
+ *         mov %gs:0x60,%r13     (en WaitForMultipleObjectsEx, 0x1800226f8)
+ *
+ *       En x64 el TEB esta en `gs:0`, asi que gs:0x60 ES
+ *       TEB.ProcessEnvironmentBlock.  La cabecera y el binario dicen lo mismo.
+ *
+ * `BeingDebugged` ES el anti-debug clasico: `IsDebuggerPresent()` no hace una
+ * syscall, LEE ESE BYTE.  Un sandbox que solo enganche `Nt*` no ve la
+ * comprobacion pasar — es el mismo agujero que KUSER_SHARED_DATA (ver
+ * docs/dave-findings.md F1), y por eso la pagina del PEB es superficie de
+ * deception aunque no haya ninguna syscall de por medio.
+ *
+ * LO QUE NO ESTA VERIFICADO, LO DICE
+ *
+ * `NtGlobalFlag` (el otro tell clasico, en 0xBC en x64) cae dentro de un
+ * `Reserved9[45]` de winternl.h, asi que la cabecera NO lo confirma.  Se
+ * declara con su marca de NO VERIFICADO y el campo se deja en cero — que es el
+ * valor que tiene un proceso normal, o sea que la politica limpia acierta por
+ * defecto y la honey tendria que ponerlo a proposito.
+ */
+#ifndef DAVE_PEB_H
+#define DAVE_PEB_H
+
+#include <stdint.h>
+#include "io.h"
+
+/* VERIFICADOS · um/winternl.h:178-198 y :200-202 */
+#define DAVE_PEB_BEING_DEBUGGED_OFF   0x02
+#define DAVE_PEB_LDR_OFF              0x18   /* Reserved1[2]+BeingDebugged+
+                                              * Reserved2[1] = 4, pad a 8,
+                                              * Reserved3[2] = 8..24, Ldr @24 */
+#define DAVE_PEB_PROCESS_PARAMS_OFF   0x20
+#define DAVE_TEB_PEB_OFF              0x60   /* Reserved1[12] * 8 */
+
+/* NO VERIFICADO contra las cabeceras de este disco · cae dentro de un
+ * Reserved9[45].  El valor por defecto (0) es el de un proceso normal. */
+#define DAVE_PEB_NT_GLOBAL_FLAG_OFF   0xBC   /* SIN VERIFICAR */
+
+#define DAVE_PEB_SIZE   0x400
+#define DAVE_TEB_SIZE   0x1000
+
+/* Lo que daVE PRESENTA en el PEB.  Es un registro de decisiones, no una copia
+ * del PEB de Windows: solo estan los campos que daVE sabe rellenar y que algo
+ * mira.  Un campo que nadie mira y nadie rellena seria ruido con forma de dato. */
+typedef struct {
+    uint64_t peb_base;
+    uint64_t teb_base;
+    uint8_t  being_debugged;
+    uint32_t nt_global_flag;
+    uint64_t image_base;
+    uint32_t pid, tid;
+} dave_peb_t;
+
+/* Escribe el PEB y el TEB en la memoria de la caja.  La cadena que un binario
+ * recorre es TEB(gs:0) → +0x60 → PEB → +2, asi que los dos tienen que estar y
+ * el enlace tiene que ser correcto: un PEB sin TEB que lo apunte no lo
+ * encuentra nadie. */
+uint32_t dave_peb_write(dave_io_ctx_t *c, const dave_peb_t *p);
+
+#endif /* DAVE_PEB_H */

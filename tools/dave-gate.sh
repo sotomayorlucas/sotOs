@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# daVE · HITO 1a · un PE32+ x64 corre como caja de ABI NT y escribe por NtWriteFile.
+# daVE · HITOS 1a y 5 · un PE32+ corre sobre seL4, y la MISMA muestra evasiva
+# toma ramas distintas segun lo que daVE le contesta.
 #
 # Lo que este gate prueba es el hito entero, incluida la capa que las pruebas de
 # host NO pueden tocar: el mapeo real en el vspace de seL4, el TCB, el `syscall`
@@ -35,7 +36,7 @@ for i in $(seq 1 180); do
   LC_ALL=C grep -qa '\[dave\] handler DONE' "$SLOG" && break; sleep 1; done
 sleep 2; kill $QPID 2>/dev/null; wait $QPID 2>/dev/null || true
 
-echo "=== daVE · Hito 1a ==="; fail=0
+echo "=== daVE · Hitos 1a y 5 ==="; fail=0
 g(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
 
 [ "$(g '\[orch\] sotbox_spawn_into: firma MZ · caja daVE')" -ge 1 ] \
@@ -69,8 +70,34 @@ g(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
   && echo "PASS · ningun numero de syscall quedo sin resolver" \
   || { echo "FAIL · hubo syscalls crudas sin mapeo"; fail=1; }
 
-echo "--- lineas de daVE ---"
-LC_ALL=C grep -a '\[dave\]\|daVE:' "$SLOG" | head -20
+# ── HITO 5 · la misma muestra bajo tres realidades ───────────────────────────
+# Lo que cambia entre las tres corridas NO es el binario: es lo que daVE le
+# contesta.  Que sin politica el binario ACIERTE (y evada) es el punto — es lo
+# que hace que la politica limpia signifique algo.
+nth_antivm() { LC_ALL=C grep -a 'daVE/antivm:' "$SLOG" | sed -n "$1p"; }
 
-[ $fail -eq 0 ] && echo "=== daVE Hito 1a · PASS ===" || echo "=== daVE Hito 1a · FAIL ==="
+[ "$(g 'Hito 5 · sin politica')" -ge 1 ] \
+  && echo "PASS · la muestra evasiva corrio bajo las tres realidades" \
+  || { echo "FAIL · no corrio el Hito 5"; fail=1; }
+
+r1=$(nth_antivm 1); r2=$(nth_antivm 2); r3=$(nth_antivm 3)
+case "$r1" in *EVASION*) echo "PASS · sin politica, la caja dice la VERDAD (1 nucleo) y la muestra EVADE";;
+  *) echo "FAIL · sin politica se esperaba EVASION, salio: $r1"; fail=1;; esac
+case "$r2" in *PAYLOAD*) echo "PASS · bajo politica LIMPIA la muestra ejecuta el PAYLOAD";;
+  *) echo "FAIL · bajo politica limpia se esperaba PAYLOAD, salio: $r2"; fail=1;; esac
+case "$r3" in *EVASION*) echo "PASS · bajo HONEY vuelve a EVADIR · la rama de evasion es observable";;
+  *) echo "FAIL · bajo honey se esperaba EVASION, salio: $r3"; fail=1;; esac
+
+[ "$(g 'deception · sandbox-limpio · aplicada .* mintio [1-9]')" -ge 1 ] \
+  && echo "PASS · lo que la politica mintio quedo REGISTRADO" \
+  || { echo "FAIL · la mentira no se audito"; fail=1; }
+
+[ "$(g 'hide-dbg=1')" -ge 3 ] \
+  && echo "PASS · ThreadHideFromDebugger contado en las tres corridas" \
+  || { echo "FAIL · no se conto el anti-debug"; fail=1; }
+
+echo "--- lineas de daVE ---"
+LC_ALL=C grep -a '══\|daVE/antivm:\|daVE:\|deception ·' "$SLOG" | head -20
+
+[ $fail -eq 0 ] && echo "=== daVE Hitos 1a+5 · PASS ===" || echo "=== daVE Hitos 1a+5 · FAIL ==="
 exit $fail

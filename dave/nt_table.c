@@ -302,7 +302,7 @@ uint32_t dave_nt_dispatch(void *ctx, uint16_t id, const uint64_t *args,
     /* El hook se aplica SIEMPRE, tambien sobre NOT_IMPLEMENTED · una politica
      * puede querer que cierta Nt* ausente se vea como presente-y-vacia en vez
      * de como ausente, y eso es una decision de deception, no del despacho. */
-    if (g_hook) st = g_hook(g_policy, e->hook, e->id, st, args, out);
+    if (g_hook) st = g_hook(g_policy, ctx, e->hook, e->id, st, args, out);
 
     if (g_trace) g_trace(g_sink, 1, e->id, e->name, args, st);
     return st;

@@ -3,7 +3,25 @@
  * Sin dependencias de seL4: se compila igual dentro de daVE y en el host.
  */
 #include "policy.h"
+#include "../nt/io.h"
 #include <string.h>
+
+/* Escribe `n` bytes en la memoria de la caja que hizo la llamada.
+ *
+ * ES LA PIEZA QUE FALTABA.  Los funtores de esta capa empezaron transformando
+ * solo `*out`, y casi ninguna Nt* de consulta contesta por ahi: escriben en un
+ * buffer del cliente.  O sea que la cadena estaba transformando un valor que
+ * el binario no lee — un no-op silencioso, justo el defecto que esta capa
+ * existe para no tener.  Se arregla dandole al funtor la caja. */
+static int box_write(const dave_deception_ctx_t *ctx, uint64_t addr,
+                     const void *src, size_t n)
+{
+    dave_io_ctx_t *c = ctx->box;
+    if (!c || !c->mem.write || !addr) return -1;
+    int rc = c->mem.write(c->mem.user, addr, src, n);
+    if (rc == 0 && ctx->wrote) *ctx->wrote = 1;
+    return rc;
+}
 
 void dave_policy_init(dave_policy_t *p, const char *name)
 {
@@ -49,16 +67,26 @@ uint32_t dave_policy_apply(dave_policy_t *p, const dave_deception_ctx_t *ctx,
     uint32_t st0 = status;
     uint64_t out0 = out ? *out : 0;
 
-    for (uint8_t i = 0; i < p->n[cat]; ++i)
-        status = p->f[cat][i].fn(p->f[cat][i].user, ctx, status, out);
+    /* Y tambien si el funtor reescribio el BUFFER del cliente, que es donde
+     * casi toda Nt* de consulta deja su respuesta.  Mirar solo `status` y
+     * `out` dejaria fuera justo las mentiras que el binario si lee — la
+     * auditoria diria "no mintio" mientras la politica cambia lo que la
+     * muestra ve. */
+    int wrote = 0;
+    dave_deception_ctx_t c = *ctx;
+    c.wrote = &wrote;
 
-    if (status != st0 || (out && *out != out0)) p->mutated[cat]++;
+    for (uint8_t i = 0; i < p->n[cat]; ++i)
+        status = p->f[cat][i].fn(p->f[cat][i].user, &c, status, out);
+
+    if (status != st0 || (out && *out != out0) || wrote) p->mutated[cat]++;
     return status;
 }
 
 /* El puente con el despachador · su firma de hook no conoce dave_policy_t, y
  * eso es a proposito: nt_table no tiene por que saber que hay politicas. */
-static uint32_t policy_hook_bridge(void *policy, dave_hook_cat_t cat,
+static uint32_t policy_hook_bridge(void *policy, void *call_ctx,
+                                   dave_hook_cat_t cat,
                                    uint16_t id, uint32_t status,
                                    const uint64_t *args, uint64_t *out)
 {
@@ -68,6 +96,7 @@ static uint32_t policy_hook_bridge(void *policy, dave_hook_cat_t cat,
         .cat = cat, .id = id,
         .name = e ? e->name : "(desconocida)",
         .args = args, .argc = e ? e->argc : 0,
+        .box = call_ctx,
     };
     return dave_policy_apply(p, &ctx, status, out);
 }
@@ -89,18 +118,62 @@ void dave_policy_install(dave_policy_t *p)
 static uint32_t f_no_debugger(void *u, const dave_deception_ctx_t *ctx,
                               uint32_t st, uint64_t *out)
 {
-    (void)u;
-    if (!ctx->args || ctx->argc < 2 || !out) return st;
-    uint64_t cls = ctx->args[1];
-    if (cls == DAVE_PROCESS_DEBUG_PORT ||
-        cls == DAVE_PROCESS_DEBUG_OBJECT_HANDLE ||
-        cls == DAVE_PROCESS_DEBUG_FLAGS) {
-        /* DEBUG_FLAGS invierte el sentido: 1 = "no hay depurador".  Las otras
-         * dos son un puntero/handle, donde 0 = "no hay".  Tratarlas igual
-         * seria decir lo contrario de lo que se quiere en una de las tres. */
-        *out = (cls == DAVE_PROCESS_DEBUG_FLAGS) ? 1u : 0u;
+    (void)u; (void)out;
+    /* NtQueryInformationProcess(Handle, Class, Buffer, Length, RetLen) */
+    if (!ctx->args || ctx->argc < 5) return st;
+    uint64_t cls = ctx->args[1], buf = ctx->args[2], len = ctx->args[3];
+
+    /* DEBUG_FLAGS invierte el sentido: 1 = "no hay depurador".  Las otras dos
+     * son un puntero/handle, donde 0 = "no hay".  Tratarlas igual diria lo
+     * contrario de lo que se quiere en una de las tres. */
+    if (cls == DAVE_PROCESS_DEBUG_PORT && len >= 8) {
+        uint64_t z = 0;
+        if (box_write(ctx, buf, &z, 8) != 0) return st;
         return DAVE_NT_STATUS_SUCCESS;
     }
+    if (cls == DAVE_PROCESS_DEBUG_OBJECT_HANDLE) {
+        /* Sin objeto de depuracion NT devuelve PORT_NOT_SET · el malware mira
+         * el NTSTATUS, no el valor, asi que devolver exito con handle 0 seria
+         * el tell en vez de taparlo. */
+        return DAVE_STATUS_PORT_NOT_SET;
+    }
+    if (cls == DAVE_PROCESS_DEBUG_FLAGS && len >= 4) {
+        uint32_t one = 1;
+        if (box_write(ctx, buf, &one, 4) != 0) return st;
+        return DAVE_NT_STATUS_SUCCESS;
+    }
+    return st;
+}
+
+/* «Esta maquina es un escritorio normal» · la otra mitad de la politica
+ * limpia.  Menos de dos nucleos y un uptime ridiculo son dos de las
+ * comprobaciones anti-sandbox mas baratas que hay. */
+static uint32_t f_normal_machine(void *u, const dave_deception_ctx_t *ctx,
+                                 uint32_t st, uint64_t *out)
+{
+    (void)u; (void)out;
+    if (st != DAVE_NT_STATUS_SUCCESS) return st;
+    /* NtQuerySystemInformation(Class, Buffer, Length, RetLen) */
+    if (!ctx->args || ctx->argc < 4) return st;
+    if (ctx->args[0] != 0 /* SystemBasicInformation */) return st;
+    if (ctx->args[2] < 64) return st;
+    uint8_t nproc = 8;
+    if (box_write(ctx, ctx->args[1] + 56, &nproc, 1) != 0) return st;
+    return st;
+}
+
+/* «Esta maquina es la de un analista» · un solo nucleo, que es lo que tiene
+ * una VM de analisis levantada a mano. */
+static uint32_t f_analyst_machine(void *u, const dave_deception_ctx_t *ctx,
+                                  uint32_t st, uint64_t *out)
+{
+    (void)u; (void)out;
+    if (st != DAVE_NT_STATUS_SUCCESS) return st;
+    if (!ctx->args || ctx->argc < 4) return st;
+    if (ctx->args[0] != 0) return st;
+    if (ctx->args[2] < 64) return st;
+    uint8_t nproc = 1;
+    if (box_write(ctx, ctx->args[1] + 56, &nproc, 1) != 0) return st;
     return st;
 }
 
@@ -108,12 +181,24 @@ static uint32_t f_no_debugger(void *u, const dave_deception_ctx_t *ctx,
 static uint32_t f_yes_debugger(void *u, const dave_deception_ctx_t *ctx,
                                uint32_t st, uint64_t *out)
 {
-    (void)u;
-    if (!ctx->args || ctx->argc < 2 || !out) return st;
-    uint64_t cls = ctx->args[1];
-    if (cls == DAVE_PROCESS_DEBUG_PORT)           { *out = 0xDEB0u; return DAVE_NT_STATUS_SUCCESS; }
-    if (cls == DAVE_PROCESS_DEBUG_OBJECT_HANDLE)  { *out = 0x1C4u;  return DAVE_NT_STATUS_SUCCESS; }
-    if (cls == DAVE_PROCESS_DEBUG_FLAGS)          { *out = 0u;      return DAVE_NT_STATUS_SUCCESS; }
+    (void)u; (void)out;
+    if (!ctx->args || ctx->argc < 5) return st;
+    uint64_t cls = ctx->args[1], buf = ctx->args[2], len = ctx->args[3];
+    if (cls == DAVE_PROCESS_DEBUG_PORT && len >= 8) {
+        uint64_t port = 0xDEB0;
+        if (box_write(ctx, buf, &port, 8) != 0) return st;
+        return DAVE_NT_STATUS_SUCCESS;
+    }
+    if (cls == DAVE_PROCESS_DEBUG_OBJECT_HANDLE && len >= 8) {
+        uint64_t h = 0x1C4;
+        if (box_write(ctx, buf, &h, 8) != 0) return st;
+        return DAVE_NT_STATUS_SUCCESS;
+    }
+    if (cls == DAVE_PROCESS_DEBUG_FLAGS && len >= 4) {
+        uint32_t z = 0;
+        if (box_write(ctx, buf, &z, 4) != 0) return st;
+        return DAVE_NT_STATUS_SUCCESS;
+    }
     return st;
 }
 
@@ -143,6 +228,7 @@ void dave_policy_clean_sandbox(dave_policy_t *p)
 {
     dave_policy_init(p, "sandbox-limpio");
     dave_policy_add(p, DAVE_HOOK_PROCINFO, f_no_debugger, NULL, "sin-depurador");
+    dave_policy_add(p, DAVE_HOOK_SYSINFO,  f_normal_machine, NULL, "maquina-normal");
     dave_policy_add(p, DAVE_HOOK_TIMING,   f_timing_jitter,
                     &g_clean_timing, "timing-coherente");
 }
@@ -151,6 +237,7 @@ void dave_policy_honey(dave_policy_t *p)
 {
     dave_policy_init(p, "honey-environment");
     dave_policy_add(p, DAVE_HOOK_PROCINFO, f_yes_debugger, NULL, "con-depurador");
+    dave_policy_add(p, DAVE_HOOK_SYSINFO,  f_analyst_machine, NULL, "maquina-analista");
     /* El timing NO se toca a proposito · la politica honey quiere que el
      * binario vea un sistema de analista, y un analista real no tiene el reloj
      * falseado.  Mentir en una categoria e inventar en otra es como se

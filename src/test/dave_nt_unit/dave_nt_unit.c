@@ -48,10 +48,11 @@ static void trace_spy(void *sink, int phase, uint16_t id, const char *name,
 }
 
 static struct { int n; dave_hook_cat_t last_cat; uint32_t forced; int force; } HK;
-static uint32_t hook_spy(void *pol, dave_hook_cat_t cat, uint16_t id,
-                         uint32_t st, const uint64_t *args, uint64_t *out)
+static uint32_t hook_spy(void *pol, void *call_ctx, dave_hook_cat_t cat,
+                         uint16_t id, uint32_t st, const uint64_t *args,
+                         uint64_t *out)
 {
-    (void)pol; (void)id; (void)args; (void)out;
+    (void)pol; (void)call_ctx; (void)id; (void)args; (void)out;
     HK.n++; HK.last_cat = cat;
     return HK.force ? HK.forced : st;
 }
