@@ -118,22 +118,34 @@ static size_t pipe_read_drain(lucas_state_t *st, struct lucas_pipe *p,
     return to_read;
 }
 
-/* Fill the ring buffer from client vspace.  Returns bytes written into ring. */
-static size_t pipe_write_fill(lucas_state_t *st, struct lucas_pipe *p,
+/* Llena el anillo desde el vspace del cliente.
+ *
+ * Devuelve los bytes escritos, o -1 si el buffer del cliente NO SE PUEDE LEER.
+ * La distincion no es cosmetica: antes un buffer ilegible devolvia 0, y un
+ * write(2) que contesta 0 dice "escribi nada, sin error" — que para el que
+ * llama significa otra cosa (el pipe no acepto nada) y lo deja reintentando
+ * sobre una direccion que nunca va a funcionar.  Linux contesta EFAULT.
+ *
+ * El caso que lo encontro es MMapFileTest.InternalSigBus: mapea DOS paginas de
+ * un archivo de UNA y escribe al pipe desde la segunda.  Esa pagina esta mas
+ * alla del fin, asi que no tiene frame; el kernel se come el SIGBUS por dentro
+ * y lo traduce a EFAULT, porque un fallo de acceso dentro de una syscall es un
+ * error de la syscall, no una señal al programa. */
+static int64_t pipe_write_fill(lucas_state_t *st, struct lucas_pipe *p,
                                uintptr_t client_vaddr, size_t count) {
     static uint8_t stage[LUCAS_PIPE_BUF_SIZE];
     size_t free_space = LUCAS_PIPE_BUF_SIZE - p->count;
     if (free_space == 0) return 0;
     size_t to_write = (count < free_space) ? count : free_space;
     if (pipe_copy_from_client(st, client_vaddr, stage, to_write) != 0) {
-        return 0;
+        return -1;
     }
     for (size_t i = 0; i < to_write; ++i) {
         p->buf[p->head] = stage[i];
         p->head          = (p->head + 1) % LUCAS_PIPE_BUF_SIZE;
     }
     p->count += to_write;
-    return to_write;
+    return (int64_t)to_write;
 }
 
 /* ---- Raw client-vspace reader -------------------------------------------- */
@@ -240,9 +252,12 @@ void lucas_pipe_wake_writers(struct lucas_pipe *p) {
         if (p->readers_open == 0) {
             retval = -(int64_t)32;  /* -EPIPE */
         } else {
-            size_t put = pipe_write_fill(st, p, st->waiting_pipe_buf,
+            int64_t put = pipe_write_fill(st, p, st->waiting_pipe_buf,
                                           st->waiting_pipe_count);
-            retval = (int64_t)put;
+            /* Mismo contrato que el camino no parkeado · un buffer ilegible es
+             * EFAULT, no un write de SIZE_MAX bytes (que es en lo que se
+             * convertia el -1 al pasar por size_t). */
+            retval = (put < 0) ? -(int64_t)14 : put;
         }
 
         printf("[pipe] WAKE writer pid=%d · %lld bytes\n",
@@ -327,7 +342,10 @@ int64_t lucas_pipe_write(lucas_state_t *st, struct lucas_pipe *p,
 
     size_t free_space = LUCAS_PIPE_BUF_SIZE - p->count;
     if (free_space > 0) {
-        size_t put = pipe_write_fill(st, p, client_vaddr, count);
+        int64_t put = pipe_write_fill(st, p, client_vaddr, count);
+        /* Buffer ilegible · EFAULT, y NADA entro al pipe: no hay a quien
+         * despertar ni evento que anunciar. */
+        if (put < 0) return -(int64_t)14;   /* -EFAULT */
         /* Data in the pipe: wake any blocked reader. */
         lucas_pipe_wake_readers(p);
         /* kill_fasync() · el extremo de LECTURA quedo listo.  Va junto a los
@@ -340,7 +358,7 @@ int64_t lucas_pipe_write(lucas_state_t *st, struct lucas_pipe *p,
         iomux_check_epoll_waiters(p);
         iomux_check_poll_waiters(p);
         iomux_check_select_waiters(p);
-        return (int64_t)put;
+        return put;
     }
 
     /* Buffer full: park this sotBox. */
