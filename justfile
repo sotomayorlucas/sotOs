@@ -900,6 +900,17 @@ test-reclock-unit:
     cc -I include -o /tmp/reclock_unit src/test/reclock_unit/reclock_unit.c src/lucas/reclock_table.c
     /tmp/reclock_unit
 
+# Aritmetica de invalidacion de mapeos de archivo · logica pura, sin QEMU.
+#
+# Existe porque el defecto que cubre — un write(2) que no se ve en un
+# MAP_SHARED del mismo archivo — no se manifiesta como un ERROR sino como un
+# DATO VIEJO, y en el oraculo eso cuesta ~50 minutos por intento.  Verificado
+# con filo: redondeando al byte en vez de a la pagina caen 6 comprobaciones,
+# ignorando file_off caen 13, devolviendo un parcial en vez de -1 cae la 10.
+test-fmap-unit:
+    cc -I include -o /tmp/fmap_unit src/test/fmap_unit/fmap_unit.c src/lucas/fmap_invalidate.c
+    /tmp/fmap_unit
+
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #
 # Existe porque el defecto que cubre — la clave indexada por descriptor en vez
