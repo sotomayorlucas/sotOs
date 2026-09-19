@@ -148,6 +148,21 @@ case "$r3" in *EVASION*) echo "PASS · bajo HONEY vuelve a EVADIR · la rama de 
   && echo "PASS · la IAT se resolvio en los dos binarios del oraculo" \
   || { echo "FAIL · la IAT no se resolvio"; fail=1; }
 
+# ── LA PERSISTENCIA · la otra mitad del acto ─────────────────────────────────
+#
+# Cifrar es el ruido; volver despues del reinicio es el negocio.  Una muestra
+# que cifra y NO persiste es media muestra, y un sandbox que solo mira el disco
+# ve la mitad.  Esto comprueba que la escritura en la clave de arranque llego
+# al modelo y quedo contada APARTE de las escrituras normales.
+[ "$(g 'registro · 14 claves · 1 escrituras de PERSISTENCIA')" -ge 1 ] \
+  && echo "PASS · LA MUESTRA INSTALO PERSISTENCIA y quedo contada · \\Run" \
+  || { echo "FAIL · la persistencia no se registro"; fail=1; }
+
+# Y sin politica NO deberia haber ninguna · la muestra se va antes de llegar.
+[ "$(g 'registro · 14 claves · 0 escrituras de PERSISTENCIA')" -eq 0 ] \
+  && echo "PASS · el contador de persistencia distingue las dos corridas" \
+  || { echo "FAIL · el contador no distingue"; fail=1; }
+
 # El tope va POR ARCHIVO · un solo numero global dejaria que una mejora en uno
 # tape un retroceso en el otro, que es como se pierde una regresion sin que
 # nadie la vea.

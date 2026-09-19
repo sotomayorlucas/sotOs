@@ -1493,6 +1493,7 @@ static void orch_handle_dave(void)
     if (spawn_load_elf("ransom.exe", &rw, &rwsz, &rwsrc) == 0) {
         extern int  dave_box_seed_docs(int);
         extern void dave_box_dump_docs(void);
+        extern void dave_box_dump_reg(void);
         printf("[dave] ransom.exe via %s · %lu bytes\n", rwsrc, rwsz);
         /* Primero SIN politica · la caja dice la verdad (un nucleo) y la
          * muestra se va sin tocar nada.  Ese es el problema que la deception
@@ -1507,6 +1508,7 @@ static void orch_handle_dave(void)
         dave_run("ransom.exe", rw, rwsz, 1,
                  "CRITERIO GLOBAL (2/2) · politica LIMPIA · el payload corre");
         dave_box_dump_docs();
+        dave_box_dump_reg();
     } else {
         printf("[dave] 'ransom.exe' no esta en el binstore · se salta el criterio global\n");
     }
