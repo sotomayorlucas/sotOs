@@ -969,7 +969,28 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1103}"
 # INVALID_USER_BUFFER, no ACCESS_VIOLATION.  La segunda dice «esa direccion no
 # se puede tocar» y manda a mirar el mapa de memoria; la primera dice «ese
 # parametro no vale», que es donde esta el problema.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-363}"
+# Y DE 363 A 351 · EL PERMISO DE SOLO AGREGAR, Y DOS RAZONES DE NO BORRAR.
+#
+# `FILE_APPEND_DATA` SIN `FILE_WRITE_DATA` es el `O_APPEND` de POSIX: el
+# desplazamiento que traiga la llamada SE IGNORA y todo va al final.  No es
+# una comodidad — es la propiedad entera del permiso, y la que hace que un
+# registro de eventos abierto asi sea a prueba de manipulacion: quien tenga el
+# handle puede agregar pero NO reescribir.  daVE honraba el desplazamiento y
+# le daba justo lo que el permiso existe para negar.
+#
+# Y `FileDispositionInformation` tiene DOS maneras de fallar con DOS codigos:
+#
+#   sin permiso DELETE en el handle → ACCESS_DENIED
+#   archivo de SOLO LECTURA         → CANNOT_DELETE
+#
+# El primero es del HANDLE y el segundo del ARCHIVO, y el llamador hace cosas
+# distintas con cada uno: reabrir pidiendo DELETE arregla el primero y no el
+# segundo.  Fundirlos manda a reintentar por un camino que no lleva a nada.
+#
+# El de solo lectura es ademas el MISMO criterio que ya impide sobreescribirlo
+# desde `NtCreateFile`: si daVE lo respetara por un camino y no por el otro,
+# una muestra borraria por el que no mira.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-351}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el

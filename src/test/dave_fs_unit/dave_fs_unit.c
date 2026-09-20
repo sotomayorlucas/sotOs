@@ -1158,6 +1158,65 @@ int main(void)
             "y ninguno llego al almacen · «no es un nombre» no es «no existe»");
     }
 
+    grp("AP · SOLO AGREGAR · y dos razones distintas para no borrar");
+    {
+        reset(0);
+        dave_handle_t h = 0;
+        chk(open_opts("\\??\\C:\\log.txt", 2 /*FILE_CREATE*/, 0, &h) == 0,
+            "hay un archivo");
+        memcpy(gm + (BUF - GBASE), "AB", 2);
+        { uint64_t a[9] = { h, 0, 0, 0, IOSB, BUF, 2, 0, 0 };
+          chk(call("NtWriteFile", a) == 0, "con dos bytes"); }
+
+        /* ── UN HANDLE DE SOLO AGREGAR NO PUEDE PISAR NADA ───────────────
+         *
+         * `FILE_APPEND_DATA` sin `FILE_WRITE_DATA` es el `O_APPEND` de
+         * POSIX: el desplazamiento SE IGNORA.  Es la propiedad entera del
+         * permiso, y la que hace que un registro abierto asi sea a prueba de
+         * manipulacion. */
+        dave_handle_t ha = 0;
+        { uint64_t a[11] = { HOUT, 0x00000004u /*FILE_APPEND_DATA*/,
+                             mk_oa("\\??\\C:\\log.txt"), IOSB, 0, 0, 0,
+                             1 /*FILE_OPEN*/, 0, 0, 0 };
+          chk(call("NtCreateFile", a) == 0, "se abre solo para AGREGAR");
+          ha = hout(); }
+        put64(BUF2, 0);                       /* desplazamiento CERO */
+        memcpy(gm + (BUF - GBASE), "CD", 2);
+        { uint64_t a[9] = { ha, 0, 0, 0, IOSB, BUF, 2, BUF2, 0 };
+          chk(call("NtWriteFile", a) == 0, "y se escribe en el offset CERO"); }
+        { dave_fs_file_t *f = dave_fs_open(&FS, "log.txt");
+          chk(f && f->size == 4,
+              "el archivo mide CUATRO · el desplazamiento se ignoro y fue al "
+              "final · con el permiso honrado al reves, una muestra reescribe "
+              "el registro que el permiso existe para proteger");
+          uint8_t b[4];
+          chk(dave_fs_read(f, 0, b, 4) == 4 && memcmp(b, "ABCD", 4) == 0,
+              "y lo de antes SIGUE ahi"); }
+
+        /* ── DOS RAZONES DISTINTAS PARA NO BORRAR ────────────────────────*/
+        #define C_DISP 13u
+        gm[BUF2 - GBASE] = 1;
+        { uint64_t a[5] = { ha, IOSB, BUF2, 1, C_DISP };
+          chk(call("NtSetInformationFile", a) == 0xC0000022u,
+              "sin permiso DELETE en el handle es ACCESS_DENIED · reabrir "
+              "pidiendolo arregla ESTE caso"); }
+
+        dave_handle_t hd = 0;
+        { uint64_t a[11] = { HOUT, 0x00010000u /*DELETE*/,
+                             mk_oa("\\??\\C:\\log.txt"), IOSB, 0, 0, 0,
+                             1, 0, 0, 0 };
+          chk(call("NtCreateFile", a) == 0, "se reabre con DELETE");
+          hd = hout(); }
+        { dave_fs_file_t *f = dave_fs_open(&FS, "log.txt");
+          if (f) f->attrs |= 0x01u; }        /* READONLY */
+        gm[BUF2 - GBASE] = 1;
+        { uint64_t a[5] = { hd, IOSB, BUF2, 1, C_DISP };
+          chk(call("NtSetInformationFile", a) == 0xC0000121u,
+              "y un archivo de SOLO LECTURA es CANNOT_DELETE · que NO se "
+              "arregla reabriendo: el problema es del archivo, no del handle"); }
+        chk(dave_fs_open(&FS, "log.txt") != 0, "y sigue ahi");
+    }
+
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

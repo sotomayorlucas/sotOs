@@ -107,6 +107,7 @@
  * memoria; la primera dice «ese parametro no vale», que es donde esta el
  * problema.  El oraculo las separa (file.c:4938). */
 #define DAVE_STATUS_INVALID_USER_BUFFER   0xC00000E8u
+#define DAVE_STATUS_CANNOT_DELETE         0xC0000121u
 #define DAVE_STATUS_OBJECT_NAME_INVALID   0xC0000033u
 #define DAVE_STATUS_OBJECT_NAME_COLLISION 0xC0000035u
 #define DAVE_STATUS_END_OF_FILE           0xC0000011u
@@ -500,6 +501,23 @@ uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
     else if (c->mem.read(c->mem.user, args[7], &off, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     if (offset_invalido(off, 1)) return DAVE_STATUS_INVALID_PARAMETER;
+
+    /* ── UN HANDLE DE SOLO AGREGAR NO PUEDE PISAR NADA ───────────────────
+     *
+     * `FILE_APPEND_DATA` sin `FILE_WRITE_DATA` es el `O_APPEND` de POSIX: el
+     * desplazamiento que traiga la llamada SE IGNORA y todo va al final.  No
+     * es una comodidad — es la propiedad entera del permiso.
+     *
+     * Y es exactamente la que hace que un registro de eventos abierto asi sea
+     * a prueba de manipulacion: una muestra que consiga el handle puede
+     * agregar, pero NO puede reescribir lo que ya esta.  daVE honraba el
+     * desplazamiento y le daba justo lo que el permiso existe para negar.
+     *
+     * El oraculo lo mide escribiendo en el desplazamiento 1 de un archivo de
+     * dos bytes y comprobando que el archivo queda en CUATRO (file.c:828). */
+    if ((e->access & DAVE_FILE_APPEND_DATA) &&
+        !(e->access & DAVE_FILE_WRITE_DATA))
+        off = DAVE_FILE_WRITE_TO_END;
     /* `-1` es ESCRIBIR AL FINAL · no es lo mismo que el desplazamiento cero,
      * y confundirlos hace que una escritura en modo anexar PISE el principio
      * del archivo.  `-2` —y la ausencia de `ByteOffset`— usan el puntero.
@@ -750,6 +768,27 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         if (c->mem.read(c->mem.user, args[2], &del, 1) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
         if (!del) return DAVE_STATUS_SUCCESS;
+
+        /* ── DOS RAZONES DISTINTAS PARA NO BORRAR, DOS CODIGOS ───────────
+         *
+         *   sin permiso DELETE en el handle → ACCESS_DENIED
+         *   archivo de SOLO LECTURA         → CANNOT_DELETE
+         *
+         * El primero es del HANDLE y el segundo del ARCHIVO, y el llamador
+         * hace cosas distintas con cada uno: reabrir pidiendo DELETE arregla
+         * el primero y no el segundo.  Fundirlos manda a reintentar por un
+         * camino que no lleva a ningun lado.
+         *
+         * Y el de solo lectura TIENE que ser el mismo criterio que impide
+         * sobreescribirlo (ver `NtCreateFile`): limpiar ese bit es lo primero
+         * que hace un ransomware, y si daVE lo respetara por un camino y no
+         * por el otro, la muestra borraria por el que no mira. */
+        if (dave_ht_check_access(c->ht, h, 0x00010000u /*DELETE*/)
+            != DAVE_STATUS_SUCCESS)
+            return DAVE_STATUS_ACCESS_DENIED;
+        if (f->attrs & DAVE_FILE_ATTRIBUTE_READONLY)
+            return DAVE_STATUS_CANNOT_DELETE;
+
         uint64_t oid = f->obj_id;
         dave_fs_delete(c->fs, f);
         (void)iosb2(c, args[1], DAVE_STATUS_SUCCESS, 0);
