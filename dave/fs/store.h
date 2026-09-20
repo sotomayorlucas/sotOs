@@ -51,6 +51,22 @@ typedef struct {
      * entero y despues se sobreescribio entero», que es distinto de «se
      * escribio». */
     uint32_t n_reads, n_writes, n_renames;
+    /* UN DIRECTORIO NO ES UN ARCHIVO VACIO.
+     *
+     * NT los distingue y las dos direcciones son observables: abrir un
+     * directorio con `FILE_NON_DIRECTORY_FILE` da STATUS_FILE_IS_A_DIRECTORY,
+     * y abrir un archivo con `FILE_DIRECTORY_FILE` da STATUS_NOT_A_DIRECTORY.
+     * Sin este bit las dos llamadas tienen exito y el programa sigue creyendo
+     * que tiene lo que pidio.
+     *
+     * VA AQUI Y NO ARRIBA · entre `n_renames` y los dos `uint64_t` ya habia
+     * cuatro bytes de relleno, asi que puesto aqui la estructura NO CRECE.
+     * Puesto arriba crecia ocho bytes, que por 32 entradas son 256 — y eso
+     * alcanzo para que la imagen dejara de arrancar, en un subsistema que no
+     * tiene nada que ver con daVE.  El sistema esta asi de ajustado, y el
+     * sintoma no se parecia en nada a la causa: un demo de red que se colgaba
+     * al arrancar. */
+    uint32_t is_dir;
     uint64_t bytes_read, bytes_written;
 } dave_fs_file_t;
 

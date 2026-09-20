@@ -61,6 +61,7 @@ dave_fs_file_t *dave_fs_create(dave_fs_t *s, const char *name, int *existed)
     return NULL;
 }
 
+
 dave_fs_file_t *dave_fs_by_id(dave_fs_t *s, uint64_t obj_id)
 {
     if (!s || obj_id == 0) return NULL;

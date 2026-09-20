@@ -774,6 +774,51 @@ static void *WINAPI ds_GetModuleHandleW(const unsigned short *n)
 static DWORD WINAPI ds_GetModuleFileNameW(void *m, unsigned short *b, DWORD c)
 { (void)m; if (c) b[0] = 0; ds_SetLastError(120); return 0; }
 
+/* ── EL DIRECTORIO DE SISTEMA · y por que NO puede devolver cero ─────────
+ *
+ * `ds_not_impl` devuelve FALSE, o sea 0.  Para una funcion que contesta un
+ * BOOL eso es «no pude», que es un fallo medido y esta bien.  Para una que
+ * contesta un TAMAÑO es otra cosa: el llamador hace ARITMETICA con el.
+ *
+ * file.c (3855-3871) lo hace asi:
+ *
+ *     file_name_size = GetSystemDirectoryW(NULL, 0);        // 0
+ *     file_name      = HeapAlloc(..., file_name_size * 2);  // 0 bytes
+ *     ...
+ *     memcpy(expected, file_name + len,
+ *            (file_name_size - len - 1) * sizeof(WCHAR));   // 0-len-1 → enorme
+ *
+ * `file_name_size - len - 1` es aritmetica SIN SIGNO: con cero da 0xFFFF…, y
+ * el memcpy se lleva la corrida por delante.  Efectivamente paso — daVE
+ * fallaba en un bucle de copia de 68 KiB y la suite moria ahi, perdiendo todo
+ * lo que venia detras.
+ *
+ * Es literalmente lo que el comentario de mas abajo dice que no hay que
+ * hacer: «lo que NO se puede hacer es devolver NULL y que la corrida muera,
+ * porque eso decide que todo lo que viene detras no se mida».  La regla vale
+ * igual para el cero cuando el cero es un tamaño.
+ *
+ * EL CONTRATO DE WINDOWS, QUE TIENE DOS RESPUESTAS DISTINTAS
+ *
+ *   · si el buffer alcanza · devuelve el largo SIN el terminador y copia;
+ *   · si no alcanza (o es NULL) · devuelve el largo CON el terminador y no
+ *     copia nada.
+ *
+ * Uno mas uno de diferencia, y el test lo comprueba en las dos direcciones
+ * (`len == file_name_size - 1`).  Devolver el mismo numero en los dos casos
+ * es el atajo obvio y hace que el llamador reserve un caracter de menos. */
+static const unsigned short DS_SYSDIR[] = {
+    'C',':','\\','w','i','n','d','o','w','s','\\','s','y','s','t','e','m','3','2', 0
+};
+#define DS_SYSDIR_LEN 19u   /* sin el terminador */
+
+static UINT WINAPI ds_GetSystemDirectoryW(unsigned short *b, UINT c)
+{
+    if (!b || c < DS_SYSDIR_LEN + 1) return DS_SYSDIR_LEN + 1;
+    for (unsigned i = 0; i <= DS_SYSDIR_LEN; ++i) b[i] = DS_SYSDIR[i];
+    return DS_SYSDIR_LEN;
+}
+
 static void WINAPI ds_GetSystemInfo(void *si)
 {
     /* SYSTEM_INFO · los cuatro campos que virtual.c mira.  Los offsets son los
@@ -1058,7 +1103,7 @@ IMP(GetFileAttributesA, ds_not_impl);
 IMP(GetFileAttributesW, ds_not_impl);
 IMP(GetFileInformationByHandle, ds_not_impl);
 IMP(GetOverlappedResult, ds_not_impl);
-IMP(GetSystemDirectoryW, ds_not_impl);
+IMP(GetSystemDirectoryW, ds_GetSystemDirectoryW);
 IMP(GetTempFileNameW2, ds_not_impl);
 IMP(GetWindowsDirectoryW, ds_not_impl);
 IMP(lstrcmpiW, ds_not_impl);

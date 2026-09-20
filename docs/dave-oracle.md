@@ -2492,3 +2492,96 @@ rechaza — que es justamente cómo se descubrió el defecto **Uno**.
 
 Los 354 son sobre **1188 aserciones evaluadas**. Los 391 eran sobre una corrida
 que moría a treinta líneas del final sin decirlo.
+
+---
+
+## Trigésima tanda · el directorio que daVE nombraba y no podía abrir
+
+### El arnés devolvía cero donde el llamador esperaba un tamaño
+
+`ds_not_impl` devuelve `FALSE`. Para una función que contesta un BOOL eso es
+«no pude», que es un fallo medido y está bien. Para una que contesta un
+**tamaño** es otra cosa: el llamador hace aritmética con él.
+
+```c
+file_name_size = GetSystemDirectoryW( NULL, 0 );          /* 0 */
+file_name      = HeapAlloc( ..., file_name_size * 2 );    /* 0 bytes */
+...
+memcpy( expected, file_name + len,
+        (file_name_size - len - 1) * sizeof(WCHAR) );     /* 0-len-1 → enorme */
+```
+
+`file_name_size - len - 1` es aritmética **sin signo**. La corrida moría ahí,
+en un bucle de copia de 68 KiB, y perdía todo lo que venía detrás.
+
+Es literalmente lo que el propio `winshim.c` dice que no hay que hacer: *«lo
+que NO se puede hacer es devolver NULL y que la corrida muera, porque eso
+decide que todo lo que viene detrás no se mida»*. La regla vale igual para el
+cero cuando el cero es un tamaño.
+
+El contrato de `GetSystemDirectoryW` tiene **dos respuestas distintas**: si el
+buffer alcanza devuelve el largo **sin** el terminador; si no alcanza devuelve
+el largo **con** él. Uno más uno de diferencia, y el test lo comprueba en las
+dos direcciones.
+
+| archivo | antes | ahora |
+|---|---|---|
+| `file.c` | 162 hallazgos, 1010 syscalls | **169**, 1048 syscalls |
+
+El tope sube **y es una mejora**: los siete hallazgos nuevos están todos en
+líneas posteriores a donde antes se moría, y `GetSystemDirectoryW` se llama en
+la 3855 — nada anterior puede haber cambiado.
+
+### Un directorio no es un archivo vacío
+
+Decir «el directorio de sistema es `C:\windows\system32`» y después no poder
+abrirlo son **dos registros del mismo hecho que no coinciden**. Así que
+`NtCreateFile` ahora distingue:
+
+| se pide | hay | respuesta |
+|---|---|---|
+| `FILE_DIRECTORY_FILE` | un archivo | `STATUS_NOT_A_DIRECTORY` |
+| `FILE_NON_DIRECTORY_FILE` | un directorio | `STATUS_FILE_IS_A_DIRECTORY` |
+| los dos bits | lo que sea | `STATUS_INVALID_PARAMETER` |
+
+Dos NTSTATUS distintos porque son dos hechos distintos. Y los dos bits juntos
+son una contradicción **del pedido**, no del archivo: se rechaza antes de mirar
+si el nombre existe siquiera.
+
+En NT no hay `NtCreateDirectory` — un directorio se crea con `NtCreateFile` más
+`FILE_DIRECTORY_FILE`. Es la misma llamada, y eso es justo lo que hace que el
+bit importe.
+
+Esto **todavía no lo ejercita el oráculo**: el arnés no implementa
+`CreateFileW`, así que `file.c` nunca llega a pedir el directorio. Lo cubre la
+prueba de host (`dave_fs_unit`, grupo D).
+
+### Y una fragilidad del sistema que conviene dejar anotada
+
+Durante este trabajo, una versión del mismo cambio **colgaba el arranque** —
+no daVE: un demo de red (`udp_send.bin`) que corre antes, y que se quedaba
+parado para siempre. Reproducible 5 de 5; sin el cambio, 5 de 5 bien. Con el
+tiempo de espera subido a 900 s seguía colgado, así que es un cuelgue y no
+lentitud.
+
+La bisección lo acotó a `dave/nt/file.c`, y dentro de él a **una función
+auxiliar**: `fs_make()`, tres líneas que elegían entre `dave_fs_create` y
+`dave_fs_create_dir`. **La misma lógica escrita en línea funciona.** No es un
+error de lógica — es sensibilidad a la disposición del código, en un
+subsistema que no tiene ninguna relación con el que se tocó.
+
+No está explicado y no se va a tapar: queda escrito. El código final es el
+equivalente en línea, que pasa 3 de 3.
+
+### Estado del oráculo
+
+| archivo | hallazgos | ¿llega al final? |
+|---|---|---|
+| `om.c` | 406 | ✅ 7578 aserciones |
+| `info.c` | 354 | ✅ 1188 aserciones |
+| `file.c` | 169 | ❌ muere en `test_file_rename_information` |
+| `error.c` | 0 | ✅ 1448 |
+| `large_int.c` | 38 | ✅ 661 |
+| `sync.c` | 24 | ❌ |
+| `reg.c` | 25 | ❌ |
+| `virtual.c` | 12 | ❌ |

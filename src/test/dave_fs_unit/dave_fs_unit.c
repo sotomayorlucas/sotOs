@@ -98,6 +98,15 @@ static uint32_t open_file(const char *path, uint32_t disp, dave_handle_t *h)
     if (h) *h = hout();
     return st;
 }
+/* La misma, con CreateOptions · es el argumento 9 (indice 8). */
+static uint32_t open_opts(const char *path, uint32_t disp, uint32_t opts,
+                          dave_handle_t *h)
+{
+    uint64_t a[11] = { HOUT, ALL, mk_oa(path), IOSB, 0, 0, 0, disp, opts, 0, 0 };
+    uint32_t st = call("NtCreateFile", a);
+    if (h) *h = hout();
+    return st;
+}
 static uint32_t rd(dave_handle_t h, uint64_t off, uint32_t len)
 {
     put64(OFF, off);
@@ -408,6 +417,65 @@ int main(void)
         printf("      cobertura · sin soporte=%zu stub=%zu parcial=%zu impl=%zu\n",
                cov[0], cov[1], cov[2], cov[3]);
     }
+    grp("D · UN DIRECTORIO NO ES UN ARCHIVO VACIO");
+    {
+        /* NT distingue las dos cosas y las DOS direcciones son observables:
+         *
+         *   pedir un directorio y encontrar un archivo  → NOT_A_DIRECTORY
+         *   pedir un archivo y encontrar un directorio  → FILE_IS_A_DIRECTORY
+         *
+         * Sin el bit, las dos llamadas tienen exito y el programa sigue con
+         * un handle que no es de lo que pidio: la lectura siguiente devuelve
+         * cero y el sintoma aparece dos pasos mas adelante.
+         *
+         * Y no hay `NtCreateDirectory`: en NT un directorio se crea con
+         * `NtCreateFile` mas `FILE_DIRECTORY_FILE`.  Es la misma llamada, y
+         * eso es justo lo que hace que el bit importe. */
+        #define O_DIR    0x00000001u
+        #define O_NODIR  0x00000040u
+        #define S_NOT_A_DIR   0xC0000103u
+        #define S_IS_A_DIR    0xC00000BAu
+        reset(0);
+
+        dave_handle_t hd = 0, hf = 0;
+        chk(open_opts("\\??\\C:\\carpeta", 2 /*FILE_CREATE*/, O_DIR, &hd)
+                == 0, "se crea un DIRECTORIO con FILE_DIRECTORY_FILE");
+        chk(open_opts("\\??\\C:\\dato.txt", 2 /*FILE_CREATE*/, O_NODIR, &hf)
+                == 0, "y un ARCHIVO con FILE_NON_DIRECTORY_FILE");
+
+        /* Las dos direcciones del error · dos NTSTATUS distintos porque son
+         * dos hechos distintos, y el programa los distingue. */
+        chk(open_opts("\\??\\C:\\dato.txt", 1 /*FILE_OPEN*/, O_DIR, NULL)
+                == S_NOT_A_DIR,
+            "abrir el ARCHIVO pidiendo un directorio: NOT_A_DIRECTORY");
+        chk(open_opts("\\??\\C:\\carpeta", 1 /*FILE_OPEN*/, O_NODIR, NULL)
+                == S_IS_A_DIR,
+            "abrir el DIRECTORIO pidiendo un archivo: FILE_IS_A_DIRECTORY · "
+            "no el mismo error que el anterior");
+
+        /* Y sin pedir nada, las dos se abren · las opciones son un FILTRO,
+         * no una obligacion.  Tratarlas como obligatorias rechazaria la
+         * llamada mas comun de todas, que es abrir sin especificar. */
+        chk(open_opts("\\??\\C:\\carpeta", 1 /*FILE_OPEN*/, 0, NULL) == 0,
+            "sin opciones, el directorio se abre");
+        chk(open_opts("\\??\\C:\\dato.txt", 1 /*FILE_OPEN*/, 0, NULL) == 0,
+            "y el archivo tambien");
+
+        /* LOS DOS BITS JUNTOS SON UNA CONTRADICCION · «solo si es un
+         * directorio» y «solo si NO lo es» no pueden ser las dos.  NT lo
+         * rechaza en vez de elegir uno; elegir seria contestar una pregunta
+         * que nadie hizo. */
+        chk(open_opts("\\??\\C:\\dato.txt", 1 /*FILE_OPEN*/,
+                      O_DIR | O_NODIR, NULL) == DAVE_STATUS_INVALID_PARAMETER,
+            "los DOS bits juntos: INVALID_PARAMETER, y antes de mirar si el "
+            "archivo existe siquiera");
+        chk(open_opts("\\??\\C:\\no-existe", 1 /*FILE_OPEN*/,
+                      O_DIR | O_NODIR, NULL) == DAVE_STATUS_INVALID_PARAMETER,
+            "…tambien sobre un nombre que no existe · la contradiccion es del "
+            "PEDIDO, no del archivo, y contestar NOT_FOUND ahi mandaria a "
+            "buscar el problema al sitio equivocado");
+    }
+
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

@@ -347,7 +347,21 @@ ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-100}"
 ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-21}"
 ntcheck reg     "${DAVE_NTDLL_MAX_REG:-25}"
 ntfloor reg     "${DAVE_NTDLL_MIN_REG:-190}"
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-162}"
+# EL TOPE DE file.c SUBIO DE 162 A 169, Y ES UNA MEJORA.
+#
+# El arnes contestaba 0 a `GetSystemDirectoryW`, y file.c (3855-3871) hace
+# aritmetica SIN SIGNO con ese numero:
+#
+#     file_name_size = GetSystemDirectoryW(NULL, 0);         // 0
+#     memcpy(expected, file_name + len,
+#            (file_name_size - len - 1) * sizeof(WCHAR));    // 0-len-1 → enorme
+#
+# La corrida se moria ahi, en un bucle de copia de 68 KiB.  Con el directorio
+# de sistema contestado de verdad, la suite sigue: 1010 → 1048 syscalls, y
+# aparecen siete hallazgos NUEVOS, todos en lineas POSTERIORES a donde antes
+# se moria (3885 en adelante).  Nada de lo que pasaba antes falla ahora — el
+# cambio esta en `GetSystemDirectoryW`, que se llama en la linea 3855.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-169}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el

@@ -62,6 +62,12 @@ _Static_assert(sizeof(dave_io_status_block_t) == 16,
  * en vez de un handle, y un programa las distingue — «el numero esta mal» y
  * «el proceso no esta» llevan a sitios distintos. */
 #define DAVE_STATUS_INVALID_CID          0xC000000Bu
+/* Las DOS direcciones del error de tipo · verificados contra
+ * external/wine-tests/include/ntstatus.h:403 y :476, la cabecera contra la que
+ * compila el oraculo.  Son distintos a proposito: «pedi un archivo y hay un
+ * directorio» y «pedi un directorio y hay un archivo» son dos hechos. */
+#define DAVE_STATUS_FILE_IS_A_DIRECTORY  0xC00000BAu
+#define DAVE_STATUS_NOT_A_DIRECTORY      0xC0000103u
 #define DAVE_STATUS_INFO_LENGTH_MISMATCH 0xC0000004u
 #define DAVE_STATUS_PARTIAL_COPY         0x8000000Du
 #define DAVE_STATUS_INVALID_INFO_CLASS   0xC0000003u

@@ -40,6 +40,9 @@
 #define DAVE_FILE_OVERWRITE     4u
 #define DAVE_FILE_OVERWRITE_IF  5u
 /* um/winternl.h:1039 · lo que va en IoStatusBlock.Information */
+#define DAVE_FILE_DIRECTORY_FILE      0x00000001u
+#define DAVE_FILE_NON_DIRECTORY_FILE  0x00000040u
+
 #define DAVE_FILE_SUPERSEDED    0u
 #define DAVE_FILE_OPENED        1u
 #define DAVE_FILE_CREATED       2u
@@ -125,8 +128,18 @@ static uint32_t nt_create_file(void *ctx, const uint64_t *args, uint64_t *out)
     if (!name[0]) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
 
     uint32_t disp = DAVE_ARG_U32(args[7]);
+    uint32_t opts = DAVE_ARG_U32(args[8]);
+    if ((opts & DAVE_FILE_DIRECTORY_FILE) && (opts & DAVE_FILE_NON_DIRECTORY_FILE))
+        return DAVE_STATUS_INVALID_PARAMETER;
     dave_fs_file_t *f = dave_fs_open(c->fs, name);
     uint64_t info = 0;
+
+    if (f) {
+        if ((opts & DAVE_FILE_DIRECTORY_FILE) && !f->is_dir)
+            return DAVE_STATUS_NOT_A_DIRECTORY;
+        if ((opts & DAVE_FILE_NON_DIRECTORY_FILE) && f->is_dir)
+            return DAVE_STATUS_FILE_IS_A_DIRECTORY;
+    }
 
     switch (disp) {
     case DAVE_FILE_OPEN:
@@ -138,11 +151,14 @@ static uint32_t nt_create_file(void *ctx, const uint64_t *args, uint64_t *out)
          * archivo del usuario sin que ningun evento lo diga. */
         if (f) return DAVE_STATUS_OBJECT_NAME_COLLISION;
         f = dave_fs_create(c->fs, name, NULL);
+        if (f) f->is_dir = (opts & DAVE_FILE_DIRECTORY_FILE) ? 1u : 0u;
         info = DAVE_FILE_CREATED;
         break;
     case DAVE_FILE_OPEN_IF:
         if (f) info = DAVE_FILE_OPENED;
-        else { f = dave_fs_create(c->fs, name, NULL); info = DAVE_FILE_CREATED; }
+        else { f = dave_fs_create(c->fs, name, NULL);
+               if (f) f->is_dir = (opts & DAVE_FILE_DIRECTORY_FILE) ? 1u : 0u;
+               info = DAVE_FILE_CREATED; }
         break;
     case DAVE_FILE_OVERWRITE:
         if (!f) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
@@ -152,7 +168,9 @@ static uint32_t nt_create_file(void *ctx, const uint64_t *args, uint64_t *out)
     case DAVE_FILE_SUPERSEDE:
         if (f) { f->size = 0; info = (disp == DAVE_FILE_SUPERSEDE)
                                      ? DAVE_FILE_SUPERSEDED : DAVE_FILE_OVERWRITTEN; }
-        else { f = dave_fs_create(c->fs, name, NULL); info = DAVE_FILE_CREATED; }
+        else { f = dave_fs_create(c->fs, name, NULL);
+               if (f) f->is_dir = (opts & DAVE_FILE_DIRECTORY_FILE) ? 1u : 0u;
+               info = DAVE_FILE_CREATED; }
         break;
     default:
         return DAVE_STATUS_INVALID_PARAMETER;

@@ -66,6 +66,28 @@ static int                g_objs_inited;
 static dave_fs_t g_fs;
 static int       g_fs_inited;
 
+/* EL DIRECTORIO DE SISTEMA EXISTE PORQUE daVE LO NOMBRA.
+ *
+ * El arnes contesta `C:\windows\system32` a `GetSystemDirectoryW`, y un
+ * sistema que NOMBRA un directorio y despues no lo puede abrir tiene dos
+ * registros del mismo hecho que no coinciden.  Lo encontro el oraculo: file.c
+ * pide el directorio de sistema, lo abre con `FILE_FLAG_BACKUP_SEMANTICS` y
+ * sigue usando el handle sin mirar si fallo.
+ *
+ * VA EN UNA FUNCION Y SE LLAMA DESDE LOS DOS SITIOS QUE INICIALIZAN EL
+ * ALMACEN.  Ponerlo en uno solo ya fallo: el otro llegaba primero, marcaba
+ * `g_fs_inited` y el directorio no se sembraba nunca — el mismo hecho escrito
+ * en dos sitios y solo uno completo.
+ *
+ * El almacen indexa por NOMBRE BASE —simplificacion ya anotada— asi que la
+ * entrada se llama `system32`.  Es una divergencia y esta dicha: dos
+ * directorios con ese nombre base en ramas distintas serian el mismo. */
+static void fs_seed_system(void)
+{
+    dave_fs_file_t *d = dave_fs_create(&g_fs, "system32", NULL);
+    if (d) d->is_dir = 1;
+}
+
 /* El registro tambien es de la MAQUINA · que una segunda caja vea la
  * persistencia que dejo la primera es justo lo que hay que poder observar. */
 static dave_reg_t g_reg;
@@ -137,7 +159,7 @@ void dave_box_dump_reg(void)
  * pasa es que no habia que hacer. */
 int dave_box_seed_docs(int n)
 {
-    if (!g_fs_inited) { dave_fs_init(&g_fs); g_fs_inited = 1; }
+    if (!g_fs_inited) { dave_fs_init(&g_fs); g_fs_inited = 1; fs_seed_system(); }
     int made = 0;
     for (int i = 0; i < n; ++i) {
         char nm[32];
@@ -1245,7 +1267,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.mem.write = dave_mem_write;
     b->ctx.mem.user  = st;
     if (!g_objs_inited) { dave_objs_init(&g_objs); g_objs_inited = 1; }
-    if (!g_fs_inited)   { dave_fs_init(&g_fs);     g_fs_inited = 1; }
+    if (!g_fs_inited)   { dave_fs_init(&g_fs); g_fs_inited = 1; fs_seed_system(); }
     b->ctx.objs   = &g_objs;
     b->ctx.fs     = &g_fs;
     /* El espacio de direcciones SI es por caja · es lo mas privado que tiene
