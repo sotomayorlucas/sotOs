@@ -898,8 +898,94 @@ IMP(CreateEventW, ds_CreateEventW);
 /* Archivos y secciones · daVE tiene la mitad, pero el camino Win32 (rutas DOS,
  * CreateFileMapping) es Hito 4.  Fallar es la respuesta honesta: el test lo
  * dice y sigue, en vez de medir sobre un handle inventado. */
+/* ── CreateFileW · la traduccion de Win32 a NT, que no es un envoltorio ───
+ *
+ * Es la puerta por la que file.c llega a `NtCreateFile`, y sin ella la suite
+ * mide sobre un handle que nunca existio: devolvia FALSE (o sea 0, NULL) y
+ * todo lo que seguia se llevaba INVALID_HANDLE.
+ *
+ * La traduccion tiene TRES partes y ninguna es mecanica:
+ *
+ * 1 · LA RUTA · Win32 y NT son dos espacios de nombres.  `C:\x` en NT es
+ *     `\??\C:\x`, donde `\??` es el directorio de enlaces por dispositivo.
+ *     Pasar la ruta de Win32 tal cual busca un objeto en la raiz, que no esta.
+ *
+ * 2 · LA DISPOSICION · los dos juegos existen y NO coinciden ni en los
+ *     numeros ni en la cantidad.  `CREATE_ALWAYS` (2) de Win32 es
+ *     `FILE_OVERWRITE_IF` (5) de NT, y `FILE_CREATE` de NT tambien vale 2 —
+ *     asi que pasar el numero sin traducir no falla: crea cuando le pidieron
+ *     sobreescribir, y devuelve COLLISION sobre un archivo que existia y que
+ *     el programa esperaba truncado.
+ *
+ * 3 · FILE_FLAG_BACKUP_SEMANTICS · ES PARA LO QUE EXISTE LA BANDERA.
+ *     `CreateFileW` agrega `FILE_NON_DIRECTORY_FILE` por su cuenta, que es lo
+ *     que hace que abrir un directorio falle; con BACKUP_SEMANTICS NO lo
+ *     agrega, y por eso es la unica forma de conseguir el handle de un
+ *     directorio desde Win32.  Traducirla mal deja exactamente el sintoma que
+ *     tenia file.c: el directorio de sistema no se puede abrir.
+ *
+ * Constantes de external/wine-tests/include/{winbase,winternl}.h, que son las
+ * cabeceras contra las que compila el oraculo. */
+#define DS_INVALID_HANDLE  ((HANDLE)(LONG_PTR)-1)
+
+static HANDLE WINAPI ds_CreateFileW(const unsigned short *name, DWORD access,
+                                    DWORD share, void *sa, DWORD disp,
+                                    DWORD flags, HANDLE tmpl)
+{
+    (void)sa; (void)tmpl;
+    if (!name || !name[0]) { ds_SetLastError(87 /*INVALID_PARAMETER*/);
+                             return DS_INVALID_HANDLE; }
+
+    /* `\??\` + la ruta · el buffer es estatico porque el arnes es de un solo
+     * hilo y no tiene asignador que liberar; esta dicho aqui para que no se
+     * confunda con una eleccion de rendimiento. */
+    static unsigned short nt[520];
+    unsigned i = 0;
+    nt[i++] = '\\'; nt[i++] = '?'; nt[i++] = '?'; nt[i++] = '\\';
+    for (unsigned k = 0; name[k] && i < 519; ++k) nt[i++] = name[k];
+    nt[i] = 0;
+    unsigned short nchars = (unsigned short)i;
+
+    UNICODE_STRING us;
+    us.Length = (USHORT)(nchars * 2);
+    us.MaximumLength = (USHORT)(nchars * 2 + 2);
+    us.Buffer = nt;
+
+    OBJECT_ATTRIBUTES oa;
+    memset(&oa, 0, sizeof(oa));
+    oa.Length = sizeof(oa);
+    oa.ObjectName = &us;
+
+    ULONG ntdisp;
+    switch (disp) {
+    case 1 /*CREATE_NEW*/:        ntdisp = 2 /*FILE_CREATE*/;       break;
+    case 2 /*CREATE_ALWAYS*/:     ntdisp = 5 /*FILE_OVERWRITE_IF*/; break;
+    case 3 /*OPEN_EXISTING*/:     ntdisp = 1 /*FILE_OPEN*/;         break;
+    case 4 /*OPEN_ALWAYS*/:       ntdisp = 3 /*FILE_OPEN_IF*/;      break;
+    case 5 /*TRUNCATE_EXISTING*/: ntdisp = 4 /*FILE_OVERWRITE*/;    break;
+    default: ds_SetLastError(87); return DS_INVALID_HANDLE;
+    }
+
+    ULONG opts = 0x20 /*FILE_SYNCHRONOUS_IO_NONALERT*/;
+    if (!(flags & 0x02000000u /*FILE_FLAG_BACKUP_SEMANTICS*/))
+        opts |= 0x40 /*FILE_NON_DIRECTORY_FILE*/;
+
+    HANDLE h = 0;
+    IO_STATUS_BLOCK iosb;
+    memset(&iosb, 0, sizeof(iosb));
+    NTSTATUS st = NtCreateFile(&h, access | 0x00100000u /*SYNCHRONIZE*/, &oa,
+                               &iosb, 0, 0, share, ntdisp, opts, 0, 0);
+    if (st != DS_SUCCESS) {
+        /* EL CODIGO DE WIN32 SALE DEL NTSTATUS, no de una constante fija ·
+         * un `ERROR_ACCESS_DENIED` donde hubo `OBJECT_NAME_NOT_FOUND` manda a
+         * buscar un problema de permisos que no existe. */
+        ds_SetLastError(RtlNtStatusToDosError(st));
+        return DS_INVALID_HANDLE;
+    }
+    return h;
+}
 IMP(CreateFileA, ds_not_impl);
-IMP(CreateFileW, ds_not_impl);
+IMP(CreateFileW, ds_CreateFileW);
 IMP(CreateFileMappingA, ds_not_impl);
 IMP(CreateFileMappingW, ds_not_impl);
 IMP(MapViewOfFile, ds_not_impl);

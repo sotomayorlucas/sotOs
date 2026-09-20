@@ -361,7 +361,18 @@ ntfloor reg     "${DAVE_NTDLL_MIN_REG:-190}"
 # aparecen siete hallazgos NUEVOS, todos en lineas POSTERIORES a donde antes
 # se moria (3885 en adelante).  Nada de lo que pasaba antes falla ahora — el
 # cambio esta en `GetSystemDirectoryW`, que se llama en la linea 3855.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-169}"
+# Y DE 169 A 170 · tambien una mejora, y medida.
+#
+# `CreateFileW` era `ds_not_impl`: devolvia 0 y todo el que usaba el handle se
+# llevaba INVALID_HANDLE.  Con la traduccion de Win32 a NT hecha de verdad, la
+# distribucion de los fallos cambia asi:
+#
+#     por debajo de la linea 1500 · 121 → 119   (dos DEJARON de fallar)
+#     de 3855 en adelante         ·  48 →  51   (tres nuevos, mas alla)
+#
+# Neto +1, y el 3885 paso de `INVALID_HANDLE` a `BUFFER_OVERFLOW`: el handle
+# existe.  1048 → 1065 syscalls.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-170}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
