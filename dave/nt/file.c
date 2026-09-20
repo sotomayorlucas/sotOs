@@ -65,6 +65,8 @@
 #define DAVE_FileAllInformation         18
 #define DAVE_FileIoCompletionNotificationInformation 32
 #define DAVE_FileAttributeTagInformation 35
+#define DAVE_FileEndOfFileInformation   20
+#define DAVE_FileAllocationInformation  19
 #define DAVE_FileDispositionInformation 13
 
 /* ── LOS ATRIBUTOS QUE `NtCreateFile` FIJA · y el unico que PROHIBE ──────
@@ -82,6 +84,7 @@
 #define DAVE_FILE_ATTRIBUTE_READONLY  0x00000001u
 #define DAVE_FILE_ATTRIBUTE_ARCHIVE   0x00000020u
 
+#define DAVE_STATUS_DISK_FULL             0xC000007Fu
 #define DAVE_STATUS_OBJECT_NAME_INVALID   0xC0000033u
 #define DAVE_STATUS_OBJECT_NAME_COLLISION 0xC0000035u
 #define DAVE_STATUS_END_OF_FILE           0xC0000011u
@@ -340,25 +343,39 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
     dave_fs_file_t *f = dave_fs_by_id(c->fs, e->obj_id);
     if (!f) return DAVE_STATUS_INVALID_HANDLE;
 
-    uint64_t off = 0;
-    if (args[7] && c->mem.read(c->mem.user, args[7], &off, 8) != 0)
+    /* SIN `ByteOffset` SE USA EL PUNTERO DEL HANDLE · igual que `-2`.
+     *
+     * Un puntero NULL no es «desde cero»: es «desde donde quedo esta lectura
+     * la vez anterior».  Tratarlos igual hacia que dos lecturas seguidas
+     * devolvieran lo mismo — el archivo se leia entero cada vez y el
+     * llamador nunca avanzaba. */
+    uint64_t off;
+    if (!args[7]) off = DAVE_FILE_USE_FILE_POINTER;
+    else if (c->mem.read(c->mem.user, args[7], &off, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     /* Sin tocar el IOSB · ver `offset_invalido`. */
     if (offset_invalido(off)) return DAVE_STATUS_INVALID_PARAMETER;
-    if (off & 0x8000000000000000ull) off = 0;   /* los dos reservados · daVE
-                                                 * no lleva puntero por handle
-                                                 * (divergencia anotada) */
+    int usa_puntero = (off == DAVE_FILE_USE_FILE_POINTER);
+    if (usa_puntero) off = e->file_pos;
+    else if (off == DAVE_FILE_WRITE_TO_END) off = f->size;  /* leer al final:
+                                                             * cero bytes */
 
     uint32_t len = DAVE_ARG_U32(args[6]);
     if (len > DAVE_FS_MAX_BYTES) len = DAVE_FS_MAX_BYTES;
     static uint8_t tmp[DAVE_FS_MAX_BYTES];
     uint32_t got = dave_fs_read(f, off, tmp, len);
     if (got == 0 && len > 0) {
+        /* EL FIN DE ARCHIVO NO MUEVE EL PUNTERO · dejarlo avanzar haria que
+         * una lectura fallida corra el puntero de la siguiente. */
         (void)iosb2(c, args[4], DAVE_STATUS_END_OF_FILE, 0);
         return DAVE_STATUS_END_OF_FILE;
     }
     if (got && c->mem.write(c->mem.user, args[5], tmp, got) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
+    /* El puntero avanza SOLO cuando la lectura fue por el puntero · una
+     * lectura con desplazamiento explicito no lo toca, que es lo que hace NT
+     * en los handles sincronos. */
+    if (usa_puntero) dave_ht_set_file_pos(c->ht, h, off + got);
     st = iosb2(c, args[4], DAVE_STATUS_SUCCESS, got);
     if (st != DAVE_STATUS_SUCCESS) return st;
 
@@ -376,15 +393,22 @@ uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
     dave_fs_file_t *f = dave_fs_by_id(c->fs, e->obj_id);
     if (!f) return DAVE_STATUS_INVALID_HANDLE;
 
-    uint64_t off = 0;
-    if (args[7] && c->mem.read(c->mem.user, args[7], &off, 8) != 0)
+    uint64_t off;
+    if (!args[7]) off = DAVE_FILE_USE_FILE_POINTER;
+    else if (c->mem.read(c->mem.user, args[7], &off, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     if (offset_invalido(off)) return DAVE_STATUS_INVALID_PARAMETER;
     /* `-1` es ESCRIBIR AL FINAL · no es lo mismo que el desplazamiento cero,
      * y confundirlos hace que una escritura en modo anexar PISE el principio
-     * del archivo.  `-2` usa el puntero del handle, que daVE no lleva. */
-    if (off == DAVE_FILE_WRITE_TO_END)     off = f->size;
-    else if (off & 0x8000000000000000ull)  off = 0;
+     * del archivo.  `-2` —y la ausencia de `ByteOffset`— usan el puntero.
+     *
+     * Las DOS mueven el puntero al final de lo escrito: despues de anexar,
+     * `SetFilePointer(FILE_CURRENT)` tiene que dar el tamanio nuevo
+     * (file.c:4993). */
+    int mueve = 1;
+    if (off == DAVE_FILE_WRITE_TO_END)          off = f->size;
+    else if (off == DAVE_FILE_USE_FILE_POINTER) off = e->file_pos;
+    else                                        mueve = 0;
 
     uint32_t len = DAVE_ARG_U32(args[6]);
     if (len > DAVE_FS_MAX_BYTES) len = DAVE_FS_MAX_BYTES;
@@ -393,6 +417,8 @@ uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
         return DAVE_STATUS_ACCESS_VIOLATION;
 
     uint32_t put = dave_fs_write(f, off, tmp, len);
+    if (mueve)
+        dave_ht_set_file_pos(c->ht, (dave_handle_t)args[0], off + put);
     uint32_t st = iosb2(c, args[4], DAVE_STATUS_SUCCESS, put);
     if (st != DAVE_STATUS_SUCCESS) return st;
 
@@ -447,6 +473,43 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
                       f->obj_id, e->cap, DAVE_STATUS_SUCCESS, at);
         }
         (void)iosb2(c, args[1], DAVE_STATUS_SUCCESS, 0);
+        return DAVE_STATUS_SUCCESS;
+    }
+    case DAVE_FilePositionInformation: {
+        /* Mover el puntero · es lo que hace `SetFilePointer` por debajo.
+         *
+         * Un desplazamiento NEGATIVO es INVALID_PARAMETER: el puntero es un
+         * offset sin signo, y aceptarlo lo dejaria en un numero gigante que
+         * despues se lee como «mas alla del final» en vez de como un error. */
+        if (DAVE_ARG_U32(args[3]) < 8) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        uint64_t pos = 0;
+        if (c->mem.read(c->mem.user, args[2], &pos, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        if (pos & 0x8000000000000000ull) return DAVE_STATUS_INVALID_PARAMETER;
+        dave_ht_set_file_pos(c->ht, h, pos);
+        (void)iosb2(c, args[1], DAVE_STATUS_SUCCESS, 0);
+        return DAVE_STATUS_SUCCESS;
+    }
+    case DAVE_FileEndOfFileInformation: {
+        /* FILE_END_OF_FILE_INFORMATION · un LARGE_INTEGER EndOfFile.
+         *
+         * Es `SetEndOfFile`: RECORTA o EXTIENDE.  Extender rellena con ceros
+         * —es lo que hace NTFS— y por eso el relleno se escribe de verdad en
+         * vez de solo mover `size`: un `size` mayor que los bytes validos
+         * deja al lector viendo lo que hubiera quedado de un archivo anterior
+         * en la misma ranura reciclada. */
+        if (DAVE_ARG_U32(args[3]) < 8) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        uint64_t eof = 0;
+        if (c->mem.read(c->mem.user, args[2], &eof, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        if (eof & 0x8000000000000000ull) return DAVE_STATUS_INVALID_PARAMETER;
+        if (eof > DAVE_FS_MAX_BYTES) return DAVE_STATUS_DISK_FULL;
+        if (eof > f->size) memset(f->data + f->size, 0,
+                                  (size_t)(eof - f->size));
+        f->size = (uint32_t)eof;
+        (void)iosb2(c, args[1], DAVE_STATUS_SUCCESS, 0);
+        file_prov(c, DAVE_PRED_WRITE, "NtSetInformationFile", f->obj_id,
+                  e->cap, DAVE_STATUS_SUCCESS, eof);
         return DAVE_STATUS_SUCCESS;
     }
     case DAVE_FileRenameInformation: {
@@ -650,10 +713,15 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
         if (f && f->is_dir) b[21] = 1;
         break;
     case DAVE_FilePositionInformation:
-        /* daVE no lleva puntero de archivo por handle · lo DICE en vez de
-         * devolver cero, que seria afirmar que esta al principio. */
-        c->n_info_unmodeled++;
-        return DAVE_STATUS_NOT_IMPLEMENTED;
+        /* FILE_POSITION_INFORMATION · un LARGE_INTEGER CurrentByteOffset.
+         *
+         * Dejo de ser la divergencia declarada: el puntero vive en la entrada
+         * de la tabla de handles y esto lo LEE de ahi.  Antes se contestaba
+         * NOT_IMPLEMENTED —honesto, pero caro: `SetFilePointer` de Win32 se
+         * construye sobre esta clase y sin ella no existe. */
+        need = 8;
+        { uint64_t pos = e->file_pos; memcpy(b, &pos, 8); }
+        break;
     case DAVE_FileInternalInformation:
         need = 8;
         { uint64_t id = e->obj_id; memcpy(b, &id, 8); }

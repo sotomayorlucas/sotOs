@@ -246,6 +246,38 @@ case "$r3" in *EVASION*) echo "PASS · bajo HONEY vuelve a EVADIR · la rama de 
 # El tope va POR ARCHIVO · un solo numero global dejaria que una mejora en uno
 # tape un retroceso en el otro, que es como se pierde una regresion sin que
 # nadie la vea.
+# ── LA IMAGEN Y EL COMPILADO TIENEN QUE SER EL MISMO .exe ───────────────────
+#
+# Los binarios del oraculo viven DOS VECES: `build/dave-ntdll/X.exe` es el que
+# produce el compilador, y `src/test/dave-pe/ntdll_X.exe` es la copia
+# versionada que entra en la imagen.  `src/test/dave-ntdll/build.sh` sincroniza
+# las dos — pero SOLO en modo freestanding, y ese modo se pide con una variable
+# de entorno que es facil no poner.
+#
+# Sin esa variable el script compila, dice «ok» y NO copia.  Una vuelta entera
+# del oraculo se midio asi: los arreglos del arnes estaban en `build/`, la
+# imagen llevaba los de antes, y la corrida informo que el arreglo no habia
+# servido.  Es el defecto de siempre —dos registros del mismo hecho— y el
+# unico motivo de que costara caro es que NADIE PREGUNTABA si coincidian.
+#
+# Ahora se pregunta.  Si `build/` no existe, no hay nada que comparar y no se
+# dice nada: una maquina sin mingw es un caso legitimo.
+ntfresh() {
+    local b="build/dave-ntdll" any=0
+    [ -d "$b" ] || return 0
+    for t in sync virtual info reg om file error large_int; do
+        [ -f "$b/$t.exe" ] || continue
+        any=1
+        if ! cmp -s "$b/$t.exe" "src/test/dave-pe/ntdll_$t.exe"; then
+            echo "FAIL · ntdll_$t.exe · la imagen lleva un .exe VIEJO · corre"
+            echo "       DAVE_NTDLL_FREESTANDING=1 bash src/test/dave-ntdll/build.sh"
+            fail=1
+        fi
+    done
+    [ "$any" -eq 1 ] && echo "PASS · los .exe del oraculo en la imagen son los recien compilados"
+    return 0
+}
+
 ntcheck() {
     local f="$1" max="$2"
     local n; n="$(LC_ALL=C grep -acE "$f\\.c:[0-9]+: Test failed" "$SLOG")"
@@ -363,6 +395,7 @@ ntexec() {
 # Los topes suben porque la corrida es OTRA: antes se median 179 syscalls de
 # una suite que moria a un cuarto de camino.  El piso pasa a `ntexec`, que es
 # el unico numero que no baja cuando algo se arregla.
+ntfresh
 ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-140}"
 ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-225}"
 # virtual.c · DE 21 A 454, Y ES LA MISMA HISTORIA DE SIEMPRE.
@@ -584,7 +617,7 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-950}"
 #     `file.c` crea sus temporales con FILE_FLAG_DELETE_ON_CLOSE, que kernel32
 #     traduce sumandole DELETE al acceso: por eso `FileAccessInformation` daba
 #     0012019f donde Windows da 0013019f.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-483}"
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-441}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el

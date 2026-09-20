@@ -210,6 +210,20 @@ typedef struct {
      * RANDOM_ACCESS…) NO son modo y no se guardan aca: informarlos seria
      * decirle al llamador que pidio algo que no pidio. */
     uint32_t        file_mode;
+
+    /* EL PUNTERO DE ARCHIVO · `FILE_POSITION_INFORMATION`.
+     *
+     * Era la divergencia declarada mas cara que le quedaba a daVE: sin el,
+     * `NtReadFile`/`NtWriteFile` sin `ByteOffset` leian y escribian SIEMPRE
+     * desde cero, asi que dos lecturas seguidas devolvian lo mismo y dos
+     * escrituras seguidas se pisaban.  Casi cien aserciones de `file.c`
+     * cuelgan de el, y `ReadFile`/`SetFilePointer` de Win32 no existen sin el.
+     *
+     * Vive en el HANDLE, como el cursor de directorio y por la misma razon:
+     * dos handles al mismo archivo leen cada uno por su cuenta.  Ponerlo en el
+     * almacen haria que un lector avance el puntero del otro, y el sintoma
+     * seria «a veces faltan bytes». */
+    uint64_t        file_pos;
 } dave_handle_entry_t;
 
 typedef struct {
@@ -317,6 +331,14 @@ int dave_ht_inv_count(const dave_handle_table_t *t);
  * devuelve la entrada const, igual que el cursor. */
 void     dave_ht_set_file_mode(dave_handle_table_t *t, dave_handle_t h,
                                uint32_t mode);
+
+/* El puntero de archivo del handle · lo mueven las lecturas y escrituras sin
+ * desplazamiento explicito, y `NtSetInformationFile(FilePositionInformation)`.
+ * Devuelve 0 si el handle no existe, que es indistinguible de un puntero en
+ * cero A PROPOSITO: quien lee esto ya valido el handle. */
+uint64_t dave_ht_get_file_pos(const dave_handle_table_t *t, dave_handle_t h);
+void     dave_ht_set_file_pos(dave_handle_table_t *t, dave_handle_t h,
+                              uint64_t pos);
 
 /* Cursor de enumeracion · 0 si el handle no existe. */
 uint32_t dave_ht_get_cursor(const dave_handle_table_t *t, dave_handle_t h);

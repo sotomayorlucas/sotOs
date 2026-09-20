@@ -786,6 +786,95 @@ int main(void)
               "coinciden"); }
     }
 
+    grp("FP · EL PUNTERO DE ARCHIVO · sin el, dos lecturas dan lo mismo");
+    {
+        #define C_POS  14u
+        #define C_EOF  20u
+        reset(0);
+        dave_handle_t h = 0;
+        chk(open_opts("\\??\\C:\\p.txt", 2 /*FILE_CREATE*/, 0, &h) == 0,
+            "hay un archivo");
+
+        /* Tres escrituras SIN `ByteOffset` · se encadenan, no se pisan. */
+        memcpy(gm + (BUF - GBASE), "AAA", 3);
+        { uint64_t a[9] = { h, 0, 0, 0, IOSB, BUF, 3, 0 /*NULL*/, 0 };
+          chk(call("NtWriteFile", a) == 0, "escribe AAA"); }
+        memcpy(gm + (BUF - GBASE), "BBB", 3);
+        { uint64_t a[9] = { h, 0, 0, 0, IOSB, BUF, 3, 0, 0 };
+          chk(call("NtWriteFile", a) == 0, "escribe BBB"); }
+
+        { uint64_t a[5] = { h, IOSB, BUF2, 24, 5 /*Standard*/ };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get64(BUF2 + 8) == 6,
+            "el archivo mide SEIS · sin puntero, la segunda escritura pisaba "
+            "la primera y median tres");
+
+        { uint64_t a[5] = { h, IOSB, BUF2, 8, C_POS };
+          chk(call("NtQueryInformationFile", a) == 0, "y se consulta el puntero"); }
+        chk(get64(BUF2) == 6, "que quedo en 6 · era NOT_IMPLEMENTED");
+
+        /* Volver al principio y leer DOS VECES · la segunda continua. */
+        put64(BUF2, 0);
+        { uint64_t a[5] = { h, IOSB, BUF2, 8, C_POS };
+          chk(call("NtSetInformationFile", a) == 0, "se vuelve al principio"); }
+        memset(gm + (BUF - GBASE), 0, 8);
+        { uint64_t a[9] = { h, 0, 0, 0, IOSB, BUF, 3, 0, 0 };
+          chk(call("NtReadFile", a) == 0, "lee tres"); }
+        chk(memcmp(gm + (BUF - GBASE), "AAA", 3) == 0, "y trae AAA");
+        { uint64_t a[9] = { h, 0, 0, 0, IOSB, BUF, 3, 0, 0 };
+          chk(call("NtReadFile", a) == 0, "lee tres mas"); }
+        chk(memcmp(gm + (BUF - GBASE), "BBB", 3) == 0,
+            "y trae BBB · NO AAA otra vez, que es lo que pasaba antes");
+
+        /* En el final · END_OF_FILE, y el puntero NO se mueve. */
+        { uint64_t a[9] = { h, 0, 0, 0, IOSB, BUF, 3, 0, 0 };
+          chk(call("NtReadFile", a) == 0xC0000011u, "en el final, END_OF_FILE"); }
+        { uint64_t a[5] = { h, IOSB, BUF2, 8, C_POS };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get64(BUF2) == 6,
+            "y el puntero sigue en 6 · una lectura fallida no lo corre");
+
+        /* DOS HANDLES, DOS PUNTEROS · la razon de que viva en el handle. */
+        dave_handle_t h2 = 0;
+        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\p.txt"), IOSB, 0, 0 };
+          chk(call("NtOpenFile", a) == 0, "se abre otra vez");
+          h2 = hout(); }
+        { uint64_t a[5] = { h2, IOSB, BUF2, 8, C_POS };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get64(BUF2) == 0,
+            "el segundo handle empieza en CERO · dos lectores no se comen los "
+            "bytes el uno al otro");
+
+        /* `SetEndOfFile` · recorta DONDE ESTA el puntero. */
+        put64(BUF2, 4);
+        { uint64_t a[5] = { h2, IOSB, BUF2, 8, C_EOF };
+          chk(call("NtSetInformationFile", a) == 0, "se corta en 4"); }
+        { uint64_t a[5] = { h2, IOSB, BUF2, 24, 5 };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get64(BUF2 + 8) == 4, "y el archivo mide 4");
+
+        /* Y EXTENDER RELLENA CON CEROS · un `size` mayor que los bytes
+         * validos dejaria ver lo que quedo de otro archivo en la ranura. */
+        put64(BUF2, 8);
+        { uint64_t a[5] = { h2, IOSB, BUF2, 8, C_EOF };
+          chk(call("NtSetInformationFile", a) == 0, "se extiende a 8"); }
+        put64(BUF2, 0);
+        { uint64_t a[5] = { h2, IOSB, BUF2, 8, C_POS };
+          (void)call("NtSetInformationFile", a); }
+        memset(gm + (BUF - GBASE), 0xCC, 8);
+        { uint64_t a[9] = { h2, 0, 0, 0, IOSB, BUF, 8, 0, 0 };
+          chk(call("NtReadFile", a) == 0, "se lee entero"); }
+        chk(memcmp(gm + (BUF - GBASE), "AAAB\0\0\0\0", 8) == 0,
+            "y los cuatro bytes nuevos son CEROS, no basura");
+
+        /* Un puntero NEGATIVO se rechaza · dejarlo entraria como un numero
+         * gigante que despues se lee como «mas alla del final». */
+        put64(BUF2, 0xFFFFFFFFFFFFFFFFull);
+        { uint64_t a[5] = { h2, IOSB, BUF2, 8, C_POS };
+          chk(call("NtSetInformationFile", a) == 0xC000000Du,
+              "un puntero negativo es INVALID_PARAMETER"); }
+    }
+
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

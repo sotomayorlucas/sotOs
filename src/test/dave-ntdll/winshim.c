@@ -1504,8 +1504,6 @@ IMP(CreateFileMappingA, ds_not_impl);
 IMP(CreateFileMappingW, ds_not_impl);
 IMP(MapViewOfFile, ds_not_impl);
 IMP(UnmapViewOfFile, ds_not_impl);
-IMP(SetEndOfFile, ds_not_impl);
-IMP(SetFilePointer, ds_not_impl);
 IMP(DeleteFileA, ds_DeleteFileA);
 
 static BOOL WINAPI ds_WriteFile(HANDLE h, const void *buf, DWORD n,
@@ -1513,12 +1511,113 @@ static BOOL WINAPI ds_WriteFile(HANDLE h, const void *buf, DWORD n,
 {
     if (ov) { ds_SetLastError(120); return FALSE; }   /* overlapped · Hito 3 */
     IO_STATUS_BLOCK iosb;
-    LARGE_INTEGER off; off.QuadPart = 0;
-    NTSTATUS st = NtWriteFile(h, 0, 0, 0, &iosb, (PVOID)buf, n, &off, 0);
+    memset(&iosb, 0, sizeof(iosb));
+    /* NULL, NO CERO · `WriteFile` escribe DONDE QUEDO EL PUNTERO.
+     *
+     * Pasar un desplazamiento cero explicito hacia que cada escritura pisara
+     * el principio del archivo: tres `WriteFile` seguidos de siete bytes
+     * dejaban un archivo de siete, no de veintiuno.  Es la misma confusion que
+     * el `-1`: «ninguno» no es «el primero». */
+    NTSTATUS st = NtWriteFile(h, 0, 0, 0, &iosb, (PVOID)buf, n, NULL, 0);
     if (written) *written = (DWORD)iosb.Information;
-    return st == DS_SUCCESS;
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
+                            return FALSE; }
+    return TRUE;
 }
 IMP(WriteFile, ds_WriteFile);
+
+/* ── `ReadFile` · lo que sostiene toda la region de lectura de file.c ────
+ *
+ * Tres detalles que el oraculo comprueba uno por uno (file.c:4997-5024) y que
+ * no son obvios:
+ *
+ *   · con un handle invalido, `*read` se pone en CERO igual · el llamador
+ *     tipico lo inicializa en basura y mira el conteo antes que el booleano.
+ *   · leer CERO bytes es EXITO y no toca `GetLastError`.
+ *   · leer en el fin de archivo es EXITO con cero bytes, NO un error ·
+ *     STATUS_END_OF_FILE es como NT dice «no queda nada», y traducirlo a
+ *     ERROR_HANDLE_EOF haria que un bucle de lectura normal parezca roto. */
+static BOOL WINAPI ds_ReadFile(HANDLE h, void *buf, DWORD n,
+                               DWORD *read, void *ov)
+{
+    if (read) *read = 0;
+    if (ov) { ds_SetLastError(120); return FALSE; }   /* overlapped · Hito 3 */
+    if (!h || h == DS_INVALID_HANDLE) {
+        ds_SetLastError(6 /*ERROR_INVALID_HANDLE*/);
+        return FALSE;
+    }
+    IO_STATUS_BLOCK iosb;
+    memset(&iosb, 0, sizeof(iosb));
+    NTSTATUS st = NtReadFile(h, 0, 0, 0, &iosb, buf, n, NULL, 0);
+    if (st == 0xC0000011u /*STATUS_END_OF_FILE*/) return TRUE;
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
+                            return FALSE; }
+    if (read) *read = (DWORD)iosb.Information;
+    return TRUE;
+}
+
+/* `SetFilePointer` · el puntero vive en el handle y se mueve por
+ * `FilePositionInformation`.  Las tres formas de contarlo son las mismas tres
+ * que tiene NT; `FILE_END` necesita el tamanio, que sale de
+ * `FileStandardInformation` — no de una segunda copia del dato. */
+static DWORD WINAPI ds_SetFilePointer(HANDLE h, LONG lo, LONG *hi, DWORD how)
+{
+    IO_STATUS_BLOCK iosb;
+    long long dist = (long long)lo;
+    if (hi) dist = ((long long)*hi << 32) | (unsigned long)lo;
+
+    unsigned long long base = 0;
+    if (how == 1 /*FILE_CURRENT*/) {
+        unsigned long long pos = 0;
+        memset(&iosb, 0, sizeof(iosb));
+        if (NtQueryInformationFile(h, &iosb, &pos, 8, 14) != DS_SUCCESS)
+            goto fallo;
+        base = pos;
+    } else if (how == 2 /*FILE_END*/) {
+        unsigned char sbi[24];
+        memset(&iosb, 0, sizeof(iosb));
+        if (NtQueryInformationFile(h, &iosb, sbi, sizeof(sbi), 5) != DS_SUCCESS)
+            goto fallo;
+        memcpy(&base, sbi + 8, 8);      /* EndOfFile */
+    } else if (how != 0 /*FILE_BEGIN*/) {
+        ds_SetLastError(87); return 0xFFFFFFFFu;
+    }
+
+    long long nueva = (long long)base + dist;
+    if (nueva < 0) { ds_SetLastError(131 /*NEGATIVE_SEEK*/);
+                     return 0xFFFFFFFFu; }
+    unsigned long long pos = (unsigned long long)nueva;
+    memset(&iosb, 0, sizeof(iosb));
+    if (NtSetInformationFile(h, &iosb, &pos, 8, 14) != DS_SUCCESS) goto fallo;
+    if (hi) *hi = (LONG)(pos >> 32);
+    return (DWORD)pos;
+fallo:
+    ds_SetLastError(6 /*INVALID_HANDLE*/);
+    return 0xFFFFFFFFu;
+}
+
+/* `SetEndOfFile` · corta (o extiende) DONDE ESTA EL PUNTERO.  No lleva
+ * tamanio: el tamanio ES la posicion, y por eso las dos cosas tienen que
+ * salir del mismo sitio. */
+static BOOL WINAPI ds_SetEndOfFile(HANDLE h)
+{
+    IO_STATUS_BLOCK iosb;
+    unsigned long long pos = 0;
+    memset(&iosb, 0, sizeof(iosb));
+    if (NtQueryInformationFile(h, &iosb, &pos, 8, 14) != DS_SUCCESS) {
+        ds_SetLastError(6); return FALSE;
+    }
+    memset(&iosb, 0, sizeof(iosb));
+    NTSTATUS st = NtSetInformationFile(h, &iosb, &pos, 8,
+                                       20 /*FileEndOfFileInformation*/);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
+                            return FALSE; }
+    return TRUE;
+}
+/* Las tres IMP van DESPUES de sus funciones · `IMP` toma la direccion, y una
+ * definicion mas abajo no existe todavia para el compilador. */
+IMP(SetEndOfFile, ds_SetEndOfFile);
+IMP(SetFilePointer, ds_SetFilePointer);
 
 /* ══ tercera tanda · lo que pide info.c ════════════════════════════════════
  *
@@ -1692,7 +1791,7 @@ IMP(GetSystemDirectoryA, ds_GetSystemDirectoryA);
 IMP(OpenDesktopA, ds_not_impl);
 IMP(OpenInputDesktop, ds_not_impl);
 IMP(OpenWindowStationA, ds_not_impl);
-IMP(ReadFile, ds_not_impl);
+IMP(ReadFile, ds_ReadFile);
 
 /* Lo que file.c pide y el arnes no tiene · mismo criterio: dicen que NO. */
 IMP(CharLowerW, ds_not_impl);

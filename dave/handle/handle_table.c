@@ -332,6 +332,19 @@ void dave_ht_set_cursor(dave_handle_table_t *t, dave_handle_t h, uint32_t v)
     ((dave_handle_entry_t *)e)->dir_cursor = v;
 }
 
+uint64_t dave_ht_get_file_pos(const dave_handle_table_t *t, dave_handle_t h)
+{
+    const dave_handle_entry_t *e = dave_ht_lookup(t, h);
+    return e ? e->file_pos : 0;
+}
+
+void dave_ht_set_file_pos(dave_handle_table_t *t, dave_handle_t h, uint64_t pos)
+{
+    const dave_handle_entry_t *e = dave_ht_lookup(t, h);
+    if (!e) return;
+    ((dave_handle_entry_t *)e)->file_pos = pos;
+}
+
 void dave_ht_set_file_mode(dave_handle_table_t *t, dave_handle_t h, uint32_t mode)
 {
     const dave_handle_entry_t *e = dave_ht_lookup(t, h);
