@@ -906,7 +906,7 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1103}"
 # una forma de llamar que el codigo real usa todo el tiempo.  Lo que daVE no
 # modela es la E/S que NO se completa de inmediato, y eso se distingue por el
 # HANDLE, no por el parametro.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-367}"
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-365}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -991,7 +991,29 @@ ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2301}"
 # La resolucion vive en om.c y no en file.c con un `if` sobre el prefijo.  Esa
 # habria sido la segunda copia del mapa del espacio de nombres, y el dia que
 # el enlace cambie `NtCreateFile` seguiria creyendo lo de antes.
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-328}"
+# Y DE 328 A 275 · LOS PSEUDO-HANDLES NO ESTAN EN LA TABLA Y SON VALIDOS.
+#
+# `GetCurrentProcess()` y `GetCurrentThread()` no devuelven un handle: son dos
+# constantes que el nucleo reconoce.  No hay entrada, no hay generacion y no
+# hay acceso que comprobar — asi que cualquier camino que empiece por
+# `dave_ht_lookup` los rechazaba con INVALID_HANDLE.
+#
+# Ese rechazo no se parecia a un error de diseño: la llamada es legitima, el
+# handle es valido, y lo unico que faltaba era reconocerlo.  El oraculo los usa
+# sin pensar —`NtQueryObject(GetCurrentProcess(), …)` es una linea normal— y un
+# binario de verdad tambien.  Cincuenta y tres aserciones.
+#
+# Y ABRIR EL DISPOSITIVO MISMO DA UN HANDLE DE ARCHIVO · `\??\pipe` a secas
+# abre `\Device\NamedPipe`, que en el espacio de nombres es un DIRECTORIO,
+# pero el handle que sale es "File" porque quien lo abrio fue `NtCreateFile`.
+# El tipo del HANDLE y el tipo del OBJETO son dos cosas, y esta es la llamada
+# donde se separan.
+#
+# Ahi ademas la hoja SI se sigue: `NtOpenSymbolicLinkObject` existe para abrir
+# el enlace mismo, pero `NtCreateFile` abre lo que hay al final del camino.
+# Dos preguntas distintas sobre el mismo nombre, y por eso la diferencia vive
+# en el llamador y no en el resolvedor.
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-275}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,

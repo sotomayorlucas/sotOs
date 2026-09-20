@@ -774,8 +774,24 @@ static uint32_t nt_query_object(void *ctx, const uint64_t *args, uint64_t *out)
     if (DAVE_ARG_U32(args[1]) == DAVE_OBJQ_TYPES)
         return query_types_info(c, args);
 
-    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
-    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    /* Los PSEUDO-HANDLES se arman a mano · ver `dave_nt_pseudo_type` en
+     * io.h.  Un proceso o un hilo apuntado asi no tiene nombre —el oraculo
+     * espera la cadena vacia (om.c:1972)— y su acceso es TODO, que es lo que
+     * significa un pseudo-handle: el objeto es uno mismo. */
+    dave_handle_entry_t pseudo;
+    const dave_handle_entry_t *e;
+    dave_obj_type_t pt = dave_nt_pseudo_type(args[0]);
+    if (pt != DAVE_OBJ_NONE) {
+        memset(&pseudo, 0, sizeof(pseudo));
+        pseudo.in_use = 1;
+        pseudo.type   = pt;
+        pseudo.access = 0x001FFFFFu;   /* PROCESS/THREAD_ALL_ACCESS */
+        pseudo.obj_id = (pt == DAVE_OBJ_PROCESS) ? c->self_process_id : c->tid;
+        e = &pseudo;
+    } else {
+        e = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
+        if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    }
 
     uint32_t cls = DAVE_ARG_U32(args[1]);
     if (cls == DAVE_OBJQ_TYPE)  return query_type_info(c, e, args);

@@ -913,6 +913,42 @@ int main(void)
             "con la que se comparo");
     }
 
+    grp("21 · LOS PSEUDO-HANDLES · no estan en la tabla y son validos igual");
+    {
+        reset();
+        dave_object_register();
+        uint64_t BUF = (uint64_t)GBASE + 0x1000;
+        uint64_t RL  = (uint64_t)GBASE + 0x908;
+        uint16_t qid = dave_nt_by_name("NtQueryObject")->id;
+
+        /* `GetCurrentProcess()` es la constante -1 · no hay entrada, no hay
+         * generacion y no hay acceso que comprobar.  Cualquier camino que
+         * empiece por `dave_ht_lookup` lo rechaza, y ese rechazo no se parece
+         * a un error de diseño: la llamada es legitima. */
+        { uint64_t a[5] = { 0xFFFFFFFFFFFFFFFFull, 2 /*Type*/, BUF, 1024, RL };
+          chkst(dave_nt_dispatch(&C, qid, a, NULL), S_OK,
+                "`NtQueryObject(GetCurrentProcess(), Type)` contesta"); }
+        { uint64_t sp; memcpy(&sp, gm + (BUF - GBASE) + 8, 8);
+          uint16_t w; memcpy(&w, gm + (sp - GBASE), 2);
+          chk(w == (uint16_t)'P', "y dice `Process`"); }
+
+        { uint64_t a[5] = { 0xFFFFFFFFFFFFFFFEull, 2, BUF, 1024, RL };
+          chkst(dave_nt_dispatch(&C, qid, a, NULL), S_OK,
+                "y `GetCurrentThread()` tambien"); }
+        { uint64_t sp; memcpy(&sp, gm + (BUF - GBASE) + 8, 8);
+          uint16_t w; memcpy(&w, gm + (sp - GBASE), 2);
+          chk(w == (uint16_t)'T', "diciendo `Thread`"); }
+
+        /* Y NO TIENEN NOMBRE · el oraculo espera la cadena vacia, que en el
+         * contrato es la UNICODE_STRING sola con `Buffer` en NULL. */
+        { uint64_t a[5] = { 0xFFFFFFFFFFFFFFFFull, 1 /*Name*/, BUF, 1024, RL };
+          chkst(dave_nt_dispatch(&C, qid, a, NULL), S_OK, "y se les pide el nombre"); }
+        { uint32_t l; memcpy(&l, gm + (RL - GBASE), 4);
+          chk(l == 16, "que son DIECISEIS bytes · la estructura sola");
+          uint64_t sp; memcpy(&sp, gm + (BUF - GBASE) + 8, 8);
+          chk(sp == 0, "con el puntero en NULL · un proceso no tiene nombre"); }
+    }
+
     printf("dave_om_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

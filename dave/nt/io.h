@@ -683,6 +683,28 @@ uint32_t dave_nt_create_named(dave_io_ctx_t *c, const uint64_t *args,
  * «este hilo» caiga sobre «este proceso», que a veces funciona y por eso es
  * peor. */
 #define DAVE_CURRENT_THREAD  ((uint64_t)0xFFFFFFFFFFFFFFFEull)
+
+/* ── LOS PSEUDO-HANDLES NO ESTAN EN LA TABLA ─────────────────────────────
+ *
+ * `GetCurrentProcess()` y `GetCurrentThread()` no devuelven un handle: son
+ * dos constantes que el nucleo reconoce.  No hay entrada, no hay generacion y
+ * no hay acceso que comprobar — y por eso cualquier camino que empiece con
+ * `dave_ht_lookup` los rechaza con INVALID_HANDLE.
+ *
+ * Es un rechazo que no se parece a un error de diseño: la llamada es
+ * legitima, el handle es valido, y lo que falta es reconocerlo.  El oraculo
+ * los usa sin pensar —`NtQueryObject(GetCurrentProcess(), …)` es una linea
+ * normal— y un binario de verdad tambien.
+ *
+ * Devuelve el TIPO del objeto al que apuntan, o DAVE_OBJ_NONE si el handle no
+ * es un pseudo-handle.  Se pregunta ANTES de mirar la tabla, en los caminos
+ * que puedan recibirlos. */
+static inline dave_obj_type_t dave_nt_pseudo_type(uint64_t h)
+{
+    if (h == DAVE_CURRENT_PROCESS) return DAVE_OBJ_PROCESS;
+    if (h == DAVE_CURRENT_THREAD)  return DAVE_OBJ_THREAD;
+    return DAVE_OBJ_NONE;
+}
 int dave_nt_process_self(dave_io_ctx_t *c, uint64_t h);
 
 /* Lee el nombre de un OBJECT_ATTRIBUTES · layout verificado contra

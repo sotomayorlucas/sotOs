@@ -837,6 +837,16 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
     if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
     c->n_io_other++;
 
+    /* Un PSEUDO-HANDLE de proceso o hilo NO es un archivo, y esa es toda la
+     * respuesta · lo que el oraculo comprueba es que conteste
+     * OBJECT_TYPE_MISMATCH y no INVALID_HANDLE (om.c:1976), porque son dos
+     * cosas distintas: «ese handle no existe» y «ese handle existe pero no es
+     * de los que atienden esto». */
+    if (dave_nt_pseudo_type(args[0]) != DAVE_OBJ_NONE) {
+        uint32_t k = DAVE_ARG_U32(args[4]);
+        if (k == 0 || k > 80) return DAVE_STATUS_INVALID_INFO_CLASS;
+        return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+    }
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
     if (!e) return DAVE_STATUS_INVALID_HANDLE;
     uint32_t cls = DAVE_ARG_U32(args[4]);

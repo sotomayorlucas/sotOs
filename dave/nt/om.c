@@ -547,6 +547,32 @@ uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args)
         return DAVE_OM_NOT_DEVICE;
     if (r.anonymous || r.root_self || !r.name_stored) return DAVE_OM_NOT_DEVICE;
 
+    /* ── AQUI LA HOJA SI SE SIGUE ────────────────────────────────────────
+     *
+     * El resolvedor general NO sigue un enlace que sea la ultima componente,
+     * y hace bien: `NtOpenSymbolicLinkObject` existe para abrir el enlace
+     * MISMO.  Pero `NtCreateFile` no abre enlaces: abre lo que hay al final
+     * del camino, y `\??\pipe` a secas tiene que llegar a
+     * `\Device\NamedPipe`.
+     *
+     * Son dos preguntas distintas sobre el mismo nombre, y por eso la
+     * diferencia vive en el llamador y no en el resolvedor. */
+    {
+        dave_nt_obj_t *lnk = dave_objs_open_any(c->objs, r.name, r.name_stored,
+                                                r.name_len, r.name_hash);
+        if (lnk && lnk->type == DAVE_OBJ_SYMLINK && lnk->sym_set) {
+            size_t tl = 0;
+            while (lnk->sym_target[tl]) ++tl;
+            if (tl && tl < sizeof(r.name)) {
+                memcpy(r.name, lnk->sym_target, tl);
+                r.name[tl] = 0;
+                r.name_stored = (uint32_t)tl;
+                r.name_len    = (uint32_t)tl;
+                r.name_hash   = dave_objs_name_hash(r.name, tl);
+            }
+        }
+    }
+
     dave_obj_type_t want;
     if (om_prefix_is(r.name, r.name_stored, "\\device\\namedpipe"))
         want = DAVE_OBJ_NAMEDPIPE;
@@ -561,11 +587,25 @@ uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args)
      * dispositivo» · devolver NOT_DEVICE mandaria la busqueda al almacen de
      * archivos y ahi acabaria creando un archivo llamado como la tuberia. */
     if (!o) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
-    if (o->type != want) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+
+    /* ── ABRIR EL DISPOSITIVO MISMO DA UN HANDLE DE ARCHIVO ──────────────
+     *
+     * `\??\pipe` a secas —sin nombre detras— abre `\Device\NamedPipe`, que
+     * en el espacio de nombres es un DIRECTORIO.  Pero el handle que sale no
+     * es de directorio: NT lo presenta como "File", igual que el de una
+     * tuberia concreta, porque quien lo abrio fue `NtCreateFile`.
+     *
+     * El tipo del HANDLE y el tipo del OBJETO son dos cosas, y esta es
+     * justamente la llamada donde se separan.  Por eso el handle se crea con
+     * el tipo del dispositivo y no con el del objeto — y su nombre sigue
+     * saliendo del almacen de objetos, que es donde esta. */
+    dave_obj_type_t bind = o->type;
+    if (o->type == DAVE_OBJ_DIRECTORY) bind = want;
+    else if (o->type != want) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
 
     o->refs++;
     dave_handle_t h = 0;
-    uint32_t st = dave_ht_create(c->ht, o->type, (uint64_t)(uintptr_t)o,
+    uint32_t st = dave_ht_create(c->ht, bind, (uint64_t)(uintptr_t)o,
                                  o->obj_id, (dave_access_t)args[1],
                                  r.attributes, &h);
     if (st != DAVE_STATUS_SUCCESS) return st;
