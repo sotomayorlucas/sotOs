@@ -654,19 +654,32 @@ static uint32_t query_common(dave_io_ctx_t *c, const uint64_t *args,
         dave_nt_unmodeled(c, "NtQueryEvent/Mutant/Semaphore", DAVE_ARG_U32(args[1]));
         return DAVE_STATUS_INVALID_INFO_CLASS;
     }
-    /* El largo se comprueba ANTES de escribir · NT devuelve
-     * INFO_LENGTH_MISMATCH y no toca el buffer, y la suite lo comprueba
-     * explicitamente (sync.c:384). */
+    /* ── `ReturnLength` ES UN `PULONG` · CUATRO BYTES, NO OCHO ───────────
+     *
+     * daVE escribia ocho, y eso no falla aqui: falla en el LLAMADOR.  El
+     * oraculo declara `ULONG len;` en su pila y le pasa `&len`; los cuatro
+     * bytes de mas pisan la variable de al lado — que resulto ser el HANDLE
+     * del mutant.  El sintoma fue `WaitForSingleObject` devolviendo
+     * WAIT_FAILED y las diez aserciones siguientes contestando
+     * INVALID_HANDLE sobre un handle que se acababa de usar bien
+     * (sync.c:396 pasa, :403 ya no).
+     *
+     * Es el defecto mas caro de la familia: escribir de mas en memoria
+     * ajena no produce un error, produce OTRO programa.
+     *
+     * Y el largo se comprueba ANTES de escribir el buffer · NT devuelve
+     * INFO_LENGTH_MISMATCH y no lo toca (sync.c:384). */
     if (DAVE_ARG_U32(args[3]) < n) {
-        if (args[4]) { uint64_t r = n; c->mem.write(c->mem.user, args[4], &r, 8); }
+        if (args[4]) { uint32_t r = (uint32_t)n;
+                       c->mem.write(c->mem.user, args[4], &r, 4); }
         return DAVE_STATUS_INFO_LENGTH_MISMATCH;
     }
     (void)type; (void)want;
     if (c->mem.write(c->mem.user, args[2], src, (size_t)n) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     if (args[4]) {
-        uint64_t r = n;
-        if (c->mem.write(c->mem.user, args[4], &r, 8) != 0)
+        uint32_t r = (uint32_t)n;
+        if (c->mem.write(c->mem.user, args[4], &r, 4) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
     }
     return DAVE_STATUS_SUCCESS;

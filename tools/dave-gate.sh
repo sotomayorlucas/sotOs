@@ -484,7 +484,22 @@ ntfresh
 #
 # Esto solo se pudo hacer despues de los parks: una cita es, por definicion,
 # una espera que espera.
-ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-96}"
+# Y 96 → 71 · CUATRO BYTES DE MAS, VEINTICINCO ASERCIONES.
+#
+# `ReturnLength` es un `PULONG`: CUATRO bytes.  daVE escribia ocho, y eso no
+# falla en la llamada que lo comete — falla en el LLAMADOR.  El oraculo declara
+# `ULONG len;` en su pila y pasa `&len`; los cuatro bytes de mas pisaban la
+# variable de al lado, que resulto ser el HANDLE del mutant.  El sintoma fue
+# `WaitForSingleObject` devolviendo WAIT_FAILED y diez aserciones seguidas
+# contestando INVALID_HANDLE sobre un handle que se acababa de usar bien
+# (sync.c:396 pasa, :403 ya no).
+#
+# Es el defecto mas caro de la familia porque no se parece a nada: escribir de
+# mas en memoria ajena no produce un error, produce OTRO programa.  Y estaba
+# en UN solo sitio —`query_common`— mientras el resto del arbol ya escribia
+# cuatro: o sea que ni siquiera era una regla equivocada, era una copia que se
+# habia separado.
+ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-71}"
 ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-285}"
 # virtual.c · DE 21 A 454, Y ES LA MISMA HISTORIA DE SIEMPRE.
 #

@@ -97,6 +97,11 @@ static uint64_t mk_oa(const char *name)
 
 #define HOUT ((uint64_t)GBASE + 0x400)
 #define PREV ((uint64_t)GBASE + 0x420)
+
+#define BUF  ((uint64_t)GBASE + 0x4A0)   /* donde cae la estructura */
+
+static void put64(uint64_t at, uint64_t v){ memcpy(gm + (at-GBASE), &v, 8); }
+static uint32_t get32(uint64_t at){ uint32_t v; memcpy(&v, gm + (at-GBASE), 4); return v; }
 #define TMO  ((uint64_t)GBASE + 0x440)
 #define HARR ((uint64_t)GBASE + 0x460)
 
@@ -662,6 +667,62 @@ int main(void)
             "espera (y se rinde, que es otra cosa)");
         chk(call("NtReleaseKeyedEvent", ke, 8, 0, TMO, 0) == 0xC0000022u,
             "pero NO suelta · un handle es una capacidad tambien aqui");
+    }
+
+
+    /* `ReturnLength` ES UN `PULONG` · CUATRO BYTES, NO OCHO.
+     *
+     * Escribir de mas en memoria ajena no produce un error: produce OTRO
+     * programa.  daVE escribia ocho, el oraculo declara `ULONG len;` en su
+     * pila y le pasa `&len`, y los cuatro bytes de mas pisaban la variable de
+     * al lado — que resulto ser el HANDLE del mutant.  El sintoma fue
+     * `WaitForSingleObject` devolviendo WAIT_FAILED y las diez aserciones
+     * siguientes contestando INVALID_HANDLE sobre un handle que se acababa de
+     * usar bien.
+     *
+     * Es el defecto mas caro de la familia porque no se parece a nada: la
+     * llamada que lo comete TIENE EXITO y el que se rompe es el de al lado. */
+    {
+        grp("`ReturnLength` mide CUATRO · escribir ocho pisa al vecino");
+        reset(11);
+
+        chk(call("NtCreateMutant", HOUT, ALL_ACCESS, 0, 1 /*InitialOwner*/, 0) == 0,
+            "un mutant tomado");
+        dave_handle_t hm = hout();
+
+        /* El centinela va PEGADO al hueco del `ReturnLength` · si la
+         * escritura se pasa, se ve aqui y en ningun otro lado. */
+        put64(PREV, 0xA5A5A5A5A5A5A5A5ull);
+        { uint64_t a[5] = { hm, 0 /*MutantBasicInformation*/, BUF, 16, PREV };
+          uint64_t out = 0;
+          chk(dave_nt_dispatch(&C, dave_nt_by_name("NtQueryMutant")->id, a, &out) == 0,
+              "`NtQueryMutant` contesta"); }
+        chk(get32(PREV) == 8,
+            "y `ReturnLength` dice 8 · el tamaño de MUTANT_BASIC_INFORMATION");
+        chk(get32(PREV + 4) == 0xA5A5A5A5u,
+            "y los CUATRO BYTES DE ARRIBA siguen intactos · ahi vive la "
+            "variable de al lado del llamador");
+
+        /* Y en el camino de error, igual · el largo se informa aunque el
+         * buffer no se toque. */
+        put64(PREV, 0xA5A5A5A5A5A5A5A5ull);
+        { uint64_t a[5] = { hm, 0, BUF, 4 /*muy chico*/, PREV };
+          uint64_t out = 0;
+          chk(dave_nt_dispatch(&C, dave_nt_by_name("NtQueryMutant")->id, a, &out)
+                  == 0xC0000004u,
+              "con un buffer chico es INFO_LENGTH_MISMATCH"); }
+        chk(get32(PREV) == 8, "y dice cuanto hace falta");
+        chk(get32(PREV + 4) == 0xA5A5A5A5u, "sin pisar al vecino tampoco");
+
+        /* De paso, lo que el mutant informa · `CurrentCount` es 1 cuando esta
+         * LIBRE y baja de a uno con cada toma: tomarlo dos veces da -1, que es
+         * como se ve un lock recursivo desde afuera. */
+        { uint64_t a[5] = { hm, 0, BUF, 16, 0 };
+          uint64_t out = 0;
+          (void)dave_nt_dispatch(&C, dave_nt_by_name("NtQueryMutant")->id, a, &out); }
+        chk((int32_t)get32(BUF) == 0, "tomado una vez, `CurrentCount` es 0");
+        chk(gm[(BUF - GBASE) + 4] == 1, "y `OwnedByCaller` es TRUE");
+        chk(gm[(BUF - GBASE) + 5] == 0, "y no esta abandonado");
     }
 
     printf("dave_sync_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

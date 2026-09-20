@@ -375,7 +375,10 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
             /* NT devuelve PORT_NOT_SET cuando no hay depurador · un proceso
              * sin depurar NO devuelve exito con handle 0, y el malware
              * comprueba el NTSTATUS, no el valor. */
-            if (args[4]) { uint64_t z = 8; c->mem.write(c->mem.user, args[4], &z, 8); }
+            /* `ReturnLength` es un PULONG · cuatro bytes.  Escribir ocho
+             * pisa la variable de al lado en la pila del llamador, que es el
+             * defecto que costo veinticinco aserciones en sync.c. */
+            if (args[4]) { uint32_t z = 8; c->mem.write(c->mem.user, args[4], &z, RETLEN_W); }
             return DAVE_STATUS_PORT_NOT_SET;
         }
         return put_ptr(c, args[2], args[3], h, args[4]);
