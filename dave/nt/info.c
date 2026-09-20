@@ -303,7 +303,38 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
          * nucleos» es una de las comprobaciones anti-sandbox mas comunes, y
          * es la politica —no esta funcion— la que decide que numero mostrar. */
         sbi[DAVE_SBI_NPROC_OFF] = (uint8_t)c->n_processors;
-        { uint32_t pg = 0x1000; memcpy(sbi + 0, &pg, 4); }   /* PageSize */
+        /* ── `PageSize` VA EN +8, NO EN +0 ───────────────────────────────
+         *
+         * `SYSTEM_BASIC_INFORMATION` empieza con un DWORD sin nombre y con
+         * `KeMaximumIncrement`; `PageSize` es el TERCER campo
+         * (winternl.h:2723-2735).  Escribirlo en el offset 0 no se parece a
+         * un error: la llamada devuelve EXITO y la estructura entera parece
+         * razonable.
+         *
+         * El sintoma aparece en otro sitio y no dice de donde viene.  Todo
+         * virtual.c hace `page_size = sbi.PageSize` una sola vez al arrancar
+         * y despues comprueba alineaciones con `addr & (page_size - 1)`.  Con
+         * `page_size` en CERO, esa mascara es 0xFFFFFFFF y TODA direccion
+         * distinta de cero se declara desalineada — treinta y dos «got
+         * unaligned memory» sobre direcciones que estaban perfectamente
+         * alineadas.
+         *
+         * Los otros campos se llenan porque un cero ahi es igual de
+         * peligroso: `AllocationGranularity` en cero hace que quien redondee
+         * por el divida por cero, y los limites de usuario en cero dicen que
+         * no hay espacio de direcciones. */
+        #define DAVE_SBI_PAGESIZE_OFF    8
+        #define DAVE_SBI_GRAN_OFF       24
+        #define DAVE_SBI_LOWADDR_OFF    32
+        #define DAVE_SBI_HIGHADDR_OFF   40
+        { uint32_t pg = 0x1000;
+          memcpy(sbi + DAVE_SBI_PAGESIZE_OFF, &pg, 4); }
+        { uint64_t gran = 0x10000;
+          memcpy(sbi + DAVE_SBI_GRAN_OFF, &gran, 8); }
+        { uint64_t lo = 0x10000;
+          memcpy(sbi + DAVE_SBI_LOWADDR_OFF, &lo, 8); }
+        { uint64_t hi = 0x00007FFFFFFEFFFFull;
+          memcpy(sbi + DAVE_SBI_HIGHADDR_OFF, &hi, 8); }
         return put_out(c, args[1], args[2], sbi, sizeof(sbi), args[3]);
     }
     case DAVE_SystemTimeOfDayInformation: {

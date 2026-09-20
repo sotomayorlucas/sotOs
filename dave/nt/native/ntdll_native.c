@@ -580,6 +580,134 @@ DN_EXPORT NTSTATUS RtlExpandEnvironmentStrings_U(void *env,
     return STATUS_SUCCESS;
 }
 
+/* ── `RtlCreateUserStack` · UNA PILA NO ES UNA ASIGNACION MAS ────────────
+ *
+ * Reserva un rango y COMPROMETE solo el final · una pila crece hacia abajo, y
+ * comprometerla entera desde el principio desperdicia el megabyte que casi
+ * ningun hilo usa.  Por eso devuelve TRES punteros y no uno:
+ *
+ *   DeallocationStack  el principio del rango · lo que hay que liberar
+ *   StackBase          el TOPE · donde empieza a crecer hacia abajo
+ *   StackLimit         hasta donde esta comprometida AHORA
+ *
+ * Confundir `StackBase` con «el principio» es el error clasico aqui, y no
+ * avisa: el hilo arranca con rsp en medio de memoria sin comprometer.
+ *
+ * LOS TAMAÑOS POR OMISION SALEN DE LA IMAGEN.  `SizeOfStackReserve` y
+ * `SizeOfStackCommit` del `OptionalHeader` son lo que el enlazador pidio, y es
+ * lo que el oraculo compara (virtual.c:1264).  Inventar un numero aqui haria
+ * que un binario con una pila grande pedida a proposito reciba la de otro.
+ *
+ * Y HAY UN MINIMO DE UN MEGABYTE · una reserva de 0x20000 sale valiendo
+ * 0x100000 (virtual.c:1271).  No es redondeo: es un piso.
+ *
+ * `zero_bits` TIENE DOS FORMAS · un CONTEO si es menor que 32, y una MASCARA
+ * del tope si es mayor.  Las dos dan el mismo limite para el mismo tope, y
+ * tratarlas como una sola es el defecto de siempre — un campo con dos
+ * significados.  Si la reserva NO PUEDE entrar debajo del limite, la respuesta
+ * es INVALID_PARAMETER_3 (el argumento es el tercero) y no «no hay sitio»:
+ * son dos cosas distintas y el oraculo las separa (virtual.c:1337). */
+typedef struct { void *OldBase, *OldLimit, *Base, *Limit, *Dealloc; } DN_INITIAL_TEB;
+
+static u64 dn_zero_bits_limit(u64 zb)
+{
+    if (!zb) return 0;                      /* sin techo */
+    u32 shift;
+    if (zb < 32) shift = 32 + (u32)zb;
+    else {
+        shift = 63;
+        if (zb >> 32) { shift -= 32; zb >>= 32; }
+        if (zb >> 16) { shift -= 16; zb >>= 16; }
+        if (zb >> 8)  { shift -= 8;  zb >>= 8;  }
+        if (zb >> 4)  { shift -= 4;  zb >>= 4;  }
+        if (zb >> 2)  { shift -= 2;  zb >>= 2;  }
+        if (zb >> 1)  { shift -= 1; }
+    }
+    return (~(u64)0) >> shift;
+}
+
+static u64 dn_round_up(u64 v, u64 a)
+{ return a > 1 ? ((v + a - 1) / a) * a : v; }
+
+/* El `OptionalHeader` de la imagen del proceso · `gs:[0x30]` → TEB+0x60 →
+ * PEB+0x10.  Devuelve 0 si no hay cabecera creible; el llamador pone su
+ * propio minimo, que es mejor que devolver un numero inventado. */
+static void dn_image_stack(u64 *reserve, u64 *commit)
+{
+    *reserve = 0; *commit = 0;
+    u8 *teb = dn_teb();
+    if (!teb) return;
+    u8 *peb = *(u8 **)(teb + 0x60);
+    if (!peb) return;
+    u8 *img = *(u8 **)(peb + 0x10);
+    if (!img || img[0] != 'M' || img[1] != 'Z') return;
+    u32 lfanew = *(u32 *)(img + 0x3C);
+    u8 *nt = img + lfanew;
+    if (nt[0] != 'P' || nt[1] != 'E') return;
+    /* IMAGE_NT_HEADERS64 · Signature(4) + FileHeader(20) → OptionalHeader en
+     * +0x18, y dentro de el SizeOfStackReserve en +0x48 y Commit en +0x50. */
+    *reserve = *(u64 *)(nt + 0x18 + 0x48);
+    *commit  = *(u64 *)(nt + 0x18 + 0x50);
+}
+
+#define DN_STACK_MIN_RESERVE  0x100000ull
+
+DN_EXPORT NTSTATUS RtlCreateUserStack(u64 commit, u64 reserve, u64 zero_bits,
+                                      u64 commit_align, u64 reserve_align,
+                                      DN_INITIAL_TEB *out)
+{
+    alloc_fn alloc = (alloc_fn)dave_native_imports[DN_IMP_AllocVM];
+    if (!out || !alloc) return STATUS_INVALID_PARAMETER;
+    /* Una alineacion de CERO no es «la de por omision»: es una division por
+     * cero esperando.  NT la rechaza y aqui tambien. */
+    if (!commit_align || !reserve_align) return STATUS_INVALID_PARAMETER;
+
+    u64 dr = 0, dc = 0;
+    dn_image_stack(&dr, &dc);
+    if (!commit) commit = dc;
+    if (!reserve) reserve = dr;
+
+    commit = dn_round_up(commit, commit_align);
+    if (reserve < DN_STACK_MIN_RESERVE) reserve = DN_STACK_MIN_RESERVE;
+    if (reserve < commit) reserve = commit;
+    reserve = dn_round_up(reserve, reserve_align);
+    if (!reserve) return STATUS_INVALID_PARAMETER;
+    if (commit > reserve) commit = reserve;
+
+    u64 limit = dn_zero_bits_limit(zero_bits);
+    if (limit && reserve > limit + 1) return (NTSTATUS)0xC000021Bu
+                                             /* INVALID_PARAMETER_3 */;
+
+    void *base = 0;
+    u64 size = reserve;
+    NTSTATUS st = alloc((void *)(long long)-1, &base, zero_bits, &size,
+                        0x2000 /*MEM_RESERVE*/, PAGE_READWRITE);
+    if (st != STATUS_SUCCESS) return st;
+
+    if (commit) {
+        void *cb = (u8 *)base + reserve - commit;
+        u64 cs = commit;
+        st = alloc((void *)(long long)-1, &cb, 0, &cs, 0x1000 /*MEM_COMMIT*/,
+                   PAGE_READWRITE);
+        if (st != STATUS_SUCCESS) return st;
+    }
+
+    out->OldBase = 0; out->OldLimit = 0;       /* el oraculo los comprueba */
+    out->Dealloc = base;
+    out->Base    = (u8 *)base + reserve;
+    out->Limit   = (u8 *)base + reserve - commit;
+    return STATUS_SUCCESS;
+}
+
+DN_EXPORT NTSTATUS RtlFreeUserStack(void *dealloc)
+{
+    typedef NTSTATUS (__attribute__((ms_abi)) *free_fn)(void *, void **, u64 *, u32);
+    free_fn f = (free_fn)dave_native_imports[DN_IMP_FreeVM];
+    if (!f || !dealloc) return STATUS_INVALID_PARAMETER;
+    void *b = dealloc; u64 sz = 0;
+    return f((void *)(long long)-1, &b, &sz, 0x8000 /*MEM_RELEASE*/);
+}
+
 typedef NTSTATUS (__attribute__((ms_abi)) *dn_query_fn)(
     const u16 *name, u32 type, void *data, u32 len, void *ctx, void *entry);
 

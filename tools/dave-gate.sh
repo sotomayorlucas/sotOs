@@ -478,8 +478,39 @@ ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-225}"
 # Lo que sigue trabando el resumen es `kernel32.dll`: virtual.c:2609 lo abre
 # para mapearlo como imagen parcial, y daVE no tiene kernel32 — su ABI es
 # ntdll a secas.  Sembrar uno falso seria una mentira, asi que esa se queda.
-ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2600}"
-ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-442}"
+# Y DE 442 A 336 · `RtlCreateUserStack`, Y UN CAMPO EN EL OFFSET EQUIVOCADO.
+#
+# `PageSize` DE `SYSTEM_BASIC_INFORMATION` VA EN +8, NO EN +0.
+#
+# La estructura empieza con un DWORD sin nombre y con `KeMaximumIncrement`;
+# `PageSize` es el TERCER campo.  Escribirlo en el offset 0 no se parece a un
+# error: la llamada devuelve exito y la estructura parece razonable.
+#
+# El sintoma aparecia en otro sitio y no decia de donde venia.  Todo virtual.c
+# lee `page_size = sbi.PageSize` una sola vez al arrancar y despues comprueba
+# alineaciones con `addr & (page_size - 1)`.  Con `page_size` en CERO esa
+# mascara es 0xFFFFFFFF y TODA direccion distinta de cero se declara
+# desalineada — treinta y dos «got unaligned memory» sobre direcciones que
+# estaban perfectamente alineadas.
+#
+# Y `RtlCreateUserStack` · una pila no es una asignacion mas: se RESERVA el
+# rango y se COMPROMETE solo el final, porque crece hacia abajo.  Por eso
+# devuelve tres punteros.  Los tamaños por omision salen del `OptionalHeader`
+# de la imagen —lo que el enlazador pidio— con un piso de un megabyte, y
+# `zero_bits` tiene DOS formas (conteo si es menor que 32, mascara del tope si
+# no) que dan el mismo limite.  Una reserva que NO PUEDE entrar debajo del
+# limite es INVALID_PARAMETER_3, no «no hay sitio»: son dos cosas distintas.
+#
+# EL PISO DE SYSCALLS BAJA DE 2600 A 2150 Y NO ES UNA REGRESION.
+#
+# Es el defecto conocido de este proxy, el mismo que ya se pago con om.c y con
+# file.c: las llamadas que fallaban y se reintentaban dejan de hacerlo.  Aqui
+# 2625 → 2182 mientras los hallazgos caian de 442 a 336.  virtual.c es la
+# unica suite que todavia no imprime su resumen, asi que no hay `ntexec` que
+# poner en su lugar; el piso queda como ALARMA GRUESA y se vuelve a medir cada
+# vez que un arreglo quita reintentos.
+ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2150}"
+ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-336}"
 # HITO 7 · LA VISTA DE 32 BITS DEL REGISTRO · `Wow6432Node`.
 #
 # Un proceso de 32 bits que escribe en
@@ -809,7 +840,7 @@ ntexec  large_int "${DAVE_NTDLL_EXEC_LI:-650}"
 #
 # Con la suite llegando al final, `ntexec` mide lo unico que no tiene dos
 # significados: cuantas aserciones se EVALUARON.
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-354}"
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-352}"
 ntexec  info    "${DAVE_NTDLL_MIN_INFO_EXEC:-1180}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \

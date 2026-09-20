@@ -228,6 +228,28 @@ int main(void)
             "oraculo (info.c:163) y es al reves que la de handles");
         chk(QSI(SystemBasicInformation, BUF, 64 - 1, RLEN) == S_LEN_MISMATCH,
             "y con uno corto tambien");
+
+        /* ── Y LOS CAMPOS CAEN DONDE CAEN ──────────────────────────────────
+         *
+         * `PageSize` es el TERCER campo, no el primero: la estructura empieza
+         * con un DWORD sin nombre y con `KeMaximumIncrement`
+         * (winternl.h:2723).  Escribirlo en +0 devuelve exito y una
+         * estructura que parece razonable, y el sintoma sale a kilometros:
+         * virtual.c lee `page_size` UNA vez y despues comprueba alineaciones
+         * con `addr & (page_size - 1)` — con cero, esa mascara es 0xFFFFFFFF
+         * y toda direccion se declara desalineada. */
+        chk(QSI(SystemBasicInformation, BUF, 64, RLEN) == S_SUCCESS,
+            "con el largo exacto, exito");
+        chk(get32(BUF + 8) == 0x1000,
+            "`PageSize` en +8 · no en +0, donde estaba");
+        chk(get64(BUF + 24) == 0x10000,
+            "`AllocationGranularity` en +24 · un cero ahi hace que quien "
+            "redondee por el divida por cero");
+        chk(get64(BUF + 32) == 0x10000 && get64(BUF + 40) != 0,
+            "y los limites de usuario · en cero dicen que no hay espacio de "
+            "direcciones");
+        chk(gm[(BUF + 56) - GBASE] == 4,
+            "`NumberOfProcessors` en +56 sigue donde estaba");
     }
 
     grp("5b · SystemFileCacheInformation · ni fija ni variable");
