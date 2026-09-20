@@ -1461,6 +1461,22 @@ static void orch_handle_dave(void)
     if (g_validate_used[0]) { printf("[dave] pool slot 0 ocupado · ABORT\n"); return; }
     dave_run("hello_syscall.exe", pe, sz, 0, "Hito 1a · el .exe imprime");
 
+    /* ── HITO 7 · un PE32 DE 32 BITS, cargado y corrido ───────────────────
+     *
+     * Machine=i386, Magic=0x10B, base por debajo de 4 GiB, y la puerta de
+     * syscall es `int 0x2E` — la de la NT de 32 bits de verdad.  El binario
+     * no importa nada y no sabe que corre sobre un kernel de 64: deja los
+     * argumentos en su pila de cuatro en cuatro y el thunk de daVE los
+     * ensancha para la MISMA tabla Nt*. */
+    { const void *w32 = NULL; unsigned long w32sz = 0; const char *w32src = "?";
+      if (spawn_load_elf("wow32.exe", &w32, &w32sz, &w32src) == 0) {
+          printf("[dave] wow32.exe via %s · %lu bytes\n", w32src, w32sz);
+          dave_run("wow32.exe", w32, w32sz, 0,
+                   "HITO 7 · un PE32 de 32 bits, cargado y corrido");
+      } else {
+          printf("[dave] aviso · 'wow32.exe' no esta en el binstore\n");
+      } }
+
     /* ── HITO 5 · la misma muestra evasiva bajo tres realidades ───────────
      *
      * antivm.exe hace las tres comprobaciones de verdad —esconderse del

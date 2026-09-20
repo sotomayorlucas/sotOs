@@ -1666,3 +1666,80 @@ mitad de una llamada en vez de usar una puerta que falla.
 
 Lo que **sí** es: el camino entero —modo, segmentos, pila, puerta y thunk—
 recorrido de punta a punta por una llamada de verdad.
+
+---
+
+## Vigesimoprimera tanda · **HITO 7** · un PE32 de verdad, cargado y corrido
+
+```
+[dave] PE32 (32 bits · WoW64) · base=0x400000 entry=0x1000 SizeOfImage=0x2000
+[lucas] client resumed · executing PE32 (ABI NT · 32 bits)
+daVE/PE32: un binario de 32 bits sobre sotOs
+[dave] HITO 7 · el PE32 entro al NT Executive por `int 0x2E` · sysno=8 →
+       status=0x0 · argumentos de la pila de 32 bits ensanchados a la MISMA
+       tabla Nt*
+[dave] la caja termino · status=0x0 · 2 syscalls
+```
+
+`Machine=i386`, `Magic=0x10B`, base por debajo de 4 GiB, **sin importar nada**.
+
+### Un solo lector para las dos cabeceras
+
+Un PE32 y un PE32+ se diferencian en **dos offsets**, no en un formato:
+
+| campo | PE32+ | PE32 |
+|---|---|---|
+| `ImageBase` | opt+24, 8 bytes | opt+28, **4** |
+| `NumberOfRvaAndSizes` | opt+108 | opt+92 |
+| los directorios | opt+112 | opt+96 |
+
+Todo lo demás —entry, alineaciones, `SizeOfImage`, subsistema— cae en el mismo
+sitio. Eso es lo que hace que compartir el lector no sea un atajo sino la
+lectura correcta; un segundo parser sería una segunda implementación del mismo
+formato, y la que se separa es la que nadie ejercita.
+
+Y se agregó una regla que antes no existía: **el magic y la máquina tienen que
+decir lo mismo**. Un `PE32+` con `Machine=i386` es una cabecera que se
+contradice, y aceptarla significaría decodificar la opcional con el ancho
+equivocado — lo cual no falla: da un `ImageBase` leído del sitio de al lado.
+
+### `int 0x2E` · la puerta de verdad
+
+No una inventada para la ocasión. Es la puerta de syscall que usó toda la NT
+de 32 bits hasta XP, y elegirla tiene una consecuencia concreta: **cualquier
+binario de 32 bits compilado por cualquiera entra por el mismo camino**, sin
+que daVE tenga que prepararle nada.
+
+La IDT de seL4 no tiene una puerta con DPL 3 en el vector 0x2E, así que el
+procesador contesta #GP y el EIP guardado apunta a la instrucción — es un
+*fault*, no un *trap*, así que hay que avanzar los dos bytes al volver. daVE la
+reconoce **decodificando los dos bytes** en el EIP que faltó, no comparando con
+una dirección: una dirección fija sólo sirve para una sonda.
+
+### Tres defectos, y los tres son el mismo
+
+| qué | síntoma |
+|---|---|
+| `abi == LUCAS_ABI_NT` repartido en nueve sitios | agregar `LUCAS_ABI_NT32` convirtió cada uno en un «y además de 64 bits» que nadie escribió. Ahora es `LUCAS_ABI_IS_NT(a)` |
+| el resumen de salida sólo en el camino de `syscall` | un PE32 que llamaba a `NtTerminateProcess` **no terminaba nunca**, y el síntoma era el timeout de QEMU — que no menciona a `NtTerminateProcess` por ningún lado |
+| `NtTerminateProcess` buscaba el handle en la tabla | el pseudo-handle `-1` —la forma normal, la que emite cualquier compilador— daba `INVALID_HANDLE`. El binario de 64 bits de esta casa pasa `0`, así que nunca se vio |
+
+El tercero merece el detalle: `dave_nt_process_self` ya existía y es el lector
+que usan las `Query*Information`. `NtTerminateProcess` tenía **su propia
+comprobación**, y las dos coincidieron mientras recibieron la misma entrada.
+El primer PE32 de verdad pasó `-1` y se separaron.
+
+(Y el handle nulo **no** es inválido en esta llamada: NT lo define como
+«termina todos los hilos del proceso actual menos el que llama», que es lo que
+`ExitProcess` usa por dentro. Es la excepción a la regla de `io.h`, y ahora está
+dicha donde ocurre.)
+
+### Lo que falta para que sea WoW64
+
+Un `ntdll32` sintetizado con su tabla de exportaciones (para que un binario con
+importaciones enlace), la tabla de thunks **por parámetro** (hoy la regla es
+«ceros, salvo los dos pseudo-handles»), el TEB/PEB de 32 bits por debajo de
+4 GiB, y el `Wow64Transition` que cambia de modo en mitad de una llamada.
+
+Lo que **ya no falta**: el modo, los tres segmentos, la puerta, el thunk de
+argumentos, el cargador y la terminación.

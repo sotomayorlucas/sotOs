@@ -397,6 +397,24 @@ ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
   && echo "PASS · HITO 7 · el texto lo IMPRIMIO codigo de 32 bits, por NtWriteFile" \
   || { echo "FAIL · el hilo de 32 bits no llego a escribir"; fail=1; }
 
+# HITO 7 · UN PE32 DE VERDAD · Machine=i386, Magic=0x10B, cargado y corrido.
+#
+# Las tres lineas son tres hechos distintos y hacen falta las tres: que daVE
+# lo RECONOCIO como PE32 (y leyo su ImageBase de opt+28 y no de opt+24), que
+# su codigo CORRIO (el texto salio por la consola), y que la llamada entro por
+# `int 0x2E` a la MISMA tabla Nt*.
+[ "$(g 'PE32 (32 bits · WoW64) · base=0x400000')" -ge 1 ] \
+  && echo "PASS · HITO 7 · un PE32 de 32 bits se ANALIZA y se mapea bajo 4 GiB" \
+  || { echo "FAIL · el PE32 no se analizo"; fail=1; }
+
+[ "$(g 'daVE/PE32: un binario de 32 bits sobre sotOs')" -ge 1 ] \
+  && echo "PASS · HITO 7 · y CORRIO · el texto lo imprimio codigo de 32 bits" \
+  || { echo "FAIL · el PE32 no llego a imprimir"; fail=1; }
+
+[ "$(g 'HITO 7 · el PE32 entro al NT Executive por')" -ge 1 ] \
+  && echo "PASS · HITO 7 · por \`int 0x2E\` · la puerta de syscall de la NT de 32 bits" \
+  || { echo "FAIL · el PE32 no entro por int 0x2E"; fail=1; }
+
 echo "--- lineas de daVE ---"
 LC_ALL=C grep -a '══\|daVE/\|daVE:\|deception ·\|grafo ·' "$SLOG" | head -26
 

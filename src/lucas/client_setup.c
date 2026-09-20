@@ -188,7 +188,7 @@ int lucas_client_setup(lucas_state_t *st) {
     memset(&ctx, 0, sizeof(ctx));
     ctx.rip = (seL4_Word)st->entry_point;
     ctx.rsp = (seL4_Word)st->stack_top;
-    if (st->abi == LUCAS_ABI_NT) {
+    if (LUCAS_ABI_IS_NT(st->abi)) {
         /* Andamio del Hito 1a · el HANDLE de la consola entra en rcx.  Lo
          * reemplaza NtCreateFile sobre \Device\ConDrv en el Hito 2, y hasta
          * entonces la convencion esta escrita en los dos extremos. */
@@ -200,7 +200,7 @@ int lucas_client_setup(lucas_state_t *st) {
            (unsigned long)ctx.rax,
            (unsigned long)ctx.rip);
 #endif
-    if (st->abi == LUCAS_ABI_NT) {
+    if (LUCAS_ABI_IS_NT(st->abi)) {
         /* El TEB de Windows vive en gs:0 · sin esta base, `gs:0x60` lee de la
          * direccion 0 y el primer GetModuleHandleA se lleva la caja por
          * delante, con un fallo que no se parece a «falta la base de GS».
@@ -223,11 +223,26 @@ int lucas_client_setup(lucas_state_t *st) {
 
 int lucas_client_resume(lucas_state_t *st) {
     extern void lucas_doom_probe(const char *tag);
+    /* daVE Hito 7 · una imagen de 32 bits corre en modo COMPATIBILIDAD.
+     *
+     * La bandera va ANTES del Resume · ponerla despues es una carrera que
+     * gana el hilo, y lo que perderia son sus primeras instrucciones
+     * decodificadas con el ancho equivocado. */
+    if (st->abi == LUCAS_ABI_NT32) {
+        int ferr = seL4_TCB_SetFlags(st->client_tcb, 0,
+                                     seL4_TCBFlag_linuxABI |
+                                     seL4_TCBFlag_compat32).error;
+        if (ferr)
+            printf("[lucas] SetFlags(compat32) fallo (%d) · el PE32 correria "
+                   "en 64 bits y se decodificaria mal\n", ferr);
+    }
     lucas_doom_probe("client_resume:PRE-TCB_Resume");
     int err = seL4_TCB_Resume(st->client_tcb);
     lucas_doom_probe("client_resume:POST-TCB_Resume");
     if (err) printf("[lucas] TCB_Resume failed (%d)\n", err);
     else      printf("[lucas] client resumed · executing %s\n",
-                     st->abi == LUCAS_ABI_NT ? "PE32+ (ABI NT)" : "Linux ELF");
+                     st->abi == LUCAS_ABI_NT32 ? "PE32 (ABI NT · 32 bits)"
+                   : st->abi == LUCAS_ABI_NT   ? "PE32+ (ABI NT)"
+                                               : "Linux ELF");
     return err;
 }

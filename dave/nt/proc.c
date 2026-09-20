@@ -42,15 +42,28 @@ static uint32_t nt_terminate_process(void *ctx, const uint64_t *args,
     const uint64_t h      = args[0];
     const uint32_t status = (uint32_t)args[1];
 
-    /* Solo el proceso actual, y solo por el camino que NT reconoce: handle
-     * nulo, o un handle a un objeto PROCESS de esta caja.  Matar OTRO proceso
-     * es Hito 2 y necesita un modelo de procesos que todavia no existe; se
-     * dice en vez de fingir que funciono. */
+    /* Solo el proceso actual, y por los TRES caminos que NT reconoce:
+     *
+     *   · handle NULO · en esta llamada NO es invalido: NT lo define como
+     *     «termina todos los hilos del proceso actual menos el que llama», que
+     *     es lo que ExitProcess usa por dentro.  Es la excepcion a la regla de
+     *     io.h, y por eso esta dicha aqui;
+     *   · el PSEUDO-HANDLE -1 · la forma normal, la que emite cualquier
+     *     compilador.  FALTABA: la comprobacion lo buscaba en la tabla de
+     *     handles, no lo encontraba y contestaba INVALID_HANDLE.  El binario
+     *     de 64 bits de esta casa pasa 0 y por eso nunca se vio; el primer
+     *     PE32 de verdad paso -1 y la caja no termino nunca — el sintoma fue
+     *     el timeout de QEMU, que no menciona a NtTerminateProcess;
+     *   · un handle REAL a un objeto PROCESS de esta caja.
+     *
+     * Los tres los decide `dave_nt_process_self`, que es el MISMO lector que
+     * usan las Query*Information.  Tenerlo aqui otra vez era el defecto de
+     * siempre, y se noto en cuanto los dos caminos recibieron entradas
+     * distintas.  Matar OTRO proceso se dice en vez de fingir que funciono. */
     if (h != 0) {
-        const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)h);
-        if (!e) return DAVE_STATUS_INVALID_HANDLE;
-        if (e->type != DAVE_OBJ_PROCESS) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
-        if (e->obj_id != c->self_process_id) return DAVE_STATUS_NOT_IMPLEMENTED;
+        int who = dave_nt_process_self(c, h);
+        if (who < 0) return DAVE_STATUS_INVALID_HANDLE;
+        if (who == 0) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
     }
 
     /* Una segunda llamada no reescribe el codigo de salida · el proceso ya

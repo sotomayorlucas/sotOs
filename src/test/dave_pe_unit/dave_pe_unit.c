@@ -155,18 +155,23 @@ static void test_real_pe(void)
  */
 static void test_clases_de_pe(void)
 {
-    grp("4b · un PE32 de 32 bits · se ENTIENDE, no se puede correr");
+    grp("4b · un PE32 de 32 bits · YA SE CARGA · el Hito 7 desbloqueo el modo");
     size_t len = 0;
     uint8_t *b = slurp("src/test/dave-pe/fixtures/pe32.exe", &len);
     if (!b) { chk(0, "falta el fixture pe32.exe"); return; }
     dave_pe_image_t img;
     memset(&img, 0, sizeof(img));
     int rc = dave_pe_parse(b, len, &img);
-    chk(rc == DAVE_PE_E_PE32_WOW64,
-        "el veredicto es «hace falta WoW64», no un NOT_X64 generico · «no lo "
-        "puedo correr» no le dice nada a quien analiza y «es de 32 bits» le "
-        "dice todo");
-    chk(img.is_pe32, "y queda marcado");
+    chk(rc == DAVE_PE_OK,
+        "un PE32 REAL se analiza · el veredicto era «hace falta WoW64» y esa "
+        "respuesta ya no es cierta: el Hito 7 agrego el CS de compatibilidad, "
+        "asi que ahora se carga");
+    chk(img.is_pe32, "y queda marcado como de 32 bits · sigue sin ser lo mismo "
+                     "que un PE32+: otra cabecera, otro CS, y por debajo de 4 GiB");
+    chk(img.image_base != 0 && img.image_base < 0x100000000ull,
+        "su ImageBase sale de opt+28 (cuatro bytes) y no de opt+24 (ocho) · "
+        "leerlo del sitio del PE32+ daria una base que no es");
+    chk(img.entry_rva != 0, "y el punto de entrada tambien");
     free(b);
 
     grp("4c · un ensamblado .NET · se carga, y se DICE que es .NET");
@@ -255,23 +260,30 @@ static void test_hostile(void)
 
     /* i386 ya NO es NOT_X64 · es el veredicto de WoW64, que es la respuesta
      * accionable.  Ver el grupo 4b, que lo prueba sobre un binario REAL. */
-    build_min_pe(b); put16(b, HDR_OFF + 4, 0x014C);   /* i386 */
-    chk(dave_pe_parse(b, sizeof(b), &img) == DAVE_PE_E_PE32_WOW64,
-        "i386 → PE32_WOW64 · las dos respuestas son ciertas y esta es la util");
+    /* EL MAGIC Y LA MAQUINA TIENEN QUE DECIR LO MISMO · una cabecera que se
+     * contradice se rechaza, y el motivo importa: aceptarla significaria
+     * decodificar la cabecera opcional con el ancho equivocado, y eso no
+     * falla — da un ImageBase leido del sitio de al lado. */
+    build_min_pe(b); put16(b, HDR_OFF + 4, 0x014C);   /* i386 + magic PE32+ */
+    chk(dave_pe_parse(b, sizeof(b), &img) == DAVE_PE_E_NOT_X64,
+        "Machine=i386 con Magic=PE32+ se rechaza · ningun enlazador produce "
+        "esa cabecera y aceptarla leeria el ImageBase con el ancho equivocado");
     build_min_pe(b); put16(b, HDR_OFF + 4, 0xAA64);   /* ARM64 */
     chk(dave_pe_parse(b, sizeof(b), &img) == DAVE_PE_E_NOT_X64,
         "y otra maquina sigue siendo NOT_X64 · son dos veredictos");
 
-    /* UN PE32 SE ENTIENDE, no se puede correr · y eso son dos cosas.
-     *
-     * Esta asercion decia `NOT_PE32PLUS`, que es lo mismo que daVE contesta
-     * para un magic que no reconoce.  Fundirlos tira la unica parte util del
-     * veredicto: «no lo puedo correr» no le dice nada a quien analiza, y «es
-     * de 32 bits, hace falta WoW64» le dice todo. */
-    build_min_pe(b); put16(b, OPT_OFF, 0x010B);       /* PE32 */
+    /* LA CABECERA NO SE PUEDE CONTRADECIR · ver arriba. */
+    build_min_pe(b); put16(b, OPT_OFF, 0x010B);       /* PE32 + Machine=AMD64 */
     memset(&img, 0, sizeof(img));
-    chk(dave_pe_parse(b, sizeof(b), &img) == DAVE_PE_E_PE32_WOW64,
-        "PE32 → PE32_WOW64 · el motivo del rechazo ES telemetria");
+    chk(dave_pe_parse(b, sizeof(b), &img) == DAVE_PE_E_NOT_PE32PLUS,
+        "…y al reves igual: Magic=PE32 con Machine=AMD64 tampoco vale · son "
+        "las dos caras de la misma regla");
+
+    /* Los dos DE ACUERDO · se acepta. */
+    build_min_pe(b); put16(b, HDR_OFF + 4, 0x014C); put16(b, OPT_OFF, 0x010B);
+    memset(&img, 0, sizeof(img));
+    chk(dave_pe_parse(b, sizeof(b), &img) == DAVE_PE_OK,
+        "con los dos de acuerdo, un PE32 se acepta");
     chk(img.is_pe32, "y queda marcado como de 32 bits");
 
     build_min_pe(b); put16(b, OPT_OFF, 0x0999);       /* magic inventado */

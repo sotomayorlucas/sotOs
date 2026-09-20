@@ -137,8 +137,17 @@ int dave_pe_parse(const uint8_t *buf, size_t len, dave_pe_image_t *out)
      *
      * Comprobado contra un artefacto de verdad: AddInProcess32.exe del .NET
      * Framework de este disco es Machine=0x14C, Magic=0x10B. */
-    if (machine == 0x014C) { out->is_pe32 = 1; return DAVE_PE_E_PE32_WOW64; }
-    if (machine != 0x8664) return DAVE_PE_E_NOT_X64;
+    /* i386 YA SE PUEDE CARGAR · el Hito 7 desbloqueo el modo compatibilidad.
+     *
+     * Lo que sigue siendo verdad es que NO es lo mismo que un PE32+: la
+     * cabecera opcional tiene otro tamaño en dos sitios, la imagen tiene que
+     * ir por DEBAJO de 4 GiB y el hilo tiene que correr con otro CS.  Por eso
+     * se marca y se sigue, en vez de rechazarse.
+     *
+     * Comprobado contra un artefacto de verdad: AddInProcess32.exe del .NET
+     * Framework de este disco es Machine=0x14C, Magic=0x10B. */
+    if (machine == 0x014C) out->is_pe32 = 1;
+    else if (machine != 0x8664) return DAVE_PE_E_NOT_X64;
     if (n_sec == 0 || n_sec > DAVE_PE_MAX_SECTIONS) return DAVE_PE_E_SECTIONS;
 
     const size_t opt = coff + 20;
@@ -148,23 +157,56 @@ int dave_pe_parse(const uint8_t *buf, size_t len, dave_pe_image_t *out)
      * error que para un magic desconocido tira la unica parte util del
      * veredicto: «no lo puedo correr» y «es de 32 bits» son cosas distintas,
      * y la segunda le dice al analista que le hace falta WoW64. */
-    if (magic == 0x010B) { out->is_pe32 = 1; return DAVE_PE_E_PE32_WOW64; }
-    if (magic != 0x020B) return DAVE_PE_E_NOT_PE32PLUS;
+    /* EL MAGIC Y LA MAQUINA TIENEN QUE DECIR LO MISMO.
+     *
+     * Un PE32+ con Machine=i386, o un PE32 con Machine=AMD64, es una cabecera
+     * que se contradice: ningun enlazador los produce y el cargador de
+     * Windows los rechaza.  Aceptar uno significaria decodificar la cabecera
+     * opcional con el ancho equivocado — y eso no falla: da un ImageBase y un
+     * directorio de importaciones leidos del sitio de al lado. */
+    if (magic == 0x010B) {
+        if (!out->is_pe32) return DAVE_PE_E_NOT_PE32PLUS;
+    } else if (magic == 0x020B) {
+        if (out->is_pe32) return DAVE_PE_E_NOT_X64;
+    } else {
+        return DAVE_PE_E_NOT_PE32PLUS;
+    }
 
-    /* Optional header PE32+ (PE/COFF §3.4). */
+    /* Optional header · PE/COFF §3.4.
+     *
+     * LA MISMA LECTURA PARA LOS DOS ANCHOS, con dos offsets que cambian.  Un
+     * segundo parser para PE32 seria una segunda implementacion del mismo
+     * formato, y la que se separe es la que nadie ejercita:
+     *
+     *   ImageBase        · PE32+ en opt+24 (8 bytes) · PE32 en opt+28 (4)
+     *   NumberOfRvaAndSizes · PE32+ en opt+108 · PE32 en opt+92
+     *   los directorios  · PE32+ en opt+112 · PE32 en opt+96
+     *
+     * Todo lo demas —entry, alineaciones, SizeOfImage, subsistema— cae en el
+     * MISMO offset en los dos, que es lo que hace que compartir el lector no
+     * sea un atajo sino la lectura correcta. */
+    const size_t off_base  = out->is_pe32 ? 28  : 24;
+    const size_t off_ndirs = out->is_pe32 ? 92  : 108;
+    const size_t off_dirs  = out->is_pe32 ? 96  : 112;
     uint32_t entry = 0, sec_align = 0, file_align = 0, img_size = 0, hdr_size = 0;
     uint64_t base = 0;
     uint16_t subsys = 0, dllch = 0;
     uint32_t n_dirs = 0;
     if (!rd32(buf, len, opt + 16, &entry))      return DAVE_PE_E_SHORT;
-    if (!rd64(buf, len, opt + 24, &base))       return DAVE_PE_E_SHORT;
+    if (out->is_pe32) {
+        uint32_t b32 = 0;
+        if (!rd32(buf, len, opt + off_base, &b32)) return DAVE_PE_E_SHORT;
+        base = b32;
+    } else {
+        if (!rd64(buf, len, opt + off_base, &base)) return DAVE_PE_E_SHORT;
+    }
     if (!rd32(buf, len, opt + 32, &sec_align))  return DAVE_PE_E_SHORT;
     if (!rd32(buf, len, opt + 36, &file_align)) return DAVE_PE_E_SHORT;
     if (!rd32(buf, len, opt + 56, &img_size))   return DAVE_PE_E_SHORT;
     if (!rd32(buf, len, opt + 60, &hdr_size))   return DAVE_PE_E_SHORT;
     if (!rd16(buf, len, opt + 68, &subsys))     return DAVE_PE_E_SHORT;
     if (!rd16(buf, len, opt + 70, &dllch))      return DAVE_PE_E_SHORT;
-    if (!rd32(buf, len, opt + 108, &n_dirs))    return DAVE_PE_E_SHORT;
+    if (!rd32(buf, len, opt + off_ndirs, &n_dirs)) return DAVE_PE_E_SHORT;
 
     /* Alineaciones: potencias de dos, y la de seccion nunca menor que la de
      * archivo.  Un SectionAlignment de 0 haria division por cero rio abajo; uno
@@ -186,7 +228,7 @@ int dave_pe_parse(const uint8_t *buf, size_t len, dave_pe_image_t *out)
     /* Directorios · el array arranca en opt+112 y cada entrada son 8 bytes.
      * n_dirs viene del archivo, asi que se acota: 16 es el maximo del formato
      * y un valor mayor solo puede ser basura o un intento de lectura larga. */
-    const size_t dirs = opt + 112;
+    const size_t dirs = opt + off_dirs;
     if (n_dirs > 16) n_dirs = 16;
     struct { uint32_t *rva, *size; int idx; } want[] = {
         { &out->export_rva, &out->export_size, 0 },

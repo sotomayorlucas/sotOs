@@ -415,6 +415,22 @@ typedef struct lucas_lazy_region {
  * por existir este campo. */
 #define LUCAS_ABI_LINUX  0
 #define LUCAS_ABI_NT     1
+/* …y la MISMA caja NT, pero de 32 bits · daVE Hito 7.
+ *
+ * Es un ABI aparte y no una bandera dentro de NT porque cambia el MODO del
+ * procesador, no una convencion: el CS, el DS y el SS son otros, la puerta de
+ * syscall es `int 0x2E` en vez de `syscall`, y los argumentos vienen de la
+ * pila de cuatro en cuatro.  Todo lo demas —la tabla Nt*, los handles, el
+ * espacio de nombres— es EL MISMO, que es la restriccion del goal. */
+#define LUCAS_ABI_NT32   2
+/* «¿es una caja de daVE?» · UNA pregunta, un solo sitio.
+ *
+ * Agregar LUCAS_ABI_NT32 como un valor mas convirtio cada `abi == LUCAS_ABI_NT`
+ * repartido por el arbol en un «y ademas de 64 bits» que nadie escribio.  Las
+ * comparaciones sueltas son el defecto de siempre en su forma mas barata: el
+ * mismo hecho preguntado en nueve sitios, y al crecer el enum ocho de ellos
+ * dejan de ser ciertos en silencio. */
+#define LUCAS_ABI_IS_NT(a)  ((a) == LUCAS_ABI_NT || (a) == LUCAS_ABI_NT32)
 
 /* NT · como arranca un hilo que NO reanuda al que lo creo.
  *
@@ -468,7 +484,7 @@ typedef struct lucas_state {
     vka_object_t client_ipc_buffer_obj;
 
     /* ── daVE ──────────────────────────────────────────────────────────── */
-    int         abi;                /* LUCAS_ABI_LINUX | LUCAS_ABI_NT */
+    int         abi;                /* LUCAS_ABI_LINUX | _NT | _NT32 */
     void       *dave;               /* struct dave_box * · NULL si no es NT */
     /* Andamio declarado del Hito 1a: daVE deja el HANDLE de la consola en rcx
      * al arrancar la caja, porque NtCreateFile sobre \Device\ConDrv es Hito 2.

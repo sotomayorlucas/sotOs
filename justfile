@@ -1061,6 +1061,7 @@ test-dave-mapper:
 # atajo — es el caso dificil, y ademas el Hito 1a no tiene ntdll todavia.
 dave-pe:
     @python3 tools/dave-make-hello-pe.py src/test/dave-pe/hello_syscall.exe
+    @python3 tools/dave-make-wow32-pe.py src/test/dave-pe/wow32.exe
 
 # daVE · HITO 1a · la prueba de aceptacion del hito, menos la capa de seL4.
 #

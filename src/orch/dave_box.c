@@ -242,12 +242,14 @@ typedef struct dave_box {
      * corrida entera del oraculo. */
     struct { uint64_t tid; seL4_CPtr tcb; } thr[DAVE_TEB_POOL_N];
     /* HITO 7 · la sonda de 32 bits · ver dave_compat32_probe. */
+    int       is_pe32;      /* la imagen de ESTA caja es de 32 bits */
     seL4_CPtr c32_tcb;
     uint64_t  c32_int3;
     uint64_t  c32_gate;     /* donde el hilo de 32 bits entra a la tabla Nt* */
     uint32_t  c32_con;      /* el handle de consola que le presta el cargador */
     int       c32_armed;
     int       c32_called;   /* ¿la llamada de 32 bits llego a la tabla? */
+    int       c32_reported; /* el aviso del PE32 se da UNA vez, no por syscall */
 } dave_box_t;
 
 static dave_box_t g_box_pool[DAVE_BOX_POOL];
@@ -274,7 +276,7 @@ static void dave_box_release(dave_box_t *b)
  * tercera caja se queda sin pool. */
 void dave_box_reap(lucas_state_t *st)
 {
-    if (!st || st->abi != LUCAS_ABI_NT || !st->dave) return;
+    if (!st || !LUCAS_ABI_IS_NT(st->abi) || !st->dave) return;
     dave_box_t *b = (dave_box_t *)st->dave;
 
     /* SE DICE CUANTO LLEGO A CORRER, TAMBIEN CUANDO MURIO.
@@ -675,9 +677,29 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         printf("[dave] PE invalido · %s\n", dave_pe_strerror(rc));
         return -1;
     }
-    printf("[dave] PE32+ · base=0x%llx entry=0x%x SizeOfImage=0x%x secciones=%d\n",
+    printf("[dave] %s · base=0x%llx entry=0x%x SizeOfImage=0x%x secciones=%d\n",
+           img.is_pe32 ? "PE32 (32 bits · WoW64)" : "PE32+",
            (unsigned long long)img.image_base, img.entry_rva,
            img.size_of_image, img.n_sections);
+
+    /* HITO 7 · UN PE32 TIENE QUE CABER POR DEBAJO DE 4 GiB.
+     *
+     * En modo compatibilidad los registros son de 32 bits: una imagen mapeada
+     * mas arriba seria inalcanzable para su propio codigo.  Se comprueba la
+     * imagen ENTERA y no solo su base — una base valida con un SizeOfImage
+     * que se pasa del tope deja la ultima seccion fuera del alcance, y el
+     * sintoma seria un fault en la ultima funcion del binario. */
+    if (img.is_pe32) {
+        uint64_t top = img.image_base + (uint64_t)img.size_of_image;
+        if (top > 0x100000000ull) {
+            printf("[dave] PE32 · la imagen no cabe por debajo de 4 GiB "
+                   "(0x%llx..0x%llx) · en modo compatibilidad seria "
+                   "inalcanzable para su propio codigo\n",
+                   (unsigned long long)img.image_base,
+                   (unsigned long long)top);
+            return -1;
+        }
+    }
 
     /* El estado de la caja sale de un POOL ESTATICO, no del heap de orch.
      *
@@ -951,6 +973,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         }
     }
     st->entry_point = (uintptr_t)(img.image_base + img.entry_rva);
+    /* HITO 7 · el hilo PRINCIPAL de un PE32 corre en modo compatibilidad.
+     *
+     * La bandera se pone sobre el TCB del cliente, que es el que
+     * `client_setup` ya configuro; no hace falta un hilo aparte porque el
+     * programa ENTERO es de 32 bits.  El kernel la lee en cada vuelta a
+     * usuario (ver c_traps.c) y con ella elige el CS, el DS y el SS de 32
+     * bits — los tres, que es lo que costo averiguar. */
+    b->is_pe32 = img.is_pe32 ? 1 : 0;
 
     /* El estado NT de la caja.  Nada de esto es global: dos cajas daVE en el
      * mismo orch no comparten consola ni tabla de handles. */
@@ -1110,7 +1140,11 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     }
 
     st->dave = b;
-    st->abi  = LUCAS_ABI_NT;
+    /* El ABI de la caja lo decide LA IMAGEN · una de 32 bits corre en modo
+     * compatibilidad de punta a punta, y eso lo tiene que saber el bucle de
+     * faults (la puerta es `int 0x2E`, no `syscall`) tanto como
+     * `lucas_client_resume` (que pone la bandera antes del Resume). */
+    st->abi  = b->is_pe32 ? LUCAS_ABI_NT32 : LUCAS_ABI_NT;
     printf("[dave] caja lista · entry=0x%lx rsp=0x%lx consola=handle %u\n",
            (unsigned long)st->entry_point, (unsigned long)st->stack_top,
            (unsigned)h);
@@ -1263,7 +1297,7 @@ static void dave_compat32_probe(dave_box_t *b)
     stub[n++] = (uint8_t)DAVE_C32_SYSNO_WRITE;
     stub[n++] = 0x00; stub[n++] = 0x00; stub[n++] = 0x00;
     b->c32_gate = DAVE_C32_CODE + n;
-    stub[n++] = 0xCC;                        /* LA PUERTA */
+    stub[n++] = 0xCD; stub[n++] = 0x2E;      /* int 0x2E · LA PUERTA de NT32 */
 
     stub[n++] = 0xE9;                        /* jmp rel32 */
     const uint64_t land = DAVE_C32_LAND;
@@ -1315,7 +1349,7 @@ static void dave_compat32_probe(dave_box_t *b)
  * La regla —y su parte incomoda, los pseudo-handles— esta en frame.h.
  *
  * Devuelve 1 si la atendio. */
-static int dave_compat32_gate(dave_box_t *b)
+static int dave_compat32_gate(dave_box_t *b, seL4_CPtr tcb)
 {
     /* LA DIRECCION SALE DEL TCB, no del mensaje de fault.
      *
@@ -1327,30 +1361,44 @@ static int dave_compat32_gate(dave_box_t *b)
      * Costó una vuelta: la puerta se disparo (rax=8, la pila con sus nueve
      * dwords) y la comparacion fallo porque comparaba contra un RSP. */
     seL4_UserContext r;
-    if (!b->c32_gate || !b->c32_tcb ||
-        seL4_TCB_ReadRegisters(b->c32_tcb, false, 0,
+    if (!tcb ||
+        seL4_TCB_ReadRegisters(tcb, false, 0,
                                sizeof(r) / sizeof(seL4_Word), &r) != 0)
         return 0;
-    /* `int3` ES UN TRAP · el EIP guardado apunta a la instruccion SIGUIENTE,
-     * no a la puerta.  Es el hallazgo O26 otra vez, y esta vez a mi favor: no
-     * hay que avanzar nada al volver, porque el procesador ya avanzo.
+    /* LA PUERTA ES `int 0x2E`, Y SE RECONOCE LEYENDO LOS DOS BYTES.
      *
-     * Compararlo con la direccion de la puerta «a secas» fallaba por uno, y
-     * el sintoma era que la llamada de 32 bits caia por el camino de
-     * excepciones normal — o sea, el programa recibia una excepcion que en
-     * realidad era una syscall. */
-    if (r.rip != b->c32_gate + 1) return 0;
+     * `int 0x2E` es LA puerta de syscall de la NT de 32 bits — la que usaron
+     * todas las versiones hasta XP y la que todavia reconoce cualquier
+     * analista que mire codigo de 32 bits.  Elegirla en vez de inventar una
+     * instruccion propia tiene una consecuencia concreta: un binario PE32 de
+     * VERDAD, compilado por cualquiera, entra por aqui sin que daVE tenga que
+     * prepararle nada.
+     *
+     * La IDT de seL4 no tiene una puerta con DPL 3 en el vector 0x2E, asi que
+     * el procesador contesta #GP en vez de entrar — y el EIP guardado apunta
+     * a la INSTRUCCION, no a la siguiente, porque un #GP es un fault y no un
+     * trap (el hallazgo O26, ahora por el otro lado).  Por eso hay que
+     * avanzar los dos bytes al volver.
+     *
+     * Se decodifica en vez de compararse con una direccion fija: una
+     * direccion fija solo sirve para la sonda, y lo que hace falta es que
+     * sirva para cualquier imagen. */
+    uint8_t op[2] = { 0, 0 };
+    if (b->ctx.mem.read(b->ctx.mem.user, r.rip, op, 2) != 0) return 0;
+    if (op[0] != 0xCD || op[1] != 0x2E) return 0;
 
     uint64_t out = 0;
+    const uint32_t sysno = (uint32_t)r.rax;
     b->n_syscalls++;
     uint32_t st = dave_nt_dispatch_frame32(&b->ctx, DAVE_BUILD,
-                                           (uint32_t)r.rax, (uint32_t)r.rsp,
+                                           sysno, (uint32_t)r.rsp,
                                            &b->ctx.mem, &out);
     /* El resultado va a EAX · en 32 bits el NTSTATUS vuelve ahi, y el hilo
      * sigue en la instruccion de DESPUES de la puerta.  Dejarlo en la puerta
      * lo haria fallar otra vez, para siempre. */
     r.rax = st;
-    seL4_TCB_WriteRegisters(b->c32_tcb, false, 0,
+    r.rip += 2;                 /* pasa el `CD 2E` · es un fault, no un trap */
+    seL4_TCB_WriteRegisters(tcb, false, 0,
                             sizeof(r) / sizeof(seL4_Word), &r);
     b->c32_called = 1;
 
@@ -1365,6 +1413,21 @@ static int dave_compat32_gate(dave_box_t *b)
      *
      * Los cuatro testigos van en UNA linea a proposito.  Cada uno por
      * separado se podria explicar de otra forma; juntos, no. */
+    /* En una caja PE32 el que llama es el PROGRAMA, no la sonda · ahi no hay
+     * magia que comprobar y lo que importa es que la llamada haya entrado. */
+    if (b->is_pe32) {
+        if (!b->c32_reported) {
+            b->c32_reported = 1;
+            /* `sysno` se guardo ANTES de escribir el status en rax · leerlo
+             * despues daba siempre 0, que es el status y no el numero.  El
+             * mismo registro con dos significados, separados por dos lineas. */
+            printf("[dave] HITO 7 · el PE32 entro al NT Executive por "
+                   "`int 0x2E` · sysno=%u → status=0x%x · argumentos de la "
+                   "pila de 32 bits ensanchados a la MISMA tabla Nt*\n",
+                   sysno, st);
+        }
+        return 1;
+    }
     uint32_t magic = 0;
     b->ctx.mem.read(b->ctx.mem.user, DAVE_C32_DATA, &magic, 4);
     if (magic == DAVE_C32_MAGIC && st == 0)
@@ -1415,6 +1478,64 @@ int dave_compat32_verdict(dave_box_t *b, uint64_t fault_ip, uint64_t rax)
 /* ── el despacho ──────────────────────────────────────────────────────────
  * Lo llama el bucle de faults cuando la caja es de ABI NT.  Devuelve 1 si la
  * caja pidio terminar. */
+static int dave_box_check_exit(dave_box_t *b);
+
+/* LO QUE PASA CUANDO LA CAJA PIDE TERMINAR · en UN solo sitio.
+ *
+ * Se llega por DOS caminos: una `syscall` de 64 bits y la puerta `int 0x2E`
+ * de 32.  Con el resumen escrito solo en el primero, un PE32 que llamaba a
+ * NtTerminateProcess no terminaba nunca: la caja se quedaba girando y el
+ * sintoma era el timeout de QEMU, que no menciona a NtTerminateProcess por
+ * ningun lado.
+ *
+ * Devuelve 1 si la caja pidio terminar. */
+/* ¿La caja pidio terminar? · la pregunta desde el bucle de faults, que no ve
+ * el `dave_box_t`. */
+int dave_box_exit_requested(lucas_state_t *st)
+{
+    if (!st || !LUCAS_ABI_IS_NT(st->abi) || !st->dave) return 0;
+    return dave_box_check_exit((dave_box_t *)st->dave);
+}
+
+static int dave_box_check_exit(dave_box_t *b)
+{
+    if (!b->ctx.exit_requested) return 0;
+
+        printf("[dave] la caja termino · status=0x%x · %u syscalls · "
+               "%u eventos de procedencia (%llu descartados)\n",
+               b->ctx.exit_status, b->n_syscalls, b->prov.count,
+               (unsigned long long)b->prov.dropped_events);
+        /* La auditoria de la mentira · «lo que una politica miente, queda
+         * registrado».  Sin esto, cuando el grafo muestre que la muestra tomo
+         * la rama de evasion no se podria decir QUE se le mostro. */
+        if (b->policy_kind) {
+            unsigned ap = 0, mu = 0;
+            for (int i = 0; i < DAVE_HOOK_MAX; ++i) {
+                ap += b->policy.applied[i];
+                mu += b->policy.mutated[i];
+            }
+            printf("[dave] deception · %s · aplicada %u veces · mintio %u\n",
+                   b->policy.name, ap, mu);
+        }
+        printf("[dave] señales · W^X=%u RWX=%u cross-proc=%u hide-dbg=%u "
+               "info-sin-modelar=%u\n",
+               b->vm.n_wx_transition, b->vm.n_rwx_alloc, b->ctx.n_cross_process,
+               b->ctx.n_hide_from_debugger, b->ctx.n_info_unmodeled);
+
+        /* EL VEREDICTO · el grafo se examina a si mismo, sin que nadie le diga
+         * que buscar y sin saber que binario corrio.  Es la otra mitad del
+         * criterio global: no alcanza con que la muestra cifre, el grafo tiene
+         * que DARSE CUENTA. */
+        {
+            dave_detect_t d;
+            (void)dave_detect_mass_encrypt(&b->prov, 0, 3, &d);
+            char line[240];
+            dave_detect_render(&d, line, sizeof(line));
+            printf("[dave] grafo · %s\n", line);
+        }
+    return 1;
+}
+
 int dave_box_syscall(lucas_state_t *st, uint64_t rax, uint64_t r10,
                      uint64_t rdx, uint64_t r8, uint64_t r9, uint64_t rcx,
                      uint64_t rsp, uint64_t rip, uint64_t *out_rax)
@@ -1466,41 +1587,7 @@ int dave_box_syscall(lucas_state_t *st, uint64_t rax, uint64_t r10,
       *out_rax = (ce && ce->ret_value && status == DAVE_NT_STATUS_SUCCESS)
                ? out : status; }
 
-    if (b->ctx.exit_requested) {
-        printf("[dave] la caja termino · status=0x%x · %u syscalls · "
-               "%u eventos de procedencia (%llu descartados)\n",
-               b->ctx.exit_status, b->n_syscalls, b->prov.count,
-               (unsigned long long)b->prov.dropped_events);
-        /* La auditoria de la mentira · «lo que una politica miente, queda
-         * registrado».  Sin esto, cuando el grafo muestre que la muestra tomo
-         * la rama de evasion no se podria decir QUE se le mostro. */
-        if (b->policy_kind) {
-            unsigned ap = 0, mu = 0;
-            for (int i = 0; i < DAVE_HOOK_MAX; ++i) {
-                ap += b->policy.applied[i];
-                mu += b->policy.mutated[i];
-            }
-            printf("[dave] deception · %s · aplicada %u veces · mintio %u\n",
-                   b->policy.name, ap, mu);
-        }
-        printf("[dave] señales · W^X=%u RWX=%u cross-proc=%u hide-dbg=%u "
-               "info-sin-modelar=%u\n",
-               b->vm.n_wx_transition, b->vm.n_rwx_alloc, b->ctx.n_cross_process,
-               b->ctx.n_hide_from_debugger, b->ctx.n_info_unmodeled);
-
-        /* EL VEREDICTO · el grafo se examina a si mismo, sin que nadie le diga
-         * que buscar y sin saber que binario corrio.  Es la otra mitad del
-         * criterio global: no alcanza con que la muestra cifre, el grafo tiene
-         * que DARSE CUENTA. */
-        {
-            dave_detect_t d;
-            (void)dave_detect_mass_encrypt(&b->prov, 0, 3, &d);
-            char line[240];
-            dave_detect_render(&d, line, sizeof(line));
-            printf("[dave] grafo · %s\n", line);
-        }
-        return 1;
-    }
+    if (dave_box_check_exit(b)) return 1;
     return 0;
 }
 
@@ -1517,7 +1604,7 @@ int dave_box_syscall(lucas_state_t *st, uint64_t rax, uint64_t r10,
 int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
                        uint64_t errcode)
 {
-    if (!st || st->abi != LUCAS_ABI_NT || !st->dave) return 0;
+    if (!st || !LUCAS_ABI_IS_NT(st->abi) || !st->dave) return 0;
     dave_box_t *b = (dave_box_t *)st->dave;
     if (!b->ctx.mem.read) return 0;
 
@@ -1529,7 +1616,21 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
      * el programa recibiria una excepcion que nunca lanzo. */
     /* HITO 7 · la PUERTA va antes que el veredicto · el hilo de 32 bits pasa
      * por aqui una vez por syscall y por el veredicto una sola vez, al final. */
-    if (b->c32_gate && dave_compat32_gate(b)) return 1;
+    /* LA PUERTA DE 32 BITS · vale para el hilo de la sonda Y para el
+     * programa entero cuando la imagen es un PE32.
+     *
+     * Se decide por el TCB que falto y no por una direccion: la sonda tiene
+     * su propio hilo dentro de una caja de 64 bits, y una caja PE32 lo hace
+     * con su hilo principal.  Son dos casos del mismo hecho —«este hilo corre
+     * en modo compatibilidad»— y el que los distingue es el TCB. */
+    {
+        seL4_CPtr ftcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+        if (b->is_pe32) {
+            if (dave_compat32_gate(b, ftcb)) return 1;
+        } else if (b->c32_gate && b->c32_tcb) {
+            if (dave_compat32_gate(b, b->c32_tcb)) return 1;
+        }
+    }
 
     if (b->c32_armed) {
         /* Se lee del TCB DE LA SONDA y no del que el bucle cree que falto ·
@@ -1643,7 +1744,7 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
  */
 int dave_box_take_continue(lucas_state_t *st, seL4_UserContext *out)
 {
-    if (!st || st->abi != LUCAS_ABI_NT || !st->dave || !out) return 0;
+    if (!st || !LUCAS_ABI_IS_NT(st->abi) || !st->dave || !out) return 0;
     dave_box_t *b = (dave_box_t *)st->dave;
 
     /* UN APC PENDIENTE gana · lo dejo la espera alertable o NtTestAlert, y

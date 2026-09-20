@@ -234,7 +234,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
          * Costo tres vueltas de diagnostico porque el sintoma no menciona ni
          * el numero ni la guarda.  Una guarda que DESCARTA tiene que saber
          * para que ABI la escribieron. */
-        if (sysno > 1024U && st->abi != LUCAS_ABI_NT) {
+        if (sysno > 1024U && !LUCAS_ABI_IS_NT(st->abi)) {
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
             return 0;
         }
@@ -250,7 +250,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
          * del kernel y valen para cualquier ABI) y ANTES del trace de sottrace
          * y del fast-path, que interpretan `sysno` como numero de syscall de
          * LINUX: para una caja NT registrarian otra llamada con ese nombre. */
-        if (st->abi == LUCAS_ABI_NT) {
+        if (LUCAS_ABI_IS_NT(st->abi)) {
             /* QUE HILO LLAMO · se empareja por RSP, igual que hace el camino
              * de Linux unas doscientas lineas mas abajo.  Aqui hace falta
              * ANTES: daVE decide con `cur_fault_tcb` a que hilo atribuir la
@@ -882,10 +882,16 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
      * Va ANTES de todo lo de Linux (respaldo perezoso, reservas, SIGBUS):
      * esos caminos interpretan el fault con la semantica de mmap, y para una
      * caja NT registrarian un respaldo que nadie pidio. */
-    if (st->abi == LUCAS_ABI_NT &&
+    if (LUCAS_ABI_IS_NT(st->abi) &&
         (label == LUCAS_FAULT_VM || label == LUCAS_FAULT_USER_EXCEPTION)) {
         extern int dave_box_exception(lucas_state_t *, int, uint64_t, uint64_t);
+        extern int dave_box_exit_requested(lucas_state_t *);
         if (dave_box_exception(st, label, (uint64_t)mr1, (uint64_t)mr3)) {
+            /* La PUERTA de 32 bits entra por aqui, asi que tambien puede
+             * pedir terminar · con la comprobacion solo en el camino de
+             * `syscall`, un PE32 que llamaba a NtTerminateProcess se quedaba
+             * girando y el sintoma era el timeout de QEMU. */
+            if (dave_box_exit_requested(st)) return 1;
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
             return 0;
         }
