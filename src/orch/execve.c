@@ -1502,21 +1502,34 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
              *
              * The new busybox image's first brk(0) query returns brk_top
              * (inherited from parent), and malloc grows the heap from there. */
-            st->brk_base    = (uintptr_t)lucas_elf_load_end(elf_bytes);
-            /* OBSD-ζ HEAP-BASE-RANDOM (kbind-equivalent) · per-execve jitter so
-             * a sotbox calling execve() does not get a deterministic brk_base.
-             * Mirrors the spawn-side jitter pattern.  1 MiB aligned · max 256 MiB.
-             * In-place path: brk_top/mmap_high_water inherited from parent
-             * vspace; do NOT reset (existing mapped pages would cause
-             * reserve_range_at failures).  Jitter only shifts the reported
-             * base for diagnostic visibility · the inherited brk_top still
-             * dictates where new brk() pages land. */
-            uint32_t heap_jitter_mb = sotos_arc4random_uniform(256);
-            st->brk_base += ((uintptr_t)heap_jitter_mb) << 20;
-            printf("[orch] execve slot=%d brk_base jittered by %u MiB -> 0x%lx\n",
-                   st->slot_index, (unsigned)heap_jitter_mb,
-                   (unsigned long)st->brk_base);
-            /* brk_top and mmap_high_water intentionally NOT reset here. */
+            /* EN EL REINICIO EN SITIO EL HEAP NO SE MUEVE · ASI QUE SU BASE
+             * TAMPOCO.
+             *
+             * Aqui se recalculaba `brk_base` desde el fin de carga de la imagen
+             * NUEVA y ademas se le sumaba un jitter de hasta 256 MiB, mientras
+             * `brk_top` y las paginas quedaban donde estaban — el comentario
+             * decia que el jitter «solo corre la base reportada».  No es solo
+             * eso: `lucas_sys_brk` RECHAZA todo `new_brk < brk_base`.
+             *
+             * Los numeros del caso real: `load_end(busybox)` = 0x800000, jitter
+             * 253 MiB → brk_base = 0x10500000, con el heap heredado en
+             * 0x10000000.  La base queda POR ENCIMA del tope, asi que el primer
+             * `brk()` de crecimiento se rechaza, `malloc` devuelve NULL y el
+             * proceso muere.  Se veia como la sesion SSH cayendose despues de
+             * un `execve` que habia salido bien, sin ningun error antes.
+             *
+             * Es la misma familia que el heap que no estaba, en la otra rama:
+             * dos registros del mismo hecho —donde empieza el heap y donde
+             * llega— y uno se movio sin el otro.
+             *
+             * El jitter de base de heap SIGUE existiendo donde tiene sentido:
+             * en la recarga completa, que crea un vspace nuevo y puede poner el
+             * heap donde quiera.  Aqui no hay nada que randomizar: las paginas
+             * ya estan. */
+            printf("[orch] execve slot=%d in-place · brk heredado base=0x%lx top=0x%lx\n",
+                   st->slot_index, (unsigned long)st->brk_base,
+                   (unsigned long)st->brk_top);
+            /* brk_base, brk_top y mmap_high_water intentionally NOT reset here. */
             st->entry_point = (uintptr_t)lucas_elf_entry(elf_bytes);
         }
     }
