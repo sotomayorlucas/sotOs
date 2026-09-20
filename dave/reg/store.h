@@ -50,6 +50,7 @@
 #define DAVE_REG_EXPAND_SZ   2u
 #define DAVE_REG_BINARY      3u
 #define DAVE_REG_DWORD       4u
+#define DAVE_REG_LINK        6u
 #define DAVE_REG_MULTI_SZ    7u
 #define DAVE_REG_QWORD      11u
 
@@ -93,6 +94,25 @@ typedef struct {
     /* Telemetria por clave · «esta clave se leyo» es distinto de «se
      * escribio», y para las de deteccion de entorno la lectura ES el hecho. */
     uint32_t n_reads, n_writes;
+    /* ── UNA CLAVE DE ENLACE · `REG_OPTION_CREATE_LINK` ──────────────────
+     *
+     * Un enlace de registro es una clave que, al abrirla POR NOMBRE, devuelve
+     * OTRA.  No es un alias del almacen: es un objeto propio con un valor
+     * —`SymbolicLinkValue`— que dice a donde apunta, y que se puede abrir
+     * tal cual con `REG_OPTION_OPEN_LINK`.
+     *
+     * Importa para lo que daVE cuenta: un enlace es la forma de hacer que
+     * `…\CurrentVersion\Run` apunte a otra parte sin tocar `Run`.  Un sistema
+     * que no los modela ve la clave original vacia y dice que no hubo
+     * persistencia.
+     *
+     * `is_link` y el destino van juntos porque son el mismo hecho · un enlace
+     * sin destino es una clave que existe y no se puede abrir, que es
+     * exactamente lo que NT contesta (OBJECT_NAME_NOT_FOUND) y hay que poder
+     * representar. */
+    uint32_t is_link;
+    uint16_t link_len;
+    char     link_target[DAVE_REG_PATH_MAX];
 } dave_reg_key_t;
 
 typedef struct dave_reg {
@@ -141,6 +161,14 @@ int dave_reg_normalize(const char *in, char *out, size_t cap);
 
 /* Busca por ruta ya normalizada, o NULL. */
 dave_reg_key_t *dave_reg_open_n(dave_reg_t *r, const char *path, size_t len);
+
+/* Sigue los enlaces desde `path` · devuelve el largo final, o -1 si hay un
+ * ciclo.  `path` se reescribe en su sitio.  El tope no es paranoia: dos
+ * enlaces que se apunten entre si son un bucle, y sin tope el resolvedor se
+ * queda ahi para siempre — el mismo cuelgue que el del espacio de nombres de
+ * objetos, y se resuelve igual. */
+#define DAVE_REG_LINK_MAX 8
+int dave_reg_follow_link(dave_reg_t *r, char *path, size_t len, size_t cap);
 dave_reg_key_t *dave_reg_open(dave_reg_t *r, const char *path);
 
 /* Crea o abre.  `*created` queda en 1 si no existia.  Las claves PADRE tienen

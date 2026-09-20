@@ -728,6 +728,123 @@ int main(void)
               "algo distinto de lo que se pidio"); }
     }
 
+
+    /* ENLACES DE REGISTRO · una clave que en realidad es un desvio.
+     *
+     * Importa porque es persistencia que no se ve donde esta: una muestra
+     * pone el `Run` de verdad en un sitio cualquiera y deja un enlace en el
+     * sitio de siempre.  Quien lea el modelo y no siga el enlace ve una
+     * clave vacia; quien lo siga y no sepa distinguir la clave de su desvio
+     * no encuentra nunca el `SymbolicLinkValue` que dice adonde apunta. */
+    {
+        grp("enlaces de registro");
+        reset();
+
+        (void)mk_key("\\registry", KEY_ALL, 0);
+        (void)mk_key("\\registry\\machine", KEY_ALL, 0);
+        uint32_t hdst = mk_key("\\registry\\machine\\destino", KEY_ALL, 0);
+        chk(hdst != 0, "la clave DESTINO se crea");
+        { mk_us(UNI2, WST2, "v");
+          put32(DATA, 0x55);
+          uint64_t a[6] = { hdst, UNI2, 0, DAVE_REG_DWORD, DATA, 4 };
+          chk(ntN("NtSetValueKey", a) == S_OK, "y lleva un valor dentro"); }
+
+        /* El enlace se pide al CREAR, con `REG_OPTION_CREATE_LINK`. */
+        mk_us(UNI, WSTR, "\\registry\\machine\\enlace");
+        mk_oa(OA, 0, UNI);
+        uint32_t henl;
+        { uint64_t a[7] = { PH, KEY_ALL, OA, 0, 0, 2 /*CREATE_LINK*/, PD };
+          chk(ntN("NtCreateKey", a) == S_OK, "`REG_OPTION_CREATE_LINK` crea");
+          henl = get32(PH); }
+
+        /* Dentro de un enlace NO cabe nada que no sea su destino · dejar
+         * escribir otra cosa seria guardar datos en un sitio que, para todo
+         * el que lo abra normalmente, no existe. */
+        { mk_us(UNI2, WST2, "otro");
+          uint64_t a[6] = { henl, UNI2, 0, DAVE_REG_DWORD, DATA, 4 };
+          chk(ntN("NtSetValueKey", a) == S_ACCESS_DENIED,
+              "otro valor en la clave de enlace es ACCESS_DENIED"); }
+        { mk_us(UNI2, WST2, "SymbolicLinkValue");
+          uint64_t a[6] = { henl, UNI2, 0, DAVE_REG_SZ, DATA, 4 };
+          chk(ntN("NtSetValueKey", a) == S_ACCESS_DENIED,
+              "y el destino con tipo REG_SZ tambien · solo REG_LINK, porque "
+              "el tipo es lo unico que separa un destino de una cadena"); }
+
+        /* El destino va en UTF-16, como todo nombre de NT. */
+        { const char *t = "\\registry\\machine\\destino";
+          size_t n = strlen(t);
+          for (size_t i = 0; i < n; ++i) {
+              gm[(DATA - GBASE) + i*2] = (uint8_t)t[i];
+              gm[(DATA - GBASE) + i*2 + 1] = 0;
+          }
+          mk_us(UNI2, WST2, "SymbolicLinkValue");
+          uint64_t a[6] = { henl, UNI2, 0, DAVE_REG_LINK, DATA,
+                            (uint64_t)(n * 2) };
+          chk(ntN("NtSetValueKey", a) == S_OK, "con REG_LINK, el destino entra"); }
+
+        /* Abrir el enlace NORMALMENTE llega al destino. */
+        mk_us(UNI, WSTR, "\\registry\\machine\\enlace");
+        mk_oa(OA, 0, UNI);
+        { uint64_t a[3] = { PH, KEY_ALL, OA };
+          chk(ntN("NtOpenKey", a) == S_OK, "abrir el enlace anda"); }
+        { uint32_t h = get32(PH);
+          mk_us(UNI2, WST2, "v");
+          uint64_t a[6] = { h, UNI2, 2 /*Partial*/, BUF, 64, PRL };
+          chk(ntN("NtQueryValueKey", a) == S_OK &&
+              get32(BUF + 12) == 0x55,
+              "y lo que se ve dentro es lo del DESTINO · el enlace se siguio"); }
+
+        /* `OBJ_OPENLINK` en los OBJECT_ATTRIBUTES abre el enlace EN SI. */
+        mk_oa(OA, 0, UNI);
+        put32(OA + 24, 0x100 /*OBJ_OPENLINK*/);
+        { uint64_t a[3] = { PH, KEY_ALL, OA };
+          chk(ntN("NtOpenKey", a) == S_OK, "con `OBJ_OPENLINK` tambien abre"); }
+        { uint32_t h = get32(PH);
+          mk_us(UNI2, WST2, "SymbolicLinkValue");
+          uint64_t a[6] = { h, UNI2, 2 /*Partial*/, BUF, 256, PRL };
+          chk(ntN("NtQueryValueKey", a) == S_OK && get32(BUF + 4) == DAVE_REG_LINK,
+              "y ahi SI esta el `SymbolicLinkValue` · sin esto no hay forma "
+              "de saber adonde apunta un enlace"); }
+        { uint32_t h = get32(PH);
+          mk_us(UNI2, WST2, "v");
+          uint64_t a[6] = { h, UNI2, 2 /*Partial*/, BUF, 64, PRL };
+          chk(ntN("NtQueryValueKey", a) == S_NOT_FOUND,
+              "y NO esta el valor del destino · son dos claves distintas"); }
+
+        /* `NtOpenKeyEx` con `REG_OPTION_OPEN_LINK` dice lo mismo por la otra
+         * puerta · si una anduviera y la otra no, un programa que use la que
+         * no abriria la clave equivocada creyendo que ve el enlace. */
+        mk_oa(OA, 0, UNI);
+        { uint64_t a[4] = { PH, KEY_ALL, OA, 8 /*OPEN_LINK*/ };
+          chk(ntN("NtOpenKeyEx", a) == S_OK, "`NtOpenKeyEx` con OPEN_LINK abre"); }
+        { uint32_t h = get32(PH);
+          mk_us(UNI2, WST2, "SymbolicLinkValue");
+          uint64_t a[6] = { h, UNI2, 2 /*Partial*/, BUF, 256, PRL };
+          chk(ntN("NtQueryValueKey", a) == S_OK,
+              "y llega a la MISMA clave que `OBJ_OPENLINK`"); }
+
+        /* Un enlace COLGADO no es un exito que devuelve una clave vacia. */
+        mk_us(UNI, WSTR, "\\registry\\machine\\colgado");
+        mk_oa(OA, 0, UNI);
+        { uint64_t a[7] = { PH, KEY_ALL, OA, 0, 0, 2 /*CREATE_LINK*/, PD };
+          chk(ntN("NtCreateKey", a) == S_OK, "el enlace colgado se crea"); }
+        { const char *t = "\\registry\\machine\\no-existe";
+          size_t n = strlen(t);
+          for (size_t i = 0; i < n; ++i) {
+              gm[(DATA - GBASE) + i*2] = (uint8_t)t[i];
+              gm[(DATA - GBASE) + i*2 + 1] = 0;
+          }
+          mk_us(UNI2, WST2, "SymbolicLinkValue");
+          uint64_t a[6] = { get32(PH), UNI2, 0, DAVE_REG_LINK, DATA,
+                            (uint64_t)(n * 2) };
+          chk(ntN("NtSetValueKey", a) == S_OK, "y apunta a la nada"); }
+        mk_oa(OA, 0, UNI);
+        { uint64_t a[3] = { PH, KEY_ALL, OA };
+          chk(ntN("NtOpenKey", a) == S_NOT_FOUND,
+              "seguirlo da OBJECT_NAME_NOT_FOUND · devolver la clave de "
+              "enlace vacia haria creer que el destino existe y esta vacio"); }
+    }
+
     printf("dave_reg_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

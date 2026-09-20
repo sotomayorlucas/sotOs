@@ -374,3 +374,20 @@ int dave_reg_is_autorun(const char *path)
     }
     return 0;
 }
+
+int dave_reg_follow_link(dave_reg_t *r, char *path, size_t len, size_t cap)
+{
+    if (!r || !path) return (int)len;
+    for (int round = 0; ; ++round) {
+        if (round >= DAVE_REG_LINK_MAX) return -1;
+        dave_reg_key_t *k = dave_reg_open_n(r, path, len);
+        if (!k || !k->is_link) return (int)len;
+        /* Un enlace SIN destino no lleva a ningun lado · el llamador lo ve
+         * como «no existe», que es lo que NT contesta.  Devolver el propio
+         * enlace haria que se abra la clave equivocada con exito. */
+        if (!k->link_len) return -1;
+        if (k->link_len > cap) return -1;
+        memcpy(path, k->link_target, k->link_len);
+        len = k->link_len;
+    }
+}

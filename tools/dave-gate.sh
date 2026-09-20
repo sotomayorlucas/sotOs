@@ -735,7 +735,33 @@ ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-311}"
 # handle viejo.  Arreglar una cosa quito la mascara de otra, que es el patron
 # que este gate lleva anotado varias veces — pero es la primera vez que la
 # mascara era un valor de retorno y no una region sin ejecutar.
-ntcheck reg     "${DAVE_NTDLL_MAX_REG:-227}"
+# 227 → 205 · LOS ENLACES DE REGISTRO · UNA CLAVE QUE ES UN DESVIO.
+#
+# Una clave puede ser, en realidad, un puntero a otra.  Se pide al crear con
+# `REG_OPTION_CREATE_LINK`, y el destino se guarda como un valor llamado
+# `SymbolicLinkValue` con tipo `REG_LINK` (6) — y SOLO con ese tipo: el tipo
+# es lo unico que separa un destino de una cadena cualquiera, asi que
+# `SymbolicLinkValue` con REG_SZ es ACCESS_DENIED, igual que cualquier otro
+# valor dentro de una clave de enlace.
+#
+# Importa para lo que daVE existe: es persistencia que no se ve donde esta.
+# Una muestra deja el `Run` de verdad en un sitio cualquiera y un enlace en el
+# sitio de siempre.  Quien no siga el enlace ve una clave vacia y no reporta
+# nada; quien lo siga pero no sepa abrir el enlace EN SI nunca puede decir
+# adonde apunta.  Hacen falta las dos cosas.
+#
+# «Abrime el enlace, no su destino» se pide por DOS puertas, y el oraculo usa
+# las dos: `REG_OPTION_OPEN_LINK` (0x8) en `NtOpenKeyEx`, y `OBJ_OPENLINK`
+# (0x100) en los `OBJECT_ATTRIBUTES` — esta ultima vale tambien para
+# `NtCreateKey`.  Son el mismo pedido: si una anduviera y la otra no, un
+# programa que use la que no abriria la clave equivocada creyendo que ve el
+# enlace.
+#
+# Un enlace COLGADO da OBJECT_NAME_NOT_FOUND.  Devolver la clave de enlace
+# vacia haria creer que el destino existe y esta vacio, que es exactamente la
+# conclusion que un analista no debe sacar.  El seguimiento tiene tope
+# (`DAVE_REG_LINK_MAX` 8) porque dos enlaces pueden apuntarse entre si.
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-205}"
 # 1103 → 1091 · `NtOpenKeyEx` hace que varias llamadas dejen de reintentarse
 # y que un bloque entre por un `skip` limpio · misma excepcion ya anotada.
 ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1091}"

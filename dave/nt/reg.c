@@ -186,6 +186,22 @@ static uint32_t reg_clear_out(dave_io_ctx_t *c, uint64_t out_ptr)
     return DAVE_STATUS_SUCCESS;
 }
 
+/* `OBJ_OPENLINK` · la OTRA puerta para «no sigas el enlace».
+ *
+ * NT la acepta por dos sitios: como bandera de `OBJECT_ATTRIBUTES` y como
+ * opcion de `NtOpenKeyEx`.  Son el mismo pedido y tienen que dar el mismo
+ * resultado — si una funcionara y la otra no, un programa que use la que no
+ * abriria la clave equivocada creyendo que ve el enlace. */
+#define DAVE_OBJ_OPENLINK 0x00000100u
+
+static int oa_openlink(dave_io_ctx_t *c, uint64_t oa)
+{
+    uint32_t a = 0;
+    if (!oa) return 0;
+    if (c->mem.read(c->mem.user, oa + 24, &a, 4) != 0) return 0;
+    return (a & DAVE_OBJ_OPENLINK) ? 1 : 0;
+}
+
 /* NtCreateKey(*Key, Access, OA, TitleIndex, Class, CreateOptions, *Disposition) */
 static uint32_t nt_create_key(void *ctx, const uint64_t *args, uint64_t *out)
 {
@@ -211,6 +227,24 @@ static uint32_t nt_create_key(void *ctx, const uint64_t *args, uint64_t *out)
                        view, sizeof(view));
     if (n < 0) return DAVE_STATUS_INVALID_PARAMETER;
 
+    /* ── `REG_OPTION_CREATE_LINK` · LA CLAVE ES UN ENLACE ────────────────
+     *
+     * Y hay que decidirlo AL CREAR: una clave normal no se vuelve enlace
+     * despues.  El destino llega en un segundo paso, escribiendo el valor
+     * `SymbolicLinkValue`, asi que entre medio existe un enlace SIN destino —
+     * que es una clave que existe y no se puede abrir.  NT contesta
+     * OBJECT_NAME_NOT_FOUND a eso, y para poder contestarlo hay que poder
+     * representarlo. */
+    uint32_t copts = DAVE_ARG_U32(args[5]);
+    /* CREAR TAMBIEN SIGUE LOS ENLACES · `NtCreateKey` sobre la ruta de un
+     * enlace devuelve la clave DESTINO, igual que abrir.  La excepcion es
+     * crear el enlace mismo, que por definicion no puede seguirse a si
+     * mismo. */
+    if (!(copts & 0x2u) && !oa_openlink(c, args[2])) {
+        int fn = dave_reg_follow_link(c->reg, view, (size_t)n, sizeof(view));
+        if (fn < 0) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+        n = fn;
+    }
     dave_reg_key_t *k = dave_reg_create_n(c->reg, view, (size_t)n, &created);
     if (!k) {
         /* Sin padre es OBJECT_NAME_NOT_FOUND y no un error de recursos · NT
@@ -219,6 +253,8 @@ static uint32_t nt_create_key(void *ctx, const uint64_t *args, uint64_t *out)
         return c->reg->n_exhausted ? DAVE_STATUS_INSUFFICIENT_RESOURCES
                                    : DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
     }
+
+    if (created && (copts & 0x2u /*REG_OPTION_CREATE_LINK*/)) k->is_link = 1;
 
     uint32_t st = bind_handle(c, args[0], k, DAVE_ARG_U32(args[1]));
     if (st != DAVE_STATUS_SUCCESS) return st;
@@ -238,7 +274,14 @@ static uint32_t nt_create_key(void *ctx, const uint64_t *args, uint64_t *out)
 }
 
 /* NtOpenKey(*Key, Access, OA) */
+static uint32_t open_key_opts(void *ctx, const uint64_t *args, uint64_t *out,
+                              uint32_t open_opts);
+
 static uint32_t nt_open_key(void *ctx, const uint64_t *args, uint64_t *out)
+{ return open_key_opts(ctx, args, out, 0); }
+
+static uint32_t open_key_opts(void *ctx, const uint64_t *args, uint64_t *out,
+                              uint32_t open_opts)
 {
     (void)out;
     dave_io_ctx_t *c = ctx;
@@ -257,6 +300,22 @@ static uint32_t nt_open_key(void *ctx, const uint64_t *args, uint64_t *out)
                        wants_view32(c, DAVE_ARG_U32(args[1])),
                        view, sizeof(view));
     if (n < 0) return DAVE_STATUS_INVALID_PARAMETER;
+
+    /* ── ABRIR UN ENLACE POR SU NOMBRE DEVUELVE EL DESTINO ───────────────
+     *
+     * Esa es toda la razon de ser de un enlace de registro, y es la que un
+     * analisis pierde si no lo modela: una muestra hace que
+     * `…\CurrentVersion\Run` apunte a otra parte, escribe ahi, y quien mire
+     * `Run` ve una clave vacia.
+     *
+     * `REG_OPTION_OPEN_LINK` pide lo contrario —el enlace MISMO— y esa es la
+     * unica forma de verlo.  La bandera la trae `NtOpenKeyEx`; `NtOpenKey` a
+     * secas siempre sigue. */
+    if (!(open_opts & 0x8u /*REG_OPTION_OPEN_LINK*/) && !oa_openlink(c, args[2])) {
+        int fn = dave_reg_follow_link(c->reg, view, (size_t)n, sizeof(view));
+        if (fn < 0) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+        n = fn;
+    }
 
     dave_reg_key_t *k = dave_reg_open_n(c->reg, view, (size_t)n);
     if (!k) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
@@ -394,7 +453,7 @@ static uint32_t nt_open_key_ex(void *ctx, const uint64_t *args, uint64_t *out)
         dave_nt_unmodeled(c, "NtOpenKeyEx", opts);
         return DAVE_STATUS_NOT_IMPLEMENTED;
     }
-    return nt_open_key(ctx, args, out);
+    return open_key_opts(ctx, args, out, opts);
 }
 
 /* NtDeleteKey(Key) */
@@ -413,6 +472,20 @@ static uint32_t nt_delete_key(void *ctx, const uint64_t *args, uint64_t *out)
 }
 
 /* NtSetValueKey(Key, *Name, TitleIndex, Type, Data, Size) */
+/* Compara dos nombres de valor SIN distinguir mayusculas · el registro no las
+ * distingue en ningun sitio, y esta comparacion decide si una escritura es el
+ * destino de un enlace o un dato cualquiera. */
+static int dave_reg_name_eq(const char *a, const char *b)
+{
+    for (;; ++a, ++b) {
+        char x = *a, y = *b;
+        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+        if (x != y) return 0;
+        if (!x) return 1;
+    }
+}
+
 static uint32_t nt_set_value(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
@@ -436,6 +509,45 @@ static uint32_t nt_set_value(void *ctx, const uint64_t *args, uint64_t *out)
     if (size && (!args[4] ||
                  c->mem.read(c->mem.user, args[4], data, size) != 0))
         return DAVE_STATUS_ACCESS_VIOLATION;
+
+    /* ── EN UNA CLAVE DE ENLACE SOLO SE ESCRIBE `SymbolicLinkValue` ─────
+     *
+     * Un enlace no guarda datos: guarda UN destino.  NT rechaza cualquier
+     * otro nombre con ACCESS_DENIED, y esa negativa es la que impide que un
+     * enlace se use como clave normal — que seria una clave que a veces es
+     * ella misma y a veces otra.
+     *
+     * Y el destino se guarda TAMBIEN en el campo propio de la clave, no solo
+     * como valor.  Tenerlo en un solo sitio obligaria a que el resolvedor
+     * busque un valor por nombre en cada salto; tenerlo en dos y no
+     * sincronizarlos seria el defecto de siempre, asi que se escriben juntos
+     * y en el mismo sitio. */
+    int es_link_val = (name[0] &&
+                       (name[0] == 'S' || name[0] == 's') &&
+                       dave_reg_name_eq(name, "SymbolicLinkValue"));
+    if (k->is_link && !es_link_val) return DAVE_STATUS_ACCESS_DENIED;
+    /* Y EL TIPO TIENE QUE SER `REG_LINK` · `SymbolicLinkValue` con REG_SZ es
+     * una cadena que PARECE un destino y no lo es.  NT lo rechaza con el
+     * mismo ACCESS_DENIED, y hace bien: aceptarlo dejaria un enlace cuyo
+     * destino no se sigue, o sea una clave que a veces redirige y a veces no
+     * segun como se escribio el valor. */
+    if (k->is_link && es_link_val && DAVE_ARG_U32(args[3]) != DAVE_REG_LINK)
+        return DAVE_STATUS_ACCESS_DENIED;
+    if (k->is_link && es_link_val) {
+        /* El destino llega en UTF-16 · se pasa a la forma normalizada que usa
+         * el almacen, que es la misma que compara el resolvedor. */
+        char t[DAVE_REG_PATH_MAX], tn[DAVE_REG_PATH_MAX];
+        size_t tc = size / 2;
+        if (tc >= sizeof(t)) return DAVE_STATUS_INVALID_PARAMETER;
+        for (size_t i = 0; i < tc; ++i) {
+            uint16_t wc; memcpy(&wc, data + i * 2, 2);
+            t[i] = wc < 0x80 ? (char)wc : '?';
+        }
+        int tl = dave_reg_normalize_n(t, tc, tn, sizeof(tn));
+        if (tl < 0) return DAVE_STATUS_INVALID_PARAMETER;
+        memcpy(k->link_target, tn, (size_t)tl);
+        k->link_len = (uint16_t)tl;
+    }
 
     st = dave_reg_value_set(c->reg, k, name, DAVE_ARG_U32(args[3]), data, size);
     reg_prov(c, DAVE_PRED_WRITE, "NtSetValueKey", k->obj_id, st,
