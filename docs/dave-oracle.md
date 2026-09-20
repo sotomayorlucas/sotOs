@@ -3290,3 +3290,52 @@ que un anti-sandbox mira.
 El tope de `file.c` sube y el trabajo también: las funciones que faltaban hacían
 que varios bloques midieran sobre un handle inválido. Ahora llegan a la
 aserción de verdad, y la que falla es la que hay que arreglar.
+
+---
+
+## Cuadragésima tanda · `NtMapViewOfSectionEx` · lo que se puede validar con honestidad
+
+Setenta hallazgos menos en `virtual.c`, y **sesenta y cuatro salen de un solo
+bucle**: el oráculo recorre las sesenta y cuatro potencias de dos en
+`MEM_ADDRESS_REQUIREMENTS.Alignment` y espera `INVALID_PARAMETER` en todas —
+para una vista de sección la alineación no se pide por ahí.
+
+### Las reglas las fija el oráculo, una por una
+
+`MEM_ADDRESS_REQUIREMENTS` llega **dentro** de un `MEM_EXTENDED_PARAMETER` de
+16 bytes: un qword con el tipo en los 8 bits bajos, y un qword de unión que
+aquí lleva el **puntero** a la estructura de 24.
+
+| lo que se pide | respuesta |
+|---|---|
+| `Alignment` distinto de cero | `INVALID_PARAMETER` (las 64 potencias) |
+| `HighestEndingAddress` que no es `n·PÁGINA − 1` | `INVALID_PARAMETER` |
+| …por encima de la dirección más alta de usuario | `INVALID_PARAMETER` |
+| un rango válido **que de verdad acota** | `NOT_IMPLEMENTED`, y contado |
+
+`HighestEndingAddress` es **el último byte utilizable**, no «el primero que
+sobra». Confundirlos corre el límite una página entera, y el oráculo lo
+comprueba con `+1`, `−2` y media página.
+
+### Y lo que daVE no puede, lo dice
+
+Colocar la vista **dentro** de un rango pedido: el modelo de VADs no toma techo
+por esta vía. Cuando el rango es válido y de verdad acota, se contesta
+`NOT_IMPLEMENTED` y se cuenta.
+
+Devolver una dirección **fuera** del rango sería peor que fallar: el programa
+pidió un límite precisamente porque le importa.
+
+### El piso de syscalls bajó, y no es morirse temprano
+
+2669 → 2319. La suite se detiene en la **misma línea** (2121, el bloque de
+`SEC_IMAGE`). Lo que cambió es que esas setenta llamadas se rechazan ahora en
+la comprobación de parámetros en vez de bajar a la capa de secciones: **menos
+trabajo, no menos cobertura**.
+
+Es el proxy malo haciendo lo que hace. El día que `virtual.c` llegue a su
+resumen, pasa a `ntexec`.
+
+| archivo | antes | ahora |
+|---|---|---|
+| `virtual.c` | 461 | **391** |

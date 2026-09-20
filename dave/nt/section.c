@@ -177,6 +177,99 @@ static uint32_t nt_open_section(void *ctx, const uint64_t *args, uint64_t *out)
 
 /* NtMapViewOfSection(Section, Process, *Base, ZeroBits, CommitSize,
  *                    *SectionOffset, *ViewSize, Inherit, AllocType, Protect) */
+/* ── `MEM_ADDRESS_REQUIREMENTS` · lo que se puede validar con honestidad ──
+ *
+ * winnt.h:753 · `{ PVOID LowestStartingAddress; PVOID HighestEndingAddress;
+ * SIZE_T Alignment; }` — 24 bytes, y llega DENTRO de un
+ * `MEM_EXTENDED_PARAMETER` de 16 (un qword con el tipo en los 8 bits bajos, y
+ * un qword de union que aqui lleva el PUNTERO a la estructura).
+ *
+ * Las reglas salen del oraculo, que las fija una por una (virtual.c:1826-1890):
+ *
+ *   · `HighestEndingAddress` tiene que ser `n*PAGINA - 1` · `0x20001000+1`,
+ *     `-2` y `0x20000800-1` se rechazan los tres.  Es «el ultimo byte
+ *     utilizable», no «el primero que sobra», y confundirlos corre el limite
+ *     una pagina;
+ *   · no puede pasar de la direccion mas alta de usuario;
+ *   · y `Alignment` TIENE QUE SER CERO · el oraculo recorre las sesenta y
+ *     cuatro potencias de dos y espera INVALID_PARAMETER en TODAS.  Para una
+ *     vista de seccion la alineacion no se pide por aqui.
+ *
+ * Lo que daVE NO puede todavia es COLOCAR la vista dentro de un rango pedido:
+ * el modelo de VADs no toma techo por esta via.  Cuando el rango es valido y
+ * de verdad acota, se contesta NOT_IMPLEMENTED y se cuenta — devolver una
+ * direccion FUERA del rango seria peor que fallar: el programa pidio un limite
+ * precisamente porque le importa. */
+#define DAVE_MEM_EXT_ADDR_REQUIREMENTS  1u
+
+static uint32_t check_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
+                               int *acota)
+{
+    *acota = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint64_t tag = 0, val = 0;
+        if (c->mem.read(c->mem.user, ext + i * 16, &tag, 8) != 0 ||
+            c->mem.read(c->mem.user, ext + i * 16 + 8, &val, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        if ((tag & 0xFFu) != DAVE_MEM_EXT_ADDR_REQUIREMENTS) continue;
+        if (!val) return DAVE_STATUS_INVALID_PARAMETER;
+
+        uint64_t lo = 0, hi = 0, align = 0;
+        if (c->mem.read(c->mem.user, val,      &lo,    8) != 0 ||
+            c->mem.read(c->mem.user, val + 8,  &hi,    8) != 0 ||
+            c->mem.read(c->mem.user, val + 16, &align, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+
+        if (align) return DAVE_STATUS_INVALID_PARAMETER;
+        if (hi) {
+            /* `n*PAGINA - 1` · el ULTIMO byte utilizable. */
+            if (((hi + 1) & 0xFFFu) != 0) return DAVE_STATUS_INVALID_PARAMETER;
+            if (hi > 0x00007FFFFFFEFFFFull) return DAVE_STATUS_INVALID_PARAMETER;
+            *acota = 1;
+        }
+        if (lo) *acota = 1;
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtMapViewOfSectionEx(Section, Process, *Base, *Offset, *ViewSize,
+ *                      AllocationType, Protect, ExtendedParameters, Count)
+ *
+ * Contra `NtMapViewOfSection` se fueron `ZeroBits`, `CommitSize` e
+ * `InheritDisposition`, y llegaron los dos ultimos.  Sin parametros
+ * extendidos ES la otra llamada, asi que delega — tener dos implementaciones
+ * del mismo mapeo seria el defecto de siempre. */
+static uint32_t nt_map_view(void *ctx, const uint64_t *args, uint64_t *out);
+
+static uint32_t nt_map_view_ex(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    uint32_t count = DAVE_ARG_U32(args[8]);
+    if (count && !args[7]) return DAVE_STATUS_INVALID_PARAMETER;
+
+    int acota = 0;
+    if (count) {
+        uint32_t st = check_addr_req(c, args[7], count, &acota);
+        if (st != DAVE_STATUS_SUCCESS) return st;
+        if (acota) { c->n_info_unmodeled++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+    }
+
+    uint64_t a[10];
+    a[0] = args[0];                 /* Section    */
+    a[1] = args[1];                 /* Process    */
+    a[2] = args[2];                 /* *Base      */
+    a[3] = 0;                       /* ZeroBits   */
+    a[4] = 0;                       /* CommitSize */
+    a[5] = args[3];                 /* *Offset    */
+    a[6] = args[4];                 /* *ViewSize  */
+    a[7] = 1;                       /* ViewShare  */
+    a[8] = DAVE_ARG_U32(args[5]);   /* AllocationType · ULONG, en la PILA */
+    a[9] = DAVE_ARG_U32(args[6]);   /* Protect       · idem */
+    return nt_map_view(ctx, a, out);
+}
+
 static uint32_t nt_map_view(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
@@ -378,6 +471,7 @@ int dave_section_register(void)
         { "NtCreateSection",      nt_create_section },
         { "NtOpenSection",        nt_open_section },
         { "NtMapViewOfSection",   nt_map_view },
+        { "NtMapViewOfSectionEx", nt_map_view_ex },
         { "NtUnmapViewOfSection", nt_unmap_view },
         { "NtQuerySection",       nt_query_section },
         { "NtExtendSection",      nt_extend_section },

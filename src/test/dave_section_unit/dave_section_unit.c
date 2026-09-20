@@ -189,7 +189,7 @@ static uint32_t map_view(uint32_t h, uint64_t *base_io, uint64_t *size_io,
 int main(void)
 {
     printf("dave_section_unit\n");
-    chk(dave_section_register() == 6, "se registran las 6 Nt* de secciones");
+    chk(dave_section_register() == 7, "se registran las 7 Nt* de secciones");
 
     grp("1 · crear · lo que se rechaza, y con QUE motivo");
     {
@@ -414,6 +414,79 @@ int main(void)
           chk(o && o->sec_views == 0,
               "y al soltarlas todas la cuenta vuelve a CERO · si no, una "
               "seccion reusada dispara la señal de inyeccion sola"); }
+    }
+
+    grp("EX · NtMapViewOfSectionEx · lo que se puede validar con honestidad");
+    {
+        /* `MEM_ADDRESS_REQUIREMENTS` llega DENTRO de un
+         * `MEM_EXTENDED_PARAMETER` de 16 bytes: un qword con el tipo en los 8
+         * bits bajos, y un qword de union que aqui lleva el PUNTERO a la
+         * estructura de 24.
+         *
+         * Las reglas salen del oraculo, que las fija una por una: */
+        #define EXP  ((uint64_t)GBASE + 0x900)   /* MEM_EXTENDED_PARAMETER */
+        #define REQ  ((uint64_t)GBASE + 0x920)   /* MEM_ADDRESS_REQUIREMENTS */
+        #define S_INVP_ DAVE_STATUS_INVALID_PARAMETER
+        reset();
+        uint16_t id = dave_nt_by_name("NtMapViewOfSectionEx")->id;
+        uint64_t out = 0;
+
+        uint32_t hs = mk_section(0x2000, DAVE_PAGE_READWRITE, NULL);
+        chk(hs != 0, "hay una seccion");
+
+        put64(PB, 0); put64(PS, 0x1000); put64(POF, 0);
+        #define MAPEX(n) ({ uint64_t a_[9] = { hs, SELF, PB, POF, PS, 0, \
+                                               DAVE_PAGE_READWRITE, EXP, (n) }; \
+                            dave_nt_dispatch(&C, id, a_, &out); })
+
+        /* SIN parametros extendidos ES la otra llamada · delega. */
+        chk(MAPEX(0) == 0, "sin extendidos, mapea igual que NtMapViewOfSection");
+
+        /* `Alignment` TIENE QUE SER CERO · el oraculo recorre las sesenta y
+         * cuatro potencias de dos y espera INVALID_PARAMETER en TODAS.  Para
+         * una vista de seccion la alineacion no se pide por aqui. */
+        put64(EXP, 1);            /* tipo = AddressRequirements */
+        put64(EXP + 8, REQ);
+        for (int sh = 0; sh < 24; ++sh) {
+            put64(REQ, 0); put64(REQ + 8, 0);
+            put64(REQ + 16, 1ull << sh);
+            put64(PB, 0); put64(PS, 0x1000); put64(POF, 0);
+            if (MAPEX(1) != S_INVP_) {
+                chk(0, "alguna potencia de dos en `Alignment` NO se rechazo");
+                break;
+            }
+            if (sh == 23) chk(1, "las 24 potencias de dos en `Alignment` se "
+                                 "rechazan · para una vista de seccion la "
+                                 "alineacion no se pide por aqui");
+        }
+
+        /* `HighestEndingAddress` es el ULTIMO BYTE UTILIZABLE · tiene que ser
+         * `n*PAGINA - 1`.  Confundirlo con «el primero que sobra» corre el
+         * limite una pagina entera. */
+        put64(REQ + 16, 0);
+        put64(PB, 0); put64(PS, 0x1000); put64(POF, 0);
+        put64(REQ + 8, 0x20001000ull + 1);
+        chk(MAPEX(1) == S_INVP_, "`0x20001000+1` se rechaza · no es n*PAGINA-1");
+        put64(PB, 0); put64(PS, 0x1000); put64(POF, 0);
+        put64(REQ + 8, 0x20001000ull - 2);
+        chk(MAPEX(1) == S_INVP_, "y `-2` tampoco");
+        put64(PB, 0); put64(PS, 0x1000); put64(POF, 0);
+        put64(REQ + 8, 0x20000800ull - 1);
+        chk(MAPEX(1) == S_INVP_, "ni media pagina");
+        put64(PB, 0); put64(PS, 0x1000); put64(POF, 0);
+        put64(REQ + 8, 0x00007FFFFFFEFFFFull + 0x1000);
+        chk(MAPEX(1) == S_INVP_,
+            "ni una direccion por encima del maximo de usuario");
+
+        /* Y UN RANGO VALIDO QUE DE VERDAD ACOTA · daVE no puede COLOCAR la
+         * vista dentro de un rango, asi que lo DICE.  Devolver una direccion
+         * FUERA del rango seria peor que fallar: el programa pidio un limite
+         * precisamente porque le importa. */
+        put64(PB, 0); put64(PS, 0x1000); put64(POF, 0);
+        put64(REQ + 8, 0x20001000ull - 1);
+        chk(MAPEX(1) == DAVE_STATUS_NOT_IMPLEMENTED,
+            "un rango valido que acota: NOT_IMPLEMENTED y contado · una "
+            "direccion fuera del rango seria peor que fallar");
     }
 
     printf("dave_section_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

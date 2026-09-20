@@ -405,8 +405,22 @@ ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-225}"
   && echo "PASS · HITO 5 · KUSER_SHARED_DATA mapeada · la superficie que un hook de Nt* NO alcanza" \
   || { echo "FAIL · no se mapeo KUSER_SHARED_DATA"; fail=1; }
 
-ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2650}"
-ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-461}"
+# Y DE 461 A 391 · con `NtMapViewOfSectionEx` validando sus parametros.
+#
+# Sesenta y cuatro de esas setenta salen de UN bucle: el oraculo recorre las
+# sesenta y cuatro potencias de dos en `MEM_ADDRESS_REQUIREMENTS.Alignment` y
+# espera INVALID_PARAMETER en todas — para una vista de seccion la alineacion
+# no se pide por ahi.
+#
+# EL PISO DE SYSCALLS BAJO DE 2650 A 2319, Y NO ES MORIRSE TEMPRANO.
+#
+# La suite se detiene en la MISMA linea (2121, el bloque de `SEC_IMAGE`).  Lo
+# que cambio es que esas setenta llamadas se rechazan ahora en la comprobacion
+# de parametros en vez de bajar a la capa de secciones: menos TRABAJO, no
+# menos cobertura.  Es el proxy malo haciendo lo que hace — ver el comentario
+# de `ntreach`.  El dia que `virtual.c` llegue a su resumen, pasa a `ntexec`.
+ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2300}"
+ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-391}"
 # HITO 7 · LA VISTA DE 32 BITS DEL REGISTRO · `Wow6432Node`.
 #
 # Un proceso de 32 bits que escribe en
