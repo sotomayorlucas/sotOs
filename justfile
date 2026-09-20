@@ -1130,6 +1130,16 @@ test-dave-module:
     cc -O1 -Wall -o /tmp/dave_module_unit src/test/dave_module_unit/dave_module_unit.c dave/nt/module.c dave/pe/pe.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
     /tmp/dave_module_unit
 
+# maCH · HITO 9 · el reconocedor de Mach-O.
+#
+# Los artefactos son REALES: dos dylibs de macOS (x86_64 y arm64) que Visual
+# Studio trae en este disco, recortados a su cabecera y sus comandos de carga
+# porque es lo unico que el reconocedor lee.  Una cabecera fabricada a mano
+# probaria el parser contra mi propia idea del formato.
+test-dave-macho:
+    cc -O1 -Wall -o /tmp/dave_macho_unit src/test/dave_macho_unit/dave_macho_unit.c dave/mach/macho.c
+    /tmp/dave_macho_unit
+
 test-dave-om:
     cc -O1 -Wall -o /tmp/dave_om_unit src/test/dave_om_unit/dave_om_unit.c dave/nt/om.c dave/nt/object.c dave/nt/sync.c dave/nt/except.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/fs/store.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_om_unit
@@ -1158,7 +1168,7 @@ test-dave-info:
     cc -O1 -Wall -o /tmp/dave_info_unit src/test/dave_info_unit/dave_info_unit.c dave/nt/info.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/except.c dave/nt/object.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_info_unit
 
-test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-section test-dave-reg test-dave-thread test-dave-except test-dave-win test-dave-om test-dave-hito1a
+test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-section test-dave-reg test-dave-thread test-dave-except test-dave-win test-dave-om test-dave-macho test-dave-hito1a
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #

@@ -415,6 +415,20 @@ ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
   && echo "PASS · HITO 7 · por \`int 0x2E\` · la puerta de syscall de la NT de 32 bits" \
   || { echo "FAIL · el PE32 no entro por int 0x2E"; fail=1; }
 
+# maCH · HITO 9 · un Mach-O de VERDAD se reconoce, con sus datos de verdad.
+#
+# Las dos lineas son dos hechos: que se LEYO la cabecera (arquitectura, tipo,
+# segmentos, firma) y que el veredicto dice QUE FALTA.  Un reconocedor que
+# solo dijera «es Mach-O» no serviria para mas que lo que ya decia «ELF
+# validation failed».
+[ "$(g 'maCH. HITO 9 · Mach-O 64 · x86_64 · biblioteca (dylib) · 4 segmentos')" -ge 1 ] \
+  && echo "PASS · HITO 9 · un Mach-O REAL se reconoce con sus datos de verdad" \
+  || { echo "FAIL · el Mach-O no se reconocio"; fail=1; }
+
+[ "$(g 'HITO 9 · no se carga · no es un ejecutable')" -ge 1 ] \
+  && echo "PASS · HITO 9 · y el MOTIVO del rechazo es telemetria, no un error generico" \
+  || { echo "FAIL · el veredicto del Mach-O no salio"; fail=1; }
+
 echo "--- lineas de daVE ---"
 LC_ALL=C grep -a '══\|daVE/\|daVE:\|deception ·\|grafo ·' "$SLOG" | head -26
 

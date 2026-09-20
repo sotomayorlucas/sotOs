@@ -31,6 +31,7 @@
  * needs for bookkeeping.
  */
 
+#include "../../dave/mach/macho.h"   /* maCH · Hito 9 · reconocer Mach-O */
 #include <orch/sotbox.h>
 #include <orch/proto.h>
 #include <orch/arena.h>
@@ -779,6 +780,43 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
         orch_set_vspace_owner(NULL);
         printf("[orch] sotbox_spawn_into done · slot=%d · daVE\n", slot);
         return 0;
+    }
+
+    /* ── maCH · HITO 9 · un Mach-O se RECONOCE antes de rechazarse ────────
+     *
+     * Sin esto, un ejecutable de Darwin sale por «ELF validation failed»: una
+     * linea cierta y completamente inutil.  No dice que el binario ES valido,
+     * ni de que arquitectura, ni que le falta al sistema — y quien la lee
+     * concluye que el archivo esta roto.
+     *
+     * Es el mismo criterio que el Hito 8 aplico al .NET y que el Hito 7
+     * aplicaba al PE32 antes de poder correrlo: el MOTIVO del rechazo ES
+     * telemetria.  Cero stubs silenciosos vale tambien para los formatos que
+     * no se cargan. */
+    if (dave_macho_sniff(elf_bytes, (size_t)elf_size) != DAVE_MACHO_NONE) {
+        dave_macho_t mh;
+        if (dave_macho_parse(elf_bytes, (size_t)elf_size, &mh) == 0) {
+            if (mh.kind == DAVE_MACHO_FAT) {
+                printf("[maCH] HITO 9 · Mach-O FAT · %u arquitecturas · %s\n",
+                       (unsigned)mh.n_arch, dave_macho_verdict(&mh));
+            } else {
+                printf("[maCH] HITO 9 · Mach-O %s · %s · %s · %u segmentos · "
+                       "%u dylibs%s%s%s\n",
+                       mh.kind == DAVE_MACHO_64 ? "64" : "32",
+                       dave_macho_cpu_name(mh.cputype, mh.cpusubtype),
+                       dave_macho_filetype_name(mh.filetype),
+                       (unsigned)mh.n_segments, (unsigned)mh.n_dylibs,
+                       mh.has_main ? " · LC_MAIN" : "",
+                       mh.has_unixthread ? " · LC_UNIXTHREAD" : "",
+                       mh.has_signature ? " · FIRMADO" : " · SIN FIRMA");
+                printf("[maCH] HITO 9 · no se carga · %s\n",
+                       dave_macho_verdict(&mh));
+            }
+        } else {
+            printf("[maCH] HITO 9 · la firma es de Mach-O pero la cabecera no "
+                   "es coherente · no se carga\n");
+        }
+        goto fail;
     }
 
     if (!lucas_elf_validate(elf_bytes, elf_size)) {

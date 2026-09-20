@@ -1477,6 +1477,30 @@ static void orch_handle_dave(void)
           printf("[dave] aviso · 'wow32.exe' no esta en el binstore\n");
       } }
 
+    /* ── maCH · HITO 9 · un Mach-O se RECONOCE, no se carga ───────────────
+     *
+     * El artefacto es real: el recorte de un dylib de macOS de este disco.
+     * Lo que se demuestra no es que corra —no corre— sino que el MOTIVO del
+     * rechazo es util: que arquitectura, que tipo de archivo, cuantos
+     * segmentos, si esta firmado, y que le falta al sistema con nombre y
+     * apellido.  Es el mismo criterio que el Hito 8 aplico al .NET: cero
+     * stubs silenciosos vale tambien para los formatos que no se cargan. */
+    { const void *mo = NULL; unsigned long mosz = 0; const char *mosrc = "?";
+      if (spawn_load_elf("hello.macho", &mo, &mosz, &mosrc) == 0) {
+          printf("[maCH] hello.macho via %s · %lu bytes\n", mosrc, mosz);
+          dave_run("hello.macho", mo, mosz, 0,
+                   "HITO 9 · un Mach-O · se RECONOCE, no se carga");
+          /* El `spawn rc=-1` de arriba es DELIBERADO · lo dice aqui para que
+           * no se lea como un fallo.  La diferencia con el «ELF validation
+           * failed» que salia antes es todo el hito: aquel no decia ni que el
+           * archivo era valido, ni de que arquitectura, ni que faltaba. */
+          printf("[maCH] HITO 9 · el rechazo es DELIBERADO y lleva su motivo "
+                 "· antes salia «ELF validation failed», que es cierto y no "
+                 "sirve\n");
+      } else {
+          printf("[maCH] aviso · 'hello.macho' no esta en el binstore\n");
+      } }
+
     /* ── HITO 5 · la misma muestra evasiva bajo tres realidades ───────────
      *
      * antivm.exe hace las tres comprobaciones de verdad —esconderse del

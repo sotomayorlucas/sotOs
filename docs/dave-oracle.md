@@ -1743,3 +1743,70 @@ importaciones enlace), la tabla de thunks **por parámetro** (hoy la regla es
 
 Lo que **ya no falta**: el modo, los tres segmentos, la puerta, el thunk de
 argumentos, el cargador y la terminación.
+
+---
+
+## Vigesimosegunda tanda · **HITO 9** · maCH · el reconocedor de Mach-O
+
+```
+[maCH] HITO 9 · Mach-O 64 · x86_64 · biblioteca (dylib) · 4 segmentos ·
+       1 dylibs · SIN FIRMA
+[maCH] HITO 9 · no se carga · no es un ejecutable · un dylib o un bundle los
+       carga dyld dentro de un proceso que ya existe
+```
+
+### Qué es un *placeholder* aquí, y qué no
+
+El Hito 9 pide un placeholder para la tercera personalidad: después de lucAs
+(Linux) y daVE (NT), un ejecutable de Darwin. En este árbol «placeholder» **no**
+quiere decir una función vacía con un TODO: quiere decir lo mismo que ya se hizo
+con el Hito 8 (.NET) — **reconocer** el artefacto, decir **qué es** con sus datos
+de verdad, y decir **qué falta** para correrlo.
+
+La diferencia es medible. Antes, un binario de Darwin salía por:
+
+```
+[orch] sotbox_spawn_into: ELF validation failed
+```
+
+Cierto, y completamente inútil: no dice que el binario **es** válido, ni de qué
+arquitectura, ni qué le falta al sistema. Quien lee esa línea concluye que el
+archivo está roto.
+
+### Los artefactos son reales
+
+Dos dylibs de macOS —x86_64 y arm64— que Visual Studio trae en este disco,
+recortados a su cabecera y sus comandos de carga porque es lo único que el
+reconocedor lee. Una cabecera fabricada a mano probaría el parser contra mi
+propia idea del formato, que es justo lo que un oráculo evita.
+
+El mismo formato da **dos respuestas distintas** y el test lo exige: uno es
+`x86_64` y el otro `arm64`, y el veredicto pone la arquitectura **primero** —
+que un binario sea de otra arquitectura no se arregla escribiendo un cargador.
+
+### Un reconocedor tiene un modo de fallo propio: decir que sí
+
+Cuatro bytes de magic los tiene cualquier archivo por casualidad, y un recorrido
+de comandos de carga sin defensas se va del buffer en la primera cabecera
+fabricada. Lo que la prueba ataca:
+
+| qué | por qué |
+|---|---|
+| `0xFEEDFACF` vs `0xCFFAEDFE` | el mismo magic al derecho y al revés · leer el segundo como el primero convierte 14 comandos en 234 881 024 |
+| `cmdsize == 0` | **bucle infinito** · un fallo que no se ve como fallo, se ve como «el test tarda» |
+| `cmdsize` que se pasa del archivo | lectura fuera de rango · la misma defensa, otra forma |
+| el encabezado FAT | va en **big-endian siempre** · es el único campo del formato con orden fijo |
+| `LC_MAIN.entryoff` | es un offset **desde el archivo**, no una dirección virtual · confundirlos da un punto de entrada en otro segmento |
+
+### El veredicto se ordena por lo que le sirve a quien lee
+
+1. **otra arquitectura** — no se arregla con código;
+2. **no es un ejecutable** — un dylib lo carga dyld dentro de un proceso que ya
+   existe;
+3. **necesita dyld** — el cargador dinámico de Darwin;
+4. **estático y de esta arquitectura** — y entonces lo que falta son **las
+   trampas de Mach** (`mach_msg_trap` y compañía, que *no* son syscalls de BSD y
+   viajan por otro camino) más el lado BSD de XNU.
+
+Decirlo con nombre y apellido es la diferencia entre un hito cumplido y uno
+fingido.
