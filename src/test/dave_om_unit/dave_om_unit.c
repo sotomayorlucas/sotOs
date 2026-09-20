@@ -974,6 +974,31 @@ int main(void)
           chk(sp == 0, "con el puntero en NULL · un proceso no tiene nombre"); }
     }
 
+    grp("23 · UN OBJETO PERMANENTE NECESITA UN PRIVILEGIO QUE NO HAY");
+    {
+        reset();
+        /* `OBJ_PERMANENT` hace que el objeto sobreviva al cierre del ultimo
+         * handle — o sea, que nadie pueda quitarlo del espacio de nombres.
+         * Darlo por bueno dejaria que una muestra plante un objeto que el
+         * sandbox no puede limpiar, y que el analisis de la caja SIGUIENTE lo
+         * encuentre sin saber de donde salio. */
+        uint64_t oa = mk_oa_raw(48, 0, US_AT, 0, 0, 0, 0x10 /*OBJ_PERMANENT*/);
+        chkst(create(oa, DAVE_OBJ_EVENT), 0xC0000061u,
+              "crear con OBJ_PERMANENT es PRIVILEGE_NOT_HELD");
+        chk(dave_objs_n_created(&OS) == 0,
+            "…y NO se creo · fallar despues de crear dejaria justo el objeto "
+            "que la regla existe para impedir");
+
+        /* Y marcarlo DESPUES pide el mismo privilegio · si una puerta lo
+         * exigiera y la otra no, bastaria crear y despues marcar. */
+        chkst(create(mk_oa("\\BaseNamedObjects\\ev", 0), DAVE_OBJ_EVENT), S_OK,
+              "un evento normal si se crea");
+        { uint64_t a[1] = { hout() };
+          chkst(dave_nt_dispatch(&C, dave_nt_by_name("NtMakePermanentObject")->id,
+                                 a, NULL), 0xC0000061u,
+                "y `NtMakePermanentObject` sobre el, tambien PRIVILEGE_NOT_HELD"); }
+    }
+
     printf("dave_om_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

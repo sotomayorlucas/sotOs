@@ -85,6 +85,7 @@
 /* OBJ_OPENIF · crear sobre uno que ya existe no es colision, es abrirlo. */
 #define DAVE_OBJ_OPENIF    0x00000080u
 #define DAVE_OBJ_PERMANENT 0x00000010u
+#define DAVE_STATUS_PRIVILEGE_NOT_HELD 0xC0000061u
 
 static uint16_t om_id(const char *n)
 { const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }
@@ -423,6 +424,24 @@ uint32_t dave_om_create_ex(dave_io_ctx_t *c, const uint64_t *args,
     st = om_resolve(c, args[2], need_name, &r);
     if (st != DAVE_STATUS_SUCCESS) return st;
 
+    /* ── UN OBJETO PERMANENTE NECESITA UN PRIVILEGIO ────────────────────
+     *
+     * `OBJ_PERMANENT` hace que el objeto sobreviva al cierre del ultimo
+     * handle — o sea, que nadie pueda quitarlo del espacio de nombres.  NT lo
+     * protege con `SeCreatePermanentPrivilege`, que un proceso normal tiene
+     * DESHABILITADO.
+     *
+     * daVE no modela privilegios, y la respuesta honesta de un proceso que
+     * nunca ajusto su token es exactamente esa: PRIVILEGE_NOT_HELD.  Darlo
+     * por bueno seria dejar que una muestra plante un objeto que el sandbox
+     * no puede limpiar, y que el analisis de la caja siguiente lo encuentre
+     * sin saber de donde salio.
+     *
+     * El oraculo lo calcula igual: intenta habilitar el privilegio, no puede,
+     * y espera PRIVILEGE_NOT_HELD en todas las filas (om.c:3276). */
+    if (r.attributes & DAVE_OBJ_PERMANENT)
+        return DAVE_STATUS_PRIVILEGE_NOT_HELD;
+
     dave_nt_obj_t *o = NULL;
     int existed = 0;
 
@@ -603,6 +622,8 @@ uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args)
         want = DAVE_OBJ_NAMEDPIPE;
     else if (om_prefix_is(r.name, r.name_stored, "\\device\\mailslot"))
         want = DAVE_OBJ_MAILSLOT;
+    else if (om_prefix_is(r.name, r.name_stored, "\\device\\null"))
+        want = DAVE_OBJ_NULLDEV;
     else
         return DAVE_OM_NOT_DEVICE;
 
@@ -1051,12 +1072,15 @@ static uint32_t nt_query_directory(void *ctx, const uint64_t *args, uint64_t *ou
  * modela de verdad en vez de contestar que si: un objeto que daVE destruya
  * cuando Windows lo habria dejado hace que la segunda copia de una muestra
  * crea que es la primera. */
+/* Hacerlo permanente DESPUES pide el mismo privilegio · si una de las dos
+ * puertas lo exigiera y la otra no, bastaria crear y despues marcar. */
 static uint32_t om_set_permanent(dave_io_ctx_t *c, uint64_t h, int perm)
 {
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)h);
     if (!e) return DAVE_STATUS_INVALID_HANDLE;
     dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
     if (!o) return DAVE_STATUS_INVALID_HANDLE;
+    if (perm) return DAVE_STATUS_PRIVILEGE_NOT_HELD;   /* ver arriba */
     o->permanent = perm;
     /* Volverlo temporal NO lo destruye aqui aunque no queden handles: la
      * destruccion pasa por `dave_objs_release`, que es el unico sitio que

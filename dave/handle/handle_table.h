@@ -140,6 +140,20 @@ typedef enum {
      * que no tiene nada que ver. */
     DAVE_OBJ_NAMEDPIPE  = 19,
     DAVE_OBJ_MAILSLOT   = 20,
+    /* ── `\Device\Null` · EL DISPOSITIVO QUE SE TRAGA TODO ────────────────
+     *
+     * `NUL` no es un archivo especial del shell: es un DISPOSITIVO del
+     * espacio de nombres, y `CreateFile("nul")` devuelve un handle de tipo
+     * "File" como cualquier otro dispositivo.  Escribirle tiene exito y no
+     * guarda nada; leerlo da cero bytes.
+     *
+     * Importa mas de lo que parece: redirigir la salida a `nul` es como un
+     * programa se calla, y una muestra que lo haga y reciba un error se
+     * comporta distinta de como se comportaria en Windows.  Ademas es el
+     * unico objeto de daVE cuyo CONTENIDO es la nada por diseño — no por
+     * falta de modelo— y por eso tiene tipo propio en vez de ser un archivo
+     * vacio del almacen. */
+    DAVE_OBJ_NULLDEV    = 21,
 } dave_obj_type_t;
 
 /* Banderas de NtDuplicateObject. */

@@ -131,6 +131,25 @@ static uint32_t nt_write_file(void *ctx, const uint64_t *args, uint64_t *out)
         return DAVE_STATUS_NOT_IMPLEMENTED;
     }
 
+    /* ── ESCRIBIR A `NUL` SIEMPRE FUNCIONA, Y NO GUARDA NADA ────────────
+     *
+     * El dispositivo nulo acepta todo y no deja rastro.  Va ANTES de la
+     * comprobacion de acceso y del almacen porque no es un archivo: no tiene
+     * contenido que proteger ni respaldo donde escribir.
+     *
+     * `Information` lleva la CUENTA COMPLETA · decir que se escribieron menos
+     * bytes de los que se pidieron haria que un bucle de escritura reintente
+     * para siempre sobre algo que ya acepto todo. */
+    { const dave_handle_entry_t *nd = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
+      if (nd && nd->type == DAVE_OBJ_NULLDEV) {
+          if (iosb) { uint64_t io[2] = { 0, length };
+                      if (c->mem.write(c->mem.user, iosb, io, sizeof(io)) != 0)
+                          return DAVE_STATUS_ACCESS_VIOLATION; }
+          io_prov(c, DAVE_PRED_WRITE, myid, args[0], 0,
+                  DAVE_STATUS_SUCCESS, length);
+          return DAVE_STATUS_SUCCESS;
+      } }
+
     /* Escribir necesita FILE_WRITE_DATA **o** FILE_APPEND_DATA · en NT un
      * handle abierto solo para agregar escribe igual.  Exigir unicamente
      * WRITE_DATA le negaria el servicio a un handle que en Windows funciona,

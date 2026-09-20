@@ -71,7 +71,8 @@ const char *dave_obj_type_name(dave_obj_type_t t)
      * GENERIC_MAPPING de todo lo que se llame igual, asi que los tres tienen
      * que expandir igual — y lo hacen porque comparten el caso de FILE. */
     case DAVE_OBJ_NAMEDPIPE:
-    case DAVE_OBJ_MAILSLOT:  return "File";
+    case DAVE_OBJ_MAILSLOT:
+    case DAVE_OBJ_NULLDEV:   return "File";
     case DAVE_OBJ_APC_RESERVE: return "UserApcReserve";
     case DAVE_OBJ_IOC_RESERVE: return "IoCompletionReserve";
     default:                 return "Unknown";

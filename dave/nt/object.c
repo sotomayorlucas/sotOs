@@ -94,6 +94,12 @@ static const struct { const char *name; const char *target; } dave_om_seed[] = {
      * ve el canal aunque lo tenga delante. */
     { "\\GLOBAL??\\PIPE",              "\\Device\\NamedPipe" },
     { "\\GLOBAL??\\MAILSLOT",          "\\Device\\MailSlot" },
+    /* `NUL` · el dispositivo que se traga todo.  Redirigir la salida a `nul`
+     * es como un programa se calla, y una muestra que lo haga y reciba un
+     * error se comporta distinta de como lo haria en Windows.  El enlace y el
+     * dispositivo se siembran juntos porque uno sin el otro no sirve. */
+    { "\\Device\\Null",                 NULL },
+    { "\\GLOBAL??\\NUL",               "\\Device\\Null" },
 };
 
 /* `#` en un nombre sembrado es EL NUMERO DE SESION · sale de DAVE_SESSION_ID,

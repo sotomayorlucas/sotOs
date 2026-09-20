@@ -422,6 +422,15 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
     dave_handle_t h = (dave_handle_t)args[0];
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, h);
     if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    /* ── LEER `NUL` ES LEER CERO BYTES, Y ES UN EXITO ────────────────────
+     *
+     * El dispositivo nulo esta SIEMPRE en el fin de archivo.  No es un error
+     * ni un handle de otro tipo: es la respuesta correcta y completa, y un
+     * programa que redirija su entrada ahi tiene que verla. */
+    if (e->type == DAVE_OBJ_NULLDEV) {
+        (void)iosb2(c, args[4], DAVE_STATUS_END_OF_FILE, 0);
+        return DAVE_STATUS_END_OF_FILE;
+    }
     if (e->type != DAVE_OBJ_FILE) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
     uint32_t st = dave_ht_check_access(c->ht, h, DAVE_FILE_READ_DATA);
     if (st != DAVE_STATUS_SUCCESS) return st;
@@ -921,12 +930,16 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
      * primero daria INVALID_INFO_CLASS en el primer caso y nada en el
      * segundo. */
     if (e->type != DAVE_OBJ_FILE && e->type != DAVE_OBJ_NAMEDPIPE
-        && e->type != DAVE_OBJ_MAILSLOT) {
+        && e->type != DAVE_OBJ_MAILSLOT && e->type != DAVE_OBJ_NULLDEV) {
         if (cls == 0 || cls > 80) return DAVE_STATUS_INVALID_INFO_CLASS;
         return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
     }
     if (!c->fs) return DAVE_STATUS_INVALID_HANDLE;
-    dave_fs_file_t *f = dave_fs_by_id(c->fs, e->obj_id);
+    /* El dispositivo nulo no vive en el almacen de archivos · su `obj_id` es
+     * del almacen de OBJETOS, y buscarlo aqui cruzaria dos espacios de
+     * identificadores. */
+    dave_fs_file_t *f = (e->type == DAVE_OBJ_NULLDEV)
+                          ? NULL : dave_fs_by_id(c->fs, e->obj_id);
     /* UN HANDLE A UN ARCHIVO QUE YA NO ESTA NO CONTESTA POR DEFECTO.
      *
      * `dave_fs_by_id` devuelve NULL cuando la ranura se reuso —el id lleva la

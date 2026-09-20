@@ -1148,7 +1148,31 @@ ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2301}"
 # Y tiene un segundo efecto que NO es accidental: si el puntero de salida es
 # malo, se descubre AHI, antes de crear nada.  Un objeto creado y despues no
 # entregable seria una fuga sin nombre — nadie tiene el handle para cerrarlo.
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-261}"
+# Y DE 261 A 233 · EL DISPOSITIVO NULO, Y UN PRIVILEGIO QUE NO HAY.
+#
+# `NUL` no es un archivo especial del shell: es un DISPOSITIVO del espacio de
+# nombres, y `CreateFile("nul")` devuelve un handle de tipo "File" como
+# cualquier otro.  Escribirle tiene exito y no guarda nada; leerlo da cero
+# bytes — y eso ULTIMO es un EXITO, no un error.  Redirigir la salida a `nul`
+# es como un programa se calla, y una muestra que lo haga y reciba un error se
+# comporta distinta de como lo haria en Windows.
+#
+# Tiene tipo PROPIO en el modelo y no es un archivo vacio del almacen: es el
+# unico objeto de daVE cuyo contenido es la nada POR DISEÑO, no por falta de
+# modelo, y su `obj_id` es del almacen de objetos — buscarlo en el de archivos
+# cruzaria dos espacios de identificadores.
+#
+# Y `OBJ_PERMANENT` NECESITA UN PRIVILEGIO.  Hace que el objeto sobreviva al
+# cierre del ultimo handle, o sea que nadie pueda quitarlo del espacio de
+# nombres; NT lo protege con `SeCreatePermanentPrivilege`, que un proceso
+# normal tiene deshabilitado.  daVE no modela privilegios, y la respuesta
+# honesta de un proceso que nunca ajusto su token es exactamente esa.
+#
+# Darlo por bueno dejaria que una muestra plante un objeto que el sandbox no
+# puede limpiar, y que el analisis de la caja SIGUIENTE lo encuentre sin saber
+# de donde salio.  Las dos puertas —crear con el bit y marcar despues— piden
+# lo mismo: si una lo exigiera y la otra no, bastaria crear y despues marcar.
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-233}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,
