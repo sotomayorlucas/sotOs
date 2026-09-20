@@ -356,10 +356,27 @@ ntexec() {
 # el unico numero que no baja cuando algo se arregla.
 ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-140}"
 ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-225}"
-# virtual.c sigue SIN llegar al final · se queda con el piso de syscalls, que
-# es el proxy malo, porque es el unico que se le puede pedir hasta entonces.
-ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-100}"
-ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-21}"
+# virtual.c · DE 21 A 454, Y ES LA MISMA HISTORIA DE SIEMPRE.
+#
+#     por debajo de la linea 350 ·   12 →   14
+#     de 350 a 2200              ·    0 →  416   (region que NO se ejecutaba)
+#     de 2200 en adelante        ·    0 →   24
+#     syscalls                   ·  122 → 2616   (veintiuna veces)
+#
+# Una region de mil ochocientas lineas que producia CERO fallos no estaba
+# pasando: no estaba corriendo.  Tres cosas la destaparon, en este orden:
+#
+#   1 · los PLACEHOLDERS · `MEM_RESERVE_PLACEHOLDER` y `MEM_REPLACE_PLACEHOLDER`
+#   2 · `MEM_RELEASE` CON TAMAÑO · suelta un trozo, no la reserva
+#   3 · el CERO NO ES «yo mismo» · `NtFreeVirtualMemory(NULL, …)` devolvia
+#       EXITO y liberaba de verdad, asi que sesenta lineas median sobre
+#       memoria que ya no existia
+#
+# Sigue SIN llegar al final · ahora se muere leyendo KUSER_SHARED_DATA
+# (0x7FFE0000), que daVE no mapea · es el hallazgo F1, que ya era un requisito
+# pendiente del Hito 5 por el hook de TIMING.
+ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2500}"
+ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-454}"
 ntcheck reg     "${DAVE_NTDLL_MAX_REG:-447}"
 ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-900}"
 # EL TOPE DE file.c SUBIO DE 162 A 169, Y ES UNA MEJORA.

@@ -2904,3 +2904,105 @@ modela, y modelarlos no es un remate: lleva dividir y fusionar regiones, y el
 test sigue con `MEM_SPLIT_PLACEHOLDER` después.
 
 Es la única suite que no llega a su resumen, y ésa es la pieza que falta.
+
+---
+
+## Trigésima quinta tanda · `virtual.c` corre veintiuna veces más
+
+```
+PASS · virtual.c · la caja despacho 2616 syscalls (piso 2500)
+PASS · virtual.c · 454 aserciones fallan (tope 454) · cada una es un hallazgo
+```
+
+| región | antes | ahora |
+|---|---|---|
+| `<350` | 12 | 14 |
+| `350-2200` | **0** | **416** |
+| `>2200` | 0 | 24 |
+| syscalls | 122 | **2616** |
+
+Mil ochocientas líneas que producían **cero** fallos no estaban pasando: no
+estaban corriendo. Tres cosas las destaparon.
+
+### 1 · Los placeholders
+
+Es cómo los asignadores modernos piden espacio de direcciones: se aparta un
+bloque con `MEM_RESERVE_PLACEHOLDER` y se va ocupando con
+`MEM_REPLACE_PLACEHOLDER`, devolviéndolo a hueco con `MEM_PRESERVE_PLACEHOLDER`
+al liberar.
+
+**No es «reservado» a secas, y por eso hace falta un bit.** Sobre una reserva
+normal, reemplazar tiene que fallar — sin distinguirlas daVE dejaría ocupar
+cualquier reserva ajena, que es justo la confusión que el mecanismo existe para
+evitar.
+
+Reglas que el oráculo fija una por una:
+
+| pedido | respuesta |
+|---|---|
+| `RESERVE_PLACEHOLDER` con protección ≠ `PAGE_NOACCESS` | `INVALID_PARAMETER` — es un hueco, no memoria |
+| `REPLACE_PLACEHOLDER` sin `MEM_RESERVE` | `INVALID_PARAMETER` — «ocupa un hueco» sin decir cuál |
+| reemplazar **media** región | `CONFLICTING_ADDRESSES` — partirla pide `MEM_SPLIT_PLACEHOLDER` |
+| reemplazar una reserva **normal** | `CONFLICTING_ADDRESSES` |
+
+Y el bit **no se le muestra al programa**: `VirtualQuery` sobre un placeholder
+dice `MEM_RESERVE` y `PAGE_NOACCESS`, que es lo que Windows contesta. Es estado
+del modelo, no del ABI.
+
+Detalle que costó un rato: `MEM_DECOMMIT` vale `0x4000` y
+`MEM_REPLACE_PLACEHOLDER` **también** — en espacios de banderas distintos
+(`FreeType` y `AllocationType`). Es la clase de colisión que produce un fallo
+mudo si se mezclan.
+
+### 2 · `MEM_RELEASE` con tamaño suelta un trozo
+
+Una aserción de `dave_vmem_unit` decía lo contrario: que con tamaño distinto de
+cero se rechaza «porque dejaría media reserva viva». El razonamiento era
+defendible y el hecho es otro.
+
+Con tamaño cero se suelta la reserva entera y la base tiene que ser la suya.
+Con tamaño, NT suelta **ese trozo** desde cualquier página de dentro. Son dos
+operaciones bajo una bandera, y el tamaño las distingue.
+
+El redondeo es **asimétrico**: la base baja a página y el tamaño sube. Y si el
+rango redondeado no entra, **no se toca nada** — escribir el rango sobre un
+fallo haría que el programa crea que soltó algo.
+
+### 3 · El cero no es «yo mismo», y aquí no cuesta un informe: cuesta memoria
+
+```
+NtFreeVirtualMemory(NULL, &addr1, &size, MEM_RELEASE)
+    esperaba INVALID_HANDLE  ·  daVE devolvía 00000000
+```
+
+daVE tomaba el `NULL` por «yo mismo» y **liberaba de verdad**. El programa creía
+que la llamada había fallado —porque en Windows falla— y seguía usando un
+puntero que daVE acababa de soltar. Sesenta líneas midiendo sobre memoria que
+ya no existía, y el final un fault en `addr1`.
+
+Es el **mismo defecto** que `info.c` ya pagó del otro lado, donde el comentario
+dice: *«daVE aceptaba el 0 como "yo". Era permisividad, y tenía el coste de que
+un cálculo que produce un 0 pasara por una llamada legítima sobre el proceso
+propio»*. Allá produce una respuesta equivocada; **aquí destruye**.
+
+### Dónde muere ahora
+
+Leyendo **`KUSER_SHARED_DATA`** (`0x7FFE0000`), que daVE no mapea.
+
+Eso no es un hallazgo nuevo: es **F1**, y ya era un requisito pendiente del
+Hito 5 — el hook de TIMING pertenece a la página, no a la tabla `Nt*`, porque
+`NtQuerySystemTime` y `NtGetTickCount` la leen sin pasar por el kernel. Las dos
+cosas se destraban con lo mismo.
+
+### Estado del oráculo
+
+| archivo | hallazgos | ejecutadas | ¿final? |
+|---|---|---|---|
+| `om.c` | 406 | 7578 | ✅ |
+| `file.c` | 965 | 1669 | ✅ |
+| `error.c` | 0 | 1448 | ✅ |
+| `info.c` | 354 | 1188 | ✅ |
+| `reg.c` | 447 | 908 | ✅ |
+| `large_int.c` | 38 | 661 | ✅ |
+| `sync.c` | 140 | 231 | ✅ |
+| `virtual.c` | 454 | — | ❌ · `KUSER_SHARED_DATA` |

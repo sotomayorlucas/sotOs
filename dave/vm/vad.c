@@ -217,6 +217,59 @@ uint32_t dave_vm_alloc(dave_vm_t *v, uint64_t *base, uint64_t *size,
         return DAVE_STATUS_INVALID_PARAMETER;
     if (!dave_vm_prot_valid(protect)) return DAVE_STATUS_INVALID_PAGE_PROTECTION;
 
+    /* ── LOS PLACEHOLDERS · reservar ahora y ocupar despues ───────────────
+     *
+     * Es como los asignadores modernos piden espacio de direcciones: se
+     * aparta un bloque con `MEM_RESERVE_PLACEHOLDER` y se va ocupando por
+     * partes con `MEM_REPLACE_PLACEHOLDER`, devolviendolo a reserva vacia con
+     * `MEM_PRESERVE_PLACEHOLDER` al liberar.
+     *
+     * Las dos banderas van SIEMPRE con `MEM_RESERVE`.  Sin el son una
+     * contradiccion —«ocupa un hueco» sin decir cual— y NT contesta
+     * INVALID_PARAMETER en vez de elegir uno.  El oraculo lo mide con
+     * `MEM_REPLACE_PLACEHOLDER` solo y con `MEM_COMMIT|MEM_REPLACE`
+     * (virtual.c:401, :406). */
+    const int ph_reserve = (type & DAVE_MEM_RESERVE_PLACEHOLDER) != 0;
+    const int ph_replace = (type & DAVE_MEM_REPLACE_PLACEHOLDER) != 0;
+    if ((ph_reserve || ph_replace) && !(type & DAVE_MEM_RESERVE))
+        return DAVE_STATUS_INVALID_PARAMETER;
+    if (ph_reserve && ph_replace) return DAVE_STATUS_INVALID_PARAMETER;
+    /* Un placeholder NACE sin acceso · es un hueco apartado, no memoria.
+     * Pedirlo con cualquier otra proteccion es pedir dos cosas a la vez, y NT
+     * lo rechaza (virtual.c:340). */
+    if (ph_reserve && protect != DAVE_PAGE_NOACCESS)
+        return DAVE_STATUS_INVALID_PARAMETER;
+
+    if (ph_replace) {
+        /* REEMPLAZAR EXIGE UN PLACEHOLDER, Y EXACTAMENTE ESE.
+         *
+         * Sobre una reserva NORMAL tiene que fallar: sin el bit, daVE dejaria
+         * ocupar cualquier reserva ajena, que es justo la confusion que el
+         * mecanismo existe para evitar.
+         *
+         * Y la coincidencia es EXACTA · ocupar media region pide ademas
+         * `MEM_SPLIT_PLACEHOLDER`, que es otra operacion.  El oraculo lo mide
+         * pidiendo 0x1000 sobre un placeholder de 0x10000 y exigiendo
+         * CONFLICTING_ADDRESSES (virtual.c:391). */
+        uint64_t rb = down(*base, GRAN);
+        uint64_t rs = up(*size, PG);
+        int i = *base ? find_at(v, rb) : -1;
+        if (i < 0 || !v->r[i].placeholder ||
+            v->r[i].base != rb || v->r[i].size != rs)
+            return DAVE_STATUS_CONFLICTING_ADDRESSES;
+
+        v->r[i].placeholder = 0;
+        v->r[i].alloc_protect = protect;
+        v->r[i].state = DAVE_MEM_RESERVE;
+        v->r[i].protect = 0;
+        *base = rb; *size = rs;
+        if (!(type & DAVE_MEM_COMMIT)) return DAVE_STATUS_SUCCESS;
+        /* Con COMMIT cae al bloque de abajo, sobre lo que acaba de dejar de
+         * ser un placeholder. */
+        type &= ~(uint32_t)DAVE_MEM_RESERVE;
+        goto commit_path;
+    }
+
     if (protect & DAVE_PAGE_GUARD) v->n_guard++;
     if ((protect & DAVE_PAGE_BASE_MASK) == DAVE_PAGE_EXECUTE_READWRITE &&
         (type & DAVE_MEM_RESERVE))
@@ -270,6 +323,7 @@ uint32_t dave_vm_alloc(dave_vm_t *v, uint64_t *base, uint64_t *size,
         r.state = DAVE_MEM_RESERVE;
         r.protect = 0;
         r.type = DAVE_MEM_PRIVATE;
+        r.placeholder = (uint8_t)ph_reserve;
         if (!insert_at(v, slot_for(v, b), &r))
             return DAVE_STATUS_INSUFFICIENT_RESOURCES;
 
@@ -280,6 +334,7 @@ uint32_t dave_vm_alloc(dave_vm_t *v, uint64_t *base, uint64_t *size,
         /* Cae al commit de abajo, sobre lo que se acaba de reservar. */
     }
 
+commit_path:
     /* COMMIT · sobre un rango que tiene que estar RESERVADO entero. */
     uint64_t cb = down(*base, PG);
     uint64_t ce = up(*base + *size, PG);
@@ -331,13 +386,102 @@ uint32_t dave_vm_free(dave_vm_t *v, uint64_t *base, uint64_t *size,
     int i = find_at(v, b);
     if (i < 0) return DAVE_STATUS_MEMORY_NOT_ALLOCATED;
 
+    /* ── LIBERAR PRESERVANDO EL PLACEHOLDER ───────────────────────────────
+     *
+     * `MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER` no devuelve el espacio de
+     * direcciones: lo devuelve al estado de HUECO APARTADO.  Es la otra mitad
+     * del mecanismo — el asignador suelta lo que ocupaba y se queda con el
+     * sitio.
+     *
+     * Y aqui el `size` SI cuenta.  Un `MEM_RELEASE` normal exige tamaño CERO
+     * porque suelta la reserva entera; este dice QUE PARTE vuelve a ser hueco,
+     * asi que exigir cero seria rechazar la llamada que el mecanismo necesita.
+     * Son dos reglas de tamaño opuestas bajo la misma bandera, y confundirlas
+     * hace que una de las dos formas de liberar sea imposible.
+     *
+     * La coincidencia se exige EXACTA · devolver media region a hueco pide
+     * ademas `MEM_SPLIT_PLACEHOLDER`, que es otra operacion. */
+    if ((free_type & DAVE_MEM_RELEASE) &&
+        (free_type & DAVE_MEM_PRESERVE_PLACEHOLDER)) {
+        uint64_t rs = up(*size, PG);
+        if (v->r[i].base != b || v->r[i].size != rs)
+            return DAVE_STATUS_CONFLICTING_ADDRESSES;
+        v->r[i].placeholder  = 1;
+        v->r[i].state        = DAVE_MEM_RESERVE;
+        v->r[i].protect      = 0;
+        v->r[i].alloc_protect = DAVE_PAGE_NOACCESS;
+        v->r[i].alloc_base   = b;
+        *base = b;
+        *size = rs;
+        return DAVE_STATUS_SUCCESS;
+    }
+
     if (free_type & DAVE_MEM_RELEASE) {
-        /* NT exige base EXACTA de la reserva y tamaño 0.  Aceptar otra cosa
-         * dejaria media reserva viva con el programa creyendo que la solto
-         * entera — y la siguiente reserva fallaria por un conflicto que el
-         * programa no puede explicar. */
+        /* ── LIBERAR UN TROZO · `MEM_RELEASE` CON TAMAÑO ──────────────────
+         *
+         * Con tamaño CERO se suelta la reserva entera y la base tiene que ser
+         * la suya.  Con tamaño distinto de cero NT suelta SOLO ESE TROZO, y
+         * ahi la base NO tiene que ser la de la reserva: puede ser cualquier
+         * pagina de adentro.
+         *
+         * Son dos operaciones bajo una bandera, y el tamaño es lo que las
+         * distingue.  daVE tenia solo la primera y contestaba
+         * UNABLE_TO_FREE_VM a la segunda — o sea que un programa que suelta
+         * parte de su espacio se encontraba con que no puede, y seguia
+         * creyendo que esa parte era suya.
+         *
+         * EL REDONDEO ES ASIMETRICO · la base BAJA a pagina y el tamaño SUBE.
+         * Con `base+0x1001` y `size=0xfff` sale `base+0x1000` de `0x1000`, y
+         * el oraculo lo comprueba leyendo los dos de vuelta (virtual.c:2236).
+         *
+         * Y SI NO ENTRA, NO SE TOCA NADA · el mismo `base+0x1001` con
+         * `0xffff` sube a `0x10000`, se pasa de la reserva, y NT devuelve
+         * UNABLE_TO_FREE_VM dejando los argumentos del llamador COMO
+         * ESTABAN.  El oraculo lo comprueba (virtual.c:2227-2228): escribir
+         * el rango redondeado sobre un fallo haria que el programa crea que
+         * solto algo. */
+        if (*size != 0) {
+            uint64_t rb = down(*base, PG);
+            uint64_t re = up(*base + *size, PG);
+            int k = find_at(v, rb);
+            if (k < 0) return DAVE_STATUS_MEMORY_NOT_ALLOCATED;
+            uint64_t ab = v->r[k].alloc_base;
+            /* El trozo tiene que caber en LA RESERVA, no en la region: una
+             * reserva partida por un `NtProtectVirtualMemory` sigue siendo
+             * una sola a efectos de liberar. */
+            uint64_t aend = ab;
+            for (int j = 0; j < v->n; ++j)
+                if (v->r[j].alloc_base == ab) {
+                    uint64_t e = v->r[j].base + v->r[j].size;
+                    if (e > aend) aend = e;
+                }
+            if (rb < ab || re > aend) return DAVE_STATUS_UNABLE_TO_FREE_VM;
+
+            uint64_t freed = 0;
+            for (uint64_t a = rb; a < re; ) {
+                int j = find_at(v, a);
+                if (j < 0) { a += PG; continue; }
+                if (v->r[j].base < a) { j = split(v, j, a);
+                                        if (j < 0) return DAVE_STATUS_INSUFFICIENT_RESOURCES; }
+                uint64_t rend = v->r[j].base + v->r[j].size;
+                if (rend > re) { if (split(v, j, re) < 0)
+                                     return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+                                 rend = re; }
+                freed += v->r[j].size;
+                remove_at(v, j);
+                a = rend;
+            }
+            *base = rb;
+            *size = freed ? freed : (re - rb);
+            coalesce(v);
+            return DAVE_STATUS_SUCCESS;
+        }
+
+        /* Tamaño CERO · la reserva entera, y la base tiene que ser la suya.
+         * Aceptar otra cosa dejaria media reserva viva con el programa
+         * creyendo que la solto entera — y la siguiente reserva fallaria por
+         * un conflicto que el programa no puede explicar. */
         if (b != v->r[i].alloc_base) return DAVE_STATUS_FREE_VM_NOT_AT_BASE;
-        if (*size != 0) return DAVE_STATUS_UNABLE_TO_FREE_VM;
 
         uint64_t ab = v->r[i].alloc_base;
         uint64_t released = 0;

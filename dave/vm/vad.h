@@ -87,6 +87,14 @@
 
 #define DAVE_VM_MAX_REGIONS 256
 
+/* Los bits de placeholder · winnt.h:831, :832 y :840 de las cabeceras del
+ * oraculo, no de memoria.  Notar que `MEM_PRESERVE_PLACEHOLDER` vale 2 y vive
+ * en el juego de `FreeType`, no en el de `AllocationType`: son dos espacios de
+ * banderas distintos que casualmente comparten funcion. */
+#define DAVE_MEM_REPLACE_PLACEHOLDER   0x00004000u
+#define DAVE_MEM_RESERVE_PLACEHOLDER   0x00040000u
+#define DAVE_MEM_PRESERVE_PLACEHOLDER  0x00000002u
+
 /* De handle_table.h · los comparte toda la superficie Nt*. */
 #ifndef DAVE_STATUS_SUCCESS
 #define DAVE_STATUS_SUCCESS                0x00000000u
@@ -111,6 +119,23 @@ typedef struct {
      * la tabla no se entera. */
     uint64_t sec_id;
     uint64_t sec_off;
+
+    /* ── PLACEHOLDER · una reserva que se puede OCUPAR despues ────────────
+     *
+     * Es como los asignadores modernos piden espacio de direcciones: se
+     * reserva un bloque con `MEM_RESERVE_PLACEHOLDER` —que exige
+     * PAGE_NOACCESS— y despues se ocupa con `MEM_REPLACE_PLACEHOLDER`,
+     * volviendo a la reserva vacia al liberar con `MEM_PRESERVE_PLACEHOLDER`.
+     *
+     * NO es «reservada» a secas, y por eso hace falta el bit: sobre una
+     * reserva normal, `MEM_REPLACE_PLACEHOLDER` tiene que FALLAR.  Sin
+     * distinguirlas, daVE dejaria ocupar cualquier reserva ajena, que es
+     * justamente la confusion que el mecanismo existe para evitar.
+     *
+     * El bit NO se le muestra al programa · `VirtualQuery` sobre un
+     * placeholder dice MEM_RESERVE y PAGE_NOACCESS, que es lo que Windows
+     * contesta.  Es estado del modelo, no del ABI. */
+    uint8_t  placeholder;
 } dave_vm_region_t;
 
 typedef struct dave_vm {

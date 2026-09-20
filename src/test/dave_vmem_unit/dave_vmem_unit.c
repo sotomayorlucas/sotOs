@@ -135,7 +135,11 @@ static uint32_t nt(const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
     return dave_nt_dispatch(&C, dave_nt_by_name(name)->id, a, &out);
 }
 
-#define SELF 0ull
+/* «Yo mismo» es (HANDLE)-1, NO el cero · el cero era permisividad de daVE y
+ * el oraculo la refuto de la peor manera: `NtFreeVirtualMemory(NULL, …)`
+ * devolvia EXITO y liberaba de verdad.  Ver el comentario de `is_self`. */
+#define SELF DAVE_CURRENT_PROCESS_H
+#define DAVE_CURRENT_PROCESS_H ((uint64_t)0xFFFFFFFFFFFFFFFFull)
 #define RW   DAVE_PAGE_READWRITE
 #define RX   DAVE_PAGE_EXECUTE_READ
 #define RWX  DAVE_PAGE_EXECUTE_READWRITE
@@ -208,10 +212,11 @@ int main(void)
         chk(nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_RELEASE, 0, 0)
                 == DAVE_STATUS_FREE_VM_NOT_AT_BASE,
             "desde el medio no · STATUS_FREE_VM_NOT_AT_BASE");
-        put64(PB, b); put64(PS, 0x1000);
-        chk(nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_RELEASE, 0, 0)
-                == DAVE_STATUS_UNABLE_TO_FREE_VM,
-            "con tamaño no-cero tampoco · dejaria media reserva viva");
+        /* La asercion que habia aqui —«con tamaño no-cero tampoco»— decia lo
+         * CONTRARIO de lo que NT hace, y el oraculo la refuto.  Se mudo al
+         * grupo PR, sobre una reserva propia: probarla aqui soltaria una
+         * pagina de `b` y las aserciones de abajo miden sobre `b` entero. */
+
         put64(PB, b); put64(PS, 0);
         chk(nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_RELEASE, 0, 0) == 0,
             "base exacta y tamaño 0");
@@ -562,12 +567,31 @@ int main(void)
          * desmapear vacio, asi que el test pasaria aunque la llamada al
          * respaldo se hiciera igual.  Lo dijo la prueba de mutacion — el
          * mutante «descompromete aunque el modelo rechace» sobrevivia. */
-        put64(PB, b3 + 0x1000); put64(PS, 0x2000);
+        /* ── Y ESTA TAMBIEN · el rechazo que ya no lo es ─────────────────
+         *
+         * Pedia que `MEM_RELEASE` con base a media reserva y tamaño se
+         * rechazara.  Con la liberacion parcial implementada eso es una
+         * operacion VALIDA, asi que lo que hay que comprobar es lo otro: que
+         * el respaldo se entere.  Un trozo soltado en el modelo y con los
+         * frames puestos es la separacion de siempre, solo que del lado que
+         * agota cslots sin fallar nunca.
+         *
+         * Se pide un rango QUE NO ENTRA, que sigue siendo un rechazo, y sobre
+         * el se comprueba que el respaldo no se toco. */
+        put64(PB, b3 + 0x1000); put64(PS, 0x40000);
         chk(nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_RELEASE, 0, 0) != 0,
-            "MEM_RELEASE con base a media reserva y tamaño se rechaza");
+            "un trozo que NO entra en la reserva se rechaza");
         chk(vb_decommits == d0 && vb_live() == 16,
             "y el respaldo NO se toco · quitar frames bajo un rango que el "
             "modelo da por vivo es peor que dejarlos puestos");
+
+        /* Y uno que SI entra se suelta, y el respaldo se entera. */
+        put64(PB, b3 + 0x1000); put64(PS, 0x2000);
+        chk(nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_RELEASE, 0, 0) == 0,
+            "uno que si entra se suelta");
+        chk(vb_decommits > d0,
+            "y el respaldo SI se toco · el modelo y el vspace contandose lo "
+            "mismo, que es lo unico que impide el agotamiento silencioso");
 
         /* R5 · el rango que `dave_vm_free` reporta viene SIEMPRE alineado a
          * pagina.  Se fija aqui porque de ello depende que el redondeo de
@@ -722,6 +746,198 @@ int main(void)
           chk(dave_nt_dispatch(&C, id, a, &out) == DAVE_STATUS_NOT_IMPLEMENTED,
               "con parametros extendidos: NOT_IMPLEMENTED, no un exito que "
               "ignora lo que se pidio"); }
+    }
+
+    grp("PH · PLACEHOLDERS · reservar ahora, ocupar despues");
+    {
+        /* Es como los asignadores modernos piden espacio de direcciones: se
+         * aparta un bloque con `MEM_RESERVE_PLACEHOLDER`, se va ocupando con
+         * `MEM_REPLACE_PLACEHOLDER`, y se devuelve a hueco con
+         * `MEM_PRESERVE_PLACEHOLDER`.
+         *
+         * NO es «reservado» a secas, y por eso hace falta el bit: sobre una
+         * reserva NORMAL, reemplazar tiene que fallar.  Sin distinguirlas
+         * daVE dejaria ocupar cualquier reserva ajena — justo la confusion
+         * que el mecanismo existe para evitar. */
+        #define PH_RES  DAVE_MEM_RESERVE_PLACEHOLDER
+        #define PH_REP  DAVE_MEM_REPLACE_PLACEHOLDER
+        #define PH_PRE  DAVE_MEM_PRESERVE_PLACEHOLDER
+        #define NOACC   DAVE_PAGE_NOACCESS
+        #define S_CONFL DAVE_STATUS_CONFLICTING_ADDRESSES
+        #define S_INVP  DAVE_STATUS_INVALID_PARAMETER
+        reset();
+        uint16_t id = dave_nt_by_name("NtAllocateVirtualMemoryEx")->id;
+        uint64_t out = 0;
+        #define EXALLOC(ty, pr) ({ uint64_t a_[7] = { DAVE_CURRENT_PROCESS, PB, PS, \
+                                                      (ty), (pr), 0, 0 }; \
+                                   dave_nt_dispatch(&C, id, a_, &out); })
+
+        /* UN PLACEHOLDER NACE SIN ACCESO · pedirlo con otra proteccion es
+         * pedir dos cosas a la vez. */
+        put64(PB, 0); put64(PS, 0x10000);
+        chk(EXALLOC(DAVE_MEM_RESERVE | PH_RES, RW) == S_INVP,
+            "un placeholder con PAGE_READWRITE: INVALID_PARAMETER · es un "
+            "hueco apartado, no memoria");
+
+        put64(PB, 0); put64(PS, 0x10000);
+        chk(EXALLOC(DAVE_MEM_RESERVE | PH_RES, NOACC) == 0,
+            "con PAGE_NOACCESS: se crea");
+        uint64_t ph = get64(PB);
+        chk(ph != 0, "y devuelve su direccion");
+
+        /* Se VE como una reserva normal · el bit es estado del modelo, no del
+         * ABI: `VirtualQuery` dice lo que Windows dice. */
+        { uint64_t a[6] = { DAVE_CURRENT_PROCESS, ph, 0, MBI, 48, PRL };
+          chk(dave_nt_dispatch(&C, dave_nt_by_name("NtQueryVirtualMemory")->id,
+                               a, &out) == 0, "se consulta"); }
+        chk(get32(MBI + 16) == NOACC,
+            "AllocationProtect = PAGE_NOACCESS");
+        chk(get32(MBI + 32) == DAVE_MEM_RESERVE,
+            "State = MEM_RESERVE · un placeholder NO se anuncia como tal, "
+            "porque Windows tampoco lo hace");
+
+        /* REEMPLAZARLO · coincidencia EXACTA. */
+        put64(PB, ph); put64(PS, 0x1000);
+        chk(EXALLOC(DAVE_MEM_RESERVE | PH_REP, RW) == S_CONFL,
+            "reemplazar MEDIA region: CONFLICTING_ADDRESSES · partirla pide "
+            "`MEM_SPLIT_PLACEHOLDER`, que es otra operacion");
+
+        put64(PB, ph); put64(PS, 0x10000);
+        chk(EXALLOC(DAVE_MEM_RESERVE | DAVE_MEM_COMMIT | PH_REP, RW) == 0,
+            "reemplazarla ENTERA: se ocupa");
+        { uint64_t a[6] = { DAVE_CURRENT_PROCESS, ph, 0, MBI, 48, PRL };
+          (void)dave_nt_dispatch(&C, dave_nt_by_name("NtQueryVirtualMemory")->id,
+                                 a, &out); }
+        chk(get32(MBI + 32) == DAVE_MEM_COMMIT, "y ahora esta COMPROMETIDA");
+        chk(get32(MBI + 36) == RW, "con la proteccion que se pidio");
+
+        /* SOBRE UNA RESERVA NORMAL, REEMPLAZAR FALLA · es el punto del bit. */
+        put64(PB, 0); put64(PS, 0x10000);
+        chk(EXALLOC(DAVE_MEM_RESERVE, RW) == 0, "hay una reserva NORMAL");
+        uint64_t nor = get64(PB);
+        put64(PB, nor); put64(PS, 0x10000);
+        chk(EXALLOC(DAVE_MEM_RESERVE | PH_REP, RW) == S_CONFL,
+            "reemplazarla: CONFLICTING_ADDRESSES · sin el bit, daVE dejaria "
+            "ocupar cualquier reserva ajena");
+
+        /* LAS DOS BANDERAS EXIGEN `MEM_RESERVE` · sin el son una
+         * contradiccion, y NT lo dice en vez de elegir. */
+        put64(PB, 0); put64(PS, 0x10000);
+        chk(EXALLOC(PH_REP, RW) == S_INVP,
+            "REPLACE sin RESERVE: INVALID_PARAMETER");
+        chk(EXALLOC(DAVE_MEM_COMMIT | PH_REP, RW) == S_INVP,
+            "y COMMIT|REPLACE tampoco alcanza");
+
+        /* LIBERAR PRESERVANDO · vuelve a hueco, y el `size` SI cuenta.
+         * Un MEM_RELEASE normal exige tamaño CERO porque suelta la reserva
+         * entera; este dice QUE PARTE vuelve a ser hueco.  Dos reglas de
+         * tamaño opuestas bajo la misma bandera. */
+        put64(PB, ph); put64(PS, 0x10000);
+        { uint64_t a[4] = { DAVE_CURRENT_PROCESS, PB, PS,
+                            DAVE_MEM_RELEASE | PH_PRE };
+          chk(dave_nt_dispatch(&C, dave_nt_by_name("NtFreeVirtualMemory")->id,
+                               a, &out) == 0,
+              "se libera preservando el hueco"); }
+        { uint64_t a[6] = { DAVE_CURRENT_PROCESS, ph, 0, MBI, 48, PRL };
+          (void)dave_nt_dispatch(&C, dave_nt_by_name("NtQueryVirtualMemory")->id,
+                                 a, &out); }
+        chk(get32(MBI + 32) == DAVE_MEM_RESERVE,
+            "y vuelve a estar solo RESERVADA · el sitio NO se devolvio");
+        chk(get32(MBI + 16) == NOACC,
+            "y sin acceso otra vez · es un hueco, como al principio");
+
+        /* Y se puede volver a ocupar · que es para lo que existe todo esto. */
+        put64(PB, ph); put64(PS, 0x10000);
+        chk(EXALLOC(DAVE_MEM_RESERVE | DAVE_MEM_COMMIT | PH_REP, RX) == 0,
+            "y se vuelve a ocupar, con OTRA proteccion");
+    }
+
+    grp("PR · MEM_RELEASE CON TAMAÑO · suelta un TROZO, no la reserva");
+    {
+        /* ── UNA ASERCION DE ESTE ARCHIVO DECIA LO CONTRARIO ──────────────
+         *
+         * Afirmaba que `MEM_RELEASE` con tamaño distinto de cero se rechaza
+         * «porque dejaria media reserva viva».  El razonamiento era
+         * defendible y el hecho es otro: con tamaño, NT suelta ESE TROZO.
+         * Son dos operaciones bajo una bandera y el tamaño las distingue.
+         *
+         * Lo dijo `virtual.c:2233` — `base+0x1001` con `0xfff` devuelve EXITO
+         * y despues comprueba que salieron `base+0x1000` y `0x1000`.  Mientras
+         * daVE lo rechazaba, un programa que suelta parte de su espacio se
+         * encontraba con que no puede, y seguia creyendo que esa parte era
+         * suya. */
+        reset();
+        put64(PB, 0); put64(PS, 0x10000);
+        chk(nt("NtAllocateVirtualMemory", SELF, PB, 0, PS,
+               DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW) == 0, "una reserva de 64 KiB");
+        uint64_t b = get64(PB);
+
+        /* EL ORDEN ES EL DEL ORACULO · el caso que NO entra va PRIMERO,
+         * sobre la reserva intacta.  Probarlo despues del que si entra mide
+         * otra cosa: la pagina ya no esta, y la respuesta pasa a ser
+         * MEMORY_NOT_ALLOCATED — correcta, pero sobre otra pregunta. */
+        put64(PB, b + 0x1001); put64(PS, 0xffff);
+        chk(nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_RELEASE, 0, 0)
+                == DAVE_STATUS_UNABLE_TO_FREE_VM,
+            "un trozo que se pasa de la reserva: UNABLE_TO_FREE_VM · "
+            "`base+0x1001` con `0xffff` sube a `0x10000` desde `base+0x1000`, "
+            "o sea un byte mas alla del final");
+        chk(get64(PB) == b + 0x1001 && get64(PS) == 0xffff,
+            "y los argumentos del llamador quedan COMO ESTABAN · escribir el "
+            "rango redondeado sobre un fallo haria que el programa crea que "
+            "solto algo");
+
+        /* EL REDONDEO ES ASIMETRICO · la base BAJA a pagina y el tamaño SUBE. */
+        put64(PB, b + 0x1001); put64(PS, 0xfff);
+        chk(nt("NtFreeVirtualMemory", SELF, PB, PS, DAVE_MEM_RELEASE, 0, 0) == 0,
+            "soltar `base+0x1001` de `0xfff`: EXITO");
+        chk(get64(PB) == b + 0x1000, "la base BAJO a pagina");
+        chk(get64(PS) == 0x1000, "y el tamaño SUBIO a pagina");
+
+        chk(nt("NtQueryVirtualMemory", SELF, b + 0x1000, 0, MBI, 48, PRL) == 0,
+            "se consulta el trozo");
+        chk(get32(MBI + 32) == DAVE_MEM_FREE, "quedo LIBRE");
+        chk(nt("NtQueryVirtualMemory", SELF, b + 0x2000, 0, MBI, 48, PRL) == 0,
+            "y la pagina de al lado");
+        chk(get32(MBI + 32) == DAVE_MEM_COMMIT,
+            "sigue comprometida · se solto un trozo, no la reserva");
+    }
+
+    grp("H0 · EL CERO NO ES «YO MISMO» · y aqui no cuesta un informe, cuesta memoria");
+    {
+        /* daVE aceptaba el ProcessHandle NULL como «yo mismo».  Era
+         * permisividad, y el oraculo la refuto de la peor manera:
+         *
+         *     NtFreeVirtualMemory(NULL, &addr1, &size, MEM_RELEASE)
+         *         → esperaba INVALID_HANDLE · daVE devolvia 00000000
+         *
+         * O sea que LIBERABA DE VERDAD.  El programa creia que la llamada
+         * habia fallado —porque en Windows falla— y seguia usando un puntero
+         * que daVE acababa de soltar.  Sesenta lineas de `virtual.c` midiendo
+         * sobre memoria que ya no existia.
+         *
+         * Es el mismo defecto que `info.c` ya pago del otro lado.  Alla
+         * producia una respuesta equivocada; aca destruye. */
+        reset();
+        put64(PB, 0); put64(PS, 0x10000);
+        chk(nt("NtAllocateVirtualMemory", SELF, PB, 0, PS,
+               DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW) == 0, "hay una reserva");
+        uint64_t b = get64(PB);
+
+        put64(PB, b); put64(PS, 0);
+        chk(nt("NtFreeVirtualMemory", 0 /*NULL*/, PB, PS, DAVE_MEM_RELEASE, 0, 0)
+                != 0, "liberar con handle NULL NO devuelve exito");
+        chk(nt("NtQueryVirtualMemory", SELF, b, 0, MBI, 48, PRL) == 0, "consulta");
+        chk(get32(MBI + 32) != DAVE_MEM_FREE,
+            "y LA MEMORIA SIGUE AHI · es lo unico que importa de este grupo: "
+            "el estado tiene que sobrevivir a la llamada que fallo");
+
+        /* Y reservar con handle NULL tampoco · la misma regla en el otro
+         * sentido, para que no quede arreglada solo donde dolio. */
+        put64(PB, 0); put64(PS, 0x1000);
+        chk(nt("NtAllocateVirtualMemory", 0 /*NULL*/, PB, 0, PS,
+               DAVE_MEM_RESERVE, RW) != 0,
+            "y reservar con handle NULL tampoco");
     }
 
     printf("dave_vmem_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

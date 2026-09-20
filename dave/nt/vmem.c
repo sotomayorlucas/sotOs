@@ -28,8 +28,30 @@
 #include "../nt_table.h"
 #include <string.h>
 
-/* NtCurrentProcess() · winnt.h lo define como (HANDLE)-1.  Un ProcessHandle
- * nulo tambien se acepta como "yo mismo", igual que en NtTerminateProcess. */
+/* NtCurrentProcess() · winnt.h lo define como (HANDLE)-1.
+ *
+ * ── Y EL CERO **NO** ES «YO MISMO» ───────────────────────────────────────
+ *
+ * Esta linea decia que si, «igual que en NtTerminateProcess».  Era
+ * permisividad, y aqui no costaba un informe equivocado: costaba MEMORIA.
+ *
+ * El oraculo lo dijo en dos lineas seguidas (virtual.c:2211-2217):
+ *
+ *     NtFreeVirtualMemory(NULL, &addr1, &size, MEM_RELEASE)
+ *         → esperaba INVALID_HANDLE · daVE devolvia 00000000
+ *     todo lo que venia despues sobre addr1
+ *         → MEMORY_NOT_ALLOCATED
+ *
+ * daVE tomaba el NULL por «yo mismo» y LIBERABA DE VERDAD.  El programa creia
+ * que la llamada habia fallado —porque en Windows falla— y seguia usando un
+ * puntero que daVE acababa de soltar.  Sesenta lineas de la suite midiendo
+ * sobre memoria que ya no existia, y el final un fault en `addr1`.
+ *
+ * Es el MISMO defecto que `info.c` ya pago del otro lado, donde el comentario
+ * dice: «daVE aceptaba el 0 como "yo". Era permisividad, y tenia el coste de
+ * que un calculo que produce un 0 pasara por una llamada legitima sobre el
+ * proceso propio, que es justo el error que uno quiere ver».  Aca ese calculo
+ * que produce un 0 no solo pasa: destruye. */
 #define DAVE_CURRENT_PROCESS  ((uint64_t)0xFFFFFFFFFFFFFFFFull)
 #define DAVE_MEMORY_BASIC_INFORMATION_CLASS 0
 
@@ -38,7 +60,8 @@ static uint16_t id_of(const char *n)
 
 static int is_self(dave_io_ctx_t *c, uint64_t h)
 {
-    if (h == 0 || h == DAVE_CURRENT_PROCESS) return 1;
+    if (h == DAVE_CURRENT_PROCESS) return 1;
+    if (h == 0) return 0;   /* el cero NO es «yo» · ver arriba */
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)h);
     if (!e || e->type != DAVE_OBJ_PROCESS) return 0;
     return e->obj_id == c->self_process_id;
