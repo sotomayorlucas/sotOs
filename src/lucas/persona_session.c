@@ -8,6 +8,7 @@
  * (no malloc, no seL4/vfs deps) so it host-unit-tests with plain `cc`.
  */
 #include "lucas/persona_session.h"
+#include <lucas/distro_identity.h>
 
 typedef struct {
     uint32_t        session;
@@ -77,16 +78,42 @@ void lucas_persona_session_clear(uint32_t session)
 static const lucas_persona_t g_distros[] = {
     { LUCAS_PERSONA_ALPINE, 2, "alpine-edge", "prod-db-01",
       "alpine", "Alpine Linux", "3.20.10",
-      "6.6.30-0-lts",
-      "#1-Alpine SMP PREEMPT_DYNAMIC 2024-05-22 10:00:00",
+      LUCAS_ALPINE_KREL,
+      LUCAS_ALPINE_KVER,
+      LUCAS_ALPINE_KBUILDER,
+      LUCAS_ALPINE_KCC,
       "musl", "apk" },
 
     { LUCAS_PERSONA_DEBIAN, 2, "debian-trixie", "debian-app-01",
       "debian", "Debian GNU/Linux", "13",
-      "6.12.43+deb13-amd64",
-      "#1 SMP PREEMPT_DYNAMIC Debian 6.12.43-1 (2025-08-21)",
+      LUCAS_DEBIAN_KREL,
+      LUCAS_DEBIAN_KVER,
+      LUCAS_DEBIAN_KBUILDER,
+      LUCAS_DEBIAN_KCC,
       "glibc", "apt" },
 };
+
+/* El banner, armado igual que `init/version.c` del kernel.  Sin snprintf: este
+ * modulo es freestanding a proposito (se compila con `cc` suelto para el test
+ * del host) y una copia acotada a mano no arrastra <stdio.h>. */
+int lucas_persona_banner(const lucas_persona_t *p, char *out, int cap)
+{
+    if (!p || !out || cap <= 0) return 0;
+    if (!p->kernel_release[0] || !p->kernel_version[0] ||
+        !p->kernel_builder[0] || !p->kernel_cc[0]) return 0;
+
+    const char *parts[] = { "Linux version ", p->kernel_release, " (",
+                            p->kernel_builder, ") (", p->kernel_cc, ") ",
+                            p->kernel_version, "\n" };
+    int n = 0;
+    for (unsigned i = 0; i < sizeof(parts)/sizeof(parts[0]); ++i)
+        for (const char *c = parts[i]; *c; ++c) {
+            if (n >= cap - 1) { out[n] = 0; return 0; }  /* no cabe · 0, no verdad a medias */
+            out[n++] = *c;
+        }
+    out[n] = 0;
+    return n;
+}
 
 int lucas_persona_count(void)
 { return (int)(sizeof(g_distros) / sizeof(g_distros[0])); }

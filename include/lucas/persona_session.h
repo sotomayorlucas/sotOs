@@ -26,6 +26,9 @@
 #define LUCAS_PERSONA_VER_MAX    24   /* os-release VERSION_ID= · "3.20.10"   */
 #define LUCAS_PERSONA_KREL_MAX   40   /* uname -r · "6.6.30-0-lts"            */
 #define LUCAS_PERSONA_KVER_MAX   72   /* uname -v · la linea larga del kernel */
+#define LUCAS_PERSONA_KBLD_MAX   40   /* quien compilo el kernel · user@host  */
+#define LUCAS_PERSONA_KCC_MAX    96   /* con que · la linea de gcc + GNU ld   */
+#define LUCAS_PERSONA_BANNER_MAX 256  /* el banner compuesto · /proc/version  */
 #define LUCAS_PERSONA_TOOL_MAX    8   /* "musl"/"glibc" · "apk"/"apt"/"dnf"   */
 
 /* ── LA HISTORIA DE UNA DISTRO, EN UN SOLO REGISTRO ───────────────────────
@@ -60,10 +63,18 @@ typedef struct {
     char    os_version[LUCAS_PERSONA_VER_MAX]; /* VERSION_ID= · "3.20.10"     */
 
     /* Lo que el kernel dice · `uname -r` y `uname -v`, que TIENEN que
-     * coincidir con `/proc/version` y `/sys/kernel/osrelease`.  Tres sitios
+     * coincidir con `/proc/version` y `/proc/sys/kernel/osrelease`.  Tres sitios
      * que leen el mismo campo no se pueden contradecir. */
     char    kernel_release[LUCAS_PERSONA_KREL_MAX];
     char    kernel_version[LUCAS_PERSONA_KVER_MAX];
+
+    /* Las otras dos piezas del `linux_banner` · quien lo compilo y con que.
+     * Estan aqui y no como una cadena de `/proc/version` ya armada porque un
+     * kernel tampoco guarda el banner: lo CONCATENA.  Mientras las cuatro
+     * piezas vivan juntas, `uname -r`, `uname -v` y `/proc/version` no se
+     * pueden contradecir — no por disciplina, por construccion. */
+    char    kernel_builder[LUCAS_PERSONA_KBLD_MAX];
+    char    kernel_cc[LUCAS_PERSONA_KCC_MAX];
 
     /* Con que esta construida y con que se instala · no son cosmeticos: la
      * libc decide que binarios corren, y el gestor de paquetes es por donde
@@ -104,5 +115,16 @@ void lucas_persona_default(lucas_persona_t *out);
  * Unknown profiles fall back to Alpine.  host MUST match that persona's
  * /etc/hostname so `uname -n` stays coherent. */
 void lucas_persona_for_profile(uint8_t profile, lucas_persona_t *out);
+
+/* Arma el `linux_banner` de `p` en `out` (que es lo que sirve `/proc/version`,
+ * y con un sello de tiempo delante, la primera linea de `dmesg`).  Devuelve el
+ * largo escrito, o 0 si falta alguna de las cuatro piezas.  El formato es el
+ * de `init/version.c` del kernel, "\n" final incluido.
+ *
+ * Existe como FUNCION y no como una cadena guardada porque asi el banner no
+ * puede quedarse viejo: cambiar `kernel_release` cambia `/proc/version` en el
+ * mismo momento.  Habia tres banners escritos a mano en el arbol y los tres
+ * decian cosas distintas. */
+int lucas_persona_banner(const lucas_persona_t *p, char *out, int cap);
 
 #endif /* LUCAS_PERSONA_SESSION_H */

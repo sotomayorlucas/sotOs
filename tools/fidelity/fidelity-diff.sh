@@ -9,7 +9,7 @@
 # the reference host has different cores/mem — values legitimately differ between
 # any two machines).  It is: NO "can't open" (serving gaps), structural parity
 # (field presence/count), and internal identity coherence (uname == /proc/version
-# == /sys/kernel/osrelease, os-release == busybox version).
+# == /proc/sys/kernel/osrelease, os-release == busybox version).
 #
 # Usage:  tools/fidelity/fidelity-diff.sh ref   # capture the real-Alpine reference only
 #         tools/fidelity/fidelity-diff.sh sot   # boot sotOs + capture only
@@ -28,7 +28,7 @@ SRC=src/sotshell/main.c
 # Probe battery · ONE line (≤ ~340 chars · fits cmd_exec_real's 368-byte argv pool
 # as a single busybox `sh -c`).  @FP-<label> markers section the output.  Keep this
 # in sync with the perl-injected copy in capture_sot below.
-BATTERY='echo @FP-uname; uname -a; echo @FP-osrel; cat /etc/os-release; echo @FP-alpinerel; cat /etc/alpine-release; echo @FP-nproc; nproc; echo @FP-cpu; cat /proc/cpuinfo; echo @FP-mem; cat /proc/meminfo; echo @FP-kver; cat /proc/version; echo @FP-sysrel; cat /sys/kernel/osrelease; echo @FP-id; id; echo @FP-END'
+BATTERY='echo @FP-uname; uname -a; echo @FP-osrel; cat /etc/os-release; echo @FP-alpinerel; cat /etc/alpine-release; echo @FP-nproc; nproc; echo @FP-cpu; cat /proc/cpuinfo; echo @FP-mem; cat /proc/meminfo; echo @FP-kver; cat /proc/version; echo @FP-sysrel; cat /proc/sys/kernel/osrelease; echo @FP-id; id; echo @FP-END'
 
 normalize() {
     sed -E \

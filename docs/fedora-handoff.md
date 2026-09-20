@@ -16,7 +16,7 @@ Cambios de esta sesión (Windows/WSL/TCG), todos verificados en boot:
   `/proc/{version,cpuinfo,meminfo,uptime,loadavg,mounts}` al guest · buf 1024→4096),
   `src/lucas/backends_static.c` (os-release/alpine-release → 3.20.10 · `/sys/kernel/*` ·
   grupo `lucas` gid 1000), `src/lucas/handlers_proc.c` (uname → Alpine 6.6.30-0-lts /
-  `alpine-host`).  Identidad coherente: `uname` = `/proc/version` = `/sys/kernel/osrelease`.
+  `alpine-host`).  Identidad coherente: `uname` = `/proc/version` = `/proc/sys/kernel/osrelease`.
 
 Artefactos versionables: **`tools/fidelity/fidelity-diff.sh`** (el harness diferencial).
 Scaffolding local en `build/` (gitignored, NO transfiere): `opshell-smoke.sh`,
@@ -47,7 +47,7 @@ just build              # ~minutos
 podman --version || sudo dnf install -y podman
 bash tools/fidelity/fidelity-diff.sh all
 #   → esperar: 0 can't-open · os-release/alpine-release MATCH (3.20.10) ·
-#     uname==/proc/version==/sys/kernel/osrelease (6.6.30-0-lts) · meminfo ~44 campos
+#     uname==/proc/version==/proc/sys/kernel/osrelease (6.6.30-0-lts) · meminfo ~44 campos
 
 # operador a mano: just run-interactive → en la consola (F12 = operador):
 #   pwd ; ls / ; cd /usr ; ls ; cat /etc/passwd ; uname -a ; id ; cat /proc/cpuinfo

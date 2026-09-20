@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "lucas/persona_session.h"
+#include <lucas/distro_identity.h>
 
 static void test_set_get_per_session(void) {
     lucas_persona_session_init();
@@ -144,6 +145,43 @@ int main(void) {
     test_table_full();
     test_default_is_canonical_alpine();
     test_for_profile_two_personas();
+    /* ── EL BANNER SE COMPONE, Y TIENE QUE DAR EXACTAMENTE EL DE LA DISTRO ──
+     *
+     * Esta es la asercion que cierra el agujero: si alguien cambia
+     * `kernel_release` en el catalogo y se olvida de `/proc/version`, ya no hay
+     * nada que olvidar —el banner sale de ese campo— pero si alguien toca el
+     * FORMATO (una parentesis, un espacio, el "\n" final) esto lo atrapa
+     * comparando contra la cadena de la distro real, byte a byte. */
+    {
+        char b[LUCAS_PERSONA_BANNER_MAX];
+        lucas_persona_t pa, pd;
+        lucas_persona_for_profile(LUCAS_PERSONA_ALPINE, &pa);
+        lucas_persona_for_profile(LUCAS_PERSONA_DEBIAN, &pd);
+
+        assert(lucas_persona_banner(&pa, b, sizeof b) > 0);
+        assert(strcmp(b, LUCAS_ALPINE_BANNER) == 0);
+        assert(lucas_persona_banner(&pd, b, sizeof b) > 0);
+        assert(strcmp(b, LUCAS_DEBIAN_BANNER) == 0);
+
+        /* uname -r y uname -v son PEDAZOS del banner · no se pueden separar */
+        lucas_persona_banner(&pa, b, sizeof b);
+        assert(strstr(b, pa.kernel_release) != NULL);
+        assert(strstr(b, pa.kernel_version) != NULL);
+
+        /* Un buffer que no alcanza devuelve 0 · media verdad seria peor que
+         * ninguna: un `/proc/version` truncado es un tell de una linea. */
+        char tiny[8];
+        assert(lucas_persona_banner(&pa, tiny, sizeof tiny) == 0);
+        assert(lucas_persona_banner(&pa, b, 0) == 0);
+
+        /* Toda distro del catalogo tiene las cuatro piezas · agregar una fila
+         * sin builder/cc dejaria su /proc/version vacio, y eso se nota. */
+        for (int i = 0; i < lucas_persona_count(); ++i) {
+            const lucas_persona_t *q = lucas_persona_at(i);
+            assert(lucas_persona_banner(q, b, sizeof b) > 0);
+        }
+    }
+
     printf("persona_session_unit: OK\n");
     return 0;
 }

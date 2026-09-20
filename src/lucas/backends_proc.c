@@ -13,6 +13,7 @@
 
 #include <lucas/vfs.h>
 #include <lucas/clock.h>
+#include <lucas/distro_identity.h>  /* el kernel se DERIVA, no se transcribe */
 #include "state.h"
 #include <string.h>
 #include <stdio.h>
@@ -21,6 +22,7 @@
 #include <sotos/pidrand.h>   /* P3 · seed st->display_pid for /self/status Pid */
 #include <lucas/truth.h>     /* truth-core · single source of truth (exe/cmdline/cwd) */
 #include <libsot/sot_session.h>  /* libsot · operator session view (sotctl sessions) */
+#include <lucas/persona_session.h>  /* el hostname sale del MISMO catalogo que uname */
 
 /* Per-companion state pointer · so the backend can read st->synthetic_pid. */
 typedef struct {
@@ -611,8 +613,9 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
              * /proc surface is complete (these were previously unreachable —
              * the /proc mount shadowed the static-backend copies).  Coherent
              * Alpine 3.20 + linux-lts 6.6.30 identity throughout. */
-            { "/version",
-              "Linux version 6.6.30-0-lts (buildozer@build-3-20-x86_64) (gcc (Alpine 13.2.1_git20240309) 13.2.1 20240309, GNU ld (GNU Binutils) 2.42) #1-Alpine SMP PREEMPT_DYNAMIC 2024-05-22 10:00:00\n" },
+            /* `/proc/version` lo arma el handler de persona · escrito aqui
+             * seria el banner de Alpine para toda sesion, y una Debian diria
+             * 6.12.43 por `uname -r` y 6.6.30 por `/proc/version`. */
             { "/cpuinfo",
               "processor\t: 0\n"
               "vendor_id\t: GenuineIntel\n"
@@ -655,10 +658,16 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
               "BOOT_IMAGE=vmlinuz-lts root=UUID=4f8d2a1c-9b3e-4c7a-8f1d-2e6b9a0c5d3f ro modules=sd-mod,usb-storage,ext4 quiet rootfstype=ext4\n" },
             { "/filesystems",
               "nodev\tsysfs\nnodev\tproc\nnodev\ttmpfs\nnodev\tdevtmpfs\nnodev\tcgroup\nnodev\tmqueue\n\text3\n\text4\n\txfs\n\tvfat\n" },
-            { "/sys/kernel/osrelease",        "6.6.30-0-lts\n" },
+            /* osrelease/version tampoco van aqui · los resuelve el handler de
+             * persona, por el mismo motivo que el hostname: escritos aqui son
+             * los de Alpine para TODA sesion, y una sesion Debian contestaria
+             * 6.12.43 por `uname -r` y 6.6.30 por el sysctl.  `ostype` si es
+             * constante: en Linux siempre dice "Linux". */
             { "/sys/kernel/ostype",           "Linux\n" },
-            { "/sys/kernel/hostname",         "alpine-host\n" },
-            { "/sys/kernel/version",          "#1-Alpine SMP PREEMPT_DYNAMIC 2024-05-22 10:00:00\n" },
+            /* NO va aqui un hostname · lo resuelve el handler de mas abajo,
+             * que corre ANTES de esta tabla.  La entrada que habia aqui decia
+             * "alpine-host" y era inalcanzable: dos registros del mismo hecho,
+             * uno muerto y ademas equivocado. */
             { "/sys/kernel/random/boot_id",   "4f8d2a1c-9b3e-4c7a-8f1d-2e6b9a0c5d3f\n" },
             { "/sys/kernel/random/uuid",      "7c2e9f10-3a4b-4d5e-9f80-1a2b3c4d5e6f\n" },
             { "/sys/kernel/pid_max",          "4194304\n" },
@@ -710,15 +719,77 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
               "   0: 00000000000000000000000000000000:0016 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 14502 1 0000000000000000 100 0 0 10 0\n" },
             { "/key-users", "    0:    12 11/11 8/1000000 142/25000000\n" },
         };
-        /* /sys/kernel/hostname · coherent with uname nodename + /etc/hostname
-         * per tier (Tier-2 canary = prod-db-01, compat guests = alpine-host)
-         * so `uname -n` vs /sys/kernel/hostname never diverges. */
+        /* `/proc/sys/kernel/hostname` · EL MISMO nodename que devuelve `uname`.
+         *
+         * Sale de la persona de la sesion, igual que `uname -n`, y por el mismo
+         * motivo: eran dos sitios que tenian que estar de acuerdo sin que nada
+         * los obligara.  Este decidia por TIER (`tier==2 ? prod-db-01 :
+         * alpine-host`) mientras `uname` ya leia el catalogo — asi que el dia
+         * que una persona nueva entre con otro hostname, `uname -n` lo dice y
+         * este contesta el de Alpine.  El ternario queda solo de respaldo para
+         * cuando no hay contexto de sesion. */
+        /* LOS SYSCTL DE IDENTIDAD SALEN DE LA PERSONA · `hostname`, `osrelease`
+         * y `version` son los mismos tres campos que devuelve `uname`, leidos
+         * por otra puerta.  Se resuelven juntos para que no haya forma de que
+         * uno se actualice y otro no. */
+        {
+            /* `/proc/version` · el banner COMPUESTO, no una cadena guardada. */
+            if (strcmp(path, "/version") == 0) {
+                proc_state_t *psb = (proc_state_t *)backend;
+                struct lucas_state *stb = psb ? psb->st : NULL;
+                lucas_persona_t pb;
+                if (!(stb && stb->cow_session &&
+                      lucas_persona_session_get(stb->cow_session, &pb)))
+                    lucas_persona_default(&pb);
+                char banner[LUCAS_PERSONA_BANNER_MAX];
+                int bn = lucas_persona_banner(&pb, banner, (int)sizeof banner);
+                if (bn > 0) {
+                    int rc = alloc_handle(1, &h);
+                    if (rc) return rc;
+                    if ((size_t)bn > sizeof(h->buf)) bn = (int)sizeof(h->buf);
+                    memcpy(h->buf, banner, (size_t)bn);
+                    h->buf_len = (size_t)bn;
+                    *out_handle = h;
+                    return 0;
+                }
+            }
+            static const struct { const char *p; size_t off, cap; } IDENT[] = {
+                { "/sys/kernel/osrelease", offsetof(lucas_persona_t, kernel_release),
+                  LUCAS_PERSONA_KREL_MAX },
+                { "/sys/kernel/version",   offsetof(lucas_persona_t, kernel_version),
+                  LUCAS_PERSONA_KVER_MAX },
+            };
+            for (size_t i = 0; i < sizeof(IDENT)/sizeof(IDENT[0]); ++i) {
+                if (strcmp(path, IDENT[i].p) != 0) continue;
+                proc_state_t *psi = (proc_state_t *)backend;
+                struct lucas_state *sti = psi ? psi->st : NULL;
+                lucas_persona_t pid_;
+                if (!(sti && sti->cow_session &&
+                      lucas_persona_session_get(sti->cow_session, &pid_)))
+                    lucas_persona_default(&pid_);   /* sin sesion · la canonica */
+                const char *v = (const char *)&pid_ + IDENT[i].off;
+                if (!v[0]) break;                   /* campo vacio → tabla estatica */
+                int rc = alloc_handle(1, &h);
+                if (rc) return rc;
+                int n = snprintf(h->buf, sizeof(h->buf), "%s\n", v);
+                h->buf_len = (n > 0 && (size_t)n < sizeof(h->buf)) ? (size_t)n : 0;
+                *out_handle = h;
+                return 0;
+            }
+        }
         if (strcmp(path, "/sys/kernel/hostname") == 0) {
             proc_state_t *psh = (proc_state_t *)backend;
             struct lucas_state *sth = psh ? psh->st : NULL;
             int rc = alloc_handle(1, &h);
             if (rc) return rc;
+            char hnbuf[LUCAS_PERSONA_HOST_MAX + 2];
             const char *hn = (sth && sth->tier == 2) ? "prod-db-01\n" : "alpine-host\n";
+            lucas_persona_t phn;
+            if (sth && sth->cow_session &&
+                lucas_persona_session_get(sth->cow_session, &phn) && phn.host[0]) {
+                snprintf(hnbuf, sizeof(hnbuf), "%s\n", phn.host);
+                hn = hnbuf;
+            }
             size_t l = strlen(hn);
             memcpy(h->buf, hn, l);
             h->buf_len = l;

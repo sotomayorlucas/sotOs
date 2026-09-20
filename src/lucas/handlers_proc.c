@@ -370,8 +370,13 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
         copied += chunk;
     }
 
-    printf("[lucas] uname · returned Linux 6.6.30-0-lts / x86_64 (%s)\n",
-           utsname.nodename);
+    /* EL LOG DICE LO QUE SE DEVOLVIO, no lo que se devolvia antes.  Estaba
+     * escrito `6.6.30-0-lts` fijo: una sesion Debian servia 6.12.43 y le
+     * registraba al operador que habia servido Alpine.  No es un tell —el
+     * atacante no ve esta linea— es peor de otra forma: es la vista del
+     * operador contradiciendo a la caja. */
+    printf("[lucas] uname · returned Linux %s / x86_64 (%s)\n",
+           utsname.release, utsname.nodename);
     return 0;
 }
 

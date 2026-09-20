@@ -12,6 +12,7 @@
 
 #include <lucas/vfs.h>
 #include <lucas/clock.h>
+#include <lucas/distro_identity.h>  /* el kernel se DERIVA, no se transcribe */
 #include "state.h"
 #include <lucas/truth.h>
 #include <string.h>
@@ -58,9 +59,7 @@ static const char etc_os_release[] =
 static const char etc_resolv_conf[] =
     "nameserver 1.1.1.1\nnameserver 8.8.8.8\n";
 
-static const char proc_version[] =
-    "Linux version 6.6.30-0-lts (buildozer@build-3-20-x86_64) (gcc) "
-    "#1-Alpine SMP PREEMPT_DYNAMIC 2024-05-22 10:00:00\n";
+static const char proc_version[] = LUCAS_ALPINE_BANNER;
 
 static const char proc_cpuinfo[] =
     "processor\t: 0\n"
@@ -296,9 +295,29 @@ static const static_entry_t alpine_entries[] = {
      * Coherent Alpine 3.20 · linux-lts 6.6.30 · hostname alpine-host. */
     ENTRY("/sys",                "",                 LX_S_IFDIR | 0555,  LX_DT_DIR),
     ENTRY("/sys/kernel",         "",                 LX_S_IFDIR | 0555,  LX_DT_DIR),
-    ENTRY("/sys/kernel/osrelease", "6.6.30-0-lts\n",  LX_S_IFREG | 0444,  LX_DT_REG),
-    ENTRY("/sys/kernel/ostype",    "Linux\n",         LX_S_IFREG | 0444,  LX_DT_REG),
-    ENTRY("/sys/kernel/hostname",  "alpine-host\n",   LX_S_IFREG | 0444,  LX_DT_REG),
+    /* /sys/kernel · LO QUE SYSFS PUBLICA DE VERDAD, que NO es la identidad del
+     * kernel.  Aqui habia tres archivos —osrelease, ostype, hostname— que no
+     * existen en ningun Linux: la identidad vive en `/proc/sys/kernel/*`, y
+     * sysfs no la expone.  Un `ls /sys/kernel` devolvia un directorio con
+     * exactamente tres archivos imposibles y ninguno de los ~35 reales.
+     *
+     * Es el tell AL REVES —no falta un archivo, SOBRA uno que ningun kernel
+     * creo— y es el peor tipo: `cat /sys/kernel/osrelease` da ENOENT en
+     * cualquier maquina del mundo y aqui contestaba.  Los sysctl correctos ya
+     * se sirven (`/proc/sys/kernel/{osrelease,ostype,version,hostname}`), asi
+     * que esto no perdio superficie: dejo de mentir.
+     *
+     * Los valores son los de una x86_64 de verdad (medidos, no inventados);
+     * `address_bits` y `cpu_byteorder` existen desde 5.17/6.0 y `oops_count`
+     * y `warn_count` desde 6.1, asi que son coherentes con 6.6 LTS. */
+    ENTRY("/sys/kernel/address_bits",  "64\n",      LX_S_IFREG | 0444,  LX_DT_REG),
+    ENTRY("/sys/kernel/cpu_byteorder", "little\n",  LX_S_IFREG | 0444,  LX_DT_REG),
+    ENTRY("/sys/kernel/oops_count",    "0\n",       LX_S_IFREG | 0444,  LX_DT_REG),
+    ENTRY("/sys/kernel/warn_count",    "0\n",       LX_S_IFREG | 0444,  LX_DT_REG),
+    ENTRY("/sys/kernel/profiling",     "0\n",       LX_S_IFREG | 0444,  LX_DT_REG),
+    ENTRY("/sys/kernel/fscaps",        "1\n",       LX_S_IFREG | 0444,  LX_DT_REG),
+    ENTRY("/sys/kernel/mm",            "",          LX_S_IFDIR | 0555,  LX_DT_DIR),
+    ENTRY("/sys/kernel/security",      "",          LX_S_IFDIR | 0555,  LX_DT_DIR),
     /* CPU topology · cpuinfo↔/sys coherence (see canary_entries) · single CPU. */
     /* cgroup v2 · jerarquia unificada.  Coherente con /proc/self/cgroup (una
      * linea "0::<path>"), con /proc/self/mountinfo (cgroup2 montado aca con
@@ -697,10 +716,7 @@ static const char debian_shells[] =
 
 /* Debian 13 kernel identity (Linux 6.12 LTS).  uname's release/version
  * (handlers_proc.c) MUST match this /proc/version exactly. */
-static const char debian_proc_version[] =
-    "Linux version 6.12.43+deb13-amd64 (debian-kernel@lists.debian.org) "
-    "(gcc-14 (Debian 14.2.0-19) 14.2.0, GNU ld (GNU Binutils for Debian) 2.44) "
-    "#1 SMP PREEMPT_DYNAMIC Debian 6.12.43-1 (2025-08-21)\n";
+static const char debian_proc_version[] = LUCAS_DEBIAN_BANNER;
 
 /* /etc/debian_version · EXACT from debian:13-slim. */
 static const char debian_etcver[] = "13.5\n";
@@ -709,8 +725,7 @@ static const char debian_issue[] =
     "Debian GNU/Linux 13 \\n \\l\n\n";
 
 static const char debian_motd[] =
-    "Linux debian-app-01 6.12.43+deb13-amd64 #1 SMP PREEMPT_DYNAMIC "
-    "Debian 6.12.43-1 (2025-08-21) x86_64\n\n"
+    LUCAS_KERNEL_UNAME_A("debian-app-01", LUCAS_DEBIAN_KREL, LUCAS_DEBIAN_KVER) "\n"
     "The programs included with the Debian GNU/Linux system are free software;\n"
     "the exact distribution terms for each program are described in the\n"
     "individual files in /usr/share/doc/*/copyright.\n\n";
@@ -987,7 +1002,7 @@ static const char canary_shadow[] =
 
 static const char canary_hostname[] = "prod-db-01\n";
 
-/* Persona COHERENCE · the uname syscall + /sys/kernel/osrelease + the served
+/* Persona COHERENCE · the uname syscall + /proc/sys/kernel/osrelease + the served
  * /proc/version are all Alpine 3.20 / linux-lts 6.6.30 / alpine-host.  A Ubuntu
  * os-release here contradicted all of them (a fidelity tell a recon script
  * catches instantly: `uname -r`=6.6.30-0-lts but os-release=Ubuntu).  Keep the
@@ -1148,7 +1163,7 @@ static const char admin_pgpass[] =
  * cloud host is plausible (most prod is virtualized) — coherent with the DMI strings
  * below + uname 6.6.30-0-lts + hostname prod-db-01. */
 static const char canary_boot_dmesg[] =
-    "[    0.000000] Linux version 6.6.30-0-lts (buildozer@build-3-20-x86_64) (gcc (Alpine 13.2.1_git20240309) 13.2.1, GNU ld (GNU Binutils) 2.42) #1-Alpine SMP PREEMPT_DYNAMIC 2024-05-22 14:03:00\n"
+    LUCAS_KERNEL_DMESG0(LUCAS_ALPINE_BANNER)
     "[    0.000000] Command line: BOOT_IMAGE=vmlinuz-lts root=/dev/vda1 ro modules=sd-mod,usb-storage,ext4 console=ttyS0 quiet\n"
     "[    0.000000] BIOS-provided physical RAM map:\n"
     "[    0.000000] DMI: QEMU Standard PC (Q35 + ICH9, 2009), BIOS 1.16.3-debian-1.16.3-2 04/01/2014\n"
@@ -1311,7 +1326,7 @@ static const static_entry_t canary_entries[] = {
     ENTRY_BLOB("/etc/apk/keys/alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub",
                apk_key_alpine_3_20,
                LX_S_IFREG | 0644, LX_DT_REG),
-    ENTRY("/proc/version",       "Linux version 6.6.30-0-lts (buildozer@build-3-20-x86_64) (gcc (Alpine 13.2.1_git20240309) 13.2.1 20240309, GNU ld (GNU Binutils) 2.42) #1-Alpine SMP PREEMPT_DYNAMIC 2024-05-22 10:00:00\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/proc/version",       LUCAS_ALPINE_BANNER, LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/cpuinfo",       "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Xeon Gold 6248\n\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/1/cmdline",     "/sbin/init",       LX_S_IFREG | 0444, LX_DT_REG),  /* fidelity · init cmdline */
     ENTRY("/proc/meminfo",       "MemTotal:       16777216 kB\nMemFree:        14680064 kB\n", LX_S_IFREG | 0444, LX_DT_REG),
@@ -1323,9 +1338,29 @@ static const static_entry_t canary_entries[] = {
      * canary persona's sysfs identity (matches the Tier-2 uname nodename). */
     ENTRY("/sys",                "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/kernel",         "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
-    ENTRY("/sys/kernel/osrelease", "6.6.30-0-lts\n",   LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/kernel/ostype",    "Linux\n",          LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/sys/kernel/hostname",  "prod-db-01\n",     LX_S_IFREG | 0444, LX_DT_REG),
+    /* /sys/kernel · LO QUE SYSFS PUBLICA DE VERDAD, que NO es la identidad del
+     * kernel.  Aqui habia tres archivos —osrelease, ostype, hostname— que no
+     * existen en ningun Linux: la identidad vive en `/proc/sys/kernel/*`, y
+     * sysfs no la expone.  Un `ls /sys/kernel` devolvia un directorio con
+     * exactamente tres archivos imposibles y ninguno de los ~35 reales.
+     *
+     * Es el tell AL REVES —no falta un archivo, SOBRA uno que ningun kernel
+     * creo— y es el peor tipo: `cat /sys/kernel/osrelease` da ENOENT en
+     * cualquier maquina del mundo y aqui contestaba.  Los sysctl correctos ya
+     * se sirven (`/proc/sys/kernel/{osrelease,ostype,version,hostname}`), asi
+     * que esto no perdio superficie: dejo de mentir.
+     *
+     * Los valores son los de una x86_64 de verdad (medidos, no inventados);
+     * `address_bits` y `cpu_byteorder` existen desde 5.17/6.0 y `oops_count`
+     * y `warn_count` desde 6.1, asi que son coherentes con 6.6 LTS. */
+    ENTRY("/sys/kernel/address_bits",  "64\n",      LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/kernel/cpu_byteorder", "little\n",  LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/kernel/oops_count",    "0\n",       LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/kernel/warn_count",    "0\n",       LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/kernel/profiling",     "0\n",       LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/kernel/fscaps",        "1\n",       LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/kernel/mm",            "",          LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/kernel/security",      "",          LX_S_IFDIR | 0555, LX_DT_DIR),
     /* DMI · a real host exposes /sys/class/dmi/id/*; their absence is a sandbox
      * tell.  QEMU/KVM cloud-host strings (coherent with the dmesg DMI line above). */
     ENTRY("/sys/class",          "",                   LX_S_IFDIR | 0555, LX_DT_DIR),

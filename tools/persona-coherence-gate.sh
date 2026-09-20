@@ -72,6 +72,23 @@ session_a(){
     send 'echo PASSWD:; head -2 /etc/passwd' 1
     send 'echo MAPS:; head -4 /proc/self/maps 2>&1' 1
     send 'echo EXE:; readlink /proc/self/exe 2>&1' 1
+    # EL BANNER, POR LAS CUATRO PUERTAS QUE LO SIRVEN.  Se marcan con BEG/END
+    # para poder compararlos EXACTOS en el host: el chequeo de mas abajo no es
+    # "contiene 6.6.30" —eso lo pasaban tres cadenas distintas— sino que las
+    # cuatro puertas devuelvan EL MISMO dato, que es lo que pasa en un Linux.
+    send 'echo PV_BEG; cat /proc/version; echo PV_END' 1
+    send 'echo DM_BEG; dmesg 2>/dev/null | head -1; echo DM_END' 1
+    send 'echo KR_BEG; uname -r; echo KR_END' 1
+    send 'echo KV_BEG; uname -v; echo KV_END' 1
+    # LOS PATHS REALES SON /proc/sys/kernel/* · en un Linux de verdad
+    # /sys/kernel/osrelease NO EXISTE (sysfs no publica la identidad del
+    # kernel; el sysctl si).  Se sondean los dos: el real tiene que contestar,
+    # y el inventado tiene que dar ENOENT como en cualquier maquina.
+    send 'echo SR_BEG; cat /proc/sys/kernel/osrelease 2>/dev/null; echo SR_END' 1
+    send 'echo SV_BEG; cat /proc/sys/kernel/version 2>/dev/null; echo SV_END' 1
+    send 'echo SH_BEG; cat /proc/sys/kernel/hostname 2>/dev/null; echo SH_END' 1
+    send 'echo HN_BEG; hostname; echo HN_END' 1
+    send 'echo FAKE_BEG; ls /sys/kernel/ 2>&1; echo FAKE_END' 1
     send 'echo PERSONA_PROBE_END' 1
     send 'exit' 3
 }
@@ -117,6 +134,70 @@ fi
 clean | sed -n '/cat \/proc\/version/,/SHELLS:/p' | grep -qaiE '6\.6\.30|Alpine' \
     && ok "/proc/version coherent with the Alpine kernel" \
     || tell "/proc/version does not match the Alpine kernel string"
+
+# 4b · EL KERNEL CUENTA LA MISMA HISTORIA POR LAS SEIS PUERTAS
+#
+# En un Linux real `/proc/version` es el `linux_banner` que el kernel lleva
+# compilado adentro; la primera linea de `dmesg` es ese mismo banner con el
+# sello de tiempo delante, `uname -r` y `uname -v` son dos pedazos suyos, y
+# `/sys/kernel/{osrelease,version}` son esos dos pedazos otra vez.  No se
+# parecen: son EL MISMO DATO.
+#
+# Esta comprobacion existe porque el chequeo de arriba (grep '6.6.30|Alpine')
+# lo pasaban TRES cadenas distintas que habia en el arbol al mismo tiempo, y
+# `cat /proc/version; dmesg | head -1` las delataba en dos comandos.  Un portin
+# que solo mira si aparece el numero de version no mide coherencia: mide que
+# alguien escribio el numero.
+between(){ clean | sed -n "/^$1_BEG/,/^$1_END/p" | sed "1d;\$d" | grep -v "_BEG\|_END" | head -1; }
+PV="$(between PV)"; DM="$(between DM)"; KR="$(between KR)"; KV="$(between KV)"
+SR="$(between SR)"; SV="$(between SV)"
+
+if [ -z "$PV" ]; then
+    tell "/proc/version is EMPTY (a real Linux always has a banner)"
+elif [ -z "$DM" ]; then
+    echo "INFO · dmesg gave no first line in this session (skipping banner==dmesg)"
+elif [ "$PV" = "$(printf '%s' "$DM" | sed 's/^\[[^]]*\] //')" ]; then
+    ok "dmesg line 0 == /proc/version (the same linux_banner)"
+else
+    tell "dmesg line 0 and /proc/version tell DIFFERENT stories"
+    echo "       /proc/version: $PV"
+    echo "       dmesg      [0]: $DM"
+fi
+
+case "$PV" in
+    *"$KR"*) ok "uname -r is a substring of /proc/version" ;;
+    *) tell "uname -r ($KR) does NOT appear in /proc/version" ;;
+esac
+case "$PV" in
+    *"$KV"*) ok "uname -v is a substring of /proc/version" ;;
+    *) tell "uname -v ($KV) does NOT appear in /proc/version" ;;
+esac
+SH="$(between SH)"; HN="$(between HN)"
+if [ -n "$SR" ]; then
+    [ "$SR" = "$KR" ] && ok "/proc/sys/kernel/osrelease == uname -r" \
+        || tell "/proc/sys/kernel/osrelease ($SR) != uname -r ($KR)"
+else
+    tell "/proc/sys/kernel/osrelease is EMPTY (every Linux has this sysctl)"
+fi
+if [ -n "$SV" ]; then
+    [ "$SV" = "$KV" ] && ok "/proc/sys/kernel/version == uname -v" \
+        || tell "/proc/sys/kernel/version ($SV) != uname -v ($KV)"
+else
+    tell "/proc/sys/kernel/version is EMPTY (every Linux has this sysctl)"
+fi
+# `hostname` y el sysctl son el MISMO nodename · dos puertas, un dato.
+if [ -n "$SH" ] && [ -n "$HN" ]; then
+    [ "$SH" = "$HN" ] && ok "/proc/sys/kernel/hostname == hostname" \
+        || tell "/proc/sys/kernel/hostname ($SH) != hostname ($HN)"
+fi
+# sysfs NO publica la identidad del kernel · un /sys/kernel/osrelease que
+# contesta es un tell al reves: no falta un archivo, SOBRA uno que ningun
+# kernel creo nunca.
+if clean | sed -n '/^FAKE_BEG/,/^FAKE_END/p' | grep -qaE '^(osrelease|ostype|hostname)$|[[:space:]](osrelease|ostype|hostname)([[:space:]]|$)'; then
+    tell "/sys/kernel/ exposes osrelease/ostype/hostname — files NO Linux has"
+else
+    ok "/sys/kernel/ does not invent osrelease/ostype/hostname"
+fi
 
 # 5 · libc = musl, not glibc multiarch dir
 clean | sed -n '/^MUSL:/,/^GLIBC:/p' | grep -qaE 'ld-musl-x86_64' \
