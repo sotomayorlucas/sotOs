@@ -99,6 +99,14 @@
 
 #define DAVE_STATUS_DISK_FULL             0xC000007Fu
 #define DAVE_STATUS_INVALID_DEVICE_REQUEST 0xC0000010u
+/* ── UN BUFFER NULO NO ES UNA DIRECCION MALA ─────────────────────────────
+ *
+ * `NtWriteFile(…, Buffer=NULL, Length=n, …)` con `n` distinto de cero es
+ * INVALID_USER_BUFFER, no ACCESS_VIOLATION.  La diferencia importa: la
+ * segunda dice «esa direccion no se puede tocar» y manda a mirar el mapa de
+ * memoria; la primera dice «ese parametro no vale», que es donde esta el
+ * problema.  El oraculo las separa (file.c:4938). */
+#define DAVE_STATUS_INVALID_USER_BUFFER   0xC00000E8u
 #define DAVE_STATUS_OBJECT_NAME_INVALID   0xC0000033u
 #define DAVE_STATUS_OBJECT_NAME_COLLISION 0xC0000035u
 #define DAVE_STATUS_END_OF_FILE           0xC0000011u
@@ -442,6 +450,7 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
     if (usa_puntero) off = e->file_pos;
 
     uint32_t len = DAVE_ARG_U32(args[6]);
+    if (len && !args[5]) return DAVE_STATUS_INVALID_USER_BUFFER;
     if (len > DAVE_FS_MAX_BYTES) len = DAVE_FS_MAX_BYTES;
     static uint8_t tmp[DAVE_FS_MAX_BYTES];
     uint32_t got = dave_fs_read(f, off, tmp, len);
@@ -504,6 +513,7 @@ uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
     else                                        mueve = 0;
 
     uint32_t len = DAVE_ARG_U32(args[6]);
+    if (len && !args[5]) return DAVE_STATUS_INVALID_USER_BUFFER;
     if (len > DAVE_FS_MAX_BYTES) len = DAVE_FS_MAX_BYTES;
     static uint8_t tmp[DAVE_FS_MAX_BYTES];
     if (len && c->mem.read(c->mem.user, args[5], tmp, len) != 0)

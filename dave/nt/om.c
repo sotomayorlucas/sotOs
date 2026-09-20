@@ -390,6 +390,25 @@ uint32_t dave_om_create(dave_io_ctx_t *c, const uint64_t *args,
  *
  * Es UN parametro y no una segunda escalera: los doce peldaños son los mismos
  * y el unico que cambia es el octavo. */
+/* ── UN OPEN QUE FALLA DEJA EL HANDLE EN CERO ────────────────────────────
+ *
+ * NT escribe el handle de salida ANTES de nada: cero primero, el valor real
+ * al final.  Un llamador que mire el handle en vez del NTSTATUS —que es mas
+ * comun de lo que deberia— usaria lo que tenia en la variable, y el oraculo
+ * lo mide poniendo `0xdeadbeef` ahi a proposito (om.c:820).
+ *
+ * Y tiene un segundo efecto que NO es accidental: si el puntero de salida es
+ * malo, se descubre AQUI, con ACCESS_VIOLATION, antes de crear nada.  Un
+ * objeto creado y despues no entregable seria una fuga sin nombre. */
+static uint32_t om_clear_out(dave_io_ctx_t *c, uint64_t out_ptr)
+{
+    dave_handle_t z = 0;
+    if (!out_ptr) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.write(c->mem.user, out_ptr, &z, sizeof(z)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
 uint32_t dave_om_create_ex(dave_io_ctx_t *c, const uint64_t *args,
                            dave_obj_type_t type, const char *ntname,
                            int need_name, dave_nt_obj_t **out_obj)
@@ -397,8 +416,11 @@ uint32_t dave_om_create_ex(dave_io_ctx_t *c, const uint64_t *args,
     if (out_obj) *out_obj = NULL;
     if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
 
+    uint32_t st = om_clear_out(c, args[0]);   /* ver `om_clear_out` */
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
     dave_om_oa_t r;
-    uint32_t st = om_resolve(c, args[2], need_name, &r);
+    st = om_resolve(c, args[2], need_name, &r);
     if (st != DAVE_STATUS_SUCCESS) return st;
 
     dave_nt_obj_t *o = NULL;
@@ -464,8 +486,11 @@ uint32_t dave_om_open(dave_io_ctx_t *c, const uint64_t *args,
     if (out_obj) *out_obj = NULL;
     if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
 
+    uint32_t st = om_clear_out(c, args[0]);   /* ver `om_clear_out` */
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
     dave_om_oa_t r;
-    uint32_t st = om_resolve(c, args[2], 1, &r);
+    st = om_resolve(c, args[2], 1, &r);
     if (st != DAVE_STATUS_SUCCESS) return st;
 
     dave_nt_obj_t *o = NULL;

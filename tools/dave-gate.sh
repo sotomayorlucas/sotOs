@@ -906,7 +906,13 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1103}"
 # una forma de llamar que el codigo real usa todo el tiempo.  Lo que daVE no
 # modela es la E/S que NO se completa de inmediato, y eso se distingue por el
 # HANDLE, no por el parametro.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-365}"
+# 365 → 363 · un BUFFER NULO no es una direccion mala.
+#
+# `NtWriteFile(…, Buffer=NULL, Length=n, …)` con `n` distinto de cero es
+# INVALID_USER_BUFFER, no ACCESS_VIOLATION.  La segunda dice «esa direccion no
+# se puede tocar» y manda a mirar el mapa de memoria; la primera dice «ese
+# parametro no vale», que es donde esta el problema.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-363}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -1013,7 +1019,17 @@ ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2301}"
 # el enlace mismo, pero `NtCreateFile` abre lo que hay al final del camino.
 # Dos preguntas distintas sobre el mismo nombre, y por eso la diferencia vive
 # en el llamador y no en el resolvedor.
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-275}"
+# Y DE 275 A 261 · UN OPEN QUE FALLA DEJA EL HANDLE EN CERO.
+#
+# NT escribe el handle de salida ANTES de nada: cero primero, el valor real al
+# final.  Un llamador que mire el handle en vez del NTSTATUS —que es mas comun
+# de lo que deberia— usaria lo que tenia en la variable, y el oraculo lo mide
+# poniendo `0xdeadbeef` ahi a proposito (om.c:820).
+#
+# Y tiene un segundo efecto que NO es accidental: si el puntero de salida es
+# malo, se descubre AHI, antes de crear nada.  Un objeto creado y despues no
+# entregable seria una fuga sin nombre — nadie tiene el handle para cerrarlo.
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-261}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,

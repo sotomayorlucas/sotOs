@@ -913,6 +913,31 @@ int main(void)
             "con la que se comparo");
     }
 
+    grp("22 · UN OPEN QUE FALLA DEJA EL HANDLE EN CERO");
+    {
+        reset();
+        /* El oraculo pone `0xdeadbeef` en la variable a proposito (om.c:820)
+         * · un llamador que mire el handle en vez del NTSTATUS usaria eso. */
+        { uint32_t poison = 0xDEADBEEFu;
+          memcpy(gm + (HOUT - GBASE), &poison, 4); }
+        chkst(open_(mk_oa("\\BaseNamedObjects\\no-esta", 0), DAVE_OBJ_EVENT),
+              0xC0000034u, "abrir lo que no existe falla");
+        chk(hout() == 0,
+            "y el handle queda en CERO · no con lo que habia");
+
+        /* Y si el puntero de salida es malo se descubre AQUI, antes de crear
+         * nada · un objeto creado y despues no entregable seria una fuga sin
+         * nombre. */
+        { uint64_t a[4] = { (uint64_t)GBASE - 0x1000, DAVE_GENERIC_ALL,
+                            mk_oa("\\BaseNamedObjects\\x", 0), 0 };
+          chkst(dave_om_create(&C, a, DAVE_OBJ_EVENT, "NtCreateEvent", NULL),
+                0xC0000005u,
+                "con un puntero de salida malo, ACCESS_VIOLATION"); }
+        chk(dave_objs_n_created(&OS) == 0,
+            "…y NO se creo ningun objeto · fallar despues de crear deja una "
+            "fuga que nadie puede cerrar");
+    }
+
     grp("21 · LOS PSEUDO-HANDLES · no estan en la tabla y son validos igual");
     {
         reset();
