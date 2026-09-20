@@ -35,6 +35,32 @@ openSUSE, las dos ramas del mundo rpm.
 
 Para agregar otra: **docs/agregar-una-distro.md**.
 
+## Lo que falta · medido con la bateria de 68 usos reales
+
+`tools/syscall-coverage.sh <persona>...` corre binarios REALES y mide dos cosas:
+los syscalls que el userland pide y no tenemos, y —desde que el medidor mintio
+tres veces— CUANTOS comandos llego a ejecutar.  Un instrumento que no dice
+cuanto midio puede decir que todo esta bien sobre la nada.
+
+Estado: **0 ENOSYS** en las tres personas, bateria completa, en un mismo
+arranque.  Lo que falta ya no son syscalls sino USERLAND que la distro tiene y
+nosotros no:
+
+| comando | fedora | por que importa |
+|---|---|---|
+| `systemctl` | ausente | Fedora ES systemd · un Fedora Server sin systemctl es imposible |
+| `ss` | ausente | pero `ip addr` SI contesta, y son el MISMO paquete (iproute2) |
+| `curl` `openssl` `python3` | ausentes | stock en cualquier Fedora Server |
+| `top -bn1` | formato busybox | `Mem: 655360K used` · procps encabeza distinto |
+| `crontab -l` | `/var/spool/cron/crontabs` | esa ruta es de Alpine · Fedora usa `/var/spool/cron` |
+
+Los dos ultimos son peores que una ausencia: un comando que contesta con el
+formato de OTRA distro dice mas que uno que no esta.  `ip` sin `ss` es la misma
+clase de incoherencia — un paquete instalado a medias no existe.
+
+Se traen con `tools/persona-import.sh` (procedencia incluida); `systemctl` y
+`python3` son los caros por su cierre.
+
 ## Lo que falta para que las cajas sean COMPLETAS
 
 `dnf` y `rpm` de Fedora son una FACHADA, igual que `dpkg` lo es para el canario

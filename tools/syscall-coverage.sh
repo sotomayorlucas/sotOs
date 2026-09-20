@@ -39,7 +39,7 @@ rm -f "$IN" "$SLOG" /tmp/sotos-cov-trace.sock; mkfifo "$IN"; : > "$SLOG"
 # El SEGUNDO UART es lo que pone al sotshell en modo operador-serie (sin guion
 # de demo) · sin el, el arranque corre la bateria de demo y se apaga solo.
 echo "[cov] arrancando…"
-timeout 900 qemu-system-x86_64 -m 4096 -display none -vga none -enable-kvm -cpu host \
+timeout 2400 qemu-system-x86_64 -m 4096 -display none -vga none -enable-kvm -cpu host \
     -serial mon:stdio \
     -serial unix:/tmp/sotos-cov-trace.sock,server,nowait \
     -kernel build/images/kernel-x86_64-pc99 \
@@ -118,6 +118,27 @@ ulimit -a
 getent passwd root
 hostname -f
 uname -srm
+ss -tln
+netstat -tln
+lsof -p 1
+top -bn1
+ip addr
+ifconfig
+curl --version
+wget --version
+python3 --version
+openssl version
+ssh -V
+crontab -l
+last
+w
+who
+mount
+lsblk
+dmesg | tail -3
+cat /var/log/auth.log /var/log/secure
+systemctl --version
+service --status-all
 B
 }
 
@@ -141,7 +162,7 @@ for P in "${PERSONAS[@]}"; do
       sleep 3
       while IFS= read -r c; do printf '%s 2>&1 | head -6\n' "$c"; sleep 2; done < <(bateria)
       printf 'exit\n'; sleep 3
-    } | timeout 480 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
+    } | timeout 700 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
         ssh -tt -p "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
             -o PreferredAuthentications=password -o PubkeyAuthentication=no \
             -o NumberOfPasswordPrompts=3 root@127.0.0.1 > "/tmp/sotos-cov-$P.log" 2>&1
@@ -177,6 +198,31 @@ for P in "${PERSONAS[@]}"; do
     miss_total=$((miss_total + n))
 done
 
+# ── CUANTO SE MIDIO · UN INSTRUMENTO QUE NO LO DICE PUEDE DECIR QUE TODO ESTA
+# BIEN SOBRE LA NADA.
+#
+# Paso TRES VECES en este arco.  La ultima: un arreglo roto mataba la sesion al
+# segundo comando y el informe decia «0 ENOSYS · sin fallos» — cierto, y sin
+# valor, porque no se ejecuto nada.  Solo se veia en el conteo, que nadie
+# imprimia.
+#
+# Ahora el portin compara lo EJECUTADO contra lo PEDIDO y falla si no llego.
+n_bat=$(bateria | grep -cv '^$')
+echo
+echo "--- cobertura de la propia bateria ---"
+short=0
+for P in "${PERSONAS[@]}"; do
+    ran=$(LC_ALL=C tr -d '\000' < "/tmp/sotos-cov-$P.log" 2>/dev/null \
+          | sed 's/\r/\n/g;s/\x1b\[[0-9;?]*[a-zA-Z]//g' | grep -ac '#' || true)
+    if [ "$ran" -lt "$n_bat" ]; then
+        printf '%-14s MIDIO DE MENOS · %s de %s comandos · el resultado NO vale\n' \
+               "$P" "$ran" "$n_bat"
+        short=1
+    else
+        printf '%-14s %s de %s comandos\n' "$P" "$ran" "$n_bat"
+    fi
+done
+
 echo
 echo "--- lo que el atacante VIO fallar ---"
 for P in "${PERSONAS[@]}"; do
@@ -187,6 +233,10 @@ done
 
 echo
 echo "(serial: $SLOG · sesiones: /tmp/sotos-cov-<persona>.log)"
-[ "$miss_total" -eq 0 ] && { echo "=== syscall-coverage: sin ENOSYS ==="; exit 0; }
+if [ "$short" -ne 0 ]; then
+    echo "=== syscall-coverage: LA MEDICION NO VALE · alguna sesion no llego al final ==="
+    exit 1
+fi
+[ "$miss_total" -eq 0 ] && { echo "=== syscall-coverage: sin ENOSYS · bateria completa ==="; exit 0; }
 echo "=== syscall-coverage: $miss_total hueco(s) medidos ==="
 exit 1
