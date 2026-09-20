@@ -83,6 +83,22 @@ typedef struct {
     uint32_t reloc_rva,   reloc_size;
     uint32_t tls_rva,     tls_size;
     uint32_t export_rva,  export_size;
+    /* ── QUE CLASE DE PE ES · Hitos 7 y 8 ────────────────────────────────
+     *
+     * Un cargador que solo sabe decir «no es PE32+» sobre un binario de 32
+     * bits o sobre un ensamblado .NET esta tirando informacion que el
+     * analisis necesita: «no lo puedo correr» y «no lo puedo correr PORQUE
+     * ES .NET» son dos veredictos distintos, y el segundo es el unico util.
+     *
+     * `is_pe32` · PE32 de 32 bits (magic 0x10B).  Correrlo pide WoW64, y eso
+     * esta bloqueado mas abajo en la pila — ver docs/dave-oracle.md.
+     *
+     * `is_dotnet` · lleva el directorio COM (indice 14).  Su punto de entrada
+     * nativo es un trampolin de tres instrucciones; el codigo de verdad es
+     * IL y lo ejecuta el CLR.  Analizarlo como nativo mide el trampolin. */
+    int      is_pe32;
+    int      is_dotnet;
+    uint32_t clr_rva, clr_size;
 
     int               n_sections;
     dave_pe_section_t sections[DAVE_PE_MAX_SECTIONS];
@@ -97,7 +113,11 @@ typedef enum {
     DAVE_PE_E_NOT_MZ        = -2,
     DAVE_PE_E_NOT_PE        = -3,
     DAVE_PE_E_NOT_X64       = -4,  /* Machine != IMAGE_FILE_MACHINE_AMD64 */
-    DAVE_PE_E_NOT_PE32PLUS  = -5,  /* Magic != 0x20B (seria PE32 de 32 bits) */
+    DAVE_PE_E_NOT_PE32PLUS  = -5,  /* Magic != 0x20B y tampoco 0x10B */
+    /* SEPARADO de «no es PE32+» a proposito · un PE32 de 32 bits SE ENTIENDE,
+     * simplemente no se puede correr todavia.  Fundirlo con «magic
+     * desconocido» pierde la unica parte util del veredicto. */
+    DAVE_PE_E_PE32_WOW64    = -13,
     DAVE_PE_E_SECTIONS      = -6,  /* NumberOfSections absurdo o no entra */
     DAVE_PE_E_SECTION_RANGE = -7,  /* una seccion apunta fuera del archivo */
     DAVE_PE_E_ALIGN         = -8,  /* SectionAlignment/FileAlignment invalidos */

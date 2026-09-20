@@ -62,7 +62,8 @@ const char *dave_pe_strerror(int err)
         case DAVE_PE_E_NOT_MZ:        return "sin firma MZ";
         case DAVE_PE_E_NOT_PE:        return "sin firma PE\\0\\0";
         case DAVE_PE_E_NOT_X64:       return "Machine no es AMD64";
-        case DAVE_PE_E_NOT_PE32PLUS:  return "no es PE32+ (seria un PE de 32 bits)";
+        case DAVE_PE_E_NOT_PE32PLUS:  return "Magic desconocido · ni PE32 ni PE32+";
+        case DAVE_PE_E_PE32_WOW64:    return "PE32 de 32 bits · hace falta WoW64 (Hito 7)";
         case DAVE_PE_E_SECTIONS:      return "NumberOfSections invalido";
         case DAVE_PE_E_SECTION_RANGE: return "una seccion apunta fuera del archivo";
         case DAVE_PE_E_ALIGN:         return "alineacion invalida";
@@ -127,12 +128,27 @@ int dave_pe_parse(const uint8_t *buf, size_t len, dave_pe_image_t *out)
     if (!rd16(buf, len, coff + 16, &opt_size)) return DAVE_PE_E_SHORT;
     if (!rd16(buf, len, coff + 18, &characteristics)) return DAVE_PE_E_SHORT;
 
+    /* i386 SE NOMBRA APARTE.
+     *
+     * Un binario de 32 bits de Windows es Machine=0x14C, y falla aqui ANTES
+     * de que nadie mire el Magic — asi que el veredicto «PE32, hace falta
+     * WoW64» habria sido inalcanzable para un binario real si no se dijera
+     * aqui.  Las dos respuestas son ciertas; esta es la accionable.
+     *
+     * Comprobado contra un artefacto de verdad: AddInProcess32.exe del .NET
+     * Framework de este disco es Machine=0x14C, Magic=0x10B. */
+    if (machine == 0x014C) { out->is_pe32 = 1; return DAVE_PE_E_PE32_WOW64; }
     if (machine != 0x8664) return DAVE_PE_E_NOT_X64;
     if (n_sec == 0 || n_sec > DAVE_PE_MAX_SECTIONS) return DAVE_PE_E_SECTIONS;
 
     const size_t opt = coff + 20;
     uint16_t magic;
     if (!rd16(buf, len, opt, &magic)) return DAVE_PE_E_SHORT;
+    /* PE32 de 32 bits · SE ENTIENDE, no se puede correr.  Devolver el mismo
+     * error que para un magic desconocido tira la unica parte util del
+     * veredicto: «no lo puedo correr» y «es de 32 bits» son cosas distintas,
+     * y la segunda le dice al analista que le hace falta WoW64. */
+    if (magic == 0x010B) { out->is_pe32 = 1; return DAVE_PE_E_PE32_WOW64; }
     if (magic != 0x020B) return DAVE_PE_E_NOT_PE32PLUS;
 
     /* Optional header PE32+ (PE/COFF §3.4). */
@@ -177,6 +193,12 @@ int dave_pe_parse(const uint8_t *buf, size_t len, dave_pe_image_t *out)
         { &out->import_rva, &out->import_size, 1 },
         { &out->reloc_rva,  &out->reloc_size,  5 },
         { &out->tls_rva,    &out->tls_size,    9 },
+        /* El directorio COM · indice 14.  Su presencia ES la definicion de
+         * «ensamblado .NET», y saberlo cambia el veredicto entero: el punto
+         * de entrada nativo de uno de estos es un trampolin de tres
+         * instrucciones al CLR, asi que analizarlo como nativo mide el
+         * trampolin y no la muestra. */
+        { &out->clr_rva,    &out->clr_size,   14 },
     };
     for (size_t k = 0; k < sizeof(want)/sizeof(want[0]); ++k) {
         if ((uint32_t)want[k].idx >= n_dirs) continue;
@@ -184,6 +206,8 @@ int dave_pe_parse(const uint8_t *buf, size_t len, dave_pe_image_t *out)
         if (!rd32(buf, len, d, want[k].rva))     return DAVE_PE_E_SHORT;
         if (!rd32(buf, len, d + 4, want[k].size)) return DAVE_PE_E_SHORT;
     }
+
+    out->is_dotnet = (out->clr_rva != 0 && out->clr_size != 0);
 
     /* Tabla de secciones · arranca DESPUES del optional header, cuyo tamaño lo
      * declara la COFF.  No se asume 240: un optional header mas corto o mas

@@ -1070,3 +1070,71 @@ propio test y no deciden ningún resultado.
 usa, y **cualquier otra conversión se copia tal cual** en vez de adivinarse. Una
 cadena con un `%d` literal es rara y visible; una conversión adivinada produce
 texto plausible y equivocado, que es peor.
+
+---
+
+## Decimoquinta tanda · Hitos 7 y 8 · lo que se puede cerrar, y lo que está bloqueado abajo
+
+### El motivo del rechazo ES telemetría
+
+Un cargador que sólo sabe decir «no es PE32+» sobre un binario de 32 bits o
+sobre un ensamblado .NET está tirando la única parte útil del veredicto. «No lo
+puedo correr» no le dice nada a quien analiza; «es de 32 bits, hace falta
+WoW64» le dice todo.
+
+Ahora hay tres veredictos donde había uno:
+
+| entrada | antes | ahora |
+|---|---|---|
+| PE32 de 32 bits (i386) | `NOT_X64` | **`PE32_WOW64`** + `is_pe32` |
+| ARM64 u otra máquina | `NOT_X64` | `NOT_X64` |
+| PE32+ con directorio COM | `OK`, sin más | `OK` + **`is_dotnet`** |
+
+Y los tres se prueban contra **artefactos reales** del .NET Framework de este
+disco, no contra PEs armados a mano. Eso importa más de lo que parece: un PE32
+de verdad es `Machine = i386`, así que falla en la comprobación de máquina
+*antes* de que nadie mire el Magic. Un test sintético con `Machine = AMD64` y
+`Magic = PE32` probaría un camino que **ningún binario real recorre**.
+
+### Hito 7 · WoW64 · bloqueado por el sustrato, con evidencia
+
+Correr código de 32 bits necesita un segmento de código de compatibilidad
+(`CS = 0x23` en Windows) junto al de 64 (`CS = 0x33`). Este seL4 tiene **uno
+solo**:
+
+```c
+/* kernel/include/arch/x86/arch/64/mode/object/structures.h */
+#define GDT_CS_3    5      /* el único CS de usuario · de 64 bits */
+```
+
+y `seL4_UserContext` no expone CS — el kernel lo pone al volver a usuario.
+
+O sea que el Hito 7 no está esperando código de daVE: está esperando **un
+parche al kernel** (un descriptor de 32 bits en la GDT y la forma de
+seleccionarlo por hilo) más la capa entera de thunks de WoW64. El árbol ya
+parchea el kernel —`seL4_TCBFlag_linuxABI` es un añadido de sotOs, ADR-006— así
+que es alcanzable, pero es otro trabajo y no cabe escondido en éste.
+
+Lo que sí queda hecho: daVE **reconoce** un PE32, lo dice con su motivo, y la
+caja imprime dónde está el tope.
+
+### Hito 8 · .NET · reconocido, y dicho por qué no alcanza
+
+El directorio COM (índice 14) **es** la definición de ensamblado .NET.
+`InstallUtil.exe` de este disco lo tiene en RVA `0x2000`, 72 bytes — el tamaño
+exacto de `IMAGE_COR20_HEADER`.
+
+Lo que hay que entender para no medir mal: el punto de entrada **nativo** de uno
+de estos es un trampolín de tres instrucciones al CLR. daVE lo carga y lo corre
+como cualquier PE32+ — y la caja ejecuta esas tres instrucciones y para.
+Reportar eso como «la muestra no hizo nada» sería la conclusión equivocada, y
+por eso la caja ahora **lo dice**:
+
+```
+[dave] HITO 8 · ensamblado .NET (directorio COM en 0x2000, 72 bytes) ·
+       el punto de entrada nativo es un trampolin al CLR
+```
+
+Ejecutar el IL pide CoreCLR entero, que es la superficie de Win32 completa. El
+ntdll compilado de la novena tanda es el camino por el que eso deja de ser
+imposible, pero sigue siendo grande.

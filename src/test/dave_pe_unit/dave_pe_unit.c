@@ -145,6 +145,56 @@ static void test_real_pe(void)
     free(b);
 }
 
+/* ── PEs que daVE NO puede correr, y por que ────────────────────────────
+ *
+ * Son artefactos REALES del .NET Framework de este disco, no PEs armados a
+ * mano.  Importa: un PE32 de verdad es Machine=i386, asi que falla en la
+ * comprobacion de maquina ANTES de que nadie mire el Magic — y un test
+ * sintetico con Machine=AMD64 y Magic=PE32 probaria un camino que ningun
+ * binario real recorre.
+ */
+static void test_clases_de_pe(void)
+{
+    grp("4b · un PE32 de 32 bits · se ENTIENDE, no se puede correr");
+    size_t len = 0;
+    uint8_t *b = slurp("src/test/dave-pe/fixtures/pe32.exe", &len);
+    if (!b) { chk(0, "falta el fixture pe32.exe"); return; }
+    dave_pe_image_t img;
+    memset(&img, 0, sizeof(img));
+    int rc = dave_pe_parse(b, len, &img);
+    chk(rc == DAVE_PE_E_PE32_WOW64,
+        "el veredicto es «hace falta WoW64», no un NOT_X64 generico · «no lo "
+        "puedo correr» no le dice nada a quien analiza y «es de 32 bits» le "
+        "dice todo");
+    chk(img.is_pe32, "y queda marcado");
+    free(b);
+
+    grp("4c · un ensamblado .NET · se carga, y se DICE que es .NET");
+    b = slurp("src/test/dave-pe/fixtures/dotnet64.exe", &len);
+    if (!b) { chk(0, "falta el fixture dotnet64.exe"); return; }
+    memset(&img, 0, sizeof(img));
+    rc = dave_pe_parse(b, len, &img);
+    chk(rc == DAVE_PE_OK, "parsea · es PE32+ AMD64 como cualquier otro");
+    chk(img.is_dotnet,
+        "y lleva el directorio COM · su punto de entrada nativo es un "
+        "trampolin al CLR, asi que analizarlo como nativo mide el trampolin");
+    /* El valor sale del archivo, no del parser · leido con python sobre el
+     * propio InstallUtil.exe: directorio 14 en RVA 0x2000, 72 bytes. */
+    chk(img.clr_rva == 0x2000, "directorio COM en RVA 0x2000");
+    chk(img.clr_size == 72,    "y 72 bytes · el tamaño de IMAGE_COR20_HEADER");
+
+    /* Y uno nativo NO lo lleva · sin este contraste, `is_dotnet` podria estar
+     * siempre en 1 y las dos aserciones de arriba pasarian igual. */
+    free(b);
+    b = slurp("src/test/sotOs-wine/hello.exe", &len);
+    if (b) {
+        memset(&img, 0, sizeof(img));
+        if (dave_pe_parse(b, len, &img) == DAVE_PE_OK)
+            chk(!img.is_dotnet, "y un PE nativo NO lo lleva");
+        free(b);
+    }
+}
+
 /* ── mitad 2 · entradas hostiles ───────────────────────────────────────── */
 
 /* Un PE32+ minimo y VALIDO, para despues corromperlo campo por campo.
@@ -203,11 +253,30 @@ static void test_hostile(void)
     build_min_pe(b); put32(b, HDR_OFF, 0x11111111);
     chk(dave_pe_parse(b, sizeof(b), &img) == DAVE_PE_E_NOT_PE, "sin PE\\0\\0 → NOT_PE");
 
+    /* i386 ya NO es NOT_X64 · es el veredicto de WoW64, que es la respuesta
+     * accionable.  Ver el grupo 4b, que lo prueba sobre un binario REAL. */
     build_min_pe(b); put16(b, HDR_OFF + 4, 0x014C);   /* i386 */
-    chk(dave_pe_parse(b, sizeof(b), &img) == DAVE_PE_E_NOT_X64, "i386 → NOT_X64");
+    chk(dave_pe_parse(b, sizeof(b), &img) == DAVE_PE_E_PE32_WOW64,
+        "i386 → PE32_WOW64 · las dos respuestas son ciertas y esta es la util");
+    build_min_pe(b); put16(b, HDR_OFF + 4, 0xAA64);   /* ARM64 */
+    chk(dave_pe_parse(b, sizeof(b), &img) == DAVE_PE_E_NOT_X64,
+        "y otra maquina sigue siendo NOT_X64 · son dos veredictos");
 
+    /* UN PE32 SE ENTIENDE, no se puede correr · y eso son dos cosas.
+     *
+     * Esta asercion decia `NOT_PE32PLUS`, que es lo mismo que daVE contesta
+     * para un magic que no reconoce.  Fundirlos tira la unica parte util del
+     * veredicto: «no lo puedo correr» no le dice nada a quien analiza, y «es
+     * de 32 bits, hace falta WoW64» le dice todo. */
     build_min_pe(b); put16(b, OPT_OFF, 0x010B);       /* PE32 */
-    chk(dave_pe_parse(b, sizeof(b), &img) == DAVE_PE_E_NOT_PE32PLUS, "PE32 → NOT_PE32PLUS");
+    memset(&img, 0, sizeof(img));
+    chk(dave_pe_parse(b, sizeof(b), &img) == DAVE_PE_E_PE32_WOW64,
+        "PE32 → PE32_WOW64 · el motivo del rechazo ES telemetria");
+    chk(img.is_pe32, "y queda marcado como de 32 bits");
+
+    build_min_pe(b); put16(b, OPT_OFF, 0x0999);       /* magic inventado */
+    chk(dave_pe_parse(b, sizeof(b), &img) == DAVE_PE_E_NOT_PE32PLUS,
+        "y un magic desconocido sigue siendo NOT_PE32PLUS · son dos veredictos");
 
     build_min_pe(b); put16(b, HDR_OFF + 6, 0xFFFF);
     chk(dave_pe_parse(b, sizeof(b), &img) == DAVE_PE_E_SECTIONS, "0xFFFF secciones → SECTIONS");
@@ -593,6 +662,7 @@ int main(void)
 {
     printf("dave_pe_unit\n");
     test_real_pe();
+    test_clases_de_pe();
     test_hostile();
     test_layout();
     test_synthetic_overcopy();
