@@ -380,6 +380,107 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
     return 0;
 }
 
+/* ── syslog(2) · EL BUFER DEL KERNEL, QUE ES LO QUE LEE `dmesg` ──────────────
+ *
+ * `dmesg` es de los tres primeros comandos que alguien escribe al entrar en una
+ * maquina que no conoce.  Aqui devolvia NADA —el syscall no existia y busybox
+ * se comia el error en silencio— mientras `/var/log/dmesg` tenia el log de
+ * arranque entero.  Un `dmesg` vacio en una maquina que lleva dias arriba no es
+ * raro: es imposible.  Lo delata una tecla.
+ *
+ * La linea 0 del bufer es el `linux_banner`, el mismo que sirve
+ * `/proc/version`, armado desde la persona de ESTA sesion.  El cuerpo sale del
+ * mismo array que sirve `/var/log/dmesg`, asi que el archivo y el syscall no
+ * pueden contar historias distintas.
+ *
+ * Las acciones son las de klogctl(2).  busybox dmesg pide SIZE_BUFFER (10) y
+ * despues READ_ALL (3); util-linux pide READ_ALL directo.  Las de escritura
+ * (CLEAR, CONSOLE_*) contestan 0 —exito sin efecto— porque el bufer aqui es de
+ * solo lectura y un EPERM donde root no lo espera tambien es un tell.
+ * Cualquier otra accion da -EINVAL, como Linux. */
+extern const char *lucas_boot_log_body(void);
+
+enum {                      /* linux/kernel.h · SYSLOG_ACTION_* */
+    LX_SYSLOG_CLOSE = 0, LX_SYSLOG_OPEN = 1, LX_SYSLOG_READ = 2,
+    LX_SYSLOG_READ_ALL = 3, LX_SYSLOG_READ_CLEAR = 4, LX_SYSLOG_CLEAR = 5,
+    LX_SYSLOG_CONSOLE_OFF = 6, LX_SYSLOG_CONSOLE_ON = 7,
+    LX_SYSLOG_CONSOLE_LEVEL = 8, LX_SYSLOG_SIZE_UNREAD = 9,
+    LX_SYSLOG_SIZE_BUFFER = 10,
+};
+
+/* Arma el bufer completo (banner de la sesion + cuerpo) en `out`.  Devuelve el
+ * largo, o 0 si no entra — media verdad seria peor: un dmesg truncado a la
+ * mitad de una linea se nota mas que uno vacio. */
+static int lucas_boot_log_render(lucas_state_t *st, char *out, size_t cap)
+{
+    lucas_persona_t p;
+    if (!(st && st->cow_session && lucas_persona_session_get(st->cow_session, &p)))
+        lucas_persona_default(&p);
+
+    char banner[LUCAS_PERSONA_BANNER_MAX];
+    int bn = lucas_persona_banner(&p, banner, (int)sizeof banner);
+    if (bn <= 0) return 0;
+
+    const char *pre  = "[    0.000000] ";
+    const char *body = lucas_boot_log_body();
+    size_t lpre = strlen(pre), lbody = strlen(body);
+    if (lpre + (size_t)bn + lbody >= cap) return 0;
+
+    memcpy(out, pre, lpre);
+    memcpy(out + lpre, banner, (size_t)bn);
+    memcpy(out + lpre + bn, body, lbody);
+    out[lpre + bn + lbody] = 0;
+    return (int)(lpre + bn + lbody);
+}
+
+int64_t lucas_sys_syslog(lucas_state_t *st, uint64_t type, uint64_t buf_vaddr,
+                         uint64_t len, uint64_t a3, uint64_t a4, uint64_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+
+    char log[LUCAS_PERSONA_BANNER_MAX + 2048];
+    int total = lucas_boot_log_render(st, log, sizeof log);
+
+    switch ((int)type) {
+    case LX_SYSLOG_CLOSE:
+    case LX_SYSLOG_OPEN:
+    case LX_SYSLOG_CLEAR:
+    case LX_SYSLOG_CONSOLE_OFF:
+    case LX_SYSLOG_CONSOLE_ON:
+    case LX_SYSLOG_CONSOLE_LEVEL:
+        return 0;
+
+    /* SIZE_UNREAD es lo que queda SIN LEER.  Un box que lleva dias arriba no
+     * tiene mensajes nuevos esperando, asi que 0 es la respuesta honesta (y la
+     * que da cualquier maquina tranquila). */
+    case LX_SYSLOG_SIZE_UNREAD:
+        return 0;
+
+    case LX_SYSLOG_SIZE_BUFFER:
+        /* El tamaño del anillo, no el de lo que hay dentro · CONFIG_LOG_BUF_SHIFT
+         * por omision en x86_64 es 17 → 128 KiB, que es lo que reporta Alpine y
+         * Debian.  busybox usa esto para dimensionar su malloc. */
+        return 1 << 17;
+
+    case LX_SYSLOG_READ:
+    case LX_SYSLOG_READ_ALL:
+    case LX_SYSLOG_READ_CLEAR: {
+        if (total <= 0) return -(int64_t)LX_EIO;
+        if ((int64_t)len < 0) return -(int64_t)LX_EINVAL;
+        if (!buf_vaddr) return -(int64_t)LX_EINVAL;
+        size_t n = (len < (uint64_t)total) ? (size_t)len : (size_t)total;
+        /* READ_ALL devuelve el FINAL del anillo cuando no entra todo, que es lo
+         * que hace el kernel: lo viejo se pierde primero. */
+        const char *src = log + ((int)type == LX_SYSLOG_READ_ALL ? total - (int)n : 0);
+        if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, src, n) != 0)
+            return -(int64_t)LX_EFAULT;
+        return (int64_t)n;
+    }
+    default:
+        return -(int64_t)LX_EINVAL;
+    }
+}
+
 /* OBSD-ζ PID-DISPLAY-RANDOM · getpid/gettid return a per-sotbox random
  * uint32_t (anti-fingerprinting); internal LUCAS state still indexes by
  * the sequential synthetic_pid. */
@@ -1946,7 +2047,7 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
      * al que llama "te equivocaste de argumentos" cuando lo que pasa es que
      * pidio mas espacio del que hay.  (gVisor: MMapTest.MprotectHugeLength.)
      *
-     * Linux: `if (start & ~PAGE_MASK) return -EINVAL; len = PAGE_ALIGN(len);
+     * Linux: `if (start & ~PAGE_MASK) return -(int64_t)LX_EINVAL; len = PAGE_ALIGN(len);
      *         end = start + len; if (end <= start) return -ENOMEM;` */
     if (addr & 0xFFFUL)            return -(int64_t)LX_EINVAL;
     if (len == 0)                  return 0;  /* glibc-compatible no-op */

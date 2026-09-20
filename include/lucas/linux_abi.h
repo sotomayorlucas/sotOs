@@ -41,6 +41,7 @@ struct lx_utsname {
 #define LX_EINVAL        22
 #define LX_EINTR          4   /* interrumpida · nanosleep con resto pendiente */
 #define LX_EFAULT        14
+#define LX_EIO            5   /* i/o error · syslog(2) sin bufer que servir */
 #define LX_ENOMEM        12
 /* Linux-ABI tiers · realistic errno set so unimplemented/contained syscalls
  * fail like a real (locked-down / read-only) kernel — never ENOSYS, which is

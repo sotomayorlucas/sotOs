@@ -1176,6 +1176,19 @@ static const char canary_boot_dmesg[] =
     "[    1.340000] IPv6: ADDRCONF(NETDEV_CHANGE): eth0: link becomes ready\n"
     "[    2.118000] EXT4-fs (vda1): re-mounted. Quota mode: none.\n";
 
+/* EL CUERPO DEL LOG DE ARRANQUE, SIN LA LINEA 0 · para syslog(2), que le pone
+ * delante la linea 0 armada con el banner de SU persona.
+ *
+ * Se devuelve como un puntero DENTRO del mismo array y no como una segunda
+ * copia a proposito: `/var/log/dmesg` y `dmesg` son la misma cosa vista por
+ * dos puertas —el archivo y el syscall— y dos arrays serian dos registros del
+ * mismo hecho, que es como el banner llego a tener tres versiones. */
+const char *lucas_boot_log_body(void)
+{
+    const char *nl = strchr(canary_boot_dmesg, '\n');
+    return nl ? nl + 1 : canary_boot_dmesg;
+}
+
 /* truncated prod_customers dump · resolves the exfil trail the canary history
  * + crontab reference (pg_dump > /var/backups/prod_customers_*.sql.gz) so the
  * referenced backup actually exists for the attacker to find/exfil. */

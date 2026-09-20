@@ -51,6 +51,7 @@ int64_t lucas_sys_set_tid_address (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_prlimit64       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getrlimit       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_sysinfo         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_syslog          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_setitimer       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getitimer       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_capget          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -424,6 +425,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_getitimer:        return lucas_sys_getitimer;
         case LX_SYS_getrlimit:        return lucas_sys_getrlimit;
         case LX_SYS_sysinfo:          return lucas_sys_sysinfo;
+        case LX_SYS_syslog:           return lucas_sys_syslog;
         case LX_SYS_mmap:             return lucas_sys_mmap;
         case LX_SYS_brk:          return lucas_sys_brk;
         case LX_SYS_sched_yield:  return lucas_sys_sched_yield;
