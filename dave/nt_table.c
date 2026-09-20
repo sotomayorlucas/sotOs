@@ -234,6 +234,16 @@ static dave_nt_entry_t g_tbl[] = {
      * Todas son syscalls REALES del build 26100 · comprobadas. */
     E("NtCreateDirectoryObject",   3, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtOpenDirectoryObject",     3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    /* La ENUMERACION del directorio · es como un programa descubre que hay
+     * en el espacio de nombres sin saber los nombres de antemano, y por eso
+     * lleva gancho de HANDLES: una muestra que enumera \\BaseNamedObjects
+     * esta buscando a los demas. */
+    E("NtQueryDirectoryObject",    7, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
+    /* Las DOS mitades del bit OBJ_PERMANENT · un objeto permanente sobrevive
+     * al cierre de su ultimo handle.  Es como se deja algo en el espacio de
+     * nombres para el que venga despues, y por eso lleva gancho de HANDLES. */
+    E("NtMakePermanentObject",     1, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
+    E("NtMakeTemporaryObject",     1, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
     E("NtCreateSymbolicLinkObject",4, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtOpenSymbolicLinkObject",  3, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtQuerySymbolicLinkObject", 3, DAVE_NT_STUB, DAVE_HOOK_NONE),

@@ -239,6 +239,7 @@ set(DAVE_SOURCES
     ${CMAKE_SOURCE_DIR}/dave/nt/frame.c
     ${CMAKE_SOURCE_DIR}/dave/nt/proc.c
     ${CMAKE_SOURCE_DIR}/dave/nt/object.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/om.c
     ${CMAKE_SOURCE_DIR}/dave/nt/sync.c
     ${CMAKE_SOURCE_DIR}/dave/nt/vmem.c
     ${CMAKE_SOURCE_DIR}/dave/vm/vad.c

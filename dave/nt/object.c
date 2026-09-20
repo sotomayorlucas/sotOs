@@ -5,11 +5,102 @@
 #include "../nt_table.h"
 #include <string.h>
 
+/* FNV-1a de 32 bits · UNA definicion, declarada en object.h.  El hash no es
+ * seguridad: es lo que hace que un nombre truncado siga siendo el suyo. */
+uint32_t dave_objs_name_hash(const char *p, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; ++i) { h ^= (uint8_t)p[i]; h *= 16777619u; }
+    return h;
+}
+
+/* El espacio de nombres que NT tiene ANTES de que corra nada.
+ *
+ * No es decorado.  `get_base_dir()` de om.c abre
+ * \BaseNamedObjects\Session\<id> y falla la corrida entera si no esta; el
+ * enlace \BaseNamedObjects\Local es lo que kernel32 sigue para todo objeto
+ * con nombre sin prefijo.  Sembrarlos aqui —en el sitio donde nace el
+ * almacen— es lo que impide que cada llamada tenga su propia idea de que
+ * directorios existen, que es el defecto de siempre.
+ *
+ * Son PERMANENTES: el primer NtClose del test no puede borrar el namespace. */
+static const struct { const char *name; const char *target; } dave_om_seed[] = {
+    { "\\",                             NULL },
+    { "\\BaseNamedObjects",             NULL },
+    { "\\BaseNamedObjects\\Session",    NULL },
+    { "\\BaseNamedObjects\\Session\\#", NULL },
+    { "\\Sessions",                     NULL },
+    { "\\Sessions\\#",                  NULL },
+    { "\\Sessions\\#\\BaseNamedObjects", NULL },
+    { "\\Sessions\\#\\DosDevices",      NULL },
+    { "\\Device",                       NULL },
+    { "\\GLOBAL??",                     NULL },
+    { "\\KernelObjects",                NULL },
+    { "\\RPC Control",                  NULL },
+    /* Los enlaces · `Local` y `Global` apuntan al directorio de la sesion,
+     * que es exactamente lo que hacen en una maquina de verdad. */
+    { "\\BaseNamedObjects\\Local",      "\\Sessions\\#\\BaseNamedObjects" },
+    { "\\BaseNamedObjects\\Global",     "\\BaseNamedObjects" },
+    { "\\DosDevices",                   "\\??" },
+    { "\\??",                           "\\GLOBAL??" },
+    /* GLOBALROOT · un enlace al DIRECTORIO RAIZ, o sea con destino VACIO.
+     *
+     * No es una curiosidad: es como se escapa del espacio de nombres de la
+     * sesion, y `\??\GLOBALROOT\??\GLOBALROOT\…` anidado es lo que el
+     * oraculo usa para comprobar que los enlaces se siguen EN MEDIO de una
+     * ruta y no solo al final.  Sin el, om.c abre un symlink que no existe,
+     * deja `len` en 0xdeadbeef y lee `buffer[0x6f56df77]` — que es el fault
+     * que mataba la corrida entera a mitad. */
+    { "\\GLOBAL??\\GLOBALROOT",         "" },
+};
+
+/* `#` en un nombre sembrado es EL NUMERO DE SESION · sale de DAVE_SESSION_ID,
+ * que es el mismo que el PEB le dice al programa.  Escribir el digito a mano
+ * en la tabla seria un segundo registro del mismo hecho, y ya se pago una vez:
+ * el namespace decia 1 y el PEB decia 0. */
+static void seed_expand(char *out, size_t cap, const char *in)
+{
+    size_t o = 0;
+    for (size_t i = 0; in[i] && o + 1 < cap; ++i) {
+        if (in[i] != '#') { out[o++] = in[i]; continue; }
+        unsigned v = DAVE_SESSION_ID;
+        char d[12]; int nd = 0;
+        do { d[nd++] = (char)('0' + (v % 10)); v /= 10; } while (v && nd < 12);
+        while (nd-- && o + 1 < cap) out[o++] = d[nd];
+    }
+    out[o] = 0;
+}
+
 void dave_objs_init(dave_nt_objstore_t *s)
 {
     if (!s) return;
     memset(s, 0, sizeof(*s));
     s->next_obj_id = 1;    /* 0 queda reservado para "ningun objeto" */
+
+    for (size_t i = 0; i < sizeof(dave_om_seed)/sizeof(dave_om_seed[0]); ++i) {
+        char n[DAVE_NT_OBJ_NAME_MAX], tb[DAVE_NT_OBJ_NAME_MAX];
+        seed_expand(n, sizeof(n), dave_om_seed[i].name);
+        const char *t = dave_om_seed[i].target;
+        if (t) { seed_expand(tb, sizeof(tb), t); t = tb; }
+        /* El destino VACIO es la raiz, y es un enlace valido · `t != NULL` es
+         * lo que decide el tipo, no `t[0]`.  Mirarlo al reves convertiria
+         * GLOBALROOT en un directorio. */
+        dave_nt_obj_t *o = dave_objs_create(s, t ? DAVE_OBJ_SYMLINK
+                                                 : DAVE_OBJ_DIRECTORY, n, NULL);
+        if (!o) break;
+        o->permanent = 1;
+        /* refs = 0 · nadie lo tiene abierto.  Es `permanent` y no una
+         * referencia falsa lo que lo mantiene vivo: una referencia que nadie
+         * puede soltar seria una fuga con otro nombre. */
+        o->refs = 0;
+        if (t) {
+            size_t k = strlen(t);
+            if (k >= DAVE_NT_OBJ_NAME_MAX) k = DAVE_NT_OBJ_NAME_MAX - 1;
+            memcpy(o->sym_target, t, k); o->sym_target[k] = 0;
+            o->sym_set = 1;   /* destino VACIO sigue siendo un destino */
+        }
+        s->n_seed++;
+    }
 }
 
 /* El obj_id lleva la ranura Y la generacion, por la misma razon que el handle:
@@ -20,24 +111,65 @@ static uint64_t pack_id(int slot, uint32_t gen)
 static int id_slot(uint64_t id)  { return (int)((id & 0xFFFFFFFFu)) - 1; }
 static uint32_t id_gen(uint64_t id) { return (uint32_t)(id >> 32); }
 
-static int name_eq(const dave_nt_obj_t *o, const char *name)
+/* La igualdad de nombres exige LOS TRES: prefijo, largo entero y hash.
+ *
+ * Con solo el prefijo, dos nombres de 32000 caracteres que difieren al final
+ * serian el mismo objeto.  Con solo el hash, una colision los fundiria.  Los
+ * tres juntos no dan garantia absoluta —nada que trunque la da— pero el modo
+ * de fallo pasa de «seguro con nombres largos» a «una colision de FNV de 32
+ * bits entre dos nombres del mismo largo». */
+static int name_eq_long(const dave_nt_obj_t *o, const char *name,
+                        uint32_t full_len, uint32_t hash)
 {
     if (!name || !name[0]) return 0;      /* anonimo no colisiona con nada */
-    return o->name[0] && strncmp(o->name, name, DAVE_NT_OBJ_NAME_MAX) == 0;
+    if (!o->name[0]) return 0;
+    if (o->name_len != full_len || o->name_hash != hash) return 0;
+    return strncmp(o->name, name, DAVE_NT_OBJ_NAME_MAX) == 0;
+}
+
+dave_nt_obj_t *dave_objs_open_long(dave_nt_objstore_t *s, dave_obj_type_t type,
+                                   const char *name, uint32_t full_len,
+                                   uint32_t hash)
+{
+    if (!s || !name || !name[0]) return NULL;
+    for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i)
+        if (s->o[i].in_use && s->o[i].type == type
+            && name_eq_long(&s->o[i], name, full_len, hash))
+            return &s->o[i];
+    return NULL;
+}
+
+dave_nt_obj_t *dave_objs_open_any(dave_nt_objstore_t *s, const char *name,
+                                  uint32_t full_len, uint32_t hash)
+{
+    if (!s || !name || !name[0]) return NULL;
+    for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i)
+        if (s->o[i].in_use && name_eq_long(&s->o[i], name, full_len, hash))
+            return &s->o[i];
+    return NULL;
 }
 
 dave_nt_obj_t *dave_objs_open(dave_nt_objstore_t *s, dave_obj_type_t type,
                               const char *name)
 {
-    if (!s || !name || !name[0]) return NULL;
-    for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i)
-        if (s->o[i].in_use && s->o[i].type == type && name_eq(&s->o[i], name))
-            return &s->o[i];
-    return NULL;
+    if (!name) return NULL;
+    size_t n = strlen(name);
+    return dave_objs_open_long(s, type, name, (uint32_t)n,
+                               dave_objs_name_hash(name, n));
 }
 
 dave_nt_obj_t *dave_objs_create(dave_nt_objstore_t *s, dave_obj_type_t type,
                                 const char *name, int *existed)
+{
+    size_t n = name ? strlen(name) : 0;
+    return dave_objs_create_long(s, type, name, (uint32_t)n,
+                                 dave_objs_name_hash(name ? name : "", n),
+                                 existed);
+}
+
+dave_nt_obj_t *dave_objs_create_long(dave_nt_objstore_t *s, dave_obj_type_t type,
+                                     const char *name, uint32_t full_len,
+                                     uint32_t hash, int *existed)
 {
     if (existed) *existed = 0;
     if (!s) return NULL;
@@ -47,7 +179,7 @@ dave_nt_obj_t *dave_objs_create(dave_nt_objstore_t *s, dave_obj_type_t type,
      * otra copia suya corriendo, y si daVE creara dos objetos distintos la
      * muestra se duplicaria — y el analisis veria un comportamiento que en una
      * maquina real no ocurre. */
-    dave_nt_obj_t *have = dave_objs_open(s, type, name);
+    dave_nt_obj_t *have = dave_objs_open_long(s, type, name, full_len, hash);
     if (have) { if (existed) *existed = 1; have->refs++; return have; }
 
     for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
@@ -64,8 +196,14 @@ dave_nt_obj_t *dave_objs_create(dave_nt_objstore_t *s, dave_obj_type_t type,
             if (n >= DAVE_NT_OBJ_NAME_MAX) n = DAVE_NT_OBJ_NAME_MAX - 1;
             memcpy(s->o[i].name, name, n);
             s->o[i].name[n] = 0;
+            s->o[i].name_len  = full_len;
+            s->o[i].name_hash = hash;
         }
         s->n_live++;
+        if ((unsigned)type < 32) {
+            s->n_type[type]++;
+            if (s->n_type[type] > s->hw_type[type]) s->hw_type[type] = s->n_type[type];
+        }
         return &s->o[i];
     }
     /* Se CUENTA el agotamiento · un recurso que se acaba en silencio se
@@ -82,6 +220,11 @@ void dave_objs_release(dave_nt_objstore_t *s, uint64_t obj_id)
 {
     dave_nt_obj_t *o = dave_objs_by_id(s, obj_id);
     if (!o) return;
+    /* PERMANENTE · \BaseNamedObjects no desaparece porque alguien cierre su
+     * handle.  Sin esto, el primer NtClose del oraculo borraba el espacio de
+     * nombres y todo lo que venia despues fallaba por una razon que no era
+     * la suya. */
+    if (o->permanent) { if (o->refs) o->refs--; return; }
     if (o->refs > 1) { o->refs--; return; }
     dave_objs_destroy(s, obj_id);
 }
@@ -102,9 +245,12 @@ void dave_objs_destroy(dave_nt_objstore_t *s, uint64_t obj_id)
     if (!o) return;
     /* Se cera ENTERO · una ranura libre no puede llevar el nombre ni la cuenta
      * del objeto anterior, o el proximo `open` por nombre encontraria un
-     * fantasma. */
+     * fantasma.  El TIPO se lee ANTES del memset, que si no la cuenta por
+     * tipo se decrementa sobre el indice 0. */
+    dave_obj_type_t t = o->type;
     memset(o, 0, sizeof(*o));
     if (s->n_live) s->n_live--;
+    if ((unsigned)t < 32 && s->n_type[t]) s->n_type[t]--;
 }
 
 int dave_obj_signaled_for(const dave_nt_obj_t *o, uint64_t tid)
@@ -291,7 +437,11 @@ int dave_objs_abandon_by_tid(dave_nt_objstore_t *s, uint64_t tid)
 #define DAVE_OBJQ_NAME 1u
 #define DAVE_OBJQ_TYPE 2u
 
-static const char *dave_obj_type_name(dave_obj_type_t t)
+/* Exportada (object.h) · la usan NtQueryObject y NtQueryDirectoryObject.
+ * Una segunda tabla de nombres se separaria de esta, y el sintoma seria que
+ * un objeto se llama "Mutant" cuando se pregunta por su handle y otra cosa
+ * cuando se enumera el directorio que lo contiene. */
+const char *dave_obj_type_name(dave_obj_type_t t)
 {
     /* Los nombres son los que NT usa · un programa que compara con "Event"
      * tiene que ver "Event".  La tabla esta aqui, en un solo sitio. */
@@ -305,8 +455,100 @@ static const char *dave_obj_type_name(dave_obj_type_t t)
     case DAVE_OBJ_PROCESS:   return "Process";
     case DAVE_OBJ_THREAD:    return "Thread";
     case DAVE_OBJ_TOKEN:     return "Token";
+    case DAVE_OBJ_DIRECTORY: return "Directory";
+    case DAVE_OBJ_SYMLINK:   return "SymbolicLink";
+    case DAVE_OBJ_JOB:       return "Job";
+    case DAVE_OBJ_COMPLETION:return "IoCompletion";
+    case DAVE_OBJ_KEYEDEVENT:return "KeyedEvent";
+    case DAVE_OBJ_TIMER:     return "Timer";
+    case DAVE_OBJ_DEBUG:     return "DebugObject";
+    case DAVE_OBJ_APC_RESERVE: return "UserApcReserve";
+    case DAVE_OBJ_IOC_RESERVE: return "IoCompletionReserve";
     default:                 return "Unknown";
     }
+}
+
+/* ── ObjectTypeInformation ────────────────────────────────────────────────
+ *
+ * NO es «el nombre del tipo en una UNICODE_STRING».  Eso devolvia daVE, y el
+ * oraculo lee la estructura ENTERA: el mapeo generico, la mascara de accesos
+ * validos, y las cuentas de objetos.  Con solo la cadena, `type->TypeName`
+ * caia sobre los primeros 16 bytes —que son la UNICODE_STRING correcta— pero
+ * todo lo demas era basura, y `add_object_type` (om.c:1583) comparaba el
+ * mapeo generico de un tipo contra el del anterior y fallaba en cada uno.
+ *
+ * EL MAPEO GENERICO SALE DE `dave_ht_expand_generic`, no de una tabla propia.
+ * Es la MISMA funcion que la tabla de handles usa para expandir GENERIC_ALL
+ * al abrir.  Si fueran dos, esta llamada diria que GENERIC_WRITE da un
+ * derecho que el handle luego no tiene — y el programa creeria tener permiso
+ * para algo que le van a negar.  El oraculo lo comprueba de rebote: exige que
+ * el mismo tipo devuelva el mismo mapeo en todas las llamadas.
+ *
+ * Layout verificado contra winternl.h:2598 · x64, 0x68 bytes. */
+#define DAVE_OTI_SIZE 0x68u
+
+static uint32_t query_type_info(dave_io_ctx_t *c, const dave_handle_entry_t *e,
+                                const uint64_t *args)
+{
+    uint64_t buf = args[2], blen = args[3], rlp = args[4];
+    const char *tn = dave_obj_type_name(e->type);
+    size_t n = strlen(tn);
+    uint32_t need = (uint32_t)(DAVE_OTI_SIZE + (n + 1) * 2);
+
+    if (rlp) {
+        uint32_t r = need;
+        if (c->mem.write(c->mem.user, rlp, &r, 4) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    if (blen < need) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    if (!buf) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint8_t b[DAVE_OTI_SIZE];
+    memset(b, 0, sizeof(b));
+    /* TypeName · el texto va DETRAS de la estructura, en el mismo buffer. */
+    uint16_t len = (uint16_t)(n * 2), maxl = (uint16_t)(n * 2 + 2);
+    uint64_t strat = buf + DAVE_OTI_SIZE;
+    memcpy(b + 0, &len, 2); memcpy(b + 2, &maxl, 2);
+    memcpy(b + 8, &strat, 8);
+
+    uint32_t live = 0, hw = 0;
+    if (c->objs && (unsigned)e->type < 32) {
+        live = c->objs->n_type[e->type];
+        hw   = c->objs->hw_type[e->type];
+    }
+    /* Cuantos HANDLES nombran objetos de este tipo · se cuenta, no se
+     * inventa: es el numero que un programa usa para ver si alguien mas tiene
+     * abierto lo mismo que el. */
+    uint32_t nh = 0;
+    for (int i = 0; i < DAVE_HANDLE_MAX; ++i)
+        if (c->ht->e[i].in_use && c->ht->e[i].type == e->type) nh++;
+
+    memcpy(b + 0x10, &live, 4);   /* TotalNumberOfObjects */
+    memcpy(b + 0x14, &nh,   4);   /* TotalNumberOfHandles */
+    memcpy(b + 0x28, &hw,   4);   /* HighWaterNumberOfObjects · el PICO REAL */
+    memcpy(b + 0x2C, &nh,   4);   /* HighWater de handles · sin pico propio */
+
+    uint32_t gr = dave_ht_expand_generic(e->type, DAVE_GENERIC_READ);
+    uint32_t gw = dave_ht_expand_generic(e->type, DAVE_GENERIC_WRITE);
+    uint32_t gx = dave_ht_expand_generic(e->type, DAVE_GENERIC_EXECUTE);
+    uint32_t ga = dave_ht_expand_generic(e->type, DAVE_GENERIC_ALL);
+    memcpy(b + 0x44, &gr, 4); memcpy(b + 0x48, &gw, 4);
+    memcpy(b + 0x4C, &gx, 4); memcpy(b + 0x50, &ga, 4);
+    uint32_t valid = gr | gw | gx | ga;
+    memcpy(b + 0x54, &valid, 4);   /* ValidAccessMask · la UNION, derivada */
+    b[0x5A] = (uint8_t)e->type;    /* TypeIndex */
+
+    if (c->mem.write(c->mem.user, buf, b, sizeof(b)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    for (size_t i = 0; i < n; ++i) {
+        uint16_t wc = (uint16_t)(uint8_t)tn[i];
+        if (c->mem.write(c->mem.user, strat + i * 2, &wc, 2) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    uint16_t z = 0;
+    if (c->mem.write(c->mem.user, strat + n * 2, &z, 2) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
 }
 
 static uint32_t nt_query_object(void *ctx, const uint64_t *args, uint64_t *out)
@@ -319,10 +561,7 @@ static uint32_t nt_query_object(void *ctx, const uint64_t *args, uint64_t *out)
     if (!e) return DAVE_STATUS_INVALID_HANDLE;
 
     uint32_t cls = DAVE_ARG_U32(args[1]);
-    if (cls == DAVE_OBJQ_TYPE) {
-        return dave_nt_put_unicode_string(c, args[2], args[3], args[4],
-                                          dave_obj_type_name(e->type), 4);
-    }
+    if (cls == DAVE_OBJQ_TYPE) return query_type_info(c, e, args);
     if (cls != DAVE_OBJQ_NAME) {
         c->n_info_unmodeled++;
         return DAVE_STATUS_INVALID_INFO_CLASS;

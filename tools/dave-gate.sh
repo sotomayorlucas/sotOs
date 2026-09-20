@@ -304,21 +304,58 @@ ntfloor() {
     fi
 }
 
-ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-25}"
-ntfloor sync    "${DAVE_NTDLL_MIN_SYNC:-150}"
+# EL TERCER INTENTO, Y EL QUE NO TIENE DOS SIGNIFICADOS.
+#
+# Los dos de arriba son PROXIES de «cuanto se ejecuto»: la linea maxima y las
+# syscalls despachadas.  Los dos fallan por el mismo lado — arreglar algo hace
+# BAJAR el proxy, y el piso convierte la mejora en alarma.  Paso literalmente:
+# om.c pasó de 19802 syscalls a 9382 ARREGLANDO el Object Manager (las
+# llamadas que NT rechaza ya no necesitan su NtClose detras), y el gate dijo
+# «se murio temprano» sobre una corrida que por primera vez llego al final.
+#
+# La suite de Wine lo dice ella misma en su ultima linea:
+#
+#     om: 7486 tests executed (0 marked as todo, 0 as flaky, 984 failures)
+#
+# «Ejecutadas» cuenta ASERCIONES EVALUADAS.  Sube cuando corre mas codigo y NO
+# baja cuando un fallo se arregla — que es justo la propiedad que a los otros
+# dos les falta.  Y que la linea NO ESTE es la señal mas fuerte de todas: la
+# imprime el final de main(), asi que su ausencia es «no llego».
+ntexec() {
+    local f="$1" min="$2"
+    local line; line="$(LC_ALL=C grep -a "^[0-9a-f]*:$f: [0-9]* tests executed" "$SLOG" | tail -1)"
+    if [ -z "$line" ]; then
+        echo "FAIL · $f.c · la suite NO imprimio su resumen · no llego al final de main()"
+        fail=1; return
+    fi
+    local n; n="$(echo "$line" | sed -E 's/.*: ([0-9]+) tests executed.*/\1/')"
+    if [ "$n" -ge "$min" ]; then
+        echo "PASS · $f.c · la suite EJECUTO $n aserciones (piso $min) y llego al final"
+    else
+        echo "FAIL · $f.c · solo $n aserciones ejecutadas, menos que el piso $min"
+        fail=1
+    fi
+}
+
+ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-24}"
+ntfloor sync    "${DAVE_NTDLL_MIN_SYNC:-175}"
 ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-100}"
 ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-21}"
 ntcheck reg     "${DAVE_NTDLL_MAX_REG:-25}"
 ntfloor reg     "${DAVE_NTDLL_MIN_REG:-190}"
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-249}"
-ntfloor file    "${DAVE_NTDLL_MIN_FILE:-1400}"
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-3079}"
-ntfloor om      "${DAVE_NTDLL_MIN_OM:-19000}"
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-243}"
+ntfloor file    "${DAVE_NTDLL_MIN_FILE:-1410}"
+# Los tres que LLEGAN AL FINAL llevan el piso bueno · el de aserciones
+# ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
+# syscalls hasta que tambien terminen: no tener resumen que leer es
+# exactamente lo que significa que todavia se mueren a mitad.
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-984}"
+ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 ntcheck error   "${DAVE_NTDLL_MAX_ERROR:-524}"
-ntfloor error   "${DAVE_NTDLL_MIN_ERROR:-2500}"
+ntexec  error   "${DAVE_NTDLL_EXEC_ERROR:-1440}"
 ntcheck large_int "${DAVE_NTDLL_MAX_LI:-38}"
-ntfloor large_int "${DAVE_NTDLL_MIN_LI:-260}"
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-499}"
+ntexec  large_int "${DAVE_NTDLL_EXEC_LI:-650}"
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-496}"
 ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \

@@ -1,0 +1,654 @@
+/*
+ * daVE · el ESPACIO DE NOMBRES · prueba de host.
+ *
+ * Lo que se ataca aqui es UN orden.  La escalera de validacion de
+ * `dave/nt/om.c` tiene doce peldaños y el oraculo mide cada uno por separado;
+ * lo que NO es evidente —y es lo que esta prueba existe para fijar— es que el
+ * orden entre ellos tambien es observable:
+ *
+ *   · la alineacion se mira ANTES que la paridad del largo.  Al reves, un
+ *     Buffer desalineado con Length impar contesta OBJECT_NAME_INVALID en vez
+ *     de DATATYPE_MISALIGNMENT — y las dos son «el nombre esta mal», asi que
+ *     ninguna prueba que solo compruebe «falla» lo nota;
+ *   · el largo se mira ANTES que la raiz.  Al reves, un nombre imposible con
+ *     una raiz invalida contesta INVALID_HANDLE, que culpa al handle de un
+ *     error que no es suyo;
+ *   · andar la ruta va ANTES que mirar la hoja.  Por eso un separador final
+ *     sobre un padre que no existe da PATH_NOT_FOUND y no NAME_INVALID.
+ *
+ * Y una propiedad que no es de orden sino de identidad: el nombre se guarda
+ * TRUNCADO, y dos nombres largos distintos NO pueden colapsar al mismo
+ * objeto.  Si colapsan, una muestra encuentra un mutex que no es el suyo.
+ */
+#include "../../../dave/nt/object.h"
+#include "../../../dave/nt/io.h"
+#include "../../../dave/nt_table.h"
+#include <stdio.h>
+#include <string.h>
+
+static int fails = 0, groups = 0;
+static void grp(const char *g) { groups++; printf("  %s\n", g); }
+static void chk(int c, const char *w)
+{ if (!c) { printf("    FALLA · %s\n", w); fails++; } }
+static void chkst(uint32_t got, uint32_t want, const char *w)
+{ if (got != want) { printf("    FALLA · %s · esperaba %08x, dio %08x\n", w, want, got); fails++; } }
+
+/* ── memoria simulada · con un agujero DE VERDAD ──────────────────────────
+ *
+ * El agujero no es decorado: sin una direccion que falle al leerla, todos los
+ * casos de ACCESS_VIOLATION de la escalera serian inalcanzables y la prueba
+ * verde no diria nada sobre ellos. */
+#define GBASE 0x300000u
+#define GSIZE 262144u
+static uint8_t gm[GSIZE];
+#define BAD_ADDR 0xdeadbee0ull
+static int g_ok(uint64_t a, size_t n){ return a >= GBASE && a + n <= GBASE + GSIZE; }
+static int g_read(void *u, uint64_t a, void *d, size_t n)
+{ (void)u; if (!g_ok(a,n)) return -1; memcpy(d, gm + (a-GBASE), n); return 0; }
+static int g_write(void *u, uint64_t a, const void *s, size_t n)
+{ (void)u; if (!g_ok(a,n)) return -1; memcpy(gm + (a-GBASE), s, n); return 0; }
+
+static dave_handle_table_t HT;
+static dave_nt_objstore_t  OS;
+static dave_prov_t         PROV;
+static dave_io_ctx_t       C;
+
+static void reset(void)
+{
+    memset(gm, 0, sizeof(gm));
+    dave_ht_init(&HT);
+    dave_objs_init(&OS);
+    dave_prov_init(&PROV);
+    memset(&C, 0, sizeof(C));
+    C.ht = &HT; C.objs = &OS; C.prov = &PROV;
+    C.mem.read = g_read; C.mem.write = g_write;
+    C.pid = 7; C.tid = 3;
+}
+
+#define OA_AT   ((uint64_t)GBASE + 0x100)
+#define US_AT   ((uint64_t)GBASE + 0x200)
+#define NAME_AT ((uint64_t)GBASE + 0x400)
+#define HOUT    ((uint64_t)GBASE + 0x80)
+
+/* El directorio base de LA SESION · el nombre se ARMA desde DAVE_SESSION_ID,
+ * no se escribe con el digito puesto.  Escribirlo a mano seria un tercer
+ * registro del mismo hecho (PEB, semilla del namespace, prueba) y ya se pago
+ * una vez que dos de ellos se separaran. */
+static const char *base_dir(void)
+{
+    static char b[64];
+    unsigned v = DAVE_SESSION_ID;
+    char d[12]; int nd = 0;
+    do { d[nd++] = (char)('0' + v % 10); v /= 10; } while (v && nd < 12);
+    size_t o = 0;
+    const char *pfx = "\\Sessions\\";
+    while (pfx[o]) { b[o] = pfx[o]; o++; }
+    while (nd--) b[o++] = d[nd];
+    const char *sfx = "\\BaseNamedObjects";
+    for (size_t i = 0; sfx[i]; ++i) b[o++] = sfx[i];
+    b[o] = 0;
+    return b;
+}
+
+/* Un OBJECT_ATTRIBUTES armado pieza a pieza · cada parametro es uno de los
+ * peldaños, para poder romper UNO sin tocar los demas. */
+static uint64_t mk_oa_raw(uint32_t oalen, uint64_t root, uint64_t usptr,
+                          uint16_t len, uint16_t maxlen, uint64_t buf,
+                          uint32_t attrs)
+{
+    memset(gm + (OA_AT - GBASE), 0, 48);
+    memcpy(gm + (OA_AT - GBASE) + 0,  &oalen, 4);
+    memcpy(gm + (OA_AT - GBASE) + 8,  &root,  8);
+    memcpy(gm + (OA_AT - GBASE) + 16, &usptr, 8);
+    memcpy(gm + (OA_AT - GBASE) + 24, &attrs, 4);
+    if (usptr == US_AT) {
+        memcpy(gm + (US_AT - GBASE) + 0, &len,    2);
+        memcpy(gm + (US_AT - GBASE) + 2, &maxlen, 2);
+        memcpy(gm + (US_AT - GBASE) + 8, &buf,    8);
+    }
+    return OA_AT;
+}
+
+/* El caso normal · nombre ASCII en NAME_AT, todo bien armado. */
+static uint64_t mk_oa(const char *name, uint64_t root)
+{
+    size_t n = name ? strlen(name) : 0;
+    for (size_t i = 0; i < n; ++i) {
+        uint16_t wc = (uint16_t)(unsigned char)name[i];
+        memcpy(gm + (NAME_AT - GBASE) + i * 2, &wc, 2);
+    }
+    if (!name) return mk_oa_raw(48, root, 0, 0, 0, 0, 0);
+    return mk_oa_raw(48, root, US_AT, (uint16_t)(n*2), (uint16_t)(n*2+2),
+                     NAME_AT, 0);
+}
+
+static uint32_t create(uint64_t oa, dave_obj_type_t t)
+{
+    uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL, oa, 0 };
+    return dave_om_create(&C, a, t, "NtCreateEvent", NULL);
+}
+static uint32_t open_(uint64_t oa, dave_obj_type_t t)
+{
+    uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL, oa, 0 };
+    return dave_om_open(&C, a, t, NULL);
+}
+static dave_handle_t hout(void)
+{ dave_handle_t h; memcpy(&h, gm + (HOUT - GBASE), 4); return h; }
+
+#define S_OK      0x00000000u
+#define S_EXISTS  0x40000000u
+#define S_INVPARM 0xC000000Du
+#define S_AV      0xC0000005u
+#define S_MISALIGN 0x80000002u
+#define S_NAMEINV 0xC0000033u
+#define S_NOTFOUND 0xC0000034u
+#define S_PATHNF  0xC000003Au
+#define S_SYNTAX  0xC000003Bu
+#define S_MISMATCH 0xC0000024u
+#define S_COLLIDE 0xC0000035u
+#define S_BADHANDLE 0xC0000008u
+
+int main(void)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    printf("dave_om_unit\n");
+    reset();
+    chk(dave_om_register() == 19, "se registran las 19 Nt* del espacio de nombres");
+
+    grp("1 · el namespace EXISTE antes de que corra nada");
+    {
+        reset();
+        chk(OS.n_seed >= 12, "se siembran los directorios y enlaces de NT");
+        chk(dave_objs_n_created(&OS) == 0,
+            "y NO cuentan como objetos del programa · `n_live` sigue "
+            "significando ranuras ocupadas y nada mas");
+        dave_nt_obj_t *d = dave_objs_open(&OS, DAVE_OBJ_DIRECTORY,
+                                          base_dir());
+        chk(d != NULL, "\\Sessions\\<id>\\BaseNamedObjects esta · get_base_dir() "
+                       "del oraculo falla la corrida ENTERA si no");
+        dave_nt_obj_t *l = dave_objs_open(&OS, DAVE_OBJ_SYMLINK,
+                                          "\\BaseNamedObjects\\Local");
+        chk(l && strcmp(l->sym_target, base_dir()) == 0,
+            "y \\BaseNamedObjects\\Local apunta a el");
+    }
+
+    grp("2 · LA ESCALERA · cada peldaño da SU codigo, no «falla»");
+    {
+        reset();
+        /* 1 · sin atributos */
+        chkst(create(0, DAVE_OBJ_EVENT), S_OK, "crear sin atributos es anonimo");
+        chkst(open_(0, DAVE_OBJ_EVENT), S_INVPARM, "pero ABRIR sin atributos no");
+
+        /* 2 · Length declarado */
+        chkst(create(mk_oa_raw(0, 0, 0, 0, 0, 0, 0), DAVE_OBJ_EVENT), S_INVPARM,
+              "Length=0 en el OBJECT_ATTRIBUTES es INVALID_PARAMETER");
+        chkst(create(mk_oa_raw(47, 0, 0, 0, 0, 0, 0), DAVE_OBJ_EVENT), S_INVPARM,
+              "47 tambien · NT compara con sizeof exacto");
+        chkst(create(mk_oa_raw(96, 0, 0, 0, 0, 0, 0), DAVE_OBJ_EVENT), S_INVPARM,
+              "y 96 · pasarse tampoco vale");
+
+        /* 3 · ObjectName NULL */
+        chkst(create(mk_oa_raw(48, 0, 0, 0,0,0, 0), DAVE_OBJ_EVENT), S_OK,
+              "ObjectName NULL sin raiz · crear es anonimo");
+        chkst(open_(mk_oa_raw(48, 0, 0, 0,0,0, 0), DAVE_OBJ_EVENT), S_SYNTAX,
+              "…pero abrir es PATH_SYNTAX_BAD, no NAME_NOT_FOUND · no hay "
+              "ruta que andar, que es distinto de andarla y no encontrar nada");
+        chkst(create(mk_oa_raw(48, 0xdeadbeef, 0, 0,0,0, 0), DAVE_OBJ_EVENT),
+              S_NAMEINV, "ObjectName NULL CON raiz es NAME_INVALID");
+
+        /* 4 · la UNICODE_STRING ilegible */
+        chkst(create(mk_oa_raw(48, 0, BAD_ADDR, 0,0,0, 0), DAVE_OBJ_EVENT), S_AV,
+              "un ObjectName que no se puede leer es ACCESS_VIOLATION");
+    }
+
+    grp("3 · EL ORDEN entre alineacion y largo · es lo que se mide");
+    {
+        reset();
+        /* Desalineado Y con largo impar · el oraculo espera MISALIGNMENT. */
+        chkst(create(mk_oa_raw(48, 0, US_AT, 3, 8, NAME_AT + 1, 0), DAVE_OBJ_EVENT),
+              S_MISALIGN,
+              "Buffer impar + Length impar → DATATYPE_MISALIGNMENT · si la "
+              "paridad se mirara primero saldria NAME_INVALID, y las dos "
+              "pasan por «el nombre esta mal»");
+        /* Alineado, largo impar. */
+        chkst(create(mk_oa_raw(48, 0, US_AT, 3, 8, NAME_AT, 0), DAVE_OBJ_EVENT),
+              S_NAMEINV, "alineado y con Length impar SI es NAME_INVALID");
+        /* El tope. */
+        chkst(create(mk_oa_raw(48, 0, US_AT, 0xFFFE, 0xFFFE, NAME_AT, 0),
+                     DAVE_OBJ_EVENT), S_NAMEINV,
+              "65534 pasa del tope de NT (0xFFFC) · NAME_INVALID");
+        /* Buffer ilegible, alineado, largo par. */
+        chkst(create(mk_oa_raw(48, 0, US_AT, 2, 4, BAD_ADDR, 0), DAVE_OBJ_EVENT),
+              S_AV, "un Buffer alineado pero ilegible es ACCESS_VIOLATION");
+    }
+
+    grp("4 · absoluto vs relativo · la MISMA regla en los dos sentidos");
+    {
+        reset();
+        chkst(create(mk_oa("BaseNamedObjects", 0), DAVE_OBJ_EVENT), S_SYNTAX,
+              "sin raiz, un nombre relativo es PATH_SYNTAX_BAD");
+        chkst(create(mk_oa("\\BaseNamedObjects\\uno", 0), DAVE_OBJ_EVENT), S_OK,
+              "sin raiz, uno absoluto vale");
+        /* El oraculo lo fija (om.c:1171): dos separadores al principio son
+         * NAME_INVALID, NO syntax-bad.  La diferencia importa porque
+         * syntax-bad significa «no hay ruta que andar» —lo que contesta un
+         * nombre relativo sin raiz— y aqui la ruta SI empieza bien: lo que
+         * esta mal es el nombre.  Escribi la expectativa al reves y el
+         * oraculo me corrigio. */
+        chkst(create(mk_oa("\\\\BaseNamedObjects", 0), DAVE_OBJ_EVENT), S_NAMEINV,
+              "dos separadores al principio son NAME_INVALID, no SYNTAX_BAD");
+        chkst(create(mk_oa("\\BaseNamedObjects\\\\dos", 0), DAVE_OBJ_EVENT),
+              S_NAMEINV, "dos separadores en medio es NAME_INVALID");
+    }
+
+    grp("5 · ANDAR LA RUTA va antes que mirar la hoja");
+    {
+        reset();
+        chkst(create(mk_oa("\\BaseNamedObjects\\", 0), DAVE_OBJ_EVENT), S_NAMEINV,
+              "separador final sobre un padre QUE EXISTE es NAME_INVALID");
+        chkst(create(mk_oa("\\BaseNamedObjects\\noexiste\\", 0), DAVE_OBJ_EVENT),
+              S_PATHNF,
+              "…pero si el padre NO existe gana PATH_NOT_FOUND · NT anda la "
+              "ruta primero, y el oraculo mide los dos casos seguidos");
+        chkst(create(mk_oa("\\NoHayTalDir\\hoja", 0), DAVE_OBJ_EVENT), S_PATHNF,
+              "crear bajo un directorio que no existe es PATH_NOT_FOUND");
+        chkst(open_(mk_oa("\\BaseNamedObjects\\nada", 0), DAVE_OBJ_EVENT),
+              S_NOTFOUND,
+              "y con el padre bien, lo que falta es el NOMBRE · NAME_NOT_FOUND");
+    }
+
+    grp("6 · la RAIZ tiene que ser un directorio · y un symlink NO lo es");
+    {
+        reset();
+        uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL,
+                          mk_oa(base_dir(), 0), 0 };
+        chkst(dave_om_open(&C, a, DAVE_OBJ_DIRECTORY, NULL), S_OK,
+              "se abre el directorio base");
+        dave_handle_t dir = hout();
+
+        chkst(create(mk_oa("bajo_el_dir", dir), DAVE_OBJ_EVENT), S_OK,
+              "y un nombre relativo BAJO el vale");
+        chkst(create(mk_oa("\\absoluto", dir), DAVE_OBJ_EVENT), S_SYNTAX,
+              "pero uno absoluto con raiz es PATH_SYNTAX_BAD · la misma regla");
+
+        /* El nombre guardado es la RUTA COMPLETA, no la hoja. */
+        char want[128]; size_t wl = 0;
+        for (const char *q = base_dir(); *q; ++q) want[wl++] = *q;
+        for (const char *q = "\\bajo_el_dir"; *q; ++q) want[wl++] = *q;
+        want[wl] = 0;
+        dave_nt_obj_t *o = dave_objs_open(&OS, DAVE_OBJ_EVENT, want);
+        chk(o != NULL, "y el objeto se llama por su RUTA COMPLETA · guardar "
+                       "solo la hoja fundiria dos directorios distintos");
+
+        /* La raiz symlink. */
+        uint64_t b[4] = { HOUT, DAVE_GENERIC_ALL,
+                          mk_oa("\\BaseNamedObjects\\Local", 0), 0 };
+        chkst(dave_om_open(&C, b, DAVE_OBJ_SYMLINK, NULL), S_OK,
+              "se abre el enlace \\BaseNamedObjects\\Local");
+        dave_handle_t lnk = hout();
+        chkst(create(mk_oa("loquesea", lnk), DAVE_OBJ_EVENT), S_MISMATCH,
+              "con un ENLACE de raiz, CUALQUIER tipo da OBJECT_TYPE_MISMATCH · "
+              "el oraculo lo mide sobre los catorce tipos");
+    }
+
+    grp("7 · nombre VACIO con raiz · el objeto ES la raiz");
+    {
+        reset();
+        uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL,
+                          mk_oa("\\BaseNamedObjects", 0), 0 };
+        chkst(dave_om_open(&C, a, DAVE_OBJ_DIRECTORY, NULL), S_OK, "abre el dir");
+        dave_handle_t dir = hout();
+
+        uint64_t vacio = mk_oa_raw(48, dir, US_AT, 0, 2, NAME_AT, 0);
+        chkst(open_(vacio, DAVE_OBJ_DIRECTORY), S_OK,
+              "abrir con nombre vacio sobre un directorio devuelve OTRO handle "
+              "al mismo directorio");
+        chkst(open_(vacio, DAVE_OBJ_EVENT), S_MISMATCH,
+              "…y pedirlo como evento es TYPE_MISMATCH, no NAME_NOT_FOUND · "
+              "hay algo ahi, y es de otra clase");
+    }
+
+    grp("8 · un nombre ocupado POR OTRO TIPO no se puede crear encima");
+    {
+        reset();
+        chkst(create(mk_oa("\\BaseNamedObjects\\x", 0), DAVE_OBJ_EVENT), S_OK,
+              "un evento");
+        chkst(create(mk_oa("\\BaseNamedObjects\\x", 0), DAVE_OBJ_MUTANT),
+              S_COLLIDE,
+              "y un mutant con el mismo nombre es NAME_COLLISION · sin esto, "
+              "el segundo borraria al primero del namespace por debajo");
+        chkst(create(mk_oa("\\BaseNamedObjects\\x", 0), DAVE_OBJ_EVENT), S_EXISTS,
+              "del MISMO tipo es OBJECT_NAME_EXISTS · el bit que lee la muestra");
+        chkst(open_(mk_oa("\\BaseNamedObjects\\x", 0), DAVE_OBJ_MUTANT),
+              S_MISMATCH, "y abrirlo como mutant es TYPE_MISMATCH");
+    }
+
+    grp("9 · EL TRUNCADO NO PUEDE FUNDIR IDENTIDADES");
+    {
+        reset();
+        /* Dos nombres de 300 caracteres que comparten los primeros 200.  El
+         * almacen guarda 127: sin largo ni hash serian el MISMO objeto. */
+        char a[512], b[512];
+        memset(a, 'a', sizeof(a)); memset(b, 'a', sizeof(b));
+        a[0] = b[0] = '\\';
+        memcpy(a + 1, "BaseNamedObjects\\", 17);
+        memcpy(b + 1, "BaseNamedObjects\\", 17);
+        a[299] = 'Z'; a[300] = 0;
+        b[299] = 'W'; b[300] = 0;
+
+        chkst(create(mk_oa(a, 0), DAVE_OBJ_EVENT), S_OK, "el primero se crea");
+        uint32_t st = create(mk_oa(b, 0), DAVE_OBJ_EVENT);
+        chkst(st, S_OK,
+              "y el segundo TAMBIEN se crea · si el truncado los fundiera "
+              "saldria OBJECT_NAME_EXISTS, y una muestra creeria que ya hay "
+              "otra copia suya corriendo");
+        chk(dave_objs_n_created(&OS) == 2, "son DOS objetos");
+
+        /* Y dos nombres iguales de verdad SI colapsan · si no, la prueba de
+         * arriba pasaria tambien con un hash que no colisiona nunca porque
+         * fuera el obj_id. */
+        chkst(create(mk_oa(a, 0), DAVE_OBJ_EVENT), S_EXISTS,
+              "y el MISMO nombre largo si encuentra el suyo");
+        chk(dave_objs_n_created(&OS) == 2, "siguen siendo dos");
+    }
+
+    grp("10 · el namespace es PERMANENTE · un NtClose no lo borra");
+    {
+        reset();
+        uint32_t seed = OS.n_seed;
+        uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL,
+                          mk_oa("\\BaseNamedObjects", 0), 0 };
+        chkst(dave_om_open(&C, a, DAVE_OBJ_DIRECTORY, NULL), S_OK, "abre");
+        dave_handle_t h = hout();
+        const dave_handle_entry_t *e = dave_ht_lookup(&HT, h);
+        uint64_t id = e->obj_id;
+        dave_objs_release(&OS, id);
+        dave_objs_release(&OS, id);
+        dave_objs_release(&OS, id);
+        chk(dave_objs_by_id(&OS, id) != NULL,
+            "\\BaseNamedObjects sigue ahi despues de soltarlo tres veces · sin "
+            "esto el primer NtClose del oraculo se lleva el namespace entero y "
+            "todo lo que viene despues falla por una razon que no es la suya");
+        chk(OS.n_seed == seed, "y la cuenta de sembrados no se mueve");
+    }
+
+    grp("11 · un handle de raiz que no existe · culpa al handle, no al nombre");
+    {
+        reset();
+        chkst(create(mk_oa("hoja", 0xdeadbeef), DAVE_OBJ_EVENT), S_BADHANDLE,
+              "raiz invalida con nombre bien formado es INVALID_HANDLE");
+        chkst(create(mk_oa_raw(48, 0xdeadbeef, US_AT, 67, 70, NAME_AT, 0),
+                     DAVE_OBJ_EVENT), S_NAMEINV,
+              "…pero con el nombre MAL gana el nombre · el largo se mira "
+              "antes que la raiz, y al reves se culparia al handle de un "
+              "error que no es suyo");
+    }
+
+    grp("12 · LOS ENLACES SE SIGUEN EN MEDIO · y NO al final");
+    {
+        reset();
+        /* El de en medio.  `\\??` es un enlace a `\\GLOBAL??`, asi que el
+         * objeto llamado `\\??\\GLOBALROOT` y el llamado
+         * `\\GLOBAL??\\GLOBALROOT` son EL MISMO. */
+        uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL,
+                          mk_oa("\\??\\GLOBALROOT", 0), 0 };
+        chkst(dave_om_open(&C, a, DAVE_OBJ_SYMLINK, NULL), S_OK,
+              "\\??\\GLOBALROOT se abre · el enlace del CAMINO se siguio");
+        const dave_handle_entry_t *e1 = dave_ht_lookup(&HT, hout());
+        uint64_t b_id;
+        {
+            uint64_t b[4] = { HOUT, DAVE_GENERIC_ALL,
+                              mk_oa("\\GLOBAL??\\GLOBALROOT", 0), 0 };
+            chkst(dave_om_open(&C, b, DAVE_OBJ_SYMLINK, NULL), S_OK,
+                  "y por su nombre resuelto tambien");
+            b_id = dave_ht_lookup(&HT, hout())->obj_id;
+        }
+        chk(e1 && e1->obj_id == b_id,
+            "y son EL MISMO objeto · si el enlace no se siguiera serian dos, "
+            "y `NtCompareObjects` mentiria sobre la identidad");
+
+        /* El del final NO se sigue · si se siguiera, abrir
+         * \\??\\GLOBALROOT devolveria el directorio raiz y pedirlo como
+         * enlace daria TYPE_MISMATCH. */
+        uint64_t d[4] = { HOUT, DAVE_GENERIC_ALL,
+                          mk_oa("\\??\\GLOBALROOT", 0), 0 };
+        chkst(dave_om_open(&C, d, DAVE_OBJ_DIRECTORY, NULL), S_MISMATCH,
+              "y pedirlo como DIRECTORIO es TYPE_MISMATCH · la hoja NO se "
+              "sigue, que es para lo que existe NtOpenSymbolicLinkObject");
+
+        /* Anidado · converge en vez de perderse. */
+        uint64_t n[4] = { HOUT, DAVE_GENERIC_ALL,
+                          mk_oa("\\??\\GLOBALROOT\\??\\GLOBALROOT", 0), 0 };
+        chkst(dave_om_open(&C, n, DAVE_OBJ_SYMLINK, NULL), S_OK,
+              "anidado dos veces converge · el oraculo lo prueba hasta tres");
+
+        /* Y un bucle NO cuelga · es la razon del tope. */
+        chkst(create(mk_oa("\\GLOBAL??\\bucle_a", 0), DAVE_OBJ_DIRECTORY), S_OK,
+              "(preparacion) un directorio cualquiera");
+        {
+            dave_nt_obj_t *x = dave_objs_open(&OS, DAVE_OBJ_SYMLINK, "\\??");
+            chk(x != NULL, "(preparacion) \\?? es un enlace");
+            /* Se apunta a si mismo · el resolvedor tiene que RENDIRSE, no
+             * girar para siempre.  Un cuelgue aqui se diagnostica rio abajo
+             * como «el sandbox no arranca». */
+            memcpy(x->sym_target, "\\??", 4);
+        }
+        uint64_t l[4] = { HOUT, DAVE_GENERIC_ALL,
+                          mk_oa("\\??\\loquesea\\hoja", 0), 0 };
+        chkst(dave_om_open(&C, l, DAVE_OBJ_EVENT, NULL), S_PATHNF,
+              "un enlace que se apunta a si mismo se rinde con PATH_NOT_FOUND "
+              "en vez de colgarse");
+    }
+
+    grp("13 · ENUMERAR un directorio · y lo que NO se toca cuando falla");
+    {
+        reset();
+        dave_om_register();
+        chkst(create(mk_oa("\\BaseNamedObjects\\d", 0), DAVE_OBJ_DIRECTORY), S_OK,
+              "un directorio");
+        dave_handle_t dh = hout();
+        chkst(create(mk_oa("\\BaseNamedObjects\\d\\uno", 0), DAVE_OBJ_MUTANT), S_OK, "un hijo");
+        chkst(create(mk_oa("\\BaseNamedObjects\\d\\dos", 0), DAVE_OBJ_EVENT), S_OK, "otro hijo");
+        chkst(create(mk_oa("\\BaseNamedObjects\\d\\sub", 0), DAVE_OBJ_DIRECTORY), S_OK, "un subdir");
+        chkst(create(mk_oa("\\BaseNamedObjects\\d\\sub\\nieto", 0), DAVE_OBJ_EVENT), S_OK,
+              "y un NIETO, que NO tiene que salir");
+
+        uint64_t BUF = (uint64_t)GBASE + 0x1000;
+        uint64_t CTX = (uint64_t)GBASE + 0x900;
+        uint64_t RL  = (uint64_t)GBASE + 0x908;
+        uint32_t dead = 0xdeadbeefu;
+
+        /* Un handle invalido NO toca Context ni ReturnLength.  Esto no es
+         * cosmetica: el oraculo los deja en 0xdeadbeef y despues usa
+         * ReturnLength como indice.  Escribirlos aqui hizo que el programa
+         * leyera buffer[0x6f56df77] y se llevara la corrida entera. */
+        memcpy(gm + (CTX - GBASE), &dead, 4);
+        memcpy(gm + (RL  - GBASE), &dead, 4);
+        {
+            uint64_t a[7] = { 0, BUF, 4096, 1, 1, CTX, RL };
+            chkst(dave_nt_dispatch(&C, dave_nt_by_name("NtQueryDirectoryObject")->id, a, NULL),
+                  S_BADHANDLE, "handle nulo es INVALID_HANDLE");
+        }
+        { uint32_t v; memcpy(&v, gm + (CTX-GBASE), 4);
+          chk(v == 0xdeadbeefu, "…y Context sigue intacto"); }
+        { uint32_t v; memcpy(&v, gm + (RL-GBASE), 4);
+          chk(v == 0xdeadbeefu, "…y ReturnLength tambien"); }
+
+        /* Context NULL es ACCESS_VIOLATION, y tampoco toca ReturnLength. */
+        {
+            uint64_t a[7] = { dh, BUF, 4096, 1, 1, 0, RL };
+            chkst(dave_nt_dispatch(&C, dave_nt_by_name("NtQueryDirectoryObject")->id, a, NULL),
+                  S_AV, "Context NULL es ACCESS_VIOLATION");
+        }
+        { uint32_t v; memcpy(&v, gm + (RL-GBASE), 4);
+          chk(v == 0xdeadbeefu, "…y ReturnLength sigue intacto"); }
+
+        /* Un buffer de CERO devuelve el tamaño exacto · no se puede saber a
+         * mitad de escribir, por eso la cuenta va en una pasada aparte. */
+        uint32_t need1 = 0;
+        {
+            uint64_t a[7] = { dh, BUF, 0, 1, 1, CTX, RL };
+            chkst(dave_nt_dispatch(&C, dave_nt_by_name("NtQueryDirectoryObject")->id, a, NULL),
+                  0xC0000023u, "con Length=0 es BUFFER_TOO_SMALL");
+            memcpy(&need1, gm + (RL-GBASE), 4);
+            chk(need1 > 64, "…y ReturnLength dice cuanto hace falta");
+        }
+
+        /* La enumeracion de verdad · TODAS las entradas de una vez. */
+        {
+            uint32_t z = 0; memcpy(gm + (CTX-GBASE), &z, 4);
+            memset(gm + (BUF - GBASE), 0xCC, 1024);
+            uint64_t a[7] = { dh, BUF, 1024, 0, 1, CTX, RL };
+            chkst(dave_nt_dispatch(&C, dave_nt_by_name("NtQueryDirectoryObject")->id, a, NULL),
+                  S_OK, "enumerar entero");
+            uint32_t ctxv; memcpy(&ctxv, gm + (CTX-GBASE), 4);
+            chk(ctxv == 3, "salen TRES hijos · el nieto NO, y el directorio "
+                           "tampoco se enumera a si mismo");
+            /* El terminador es una entrada A CERO detras de la ultima · sin
+             * el, el llamante no sabe donde parar y sigue leyendo basura. */
+            uint8_t *term = gm + (BUF - GBASE) + 3 * 32;
+            int allz = 1;
+            for (int k = 0; k < 32; ++k) if (term[k]) allz = 0;
+            chk(allz, "y detras va una entrada A CERO como terminador");
+            /* El primer nombre · Length en bytes, MaximumLength con el NUL. */
+            uint16_t l0, m0; memcpy(&l0, gm + (BUF-GBASE), 2);
+            memcpy(&m0, gm + (BUF-GBASE) + 2, 2);
+            chk(m0 == l0 + 2, "MaximumLength = Length + el NUL · el oraculo lo "
+                              "comprueba campo a campo");
+        }
+
+        /* Una sola entrada por vez · el Context avanza de uno en uno. */
+        {
+            uint32_t z = 0; memcpy(gm + (CTX-GBASE), &z, 4);
+            uint64_t a[7] = { dh, BUF, 1024, 1, 0, CTX, RL };
+            chkst(dave_nt_dispatch(&C, dave_nt_by_name("NtQueryDirectoryObject")->id, a, NULL),
+                  S_OK, "una sola");
+            uint32_t v; memcpy(&v, gm + (CTX-GBASE), 4);
+            chk(v == 1, "Context = 1");
+            chkst(dave_nt_dispatch(&C, dave_nt_by_name("NtQueryDirectoryObject")->id, a, NULL),
+                  S_OK, "la segunda");
+            memcpy(&v, gm + (CTX-GBASE), 4);
+            chk(v == 2, "Context = 2");
+            chkst(dave_nt_dispatch(&C, dave_nt_by_name("NtQueryDirectoryObject")->id, a, NULL),
+                  S_OK, "la tercera");
+            chkst(dave_nt_dispatch(&C, dave_nt_by_name("NtQueryDirectoryObject")->id, a, NULL),
+                  0x8000001Au, "y la cuarta es NO_MORE_ENTRIES");
+            uint32_t r; memcpy(&r, gm + (RL-GBASE), 4);
+            chk(r == 32, "…devolviendo el tamaño del TERMINADOR, no cero · "
+                         "la entrada a cero se escribe igual");
+        }
+    }
+
+    grp("14 · «no cabe» tiene DOS respuestas · y la diferencia es el modo");
+    {
+        reset();
+        dave_om_register();
+        chkst(create(mk_oa("\\BaseNamedObjects\\e", 0), DAVE_OBJ_DIRECTORY), S_OK, "dir");
+        dave_handle_t dh = hout();
+        chkst(create(mk_oa("\\BaseNamedObjects\\e\\aa", 0), DAVE_OBJ_MUTANT), S_OK, "hijo 1");
+        chkst(create(mk_oa("\\BaseNamedObjects\\e\\bb", 0), DAVE_OBJ_MUTANT), S_OK, "hijo 2");
+
+        uint64_t BUF = (uint64_t)GBASE + 0x1000;
+        uint64_t CTX = (uint64_t)GBASE + 0x900;
+        uint64_t RL  = (uint64_t)GBASE + 0x908;
+        uint16_t qid = dave_nt_by_name("NtQueryDirectoryObject")->id;
+        uint32_t dead = 0xdeadbeefu, v;
+
+        /* Cuanto hace falta para las dos. */
+        uint32_t whole;
+        { uint64_t a[7] = { dh, BUF, 1024, 0, 1, CTX, RL };
+          chkst(dave_nt_dispatch(&C, qid, a, NULL), S_OK, "las dos caben");
+          memcpy(&whole, gm + (RL-GBASE), 4); }
+
+        /* MULTIPLE y no cabe todo → MORE_ENTRIES, que es EXITO. */
+        memcpy(gm + (CTX-GBASE), &dead, 4);
+        { uint64_t a[7] = { dh, BUF, whole - 1, 0, 1, CTX, RL };
+          chkst(dave_nt_dispatch(&C, qid, a, NULL), 0x00000105u,
+                "con una sola de las dos cabiendo es MORE_ENTRIES, NO "
+                "BUFFER_TOO_SMALL · enumerar por trozos es lo normal");
+          memcpy(&v, gm + (CTX-GBASE), 4);
+          chk(v == 1, "y Context queda en la siguiente");
+          uint32_t sz; memcpy(&sz, gm + (RL-GBASE), 4);
+          chk(sz > 0 && sz < whole, "y el tamaño es el USADO, no el que "
+                                    "haria falta"); }
+
+        /* Ni una entera · sigue siendo MORE_ENTRIES con Context en 0. */
+        memcpy(gm + (CTX-GBASE), &dead, 4);
+        { uint64_t a[7] = { dh, BUF, 32, 0, 1, CTX, RL };
+          chkst(dave_nt_dispatch(&C, qid, a, NULL), 0x00000105u,
+                "con sitio solo para el terminador tambien es MORE_ENTRIES");
+          memcpy(&v, gm + (CTX-GBASE), 4);
+          chk(v == 0, "y Context no avanzo");
+          uint32_t sz; memcpy(&sz, gm + (RL-GBASE), 4);
+          chk(sz == 32, "y el tamaño es el del terminador"); }
+
+        /* UNA SOLA y no cabe → BUFFER_TOO_SMALL, y Context INTACTO.  Es la
+         * otra mitad: el mismo buffer, el mismo directorio, otra respuesta. */
+        memcpy(gm + (CTX-GBASE), &dead, 4);
+        { uint64_t a[7] = { dh, BUF, 0, 1, 1, CTX, RL };
+          chkst(dave_nt_dispatch(&C, qid, a, NULL), 0xC0000023u,
+                "en modo UNA SOLA, que no quepa SI es BUFFER_TOO_SMALL");
+          memcpy(&v, gm + (CTX-GBASE), 4);
+          chk(v == 0xdeadbeefu, "y ahi Context NO se toca"); }
+    }
+
+    grp("15 · ObjectTypeInformation · el MAPEO GENERICO sale de UNA sola tabla");
+    {
+        reset();
+        dave_object_register();
+        chkst(create(mk_oa("\\BaseNamedObjects\\t1", 0), DAVE_OBJ_MUTANT), S_OK, "un mutant");
+        dave_handle_t h1 = hout();
+        chkst(create(mk_oa("\\BaseNamedObjects\\t2", 0), DAVE_OBJ_MUTANT), S_OK, "y otro");
+
+        uint64_t BUF = (uint64_t)GBASE + 0x1000;
+        uint64_t RL  = (uint64_t)GBASE + 0x908;
+        uint16_t qid = dave_nt_by_name("NtQueryObject")->id;
+
+        /* Con buffer corto · el largo VIENE con el error, que es lo unico que
+         * permite al llamante reservar bien a la segunda. */
+        { uint64_t a[5] = { h1, 2, BUF, 8, RL };
+          chkst(dave_nt_dispatch(&C, qid, a, NULL), 0xC0000004u,
+                "un buffer corto es INFO_LENGTH_MISMATCH");
+          uint32_t r; memcpy(&r, gm + (RL-GBASE), 4);
+          chk(r > 0x68, "y el largo necesario viene igual"); }
+
+        { uint64_t a[5] = { h1, 2, BUF, 1024, RL };
+          chkst(dave_nt_dispatch(&C, qid, a, NULL), S_OK, "la estructura entera");
+          uint8_t *b = gm + (BUF - GBASE);
+          uint16_t l, m; memcpy(&l, b, 2); memcpy(&m, b + 2, 2);
+          chk(l == 12 && m == 14, "TypeName mide \"Mutant\" en UTF-16 con su NUL");
+          uint64_t sp; memcpy(&sp, b + 8, 8);
+          chk(sp == BUF + 0x68, "y el texto va DETRAS de la estructura");
+          uint32_t total, hw; memcpy(&total, b + 0x10, 4); memcpy(&hw, b + 0x28, 4);
+          chk(total == 2, "hay DOS mutants vivos");
+          chk(total <= hw, "y Total <= HighWater · el oraculo lo exige");
+          /* EL PUNTO: lo que se reporta es lo que la tabla de handles VA A
+           * conceder.  Una segunda tabla diria que GENERIC_ALL da un derecho
+           * que el handle luego no tiene. */
+          uint32_t ga; memcpy(&ga, b + 0x50, 4);
+          chk(ga == dave_ht_expand_generic(DAVE_OBJ_MUTANT, DAVE_GENERIC_ALL),
+              "GenericAll es EXACTAMENTE lo que expand_generic concede · "
+              "no una copia escrita al lado");
+          uint32_t valid; memcpy(&valid, b + 0x54, 4);
+          chk((valid & ga) == ga, "y ValidAccessMask los contiene a todos");
+        }
+
+        /* El PICO sobrevive a la destruccion · si HighWater se derivara del
+         * vivo, cerrar uno lo bajaria y dejaria de ser un pico. */
+        {
+            const dave_handle_entry_t *e = dave_ht_lookup(&HT, h1);
+            dave_objs_release(&OS, e->obj_id);
+            uint64_t a[5] = { hout(), 2, BUF, 1024, RL };
+            chkst(dave_nt_dispatch(&C, qid, a, NULL), S_OK, "tras cerrar uno");
+            uint8_t *b = gm + (BUF - GBASE);
+            uint32_t total, hw; memcpy(&total, b + 0x10, 4); memcpy(&hw, b + 0x28, 4);
+            chk(total == 1, "queda uno vivo");
+            chk(hw == 2, "pero el PICO sigue diciendo dos · un pico que baja "
+                         "no es un pico, y mil secciones creadas y cerradas "
+                         "no se parecen a una");
+        }
+    }
+
+    printf("dave_om_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
+    return fails ? 1 : 0;
+}

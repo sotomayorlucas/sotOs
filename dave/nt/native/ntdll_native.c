@@ -160,6 +160,39 @@ DN_EXPORT u8 RtlCreateUnicodeStringFromAsciiz(UNICODE_STRING *d, const char *s)
     return 1;
 }
 
+/* RtlDuplicateUnicodeString · copia una UNICODE_STRING a memoria nueva.
+ *
+ * `add` es una mascara: 1 = añadir el NUL, 2 = duplicar tambien la cadena
+ * vacia.  Sin el bit 1, la copia NO va terminada y quien la use como cadena C
+ * lee mas alla — que es exactamente lo que hace `debugstr_w` del oraculo.
+ *
+ * FALTABA, y no fallaba diciendolo: om.c la llama en `add_object_type` para
+ * guardarse el nombre de cada tipo, se quedaba con Buffer NULL, y la vuelta
+ * siguiente del bucle saltaba a traves de el.  El fault decia `faultIP=0x0`
+ * sin nombrar a nadie.  Es el hallazgo O9 otra vez: en un ntdll sintetizado,
+ * NO EXPORTAR cuesta mas que no implementar. */
+DN_EXPORT u32 RtlDuplicateUnicodeString(u32 add, const UNICODE_STRING *src,
+                                        UNICODE_STRING *dst)
+{
+    if (!src || !dst) return 0xC000000Du;            /* INVALID_PARAMETER */
+    if ((add & ~3u) || (add == 3u)) return 0xC000000Du;
+    if (src->Length == 0 && !(add & 2u)) {
+        dst->Length = dst->MaximumLength = 0;
+        dst->Buffer = 0;
+        return 0;
+    }
+    u64 n = src->Length / 2;
+    u64 extra = (add & 1u) ? 1 : 0;
+    u16 *b = (u16 *)dn_alloc((n + extra) * 2 + 2);
+    if (!b) return 0xC0000017u;                      /* NO_MEMORY */
+    for (u64 i = 0; i < n; ++i) b[i] = src->Buffer[i];
+    if (extra) b[n] = 0;
+    dst->Length = (u16)(n * 2);
+    dst->MaximumLength = (u16)((n + extra) * 2);
+    dst->Buffer = b;
+    return 0;
+}
+
 DN_EXPORT u8 RtlCreateUnicodeString(UNICODE_STRING *d, const u16 *s)
 {
     if (!d || !s) return 0;

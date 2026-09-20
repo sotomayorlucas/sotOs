@@ -1182,3 +1182,151 @@ directorio actual), no expande `..`, y no trata los dispositivos con nombre.
 
 Y `RtlWow64EnableFsRedirectionEx` se exporta **diciendo que no** — es del Hito 7,
 bloqueado en el sustrato, y exportarla así cuesta una línea y salva el archivo.
+
+---
+
+## Decimoséptima tanda · el ESPACIO DE NOMBRES · `om.c` corre hasta el final
+
+| archivo | hallazgos | antes | ejecutadas |
+|---|---|---|---|
+| `om.c` | **984** | 3079 | **7486** · llega al final |
+| `error.c` | 524 | 524 | 1448 · llega al final |
+| `file.c` | 243 | 249 | — |
+| `info.c` | 496 | 497 | — |
+| `reg.c` | 25 | 25 | — |
+| `sync.c` | 24 | 25 | — |
+| `large_int.c` | 38 | 38 | 661 · llega al final |
+| `virtual.c` | 12 | 12 | — |
+| | **2346** | 4449 | |
+
+### El hallazgo grande no fue lo que faltaba, fue lo que estaba repartido
+
+`om.c` dedica `test_name_limits` a una sola pregunta —dado un
+`OBJECT_ATTRIBUTES`, ¿qué `NTSTATUS` sale?— repetida **109 veces** sobre
+**catorce tipos**. De los 3079 hallazgos, ~2100 salían de ahí. Y **no** eran de
+los tipos que faltaban: `NtCreateEvent`, implementado desde el Hito 2, fallaba
+**102** de esas aserciones. `NtCreateMutant` fallaba las mismas 102.
+
+La causa es la familia de siempre con otra cara. Cada `Nt*` con nombre leía el
+`OBJECT_ATTRIBUTES` por su cuenta con `dave_nt_read_oa_name`, que sólo sabía
+sacar caracteres: no validaba `Length`, no miraba `RootDirectory`, no
+distinguía un puntero malo de un nombre vacío. **Catorce lectores parciales del
+mismo formato no suman uno completo**, y mientras estuvieron separados arreglar
+uno no arreglaba a los otros trece.
+
+`dave/nt/om.c` la escribe **una vez**, y el orden de los doce peldaños es
+observable:
+
+| # | condición | respuesta |
+|---|---|---|
+| 1 | atributos `NULL` | crear: anónimo · abrir: `INVALID_PARAMETER` |
+| 2 | `Length != 48` | `INVALID_PARAMETER` |
+| 3 | `ObjectName` `NULL` | con raíz `NAME_INVALID` · sin raíz: crear anónimo, abrir `PATH_SYNTAX_BAD` |
+| 4 | `UNICODE_STRING` ilegible | `ACCESS_VIOLATION` |
+| 5 | `Buffer` desalineado | `DATATYPE_MISALIGNMENT` |
+| 6 | `Length` impar o `> 0xFFFC` | `OBJECT_NAME_INVALID` |
+| 7 | `Buffer` ilegible | `ACCESS_VIOLATION` |
+| 8 | nombre vacío | el objeto **es** la raíz |
+| 9/10 | absoluto con raíz, o relativo sin ella | `OBJECT_PATH_SYNTAX_BAD` |
+| 11 | `\\` o `\` final | `OBJECT_NAME_INVALID` |
+| 12 | el padre no existe | `OBJECT_PATH_NOT_FOUND` |
+
+**El orden se mide.** El peldaño 5 va antes que el 6 porque `om.c:757` pasa un
+`Buffer` desalineado *con* `Length` impar y espera `DATATYPE_MISALIGNMENT`;
+invertirlos cambia 109 aserciones sin que ninguna prueba de «¿falla?» lo note.
+El 12 va antes que el 11 porque NT anda la ruta antes de mirar la hoja, y el
+oráculo mide los dos casos seguidos (`om.c:1172` y `:1173`).
+
+### El truncado no puede fundir identidades
+
+El oráculo crea nombres de **32766 caracteres**; daVE guarda 127. Que dos
+nombres largos distintos colapsen al mismo objeto no sería un detalle de
+compatibilidad: sería **una muestra encontrando un mutex que no es el suyo**, y
+el análisis viendo «ya había otra copia» donde no la había.
+
+La identidad son **tres** cosas —prefijo, largo entero y hash— y no sólo el
+texto guardado. El hash se calcula sobre los primeros 4096 bytes y no sobre el
+nombre entero: leer 64 KB carácter a carácter, catorce veces por iteración por
+109 iteraciones, es tiempo de QEMU que la puerta no tiene. La divergencia queda
+**anotada y es estrecha**: dos nombres del mismo largo que coincidan en sus
+primeros 4096 bytes y difieran después.
+
+### Dos registros del número de sesión
+
+`get_base_dir()` abre `\Sessions\<PEB->SessionId>\BaseNamedObjects`. daVE dejaba
+el PEB en cero y sembró el namespace con **1**. El oráculo pedía la sesión 0,
+no encontraba nada, y fallaba la corrida entera con `OBJECT_PATH_NOT_FOUND`
+sobre un directorio que existía con otro número.
+
+Ahora `DAVE_SESSION_ID` está en `io.h`, el PEB lo escribe en `+0x2C0` y los
+nombres sembrados llevan `#` que se expande desde la misma constante. Tres
+lectores, un registro.
+
+### Los enlaces se siguen **en medio** de la ruta, y **no** al final
+
+`NtOpenSymbolicLinkObject` existe para abrir el enlace *mismo*; seguirlo también
+al final devolvería el objeto apuntado, que es otro objeto con otro tipo. Sin
+la traversía, `\??\GLOBALROOT` no existía, `om.c` abría un symlink fantasma,
+dejaba `len` en `0xdeadbeef` y leía `buffer[0x6f56df77]` — el fault que mataba
+la corrida a mitad de archivo.
+
+El tope de 16 vueltas tampoco es paranoia: dos enlaces que se apunten entre sí
+son un bucle, y sin tope el resolvedor se queda ahí para siempre — un cuelgue
+que se diagnostica como «el sandbox no arranca».
+
+### `O9` por sexta vez, y esta vez la rama estaba escrita al revés
+
+Tres importaciones sin resolver —`NtMakePermanentObject`,
+`NtMakeTemporaryObject`, `RtlDuplicateUnicodeString`— y el fault decía
+`faultIP=0x0` sin nombrar a nadie, porque el diagnóstico imprimía sólo «la
+última que faltó» y el puntero venía vacío.
+
+Pero debajo había algo peor: `dave_resolve_import` ataba al stub de
+`NOT_IMPLEMENTED` las importaciones **de ntdll** y devolvía **cero** las de
+cualquier otra DLL. La misma decisión —«una importación no se deja nunca en
+cero»— escrita dos veces, y una de las dos al revés. `om.c` importa de
+kernel32.
+
+### La métrica de «cuánto se ejecutó», tercer intento
+
+Los dos anteriores eran **proxies** y los dos fallan por el mismo lado:
+arreglar algo los hace **bajar**, y el piso convierte la mejora en alarma.
+
+- **línea máxima alcanzada** — el orden en que `main()` llama a las funciones
+  de prueba no es el de las líneas;
+- **syscalls despachadas** — `om.c` pasó de 19802 a **9382** *arreglando* el
+  Object Manager: las llamadas que NT rechaza ya no necesitan su `NtClose`
+  detrás. El gate dijo «se murió temprano» sobre la primera corrida que llegó
+  al final.
+
+La suite lo dice ella misma en su última línea:
+
+```
+om: 7486 tests executed (0 marked as todo, 0 as flaky, 984 failures), 1 skipped.
+```
+
+**Aserciones evaluadas** sube cuando corre más código y **no baja** cuando un
+fallo se arregla. Y que la línea *no esté* es la señal más fuerte de todas: la
+imprime el final de `main()`.
+
+Tres archivos ya la imprimen: `om.c`, `error.c` y `large_int.c`. Los otros
+cinco siguen con el proxy de syscalls, y no tener resumen que leer es
+exactamente lo que significa que todavía se mueren a mitad.
+
+### Lo que se agregó
+
+**Siete tipos de objeto** —`Directory`, `SymbolicLink`, `Job`, `IoCompletion`,
+`KeyedEvent`, `Timer`, `DebugObject`— más los dos reservados
+(`UserApcReserve`, `IoCompletionReserve`), con su `GENERIC_MAPPING` en la misma
+función que la tabla de handles usa para expandir.
+
+**Diecinueve `Nt*`**, incluidas `NtQueryDirectoryObject` (la enumeración: es
+como una muestra descubre a las demás), `NtCompareObjects` con pseudo-handles,
+y las dos mitades de `OBJ_PERMANENT`.
+
+**`NtQueryObject(ObjectTypeInformation)`** devolvía sólo el nombre del tipo en
+una `UNICODE_STRING`. El oráculo lee la estructura entera de 0x68 bytes, y
+`add_object_type` compara el mapeo genérico de cada tipo contra el anterior. El
+mapeo sale de `dave_ht_expand_generic` — **la misma** que concede los derechos
+al abrir. Si fueran dos, esta llamada diría que `GENERIC_WRITE` da un derecho
+que el handle luego no tiene.

@@ -374,6 +374,12 @@ struct resolve_ctx {
     uint64_t             base;
     uint32_t             bound, missing;
     const char          *last_missing;
+    /* Los nombres que NO se resolvieron · se guardan TODOS los que quepan,
+     * no solo el ultimo.  «La ultima que falto» no sirve para nada cuando
+     * faltan tres: la que mata la corrida puede ser cualquiera de ellas, y
+     * hasta que no se nombran hay que adivinar. */
+    const char          *miss_names[8];
+    unsigned             n_miss_names;
 };
 
 struct find_ctx { const char *want; uint32_t rva; };
@@ -386,12 +392,21 @@ static int find_export_cb(void *u, const char *name, uint16_t ord, uint32_t rva)
     return 0;
 }
 
+static void note_missing(struct resolve_ctx *c, const char *name)
+{
+    c->last_missing = name;
+    if (c->n_miss_names < sizeof(c->miss_names)/sizeof(c->miss_names[0]))
+        c->miss_names[c->n_miss_names++] = name;
+}
+
 static uint64_t dave_resolve_import(void *user, const char *dll,
                                     const char *name, uint16_t ordinal)
 {
     struct resolve_ctx *c = user;
     (void)ordinal;
-    if (!name) { c->missing++; c->last_missing = "(por ordinal)"; return 0; }
+    if (!name) { c->missing++; note_missing(c, "(por ordinal)");
+                 uint32_t nr = dave_module_notimpl_rva();
+                 return nr ? c->base + nr : 0; }
     /* Solo ntdll por ahora · un import de otra DLL NO se resuelve a algo
      * parecido: devolver la direccion de una funcion que no es la pedida
      * ejecuta otra cosa, y eso no falla — da un resultado equivocado. */
@@ -404,7 +419,20 @@ static uint64_t dave_resolve_import(void *user, const char *dll,
             if (a >= 'A' && a <= 'Z') a += 32;
             if (a != bch) { is_ntdll = 0; break; }
         }
-        if (!is_ntdll) { c->missing++; c->last_missing = name; return 0; }
+        /* UNA IMPORTACION NO SE DEJA NUNCA EN CERO · ni siquiera la de otra
+         * DLL.  Esta rama devolvia 0 mientras la de abajo —el mismo caso,
+         * «no se pudo resolver»— ataba al stub de NOT_IMPLEMENTED.  La misma
+         * decision escrita dos veces, y una de las dos al reves.
+         *
+         * Costaba la corrida entera: om.c importa de kernel32, saltaba a la
+         * direccion 0 y el fault decia `faultIP=0x0` sin nombrar a nadie.
+         * Atado al stub, la llamada devuelve STATUS_NOT_IMPLEMENTED y el
+         * programa sigue — que es justo la divergencia anotada de abajo. */
+        if (!is_ntdll) {
+            c->missing++; note_missing(c, name);
+            uint32_t nr = dave_module_notimpl_rva();
+            return nr ? c->base + nr : 0;
+        }
     }
     struct find_ctx f = { name, 0 };
     dave_pe_exports_foreach(c->mod, c->mod_len, &c->modimg, find_export_cb, &f);
@@ -417,7 +445,7 @@ static uint64_t dave_resolve_import(void *user, const char *dll,
          * Windows se negaria a arrancar el proceso.  daVE diverge a proposito:
          * un proceso que no arranca no dice NADA sobre la muestra. */
         c->missing++;
-        c->last_missing = name;
+        note_missing(c, name);
         uint32_t nrva = dave_module_notimpl_rva();
         return nrva ? c->base + nrva : 0;
     }
@@ -758,10 +786,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     }
 
     if (img.import_rva) {
-        printf("[dave] IAT · %u resueltas · %u atadas al stub NOT_IMPLEMENTED%s%s\n",
-               rctx.bound, rctx.missing,
-               rctx.missing ? " · la ultima: " : "",
-               rctx.missing && rctx.last_missing ? rctx.last_missing : "(?)");
+        printf("[dave] IAT · %u resueltas · %u atadas al stub NOT_IMPLEMENTED",
+               rctx.bound, rctx.missing);
+        for (unsigned i = 0; i < rctx.n_miss_names; ++i)
+            printf("%s%s", i ? ", " : " · faltan: ",
+                   rctx.miss_names[i] ? rctx.miss_names[i] : "(?)");
+        if (rctx.missing > rctx.n_miss_names)
+            printf(", +%u mas", rctx.missing - rctx.n_miss_names);
+        printf("\n");
         /* Una importacion sin resolver NO se deja en cero: el binario saltaria
          * a la direccion 0 y el fallo apareceria como un NULL-call sin relacion
          * con lo que falta.  dave_pe_layout deja un 0 y aqui se DICE; cuando
@@ -1001,7 +1033,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                 dave_info_register() + dave_file_register() +
                 dave_section_register() + dave_reg_register() +
                 dave_thread_register() + dave_except_register() +
-                dave_win_register() + dave_object_register();
+                dave_win_register() + dave_object_register() +
+                dave_om_register();
         size_t cov[4];
         dave_nt_coverage(cov);
         printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",

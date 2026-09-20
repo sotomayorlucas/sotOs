@@ -59,6 +59,13 @@ uint32_t dave_peb_write(dave_io_ctx_t *c, const dave_peb_t *p)
     /* PEB.Ldr · sin el, GetModuleHandleA no tiene donde mirar. */
     memcpy(peb + DAVE_PEB_LDR_OFF, &p->ldr_base, 8);
 
+    /* La SESION · el mismo numero que sembro el espacio de nombres.  No se
+     * deja a cero por omision aunque el valor sea cero: escribirlo desde la
+     * constante compartida es lo que impide que un dia alguien cambie el
+     * namespace y el PEB siga diciendo otra cosa. */
+    { uint32_t sid = DAVE_SESSION_ID;
+      memcpy(peb + DAVE_PEB_SESSION_ID_OFF, &sid, 4); }
+
     if (c->mem.write(c->mem.user, p->peb_base, peb, sizeof(peb)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
 

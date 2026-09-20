@@ -68,6 +68,14 @@
 #define DAVE_TIMER_QUERY_STATE      0x00000001u
 #define DAVE_TIMER_MODIFY_STATE     0x00000002u
 #define DAVE_TIMER_ALL_ACCESS       (DAVE_STANDARD_RIGHTS_ALL | 0x3u)
+/* Espacio de nombres · winnt.h:  DIRECTORY_* y SYMBOLIC_LINK_*. */
+#define DAVE_DIRECTORY_QUERY        0x00000001u
+#define DAVE_DIRECTORY_TRAVERSE     0x00000002u
+#define DAVE_DIRECTORY_CREATE_OBJECT      0x00000004u
+#define DAVE_DIRECTORY_CREATE_SUBDIRECTORY 0x00000008u
+#define DAVE_DIRECTORY_ALL_ACCESS   (DAVE_STANDARD_RIGHTS_ALL | 0xFu)
+#define DAVE_SYMBOLIC_LINK_QUERY    0x00000001u
+#define DAVE_SYMBOLIC_LINK_ALL_ACCESS (DAVE_STANDARD_RIGHTS_ALL | 0x1u)
 
 /* GENERIC_* · en NT los expande el Object Manager segun el tipo, ANTES de
  * guardar el ACCESS_MASK.  Un handle nunca guarda un GENERIC_ sin expandir:
@@ -92,6 +100,33 @@ typedef enum {
     DAVE_OBJ_PROCESS   = 7,
     DAVE_OBJ_THREAD    = 8,
     DAVE_OBJ_TOKEN     = 9,
+    /* ── el ESPACIO DE NOMBRES · Hito 4, la mitad que faltaba ────────────
+     *
+     * Un directorio y un enlace simbolico son OBJETOS, no una estructura
+     * aparte del gestor.  Esto no es purismo: `NtQueryObject` sobre un
+     * handle de directorio tiene que decir "Directory", `NtClose` tiene que
+     * contarle la referencia, y un `NtOpenEvent` con RootDirectory apuntando
+     * a un enlace simbolico tiene que devolver OBJECT_TYPE_MISMATCH.  Las
+     * tres cosas salen gratis si el directorio vive en el mismo almacen que
+     * todo lo demas, y las tres hay que escribirlas a mano si no. */
+    DAVE_OBJ_DIRECTORY = 10,
+    DAVE_OBJ_SYMLINK   = 11,
+    /* Los cuatro que el oraculo nombra y daVE no tenia.  Un job o un puerto
+     * de completado sin modelo propio siguen siendo objetos CON NOMBRE, y el
+     * nombre es la mitad que importa aqui: es por donde una muestra descubre
+     * que ya hay otra copia suya. */
+    DAVE_OBJ_JOB        = 12,
+    DAVE_OBJ_COMPLETION = 13,
+    DAVE_OBJ_KEYEDEVENT = 14,
+    DAVE_OBJ_TIMER      = 15,
+    DAVE_OBJ_DEBUG      = 16,
+    /* Los objetos RESERVADOS · un APC o una entrada de completado que el
+     * programa aparta de antemano para que encolar no pueda fallar por falta
+     * de memoria.  Son DOS tipos distintos y no uno con bandera: NT les da
+     * nombres de tipo distintos ("UserApcReserve" e "IoCompletionReserve") y
+     * el oraculo los compara por nombre. */
+    DAVE_OBJ_APC_RESERVE = 17,
+    DAVE_OBJ_IOC_RESERVE = 18,
 } dave_obj_type_t;
 
 /* Banderas de NtDuplicateObject. */

@@ -48,7 +48,10 @@
 #include "io.h"     /* DAVE_STATUS_OBJECT_TYPE_MISMATCH y companyia */
 
 #define DAVE_NT_OBJ_MAX      256
-#define DAVE_NT_OBJ_NAME_MAX  64
+/* El nombre es la RUTA COMPLETA del espacio de nombres, no la hoja: dos
+ * objetos `om.c-test` en directorios distintos son objetos distintos, y
+ * guardar solo la hoja los funde.  Por eso 128 y no 64. */
+#define DAVE_NT_OBJ_NAME_MAX 128
 #define DAVE_NT_WAIT_MAX      64   /* MAXIMUM_WAIT_OBJECTS de NT es 64 */
 
 /* NTSTATUS de esta capa · los valores son los de Windows. */
@@ -134,9 +137,41 @@ typedef struct dave_nt_obj {
     uint64_t        sec_file_id;    /* 0 = respaldada por el pagefile */
     uint32_t        sec_views;      /* vistas mapeadas AHORA MISMO */
 
-    /* Nombre · el Object Manager completo es Hito 4; esto es la tabla plana
-     * que hace falta para que un mutex con nombre signifique algo. */
+    /* ── DIRECTORY / SYMLINK · el espacio de nombres ─────────────────────
+     *
+     * Un directorio no guarda una lista de hijos: la pertenencia SE DERIVA
+     * del nombre completo de cada objeto.  Guardar ademas la lista seria el
+     * defecto de siempre —dos registros del mismo hecho— y aqui se separaria
+     * en cuanto un objeto se destruya por refcount sin pasar por el padre.
+     *
+     * `sym_target` es a donde apunta un enlace.  Se guarda porque
+     * NtQuerySymbolicLinkObject tiene que devolverlo tal cual. */
+    char            sym_target[DAVE_NT_OBJ_NAME_MAX];
+    /* Si el destino ESTA PUESTO · un enlace a la raiz tiene destino "" y hay
+     * que distinguirlo de uno sin destino.  `sym_target[0]` no sirve: los dos
+     * casos dan 0, y tomar el vacio por «no hay» convierte GLOBALROOT —el
+     * enlace que el oraculo usa para salir del namespace de la sesion— en un
+     * objeto sin destino. */
+    int             sym_set;
+    /* Permanente · los directorios y enlaces que daVE siembra al arrancar no
+     * se destruyen cuando el ultimo handle se cierra.  En NT es el bit
+     * OBJ_PERMANENT y lo llevan \BaseNamedObjects y compania; sin el, el
+     * primer `NtClose` del test borraria el espacio de nombres entero. */
+    int             permanent;
+
+    /* Nombre · la RUTA COMPLETA, truncada a DAVE_NT_OBJ_NAME_MAX.
+     *
+     * EL TRUNCADO NO PUEDE FUNDIR IDENTIDADES.  El oraculo crea nombres de
+     * 32766 caracteres (om.c:731); guardar los primeros 127 y comparar solo
+     * eso haria que dos nombres distintos fueran el mismo objeto — y el
+     * sintoma seria una muestra encontrando un mutex que no es el suyo, que
+     * es justo el hecho que daVE existe para observar.
+     *
+     * `name_len` y `name_hash` son del nombre ENTERO.  La comparacion exige
+     * los tres: prefijo, largo y hash. */
     char            name[DAVE_NT_OBJ_NAME_MAX];
+    uint32_t        name_len;
+    uint32_t        name_hash;
 
     /* Cuantos HANDLES lo nombran.
      *
@@ -153,6 +188,24 @@ typedef struct dave_nt_objstore {
     uint32_t      gen[DAVE_NT_OBJ_MAX];
     uint64_t      next_obj_id;
     uint32_t      n_live;
+    /* Cuantos de los vivos son del ESPACIO DE NOMBRES sembrado al arrancar.
+     *
+     * `n_live` sigue significando «ranuras ocupadas» y nada mas — darle dos
+     * significados («vivos, pero sin contar los de sistema») es el defecto
+     * que este arbol lleva toda la sesion pagando.  Lo que hace falta es OTRO
+     * numero, no otro sentido para el mismo. */
+    uint32_t      n_seed;
+    /* Cuantos hay AHORA de cada tipo, y cuantos llego a haber.
+     *
+     * El pico no es adorno: `NtQueryObject(ObjectTypeInformation)` lo
+     * devuelve y el oraculo comprueba `Total <= HighWater` (om.c:1611).
+     * Poner los dos iguales lo haria pasar y seria MENTIRA en cuanto algo se
+     * destruya — y el pico por tipo es ademas una señal util por si sola: mil
+     * secciones creadas y cerradas no se parecen a una.
+     *
+     * Se indexa por dave_obj_type_t, que llega hasta DAVE_OBJ_DEBUG. */
+    uint32_t      n_type[32];
+    uint32_t      hw_type[32];
     uint32_t      n_exhausted;
     /* Cuantas veces un wait quedo SIN satisfacer con timeout 0 · es el numero
      * que distingue un programa que sondea de uno que espera, y sondear en
@@ -165,12 +218,41 @@ typedef struct dave_nt_objstore {
 
 void dave_objs_init(dave_nt_objstore_t *s);
 
+/* Los objetos que creo el PROGRAMA · `n_live` menos el namespace sembrado.
+ * Es lo que quiere decir una prueba que escribe «y solo hay un objeto vivo». */
+static inline uint32_t dave_objs_n_created(const dave_nt_objstore_t *s)
+{ return (s->n_live > s->n_seed) ? (s->n_live - s->n_seed) : 0u; }
+
 /* Crea un objeto.  `name` puede ser NULL o "" (anonimo).  Si ya existe uno con
  * ese nombre y el mismo tipo, NO se crea otro: se devuelve el existente y
  * `*existed` queda en 1 — es lo que hace NT, y es exactamente el mecanismo que
  * usa una muestra para saber si ya hay otra copia suya corriendo. */
 dave_nt_obj_t *dave_objs_create(dave_nt_objstore_t *s, dave_obj_type_t type,
                                 const char *name, int *existed);
+
+/* Igual, pero el nombre viene TRUNCADO y se sabe su largo y su hash reales ·
+ * es el camino que usa el espacio de nombres, donde los nombres pueden pasar
+ * de 32000 caracteres.  Ver el comentario de `name_hash`. */
+dave_nt_obj_t *dave_objs_create_long(dave_nt_objstore_t *s, dave_obj_type_t type,
+                                     const char *name, uint32_t full_len,
+                                     uint32_t hash, int *existed);
+dave_nt_obj_t *dave_objs_open_long(dave_nt_objstore_t *s, dave_obj_type_t type,
+                                   const char *name, uint32_t full_len,
+                                   uint32_t hash);
+/* Busca por nombre SIN mirar el tipo · lo necesita la resolucion de rutas,
+ * que tiene que encontrar el directorio o el enlace que hay en el camino sin
+ * saber de antemano cual de los dos es. */
+dave_nt_obj_t *dave_objs_open_any(dave_nt_objstore_t *s, const char *name,
+                                  uint32_t full_len, uint32_t hash);
+
+/* El hash de un nombre · FNV-1a de 32 bits.  UNA definicion: dos copias que
+ * se separen harian que un objeto no se encuentre a si mismo. */
+uint32_t dave_objs_name_hash(const char *s, size_t n);
+
+/* El nombre NT del tipo · "Event", "Mutant", "Directory"…  UNA tabla: la leen
+ * NtQueryObject (por handle) y NtQueryDirectoryObject (al enumerar), y si
+ * fueran dos, un objeto tendria dos tipos segun por donde se pregunte. */
+const char *dave_obj_type_name(dave_obj_type_t t);
 
 /* Busca por nombre y tipo, o NULL. */
 dave_nt_obj_t *dave_objs_open(dave_nt_objstore_t *s, dave_obj_type_t type,

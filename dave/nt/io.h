@@ -65,6 +65,22 @@ _Static_assert(sizeof(dave_io_status_block_t) == 16,
  * lee una muestra para saber si ya hay otra copia suya en la maquina. */
 #define DAVE_STATUS_OBJECT_NAME_EXISTS   0x40000000u
 #define DAVE_STATUS_OBJECT_NAME_NOT_FOUND 0xC0000034u
+#define DAVE_STATUS_BUFFER_TOO_SMALL      0xC0000023u
+/* LA SESION · un solo numero, y dos sitios lo miran.
+ *
+ * El programa lo lee del PEB (+0x2C0) y el espacio de nombres lo usa para
+ * llamar a su directorio `\Sessions\<id>\BaseNamedObjects`.  Si los dos no
+ * dicen lo mismo, el binario construye el nombre de SU sesion y no encuentra
+ * nada — y el sintoma es OBJECT_PATH_NOT_FOUND sobre un directorio que existe
+ * con otro numero.
+ *
+ * Paso: daVE dejaba el PEB a cero (sesion 0) y el namespace se sembro con 1.
+ * `get_base_dir()` del oraculo abria \Sessions\0\… y fallaba la corrida
+ * entera.  Es el defecto de siempre: dos registros del mismo hecho. */
+#define DAVE_SESSION_ID 0u
+/* NtCompareObjects · «son handles distintos a objetos distintos».  NO es
+ * un error de handle: los dos son validos. */
+#define DAVE_STATUS_NOT_SAME_OBJECT       0xC0000238u
 #define DAVE_STATUS_OBJECT_TYPE_MISMATCH 0xC0000024u
 #define DAVE_STATUS_NOT_IMPLEMENTED      0xC0000002u
 /* «tu espera se interrumpio porque habia un APC» · NO es un error: el que
@@ -402,6 +418,24 @@ int dave_sync_register(void);
 
 /* Registra las Nt* de memoria virtual · dave/nt/vmem.c. */
 int dave_vmem_register(void);
+
+/* ── el espacio de nombres · dave/nt/om.c ────────────────────────────────
+ *
+ * `dave_om_create` y `dave_om_open` son el UNICO camino por el que un
+ * OBJECT_ATTRIBUTES se convierte en un objeto.  La escalera de validacion
+ * —doce pasos, en orden— esta en om.c y ahi esta el porque de cada uno.
+ *
+ * Que sean uno y no catorce no es economia de lineas: catorce lectores del
+ * mismo formato tenian catorce ideas parciales de la regla, y el conjunto
+ * fallaba ~2100 aserciones del oraculo, la mayoria sobre tipos que daVE SI
+ * implementaba. */
+struct dave_nt_obj;
+uint32_t dave_om_create(dave_io_ctx_t *c, const uint64_t *args,
+                        dave_obj_type_t type, const char *ntname,
+                        struct dave_nt_obj **out_obj);
+uint32_t dave_om_open(dave_io_ctx_t *c, const uint64_t *args,
+                      dave_obj_type_t type, struct dave_nt_obj **out_obj);
+int dave_om_register(void);
 
 /* Registra las Nt*Query*Information · dave/nt/info.c.  Es la superficie que
  * la cadena de deception del Hito 5 transforma. */

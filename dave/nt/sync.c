@@ -102,72 +102,30 @@ int dave_nt_read_oa_name(dave_io_ctx_t *c, uint64_t oa, char *out, size_t cap)
     return (int)chars;
 }
 
-/* ── crear / abrir ────────────────────────────────────────────────────────*/
-
-/* Exportada (io.h) · la usan tambien las secciones.  Dos copias de «crear un
- * objeto con nombre, atarle un handle y emitir la procedencia» se separarian
- * justo donde importa: una de las dos dejaria de contar la referencia, y el
- * objeto con nombre volveria a vivir para siempre — que es el hallazgo O2. */
+/* ── crear / abrir ────────────────────────────────────────────────────────
+ *
+ * Las dos son AHORA una sola linea cada una.  Lo que habia aqui —leer el
+ * nombre, crear, atar el handle, emitir la procedencia— se mudo a
+ * `dave/nt/om.c` sin cambiar de forma, y con ello se mudaron las once
+ * comprobaciones que NO estaban y que el oraculo mide en cada llamada:
+ * el tamaño declarado del OBJECT_ATTRIBUTES, la alineacion del Buffer, la
+ * paridad del Length, el RootDirectory, el padre de la ruta.
+ *
+ * El defecto era estructural, no una omision: cada Nt* con nombre tenia su
+ * propio lector, y catorce lectores parciales del mismo formato no suman uno
+ * completo.  Mientras estuvieron separados, arreglar NtCreateEvent no
+ * arreglaba NtCreateMutant — y los dos fallaban las mismas 102 aserciones. */
 uint32_t dave_nt_create_named(dave_io_ctx_t *c, const uint64_t *args,
                               dave_obj_type_t type, const char *ntname,
                               dave_nt_obj_t **out_obj)
 {
-    char name[DAVE_NT_OBJ_NAME_MAX];
-    if (dave_nt_read_oa_name(c, args[2], name, sizeof(name)) < 0)
-        return DAVE_STATUS_ACCESS_VIOLATION;
-
-    int existed = 0;
-    dave_nt_obj_t *o = dave_objs_create(c->objs, type, name, &existed);
-    if (!o) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
-    *out_obj = o;
-
-    dave_handle_t h = 0;
-    uint32_t st = dave_ht_create(c->ht, type, (uint64_t)(uintptr_t)o, o->obj_id,
-                                 (dave_access_t)args[1], 0, &h);
-    if (st != DAVE_STATUS_SUCCESS) return st;
-
-    if (c->mem.write(c->mem.user, args[0], &h, sizeof(h)) != 0)
-        return DAVE_STATUS_ACCESS_VIOLATION;
-
-    if (c->prov) {
-        dave_prov_event_t ev; memset(&ev, 0, sizeof(ev));
-        ev.subj_pid = c->pid; ev.subj_tid = c->tid;
-        ev.nt_id = id_of(ntname);
-        ev.pred = DAVE_PRED_CREATE;
-        ev.objkind = DAVE_OBJK_STO;
-        ev.object = o->obj_id;
-        ev.status = existed ? DAVE_STATUS_OBJECT_NAME_EXISTS : DAVE_STATUS_SUCCESS;
-        ev.extra = (uint64_t)existed;
-        ev.timestamp = c->prov->next_seq;
-        dave_prov_emit(c->prov, &ev);
-    }
-
-    /* STATUS_OBJECT_NAME_EXISTS es un EXITO con informacion (bit 0x40000000),
-     * no un error.  Es exactamente el bit que lee una muestra para saber que
-     * ya hay otra copia suya en la maquina · devolver SUCCESS a secas le
-     * ocultaria el hecho y cambiaria su comportamiento. */
-    return existed ? DAVE_STATUS_OBJECT_NAME_EXISTS : DAVE_STATUS_SUCCESS;
+    return dave_om_create(c, args, type, ntname, out_obj);
 }
 
 static uint32_t open_common(dave_io_ctx_t *c, const uint64_t *args,
                             dave_obj_type_t type)
 {
-    char name[DAVE_NT_OBJ_NAME_MAX];
-    if (dave_nt_read_oa_name(c, args[2], name, sizeof(name)) < 0)
-        return DAVE_STATUS_ACCESS_VIOLATION;
-    if (!name[0]) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
-
-    dave_nt_obj_t *o = dave_objs_open(c->objs, type, name);
-    if (!o) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
-    o->refs++;                       /* otro handle que lo nombra */
-
-    dave_handle_t h = 0;
-    uint32_t st = dave_ht_create(c->ht, type, (uint64_t)(uintptr_t)o, o->obj_id,
-                                 (dave_access_t)args[1], 0, &h);
-    if (st != DAVE_STATUS_SUCCESS) return st;
-    if (c->mem.write(c->mem.user, args[0], &h, sizeof(h)) != 0)
-        return DAVE_STATUS_ACCESS_VIOLATION;
-    return DAVE_STATUS_SUCCESS;
+    return dave_om_open(c, args, type, NULL);
 }
 
 /* Resuelve un handle a su objeto, comprobando tipo y derechos. */

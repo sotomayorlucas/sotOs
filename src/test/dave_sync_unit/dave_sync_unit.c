@@ -84,6 +84,13 @@ static uint64_t mk_oa(const char *name)
     memcpy(gm + (US_AT - GBASE) + 8, &buf, 8);
     uint64_t us = US_AT;
     memset(gm + (OA_AT - GBASE), 0, 48);
+    /* `Length` = sizeof(OBJECT_ATTRIBUTES) · NT LO COMPRUEBA y un valor
+     * distinto es INVALID_PARAMETER.  Este arnes lo dejaba en cero y pasaba,
+     * porque el lector de daVE tampoco lo miraba: DOS sitios de acuerdo en
+     * ignorar la misma regla, que es como un arnes deja de ser oraculo.  Lo
+     * destapo om.c del oraculo de Wine, que recorre los 97 valores. */
+    uint32_t oalen = 48;
+    memcpy(gm + (OA_AT - GBASE) + 0, &oalen, 4);
     memcpy(gm + (OA_AT - GBASE) + 16, &us, 8);
     return OA_AT;
 }
@@ -148,7 +155,7 @@ int main(void)
     grp("2 · EL PATRON DEL RANSOMWARE · un mutex con nombre que ya existe");
     {
         reset(11);
-        uint64_t oa = mk_oa("Global\\SotOsRansomLock");
+        uint64_t oa = mk_oa("\\BaseNamedObjects\\SotOsRansomLock");
         chk(call("NtCreateMutant", HOUT, ALL_ACCESS, oa, 0, 0) == 0,
             "la primera copia lo crea");
         dave_handle_t h1 = hout();
@@ -162,7 +169,7 @@ int main(void)
          * caracteres en vez de bytes— produce el mismo nombre erroneo las dos
          * veces y "coinciden entre si": la prueba pasaria mientras el objeto
          * se llama otra cosa. */
-        chk(strcmp(OS.o[0].name, "Global\\SotOsRansomLock") == 0,
+        chk(strcmp(OS.o[OS.n_seed].name, "\\BaseNamedObjects\\SotOsRansomLock") == 0,
             "y el nombre se decodifico EXACTO desde UTF-16 · `Length` va en "
             "bytes, no en caracteres");
         chk(h1 != h2, "son handles distintos");
@@ -170,13 +177,13 @@ int main(void)
         const dave_handle_entry_t *e2 = dave_ht_lookup(&HT, h2);
         chk(e1 && e2 && e1->obj_id == e2->obj_id,
             "pero el MISMO objeto · crear dos haria que la muestra se duplique");
-        chk(OS.n_live == 1, "y solo hay un objeto vivo");
+        chk(dave_objs_n_created(&OS) == 1, "y solo hay un objeto vivo");
 
         /* Abrir por nombre encuentra el mismo. */
         chk(call("NtOpenMutant", HOUT, ALL_ACCESS, oa, 0, 0) == 0, "se abre por nombre");
         chk(dave_ht_lookup(&HT, hout())->obj_id == e1->obj_id, "y es el mismo objeto");
 
-        uint64_t otro = mk_oa("Global\\OtroNombre");
+        uint64_t otro = mk_oa("\\BaseNamedObjects\\OtroNombre");
         chk(call("NtOpenMutant", HOUT, ALL_ACCESS, otro, 0, 0)
                 == DAVE_STATUS_OBJECT_NAME_NOT_FOUND,
             "un nombre que no existe NO se crea al abrirlo");
@@ -427,7 +434,7 @@ int main(void)
     {
         reset(11);
         dave_prov_install(&PROV, 5, 11);
-        uint64_t oa = mk_oa("Global\\Lock");
+        uint64_t oa = mk_oa("\\BaseNamedObjects\\Lock");
         call("NtCreateMutant", HOUT, ALL_ACCESS, oa, 0, 0);
         call("NtCreateMutant", HOUT, ALL_ACCESS, oa, 0, 0);
         dave_prov_event_t evs[64];

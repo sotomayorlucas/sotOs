@@ -72,6 +72,12 @@
  * Reserved9[45].  El valor por defecto (0) es el de un proceso normal. */
 #define DAVE_PEB_NT_GLOBAL_FLAG_OFF   0xBC   /* SIN VERIFICAR */
 
+/* PEB.SessionId · x64.  Cae dentro de un Reserved de winternl.h, asi que la
+ * cabecera no lo nombra; se escribe porque kernel32 lo lee para armar el
+ * nombre de \Sessions\<id>\BaseNamedObjects.  El VALOR sale de
+ * DAVE_SESSION_ID (io.h), que es el mismo que usa el espacio de nombres. */
+#define DAVE_PEB_SESSION_ID_OFF       0x2C0
+
 #define DAVE_PEB_SIZE   0x400
 #define DAVE_TEB_SIZE   0x1000
 

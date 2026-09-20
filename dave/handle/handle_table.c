@@ -92,6 +92,30 @@ dave_access_t dave_ht_expand_generic(dave_obj_type_t type, dave_access_t m)
             if (m & DAVE_GENERIC_EXECUTE) out |= DAVE_SYNCHRONIZE | DAVE_READ_CONTROL;
             if (m & DAVE_GENERIC_ALL)     out |= DAVE_SEMAPHORE_ALL_ACCESS;
             break;
+        /* Timer, directorio y enlace · el mismo defecto que ya se pago con
+         * mutant y semaforo (ver arriba): sin caso propio, un handle abierto
+         * con GENERIC_ALL no llevaba el derecho ESPECIFICO del tipo, y la
+         * primera operacion sobre el devolvia ACCESS_DENIED sobre algo que en
+         * Windows funciona.  Se escriben al crear el tipo, no despues. */
+        case DAVE_OBJ_TIMER:
+            if (m & DAVE_GENERIC_READ)    out |= DAVE_TIMER_QUERY_STATE | DAVE_READ_CONTROL | DAVE_SYNCHRONIZE;
+            if (m & DAVE_GENERIC_WRITE)   out |= DAVE_TIMER_MODIFY_STATE | DAVE_READ_CONTROL;
+            if (m & DAVE_GENERIC_EXECUTE) out |= DAVE_SYNCHRONIZE | DAVE_READ_CONTROL;
+            if (m & DAVE_GENERIC_ALL)     out |= DAVE_TIMER_ALL_ACCESS;
+            break;
+        case DAVE_OBJ_DIRECTORY:
+            if (m & DAVE_GENERIC_READ)    out |= DAVE_DIRECTORY_QUERY | DAVE_READ_CONTROL;
+            if (m & DAVE_GENERIC_WRITE)   out |= DAVE_DIRECTORY_CREATE_OBJECT
+                                              | DAVE_DIRECTORY_CREATE_SUBDIRECTORY | DAVE_READ_CONTROL;
+            if (m & DAVE_GENERIC_EXECUTE) out |= DAVE_DIRECTORY_TRAVERSE | DAVE_READ_CONTROL;
+            if (m & DAVE_GENERIC_ALL)     out |= DAVE_DIRECTORY_ALL_ACCESS;
+            break;
+        case DAVE_OBJ_SYMLINK:
+            if (m & DAVE_GENERIC_READ)    out |= DAVE_SYMBOLIC_LINK_QUERY | DAVE_READ_CONTROL;
+            if (m & DAVE_GENERIC_WRITE)   out |= DAVE_READ_CONTROL;
+            if (m & DAVE_GENERIC_EXECUTE) out |= DAVE_SYMBOLIC_LINK_QUERY | DAVE_READ_CONTROL;
+            if (m & DAVE_GENERIC_ALL)     out |= DAVE_SYMBOLIC_LINK_ALL_ACCESS;
+            break;
         default:
             /* Sin GENERIC_MAPPING conocido para el tipo, GENERIC_ALL da los
              * derechos estandar y nada mas.  Inventar derechos especificos de
