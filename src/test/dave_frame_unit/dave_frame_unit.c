@@ -443,6 +443,58 @@ int main(void)
             "NtCurrentThread() tambien · y por ser HANDLE, no por valer -2");
     }
 
+    grp("11 · UN ULONG EN LA PILA TRAE BASURA EN LOS CUATRO BYTES DE ARRIBA");
+    {
+        /* El ABI de x64 le da OCHO bytes a cada argumento de la pila, pero el
+         * llamador escribe SOLO los cuatro bajos de un `ULONG`.  Los cuatro
+         * altos son lo que hubiera ahi.
+         *
+         * Comparar el qword entero contra una constante es preguntar por
+         * basura.  Paso de verdad, y la traza de la caja lo dijo asi:
+         *
+         *     [TRAZA] allocEx a0=ffffffffffffffff a5=0 a6=100000000
+         *
+         * `ParameterCount` valia CERO y el hueco traia 0x100000000.  daVE
+         * concluia «tiene parametros extendidos», contestaba NOT_IMPLEMENTED,
+         * y el oraculo seguia usando un puntero que acababa de liberar.
+         *
+         * Es el MISMO hecho que el thunk de WoW64, visto desde el otro lado:
+         * alla hay que ENSANCHAR de 32 a 64 sabiendo que es cada argumento, y
+         * aca hay que ESTRECHAR por la misma razon.
+         *
+         * Se prueba sobre `NtWriteFile`, cuyo `Length` (el septimo, en la
+         * pila) es un ULONG: con basura arriba tiene que escribir EXACTAMENTE
+         * los mismos bytes. */
+        e2e_n = 0;
+        dave_handle_t h = 0;
+        chk(dave_io_console_open(&CTX, DAVE_GENERIC_WRITE, &h)
+                == DAVE_STATUS_SUCCESS, "la consola esta abierta");
+
+        static const char msg[] = "basura arriba\n";
+        const uint32_t LEN = (uint32_t)(sizeof(msg) - 1);
+        memcpy(e2e_mem + (E2E_BUF - E2E_BASE), msg, LEN);
+
+        uint64_t rsp = E2E_BASE + 0x800;
+        e2e_poke(rsp + 0x28, E2E_IOSB);
+        e2e_poke(rsp + 0x30, E2E_BUF);
+        /* EL VENENO · los cuatro de arriba puestos, los cuatro de abajo con
+         * el largo de verdad.  Es exactamente lo que deja un compilador que
+         * escribe la mitad del hueco. */
+        e2e_poke(rsp + 0x38, 0xDEADBEEF00000000ull | LEN);
+        e2e_poke(rsp + 0x40, 0);
+        e2e_poke(rsp + 0x48, 0);
+
+        dave_nt_frame_t f; memset(&f, 0, sizeof(f));
+        f.rax = 8; f.r10 = h; f.rsp = rsp; f.rip = 0x7FF600001230;
+        uint64_t out = 0;
+        chk(dave_nt_dispatch_frame(&CTX, 26100, &f, &CTX.mem, &out)
+                == DAVE_STATUS_SUCCESS, "la escritura se despacha igual");
+        chk(e2e_n == LEN,
+            "y sale EXACTAMENTE el largo de los cuatro bytes bajos · con el "
+            "qword entero el largo seria 0xDEADBEEF0000000E, o sea 60 EiB");
+        chk(memcmp(e2e_sink, msg, LEN) == 0, "y el texto es el que era");
+    }
+
     printf("dave_frame_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

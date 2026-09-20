@@ -374,10 +374,89 @@ static uint32_t nt_flush_icache(void *ctx, const uint64_t *args, uint64_t *out)
     return DAVE_STATUS_SUCCESS;
 }
 
+/* NtAllocateVirtualMemoryEx(Process, *Base, *Size, Type, Protect,
+ *                           ExtendedParameters, ParameterCount)
+ *
+ * ── LA MISMA LLAMADA, MENOS UN ARGUMENTO Y MAS OTROS DOS ─────────────────
+ *
+ * Contra `NtAllocateVirtualMemory` la diferencia es exacta: se fue `ZeroBits`
+ * (el argumento 3) y llegaron `ExtendedParameters` y `ParameterCount` al
+ * final.  Todo lo demas —el handle, el puntero a la base, el puntero al
+ * tamanio, el tipo y la proteccion— es lo mismo y en el mismo orden relativo.
+ *
+ * Asi que SIN parametros extendidos esta llamada ES la otra, y delegar no es
+ * un atajo: es reconocer que son la misma operacion.  Tener dos
+ * implementaciones seria el defecto de siempre — dos registros del mismo
+ * hecho, y el dia que se arregle uno el otro se queda atras.
+ *
+ * CON parametros extendidos NO se delega.  Sirven para pedir un nodo NUMA
+ * concreto o un rango de direcciones obligatorio, y daVE no modela ninguna de
+ * las dos: atender la llamada ignorandolos devolveria memoria que NO cumple
+ * lo que el programa pidio, y el programa seguiria creyendo que si.  Eso es
+ * un stub silencioso con forma de exito.
+ *
+ * Y el oraculo la descubrio de la peor manera: la llamada devolvia
+ * NOT_IMPLEMENTED, el test se quedaba con el puntero de la reserva ANTERIOR
+ * —que acababa de liberar— y el `memset` de la linea siguiente faultaba sobre
+ * memoria ya devuelta.  `virtual.c` moria ahi. */
+static uint32_t nt_alloc_vm_ex(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    /* El handle se valida ANTES que los parametros extendidos · el oraculo
+     * llama con NULL y exige INVALID_HANDLE (virtual.c:331), no
+     * NOT_IMPLEMENTED: «ese proceso no existe» y «eso no lo se hacer» son dos
+     * respuestas sobre dos preguntas. */
+    if (!args[0]) return DAVE_STATUS_INVALID_HANDLE;
+
+    /* ── `ParameterCount` ES UN ULONG · SE LEE CON `DAVE_ARG_U32` ────────
+     *
+     * Un argumento de 32 bits que viaja en la PILA ocupa un hueco de ocho, y
+     * el llamador escribe SOLO los cuatro bajos: los cuatro altos son lo que
+     * hubiera ahi.  Comparar el qword entero contra cero es preguntar por
+     * basura.
+     *
+     * Y no es teorico.  La traza de la caja lo dijo asi:
+     *
+     *     [TRAZA] allocEx a0=ffffffffffffffff a5=0 a6=100000000
+     *
+     * `ParameterCount` valia CERO y el hueco traia `0x100000000`.  daVE
+     * concluia «tiene parametros extendidos», contestaba NOT_IMPLEMENTED, el
+     * oraculo se quedaba con el puntero de la reserva anterior —que acababa
+     * de liberar— y el `memset` de la linea siguiente faultaba.
+     *
+     * Es el MISMO hecho que el thunk de WoW64 (dave/nt_thunks.c), visto desde
+     * el otro lado: alla hay que ENSANCHAR de 32 a 64 sabiendo que es cada
+     * argumento, y aca hay que ESTRECHAR por la misma razon.  Un `ULONG` es
+     * de cuatro bytes en los dos anchos.
+     *
+     * `ExtendedParameters` SI es un puntero, y ahi los ocho bytes son suyos. */
+    if (args[5] != 0 || DAVE_ARG_U32(args[6]) != 0) {
+        c->n_info_unmodeled++;
+        return DAVE_STATUS_NOT_IMPLEMENTED;
+    }
+
+    /* Se rearma el marco de la otra: `ZeroBits` en cero, que es lo que
+     * significa «sin preferencia». */
+    uint64_t a[6];
+    a[0] = args[0];   /* ProcessHandle */
+    a[1] = args[1];   /* *BaseAddress  */
+    a[2] = 0;         /* ZeroBits      */
+    a[3] = args[2];   /* *RegionSize   */
+    a[4] = DAVE_ARG_U32(args[3]);   /* AllocationType · ULONG */
+    a[5] = DAVE_ARG_U32(args[4]);   /* Protect        · ULONG, y en la PILA:
+                                     * se estrecha AQUI, en el borde, y no se
+                                     * confia en que la de abajo lo haga */
+    return nt_alloc_vm(ctx, a, out);
+}
+
+
 int dave_vmem_register(void)
 {
+
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
         { "NtAllocateVirtualMemory",  nt_alloc_vm },
+        { "NtAllocateVirtualMemoryEx", nt_alloc_vm_ex },
         { "NtFreeVirtualMemory",      nt_free_vm },
         { "NtProtectVirtualMemory",   nt_protect_vm },
         { "NtQueryVirtualMemory",     nt_query_vm },

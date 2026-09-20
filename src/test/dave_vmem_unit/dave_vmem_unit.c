@@ -143,7 +143,7 @@ static uint32_t nt(const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
 int main(void)
 {
     printf("dave_vmem_unit\n");
-    chk(dave_vmem_register() == 7, "se registran las 7 Nt* de memoria");
+    chk(dave_vmem_register() == 8, "se registran las 8 Nt* de memoria");
 
     grp("1 · RESERVAR NO ES COMPROMETER");
     {
@@ -678,6 +678,52 @@ int main(void)
         printf("      cobertura · sin soporte=%zu stub=%zu parcial=%zu impl=%zu\n",
                cov[0], cov[1], cov[2], cov[3]);
     }
+    grp("EX · NtAllocateVirtualMemoryEx · la MISMA llamada, otro marco");
+    {
+        /* Contra `NtAllocateVirtualMemory` se fue `ZeroBits` (el argumento 3)
+         * y llegaron `ExtendedParameters` y `ParameterCount` al final.  Sin
+         * parametros extendidos ES la otra llamada, y delegar no es un atajo:
+         * es reconocer que son la misma operacion.  Dos implementaciones
+         * serian dos registros del mismo hecho.
+         *
+         * Lo encontro el oraculo de la peor manera: devolvia NOT_IMPLEMENTED,
+         * el test se quedaba con el puntero de la reserva ANTERIOR —que
+         * acababa de liberar— y el `memset` de la linea siguiente faultaba
+         * sobre memoria ya devuelta.  `virtual.c` moria ahi. */
+        reset();
+        uint64_t out = 0;
+        uint16_t id = dave_nt_by_name("NtAllocateVirtualMemoryEx")->id;
+
+        /* handle NULL · INVALID_HANDLE, y ANTES de mirar los extendidos ·
+         * «ese proceso no existe» y «eso no lo se hacer» son dos respuestas
+         * sobre dos preguntas distintas. */
+        { uint64_t a[7] = { 0, PB, PS, DAVE_MEM_RESERVE | DAVE_MEM_COMMIT,
+                            RW, 0, 0 };
+          chk(dave_nt_dispatch(&C, id, a, &out) == DAVE_STATUS_INVALID_HANDLE,
+              "con handle NULL: INVALID_HANDLE"); }
+
+        /* Sin extendidos · reserva y confirma, igual que la otra. */
+        put64(PB, 0); put64(PS, 0x2000);
+        { uint64_t a[7] = { DAVE_CURRENT_PROCESS, PB, PS,
+                            DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RWX, 0, 0 };
+          uint32_t s_ = dave_nt_dispatch(&C, id, a, &out);
+          printf("      (RWX st=0x%08x)\n", s_);
+          chk(s_ == 0,
+              "sin parametros extendidos: reserva y confirma"); }
+        chk(get64(PB) != 0, "y devuelve una base");
+
+        /* CON extendidos · NO se delega · sirven para pedir un nodo NUMA o un
+         * rango obligatorio, y daVE no modela ninguno: atender la llamada
+         * ignorandolos devolveria memoria que NO cumple lo que el programa
+         * pidio, y el programa seguiria creyendo que si. */
+        put64(PB, 0); put64(PS, 0x2000);
+        { uint64_t a[7] = { DAVE_CURRENT_PROCESS, PB, PS,
+                            DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW, PB, 1 };
+          chk(dave_nt_dispatch(&C, id, a, &out) == DAVE_STATUS_NOT_IMPLEMENTED,
+              "con parametros extendidos: NOT_IMPLEMENTED, no un exito que "
+              "ignora lo que se pidio"); }
+    }
+
     printf("dave_vmem_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

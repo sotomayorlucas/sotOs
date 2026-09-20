@@ -2832,3 +2832,75 @@ ajustar.
 | `large_int.c` | 38 | 661 | ✅ |
 | `sync.c` | 140 | **231** | ✅ **nuevo** |
 | `virtual.c` | 15 | — | ❌ el último |
+
+---
+
+## Trigésima cuarta tanda · un `ULONG` en la pila trae basura arriba
+
+### `NtAllocateVirtualMemoryEx` es la misma llamada, con otro marco
+
+Contra `NtAllocateVirtualMemory` la diferencia es exacta: se fue `ZeroBits` (el
+argumento 3) y llegaron `ExtendedParameters` y `ParameterCount` al final. Sin
+parámetros extendidos **es** la otra llamada, así que delegar no es un atajo:
+es reconocer que son la misma operación. Dos implementaciones serían dos
+registros del mismo hecho.
+
+Con parámetros extendidos **no** se delega: sirven para pedir un nodo NUMA o un
+rango obligatorio, y daVE no modela ninguno. Atender la llamada ignorándolos
+devolvería memoria que no cumple lo que el programa pidió, y el programa
+seguiría creyendo que sí.
+
+### Y entonces apareció la basura
+
+La delegación no funcionaba. Todo lo comprobable decía que sí: el id resolvía,
+el número de syscall era el correcto, el handler estaba registrado (`102 → 103`
+implementadas), y la prueba de host pasaba. En la caja devolvía
+`NOT_IMPLEMENTED`.
+
+Una traza lo dijo en una línea:
+
+```
+[TRAZA] allocEx a0=ffffffffffffffff a5=0 a6=100000000
+```
+
+`ParameterCount` valía **cero** y el hueco de pila traía `0x100000000`.
+
+El ABI de x64 le da **ocho** bytes a cada argumento de la pila, pero el
+llamador escribe sólo los **cuatro bajos** de un `ULONG`. Los cuatro de arriba
+son lo que hubiera ahí. Comparar el qword entero contra cero es preguntar por
+basura.
+
+Es el **mismo hecho que el thunk de WoW64**, visto desde el otro lado: allá hay
+que *ensanchar* de 32 a 64 sabiendo qué es cada argumento, y aquí hay que
+*estrechar* por la misma razón. Un `ULONG` mide cuatro bytes en los dos anchos.
+
+### El barrido
+
+De los prototipos de `winternl.h` salen **82 parámetros de 32 bits que viajan
+en la pila** (índice ≥ 4) en la superficie que daVE declara. Cruzados contra
+los manejadores, cuatro los leen sin estrechar:
+
+| sitio | veredicto |
+|---|---|
+| `nt_alloc_vm` args[5] | a salvo — `(uint32_t)` explícito |
+| `nt_query_directory` args[4] | a salvo — `& 1`, un `BOOLEAN` |
+| `nt_remove_completion_ex` args[5] | a salvo — `& 1` |
+| `nt_alloc_vm_ex` args[4] y args[6] | **el defecto** |
+
+O sea: la regla ya estaba aplicada en todo el árbol y el único incumplimiento
+era el código recién escrito. Ahora se estrecha **en el borde**, donde el
+argumento entra, y no se confía en que la función de abajo lo haga.
+
+`dave_frame_unit` lo prueba con `NtWriteFile`: el `Length` (séptimo, en la
+pila) se envenena con `0xDEADBEEF00000000 | largo` y tiene que escribir
+exactamente el largo. Con el qword entero serían 60 EiB.
+
+### Lo que queda de `virtual.c`
+
+Las tres llamadas que faltan usan **placeholders** —`MEM_RESERVE_PLACEHOLDER`
+y `MEM_REPLACE_PLACEHOLDER`—, que es cómo los asignadores modernos reservan
+espacio de direcciones y después lo van ocupando por partes. daVE no los
+modela, y modelarlos no es un remate: lleva dividir y fusionar regiones, y el
+test sigue con `MEM_SPLIT_PLACEHOLDER` después.
+
+Es la única suite que no llega a su resumen, y ésa es la pieza que falta.
