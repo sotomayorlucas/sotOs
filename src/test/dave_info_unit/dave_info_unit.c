@@ -105,6 +105,8 @@ static int starts(const char *s, const char *p)
 #define SystemFileCacheInformation 21u
 
 #define ProcessBasicInformation    0u
+#define ProcessDebugPort           7u
+#define ProcessWow64Information   26u
 #define ProcessImageFileName      27u
 #define ProcessImageFileNameWin32 43u
 #define CURRENT_THREAD   0xFFFFFFFFFFFFFFFEull
@@ -548,6 +550,83 @@ int main(void)
         chk(get64(BUF + 0x100 + 0x20) == 0x140001000ull,
             "y el hilo lleva SU direccion de arranque · es el dato con el que "
             "se ve una inyeccion");
+    }
+
+    grp("W · EL ANCHO DEL LLAMADOR · una estructura de punteros tiene dos tamaños");
+    {
+        /* PROCESS_BASIC_INFORMATION son todos campos del ancho del puntero:
+         *
+         *   64 bits: Reserved1(8) PebBaseAddress(8) Reserved2[2](16)
+         *            UniqueProcessId(8) Reserved3(8)       = 48 · Peb en +8
+         *   32 bits: los mismos de cuatro                  = 24 · Peb en +4
+         *
+         * Contestar el de 64 a un hilo de 32 no le escribe de mas: la
+         * comprobacion de largo es EXACTA, asi que la llamada vuelve con
+         * INFO_LENGTH_MISMATCH sobre un buffer que tenia el tamanio correcto.
+         * El programa deduce que la clase no esta soportada — y el sintoma
+         * manda a mirar la tabla de clases, que esta bien.
+         *
+         * `PebBaseAddress` no es un campo cualquiera: es COMO una muestra de
+         * 32 bits encuentra su PEB sin exhibir `fs:[0x30]`, que es la
+         * instruccion que todo el mundo mira. */
+        reset();
+        C.peb_base   = 0x00007FF700000000ull;   /* el de 64 */
+        C.peb32_base = 0x0000000000021000ull;   /* el de 32 · los DOS existen */
+
+        C.is32 = 0;
+        chk(QIP(CURRENT_PROCESS, ProcessBasicInformation, BUF, 48, RLEN)
+                == S_SUCCESS, "un llamador de 64 pide 48 y los recibe");
+        chk(get64(BUF + 8) == C.peb_base, "con el PEB de 64 en +8");
+        chk(QIP(CURRENT_PROCESS, ProcessBasicInformation, BUF, 24, RLEN)
+                == S_LEN_MISMATCH, "…y 24 no le sirven");
+
+        reset();
+        C.peb_base   = 0x00007FF700000000ull;
+        C.peb32_base = 0x0000000000021000ull;
+        C.is32 = 1;
+        chk(QIP(CURRENT_PROCESS, ProcessBasicInformation, BUF, 24, RLEN)
+                == S_SUCCESS, "y uno de 32 pide 24 y los recibe");
+        chk(get32(BUF + 4) == (uint32_t)C.peb32_base,
+            "con el PEB DE 32 en +4 · en WoW64 un proceso tiene los DOS, y "
+            "darle el de 64 le entrega una direccion que no le cabe en un "
+            "registro");
+        chk(get32(BUF + 24) == 0xEEEEEEEEu,
+            "y lo que sigue a los 24 bytes NO se toca · ahi ya es pila suya");
+
+        /* «¿Estoy bajo WoW64?» · la respuesta es la direccion del PEB de 32,
+         * y era un cero declarado como pendiente hasta el Hito 7.  Un cero
+         * ahi hace que el programa se crea nativo y lea todo con el layout
+         * equivocado — el stub silencioso mas caro que quedaba aqui. */
+        reset();
+        C.peb32_base = 0x0000000000021000ull;
+        C.is32 = 0;
+        chk(QIP(CURRENT_PROCESS, ProcessWow64Information, BUF, 8, RLEN)
+                == S_SUCCESS, "ProcessWow64Information contesta");
+        chk(get64(BUF) == C.peb32_base,
+            "…con el PEB DE 32 BITS · «estoy bajo WoW64» se responde con una "
+            "direccion, no con un booleano");
+
+        reset();
+        C.peb32_base = 0;                   /* un x64 nativo NO tiene PEB32 */
+        C.is32 = 0;
+        chk(QIP(CURRENT_PROCESS, ProcessWow64Information, BUF, 8, RLEN)
+                == S_SUCCESS, "y un proceso nativo tambien contesta");
+        chk(get64(BUF) == 0,
+            "…con cero, que ahi SI es la verdad · no hay PEB de 32 que dar");
+
+        /* Los PVOID/HANDLE sueltos siguen la misma regla · un anti-depurador
+         * de 32 bits que pregunta por su puerto recibia un error de TAMANIO,
+         * y de ahi se deduce «no soportado». */
+        reset();
+        C.debug_port = 0;
+        C.is32 = 1;
+        chk(QIP(CURRENT_PROCESS, ProcessDebugPort, BUF, 4, RLEN) == S_SUCCESS,
+            "ProcessDebugPort mide CUATRO para un llamador de 32");
+        chk(QIP(CURRENT_PROCESS, ProcessDebugPort, BUF, 8, RLEN)
+                == S_LEN_MISMATCH, "…y ocho no");
+        C.is32 = 0;
+        chk(QIP(CURRENT_PROCESS, ProcessDebugPort, BUF, 8, RLEN) == S_SUCCESS,
+            "y OCHO para uno de 64 · el mismo campo, dos anchos");
     }
 
     printf("dave_info_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

@@ -2057,3 +2057,79 @@ revertir. El gate comprueba las dos ramas: que la buena salga y que la mala no.
 | el resto de las estructuras de salida con tamaño dependiente del ancho (`PROCESS_BASIC_INFORMATION`, `PEB`/`TEB` vistos desde `NtQueryInformationProcess`) | pendiente |
 | la tabla de thunks **por parámetro** para la ENTRADA | pendiente (hoy: ceros, salvo los dos pseudo-handles) |
 | `Wow64Transition` (cambio de modo en mitad de una llamada) | pendiente |
+
+---
+
+## Vigesimoquinta tanda · **HITO 7** · dos caminos independientes al mismo PEB
+
+```
+daVE/PE32: PBI.PebBaseAddress == fs:[0x30] - los dos caminos coinciden
+```
+
+Con `is32` disponible, lo que seguía era el resto de las estructuras cuyo
+tamaño depende del ancho del llamador. La más consecuente es
+`PROCESS_BASIC_INFORMATION`:
+
+```
+64 bits: Reserved1(8) PebBaseAddress(8) Reserved2[2](16)
+         UniqueProcessId(8) Reserved3(8)      = 48 bytes · Peb en +8
+32 bits: los mismos campos de cuatro          = 24 bytes · Peb en +4
+```
+
+Y el fallo es del tipo que manda a mirar al lado equivocado: la comprobación de
+largo es **exacta**, así que contestarle el layout de 64 a un hilo de 32 no le
+escribe de más — le devuelve `INFO_LENGTH_MISMATCH` sobre un buffer que tenía
+el tamaño correcto. El programa deduce que **la clase no está soportada**, y el
+síntoma apunta a la tabla de clases, que está bien.
+
+`PebBaseAddress` no es un campo cualquiera: es **cómo una muestra de 32 bits
+encuentra su PEB sin exhibir `fs:[0x30]`**, que es la instrucción que todo el
+mundo mira.
+
+### El oráculo que no se puede acertar por casualidad
+
+El PE32 del Hito 7 ahora busca su PEB **por los dos caminos** y los compara:
+
+```asm
+mov  dword [esi+4], 0xDEADBEEF      ; veneno · un fallo no puede coincidir
+NtQueryInformationProcess(-1, ProcessBasicInformation, esi, 24, NULL)
+mov  eax, [esi+4]                   ; PebBaseAddress
+mov  edx, fs:[0x30]                 ; el descriptor de segmento
+cmp  eax, edx
+```
+
+Los dos valores salen de **partes distintas de daVE** — el escritor del TEB32
+en `dave_box.c` y el manejador de `NtQueryInformationProcess` en `info.c`— así
+que no pueden coincidir por casualidad. Es lo que distingue un oráculo de una
+aserción sobre mi propia idea del formato.
+
+De paso, la misma llamada ejercita el pseudo-handle `-1` y su extensión **con
+signo**: con ceros quedaría `0x00000000FFFFFFFF`, que no es «yo mismo».
+
+### Y un `pendiente` que el propio código llevaba escrito
+
+```c
+/* Un proceso x64 nativo devuelve 0 · un WoW64 devuelve el PEB de 32
+ * bits.  El Hito 7 lo cambia; hasta entonces la respuesta verdadera
+ * es 0 y lo es de verdad. */
+```
+
+El Hito 7 llegó. Mientras daVE no cargaba PE32, ese 0 era la verdad; desde que
+carga, es el stub silencioso más caro que quedaba en la función — «¿estoy bajo
+WoW64?» se responde **con una dirección**, no con un booleano, y un 0 hace que
+el programa se crea nativo y lea todo el resto con el layout equivocado.
+
+`ProcessDebugPort` y `ProcessDebugObjectHandle` son el mismo caso en pequeño:
+un `PVOID` y un `HANDLE` miden lo que mide un puntero **para quien pregunta**.
+Un anti-depurador de 32 bits que preguntaba por su puerto recibía un error de
+*tamaño*.
+
+### Dónde se guardan las direcciones de 32 bits
+
+`dave_io_ctx_t.peb32_base` / `teb32_base`, asignadas **en el mismo bloque** que
+las escribe en `dave_box.c`. No son el PEB de 64 desplazado: en WoW64 un proceso
+tiene **dos PEB** y las dos direcciones son reales a la vez.
+
+Ponerlas en otro sitio habría sido la séptima repetición del mismo defecto de
+orden (el pid, el número de sesión, `is_pe32`, …). **Lo que describe a la
+imagen va junto, y va temprano.**

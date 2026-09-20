@@ -108,11 +108,42 @@ static uint32_t put_out(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
 static uint16_t id_of(const char *n)
 { const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }
 
+/* Escribe un valor del ancho del PUNTERO del llamador · HITO 7.
+ *
+ * Un `PVOID` o un `HANDLE` devueltos por `NtQueryInformationProcess` miden lo
+ * que mide un puntero para QUIEN PREGUNTA: cuatro bytes para un hilo de 32 y
+ * ocho para uno de 64.  Y el largo se comprueba con `fixed`, asi que darle
+ * ocho a un llamador de 32 no le escribe de mas: le devuelve
+ * INFO_LENGTH_MISMATCH sobre un buffer que era del tamanio correcto.
+ *
+ * El sintoma es de los que mandan a buscar al lado equivocado: una muestra de
+ * 32 bits que pregunta por su puerto de depuracion —la comprobacion
+ * anti-depurador mas comun despues de `BeingDebugged`— recibe un error de
+ * TAMANIO.  Se deduce que la clase no esta soportada, cuando lo que pasa es
+ * que se le contesto en el ancho de otro. */
+static uint32_t put_ptr(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
+                        uint64_t v, uint64_t retlen_ptr)
+{
+    if (c->is32) { uint32_t v32 = (uint32_t)v;
+                   return put_out(c, buf, buflen, &v32, 4, retlen_ptr); }
+    return put_out(c, buf, buflen, &v, 8, retlen_ptr);
+}
+
 /* NtQueryInformationProcess(ProcessHandle, Class, Buffer, Length, *ReturnLength)
  *
  * PROCESS_BASIC_INFORMATION en x64 · um/winternl.h:243:
  *   Reserved1(8) PebBaseAddress(8) Reserved2[2](16) UniqueProcessId(8)
- *   Reserved3(8)  = 48 bytes · PebBaseAddress en 8, UniqueProcessId en 32. */
+ *   Reserved3(8)  = 48 bytes · PebBaseAddress en 8, UniqueProcessId en 32.
+ *
+ * …Y EN 32 BITS SON 24, NO 48 · todos sus campos son punteros o enteros del
+ * ancho del puntero, asi que la estructura entera se parte al medio:
+ *   Reserved1(4) PebBaseAddress(4) Reserved2[2](8) UniqueProcessId(4)
+ *   Reserved3(4)  = 24 bytes · PebBaseAddress en 4, UniqueProcessId en 16.
+ *
+ * No es un detalle: `PebBaseAddress` es COMO una muestra de 32 bits encuentra
+ * su PEB cuando no quiere usar `fs:[0x30]` —justamente para no exhibir la
+ * instruccion que todo el mundo mira—, y con el layout de 64 ni siquiera
+ * llega a leerlo: el largo no cuadra y la llamada falla entera. */
 static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
@@ -128,6 +159,18 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
 
     switch (DAVE_ARG_U32(args[1])) {
     case DAVE_ProcessBasicInformation: {
+        if (c->is32) {
+            uint8_t pbi[24];
+            memset(pbi, 0, sizeof(pbi));
+            /* El PEB que se devuelve es el DE 32 · en WoW64 un proceso tiene
+             * los dos, y darle el de 64 a un hilo de 32 le entrega una
+             * direccion que ni siquiera cabe en sus registros. */
+            { uint32_t peb = (uint32_t)(c->peb32_base ? c->peb32_base
+                                                      : c->peb_base);
+              memcpy(pbi + 4, &peb, 4); }
+            { uint32_t pid = (uint32_t)c->pid; memcpy(pbi + 16, &pid, 4); }
+            return put_out(c, args[2], args[3], pbi, sizeof(pbi), args[4]);
+        }
         uint8_t pbi[48];
         memset(pbi, 0, sizeof(pbi));
         memcpy(pbi + 8,  &c->peb_base, 8);
@@ -139,8 +182,7 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
          * Que eso coincida con lo que quiere ver una muestra es una
          * casualidad afortunada, no una mentira: la mentira, si hace falta,
          * la pone la politica honey. */
-        uint64_t port = c->debug_port;
-        return put_out(c, args[2], args[3], &port, 8, args[4]);
+        return put_ptr(c, args[2], args[3], c->debug_port, args[4]);
     }
     case DAVE_PROCESS_DEBUG_OBJECT_HANDLE: {
         uint64_t h = c->debug_object;
@@ -151,7 +193,7 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
             if (args[4]) { uint64_t z = 8; c->mem.write(c->mem.user, args[4], &z, 8); }
             return DAVE_STATUS_PORT_NOT_SET;
         }
-        return put_out(c, args[2], args[3], &h, 8, args[4]);
+        return put_ptr(c, args[2], args[3], h, args[4]);
     }
     case DAVE_PROCESS_DEBUG_FLAGS: {
         /* El bit 0 significa "NO heredar el depurador al salir" · un proceso
@@ -161,11 +203,15 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
         return put_out(c, args[2], args[3], &f, 4, args[4]);
     }
     case DAVE_ProcessWow64Information: {
-        /* Un proceso x64 nativo devuelve 0 · un WoW64 devuelve el PEB de 32
-         * bits.  El Hito 7 lo cambia; hasta entonces la respuesta verdadera
-         * es 0 y lo es de verdad. */
-        uint64_t z = 0;
-        return put_out(c, args[2], args[3], &z, 8, args[4]);
+        /* LA PREGUNTA ES «¿ESTOY BAJO WoW64?» Y AHORA HAY QUE CONTESTARLA.
+         *
+         * Un proceso x64 nativo devuelve 0; uno de WoW64 devuelve la
+         * direccion de su PEB DE 32 BITS.  Mientras daVE no cargaba PE32 la
+         * respuesta verdadera era 0 — ahora carga, y seguir diciendo 0 seria
+         * el stub silencioso mas caro que queda en esta funcion: el programa
+         * concluye que es nativo, elige el camino de 64 bits, y lee
+         * estructuras con el layout equivocado. */
+        return put_ptr(c, args[2], args[3], c->peb32_base, args[4]);
     }
     case DAVE_ProcessExecuteFlags: {
         /* La VERDAD · NX se aplica, asi que la ejecucion esta DESACTIVADA.

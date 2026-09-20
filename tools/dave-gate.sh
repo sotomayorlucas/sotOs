@@ -448,8 +448,32 @@ ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
   || { echo "FAIL · el IOSB de 32 bits salio con el layout de 64"; fail=1; }
 
 [ "$(g 'daVE/PE32: IOSB.Information NO cuadra')" -eq 0 ] \
-  && echo "PASS · HITO 7 · y el PE32 no vio la rama equivocada" \
+  && echo "PASS · HITO 7 · y el IOSB no salio con la rama equivocada" \
   || { echo "FAIL · el PE32 detecto el layout de 64 en su IOSB"; fail=1; }
+
+# HITO 7 · DOS CAMINOS INDEPENDIENTES AL MISMO PEB.
+#
+# Un binario de 32 bits puede encontrar su PEB por `fs:[0x30]` o por
+# `NtQueryInformationProcess(ProcessBasicInformation)->PebBaseAddress`.  La
+# segunda existe porque la primera es la instruccion que todo el mundo mira.
+#
+# Este PE32 las compara, y eso es un oraculo de verdad: los dos valores salen
+# de partes distintas de daVE —el escritor del TEB32 y el manejador de
+# `NtQueryInformationProcess`— y no pueden coincidir por casualidad.  El campo
+# se envenena con 0xDEADBEEF antes de preguntar, asi que «coinciden» solo
+# puede significar que daVE lo escribio.
+#
+# Ademas ejercita DOS cosas mas en la misma llamada: que
+# `PROCESS_BASIC_INFORMATION` sale con sus 24 bytes y no con los 48 del otro
+# ancho (con los 48 la llamada falla por TAMANIO y no llega a escribir), y que
+# el pseudo-handle `-1` se ensancha CON SIGNO.
+[ "$(g 'daVE/PE32: PBI.PebBaseAddress == fs:\[0x30\]')" -ge 1 ] \
+  && echo "PASS · HITO 7 · los DOS caminos al PEB de 32 bits dan lo mismo" \
+  || { echo "FAIL · PebBaseAddress no coincide con fs:[0x30]"; fail=1; }
+
+[ "$(g 'daVE/PE32: PBI.PebBaseAddress != fs:\[0x30\]')" -eq 0 ] \
+  && echo "PASS · HITO 7 · y el PBI no salio con la rama equivocada" \
+  || { echo "FAIL · el PE32 recibio el PBI del ancho equivocado"; fail=1; }
 
 # HITO 8 · UN ENSAMBLADO .NET DE VERDAD · caracterizado entero.
 #

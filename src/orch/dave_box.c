@@ -1096,6 +1096,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                  * anchos.  Va aqui y no en client_setup porque quien sabe que
                  * la imagen es de 32 bits es la caja. */
                 st->dave_fs_base = DAVE_TEB32_BASE;
+                /* Y EL CONTEXTO SE ENTERA · en el MISMO bloque que las
+                 * escribe.  Las direcciones del TEB32/PEB32 son lo que
+                 * `NtQueryInformationProcess` tiene que contestarle a un hilo
+                 * de 32 bits, y guardarlas mas tarde seria repetir por
+                 * septima vez el defecto de orden que ya costo el pid, el
+                 * numero de sesion y `is_pe32`. */
+                b->ctx.teb32_base = DAVE_TEB32_BASE;
+                b->ctx.peb32_base = DAVE_PEB32_BASE;
                 printf("[dave] HITO 7 · TEB32 en 0x%llx · PEB32 en 0x%llx · "
                        "`fs:[0x30]` lleva al PEB, que es como lo busca todo "
                        "el codigo de 32 bits\n",

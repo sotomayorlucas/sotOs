@@ -51,6 +51,33 @@ de que la diferencia sea observable desde afuera: si daVE escribe el layout de
 No es un detalle de formato.  Es el motivo por el que WoW64 de verdad lleva
 una tabla de thunks POR PARAMETRO en vez de una regla global.
 
+DOS CAMINOS INDEPENDIENTES AL MISMO PEB
+
+Hay dos maneras de que un binario de 32 bits encuentre su PEB:
+
+    mov eax, fs:[0x30]                       ; el descriptor de segmento
+    NtQueryInformationProcess(ProcessBasicInformation)->PebBaseAddress
+
+La segunda existe porque `fs:[0x30]` es la instruccion que todo el mundo mira,
+asi que quien no quiere exhibirla usa la syscall.  Las dos tienen que dar EL
+MISMO valor, y este binario las compara — que es un oraculo de verdad y no una
+aserciion sobre mi propia idea: daVE no puede acertar las dos por casualidad
+desde sitios distintos del codigo.
+
+Y `PROCESS_BASIC_INFORMATION` tambien tiene dos tamanios:
+
+    32 bits: Reserved1(4) PebBaseAddress(4) Reserved2[2](8)
+             UniqueProcessId(4) Reserved3(4)   = 24 bytes · Peb en +4
+    64 bits: los mismos campos de ocho          = 48 bytes · Peb en +8
+
+Si daVE contesta el de 64, la llamada ni siquiera llega a escribir: el largo
+declarado no cuadra y vuelve INFO_LENGTH_MISMATCH sobre un buffer que era del
+tamanio correcto.  El sintoma parece «la clase no esta soportada».
+
+El handle que se pasa es `-1` —«yo mismo»—, asi que la llamada ademas ejercita
+la extension CON SIGNO del pseudo-handle: con ceros quedaria
+0x00000000FFFFFFFF, que es un handle que no existe.
+
 CONVENCION DE ENTRADA
 
 daVE deja el HANDLE de la consola en rcx, o sea en ECX visto desde 32 bits.
@@ -72,6 +99,7 @@ SIZE_IMAGE   = 0x2000
 
 SYS_NT_WRITE_FILE        = 8    # build 26100 · el MISMO numero que el de 64
 SYS_NT_TERMINATE_PROCESS = 44   # bits: una sola tabla, que es la restriccion
+SYS_NT_QUERY_INFO_PROCESS = 25  # NtQueryInformationProcess
 
 MSG  = b"daVE/PE32: un binario de 32 bits sobre sotOs\n"
 # LA COMPROBACION ANTI-DEPURADOR MAS COMUN QUE EXISTE EN 32 BITS
@@ -87,6 +115,9 @@ MSG_MIRADO = b"daVE/PE32: fs:[0x30]->PEB->BeingDebugged = 1 - EVASION\n"
 # EL IO_STATUS_BLOCK DE 32 BITS · ver el comentario de arriba.
 MSG_IOSB_OK  = b"daVE/PE32: IOSB.Information = los bytes que escribi - layout de 32\n"
 MSG_IOSB_BAD = b"daVE/PE32: IOSB.Information NO cuadra - me escribieron el de 64\n"
+# DOS CAMINOS AL MISMO PEB · ver el comentario de abajo.
+MSG_PBI_OK  = b"daVE/PE32: PBI.PebBaseAddress == fs:[0x30] - los dos caminos coinciden\n"
+MSG_PBI_BAD = b"daVE/PE32: PBI.PebBaseAddress != fs:[0x30] - me contestaron en 64\n"
 
 def u32(v): return struct.pack("<I", v & 0xFFFFFFFF)
 
@@ -166,6 +197,44 @@ def build_text():
     iosb_print_at = len(code)
     emit(emit_print())                            # [esp]=len, [esp+4]=ptr
 
+    # ── DOS CAMINOS AL MISMO PEB · ver el comentario de arriba ────────────
+    #
+    # NtQueryInformationProcess(NtCurrentProcess(), ProcessBasicInformation,
+    #                           &pbi, 24, NULL) · al reves, y con `-1` como
+    # handle para que el thunk tenga que ensancharlo CON SIGNO.
+    emit(b"\x83\xEC\x18")                        # sub esp, 24   → PBI
+    emit(b"\x89\xE6")                            # mov esi, esp
+    # SE ENVENENA EL CAMPO ANTES DE PREGUNTAR · la pila trae lo que trae, y
+    # una comparacion contra basura puede coincidir por casualidad.  Con un
+    # valor imposible, «coinciden» solo puede significar que daVE lo escribio.
+    emit(b"\xC7\x46\x04" + u32(0xDEADBEEF))      # mov [esi+4], 0xDEADBEEF
+    push_imm(0)                                   # ReturnLength = NULL
+    push_imm(24)                                  # Length · el de 32 BITS
+    emit(b"\x56")                                # push esi → Buffer
+    push_imm(0)                                   # ProcessBasicInformation
+    push_imm(0xFFFFFFFF)                          # NtCurrentProcess()
+    emit(b"\xB8" + u32(SYS_NT_QUERY_INFO_PROCESS))
+    emit(b"\x89\xE2")                            # mov edx, esp
+    emit(b"\xCD\x2E")
+    emit(b"\x83\xC4\x14")                        # add esp, 0x14 (5 dwords)
+    emit(b"\x8B\x46\x04")                        # mov eax, [esi+4] → Peb
+    emit(b"\x83\xC4\x18")                        # add esp, 24  (libera PBI)
+    emit(b"\x64\x8B\x15\x30\x00\x00\x00")      # mov edx, fs:[0x30]
+    emit(b"\x39\xD0")                            # cmp eax, edx
+    jne_pbi = len(code)
+    emit(b"\x75\x00")                            # jne mal (se parcha)
+    push_pbi_ok = len(code)
+    emit(b"\x68" + u32(0))
+    emit(b"\x68" + u32(len(MSG_PBI_OK)))
+    jmp_pbi = len(code)
+    emit(b"\xEB\x00")
+    pbi_mal_at = len(code)
+    push_pbi_bad = len(code)
+    emit(b"\x68" + u32(0))
+    emit(b"\x68" + u32(len(MSG_PBI_BAD)))
+    pbi_print_at = len(code)
+    emit(emit_print())
+
     # NtTerminateProcess se llama al FINAL de la rama elegida · `-1` es «yo
     # mismo», y el thunk lo tiene que ensanchar CON SIGNO: con ceros quedaria
     # 0x00000000FFFFFFFF, que no es «yo mismo» sino un handle que no existe.
@@ -201,6 +270,8 @@ def build_text():
     code[jmp_at + 1]      = (print_at      - (jmp_at + 2))      & 0xFF
     code[jne_iosb + 1]    = (iosb_mal_at   - (jne_iosb + 2))    & 0xFF
     code[jmp_iosb + 1]    = (iosb_print_at - (jmp_iosb + 2))    & 0xFF
+    code[jne_pbi + 1]     = (pbi_mal_at    - (jne_pbi + 2))     & 0xFF
+    code[jmp_pbi + 1]     = (pbi_print_at  - (jmp_pbi + 2))     & 0xFF
 
     while len(code) % 4: emit(b"\x90")
     msg_at = len(code)
@@ -213,10 +284,16 @@ def build_text():
     emit(MSG_IOSB_OK)
     iosb_bad_at = len(code)
     emit(MSG_IOSB_BAD)
+    pbi_ok_at = len(code)
+    emit(MSG_PBI_OK)
+    pbi_bad_at = len(code)
+    emit(MSG_PBI_BAD)
     code[push_mirado + 1: push_mirado + 5] = u32(IMAGE_BASE + TEXT_RVA + mirado_at)
     code[push_limpio + 1: push_limpio + 5] = u32(IMAGE_BASE + TEXT_RVA + limpio_msg_at)
     code[push_iosb_ok  + 1: push_iosb_ok  + 5] = u32(IMAGE_BASE + TEXT_RVA + iosb_ok_at)
     code[push_iosb_bad + 1: push_iosb_bad + 5] = u32(IMAGE_BASE + TEXT_RVA + iosb_bad_at)
+    code[push_pbi_ok  + 1: push_pbi_ok  + 5] = u32(IMAGE_BASE + TEXT_RVA + pbi_ok_at)
+    code[push_pbi_bad + 1: push_pbi_bad + 5] = u32(IMAGE_BASE + TEXT_RVA + pbi_bad_at)
 
     # El `push imm32` del buffer lleva una direccion ABSOLUTA: en 32 bits no
     # hay direccionamiento relativo al puntero de instruccion, asi que la base

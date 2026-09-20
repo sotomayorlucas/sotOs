@@ -387,6 +387,17 @@ typedef struct {
      * distinto sin que una pise a la otra, que es la forma que
      * truth_get_machine(st, ...) tomo en lucAs. */
     uint64_t peb_base, teb_base;
+    /* Y LOS DE 32 BITS · HITO 7.
+     *
+     * No son los mismos desplazados: en WoW64 un proceso tiene DOS PEB, uno
+     * por ancho, y las dos direcciones son reales a la vez.  El de 32 es el
+     * que `fs:[0x30]` devuelve y el que `NtQueryInformationProcess` tiene que
+     * contestar cuando quien pregunta es un hilo de 32 bits — y tambien el
+     * que devuelve `ProcessWow64Information` a un hilo de 64.
+     *
+     * Valen 0 mientras la caja no tenga un lado de 32 bits, y ese 0 es la
+     * verdad: un proceso x64 nativo no tiene PEB de 32. */
+    uint64_t peb32_base, teb32_base;
     /* La pila del hilo PRINCIPAL · `stack_base` es el TOPE y `stack_limit` el
      * fondo, que es al reves de lo que los nombres sugieren (convenio de NT;
      * ver peb.h).  Los pide SystemExtendedProcessInformation, y con ellos una
