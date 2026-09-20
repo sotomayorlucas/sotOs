@@ -20,7 +20,17 @@ for t in build/images/kernel-x86_64-pc99 build/images/sotfs.img \
 
 rm -f "$SLOG" "$FIFO"; mkfifo "$FIFO"; : > "$SLOG"
 echo "[dave-gate] arrancando headless…"
-timeout 420 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
+# EL RELOJ DE LA CAJA · 900 s.
+#
+# Eran 420 y alcanzaban para ocho archivos del oraculo.  Al entrar seis mas
+# —string, rtlstr, path, env, time y directory, que se compilaban desde hacia
+# tiempo y no se corrian— la corrida se pasaba y el porton media un log
+# CORTADO: los ultimos archivos daban cero fallos porque no habian llegado a
+# correr, que es la peor forma posible de pasar.
+#
+# El numero se sube donde esta el reloj, no se reparte: un timeout por archivo
+# seria otro registro del mismo hecho.
+timeout 900 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
   -kernel build/images/kernel-x86_64-pc99 \
   -initrd build/images/sotOs-root-image-x86_64-pc99 \
   -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 \
@@ -32,7 +42,7 @@ exec 3> "$FIFO"
 trap 'exec 3>&- 2>/dev/null; kill $QPID 2>/dev/null; rm -f "$FIFO"' EXIT
 
 # `dave` es el PRIMER comando del guion de arranque · no hay que tipear nada.
-for i in $(seq 1 360); do
+for i in $(seq 1 860); do
   LC_ALL=C grep -qa '\[dave\] handler DONE' "$SLOG" && break; sleep 1; done
 sleep 2; kill $QPID 2>/dev/null; wait $QPID 2>/dev/null || true
 
@@ -1311,7 +1321,22 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1091}"
 # stubs; y `MultiByteToWideChar` y `DuplicateHandle` lo eran en el ARNES, con
 # el efecto de que dos docenas de aserciones median el arnes y no a daVE, con
 # un codigo (c0000001) que no menciona ni rutas ni conversiones.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-222}"
+# 222 → 240 · Y SON DIECIOCHO HALLAZGOS QUE UN STUB TAPABA.
+#
+# `lstrcmpiW` y `lstrcmpW` del arnes eran `ds_not_impl`, que devuelve CERO.
+# Cero, para una funcion de comparacion, quiere decir «son iguales».  O sea
+# que toda asercion de la forma `ok(!lstrcmpiW(a, b))` pasaba sin comparar
+# nada: el stub contestaba que si a cualquier pregunta.
+#
+# Es la misma familia que el handle viejo que tapaba diecisiete hallazgos en
+# om.c, y que la lectura que se creia hecha en file.c: un valor de retorno
+# plausible es la forma mas cara de no implementar algo, porque no se nota.
+#
+# Las dieciocho que aparecen son reales y estan dichas: la mas repetida es que
+# `FileNameInformation` devuelve la HOJA y no la ruta (`foo100e.TMP` donde
+# Windows dice `\temp\foo100e.TMP`), que es la divergencia del almacen
+# indexado por nombre base — ya anotada, y ahora MEDIDA.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-240}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -1668,6 +1693,24 @@ ntexec  large_int "${DAVE_NTDLL_EXEC_LI:-650}"
 # como excepcion haria que el depurador crea que el programa fallo cuando lo
 # unico que hizo fue imprimir.
 ntcheck info    "${DAVE_NTDLL_MAX_INFO:-235}"
+
+# ── CINCO ARCHIVOS MAS DEL ORACULO, QUE SE COMPILABAN Y NO SE MEDIAN ─────────
+#
+# Estaban en la lista de la build NATIVA y fuera de la freestanding: existian
+# como .exe y no corrian nunca.  Una superficie que no se mide es peor que una
+# que se mide en rojo, porque la roja al menos tiene un numero.
+#
+# De las cinco, hoy solo `time.c` llega al final.  Las otras cuatro mueren
+# temprano y por la MISMA razon, que ya tiene nombre en este arbol (hallazgo
+# O9): el oraculo resuelve sus punteros con `GetProcAddress` y llama sin
+# comprobar, asi que UNA exportacion que falte manda el archivo entero a la
+# direccion cero.  Las que faltan estan dichas por su nombre en el log
+# (`IAT · N resueltas · M atadas al stub`), que es justamente para esto.
+#
+# Se miden igual, con el piso de syscalls: es lo unico que distingue «llego
+# lejos y fallo» de «no arranco».
+ntcheck time    "${DAVE_NTDLL_MAX_TIME:-41}"
+ntexec  time    "${DAVE_NTDLL_MIN_TIME_EXEC:-55}"
 ntexec  info    "${DAVE_NTDLL_MIN_INFO_EXEC:-1191}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \

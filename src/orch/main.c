@@ -1757,6 +1757,46 @@ static void orch_handle_dave(void)
           dave_run("ntdll_large_int.exe", e2, e2sz, 0,
                    "ORACULO · large_int.c · enteros grandes"); }
 
+    /* ── SEIS ARCHIVOS MAS DEL ORACULO ───────────────────────────────────
+     *
+     * Se compilaban desde hace tiempo y NO se corrian: estaban en la lista de
+     * la build nativa y fuera de la freestanding.  Una superficie que no se
+     * mide es peor que una que se mide en rojo — la roja tiene un numero.
+     *
+     * Las seis son casi enteramente `Rtl*` de USUARIO (cadenas, rutas,
+     * tiempo, entorno, enumeracion de directorios), que es justo la mitad de
+     * ntdll que no pasa por ninguna syscall y que daVE COMPILA en su blob
+     * nativo en vez de despacharla.  O sea que miden el blob, que hasta hoy
+     * solo se media de refilon.
+     *
+     * VAN AL FINAL, DESPUES DE error.c Y large_int.c.  No es cosmetica: la
+     * caja tiene un reloj, y una suite nueva que se cuelga empuja a las de
+     * atras fuera de la corrida — que entonces dan CERO fallos porque no
+     * llegaron a correr.  Las establecidas van primero para que su medicion
+     * no dependa de lo que haga una recien llegada. */
+    { const void *x = NULL; unsigned long xs = 0; const char *xsrc = "?";
+      static const struct { const char *f, *t; } MAS[] = {
+          { "ntdll_string.exe",    "ORACULO · string.c · las Rtl* de cadena" },
+          { "ntdll_rtlstr.exe",    "ORACULO · rtlstr.c · UNICODE_STRING" },
+          { "ntdll_path.exe",      "ORACULO · path.c · rutas DOS y NT" },
+          { "ntdll_env.exe",       "ORACULO · env.c · el bloque de entorno" },
+          { "ntdll_time.exe",      "ORACULO · time.c · el tiempo de NT" },
+          /* `directory.c` queda AFUERA, y esta dicho por que: sin
+           * `NtQueryDirectoryObject` completo entra en un bucle que imprimio
+           * 1.639.885 lineas de fallo en una sola corrida.  No es que falle
+           * mucho — es que no termina, y un log de millon y medio de lineas
+           * tapa todo lo demas y se come el reloj de la caja.  Vuelve cuando
+           * la enumeracion tenga fin. */
+      };
+      for (unsigned i = 0; i < sizeof(MAS)/sizeof(MAS[0]); ++i)
+          if (spawn_load_elf(MAS[i].f, &x, &xs, &xsrc) == 0) {
+              printf("[dave] %s via %s · %lu bytes\n", MAS[i].f, xsrc, xs);
+              dave_run(MAS[i].f, x, xs, 0, MAS[i].t);
+          } else {
+              printf("[dave] '%s' no esta en el binstore · sin oraculo\n",
+                     MAS[i].f);
+          } }
+
     { const void *sh = NULL; unsigned long shsz = 0; const char *shsrc = "?";
       if (spawn_load_elf("seh.exe", &sh, &shsz, &shsrc) == 0) {
           printf("[dave] seh.exe via %s · %lu bytes\n", shsrc, shsz);

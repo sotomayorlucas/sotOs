@@ -66,9 +66,19 @@ static SIZE_T g_heap_left;
  * direccion.  Es un numero inventado con forma de handle. */
 static void  *g_heap_base;
 
+/* ── EL BLOQUE LLEVA SU TAMAÑO DELANTE ──────────────────────────────────
+ *
+ * `HeapSize` tiene que poder contestar cuanto mide un bloque, y un bump
+ * allocator que no lo guarde solo puede INVENTARLO.  Dieciseis bytes de
+ * cabecera —no ocho— porque el bloque que se devuelve tiene que seguir
+ * alineado a 16: en x64 el compilador emite `movaps` sobre memoria del heap
+ * y una desalineacion ahi no falla donde se comete. */
+#define DS_HEAP_HDR 16
+
 static void *ds_alloc(SIZE_T n)
 {
-    n = (n + 15) & ~(SIZE_T)15;
+    SIZE_T want = n;
+    n = (n + DS_HEAP_HDR + 15) & ~(SIZE_T)15;
     if (n > g_heap_left) {
         PVOID base = 0;
         SIZE_T want = n > (1u << 20) ? n + 0x10000 : (1u << 20);
@@ -79,10 +89,11 @@ static void *ds_alloc(SIZE_T n)
         g_heap_left = want;
         if (!g_heap_base) g_heap_base = base;
     }
-    void *p = g_heap;
+    char *p = g_heap;
     g_heap += n;
     g_heap_left -= n;
-    return p;
+    *(SIZE_T *)p = want;          /* lo que PIDIO, no lo redondeado */
+    return p + DS_HEAP_HDR;
 }
 
 /* ── cadenas y memoria ───────────────────────────────────────────────────*/
@@ -792,6 +803,25 @@ IMP(GetConsoleMode, ds_GetConsoleMode);
 IMP(SetConsoleMode, ds_SetConsoleMode);
 IMP(SetErrorMode, ds_SetErrorMode);
 IMP(SetUnhandledExceptionFilter, ds_SetUnhandledExceptionFilter);
+/* ── EL ENTORNO · daVE NO TIENE BLOQUE, Y ESO SE DICE ───────────────────
+ *
+ * `SetEnvironmentVariable` sin bloque de entorno no puede guardar nada.
+ * Devolver TRUE seria el stub silencioso exacto: el programa cree que la
+ * variable esta puesta y la siguiente lectura le dice que no — y la
+ * contradiccion aparece lejos del `Set`.
+ *
+ * Se dice con `ERROR_CALL_NOT_IMPLEMENTED`, que es lo que Windows usa cuando
+ * la funcion existe y el sistema no la soporta.  La divergencia queda
+ * DECLARADA en vez de escondida, y el dia que daVE arme el bloque esto se
+ * borra entero. */
+static BOOL WINAPI ds_SetEnvironmentVariableA(const char *n, const char *v)
+{ (void)n; (void)v; ds_SetLastError(120 /*ERROR_CALL_NOT_IMPLEMENTED*/); return FALSE; }
+IMP(SetEnvironmentVariableA, ds_SetEnvironmentVariableA);
+static BOOL WINAPI ds_SetEnvironmentVariableW(const unsigned short *n,
+                                              const unsigned short *v)
+{ (void)n; (void)v; ds_SetLastError(120); return FALSE; }
+IMP(SetEnvironmentVariableW, ds_SetEnvironmentVariableW);
+
 IMP(GetEnvironmentVariableA, ds_GetEnvironmentVariableA);
 IMP(TlsAlloc, ds_TlsAlloc);
 IMP(TlsGetValue, ds_TlsGetValue);
@@ -1202,6 +1232,21 @@ static HANDLE WINAPI ds_CreateEventW(void *sa, BOOL man, BOOL init, const unsign
 IMP(LoadLibraryA, ds_LoadLibraryA);
 IMP(GetModuleHandleW, ds_GetModuleHandleW);
 IMP(GetModuleFileNameW, ds_GetModuleFileNameW);
+
+/* La forma ESTRECHA · el nombre sale del mismo sitio (la entrada del PEB), y
+ * se estrecha aqui en vez de duplicar la busqueda: dos caminos que arman la
+ * ruta por su cuenta se separan el dia que uno aprenda algo. */
+static DWORD WINAPI ds_GetModuleFileNameA(void *m, char *b, DWORD c)
+{
+    unsigned short w[520];
+    DWORD n = ds_GetModuleFileNameW(m, w, 520);
+    if (!n || !b || !c) return 0;
+    if (n >= c) n = c - 1;
+    for (DWORD i = 0; i < n; ++i) b[i] = (char)w[i];
+    b[n] = 0;
+    return n;
+}
+IMP(GetModuleFileNameA, ds_GetModuleFileNameA);
 IMP(GetSystemInfo, ds_GetSystemInfo);
 IMP(IsBadStringPtrW, ds_IsBadStringPtrW);
 IMP(IsBadStringPtrA, ds_IsBadStringPtrA);
@@ -2378,6 +2423,103 @@ static DWORD WINAPI ds_GetCurrentDirectoryA(DWORD cap, char *buf)
     buf[n] = 0;
     return n;
 }
+/* ── CUATRO PIEZAS QUE DESBLOQUEAN CUATRO ARCHIVOS DEL ORACULO ───────────
+ *
+ * Ninguna decide un resultado: son comparacion de cadenas, el directorio
+ * actual que ya vive en el PEB, el tamaño de un bloque que el propio arnes
+ * reparte, y una funcion de CRT.  Lo que si deciden es si `string.c`,
+ * `path.c`, `env.c` y `directory.c` COMPILAN — y un archivo del oraculo que
+ * no compila es una superficie entera sin medir, que es peor que una
+ * superficie medida en rojo. */
+static int WINAPI ds_lstrcmpiA(const char *a, const char *b)
+{
+    if (!a || !b) return a == b ? 0 : (a ? 1 : -1);
+    for (;; ++a, ++b) {
+        unsigned char x = (unsigned char)*a, y = (unsigned char)*b;
+        if (x >= 'A' && x <= 'Z') x = (unsigned char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (unsigned char)(y + 32);
+        if (x != y) return x < y ? -1 : 1;
+        if (!x) return 0;
+    }
+}
+IMP(lstrcmpiA, ds_lstrcmpiA);
+
+static int WINAPI ds_lstrcmpiW(const unsigned short *a, const unsigned short *b)
+{
+    if (!a || !b) return a == b ? 0 : (a ? 1 : -1);
+    for (;; ++a, ++b) {
+        unsigned short x = *a, y = *b;
+        if (x >= 'A' && x <= 'Z') x = (unsigned short)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (unsigned short)(y + 32);
+        if (x != y) return x < y ? -1 : 1;
+        if (!x) return 0;
+    }
+}
+IMP(lstrcmpiW, ds_lstrcmpiW);
+
+static int WINAPI ds_lstrcmpA(const char *a, const char *b)
+{
+    if (!a || !b) return a == b ? 0 : (a ? 1 : -1);
+    for (;; ++a, ++b) {
+        unsigned char x = (unsigned char)*a, y = (unsigned char)*b;
+        if (x != y) return x < y ? -1 : 1;
+        if (!x) return 0;
+    }
+}
+IMP(lstrcmpA, ds_lstrcmpA);
+
+/* `SetCurrentDirectoryW` · el directorio actual VIVE EN EL PEB, en los
+ * `RTL_USER_PROCESS_PARAMETERS`, y `GetCurrentDirectory` ya lo lee de ahi.
+ * Escribirlo en otro sitio serian dos registros del mismo hecho, y el
+ * sintoma clasico: se cambia por un camino y se lee por el otro. */
+static BOOL WINAPI ds_SetCurrentDirectoryW(const unsigned short *path)
+{
+    char *peb = ds_peb();
+    char *par = peb ? *(char **)(peb + 0x20) : 0;
+    if (!par || !path) { ds_SetLastError(87); return FALSE; }
+    unsigned short *dst = *(unsigned short **)(par + 0x38 + 8);
+    unsigned short maxl = *(unsigned short *)(par + 0x38 + 2);
+    if (!dst || !maxl) { ds_SetLastError(120); return FALSE; }
+    unsigned n = 0;
+    while (path[n] && (n + 2) * 2 < maxl) { dst[n] = path[n]; ++n; }
+    /* NT guarda el directorio actual CON barra final · `GetCurrentDirectory`
+     * la saca al devolverlo, y las dos cosas juntas son el contrato. */
+    if (n && dst[n - 1] != '\\') dst[n++] = '\\';
+    dst[n] = 0;
+    *(unsigned short *)(par + 0x38) = (unsigned short)(n * 2);
+    return TRUE;
+}
+IMP(SetCurrentDirectoryW, ds_SetCurrentDirectoryW);
+
+static BOOL WINAPI ds_SetCurrentDirectoryA(const char *path)
+{
+    unsigned short w[520];
+    if (!path) { ds_SetLastError(87); return FALSE; }
+    ds_widen(path, w, 520);
+    return ds_SetCurrentDirectoryW(w);
+}
+IMP(SetCurrentDirectoryA, ds_SetCurrentDirectoryA);
+
+/* `HeapSize` · lo que el llamador PIDIO, no lo que se redondeo.  Es lo que
+ * devuelve Windows, y la diferencia importa: un programa que use el valor
+ * para copiar escribiria en el relleno. */
+static SIZE_T WINAPI ds_HeapSize(HANDLE h, DWORD fl, const void *p)
+{
+    (void)h; (void)fl;
+    if (!p) { ds_SetLastError(87); return (SIZE_T)-1; }
+    return *(const SIZE_T *)((const char *)p - DS_HEAP_HDR);
+}
+IMP(HeapSize, ds_HeapSize);
+
+/* CRT · `wcspbrk` no es una respuesta del sistema, es aritmetica sobre la
+ * memoria del propio test.  Misma razon que `wcschr` y `wcsstr`. */
+unsigned short *wcspbrk(const unsigned short *s, const unsigned short *set)
+{
+    for (; *s; ++s)
+        for (const unsigned short *k = set; *k; ++k)
+            if (*s == *k) return (unsigned short *)s;
+    return 0;
+}
 IMP(GetCurrentDirectoryW, ds_GetCurrentDirectoryW);
 IMP(GetCurrentDirectoryA, ds_GetCurrentDirectoryA);
 IMP(GetFileAttributesA, ds_GetFileAttributesA);
@@ -2417,8 +2559,15 @@ IMP(GetSystemDirectoryW, ds_GetSystemDirectoryW);
 IMP(GetVolumePathNameW, ds_GetVolumePathNameW);
 IMP(GetTempFileNameW2, ds_not_impl);
 IMP(GetWindowsDirectoryW, ds_GetWindowsDirectoryW);
-IMP(lstrcmpiW, ds_not_impl);
-IMP(lstrcmpW, ds_not_impl);
+static int WINAPI ds_lstrcmpW(const unsigned short *a, const unsigned short *b)
+{
+    if (!a || !b) return a == b ? 0 : (a ? 1 : -1);
+    for (;; ++a, ++b) {
+        if (*a != *b) return *a < *b ? -1 : 1;
+        if (!*a) return 0;
+    }
+}
+IMP(lstrcmpW, ds_lstrcmpW);
 /* ── `MultiByteToWideChar` / `WideCharToMultiByte` ───────────────────────
  *
  * El arnes trabaja en ASCII, asi que la conversion es directa: un byte por
