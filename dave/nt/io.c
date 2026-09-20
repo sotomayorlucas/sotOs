@@ -330,6 +330,38 @@ uint32_t dave_nt_put_unicode_string_n(dave_io_ctx_t *c, uint64_t buf,
     uint64_t bytes = (uint64_t)nch * 2;
     uint64_t need  = 16 + bytes + 2;              /* + el NUL de terminacion */
 
+    /* ── SIN NOMBRE NO ES «NOMBRE VACIO» ─────────────────────────────────
+     *
+     * Un objeto anonimo —un evento creado sin nombre— devuelve la
+     * UNICODE_STRING SOLA: dieciseis bytes, `Length` en cero y `Buffer` en
+     * NULL.  No lleva terminador porque no hay cadena que terminar.
+     *
+     * daVE devolvia dieciocho y un puntero al NUL que acababa de escribir, y
+     * eso es una cadena vacia — que es OTRA cosa.  El llamador que mira
+     * `Buffer` ve un puntero valido y se cree que el objeto tiene nombre; el
+     * oraculo lo separa con dos aserciones seguidas (om.c:1749-1752: el largo
+     * EXACTO y el puntero NULO).
+     *
+     * La distincion importa fuera de la conformidad: un objeto con nombre es
+     * un canal entre procesos y uno anonimo no lo es, y el grafo de
+     * procedencia se apoya justo en esa diferencia. */
+    if (nch == 0) {
+        if (DAVE_ARG_U32(buflen) < 16) {
+            uint64_t n16 = 16;
+            if (retlen_ptr) c->mem.write(c->mem.user, retlen_ptr, &n16, (size_t)lenw);
+            return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        }
+        uint8_t z[16];
+        memset(z, 0, sizeof(z));
+        if (c->mem.write(c->mem.user, buf, z, sizeof(z)) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        uint64_t n16 = 16;
+        if (retlen_ptr &&
+            c->mem.write(c->mem.user, retlen_ptr, &n16, (size_t)lenw) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        return DAVE_STATUS_SUCCESS;
+    }
+
     if (DAVE_ARG_U32(buflen) < need) {
         /* EL LARGO VIENE CON EL ERROR · el que llama lo usa para reservar y
          * reintentar, y si no se escribe usa lo que tenia en la variable.

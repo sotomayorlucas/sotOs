@@ -85,8 +85,17 @@ static int       g_fs_inited;
  * directorios con ese nombre base en ramas distintas serian el mismo. */
 static void fs_seed_system(void)
 {
-    dave_fs_file_t *d = dave_fs_create(&g_fs, "system32", NULL);
-    if (d) d->is_dir = 1;
+    /* `system32` Y `windows` · el arnes contesta `C:\windows\system32` a
+     * `GetSystemDirectoryW` y `C:\windows` a `GetWindowsDirectoryW`, asi que
+     * los DOS tienen que poder abrirse.  Faltaba el segundo, y om.c:1757 lo
+     * abre con `FILE_FLAG_BACKUP_SEMANTICS` para preguntarle el nombre al
+     * objeto: el open fallaba y las ocho aserciones siguientes median sobre
+     * un handle invalido. */
+    static const char *const DIRS[] = { "system32", "windows" };
+    for (unsigned i = 0; i < sizeof(DIRS) / sizeof(DIRS[0]); ++i) {
+        dave_fs_file_t *d = dave_fs_create(&g_fs, DIRS[i], NULL);
+        if (d) d->is_dir = 1;
+    }
 }
 
 /* El registro tambien es de la MAQUINA · que una segunda caja vea la

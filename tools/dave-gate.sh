@@ -783,7 +783,7 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1046}"
 #     `file.c` crea sus temporales con FILE_FLAG_DELETE_ON_CLOSE, que kernel32
 #     traduce sumandole DELETE al acceso: por eso `FileAccessInformation` daba
 #     0012019f donde Windows da 0013019f.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-441}"
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-438}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -815,7 +815,21 @@ ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-1777}"
 # ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
 # syscalls hasta que tambien terminen: no tener resumen que leer es
 # exactamente lo que significa que todavia se mueren a mitad.
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-404}"
+# Y DE 404 A 382 · SIN NOMBRE NO ES «NOMBRE VACIO», Y FALTABA `C:\windows`.
+#
+#   · Un objeto ANONIMO devuelve la UNICODE_STRING sola: dieciseis bytes,
+#     `Length` en cero y `Buffer` en NULL.  daVE devolvia dieciocho y un
+#     puntero al NUL que acababa de escribir — o sea una cadena vacia, que es
+#     otra cosa.  Quien mire `Buffer` ve un puntero valido y se cree que el
+#     objeto tiene nombre.  Importa fuera de la conformidad: un objeto con
+#     nombre es un canal entre procesos y uno anonimo no lo es.
+#
+#   · El arnes contesta `C:\windows` a `GetWindowsDirectoryW` y ese directorio
+#     no existia en el almacen.  om.c:1757 lo abre para preguntarle el nombre
+#     al objeto; el open fallaba y las ocho aserciones siguientes median sobre
+#     un handle invalido.  Mismo defecto que ya se pago con `system32`: nombrar
+#     algo que despues no se puede abrir.
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-382}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,
