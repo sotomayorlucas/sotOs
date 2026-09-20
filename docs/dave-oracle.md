@@ -3227,3 +3227,66 @@ falla no es el que se estaba midiendo.**
 | archivo | antes | ahora |
 |---|---|---|
 | `reg.c` | 447 hallazgos · 908 ejecutadas | **440** · **958** |
+
+---
+
+## Trigésima novena tanda · los objetos **con nombre** del arnés
+
+### `CreateEventA("foo")` no crea un objeto llamado `foo`
+
+Crea uno llamado `\Sessions\<sesión>\BaseNamedObjects\foo`. Ese prefijo es lo
+que hace que dos procesos de la misma sesión **se encuentren** y que dos de
+sesiones distintas **no** — que es exactamente el mecanismo por el que un
+malware busca su propio mutex para no correr dos veces.
+
+El arnés ignoraba el nombre, con un comentario que decía «con nombre es Hito
+4». El Hito 4 está hecho: daVE tiene el espacio de nombres. Sin esto el oráculo
+medía objetos **anónimos** — `NtQueryObject` devolvía la cadena vacía sobre un
+evento que el test acababa de nombrar.
+
+```
+om.c:1729: got L"\\Sessions\\0\\BaseNamedObjects\\test_event" len 96
+```
+
+**El número de sesión se lee del PEB, no se escribe en el arnés.** Es el mismo
+registro que usa daVE para armar el directorio, y el defecto que este árbol ya
+pagó una vez: el PEB decía 0 y el espacio de nombres 1, así que `get_base_dir()`
+fallaba y con él toda la corrida.
+
+### `OBJECT_NAME_EXISTS` no es un error: es éxito con aviso
+
+NT devuelve el handle igual y Win32 pone `ERROR_ALREADY_EXISTS` en el último
+error. Un malware usa **exactamente eso** para saber si ya hay otra copia suya
+corriendo: crea su mutex y mira el último error, no el handle. Tratarlo como
+fallo haría que la segunda copia se creyera la primera.
+
+### Un archivo tiene nombre, y no es su nombre base
+
+`NtQueryObject` sobre un handle de archivo devolvía la cadena vacía: `obj_id`
+es una id del almacén de **archivos** y se estaba buscando en el de **objetos**.
+El mismo defecto que las claves del registro, en el tercer almacén.
+
+El nombre de un objeto `FILE` en NT es su ruta de **dispositivo**
+—`\Device\HarddiskVolume1\...`—, y ese prefijo ahora sale de **un solo sitio**
+(`io.h`), compartido con `ProcessImageFileName`. Dos sitios que lo inventen por
+su cuenta darían dos rutas de dispositivo para la misma máquina, y un analista
+que las cruce concluiría que hay dos volúmenes.
+
+### Y el directorio de sistema está dentro del de Windows
+
+`C:\windows` y `C:\windows\system32` no son dos hechos: el segundo es el primero
+más un sufijo. Escritos aparte, el día que uno cambie el otro se queda, y un
+programa que compare los dos verá una máquina cuyo directorio de sistema no está
+dentro de su directorio de Windows. Eso no existe, y es el tipo de incoherencia
+que un anti-sandbox mira.
+
+### Marcador
+
+| archivo | hallazgos | ejecutadas |
+|---|---|---|
+| `om.c` | 406 → **404** | 7578 |
+| `file.c` | 407 → 423 | 1207 → **1281** |
+
+El tope de `file.c` sube y el trabajo también: las funciones que faltaban hacían
+que varios bloques midieran sobre un handle inválido. Ahora llegan a la
+aserción de verdad, y la que falla es la que hay que arreglar.

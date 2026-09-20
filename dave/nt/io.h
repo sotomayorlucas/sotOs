@@ -610,6 +610,17 @@ uint32_t dave_nt_put_unicode_string_n(dave_io_ctx_t *c, uint64_t buf,
                                       const char *ascii, uint32_t nch, int lenw);
 
 /* Arma una ruta con prefijo · sin snprintf, que no hay libc aqui. */
+/* ── EL PREFIJO DEL VOLUMEN · UNA SOLA VEZ ────────────────────────────────
+ *
+ * El nombre de un objeto FILE en NT es su ruta de DISPOSITIVO, no la de Win32.
+ * Lo piden `NtQueryObject(ObjectNameInformation)` y
+ * `NtQueryInformationProcess(ProcessImageFileName)`, y los dos tienen que dar
+ * el MISMO volumen: dos sitios que lo inventen por su cuenta darian dos rutas
+ * de dispositivo para la misma maquina, y un analista que las cruce concluiria
+ * que hay dos volumenes. */
+#define DAVE_NT_DEVICE_PREFIX   "\\Device\\HarddiskVolume1\\"
+#define DAVE_NT_WIN32_PREFIX    "C:\\sotOs\\"
+
 void dave_nt_path_join(char *out, size_t cap, const char *pfx, const char *name);
 
 struct dave_nt_obj;

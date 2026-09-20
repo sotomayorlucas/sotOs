@@ -553,22 +553,105 @@ static DWORD WINAPI ds_WaitForSingleObject(HANDLE h, DWORD ms)
 static DWORD WINAPI ds_WaitForMultipleObjects(DWORD n, const HANDLE *h, BOOL all, DWORD ms)
 { return ds_wait(n, (HANDLE *)h, all, ms); }
 
+/* ── LOS OBJETOS CON NOMBRE · `\Sessions\N\BaseNamedObjects\<nombre>` ────
+ *
+ * `CreateEventA("foo")` no crea un objeto llamado `foo`: crea uno llamado
+ * `\Sessions\<sesion>\BaseNamedObjects\foo`.  Ese prefijo es lo que hace que
+ * dos procesos de la misma sesion se encuentren y que dos de sesiones
+ * distintas NO — que es exactamente el mecanismo por el que un malware busca
+ * su propio mutex para no correr dos veces.
+ *
+ * El arnes ignoraba el nombre («con nombre es Hito 4»).  El Hito 4 esta hecho:
+ * daVE tiene el espacio de nombres, y sin esto el oraculo media objetos
+ * ANONIMOS — `NtQueryObject` devolvia la cadena vacia sobre un evento que el
+ * test acababa de nombrar.
+ *
+ * EL NUMERO DE SESION SE LEE DEL PEB, NO SE ESCRIBE AQUI.
+ *
+ * Es el mismo registro que usa daVE para armar el directorio, y el defecto que
+ * este arbol ya pago una vez: el PEB decia 0 y el espacio de nombres 1, asi
+ * que `get_base_dir()` fallaba y con el toda la corrida. */
+static unsigned ds_session_id(void)
+{
+    unsigned char *teb = (unsigned char *)ds_teb();
+    if (!teb) return 0;
+    unsigned char *peb = *(unsigned char **)(teb + 0x60);
+    return peb ? *(unsigned *)(peb + 0x2C0) : 0;
+}
+
+/* Arma la ruta completa en `out` (UTF-16) y devuelve el numero de caracteres,
+ * o 0 si `nm` es NULL — que significa ANONIMO y no es un error. */
+static unsigned ds_base_named(const char *nm, unsigned short *out, unsigned cap)
+{
+    if (!nm || !nm[0]) return 0;
+    static const char PRE[] = "\\Sessions\\";
+    static const char MID[] = "\\BaseNamedObjects\\";
+    unsigned i = 0, k;
+    for (k = 0; PRE[k] && i < cap - 1; ++k) out[i++] = (unsigned char)PRE[k];
+    { unsigned sid = ds_session_id(), div = 1000000000u; int started = 0;
+      if (!sid && i < cap - 1) { out[i++] = '0'; }
+      else for (; div; div /= 10) {
+          unsigned d = (sid / div) % 10;
+          if (d || started) { started = 1; if (i < cap - 1) out[i++] = (unsigned short)('0' + d); }
+      } }
+    for (k = 0; MID[k] && i < cap - 1; ++k) out[i++] = (unsigned char)MID[k];
+    for (k = 0; nm[k] && i < cap - 1; ++k) out[i++] = (unsigned char)nm[k];
+    out[i] = 0;
+    return i;
+}
+
+/* `OBJECT_NAME_EXISTS` no es un error · es exito CON aviso.
+ *
+ * NT devuelve el handle igual y Win32 pone `ERROR_ALREADY_EXISTS` en el ultimo
+ * error.  Un malware usa EXACTAMENTE eso para saber si ya hay otra copia suya
+ * corriendo: crea su mutex y mira el ultimo error, no el handle.  Tratarlo
+ * como fallo haria que la segunda copia se creyera la primera. */
+static HANDLE ds_named_result(NTSTATUS st, HANDLE h)
+{
+    if (st == 0x40000000 /*STATUS_OBJECT_NAME_EXISTS*/) {
+        ds_SetLastError(183 /*ERROR_ALREADY_EXISTS*/);
+        return h;
+    }
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st)); return 0; }
+    ds_SetLastError(0);
+    return h;
+}
+
+static void ds_oa_named(const char *nm, unsigned short *buf, unsigned cap,
+                        UNICODE_STRING *us, OBJECT_ATTRIBUTES *oa,
+                        OBJECT_ATTRIBUTES **poa)
+{
+    unsigned n = ds_base_named(nm, buf, cap);
+    if (!n) { *poa = 0; return; }     /* anonimo · OBJECT_ATTRIBUTES NULL */
+    us->Length = (USHORT)(n * 2);
+    us->MaximumLength = (USHORT)(n * 2 + 2);
+    us->Buffer = buf;
+    memset(oa, 0, sizeof(*oa));
+    oa->Length = sizeof(*oa);
+    oa->ObjectName = us;
+    oa->Attributes = 0x40 /*OBJ_CASE_INSENSITIVE*/;
+    *poa = oa;
+}
+
 static HANDLE WINAPI ds_CreateEventA(void *sa, BOOL manual, BOOL init, const char *nm)
 {
-    (void)sa; (void)nm;   /* con nombre es Hito 4 · sin nombre es lo que usa el arnes */
+    (void)sa;
     HANDLE h = 0;
+    unsigned short buf[320]; UNICODE_STRING us; OBJECT_ATTRIBUTES oa, *poa;
+    ds_oa_named(nm, buf, 320, &us, &oa, &poa);
     /* EventType = !bManualReset · decodificado de CreateEventW en KernelBase. */
-    if (NtCreateEvent(&h, 0x1F0003, 0, manual ? 0 : 1, (BOOLEAN)!!init) != DS_SUCCESS)
-        return 0;
-    return h;
+    NTSTATUS st = NtCreateEvent(&h, 0x1F0003, poa, manual ? 0 : 1, (BOOLEAN)!!init);
+    return ds_named_result(st, h);
 }
 static BOOL WINAPI ds_SetEvent(HANDLE h) { return NtSetEvent(h, 0) == DS_SUCCESS; }
 static HANDLE WINAPI ds_CreateMutexA(void *sa, BOOL owner, const char *nm)
 {
-    (void)sa; (void)nm;
+    (void)sa;
     HANDLE h = 0;
-    if (NtCreateMutant(&h, 0x1F0001, 0, (BOOLEAN)!!owner) != DS_SUCCESS) return 0;
-    return h;
+    unsigned short buf[320]; UNICODE_STRING us; OBJECT_ATTRIBUTES oa, *poa;
+    ds_oa_named(nm, buf, 320, &us, &oa, &poa);
+    NTSTATUS st = NtCreateMutant(&h, 0x1F0001, poa, (BOOLEAN)!!owner);
+    return ds_named_result(st, h);
 }
 static BOOL WINAPI ds_ReleaseMutex(HANDLE h) { return NtReleaseMutant(h, 0) == DS_SUCCESS; }
 
@@ -807,17 +890,45 @@ static DWORD WINAPI ds_GetModuleFileNameW(void *m, unsigned short *b, DWORD c)
  * Uno mas uno de diferencia, y el test lo comprueba en las dos direcciones
  * (`len == file_name_size - 1`).  Devolver el mismo numero en los dos casos
  * es el atajo obvio y hace que el llamador reserve un caracter de menos. */
+/* EL DIRECTORIO DE SISTEMA ESTA DENTRO DEL DE WINDOWS · una sola cadena.
+ *
+ * `C:\windows` y `C:\windows\system32` no son dos hechos: el segundo es el
+ * primero mas un sufijo.  Escritos aparte, el dia que uno cambie el otro se
+ * queda, y un programa que concatene o compare los dos vera una maquina cuyo
+ * directorio de sistema no esta dentro de su directorio de Windows.  Eso no
+ * existe, y es el tipo de incoherencia que un anti-sandbox mira. */
 static const unsigned short DS_SYSDIR[] = {
     'C',':','\\','w','i','n','d','o','w','s','\\','s','y','s','t','e','m','3','2', 0
 };
-#define DS_SYSDIR_LEN 19u   /* sin el terminador */
+#define DS_WINDIR_LEN 10u   /* `C:\windows`            · sin el terminador */
+#define DS_SYSDIR_LEN 19u   /* `C:\windows\system32`   · idem */
+
+/* El contrato tiene DOS respuestas · con buffer suficiente, el largo SIN el
+ * terminador; sin el, el largo CON el.  Uno mas uno de diferencia, y el test
+ * lo comprueba en las dos direcciones. */
+static UINT ds_copy_dir(unsigned short *b, UINT c, unsigned len)
+{
+    if (!b || c < len + 1) return len + 1;
+    for (unsigned i = 0; i < len; ++i) b[i] = DS_SYSDIR[i];
+    b[len] = 0;
+    return len;
+}
+static UINT ds_copy_dir_a(char *b, UINT c, unsigned len)
+{
+    if (!b || c < len + 1) return len + 1;
+    for (unsigned i = 0; i < len; ++i) b[i] = (char)DS_SYSDIR[i];
+    b[len] = 0;
+    return len;
+}
 
 static UINT WINAPI ds_GetSystemDirectoryW(unsigned short *b, UINT c)
-{
-    if (!b || c < DS_SYSDIR_LEN + 1) return DS_SYSDIR_LEN + 1;
-    for (unsigned i = 0; i <= DS_SYSDIR_LEN; ++i) b[i] = DS_SYSDIR[i];
-    return DS_SYSDIR_LEN;
-}
+{ return ds_copy_dir(b, c, DS_SYSDIR_LEN); }
+static UINT WINAPI ds_GetSystemDirectoryA(char *b, UINT c)
+{ return ds_copy_dir_a(b, c, DS_SYSDIR_LEN); }
+static UINT WINAPI ds_GetWindowsDirectoryW(unsigned short *b, UINT c)
+{ return ds_copy_dir(b, c, DS_WINDIR_LEN); }
+static UINT WINAPI ds_GetWindowsDirectoryA(char *b, UINT c)
+{ return ds_copy_dir_a(b, c, DS_WINDIR_LEN); }
 
 /* ── GetVolumePathNameW · el PREFIJO DE VOLUMEN de una ruta ──────────────
  *
@@ -1228,7 +1339,21 @@ static DWORD WINAPI ds_GetFileAttributesW(const unsigned short *name)
     return a;
 }
 
-IMP(CreateFileA, ds_not_impl);
+/* `CreateFileA` es `CreateFileW` con la ruta ensanchada · NO una segunda
+ * implementacion.  Dos caminos al mismo `NtCreateFile` se separarian, y el que
+ * se quede atras es el que nadie ejercita a diario. */
+static HANDLE WINAPI ds_CreateFileA(const char *name, DWORD access, DWORD share,
+                                    void *sa, DWORD disp, DWORD flags, HANDLE t)
+{
+    if (!name) { ds_SetLastError(87); return DS_INVALID_HANDLE; }
+    unsigned short w[520];
+    unsigned i = 0;
+    for (; name[i] && i < 519; ++i) w[i] = (unsigned char)name[i];
+    w[i] = 0;
+    return ds_CreateFileW(w, access, share, sa, disp, flags, t);
+}
+
+IMP(CreateFileA, ds_CreateFileA);
 IMP(CreateFileW, ds_CreateFileW);
 IMP(CreateFileMappingA, ds_not_impl);
 IMP(CreateFileMappingW, ds_not_impl);
@@ -1417,7 +1542,8 @@ IMP(GetTempFileNameA, ds_not_impl);
 IMP(GetTempPathA, ds_not_impl);
 IMP(GetThreadDesktop, ds_not_impl);
 IMP(GetThreadId, ds_not_impl);
-IMP(GetWindowsDirectoryA, ds_not_impl);
+IMP(GetWindowsDirectoryA, ds_GetWindowsDirectoryA);
+IMP(GetSystemDirectoryA, ds_GetSystemDirectoryA);
 IMP(OpenDesktopA, ds_not_impl);
 IMP(OpenInputDesktop, ds_not_impl);
 IMP(OpenWindowStationA, ds_not_impl);
@@ -1439,7 +1565,7 @@ IMP(GetOverlappedResult, ds_not_impl);
 IMP(GetSystemDirectoryW, ds_GetSystemDirectoryW);
 IMP(GetVolumePathNameW, ds_GetVolumePathNameW);
 IMP(GetTempFileNameW2, ds_not_impl);
-IMP(GetWindowsDirectoryW, ds_not_impl);
+IMP(GetWindowsDirectoryW, ds_GetWindowsDirectoryW);
 IMP(lstrcmpiW, ds_not_impl);
 IMP(lstrcmpW, ds_not_impl);
 IMP(MultiByteToWideChar, ds_not_impl);

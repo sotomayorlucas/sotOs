@@ -152,9 +152,12 @@ static uint32_t put_ptr(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
 static void image_path(dave_io_ctx_t *c, int nt_space, char *out, size_t cap)
 {
     const char *nm = c->image_name ? c->image_name : "sotos.exe";
+    /* El prefijo del volumen sale de `io.h` · el mismo que usa
+     * `NtQueryObject` para nombrar un archivo.  Escrito aqui otra vez, el dia
+     * que cambie uno la maquina tendria dos volumenes. */
     dave_nt_path_join(out, cap,
-                      nt_space ? "\\Device\\HarddiskVolume1\\sotOs\\"
-                               : "C:\\sotOs\\", nm);
+                      nt_space ? DAVE_NT_DEVICE_PREFIX "sotOs\\"
+                               : DAVE_NT_WIN32_PREFIX, nm);
 }
 
 /* NtQueryInformationProcess(ProcessHandle, Class, Buffer, Length, *ReturnLength)

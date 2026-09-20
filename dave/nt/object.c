@@ -3,6 +3,7 @@
  */
 #include "object.h"
 #include "../reg/store.h"
+#include "../fs/store.h"
 #include "../nt_table.h"
 #include <string.h>
 
@@ -781,6 +782,32 @@ static uint32_t nt_query_object(void *ctx, const uint64_t *args, uint64_t *out)
          * mayusculas — el propio oraculo usa `wcsnicmp` (om.c:1622). */
         dave_reg_key_t *k = c->reg ? dave_reg_by_id(c->reg, e->obj_id) : NULL;
         if (k) { name = k->path; nch = k->path_len; }
+    } else if (e->type == DAVE_OBJ_FILE) {
+        /* ── UN ARCHIVO TIENE NOMBRE, Y NO ES SU NOMBRE BASE ──────────────
+         *
+         * `NtQueryObject` sobre un handle de archivo devolvia la cadena
+         * VACIA: `e->obj_id` es una id del almacen de archivos y se estaba
+         * buscando en el de objetos.  El MISMO defecto que las claves del
+         * registro, en el tercer almacen.
+         *
+         * El nombre de un objeto FILE en NT es su ruta de DISPOSITIVO —
+         * `\Device\HarddiskVolume1\...`, no `C:\...` ni el nombre a secas—,
+         * y el prefijo sale del MISMO sitio que usa `ProcessImageFileName`
+         * (dave/nt/info.c).  Dos sitios que inventen el prefijo por su cuenta
+         * darian dos rutas de dispositivo para la misma maquina, y un
+         * analista que las cruce concluiria que hay dos volumenes.
+         *
+         * El almacen indexa por nombre base —divergencia ya anotada— asi que
+         * la ruta se arma con el prefijo y ese nombre.  Es lo que daVE PUEDE
+         * decir con honestidad, y es mucho mas que nada. */
+        static char fp[DAVE_NT_OBJ_NAME_MAX];
+        dave_fs_file_t *f = c->fs ? dave_fs_by_id(c->fs, e->obj_id) : NULL;
+        if (f) {
+            dave_nt_path_join(fp, sizeof(fp), DAVE_NT_DEVICE_PREFIX, f->name);
+            name = fp;
+            size_t n = 0; while (fp[n]) n++;
+            nch = (uint32_t)n;
+        }
     } else if (c->objs) {
         dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
         /* El largo sale de `name_stored` y NO de strlen · un nombre con un

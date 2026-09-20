@@ -405,8 +405,8 @@ ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-225}"
   && echo "PASS · HITO 5 · KUSER_SHARED_DATA mapeada · la superficie que un hook de Nt* NO alcanza" \
   || { echo "FAIL · no se mapeo KUSER_SHARED_DATA"; fail=1; }
 
-ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2600}"
-ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-459}"
+ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2650}"
+ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-461}"
 # HITO 7 · LA VISTA DE 32 BITS DEL REGISTRO · `Wow6432Node`.
 #
 # Un proceso de 32 bits que escribe en
@@ -509,7 +509,15 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-950}"
 # La suite sigue llegando a la linea 5978 y sigue imprimiendo su resumen.
 # Implementar `FileLinkInformationEx` devuelve esos dos bloques, y esa es la
 # pieza que sigue.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-407}"
+# Y DE 407 A 423 · con `CreateFileA`, `Get{Windows,System}Directory{A,W}` y
+# los objetos CON NOMBRE en el arnes.
+#
+#     aserciones ejecutadas · 1207 → 1281   (setenta y cuatro MAS)
+#
+# El tope sube y el trabajo tambien: las funciones que faltaban hacian que
+# varios bloques midieran sobre un handle invalido.  Ahora llegan a la
+# asercion de verdad, y la que falla es la que hay que arreglar.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-423}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -521,12 +529,12 @@ ntcheck file    "${DAVE_NTDLL_MAX_FILE:-407}"
 # Un proxy que BAJA cuando algo se arregla no sirve de piso.  La linea maxima
 # si sube con lo ejecutado, y file.c todavia no imprime su resumen —se muere
 # al final— asi que es lo mejor que hay hasta que lo imprima.
-ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-1200}"
+ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-1275}"
 # Los tres que LLEGAN AL FINAL llevan el piso bueno · el de aserciones
 # ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
 # syscalls hasta que tambien terminen: no tener resumen que leer es
 # exactamente lo que significa que todavia se mueren a mitad.
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-406}"
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-404}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,
