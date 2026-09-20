@@ -2742,3 +2742,93 @@ podían tenerla.
 | `error.c` | 0 | 1448 | ✅ |
 | `large_int.c` | 38 | 661 | ✅ |
 | `sync.c` · `reg.c` · `virtual.c` | 24 · 25 · 12 | — | ❌ |
+
+---
+
+## Trigésima tercera tanda · siete de ocho suites llegan al final
+
+```
+PASS · sync.c · la suite EJECUTO 231 aserciones (piso 225) y llego al final
+PASS · reg.c  · la suite EJECUTO 908 aserciones (piso 900) y llego al final
+```
+
+### El salto a la dirección 0, por tercera vez
+
+Las suites hacen `p = GetProcAddress(ntdll, "NtXxx")` y llaman `p(...)` **sin
+comprobar el resultado**. Un nombre que el ntdll sintetizado no exporta
+devuelve NULL, y la llamada salta a la dirección 0.
+
+Eso no es «una función que falta»: es la corrida entera que se pierde. Y el
+síntoma —`rip=0x0`, `ifetch=1`— no dice de dónde viene.
+
+| suite | murió en | hallazgos | syscalls | ejecutadas |
+|---|---|---|---|---|
+| `sync.c` | `NtWaitForKeyedEvent` | 24 → **140** | 179 → **931** | **231** |
+| `reg.c` | `NtOpenKeyEx` | 25 → **447** | 203 → **3072** | **908** |
+
+Los topes suben porque la corrida es **otra**: antes se medían 179 syscalls de
+una suite que moría a un cuarto de camino.
+
+Ya había pasado con `NtOpenKeyedEvent` en `om.c`. Tres veces el mismo defecto,
+así que ahora hay una lista **generada de las fuentes de Wine**
+(`tools/dave-gen-resolved.py`, 104 nombres) y `dave_module_unit` comprueba que
+todos estén exportados. Escrita a mano se separaría de las suites en cuanto
+alguien actualice Wine — y la separación se notaría como un salto a cero.
+
+### Un grupo que afirmaba lo contrario
+
+`dave_module_unit` exigía que `NtGetTickCount` y `NtQuerySystemTime` **no** se
+exportaran. La premisa era correcta —en x64 no son syscalls, son `jmp` a código
+de usuario que lee `KUSER_SHARED_DATA`— pero la conclusión no: ntdll las
+exporta igual; lo que no tienen es número de syscall.
+
+Y no exportarlas es además un **tell**: cualquier packer resuelve
+`NtGetTickCount` y en Windows le sale un puntero.
+
+La regla nueva no se escribe como «menos éstas»: se comprueba que una `Nt*` sin
+syscall resuelva **al mismo RVA** que `DaveNotImplemented`. Eso es lo que de
+verdad se exige, y se mantiene sola cuando aparezca la siguiente.
+
+### Y el arranque corría con menos de una página de margen
+
+Esto bloqueó la tanda entera, así que queda escrito con su número.
+
+Al agregar las diez entradas a `nt_table.c`, **el arranque dejó de completar**
+— no daVE: un demo de red (`udp_send.bin`) que corre antes y que se quedaba
+parado para siempre. Reproducible, y con el tiempo de espera en 900 s seguía
+colgado.
+
+Se midió con **600 bytes de relleno muerto** —un `volatile char[600]` que nadie
+lee— en el mismo archivo. Reproduce el cuelgue **exactamente**:
+
+```
+bueno: Reserved virt address space  [ffffff8000100000..ffffff80022b7000)
+malo:  Reserved virt address space  [ffffff8000100000..ffffff80022b8000)
+```
+
+**Una página.** El root task son 10 MB de CPIO y 17,9 MB de BSS, y ese BSS lo
+respalda el cargador de seL4 con frames físicos: es memoria que el root task se
+queda y que después no puede repartir. En el arranque que **sí** funcionaba ya
+salían `vka_alloc_object … error 1` — la memoria ya se estaba acabando, y la
+página de más sólo movía **cuál** asignación fallaba.
+
+El pool de metadatos de `allocman` estaba en 16 MiB con un comentario que lo
+llama *«Option C probe»*. Bajado a 12, son **1024 páginas** de margen, y el
+margen se comprobó: con el relleno de 600 bytes puesto, el arranque completa y
+el gate da 71 PASS.
+
+Ese es el número que hay que volver a medir el día que esto se vuelva a
+ajustar.
+
+### Estado del oráculo
+
+| archivo | hallazgos | ejecutadas | ¿final? |
+|---|---|---|---|
+| `om.c` | 406 | 7578 | ✅ |
+| `file.c` | 965 | 1669 | ✅ |
+| `error.c` | 0 | 1448 | ✅ |
+| `info.c` | 354 | 1188 | ✅ |
+| `reg.c` | 447 | **908** | ✅ **nuevo** |
+| `large_int.c` | 38 | 661 | ✅ |
+| `sync.c` | 140 | **231** | ✅ **nuevo** |
+| `virtual.c` | 15 | — | ❌ el último |

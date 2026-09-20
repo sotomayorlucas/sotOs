@@ -12,7 +12,7 @@
  * regenerar esto, `dave_nt_thunks_check()` lo dice en voz alta en vez
  * de ensanchar mal en silencio.
  *
- * 154 entradas · 143 con prototipo · 11 sin el (WIN32K no vive en
+ * 164 entradas · 153 con prototipo · 11 sin el (WIN32K no vive en
  * winternl.h, asi que sus HANDLE no se pueden deducir de ahi).
  */
 #include "nt_thunks.h"
@@ -152,6 +152,16 @@ const dave_nt_thunk_t DAVE_NT_THUNKS[] = {
     { "NtOpenSymbolicLinkObject",          0x0000u, 1 },
     { "NtQuerySymbolicLinkObject",         0x0001u, 1 },
     { "NtOpenKeyedEvent",                  0x0000u, 1 },
+    { "NtWaitForKeyedEvent",               0x0001u, 1 },
+    { "NtReleaseKeyedEvent",               0x0001u, 1 },
+    { "NtAlertThreadByThreadId",           0x0001u, 1 },
+    { "NtWaitForAlertByThreadId",          0x0000u, 1 },
+    { "NtOpenKeyEx",                       0x0000u, 1 },
+    { "NtNotifyChangeMultipleKeys",        0x0009u, 1 },
+    { "NtQueryLicenseValue",               0x0000u, 1 },
+    { "NtAllocateVirtualMemoryEx",         0x0001u, 1 },
+    { "NtMapViewOfSectionEx",              0x0003u, 1 },
+    { "NtSetInformationVirtualMemory",     0x0001u, 1 },
     { "NtCompareObjects",                  0x0003u, 1 },
     { "NtAllocateReserveObject",           0x0000u, 1 },
     { "NtCreateJobObject",                 0x0000u, 1 },

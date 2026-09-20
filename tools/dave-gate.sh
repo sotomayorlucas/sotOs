@@ -341,12 +341,27 @@ ntexec() {
     fi
 }
 
-ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-24}"
-ntfloor sync    "${DAVE_NTDLL_MIN_SYNC:-175}"
+# sync.c Y reg.c LLEGAN AL FINAL POR PRIMERA VEZ.
+#
+# Las dos se morian en un salto a la DIRECCION 0: hacian
+# `GetProcAddress(ntdll, "NtXxx")`, el ntdll sintetizado no exportaba el
+# nombre, y llamaban al NULL sin comprobarlo.  `sync.c` en
+# `NtWaitForKeyedEvent` y `reg.c` en `NtOpenKeyEx`.
+#
+#     sync.c ·  24 →  140 hallazgos ·  179 →  931 syscalls ·  231 ejecutadas
+#     reg.c  ·  25 →  447 hallazgos ·  203 → 3072 syscalls ·  908 ejecutadas
+#
+# Los topes suben porque la corrida es OTRA: antes se median 179 syscalls de
+# una suite que moria a un cuarto de camino.  El piso pasa a `ntexec`, que es
+# el unico numero que no baja cuando algo se arregla.
+ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-140}"
+ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-225}"
+# virtual.c sigue SIN llegar al final · se queda con el piso de syscalls, que
+# es el proxy malo, porque es el unico que se le puede pedir hasta entonces.
 ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-100}"
 ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-21}"
-ntcheck reg     "${DAVE_NTDLL_MAX_REG:-25}"
-ntfloor reg     "${DAVE_NTDLL_MIN_REG:-190}"
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-447}"
+ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-900}"
 # EL TOPE DE file.c SUBIO DE 162 A 169, Y ES UNA MEJORA.
 #
 # El arnes contestaba 0 a `GetSystemDirectoryW`, y file.c (3855-3871) hace
@@ -411,7 +426,7 @@ ntfloor reg     "${DAVE_NTDLL_MIN_REG:-190}"
 #
 # Neto +1, y el 3885 paso de `INVALID_HANDLE` a `BUFFER_OVERFLOW`: el handle
 # existe.  1048 → 1065 syscalls.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-964}"
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-965}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el

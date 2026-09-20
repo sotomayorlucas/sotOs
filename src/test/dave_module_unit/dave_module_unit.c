@@ -17,6 +17,7 @@
  * la caja.
  */
 #include "../../../dave/nt/module.h"
+#include "oracle_resolved.h"
 #include "../../../dave/nt/native/ntdll_native_blob.h"
 #include "../../../dave/pe/pe.h"
 #include "../../../dave/nt_table.h"
@@ -101,6 +102,11 @@ int main(void)
     grp("2 · CADA stub lleva el numero del ntdll REAL");
     {
         int bad = 0, stubs = 0, native = 0, alias = 0;
+        /* El RVA del stub de «no implementada» · se busca por su nombre, que
+         * es el unico que ningun ntdll real exporta. */
+        uint32_t nirva = 0;
+        for (int i = 0; i < EN; ++i)
+            if (!strcmp(E[i].name, "DaveNotImplemented")) { nirva = E[i].rva; break; }
         for (int i = 0; i < EN; ++i) {
             long s = dave_module_stub_sysno(MOD, sizeof(MOD), E[i].rva);
             /* Un ALIAS cae en el RVA de un stub, asi que PARSEA como stub —
@@ -133,10 +139,23 @@ int main(void)
                  * clasificador no las conocia y las conto como «Nt* que se
                  * quedo sin numero», que es un fallo bien puesto sobre una
                  * premisa incompleta. */
+                /* Y UNA `Nt*` PUEDE NO SER UNA SYSCALL · `NtQuerySystemTime`
+                 * lo es en la tabla de daVE y NO en Windows: ahi es un `jmp` a
+                 * codigo de usuario que lee KUSER_SHARED_DATA, asi que no
+                 * tiene numero en el build 26100.  ntdll la exporta igual, y
+                 * el oraculo la resuelve por nombre.
+                 *
+                 * La regla no se escribe como «menos esta»: se comprueba que
+                 * resuelva AL MISMO RVA que `DaveNotImplemented`.  Eso es lo
+                 * que de verdad se exige —una `Nt*` sin syscall tiene que caer
+                 * en el stub que dice que no— y se mantiene sola cuando se
+                 * agregue la siguiente. */
+                int es_notimpl = (nirva != 0 && E[i].rva == nirva);
                 if (strncmp(E[i].name, "Rtl", 3) != 0 &&
                     strncmp(E[i].name, "Ldr", 3) != 0 &&
                     strncmp(E[i].name, "Ki", 2) != 0 &&
                     strncmp(E[i].name, "DbgUi", 5) != 0 &&
+                    !es_notimpl &&
                     strcmp(E[i].name, "DaveNotImplemented") != 0) bad++;
                 native++;
                 continue;
@@ -188,10 +207,32 @@ int main(void)
 
     grp("5 · lo que NO se exporta, y por que · el hallazgo F1");
     {
-        chk(getproc("NtGetTickCount") == 0,
-            "NtGetTickCount NO se exporta");
-        chk(getproc("NtQuerySystemTime") == 0,
-            "NtQuerySystemTime tampoco");
+        /* ESTE GRUPO AFIRMABA LO CONTRARIO, Y ERA UN ERROR.
+         *
+         * Decia que `NtGetTickCount` y `NtQuerySystemTime` NO se exportan.  La
+         * premisa era correcta —en x64 no son syscalls, son `jmp` a codigo de
+         * usuario que lee KUSER_SHARED_DATA— pero la conclusion no: ntdll las
+         * exporta IGUAL, y lo que no tienen es numero de syscall.
+         *
+         * Lo encontro el oraculo de la peor manera: `GetProcAddress` devolvia
+         * NULL y la llamada saltaba a la direccion 0.  Y no exportarlas es
+         * ademas un TELL — cualquier packer resuelve `NtGetTickCount` y en
+         * Windows le sale un puntero.
+         *
+         * Lo que SI hay que exigir es que no sean stubs de syscall: caen en el
+         * stub de «no implementada», igual que cualquier otra que daVE
+         * declara y no modela. */
+        uint32_t ni = getproc("DaveNotImplemented");
+        chk(ni != 0, "el stub de «no implementada» se exporta");
+        chk(getproc("NtGetTickCount") == ni,
+            "NtGetTickCount SI se exporta, y cae en el stub · no exportarla "
+            "seria un tell, y darle un numero de syscall seria contestar por "
+            "un camino que Windows no usa");
+        chk(getproc("NtQuerySystemTime") == ni, "NtQuerySystemTime igual");
+        chk(dave_module_stub_sysno(MOD, sizeof(MOD), ni) < 0,
+            "y ese stub NO es un stub de syscall · si lo fuera, un hook de "
+            "TIMING se aplicaria aqui y no en la pagina, que es donde Windows "
+            "lo tiene y donde una muestra lo va a mirar");
         chk(INFO.n_win32k >= 8,
             "las de WIN32K no estan en este modulo · viven en win32u.dll, y "
             "que falten aqui es correcto, no un hueco");
@@ -668,6 +709,53 @@ int main(void)
             "siguiente lee los de la anterior");
         chk(M32[text+14] == 0xCC && M32[text+15] == 0xCC,
             "y el relleno sigue siendo int3 · caer ahi tiene que PARAR");
+    }
+
+    grp("17 · LO QUE EL ORACULO RESUELVE POR NOMBRE · todo, o un salto a cero");
+    {
+        /* Las suites hacen `p = GetProcAddress(ntdll, "NtXxx")` y llaman
+         * `p(...)` SIN comprobar el resultado.  Un nombre que este ntdll no
+         * exporte devuelve NULL y la llamada salta a la DIRECCION 0.
+         *
+         * No es «una funcion que falta»: es la corrida entera que se pierde,
+         * y todo lo que venia detras que no se mide.  Y el sintoma —`rip=0x0`
+         * con `ifetch=1`— no dice de donde viene.
+         *
+         * PASO TRES VECES · `NtOpenKeyedEvent` mataba om.c,
+         * `NtWaitForKeyedEvent` mataba sync.c y `NtOpenKeyEx` mataba reg.c.
+         * Las dos ultimas se descubrieron juntas, buscando por que ninguna de
+         * las tres suites llegaba a su resumen.
+         *
+         * La lista la GENERA `tools/dave-gen-resolved.py` de las fuentes de
+         * las suites · escrita a mano se separaria de ellas en cuanto alguien
+         * actualice Wine, y la separacion se notaria como un salto a cero. */
+        /* SE RECARGAN LAS EXPORTACIONES DEL ntdll DE 64 BITS.
+         *
+         * `E[]` la dejo el grupo 16 con las del ntdll32, que no lleva el blob
+         * nativo — comprobar contra esa lista daria once faltantes que SI
+         * estan.  Un buffer compartido entre grupos es una dependencia de
+         * orden invisible; se rompe aqui, en el unico sitio que la nota. */
+        { dave_pe_image_t i64; memset(&i64, 0, sizeof(i64));
+          chk(dave_pe_parse(MOD, sizeof(MOD), &i64) == DAVE_PE_OK,
+              "se releen las exportaciones del ntdll de 64 bits");
+          EN = 0; prev_cmp_ok = 1;
+          dave_pe_exports_foreach(MOD, sizeof(MOD), &i64, visit, NULL); }
+
+        int faltan = 0;
+        const char *primero = NULL;
+        for (size_t k = 0; k < DAVE_ORACLE_RESOLVED_N; ++k) {
+            int hay = 0;
+            for (int j = 0; j < EN; ++j)
+                if (!strcmp(E[j].name, DAVE_ORACLE_RESOLVED[k])) { hay = 1; break; }
+            if (!hay) { faltan++; if (!primero) primero = DAVE_ORACLE_RESOLVED[k]; }
+        }
+        if (faltan)
+            printf("      (falta %s, y %d mas)\n", primero ? primero : "?", faltan - 1);
+        chk(faltan == 0,
+            "las 104 estan exportadas · que el nombre exista NO quiere decir "
+            "que la funcion este implementada: la mayoria resuelve al stub "
+            "que contesta STATUS_NOT_IMPLEMENTED, que es un hallazgo medido "
+            "en su linea en vez de un salto a cero");
     }
 
     printf("dave_module_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

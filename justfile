@@ -1148,6 +1148,16 @@ test-dave-macho:
 # correrla cada vez que se agrega o se reordena una entrada de `nt_table.c`:
 # el orden es un acuerdo implicito entre los dos archivos, y `test-dave-frame`
 # lo comprueba (grupo 10) para que romperlo falle EN EL BUILD.
+# Regenera la lista de nombres que el ORACULO resuelve por GetProcAddress.
+#
+# Las suites llaman al puntero SIN comprobarlo, asi que un nombre que el ntdll
+# sintetizado no exporte es un salto a la DIRECCION 0 y la corrida entera
+# perdida.  Paso tres veces.  Hay que correrla al actualizar `external/wine-
+# tests`; `test-dave-module` (grupo 17) comprueba que todas esten.
+gen-dave-resolved:
+    tools/dave-gen-resolved.py > src/test/dave_module_unit/oracle_resolved.h
+    @echo "regenerado · corre 'just test-dave-module' para comprobar la cobertura"
+
 gen-dave-thunks:
     tools/dave-gen-thunks.py > dave/nt_thunks.c
     @echo "regenerado · corre 'just test-dave-frame' para comprobar el orden"

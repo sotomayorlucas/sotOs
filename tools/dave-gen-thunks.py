@@ -136,6 +136,38 @@ def main():
     w("const unsigned DAVE_NT_THUNKS_N =\n"
       "    (unsigned)(sizeof(DAVE_NT_THUNKS) / sizeof(DAVE_NT_THUNKS[0]));\n")
 
+    # Los accesores se EMITEN, no se agregan a mano al archivo generado.
+    # Estaban escritos a mano al final y la primera regeneracion se los llevo
+    # por delante: el enlace fallo con «undefined reference», que es barato,
+    # pero el defecto es el de siempre — dos registros del mismo hecho, uno
+    # generado y otro no, y nada que los ate.
+    w("""
+/* ── el acceso, y la comprobacion de que la tabla no se desalineo ──────────*/
+#include "nt_table.h"
+#include <string.h>
+
+uint16_t dave_nt_thunk_hmask(uint16_t id, int *known)
+{
+    if (known) *known = 0;
+    if (id == 0 || id > DAVE_NT_THUNKS_N) return 0;
+    if (known) *known = DAVE_NT_THUNKS[id - 1].known;
+    return DAVE_NT_THUNKS[id - 1].hmask;
+}
+
+unsigned dave_nt_thunks_check(void)
+{
+    for (unsigned i = 0; i < DAVE_NT_THUNKS_N; ++i) {
+        const dave_nt_entry_t *e = dave_nt_by_id((uint16_t)(i + 1));
+        if (!e || !e->name || !DAVE_NT_THUNKS[i].name ||
+            strcmp(e->name, DAVE_NT_THUNKS[i].name) != 0)
+            return i + 1;
+    }
+    { size_t n = 0; (void)dave_nt_table(&n);
+      if (n != DAVE_NT_THUNKS_N) return (unsigned)DAVE_NT_THUNKS_N + 1; }
+    return 0;
+}
+""")
+
     sys.stderr.write("thunks · %d entradas · %d sin prototipo\n"
                      % (len(rows), len(sin_proto)))
     for n in sin_proto:

@@ -248,6 +248,36 @@ static dave_nt_entry_t g_tbl[] = {
     E("NtOpenSymbolicLinkObject",  3, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtQuerySymbolicLinkObject", 3, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtOpenKeyedEvent",          3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+
+    /* ── LO QUE EL ORACULO RESUELVE POR NOMBRE Y daVE NO EXPORTABA ────────
+     *
+     * Las suites hacen `GetProcAddress(ntdll, "NtXxx")` y llaman SIN
+     * comprobar el resultado.  Un nombre que el ntdll sintetizado no exporta
+     * devuelve NULL, y la llamada salta a la DIRECCION 0.
+     *
+     * Eso no es «una funcion que falta»: es la corrida entera que se pierde.
+     * `sync.c` se moria en `NtWaitForKeyedEvent` y `reg.c` en `NtOpenKeyEx`,
+     * las dos con `rip=0x0`, y todo lo que main() llamaba despues no se
+     * media.  Es el MISMO defecto que ya se pago con `NtOpenKeyedEvent` (la
+     * entrada de arriba) — la tercera vez.
+     *
+     * Declaradas, cada una contesta STATUS_NOT_IMPLEMENTED y queda contada:
+     * un hallazgo medido en su linea en vez de un salto a cero.  Los `argc`
+     * salen de los prototipos de `external/wine-tests/include/winternl.h`.
+     *
+     * Y para que no vuelva a pasar en silencio, `dave_module_unit` (grupo 17)
+     * comprueba que TODO nombre que las suites resuelven este exportado, con
+     * la lista generada de las fuentes de Wine. */
+    E("NtWaitForKeyedEvent",       4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtReleaseKeyedEvent",       4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtAlertThreadByThreadId",   1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtWaitForAlertByThreadId",  2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtOpenKeyEx",               4, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtNotifyChangeMultipleKeys",12, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtQueryLicenseValue",       5, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtAllocateVirtualMemoryEx", 7, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtMapViewOfSectionEx",      9, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtSetInformationVirtualMemory", 6, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtCompareObjects",          2, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
     E("NtAllocateReserveObject",   3, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtCreateJobObject",         3, DAVE_NT_STUB, DAVE_HOOK_NONE),

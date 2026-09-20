@@ -265,6 +265,56 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
         "DbgUiConvertStateChangeStructure",
         "DbgUiGetThreadDebugObject",
         "DbgUiSetThreadDebugObject",
+        /* ── LAS Rtl* QUE EL ORACULO RESUELVE POR NOMBRE ──────────────────
+         *
+         * Mismo caso que las Nt* de `nt_table.c`: las suites las resuelven
+         * con `GetProcAddress` y llaman sin comprobar, asi que un nombre
+         * ausente es un salto a la direccion 0 y la corrida entera perdida.
+         *
+         * Aqui NO van implementadas: van al stub que contesta
+         * STATUS_NOT_IMPLEMENTED, que es una respuesta medida en su linea.
+         *
+         * Y queda dicho lo que NO cubre: las que devuelven BOOLEAN reciben el
+         * 0xC0000002 del stub en `eax`, que leido como BOOLEAN es «si».  Para
+         * `RtlAcquireResourceExclusive` eso significa que el test cree haber
+         * tomado un lock que no existe.  Es peor que un cero y mejor que un
+         * salto a cero, y se arregla implementandolas — no cambiando el stub,
+         * que para las que devuelven NTSTATUS esta bien. */
+        "RtlInitializeResource",
+        "RtlDeleteResource",
+        "RtlAcquireResourceShared",
+        "RtlAcquireResourceExclusive",
+        "RtlReleaseResource",
+        "RtlWaitOnAddress",
+        "RtlWakeAddressAll",
+        "RtlWakeAddressSingle",
+        "RtlCreateUserStack",
+        "RtlFreeUserStack",
+        "RtlCreateUserThread",
+        "RtlFindExportedRoutineByName",
+        "RtlGetEnabledExtendedFeatures",
+        "RtlIsEcCode",
+        /* `NtQuerySystemTime` y `NtGetTickCount` ESTAN en la tabla Nt* y aun
+         * asi no se exportaban.
+         *
+         * No era un olvido: en x64 no son syscalls — son `jmp` a codigo de
+         * usuario que lee `KUSER_SHARED_DATA` (ver nt_table.c).  Por eso no
+         * tienen numero en el build 26100 y el constructor las salta, que es
+         * correcto.  Pero ntdll SI las exporta.
+         *
+         * No exportarlas es ademas un TELL: cualquier packer resuelve
+         * `NtGetTickCount` y en Windows le sale un puntero.  Resistir el
+         * fingerprinting es lo que el goal pide, y la superficie de NOMBRES
+         * cuenta tanto como la de respuestas.
+         *
+         * La version fiel son cinco instrucciones que leen la pagina, y no se
+         * puede escribir todavia porque daVE no la mapea — el mismo requisito
+         * del Hito 5 ya anotado (docs/dave-findings.md F1).  Rutearlas por el
+         * kernel «para que funcionen» seria contestar por un camino que
+         * Windows no usa: un hook de TIMING se aplicaria aqui y no en la
+         * pagina, y esa diferencia es observable. */
+        "NtQuerySystemTime",
+        "NtGetTickCount",
     };
     const uint32_t n_notimpl = (uint32_t)(sizeof(NOT_IMPL_EXPORTS) /
                                           sizeof(NOT_IMPL_EXPORTS[0]));

@@ -17,8 +17,33 @@
  * the ~6500 frame caps needed to load sotOs-lucas-orch.elf (26 MiB after
  * embedding CPython 3.12 static into its CPIO archive).
  * Untyped memory itself is plenty (QEMU gives ~1 GB); the bottleneck was
- * allocman's metadata pool, not the actual frame backing store. */
-#define ALLOCATOR_STATIC_POOL_SIZE (16 << 20)
+ * allocman's metadata pool, not the actual frame backing store.
+ *
+ * ── Y POR QUE BAJO DE 16 A 12 MiB ────────────────────────────────────────
+ *
+ * Este pool es BSS del root task, y el cargador de seL4 lo respalda con
+ * frames FISICOS al arrancar.  O sea que no es metadato gratis: son
+ * dieciseis megabytes de memoria que el root task se queda y que despues no
+ * puede repartir como untyped.
+ *
+ * El arranque estaba corriendo con MENOS DE UNA PAGINA de margen.  Se midio:
+ * agregando 600 bytes de relleno MUERTO en `dave/nt_table.c` —un
+ * `volatile char[600]` que nadie lee— la region reservada del kernel pasaba
+ * de `..022b7000` a `..022b8000`, una pagina mas, y el arranque se COLGABA en
+ * un demo de red que no tiene nada que ver.  Reproducible, y con el tiempo de
+ * espera en 900 s seguia colgado.
+ *
+ * El sintoma no se parecia en nada a la causa: `udp_send.bin` arrancaba, no
+ * fallaba y no terminaba nunca, y la corrida de daVE ni empezaba.  Y en el
+ * arranque que SI funcionaba ya salian `vka_alloc_object ... error 1`, o sea
+ * que la memoria ya se estaba acabando — la pagina de mas solo movia CUAL
+ * asignacion era la que fallaba.
+ *
+ * Cuatro megabytes menos son MIL VEINTICUATRO paginas de margen, y el margen
+ * se comprueba: con el relleno de 600 bytes puesto, el arranque completa.
+ * Ese es el numero que hay que volver a medir el dia que esto se vuelva a
+ * ajustar. */
+#define ALLOCATOR_STATIC_POOL_SIZE (12 << 20)
 static char allocator_mem_pool[ALLOCATOR_STATIC_POOL_SIZE] __attribute__((aligned(4096)));
 
 int sotos_bootstrap(sotos_env_t *env)
