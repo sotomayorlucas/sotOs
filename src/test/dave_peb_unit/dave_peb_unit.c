@@ -229,8 +229,11 @@ int main(void)
         int vio_sysroot = 0, vio_cpus = 0;
         for (uint64_t a = env; a < env + esz; ) {
             char v[160]; size_t k = 0;
-            while (k < sizeof(v) - 1) { uint16_t w = g16(a + k * 2);
-                                        if (!w) break; v[k++] = (char)w; }
+            while (k < sizeof(v) - 1) {
+                uint16_t w = g16(a + k * 2);
+                if (!w) break;
+                v[k++] = (char)w;
+            }
             v[k] = 0;
             if (!k) break;
             if (strcmp(v, "SystemRoot=C:\\windows") == 0) vio_sysroot = 1;

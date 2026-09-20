@@ -1549,9 +1549,85 @@ static UINT WINAPI ds_GetTempFileNameA(const char *dir, const char *pfx,
 IMP(CreateFileA, ds_CreateFileA);
 IMP(CreateFileW, ds_CreateFileW);
 IMP(CreateFileMappingA, ds_not_impl);
-IMP(CreateFileMappingW, ds_not_impl);
-IMP(MapViewOfFile, ds_not_impl);
-IMP(UnmapViewOfFile, ds_not_impl);
+/* ── LAS TRES DE MAPEO · `CreateFileMapping` NO ES `NtCreateSection` ─────
+ *
+ * Win32 mete DOS cosas en `flProtect`: la proteccion de pagina en el byte
+ * bajo y las banderas `SEC_*` arriba.  NT las recibe en argumentos DISTINTOS,
+ * y pasarlas juntas hace que la seccion se rechace por proteccion invalida —
+ * un error que apunta al argumento equivocado.
+ *
+ * Y si el llamador no pide ninguna `SEC_*`, kernel32 pone `SEC_COMMIT`.  Sin
+ * eso, una seccion anonima queda sin respaldo y el primer acceso falta.
+ *
+ * `FILE_MAP_*` tampoco son protecciones: son un juego de banderas propio que
+ * se traduce.  Tenerlo escrito aqui es lo que evita que el arnes mida una
+ * llamada distinta de la que el test creyo hacer. */
+static HANDLE WINAPI ds_CreateFileMappingW(HANDLE file, void *sa, DWORD prot,
+                                           DWORD hi, DWORD lo,
+                                           const unsigned short *name)
+{
+    (void)sa;
+    DWORD page = prot & 0xFFu;
+    DWORD sec  = prot & 0xFFFFFF00u;
+    if (!sec) sec = 0x08000000u /*SEC_COMMIT*/;
+
+    LARGE_INTEGER max;
+    max.QuadPart = ((unsigned long long)hi << 32) | lo;
+
+    UNICODE_STRING us;
+    OBJECT_ATTRIBUTES oa, *poa = 0;
+    unsigned short buf[320];
+    if (name && name[0]) {
+        /* Un mapeo CON NOMBRE vive en el espacio de nombres de la sesion,
+         * igual que un evento o un mutex · es como dos procesos comparten
+         * memoria sin pasarse un handle. */
+        unsigned n = 0;
+        char nm[256];
+        while (name[n] && n < sizeof(nm) - 1) { nm[n] = (char)name[n]; ++n; }
+        nm[n] = 0;
+        ds_oa_named(nm, buf, 320, &us, &oa, &poa);
+    }
+
+    HANDLE h = 0;
+    NTSTATUS st = NtCreateSection(&h, 0x000F001Fu /*SECTION_ALL_ACCESS*/, poa,
+                                  max.QuadPart ? &max : 0, page, sec,
+                                  (file == DS_INVALID_HANDLE) ? 0 : file);
+    return ds_named_result(st, h);
+}
+
+static void *WINAPI ds_MapViewOfFile(HANDLE sec, DWORD access, DWORD hi,
+                                     DWORD lo, SIZE_T bytes)
+{
+    DWORD page;
+    if (access & 0x01u /*FILE_MAP_COPY*/)       page = 0x08u /*WRITECOPY*/;
+    else if (access & 0x02u /*FILE_MAP_WRITE*/) page = 0x04u /*READWRITE*/;
+    else                                        page = 0x02u /*READONLY*/;
+    if (access & 0x20u /*FILE_MAP_EXECUTE*/)    page <<= 4;   /* a los EXECUTE_* */
+
+    void *base = 0;
+    SIZE_T view = bytes;
+    LARGE_INTEGER off;
+    off.QuadPart = ((unsigned long long)hi << 32) | lo;
+    NTSTATUS st = NtMapViewOfSection(sec, (HANDLE)(LONG_PTR)-1, &base, 0, 0,
+                                     &off, &view, 1 /*ViewShare*/, 0, page);
+    if (st != DS_SUCCESS && st != 0x40000003u /*IMAGE_NOT_AT_BASE*/) {
+        ds_SetLastError(RtlNtStatusToDosError(st));
+        return 0;
+    }
+    return base;
+}
+
+static BOOL WINAPI ds_UnmapViewOfFile(const void *p)
+{
+    NTSTATUS st = NtUnmapViewOfSection((HANDLE)(LONG_PTR)-1, (void *)p);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
+                            return FALSE; }
+    return TRUE;
+}
+
+IMP(CreateFileMappingW, ds_CreateFileMappingW);
+IMP(MapViewOfFile, ds_MapViewOfFile);
+IMP(UnmapViewOfFile, ds_UnmapViewOfFile);
 IMP(DeleteFileA, ds_DeleteFileA);
 
 static BOOL WINAPI ds_WriteFile(HANDLE h, const void *buf, DWORD n,

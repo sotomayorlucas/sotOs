@@ -125,7 +125,7 @@ uint32_t dave_fs_read(dave_fs_file_t *f, uint64_t off, void *dst, uint32_t n)
     if (off >= f->size) return 0;
     uint64_t avail = f->size - off;
     if (n > avail) n = (uint32_t)avail;
-    memcpy(dst, f->data + off, n);
+    memcpy(dst, dave_fs_data(f) + off, n);
     f->n_reads++;
     f->bytes_read += n;
     return n;
@@ -134,10 +134,11 @@ uint32_t dave_fs_read(dave_fs_file_t *f, uint64_t off, void *dst, uint32_t n)
 uint32_t dave_fs_write(dave_fs_file_t *f, uint64_t off, const void *src, uint32_t n)
 {
     if (!f || !src || f->deleted) return 0;
-    if (off >= DAVE_FS_MAX_BYTES) return 0;
-    uint64_t room = DAVE_FS_MAX_BYTES - off;
+    uint32_t cap = dave_fs_cap(f);
+    if (off >= cap) return 0;
+    uint64_t room = cap - off;
     if (n > room) n = (uint32_t)room;
-    memcpy(f->data + off, src, n);
+    memcpy(dave_fs_data(f) + off, src, n);
     if (off + n > f->size) f->size = (uint32_t)(off + n);
     f->n_writes++;
     f->bytes_written += n;
@@ -166,12 +167,16 @@ void dave_fs_delete(dave_fs_t *s, dave_fs_file_t *f)
     if (!s || !f || f->deleted) return;
     f->deleted = 1;
     f->size = 0;
+    /* El area grande VUELVE · un muerto que se la queda la pierde para
+     * siempre, y el reciclado de lapidas hace que esa ranura se reuse para
+     * un archivo cualquiera. */
+    if (f->big) { f->big = 0; s->big_taken = 0; }
     if (s->n_live) s->n_live--;
     s->n_deleted++;
     /* El contenido se borra, el NOMBRE y el ID se quedan · la lapida es lo que
      * hace que abrirlo despues diga "no existe" en vez de crearlo, y lo que
      * deja contar cuantos archivos desaparecieron. */
-    memset(f->data, 0, sizeof(f->data));
+    memset(dave_fs_data(f), 0, dave_fs_cap(f));
 }
 
 int dave_fs_next(const dave_fs_t *s, int from)
@@ -189,7 +194,7 @@ int dave_fs_check(const dave_fs_t *s)
     for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
         const dave_fs_file_t *a = &s->f[i];
         if (!a->in_use) continue;
-        if (a->size > DAVE_FS_MAX_BYTES) return 0;
+        if (a->size > dave_fs_cap(a)) return 0;
         if (a->obj_id == 0) return 0;
         if (!a->deleted) {
             live++;
@@ -205,4 +210,24 @@ int dave_fs_check(const dave_fs_t *s)
         }
     }
     return live == s->n_live;
+}
+
+/* Ver `big` en store.h · UNA sola ranura, y quien la pide lo hace a
+ * proposito.  Si ya esta tomada, el archivo se queda con los 8 KiB de
+ * siempre y quien la pidio SE ENTERA por el valor de retorno: darsela en
+ * silencio a medias seria la peor de las dos respuestas. */
+int dave_fs_want_big(dave_fs_t *s, dave_fs_file_t *f)
+{
+    if (!s || !f || f->deleted) return 0;
+    if (f->big) return 1;
+    if (s->big_taken) return 0;
+    s->big_taken = 1;
+    f->big = s->big;
+    /* Lo que ya hubiera escrito en el area chica se conserva · pedir el area
+     * grande no es empezar de cero. */
+    if (f->size) {
+        uint32_t n = f->size < DAVE_FS_MAX_BYTES ? f->size : DAVE_FS_MAX_BYTES;
+        memcpy(f->big, f->data, n);
+    }
+    return 1;
 }

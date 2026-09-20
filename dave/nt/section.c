@@ -289,6 +289,30 @@ static uint32_t nt_map_view(void *ctx, const uint64_t *args, uint64_t *out)
     uint32_t prot = DAVE_ARG_U32(args[9]);
     if (!dave_vm_prot_valid(prot)) return DAVE_STATUS_INVALID_PAGE_PROTECTION;
 
+    /* ── UNA VISTA DE IMAGEN LLEVA CODIGO · Y EL CODIGO SE EJECUTA ───────
+     *
+     * `SEC_IMAGE` no es «un archivo mapeado con otra bandera»: NT LEE las
+     * cabeceras del PE y le da a cada seccion la proteccion que pide su
+     * `Characteristics`.  Por eso `MapViewOfFile(FILE_MAP_READ)` sobre una
+     * seccion de imagen devuelve un modulo cuyo `.text` SE PUEDE LLAMAR — la
+     * proteccion de la vista no manda sobre la del contenido.
+     *
+     * daVE no dispone las secciones: mapea la imagen ENTERA con una sola
+     * proteccion.  Asi que aqui elige la unica que no rompe ningun uso
+     * legitimo —RWX— y eso es una DIVERGENCIA CON FILO, no una comodidad:
+     * un programa que mapee su propio modulo como imagen obtiene paginas
+     * ejecutables y escribibles sin haberlas pedido.
+     *
+     * Por eso se cuenta.  `n_sec_image` ya lleva las secciones de imagen
+     * creadas; el analista que vea una sabe que esa caja tuvo RWX por esta
+     * via y no por una peticion del binario.
+     *
+     * Lo encontro virtual.c:2145: mapea su propio ntdll, le aplica las
+     * reubicaciones y LLAMA a `NtClose` en la copia.  Sin esto, un fault de
+     * `ifetch` sobre una pagina que el test tenia todo el derecho de suponer
+     * ejecutable — y la suite moria ahi. */
+    if (o->sec_attrs & DAVE_SEC_IMAGE) prot = DAVE_PAGE_EXECUTE_READWRITE;
+
     if (!args[2] || !args[6]) return DAVE_STATUS_ACCESS_VIOLATION;
     uint64_t want_base = 0, view = 0, off = 0;
     if (c->mem.read(c->mem.user, args[2], &want_base, 8) != 0)
@@ -347,7 +371,9 @@ static uint32_t nt_map_view(void *ctx, const uint64_t *args, uint64_t *out)
         if (f) {
             uint64_t n = f->size > off ? f->size - off : 0;
             if (n > size) n = size;
-            if (n) c->mem.write(c->mem.user, base, f->data + off, (size_t)n);
+            if (n) c->mem.write(c->mem.user, base,
+                                dave_fs_data((dave_fs_file_t *)f) + off,
+                                (size_t)n);
         }
     }
 

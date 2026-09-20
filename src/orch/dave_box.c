@@ -1010,6 +1010,38 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
             dave_box_release(b); return -1;
         }
         g_ntdll_built = 1;
+
+        /* ── Y EL ARCHIVO · daVE LO NOMBRA, ASI QUE TIENE QUE PODER ABRIRLO ──
+         *
+         * La entrada del LDR dice `C:\windows\system32\ntdll.dll`, y hasta
+         * ahora ese archivo no existia: `GetModuleFileNameW` devolvia una ruta
+         * que `CreateFileW` no encontraba.  Es el mismo defecto que ya se pago
+         * con el directorio de sistema — un sistema que nombra algo y despues
+         * no lo puede abrir tiene dos registros del mismo hecho que no
+         * coinciden.
+         *
+         * Lo cobro virtual.c:2117: abre su propio ntdll para mapearlo como
+         * imagen, el open falla, `MapViewOfFile` devuelve NULL, y el test
+         * —escrito contra Windows, donde eso no falla— lo desreferencia.  La
+         * suite entera moria ahi.
+         *
+         * SE COPIA LO QUE ENTRA, Y ESO ES UNA DIVERGENCIA DICHA: el almacen
+         * tiene un tope por archivo, asi que el `ntdll.dll` de disco son los
+         * primeros bytes del sintetizado y no la imagen entera.  Quien compare
+         * el archivo con el modulo cargado vera que difieren — que es, de
+         * hecho, lo que hace virtual.c antes de saltarse el resto del bloque. */
+        if (!g_fs_inited) { dave_fs_init(&g_fs); g_fs_inited = 1;
+                            fs_seed_system(); }
+        { dave_fs_file_t *nf = dave_fs_create(&g_fs, "ntdll.dll", NULL);
+          if (nf) {
+              /* EL AREA GRANDE · un ntdll truncado pasa la comprobacion de
+               * cabecera y despues no tiene el codigo, que es peor que no
+               * tener el archivo.  Si no hay area, no se escribe NADA: el
+               * archivo queda vacio y `NtCreateSection` lo rechaza, que es
+               * una respuesta y no una trampa. */
+              if (dave_fs_want_big(&g_fs, nf))
+                  dave_fs_write(nf, 0, g_ntdll, (uint32_t)sizeof(g_ntdll));
+          } }
         printf("[dave] ntdll sintetizado · %u exportaciones (%u stubs + %u nativas)"
                " · base=0x%llx\n", g_ntinfo.n_exported, g_ntinfo.n_stubs,
                g_ntinfo.n_native, (unsigned long long)DAVE_NTDLL_BASE);

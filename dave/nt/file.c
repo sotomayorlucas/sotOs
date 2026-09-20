@@ -503,8 +503,8 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         if (c->mem.read(c->mem.user, args[2], &eof, 8) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
         if (eof & 0x8000000000000000ull) return DAVE_STATUS_INVALID_PARAMETER;
-        if (eof > DAVE_FS_MAX_BYTES) return DAVE_STATUS_DISK_FULL;
-        if (eof > f->size) memset(f->data + f->size, 0,
+        if (eof > dave_fs_cap(f)) return DAVE_STATUS_DISK_FULL;
+        if (eof > f->size) memset(dave_fs_data(f) + f->size, 0,
                                   (size_t)(eof - f->size));
         f->size = (uint32_t)eof;
         (void)iosb2(c, args[1], DAVE_STATUS_SUCCESS, 0);

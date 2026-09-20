@@ -53,6 +53,9 @@
 #define DAVE_FS_MAX_FILES   64
 #define DAVE_FS_MAX_BYTES   8192
 #define DAVE_FS_NAME_MAX    96
+/* El area grande · lo justo para el ntdll sintetizado, con holgura.  Ver
+ * `big` en la entrada. */
+#define DAVE_FS_BIG_BYTES   (256u * 1024u)
 
 typedef struct {
     int      in_use;
@@ -82,6 +85,30 @@ typedef struct {
      * sintoma no se parecia en nada a la causa: un demo de red que se colgaba
      * al arrancar. */
     uint32_t is_dir;
+    /* ── EL RESPALDO GRANDE · para los archivos que son MODULOS ───────────
+     *
+     * El almacen da `DAVE_FS_MAX_BYTES` por archivo, que alcanza de sobra
+     * para los documentos que una muestra cifra.  No alcanza para un modulo:
+     * el ntdll sintetizado mide casi 200 KiB, y daVE lo NOMBRA
+     * (`C:\windows\system32\ntdll.dll` en la entrada del LDR), asi que tiene
+     * que poder abrirlo.
+     *
+     * Guardarlo TRUNCADO seria peor que no tenerlo: un archivo cuyos primeros
+     * bytes son los del modulo de verdad pasa cualquier comprobacion de
+     * cabecera y despues no tiene el codigo.  Lo vio el oraculo — virtual.c
+     * mapea su propio ntdll, compara la primera pagina, la da por buena y
+     * salta al codigo mapeado; el fallo aparece dentro del modulo, a
+     * kilometros de la causa.
+     *
+     * UNA sola ranura grande, y esta dicho.  Un segundo archivo que la pida
+     * se queda sin ella y se comporta como cualquier otro.  El dia que haya
+     * mas modulos, esto se vuelve un arena con indice — no dos ranuras.
+     *
+     * NO SE COPIA EL ALMACEN · el puntero apunta DENTRO de la misma
+     * estructura, asi que un `dave_fs_t` copiado por valor dejaria a la
+     * entrada mirando el area del original.  El almacen es un global de la
+     * maquina y no se copia; queda dicho para que siga siendo cierto. */
+    uint8_t *big;                /* NULL = el `data` de aqui al lado */
     /* ── LOS ATRIBUTOS · no son adorno, son superficie de analisis ────────
      *
      * `FILE_ATTRIBUTE_READONLY` es lo PRIMERO que limpia un ransomware antes
@@ -106,6 +133,11 @@ typedef struct dave_fs {
      * un numero que no distingue un almacen que se las arregla de uno que se
      * quedo sin nada. */
     uint32_t       n_recycled;
+    /* El area grande · el DUEÑO la apunta con `f[i].big`, y `big_taken` dice
+     * si esta ocupada.  Un solo hecho en dos sitios seria lo de siempre, asi
+     * que `dave_fs_want_big` es la unica que los toca, y juntos. */
+    uint8_t        big[DAVE_FS_BIG_BYTES];
+    int            big_taken;    /* 0/1 · una sola ranura grande */
 } dave_fs_t;
 
 void dave_fs_init(dave_fs_t *s);
@@ -128,6 +160,18 @@ dave_fs_file_t *dave_fs_by_id(dave_fs_t *s, uint64_t obj_id);
  * su archivo esta completo. */
 uint32_t dave_fs_read(dave_fs_file_t *f, uint64_t off, void *dst, uint32_t n);
 uint32_t dave_fs_write(dave_fs_file_t *f, uint64_t off, const void *src, uint32_t n);
+
+/* Le da a `f` el area grande, si esta libre.  Devuelve 1 si la tiene.
+ * Se pide EXPLICITAMENTE: un archivo no crece a 256 KiB por accidente. */
+int dave_fs_want_big(dave_fs_t *s, dave_fs_file_t *f);
+
+/* Los bytes y la capacidad de `f` · quien los lea NO tiene que saber si el
+ * archivo es grande.  Dos formas de llegar al contenido serian dos formas de
+ * leer el archivo equivocado. */
+static inline uint8_t *dave_fs_data(dave_fs_file_t *f)
+{ return f->big ? f->big : f->data; }
+static inline uint32_t dave_fs_cap(const dave_fs_file_t *f)
+{ return f->big ? DAVE_FS_BIG_BYTES : DAVE_FS_MAX_BYTES; }
 
 int dave_fs_rename(dave_fs_t *s, dave_fs_file_t *f, const char *newname);
 void dave_fs_delete(dave_fs_t *s, dave_fs_file_t *f);

@@ -452,8 +452,34 @@ ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-225}"
 # de parametros en vez de bajar a la capa de secciones: menos TRABAJO, no
 # menos cobertura.  Es el proxy malo haciendo lo que hace — ver el comentario
 # de `ntreach`.  El dia que `virtual.c` llegue a su resumen, pasa a `ntexec`.
-ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2300}"
-ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-391}"
+# virtual.c LLEGA TRES VECES MAS LEJOS · de morir en 2145 a morir en 2627.
+#
+# Se moria en `test_syscalls`, que mapea EL PROPIO ntdll como imagen y llama a
+# `NtClose` en la copia.  Tres piezas lo trababan, y las tres eran la misma
+# clase de cosa — daVE nombraba algo que despues no podia dar:
+#
+#   · `CreateFileMappingW`/`MapViewOfFile`/`UnmapViewOfFile` eran `ds_not_impl`
+#     en el arnes.  `flProtect` de Win32 trae DOS cosas —la proteccion en el
+#     byte bajo y las `SEC_*` arriba— y NT las recibe en argumentos distintos.
+#   · No habia archivo `ntdll.dll`.  La entrada del LDR lo nombra, asi que
+#     `GetModuleFileNameW` devolvia una ruta que `CreateFileW` no encontraba.
+#     Y guardarlo TRUNCADO habria sido peor: pasa la comprobacion de cabecera
+#     y despues no tiene el codigo.  El almacen gano UNA ranura de 256 KiB.
+#   · Una vista de `SEC_IMAGE` no era ejecutable.  NT le da a cada seccion la
+#     proteccion de su `Characteristics`, asi que un `FILE_MAP_READ` sobre una
+#     imagen devuelve un `.text` que SE PUEDE LLAMAR.  daVE no dispone
+#     secciones: mapea la imagen entera RWX, y eso es una divergencia CON FILO
+#     —paginas ejecutables y escribibles sin pedirlas— contada en `n_sec_image`.
+#
+# EL TOPE SUBE DE 391 A 442 Y ES UNA MEJORA.  Es el mismo patron de siempre:
+# lo que no se ejecuta no falla.  Ahora corren `test_query_region_information`
+# y `test_query_image_information` enteras.
+#
+# Lo que sigue trabando el resumen es `kernel32.dll`: virtual.c:2609 lo abre
+# para mapearlo como imagen parcial, y daVE no tiene kernel32 — su ABI es
+# ntdll a secas.  Sembrar uno falso seria una mentira, asi que esa se queda.
+ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2600}"
+ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-442}"
 # HITO 7 · LA VISTA DE 32 BITS DEL REGISTRO · `Wow6432Node`.
 #
 # Un proceso de 32 bits que escribe en

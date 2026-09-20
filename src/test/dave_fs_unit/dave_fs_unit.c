@@ -875,6 +875,42 @@ int main(void)
               "un puntero negativo es INVALID_PARAMETER"); }
     }
 
+    grp("BIG · LA RANURA GRANDE · un modulo truncado es peor que ninguno");
+    {
+        reset(0);
+        dave_fs_file_t *a = dave_fs_create(&FS, "ntdll.dll", NULL);
+        chk(a != 0, "hay un archivo");
+        chk(dave_fs_cap(a) == DAVE_FS_MAX_BYTES,
+            "y arranca con la capacidad de siempre · no crece por accidente");
+        chk(dave_fs_want_big(&FS, a) == 1, "pide el area grande y la tiene");
+        chk(dave_fs_cap(a) == DAVE_FS_BIG_BYTES, "y ahora le entra un modulo");
+
+        /* Escribir mas alla de los 8 KiB de antes AHORA entra. */
+        static uint8_t blob[DAVE_FS_MAX_BYTES + 4096];
+        for (size_t i = 0; i < sizeof(blob); ++i) blob[i] = (uint8_t)(i * 7);
+        chk(dave_fs_write(a, 0, blob, sizeof(blob)) == sizeof(blob),
+            "entra entero · con la ranura chica se habria guardado a medias, "
+            "y un modulo a medias pasa la comprobacion de cabecera y despues "
+            "no tiene el codigo");
+        static uint8_t back[sizeof(blob)];
+        chk(dave_fs_read(a, 0, back, sizeof(back)) == sizeof(back) &&
+            memcmp(back, blob, sizeof(blob)) == 0, "y sale igual");
+
+        /* UNA SOLA · el segundo que la pide SE ENTERA. */
+        dave_fs_file_t *b2 = dave_fs_create(&FS, "otro.dll", NULL);
+        chk(b2 != 0 && dave_fs_want_big(&FS, b2) == 0,
+            "el segundo NO la consigue · y lo dice · darsela a medias en "
+            "silencio seria la peor de las dos respuestas");
+        chk(dave_fs_cap(b2) == DAVE_FS_MAX_BYTES, "y se queda con la de siempre");
+
+        /* Y VUELVE AL MORIR · si el muerto se la queda, la ranura reciclada
+         * se la lleva puesta y nadie mas puede pedirla. */
+        dave_fs_delete(&FS, a);
+        chk(dave_fs_want_big(&FS, b2) == 1,
+            "al borrarse el dueño, el area vuelve al almacen");
+        chk(dave_fs_check(&FS), "y el invariante se sostiene");
+    }
+
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }
