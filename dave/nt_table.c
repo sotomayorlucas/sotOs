@@ -217,6 +217,28 @@ static dave_nt_entry_t g_tbl[] = {
     E("NtClose",                   1, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
     E("NtDuplicateObject",         7, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
     E("NtQueryObject",             5, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
+    /* ── el resto del Object Manager que om.c nombra ──────────────────────
+     *
+     * Declararlas no es implementarlas: quedan como STUB y dicen
+     * NOT_IMPLEMENTED.  Lo que cambia es que GetProcAddress las ENCUENTRA,
+     * que es lo que hace Windows.  Por no encontrar UNA sola —
+     * NtOpenKeyedEvent— om.c saltaba a la direccion 0 y perdia todo lo que
+     * venia detras.  Es el hallazgo O9, y van ya cuatro veces.
+     *
+     * Todas son syscalls REALES del build 26100 · comprobadas. */
+    E("NtCreateDirectoryObject",   3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtOpenDirectoryObject",     3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtCreateSymbolicLinkObject",4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtOpenSymbolicLinkObject",  3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQuerySymbolicLinkObject", 3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtOpenKeyedEvent",          3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtCompareObjects",          2, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
+    E("NtAllocateReserveObject",   3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtCreateJobObject",         3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtOpenJobObject",           3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtCreateMailslotFile",      8, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
+    E("NtCreateNamedPipeFile",    14, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
+    E("NtGetNextThread",           6, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
     E("NtSetInformationObject",    4, DAVE_NT_STUB, DAVE_HOOK_HANDLES),
 
     /* ── registro · Hito 4 ────────────────────────────────────────────── */

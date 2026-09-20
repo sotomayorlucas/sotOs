@@ -1545,6 +1545,13 @@ static void orch_handle_dave(void)
                  "ORACULO · info.c · Query*Information");
     }
 
+    { const void *om = NULL; unsigned long omsz = 0; const char *omsrc = "?";
+      if (spawn_load_elf("ntdll_om.exe", &om, &omsz, &omsrc) == 0) {
+          printf("[dave] ntdll_om.exe via %s · %lu bytes\n", omsrc, omsz);
+          dave_run("ntdll_om.exe", om, omsz, 0,
+                   "ORACULO · om.c · el Object Manager");
+      } }
+
     { const void *e2 = NULL; unsigned long e2sz = 0; const char *e2src = "?";
       if (spawn_load_elf("ntdll_error.exe", &e2, &e2sz, &e2src) == 0)
           dave_run("ntdll_error.exe", e2, e2sz, 0,

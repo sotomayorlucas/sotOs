@@ -1001,7 +1001,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                 dave_info_register() + dave_file_register() +
                 dave_section_register() + dave_reg_register() +
                 dave_thread_register() + dave_except_register() +
-                dave_win_register();
+                dave_win_register() + dave_object_register();
         size_t cov[4];
         dave_nt_coverage(cov);
         printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",

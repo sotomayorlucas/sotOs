@@ -1017,3 +1017,56 @@ una técnica corriente: si la encuentra, la muestra se va. daVE contesta la verd
 —no hay ninguna— y **lo cuenta**. Que la respuesta verdadera sea la que la
 muestra quiere oír es una casualidad afortunada, no una mentira: la mentira, si
 hace falta, la pone la política.
+
+---
+
+## Decimocuarta tanda · `om.c` · el Object Manager · **3079 hallazgos**
+
+| | antes | ahora |
+|---|---|---|
+| `om.c` · syscalls | no corría | **19802** |
+| `om.c` · hallazgos | — | **3079** |
+
+Siete archivos del oráculo midiendo, y éste es el más grande de todos.
+
+### Dos cambios, y el segundo multiplicó por cuarenta
+
+**`NtOpenKeyedEvent` no estaba declarada.** Una sola. `om.c` la pide con
+`GetProcAddress`, recibe NULL, la llama igual, y salta a la dirección 0. Es el
+hallazgo **O9 por cuarta vez** en esta sesión, y la lección se repite intacta:
+*declarar no es implementar*, pero no declarar cuesta todo lo que viene detrás.
+Entraron trece nombres del Object Manager, todos syscalls reales del build,
+todos como STUB.
+
+**`NtQueryObject`** — «qué es este handle». Es la llamada con la que se
+*enumera* lo que un proceso tiene abierto, y por eso importa para el goal: un
+analista y una muestra la usan para lo mismo. Combinada con
+`SystemHandleInformation` da el mapa completo.
+
+Dos clases, y el detalle que importa en cada una:
+
+* `ObjectNameInformation` — el nombre sale del **objeto**, no del handle. Dos
+  handles al mismo objeto dan el mismo nombre, que es justo lo que esta llamada
+  sirve para descubrir. Un objeto anónimo devuelve una cadena **vacía con
+  éxito**: «no tiene nombre» es una respuesta, no un error.
+* `ObjectTypeInformation` — los nombres de tipo son los de NT (`Event`,
+  `Mutant`, `Section`…), porque un programa que compara con `"Event"` tiene que
+  ver `"Event"`.
+
+El formateador de `UNICODE_STRING`-seguida-de-texto es el mismo que usan
+`ProcessImageFileName` y `MemoryMappedFilenameInformation`. Tres usuarios, una
+implementación.
+
+### Y el arnés creció con honestidad
+
+`om.c` pedía diecinueve funciones de kernel32/user32 que el arnés no tiene
+—escritorios, estaciones de ventana, pipes con nombre— y cuatro de cadena
+ancha. Las primeras van al stub de «no implementada»: fallan, ponen
+`ERROR_CALL_NOT_IMPLEMENTED`, y la aserción sale roja **en su línea**. Las
+segundas se implementan de verdad, porque son CRT pura sobre la memoria del
+propio test y no deciden ningún resultado.
+
+`swprintf` es el caso interesante: soporta `%u` y `%s`, que es lo que `om.c`
+usa, y **cualquier otra conversión se copia tal cual** en vez de adivinarse. Una
+cadena con un `%d` literal es rara y visible; una conversión adivinada produce
+texto plausible y equivocado, que es peor.

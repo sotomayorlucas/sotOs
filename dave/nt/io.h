@@ -429,6 +429,9 @@ int dave_thread_register(void);
  * NtCurrentThread no resuelve a nada. */
 int dave_thread_register_main(dave_io_ctx_t *c, uint64_t entry, uint64_t stack);
 
+/* Registra NtQueryObject · dave/nt/object.c. */
+int dave_object_register(void);
+
 /* Registra las Nt* de ventanas · dave/nt/win.c. */
 int dave_win_register(void);
 

@@ -981,6 +981,98 @@ unsigned short *wcsstr(const unsigned short *h, const unsigned short *n)
     return 0;
 }
 
+/* ── lo que om.c y file.c piden y el arnes no tiene ─────────────────────
+ *
+ * Escritorios, estaciones de ventana, pipes con nombre, mailslots…  Todo al
+ * stub de «no implementada», que falla y pone ERROR_CALL_NOT_IMPLEMENTED: la
+ * asercion sale roja EN SU LINEA, que es un hallazgo medido.  Devolver NULL y
+ * que la corrida muera decide bastante mas — que todo lo que viene detras no
+ * se mida (hallazgo O14). */
+IMP(CloseDesktop, ds_not_impl);
+IMP(CloseWindowStation, ds_not_impl);
+IMP(CreateDesktopA, ds_not_impl);
+IMP(CreateMailslotA, ds_not_impl);
+IMP(CreateMutexW, ds_not_impl);
+IMP(CreateNamedPipeA, ds_not_impl);
+IMP(CreateSemaphoreA, ds_not_impl);
+IMP(CreateWaitableTimerA, ds_not_impl);
+IMP(CreateWindowStationA, ds_not_impl);
+IMP(GetProcessWindowStation, ds_not_impl);
+IMP(GetTempFileNameA, ds_not_impl);
+IMP(GetTempPathA, ds_not_impl);
+IMP(GetThreadDesktop, ds_not_impl);
+IMP(GetThreadId, ds_not_impl);
+IMP(GetWindowsDirectoryA, ds_not_impl);
+IMP(OpenDesktopA, ds_not_impl);
+IMP(OpenInputDesktop, ds_not_impl);
+IMP(OpenWindowStationA, ds_not_impl);
+IMP(ReadFile, ds_not_impl);
+
+/* ── cadenas anchas · CRT PURA, no respuestas del sistema ────────────────
+ *
+ * Implementarlas no decide ningun resultado: operan sobre la memoria del
+ * propio test.  Dejarlas fuera deja el archivo entero sin compilar, que si
+ * decide uno — el de no medir nada. */
+unsigned short *wcscpy(unsigned short *d, const unsigned short *s)
+{ unsigned short *r = d; while ((*d++ = *s++)) {} return r; }
+
+unsigned short *wcscat(unsigned short *d, const unsigned short *s)
+{ unsigned short *r = d; while (*d) ++d; while ((*d++ = *s++)) {} return r; }
+
+unsigned short *wcsrchr(const unsigned short *s, unsigned short c)
+{
+    const unsigned short *last = 0;
+    for (; ; ++s) { if (*s == c) last = s; if (!*s) break; }
+    return (unsigned short *)last;
+}
+
+static unsigned short ds_lower_w(unsigned short c)
+{ return (c >= 'A' && c <= 'Z') ? (unsigned short)(c + 32) : c; }
+
+int wcsnicmp(const unsigned short *a, const unsigned short *b, size_t n)
+{
+    for (; n--; ++a, ++b) {
+        unsigned short x = ds_lower_w(*a), y = ds_lower_w(*b);
+        if (x != y) return (int)x - (int)y;
+        if (!x) return 0;
+    }
+    return 0;
+}
+
+/* swprintf MINIMO · om.c solo usa %u y %s (ancho).  Cualquier otra conversion
+ * se copia TAL CUAL en vez de inventarse un formato: una cadena con un `%d`
+ * literal es rara y visible; una conversion adivinada produce texto plausible
+ * y equivocado, que es peor. */
+int swprintf(unsigned short *out, size_t cap, const unsigned short *fmt, ...)
+{
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+    size_t o = 0;
+    for (size_t i = 0; fmt[i] && o + 1 < cap; ++i) {
+        if (fmt[i] != '%') { out[o++] = fmt[i]; continue; }
+        unsigned short c = fmt[i + 1];
+        if (c == 'u' || c == 'd') {
+            unsigned v = __builtin_va_arg(ap, unsigned);
+            unsigned short tmp[12]; int n = 0;
+            if (!v) tmp[n++] = '0';
+            while (v) { tmp[n++] = (unsigned short)('0' + v % 10); v /= 10; }
+            while (n-- && o + 1 < cap) out[o++] = tmp[n];
+            ++i;
+        } else if (c == 's') {
+            const unsigned short *p = __builtin_va_arg(ap, const unsigned short *);
+            while (p && *p && o + 1 < cap) out[o++] = *p++;
+            ++i;
+        } else if (c == '%') {
+            out[o++] = '%'; ++i;
+        } else {
+            out[o++] = '%';   /* sin adivinar · ver arriba */
+        }
+    }
+    out[o] = 0;
+    __builtin_va_end(ap);
+    return (int)o;
+}
+
 #define K32(n) { #n, &__imp_##n }
 static const struct { const char *name; void **fn; } DS_K32[] = {
     K32(GetSystemInfo),

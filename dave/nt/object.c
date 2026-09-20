@@ -2,6 +2,7 @@
  * daVE · objetos NT sincronizables · el porque esta en object.h.
  */
 #include "object.h"
+#include "../nt_table.h"
 #include <string.h>
 
 void dave_objs_init(dave_nt_objstore_t *s)
@@ -272,4 +273,76 @@ int dave_objs_abandon_by_tid(dave_nt_objstore_t *s, uint64_t tid)
         n++;
     }
     return n;
+}
+
+
+/* ── NtQueryObject · «que es este handle» ─────────────────────────────────
+ *
+ * Es la llamada con la que se ENUMERA lo que un proceso tiene abierto, y por
+ * eso importa para el goal: un analista —y una muestra— la usan para lo
+ * mismo.  Combinada con SystemHandleInformation da el mapa completo.
+ *
+ * Dos clases:
+ *   1 ObjectNameInformation · una UNICODE_STRING seguida de su texto.  Un
+ *     objeto ANONIMO devuelve una cadena VACIA con exito, no un error: «no
+ *     tiene nombre» es una respuesta.
+ *   2 ObjectTypeInformation · empieza igual, con el nombre del TIPO.
+ */
+#define DAVE_OBJQ_NAME 1u
+#define DAVE_OBJQ_TYPE 2u
+
+static const char *dave_obj_type_name(dave_obj_type_t t)
+{
+    /* Los nombres son los que NT usa · un programa que compara con "Event"
+     * tiene que ver "Event".  La tabla esta aqui, en un solo sitio. */
+    switch (t) {
+    case DAVE_OBJ_FILE:      return "File";
+    case DAVE_OBJ_EVENT:     return "Event";
+    case DAVE_OBJ_MUTANT:    return "Mutant";
+    case DAVE_OBJ_SEMAPHORE: return "Semaphore";
+    case DAVE_OBJ_SECTION:   return "Section";
+    case DAVE_OBJ_KEY:       return "Key";
+    case DAVE_OBJ_PROCESS:   return "Process";
+    case DAVE_OBJ_THREAD:    return "Thread";
+    case DAVE_OBJ_TOKEN:     return "Token";
+    default:                 return "Unknown";
+    }
+}
+
+static uint32_t nt_query_object(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+
+    uint32_t cls = DAVE_ARG_U32(args[1]);
+    if (cls == DAVE_OBJQ_TYPE) {
+        return dave_nt_put_unicode_string(c, args[2], args[3], args[4],
+                                          dave_obj_type_name(e->type), 4);
+    }
+    if (cls != DAVE_OBJQ_NAME) {
+        c->n_info_unmodeled++;
+        return DAVE_STATUS_INVALID_INFO_CLASS;
+    }
+
+    /* El nombre sale del OBJETO, no del handle · dos handles al mismo objeto
+     * dan el mismo nombre, que es justo lo que esta llamada sirve para
+     * descubrir. */
+    const char *name = "";
+    if (c->objs) {
+        dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
+        if (o) name = o->name;
+    }
+    return dave_nt_put_unicode_string(c, args[2], args[3], args[4], name, 4);
+}
+
+int dave_object_register(void)
+{
+    uint16_t id = dave_nt_by_name("NtQueryObject")
+                ? dave_nt_by_name("NtQueryObject")->id : DAVE_NT_ID_NONE;
+    if (id == DAVE_NT_ID_NONE) return 0;
+    return dave_nt_register(id, nt_query_object) ? 1 : 0;
 }
