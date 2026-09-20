@@ -1021,6 +1021,97 @@ static uint32_t nt_create_mailslot(void *ctx, const uint64_t *args, uint64_t *ou
 { (void)out; return om_create_file_obj(ctx, args, DAVE_OBJ_MAILSLOT,
                                        "NtCreateMailslotFile"); }
 
+/* ── el DEPURADOR QUE NO HAY ──────────────────────────────────────────────
+ *
+ * NtSystemDebugControl(Command, InBuf, InLen, OutBuf, OutLen, RetLen)
+ *
+ * Es la puerta al depurador de KERNEL: leer memoria fisica, leer MSRs, pedir
+ * la version del kernel.  En una maquina sin depurador conectado Windows
+ * contesta STATUS_DEBUGGER_INACTIVE a todas, y eso es EXACTAMENTE lo que daVE
+ * tiene que contestar — porque es la verdad.
+ *
+ * No es un stub disfrazado.  `NtSystemDebugControl` es una SONDA: una muestra
+ * la llama para saber si esta en una maquina instrumentada, y la diferencia
+ * entre «no hay depurador» y «esta syscall no existe» le dice cosas
+ * distintas.  La segunda no ocurre en ningun Windows.
+ *
+ * Y por eso lleva gancho de deception (DAVE_HOOK_SYSINFO): una politica que
+ * quiera parecer una maquina con depurador conectado tiene aqui su punto. */
+#define DAVE_STATUS_DEBUGGER_INACTIVE 0xC0000354u
+#define DAVE_SYSDBG_MAX_CLASS 39u
+
+static uint32_t nt_system_debug_control(void *ctx, const uint64_t *args,
+                                        uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t cmd = DAVE_ARG_U32(args[0]);
+    if (cmd >= DAVE_SYSDBG_MAX_CLASS) return DAVE_STATUS_INVALID_INFO_CLASS;
+    /* La CUENTA de sondas queda · «cuantas veces pregunto si hay un
+     * depurador de kernel» es una señal por si sola. */
+    c->n_dbg_probes++;
+    return DAVE_STATUS_DEBUGGER_INACTIVE;
+}
+
+/* NtSetInformationDebugObject(Handle, Class, Buffer, Length, ReturnLength)
+ *
+ * Una sola clase util —KillProcessOnExit— y un solo bit valido.  Lo que el
+ * oraculo mide no es la clase: es el ORDEN y el LARGO.
+ *
+ *   clase invalida            → INVALID_PARAMETER
+ *   handle invalido           → INVALID_HANDLE
+ *   Length != 4               → INFO_LENGTH_MISMATCH *y* ReturnLength = 4
+ *   cualquier bit que no sea 1→ INVALID_PARAMETER
+ *   si sale bien              → ReturnLength = 0
+ *
+ * El `ReturnLength = 4` del caso de largo malo es la mitad que importa: es
+ * como el llamante averigua cuanto tiene que pasar.  Devolverlo sin escribir
+ * nada lo deja adivinando. */
+#define DAVE_DBGOBJ_KILL_ON_EXIT 1u
+#define DAVE_DEBUG_KILL_ON_CLOSE 1u
+
+static uint32_t nt_set_info_debug(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    uint32_t cls = DAVE_ARG_U32(args[1]);
+    /* La CLASE se mira antes que el handle · el oraculo pasa un handle bueno
+     * con clase 0 y espera INVALID_PARAMETER (info.c:3617), y un handle malo
+     * con la clase buena esperando INVALID_HANDLE (:3622).  Al reves, el
+     * primero daria INVALID_HANDLE sobre un handle que es correcto. */
+    if (cls != DAVE_DBGOBJ_KILL_ON_EXIT) return DAVE_STATUS_INVALID_PARAMETER;
+
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    if (e->type != DAVE_OBJ_DEBUG) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+
+    if (DAVE_ARG_U32(args[3]) != 4) {
+        if (args[4]) {
+            uint32_t four = 4;
+            if (c->mem.write(c->mem.user, args[4], &four, 4) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+        }
+        return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    }
+    uint32_t flag = 0;
+    if (!args[2]) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.read(c->mem.user, args[2], &flag, 4) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (flag & ~DAVE_DEBUG_KILL_ON_CLOSE) return DAVE_STATUS_INVALID_PARAMETER;
+
+    dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
+    if (o) o->signaled = (int)(flag & DAVE_DEBUG_KILL_ON_CLOSE);
+    if (args[4]) {
+        uint32_t z = 0;
+        if (c->mem.write(c->mem.user, args[4], &z, 4) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
 int dave_om_register(void)
 {
     int n = 0;
@@ -1030,6 +1121,8 @@ int dave_om_register(void)
         { "NtQueryDirectoryObject",     nt_query_directory  },
         { "NtMakePermanentObject",      nt_make_permanent   },
         { "NtAllocateReserveObject",    nt_alloc_reserve    },
+        { "NtSystemDebugControl",       nt_system_debug_control },
+        { "NtSetInformationDebugObject", nt_set_info_debug  },
         { "NtCreateNamedPipeFile",      nt_create_pipe      },
         { "NtCreateMailslotFile",       nt_create_mailslot  },
         { "NtMakeTemporaryObject",      nt_make_temporary   },

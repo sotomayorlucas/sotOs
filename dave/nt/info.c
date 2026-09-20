@@ -41,6 +41,7 @@
 #define DAVE_ProcessExecuteFlags      34
 /* um/winternl.h:391 */
 #define DAVE_SystemBasicInformation    0
+#define DAVE_SystemPerformanceInformation 2
 #define DAVE_SystemTimeOfDayInformation 3
 #define DAVE_SystemHandleInformation   16
 #define DAVE_SystemFileCacheInformation 21
@@ -225,6 +226,19 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
         return put_out(c, args[1], args[2], sbi, sizeof(sbi), args[3]);
     }
     case DAVE_SystemTimeOfDayInformation: {
+        /* SE ACEPTA UN PREFIJO, Y SOLO EN CIERTOS CORTES.
+         *
+         * Esta clase no es de largo fijo ni de largo libre: NT devuelve
+         * EXITO con 0, 24, 32 o 48 bytes —los limites naturales de sus
+         * campos— y INFO_LENGTH_MISMATCH con cualquier otro (info.c:479-497
+         * lo mide con 0, 24, 32, 49 y 48).  Escribe SOLO lo que se pidio: con
+         * 24 el `uCurrentTimeZoneId` del llamante queda intacto, y el oraculo
+         * lo comprueba dejandolo en 0xdeadbeef.
+         *
+         * Tratarla como fija —que es lo que daVE hacia— rechaza los tres
+         * prefijos validos; tratarla como libre acepta el 49 y escribe de
+         * mas.  Las dos son un largo con un solo significado donde hacen
+         * falta dos: cuanto cabe, y donde se puede cortar. */
         uint8_t tod[48];
         memset(tod, 0, sizeof(tod));
         /* BootTime y CurrentTime, en unidades de 100 ns · un uptime ridiculo
@@ -233,7 +247,41 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
         uint64_t now  = boot + (uint64_t)c->uptime_100ns;
         memcpy(tod + 0, &boot, 8);
         memcpy(tod + 8, &now, 8);
-        return put_out(c, args[1], args[2], tod, sizeof(tod), args[3]);
+        /* TimeZoneBias queda en 0 (UTC) y TimeZoneId tambien · es la VERDAD
+         * de esta caja.  Una zona horaria inventada es otro tell. */
+        uint32_t want = DAVE_ARG_U32(args[2]);
+        if (want != 0 && want != 24 && want != 32 && want != 48) {
+            if (args[3]) { uint64_t z = 0;
+                           c->mem.write(c->mem.user, args[3], &z, RETLEN_W); }
+            return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        }
+        if (want && c->mem.write(c->mem.user, args[1], tod, want) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        if (args[3]) {
+            uint64_t r = want;
+            if (c->mem.write(c->mem.user, args[3], &r, RETLEN_W) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+        }
+        return DAVE_STATUS_SUCCESS;
+    }
+    case DAVE_SystemPerformanceInformation: {
+        /* SYSTEM_PERFORMANCE_INFORMATION · 312 bytes en x64 (winternl.h:2790,
+         * contados campo a campo con su alineacion).
+         *
+         * Son CONTADORES: paginas escritas, faltas de pagina, cambios de
+         * contexto, llamadas al sistema.  daVE no los lleva y contesta CEROS
+         * — que es la verdad de esta caja y no un relleno.  Una maquina con
+         * cero cambios de contexto es un tell enorme, y por eso el sitio
+         * donde ese numero se convierte en otro es el hook de deception y no
+         * esta funcion: inventarlo aqui pondria la mentira fuera de la
+         * politica.
+         *
+         * Acepta un buffer MAS GRANDE (el oraculo prueba size+2) y devuelve
+         * siempre 312 · o sea que no es «fija» en el sentido de exigir el
+         * largo exacto. */
+        uint8_t spi[312];
+        memset(spi, 0, sizeof(spi));
+        return put_out_ex(c, args[1], args[2], spi, sizeof(spi), args[3], 0);
     }
     case DAVE_SystemFileCacheInformation: {
         /* SYSTEM_CACHE_INFORMATION · winternl.h:2870 · 64 bytes en x64.

@@ -358,7 +358,7 @@ ntcheck error   "${DAVE_NTDLL_MAX_ERROR:-0}"
 ntexec  error   "${DAVE_NTDLL_EXEC_ERROR:-1440}"
 ntcheck large_int "${DAVE_NTDLL_MAX_LI:-38}"
 ntexec  large_int "${DAVE_NTDLL_EXEC_LI:-650}"
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-494}"
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-401}"
 ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \

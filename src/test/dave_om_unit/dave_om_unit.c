@@ -153,7 +153,7 @@ int main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("dave_om_unit\n");
     reset();
-    chk(dave_om_register() == 21, "se registran las 21 Nt* del espacio de nombres");
+    chk(dave_om_register() == 23, "se registran las 23 Nt* del espacio de nombres");
 
     grp("1 · el namespace EXISTE antes de que corra nada");
     {

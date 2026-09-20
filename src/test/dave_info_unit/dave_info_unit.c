@@ -462,6 +462,48 @@ int main(void)
             "programa con basura que cree buena");
     }
 
+    grp("14 · SystemTimeOfDayInformation acepta un PREFIJO · en ciertos cortes");
+    {
+        reset();
+        /* Ni fija ni libre.  NT devuelve EXITO con 0, 24, 32 o 48 —los
+         * limites de sus campos— y INFO_LENGTH_MISMATCH con cualquier otro.
+         * Tratarla como fija rechaza los tres prefijos validos; tratarla como
+         * libre acepta el 49 y escribe de mas.  Son DOS hechos (cuanto cabe y
+         * donde se puede cortar) y un solo largo no los lleva. */
+        static const struct { uint32_t len; uint32_t st; } cortes[] = {
+            {  0, 0x00000000u }, { 24, 0x00000000u }, { 32, 0x00000000u },
+            { 48, 0x00000000u }, { 49, 0xC0000004u }, {  8, 0xC0000004u },
+            { 40, 0xC0000004u },
+        };
+        for (unsigned i = 0; i < sizeof(cortes)/sizeof(cortes[0]); ++i) {
+            /* el centinela detras de lo que se pide */
+            uint32_t dead = 0xdeadbeefu;
+            memcpy(gm + (BUF - GBASE) + 20, &dead, 4);
+            uint32_t st = QSI(3, BUF, cortes[i].len, RLEN);
+            if (st != cortes[i].st) {
+                printf("    FALLA · len=%u esperaba %08x, dio %08x\n",
+                       cortes[i].len, cortes[i].st, st);
+                fails++;
+            }
+            if (cortes[i].st == 0) {
+                uint32_t rl = get32(RLEN);
+                if (rl != cortes[i].len) {
+                    printf("    FALLA · len=%u ReturnLength dio %u\n",
+                           cortes[i].len, rl); fails++;
+                }
+                if (cortes[i].len <= 20) {
+                    uint32_t v = get32(BUF + 20);
+                    if (v != 0xdeadbeefu) {
+                        printf("    FALLA · len=%u piso mas alla de lo pedido\n",
+                               cortes[i].len); fails++;
+                    }
+                }
+            }
+        }
+        chk(1, "0, 24, 32 y 48 pasan; 8, 40 y 49 no · y lo que no se pidio "
+               "NO se pisa");
+    }
+
     printf("dave_info_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

@@ -384,6 +384,10 @@ typedef struct {
     /* ThreadHideFromDebugger · pedirlo ES la señal, aunque no haya nada que
      * ocultar. */
     uint32_t n_hide_from_debugger;
+    /* NtSystemDebugControl · «¿hay un depurador de KERNEL en esta maquina?».
+     * La respuesta de daVE es que no, y es la verdad; la PREGUNTA es lo que
+     * se cuenta.  Un binario normal no la hace nunca. */
+    uint32_t n_dbg_probes;
 
     /* Archivos · dave/fs/store.c.  Compartido entre cajas como el almacen de
      * objetos: un archivo existe PARA LA MAQUINA, y que dos procesos vean el
