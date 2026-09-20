@@ -1362,10 +1362,79 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
             uintptr_t pv = chosen_vaddr + i * 4096;
             seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
             if (!frame) {
-                /* Overlay must stay within the already-reserved span. */
-                printf("[mmap] file-backed overlay · gap page at 0x%lx · -ENOMEM\n",
-                       (unsigned long)pv);
-                return -(int64_t)LX_ENOMEM;
+                /* UNA PAGINA SIN MARCO EN EL MEDIO NO ES UN ERROR · ES UNA
+                 * PAGINA QUE HAY QUE TRAER.
+                 *
+                 * `overlay` se decide mirando LA PRIMERA pagina del rango, y
+                 * despues este bucle exigia que TODAS tuvieran marco.  Pero
+                 * `ld.so` mapea asi: reserva el span entero de la biblioteca y
+                 * despues pone cada segmento con MAP_FIXED encima — asi que un
+                 * segmento cae rutinariamente mitad sobre paginas ya
+                 * respaldadas y mitad sobre reservadas.  Ahi esto devolvia
+                 * -ENOMEM y `ld.so` contestaba:
+                 *
+                 *   rpm: error while loading shared libraries: libacl.so.1:
+                 *        failed to map segment from shared object
+                 *
+                 * Lo mismo con `tar` y con el `grep` de Leap.  Tres binarios
+                 * REALES de tres distros muertos por la misma linea, y ninguno
+                 * de nuestros propios binarios la tocaba nunca: los nuestros
+                 * son pocos y chicos, y sus segmentos caen alineados.
+                 *
+                 * Se reserva la pagina y se sigue, que es lo que hace la rama
+                 * perezosa de aca abajo para el mismo caso. */
+                /* LA RESERVA SE BUSCA POR PAGINA, NO POR RANGO.
+                 *
+                 * `lazy_hit` exige que el rango ENTERO este dentro de una
+                 * region perezosa; un segmento que la desborda por una pagina
+                 * —lo normal cuando memsz > filesz, o sea cualquier .bss— no
+                 * calza y quedaba sin reserva.  Y sin reserva, seL4 contesta
+                 * «reservation is required» y la caja se queda colgada. */
+                reservation_t pres = { NULL };
+                for (int k = 0; k < LUCAS_MAX_LAZY_REGIONS; ++k) {
+                    lucas_lazy_region_t *r = &st->lazy_regions[k];
+                    if (r->in_use && pv >= r->vstart && pv < r->vend) { pres = r->res; break; }
+                }
+                if (pres.res == NULL && lazy_hit) pres = lazy_hit->res;
+                if (pres.res != NULL) {
+                    int e = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
+                                                      (void *)pv, 1, 12, pres);
+                    if (e == 0) frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+                }
+                if (!frame) {
+                    /* LA PAGINA ESTA UNA MAS ALLA DEL FINAL · ES EL .bss.
+                     *
+                     * `ld.so` mapea la biblioteca entera de forma perezosa
+                     * (del tamaño del ARCHIVO) y despues pone cada segmento con
+                     * MAP_FIXED encima.  El ultimo segmento tiene memsz > filesz
+                     * —eso es el .bss, que toda biblioteca tiene— asi que
+                     * desborda la region perezosa por una pagina.  Esa pagina no
+                     * esta en ninguna reserva porque esta PASADO el final, y por
+                     * eso se puede reservar de cero.
+                     *
+                     * Va por vspace_reserve_range_at y no por un marco crudo a
+                     * proposito: el bucle de siembra de mas abajo busca el marco
+                     * con `vspace_get_cap`, o sea por la contabilidad del
+                     * vspace.  Un marco mapeado a mano funciona y es invisible
+                     * ahi — el mapeo sale bien y la siembra falla, que fue
+                     * exactamente lo que paso al intentarlo. */
+                    reservation_t gres = vspace_reserve_range_at(
+                        &st->client_vspace_abs, (void *)pv, 4096, rights, 1);
+                    if (gres.res != NULL &&
+                        vspace_new_pages_at_vaddr(&st->client_vspace_abs,
+                                                  (void *)pv, 1, 12, gres) == 0) {
+                        frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+                    }
+                }
+                if (!frame) {
+                    /* Sin reserva que la contenga no se puede traer · eso SI es
+                     * un error, y se dice con el dato que hace falta para
+                     * entenderlo (cual pagina, de que rango). */
+                    printf("[mmap] file-backed overlay · pagina sin marco ni reserva "
+                           "en 0x%lx (rango 0x%lx+%zu pags) · -ENOMEM\n",
+                           (unsigned long)pv, (unsigned long)chosen_vaddr, pages);
+                    return -(int64_t)LX_ENOMEM;
+                }
             }
             lucas_doom_watch_frame(frame, pv, "mmap-overlay");
             int merr = seL4_X86_Page_Map(frame, st->client_vspace, (seL4_Word)pv,
@@ -1421,6 +1490,25 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
         /* #3 · own this reservation+frames: a later seed-read error frees them. */
         fresh_res      = res;
         fresh_reserved = true;
+
+        /* SE ANOTA LA RESERVA · si no, nadie la puede encontrar despues.
+         *
+         * Solo se registraban las regiones PEREZOSAS.  Una reserva hecha aqui
+         * quedaba sin anotar, asi que cuando `ld.so` ponia el segmento
+         * siguiente encima —el caso normal: los segmentos de una biblioteca se
+         * solapan pagina a pagina— el camino de solape encontraba una pagina
+         * sin marco, no hallaba reserva que la contuviera, y no podia ni
+         * crearle una (ya estaba reservada, por ESTA, que no figuraba en
+         * ningun lado).  El sintoma era:
+         *
+         *   rpm: error while loading shared libraries: libacl.so.1:
+         *        failed to map segment from shared object
+         *
+         * Se anota con mount/handle en NULL: no hay contenido que traer por
+         * demanda —las paginas ya estan respaldadas— y el manejador de fallos
+         * sale temprano al ver que la pagina ya tiene marco. */
+        lucas_lazy_register(st, chosen_vaddr, chosen_vaddr + pages * 4096,
+                            0, 0, rights, res, NULL, NULL);
     }
 
     /* Seed each frame with file content via the VFS op_read.  Use the
@@ -1560,6 +1648,14 @@ seed_fail:
      * would otherwise leak one-per-call — then the reservation node is freed,
      * mirroring the alloc-error cleanup above. */
     if (fresh_reserved) {
+        /* y se DESANOTA · una entrada que apunta a una reserva ya liberada es
+         * peor que ninguna: el proximo solape la encontraria y pediria paginas
+         * contra memoria que ya no es suya. */
+        for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
+            lucas_lazy_region_t *r = &st->lazy_regions[i];
+            if (r->in_use && r->vstart == chosen_vaddr && r->mount == NULL)
+                { r->in_use = false; break; }
+        }
         vspace_unmap_pages(&st->client_vspace_abs, (void *)chosen_vaddr, pages,
                            seL4_PageBits, st->vka);
         vspace_free_reservation(&st->client_vspace_abs, fresh_res);

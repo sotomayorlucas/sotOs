@@ -400,7 +400,6 @@ add_custom_target(sotfs-img ALL
     # Compat-host · glibc-dynamic's libc.so.6 into the Debian multiarch dir
     # /usr/lib/x86_64-linux-gnu (the cp -a brings the x86_64-linux-gnu/ subdir).
     # ld-linux probes /lib/x86_64-linux-gnu/libc.so.6 → /usr/lib via the alias.
-    COMMAND bash -c "test -d '${SOTFS_GLIBCDYN_DIR}/lib' && cp -a '${SOTFS_GLIBCDYN_DIR}/lib/.' '${SOTFS_SYSROOT_LIB}/' || echo '[glibcdyn] lib fixture absent'"
     # EL CARGADOR TIENE QUE SER UN ARCHIVO, no solo una entrada del binstore.
     # `ld-linux-x86-64.so.2` se inyectaba desde el binstore al cargar un ELF
     # dinamico, asi que funcionaba — pero NO EXISTIA en el arbol: un
@@ -421,6 +420,21 @@ add_custom_target(sotfs-img ALL
     # ld-linux resolves them by soname for dpkg/dpkg-deb/tar/xz/zstd; libc.so.6 +
     # libselinux/libacl/libpcre2 already staged by the glibcdyn/tui fixtures above.
     COMMAND bash -c "test -d '${SOTFS_DPKG_FIXTURE_DIR}/usr/lib' && cp -a '${SOTFS_DPKG_FIXTURE_DIR}/usr/lib/.' '${SOTFS_SYSROOT_LIB}/' || echo '[dpkg] lib fixture absent'"
+    # ── LAS BIBLIOTECAS DE LAS PERSONAS VAN ULTIMAS ─────────────────────────
+    #
+    # Hay SIETE `libcrypto.so.3` en el arbol (curl, apt, gnu, hello-ssl, …) y
+    # todas se copian al mismo sysroot: la ultima gana.  Esta copia estaba
+    # ANTES que las otras, asi que el libcrypto que el importador trajo de
+    # Fedora —con manifiesto, version y sha256— quedaba pisado por uno viejo
+    # sin procedencia.  El sintoma fue concreto:
+    #
+    #   rpm: symbol lookup error: librpm_sequoia.so.1:
+    #        undefined symbol: EVP_idea_cfb64, version OPENSSL_3.0.0
+    #
+    # (Debian compila OpenSSL sin IDEA; Fedora con.)  Lo que el importador
+    # puso, con procedencia, tiene que ganarle a un fixture anonimo — si no, la
+    # trazabilidad dice una cosa y la caja corre otra.
+    COMMAND bash -c "test -d '${SOTFS_GLIBCDYN_DIR}/lib' && cp -a '${SOTFS_GLIBCDYN_DIR}/lib/.' '${SOTFS_SYSROOT_LIB}/' || echo '[glibcdyn] lib fixture absent'"
     # apt arc P0 · the apt toolchain's glibc lib closure into the GLIBC MULTIARCH
     # subdir /usr/lib/x86_64-linux-gnu — NOT the flat /usr/lib root.  This is the key
     # coexistence seam: glibc ld-linux's default search includes .../x86_64-linux-gnu
@@ -435,7 +449,13 @@ add_custom_target(sotfs-img ALL
     # subdir.  The rest (libz/libbz2/liblzma/liblz4/libzstd/libxxhash/libm/libc) are
     # already there as glibc via the dpkg fixture, so we don't re-copy them.
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SOTFS_SYSROOT_LIB}/x86_64-linux-gnu"
-    COMMAND bash -c "for so in libapt-pkg.so.7.0 libapt-private.so.0.0 libstdc++.so.6 libgcrypt.so.20 libgpg-error.so.0 libseccomp.so.2 libsystemd.so.0 libudev.so.1 libcrypto.so.3 libssl.so.3 libgcc_s.so.1; do test -f '${SOTFS_APT_DIR}/lib/'\$so && cp -a '${SOTFS_APT_DIR}/lib/'\$so '${SOTFS_SYSROOT_LIB}/x86_64-linux-gnu/'\$so; done || echo '[apt] lib fixture absent'"
+    # `libcrypto`, `libssl`, `libsystemd` y `libgcc_s` SALEN de esta lista · los
+    # pone el importador de personas, con procedencia, y esta copia corre
+    # DESPUES y los pisaba.  El libcrypto de apt es una build de Debian sin
+    # IDEA; el `librpm_sequoia` de Fedora pide `EVP_idea_cfb64` y moria con
+    # «undefined symbol».  Siete copias de libcrypto.so.3 conviven en el arbol
+    # y la ultima en copiarse gana: la que tiene manifiesto tiene que ser esa.
+    COMMAND bash -c "for so in libapt-pkg.so.7.0 libapt-private.so.0.0 libstdc++.so.6 libgcrypt.so.20 libgpg-error.so.0 libseccomp.so.2 libudev.so.1; do test -f '${SOTFS_APT_DIR}/lib/'\$so && cp -a '${SOTFS_APT_DIR}/lib/'\$so '${SOTFS_SYSROOT_LIB}/x86_64-linux-gnu/'\$so; done || echo '[apt] lib fixture absent'"
     # apt arc P0 · the transport methods → /usr/lib/apt/methods/{http,gpgv,store,copy}
     # (apt-get execs them as <libexec>/apt/methods/<scheme>).
     COMMAND bash -c "test -d '${SOTFS_APT_DIR}/methods' && mkdir -p '${SOTFS_SYSROOT_LIB}/apt/methods' && cp -a '${SOTFS_APT_DIR}/methods/.' '${SOTFS_SYSROOT_LIB}/apt/methods/' || echo '[apt] methods fixture absent'"

@@ -10,15 +10,32 @@
 #
 image	quay.io/fedora/fedora:42
 digest	quay.io/fedora/fedora@sha256:63773f454664cd77e239f8e0b13ae7f18effe9e3d6612a325b5646eb3bda11f1
-imported	2026-09-20T19:12:39Z
+imported	2026-09-20T19:37:50Z
 #
 # fixture                                            paquete                version                    verif   sha256
+src/test/sotOs-glibc-dyn/bin/fedora-rpm              rpm                    4.20.1-1.fc42.x86_64       OK      df27a99842f467f5957039d8859a298308f9c060ae0ee0ffd3b9f348fad03481
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libacl.so.1 libacl                 2.3.2-3.fc42.x86_64        OK      fb851001c603a08a0a408d9c3ec0c5e4e281e85ef8368cf59e8fa02f42409bd3
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libattr.so.1 libattr                2.5.2-5.fc42.x86_64        OK      7faf83699d5ec3cb2168acae72fb8cdff7f64e83501292ce8cb480b1111e7b25
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libbz2.so.1 bzip2-libs             1.0.8-20.fc42.x86_64       OK      e29e26c2d8f393188cb4234f90a1bc94a54d65c017b7210f7f1d2b8e24718963
+#shared src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libc.so.6 de:debian              (sysroot unico · fedora corre con la de debian)
+#shared src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcap.so.2 de:debian              (sysroot unico · fedora corre con la de debian)
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcrypto.so.3 openssl-libs           3.2.6-4.fc42.x86_64        OK      43a89239e5626e45442e39f23f68f15e49f285cad889f22de5df06f7b512d019
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libgcc_s.so.1 libgcc                 15.2.1-7.fc42.x86_64       OK      882045dc8c546aca7a1034bceeab6af878b13a1ae49ca1f6c1479007f79f7d24
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/liblua-5.4.so lua-libs               5.4.8-4.fc42.x86_64        OK      c799d0f7661b11ab5fdea6a373904e4888aeae075fec982f507adb82e81f52b5
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/liblzma.so.5 xz-libs                5.8.1-4.fc42.x86_64        OK      86be0646086bf9e9f6b74b698340a3cc9bad9693bf5800fa3c87c8c275371b58
+#shared src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libm.so.6 de:debian              (sysroot unico · fedora corre con la de debian)
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libpopt.so.0 popt                   1.19-8.fc42.x86_64         OK      2f7bce679390994c767b20eeb455bca571dd735e726339d98905d7bd5b30ce4f
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/librpm.so.10 rpm-libs               4.20.1-1.fc42.x86_64       OK      f6888dc986f1b3010fcca406dad1eeed16db81e8cc9532bf4ab25e548217a698
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/librpm_sequoia.so.1 rpm-sequoia            1.10.2-2.fc42.x86_64       OK      7a69c81e8baa9533aa76f4bd4ead22c02835ef393f85412d076f3a1fa6a01e8e
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/librpmio.so.10 rpm-libs               4.20.1-1.fc42.x86_64       OK      d4e1ffbd2a19ae3b7ca8d6e4080ca8b61ab5f5ef9a16fca245bb5529cfae33ee
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libsqlite3.so.0 sqlite-libs            3.47.2-5.fc42.x86_64       OK      07666425efc0a654fa5e58f04e2a3172e2f746b03aef5d2f8ddc286be6f9d967
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libssl.so.3 openssl-libs           3.2.6-4.fc42.x86_64        OK      c60af903f922242fa8daad7078afd8242418c682a19819ec0e281af5022b555c
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libz.so.1 zlib-ng-compat         2.2.5-2.fc42.x86_64        OK      968574d67c54b1bbca160d5c6ff679d55ad28ba87680803b61b89e136bd472d3
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libzstd.so.1 libzstd                1.5.7-1.fc42.x86_64        OK      30e55db2580cbee5815fd0ac52d15f9863ad8dd83cff54f7d12cb46a3ece9573
 src/test/sotOs-glibc-dyn/bin/fedora-ls               coreutils              9.6-8.fc42.x86_64          OK      1591768beaa826cc2c3ed9bc369a247af189b942df464162a7dd65f402c599af
 src/test/sotOs-glibc-dyn/bin/fedora-cat              coreutils              9.6-8.fc42.x86_64          OK      8bb9f355ebf07474f6f56bd4b4f990aced07459ee1957530594e6cb8076b1185
 src/test/sotOs-glibc-dyn/bin/fedora-uname            coreutils              9.6-8.fc42.x86_64          OK      d058e7dd57366b9ee9c7133636e72699db84b6441cb514b9c17f714e81f7e515
 src/test/sotOs-glibc-dyn/bin/fedora-id               coreutils              9.6-8.fc42.x86_64          OK      a788328675b3945bf285a708f322993704cb4878e932dd70fec8d0fc5e367796
 src/test/sotOs-glibc-dyn/bin/fedora-grep             grep                   3.11-10.fc42.x86_64        OK      f4f88dec943f1fa43e8deb6ebf9ecff4ba886653530fa0787077c2b1ea708acc
-#shared src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libc.so.6 de:debian              (sysroot unico · fedora corre con la de debian)
-#shared src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcap.so.2 de:debian              (sysroot unico · fedora corre con la de debian)
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libpcre2-8.so.0 pcre2                  10.46-1.fc42.x86_64        OK      b217d0fe5b2d033d6a136c3192c063b895b49443cc97a13ff6dc1afef2e2c168
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libselinux.so.1 libselinux             3.8-3.fc42.x86_64          OK      b7af54fa876aaa9c7f6466504edbcb93b25941c8c729fea58f780945bc78222d

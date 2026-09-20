@@ -63,29 +63,64 @@ for _ in $(seq 1 90); do (exec 4<>/dev/tcp/127.0.0.1/$PORT) 2>/dev/null && { exe
 # distro pidiendo superficie de kernel.
 bateria() {
 cat <<'B'
+rpm --version
+rpm -qa
+rpm -q bash glibc
+dpkg -l
+dpkg --version
+tar --version
+tar -cf /tmp/t.tar /etc/passwd
+tar -tf /tmp/t.tar
 id
 ps
 ps aux
 ps -eo pid,ppid,comm
+ps -eo pid,ppid,etimes,stat,comm
 uptime
 free -m
 df -h
 ls -la /usr/bin
+ls -laR /etc
 grep -r root /etc/passwd
-find /etc -maxdepth 1 -type f
+grep -c . /proc/meminfo
+find /etc -maxdepth 2
+find / -maxdepth 2 -name '*.conf'
 cat /proc/self/status
 cat /proc/self/maps
+cat /proc/self/cmdline
+cat /proc/1/stat
 cat /proc/meminfo
+cat /proc/cpuinfo
+cat /proc/mounts
 stat /etc/passwd
+stat -f /
 du -sh /etc
-sort /etc/passwd
+sort -r /etc/passwd
 wc -l /etc/passwd
 readlink -f /proc/self/exe
 sleep 1
 date -u
 env
+apt-cache policy
+gzip -c /etc/passwd | wc -c
+sed -n '1,2p' /etc/passwd
+awk -F: '{print $1}' /etc/passwd
+head -2 /etc/passwd | tail -1
+cut -d: -f1 /etc/passwd
+tr a-z A-Z < /etc/hostname
+xargs -a /etc/hostname echo
+sh -c 'echo SUBSHELL; for i in 1 2 3; do echo $i; done'
+echo '#!/bin/sh' > /tmp/s.sh; echo 'echo SCRIPT_RAN' >> /tmp/s.sh; chmod +x /tmp/s.sh; /tmp/s.sh
+ln -sf /etc/passwd /tmp/lnk; readlink /tmp/lnk; cat /tmp/lnk | head -1
+cp /etc/passwd /tmp/pw; diff /etc/passwd /tmp/pw && echo DIFF_OK
+kill -0 1 && echo KILL0_OK
+ulimit -a
+getent passwd root
+hostname -f
+uname -srm
 B
 }
+
 
 for P in "${PERSONAS[@]}"; do
     echo "[cov] persona $P…"
@@ -104,9 +139,9 @@ for P in "${PERSONAS[@]}"; do
     eval "OFF_BEGIN_${P//-/_}=$(wc -c < "$SLOG")"
     {
       sleep 3
-      while IFS= read -r c; do printf '%s 2>&1 | head -6\n' "$c"; sleep 3; done < <(bateria)
+      while IFS= read -r c; do printf '%s 2>&1 | head -6\n' "$c"; sleep 2; done < <(bateria)
       printf 'exit\n'; sleep 3
-    } | timeout 300 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
+    } | timeout 480 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
         ssh -tt -p "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
             -o PreferredAuthentications=password -o PubkeyAuthentication=no \
             -o NumberOfPasswordPrompts=3 root@127.0.0.1 > "/tmp/sotos-cov-$P.log" 2>&1

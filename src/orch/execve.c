@@ -299,6 +299,11 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
                  * corriendo la caja a mano.  `df` sale de GNU coreutils y los
                  * otros tres de procps, extraidos de debian:13-slim. */
                 "df","free","ps","uptime",
+                /* los gestores de paquetes · cuando el binario real de esa
+                 * persona existe, se resuelve por `<os_id>-<nombre>` igual que
+                 * cualquier otro.  Sin esto, `rpm` no encontraba `fedora-rpm`
+                 * y caia a la fachada aunque el binario estuviera empaquetado. */
+                "rpm","rpm2cpio","dnf","dnf5","zypper","dpkg","apt","apt-get",
                 /* BASH · el shell en el que la sesion YA ESTA.
                  *
                  * `bash --version` contestaba `bash: command not found` en la
@@ -1274,6 +1279,27 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
              * gestor escrita aqui.  `rpm` pertenece a Fedora Y a openSUSE, y
              * `zypper` solo a la segunda: enumerarlos a mano acierta hoy y
              * falla con la proxima distro. */
+            /* EL BINARIO REAL GANA SIEMPRE.
+             *
+             * El kernel es la fachada; el userland NO.  Si el binario de esa
+             * persona esta en el binstore —`fedora-rpm`, traido del repo
+             * oficial con procedencia— corre ESE, y la fachada no se usa.  Una
+             * fachada contesta bien las cuatro formas que alguien anticipo y
+             * mal la quinta, y no sabemos cual va a escribir el atacante.
+             *
+             * La fachada queda SOLO para el gestor que todavia no se pudo
+             * traer (dnf5 son 40 MiB de cierre, zypper otro tanto), y eso esta
+             * escrito donde se decide, no escondido. */
+            char realname[64];
+            if (which >= 0 && execve_caller_persona(st, &pcf) && pcf.os_id[0]) {
+                uint64_t rboff = 0;
+                snprintf(realname, sizeof realname, "%s-%s", pcf.os_id, base);
+                if (binstore_lookup(realname, &rboff) > 0) {
+                    printf("[execve] pid=%d · '%s' → binario REAL '%s' (sin fachada)\n",
+                           st->synthetic_pid, base, realname);
+                    which = -1;      /* cae al camino normal del binstore */
+                }
+            }
             if (which >= 0 && execve_caller_persona(st, &pcf) &&
                 lucas_persona_pkg_owns(&pcf, base)) {
                 extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
