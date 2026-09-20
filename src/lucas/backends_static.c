@@ -913,6 +913,199 @@ static const static_entry_t debian_entries[] = {
 };
 #define DEBIAN_ENTRIES_COUNT (sizeof(debian_entries) / sizeof(debian_entries[0]))
 
+/* ===========================================================================
+ * FEDORA 42 «Adams» · Server Edition (LUCAS_PROFILE_FEDORA)
+ *
+ * La tercera familia: rpm/dnf sobre glibc, que es lo que cubre el mundo RHEL —
+ * Fedora, CentOS Stream, Rocky, Alma, RHEL.  Entre esta, Debian (apt/glibc) y
+ * Alpine (apk/musl) quedan cubiertos los tres gestores de paquetes y las dos
+ * libc con las que se construye practicamente todo Linux.
+ *
+ * TODO EL CONTENIDO SALE DE UNA FEDORA DE VERDAD · `quay.io/fedora/fedora:42`,
+ * y el `os-release` del rpm oficial `fedora-release-identity-server`.  Ni una
+ * cadena esta escrita a ojo, y eso importa mas aqui que en ningun lado: el
+ * mundo RHEL tiene cuatro archivos que dicen la version (`redhat-release`,
+ * `fedora-release`, `system-release`, `os-release`) y los cuatro tienen que
+ * decir lo mismo con formatos distintos.  Es justo el tipo de cosa que se
+ * escribe mal a mano.
+ *
+ * VARIANTE SERVER Y NO CONTAINER · el `os-release` de la imagen de contenedor
+ * dice `VARIANT_ID=container`, y eso se contradice con un box que dice tener
+ * systemd, `/sbin/init` como pid 1 y dias de uptime.  Se uso el del rpm de la
+ * edicion Server, que es el que lleva una maquina real.
+ *
+ * El kernel NO esta aqui · sale de la persona (ver distro_identity.h), extraido
+ * del `vmlinuz` del rpm oficial.
+ * ========================================================================= */
+static const char fedora_os_release[] =
+    "NAME=\"Fedora Linux\"\n"
+    "VERSION=\"42 (Server Edition)\"\n"
+    "RELEASE_TYPE=stable\n"
+    "ID=fedora\n"
+    "VERSION_ID=42\n"
+    "VERSION_CODENAME=\"\"\n"
+    "PLATFORM_ID=\"platform:f42\"\n"
+    "PRETTY_NAME=\"Fedora Linux 42 (Server Edition)\"\n"
+    "ANSI_COLOR=\"0;38;2;60;110;180\"\n"
+    "LOGO=fedora-logo-icon\n"
+    "CPE_NAME=\"cpe:/o:fedoraproject:fedora:42\"\n"
+    "HOME_URL=\"https://fedoraproject.org/\"\n"
+    "DOCUMENTATION_URL=\"https://docs.fedoraproject.org/en-US/fedora/f42/\"\n"
+    "SUPPORT_URL=\"https://ask.fedoraproject.org/\"\n"
+    "BUG_REPORT_URL=\"https://bugzilla.redhat.com/\"\n"
+    "REDHAT_BUGZILLA_PRODUCT=\"Fedora\"\n"
+    "REDHAT_BUGZILLA_PRODUCT_VERSION=42\n"
+    "REDHAT_SUPPORT_PRODUCT=\"Fedora\"\n"
+    "REDHAT_SUPPORT_PRODUCT_VERSION=42\n"
+    "SUPPORT_END=2026-05-27\n"
+    "VARIANT=\"Server Edition\"\n"
+    "VARIANT_ID=server\n";
+
+/* Los OTROS tres archivos de version del mundo RHEL · en una Fedora real
+ * `/etc/fedora-release` y `/etc/system-release` son enlaces a
+ * `/etc/redhat-release`, asi que los tres bytes son identicos por
+ * construccion.  Aqui se sirve el mismo array por los tres caminos, que es la
+ * unica forma de que no se separen. */
+static const char fedora_redhat_release[] = "Fedora release 42 (Adams)\n";
+static const char fedora_system_release_cpe[] = "cpe:/o:fedoraproject:fedora:42\n";
+
+static const char fedora_passwd[] =
+    "root:x:0:0:Super User:/root:/bin/bash\n"
+    "bin:x:1:1:bin:/bin:/usr/sbin/nologin\n"
+    "daemon:x:2:2:daemon:/sbin:/usr/sbin/nologin\n"
+    "adm:x:3:4:adm:/var/adm:/usr/sbin/nologin\n"
+    "lp:x:4:7:lp:/var/spool/lpd:/usr/sbin/nologin\n"
+    "sync:x:5:0:sync:/sbin:/bin/sync\n"
+    "shutdown:x:6:0:shutdown:/sbin:/sbin/shutdown\n"
+    "halt:x:7:0:halt:/sbin:/sbin/halt\n"
+    "mail:x:8:12:mail:/var/spool/mail:/usr/sbin/nologin\n"
+    "operator:x:11:0:operator:/root:/usr/sbin/nologin\n"
+    "games:x:12:100:games:/usr/games:/usr/sbin/nologin\n"
+    "ftp:x:14:50:FTP User:/var/ftp:/usr/sbin/nologin\n"
+    "nobody:x:65534:65534:Kernel Overflow User:/:/usr/sbin/nologin\n"
+    /* Las cuentas de servicio de ESTE box · sshd y chrony vienen con cualquier
+     * Fedora Server, y `webapp` es la que explica el /home y el servicio que
+     * el box dice correr.  Los uid altos son los que reparte systemd-sysusers. */
+    "sshd:x:74:74:Privilege-separated SSH:/usr/share/empty.sshd:/usr/sbin/nologin\n"
+    "chrony:x:993:993:chrony system user:/var/lib/chrony:/sbin/nologin\n"
+    "nginx:x:992:990:Nginx web server:/var/lib/nginx:/sbin/nologin\n"
+    "webapp:x:1000:1000:Web Application:/home/webapp:/bin/bash\n";
+
+static const char fedora_group[] =
+    "root:x:0:\n" "bin:x:1:\n" "daemon:x:2:\n" "sys:x:3:\n" "adm:x:4:\n"
+    "tty:x:5:\n" "disk:x:6:\n" "lp:x:7:\n" "mem:x:8:\n" "kmem:x:9:\n"
+    "wheel:x:10:webapp\n" "cdrom:x:11:\n" "mail:x:12:\n" "man:x:15:\n"
+    "dialout:x:18:\n" "floppy:x:19:\n" "games:x:20:\n" "utmp:x:22:\n"
+    "tape:x:33:\n" "kvm:x:36:\n" "video:x:39:\n" "ftp:x:50:\n" "lock:x:54:\n"
+    "audio:x:63:\n" "users:x:100:\n" "clock:x:103:\n" "input:x:104:\n"
+    "render:x:105:\n" "sgx:x:106:\n" "nobody:x:65534:\n"
+    "sshd:x:74:\n" "chrony:x:993:\n" "nginx:x:990:\n" "webapp:x:1000:\n";
+
+/* /etc/shells de Fedora · NO lleva /bin/dash ni /bin/rbash (eso es Debian), y
+ * lleva las dos formas /bin y /usr/bin porque Fedora hizo el usr-merge. */
+static const char fedora_shells[] =
+    "/bin/sh\n/bin/bash\n/usr/bin/sh\n/usr/bin/bash\n";
+
+static const char fedora_nsswitch[] =
+    "# Generated by authselect\n"
+    "# Do not modify this file manually, use authselect instead. Any user changes will be overwritten.\n"
+    "# You can stop authselect from managing your configuration by calling 'authselect opt-out'.\n"
+    "# See authselect(8) for more details.\n"
+    "\n"
+    "# In order of likelihood of use to accelerate lookup.\n"
+    "passwd:     files systemd\n"
+    "shadow:     files systemd\n"
+    "group:      files [SUCCESS=merge] systemd\n"
+    "hosts:      files myhostname resolve [!UNAVAIL=return] dns\n"
+    "services:   files\n"
+    "netgroup:   files\n"
+    "automount:  files\n"
+    "\n"
+    "aliases:    files\n"
+    "ethers:     files\n"
+    "gshadow:    files systemd\n"
+    "networks:   files dns\n"
+    "protocols:  files\n"
+    "publickey:  files\n"
+    "rpc:        files\n";
+
+static const char fedora_dnf_conf[] =
+    "# see `man dnf.conf` for defaults and possible options\n"
+    "\n"
+    "[main]\n"
+    "tsflags=nodocs\n";
+
+static const char fedora_repo[] =
+    "[fedora]\n"
+    "name=Fedora $releasever - $basearch\n"
+    "#baseurl=http://download.example/pub/fedora/linux/releases/$releasever/Everything/$basearch/os/\n"
+    "metalink=https://mirrors.fedoraproject.org/metalink?repo=fedora-$releasever&arch=$basearch\n"
+    "enabled=1\n"
+    "countme=1\n"
+    "metadata_expire=7d\n"
+    "repo_gpgcheck=0\n"
+    "type=rpm\n"
+    "gpgcheck=1\n"
+    "gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-$releasever-$basearch\n"
+    "skip_if_unavailable=False\n";
+
+static const char fedora_hostname[] = "rhel-web-01\n";
+
+static const char fedora_hosts[] =
+    "127.0.0.1   localhost localhost.localdomain localhost4 localhost4.localdomain4\n"
+    "::1         localhost localhost.localdomain localhost6 localhost6.localdomain6\n"
+    "10.0.2.15   rhel-web-01\n";
+
+static const char fedora_machine_id[] = "8f3b1c9e4a2d47f6b085e7c1d93a6024\n";
+
+static const static_entry_t fedora_entries[] = {
+    ENTRY("/",                   "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/proc",               "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys",                "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/bin",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sbin",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/usr",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/usr/bin",            "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/usr/sbin",           "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/usr/lib64",          "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/var",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/var/log",            "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/var/lib",            "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/var/lib/rpm",        "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/tmp",                "",                   LX_S_IFDIR | 01777, LX_DT_DIR),
+    ENTRY("/root",               "",                   LX_S_IFDIR | 0550, LX_DT_DIR),
+    ENTRY("/home",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/home/webapp",        "",                   LX_S_IFDIR | 0700, LX_DT_DIR),
+
+    /* LOS CUATRO ARCHIVOS QUE DICEN LA VERSION · en una Fedora real
+     * fedora-release y system-release son enlaces a redhat-release; aqui los
+     * tres apuntan al MISMO array, asi que no se pueden separar. */
+    ENTRY("/etc/os-release",     fedora_os_release,    LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/redhat-release", fedora_redhat_release, LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/fedora-release", fedora_redhat_release, LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/system-release", fedora_redhat_release, LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/system-release-cpe", fedora_system_release_cpe, LX_S_IFREG | 0644, LX_DT_REG),
+
+    ENTRY("/etc/hostname",       fedora_hostname,      LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/hosts",          fedora_hosts,         LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/machine-id",     fedora_machine_id,    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/etc/passwd",         fedora_passwd,        LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/group",          fedora_group,         LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/shells",         fedora_shells,        LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/nsswitch.conf",  fedora_nsswitch,      LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/resolv.conf",    etc_resolv_conf,      LX_S_IFREG | 0644, LX_DT_REG),
+
+    /* dnf/rpm · el camino por el que un atacante trae lo que le falta, y lo
+     * primero que mira para saber en que familia cayo. */
+    ENTRY("/etc/dnf",            "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc/dnf/dnf.conf",   fedora_dnf_conf,      LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/yum.repos.d",    "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc/yum.repos.d/fedora.repo", fedora_repo, LX_S_IFREG | 0644, LX_DT_REG),
+};
+#define FEDORA_ENTRIES_COUNT (sizeof(fedora_entries) / sizeof(fedora_entries[0]))
+
+
 /* =========================================================================
  * L7 · Tier 2 isolated-write path canary content.
  *
@@ -1579,10 +1772,17 @@ static size_t                  active_count    = 0;
 void vfs_set_profile(lucas_profile_t p) {
     g_profile = p;
     if (g_active_tier == 2) return;  /* canary overrides */
-    if (p == LUCAS_PROFILE_DEBIAN) {
+    if (p == LUCAS_PROFILE_FEDORA) {
+        active_entries = fedora_entries;
+        active_count   = FEDORA_ENTRIES_COUNT;
+        printf("[vfs] profile = FEDORA\n");
+    } else if (p == LUCAS_PROFILE_DEBIAN) {
         active_entries = debian_entries;
         active_count   = DEBIAN_ENTRIES_COUNT;
-        printf("[vfs] profile = UBUNTU\n");
+        /* Decia UBUNTU · el arbol paso a Debian y el log se quedo atras.  Un
+         * operador que lee "UBUNTU" mientras el box sirve Debian no puede
+         * confiar en la linea de al lado. */
+        printf("[vfs] profile = DEBIAN\n");
     } else {
         active_entries = alpine_entries;
         active_count   = ALPINE_ENTRIES_COUNT;
@@ -1623,6 +1823,7 @@ static const static_entry_t *persona_table(uint8_t profile, uint8_t tier,
                                            size_t *count_out) {
     /* The Ubuntu persona serves its OWN coherent surface (glibc · apt) regardless
      * of tier — the Alpine canary bait (prod-db-01) is a different story. */
+    if (profile == LUCAS_PROFILE_FEDORA) { *count_out = FEDORA_ENTRIES_COUNT; return fedora_entries; }
     if (profile == LUCAS_PROFILE_DEBIAN) { *count_out = DEBIAN_ENTRIES_COUNT; return debian_entries; }
     if (tier == 2)                       { *count_out = CANARY_ENTRIES_COUNT; return canary_entries; }
     *count_out = ALPINE_ENTRIES_COUNT;    return alpine_entries;
@@ -1653,6 +1854,24 @@ const char *lucas_static_persona_probe(uint32_t session) {
     for (size_t i = 0; i < n; ++i)
         if (strcmp(tbl[i].path, "/etc/hostname") == 0) return tbl[i].content;
     return "(no-hostname)";
+}
+
+/* LA FILA Y LA TABLA TIENEN QUE CONTAR LO MISMO · devuelve el contenido que la
+ * tabla de `profile`/`tier` sirve para `path`, o NULL si no lo tiene.
+ *
+ * Existe para el self-test de arranque.  Una persona se agrega en DOS sitios —
+ * una fila en el catalogo (quien es) y una tabla aqui (que archivos tiene)— y
+ * no hay nada en el compilador que obligue a hacer los dos.  Agregar la fila y
+ * olvidar la tabla deja una distro que dice llamarse Fedora por `uname` y sirve
+ * el `/etc/os-release` de Alpine: la incoherencia exacta que este arco vino a
+ * sacar, escrita por nosotros mismos. */
+const char *lucas_static_persona_content(uint8_t profile, uint8_t tier,
+                                         const char *path) {
+    size_t n;
+    const static_entry_t *tbl = persona_table(profile, tier, &n);
+    for (size_t i = 0; i < n; ++i)
+        if (strcmp(tbl[i].path, path) == 0) return tbl[i].content;
+    return NULL;
 }
 
 /* Open handle: pointer to the matched entry · cursor lives in fds[fd].cursor. */

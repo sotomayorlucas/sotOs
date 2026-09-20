@@ -2065,15 +2065,22 @@ void orch_anomaly_apply_promote(uint32_t pid, int target_tier)
  * tier (current+1, capped at 2).  Uses anomaly_apply_reply_tier (never-downgrade
  * + [trust] log).  Returns the new tier, or -1 if no live sotbox matches. */
 /* native CONTROL · `sotctl persona set <name>` · the persona-selection policy for
- * NEW SSH sessions.  -1 = round-robin (alternate Alpine/Debian); 0 = pin Alpine;
- * 1 = pin Debian.  Read by orch_ssh_shell_run's persona pick.
+ * NEW SSH sessions.  -1 = round-robin (recorre el catalogo); 0 = pin Alpine;
+ * 1 = pin Debian; 2 = pin Fedora.  El tope lo pone lucas_persona_count(), asi
+ * que una fila nueva en el catalogo queda fijable sin tocar esto.
  *
  * DEFAULT = 0 (pin Alpine · prod-db-01) so the honey is ONE coherent host: a single IP
  * that flips between prod-db-01 (Alpine) and debian-app-01 (Debian) per connection is a
  * glaring tell and breaks any cross-session comparison.  Round-robin (-1) is a demo of
  * the per-session persona seam — opt in with `sotctl persona set rr` when you want it. */
 static int g_persona_pin = 0;
-void orch_persona_pin_set(int pin) { g_persona_pin = (pin < 0 || pin > 1) ? -1 : pin; }
+/* EL TOPE SALE DEL CATALOGO, NO DE UN 1 ESCRITO AQUI.  Estaba `pin > 1` fijo,
+ * asi que la tercera distro era IMPOSIBLE de fijar: `sotctl persona set fedora`
+ * pedia 2, esto lo recortaba a -1, y el box arrancaba en round-robin sin decir
+ * nada.  Un limite que dice cuantas distros hay, escrito donde las distros no
+ * viven, es el mismo defecto que este arco vino a sacar. */
+void orch_persona_pin_set(int pin)
+{ g_persona_pin = (pin < 0 || pin >= lucas_persona_count()) ? -1 : pin; }
 int  orch_persona_pin_get(void)    { return g_persona_pin; }
 
 /* native VIEW · `sotctl canary list` live-hits · iterate the sotbox slots and
@@ -3115,8 +3122,11 @@ void orch_ssh_shell_run(uint16_t conn_id)
     extern int orch_persona_pin_get(void);
     static unsigned g_persona_rr = 0;
     int pin = orch_persona_pin_get();
+    /* El round-robin recorre el CATALOGO · era `% 2` fijo, asi que Fedora
+     * nunca salia sorteada por mas que estuviera en la tabla. */
+    int n_personas = lucas_persona_count();
     uint8_t persona_profile = (pin >= 0) ? (uint8_t)pin
-                                         : (uint8_t)(g_persona_rr++ % 2);
+        : (uint8_t)(n_personas > 0 ? (int)(g_persona_rr++ % (unsigned)n_personas) : 0);
     int want_debian = (persona_profile == LUCAS_PERSONA_DEBIAN);
     lucas_persona_t sess_persona;
     lucas_persona_for_profile(persona_profile, &sess_persona);
@@ -4314,15 +4324,73 @@ int main(int argc, char *argv[]) {
                     {
                         extern int sot_render(int, uint32_t, char *, int);
                         static char psbuf[640];
-                        sot_render(SOTABI_OP_PERSONA, 1, psbuf, (int)sizeof(psbuf)); /* set debian */
-                        int pind = orch_persona_pin_get();
-                        sot_render(SOTABI_OP_PERSONA, 2, psbuf, (int)sizeof(psbuf)); /* set auto  */
+                        int ok = 1, n = lucas_persona_count();
+
+                        /* SE RECORRE EL CATALOGO ENTERO · probar solo «debian»
+                         * dejaba pasar el defecto que tenia este camino: el
+                         * clamp de orch_persona_pin_set estaba escrito `pin > 1`
+                         * a mano, asi que la TERCERA distro era imposible de
+                         * fijar y el box caia en round-robin sin decir nada.
+                         * Con dos personas el test pasaba igual.  Recorrer la
+                         * tabla es lo unico que lo atrapa el dia que se agrega
+                         * una fila. */
+                        for (int i = 0; i < n; ++i) {
+                            sot_render(SOTABI_OP_PERSONA, (uint32_t)i, psbuf, (int)sizeof(psbuf));
+                            int got = orch_persona_pin_get();
+                            const lucas_persona_t *q = lucas_persona_at(i);
+                            printf("[persona-selftest] pin %-8s (idx %d) → %d · %s\n",
+                                   q ? q->os_id : "?", i, got, got == i ? "OK" : "FAIL");
+                            if (got != i) ok = 0;
+                        }
+
+                        sot_render(SOTABI_OP_PERSONA, SOTABI_PERSONA_AUTO, psbuf, (int)sizeof(psbuf));
                         int pina = orch_persona_pin_get();
-                        sot_render(SOTABI_OP_PERSONA, 0, psbuf, (int)sizeof(psbuf)); /* restore: pin Alpine */
-                        int pinr = orch_persona_pin_get();
-                        printf("[persona-selftest] pin set-debian=%d set-auto=%d restore-alpine=%d · %s\n",
-                               pind, pina, pinr,
-                               (pind == 1 && pina == -1 && pinr == 0) ? "OK" : "FAIL");
+
+                        /* Un indice que NO esta en el catalogo tiene que dejar
+                         * la politica COMO ESTABA · el clamp viejo lo convertia
+                         * en round-robin, que es cambiarle la identidad al box
+                         * por un error de tipeo del operador.
+                         *
+                         * Se fija Alpine ANTES de probarlo a proposito: venir
+                         * de `auto` (-1) hacia que un clamp a -1 y un rechazo
+                         * limpio se vieran IGUAL, y la asercion habria pasado
+                         * por la razon equivocada. */
+                        sot_render(SOTABI_OP_PERSONA, 0, psbuf, (int)sizeof(psbuf));
+                        sot_render(SOTABI_OP_PERSONA, (uint32_t)n, psbuf, (int)sizeof(psbuf));
+                        int pinbad = orch_persona_pin_get();   /* tiene que seguir en 0 */
+
+                        int pinr = pinbad;                      /* ya quedo en Alpine */
+
+                        /* CADA FILA DEL CATALOGO TIENE SU TABLA, Y LAS DOS
+                         * DICEN LO MISMO · se lee el `/etc/os-release` que esa
+                         * persona serviria y se busca su propio `ID=`.  Agregar
+                         * una fila sin tabla, o con la tabla de otra distro, no
+                         * rompe ninguna compilacion: rompe esto. */
+                        {
+                            extern const char *lucas_static_persona_content(uint8_t, uint8_t,
+                                                                            const char *);
+                            for (int i = 0; i < n; ++i) {
+                                const lucas_persona_t *q = lucas_persona_at(i);
+                                if (!q) { ok = 0; continue; }
+                                const char *osr = lucas_static_persona_content(
+                                    q->profile, q->tier, "/etc/os-release");
+                                char want[LUCAS_PERSONA_ID_MAX + 8];
+                                snprintf(want, sizeof want, "ID=%s\n", q->os_id);
+                                int good = (osr && strstr(osr, want) != NULL);
+                                printf("[persona-selftest] %-8s tabla · /etc/os-release %s · %s\n",
+                                       q->os_id,
+                                       osr ? (good ? "lleva su ID=" : "lleva OTRO ID=")
+                                           : "AUSENTE",
+                                       good ? "OK" : "FAIL");
+                                if (!good) ok = 0;
+                            }
+                        }
+
+                        printf("[persona-selftest] catalogo=%d set-auto=%d idx-invalido→pin=%d "
+                               "(esperado 0 · sin cambio) restore-alpine=%d · %s\n",
+                               n, pina, pinbad, pinr,
+                               (ok && n >= 3 && pina == -1 && pinbad == 0 && pinr == 0)
+                                   ? "OK" : "FAIL");
                     }
 
                     /* sotFS-β-Phase-B · spawn sotOs-sto from orch's own VKA

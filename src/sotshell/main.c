@@ -3848,19 +3848,27 @@ static int cmd_sotctl(seL4_CPtr orch_ep, const char *sub)
         else if (strncmp(sub, "canary",   6) == 0) op = SOTABI_OP_CANARY;
         else if (strncmp(sub, "persona",  7) == 0) {
             op = SOTABI_OP_PERSONA;
-            /* `persona` / `persona list` = view-only (arg 3 · NO pin).  `persona set
-             * <alpine|debian|auto>` pins the persona for NEW sessions (0/1/2 · maps
-             * in sot_persona_print → orch_persona_pin_set).  Without this, the arg
-             * defaulted to 0 and a bare `persona` silently pinned Alpine. */
+            /* `persona` / `persona list` = solo vista (SOTABI_PERSONA_LIST · NO fija).  `persona set
+             * <alpine|debian|fedora|auto>` fija la persona de las sesiones
+             * NUEVAS · el arg es el INDICE en el catalogo, y las politicas
+             * viven en SOTABI_PERSONA_* fuera de ese rango (ver sotabi/proto.h:
+             * con dos distros el «2» servia para Fedora y para «auto» a la vez).
+             * Sin esto, el arg caia en 0 y un `persona` pelado fijaba Alpine. */
             const char *a = sub + 7;
             while (*a == ' ') ++a;
             if (strncmp(a, "set", 3) == 0) {
                 a += 3; while (*a == ' ') ++a;
-                if      (*a == 'a') arg = 0;   /* alpine */
+                /* La inicial elige la distro · `auto`/`rr` es la politica.
+                 * `a` es ambigua entre «alpine» y «auto», asi que auto se
+                 * reconoce por la palabra entera y alpine por la inicial. */
+                if      (strncmp(a, "auto", 4) == 0 ||
+                         strncmp(a, "rr",   2) == 0) arg = SOTABI_PERSONA_AUTO;
+                else if (*a == 'a') arg = 0;   /* alpine */
                 else if (*a == 'd') arg = 1;   /* debian */
-                else                arg = 2;   /* auto / round-robin */
+                else if (*a == 'f' || *a == 'r') arg = 2;   /* fedora · rhel */
+                else                arg = SOTABI_PERSONA_AUTO;
             } else {
-                arg = 3;                       /* list-only */
+                arg = SOTABI_PERSONA_LIST;
             }
         }
         else if (strncmp(sub, "policy", 6) == 0) {

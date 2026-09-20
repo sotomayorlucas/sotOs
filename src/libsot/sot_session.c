@@ -339,16 +339,28 @@ void sot_canary_print(void)
     }
 }
 
-/* sotctl persona list/set · the persona-selection policy for NEW SSH sessions +
- * the seeded persona definitions + the live per-session assignments.  arg: 0 =
- * set-alpine, 1 = set-debian, 2 = set-auto (round-robin), 3 = list-only. */
+/* sotctl persona list/set · la politica de persona para las sesiones NUEVAS +
+ * las personas del catalogo + las asignaciones vivas.  `arg` es el INDICE de la
+ * distro a fijar, o SOTABI_PERSONA_AUTO / SOTABI_PERSONA_LIST. */
 void sot_persona_print(uint32_t arg)
 {
     extern void orch_persona_pin_set(int);
     extern int  orch_persona_pin_get(void);
-    if (arg == 0)      orch_persona_pin_set(0);     /* pin Alpine */
-    else if (arg == 1) orch_persona_pin_set(1);     /* pin Debian */
-    else if (arg == 2) orch_persona_pin_set(-1);    /* auto / round-robin */
+    if (arg == SOTABI_PERSONA_AUTO)      orch_persona_pin_set(-1);
+    else if (arg != SOTABI_PERSONA_LIST) {
+        /* Un indice fuera del catalogo se RECHAZA en voz alta · el clamp de
+         * orch_persona_pin_set lo llevaria a round-robin, y un operador que
+         * pidio una distro y obtuvo «todas por turnos» sin aviso es peor que
+         * un error. */
+        if ((int)arg >= lucas_persona_count()) {
+            printf("[sotctl] persona set: no hay distro con indice %u "
+                   "(el catalogo tiene %d) · no se cambio nada\n",
+                   arg, lucas_persona_count());
+            arg = SOTABI_PERSONA_LIST;
+        } else {
+            orch_persona_pin_set((int)arg);
+        }
+    }
 
     /* ── SE RECORRE EL CATALOGO · no se enumeran las distros a mano ──────
      *
@@ -404,7 +416,7 @@ void sot_help_print(void)
            "[sotctl]   sotctl replay-export       · export the WAL deception timeline\n"
            "[sotctl]   sotctl canary list         · tripwire inventory + live read-hits\n"
            "[sotctl]   sotctl persona list        · personas + selection policy + assignments\n"
-           "[sotctl]   sotctl persona set <a|d|auto>· CONTROL · pin the persona for new sessions\n"
+           "[sotctl]   sotctl persona set <alpine|debian|fedora|auto> · CONTROL · pin the persona\n"
            "[sotctl]   sotctl help                · this\n");
 }
 

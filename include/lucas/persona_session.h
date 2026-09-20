@@ -16,7 +16,7 @@
  * Freestanding static-pool module (mirrors sotfs_session.c): no malloc, no
  * seL4/vfs deps — so it compiles standalone with `cc` for the host unit test.
  * The profile is a plain uint8_t (NOT lucas_profile_t) to keep it dep-free; the
- * values match lucas_profile_t (0 = ALPINE, 1 = UBUNTU).
+ * values match lucas_profile_t (0 = ALPINE, 1 = DEBIAN, 2 = FEDORA).
  */
 #define LUCAS_PERSONA_SESS_MAX   16   /* concurrent sessions (== sotfs sess max) */
 #define LUCAS_PERSONA_NAME_MAX   16   /* operator persona label */
@@ -26,7 +26,7 @@
 #define LUCAS_PERSONA_VER_MAX    24   /* os-release VERSION_ID= · "3.20.10"   */
 #define LUCAS_PERSONA_KREL_MAX   40   /* uname -r · "6.6.30-0-lts"            */
 #define LUCAS_PERSONA_KVER_MAX   72   /* uname -v · la linea larga del kernel */
-#define LUCAS_PERSONA_KBLD_MAX   40   /* quien compilo el kernel · user@host  */
+#define LUCAS_PERSONA_KBLD_MAX   48   /* quien compilo · Fedora usa mockbuild@<32 hex> */
 #define LUCAS_PERSONA_KCC_MAX    96   /* con que · la linea de gcc + GNU ld   */
 #define LUCAS_PERSONA_BANNER_MAX 256  /* el banner compuesto · /proc/version  */
 #define LUCAS_PERSONA_TOOL_MAX    8   /* "musl"/"glibc" · "apk"/"apt"/"dnf"   */
@@ -52,7 +52,7 @@
  * sin malloc, sin seL4, sin vfs— para poder probarlo en el host con `cc`, y
  * un puntero a una cadena de otro sitio volveria a repartir el hecho. */
 typedef struct {
-    uint8_t profile;                      /* lucas_profile_t value (0=alpine,1=ubuntu) */
+    uint8_t profile;                      /* lucas_profile_t (0=alpine,1=debian,2=fedora) */
     uint8_t tier;                         /* containment tier (2 = the canary surface) */
     char    name[LUCAS_PERSONA_NAME_MAX]; /* operator label, e.g. "alpine-edge" */
     char    host[LUCAS_PERSONA_HOST_MAX]; /* attacker-visible nodename, e.g. "prod-db-01" */
@@ -109,6 +109,7 @@ void lucas_persona_default(lucas_persona_t *out);
 /* Persona profiles (mirror lucas_profile_t · kept as plain ints here). */
 #define LUCAS_PERSONA_ALPINE   0
 #define LUCAS_PERSONA_DEBIAN   1
+#define LUCAS_PERSONA_FEDORA   2
 
 /* The canonical persona for a profile — Alpine (prod-db-01, musl) or Ubuntu
  * (a coherent glibc box).  The round-robin SSH spawn stamps the chosen one.

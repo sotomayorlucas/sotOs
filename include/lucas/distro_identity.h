@@ -79,4 +79,19 @@
     LUCAS_KERNEL_BANNER(LUCAS_DEBIAN_KREL, LUCAS_DEBIAN_KBUILDER, \
                         LUCAS_DEBIAN_KCC,  LUCAS_DEBIAN_KVER)
 
+/* ── Fedora 42 «Adams» · Server Edition ──────────────────────────────────────
+ *
+ * Sacado del `vmlinuz` del rpm oficial `kernel-core-6.19.14-108.fc42.x86_64`:
+ * se descomprime la imagen y el `linux_banner` esta ahi adentro como una sola
+ * cadena.  El `mockbuild@<hash>` es el builder efimero de Koji de verdad — no
+ * es un nombre de maquina inventado, y un atacante que conozca Fedora lo
+ * reconoce como tal. */
+#define LUCAS_FEDORA_KREL     "6.19.14-108.fc42.x86_64"
+#define LUCAS_FEDORA_KVER     "#1 SMP PREEMPT_DYNAMIC Thu May 21 18:06:59 UTC 2026"
+#define LUCAS_FEDORA_KBUILDER "mockbuild@14c6e9dc78654ab2b36007daa300f51f"
+#define LUCAS_FEDORA_KCC      "gcc (GCC) 15.2.1 20260123 (Red Hat 15.2.1-7), GNU ld version 2.44-12.fc42"
+#define LUCAS_FEDORA_BANNER \
+    LUCAS_KERNEL_BANNER(LUCAS_FEDORA_KREL, LUCAS_FEDORA_KBUILDER, \
+                        LUCAS_FEDORA_KCC,  LUCAS_FEDORA_KVER)
+
 #endif /* LUCAS_DISTRO_IDENTITY_H */

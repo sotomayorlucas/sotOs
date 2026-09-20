@@ -179,7 +179,33 @@ int main(void) {
         for (int i = 0; i < lucas_persona_count(); ++i) {
             const lucas_persona_t *q = lucas_persona_at(i);
             assert(lucas_persona_banner(q, b, sizeof b) > 0);
+            /* y ninguna pieza puede haber quedado TRUNCADA por el ancho del
+             * campo · el builder de Fedora es `mockbuild@` + 32 hex y entraba
+             * justo fuera de los 40 que habia.  Un banner con el builder
+             * cortado a la mitad es un tell peor que no tener banner. */
+            assert(strstr(b, q->kernel_builder) != NULL);
+            assert(strstr(b, q->kernel_cc)      != NULL);
         }
+
+        /* FEDORA · la fila que probo que el refactor sirvio.  El banner sale
+         * de las cuatro piezas que se extrajeron del `vmlinuz` oficial, no de
+         * una cadena escrita a mano en otro archivo. */
+        lucas_persona_t pf;
+        lucas_persona_for_profile(LUCAS_PERSONA_FEDORA, &pf);
+        assert(pf.profile == LUCAS_PERSONA_FEDORA);
+        assert(strcmp(pf.os_id, "fedora") == 0);
+        assert(strcmp(pf.pkg,   "dnf")    == 0);
+        assert(strcmp(pf.libc,  "glibc")  == 0);
+        assert(lucas_persona_banner(&pf, b, sizeof b) > 0);
+        assert(strcmp(b, LUCAS_FEDORA_BANNER) == 0);
+
+        /* Las tres distros tienen que DIVERGIR en el kernel · si dos filas
+         * comparten release, una de las dos se copio y no se edito. */
+        assert(strcmp(pa.kernel_release, pd.kernel_release) != 0);
+        assert(strcmp(pa.kernel_release, pf.kernel_release) != 0);
+        assert(strcmp(pd.kernel_release, pf.kernel_release) != 0);
+        assert(strcmp(pa.host, pd.host) != 0 && strcmp(pa.host, pf.host) != 0 &&
+               strcmp(pd.host, pf.host) != 0);
     }
 
     printf("persona_session_unit: OK\n");

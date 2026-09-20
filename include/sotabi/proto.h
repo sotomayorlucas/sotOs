@@ -64,7 +64,18 @@
 #define SOTABI_OP_QUARANTINE  12      /* max-contain a live sotbox (arg = display pid) */
 #define SOTABI_OP_REPLAY      13      /* export the WAL deception-replay timeline (per-record) */
 #define SOTABI_OP_CANARY      14      /* canary tripwire inventory + live read-hits (IOCs) */
-#define SOTABI_OP_PERSONA     15      /* persona list/set (arg: 0=set-alpine,1=set-debian,2=set-auto,3=list) */
+#define SOTABI_OP_PERSONA     15      /* persona list/set · ver SOTABI_PERSONA_* */
+
+/* EL `arg` DE PERSONA TENIA DOS SIGNIFICADOS · era a la vez el INDICE de la
+ * distro (0=alpine, 1=debian) y un CODIGO de politica (2=auto, 3=list).  Con
+ * dos distros no chocaban; con la tercera si: Fedora es el indice 2, que es
+ * exactamente el codigo de «auto».  `sotctl persona set fedora` iba a poner
+ * round-robin sin decir nada.
+ *
+ * Ahora el indice es el indice —cualquiera que haya en el catalogo— y los
+ * codigos viven arriba, donde ninguna fila nueva los puede alcanzar. */
+#define SOTABI_PERSONA_AUTO   254     /* round-robin · recorre el catalogo   */
+#define SOTABI_PERSONA_LIST   255     /* solo mostrar · NO fija nada         */
 
 /* Render-stream chunk size: payload words per reply (8 bytes each).  64 words =
  * 512 bytes/chunk; reply length 1(status)+1(nbytes)+64 = 66 stays under

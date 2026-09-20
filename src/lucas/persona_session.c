@@ -91,6 +91,14 @@ static const lucas_persona_t g_distros[] = {
       LUCAS_DEBIAN_KBUILDER,
       LUCAS_DEBIAN_KCC,
       "glibc", "apt" },
+
+    { LUCAS_PERSONA_FEDORA, 2, "fedora-42", "rhel-web-01",
+      "fedora", "Fedora Linux", "42",
+      LUCAS_FEDORA_KREL,
+      LUCAS_FEDORA_KVER,
+      LUCAS_FEDORA_KBUILDER,
+      LUCAS_FEDORA_KCC,
+      "glibc", "dnf" },
 };
 
 /* El banner, armado igual que `init/version.c` del kernel.  Sin snprintf: este

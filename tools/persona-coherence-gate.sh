@@ -219,6 +219,24 @@ clean | sed -n '/^HOST:/,/^PASSWD:/p' | grep -qaE 'prod-db-01|alpine' \
     && ok "hostname coherent with the canary persona" \
     || echo "INFO · hostname not the expected canary value (check $ALOG)"
 
+# 8 · EL SELF-TEST DE PERSONA DEL ARRANQUE · esta en el log de la consola, no en
+# la sesion, y mide lo que una sesion NO puede: que las tres distros del catalogo
+# se puedan fijar y que cada una sirva SU `/etc/os-release`.  Una persona que se
+# agrega al catalogo y se olvida en la tabla de contenido dice llamarse Fedora
+# por `uname` y sirve el os-release de Alpine — y eso no se ve desde una sesion
+# pineada en Alpine, que es la unica que este portin abre.
+if LC_ALL=C grep -qa 'persona-selftest' "$SLOG"; then
+    if LC_ALL=C grep -a 'persona-selftest' "$SLOG" | grep -qa 'FAIL'; then
+        tell "el self-test de persona del arranque FALLA"
+        LC_ALL=C grep -a 'persona-selftest' "$SLOG" | grep -a 'FAIL' | sed 's/^/       /'
+    else
+        n_pers=$(LC_ALL=C grep -a 'persona-selftest.*tabla' "$SLOG" | wc -l)
+        ok "self-test de persona · $n_pers distros, cada una con su os-release"
+    fi
+else
+    tell "el self-test de persona no corrio (no esta en el log de consola)"
+fi
+
 # INFO · procfs-live preview (M1 target — not a fail here)
 if clean | sed -n '/^MAPS:/,/^EXE:/p' | grep -qaE '^[0-9a-f]+-[0-9a-f]+ '; then
     echo "INFO · /proc/self/maps returns map-like lines (verify they are REAL in M1)"

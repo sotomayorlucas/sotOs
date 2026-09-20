@@ -169,6 +169,7 @@ void vfs_install_defaults(struct lucas_state *st);
 typedef enum {
     LUCAS_PROFILE_ALPINE = 0,
     LUCAS_PROFILE_DEBIAN = 1,
+    LUCAS_PROFILE_FEDORA = 2,
 } lucas_profile_t;
 
 void vfs_set_profile(lucas_profile_t profile);
