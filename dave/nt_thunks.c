@@ -12,7 +12,7 @@
  * regenerar esto, `dave_nt_thunks_check()` lo dice en voz alta en vez
  * de ensanchar mal en silencio.
  *
- * 165 entradas · 154 con prototipo · 11 sin el (WIN32K no vive en
+ * 167 entradas · 154 con prototipo · 13 sin el (WIN32K no vive en
  * winternl.h, asi que sus HANDLE no se pueden deducir de ahi).
  */
 #include "nt_thunks.h"
@@ -110,6 +110,8 @@ const dave_nt_thunk_t DAVE_NT_THUNKS[] = {
     { "NtUserEndPaint",                    0x0000u, 0 },   /* WIN32K · no esta en winternl.h */
     { "NtUserDestroyWindow",               0x0000u, 0 },   /* WIN32K · no esta en winternl.h */
     { "NtUserFindWindowEx",                0x0000u, 0 },   /* WIN32K · no esta en winternl.h */
+    { "NtUserGetProcessWindowStation",     0x0000u, 0 },   /* WIN32K · no esta en winternl.h */
+    { "NtUserGetThreadDesktop",            0x0000u, 0 },   /* WIN32K · no esta en winternl.h */
     { "NtContinue",                        0x0000u, 1 },
     { "NtRaiseException",                  0x0000u, 1 },
     { "NtCreateUserProcess",               0x0000u, 1 },

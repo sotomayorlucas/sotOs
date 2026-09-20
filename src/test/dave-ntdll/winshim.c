@@ -2259,10 +2259,41 @@ IMP(CreateMutexW, ds_CreateMutexW);
 IMP(CreateSemaphoreA, ds_not_impl);
 IMP(CreateWaitableTimerA, ds_not_impl);
 IMP(CreateWindowStationA, ds_not_impl);
-IMP(GetProcessWindowStation, ds_not_impl);
+/* ── `GetProcessWindowStation` / `GetThreadDesktop` · POR SYSCALL CRUDA ──
+ *
+ * Estas dos no estan en ntdll: viven en win32u.dll, que usa la SEGUNDA tabla
+ * de syscalls de NT (la de win32k, distinguida por el bit 0x1000 del numero).
+ * El arnes no tiene una biblioteca de importacion para esa tabla, asi que la
+ * llamada se hace a mano — que es exactamente lo que hace un binario que se
+ * salta ntdll, y de paso ejercita ese camino de daVE.
+ *
+ * Los numeros salen de la tabla generada de win32u (`dave/nt_syscalls_win32k.c`)
+ * y no se inventan.  Las dos devuelven un HANDLE en rax, no un NTSTATUS.
+ *
+ * Importa para lo que daVE mira: la estacion de ventanas y el escritorio son
+ * el limite de aislamiento de la ENTRADA, y crearse un escritorio propio es
+ * como una muestra corre algo sin que aparezca en la pantalla del usuario. */
+static ULONG_PTR ds_win32k_call1(ULONG sysno, ULONG_PTR a1)
+{
+    ULONG_PTR ret;
+    __asm__ __volatile__ (
+        "movq %%rcx, %%r10\n\t"
+        "syscall"
+        : "=a"(ret)
+        : "a"(sysno), "c"(a1)
+        : "r11", "memory");
+    return ret;
+}
+
+static HANDLE WINAPI ds_GetProcessWindowStation(void)
+{ return (HANDLE)ds_win32k_call1(0x101Fu /*NtUserGetProcessWindowStation*/, 0); }
+IMP(GetProcessWindowStation, ds_GetProcessWindowStation);
+
+static HANDLE WINAPI ds_GetThreadDesktop(DWORD tid)
+{ return (HANDLE)ds_win32k_call1(0x107Bu /*NtUserGetThreadDesktop*/, tid); }
+IMP(GetThreadDesktop, ds_GetThreadDesktop);
 IMP(GetTempFileNameA, ds_GetTempFileNameA);
 IMP(GetTempPathA, ds_GetTempPathA);
-IMP(GetThreadDesktop, ds_not_impl);
 IMP(GetThreadId, ds_not_impl);
 IMP(GetWindowsDirectoryA, ds_GetWindowsDirectoryA);
 IMP(GetSystemDirectoryA, ds_GetSystemDirectoryA);

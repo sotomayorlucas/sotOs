@@ -149,6 +149,8 @@ static dave_nt_entry_t g_tbl[] = {
      * tecnica de evasion corriente, asi que lleva el hook de PROCINFO: es
      * informacion sobre el entorno, igual que el numero de nucleos. */
     EW("NtUserFindWindowEx",        5, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+    EW("NtUserGetProcessWindowStation", 0, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserGetThreadDesktop",        1, DAVE_NT_STUB, DAVE_HOOK_NONE),
 
     E("NtContinue",                2, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtRaiseException",          3, DAVE_NT_STUB, DAVE_HOOK_NONE),

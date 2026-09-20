@@ -168,6 +168,20 @@ typedef enum {
      * de mentira que este arbol persigue.  Aqui la E/S contesta
      * NOT_IMPLEMENTED y queda contada. */
     DAVE_OBJ_DEVICE     = 22,
+    /* ── LA ESTACION DE VENTANAS Y EL ESCRITORIO ─────────────────────────
+     *
+     * No son adornos de la interfaz: son el LIMITE de aislamiento de la
+     * entrada.  Un proceso solo ve las ventanas de su estacion y su
+     * escritorio, y por eso el truco de crearse un escritorio propio
+     * —`CreateDesktop` + `SetThreadDesktop`— es como una muestra corre algo
+     * sin que se vea en la pantalla del usuario, y como una que se inyecta
+     * en un servicio descubre que sus ventanas no aparecen en ningun lado.
+     *
+     * Un sistema que no los tenga se delata con una llamada: `NtQueryObject`
+     * sobre lo que devuelve `GetProcessWindowStation()` tiene que decir
+     * "WindowStation" y su nombre completo (om.c:1862-1871). */
+    DAVE_OBJ_WINSTA     = 23,
+    DAVE_OBJ_DESKTOP    = 24,
 } dave_obj_type_t;
 
 /* Banderas de NtDuplicateObject. */

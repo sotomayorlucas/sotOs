@@ -86,6 +86,15 @@ def main():
     # (nombre NT del tipo, prefijo de las constantes, extra en ValidAccessMask)
     TYPES = [
         ("DebugObject",         "DEBUG",                 0),
+        # Los cuatro tipos sin objetos propios en daVE TIENEN que estar igual:
+        # `NtQueryObject(ObjectTypesInformation)` enumera los tipos QUE EXISTEN
+        # EN EL SISTEMA, no los que este proceso uso.  Un Windows al que le
+        # falten cuatro tipos se detecta con una sola llamada.
+        ("Desktop",             "DESKTOP",               0),
+        # `Device` comparte el mapeo de `File`: en NT un dispositivo se abre
+        # con las mismas Nt* de archivo y por eso tiene los mismos derechos.
+        # No es un atajo, el oraculo lo escribe asi (om.c:2312).
+        ("Device",              "FILE",                  0),
         ("Directory",           "DIRECTORY",             0),
         ("Event",               "EVENT",                 0),
         ("File",                "FILE",                  0),
@@ -102,7 +111,11 @@ def main():
         ("Thread",              "THREAD",                0),
         ("Timer",               "TIMER",                 0),
         ("Token",               "TOKEN",                 "SYNCHRONIZE"),
+        # `Type` es el tipo de los TIPOS: existe de verdad en el espacio de
+        # nombres (`\ObjectTypes`) y el oraculo lo espera en la lista.
+        ("Type",                "TYPE",                  "SYNCHRONIZE"),
         ("UserApcReserve",      "USER_APC_RESERVE",      0),
+        ("WindowStation",       "WINSTA",                0),
     ]
     rows, missing = [], []
     for name, pfx, extra in TYPES:

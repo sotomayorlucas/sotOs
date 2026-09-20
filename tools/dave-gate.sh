@@ -1482,7 +1482,28 @@ ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2309}"
 # `CreateMutexW` del arnes era un stub, y el que se lo comia no era un test de
 # mutex: `get_base_dir()` crea un mutex con nombre para asegurarse de que el
 # directorio de la sesion existe.
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-175}"
+# Y 175 → 151 · LA ESTACION DE VENTANAS, EL ESCRITORIO Y CUATRO TIPOS.
+#
+# `NtQueryObject(ObjectTypesInformation)` enumera los tipos QUE EXISTEN EN EL
+# SISTEMA, no los que este proceso uso.  Le faltaban cuatro —Desktop, Device,
+# Type y WindowStation— y eso se detecta con UNA llamada: un Windows no tiene
+# veintidos tipos menos cuatro.  Salen del generador, no de la mano.
+#
+# Y la estacion de ventanas y el escritorio existen ahora de verdad.  No son
+# adornos de la interfaz: son el LIMITE DE AISLAMIENTO DE LA ENTRADA.  Un
+# proceso solo ve las ventanas de SU estacion y SU escritorio, y por eso
+# crearse un escritorio propio es como una muestra corre algo sin que aparezca
+# en la pantalla del usuario, y por eso una que se inyecta en un servicio
+# descubre que sus ventanas no se ven en ningun lado.
+#
+# El nombre del escritorio es `\Default` A SECAS · NT no le pone la estacion
+# delante (om.c:1869).  Suena a error y no lo es; ponerle la ruta completa
+# seria «mejorarlo» hasta que deje de coincidir.
+#
+# El arnes las llama por SYSCALL CRUDA, porque no viven en ntdll sino en
+# win32u.dll, que usa la segunda tabla de NT (bit 0x1000).  Es exactamente lo
+# que hace un binario que se salta ntdll, asi que de paso ejercita ese camino.
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-151}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,

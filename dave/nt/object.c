@@ -69,6 +69,11 @@ static const struct { const char *name; const char *target; } dave_om_seed[] = {
     { "\\Sessions\\#",                  NULL },
     { "\\Sessions\\#\\BaseNamedObjects", NULL },
     { "\\Sessions\\#\\DosDevices",      NULL },
+    /* Donde viven la estacion de ventanas y su escritorio · son objetos del
+     * espacio de nombres como cualquier otro, y el oraculo comprueba la ruta
+     * COMPLETA de `GetProcessWindowStation()` (om.c:1863). */
+    { "\\Sessions\\#\\Windows",         NULL },
+    { "\\Sessions\\#\\Windows\\WindowStations", NULL },
     { "\\Device",                       NULL },
     /* Donde viven las tuberias y los mailslots · sin estos dos, crear
      * `\Device\NamedPipe\loquesea` da PATH_NOT_FOUND porque el padre no

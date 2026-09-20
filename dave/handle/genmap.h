@@ -18,6 +18,8 @@ typedef struct dave_genmap {
 
 static const dave_genmap_t DAVE_GENMAP[] = {
     { "DebugObject", 0x00020001u, 0x00020002u, 0x00120000u, 0x001F000Fu, 0x001F000Fu },
+    { "Desktop", 0x00020041u, 0x000200BEu, 0x00020100u, 0x000F01FFu, 0x000F01FFu },
+    { "Device", 0x00120089u, 0x00120116u, 0x001200A0u, 0x001F01FFu, 0x001F01FFu },
     { "Directory", 0x00020003u, 0x0002000Cu, 0x00020003u, 0x000F000Fu, 0x000F000Fu },
     { "Event", 0x00020001u, 0x00020002u, 0x00120000u, 0x001F0003u, 0x001F0003u },
     { "File", 0x00120089u, 0x00120116u, 0x001200A0u, 0x001F01FFu, 0x001F01FFu },
@@ -34,7 +36,9 @@ static const dave_genmap_t DAVE_GENMAP[] = {
     { "Thread", 0x00020048u, 0x00020437u, 0x00121800u, 0x001FFFFFu, 0x001FFFFFu },
     { "Timer", 0x00020001u, 0x00020002u, 0x00120000u, 0x001F0003u, 0x001F0003u },
     { "Token", 0x0002001Au, 0x000201E0u, 0x00020005u, 0x000F01FFu, 0x001F01FFu },
+    { "Type", 0x00020000u, 0x00020000u, 0x00020000u, 0x000F0001u, 0x001F0001u },
     { "UserApcReserve", 0x00020001u, 0x00020002u, 0x00020000u, 0x000F0003u, 0x000F0003u },
+    { "WindowStation", 0x00020303u, 0x0002001Cu, 0x00020060u, 0x000F037Fu, 0x000F037Fu },
 };
 
 #endif /* DAVE_GENMAP_H */

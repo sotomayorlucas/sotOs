@@ -3,6 +3,7 @@
  */
 #include "win.h"
 #include "../nt_table.h"
+#include "object.h"   /* la estacion y el escritorio son objetos con nombre */
 #include <string.h>
 
 #define DAVE_STATUS_INVALID_HANDLE_W 0xC0000008u
@@ -303,6 +304,66 @@ static uint32_t nt_find_window(void *ctx, const uint64_t *args, uint64_t *out)
     return DAVE_STATUS_SUCCESS;
 }
 
+/* ── LA ESTACION DE VENTANAS Y EL ESCRITORIO ─────────────────────────────
+ *
+ * Son el LIMITE de aislamiento de la entrada, no un adorno: un proceso solo
+ * ve las ventanas de SU estacion y SU escritorio.  Por eso el truco de
+ * crearse un escritorio propio es como una muestra corre algo sin que
+ * aparezca en la pantalla del usuario, y por eso una que se inyecta en un
+ * servicio descubre que sus ventanas no se ven en ningun lado.
+ *
+ * Las dos se materializan LA PRIMERA VEZ QUE SE PIDEN, igual que el evento
+ * con clave del sistema: crearlas al arrancar las pondria en el espacio de
+ * nombres de cajas que nunca las usan, y el espacio de nombres mentiria.
+ *
+ * EL NOMBRE DEL ESCRITORIO ES `\Default`, A SECAS.  Suena a error y no lo es:
+ * NT no le pone la estacion delante (om.c:1869).  Poner la ruta completa
+ * seria «mejorarlo» hasta que deje de coincidir. */
+static const char DAVE_WINSTA_PATH[] =
+    "\\sessions\\0\\windows\\windowstations\\winsta0";
+static const char DAVE_DESKTOP_PATH[] = "\\Default";
+
+static uint32_t win_get_obj(dave_io_ctx_t *c, dave_obj_type_t type,
+                            const char *path, uint64_t *out)
+{
+    *out = 0;
+    if (!c || !c->objs || !c->ht) return DAVE_STATUS_INVALID_PARAMETER;
+    int existed = 0;
+    dave_nt_obj_t *o = dave_objs_create(c->objs, type, path, &existed);
+    if (!o) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+    /* PERMANENTE · ni la estacion ni el escritorio desaparecen porque alguien
+     * cierre su handle.  Sin esto, el segundo `GetProcessWindowStation()`
+     * crearia otro objeto y los dos handles hablarian de estaciones
+     * distintas. */
+    o->permanent = 1;
+    o->refs++;
+    dave_handle_t h = 0;
+    uint32_t st = dave_ht_create(c->ht, type, (uint64_t)(uintptr_t)o,
+                                 o->obj_id, DAVE_GENERIC_ALL, 0, &h);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    *out = h;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtUserGetProcessWindowStation(void) · devuelve un HANDLE, no un NTSTATUS. */
+static uint32_t nt_get_winsta(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)args;
+    return win_get_obj(ctx, DAVE_OBJ_WINSTA, DAVE_WINSTA_PATH, out);
+}
+
+/* NtUserGetThreadDesktop(ThreadId) · idem.
+ *
+ * daVE tiene UN escritorio y todos los hilos estan en el · decir que si a
+ * cualquier tid seria mentir sobre hilos que no existen, asi que el id se
+ * ignora a proposito y eso queda dicho: lo que daVE modela es «el escritorio
+ * de este proceso», no un mapa de hilo a escritorio. */
+static uint32_t nt_get_desktop(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)args;
+    return win_get_obj(ctx, DAVE_OBJ_DESKTOP, DAVE_DESKTOP_PATH, out);
+}
+
 int dave_win_register(void)
 {
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
@@ -314,6 +375,8 @@ int dave_win_register(void)
         { "NtUserEndPaint",           nt_end_paint },
         { "NtUserDestroyWindow",      nt_destroy_window },
         { "NtUserFindWindowEx",       nt_find_window },
+        { "NtUserGetProcessWindowStation", nt_get_winsta },
+        { "NtUserGetThreadDesktop",        nt_get_desktop },
     };
     int n = 0;
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {

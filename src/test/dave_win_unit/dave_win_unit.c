@@ -18,6 +18,7 @@
  *     se CUENTA.
  */
 #include "../../../dave/nt/win.h"
+#include "../../../dave/nt/object.h"
 #include "../../../dave/nt_table.h"
 #include <stdio.h>
 #include <string.h>
@@ -64,12 +65,15 @@ static void mk_us(uint64_t us, uint64_t ws, const char *s)
     put64(us + 8, ws);
 }
 
+static dave_nt_objstore_t OBJS;
+
 static void reset(void)
 {
     memset(gm, 0xEE, sizeof(gm));
     dave_ht_init(&HT); dave_prov_init(&PROV); dave_win_init(&WIN);
+    dave_objs_init(&OBJS);
     memset(&C, 0, sizeof(C));
-    C.ht = &HT; C.prov = &PROV; C.win = &WIN;
+    C.ht = &HT; C.prov = &PROV; C.win = &WIN; C.objs = &OBJS;
     C.mem.read = g_read; C.mem.write = g_write;
     C.pid = 3; C.tid = 3; C.wnd_bitmap = 0x7FFE10020000ull;
     dave_nt_stats_reset();
@@ -91,7 +95,7 @@ static uint64_t ntv(const char *name, const uint64_t *a, uint32_t *st_out)
 int main(void)
 {
     printf("dave_win_unit\n");
-    chk(dave_win_register() == 8, "se registran las 8 Nt* de ventanas");
+    chk(dave_win_register() == 10, "se registran las 10 Nt* de ventanas");
 
     grp("1 · la clase tiene que estar REGISTRADA");
     {
@@ -242,6 +246,54 @@ int main(void)
         ntv("NtUserDestroyWindow", dw, &st);
         chk(st == DAVE_STATUS_INVALID_HANDLE,
             "un HWND que no existe: INVALID_HANDLE");
+    }
+
+
+    grp("LA ESTACION DE VENTANAS Y EL ESCRITORIO · el limite de la ENTRADA");
+    {
+        reset();
+        dave_win_register();
+
+        /* No son adornos: un proceso solo ve las ventanas de SU estacion y
+         * SU escritorio.  Por eso crearse un escritorio propio es como una
+         * muestra corre algo sin que aparezca en la pantalla del usuario. */
+        uint32_t st = 0;
+        uint64_t a[1] = { 0 };
+        uint64_t h1 = ntv("NtUserGetProcessWindowStation", a, &st);
+        chk(st == 0 && h1 != 0, "hay una estacion de ventanas");
+
+        const dave_handle_entry_t *e = dave_ht_lookup(&HT, (dave_handle_t)h1);
+        chk(e != NULL, "y el handle esta en la tabla · es una capacidad como "
+                       "cualquier otra");
+        chk(e && strcmp(dave_obj_type_name(e->type), "WindowStation") == 0,
+            "de tipo \"WindowStation\" · es lo que `NtQueryObject` tiene que "
+            "contestar, y un sistema al que le falte el tipo se detecta con "
+            "una llamada");
+        { dave_nt_obj_t *o = dave_objs_by_id(&OBJS, e->obj_id);
+          chk(o && strstr(o->name, "windowstations") != NULL &&
+              strstr(o->name, "winsta0") != NULL,
+              "y su nombre es la RUTA COMPLETA bajo la sesion"); }
+
+        /* PEDIRLA DOS VECES DA LA MISMA · dos objetos distintos harian que
+         * dos handles del mismo proceso hablaran de estaciones distintas. */
+        uint64_t h2 = ntv("NtUserGetProcessWindowStation", a, &st);
+        chk(st == 0 && h2 != 0 && h2 != h1, "pedirla otra vez da OTRO handle");
+        { const dave_handle_entry_t *e2 = dave_ht_lookup(&HT, (dave_handle_t)h2);
+          chk(e2 && e2->obj_id == e->obj_id,
+              "pero del MISMO objeto · la estacion es una sola"); }
+
+        /* EL ESCRITORIO SE LLAMA `\Default`, A SECAS · NT no le pone la
+         * estacion delante.  Ponersela seria «mejorarlo» hasta que deje de
+         * coincidir con lo que contesta Windows. */
+        uint64_t d[1] = { 3 /*tid*/ };
+        uint64_t hd = ntv("NtUserGetThreadDesktop", d, &st);
+        chk(st == 0 && hd != 0, "y hay un escritorio");
+        { const dave_handle_entry_t *ed = dave_ht_lookup(&HT, (dave_handle_t)hd);
+          chk(ed && strcmp(dave_obj_type_name(ed->type), "Desktop") == 0,
+              "de tipo \"Desktop\"");
+          dave_nt_obj_t *o = ed ? dave_objs_by_id(&OBJS, ed->obj_id) : 0;
+          chk(o && strcmp(o->name, "\\Default") == 0,
+              "y se llama `\\Default` a secas"); }
     }
 
     printf("dave_win_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
