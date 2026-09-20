@@ -3339,3 +3339,76 @@ resumen, pasa a `ntexec`.
 | archivo | antes | ahora |
 |---|---|---|
 | `virtual.c` | 461 | **391** |
+
+---
+
+## Cuadragésima primera tanda · `FullDllName` estuvo ocho bytes antes de donde va
+
+La cuenta, sobre `_LDR_DATA_TABLE_ENTRY` de `winternl.h:3853`:
+
+```
+InLoadOrderLinks           0x00   (16)
+InMemoryOrderLinks         0x10   (16)
+InInitializationOrderLinks 0x20   (16)
+DllBase                    0x30   (8)
+EntryPoint                 0x38   (8)
+SizeOfImage                0x40   (4 + 4 de relleno)
+FullDllName                0x48   (UNICODE_STRING, 16)
+BaseDllName                0x58   (UNICODE_STRING, 16)
+```
+
+daVE escribía `FullDllName` en **0x40**. Lo que cae ahí es `SizeOfImage`: el
+largo del nombre se escribía encima del tamaño de la imagen, y el puntero al
+texto donde viven los dos `USHORT` del `UNICODE_STRING`.
+
+**Y no lo cazó nadie porque el arnés copiaba el mismo error** — leía el largo en
+0x40 y el buffer en 0x48. Los dos se entendían perfectamente entre ellos, y los
+dos estaban mal.
+
+> Un oráculo que comparta la equivocación del sistema que mide no mide nada.
+
+### `BaseDllName` no se escribía
+
+Es **el campo con el que una muestra compara**. Recorrer `PEB->Ldr` es cómo un
+binario encuentra `ntdll` sin importar nada, y compara contra el nombre
+**corto**. Quedaba en cero: ninguna muestra real encontraba un módulo.
+
+Su `Buffer` ahora apunta **dentro** del de `FullDllName`, al último componente
+— que es lo que hace Windows y lo que evita tener el nombre guardado dos veces.
+Con dos copias, renombrar una dejaría la otra y el módulo se llamaría distinto
+según por dónde se mire.
+
+### Y una tercera forma de escribir la ruta de la propia imagen
+
+El LDR decía `C:\daVE\image.exe`, distinto de lo que contestan
+`ProcessImageFileName` y `ProcessImageFileNameWin32`. **Tres formas de escribir
+la ruta de la propia imagen son tres programas** para quien las cruce. Ahora
+sale del mismo prefijo.
+
+### El escritor del PEB no tenía ni una prueba
+
+Es la estructura que una muestra lee más — `PEB->BeingDebugged` es el
+anti-depurador más común que hay — y tenía **cero** cobertura. Por eso el
+desplazamiento erróneo sobrevivió toda la vida del módulo.
+
+`dave_peb_unit` son cuatro grupos: la lista **circular** (con un NULL al final,
+un recorrido escrito como el de Windows no para: lee la dirección cero), los
+offsets contra la cuenta de la cabecera, `BaseDllName` apuntando dentro de
+`FullDllName`, y la ruta de la imagen coincidiendo con la de las `Nt*`.
+
+### Y `GetModuleFileNameW`
+
+Devolvía cero y dejaba el buffer vacío. El oráculo lo usaba para abrir su propio
+ejecutable, y el mensaje que imprimía era `can't open L"": 87` — sobre una ruta
+vacía, que no dice de dónde salió el vacío.
+
+Ahora sale de `FullDllName` de la entrada del PEB, y el mensaje es:
+
+```
+can't open L"C:\windows\system32\ntdll.dll": 2
+```
+
+`ERROR_FILE_NOT_FOUND`, que es **la verdad**: daVE no tiene ntdll como archivo.
+El hallazgo pasó de «no sé qué pedí» a «pedí esto y no está».
+
+**24** suites de host (una nueva), gate **72 PASS**.

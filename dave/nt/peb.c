@@ -125,8 +125,16 @@ uint32_t dave_peb_write_ldr(dave_io_ctx_t *c, const dave_peb_t *p)
     /* Los nombres, en UTF-16, detras de las dos entradas. */
     uint64_t nm0 = p->ldr_base + 0x100 + 2 * DAVE_LDRE_SIZE;
     uint64_t nm1 = nm0 + 0x80;
-    static const char *N0 = "C:\\daVE\\image.exe";
-    static const char *N1 = "C:\\Windows\\System32\\ntdll.dll";
+    /* LOS NOMBRES SON RUTAS COMPLETAS, y el de la imagen sale del MISMO
+     * prefijo que `ProcessImageFileNameWin32` (io.h).  Decia
+     * `C:\daVE\image.exe` — una TERCERA forma de escribir la ruta de la
+     * propia imagen, distinta de las otras dos.  Un analista que cruce el PEB
+     * con `QueryFullProcessImageName` veria dos programas. */
+    static char N0buf[160];
+    dave_nt_path_join(N0buf, sizeof(N0buf), DAVE_NT_WIN32_PREFIX,
+                      c->image_name ? c->image_name : "sotos.exe");
+    const char *N0 = N0buf;
+    static const char *N1 = "C:\\windows\\system32\\ntdll.dll";
 
     struct { uint64_t at, base, links_next, links_prev, name_at; const char *name; }
     ent[2] = {
@@ -149,6 +157,33 @@ uint32_t dave_peb_write_ldr(dave_io_ctx_t *c, const dave_peb_t *p)
         memcpy(e + DAVE_LDRE_FULLNAME_OFF + 0, &blen, 2);
         memcpy(e + DAVE_LDRE_FULLNAME_OFF + 2, &bmax, 2);
         memcpy(e + DAVE_LDRE_FULLNAME_OFF + 8, &ent[i].name_at, 8);
+
+        /* ── `BaseDllName` · EL CAMPO CON EL QUE UNA MUESTRA COMPARA ──────
+         *
+         * Recorrer la lista del PEB es como un binario encuentra `ntdll` sin
+         * importar nada, y compara contra el nombre CORTO.  daVE no escribia
+         * este campo: quedaba en cero, asi que ninguna muestra real encontraba
+         * un modulo.
+         *
+         * Su `Buffer` APUNTA DENTRO del de `FullDllName`, al ultimo
+         * componente — que es lo que hace Windows y lo que evita tener el
+         * nombre guardado dos veces.  Con dos copias, renombrar una dejaria la
+         * otra, y el modulo se llamaria distinto segun por donde se mire. */
+        size_t leaf = 0;
+        for (size_t k = 0; k < n; ++k) if (ent[i].name[k] == '\\') leaf = k + 1;
+        uint16_t slen = (uint16_t)((n - leaf) * 2);
+        uint16_t smax = (uint16_t)((n - leaf) * 2 + 2);
+        uint64_t sat  = ent[i].name_at + leaf * 2;
+        memcpy(e + DAVE_LDRE_BASENAME_OFF + 0, &slen, 2);
+        memcpy(e + DAVE_LDRE_BASENAME_OFF + 2, &smax, 2);
+        memcpy(e + DAVE_LDRE_BASENAME_OFF + 8, &sat, 8);
+
+        /* Y `SizeOfImage` · el campo que el largo del nombre estaba pisando.
+         * Es un dato que daVE tiene, y un cero ahi hace que quien recorra la
+         * lista crea que el modulo mide nada. */
+        { uint32_t si = (ent[i].base == p->ntdll_base) ? p->ntdll_size
+                                                       : p->image_size;
+          memcpy(e + DAVE_LDRE_SIZEOFIMAGE_OFF, &si, 4); }
         if (c->mem.write(c->mem.user, ent[i].at, e, sizeof(e)) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
 

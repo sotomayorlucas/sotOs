@@ -1098,6 +1098,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         P.ldr_base = DAVE_LDR_BASE;
         P.image_base = img.image_base;
         P.ntdll_base = DAVE_NTDLL_BASE;
+        /* `SizeOfImage` de cada entrada del LDR · dos datos que daVE ya tiene
+         * y que quedaban en CERO porque el largo del nombre los pisaba. */
+        P.image_size = img.size_of_image;
+        P.ntdll_size = g_ntinfo.size;
+        /*  de cada entrada del LDR · dos datos que daVE ya tiene
+         * y que estaban en cero porque el nombre los pisaba. */
+        P.image_size = img.size_of_image;
+        P.ntdll_size = g_ntinfo.size;
         P.pid = b->ctx.pid;
         P.tid = b->ctx.tid;
         /* being_debugged queda en 0 · es la VERDAD (daVE no es un depurador de

@@ -65,7 +65,41 @@
 #define DAVE_LDR_MODULE_LIST_OFF      0x20
 #define DAVE_LDRE_LINKS_OFF           0x10
 #define DAVE_LDRE_DLLBASE_OFF         0x30
-#define DAVE_LDRE_FULLNAME_OFF        0x40
+
+/* ── `FullDllName` ESTA EN 0x48, NO EN 0x40 · y estuvo mal ───────────────
+ *
+ * La cuenta, sobre `_LDR_DATA_TABLE_ENTRY` de
+ * `external/wine-tests/include/winternl.h:3853`:
+ *
+ *   InLoadOrderLinks           0x00   (16)
+ *   InMemoryOrderLinks         0x10   (16)
+ *   InInitializationOrderLinks 0x20   (16)
+ *   DllBase                    0x30   (8)
+ *   EntryPoint                 0x38   (8)
+ *   SizeOfImage                0x40   (4 + 4 de relleno)
+ *   FullDllName                0x48   (UNICODE_STRING, 16)
+ *   BaseDllName                0x58   (UNICODE_STRING, 16)
+ *
+ * daVE escribia `FullDllName` en 0x40, o sea OCHO BYTES ANTES.  Lo que caia
+ * ahi era `SizeOfImage`: el largo del nombre se escribia encima del tamaño de
+ * la imagen, y el PUNTERO al texto caia donde viven los dos USHORT del
+ * `UNICODE_STRING`.  Un programa que recorra el PEB con el layout de verdad
+ * lee basura en los tres campos.
+ *
+ * Y NADIE LO CAZO PORQUE EL ARNES COPIABA EL MISMO ERROR · el shim leia el
+ * largo en 0x40 y el buffer en 0x48, asi que los dos se entendian
+ * perfectamente entre ellos.  Dos registros del mismo hecho que coinciden…
+ * con un tercero —Windows— que no.  Un oraculo que comparta la equivocacion
+ * del sistema que mide no mide nada, y por eso los offsets salen de la
+ * CABECERA y no del codigo que ya estaba.
+ *
+ * Esto NO es cosmetico: recorrer la lista del PEB es como una muestra
+ * encuentra `ntdll` y `kernel32` sin importar nada, y `BaseDllName` es el
+ * campo con el que compara.  Sin el, ninguna muestra real encuentra un modulo.
+ */
+#define DAVE_LDRE_SIZEOFIMAGE_OFF     0x40
+#define DAVE_LDRE_FULLNAME_OFF        0x48
+#define DAVE_LDRE_BASENAME_OFF        0x58
 #define DAVE_LDRE_SIZE                0x80
 
 /* NO VERIFICADO contra las cabeceras de este disco · cae dentro de un
@@ -155,6 +189,12 @@ typedef struct {
     uint32_t nt_global_flag;
     uint64_t image_base;
     uint64_t ntdll_base;
+    /* `SizeOfImage` de cada modulo · va en la entrada del LDR, y un cero ahi
+     * hace que quien recorra la lista crea que el modulo mide nada.  Es el
+     * campo que el largo del nombre estaba pisando cuando `FullDllName` se
+     * escribia ocho bytes antes de donde va. */
+    uint32_t image_size;
+    uint32_t ntdll_size;
     uint32_t pid, tid;
     /* La pila del hilo PRINCIPAL · `stack_base` es el TOPE y `stack_limit` el
      * fondo, que es al reves de lo que los nombres sugieren.  Es el convenio

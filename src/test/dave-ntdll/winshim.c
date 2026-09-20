@@ -377,8 +377,15 @@ static void *ds_get_module(const char *name)
     for (int guard = 0; cur && cur != head && guard < 256; ++guard) {
         char *ent = cur - 0x10;                    /* al principio de la entrada */
         void *dllbase = *(void **)(ent + 0x30);
-        unsigned short len = *(unsigned short *)(ent + 0x40);
-        unsigned short *buf = *(unsigned short **)(ent + 0x48);
+        /* SE COMPARA CONTRA `BaseDllName` (0x58), NO CONTRA `FullDllName`.
+         *
+         * Es lo que hace Windows y lo que hace una muestra: el nombre corto.
+         * Este bucle leia 0x40 —donde vive `SizeOfImage`— porque daVE escribia
+         * el nombre ocho bytes antes de donde va.  Los dos se entendian
+         * perfectamente entre ellos y los dos estaban mal: un oraculo que
+         * comparta la equivocacion del sistema que mide no mide nada. */
+        unsigned short len = *(unsigned short *)(ent + 0x58);
+        unsigned short *buf = *(unsigned short **)(ent + 0x60);
         if (dllbase && buf && ds_name_matches(buf, len, name)) return dllbase;
         cur = *(char **)cur;
     }
@@ -854,8 +861,61 @@ static void *WINAPI ds_GetModuleHandleW(const unsigned short *n)
     buf[i] = 0;
     return ds_get_module(buf);
 }
+/* ── LA RUTA DE LA PROPIA IMAGEN ─────────────────────────────────────────
+ *
+ * Devolvia CERO y dejaba el buffer vacio, y el oraculo lo usaba para abrir su
+ * propio ejecutable: `CreateFileW(L"")` con INVALID_PARAMETER, y detras un
+ * bloque entero midiendo sobre un handle que no existe.  El sintoma que
+ * imprimia era `can't open L"": 87` — un mensaje sobre una ruta vacia, que no
+ * dice de donde salio el vacio.
+ *
+ * LA RUTA NO SE ESCRIBE AQUI · se pide a
+ * `NtQueryInformationProcess(ProcessImageFileNameWin32)`, que es el MISMO
+ * registro que contesta daVE por la tabla `Nt*`.  Una segunda copia se
+ * separaria, y entonces `GetModuleFileNameW` y `QueryFullProcessImageName`
+ * darian dos rutas para la misma imagen — que es justo lo que un analista
+ * cruza.
+ *
+ * Solo contesta por el modulo PRINCIPAL (`NULL` o la base de la imagen).  Para
+ * otro modulo haria falta recorrer la lista del PEB, y devolver la ruta del
+ * principal para cualquier handle seria contestar sobre otra cosa. */
 static DWORD WINAPI ds_GetModuleFileNameW(void *m, unsigned short *b, DWORD c)
-{ (void)m; if (c) b[0] = 0; ds_SetLastError(120); return 0; }
+{
+    if (!b || !c) { ds_SetLastError(87); return 0; }
+    /* LA RUTA SALE DE `FullDllName` DE LA ENTRADA DEL PEB · el campo existe
+     * para esto, y recorrer la lista es lo que hace Windows.  Con `NULL` se
+     * pide la del modulo principal, que es el convenio de Win32. */
+    void *want = m ? m : ds_main_module();
+    unsigned short len = 0, *src = 0;
+    { char *peb = ds_peb();
+      char *ldr = peb ? *(char **)(peb + 0x18) : 0;
+      char *head = ldr ? ldr + 0x20 : 0;
+      char *cur = head ? *(char **)head : 0;
+      for (int guard = 0; cur && cur != head && guard < 256; ++guard) {
+          char *ent = cur - 0x10;
+          if (*(void **)(ent + 0x30) == want) {
+              len = *(unsigned short *)(ent + 0x48);      /* FullDllName */
+              src = *(unsigned short **)(ent + 0x50);
+              break;
+          }
+          cur = *(char **)cur;
+      } }
+    unsigned n = len / 2;
+    if (!src || !n) { ds_SetLastError(120); b[0] = 0; return 0; }
+    if (n + 1 > c) {
+        /* Windows TRUNCA y devuelve `c` · no falla.  Devolver el largo
+         * necesario seria el contrato de `GetSystemDirectoryW`, que es otro:
+         * dos funciones parecidas con dos contratos, y confundirlos hace que
+         * el llamador reserve mal. */
+        for (unsigned i = 0; i + 1 < c; ++i) b[i] = src[i];
+        b[c - 1] = 0;
+        ds_SetLastError(122 /*ERROR_INSUFFICIENT_BUFFER*/);
+        return c;
+    }
+    for (unsigned i = 0; i < n; ++i) b[i] = src[i];
+    b[n] = 0;
+    return n;
+}
 
 /* ── EL DIRECTORIO DE SISTEMA · y por que NO puede devolver cero ─────────
  *
