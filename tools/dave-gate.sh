@@ -697,7 +697,28 @@ ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-311}"
 # separan y la misma clave informa dos numeros segun por donde se pregunte.
 # Y `KeyValueFullInformationAlign64` es la misma estructura con el dato
 # empujado a multiplo de ocho — existe para leer un REG_QWORD sin copiarlo.
-ntcheck reg     "${DAVE_NTDLL_MAX_REG:-214}"
+# Y DE 214 A 202 · UN NOMBRE QUE NO ENTRA NO SE RECORTA, Y `NtOpenKeyEx`.
+#
+# Recortar un nombre de valor hace que dos nombres distintos colapsen en uno:
+# quien escriba `…aaaa_uno` y `…aaaa_dos` termina con UN valor, y el segundo
+# se lleva puesto al primero sin que nada lo diga.  NT tiene su tope y daVE
+# uno mas chico —limitacion declarada— pero la RESPUESTA en el tope tiene que
+# ser la misma: INVALID_PARAMETER al escribir, OBJECT_NAME_NOT_FOUND al leer o
+# borrar, porque un nombre que no se puede escribir tampoco puede estar
+# guardado.
+#
+# `KeyCachedInformation` mide CUARENTA y no treinta y seis · empieza con un
+# LARGE_INTEGER, asi que su alineacion es de ocho y `sizeof` redondea los 36
+# bytes de campos.  El oraculo compara contra `sizeof`, y un llamador que
+# reserve eso y reciba 36 cree que le faltan cuatro.
+#
+# Y `NtOpenKeyEx` era un stub declarado.  Es `NtOpenKey` mas un ULONG de
+# opciones; la unica que importa —`REG_OPTION_OPEN_LINK`— abre la clave de
+# ENLACE en vez de seguirla, y daVE no modela enlaces de registro: sin ellos
+# las dos formas dan la MISMA clave, y eso es la verdad, no un atajo.  Una
+# opcion DESCONOCIDA si se dice: ignorarla seria abrir algo distinto de lo que
+# se pidio.
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-202}"
 ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1103}"
 # EL TOPE DE file.c SUBIO DE 162 A 169, Y ES UNA MEJORA.
 #

@@ -260,6 +260,41 @@ static uint32_t nt_open_key(void *ctx, const uint64_t *args, uint64_t *out)
 #define DAVE_LICENSE_KEY "\\registry\\machine\\system\\currentcontrolset" \
                          "\\control\\productoptions"
 
+/* ── UN NOMBRE DE VALOR QUE NO ENTRA NO SE RECORTA ───────────────────────
+ *
+ * Recortarlo hace que dos nombres distintos colapsen en uno: quien escriba
+ * `…aaaa_uno` y `…aaaa_dos` termina con UN valor, y el segundo se lleva
+ * puesto el primero sin que nada lo diga.
+ *
+ * NT tiene su propio tope (16383 caracteres) y daVE uno mucho mas chico, que
+ * es una limitacion DECLARADA.  Lo que no puede diferir es la RESPUESTA en el
+ * tope: un nombre demasiado largo es INVALID_PARAMETER al escribir, y
+ * OBJECT_NAME_NOT_FOUND al leer o borrar — porque un nombre que no se puede
+ * escribir tampoco puede estar guardado.
+ *
+ * Devuelve 0 si el nombre entra, 1 si es demasiado largo, -1 si la memoria no
+ * se pudo leer.  Un nombre VACIO es legitimo: es el valor por omision de la
+ * clave. */
+static int read_value_name(dave_io_ctx_t *c, uint64_t us, char *out, size_t cap)
+{
+    out[0] = 0;
+    if (!us) return 0;                       /* sin UNICODE_STRING · el default */
+    uint16_t nlen = 0; uint64_t nbuf = 0;
+    if (c->mem.read(c->mem.user, us, &nlen, 2) != 0 ||
+        c->mem.read(c->mem.user, us + 8, &nbuf, 8) != 0)
+        return -1;
+    size_t chars = nlen / 2;
+    if (!chars || !nbuf) return 0;
+    if (chars >= cap) return 1;              /* NO se recorta · se dice */
+    for (size_t i = 0; i < chars; ++i) {
+        uint16_t wc = 0;
+        if (c->mem.read(c->mem.user, nbuf + i * 2, &wc, 2) != 0) return -1;
+        out[i] = wc < 0x80 ? (char)wc : '?';
+    }
+    out[chars] = 0;
+    return 0;
+}
+
 static uint32_t nt_query_license(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
@@ -305,6 +340,36 @@ static uint32_t nt_query_license(void *ctx, const uint64_t *args, uint64_t *out)
     return DAVE_STATUS_SUCCESS;
 }
 
+/* ── `NtOpenKeyEx` · LA MISMA, CON OPCIONES ──────────────────────────────
+ *
+ * `NtOpenKeyEx(Key, Access, OA, OpenOptions)` es `NtOpenKey` mas un ULONG de
+ * opciones.  La unica que importa es `REG_OPTION_OPEN_LINK`: abre la clave de
+ * ENLACE en vez de seguirla.
+ *
+ * daVE no modela enlaces simbolicos de REGISTRO —los del espacio de nombres de
+ * objetos si, pero son otra cosa— y en un registro sin enlaces las dos formas
+ * de abrir dan la MISMA clave.  O sea que ignorar la opcion no es un stub
+ * silencioso: es la respuesta correcta mientras no haya enlaces, y esta
+ * dicho.  El dia que los haya, este es el sitio.
+ *
+ * Lo que SI cambia es que ahora la llamada existe.  Era un stub declarado, y
+ * reg.c la usa para todo el bloque de enlaces: veintiuna aserciones median
+ * sobre un handle que nunca se abrio. */
+static uint32_t nt_open_key_ex(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t opts = DAVE_ARG_U32(args[3]);
+    /* `REG_OPTION_OPEN_LINK` es 0x8 · cualquier OTRA opcion no se conoce, y
+     * una opcion desconocida que se ignora es memoria que no cumple lo
+     * pedido, igual que en los parametros extendidos de la memoria. */
+    if (opts & ~0x8u) {
+        dave_nt_unmodeled(c, "NtOpenKeyEx", opts);
+        return DAVE_STATUS_NOT_IMPLEMENTED;
+    }
+    return nt_open_key(ctx, args, out);
+}
+
 /* NtDeleteKey(Key) */
 static uint32_t nt_delete_key(void *ctx, const uint64_t *args, uint64_t *out)
 {
@@ -331,21 +396,12 @@ static uint32_t nt_set_value(void *ctx, const uint64_t *args, uint64_t *out)
     if (!k) return st;
 
     char name[DAVE_REG_NAME_MAX];
-    name[0] = 0;
-    if (args[1]) {
-        uint16_t len = 0; uint64_t buf = 0;
-        if (c->mem.read(c->mem.user, args[1], &len, 2) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
-        if (c->mem.read(c->mem.user, args[1] + 8, &buf, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
-        size_t chars = len / 2;
-        if (chars >= sizeof(name)) chars = sizeof(name) - 1;
-        for (size_t i = 0; i < chars; ++i) {
-            uint16_t wc = 0;
-            if (c->mem.read(c->mem.user, buf + i * 2, &wc, 2) != 0)
-                return DAVE_STATUS_ACCESS_VIOLATION;
-            name[i] = wc < 0x80 ? (char)wc : '?';
-        }
-        name[chars] = 0;
-    }
+    { int r = read_value_name(c, args[1], name, sizeof(name));
+      if (r < 0) return DAVE_STATUS_ACCESS_VIOLATION;
+      /* Escribir un nombre que no entra es INVALID_PARAMETER · recortarlo
+       * colapsaria dos nombres distintos en uno, y el segundo se llevaria
+       * puesto al primero sin que nada lo diga. */
+      if (r > 0) return DAVE_STATUS_INVALID_PARAMETER; }
 
     uint32_t size = DAVE_ARG_U32(args[5]);
     uint8_t data[DAVE_REG_DATA_MAX];
@@ -369,21 +425,11 @@ static uint32_t nt_delete_value(void *ctx, const uint64_t *args, uint64_t *out)
     uint32_t st = 0;
     dave_reg_key_t *k = key_of(c, args[0], DAVE_KEY_SET_VALUE, &st);
     if (!k) return st;
-    char name[DAVE_REG_NAME_MAX]; name[0] = 0;
-    if (args[1]) {
-        uint16_t len = 0; uint64_t buf = 0;
-        if (c->mem.read(c->mem.user, args[1], &len, 2) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
-        if (c->mem.read(c->mem.user, args[1] + 8, &buf, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
-        size_t chars = len / 2;
-        if (chars >= sizeof(name)) chars = sizeof(name) - 1;
-        for (size_t i = 0; i < chars; ++i) {
-            uint16_t wc = 0;
-            if (c->mem.read(c->mem.user, buf + i * 2, &wc, 2) != 0)
-                return DAVE_STATUS_ACCESS_VIOLATION;
-            name[i] = wc < 0x80 ? (char)wc : '?';
-        }
-        name[chars] = 0;
-    }
+    char name[DAVE_REG_NAME_MAX];
+    { int r = read_value_name(c, args[1], name, sizeof(name));
+      if (r < 0) return DAVE_STATUS_ACCESS_VIOLATION;
+      /* Un nombre que no se puede escribir tampoco puede estar guardado. */
+      if (r > 0) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND; }
     st = dave_reg_value_del(k, name);
     reg_prov(c, DAVE_PRED_DELETE, "NtDeleteValueKey", k->obj_id, st, 0);
     return st;
@@ -508,21 +554,11 @@ static uint32_t nt_query_value(void *ctx, const uint64_t *args, uint64_t *out)
     dave_reg_key_t *k = key_of(c, args[0], DAVE_KEY_QUERY_VALUE, &st);
     if (!k) return st;
 
-    char name[DAVE_REG_NAME_MAX]; name[0] = 0;
-    if (args[1]) {
-        uint16_t len = 0; uint64_t buf = 0;
-        if (c->mem.read(c->mem.user, args[1], &len, 2) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
-        if (c->mem.read(c->mem.user, args[1] + 8, &buf, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
-        size_t chars = len / 2;
-        if (chars >= sizeof(name)) chars = sizeof(name) - 1;
-        for (size_t i = 0; i < chars; ++i) {
-            uint16_t wc = 0;
-            if (c->mem.read(c->mem.user, buf + i * 2, &wc, 2) != 0)
-                return DAVE_STATUS_ACCESS_VIOLATION;
-            name[i] = wc < 0x80 ? (char)wc : '?';
-        }
-        name[chars] = 0;
-    }
+    char name[DAVE_REG_NAME_MAX];
+    { int r = read_value_name(c, args[1], name, sizeof(name));
+      if (r < 0) return DAVE_STATUS_ACCESS_VIOLATION;
+      /* Un nombre que no se puede escribir tampoco puede estar guardado. */
+      if (r > 0) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND; }
 
     const dave_reg_value_t *v = dave_reg_value_get(k, name);
     if (!v) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
@@ -676,7 +712,12 @@ static uint32_t nt_query_key(void *ctx, const uint64_t *args, uint64_t *out)
         memcpy(blob + 24, &maxvn, 4);
         memcpy(blob + 28, &maxvd, 4);
         memcpy(blob + 32, &nl, 4);
-        return put_reg(c, args[2], DAVE_ARG_U32(args[3]), blob, 36, 36, args[4]);
+        /* CUARENTA, NO TREINTA Y SEIS · la estructura empieza con un
+         * LARGE_INTEGER, asi que su alineacion es de ocho y `sizeof` redondea
+         * los 36 bytes de campos a 40.  El oraculo compara contra `sizeof`
+         * (reg.c:2119), no contra la suma de los campos — y un llamador que
+         * reserve `sizeof` y reciba 36 cree que le faltan cuatro. */
+        return put_reg(c, args[2], DAVE_ARG_U32(args[3]), blob, 40, 40, args[4]);
     }
     if (cls == 2) {          /* KeyFullInformation · las CUENTAS */
         /* LastWriteTime(8) TitleIndex(4) ClassOffset(4) ClassLength(4)
@@ -719,6 +760,7 @@ int dave_reg_register(void)
         { "NtQueryValueKey",      nt_query_value },
         { "NtEnumerateValueKey",  nt_enum_value },
         { "NtQueryLicenseValue",  nt_query_license },
+        { "NtOpenKeyEx",          nt_open_key_ex },
         { "NtEnumerateKey",       nt_enum_key },
         { "NtQueryKey",           nt_query_key },
         { "NtFlushKey",           nt_flush_key },

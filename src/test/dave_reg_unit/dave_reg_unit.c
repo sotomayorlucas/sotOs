@@ -147,7 +147,7 @@ static uint32_t mk_key(const char *path, uint32_t access, uint32_t *disp)
 int main(void)
 {
     printf("dave_reg_unit\n");
-    chk(dave_reg_register() == 11, "se registran las 11 Nt* del registro");
+    chk(dave_reg_register() == 12, "se registran las 12 Nt* del registro");
 
     grp("1 · normalizar · el registro NO distingue mayusculas");
     {
@@ -677,6 +677,55 @@ int main(void)
           chk(ntN("NtQueryLicenseValue", a) == S_OK, "y con sitio, sale"); }
         chk(get32(RLEN) == 12 && gm[DATA - GBASE] == 'E',
             "con el dato de verdad");
+    }
+
+    grp("VN · UN NOMBRE DE VALOR QUE NO ENTRA NO SE RECORTA");
+    {
+        reset();
+        (void)mk_key("\\registry", KEY_ALL, NULL);
+        (void)mk_key("\\registry\\machine", KEY_ALL, NULL);
+        uint32_t hk = mk_key("\\registry\\machine\\vn", KEY_ALL, NULL);
+        chk(hk != 0, "hay una clave");
+
+        /* Un nombre MAS LARGO que el tope · recortarlo haria que dos nombres
+         * distintos colapsen en uno, y el segundo se llevaria puesto al
+         * primero sin que nada lo diga. */
+        { char largo[DAVE_REG_NAME_MAX + 8];
+          for (size_t i = 0; i < sizeof(largo) - 1; ++i) largo[i] = 'a';
+          largo[sizeof(largo) - 1] = 0;
+          mk_us(UNI2, WST2, largo); }
+        { uint64_t a[6] = { hk, UNI2, 0, DAVE_REG_DWORD, DATA, 4 };
+          chk(ntN("NtSetValueKey", a) == 0xC000000Du,
+              "escribirlo es INVALID_PARAMETER · no un exito que recorta"); }
+        { uint64_t a[6] = { hk, UNI2, 2 /*Partial*/, BUF, 64, PRL };
+          chk(ntN("NtQueryValueKey", a) == 0xC0000034u,
+              "y leerlo es OBJECT_NAME_NOT_FOUND · un nombre que no se puede "
+              "escribir tampoco puede estar guardado"); }
+        { uint64_t a[2] = { hk, UNI2 };
+          chk(ntN("NtDeleteValueKey", a) == 0xC0000034u, "y borrarlo, igual"); }
+
+        /* `KeyCachedInformation` mide CUARENTA · empieza con un
+         * LARGE_INTEGER, asi que `sizeof` redondea los 36 bytes de campos. */
+        { uint64_t a[5] = { hk, 4 /*KeyCachedInformation*/, BUF, 40, PRL };
+          chk(ntN("NtQueryKey", a) == 0, "`KeyCachedInformation` contesta"); }
+        chk(get32(PRL) == 40,
+            "y mide 40, no 36 · el llamador reserva `sizeof` y con 36 cree "
+            "que le faltan cuatro");
+
+        /* `NtOpenKeyEx` · la misma con opciones, y una opcion que no se
+         * conoce NO se ignora. */
+        mk_us(UNI, WSTR, "\\registry\\machine\\vn");
+        mk_oa(OA, 0, UNI);
+        { uint64_t a[4] = { PH, KEY_ALL, OA, 0 };
+          chk(ntN("NtOpenKeyEx", a) == 0, "`NtOpenKeyEx` sin opciones abre"); }
+        { uint64_t a[4] = { PH, KEY_ALL, OA, 8 };
+          chk(ntN("NtOpenKeyEx", a) == 0,
+              "y con `REG_OPTION_OPEN_LINK` tambien · sin enlaces de registro "
+              "las dos formas dan la MISMA clave, y eso es la verdad"); }
+        { uint64_t a[4] = { PH, KEY_ALL, OA, 0x40 };
+          chk(ntN("NtOpenKeyEx", a) == 0xC0000002u,
+              "pero una opcion DESCONOCIDA se dice · ignorarla seria abrir "
+              "algo distinto de lo que se pidio"); }
     }
 
     printf("dave_reg_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
