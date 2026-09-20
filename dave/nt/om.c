@@ -989,10 +989,32 @@ static uint32_t nt_alloc_reserve(void *ctx, const uint64_t *args, uint64_t *out)
 #define DAVE_FILE_CREATED  2u
 #define DAVE_FILE_OPENED   1u
 
+/* `disp` es la DISPOSICION · `FILE_OPEN` (1) exige que ya exista.  Un
+ * mailslot no la lleva (siempre se crea) y por eso el llamador pasa 0.
+ *
+ * Sin esto, `NtCreateNamedPipeFile(FILE_OPEN)` sobre una tuberia que no
+ * existe la CREABA y devolvia exito — el oraculo pide ahi
+ * OBJECT_NAME_NOT_FOUND (om.c:382), y un programa que sondea si su segunda
+ * etapa ya esta escuchando recibiria «si» siempre. */
 static uint32_t om_create_file_obj(dave_io_ctx_t *c, const uint64_t *args,
-                                   dave_obj_type_t type, const char *ntname)
+                                   dave_obj_type_t type, const char *ntname,
+                                   uint32_t disp)
 {
     dave_nt_obj_t *o = NULL;
+    if (disp == 1u /*FILE_OPEN*/) {
+        /* Abrir y no crear · se resuelve el nombre y si no hay nada, se dice.
+         * La ruta la arma el mismo resolvedor que usa el camino de creacion,
+         * asi que los dos ven el mismo espacio de nombres. */
+        (void)ntname;
+        uint32_t st2 = dave_om_open(c, args, type, &o);
+        if (st2 != DAVE_STATUS_SUCCESS) return st2;
+        if (args[3]) {
+            uint64_t iosb[2] = { 0, DAVE_FILE_OPENED };
+            if (c->mem.write(c->mem.user, args[3], iosb, sizeof(iosb)) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+        }
+        return DAVE_STATUS_SUCCESS;
+    }
     /* El OBJECT_ATTRIBUTES va en args[2] y el IO_STATUS_BLOCK en args[3] ·
      * `dave_om_create_ex` mira args[0..2], que es el mismo layout que los
      * NtCreate* de objeto.  Coincide a proposito y esta escrito aqui. */
@@ -1017,10 +1039,15 @@ static uint32_t om_create_file_obj(dave_io_ctx_t *c, const uint64_t *args,
 
 static uint32_t nt_create_pipe(void *ctx, const uint64_t *args, uint64_t *out)
 { (void)out; return om_create_file_obj(ctx, args, DAVE_OBJ_NAMEDPIPE,
-                                       "NtCreateNamedPipeFile"); }
+                                       "NtCreateNamedPipeFile",
+                                       DAVE_ARG_U32(args[5])); }
+/* El mailslot NO lleva disposicion · su quinto argumento es `CreateOptions`.
+ * Pasarle ese valor como si fuera una disposicion es el defecto de siempre —
+ * el mismo indice con dos significados— y daria «abrir» cuando el llamador
+ * pidio E/S sincrona. */
 static uint32_t nt_create_mailslot(void *ctx, const uint64_t *args, uint64_t *out)
 { (void)out; return om_create_file_obj(ctx, args, DAVE_OBJ_MAILSLOT,
-                                       "NtCreateMailslotFile"); }
+                                       "NtCreateMailslotFile", 0); }
 
 /* ── el DEPURADOR QUE NO HAY ──────────────────────────────────────────────
  *

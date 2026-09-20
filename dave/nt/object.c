@@ -9,10 +9,32 @@
 
 /* FNV-1a de 32 bits · UNA definicion, declarada en object.h.  El hash no es
  * seguridad: es lo que hace que un nombre truncado siga siendo el suyo. */
+/* ── LOS NOMBRES DE OBJETO NO DISTINGUEN MAYUSCULAS ──────────────────────
+ *
+ * El Object Manager de NT compara sin distinguir — los directorios de objeto
+ * se crean con `OBJ_CASE_INSENSITIVE` y todo kernel32 pasa esa bandera.  daVE
+ * comparaba byte a byte, asi que `Foo` y `foo` eran DOS objetos.
+ *
+ * No es conformidad de adorno.  Una muestra crea su mutex y mira si ya
+ * existia para saber si hay otra copia suya corriendo; con la comparacion
+ * sensible, la segunda copia escribe otro mutex, no encuentra el primero y se
+ * cree la unica.  El sistema ve dos objetos donde hay uno y el grafo pierde
+ * la arista que los une.
+ *
+ * Lo destapo el espacio de nombres: `\\.\mailslot\x` llega como
+ * `\??\mailslot\x` y el enlace sembrado se llama `MAILSLOT`.  No resolvia.
+ *
+ * SE PLIEGA PARA COMPARAR, NO PARA GUARDAR.  El nombre se almacena con las
+ * mayusculas que le puso quien lo creo, porque `NtQueryObject` lo devuelve y
+ * Windows conserva esa forma.  Plegarlo al guardar haria que un programa vea
+ * su propio nombre cambiado. */
+static char dn_fold_c(char c)
+{ return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
+
 uint32_t dave_objs_name_hash(const char *p, size_t n)
 {
     uint32_t h = 2166136261u;
-    for (size_t i = 0; i < n; ++i) { h ^= (uint8_t)p[i]; h *= 16777619u; }
+    for (size_t i = 0; i < n; ++i) { h ^= (uint8_t)dn_fold_c(p[i]); h *= 16777619u; }
     return h;
 }
 
@@ -59,6 +81,19 @@ static const struct { const char *name; const char *target; } dave_om_seed[] = {
      * deja `len` en 0xdeadbeef y lee `buffer[0x6f56df77]` — que es el fault
      * que mataba la corrida entera a mitad. */
     { "\\GLOBAL??\\GLOBALROOT",         "" },
+    /* ── `PIPE` Y `MAILSLOT` · los dos enlaces que hacen `\\.\pipe\X` ────
+     *
+     * `\\.\pipe\loquesea` se convierte en `\??\pipe\loquesea`, y lo que
+     * lleva eso a `\Device\NamedPipe\loquesea` es un ENLACE SIMBOLICO en
+     * `\GLOBAL??`.  Los directorios de destino ya estaban sembrados; faltaba
+     * el puente, asi que abrir una tuberia por su nombre de Win32 no
+     * encontraba nada aunque el objeto existiera con su nombre de NT.
+     *
+     * Es medio hallazgo por si solo: `\\.\pipe\<algo>` es como una muestra
+     * habla con su segunda etapa, y un sistema que no resuelve ese nombre no
+     * ve el canal aunque lo tenga delante. */
+    { "\\GLOBAL??\\PIPE",              "\\Device\\NamedPipe" },
+    { "\\GLOBAL??\\MAILSLOT",          "\\Device\\MailSlot" },
 };
 
 /* `#` en un nombre sembrado es EL NUMERO DE SESION · sale de DAVE_SESSION_ID,
@@ -132,10 +167,13 @@ static int name_eq_long(const dave_nt_obj_t *o, const char *name,
     if (!o->name_stored) return 0;
     if (o->name_len != full_len || o->name_hash != hash) return 0;
     if (o->name_stored != stored) return 0;
-    /* memcmp y NO strncmp · un NUL en medio del nombre es parte del nombre,
-     * y strncmp lo tomaria por el final.  Ver el comentario de
-     * `name_stored` en object.h. */
-    return memcmp(o->name, name, stored) == 0;
+    /* Comparacion PLEGADA y por LARGO EXPLICITO · lo primero porque NT no
+     * distingue mayusculas (ver `dn_fold_c`), lo segundo porque un NUL en
+     * medio del nombre es parte del nombre y `strncmp` lo tomaria por el
+     * final.  Ver el comentario de `name_stored` en object.h. */
+    for (uint32_t i = 0; i < stored; ++i)
+        if (dn_fold_c(o->name[i]) != dn_fold_c(name[i])) return 0;
+    return 1;
 }
 
 dave_nt_obj_t *dave_objs_open_long(dave_nt_objstore_t *s, dave_obj_type_t type,

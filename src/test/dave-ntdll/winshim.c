@@ -1191,6 +1191,23 @@ IMP(CreateEventW, ds_CreateEventW);
  * cabeceras contra las que compila el oraculo. */
 #define DS_INVALID_HANDLE  ((HANDLE)(LONG_PTR)-1)
 
+/* Las APIs con forma de ARCHIVO devuelven `INVALID_HANDLE_VALUE`, no NULL.
+ *
+ * `CreateMailslot`, `CreateNamedPipe` y `CreateFile` fallan con -1; los
+ * objetos de kernel32 (evento, mutex, seccion) fallan con 0.  Devolver el
+ * equivocado no rompe la llamada: rompe la COMPROBACION del llamador, que
+ * compara contra una constante concreta.  El oraculo hace
+ * `ok(h != INVALID_HANDLE_VALUE)` y un NULL se la cuela — la asercion pasa y
+ * las diez siguientes miden sobre un handle invalido. */
+static HANDLE ds_file_result(NTSTATUS st, HANDLE h)
+{
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
+                            return DS_INVALID_HANDLE; }
+    ds_SetLastError(0);
+    return h;
+}
+
+
 /* `C:\x` → `\??\C:\x` · lo usan las cuatro funciones de abajo, y va en una
  * sola porque el prefijo es UN hecho: escrito en cuatro sitios, el dia que
  * cambie cambiara en tres.
@@ -1203,8 +1220,22 @@ static void ds_nt_path(const unsigned short *name, unsigned short *buf,
                        UNICODE_STRING *us, OBJECT_ATTRIBUTES *oa)
 {
     unsigned i = 0;
+    /* ── `\\.\X` Y `\\?\X` YA SON NOMBRES DE DISPOSITIVO ─────────────────
+     *
+     * `RtlDosPathNameToNtPathName_U` los convierte en `\??\X` · los cuatro
+     * primeros caracteres SE REEMPLAZAN, no se anteponen.  Pegarle `\??\`
+     * delante produce `\??\\\.\pipe\algo`, que no resuelve a nada y hace
+     * que abrir una tuberia por su nombre de Win32 falle aunque el objeto
+     * exista.
+     *
+     * Es el prefijo por el que pasa TODO lo que no es una letra de unidad:
+     * tuberias, mailslots, volumenes por GUID y los caminos largos. */
+    unsigned skip = 0;
+    if (name[0] == '\\' && name[1] == '\\' &&
+        (name[2] == '.' || name[2] == '?') && name[3] == '\\')
+        skip = 4;
     buf[i++] = '\\'; buf[i++] = '?'; buf[i++] = '?'; buf[i++] = '\\';
-    for (unsigned k = 0; name[k] && i < 519; ++k) buf[i++] = name[k];
+    for (unsigned k = skip; name[k] && i < 519; ++k) buf[i++] = name[k];
     buf[i] = 0;
     us->Length = (USHORT)(i * 2);
     us->MaximumLength = (USHORT)(i * 2 + 2);
@@ -2000,12 +2031,104 @@ unsigned short *wcsstr(const unsigned short *h, const unsigned short *n)
  * asercion sale roja EN SU LINEA, que es un hallazgo medido.  Devolver NULL y
  * que la corrida muera decide bastante mas — que todo lo que viene detras no
  * se mida (hallazgo O14). */
+/* ── `CreateNamedPipeA` Y `CreateMailslotA` · LA MITAD QUE SI SE MODELA ──
+ *
+ * daVE no lleva el TRANSITO de una tuberia —bytes, modos de mensaje, el
+ * bloqueo del otro extremo— pero si su EXISTENCIA con nombre, que es la mitad
+ * observable y no es la menos importante: `\\.\pipe\<algo>` es como una
+ * muestra habla con su segunda etapa, y el nombre de la tuberia es una firma
+ * tan buena como la de un mutex.
+ *
+ * El arnes las tenia en `ds_not_impl`, asi que esa mitad no se medía.  Aqui se
+ * traducen a las Nt* que daVE ya implementa, y lo unico que hace falta con
+ * cuidado es el NOMBRE: `\\.\pipe\X` pasa por `\??\pipe\X` y llega a
+ * `\Device\NamedPipe\X` siguiendo un enlace simbolico — el que faltaba en el
+ * espacio de nombres. */
+static HANDLE WINAPI ds_CreateNamedPipeW(const unsigned short *name,
+                                         DWORD open_mode, DWORD pipe_mode,
+                                         DWORD max_inst, DWORD out_buf,
+                                         DWORD in_buf, DWORD timeout, void *sa)
+{
+    (void)sa;
+    if (!name || !name[0]) { ds_SetLastError(87); return DS_INVALID_HANDLE; }
+
+    UNICODE_STRING us; OBJECT_ATTRIBUTES oa; unsigned short nt[520];
+    ds_nt_path(name, nt, &us, &oa);
+    oa.Attributes = 0x40 /*OBJ_CASE_INSENSITIVE*/;
+
+    /* `dwOpenMode` mezcla el ACCESO con las banderas del archivo · los dos
+     * bits bajos son la direccion (INBOUND/OUTBOUND/DUPLEX) y hay que
+     * traducirlos, no pasarlos. */
+    DWORD access = 0x00100000u /*SYNCHRONIZE*/;
+    switch (open_mode & 3u) {
+    case 1 /*PIPE_ACCESS_INBOUND*/:  access |= 0x80000000u; break;
+    case 2 /*PIPE_ACCESS_OUTBOUND*/: access |= 0x40000000u; break;
+    default:                         access |= 0xC0000000u; break;
+    }
+
+    HANDLE h = 0;
+    IO_STATUS_BLOCK iosb;
+    LARGE_INTEGER to;
+    memset(&iosb, 0, sizeof(iosb));
+    /* El tiempo de espera va en unidades de 100 ns y NEGATIVO · un valor
+     * positivo es una hora absoluta, y una tuberia con tiempo de espera «el
+     * 1 de enero de 1601» no espera nada. */
+    to.QuadPart = -((long long)timeout * 10000);
+
+    NTSTATUS st = NtCreateNamedPipeFile(&h, access, &oa, &iosb,
+                                        3 /*FILE_SHARE_READ|WRITE*/,
+                                        3 /*FILE_OPEN_IF*/,
+                                        0x20 /*FILE_SYNCHRONOUS_IO_NONALERT*/,
+                                        (pipe_mode & 4u) ? 1 : 0, /*type msg*/
+                                        (pipe_mode & 2u) ? 1 : 0, /*read msg*/
+                                        (open_mode & 1u) ? 1 : 0, /*completion*/
+                                        max_inst, in_buf, out_buf, &to);
+    return ds_file_result(st, h);
+}
+
+static HANDLE WINAPI ds_CreateNamedPipeA(const char *name, DWORD open_mode,
+                                         DWORD pipe_mode, DWORD max_inst,
+                                         DWORD out_buf, DWORD in_buf,
+                                         DWORD timeout, void *sa)
+{
+    unsigned short w[320];
+    ds_widen(name, w, 320);
+    return ds_CreateNamedPipeW(w, open_mode, pipe_mode, max_inst, out_buf,
+                               in_buf, timeout, sa);
+}
+
+static HANDLE WINAPI ds_CreateMailslotA(const char *name, DWORD max_msg,
+                                        DWORD timeout, void *sa)
+{
+    (void)sa;
+    if (!name || !name[0]) { ds_SetLastError(87); return DS_INVALID_HANDLE; }
+    unsigned short w[320];
+    ds_widen(name, w, 320);
+
+    UNICODE_STRING us; OBJECT_ATTRIBUTES oa; unsigned short nt[520];
+    ds_nt_path(w, nt, &us, &oa);
+    oa.Attributes = 0x40;
+
+    HANDLE h = 0;
+    IO_STATUS_BLOCK iosb;
+    LARGE_INTEGER to;
+    memset(&iosb, 0, sizeof(iosb));
+    to.QuadPart = -((long long)timeout * 10000);
+    NTSTATUS st = NtCreateMailslotFile(&h, 0x80100000u /*GENERIC_READ|SYNC*/,
+                                       &oa, &iosb,
+                                       0x20 /*FILE_SYNCHRONOUS_IO_NONALERT*/,
+                                       0, max_msg, &to);
+    return ds_named_result(st, h);
+}
+
+IMP(CreateNamedPipeA, ds_CreateNamedPipeA);
+IMP(CreateNamedPipeW, ds_CreateNamedPipeW);
+IMP(CreateMailslotA, ds_CreateMailslotA);
+
 IMP(CloseDesktop, ds_not_impl);
 IMP(CloseWindowStation, ds_not_impl);
 IMP(CreateDesktopA, ds_not_impl);
-IMP(CreateMailslotA, ds_not_impl);
 IMP(CreateMutexW, ds_not_impl);
-IMP(CreateNamedPipeA, ds_not_impl);
 IMP(CreateSemaphoreA, ds_not_impl);
 IMP(CreateWaitableTimerA, ds_not_impl);
 IMP(CreateWindowStationA, ds_not_impl);
@@ -2241,6 +2364,7 @@ __asm__(".text\n"
         THUNK(CreateMailslotA)
         THUNK(CreateMutexW)
         THUNK(CreateNamedPipeA)
+        THUNK(CreateNamedPipeW)
         THUNK(CreateSemaphoreA)
         THUNK(CreateWaitableTimerA)
         THUNK(CreateWindowStationA)

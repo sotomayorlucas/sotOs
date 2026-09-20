@@ -829,7 +829,35 @@ ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-1777}"
 #     al objeto; el open fallaba y las ocho aserciones siguientes median sobre
 #     un handle invalido.  Mismo defecto que ya se pago con `system32`: nombrar
 #     algo que despues no se puede abrir.
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-382}"
+# Y DE 382 A 347 · TRES COSAS QUE SE DESTAPARON UNA A OTRA.
+#
+#   · LOS NOMBRES DE OBJETO NO DISTINGUEN MAYUSCULAS.  daVE comparaba byte a
+#     byte, asi que `Foo` y `foo` eran DOS objetos.  No es conformidad de
+#     adorno: una muestra crea su mutex y mira si ya existia para saber si hay
+#     otra copia suya corriendo — con la comparacion sensible, la segunda
+#     escribe otro mutex y se cree la unica.  Se pliega para COMPARAR, no para
+#     guardar: `NtQueryObject` devuelve el nombre con las mayusculas que le
+#     puso quien lo creo.
+#
+#   · FALTABAN LOS ENLACES `\GLOBAL??\PIPE` Y `\GLOBAL??\MAILSLOT`.  Los
+#     directorios de destino ya estaban; faltaba el puente, asi que
+#     `\\.\pipe\X` no llegaba a `\Device\NamedPipe\X`.  Medio hallazgo por si
+#     solo: ese nombre es como una muestra habla con su segunda etapa.
+#
+#   · `FileIoCompletionNotificationInformation` ES 41, NO 32.  Estaba anotada
+#     como «sin verificar»; ahora lo esta, contando el enum de winternl.h.  El
+#     32 no es un hueco, es otra clase — daVE contestaba por la equivocada y
+#     devolvia NOT_IMPLEMENTED por la que le pedian, catorce aserciones abajo.
+#
+# Y en el arnes: `CreateNamedPipe`/`CreateMailslot` de verdad (daVE no modela
+# el TRANSITO de una tuberia pero si su EXISTENCIA con nombre, que es la mitad
+# observable), `\\.\X` y `\\?\X` traducidos como hace
+# `RtlDosPathNameToNtPathName_U` —los cuatro primeros caracteres se
+# REEMPLAZAN, no se anteponen— y las APIs con forma de archivo fallando con
+# `INVALID_HANDLE_VALUE` y no con NULL: un NULL se cuela por
+# `ok(h != INVALID_HANDLE_VALUE)` y las diez aserciones siguientes miden sobre
+# un handle invalido.
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-347}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,

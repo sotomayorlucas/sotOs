@@ -49,9 +49,19 @@
 #define DAVE_FILE_OVERWRITTEN   3u
 /* um/winternl.h:349 */
 #define DAVE_FileDirectoryInformation 1
-/* SIN VERIFICAR en este disco · no estan en winternl.h ni en el ntifs.h de
- * mingw.  Si alguno fuera otro, la operacion se rechaza con
- * INVALID_INFO_CLASS y se cuenta · no se ejecuta la equivocada. */
+/* ── VERIFICADOS CONTANDO EL ENUM DE `winternl.h` ────────────────────────
+ *
+ * Decian «SIN VERIFICAR en este disco».  Ahora lo estan: el enum
+ * `FILE_INFORMATION_CLASS` de external/wine-tests/include/winternl.h:1290
+ * arranca en `FileDirectoryInformation = 1` y sigue sin saltos, asi que el
+ * valor de cada clase es su POSICION.  Se contaron.
+ *
+ * UNO ESTABA MAL · `FileIoCompletionNotificationInformation` es 41 y estaba
+ * escrito 32.  El 32 no es un hueco: es OTRA clase, asi que daVE contestaba
+ * por la equivocada y devolvia NOT_IMPLEMENTED por la que le pedian.  Un
+ * numero mal en una tabla de constantes no falla donde esta — falla catorce
+ * aserciones mas abajo, sobre tuberias y mailslots, diciendo «no
+ * implementada» de algo que si lo estaba. */
 #define DAVE_FileBasicInformation        4
 #define DAVE_FileStandardInformation     5
 #define DAVE_FileInternalInformation     6
@@ -63,7 +73,7 @@
 #define DAVE_FileModeInformation        16
 #define DAVE_FileAlignmentInformation   17
 #define DAVE_FileAllInformation         18
-#define DAVE_FileIoCompletionNotificationInformation 32
+#define DAVE_FileIoCompletionNotificationInformation 41
 #define DAVE_FileAttributeTagInformation 35
 #define DAVE_FileEndOfFileInformation   20
 #define DAVE_FileAllocationInformation  19

@@ -882,6 +882,37 @@ int main(void)
               "caeria a mitad de la primera"); }
     }
 
+    grp("20 · LOS NOMBRES NO DISTINGUEN MAYUSCULAS · pero se GUARDAN como vienen");
+    {
+        reset();
+        /* Una muestra crea su mutex y mira si YA EXISTIA para saber si hay
+         * otra copia suya corriendo.  Con la comparacion sensible a
+         * mayusculas, la segunda copia escribe otro objeto, no encuentra el
+         * primero y se cree la unica — y el grafo ve dos nodos donde hay uno. */
+        uint64_t A = mk_oa("\\BaseNamedObjects\\MiMutex", 0);
+        chkst(create(A, DAVE_OBJ_MUTANT), S_OK, "se crea `MiMutex`");
+        uint64_t B = mk_oa("\\BaseNamedObjects\\mimutex", 0);
+        chkst(create(B, DAVE_OBJ_MUTANT), S_EXISTS,
+              "y `mimutex` dice YA EXISTIA · es el MISMO objeto");
+        chk(dave_objs_n_created(&OS) == 1, "y el almacen tiene uno solo");
+        chkst(open_(B, DAVE_OBJ_MUTANT), S_OK, "se abre por la otra caja");
+
+        /* PERO EL NOMBRE SE GUARDA COMO VINO · `NtQueryObject` lo devuelve y
+         * Windows conserva la forma de quien lo creo.  Plegarlo al guardar
+         * haria que un programa vea su propio nombre cambiado. */
+        dave_object_register();
+        uint64_t BUF = (uint64_t)GBASE + 0x1000;
+        uint64_t RL  = (uint64_t)GBASE + 0x908;
+        uint16_t qid = dave_nt_by_name("NtQueryObject")->id;
+        uint64_t a[5] = { hout(), 1, BUF, 1024, RL };
+        chkst(dave_nt_dispatch(&C, qid, a, NULL), S_OK, "ObjectNameInformation");
+        uint64_t sp; memcpy(&sp, gm + (BUF - GBASE) + 8, 8);
+        uint16_t w; memcpy(&w, gm + (sp - GBASE) + 18 * 2, 2);
+        chk(w == (uint16_t)'M',
+            "y devuelve `MiMutex` con su M mayuscula · no la forma plegada "
+            "con la que se comparo");
+    }
+
     printf("dave_om_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }
