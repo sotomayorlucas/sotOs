@@ -684,6 +684,17 @@ uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args);
  *
  * `tid` es el del hilo PARKEADO, no el que corre: un mutex se le entrega a
  * quien lo espera, no a quien lo solto. */
+/* ── EL MODO DE UN HANDLE DE ARCHIVO · el subconjunto de `CreateOptions`
+ * que NT GUARDA y devuelve en `FileModeInformation`.
+ *
+ * Vive aqui y no en file.c porque los dispositivos se abren por el gestor de
+ * objetos y tienen el mismo modo: dos copias de la mascara se separan el dia
+ * que una aprenda un bit nuevo, y entonces `\??\PIPE\` y `C:\x` contestarian
+ * modos distintos a la misma pregunta. */
+#define DAVE_FILE_MODE_MASK   0x0000003Eu
+/* Los dos que hacen SINCRONO a un handle · ALERT y NONALERT. */
+#define DAVE_FILE_MODE_SYNC   0x00000030u
+
 int dave_nt_park_ready(dave_io_ctx_t *c, uint64_t tid, int n, int wait_all,
                        const uint64_t *obj_ids, uint16_t nt_id, uint32_t *out);
 

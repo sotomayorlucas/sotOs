@@ -188,7 +188,20 @@ static uint32_t om_parent_ok(dave_io_ctx_t *c, const char *n, uint32_t stored,
     return DAVE_STATUS_SUCCESS;
 }
 
-/* ── la escalera ──────────────────────────────────────────────────────────*/
+/* ── la escalera ──────────────────────────────────────────────────────────
+ *
+ * `for_open` vale 0 (crear), 1 (abrir) o 2 (abrir COMO ARCHIVO).  El tercero
+ * existe por una sola diferencia y no es cosmetica: UNA BARRA FINAL.
+ *
+ * Para el gestor de objetos `\Device\NamedPipe\` es un nombre invalido — la
+ * hoja esta vacia.  Para `NtOpenFile` es la forma NORMAL de nombrar un
+ * directorio o un dispositivo, y el oraculo abre `\??\PIPE\` y
+ * `\??\MAILSLOT\` asi (file.c:4675).  Son dos preguntas distintas sobre el
+ * mismo nombre, igual que pasa con seguir o no el enlace de la hoja, y por eso
+ * la diferencia viaja en el llamador. */
+#define OM_FOR_CREATE 0
+#define OM_FOR_OPEN   1
+#define OM_FOR_FILE   2
 static uint32_t om_resolve(dave_io_ctx_t *c, uint64_t oa, int for_open,
                            dave_om_oa_t *r)
 {
@@ -361,6 +374,22 @@ static uint32_t om_resolve(dave_io_ctx_t *c, uint64_t oa, int for_open,
     memcpy(r->name, full, keep); r->name[keep] = 0;
     r->name_stored = (uint32_t)keep;
 
+    /* Abriendo un ARCHIVO, la barra final NO es un error: es como se nombra
+     * un directorio o un dispositivo, y asi abre el oraculo `\??\PIPE\`.
+     *
+     * Solo cuando el nombre entero esta aqui · si se trunco, la barra que se
+     * vio no es la que hay en el buffer y recortar a ciegas cambiaria OTRO
+     * nombre, que es peor que no recortar ninguno. */
+    if (trailing && for_open == OM_FOR_FILE && full_len == (uint32_t)nf) {
+        while (nf > 1 && full[nf-1] == '\\') full[--nf] = 0;
+        full_len = (uint32_t)nf;
+        hash = dave_objs_name_hash(full, nf);
+        keep = nf;
+        if (keep >= DAVE_NT_OBJ_NAME_MAX) keep = DAVE_NT_OBJ_NAME_MAX - 1;
+        memcpy(r->name, full, keep); r->name[keep] = 0;
+        r->name_stored = (uint32_t)keep;
+        trailing = 0;
+    }
     if (trailing) {
         /* Un separador final es NAME_INVALID… salvo que el padre tampoco
          * exista, y entonces gana PATH_NOT_FOUND.  No es un capricho: NT anda
@@ -610,7 +639,7 @@ uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args)
     if (!c || !c->objs || !args) return DAVE_OM_NOT_DEVICE;
 
     dave_om_oa_t r;
-    if (om_resolve(c, args[2], 1, &r) != DAVE_STATUS_SUCCESS)
+    if (om_resolve(c, args[2], OM_FOR_FILE, &r) != DAVE_STATUS_SUCCESS)
         return DAVE_OM_NOT_DEVICE;
     if (r.anonymous || r.root_self || !r.name_stored) return DAVE_OM_NOT_DEVICE;
 
@@ -647,6 +676,8 @@ uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args)
         want = DAVE_OBJ_MAILSLOT;
     else if (om_prefix_is(r.name, r.name_stored, "\\device\\null"))
         want = DAVE_OBJ_NULLDEV;
+    else if (om_prefix_is(r.name, r.name_stored, "\\device\\mountpointmanager"))
+        want = DAVE_OBJ_DEVICE;
     else
         return DAVE_OM_NOT_DEVICE;
 
@@ -678,6 +709,12 @@ uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args)
                                  o->obj_id, (dave_access_t)args[1],
                                  r.attributes, &h);
     if (st != DAVE_STATUS_SUCCESS) return st;
+    /* EL MODO SE GUARDA TAMBIEN AQUI · un dispositivo abierto con
+     * `FILE_SYNCHRONOUS_IO_ALERT` tiene que contestar eso en
+     * `FileModeInformation`, igual que un archivo (file.c:4681).  Olvidarlo
+     * le decia al programa que su handle era asincrono cuando lo abrio
+     * sincrono, que es la diferencia entre «la E/S avanza el puntero» y no. */
+    dave_ht_set_file_mode(c->ht, h, DAVE_ARG_U32(args[8]) & DAVE_FILE_MODE_MASK);
     if (c->mem.write(c->mem.user, args[0], &h, sizeof(h)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     /* El IO_STATUS_BLOCK · `NtCreateFile` lo lleva en args[3] y quien lo lea

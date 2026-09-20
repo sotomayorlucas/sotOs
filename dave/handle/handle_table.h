@@ -154,6 +154,20 @@ typedef enum {
      * falta de modelo— y por eso tiene tipo propio en vez de ser un archivo
      * vacio del almacen. */
     DAVE_OBJ_NULLDEV    = 21,
+    /* ── UN DISPOSITIVO QUE EXISTE Y CUYA E/S daVE NO MODELA ─────────────
+     *
+     * `\Device\MountPointManager` es el ejemplo: el oraculo lo ABRE
+     * (file.c:4675) y le pregunta su modo, y eso no necesita saber nada de
+     * lo que el dispositivo hace.  Lo que no se puede es leerlo o escribirlo
+     * sin modelo.
+     *
+     * Existe como tipo propio y no como `NULLDEV` justamente por eso: el
+     * dispositivo nulo se TRAGA lo que se le escriba —eso es su modelo— y
+     * este no tiene ninguno.  Fundirlos haria que escribir al gestor de
+     * puntos de montaje conteste «listo» sin que pase nada, que es la clase
+     * de mentira que este arbol persigue.  Aqui la E/S contesta
+     * NOT_IMPLEMENTED y queda contada. */
+    DAVE_OBJ_DEVICE     = 22,
 } dave_obj_type_t;
 
 /* Banderas de NtDuplicateObject. */

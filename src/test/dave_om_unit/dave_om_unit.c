@@ -21,6 +21,7 @@
  * objeto.  Si colapsan, una muestra encuentra un mutex que no es el suyo.
  */
 #include "../../../dave/nt/object.h"
+#include "../../../dave/fs/store.h"
 #include "../../../dave/nt/io.h"
 #include "../../../dave/nt_table.h"
 #include <stdio.h>
@@ -53,14 +54,19 @@ static dave_nt_objstore_t  OS;
 static dave_prov_t         PROV;
 static dave_io_ctx_t       C;
 
+static dave_fs_t FS;
 static void reset(void)
 {
     memset(gm, 0, sizeof(gm));
     dave_ht_init(&HT);
     dave_objs_init(&OS);
+    dave_fs_init(&FS);
     dave_prov_init(&PROV);
     memset(&C, 0, sizeof(C));
-    C.ht = &HT; C.objs = &OS; C.prov = &PROV;
+    /* El almacen de ARCHIVOS tambien · los dispositivos se abren con
+     * `NtOpenFile`, que es del otro lado de la casa.  Sin el, el grupo de
+     * dispositivos mediria un INVALID_PARAMETER del arnes y no del modelo. */
+    C.ht = &HT; C.objs = &OS; C.fs = &FS; C.prov = &PROV;
     C.mem.read = g_read; C.mem.write = g_write;
     C.pid = 7; C.tid = 3;
 }
@@ -997,6 +1003,70 @@ int main(void)
           chkst(dave_nt_dispatch(&C, dave_nt_by_name("NtMakePermanentObject")->id,
                                  a, NULL), 0xC0000061u,
                 "y `NtMakePermanentObject` sobre el, tambien PRIVILEGE_NOT_HELD"); }
+    }
+
+
+    grp("los DISPOSITIVOS · una barra final, y uno sin modelo de E/S");
+    {
+        reset();
+        dave_om_register();
+        dave_file_register();
+
+        uint64_t IOSB = (uint64_t)GBASE + 0x980;
+        uint16_t oid = dave_nt_by_name("NtOpenFile")->id;
+        /* NtOpenFile(handle, access, attrs, iosb, share, options) · SEIS
+         * argumentos, y las opciones son el SEXTO.  `NtCreateFile` las lleva
+         * en el noveno; escribirlas en el sitio del otro es el error que este
+         * grupo comprueba que el modelo no comete. */
+        uint64_t a[6] = { HOUT, DAVE_GENERIC_ALL, 0, IOSB, 0, 0 };
+
+        /* UNA BARRA FINAL NO ES UN ERROR CUANDO SE ABRE UN ARCHIVO · es como
+         * se nombra un directorio o un dispositivo.  Para el gestor de
+         * objetos el mismo nombre SI es invalido, y las dos cosas son
+         * ciertas a la vez: son dos preguntas distintas. */
+        a[2] = mk_oa("\\??\\PIPE\\", 0);
+        chkst(dave_nt_dispatch(&C, oid, a, NULL), S_OK,
+              "`\\\\??\\\\PIPE\\\\` abre el dispositivo · la barra final nombra al "
+              "dispositivo, no lo invalida");
+        chkst(create(mk_oa("\\??\\PIPE\\", 0), DAVE_OBJ_EVENT), S_NAMEINV,
+              "pero crear un EVENTO con ese nombre sigue siendo NAME_INVALID · "
+              "para el gestor de objetos la hoja esta vacia");
+
+        /* EL MODO SE GUARDA · un dispositivo abierto sincrono tiene que
+         * decirlo, igual que un archivo.  Es la diferencia entre «la E/S
+         * avanza el puntero» y no. */
+        a[2] = mk_oa("\\??\\PIPE\\", 0);
+        a[5] = 0x10u /*FILE_SYNCHRONOUS_IO_ALERT*/;
+        chkst(dave_nt_dispatch(&C, oid, a, NULL), S_OK, "y otra vez, sincrono");
+        { dave_handle_t h = hout();
+          uint64_t q[5] = { h, IOSB, (uint64_t)GBASE + 0xA00, 8,
+                            16 /*FileModeInformation*/ };
+          chkst(dave_nt_dispatch(&C, dave_nt_by_name("NtQueryInformationFile")->id,
+                                 q, NULL), S_OK,
+                "`FileModeInformation` contesta sobre un dispositivo");
+          uint32_t mode; memcpy(&mode, gm + ((GBASE + 0xA00) - GBASE), 4);
+          chk(mode == 0x10u,
+              "y dice el modo con el que se abrio · olvidarlo le diria al "
+              "programa que su handle es asincrono cuando lo abrio sincrono"); }
+        a[5] = 0;
+
+        /* EL GESTOR DE PUNTOS DE MONTAJE · existe, se abre, y su E/S NO esta
+         * modelada.  Las dos mitades importan: si no existiera, el programa
+         * veria una maquina sin discos; si su escritura contestara «listo»,
+         * veria una operacion que no ocurrio. */
+        a[2] = mk_oa("\\??\\MountPointManager", 0);
+        chkst(dave_nt_dispatch(&C, oid, a, NULL), S_OK,
+              "`\\\\??\\\\MountPointManager` existe y se abre");
+        { dave_handle_t h = hout();
+          uint64_t w[9] = { h, 0, 0, 0, IOSB, (uint64_t)GBASE + 0xA00, 4, 0, 0 };
+          chkst(dave_nt_dispatch(&C, dave_nt_by_name("NtWriteFile")->id, w, NULL),
+                0xC0000002u,
+                "pero escribirle es NOT_IMPLEMENTED · es lo CONTRARIO del "
+                "dispositivo nulo: aquel se traga lo que le escriban porque "
+                "eso ES su modelo, y este no tiene ninguno");
+          uint64_t rd[9] = { h, 0, 0, 0, IOSB, (uint64_t)GBASE + 0xA00, 4, 0, 0 };
+          chkst(dave_nt_dispatch(&C, dave_nt_by_name("NtReadFile")->id, rd, NULL),
+                0xC0000002u, "y leerlo tambien"); }
     }
 
     printf("dave_om_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

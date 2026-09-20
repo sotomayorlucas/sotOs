@@ -174,9 +174,8 @@ static uint32_t iosb2(dave_io_ctx_t *c, uint64_t iosb, uint32_t st, uint64_t inf
  * dar modo CERO.  Devolver las opciones enteras le diria al programa que pidio
  * cosas que no pidio; devolver siempre cero —que es lo que habia— le dice que
  * no pidio ninguna. */
-#define DAVE_FILE_MODE_MASK   0x0000003Eu
-/* Los dos que hacen SINCRONO a un handle · ALERT y NONALERT. */
-#define DAVE_FILE_MODE_SYNC   0x00000030u
+/* La mascara vive en io.h · la comparten este camino y el de los
+ * dispositivos del gestor de objetos. */
 
 /* El cuerpo COMPARTIDO de `NtCreateFile` y `NtOpenFile`.
  *
@@ -437,6 +436,13 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
     if (e->type == DAVE_OBJ_NULLDEV) {
         (void)iosb2(c, args[4], DAVE_STATUS_END_OF_FILE, 0);
         return DAVE_STATUS_END_OF_FILE;
+    }
+    /* Y un dispositivo SIN modelo de E/S lo dice · ver el mismo caso en el
+     * camino de escritura.  No es TYPE_MISMATCH: el handle es perfectamente
+     * de esta familia, lo que falta es el modelo. */
+    if (e->type == DAVE_OBJ_DEVICE) {
+        dave_nt_unmodeled(c, "NtReadFile · dispositivo", e->type);
+        return DAVE_STATUS_NOT_IMPLEMENTED;
     }
     if (e->type != DAVE_OBJ_FILE) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
     uint32_t st = dave_ht_check_access(c->ht, h, DAVE_FILE_READ_DATA);
@@ -937,7 +943,8 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
      * primero daria INVALID_INFO_CLASS en el primer caso y nada en el
      * segundo. */
     if (e->type != DAVE_OBJ_FILE && e->type != DAVE_OBJ_NAMEDPIPE
-        && e->type != DAVE_OBJ_MAILSLOT && e->type != DAVE_OBJ_NULLDEV) {
+        && e->type != DAVE_OBJ_MAILSLOT && e->type != DAVE_OBJ_NULLDEV
+        && e->type != DAVE_OBJ_DEVICE) {
         if (cls == 0 || cls > 80) return DAVE_STATUS_INVALID_INFO_CLASS;
         return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
     }
@@ -945,7 +952,8 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
     /* El dispositivo nulo no vive en el almacen de archivos · su `obj_id` es
      * del almacen de OBJETOS, y buscarlo aqui cruzaria dos espacios de
      * identificadores. */
-    dave_fs_file_t *f = (e->type == DAVE_OBJ_NULLDEV)
+    dave_fs_file_t *f = (e->type == DAVE_OBJ_NULLDEV ||
+                         e->type == DAVE_OBJ_DEVICE)
                           ? NULL : dave_fs_by_id(c->fs, e->obj_id);
     /* UN HANDLE A UN ARCHIVO QUE YA NO ESTA NO CONTESTA POR DEFECTO.
      *

@@ -141,6 +141,14 @@ static uint32_t nt_write_file(void *ctx, const uint64_t *args, uint64_t *out)
      * bytes de los que se pidieron haria que un bucle de escritura reintente
      * para siempre sobre algo que ya acepto todo. */
     { const dave_handle_entry_t *nd = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
+      /* UN DISPOSITIVO CUYA E/S NO ESTA MODELADA DICE QUE NO, y lo dice
+       * CONTADO.  Es lo contrario del nulo: aquel se traga lo que le
+       * escriban porque eso ES su modelo; este no tiene ninguno, y contestar
+       * «listo» seria un exito inventado sobre un dispositivo del sistema. */
+      if (nd && nd->type == DAVE_OBJ_DEVICE) {
+          dave_nt_unmodeled(c, "NtWriteFile · dispositivo", nd->type);
+          return DAVE_STATUS_NOT_IMPLEMENTED;
+      }
       if (nd && nd->type == DAVE_OBJ_NULLDEV) {
           if (iosb) { uint64_t io[2] = { 0, length };
                       if (c->mem.write(c->mem.user, iosb, io, sizeof(io)) != 0)

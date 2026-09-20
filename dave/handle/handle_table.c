@@ -64,6 +64,9 @@ const char *dave_obj_type_name(dave_obj_type_t t)
     case DAVE_OBJ_JOB:       return "Job";
     case DAVE_OBJ_COMPLETION:return "IoCompletion";
     case DAVE_OBJ_KEYEDEVENT:return "KeyedEvent";
+    /* Un dispositivo se presenta como "File" · es lo que NT dice, y lo dice
+     * porque el handle se usa con las mismas Nt* de archivo. */
+    case DAVE_OBJ_DEVICE:    return "File";
     case DAVE_OBJ_TIMER:     return "Timer";
     case DAVE_OBJ_DEBUG:     return "DebugObject";
     /* NT los presenta como "File" · el tipo del modelo es otro (ver el enum)

@@ -1169,7 +1169,29 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1091}"
 # COLLISION, con reemplazar es un no-op con EXITO — no hay nada que borrar ni
 # nada que mover.  Cuenta tambien cuando solo cambia la caja de las letras,
 # que es como el oraculo lo comprueba.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-338}"
+# 338 → 320 · UNA BARRA FINAL, Y UN DISPOSITIVO QUE FALTABA.
+#
+# `NtOpenFile` abre `\??\PIPE\` y `\??\MAILSLOT\` — CON barra final — y eso
+# no es un nombre invalido: es como se nombra un directorio o un dispositivo.
+# Para el gestor de objetos el MISMO nombre si es invalido (la hoja esta
+# vacia), y las dos cosas son ciertas a la vez porque son dos preguntas
+# distintas sobre el mismo nombre.  Es la tercera vez que aparece esta forma
+# —la otra fue seguir o no el enlace de la hoja— y la respuesta es siempre la
+# misma: la diferencia viaja en el llamador, no en el resolvedor.
+#
+# Y `\Device\MountPointManager` existe en toda maquina de Windows y no estaba.
+# Se siembra con su enlace de DOS, y tiene tipo PROPIO: un dispositivo cuya
+# E/S daVE no modela.  No es el dispositivo nulo con otro nombre — aquel se
+# traga lo que le escriban porque eso ES su modelo, y este no tiene ninguno,
+# asi que leerlo o escribirlo contesta NOT_IMPLEMENTED y queda contado.
+# Fundirlos haria que escribirle al gestor de puntos de montaje conteste
+# «listo» sin que pase nada.
+#
+# El MODO del handle se guarda tambien por este camino: un dispositivo abierto
+# con `FILE_SYNCHRONOUS_IO_ALERT` tiene que decirlo en `FileModeInformation`,
+# igual que un archivo.  La mascara se mudo a io.h para que los dos caminos
+# lean la MISMA — dos copias se separan el dia que una aprenda un bit nuevo.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-320}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -1323,7 +1345,7 @@ ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2301}"
 #
 # Sobre un nombre LIBRE si funciona: ahi no hay nada que proteger todavia, y
 # el oraculo lo comprueba en la linea de al lado (om.c:3500 y :3507).
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-210}"
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-205}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,

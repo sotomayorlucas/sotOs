@@ -100,6 +100,12 @@ static const struct { const char *name; const char *target; } dave_om_seed[] = {
      * dispositivo se siembran juntos porque uno sin el otro no sirve. */
     { "\\Device\\Null",                 NULL },
     { "\\GLOBAL??\\NUL",               "\\Device\\Null" },
+    /* EL GESTOR DE PUNTOS DE MONTAJE · existe en toda maquina de Windows y
+     * el oraculo lo abre por su nombre de DOS (file.c:4675).  Se siembra el
+     * dispositivo y su enlace juntos, igual que `NUL`: uno sin el otro no
+     * sirve de nada. */
+    { "\\Device\\MountPointManager",   NULL },
+    { "\\GLOBAL??\\MountPointManager", "\\Device\\MountPointManager" },
 };
 
 /* `#` en un nombre sembrado es EL NUMERO DE SESION · sale de DAVE_SESSION_ID,
