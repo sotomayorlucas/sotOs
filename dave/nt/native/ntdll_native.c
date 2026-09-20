@@ -833,9 +833,17 @@ DN_EXPORT void RtlExitUserThread(NTSTATUS status)
 {
     dn_killthr_fn k = (dn_killthr_fn)dave_native_imports[DN_IMP_TerminateThread];
     if (k) (void)k(DN_CURRENT_THREAD, status);
-    /* SI VUELVE, ALGO ESTA MAL · y girar en el sitio es mejor que retornar a
-     * una direccion que no existe: deja el hilo quieto y visible en vez de
-     * convertirlo en un salto a basura. */
+    /* SI VUELVE, ALGO ESTA MAL · y hay que hacer RUIDO.
+     *
+     * La primera version giraba en el sitio (`for(;;)`).  Parecia lo prudente
+     * y era lo peor: un hilo girando no hace syscalls, asi que la caja no
+     * vuelve a pasar por daVE nunca mas y el resto del programa se queda
+     * esperandolo.  El diagnostico llega como un timeout de QEMU, que no
+     * menciona ni el hilo ni la caja.
+     *
+     * Un fault a proposito, en cambio, cae en el bucle de faults con su
+     * direccion y sus registros, y la caja muere diciendo donde. */
+    *(volatile int *)0 = 0xDEAD;
     for (;;) { }
 }
 

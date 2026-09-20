@@ -321,6 +321,12 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
              * en cero, que no menciona TCBs por ningun lado. */
             seL4_CPtr nt_tcb = st->cur_fault_tcb ? st->cur_fault_tcb
                                                  : st->client_tcb;
+            /* DONE==2 ES UN PARK · el hilo pidio esperar y daVE se quedo con
+             * su reply cap.  No se le escriben registros ni se le contesta:
+             * contestarle seria justamente no esperar, y ademas la reply
+             * implicita ya no es suya —esta guardada— asi que un `Reply` aqui
+             * iria a parar a cualquier lado. */
+            if (done == 2) return 0;
             int nterr = seL4_TCB_WriteRegisters(nt_tcb, false, 0, 18, &ntr);
             if (nterr) printf("[dave] WriteRegisters fallo (err=%d)\n", nterr);
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));

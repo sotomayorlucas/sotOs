@@ -426,6 +426,31 @@ typedef struct {
     uint32_t debug_flags;      /* bit 0 = NO heredar el depurador */
     uint32_t n_processors;
     uint64_t boot_time_100ns, uptime_100ns;
+
+    /* ── EL PARK · UNA ESPERA QUE DE VERDAD ESPERA ───────────────────────
+     *
+     * Hasta aqui una espera que no se podia satisfacer devolvia
+     * `STATUS_PENDING` al programa, y eso es una MENTIRA con forma de codigo
+     * de retorno: el programa sigue como si el objeto se hubiera señalado, y
+     * lo que venga despues mide sobre un objeto que nadie solto.  El oraculo
+     * lo dice en sync.c:222 («WaitForSingleObject 103»).
+     *
+     * Ahora el modelo deja DICHO en que esta esperando y quien, y la caja
+     * PARKEA el hilo de verdad (guarda su reply cap y no lo contesta).
+     * Despues de cada syscall se vuelven a mirar los parks: el que se pueda
+     * satisfacer se despierta con el estado que le toca.
+     *
+     * El modelo no toca hilos ni caps — solo describe.  Quien sabe parar un
+     * TCB es la caja, igual que con las paginas. */
+    struct {
+        int      active;       /* 1 = la ultima syscall pidio parkear */
+        int      n;            /* cuantos objetos */
+        int      wait_all;     /* WaitAll contra WaitAny */
+        int      has_deadline; /* 0 = espera INFINITA */
+        uint64_t deadline;     /* en uptime_100ns */
+        uint64_t obj_ids[64];   /* DAVE_NT_WAIT_MAX · object.h no entra aqui */
+        uint16_t nt_id;        /* para la procedencia al despertar */
+    } park_req;
     /* ── CUANTO PIDIO DORMIR · es una señal, no telemetria de adorno ─────
      *
      * Una muestra que pide diez minutos de sueño antes de hacer nada esta
@@ -653,6 +678,15 @@ uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args);
 /* `MEM_ADDRESS_REQUIREMENTS` dentro de un `MEM_EXTENDED_PARAMETER` · valida y
  * devuelve la ventana pedida (cero = sin limite por ese lado).  Ver el
  * comentario en section.c. */
+/* Reevaluar un park · la caja se lo pregunta al modelo despues de cada
+ * syscall.  Devuelve 1 si la espera ya se puede satisfacer, y deja en `*out`
+ * el estado con el que hay que despertar al hilo.  Vive en dave/nt/sync.c.
+ *
+ * `tid` es el del hilo PARKEADO, no el que corre: un mutex se le entrega a
+ * quien lo espera, no a quien lo solto. */
+int dave_nt_park_ready(dave_io_ctx_t *c, uint64_t tid, int n, int wait_all,
+                       const uint64_t *obj_ids, uint16_t nt_id, uint32_t *out);
+
 uint32_t dave_nt_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
                           uint64_t *out_lo, uint64_t *out_hi);
 

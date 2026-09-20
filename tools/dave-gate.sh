@@ -448,15 +448,24 @@ ntfresh
 # total de sueño que informa la caja (33 sueños, 700 ms) dice que el adelanto
 # es el correcto — el error esta en la lectura y no en el reloj.  Se deja roja
 # hasta saber cual de las dos lecturas miente.
-# 128 → 175 · Y ES UNA MEJORA, POR LA RAZON DE SIEMPRE.
+# 128 → 175 → 161 · DOS CAMBIOS SEGUIDOS Y LOS DOS SON MEJORAS.
 #
 # sync.c NO llegaba al final: se moria en los eventos con clave, que necesitan
-# un SEGUNDO HILO para que alguien suelte lo que el primero espera.  Ahora hay
-# hilos de verdad, la suite termina, y las aserciones EJECUTADAS pasaron de un
-# numero que nadie pudo medir (no habia resumen) a 296.  Mas ejecutado es mas
-# encontrado; el tope sube porque el alcance subio.
-ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-175}"
-ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-296}"
+# un SEGUNDO HILO para que alguien suelte lo que el primero espera.  Con hilos
+# de verdad la suite termina, y las aserciones EJECUTADAS pasaron de un numero
+# que nadie pudo medir (no habia resumen) a 296.  Mas ejecutado es mas
+# encontrado: el tope subio a 175 porque el alcance subio.
+#
+# Despues las esperas empezaron a ESPERAR.  Antes, una espera que no se podia
+# satisfacer devolvia `STATUS_PENDING` al programa —una mentira con forma de
+# codigo de retorno: el programa sigue como si el objeto se hubiera señalado—
+# y el oraculo lo decia en sync.c:222 («WaitForSingleObject 103»).  Ahora el
+# hilo se PARKEA de verdad y se despierta cuando alguien suelta.  Catorce
+# aserciones menos y once ejecutadas menos, que es la excepcion ya anotada:
+# una espera que ahora devuelve lo correcto hace que un `if (!status)` deje de
+# entrar, y Windows ejecuta las mismas.
+ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-161}"
+ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-285}"
 # virtual.c · DE 21 A 454, Y ES LA MISMA HISTORIA DE SIEMPRE.
 #
 #     por debajo de la linea 350 ·   12 →   14
@@ -572,7 +581,14 @@ ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-296}"
 # abajo ya lo explicaba: las llamadas que fallaban y se reintentaban dejan de
 # hacerlo.  virtual.c sigue llegando a la linea 2627, la misma de antes, y los
 # hallazgos cayeron de 336 a 311.
-ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2166}"
+# 2166 → 13000 · LOS HILOS DE virtual.c AHORA CORREN DE VERDAD.
+#
+# La suite crea hilos que comprueban el tamaño de su propia pila y la hacen
+# crecer.  Antes el hilo principal los «esperaba» con un `STATUS_PENDING` que
+# volvia enseguida, asi que el trabajo de esos hilos casi no ocurria.  Con las
+# esperas parkeadas el principal espera de verdad y los hijos corren: seis
+# veces mas syscalls despachadas.
+ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-13000}"
 # Y DE 336 A 311 · LA VENTANA DE DIRECCIONES SE HONRA, NO SE RECHAZA.
 #
 # `MEM_ADDRESS_REQUIREMENTS` pide que la reserva caiga DENTRO de un rango.  No
@@ -614,7 +630,17 @@ ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2166}"
 # falle una de cada cinco veces por una razon que no es un cambio de codigo.
 # Las syscalls, en cambio, dieron 2166 en las cinco: el ALCANCE es estable, lo
 # que baila es cuanto de el se imprime.
-ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-265}"
+# Y DE 260 A 532 · MAS DEL DOBLE, Y TODAS SON NUEVAS.
+#
+# Los hilos que virtual.c crea ahora corren hasta el final en vez de quedarse
+# a medias, y cada uno evalua su propia tanda de aserciones sobre SU pila
+# (StackBase, StackLimit, DeallocationStack, el crecimiento con guardia).  La
+# corrida sigue muriendo en 2627 —donde necesita kernel32.dll— pero hace seis
+# veces mas trabajo antes de llegar ahi.
+#
+# El margen sigue siendo el mismo tipo de margen: el numero depende del
+# planificador, no del codigo.
+ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-545}"
 # HITO 7 · LA VISTA DE 32 BITS DEL REGISTRO · `Wow6432Node`.
 #
 # Un proceso de 32 bits que escribe en

@@ -328,6 +328,13 @@ const char *dave_box_policy_name(int which)
  * pone, y un programa que la libere por accidente se lleva su propio gs. */
 #define DAVE_TEB_POOL     0x00007FFE10010000ull
 #define DAVE_TEB_POOL_N   8
+/* Cuantas syscalls de OTROS hilos aguanta una espera infinita antes de que
+ * daVE la declare imposible.  Es grande a proposito: una espera legitima se
+ * satisface en unas pocas, y el numero solo existe para que un cuelgue llegue
+ * como un mensaje y no como un timeout de QEMU. */
+#define DAVE_PARK_WALL    2000u
+/* Cuantos interbloqueos se desbloquean antes de dar el programa por perdido. */
+#define DAVE_DEADLOCK_MAX 64u
 /* El bitmap de la ventana · direccion fija, fuera del rango que administra el
  * VAD para asignaciones normales.  Dos paginas alcanzan para 128x64 en 32
  * bits (32 KiB) con sitio de sobra. */
@@ -383,6 +390,30 @@ typedef struct dave_box {
      * direccion falla con «range not available» — un error que suena a falta
      * de memoria y en realidad es «ya estaba». */
     struct { uint64_t tid; seL4_CPtr tcb; int teb_mapped; } thr[DAVE_TEB_POOL_N];
+
+    /* ── HILOS PARKEADOS · los que estan esperando de verdad ─────────────
+     *
+     * Un park es no contestarle la syscall al hilo.  Para poder contestarla
+     * DESPUES hay que guardarse su reply cap con `SaveCaller`, porque la
+     * implicita solo vale hasta el proximo `Recv`.
+     *
+     * La descripcion de QUE espera se copia del modelo (`ctx.park_req`) en
+     * vez de quedarse apuntando a el: el ctx es uno solo y la siguiente
+     * syscall lo pisa.  Guardar el puntero seria el defecto de siempre — dos
+     * registros del mismo hecho que se van separando. */
+    struct {
+        int       in_use;
+        uint64_t  tid;
+        seL4_CPtr tcb, reply_cap;
+        int       n, wait_all, has_deadline;
+        uint64_t  deadline;
+        uint64_t  at_syscalls;  /* cuantas llevaba la caja al parkear */
+        uint64_t  obj_ids[64];
+        uint16_t  nt_id;
+    } park[DAVE_TEB_POOL_N + 1];
+    uint32_t n_parks, n_park_wakes, n_park_walls, n_clock_jumps, n_deadlocks;
+    uint64_t clock_jumped_100ns;
+    int      deadlocked;
     /* HITO 7 · la sonda de 32 bits · ver dave_compat32_probe. */
     int       is_pe32;      /* la imagen de ESTA caja es de 32 bits */
     seL4_CPtr c32_tcb;
@@ -2034,6 +2065,18 @@ static int dave_box_check_exit(dave_box_t *b)
                    "el reloj de la caja se adelanto lo mismo\n",
                    b->ctx.n_sleeps,
                    (unsigned long long)(b->ctx.slept_100ns / 10000ull));
+        /* LAS ESPERAS · cuantas se parkearon, cuantas se satisficieron, y
+         * cuantas NO.  Las dos ultimas cifras son desviaciones declaradas:
+         * un muro es «nadie iba a soltar ese objeto» y un interbloqueo es
+         * «nadie podia correr».  Las dos se despiertan con TIMEOUT para que
+         * el programa siga y se pueda seguir mirando, asi que tienen que
+         * quedar CONTADAS o serian un silencio. */
+        if (b->n_parks)
+            printf("[dave] esperas · %u parkeadas · %u despertadas · "
+                   "%u muros · %u interbloqueos · %u saltos de reloj (%llu ms)\n",
+                   b->n_parks, b->n_park_wakes, b->n_park_walls,
+                   b->n_deadlocks, b->n_clock_jumps,
+                   (unsigned long long)(b->clock_jumped_100ns / 10000ull));
         printf("[dave] señales · W^X=%u RWX=%u cross-proc=%u hide-dbg=%u "
                "info-sin-modelar=%u\n",
                b->vm.n_wx_transition, b->vm.n_rwx_alloc, b->ctx.n_cross_process,
@@ -2073,6 +2116,177 @@ static int dave_box_check_exit(dave_box_t *b)
             printf("[dave] grafo · %s\n", line);
         }
     return 1;
+}
+
+/* ── DESPERTAR A UN HILO PARKEADO ────────────────────────────────────────
+ *
+ * Es la contracara exacta del park: se le escriben los registros como si la
+ * syscall acabara de volver (rax = el estado, rip += 2 porque `syscall` son
+ * dos bytes) y se le contesta por la reply cap que se guardo.
+ *
+ * Los registros se LEEN del TCB parkeado y no se reconstruyen: el hilo quedo
+ * bloqueado con los suyos, y armar un juego nuevo perderia rsp — que es como
+ * se consigue un hilo girando con la pila en cero. */
+static void dave_park_wake(dave_box_t *b, int i, uint32_t status)
+{
+    lucas_state_t *st = b->st;
+    seL4_UserContext r;
+    if (seL4_TCB_ReadRegisters(b->park[i].tcb, false, 0, 18, &r) == 0) {
+        r.rax = (seL4_Word)status;
+        r.rip += 2;
+        r.rcx = r.rip;
+        r.r11 = r.rflags;
+        seL4_TCB_WriteRegisters(b->park[i].tcb, false, 0, 18, &r);
+    }
+    seL4_Send(b->park[i].reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+    vka_cspace_free(st->vka, b->park[i].reply_cap);
+    b->park[i].in_use = 0;
+    b->park[i].reply_cap = 0;
+    b->n_park_wakes++;
+}
+
+/* Cuantos hilos hay VIVOS · el principal mas los que la caja arranco. */
+static int dave_threads_live(const dave_box_t *b)
+{
+    int n = 1;
+    for (int i = 0; i < DAVE_TEB_POOL_N; ++i) if (b->thr[i].tid) n++;
+    return n;
+}
+
+/* ── MIRAR LOS PARKS · despues de CADA syscall ───────────────────────────
+ *
+ * No se intenta adivinar que syscall pudo haber señalado que objeto: se
+ * vuelven a mirar todas las esperas.  Son pocas y la alternativa —una lista
+ * de «que despierta a quien»— es otro registro del mismo hecho que se va a
+ * separar del primero.
+ *
+ * Si despues de mirar NO QUEDA NADIE QUE PUEDA CORRER, el reloj salta hasta
+ * el vencimiento mas cercano y ese hilo despierta con TIMEOUT.  Es lo que
+ * hace un planificador de verdad cuando todos duermen, y sin eso la caja se
+ * queda quieta para siempre esperando un tick que nadie va a dar.
+ *
+ * Y si no hay ningun vencimiento, es un INTERBLOQUEO de verdad: se dice y la
+ * caja muere.  Quedarse colgado tambien "no falla", pero el diagnostico
+ * llegaria como un timeout de QEMU que no menciona ni la caja ni el
+ * programa. */
+static void dave_park_poll(dave_box_t *b)
+{
+    for (int pass = 0; pass < DAVE_TEB_POOL_N + 2; ++pass) {
+        int woke = 0;
+        for (int i = 0; i < (int)(sizeof(b->park)/sizeof(b->park[0])); ++i) {
+            if (!b->park[i].in_use) continue;
+            uint32_t stq = 0;
+            if (dave_nt_park_ready(&b->ctx, b->park[i].tid, b->park[i].n,
+                                   b->park[i].wait_all, b->park[i].obj_ids,
+                                   b->park[i].nt_id, &stq)) {
+                dave_park_wake(b, i, stq);
+                woke = 1;
+            }
+        }
+        if (!woke) break;
+    }
+
+    /* EL MURO · una espera INFINITA que sobrevive a un monton de syscalls de
+     * los demas hilos no es una espera: es un objeto que nadie va a soltar.
+     *
+     * NT dejaria al hilo colgado para siempre y eso seria lo fiel, pero daVE
+     * corre dentro de un porton con reloj: un cuelgue llega como un timeout
+     * de QEMU que no menciona ni la caja ni el objeto.  Asi que se le pone un
+     * tope, y cuando se cruza se DICE cual era el objeto y el hilo. */
+    for (int i = 0; i < (int)(sizeof(b->park)/sizeof(b->park[0])); ++i) {
+        if (!b->park[i].in_use || b->park[i].has_deadline) continue;
+        if (b->n_syscalls - b->park[i].at_syscalls < DAVE_PARK_WALL) continue;
+        printf("[dave] hilo %llu lleva %u syscalls esperando el objeto %llu y "
+               "nadie lo suelta · se despierta con TIMEOUT\n",
+               (unsigned long long)b->park[i].tid, DAVE_PARK_WALL,
+               (unsigned long long)b->park[i].obj_ids[0]);
+        b->n_park_walls++;
+        dave_park_wake(b, i, 0x00000102u /*STATUS_TIMEOUT*/);
+    }
+
+    int parked = 0, best = -1;
+    for (int i = 0; i < (int)(sizeof(b->park)/sizeof(b->park[0])); ++i) {
+        if (!b->park[i].in_use) continue;
+        parked++;
+        if (!b->park[i].has_deadline) continue;
+        if (best < 0 || b->park[i].deadline < b->park[best].deadline) best = i;
+    }
+    if (!parked || parked < dave_threads_live(b)) return;
+
+    if (best < 0) {
+        /* INTERBLOQUEO · nadie puede correr y nadie tiene vencimiento.
+         *
+         * NT dejaria el programa colgado, y eso seria lo fiel.  Pero daVE
+         * existe para MIRAR, y un cuelgue no deja mirar nada mas: todo lo que
+         * viniera despues se pierde.  Asi que se desbloquea a todos con
+         * TIMEOUT y se DICE — es una desviacion declarada, no un silencio, y
+         * cada asercion de mas abajo se sigue midiendo.
+         *
+         * Si vuelve a pasar demasiadas veces, el programa no va a ningun lado
+         * y la caja muere: desbloquear en bucle seria cambiar un cuelgue por
+         * otro. */
+        b->n_deadlocks++;
+        if (b->n_deadlocks <= 8)
+            printf("[dave] INTERBLOQUEO · %d hilo(s) esperando para siempre y "
+                   "ninguno puede correr · se los despierta con TIMEOUT "
+                   "(desviacion declarada #%u)\n", parked, b->n_deadlocks);
+        if (b->n_deadlocks > DAVE_DEADLOCK_MAX) {
+            printf("[dave] INTERBLOQUEO #%u · la caja no progresa, muere\n",
+                   b->n_deadlocks);
+            b->deadlocked = 1;
+            return;
+        }
+        for (int i = 0; i < (int)(sizeof(b->park)/sizeof(b->park[0])); ++i)
+            if (b->park[i].in_use) dave_park_wake(b, i, 0x00000102u);
+        return;
+    }
+    /* EL RELOJ SALTA · y se dice, porque es tiempo que el programa cree que
+     * paso y no paso.  Un analisis que compare marcas tiene que poder ver
+     * donde el modelo adelanto. */
+    if (b->park[best].deadline > b->ctx.uptime_100ns) {
+        uint64_t d = b->park[best].deadline - b->ctx.uptime_100ns;
+        b->ctx.uptime_100ns = b->park[best].deadline;
+        b->n_clock_jumps++;
+        b->clock_jumped_100ns += d;
+        (void)dave_kuser_write(&b->ctx, DAVE_KUSER_BASE);
+    }
+    dave_park_wake(b, best, 0x00000102u /*STATUS_TIMEOUT*/);
+}
+
+/* Parkear al hilo que acaba de llamar · la caja guarda su reply cap y no le
+ * contesta.  Devuelve 0 si pudo. */
+static int dave_park_record(dave_box_t *b, seL4_CPtr tcb)
+{
+    lucas_state_t *st = b->st;
+    int i = 0, n = (int)(sizeof(b->park)/sizeof(b->park[0]));
+    for (; i < n; ++i) if (!b->park[i].in_use) break;
+    if (i == n) { printf("[dave] sin sitio para parkear\n"); return -1; }
+
+    seL4_CPtr cslot;
+    if (vka_cspace_alloc(st->vka, &cslot) != 0) {
+        printf("[dave] park · no hay cslot\n"); return -1;
+    }
+    cspacepath_t cp;
+    vka_cspace_make_path(st->vka, cslot, &cp);
+    if (seL4_CNode_SaveCaller(cp.root, cp.capPtr, cp.capDepth) != 0) {
+        printf("[dave] park · SaveCaller fallo\n");
+        vka_cspace_free(st->vka, cslot);
+        return -1;
+    }
+    b->park[i].in_use = 1;
+    b->park[i].tid    = b->ctx.tid;
+    b->park[i].tcb    = tcb;
+    b->park[i].reply_cap = cslot;
+    b->park[i].n         = b->ctx.park_req.n;
+    b->park[i].wait_all  = b->ctx.park_req.wait_all;
+    b->park[i].has_deadline = b->ctx.park_req.has_deadline;
+    b->park[i].deadline  = b->ctx.park_req.deadline;
+    b->park[i].nt_id     = b->ctx.park_req.nt_id;
+    b->park[i].at_syscalls = b->n_syscalls;
+    for (int k = 0; k < b->ctx.park_req.n; ++k)
+        b->park[i].obj_ids[k] = b->ctx.park_req.obj_ids[k];
+    b->n_parks++;
+    return 0;
 }
 
 int dave_box_syscall(lucas_state_t *st, uint64_t rax, uint64_t r10,
@@ -2126,8 +2340,21 @@ int dave_box_syscall(lucas_state_t *st, uint64_t rax, uint64_t r10,
       *out_rax = (ce && ce->ret_value && status == DAVE_NT_STATUS_SUCCESS)
                ? out : status; }
 
+    /* ¿PIDIO PARKEAR? · el modelo lo deja dicho y la caja lo ejecuta.  Se
+     * mira ANTES de mirar los demas parks: el hilo que acaba de llamar
+     * tambien cuenta para saber si queda alguien que pueda correr. */
+    int parked_now = 0;
+    if (b->ctx.park_req.active) {
+        b->ctx.park_req.active = 0;
+        seL4_CPtr tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+        if (dave_park_record(b, tcb) == 0) parked_now = 1;
+        else *out_rax = 0xC0000017u;  /* NO_MEMORY · y se dijo por que */
+    }
+    dave_park_poll(b);
+    if (b->deadlocked) { b->deadlocked = 0; return 1; }
+
     if (dave_box_check_exit(b)) return 1;
-    return 0;
+    return parked_now ? 2 : 0;
 }
 
 

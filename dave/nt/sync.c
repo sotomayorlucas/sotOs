@@ -315,6 +315,81 @@ static int timeout_is_poll(dave_io_ctx_t *c, uint64_t p, int *ok)
     return t == 0;
 }
 
+/* CUANDO SE ACABA LA ESPERA, en el reloj del modelo.
+ *
+ * El mismo puntero dice tres cosas: NULL es «para siempre», NEGATIVO es
+ * relativo en unidades de 100 ns, y POSITIVO es una fecha absoluta desde el
+ * epoch de NT.  Tratar los tres igual es el defecto de siempre —un campo con
+ * varios significados— y aqui se paga caro: un timeout relativo leido como
+ * absoluto queda en el pasado y la espera vuelve enseguida.
+ *
+ * Devuelve 0 si la espera es infinita. */
+static int wait_deadline(dave_io_ctx_t *c, uint64_t p, uint64_t *out)
+{
+    *out = 0;
+    if (!p) return 0;
+    int64_t t = 0;
+    if (c->mem.read(c->mem.user, p, &t, 8) != 0) return 0;
+    if (t < 0) { *out = c->uptime_100ns + (uint64_t)(-t); return 1; }
+    /* Absoluto · el reloj de pared es boot + uptime; lo que falta es la
+     * diferencia, y si ya paso, cero. */
+    uint64_t now = c->boot_time_100ns + c->uptime_100ns;
+    *out = (uint64_t)t > now ? c->uptime_100ns + ((uint64_t)t - now)
+                             : c->uptime_100ns;
+    return 1;
+}
+
+/* El efecto de una espera satisfecha · sale aparte porque lo comparten el
+ * camino directo y el DESPERTAR de un park, y si se separaran, el que se
+ * separe es el que nadie ejercita. */
+static uint32_t wait_satisfied(dave_io_ctx_t *c, dave_nt_obj_t **objs, int n,
+                               int wait_all, int idx, int aband, uint16_t nt_id)
+{
+    dave_wait_acquire(c->objs, objs, n, wait_all, c->tid, idx);
+    uint32_t st = dave_wait_status(idx, aband);
+    if (c->prov) {
+        dave_prov_event_t ev; memset(&ev, 0, sizeof(ev));
+        ev.subj_pid = c->pid; ev.subj_tid = c->tid;
+        ev.nt_id = nt_id; ev.pred = DAVE_PRED_CALL;
+        ev.objkind = DAVE_OBJK_STO;
+        ev.object = objs[wait_all ? 0 : idx]->obj_id;
+        ev.status = st; ev.extra = (uint64_t)n;
+        ev.timestamp = c->prov->next_seq;
+        dave_prov_emit(c->prov, &ev);
+    }
+    return st;
+}
+
+/* ── REEVALUAR UN PARK ────────────────────────────────────────────────────
+ *
+ * La caja la llama despues de cada syscall con la descripcion que el modelo
+ * dejo cuando el hilo parkeo.  Devuelve 1 si la espera ya se puede
+ * satisfacer, y entonces `*out` trae el estado con el que hay que despertar
+ * al hilo.
+ *
+ * `tid` es el del hilo PARKEADO y no el que corre ahora: un mutex se le
+ * entrega a quien lo espera, no a quien lo solto.  Usar el actual seria
+ * darle el objeto al hilo equivocado, y eso no falla: anda mal. */
+int dave_nt_park_ready(dave_io_ctx_t *c, uint64_t tid, int n, int wait_all,
+                       const uint64_t *obj_ids, uint16_t nt_id, uint32_t *out)
+{
+    if (!c || !c->objs || n <= 0 || n > DAVE_NT_WAIT_MAX) return 0;
+    dave_nt_obj_t *objs[DAVE_NT_WAIT_MAX];
+    for (int i = 0; i < n; ++i) {
+        objs[i] = dave_objs_by_id(c->objs, obj_ids[i]);
+        /* EL OBJETO SE FUE MIENTRAS ESPERABA · no es un exito.  Dejar al hilo
+         * parkeado para siempre seria peor todavia: nadie lo va a soltar. */
+        if (!objs[i]) { *out = DAVE_STATUS_INVALID_HANDLE; return 1; }
+    }
+    int idx = 0, aband = 0;
+    if (!dave_wait_check(objs, n, wait_all, tid, &idx, &aband)) return 0;
+    uint64_t save = c->tid;
+    c->tid = tid;
+    *out = wait_satisfied(c, objs, n, wait_all, idx, aband, nt_id);
+    c->tid = save;
+    return 1;
+}
+
 static uint32_t do_wait(dave_io_ctx_t *c, dave_nt_obj_t **objs, int n,
                         int wait_all, uint64_t timeout_ptr, uint16_t nt_id)
 {
@@ -326,19 +401,7 @@ static uint32_t do_wait(dave_io_ctx_t *c, dave_nt_obj_t **objs, int n,
     if (dave_wait_check(objs, n, wait_all, c->tid, &idx, &aband)) {
         /* LA SEGUNDA FASE SOLO CORRE SI LA PRIMERA DIJO QUE SI · ver la nota
          * de object.h sobre por que un WaitAll no puede consumir a medias. */
-        dave_wait_acquire(c->objs, objs, n, wait_all, c->tid, idx);
-        uint32_t st = dave_wait_status(idx, aband);
-        if (c->prov) {
-            dave_prov_event_t ev; memset(&ev, 0, sizeof(ev));
-            ev.subj_pid = c->pid; ev.subj_tid = c->tid;
-            ev.nt_id = nt_id; ev.pred = DAVE_PRED_CALL;
-            ev.objkind = DAVE_OBJK_STO;
-            ev.object = objs[wait_all ? 0 : idx]->obj_id;
-            ev.status = st; ev.extra = (uint64_t)n;
-            ev.timestamp = c->prov->next_seq;
-            dave_prov_emit(c->prov, &ev);
-        }
-        return st;
+        return wait_satisfied(c, objs, n, wait_all, idx, aband, nt_id);
     }
 
     if (poll) {
@@ -349,7 +412,20 @@ static uint32_t do_wait(dave_io_ctx_t *c, dave_nt_obj_t **objs, int n,
         return DAVE_STATUS_TIMEOUT;
     }
 
-    /* Bloquear es del bucle de faults · parks, §3.4 del documento compartido. */
+    /* SE PARKEA · el modelo describe la espera y la caja para el hilo.
+     *
+     * Antes se devolvia `STATUS_PENDING` al programa, que es una mentira con
+     * forma de codigo de retorno: el programa sigue como si el objeto se
+     * hubiera señalado. */
+    if (n > (int)(sizeof(c->park_req.obj_ids) / sizeof(c->park_req.obj_ids[0])))
+        return DAVE_STATUS_INVALID_PARAMETER;
+    c->park_req.active   = 1;
+    c->park_req.n        = n;
+    c->park_req.wait_all = wait_all;
+    c->park_req.nt_id    = nt_id;
+    c->park_req.has_deadline =
+        wait_deadline(c, timeout_ptr, &c->park_req.deadline);
+    for (int i = 0; i < n; ++i) c->park_req.obj_ids[i] = objs[i]->obj_id;
     return DAVE_STATUS_PENDING;
 }
 

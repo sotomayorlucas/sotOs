@@ -457,6 +457,105 @@ int main(void)
         printf("      cobertura · sin soporte=%zu stub=%zu parcial=%zu impl=%zu\n",
                cov[0], cov[1], cov[2], cov[3]);
     }
+
+    /* EL PARK · UNA ESPERA QUE DE VERDAD ESPERA.
+     *
+     * Antes, una espera que no se podia satisfacer devolvia `STATUS_PENDING`
+     * al programa.  Eso es una mentira con forma de codigo de retorno: el
+     * programa sigue como si el objeto se hubiera señalado y todo lo que mida
+     * despues lo mide sobre un objeto que nadie solto.
+     *
+     * Ahora el modelo DESCRIBE la espera —en que, quien, hasta cuando— y la
+     * caja para el hilo.  Lo que se prueba aqui es la descripcion y la
+     * reevaluacion; parar un TCB es de la caja y se prueba en el porton. */
+    {
+        grp("el park · describir la espera y volver a mirarla");
+        reset(11);
+
+        chk(call("NtCreateEvent", HOUT, ALL_ACCESS, 0,
+                 0 /*NotificationEvent*/, 0) == 0, "un evento manual, apagado");
+        dave_handle_t he = hout();
+
+        /* Sin timeout (NULL) · espera INFINITA. */
+        chk(call("NtWaitForSingleObject", he, 0, 0, 0, 0) == 0x00000103u,
+            "esperar lo que esta apagado da PENDING · la caja lo lee como "
+            "«parkealo», no el programa como «listo»");
+        chk(C.park_req.active == 1, "y el modelo deja DICHO que hay que parkear");
+        chk(C.park_req.n == 1 && C.park_req.wait_all == 0,
+            "con un objeto y WaitAny");
+        chk(C.park_req.has_deadline == 0,
+            "y sin vencimiento · NULL es para siempre, no «ya»");
+
+        /* Todavia no se puede satisfacer. */
+        uint32_t st = 0xEE;
+        chk(dave_nt_park_ready(&C, 11, C.park_req.n, C.park_req.wait_all,
+                               C.park_req.obj_ids, C.park_req.nt_id, &st) == 0,
+            "volver a mirarlo mientras sigue apagado NO despierta a nadie");
+
+        /* Alguien lo prende · ahora si. */
+        C.park_req.active = 0;
+        chk(call("NtSetEvent", he, 0, 0, 0, 0) == 0, "se prende");
+        chk(dave_nt_park_ready(&C, 11, 1, 0, C.park_req.obj_ids,
+                               C.park_req.nt_id, &st) == 1 && st == 0,
+            "y ahora la espera se satisface con SUCCESS");
+
+        /* EL OBJETO SE FUE MIENTRAS ESPERABA · no es un exito, y sobre todo
+         * no es quedarse parkeado para siempre: a ese hilo no lo despierta
+         * nadie nunca. */
+        { uint64_t fantasma[1] = { 0xDEADBEEFull };
+          chk(dave_nt_park_ready(&C, 11, 1, 0, fantasma, 0, &st) == 1 &&
+              st == 0xC0000008u,
+              "un objeto que ya no esta despierta con INVALID_HANDLE"); }
+
+        /* UN WaitAll NO SE SATISFACE A MEDIAS · y por eso el park lo guarda
+         * como lo que es y no como N esperas de una. */
+        reset(11);
+        chk(call("NtCreateEvent", HOUT, ALL_ACCESS, 0, 0, 1) == 0, "evento A, PRENDIDO");
+        dave_handle_t a = hout();
+        chk(call("NtCreateEvent", HOUT, ALL_ACCESS, 0, 0, 0) == 0, "evento B, apagado");
+        dave_handle_t b = hout();
+        set_harr(0, a); set_harr(1, b);
+        chk(call("NtWaitForMultipleObjects", 2, HARR, WAIT_ALL, 0, 0) == 0x00000103u,
+            "esperarlos a los DOS da PENDING");
+        chk(C.park_req.n == 2 && C.park_req.wait_all == 1,
+            "y el park guarda los dos y el WaitAll");
+        chk(dave_nt_park_ready(&C, 11, 2, 1, C.park_req.obj_ids,
+                               C.park_req.nt_id, &st) == 0,
+            "con uno solo prendido no se despierta · consumir el que esta "
+            "listo y seguir esperando el otro es perderlo");
+        C.park_req.active = 0;
+        chk(call("NtSetEvent", b, 0, 0, 0, 0) == 0, "se prende el segundo");
+        chk(dave_nt_park_ready(&C, 11, 2, 1, C.park_req.obj_ids,
+                               C.park_req.nt_id, &st) == 1 && st == 0,
+            "y recien ahi despierta");
+
+        /* EL VENCIMIENTO TIENE DOS FORMAS · negativo es relativo en 100 ns,
+         * positivo es una fecha absoluta.  Leer uno como el otro deja la
+         * espera vencida en el pasado y vuelve enseguida. */
+        reset(11);
+        C.boot_time_100ns = 1000000; C.uptime_100ns = 500;
+        chk(call("NtCreateEvent", HOUT, ALL_ACCESS, 0, 0, 0) == 0, "otro evento apagado");
+        dave_handle_t h2 = hout();
+        set_timeout(-2000);
+        chk(call("NtWaitForSingleObject", h2, 0, TMO, 0, 0) == 0x00000103u,
+            "con timeout relativo tambien parkea · no es un sondeo");
+        chk(C.park_req.has_deadline == 1 && C.park_req.deadline == 500 + 2000,
+            "y el vencimiento es AHORA + 2000 · relativo quiere decir "
+            "relativo al reloj del modelo");
+        C.park_req.active = 0;
+        set_timeout((int64_t)(1000000 + 500 + 7000));
+        chk(call("NtWaitForSingleObject", h2, 0, TMO, 0, 0) == 0x00000103u,
+            "y con uno absoluto, igual");
+        chk(C.park_req.has_deadline == 1 && C.park_req.deadline == 500 + 7000,
+            "pero la cuenta es otra · una FECHA se mide desde el epoch, y "
+            "tratarla como relativa la mandaria al futuro lejano");
+        C.park_req.active = 0;
+        set_timeout(0);
+        chk(call("NtWaitForSingleObject", h2, 0, TMO, 0, 0) == 0x00000102u,
+            "y el CERO sigue siendo un sondeo · TIMEOUT en el acto");
+        chk(C.park_req.active == 0, "sin parkear a nadie");
+    }
+
     printf("dave_sync_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }
