@@ -396,7 +396,38 @@ ntexec() {
 # una suite que moria a un cuarto de camino.  El piso pasa a `ntexec`, que es
 # el unico numero que no baja cuando algo se arregla.
 ntfresh
-ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-140}"
+# Y DE 140 A 128 · EL RELOJ DE LA CAJA SE ADELANTA, NO SE ESPERA.
+#
+# `NtDelayExecution` era un stub.  Dormir es una de las evasiones mas viejas
+# que hay —la muestra pide diez minutos, el sandbox no puede permitirselos, y
+# cuando el analisis se rinde la muestra ejecuta— y la respuesta clasica es
+# acelerar el tiempo.  Eso NO es un atajo: ES LA POLITICA, y por eso pasa por
+# el gancho de TIEMPO en vez de esconderse en un `if`.
+#
+# Y LA PAGINA COMPARTIDA SE REESCRIBE CON EL.  `KUSER_SHARED_DATA` lleva una
+# copia del reloj que en Windows actualiza el nucleo.  Si el campo del
+# contexto avanza y la pagina no, la caja se contradice a si misma — y esa
+# contradiccion es MAS detectable que cualquiera de las dos respuestas: basta
+# restar una de la otra.
+#
+# `NtQuerySystemTime` Y `NtGetTickCount` DEJAN DE SER STUBS.  En x64 no son
+# syscalls: ntdll las exporta como codigo de usuario que LEE la pagina.  El
+# comentario que las dejaba fuera decia que no se podian escribir «porque daVE
+# no mapea la pagina» — ya la mapea (hallazgo F1), asi que ahora son la version
+# fiel, con el protocolo de los tres campos de `KSYSTEM_TIME` incluido.
+#
+# `RtlWaitOnAddress` compara y duerme.  daVE corre un hilo por caja, asi que
+# nadie va a cambiar el valor mientras se espera y la espera siempre termina
+# en el tiempo — eso es lo que de verdad pasa aqui, y se nota desde fuera.  Lo
+# que NO se puede hacer es devolver exito cuando los valores coinciden: eso
+# convierte un bucle de espera en uno que gira sin parar.
+#
+# Queda UNA roja del bloque: la medicion de tiempo transcurrido cuando el
+# plazo se pasa como hora ABSOLUTA.  La version con plazo relativo pasa, y el
+# total de sueño que informa la caja (33 sueños, 700 ms) dice que el adelanto
+# es el correcto — el error esta en la lectura y no en el reloj.  Se deja roja
+# hasta saber cual de las dos lecturas miente.
+ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-128}"
 ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-225}"
 # virtual.c · DE 21 A 454, Y ES LA MISMA HISTORIA DE SIEMPRE.
 #

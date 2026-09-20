@@ -1983,6 +1983,18 @@ static int dave_box_check_exit(dave_box_t *b)
                    "de WoW64 (`fs:[0xC0]`) · %u por `int 0x2E` directo, sin "
                    "pasar por el ntdll32\n",
                    b->n_wow64_gate, b->n_raw_gate32);
+        /* ── EL SUEÑO ES UNA SEÑAL ───────────────────────────────────────
+         *
+         * Una muestra que pide diez minutos antes de hacer nada esta
+         * intentando sobrevivir al analisis.  Se informan las DOS cifras
+         * porque son dos hechos: mil sueños de un milisegundo y uno de diez
+         * minutos dan el mismo numero de llamadas y son comportamientos
+         * distintos. */
+        if (b->ctx.n_sleeps)
+            printf("[dave] tiempo · %u sueños · %llu ms pedidos en total · "
+                   "el reloj de la caja se adelanto lo mismo\n",
+                   b->ctx.n_sleeps,
+                   (unsigned long long)(b->ctx.slept_100ns / 10000ull));
         printf("[dave] señales · W^X=%u RWX=%u cross-proc=%u hide-dbg=%u "
                "info-sin-modelar=%u\n",
                b->vm.n_wx_transition, b->vm.n_rwx_alloc, b->ctx.n_cross_process,

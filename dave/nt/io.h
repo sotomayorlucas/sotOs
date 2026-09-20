@@ -420,6 +420,14 @@ typedef struct {
     uint32_t debug_flags;      /* bit 0 = NO heredar el depurador */
     uint32_t n_processors;
     uint64_t boot_time_100ns, uptime_100ns;
+    /* ── CUANTO PIDIO DORMIR · es una señal, no telemetria de adorno ─────
+     *
+     * Una muestra que pide diez minutos de sueño antes de hacer nada esta
+     * intentando sobrevivir al analisis, y eso se cuenta aparte del numero de
+     * llamadas: mil sueños de un milisegundo y uno de diez minutos son la
+     * misma cifra de llamadas y dos comportamientos distintos. */
+    uint32_t n_sleeps;
+    uint64_t slept_100ns;
     uint64_t qpc, qpc_step, qpc_freq;
 
     /* Clases de informacion que se pidieron y daVE no modela · se dicen con

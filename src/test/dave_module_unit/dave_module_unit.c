@@ -151,11 +151,25 @@ int main(void)
                  * en el stub que dice que no— y se mantiene sola cuando se
                  * agregue la siguiente. */
                 int es_notimpl = (nirva != 0 && E[i].rva == nirva);
+                /* …O ESTAR IMPLEMENTADA EN USUARIO.
+                 *
+                 * `NtQuerySystemTime` y `NtGetTickCount` no caen en el stub:
+                 * son CODIGO que lee `KUSER_SHARED_DATA`, igual que en
+                 * Windows.  La regla de arriba («sin syscall → al stub») valia
+                 * mientras la pagina no existia; ahora hay una tercera
+                 * respuesta legitima, y se nombra en vez de ensancharse a
+                 * «cualquier cosa vale».
+                 *
+                 * Lo que se sigue exigiendo es que NO tengan numero de
+                 * syscall: eso es lo que moveria el gancho de TIEMPO al
+                 * nucleo, por un camino que Windows resuelve en usuario. */
+                int es_usermode = (strcmp(E[i].name, "NtQuerySystemTime") == 0 ||
+                                   strcmp(E[i].name, "NtGetTickCount") == 0);
                 if (strncmp(E[i].name, "Rtl", 3) != 0 &&
                     strncmp(E[i].name, "Ldr", 3) != 0 &&
                     strncmp(E[i].name, "Ki", 2) != 0 &&
                     strncmp(E[i].name, "DbgUi", 5) != 0 &&
-                    !es_notimpl &&
+                    !es_notimpl && !es_usermode &&
                     strcmp(E[i].name, "DaveNotImplemented") != 0) bad++;
                 native++;
                 continue;
@@ -224,11 +238,21 @@ int main(void)
          * declara y no modela. */
         uint32_t ni = getproc("DaveNotImplemented");
         chk(ni != 0, "el stub de «no implementada» se exporta");
-        chk(getproc("NtGetTickCount") == ni,
-            "NtGetTickCount SI se exporta, y cae en el stub · no exportarla "
+        /* YA NO CAEN EN EL STUB · se implementaron de verdad, leyendo
+         * `KUSER_SHARED_DATA` como hace ntdll en x64.  La asercion decia «cae
+         * en el stub» y era correcta mientras la pagina no existia; ahora
+         * existe, y exigirlo seria pedir que la funcion siga sin hacer nada.
+         *
+         * Lo que se sigue exigiendo es lo de siempre: que NO sean stubs de
+         * SYSCALL.  Contestar por el nucleo un camino que Windows resuelve en
+         * usuario mueve el gancho de TIEMPO de sitio, y esa diferencia se ve
+         * restando `NtQuerySystemTime` de la pagina. */
+        chk(getproc("NtGetTickCount") != 0 && getproc("NtGetTickCount") != ni,
+            "NtGetTickCount se exporta Y esta implementada · no exportarla "
             "seria un tell, y darle un numero de syscall seria contestar por "
             "un camino que Windows no usa");
-        chk(getproc("NtQuerySystemTime") == ni, "NtQuerySystemTime igual");
+        chk(getproc("NtQuerySystemTime") != 0 &&
+            getproc("NtQuerySystemTime") != ni, "NtQuerySystemTime igual");
         chk(dave_module_stub_sysno(MOD, sizeof(MOD), ni) < 0,
             "y ese stub NO es un stub de syscall · si lo fuera, un hook de "
             "TIMING se aplicaria aqui y no en la pagina, que es donde Windows "

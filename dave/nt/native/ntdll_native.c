@@ -46,6 +46,8 @@ typedef int                NTSTATUS;
 #define STATUS_NO_MEMORY          0xC0000017
 #define STATUS_INVALID_PARAMETER  0xC000000D
 #define STATUS_BUFFER_TOO_SMALL   0xC0000023
+#define STATUS_TIMEOUT            0x00000102
+#define STATUS_ACCESS_VIOLATION   0xC0000005
 
 #define MEM_COMMIT_RESERVE  0x3000
 #define PAGE_READWRITE      0x04
@@ -74,6 +76,7 @@ enum {
     DN_IMP_DeleteValueKey,  /* NtDeleteValueKey        */
     DN_IMP_Close,           /* NtClose                 */
     DN_IMP_EnumValueKey,    /* NtEnumerateValueKey     */
+    DN_IMP_Delay,           /* NtDelayExecution        */
     DN_IMP_COUNT
 };
 
@@ -560,6 +563,104 @@ static u32 dn_expand(const u16 *src, u32 n, u16 *dst, u32 cap)
     dst[o] = 0;
     return o;
 }
+
+/* ── `NtQuerySystemTime` Y `NtGetTickCount` NO SON SYSCALLS ──────────────
+ *
+ * En x64 ntdll las exporta como codigo de usuario que LEE
+ * `KUSER_SHARED_DATA` — cinco instrucciones, sin entrar al nucleo.  Por eso
+ * no tienen numero de syscall, y por eso daVE las tenia como «no
+ * implementadas»: no habia pagina que leer.
+ *
+ * Ahora la hay, y esto es la version fiel.  Rutearlas por el nucleo «para que
+ * funcionen» habria sido contestar por un camino que Windows no usa: un
+ * gancho de TIEMPO se aplicaria en la syscall y no en la pagina, y esa
+ * diferencia es observable restando una de la otra.
+ *
+ * `KSYSTEM_TIME` son TRES campos y no uno · LowPart, High1Time y High2Time.
+ * El nucleo escribe High2 primero y High1 al final, asi que un lector que vea
+ * los dos altos iguales sabe que el bajo no cambio mientras leia.  Es un
+ * protocolo sin cerrojo, y saltarselo —leer los ocho bytes de una— devuelve
+ * un valor partido justo en el cambio de segundo. */
+#define DN_KUSER      0x7FFE0000ull
+#define DN_KUSER_TIME 0x14u      /* KSYSTEM_TIME SystemTime */
+#define DN_KUSER_TICK 0x320u     /* KSYSTEM_TIME TickCount  */
+#define DN_KUSER_MULT 0x04u      /* TickCountMultiplier     */
+
+static u64 dn_ksystime(u64 off)
+{
+    volatile const u32 *p = (volatile const u32 *)(DN_KUSER + off);
+    for (;;) {
+        u32 hi1 = p[1], lo = p[0], hi2 = p[2];
+        if (hi1 == hi2) return ((u64)hi1 << 32) | lo;
+    }
+}
+
+DN_EXPORT NTSTATUS NtQuerySystemTime(s64 *out)
+{
+    if (!out) return STATUS_ACCESS_VIOLATION;
+    *out = (s64)dn_ksystime(DN_KUSER_TIME);
+    return STATUS_SUCCESS;
+}
+
+/* El TICK no son milisegundos · son unidades del reloj, y para pasarlas a
+ * milisegundos hay que multiplicar por `TickCountMultiplier` y quedarse con
+ * los 32 bits de arriba de un producto de 64.  Dividir por una constante
+ * «porque da lo mismo» hace que el resultado se separe del que sale de la
+ * pagina en cuanto el quantum no sea el de esta maquina. */
+DN_EXPORT u32 NtGetTickCount(void)
+{
+    u64 t = dn_ksystime(DN_KUSER_TICK);
+    u32 mult = *(volatile const u32 *)(DN_KUSER + DN_KUSER_MULT);
+    return (u32)((t * mult) >> 24);
+}
+
+/* ── `RtlWaitOnAddress` · UN FUTEX, Y daVE TIENE UN SOLO HILO ────────────
+ *
+ * «Esperar en una direccion» es: si el valor sigue siendo el que creo, duermo;
+ * si ya cambio, sigo.  Toda la utilidad esta en esa comparacion — sin ella el
+ * llamador se duerme sobre una condicion que ya se cumplio y no despierta
+ * nunca.
+ *
+ * daVE corre un hilo por caja, asi que nadie va a cambiar el valor mientras se
+ * espera: la espera SIEMPRE termina en el tiempo.  Eso no es una
+ * simplificacion silenciosa, es lo que de verdad pasa aqui, y se nota desde
+ * fuera — el reloj avanza el intervalo entero.  El dia que haya varios hilos,
+ * este es el sitio.
+ *
+ * LO QUE NO SE PUEDE HACER es devolver exito de inmediato cuando los valores
+ * COINCIDEN.  Eso convierte un `while (!listo) RtlWaitOnAddress(...)` en un
+ * bucle que gira sin parar, y la caja se cuelga en vez de terminar.
+ *
+ * Tamanios validos: 1, 2, 4 y 8.  Cualquier otro es INVALID_PARAMETER, y el
+ * oraculo prueba el 5 a proposito (sync.c:560). */
+DN_EXPORT NTSTATUS RtlWaitOnAddress(const void *addr, const void *cmp,
+                                    u64 size, const s64 *timeout)
+{
+    typedef NTSTATUS (__attribute__((ms_abi)) *delay_fn)(u8, const s64 *);
+    if (!addr || !cmp) return STATUS_INVALID_PARAMETER;
+    if (size != 1 && size != 2 && size != 4 && size != 8)
+        return STATUS_INVALID_PARAMETER;
+
+    const u8 *a = addr, *b = cmp;
+    for (u64 i = 0; i < size; ++i)
+        if (a[i] != b[i]) return STATUS_SUCCESS;   /* ya cambio - no se espera */
+
+    /* Sin tiempo limite la espera seria para siempre - con un solo hilo eso es
+     * colgar la caja, asi que se dice que no en vez de no volver.  Queda
+     * anotado: es la unica divergencia de esta funcion. */
+    if (!timeout) return STATUS_TIMEOUT;
+
+    delay_fn d = (delay_fn)dave_native_imports[DN_IMP_Delay];
+    if (d) d(0, timeout);
+    return STATUS_TIMEOUT;
+}
+
+/* Despertar a los que esperan - con un solo hilo no hay a quien, y lo unico
+ * que el oraculo comprueba es que NO toquen la direccion (sync.c:599).  Una
+ * implementacion que escribiera ahi para senializar romperia justamente el
+ * valor sobre el que otro esta comparando. */
+DN_EXPORT void RtlWakeAddressAll(const void *addr)    { (void)addr; }
+DN_EXPORT void RtlWakeAddressSingle(const void *addr) { (void)addr; }
 
 DN_EXPORT NTSTATUS RtlExpandEnvironmentStrings_U(void *env,
                                                  const UNICODE_STRING *src,

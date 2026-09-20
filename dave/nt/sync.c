@@ -44,6 +44,7 @@
  */
 #include "object.h"
 #include "io.h"
+#include "kuser.h"  /* el reloj vive en DOS sitios y avanzan juntos */
 #include "../nt_table.h"
 #include "except.h"
 #include <string.h>
@@ -551,9 +552,72 @@ static uint32_t nt_test_alert(void *ctx, const uint64_t *args, uint64_t *out)
     return DAVE_STATUS_SUCCESS;
 }
 
+/* ── `NtDelayExecution` · EL RELOJ DE LA CAJA SE ADELANTA, NO SE ESPERA ──
+ *
+ * Dormir es una de las evasiones mas viejas que hay: la muestra pide diez
+ * minutos, el sandbox no puede permitirselos, y cuando el analisis se rinde la
+ * muestra ejecuta.  La respuesta clasica —«acelerar el tiempo»— es
+ * exactamente lo que daVE hace aqui, y no es un atajo: ES LA POLITICA.
+ *
+ * El reloj de la caja avanza por el intervalo pedido.  Todo lo que lo
+ * consulta —`NtQuerySystemTime`, `KUSER_SHARED_DATA`, `ProcessTimes`,
+ * `SystemInterruptInformation`— sale del MISMO campo, asi que la caja no se
+ * contradice: una muestra que duerma y despues mida la diferencia la ve, y la
+ * ve coherente por los cuatro caminos.
+ *
+ * Un reloj que NO avanzara seria la contradiccion opuesta y peor: dormir diez
+ * minutos y que el reloj no se mueva ni un tick es una huella perfecta.
+ *
+ * Pasa por el gancho de TIEMPO porque ahi es donde una politica decide cuanto
+ * adelantar · comprimir mil segundos en uno es una MENTIRA deliberada y tiene
+ * que quedar auditada como tal, no escondida en un `if`.
+ *
+ * El intervalo NEGATIVO es relativo (unidades de 100 ns) y el positivo es una
+ * hora absoluta · confundirlos hace que «duerme un segundo» se lea como «dormi
+ * hasta el 1 de enero de 1601», que es dormir nada. */
+static uint32_t nt_delay_execution(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    uint64_t rel = 0;
+    if (args[1]) {
+        int64_t iv = 0;
+        if (c->mem.read(c->mem.user, args[1], &iv, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        if (iv < 0) rel = (uint64_t)(-iv);
+        else if ((uint64_t)iv > c->boot_time_100ns + c->uptime_100ns)
+            rel = (uint64_t)iv - (c->boot_time_100ns + c->uptime_100ns);
+        /* Una hora absoluta YA PASADA no duerme · y no es un error. */
+    }
+    /* Un intervalo NULO es «cede el procesador» · no duerme, pero tampoco
+     * falla, y el reloj igual avanza un tick: dos llamadas seguidas que
+     * devuelvan la misma hora son un reloj detenido. */
+    c->uptime_100ns += rel ? rel : 1;
+    c->n_sleeps++;
+    c->slept_100ns += rel;
+
+    /* ── Y LA PAGINA COMPARTIDA SE REESCRIBE ─────────────────────────────
+     *
+     * `KUSER_SHARED_DATA` lleva una COPIA del reloj, y en Windows la actualiza
+     * el nucleo sin que nadie pregunte — por eso `NtQuerySystemTime` puede
+     * leerla sin una syscall.  Si el campo del contexto avanza y la pagina no,
+     * la caja se contradice a si misma, y esa contradiccion es MAS detectable
+     * que cualquiera de las dos respuestas: basta restar una de la otra.
+     *
+     * Es el mismo argumento que el comentario de `dave_nt_apply_hook`, visto
+     * desde el otro lado: no alcanza con mentir bien por un camino. */
+    (void)dave_kuser_write(c, DAVE_KUSER_BASE);
+
+    return dave_nt_apply_hook(c, DAVE_HOOK_TIMING, "NtDelayExecution",
+                              DAVE_STATUS_SUCCESS, out);
+}
+
 int dave_sync_register(void)
 {
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
+        { "NtDelayExecution",         nt_delay_execution },
         { "NtCreateEvent",            nt_create_event },
         { "NtOpenEvent",              nt_open_event },
         { "NtSetEvent",               nt_set_event },

@@ -285,9 +285,6 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
         "RtlAcquireResourceShared",
         "RtlAcquireResourceExclusive",
         "RtlReleaseResource",
-        "RtlWaitOnAddress",
-        "RtlWakeAddressAll",
-        "RtlWakeAddressSingle",
         "RtlCreateUserThread",
         "RtlFindExportedRoutineByName",
         "RtlGetEnabledExtendedFeatures",
@@ -311,8 +308,6 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
          * kernel «para que funcionen» seria contestar por un camino que
          * Windows no usa: un hook de TIMING se aplicaria aqui y no en la
          * pagina, y esa diferencia es observable. */
-        "NtQuerySystemTime",
-        "NtGetTickCount",
     };
     const uint32_t n_notimpl = (uint32_t)(sizeof(NOT_IMPL_EXPORTS) /
                                           sizeof(NOT_IMPL_EXPORTS[0]));
@@ -379,6 +374,7 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
             "NtDeleteValueKey",          /* DN_IMP_DeleteValueKey */
             "NtClose",                   /* DN_IMP_Close          */
             "NtEnumerateValueKey",       /* DN_IMP_EnumValueKey   */
+            "NtDelayExecution",          /* DN_IMP_Delay          */
         };
         uint8_t *itbl = img + DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_IMP_OFF;
         for (uint32_t i = 0; i < sizeof(IMP) / sizeof(IMP[0]); ++i) {
