@@ -197,6 +197,10 @@ const char *dave_box_policy_name(int which)
 /* HITO 7 · el TEB y el PEB de 32 bits · POR DEBAJO DE 4 GiB, que es todo lo
  * que un puntero de 32 bits alcanza.  Lejos de la imagen (0x400000) y de la
  * pila para que un desbordamiento de cualquiera de las dos no los pise. */
+/* El ntdll de 32 bits · la base clasica de ntdll en Windows de 32 bits.  Va
+ * por debajo de 4 GiB por la misma razon que todo lo demas de una caja PE32:
+ * en modo compatibilidad los punteros no llegan mas arriba. */
+#define DAVE_NTDLL32_BASE 0x000000007C900000ull
 #define DAVE_TEB32_BASE   0x0000000000020000ull
 #define DAVE_PEB32_BASE   0x0000000000021000ull
 #define DAVE_PEB_BASE     0x00007FFE10002000ull
@@ -792,10 +796,47 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                g_ntinfo.n_native, (unsigned long long)DAVE_NTDLL_BASE);
     }
 
+    /* ── HITO 7 · y el ntdll DE 32 BITS, para las imagenes PE32 ──────────
+     *
+     * Es el MISMO constructor con otro ancho (ver module.h): los mismos
+     * stubs de syscall, la misma tabla de exportaciones ordenada, y otra
+     * cabecera y otro stub.  Un PE32 con tabla de importaciones lo resuelve
+     * contra este, igual que un PE32+ contra el otro.
+     *
+     * Se construye APARTE y no se reemplaza: las dos cajas pueden convivir en
+     * la misma corrida, y un solo buffer haria que la segunda le pisara el
+     * ntdll a la primera. */
+    static uint8_t g_ntdll32[DAVE_MODULE_MIN_SIZE];
+    static dave_module_info_t g_nt32info;
+    static int g_ntdll32_built;
+    static dave_pe_image_t g_nt32img;
+    if (b->is_pe32 && !g_ntdll32_built) {
+        if (dave_module_build_ntdll_ex(g_ntdll32, sizeof(g_ntdll32),
+                                       DAVE_NTDLL32_BASE, DAVE_BUILD, 32,
+                                       &g_nt32info) != 0) {
+            printf("[dave] no se pudo sintetizar ntdll32\n");
+            dave_box_release(b); return -1;
+        }
+        if (dave_pe_parse(g_ntdll32, sizeof(g_ntdll32), &g_nt32img) != DAVE_PE_OK) {
+            printf("[dave] el ntdll32 sintetizado no parsea · se aborta\n");
+            dave_box_release(b); return -1;
+        }
+        g_ntdll32_built = 1;
+        printf("[dave] HITO 7 · ntdll32 sintetizado · %u exportaciones "
+               "(%u stubs `int 0x2E`) · base=0x%llx\n",
+               g_nt32info.n_exported, g_nt32info.n_stubs,
+               (unsigned long long)DAVE_NTDLL32_BASE);
+    }
+
     struct resolve_ctx rctx;
     memset(&rctx, 0, sizeof(rctx));
-    rctx.mod = g_ntdll; rctx.mod_len = sizeof(g_ntdll);
-    rctx.modimg = g_ntimg; rctx.base = DAVE_NTDLL_BASE;
+    if (b->is_pe32) {
+        rctx.mod = g_ntdll32; rctx.mod_len = sizeof(g_ntdll32);
+        rctx.modimg = g_nt32img; rctx.base = DAVE_NTDLL32_BASE;
+    } else {
+        rctx.mod = g_ntdll; rctx.mod_len = sizeof(g_ntdll);
+        rctx.modimg = g_ntimg; rctx.base = DAVE_NTDLL_BASE;
+    }
 
     rc = dave_pe_layout((const uint8_t *)pe_bytes, pe_size, &img,
                         image, img.size_of_image, img.image_base,
@@ -848,16 +889,20 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * haya stubs de "no implementada" iran ahi. */
     }
 
-    /* ── ntdll en el vspace de la caja ────────────────────────────────────*/
+    /* ── ntdll en el vspace de la caja · el del ANCHO de la imagen ───────*/
     {
         dave_map_plan_t np;
-        if (dave_map_plan(&g_ntimg, DAVE_NTDLL_BASE, &np) != DAVE_MAP_OK ||
-            dave_map_apply(&np, g_ntdll, sizeof(g_ntdll), &b->be, NULL)
-                != DAVE_MAPPER_OK) {
-            printf("[dave] no se pudo mapear ntdll en la caja\n");
+        const uint8_t *nt = b->is_pe32 ? g_ntdll32 : g_ntdll;
+        size_t ntlen = b->is_pe32 ? sizeof(g_ntdll32) : sizeof(g_ntdll);
+        const dave_pe_image_t *ntimg = b->is_pe32 ? &g_nt32img : &g_ntimg;
+        uint64_t ntbase = b->is_pe32 ? DAVE_NTDLL32_BASE : DAVE_NTDLL_BASE;
+        if (dave_map_plan(ntimg, ntbase, &np) != DAVE_MAP_OK ||
+            dave_map_apply(&np, nt, ntlen, &b->be, NULL) != DAVE_MAPPER_OK) {
+            printf("[dave] no se pudo mapear ntdll%s en la caja\n",
+                   b->is_pe32 ? "32" : "");
             dave_box_release(b); return -1;
         }
-        b->ntdll_base = DAVE_NTDLL_BASE;
+        b->ntdll_base = ntbase;
     }
 
     /* ── TEB, PEB y la lista de modulos ───────────────────────────────────
@@ -1348,6 +1393,10 @@ static void dave_compat32_probe(dave_box_t *b)
     stub[n++] = 0xB8;                        /* mov eax, <sysno NtWriteFile> */
     stub[n++] = (uint8_t)DAVE_C32_SYSNO_WRITE;
     stub[n++] = 0x00; stub[n++] = 0x00; stub[n++] = 0x00;
+    /* EDX apunta a los argumentos · la convencion de NT.  La sonda no usa
+     * `call`, asi que ESP ya esta en el primero y `mov edx, esp` alcanza —
+     * pero el puntero va en EDX igual, porque es donde el kernel lo busca. */
+    stub[n++] = 0x89; stub[n++] = 0xE2;      /* mov edx, esp */
     b->c32_gate = DAVE_C32_CODE + n;
     stub[n++] = 0xCD; stub[n++] = 0x2E;      /* int 0x2E · LA PUERTA de NT32 */
 
@@ -1442,8 +1491,13 @@ static int dave_compat32_gate(dave_box_t *b, seL4_CPtr tcb)
     uint64_t out = 0;
     const uint32_t sysno = (uint32_t)r.rax;
     b->n_syscalls++;
+    /* EL PUNTERO A LOS ARGUMENTOS SALE DE EDX · es la convencion de NT y no
+     * una eleccion.  Ver la cabecera de `dave_nt_args_from_stack32`: leerlos
+     * de ESP funcionaria solo para un binario escrito a mano que no usa
+     * `call`; para cualquier PE32 de verdad el primer argumento seria la
+     * direccion de retorno. */
     uint32_t st = dave_nt_dispatch_frame32(&b->ctx, DAVE_BUILD,
-                                           sysno, (uint32_t)r.rsp,
+                                           sysno, (uint32_t)r.rdx,
                                            &b->ctx.mem, &out);
     /* El resultado va a EAX · en 32 bits el NTSTATUS vuelve ahi, y el hilo
      * sigue en la instruccion de DESPUES de la puerta.  Dejarlo en la puerta

@@ -1477,6 +1477,19 @@ static void orch_handle_dave(void)
           printf("[dave] aviso · 'wow32.exe' no esta en el binstore\n");
       } }
 
+    /* …y el que llama POR LA TABLA DE IMPORTACIONES · es la otra mitad del
+     * cargador, la que la puerta cruda saltea: el directorio de
+     * importaciones, la IAT, la busqueda por nombre en las exportaciones del
+     * ntdll32 sintetizado, y el `call [iat]` indirecto. */
+    { const void *wi = NULL; unsigned long wisz = 0; const char *wisrc = "?";
+      if (spawn_load_elf("wow32i.exe", &wi, &wisz, &wisrc) == 0) {
+          printf("[dave] wow32i.exe via %s · %lu bytes\n", wisrc, wisz);
+          dave_run("wow32i.exe", wi, wisz, 0,
+                   "HITO 7 · un PE32 que IMPORTA de ntdll32");
+      } else {
+          printf("[dave] aviso · 'wow32i.exe' no esta en el binstore\n");
+      } }
+
     /* ── maCH · HITO 9 · un Mach-O se RECONOCE, no se carga ───────────────
      *
      * El artefacto es real: el recorte de un dylib de macOS de este disco.

@@ -65,7 +65,13 @@ long dave_module_stub_sysno(const uint8_t *img, size_t cap, uint32_t rva)
 
 int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
                             uint32_t build, dave_module_info_t *out)
+{ return dave_module_build_ntdll_ex(img, cap, base, build, 64, out); }
+
+int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
+                               uint32_t build, int bits,
+                               dave_module_info_t *out)
 {
+    const int is32 = (bits == 32);
     if (!img || cap < DAVE_MODULE_MIN_SIZE) return -1;
     if (out) memset(out, 0, sizeof(*out));
 
@@ -130,14 +136,38 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     if ((size_t)text_rva + text_size > cap) return -5;
     for (uint32_t i = 0; i < n; ++i) {
         uint8_t *s = img + text_rva + i * DAVE_MODULE_STUB_SIZE;
-        s[0] = 0x4C; s[1] = 0x8B; s[2] = 0xD1;          /* mov r10, rcx */
-        s[3] = 0xB8; w32(s + 4, sysno[i]);              /* mov eax, N    */
-        s[8] = 0x0F; s[9] = 0x05;                        /* syscall      */
-        s[10] = 0xC3;                                    /* ret          */
+        int k;
+        if (is32) {
+            /* EL STUB DE 32 BITS · otra puerta y otra convencion.
+             *
+             *   mov eax, N
+             *   lea edx, [esp+4]   ; saltea la direccion de retorno
+             *   int 0x2E
+             *   ret argc*4         ; stdcall · el callee limpia
+             *
+             * El `lea` no es adorno: al stub se llega con `call`, asi que en
+             * `[esp]` hay una direccion de RETORNO y los argumentos empiezan
+             * cuatro bytes mas arriba.  Y el `ret N` tampoco: sin el, la pila
+             * del llamante queda con los argumentos puestos y la siguiente
+             * llamada lee los de la anterior. */
+            const dave_nt_entry_t *ent = dave_nt_by_name(tbl[idx[i]].name);
+            uint16_t pop = (uint16_t)((ent ? ent->argc : 0) * 4);
+            s[0] = 0xB8; w32(s + 1, sysno[i]);           /* mov eax, N      */
+            s[5] = 0x8D; s[6] = 0x54; s[7] = 0x24; s[8] = 0x04; /* lea edx,[esp+4] */
+            s[9] = 0xCD; s[10] = 0x2E;                   /* int 0x2E        */
+            s[11] = 0xC2; w16(s + 12, pop);              /* ret argc*4      */
+            k = 14;
+        } else {
+            s[0] = 0x4C; s[1] = 0x8B; s[2] = 0xD1;          /* mov r10, rcx */
+            s[3] = 0xB8; w32(s + 4, sysno[i]);              /* mov eax, N    */
+            s[8] = 0x0F; s[9] = 0x05;                        /* syscall      */
+            s[10] = 0xC3;                                    /* ret          */
+            k = 11;
+        }
         /* El relleno hasta 16 es 0xCC (int3) y no 0x00 · caer en el relleno
          * por un salto mal calculado tiene que PARAR, no ejecutar `add
          * [rax],al` y seguir corrompiendo. */
-        for (int k = 11; k < DAVE_MODULE_STUB_SIZE; ++k) s[k] = 0xCC;
+        for (; k < DAVE_MODULE_STUB_SIZE; ++k) s[k] = 0xCC;
     }
 
     /* ── exportaciones con CODIGO DE VERDAD, no stubs de syscall ──────────
@@ -162,6 +192,15 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
      * el destino de las importaciones que el cargador no sabe resolver.  Lleva
      * un nombre que ningun ntdll real exporta, justo para que se note. */
     static const uint8_t NOT_IMPL[] = { 0xB8, 0x02, 0x00, 0x00, 0xC0, 0xC3 };
+    /* …y su gemelo de 32 bits · MISMOS BYTES, y eso NO es una coincidencia
+     * afortunada: `B8 imm32` y `C3` codifican igual en los dos anchos.
+     *
+     * Lo que si cambia es la pila.  En stdcall el callee limpia, y este stub
+     * no sabe cuantos argumentos le pasaron —si lo supiera, la importacion se
+     * habria podido resolver— asi que vuelve SIN limpiar.  El llamante queda
+     * con sus argumentos puestos.  Es una divergencia, y es la menos mala:
+     * Windows directamente se NIEGA a arrancar el proceso, y un proceso que
+     * no arranca no dice nada sobre la muestra. */
 
     /* RtlImageNtHeader(Base en rcx) → PIMAGE_NT_HEADERS, o NULL.
      *
@@ -230,14 +269,37 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     const uint32_t n_notimpl = (uint32_t)(sizeof(NOT_IMPL_EXPORTS) /
                                           sizeof(NOT_IMPL_EXPORTS[0]));
 
-    const uint32_t n_alias = DAVE_N_ALIAS;
+    /* Los alias apuntan a exportaciones del BLOB, que no existe en 32 bits. */
+    const uint32_t n_alias = is32 ? 0 : DAVE_N_ALIAS;
 
+    /* UNA sola tabla y un INDICE DE ARRANQUE · el ntdll de 32 bits emite
+     * solo la ultima entrada.  Dos tablas se separarian en cuanto alguien
+     * agregara una funcion nativa a la de 64 y se olvidara de la otra; con un
+     * indice, agregar una la deja automaticamente fuera del ntdll32, que es
+     * lo correcto porque el codigo es de 64 bits. */
     static const struct { const char *name; const uint8_t *code; uint32_t len; }
-    NATIVE[] = {
+    NATIVE_ALL[] = {
         { "RtlImageNtHeader", RTL_IMAGE_NT_HDR, (uint32_t)sizeof(RTL_IMAGE_NT_HDR) },
+        /* La ULTIMA tiene que ser esta · `nat_off[n_native-1]` es su RVA. */
         { "DaveNotImplemented",   NOT_IMPL,    (uint32_t)sizeof(NOT_IMPL) },
     };
-    const uint32_t n_native = (uint32_t)(sizeof(NATIVE) / sizeof(NATIVE[0]));
+    const uint32_t nat_all = (uint32_t)(sizeof(NATIVE_ALL) / sizeof(NATIVE_ALL[0]));
+    const uint32_t nat_first = is32 ? (nat_all - 1) : 0;
+    #define NATIVE(i) NATIVE_ALL[nat_first + (i)]
+    /* EL CODIGO NATIVO ES DE 64 BITS · casi todo el no va en el ntdll de 32.
+     *
+     * `RTL_IMAGE_NT_HDR` esta escrito a mano en x86-64 y el blob compilado
+     * tambien.  Emitirlos en un ntdll32 pondria exportaciones que al llamarse
+     * ejecutarian instrucciones de otro ancho — y eso no falla: hace otra
+     * cosa.
+     *
+     * La EXCEPCION es el stub de «no implementada», que si tiene que estar en
+     * los dos: es el destino de toda importacion que el cargador no sabe
+     * resolver, y sin el la IAT quedaria en cero — o sea un salto a la
+     * direccion 0 la primera vez que el programa la use.  Por eso hay una
+     * version de 32 bits, y se emite PRIMERA para que `NATIVE[n_native-1]`
+     * siga siendo ella en los dos anchos. */
+    const uint32_t n_native = nat_all - nat_first;
 
     /* ── EL BLOB COMPILADO ────────────────────────────────────────────────
      *
@@ -248,13 +310,15 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
      * Si el blob no cupiera se ABORTA la construccion en vez de dejarlo
      * afuera: un ntdll al que le faltan las Rtl* arranca igual y falla mucho
      * despues, en la primera cadena que alguien intente crear. */
-    if ((size_t)DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_BLOB_SIZE > cap) return -7;
-    memcpy(img + DAVE_NATIVE_BLOB_RVA, DAVE_NATIVE_BLOB, DAVE_NATIVE_BLOB_SIZE);
+    if (!is32) {
+        if ((size_t)DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_BLOB_SIZE > cap) return -7;
+        memcpy(img + DAVE_NATIVE_BLOB_RVA, DAVE_NATIVE_BLOB, DAVE_NATIVE_BLOB_SIZE);
+    }
 
     /* La IAT hecha a mano · module.c la rellena porque es quien sabe donde
      * quedaron los stubs.  El ORDEN es el contrato, y esta escrito en el enum
      * de ntdll_native.c: agregar una en el medio las corre todas. */
-    {
+    if (!is32) {
         static const char *const IMP[] = {
             "NtAllocateVirtualMemory",   /* DN_IMP_AllocVM */
             "NtFreeVirtualMemory",       /* DN_IMP_FreeVM  */
@@ -281,10 +345,10 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     {
         uint32_t at = nat_rva;
         for (uint32_t i = 0; i < n_native; ++i) {
-            if ((size_t)at + NATIVE[i].len > cap) return -5;
-            memcpy(img + at, NATIVE[i].code, NATIVE[i].len);
+            if ((size_t)at + NATIVE(i).len > cap) return -5;
+            memcpy(img + at, NATIVE(i).code, NATIVE(i).len);
             nat_off[i] = at;
-            at = (at + NATIVE[i].len + 15u) & ~15u;
+            at = (at + NATIVE(i).len + 15u) & ~15u;
         }
         text_size = at - text_rva;
     }
@@ -292,7 +356,7 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     /* ── el directorio de exportaciones ───────────────────────────────────
      * IMAGE_EXPORT_DIRECTORY (40 B) · AddressOfFunctions (4*n) ·
      * AddressOfNames (4*n) · AddressOfNameOrdinals (2*n) · los nombres. */
-    const uint32_t n_blob = (uint32_t)(sizeof(DAVE_NATIVE_EXPORTS) /
+    const uint32_t n_blob = is32 ? 0 : (uint32_t)(sizeof(DAVE_NATIVE_EXPORTS) /
                                        sizeof(DAVE_NATIVE_EXPORTS[0]));
     uint32_t total = n + n_native + n_notimpl + n_alias + n_blob;
     uint32_t ed = DAVE_MODULE_EDATA_RVA;
@@ -320,7 +384,7 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
         rvas[i]  = text_rva + i * DAVE_MODULE_STUB_SIZE;
     }
     for (uint32_t i = 0; i < n_native; ++i) {
-        names[n + i] = NATIVE[i].name;
+        names[n + i] = NATIVE(i).name;
         rvas[n + i]  = nat_off[i];
     }
     /* Todas al MISMO stub · comparten codigo porque comparten respuesta. */
@@ -398,7 +462,7 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
      * blob quedaba fuera — el primer binario que pidiera una cadena saltaria
      * a memoria sin mapear.  Y no lo habria dicho ninguna asercion de las de
      * construir: el modulo se construye igual de bien. */
-    uint32_t end_blob = DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_BLOB_VSIZE;
+    uint32_t end_blob = is32 ? 0 : (DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_BLOB_VSIZE);
     uint32_t size_of_image = ((p > end_blob ? p : end_blob) + 0xFFFu) & ~0xFFFu;
     if (size_of_image > cap) return -5;
 
@@ -407,28 +471,36 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     w32(img + 0x3C, 0x80);
     uint8_t *pe = img + 0x80;
     pe[0] = 'P'; pe[1] = 'E';
-    w16(pe + 4, 0x8664);            /* Machine */
-    w16(pe + 6, 3);                 /* NumberOfSections · .text, .edata y .dnat */
-    w16(pe + 20, 240);              /* SizeOfOptionalHeader */
-    w16(pe + 22, 0x2022);           /* DLL | EXECUTABLE | LARGE_ADDRESS */
+    /* LA CABECERA, PARAMETRIZADA · las mismas diferencias que el PARSER ya
+     * conocia, escritas del otro lado.  Que las dos listas coincidan no es
+     * casualidad: es el mismo formato leido y escrito. */
+    const uint16_t opt_size = is32 ? 224 : 240;
+    const uint32_t off_ndirs = is32 ? 92 : 108;
+    const uint32_t off_dirs  = is32 ? 96 : 112;
+    const uint16_t nsec = is32 ? 2 : 3;   /* sin `.dnat` en 32 bits */
+    w16(pe + 4, is32 ? 0x014C : 0x8664);            /* Machine */
+    w16(pe + 6, nsec);
+    w16(pe + 20, opt_size);
+    w16(pe + 22, is32 ? 0x2102 : 0x2022);  /* DLL|EXEC|(32BIT|LARGE_ADDRESS) */
     uint8_t *opt = pe + 24;
-    w16(opt, 0x020B);               /* PE32+ */
+    w16(opt, is32 ? 0x010B : 0x020B);
     w32(opt + 16, 0);               /* AddressOfEntryPoint · un ntdll sintetico
                                      * no tiene DllMain: no hay nada que correr
                                      * y poner una direccion falsa seria invitar
                                      * al cargador a saltar a ella. */
-    w64(opt + 24, base);
+    if (is32) w32(opt + 28, (uint32_t)base);
+    else      w64(opt + 24, base);
     w32(opt + 32, 0x1000);          /* SectionAlignment */
     w32(opt + 36, 0x200);           /* FileAlignment */
     w16(opt + 40, 10);              /* MajorOperatingSystemVersion */
     w32(opt + 56, size_of_image);
     w32(opt + 60, 0x400);           /* SizeOfHeaders */
     w16(opt + 68, 3);
-    w32(opt + 108, 16);             /* NumberOfRvaAndSizes */
-    w32(opt + 112, ed);             /* DataDirectory[0] · EXPORT */
-    w32(opt + 116, p - ed);
+    w32(opt + off_ndirs, 16);       /* NumberOfRvaAndSizes */
+    w32(opt + off_dirs, ed);        /* DataDirectory[0] · EXPORT */
+    w32(opt + off_dirs + 4, p - ed);
 
-    uint8_t *sec = opt + 240;
+    uint8_t *sec = opt + opt_size;
     memcpy(sec, ".text\0\0\0", 8);
     w32(sec + 8, text_size);
     w32(sec + 12, text_rva);
@@ -457,6 +529,7 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
      * Un ntdll real tiene eso en secciones separadas y daVE no: queda
      * ANOTADO, porque una pagina de codigo escribible es justo lo que un
      * detector de W^X marcaria — y aqui la marca seria correcta. */
+    if (is32) goto secs_done;   /* el blob compilado es de 64 bits */
     memcpy(sec, ".dnat\0\0\0", 8);
     /* VirtualSize incluye el .bss · SizeOfRawData solo lo que hay en el
      * buffer.  Es la distincion de siempre del formato PE, y aqui hace falta
@@ -469,7 +542,21 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
     w32(sec + 20, DAVE_NATIVE_BLOB_RVA);
     w32(sec + 36, 0xE0000020);      /* CODE | EXECUTE | READ | WRITE */
 
-    g_notimpl_rva = nat_off[n_native - 1];
+secs_done:
+    /* EL STUB DE «NO IMPLEMENTADA» ES CODIGO DE 64 BITS.
+     *
+     * En un ntdll32 no se emite, asi que no hay RVA que publicar — y NO se
+     * pisa el del ntdll de 64, que la caja sigue usando para atar sus
+     * importaciones.  Ponerlo en cero aqui haria que un binario de 64 bits
+     * construido DESPUES de un ntdll32 atara sus importaciones sin resolver a
+     * la direccion 0, que es el fallo que ese stub existe para no tener. */
+    /* El RVA del stub de «no implementada» · se publica SOLO para el ntdll de
+     * 64 bits, que es el que la caja usa para atar importaciones de PE32+.
+     * El de 32 lo lleva en su propia tabla de exportaciones y lo resuelve por
+     * nombre, como cualquier otra.  Pisarlo aqui haria que un binario de 64
+     * construido DESPUES de un ntdll32 atara sus importaciones sin resolver a
+     * la RVA del OTRO modulo. */
+    if (!is32) g_notimpl_rva = nat_off[n_native - 1];
     if (out) {
         out->n_exported = total;
         out->n_stubs = n;

@@ -443,6 +443,19 @@ ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
   && echo "PASS · HITO 9 · y el MOTIVO del rechazo es telemetria, no un error generico" \
   || { echo "FAIL · el veredicto del Mach-O no salio"; fail=1; }
 
+# HITO 7 · EL ntdll32 · y un PE32 que llama POR LA TABLA DE IMPORTACIONES.
+#
+# La puerta cruda (`int 0x2E` a mano) saltea la mitad del cargador.  Este
+# binario la recorre entera: directorio de importaciones, IAT, busqueda por
+# nombre en las exportaciones del ntdll32, y `call [iat]` indirecto.
+[ "$(g 'HITO 7 · ntdll32 sintetizado')" -ge 1 ] \
+  && echo "PASS · HITO 7 · el ntdll32 se sintetiza · mismos stubs, otra puerta" \
+  || { echo "FAIL · no se sintetizo el ntdll32"; fail=1; }
+
+[ "$(g 'daVE/PE32-imp: llame por la TABLA DE IMPORTACIONES')" -ge 1 ] \
+  && echo "PASS · HITO 7 · un PE32 llamo por su IAT al ntdll32 sintetizado" \
+  || { echo "FAIL · el PE32 con importaciones no corrio"; fail=1; }
+
 echo "--- lineas de daVE ---"
 LC_ALL=C grep -a '══\|daVE/\|daVE:\|deception ·\|grafo ·' "$SLOG" | head -26
 

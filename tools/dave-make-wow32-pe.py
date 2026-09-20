@@ -14,6 +14,19 @@ entra por el mismo camino, sin que daVE tenga que prepararle nada.  Es la
 misma decision que el `syscall` crudo del Hito 1a y por la misma razon — es el
 camino que el goal pide explicitamente.
 
+EL PUNTERO A LOS ARGUMENTOS VA EN EDX
+
+Asi llamaba ntdll de 32 bits al kernel hasta XP:
+
+    mov eax, <numero>
+    lea edx, [esp+4]     ; saltea la direccion de retorno que dejo el `call`
+    int 0x2E
+    ret <argc*4>
+
+Este binario no usa `call` —entra derecho a la puerta— asi que le alcanza con
+`mov edx, esp`.  Pero el puntero va en EDX igual, porque es la convencion: un
+PE32 de verdad llama por un stub y ahi ESP apunta a la direccion de retorno.
+
 LA CONVENCION ES `stdcall` Y ESO CAMBIA TODO
 
 En 64 bits los cuatro primeros argumentos van en registros; en 32 van TODOS en
@@ -85,6 +98,7 @@ def build_text():
     push_imm(0)                                  # Event
     emit(b"\x53")                                # push ebx → FileHandle
     emit(b"\xB8" + u32(SYS_NT_WRITE_FILE))       # mov eax, 8
+    emit(b"\x89\xE2")                            # mov edx, esp  → argumentos
     emit(b"\xCD\x2E")                            # int 0x2E · LA PUERTA
     emit(b"\x83\xC4\x24")                        # add esp, 0x24  (9 dwords)
 
@@ -120,6 +134,7 @@ def build_text():
     push_imm(0); push_imm(0); push_imm(0)      # ApcContext/Routine/Event
     emit(b"\x53")                             # push ebx  → FileHandle
     emit(b"\xB8" + u32(SYS_NT_WRITE_FILE))
+    emit(b"\x89\xE2")                        # mov edx, esp
     emit(b"\xCD\x2E")
     emit(b"\x83\xC4\x24")                    # add esp, 0x24
 
@@ -127,6 +142,7 @@ def build_text():
     push_imm(0)
     push_imm(0xFFFFFFFF)
     emit(b"\xB8" + u32(SYS_NT_TERMINATE_PROCESS))
+    emit(b"\x89\xE2")                        # mov edx, esp
     emit(b"\xCD\x2E")
     emit(b"\xEB\xFE")
 

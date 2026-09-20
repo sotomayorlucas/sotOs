@@ -122,9 +122,24 @@ uint32_t dave_nt_dispatch_frame(void *ctx, uint32_t build,
  * ambiguedad, asi que la regla estrecha cubre el caso real y lo que no cubre
  * queda dicho aqui.
  *
- * `esp` apunta al PRIMER argumento: no hay direccion de retorno, porque la
- * puerta no es un `call` sino una instruccion que falla a proposito. */
-int dave_nt_args_from_stack32(uint32_t esp, uint8_t argc,
+ * DE DONDE SALE EL PUNTERO A LOS ARGUMENTOS
+ *
+ * De EDX, no de ESP, y eso es la convencion de NT y no una eleccion:
+ *
+ *     mov eax, <numero>
+ *     lea edx, [esp+4]     ; SALTEA la direccion de retorno
+ *     int 0x2E
+ *     ret <argc*4>         ; stdcall · el callee limpia
+ *
+ * Asi es como ntdll de 32 bits llamaba al kernel hasta XP, y el `lea` esta
+ * ahi por una razon: el stub se invoca con `call`, asi que en `[esp]` hay una
+ * direccion de RETORNO y los argumentos empiezan cuatro bytes mas arriba.
+ *
+ * Leerlos de ESP «porque ahi estan» funcionaria solo para un binario escrito
+ * a mano que no usa `call`.  Para cualquier PE32 de verdad, el primer
+ * argumento seria la direccion de retorno — un puntero valido, plausible, y
+ * completamente equivocado. */
+int dave_nt_args_from_stack32(uint32_t argptr, uint8_t argc,
                               const dave_nt_mem_t *mem,
                               uint64_t out[DAVE_NT_MAX_ARGS]);
 
@@ -133,7 +148,7 @@ int dave_nt_args_from_stack32(uint32_t esp, uint8_t argc,
  * goal: dos tablas se separan, y separarse aqui significa que una muestra de
  * 32 bits vea un sistema distinto del que ve la misma muestra de 64. */
 uint32_t dave_nt_dispatch_frame32(void *ctx, uint32_t build, uint32_t eax,
-                                  uint32_t esp, const dave_nt_mem_t *mem,
+                                  uint32_t argptr, const dave_nt_mem_t *mem,
                                   uint64_t *out);
 
 #endif /* DAVE_NT_FRAME_H */

@@ -90,6 +90,33 @@ typedef struct {
 int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
                             uint32_t build, dave_module_info_t *out);
 
+/* ── EL MISMO CONSTRUCTOR, DOS ANCHOS · daVE Hito 7 ───────────────────────
+ *
+ * `bits` es 64 (PE32+) o 32 (PE32).  Un segundo constructor para el ntdll de
+ * 32 bits seria una segunda implementacion del mismo formato, y la que se
+ * separe es la que nadie ejercita: la tabla de exportaciones, el orden
+ * alfabetico de los nombres, la busqueda binaria que el cargador hace sobre
+ * ella y el relleno con `int3` son IDENTICOS en los dos.
+ *
+ * Lo que de verdad cambia son tres cosas:
+ *
+ *   · la CABECERA · Machine, Magic, el tamaño de la opcional, donde va el
+ *     ImageBase (opt+28 de cuatro bytes vs opt+24 de ocho) y donde empiezan
+ *     los directorios (opt+96 vs opt+112);
+ *
+ *   · el STUB · en 64 bits es `mov r10,rcx; mov eax,N; syscall; ret`; en 32
+ *     es `mov eax,N; lea edx,[esp+4]; int 0x2E; ret argc*4` — otra puerta,
+ *     otra convencion, y un `ret` que limpia la pila porque stdcall lo exige;
+ *
+ *   · el BLOB COMPILADO no va · `ntdll_native.c` se compila para x86-64, asi
+ *     que el ntdll de 32 bits lleva SOLO los stubs de syscall.  Eso significa
+ *     que un PE32 que importe `RtlInitUnicodeString` recibira el stub de «no
+ *     implementada», y esta DICHO aqui en vez de descubrirse en una corrida.
+ */
+int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
+                               uint32_t build, int bits,
+                               dave_module_info_t *out);
+
 /* El RVA del stub «no implementada» · devuelve STATUS_NOT_IMPLEMENTED y nada
  * mas.  El cargador ata ahi toda importacion que no sepa resolver.
  *

@@ -374,18 +374,35 @@ int dave_pe_imports_foreach(const uint8_t *buf, size_t len,
         uint32_t names = orig_thunk ? orig_thunk : first_thunk;
         if (names == 0 || first_thunk == 0) continue;
 
+        /* EL THUNK MIDE LO QUE MIDE UN PUNTERO · ocho bytes en PE32+ y
+         * CUATRO en PE32, y el bit de «por ordinal» es el mas alto de los dos
+         * anchos: 0x8000000000000000 contra 0x80000000.
+         *
+         * Leer ocho bytes en una tabla de PE32 no falla: junta DOS entradas
+         * en una, y el resultado es un RVA de nombre que apunta al medio de
+         * otra cosa.  El sintoma fue «una seccion apunta fuera del archivo»
+         * sobre un PE32 perfectamente bien formado. */
+        const uint32_t tsz = img->is_pe32 ? 4u : 8u;
+        const uint64_t ordflag = img->is_pe32 ? 0x80000000ull
+                                              : 0x8000000000000000ull;
         for (int i = 0; i < 65536; ++i) {
-            uint32_t t_rva   = names       + (uint32_t)i * 8;
-            uint32_t iat_rva = first_thunk + (uint32_t)i * 8;
-            size_t toff = dave_pe_rva_to_off(img, t_rva, 8);
+            uint32_t t_rva   = names       + (uint32_t)i * tsz;
+            uint32_t iat_rva = first_thunk + (uint32_t)i * tsz;
+            size_t toff = dave_pe_rva_to_off(img, t_rva, tsz);
             if (toff == 0) return DAVE_PE_E_SECTION_RANGE;
 
             uint64_t thunk;
-            if (!rd64(buf, len, toff, &thunk)) return DAVE_PE_E_SHORT;
+            if (img->is_pe32) {
+                uint32_t t32;
+                if (!rd32(buf, len, toff, &t32)) return DAVE_PE_E_SHORT;
+                thunk = t32;
+            } else {
+                if (!rd64(buf, len, toff, &thunk)) return DAVE_PE_E_SHORT;
+            }
             if (thunk == 0) break;                       /* fin de esta DLL */
 
             int rc;
-            if (thunk & 0x8000000000000000ull) {
+            if (thunk & ordflag) {
                 /* Por ordinal · los 16 bits bajos.  No hay nombre que buscar. */
                 rc = bind(user, dll, NULL, (uint16_t)(thunk & 0xFFFF), iat_rva);
             } else {
@@ -451,20 +468,27 @@ struct bind_ctx {
     void    *user;
     int      bound;
     int      unresolved;
+    /* EL ANCHO DE LA ENTRADA DE LA IAT · cuatro bytes en PE32, ocho en
+     * PE32+.  Escribir ocho en una IAT de 32 bits pisa la entrada SIGUIENTE
+     * con los bytes altos de la anterior — y como la direccion de un ntdll de
+     * 32 bits cabe en cuatro, esos bytes altos son cero: la segunda
+     * importacion queda en NULL y el programa salta a 0 al usarla. */
+    uint32_t ent;
 };
 
 static int bind_apply_cb(void *user, const char *dll, const char *name,
                          uint16_t ordinal, uint32_t iat_rva)
 {
     struct bind_ctx *c = user;
-    if ((size_t)iat_rva > c->image_len || (size_t)8 > c->image_len - (size_t)iat_rva)
+    if ((size_t)iat_rva > c->image_len ||
+        (size_t)c->ent > c->image_len - (size_t)iat_rva)
         return DAVE_PE_E_SECTION_RANGE;
 
     uint64_t addr = c->resolve ? c->resolve(c->user, dll, name, ordinal) : 0;
     if (addr == 0) c->unresolved++;
 
     uint8_t *p = c->image + iat_rva;
-    for (int i = 0; i < 8; ++i) p[i] = (uint8_t)(addr >> (8 * i));
+    for (uint32_t i = 0; i < c->ent; ++i) p[i] = (uint8_t)(addr >> (8 * i));
     c->bound++;
     return 0;
 }
@@ -529,7 +553,8 @@ int dave_pe_layout(const uint8_t *file, size_t file_len,
     }
 
     {
-        struct bind_ctx bc = { image, image_len, resolve, user, 0, 0 };
+        struct bind_ctx bc = { image, image_len, resolve, user, 0, 0,
+                               img->is_pe32 ? 4u : 8u };
         int r = dave_pe_imports_foreach(file, file_len, img, bind_apply_cb, &bc);
         if (r < 0) return r;
     }

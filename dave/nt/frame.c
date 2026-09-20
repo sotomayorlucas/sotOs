@@ -76,7 +76,7 @@ uint32_t dave_nt_dispatch_frame(void *ctx, uint32_t build,
 #define DAVE_W32_CURRENT_PROCESS 0xFFFFFFFFu
 #define DAVE_W32_CURRENT_THREAD  0xFFFFFFFEu
 
-int dave_nt_args_from_stack32(uint32_t esp, uint8_t argc,
+int dave_nt_args_from_stack32(uint32_t argptr, uint8_t argc,
                               const dave_nt_mem_t *mem,
                               uint64_t out[DAVE_NT_MAX_ARGS])
 {
@@ -88,12 +88,12 @@ int dave_nt_args_from_stack32(uint32_t esp, uint8_t argc,
     /* La pila de 32 bits se alinea a CUATRO, no a ocho · exigir ocho aqui
      * rechazaria frames perfectamente validos, y la alineacion es justo lo que
      * distingue una pila de 32 de una de 64. */
-    if (esp == 0 || (esp & 3u) != 0) return DAVE_FRAME_E_RSP;
+    if (argptr == 0 || (argptr & 3u) != 0) return DAVE_FRAME_E_RSP;
     if (!mem || !mem->read) return DAVE_FRAME_E_ARG;
 
     for (uint8_t i = 0; i < argc; ++i) {
         uint32_t v = 0;
-        uint64_t at = (uint64_t)esp + (uint64_t)i * 4u;
+        uint64_t at = (uint64_t)argptr + (uint64_t)i * 4u;
         if (mem->read(mem->user, at, &v, sizeof(v)) != 0) {
             memset(out, 0, sizeof(uint64_t) * DAVE_NT_MAX_ARGS);
             return DAVE_FRAME_E_STACK;
@@ -110,7 +110,7 @@ int dave_nt_args_from_stack32(uint32_t esp, uint8_t argc,
 }
 
 uint32_t dave_nt_dispatch_frame32(void *ctx, uint32_t build, uint32_t eax,
-                                  uint32_t esp, const dave_nt_mem_t *mem,
+                                  uint32_t argptr, const dave_nt_mem_t *mem,
                                   uint64_t *out)
 {
     uint16_t id = dave_nt_id_from_raw_syscall(build, eax);
@@ -119,7 +119,7 @@ uint32_t dave_nt_dispatch_frame32(void *ctx, uint32_t build, uint32_t eax,
 
     const dave_nt_entry_t *e = dave_nt_by_id(id);
     uint64_t args[DAVE_NT_MAX_ARGS];
-    int rc = dave_nt_args_from_stack32(esp, e->argc, mem, args);
+    int rc = dave_nt_args_from_stack32(argptr, e->argc, mem, args);
     if (rc != DAVE_FRAME_OK) {
         dave_nt_count_bad_frame();
         return DAVE_STATUS_ACCESS_VIOLATION;

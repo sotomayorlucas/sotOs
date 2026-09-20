@@ -557,6 +557,82 @@ int main(void)
             "un modulo sin directorio de exportaciones devuelve 0, no error");
     }
 
+    grp("16 · HITO 7 · EL MISMO CONSTRUCTOR, un ntdll de 32 BITS");
+    {
+        static uint8_t M32[DAVE_MODULE_MIN_SIZE];
+        dave_module_info_t i32;
+        memset(&i32, 0, sizeof(i32));
+        /* La base va POR DEBAJO de 4 GiB · es la clasica de ntdll en XP. */
+        const uint64_t B32 = 0x7C900000ull;
+        chk(dave_module_build_ntdll_ex(M32, sizeof(M32), B32, BUILD, 32, &i32) == 0,
+            "se construye");
+        chk(i32.n_stubs == INFO.n_stubs,
+            "con LOS MISMOS stubs de syscall que el de 64 · una sola tabla, "
+            "que es la restriccion del goal");
+        chk(i32.n_native < INFO.n_native,
+            "y con MUCHO menos codigo nativo · `ntdll_native.c` se compila "
+            "para x86-64, y emitirlo aqui pondria exportaciones que ejecutan "
+            "instrucciones de otro ancho — eso no falla, hace otra cosa");
+        /* La cabecera · las MISMAS diferencias que el parser ya conocia. */
+        uint32_t pe = 0; memcpy(&pe, M32 + 0x3C, 4);
+        uint16_t machine, magic, optsz;
+        memcpy(&machine, M32 + pe + 4, 2);
+        memcpy(&optsz,   M32 + pe + 20, 2);
+        memcpy(&magic,   M32 + pe + 24, 2);
+        chk(machine == 0x014C, "Machine = i386");
+        chk(magic   == 0x010B, "Magic = PE32");
+        chk(optsz   == 224, "y la opcional mide 224, no 240");
+        uint32_t base32 = 0; memcpy(&base32, M32 + pe + 24 + 28, 4);
+        chk(base32 == (uint32_t)B32,
+            "el ImageBase va en opt+28 y mide CUATRO bytes · escribirlo donde "
+            "el PE32+ lo pone daria una base que no es");
+        uint32_t edir = 0; memcpy(&edir, M32 + pe + 24 + 96, 4);
+        chk(edir != 0, "y el directorio de exportaciones esta en opt+96");
+
+        /* Y el PROPIO parser de daVE lo acepta · es la prueba de que las dos
+         * mitades del formato coinciden: la que escribe y la que lee. */
+        dave_pe_image_t pi;
+        memset(&pi, 0, sizeof(pi));
+        chk(dave_pe_parse(M32, sizeof(M32), &pi) == DAVE_PE_OK,
+            "y el LECTOR de daVE lo acepta · las dos mitades del formato "
+            "coinciden porque son el mismo codigo leido al reves");
+        chk(pi.is_pe32 && pi.image_base == B32, "con su base y su ancho");
+
+        EN = 0; prev_cmp_ok = 1;
+        dave_pe_exports_foreach(M32, sizeof(M32), &pi, visit, NULL);
+        chk(prev_cmp_ok,
+            "los nombres siguen saliendo ORDENADOS · el cargador de Windows "
+            "hace busqueda binaria sobre AddressOfNames, y sin orden funciona "
+            "con quien recorre linealmente y falla con quien no");
+        /* La EXCEPCION al «nada de codigo nativo» · el stub de «no
+         * implementada» tiene que estar en los dos: es el destino de toda
+         * importacion sin resolver, y sin el la IAT queda en cero — un salto
+         * a la direccion 0 la primera vez que el programa la use. */
+        uint32_t ni32 = 0;
+        for (int k = 0; k < EN; ++k)
+            if (!strcmp(E[k].name, "DaveNotImplemented")) { ni32 = E[k].rva; break; }
+        chk(ni32 != 0, "el stub de «no implementada» SI esta");
+        chk(ni32 && M32[ni32] == 0xB8 && M32[ni32+5] == 0xC3,
+            "y son los MISMOS bytes que en 64 · `B8 imm32` y `C3` codifican "
+            "igual en los dos anchos; lo que cambia es quien limpia la pila");
+        /* El STUB · `mov eax,N; lea edx,[esp+4]; int 0x2E; ret argc*4`. */
+        uint32_t text = DAVE_MODULE_TEXT_RVA;
+        chk(M32[text] == 0xB8, "el stub empieza con `mov eax, imm32`");
+        chk(M32[text+5] == 0x8D && M32[text+6] == 0x54 &&
+            M32[text+7] == 0x24 && M32[text+8] == 0x04,
+            "y sigue con `lea edx,[esp+4]` · el `lea` saltea la direccion de "
+            "retorno que dejo el `call`, y sin el el primer argumento SERIA "
+            "esa direccion: un puntero valido y equivocado");
+        chk(M32[text+9] == 0xCD && M32[text+10] == 0x2E,
+            "la puerta es `int 0x2E`");
+        chk(M32[text+11] == 0xC2,
+            "y termina en `ret N` · stdcall, el callee limpia · sin eso la "
+            "pila del llamante queda con los argumentos puestos y la llamada "
+            "siguiente lee los de la anterior");
+        chk(M32[text+14] == 0xCC && M32[text+15] == 0xCC,
+            "y el relleno sigue siendo int3 · caer ahi tiene que PARAR");
+    }
+
     printf("dave_module_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }
