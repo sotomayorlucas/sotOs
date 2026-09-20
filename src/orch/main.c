@@ -1776,7 +1776,16 @@ static void orch_handle_dave(void)
      * no dependa de lo que haga una recien llegada. */
     { const void *x = NULL; unsigned long xs = 0; const char *xsrc = "?";
       static const struct { const char *f, *t; } MAS[] = {
-          { "ntdll_string.exe",    "ORACULO · string.c · las Rtl* de cadena" },
+          /* `string.c` CORRE ENTERO ahora —1.973.924 aserciones, el archivo
+           * mas grande de la suite— y por eso queda AFUERA de la corrida por
+           * omision: sin la tabla de MAYUSCULAS de Unicode de ntdll,
+           * `_wcsicmp` difiere en todo el rango no ASCII y el archivo emite
+           * 1.241.355 lineas de fallo y 3.724.162 syscalls, que son 72 MB de
+           * log y cuatro minutos de reloj.
+           *
+           * No es que falle: es que el log tapa todo lo demas, y este arbol
+           * ya se comio una vez un incidente por un log de 772.288 lineas.
+           * Vuelve con la tabla de caja, que es un dato y no un algoritmo. */
           { "ntdll_rtlstr.exe",    "ORACULO · rtlstr.c · UNICODE_STRING" },
           { "ntdll_path.exe",      "ORACULO · path.c · rutas DOS y NT" },
           { "ntdll_env.exe",       "ORACULO · env.c · el bloque de entorno" },

@@ -1313,6 +1313,584 @@ DN_EXPORT NTSTATUS RtlSetEnvironmentVariable(u16 **env,
     return STATUS_SUCCESS;
 }
 
+/* ══ EL RUNTIME DE C QUE ntdll EXPORTA ══════════════════════════════════
+ *
+ * ntdll no es solo la puerta de las syscalls: EXPORTA un subconjunto del
+ * runtime de C —`atoi`, `_itoa`, `qsort`, `sscanf`, `_snprintf`, `wcschr`,
+ * los `is*`— porque el propio nucleo en modo usuario lo necesita antes de
+ * que ninguna otra DLL este cargada.
+ *
+ * No es compatibilidad de adorno.  Una muestra que no quiera importar de
+ * msvcrt —porque eso es una firma— llama a las de ntdll, que estan siempre
+ * ahi.  daVE contestaba a todas con un salto a la direccion cero, o sea que
+ * `string.c` del oraculo (mil aserciones) moria en su primera linea.
+ *
+ * LO QUE NO ESTA, Y ESTA DICHO: los formatos de PUNTO FLOTANTE (`%f`, `%e`,
+ * `%g`).  Formatear un double correctamente sin biblioteca es un problema
+ * aparte —redondeo, notacion, denormales— y hacerlo a medias daria numeros
+ * que parecen bien y no lo estan, que es peor que no tenerlo.  Se emite `%f`
+ * literal y el oraculo lo marca en rojo donde corresponde.
+ */
+
+/* ── CLASIFICACION DE CARACTERES ─────────────────────────────────────────
+ *
+ * Las mascaras son las de `ctype.h` de Microsoft y el oraculo las compara
+ * como numeros (`iswctype` recibe la mascara directa), asi que estan
+ * escritas como constantes con nombre y no a ojo. */
+#define DN_UPPER   0x0001
+#define DN_LOWER   0x0002
+#define DN_DIGIT   0x0004
+#define DN_SPACE   0x0008
+#define DN_PUNCT   0x0010
+#define DN_CONTROL 0x0020
+#define DN_BLANK   0x0040
+#define DN_HEX     0x0080
+#define DN_ALPHA   0x0100
+
+static u16 dn_ctype(u32 c)
+{
+    u16 m = 0;
+    if (c > 0xFF) return 0;   /* daVE no lleva tabla de Unicode · se dice */
+    if (c >= 'A' && c <= 'Z') m |= DN_UPPER | DN_ALPHA;
+    if (c >= 'a' && c <= 'z') m |= DN_LOWER | DN_ALPHA;
+    if (c >= '0' && c <= '9') m |= DN_DIGIT | DN_HEX;
+    if ((c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) m |= DN_HEX;
+    if (c == ' ' || (c >= 0x09 && c <= 0x0D)) m |= DN_SPACE;
+    if (c == ' ' || c == '\t') m |= DN_BLANK;
+    if (c < 0x20 || c == 0x7F) m |= DN_CONTROL;
+    if (c > 0x20 && c < 0x7F && !(m & (DN_ALPHA | DN_DIGIT))) m |= DN_PUNCT;
+    return m;
+}
+
+DN_EXPORT s32 isalnum(s32 c)  { return dn_ctype((u32)c) & (DN_ALPHA|DN_DIGIT); }
+DN_EXPORT s32 isalpha(s32 c)  { return dn_ctype((u32)c) & DN_ALPHA; }
+DN_EXPORT s32 iscntrl(s32 c)  { return dn_ctype((u32)c) & DN_CONTROL; }
+DN_EXPORT s32 isdigit(s32 c)  { return dn_ctype((u32)c) & DN_DIGIT; }
+DN_EXPORT s32 islower(s32 c)  { return dn_ctype((u32)c) & DN_LOWER; }
+DN_EXPORT s32 isupper(s32 c)  { return dn_ctype((u32)c) & DN_UPPER; }
+DN_EXPORT s32 isspace(s32 c)  { return dn_ctype((u32)c) & DN_SPACE; }
+DN_EXPORT s32 ispunct(s32 c)  { return dn_ctype((u32)c) & DN_PUNCT; }
+DN_EXPORT s32 isxdigit(s32 c) { return dn_ctype((u32)c) & DN_HEX; }
+/* `isgraph` e `isprint` NO estan en la tabla · son «imprimible» con y sin el
+ * espacio, y se derivan en vez de guardarse dos veces. */
+DN_EXPORT s32 isgraph(s32 c)
+{ return (u32)c > 0x20 && (u32)c < 0x7F; }
+DN_EXPORT s32 isprint(s32 c)
+{ return (u32)c >= 0x20 && (u32)c < 0x7F; }
+
+DN_EXPORT s32 tolower(s32 c)
+{ return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
+DN_EXPORT s32 toupper(s32 c)
+{ return (c >= 'a' && c <= 'z') ? c - 32 : c; }
+
+DN_EXPORT s32 iswalpha(u16 c)  { return dn_ctype(c) & DN_ALPHA; }
+DN_EXPORT s32 iswdigit(u16 c)  { return dn_ctype(c) & DN_DIGIT; }
+DN_EXPORT s32 iswlower(u16 c)  { return dn_ctype(c) & DN_LOWER; }
+DN_EXPORT s32 iswspace(u16 c)  { return dn_ctype(c) & DN_SPACE; }
+DN_EXPORT s32 iswxdigit(u16 c) { return dn_ctype(c) & DN_HEX; }
+DN_EXPORT s32 iswctype(u16 c, u16 mask) { return dn_ctype(c) & mask; }
+DN_EXPORT u16 towlower(u16 c) { return RtlDowncaseUnicodeChar(c); }
+DN_EXPORT u16 towupper(u16 c) { return RtlUpcaseUnicodeChar(c); }
+
+/* ── CADENA → ENTERO ─────────────────────────────────────────────────────
+ *
+ * Un solo motor con dos lectores (estrecho y ancho) en vez de ocho copias.
+ * Ocho copias de una regla de parseo se separan, y el sintoma seria que
+ * `atoi` y `_wtoi` difieren en el espacio inicial o en el signo. */
+typedef struct { const void *p; u64 i; int wide; } dn_rd;
+static u32 dn_rd_at(const dn_rd *r, u64 k)
+{ return r->wide ? ((const u16 *)r->p)[k] : (u32)((const u8 *)r->p)[k]; }
+
+static s64 dn_strtoll(dn_rd *r, u32 base, int *ok)
+{
+    u64 i = 0;
+    if (ok) *ok = 0;
+    while (dn_ctype(dn_rd_at(r, i)) & DN_SPACE) ++i;
+    int neg = 0;
+    u32 c = dn_rd_at(r, i);
+    if (c == '-') { neg = 1; ++i; } else if (c == '+') ++i;
+    /* `0x` solo cuando la base lo admite · con base 10 el `0` es un digito y
+     * la `x` termina el numero, que es lo que hace el CRT. */
+    if ((base == 0 || base == 16) && dn_rd_at(r, i) == '0' &&
+        (dn_rd_at(r, i + 1) == 'x' || dn_rd_at(r, i + 1) == 'X')) {
+        base = 16; i += 2;
+    } else if (base == 0) {
+        base = (dn_rd_at(r, i) == '0') ? 8 : 10;
+    }
+    u64 v = 0; int any = 0;
+    for (;; ++i) {
+        u32 d = dn_rd_at(r, i), n;
+        if (d >= '0' && d <= '9') n = d - '0';
+        else if (d >= 'a' && d <= 'z') n = d - 'a' + 10;
+        else if (d >= 'A' && d <= 'Z') n = d - 'A' + 10;
+        else break;
+        if (n >= base) break;
+        v = v * base + n;
+        any = 1;
+    }
+    r->i = i;
+    if (ok) *ok = any;
+    return neg ? -(s64)v : (s64)v;
+}
+
+DN_EXPORT s32 atoi(const char *s)
+{ dn_rd r = { s, 0, 0 }; return (s32)dn_strtoll(&r, 10, 0); }
+DN_EXPORT s32 atol(const char *s)
+{ dn_rd r = { s, 0, 0 }; return (s32)dn_strtoll(&r, 10, 0); }
+DN_EXPORT s64 _atoi64(const char *s)
+{ dn_rd r = { s, 0, 0 }; return dn_strtoll(&r, 10, 0); }
+DN_EXPORT s32 _wtoi(const u16 *s)
+{ dn_rd r = { s, 0, 1 }; return (s32)dn_strtoll(&r, 10, 0); }
+DN_EXPORT s32 _wtol(const u16 *s)
+{ dn_rd r = { s, 0, 1 }; return (s32)dn_strtoll(&r, 10, 0); }
+DN_EXPORT s64 _wtoi64(const u16 *s)
+{ dn_rd r = { s, 0, 1 }; return dn_strtoll(&r, 10, 0); }
+
+DN_EXPORT s32 wcstol(const u16 *s, u16 **end, s32 base)
+{
+    dn_rd r = { s, 0, 1 };
+    s64 v = dn_strtoll(&r, (u32)base, 0);
+    if (end) *end = (u16 *)(s + r.i);
+    return (s32)v;
+}
+DN_EXPORT u32 wcstoul(const u16 *s, u16 **end, s32 base)
+{
+    dn_rd r = { s, 0, 1 };
+    s64 v = dn_strtoll(&r, (u32)base, 0);
+    if (end) *end = (u16 *)(s + r.i);
+    return (u32)v;
+}
+
+/* ── ENTERO → CADENA ─────────────────────────────────────────────────────
+ *
+ * Igual: un motor, dos escritores.  El CRT de Microsoft NO pone `0x` ni
+ * signo `+`, y con base distinta de 10 trata el valor como SIN SIGNO — que
+ * es la diferencia que hace que `_itoa(-1, b, 16)` de "ffffffff" y no "-1". */
+static u32 dn_itoa_core(u64 v, int neg, u32 base, char *out)
+{
+    char tmp[72];
+    u32 n = 0;
+    if (!v) tmp[n++] = '0';
+    while (v) {
+        u32 d = (u32)(v % base);
+        tmp[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+        v /= base;
+    }
+    u32 o = 0;
+    if (neg) out[o++] = '-';
+    while (n) out[o++] = tmp[--n];
+    out[o] = 0;
+    return o;
+}
+static void dn_itoa_w(u64 v, int neg, u32 base, u16 *out)
+{
+    char tmp[72];
+    u32 n = dn_itoa_core(v, neg, base, tmp);
+    for (u32 i = 0; i <= n; ++i) out[i] = (u16)(u8)tmp[i];
+}
+
+DN_EXPORT char *_itoa(s32 v, char *b, s32 base)
+{ int neg = (base == 10 && v < 0);
+  dn_itoa_core(neg ? (u64)(-(s64)v) : (u64)(u32)v, neg, (u32)base, b); return b; }
+DN_EXPORT char *_ltoa(s32 v, char *b, s32 base)
+{ return _itoa(v, b, base); }
+DN_EXPORT char *_ultoa(u32 v, char *b, s32 base)
+{ dn_itoa_core(v, 0, (u32)base, b); return b; }
+DN_EXPORT char *_i64toa(s64 v, char *b, s32 base)
+{ int neg = (base == 10 && v < 0);
+  dn_itoa_core(neg ? (u64)(-v) : (u64)v, neg, (u32)base, b); return b; }
+DN_EXPORT char *_ui64toa(u64 v, char *b, s32 base)
+{ dn_itoa_core(v, 0, (u32)base, b); return b; }
+
+DN_EXPORT u16 *_itow(s32 v, u16 *b, s32 base)
+{ int neg = (base == 10 && v < 0);
+  dn_itoa_w(neg ? (u64)(-(s64)v) : (u64)(u32)v, neg, (u32)base, b); return b; }
+DN_EXPORT u16 *_ltow(s32 v, u16 *b, s32 base)
+{ return _itow(v, b, base); }
+DN_EXPORT u16 *_ultow(u32 v, u16 *b, s32 base)
+{ dn_itoa_w(v, 0, (u32)base, b); return b; }
+DN_EXPORT u16 *_i64tow(s64 v, u16 *b, s32 base)
+{ int neg = (base == 10 && v < 0);
+  dn_itoa_w(neg ? (u64)(-v) : (u64)v, neg, (u32)base, b); return b; }
+DN_EXPORT u16 *_ui64tow(u64 v, u16 *b, s32 base)
+{ dn_itoa_w(v, 0, (u32)base, b); return b; }
+
+/* ── CADENAS ─────────────────────────────────────────────────────────────*/
+DN_EXPORT u16 *_wcslwr(u16 *s)
+{ for (u16 *p = s; p && *p; ++p) *p = RtlDowncaseUnicodeChar(*p); return s; }
+DN_EXPORT u16 *_wcsupr(u16 *s)
+{ for (u16 *p = s; p && *p; ++p) *p = RtlUpcaseUnicodeChar(*p); return s; }
+
+DN_EXPORT s32 _wcsicmp(const u16 *a, const u16 *b)
+{
+    for (;; ++a, ++b) {
+        u16 x = RtlDowncaseUnicodeChar(*a), y = RtlDowncaseUnicodeChar(*b);
+        if (x != y) return x < y ? -1 : 1;
+        if (!x) return 0;
+    }
+}
+DN_EXPORT s32 _wcsnicmp(const u16 *a, const u16 *b, u64 n)
+{
+    for (; n; --n, ++a, ++b) {
+        u16 x = RtlDowncaseUnicodeChar(*a), y = RtlDowncaseUnicodeChar(*b);
+        if (x != y) return x < y ? -1 : 1;
+        if (!x) return 0;
+    }
+    return 0;
+}
+DN_EXPORT s32 _strnicmp(const char *a, const char *b, u64 n)
+{
+    for (; n; --n, ++a, ++b) {
+        u32 x = (u8)*a, y = (u8)*b;
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y) return x < y ? -1 : 1;
+        if (!x) return 0;
+    }
+    return 0;
+}
+
+/* `wcschr` con `c == 0` devuelve el TERMINADOR, no NULL · es el contrato de
+ * `strchr` y el oraculo lo comprueba. */
+DN_EXPORT u16 *wcschr(const u16 *s, u16 c)
+{ for (; *s; ++s) if (*s == c) return (u16 *)s; return c ? 0 : (u16 *)s; }
+DN_EXPORT u16 *wcsrchr(const u16 *s, u16 c)
+{
+    const u16 *last = 0;
+    for (;; ++s) { if (*s == c) last = s; if (!*s) break; }
+    return (u16 *)last;
+}
+DN_EXPORT void *memchr(const void *m, s32 c, u64 n)
+{
+    const u8 *p = (const u8 *)m;
+    for (u64 i = 0; i < n; ++i) if (p[i] == (u8)c) return (void *)(p + i);
+    return 0;
+}
+
+/* ── ORDENAR Y BUSCAR ────────────────────────────────────────────────────
+ *
+ * `qsort` es un MONTICULO y no un quicksort, a proposito: el peor caso de un
+ * quicksort ingenuo sobre datos ya ordenados es cuadratico, y esto corre
+ * dentro de una caja con reloj.  El contrato de `qsort` no promete
+ * estabilidad ni algoritmo, solo que quede ordenado. */
+static void dn_swap(u8 *a, u8 *b, u64 n)
+{ for (u64 i = 0; i < n; ++i) { u8 t = a[i]; a[i] = b[i]; b[i] = t; } }
+
+typedef s32 (__attribute__((ms_abi)) *dn_cmp_fn)(const void *, const void *);
+
+static void dn_sift(u8 *base, u64 n, u64 sz, u64 root, dn_cmp_fn cmp)
+{
+    for (;;) {
+        u64 big = root, l = 2 * root + 1, r = l + 1;
+        if (l < n && cmp(base + l * sz, base + big * sz) > 0) big = l;
+        if (r < n && cmp(base + r * sz, base + big * sz) > 0) big = r;
+        if (big == root) return;
+        dn_swap(base + root * sz, base + big * sz, sz);
+        root = big;
+    }
+}
+
+DN_EXPORT void qsort(void *base, u64 n, u64 sz, dn_cmp_fn cmp)
+{
+    if (!base || !cmp || sz == 0 || n < 2) return;
+    u8 *b = (u8 *)base;
+    for (u64 i = n / 2; i-- > 0; ) dn_sift(b, n, sz, i, cmp);
+    for (u64 i = n; i-- > 1; ) { dn_swap(b, b + i * sz, sz); dn_sift(b, i, sz, 0, cmp); }
+}
+
+DN_EXPORT void *bsearch(const void *key, const void *base, u64 n, u64 sz,
+                        dn_cmp_fn cmp)
+{
+    if (!key || !base || !cmp || !sz) return 0;
+    const u8 *b = (const u8 *)base;
+    u64 lo = 0, hi = n;
+    while (lo < hi) {
+        u64 mid = lo + (hi - lo) / 2;
+        s32 r = cmp(key, b + mid * sz);
+        if (r == 0) return (void *)(b + mid * sz);
+        if (r < 0) hi = mid; else lo = mid + 1;
+    }
+    return 0;
+}
+
+/* ── `printf` · UN MOTOR, CUATRO PUERTAS ─────────────────────────────────
+ *
+ * `_snprintf` y `_snwprintf` difieren solo en el ancho de la SALIDA, y las
+ * versiones `_s` en que truncan con cero y devuelven -1 en vez de el largo.
+ * Escribirlas por separado serian cuatro copias de las reglas de formato.
+ *
+ * `_snprintf` NO termina en cero cuando el texto llena el buffer justo · es
+ * la diferencia clasica con `snprintf` de C99 y el oraculo la mide. */
+typedef struct { void *p; u64 cap, n; int wide; } dn_out;
+
+static void dn_put(dn_out *o, u32 c)
+{
+    if (o->n < o->cap) {
+        if (o->wide) ((u16 *)o->p)[o->n] = (u16)c;
+        else ((char *)o->p)[o->n] = (char)c;
+    }
+    o->n++;
+}
+
+static void dn_pad(dn_out *o, u32 c, s64 k)
+{ while (k-- > 0) dn_put(o, c); }
+
+static u64 dn_vfmt(dn_out *o, const void *fmt, int fmt_wide, __builtin_va_list ap)
+{
+    u64 i = 0;
+    for (;;) {
+        u32 c = fmt_wide ? ((const u16 *)fmt)[i] : (u32)((const u8 *)fmt)[i];
+        if (!c) break;
+        ++i;
+        if (c != '%') { dn_put(o, c); continue; }
+
+        int left = 0, zero = 0, plus = 0, space = 0, alt = 0;
+        for (;;) {
+            u32 f = fmt_wide ? ((const u16 *)fmt)[i] : (u32)((const u8 *)fmt)[i];
+            if (f == '-') left = 1; else if (f == '0') zero = 1;
+            else if (f == '+') plus = 1; else if (f == ' ') space = 1;
+            else if (f == '#') alt = 1; else break;
+            ++i;
+        }
+        s64 width = 0;
+        { u32 f = fmt_wide ? ((const u16 *)fmt)[i] : (u32)((const u8 *)fmt)[i];
+          if (f == '*') { width = __builtin_va_arg(ap, s32); ++i;
+                          if (width < 0) { left = 1; width = -width; } }
+          else while (f >= '0' && f <= '9') {
+              width = width * 10 + (f - '0'); ++i;
+              f = fmt_wide ? ((const u16 *)fmt)[i] : (u32)((const u8 *)fmt)[i]; } }
+        s64 prec = -1;
+        { u32 f = fmt_wide ? ((const u16 *)fmt)[i] : (u32)((const u8 *)fmt)[i];
+          if (f == '.') {
+              ++i; prec = 0;
+              f = fmt_wide ? ((const u16 *)fmt)[i] : (u32)((const u8 *)fmt)[i];
+              if (f == '*') { prec = __builtin_va_arg(ap, s32); ++i; }
+              else while (f >= '0' && f <= '9') {
+                  prec = prec * 10 + (f - '0'); ++i;
+                  f = fmt_wide ? ((const u16 *)fmt)[i] : (u32)((const u8 *)fmt)[i]; } } }
+
+        /* `I64` es la forma de Microsoft y `ll` la de C · las dos valen, y
+         * `h`/`w`/`l` deciden el ANCHO DEL ARGUMENTO de cadena. */
+        int lng = 0, sz64 = 0, narrow = fmt_wide ? 0 : 1, wch = fmt_wide ? 1 : 0;
+        for (;;) {
+            u32 f = fmt_wide ? ((const u16 *)fmt)[i] : (u32)((const u8 *)fmt)[i];
+            if (f == 'l') { lng++; if (lng >= 2) sz64 = 1; narrow = 0; wch = 1; ++i; }
+            else if (f == 'h') { narrow = 1; wch = 0; ++i; }
+            else if (f == 'w') { narrow = 0; wch = 1; ++i; }
+            else if (f == 'I') {
+                u32 a = fmt_wide ? ((const u16 *)fmt)[i+1] : (u32)((const u8 *)fmt)[i+1];
+                u32 b = fmt_wide ? ((const u16 *)fmt)[i+2] : (u32)((const u8 *)fmt)[i+2];
+                if (a == '6' && b == '4') { sz64 = 1; i += 3; }
+                else { sz64 = 1; ++i; }              /* `%Ix` · tamaño de puntero */
+            } else break;
+        }
+        u32 cv = fmt_wide ? ((const u16 *)fmt)[i] : (u32)((const u8 *)fmt)[i];
+        if (cv) ++i;
+
+        char num[80];
+        u32 nlen = 0;
+        const char *pre = "";
+        switch (cv) {
+        case 'd': case 'i': {
+            s64 v = sz64 ? __builtin_va_arg(ap, s64) : (s64)__builtin_va_arg(ap, s32);
+            int neg = v < 0;
+            nlen = dn_itoa_core(neg ? (u64)(-v) : (u64)v, 0, 10, num);
+            pre = neg ? "-" : (plus ? "+" : (space ? " " : ""));
+            break; }
+        case 'u': {
+            u64 v = sz64 ? __builtin_va_arg(ap, u64) : (u64)__builtin_va_arg(ap, u32);
+            nlen = dn_itoa_core(v, 0, 10, num); break; }
+        case 'o': {
+            u64 v = sz64 ? __builtin_va_arg(ap, u64) : (u64)__builtin_va_arg(ap, u32);
+            nlen = dn_itoa_core(v, 0, 8, num); if (alt) pre = "0"; break; }
+        case 'x': case 'X': {
+            u64 v = sz64 ? __builtin_va_arg(ap, u64) : (u64)__builtin_va_arg(ap, u32);
+            nlen = dn_itoa_core(v, 0, 16, num);
+            if (cv == 'X') for (u32 k = 0; k < nlen; ++k)
+                if (num[k] >= 'a' && num[k] <= 'f') num[k] = (char)(num[k] - 32);
+            if (alt && v) pre = (cv == 'X') ? "0X" : "0x";
+            break; }
+        case 'p': {
+            u64 v = (u64)__builtin_va_arg(ap, void *);
+            nlen = dn_itoa_core(v, 0, 16, num);
+            for (u32 k = 0; k < nlen; ++k)
+                if (num[k] >= 'a' && num[k] <= 'f') num[k] = (char)(num[k] - 32);
+            /* El CRT de Microsoft rellena el puntero a 16 digitos con ceros. */
+            while (nlen < 16) { for (u32 k = nlen; k > 0; --k) num[k] = num[k-1];
+                                num[0] = '0'; ++nlen; }
+            num[nlen] = 0;
+            break; }
+        case 'c': {
+            u32 ch = __builtin_va_arg(ap, u32);
+            s64 k = width - 1;
+            if (!left) dn_pad(o, ' ', k);
+            dn_put(o, wch ? (u16)ch : (u32)(u8)ch);
+            if (left) dn_pad(o, ' ', k);
+            continue; }
+        case 's': case 'S': {
+            int sw = (cv == 'S') ? !wch : wch;
+            const void *sp = __builtin_va_arg(ap, void *);
+            static const u16 NULW[] = { '(','n','u','l','l',')',0 };
+            static const char NULA[] = "(null)";
+            if (!sp) { sp = sw ? (const void *)NULW : (const void *)NULA; }
+            u64 sl = 0;
+            while ((sw ? ((const u16 *)sp)[sl] : (u32)((const u8 *)sp)[sl]) &&
+                   (prec < 0 || sl < (u64)prec)) ++sl;
+            s64 k = width - (s64)sl;
+            if (!left) dn_pad(o, ' ', k);
+            for (u64 j = 0; j < sl; ++j)
+                dn_put(o, sw ? ((const u16 *)sp)[j] : (u32)((const u8 *)sp)[j]);
+            if (left) dn_pad(o, ' ', k);
+            continue; }
+        case '%': dn_put(o, '%'); continue;
+        case 0:   continue;
+        default:
+            /* Un especificador que daVE no modela se emite TAL CUAL, con su
+             * porciento · borrarlo dejaria un texto que parece bien. */
+            dn_put(o, '%'); dn_put(o, cv); continue;
+        }
+
+        u32 plen = 0; while (pre[plen]) ++plen;
+        s64 zeros = (prec >= 0) ? prec - (s64)nlen : 0;
+        if (zeros < 0) zeros = 0;
+        s64 k = width - (s64)nlen - (s64)plen - zeros;
+        if (!left && !zero) dn_pad(o, ' ', k);
+        for (u32 j = 0; j < plen; ++j) dn_put(o, (u8)pre[j]);
+        if (!left && zero && prec < 0) dn_pad(o, '0', k);
+        dn_pad(o, '0', zeros);
+        for (u32 j = 0; j < nlen; ++j) dn_put(o, (u8)num[j]);
+        if (left) dn_pad(o, ' ', k);
+    }
+    return o->n;
+}
+
+DN_EXPORT s32 _snprintf(char *buf, u64 cap, const char *fmt, ...)
+{
+    dn_out o = { buf, cap, 0, 0 };
+    __builtin_va_list ap; __builtin_va_start(ap, fmt);
+    u64 n = dn_vfmt(&o, fmt, 0, ap);
+    __builtin_va_end(ap);
+    /* SIN CERO cuando llena justo · es la diferencia con `snprintf` de C99,
+     * y el llamador que la ignore lee mas alla del buffer. */
+    if (n < cap) buf[n] = 0;
+    return (n > cap) ? -1 : (s32)n;
+}
+
+DN_EXPORT s32 _snwprintf(u16 *buf, u64 cap, const u16 *fmt, ...)
+{
+    dn_out o = { buf, cap, 0, 1 };
+    __builtin_va_list ap; __builtin_va_start(ap, fmt);
+    u64 n = dn_vfmt(&o, fmt, 1, ap);
+    __builtin_va_end(ap);
+    if (n < cap) buf[n] = 0;
+    return (n > cap) ? -1 : (s32)n;
+}
+
+/* Las `_s` SIEMPRE terminan en cero y devuelven -1 si no entro · el cero se
+ * come un caracter del buffer, que es justamente el precio de la version
+ * «segura». */
+DN_EXPORT s32 _snprintf_s(char *buf, u64 cap, u64 count, const char *fmt, ...)
+{
+    u64 lim = (count < cap) ? count : cap;
+    dn_out o = { buf, lim ? lim : 0, 0, 0 };
+    __builtin_va_list ap; __builtin_va_start(ap, fmt);
+    u64 n = dn_vfmt(&o, fmt, 0, ap);
+    __builtin_va_end(ap);
+    if (!cap) return -1;
+    if (n >= lim) { buf[lim ? lim - 1 : 0] = 0; return -1; }
+    buf[n] = 0;
+    return (s32)n;
+}
+
+DN_EXPORT s32 _snwprintf_s(u16 *buf, u64 cap, u64 count, const u16 *fmt, ...)
+{
+    u64 lim = (count < cap) ? count : cap;
+    dn_out o = { buf, lim ? lim : 0, 0, 1 };
+    __builtin_va_list ap; __builtin_va_start(ap, fmt);
+    u64 n = dn_vfmt(&o, fmt, 1, ap);
+    __builtin_va_end(ap);
+    if (!cap) return -1;
+    if (n >= lim) { buf[lim ? lim - 1 : 0] = 0; return -1; }
+    buf[n] = 0;
+    return (s32)n;
+}
+
+/* ── `sscanf` ────────────────────────────────────────────────────────────
+ *
+ * Lo que daVE modela: `%d %i %u %x %o %c %s %n %%`, con ancho y con `*`
+ * (leer y descartar).  Lo que NO: punto flotante y clases `%[...]`.  Estan
+ * dichos, y un especificador que no se modela CORTA la lectura y devuelve lo
+ * que llevaba — que es lo que hace el CRT cuando algo no casa. */
+DN_EXPORT s32 sscanf(const char *src, const char *fmt, ...)
+{
+    __builtin_va_list ap; __builtin_va_start(ap, fmt);
+    u64 si = 0, fi = 0;
+    s32 got = 0;
+    for (;;) {
+        char f = fmt[fi];
+        if (!f) break;
+        ++fi;
+        if (dn_ctype((u8)f) & DN_SPACE) {
+            while (dn_ctype((u8)src[si]) & DN_SPACE) ++si;
+            continue;
+        }
+        if (f != '%') {
+            if (src[si] != f) break;
+            ++si; continue;
+        }
+        int skip = 0;
+        if (fmt[fi] == '*') { skip = 1; ++fi; }
+        s64 width = 0;
+        while (fmt[fi] >= '0' && fmt[fi] <= '9') width = width * 10 + (fmt[fi++] - '0');
+        int sz64 = 0;
+        for (;;) {
+            if (fmt[fi] == 'l' || fmt[fi] == 'h') { if (fmt[fi] == 'l') sz64++; ++fi; }
+            else if (fmt[fi] == 'I' && fmt[fi+1] == '6' && fmt[fi+2] == '4') { sz64 = 2; fi += 3; }
+            else break;
+        }
+        char cv = fmt[fi]; if (cv) ++fi;
+        if (cv == '%') { if (src[si] != '%') break; ++si; continue; }
+        if (cv == 'n') { if (!skip) *__builtin_va_arg(ap, s32 *) = (s32)si; continue; }
+        if (cv == 'c') {
+            u64 k = width ? (u64)width : 1;
+            char *d = skip ? 0 : __builtin_va_arg(ap, char *);
+            for (u64 j = 0; j < k; ++j) { if (!src[si]) goto fin; if (d) d[j] = src[si]; ++si; }
+            if (!skip) ++got;
+            continue;
+        }
+        while (dn_ctype((u8)src[si]) & DN_SPACE) ++si;
+        if (!src[si]) break;
+        if (cv == 's') {
+            char *d = skip ? 0 : __builtin_va_arg(ap, char *);
+            u64 j = 0;
+            while (src[si] && !(dn_ctype((u8)src[si]) & DN_SPACE) &&
+                   (!width || j < (u64)width)) { if (d) d[j] = src[si]; ++si; ++j; }
+            if (d) d[j] = 0;
+            if (!skip) ++got;
+            continue;
+        }
+        if (cv == 'd' || cv == 'i' || cv == 'u' || cv == 'x' || cv == 'X' || cv == 'o') {
+            u32 base = (cv == 'x' || cv == 'X') ? 16 : (cv == 'o' ? 8 :
+                       (cv == 'i' ? 0 : 10));
+            dn_rd r = { src + si, 0, 0 };
+            int ok = 0;
+            s64 v = dn_strtoll(&r, base, &ok);
+            if (!ok) break;
+            si += r.i;
+            if (!skip) {
+                void *d = __builtin_va_arg(ap, void *);
+                if (sz64 >= 2) *(s64 *)d = v; else *(s32 *)d = (s32)v;
+                ++got;
+            }
+            continue;
+        }
+        break;   /* especificador no modelado · se corta y se dice con el conteo */
+    }
+fin:
+    __builtin_va_end(ap);
+    return got;
+}
+
 /* ── `RtlUserThreadStart` · POR DONDE ENTRA TODO HILO ────────────────────
  *
  * El punto de entrada de un hilo NO ES la rutina del programa.  Es esta, y la

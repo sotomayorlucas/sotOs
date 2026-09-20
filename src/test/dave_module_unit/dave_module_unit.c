@@ -40,7 +40,10 @@ static uint8_t MOD[DAVE_MODULE_MIN_SIZE];
 static dave_module_info_t INFO;
 
 /* Lo que ve el lector · un espejo de la tabla de exportaciones. */
-#define MAXE 256
+#define MAXE 512   /* ntdll exporta 285 y el numero crece · el tope estaba en 256 y
+                     * el recorrido se cortaba EN SILENCIO: el grupo contaba 101
+                     * nativas donde hay 130, y la asercion culpaba al
+                     * constructor. */
 static struct { char name[64]; uint16_t ord; uint32_t rva; } E[MAXE];
 static int EN;
 static int prev_cmp_ok = 1;
@@ -165,12 +168,20 @@ int main(void)
                  * nucleo, por un camino que Windows resuelve en usuario. */
                 int es_usermode = (strcmp(E[i].name, "NtQuerySystemTime") == 0 ||
                                    strcmp(E[i].name, "NtGetTickCount") == 0);
-                if (strncmp(E[i].name, "Rtl", 3) != 0 &&
-                    strncmp(E[i].name, "Ldr", 3) != 0 &&
-                    strncmp(E[i].name, "Ki", 2) != 0 &&
-                    strncmp(E[i].name, "DbgUi", 5) != 0 &&
-                    !es_notimpl && !es_usermode &&
-                    strcmp(E[i].name, "DaveNotImplemented") != 0) bad++;
+                /* Y ntdll EXPORTA UN RUNTIME DE C · `atoi`, `qsort`,
+                 * `sscanf`, `_snprintf`, los `is*`…  No empiezan por ningun
+                 * prefijo de NT porque no son de NT: son CRT, y el nucleo en
+                 * modo usuario las necesita antes de que ninguna otra DLL
+                 * este cargada.
+                 *
+                 * La regla se escribe al REVES de como estaba, y asi dice lo
+                 * que de verdad se exige: lo que se llama `Nt*` o `Zw*` TIENE
+                 * que ser una syscall con su numero, y todo lo demas es
+                 * codigo.  La lista de prefijos permitidos crecia una entrada
+                 * por familia nueva; esta no crece. */
+                int parece_syscall = (strncmp(E[i].name, "Nt", 2) == 0 ||
+                                      strncmp(E[i].name, "Zw", 2) == 0);
+                if (parece_syscall && !es_notimpl && !es_usermode) bad++;
                 native++;
                 continue;
             }
