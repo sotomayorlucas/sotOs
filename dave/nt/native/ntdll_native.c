@@ -1156,9 +1156,16 @@ DN_EXPORT void RtlSetLastWin32ErrorAndNtStatusFromNtStatus(NTSTATUS st)
  *     escribe nada.  Escribir lo que quepa deja un numero TRUNCADO, que es
  *     un numero distinto y perfectamente plausible — el peor error posible
  *     en una conversion. */
+/* ── LOS DIGITOS HEXADECIMALES VAN EN MAYUSCULA ──────────────────────────
+ *
+ * NT escribe `FFFFFFFF`, no `ffffffff`.  Parece cosmetico y no lo es: el
+ * resultado se compara como TEXTO —el oraculo lo hace literalmente, y un
+ * programa que arme una clave de registro o un nombre de archivo con este
+ * numero tambien— asi que la caja termina produciendo cadenas distintas de
+ * las que produciria Windows con el mismo valor. */
 static u32 dn_u64_to_str(u64 v, u32 base, char *tmp)
 {
-    static const char D[] = "0123456789abcdef";
+    static const char D[] = "0123456789ABCDEF";
     u32 n = 0;
     if (!v) { tmp[n++] = '0'; }
     while (v) { tmp[n++] = D[v % base]; v /= base; }
@@ -1168,7 +1175,14 @@ static u32 dn_u64_to_str(u64 v, u32 base, char *tmp)
 DN_EXPORT NTSTATUS RtlLargeIntegerToChar(const s64 *val, u32 base,
                                          u32 len, char *out)
 {
-    if (!val || !out) return STATUS_INVALID_PARAMETER;
+    /* EL BUFFER NULO NO SE COMPRUEBA AL PRINCIPIO · el tamaño primero.
+     *
+     * Con `len` demasiado chico se contesta BUFFER_OVERFLOW sin haber tocado
+     * el puntero, y con `len` suficiente se escribe — y ahi, si el puntero es
+     * nulo, sale ACCESS_VIOLATION.  El oraculo mide las dos con el MISMO
+     * puntero nulo y espera codigos distintos (large_int.c:446 y :451), que
+     * es la unica forma de ver en que orden se valida. */
+    if (!val) return STATUS_INVALID_PARAMETER;
     if (!base) base = 10;
     if (base != 2 && base != 8 && base != 10 && base != 16)
         return STATUS_INVALID_PARAMETER;
@@ -1178,9 +1192,10 @@ DN_EXPORT NTSTATUS RtlLargeIntegerToChar(const s64 *val, u32 base,
     /* En base 10 el valor se trata como SIN signo · es lo que hace NT, y
      * tratarlo con signo convierte un valor alto en uno negativo. */
     u32 n = dn_u64_to_str(v, base, tmp);
-    if (n + 1 > len) return STATUS_BUFFER_TOO_SMALL;
+    if (n > len) return STATUS_BUFFER_OVERFLOW;    /* ver la version Unicode */
+    if (!out) return (NTSTATUS)0xC0000005;         /* ACCESS_VIOLATION */
     for (u32 i = 0; i < n; ++i) out[i] = tmp[n - 1 - i];
-    out[n] = 0;
+    if (n + 1 <= len) out[n] = 0;
     return STATUS_SUCCESS;
 }
 
@@ -1193,11 +1208,23 @@ DN_EXPORT NTSTATUS RtlInt64ToUnicodeString(u64 val, u32 base,
         return STATUS_INVALID_PARAMETER;
     char tmp[80];
     u32 n = dn_u64_to_str(val, base, tmp);
-    /* MaximumLength en BYTES, y hace falta sitio para el NUL · el mismo
-     * criterio que arriba: si no cabe entero, no se escribe nada. */
-    if ((n + 1) * 2 > str->MaximumLength) return STATUS_BUFFER_TOO_SMALL;
+    /* ── EL TERMINADOR SE ESCRIBE SOLO SI CABE ───────────────────────────
+     *
+     * Lo que tiene que entrar es la CADENA; el cero es un aniadido.  El
+     * oraculo lo fija con tres filas seguidas: `MaximumLength` justo para los
+     * digitos es EXITO sin terminador, uno mas es exito CON el, y cero es
+     * BUFFER_TOO_SMALL (large_int.c:209-215).
+     *
+     * Exigir sitio para el cero —que es lo que hacia daVE— rechaza llamadas
+     * que NT atiende, y el llamador se queda sin su numero por un byte que no
+     * pidio. */
+    /* NO CABER ES UN AVISO, NO UN ERROR · STATUS_BUFFER_OVERFLOW (0x80000005)
+     * tiene el bit alto en 01, o sea que `NT_SUCCESS` lo da por bueno.
+     * BUFFER_TOO_SMALL (0xC0000023) es un fallo duro, y un llamador que
+     * pregunte `if (!NT_SUCCESS(st))` se comporta distinto con cada uno. */
+    if (n * 2 > str->MaximumLength) return STATUS_BUFFER_OVERFLOW;
     for (u32 i = 0; i < n; ++i) str->Buffer[i] = (u8)tmp[n - 1 - i];
-    str->Buffer[n] = 0;
+    if ((n + 1) * 2 <= str->MaximumLength) str->Buffer[n] = 0;
     str->Length = (u16)(n * 2);
     return STATUS_SUCCESS;
 }

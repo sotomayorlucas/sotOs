@@ -1036,7 +1036,35 @@ ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # que es para lo que se generó de una fuente distinta a la del test.
 ntcheck error   "${DAVE_NTDLL_MAX_ERROR:-0}"
 ntexec  error   "${DAVE_NTDLL_EXEC_ERROR:-1440}"
-ntcheck large_int "${DAVE_NTDLL_MAX_LI:-38}"
+# Y DE 38 A 5 · TRES REGLAS CHICAS Y UNA CONTRADICCION QUE SE DEJA ROJA.
+#
+#   · LOS DIGITOS HEXADECIMALES VAN EN MAYUSCULA.  Parece cosmetico y no lo
+#     es: el resultado se compara como TEXTO, y un programa que arme con el
+#     una clave de registro o un nombre de archivo produce cadenas distintas
+#     de las que produciria Windows con el mismo valor.
+#
+#   · EL TERMINADOR SE ESCRIBE SOLO SI CABE.  Lo que tiene que entrar es la
+#     CADENA; el cero es un aniadido.  Exigir sitio para el cero rechaza
+#     llamadas que NT atiende, y el llamador se queda sin su numero por un
+#     byte que no pidio.
+#
+#   · NO CABER ES UN AVISO, NO UN ERROR.  `STATUS_BUFFER_OVERFLOW` tiene el
+#     bit alto en 01, asi que `NT_SUCCESS` lo da por bueno;
+#     `BUFFER_TOO_SMALL` es un fallo duro.  Un llamador que pregunte
+#     `if (!NT_SUCCESS(st))` se comporta distinto con cada uno.
+#
+#   · Y EL TAMAÑO SE COMPRUEBA ANTES DE TOCAR EL PUNTERO.  El oraculo mide dos
+#     llamadas con el MISMO puntero nulo y espera codigos distintos segun el
+#     largo (large_int.c:446 y :451) — es la unica forma de ver el orden.
+#
+# LAS CINCO QUE QUEDAN SON UNA CONTRADICCION DEL PROPIO ORACULO, y se dejan.
+# Cuando `MaximumLength` es EXACTAMENTE el largo de la cadena, la asercion de
+# :357 exige un terminador en `Buffer[Length/2]` y la de :362 exige que ahi
+# siga el relleno.  Las dos no pueden pasar: es comportamiento que depende de
+# la version de Windows, y la tabla codifica una y las comprobaciones otra.
+# daVE elige NO escribir fuera de `MaximumLength`, que es la unica de las dos
+# que no puede pisar memoria ajena.
+ntcheck large_int "${DAVE_NTDLL_MAX_LI:-5}"
 ntexec  large_int "${DAVE_NTDLL_EXEC_LI:-650}"
 # info.c PASO A LA METRICA HONESTA · y por que se pudo.
 #
