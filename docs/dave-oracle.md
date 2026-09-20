@@ -3083,3 +3083,88 @@ no modela la memoria física de la máquina —su arena es por caja— y un núm
 inventado ahí sería indistinguible de una medición para quien lo lea. Es justo
 el dato que mira un anti-sandbox, así que el día que daVE tenga una respuesta
 honesta va ahí.
+
+---
+
+## Trigésima séptima tanda · `file.c` de 965 a 407 hallazgos
+
+| causa | hallazgos |
+|---|---|
+| `SetFileAttributesW` sin implementar | **154**, una sola función |
+| el almacén lleno de lápidas | 145 «failed to create temp file» |
+| `RemoveDirectoryW` sin implementar | los directorios nunca morían |
+
+### Los atributos no son adorno
+
+`FILE_ATTRIBUTE_READONLY` es **lo primero que limpia un ransomware** antes de
+cifrar, y `HIDDEN|SYSTEM` es cómo una muestra esconde lo que deja. Un sistema
+que no los modela no puede ver ninguno de los dos gestos.
+
+Dos reglas que no son obvias:
+
+- Un **cero** en `FileAttributes` significa «no los cambies», no «ponlos todos
+  en cero». Tratarlo como un valor más le borraría los atributos a cualquiera
+  que sólo quería tocar las fechas.
+- El bit de **directorio** no se acepta de fuera: lo decide `NtCreateFile` y
+  vive en `is_dir`. Guardarlo con los demás sería el mismo hecho en dos sitios
+  — se informaría uno y se comprobaría el otro. Al leer, **se deriva**.
+
+### El almacén lleno de muertos
+
+Las lápidas existen para que abrir un archivo borrado diga «no existe» en vez
+de crearlo. Pero se quedan con la ranura, y con treinta y dos el almacén se
+llenaba de muertos: media `file.c` fallaba sobre un almacén que no tenía **ni
+un archivo vivo de más**.
+
+Ahora se recicla la lápida de generación más baja. Y es seguro **no por
+suerte**: el id lleva la generación de la ranura, así que un handle que todavía
+apunte al muerto deja de resolver en cuanto se reusa. Sin ese campo, reciclar
+haría que un handle viejo escriba sobre el archivo nuevo.
+
+La cuenta no se pierde: el grafo se arma del **flujo** de eventos, no de una
+foto del almacén — el `DELETE` ya se emitió cuando ocurrió.
+
+### Y el stub silencioso que el reciclado destapó
+
+`NtQueryInformationFile` sobre un handle cuya ranura se había reusado seguía
+adelante con `f == NULL` y contestaba tamaño 0, atributos `NORMAL` y nombre
+vacío: **un informe completo sobre un archivo que no existe**.
+
+Era inalcanzable antes y se volvió alcanzable en cuanto el almacén empezó a
+reciclar. La regla es por **tipo**: las tuberías y los buzones sí pueden no
+tener entrada en el almacén —son objetos, no archivos— así que no vale «si `f`
+es NULL, fallar».
+
+### Un límite de `ntexec` que conviene dejar escrito
+
+El piso bajó de 1660 a **1207**, y no es una regresión.
+
+`ntexec` cuenta aserciones **evaluadas**: sube cuando corre más código y no baja
+cuando un fallo se arregla — salvo en un caso que no estaba previsto. Cuando el
+arreglo hace que la suite llegue a un `skip()` limpio donde antes fallaba a
+gritos en el montaje, **el bloque no se ejecuta ni falla**: desaparece de los
+dos números.
+
+Pasó con dos bloques concretos, y quedan nombrados en el gate para que un bajón
+**sin** un skip nuevo siga siendo una alarma:
+
+```
+file.c:2371  Tests skipped: FileLinkInformationEx not supported
+file.c:3130  Tests skipped: FileLinkInformationEx not supported
+```
+
+Implementar `FileLinkInformationEx` devuelve esos dos bloques, y ésa es la
+pieza que sigue.
+
+### Estado del oráculo
+
+| archivo | hallazgos | ejecutadas | ¿final? |
+|---|---|---|---|
+| `om.c` | 406 | 7578 | ✅ |
+| `error.c` | 0 | 1448 | ✅ |
+| `file.c` | **407** | 1207 | ✅ |
+| `info.c` | 353 | 1188 | ✅ |
+| `reg.c` | 447 | 908 | ✅ |
+| `large_int.c` | 38 | 661 | ✅ |
+| `sync.c` | 140 | 231 | ✅ |
+| `virtual.c` | 459 | — | ❌ · secciones de imagen |

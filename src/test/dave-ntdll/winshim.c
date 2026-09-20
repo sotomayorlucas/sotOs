@@ -1113,6 +1113,35 @@ static BOOL WINAPI ds_DeleteFileW(const unsigned short *name)
     return TRUE;
 }
 
+/* `RemoveDirectoryW` es `DeleteFileW` con `BACKUP_SEMANTICS`.
+ *
+ * En NT no hay dos llamadas: borrar es abrir con DELETE y poner la
+ * disposicion, y lo unico que cambia es que para ABRIR un directorio hace
+ * falta la bandera.  Win32 tiene dos nombres porque tiene dos tipos; NT tiene
+ * uno porque un directorio es un archivo.
+ *
+ * Sin esto los directorios temporales del oraculo se quedaban VIVOS para
+ * siempre y llenaban el almacen: los archivos borrados dejan una lapida que
+ * se puede reciclar, pero un directorio que nunca se borra ocupa su ranura
+ * hasta el final.  El sintoma salia lejos — «failed to create temp file», en
+ * otra funcion de prueba. */
+static BOOL WINAPI ds_RemoveDirectoryW(const unsigned short *name)
+{
+    HANDLE h = ds_CreateFileW(name, 0x00010000u /*DELETE*/, 0, 0,
+                              3 /*OPEN_EXISTING*/,
+                              0x02000000u /*BACKUP_SEMANTICS*/, 0);
+    if (h == DS_INVALID_HANDLE) return FALSE;
+    IO_STATUS_BLOCK iosb;
+    memset(&iosb, 0, sizeof(iosb));
+    BOOLEAN del = 1;
+    NTSTATUS st = NtSetInformationFile(h, &iosb, &del, sizeof(del),
+                                       13 /*FileDispositionInformation*/);
+    NtClose(h);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
+                            return FALSE; }
+    return TRUE;
+}
+
 static UINT WINAPI ds_GetTempFileNameW(const unsigned short *dir,
                                        const unsigned short *pfx,
                                        UINT unique, unsigned short *out)
@@ -1141,6 +1170,62 @@ static UINT WINAPI ds_GetTempFileNameW(const unsigned short *dir,
         NtClose(h);
     }
     return u;
+}
+
+/* ── LOS ATRIBUTOS DE UN ARCHIVO · el hueco mas grande de `file.c` ───────
+ *
+ * Ciento cincuenta y cuatro aserciones fallaban con «SetFileAttribute failed
+ * with 120» — una sola funcion sin implementar.
+ *
+ * Y no es conformidad de adorno: `FILE_ATTRIBUTE_READONLY` es lo PRIMERO que
+ * limpia un ransomware antes de cifrar, y `HIDDEN|SYSTEM` es como una muestra
+ * esconde lo que deja.  Sin esto daVE no puede ver ninguno de los dos gestos.
+ *
+ * En NT no hay `NtSetFileAttributes`: se abre con `FILE_WRITE_ATTRIBUTES` y se
+ * pone un `FILE_BASIC_INFORMATION` con los tiempos en cero —que significa «no
+ * los toques»— y los atributos puestos.  Ese cero es parte del contrato, no un
+ * relleno: un valor cualquiera ahi le cambiaria las fechas a un archivo por
+ * pedir otra cosa. */
+static BOOL WINAPI ds_SetFileAttributesW(const unsigned short *name, DWORD attrs)
+{
+    HANDLE h = ds_CreateFileW(name, 0x00000100u /*FILE_WRITE_ATTRIBUTES*/,
+                              7, 0, 3 /*OPEN_EXISTING*/,
+                              0x02000000u /*BACKUP_SEMANTICS · tambien vale
+                                           * para directorios*/, 0);
+    if (h == DS_INVALID_HANDLE) return FALSE;
+
+    unsigned char fbi[40];
+    memset(fbi, 0, sizeof(fbi));          /* los cuatro tiempos en CERO */
+    memcpy(fbi + 32, &attrs, 4);
+
+    IO_STATUS_BLOCK iosb;
+    memset(&iosb, 0, sizeof(iosb));
+    NTSTATUS st = NtSetInformationFile(h, &iosb, fbi, sizeof(fbi),
+                                       4 /*FileBasicInformation*/);
+    NtClose(h);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
+                            return FALSE; }
+    return TRUE;
+}
+
+static DWORD WINAPI ds_GetFileAttributesW(const unsigned short *name)
+{
+    HANDLE h = ds_CreateFileW(name, 0x00000080u /*FILE_READ_ATTRIBUTES*/,
+                              7, 0, 3 /*OPEN_EXISTING*/, 0x02000000u, 0);
+    if (h == DS_INVALID_HANDLE) return 0xFFFFFFFFu /*INVALID_FILE_ATTRIBUTES*/;
+
+    unsigned char fbi[40];
+    memset(fbi, 0, sizeof(fbi));
+    IO_STATUS_BLOCK iosb;
+    memset(&iosb, 0, sizeof(iosb));
+    NTSTATUS st = NtQueryInformationFile(h, &iosb, fbi, sizeof(fbi),
+                                         4 /*FileBasicInformation*/);
+    NtClose(h);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
+                            return 0xFFFFFFFFu; }
+    DWORD a = 0;
+    memcpy(&a, fbi + 32, 4);
+    return a;
 }
 
 IMP(CreateFileA, ds_not_impl);
@@ -1348,7 +1433,7 @@ IMP(FindClose, ds_not_impl);
 IMP(FindFirstFileW, ds_not_impl);
 IMP(GetCurrentDirectoryW, ds_not_impl);
 IMP(GetFileAttributesA, ds_not_impl);
-IMP(GetFileAttributesW, ds_not_impl);
+IMP(GetFileAttributesW, ds_GetFileAttributesW);
 IMP(GetFileInformationByHandle, ds_not_impl);
 IMP(GetOverlappedResult, ds_not_impl);
 IMP(GetSystemDirectoryW, ds_GetSystemDirectoryW);
@@ -1360,10 +1445,10 @@ IMP(lstrcmpW, ds_not_impl);
 IMP(MultiByteToWideChar, ds_not_impl);
 IMP(QueueUserAPC, ds_not_impl);
 IMP(RemoveDirectoryA, ds_not_impl);
-IMP(RemoveDirectoryW, ds_not_impl);
+IMP(RemoveDirectoryW, ds_RemoveDirectoryW);
 IMP(ResetEvent, ds_not_impl);
 IMP(SetFileAttributesA, ds_not_impl);
-IMP(SetFileAttributesW, ds_not_impl);
+IMP(SetFileAttributesW, ds_SetFileAttributesW);
 IMP(SleepEx, ds_not_impl);
 
 /* ── cadenas anchas · CRT PURA, no respuestas del sistema ────────────────

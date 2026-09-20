@@ -88,6 +88,7 @@ static uint64_t iosb_info(void)
 { uint64_t v; memcpy(&v, gm + (IOSB - GBASE) + 8, 8); return v; }
 static void put64(uint64_t at, uint64_t v){ memcpy(gm + (at-GBASE), &v, 8); }
 static uint64_t get64(uint64_t at){ uint64_t v; memcpy(&v, gm + (at-GBASE), 8); return v; }
+static void put32(uint64_t at, uint32_t v){ memcpy(gm + (at-GBASE), &v, 4); }
 static uint32_t get32(uint64_t at){ uint32_t v; memcpy(&v, gm + (at-GBASE), 4); return v; }
 
 #define ALL (DAVE_STANDARD_RIGHTS_ALL | 0xFFu)
@@ -549,6 +550,123 @@ int main(void)
         chk((gm[BUF2 + 61 - GBASE] & 1) == 1,
             "y `StandardInformation.Directory` tambien · un programa que "
             "recorre un arbol usa ESE campo para saber en cual bajar");
+    }
+
+    grp("AT · LOS ATRIBUTOS · lo primero que limpia un ransomware");
+    {
+        /* `FILE_ATTRIBUTE_READONLY` es lo PRIMERO que limpia un ransomware
+         * antes de cifrar, y `HIDDEN|SYSTEM` es como una muestra esconde lo
+         * que deja.  Un sistema que no los modela no puede ver ninguno de los
+         * dos gestos.
+         *
+         * Era el hueco mas grande de `file.c`: 154 aserciones con
+         * «SetFileAttribute failed with 120» — una sola funcion. */
+        #define C_BASIC 4u
+        #define A_RO    0x01u
+        #define A_HID   0x02u
+        #define A_DIR   0x10u
+        #define A_NORM  0x80u
+        reset(0);
+        dave_handle_t h = 0;
+        chk(open_opts("\\??\\C:\\doc.txt", 2 /*FILE_CREATE*/, 0, &h) == 0,
+            "hay un archivo");
+
+        /* Sin tocar nada · NORMAL, que es lo que Windows contesta por un
+         * archivo sin atributos.  Un cero seria un valor que ningun archivo
+         * real tiene. */
+        { uint64_t a[5] = { h, IOSB, BUF2, 40, C_BASIC };
+          chk(call("NtQueryInformationFile", a) == 0, "se consulta"); }
+        chk(get32(BUF2 + 32) == A_NORM,
+            "sin atributos dice NORMAL · el cero no es una respuesta que un "
+            "archivo real de");
+
+        /* Ponerlos. */
+        memset(gm + (BUF2 - GBASE), 0, 40);
+        put32(BUF2 + 32, A_RO | A_HID);
+        { uint64_t a[5] = { h, IOSB, BUF2, 40, C_BASIC };
+          chk(call("NtSetInformationFile", a) == 0, "se ponen READONLY|HIDDEN"); }
+        memset(gm + (BUF2 - GBASE), 0, 40);
+        { uint64_t a[5] = { h, IOSB, BUF2, 40, C_BASIC };
+          chk(call("NtQueryInformationFile", a) == 0, "y se releen"); }
+        chk(get32(BUF2 + 32) == (A_RO | A_HID), "salen los dos");
+
+        /* UN CERO SIGNIFICA «NO LOS CAMBIES» · no «ponlos todos en cero».
+         * Tratarlo como un valor mas le borraria los atributos a cualquiera
+         * que solo queria tocar las fechas. */
+        memset(gm + (BUF2 - GBASE), 0, 40);
+        { uint64_t a[5] = { h, IOSB, BUF2, 40, C_BASIC };
+          chk(call("NtSetInformationFile", a) == 0, "con cero no falla"); }
+        memset(gm + (BUF2 - GBASE), 0, 40);
+        { uint64_t a[5] = { h, IOSB, BUF2, 40, C_BASIC };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get32(BUF2 + 32) == (A_RO | A_HID),
+            "y los atributos SIGUEN · un cero significa «no los cambies»");
+
+        /* EL BIT DE DIRECTORIO NO SE ACEPTA DE AFUERA · lo decide
+         * `NtCreateFile` y vive en `is_dir`.  Dejar que una llamada lo ponga
+         * haria que un archivo se anuncie como carpeta y que la comprobacion
+         * de tipo diga lo contrario — un solo hecho en dos sitios. */
+        memset(gm + (BUF2 - GBASE), 0, 40);
+        put32(BUF2 + 32, A_DIR | A_RO);
+        { uint64_t a[5] = { h, IOSB, BUF2, 40, C_BASIC };
+          (void)call("NtSetInformationFile", a); }
+        memset(gm + (BUF2 - GBASE), 0, 40);
+        { uint64_t a[5] = { h, IOSB, BUF2, 40, C_BASIC };
+          (void)call("NtQueryInformationFile", a); }
+        chk((get32(BUF2 + 32) & A_DIR) == 0,
+            "el bit de DIRECTORIO se descarta · un archivo no se vuelve "
+            "carpeta porque alguien lo pida");
+
+        /* …y en un directorio de verdad SI sale, derivado de `is_dir`. */
+        dave_handle_t hd = 0;
+        chk(open_opts("\\??\\C:\\carp2", 2 /*FILE_CREATE*/, 0x1u, &hd) == 0,
+            "hay un directorio");
+        memset(gm + (BUF2 - GBASE), 0, 40);
+        { uint64_t a[5] = { hd, IOSB, BUF2, 40, C_BASIC };
+          (void)call("NtQueryInformationFile", a); }
+        chk((get32(BUF2 + 32) & A_DIR) != 0,
+            "y ahi SI sale · DERIVADO de `is_dir`, no guardado aparte");
+    }
+
+    grp("RC · SE RECICLA LA LAPIDA MAS VIEJA · un almacen lleno de muertos");
+    {
+        /* Las lapidas se quedan con la ranura, y con treinta y dos el almacen
+         * se llenaba de muertos: el oraculo crea decenas de temporales y
+         * media `file.c` fallaba con «failed to create temp file» sobre un
+         * almacen sin ni un archivo vivo de mas. */
+        reset(0);
+        char nm[32];
+        int creados = 0;
+        for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
+            snprintf(nm, sizeof(nm), "\\??\\C:\\t%d", i);
+            dave_handle_t hh = 0;
+            if (open_file(nm, 2 /*FILE_CREATE*/, &hh) != 0) break;
+            creados++;
+        }
+        chk(creados == DAVE_FS_MAX_FILES, "el almacen se llena");
+
+        snprintf(nm, sizeof(nm), "\\??\\C:\\uno-mas");
+        { dave_handle_t hh = 0;
+          chk(open_file(nm, 2 /*FILE_CREATE*/, &hh) != 0,
+              "y uno mas NO entra · no hay muertos que reciclar"); }
+
+        /* Se borra uno · queda su lapida. */
+        dave_handle_t hd = 0;
+        chk(open_file("\\??\\C:\\t0", 1 /*FILE_OPEN*/, &hd) == 0, "se abre t0");
+        { uint8_t one = 1; memcpy(gm + (BUF - GBASE), &one, 1); }
+        { uint64_t a[5] = { hd, IOSB, BUF, 1, 13 /*Disposition*/ };
+          chk(call("NtSetInformationFile", a) == 0, "y se borra"); }
+
+        { dave_handle_t hh = 0;
+          chk(open_file(nm, 2 /*FILE_CREATE*/, &hh) == 0,
+              "AHORA el nuevo entra · se reciclo la lapida"); }
+
+        /* Y EL HANDLE VIEJO DEJA DE RESOLVER · es lo que hace que reciclar
+         * sea seguro y no suerte: el id lleva la GENERACION de la ranura. */
+        { uint64_t a[5] = { hd, IOSB, BUF2, 40, 4 /*Basic*/ };
+          chk(call("NtQueryInformationFile", a) != 0,
+              "y el handle del muerto ya no resuelve · sin la generacion, "
+              "escribiria sobre el archivo NUEVO"); }
     }
 
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

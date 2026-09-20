@@ -57,6 +57,53 @@ dave_fs_file_t *dave_fs_create(dave_fs_t *s, const char *name, int *existed)
         s->n_live++;
         return &s->f[i];
     }
+    /* ── SIN RANURAS · SE RECICLA LA LAPIDA MAS VIEJA ────────────────────
+     *
+     * Las lapidas existen para que abrir un archivo borrado diga «no existe»
+     * en vez de crearlo, y para poder contar cuantos desaparecieron.  Pero se
+     * quedan con la ranura, y con treinta y dos el almacen se llenaba de
+     * muertos: el oraculo crea decenas de temporales y media `file.c` fallaba
+     * con «failed to create temp file» sobre un almacen que no tenia ni un
+     * archivo vivo de mas.
+     *
+     * Reciclar es SEGURO, y no por suerte: el id lleva la GENERACION de la
+     * ranura, asi que un handle que todavia apunte al muerto deja de resolver
+     * en cuanto la ranura se reusa — `dave_fs_by_id` lo comprueba.  Sin ese
+     * campo, reciclar haria que un handle viejo escriba sobre el archivo
+     * nuevo, que es la peor forma posible de quedarse sin ranuras.
+     *
+     * Y NO SE PIERDE LA CUENTA · el grafo se arma del FLUJO de eventos
+     * (telemetry/detect.c) y no de una foto del almacen: el DELETE ya se
+     * emitio cuando ocurrio.  La lapida es una comodidad para consultar, no
+     * el registro.
+     *
+     * Se elige la de generacion MAS BAJA, que es la que lleva mas tiempo
+     * muerta.  Reusar la primera que aparezca haria que el almacen se comporte
+     * distinto segun el orden de creacion, y eso convierte una corrida
+     * reproducible en una que depende de como se llego hasta ahi. */
+    {
+        int best = -1;
+        for (int i = 0; i < DAVE_FS_MAX_FILES; ++i)
+            if (s->f[i].in_use && s->f[i].deleted &&
+                (best < 0 || s->f[i].generation < s->f[best].generation))
+                best = i;
+        if (best >= 0) {
+            uint32_t g = ++s->gen[best];
+            memset(&s->f[best], 0, sizeof(s->f[best]));
+            s->f[best].in_use = 1;
+            s->f[best].generation = g;
+            s->f[best].obj_id = pack_id(best, g);
+            size_t n = strlen(name);
+            if (n >= DAVE_FS_NAME_MAX) n = DAVE_FS_NAME_MAX - 1;
+            memcpy(s->f[best].name, name, n);
+            s->f[best].name[n] = 0;
+            if (s->n_deleted) s->n_deleted--;
+            s->n_live++;
+            s->n_recycled++;
+            return &s->f[best];
+        }
+    }
+
     s->n_exhausted++;
     return NULL;
 }

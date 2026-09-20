@@ -276,6 +276,38 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
     if (!f) return DAVE_STATUS_INVALID_HANDLE;
 
     switch (DAVE_ARG_U32(args[4])) {
+    case DAVE_FileBasicInformation: {
+        /* FILE_BASIC_INFORMATION · cuatro LARGE_INTEGER de tiempo y un ULONG
+         * de atributos en +32 · winternl.h:1456.
+         *
+         * PONER ATRIBUTOS ES LO QUE HACE `SetFileAttributesW`, y era el
+         * hueco mas grande de `file.c`: ciento cincuenta y cuatro aserciones
+         * fallando con «SetFileAttribute failed with 120» — una sola funcion.
+         *
+         * No es conformidad de adorno: `FILE_ATTRIBUTE_READONLY` es lo
+         * PRIMERO que limpia un ransomware antes de cifrar, y `HIDDEN|SYSTEM`
+         * es como una muestra esconde lo que deja.  Sin modelarlos daVE no
+         * puede ver ninguno de los dos gestos.
+         *
+         * Un CERO en `FileAttributes` significa «no los cambies», no «ponlos
+         * todos en cero» · tratarlo como un valor mas le borraria los
+         * atributos a cualquiera que solo queria tocar las fechas. */
+        if (DAVE_ARG_U32(args[3]) < 40) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        uint32_t at = 0;
+        if (c->mem.read(c->mem.user, args[2] + 32, &at, 4) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        if (at) {
+            /* El bit de DIRECTORIO no se acepta de afuera · lo decide
+             * `NtCreateFile` y vive en `is_dir`.  Dejar que una llamada lo
+             * ponga haria que un archivo se anuncie como carpeta y que la
+             * comprobacion de tipo diga lo contrario. */
+            f->attrs = at & ~(uint32_t)0x10u;
+            file_prov(c, DAVE_PRED_WRITE, "NtSetInformationFile",
+                      f->obj_id, e->cap, DAVE_STATUS_SUCCESS, at);
+        }
+        (void)iosb2(c, args[1], DAVE_STATUS_SUCCESS, 0);
+        return DAVE_STATUS_SUCCESS;
+    }
     case DAVE_FileRenameInformation: {
         /* FILE_RENAME_INFORMATION · ddk/ntifs.h:3125 · en x64:
          *   ReplaceIfExists(1) pad(7) RootDirectory(8)@8 FileNameLength(4)@16
@@ -423,6 +455,18 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
     }
     if (!c->fs) return DAVE_STATUS_INVALID_HANDLE;
     dave_fs_file_t *f = dave_fs_by_id(c->fs, e->obj_id);
+    /* UN HANDLE A UN ARCHIVO QUE YA NO ESTA NO CONTESTA POR DEFECTO.
+     *
+     * `dave_fs_by_id` devuelve NULL cuando la ranura se reuso —el id lleva la
+     * generacion— y seguir adelante con `f == NULL` contestaba tamaño 0,
+     * atributos NORMAL y nombre vacio: un informe completo sobre un archivo
+     * que no existe.  Es el stub silencioso mas caro que quedaba aqui, y se
+     * volvio alcanzable en cuanto el almacen empezo a reciclar lapidas.
+     *
+     * Las TUBERIAS y los BUZONES si pueden no tener entrada en el almacen —
+     * son objetos, no archivos— asi que la regla es por TIPO y no «si f es
+     * NULL, fallar». */
+    if (!f && e->type == DAVE_OBJ_FILE) return DAVE_STATUS_INVALID_HANDLE;
 
     uint64_t buf = args[2], blen = DAVE_ARG_U32(args[3]);
     uint8_t b[64];
@@ -430,6 +474,20 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
     uint32_t need = 0;
 
     switch (cls) {
+    case DAVE_FileBasicInformation:
+        /* Los mismos 40 bytes · las cuatro marcas de tiempo quedan en cero,
+         * que es la divergencia ya anotada (daVE no las lleva), y los
+         * atributos salen de donde se guardaron.
+         *
+         * El bit de DIRECTORIO se DERIVA de `is_dir` y no se guarda con los
+         * demas · un solo registro del hecho, comprobado por `NtCreateFile` e
+         * informado aqui. */
+        need = 40;
+        { uint32_t at = f ? f->attrs : 0;
+          if (f && f->is_dir) at |= 0x10u;       /* FILE_ATTRIBUTE_DIRECTORY */
+          if (!at) at = 0x80u;                   /* FILE_ATTRIBUTE_NORMAL    */
+          memcpy(b + 32, &at, 4); }
+        break;
     case DAVE_FileAccessInformation:
         /* FILE_ACCESS_INFORMATION · un solo ACCESS_MASK: el que CONCEDIO la
          * tabla, no el que pidio el llamante. */
@@ -512,8 +570,9 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
         /* Basic · daVE no lleva marcas de tiempo y quedan en cero, que es la
          * divergencia ya anotada.  Lo que SI sabe es el atributo: el bit de
          * directorio, que acaba de dejar de ser una suposicion. */
-        { uint32_t attr = (f && f->is_dir) ? 0x10u /*DIRECTORY*/
-                                           : 0x80u /*NORMAL*/;
+        { uint32_t attr = f ? f->attrs : 0;
+          if (f && f->is_dir) attr |= 0x10u;     /* DIRECTORY */
+          if (!attr) attr = 0x80u;               /* NORMAL    */
           memcpy(a + 36, &attr, 4); }
         /* Standard · los mismos valores que la clase suelta, para que las dos
          * no puedan separarse. */

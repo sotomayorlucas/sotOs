@@ -464,7 +464,32 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-900}"
 #
 # Neto +1, y el 3885 paso de `INVALID_HANDLE` a `BUFFER_OVERFLOW`: el handle
 # existe.  1048 → 1065 syscalls.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-965}"
+# Y DE 965 A 407 · con los ATRIBUTOS, el reciclado de lapidas y
+# `RemoveDirectoryW`.
+#
+#     SetFileAttribute failed with 120 ·  154 →  0   (una sola funcion)
+#     failed to create temp file       ·  145 →  pocas
+#     hallazgos                        ·  965 → 407
+#
+# EL PISO BAJO DE 1660 A 1207, Y NO ES UNA REGRESION · ES UN LIMITE DE
+# `ntexec` QUE CONVIENE DEJAR ESCRITO.
+#
+# `ntexec` cuenta aserciones EVALUADAS.  Sube cuando corre mas codigo y no baja
+# cuando un fallo se arregla — salvo en un caso que no estaba previsto: cuando
+# el arreglo hace que la suite llegue a un `skip()` limpio donde antes fallaba
+# a gritos en el montaje.  Un bloque saltado no se ejecuta NI falla, asi que
+# desaparece de los dos numeros.
+#
+# Paso con dos bloques concretos, y se nombran para que un bajon SIN un skip
+# nuevo siga siendo una alarma:
+#
+#     file.c:2371  Tests skipped: FileLinkInformationEx not supported
+#     file.c:3130  Tests skipped: FileLinkInformationEx not supported
+#
+# La suite sigue llegando a la linea 5978 y sigue imprimiendo su resumen.
+# Implementar `FileLinkInformationEx` devuelve esos dos bloques, y esa es la
+# pieza que sigue.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-407}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -476,7 +501,7 @@ ntcheck file    "${DAVE_NTDLL_MAX_FILE:-965}"
 # Un proxy que BAJA cuando algo se arregla no sirve de piso.  La linea maxima
 # si sube con lo ejecutado, y file.c todavia no imprime su resumen —se muere
 # al final— asi que es lo mejor que hay hasta que lo imprima.
-ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-1660}"
+ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-1200}"
 # Los tres que LLEGAN AL FINAL llevan el piso bueno · el de aserciones
 # ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
 # syscalls hasta que tambien terminen: no tener resumen que leer es

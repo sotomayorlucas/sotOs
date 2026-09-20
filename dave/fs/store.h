@@ -67,6 +67,17 @@ typedef struct {
      * sintoma no se parecia en nada a la causa: un demo de red que se colgaba
      * al arrancar. */
     uint32_t is_dir;
+    /* ── LOS ATRIBUTOS · no son adorno, son superficie de analisis ────────
+     *
+     * `FILE_ATTRIBUTE_READONLY` es lo PRIMERO que limpia un ransomware antes
+     * de cifrar, y `HIDDEN|SYSTEM` es como una muestra esconde lo que deja.
+     * Un sistema que no los modela no puede ver ninguno de los dos gestos.
+     *
+     * El bit de DIRECTORIO no vive aqui · vive en `is_dir`, que es lo que
+     * `NtCreateFile` comprueba.  Tenerlo en los dos sitios seria el defecto
+     * de siempre: se informaria uno y se comprobaria el otro.  Al leer, el de
+     * directorio se DERIVA. */
+    uint32_t attrs;
     uint64_t bytes_read, bytes_written;
 } dave_fs_file_t;
 
@@ -74,6 +85,12 @@ typedef struct dave_fs {
     dave_fs_file_t f[DAVE_FS_MAX_FILES];
     uint32_t       gen[DAVE_FS_MAX_FILES];
     uint32_t       n_live, n_deleted, n_exhausted;
+    /* Cuantas veces se reuso la ranura de un muerto · aparte de
+     * `n_exhausted` porque son dos hechos distintos: «no habia sitio y se
+     * reciclo» y «no habia sitio NI muertos que reciclar».  Juntarlos daria
+     * un numero que no distingue un almacen que se las arregla de uno que se
+     * quedo sin nada. */
+    uint32_t       n_recycled;
 } dave_fs_t;
 
 void dave_fs_init(dave_fs_t *s);
