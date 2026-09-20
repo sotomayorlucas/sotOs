@@ -2073,7 +2073,15 @@ void orch_anomaly_apply_promote(uint32_t pid, int target_tier)
  * that flips between prod-db-01 (Alpine) and debian-app-01 (Debian) per connection is a
  * glaring tell and breaks any cross-session comparison.  Round-robin (-1) is a demo of
  * the per-session persona seam — opt in with `sotctl persona set rr` when you want it. */
-static int g_persona_pin = 0;
+/* LA PERSONA DEL DESPLIEGUE · UNA definicion.
+ *
+ * Esto era un `0` aqui y OTRO `0` en la linea de limpieza del self-test de
+ * arranque, que corre despues y por lo tanto GANA.  El default documentado no
+ * decidia nada: cambiarlo no cambiaba el box, porque el self-test lo volvia a
+ * pisar con su propia constante.  Se descubrio MIDIENDO — se puso Fedora aqui
+ * y el box siguio contestando Alpine, coherente y todo, sin una sola queja. */
+#define ORCH_PERSONA_PIN_DEFAULT 0   /* Alpine · prod-db-01 */
+static int g_persona_pin = ORCH_PERSONA_PIN_DEFAULT;
 /* EL TOPE SALE DEL CATALOGO, NO DE UN 1 ESCRITO AQUI.  Estaba `pin > 1` fijo,
  * asi que la tercera distro era IMPOSIBLE de fijar: `sotctl persona set fedora`
  * pedia 2, esto lo recortaba a -1, y el box arrancaba en round-robin sin decir
@@ -3301,7 +3309,10 @@ void orch_ssh_shell_run(uint16_t conn_id)
     g_ssh_shell_active = true;
     g_ssh_shell_conn   = conn_id;
     printf("[orch] ssh-shell: %s Tier-2 over SSH conn=%u · entering fault loop\n",
-           use_bash ? "Alpine musl bash -i (alpine-bash)" : "busybox sh -i", conn_id);
+           /* Decia «Alpine musl bash» SIEMPRE que hubiera bash · para Debian
+            * ya era falso (es glibc) y para Fedora tambien.  El operador leia
+            * «Alpine» mientras el box servia otra distro. */
+           use_bash ? "glibc bash -i" : "busybox ash -i", conn_id);
 
     orch_fault_loop(orch_get_fault_ep());      /* idle branch keeps draining in_p2c (Task 2) */
 
@@ -4390,9 +4401,10 @@ int main(int argc, char *argv[]) {
                          * de `auto` (-1) hacia que un clamp a -1 y un rechazo
                          * limpio se vieran IGUAL, y la asercion habria pasado
                          * por la razon equivocada. */
-                        sot_render(SOTABI_OP_PERSONA, 0, psbuf, (int)sizeof(psbuf));
+                        sot_render(SOTABI_OP_PERSONA, ORCH_PERSONA_PIN_DEFAULT,
+                                   psbuf, (int)sizeof(psbuf));
                         sot_render(SOTABI_OP_PERSONA, (uint32_t)n, psbuf, (int)sizeof(psbuf));
-                        int pinbad = orch_persona_pin_get();   /* tiene que seguir en 0 */
+                        int pinbad = orch_persona_pin_get();   /* sigue en el default */
 
                         int pinr = pinbad;                      /* ya quedo en Alpine */
 
@@ -4422,10 +4434,11 @@ int main(int argc, char *argv[]) {
                         }
 
                         printf("[persona-selftest] catalogo=%d set-auto=%d idx-invalido→pin=%d "
-                               "(esperado 0 · sin cambio) restore-alpine=%d · %s\n",
-                               n, pina, pinbad, pinr,
-                               (ok && n >= 3 && pina == -1 && pinbad == 0 && pinr == 0)
-                                   ? "OK" : "FAIL");
+                               "(esperado %d · sin cambio) default=%d · %s\n",
+                               n, pina, pinbad, ORCH_PERSONA_PIN_DEFAULT, pinr,
+                               (ok && n >= 3 && pina == -1 &&
+                                pinbad == ORCH_PERSONA_PIN_DEFAULT &&
+                                pinr == ORCH_PERSONA_PIN_DEFAULT) ? "OK" : "FAIL");
                     }
 
                     /* sotFS-β-Phase-B · spawn sotOs-sto from orch's own VKA

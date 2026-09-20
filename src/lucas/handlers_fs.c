@@ -1661,18 +1661,33 @@ bool lucas_persona_hides(const lucas_state_t *st, const char *path) {
      * is invisible to EVERY attacker session (stat/open/getdents → ENOENT); the
      * operator's trusted shell (cow_session == 0) still sees + runs it. */
     if (strstr(path, "sotctl") != NULL) return true;
-    /* The libc tell is PERSONA-AWARE (2nd-persona arc): an Alpine (musl) session
-     * must not show the glibc multiarch dir; a Ubuntu (glibc) session must not
-     * show musl's ld-musl loader.  Resolve the session's persona profile. */
+    /* LO QUE SE OCULTA LO DECIDE LA LIBC, NO UN «¿es Debian?».
+     *
+     * Esto preguntaba `profile == DEBIAN` y, si la respuesta era no, ocultaba el
+     * directorio multiarch de glibc — el tell de glibc EN ALPINE.  Con la
+     * tercera persona eso contesta al reves: Fedora es glibc, caia en el `else`
+     * de Alpine, y el sistema le escondia sus PROPIAS bibliotecas.  El sintoma
+     * fue exacto y se midio:
+     *
+     *   bash: error while loading shared libraries: libtinfo.so.6:
+     *         cannot open shared object file
+     *
+     * es decir, la sesion Fedora no llegaba a abrir un shell.  Un booleano de
+     * dos valores decidiendo sobre un hecho de tres no contesta «no se»:
+     * contesta lo del otro lado, y con toda confianza.
+     *
+     * La pregunta correcta es con que libc esta hecha la distro: una musl no
+     * puede mostrar el multiarch de glibc, y una glibc no puede mostrar el
+     * cargador de musl ni /lib/apk. */
     {
         extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
         lucas_persona_t pc;
-        int ubuntu = (lucas_persona_session_get(st->cow_session, &pc) &&
-                      pc.profile == LUCAS_PERSONA_DEBIAN);
-        if (ubuntu)
+        if (!lucas_persona_session_get(st->cow_session, &pc))
+            return strstr(path, "x86_64-linux-gnu") != NULL;  /* sin ctx · Alpine */
+        if (strcmp(pc.libc, "glibc") == 0)
             return strstr(path, "ld-musl") != NULL ||
-                   strstr(path, "/lib/apk") != NULL;   /* musl/apk tells on Ubuntu */
-        return strstr(path, "x86_64-linux-gnu") != NULL; /* glibc tell on Alpine */
+                   strstr(path, "/lib/apk") != NULL;   /* tells de musl/apk */
+        return strstr(path, "x86_64-linux-gnu") != NULL; /* tell de glibc en musl */
     }
 }
 
