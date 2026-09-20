@@ -2291,7 +2291,36 @@ IMP(GetCurrentDirectoryA, ds_GetCurrentDirectoryA);
 IMP(GetFileAttributesA, ds_GetFileAttributesA);
 IMP(GetFileAttributesW, ds_GetFileAttributesW);
 IMP(GetFileInformationByHandle, ds_not_impl);
-IMP(GetOverlappedResult, ds_not_impl);
+/* ── `GetOverlappedResult` · LEER EL RESULTADO QUE YA ESTA ───────────────
+ *
+ * El `OVERLAPPED` NO es solo la entrada de una operacion: es tambien su
+ * SALIDA.  `Internal` es el NTSTATUS y `InternalHigh` los bytes — son el
+ * IO_STATUS_BLOCK con otros nombres, que es el detalle que hace que esto sea
+ * cuatro lineas y no un subsistema.
+ *
+ * daVE completa la E/S en el acto, asi que cuando se llama aqui el resultado
+ * ya esta puesto y `bWait` no tiene a que esperar.  Eso NO se disimula: si
+ * alguna vez quedara una operacion de verdad pendiente, `STATUS_PENDING`
+ * sigue ahi y se contesta `ERROR_IO_INCOMPLETE`, que es lo que NT dice.
+ * Inventar un exito seria darle al programa un conteo de bytes de una
+ * operacion que no termino. */
+static BOOL WINAPI ds_GetOverlappedResult(HANDLE h, void *ov, DWORD *bytes,
+                                          BOOL wait)
+{
+    (void)h; (void)wait;
+    if (!ov) { ds_SetLastError(87 /*ERROR_INVALID_PARAMETER*/); return FALSE; }
+    unsigned char *o = ov;
+    NTSTATUS st = (NTSTATUS)*(unsigned long long *)(o + 0);
+    unsigned long long n = *(unsigned long long *)(o + 8);
+    if (st == (NTSTATUS)0x00000103 /*STATUS_PENDING*/) {
+        ds_SetLastError(996 /*ERROR_IO_INCOMPLETE*/);
+        return FALSE;
+    }
+    if (bytes) *bytes = (DWORD)n;
+    if (st < 0) { ds_SetLastError(RtlNtStatusToDosError(st)); return FALSE; }
+    return TRUE;
+}
+IMP(GetOverlappedResult, ds_GetOverlappedResult);
 IMP(GetSystemDirectoryW, ds_GetSystemDirectoryW);
 IMP(GetVolumePathNameW, ds_GetVolumePathNameW);
 IMP(GetTempFileNameW2, ds_not_impl);

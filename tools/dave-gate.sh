@@ -1217,7 +1217,14 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1091}"
 # lectura— y con `OVERLAPPED` es `ERROR_HANDLE_EOF`, porque el llamador nombro
 # un desplazamiento que esta pasado el final.  NT devuelve lo mismo en los dos
 # casos; la distincion existe en kernel32 y por eso vive en el arnes.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-274}"
+# Y 274 → 268 · `GetOverlappedResult` era un stub del ARNES.
+#
+# Resulta que son cuatro lineas, porque el `OVERLAPPED` no es solo la entrada
+# de una operacion: es tambien su SALIDA.  `Internal` es el NTSTATUS y
+# `InternalHigh` los bytes — el IO_STATUS_BLOCK con otros nombres.  Leerlos es
+# todo lo que hace.  Si alguna vez quedara una operacion de verdad pendiente,
+# `STATUS_PENDING` sigue ahi y se contesta ERROR_IO_INCOMPLETE.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-268}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
