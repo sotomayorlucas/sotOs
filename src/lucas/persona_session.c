@@ -82,7 +82,8 @@ static const lucas_persona_t g_distros[] = {
       LUCAS_ALPINE_KVER,
       LUCAS_ALPINE_KBUILDER,
       LUCAS_ALPINE_KCC,
-      "musl", "apk" },
+      "musl", "apk",
+      "/bin/ash",  "\\h:\\w\\$ " },
 
     { LUCAS_PERSONA_DEBIAN, 2, "debian-trixie", "debian-app-01",
       "debian", "Debian GNU/Linux", "13",
@@ -90,7 +91,8 @@ static const lucas_persona_t g_distros[] = {
       LUCAS_DEBIAN_KVER,
       LUCAS_DEBIAN_KBUILDER,
       LUCAS_DEBIAN_KCC,
-      "glibc", "apt" },
+      "glibc", "apt",
+      "/bin/bash", "\\u@\\h:\\w\\$ " },
 
     { LUCAS_PERSONA_FEDORA, 2, "fedora-42", "rhel-web-01",
       "fedora", "Fedora Linux", "42",
@@ -98,7 +100,8 @@ static const lucas_persona_t g_distros[] = {
       LUCAS_FEDORA_KVER,
       LUCAS_FEDORA_KBUILDER,
       LUCAS_FEDORA_KCC,
-      "glibc", "dnf" },
+      "glibc", "dnf",
+      "/bin/bash", "[\\u@\\h \\W]\\$ " },
 };
 
 /* El banner, armado igual que `init/version.c` del kernel.  Sin snprintf: este

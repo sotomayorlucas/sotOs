@@ -1102,6 +1102,59 @@ static const static_entry_t fedora_entries[] = {
     ENTRY("/etc/dnf/dnf.conf",   fedora_dnf_conf,      LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/yum.repos.d",    "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/yum.repos.d/fedora.repo", fedora_repo, LX_S_IFREG | 0644, LX_DT_REG),
+
+    /* EL USERLAND · stubs para que la busqueda del PATH acierte; el binario de
+     * verdad lo resuelve la intercepcion de execve por basename contra el
+     * binstore (`fedora-<nombre>`, con el de Debian como aproximacion glibc).
+     * Es el mismo mecanismo que usa la tabla de Debian, extendido.
+     *
+     * FEDORA ESTA USR-MERGED desde F17 · `/bin` es un enlace a `/usr/bin`, asi
+     * que los dos caminos tienen que contestar.  Servir solo uno es un tell de
+     * un `ls -la /bin`. */
+    ENTRY("/usr/bin/ls",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/cat",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/head",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/tail",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/uname",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/sort",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/env",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/date",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/wc",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/id",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/whoami",       bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/du",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/stat",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/tr",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/cut",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/nl",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/tac",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/tee",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/basename",     bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/dirname",      bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/realpath",     bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/readlink",     bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/sleep",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/seq",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/grep",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/mkdir",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/touch",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/rm",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/cp",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/mv",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ln",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/chmod",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/bash",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/sh",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    /* los mismos por `/bin`, que en Fedora es el enlace a `/usr/bin`. */
+    ENTRY("/bin/ls",               bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/cat",              bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/bash",             bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/sh",               bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/grep",             bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/uname",            bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/id",               bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/lib64",              "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/usr/lib",            "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
 };
 #define FEDORA_ENTRIES_COUNT (sizeof(fedora_entries) / sizeof(fedora_entries[0]))
 

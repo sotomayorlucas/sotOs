@@ -224,6 +224,7 @@ static const void *resolve_path_vfs(lucas_state_t *st, const char *path,
 }
 
 static int execve_caller_is_debian(lucas_state_t *st);  /* fwd · persona gate (apk deny) */
+static int execve_caller_persona(lucas_state_t *st, lucas_persona_t *out);  /* fwd */
 
 static const void *resolve_path(lucas_state_t *st, const char *path, unsigned long *out_size) {
     extern void *orch_spawn_stage(size_t bytes);
@@ -256,32 +257,59 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
      * "BusyBox v1.36" (the deepest distro tell).  If the basename is a GNU coreutil
      * we stage, resolve to its `debian-<name>` binary BEFORE the busybox fallback.
      * Only for Debian sessions — Alpine keeps busybox (musl-coherent). */
-    if (execve_caller_is_debian(st)) {
-        /* The staged GNU set · the full Debian-13 coreutils surface (read tools +
-         * file-mutating tools) + GNU grep, each mapping to debian-<name>.  Enabled
-         * by the binstore region bump (layout.h 56->60 MiB · 80 entries packed). */
-        static const char *const cu[] = {
-            "ls","cat","head","tail","uname","sort","env","date","wc","id","whoami",
-            "du","stat","tr","cut","nl","tac","tee","basename","dirname",
-            "realpath","readlink","sleep","seq","grep",
-            "mkdir","touch","rm","cp","mv","ln","chmod", NULL };
-        int is_cu = 0;
-        for (int i = 0; cu[i]; ++i) if (strcmp(base, cu[i]) == 0) { is_cu = 1; break; }
-        if (is_cu) {
-            char gname[64];
-            snprintf(gname, sizeof(gname), "debian-%s", base);
-            uint64_t goff = 0;
-            long gsz = binstore_lookup(gname, &goff);
-            if (gsz > 0) {
-                void *buf = orch_spawn_stage((size_t)gsz);
-                if (buf) {
+    /* EL PREFIJO ES EL DE LA DISTRO, NO «debian-» FIJO.
+     *
+     * Esto miraba `es_debian` y componia `debian-<nombre>`.  Con la persona
+     * Fedora eso contesta que no y la sesion cae a busybox — y `ls --version`
+     * diciendo «BusyBox v1.36» en una Fedora 42 es el tell mas profundo que
+     * hay, el mismo que este bloque existe para tapar en Debian.
+     *
+     * Ahora se busca `<os_id>-<nombre>` primero (fedora-uname y fedora-cat ya
+     * estan empaquetados) y, si esa distro todavia no tiene su binario, se cae
+     * al de Debian SOLO si la persona es glibc: un coreutil GNU compilado en
+     * Debian dice «GNU coreutils 9.7» igual que el de Fedora, mientras que
+     * busybox dice otra cosa.  Es una aproximacion y esta escrita como tal —
+     * lo que NO es es una caida silenciosa al shell de otra familia. */
+    {
+        lucas_persona_t pc;
+        if (execve_caller_persona(st, &pc) && pc.os_id[0]) {
+            /* The staged GNU set · the full Debian-13 coreutils surface (read tools +
+             * file-mutating tools) + GNU grep.  Enabled by the binstore region bump
+             * (layout.h 56->60 MiB · 80 entries packed). */
+            static const char *const cu[] = {
+                "ls","cat","head","tail","uname","sort","env","date","wc","id","whoami",
+                "du","stat","tr","cut","nl","tac","tee","basename","dirname",
+                "realpath","readlink","sleep","seq","grep",
+                "mkdir","touch","rm","cp","mv","ln","chmod", NULL };
+            int is_cu = 0;
+            for (int i = 0; cu[i]; ++i) if (strcmp(base, cu[i]) == 0) { is_cu = 1; break; }
+            int is_glibc = (strcmp(pc.libc, "glibc") == 0);
+            if (is_cu && is_glibc) {
+                char gname[64];
+                const char *tried[2]; int n_tried = 0;
+                static char own[64], deb[64];
+                snprintf(own, sizeof own, "%s-%s", pc.os_id, base);
+                tried[n_tried++] = own;
+                snprintf(deb, sizeof deb, "debian-%s", base);
+                if (strcmp(own, deb) != 0) tried[n_tried++] = deb;
+
+                for (int t = 0; t < n_tried; ++t) {
+                    snprintf(gname, sizeof(gname), "%s", tried[t]);
+                    uint64_t goff = 0;
+                    long gsz = binstore_lookup(gname, &goff);
+                    if (gsz <= 0) continue;
+                    void *buf = orch_spawn_stage((size_t)gsz);
+                    if (!buf) continue;
                     long n = binstore_read(gname, buf, (size_t)gsz);
                     if (n == gsz) {
                         *out_size = (unsigned long)n;
-                        printf("[execve] '%s' → Debian GNU '%s' · %ld bytes\n", path, gname, n);
+                        printf("[execve] '%s' → GNU '%s' (persona %s%s) · %ld bytes\n",
+                               path, gname, pc.os_id,
+                               t > 0 ? " · binario de Debian, aproximacion" : "", n);
                         return buf;
                     }
-                    printf("[execve] GNU '%s' short read %ld/%ld · falling back\n", gname, n, gsz);
+                    printf("[execve] GNU '%s' short read %ld/%ld · falling back\n",
+                           gname, n, gsz);
                 }
             }
         }
@@ -577,6 +605,16 @@ static int execve_caller_is_debian(lucas_state_t *st) {
     return st && st->cow_session != 0 &&
            lucas_persona_session_get(st->cow_session, &pc) &&
            pc.profile == LUCAS_PERSONA_DEBIAN;
+}
+
+/* LA PERSONA DE LA SESION, NO UN SI/NO · devuelve 1 y llena *out si la sesion
+ * tiene contexto.  `execve_caller_is_debian` contesta una pregunta de dos
+ * valores sobre un hecho de tres, y por eso una sesion Fedora caia en el lado
+ * «no-Debian» —que es el de Alpine/busybox— sin que nada lo dijera. */
+static int execve_caller_persona(lucas_state_t *st, lucas_persona_t *out) {
+    extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
+    return st && st->cow_session != 0 &&
+           lucas_persona_session_get(st->cow_session, out);
 }
 
 /*

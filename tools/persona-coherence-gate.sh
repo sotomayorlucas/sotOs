@@ -1,17 +1,27 @@
 #!/usr/bin/env bash
-# sotOs · persona-coherence-gate (M0) — the Tier-2 honey SSH session must tell
-# ONE coherent Alpine story, with ZERO Ubuntu/Debian leak.
+# sotOs · persona-coherence-gate — la sesion honey tiene que contar UNA sola
+# historia, la de SU distro, sin una sola linea de otra.
 #
-# This is the freeze/baseline gate + the embryo of the anti-sandbox coherence
-# matrix.  It opens the honey shell, probes every persona-defining surface, and
-# asserts they all belong to the SAME story (Alpine 3.20.10 / kernel 6.6.30-0-lts
-# / musl / apk / busybox).  A human analyst needs only ONE contradiction; this
-# gate hunts for it.
+# EL PORTIN YA NO SABE QUE DISTRO ES.  Preguntaba «¿es Alpine?» con Alpine
+# escrito en cada asercion, asi que cubria exactamente una de las tres personas
+# del catalogo y, el dia que el box arrancara con otra, iba a reportar catorce
+# tells sobre un box perfectamente coherente.
+#
+# Ahora LEE el `ID=` que la sesion contesta y verifica la historia de ESA
+# distro contra una tabla de expectativas: que archivo de version tiene, con que
+# libc esta hecha, cual es su gestor de paquetes — y, sobre todo, cuales son los
+# de las OTRAS dos, que no pueden aparecer.  Un analista necesita una sola
+# contradiccion; esto la busca para las tres.
+#
+# Uso:  tools/persona-coherence-gate.sh [id-esperado]
+#       sin argumento verifica la coherencia de la distro que conteste el box;
+#       con `alpine`/`debian`/`fedora` ademas exige que sea esa.
 #
 # Exit codes: 0=PASS, 1=FAIL (a tell), 2=missing image, 3=BLOCKED (operator QEMU)
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
 
+WANT_ID="${1:-}"
 PORT=18022
 SLOG=/tmp/sotos-persona-serial.log
 ALOG=/tmp/sotos-persona-sessA.log
@@ -25,7 +35,7 @@ done
 rm -f "$SLOG" "$ALOG"
 
 echo "[persona] booting honeypot headless…"
-timeout 240 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
+timeout 420 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
     -kernel build/images/kernel-x86_64-pc99 \
     -initrd build/images/sotOs-root-image-x86_64-pc99 \
     -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 \
@@ -45,7 +55,7 @@ send(){ printf '%s\n' "$1"; sleep "${2:-2}"; }
 run_ssh() {
     local LOG="$1" FN="$2"
     "$FN" | \
-        timeout 150 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
+        timeout 300 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
         ssh -tt -p "$PORT" \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
         -o PreferredAuthentications=password -o PubkeyAuthentication=no \
@@ -59,9 +69,18 @@ session_a(){
     send 'uname -a' 1
     send 'uname -r' 1
     send 'cat /etc/os-release' 1
-    send 'cat /etc/alpine-release 2>&1' 1
+    # LOS ARCHIVOS DE VERSION DE LAS TRES FAMILIAS · el de la distro tiene que
+    # estar y los de las otras dos NO.  Se piden todos en la misma sesion
+    # porque un atacante hace exactamente eso: un `cat` de los tres.
+    send 'echo ALPREL_BEG; cat /etc/alpine-release 2>/dev/null; echo ALPREL_END' 1
+    send 'echo DEBREL_BEG; cat /etc/debian_version 2>/dev/null; echo DEBREL_END' 1
+    send 'echo RHREL_BEG; cat /etc/redhat-release 2>/dev/null; echo RHREL_END' 1
     send 'echo LSB:; cat /etc/lsb-release 2>&1' 1
-    send 'echo DEBVER:; cat /etc/debian_version 2>&1' 1
+    send 'echo OSID_BEG; . /etc/os-release 2>/dev/null; echo $ID; echo OSID_END' 1
+    send 'echo PKG_BEG; command -v apk apt dnf rpm dpkg 2>/dev/null; echo PKG_END' 1
+    send 'echo LIBC_BEG; ls /lib/ld-musl-x86_64.so.1 /lib64/ld-linux-x86-64.so.2 2>/dev/null; echo LIBC_END' 1
+    send 'echo LSVER_BEG; ls --version 2>&1 | head -1; echo LSVER_END' 1
+    send 'echo SHVAR_BEG; echo $SHELL; echo SHVAR_END' 1
     send 'cat /proc/version' 1
     send 'echo SHELLS:; cat /etc/shells 2>&1' 1
     send 'echo MUSL:; ls /lib/ld-musl-x86_64.so.1 2>&1' 1
@@ -98,42 +117,124 @@ clean(){ LC_ALL=C sed 's/\r//g; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ALOG"; }
 
 [ "$(clean | grep -ac 'PERSONA_PROBE_START')" -ge 1 ] || { echo "[persona] FAIL · probe did not run"; exit 1; }
 
-echo "=== PERSONA COHERENCE · honey session must tell ONE Alpine story ==="
+echo "=== PERSONA COHERENCE · la sesion tiene que contar UNA sola historia ==="
 tells=0
 tell(){ echo "TELL · $1"; tells=$((tells+1)); }
 ok(){ echo "OK   · $1"; }
 
-# 1 · uname is Alpine kernel
-clean | grep -qaE 'Linux .* 6\.6\.30-0-lts' && ok "uname → Alpine LTS kernel 6.6.30-0-lts" \
-    || tell "uname is NOT the Alpine 6.6.30-0-lts kernel string"
-clean | grep -qaiE '#1-Alpine SMP' && ok "uname version → #1-Alpine SMP" \
-    || tell "uname version string is not the Alpine build (#1-Alpine SMP)"
+# ── QUE DISTRO DICE SER ──────────────────────────────────────────────────────
+between(){ clean | sed -n "/^$1_BEG/,/^$1_END/p" | sed "1d;\$d" | grep -v "_BEG\|_END" | head -1; }
+allof(){ clean | sed -n "/^$1_BEG/,/^$1_END/p" | sed "1d;\$d" | grep -v "_BEG\|_END"; }
 
-# 2 · os-release says alpine, NOT ubuntu/debian
-if clean | sed -n '/cat \/etc\/os-release/,/alpine-release/p' | grep -qaiE '^ID=alpine|NAME="?Alpine'; then
-    ok "/etc/os-release → ID=alpine"
+ID="$(between OSID)"
+[ -n "$ID" ] || ID="$(clean | sed -n '/cat \/etc\/os-release/,/ALPREL_BEG/p' | sed -n 's/^ID=//p' | head -1)"
+if [ -z "$ID" ]; then
+    tell "la sesion no dice que distro es (no hay ID= en /etc/os-release)"
+    ID="(desconocida)"
 else
-    tell "/etc/os-release does NOT say Alpine (ID=alpine / NAME=Alpine)"
+    ok "la sesion se identifica como ID=$ID"
 fi
-if clean | sed -n '/cat \/etc\/os-release/,/alpine-release/p' | grep -qaiE 'ubuntu|debian'; then
-    tell "/etc/os-release LEAKS ubuntu/debian (incoherent with Alpine uname)"
-else
-    ok "/etc/os-release has no ubuntu/debian leak"
-fi
-
-# 3 · /etc/alpine-release present, no Ubuntu lsb / debian_version leak in honey
-clean | grep -qaE '^3\.(18|19|20|21)\.' && ok "/etc/alpine-release → 3.x present" \
-    || tell "/etc/alpine-release missing or wrong"
-if clean | sed -n '/^LSB:/,/^DEBVER:/p' | grep -qaiE 'DISTRIB_ID=Ubuntu|Ubuntu'; then
-    tell "/etc/lsb-release leaks Ubuntu in the honey session"
-else
-    ok "no Ubuntu /etc/lsb-release leak"
+if [ -n "$WANT_ID" ]; then
+    [ "$ID" = "$WANT_ID" ] && ok "la persona es la pedida ($WANT_ID)" \
+        || tell "se pidio la persona $WANT_ID y el box contesta $ID"
 fi
 
-# 4 · /proc/version coherent with Alpine kernel
-clean | sed -n '/cat \/proc\/version/,/SHELLS:/p' | grep -qaiE '6\.6\.30|Alpine' \
-    && ok "/proc/version coherent with the Alpine kernel" \
-    || tell "/proc/version does not match the Alpine kernel string"
+# LA MATRIZ · por cada distro: su archivo de version, su libc, su gestor, y
+# —lo que mas importa— los de las OTRAS, que no pueden estar.
+case "$ID" in
+  alpine) V_FILE=ALPREL; V_DESC="/etc/alpine-release"; V_RE='^3\.[0-9]+\.'
+          WANT_LIBC=musl;  WANT_PKG=apk;  BAD_PKG='^(apt|dpkg|dnf|rpm)$' ;;
+  debian|ubuntu)
+          V_FILE=DEBREL; V_DESC="/etc/debian_version"; V_RE='^[0-9]+'
+          WANT_LIBC=glibc; WANT_PKG=apt;  BAD_PKG='^(apk|dnf|rpm)$' ;;
+  fedora|rhel|centos|rocky|almalinux)
+          V_FILE=RHREL;  V_DESC="/etc/redhat-release"; V_RE='release [0-9]+'
+          WANT_LIBC=glibc; WANT_PKG=dnf;  BAD_PKG='^(apk|apt|dpkg)$' ;;
+  *)      V_FILE=""; V_DESC=""; V_RE=""; WANT_LIBC=""; WANT_PKG=""; BAD_PKG="" ;;
+esac
+
+if [ -n "$V_FILE" ]; then
+    if allof "$V_FILE" | grep -qaE "$V_RE"; then
+        ok "$V_DESC presente y con la forma de $ID"
+    else
+        tell "$V_DESC ausente o mal formado (es EL archivo de version de $ID)"
+    fi
+    # los de las otras familias tienen que estar AUSENTES
+    for other in ALPREL:/etc/alpine-release DEBREL:/etc/debian_version RHREL:/etc/redhat-release; do
+        of="${other%%:*}"; od="${other##*:}"
+        [ "$of" = "$V_FILE" ] && continue
+        if [ -n "$(allof "$of")" ]; then
+            tell "$od EXISTE en un box que dice ser $ID (fuga de otra familia)"
+        else
+            ok "$od ausente, como corresponde a $ID"
+        fi
+    done
+else
+    tell "no hay expectativas escritas para ID=$ID · agregalas a la matriz"
+fi
+
+# ── LIBC · la que dice la distro, y NO la otra ───────────────────────────────
+LIBC_LINES="$(allof LIBC)"
+HAS_MUSL=0; HAS_GLIBC=0
+echo "$LIBC_LINES" | grep -qa 'ld-musl-x86_64'        && HAS_MUSL=1
+echo "$LIBC_LINES" | grep -qa 'ld-linux-x86-64'       && HAS_GLIBC=1
+case "$WANT_LIBC" in
+  musl)  [ "$HAS_MUSL" = 1 ]  && ok "musl presente (la libc de $ID)" \
+             || tell "$ID dice ser musl y no hay ld-musl-x86_64.so.1" ;;
+  glibc) [ "$HAS_GLIBC" = 1 ] && ok "glibc presente (la libc de $ID)" \
+             || tell "$ID dice ser glibc y no hay ld-linux-x86-64.so.2" ;;
+esac
+if clean | sed -n '/^GLIBC:/,/^APKV:/p' | grep -qaiE 'libc\.so\.6|x86_64-linux-gnu/'; then
+    [ "$WANT_LIBC" = glibc ] && ok "el multiarch de glibc esta, coherente con $ID" \
+        || tell "/lib/x86_64-linux-gnu presente en un box $ID/$WANT_LIBC"
+else
+    [ "$WANT_LIBC" = musl ] && ok "sin /lib/x86_64-linux-gnu, coherente con musl" \
+        || echo "INFO · sin multiarch Debian (Fedora usa /lib64 · no es un tell)"
+fi
+
+# ── EL GESTOR DE PAQUETES · el suyo, y NINGUNO de los otros ──────────────────
+PKGS="$(allof PKG)"
+if [ -n "$WANT_PKG" ]; then
+    if echo "$PKGS" | grep -qa "/$WANT_PKG\$"; then
+        ok "$WANT_PKG presente (el gestor de $ID)"
+    else
+        tell "$ID no tiene $WANT_PKG en el PATH · es POR DONDE un atacante trae lo que le falta"
+    fi
+    leak="$(echo "$PKGS" | sed 's#.*/##' | grep -aE "$BAD_PKG" | tr '\n' ' ')"
+    [ -z "$leak" ] && ok "sin gestores de otras familias" \
+        || tell "un box $ID expone gestores de otra familia: $leak"
+fi
+
+# ── EL USERLAND · busybox en una distro glibc es el tell mas profundo ────────
+LSVER="$(between LSVER)"
+if [ -n "$LSVER" ]; then
+    # EL DISCRIMINADOR REAL · `ls --version` en GNU imprime «ls (GNU coreutils)
+    # 9.x»; el applet de busybox NO conoce esa opcion y contesta «unrecognized
+    # option».  El error ES la firma, y es lo que un atacante mira primero.
+    if echo "$LSVER" | grep -qaiE 'busybox|unrecognized option|invalid option'; then
+        [ "$WANT_LIBC" = musl ] && ok "\`ls --version\` → applet de BusyBox, coherente con $ID" \
+            || tell "\`ls --version\` es un applet de BusyBox en un box $ID (que no trae busybox)"
+    elif echo "$LSVER" | grep -qai 'coreutils'; then
+        [ "$WANT_LIBC" = glibc ] && ok "\`ls --version\` → GNU coreutils, coherente con $ID" \
+            || tell "\`ls --version\` dice GNU coreutils en un box musl/$ID"
+    else
+        echo "INFO · \`ls --version\` no contesto nada reconocible: $LSVER"
+    fi
+fi
+
+# ── EL PROMPT Y $SHELL · lo que se ve en CADA linea ──────────────────────────
+SHV="$(between SHVAR)"
+if [ -n "$SHV" ]; then
+    case "$WANT_LIBC" in
+      musl)  [ "$SHV" = "/bin/ash" ] && ok "\$SHELL=$SHV, coherente con $ID" \
+                 || tell "\$SHELL=$SHV en un box $ID (musl/busybox espera /bin/ash)" ;;
+      glibc) [ "$SHV" = "/bin/bash" ] && ok "\$SHELL=$SHV, coherente con $ID" \
+                 || tell "\$SHELL=$SHV en un box $ID (glibc espera /bin/bash)" ;;
+    esac
+fi
+if clean | grep -qaE 'bash-[0-9]+\.[0-9]+[#$]'; then
+    tell "el prompt es el default de bash (\`bash-5.x#\`) · ninguna distro deja ese prompt"
+fi
 
 # 4b · EL KERNEL CUENTA LA MISMA HISTORIA POR LAS SEIS PUERTAS
 #
@@ -148,7 +249,6 @@ clean | sed -n '/cat \/proc\/version/,/SHELLS:/p' | grep -qaiE '6\.6\.30|Alpine'
 # `cat /proc/version; dmesg | head -1` las delataba en dos comandos.  Un portin
 # que solo mira si aparece el numero de version no mide coherencia: mide que
 # alguien escribio el numero.
-between(){ clean | sed -n "/^$1_BEG/,/^$1_END/p" | sed "1d;\$d" | grep -v "_BEG\|_END" | head -1; }
 PV="$(between PV)"; DM="$(between DM)"; KR="$(between KR)"; KV="$(between KV)"
 SR="$(between SR)"; SV="$(between SV)"
 
@@ -164,14 +264,26 @@ else
     echo "       dmesg      [0]: $DM"
 fi
 
-case "$PV" in
-    *"$KR"*) ok "uname -r is a substring of /proc/version" ;;
-    *) tell "uname -r ($KR) does NOT appear in /proc/version" ;;
-esac
-case "$PV" in
-    *"$KV"*) ok "uname -v is a substring of /proc/version" ;;
-    *) tell "uname -v ($KV) does NOT appear in /proc/version" ;;
-esac
+# LAS SUBCADENAS SOLO SE PUEDEN COMPARAR SI HAY ALGO QUE COMPARAR.  Sin esta
+# guarda, con `$PV` y `$KR` vacios el `case "" in *""*)` ACIERTA y la asercion
+# pasaba al vacio — que es peor que fallar, porque dice OK sobre una sesion que
+# no contesto nada.
+if [ -n "$PV" ] && [ -n "$KR" ]; then
+    case "$PV" in
+        *"$KR"*) ok "uname -r es subcadena de /proc/version" ;;
+        *) tell "uname -r ($KR) NO aparece en /proc/version" ;;
+    esac
+else
+    tell "no se pudo comparar uname -r con /proc/version (uno de los dos vino vacio)"
+fi
+if [ -n "$PV" ] && [ -n "$KV" ]; then
+    case "$PV" in
+        *"$KV"*) ok "uname -v es subcadena de /proc/version" ;;
+        *) tell "uname -v ($KV) NO aparece en /proc/version" ;;
+    esac
+else
+    tell "no se pudo comparar uname -v con /proc/version (uno de los dos vino vacio)"
+fi
 SH="$(between SH)"; HN="$(between HN)"
 if [ -n "$SR" ]; then
     [ "$SR" = "$KR" ] && ok "/proc/sys/kernel/osrelease == uname -r" \
@@ -199,25 +311,20 @@ else
     ok "/sys/kernel/ does not invent osrelease/ostype/hostname"
 fi
 
-# 5 · libc = musl, not glibc multiarch dir
-clean | sed -n '/^MUSL:/,/^GLIBC:/p' | grep -qaE 'ld-musl-x86_64' \
-    && ok "musl ld-musl present (Alpine libc)" \
-    || tell "musl ld-musl-x86_64.so.1 not present"
-if clean | sed -n '/^GLIBC:/,/^APKV:/p' | grep -qaiE 'libc\.so\.6|x86_64-linux-gnu/'; then
-    tell "glibc multiarch dir /lib/x86_64-linux-gnu present (Ubuntu/Debian tell)"
-else
-    ok "no glibc /lib/x86_64-linux-gnu (coherent with musl)"
+# (la libc y el gestor de paquetes los verifica la MATRIZ de mas arriba, contra
+#  la distro que el box dice ser · estos bloques tenian «Alpine» escrito adentro
+#  y por eso solo servian para una de las tres personas del catalogo)
+
+# 7 · el hostname sale de la persona · lo unico que se puede exigir sin saber
+# cual es, es que `hostname` y `uname -n` digan lo MISMO (ya se compara arriba
+# contra /proc/sys/kernel/hostname) y que no sea un nombre de laboratorio.
+if [ -n "$HN" ]; then
+    case "$HN" in
+      localhost|localhost.localdomain|ubuntu|debian|fedora|alpine|box|test|sandbox|vm|vagrant)
+        tell "el hostname es «$HN» · ningun prod se llama asi" ;;
+      *) ok "hostname «$HN» · no es un nombre de laboratorio" ;;
+    esac
 fi
-
-# 6 · apk present; apt/dpkg not the advertised manager
-clean | sed -n '/^APKV:/,/^APT:/p' | grep -qaiE 'apk-tools|^[0-9]' \
-    && ok "apk present + reports a version" \
-    || tell "apk not present / not working in the honey persona"
-
-# 7 · hostname coherent with canary persona
-clean | sed -n '/^HOST:/,/^PASSWD:/p' | grep -qaE 'prod-db-01|alpine' \
-    && ok "hostname coherent with the canary persona" \
-    || echo "INFO · hostname not the expected canary value (check $ALOG)"
 
 # 8 · EL SELF-TEST DE PERSONA DEL ARRANQUE · esta en el log de la consola, no en
 # la sesion, y mide lo que una sesion NO puede: que las tres distros del catalogo
@@ -247,7 +354,7 @@ fi
 echo
 echo "=== persona-coherence: $tells tell(s) ==="
 if [ "$tells" -eq 0 ]; then
-    echo "=== persona-coherence-gate: PASS (one coherent Alpine story · no Ubuntu leak) ==="
+    echo "=== persona-coherence-gate: PASS · una historia coherente de $ID, sin fuga de otra familia ==="
     echo "(serial: $SLOG · sess: $ALOG)"; exit 0
 else
     echo "=== persona-coherence-gate: FAIL ($tells coherence tell(s) — see above) ==="

@@ -30,6 +30,8 @@
 #define LUCAS_PERSONA_KCC_MAX    96   /* con que · la linea de gcc + GNU ld   */
 #define LUCAS_PERSONA_BANNER_MAX 256  /* el banner compuesto · /proc/version  */
 #define LUCAS_PERSONA_TOOL_MAX    8   /* "musl"/"glibc" · "apk"/"apt"/"dnf"   */
+#define LUCAS_PERSONA_SHELL_MAX  16   /* $SHELL · "/bin/ash" · "/bin/bash"    */
+#define LUCAS_PERSONA_PS1_MAX    32   /* el prompt · lo que el atacante VE    */
 
 /* ── LA HISTORIA DE UNA DISTRO, EN UN SOLO REGISTRO ───────────────────────
  *
@@ -81,6 +83,17 @@ typedef struct {
      * un atacante trae lo que le falta. */
     char    libc[LUCAS_PERSONA_TOOL_MAX];  /* "musl" · "glibc"        */
     char    pkg[LUCAS_PERSONA_TOOL_MAX];   /* "apk" · "apt" · "dnf"   */
+
+    /* EL PROMPT ES LO QUE EL ATACANTE VE EN CADA LINEA · y las tres distros
+     * traen uno distinto de fabrica: Alpine `\h:\w\$ ` (su /etc/profile),
+     * Debian `\u@\h:\w\$ ` (el ~/.bashrc de skel), Fedora `[\u@\h \W]\$ `
+     * (su /etc/bashrc).  Servir el de Alpine en una Fedora se nota antes que
+     * cualquier archivo, porque esta en pantalla todo el tiempo.
+     *
+     * Sin esto bash usa su propio default `\s-\v\$ ` → `bash-5.2#`, que no
+     * es el de NINGUNA distro: un box que ningun administrador configuro. */
+    char    shell[LUCAS_PERSONA_SHELL_MAX];
+    char    ps1[LUCAS_PERSONA_PS1_MAX];
 } lucas_persona_t;
 
 /* Cuantas distros conoce lucAs, y como recorrerlas.  Quien quiera LISTARLAS

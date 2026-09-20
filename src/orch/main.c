@@ -3127,7 +3127,6 @@ void orch_ssh_shell_run(uint16_t conn_id)
     int n_personas = lucas_persona_count();
     uint8_t persona_profile = (pin >= 0) ? (uint8_t)pin
         : (uint8_t)(n_personas > 0 ? (int)(g_persona_rr++ % (unsigned)n_personas) : 0);
-    int want_debian = (persona_profile == LUCAS_PERSONA_DEBIAN);
     lucas_persona_t sess_persona;
     lucas_persona_for_profile(persona_profile, &sess_persona);
 
@@ -3140,18 +3139,38 @@ void orch_ssh_shell_run(uint16_t conn_id)
      *    for this persona — the Debian glibc norm; Debian ships bash as /bin/sh's
      *    sibling and root's login shell).
      * Falls back to busybox sh if the persona's bash is absent. */
+    /* LA LIBC DECIDE EL SHELL, NO UN `es_debian` ─────────────────────────
+     *
+     * Esto era `want_debian ? bash : busybox`, y con dos distros alcanzaba.
+     * Con la tercera, un booleano haciendo de campo de tres valores contesta
+     * mal: una sesion FEDORA caia en el `else` y recibia busybox ash.  Fedora
+     * no trae busybox — `ls --version` diciendo «BusyBox v1.36» en una
+     * Fedora 42 es el final de la partida, y lo ve cualquiera sin buscarlo.
+     *
+     * La pregunta de verdad es con que libc esta hecha la distro: musl → el
+     * busybox de Alpine, glibc → bash.  Es un campo de la persona, asi que una
+     * fila nueva contesta sola. */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
-    int use_bash = want_debian
-        ? (spawn_load_elf("debian-bash", &elf, &sz, &src) == 0)
-        : 0;   /* Alpine → stock busybox ash (sh), never bash */
+    int persona_glibc = (strcmp(sess_persona.libc, "glibc") == 0);
+    int use_bash = persona_glibc &&
+                   (spawn_load_elf("debian-bash", &elf, &sz, &src) == 0);
+    if (persona_glibc && !use_bash) {
+        /* NO se cae a busybox en silencio · una persona glibc servida con el
+         * shell de Alpine es la incoherencia que este arco vino a sacar, y
+         * degradar sin decirlo la convierte en invisible. */
+        printf("[orch] ssh-shell: persona=%s es glibc y NO hay bash en el "
+               "binstore · se sirve busybox y la sesion es INCOHERENTE\n",
+               sess_persona.os_id);
+    }
     if (!use_bash &&
         spawn_load_elf("busybox-static.bin", &elf, &sz, &src) != 0 &&
         spawn_load_elf("busybox", &elf, &sz, &src) != 0) {
         printf("[orch] ssh-shell: no shell binary for persona %u found\n", persona_profile);
         return;
     }
-    printf("[orch] ssh-shell: persona=%s (%s · %s)\n",
-           sess_persona.name, want_debian ? "debian/glibc" : "alpine/musl", src);
+    printf("[orch] ssh-shell: persona=%s (%s/%s · %s · %s)\n",
+           sess_persona.name, sess_persona.os_id, sess_persona.libc,
+           use_bash ? "bash" : "busybox-ash", src);
     const char *bash_argv[] = { "bash", "-i", NULL };
     const char *bb_argv[]   = { "busybox", "sh", "-i", NULL };
     /* exec-mode (`ssh host 'cmd'`): run the command non-interactively and let it exit
@@ -3165,22 +3184,38 @@ void orch_ssh_shell_run(uint16_t conn_id)
     /* Interactive env so bash finds commands (PATH), $HOME/$USER, and a real TERM
      * (readline + colors).  Applied to the next spawn only. */
     extern void sotbox_spawn_set_envp_next(const char *const envp[]);
-    static const char *const SSH_BASH_ENVP[] = {
-        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        "HOME=/root", "USER=root", "LOGNAME=root", "SHELL=/bin/bash",
-        "TERM=xterm-256color", NULL };
     /* Alpine · stock busybox-ash login env (SHELL=/bin/ash so `echo $SHELL` is
      * coherent with the persona; explicit PATH so the ash resolves the applets;
      * PS1 = Alpine's /etc/profile default `\h:\w\$ ` → `prod-db-01:~#`, not busybox's
      * bare `/ $` default — that prompt is itself a non-Alpine tell). */
-    static const char *const SSH_ASH_ENVP[] = {
-        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        "HOME=/root", "USER=root", "LOGNAME=root", "SHELL=/bin/ash",
-        "PS1=\\h:\\w\\$ ",
-        "TERM=xterm-256color", NULL };
-    vfs_set_profile(want_debian ? LUCAS_PROFILE_DEBIAN : LUCAS_PROFILE_ALPINE);
+    /* $SHELL Y EL PROMPT SALEN DE LA PERSONA · eran dos tablas fijas, una
+     * «bash» y otra «ash», y la de bash no llevaba PS1: bash caia en su propio
+     * default `\s-\v\$ ` → `bash-5.2#`, que no es el prompt de NINGUNA
+     * distro.  Un box que ningun administrador configuro es un tell en cada
+     * linea de la sesion, y era el unico que se veia sin escribir un comando. */
+    static char envp_shell[8 + LUCAS_PERSONA_SHELL_MAX];
+    static char envp_ps1[5 + LUCAS_PERSONA_PS1_MAX];
+    snprintf(envp_shell, sizeof envp_shell, "SHELL=%s",
+             sess_persona.shell[0] ? sess_persona.shell
+                                   : (use_bash ? "/bin/bash" : "/bin/ash"));
+    snprintf(envp_ps1, sizeof envp_ps1, "PS1=%s",
+             sess_persona.ps1[0] ? sess_persona.ps1 : "\\h:\\w\\$ ");
+    static const char *ssh_envp[8];
+    ssh_envp[0] = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+    ssh_envp[1] = "HOME=/root";
+    ssh_envp[2] = "USER=root";
+    ssh_envp[3] = "LOGNAME=root";
+    ssh_envp[4] = envp_shell;
+    ssh_envp[5] = envp_ps1;
+    ssh_envp[6] = "TERM=xterm-256color";
+    ssh_envp[7] = NULL;
+
+    /* EL PERFIL GLOBAL DEL VFS ES EL DE LA PERSONA · estaba
+     * `want_debian ? DEBIAN : ALPINE`, asi que una sesion Fedora dejaba el
+     * perfil global en ALPINE. */
+    vfs_set_profile((lucas_profile_t)persona_profile);
     vfs_set_tier(2);
-    sotbox_spawn_set_envp_next(use_bash ? SSH_BASH_ENVP : SSH_ASH_ENVP);
+    sotbox_spawn_set_envp_next(ssh_envp);
     if (sotbox_spawn_into(&g_ssh_shell_st, elf, sz, argv, 2, 0, false) != 0) {
         printf("[orch] ssh-shell: spawn failed\n");
         return;
