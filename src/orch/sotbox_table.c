@@ -754,10 +754,27 @@ bool sotbox_has_children(int caller_slot) {
     for (int i = 0; i < MAX_ZOMBIES; ++i) {
         if (g_zombies[i].waiting) return true;
     }
-    /* Check for living children (any slot != caller_slot that is occupied). */
+    /* UN HIJO ES UN HIJO, NO «CUALQUIER OTRA RANURA OCUPADA».
+     *
+     * Esto decia: si hay ALGUNA ranura ocupada que no sea la mia, tengo hijos.
+     * Una relacion padre→hijo contestada con un hecho aproximado — y el hecho
+     * aproximado coincide con el real exactamente cuando hay dos procesos.
+     *
+     * Con tres deja de coincidir, y el modo de fallar es el peor: un proceso
+     * SIN hijos llama `wait4(-1)`, esto contesta que si tiene, y en vez de
+     * devolver -ECHILD —lo que hace Linux— el proceso se DUERME PARA SIEMPRE.
+     * La sesion SSH entera queda colgada sin un solo error en el log.
+     *
+     * Medido: `tar -tf /tmp/t.tar` en Alpine.  tar lee el archivo hasta EOF
+     * correctamente, y al terminar el proceso llama `wait4(-1)`; ahi moria la
+     * sesion.  Tres cuartos de hora de bateria de cobertura se estaban
+     * midiendo contra sesiones que se colgaban por esto.
+     *
+     * `st->parent_slot` es el vinculo de verdad y ya estaba ahi. */
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         if (i == caller_slot) continue;
-        if (g_slots[i] != NULL) return true;
+        if (g_slots[i] != NULL && g_slots[i]->parent_slot == caller_slot)
+            return true;
     }
     return false;
 }
