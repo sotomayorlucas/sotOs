@@ -1472,6 +1472,36 @@ static void orch_handle_dave_real(void)
              "UN .exe CONOCIDO · whoami.exe de Windows 11, sin tocar");
 }
 
+/* ── HITO 8 · UN ENSAMBLADO .NET DE VERDAD ────────────────────────────────
+ *
+ * `InstallUtil.exe` del .NET Framework 4.0.30319, entero, del Windows de este
+ * disco.  Es el binario que medio arsenal ofensivo usa para cargar codigo
+ * gestionado desde la linea de comandos, asi que caracterizarlo bien no es un
+ * ejercicio de formato: es lo primero que hay que saber de una muestra.
+ *
+ * NO VA A CORRER, Y ESO ESTA DICHO DE ANTEMANO.  Su punto de entrada no es
+ * codigo: es un TOKEN de la tabla MethodDef, y quien lo resuelve es un CoreCLR
+ * que todavia no existe.  Nativamente el .text tiene seis bytes —un salto a
+ * `mscoree!_CorExeMain`— y ahi se acaba.
+ *
+ * Lo que la corrida demuestra es lo otro: que daVE lo abre, lo mapea, lee su
+ * COR20, saca la version del runtime de donde REALMENTE esta (una cadena en
+ * los metadatos, no los `runtime_major/minor`, que dicen 2.5 en todo .NET
+ * desde 2005), nombra sus cinco flujos, y recien entonces dice que le falta.
+ * Eso es una hoja de ruta; «no soportado» no lo es. */
+static void orch_handle_dave_dotnet(void)
+{
+    const void *pe = NULL; unsigned long sz = 0; const char *src = "?";
+    if (spawn_load_elf("dotnet64.exe", &pe, &sz, &src) != 0) {
+        printf("[dave] aviso · 'dotnet64.exe' no esta en el binstore\n");
+        return;
+    }
+    printf("[dave] === UN ENSAMBLADO .NET REAL · InstallUtil.exe · %lu bytes "
+           "via %s ===\n", sz, src);
+    dave_run("dotnet64.exe", pe, sz, 0,
+             "HITO 8 · .NET · InstallUtil.exe del Framework 4.0.30319");
+}
+
 /* ── OCI · UNA IMAGEN DE CONTENEDOR, CORRIDA EN UNA sotBox ────────────────
  *
  * LA METODOLOGIA, Y POR QUE NO ES «PORTAR DOCKER»
@@ -1593,6 +1623,9 @@ static void orch_handle_dave(void)
 
     /* Un .exe CONOCIDO Y REAL · ver el comentario de la funcion. */
     orch_handle_dave_real();
+
+    /* HITO 8 · un ensamblado .NET · ver el comentario de la funcion. */
+    orch_handle_dave_dotnet();
 
     /* ── maCH · HITO 9 · un Mach-O se RECONOCE, no se carga ───────────────
      *

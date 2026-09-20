@@ -1141,6 +1141,17 @@ test-dave-macho:
     cc -O1 -Wall -o /tmp/dave_macho_unit src/test/dave_macho_unit/dave_macho_unit.c dave/mach/macho.c
     /tmp/dave_macho_unit
 
+# .NET · HITO 8 · el lector de ensamblados (COR20 + metadatos).
+#
+# Los artefactos son REALES y son DOS: las dos copias de `InstallUtil.exe` del
+# .NET Framework de este disco, enteras — la de 64 bits (PE32+) y la de 32
+# (PE32).  El directorio COM vive en un desplazamiento distinto en cada ancho,
+# asi que un solo artefacto no probaria nada sobre el otro: leeria otra cosa y
+# la informaria con toda confianza.
+test-dave-clr:
+    cc -O1 -Wall -o /tmp/dave_clr_unit src/test/dave_clr_unit/dave_clr_unit.c dave/pe/clr.c dave/pe/pe.c
+    /tmp/dave_clr_unit
+
 test-dave-om:
     cc -O1 -Wall -o /tmp/dave_om_unit src/test/dave_om_unit/dave_om_unit.c dave/nt/om.c dave/nt/object.c dave/nt/sync.c dave/nt/except.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/fs/store.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_om_unit
@@ -1169,7 +1180,7 @@ test-dave-info:
     cc -O1 -Wall -o /tmp/dave_info_unit src/test/dave_info_unit/dave_info_unit.c dave/nt/info.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/except.c dave/nt/object.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
     /tmp/dave_info_unit
 
-test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-section test-dave-reg test-dave-thread test-dave-except test-dave-win test-dave-om test-dave-macho test-dave-hito1a
+test-dave: test-dave-pe test-dave-map test-dave-mapper test-dave-handle test-dave-nt test-dave-policy test-dave-prov test-dave-io test-dave-frame test-dave-sync test-dave-vmem test-dave-fs test-dave-module test-dave-info test-dave-section test-dave-reg test-dave-thread test-dave-except test-dave-win test-dave-om test-dave-clr test-dave-macho test-dave-hito1a
 
 # Tabla de registros fasync · logica pura, sin QEMU, en un segundo.
 #

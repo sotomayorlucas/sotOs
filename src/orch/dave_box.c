@@ -26,6 +26,7 @@
  */
 #include "../lucas/state.h"
 #include "../../dave/pe/pe.h"
+#include "../../dave/pe/clr.h"
 #include "../../dave/vm/mapper_sel4.h"
 #include "../../dave/nt/frame.h"
 #include "../../dave/nt/io.h"
@@ -687,6 +688,12 @@ static int dave_vm_decommit(void *user, uint64_t base, uint64_t n_pages)
     return 0;
 }
 
+/* El lector de CLR no sabe de PE: pide un traductor de RVA a desplazamiento y
+ * un `user` opaco.  Esa indireccion es lo que deja probarlo en el host contra
+ * un artefacto real sin arrastrar media caja. */
+static size_t box_clr_rva_to_off(void *user, uint32_t rva, uint32_t need)
+{ return dave_pe_rva_to_off((const dave_pe_image_t *)user, rva, need); }
+
 /* ── carga ────────────────────────────────────────────────────────────────*/
 int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
 {
@@ -701,6 +708,73 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
            (unsigned long long)img.image_base, img.entry_rva,
            img.size_of_image, img.n_sections);
 
+    /* HITO 8 · SI ES .NET, DECIRLO ENTERO ANTES DE INTENTAR CORRERLO.
+     *
+     * `is_dotnet` solo dice que hay un directorio COM.  Lo que decide si daVE
+     * puede hacer algo con el binario esta DENTRO: un ensamblado de IL puro
+     * necesita un CoreCLR que no existe todavia, pero uno MIXTO tiene codigo
+     * nativo que si se puede cargar, y uno con NATIVE_ENTRYPOINT arranca por
+     * codigo nativo directamente.  Los tres entran por el mismo `if` y
+     * terminan en tres sitios distintos: informarlos como «es .NET» a secas
+     * es la mitad del dato. */
+    if (img.is_dotnet) {
+        dave_clr_t clr;
+        if (dave_clr_parse((const uint8_t *)pe_bytes, pe_size, img.clr_rva,
+                           box_clr_rva_to_off, &img, &clr) == 0) {
+            printf("[dave] .NET · COR20 cb=%u formato v%u.%u · runtime %s · "
+                   "flags=0x%x%s%s%s\n",
+                   clr.cb, clr.runtime_major, clr.runtime_minor,
+                   clr.meta_ok ? clr.version : "(metadatos ilegibles)",
+                   clr.flags,
+                   (clr.flags & DAVE_COMIMAGE_ILONLY) ? " ILONLY" : " MIXTO",
+                   (clr.flags & DAVE_COMIMAGE_32BITREQUIRED) ? " 32BITREQUIRED" : "",
+                   (clr.flags & DAVE_COMIMAGE_STRONGNAMESIGNED) ? " FIRMADO" : "");
+            if (clr.flags & DAVE_COMIMAGE_NATIVE_ENTRYPOINT)
+                printf("[dave] .NET · entrada NATIVA en RVA 0x%x · este arranca "
+                       "sin CLR\n", clr.entry_token);
+            else
+                printf("[dave] .NET · entrada por token 0x%08x (%s)\n",
+                       clr.entry_token, dave_clr_token_table(clr.entry_token));
+            if (clr.meta_ok) {
+                printf("[dave] .NET · %u flujos:", clr.n_streams);
+                for (uint32_t i = 0; i < clr.n_streams; ++i)
+                    printf(" %s(%u)", clr.stream[i].name, clr.stream[i].size);
+                printf("\n");
+            }
+            /* EL TRAMPOLIN NATIVO SOLO EXISTE EN 32 BITS · lo encontro un
+             * artefacto de verdad, no una lectura de la especificacion.
+             *
+             * Las DOS copias de `InstallUtil.exe` de este disco son el mismo
+             * programa compilado para los dos anchos, y NO tienen el mismo
+             * punto de entrada nativo: la de 32 bits lleva el clasico
+             * `jmp [mscoree!_CorExeMain]` en RVA 0x727a, y la de 64 tiene
+             * `AddressOfEntryPoint` en CERO.  El cargador de Windows de x64
+             * conoce el directorio COM y entrega al CLR sin pasar por codigo
+             * nativo, asi que el trampolin sobra y el enlazador no lo emite.
+             *
+             * Decirlo importa porque RVA 0 no es «ningun punto de entrada»:
+             * es la cabecera MZ.  Un cargador que no mira este campo salta
+             * ahi y falla con `ifetch` sobre los bytes `4d 5a`, que es un
+             * sintoma que no se parece en nada a su causa. */
+            if (!(clr.flags & DAVE_COMIMAGE_NATIVE_ENTRYPOINT)) {
+                if (img.entry_rva == 0)
+                    printf("[dave] .NET · sin trampolin nativo · "
+                           "AddressOfEntryPoint=0 · en x64 el cargador entrega "
+                           "al CLR por el directorio COM y el enlazador no "
+                           "emite el `jmp [mscoree!_CorExeMain]`\n");
+                else
+                    printf("[dave] .NET · trampolin nativo en RVA 0x%x · "
+                           "un `jmp [mscoree!_CorExeMain]` · daVE lo ejecuta, "
+                           "pero no es la muestra\n", img.entry_rva);
+            }
+            printf("[dave] .NET · %s\n", dave_clr_verdict(&clr));
+        } else {
+            printf("[dave] .NET · hay directorio COM en RVA 0x%x pero el "
+                   "COR20 no se deja leer · se sigue como PE nativo\n",
+                   img.clr_rva);
+        }
+    }
+
     /* HITO 7 · UN PE32 TIENE QUE CABER POR DEBAJO DE 4 GiB.
      *
      * En modo compatibilidad los registros son de 32 bits: una imagen mapeada
@@ -708,6 +782,27 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * imagen ENTERA y no solo su base — una base valida con un SizeOfImage
      * que se pasa del tope deja la ultima seccion fuera del alcance, y el
      * sintoma seria un fault en la ultima funcion del binario. */
+    /* RVA 0 NO ES «NINGUN PUNTO DE ENTRADA» · ES LA CABECERA MZ.
+     *
+     * Un .exe con `AddressOfEntryPoint` en cero no se puede arrancar, y el
+     * modo de fallar sin esta comprobacion es de los peores que hay: la caja
+     * arranca, el procesador busca instrucciones en `4d 5a 90 00` y el fault
+     * llega como un `ifetch` en la base de la imagen.  El sintoma apunta al
+     * mapeo, que esta perfecto; la causa esta en un campo de la cabecera que
+     * nadie leyo.
+     *
+     * Pasa DE VERDAD y no es raro: todo ensamblado .NET de 64 bits lo tiene
+     * en cero (ver el informe de arriba).  Tambien lo tienen los DLL sin
+     * `DllMain`.  Se rechaza con el motivo, que es lo unico que hace falta
+     * para saber que sigue. */
+    if (img.entry_rva == 0) {
+        printf("[dave] sin punto de entrada · AddressOfEntryPoint=0 · RVA 0 es "
+               "la cabecera MZ, no codigo%s\n",
+               img.is_dotnet ? " · este ensamblado se arranca por su token de "
+                               "IL, que pide el CLR" : "");
+        return -1;
+    }
+
     if (img.is_pe32) {
         uint64_t top = img.image_base + (uint64_t)img.size_of_image;
         if (top > 0x100000000ull) {

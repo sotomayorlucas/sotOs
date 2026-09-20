@@ -1879,3 +1879,99 @@ junto, y va temprano.**
 | un `ntdll32` con tabla de exportaciones | pendiente |
 | la tabla de thunks **por parámetro** | pendiente (hoy: ceros, salvo los dos pseudo-handles) |
 | `Wow64Transition` (cambio de modo en mitad de una llamada) | pendiente |
+
+---
+
+## Vigesimotercera tanda · **HITO 8** · el lector de ensamblados .NET
+
+```
+[dave] PE32+ · base=0x140000000 entry=0x0 SizeOfImage=0xa000 secciones=2
+[dave] .NET · COR20 cb=72 formato v2.5 · runtime v4.0.30319 · flags=0x9 ILONLY FIRMADO
+[dave] .NET · entrada por token 0x06000004 (MethodDef)
+[dave] .NET · 5 flujos: #~(2396) #Strings(3360) #US(228) #GUID(16) #Blob(12948)
+[dave] .NET · sin trampolin nativo · AddressOfEntryPoint=0 · en x64 el cargador
+       entrega al CLR por el directorio COM y el enlazador no emite el
+       `jmp [mscoree!_CorExeMain]`
+[dave] .NET · IL puro · lo que falta es CoreCLR entero (JIT, GC y la superficie
+       de Win32 que el framework usa); el punto de entrada de verdad es el
+       token, no la cabecera del PE
+[dave] sin punto de entrada · AddressOfEntryPoint=0 · RVA 0 es la cabecera MZ,
+       no codigo · este ensamblado se arranca por su token de IL, que pide el CLR
+```
+
+El Hito 8 estaba a medias: `pe.c` ponía `is_dotnet` y ahí se acababa. «Es .NET»
+no es un dato accionable — no dice qué runtime, ni si el punto de entrada es IL
+o nativo, ni si hay código nativo adentro. Se hizo lo mismo que con maCH: el
+rechazo tiene que ser **telemetría**, no un error genérico.
+
+El artefacto es `InstallUtil.exe` del .NET Framework 4.0.30319 de este disco,
+entero. Dos copias, a propósito: la de `Framework64` (PE32+) y la de
+`Framework` (PE32).
+
+### La versión del runtime no está donde parece
+
+El `IMAGE_COR20_HEADER` tiene `MajorRuntimeVersion` y `MinorRuntimeVersion`, y
+valen **2.5 en todo .NET desde 2005**. No son la versión del runtime: son la
+del **formato de metadatos**. La versión de verdad es una cadena dentro del
+encabezado de metadatos, después de la firma `BSJB`.
+
+Leer el campo que se llama como lo que uno busca reporta cualquier ensamblado
+moderno como «v2.5». No falla: da un informe equivocado, que es peor. Es la
+misma familia que ya apareció seis veces en este proyecto — **un dato guardado
+donde no vive**.
+
+Y hay una trampa de alineación en el mismo sitio: la cadena de versión va
+seguida de dos bytes de banderas y el número de flujos, pero su largo declarado
+está **alineado a cuatro**. Saltar `strlen(version)+1` en vez del largo
+declarado deja el puntero corrido y los cinco flujos salen basura.
+
+### Los dos anchos, y por qué hacen falta los dos artefactos
+
+El directorio COM es el índice 14, y los directorios empiezan en `opt+96` en
+PE32 y `opt+112` en PE32+. Con un solo artefacto de 64 bits, un `pe.c` con el
+desplazamiento equivocado para PE32 no fallaría: leería **otra cosa** y la
+informaría con toda confianza. Por eso el oráculo lleva las dos copias del
+mismo programa.
+
+Lo que sí difiere entre ellas es una bandera: el de 32 bits declara
+`COMIMAGE_FLAGS_32BITREQUIRED`, que es lo que hace que Windows lo corra bajo
+WoW64 en vez de nativo. El de 64 no la tiene.
+
+### El defecto que encontró el artefacto real
+
+`AddressOfEntryPoint` vale **cero** en el ensamblado de 64 bits.
+
+No es un archivo roto: es lo normal. El cargador de Windows de x64 conoce el
+directorio COM y entrega al CLR sin pasar por código nativo, así que el
+`jmp [mscoree!_CorExeMain]` sobra y el enlazador no lo emite. La copia de 32
+bits **sí** lo tiene, en RVA `0x727a`, porque el camino viejo del cargador de
+32 bits sí pasaba por ahí.
+
+daVE arrancaba la caja igual. El procesador buscaba instrucciones en
+`4d 5a 90 00` y el fault llegaba como:
+
+```
+[lucas] FAULT VMFault (slot=0) · faultIP=0x140000000 addr=0x140000000 ifetch=1
+[doom-dbg] rip-bytes: 4d 5a 90 00 03 00 00 00 04 00 00 00 ff ff 00 00
+```
+
+Un `ifetch` en la base de la imagen apunta al mapeo, que estaba perfecto. La
+causa estaba en un campo de la cabecera que nadie leía. **RVA 0 no es «ningún
+punto de entrada»: es la cabecera MZ.** Ahora se rechaza antes de mapear, con
+el motivo, y el mismo rechazo cubre los DLL sin `DllMain`.
+
+Esto no salió de leer la especificación. Salió de correr el binario.
+
+### Estado del Hito 8
+
+| pieza | estado |
+|---|---|
+| detectar el directorio COM en los dos anchos | ✅ |
+| `IMAGE_COR20_HEADER` completo (`cb`, banderas, token, recursos, firma, vtfixups) | ✅ |
+| versión del runtime desde los metadatos, no desde el COR20 | ✅ |
+| los flujos (`#~`, `#Strings`, `#US`, `#GUID`, `#Blob`) con su tamaño | ✅ |
+| el token de entrada resuelto a su tabla | ✅ |
+| metadatos ilegibles ≠ COR20 inválido | ✅ |
+| rechazo con motivo · `AddressOfEntryPoint=0` | ✅ |
+| leer las **tablas** de `#~` (TypeDef, MethodDef, AssemblyRef) | pendiente |
+| CoreCLR (JIT, GC, la superficie de Win32 del framework) | pendiente · es el hito que sigue |

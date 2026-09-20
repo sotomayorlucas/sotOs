@@ -429,6 +429,44 @@ ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
   && echo "PASS · HITO 7 · el PE32 leyo su PEB por \`fs:[0x30]\` y eligio rama" \
   || { echo "FAIL · el PE32 no pudo leer su PEB por fs:"; fail=1; }
 
+# HITO 8 · UN ENSAMBLADO .NET DE VERDAD · caracterizado entero.
+#
+# El artefacto es `InstallUtil.exe` del .NET Framework 4.0.30319 de este disco,
+# sin tocar.  Las cuatro lineas son cuatro hechos que un «es .NET» a secas no
+# da, y cada una se saca de un sitio distinto:
+#
+#   · la VERSION DEL RUNTIME sale de una cadena DENTRO de los metadatos · los
+#     campos `runtime_major/minor` del COR20 dicen la del FORMATO y valen 2.5
+#     en todo .NET desde 2005, asi que confundirlos reporta cualquier binario
+#     moderno como de hace veinte anios — un dato plausible y falso;
+#   · el PUNTO DE ENTRADA es un token de MethodDef · si fuera de la tabla
+#     `File` el entry point viviria en OTRO modulo, y eso cambia donde mirar;
+#   · los CINCO FLUJOS con su tamanio · `#US` es donde vive medio IOC de una
+#     muestra .NET, asi que nombrarlos no es adorno;
+#   · y que NO hay trampolin nativo · lo encontro esta corrida, no la
+#     especificacion: `AddressOfEntryPoint` vale CERO en el de 64 bits.
+[ "$(g 'NET · COR20 cb=72 formato v2.5 · runtime v4.0.30319')" -ge 1 ] \
+  && echo "PASS · HITO 8 · la version del RUNTIME sale de los METADATOS, no del COR20" \
+  || { echo "FAIL · el .NET no se caracterizo"; fail=1; }
+
+[ "$(g 'NET · entrada por token 0x06000004 (MethodDef)')" -ge 1 ] \
+  && echo "PASS · HITO 8 · el token de entrada se resuelve a su TABLA" \
+  || { echo "FAIL · el token de entrada no se nombro"; fail=1; }
+
+[ "$(g 'NET · 5 flujos: #~(2396) #Strings(3360) #US(228)')" -ge 1 ] \
+  && echo "PASS · HITO 8 · los cinco flujos de metadatos, con su tamanio" \
+  || { echo "FAIL · los flujos de metadatos no salieron"; fail=1; }
+
+# EL DEFECTO QUE ENCONTRO EL ARTEFACTO REAL · ver `dave_box_load`.
+#
+# Antes de esta comprobacion daVE arrancaba la caja igual y el procesador
+# buscaba instrucciones en `4d 5a 90 00`.  El fault llegaba como un `ifetch`
+# en la base de la imagen — un sintoma que apunta al mapeo, que estaba
+# perfecto.  Ahora se rechaza ANTES de mapear, y con el motivo.
+[ "$(g 'sin punto de entrada · AddressOfEntryPoint=0 · RVA 0 es la cabecera MZ')" -ge 1 ] \
+  && echo "PASS · HITO 8 · RVA 0 se rechaza con MOTIVO · no se salta a la cabecera MZ" \
+  || { echo "FAIL · un entry point en cero no se rechazo"; fail=1; }
+
 # maCH · HITO 9 · un Mach-O de VERDAD se reconoce, con sus datos de verdad.
 #
 # Las dos lineas son dos hechos: que se LEYO la cabecera (arquitectura, tipo,
