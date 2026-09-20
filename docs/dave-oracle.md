@@ -1330,3 +1330,82 @@ una `UNICODE_STRING`. El oráculo lee la estructura entera de 0x68 bytes, y
 mapeo sale de `dave_ht_expand_generic` — **la misma** que concede los derechos
 al abrir. Si fueran dos, esta llamada diría que `GENERIC_WRITE` da un derecho
 que el handle luego no tiene.
+
+---
+
+## Decimoctava tanda · `error.c` en **CERO** · el primer archivo del oráculo que pasa entero
+
+| archivo | hallazgos | antes |
+|---|---|---|
+| `error.c` | **0** | 524 |
+| `om.c` | 984 | 984 |
+| `info.c` | 496 | 496 |
+| `file.c` | 243 | 243 |
+| `large_int.c` | 38 | 38 |
+| `reg.c` | 25 | 25 |
+| `sync.c` | 24 | 24 |
+| `virtual.c` | 12 | 12 |
+| | **1822** | 2346 |
+
+1448 aserciones ejecutadas, **0 rojas**. La tabla de `RtlNtStatusToDosError`
+tenía **21** pares —los 21 `NTSTATUS` que daVE devuelve— y el oráculo pregunta
+por 1448. Ahora tiene **3129**.
+
+### De dónde sale la tabla, y por qué **no** del oráculo
+
+Copiarle la respuesta al examen habría cerrado las 518 aserciones en una tarde
+y las habría dejado **incapaces de volver a fallar**. Una prueba que no puede
+fallar no es una prueba.
+
+La tabla se genera (`tools/dave-gen-errmap.py`) de **dos fuentes distintas**:
+
+- **qué `NTSTATUS` se empareja con qué `ERROR_`** · de Wine
+  (`dlls/ntdll/error.h`, salida de su `make_errors`) — una implementación
+  independiente;
+- **cuánto vale cada nombre** · de las cabeceras de **Microsoft** de este disco
+  (`shared/ntstatus.h`, `shared/winerror.h`, `um/winnt.h`).
+
+`dlls/ntdll/tests/error.c` no se toca. El test sigue siendo un examen.
+
+### Antes de la tabla van las reglas, y son más que un atajo
+
+```
+0 y los codigos con 0x20000000  →  tal cual
+0xD…                            →  equivale a 0xC…
+facility c001 / 8007 / c007     →  la palabra baja, directamente
+```
+
+Sin la tercera, mil y pico de códigos de RPC y de COM caerían en la tabla, no
+estarían, y darían `MID_NOT_FOUND`.
+
+### Tres defectos del generador, y los tres eran silenciosos
+
+| qué pasó | cómo se vio |
+|---|---|
+| filtrar por prefijo `ERROR_` | se comía **860** de las 3129 entradas · hay `RPC_S_*`, `FVE_E_*`, `TPM_E_*`, `E_*` y varios `STATUS_*` |
+| `\b` delante del cast en la regex | `((DWORD   )0x80000003L)` no empieza con carácter de palabra · se perdían los 19 `STATUS_*` de excepción, incluidos los de coma flotante |
+| guardar los valores en `unsigned short` | **321** son HRESULT enteros · `ERROR_BCD_TOO_MANY_ELEMENTS` (0xC0390002) se truncaba a **2**, que es `ERROR_FILE_NOT_FOUND` |
+
+El tercero es el peor: no convierte un error en un fallo, lo convierte en
+**otro error**. Lo destapó contar lo leído y compararlo con el tamaño que el
+arreglo de Wine declara —`error_map[3129]`— en vez de confiar en que la regex
+hubiera visto todo.
+
+### El TEB medía una página, y eso era una coincidencia
+
+`RtlGetLastNtStatus` lee `TEB->LastStatusValue`, que está en **+0x1250**.
+`DAVE_TEB_SIZE` era `0x1000`, y el fondo de TEBs iba de página en página: el
+status de un hilo habría caído **dentro del TEB del hilo siguiente**. Un error
+que aparece en otro hilo es exactamente la clase de defecto que sólo se ve con
+varios hilos y se diagnostica como cualquier otra cosa.
+
+El TEB de x64 mide `0x1818`; ahora `DAVE_TEB_SIZE` es `0x2000` y el paso del
+fondo **se deriva de esa constante** en vez de llevar un `0x1000` escrito al
+lado.
+
+### Y `DAVE_MODULE_MIN_SIZE` era otro número escrito a mano
+
+`0x28000`, elegido cuando el blob nativo medía 12 KB. Con la tabla entera pasó
+a 37 KB y el total se fue de rango — y lo que se vio no fue «no cabe» sino
+**`0 exportaciones · 0 bytes`**, porque el constructor aborta entero. Ahora sale
+de `DAVE_NATIVE_BLOB_VSIZE`, redondeado a 64 KB.

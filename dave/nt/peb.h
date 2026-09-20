@@ -79,7 +79,22 @@
 #define DAVE_PEB_SESSION_ID_OFF       0x2C0
 
 #define DAVE_PEB_SIZE   0x400
-#define DAVE_TEB_SIZE   0x1000
+/* EL TEB DE x64 MIDE 0x1818, NO UNA PAGINA.
+ *
+ * Que «una pagina» alcanzara era una coincidencia de que nada leia mas alla
+ * de 0x1000.  `LastStatusValue` esta en +0x1250 (winternl.h:552) y es lo que
+ * lee `RtlGetLastNtStatus`: con un TEB de una pagina, escribirlo cae en el
+ * TEB DEL HILO SIGUIENTE — el error de un hilo aparece en otro, que es la
+ * clase de defecto que solo se ve con varios hilos y se diagnostica como
+ * cualquier otra cosa.
+ *
+ * Se redondea a dos paginas porque el fondo de TEBs va de 0x1000 en 0x1000 y
+ * el paso tiene que seguir cubriendo el tramo entero. */
+#define DAVE_TEB_SIZE   0x2000
+/* Los dos campos que el codigo de usuario escribe por su cuenta · el resto
+ * del TEB lo arma dave_teb_write.  Verificados en winternl.h:502 y :552. */
+#define DAVE_TEB_LAST_ERROR_OFF   0x0068
+#define DAVE_TEB_LAST_STATUS_OFF  0x1250
 
 /* Lo que daVE PRESENTA en el PEB.  Es un registro de decisiones, no una copia
  * del PEB de Windows: solo estan los campos que daVE sabe rellenar y que algo

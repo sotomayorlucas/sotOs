@@ -22,7 +22,13 @@ uint32_t dave_teb_write(dave_io_ctx_t *c, uint64_t teb_base, uint64_t peb_base,
                         uint64_t stack_base, uint64_t stack_limit)
 {
     if (!c || !teb_base) return DAVE_STATUS_INVALID_PARAMETER;
-    uint8_t teb[DAVE_TEB_SIZE];
+    /* SOLO LA PRIMERA PAGINA VA EN LA PILA.
+     *
+     * El TEB mide DAVE_TEB_SIZE, pero todos los campos que daVE escribe caen
+     * en los primeros 0x100 bytes; el resto es ceros.  Un buffer del tamaño
+     * entero serian 8 KB de pila en el servidor raiz, que es donde una pila
+     * que se pasa no da un error sino un cuelgue.  La cola se cera aparte. */
+    uint8_t teb[0x1000];
     memset(teb, 0, sizeof(teb));
     memcpy(teb + 0x08, &stack_base, 8);
     memcpy(teb + 0x10, &stack_limit, 8);
@@ -39,6 +45,16 @@ uint32_t dave_teb_write(dave_io_ctx_t *c, uint64_t teb_base, uint64_t peb_base,
     memcpy(teb + DAVE_TEB_PEB_OFF, &peb_base, 8);
     if (c->mem.write(c->mem.user, teb_base, teb, sizeof(teb)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
+    /* La COLA · desde 0x1000 hasta DAVE_TEB_SIZE.  Ahi vive LastStatusValue
+     * (+0x1250) y hay que dejarla EN CERO: un TEB reciclado con el status del
+     * hilo anterior hace que `RtlGetLastNtStatus` conteste un error que nunca
+     * ocurrio en este hilo. */
+    for (uint64_t off = 0x1000; off < DAVE_TEB_SIZE; off += sizeof(teb)) {
+        uint64_t n = DAVE_TEB_SIZE - off;
+        if (n > sizeof(teb)) n = sizeof(teb);
+        if (c->mem.write(c->mem.user, teb_base + off, teb, (size_t)n) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
     return DAVE_STATUS_SUCCESS;
 }
 

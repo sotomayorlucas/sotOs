@@ -196,7 +196,7 @@ const char *dave_box_policy_name(int which)
 #define DAVE_TEB_BASE     0x00007FFE10000000ull
 #define DAVE_PEB_BASE     0x00007FFE10002000ull
 #define DAVE_LDR_BASE     0x00007FFE10003000ull
-/* Un TEB POR HILO · el principal usa DAVE_TEB_BASE (dos paginas) y los demas
+/* Un TEB POR HILO · el principal usa DAVE_TEB_BASE (DAVE_TEB_SIZE) y los demas
  * salen de aqui, uno por pagina.  Van en direcciones fijas y no en el VAD
  * porque el TEB no es memoria del programa: es memoria que el sistema le
  * pone, y un programa que la libere por accidente se lleva su propio gs. */
@@ -473,13 +473,16 @@ static int dave_thr_start(void *user, uint64_t tid, uint64_t entry,
                (unsigned long long)tid, DAVE_TEB_POOL_N);
         return -1;
     }
-    uint64_t teb = DAVE_TEB_POOL + (tid - 1) * 0x1000;
+    /* El PASO es DAVE_TEB_SIZE, no 0x1000 · el TEB de x64 mide 0x1818 y con
+     * paso de pagina el `LastStatusValue` de un hilo (+0x1250) caia dentro
+     * del TEB del hilo siguiente. */
+    uint64_t teb = DAVE_TEB_POOL + (tid - 1) * DAVE_TEB_SIZE;
 
     /* El TEB del hilo · SU pila, SU tid, el MISMO PEB.  Se escribe con el
      * mismo escritor que el del hilo principal — dos escritores se separan, y
      * separarse aqui significa que un hilo nuevo tenga un TEB con campos que
      * el principal no tiene. */
-    if (b->be.map_run(b->be.user, teb, 1,
+    if (b->be.map_run(b->be.user, teb, DAVE_TEB_SIZE / 0x1000,
                       DAVE_PROT_READ | DAVE_PROT_WRITE) != 0) {
         printf("[dave] hilo %llu · no se pudo mapear su TEB\n",
                (unsigned long long)tid);
@@ -830,7 +833,12 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * NT) y la politica de deception es la que decide si mentir. */
         uint64_t pages[3] = { DAVE_TEB_BASE, DAVE_PEB_BASE, DAVE_LDR_BASE };
         for (int i = 0; i < 3; ++i)
-            if (b->be.map_run(b->be.user, pages[i], i == 0 ? 2 : 1,
+            /* El TEB principal se mapea DAVE_TEB_SIZE · el numero venia
+             * escrito a mano («2») al lado de una constante que dice lo
+             * mismo, y ese es el defecto de siempre en miniatura: al crecer
+             * el TEB, una de las dos se movio y la otra no. */
+            if (b->be.map_run(b->be.user, pages[i],
+                              i == 0 ? DAVE_TEB_SIZE / 0x1000 : 1,
                               DAVE_PROT_READ | DAVE_PROT_WRITE) != 0) {
                 printf("[dave] no se pudo mapear el bloque TEB/PEB\n");
                 dave_box_release(b); return -1;

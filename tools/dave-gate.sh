@@ -351,7 +351,10 @@ ntfloor file    "${DAVE_NTDLL_MIN_FILE:-1410}"
 # exactamente lo que significa que todavia se mueren a mitad.
 ntcheck om      "${DAVE_NTDLL_MAX_OM:-984}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
-ntcheck error   "${DAVE_NTDLL_MAX_ERROR:-524}"
+# CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
+# proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,
+# que es para lo que se generó de una fuente distinta a la del test.
+ntcheck error   "${DAVE_NTDLL_MAX_ERROR:-0}"
 ntexec  error   "${DAVE_NTDLL_EXEC_ERROR:-1440}"
 ntcheck large_int "${DAVE_NTDLL_MAX_LI:-38}"
 ntexec  large_int "${DAVE_NTDLL_EXEC_LI:-650}"

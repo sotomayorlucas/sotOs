@@ -461,36 +461,99 @@ DN_EXPORT NTSTATUS RtlpNtQueryValueKey(void *key, u32 *type, void *data,
  * disco · ver tools/dave-argc-check.py, que ya verifica los NTSTATUS. */
 #define ERROR_MR_MID_NOT_FOUND 317
 
-DN_EXPORT u32 RtlNtStatusToDosError(NTSTATUS st)
+#include "errmap.h"
+
+/* LA TABLA COMPLETA · 3129 pares, no 21.
+ *
+ * La de antes eran los veintiun NTSTATUS que daVE devuelve.  El oraculo
+ * (error.c) pregunta por 1448, y 518 de las aserciones rojas de esa corrida
+ * eran una sola cosa: un par que no estaba.
+ *
+ * DE DONDE SALE, Y POR QUE NO DEL ORACULO
+ *
+ * El emparejamiento sale de Wine —una implementacion independiente— y los
+ * VALORES de las cabeceras de Microsoft de este disco.  Del test NO se copia
+ * nada, a proposito: copiarle la respuesta dejaria 518 aserciones que no
+ * pueden volver a fallar nunca, y una prueba que no puede fallar no es una
+ * prueba.  Ver tools/dave-gen-errmap.py.
+ *
+ * ANTES DE LA TABLA VAN LAS REGLAS, y son mas que un atajo:
+ *
+ *   · 0 y los codigos con el bit 0x20000000 (facility de cliente) se
+ *     devuelven TAL CUAL;
+ *   · 0xD…  es equivalente a 0xC…  · misma severidad, otro bit;
+ *   · las facilities 0xc001 (RPC_NT), 0x8007 y 0xc007 (HRESULT envuelto)
+ *     devuelven su palabra baja directamente.
+ *
+ * Sin la tercera, mil y pico de codigos de RPC y de COM caerian en la tabla,
+ * no estarian, y darian MID_NOT_FOUND. */
+DN_EXPORT u32 RtlNtStatusToDosErrorNoTeb(NTSTATUS st)
 {
-    static const struct { u32 nt, dos; } M[] = {
-        { 0x00000000u,   0u },   /* SUCCESS            → ERROR_SUCCESS       */
-        { 0x00000103u, 997u },   /* PENDING            → IO_PENDING         */
-        { 0x40000000u,   0u },   /* OBJECT_NAME_EXISTS → SUCCESS (es exito)  */
-        { 0x80000005u, 234u },   /* BUFFER_OVERFLOW    → MORE_DATA          */
-        { 0x8000001Au, 259u },   /* NO_MORE_ENTRIES    → NO_MORE_ITEMS      */
-        { 0xC0000001u, 31u  },   /* UNSUCCESSFUL       → GEN_FAILURE        */
-        { 0xC0000002u, 1u   },   /* NOT_IMPLEMENTED    → INVALID_FUNCTION   */
-        { 0xC0000005u, 998u },   /* ACCESS_VIOLATION   → NOACCESS           */
-        { 0xC0000008u, 6u   },   /* INVALID_HANDLE     → INVALID_HANDLE     */
-        { 0xC000000Du, 87u  },   /* INVALID_PARAMETER  → INVALID_PARAMETER  */
-        { 0xC000000Fu, 2u   },   /* NO_SUCH_FILE       → FILE_NOT_FOUND     */
-        { 0xC0000017u, 8u   },   /* NO_MEMORY          → NOT_ENOUGH_MEMORY  */
-        { 0xC0000022u, 5u   },   /* ACCESS_DENIED      → ACCESS_DENIED      */
-        { 0xC0000023u, 122u },   /* BUFFER_TOO_SMALL   → INSUFFICIENT_BUFFER*/
-        { 0xC0000034u, 2u   },   /* OBJECT_NAME_NOT_FOUND → FILE_NOT_FOUND  */
-        { 0xC0000035u, 183u },   /* OBJECT_NAME_COLLISION → ALREADY_EXISTS  */
-        { 0xC000003Au, 3u   },   /* OBJECT_PATH_NOT_FOUND → PATH_NOT_FOUND  */
-        { 0xC0000043u, 32u  },   /* SHARING_VIOLATION  → SHARING_VIOLATION  */
-        { 0xC000009Au, 1450u},   /* INSUFFICIENT_RESOURCES → NO_SYSTEM_RES  */
-        { 0xC0000121u, 1010u},   /* CANNOT_DELETE      → BADKEY(registro)   */
-        { 0xC0000225u, 1168u},   /* NOT_FOUND          → NOT_FOUND          */
-    };
     u32 s = (u32)st;
-    for (u64 i = 0; i < sizeof(M) / sizeof(M[0]); ++i)
-        if (M[i].nt == s) return M[i].dos;
+    if (!s || (s & 0x20000000u)) return s;
+    if ((s & 0xF0000000u) == 0xD0000000u) s &= ~0x10000000u;
+    u32 hi = s >> 16;
+    if (hi == 0xC001u || hi == 0x8007u || hi == 0xC007u) return s & 0xFFFFu;
+
+    /* Busqueda binaria sobre RANGOS · la tabla son 162 corridas contiguas y
+     * no 3129 pares sueltos.  Como pares serian 25 KB dentro de un ntdll
+     * sintetizado que entero mide 12. */
+    int lo = 0, hi2 = DAVE_ERRMAP_RANGES - 1;
+    while (lo <= hi2) {
+        int mid = (lo + hi2) / 2;
+        if (s < dn_err_ranges[mid].start) hi2 = mid - 1;
+        else if (s > dn_err_ranges[mid].end) lo = mid + 1;
+        else return dn_err_vals[dn_err_ranges[mid].off + (s - dn_err_ranges[mid].start)];
+    }
     return ERROR_MR_MID_NOT_FOUND;
 }
+
+/* La que lleva TEB · guarda el status en `LastStatusValue` antes de traducir.
+ * No es cosmetica: `RtlGetLastNtStatus` lo lee, y un programa que quiere el
+ * NTSTATUS y no el error Win32 pasa por ahi.  Separarlas —como hace NT— es lo
+ * que permite que el codigo interno traduzca sin pisar el estado del hilo. */
+#define DN_TEB_LAST_STATUS 0x1250
+#define DN_TEB_LAST_ERROR  0x68
+
+static u8 *dn_teb(void)
+{
+    u8 *t;
+    __asm__ volatile ("movq %%gs:0x30, %0" : "=r"(t));
+    return t;
+}
+
+DN_EXPORT u32 RtlNtStatusToDosError(NTSTATUS st)
+{
+    u8 *t = dn_teb();
+    if (t) *(u32 *)(t + DN_TEB_LAST_STATUS) = (u32)st;
+    return RtlNtStatusToDosErrorNoTeb(st);
+}
+
+DN_EXPORT NTSTATUS RtlGetLastNtStatus(void)
+{
+    u8 *t = dn_teb();
+    return t ? (NTSTATUS)*(u32 *)(t + DN_TEB_LAST_STATUS) : 0;
+}
+
+DN_EXPORT u32 RtlGetLastWin32Error(void)
+{
+    u8 *t = dn_teb();
+    return t ? *(u32 *)(t + DN_TEB_LAST_ERROR) : 0;
+}
+
+DN_EXPORT void RtlSetLastWin32Error(u32 err)
+{
+    u8 *t = dn_teb();
+    if (t) *(u32 *)(t + DN_TEB_LAST_ERROR) = err;
+}
+
+DN_EXPORT void RtlSetLastWin32ErrorAndNtStatusFromNtStatus(NTSTATUS st)
+{
+    u8 *t = dn_teb();
+    u32 e = RtlNtStatusToDosError(st);
+    if (t) *(u32 *)(t + DN_TEB_LAST_ERROR) = e;
+}
+
 
 /* ── ENTEROS GRANDES ──────────────────────────────────────────────────────
  *

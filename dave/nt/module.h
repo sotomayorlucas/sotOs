@@ -60,7 +60,18 @@
  * tambien en tools/dave-build-native.sh porque es donde se ENLAZA — y el
  * test lo COMPRUEBA, que es lo unico que impide que los dos se separen. */
 #define DAVE_MODULE_NATIVE_RVA  0x00020000
-#define DAVE_MODULE_MIN_SIZE    0x28000
+/* EL TAMAÑO SE DERIVA DEL BLOB, no se escribe a mano.
+ *
+ * Era 0x28000, elegido cuando el blob medía 12 KB.  Al entrar la tabla
+ * completa de RtlNtStatusToDosError creció a 37 KB y el total se pasó — y lo
+ * que se vio NO fue «no cabe»: fue `0 exportaciones · 0 bytes`, o sea un
+ * ntdll vacío, porque el constructor aborta entero cuando el blob no entra.
+ *
+ * Un número escrito al lado de otro que lo determina es el defecto de esta
+ * casa en su forma más chica.  Ahora sale del blob y se redondea a 64 KB. */
+#include "native/ntdll_native_blob.h"
+#define DAVE_MODULE_MIN_SIZE \
+    (((DAVE_MODULE_NATIVE_RVA + DAVE_NATIVE_BLOB_VSIZE) + 0xFFFFu) & ~0xFFFFu)
 
 typedef struct {
     uint32_t n_exported;     /* TODAS las exportaciones con nombre */
