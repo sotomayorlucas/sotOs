@@ -937,3 +937,83 @@ La inserción quedó entre la condición y su cuerpo. El aviso de muerte salía
 **siempre** y la señal de inyección **nunca** — justo al revés. Compila, no
 avisa, y el síntoma («la señal no se disparó») no apunta a un `if`. Un `if` de
 una línea es una trampa puesta para el que venga a agregar algo.
+
+---
+
+## Decimotercera tanda · HITO 6 · una ventana, y la SEGUNDA tabla de NT
+
+```
+daVE/gui: ventana creada, pintada y cerrada
+```
+
+El ciclo entero que tiene todo programa de Windows —registrar la clase, crear,
+mostrar, bombear mensajes, pintar, cerrar— sobre seL4.
+
+### Sin inventar un solo número
+
+En NT las ventanas no son una biblioteca: son un subsistema del núcleo (win32k)
+con su **propia tabla de syscalls**, distinguida por el bit `0x1000`.
+`NtUserCreateWindowEx` es una syscall de verdad, y su número está en
+`win32u.dll` — el «ntdll de las ventanas».
+
+daVE lo extrae de ahí con el mismo criterio que todo lo demás: **1499 stubs**, y
+el verificador de nombres los valida solos, porque barre `nt_syscalls_*.c` y la
+tabla nueva entra por construcción.
+
+### Cuatro defectos, y los cuatro son «un límite dimensionado para una sola de las dos tablas»
+
+**`DAVE_NT_MAX_ARGS` era 12.** Alcanzaba para ntdll —`NtCreateFile` toma once— y
+no para win32k: `NtUserCreateWindowEx` toma **quince**. El síntoma no fue un
+error legible: el decodificador rechazaba el marco, la llamada devolvía
+`ACCESS_VIOLATION`, y el programa seguía con un HWND que era en realidad un
+código de error — o sea, con un valor distinto de cero, que es justo lo que
+parece éxito.
+
+**Las syscalls de win32k devuelven un VALOR, no un NTSTATUS.** Un HWND, un BOOL,
+un HDC. Poner siempre el NTSTATUS hace que crear una ventana conteste 0, que es
+«fallo» para el que llama — y el programa se va por su rama de error *después* de
+que la ventana se creó bien.
+
+**`n_no_syscall` pasó a tener dos significados.** «Exportada por ntdll pero no es
+syscall» (hallazgo F1) y «no está en ntdll en absoluto» (las de win32k, que viven
+en win32u y es *correcto* que falten). Contarlas juntas rompió la aserción que
+vigila F1 en cuanto entraron las ventanas.
+
+### Y el que costó tres vueltas de diagnóstico
+
+```c
+/* Linux x86_64 has < 500 real syscalls today — anything above 1024 is
+ * necessarily a stale IPC re-delivery. */
+if (sysno > 1024U) { seL4_Reply(...); return 0; }
+```
+
+Una guarda de lucAs contra re-entregas obsoletas, escrita contra una caja
+**Linux**. Los números de win32k empiezan en **4096**. Descartaba en silencio
+todas las llamadas de ventanas de una caja NT: sin syscall, sin fault, sin una
+línea de log. El programa giraba en su bucle de mensajes para siempre y lo único
+visible era un timeout de QEMU.
+
+Costó tres vueltas porque el síntoma no menciona ni el número ni la guarda. Y
+salió sólo cuando dejé de razonar y puse un `printf` en el despachador — que era
+lo que había que hacer dos vueltas antes.
+
+**Una guarda que descarta tiene que saber para qué ABI la escribieron.**
+
+### Lo que NO es, y queda dicho
+
+* No hay composición ni entrada real: los mensajes los genera daVE, y por eso una
+  ventana siempre recibe `WM_CREATE`, `WM_PAINT` y `WM_QUIT` en ese orden. Es un
+  entorno, igual que los documentos sembrados — una muestra que espera a que
+  alguien mueva el mouse se colgaría, y eso mediría el sandbox y no la muestra.
+* No hay `user32.dll` sintetizada: el camino que funciona es el `syscall` crudo.
+  Construirla es el mismo trabajo que el ntdll compilado, que ya está hecho.
+* `BeginPaint` devuelve la dirección del bitmap como «HDC». En Windows es un
+  handle opaco y el bitmap se toca con GDI.
+
+### La evasión que viene con las ventanas
+
+`FindWindow` sobre la clase de un depurador —`OLLYDBG`, `WinDbgFrameClass`— es
+una técnica corriente: si la encuentra, la muestra se va. daVE contesta la verdad
+—no hay ninguna— y **lo cuenta**. Que la respuesta verdadera sea la que la
+muestra quiere oír es una casualidad afortunada, no una mentira: la mentira, si
+hace falta, la pone la política.

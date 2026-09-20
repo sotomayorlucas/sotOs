@@ -8,7 +8,9 @@
 #include "nt_syscalls.h"
 #include <string.h>
 
-#define E(nm, ac, st, hk)  { 0, nm, (ac), (st), (hk) }
+#define E(nm, ac, st, hk)  { 0, nm, (ac), (st), (hk), 0 }
+/* Las de WIN32K devuelven un VALOR y no un NTSTATUS · ver nt_table.h. */
+#define EW(nm, ac, st, hk) { 0, nm, (ac), (st), (hk), 1 }
 
 /* Las ~95 funciones que nombran los Hitos 2 y 4.  Estan TODAS declaradas desde
  * el dia uno aunque ninguna este implementada: una funcion ausente de la tabla
@@ -118,6 +120,30 @@ static dave_nt_entry_t g_tbl[] = {
     /* ── excepciones · Hito 3 ─────────────────────────────────────────────
      * El porque esta en dave/nt/except.h.  Los argc salen del ntdll real y
      * los comprueba tools/dave-argc-check.py, igual que los demas. */
+    /* ── VENTANAS · Hito 6 · la SEGUNDA tabla de NT ───────────────────────
+     *
+     * Son syscalls de WIN32K, no de ntdll: sus numeros llevan el bit 0x1000 y
+     * salen de win32u.dll (tools/dave-extract-win32k.py).  Estan declaradas
+     * aqui para que la cobertura las cuente y para que el despachador las
+     * nombre, igual que las demas.
+     *
+     * Los argc NO estan verificados contra cabeceras publicas: win32k no
+     * tiene prototipos publicados.  Se anotan como lo que son — NO
+     * VERIFICADOS — y el que los toque tiene que mirar win32u. */
+    EW("NtUserRegisterClassExWOW",  7, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserCreateWindowEx",     15, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserShowWindow",          2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserGetMessage",          4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserPeekMessage",         5, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserDispatchMessage",     1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserBeginPaint",          2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserEndPaint",            2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserDestroyWindow",       1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    /* FindWindow · buscar la ventana de un DEPURADOR por su clase es una
+     * tecnica de evasion corriente, asi que lleva el hook de PROCINFO: es
+     * informacion sobre el entorno, igual que el numero de nucleos. */
+    EW("NtUserFindWindowEx",        5, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
+
     E("NtContinue",                2, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtRaiseException",          3, DAVE_NT_STUB, DAVE_HOOK_NONE),
 

@@ -1,0 +1,325 @@
+/*
+ * daVE · ventanas · el porque esta en win.h.
+ */
+#include "win.h"
+#include "../nt_table.h"
+#include <string.h>
+
+#define DAVE_STATUS_INVALID_HANDLE_W 0xC0000008u
+
+static uint16_t id_of(const char *n)
+{ const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }
+
+void dave_win_init(dave_win_t *s)
+{
+    if (!s) return;
+    memset(s, 0, sizeof(*s));
+    /* El primer HWND no es 1 · en Windows son punteros del kernel con la
+     * parte baja variable, y un programa que asume «el primero es 1» es un
+     * programa que funciona solo aqui.  Arrancar en un valor alto y con
+     * granularidad hace que esa suposicion se rompa donde se tiene que
+     * romper. */
+    s->next_hwnd = 0x00010010;
+}
+
+int dave_win_post(dave_win_t *s, uint64_t hwnd, uint32_t msg,
+                  uint64_t wp, uint64_t lp)
+{
+    if (!s) return 0;
+    uint32_t n = (s->tail + 1) % DAVE_MSG_MAX;
+    /* LLENA es una respuesta, no un descarte silencioso · perder un mensaje
+     * sin decirlo produce un programa colgado esperando uno que nunca llega,
+     * y el diagnostico apunta al programa. */
+    if (n == s->head) return 0;
+    s->q[s->tail].hwnd = hwnd; s->q[s->tail].message = msg;
+    s->q[s->tail].wparam = wp; s->q[s->tail].lparam = lp;
+    s->tail = n;
+    return 1;
+}
+
+int dave_win_next(dave_win_t *s, dave_msg_t *out)
+{
+    if (!s || !out || s->head == s->tail) return 0;
+    *out = s->q[s->head];
+    s->head = (s->head + 1) % DAVE_MSG_MAX;
+    return 1;
+}
+
+dave_wnd_t *dave_win_by_handle(dave_win_t *s, uint64_t hwnd)
+{
+    if (!s || !hwnd) return 0;
+    for (int i = 0; i < DAVE_WND_MAX; ++i)
+        if (s->w[i].in_use && s->w[i].hwnd == hwnd) return &s->w[i];
+    return 0;
+}
+
+/* Lee un UNICODE_STRING del cliente a ASCII · el mismo formato de siempre. */
+static int read_us(dave_io_ctx_t *c, uint64_t us, char *out, size_t cap)
+{
+    out[0] = 0;
+    if (!us) return 0;
+    uint16_t len = 0; uint64_t buf = 0;
+    if (c->mem.read(c->mem.user, us, &len, 2) != 0) return -1;
+    if (c->mem.read(c->mem.user, us + 8, &buf, 8) != 0) return -1;
+    if (!buf) return 0;
+    size_t n = len / 2;
+    if (n >= cap) n = cap - 1;
+    for (size_t i = 0; i < n; ++i) {
+        uint16_t w = 0;
+        if (c->mem.read(c->mem.user, buf + i * 2, &w, 2) != 0) return -1;
+        out[i] = w < 0x80 ? (char)w : '?';
+    }
+    out[n] = 0;
+    return (int)n;
+}
+
+static void win_prov(dave_io_ctx_t *c, uint8_t pred, const char *nt,
+                     uint64_t obj, uint32_t st, uint64_t extra)
+{
+    if (!c->prov) return;
+    dave_prov_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.subj_pid = c->pid; ev.subj_tid = c->tid;
+    ev.nt_id = id_of(nt);
+    ev.pred = pred; ev.objkind = DAVE_OBJK_HANDLE;
+    ev.object = obj; ev.status = st; ev.extra = extra;
+    ev.timestamp = c->prov->next_seq;
+    dave_prov_emit(c->prov, &ev);
+}
+
+/* NtUserRegisterClassExWOW(WNDCLASSEX*, PUNICODE_STRING name, ...)
+ *
+ * La firma real lleva siete argumentos y varios son opacos.  daVE lee los dos
+ * que significan algo —el nombre y el wndproc— y DICE que el resto no se
+ * modela, en vez de fingir que los entiende. */
+static uint32_t nt_reg_class(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->win || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    char name[DAVE_WND_NAME_MAX];
+    if (read_us(c, args[1], name, sizeof(name)) < 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (!name[0]) return DAVE_STATUS_INVALID_PARAMETER;
+
+    /* El wndproc esta en WNDCLASSEXW +0x08 (cbSize(4) style(4) lpfnWndProc). */
+    uint64_t proc = 0;
+    if (args[0]) c->mem.read(c->mem.user, args[0] + 8, &proc, 8);
+
+    dave_win_t *s = c->win;
+    for (int i = 0; i < DAVE_WND_MAX; ++i) {
+        if (s->cls[i].in_use && !strcmp(s->cls[i].name, name)) {
+            /* Registrar dos veces la misma clase FALLA en NT · un programa
+             * que lo hace tiene un error de inicializacion doble, y decirle
+             * que si se lo esconde. */
+            *out = 0;
+            return DAVE_STATUS_OBJECT_NAME_EXISTS;
+        }
+    }
+    for (int i = 0; i < DAVE_WND_MAX; ++i) {
+        if (s->cls[i].in_use) continue;
+        s->cls[i].in_use = 1;
+        memcpy(s->cls[i].name, name, strlen(name) + 1);
+        s->cls[i].proc = proc;
+        *out = (uint64_t)(i + 1);     /* el ATOM de la clase */
+        return DAVE_STATUS_SUCCESS;
+    }
+    return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+}
+
+/* NtUserCreateWindowEx(ExStyle, ClassName, ClassVersion, WindowName, Style,
+ *                      x, y, w, h, Parent, Menu, Instance, Param, ...) */
+static uint32_t nt_create_window(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->win || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_win_t *s = c->win;
+
+    char cls[DAVE_WND_NAME_MAX], title[DAVE_WND_NAME_MAX];
+    if (read_us(c, args[1], cls, sizeof(cls)) < 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (read_us(c, args[3], title, sizeof(title)) < 0) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    /* LA CLASE TIENE QUE ESTAR REGISTRADA · es el error mas comun de un
+     * programa de Windows mal inicializado, y NT lo dice.  Crear la ventana
+     * igual dejaria sin wndproc a la que recibe los mensajes. */
+    uint64_t proc = 0; int found = 0;
+    for (int i = 0; i < DAVE_WND_MAX; ++i)
+        if (s->cls[i].in_use && !strcmp(s->cls[i].name, cls))
+        { proc = s->cls[i].proc; found = 1; break; }
+    if (!found) { *out = 0; return DAVE_STATUS_OBJECT_NAME_NOT_FOUND; }
+
+    for (int i = 0; i < DAVE_WND_MAX; ++i) {
+        if (s->w[i].in_use) continue;
+        dave_wnd_t *w = &s->w[i];
+        memset(w, 0, sizeof(*w));
+        w->in_use = 1;
+        w->hwnd = s->next_hwnd;
+        /* Con granularidad · ver dave_win_init.  Un HWND consecutivo invita
+         * a que alguien lo trate como indice. */
+        s->next_hwnd += 0x20;
+        memcpy(w->cls, cls, strlen(cls) + 1);
+        memcpy(w->title, title, strlen(title) + 1);
+        w->x = (int32_t)args[5]; w->y = (int32_t)args[6];
+        w->w = (int32_t)args[7]; w->h = (int32_t)args[8];
+        w->wndproc = proc;
+        s->n_created++;
+
+        /* WM_CREATE se encola al crear · es el primero que todo programa
+         * espera, y no encolarlo hace que su inicializacion no corra. */
+        dave_win_post(s, w->hwnd, DAVE_WM_CREATE, 0, args[12]);
+        *out = w->hwnd;
+        win_prov(c, DAVE_PRED_CREATE, "NtUserCreateWindowEx", w->hwnd,
+                 DAVE_STATUS_SUCCESS, (uint64_t)((w->w << 16) | (w->h & 0xFFFF)));
+        return DAVE_STATUS_SUCCESS;
+    }
+    *out = 0;
+    return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+}
+
+/* NtUserShowWindow(hwnd, cmd) */
+static uint32_t nt_show_window(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->win || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_wnd_t *w = dave_win_by_handle(c->win, args[0]);
+    if (!w) return DAVE_STATUS_INVALID_HANDLE_W;
+    int antes = w->visible;
+    w->visible = (args[1] != 0);       /* SW_HIDE = 0 */
+    /* Mostrarla encola un WM_PAINT · es lo que hace NT, y es lo que hace que
+     * el programa pinte algo alguna vez. */
+    if (w->visible && !antes) dave_win_post(c->win, w->hwnd, DAVE_WM_PAINT, 0, 0);
+    *out = (uint64_t)antes;            /* el estado ANTERIOR, como NT */
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtUserGetMessage(MSG*, hwnd, filtroMin, filtroMax)
+ *
+ * Devuelve 0 cuando saca un WM_QUIT · ese cero es la condicion de salida del
+ * bucle de mensajes de TODO programa de Windows.  Devolver siempre 1 lo deja
+ * girando para siempre, y un bucle infinito en una caja que no faultea no se
+ * puede desalojar. */
+static uint32_t nt_get_message(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->win || !args || !args[0]) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_msg_t m;
+    if (!dave_win_next(c->win, &m)) {
+        /* SIN MENSAJES · NT bloquea.  daVE no tiene de donde sacar mas (no
+         * hay entrada real) asi que sintetiza el WM_QUIT: bloquear seria
+         * colgar la caja para siempre, y eso mide el sandbox y no la muestra.
+         * Queda DICHO en win.h. */
+        m.hwnd = 0; m.message = DAVE_WM_QUIT; m.wparam = 0; m.lparam = 0;
+    }
+    /* MSG en x64 · hwnd(8) message(4) relleno(4) wParam(8) lParam(8)
+     * time(4) pt(8).  Los 4 de relleno tras `message` son parte del contrato:
+     * sin ellos wParam se lee a caballo. */
+    uint8_t msg[48];
+    memset(msg, 0, sizeof(msg));
+    memcpy(msg + 0, &m.hwnd, 8);
+    memcpy(msg + 8, &m.message, 4);
+    memcpy(msg + 16, &m.wparam, 8);
+    memcpy(msg + 24, &m.lparam, 8);
+    if (c->mem.write(c->mem.user, args[0], msg, sizeof(msg)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    *out = (m.message == DAVE_WM_QUIT) ? 0 : 1;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtUserBeginPaint(hwnd, PAINTSTRUCT*) · devuelve el "HDC".
+ *
+ * daVE devuelve la DIRECCION DEL BITMAP como HDC.  Es una divergencia
+ * ANOTADA: en Windows un HDC es un handle opaco y el bitmap se toca con
+ * GDI.  Aqui el programa puede escribir directo, que es lo minimo que hace
+ * falta para que «pintar» signifique algo observable. */
+static uint32_t nt_begin_paint(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->win || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_wnd_t *w = dave_win_by_handle(c->win, args[0]);
+    if (!w) return DAVE_STATUS_INVALID_HANDLE_W;
+    w->painting = 1;
+    *out = c->wnd_bitmap;              /* el "HDC" · ver arriba */
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtUserEndPaint(hwnd, PAINTSTRUCT*) */
+static uint32_t nt_end_paint(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->win || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_wnd_t *w = dave_win_by_handle(c->win, args[0]);
+    if (!w) return DAVE_STATUS_INVALID_HANDLE_W;
+    if (!w->painting) {
+        /* EndPaint sin BeginPaint · NT lo tolera y daVE tambien, pero lo
+         * CUENTA: es un desbalance que suele venir con una rama de error mal
+         * escrita, y saberlo ayuda a leer la corrida. */
+        c->n_endpaint_unbalanced++;
+    }
+    w->painting = 0;
+    w->n_painted++;
+    c->win->n_painted_total++;
+    *out = 1;
+    win_prov(c, DAVE_PRED_WRITE, "NtUserEndPaint", w->hwnd,
+             DAVE_STATUS_SUCCESS, w->n_painted);
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtUserDestroyWindow(hwnd) */
+static uint32_t nt_destroy_window(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->win || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_wnd_t *w = dave_win_by_handle(c->win, args[0]);
+    if (!w) return DAVE_STATUS_INVALID_HANDLE_W;
+    dave_win_post(c->win, w->hwnd, DAVE_WM_DESTROY, 0, 0);
+    w->in_use = 0;
+    *out = 1;
+    win_prov(c, DAVE_PRED_DELETE, "NtUserDestroyWindow", args[0],
+             DAVE_STATUS_SUCCESS, 0);
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtUserFindWindowEx(parent, child, cls, title, flags)
+ *
+ * BUSCAR UNA VENTANA AJENA POR EL NOMBRE DE SU CLASE es una tecnica de
+ * evasion corriente: `OLLYDBG`, `WinDbgFrameClass`, `Autoruns`…  Si la
+ * encuentra, la muestra se va.
+ *
+ * daVE contesta la VERDAD —no hay ninguna— y lo CUENTA.  Que la respuesta
+ * verdadera sea la que la muestra quiere oir es una casualidad afortunada, no
+ * una mentira: la mentira, si hace falta, la pone la politica. */
+static uint32_t nt_find_window(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->win || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    char cls[DAVE_WND_NAME_MAX];
+    read_us(c, args[2], cls, sizeof(cls));
+    c->win->n_findwindow++;
+    for (int i = 0; i < DAVE_WND_MAX; ++i)
+        if (c->win->w[i].in_use && cls[0] &&
+            !strcmp(c->win->w[i].cls, cls)) { *out = c->win->w[i].hwnd;
+                                              return DAVE_STATUS_SUCCESS; }
+    *out = 0;
+    win_prov(c, DAVE_PRED_OPEN, "NtUserFindWindowEx", 0,
+             DAVE_STATUS_OBJECT_NAME_NOT_FOUND, c->win->n_findwindow);
+    return DAVE_STATUS_SUCCESS;
+}
+
+int dave_win_register(void)
+{
+    static const struct { const char *n; dave_nt_handler_t f; } m[] = {
+        { "NtUserRegisterClassExWOW", nt_reg_class },
+        { "NtUserCreateWindowEx",     nt_create_window },
+        { "NtUserShowWindow",         nt_show_window },
+        { "NtUserGetMessage",         nt_get_message },
+        { "NtUserBeginPaint",         nt_begin_paint },
+        { "NtUserEndPaint",           nt_end_paint },
+        { "NtUserDestroyWindow",      nt_destroy_window },
+        { "NtUserFindWindowEx",       nt_find_window },
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {
+        uint16_t id = id_of(m[i].n);
+        if (id == DAVE_NT_ID_NONE) continue;
+        if (dave_nt_register(id, m[i].f)) n++;
+    }
+    return n;
+}

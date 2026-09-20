@@ -148,6 +148,21 @@ case "$r3" in *EVASION*) echo "PASS · bajo HONEY vuelve a EVADIR · la rama de 
   && echo "PASS · la IAT se resolvio en los dos binarios del oraculo" \
   || { echo "FAIL · la IAT no se resolvio"; fail=1; }
 
+# ── HITO 6 · UNA VENTANA ────────────────────────────────────────────────────
+#
+# El ciclo entero: registrar la clase, crear, mostrar, bombear mensajes,
+# pintar, cerrar.  Por `syscall` crudo de WIN32K — la SEGUNDA tabla de NT, con
+# sus numeros sacados de win32u.dll.  Ninguno se invento.
+[ "$(g 'daVE/gui: ventana creada, pintada y cerrada')" -ge 1 ] \
+  && echo "PASS · UNA VENTANA · creada, pintada y cerrada sobre seL4" \
+  || { echo "FAIL · el ciclo de ventana no completo"; fail=1; }
+
+# Y la evasion que va con ella · buscar la ventana de un depurador por su
+# clase.  daVE contesta la VERDAD (no hay ninguna) y lo CUENTA.
+[ "$(g 'daVE/gui: DEPURADOR detectado')" -eq 0 ] \
+  && echo "PASS · FindWindow(OLLYDBG) contesto la verdad · no hay depurador" \
+  || { echo "FAIL · se reporto un depurador que no existe"; fail=1; }
+
 # ── LAS EXCEPCIONES · un fault NO es el final ───────────────────────────────
 #
 # Un `int3` suelto es el anti-debug mas viejo que hay: sin depurador la

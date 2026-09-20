@@ -36,6 +36,7 @@
 #include "../../dave/fs/store.h"
 #include "../../dave/reg/store.h"
 #include "../../dave/nt/except.h"
+#include "../../dave/nt/win.h"
 #include "../../dave/nt/native/ntdll_native_blob.h"
 #include "../../dave/telemetry/detect.h"
 #include "../../dave/deception/policy.h"
@@ -201,6 +202,10 @@ const char *dave_box_policy_name(int which)
  * pone, y un programa que la libere por accidente se lleva su propio gs. */
 #define DAVE_TEB_POOL     0x00007FFE10010000ull
 #define DAVE_TEB_POOL_N   8
+/* El bitmap de la ventana · direccion fija, fuera del rango que administra el
+ * VAD para asignaciones normales.  Dos paginas alcanzan para 128x64 en 32
+ * bits (32 KiB) con sitio de sobra. */
+#define DAVE_WND_BITMAP_BASE 0x00007FFE10020000ull
 
 /* El pool · una caja daVE ocupa ~110 KiB de estado (tabla de handles, anillo
  * de procedencia, modelo de VADs, plan de mapeo).  Hoy corre una por vez; el
@@ -230,6 +235,7 @@ typedef struct dave_box {
     uint32_t            main_tid;
     dave_exc_t          exc;
     dave_exc_regs_t     cont_regs;
+    dave_win_t          win;
     /* tid de daVE → el TCB de verdad.  Hace falta para poder PARARLO: sin
      * esto `NtTerminateThread` solo anotaba, y un hilo que daVE cree muerto y
      * sigue girando se lleva por delante lo que venga despues — se llevo la
@@ -906,6 +912,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.thrback.start   = dave_thr_start;
     b->ctx.thrback.stop    = dave_thr_stop;
     b->ctx.thrback.user    = b;
+    b->ctx.win       = &b->win;
+    dave_win_init(&b->win);
     b->ctx.exc       = &b->exc;
     /* Donde quedo el despachador · se busca en la tabla de exportaciones del
      * ntdll que se acaba de sintetizar, no se cablea: su RVA depende de como
@@ -951,6 +959,18 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.mod[b->ctx.n_mod].size = DAVE_MODULE_MIN_SIZE;
     b->ctx.mod[b->ctx.n_mod].name = "ntdll.dll";
     b->ctx.n_mod++;
+    /* EL BITMAP DE LA VENTANA · una pagina, mapeada y REGISTRADA en el modelo.
+     * Registrarla importa: un programa que consulta con VirtualQuery el "HDC"
+     * que BeginPaint le dio tiene que ver memoria suya, no un hueco. */
+    if (b->be.map_run(b->be.user, DAVE_WND_BITMAP_BASE, 2,
+                      DAVE_PROT_READ | DAVE_PROT_WRITE) == 0) {
+        dave_vm_register(&b->vm, DAVE_WND_BITMAP_BASE, 2 * 0x1000,
+                         DAVE_PAGE_READWRITE, DAVE_MEM_PRIVATE);
+        b->ctx.wnd_bitmap = DAVE_WND_BITMAP_BASE;
+    } else {
+        printf("[dave] aviso · sin bitmap de ventana · BeginPaint dara 0\n");
+    }
+
     b->main_tid = b->ctx.tid;
     dave_thread_register_main(&b->ctx, img.image_base + img.entry_rva, 0);
 
@@ -980,7 +1000,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                 dave_sync_register() + dave_vmem_register() +
                 dave_info_register() + dave_file_register() +
                 dave_section_register() + dave_reg_register() +
-                dave_thread_register() + dave_except_register();
+                dave_thread_register() + dave_except_register() +
+                dave_win_register();
         size_t cov[4];
         dave_nt_coverage(cov);
         printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",
@@ -1060,7 +1081,13 @@ int dave_box_syscall(lucas_state_t *st, uint64_t rax, uint64_t r10,
     uint64_t out = 0;
     uint32_t status = dave_nt_dispatch_frame(&b->ctx, DAVE_BUILD, &f,
                                              &b->ctx.mem, &out);
-    *out_rax = status;
+    /* QUE VA EN rax · ver el comentario de `ret_value` en nt_table.h.  Las
+     * de win32k devuelven un VALOR; poner el NTSTATUS hace que crear una
+     * ventana conteste 0, que es «fallo» para el que llama. */
+    { const dave_nt_entry_t *ce =
+          dave_nt_by_id(dave_nt_id_from_raw_syscall(DAVE_BUILD, (uint32_t)rax));
+      *out_rax = (ce && ce->ret_value && status == DAVE_NT_STATUS_SUCCESS)
+               ? out : status; }
 
     if (b->ctx.exit_requested) {
         printf("[dave] la caja termino · status=0x%x · %u syscalls · "

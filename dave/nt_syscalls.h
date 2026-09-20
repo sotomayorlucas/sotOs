@@ -63,6 +63,11 @@ const dave_syscall_build_t *dave_syscalls_for_build(uint32_t build);
  * dave_syscalls_for_build: sin tabla, o numero inexistente. */
 const char *dave_nt_raw_syscall_name(uint32_t build, uint32_t sysno);
 
+/* La tabla de WIN32K · la segunda de NT, la de ventanas.  Sale de
+ * win32u.dll con el mismo criterio que la de ntdll: no se inventa ningun
+ * numero.  Ver tools/dave-extract-win32k.py. */
+const dave_raw_syscall_t *dave_win32k_rows(size_t *n);
+
 /* Los builds disponibles · `*n` recibe cuantos. */
 const dave_syscall_build_t *const *dave_syscall_builds(size_t *n);
 

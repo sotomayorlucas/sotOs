@@ -1560,6 +1560,13 @@ static void orch_handle_dave(void)
                    "EXCEPCIONES · un int3 que el programa SOBREVIVE");
       } }
 
+    { const void *gu = NULL; unsigned long gusz = 0; const char *gusrc = "?";
+      if (spawn_load_elf("gui.exe", &gu, &gusz, &gusrc) == 0) {
+          printf("[dave] gui.exe via %s · %lu bytes\n", gusrc, gusz);
+          dave_run("gui.exe", gu, gusz, 0,
+                   "HITO 6 · una VENTANA · crear, pintar, cerrar");
+      } }
+
     /* ── LA INYECCION ────────────────────────────────────────────────────
      * RWX + escribir + un hilo que arranca ahi.  La señal no necesita que el
      * proceso sea otro: un hilo que empieza en memoria que el programa acaba

@@ -64,7 +64,17 @@ typedef enum {
     DAVE_HOOK_MAX      = 7,
 } dave_hook_cat_t;
 
-#define DAVE_NT_MAX_ARGS 12
+/* CUANTOS ARGUMENTOS PUEDE LLEVAR UNA SYSCALL.
+ *
+ * Doce alcanzaba para ntdll — la mas larga es NtCreateFile con once.  NO
+ * alcanza para WIN32K: `NtUserCreateWindowEx` toma quince.
+ *
+ * El limite estaba dimensionado para UNA de las dos tablas de NT, y el
+ * sintoma de quedarse corto no fue un error legible: el decodificador
+ * rechazaba el marco, la llamada devolvia ACCESS_VIOLATION, y el programa
+ * seguia con un HWND que era en realidad un codigo de error — o sea con un
+ * valor distinto de cero, que es justo lo que parece exito. */
+#define DAVE_NT_MAX_ARGS 16
 
 typedef struct {
     uint16_t          id;        /* ID INTERNO de daVE · estable */
@@ -72,6 +82,17 @@ typedef struct {
     uint8_t           argc;
     dave_nt_status_t  status;
     dave_hook_cat_t   hook;
+    /* ── QUE DEVUELVE ─────────────────────────────────────────────────────
+     *
+     * Las syscalls de ntdll devuelven un NTSTATUS en rax.  Las de WIN32K NO:
+     * devuelven un VALOR — un HWND, un BOOL, un HDC.  Es una diferencia real
+     * entre las dos tablas de NT y no un detalle de esta implementacion.
+     *
+     * Poner siempre el NTSTATUS hace que `NtUserCreateWindowEx` conteste 0 en
+     * el exito, que es el valor de «fallo» para el que llama — y el programa
+     * se va por su rama de error DESPUES de que la ventana se creo bien.  No
+     * falla nada: hace lo contrario de lo que paso. */
+    uint8_t     ret_value;      /* 1 = devuelve un valor, no un NTSTATUS */
 } dave_nt_entry_t;
 
 /* NTSTATUS que esta capa devuelve por si misma. */

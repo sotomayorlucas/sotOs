@@ -192,6 +192,9 @@ int main(void)
             "NtGetTickCount NO se exporta");
         chk(getproc("NtQuerySystemTime") == 0,
             "NtQuerySystemTime tampoco");
+        chk(INFO.n_win32k >= 8,
+            "las de WIN32K no estan en este modulo · viven en win32u.dll, y "
+            "que falten aqui es correcto, no un hueco");
         chk(INFO.n_no_syscall == 2,
             "y las dos quedan CONTADAS · en x64 no son syscalls, son `jmp` a "
             "codigo de usuario que lee KUSER_SHARED_DATA (docs/dave-findings.md F1)");
@@ -199,8 +202,9 @@ int main(void)
             size_t cov[4];
             dave_nt_coverage(cov);
             size_t ntab = cov[0] + cov[1] + cov[2] + cov[3];
-            chk(INFO.n_stubs + INFO.n_no_syscall == ntab,
-                "stubs + excluidas = la tabla Nt* entera · ninguna se pierde "
+            chk(INFO.n_stubs + INFO.n_no_syscall + INFO.n_win32k == ntab,
+                "stubs + excluidas + win32k = la tabla Nt* entera · ninguna "
+                "se pierde "
                 "por el camino sin que nadie lo sepa");
         }
     }

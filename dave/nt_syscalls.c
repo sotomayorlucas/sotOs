@@ -28,6 +28,29 @@ const dave_syscall_build_t *dave_syscalls_for_build(uint32_t build)
 
 const char *dave_nt_raw_syscall_name(uint32_t build, uint32_t sysno)
 {
+    /* ── LA SEGUNDA TABLA · win32k ────────────────────────────────────────
+     *
+     * NT tiene DOS tablas de syscalls: la de ntdll y la de win32k, que es
+     * donde viven las ventanas, los mensajes y el dibujo.  En x64 se
+     * distinguen por el bit 0x1000 del numero.
+     *
+     * Mirar solo la primera hacia que `NtUserCreateWindowEx` —una syscall
+     * de VERDAD, con su numero de verdad— cayera en «el numero no existe en
+     * ese build».  Y el numero sale de win32u.dll con el mismo criterio que
+     * los de ntdll: no se inventa ninguno. */
+    if (sysno & 0x1000u) {
+        size_t n = 0;
+        const dave_raw_syscall_t *w = dave_win32k_rows(&n);
+        size_t lo = 0, hi = n;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (w[mid].sysno == (uint16_t)sysno) return w[mid].name;
+            if (w[mid].sysno < (uint16_t)sysno) lo = mid + 1;
+            else hi = mid;
+        }
+        return NULL;
+    }
+
     const dave_syscall_build_t *b = dave_syscalls_for_build(build);
     if (!b || sysno > 0xFFFF) return NULL;
 

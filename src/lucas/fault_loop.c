@@ -221,7 +221,20 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
          * IPC re-delivery (or a userspace bug we can't service).  Skip
          * dispatch quietly to keep the kernel from flooding our log. */
         unsigned int sysno = (unsigned int)mr_rax;
-        if (sysno > 1024U) {
+        /* …PERO ESO VALE PARA LINUX, NO PARA NT.
+         *
+         * NT tiene DOS tablas de syscalls, y las de win32k —ventanas, dibujo,
+         * mensajes— llevan el bit 0x1000 puesto: EMPIEZAN en 4096.  Esta
+         * guarda, escrita contra las re-entregas obsoletas de una caja Linux,
+         * descartaba en SILENCIO todas las llamadas de ventanas de una caja
+         * NT: sin syscall, sin fault, sin una linea de log.  El programa se
+         * quedaba girando en su bucle de mensajes para siempre, y lo unico
+         * que se veia era un timeout de QEMU.
+         *
+         * Costo tres vueltas de diagnostico porque el sintoma no menciona ni
+         * el numero ni la guarda.  Una guarda que DESCARTA tiene que saber
+         * para que ABI la escribieron. */
+        if (sysno > 1024U && st->abi != LUCAS_ABI_NT) {
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
             return 0;
         }

@@ -66,7 +66,11 @@ typedef struct {
     uint32_t n_exported;     /* TODAS las exportaciones con nombre */
     uint32_t n_stubs;        /* las que son stubs de syscall */
     uint32_t n_native;       /* las que son CODIGO · Rtl*, y las de F1 */
-    uint32_t n_no_syscall;   /* en la tabla Nt* pero NO son syscalls (ver F1) */
+    uint32_t n_no_syscall;
+    /* Entradas de la tabla que son de WIN32K · no estan en ntdll y eso es
+     * CORRECTO: viven en win32u.dll.  Separado de n_no_syscall porque son dos
+     * hechos distintos y juntarlos da un numero con dos significados. */
+    uint32_t n_win32k;   /* en la tabla Nt* pero NO son syscalls (ver F1) */
     uint32_t size;           /* SizeOfImage del modulo sintetizado */
 } dave_module_info_t;
 

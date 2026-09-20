@@ -375,6 +375,15 @@ typedef struct {
      * vea la persistencia que dejo la primera es justo lo que hay que poder
      * observar. */
     struct dave_reg *reg;
+
+    /* Ventanas · dave/nt/win.c.  POR CAJA y no de la maquina: una ventana
+     * pertenece a su proceso, igual que un hilo. */
+    struct dave_win *win;
+    /* Donde vive el bitmap de la ventana en la memoria del cliente · daVE lo
+     * devuelve como "HDC" desde BeginPaint.  Ver win.h: es una divergencia
+     * anotada, y es lo minimo para que «pintar» signifique algo. */
+    uint64_t wnd_bitmap;
+    uint32_t n_endpaint_unbalanced;
 } dave_io_ctx_t;
 
 /* Registra las implementaciones en la tabla Nt*.  Devuelve cuantas registro.
@@ -419,6 +428,9 @@ int dave_thread_register(void);
 /* Crea el objeto del HILO PRINCIPAL · ver el comentario en thread.c.  Sin el,
  * NtCurrentThread no resuelve a nada. */
 int dave_thread_register_main(dave_io_ctx_t *c, uint64_t entry, uint64_t stack);
+
+/* Registra las Nt* de ventanas · dave/nt/win.c. */
+int dave_win_register(void);
 
 /* Registra NtContinue y NtRaiseException · dave/nt/except.c. */
 int dave_except_register(void);

@@ -83,12 +83,31 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
      * NtGetTickCount y NtQuerySystemTime. */
     static uint16_t idx[512];
     static uint16_t sysno[512];
-    uint32_t n = 0, skipped = 0;
+    uint32_t n = 0, skipped = 0, w32k = 0;
     for (size_t i = 0; i < ntab && n < 512; ++i) {
         int found = -1;
         for (size_t k = 0; k < b->n; ++k)
             if (strcmp(b->rows[k].name, tbl[i].name) == 0) { found = (int)b->rows[k].sysno; break; }
-        if (found < 0) { skipped++; continue; }
+        if (found < 0) {
+            /* NO ESTAR EN ntdll TIENE DOS MOTIVOS DISTINTOS.
+             *
+             *   · es de WIN32K · `NtUserCreateWindowEx` y companyia viven en
+             *     win32u.dll, y este modulo es ntdll: que no esten aqui es
+             *     CORRECTO, no un hueco;
+             *   · o es una exportacion que NO es syscall en x64
+             *     (NtGetTickCount, NtQuerySystemTime · hallazgo F1).
+             *
+             * Contarlas juntas daba un numero con dos significados — el
+             * defecto de siempre— y ademas rompio la asercion que vigila F1
+             * en cuanto entraron las ventanas.  Se separan. */
+            size_t wn = 0;
+            const dave_raw_syscall_t *wr = dave_win32k_rows(&wn);
+            int es_w32 = 0;
+            for (size_t k = 0; k < wn; ++k)
+                if (!strcmp(wr[k].name, tbl[i].name)) { es_w32 = 1; break; }
+            if (es_w32) w32k++; else skipped++;
+            continue;
+        }
         idx[n] = (uint16_t)i;
         sysno[n] = (uint16_t)found;
         n++;
@@ -456,6 +475,7 @@ int dave_module_build_ntdll(uint8_t *img, size_t cap, uint64_t base,
         out->n_stubs = n;
         out->n_native = n_native + n_notimpl + n_alias + n_blob;
         out->n_no_syscall = skipped;
+        out->n_win32k = w32k;
         out->size = size_of_image;
     }
     return 0;
