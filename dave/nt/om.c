@@ -442,6 +442,17 @@ uint32_t dave_om_create_ex(dave_io_ctx_t *c, const uint64_t *args,
     if (r.attributes & DAVE_OBJ_PERMANENT)
         return DAVE_STATUS_PRIVILEGE_NOT_HELD;
 
+    /* Crear pidiendo CERO derechos sobre un nombre QUE YA EXISTE es lo mismo
+     * que abrirlo — y abrir con cero es ACCESS_DENIED (ver `dave_om_open`).
+     * Sobre un nombre LIBRE si funciona: ahi no hay nada que proteger
+     * todavia, y el oraculo lo comprueba en la linea de al lado
+     * (om.c:3507). */
+    if (args[1] == 0 && !r.anonymous && !r.root_self && r.name_stored) {
+        dave_nt_obj_t *prev = dave_objs_open_any(c->objs, r.name, r.name_stored,
+                                                 r.name_len, r.name_hash);
+        if (prev) return DAVE_STATUS_ACCESS_DENIED;
+    }
+
     dave_nt_obj_t *o = NULL;
     int existed = 0;
 
@@ -533,6 +544,18 @@ uint32_t dave_om_open(dave_io_ctx_t *c, const uint64_t *args,
             return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
         }
         if (o->type != type) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+        /* ── ABRIR PIDIENDO CERO DERECHOS ES ACCESS_DENIED ───────────────
+         *
+         * `DesiredAccess == 0` no significa «dame lo que haya»: significa que
+         * el llamador no pide NINGUN derecho, y la comprobacion de seguridad
+         * de NT no concede un handle que no sirve para nada.
+         *
+         * La distincion importa porque un handle con acceso cero SI existe
+         * como referencia —cuenta para que el objeto siga vivo— y devolverlo
+         * le daria a una muestra una forma de mantener un objeto con nombre
+         * sin pedir un solo permiso.  El oraculo lo comprueba sobre cinco
+         * tipos distintos (om.c:3500 y siguientes). */
+        if (args[1] == 0) return DAVE_STATUS_ACCESS_DENIED;
     }
     o->refs++;
     if (out_obj) *out_obj = o;

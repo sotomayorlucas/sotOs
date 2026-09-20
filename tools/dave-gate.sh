@@ -718,8 +718,27 @@ ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-311}"
 # las dos formas dan la MISMA clave, y eso es la verdad, no un atajo.  Una
 # opcion DESCONOCIDA si se dice: ignorarla seria abrir algo distinto de lo que
 # se pidio.
-ntcheck reg     "${DAVE_NTDLL_MAX_REG:-202}"
-ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1103}"
+# 202 → 227 · UN HANDLE VIEJO ESTABA TAPANDO DIECISIETE HALLAZGOS.
+#
+# Un open que falla deja el handle en CERO — el mismo criterio que ya se
+# aplico en el gestor de objetos.  Aqui el efecto fue al reves de lo esperado:
+# el tope SUBIO.
+#
+# El motivo es instructivo.  El oraculo reusa la misma variable `key` en
+# llamadas sucesivas.  Mientras daVE NO tocaba el handle al fallar, una
+# apertura fallida dejaba puesto el handle VALIDO de la apertura anterior, y
+# las llamadas siguientes funcionaban con el — sobre un objeto que no era el
+# que se pidio.  Diecisiete aserciones pasaban por eso.
+#
+# En Windows el handle se pone en cero igual, asi que esas diecisiete tambien
+# fallan alli: no son una regresion, son hallazgos que estaban TAPADOS por un
+# handle viejo.  Arreglar una cosa quito la mascara de otra, que es el patron
+# que este gate lleva anotado varias veces — pero es la primera vez que la
+# mascara era un valor de retorno y no una region sin ejecutar.
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-227}"
+# 1103 → 1091 · `NtOpenKeyEx` hace que varias llamadas dejen de reintentarse
+# y que un bloque entre por un `skip` limpio · misma excepcion ya anotada.
+ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1091}"
 # EL TOPE DE file.c SUBIO DE 162 A 169, Y ES UNA MEJORA.
 #
 # El arnes contestaba 0 a `GetSystemDirectoryW`, y file.c (3855-3871) hace
@@ -1172,7 +1191,20 @@ ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2301}"
 # puede limpiar, y que el analisis de la caja SIGUIENTE lo encuentre sin saber
 # de donde salio.  Las dos puertas —crear con el bit y marcar despues— piden
 # lo mismo: si una lo exigiera y la otra no, bastaria crear y despues marcar.
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-233}"
+# Y DE 233 A 210 · ABRIR PIDIENDO CERO DERECHOS ES ACCESS_DENIED.
+#
+# `DesiredAccess == 0` no significa «dame lo que haya»: significa que el
+# llamador no pide NINGUN derecho, y la comprobacion de seguridad de NT no
+# concede un handle que no sirve para nada.
+#
+# La distincion importa porque un handle con acceso cero SI existe como
+# referencia —cuenta para que el objeto siga vivo— y devolverlo le daria a una
+# muestra una forma de mantener un objeto con nombre sin pedir un solo
+# permiso.
+#
+# Sobre un nombre LIBRE si funciona: ahi no hay nada que proteger todavia, y
+# el oraculo lo comprueba en la linea de al lado (om.c:3500 y :3507).
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-210}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,

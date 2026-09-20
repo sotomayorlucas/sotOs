@@ -193,6 +193,13 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
                                  const char *who)
 {
     if (c) c->n_io_other++;      /* abrir es E/S · ver `n_io_other` en io.h */
+    /* El handle de salida en CERO antes de nada · mismo criterio que
+     * `om_clear_out` en om.c, y por el mismo motivo: un llamador que mire el
+     * handle en vez del NTSTATUS usaria lo que tenia en la variable. */
+    { dave_handle_t z = 0;
+      if (!args[0]) return DAVE_STATUS_ACCESS_VIOLATION;
+      if (c->mem.write(c->mem.user, args[0], &z, sizeof(z)) != 0)
+          return DAVE_STATUS_ACCESS_VIOLATION; }
     if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
 
     char path[DAVE_FS_NAME_MAX], name[DAVE_FS_NAME_MAX];

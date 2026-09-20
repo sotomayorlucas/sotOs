@@ -165,12 +165,36 @@ static uint32_t bind_handle(dave_io_ctx_t *c, uint64_t out_ptr,
     return DAVE_STATUS_SUCCESS;
 }
 
+/* ── UN OPEN QUE FALLA DEJA EL HANDLE EN CERO ────────────────────────────
+ *
+ * El mismo criterio que en el gestor de objetos (ver `om_clear_out`): NT
+ * escribe el handle de salida ANTES de nada, y un llamador que mire el handle
+ * en vez del NTSTATUS usaria lo que tenia en la variable.  El oraculo pone
+ * `0xdeadbeef` ahi a proposito y lo comprueba en las cuatro puertas del
+ * registro (om.c:1095 y siguientes).
+ *
+ * Que este escrito dos veces —una aqui y otra en om.c— no es un descuido: son
+ * dos almacenes distintos con dos tipos de handle distintos, y la funcion es
+ * de tres lineas.  Lo que SI tiene que ser uno es el criterio, y por eso este
+ * comentario apunta al otro. */
+static uint32_t reg_clear_out(dave_io_ctx_t *c, uint64_t out_ptr)
+{
+    dave_handle_t z = 0;
+    if (!out_ptr) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.write(c->mem.user, out_ptr, &z, sizeof(z)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
 /* NtCreateKey(*Key, Access, OA, TitleIndex, Class, CreateOptions, *Disposition) */
 static uint32_t nt_create_key(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !c->reg || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    { uint32_t cz = reg_clear_out(c, args[0]);   /* ver `reg_clear_out` */
+      if (cz != DAVE_STATUS_SUCCESS) return cz; }
 
     char path[DAVE_REG_PATH_MAX];
     int n = oa_full_path(c, args[2], path, sizeof(path));
@@ -219,6 +243,9 @@ static uint32_t nt_open_key(void *ctx, const uint64_t *args, uint64_t *out)
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !c->reg || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    { uint32_t cz = reg_clear_out(c, args[0]);   /* ver `reg_clear_out` */
+      if (cz != DAVE_STATUS_SUCCESS) return cz; }
 
     char path[DAVE_REG_PATH_MAX];
     int n = oa_full_path(c, args[2], path, sizeof(path));
