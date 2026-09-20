@@ -82,6 +82,8 @@ _Static_assert(sizeof(dave_io_status_block_t) == 16,
  * `get_base_dir()` del oraculo abria \Sessions\0\… y fallaba la corrida
  * entera.  Es el defecto de siempre: dos registros del mismo hecho. */
 #define DAVE_SESSION_ID 0u
+/* De cuanto en cuanto van los ids de cliente de NT · ver `pid` mas abajo. */
+#define DAVE_NT_ID_STRIDE 4u
 /* NtCompareObjects · «son handles distintos a objetos distintos».  NO es
  * un error de handle: los dos son validos. */
 #define DAVE_STATUS_NOT_SAME_OBJECT       0xC0000238u
@@ -161,6 +163,19 @@ typedef struct {
     dave_console_t      *con;
     dave_prov_t         *prov;    /* puede ser NULL */
     dave_nt_mem_t        mem;
+    /* EL PID Y EL TID QUE VE EL PROGRAMA · en el espacio de NT, no en el de
+     * lucAs.
+     *
+     * NT reparte los ids de cliente DE CUATRO EN CUATRO —son indices en una
+     * tabla de handles del kernel— y el oraculo lo comprueba
+     * (info.c:595: `!(pid & 3)`).  El id sintetico de lucAs es consecutivo,
+     * asi que la conversion es `* DAVE_NT_ID_STRIDE`, y se hace UNA VEZ al
+     * armar la caja: el TEB, la lista de procesos y todo lo demas leen el
+     * mismo campo.
+     *
+     * Hacerla aqui dentro, en cada sitio que reporta un pid, seria el defecto
+     * de siempre — el TEB diria un numero y NtQuerySystemInformation otro, y
+     * el programa que compara los dos concluiria que hay dos procesos. */
     uint32_t             pid, tid;
 
     /* Cuantas veces una escritura fallo en la fase de SONDEO · o sea, cuantas
@@ -281,6 +296,9 @@ typedef struct {
     } thrback;
 
     /* El proximo tid · los hilos se numeran por caja, no globalmente. */
+    /* El proximo TID · avanza de DAVE_NT_ID_STRIDE en DAVE_NT_ID_STRIDE,
+     * porque `NtOpenThread` redondea hacia abajo el id que recibe y tids
+     * consecutivos dejarian tres de cada cuatro hilos inalcanzables. */
     uint64_t next_tid;
 
     /* ── LO QUE LOS HILOS HACEN OBSERVABLE ────────────────────────────────
@@ -369,6 +387,12 @@ typedef struct {
      * distinto sin que una pise a la otra, que es la forma que
      * truth_get_machine(st, ...) tomo en lucAs. */
     uint64_t peb_base, teb_base;
+    /* La pila del hilo PRINCIPAL · `stack_base` es el TOPE y `stack_limit` el
+     * fondo, que es al reves de lo que los nombres sugieren (convenio de NT;
+     * ver peb.h).  Los pide SystemExtendedProcessInformation, y con ellos una
+     * herramienta atribuye un hilo a su pila — que es la otra mitad de ver
+     * una inyeccion. */
+    uint64_t stack_base, stack_limit;
     uint64_t debug_port;       /* 0 · daVE no es un depurador de NT */
     uint64_t debug_object;     /* 0 · sin objeto de depuracion */
     uint32_t debug_flags;      /* bit 0 = NO heredar el depurador */

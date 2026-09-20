@@ -1409,3 +1409,78 @@ lado.
 a 37 KB y el total se fue de rango — y lo que se vio no fue «no cabe» sino
 **`0 exportaciones · 0 bytes`**, porque el constructor aborta entero. Ahora sale
 de `DAVE_NATIVE_BLOB_VSIZE`, redondeado a 64 KB.
+
+---
+
+## Decimonovena tanda · la LISTA DE PROCESOS, y el id de cliente de NT
+
+| archivo | hallazgos | al empezar la sesión |
+|---|---|---|
+| `om.c` | **415** | 3079 |
+| `info.c` | **391** | 497 |
+| `file.c` | 243 | 249 |
+| `large_int.c` | 38 | 38 |
+| `reg.c` | 25 | 25 |
+| `sync.c` | 24 | 25 |
+| `virtual.c` | 12 | 12 |
+| `error.c` | **0** | 524 |
+| | **1148** | **4449** |
+
+### `SystemProcessInformation` · **la** sonda anti-sandbox
+
+Una muestra recorre esta lista buscando `vmtoolsd.exe`, `wireshark.exe`,
+`procmon.exe`; si encuentra alguno, no ejecuta el payload. Que daVE no la
+conteste no la vuelve invisible — la vuelve **inobservable**: el binario se va
+por la rama de error y el análisis ve «no hizo nada».
+
+daVE contesta la verdad de esta máquina, que hoy es un proceso. El hook de esta
+`Nt*` es donde una política «sandbox-limpio» agregaría sus `explorer.exe`;
+inventarlos aquí pondría la mentira fuera de la política.
+
+Con su variante extendida (clase 57), cuyos cuatro campos de más —`StackBase`,
+`StackLimit`, `Win32StartAddress`, `TebBase`— son exactamente los que una
+herramienta usa para **atribuir un hilo**, y por eso los que interesa que daVE
+conteste de verdad.
+
+### El id de cliente de NT va de cuatro en cuatro, y eso son DOS reglas
+
+El oráculo comprueba `!(pid & 3)` sobre cada entrada de la lista **y** que
+`NtOpenThread(GetCurrentThreadId() + 1)` abra el mismo hilo. Son la misma regla
+vista por sus dos caras: los ids de cliente son índices en una tabla del kernel
+y los dos bits bajos no son identidad.
+
+daVE tenía media: repartía ids consecutivos. Con el redondeo implementado y sin
+la alineación, **tres de cada cuatro hilos habrían quedado inalcanzables** — el
+redondeo los mandaba al vecino. La prueba de host recorre `tid+0..+3` y exige
+que los cuatro abran el mismo objeto, y que `tid+1000` siga sin existir.
+
+### Tres nombres que mentían, y uno de ellos me costó una tarde
+
+| dónde | decía | guardaba |
+|---|---|---|
+| `dave_nt_obj_t.thr_owner_pid` | un pid | `self_process_id`, el id de **objeto** del proceso |
+| `THREAD_BASIC_INFORMATION.ClientId.UniqueProcess` | — | `self_process_id` en vez del pid |
+| `SYSTEM_PROCESS_INFORMATION.UniqueProcessId` | — | lo mismo, en mi primer intento |
+
+El campo se llama ahora `thr_owner_proc_id`. Un nombre que no dice lo que
+guarda es la versión más barata del defecto de esta casa, y la más fácil de
+propagar: yo mismo comparé uno contra el otro al escribir la lista.
+
+### Y el **orden de dos líneas**
+
+`GetCurrentProcessId()` no es una llamada: `winbase.h` la define como
+`NtCurrentTeb()->ClientId.UniqueProcess`. El pid que el programa cree que tiene
+sale del TEB y de ningún otro lado.
+
+Puse `P.pid = b->ctx.pid` cien líneas **antes** de que `b->ctx.pid` se
+asignara. El síntoma fue perfecto en su inutilidad: el oráculo enumeraba la
+lista, veía su propio nombre impreso en el contexto del error, y decía **«Test
+process not found»** — porque el pid de la lista era 4 y el del TEB era 0.
+
+### Lo que el gate aprendió
+
+La comprobación del grafo estaba escrita como `grafo · CIFRADO MASIVO · pid=1`.
+Al cambiar la numeración de los pids, **falló una comprobación sobre algo que
+seguía funcionando**. El pid es un detalle de cómo se numeran las cajas; lo que
+la prueba dice medir es el patrón y cuántos objetos. Ahora eso es lo que
+compara.

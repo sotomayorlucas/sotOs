@@ -82,9 +82,59 @@ static uint32_t nt_terminate_process(void *ctx, const uint64_t *args,
     return DAVE_STATUS_SUCCESS;
 }
 
+/* NtOpenProcess(Handle, Access, ObjectAttributes, ClientId)
+ *
+ * Abre un proceso POR SU ID.  daVE modela un proceso por caja, asi que la
+ * unica respuesta honesta es: si el id es el propio, un handle; si es otro,
+ * decirlo.
+ *
+ * EL ID DE CLIENTE SE REDONDEA HACIA ABAJO · los ids de NT van de cuatro en
+ * cuatro y los dos bits bajos no son identidad.  `NtOpenProcess(pid + 1)`
+ * abre EL MISMO proceso, y el oraculo lo comprueba con +1, +2 y +3
+ * (info.c:683).  La misma regla que en NtOpenThread, y por el mismo hecho.
+ *
+ * Lo que NO hace queda dicho: un pid ajeno devuelve NOT_IMPLEMENTED y se
+ * CUENTA.  Inventar un handle a un proceso que no existe haria que una
+ * muestra creyera que puede inyectar en el — y el analisis veria una
+ * inyeccion que nunca ocurrio. */
+static uint32_t nt_open_process(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!args[0] || !args[3]) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint64_t pid = 0;
+    if (c->mem.read(c->mem.user, args[3], &pid, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (!pid) return DAVE_STATUS_INVALID_PARAMETER;
+    pid &= ~(uint64_t)(DAVE_NT_ID_STRIDE - 1);
+
+    if (pid != (uint64_t)c->pid) {
+        c->n_cross_process++;
+        return DAVE_STATUS_NOT_IMPLEMENTED;
+    }
+
+    dave_handle_t h = 0;
+    uint32_t st = dave_ht_create(c->ht, DAVE_OBJ_PROCESS, 0, c->self_process_id,
+                                 (dave_access_t)args[1], 0, &h);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    if (c->mem.write(c->mem.user, args[0], &h, sizeof(h)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
 int dave_proc_register(void)
 {
-    uint16_t id = id_of("NtTerminateProcess");
-    if (id == DAVE_NT_ID_NONE) return 0;
-    return dave_nt_register(id, nt_terminate_process) ? 1 : 0;
+    static const struct { const char *n; dave_nt_handler_t f; } m[] = {
+        { "NtTerminateProcess", nt_terminate_process },
+        { "NtOpenProcess",      nt_open_process },
+    };
+    int n = 0;
+    for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {
+        uint16_t id = id_of(m[i].n);
+        if (id == DAVE_NT_ID_NONE) continue;
+        if (dave_nt_register(id, m[i].f)) n++;
+    }
+    return n;
 }

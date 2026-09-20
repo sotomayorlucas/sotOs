@@ -88,7 +88,7 @@ static dave_nt_obj_t *thread_of(dave_io_ctx_t *c, uint64_t h, uint32_t *st)
         for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
             dave_nt_obj_t *o = &c->objs->o[i];
             if (o->in_use && o->type == DAVE_OBJ_THREAD &&
-                o->thr_tid == c->tid && o->thr_owner_pid == c->self_process_id)
+                o->thr_tid == c->tid && o->thr_owner_proc_id == c->self_process_id)
             { *st = DAVE_STATUS_SUCCESS; return o; }
         }
         *st = DAVE_STATUS_INVALID_HANDLE;
@@ -152,8 +152,15 @@ static uint32_t nt_create_thread_ex(void *ctx, const uint64_t *args, uint64_t *o
         (void)dave_vm_free(c->vm, &fb, &fs, DAVE_MEM_RELEASE);
         return DAVE_STATUS_INSUFFICIENT_RESOURCES;
     }
-    o->thr_owner_pid = c->self_process_id;
-    o->thr_tid    = ++c->next_tid;
+    o->thr_owner_proc_id = c->self_process_id;
+    /* LOS TIDS VAN DE CUATRO EN CUATRO · son ids de cliente de NT, y NT los
+     * reparte alineados (el oraculo lo comprueba con `!(tid & 3)`).
+     *
+     * No es cosmetica: `NtOpenThread` REDONDEA HACIA ABAJO el id que recibe,
+     * asi que si daVE repartiera tids consecutivos, tres de cada cuatro
+     * hilos serian inalcanzables — el redondeo los mandaria al vecino. */
+    c->next_tid += DAVE_NT_ID_STRIDE;
+    o->thr_tid    = c->next_tid;
     o->thr_start  = args[4];
     o->thr_param  = args[5];
     o->thr_stack  = sbase;
@@ -300,6 +307,19 @@ static uint32_t nt_open_thread(void *ctx, const uint64_t *args, uint64_t *out)
     if (c->mem.read(c->mem.user, args[3] + 8, &tid, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     if (!tid) return DAVE_STATUS_INVALID_PARAMETER;
+    /* EL ID DE CLIENTE SE REDONDEA HACIA ABAJO.
+     *
+     * Los ids de cliente de NT son indices en una tabla del kernel y van de
+     * cuatro en cuatro; los dos bits bajos no forman parte de la identidad.
+     * Por eso `NtOpenThread(GetCurrentThreadId() + 1)` abre EL MISMO hilo, y
+     * el oraculo lo comprueba con +1, +2 y +3 (info.c:703).
+     *
+     * No es una curiosidad: es lo que hace que un id filtrado por un canal
+     * que redondea siga sirviendo, y lo que explica la otra mitad de la regla
+     * —que todos los ids que NT reporta tengan los dos bits bajos en cero—.
+     * Las dos salen del mismo hecho y estaban a medias: daVE reportaba ids
+     * alineados y despues no aceptaba los vecinos. */
+    tid &= ~(uint64_t)(DAVE_NT_ID_STRIDE - 1);
 
     dave_nt_obj_t *o = 0;
     for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
@@ -309,7 +329,7 @@ static uint32_t nt_open_thread(void *ctx, const uint64_t *args, uint64_t *out)
          * daVE no tiene modelo de procesos todavia: contestar que si seria
          * inventar un proceso ajeno. */
         if (q->in_use && q->type == DAVE_OBJ_THREAD && q->thr_tid == tid &&
-            q->thr_owner_pid == c->self_process_id)
+            q->thr_owner_proc_id == c->self_process_id)
         { o = q; break; }
     }
     if (!o) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
@@ -339,7 +359,7 @@ int dave_threads_reap_process(dave_io_ctx_t *c)
     for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
         dave_nt_obj_t *o = &c->objs->o[i];
         if (!o->in_use || o->type != DAVE_OBJ_THREAD) continue;
-        if (o->thr_owner_pid != c->self_process_id) continue;
+        if (o->thr_owner_proc_id != c->self_process_id) continue;
         dave_thread_died(c, o, 0);
         dave_objs_destroy(c->objs, o->obj_id);
         n++;
@@ -394,7 +414,7 @@ int dave_thread_register_main(dave_io_ctx_t *c, uint64_t entry, uint64_t stack)
     if (!c || !c->objs) return 0;
     dave_nt_obj_t *o = dave_objs_create(c->objs, DAVE_OBJ_THREAD, "", 0);
     if (!o) return 0;
-    o->thr_owner_pid = c->self_process_id;
+    o->thr_owner_proc_id = c->self_process_id;
     o->thr_tid    = c->tid;
     o->thr_start  = entry;
     o->thr_is_main = 1;
@@ -403,7 +423,10 @@ int dave_thread_register_main(dave_io_ctx_t *c, uint64_t entry, uint64_t stack)
                             * devolveria dos veces. */
     (void)stack;
     o->thr_exited = 0;
+    /* El siguiente tid arranca DESPUES del principal, y alineado · ver el
+     * comentario de `thr_tid` en nt_create_thread_ex. */
     if (c->next_tid < c->tid) c->next_tid = c->tid;
+    c->next_tid &= ~(uint64_t)(DAVE_NT_ID_STRIDE - 1);
     return 1;
 }
 

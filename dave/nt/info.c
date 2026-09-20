@@ -29,6 +29,7 @@
  */
 #include "peb.h"
 #include "io.h"
+#include "object.h"     /* la lista de procesos enumera los HILOS vivos */
 #include "../nt_table.h"
 #include "../deception/policy.h"
 #include <string.h>
@@ -42,6 +43,13 @@
 /* um/winternl.h:391 */
 #define DAVE_SystemBasicInformation    0
 #define DAVE_SystemPerformanceInformation 2
+#define DAVE_SystemProcessInformation  5
+/* La misma lista con hilos MAS GORDOS · cada SYSTEM_EXTENDED_THREAD_INFORMATION
+ * agrega StackBase, StackLimit, Win32StartAddress y TebBase (winternl.h:2447).
+ * Son 0x88 en vez de 0x50, y los cuatro campos de mas son justo los que una
+ * herramienta de analisis usa para atribuir un hilo — asi que son tambien los
+ * que interesa que daVE conteste de verdad. */
+#define DAVE_SystemExtendedProcessInformation 57
 #define DAVE_SystemTimeOfDayInformation 3
 #define DAVE_SystemHandleInformation   16
 #define DAVE_SystemFileCacheInformation 21
@@ -264,6 +272,170 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
         }
         return DAVE_STATUS_SUCCESS;
     }
+    case DAVE_SystemExtendedProcessInformation:
+    case DAVE_SystemProcessInformation: {
+        /* ── LA LISTA DE PROCESOS ─────────────────────────────────────────
+         *
+         * Es LA sonda anti-sandbox.  Una muestra recorre esta lista buscando
+         * `vmtoolsd.exe`, `wireshark.exe`, `procmon.exe`, `ollydbg.exe`; si
+         * encuentra alguno, no ejecuta el payload.  Que daVE no la conteste
+         * no la vuelve invisible: la vuelve INOBSERVABLE, que es peor — el
+         * binario se va por la rama de error y el analisis ve «no hizo nada».
+         *
+         * daVE contesta LA VERDAD de esta maquina: los procesos que hay, que
+         * hoy es UNO.  Inventar aqui una lista de procesos de escritorio
+         * pondria la mentira fuera de la politica de deception, que es justo
+         * lo que el goal no quiere; el hook de esta Nt* es donde una politica
+         * «sandbox-limpio» agrega sus explorer.exe y svchost.exe.
+         *
+         * Layout x64 · winternl.h:2790, los offsets estan en el comentario de
+         * cada campo del propio encabezado:
+         *   +0x00 NextEntryOffset   +0x04 dwThreadCount
+         *   +0x38 ProcessName (UNICODE_STRING)
+         *   +0x48 dwBasePriority    +0x50 UniqueProcessId
+         *   +0x58 ParentProcessId   +0x60 HandleCount
+         *   +0x64 SessionId         +0x100 ti[]
+         * SYSTEM_THREAD_INFORMATION mide 0x50 y su ClientId va en +0x28.
+         *
+         * EL NOMBRE VA DETRAS DE LOS HILOS, no entre la cabecera y ellos:
+         * `ti[]` es un arreglo flexible y el llamante lo indexa desde +0x100.
+         * Ponerlo en medio le haria leer el nombre como si fuera un hilo. */
+        enum { SPI_HDR = 0x100, STI_BASE = 0x50, STI_EXT = 0x88 };
+
+        int ext = (DAVE_ARG_U32(args[0]) == DAVE_SystemExtendedProcessInformation);
+        const uint32_t STI = ext ? STI_EXT : STI_BASE;
+        const char *nm = c->image_name ? c->image_name : "dave.exe";
+        uint32_t nch = 0; while (nm[nch]) nch++;
+
+        /* Los hilos VIVOS de esta caja · salen del almacen de objetos, que es
+         * donde viven.  Contarlos aqui y no llevar un contador aparte es lo
+         * que impide que los dos se separen. */
+        uint32_t nthr = 0;
+        if (c->objs) {
+            for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
+                const dave_nt_obj_t *o = &c->objs->o[i];
+                if (o->in_use && o->type == DAVE_OBJ_THREAD && !o->thr_exited
+                    && o->thr_owner_proc_id == c->self_process_id) nthr++;
+            }
+        }
+        if (!nthr) nthr = 1;         /* el principal siempre esta */
+
+        uint32_t namebytes = (nch + 1) * 2;
+        uint32_t entry = SPI_HDR + nthr * STI;
+        uint64_t need = entry + namebytes;
+
+        if (DAVE_ARG_U32(args[2]) < need) {
+            if (args[3]) c->mem.write(c->mem.user, args[3], &need, RETLEN_W);
+            return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        }
+
+        uint8_t hdr[SPI_HDR];
+        memset(hdr, 0, sizeof(hdr));
+        { uint32_t z = 0; memcpy(hdr + 0x00, &z, 4); }   /* NextEntryOffset=0:
+                                                          * es la ULTIMA */
+        memcpy(hdr + 0x04, &nthr, 4);
+        { uint16_t l = (uint16_t)(nch * 2), m = (uint16_t)namebytes;
+          memcpy(hdr + 0x38, &l, 2); memcpy(hdr + 0x3A, &m, 2); }
+        { uint64_t p = args[1] + entry; memcpy(hdr + 0x40, &p, 8); }
+        { uint32_t prio = 8; memcpy(hdr + 0x48, &prio, 4); }
+        /* El PID · el oraculo comprueba que los dos bits bajos son CERO
+         * (info.c:595), porque NT reparte los ids de cliente de cuatro en
+         * cuatro.  Un pid impar delata la maquina tanto como un uptime de
+         * cuarenta segundos. */
+        /* EL PID QUE VE EL PROGRAMA · `c->pid`, el mismo que el TEB.
+         *
+         * El primer intento uso `self_process_id`, que es la identidad del
+         * proceso COMO OBJETO (un id de STO) y no el pid: el test buscaba su
+         * propio `GetCurrentProcessId()` en la lista y no se encontraba —
+         * «Test process not found».  Dos registros del mismo hecho, otra vez,
+         * y aqui la consecuencia era que el proceso no existiera para si
+         * mismo. */
+        { uint64_t pid = c->pid; memcpy(hdr + 0x50, &pid, 8); }
+        { uint64_t ppid = 0; memcpy(hdr + 0x58, &ppid, 8); }
+        uint32_t nh = 0;
+        for (int i = 0; i < DAVE_HANDLE_MAX; ++i)
+            if (c->ht && c->ht->e[i].in_use) nh++;
+        memcpy(hdr + 0x60, &nh, 4);
+        { uint32_t sid = DAVE_SESSION_ID; memcpy(hdr + 0x64, &sid, 4); }
+        if (c->mem.write(c->mem.user, args[1], hdr, sizeof(hdr)) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+
+        /* Los hilos · cada uno con SU direccion de arranque, que es el dato
+         * con el que se ve una inyeccion. */
+        uint32_t k = 0;
+        uint8_t ti[STI_EXT];
+        if (c->objs) {
+            for (int i = 0; i < DAVE_NT_OBJ_MAX && k < nthr; ++i) {
+                const dave_nt_obj_t *o = &c->objs->o[i];
+                if (!(o->in_use && o->type == DAVE_OBJ_THREAD && !o->thr_exited
+                      && o->thr_owner_proc_id == c->self_process_id)) continue;
+                memset(ti, 0, sizeof(ti));
+                { uint64_t sa = o->thr_start; memcpy(ti + 0x20, &sa, 8); }
+                { uint64_t pid = c->pid; memcpy(ti + 0x28, &pid, 8); }
+                { uint64_t tid = o->thr_tid; memcpy(ti + 0x30, &tid, 8); }
+                { uint32_t prio = 8;
+                  memcpy(ti + 0x38, &prio, 4); memcpy(ti + 0x3C, &prio, 4); }
+                if (ext) {
+                    /* La pila y la direccion Win32 · es con lo que una
+                     * herramienta atribuye un hilo a su modulo, y por eso es
+                     * tambien con lo que se ve una inyeccion. */
+                    /* El hilo PRINCIPAL no lleva su pila en el objeto —es de
+                     * la caja, no del objeto, para no soltarla dos veces— asi
+                     * que sus limites salen del contexto.  Los demas si. */
+                    uint64_t sb = o->thr_is_main ? c->stack_base : o->thr_stack;
+                    uint64_t sl = o->thr_is_main ? c->stack_limit : 0;
+                    memcpy(ti + 0x50, &sb, 8);
+                    memcpy(ti + 0x58, &sl, 8);
+                    memcpy(ti + 0x60, &o->thr_start, 8);
+                    if (o->thr_is_main) memcpy(ti + 0x68, &c->teb_base, 8);
+                    /* El TEB de los hilos que creo daVE sale del fondo de
+                     * TEBs y su direccion la sabe la caja, no el objeto.
+                     * Decir cero es mejor que inventar una direccion
+                     * plausible: una herramienta que la siga leeria basura. */
+                }
+                if (c->mem.write(c->mem.user, args[1] + SPI_HDR + k * STI,
+                                 ti, STI) != 0)
+                    return DAVE_STATUS_ACCESS_VIOLATION;
+                k++;
+            }
+        }
+        for (; k < nthr; ++k) {
+            memset(ti, 0, sizeof(ti));
+            { uint64_t sa = c->image_entry; memcpy(ti + 0x20, &sa, 8); }
+            { uint64_t pid = c->pid; memcpy(ti + 0x28, &pid, 8); }
+            { uint64_t tid = (uint64_t)c->tid; memcpy(ti + 0x30, &tid, 8); }
+            { uint32_t prio = 8;
+              memcpy(ti + 0x38, &prio, 4); memcpy(ti + 0x3C, &prio, 4); }
+            if (ext) {
+                /* El hilo PRINCIPAL · su pila y su TEB salen del contexto,
+                 * que es donde los dejo el que armo la caja.  El oraculo
+                 * comprueba que el TebBase coincide con el que
+                 * `NtQueryInformationThread(ThreadBasicInformation)` devuelve
+                 * (info.c:655): dos respuestas sobre el mismo hilo que no
+                 * coincidan harian que una herramienta lo cuente dos veces. */
+                memcpy(ti + 0x50, &c->stack_base, 8);
+                memcpy(ti + 0x58, &c->stack_limit, 8);
+                memcpy(ti + 0x60, &c->image_entry, 8);
+                memcpy(ti + 0x68, &c->teb_base, 8);
+            }
+            if (c->mem.write(c->mem.user, args[1] + SPI_HDR + k * STI,
+                             ti, STI) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+        }
+
+        for (uint32_t i = 0; i < nch; ++i) {
+            uint16_t w = (uint8_t)nm[i];
+            if (c->mem.write(c->mem.user, args[1] + entry + i * 2, &w, 2) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+        }
+        { uint16_t z = 0;
+          if (c->mem.write(c->mem.user, args[1] + entry + nch * 2, &z, 2) != 0)
+              return DAVE_STATUS_ACCESS_VIOLATION; }
+
+        if (args[3] && c->mem.write(c->mem.user, args[3], &need, RETLEN_W) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        return DAVE_STATUS_SUCCESS;
+    }
     case DAVE_SystemPerformanceInformation: {
         /* SYSTEM_PERFORMANCE_INFORMATION · 312 bytes en x64 (winternl.h:2790,
          * contados campo a campo con su alineacion).
@@ -460,14 +632,32 @@ static uint32_t nt_qit(void *ctx, const uint64_t *args, uint64_t *out)
     /* El handle antes que la clase · igual que en los procesos (O15).  El 0
      * no es «este hilo»: NtCurrentThread() es (HANDLE)-2. */
     if (args[0] == 0) return DAVE_STATUS_INVALID_HANDLE;
+    /* UN HANDLE A OTRO HILO YA ES CONTESTABLE.
+     *
+     * Esta rama devolvia NOT_IMPLEMENTED para cualquier handle que no fuera
+     * el pseudo-handle -2, y tenia razon cuando daVE no tenia objetos de
+     * hilo.  Ahora los tiene: `NtOpenThread` devuelve un handle a un objeto
+     * con su tid, su pila y su direccion de arranque, asi que negarse a
+     * describirlo es esconder algo que SI se sabe.
+     *
+     * Y esconderlo tiene consecuencia: el oraculo abre su propio hilo por
+     * CLIENT_ID y pregunta por el (info.c:710); sin respuesta, la direccion
+     * de TEB con la que compara la lista de procesos queda sin calcular y
+     * arrastra otra asercion.
+     *
+     * Lo que sigue sin contestarse es un hilo de OTRO proceso, que es otra
+     * cosa: ahi no hay objeto, y se cuenta. */
+    dave_nt_obj_t *th = 0;
     if (args[0] != DAVE_CURRENT_THREAD) {
         const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
         if (!e) return DAVE_STATUS_INVALID_HANDLE;
         if (e->type != DAVE_OBJ_THREAD) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
-        /* Otro hilo · daVE despacha en uno solo, asi que no hay estado ajeno
-         * que contar.  Se dice y se cuenta en vez de inventarlo. */
-        c->n_cross_process++;
-        return DAVE_STATUS_NOT_IMPLEMENTED;
+        th = c->objs ? dave_objs_by_id(c->objs, e->obj_id) : 0;
+        if (!th) return DAVE_STATUS_INVALID_HANDLE;
+        if (th->thr_owner_proc_id != c->self_process_id) {
+            c->n_cross_process++;
+            return DAVE_STATUS_NOT_IMPLEMENTED;
+        }
     }
 
     switch (DAVE_ARG_U32(args[1])) {
@@ -482,9 +672,20 @@ static uint32_t nt_qit(void *ctx, const uint64_t *args, uint64_t *out)
          *   +44 LONG      BasePriority   */
         uint8_t tbi[48];
         memset(tbi, 0, sizeof(tbi));
-        memcpy(tbi + 8, &c->teb_base, 8);
-        { uint64_t p = c->self_process_id, t = c->tid;
+        /* El TEB del hilo PRINCIPAL lo sabe el contexto; el de los demas lo
+         * sabe la caja y no el objeto, asi que se dice CERO en vez de
+         * inventar una direccion plausible. */
+        if (!th || th->thr_is_main) memcpy(tbi + 8, &c->teb_base, 8);
+        /* UniqueProcess es el PID, no el id de objeto del proceso · el
+         * primer intento puso `self_process_id` y el oraculo comparaba
+         * contra `GetCurrentProcessId()`.  Dos numeros distintos con nombres
+         * parecidos, otra vez. */
+        { uint64_t p = c->pid;
+          uint64_t t = th ? th->thr_tid : (uint64_t)c->tid;
           memcpy(tbi + 16, &p, 8); memcpy(tbi + 24, &t, 8); }
+        if (th && th->thr_exited) {
+            uint32_t es = th->thr_exit_status; memcpy(tbi + 0, &es, 4);
+        }
         { uint64_t aff = 1; memcpy(tbi + 32, &aff, 8); }   /* un procesador */
         { int32_t pr = 8; memcpy(tbi + 40, &pr, 4); memcpy(tbi + 44, &pr, 4); }
         return put_fixed_quiet(c, args[2], args[3], tbi, sizeof(tbi), args[4]);

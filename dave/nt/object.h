@@ -106,7 +106,17 @@ typedef struct dave_nt_obj {
      * PASAR tres aserciones de `NtOpenThread` en el binario SIGUIENTE, que
      * encontraba un hilo de la corrida anterior.  Un falso verde, que es
      * peor que un rojo. */
-    uint64_t        thr_owner_pid;
+    /* EL ID DE OBJETO DEL PROCESO, no su pid.
+     *
+     * Se llamaba `thr_owner_pid` y el nombre mentia: guarda
+     * `ctx->self_process_id` —la identidad del proceso como OBJETO— y no el
+     * pid que el programa ve en su TEB.  Son dos numeros distintos, y yo
+     * mismo me equivoque comparando uno contra el otro al escribir la lista
+     * de procesos: el proceso no se encontraba a si mismo.
+     *
+     * Un campo cuyo nombre no dice lo que guarda es la version mas barata del
+     * defecto de esta casa. */
+    uint64_t        thr_owner_proc_id;
     uint64_t        thr_tid;
     uint64_t        thr_start;
     uint64_t        thr_param;

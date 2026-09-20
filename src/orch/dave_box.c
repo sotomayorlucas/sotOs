@@ -820,6 +820,24 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * (gs:0x60 → PEB → Ldr → lista) es EXACTAMENTE como una muestra encuentra
      * ntdll sin importar nada. */
     {
+        /* EL PID VA ANTES QUE EL TEB, y el orden importa de verdad.
+         *
+         * `GetCurrentProcessId()` NO es una llamada: winbase.h la define como
+         * `NtCurrentTeb()->ClientId.UniqueProcess`.  O sea que el numero que
+         * el programa cree que es su pid sale del TEB y de ningun otro lado.
+         *
+         * Yo puse `P.pid = b->ctx.pid` cuando `b->ctx.pid` todavia valia
+         * CERO —se asignaba cien lineas mas abajo— y el sintoma fue perfecto
+         * en su inutilidad: el oraculo enumeraba la lista de procesos, veia
+         * su propio nombre, y decia «Test process not found», porque el pid
+         * de la lista era 4 y el del TEB era 0.  Dos registros del mismo
+         * hecho separados por el ORDEN de dos lineas.
+         *
+         * El id de lucAs es consecutivo; el de NT va de cuatro en cuatro (ver
+         * el comentario de `pid` en dave/nt/io.h). */
+        b->ctx.pid = (uint32_t)st->synthetic_pid * DAVE_NT_ID_STRIDE;
+        b->ctx.tid = (uint32_t)st->synthetic_pid * DAVE_NT_ID_STRIDE;
+
         dave_peb_t P;
         memset(&P, 0, sizeof(P));
         P.peb_base = DAVE_PEB_BASE;
@@ -827,8 +845,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         P.ldr_base = DAVE_LDR_BASE;
         P.image_base = img.image_base;
         P.ntdll_base = DAVE_NTDLL_BASE;
-        P.pid = (uint32_t)st->synthetic_pid;
-        P.tid = (uint32_t)st->synthetic_pid;
+        P.pid = b->ctx.pid;
+        P.tid = b->ctx.tid;
         /* being_debugged queda en 0 · es la VERDAD (daVE no es un depurador de
          * NT) y la politica de deception es la que decide si mentir. */
         uint64_t pages[3] = { DAVE_TEB_BASE, DAVE_PEB_BASE, DAVE_LDR_BASE };
@@ -913,6 +931,10 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * mirar al lado equivocado a todo el que sondee su pila. */
         b->peb_desc.stack_base  = (uint64_t)(uintptr_t)stack_top;
         b->peb_desc.stack_limit = sbase;
+        /* Y en el contexto, que es de donde los lee la lista de procesos · el
+         * TEB y esa lista tienen que decir lo MISMO sobre la misma pila. */
+        b->ctx.stack_base  = b->peb_desc.stack_base;
+        b->ctx.stack_limit = b->peb_desc.stack_limit;
         if (dave_peb_write(&b->ctx, &b->peb_desc) != DAVE_STATUS_SUCCESS) {
             printf("[dave] no se pudo escribir el PEB/TEB\n");
             dave_box_release(b); return -1;
@@ -969,8 +991,6 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
       if (!fx.rva)
           printf("[dave] aviso · sin KiUserExceptionDispatcher · los faults matan la caja\n"); }
     b->ctx.cont_regs = &b->cont_regs;
-    b->ctx.pid    = (uint32_t)st->synthetic_pid;
-    b->ctx.tid    = (uint32_t)st->synthetic_pid;
     b->ctx.self_process_id = 0x9000 + (uint64_t)st->slot_index;
     b->ctx.image_name = g_next_image;
     /* LA VERDAD · NX se aplica en esta caja.  Un binario puede pedir

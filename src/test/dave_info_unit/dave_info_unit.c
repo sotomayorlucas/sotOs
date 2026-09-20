@@ -399,8 +399,10 @@ int main(void)
         chk(get64(BUF + 8) == C.teb_base,
             "TebBaseAddress en +8 · en +4 caeria medio puntero, y los 4 de "
             "relleno tras el NTSTATUS son parte del contrato de x64");
-        chk(get64(BUF + 16) == 0x9001 && get64(BUF + 24) == 7,
-            "el CLIENT_ID lleva proceso y hilo, en ese orden");
+        chk(get64(BUF + 16) == C.pid && get64(BUF + 24) == C.tid,
+            "el CLIENT_ID lleva proceso y hilo, en ese orden · y el proceso "
+            "es el PID que ve el programa, no el id de objeto del proceso: "
+            "son dos numeros distintos con nombres parecidos");
         chk(get64(BUF + 32) == 1, "AffinityMask · un procesador");
 
         /* La que mataba la corrida. */
@@ -502,6 +504,50 @@ int main(void)
         }
         chk(1, "0, 24, 32 y 48 pasan; 8, 40 y 49 no · y lo que no se pidio "
                "NO se pisa");
+    }
+
+    grp("15 · SystemProcessInformation · LA sonda anti-sandbox");
+    {
+        reset();
+        C.image_name = "muestra.exe";
+        C.self_process_id = 0x9001;    /* la identidad como OBJETO */
+        C.pid = 3 * DAVE_NT_ID_STRIDE; /* el pid que ve el programa */
+        C.image_entry = 0x140001000ull;
+        uint32_t h1 = 0;
+        dave_ht_create(&HT, DAVE_OBJ_EVENT, 1, 11, 0x1F0003, 0, &h1);
+
+        put64(RLEN, 0xDEADBEEFull);
+        chk(QSI(5, BUF, 0, RLEN) == S_LEN_MISMATCH,
+            "con buffer de 0 dice INFO_LENGTH_MISMATCH");
+        uint32_t need = get32(RLEN);
+        chk(need == 0x100 + 0x50 + 12 * 2,
+            "y el largo es cabecera(0x100) + un hilo(0x50) + el nombre · el "
+            "nombre va DETRAS de los hilos porque `ti[]` es un arreglo "
+            "flexible que el llamante indexa desde +0x100");
+
+        chk(QSI(5, BUF, need, RLEN) == S_SUCCESS, "y despues contesta");
+        chk(get32(BUF + 0x00) == 0,
+            "NextEntryOffset = 0 · es la ultima (y la unica) entrada");
+        chk(get32(BUF + 0x04) == 1, "un hilo");
+        chk(get64(BUF + 0x50) == C.pid,
+            "el PID es el MISMO que ve el programa en su TEB · el primer "
+            "intento uso `self_process_id`, que es la identidad del proceso "
+            "como OBJETO, y el test no se encontraba a si mismo");
+        chk((get64(BUF + 0x50) & 3) == 0,
+            "y los dos bits bajos en CERO · NT reparte los ids de cliente de "
+            "cuatro en cuatro (info.c:595), y la conversion se hace UNA VEZ "
+            "al armar la caja y no aqui");
+        chk(get32(BUF + 0x60) == 1, "un handle abierto");
+        char nm[64];
+        chk(strcmp(read_us(BUF + 0x38, nm, sizeof(nm)), "muestra.exe") == 0,
+            "y el NOMBRE del binario · es lo que una muestra compara contra "
+            "su lista de vmtoolsd.exe y wireshark.exe");
+        uint64_t sb; memcpy(&sb, gm + (BUF - GBASE) + 0x38 + 8, 8);
+        chk(sb == BUF + 0x100 + 0x50,
+            "el Buffer del nombre apunta DETRAS del arreglo de hilos");
+        chk(get64(BUF + 0x100 + 0x20) == 0x140001000ull,
+            "y el hilo lleva SU direccion de arranque · es el dato con el que "
+            "se ve una inyeccion");
     }
 
     printf("dave_info_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

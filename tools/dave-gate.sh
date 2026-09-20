@@ -114,7 +114,11 @@ case "$r3" in *EVASION*) echo "PASS · bajo HONEY vuelve a EVADIR · la rama de 
   && echo "PASS · bajo politica LIMPIA el payload SI corre · el reconocimiento se desvio" \
   || { echo "FAIL · el payload no corrio bajo politica limpia"; fail=1; }
 
-[ "$(g 'grafo · CIFRADO MASIVO · pid=1 · 4 objetos')" -ge 1 ] \
+# EL PID NO VA EN LA CADENA · es un detalle de como se numeran las cajas, y
+# cambiarlo (los ids de cliente de NT van de cuatro en cuatro) hacia FALLAR
+# una comprobacion sobre algo que seguia funcionando.  Lo que se comprueba es
+# el PATRON y CUANTOS objetos, que es lo que la prueba dice medir.
+[ "$(g 'grafo · CIFRADO MASIVO · pid=[0-9]* · 4 objetos')" -ge 1 ] \
   && echo "PASS · EL GRAFO DETECTA EL PATRON SOLO · 4 objetos leidos-y-sobreescritos" \
   || { echo "FAIL · el grafo no detecto el cifrado masivo"; fail=1; }
 
@@ -349,7 +353,7 @@ ntfloor file    "${DAVE_NTDLL_MIN_FILE:-1410}"
 # ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
 # syscalls hasta que tambien terminen: no tener resumen que leer es
 # exactamente lo que significa que todavia se mueren a mitad.
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-417}"
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-415}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,
@@ -358,7 +362,7 @@ ntcheck error   "${DAVE_NTDLL_MAX_ERROR:-0}"
 ntexec  error   "${DAVE_NTDLL_EXEC_ERROR:-1440}"
 ntcheck large_int "${DAVE_NTDLL_MAX_LI:-38}"
 ntexec  large_int "${DAVE_NTDLL_EXEC_LI:-650}"
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-401}"
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-391}"
 ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \

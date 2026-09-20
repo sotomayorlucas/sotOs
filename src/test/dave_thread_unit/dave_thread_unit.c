@@ -326,7 +326,7 @@ int main(void)
          * aserciones de NtOpenThread en el binario siguiente, que encontraba
          * un hilo de la corrida anterior.  Un falso verde, que es peor que
          * un rojo: lo descubri porque cambie el ORDEN de las corridas. */
-        t->thr_owner_pid = 0x9999;           /* ahora es de otro proceso */
+        t->thr_owner_proc_id = 0x9999;           /* ahora es de otro proceso */
         put64(CID + 8, t->thr_tid);
         chk(ntN("NtOpenThread", a) == DAVE_STATUS_OBJECT_NAME_NOT_FOUND,
             "un hilo de OTRO proceso no se encuentra");
@@ -363,6 +363,45 @@ int main(void)
         chk(t && t->thr_suspend == 1, "y queda suspendido");
         chk(C.n_thread_start_refused == 1, "contado");
         chk(tb_running() == 0, "sin correr");
+    }
+
+    grp("10 · EL ID DE CLIENTE SE REDONDEA · y por eso se reparte alineado");
+    {
+        reset();
+        uint32_t h = mk_thread(MODBASE, 0, 0);
+        dave_nt_obj_t *t = dave_objs_by_id(&OBJS, dave_ht_lookup(&HT, h)->obj_id);
+        chk((t->thr_tid & 3) == 0,
+            "el tid que reparte daVE tiene los dos bits bajos en CERO · es lo "
+            "que NT hace y lo que el oraculo comprueba");
+
+        /* Los tres vecinos abren EL MISMO hilo · los dos bits bajos no son
+         * identidad, son relleno del indice en la tabla del kernel. */
+        for (uint64_t d = 0; d < 4; ++d) {
+            put64(CID, 0); put64(CID + 8, t->thr_tid + d);
+            uint64_t a[4] = { PH, 0x1FFFFF, 0, CID };
+            if (ntN("NtOpenThread", a) != S_OK) {
+                printf("    FALLA · tid+%llu no abrio\n",
+                       (unsigned long long)d);
+                fails++;
+                continue;
+            }
+            dave_handle_t hh; memcpy(&hh, gm + (PH - GBASE), sizeof(hh));
+            if (dave_ht_lookup(&HT, hh)->obj_id != t->obj_id) {
+                printf("    FALLA · tid+%llu abrio OTRO hilo\n",
+                       (unsigned long long)d);
+                fails++;
+            }
+        }
+        chk(1, "tid, tid+1, tid+2 y tid+3 abren el MISMO hilo · si daVE "
+               "repartiera tids consecutivos, el redondeo mandaria tres de "
+               "cada cuatro al vecino y serian inalcanzables");
+
+        /* Y un tid que NO existe sigue sin existir. */
+        put64(CID, 0); put64(CID + 8, t->thr_tid + 1000);
+        uint64_t a2[4] = { PH, 0x1FFFFF, 0, CID };
+        chk(ntN("NtOpenThread", a2) == 0xC0000034u,
+            "y uno que no existe sigue siendo NAME_NOT_FOUND · el redondeo no "
+            "puede convertir un id cualquiera en un hilo valido");
     }
 
     printf("dave_thread_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
