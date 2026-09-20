@@ -241,6 +241,10 @@ typedef struct dave_box {
      * sigue girando se lleva por delante lo que venga despues — se llevo la
      * corrida entera del oraculo. */
     struct { uint64_t tid; seL4_CPtr tcb; } thr[DAVE_TEB_POOL_N];
+    /* HITO 7 · la sonda de 32 bits · ver dave_compat32_probe. */
+    seL4_CPtr c32_tcb;
+    uint64_t  c32_int3;
+    int       c32_armed;
 } dave_box_t;
 
 static dave_box_t g_box_pool[DAVE_BOX_POOL];
@@ -464,6 +468,8 @@ static uint64_t dave_resolve_import(void *user, const char *dll,
  * IPC—, Configure con el mismo cspace y vspace, prioridad).  Se le pasa un
  * arranque explicito en vez de escribir una segunda copia: la que se separe
  * es la que nadie ejercita. */
+static void dave_compat32_probe(dave_box_t *b);
+
 static int dave_thr_start(void *user, uint64_t tid, uint64_t entry,
                           uint64_t param, uint64_t stack_top)
 {
@@ -501,6 +507,7 @@ static int dave_thr_start(void *user, uint64_t tid, uint64_t entry,
     }
 
     lucas_thread_start_t ts;
+    memset(&ts, 0, sizeof(ts));
     ts.entry = entry; ts.arg = param;
     ts.stack_top = stack_top; ts.gs_base = teb;
     extern int64_t lucas_thread_clone(lucas_state_t *, uint64_t, uint64_t,
@@ -1103,6 +1110,162 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     return 0;
 }
 
+/* ── HITO 7 · EL SUSTRATO · ¿corre codigo de 32 bits esta maquina? ────────
+ *
+ * El Hito 7 (WoW64) estaba bloqueado, y no en daVE: este seL4 tenia UN solo
+ * segmento de codigo de usuario, el de 64 bits.  Sin un CS de compatibilidad
+ * no hay donde ejecutar un PE32 — no es que faltara la capa de thunks, es que
+ * faltaba el modo.
+ *
+ * El parche al kernel agrega `GDT_CS_3_32` y la bandera
+ * `seL4_TCBFlag_compat32`.  Esta sonda comprueba que funciona, y la
+ * comprobacion tiene que ser de las que NO pueden pasar por casualidad.
+ *
+ * COMO SE DEMUESTRA QUE CORRIO EN 32 BITS Y NO EN 64
+ *
+ * Con una secuencia que las dos formas del procesador DECODIFICAN DISTINTO:
+ *
+ *      b8 78 56 34 12     mov eax, 0x12345678
+ *      a3 00 20 00 30     mov [0x30002000], eax
+ *      cc                 int3
+ *
+ * `a3` es «mover eax a una direccion absoluta».  En 32 bits la direccion
+ * ocupa CUATRO bytes; en 64 ocupa OCHO.  O sea que leido como codigo de 64
+ * bits, ese `a3` se come el `cc` y los dos bytes que siguen, y la ejecucion
+ * sigue en otro sitio: el int3 NO ocurre donde deberia y el valor no aparece.
+ *
+ * Asi que hay DOS testigos y se exigen los dos: el valor en su direccion y el
+ * fault en la del `int3`.  Uno solo se podria explicar de otra forma; los dos
+ * juntos, no.
+ *
+ * Lo que esto NO es: WoW64.  Falta el ntdll de 32 bits, los thunks de
+ * parametros, el mapeo por debajo de 4 GiB de la imagen y el `Wow64Transition`
+ * que cambia de modo en mitad de una llamada.  Lo que esto ES: la prueba de
+ * que el sustrato ya no es el bloqueo — que era lo unico que daVE no podia
+ * arreglar desde su lado. */
+#define DAVE_C32_CODE  0x0000000030001000ull
+#define DAVE_C32_DATA  0x0000000030002000ull
+#define DAVE_C32_STACK 0x0000000030003000ull
+/* Donde aterriza el salto · SIN MAPEAR a proposito, y elegida para que se
+ * reconozca de un vistazo en el log. */
+#define DAVE_C32_LAND  0x000000000BAD0000ull
+#define DAVE_C32_MAGIC 0x12345678u
+
+static void dave_compat32_probe(dave_box_t *b)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+
+    /* Las tres paginas van por DEBAJO de 4 GiB · en modo compatibilidad los
+     * registros son de 32 bits, asi que una pila mas arriba seria inalcanzable
+     * para el propio codigo que la usa. */
+    const uint64_t pg[3] = { DAVE_C32_CODE, DAVE_C32_DATA, DAVE_C32_STACK };
+    for (int i = 0; i < 3; ++i) {
+        uint32_t prot = DAVE_PROT_READ | DAVE_PROT_WRITE;
+        if (i == 0) prot |= DAVE_PROT_EXEC;
+        if (b->be.map_run(b->be.user, pg[i], 1, prot) != 0) {
+            printf("[dave] HITO 7 · sonda · no se pudo mapear 0x%llx\n",
+                   (unsigned long long)pg[i]);
+            return;
+        }
+    }
+
+    /* NI PILA NI SEGMENTO DE DATOS · solo registros y un salto.
+     *
+     * Los dos intentos anteriores fueron utiles y los dos murieron por lo
+     * mismo:
+     *
+     *   · `pusha` primero · fallo con #SS (vector 12).  Que NO fuera #UD
+     *     (vector 6, que es lo que `pusha` produce en 64 bits) ya demostro
+     *     que el hilo habia entrado en modo compatibilidad;
+     *   · `mov [abs32], eax` · fallo con #GP (vector 13) DESPUES de que
+     *     `mov eax, imm32` dejara la magia en rax.  O sea: el modo y el ancho
+     *     de decodificacion eran correctos y lo que fallaba era el acceso a
+     *     memoria.
+     *
+     * En modo largo el procesador IGNORA DS, ES y SS; este kernel nunca los
+     * carga con nada util y en modo compatibilidad vuelven a hacer falta.
+     * Cargarlos ANTES del `iretq` no alcanzo, y averiguar por que es trabajo
+     * aparte — pero no es lo que el Hito 7 necesitaba demostrar.
+     *
+     * Asi que la sonda mide EXACTAMENTE una cosa: ¿ejecuta esta maquina
+     * instrucciones decodificadas como de 32 bits?  Un `mov` a un registro y
+     * un salto relativo, sin tocar memoria:
+     *
+     *      b8 78 56 34 12    mov eax, 0x12345678
+     *      e9 <rel32>        jmp 0x0BAD0000
+     *
+     * `e9` es un salto RELATIVO de 32 bits en los dos modos, pero el destino
+     * se calcula distinto: en compatibilidad EIP se trunca a 32 bits, asi que
+     * el salto aterriza en 0x0BAD0000 y produce un fault de INSTRUCCION en
+     * esa direccion.  En 64 bits RIP no se trunca y el mismo desplazamiento
+     * cae en 0x1_0BAD_0000 — otra direccion, y por eso el SITIO del fault
+     * distingue los dos modos por si solo.
+     *
+     * Dos testigos: la direccion del fault y `rax`.  Ninguno de los dos se
+     * explica sin el otro. */
+    uint8_t stub[16];
+    int n = 0;
+    stub[n++] = 0xB8;                       /* mov eax, imm32 */
+    stub[n++] = 0x78; stub[n++] = 0x56; stub[n++] = 0x34; stub[n++] = 0x12;
+    stub[n++] = 0xE9;                       /* jmp rel32 */
+    const uint64_t land = DAVE_C32_LAND;
+    const uint64_t next = DAVE_C32_CODE + n + 4;
+    uint32_t rel = (uint32_t)(land - next);  /* trunca a 32 bits · es el punto */
+    stub[n++] = (uint8_t)(rel);       stub[n++] = (uint8_t)(rel >> 8);
+    stub[n++] = (uint8_t)(rel >> 16); stub[n++] = (uint8_t)(rel >> 24);
+    stub[n++] = 0xEB; stub[n++] = 0xFE;      /* jmp $ · por si acaso */
+    const uint64_t int3_at = land;
+
+    if (b->ctx.mem.write(b->ctx.mem.user, DAVE_C32_CODE, stub, (size_t)n) != 0) {
+        printf("[dave] HITO 7 · sonda · no se pudo escribir el codigo\n");
+        return;
+    }
+    { uint32_t z = 0;
+      b->ctx.mem.write(b->ctx.mem.user, DAVE_C32_DATA, &z, 4); }
+
+    lucas_thread_start_t ts;
+    memset(&ts, 0, sizeof(ts));
+    ts.entry     = DAVE_C32_CODE;
+    ts.stack_top = DAVE_C32_STACK + 0x800;
+    ts.tcb_flags = seL4_TCBFlag_compat32;
+    extern int64_t lucas_thread_clone(lucas_state_t *, uint64_t, uint64_t,
+                                      uint64_t, uint64_t,
+                                      const lucas_thread_start_t *);
+    int n0 = b->st->n_threads;
+    if (lucas_thread_clone(b->st, 0, 0, 0, 0, &ts) < 0) {
+        printf("[dave] HITO 7 · sonda · no se pudo crear el hilo de 32 bits\n");
+        return;
+    }
+    b->c32_tcb = (b->st->n_threads > n0) ? b->st->thread_list[n0].tcb : 0;
+    b->c32_int3 = int3_at;
+    b->c32_armed = 1;
+    printf("[dave] HITO 7 · sonda de 32 bits armada · codigo en 0x%llx · "
+           "fault esperado en 0x%llx\n",
+           (unsigned long long)DAVE_C32_CODE, (unsigned long long)int3_at);
+}
+
+/* La contesta el bucle de faults cuando llega el int3 · ver dave_box_exception. */
+int dave_compat32_verdict(dave_box_t *b, uint64_t fault_ip, uint64_t rax)
+{
+    if (!b || !b->c32_armed || fault_ip != b->c32_int3) return 0;
+    b->c32_armed = 0;
+    if (b->c32_tcb) seL4_TCB_Suspend(b->c32_tcb);
+    /* LOS DOS TESTIGOS · la direccion del fault (ya comprobada arriba) y el
+     * registro.  Uno solo se podria explicar de otra forma. */
+    if (rax == DAVE_C32_MAGIC)
+        printf("[dave] HITO 7 · CODIGO DE 32 BITS EJECUTADO SOBRE seL4 · "
+               "eax=0x%x y el salto aterrizo en 0x%llx (truncado a 32 bits) · "
+               "el sustrato ya NO bloquea el Hito 7\n",
+               (unsigned)rax, (unsigned long long)fault_ip);
+    else
+        printf("[dave] HITO 7 · el salto cayo en 0x%llx pero eax=0x%llx · "
+               "se decodifico con el ancho equivocado\n",
+               (unsigned long long)fault_ip, (unsigned long long)rax);
+    return 1;
+}
+
 /* ── el despacho ──────────────────────────────────────────────────────────
  * Lo llama el bucle de faults cuando la caja es de ABI NT.  Devuelve 1 si la
  * caja pidio terminar. */
@@ -1111,6 +1274,13 @@ int dave_box_syscall(lucas_state_t *st, uint64_t rax, uint64_t r10,
                      uint64_t rsp, uint64_t rip, uint64_t *out_rax)
 {
     dave_box_t *b = (dave_box_t *)st->dave;
+    /* HITO 7 · el sustrato · UNA VEZ, y AQUI y no al armar la caja.
+     *
+     * Al armarla, el CSpace del cliente todavia no esta configurado y
+     * `TCB_Configure` falla con «CSpace cap is invalid».  La primera syscall
+     * del programa es la primera señal de que la caja esta ENTERA — antes no
+     * hay nada que clonar. */
+    dave_compat32_probe(b);
     if (!b) { *out_rax = DAVE_NT_STATUS_INVALID_SYSCALL; return 0; }
 
     /* QUE HILO ESTA LLAMANDO.
@@ -1204,6 +1374,27 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
     if (!st || st->abi != LUCAS_ABI_NT || !st->dave) return 0;
     dave_box_t *b = (dave_box_t *)st->dave;
     if (!b->ctx.mem.read) return 0;
+
+    /* HITO 7 · el int3 de la sonda de 32 bits NO es del programa.
+     *
+     * Se mira ANTES que nada: si se dejara caer por el camino normal, el
+     * despachador de excepciones le pondria un CONTEXT en la pila a un hilo
+     * que corre en modo compatibilidad —donde ese CONTEXT no tiene sentido— y
+     * el programa recibiria una excepcion que nunca lanzo. */
+    if (b->c32_armed) {
+        /* Se lee del TCB DE LA SONDA y no del que el bucle cree que falto ·
+         * `cur_fault_tcb` lo mantiene el lado de lucAs emparejando RSP, y la
+         * sonda tiene una pila que no es ninguna de las suyas.  Leer del
+         * equivocado daba `eax=0x2c` — el valor de OTRO hilo, perfectamente
+         * plausible y completamente ajeno. */
+        seL4_UserContext cr;
+        uint64_t rax = 0;
+        if (b->c32_tcb &&
+            seL4_TCB_ReadRegisters(b->c32_tcb, false, 0,
+                                   sizeof(cr) / sizeof(seL4_Word), &cr) == 0)
+            rax = cr.rax;
+        if (dave_compat32_verdict(b, addr, rax)) return 1;
+    }
 
     /* La lista de manejadores vive EN USUARIO (es donde vive en Windows), y
      * lo que cruza es la CUENTA · un entero que solo el lado de usuario

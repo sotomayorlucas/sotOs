@@ -427,6 +427,14 @@ typedef struct {
     uint64_t arg;         /* rcx · el parametro de LPTHREAD_START_ROUTINE */
     uint64_t stack_top;   /* el TOPE · se alinea aqui dentro */
     uint64_t gs_base;     /* su TEB · uno por hilo */
+    /* BANDERAS DE TCB QUE SE PONEN ANTES DE REANUDAR.
+     *
+     * `seL4_TCBFlag_compat32` (daVE Hito 7) cambia el MODO del procesador, y
+     * ponerlo despues de `seL4_TCB_Resume` seria una carrera que gana el
+     * hilo: correria sus primeras instrucciones decodificadas con el ancho
+     * equivocado, y el fallo no pareceria un fallo — pareceria codigo que
+     * hace otra cosa.  Por eso viaja con el arranque y no despues. */
+    uint32_t tcb_flags;
 } lucas_thread_start_t;
 
 typedef struct lucas_state {

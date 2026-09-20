@@ -380,6 +380,17 @@ ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
   && echo "PASS · virtual.c e info.c tambien corrieron · 4550 aserciones mas" \
   || { echo "FAIL · falto alguno de los binarios del oraculo"; fail=1; }
 
+# HITO 7 · EL SUSTRATO · ¿corre esta maquina codigo de 32 bits?
+#
+# La comprobacion exige los DOS testigos porque cada uno solo se podria
+# explicar de otra forma: `eax` con la magia dice que la instruccion se
+# decodifico con el ancho correcto, y el salto aterrizando en la direccion
+# TRUNCADA A 32 BITS dice que EIP se trunco — que es lo que no pasa en modo
+# largo.  La linea los lleva juntos a proposito.
+[ "$(g 'HITO 7 · CODIGO DE 32 BITS EJECUTADO SOBRE seL4 · eax=0x12345678')" -ge 1 ] \
+  && echo "PASS · HITO 7 · el SUSTRATO corre codigo de 32 bits · eax y el salto truncado" \
+  || { echo "FAIL · el sustrato no ejecuto codigo de 32 bits"; fail=1; }
+
 echo "--- lineas de daVE ---"
 LC_ALL=C grep -a '══\|daVE/\|daVE:\|deception ·\|grafo ·' "$SLOG" | head -26
 

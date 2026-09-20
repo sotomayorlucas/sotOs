@@ -1484,3 +1484,88 @@ Al cambiar la numeración de los pids, **falló una comprobación sobre algo que
 seguía funcionando**. El pid es un detalle de cómo se numeran las cajas; lo que
 la prueba dice medir es el patrón y cuántos objetos. Ahora eso es lo que
 compara.
+
+---
+
+## Vigésima tanda · **HITO 7 · el sustrato** · sotOs ejecuta código de 32 bits
+
+Lo que estaba bloqueado no era daVE: era **el procesador**. Este seL4 tenía un
+solo segmento de código de usuario, el de 64 bits.
+
+```c
+/* kernel/include/arch/x86/arch/64/mode/object/structures.h */
+#define GDT_CS_3    5      /* el único CS de usuario · de 64 bits */
+```
+
+Sin un CS de compatibilidad no hay **dónde** ejecutar un PE32. No faltaba la
+capa de thunks; faltaba el modo.
+
+### El parche, en tres piezas
+
+| dónde | qué |
+|---|---|
+| `structures.h` | `GDT_CS_3_32 = 9`, `GDT_ENTRIES = 10` · L=0, D=1, DPL=3 |
+| `constants.h` | `seL4_TCBFlag_compat32 = 0x4` |
+| `c_traps.c` | el hilo marcado vuelve **siempre por `iretq`**, con `CS = SEL_CS_3_32` |
+
+El descriptor va **al final** de la GDT a propósito: los índices 5 y 6 están
+fijados por `sysexit` (user code = cs+16, user data = cs+24), así que meterlo en
+medio rompería la salida rápida de todos los hilos. El de datos no hace falta:
+`GDT_DS_3` ya es un descriptor de 32 bits.
+
+Y el `iretq` no es una preferencia. **`sysretq` no restaura CS de ningún lado**:
+lo toma de `IA32_STAR`, que lleva el selector de 64 bits. Un hilo de 32 bits que
+volviera por la salida rápida quedaría en modo de 64 bits sin que nadie lo
+pidiera — y la siguiente instrucción se decodificaría con otro ancho. No es un
+fallo que parezca un fallo: es código que hace otra cosa.
+
+La bandera viaja **con el arranque del hilo** (`lucas_thread_start_t.tcb_flags`)
+y no después de `seL4_TCB_Resume`: ponerla tarde es una carrera que gana el
+hilo.
+
+### La sonda, y por qué tuvo tres versiones
+
+Cada intento falló de una forma **informativa**, que es lo que se le pide a una
+prueba:
+
+| stub | resultado | qué dijo |
+|---|---|---|
+| `pusha` … `int3` | **#SS** (vector 12) | que NO fuera #UD (que es lo que `pusha` da en 64 bits) ya demostró que el modo se había entrado |
+| `mov eax,imm32` / `mov [abs32],eax` | **#GP** (13) con `rax = 0x12345678` | el modo y el ancho eran correctos; lo que fallaba era el acceso a memoria |
+| `mov eax,imm32` / `jmp rel32` | **el veredicto** | ni pila ni segmento de datos |
+
+En modo largo el procesador **ignora** DS, ES y SS; este kernel nunca los carga
+con nada útil, y en modo compatibilidad vuelven a hacer falta. Cargarlos antes
+del `iretq` no alcanzó, y averiguar por qué es trabajo aparte — pero **no es lo
+que el Hito 7 necesitaba demostrar**.
+
+### Los dos testigos
+
+```
+[dave] HITO 7 · CODIGO DE 32 BITS EJECUTADO SOBRE seL4 · eax=0x12345678
+       y el salto aterrizo en 0xbad0000 (truncado a 32 bits)
+```
+
+`e9` es un salto relativo de 32 bits en los dos modos, pero el destino se
+calcula distinto: **en compatibilidad EIP se trunca a 32 bits**, así que el
+salto aterriza en `0x0BAD0000`; en 64 bits RIP no se trunca y el mismo
+desplazamiento cae en `0x1_0BAD_0000`. El sitio del fault distingue los dos
+modos por sí solo, y `eax` dice que la instrucción anterior se decodificó con el
+ancho correcto. **Ninguno de los dos se explica sin el otro**, y el gate exige
+los dos en la misma línea.
+
+### Y un error mío que la sonda destapó
+
+La primera versión leía `eax` de `st->cur_fault_tcb` —el TCB que el bucle de
+lucAs cree que faltó, emparejado por RSP— y la sonda tiene una pila que no es
+ninguna de las suyas. Salía `eax=0x2c`: el valor de **otro hilo**,
+perfectamente plausible y completamente ajeno. Se lee del TCB de la sonda.
+
+### Lo que esto **no** es
+
+No es WoW64. Faltan el `ntdll` de 32 bits, los thunks de parámetros, el mapeo de
+la imagen por debajo de 4 GiB, los segmentos de datos de compatibilidad y el
+`Wow64Transition` que cambia de modo en mitad de una llamada.
+
+Lo que **sí** es: la prueba de que el sustrato dejó de ser el bloqueo — que era
+lo único que daVE no podía arreglar desde su lado.

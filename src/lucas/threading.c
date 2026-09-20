@@ -844,8 +844,14 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * child can issue a colliding syscall, e.g. poll(timeout=-1), independently)
      * so the kernel routes ALL its syscalls to UnknownSyscall. */
     {
-        int ferr = seL4_TCB_SetFlags(new_tcb, 0, seL4_TCBFlag_linuxABI).error;
-        if (ferr) printf("[clone] SetFlags(linuxABI) failed err=%d on child tcb\n", ferr);
+        /* Las banderas del ARRANQUE van JUNTO con linuxABI y antes de Resume ·
+         * ver el comentario de `tcb_flags` en state.h: compat32 cambia el modo
+         * del procesador y llegar tarde es una carrera que gana el hilo. */
+        seL4_Word f = seL4_TCBFlag_linuxABI;
+        if (start && start->tcb_flags) f |= (seL4_Word)start->tcb_flags;
+        int ferr = seL4_TCB_SetFlags(new_tcb, 0, f).error;
+        if (ferr) printf("[clone] SetFlags(0x%lx) failed err=%d on child tcb\n",
+                         (unsigned long)f, ferr);
     }
 
     /* Resume the new TCB. */
