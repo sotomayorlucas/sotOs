@@ -567,7 +567,24 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-950}"
 #
 #     aserciones ejecutadas · 1744 → 1785
 #     hallazgos             ·  560 →  512
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-512}"
+# Y DE 512 A 483 · LOS ATRIBUTOS QUE PONE EL CREAR, Y UN PARAMETRO QUE ERA DOS.
+#
+#   · `NtCreateFile` le pone ARCHIVE a todo lo que crea o sobreescribe, y un
+#     open IGNORA los atributos que le pasen (file.c:4795-4813, diecinueve
+#     filas).  daVE ni guardaba el sexto argumento.
+#   · Un READONLY no se sobreescribe · ACCESS_DENIED, y ANTES de truncar.
+#     daVE truncaba y contestaba SUCCESS — el gesto que un ransomware hace
+#     primero es limpiar ese bit, y aca no hacia falta ni limpiarlo.
+#   · Una barra final AFIRMA que es un directorio · sin FILE_DIRECTORY_FILE es
+#     OBJECT_NAME_INVALID, no «no existe».
+#   · `FileAttributeTagInformation` se implementa leyendo `f->attrs`, el MISMO
+#     campo que informa `FileBasicInformation`.
+#   · Y en el ARNES: `dwFlagsAndAttributes` son DOS cosas en un parametro —
+#     atributos abajo, FILE_FLAG_* arriba— y se tiraban las dos.  Todo
+#     `file.c` crea sus temporales con FILE_FLAG_DELETE_ON_CLOSE, que kernel32
+#     traduce sumandole DELETE al acceso: por eso `FileAccessInformation` daba
+#     0012019f donde Windows da 0013019f.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-483}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -581,7 +598,20 @@ ntcheck file    "${DAVE_NTDLL_MAX_FILE:-512}"
 # al final— asi que es lo mejor que hay hasta que lo imprima.
 #
 # YA LO IMPRIME · el piso pasa a ser el numero que dice la propia suite.
-ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-1785}"
+#
+# 1785 → 1777 · Y ES LA SEGUNDA VEZ QUE `ntexec` BAJA POR UN ARREGLO.
+#
+# La primera fue un `skip()` limpio (arriba).  Esta es la hermana: un ERROR
+# CORRECTO.  Las filas 9 y 13 de la tabla de `test_NtCreateFile` sobreescriben
+# un archivo READONLY y esperan ACCESS_DENIED; el cuerpo del `if (!status)`
+# —dos aserciones cada una— deja de ejecutarse justo cuando daVE empieza a
+# contestar bien.  Windows ejecuta exactamente las mismas 1777.
+#
+# O sea que `ntexec` tampoco es un piso perfecto, y la regla queda escrita:
+# baja legitimamente cuando la suite gana un `skip()` o cuando un bloque
+# colgado de un exito deja de correr porque el exito era el bug.  Un bajon SIN
+# una de esas dos explicaciones sigue siendo una alarma.
+ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-1777}"
 # Los tres que LLEGAN AL FINAL llevan el piso bueno · el de aserciones
 # ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
 # syscalls hasta que tambien terminen: no tener resumen que leer es

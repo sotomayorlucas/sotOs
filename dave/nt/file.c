@@ -64,8 +64,25 @@
 #define DAVE_FileAlignmentInformation   17
 #define DAVE_FileAllInformation         18
 #define DAVE_FileIoCompletionNotificationInformation 32
+#define DAVE_FileAttributeTagInformation 35
 #define DAVE_FileDispositionInformation 13
 
+/* ── LOS ATRIBUTOS QUE `NtCreateFile` FIJA · y el unico que PROHIBE ──────
+ *
+ * Crear, sobreescribir o suplantar un archivo le pone ARCHIVE SIEMPRE, ademas
+ * de lo que pida el llamador: es la marca de «esto cambio desde el ultimo
+ * respaldo» y la pone el sistema de archivos, no el programa.  ABRIR no toca
+ * nada — los `FileAttributes` de un open se IGNORAN, y devolverlos aplicados
+ * haria que el segundo open de un archivo cambie lo que informa el primero.
+ *
+ * Y READONLY no es una etiqueta: un archivo de solo lectura NO se puede
+ * sobreescribir.  daVE lo truncaba igual y contestaba SUCCESS — que es
+ * exactamente el gesto que un ransomware hace primero (limpiar READONLY) y
+ * que aqui no hacia falta ni limpiar. */
+#define DAVE_FILE_ATTRIBUTE_READONLY  0x00000001u
+#define DAVE_FILE_ATTRIBUTE_ARCHIVE   0x00000020u
+
+#define DAVE_STATUS_OBJECT_NAME_INVALID   0xC0000033u
 #define DAVE_STATUS_OBJECT_NAME_COLLISION 0xC0000035u
 #define DAVE_STATUS_END_OF_FILE           0xC0000011u
 #define DAVE_STATUS_NO_MORE_FILES         0x80000006u
@@ -152,13 +169,30 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
     char path[DAVE_FS_NAME_MAX], name[DAVE_FS_NAME_MAX];
     if (dave_nt_read_oa_name(c, args[2], path, sizeof(path)) < 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
-    dave_fs_basename(path, name, sizeof(name));
-    if (!name[0]) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
 
     uint32_t disp = DAVE_ARG_U32(args[7]);
     uint32_t opts = DAVE_ARG_U32(args[8]);
     if ((opts & DAVE_FILE_DIRECTORY_FILE) && (opts & DAVE_FILE_NON_DIRECTORY_FILE))
         return DAVE_STATUS_INVALID_PARAMETER;
+
+    /* UNA BARRA FINAL ES UNA AFIRMACION, NO UN ADORNO.
+     *
+     * `C:\tmp\foo\` dice «foo es un DIRECTORIO».  Si el llamador no pidio
+     * `FILE_DIRECTORY_FILE`, el nombre y las opciones se contradicen y NT lo
+     * rechaza con OBJECT_NAME_INVALID (file.c:4877-4882) — no con «no existe»,
+     * que mandaria al programa a crearlo.  Recortarla y seguir seria dejar que
+     * un nombre signifique dos cosas segun quien lo lea. */
+    size_t plen = strlen(path);
+    while (plen > 1 && path[plen - 1] == '\\') {
+        if (!(opts & DAVE_FILE_DIRECTORY_FILE))
+            return DAVE_STATUS_OBJECT_NAME_INVALID;
+        path[--plen] = 0;
+    }
+
+    dave_fs_basename(path, name, sizeof(name));
+    if (!name[0]) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+
+    uint32_t attr_in = DAVE_ARG_U32(args[5]);
     dave_fs_file_t *f = dave_fs_open(c->fs, name);
     uint64_t info = 0;
 
@@ -167,6 +201,12 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
             return DAVE_STATUS_NOT_A_DIRECTORY;
         if ((opts & DAVE_FILE_NON_DIRECTORY_FILE) && f->is_dir)
             return DAVE_STATUS_FILE_IS_A_DIRECTORY;
+        /* Sobreescribir un READONLY se rechaza ANTES de truncar nada · ver
+         * arriba.  `FILE_OPEN`/`FILE_OPEN_IF` no cuentan: abrir no escribe. */
+        if ((disp == DAVE_FILE_OVERWRITE || disp == DAVE_FILE_OVERWRITE_IF ||
+             disp == DAVE_FILE_SUPERSEDE) &&
+            (f->attrs & DAVE_FILE_ATTRIBUTE_READONLY))
+            return DAVE_STATUS_ACCESS_DENIED;
     }
 
     switch (disp) {
@@ -204,6 +244,12 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
         return DAVE_STATUS_INVALID_PARAMETER;
     }
     if (!f) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+
+    /* Los atributos se fijan solo cuando el contenido CAMBIA · un open los
+     * ignora.  El bit de directorio se filtra porque ese hecho vive en
+     * `is_dir` y tenerlo en dos sitios es como se separan. */
+    if (info != DAVE_FILE_OPENED)
+        f->attrs = (attr_in & ~0x10u) | DAVE_FILE_ATTRIBUTE_ARCHIVE;
 
     dave_handle_t h = 0;
     uint32_t st = dave_ht_create(c->ht, DAVE_OBJ_FILE, f->obj_id, f->obj_id,
@@ -625,6 +671,22 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
         break;
     case DAVE_FileIoCompletionNotificationInformation:
         need = 4;
+        break;
+    case DAVE_FileAttributeTagInformation:
+        /* FILE_ATTRIBUTE_TAG_INFORMATION · FileAttributes(4) ReparseTag(4).
+         *
+         * Los atributos son LOS MISMOS que informa `FileBasicInformation` —
+         * una sola lectura de `f->attrs`, con el bit de directorio derivado
+         * igual que alla.  Dos caminos que calculan el mismo campo por su
+         * cuenta es como empiezan a discrepar.
+         *
+         * `ReparseTag` es CERO y es la verdad, no un relleno: daVE no modela
+         * puntos de reanalisis, asi que ningun archivo tiene uno. */
+        need = 8;
+        { uint32_t at = f ? f->attrs : 0;
+          if (f && f->is_dir) at |= 0x10u;
+          if (!at) at = 0x80u;
+          memcpy(b, &at, 4); }
         break;
     case DAVE_FileAllInformation: {
         /* ── LA CLASE COMPUESTA · NUEVE ESTRUCTURAS PEGADAS ───────────────

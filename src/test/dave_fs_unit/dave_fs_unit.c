@@ -528,8 +528,14 @@ int main(void)
         chk(get64(BUF2 + 40) == 4 && get64(BUF2 + 48) == 4,
             "AllocationSize y EndOfFile en 40 y 48 · los bytes que hay");
         chk(get32(BUF2 + 56) == 1, "NumberOfLinks en 56");
-        chk(get32(BUF2 + 36) == 0x80u,
-            "FileAttributes en 36 · NORMAL, porque es un archivo");
+        /* ARCHIVE, NO NORMAL · esta asercion pedia lo que NO hace Windows.
+         *
+         * `NtCreateFile` le pone FILE_ATTRIBUTE_ARCHIVE a todo lo que crea o
+         * sobreescribe — el oraculo lo comprueba en sus diecinueve filas
+         * (file.c:4795-4813).  NORMAL solo aparece cuando NO hay ningun otro
+         * atributo, y despues de crear siempre hay uno. */
+        chk(get32(BUF2 + 36) == 0x20u,
+            "FileAttributes en 36 · ARCHIVE, que es lo que pone el crear");
 
         /* Tramo 3 · con sitio para el nombre · SUCCESS. */
         { uint64_t a[5] = { h, IOSB, BUF2, 104 + 8 * 2, C_ALL };
@@ -548,8 +554,8 @@ int main(void)
             "y hay un directorio");
         { uint64_t a[5] = { hd, IOSB, BUF2, 104 + 8, C_ALL };
           chk(call("NtQueryInformationFile", a) == 0, "que tambien se consulta"); }
-        chk(get32(BUF2 + 36) == 0x10u,
-            "FileAttributes dice DIRECTORY, no NORMAL");
+        chk(get32(BUF2 + 36) == (0x10u | 0x20u),
+            "FileAttributes dice DIRECTORY · y ARCHIVE, que lo pone el crear");
         chk((gm[BUF2 + 61 - GBASE] & 1) == 1,
             "y `StandardInformation.Directory` tambien · un programa que "
             "recorre un arbol usa ESE campo para saber en cual bajar");
@@ -574,14 +580,26 @@ int main(void)
         chk(open_opts("\\??\\C:\\doc.txt", 2 /*FILE_CREATE*/, 0, &h) == 0,
             "hay un archivo");
 
-        /* Sin tocar nada · NORMAL, que es lo que Windows contesta por un
-         * archivo sin atributos.  Un cero seria un valor que ningun archivo
-         * real tiene. */
+        /* Sin tocar nada · ARCHIVE, que es lo que pone el crear.  La
+         * asercion decia NORMAL y estaba MAL: NORMAL es lo que contesta un
+         * archivo SIN ningun atributo, y despues de crear siempre hay uno. */
         { uint64_t a[5] = { h, IOSB, BUF2, 40, C_BASIC };
           chk(call("NtQueryInformationFile", a) == 0, "se consulta"); }
-        chk(get32(BUF2 + 32) == A_NORM,
-            "sin atributos dice NORMAL · el cero no es una respuesta que un "
-            "archivo real de");
+        chk(get32(BUF2 + 32) == 0x20u,
+            "recien creado dice ARCHIVE · lo pone el crear, no el llamador");
+
+        /* Y NORMAL se pide EXPLICITAMENTE · sigue siendo un valor que va y
+         * vuelve, no un relleno.  Con el crear poniendo ARCHIVE, el respaldo
+         * «si no hay ninguno, NORMAL» ya no se alcanza desde la superficie
+         * NT, y esta dicho aqui para que nadie lo lea como cobertura. */
+        memset(gm + (BUF2 - GBASE), 0, 40);
+        put32(BUF2 + 32, A_NORM);
+        { uint64_t a[5] = { h, IOSB, BUF2, 40, C_BASIC };
+          chk(call("NtSetInformationFile", a) == 0, "se pone NORMAL"); }
+        memset(gm + (BUF2 - GBASE), 0, 40);
+        { uint64_t a[5] = { h, IOSB, BUF2, 40, C_BASIC };
+          chk(call("NtQueryInformationFile", a) == 0, "y se relee"); }
+        chk(get32(BUF2 + 32) == A_NORM, "sale NORMAL · ida y vuelta");
 
         /* Ponerlos. */
         memset(gm + (BUF2 - GBASE), 0, 40);
@@ -670,6 +688,102 @@ int main(void)
           chk(call("NtQueryInformationFile", a) != 0,
               "y el handle del muerto ya no resuelve · sin la generacion, "
               "escribiria sobre el archivo NUEVO"); }
+    }
+
+    grp("OF · `NtOpenFile` · la SEGUNDA puerta, y el MODO es del handle");
+    {
+        #define C_MODE  16u
+        #define O_SYNC_NONALERT  0x00000020u
+        #define O_SEQ            0x00000004u
+        #define O_DELETE_ON_CLOSE 0x00001000u
+        reset(0);
+        dave_handle_t h = 0;
+        chk(open_opts("\\??\\C:\\m.txt", 2 /*FILE_CREATE*/, 0, &h) == 0,
+            "hay un archivo");
+
+        /* NtOpenFile(handle, acceso, oa, iosb, share, opts) · SEIS. */
+        dave_handle_t h2 = 0;
+        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\m.txt"), IOSB, 0,
+                            O_SYNC_NONALERT };
+          chk(call("NtOpenFile", a) == 0,
+              "`NtOpenFile` abre · era un stub DECLARADO, y media file.c "
+              "entra por aca");
+          h2 = hout(); }
+
+        { uint64_t a[5] = { h2, IOSB, BUF2, 4, C_MODE };
+          chk(call("NtQueryInformationFile", a) == 0, "y se consulta el modo"); }
+        chk(get32(BUF2) == O_SYNC_NONALERT,
+            "el modo sale del handle que lo pidio · no cuatro ceros");
+
+        /* EL OTRO HANDLE AL MISMO ARCHIVO INFORMA LO SUYO · es la razon de
+         * que el modo viva en la entrada de la tabla y no en el almacen. */
+        { uint64_t a[5] = { h, IOSB, BUF2, 4, C_MODE };
+          chk(call("NtQueryInformationFile", a) == 0, "el primero tambien"); }
+        chk(get32(BUF2) == 0,
+            "y dice CERO · dos handles al mismo archivo NO comparten modo");
+
+        /* Y no todas las opciones son modo. */
+        dave_handle_t h3 = 0;
+        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\m.txt"), IOSB, 0,
+                            O_DELETE_ON_CLOSE | O_SEQ };
+          chk(call("NtOpenFile", a) == 0, "se abre con DELETE_ON_CLOSE|SEQ");
+          h3 = hout(); }
+        { uint64_t a[5] = { h3, IOSB, BUF2, 4, C_MODE };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get32(BUF2) == O_SEQ,
+            "solo SEQUENTIAL_ONLY es modo · DELETE_ON_CLOSE no se informa");
+
+        /* Abrir lo que no hay NO lo crea · la disposicion es FIJA. */
+        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\no.txt"), IOSB, 0, 0 };
+          chk(call("NtOpenFile", a) == 0xC0000034u,
+              "y abrir lo que no existe NO lo crea"); }
+    }
+
+    grp("RO · UN READONLY NO SE SOBREESCRIBE · y el crear pone ARCHIVE");
+    {
+        reset(0);
+        dave_handle_t h = 0;
+        /* Crear con READONLY · sale ARCHIVE|READONLY, los dos. */
+        { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\ro.txt"), IOSB, 0,
+                             0x01u /*READONLY*/, 0, 2 /*CREATE*/, 0, 0, 0 };
+          chk(call("NtCreateFile", a) == 0, "se crea pidiendo READONLY");
+          h = hout(); }
+        { uint64_t a[5] = { h, IOSB, BUF2, 40, 4 /*Basic*/ };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get32(BUF2 + 32) == 0x21u,
+            "salen ARCHIVE|READONLY · el ARCHIVE lo pone el sistema, "
+            "no el llamador");
+
+        /* SOBREESCRIBIRLO SE RECHAZA · y no despues de truncar. */
+        { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\ro.txt"), IOSB, 0,
+                             0, 0, 4 /*OVERWRITE*/, 0, 0, 0 };
+          chk(call("NtCreateFile", a) == 0xC0000022u,
+              "FILE_OVERWRITE sobre un READONLY es ACCESS_DENIED"); }
+        { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\ro.txt"), IOSB, 0,
+                             0, 0, 0 /*SUPERSEDE*/, 0, 0, 0 };
+          chk(call("NtCreateFile", a) == 0xC0000022u,
+              "y FILE_SUPERSEDE tambien"); }
+
+        /* ABRIRLO NO · abrir no escribe, y los atributos del open se IGNORAN. */
+        { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\ro.txt"), IOSB, 0,
+                             0x02u /*HIDDEN*/, 0, 1 /*OPEN*/, 0, 0, 0 };
+          chk(call("NtCreateFile", a) == 0, "abrirlo si se puede"); }
+        { uint64_t a[5] = { h, IOSB, BUF2, 40, 4 };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get32(BUF2 + 32) == 0x21u,
+            "y el open NO le puso HIDDEN · los atributos de un open se ignoran");
+
+        /* UNA BARRA FINAL AFIRMA QUE ES UN DIRECTORIO. */
+        { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\dir1\\"), IOSB, 0,
+                             0, 0, 2 /*CREATE*/, 0, 0, 0 };
+          chk(call("NtCreateFile", a) == 0xC0000033u,
+              "crear `dir1\\` como archivo es OBJECT_NAME_INVALID · no "
+              "«no existe», que mandaria a crearlo"); }
+        { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\dir1\\"), IOSB, 0,
+                             0, 0, 2, 0x1u /*DIRECTORY_FILE*/, 0, 0 };
+          chk(call("NtCreateFile", a) == 0,
+              "y con FILE_DIRECTORY_FILE si · el nombre y las opciones "
+              "coinciden"); }
     }
 
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

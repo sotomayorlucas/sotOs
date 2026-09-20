@@ -1189,15 +1189,40 @@ static HANDLE WINAPI ds_CreateFileW(const unsigned short *name, DWORD access,
     default: ds_SetLastError(87); return DS_INVALID_HANDLE;
     }
 
-    ULONG opts = 0x20 /*FILE_SYNCHRONOUS_IO_NONALERT*/;
+    /* ── `dwFlagsAndAttributes` SON DOS COSAS EN UN SOLO PARAMETRO ───────
+     *
+     * La mitad baja son ATRIBUTOS del archivo (READONLY, HIDDEN, SYSTEM…) y
+     * viajan en el sexto argumento de `NtCreateFile`.  La mitad alta son
+     * BANDERAS del open (FILE_FLAG_*) y viajan en `CreateOptions`, que es el
+     * noveno.  El arnes las tiraba las dos: pasaba 0 y 0.
+     *
+     * No es un detalle del arnes.  Todo `file.c` crea sus temporales con
+     * `CreateFileA(..., FILE_FLAG_DELETE_ON_CLOSE, 0)`, y esa bandera le suma
+     * DELETE al acceso — por eso `FileAccessInformation` daba 0012019f donde
+     * Windows da 0013019f: faltaba exactamente ese bit.  Un arnes que no
+     * traduce lo que traduce kernel32 mide OTRA llamada. */
+    ULONG fattr = flags & 0x00007FB7u;     /* FILE_ATTRIBUTE_VALID_FLAGS */
+
+    ULONG opts = 0;
+    if (!(flags & 0x40000000u /*FILE_FLAG_OVERLAPPED*/))
+        opts |= 0x20 /*FILE_SYNCHRONOUS_IO_NONALERT*/;
     if (!(flags & 0x02000000u /*FILE_FLAG_BACKUP_SEMANTICS*/))
         opts |= 0x40 /*FILE_NON_DIRECTORY_FILE*/;
+    if (flags & 0x80000000u) opts |= 0x00000002u; /* WRITE_THROUGH        */
+    if (flags & 0x08000000u) opts |= 0x00000004u; /* SEQUENTIAL_SCAN      */
+    if (flags & 0x20000000u) opts |= 0x00000008u; /* NO_BUFFERING         */
+    if (flags & 0x10000000u) opts |= 0x00000800u; /* RANDOM_ACCESS        */
+    if (flags & 0x00200000u) opts |= 0x00200000u; /* OPEN_REPARSE_POINT   */
+    if (flags & 0x04000000u) {                    /* DELETE_ON_CLOSE      */
+        opts   |= 0x00001000u;
+        access |= 0x00010000u /*DELETE*/;         /* lo suma kernel32     */
+    }
 
     HANDLE h = 0;
     IO_STATUS_BLOCK iosb;
     memset(&iosb, 0, sizeof(iosb));
     NTSTATUS st = NtCreateFile(&h, access | 0x00100000u /*SYNCHRONIZE*/, &oa,
-                               &iosb, 0, 0, share, ntdisp, opts, 0, 0);
+                               &iosb, 0, fattr, share, ntdisp, opts, 0, 0);
     if (st != DS_SUCCESS) {
         /* EL CODIGO DE WIN32 SALE DEL NTSTATUS, no de una constante fija ·
          * un `ERROR_ACCESS_DENIED` donde hubo `OBJECT_NAME_NOT_FOUND` manda a
