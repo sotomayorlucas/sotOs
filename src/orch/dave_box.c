@@ -113,6 +113,24 @@ static void dave_reg_seed(void)
         "\\registry",
         "\\registry\\machine",
         "\\registry\\machine\\software",
+        /* ── LA VISTA DE 32 BITS · `Wow6432Node` ─────────────────────────
+         *
+         * En WoW64 un proceso de 32 bits que escribe en
+         * `\Software\Microsoft\Windows\CurrentVersion\Run` NO escribe ahi:
+         * el sistema lo redirige a `\Software\Wow6432Node\Microsoft\...`.
+         *
+         * Eso importa para la deteccion de persistencia, que es lo que daVE
+         * cuenta: una muestra de 32 bits que se instala deja su rastro en OTRA
+         * clave, y un sistema que solo mira la de 64 no lo ve.  El arbol se
+         * siembra entero para que la redireccion tenga donde caer — sin el,
+         * `NtCreateKey` falla porque NT no crea rutas intermedias. */
+        "\\registry\\machine\\software\\wow6432node",
+        "\\registry\\machine\\software\\wow6432node\\microsoft",
+        "\\registry\\machine\\software\\wow6432node\\microsoft\\windows",
+        "\\registry\\machine\\software\\wow6432node\\microsoft\\windows"
+            "\\currentversion",
+        "\\registry\\machine\\software\\wow6432node\\microsoft\\windows"
+            "\\currentversion\\run",
         "\\registry\\machine\\software\\microsoft",
         "\\registry\\machine\\software\\microsoft\\windows",
         "\\registry\\machine\\software\\microsoft\\windows\\currentversion",

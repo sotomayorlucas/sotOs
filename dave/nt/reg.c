@@ -77,6 +77,31 @@ static void reg_prov(dave_io_ctx_t *c, uint8_t pred, const char *nt,
  * — una muestra le esconde una clave a daVE poniendole un NUL al nombre.
  *
  * Devuelve el largo de la ruta normalizada, o negativo. */
+/* ── QUE VISTA DEL REGISTRO PIDE ESTA LLAMADA ─────────────────────────────
+ *
+ * Tres entradas y un orden que importa:
+ *
+ *   · `KEY_WOW64_64KEY` en el acceso · la vista NATIVA, aunque llame un
+ *     proceso de 32 bits;
+ *   · `KEY_WOW64_32KEY` en el acceso · la vista de 32, aunque llame uno de 64;
+ *   · sin ninguna de las dos · la que corresponde al ANCHO del llamador.
+ *
+ * Las banderas GANAN sobre el ancho porque son una peticion explicita, y un
+ * programa las usa justo para mirar la otra vista: un instalador de 64 bits
+ * que escribe la clave de 32 lo hace con `KEY_WOW64_32KEY`.  Decidirlo solo
+ * con `is32` le daria la vista equivocada precisamente a quien sabe lo que
+ * esta pidiendo.
+ *
+ * Y las dos juntas no son una contradiccion que daVE tenga que resolver —
+ * Windows se queda con la de 64— asi que el orden de las comprobaciones ES la
+ * regla. */
+static int wants_view32(dave_io_ctx_t *c, uint32_t access)
+{
+    if (access & DAVE_KEY_WOW64_64KEY) return 0;
+    if (access & DAVE_KEY_WOW64_32KEY) return 1;
+    return c->is32 ? 1 : 0;
+}
+
 static int oa_full_path(dave_io_ctx_t *c, uint64_t oa, char *out, size_t cap)
 {
     char name[DAVE_REG_PATH_MAX];
@@ -153,7 +178,16 @@ static uint32_t nt_create_key(void *ctx, const uint64_t *args, uint64_t *out)
     if (n < 0) return DAVE_STATUS_INVALID_PARAMETER;
 
     int created = 0;
-    dave_reg_key_t *k = dave_reg_create_n(c->reg, path, (size_t)n, &created);
+    /* La vista se aplica DESPUES de armar la ruta y ANTES de tocar el
+     * almacen · redirigir a medias dejaria el padre en una vista y la hija en
+     * la otra. */
+    char view[DAVE_REG_PATH_MAX];
+    n = dave_reg_wow64(path, (size_t)n,
+                       wants_view32(c, DAVE_ARG_U32(args[1])),
+                       view, sizeof(view));
+    if (n < 0) return DAVE_STATUS_INVALID_PARAMETER;
+
+    dave_reg_key_t *k = dave_reg_create_n(c->reg, view, (size_t)n, &created);
     if (!k) {
         /* Sin padre es OBJECT_NAME_NOT_FOUND y no un error de recursos · NT
          * no crea rutas intermedias, y decir «no hay memoria» mandaria a
@@ -191,7 +225,13 @@ static uint32_t nt_open_key(void *ctx, const uint64_t *args, uint64_t *out)
     if (n == -2) return DAVE_STATUS_INVALID_HANDLE;
     if (n < 0) return DAVE_STATUS_INVALID_PARAMETER;
 
-    dave_reg_key_t *k = dave_reg_open_n(c->reg, path, (size_t)n);
+    char view[DAVE_REG_PATH_MAX];
+    n = dave_reg_wow64(path, (size_t)n,
+                       wants_view32(c, DAVE_ARG_U32(args[1])),
+                       view, sizeof(view));
+    if (n < 0) return DAVE_STATUS_INVALID_PARAMETER;
+
+    dave_reg_key_t *k = dave_reg_open_n(c->reg, view, (size_t)n);
     if (!k) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
     k->n_reads++;
     uint32_t st = bind_handle(c, args[0], k, DAVE_ARG_U32(args[1]));

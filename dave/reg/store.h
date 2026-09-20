@@ -115,6 +115,27 @@ void dave_reg_init(dave_reg_t *r);
  * para los llamadores que trabajan con literales, donde un NUL interior no
  * puede haber.  Un nombre que vino de un OBJECT_ATTRIBUTES SIEMPRE usa la
  * `_n`: ahi el largo es un dato del programa, no del terminador. */
+/* ── LA REDIRECCION DE WoW64 ──────────────────────────────────────────────
+ *
+ * Un proceso de 32 bits que abre `\Registry\Machine\Software\X` NO abre esa
+ * clave: el sistema lo manda a `\Registry\Machine\Software\Wow6432Node\X`.
+ * Es una vista SEPARADA del registro, no un alias.
+ *
+ * Importa para lo que daVE cuenta: una muestra de 32 bits que se instala en
+ * `CurrentVersion\Run` deja su rastro en OTRA clave, y un sistema que solo
+ * mira la de 64 bits no ve la persistencia.
+ *
+ * Las dos banderas de acceso la fuerzan en cada sentido y GANAN sobre el ancho
+ * del llamador · `KEY_WOW64_64KEY` desde un proceso de 32 pide explicitamente
+ * la vista nativa, y `KEY_WOW64_32KEY` desde uno de 64 pide la de 32.  Por eso
+ * la decision no se puede tomar solo con `is32`: son dos entradas.
+ *
+ * Devuelve el largo de la ruta redirigida (que puede ser la misma), o -1. */
+#define DAVE_KEY_WOW64_64KEY  0x00000100u   /* winnt.h:5951 */
+#define DAVE_KEY_WOW64_32KEY  0x00000200u   /* winnt.h:5952 */
+int dave_reg_wow64(const char *in, size_t in_len, int view32,
+                   char *out, size_t cap);
+
 int dave_reg_normalize_n(const char *in, size_t in_len, char *out, size_t cap);
 int dave_reg_normalize(const char *in, char *out, size_t cap);
 

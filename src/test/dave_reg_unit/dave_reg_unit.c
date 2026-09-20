@@ -477,6 +477,97 @@ int main(void)
             "…con DOS bytes mas · el NUL es parte del nombre, no su final");
     }
 
+    grp("W64 · LA VISTA DE 32 BITS · `Wow6432Node` no es un alias, es OTRA clave");
+    {
+        /* En WoW64 un proceso de 32 bits que escribe en
+         * `\Software\Microsoft\Windows\CurrentVersion\Run` NO escribe ahi: el
+         * sistema lo manda a `\Software\Wow6432Node\Microsoft\...`.
+         *
+         * Importa para lo que daVE cuenta: una muestra de 32 bits que se
+         * instala deja su rastro en OTRA clave, y un sistema que solo mira la
+         * de 64 no ve la persistencia. */
+        #define W64K DAVE_KEY_WOW64_64KEY
+        #define W32K DAVE_KEY_WOW64_32KEY
+        reset();
+        (void)mk_key("\\registry", KEY_ALL, NULL);
+        (void)mk_key("\\registry\\machine", KEY_ALL, NULL);
+        (void)mk_key("\\registry\\machine\\software", KEY_ALL, NULL);
+        (void)mk_key("\\registry\\machine\\software\\wow6432node", KEY_ALL, NULL);
+
+        /* Desde 64 bits · la clave nativa. */
+        C.is32 = 0;
+        uint32_t d = 0;
+        uint32_t h64 = mk_key("\\registry\\machine\\software\\app", KEY_ALL, &d);
+        chk(h64 != 0 && d == 1, "un proceso de 64 crea `\\software\\app`");
+
+        /* Desde 32 bits · la MISMA ruta cae en otra clave, y por eso es NUEVA.
+         * Si fuera un alias, la disposicion diria «ya existia». */
+        C.is32 = 1;
+        d = 0;
+        uint32_t h32 = mk_key("\\registry\\machine\\software\\app", KEY_ALL, &d);
+        chk(h32 != 0, "y uno de 32 abre la MISMA ruta");
+        chk(d == 1,
+            "y le sale NUEVA · no es un alias: es otra clave.  Si dijera «ya "
+            "existia», las dos vistas serian la misma y la persistencia de una "
+            "muestra de 32 bits se contaria en la clave equivocada");
+
+        /* Y se ve desde el otro lado por su nombre completo. */
+        C.is32 = 0;
+        d = 0;
+        uint32_t hw = mk_key("\\registry\\machine\\software\\wow6432node\\app",
+                             KEY_ALL, &d);
+        chk(hw != 0 && d == 2,
+            "la que creo el de 32 SE VE desde 64 por su nombre completo, y "
+            "dice «ya existia» · es una vista, no un compartimento");
+
+        /* LAS BANDERAS GANAN SOBRE EL ANCHO · un instalador de 64 que quiere
+         * escribir la clave de 32 lo pide explicitamente. */
+        C.is32 = 0;
+        d = 0;
+        uint32_t hf = mk_key("\\registry\\machine\\software\\solo32",
+                             KEY_ALL | W32K, &d);
+        chk(hf != 0 && d == 1, "un proceso de 64 con KEY_WOW64_32KEY crea");
+        d = 0;
+        (void)mk_key("\\registry\\machine\\software\\wow6432node\\solo32",
+                     KEY_ALL, &d);
+        chk(d == 2, "…y cayo en la vista de 32, no en la nativa");
+
+        C.is32 = 1;
+        d = 0;
+        (void)mk_key("\\registry\\machine\\software\\solo64", KEY_ALL | W64K, &d);
+        chk(d == 1, "y uno de 32 con KEY_WOW64_64KEY crea");
+        d = 0;
+        C.is32 = 0;
+        (void)mk_key("\\registry\\machine\\software\\solo64", KEY_ALL, &d);
+        chk(d == 2,
+            "…en la NATIVA · decidirlo solo con `is32` le daria la vista "
+            "equivocada justo a quien sabe lo que esta pidiendo");
+
+        /* NO SE REDIRIGE DOS VECES · aplicar la traduccion sobre una ruta que
+         * ya la tiene es el modo tipico de fallar de esto. */
+        C.is32 = 1;
+        d = 0;
+        (void)mk_key("\\registry\\machine\\software\\wow6432node\\app",
+                     KEY_ALL, &d);
+        chk(d == 2,
+            "una ruta que YA lleva `wow6432node` no se redirige otra vez · "
+            "`wow6432node\\wow6432node` no existe");
+
+        /* Y FUERA DE `software` NO SE REDIRIGE NADA · `\Registry\User` es la
+         * misma para los dos anchos, e inventarle una vista seria una que
+         * Windows no tiene. */
+        (void)mk_key("\\registry\\user", KEY_ALL, NULL);
+        C.is32 = 1;
+        d = 0;
+        (void)mk_key("\\registry\\user\\cfg", KEY_ALL, &d);
+        chk(d == 1, "se crea una clave bajo `\\registry\\user` desde 32");
+        C.is32 = 0;
+        d = 0;
+        (void)mk_key("\\registry\\user\\cfg", KEY_ALL, &d);
+        chk(d == 2, "y desde 64 es LA MISMA · fuera de `software` no hay vistas");
+        C.is32 = 0;
+    }
+
     printf("dave_reg_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

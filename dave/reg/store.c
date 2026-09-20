@@ -51,6 +51,45 @@ int dave_reg_normalize_n(const char *in, size_t in_len, char *out, size_t cap)
     return (int)o;
 }
 
+/* ── LA REDIRECCION DE WoW64 · el porque esta en store.h ──────────────────*/
+int dave_reg_wow64(const char *in, size_t in_len, int view32,
+                   char *out, size_t cap)
+{
+    static const char PRE[]  = "\\registry\\machine\\software";
+    static const char NODE[] = "\\wow6432node";
+    const size_t PL = sizeof(PRE) - 1, NL = sizeof(NODE) - 1;
+
+    if (!in || !out || in_len + 1 > cap) return -1;
+    if (!view32) goto copy;                 /* vista nativa · nada que hacer */
+
+    /* SOLO bajo `\registry\machine\software` · el resto del registro NO se
+     * redirige, y redirigirlo entero seria inventar una vista que Windows no
+     * tiene.  `\Registry\User` y `\Registry\Machine\System` son los mismos
+     * para los dos anchos. */
+    if (in_len < PL || memcmp(in, PRE, PL) != 0) goto copy;
+    /* Y el siguiente caracter tiene que ser el final o una barra · si no,
+     * `\software-de-otro` entraria por parecerse al prefijo. */
+    if (in_len != PL && in[PL] != '\\') goto copy;
+
+    /* YA REDIRIGIDA NO SE REDIRIGE OTRA VEZ · un `Wow6432Node\Wow6432Node` no
+     * existe, y llegar ahi es el modo tipico de fallar de esta traduccion:
+     * aplicarla dos veces sobre la misma ruta. */
+    if (in_len >= PL + NL && memcmp(in + PL, NODE, NL) == 0 &&
+        (in_len == PL + NL || in[PL + NL] == '\\')) goto copy;
+
+    if (in_len + NL + 1 > cap) return -1;
+    memcpy(out, in, PL);
+    memcpy(out + PL, NODE, NL);
+    memcpy(out + PL + NL, in + PL, in_len - PL);
+    out[in_len + NL] = 0;
+    return (int)(in_len + NL);
+
+copy:
+    memcpy(out, in, in_len);
+    out[in_len] = 0;
+    return (int)in_len;
+}
+
 int dave_reg_normalize(const char *in, char *out, size_t cap)
 { return in ? dave_reg_normalize_n(in, strlen(in), out, cap) : -1; }
 

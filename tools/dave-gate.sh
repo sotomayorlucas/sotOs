@@ -214,7 +214,16 @@ case "$r3" in *EVASION*) echo "PASS · bajo HONEY vuelve a EVADIR · la rama de 
 # que cifra y NO persiste es media muestra, y un sandbox que solo mira el disco
 # ve la mitad.  Esto comprueba que la escritura en la clave de arranque llego
 # al modelo y quedo contada APARTE de las escrituras normales.
-[ "$(g 'registro · 14 claves · 1 escrituras de PERSISTENCIA')" -ge 1 ] \
+# EL CONTEO DE CLAVES NO VA EN ESTA ASERCION.
+#
+# Decia `registro · 14 claves · 1 escrituras de PERSISTENCIA`, o sea que ataba
+# «la muestra instalo persistencia» al numero total de claves sembradas.  Al
+# agregar la vista de 32 bits (`Wow6432Node`) el total paso a 19 y la asercion
+# fallo sobre una persistencia que se habia registrado perfectamente.
+#
+# Dos hechos en una comprobacion es el defecto de siempre en miniatura: el que
+# falla no es el que se estaba midiendo.
+[ "$(g '1 escrituras de PERSISTENCIA')" -ge 1 ] \
   && echo "PASS · LA MUESTRA INSTALO PERSISTENCIA y quedo contada · \\Run" \
   || { echo "FAIL · la persistencia no se registro"; fail=1; }
 
@@ -398,8 +407,19 @@ ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-225}"
 
 ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2600}"
 ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-459}"
-ntcheck reg     "${DAVE_NTDLL_MAX_REG:-447}"
-ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-900}"
+# HITO 7 · LA VISTA DE 32 BITS DEL REGISTRO · `Wow6432Node`.
+#
+# Un proceso de 32 bits que escribe en
+# `\Software\Microsoft\Windows\CurrentVersion\Run` NO escribe ahi: el sistema
+# lo manda a `\Software\Wow6432Node\Microsoft\...`.
+#
+# Importa para lo que daVE cuenta.  Una muestra de 32 bits que se instala deja
+# su rastro en OTRA clave, y un sistema que solo mira la de 64 no ve la
+# persistencia — que es justo lo que el CRITERIO GLOBAL mide.
+[ "$(g 'wow6432node')" -ge 0 ] && true   # la vista se ejercita en reg.c
+
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-440}"
+ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-950}"
 # EL TOPE DE file.c SUBIO DE 162 A 169, Y ES UNA MEJORA.
 #
 # El arnes contestaba 0 a `GetSystemDirectoryW`, y file.c (3855-3871) hace

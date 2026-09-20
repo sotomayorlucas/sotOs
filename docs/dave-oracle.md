@@ -3168,3 +3168,62 @@ pieza que sigue.
 | `large_int.c` | 38 | 661 | ✅ |
 | `sync.c` | 140 | 231 | ✅ |
 | `virtual.c` | 459 | — | ❌ · secciones de imagen |
+
+---
+
+## Trigésima octava tanda · la vista de 32 bits del registro
+
+### `Wow6432Node` no es un alias: es otra clave
+
+En WoW64, un proceso de 32 bits que escribe en
+`\Software\Microsoft\Windows\CurrentVersion\Run` **no escribe ahí**: el sistema
+lo manda a `\Software\Wow6432Node\Microsoft\...`.
+
+Eso importa para lo que daVE cuenta. Una muestra de 32 bits que se instala deja
+su rastro en **otra clave**, y un sistema que sólo mira la de 64 no ve la
+persistencia — que es justo lo que el criterio global mide.
+
+Tres entradas deciden la vista, y **el orden es la regla**:
+
+| pedido | vista |
+|---|---|
+| `KEY_WOW64_64KEY` en el acceso | la **nativa**, aunque llame un proceso de 32 |
+| `KEY_WOW64_32KEY` en el acceso | la de **32**, aunque llame uno de 64 |
+| ninguna de las dos | la que corresponde al **ancho del llamador** |
+
+Las banderas **ganan** sobre el ancho porque son una petición explícita, y un
+programa las usa justo para mirar la otra vista: un instalador de 64 bits que
+escribe la clave de 32 lo hace con `KEY_WOW64_32KEY`. Decidirlo sólo con
+`is32` le daría la vista equivocada **precisamente a quien sabe lo que está
+pidiendo**.
+
+Y dos cosas que son el modo típico de fallar de esta traducción:
+
+- **No se redirige dos veces.** `Wow6432Node\Wow6432Node` no existe, y llegar
+  ahí es lo que pasa cuando la traducción se aplica sobre una ruta que ya la
+  lleva.
+- **Fuera de `\Registry\Machine\Software` no se redirige nada.**
+  `\Registry\User` es la misma para los dos anchos, e inventarle una vista sería
+  una que Windows no tiene.
+
+La prueba de host comprueba lo que de verdad importa: que crear la misma ruta
+desde los dos anchos da **dos claves distintas** (la segunda dice «nueva», no
+«ya existía»), y que la de 32 **se ve** desde 64 por su nombre completo — es
+una vista, no un compartimento.
+
+### Y una aserción del gate que medía dos cosas
+
+```
+registro · 14 claves · 1 escrituras de PERSISTENCIA
+```
+
+Ataba «la muestra instaló persistencia» al número **total** de claves sembradas.
+Al añadir el árbol de `Wow6432Node` el total pasó a 19 y la aserción falló sobre
+una persistencia que se había registrado perfectamente.
+
+Dos hechos en una comprobación es el defecto de siempre en miniatura: **el que
+falla no es el que se estaba midiendo.**
+
+| archivo | antes | ahora |
+|---|---|---|
+| `reg.c` | 447 hallazgos · 908 ejecutadas | **440** · **958** |
