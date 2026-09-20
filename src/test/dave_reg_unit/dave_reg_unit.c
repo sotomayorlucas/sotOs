@@ -147,7 +147,7 @@ static uint32_t mk_key(const char *path, uint32_t access, uint32_t *disp)
 int main(void)
 {
     printf("dave_reg_unit\n");
-    chk(dave_reg_register() == 12, "se registran las 12 Nt* del registro");
+    chk(dave_reg_register() == 13, "se registran las 13 Nt* del registro");
 
     grp("1 · normalizar · el registro NO distingue mayusculas");
     {
@@ -843,6 +843,103 @@ int main(void)
           chk(ntN("NtOpenKey", a) == S_NOT_FOUND,
               "seguirlo da OBJECT_NAME_NOT_FOUND · devolver la clave de "
               "enlace vacia haria creer que el destino existe y esta vacio"); }
+    }
+
+
+    /* RENOMBRAR UNA CLAVE · y lo que arrastra.
+     *
+     * Es una forma barata de esconder persistencia: renombrar `Run` deja el
+     * contenido donde estaba pero bajo otro nombre, y un analisis que solo
+     * mire la CREACION de claves no ve nada pasar. */
+    {
+        grp("renombrar una clave · solo el ultimo componente");
+        reset();
+        (void)mk_key("\\registry", KEY_ALL, 0);
+        (void)mk_key("\\registry\\machine", KEY_ALL, 0);
+        uint32_t hp = mk_key("\\registry\\machine\\padre", KEY_ALL, 0);
+        chk(hp != 0, "hay un padre");
+        uint32_t hk = mk_key("\\registry\\machine\\padre\\viejo", KEY_ALL, 0);
+        chk(hk != 0, "y una clave a renombrar");
+        (void)mk_key("\\registry\\machine\\padre\\viejo\\nieta", KEY_ALL, 0);
+        { mk_us(UNI2, WST2, "v"); put32(DATA, 7);
+          uint64_t a[6] = { hk, UNI2, 0, DAVE_REG_DWORD, DATA, 4 };
+          chk(ntN("NtSetValueKey", a) == S_OK, "con un valor dentro"); }
+
+        /* LOS PUNTEROS SE MIRAN ANTES QUE EL HANDLE · el oraculo pasa el
+         * mismo handle invalido con y sin nombre y espera codigos
+         * distintos. */
+        { uint64_t a[2] = { 0, 0 };
+          chk(ntN("NtRenameKey", a) == 0xC0000005u /*ACCESS_VIOLATION*/,
+              "sin nombre es ACCESS_VIOLATION, aunque el handle tampoco "
+              "sirva"); }
+        mk_us(UNI, WSTR, "nuevo");
+        { uint64_t a[2] = { 0, UNI };
+          chk(ntN("NtRenameKey", a) == 0xC0000008u,
+              "y con nombre bueno, recien ahi se ve que el handle no sirve"); }
+        { mk_us_n(UNI2, WST2, "", 0);
+          uint64_t a[2] = { hk, UNI2 };
+          chk(ntN("NtRenameKey", a) == 0xC000000Du,
+              "un nombre de largo CERO es INVALID_PARAMETER · existe pero no "
+              "dice nada"); }
+
+        /* PIDE BORRAR **Y** ESCRIBIR · renombrar borra un nombre y crea
+         * otro.  Un handle de solo lectura con DELETE no alcanza. */
+        mk_us(UNI, WSTR, "\\registry\\machine\\padre\\viejo");
+        mk_oa(OA, 0, UNI);
+        { uint64_t a[3] = { PH, 0x20019u /*KEY_READ*/ | 0x10000u /*DELETE*/, OA };
+          chk(ntN("NtOpenKey", a) == S_OK, "se abre con KEY_READ|DELETE"); }
+        { mk_us(UNI2, WST2, "nuevo");
+          uint64_t a[2] = { get32(PH), UNI2 };
+          chk(ntN("NtRenameKey", a) == S_ACCESS_DENIED,
+              "y NO puede renombrar · tiene el borrado pero no la escritura"); }
+
+        /* AL MISMO NOMBRE TAMPOCO · el destino esta ocupado por el origen. */
+        { mk_us(UNI2, WST2, "VIEJO");
+          uint64_t a[2] = { hk, UNI2 };
+          chk(ntN("NtRenameKey", a) == S_CANNOT_DELETE,
+              "renombrarla a SU PROPIO nombre es CANNOT_DELETE · y la caja no "
+              "importa, el registro no la distingue"); }
+
+        /* Y AHORA SI. */
+        { mk_us(UNI2, WST2, "nuevo");
+          uint64_t a[2] = { hk, UNI2 };
+          chk(ntN("NtRenameKey", a) == S_OK, "con un nombre libre, anda"); }
+
+        /* SE QUEDA DONDE ESTABA · solo cambia la hoja.  Un rename que
+         * aceptara una ruta entera MOVERIA la clave de padre, y NT no hace
+         * eso. */
+        mk_us(UNI, WSTR, "\\registry\\machine\\padre\\nuevo");
+        mk_oa(OA, 0, UNI);
+        { uint64_t a[3] = { PH, KEY_ALL, OA };
+          chk(ntN("NtOpenKey", a) == S_OK,
+              "esta bajo el MISMO padre, con el nombre nuevo"); }
+        { uint32_t h = get32(PH);
+          mk_us(UNI2, WST2, "v");
+          uint64_t a[6] = { h, UNI2, 2 /*Partial*/, BUF, 64, PRL };
+          chk(ntN("NtQueryValueKey", a) == S_OK && get32(BUF + 12) == 7,
+              "y con su valor · renombrar no vacia nada"); }
+        mk_us(UNI, WSTR, "\\registry\\machine\\padre\\viejo");
+        mk_oa(OA, 0, UNI);
+        { uint64_t a[3] = { PH, KEY_ALL, OA };
+          chk(ntN("NtOpenKey", a) == S_NOT_FOUND,
+              "y el nombre viejo ya no esta"); }
+
+        /* Y ARRASTRA A LA DESCENDENCIA · la ruta completa vive en cada clave,
+         * asi que renombrar la de arriba y no las de abajo deja hijas
+         * colgando de un padre que ya no existe. */
+        mk_us(UNI, WSTR, "\\registry\\machine\\padre\\nuevo\\nieta");
+        mk_oa(OA, 0, UNI);
+        { uint64_t a[3] = { PH, KEY_ALL, OA };
+          chk(ntN("NtOpenKey", a) == S_OK,
+              "la nieta se movio con ella · si no, seguiria resolviendo por "
+              "su nombre viejo y desapareceria de la enumeracion del nuevo"); }
+
+        /* UN NOMBRE OCUPADO NO SE PISA. */
+        (void)mk_key("\\registry\\machine\\padre\\ocupado", KEY_ALL, 0);
+        { mk_us(UNI2, WST2, "ocupado");
+          uint64_t a[2] = { hk, UNI2 };
+          chk(ntN("NtRenameKey", a) == 0xC0000035u /*NAME_COLLISION*/,
+              "renombrar ENCIMA de otra es OBJECT_NAME_COLLISION"); }
     }
 
     printf("dave_reg_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

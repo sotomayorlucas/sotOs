@@ -9,6 +9,7 @@
 #define DAVE_REG_STATUS_OBJECT_NAME_NOT_FOUND 0xC0000034u
 #define DAVE_REG_STATUS_INSUFFICIENT_RESOURCES 0xC000009Au
 #define DAVE_REG_STATUS_CANNOT_DELETE        0xC0000121u
+#define DAVE_REG_STATUS_NAME_COLLISION       0xC0000035u
 
 static char fold(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
 
@@ -390,4 +391,68 @@ int dave_reg_follow_link(dave_reg_t *r, char *path, size_t len, size_t cap)
         memcpy(path, k->link_target, k->link_len);
         len = k->link_len;
     }
+}
+
+
+uint32_t dave_reg_rename(dave_reg_t *r, dave_reg_key_t *k,
+                         const char *leaf, size_t leaf_len)
+{
+    if (!r || !k || !k->in_use || !leaf || !leaf_len)
+        return DAVE_REG_STATUS_INVALID_PARAMETER;
+
+    /* El padre es todo lo que hay hasta la ultima barra · una clave sin
+     * barra es una raiz, y una raiz no se renombra. */
+    size_t cut = 0;
+    for (size_t i = 0; i < k->path_len; ++i)
+        if (k->path[i] == '\\') cut = i;
+    if (!cut) return DAVE_REG_STATUS_INVALID_PARAMETER;
+
+    char np[DAVE_REG_PATH_MAX];
+    if (cut + 1 + leaf_len >= sizeof(np)) return DAVE_REG_STATUS_INVALID_PARAMETER;
+    memcpy(np, k->path, cut);
+    np[cut] = '\\';
+    /* EL NOMBRE SE PLIEGA · el registro no distingue mayusculas, y guardar
+     * una clave con una caja que no coincide con la que usa la busqueda la
+     * deja invisible para su propio nombre. */
+    for (size_t i = 0; i < leaf_len; ++i) {
+        char c = leaf[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        np[cut + 1 + i] = c;
+    }
+    size_t nlen = cut + 1 + leaf_len;
+
+    /* ¿Ya hay alguien con ese nombre? */
+    for (uint32_t i = 0; i < DAVE_REG_MAX_KEYS; ++i) {
+        const dave_reg_key_t *o = &r->k[i];
+        if (!o->in_use || o == k) continue;
+        if (o->path_len == nlen && memcmp(o->path, np, nlen) == 0)
+            return DAVE_REG_STATUS_NAME_COLLISION;
+    }
+
+    /* LA DESCENDENCIA PRIMERO · se recorre con la ruta VIEJA todavia puesta,
+     * porque es la que la identifica.  Cambiar la de arriba antes dejaria a
+     * las hijas sin prefijo que reconocer. */
+    uint16_t old_len = k->path_len;
+    char old[DAVE_REG_PATH_MAX];
+    memcpy(old, k->path, old_len);
+
+    for (uint32_t i = 0; i < DAVE_REG_MAX_KEYS; ++i) {
+        dave_reg_key_t *o = &r->k[i];
+        if (!o->in_use || o == k) continue;
+        if (o->path_len <= old_len) continue;
+        if (memcmp(o->path, old, old_len) != 0) continue;
+        if (o->path[old_len] != '\\') continue;      /* vecino, no hija */
+        size_t rest = (size_t)o->path_len - old_len;
+        if (nlen + rest >= DAVE_REG_PATH_MAX) return DAVE_REG_STATUS_INVALID_PARAMETER;
+        char tmp[DAVE_REG_PATH_MAX];
+        memcpy(tmp, np, nlen);
+        memcpy(tmp + nlen, o->path + old_len, rest);
+        memcpy(o->path, tmp, nlen + rest);
+        o->path_len = (uint16_t)(nlen + rest);
+    }
+
+    memcpy(k->path, np, nlen);
+    k->path_len = (uint16_t)nlen;
+    if (nlen < DAVE_REG_PATH_MAX) k->path[nlen] = 0;
+    return DAVE_REG_STATUS_SUCCESS;
 }

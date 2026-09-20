@@ -294,6 +294,7 @@ static dave_nt_entry_t g_tbl[] = {
     E("NtSetValueKey",             6, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
     E("NtQueryValueKey",           6, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
     E("NtDeleteKey",               1, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
+    E("NtRenameKey",               2, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
     E("NtDeleteValueKey",          2, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
     E("NtEnumerateKey",            6, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),
     E("NtEnumerateValueKey",       6, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),

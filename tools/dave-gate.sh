@@ -854,7 +854,30 @@ ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-545}"
 # vacia haria creer que el destino existe y esta vacio, que es exactamente la
 # conclusion que un analista no debe sacar.  El seguimiento tiene tope
 # (`DAVE_REG_LINK_MAX` 8) porque dos enlaces pueden apuntarse entre si.
-ntcheck reg     "${DAVE_NTDLL_MAX_REG:-205}"
+# 205 → 185 · LAS RAICES RELATIVAS, Y `NtRenameKey`.
+#
+# Media docena de funciones de ntdll toman un `RelativeTo` en vez de una ruta
+# entera, y ese numero nombra una de SEIS raices fijas — las que usan los
+# drivers y el arranque.  daVE lo ignoraba.  No es un detalle: una muestra que
+# se instale como servicio escribe bajo `…\CurrentControlSet\Services`, y con
+# la raiz ignorada la escritura cae en una ruta RELATIVA sin padre y el
+# analisis no ve la persistencia por ningun lado.
+#
+# `ABSOLUTE` es el caso especial: con cualquier otra raiz, una ruta vacia
+# significa «la raiz misma»; con esa, significa que la peticion no dice nada —
+# OBJECT_PATH_SYNTAX_BAD (reg.c:2319 contra :2339).
+#
+# Y `NtRenameKey` era un stub.  Cambia SOLO el ultimo componente: la clave se
+# queda donde esta.  Un «rename» que aceptara una ruta entera MOVERIA la clave
+# de padre, que es la confusion natural con `FileRenameInformation` — esa si
+# mueve.  Arrastra a toda la descendencia, porque la ruta completa vive en cada
+# clave y renombrar la de arriba y no las de abajo deja hijas colgando de un
+# padre que ya no existe.
+#
+# Pide `DELETE` **y** los derechos de escritura: borra un nombre y crea otro.
+# El oraculo lo separa abriendo con `KEY_READ|DELETE` —que tiene el borrado y
+# no la escritura— y exigiendo ACCESS_DENIED.
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-185}"
 # 1103 → 1091 · `NtOpenKeyEx` hace que varias llamadas dejen de reintentarse
 # y que un bloque entre por un `skip` limpio · misma excepcion ya anotada.
 ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1091}"

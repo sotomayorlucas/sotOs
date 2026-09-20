@@ -413,13 +413,97 @@ DN_EXPORT NTSTATUS RtlOpenCurrentUser(u32 access, void **key)
     return f(key, access, &oa);
 }
 
+/* ── LAS RAICES RELATIVAS DE LA FAMILIA `Rtl*RegistryValue*` ─────────────
+ *
+ * Media docena de funciones de ntdll toman un `RelativeTo` en vez de una ruta
+ * entera, y ese numero nombra una de seis raices FIJAS.  Son las que usan los
+ * drivers y el arranque del sistema, y por eso importan aqui: una muestra que
+ * se instale como servicio escribe bajo `…\CurrentControlSet\Services`, y si
+ * daVE ignora la raiz —que es lo que hacia— la escritura cae en una ruta
+ * RELATIVA sin padre y el analisis no ve la persistencia por ningun lado.
+ *
+ * Los valores no se eligen: son los de `RTL_REGISTRY_*` en ntddk.h, y el
+ * oraculo comprueba que el primero que NO existe (6) sea INVALID_PARAMETER
+ * (reg.c:2332).  Las dos banderas de arriba no son raices —`OPTIONAL` y
+ * `HANDLE`— y se sacan antes de mirar el numero.
+ *
+ * `ABSOLUTE` (0) es el caso especial: la ruta es la ruta, y una ruta VACIA o
+ * ausente no es «la raiz», es una peticion que no dice nada —
+ * `OBJECT_PATH_SYNTAX_BAD`.  Con cualquier otra raiz, en cambio, no decir
+ * nada SI significa «la raiz misma» (reg.c:2319 y :2325). */
+#define DN_RTL_REG_OPTIONAL 0x80000000u
+#define DN_RTL_REG_HANDLE   0x40000000u
+#define DN_RTL_REG_MAXIMUM  6u
+
+static const u16 *dn_reg_root(u32 rel)
+{
+    static const u16 SERVICES[] = {
+        '\\','R','e','g','i','s','t','r','y','\\','M','a','c','h','i','n','e',
+        '\\','S','y','s','t','e','m','\\','C','u','r','r','e','n','t',
+        'C','o','n','t','r','o','l','S','e','t','\\','S','e','r','v','i',
+        'c','e','s',0 };
+    static const u16 CONTROL[] = {
+        '\\','R','e','g','i','s','t','r','y','\\','M','a','c','h','i','n','e',
+        '\\','S','y','s','t','e','m','\\','C','u','r','r','e','n','t',
+        'C','o','n','t','r','o','l','S','e','t','\\','C','o','n','t','r',
+        'o','l',0 };
+    static const u16 WINDOWS_NT[] = {
+        '\\','R','e','g','i','s','t','r','y','\\','M','a','c','h','i','n','e',
+        '\\','S','o','f','t','w','a','r','e','\\','M','i','c','r','o','s',
+        'o','f','t','\\','W','i','n','d','o','w','s',' ','N','T','\\',
+        'C','u','r','r','e','n','t','V','e','r','s','i','o','n',0 };
+    static const u16 DEVICEMAP[] = {
+        '\\','R','e','g','i','s','t','r','y','\\','M','a','c','h','i','n','e',
+        '\\','H','a','r','d','w','a','r','e','\\','D','e','v','i','c','e',
+        'M','a','p',0 };
+    static const u16 USER[] = {
+        '\\','R','e','g','i','s','t','r','y','\\','U','s','e','r','\\',
+        'C','u','r','r','e','n','t','U','s','e','r',0 };
+    switch (rel) {
+    case 1: return SERVICES;
+    case 2: return CONTROL;
+    case 3: return WINDOWS_NT;
+    case 4: return DEVICEMAP;
+    case 5: return USER;
+    default: return 0;
+    }
+}
+
+/* Arma la ruta completa en `out` (en caracteres, `cap` incluidos el cero).
+ * Devuelve el NTSTATUS de la validacion. */
+static NTSTATUS dn_reg_path(u32 rel, const u16 *path, u16 *out, u64 cap)
+{
+    u32 root = rel & ~(DN_RTL_REG_OPTIONAL | DN_RTL_REG_HANDLE);
+    if (root >= DN_RTL_REG_MAXIMUM) return STATUS_INVALID_PARAMETER;
+
+    u64 o = 0;
+    if (root == 0) {
+        /* ABSOLUTE · sin ruta no hay nada que nombrar. */
+        if (!path || !path[0]) return (NTSTATUS)0xC000003Bu
+                                      /*OBJECT_PATH_SYNTAX_BAD*/;
+    } else {
+        const u16 *r = dn_reg_root(root);
+        for (; r && r[o] && o + 1 < cap; ++o) out[o] = r[o];
+    }
+    if (path && path[0]) {
+        /* Una barra de separacion, salvo que la ruta ya la traiga o que no
+         * haya raiz delante. */
+        if (o && path[0] != '\\' && o + 1 < cap) out[o++] = '\\';
+        for (u64 i = 0; path[i] && o + 1 < cap; ++i) out[o++] = path[i];
+    }
+    out[o] = 0;
+    return STATUS_SUCCESS;
+}
+
 DN_EXPORT NTSTATUS RtlCreateRegistryKey(u32 rel, const u16 *path)
 {
     createkey_fn f = (createkey_fn)dave_native_imports[DN_IMP_CreateKey];
-    if (!f || !path) return STATUS_INVALID_PARAMETER;
-    (void)rel;   /* RTL_REGISTRY_* · daVE no modela las raices relativas */
+    if (!f) return STATUS_INVALID_PARAMETER;
+    static u16 full[512];
+    NTSTATUS pst = dn_reg_path(rel, path, full, 512);
+    if (pst != STATUS_SUCCESS) return pst;
     UNICODE_STRING name;
-    RtlInitUnicodeString(&name, path);
+    RtlInitUnicodeString(&name, full);
     DN_OA oa; RtlZeroMemory(&oa, sizeof(oa));
     oa.Length = sizeof(oa); oa.Name = &name; oa.Attributes = 0x40;
     void *k = 0; u32 disp = 0;
@@ -429,10 +513,12 @@ DN_EXPORT NTSTATUS RtlCreateRegistryKey(u32 rel, const u16 *path)
 DN_EXPORT NTSTATUS RtlCheckRegistryKey(u32 rel, const u16 *path)
 {
     openkey_fn f = (openkey_fn)dave_native_imports[DN_IMP_OpenKey];
-    if (!f || !path) return STATUS_INVALID_PARAMETER;
-    (void)rel;
+    if (!f) return STATUS_INVALID_PARAMETER;
+    static u16 full[512];
+    NTSTATUS pst = dn_reg_path(rel, path, full, 512);
+    if (pst != STATUS_SUCCESS) return pst;
     UNICODE_STRING name;
-    RtlInitUnicodeString(&name, path);
+    RtlInitUnicodeString(&name, full);
     DN_OA oa; RtlZeroMemory(&oa, sizeof(oa));
     oa.Length = sizeof(oa); oa.Name = &name; oa.Attributes = 0x40;
     void *k = 0;
@@ -1133,8 +1219,11 @@ DN_EXPORT NTSTATUS RtlQueryRegistryValues(u32 rel, const u16 *path,
     if (rel & 0x40000000u) {
         top = (void *)path;
     } else {
+        static u16 full[512];
+        NTSTATUS pst = dn_reg_path(rel, path, full, 512);
+        if (pst != STATUS_SUCCESS) return pst;
         UNICODE_STRING name;
-        RtlInitUnicodeString(&name, path);
+        RtlInitUnicodeString(&name, full);
         DN_OA oa; RtlZeroMemory(&oa, sizeof(oa));
         oa.Length = sizeof(oa); oa.Name = &name; oa.Attributes = 0x40;
         NTSTATUS st = fopen_(&top, 0x000F003F /*KEY_ALL_ACCESS*/, &oa);

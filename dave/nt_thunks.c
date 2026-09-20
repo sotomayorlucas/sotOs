@@ -12,7 +12,7 @@
  * regenerar esto, `dave_nt_thunks_check()` lo dice en voz alta en vez
  * de ensanchar mal en silencio.
  *
- * 164 entradas · 153 con prototipo · 11 sin el (WIN32K no vive en
+ * 165 entradas · 154 con prototipo · 11 sin el (WIN32K no vive en
  * winternl.h, asi que sus HANDLE no se pueden deducir de ahi).
  */
 #include "nt_thunks.h"
@@ -176,6 +176,7 @@ const dave_nt_thunk_t DAVE_NT_THUNKS[] = {
     { "NtSetValueKey",                     0x0001u, 1 },
     { "NtQueryValueKey",                   0x0001u, 1 },
     { "NtDeleteKey",                       0x0001u, 1 },
+    { "NtRenameKey",                       0x0001u, 1 },
     { "NtDeleteValueKey",                  0x0001u, 1 },
     { "NtEnumerateKey",                    0x0001u, 1 },
     { "NtEnumerateValueKey",               0x0001u, 1 },

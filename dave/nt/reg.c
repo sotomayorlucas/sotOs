@@ -471,6 +471,80 @@ static uint32_t nt_delete_key(void *ctx, const uint64_t *args, uint64_t *out)
     return st;
 }
 
+/* ── `NtRenameKey(Key, NewName)` · SOLO EL ULTIMO COMPONENTE ─────────────
+ *
+ * La clave se queda donde esta y cambia de nombre.  Un «rename» que aceptara
+ * una ruta entera MOVERIA la clave de padre, y NT no hace eso — es la
+ * confusion natural con `NtSetInformationFile(FileRenameInformation)`, que si
+ * mueve.
+ *
+ * Importa porque es una forma barata de esconder persistencia: renombrar
+ * `Run` deja el contenido donde estaba pero bajo otro nombre, y un analisis
+ * que solo mire la creacion de claves no ve nada pasar.
+ *
+ * Los codigos que el oraculo separa (reg.c:2377-2412), y que no son
+ * intercambiables:
+ *
+ *   handle 0 y nombre NULL   → ACCESS_VIOLATION   · se mira el PUNTERO primero
+ *   handle 0 y nombre bueno  → INVALID_HANDLE
+ *   nombre con largo CERO    → INVALID_PARAMETER  · existe pero no dice nada
+ *   handle sin DELETE        → ACCESS_DENIED      · renombrar BORRA un nombre
+ *   al MISMO nombre          → CANNOT_DELETE
+ */
+static uint32_t nt_rename_key(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->reg || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!args[1]) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    /* El nombre se lee ANTES de mirar el handle · el oraculo pasa el mismo
+     * handle invalido con y sin nombre y espera codigos distintos. */
+    char leaf[DAVE_REG_PATH_MAX];
+    int rv = read_value_name(c, args[1], leaf, sizeof(leaf));
+    if (rv < 0) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (rv > 0) return DAVE_STATUS_INVALID_PARAMETER;   /* no entra */
+    int n = 0; while (leaf[n]) n++;
+    if (n == 0) return DAVE_STATUS_INVALID_PARAMETER;
+
+    uint32_t st = 0;
+    /* RENOMBRAR PIDE LAS DOS COSAS · borra un nombre y crea otro, asi que
+     * hace falta `DELETE` **y** los derechos de escritura de una clave
+     * (`KEY_SET_VALUE | KEY_CREATE_SUB_KEY`).
+     *
+     * No es una suposicion: el oraculo abre la clave con `KEY_READ|DELETE`
+     * —que tiene el borrado pero no la escritura— y exige ACCESS_DENIED
+     * (reg.c:2402), y despues la reabre con `KEY_WRITE|DELETE` y exige que
+     * funcione.  Pedir solo DELETE dejaria renombrar con un handle de solo
+     * lectura, que es media capacidad de mas. */
+    dave_reg_key_t *k = key_of(c, args[0],
+                               0x10000u /*DELETE*/ | 0x2u /*SET_VALUE*/ |
+                               0x4u /*CREATE_SUB_KEY*/, &st);
+    if (!k) return st;
+
+    /* AL MISMO NOMBRE NO · NT lo cuenta como «no se puede borrar el que
+     * hay», que es literalmente lo que pasa: el destino esta ocupado por el
+     * propio origen. */
+    { size_t cut = 0;
+      for (uint16_t i = 0; i < k->path_len; ++i)
+          if (k->path[i] == '\\') cut = i;
+      if ((size_t)k->path_len == cut + 1 + (size_t)n) {
+          int igual = 1;
+          for (int i = 0; i < n; ++i) {
+              char a = k->path[cut + 1 + i], b = leaf[i];
+              if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+              if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+              if (a != b) { igual = 0; break; }
+          }
+          if (igual) return DAVE_STATUS_CANNOT_DELETE;
+      } }
+
+    uint64_t id = k->obj_id;
+    st = dave_reg_rename(c->reg, k, leaf, (size_t)n);
+    reg_prov(c, DAVE_PRED_WRITE, "NtRenameKey", id, st, 0);
+    return st;
+}
+
 /* NtSetValueKey(Key, *Name, TitleIndex, Type, Data, Size) */
 /* Compara dos nombres de valor SIN distinguir mayusculas · el registro no las
  * distingue en ningun sitio, y esta comparacion decide si una escritura es el
@@ -894,6 +968,7 @@ int dave_reg_register(void)
         { "NtCreateKey",          nt_create_key },
         { "NtOpenKey",            nt_open_key },
         { "NtDeleteKey",          nt_delete_key },
+        { "NtRenameKey",          nt_rename_key },
         { "NtSetValueKey",        nt_set_value },
         { "NtDeleteValueKey",     nt_delete_value },
         { "NtQueryValueKey",      nt_query_value },

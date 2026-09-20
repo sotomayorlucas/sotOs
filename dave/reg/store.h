@@ -192,6 +192,23 @@ const dave_reg_key_t *dave_reg_child_at_n(const dave_reg_t *r, const char *path,
 const dave_reg_key_t *dave_reg_child_at(const dave_reg_t *r, const char *path,
                                         uint32_t index);
 
+/* ── RENOMBRAR UNA CLAVE · `NtRenameKey` ──────────────────────────────────
+ *
+ * `leaf` es SOLO el ultimo componente: la clave se queda donde esta y cambia
+ * de nombre.  Es lo que confunde el primer intento — un «rename» que acepta
+ * una ruta entera moveria la clave de padre, y NT no hace eso.
+ *
+ * Y ARRASTRA A TODA LA DESCENDENCIA.  La ruta completa vive en cada clave,
+ * asi que renombrar la de arriba y no las de abajo deja hijas colgando de un
+ * padre que ya no existe: siguen resolviendo por su nombre viejo y
+ * desaparecen de la enumeracion del nuevo.  Es el defecto de siempre —un
+ * hecho guardado en muchos sitios— y aqui la respuesta no es dejar de
+ * guardarlo, es actualizarlo entero en UNA operacion.
+ *
+ * Devuelve OBJECT_NAME_COLLISION si el nombre nuevo ya esta ocupado. */
+uint32_t dave_reg_rename(dave_reg_t *r, dave_reg_key_t *k,
+                         const char *leaf, size_t leaf_len);
+
 uint32_t dave_reg_delete_n(dave_reg_t *r, const char *path, size_t len);
 uint32_t dave_reg_delete(dave_reg_t *r, const char *path);
 
