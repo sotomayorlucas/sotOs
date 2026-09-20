@@ -58,6 +58,10 @@ static void reset(uint32_t pid)
 #define HOUT ((uint64_t)GBASE + 0x300)
 #define IOSB ((uint64_t)GBASE + 0x310)
 #define BUF  ((uint64_t)GBASE + 0x400)
+/* Un segundo buffer, lejos del primero · FileAllInformation escribe 104 bytes
+ * mas el nombre, y compartir `BUF` con la escritura haria que la prueba
+ * midiera sobre lo que ella misma acaba de poner. */
+#define BUF2 ((uint64_t)GBASE + 0x1800)
 #define OFF  ((uint64_t)GBASE + 0x380)
 #define REN  ((uint64_t)GBASE + 0x800)
 #define DIR  ((uint64_t)GBASE + 0x1000)
@@ -83,6 +87,8 @@ static dave_handle_t hout(void)
 static uint64_t iosb_info(void)
 { uint64_t v; memcpy(&v, gm + (IOSB - GBASE) + 8, 8); return v; }
 static void put64(uint64_t at, uint64_t v){ memcpy(gm + (at-GBASE), &v, 8); }
+static uint64_t get64(uint64_t at){ uint64_t v; memcpy(&v, gm + (at-GBASE), 8); return v; }
+static uint32_t get32(uint64_t at){ uint32_t v; memcpy(&v, gm + (at-GBASE), 4); return v; }
 
 #define ALL (DAVE_STANDARD_RIGHTS_ALL | 0xFFu)
 
@@ -474,6 +480,75 @@ int main(void)
             "…tambien sobre un nombre que no existe · la contradiccion es del "
             "PEDIDO, no del archivo, y contestar NOT_FOUND ahi mandaria a "
             "buscar el problema al sitio equivocado");
+    }
+
+    grp("A · FileAllInformation · nueve estructuras pegadas, y el largo en tres tramos");
+    {
+        /* Su tamanio NO es la suma de los `need` de las clases sueltas: los
+         * desplazamientos estan MEDIDOS compilando la definicion de
+         * winternl.h.
+         *
+         *   Basic 0 · Standard 40 · Internal 64 · Ea 72 · Access 76 ·
+         *   Position 80 · Mode 88 · Alignment 92 · Name 96   →  104 bytes
+         *
+         * `Ea` y `Access` quedan PEGADOS en 72 y 76 porque los dos son un
+         * solo ULONG.  «Alinear todo a ocho» da 120 y corre el nombre 16
+         * bytes — un informe perfectamente formado sobre los campos
+         * equivocados. */
+        #define C_ALL 18u
+        #define S_OVERFLOW_ 0x80000005u
+        reset(0);
+
+        dave_handle_t h = 0;
+        chk(open_opts("\\??\\C:\\ocho.txt", 2 /*FILE_CREATE*/, 0, &h) == 0,
+            "hay un archivo abierto");
+        { uint64_t a[9] = { h, 0, 0, 0, IOSB, BUF, 4, 0, 0 };
+          chk(call("NtWriteFile", a) == 0, "y con ocho bytes adentro"); }
+
+        /* Tramo 1 · menos de la cabecera · no se escribe NADA. */
+        put64(BUF2, 0xAAAAAAAAAAAAAAAAull);
+        { uint64_t a[5] = { h, IOSB, BUF2, 103, C_ALL };
+          chk(call("NtQueryInformationFile", a) == DAVE_STATUS_INFO_LENGTH_MISMATCH,
+              "103 bytes: INFO_LENGTH_MISMATCH · uno menos que la cabecera"); }
+        chk(get64(BUF2) == 0xAAAAAAAAAAAAAAAAull,
+            "y el buffer queda INTACTO · escribir media estructura y devolver "
+            "error deja al llamador con basura que el cree descartada");
+
+        /* Tramo 2 · la cabecera justa · BUFFER_OVERFLOW, pero CON datos. */
+        { uint64_t a[5] = { h, IOSB, BUF2, 104, C_ALL };
+          chk(call("NtQueryInformationFile", a) == S_OVERFLOW_,
+              "104 bytes: BUFFER_OVERFLOW · la cabecera entra, el nombre no"); }
+        chk(get32(BUF2 + 96) == 8 * 2,
+            "…y `FileNameLength` trae el largo COMPLETO igual · es como el "
+            "llamador sabe cuanto pedir en la segunda vuelta");
+        chk(get64(BUF2 + 40) == 4 && get64(BUF2 + 48) == 4,
+            "AllocationSize y EndOfFile en 40 y 48 · los bytes que hay");
+        chk(get32(BUF2 + 56) == 1, "NumberOfLinks en 56");
+        chk(get32(BUF2 + 36) == 0x80u,
+            "FileAttributes en 36 · NORMAL, porque es un archivo");
+
+        /* Tramo 3 · con sitio para el nombre · SUCCESS. */
+        { uint64_t a[5] = { h, IOSB, BUF2, 104 + 8 * 2, C_ALL };
+          chk(call("NtQueryInformationFile", a) == 0,
+              "104 + el nombre: SUCCESS"); }
+        chk(get32(BUF2 + 96) == 8 * 2, "con su largo");
+        { uint16_t w = 0; memcpy(&w, gm + (BUF2 + 100 - GBASE), 2);
+          chk(w == (uint16_t)'o', "y el nombre empieza en +100, no en +104 · "
+              "`FileName` sigue a un ULONG, no a la estructura"); }
+
+        /* Y un DIRECTORIO se distingue en el mismo informe · el bit sale del
+         * mismo sitio que la comprobacion de `NtCreateFile`, asi que no
+         * pueden discrepar. */
+        dave_handle_t hd = 0;
+        chk(open_opts("\\??\\C:\\carp", 2 /*FILE_CREATE*/, 0x1u, &hd) == 0,
+            "y hay un directorio");
+        { uint64_t a[5] = { hd, IOSB, BUF2, 104 + 8, C_ALL };
+          chk(call("NtQueryInformationFile", a) == 0, "que tambien se consulta"); }
+        chk(get32(BUF2 + 36) == 0x10u,
+            "FileAttributes dice DIRECTORY, no NORMAL");
+        chk((gm[BUF2 + 61 - GBASE] & 1) == 1,
+            "y `StandardInformation.Directory` tambien · un programa que "
+            "recorre un arbol usa ESE campo para saber en cual bajar");
     }
 
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

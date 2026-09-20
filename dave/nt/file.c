@@ -444,6 +444,11 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
                  memcpy(b + 0, &sz, 8); memcpy(b + 8, &sz, 8); }
         { uint32_t one = 1; memcpy(b + 16, &one, 4); }
         if (f && f->deleted) b[20] = 1;
+        /* `Directory` · el dato existe desde que NtCreateFile distingue los
+         * dos tipos, y no informarlo aqui seria tenerlo y no decirlo: un
+         * programa que recorre un arbol usa ESTE campo para saber en cual
+         * bajar. */
+        if (f && f->is_dir) b[21] = 1;
         break;
     case DAVE_FilePositionInformation:
         /* daVE no lleva puntero de archivo por handle · lo DICE en vez de
@@ -466,6 +471,95 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
     case DAVE_FileIoCompletionNotificationInformation:
         need = 4;
         break;
+    case DAVE_FileAllInformation: {
+        /* ── LA CLASE COMPUESTA · NUEVE ESTRUCTURAS PEGADAS ───────────────
+         *
+         * `FILE_ALL_INFORMATION` no es una estructura mas: es la
+         * concatenacion de las nueve que ya se piden sueltas, y su tamanio
+         * NO es la suma de los `need` de cada una.
+         *
+         * Los desplazamientos estan MEDIDOS compilando la definicion de
+         * `external/wine-tests/include/winternl.h`, no deducidos:
+         *
+         *   Basic 0 · Standard 40 · Internal 64 · Ea 72 · Access 76 ·
+         *   Position 80 · Mode 88 · Alignment 92 · Name 96   →  104 bytes
+         *
+         * `Ea` y `Access` quedan en 72 y 76 —pegados, sin relleno— porque los
+         * dos son un solo ULONG.  Deducirlo «alineando todo a ocho» da 120 y
+         * corre el nombre 16 bytes, que es la clase de error que produce un
+         * informe perfectamente formado sobre los campos equivocados.
+         *
+         * Y el LARGO tiene tres tramos, que el oraculo mide uno por uno:
+         *   · menos de 104            → INFO_LENGTH_MISMATCH, no se escribe;
+         *   · exactamente 104         → BUFFER_OVERFLOW, se escribe la
+         *                               cabecera y lo que quepa del nombre;
+         *   · 104 + el nombre entero  → SUCCESS.
+         * En los tres, `FileNameLength` lleva el largo COMPLETO: es como el
+         * llamador sabe cuanto pedir en la segunda vuelta. */
+        const uint32_t HDR = 104u;
+        const char *nm = f ? f->name : "";
+        size_t n = 0; while (nm[n]) n++;
+        need = (uint32_t)(HDR + n * 2);
+
+        if (blen < HDR) {
+            if (args[1]) { uint64_t io[2] = { DAVE_STATUS_INFO_LENGTH_MISMATCH, 0 };
+                           c->mem.write(c->mem.user, args[1], io, sizeof(io)); }
+            return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        }
+
+        uint8_t a[104];
+        memset(a, 0, sizeof(a));
+        /* Basic · daVE no lleva marcas de tiempo y quedan en cero, que es la
+         * divergencia ya anotada.  Lo que SI sabe es el atributo: el bit de
+         * directorio, que acaba de dejar de ser una suposicion. */
+        { uint32_t attr = (f && f->is_dir) ? 0x10u /*DIRECTORY*/
+                                           : 0x80u /*NORMAL*/;
+          memcpy(a + 36, &attr, 4); }
+        /* Standard · los mismos valores que la clase suelta, para que las dos
+         * no puedan separarse. */
+        if (f) { uint64_t sz = f->size;
+                 memcpy(a + 40, &sz, 8); memcpy(a + 48, &sz, 8); }
+        { uint32_t one = 1; memcpy(a + 56, &one, 4); }
+        if (f && f->deleted) a[60] = 1;
+        if (f && f->is_dir)  a[61] = 1;
+        /* Internal · el numero de indice ES el obj_id del almacen · es lo
+         * unico que daVE tiene que identifique al archivo y no al handle, que
+         * es justo para lo que se usa este campo (ver si dos handles miran el
+         * mismo archivo). */
+        { uint64_t id = f ? f->obj_id : 0; memcpy(a + 64, &id, 8); }
+        /* Ea = 0 · no hay atributos extendidos, y el cero es la verdad. */
+        /* Access · lo CONCEDIDO, no lo pedido. */
+        { uint32_t ac = e->access; memcpy(a + 76, &ac, 4); }
+        /* Position · cero, y no es un dato: daVE no lleva puntero por handle
+         * —sus lecturas traen el desplazamiento explicito— y esa divergencia
+         * ya esta declarada en `FilePositionInformation`.  Devolver la clase
+         * entera como no implementada por este campo perderia los ocho que si
+         * lo estan. */
+        /* Mode y Alignment · cero · sin E/S asincrona y sin requisitos de
+         * alineacion, que es literalmente cierto en esta caja. */
+        { uint32_t nl = (uint32_t)(n * 2); memcpy(a + 96, &nl, 4); }
+
+        if (!buf) return DAVE_STATUS_ACCESS_VIOLATION;
+        if (c->mem.write(c->mem.user, buf, a, sizeof(a)) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+
+        /* El nombre empieza en +100 y se copia SOLO lo que quepa · sin
+         * terminador: el oraculo comprueba que el byte siguiente al nombre
+         * sigue siendo su relleno (0xcccc). */
+        uint32_t fit = (blen > 100u) ? (uint32_t)((blen - 100u) / 2u) : 0u;
+        for (uint32_t i = 0; i < n && i < fit; ++i) {
+            uint16_t wc = (uint16_t)(uint8_t)nm[i];
+            if (c->mem.write(c->mem.user, buf + 100 + i * 2, &wc, 2) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+        }
+
+        uint32_t st = (blen < need) ? DAVE_STATUS_BUFFER_OVERFLOW
+                                    : DAVE_STATUS_SUCCESS;
+        if (args[1]) { uint64_t io[2] = { st, blen < need ? blen : need };
+                       if (c->mem.write(c->mem.user, args[1], io, sizeof(io)) != 0)
+                           return DAVE_STATUS_ACCESS_VIOLATION; }
+        return st;
+    }
     case DAVE_FileNameInformation: {
         /* FILE_NAME_INFORMATION · FileNameLength(4) + FileName[] en UTF-16.
          * NO es una UNICODE_STRING: el largo va suelto y el texto detras. */

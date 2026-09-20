@@ -2585,3 +2585,82 @@ equivalente en línea, que pasa 3 de 3.
 | `sync.c` | 24 | ❌ |
 | `reg.c` | 25 | ❌ |
 | `virtual.c` | 12 | ❌ |
+
+---
+
+## Trigésima primera tanda · `file.c` corre cuatro veces más
+
+```
+PASS · file.c · 699 aserciones fallan (tope 699) · cada una es un hallazgo
+PASS · file.c · llego a la linea 6032 · 3883 syscalls
+```
+
+Tres cambios encadenados, y el tercero destapó el resto del archivo.
+
+### 1 · `CreateFileW` · la traducción de Win32 a NT no es un envoltorio
+
+Era `ds_not_impl`: devolvía 0 y todo el que usaba el handle se llevaba
+`INVALID_HANDLE`. La traducción tiene tres partes y **ninguna es mecánica**:
+
+- **La ruta.** `C:\x` en NT es `\??\C:\x`. Pasarla tal cual busca en la raíz.
+- **La disposición.** Los dos juegos no coinciden ni en los números ni en la
+  cantidad. `CREATE_ALWAYS` (2) de Win32 es `FILE_OVERWRITE_IF` (5) de NT, y
+  `FILE_CREATE` de NT **también vale 2** — así que pasar el número sin traducir
+  no falla: crea cuando le pidieron sobreescribir.
+- **`FILE_FLAG_BACKUP_SEMANTICS`.** `CreateFileW` agrega
+  `FILE_NON_DIRECTORY_FILE` por su cuenta; con la bandera **no** lo agrega. Es
+  la única forma de conseguir el handle de un directorio desde Win32 — para
+  eso existe.
+
+### 2 · `FileAllInformation` · los offsets se miden, no se deducen
+
+```
+Basic 0 · Standard 40 · Internal 64 · Ea 72 · Access 76 ·
+Position 80 · Mode 88 · Alignment 92 · Name 96   →  104 bytes
+```
+
+`Ea` y `Access` quedan **pegados** en 72 y 76 porque los dos son un solo
+`ULONG`. Deducirlo «alineando todo a ocho» da **120** y corre el nombre
+dieciséis bytes: un informe perfectamente formado sobre los campos
+equivocados. Los offsets salen de compilar la definición de `winternl.h`.
+
+Y el largo tiene **tres tramos**, que el oráculo mide uno por uno: menos de 104
+no escribe nada; exactamente 104 devuelve `BUFFER_OVERFLOW` **con** la cabecera
+puesta; y en los tres `FileNameLength` lleva el largo completo, que es cómo el
+llamador sabe cuánto pedir en la segunda vuelta.
+
+### 3 · Lo que destapó: un `memcmp` de 3,4 GiB
+
+Mientras la clase devolvía `NOT_IMPLEMENTED`, el buffer se quedaba con el
+`0xcc` que el test había dejado de centinela. El test leía
+`NameInformation.FileNameLength` de ahí —`0xCCCCCCCC`— y hacía un `memcmp` de
+esa longitud.
+
+La corrida moría en la línea 4036 y **todo lo que `main()` llamaba después no
+se medía**.
+
+| región | antes | ahora |
+|---|---|---|
+| `<1500` | 119 | 119 |
+| `1500-3855` | **0** | **535** |
+| `>3855` | 51 | 45 |
+| syscalls | 1065 | **3883** |
+
+Una región que producía **cero** fallos no estaba pasando: no estaba
+corriendo. Los 535 son hallazgos que el arnés no podía ni formular — 112
+«failed to create temp file», 111 `SetFileAttributeW`, 111 `DeleteFileW`, 42
+«failed to create temp directory»: todo funciones que el arnés no implementa.
+
+### Y un dato que daVE tenía y no decía
+
+`FILE_STANDARD_INFORMATION.Directory` quedaba en cero. El bit existe desde que
+`NtCreateFile` distingue los dos tipos, y no informarlo era tenerlo y callarlo:
+un programa que recorre un árbol usa **ese** campo para saber en cuál bajar.
+Sale del mismo sitio que la comprobación de `NtCreateFile`, así que los dos no
+pueden discrepar.
+
+### Dónde muere ahora
+
+Línea 3055, `CreateFileW failed` seguido de un uso del handle que no existe.
+El siguiente escalón del arnés son las temporales: `GetTempPathW`,
+`GetTempFileNameW`, `CreateDirectoryW`, `DeleteFileW`, `SetFileAttributesW`.

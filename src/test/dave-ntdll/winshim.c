@@ -819,6 +819,37 @@ static UINT WINAPI ds_GetSystemDirectoryW(unsigned short *b, UINT c)
     return DS_SYSDIR_LEN;
 }
 
+/* ── GetVolumePathNameW · el PREFIJO DE VOLUMEN de una ruta ──────────────
+ *
+ * file.c la usa para separar `C:\` de `\windows\system32` y comparar contra
+ * lo que `FileNameInformation` devuelve — el nombre de NT NO lleva el
+ * volumen, y esa resta es como el test lo verifica.
+ *
+ * Estaba fuera a proposito («ponerla devolviendo algo seria decidir un
+ * resultado en vez de medirlo»), y eso era correcto mientras la respuesta
+ * hubiera sido inventada.  Ya no lo es: desde que `GetSystemDirectoryW`
+ * contesta `C:\windows\system32`, el prefijo de volumen de esa ruta es un
+ * hecho de esta maquina y no una eleccion.
+ *
+ * Y el coste de no tenerla era peor que un fallo: el test hacia
+ * `lstrlenW(volume_prefix)` sobre un buffer sin escribir y restaba ESE largo,
+ * o sea que comparaba contra un trozo arbitrario de la ruta.  Un oraculo que
+ * mide contra basura no mide. */
+static BOOL WINAPI ds_GetVolumePathNameW(const unsigned short *name,
+                                         unsigned short *out, DWORD cch)
+{
+    if (!name || !out || cch < 4) { ds_SetLastError(87); return FALSE; }
+    /* La unidad de la ruta, con su barra · `C:\`.  Si la ruta no trae una
+     * letra de unidad no hay prefijo que dar, y decirlo es mejor que
+     * devolver `C:\` sobre algo que no esta en C. */
+    if (!((name[0] >= 'A' && name[0] <= 'Z') ||
+          (name[0] >= 'a' && name[0] <= 'z')) || name[1] != ':') {
+        ds_SetLastError(123 /*ERROR_INVALID_NAME*/); return FALSE;
+    }
+    out[0] = name[0]; out[1] = ':'; out[2] = '\\'; out[3] = 0;
+    return TRUE;
+}
+
 static void WINAPI ds_GetSystemInfo(void *si)
 {
     /* SYSTEM_INFO · los cuatro campos que virtual.c mira.  Los offsets son los
@@ -1106,11 +1137,14 @@ void _pei386_runtime_relocator(void)
  * cae en el stub de «no implementada», que es un fallo medido y no una
  * muerte en la direccion 0.
  *
- * Las cinco que la suite pide por GetProcAddress
+ * Las que la suite pide por GetProcAddress y NO estan
  * (GetLogicalProcessorInformationEx, GetSystemDEPPolicy,
- * GetSystemWow64DirectoryW, GetVolumePathNameW, IsWow64Process) NO estan: el
- * arnes no las implementa, y ponerlas devolviendo algo seria decidir un
- * resultado en vez de medirlo. */
+ * GetSystemWow64DirectoryW, IsWow64Process): el arnes no las implementa, y
+ * ponerlas devolviendo algo seria decidir un resultado en vez de medirlo.
+ *
+ * `GetVolumePathNameW` SALIO de esta lista · ver su comentario: desde que el
+ * arnes contesta el directorio de sistema, el prefijo de volumen de esa ruta
+ * es un hecho de esta maquina y no una eleccion. */
 /* ── lo que reg.c pide y el arnes no tiene ───────────────────────────────
  *
  * Las `Reg*` de advapi32 y las de archivos temporales.  Van al stub de «no
@@ -1190,6 +1224,7 @@ IMP(GetFileAttributesW, ds_not_impl);
 IMP(GetFileInformationByHandle, ds_not_impl);
 IMP(GetOverlappedResult, ds_not_impl);
 IMP(GetSystemDirectoryW, ds_GetSystemDirectoryW);
+IMP(GetVolumePathNameW, ds_GetVolumePathNameW);
 IMP(GetTempFileNameW2, ds_not_impl);
 IMP(GetWindowsDirectoryW, ds_not_impl);
 IMP(lstrcmpiW, ds_not_impl);
@@ -1270,6 +1305,7 @@ int swprintf(unsigned short *out, size_t cap, const unsigned short *fmt, ...)
 
 #define K32(n) { #n, &__imp_##n }
 static const struct { const char *name; void **fn; } DS_K32[] = {
+    K32(GetVolumePathNameW),
     K32(GetSystemInfo),
     K32(GetLastError), K32(SetLastError),
     K32(GetProcessHeap), K32(HeapAlloc), K32(HeapFree), K32(HeapReAlloc),

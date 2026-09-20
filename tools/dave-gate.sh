@@ -361,6 +361,26 @@ ntfloor reg     "${DAVE_NTDLL_MIN_REG:-190}"
 # aparecen siete hallazgos NUEVOS, todos en lineas POSTERIORES a donde antes
 # se moria (3885 en adelante).  Nada de lo que pasaba antes falla ahora — el
 # cambio esta en `GetSystemDirectoryW`, que se llama en la linea 3855.
+# Y DE 170 A 699 · el salto grande, y tambien medido.
+#
+# `FileAllInformation` devolvia NOT_IMPLEMENTED, asi que el buffer quedaba con
+# el 0xcc que el test habia dejado de centinela.  El test leia
+# `NameInformation.FileNameLength` de ahi —0xCCCCCCCC— y hacia un `memcmp` de
+# 3,4 GiB.  La corrida moria en la linea 4036 y TODO lo que main() llamaba
+# despues no se media.
+#
+# Con la clase implementada:
+#
+#     por debajo de la linea 1500 ·  119 →  119   (sin cambios)
+#     de 1500 a 3855              ·    0 →  535   (region que NO se ejecutaba)
+#     de 3855 en adelante         ·   51 →   45   (seis MENOS)
+#     syscalls                    · 1065 → 3883   (casi cuatro veces)
+#
+# Una region que producia CERO fallos no estaba pasando: no estaba corriendo.
+# Los 535 son hallazgos que el arnes no podia ni formular — 112 «failed to
+# create temp file», 111 `SetFileAttributeW`, 111 `DeleteFileW`, 42 «failed to
+# create temp directory»: todo funciones que el arnes no implementa.
+#
 # Y DE 169 A 170 · tambien una mejora, y medida.
 #
 # `CreateFileW` era `ds_not_impl`: devolvia 0 y todo el que usaba el handle se
@@ -372,7 +392,7 @@ ntfloor reg     "${DAVE_NTDLL_MIN_REG:-190}"
 #
 # Neto +1, y el 3885 paso de `INVALID_HANDLE` a `BUFFER_OVERFLOW`: el handle
 # existe.  1048 → 1065 syscalls.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-170}"
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-699}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
