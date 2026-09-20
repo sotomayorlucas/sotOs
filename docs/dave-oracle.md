@@ -2664,3 +2664,81 @@ pueden discrepar.
 Línea 3055, `CreateFileW failed` seguido de un uso del handle que no existe.
 El siguiente escalón del arnés son las temporales: `GetTempPathW`,
 `GetTempFileNameW`, `CreateDirectoryW`, `DeleteFileW`, `SetFileAttributesW`.
+
+---
+
+## Trigésima segunda tanda · `file.c` llega al final
+
+```
+PASS · file.c · 964 aserciones fallan (tope 964) · cada una es un hallazgo
+PASS · file.c · la suite EJECUTO 1669 aserciones (piso 1660) y llego al final
+```
+
+La segunda línea es nueva. `file.c` es la tercera suite más grande del oráculo
+y nunca había terminado.
+
+### Cuatro funciones que son la primera línea de media docena de pruebas
+
+`create_temp_file()` abre casi todas las funciones de prueba de archivos. Con
+`GetTempPathW`, `GetTempFileNameW`, `CreateDirectoryW` y `DeleteFileW` sin
+implementar, ninguna llegaba a su primera aserción:
+
+> 112 «failed to create temp file» y 42 «failed to create temp directory» eran
+> **una causa repetida**, no 154 hallazgos.
+
+Las cuatro son traducción pura sobre `Nt*` que daVE ya tenía. Ninguna decide un
+resultado: si la `Nt*` de abajo falla, la de arriba falla y lo dice.
+
+### Y cada una tiene su detalle que no es mecánico
+
+**`CreateDirectoryW` no pasa por `CreateFileW`.** En NT un directorio se crea
+con `NtCreateFile` más `FILE_DIRECTORY_FILE`, y Win32 **no tiene forma de
+pedirlo** por esa puerta: `CreateFileW` con `BACKUP_SEMANTICS` sólo sabe
+*abrir* uno que ya está. Hacerla pasar por ahí crearía un **archivo con nombre
+de carpeta**, y el error saldría mucho después, en el primer intento de entrar.
+
+**`DeleteFileW` no borra: abre con `DELETE` y pone la disposición.** No hay una
+`NtDeleteFile` que Win32 use. Y `FILE_DISPOSITION` se aplica al **cerrar**, así
+que el `NtClose` es parte del borrado y no una limpieza.
+
+**`GetTempFileNameW` con `unique == 0` además *crea* el archivo.** De eso
+depende el llamador: `create_temp_file` no lo crea después, lo abre.
+
+**`GetTempPathW` devuelve la barra final.** Sin ella, `tmp + "foo"` sale
+`C:\tempfoo` — un nombre válido, en otro sitio.
+
+### El buffer lo pone el llamador
+
+`ds_nt_path()` —`C:\x` → `\??\C:\x`— va en una sola función porque el prefijo
+es **un** hecho: escrito en cuatro sitios, el día que cambie cambiará en tres.
+
+Y su buffer lo pasa el llamador, no es un estático: `DeleteFileW` llama a
+`CreateFileW`, y dos llamadas anidadas sobre un estático se pisarían la ruta.
+El síntoma sería **borrar el archivo equivocado**.
+
+### La medición
+
+| región | antes | ahora |
+|---|---|---|
+| `<1500` | 119 | 123 |
+| `1500-3855` | 535 | 694 |
+| `>3855` | 45 | 147 |
+| syscalls | 3883 | **6121** |
+| última línea | 3055 | **5978** |
+| resumen de la suite | — | **1669 aserciones** |
+
+Con la suite llegando al final, el piso pasa a `ntexec`: cuántas aserciones se
+**evaluaron**, que es el único de los tres números que no baja cuando algo se
+arregla. `file.c` era el último que quedaba con la métrica vieja entre los que
+podían tenerla.
+
+### Estado del oráculo
+
+| archivo | hallazgos | ejecutadas | ¿llega al final? |
+|---|---|---|---|
+| `om.c` | 406 | 7578 | ✅ |
+| `file.c` | 964 | **1669** | ✅ **nuevo** |
+| `info.c` | 354 | 1188 | ✅ |
+| `error.c` | 0 | 1448 | ✅ |
+| `large_int.c` | 38 | 661 | ✅ |
+| `sync.c` · `reg.c` · `virtual.c` | 24 · 25 · 12 | — | ❌ |

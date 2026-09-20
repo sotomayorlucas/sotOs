@@ -959,6 +959,29 @@ IMP(CreateEventW, ds_CreateEventW);
  * cabeceras contra las que compila el oraculo. */
 #define DS_INVALID_HANDLE  ((HANDLE)(LONG_PTR)-1)
 
+/* `C:\x` → `\??\C:\x` · lo usan las cuatro funciones de abajo, y va en una
+ * sola porque el prefijo es UN hecho: escrito en cuatro sitios, el dia que
+ * cambie cambiara en tres.
+ *
+ * EL BUFFER LO PONE EL LLAMADOR.  Un estatico aqui adentro haria que dos
+ * llamadas anidadas —`DeleteFileW` llama a `CreateFileW`— se pisaran la ruta,
+ * y el sintoma seria borrar el archivo equivocado: la clase de fallo que no se
+ * parece en nada a su causa. */
+static void ds_nt_path(const unsigned short *name, unsigned short *buf,
+                       UNICODE_STRING *us, OBJECT_ATTRIBUTES *oa)
+{
+    unsigned i = 0;
+    buf[i++] = '\\'; buf[i++] = '?'; buf[i++] = '?'; buf[i++] = '\\';
+    for (unsigned k = 0; name[k] && i < 519; ++k) buf[i++] = name[k];
+    buf[i] = 0;
+    us->Length = (USHORT)(i * 2);
+    us->MaximumLength = (USHORT)(i * 2 + 2);
+    us->Buffer = buf;
+    memset(oa, 0, sizeof(*oa));
+    oa->Length = sizeof(*oa);
+    oa->ObjectName = us;
+}
+
 static HANDLE WINAPI ds_CreateFileW(const unsigned short *name, DWORD access,
                                     DWORD share, void *sa, DWORD disp,
                                     DWORD flags, HANDLE tmpl)
@@ -967,25 +990,10 @@ static HANDLE WINAPI ds_CreateFileW(const unsigned short *name, DWORD access,
     if (!name || !name[0]) { ds_SetLastError(87 /*INVALID_PARAMETER*/);
                              return DS_INVALID_HANDLE; }
 
-    /* `\??\` + la ruta · el buffer es estatico porque el arnes es de un solo
-     * hilo y no tiene asignador que liberar; esta dicho aqui para que no se
-     * confunda con una eleccion de rendimiento. */
-    static unsigned short nt[520];
-    unsigned i = 0;
-    nt[i++] = '\\'; nt[i++] = '?'; nt[i++] = '?'; nt[i++] = '\\';
-    for (unsigned k = 0; name[k] && i < 519; ++k) nt[i++] = name[k];
-    nt[i] = 0;
-    unsigned short nchars = (unsigned short)i;
-
     UNICODE_STRING us;
-    us.Length = (USHORT)(nchars * 2);
-    us.MaximumLength = (USHORT)(nchars * 2 + 2);
-    us.Buffer = nt;
-
     OBJECT_ATTRIBUTES oa;
-    memset(&oa, 0, sizeof(oa));
-    oa.Length = sizeof(oa);
-    oa.ObjectName = &us;
+    unsigned short nt[520];
+    ds_nt_path(name, nt, &us, &oa);
 
     ULONG ntdisp;
     switch (disp) {
@@ -1015,6 +1023,113 @@ static HANDLE WINAPI ds_CreateFileW(const unsigned short *name, DWORD access,
     }
     return h;
 }
+/* ── LAS TEMPORALES · lo que cada prueba de archivos hace ANTES de medir ──
+ *
+ * `create_temp_file()` es la primera linea de media docena de funciones de
+ * `file.c`, y con las tres piezas sin implementar ninguna llegaba a su primera
+ * asercion: 112 «failed to create temp file» y 42 «failed to create temp
+ * directory» son UNA causa repetida, no 154 hallazgos.
+ *
+ * Las tres son traduccion pura sobre Nt* que daVE YA tiene.  Ninguna decide un
+ * resultado: si la Nt* de abajo falla, esto falla y lo dice. */
+
+/* El directorio temporal · con su barra final, que es lo que devuelve Windows
+ * y lo que el llamador concatena sin pensar.  Sin la barra, `tmp + "foo"` sale
+ * `C:\tempfoo` — un nombre valido, en otro sitio. */
+static const unsigned short DS_TMPDIR[] = { 'C',':','\\','t','e','m','p','\\', 0 };
+#define DS_TMPDIR_LEN 8u
+
+static DWORD WINAPI ds_GetTempPathW(DWORD cch, unsigned short *b)
+{
+    /* MISMO contrato de dos respuestas que GetSystemDirectoryW: si entra,
+     * el largo SIN el terminador; si no, CON el. */
+    if (!b || cch < DS_TMPDIR_LEN + 1) return DS_TMPDIR_LEN + 1;
+    for (unsigned i = 0; i <= DS_TMPDIR_LEN; ++i) b[i] = DS_TMPDIR[i];
+    return DS_TMPDIR_LEN;
+}
+
+static BOOL WINAPI ds_CreateDirectoryW(const unsigned short *name, void *sa)
+{
+    (void)sa;
+    /* UN DIRECTORIO SE CREA CON `NtCreateFile` · en NT no hay otra llamada, y
+     * lo que lo hace directorio es `FILE_DIRECTORY_FILE`.
+     *
+     * Por eso NO pasa por `ds_CreateFileW`: esa funcion es la traduccion de
+     * Win32, y Win32 no tiene forma de pedir «creame un directorio» por ahi —
+     * `CreateFileW` con BACKUP_SEMANTICS solo sabe ABRIR uno que ya esta.
+     * Hacerla pasar por ahi crearia un ARCHIVO con nombre de carpeta, y el
+     * error saldria mucho despues, en el primer intento de entrar.
+     *
+     * `FILE_CREATE` y no `FILE_OPEN_IF`, para que crear sobre uno que ya
+     * existe FALLE — que es lo que Win32 promete y lo que el llamador usa
+     * para saber si gano la carrera. */
+    if (!name || !name[0]) { ds_SetLastError(87); return FALSE; }
+    UNICODE_STRING us; OBJECT_ATTRIBUTES oa;
+    unsigned short nt[520];
+    ds_nt_path(name, nt, &us, &oa);
+
+    HANDLE h = 0;
+    IO_STATUS_BLOCK iosb;
+    memset(&iosb, 0, sizeof(iosb));
+    NTSTATUS st = NtCreateFile(&h, 0x00100000u /*SYNCHRONIZE*/ | 0x80u, &oa,
+                               &iosb, 0, 0x10u /*ATTRIBUTE_DIRECTORY*/,
+                               7 /*FILE_SHARE_ todo*/, 2 /*FILE_CREATE*/,
+                               0x21u /*DIRECTORY_FILE|SYNCHRONOUS*/, 0, 0);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
+                            return FALSE; }
+    NtClose(h);
+    return TRUE;
+}
+
+static BOOL WINAPI ds_DeleteFileW(const unsigned short *name)
+{
+    /* Borrar en NT es abrir con DELETE y poner la disposicion · no hay una
+     * `NtDeleteFile` que Win32 use.  Y el `FILE_DISPOSITION` se aplica al
+     * CERRAR, asi que el NtClose es parte del borrado y no una limpieza. */
+    HANDLE h = ds_CreateFileW(name, 0x00010000u /*DELETE*/, 0, 0,
+                              3 /*OPEN_EXISTING*/, 0, 0);
+    if (h == DS_INVALID_HANDLE) return FALSE;
+    IO_STATUS_BLOCK iosb;
+    memset(&iosb, 0, sizeof(iosb));
+    BOOLEAN del = 1;
+    NTSTATUS st = NtSetInformationFile(h, &iosb, &del, sizeof(del),
+                                       13 /*FileDispositionInformation*/);
+    NtClose(h);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
+                            return FALSE; }
+    return TRUE;
+}
+
+static UINT WINAPI ds_GetTempFileNameW(const unsigned short *dir,
+                                       const unsigned short *pfx,
+                                       UINT unique, unsigned short *out)
+{
+    if (!dir || !out) { ds_SetLastError(87); return 0; }
+    /* El nombre es <dir><prefijo de 3><4 hex>.TMP · y con `unique == 0`
+     * Windows ADEMAS crea el archivo, que es de lo que depende el llamador:
+     * `create_temp_file` no lo crea despues, lo abre. */
+    static UINT seq = 0x1000u;
+    UINT u = unique ? unique : ++seq;
+    unsigned i = 0;
+    for (; dir[i] && i < 240; ++i) out[i] = dir[i];
+    if (i && out[i-1] != '\\') out[i++] = '\\';
+    for (unsigned k = 0; pfx && pfx[k] && k < 3; ++k) out[i++] = pfx[k];
+    for (int sh = 12; sh >= 0; sh -= 4) {
+        unsigned d = (u >> sh) & 0xF;
+        out[i++] = (unsigned short)(d < 10 ? '0' + d : 'a' + (d - 10));
+    }
+    out[i++] = '.'; out[i++] = 'T'; out[i++] = 'M'; out[i++] = 'P';
+    out[i] = 0;
+
+    if (!unique) {
+        HANDLE h = ds_CreateFileW(out, 0x40000000u /*GENERIC_WRITE*/, 0, 0,
+                                  2 /*CREATE_ALWAYS*/, 0, 0);
+        if (h == DS_INVALID_HANDLE) return 0;
+        NtClose(h);
+    }
+    return u;
+}
+
 IMP(CreateFileA, ds_not_impl);
 IMP(CreateFileW, ds_CreateFileW);
 IMP(CreateFileMappingA, ds_not_impl);
@@ -1154,9 +1269,9 @@ void _pei386_runtime_relocator(void)
  * corrida muera, porque eso decide que todo lo que viene detras no se mida.
  *
  * Ninguna de estas DECIDE un resultado: todas dicen que no. */
-IMP(DeleteFileW, ds_not_impl);
-IMP(GetTempPathW, ds_not_impl);
-IMP(GetTempFileNameW, ds_not_impl);
+IMP(DeleteFileW, ds_DeleteFileW);
+IMP(GetTempPathW, ds_GetTempPathW);
+IMP(GetTempFileNameW, ds_GetTempFileNameW);
 IMP(RegSetKeyValueW, ds_not_impl);
 IMP(RegSaveKeyW, ds_not_impl);
 IMP(RegDeleteTreeW, ds_not_impl);
@@ -1213,7 +1328,7 @@ IMP(ReadFile, ds_not_impl);
 /* Lo que file.c pide y el arnes no tiene · mismo criterio: dicen que NO. */
 IMP(CharLowerW, ds_not_impl);
 IMP(CreateDirectoryA, ds_not_impl);
-IMP(CreateDirectoryW, ds_not_impl);
+IMP(CreateDirectoryW, ds_CreateDirectoryW);
 IMP(CreateIoCompletionPort, ds_not_impl);
 IMP(DuplicateHandle, ds_not_impl);
 IMP(FindClose, ds_not_impl);

@@ -361,6 +361,25 @@ ntfloor reg     "${DAVE_NTDLL_MIN_REG:-190}"
 # aparecen siete hallazgos NUEVOS, todos en lineas POSTERIORES a donde antes
 # se moria (3885 en adelante).  Nada de lo que pasaba antes falla ahora — el
 # cambio esta en `GetSystemDirectoryW`, que se llama en la linea 3855.
+# Y DE 699 A 964 · y `file.c` LLEGA AL FINAL POR PRIMERA VEZ.
+#
+# Las temporales del arnes —`GetTempPathW`, `GetTempFileNameW`,
+# `CreateDirectoryW`, `DeleteFileW`— son la PRIMERA LINEA de media docena de
+# funciones de prueba.  Sin ellas ninguna llegaba a su primera asercion: los
+# 112 «failed to create temp file» y los 42 «failed to create temp directory»
+# eran UNA causa repetida, no 154 hallazgos.
+#
+#     por debajo de la linea 1500 ·  119 →  123
+#     de 1500 a 3855              ·  535 →  694
+#     de 3855 en adelante         ·   45 →  147
+#     syscalls                    · 3883 → 6121
+#     ultima linea alcanzada      · 3055 → 5978
+#     resumen de la suite         ·  NO  →  1669 aserciones ejecutadas
+#
+# Con la suite llegando al final, el piso pasa a `ntexec`: cuantas aserciones
+# se EVALUARON, que es el unico numero de los tres que no baja cuando algo se
+# arregla.
+#
 # Y DE 170 A 699 · el salto grande, y tambien medido.
 #
 # `FileAllInformation` devolvia NOT_IMPLEMENTED, asi que el buffer quedaba con
@@ -392,7 +411,7 @@ ntfloor reg     "${DAVE_NTDLL_MIN_REG:-190}"
 #
 # Neto +1, y el 3885 paso de `INVALID_HANDLE` a `BUFFER_OVERFLOW`: el handle
 # existe.  1048 → 1065 syscalls.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-699}"
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-964}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -404,7 +423,7 @@ ntcheck file    "${DAVE_NTDLL_MAX_FILE:-699}"
 # Un proxy que BAJA cuando algo se arregla no sirve de piso.  La linea maxima
 # si sube con lo ejecutado, y file.c todavia no imprime su resumen —se muere
 # al final— asi que es lo mejor que hay hasta que lo imprima.
-ntreach file    "${DAVE_NTDLL_REACH_FILE:-6032}"
+ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-1660}"
 # Los tres que LLEGAN AL FINAL llevan el piso bueno · el de aserciones
 # ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
 # syscalls hasta que tambien terminen: no tener resumen que leer es
