@@ -388,7 +388,12 @@ void sotbox_destroy(int slot) {
      * BEFORE the owner, so skipping the child here and letting the owner release
      * once is correct.  (A child that pins its OWN post-fork handles would leak
      * them — none do today; per-handle refcounting is the full fix.) */
-    if (!st->forked) {
+    /* SIEMPRE, no solo el no-forkeado · la funcion ahora libera unicamente las
+     * regiones cuyo dueño es ESTA ranura, asi que un hijo suelta las suyas y no
+     * toca las que aliasa del padre.  Saltarla entera para los hijos dejaba
+     * escapar todo lo que un hijo mapeaba por su cuenta — que hoy es cada
+     * comando de una persona glibc. */
+    {
         extern void lucas_release_lazy_regions(lucas_state_t *st);
         lucas_release_lazy_regions(st);
     }

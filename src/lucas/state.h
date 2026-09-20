@@ -403,6 +403,12 @@ typedef struct lucas_lazy_region {
     reservation_t    res;        /* the span reservation (for new_pages) */
     const void      *mount;      /* pinned vfs_mount_t* (survives fd close) */
     void            *handle;     /* pinned backend handle */
+    /* QUIEN CREO LA REGION · un `fork` copia esta tabla entera, asi que el hijo
+     * queda ALIASANDO los handles del padre.  Sin dueño explicito, «liberar mis
+     * regiones» significa en realidad «liberar tambien las del padre», y eso es
+     * un uso despues de liberar del otro lado.  Medido: `rpm -qa` pasaba de dar
+     * un error honesto a matar la sesion. */
+    int              owner_slot;
 } lucas_lazy_region_t;
 
 /* ── ABI de la caja ────────────────────────────────────────────────────────

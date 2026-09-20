@@ -54,6 +54,7 @@
 #define LX_SYS_sysinfo       99
 #define LX_SYS_syslog       103   /* klogctl · lo que lee `dmesg` */
 #define LX_SYS_time         201   /* segundos desde epoch · el fallback de glibc */
+#define LX_SYS_copy_file_range 326  /* lo usa el `cp` de coreutils */
 #define LX_SYS_gettimeofday  96
 /* Linux capability sets · gVisor's suite reads these before deciding whether a
  * privileged test applies, so an ENOSYS here does not fail one case: it aborts

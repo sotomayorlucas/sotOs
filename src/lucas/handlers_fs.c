@@ -373,6 +373,98 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
  * from that absolute offset and write the new offset back WITHOUT advancing the
  * fd cursor (Linux contract); otherwise we read from and advance in_fd's
  * cursor. */
+/* ── copy_file_range(2) ──────────────────────────────────────────────────────
+ *
+ * Lo pide el `cp` de GNU coreutils.  Faltaba, y devolver -ENOSYS «funciona»
+ * porque glibc cae a read/write — pero un kernel que dice ser 6.x y no tiene un
+ * syscall que existe desde 4.5 se delata en un strace, que es de lo primero que
+ * corre alguien que sospecha.  Y sobre todo: el userland tiene que ANDAR, no
+ * apoyarse en que su libc tenga un plan B.
+ *
+ * Se apoya en la misma maquinaria que `sendfile`, con la diferencia que marca
+ * el ABI: aca HAY desplazamiento de los dos lados, y cada uno es opcional.
+ * Cuando el puntero es NULL se usa —y se avanza— el cursor del fd; cuando no lo
+ * es, se lee de ahi, se copia desde esa posicion y se ESCRIBE de vuelta el
+ * valor nuevo, sin tocar el cursor.  Confundir los dos casos es el defecto de
+ * siempre —un campo con dos significados— y aqui lo dice el ABI en voz alta. */
+int64_t lucas_sys_copy_file_range(lucas_state_t *st,
+                                  uint64_t fd_in,  uint64_t off_in_vaddr,
+                                  uint64_t fd_out, uint64_t off_out_vaddr,
+                                  uint64_t len,    uint64_t flags)
+{
+    if (flags != 0) return -(int64_t)LX_EINVAL;   /* Linux: ningun flag definido */
+    if (fd_in >= LUCAS_MAX_FDS || fd_out >= LUCAS_MAX_FDS)
+        return -(int64_t)LX_EBADF;
+
+    lucas_fd_t *ein  = &st->fds[fd_in];
+    lucas_fd_t *eout = &st->fds[fd_out];
+
+    /* Los dos extremos tienen que ser archivos del VFS · Linux devuelve EINVAL
+     * para tuberias y sockets, y ahi el llamador cae a read/write solo. */
+    if (ein->kind  != LUCAS_FD_VFS || !ein->mount  || !ein->mount->ops->read)
+        return -(int64_t)LX_EINVAL;
+    if (eout->kind != LUCAS_FD_VFS || !eout->mount || !eout->mount->ops->write)
+        return -(int64_t)LX_EINVAL;
+
+    /* CONTENCION · el destino pasa la MISMA puerta que `write`, o esto seria
+     * una via para escribir esquivando el contenedor (el mismo razonamiento
+     * que tiene sendfile aca al lado). */
+    if (eout->writes_denied) {
+        st->cap_revoke_count++;
+        printf("[tier1-revoke] pid=%d copy_file_range(fd_out=%lu) en fd bloqueado "
+               "· -EACCES (cap_revokes=%u)\n",
+               st->synthetic_pid, (unsigned long)fd_out, st->cap_revoke_count);
+        return -(int64_t)LUCAS_EACCES_VAL;
+    }
+
+    int64_t in_pos  = *lucas_fd_cursor(st, ein);
+    int64_t out_pos = *lucas_fd_cursor(st, eout);
+    int have_in = (off_in_vaddr != 0), have_out = (off_out_vaddr != 0);
+    if (have_in &&
+        lucas_copy_from_client(st, (uintptr_t)off_in_vaddr, &in_pos, sizeof(in_pos)) != 0)
+        return -(int64_t)LX_EFAULT;
+    if (have_out &&
+        lucas_copy_from_client(st, (uintptr_t)off_out_vaddr, &out_pos, sizeof(out_pos)) != 0)
+        return -(int64_t)LX_EFAULT;
+    if (in_pos < 0 || out_pos < 0) return -(int64_t)LX_EINVAL;
+
+    lucas_set_current_caller(st);
+    static uint8_t cfr_buf[4096];
+    int64_t total = 0;
+    while ((uint64_t)total < len) {
+        size_t want = (len - (uint64_t)total) < sizeof(cfr_buf)
+                      ? (size_t)(len - (uint64_t)total) : sizeof(cfr_buf);
+        int64_t r = ein->mount->ops->read(ein->mount->backend_state,
+                                          ein->handle, cfr_buf, want, in_pos);
+        if (r <= 0) break;                        /* EOF o error · lo copiado vale */
+        int64_t w = eout->mount->ops->write(eout->mount->backend_state,
+                                            eout->handle, cfr_buf, (size_t)r, out_pos);
+        if (w <= 0) break;
+        in_pos  += w;
+        out_pos += w;
+        total   += w;
+        if (w < r) break;                          /* escritura corta · se corta aca */
+    }
+    lucas_set_current_caller(NULL);
+
+    /* EL DESPLAZAMIENTO SE DEVUELVE DONDE VINO · con puntero se escribe ahi y
+     * el cursor NO se mueve; sin puntero, se mueve el cursor.  Hacer las dos
+     * cosas —o ninguna— rompe al siguiente `read` del mismo fd. */
+    if (have_in) {
+        if (lucas_copy_to_client(st, (uintptr_t)off_in_vaddr, &in_pos, sizeof(in_pos)) != 0)
+            return -(int64_t)LX_EFAULT;
+    } else {
+        *lucas_fd_cursor(st, ein) = in_pos;
+    }
+    if (have_out) {
+        if (lucas_copy_to_client(st, (uintptr_t)off_out_vaddr, &out_pos, sizeof(out_pos)) != 0)
+            return -(int64_t)LX_EFAULT;
+    } else {
+        *lucas_fd_cursor(st, eout) = out_pos;
+    }
+    return total;
+}
+
 int64_t lucas_sys_sendfile(lucas_state_t *st,
                             uint64_t fd_out, uint64_t fd_in,
                             uint64_t offset_vaddr, uint64_t count,

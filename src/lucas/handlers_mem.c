@@ -155,7 +155,8 @@ static int lucas_lazy_register(lucas_state_t *st, uintptr_t vstart, uintptr_t ve
         st->lazy_regions[i] = (lucas_lazy_region_t){
             .in_use = true, .vstart = vstart, .vend = vend,
             .file_off = file_off, .file_len = file_len, .rights = rights,
-            .res = res, .mount = mount, .handle = handle };
+            .res = res, .mount = mount, .handle = handle,
+            .owner_slot = st->slot_index };
         return 0;
     }
     return -1;  /* table full */
@@ -179,11 +180,77 @@ static int lucas_lazy_register(lucas_state_t *st, uintptr_t vstart, uintptr_t ve
  * have lazy regions and none of them fork (static fixtures have zero lazy
  * regions, so this loop is a no-op for them), so the alias never arises.  A
  * future forking dynamic guest would need per-handle refcounting here. */
+/* ── LO MISMO, PERO PARA `execve` · SOLO LO QUE NADIE MAS USA ───────────────
+ *
+ * Un mmap perezoso PINCHA el handle del backend y el `close()` del guest no lo
+ * libera, para que las fallas por demanda puedan seguir leyendo el .so.  Eso se
+ * soltaba SOLO al destruir la sotbox — y un `execve` no destruye nada, reusa la
+ * ranura.  Cada binario dinamico dejaba un handle fijado POR BIBLIOTECA, y a
+ * los cuarenta comandos el pool global se acababa: EMFILE.
+ *
+ * Pero soltarlas TODAS en execve rompe: el handle lo comparten la region y el
+ * fd del guest, y `execve` CONSERVA los fds (lo dice POSIX).  Cerrar el handle
+ * con un fd todavia apuntandolo es un uso despues de liberar — medido: `rpm
+ * -qa` pasaba de dar un error honesto a matar la sesion.
+ *
+ * Asi que se libera la region solo si NINGUN fd abierto tiene su handle.  En la
+ * practica eso cubre el caso que importa: `ld.so` cierra el fd apenas mapea, o
+ * sea que para cuando llega el execve la region ya es la unica duena. */
+void lucas_release_lazy_regions_unreferenced(lucas_state_t *st) {
+    if (!st) return;
+    int freed = 0, kept = 0;
+    for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
+        lucas_lazy_region_t *r = &st->lazy_regions[i];
+        if (!r->in_use) continue;
+        /* SOLO LAS PROPIAS · una region heredada de un `fork` apunta al handle
+         * del PADRE, que sigue vivo y lo va a usar. */
+        if (r->owner_slot != st->slot_index) continue;
+        int referenced = 0;
+        if (r->handle) {
+            for (int f = 0; f < LUCAS_MAX_FDS; ++f) {
+                lucas_fd_t *e = &st->fds[f];
+                if (e->kind != LUCAS_FD_INVALID && e->handle == r->handle) {
+                    referenced = 1; break;
+                }
+            }
+        }
+        if (referenced) { ++kept; continue; }
+        const vfs_mount_t *m = (const vfs_mount_t *)r->mount;
+        if (m && m->ops && m->ops->close && r->handle)
+            m->ops->close(m->backend_state, r->handle);
+        r->in_use = false; r->mount = NULL; r->handle = NULL;
+        ++freed;
+    }
+    if (freed || kept)
+        printf("[lazy] execve · %d region(es) liberada(s), %d en uso por un fd\n",
+               freed, kept);
+}
+
 void lucas_release_lazy_regions(lucas_state_t *st) {
     if (!st) return;
     for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
         lucas_lazy_region_t *r = &st->lazy_regions[i];
         if (!r->in_use) continue;
+        /* SOLO LAS PROPIAS · una heredada de un fork aliasa el handle del
+         * padre.  Antes esto se resolvia saltando la llamada ENTERA para los
+         * hijos (`if (!st->forked)`), con esta nota al lado:
+         *
+         *   «A child that pins its OWN post-fork handles would leak them —
+         *    none do today; per-handle refcounting is the full fix.»
+         *
+         * La premisa vencio.  «Ninguno lo hace hoy» era cierto cuando el
+         * userland era busybox estatico; ahora CADA comando de una persona
+         * glibc es un hijo forkeado que mapea sus propias bibliotecas, fija sus
+         * propios handles, y al salir no libera ninguno.
+         *
+         * Se veia asi, en la SEGUNDA sesion de un mismo arranque:
+         *
+         *   cat: error while loading shared libraries: libc.so.6:
+         *        cannot open shared object file: Error 24
+         *
+         * Error 24 es EMFILE.  Con el dueño anotado no hace falta refcontar:
+         * cada region la libera quien la creo, y una sola vez. */
+        if (r->owner_slot != st->slot_index) continue;
         const vfs_mount_t *m = (const vfs_mount_t *)r->mount;
         if (m && m->ops && m->ops->close && r->handle)
             m->ops->close(m->backend_state, r->handle);

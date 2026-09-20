@@ -244,6 +244,7 @@ int64_t lucas_sys_clock_settime      (lucas_state_t *, uint64_t, uint64_t, uint6
 int64_t lucas_sys_adjtimex           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* N-MISC-SYS · misc syscalls Python may invoke during /simulated_attacker.py. */
 int64_t lucas_sys_sendfile           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_copy_file_range    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_epoll_pwait        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 
 /* ENOSYS stub · logs which syscall hit it (need rax/sysno · plumbed from fault_loop). */
@@ -635,6 +636,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_adjtimex:             return lucas_sys_adjtimex;
         /* N-MISC-SYS · syscalls Python may invoke during the demo. */
         case LX_SYS_sendfile:             return lucas_sys_sendfile;
+        case LX_SYS_copy_file_range:      return lucas_sys_copy_file_range;
         case LX_SYS_epoll_pwait:          return lucas_sys_epoll_pwait;
         default:
             /* PR 4 · consult the hint-only allowlist before ENOSYS.  An

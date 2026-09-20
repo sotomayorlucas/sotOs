@@ -1562,6 +1562,34 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             extern void orch_reclaim_client_vspace(vspace_t *client_abs);
             printf("[execve] pid=%d reclaiming old vspace before full reload\n",
                    st->synthetic_pid);
+
+            /* ── Y SUS REGIONES PEREZOSAS, QUE FIJAN HANDLES DEL BACKEND ─────
+             *
+             * Un mmap perezoso de biblioteca PINCHA el handle del backend: el
+             * `close()` del guest no lo libera, para que las fallas por demanda
+             * puedan seguir leyendo los bytes del .so.  Se liberaban SOLO al
+             * destruir la sotbox — y un `execve` no destruye nada, reusa la
+             * ranura.
+             *
+             * O sea que cada ejecucion de un binario dinamico dejaba fijado un
+             * handle POR BIBLIOTECA, para siempre.  Los binarios de Fedora
+             * enlazan seis o siete cada uno; a los cuarenta comandos el pool
+             * global se acaba y la sesion empieza a contestar:
+             *
+             *   cat: error while loading shared libraries: libc.so.6:
+             *        cannot open shared object file: Error 24
+             *
+             * Error 24 es EMFILE.  No lo vio nadie hasta que la bateria pudo
+             * llegar al comando cuarenta — con ocho no se nota.
+             *
+             * Va justo aqui y no en el reinicio EN SITIO: alla el vspace se
+             * conserva y las paginas viejas siguen mapeadas, asi que soltar la
+             * region dejaria una falla por demanda sin de donde leer.  Aqui el
+             * espacio se recupera entero y no queda nada que pueda faltar. */
+            {
+                extern void lucas_release_lazy_regions_unreferenced(lucas_state_t *st);
+                lucas_release_lazy_regions_unreferenced(st);
+            }
             orch_reclaim_client_vspace(&st->client_vspace_abs);
         }
 
