@@ -39,94 +39,89 @@ void dave_ht_init(dave_handle_table_t *t)
     memset(t, 0, sizeof(*t));
 }
 
+/* El NOMBRE NT del tipo · vive JUNTO AL ENUM, que es de quien es propiedad.
+ *
+ * Estaba en dave/nt/object.c, y desde ahi no lo podia usar el mapeo generico
+ * —que es de esta capa— sin invertir el orden de las capas.  El resultado era
+ * que el mapeo se escribia a mano con un `switch` paralelo al de los nombres:
+ * dos tablas indexadas por lo mismo, que es el defecto de siempre. */
+const char *dave_obj_type_name(dave_obj_type_t t)
+{
+    /* Los nombres son los que NT usa · un programa que compara con "Event"
+     * tiene que ver "Event".  La tabla esta aqui, en un solo sitio. */
+    switch (t) {
+    case DAVE_OBJ_FILE:      return "File";
+    case DAVE_OBJ_EVENT:     return "Event";
+    case DAVE_OBJ_MUTANT:    return "Mutant";
+    case DAVE_OBJ_SEMAPHORE: return "Semaphore";
+    case DAVE_OBJ_SECTION:   return "Section";
+    case DAVE_OBJ_KEY:       return "Key";
+    case DAVE_OBJ_PROCESS:   return "Process";
+    case DAVE_OBJ_THREAD:    return "Thread";
+    case DAVE_OBJ_TOKEN:     return "Token";
+    case DAVE_OBJ_DIRECTORY: return "Directory";
+    case DAVE_OBJ_SYMLINK:   return "SymbolicLink";
+    case DAVE_OBJ_JOB:       return "Job";
+    case DAVE_OBJ_COMPLETION:return "IoCompletion";
+    case DAVE_OBJ_KEYEDEVENT:return "KeyedEvent";
+    case DAVE_OBJ_TIMER:     return "Timer";
+    case DAVE_OBJ_DEBUG:     return "DebugObject";
+    /* NT los presenta como "File" · el tipo del modelo es otro (ver el enum)
+     * pero el NOMBRE que ve el programa es el de NT.  El oraculo compara el
+     * GENERIC_MAPPING de todo lo que se llame igual, asi que los tres tienen
+     * que expandir igual — y lo hacen porque comparten el caso de FILE. */
+    case DAVE_OBJ_NAMEDPIPE:
+    case DAVE_OBJ_MAILSLOT:  return "File";
+    case DAVE_OBJ_APC_RESERVE: return "UserApcReserve";
+    case DAVE_OBJ_IOC_RESERVE: return "IoCompletionReserve";
+    default:                 return "Unknown";
+    }
+}
+/* La fila del GENERIC_MAPPING de un tipo, o NULL · la tabla la genera
+ * tools/dave-gen-genmap.py y el nombre es la clave. */
+const dave_genmap_t *dave_ht_genmap(dave_obj_type_t type)
+{
+    const char *n = dave_obj_type_name(type);
+    for (size_t i = 0; i < sizeof(DAVE_GENMAP)/sizeof(DAVE_GENMAP[0]); ++i) {
+        const char *a = DAVE_GENMAP[i].type, *b = n;
+        while (*a && *a == *b) { a++; b++; }
+        if (!*a && !*b) return &DAVE_GENMAP[i];
+    }
+    return 0;
+}
+
 dave_access_t dave_ht_expand_generic(dave_obj_type_t type, dave_access_t m)
 {
     if ((m & DAVE_GENERIC_ANY) == 0) return m;   /* nada que expandir */
 
     dave_access_t out = m & ~DAVE_GENERIC_ANY;
 
-    /* El mapeo generico depende del TIPO · es lo que hace el Object Manager
-     * con el GENERIC_MAPPING del tipo.  Guardar el GENERIC_ sin expandir haria
-     * que dos handles con la misma mascara significaran cosas distintas segun
-     * el tipo, y la comparacion de subconjunto perderia sentido. */
-    switch (type) {
-        case DAVE_OBJ_FILE:
-            if (m & DAVE_GENERIC_READ)
-                out |= DAVE_FILE_READ_DATA | DAVE_FILE_READ_ATTRIBUTES
-                     | DAVE_READ_CONTROL | DAVE_SYNCHRONIZE;
-            if (m & DAVE_GENERIC_WRITE)
-                out |= DAVE_FILE_WRITE_DATA | DAVE_FILE_APPEND_DATA
-                     | DAVE_FILE_WRITE_ATTRIBUTES | DAVE_READ_CONTROL
-                     | DAVE_SYNCHRONIZE;
-            if (m & DAVE_GENERIC_EXECUTE)
-                out |= DAVE_FILE_READ_ATTRIBUTES | DAVE_READ_CONTROL
-                     | DAVE_SYNCHRONIZE;
-            if (m & DAVE_GENERIC_ALL)
-                out |= DAVE_STANDARD_RIGHTS_ALL | DAVE_FILE_READ_DATA
-                     | DAVE_FILE_WRITE_DATA | DAVE_FILE_APPEND_DATA
-                     | DAVE_FILE_READ_ATTRIBUTES | DAVE_FILE_WRITE_ATTRIBUTES;
-            break;
-        case DAVE_OBJ_EVENT:
-            if (m & DAVE_GENERIC_READ)    out |= DAVE_EVENT_QUERY_STATE | DAVE_READ_CONTROL | DAVE_SYNCHRONIZE;
-            if (m & DAVE_GENERIC_WRITE)   out |= DAVE_EVENT_MODIFY_STATE | DAVE_READ_CONTROL;
-            if (m & DAVE_GENERIC_EXECUTE) out |= DAVE_SYNCHRONIZE | DAVE_READ_CONTROL;
-            if (m & DAVE_GENERIC_ALL)     out |= DAVE_EVENT_ALL_ACCESS;
-            break;
-        /* Mutant, semaforo y timer CAIAN EN EL `default`, que solo da derechos
-         * estandar.  O sea que un handle abierto con GENERIC_ALL no tenia
-         * SEMAPHORE_MODIFY_STATE y `NtReleaseSemaphore` devolvia ACCESS_DENIED
-         * sobre un handle que en Windows funciona.
-         *
-         * Lo encontro la suite de Wine (sync.c:515) · ninguna prueba propia lo
-         * preguntaba, porque las propias abrian con la mascara exacta.
-         * Mascaras verificadas en um/winnt.h:13921-13945. */
-        case DAVE_OBJ_MUTANT:
-            if (m & DAVE_GENERIC_READ)    out |= DAVE_MUTANT_QUERY_STATE | DAVE_READ_CONTROL | DAVE_SYNCHRONIZE;
-            if (m & DAVE_GENERIC_WRITE)   out |= DAVE_READ_CONTROL;
-            if (m & DAVE_GENERIC_EXECUTE) out |= DAVE_SYNCHRONIZE | DAVE_READ_CONTROL;
-            if (m & DAVE_GENERIC_ALL)     out |= DAVE_MUTANT_ALL_ACCESS;
-            break;
-        case DAVE_OBJ_SEMAPHORE:
-            if (m & DAVE_GENERIC_READ)    out |= DAVE_SEMAPHORE_QUERY_STATE | DAVE_READ_CONTROL | DAVE_SYNCHRONIZE;
-            if (m & DAVE_GENERIC_WRITE)   out |= DAVE_SEMAPHORE_MODIFY_STATE | DAVE_READ_CONTROL;
-            if (m & DAVE_GENERIC_EXECUTE) out |= DAVE_SYNCHRONIZE | DAVE_READ_CONTROL;
-            if (m & DAVE_GENERIC_ALL)     out |= DAVE_SEMAPHORE_ALL_ACCESS;
-            break;
-        /* Timer, directorio y enlace · el mismo defecto que ya se pago con
-         * mutant y semaforo (ver arriba): sin caso propio, un handle abierto
-         * con GENERIC_ALL no llevaba el derecho ESPECIFICO del tipo, y la
-         * primera operacion sobre el devolvia ACCESS_DENIED sobre algo que en
-         * Windows funciona.  Se escriben al crear el tipo, no despues. */
-        case DAVE_OBJ_TIMER:
-            if (m & DAVE_GENERIC_READ)    out |= DAVE_TIMER_QUERY_STATE | DAVE_READ_CONTROL | DAVE_SYNCHRONIZE;
-            if (m & DAVE_GENERIC_WRITE)   out |= DAVE_TIMER_MODIFY_STATE | DAVE_READ_CONTROL;
-            if (m & DAVE_GENERIC_EXECUTE) out |= DAVE_SYNCHRONIZE | DAVE_READ_CONTROL;
-            if (m & DAVE_GENERIC_ALL)     out |= DAVE_TIMER_ALL_ACCESS;
-            break;
-        case DAVE_OBJ_DIRECTORY:
-            if (m & DAVE_GENERIC_READ)    out |= DAVE_DIRECTORY_QUERY | DAVE_READ_CONTROL;
-            if (m & DAVE_GENERIC_WRITE)   out |= DAVE_DIRECTORY_CREATE_OBJECT
-                                              | DAVE_DIRECTORY_CREATE_SUBDIRECTORY | DAVE_READ_CONTROL;
-            if (m & DAVE_GENERIC_EXECUTE) out |= DAVE_DIRECTORY_TRAVERSE | DAVE_READ_CONTROL;
-            if (m & DAVE_GENERIC_ALL)     out |= DAVE_DIRECTORY_ALL_ACCESS;
-            break;
-        case DAVE_OBJ_SYMLINK:
-            if (m & DAVE_GENERIC_READ)    out |= DAVE_SYMBOLIC_LINK_QUERY | DAVE_READ_CONTROL;
-            if (m & DAVE_GENERIC_WRITE)   out |= DAVE_READ_CONTROL;
-            if (m & DAVE_GENERIC_EXECUTE) out |= DAVE_SYMBOLIC_LINK_QUERY | DAVE_READ_CONTROL;
-            if (m & DAVE_GENERIC_ALL)     out |= DAVE_SYMBOLIC_LINK_ALL_ACCESS;
-            break;
-        default:
-            /* Sin GENERIC_MAPPING conocido para el tipo, GENERIC_ALL da los
-             * derechos estandar y nada mas.  Inventar derechos especificos de
-             * un tipo que todavia no existe seria darle al binario permisos
-             * sobre un objeto cuyo modelo no esta escrito. */
-            if (m & DAVE_GENERIC_ALL) out |= DAVE_STANDARD_RIGHTS_ALL;
-            if (m & (DAVE_GENERIC_READ | DAVE_GENERIC_EXECUTE))
-                out |= DAVE_READ_CONTROL | DAVE_SYNCHRONIZE;
-            if (m & DAVE_GENERIC_WRITE) out |= DAVE_READ_CONTROL;
-            break;
+    /* EL MAPEO SALE DE LA TABLA GENERADA, no de un `switch`.
+     *
+     * El `switch` cubria cinco tipos a ojo y mandaba el resto a un `default`
+     * que solo daba derechos estandar — o sea que un handle abierto con
+     * GENERIC_ALL sobre un timer, un job o un directorio no llevaba NINGUN
+     * derecho especifico del tipo, y la primera operacion sobre el devolvia
+     * ACCESS_DENIED sobre algo que en Windows funciona.  Ya habia pasado dos
+     * veces (mutant y semaforo) y las dos se arreglaron agregando un caso; el
+     * tercero es la señal de que el caso no era la forma.
+     *
+     * Ahora son los veintidos mapeos de Windows, generados, y el oraculo los
+     * compara uno por uno (om.c:2365). */
+    const dave_genmap_t *g = dave_ht_genmap(type);
+    if (!g) {
+        /* Un tipo sin fila NO recibe derechos inventados · solo los
+         * estandar, y el hecho queda dicho aqui en vez de disfrazado. */
+        if (m & DAVE_GENERIC_ALL) out |= DAVE_STANDARD_RIGHTS_ALL;
+        if (m & (DAVE_GENERIC_READ | DAVE_GENERIC_EXECUTE))
+            out |= DAVE_READ_CONTROL | DAVE_SYNCHRONIZE;
+        if (m & DAVE_GENERIC_WRITE) out |= DAVE_READ_CONTROL;
+        return out;
     }
+    if (m & DAVE_GENERIC_READ)    out |= g->r;
+    if (m & DAVE_GENERIC_WRITE)   out |= g->w;
+    if (m & DAVE_GENERIC_EXECUTE) out |= g->x;
+    if (m & DAVE_GENERIC_ALL)     out |= g->all;
     return out;
 }
 

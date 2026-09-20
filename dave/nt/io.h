@@ -433,6 +433,11 @@ struct dave_nt_obj;
 uint32_t dave_om_create(dave_io_ctx_t *c, const uint64_t *args,
                         dave_obj_type_t type, const char *ntname,
                         struct dave_nt_obj **out_obj);
+/* Igual, pero exigiendo nombre · los objetos del espacio de nombres de
+ * ARCHIVOS no pueden ser anonimos.  Ver om.c. */
+uint32_t dave_om_create_ex(dave_io_ctx_t *c, const uint64_t *args,
+                           dave_obj_type_t type, const char *ntname,
+                           int need_name, struct dave_nt_obj **out_obj);
 uint32_t dave_om_open(dave_io_ctx_t *c, const uint64_t *args,
                       dave_obj_type_t type, struct dave_nt_obj **out_obj);
 int dave_om_register(void);

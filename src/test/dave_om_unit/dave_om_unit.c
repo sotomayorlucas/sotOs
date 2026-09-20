@@ -153,7 +153,7 @@ int main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("dave_om_unit\n");
     reset();
-    chk(dave_om_register() == 19, "se registran las 19 Nt* del espacio de nombres");
+    chk(dave_om_register() == 21, "se registran las 21 Nt* del espacio de nombres");
 
     grp("1 · el namespace EXISTE antes de que corra nada");
     {
@@ -626,11 +626,20 @@ int main(void)
            * conceder.  Una segunda tabla diria que GENERIC_ALL da un derecho
            * que el handle luego no tiene. */
           uint32_t ga; memcpy(&ga, b + 0x50, 4);
-          chk(ga == dave_ht_expand_generic(DAVE_OBJ_MUTANT, DAVE_GENERIC_ALL),
-              "GenericAll es EXACTAMENTE lo que expand_generic concede · "
-              "no una copia escrita al lado");
+          const dave_genmap_t *gm2 = dave_ht_genmap(DAVE_OBJ_MUTANT);
+          chk(gm2 && ga == gm2->all,
+              "GenericAll es EXACTAMENTE la fila de la tabla generada · la "
+              "MISMA que expand_generic aplica al abrir");
+          chk(ga == (dave_ht_expand_generic(DAVE_OBJ_MUTANT, DAVE_GENERIC_ALL)
+                     & ~DAVE_GENERIC_ANY),
+              "y lo que expand_generic concede coincide · si se separaran, "
+              "esta llamada diria que GENERIC_ALL da un derecho que el "
+              "handle luego no tiene");
           uint32_t valid; memcpy(&valid, b + 0x54, 4);
-          chk((valid & ga) == ga, "y ValidAccessMask los contiene a todos");
+          chk(valid == gm2->valid && (valid & ga) == ga,
+              "ValidAccessMask es la del tipo, no la union de los cuatro · "
+              "Key, Section, Token y KeyedEvent llevan SYNCHRONIZE en la "
+              "valida sin llevarlo en ningun generico");
         }
 
         /* El PICO sobrevive a la destruccion · si HighWater se derivara del
@@ -647,6 +656,124 @@ int main(void)
                          "no es un pico, y mil secciones creadas y cerradas "
                          "no se parecen a una");
         }
+    }
+
+    grp("16 · un objeto del namespace de ARCHIVOS no puede ser anonimo");
+    {
+        reset();
+        dave_om_register();
+        uint16_t pid = dave_nt_by_name("NtCreateNamedPipeFile")->id;
+        uint64_t IOSB = (uint64_t)GBASE + 0x980;
+        /* El layout de NtCreateNamedPipeFile: handle, access, attrs, iosb, … */
+        uint64_t a[14] = { HOUT, DAVE_GENERIC_ALL, 0, IOSB };
+
+        /* Sin atributos · para un EVENTO esto es «anonimo» y vale; para una
+         * tuberia no hay objeto posible. */
+        chkst(dave_nt_dispatch(&C, pid, a, NULL), S_INVPARM,
+              "sin atributos, crear una tuberia es INVALID_PARAMETER · y el "
+              "mismo caso sobre un evento es un exito anonimo");
+        chkst(create(0, DAVE_OBJ_EVENT), S_OK, "(el evento anonimo sigue valiendo)");
+
+        /* ObjectName NULL sin raiz · PATH_SYNTAX_BAD, no SUCCESS. */
+        a[2] = mk_oa_raw(48, 0, 0, 0,0,0, 0);
+        chkst(dave_nt_dispatch(&C, pid, a, NULL), S_SYNTAX,
+              "ObjectName NULL sin raiz es PATH_SYNTAX_BAD");
+
+        /* Con nombre bueno · se crea, y queda EN el namespace. */
+        a[2] = mk_oa("\\Device\\NamedPipe\\lateral", 0);
+        chkst(dave_nt_dispatch(&C, pid, a, NULL), S_OK, "con nombre se crea");
+        dave_nt_obj_t *o = dave_objs_open_any(&OS, "\\Device\\NamedPipe\\lateral",
+                              (uint32_t)strlen("\\Device\\NamedPipe\\lateral"),
+                              dave_objs_name_hash("\\Device\\NamedPipe\\lateral",
+                                  strlen("\\Device\\NamedPipe\\lateral")));
+        chk(o != NULL, "y queda EN el namespace · `\\\\.\\pipe\\<algo>` es como "
+                       "una muestra habla con su segunda etapa, y el nombre es "
+                       "tan buena firma como la de un mutex");
+        chk(o && strcmp(dave_obj_type_name(o->type), "File") == 0,
+            "NT la presenta como tipo \"File\"");
+        /* Y el IO_STATUS_BLOCK dice que se CREO. */
+        uint64_t info; memcpy(&info, gm + (IOSB - GBASE) + 8, 8);
+        chk(info == 2, "el IO_STATUS_BLOCK dice FILE_CREATED · dejarlo sin "
+                       "tocar le devuelve al programa la basura que traia");
+
+        /* La SEGUNDA instancia del mismo nombre es SUCCESS, no NAME_EXISTS ·
+         * una tuberia admite varias, que es como un servidor atiende a mas de
+         * un cliente. */
+        chkst(dave_nt_dispatch(&C, pid, a, NULL), S_OK,
+              "la segunda instancia tambien es SUCCESS, no OBJECT_NAME_EXISTS");
+        memcpy(&info, gm + (IOSB - GBASE) + 8, 8);
+        chk(info == 1, "…pero el IO_STATUS_BLOCK dice FILE_OPENED");
+
+        /* Bajo un directorio que NO existe · PATH_NOT_FOUND. */
+        a[2] = mk_oa("\\Device\\NoHayTal\\x", 0);
+        chkst(dave_nt_dispatch(&C, pid, a, NULL), S_PATHNF,
+              "y bajo un directorio que no existe, PATH_NOT_FOUND");
+    }
+
+    grp("17 · ObjectBasicInformation y ObjectTypesInformation");
+    {
+        reset();
+        dave_object_register();
+        uint16_t qid = dave_nt_by_name("NtQueryObject")->id;
+        uint64_t BUF = (uint64_t)GBASE + 0x1000;
+        uint64_t RL  = (uint64_t)GBASE + 0x908;
+
+        /* Un handle con OBJ_INHERIT · el atributo tiene que SOBREVIVIR. */
+        uint64_t oa = mk_oa_raw(48, 0, US_AT, 0, 0, NAME_AT, 0x2u /* OBJ_INHERIT */);
+        chkst(create(oa, DAVE_OBJ_EVENT), S_OK, "un evento heredable anonimo");
+        dave_handle_t h = hout();
+        { uint64_t a[5] = { h, 0, BUF, 0x38, RL };
+          chkst(dave_nt_dispatch(&C, qid, a, NULL), S_OK, "ObjectBasicInformation");
+          uint32_t at, ga, hc;
+          memcpy(&at, gm + (BUF-GBASE) + 0, 4);
+          memcpy(&ga, gm + (BUF-GBASE) + 4, 4);
+          memcpy(&hc, gm + (BUF-GBASE) + 8, 4);
+          chk(at == 0x2u, "OBJ_INHERIT sobrevive al handle · tirarlo hacia que "
+                          "un handle heredable dijera que no lo era, y la "
+                          "herencia es como un hijo recibe un handle sin pedirlo");
+          chk(ga == dave_ht_lookup(&HT, h)->access,
+              "GrantedAccess es la mascara YA EXPANDIDA, no la que se pidio");
+          chk(hc == 1, "y lo nombra un solo handle"); }
+
+        /* OBJ_PERMANENT se DERIVA del objeto · un segundo handle al mismo
+         * objeto tiene que decir lo mismo aunque no pasara el bit. */
+        {
+            const dave_handle_entry_t *e = dave_ht_lookup(&HT, h);
+            dave_nt_obj_t *o = dave_objs_by_id(&OS, e->obj_id);
+            o->permanent = 1;
+            uint64_t a[5] = { h, 0, BUF, 0x38, RL };
+            chkst(dave_nt_dispatch(&C, qid, a, NULL), S_OK, "otra vez");
+            uint32_t at; memcpy(&at, gm + (BUF-GBASE), 4);
+            chk(at & 0x10u, "OBJ_PERMANENT sale del OBJETO · copiarlo al abrir "
+                            "lo dejaria congelado, y NtMakeTemporaryObject lo "
+                            "cambia despues");
+        }
+
+        /* ObjectTypesInformation · SIN handle, y con el alineado a 8. */
+        { uint64_t a[5] = { 0, 3, BUF, 16, RL };
+          chkst(dave_nt_dispatch(&C, qid, a, NULL), 0xC0000004u,
+                "con buffer corto, INFO_LENGTH_MISMATCH · y NO INVALID_HANDLE "
+                "por el handle nulo: esta clase es del sistema, no de un objeto");
+          uint32_t need; memcpy(&need, gm + (RL-GBASE), 4);
+          chk(need > 0x68 * 10, "y dice cuanto hace falta para todos");
+
+          uint64_t b[5] = { 0, 3, BUF, 8192, RL };
+          chkst(dave_nt_dispatch(&C, qid, b, NULL), S_OK, "y con sitio, sale");
+          uint32_t n; memcpy(&n, gm + (BUF-GBASE), 4);
+          chk(n >= 18, "salen todos los tipos de la tabla generada");
+          /* El recorrido del llamante · align_ptr(Buffer + MaximumLength). */
+          uint64_t at = BUF + 8;
+          int okalign = 1;
+          for (uint32_t i = 0; i < n && okalign; ++i) {
+              uint16_t ml; memcpy(&ml, gm + (at - GBASE) + 2, 2);
+              uint64_t sb; memcpy(&sb, gm + (at - GBASE) + 8, 8);
+              if (sb != at + 0x68) okalign = 0;
+              at = (sb + ml + 7u) & ~7ull;
+              if (at & 7u) okalign = 0;
+          }
+          chk(okalign, "y cada entrada cae ALINEADA A 8 detras del nombre de "
+                       "la anterior · pegadas, el llamante lee la segunda a "
+                       "mitad de la primera"); }
     }
 
     printf("dave_om_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

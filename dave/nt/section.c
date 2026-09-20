@@ -152,29 +152,28 @@ static uint32_t nt_create_section(void *ctx, const uint64_t *args, uint64_t *out
 }
 
 /* NtOpenSection(*Handle, Access, OA) */
+/* NtOpenSection · por el MISMO camino que los demas objetos con nombre.
+ *
+ * Tenia su propio lector de OBJECT_ATTRIBUTES —el decimoquinto— y por eso
+ * fallaba 109 aserciones del oraculo con OBJECT_NAME_NOT_FOUND mientras
+ * NtOpenEvent, sobre el mismo nombre y el mismo directorio, las pasaba: el
+ * lector de aqui no sabia resolver RootDirectory, asi que buscaba la hoja
+ * suelta y no la encontraba nunca.
+ *
+ * Dos lectores del mismo formato se separan.  Este se separo. */
 static uint32_t nt_open_section(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
-    char name[DAVE_NT_OBJ_NAME_MAX];
-    if (dave_nt_read_oa_name(c, args[2], name, sizeof(name)) < 0)
-        return DAVE_STATUS_ACCESS_VIOLATION;
-    if (!name[0]) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
-
-    dave_nt_obj_t *o = dave_objs_open(c->objs, DAVE_OBJ_SECTION, name);
-    if (!o) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
-    o->refs++;
-
-    dave_handle_t h = 0;
-    uint32_t st = dave_ht_create(c->ht, DAVE_OBJ_SECTION, (uint64_t)(uintptr_t)o,
-                                 o->obj_id, (dave_access_t)args[1], 0, &h);
-    if (st != DAVE_STATUS_SUCCESS) return st;
-    if (c->mem.write(c->mem.user, args[0], &h, sizeof(h)) != 0)
-        return DAVE_STATUS_ACCESS_VIOLATION;
-    sec_prov(c, DAVE_PRED_OPEN, "NtOpenSection", o->obj_id, DAVE_STATUS_SUCCESS, 0);
-    return DAVE_STATUS_SUCCESS;
+    dave_nt_obj_t *o = NULL;
+    uint32_t st = dave_om_open(c, args, DAVE_OBJ_SECTION, &o);
+    if (st == DAVE_STATUS_SUCCESS && o)
+        sec_prov(c, DAVE_PRED_OPEN, "NtOpenSection", o->obj_id,
+                 DAVE_STATUS_SUCCESS, 0);
+    return st;
 }
+
 
 /* NtMapViewOfSection(Section, Process, *Base, ZeroBits, CommitSize,
  *                    *SectionOffset, *ViewSize, Inherit, AllocType, Protect) */

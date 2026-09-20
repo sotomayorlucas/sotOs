@@ -249,10 +249,6 @@ dave_nt_obj_t *dave_objs_open_any(dave_nt_objstore_t *s, const char *name,
  * se separen harian que un objeto no se encuentre a si mismo. */
 uint32_t dave_objs_name_hash(const char *s, size_t n);
 
-/* El nombre NT del tipo · "Event", "Mutant", "Directory"…  UNA tabla: la leen
- * NtQueryObject (por handle) y NtQueryDirectoryObject (al enumerar), y si
- * fueran dos, un objeto tendria dos tipos segun por donde se pregunte. */
-const char *dave_obj_type_name(dave_obj_type_t t);
 
 /* Busca por nombre y tipo, o NULL. */
 dave_nt_obj_t *dave_objs_open(dave_nt_objstore_t *s, dave_obj_type_t type,

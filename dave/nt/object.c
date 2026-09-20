@@ -34,6 +34,11 @@ static const struct { const char *name; const char *target; } dave_om_seed[] = {
     { "\\Sessions\\#\\BaseNamedObjects", NULL },
     { "\\Sessions\\#\\DosDevices",      NULL },
     { "\\Device",                       NULL },
+    /* Donde viven las tuberias y los mailslots · sin estos dos, crear
+     * `\Device\NamedPipe\loquesea` da PATH_NOT_FOUND porque el padre no
+     * existe, y son 200 aserciones del oraculo. */
+    { "\\Device\\NamedPipe",            NULL },
+    { "\\Device\\MailSlot",             NULL },
     { "\\GLOBAL??",                     NULL },
     { "\\KernelObjects",                NULL },
     { "\\RPC Control",                  NULL },
@@ -434,39 +439,12 @@ int dave_objs_abandon_by_tid(dave_nt_objstore_t *s, uint64_t tid)
  *     tiene nombre» es una respuesta.
  *   2 ObjectTypeInformation · empieza igual, con el nombre del TIPO.
  */
-#define DAVE_OBJQ_NAME 1u
-#define DAVE_OBJQ_TYPE 2u
+#define DAVE_OBJQ_BASIC 0u
+#define DAVE_OBJQ_NAME  1u
+#define DAVE_OBJQ_TYPE  2u
+#define DAVE_OBJQ_TYPES 3u
 
-/* Exportada (object.h) · la usan NtQueryObject y NtQueryDirectoryObject.
- * Una segunda tabla de nombres se separaria de esta, y el sintoma seria que
- * un objeto se llama "Mutant" cuando se pregunta por su handle y otra cosa
- * cuando se enumera el directorio que lo contiene. */
-const char *dave_obj_type_name(dave_obj_type_t t)
-{
-    /* Los nombres son los que NT usa · un programa que compara con "Event"
-     * tiene que ver "Event".  La tabla esta aqui, en un solo sitio. */
-    switch (t) {
-    case DAVE_OBJ_FILE:      return "File";
-    case DAVE_OBJ_EVENT:     return "Event";
-    case DAVE_OBJ_MUTANT:    return "Mutant";
-    case DAVE_OBJ_SEMAPHORE: return "Semaphore";
-    case DAVE_OBJ_SECTION:   return "Section";
-    case DAVE_OBJ_KEY:       return "Key";
-    case DAVE_OBJ_PROCESS:   return "Process";
-    case DAVE_OBJ_THREAD:    return "Thread";
-    case DAVE_OBJ_TOKEN:     return "Token";
-    case DAVE_OBJ_DIRECTORY: return "Directory";
-    case DAVE_OBJ_SYMLINK:   return "SymbolicLink";
-    case DAVE_OBJ_JOB:       return "Job";
-    case DAVE_OBJ_COMPLETION:return "IoCompletion";
-    case DAVE_OBJ_KEYEDEVENT:return "KeyedEvent";
-    case DAVE_OBJ_TIMER:     return "Timer";
-    case DAVE_OBJ_DEBUG:     return "DebugObject";
-    case DAVE_OBJ_APC_RESERVE: return "UserApcReserve";
-    case DAVE_OBJ_IOC_RESERVE: return "IoCompletionReserve";
-    default:                 return "Unknown";
-    }
-}
+
 
 /* ── ObjectTypeInformation ────────────────────────────────────────────────
  *
@@ -528,14 +506,21 @@ static uint32_t query_type_info(dave_io_ctx_t *c, const dave_handle_entry_t *e,
     memcpy(b + 0x28, &hw,   4);   /* HighWaterNumberOfObjects · el PICO REAL */
     memcpy(b + 0x2C, &nh,   4);   /* HighWater de handles · sin pico propio */
 
-    uint32_t gr = dave_ht_expand_generic(e->type, DAVE_GENERIC_READ);
-    uint32_t gw = dave_ht_expand_generic(e->type, DAVE_GENERIC_WRITE);
-    uint32_t gx = dave_ht_expand_generic(e->type, DAVE_GENERIC_EXECUTE);
-    uint32_t ga = dave_ht_expand_generic(e->type, DAVE_GENERIC_ALL);
+    /* LA MISMA FILA que usa la tabla de handles al abrir.
+     *
+     * El primer intento derivaba estos cuatro llamando a
+     * `dave_ht_expand_generic`, que es casi lo mismo pero no: esa funcion le
+     * suma al resultado los bits que ya venian en la mascara, y
+     * `ValidAccessMask` salia de la UNION de los cuatro — que es parecido al
+     * de Windows y no igual.  `KEY`, `Section`, `Token` y `KeyedEvent` llevan
+     * SYNCHRONIZE en la mascara valida sin llevarlo en ningun generico. */
+    const dave_genmap_t *g = dave_ht_genmap(e->type);
+    uint32_t gr = g ? g->r : 0, gw = g ? g->w : 0;
+    uint32_t gx = g ? g->x : 0, ga = g ? g->all : 0;
     memcpy(b + 0x44, &gr, 4); memcpy(b + 0x48, &gw, 4);
     memcpy(b + 0x4C, &gx, 4); memcpy(b + 0x50, &ga, 4);
-    uint32_t valid = gr | gw | gx | ga;
-    memcpy(b + 0x54, &valid, 4);   /* ValidAccessMask · la UNION, derivada */
+    uint32_t valid = g ? g->valid : 0;
+    memcpy(b + 0x54, &valid, 4);
     b[0x5A] = (uint8_t)e->type;    /* TypeIndex */
 
     if (c->mem.write(c->mem.user, buf, b, sizeof(b)) != 0)
@@ -551,17 +536,144 @@ static uint32_t query_type_info(dave_io_ctx_t *c, const dave_handle_entry_t *e,
     return DAVE_STATUS_SUCCESS;
 }
 
+/* ── ObjectBasicInformation ───────────────────────────────────────────────
+ *
+ * Lo que este handle es, visto desde el handle: sus OBJ_*, su mascara
+ * concedida y cuanta gente lo nombra.  Layout en winternl.h:2580 · 0x38 en
+ * x64.
+ *
+ * `GrantedAccess` es la mascara YA EXPANDIDA que guarda la tabla, no la que
+ * pidio el llamante.  Es la diferencia entre «pedi GENERIC_ALL» y «tengo
+ * estos derechos», y es la que sirve: el oraculo mira si DELETE esta o no
+ * para decidir si NtMakeTemporaryObject deberia funcionar. */
+#define DAVE_OBI_SIZE 0x38u
+
+static uint32_t query_basic_info(dave_io_ctx_t *c, const dave_handle_entry_t *e,
+                                 const uint64_t *args)
+{
+    uint64_t buf = args[2], blen = args[3], rlp = args[4];
+    if (rlp) {
+        uint32_t r = DAVE_OBI_SIZE;
+        if (c->mem.write(c->mem.user, rlp, &r, 4) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    if (blen < DAVE_OBI_SIZE) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    if (!buf) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint8_t b[DAVE_OBI_SIZE];
+    memset(b, 0, sizeof(b));
+    uint32_t attrs = e->attrs;
+    /* OBJ_PERMANENT vive en el OBJETO, no en el handle · dos handles al mismo
+     * objeto tienen que decir lo mismo, y el segundo nunca paso el bit.  Se
+     * DERIVA del objeto en vez de copiarse al abrir: copiarlo lo dejaria
+     * congelado en el valor que tenia entonces, y NtMakeTemporaryObject lo
+     * cambia despues. */
+    dave_nt_obj_t *o = c->objs ? dave_objs_by_id(c->objs, e->obj_id) : 0;
+    if (o && o->permanent) attrs |= 0x00000010u;
+    else                   attrs &= ~0x00000010u;
+
+    uint32_t gr = e->access;
+    memcpy(b + 0x00, &attrs, 4);
+    memcpy(b + 0x04, &gr, 4);
+
+    uint32_t nh = 0;
+    for (int i = 0; i < DAVE_HANDLE_MAX; ++i)
+        if (c->ht->e[i].in_use && c->ht->e[i].obj_id == e->obj_id) nh++;
+    uint32_t np = o ? o->refs : nh;
+    memcpy(b + 0x08, &nh, 4);       /* HandleCount  */
+    memcpy(b + 0x0C, &np, 4);       /* PointerCount */
+
+    if (c->mem.write(c->mem.user, buf, b, sizeof(b)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* ── ObjectTypesInformation ───────────────────────────────────────────────
+ *
+ * TODOS los tipos de una vez: un ULONG con la cuenta y detras las
+ * OBJECT_TYPE_INFORMATION, cada una seguida de su nombre y la siguiente
+ * ALINEADA A 8.  El alineado no es un detalle de formato: el llamante avanza
+ * con `align_ptr(TypeName.Buffer + MaximumLength)` (om.c:2260), asi que
+ * emitirlas pegadas hace que lea la segunda a mitad de la primera.
+ *
+ * Es como un programa descubre que tipos de objeto existen en el sistema sin
+ * abrir ninguno — y una muestra que lo pregunta esta perfilando la maquina. */
+static uint32_t query_types_info(dave_io_ctx_t *c, const uint64_t *args)
+{
+    uint64_t buf = args[2], blen = args[3], rlp = args[4];
+
+    /* Los tipos que daVE PRESENTA son los de la tabla generada · la misma que
+     * da el mapeo generico.  Anunciar uno que no esta ahi lo dejaria sin
+     * mapeo, y el oraculo compara las dos cosas. */
+    const size_t nt = sizeof(DAVE_GENMAP) / sizeof(DAVE_GENMAP[0]);
+
+    uint32_t need = 8;    /* NumberOfTypes(4), alineado a 8 */
+    for (size_t i = 0; i < nt; ++i) {
+        size_t n = strlen(DAVE_GENMAP[i].type);
+        uint32_t e = DAVE_OTI_SIZE + (uint32_t)((n + 1) * 2);
+        need += (e + 7u) & ~7u;
+    }
+    if (rlp) {
+        if (c->mem.write(c->mem.user, rlp, &need, 4) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    if (blen < need) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    if (!buf) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint32_t count = (uint32_t)nt;
+    if (c->mem.write(c->mem.user, buf, &count, 4) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    { uint32_t z = 0; c->mem.write(c->mem.user, buf + 4, &z, 4); }
+
+    uint64_t at = buf + 8;
+    for (size_t i = 0; i < nt; ++i) {
+        const dave_genmap_t *g = &DAVE_GENMAP[i];
+        size_t n = strlen(g->type);
+        uint8_t b[DAVE_OTI_SIZE];
+        memset(b, 0, sizeof(b));
+        uint16_t len = (uint16_t)(n * 2), maxl = (uint16_t)(n * 2 + 2);
+        uint64_t strat = at + DAVE_OTI_SIZE;
+        memcpy(b + 0, &len, 2); memcpy(b + 2, &maxl, 2);
+        memcpy(b + 8, &strat, 8);
+        memcpy(b + 0x44, &g->r, 4);   memcpy(b + 0x48, &g->w, 4);
+        memcpy(b + 0x4C, &g->x, 4);   memcpy(b + 0x50, &g->all, 4);
+        memcpy(b + 0x54, &g->valid, 4);
+        b[0x5A] = (uint8_t)i;
+        if (c->mem.write(c->mem.user, at, b, sizeof(b)) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        for (size_t k = 0; k < n; ++k) {
+            uint16_t wc = (uint16_t)(uint8_t)g->type[k];
+            if (c->mem.write(c->mem.user, strat + k * 2, &wc, 2) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+        }
+        uint16_t z = 0;
+        if (c->mem.write(c->mem.user, strat + n * 2, &z, 2) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        uint32_t e = DAVE_OTI_SIZE + (uint32_t)((n + 1) * 2);
+        at += (e + 7u) & ~7u;
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
 static uint32_t nt_query_object(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
 
+    /* ObjectTypesInformation se pregunta SIN handle · es del sistema, no de
+     * un objeto.  Buscar el handle primero convertia la llamada legitima
+     * `NtQueryObject(NULL, ObjectTypesInformation, …)` en INVALID_HANDLE, y
+     * con ella se perdia la enumeracion entera de tipos. */
+    if (DAVE_ARG_U32(args[1]) == DAVE_OBJQ_TYPES)
+        return query_types_info(c, args);
+
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
     if (!e) return DAVE_STATUS_INVALID_HANDLE;
 
     uint32_t cls = DAVE_ARG_U32(args[1]);
-    if (cls == DAVE_OBJQ_TYPE) return query_type_info(c, e, args);
+    if (cls == DAVE_OBJQ_TYPE)  return query_type_info(c, e, args);
+    if (cls == DAVE_OBJQ_BASIC) return query_basic_info(c, e, args);
     if (cls != DAVE_OBJQ_NAME) {
         c->n_info_unmodeled++;
         return DAVE_STATUS_INVALID_INFO_CLASS;

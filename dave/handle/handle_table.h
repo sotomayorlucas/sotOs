@@ -127,6 +127,17 @@ typedef enum {
      * el oraculo los compara por nombre. */
     DAVE_OBJ_APC_RESERVE = 17,
     DAVE_OBJ_IOC_RESERVE = 18,
+    /* Tuberia con nombre y mailslot · viven en el espacio de nombres
+     * (`\Device\NamedPipe\…`) y NT los presenta como tipo "File".
+     *
+     * Son tipos PROPIOS del modelo y no DAVE_OBJ_FILE aunque se llamen igual
+     * hacia afuera: un handle de archivo lleva un `obj_id` del almacen de
+     * ARCHIVOS y uno de tuberia lo lleva del almacen de OBJETOS.  Dos
+     * espacios de identificadores bajo un mismo tipo de handle se cruzan, y
+     * cruzarse aqui significa resolver el id de una tuberia contra un archivo
+     * que no tiene nada que ver. */
+    DAVE_OBJ_NAMEDPIPE  = 19,
+    DAVE_OBJ_MAILSLOT   = 20,
 } dave_obj_type_t;
 
 /* Banderas de NtDuplicateObject. */
@@ -215,6 +226,17 @@ void     dave_ht_init(dave_handle_table_t *t);
 
 /* Expande los GENERIC_* segun el tipo.  Se aplica SIEMPRE antes de guardar. */
 dave_access_t dave_ht_expand_generic(dave_obj_type_t type, dave_access_t mask);
+
+/* El nombre NT del tipo · "Event", "Mutant", "Directory"…  UNA tabla, y vive
+ * junto al enum del que es propiedad: la leen NtQueryObject (por handle),
+ * NtQueryDirectoryObject (al enumerar) y el propio mapeo generico. */
+const char *dave_obj_type_name(dave_obj_type_t t);
+
+/* La fila del GENERIC_MAPPING · la genera tools/dave-gen-genmap.py.  Se
+ * expone porque NtQueryObject(ObjectTypeInformation) la DEVUELVE: lo que el
+ * programa lee ahi tiene que ser lo mismo que la tabla concede al abrir. */
+#include "genmap.h"
+const dave_genmap_t *dave_ht_genmap(dave_obj_type_t type);
 
 /* Crea un handle original.  `access` se expande antes de guardarse.
  * Devuelve NTSTATUS y escribe el handle en `out`. */

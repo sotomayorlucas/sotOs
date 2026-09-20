@@ -349,7 +349,7 @@ ntfloor file    "${DAVE_NTDLL_MIN_FILE:-1410}"
 # ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
 # syscalls hasta que tambien terminen: no tener resumen que leer es
 # exactamente lo que significa que todavia se mueren a mitad.
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-984}"
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-577}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,

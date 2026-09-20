@@ -369,12 +369,25 @@ static uint32_t om_resolve(dave_io_ctx_t *c, uint64_t oa, int for_open,
 uint32_t dave_om_create(dave_io_ctx_t *c, const uint64_t *args,
                         dave_obj_type_t type, const char *ntname,
                         dave_nt_obj_t **out_obj)
+{ return dave_om_create_ex(c, args, type, ntname, 0, out_obj); }
+
+/* `need_name` · los objetos del espacio de nombres de ARCHIVOS no pueden ser
+ * anonimos.  Un evento sin nombre es normal —es el caso habitual—; una tuberia
+ * sin nombre no existe, y NT contesta lo mismo que contestaria a un `open`:
+ * PATH_SYNTAX_BAD si no hay por donde empezar la ruta, INVALID_PARAMETER si ni
+ * siquiera hay atributos.
+ *
+ * Es UN parametro y no una segunda escalera: los doce peldaños son los mismos
+ * y el unico que cambia es el octavo. */
+uint32_t dave_om_create_ex(dave_io_ctx_t *c, const uint64_t *args,
+                           dave_obj_type_t type, const char *ntname,
+                           int need_name, dave_nt_obj_t **out_obj)
 {
     if (out_obj) *out_obj = NULL;
     if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
 
     dave_om_oa_t r;
-    uint32_t st = om_resolve(c, args[2], 0, &r);
+    uint32_t st = om_resolve(c, args[2], need_name, &r);
     if (st != DAVE_STATUS_SUCCESS) return st;
 
     dave_nt_obj_t *o = NULL;
@@ -403,9 +416,16 @@ uint32_t dave_om_create(dave_io_ctx_t *c, const uint64_t *args,
     if (!o) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
     if (out_obj) *out_obj = o;
 
+    /* LOS OBJ_* SE GUARDAN EN EL HANDLE, no se tiran.
+     *
+     * `NtQueryObject(ObjectBasicInformation)` los devuelve, y el oraculo los
+     * compara contra lo que el programa paso (om.c:3309).  Pasar cero aqui
+     * hacia que un handle heredable dijera que no lo era — y la herencia es
+     * justo el mecanismo por el que un proceso hijo recibe un handle sin
+     * pedirlo, que es algo que daVE existe para ver. */
     dave_handle_t h = 0;
     st = dave_ht_create(c->ht, type, (uint64_t)(uintptr_t)o, o->obj_id,
-                        (dave_access_t)args[1], 0, &h);
+                        (dave_access_t)args[1], r.attributes, &h);
     if (st != DAVE_STATUS_SUCCESS) return st;
     if (c->mem.write(c->mem.user, args[0], &h, sizeof(h)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
@@ -463,7 +483,7 @@ uint32_t dave_om_open(dave_io_ctx_t *c, const uint64_t *args,
 
     dave_handle_t h = 0;
     st = dave_ht_create(c->ht, type, (uint64_t)(uintptr_t)o, o->obj_id,
-                        (dave_access_t)args[1], 0, &h);
+                        (dave_access_t)args[1], r.attributes, &h);
     if (st != DAVE_STATUS_SUCCESS) return st;
     if (c->mem.write(c->mem.user, args[0], &h, sizeof(h)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
@@ -925,6 +945,58 @@ static uint32_t nt_alloc_reserve(void *ctx, const uint64_t *args, uint64_t *out)
     return DAVE_STATUS_SUCCESS;
 }
 
+/* NtCreateNamedPipeFile / NtCreateMailslotFile
+ *
+ * Los dos crean un objeto EN EL ESPACIO DE NOMBRES —`\Device\NamedPipe\…` y
+ * `\Device\MailSlot\…`— y los dos devuelven un handle que NT presenta como
+ * tipo "File".  daVE no modela todavia la SEMANTICA de una tuberia (el
+ * tránsito de bytes, los modos de mensaje, el bloqueo del otro extremo): lo
+ * que modela es su EXISTENCIA con nombre, que es la mitad observable.
+ *
+ * Y la mitad observable no es poca: `\\.\pipe\<algo>` es como una muestra
+ * habla con su segunda etapa, y el NOMBRE de la tuberia es una firma tan
+ * buena como la de un mutex.  Que exista en el namespace hace que se pueda
+ * abrir, enumerar y contar; lo que no hace queda dicho aqui.
+ *
+ * El IO_STATUS_BLOCK se rellena · un programa que lee `iosb.Information` para
+ * saber si creo o abrio recibe FILE_CREATED, y dejarlo sin tocar le da la
+ * basura que traia. */
+#define DAVE_FILE_CREATED  2u
+#define DAVE_FILE_OPENED   1u
+
+static uint32_t om_create_file_obj(dave_io_ctx_t *c, const uint64_t *args,
+                                   dave_obj_type_t type, const char *ntname)
+{
+    dave_nt_obj_t *o = NULL;
+    /* El OBJECT_ATTRIBUTES va en args[2] y el IO_STATUS_BLOCK en args[3] ·
+     * `dave_om_create_ex` mira args[0..2], que es el mismo layout que los
+     * NtCreate* de objeto.  Coincide a proposito y esta escrito aqui. */
+    uint32_t st = dave_om_create_ex(c, args, type, ntname, 1, &o);
+    if (st != DAVE_STATUS_SUCCESS && st != DAVE_STATUS_OBJECT_NAME_EXISTS)
+        return st;
+    if (args[3]) {
+        uint64_t iosb[2];
+        iosb[0] = 0;                                   /* Status = SUCCESS */
+        iosb[1] = (st == DAVE_STATUS_OBJECT_NAME_EXISTS) ? DAVE_FILE_OPENED
+                                                         : DAVE_FILE_CREATED;
+        if (c->mem.write(c->mem.user, args[3], iosb, sizeof(iosb)) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    /* Crear una tuberia que ya existe es SUCCESS, no NAME_EXISTS · una
+     * tuberia admite varias instancias del mismo nombre, que es como un
+     * servidor atiende a mas de un cliente.  Devolver el bit de «ya existia»
+     * le diria al programa que hay otra copia SUYA corriendo, que es otra
+     * cosa. */
+    return DAVE_STATUS_SUCCESS;
+}
+
+static uint32_t nt_create_pipe(void *ctx, const uint64_t *args, uint64_t *out)
+{ (void)out; return om_create_file_obj(ctx, args, DAVE_OBJ_NAMEDPIPE,
+                                       "NtCreateNamedPipeFile"); }
+static uint32_t nt_create_mailslot(void *ctx, const uint64_t *args, uint64_t *out)
+{ (void)out; return om_create_file_obj(ctx, args, DAVE_OBJ_MAILSLOT,
+                                       "NtCreateMailslotFile"); }
+
 int dave_om_register(void)
 {
     int n = 0;
@@ -934,6 +1006,8 @@ int dave_om_register(void)
         { "NtQueryDirectoryObject",     nt_query_directory  },
         { "NtMakePermanentObject",      nt_make_permanent   },
         { "NtAllocateReserveObject",    nt_alloc_reserve    },
+        { "NtCreateNamedPipeFile",      nt_create_pipe      },
+        { "NtCreateMailslotFile",       nt_create_mailslot  },
         { "NtMakeTemporaryObject",      nt_make_temporary   },
         { "NtCreateSymbolicLinkObject", nt_create_symlink   },
         { "NtOpenSymbolicLinkObject",   nt_open_symlink     },
