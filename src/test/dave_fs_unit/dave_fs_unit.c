@@ -961,6 +961,44 @@ int main(void)
             "y el destino pisado SE CUENTA como borrado · el grafo tiene que "
             "poder decir cuantos archivos del usuario dejaron de existir");
 
+        /* ── REEMPLAZAR SOLO FUNCIONA ENTRE ARCHIVOS LLANOS ─────────────
+         *
+         * Un directorio de cualquiera de los dos lados, o un destino de solo
+         * lectura, es ACCESS_DENIED aunque se pida reemplazar.  Los tres dan
+         * el MISMO codigo a proposito: desde fuera son la misma respuesta. */
+        { dave_fs_file_t *d = dave_fs_create(&FS, "carp", NULL);
+          if (d) d->is_dir = 1; }
+        memset(gm + (BUF2 - GBASE), 0, 64);
+        gm[BUF2 - GBASE] = 1;
+        { const char *n = "carp";
+          put32(BUF2 + 16, 4 * 2);
+          for (unsigned i = 0; i < 4; ++i) {
+              uint16_t w = (uint16_t)(unsigned char)n[i];
+              memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2);
+          } }
+        dave_handle_t hr = 0;
+        chk(open_opts("\\??\\C:\\r.txt", 2, 0, &hr) == 0, "hay `r.txt`");
+        { uint64_t a[5] = { hr, IOSB, BUF2, 30, C_REN };
+          chk(call("NtSetInformationFile", a) == 0xC0000022u,
+              "renombrar un archivo ENCIMA de un directorio es ACCESS_DENIED "
+              "· no se pisa un arbol con un archivo"); }
+
+        /* Y un destino de SOLO LECTURA da el mismo codigo que da
+         * `FILE_OVERWRITE` sobre el · una sola respuesta por dos caminos. */
+        { dave_fs_file_t *d = dave_fs_create(&FS, "ro2.txt", NULL);
+          if (d) d->attrs = 0x21u; }
+        memset(gm + (BUF2 - GBASE), 0, 64);
+        gm[BUF2 - GBASE] = 1;
+        { const char *n = "ro2.txt";
+          put32(BUF2 + 16, 7 * 2);
+          for (unsigned i = 0; i < 7; ++i) {
+              uint16_t w = (uint16_t)(unsigned char)n[i];
+              memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2);
+          } }
+        { uint64_t a[5] = { hr, IOSB, BUF2, 34, C_REN };
+          chk(call("NtSetInformationFile", a) == 0xC0000022u,
+              "y encima de un READONLY tambien"); }
+
         /* La version `Ex` es la MISMA estructura · mismo cuerpo.
          *
          * Se cierra `ha` primero: quedo apuntando al `b.txt` recien
@@ -971,6 +1009,16 @@ int main(void)
           (void)call("NtClose", a); }
         dave_handle_t hc = 0;
         chk(open_opts("\\??\\C:\\c.txt", 2, 0, &hc) == 0, "hay `c.txt`");
+        /* El nombre se vuelve a armar · el bloque de arriba dejo `ro2.txt`
+         * en el buffer, y medir con un nombre que no es el que se cree estar
+         * midiendo es como se firma un resultado equivocado. */
+        memset(gm + (BUF2 - GBASE), 0, 64);
+        { const char *n = "b.txt";
+          put32(BUF2 + 16, 5 * 2);
+          for (unsigned i = 0; i < 5; ++i) {
+              uint16_t w = (uint16_t)(unsigned char)n[i];
+              memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2);
+          } }
         gm[BUF2 - GBASE] = 1;
         { uint64_t a[5] = { hc, IOSB, BUF2, 30, 65 /*RenameInformationEx*/ };
           chk(call("NtSetInformationFile", a) == 0,

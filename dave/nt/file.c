@@ -640,9 +640,43 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         int enlazar = (klass == DAVE_FileLinkInformation ||
                        klass == DAVE_FileLinkInformationEx);
 
+        /* ── UN DIRECTORIO NO SE ENLAZA ─────────────────────────────────
+         *
+         * Un enlace duro apunta a CONTENIDO, y un directorio no lo es: NT
+         * contesta FILE_IS_A_DIRECTORY.  Renombrarlo SI se puede, y por eso
+         * la regla es solo para el enlace.
+         *
+         * Y VA ANTES QUE TODO LO DEMAS.  Lo que esta mal es la PETICION, no
+         * el mundo: comprobar primero si el destino esta ocupado hace que una
+         * peticion imposible conteste ACCESS_DENIED —«hay algo en el camino»—
+         * cuando la verdad es que nunca podria haber funcionado.  El oraculo
+         * lo separa poniendo un destino abierto delante de un origen que es
+         * directorio (file.c:2784) y exigiendo el codigo del origen. */
+        if (enlazar && f->is_dir) return DAVE_STATUS_FILE_IS_A_DIRECTORY;
+
         dave_fs_file_t *dst = dave_fs_open(c->fs, name);
         if (dst && dst != f) {
             if (!(replace & 1u)) return DAVE_STATUS_OBJECT_NAME_COLLISION;
+            /* ── REEMPLAZAR SOLO FUNCIONA ENTRE ARCHIVOS LLANOS ──────────
+             *
+             * `ReplaceIfExists` borra el destino y pone el origen en su
+             * lugar.  Eso solo tiene sentido si el destino se puede borrar y
+             * si lo que lo sustituye es de la misma clase:
+             *
+             *   · un DIRECTORIO de cualquiera de los dos lados → ACCESS_DENIED
+             *     (no se pisa un arbol con un archivo ni al reves);
+             *   · un destino de SOLO LECTURA → ACCESS_DENIED · es la misma
+             *     regla que impide sobreescribirlo con `FILE_OVERWRITE`, y
+             *     tiene que dar el mismo codigo por los dos caminos;
+             *   · un destino ABIERTO → ACCESS_DENIED · ver arriba.
+             *
+             * Las tres dan el MISMO codigo a proposito: desde fuera son la
+             * misma respuesta —«ese destino no se puede reemplazar»— y NT no
+             * las distingue.  Inventarles codigos distintos seria decir mas
+             * de lo que se sabe. */
+            if (dst->is_dir || f->is_dir) return DAVE_STATUS_ACCESS_DENIED;
+            if (dst->attrs & DAVE_FILE_ATTRIBUTE_READONLY)
+                return DAVE_STATUS_ACCESS_DENIED;
             if (dave_ht_count_obj(c->ht, DAVE_OBJ_FILE, dst->obj_id) > 0)
                 return DAVE_STATUS_ACCESS_DENIED;
             /* El destino DESAPARECE · y se cuenta como borrado, porque lo

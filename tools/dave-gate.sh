@@ -861,7 +861,29 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1103}"
 # Y en el arnes, `GetCurrentDirectoryW` sale del PEB —donde kernel32 lo lee— en
 # vez de ser un stub: file.c ARRANCA con esa llamada, y con el stub las ocho
 # aserciones siguientes median sobre un nombre inventado.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-437}"
+# Y DE 437 A 401 · LO QUE ESTA MAL EN LA PETICION SE MIRA ANTES QUE EL MUNDO.
+#
+# Un DIRECTORIO no se enlaza: un enlace duro apunta a CONTENIDO.  Y esa
+# comprobacion va ANTES que las del destino — el oraculo pone a proposito un
+# destino abierto delante de un origen que es directorio (file.c:2784) y exige
+# el codigo del ORIGEN.  Mirar primero si el destino esta ocupado hace que una
+# peticion imposible conteste «hay algo en el camino» cuando la verdad es que
+# nunca podria haber funcionado.
+#
+# Y REEMPLAZAR SOLO FUNCIONA ENTRE ARCHIVOS LLANOS · `ReplaceIfExists` borra
+# el destino y pone el origen en su lugar, y eso solo tiene sentido si el
+# destino se puede borrar y lo que lo sustituye es de la misma clase:
+#
+#   un DIRECTORIO de cualquiera de los dos lados  → ACCESS_DENIED
+#   un destino de SOLO LECTURA                    → ACCESS_DENIED
+#   un destino ABIERTO                            → ACCESS_DENIED
+#
+# Las tres dan el MISMO codigo a proposito: desde fuera son la misma respuesta
+# —«ese destino no se puede reemplazar»— y NT no las distingue.  Inventarles
+# codigos distintos seria decir mas de lo que se sabe.  El de solo lectura
+# ademas TIENE que coincidir con el que ya da `FILE_OVERWRITE` sobre el mismo
+# archivo: una respuesta por dos caminos.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-401}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
