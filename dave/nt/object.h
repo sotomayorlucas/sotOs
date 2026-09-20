@@ -126,6 +126,13 @@ typedef struct dave_nt_obj {
      * que no conoce, y el sintoma es un aviso por cada caja que muere. */
     int             thr_is_main;
     uint32_t        thr_suspend;    /* cuenta de suspension · 0 = corriendo */
+    /* El puerto de completado al que ESTE HILO quedo asociado.
+     *
+     * Es estado DEL HILO y no del puerto: en NT cada hilo se asocia por su
+     * cuenta, y ponerlo en el puerto haria que dos hilos compartieran una
+     * asociacion que no comparten.  Decide quien gana entre un aviso en la
+     * cola y un APC pendiente — ver la cabecera del puerto en om.c. */
+    uint64_t        thr_ioc_assoc;
     int             thr_exited;
     uint32_t        thr_exit_status;
 
@@ -205,6 +212,30 @@ typedef struct dave_nt_obj {
     uint32_t        refs;
 } dave_nt_obj_t;
 
+/* ── LA COLA DE UN PUERTO DE COMPLETADO ───────────────────────────────────
+ *
+ * Un `IoCompletion` es una cola de avisos: alguien empuja (NtSetIoCompletion,
+ * o una E/S asincrona al terminar) y alguien saca (NtRemoveIoCompletion).  Es
+ * como funciona TODO el trabajo asincrono moderno de Windows —los thread
+ * pools, los sockets, las tuberias con nombre— y por eso es como funciona el
+ * malware moderno: encolar trabajo sin crear un hilo por tarea.
+ *
+ * LA COLA VIVE EN EL ALMACEN, NO EN EL OBJETO.  Un arreglo por objeto serian
+ * 256 colas reservadas para las dos o tres que se usan; un fondo comun las
+ * reparte.  Cada entrada dice de QUE puerto es, y el orden lo da `seq` —no la
+ * posicion— porque sacar del medio dejaria huecos y el FIFO es parte del
+ * contrato. */
+#define DAVE_IOC_MAX 128
+typedef struct {
+    int      in_use;
+    uint64_t port;        /* obj_id del IoCompletion */
+    uint64_t seq;         /* orden de llegada · el FIFO es del contrato */
+    uint64_t key;         /* CompletionKey  · lo puso quien asocio el archivo */
+    uint64_t value;       /* CompletionValue · el ApcContext de la E/S */
+    uint32_t status;      /* el IoStatusBlock.Status del aviso */
+    uint64_t info;        /* …y su Information */
+} dave_ioc_entry_t;
+
 typedef struct dave_nt_objstore {
     dave_nt_obj_t o[DAVE_NT_OBJ_MAX];
     uint32_t      gen[DAVE_NT_OBJ_MAX];
@@ -228,6 +259,14 @@ typedef struct dave_nt_objstore {
      * Se indexa por dave_obj_type_t, que llega hasta DAVE_OBJ_DEBUG. */
     uint32_t      n_type[32];
     uint32_t      hw_type[32];
+
+    /* El fondo comun de avisos · ver dave_ioc_entry_t. */
+    dave_ioc_entry_t ioc[DAVE_IOC_MAX];
+    uint64_t         ioc_seq;
+    /* Cuantos avisos se perdieron por falta de sitio · un puerto que descarta
+     * en silencio hace que el programa espere para siempre un trabajo que ya
+     * paso.  Se cuenta. */
+    uint32_t         n_ioc_dropped;
     uint32_t      n_exhausted;
     /* Cuantas veces un wait quedo SIN satisfacer con timeout 0 · es el numero
      * que distingue un programa que sondea de uno que espera, y sondear en
@@ -239,6 +278,19 @@ typedef struct dave_nt_objstore {
 } dave_nt_objstore_t;
 
 void dave_objs_init(dave_nt_objstore_t *s);
+
+/* ── el puerto de completado ──────────────────────────────────────────────*/
+/* Empuja un aviso.  Devuelve 1 si entro, 0 si el fondo esta lleno (y lo
+ * cuenta).  El orden de salida es el de llegada. */
+int dave_ioc_push(dave_nt_objstore_t *s, uint64_t port, uint64_t key,
+                  uint64_t value, uint32_t status, uint64_t info);
+/* Saca el MAS VIEJO de `port`, o 0 si no hay ninguno. */
+int dave_ioc_pop(dave_nt_objstore_t *s, uint64_t port, dave_ioc_entry_t *out);
+/* Cuantos hay esperando en `port`. */
+uint32_t dave_ioc_depth(const dave_nt_objstore_t *s, uint64_t port);
+/* Tira los de un puerto que se destruye · dejarlos haria que el proximo
+ * puerto que reuse el obj_id heredara avisos que no son suyos. */
+void dave_ioc_drop_port(dave_nt_objstore_t *s, uint64_t port);
 
 /* Los objetos que creo el PROGRAMA · `n_live` menos el namespace sembrado.
  * Es lo que quiere decir una prueba que escribe «y solo hay un objeto vivo». */

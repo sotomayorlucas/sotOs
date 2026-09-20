@@ -347,8 +347,19 @@ ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-100}"
 ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-21}"
 ntcheck reg     "${DAVE_NTDLL_MAX_REG:-25}"
 ntfloor reg     "${DAVE_NTDLL_MIN_REG:-190}"
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-243}"
-ntfloor file    "${DAVE_NTDLL_MIN_FILE:-1410}"
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-162}"
+# file.c pasa al piso de LINEA y deja el de syscalls.
+#
+# Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
+# puerto de completado: al implementarlo, las llamadas que antes fallaban y se
+# reintentaban dejaron de hacerlo y las syscalls cayeron de 1415 a 1010.  El
+# gate dijo «se murio temprano» sobre una corrida que llegaba MAS LEJOS
+# (linea 6032) y fallaba 81 aserciones menos.
+#
+# Un proxy que BAJA cuando algo se arregla no sirve de piso.  La linea maxima
+# si sube con lo ejecutado, y file.c todavia no imprime su resumen —se muere
+# al final— asi que es lo mejor que hay hasta que lo imprima.
+ntreach file    "${DAVE_NTDLL_REACH_FILE:-6032}"
 # Los tres que LLEGAN AL FINAL llevan el piso bueno · el de aserciones
 # ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
 # syscalls hasta que tambien terminen: no tener resumen que leer es

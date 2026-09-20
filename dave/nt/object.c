@@ -262,9 +262,66 @@ void dave_objs_destroy(dave_nt_objstore_t *s, uint64_t obj_id)
      * fantasma.  El TIPO se lee ANTES del memset, que si no la cuenta por
      * tipo se decrementa sobre el indice 0. */
     dave_obj_type_t t = o->type;
+    /* Los avisos que quedaran en su cola se van CON el · el proximo objeto
+     * que reuse el obj_id heredaria trabajo que no es suyo. */
+    if (t == DAVE_OBJ_COMPLETION) dave_ioc_drop_port(s, obj_id);
     memset(o, 0, sizeof(*o));
     if (s->n_live) s->n_live--;
     if ((unsigned)t < 32 && s->n_type[t]) s->n_type[t]--;
+}
+
+/* ── el puerto de completado · ver object.h ───────────────────────────────*/
+int dave_ioc_push(dave_nt_objstore_t *s, uint64_t port, uint64_t key,
+                  uint64_t value, uint32_t status, uint64_t info)
+{
+    if (!s || !port) return 0;
+    for (int i = 0; i < DAVE_IOC_MAX; ++i) {
+        if (s->ioc[i].in_use) continue;
+        s->ioc[i].in_use = 1;
+        s->ioc[i].port   = port;
+        s->ioc[i].seq    = ++s->ioc_seq;
+        s->ioc[i].key    = key;
+        s->ioc[i].value  = value;
+        s->ioc[i].status = status;
+        s->ioc[i].info   = info;
+        return 1;
+    }
+    /* SE CUENTA · un puerto que descarta en silencio deja al programa
+     * esperando para siempre un trabajo que ya paso, y eso rio abajo se
+     * diagnostica como «se cuelga a veces». */
+    s->n_ioc_dropped++;
+    return 0;
+}
+
+int dave_ioc_pop(dave_nt_objstore_t *s, uint64_t port, dave_ioc_entry_t *out)
+{
+    if (!s || !port) return 0;
+    int best = -1;
+    for (int i = 0; i < DAVE_IOC_MAX; ++i) {
+        if (!s->ioc[i].in_use || s->ioc[i].port != port) continue;
+        if (best < 0 || s->ioc[i].seq < s->ioc[best].seq) best = i;
+    }
+    if (best < 0) return 0;
+    if (out) *out = s->ioc[best];
+    memset(&s->ioc[best], 0, sizeof(s->ioc[best]));
+    return 1;
+}
+
+uint32_t dave_ioc_depth(const dave_nt_objstore_t *s, uint64_t port)
+{
+    uint32_t n = 0;
+    if (!s || !port) return 0;
+    for (int i = 0; i < DAVE_IOC_MAX; ++i)
+        if (s->ioc[i].in_use && s->ioc[i].port == port) n++;
+    return n;
+}
+
+void dave_ioc_drop_port(dave_nt_objstore_t *s, uint64_t port)
+{
+    if (!s || !port) return;
+    for (int i = 0; i < DAVE_IOC_MAX; ++i)
+        if (s->ioc[i].in_use && s->ioc[i].port == port)
+            memset(&s->ioc[i], 0, sizeof(s->ioc[i]));
 }
 
 int dave_obj_signaled_for(const dave_nt_obj_t *o, uint64_t tid)

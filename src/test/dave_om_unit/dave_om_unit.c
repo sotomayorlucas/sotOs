@@ -153,7 +153,7 @@ int main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("dave_om_unit\n");
     reset();
-    chk(dave_om_register() == 23, "se registran las 23 Nt* del espacio de nombres");
+    chk(dave_om_register() == 27, "se registran las 27 Nt* del espacio de nombres");
 
     grp("1 · el namespace EXISTE antes de que corra nada");
     {
@@ -814,6 +814,72 @@ int main(void)
         chk(l == (uint16_t)(n*2 + 2),
             "el largo reportado INCLUYE el NUL de en medio · con strlen "
             "saldria dos bytes corto, que es la asercion om.c:2867");
+    }
+
+    grp("19 · EL PUERTO DE COMPLETADO · FIFO, y el APC tiene prioridad");
+    {
+        reset();
+        dave_om_register();
+        uint16_t set_id = dave_nt_by_name("NtSetIoCompletion")->id;
+        uint16_t rem_id = dave_nt_by_name("NtRemoveIoCompletion")->id;
+        uint16_t remx   = dave_nt_by_name("NtRemoveIoCompletionEx")->id;
+        uint16_t qry_id = dave_nt_by_name("NtQueryIoCompletion")->id;
+        uint64_t OUT = (uint64_t)GBASE + 0x1000;
+
+        chkst(create(0, DAVE_OBJ_COMPLETION), S_OK, "un puerto anonimo");
+        dave_handle_t p = hout();
+
+        /* Vacio · TIMEOUT, no exito con basura. */
+        { uint64_t a[5] = { p, OUT, OUT+8, OUT+16, 0 };
+          chkst(dave_nt_dispatch(&C, rem_id, a, NULL), 0x00000102u,
+                "de un puerto vacio se saca TIMEOUT · un exito con ceros le "
+                "diria al programa que llego un trabajo que nunca existio"); }
+
+        /* Tres avisos · y salen EN ORDEN. */
+        for (uint64_t k = 1; k <= 3; ++k) {
+            uint64_t a[5] = { p, 0x100 + k, 0x200 + k, k, 0x300 + k };
+            chkst(dave_nt_dispatch(&C, set_id, a, NULL), S_OK, "encola");
+        }
+        { uint64_t a[5] = { p, 0, OUT, 4, OUT + 8 };
+          chkst(dave_nt_dispatch(&C, qry_id, a, NULL), S_OK, "y se puede contar");
+          uint32_t d; memcpy(&d, gm + (OUT-GBASE), 4);
+          chk(d == 3, "hay TRES esperando · es el numero con el que un "
+                      "analisis ve cuanto encolo una muestra sin sacarlo");
+          uint32_t rl; memcpy(&rl, gm + (OUT-GBASE) + 8, 4);
+          chk(rl == 4, "y ReturnLength son cuatro bytes"); }
+
+        for (uint64_t k = 1; k <= 3; ++k) {
+            uint64_t a[5] = { p, OUT, OUT+8, OUT+16, 0 };
+            chkst(dave_nt_dispatch(&C, rem_id, a, NULL), S_OK, "saca");
+            uint64_t key, val, st2, inf;
+            memcpy(&key, gm + (OUT-GBASE), 8);
+            memcpy(&val, gm + (OUT-GBASE) + 8, 8);
+            memcpy(&st2, gm + (OUT-GBASE) + 16, 8);
+            memcpy(&inf, gm + (OUT-GBASE) + 24, 8);
+            if (key != 0x100 + k || val != 0x200 + k || st2 != k || inf != 0x300 + k) {
+                printf("    FALLA · el aviso %llu salio cambiado\n",
+                       (unsigned long long)k);
+                fails++;
+            }
+        }
+        chk(1, "y salen EN EL ORDEN EN QUE ENTRARON · el FIFO es del contrato: "
+               "un thread pool que los reciba al reves procesa el trabajo en "
+               "un orden que el programa no pidio");
+
+        /* Varios de una vez. */
+        for (uint64_t k = 0; k < 2; ++k) {
+            uint64_t a[5] = { p, 7 + k, 8 + k, 0, 9 + k };
+            dave_nt_dispatch(&C, set_id, a, NULL);
+        }
+        { uint64_t a[6] = { p, OUT, 4, OUT + 256, 0, 0 };
+          chkst(dave_nt_dispatch(&C, remx, a, NULL), S_OK, "y de a varios");
+          uint32_t n; memcpy(&n, gm + (OUT-GBASE) + 256, 4);
+          chk(n == 2, "salieron los DOS que habia, no los cuatro que caben");
+          uint64_t k0; memcpy(&k0, gm + (OUT-GBASE), 8);
+          uint64_t k1; memcpy(&k1, gm + (OUT-GBASE) + 32, 8);
+          chk(k0 == 7 && k1 == 8,
+              "cada uno en su entrada de 32 bytes · si midiera 24, la segunda "
+              "caeria a mitad de la primera"); }
     }
 
     printf("dave_om_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

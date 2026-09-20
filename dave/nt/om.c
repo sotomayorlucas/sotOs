@@ -59,6 +59,7 @@
  */
 #include "object.h"
 #include "io.h"
+#include "except.h"   /* la prioridad del APC sobre el aviso · ver abajo */
 #include "../nt_table.h"
 #include <string.h>
 
@@ -1112,6 +1113,222 @@ static uint32_t nt_set_info_debug(void *ctx, const uint64_t *args, uint64_t *out
     return DAVE_STATUS_SUCCESS;
 }
 
+/* ── EL PUERTO DE COMPLETADO ──────────────────────────────────────────────
+ *
+ * Es como funciona TODO el trabajo asincrono moderno de Windows —los thread
+ * pools, los sockets, las tuberias— y por eso es como funciona el malware
+ * moderno: encolar trabajo sin crear un hilo por tarea.  Un sandbox que no lo
+ * modela ve un proceso que «no hace nada» mientras hace todo.
+ *
+ * LA PRIORIDAD DEL APC, Y POR QUE NO ES UN DETALLE
+ *
+ * Una espera alertable sobre un puerto tiene DOS cosas que la pueden
+ * despertar: un aviso en la cola y un APC pendiente.  NT las ordena asi:
+ *
+ *   · si el hilo NO esta asociado al puerto todavia, el APC gana;
+ *   · una vez asociado, el AVISO gana y el APC queda para la proxima.
+ *
+ * Y el hilo se asocia con el primer `remove` que sale bien — no con el que
+ * devuelve STATUS_USER_APC.  El oraculo lo mide con cuatro llamadas seguidas
+ * (file.c:984-1013) y el orden importa: es la diferencia entre un APC de
+ * inyeccion que corre y uno que se queda en la cola detras del trabajo.
+ *
+ * daVE lo modela con una bandera en el OBJETO DEL HILO · es estado del hilo,
+ * no del puerto, y ponerlo en el puerto haria que dos hilos compartieran una
+ * asociacion que en NT es de cada uno. */
+static dave_nt_obj_t *om_ioc_from_handle(dave_io_ctx_t *c, uint64_t h,
+                                         dave_access_t want, uint32_t *err)
+{
+    *err = DAVE_STATUS_SUCCESS;
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)h);
+    if (!e) { *err = DAVE_STATUS_INVALID_HANDLE; return 0; }
+    if (e->type != DAVE_OBJ_COMPLETION) { *err = DAVE_STATUS_OBJECT_TYPE_MISMATCH; return 0; }
+    if (want) {
+        uint32_t st = dave_ht_check_access(c->ht, (dave_handle_t)h, want);
+        if (st != DAVE_STATUS_SUCCESS) { *err = st; return 0; }
+    }
+    dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
+    if (!o) { *err = DAVE_STATUS_INVALID_HANDLE; return 0; }
+    return o;
+}
+
+/* El objeto del hilo que esta llamando, o NULL · lleva la asociacion. */
+static dave_nt_obj_t *om_self_thread(dave_io_ctx_t *c)
+{
+    if (!c->objs) return 0;
+    for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
+        dave_nt_obj_t *o = &c->objs->o[i];
+        if (o->in_use && o->type == DAVE_OBJ_THREAD && !o->thr_exited
+            && o->thr_tid == (uint64_t)c->tid) return o;
+    }
+    return 0;
+}
+
+/* NtSetIoCompletion(Port, KeyContext, ApcContext, IoStatus, Information) */
+static uint32_t nt_set_completion(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t err;
+    dave_nt_obj_t *o = om_ioc_from_handle(c, args[0], DAVE_IO_COMPLETION_MODIFY_STATE, &err);
+    if (!o) return err;
+    if (!dave_ioc_push(c->objs, o->obj_id, args[1], args[2],
+                       DAVE_ARG_U32(args[3]), args[4]))
+        return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* Saca UNO · comun a las dos formas de quitar. */
+static uint32_t om_ioc_remove_one(dave_io_ctx_t *c, dave_nt_obj_t *o,
+                                  int alertable, uint64_t timeout_ptr,
+                                  dave_ioc_entry_t *e, int *got_apc)
+{
+    *got_apc = 0;
+    dave_nt_obj_t *th = om_self_thread(c);
+    int assoc = th && th->thr_ioc_assoc == o->obj_id;
+
+    /* EL APC GANA MIENTRAS EL HILO NO ESTE ASOCIADO · ver la cabecera. */
+    if (alertable && !assoc && c->exc) {
+        dave_apc_t a;
+        if (dave_apc_take((dave_exc_t *)c->exc, c->tid, &a)) {
+            c->pending_apc = a; c->apc_pending = 1;
+            *got_apc = 1;
+            return DAVE_STATUS_USER_APC;
+        }
+    }
+    if (dave_ioc_pop(c->objs, o->obj_id, e)) {
+        /* Sacar un aviso ASOCIA al hilo con el puerto · es lo que hace que la
+         * proxima vez el aviso gane sobre el APC. */
+        if (th) th->thr_ioc_assoc = o->obj_id;
+        return DAVE_STATUS_SUCCESS;
+    }
+    /* Vacio · con un APC pendiente y el hilo ya asociado, el APC despierta
+     * la espera igual: no hay trabajo que devolver. */
+    if (alertable && c->exc) {
+        dave_apc_t a;
+        if (dave_apc_take((dave_exc_t *)c->exc, c->tid, &a)) {
+            c->pending_apc = a; c->apc_pending = 1;
+            *got_apc = 1;
+            return DAVE_STATUS_USER_APC;
+        }
+    }
+    /* daVE no BLOQUEA aqui · el bucle de faults es quien sabe dormir un hilo.
+     * Con timeout cero la respuesta es la misma que daria NT, y con timeout
+     * distinto de cero se DICE que no se espera (y se cuenta) en vez de
+     * mentir con un exito. */
+    if (timeout_ptr) {
+        int64_t t = 0;
+        if (c->mem.read(c->mem.user, timeout_ptr, &t, 8) == 0 && t != 0)
+            c->n_alertable_ignored++;
+    }
+    return DAVE_STATUS_TIMEOUT;
+}
+
+/* NtRemoveIoCompletion(Port, *Key, *Value, *IoStatusBlock, *Timeout) */
+static uint32_t nt_remove_completion(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t err;
+    dave_nt_obj_t *o = om_ioc_from_handle(c, args[0], DAVE_IO_COMPLETION_QUERY_STATE, &err);
+    if (!o) return err;
+
+    dave_ioc_entry_t e; int apc = 0;
+    /* Esta forma NO es alertable · la alertabilidad vive en la Ex. */
+    uint32_t st = om_ioc_remove_one(c, o, 0, args[4], &e, &apc);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    if (args[1] && c->mem.write(c->mem.user, args[1], &e.key, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (args[2] && c->mem.write(c->mem.user, args[2], &e.value, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (args[3]) {
+        uint64_t io[2] = { e.status, e.info };
+        if (c->mem.write(c->mem.user, args[3], io, sizeof(io)) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtRemoveIoCompletionEx(Port, Info[], Count, *Removed, *Timeout, Alertable)
+ *
+ * FILE_IO_COMPLETION_INFORMATION · CompletionKey(8) CompletionValue(8)
+ * IoStatusBlock(16) = 32 bytes en x64 (winternl.h:3688). */
+#define DAVE_FIOCI 32u
+static uint32_t nt_remove_completion_ex(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint32_t err;
+    dave_nt_obj_t *o = om_ioc_from_handle(c, args[0], DAVE_IO_COMPLETION_QUERY_STATE, &err);
+    if (!o) return err;
+    uint32_t cap = DAVE_ARG_U32(args[2]);
+    if (!cap) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!args[1]) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint32_t n = 0;
+    for (; n < cap; ++n) {
+        dave_ioc_entry_t e; int apc = 0;
+        uint32_t st = om_ioc_remove_one(c, o, n == 0 ? (int)(args[5] & 1) : 0,
+                                        n == 0 ? args[4] : 0, &e, &apc);
+        if (st != DAVE_STATUS_SUCCESS) {
+            if (n) break;          /* ya sacamos algo · eso es un exito */
+            /* NUMERO DE ENTRADAS SIN TOCAR cuando no sale nada · el llamante
+             * lo usa como indice, y escribir cero seria decirle que mire un
+             * arreglo que no se lleno. */
+            return st;
+        }
+        uint64_t rec[4] = { e.key, e.value, e.status, e.info };
+        if (c->mem.write(c->mem.user, args[1] + (uint64_t)n * DAVE_FIOCI,
+                         rec, sizeof(rec)) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    if (args[3]) {
+        uint32_t r = n;
+        if (c->mem.write(c->mem.user, args[3], &r, 4) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtQueryIoCompletion(Port, Class, Buffer, Length, *ReturnLength)
+ *
+ * Una sola clase: IoCompletionBasicInformation = 0, que es un ULONG con
+ * CUANTOS avisos esperan.  Es el numero con el que un programa decide si le
+ * queda trabajo — y con el que un analisis ve cuanto encolo una muestra sin
+ * llegar a sacarlo. */
+static uint32_t nt_query_completion(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (DAVE_ARG_U32(args[1]) != 0) {
+        c->n_info_unmodeled++;
+        return DAVE_STATUS_INVALID_INFO_CLASS;
+    }
+    uint32_t err;
+    dave_nt_obj_t *o = om_ioc_from_handle(c, args[0], DAVE_IO_COMPLETION_QUERY_STATE, &err);
+    if (!o) return err;
+    if (DAVE_ARG_U32(args[3]) < 4) {
+        if (args[4]) { uint32_t four = 4;
+                       c->mem.write(c->mem.user, args[4], &four, 4); }
+        return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    }
+    uint32_t depth = dave_ioc_depth(c->objs, o->obj_id);
+    if (!args[2]) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.write(c->mem.user, args[2], &depth, 4) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (args[4]) {
+        uint32_t four = 4;
+        if (c->mem.write(c->mem.user, args[4], &four, 4) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
 int dave_om_register(void)
 {
     int n = 0;
@@ -1121,6 +1338,10 @@ int dave_om_register(void)
         { "NtQueryDirectoryObject",     nt_query_directory  },
         { "NtMakePermanentObject",      nt_make_permanent   },
         { "NtAllocateReserveObject",    nt_alloc_reserve    },
+        { "NtSetIoCompletion",          nt_set_completion   },
+        { "NtRemoveIoCompletion",       nt_remove_completion },
+        { "NtRemoveIoCompletionEx",     nt_remove_completion_ex },
+        { "NtQueryIoCompletion",        nt_query_completion },
         { "NtSystemDebugControl",       nt_system_debug_control },
         { "NtSetInformationDebugObject", nt_set_info_debug  },
         { "NtCreateNamedPipeFile",      nt_create_pipe      },
