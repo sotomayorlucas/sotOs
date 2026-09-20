@@ -77,6 +77,10 @@ typedef enum {
     DAVE_FRAME_E_STACK   = -2,  /* la pila no se pudo leer entera */
     DAVE_FRAME_E_RSP     = -3,  /* rsp nulo o desalineado */
     DAVE_FRAME_E_ARG     = -4,
+    /* La firma de esa Nt* no se conoce · ver `known` en nt_thunks.h.  Es un
+     * error PROPIO y no un `E_ARG` cualquiera porque significa otra cosa: el
+     * marco estaba perfecto, lo que falta es saber como ensancharlo. */
+    DAVE_FRAME_E_NOSIG   = -5,
 } dave_frame_err_t;
 
 /* El desplazamiento del argumento `i` (0-based, i >= 4) desde rsp. */
@@ -115,12 +119,19 @@ uint32_t dave_nt_dispatch_frame(void *ctx, uint32_t build,
  *     0xFFFFFFFFFFFFFFFF.  Con ceros queda 0x00000000FFFFFFFF, que no es «yo
  *     mismo»: es un handle que no existe.
  *
- * Y NO se puede decidir mirando el valor sin saber QUE es el argumento — por
- * eso WoW64 de verdad lleva una tabla de thunks por parametro.  daVE hace lo
- * que puede decir con honestidad: ensancha con ceros, y reconoce los DOS
- * pseudo-handles por su valor exacto.  Un handle normal cabe en 32 bits sin
- * ambiguedad, asi que la regla estrecha cubre el caso real y lo que no cubre
- * queda dicho aqui.
+ * Y NO se puede decidir mirando el valor sin saber QUE es el argumento.
+ * `0xFFFFFFFF` es a la vez el pseudo-handle «yo mismo», un ACCESS_MASK
+ * perfectamente legal y una direccion de la ultima pagina del espacio de 32
+ * bits.  Por eso WoW64 de verdad lleva una TABLA DE THUNKS POR PARAMETRO, y
+ * daVE ahora tambien: `dave/nt_thunks.c`, generada de los prototipos de
+ * `external/wine-tests/include/winternl.h` — la misma cabecera contra la que
+ * compilan las suites que daVE usa de oraculo.
+ *
+ * La regla anterior reconocia los dos pseudo-handles POR SU VALOR.  Acertaba
+ * el caso comun y fallaba el resto en silencio: a un PUNTERO de 0xFFFFFFFF le
+ * ponia el signo y quedaba 0xFFFFFFFFFFFFFFFF, con lo cual la telemetria
+ * informaba una direccion que el programa nunca nombro.  Para un sistema cuyo
+ * producto es la procedencia, eso es peor que no contestar.
  *
  * DE DONDE SALE EL PUNTERO A LOS ARGUMENTOS
  *
@@ -139,7 +150,9 @@ uint32_t dave_nt_dispatch_frame(void *ctx, uint32_t build,
  * a mano que no usa `call`.  Para cualquier PE32 de verdad, el primer
  * argumento seria la direccion de retorno — un puntero valido, plausible, y
  * completamente equivocado. */
-int dave_nt_args_from_stack32(uint32_t argptr, uint8_t argc,
+/* `hmask` viene de `dave_nt_thunk_hmask()`: bit i = el parametro i es un
+ * HANDLE y se ensancha CON SIGNO.  Todo lo demas, con ceros. */
+int dave_nt_args_from_stack32(uint32_t argptr, uint8_t argc, uint16_t hmask,
                               const dave_nt_mem_t *mem,
                               uint64_t out[DAVE_NT_MAX_ARGS]);
 

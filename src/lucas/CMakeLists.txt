@@ -233,6 +233,7 @@ set(DAVE_SOURCES
     ${CMAKE_SOURCE_DIR}/dave/vm/mapper_sel4.c
     ${CMAKE_SOURCE_DIR}/dave/handle/handle_table.c
     ${CMAKE_SOURCE_DIR}/dave/nt_table.c
+    ${CMAKE_SOURCE_DIR}/dave/nt_thunks.c
     ${CMAKE_SOURCE_DIR}/dave/nt_syscalls.c
     ${CMAKE_SOURCE_DIR}/dave/nt_syscalls_26100.c
     ${CMAKE_SOURCE_DIR}/dave/nt/io.c

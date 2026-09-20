@@ -2133,3 +2133,83 @@ tiene **dos PEB** y las dos direcciones son reales a la vez.
 Ponerlas en otro sitio habría sido la séptima repetición del mismo defecto de
 orden (el pid, el número de sesión, `is_pe32`, …). **Lo que describe a la
 imagen va junto, y va temprano.**
+
+---
+
+## Vigesimosexta tanda · **HITO 7** · la tabla de thunks por parámetro
+
+El Hito 7 llevaba desde el principio esta línea en su tabla de estado:
+
+> la tabla de thunks **por parámetro** — pendiente (hoy: ceros, salvo los dos
+> pseudo-handles)
+
+La regla vieja miraba el **valor**: si un argumento de 32 bits valía
+`0xFFFFFFFF` o `0xFFFFFFFE`, se extendía con signo; si no, con ceros.
+
+### Por qué eso no se puede decidir por el valor
+
+`0xFFFFFFFF` es **tres cosas a la vez**:
+
+| como… | qué es | cómo se ensancha |
+|---|---|---|
+| `HANDLE` | `NtCurrentProcess()` — «yo mismo» | con **signo** |
+| `ACCESS_MASK` | todos los bits de acceso puestos | con **ceros** |
+| `PVOID` | la última página del espacio de 32 bits | con **ceros** |
+
+La regla acertaba el primero y fallaba los otros dos en silencio. El daño no es
+el que parece: a un **puntero** le ponía el signo y quedaba
+`0xFFFFFFFFFFFFFFFF`, con lo cual la telemetría informaba **una dirección que
+el programa nunca nombró**. Para un sistema cuyo producto es la procedencia,
+eso es peor que no contestar.
+
+Hay que saber **qué es** el argumento, y eso lo dice el prototipo.
+
+### Los prototipos no se escriben de memoria
+
+`tools/dave-gen-thunks.py` los saca de
+`external/wine-tests/include/winternl.h` — **la misma cabecera** contra la que
+compilan las suites de conformidad que daVE usa de oráculo. Emite
+`dave/nt_thunks.c`: una máscara de 16 bits por entrada, bit *i* = «el parámetro
+*i* es un `HANDLE`».
+
+Y `PHANDLE` **no** cuenta: es un puntero *a* un handle, y se ensancha con ceros
+como cualquier dirección. Confundirlos sería exactamente cómo se llega a leer
+`0xFFFFFFFFFFFFFFFF`.
+
+```
+NtWriteFile(HANDLE,HANDLE,PIO_APC_ROUTINE,PVOID,…)        → 0x0003
+NtCreateEvent(PHANDLE,ACCESS_MASK,OA*,EVENT_TYPE,BOOLEAN) → 0x0000
+NtDuplicateObject(HANDLE,HANDLE,HANDLE,PHANDLE,…)         → 0x0007
+NtTerminateProcess(HANDLE,LONG)                           → 0x0001
+```
+
+### Una verificación que salió gratis
+
+El generador compara el `argc` que daVE declara con el número de parámetros del
+prototipo real. **Los 144 coinciden**, y no hay ni un parámetro de 64 bits por
+valor (que ocuparía dos slots de 32). La tabla de daVE se escribió aparte de
+`winternl.h`, así que eso es una comprobación independiente de un dato que
+nadie había contrastado.
+
+### Lo que no se sabe, se dice
+
+Las once `NtUser*` de WIN32K no están en `winternl.h`: viven en otra tabla de
+NT. Sus parámetros **sí** incluyen handles —un `HWND` lo es—, así que dejarles
+la máscara en cero no sería «ninguna regla»: sería **la regla equivocada**,
+aplicada en silencio.
+
+Llevan `known = 0`, y `dave_nt_dispatch_frame32` se **niega** a ensancharlas.
+Hoy no hay camino de 32 bits a WIN32K, así que no se pierde nada; el día que lo
+haya, dirá que falta la tabla en vez de pasarle un `HWND` truncado.
+
+### El acuerdo implícito, hecho explícito
+
+La fila *n* de `nt_thunks.c` tiene que corresponder al id *n+1* de
+`nt_table.c`. Es un acuerdo entre dos archivos generados en momentos distintos
+— **exactamente la clase de cosa que se rompe sin que nadie se entere**, y el
+defecto que este árbol lleva pagando siete veces.
+
+Por eso cada fila lleva el **nombre pegado** y `dave_nt_thunks_check()` los
+compara uno por uno. Lo llama `test-dave-frame` (grupo 10), que es donde tiene
+que fallar: en el build, no en una muestra de 32 bits que de golpe recibe el
+handle de otra función.

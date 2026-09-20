@@ -17,6 +17,7 @@
  * argumento aparece donde el ABI dice.
  */
 #include "../../../dave/nt/frame.h"
+#include "../../../dave/nt_thunks.h"
 #include "../../../dave/nt/io.h"
 #include <stdio.h>
 #include <string.h>
@@ -358,6 +359,88 @@ int main(void)
         chk(info64 == sizeof(m32) - 1,
             "…con `Information` en +8 y de OCHO bytes · el mismo escritor, "
             "dos layouts, porque el dato depende de quien pregunta");
+    }
+
+    grp("10 · LA TABLA DE THUNKS · quien es un HANDLE lo dice el PROTOTIPO");
+    {
+        /* `0xFFFFFFFF` es TRES cosas a la vez: el pseudo-handle «yo mismo»,
+         * un ACCESS_MASK perfectamente legal, y una direccion de la ultima
+         * pagina del espacio de 32 bits.  La regla anterior miraba el VALOR,
+         * asi que acertaba la primera y fallaba las otras dos en silencio. */
+
+        /* EL ORDEN, PRIMERO · la fila `n` de nt_thunks.c tiene que ser el id
+         * `n+1` de la tabla Nt*.  Es un acuerdo implicito entre dos archivos
+         * generados en momentos distintos, o sea exactamente la clase de cosa
+         * que se rompe sin que nadie se entere. */
+        chk(dave_nt_thunks_check() == 0,
+            "la tabla de thunks esta alineada con la tabla Nt* · si alguien "
+            "reordena una y no regenera la otra, esto falla EN EL BUILD y no "
+            "en una muestra de 32 bits que recibe el handle de otra funcion");
+
+        /* Las mascaras salen de winternl.h · se comprueban las cuatro que
+         * cubren las cuatro formas distintas de la firma. */
+        int kn = 0;
+        const dave_nt_entry_t *e;
+        e = dave_nt_by_name("NtWriteFile");
+        chk(e && dave_nt_thunk_hmask(e->id, &kn) == 0x0003u && kn,
+            "NtWriteFile(HANDLE,HANDLE,…) · los DOS primeros, y ninguno mas · "
+            "el quinto es PIO_STATUS_BLOCK, que es un PUNTERO a handle-nada");
+        e = dave_nt_by_name("NtCreateEvent");
+        chk(e && dave_nt_thunk_hmask(e->id, &kn) == 0x0000u && kn,
+            "NtCreateEvent(PHANDLE,ACCESS_MASK,…) · NINGUNO · el primero es un "
+            "puntero A un handle, que se ensancha con ceros como cualquier "
+            "direccion");
+        e = dave_nt_by_name("NtDuplicateObject");
+        chk(e && dave_nt_thunk_hmask(e->id, &kn) == 0x0007u && kn,
+            "NtDuplicateObject · los TRES primeros son HANDLE y el cuarto es "
+            "PHANDLE · la funcion que el goal usa para reducir derechos es "
+            "justo la que mezcla las dos formas");
+        e = dave_nt_by_name("NtTerminateProcess");
+        chk(e && dave_nt_thunk_hmask(e->id, &kn) == 0x0001u && kn,
+            "NtTerminateProcess(HANDLE,LONG) · solo el primero");
+
+        /* LO QUE NO SE SABE, SE DICE · WIN32K no vive en winternl.h. */
+        e = dave_nt_by_name("NtUserShowWindow");
+        chk(e && (dave_nt_thunk_hmask(e->id, &kn), kn == 0),
+            "las NtUser* de WIN32K no tienen firma conocida · sus parametros "
+            "SI incluyen handles (un HWND lo es), asi que una mascara de cero "
+            "no seria «ninguna regla»: seria la regla EQUIVOCADA");
+
+        /* Y AHORA EL ENSANCHADO, CON LOS TRES CASOS QUE LA REGLA VIEJA
+         * CONFUNDIA · el mismo 0xFFFFFFFF en tres posiciones distintas. */
+        memset(e2e_mem, 0, sizeof(e2e_mem));
+        uint32_t ap = (uint32_t)(E2E_BASE + 0xC00);
+        uint32_t raw[4] = { 0xFFFFFFFFu,   /* param 0 · HANDLE      → signo */
+                            0xFFFFFFFFu,   /* param 1 · HANDLE      → signo */
+                            0xFFFFFFFFu,   /* param 2 · APC routine → ceros */
+                            0xFFFFFFFFu }; /* param 3 · PVOID       → ceros */
+        for (int i = 0; i < 4; ++i)
+            memcpy(e2e_mem + (ap - E2E_BASE) + i * 4, &raw[i], 4);
+
+        uint64_t a[DAVE_NT_MAX_ARGS];
+        e = dave_nt_by_name("NtWriteFile");
+        int rc2 = dave_nt_args_from_stack32(ap, 4,
+                        dave_nt_thunk_hmask(e->id, &kn), &CTX.mem, a);
+        chk(rc2 == DAVE_FRAME_OK, "el marco se decodifica");
+        chk(a[0] == 0xFFFFFFFFFFFFFFFFull && a[1] == 0xFFFFFFFFFFFFFFFFull,
+            "los dos HANDLE salen con signo · «yo mismo» sigue siendo «yo "
+            "mismo» del otro lado");
+        chk(a[2] == 0x00000000FFFFFFFFull && a[3] == 0x00000000FFFFFFFFull,
+            "y los dos PUNTEROS salen con CEROS · con signo quedarian en "
+            "0xFFFFFFFFFFFFFFFF, y entonces la telemetria informaria una "
+            "direccion que el programa nunca nombro · para un sistema cuyo "
+            "producto es la procedencia, eso es peor que no contestar");
+
+        /* Y el pseudo-handle del HILO · el otro de los dos, que la regla
+         * vieja tambien reconocia por su valor. */
+        uint32_t t2[2] = { 0xFFFFFFFEu, 0xFFFFFFFEu };
+        memcpy(e2e_mem + (ap - E2E_BASE), &t2[0], 4);
+        memcpy(e2e_mem + (ap - E2E_BASE) + 4, &t2[1], 4);
+        rc2 = dave_nt_args_from_stack32(ap, 2,
+                    dave_nt_thunk_hmask(dave_nt_by_name("NtWriteFile")->id, &kn),
+                    &CTX.mem, a);
+        chk(rc2 == DAVE_FRAME_OK && a[0] == 0xFFFFFFFFFFFFFFFEull,
+            "NtCurrentThread() tambien · y por ser HANDLE, no por valer -2");
     }
 
     printf("dave_frame_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

@@ -2,6 +2,7 @@
  * daVE · frame de syscall cruda → argumentos · el porque esta en frame.h.
  */
 #include "frame.h"
+#include "../nt_thunks.h"
 #include <string.h>
 
 int dave_nt_args_from_frame(const dave_nt_frame_t *f, uint8_t argc,
@@ -90,10 +91,7 @@ uint32_t dave_nt_dispatch_frame(void *ctx, uint32_t build,
 }
 
 /* ── el thunk de WoW64 · el porque esta en frame.h ────────────────────────*/
-#define DAVE_W32_CURRENT_PROCESS 0xFFFFFFFFu
-#define DAVE_W32_CURRENT_THREAD  0xFFFFFFFEu
-
-int dave_nt_args_from_stack32(uint32_t argptr, uint8_t argc,
+int dave_nt_args_from_stack32(uint32_t argptr, uint8_t argc, uint16_t hmask,
                               const dave_nt_mem_t *mem,
                               uint64_t out[DAVE_NT_MAX_ARGS])
 {
@@ -115,10 +113,11 @@ int dave_nt_args_from_stack32(uint32_t argptr, uint8_t argc,
             memset(out, 0, sizeof(uint64_t) * DAVE_NT_MAX_ARGS);
             return DAVE_FRAME_E_STACK;
         }
-        /* Los DOS pseudo-handles con signo; todo lo demas con ceros.  Ver la
-         * cabecera: no se puede decidir por el valor sin saber que es el
-         * argumento, y esta es la regla estrecha que si se puede defender. */
-        if (v == DAVE_W32_CURRENT_PROCESS || v == DAVE_W32_CURRENT_THREAD)
+        /* LOS HANDLES CON SIGNO, TODO LO DEMAS CON CEROS · y quien es un
+         * handle lo dice la TABLA, no el valor.  Ver nt_thunks.h: extender el
+         * signo de un puntero de 0xFFFFFFFF produce 0xFFFFFFFFFFFFFFFF, una
+         * direccion que el programa nunca nombro. */
+        if (hmask & (uint16_t)(1u << i))
             out[i] = (uint64_t)(int64_t)(int32_t)v;
         else
             out[i] = (uint64_t)v;
@@ -135,8 +134,22 @@ uint32_t dave_nt_dispatch_frame32(void *ctx, uint32_t build, uint32_t eax,
         return dave_nt_reject_raw(build, eax, NULL);
 
     const dave_nt_entry_t *e = dave_nt_by_id(id);
+
+    /* LA FIRMA ANTES QUE EL MARCO · si no se sabe como ensanchar, no se
+     * ensancha.  Es el mismo criterio que «cero stubs silenciosos» toma en
+     * todas las demas capas: entre contestar mal y contestar que no se sabe,
+     * la segunda es la unica que deja el analisis en pie.  Hoy solo cae aqui
+     * WIN32K, que no tiene camino de 32 bits — pero el dia que lo tenga, esto
+     * dira que falta la tabla en vez de pasarle un HWND truncado. */
+    int known = 0;
+    uint16_t hmask = dave_nt_thunk_hmask(id, &known);
+    if (!known) {
+        dave_nt_count_bad_frame();
+        return DAVE_NT_STATUS_INVALID_SYSCALL;
+    }
+
     uint64_t args[DAVE_NT_MAX_ARGS];
-    int rc = dave_nt_args_from_stack32(argptr, e->argc, mem, args);
+    int rc = dave_nt_args_from_stack32(argptr, e->argc, hmask, mem, args);
     if (rc != DAVE_FRAME_OK) {
         dave_nt_count_bad_frame();
         return DAVE_STATUS_ACCESS_VIOLATION;
