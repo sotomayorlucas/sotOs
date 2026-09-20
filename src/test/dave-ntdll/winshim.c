@@ -2237,7 +2237,25 @@ IMP(CreateMailslotA, ds_CreateMailslotA);
 IMP(CloseDesktop, ds_not_impl);
 IMP(CloseWindowStation, ds_not_impl);
 IMP(CreateDesktopA, ds_not_impl);
-IMP(CreateMutexW, ds_not_impl);
+/* ── `CreateMutexW` · la forma ANCHA, que es la que usa el oraculo ───────
+ *
+ * Era un stub, y el que se lo comio no fue un test de mutex: `get_base_dir()`
+ * (om.c:255) crea un mutex con nombre para ASEGURARSE de que el directorio de
+ * la sesion existe, y despues abre ese directorio.  Sin el mutex no hay
+ * directorio, y sin directorio todo `test_name_limits` —ciento y pico de
+ * aserciones sobre catorce tipos de objeto— mide contra un handle en cero.
+ *
+ * El nombre se estrecha en vez de duplicar la traduccion: el arnes trabaja en
+ * ASCII y `ds_oa_named` ya sabe armar el OBJECT_ATTRIBUTES con el prefijo de
+ * sesion, que es la parte que importa. */
+static HANDLE WINAPI ds_CreateMutexW(void *sa, BOOL owner,
+                                     const unsigned short *nm)
+{
+    char a[320];
+    if (nm) ds_narrow(nm, a, sizeof(a));
+    return ds_CreateMutexA(sa, owner, nm ? a : 0);
+}
+IMP(CreateMutexW, ds_CreateMutexW);
 IMP(CreateSemaphoreA, ds_not_impl);
 IMP(CreateWaitableTimerA, ds_not_impl);
 IMP(CreateWindowStationA, ds_not_impl);

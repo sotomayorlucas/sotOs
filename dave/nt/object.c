@@ -52,7 +52,19 @@ static const struct { const char *name; const char *target; } dave_om_seed[] = {
     { "\\",                             NULL },
     { "\\BaseNamedObjects",             NULL },
     { "\\BaseNamedObjects\\Session",    NULL },
-    { "\\BaseNamedObjects\\Session\\#", NULL },
+    /* ── LOS DOS NOMBRES DE LA MISMA CARPETA ─────────────────────────────
+     *
+     * `\Sessions\N\BaseNamedObjects` y `\BaseNamedObjects\Session\N` son
+     * EL MISMO directorio visto por dos caminos, y el oraculo lo usa asi: el
+     * arnes crea un mutex por el primero y lo busca por el segundo
+     * (om.c:262-270).  daVE los tenia como dos directorios DISTINTOS —dos
+     * registros del mismo hecho— y el sintoma fue el que deja ese defecto:
+     * un objeto creado por un nombre que no aparece por el otro.
+     *
+     * El de `\Sessions` es el de verdad (es el que se ve en una maquina) y
+     * este es el ENLACE.  Abrirlo como directorio funciona porque un enlace
+     * en la HOJA se sigue — ver `dave_om_open`. */
+    { "\\BaseNamedObjects\\Session\\#", "\\Sessions\\#\\BaseNamedObjects" },
     { "\\Sessions",                     NULL },
     { "\\Sessions\\#",                  NULL },
     { "\\Sessions\\#\\BaseNamedObjects", NULL },

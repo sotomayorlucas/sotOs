@@ -1450,7 +1450,39 @@ ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2309}"
 #
 # Sobre un nombre LIBRE si funciona: ahi no hay nada que proteger todavia, y
 # el oraculo lo comprueba en la linea de al lado (om.c:3500 y :3507).
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-203}"
+# 203 → 175 · EL ENLACE DE LA HOJA SI SE SIGUE, Y UN NOMBRE VACIO NO PIDE
+# NINGUNA RAIZ.
+#
+# daVE no seguia NUNCA un enlace simbolico que estuviera en la ultima
+# componente.  La regla es de `NtOpenSymbolicLinkObject` —que existe
+# justamente para abrir el enlace MISMO— y de `OBJ_OPENLINK`, que es como se
+# pide lo mismo desde cualquier otra; para todo lo demas NT lo sigue.
+# Estirarla a todo era la misma clase de error que ya estaba anotada en
+# `dave_om_open_device`, donde hubo que hacerle una excepcion: una excepcion
+# que aparece dos veces es la señal de que la regla estaba al reves.
+#
+# El efecto era grande porque `\Sessions\N\BaseNamedObjects` y
+# `\BaseNamedObjects\Session\N` son LA MISMA carpeta vista por dos caminos, y
+# el oraculo lo usa asi: crea un mutex por el primero y lo busca por el
+# segundo (om.c:262-270).  daVE los tenia como dos directorios distintos —dos
+# registros del mismo hecho— y el sintoma fue el que deja ese defecto: un
+# objeto creado por un nombre que no aparece por el otro.  Ahora el de
+# `\BaseNamedObjects` es un enlace al de `\Sessions`, que es el que se ve en
+# una maquina de verdad, y `get_base_dir()` del oraculo funciona — con el
+# funciona `test_name_limits` entero, que son catorce tipos de objeto.
+#
+# Y UN NOMBRE VACIO NO PIDE NINGUNA RAIZ, al crear.  Quiere decir ANONIMO, y
+# una raiz sirve para resolver un nombre relativo: aqui no hay nombre que
+# resolver.  daVE validaba el handle primero y rechazaba por una raiz que no
+# iba a usar (om.c:646 lo mide pasando 0xdeadbeef en los catorce tipos).  Al
+# ABRIR es al reves —el objeto ES la raiz— y ahi la raiz tiene que ser un
+# DIRECTORIO, que es la MISMA regla que ya se aplicaba cuando hay nombre:
+# aplicarla en un sitio y no en el otro es como una regla se parte en dos.
+#
+# `CreateMutexW` del arnes era un stub, y el que se lo comia no era un test de
+# mutex: `get_base_dir()` crea un mutex con nombre para asegurarse de que el
+# directorio de la sesion existe.
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-175}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,

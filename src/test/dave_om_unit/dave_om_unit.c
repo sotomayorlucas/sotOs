@@ -1069,6 +1069,94 @@ int main(void)
                 0xC0000002u, "y leerlo tambien"); }
     }
 
+
+    grp("el ENLACE DE LA HOJA se sigue · y quien pide lo contrario lo pide");
+    {
+        reset();
+        dave_om_register();
+
+        /* `\BaseNamedObjects\Session\<id>` es un ENLACE al directorio de la
+         * sesion.  Abrirlo COMO DIRECTORIO tiene que funcionar: la regla «la
+         * hoja no se sigue» es de `NtOpenSymbolicLinkObject`, que existe
+         * justamente para abrir el enlace mismo.  Estirarla a todo hacia que
+         * dos nombres de la MISMA carpeta fueran dos carpetas — y el sintoma
+         * es el de siempre: un objeto creado por un nombre que no aparece
+         * por el otro. */
+        char sess[128]; size_t sl = 0;
+        for (const char *q = "\\BaseNamedObjects\\Session\\0"; *q; ++q)
+            sess[sl++] = *q;
+        sess[sl] = 0;
+        { uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL, mk_oa(sess, 0), 0 };
+          chkst(dave_om_open(&C, a, DAVE_OBJ_DIRECTORY, NULL), S_OK,
+                "abrir el enlace COMO DIRECTORIO sigue la hoja"); }
+
+        /* Un objeto creado bajo UN nombre aparece bajo EL OTRO. */
+        chkst(create(mk_oa("\\Sessions\\0\\BaseNamedObjects\\m", 0),
+                     DAVE_OBJ_MUTANT), S_OK, "se crea un mutant por un camino");
+        { uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL, mk_oa(sess, 0), 0 };
+          chkst(dave_om_open(&C, a, DAVE_OBJ_DIRECTORY, NULL), S_OK, "(se reabre el dir)"); }
+        dave_handle_t dh = hout();
+        { uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL, mk_oa("m", dh), 0 };
+          chkst(dave_om_open(&C, a, DAVE_OBJ_MUTANT, NULL), S_OK,
+                "y se encuentra por el OTRO · son la misma carpeta"); }
+
+        /* Y SI PIDEN EL ENLACE, SE DA EL ENLACE · las dos formas. */
+        { uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL, mk_oa(sess, 0), 0 };
+          chkst(dave_om_open(&C, a, DAVE_OBJ_SYMLINK, NULL), S_OK,
+                "`NtOpenSymbolicLinkObject` abre el ENLACE, no su destino"); }
+        { uint64_t oa = mk_oa(sess, 0);
+          uint32_t at = 0x100u /*OBJ_OPENLINK*/;
+          memcpy(gm + (oa - GBASE) + 24, &at, 4);
+          uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL, oa, 0 };
+          chkst(dave_om_open(&C, a, DAVE_OBJ_DIRECTORY, NULL), S_MISMATCH,
+                "y con `OBJ_OPENLINK` tampoco se sigue · el objeto de ahi es "
+                "un enlace y no un directorio"); }
+    }
+
+    grp("NOMBRE VACIO · al CREAR es anonimo, al ABRIR es la raiz");
+    {
+        reset();
+        dave_om_register();
+
+        /* AL CREAR, un nombre vacio quiere decir ANONIMO, y entonces la raiz
+         * NO SE MIRA SIQUIERA: una raiz sirve para resolver un nombre
+         * relativo, y aqui no hay nombre que resolver.  daVE validaba el
+         * handle primero y rechazaba por una raiz que no iba a usar. */
+        { uint64_t oa = mk_oa("", 0xDEADBEEF);
+          uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL, oa, 0 };
+          chkst(dave_om_create(&C, a, DAVE_OBJ_MUTANT, "NtCreateMutant", NULL),
+                S_OK,
+                "crear con nombre vacio y una raiz BASURA es exito · el "
+                "objeto es anonimo y la raiz no se usa"); }
+
+        /* AL ABRIR, en cambio, el objeto ES la raiz · y la raiz tiene que
+         * ser un DIRECTORIO, que es la misma regla que ya se aplica cuando
+         * hay nombre.  Aplicarla en un sitio y no en el otro es como una
+         * regla se parte en dos. */
+        chkst(create(mk_oa("\\BaseNamedObjects\\otro", 0), DAVE_OBJ_MUTANT),
+              S_OK, "hay un mutant con nombre");
+        dave_handle_t hm = hout();
+        { uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL, mk_oa("", hm), 0 };
+          chkst(dave_om_open(&C, a, DAVE_OBJ_MUTANT, NULL), S_MISMATCH,
+                "abrir con nombre vacio bajo un MUTANT es TYPE_MISMATCH · ahi "
+                "no puede ir un mutant, aunque el tipo que se pide coincida"); }
+        { uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL,
+                            mk_oa("\\BaseNamedObjects", 0), 0 };
+          chkst(dave_om_open(&C, a, DAVE_OBJ_DIRECTORY, NULL), S_OK,
+                "(se abre un directorio de verdad)"); }
+        /* El handle del directorio se guarda ANTES · un open que falla deja
+         * el handle de salida en CERO, asi que releerlo despues del fallo
+         * daria una raiz nula y otro codigo. */
+        dave_handle_t hd = hout();
+        { uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL, mk_oa("", hd), 0 };
+          chkst(dave_om_open(&C, a, DAVE_OBJ_MUTANT, NULL), S_MISMATCH,
+                "y bajo un DIRECTORIO tambien, si lo que se pide no es un "
+                "directorio · el objeto es la raiz, y la raiz es un dir"); }
+        { uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL, mk_oa("", hd), 0 };
+          chkst(dave_om_open(&C, a, DAVE_OBJ_DIRECTORY, NULL), S_OK,
+                "pidiendo DIRECTORY, si"); }
+    }
+
     printf("dave_om_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

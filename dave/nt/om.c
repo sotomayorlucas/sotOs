@@ -84,6 +84,9 @@
 
 /* OBJ_OPENIF · crear sobre uno que ya existe no es colision, es abrirlo. */
 #define DAVE_OBJ_OPENIF    0x00000080u
+/* `OBJ_OPENLINK` · «dame el ENLACE, no su destino».  Es la misma bandera que
+ * el registro ya honra (ver reg.c), y aqui decide si la hoja se sigue. */
+#define DAVE_OBJ_OPENLINK  0x00000100u
 #define DAVE_OBJ_PERMANENT 0x00000010u
 #define DAVE_STATUS_PRIVILEGE_NOT_HELD 0xC0000061u
 
@@ -256,12 +259,34 @@ static uint32_t om_resolve(dave_io_ctx_t *c, uint64_t oa, int for_open,
         if (len > 0xFFFCu) return DAVE_STATUS_OBJECT_NAME_INVALID;
     }
 
-    /* 8 · nombre vacio · el objeto ES la raiz. */
+    /* 8 · nombre vacio · el objeto ES la raiz… AL ABRIR.
+     *
+     * AL CREAR, en cambio, un nombre vacio quiere decir ANONIMO, y entonces
+     * la raiz NO SE MIRA SIQUIERA.  Tiene sentido: una raiz sirve para
+     * resolver un nombre relativo, y aqui no hay nombre que resolver.
+     *
+     * El oraculo lo comprueba de la forma mas directa posible: crea catorce
+     * tipos de objeto con nombre vacio y `RootDirectory` = 0xdeadbeef, y
+     * espera EXITO en los catorce (om.c:646 y siguientes).  daVE validaba el
+     * handle primero y contestaba INVALID_HANDLE — o sea que rechazaba por
+     * una raiz que no iba a usar. */
     if (!len) {
-        if (!root) return for_open ? DAVE_STATUS_OBJECT_PATH_SYNTAX_BAD
-                                   : DAVE_STATUS_SUCCESS;
+        if (!for_open) return DAVE_STATUS_SUCCESS;   /* anonimo · sin raiz */
+        if (!root) return DAVE_STATUS_OBJECT_PATH_SYNTAX_BAD;
         const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)root);
         if (!e) return DAVE_STATUS_INVALID_HANDLE;
+        /* Y LA RAIZ SIGUE TENIENDO QUE SER UN DIRECTORIO · es la MISMA regla
+         * que ya se aplica cuando hay nombre (mas abajo, al armar la ruta
+         * completa), y aplicarla en un sitio y no en el otro es como una
+         * regla se parte en dos.
+         *
+         * El efecto se ve: abrir un mutant con `RootDirectory` = el handle
+         * de OTRO mutant y nombre vacio daba exito —«el objeto es la raiz, y
+         * la raiz es un mutant, coincide»— cuando NT contesta
+         * OBJECT_TYPE_MISMATCH porque ahi no puede ir un mutant
+         * (om.c:651). */
+        if (e->type != DAVE_OBJ_DIRECTORY)
+            return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
         dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
         if (!o) return DAVE_STATUS_INVALID_HANDLE;
         r->root_self = o;
@@ -571,6 +596,32 @@ uint32_t dave_om_open(dave_io_ctx_t *c, const uint64_t *args,
             st = om_parent_ok(c, r.name, r.name_stored, r.name_len);
             if (st != DAVE_STATUS_SUCCESS) return st;
             return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+        }
+        /* ── EL ENLACE DE LA HOJA SI SE SIGUE, SALVO QUE PIDAN LO
+         *    CONTRARIO ────────────────────────────────────────────────────
+         *
+         * daVE no lo seguia NUNCA, y ese era el error: la regla «la hoja no
+         * se sigue» es de `NtOpenSymbolicLinkObject`, que existe justamente
+         * para abrir el enlace MISMO, y de `OBJ_OPENLINK`, que es la forma de
+         * pedir lo mismo desde cualquier otra.  Para todo lo demas NT lo
+         * sigue — es lo que hace que `\Sessions\N\BaseNamedObjects` y
+         * `\BaseNamedObjects\Session\N` sean la misma carpeta.
+         *
+         * Aplicarlo a todo era, otra vez, una regla estirada mas alla de
+         * donde valia: `dave_om_open_device` ya llevaba anotada la misma
+         * excepcion para los archivos, y una excepcion que aparece dos veces
+         * es la senal de que la regla estaba al reves. */
+        if (o->type == DAVE_OBJ_SYMLINK && type != DAVE_OBJ_SYMLINK &&
+            !(r.attributes & DAVE_OBJ_OPENLINK) && o->sym_set) {
+            size_t tl = 0;
+            while (o->sym_target[tl]) ++tl;
+            if (tl) {
+                dave_nt_obj_t *t = dave_objs_open_any(
+                    c->objs, o->sym_target, (uint32_t)tl, (uint32_t)tl,
+                    dave_objs_name_hash(o->sym_target, tl));
+                if (!t) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+                o = t;
+            }
         }
         if (o->type != type) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
         /* ── ABRIR PIDIENDO CERO DERECHOS ES ACCESS_DENIED ───────────────
