@@ -854,6 +854,23 @@ static const static_entry_t debian_entries[] = {
      * porque un `sh --version` lo muestra. */
     ENTRY("/bin/bash",           bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/bash",       bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    /* systemctl · ss · curl · openssl · python3 · lo que un recon escribe y
+     * una distro de verdad tiene.  Los binarios salen del binstore por
+     * `<os_id>-<nombre>` (importados de los repos oficiales, con procedencia);
+     * python del interprete que ya vive en la imagen. */
+    ENTRY("/usr/bin/systemctl",    bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ss",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/curl",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/openssl",      bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/python3",      bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/python",       bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ip",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/wget",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/systemctl",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/ss",               bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/curl",             bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/openssl",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/python3",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/home/deploy",        "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/deploy/.ssh",   "",                   LX_S_IFDIR | 0700, LX_DT_DIR),
     ENTRY("/home/dbadmin",       "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
@@ -1118,6 +1135,23 @@ static const static_entry_t fedora_entries[] = {
     ENTRY("/etc/dnf/dnf.conf",   fedora_dnf_conf,      LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/yum.repos.d",    "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/yum.repos.d/fedora.repo", fedora_repo, LX_S_IFREG | 0644, LX_DT_REG),
+    /* systemctl · ss · curl · openssl · python3 · lo que un recon escribe y
+     * una distro de verdad tiene.  Los binarios salen del binstore por
+     * `<os_id>-<nombre>` (importados de los repos oficiales, con procedencia);
+     * python del interprete que ya vive en la imagen. */
+    ENTRY("/usr/bin/systemctl",    bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ss",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/curl",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/openssl",      bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/python3",      bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/python",       bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ip",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/wget",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/systemctl",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/ss",               bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/curl",             bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/openssl",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/python3",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     /* rpm y dnf · el stub hace que la busqueda del PATH acierte y la
      * intercepcion de execve sirve la fachada (ver execve_rpm_facade).  `dnf`
      * es un enlace a `dnf5` en Fedora 41+, asi que los dos nombres existen. */

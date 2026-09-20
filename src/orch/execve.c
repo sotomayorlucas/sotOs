@@ -327,6 +327,20 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
                  * cualquier otro.  Sin esto, `rpm` no encontraba `fedora-rpm`
                  * y caia a la fachada aunque el binario estuviera empaquetado. */
                 "rpm","rpm2cpio","dnf","dnf5","zypper","dpkg","apt","apt-get",
+                /* systemctl · ss · curl · openssl · EL DE SU DISTRO, NO EL QUE
+                 * ESTE PRIMERO.
+                 *
+                 * El binstore trae un `curl` y un `openssl` sueltos de otra
+                 * epoca (compilados en Alpine), y la busqueda generica por
+                 * basename los encontraba antes que `fedora-curl`.  Resultado,
+                 * en una caja que dice ser Fedora 42:
+                 *
+                 *   curl 8.14.1 (x86_64-alpine-linux-musl) …
+                 *
+                 * El binario contando de que distro es, en una linea.  Al
+                 * ponerlos aqui la resolucion `<os_id>-<nombre>` corre PRIMERO
+                 * y el de la persona gana. */
+                "systemctl","ss","curl","openssl","wget",
                 /* BASH · el shell en el que la sesion YA ESTA.
                  *
                  * `bash --version` contestaba `bash: command not found` en la
@@ -342,6 +356,19 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
             int is_cu = 0;
             for (int i = 0; cu[i]; ++i) if (strcmp(base, cu[i]) == 0) { is_cu = 1; break; }
             int is_glibc = (strcmp(pc.libc, "glibc") == 0);
+
+            /* PYTHON NO PASA POR AQUI · lo intercepta antes el camino
+             * `'python' → request orch CPython spawn + exit`, que arranca en
+             * una sotbox aparte el interprete de 24 MiB que ya vive en la
+             * imagen.  Funciona —el log dice `[python] spawn rc=0`— pero su
+             * salida va a ESA caja y no vuelve a la terminal del atacante:
+             * `python3 --version` contesta una linea vacia.
+             *
+             * Se probo un alias aqui y quedo MUERTO, porque el otro camino
+             * gana.  Un camino que nunca corre es un stub silencioso, asi que
+             * no queda ninguno: queda escrito donde esta el problema de verdad,
+             * que es el retorno de salida de ese spawn. */
+
             if (is_cu && is_glibc) {
                 char gname[64];
                 const char *tried[2]; int n_tried = 0;

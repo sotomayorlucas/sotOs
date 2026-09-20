@@ -37,29 +37,52 @@ Para agregar otra: **docs/agregar-una-distro.md**.
 
 ## Lo que falta · medido con la bateria de 68 usos reales
 
-`tools/syscall-coverage.sh <persona>...` corre binarios REALES y mide dos cosas:
-los syscalls que el userland pide y no tenemos, y —desde que el medidor mintio
-tres veces— CUANTOS comandos llego a ejecutar.  Un instrumento que no dice
-cuanto midio puede decir que todo esta bien sobre la nada.
+`tools/syscall-coverage.sh <persona>...` corre binarios REALES y mide tres
+cosas: los syscalls que el userland pide y no tenemos, lo que el atacante VE
+fallar, y —desde que el medidor mintio tres veces— CUANTOS comandos llego a
+ejecutar.  Falla si midio de menos.
 
-Estado: **0 ENOSYS** en las tres personas, bateria completa, en un mismo
-arranque.  Lo que falta ya no son syscalls sino USERLAND que la distro tiene y
-nosotros no:
+**0 ENOSYS** en las tres personas, bateria completa.
 
-| comando | fedora | por que importa |
-|---|---|---|
-| `systemctl` | ausente | Fedora ES systemd · un Fedora Server sin systemctl es imposible |
-| `ss` | ausente | pero `ip addr` SI contesta, y son el MISMO paquete (iproute2) |
-| `curl` `openssl` `python3` | ausentes | stock en cualquier Fedora Server |
-| `top -bn1` | formato busybox | `Mem: 655360K used` · procps encabeza distinto |
-| `crontab -l` | `/var/spool/cron/crontabs` | esa ruta es de Alpine · Fedora usa `/var/spool/cron` |
+### Fedora · el userland real anda
 
-Los dos ultimos son peores que una ausencia: un comando que contesta con el
-formato de OTRA distro dice mas que uno que no esta.  `ip` sin `ss` es la misma
-clase de incoherencia — un paquete instalado a medias no existe.
+    systemctl --version   systemd 257 (257.13-1.fc42) +PAM +AUDIT +SELINUX …
+    curl --version        curl 8.11.1 (x86_64-redhat-linux-gnu) libcurl/8.11.1 …
+    openssl version       OpenSSL 3.2.6 30 Sep 2025
+    rpm --version         RPM version 4.20.1
+    tar --version         tar (GNU tar) 1.35
+    ls --version          ls (GNU coreutils) 9.6
 
-Se traen con `tools/persona-import.sh` (procedencia incluida); `systemctl` y
-`python3` son los caros por su cierre.
+Todos importados de los repos oficiales con procedencia.  Lo que falta:
+
+  · `ss -tln` CORRE pero dice `Cannot open netlink socket: Address family not
+    supported by protocol` · falta AF_NETLINK.  Es el binario real pidiendo
+    superficie de kernel, que es como queremos que falle.
+  · `rpm -qa` pide `/usr/lib/rpm/rpmrc` y su base de datos · falta empaquetarlas
+  · `python3` ARRANCA (`[python] spawn rc=0`) pero su salida va a otra sotbox y
+    no vuelve a la terminal del atacante
+
+### Debian · el limite de la biblioteca compartida, con dientes
+
+    openssl version   openssl: /lib/…/libssl.so.3: version `OPENSSL_3.4.0' not found
+    curl --version    curl: undefined symbol: curl_easy_ssls_import, CURL_OPENSSL_4
+    systemctl         undefined symbol: EVP_MD_CTX_get_size_ex, OPENSSL_3.4.0
+
+La caja tiene UN sysroot, asi que hay UNA `libcrypto.so.3` para todas las
+personas.  Gano la de Fedora (3.2.6) y los binarios de Debian piden simbolos de
+3.4/3.5.  No es un bug: es el techo de la arquitectura actual, y recien ahora se
+toca porque hasta ayer no habia dos distros con binarios enlazados a OpenSSL.
+
+El arreglo es un espacio de bibliotecas POR PERSONA: montar cada set en
+`/usr/lib/<os_id>/` y que `lucas_persona_rewrite` —que ya reescribe `/lib64`—
+apunte a la de su distro antes que a la compartida.  Es la pieza que sigue.
+
+### Lo que sigue delatando en las tres
+
+  · `top -bn1` contesta con el formato de BUSYBOX (`Mem: 655360K used`)
+  · `crontab -l` busca `/var/spool/cron/crontabs` · esa ruta es de Alpine
+  · `ip` contesta (busybox) pero `ss` es el real · dos mitades del mismo
+    paquete resueltas por caminos distintos
 
 ## Lo que falta para que las cajas sean COMPLETAS
 

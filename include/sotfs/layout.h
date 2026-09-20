@@ -1,7 +1,7 @@
 /*
  * sotOs · sotfs.img on-disk layout constants (L11-γ).
  *
- * The single 528 MiB sotfs.img backing store is partitioned into:
+ * The single 568 MiB sotfs.img backing store is partitioned into:
  *
  *   [0..4 KiB)        · stdlib header
  *   [4 KiB..28 MiB)   · python312.zip + free space
@@ -22,7 +22,7 @@
 
 #include <stdint.h>
 
-#define SOTFS_IMG_TOTAL_BYTES        ((272u + 256u) * 1024u * 1024u)  /* 96 -> 128 -> 144 (v2.6) -> 168 (binstore +8 / sysroot +16) -> 216 (sysroot 80->128 · Wine builtin .exe + DLL closure for new_process/wineboot) -> 220 (binstore +4 · A5 less/nano/vim editors) -> 476 (Phase-1b · +256 MiB writable data heap) -> 484 (binstore 48->56 · install-arc P0.1 dpkg toolchain incl. 1.4 MiB zstd) -> 488 (binstore 56->60 · 2nd-persona Debian GNU coreutils file-op set + grep) -> 496 (binstore +8 · apt arc P0) -> 528 (sysroot 128->160 · Wine M1 subset · DATA_OFFSET 240->272) */
+#define SOTFS_IMG_TOTAL_BYTES        ((312u + 256u) * 1024u * 1024u)  /* 568 MiB · binstore 68->88 y sysroot 160->180 para el userland real */  /* 96 -> 128 -> 144 (v2.6) -> 168 (binstore +8 / sysroot +16) -> 216 (sysroot 80->128 · Wine builtin .exe + DLL closure for new_process/wineboot) -> 220 (binstore +4 · A5 less/nano/vim editors) -> 476 (Phase-1b · +256 MiB writable data heap) -> 484 (binstore 48->56 · install-arc P0.1 dpkg toolchain incl. 1.4 MiB zstd) -> 488 (binstore 56->60 · 2nd-persona Debian GNU coreutils file-op set + grep) -> 496 (binstore +8 · apt arc P0) -> 528 (sysroot 128->160 · Wine M1 subset · DATA_OFFSET 240->272) */
 #define SOTFS_STDLIB_HEADER_OFFSET   0u
 #define SOTFS_STDLIB_ZIP_OFFSET      4096u
 #define SOTFS_STDLIB_REGION_BYTES    (28u * 1024u * 1024u)
@@ -33,20 +33,20 @@
  * overwrote chocodoom's tail with sysroot files (mtio.h) → the long-hunted
  * "chocolate text corruption". The sysroot start moves 60 -> 64 MiB to match. */
 #define SOTFS_BINARIES_OFFSET        (28u * 1024u * 1024u)
-#define SOTFS_BINARIES_REGION_BYTES  (68u * 1024u * 1024u)  /* 32 -> 36 -> 44 (v2.x · room for off-the-shelf app binaries, e.g. gtk3-demo) -> 48 (A5 · less/nano/vim editors) -> 56 (install-arc P0.1 · dpkg/dpkg-deb/dpkg-split/tar/xz/gzip/zstd · zstd alone is 1.4 MiB) -> 60 (2nd-persona · the Debian GNU coreutils file-op set + grep) -> 68 (apt arc P0 · apt/apt-get/apt-cache frontends) */
+#define SOTFS_BINARIES_REGION_BYTES  (88u * 1024u * 1024u)  /* 68 -> 88 · systemctl/ss/curl/openssl reales de dos distros */  /* 32 -> 36 -> 44 (v2.x · room for off-the-shelf app binaries, e.g. gtk3-demo) -> 48 (A5 · less/nano/vim editors) -> 56 (install-arc P0.1 · dpkg/dpkg-deb/dpkg-split/tar/xz/gzip/zstd · zstd alone is 1.4 MiB) -> 60 (2nd-persona · the Debian GNU coreutils file-op set + grep) -> 68 (apt arc P0 · apt/apt-get/apt-cache frontends) */
 #define SOTFS_BINSTORE_HEADER_OFFSET SOTFS_BINARIES_OFFSET
-#define SOTFS_BINSTORE_DATA_OFFSET   (SOTFS_BINARIES_OFFSET + 4096u)
+#define SOTFS_BINSTORE_DATA_OFFSET   (SOTFS_BINARIES_OFFSET + 16384u)  /* 4K->8K->16K · ver SOTFS_BINSTORE_MAX_ENTRIES */
 /* read-only musl sysroot tree · [76 MiB, 204 MiB). */
-#define SOTFS_SYSROOT_OFFSET         (96u * 1024u * 1024u)   /* 60 -> 64 -> 72 (binstore +8) -> 76 (binstore +4 · A5) -> 84 (binstore +8 · install-arc P0.1 dpkg) -> 88 (binstore +4 · 2nd-persona coreutils) -> 96 (binstore +8 · apt arc P0) */
-#define SOTFS_SYSROOT_REGION_BYTES   (160u * 1024u * 1024u)  /* 16 -> 48 -> 64 -> 80 -> 128 (v2.x · the wine builtin .exe + windows DLL closure that wineboot --init pulls in overflowed 80 MiB → truncated the tail PE → INVALID_IMAGE_FORMAT) -> 160 (Wine M1 · tools/wine-stage.sh ships the full x86_64-windows PE + x86_64-unix .so subset, ~137 MiB packed, overflowed 128 MiB) */
+#define SOTFS_SYSROOT_OFFSET         (116u * 1024u * 1024u)   /* 60 -> 64 -> 72 (binstore +8) -> 76 (binstore +4 · A5) -> 84 (binstore +8 · install-arc P0.1 dpkg) -> 88 (binstore +4 · 2nd-persona coreutils) -> 96 (binstore +8 · apt arc P0) */
+#define SOTFS_SYSROOT_REGION_BYTES   (180u * 1024u * 1024u)  /* 160 -> 180 · el cierre de systemctl/curl/openssl de dos distros */  /* 16 -> 48 -> 64 -> 80 -> 128 (v2.x · the wine builtin .exe + windows DLL closure that wineboot --init pulls in overflowed 80 MiB → truncated the tail PE → INVALID_IMAGE_FORMAT) -> 160 (Wine M1 · tools/wine-stage.sh ships the full x86_64-windows PE + x86_64-unix .so subset, ~137 MiB packed, overflowed 128 MiB) */
 #define SOTFS_SYSROOT_HEADER_OFFSET  SOTFS_SYSROOT_OFFSET
 #define SOTFS_SYSROOT_DATA_OFFSET    (SOTFS_SYSROOT_OFFSET + 512u * 1024u)  /* 64K -> 512K header+table area */
 /* writable on-disk binary store (rwbinstore) · [152 MiB, 164 MiB). */
-#define SOTFS_RWBIN_OFFSET           (256u * 1024u * 1024u)  /* 80 -> 112 -> 128 -> 152 -> 200 (sysroot 80->128) -> 204 (binstore +4 · A5) -> 212 (binstore +8 · install-arc P0.1 dpkg) -> 216 (binstore +4 · 2nd-persona coreutils) -> 224 (binstore +8 · apt arc P0) -> 256 (sysroot 128->160 · Wine M1 subset) */
+#define SOTFS_RWBIN_OFFSET           (296u * 1024u * 1024u)  /* 80 -> 112 -> 128 -> 152 -> 200 (sysroot 80->128) -> 204 (binstore +4 · A5) -> 212 (binstore +8 · install-arc P0.1 dpkg) -> 216 (binstore +4 · 2nd-persona coreutils) -> 224 (binstore +8 · apt arc P0) -> 256 (sysroot 128->160 · Wine M1 subset) */
 #define SOTFS_RWBIN_REGION_BYTES     (12u * 1024u * 1024u)
 #define SOTFS_RWBIN_HEADER_OFFSET    SOTFS_RWBIN_OFFSET
 #define SOTFS_RWBIN_DATA_OFFSET      (SOTFS_RWBIN_OFFSET + 4096u)
-#define SOTFS_WAL_OFFSET             (268u * 1024u * 1024u)  /* 92 -> 124 -> 140 -> 164 -> 212 (sysroot 80->128) -> 216 (binstore +4 · A5) -> 224 (binstore +8 · install-arc P0.1 dpkg) -> 228 (binstore +4 · 2nd-persona coreutils) -> 236 (binstore +8 · apt arc P0) -> 268 (sysroot 128->160 · Wine M1 subset) */
+#define SOTFS_WAL_OFFSET             (308u * 1024u * 1024u)  /* 92 -> 124 -> 140 -> 164 -> 212 (sysroot 80->128) -> 216 (binstore +4 · A5) -> 224 (binstore +8 · install-arc P0.1 dpkg) -> 228 (binstore +4 · 2nd-persona coreutils) -> 236 (binstore +8 · apt arc P0) -> 268 (sysroot 128->160 · Wine M1 subset) */
 #define SOTFS_WAL_REGION_BYTES       (4u * 1024u * 1024u)
 /* writable data heap (sotfs_blkdev · disk block store) · after the WAL. */
 #define SOTFS_DATA_OFFSET            (SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES)  /* 232 MiB */

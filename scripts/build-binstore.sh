@@ -14,11 +14,21 @@ fi
 IMG="$1"; shift
 
 BIN_OFFSET=$((28 * 1024 * 1024))      # SOTFS_BINSTORE_HEADER_OFFSET
-DATA_OFFSET=$((BIN_OFFSET + 8192))    # SOTFS_BINSTORE_DATA_OFFSET (4 KiB-aligned)
-REGION_END=$((96 * 1024 * 1024))      # SOTFS_SYSROOT_OFFSET · binstore must end before this (72->76 · A5 +4 -> 84 · install-arc P0.1 dpkg +8 · 88 -> 96 · apt arc P0)
+DATA_OFFSET=$((BIN_OFFSET + 16384))   # SOTFS_BINSTORE_DATA_OFFSET · 16 KiB de encabezado
+REGION_END=$((116 * 1024 * 1024))     # SOTFS_SYSROOT_OFFSET · el binstore tiene que terminar antes (…-> 96 · apt arc P0 -> 116 · systemctl/ss/curl/openssl de dos distros)
                                       # (round-11 fix: chocodoom overran 60 MiB into the
                                       # sysroot region → its tail got overwritten with mtio.h)
-MAX_ENTRIES=128                       # MUST match SOTFS_BINSTORE_MAX_ENTRIES (include/sotfs/binstore.h)
+MAX_ENTRIES=192                       # MUST match SOTFS_BINSTORE_MAX_ENTRIES (include/sotfs/binstore.h)
+# EL ENCABEZADO NO PUEDE ALCANZAR AL DATO · con 128 entradas medía 10256 B y el
+# dato arrancaba a +8192: pisaba los primeros 2 KiB del primer binario, en
+# silencio.  Esto lo dice en voz alta antes de escribir nada.
+HDR_BYTES=$((16 + MAX_ENTRIES * 80))
+if [ "$HDR_BYTES" -gt $((DATA_OFFSET - BIN_OFFSET)) ]; then
+    echo "[binstore-pack] EL ENCABEZADO PISA EL DATO · $HDR_BYTES B de encabezado" >&2
+    echo "[binstore-pack]   contra $((DATA_OFFSET - BIN_OFFSET)) B de region · sube" >&2
+    echo "[binstore-pack]   SOTFS_BINSTORE_DATA_OFFSET (layout.h) y DATA_OFFSET aqui." >&2
+    exit 1
+fi
                                       # + the python header loop below.  48→51 for the install-arc
                                       # P0.1 dpkg toolchain (dpkg/dpkg-deb/dpkg-split/tar/xz/gzip/zstd).
                                       # header = 16 + 51*80 = 4096 B == the 4 KiB region (HARD ceiling;

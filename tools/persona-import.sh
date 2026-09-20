@@ -99,7 +99,14 @@ case "$FAM" in
     # vacia, que es como no tenerla.
     pkg_of(){ for c in "$1" "/usr${1#/usr}" "$(readlink -f "$1" 2>/dev/null)"; do
                   [ -n "$c" ] || continue
-                  r=$(dpkg -S "$c" 2>/dev/null | head -1 | cut -d: -f1)
+                  # `dpkg -S` puede contestar una linea de DIVERSION —
+                  # «diversion by libtirpc3t64 from: /ruta»— para archivos que
+                  # otro paquete redirige.  Tomarla como nombre de paquete metia
+                  # esa frase entera en el manifiesto y corria las columnas, asi
+                  # que el sha256 quedaba en el campo equivocado y el portin de
+                  # procedencia reportaba un cambio que no existia.
+                  r=$(dpkg -S "$c" 2>/dev/null | grep -av "^diversion by" \
+                      | head -1 | cut -d: -f1)
                   [ -n "$r" ] && { echo "$r"; return; }
               done; }
     pkg_ver(){ dpkg-query -W -f='${Version}' "$1" 2>/dev/null; }

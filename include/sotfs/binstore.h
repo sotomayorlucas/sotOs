@@ -21,15 +21,28 @@
 
 #define SOTFS_BINSTORE_MAGIC       0x4e494253u  /* "SBIN" on disk (bytes 53 42 49 4e) */
 #define SOTFS_BINSTORE_VERSION     1u
-#define SOTFS_BINSTORE_MAX_ENTRIES 128 /* 32->48->51->64->96->128 · the header region grew
-                                        * 4 KiB->8 KiB (egress P2 openssl was the 52nd
-                                        * binary · 51 was the 4 KiB ceiling).  header =
-                                        * 16 + 96*80 = 7696 B, STILL fits the 8 KiB region
-                                        * (≤16 sectors · the _Static_assert in
-                                        * backends_binstore.c validates it) so DATA_OFFSET
-                                        * stays +8192 · no reader change.  96 absorbs the
-                                        * Debian-persona GNU coreutils set (debian-* glibc).
-                                        * KEEP in sync with build-binstore.sh MAX_ENTRIES. */
+#define SOTFS_BINSTORE_MAX_ENTRIES 192 /* 32->48->51->64->96->128->192
+                                        *
+                                        * EL ENCABEZADO NO PUEDE LLEGAR HASTA EL
+                                        * DATO, Y LLEGABA.  header = 16 + N*80.
+                                        * Con 96 entradas son 7696 B y el dato
+                                        * arrancaba a +8192: justo.  Alguien
+                                        * subio el tope a 128 —10256 B— sin
+                                        * mover el dato, asi que el encabezado
+                                        * pisaba los primeros 2 KiB del PRIMER
+                                        * binario empaquetado.  Nadie lo vio
+                                        * porque el primero es `tcc.bin` y su
+                                        * cabecera ELF sobrevivia el solape.
+                                        *
+                                        * Ahora el dato arranca a +16384 (32
+                                        * sectores · lo que el _Static_assert de
+                                        * backends_binstore.c ya permitia leer),
+                                        * asi que 192 entradas = 15376 B entran
+                                        * con margen.  Y el packer VERIFICA que
+                                        * el encabezado no alcance al dato, para
+                                        * que el proximo que suba el tope se
+                                        * entere en vez de corromper.
+                                        * KEEP in sync con build-binstore.sh. */
 #define SOTFS_BINSTORE_NAME_BYTES  64
 
 typedef struct sotfs_binstore_entry {
