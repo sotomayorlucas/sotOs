@@ -432,6 +432,30 @@ typedef struct {
      * anotada, y es lo minimo para que «pintar» signifique algo. */
     uint64_t wnd_bitmap;
     uint32_t n_endpaint_unbalanced;
+
+    /* ── EL ANCHO DEL QUE LLAMA · HITO 7 ──────────────────────────────────
+     *
+     * `is32` vale 1 cuando quien esta del otro lado es un hilo de 32 bits.
+     * NO es una propiedad del binario: es de la LLAMADA, porque en WoW64 un
+     * mismo proceso tiene hilos de los dos anchos y cada llamada llega con el
+     * suyo.
+     *
+     * Hace falta porque hay estructuras de salida cuyo TAMAÑO depende del
+     * ancho del llamador, y la peor es `IO_STATUS_BLOCK`:
+     *
+     *     32 bits: { NTSTATUS Status; ULONG     Information; }   ·  8 bytes
+     *     64 bits: { union{NTSTATUS;PVOID}; ULONG_PTR Information; } · 16
+     *
+     * Escribir el de 64 en el hueco de 8 que reservo un PE32 no falla: pisa
+     * ocho bytes de SU pila —variables locales, o la direccion de retorno— y
+     * ademas deja `Information` en el sitio equivocado.  El programa lee cero
+     * bytes transferidos de una escritura que si ocurrio, y se corrompe mas
+     * tarde y en otro lado.
+     *
+     * Es la misma familia que este arbol viene pagando: UN CAMPO CON DOS
+     * SIGNIFICADOS.  La diferencia es que aca los dos significados son
+     * correctos — depende de quien pregunta. */
+    uint8_t  is32;
 } dave_io_ctx_t;
 
 /* Registra las implementaciones en la tabla Nt*.  Devuelve cuantas registro.
@@ -462,6 +486,11 @@ int dave_vmem_register(void);
  * fallaba ~2100 aserciones del oraculo, la mayoria sobre tipos que daVE SI
  * implementaba. */
 struct dave_nt_obj;
+/* El UNICO escritor de IO_STATUS_BLOCK · el ancho sale de `c->is32`.
+ * Devuelve 0, o -1 si la memoria del cliente no se dejo escribir. */
+int dave_nt_iosb_write(dave_io_ctx_t *c, uint64_t iosb, uint32_t status,
+                       uint64_t information);
+
 uint32_t dave_om_create(dave_io_ctx_t *c, const uint64_t *args,
                         dave_obj_type_t type, const char *ntname,
                         struct dave_nt_obj **out_obj);

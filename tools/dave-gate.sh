@@ -429,6 +429,28 @@ ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
   && echo "PASS · HITO 7 · el PE32 leyo su PEB por \`fs:[0x30]\` y eligio rama" \
   || { echo "FAIL · el PE32 no pudo leer su PEB por fs:"; fail=1; }
 
+# HITO 7 · EL IO_STATUS_BLOCK NO MIDE LO MISMO PARA LOS DOS ANCHOS.
+#
+#     32 bits: { NTSTATUS Status; ULONG     Information; }       ·  8 bytes
+#     64 bits: { union{NTSTATUS;PVOID}; ULONG_PTR Information; } · 16 bytes
+#
+# `Information` —los bytes que la operacion transfirio— esta en +4 o en +8.
+# daVE escribia SIEMPRE el layout de 64: a un PE32 le dejaba `Information`
+# fuera de su estructura y de paso le escribia ocho bytes en pila ajena.  No
+# fallaba en el momento; el programa leia cero bytes transferidos de una
+# escritura que si ocurrio.
+#
+# La linea la imprime el propio PE32 despues de LEER `[ebp+4]` y compararlo
+# con el largo que pidio escribir.  CONTROL NEGATIVO HECHO: forzando
+# `mark_caller_width(ctx, 0)` el mismo binario imprime la otra rama.
+[ "$(g 'daVE/PE32: IOSB.Information = los bytes que escribi')" -ge 1 ] \
+  && echo "PASS · HITO 7 · el IO_STATUS_BLOCK sale con el layout del LLAMADOR" \
+  || { echo "FAIL · el IOSB de 32 bits salio con el layout de 64"; fail=1; }
+
+[ "$(g 'daVE/PE32: IOSB.Information NO cuadra')" -eq 0 ] \
+  && echo "PASS · HITO 7 · y el PE32 no vio la rama equivocada" \
+  || { echo "FAIL · el PE32 detecto el layout de 64 en su IOSB"; fail=1; }
+
 # HITO 8 · UN ENSAMBLADO .NET DE VERDAD · caracterizado entero.
 #
 # El artefacto es `InstallUtil.exe` del .NET Framework 4.0.30319 de este disco,

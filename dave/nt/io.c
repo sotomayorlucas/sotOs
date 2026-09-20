@@ -44,22 +44,48 @@ static uint16_t id_of(const char *name)
     return e ? e->id : DAVE_NT_ID_NONE;
 }
 
-/* Escribe el IO_STATUS_BLOCK.
+/* Escribe el IO_STATUS_BLOCK · EL UNICO SITIO DONDE SE ESCRIBE.
  *
- * Se escriben el NTSTATUS (4 bytes bajos) y `Information` (8 bytes), y los 4
- * bytes de en medio NO se tocan.  En el ABI de Windows esos 4 bytes solo
- * existen porque el campo es una union con un puntero, y su contenido en el
- * camino sincrono no esta documentado: cerarlos seria afirmar un hecho que no
- * medi, y escribirlos con cualquier cosa seria peor. */
-static int iosb_write(dave_io_ctx_t *c, uint64_t iosb, uint32_t status,
-                      uint64_t information)
+ * Se escriben el NTSTATUS (4 bytes bajos) y `Information`, y en el camino de
+ * 64 bits los 4 bytes de en medio NO se tocan.  En el ABI de Windows esos 4
+ * bytes solo existen porque el campo es una union con un puntero, y su
+ * contenido en el camino sincrono no esta documentado: cerarlos seria afirmar
+ * un hecho que no medi, y escribirlos con cualquier cosa seria peor.
+ *
+ * EL ANCHO LO DECIDE QUIEN LLAMA, NO ESTA FUNCION
+ *
+ *     32 bits: { NTSTATUS Status; ULONG     Information; }       ·  8 bytes
+ *     64 bits: { union{NTSTATUS;PVOID}; ULONG_PTR Information; } · 16 bytes
+ *
+ * `Information` esta en +4 o en +8 segun el ancho del hilo que llamo.  Un
+ * PE32 reserva ocho bytes; escribirle los dieciseis del layout de 64 le pisa
+ * ocho bytes de SU pila y ademas deja `Information` fuera de la estructura.
+ * No falla en el momento: el programa lee cero bytes transferidos de una
+ * escritura que si ocurrio, y se rompe despues y en otro lado.
+ *
+ * Y ES UNO SOLO A PROPOSITO · `file.c` tenia el suyo, con el mismo layout
+ * escrito otra vez.  Dos registros del mismo hecho se separan, y separarse
+ * aqui significaba que arreglar el ancho en uno dejara el otro pisando la
+ * pila — que es literalmente lo que paso mientras estuvieron duplicados. */
+int dave_nt_iosb_write(dave_io_ctx_t *c, uint64_t iosb, uint32_t status,
+                       uint64_t information)
 {
     uint32_t st32 = status;
     if (c->mem.write(c->mem.user, iosb, &st32, sizeof(st32)) != 0) return -1;
+    if (c->is32) {
+        uint32_t info32 = (uint32_t)information;
+        if (c->mem.write(c->mem.user, iosb + 4, &info32, sizeof(info32)) != 0)
+            return -1;
+        return 0;
+    }
     if (c->mem.write(c->mem.user, iosb + 8, &information, sizeof(information)) != 0)
         return -1;
     return 0;
 }
+
+static int iosb_write(dave_io_ctx_t *c, uint64_t iosb, uint32_t status,
+                      uint64_t information)
+{ return dave_nt_iosb_write(c, iosb, status, information); }
 
 /* El handle tiene que existir, ser un archivo y traer los derechos pedidos.
  *

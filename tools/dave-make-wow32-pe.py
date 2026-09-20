@@ -37,6 +37,20 @@ daVE la reconoce decodificando los dos bytes.
 Quien vuelve a ensancharlos a qwords para la MISMA tabla Nt* es el thunk de
 daVE (dave/nt/frame.c) — no este binario.
 
+EL IO_STATUS_BLOCK NO MIDE LO MISMO PARA LOS DOS ANCHOS
+
+    32 bits: { NTSTATUS Status; ULONG     Information; }       ·  8 bytes
+    64 bits: { union{NTSTATUS;PVOID}; ULONG_PTR Information; } · 16 bytes
+
+`Information` —los bytes que la operacion transfirio de verdad— esta en +4
+para un llamador de 32 bits y en +8 para uno de 64.  Este binario reserva los
+OCHO bytes que le corresponden y despues LEE `[ebp+4]`, que es el unico modo
+de que la diferencia sea observable desde afuera: si daVE escribe el layout de
+64, ahi no hay nada y ademas le piso ocho bytes de su propia pila.
+
+No es un detalle de formato.  Es el motivo por el que WoW64 de verdad lleva
+una tabla de thunks POR PARAMETRO en vez de una regla global.
+
 CONVENCION DE ENTRADA
 
 daVE deja el HANDLE de la consola en rcx, o sea en ECX visto desde 32 bits.
@@ -70,8 +84,37 @@ MSG  = b"daVE/PE32: un binario de 32 bits sobre sotOs\n"
 # deception existe para poder transformar.
 MSG_LIMPIO = b"daVE/PE32: fs:[0x30]->PEB->BeingDebugged = 0 - nadie me mira\n"
 MSG_MIRADO = b"daVE/PE32: fs:[0x30]->PEB->BeingDebugged = 1 - EVASION\n"
+# EL IO_STATUS_BLOCK DE 32 BITS · ver el comentario de arriba.
+MSG_IOSB_OK  = b"daVE/PE32: IOSB.Information = los bytes que escribi - layout de 32\n"
+MSG_IOSB_BAD = b"daVE/PE32: IOSB.Information NO cuadra - me escribieron el de 64\n"
 
 def u32(v): return struct.pack("<I", v & 0xFFFFFFFF)
+
+def emit_print():
+    """Emite el bloque que imprime lo que hay en [esp+0]=len y [esp+4]=ptr.
+
+    Sale dos veces —una para el veredicto del IOSB y otra para el del
+    BeingDebugged— porque en 32 bits no hay direccionamiento relativo al
+    puntero de instruccion y una subrutina pediria fijar su direccion a mano.
+    Para un generador de sesenta lineas, repetirlo es mas honesto que inventar
+    un mecanismo de enlace."""
+    p = bytearray()
+    p += b"\x58"                                  # pop eax   → len
+    p += b"\x5A"                                  # pop edx   → ptr
+    p += b"\x68" + u32(0)                         # push Key
+    p += b"\x68" + u32(0)                         # push ByteOffset
+    p += b"\x50"                                  # push eax  → Length
+    p += b"\x52"                                  # push edx  → Buffer
+    p += b"\x55"                                  # push ebp  → IoStatusBlock
+    p += b"\x68" + u32(0)                         # ApcContext
+    p += b"\x68" + u32(0)                         # ApcRoutine
+    p += b"\x68" + u32(0)                         # Event
+    p += b"\x53"                                  # push ebx  → FileHandle
+    p += b"\xB8" + u32(SYS_NT_WRITE_FILE)
+    p += b"\x89\xE2"                              # mov edx, esp
+    p += b"\xCD\x2E"
+    p += b"\x83\xC4\x24"                          # add esp, 0x24
+    return bytes(p)
 
 def build_text():
     code = bytearray()
@@ -102,6 +145,27 @@ def build_text():
     emit(b"\xCD\x2E")                            # int 0x2E · LA PUERTA
     emit(b"\x83\xC4\x24")                        # add esp, 0x24  (9 dwords)
 
+    # ── LA COMPROBACION DEL IO_STATUS_BLOCK · ver el comentario de arriba ──
+    #
+    # `Information` esta en [ebp+4] para un llamador de 32 bits.  Si daVE
+    # escribio el layout de 64, ahi no hay nada que se parezca al largo — y de
+    # paso le escribio ocho bytes en [ebp+8..15], que es pila ajena.
+    emit(b"\x8B\x45\x04")                        # mov eax, [ebp+4]
+    emit(b"\x3D" + u32(len(MSG)))                # cmp eax, len(MSG)
+    jne_iosb = len(code)
+    emit(b"\x75\x00")                            # jne  mal   (se parcha)
+    push_iosb_ok = len(code)
+    emit(b"\x68" + u32(0))                        # push <MSG_IOSB_OK>
+    emit(b"\x68" + u32(len(MSG_IOSB_OK)))
+    jmp_iosb = len(code)
+    emit(b"\xEB\x00")                            # jmp  imprimir (se parcha)
+    iosb_mal_at = len(code)
+    push_iosb_bad = len(code)
+    emit(b"\x68" + u32(0))                        # push <MSG_IOSB_BAD>
+    emit(b"\x68" + u32(len(MSG_IOSB_BAD)))
+    iosb_print_at = len(code)
+    emit(emit_print())                            # [esp]=len, [esp+4]=ptr
+
     # NtTerminateProcess se llama al FINAL de la rama elegida · `-1` es «yo
     # mismo», y el thunk lo tiene que ensanchar CON SIGNO: con ceros quedaria
     # 0x00000000FFFFFFFF, que no es «yo mismo» sino un handle que no existe.
@@ -123,20 +187,7 @@ def build_text():
     emit(b"\x68" + u32(0))                    # push <MSG_LIMPIO>
     emit(b"\x68" + u32(len(MSG_LIMPIO)))      # push len
     print_at = len(code)
-    # [esp+0]=len, [esp+4]=ptr · se arma la llamada con ellos
-    emit(b"\x58")                             # pop eax   → len
-    emit(b"\x5A")                             # pop edx   → ptr
-    push_imm(0)                                # Key
-    push_imm(0)                                # ByteOffset
-    emit(b"\x50")                             # push eax  → Length
-    emit(b"\x52")                             # push edx  → Buffer
-    emit(b"\x55")                             # push ebp  → IoStatusBlock
-    push_imm(0); push_imm(0); push_imm(0)      # ApcContext/Routine/Event
-    emit(b"\x53")                             # push ebx  → FileHandle
-    emit(b"\xB8" + u32(SYS_NT_WRITE_FILE))
-    emit(b"\x89\xE2")                        # mov edx, esp
-    emit(b"\xCD\x2E")
-    emit(b"\x83\xC4\x24")                    # add esp, 0x24
+    emit(emit_print())                        # [esp+0]=len, [esp+4]=ptr
 
     # NtTerminateProcess(NtCurrentProcess(), 0) · ver abajo.
     push_imm(0)
@@ -146,8 +197,10 @@ def build_text():
     emit(b"\xCD\x2E")
     emit(b"\xEB\xFE")
 
-    code[jz_at + 1]  = (limpio_at - (jz_at + 2)) & 0xFF
-    code[jmp_at + 1] = (print_at  - (jmp_at + 2)) & 0xFF
+    code[jz_at + 1]       = (limpio_at     - (jz_at + 2))       & 0xFF
+    code[jmp_at + 1]      = (print_at      - (jmp_at + 2))      & 0xFF
+    code[jne_iosb + 1]    = (iosb_mal_at   - (jne_iosb + 2))    & 0xFF
+    code[jmp_iosb + 1]    = (iosb_print_at - (jmp_iosb + 2))    & 0xFF
 
     while len(code) % 4: emit(b"\x90")
     msg_at = len(code)
@@ -156,8 +209,14 @@ def build_text():
     emit(MSG_MIRADO)
     limpio_msg_at = len(code)
     emit(MSG_LIMPIO)
+    iosb_ok_at = len(code)
+    emit(MSG_IOSB_OK)
+    iosb_bad_at = len(code)
+    emit(MSG_IOSB_BAD)
     code[push_mirado + 1: push_mirado + 5] = u32(IMAGE_BASE + TEXT_RVA + mirado_at)
     code[push_limpio + 1: push_limpio + 5] = u32(IMAGE_BASE + TEXT_RVA + limpio_msg_at)
+    code[push_iosb_ok  + 1: push_iosb_ok  + 5] = u32(IMAGE_BASE + TEXT_RVA + iosb_ok_at)
+    code[push_iosb_bad + 1: push_iosb_bad + 5] = u32(IMAGE_BASE + TEXT_RVA + iosb_bad_at)
 
     # El `push imm32` del buffer lleva una direccion ABSOLUTA: en 32 bits no
     # hay direccionamiento relativo al puntero de instruccion, asi que la base
@@ -170,8 +229,11 @@ def main():
     if len(sys.argv) < 2:
         print(__doc__); return 2
     text, entry_off = build_text()
-    if len(text) > FILE_ALIGN:
-        print("el codigo no entra en una seccion de FileAlignment"); return 1
+    # El tamanio CRUDO de la seccion tiene que ser multiplo de FileAlignment,
+    # no igual a el · con las dos comprobaciones el codigo pasa de 0x200.
+    raw_size = ((len(text) + FILE_ALIGN - 1) // FILE_ALIGN) * FILE_ALIGN
+    if raw_size > SEC_ALIGN:
+        print("el codigo no entra en una pagina"); return 1
 
     hdr = bytearray(SIZE_HDRS)
     hdr[0:2] = b"MZ"
@@ -200,11 +262,11 @@ def main():
     hdr[sec:sec+8] = b".text\0\0\0"
     struct.pack_into("<I", hdr, sec+8,  len(text))
     struct.pack_into("<I", hdr, sec+12, TEXT_RVA)
-    struct.pack_into("<I", hdr, sec+16, FILE_ALIGN)
+    struct.pack_into("<I", hdr, sec+16, raw_size)
     struct.pack_into("<I", hdr, sec+20, TEXT_RAW_OFF)
     struct.pack_into("<I", hdr, sec+36, 0x60000020)        # CODE|EXEC|READ
 
-    body = bytearray(FILE_ALIGN)
+    body = bytearray(raw_size)
     body[0:len(text)] = text
     with open(sys.argv[1], "wb") as f:
         f.write(bytes(hdr) + bytes(body))

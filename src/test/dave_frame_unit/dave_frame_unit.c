@@ -290,6 +290,76 @@ int main(void)
         chk(e2e_n == 0, "no imprimio nada");
     }
 
+    grp("9 · EL IO_STATUS_BLOCK TIENE DOS TAMAÑOS · uno por ancho de llamador");
+    {
+        /* 32 bits: { NTSTATUS Status; ULONG     Information; }       ·  8
+         * 64 bits: { union{NTSTATUS;PVOID}; ULONG_PTR Information; } · 16
+         *
+         * `Information` esta en +4 o en +8, y no es una eleccion: es el ABI.
+         * Escribirle a un PE32 el layout de 64 le deja `Information` FUERA de
+         * su estructura y ademas le pisa ocho bytes de su pila.  El programa
+         * lee cero bytes transferidos de una escritura que si ocurrio — no
+         * falla ahi, falla despues y en otro lado.
+         *
+         * Es la razon por la que WoW64 de verdad lleva una tabla de thunks
+         * POR PARAMETRO y no una regla global: el ancho no se puede deducir
+         * del valor, hay que saber QUE es el argumento. */
+        e2e_n = 0;
+        dave_handle_t h = 0;
+        chk(dave_io_console_open(&CTX, DAVE_GENERIC_WRITE, &h)
+                == DAVE_STATUS_SUCCESS, "la consola esta abierta");
+
+        static const char m32[] = "32\n";
+        memcpy(e2e_mem + (E2E_BUF - E2E_BASE), m32, sizeof(m32) - 1);
+
+        /* Los NUEVE argumentos de NtWriteFile en la pila, de cuatro en
+         * cuatro, y el puntero a ellos como lo dejaria `lea edx,[esp+4]`. */
+        uint32_t ap = (uint32_t)(E2E_BASE + 0xA00);
+        uint32_t a32[9] = { (uint32_t)h, 0, 0, 0, (uint32_t)E2E_IOSB,
+                            (uint32_t)E2E_BUF, sizeof(m32) - 1, 0, 0 };
+        for (int i = 0; i < 9; ++i)
+            memcpy(e2e_mem + (ap - E2E_BASE) + i * 4, &a32[i], 4);
+
+        /* Se ensucia el IOSB entero para que un cero no pueda pasar por
+         * acierto: si el escritor no toca +4, la comprobacion lo ve. */
+        memset(e2e_mem + (E2E_IOSB - E2E_BASE), 0xAA, 16);
+
+        uint64_t out = 0;
+        chk(dave_nt_dispatch_frame32(&CTX, 26100, 8, ap, &CTX.mem, &out)
+                == DAVE_STATUS_SUCCESS, "un hilo de 32 bits escribe por la misma Nt*");
+
+        uint32_t info32 = 0, tail = 0;
+        memcpy(&info32, e2e_mem + (E2E_IOSB - E2E_BASE) + 4, 4);
+        memcpy(&tail,   e2e_mem + (E2E_IOSB - E2E_BASE) + 8, 4);
+        chk(info32 == sizeof(m32) - 1,
+            "`Information` quedo en +4 · el layout de 32, que es el que el "
+            "llamador reservo");
+        chk(tail == 0xAAAAAAAAu,
+            "y +8 quedo INTACTO · ahi ya no hay estructura: son ocho bytes de "
+            "la pila del PE32, y escribirlos es pisar sus variables");
+
+        /* Y el de 64 bits sigue saliendo de 16 · la correccion no se puede
+         * pagar rompiendo el otro ancho, que es como se arreglan dos veces
+         * las cosas que estaban bien. */
+        memset(e2e_mem + (E2E_IOSB - E2E_BASE), 0xAA, 16);
+        e2e_n = 0;
+        uint64_t rsp = E2E_BASE + 0x800;
+        e2e_poke(rsp + 0x28, E2E_IOSB);
+        e2e_poke(rsp + 0x30, E2E_BUF);
+        e2e_poke(rsp + 0x38, sizeof(m32) - 1);
+        e2e_poke(rsp + 0x40, 0);
+        e2e_poke(rsp + 0x48, 0);
+        dave_nt_frame_t f64; memset(&f64, 0, sizeof(f64));
+        f64.rax = 8; f64.r10 = h; f64.rsp = rsp; f64.rip = 0x7FF600001230;
+        chk(dave_nt_dispatch_frame(&CTX, 26100, &f64, &CTX.mem, &out)
+                == DAVE_STATUS_SUCCESS, "y uno de 64 tambien");
+        uint64_t info64 = 0;
+        memcpy(&info64, e2e_mem + (E2E_IOSB - E2E_BASE) + 8, 8);
+        chk(info64 == sizeof(m32) - 1,
+            "…con `Information` en +8 y de OCHO bytes · el mismo escritor, "
+            "dos layouts, porque el dato depende de quien pregunta");
+    }
+
     printf("dave_frame_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

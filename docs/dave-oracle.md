@@ -1975,3 +1975,85 @@ Esto no salió de leer la especificación. Salió de correr el binario.
 | rechazo con motivo · `AddressOfEntryPoint=0` | ✅ |
 | leer las **tablas** de `#~` (TypeDef, MethodDef, AssemblyRef) | pendiente |
 | CoreCLR (JIT, GC, la superficie de Win32 del framework) | pendiente · es el hito que sigue |
+
+---
+
+## Vigesimocuarta tanda · **HITO 7** · el `IO_STATUS_BLOCK` tiene dos tamaños
+
+```
+daVE/PE32: IOSB.Information = los bytes que escribi - layout de 32
+```
+
+El Hito 7 tenía pendiente «la tabla de thunks **por parámetro**». Buscando qué
+hacía falta de verdad, apareció el caso que la justifica — y es de salida, no
+de entrada.
+
+```
+32 bits: { NTSTATUS Status; ULONG     Information; }       ·  8 bytes
+64 bits: { union{NTSTATUS;PVOID}; ULONG_PTR Information; } · 16 bytes
+```
+
+`Information` —los bytes que la operación transfirió de verdad— está en **+4**
+para un llamador de 32 bits y en **+8** para uno de 64. daVE escribía siempre
+el layout de 64.
+
+Para un PE32 eso son dos daños a la vez: `Information` queda **fuera** de la
+estructura que el programa reservó, y los ocho bytes que van a `+8` caen en su
+pila — las variables locales que siguen al hueco, o la dirección de retorno.
+
+Y no falla en el momento. El programa lee **cero bytes transferidos** de una
+escritura que sí ocurrió, decide en consecuencia, y se rompe después y en otro
+lado. Es la forma más cara de equivocarse que hay en este árbol.
+
+### El ancho no se puede deducir del valor
+
+Ésta es la razón por la que WoW64 de verdad lleva una tabla de thunks **por
+parámetro** y no una regla global: hay que saber **qué es** el argumento. Un
+`ULONG` de `0xFFFFFFFF` y un `HANDLE` de `0xFFFFFFFF` tienen el mismo valor y
+hay que ensancharlos distinto, y una `IO_STATUS_BLOCK*` y un `void*` son los
+dos punteros pero sólo una de las dos tiene tamaño dependiente del ancho.
+
+daVE todavía no tiene la tabla entera. Lo que sí tiene ahora es el dato del que
+la tabla depende: **el ancho del llamador**, anotado en `dave_io_ctx_t.is32`.
+
+### Dónde se anota, y por qué ahí
+
+En `dave/nt/frame.c`, dentro de `dave_nt_dispatch_frame` y
+`dave_nt_dispatch_frame32`. Esas dos funciones **son** los dos anchos: es el
+único sitio donde el dato es un hecho en vez de una suposición.
+
+Anotarlo en `dave_box.c` habría sido un segundo registro del mismo hecho — el
+defecto que este árbol lleva pagando seis veces (el pid, el número de sesión,
+`is_pe32`, `dave_resolve_import`, el mapa de errores, la tabla de nativas).
+
+### Y había dos escritores del mismo layout
+
+`dave/nt/io.c` tenía `iosb_write` y `dave/nt/file.c` tenía `iosb2`, cada uno
+con el layout escrito otra vez. **La séptima vez.** Arreglar el ancho en uno
+habría dejado el otro pisando la pila. Ahora hay uno solo, `dave_nt_iosb_write`,
+y el de `file.c` es una llamada.
+
+### El control negativo
+
+Un test verde que estaría verde igual no prueba nada. El PE32 ahora **lee**
+`[ebp+4]` después de escribir y lo compara con el largo que pidió:
+
+| `mark_caller_width` | lo que imprime el PE32 |
+|---|---|
+| `(ctx, 1)` — correcto | `IOSB.Information = los bytes que escribi - layout de 32` |
+| `(ctx, 0)` — forzado | `IOSB.Information NO cuadra - me escribieron el de 64` |
+
+Se corrió de verdad, con el árbol compilado y arrancado en QEMU, antes de
+revertir. El gate comprueba las dos ramas: que la buena salga y que la mala no.
+
+### Estado del Hito 7 · actualizado
+
+| pieza | estado |
+|---|---|
+| modo compatibilidad, segmentos, `int 0x2E`, TEB32/PEB32, terminación | ✅ |
+| el `ntdll32` con tabla de exportaciones | ✅ |
+| el ancho del llamador (`is32`) disponible para las Nt* | ✅ |
+| `IO_STATUS_BLOCK` con el layout del llamador | ✅ |
+| el resto de las estructuras de salida con tamaño dependiente del ancho (`PROCESS_BASIC_INFORMATION`, `PEB`/`TEB` vistos desde `NtQueryInformationProcess`) | pendiente |
+| la tabla de thunks **por parámetro** para la ENTRADA | pendiente (hoy: ceros, salvo los dos pseudo-handles) |
+| `Wow64Transition` (cambio de modo en mitad de una llamada) | pendiente |

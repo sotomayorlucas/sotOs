@@ -94,12 +94,19 @@ static void file_prov(dave_io_ctx_t *c, uint8_t pred, const char *name,
  * Vive aqui otra vez a proposito NO: se comparte.  Ver dave_nt_read_oa_name. */
 extern int dave_nt_read_oa_name(dave_io_ctx_t *c, uint64_t oa, char *out, size_t cap);
 
+/* EL IO_STATUS_BLOCK NO MIDE LO MISMO PARA LOS DOS ANCHOS · ver `is32` en
+ * io.h.  Son 8 bytes para un llamador de 32 y 16 para uno de 64, y el campo
+ * `Information` esta en +4 o en +8 segun cual sea.
+ *
+ * Escribir siempre el de 64 pisa ocho bytes de la pila de un PE32 —lo que
+ * haya despues del hueco que reservo— y deja `Information` fuera de su
+ * estructura.  No falla en el momento: el programa lee cero bytes
+ * transferidos de una escritura que si ocurrio, y se rompe despues. */
 static uint32_t iosb2(dave_io_ctx_t *c, uint64_t iosb, uint32_t st, uint64_t info)
 {
     if (!iosb) return DAVE_STATUS_SUCCESS;
-    if (c->mem.write(c->mem.user, iosb, &st, 4) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
-    if (c->mem.write(c->mem.user, iosb + 8, &info, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
-    return DAVE_STATUS_SUCCESS;
+    return dave_nt_iosb_write(c, iosb, st, info) == 0
+         ? DAVE_STATUS_SUCCESS : DAVE_STATUS_ACCESS_VIOLATION;
 }
 
 /* NtCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
