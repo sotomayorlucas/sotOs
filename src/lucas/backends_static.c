@@ -847,6 +847,13 @@ static const static_entry_t debian_entries[] = {
      * Fedora ya lo tenia y por eso ahi si funcionaba — la misma regla mirada
      * por dos tablas distintas, y una sin el directorio. */
     ENTRY("/lib64",              "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    /* BASH · sin estos stubs la BUSQUEDA DEL PATH falla y el shell contesta
+     * `bash: command not found` sobre si mismo.  Debian trae bash en /bin y en
+     * /usr/bin (usr-merge desde bookworm) y `sh` es un enlace a dash — que no
+     * esta, asi que `sh` sigue cayendo en el applet de busybox; queda anotado
+     * porque un `sh --version` lo muestra. */
+    ENTRY("/bin/bash",           bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/bash",       bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/home/deploy",        "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/deploy/.ssh",   "",                   LX_S_IFDIR | 0700, LX_DT_DIR),
     ENTRY("/home/dbadmin",       "",                   LX_S_IFDIR | 0755, LX_DT_DIR),

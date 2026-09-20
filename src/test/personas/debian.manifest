@@ -1,0 +1,24 @@
+# lucAs · procedencia de los binarios de la persona «debian»
+# GENERADO por tools/persona-import.sh · no editar a mano
+#
+# Cada linea es un archivo que corre DENTRO de la caja y de donde salio.
+# `verif` es lo que contesto el verificador del propio gestor de la
+# distro (dpkg -V / rpm -V) sobre el archivo instalado.
+#
+# Este archivo NO se empaqueta en la imagen · un inventario de lo que se
+# falsifico, viajando dentro de la caja, seria el tell mas caro de todos.
+#
+image	docker.io/library/debian:13-slim
+digest	docker.io/library/debian@sha256:7792b1f7702a86946cd518db72b6a407302c3e9bc1635634368b878189e8221c
+imported	2026-09-20T19:12:26Z
+#
+# fixture                                            paquete                version                    verif   sha256
+src/test/sotOs-glibc-dyn/bin/debian-ps               procps                 2:4.0.4-9                  OK      43b8d2d049183e9ebc409c86b89150b5a4a68fa19fe1815b16bed5561921a9c3
+src/test/sotOs-glibc-dyn/bin/debian-free             procps                 2:4.0.4-9                  OK      e2b6980e319641edfa34420519a0eb4e73a5e176614837dd98148c80da3bb9d1
+src/test/sotOs-glibc-dyn/bin/debian-uptime           procps                 2:4.0.4-9                  OK      09fee591351233b145b88d86a7bc23eeec60fe804b7b39b0d6ea29269d879e39
+src/test/sotOs-glibc-dyn/bin/debian-df               coreutils              9.7-3                      OK      b0151157177079180b1e104c8c13962cf60dee40f8a415102aca57ac61998a69
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libc.so.6 libc6                  2.41-12+deb13u4            OK      9792e3cbb541c8f44c7acf5f14f4022ea62998ecc787d326bed4d8b6547dfd92
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcap.so.2 libcap2                1:2.75-10+deb13u1+b3       OK      41217b0af128444f66dee8adda52b2ceaf19da00e5b0b155e2b87b857671286b
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libm.so.6 libc6                  2.41-12+deb13u4            OK      6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libproc2.so.0 libproc2-0             2:4.0.4-9                  OK      f49a9d7fb1175fc11e4ec21b6bfea1fba2945568fce9082a5582498fa29a8572
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libsystemd.so.0 libsystemd0            257.13-1~deb13u1           OK      c59f9015342de9c2dcb2decccb3d83218849fe3e4388c723a6528254fd7606f0

@@ -1,0 +1,24 @@
+# lucAs · procedencia de los binarios de la persona «fedora»
+# GENERADO por tools/persona-import.sh · no editar a mano
+#
+# Cada linea es un archivo que corre DENTRO de la caja y de donde salio.
+# `verif` es lo que contesto el verificador del propio gestor de la
+# distro (dpkg -V / rpm -V) sobre el archivo instalado.
+#
+# Este archivo NO se empaqueta en la imagen · un inventario de lo que se
+# falsifico, viajando dentro de la caja, seria el tell mas caro de todos.
+#
+image	quay.io/fedora/fedora:42
+digest	quay.io/fedora/fedora@sha256:63773f454664cd77e239f8e0b13ae7f18effe9e3d6612a325b5646eb3bda11f1
+imported	2026-09-20T19:12:39Z
+#
+# fixture                                            paquete                version                    verif   sha256
+src/test/sotOs-glibc-dyn/bin/fedora-ls               coreutils              9.6-8.fc42.x86_64          OK      1591768beaa826cc2c3ed9bc369a247af189b942df464162a7dd65f402c599af
+src/test/sotOs-glibc-dyn/bin/fedora-cat              coreutils              9.6-8.fc42.x86_64          OK      8bb9f355ebf07474f6f56bd4b4f990aced07459ee1957530594e6cb8076b1185
+src/test/sotOs-glibc-dyn/bin/fedora-uname            coreutils              9.6-8.fc42.x86_64          OK      d058e7dd57366b9ee9c7133636e72699db84b6441cb514b9c17f714e81f7e515
+src/test/sotOs-glibc-dyn/bin/fedora-id               coreutils              9.6-8.fc42.x86_64          OK      a788328675b3945bf285a708f322993704cb4878e932dd70fec8d0fc5e367796
+src/test/sotOs-glibc-dyn/bin/fedora-grep             grep                   3.11-10.fc42.x86_64        OK      f4f88dec943f1fa43e8deb6ebf9ecff4ba886653530fa0787077c2b1ea708acc
+#shared src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libc.so.6 de:debian              (sysroot unico · fedora corre con la de debian)
+#shared src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcap.so.2 de:debian              (sysroot unico · fedora corre con la de debian)
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libpcre2-8.so.0 pcre2                  10.46-1.fc42.x86_64        OK      b217d0fe5b2d033d6a136c3192c063b895b49443cc97a13ff6dc1afef2e2c168
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libselinux.so.1 libselinux             3.8-3.fc42.x86_64          OK      b7af54fa876aaa9c7f6466504edbcb93b25941c8c729fea58f780945bc78222d

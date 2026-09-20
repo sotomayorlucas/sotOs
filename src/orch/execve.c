@@ -280,7 +280,37 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
                 "ls","cat","head","tail","uname","sort","env","date","wc","id","whoami",
                 "du","stat","tr","cut","nl","tac","tee","basename","dirname",
                 "realpath","readlink","sleep","seq","grep",
-                "mkdir","touch","rm","cp","mv","ln","chmod", NULL };
+                "mkdir","touch","rm","cp","mv","ln","chmod",
+                /* df/free/ps/uptime · LOS QUE DELATABAN BUSYBOX.
+                 *
+                 * Los tres primeros son de los comandos que alguien escribe
+                 * apenas entra, y los applets de busybox tienen otro formato
+                 * que el de una distro glibc:
+                 *
+                 *   df    · busybox imprime «Available», GNU «Avail», y lista
+                 *           `proc`, que GNU oculta por ser pseudo-fs
+                 *   free  · busybox imprime la linea «-/+ buffers/cache:», que
+                 *           procps dejo de emitir en 2014 · una Debian 13 con
+                 *           el formato de 2014 es una contradiccion de fecha
+                 *   ps    · busybox encabeza «PID USER TIME COMMAND»; procps
+                 *           «PID TTY TIME CMD»
+                 *
+                 * Ninguno de los tres aparecia en ningun portin: se vieron
+                 * corriendo la caja a mano.  `df` sale de GNU coreutils y los
+                 * otros tres de procps, extraidos de debian:13-slim. */
+                "df","free","ps","uptime",
+                /* BASH · el shell en el que la sesion YA ESTA.
+                 *
+                 * `bash --version` contestaba `bash: command not found` en la
+                 * persona Debian y `bash: applet not found` en la de SUSE — en
+                 * cajas cuyo `$SHELL` es /bin/bash y cuyo prompt es el de bash.
+                 * El shell no podia encontrarse a si mismo, y es de los
+                 * primeros comandos que alguien escribe.
+                 *
+                 * El binario estaba (`debian-bash`, el mismo que sirve la
+                 * sesion); lo que faltaba era que se pudiera LLAMAR por su
+                 * nombre.  Se descubrio usando la caja a mano. */
+                "bash", NULL };
             int is_cu = 0;
             for (int i = 0; cu[i]; ++i) if (strcmp(base, cu[i]) == 0) { is_cu = 1; break; }
             int is_glibc = (strcmp(pc.libc, "glibc") == 0);

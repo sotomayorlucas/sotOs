@@ -248,7 +248,23 @@ set(SOTFS_DAVE_DOTNET "${CMAKE_SOURCE_DIR}/src/test/dave-clr/dotnet64.exe")
 # busybox de sotOs: es el que venia dentro de la imagen OCI.
 set(SOTFS_OCI_BUSYBOX "${CMAKE_SOURCE_DIR}/src/test/sotOs-oci/bin/oci-busybox")
 
-file(GLOB SOTFS_DEBIAN_COREUTILS "${SOTFS_GLIBCDYN_DIR}/bin/debian-*")
+# EL GLOB ES DE TODAS LAS PERSONAS, NO SOLO DE DEBIAN.
+#
+# Decia `bin/debian-*`, con `fedora-uname` y `fedora-cat` agregados a mano mas
+# abajo.  Asi que los binarios de Fedora y de openSUSE importados despues NO SE
+# EMPAQUETABAN, y la resolucion `<os_id>-<nombre>` caia al de Debian sin decir
+# nada: las tres personas servian `coreutils 9.7`, el de Debian, cuando Fedora
+# trae 9.6 y Leap 15.6 trae 8.32.  Un SUSE con coreutils de 2025 en vez del de
+# 2020 lo nota cualquiera que administre SUSE.
+#
+# Un glob que enumera UNA distro es el mismo defecto que este arco lleva
+# sacando: una lista escrita a mano que decide sobre un hecho de N.
+file(GLOB SOTFS_PERSONA_BINS "${SOTFS_GLIBCDYN_DIR}/bin/*")
+list(REMOVE_ITEM SOTFS_PERSONA_BINS
+    "${SOTFS_GLIBCDYN_DIR}/bin/hello-glibc-dyn")   # no es de ninguna persona
+set(SOTFS_DEBIAN_COREUTILS ${SOTFS_PERSONA_BINS})
+# los que ademas se pasan por nombre mas abajo · se quitan para no empaquetar
+# el mismo archivo dos veces
 list(REMOVE_ITEM SOTFS_DEBIAN_COREUTILS
     "${SOTFS_GLIBCDYN_DIR}/bin/debian-bash"
     "${SOTFS_GLIBCDYN_DIR}/bin/debian-ls"
@@ -257,7 +273,9 @@ list(REMOVE_ITEM SOTFS_DEBIAN_COREUTILS
     "${SOTFS_GLIBCDYN_DIR}/bin/debian-uname"
     "${SOTFS_GLIBCDYN_DIR}/bin/debian-sort"
     "${SOTFS_GLIBCDYN_DIR}/bin/debian-env"
-    "${SOTFS_GLIBCDYN_DIR}/bin/debian-date")
+    "${SOTFS_GLIBCDYN_DIR}/bin/debian-date"
+    "${SOTFS_GLIBCDYN_DIR}/bin/fedora-uname"
+    "${SOTFS_GLIBCDYN_DIR}/bin/fedora-cat")
 # TUI · xterm terminfo + ncurses closure for nano/less/vim.  ncurses/tinfo loads
 # the xterm terminfo entry from /usr/share/terminfo/x/xterm (guests get TERM=xterm);
 # libtinfo/libncursesw are the runtime shared libs.  Real Debian files (compiled

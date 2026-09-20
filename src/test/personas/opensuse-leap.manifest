@@ -1,0 +1,24 @@
+# lucAs · procedencia de los binarios de la persona «opensuse-leap»
+# GENERADO por tools/persona-import.sh · no editar a mano
+#
+# Cada linea es un archivo que corre DENTRO de la caja y de donde salio.
+# `verif` es lo que contesto el verificador del propio gestor de la
+# distro (dpkg -V / rpm -V) sobre el archivo instalado.
+#
+# Este archivo NO se empaqueta en la imagen · un inventario de lo que se
+# falsifico, viajando dentro de la caja, seria el tell mas caro de todos.
+#
+image	registry.opensuse.org/opensuse/leap:15.6
+digest	registry.opensuse.org/opensuse/leap@sha256:a783ee8a37eef5e06dfd44c715ff5a228dfce4328415e5bc5651c9d99a95045d
+imported	2026-09-20T19:12:53Z
+#
+# fixture                                            paquete                version                    verif   sha256
+src/test/sotOs-glibc-dyn/bin/opensuse-leap-ls        coreutils              8.32-150400.9.9.1.x86_64   OK      29aced58b9afd0065572a741b5f0a9508b252f5747b7b81524ef2f10cfff7320
+src/test/sotOs-glibc-dyn/bin/opensuse-leap-cat       coreutils              8.32-150400.9.9.1.x86_64   OK      23891852c843e1a0d3b59d9b02436635d8cc39c9b119b85b7b0488728870341e
+src/test/sotOs-glibc-dyn/bin/opensuse-leap-uname     coreutils              8.32-150400.9.9.1.x86_64   OK      1a1454192b8e4d5e60cfa2e54f3c3c3edf8b17e6eb7b415c19309dbd22aac7bb
+src/test/sotOs-glibc-dyn/bin/opensuse-leap-grep      grep                   3.1-150000.4.6.1.x86_64    OK      033eed24b11a9b32537f11a342e38732698d8e7c81dfce34f183e22adaecce59
+#shared src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libc.so.6 de:debian              (sysroot unico · opensuse-leap corre con la de debian)
+#shared src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcap.so.2 de:debian              (sysroot unico · opensuse-leap corre con la de debian)
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libpcre.so.1 libpcre1               8.45-150000.20.13.1.x86_64 OK      ce434fe12c4fd41fc77d367d1c4a0c8e52391123ad103e88b224c15e18dc7e6b
+#shared src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libpcre2-8.so.0 de:fedora              (sysroot unico · opensuse-leap corre con la de fedora)
+#shared src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libselinux.so.1 de:fedora              (sysroot unico · opensuse-leap corre con la de fedora)

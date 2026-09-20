@@ -8,6 +8,43 @@ gestores, ni la seleccion de binarios, ni la ayuda del operador.
 Esto se midio: openSUSE Leap 15.6 se agrego DESPUES de que todo pasara a salir
 del catalogo, y fueron cinco pasos.  Lo que sigue es esa receta.
 
+## Los binarios: `tools/persona-import.sh`
+
+Los ejecutables que corren dentro de una persona son los REALES de esa distro,
+traidos de sus repos oficiales:
+
+```sh
+tools/persona-import.sh debian        ps:procps free:procps df:coreutils
+tools/persona-import.sh fedora        ls:coreutils grep:grep
+tools/persona-import.sh opensuse-leap ls:coreutils cat:coreutils
+cmake build && just build     # el glob de fixtures se evalua al CONFIGURAR
+```
+
+La descarga la hace el gestor de la propia distro dentro de su imagen oficial,
+asi que valida la firma GPG como en cualquier maquina; despues se verifica el
+archivo contra las sumas del paquete (`dpkg -V` / `rpm -V`, POR ARCHIVO — por
+paquete da falso en las imagenes `slim`, que borran documentacion).  El host no
+descarga ni ejecuta nada: del contenedor salen archivos y lineas de texto.
+
+Queda en `src/test/personas/<os_id>.manifest`: imagen con digest, paquete,
+version, resultado del verificador y sha256 de cada archivo.  Ese manifiesto NO
+se empaqueta en la imagen — un inventario de lo que se falsifico, viajando
+dentro de la caja, seria el tell mas caro de todos.
+
+`tools/persona-provenance-gate.sh` lo comprueba: integridad byte a byte, que
+nadie entro con el verificador en rojo, y cuantos fixtures siguen sin
+procedencia (contra un tope que solo puede bajar).
+
+POR QUE IMPORTA LA VERSION.  Leap 15.6 trae `coreutils 8.32`, de 2020; Fedora
+42 trae 9.6 y Debian 13 trae 9.7.  Servirle a un SUSE el coreutils de Debian es
+un tell para cualquiera que administre SUSE — y es lo que pasaba, porque el
+empaquetador recogia solo `bin/debian-*`.
+
+UNA SOLA BIBLIOTECA PARA TODAS.  La caja tiene UN sysroot, asi que `libc.so.6`
+es un archivo y solo puede ser uno.  El importador NO pisa la biblioteca que ya
+reclamo otra persona: conserva la que hay y lo anota en el manifiesto
+(`#shared`).  Hoy la glibc de todas es la de Debian, y esta escrito.
+
 ## Antes de escribir una linea: traer los datos de la distro REAL
 
 No se inventa una cadena.  Un numero de version redondeado, un compilador sin
