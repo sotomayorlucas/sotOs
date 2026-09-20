@@ -91,6 +91,47 @@ static void test_for_profile_two_personas(void) {
     assert(u.profile == LUCAS_PERSONA_DEBIAN && strcmp(u.host, "debian-app-01") == 0);
     assert(strcmp(a.name, u.name) != 0 && strcmp(a.host, u.host) != 0);
     /* an unknown profile falls back to Alpine (the canonical) */
+    /* ── LA HISTORIA COMPLETA VIENE EN EL MISMO REGISTRO ─────────────────
+     *
+     * Antes el struct llevaba solo nombre y hostname, y el kernel de cada
+     * distro estaba escrito aparte en `handlers_proc.c`.  Dos sitios que
+     * tenian que estar de acuerdo sin que nada los obligara — y el dia que
+     * uno se olvide, una sesion dice Debian por `uname -r` y Alpine por
+     * `/etc/os-release`, que es la contradiccion que un analista necesita.
+     *
+     * Se comprueban los CAMPOS, no solo que esten: una version redondeada
+     * («3.20» donde va «3.20.10») es una huella, porque ningun Alpine real
+     * escribe eso en `/etc/alpine-release`. */
+    assert(strcmp(a.os_id, "alpine") == 0);
+    assert(strcmp(a.os_version, "3.20.10") == 0);
+    assert(strcmp(a.kernel_release, "6.6.30-0-lts") == 0);
+    assert(strcmp(a.libc, "musl") == 0 && strcmp(a.pkg, "apk") == 0);
+
+    assert(strcmp(u.os_id, "debian") == 0);
+    assert(strcmp(u.kernel_release, "6.12.43+deb13-amd64") == 0);
+    assert(strcmp(u.libc, "glibc") == 0 && strcmp(u.pkg, "apt") == 0);
+
+    /* Y LAS DOS HISTORIAS DIVERGEN EN TODOS LOS EJES · que dos distros
+     * compartan un campo de identidad es justamente lo que delata que la
+     * persona es una mascara y no una maquina. */
+    assert(strcmp(a.host, u.host) != 0);
+    assert(strcmp(a.os_id, u.os_id) != 0);
+    assert(strcmp(a.kernel_release, u.kernel_release) != 0);
+    assert(strcmp(a.libc, u.libc) != 0);
+    assert(strcmp(a.pkg, u.pkg) != 0);
+
+    /* EL CATALOGO SE PUEDE RECORRER SIN SABER QUE HAY · quien liste las
+     * distros —el operador, `sotctl`, el selector— no tiene que conocerlas,
+     * o agregar una seria tocarlo a el tambien. */
+    assert(lucas_persona_count() >= 2);
+    for (int i = 0; i < lucas_persona_count(); ++i) {
+        const lucas_persona_t *p = lucas_persona_at(i);
+        assert(p && p->host[0] && p->os_id[0] && p->kernel_release[0]);
+        assert(p->libc[0] && p->pkg[0]);
+    }
+    assert(lucas_persona_at(-1) == 0);
+    assert(lucas_persona_at(lucas_persona_count()) == 0);
+
     lucas_persona_for_profile(99, &x);
     assert(x.profile == LUCAS_PERSONA_ALPINE && strcmp(x.host, "prod-db-01") == 0);
 }

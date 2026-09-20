@@ -3099,9 +3099,19 @@ void orch_ssh_shell_run(uint16_t conn_id)
      * proving the M3 per-session seam serves distinct stories, not a global skin.
      * Counter 0 (the FIRST session after boot) = Alpine, so single-session gates
      * stay Alpine-deterministic; the 2nd session gets Debian. */
-    /* `sotctl persona set <name>` can PIN the selection (g_persona_pin: -1 =
-     * round-robin · 0 = alpine · 1 = debian).  Default round-robin; counter 0 (the
-     * first session after boot) = Alpine so single-session gates stay determinate. */
+    /* `sotctl persona set <name>` elige la persona (g_persona_pin: -1 =
+     * round-robin · 0 = alpine · 1 = debian).
+     *
+     * EL VALOR POR OMISION ES 0 —Alpine PINEADO—, no round-robin.  Este
+     * comentario decia lo contrario y era el unico sitio del arbol que lo
+     * decia: la razon esta escrita donde vive el dato (ver `g_persona_pin`),
+     * y es que UNA IP que cambia de distro entre conexiones es una delacion
+     * por si sola.  El round-robin es la DEMO de la costura por sesion y se
+     * pide a proposito.
+     *
+     * Un comentario que contradice al codigo a tres lineas de distancia no es
+     * un detalle: `second-persona-gate` le creyo a este y no al otro, y falla
+     * desde entonces esperando una divergencia que nadie pidio. */
     extern int orch_persona_pin_get(void);
     static unsigned g_persona_rr = 0;
     int pin = orch_persona_pin_get();

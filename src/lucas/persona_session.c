@@ -24,14 +24,6 @@ static int slot_find(uint32_t session)
     return -1;
 }
 
-/* Bounded copy into a fixed char field (no string.h dep). */
-static void field_copy(char *dst, int cap, const char *src)
-{
-    int i = 0;
-    if (src) for (; i < cap - 1 && src[i]; i++) dst[i] = src[i];
-    dst[i] = '\0';
-}
-
 void lucas_persona_session_init(void)
 {
     for (int i = 0; i < LUCAS_PERSONA_SESS_MAX; i++) g_tab[i].used = 0;
@@ -65,20 +57,56 @@ void lucas_persona_session_clear(uint32_t session)
     if (i >= 0) g_tab[i].used = 0;
 }
 
+/* ── EL CATALOGO DE DISTROS ───────────────────────────────────────────────
+ *
+ * Una fila por distro, y la fila ES la distro.  Antes esto era un `if
+ * (profile == DEBIAN) … else …` aqui y OTRO igual en `handlers_proc.c` con
+ * las cadenas del kernel escritas inline: dos sitios que tenian que estar de
+ * acuerdo sin que nada los obligara.
+ *
+ * Los valores no se inventan.  Salen de la maquina de verdad —
+ * `tools/fidelity/fidelity-diff.sh` los compara contra el contenedor real de
+ * cada distro— y por eso estan escritos completos, con el punto y la revision:
+ * `3.20.10` y no `3.20`, `6.6.30-0-lts` y no `6.6`.  Una version redondeada es
+ * una huella: ningun Alpine dice `3.20` a secas en `/etc/alpine-release`.
+ *
+ * AGREGAR UNA DISTRO ES AGREGAR UNA FILA.  Lo que hace falta ademas es su
+ * tabla de archivos en `backends_static.c` —que es contenido, no identidad— y
+ * los binarios de su userland; pero QUIEN ES no se toca en ningun otro sitio.
+ */
+static const lucas_persona_t g_distros[] = {
+    { LUCAS_PERSONA_ALPINE, 2, "alpine-edge", "prod-db-01",
+      "alpine", "Alpine Linux", "3.20.10",
+      "6.6.30-0-lts",
+      "#1-Alpine SMP PREEMPT_DYNAMIC 2024-05-22 10:00:00",
+      "musl", "apk" },
+
+    { LUCAS_PERSONA_DEBIAN, 2, "debian-trixie", "debian-app-01",
+      "debian", "Debian GNU/Linux", "13",
+      "6.12.43+deb13-amd64",
+      "#1 SMP PREEMPT_DYNAMIC Debian 6.12.43-1 (2025-08-21)",
+      "glibc", "apt" },
+};
+
+int lucas_persona_count(void)
+{ return (int)(sizeof(g_distros) / sizeof(g_distros[0])); }
+
+const lucas_persona_t *lucas_persona_at(int i)
+{ return (i >= 0 && i < lucas_persona_count()) ? &g_distros[i] : 0; }
+
 void lucas_persona_for_profile(uint8_t profile, lucas_persona_t *out)
 {
     if (!out) return;
-    out->tier = 2;                             /* the Tier-2 surface SSH sessions wear */
-    if (profile == LUCAS_PERSONA_DEBIAN) {
-        out->profile = LUCAS_PERSONA_DEBIAN;
-        field_copy(out->name, LUCAS_PERSONA_NAME_MAX, "debian-trixie");
-        /* host MUST equal debian_entries' /etc/hostname (uname -n coherence). */
-        field_copy(out->host, LUCAS_PERSONA_HOST_MAX, "debian-app-01");
+    for (int i = 0; i < lucas_persona_count(); ++i) {
+        if (g_distros[i].profile != profile) continue;
+        *out = g_distros[i];
         return;
     }
-    out->profile = LUCAS_PERSONA_ALPINE;
-    field_copy(out->name, LUCAS_PERSONA_NAME_MAX, "alpine-edge");
-    field_copy(out->host, LUCAS_PERSONA_HOST_MAX, "prod-db-01");
+    /* UN PERFIL QUE NO EXISTE CAE EN LA PRIMERA, y eso es deliberado: la
+     * alternativa —devolver una persona vacia— haria que la sesion conteste
+     * un `uname` sin nodename y un `/etc/os-release` sin ID, que es una
+     * huella mucho mas grande que llevar la identidad equivocada. */
+    *out = g_distros[0];
 }
 
 void lucas_persona_default(lucas_persona_t *out)

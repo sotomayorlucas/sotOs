@@ -300,15 +300,26 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
             strcpy(utsname.nodename, pc.host);
         else
             strcpy(utsname.nodename, (st->tier == 2) ? "prod-db-01" : "alpine-host");
-        /* release/version are persona-aware too — a session's `uname -a` MUST
-         * match its own /proc/version.  Debian → the trixie 6.12 kernel; everyone
-         * else → the Alpine linux-lts kernel. */
-        if (have_ctx && pc.profile == LUCAS_PERSONA_DEBIAN) {
-            strcpy(utsname.release, "6.12.43+deb13-amd64");
-            strcpy(utsname.version, "#1 SMP PREEMPT_DYNAMIC Debian 6.12.43-1 (2025-08-21)");
+        /* release/version SALEN DE LA PERSONA · el `uname -a` de una sesion
+         * tiene que coincidir con SU `/proc/version`, y la unica forma de que
+         * no se puedan contradecir es que los dos LEAN el mismo campo.
+         *
+         * Esto era un `if (profile == DEBIAN)` con las dos cadenas del kernel
+         * escritas aqui adentro, mientras `persona_session.c` tenia el nombre
+         * y el hostname de las mismas distros.  Dos sitios que tenian que
+         * estar de acuerdo sin que nada los obligara — y agregar una tercera
+         * distro era acordarse de los dos. */
+        if (have_ctx && pc.kernel_release[0]) {
+            strcpy(utsname.release, pc.kernel_release);
+            strcpy(utsname.version, pc.kernel_version);
         } else {
-            strcpy(utsname.release, "6.6.30-0-lts");
-            strcpy(utsname.version, "#1-Alpine SMP PREEMPT_DYNAMIC 2024-05-22 10:00:00");
+            /* Sin contexto de sesion —el operador, o un invitado de
+             * compatibilidad— se usa la persona por omision, que tambien sale
+             * del catalogo y no de una cadena suelta. */
+            lucas_persona_t d;
+            lucas_persona_default(&d);
+            strcpy(utsname.release, d.kernel_release);
+            strcpy(utsname.version, d.kernel_version);
         }
     }
     strcpy(utsname.machine,  "x86_64");

@@ -21,13 +21,62 @@
 #define LUCAS_PERSONA_SESS_MAX   16   /* concurrent sessions (== sotfs sess max) */
 #define LUCAS_PERSONA_NAME_MAX   16   /* operator persona label */
 #define LUCAS_PERSONA_HOST_MAX   24   /* attacker-visible nodename */
+#define LUCAS_PERSONA_ID_MAX     16   /* os-release ID= · "alpine", "debian"  */
+#define LUCAS_PERSONA_OSNAME_MAX 32   /* os-release NAME= · "Alpine Linux"    */
+#define LUCAS_PERSONA_VER_MAX    24   /* os-release VERSION_ID= · "3.20.10"   */
+#define LUCAS_PERSONA_KREL_MAX   40   /* uname -r · "6.6.30-0-lts"            */
+#define LUCAS_PERSONA_KVER_MAX   72   /* uname -v · la linea larga del kernel */
+#define LUCAS_PERSONA_TOOL_MAX    8   /* "musl"/"glibc" · "apk"/"apt"/"dnf"   */
 
+/* ── LA HISTORIA DE UNA DISTRO, EN UN SOLO REGISTRO ───────────────────────
+ *
+ * Antes este struct llevaba solo el nombre y el hostname, y EL RESTO de lo
+ * que una distro dice de si misma estaba repartido: la version del kernel en
+ * `handlers_proc.c` (un `if (profile == DEBIAN)` con las cadenas inline), el
+ * `/etc/os-release` en `backends_static.c`, el hostname otra vez en su tabla
+ * de archivos.
+ *
+ * Eso no es un problema de estilo.  Agregar una distro obligaba a tocar cada
+ * uno de esos sitios, y el dia que se olvide uno, una sesion contesta Fedora
+ * por `uname` y Alpine por `/etc/os-release` — que es EXACTAMENTE la
+ * incoherencia que `persona-coherence-gate` existe para atrapar, escrita por
+ * nosotros mismos.
+ *
+ * Ahora la historia es UN dato.  Cada sitio que la cuenta la LEE de aqui, y
+ * agregar una distro es una fila.
+ *
+ * Los campos son de tamaño fijo a proposito: este modulo es freestanding —
+ * sin malloc, sin seL4, sin vfs— para poder probarlo en el host con `cc`, y
+ * un puntero a una cadena de otro sitio volveria a repartir el hecho. */
 typedef struct {
     uint8_t profile;                      /* lucas_profile_t value (0=alpine,1=ubuntu) */
     uint8_t tier;                         /* containment tier (2 = the canary surface) */
     char    name[LUCAS_PERSONA_NAME_MAX]; /* operator label, e.g. "alpine-edge" */
     char    host[LUCAS_PERSONA_HOST_MAX]; /* attacker-visible nodename, e.g. "prod-db-01" */
+
+    /* Lo que la distro dice de si misma · `/etc/os-release`. */
+    char    os_id[LUCAS_PERSONA_ID_MAX];       /* ID=        · "alpine"       */
+    char    os_name[LUCAS_PERSONA_OSNAME_MAX]; /* NAME=      · "Alpine Linux" */
+    char    os_version[LUCAS_PERSONA_VER_MAX]; /* VERSION_ID= · "3.20.10"     */
+
+    /* Lo que el kernel dice · `uname -r` y `uname -v`, que TIENEN que
+     * coincidir con `/proc/version` y `/sys/kernel/osrelease`.  Tres sitios
+     * que leen el mismo campo no se pueden contradecir. */
+    char    kernel_release[LUCAS_PERSONA_KREL_MAX];
+    char    kernel_version[LUCAS_PERSONA_KVER_MAX];
+
+    /* Con que esta construida y con que se instala · no son cosmeticos: la
+     * libc decide que binarios corren, y el gestor de paquetes es por donde
+     * un atacante trae lo que le falta. */
+    char    libc[LUCAS_PERSONA_TOOL_MAX];  /* "musl" · "glibc"        */
+    char    pkg[LUCAS_PERSONA_TOOL_MAX];   /* "apk" · "apt" · "dnf"   */
 } lucas_persona_t;
+
+/* Cuantas distros conoce lucAs, y como recorrerlas.  Quien quiera LISTARLAS
+ * —el operador, `sotctl`, el selector round-robin— no tiene que saber cuales
+ * son ni cuantas: si lo supiera, agregar una seria tocarlo a el tambien. */
+int  lucas_persona_count(void);
+const lucas_persona_t *lucas_persona_at(int i);
 
 void lucas_persona_session_init(void);
 
