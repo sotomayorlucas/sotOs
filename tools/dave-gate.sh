@@ -540,8 +540,34 @@ ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-225}"
 # unica suite que todavia no imprime su resumen, asi que no hay `ntexec` que
 # poner en su lugar; el piso queda como ALARMA GRUESA y se vuelve a medir cada
 # vez que un arreglo quita reintentos.
-ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2150}"
-ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-336}"
+# 2182 → 2057 · TERCERA VEZ QUE ESTE PISO BAJA AL ARREGLAR, y el comentario de
+# abajo ya lo explicaba: las llamadas que fallaban y se reintentaban dejan de
+# hacerlo.  virtual.c sigue llegando a la linea 2627, la misma de antes, y los
+# hallazgos cayeron de 336 a 311.
+ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2050}"
+# Y DE 336 A 311 · LA VENTANA DE DIRECCIONES SE HONRA, NO SE RECHAZA.
+#
+# `MEM_ADDRESS_REQUIREMENTS` pide que la reserva caiga DENTRO de un rango.  No
+# es un capricho: es como un asignador moderno consigue que todos sus bloques
+# queden a distancia de un salto relativo de 32 bits, y como algunos packers se
+# colocan donde su codigo generado espera estar.
+#
+# daVE validaba el rango y contestaba NOT_IMPLEMENTED cuando de verdad acotaba
+# — honesto, y la alternativa de devolver una direccion FUERA del rango habria
+# sido peor.  Ahora el modelo de VADs sabe colocar dentro de una ventana.
+#
+# Y NO PODER COLOCARLA NO ES LO MISMO QUE UN RANGO IMPOSIBLE: si el rango es
+# mas chico que lo pedido, la peticion se contradice y es INVALID_PARAMETER; si
+# entra pero no hay hueco, es CONFLICTING_ADDRESSES.  Fundirlos hace que quien
+# reintente con otro rango no sepa si vale la pena.
+#
+# El parser del `MEM_EXTENDED_PARAMETER` lo comparten `NtMapViewOfSectionEx` y
+# `NtAllocateVirtualMemoryEx` · escrito dos veces se separaria, y la primera
+# vez que se notara seria cuando una aceptara un rango que la otra rechaza.
+# Y un tipo de parametro que NO se modela ya no se salta en silencio: se cuenta
+# y se dice, porque seguir adelante devolveria memoria que no cumple lo pedido
+# con el programa creyendo que si.
+ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-311}"
 # HITO 7 · LA VISTA DE 32 BITS DEL REGISTRO · `Wow6432Node`.
 #
 # Un proceso de 32 bits que escribe en

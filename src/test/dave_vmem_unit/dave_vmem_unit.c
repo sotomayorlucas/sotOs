@@ -736,10 +736,16 @@ int main(void)
               "sin parametros extendidos: reserva y confirma"); }
         chk(get64(PB) != 0, "y devuelve una base");
 
-        /* CON extendidos · NO se delega · sirven para pedir un nodo NUMA o un
-         * rango obligatorio, y daVE no modela ninguno: atender la llamada
-         * ignorandolos devolveria memoria que NO cumple lo que el programa
-         * pidio, y el programa seguiria creyendo que si. */
+        /* CON extendidos que NO se modelan · NOT_IMPLEMENTED.
+         *
+         * Sirven para pedir un nodo NUMA, una particion de memoria o banderas
+         * de atributo.  Atender la llamada IGNORANDOLOS devolveria memoria
+         * que no cumple lo que el programa pidio, y el programa seguiria
+         * creyendo que si — la definicion del stub silencioso.
+         *
+         * El RANGO OBLIGATORIO si se modela ahora (ver `dave_vm_alloc_in`), y
+         * tiene su propio grupo mas abajo.  Aqui se pasa el tipo 0, que no es
+         * ninguno. */
         put64(PB, 0); put64(PS, 0x2000);
         { uint64_t a[7] = { DAVE_CURRENT_PROCESS, PB, PS,
                             DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW, PB, 1 };
@@ -938,6 +944,65 @@ int main(void)
         chk(nt("NtAllocateVirtualMemory", 0 /*NULL*/, PB, 0, PS,
                DAVE_MEM_RESERVE, RW) != 0,
             "y reservar con handle NULL tampoco");
+    }
+
+    grp("AR · LA VENTANA DE DIRECCIONES · se honra, no se rechaza");
+    {
+        reset();
+        uint16_t id = dave_nt_by_name("NtAllocateVirtualMemoryEx")->id;
+        uint64_t out = 0;
+
+        /* `MEM_EXTENDED_PARAMETER` · tipo(8) valor(8).  El valor es el
+         * PUNTERO a `MEM_ADDRESS_REQUIREMENTS` = { lo, hi, alineacion }. */
+        #define EXT ((uint64_t)GBASE + 0x800)
+        #define REQ ((uint64_t)GBASE + 0x820)
+        put64(EXT + 0, 1 /*MemExtendedParameterAddressRequirements*/);
+        put64(EXT + 8, REQ);
+
+        /* `hi` es el ULTIMO BYTE UTILIZABLE · un `n*PAGINA` se rechaza y un
+         * `n*PAGINA - 1` se acepta.  Confundirlos corre el limite una pagina
+         * entera. */
+        put64(REQ + 0, 0);
+        put64(REQ + 8, 0x30000000ull);        /* multiplo de pagina · MAL */
+        put64(REQ + 16, 0);
+        put64(PB, 0); put64(PS, 0x1000);
+        { uint64_t a[7] = { DAVE_CURRENT_PROCESS, PB, PS,
+                            DAVE_MEM_RESERVE, RW, EXT, 1 };
+          chk(dave_nt_dispatch(&C, id, a, &out) == 0xC000000Du,
+              "un tope que NO termina en `...FFF` es INVALID_PARAMETER"); }
+
+        put64(REQ + 8, 0x30000000ull - 1);    /* el ultimo byte · BIEN */
+        put64(PB, 0); put64(PS, 0x1000);
+        { uint64_t a[7] = { DAVE_CURRENT_PROCESS, PB, PS,
+                            DAVE_MEM_RESERVE, RW, EXT, 1 };
+          chk(dave_nt_dispatch(&C, id, a, &out) == 0,
+              "y con el tope correcto, se reserva"); }
+        { uint64_t b = get64(PB);
+          chk(b != 0 && b + 0x1000 <= 0x30000000ull,
+              "…y la direccion CAE DENTRO de la ventana · devolver una fuera "
+              "seria peor que fallar: el programa pidio un limite justo "
+              "porque le importa"); }
+
+        /* Un rango MAS CHICO que lo pedido es una peticion que se contradice
+         * a si misma · otra cosa que «no hay hueco». */
+        put64(REQ + 0, 0x40000000ull);
+        put64(REQ + 8, 0x40001000ull - 1);    /* una sola pagina de ventana */
+        put64(PB, 0); put64(PS, 0x10000);     /* y se piden dieciseis */
+        { uint64_t a[7] = { DAVE_CURRENT_PROCESS, PB, PS,
+                            DAVE_MEM_RESERVE, RW, EXT, 1 };
+          chk(dave_nt_dispatch(&C, id, a, &out) == 0xC000000Du,
+              "un rango mas chico que lo pedido es INVALID_PARAMETER · no "
+              "«no hay hueco»: quien reintente con otro rango tiene que saber "
+              "si vale la pena"); }
+
+        /* Y un tipo de parametro que no se modela NO se salta en silencio. */
+        put64(EXT + 0, 2 /*MemExtendedParameterNumaNode*/);
+        put64(PB, 0); put64(PS, 0x1000);
+        { uint64_t a[7] = { DAVE_CURRENT_PROCESS, PB, PS,
+                            DAVE_MEM_RESERVE, RW, EXT, 1 };
+          chk(dave_nt_dispatch(&C, id, a, &out) == DAVE_STATUS_NOT_IMPLEMENTED,
+              "un parametro extendido que NO se modela se DICE · seguir "
+              "adelante devolveria memoria que no cumple lo pedido"); }
     }
 
     printf("dave_vmem_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

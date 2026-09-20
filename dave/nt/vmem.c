@@ -85,7 +85,18 @@ static void vm_prov(dave_io_ctx_t *c, uint8_t pred, const char *name,
 
 /* NtAllocateVirtualMemory(ProcessHandle, *BaseAddress, ZeroBits, *RegionSize,
  *                         AllocationType, Protect) */
+/* La VENTANA de `MEM_ADDRESS_REQUIREMENTS` viaja aparte de `args` porque no
+ * es un argumento de `NtAllocateVirtualMemory`: es de la version `Ex`, y las
+ * dos comparten cuerpo.  Meterla en un `args` inventado seria darle a la
+ * version vieja un parametro que no tiene. */
+static uint32_t alloc_vm_in(void *ctx, const uint64_t *args, uint64_t *out,
+                            uint64_t win_lo, uint64_t win_hi);
+
 static uint32_t nt_alloc_vm(void *ctx, const uint64_t *args, uint64_t *out)
+{ return alloc_vm_in(ctx, args, out, 0, 0); }
+
+static uint32_t alloc_vm_in(void *ctx, const uint64_t *args, uint64_t *out,
+                            uint64_t win_lo, uint64_t win_hi)
 {
     (void)out;
     dave_io_ctx_t *c = ctx;
@@ -117,8 +128,9 @@ static uint32_t nt_alloc_vm(void *ctx, const uint64_t *args, uint64_t *out)
     uint32_t st = DAVE_STATUS_INSUFFICIENT_RESOURCES;
     for (int attempt = 0; attempt < 8; ++attempt) {
         base = base0; size = size0;
-        st = dave_vm_alloc(c->vm, &base, &size, args[2],
-                           DAVE_ARG_U32(args[4]), DAVE_ARG_U32(args[5]));
+        st = dave_vm_alloc_in(c->vm, &base, &size, args[2],
+                              DAVE_ARG_U32(args[4]), DAVE_ARG_U32(args[5]),
+                              win_lo, win_hi);
         if (st != DAVE_STATUS_SUCCESS) {
             vm_prov(c, DAVE_PRED_MAP, "NtAllocateVirtualMemory", base, st, 0);
             return st;
@@ -454,9 +466,23 @@ static uint32_t nt_alloc_vm_ex(void *ctx, const uint64_t *args, uint64_t *out)
      * de cuatro bytes en los dos anchos.
      *
      * `ExtendedParameters` SI es un puntero, y ahi los ocho bytes son suyos. */
-    if (args[5] != 0 || DAVE_ARG_U32(args[6]) != 0) {
-        dave_nt_unmodeled(c, "NtQueryVirtualMemory", DAVE_ARG_U32(args[2]));
-        return DAVE_STATUS_NOT_IMPLEMENTED;
+    /* ── LOS PARAMETROS EXTENDIDOS · YA NO SE CONTESTA «NO SE» ──────────
+     *
+     * `MEM_ADDRESS_REQUIREMENTS` pide que la reserva caiga DENTRO de un
+     * rango.  No es un capricho: es como un asignador moderno consigue que
+     * todos sus bloques queden a distancia de un salto relativo de 32 bits, y
+     * como algunos packers se colocan donde su codigo generado espera estar.
+     *
+     * Antes se validaba y se contestaba NOT_IMPLEMENTED cuando el rango de
+     * verdad acotaba — honesto, pero caro: devolver una direccion FUERA del
+     * rango habria sido peor, y no devolver ninguna dejaba sin medir todo el
+     * bloque.  Ahora el modelo de VADs sabe colocar dentro de una ventana. */
+    uint64_t win_lo = 0, win_hi = 0;
+    uint32_t count = DAVE_ARG_U32(args[6]);
+    if (count && !args[5]) return DAVE_STATUS_INVALID_PARAMETER;
+    if (count) {
+        uint32_t st = dave_nt_addr_req(c, args[5], count, &win_lo, &win_hi);
+        if (st != DAVE_STATUS_SUCCESS) return st;
     }
 
     /* Se rearma el marco de la otra: `ZeroBits` en cero, que es lo que
@@ -470,7 +496,7 @@ static uint32_t nt_alloc_vm_ex(void *ctx, const uint64_t *args, uint64_t *out)
     a[5] = DAVE_ARG_U32(args[4]);   /* Protect        · ULONG, y en la PILA:
                                      * se estrecha AQUI, en el borde, y no se
                                      * confia en que la de abajo lo haga */
-    return nt_alloc_vm(ctx, a, out);
+    return alloc_vm_in(ctx, a, out, win_lo, win_hi);
 }
 
 

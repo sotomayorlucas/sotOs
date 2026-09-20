@@ -644,6 +644,12 @@ uint32_t dave_nt_put_unicode_string(dave_io_ctx_t *c, uint64_t buf,
 #define DAVE_OM_NOT_DEVICE  0xFFFFFFFFu
 uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args);
 
+/* `MEM_ADDRESS_REQUIREMENTS` dentro de un `MEM_EXTENDED_PARAMETER` · valida y
+ * devuelve la ventana pedida (cero = sin limite por ese lado).  Ver el
+ * comentario en section.c. */
+uint32_t dave_nt_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
+                          uint64_t *out_lo, uint64_t *out_hi);
+
 /* Cuenta una clase NO MODELADA · incrementa el total y anota el par
  * (quien, clase) en el histograma.  Se llama SIEMPRE en vez de tocar
  * `n_info_unmodeled` a mano: un sitio que solo incremente el total deja el

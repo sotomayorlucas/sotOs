@@ -198,6 +198,26 @@ int dave_vm_prot_to_page(uint32_t protect);
  * baja —tipicamente por compatibilidad de 32 bits— y el error aparece cuando
  * ese programa trunca el puntero.  Si no hay hueco que cumpla, NT devuelve
  * STATUS_NO_MEMORY, y el test lo acepta como respuesta valida. */
+/* ── LA VENTANA DE DIRECCIONES · `MEM_ADDRESS_REQUIREMENTS` ──────────────
+ *
+ * Un llamador puede pedir que la reserva caiga DENTRO de un rango, y eso no
+ * es un capricho: es como un asignador moderno consigue que todos sus bloques
+ * queden a distancia de un salto relativo de 32 bits, y como algunos packers
+ * se colocan donde su codigo generado espera estar.
+ *
+ * `lo`/`hi` en cero significan «sin limite por ese lado».  `hi` es el ULTIMO
+ * BYTE UTILIZABLE, no el primero que sobra — confundirlos corre el limite una
+ * pagina entera, y el oraculo lo comprueba rechazando `n*PAGINA` y aceptando
+ * `n*PAGINA - 1`.
+ *
+ * NO PODER COLOCARLA NO ES LO MISMO QUE UN RANGO IMPOSIBLE: si el rango es
+ * mas chico que lo pedido, la peticion se contradice y es INVALID_PARAMETER;
+ * si entra pero no hay hueco, es CONFLICTING_ADDRESSES.  Fundirlos hace que
+ * quien reintenta con otro rango no sepa si vale la pena. */
+uint32_t dave_vm_alloc_in(dave_vm_t *v, uint64_t *base, uint64_t *size,
+                          uint64_t zero_bits, uint32_t type, uint32_t protect,
+                          uint64_t lo, uint64_t hi);
+
 uint32_t dave_vm_alloc(dave_vm_t *v, uint64_t *base, uint64_t *size,
                        uint64_t zero_bits, uint32_t alloc_type,
                        uint32_t protect);

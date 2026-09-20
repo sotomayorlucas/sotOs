@@ -202,16 +202,37 @@ static uint32_t nt_open_section(void *ctx, const uint64_t *args, uint64_t *out)
  * precisamente porque le importa. */
 #define DAVE_MEM_EXT_ADDR_REQUIREMENTS  1u
 
-static uint32_t check_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
-                               int *acota)
+/* Se exporta porque la piden DOS · `NtMapViewOfSectionEx` y
+ * `NtAllocateVirtualMemoryEx`.  Escrita dos veces se separaria, y la primera
+ * vez que se note sera cuando una acepte un rango que la otra rechaza —
+ * misma estructura, dos opiniones. */
+uint32_t dave_nt_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
+                          uint64_t *out_lo, uint64_t *out_hi)
 {
+    int acota_tmp = 0;
+    int *acota = &acota_tmp;
+    if (out_lo) *out_lo = 0;
+    if (out_hi) *out_hi = 0;
     *acota = 0;
     for (uint32_t i = 0; i < count; ++i) {
         uint64_t tag = 0, val = 0;
         if (c->mem.read(c->mem.user, ext + i * 16, &tag, 8) != 0 ||
             c->mem.read(c->mem.user, ext + i * 16 + 8, &val, 8) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
-        if ((tag & 0xFFu) != DAVE_MEM_EXT_ADDR_REQUIREMENTS) continue;
+        /* ── UN PARAMETRO EXTENDIDO QUE NO SE MODELA NO SE IGNORA ───────
+         *
+         * `MEM_EXTENDED_PARAMETER` puede pedir un nodo NUMA, una particion de
+         * memoria o banderas de atributo.  Saltarse el que no se entiende y
+         * seguir devuelve memoria que NO cumple lo que el programa pidio, y
+         * el programa sigue creyendo que si — que es la definicion del stub
+         * silencioso.
+         *
+         * Se atiende UNO: el rango obligatorio.  Los demas se cuentan y se
+         * dicen. */
+        if ((tag & 0xFFu) != DAVE_MEM_EXT_ADDR_REQUIREMENTS) {
+            dave_nt_unmodeled(c, "MEM_EXTENDED_PARAMETER", (uint32_t)(tag & 0xFFu));
+            return DAVE_STATUS_NOT_IMPLEMENTED;
+        }
         if (!val) return DAVE_STATUS_INVALID_PARAMETER;
 
         uint64_t lo = 0, hi = 0, align = 0;
@@ -226,10 +247,20 @@ static uint32_t check_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
             if (((hi + 1) & 0xFFFu) != 0) return DAVE_STATUS_INVALID_PARAMETER;
             if (hi > 0x00007FFFFFFEFFFFull) return DAVE_STATUS_INVALID_PARAMETER;
             *acota = 1;
+            if (out_hi) *out_hi = hi;
         }
-        if (lo) *acota = 1;
+        if (lo) { *acota = 1; if (out_lo) *out_lo = lo; }
     }
     return DAVE_STATUS_SUCCESS;
+}
+
+static uint32_t check_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
+                               int *acota)
+{
+    uint64_t lo = 0, hi = 0;
+    uint32_t st = dave_nt_addr_req(c, ext, count, &lo, &hi);
+    *acota = (lo || hi) ? 1 : 0;
+    return st;
 }
 
 /* NtMapViewOfSectionEx(Section, Process, *Base, *Offset, *ViewSize,

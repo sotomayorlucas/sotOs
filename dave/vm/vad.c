@@ -208,8 +208,17 @@ static uint32_t vm_register_ex(dave_vm_t *v, uint64_t base, uint64_t size,
     return DAVE_STATUS_SUCCESS;
 }
 
+uint32_t dave_vm_alloc_in(dave_vm_t *v, uint64_t *base, uint64_t *size,
+                          uint64_t zero_bits, uint32_t type, uint32_t protect,
+                          uint64_t lo, uint64_t hi);
+
 uint32_t dave_vm_alloc(dave_vm_t *v, uint64_t *base, uint64_t *size,
                        uint64_t zero_bits, uint32_t type, uint32_t protect)
+{ return dave_vm_alloc_in(v, base, size, zero_bits, type, protect, 0, 0); }
+
+uint32_t dave_vm_alloc_in(dave_vm_t *v, uint64_t *base, uint64_t *size,
+                          uint64_t zero_bits, uint32_t type, uint32_t protect,
+                          uint64_t lo, uint64_t hi)
 {
     if (!v || !base || !size) return DAVE_STATUS_INVALID_PARAMETER;
     if (*size == 0) return DAVE_STATUS_INVALID_PARAMETER;
@@ -292,6 +301,14 @@ uint32_t dave_vm_alloc(dave_vm_t *v, uint64_t *base, uint64_t *size,
              * una pagina, y ahi NT devuelve NO_MEMORY — que es lo que el
              * oraculo acepta. */
             uint64_t ceiling = v->hi;
+            uint64_t floor_  = v->lo;
+            /* La VENTANA pedida · `hi` es el ultimo byte utilizable, asi que
+             * el techo exclusivo es `hi + 1`. */
+            if (hi && hi + 1 < ceiling) ceiling = hi + 1;
+            if (lo > floor_) floor_ = up(lo, GRAN);
+            if (floor_ >= ceiling || ceiling - floor_ < want)
+                return (lo || hi) ? DAVE_STATUS_INVALID_PARAMETER
+                                  : DAVE_STATUS_INSUFFICIENT_RESOURCES;
             if (zero_bits) {
                 if (zero_bits >= 32) return DAVE_STATUS_NO_MEMORY;
                 uint64_t lim = 1ull << (32 - zero_bits);
@@ -302,13 +319,22 @@ uint32_t dave_vm_alloc(dave_vm_t *v, uint64_t *base, uint64_t *size,
             /* La busqueda arranca del BUMP salvo que el techo lo deje fuera ·
              * una peticion con zero_bits no puede heredar el bump de una sin
              * el, o siempre fallaria despues de la primera reserva alta. */
-            uint64_t at = (v->bump < ceiling) ? v->bump : v->lo;
+            uint64_t at = (v->bump > floor_ && v->bump < ceiling)
+                            ? v->bump : floor_;
             while (at + want <= ceiling && !range_free(v, at, want)) at += GRAN;
-            if (at + want > ceiling)
+            if (at + want > ceiling) {
+                /* Con ventana, «no hay hueco» es CONFLICTING_ADDRESSES · el
+                 * rango era posible y esta ocupado, que es otra cosa que un
+                 * rango imposible. */
+                if (lo || hi) return DAVE_STATUS_CONFLICTING_ADDRESSES;
                 return zero_bits ? DAVE_STATUS_NO_MEMORY
                                  : DAVE_STATUS_INSUFFICIENT_RESOURCES;
+            }
             b = at;
-            if (!zero_bits) v->bump = at + want;
+            /* El BUMP solo se mueve en las peticiones SIN restriccion · una
+             * con ventana o con `zero_bits` que lo moviera dejaria a las
+             * siguientes buscando desde un sitio que no les sirve. */
+            if (!zero_bits && !lo && !hi) v->bump = at + want;
         } else {
             if (b < v->lo || b + sz > v->hi)
                 return DAVE_STATUS_CONFLICTING_ADDRESSES;
