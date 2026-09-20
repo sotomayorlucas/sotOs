@@ -990,7 +990,27 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1103}"
 # El de solo lectura es ademas el MISMO criterio que ya impide sobreescribirlo
 # desde `NtCreateFile`: si daVE lo respetara por un camino y no por el otro,
 # una muestra borraria por el que no mira.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-351}"
+# Y DE 351 A 338 · LOS NOMBRES DE ARCHIVO TAMPOCO DISTINGUEN MAYUSCULAS.
+#
+# Es el MISMO defecto que ya se pago en el espacio de nombres de objetos, en
+# el otro almacen.  NTFS conserva la forma con la que se creo el archivo y
+# compara sin distinguir; daVE comparaba byte a byte, asi que
+# `Documento.txt` y `documento.txt` eran DOS archivos.
+#
+# El filo es el mismo: una muestra que escribe `Documento.txt` donde ya hay un
+# `documento.txt` SOBREESCRIBE en Windows, y en daVE creaba uno nuevo — el
+# original quedaba intacto y el analisis informaba un archivo cifrado de
+# menos.
+#
+# El invariante del almacen compara con EL MISMO criterio.  Si distinguiera
+# mayusculas daria por buenos dos archivos que la busqueda considera uno, que
+# es la forma mas silenciosa de que un invariante deje de invariar.
+#
+# Y enlazar o renombrar un archivo a SU PROPIO NOMBRE: sin reemplazar es
+# COLLISION, con reemplazar es un no-op con EXITO — no hay nada que borrar ni
+# nada que mover.  Cuenta tambien cuando solo cambia la caja de las letras,
+# que es como el oraculo lo comprueba.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-338}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el

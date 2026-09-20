@@ -705,6 +705,22 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         if (enlazar && f->is_dir) return DAVE_STATUS_FILE_IS_A_DIRECTORY;
 
         dave_fs_file_t *dst = dave_fs_open(c->fs, name);
+
+        /* ── ENLAZAR O RENOMBRAR UN ARCHIVO A SU PROPIO NOMBRE ───────────
+         *
+         * El destino ES el origen.  Sin reemplazar, el nombre esta ocupado y
+         * la respuesta es COLLISION como con cualquier otro; CON reemplazar,
+         * la operacion es un no-op y tiene EXITO — no hay nada que borrar ni
+         * nada que mover.
+         *
+         * Cuenta tambien cuando solo cambia la caja de las letras, porque los
+         * nombres no distinguen mayusculas: `Foo.tmp` y `foo.tmp` son el
+         * mismo archivo (file.c:3052-3075). */
+        if (dst && dst == f) {
+            if (!(replace & 1u)) return DAVE_STATUS_OBJECT_NAME_COLLISION;
+            (void)iosb2(c, args[1], DAVE_STATUS_SUCCESS, 0);
+            return DAVE_STATUS_SUCCESS;
+        }
         if (dst && dst != f) {
             if (!(replace & 1u)) return DAVE_STATUS_OBJECT_NAME_COLLISION;
             /* ── REEMPLAZAR SOLO FUNCIONA ENTRE ARCHIVOS LLANOS ──────────

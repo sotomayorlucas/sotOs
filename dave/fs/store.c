@@ -25,19 +25,45 @@ void dave_fs_basename(const char *path, char *out, size_t cap)
     out[n] = 0;
 }
 
+/* ── UN NOMBRE DE ARCHIVO NO DISTINGUE MAYUSCULAS ────────────────────────
+ *
+ * NTFS conserva la forma con la que se creo el archivo y compara sin
+ * distinguir.  daVE comparaba byte a byte, asi que `Documento.txt` y
+ * `documento.txt` eran DOS archivos.
+ *
+ * Es el mismo defecto que ya se pago en el espacio de nombres de objetos, en
+ * el otro almacen, y aqui tiene el mismo filo: una muestra que escribe
+ * `Documento.txt` donde ya hay un `documento.txt` SOBREESCRIBE en Windows y
+ * en daVE creaba uno nuevo — el original quedaba intacto y el analisis
+ * informaba un archivo cifrado de menos.
+ *
+ * Se pliega para COMPARAR y no para guardar · el nombre que se devuelve es el
+ * que puso quien lo creo. */
+static int fs_name_eq(const char *a, const char *b)
+{
+    for (size_t i = 0; i < DAVE_FS_NAME_MAX; ++i) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+        if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+        if (x != y) return 0;
+        if (!x) return 1;
+    }
+    return 1;
+}
+
 dave_fs_file_t *dave_fs_open(dave_fs_t *s, const char *name)
 {
     if (!s || !name || !name[0]) return NULL;
     for (int i = 0; i < DAVE_FS_MAX_FILES; ++i)
         if (s->f[i].in_use && !s->f[i].deleted &&
-            strncmp(s->f[i].name, name, DAVE_FS_NAME_MAX) == 0)
+            fs_name_eq(s->f[i].name, name))
             return &s->f[i];
     /* ── Y DESPUES LOS ALIAS · un enlace duro es OTRO NOMBRE, no otro
      * archivo.  Se buscan SEGUNDO a proposito: el nombre propio de un archivo
      * gana sobre un alias que apunte a otro, porque el alias se crea cuando
      * el nombre esta libre y el propio no puede estarlo. */
     for (uint32_t i = 0; i < s->n_alias; ++i)
-        if (strncmp(s->alias[i].name, name, DAVE_FS_NAME_MAX) == 0) {
+        if (fs_name_eq(s->alias[i].name, name)) {
             dave_fs_file_t *f = dave_fs_by_id(s, s->alias[i].obj_id);
             if (f && !f->deleted) return f;
         }
@@ -250,8 +276,11 @@ int dave_fs_check(const dave_fs_t *s)
             const dave_fs_file_t *b = &s->f[j];
             if (!b->in_use) continue;
             if (a->obj_id == b->obj_id) return 0;          /* ids repetidos */
-            if (!a->deleted && !b->deleted &&
-                strncmp(a->name, b->name, DAVE_FS_NAME_MAX) == 0)
+            /* El invariante compara CON EL MISMO criterio que la busqueda ·
+             * si el invariante distinguiera mayusculas daria por buenos dos
+             * archivos que `dave_fs_open` considera el mismo, y esa es la
+             * forma mas silenciosa de que un invariante deje de invariar. */
+            if (!a->deleted && !b->deleted && fs_name_eq(a->name, b->name))
                 return 0;                                   /* nombres repetidos */
         }
     }

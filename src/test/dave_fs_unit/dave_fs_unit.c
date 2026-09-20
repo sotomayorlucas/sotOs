@@ -1217,6 +1217,51 @@ int main(void)
         chk(dave_fs_open(&FS, "log.txt") != 0, "y sigue ahi");
     }
 
+    grp("CI · LOS NOMBRES NO DISTINGUEN MAYUSCULAS · y se guardan como vienen");
+    {
+        reset(0);
+        dave_handle_t h = 0;
+        chk(open_opts("\\??\\C:\\Documento.txt", 2 /*FILE_CREATE*/, 0, &h) == 0,
+            "se crea `Documento.txt`");
+        /* Crear el mismo nombre en otra caja es COLISION · si fueran dos
+         * archivos, una muestra que escribe `documento.txt` donde ya hay un
+         * `Documento.txt` dejaria el original INTACTO, y el analisis
+         * informaria un archivo cifrado de menos. */
+        chk(open_opts("\\??\\C:\\documento.txt", 2, 0, 0) == 0xC0000035u,
+            "`documento.txt` en minuscula es COLISION · es el MISMO archivo");
+        chk(open_opts("\\??\\C:\\DOCUMENTO.TXT", 1 /*FILE_OPEN*/, 0, 0) == 0,
+            "y en mayusculas se ABRE");
+        { dave_fs_file_t *f = dave_fs_open(&FS, "dOcUmEnTo.TxT");
+          chk(f != 0, "el almacen lo encuentra con cualquier caja");
+          chk(strcmp(f->name, "Documento.txt") == 0,
+              "…pero lo GUARDA como lo escribieron · plegarlo al guardar haria "
+              "que el programa vea su propio nombre cambiado"); }
+        chk(dave_fs_check(&FS),
+            "y el invariante compara con EL MISMO criterio · si distinguiera "
+            "mayusculas daria por buenos dos archivos que la busqueda "
+            "considera uno");
+
+        /* Enlazar un archivo a su PROPIO nombre · con reemplazo es un no-op
+         * con exito, sin reemplazo es colision. */
+        memset(gm + (BUF2 - GBASE), 0, 64);
+        { const char *n = "DOCUMENTO.txt";
+          put32(BUF2 + 16, 13 * 2);
+          for (unsigned i = 0; i < 13; ++i) {
+              uint16_t w = (uint16_t)(unsigned char)n[i];
+              memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2);
+          } }
+        gm[BUF2 - GBASE] = 0;
+        { uint64_t a[5] = { h, IOSB, BUF2, 46, 11 /*Link*/ };
+          chk(call("NtSetInformationFile", a) == 0xC0000035u,
+              "enlazarlo a su propio nombre sin reemplazar es COLLISION"); }
+        gm[BUF2 - GBASE] = 1;
+        { uint64_t a[5] = { h, IOSB, BUF2, 46, 11 };
+          chk(call("NtSetInformationFile", a) == 0,
+              "…y CON reemplazar tiene exito · no hay nada que borrar ni nada "
+              "que mover"); }
+        chk(dave_fs_open(&FS, "Documento.txt") != 0, "y el archivo sigue");
+    }
+
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }
