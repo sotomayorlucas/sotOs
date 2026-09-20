@@ -1413,6 +1413,66 @@ static HANDLE WINAPI ds_CreateFileA(const char *name, DWORD access, DWORD share,
     return ds_CreateFileW(w, access, share, sa, disp, flags, t);
 }
 
+/* ── LAS VARIANTES ANSI · ensanchar y delegar, NUNCA reimplementar ───────
+ *
+ * Cada `...A` es su `...W` con la cadena ensanchada.  Escribirlas por separado
+ * seria tener el mismo camino dos veces, y el que se quede atras es el que
+ * nadie ejercita a diario — hasta que un binario viejo lo usa.
+ *
+ * El ensanchado es directo porque el arnes trabaja en ASCII: un byte por
+ * caracter.  Con una pagina de codigos de verdad esto seria
+ * `MultiByteToWideChar`, y el dia que haga falta va AQUI, en un solo sitio. */
+static unsigned ds_widen(const char *a, unsigned short *w, unsigned cap)
+{
+    unsigned i = 0;
+    if (!a) { if (cap) w[0] = 0; return 0; }
+    for (; a[i] && i + 1 < cap; ++i) w[i] = (unsigned char)a[i];
+    w[i] = 0;
+    return i;
+}
+static unsigned ds_narrow(const unsigned short *w, char *a, unsigned cap)
+{
+    unsigned i = 0;
+    if (!w) { if (cap) a[0] = 0; return 0; }
+    for (; w[i] && i + 1 < cap; ++i) a[i] = (char)(w[i] < 0x80 ? w[i] : '?');
+    a[i] = 0;
+    return i;
+}
+
+static BOOL WINAPI ds_DeleteFileA(const char *n)
+{ unsigned short w[520]; ds_widen(n, w, 520); return ds_DeleteFileW(w); }
+
+static BOOL WINAPI ds_CreateDirectoryA(const char *n, void *sa)
+{ unsigned short w[520]; ds_widen(n, w, 520); return ds_CreateDirectoryW(w, sa); }
+
+static BOOL WINAPI ds_SetFileAttributesA(const char *n, DWORD a)
+{ unsigned short w[520]; ds_widen(n, w, 520); return ds_SetFileAttributesW(w, a); }
+
+static DWORD WINAPI ds_GetFileAttributesA(const char *n)
+{ unsigned short w[520]; ds_widen(n, w, 520); return ds_GetFileAttributesW(w); }
+
+static DWORD WINAPI ds_GetTempPathA(DWORD c, char *b)
+{
+    unsigned short w[320];
+    DWORD n = ds_GetTempPathW(320, w);
+    if (!n || n >= 320) return n;
+    /* El contrato es el mismo que el de la version ancha · con buffer
+     * suficiente, el largo SIN el terminador; sin el, CON el. */
+    if (!b || c < n + 1) return n + 1;
+    return ds_narrow(w, b, c);
+}
+
+static UINT WINAPI ds_GetTempFileNameA(const char *dir, const char *pfx,
+                                       UINT unique, char *out)
+{
+    unsigned short wd[520], wp[8], wo[560];
+    ds_widen(dir, wd, 520);
+    ds_widen(pfx, wp, 8);
+    UINT r = ds_GetTempFileNameW(wd, wp, unique, wo);
+    if (r && out) ds_narrow(wo, out, 520);
+    return r;
+}
+
 IMP(CreateFileA, ds_CreateFileA);
 IMP(CreateFileW, ds_CreateFileW);
 IMP(CreateFileMappingA, ds_not_impl);
@@ -1421,7 +1481,7 @@ IMP(MapViewOfFile, ds_not_impl);
 IMP(UnmapViewOfFile, ds_not_impl);
 IMP(SetEndOfFile, ds_not_impl);
 IMP(SetFilePointer, ds_not_impl);
-IMP(DeleteFileA, ds_not_impl);
+IMP(DeleteFileA, ds_DeleteFileA);
 
 static BOOL WINAPI ds_WriteFile(HANDLE h, const void *buf, DWORD n,
                                 DWORD *written, void *ov)
@@ -1598,8 +1658,8 @@ IMP(CreateSemaphoreA, ds_not_impl);
 IMP(CreateWaitableTimerA, ds_not_impl);
 IMP(CreateWindowStationA, ds_not_impl);
 IMP(GetProcessWindowStation, ds_not_impl);
-IMP(GetTempFileNameA, ds_not_impl);
-IMP(GetTempPathA, ds_not_impl);
+IMP(GetTempFileNameA, ds_GetTempFileNameA);
+IMP(GetTempPathA, ds_GetTempPathA);
 IMP(GetThreadDesktop, ds_not_impl);
 IMP(GetThreadId, ds_not_impl);
 IMP(GetWindowsDirectoryA, ds_GetWindowsDirectoryA);
@@ -1611,14 +1671,14 @@ IMP(ReadFile, ds_not_impl);
 
 /* Lo que file.c pide y el arnes no tiene · mismo criterio: dicen que NO. */
 IMP(CharLowerW, ds_not_impl);
-IMP(CreateDirectoryA, ds_not_impl);
+IMP(CreateDirectoryA, ds_CreateDirectoryA);
 IMP(CreateDirectoryW, ds_CreateDirectoryW);
 IMP(CreateIoCompletionPort, ds_not_impl);
 IMP(DuplicateHandle, ds_not_impl);
 IMP(FindClose, ds_not_impl);
 IMP(FindFirstFileW, ds_not_impl);
 IMP(GetCurrentDirectoryW, ds_not_impl);
-IMP(GetFileAttributesA, ds_not_impl);
+IMP(GetFileAttributesA, ds_GetFileAttributesA);
 IMP(GetFileAttributesW, ds_GetFileAttributesW);
 IMP(GetFileInformationByHandle, ds_not_impl);
 IMP(GetOverlappedResult, ds_not_impl);
@@ -1633,7 +1693,7 @@ IMP(QueueUserAPC, ds_not_impl);
 IMP(RemoveDirectoryA, ds_not_impl);
 IMP(RemoveDirectoryW, ds_RemoveDirectoryW);
 IMP(ResetEvent, ds_not_impl);
-IMP(SetFileAttributesA, ds_not_impl);
+IMP(SetFileAttributesA, ds_SetFileAttributesA);
 IMP(SetFileAttributesW, ds_SetFileAttributesW);
 IMP(SleepEx, ds_not_impl);
 

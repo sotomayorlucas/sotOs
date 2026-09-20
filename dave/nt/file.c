@@ -115,10 +115,38 @@ static uint32_t iosb2(dave_io_ctx_t *c, uint64_t iosb, uint32_t st, uint64_t inf
 /* NtCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
  *              AllocationSize, FileAttributes, ShareAccess, CreateDisposition,
  *              CreateOptions, EaBuffer, EaLength) */
-static uint32_t nt_create_file(void *ctx, const uint64_t *args, uint64_t *out)
+/* ── LOS BITS DE `CreateOptions` QUE SON *MODO* ──────────────────────────
+ *
+ * `FILE_MODE_INFORMATION` no devuelve las opciones con las que se abrio: de
+ * las diecisiete banderas de `CreateOptions`, solo estas cinco describen COMO
+ * se hace la E/S y son las unicas que NT informa.
+ *
+ *   0x02 FILE_WRITE_THROUGH              0x04 FILE_SEQUENTIAL_ONLY
+ *   0x08 FILE_NO_INTERMEDIATE_BUFFERING  0x10 FILE_SYNCHRONOUS_IO_ALERT
+ *   0x20 FILE_SYNCHRONOUS_IO_NONALERT
+ *
+ * El oraculo lo mide abriendo el MISMO archivo nueve veces con opciones
+ * distintas y exigiendo el modo exacto cada vez (file.c:4616-4624):
+ * `FILE_DELETE_ON_CLOSE` y `FILE_RANDOM_ACCESS|FILE_NO_COMPRESSION` tienen que
+ * dar modo CERO.  Devolver las opciones enteras le diria al programa que pidio
+ * cosas que no pidio; devolver siempre cero —que es lo que habia— le dice que
+ * no pidio ninguna. */
+#define DAVE_FILE_MODE_MASK   0x0000003Eu
+
+/* El cuerpo COMPARTIDO de `NtCreateFile` y `NtOpenFile`.
+ *
+ * `NtOpenFile` es `NtCreateFile` con la disposicion fija en FILE_OPEN y sin
+ * tamanio de reserva, atributos ni EA — asi es en NT y asi se implementa aqui,
+ * con UNA copia de las reglas.  Dos cuerpos paralelos serian el defecto de
+ * siempre: dos registros del mismo hecho que se separan en cuanto uno se
+ * arregla.
+ *
+ * `who` viaja como parametro porque la PROCEDENCIA tiene que decir por cual de
+ * las dos puertas entro cada apertura: emitir "NtCreateFile" para un
+ * `NtOpenFile` haria que el grafo describa una creacion que nunca ocurrio. */
+static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
+                                 const char *who)
 {
-    (void)out;
-    dave_io_ctx_t *c = ctx;
     if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
 
     char path[DAVE_FS_NAME_MAX], name[DAVE_FS_NAME_MAX];
@@ -183,16 +211,72 @@ static uint32_t nt_create_file(void *ctx, const uint64_t *args, uint64_t *out)
     if (st != DAVE_STATUS_SUCCESS) return st;
     if (c->mem.write(c->mem.user, args[0], &h, sizeof(h)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
+    dave_ht_set_file_mode(c->ht, h, opts & DAVE_FILE_MODE_MASK);
     st = iosb2(c, args[3], DAVE_STATUS_SUCCESS, info);
     if (st != DAVE_STATUS_SUCCESS) return st;
 
     file_prov(c, (info == DAVE_FILE_CREATED) ? DAVE_PRED_CREATE : DAVE_PRED_OPEN,
-              "NtCreateFile", f->obj_id, f->obj_id, DAVE_STATUS_SUCCESS, info);
+              who, f->obj_id, f->obj_id, DAVE_STATUS_SUCCESS, info);
     return DAVE_STATUS_SUCCESS;
+}
+
+static uint32_t nt_create_file(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    if (!ctx || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    return file_open_common(ctx, args, "NtCreateFile");
+}
+
+/* NtOpenFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
+ *            ShareAccess, OpenOptions) · seis argumentos que se reordenan a
+ * los once de `NtCreateFile`.  La traduccion esta aqui y no en el cuerpo
+ * comun para que el cuerpo comun tenga UNA sola forma de argumentos. */
+static uint32_t nt_open_file(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    if (!ctx || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    uint64_t a[11];
+    a[0] = args[0];          /* FileHandle       */
+    a[1] = args[1];          /* DesiredAccess    */
+    a[2] = args[2];          /* ObjectAttributes */
+    a[3] = args[3];          /* IoStatusBlock    */
+    a[4] = 0;                /* AllocationSize · no existe en el open */
+    a[5] = 0;                /* FileAttributes  · idem                */
+    a[6] = args[4];          /* ShareAccess      */
+    a[7] = DAVE_FILE_OPEN;   /* la disposicion es FIJA · abrir o fallar */
+    a[8] = args[5];          /* OpenOptions == CreateOptions */
+    a[9] = 0; a[10] = 0;     /* EaBuffer/EaLength · no existen en el open */
+    return file_open_common(ctx, a, "NtOpenFile");
 }
 
 /* NtReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer,
  *            Length, ByteOffset, Key) */
+/* ── UN `ByteOffset` NEGATIVO CASI SIEMPRE ES UN ERROR ───────────────────
+ *
+ * NT reserva DOS valores negativos y rechaza el resto:
+ *
+ *   -1  FILE_WRITE_TO_END_OF_FILE        · escribe al final
+ *   -2  FILE_USE_FILE_POINTER_POSITION   · usa el puntero del handle
+ *
+ * Cualquier otro —de -3 para abajo— es INVALID_PARAMETER.  Y hay una segunda
+ * mitad que importa igual: EL IOSB NO SE TOCA.
+ *
+ * El oraculo lo mide dejando `Status` e `Information` en -1 antes de llamar y
+ * comprobando que siguen en -1 despues (file.c:5035).  Escribir ahi sobre un
+ * error de parametro haria que el llamador crea que la operacion ocurrio y
+ * movio cero bytes — que es una respuesta, no un fallo.
+ *
+ * `off` viene sin signo, asi que se compara el patron de bits. */
+#define DAVE_FILE_WRITE_TO_END        0xFFFFFFFFFFFFFFFFull
+#define DAVE_FILE_USE_FILE_POINTER    0xFFFFFFFFFFFFFFFEull
+
+static int offset_invalido(uint64_t off)
+{
+    if (!(off & 0x8000000000000000ull)) return 0;      /* positivo · vale */
+    return off != DAVE_FILE_WRITE_TO_END &&
+           off != DAVE_FILE_USE_FILE_POINTER;
+}
+
 static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
@@ -213,6 +297,11 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
     uint64_t off = 0;
     if (args[7] && c->mem.read(c->mem.user, args[7], &off, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
+    /* Sin tocar el IOSB · ver `offset_invalido`. */
+    if (offset_invalido(off)) return DAVE_STATUS_INVALID_PARAMETER;
+    if (off & 0x8000000000000000ull) off = 0;   /* los dos reservados · daVE
+                                                 * no lleva puntero por handle
+                                                 * (divergencia anotada) */
 
     uint32_t len = DAVE_ARG_U32(args[6]);
     if (len > DAVE_FS_MAX_BYTES) len = DAVE_FS_MAX_BYTES;
@@ -244,6 +333,12 @@ uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
     uint64_t off = 0;
     if (args[7] && c->mem.read(c->mem.user, args[7], &off, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
+    if (offset_invalido(off)) return DAVE_STATUS_INVALID_PARAMETER;
+    /* `-1` es ESCRIBIR AL FINAL · no es lo mismo que el desplazamiento cero,
+     * y confundirlos hace que una escritura en modo anexar PISE el principio
+     * del archivo.  `-2` usa el puntero del handle, que daVE no lleva. */
+    if (off == DAVE_FILE_WRITE_TO_END)     off = f->size;
+    else if (off & 0x8000000000000000ull)  off = 0;
 
     uint32_t len = DAVE_ARG_U32(args[6]);
     if (len > DAVE_FS_MAX_BYTES) len = DAVE_FS_MAX_BYTES;
@@ -524,7 +619,9 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
         need = 4;   /* FILE_BYTE_ALIGNMENT */
         break;
     case DAVE_FileModeInformation:
+        /* Del HANDLE, no del archivo · ver `file_mode` en handle_table.h. */
         need = 4;
+        { uint32_t m = e->file_mode; memcpy(b, &m, 4); }
         break;
     case DAVE_FileIoCompletionNotificationInformation:
         need = 4;
@@ -668,6 +765,7 @@ int dave_file_register(void)
 {
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
         { "NtCreateFile",          nt_create_file },
+        { "NtOpenFile",            nt_open_file },
         { "NtReadFile",            nt_read_file },
         { "NtSetInformationFile",  nt_set_info_file },
         { "NtQueryDirectoryFile",  nt_query_dir },

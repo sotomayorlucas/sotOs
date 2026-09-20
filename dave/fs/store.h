@@ -35,7 +35,22 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define DAVE_FS_MAX_FILES   32
+/* SESENTA Y CUATRO, Y EL NUMERO SE MIDIO · no se eligio.
+ *
+ * Con 32 el oraculo se quedaba sin ranuras a mitad de `file.c`: `CreateFileW`
+ * devolvia 1450 (ERROR_NO_SYSTEM_RESOURCES) y a partir de ahi bloques enteros
+ * median sobre un handle invalido — `test_file_mode` fallaba sus quince
+ * vueltas porque el archivo que iban a abrir nunca llego a existir.
+ *
+ * El reciclado de lapidas ya estaba y no alcanza: solo recupera ranuras de
+ * BORRADOS, y la suite deja temporales VIVOS a proposito (parte de lo que
+ * prueba es que sobreviven al cierre del handle).
+ *
+ * Cuesta 32 × sizeof(dave_fs_file_t) ≈ 266 KiB de .bss en la caja.  Eso entra
+ * en las 1024 paginas de holgura que dejo bajar ALLOCATOR_STATIC_POOL_SIZE de
+ * 16 a 12 MiB — y esa holgura se midio, no se supuso: 600 bytes de relleno
+ * muerto bastaban para colgar el arranque antes de bajarla. */
+#define DAVE_FS_MAX_FILES   64
 #define DAVE_FS_MAX_BYTES   8192
 #define DAVE_FS_NAME_MAX    96
 

@@ -195,6 +195,21 @@ typedef struct {
      * NT; un cursor compartido haria que dos recorridos simultaneos se coman
      * entradas el uno al otro, y el sintoma seria «a veces faltan archivos». */
     uint32_t        dir_cursor;
+
+    /* EL MODO DE E/S · `FILE_MODE_INFORMATION`.
+     *
+     * Son los bits de `CreateOptions` que describen COMO se hace la E/S
+     * —WRITE_THROUGH, SEQUENTIAL_ONLY, NO_INTERMEDIATE_BUFFERING y los dos
+     * SYNCHRONOUS_IO— y vive AQUI por la misma razon que `dir_cursor`: es una
+     * propiedad del objeto-archivo que devuelve el open, no del archivo.  Dos
+     * handles al mismo archivo abiertos con opciones distintas informan modos
+     * distintos, y guardarlo en el almacen haria que el segundo open pisara la
+     * respuesta del primero.
+     *
+     * Los demas bits de `CreateOptions` (DIRECTORY_FILE, DELETE_ON_CLOSE,
+     * RANDOM_ACCESS…) NO son modo y no se guardan aca: informarlos seria
+     * decirle al llamador que pidio algo que no pidio. */
+    uint32_t        file_mode;
 } dave_handle_entry_t;
 
 typedef struct {
@@ -296,6 +311,12 @@ int dave_ht_inv_no_escalation_transitive(const dave_handle_table_t *t);
 int dave_ht_inv_no_generic(const dave_handle_table_t *t);
 /* I3 · n_open coincide con las entradas realmente en uso. */
 int dave_ht_inv_count(const dave_handle_table_t *t);
+
+/* El modo de E/S del handle · lo fija quien abre el archivo y lo lee
+ * `NtQueryInformationFile(FileModeInformation)`.  Setter porque `lookup`
+ * devuelve la entrada const, igual que el cursor. */
+void     dave_ht_set_file_mode(dave_handle_table_t *t, dave_handle_t h,
+                               uint32_t mode);
 
 /* Cursor de enumeracion · 0 si el handle no existe. */
 uint32_t dave_ht_get_cursor(const dave_handle_table_t *t, dave_handle_t h);

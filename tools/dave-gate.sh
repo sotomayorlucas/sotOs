@@ -531,7 +531,43 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-950}"
 # El tope sube y el trabajo tambien: las funciones que faltaban hacian que
 # varios bloques midieran sobre un handle invalido.  Ahora llegan a la
 # asercion de verdad, y la que falla es la que hay que arreglar.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-423}"
+# Y DE 775 A 560 · UN `ByteOffset` NEGATIVO NO ES UN DESPLAZAMIENTO.
+#
+# El tope habia subido a 775 con los envoltorios ANSI —una region entera que
+# antes nunca corria— y de esos, 215 eran UNA sola regla: NT reserva `-1`
+# (escribir al final) y `-2` (usar el puntero del handle) y rechaza cualquier
+# otro negativo con INVALID_PARAMETER, SIN TOCAR EL IOSB.  daVE lo tomaba como
+# un desplazamiento enorme sin signo.
+#
+# Las dos mitades importan por separado y el oraculo las mide por separado
+# (file.c:5033-5036): el estado, y que `Status`/`Information` sigan en el -1
+# que el llamador dejo puesto.  Escribir ahi sobre un error de parametro es el
+# defecto de siempre —un campo con dos significados—: «la operacion ocurrio y
+# movio cero bytes» y «la operacion no ocurrio» dejan de distinguirse.
+#
+#     aserciones ejecutadas · 1281 → 1744   (llega al final y lo imprime)
+#     hallazgos             ·  775 →  560
+# Y DE 560 A 512 · `NtOpenFile` ERA UN STUB, Y EL ALMACEN SE QUEDABA SIN SITIO.
+#
+# Dos cosas que se veian como una sola.  `test_file_mode` abre el mismo archivo
+# nueve veces con opciones distintas y lee `FileModeInformation`; fallaba sus
+# quince vueltas por TRES asertos cada una, y las tres causas estaban apiladas:
+#
+#   1. `CreateFileW` daba 1450 · el almacen tenia 32 ranuras y la suite ya las
+#      habia gastado en temporales VIVOS, que el reciclado de lapidas no toca.
+#   2. `NtOpenFile` contestaba NOT_IMPLEMENTED · era un stub DECLARADO, o sea
+#      que estaba contado como pendiente, pero es la segunda puerta de archivos
+#      de NT y media `file.c` entra por ahi.
+#   3. `FileModeInformation` devolvia CUATRO CEROS a cualquiera · un stub
+#      silencioso con forma de respuesta: el modo depende del HANDLE, no del
+#      archivo, y no habia donde guardarlo.
+#
+# Las nueve vueltas de archivo pasan.  Las seis que quedan abren DISPOSITIVOS
+# (`\??\PIPE\`, `\??\MAILSLOT\`, `\??\MountPointManager`) y esa es otra pieza.
+#
+#     aserciones ejecutadas · 1744 → 1785
+#     hallazgos             ·  560 →  512
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-512}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -543,7 +579,9 @@ ntcheck file    "${DAVE_NTDLL_MAX_FILE:-423}"
 # Un proxy que BAJA cuando algo se arregla no sirve de piso.  La linea maxima
 # si sube con lo ejecutado, y file.c todavia no imprime su resumen —se muere
 # al final— asi que es lo mejor que hay hasta que lo imprima.
-ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-1275}"
+#
+# YA LO IMPRIME · el piso pasa a ser el numero que dice la propia suite.
+ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-1785}"
 # Los tres que LLEGAN AL FINAL llevan el piso bueno · el de aserciones
 # ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
 # syscalls hasta que tambien terminen: no tener resumen que leer es

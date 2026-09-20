@@ -174,7 +174,10 @@ int main(void)
     }
 
     printf("dave_fs_unit\n");
-    chk(dave_file_register() == 5, "se registran las 5 Nt* de archivos");
+    chk(dave_file_register() == 6, "se registran las 6 Nt* de archivos");
+    /* `NtOpenFile` era un stub declarado · el oraculo abria con el y recibia
+     * NOT_IMPLEMENTED, asi que las quince vueltas de `test_file_mode`
+     * fallaban tres veces cada una sobre un handle basura. */
     chk(dave_io_register() == 3, "y las de E/S, que comparten NtWriteFile");
 
     grp("1 · disposiciones · cada una hace lo que NT hace");
