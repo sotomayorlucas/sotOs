@@ -109,6 +109,24 @@ int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
         return -1;
     }
     printf("[lucas] dynamic ELF · interp='%s'\n", interp);
+    /* SE GUARDA · `st->interp_path` existia, lo LEIA /proc/self/maps y NADIE lo
+     * escribia nunca.  Un campo leido y jamas asignado: la lectura caia siempre
+     * al valor por omision, que estaba escrito a mano como
+     * `/lib/ld-musl-x86_64.so.1`.
+     *
+     * O sea que un `cat /proc/self/maps` en una sesion Debian o Fedora —de
+     * glibc— mostraba el cargador de MUSL, que es de los tells mas caros que
+     * hay: dice la familia entera de la distro de un vistazo, y lo dice el
+     * proceso sobre SI MISMO.
+     *
+     * El dato estaba aqui, en una variable local, a una linea de distancia. */
+    if (st) {
+        size_t il = 0;
+        while (interp[il] && il + 1 < sizeof(st->interp_path)) {
+            st->interp_path[il] = interp[il]; ++il;
+        }
+        st->interp_path[il] = '\0';
+    }
 
     /* 1. Load the main binary at BIN_BASE and capture its phdr/entry BEFORE
      *    re-staging clobbers elf_bytes. */

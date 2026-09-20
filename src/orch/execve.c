@@ -233,6 +233,29 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
     const char *base = path;
     for (const char *p = path; *p; ++p) if (*p == '/') base = p + 1;
 
+    /* EN UNA PERSONA musl, EL APPLET LE GANA A TODO LO DEMAS.
+     *
+     * Va PRIMERO, antes del upper del VFS y de la busqueda por basename: `tar`
+     * salia por el upper —`[execve] '/usr/bin/tar' → VFS upper`— asi que una
+     * guarda puesta mas abajo no lo alcanzaba.  La busqueda por basename corria para TODA persona, asi que una sesion
+     * Alpine ejecutando `tar` o `gzip` recibia el binario de Debian — de glibc.
+     * Y como a una persona musl se le oculta el multiarch de glibc, el binario
+     * ni siquiera cargaba:
+     *
+     *   tar:  error while loading shared libraries: libselinux.so.1
+     *   gzip: error while loading shared libraries: libc.so.6
+     *
+     * En un Alpine de verdad `tar` y `gzip` son applets del multi-call.  Lo
+     * apareció la bateria de cobertura al correr la MISMA lista de usos contra
+     * las cuatro personas — con una sola distro el camino no se pisaba. */
+    {
+        lucas_persona_t pcm;
+        if (path_is_busybox_applet(path) && execve_caller_persona(st, &pcm) &&
+            strcmp(pcm.libc, "musl") == 0) {
+            goto applet_path;          /* al multi-call, como en su distro */
+        }
+    }
+
     /* binstore-shadowing fix (apk-network-install) · an apk-installed binary at
      * the EXACT path in the per-session upper (a real ELF the session itself
      * wrote — e.g. /usr/bin/nano, 295 KB) must run AS ITSELF, not be shadowed by
@@ -402,6 +425,7 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
     const void *up = resolve_path_vfs(st, path, out_size);
     if (up) return up;
 
+applet_path:
     if (!path_is_busybox_applet(path)) {
         printf("[execve] '%s' not a known busybox applet path\n", path);
         return NULL;
@@ -1412,6 +1436,37 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
 
     printf("[execve] pid=%d replacing image with '%s' (%lu bytes)\n",
            st->synthetic_pid, path, elf_size);
+
+    /* ── /proc/self/exe SALE DE LA RUTA QUE SE EJECUTO, NO DE argv[0] ────────
+     *
+     * `exe_path` se llenaba en stack_setup.c y SOLO si argv[0] era absoluto.
+     * Un shell pasa el nombre pelado —`cat`, no `/usr/bin/cat`— asi que para
+     * casi todo proceso quedaba VACIO, y `truth_proc_exe` caia a su valor por
+     * omision: `/bin/busybox`.  El resultado, en una caja que dice ser Fedora:
+     *
+     *   [root@rhel-web-01 /]# cat /proc/self/status
+     *   Name:	busybox
+     *   [root@rhel-web-01 /]# cat /proc/self/maps
+     *   100000000-100100000 r-xp ... /bin/busybox
+     *
+     * El proceso informando sobre SI MISMO que es otro binario, de otra
+     * distro.  Y ademas argv[0] no es la fuente correcta ni en Linux: lo elige
+     * quien llama a execve y puede decir cualquier cosa — `/proc/self/exe` es
+     * el ARCHIVO que se ejecuto.  Aqui lo tenemos exacto. */
+    if (path && path[0] == '/') {
+        /* EN musl, UN APPLET RESUELVE A /bin/busybox · en un Alpine real
+         * `/bin/cat` es un ENLACE al multi-call y `/proc/self/exe` devuelve el
+         * destino, no el enlace.  Decir `/usr/bin/cat` ahi seria tan falso como
+         * decir `busybox` en una Fedora. */
+        lucas_persona_t pce;
+        const char *ep = path;
+        if (path_is_busybox_applet(path) && execve_caller_persona(st, &pce) &&
+            strcmp(pce.libc, "musl") == 0)
+            ep = "/bin/busybox";
+        size_t i = 0;
+        for (; ep[i] && i + 1 < sizeof(st->exe_path); ++i) st->exe_path[i] = ep[i];
+        st->exe_path[i] = '\0';
+    }
 
     /* L3b-T6 in-place restart: if the child has a valid vspace (post-fork),
      * reuse it.  Only reload the DATA segment (write-able pages) and

@@ -11,6 +11,7 @@
 #include <lucas/vma_table.h>
 #include <lucas/procd_view.h>
 #include <sotos/pidrand.h>
+#include <lucas/persona_session.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -25,6 +26,28 @@ const char *truth_proc_exe(const struct lucas_state *st)
          * honey context is a busybox multi-call applet → /bin/busybox (exactly
          * what a real Alpine reports for ls/cat/… after resolving the symlink). */
         if (strstr(e, "bash")) return "/bin/bash";
+
+        /* UN argv[0] NO ABSOLUTO NO SIGNIFICA BUSYBOX.
+         *
+         * Esta regla se escribio cuando la unica persona era Alpine, donde un
+         * nombre suelto SI es un applet del multi-call y `/bin/busybox` es la
+         * respuesta correcta.  Con personas glibc contesta mal: el proceso
+         * informa sobre SI MISMO que es busybox, en una caja que dice ser
+         * Debian o Fedora.  Es una regla estirada mas alla de donde vale.
+         *
+         * En una distro glibc el binario vive en `/usr/bin/<nombre>` — las
+         * tres estan usr-merged— asi que esa es la respuesta. */
+        {
+            extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
+            lucas_persona_t pc;
+            if (st && st->cow_session &&
+                lucas_persona_session_get(st->cow_session, &pc) &&
+                pc.libc[0] && strcmp(pc.libc, "musl") != 0) {
+                static char up[160];
+                snprintf(up, sizeof up, "/usr/bin/%s", e);
+                return up;
+            }
+        }
         return "/bin/busybox";
     }
     return "/bin/busybox";   /* a no-exe context (early boot / kthread) */
