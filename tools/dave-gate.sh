@@ -916,7 +916,30 @@ ntexec  large_int "${DAVE_NTDLL_EXEC_LI:-650}"
 #
 # Con la suite llegando al final, `ntexec` mide lo unico que no tiene dos
 # significados: cuantas aserciones se EVALUARON.
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-352}"
+# Y DE 352 A 334 · `ProcessVmCounters` E `IoCounters` · LO QUE UN PROCESO
+# DICE DE SI MISMO.
+#
+# Las dos son superficie de analisis de primera linea.  Un proceso cuyo
+# `PagefileUsage` es varias veces el tamaño de su imagen SE DESEMPAQUETO en
+# memoria, y eso se ve ahi antes que en ningun otro sitio.  Al reves, un
+# `WorkingSetSize` o un `PageFaultCount` en cero son un tell tan bueno como un
+# solo nucleo: ningun proceso real los tiene.
+#
+# LOS NUMEROS SALEN DEL MODELO, no de contadores llevados aparte · los de
+# memoria del VAD, los de E/S de sumar los contadores por archivo del almacen.
+# Un segundo juego global se separaria del primero en cuanto un camino
+# olvidara incrementar el suyo, y el sintoma seria un proceso que informa mas
+# memoria de la que tiene mapeada o mas bytes de los que ningun archivo dio.
+#
+# Y EL PAR (OPERACIONES, BYTES) ES LO QUE HACE UTIL AL CONTADOR · mil lecturas
+# de cuatro bytes y una de cuatro mil son la misma cifra de bytes y dos
+# comportamientos distintos.
+#
+# Los LARGOS son parte del contrato y no son iguales: `VM_COUNTERS` acepta 88,
+# 96 y 112 (sus tres versiones); `IO_COUNTERS` acepta 48 Y NADA MAS, ni
+# prefijo ni sufijo.  Las dos devuelven el largo CON el error, que es lo que
+# el llamador usa para reintentar.
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-334}"
 ntexec  info    "${DAVE_NTDLL_MIN_INFO_EXEC:-1180}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \

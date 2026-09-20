@@ -138,6 +138,28 @@ typedef struct {
     uint8_t  placeholder;
 } dave_vm_region_t;
 
+/* LOS TOTALES QUE `ProcessVmCounters` INFORMA · salen del modelo, no de un
+ * contador aparte.
+ *
+ *   `virt`     bytes de espacio de direcciones RESERVADO (lo que NT llama
+ *              VirtualSize) · incluye lo reservado sin comprometer
+ *   `commit`   bytes COMPROMETIDOS · lo que de verdad tiene respaldo
+ *   `priv`     de los comprometidos, los que son PRIVATE · ni imagen ni
+ *              vista de seccion.  Es lo que NT informa como PagefileUsage,
+ *              y es el numero que crece cuando un binario se desempaqueta en
+ *              memoria.
+ *
+ * Tres numeros y no uno porque son tres hechos distintos, y el interesante
+ * para el analisis es el tercero: un proceso cuyo `priv` es varias veces su
+ * imagen se desempaqueto. */
+/* La etiqueta SE DECLARA ANTES · un `struct` nombrado por primera vez dentro
+ * de una lista de parametros es un tipo NUEVO con el alcance del prototipo, y
+ * el compilador lo dice como «tipos en conflicto» sobre dos firmas que se
+ * imprimen identicas. */
+struct dave_vm;
+void dave_vm_counters(const struct dave_vm *v, uint64_t *virt,
+                      uint64_t *commit, uint64_t *priv);
+
 typedef struct dave_vm {
     dave_vm_region_t r[DAVE_VM_MAX_REGIONS];   /* ORDENADAS · sin solapes */
     int      n;

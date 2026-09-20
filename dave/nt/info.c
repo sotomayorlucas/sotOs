@@ -32,6 +32,8 @@
 #include "../reg/store.h"
 #include "object.h"     /* la lista de procesos enumera los HILOS vivos */
 #include "../nt_table.h"
+#include "../vm/vad.h"   /* los totales de `ProcessVmCounters` salen del modelo */
+#include "../fs/store.h" /* y los de `ProcessIoCounters`, del almacen */
 #include "../deception/policy.h"
 #include <string.h>
 
@@ -41,6 +43,8 @@
 #define DAVE_ProcessImageFileName     27
 #define DAVE_ProcessImageFileNameWin32 43
 #define DAVE_ProcessExecuteFlags      34
+#define DAVE_ProcessVmCounters         3
+#define DAVE_ProcessIoCounters         2
 /* um/winternl.h:391 */
 #define DAVE_SystemBasicInformation    0
 #define DAVE_SystemPerformanceInformation 2
@@ -207,6 +211,103 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
         memcpy(pbi + 8,  &c->peb_base, 8);
         { uint64_t pid = c->pid; memcpy(pbi + 32, &pid, 8); }
         return put_out(c, args[2], args[3], pbi, sizeof(pbi), args[4]);
+    }
+    case DAVE_ProcessIoCounters: {
+        /* ── `IO_COUNTERS` · SEIS ULONGLONG, NI UNO MENOS ────────────────
+         *
+         * Operaciones y BYTES, por separado y en tres familias: leer,
+         * escribir, y todo lo demas.  El par (operaciones, bytes) es lo que
+         * hace util al contador: mil lecturas de cuatro bytes y una de cuatro
+         * mil son la misma cifra de bytes y dos comportamientos distintos.
+         *
+         * Los numeros salen de SUMAR los contadores por archivo del almacen.
+         * Llevar un segundo juego global aqui se separaria en cuanto un
+         * camino olvidara incrementar el suyo, y el sintoma seria un proceso
+         * que dice haber leido mas bytes de los que ningun archivo entrego.
+         *
+         * El LARGO ES EXACTO · el oraculo prueba 24 y 96 y exige
+         * INFO_LENGTH_MISMATCH en los dos, con `ReturnLength` en 48 las dos
+         * veces (info.c:1984-1993).  No acepta prefijos ni sufijos. */
+        if (DAVE_ARG_U32(args[3]) != 48) {
+            if (args[4]) { uint32_t r = 48;
+                           if (c->mem.write(c->mem.user, args[4], &r, 4) != 0)
+                               return DAVE_STATUS_ACCESS_VIOLATION; }
+            return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        }
+        uint64_t ro = 0, wo = 0, rb = 0, wb = 0;
+        dave_fs_totals(c->fs, &ro, &wo, &rb, &wb);
+        uint8_t io[48];
+        memset(io, 0, sizeof(io));
+        memcpy(io + 0,  &ro, 8);
+        memcpy(io + 8,  &wo, 8);
+        memcpy(io + 16, &c->n_io_other, 8);
+        memcpy(io + 24, &rb, 8);
+        memcpy(io + 32, &wb, 8);
+        /* `OtherTransferCount` queda en CERO y es la verdad: las operaciones
+         * «otras» de daVE no mueven bytes de usuario.  Inventarle un numero
+         * seria el tipo de dato que un analista cruza contra las otras dos
+         * familias y no cuadra. */
+        return put_out(c, args[2], args[3], io, sizeof(io), args[4]);
+    }
+    case DAVE_ProcessVmCounters: {
+        /* ── `VM_COUNTERS` · LO QUE UN PROCESO DICE DE SU PROPIA MEMORIA ──
+         *
+         * Es superficie de analisis de primera: un proceso cuyo
+         * `PagefileUsage` es varias veces el tamaño de su imagen SE
+         * DESEMPAQUETO en memoria, y eso se ve aqui antes que en ningun otro
+         * sitio.  Y al reves, un `WorkingSetSize` en cero es un tell tan
+         * bueno como un solo nucleo: ningun proceso real tiene cero.
+         *
+         * LOS NUMEROS SALEN DEL MODELO DE VADs, no de un contador aparte.
+         * Un segundo registro de «cuanta memoria hay» se separaria del
+         * primero en cuanto una region se parta, y el sintoma seria un
+         * proceso que informa mas memoria de la que tiene mapeada.
+         *
+         * x64 · PeakVirtualSize(8) VirtualSize(8) PageFaultCount(4)+pad(4)
+         *       PeakWorkingSetSize(8) WorkingSetSize(8)
+         *       QuotaPeak/PagedPool(8+8) QuotaPeak/NonPagedPool(8+8)
+         *       PagefileUsage(8) PeakPagefileUsage(8)   = 88
+         *       PrivateUsage(8)                         = 96 (la `_EX`)
+         *
+         * TRES TAMAÑOS VALIDOS Y NINGUNO MAS · 88, 96 y 112 (la `_EX2`).  El
+         * oraculo prueba 24 y 46 y exige INFO_LENGTH_MISMATCH con
+         * `ReturnLength` en 88 (info.c:1886-1893): el largo viene CON el
+         * error, porque es lo que el llamador usa para reintentar. */
+        uint32_t want = DAVE_ARG_U32(args[3]);
+        if (want != 88 && want != 96 && want != 112) {
+            if (args[4]) { uint32_t r = 88;
+                           if (c->mem.write(c->mem.user, args[4], &r, 4) != 0)
+                               return DAVE_STATUS_ACCESS_VIOLATION; }
+            return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        }
+
+        uint64_t virt = 0, commit = 0, priv = 0;
+        dave_vm_counters(c->vm, &virt, &commit, &priv);
+
+        uint8_t vc[112];
+        memset(vc, 0, sizeof(vc));
+        memcpy(vc + 0,  &virt, 8);      /* PeakVirtualSize · daVE no lleva
+                                         * picos y lo dice: el pico ES el
+                                         * valor actual, no un cero que
+                                         * contradiga al de al lado */
+        memcpy(vc + 8,  &virt, 8);
+        /* PageFaultCount · las paginas comprometidas.  En esta caja el
+         * respaldo mapea por demanda a traves del bucle de faults, asi que
+         * cada pagina comprometida costo al menos uno.  Es lo que daVE PUEDE
+         * decir con honestidad, y un cero ahi seria una huella. */
+        { uint32_t pf = (uint32_t)(commit / 4096u); memcpy(vc + 16, &pf, 4); }
+        memcpy(vc + 24, &commit, 8);    /* PeakWorkingSetSize */
+        memcpy(vc + 32, &commit, 8);    /* WorkingSetSize     */
+        /* Las cuotas de pool son del NUCLEO, no del proceso · daVE no tiene
+         * pools paginado y no paginado, y un numero inventado ahi seria
+         * exactamente el tipo de dato que un analista cruza y no cuadra. */
+        memcpy(vc + 72, &priv, 8);      /* PagefileUsage      */
+        memcpy(vc + 80, &priv, 8);      /* PeakPagefileUsage  */
+        if (want >= 96) memcpy(vc + 88, &priv, 8);   /* PrivateUsage · el
+                                                      * oraculo exige que sea
+                                                      * IGUAL a PagefileUsage
+                                                      * (info.c:1914) */
+        return put_out(c, args[2], args[3], vc, want, args[4]);
     }
     case DAVE_PROCESS_DEBUG_PORT: {
         /* LA VERDAD · daVE no es un depurador de NT, asi que no hay puerto.

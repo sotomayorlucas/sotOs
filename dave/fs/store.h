@@ -185,4 +185,12 @@ int dave_fs_next(const dave_fs_t *s, int from);
  * tamaños dentro del tope. */
 int dave_fs_check(const dave_fs_t *s);
 
+/* Los totales del almacen · `ProcessIoCounters` los informa, y salen de
+ * SUMAR los contadores por archivo en vez de llevar un segundo juego global.
+ * Dos contadores del mismo hecho se separan en cuanto uno de los caminos
+ * olvide incrementar el suyo, y el sintoma seria un proceso que dice haber
+ * leido mas bytes de los que ningun archivo entrego. */
+void dave_fs_totals(const dave_fs_t *s, uint64_t *rd_ops, uint64_t *wr_ops,
+                    uint64_t *rd_bytes, uint64_t *wr_bytes);
+
 #endif /* DAVE_FS_STORE_H */

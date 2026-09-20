@@ -819,6 +819,76 @@ int main(void)
             "harian creer a un analista que hay dos imagenes");
     }
 
+    grp("VM · `ProcessVmCounters` e `IoCounters` · LO QUE UN PROCESO DICE DE SI");
+    {
+        #define C_VM 3u
+        #define C_IO 2u
+        reset();
+        /* TRES TAMAÑOS VALIDOS Y NINGUNO MAS · el largo viene CON el error,
+         * porque es lo que el llamador usa para reintentar. */
+        put32(RLEN, 0);
+        chk(QIP(CURRENT_PROCESS, C_VM, BUF, 24, RLEN) == S_LEN_MISMATCH,
+            "24 bytes no es un `VM_COUNTERS`");
+        chk(get32(RLEN) == 88,
+            "…y el largo sale igual · 88, que es el de la estructura corta");
+        chk(QIP(CURRENT_PROCESS, C_VM, BUF, 46, RLEN) == S_LEN_MISMATCH, "46 tampoco");
+        chk(QIP(CURRENT_PROCESS, C_VM, BUF, 88, RLEN) == S_SUCCESS, "88 si · `VM_COUNTERS`");
+        chk(get32(RLEN) == 88, "y el largo lo confirma");
+        chk(QIP(CURRENT_PROCESS, C_VM, BUF, 96, RLEN) == S_SUCCESS, "96 tambien · la `_EX`");
+
+        /* `PrivateUsage` TIENE QUE SER IGUAL a `PagefileUsage` · el oraculo
+         * lo comprueba tres veces (info.c:1914).  Son el mismo hecho con dos
+         * nombres, y que se separen es justo lo que delata un contador
+         * llevado aparte. */
+        chk(get64(BUF + 72) == get64(BUF + 88),
+            "`PagefileUsage` y `PrivateUsage` coinciden · son el mismo hecho");
+
+        /* LOS NUMEROS SALEN DEL MODELO · se le da un VAD con una region
+         * conocida y se comprueba que es ESA y no otra.  Un contador llevado
+         * aparte pasaria esta prueba igual el dia que se separe del modelo;
+         * comparar contra el tamaño exacto es lo que no. */
+        static dave_vm_t VM;
+        dave_vm_init(&VM, 0x10000, 0x7FFF0000);
+        C.vm = &VM;
+        uint64_t base = 0, size = 0x30000;
+        chk(dave_vm_alloc(&VM, &base, &size, 0,
+                          DAVE_MEM_RESERVE | DAVE_MEM_COMMIT,
+                          DAVE_PAGE_READWRITE) == S_SUCCESS,
+            "hay una region comprometida de 0x30000");
+        chk(QIP(CURRENT_PROCESS, C_VM, BUF, 96, RLEN) == S_SUCCESS,
+            "se consulta con el VAD puesto");
+        chk(get64(BUF + 8) == 0x30000,
+            "`VirtualSize` es EXACTAMENTE lo reservado · no un numero que "
+            "alguien lleva aparte");
+        chk(get64(BUF + 32) == 0x30000, "y `WorkingSetSize`, lo comprometido");
+        chk(get64(BUF + 72) == 0x30000,
+            "y `PagefileUsage`, lo comprometido PRIVADO · es el numero que "
+            "crece cuando un binario se desempaqueta en memoria");
+        chk(get32(BUF + 16) == 0x30000 / 4096,
+            "y `PageFaultCount` no es cero · un cero ahi es una huella");
+
+        /* `IO_COUNTERS` · el largo es EXACTO, ni prefijo ni sufijo. */
+        put32(RLEN, 0);
+        chk(QIP(CURRENT_PROCESS, C_IO, BUF, 24, RLEN) == S_LEN_MISMATCH, "24 no es `IO_COUNTERS`");
+        chk(get32(RLEN) == 48, "y dice 48");
+        chk(QIP(CURRENT_PROCESS, C_IO, BUF, 96, RLEN) == S_LEN_MISMATCH,
+            "y 96 TAMPOCO · esta clase no acepta buffer de mas");
+        chk(QIP(CURRENT_PROCESS, C_IO, BUF, 48, RLEN) == S_SUCCESS, "48 si");
+        /* `OtherOperationCount` sale del contador del contexto · la propia
+         * consulta de arriba no cuenta (no es E/S de archivos), asi que se
+         * comprueba el CABLEADO con un valor puesto a mano. */
+        C.n_io_other = 7;
+        chk(QIP(CURRENT_PROCESS, C_IO, BUF, 48, RLEN) == S_SUCCESS, "se relee");
+        chk(get64(BUF + 16) == 7,
+            "`OtherOperationCount` sale del contador de verdad · abrir y "
+            "consultar son E/S, y ningun proceso real tiene cero");
+        chk(get64(BUF + 40) == 0,
+            "y `OtherTransferCount` SI es cero · esas operaciones no mueven "
+            "bytes de usuario, y un numero inventado ahi no cuadraria con "
+            "las otras dos familias");
+    }
+
+
     printf("dave_info_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

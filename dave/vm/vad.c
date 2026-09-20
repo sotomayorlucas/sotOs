@@ -619,3 +619,21 @@ int dave_vm_check(const dave_vm_t *v)
     }
     return 1;
 }
+
+void dave_vm_counters(const dave_vm_t *v, uint64_t *virt, uint64_t *commit,
+                      uint64_t *priv)
+{
+    uint64_t a = 0, b = 0, p = 0;
+    if (v) for (int i = 0; i < v->n; ++i) {
+        const dave_vm_region_t *r = &v->r[i];
+        if (!r->size) continue;
+        a += r->size;
+        if (r->state & DAVE_MEM_COMMIT) {
+            b += r->size;
+            if (r->type & DAVE_MEM_PRIVATE) p += r->size;
+        }
+    }
+    if (virt)   *virt   = a;
+    if (commit) *commit = b;
+    if (priv)   *priv   = p;
+}

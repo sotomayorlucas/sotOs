@@ -231,3 +231,22 @@ int dave_fs_want_big(dave_fs_t *s, dave_fs_file_t *f)
     }
     return 1;
 }
+
+void dave_fs_totals(const dave_fs_t *s, uint64_t *rd_ops, uint64_t *wr_ops,
+                    uint64_t *rd_bytes, uint64_t *wr_bytes)
+{
+    uint64_t ro = 0, wo = 0, rb = 0, wb = 0;
+    if (s) for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
+        const dave_fs_file_t *f = &s->f[i];
+        if (!f->in_use) continue;
+        /* Los BORRADOS cuentan igual · lo que se leyo de un archivo que
+         * despues desaparecio se leyo.  Descontarlo dejaria a un ransomware
+         * con las lecturas en cero justo despues de borrar lo que cifro. */
+        ro += f->n_reads;  wo += f->n_writes;
+        rb += f->bytes_read; wb += f->bytes_written;
+    }
+    if (rd_ops)   *rd_ops   = ro;
+    if (wr_ops)   *wr_ops   = wo;
+    if (rd_bytes) *rd_bytes = rb;
+    if (wr_bytes) *wr_bytes = wb;
+}

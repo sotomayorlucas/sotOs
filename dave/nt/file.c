@@ -178,6 +178,7 @@ static uint32_t iosb2(dave_io_ctx_t *c, uint64_t iosb, uint32_t st, uint64_t inf
 static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
                                  const char *who)
 {
+    if (c) c->n_io_other++;      /* abrir es E/S · ver `n_io_other` en io.h */
     if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
 
     char path[DAVE_FS_NAME_MAX], name[DAVE_FS_NAME_MAX];
@@ -454,6 +455,7 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    c->n_io_other++;
 
     dave_handle_t h = (dave_handle_t)args[0];
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, h);
@@ -636,6 +638,7 @@ static uint32_t nt_query_dir(void *ctx, const uint64_t *args, uint64_t *out)
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    c->n_io_other++;
     if (args[1] || args[2]) return DAVE_STATUS_NOT_IMPLEMENTED;
     if (DAVE_ARG_U32(args[7]) != DAVE_FileDirectoryInformation) {
         c->n_info_unmodeled++;
@@ -704,6 +707,7 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    c->n_io_other++;
 
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
     if (!e) return DAVE_STATUS_INVALID_HANDLE;

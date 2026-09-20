@@ -426,6 +426,14 @@ typedef struct {
      * INVALID_INFO_CLASS y se cuentan.  Devolver ceros con pinta de dato seria
      * el stub silencioso mas caro de todos: el binario tomaria decisiones
      * sobre una maquina que no existe. */
+    /* `OtherOperationCount` de `ProcessIoCounters` · las operaciones de E/S
+     * que NO son leer ni escribir: abrir, consultar, renombrar, enumerar.
+     *
+     * Se cuenta aqui y no en el almacen de archivos porque muchas de ellas no
+     * llegan a tocar un archivo (una consulta sobre un handle invalido es una
+     * operacion igual).  Y un cero ahi es una huella: ningun proceso real
+     * tiene cero operaciones «otras». */
+    uint64_t n_io_other;
     uint32_t n_info_unmodeled;
     /* ThreadHideFromDebugger · pedirlo ES la señal, aunque no haya nada que
      * ocultar. */
