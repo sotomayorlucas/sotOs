@@ -653,6 +653,7 @@ static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
 {
     const int is_dnf = (which != RPMFAC_RPM);
     int want_version = 0, want_qa = 0, want_qi = 0, want_repolist = 0;
+    int n_extra = 0;                 /* `rpm -q` acepta VARIOS paquetes */
     const char *qpkg = NULL;
     for (int i = 1; argv && argv[i]; ++i) {
         const char *a = argv[i];
@@ -663,6 +664,7 @@ static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
             if (argv[i+1] && argv[i+1][0] != '-') qpkg = argv[++i];
             else want_qa = 1;                 /* `rpm -q` sin paquete */
         }
+        else if (a[0] != '-' && qpkg && !is_dnf) n_extra++;   /* `rpm -q a b c` */
         else if (!strcmp(a, "-a") || !strcmp(a, "--all")) want_qa = 1;
         else if (!strcmp(a, "repolist") || !strcmp(a, "lr") ||
                  !strcmp(a, "repos")) want_repolist = 1;
@@ -710,9 +712,17 @@ static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
         return;
     }
     if (qpkg && !want_qa) {
-        /* `rpm -q <pkg>` · los que este box dice tener contestan con su NVRA;
-         * cualquier otro con la linea exacta que rpm imprime, que no es un
-         * error generico sino una frase con formato propio. */
+        /* `rpm -q <pkg>...` · UNA LINEA POR PAQUETE.
+         *
+         * Esto contestaba solo el primero: `rpm -q bash glibc` devolvia
+         * `bash-5.2.37-1.fc42.x86_64` y nada mas, cuando el rpm de verdad
+         * imprime una linea por cada nombre que le pasan.  Aparecio usando la
+         * caja a mano, no en ningun portin — la bateria del portin consulta un
+         * paquete por vez, que es lo que pasa cuando el que escribe la prueba
+         * y el que escribe el codigo son el mismo y piensan igual.
+         *
+         * Los que este box dice tener contestan con su NVRA; cualquier otro con
+         * la frase exacta de rpm, que no es un error generico. */
         static const struct { const char *n, *nvra; } P[] = {
             { "bash",      "bash-5.2.37-1.fc42.x86_64" },
             { "glibc",     "glibc-2.41-18.fc42.x86_64" },
@@ -724,14 +734,28 @@ static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
             { NULL, NULL }
         };
         char line[256];
-        for (int i = 0; P[i].n; ++i)
-            if (!strcmp(qpkg, P[i].n)) {
-                snprintf(line, sizeof(line), "%s\n", P[i].nvra);
+        /* Se recorre argv de nuevo: todo lo que no sea una opcion despues del
+         * `-q` es un nombre de paquete. */
+        (void)n_extra;
+        int seen_q = 0;
+        for (int i = 1; argv && argv[i]; ++i) {
+            const char *a = argv[i];
+            if (!strcmp(a, "-q") || !strcmp(a, "--query")) { seen_q = 1; continue; }
+            if (a[0] == '-') continue;
+            if (!seen_q && strcmp(a, qpkg) != 0) continue;
+            int hit = 0;
+            for (int k = 0; P[k].n; ++k)
+                if (!strcmp(a, P[k].n)) {
+                    snprintf(line, sizeof(line), "%s\n", P[k].nvra);
+                    lucas_console_emit_kstr(st, line);
+                    hit = 1;
+                    break;
+                }
+            if (!hit) {
+                snprintf(line, sizeof(line), "package %s is not installed\n", a);
                 lucas_console_emit_kstr(st, line);
-                return;
             }
-        snprintf(line, sizeof(line), "package %s is not installed\n", qpkg);
-        lucas_console_emit_kstr(st, line);
+        }
         return;
     }
     if (want_qa) {

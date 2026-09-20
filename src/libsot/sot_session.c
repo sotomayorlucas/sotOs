@@ -78,16 +78,25 @@ int sot_session_list(struct sot_session *out, int max)
             s = &out[n_sessions++];
             memset(s, 0, sizeof(*s));
             s->session_id = sess;
-            /* M3 · the persona is now a PER-SESSION fact: read this session's real
-             * persona name from its persona context (truth-core's single source),
-             * not a global hardcode.  Fallback to "alpine-edge" if the ctx is gone
-             * (e.g. mid-reap) so the operator view never shows an empty cell. */
+            /* M3 · la persona es un hecho POR SESION: se lee de su contexto,
+             * que es la unica fuente.
+             *
+             * EL RESPALDO NO PUEDE SER EL NOMBRE DE OTRA DISTRO.  Decia
+             * "alpine-edge" literal «para que la vista del operador nunca
+             * muestre una celda vacia» — y asi una sesion Fedora ya reapeada
+             * se le reportaba al operador como Alpine.  Medido: con la sesion
+             * viva `sotctl sessions` dice `fedora-42`; en cuanto termina y se
+             * libera el contexto, la MISMA fila pasa a decir `alpine-edge`.
+             *
+             * Llenar una celda vacia con el nombre de otra persona es peor que
+             * dejarla vacia: el operador no tiene forma de saber que esta
+             * leyendo un relleno.  Ahora dice que no sabe. */
             {
                 lucas_persona_t pc;
                 if (lucas_persona_session_get(sess, &pc) && pc.name[0])
                     strncpy(s->persona, pc.name, sizeof(s->persona) - 1);
                 else
-                    strncpy(s->persona, "alpine-edge", sizeof(s->persona) - 1);
+                    strncpy(s->persona, "(reaped)", sizeof(s->persona) - 1);
             }
             s->overlay_bytes = lucas_sotfs_session_bytes(sess);  /* contained writes */
         }
