@@ -121,6 +121,12 @@ typedef struct dave_nt_obj {
     uint64_t        thr_start;
     uint64_t        thr_param;
     uint64_t        thr_stack;      /* base de la pila que se le reservo */
+    /* Y EL TOPE, APARTE · la pila crece HACIA ABAJO, asi que el hilo arranca
+     * con rsp en el tope y la region se LIBERA por la base.  Son dos numeros
+     * distintos y el mismo campo no puede ser los dos: guardar solo la base y
+     * usarla tambien para arrancar pone el puntero de pila en el fondo, y el
+     * primer push se sale de la region por abajo. */
+    uint64_t        thr_stack_top;
     /* El hilo PRINCIPAL no lo creo daVE: su TCB es el de la caja y su pila
      * tambien.  Pedirle al respaldo que lo pare es pedirle que toque un TCB
      * que no conoce, y el sintoma es un aviso por cada caja que muere. */

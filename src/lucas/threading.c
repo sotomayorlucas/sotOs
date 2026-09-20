@@ -803,6 +803,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
         memset(&p_regs, 0, sizeof(p_regs));
         p_regs.rip = (seL4_Word)start->entry;
         p_regs.rcx = (seL4_Word)start->arg;
+        p_regs.rdx = (seL4_Word)start->arg2;
         p_regs.rsp = (seL4_Word)((start->stack_top & ~(uint64_t)0xF) - 8);
         p_regs.gs_base = (seL4_Word)start->gs_base;
         p_regs.rflags = 0x202;

@@ -378,7 +378,11 @@ typedef struct dave_box {
      * esto `NtTerminateThread` solo anotaba, y un hilo que daVE cree muerto y
      * sigue girando se lleva por delante lo que venga despues — se llevo la
      * corrida entera del oraculo. */
-    struct { uint64_t tid; seL4_CPtr tcb; } thr[DAVE_TEB_POOL_N];
+    /* `teb_mapped` recuerda que ESTE slot ya tiene su pagina de TEB puesta ·
+     * el slot se REUSA cuando su hilo muere, y volver a mapear la misma
+     * direccion falla con «range not available» — un error que suena a falta
+     * de memoria y en realidad es «ya estaba». */
+    struct { uint64_t tid; seL4_CPtr tcb; int teb_mapped; } thr[DAVE_TEB_POOL_N];
     /* HITO 7 · la sonda de 32 bits · ver dave_compat32_probe. */
     int       is_pe32;      /* la imagen de ESTA caja es de 32 bits */
     seL4_CPtr c32_tcb;
@@ -627,25 +631,44 @@ static int dave_thr_start(void *user, uint64_t tid, uint64_t entry,
                           uint64_t param, uint64_t stack_top)
 {
     dave_box_t *b = user;
-    if (tid == 0 || tid > DAVE_TEB_POOL_N) {
-        printf("[dave] hilo %llu · sin TEB libre (tope %d)\n",
+    if (tid == 0) return -1;
+    /* EL SLOT DE TEB NO ES EL TID.
+     *
+     * La primera version indexaba el pool con el tid (`POOL + (tid-1)*SIZE`)
+     * y rechazaba todo tid mayor que el tamaño del pool.  Pero los tids de NT
+     * van DE CUATRO EN CUATRO —`NtOpenThread` redondea hacia abajo—, asi que
+     * con ocho slots solo entraban dos hilos y el tercero moria con «sin TEB
+     * libre (tope 8)», un mensaje que culpa al tamaño del pool cuando el
+     * problema era la cuenta.  Es el defecto de siempre: un dato guardado
+     * donde no vive.
+     *
+     * El slot se BUSCA, que ademas es lo que permite reusarlo cuando un hilo
+     * muere. */
+    int slot = -1;
+    for (int i = 0; i < DAVE_TEB_POOL_N; ++i)
+        if (!b->thr[i].tid) { slot = i; break; }
+    if (slot < 0) {
+        printf("[dave] hilo %llu · sin TEB libre (%d en uso)\n",
                (unsigned long long)tid, DAVE_TEB_POOL_N);
         return -1;
     }
     /* El PASO es DAVE_TEB_SIZE, no 0x1000 · el TEB de x64 mide 0x1818 y con
      * paso de pagina el `LastStatusValue` de un hilo (+0x1250) caia dentro
      * del TEB del hilo siguiente. */
-    uint64_t teb = DAVE_TEB_POOL + (tid - 1) * DAVE_TEB_SIZE;
+    uint64_t teb = DAVE_TEB_POOL + (uint64_t)slot * DAVE_TEB_SIZE;
 
     /* El TEB del hilo · SU pila, SU tid, el MISMO PEB.  Se escribe con el
      * mismo escritor que el del hilo principal — dos escritores se separan, y
      * separarse aqui significa que un hilo nuevo tenga un TEB con campos que
      * el principal no tiene. */
-    if (b->be.map_run(b->be.user, teb, DAVE_TEB_SIZE / 0x1000,
-                      DAVE_PROT_READ | DAVE_PROT_WRITE) != 0) {
-        printf("[dave] hilo %llu · no se pudo mapear su TEB\n",
-               (unsigned long long)tid);
-        return -1;
+    if (!b->thr[slot].teb_mapped) {
+        if (b->be.map_run(b->be.user, teb, DAVE_TEB_SIZE / 0x1000,
+                          DAVE_PROT_READ | DAVE_PROT_WRITE) != 0) {
+            printf("[dave] hilo %llu · no se pudo mapear su TEB\n",
+                   (unsigned long long)tid);
+            return -1;
+        }
+        b->thr[slot].teb_mapped = 1;
     }
     /* stack_top es el TOPE; el fondo es el que reservo el modelo. */
     dave_vm_query_t q;
@@ -659,9 +682,25 @@ static int dave_thr_start(void *user, uint64_t tid, uint64_t entry,
         return -1;
     }
 
+    /* EL HILO NO ENTRA EN SU RUTINA · entra en `RtlUserThreadStart`, que la
+     * llama y DESPUES la termina.  Es lo que hace NT, y la razon es que el
+     * punto de entrada de un hilo no tiene a donde retornar: quien lo arranca
+     * pone rsp en el tope de la pila y debajo hay ceros.  Sin el intermedio,
+     * un `return` de la rutina salta a la direccion 0 — y eso pasa cuando el
+     * hilo YA hizo su trabajo, o sea lejisimos de la causa.
+     *
+     * Si no se resolvio el simbolo se entra directo y se DICE: es peor, pero
+     * callarlo seria peor todavia. */
+    uint64_t thunk = b->ctx.thread_start_rva
+                     ? b->ntdll_base + b->ctx.thread_start_rva : 0;
     lucas_thread_start_t ts;
     memset(&ts, 0, sizeof(ts));
-    ts.entry = entry; ts.arg = param;
+    if (thunk) { ts.entry = thunk; ts.arg = entry; ts.arg2 = param; }
+    else {
+        ts.entry = entry; ts.arg = param;
+        printf("[dave] hilo %llu · sin RtlUserThreadStart · si su rutina "
+               "retorna, salta a cero\n", (unsigned long long)tid);
+    }
     ts.stack_top = stack_top; ts.gs_base = teb;
     extern int64_t lucas_thread_clone(lucas_state_t *, uint64_t, uint64_t,
                                       uint64_t, uint64_t,
@@ -678,12 +717,8 @@ static int dave_thr_start(void *user, uint64_t tid, uint64_t entry,
      * slots se reusan, y «el ultimo» deja de ser «el nuevo» en cuanto uno
      * muera. */
     if (b->st->n_threads > n0) {
-        for (int i = 0; i < DAVE_TEB_POOL_N; ++i)
-            if (!b->thr[i].tid) {
-                b->thr[i].tid = tid;
-                b->thr[i].tcb = b->st->thread_list[n0].tcb;
-                break;
-            }
+        b->thr[slot].tid = tid;
+        b->thr[slot].tcb = b->st->thread_list[n0].tcb;
     }
     printf("[dave] hilo %llu CORRIENDO · entry=0x%llx teb=0x%llx rsp=0x%llx\n",
            (unsigned long long)tid, (unsigned long long)entry,
@@ -1448,6 +1483,10 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     /* Donde quedo el despachador · se busca en la tabla de exportaciones del
      * ntdll que se acaba de sintetizar, no se cablea: su RVA depende de como
      * el compilador ordeno el blob. */
+    { struct find_ctx fx2 = { "RtlUserThreadStart", 0 };
+      dave_pe_exports_foreach(g_ntdll, sizeof(g_ntdll), &g_ntimg,
+                              find_export_cb, &fx2);
+      b->ctx.thread_start_rva = fx2.rva; }
     { struct find_ctx fx = { "KiUserExceptionDispatcher", 0 };
       dave_pe_exports_foreach(g_ntdll, sizeof(g_ntdll), &g_ntimg,
                               find_export_cb, &fx);

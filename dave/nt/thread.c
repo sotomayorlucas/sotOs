@@ -128,10 +128,21 @@ static uint32_t nt_create_thread_ex(void *ctx, const uint64_t *args, uint64_t *o
      * no tiene pila no arranca, y reservarla por fuera haria que
      * VirtualQuery no la vea — y la pila de un hilo es justo lo que mira
      * quien busca de donde salio una llamada. */
-    uint64_t want = args[8] ? args[8] : DAVE_THREAD_STACK_DEFAULT;
+    /* SON DOS NUMEROS, NO UNO · `StackSize` es lo que se COMPROMETE y
+     * `MaximumStackSize` lo que se RESERVA.  Quedarse solo con el primero
+     * daba un hilo con la pila del tamaño del compromiso: crece dos paginas y
+     * se acaba el mundo, justo lo que la reserva estaba ahi para evitar. */
+    uint64_t commit = args[8];
+    uint64_t want   = args[9] ? args[9] : DAVE_THREAD_STACK_DEFAULT;
+    if (commit > want) want = commit;
     if (want < 0x1000) want = 0x1000;
+    /* `ZeroBits` es un TECHO PARA LA PILA · si no entra debajo de el, la
+     * respuesta es que no hay sitio.  Ponerla en cualquier lado seria
+     * contestar que si a una restriccion que no se cumplio, y quien la pidio
+     * la pidio por algo (un hilo cuyo puntero de pila tiene que caber en 32
+     * bits, por ejemplo). */
     uint64_t sbase = 0, ssize = want;
-    uint32_t st = dave_vm_alloc(c->vm, &sbase, &ssize, 0,
+    uint32_t st = dave_vm_alloc(c->vm, &sbase, &ssize, args[7],
                                 DAVE_MEM_RESERVE | DAVE_MEM_COMMIT,
                                 DAVE_PAGE_READWRITE);
     if (st != DAVE_STATUS_SUCCESS) return st;
@@ -164,6 +175,7 @@ static uint32_t nt_create_thread_ex(void *ctx, const uint64_t *args, uint64_t *o
     o->thr_start  = args[4];
     o->thr_param  = args[5];
     o->thr_stack  = sbase;
+    o->thr_stack_top = sbase + ssize;
     o->thr_exited = 0;
     o->thr_suspend = (DAVE_ARG_U32(args[6]) & DAVE_THREAD_CREATE_SUSPENDED) ? 1 : 0;
 
@@ -263,7 +275,7 @@ static uint32_t nt_resume_thread(void *ctx, const uint64_t *args, uint64_t *out)
      * hilo corra mientras alguien todavia lo cree parado. */
     if (prev == 1 && c->thrback.start) {
         if (c->thrback.start(c->thrback.user, o->thr_tid, o->thr_start,
-                             o->thr_param, o->thr_stack) != 0) {
+                             o->thr_param, o->thr_stack_top) != 0) {
             o->thr_suspend = 1;
             c->n_thread_start_refused++;
         }

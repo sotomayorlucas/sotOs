@@ -45,6 +45,7 @@ typedef int                NTSTATUS;
 #define STATUS_SUCCESS            0x00000000
 #define STATUS_NO_MEMORY          0xC0000017
 #define STATUS_INVALID_PARAMETER  0xC000000D
+#define STATUS_INVALID_PARAMETER_3 ((NTSTATUS)0xC00000F1u)
 #define STATUS_BUFFER_TOO_SMALL   0xC0000023
 #define STATUS_TIMEOUT            0x00000102
 #define STATUS_ACCESS_VIOLATION   0xC0000005
@@ -77,6 +78,9 @@ enum {
     DN_IMP_Close,           /* NtClose                 */
     DN_IMP_EnumValueKey,    /* NtEnumerateValueKey     */
     DN_IMP_Delay,           /* NtDelayExecution        */
+    DN_IMP_CreateThread,    /* NtCreateThreadEx        */
+    DN_IMP_QueryThread,     /* NtQueryInformationThread */
+    DN_IMP_TerminateThread, /* NtTerminateThread       */
     DN_IMP_COUNT
 };
 
@@ -776,8 +780,12 @@ DN_EXPORT NTSTATUS RtlCreateUserStack(u64 commit, u64 reserve, u64 zero_bits,
     if (commit > reserve) commit = reserve;
 
     u64 limit = dn_zero_bits_limit(zero_bits);
-    if (limit && reserve > limit + 1) return (NTSTATUS)0xC000021Bu
-                                             /* INVALID_PARAMETER_3 */;
+    /* `STATUS_INVALID_PARAMETER_3` es 0xC00000F1 · la familia empieza en
+     * 0xC00000EF y va de a uno.  La primera version puso 0xC000021B, que es
+     * `STATUS_DATA_NOT_ACCEPTED` y no tiene nada que ver: el numero estaba
+     * escrito a mano en el sitio de uso en vez de salir de la tabla, que es
+     * la forma mas barata de que un hecho quede mal guardado. */
+    if (limit && reserve > limit + 1) return STATUS_INVALID_PARAMETER_3;
 
     void *base = 0;
     u64 size = reserve;
@@ -797,6 +805,105 @@ DN_EXPORT NTSTATUS RtlCreateUserStack(u64 commit, u64 reserve, u64 zero_bits,
     out->Dealloc = base;
     out->Base    = (u8 *)base + reserve;
     out->Limit   = (u8 *)base + reserve - commit;
+    return STATUS_SUCCESS;
+}
+
+/* ── `RtlUserThreadStart` · POR DONDE ENTRA TODO HILO ────────────────────
+ *
+ * El punto de entrada de un hilo NO ES la rutina del programa.  Es esta, y la
+ * diferencia no es de estilo: un hilo arranca con rsp en el TOPE de su pila,
+ * y debajo del tope no hay ninguna direccion de retorno — hay ceros.  Una
+ * rutina que haga `return` salta a cero, y lo hace DESPUES de terminar su
+ * trabajo, o sea en el momento mas lejano posible de la causa.  El sintoma
+ * que dejo fue un fault con rip=0 y la pila intacta, que no menciona hilos.
+ *
+ * Asi que hay un intermedio: llama a la rutina, y con lo que devuelva termina
+ * el hilo.  Es exactamente lo que hace NT, y por eso el valor de retorno de
+ * un `LPTHREAD_START_ROUTINE` es su CODIGO DE SALIDA y no un numero que se
+ * tira.
+ *
+ * `RtlExitUserThread` sale aparte porque es exportada y se llama sola: es a
+ * donde va `ExitThread`. */
+typedef u32 (__attribute__((ms_abi)) *dn_threadproc_fn)(void *);
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_killthr_fn)(void *, NTSTATUS);
+
+#define DN_CURRENT_THREAD ((void *)(long long)-2)
+
+DN_EXPORT void RtlExitUserThread(NTSTATUS status)
+{
+    dn_killthr_fn k = (dn_killthr_fn)dave_native_imports[DN_IMP_TerminateThread];
+    if (k) (void)k(DN_CURRENT_THREAD, status);
+    /* SI VUELVE, ALGO ESTA MAL · y girar en el sitio es mejor que retornar a
+     * una direccion que no existe: deja el hilo quieto y visible en vez de
+     * convertirlo en un salto a basura. */
+    for (;;) { }
+}
+
+DN_EXPORT void RtlUserThreadStart(void *entry, void *arg)
+{
+    u32 rc = 0;
+    if (entry) rc = ((dn_threadproc_fn)entry)(arg);
+    RtlExitUserThread((NTSTATUS)rc);
+}
+
+/* ── `RtlCreateUserThread` · EL HILO, NO LA PILA ─────────────────────────
+ *
+ * Es la forma de NT de crear un hilo, y la que usa `CreateThread` por abajo.
+ * Toda la parte dificil —reservar la pila, repartir el TEB, arrancarlo— ya la
+ * hace `NtCreateThreadEx`; lo que falta aqui es TRADUCIR, y la traduccion
+ * tiene dos trampas que no avisan:
+ *
+ *   · EL ORDEN ES RESERVA, LUEGO COMPROMISO.  `RtlCreateUserThread` recibe
+ *     `stack_reserve` antes que `stack_commit`, y `NtCreateThreadEx` los
+ *     recibe al reves (`StackSize` es el COMPROMISO, `MaximumStackSize` la
+ *     reserva).  Cruzarlos da un hilo con un megabyte comprometido y ocho
+ *     kilobytes reservados, o sea al reves de lo que se pidio, y no falla:
+ *     anda peor.
+ *   · EL `CLIENT_ID` SE PREGUNTA, NO SE INVENTA.  Quien llama usa el
+ *     `UniqueThread` que sale de aqui para volver a abrir el hilo; un numero
+ *     plausible abriria OTRO hilo.  Sale de `ThreadBasicInformation`, que es
+ *     de donde lo saca NT.
+ *
+ * `zero_bits` viaja tal cual hasta el modelo de VADs: es un techo para la
+ * PILA, y si no entra debajo de el la respuesta correcta es que no hay sitio,
+ * no una pila puesta en otro lado. */
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_mkthr_fn)(
+    void **thread, u32 access, void *oa, void *process, void *start,
+    void *param, u32 flags, u64 zero_bits, u64 commit, u64 reserve, void *attr);
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_qthr_fn)(
+    void *thread, u32 cls, void *buf, u32 len, u32 *ret);
+
+#define DN_THREAD_ALL_ACCESS 0x1FFFFFu
+
+DN_EXPORT NTSTATUS RtlCreateUserThread(void *process, void *sd,
+                                       unsigned char suspended, u32 zero_bits,
+                                       u64 stack_reserve, u64 stack_commit,
+                                       void *start, void *param,
+                                       void **handle, void *client_id)
+{
+    (void)sd;
+    dn_mkthr_fn mk = (dn_mkthr_fn)dave_native_imports[DN_IMP_CreateThread];
+    if (!mk || !start) return STATUS_INVALID_PARAMETER;
+
+    void *h = 0;
+    NTSTATUS st = mk(&h, DN_THREAD_ALL_ACCESS, 0, process, start, param,
+                     suspended ? 1u /*CREATE_SUSPENDED*/ : 0u,
+                     zero_bits, stack_commit, stack_reserve, 0);
+    if (st != STATUS_SUCCESS) return st;
+
+    if (client_id) {
+        /* THREAD_BASIC_INFORMATION · ExitStatus(4)+pad, TebBaseAddress(8),
+         * ClientId(16) en +0x10.  Se copian los DOS miembros: el proceso
+         * tambien es parte de la identidad del hilo. */
+        u8 tbi[48];
+        for (u32 i = 0; i < sizeof(tbi); ++i) tbi[i] = 0;
+        dn_qthr_fn q = (dn_qthr_fn)dave_native_imports[DN_IMP_QueryThread];
+        if (q) (void)q(h, 0 /*ThreadBasicInformation*/, tbi, sizeof(tbi), 0);
+        u64 *cid = (u64 *)client_id;
+        cid[0] = *(u64 *)(tbi + 16);
+        cid[1] = *(u64 *)(tbi + 24);
+    }
+    if (handle) *handle = h;
     return STATUS_SUCCESS;
 }
 

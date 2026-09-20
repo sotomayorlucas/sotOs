@@ -404,6 +404,85 @@ int main(void)
             "puede convertir un id cualquiera en un hilo valido");
     }
 
+
+    /* LA PILA DE UN HILO · el TOPE, la RESERVA y el TECHO.
+     *
+     * Tres numeros que la primera version confundio de tres formas distintas,
+     * y ninguna de las tres falla donde se comete. */
+    {
+        grp("la pila de un hilo · tope, reserva y techo");
+        reset();
+
+        /* EL TOPE NO ES LA BASE.  La pila crece hacia ABAJO, asi que el hilo
+         * arranca con rsp arriba de todo y la region se libera por abajo.
+         * Arrancarlo en la base pone el puntero en el fondo y el primer push
+         * se sale de la region — un fault que no menciona hilos. */
+        { uint64_t a[11] = { PH, 0x1FFFFF, 0, SELF, MODBASE + 0x100, 0, 0,
+                             0, 0, 0x10000 /*MaximumStackSize*/, 0 };
+          chk(ntN("NtCreateThreadEx", a) == S_OK, "se crea con reserva de 64K"); }
+        uint64_t top = tb[0].stack;
+        dave_vm_query_t q;
+        chk(dave_vm_query(&VM, top - 8, &q) == S_OK,
+            "el ultimo byte debajo del tope ESTA reservado");
+        chk(dave_vm_query(&VM, top - 8, &q) == S_OK && q.state != 0x10000u,
+            "y no es un hueco LIBRE · el tope cae uno-pasado-el-final de la "
+            "region, no adentro");
+        chk(dave_vm_query(&VM, top - 0x10000, &q) == S_OK &&
+            q.alloc_base == top - 0x10000,
+            "y la base esta 64K mas abajo · el tope es base+tamaño");
+
+        /* UN HILO SUSPENDIDO ARRANCA EN EL MISMO SITIO.  El resume usaba el
+         * campo de la BASE porque se llama `thr_stack`, y el hilo salia
+         * corriendo con rsp en el fondo de su propia pila. */
+        reset();
+        { uint64_t a[11] = { PH, 0x1FFFFF, 0, SELF, MODBASE + 0x100, 0,
+                             SUSPENDED, 0, 0, 0x10000, 0 };
+          chk(ntN("NtCreateThreadEx", a) == S_OK, "y uno SUSPENDIDO se crea"); }
+        chk(tb_starts == 0, "sin arrancar");
+        { uint32_t h = get32(PH);
+          uint64_t a[2] = { h, 0 };
+          chk(ntN("NtResumeThread", a) == S_OK, "y el resume lo arranca"); }
+        chk(tb_starts == 1, "una sola vez");
+        chk(dave_vm_query(&VM, tb[0].stack - 0x10000, &q) == S_OK &&
+            q.alloc_base == tb[0].stack - 0x10000,
+            "con el MISMO tope que si hubiera arrancado solo · el resume leia "
+            "el campo de la BASE, que se llama parecido y vale otra cosa: el "
+            "hilo salia corriendo con rsp en el fondo de su propia pila");
+
+        /* `StackSize` ES EL COMPROMISO, `MaximumStackSize` LA RESERVA.  Con
+         * solo el primero la pila salia del tamaño del compromiso: crece dos
+         * paginas y se acaba, que es justo lo que la reserva evita. */
+        reset();
+        { uint64_t a[11] = { PH, 0x1FFFFF, 0, SELF, MODBASE + 0x100, 0, 0,
+                             0, 0x2000 /*commit*/, 0x20000 /*reserve*/, 0 };
+          chk(ntN("NtCreateThreadEx", a) == S_OK, "commit 8K, reserva 128K"); }
+        chk(dave_vm_query(&VM, tb[0].stack - 0x20000, &q) == S_OK &&
+            q.alloc_base == tb[0].stack - 0x20000,
+            "manda la RESERVA · 128K, no los 8K del compromiso");
+
+        /* Y UN COMPROMISO MAYOR QUE LA RESERVA no se recorta en silencio: la
+         * region tiene que caber lo que se prometio comprometer. */
+        reset();
+        { uint64_t a[11] = { PH, 0x1FFFFF, 0, SELF, MODBASE + 0x100, 0, 0,
+                             0, 0x20000, 0x2000, 0 };
+          chk(ntN("NtCreateThreadEx", a) == S_OK, "commit 128K, reserva 8K"); }
+        chk(dave_vm_query(&VM, tb[0].stack - 0x20000, &q) == S_OK,
+            "la region mide 128K · prometer comprometer mas de lo reservado y "
+            "reservar menos deja al hilo comprometido sobre memoria ajena");
+
+        /* `ZeroBits` ES UN TECHO PARA LA PILA.  No entra: no hay sitio.
+         * Ponerla en otro lado seria contestar que si a una restriccion que no
+         * se cumplio — y quien la pide la pide porque su codigo necesita que
+         * el puntero de pila quepa en tantos bits. */
+        reset();
+        { uint64_t a[11] = { PH, 0x1FFFFF, 0, SELF, MODBASE + 0x100, 0, 0,
+                             31 /*ZeroBits*/, 0, 0x10000, 0 };
+          chk(ntN("NtCreateThreadEx", a) == 0xC0000017u /*NO_MEMORY*/,
+              "con 31 bits en cero no hay donde poner 64K · es NO_MEMORY, no "
+              "una pila puesta en cualquier parte");
+          chk(tb_starts == 0, "y no arranco nada"); }
+    }
+
     printf("dave_thread_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

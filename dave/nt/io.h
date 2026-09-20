@@ -341,6 +341,12 @@ typedef struct {
     uint32_t exc_dispatcher_rva;
     /* Y el de APCs · misma idea, distinto despachador. */
     uint32_t apc_dispatcher_rva;
+    /* Y `RtlUserThreadStart` · por donde entra TODO hilo nuevo.  Misma idea
+     * que los dos de arriba: lo resuelve la caja por la tabla de
+     * exportaciones del ntdll sintetizado, no se cablea.  En cero el hilo
+     * entra directo en su rutina y, si esa rutina RETORNA, salta a lo que
+     * haya debajo del tope de su pila — que es cero. */
+    uint32_t thread_start_rva;
     void *cont_regs;
     int   continue_requested;
 

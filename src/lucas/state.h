@@ -441,6 +441,13 @@ typedef struct lucas_lazy_region {
 typedef struct {
     uint64_t entry;       /* donde empieza */
     uint64_t arg;         /* rcx · el parametro de LPTHREAD_START_ROUTINE */
+    /* rdx · EL SEGUNDO ARGUMENTO, que existe porque el hilo NO empieza en la
+     * rutina del programa.  NT lo hace entrar por `RtlUserThreadStart(rutina,
+     * parametro)`, que llama a la rutina y DESPUES la termina.  Sin ese
+     * intermedio, un `return` de la rutina salta a la direccion que haya
+     * debajo del tope de la pila —cero— y el fallo aparece cuando el hilo ya
+     * hizo su trabajo, o sea en el sitio mas lejano de la causa. */
+    uint64_t arg2;
     uint64_t stack_top;   /* el TOPE · se alinea aqui dentro */
     uint64_t gs_base;     /* su TEB · uno por hilo */
     /* BANDERAS DE TCB QUE SE PONEN ANTES DE REANUDAR.

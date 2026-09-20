@@ -780,7 +780,6 @@ IMP(GetEnvironmentVariableA, ds_GetEnvironmentVariableA);
 IMP(TlsAlloc, ds_TlsAlloc);
 IMP(TlsGetValue, ds_TlsGetValue);
 IMP(TlsSetValue, ds_TlsSetValue);
-IMP(CreateThread, ds_not_impl);
 IMP(CreateProcessA, ds_not_impl);
 IMP(GetExitCodeProcess, ds_not_impl);
 IMP(SignalObjectAndWait, ds_not_impl);
@@ -1135,8 +1134,51 @@ static BOOL WINAPI ds_ReadProcessMemory(HANDLE p, const void *a, void *b,
 { return NtReadVirtualMemory(p, (PVOID)a, b, n, got) == DS_SUCCESS; }
 static BOOL WINAPI ds_TerminateProcess(HANDLE p, UINT c)
 { return NtTerminateProcess(p, (LONG)c) == DS_SUCCESS; }
+/* ── LOS HILOS · `CreateThread` NO ES UN ENVOLTORIO ──────────────────────
+ *
+ * Entre `CreateThread` y `NtCreateThreadEx` hay dos traducciones que no son
+ * cosmeticas, y las dos las hace kernel32 de verdad:
+ *
+ *   · `dwStackSize` SIGNIFICA DOS COSAS.  Normalmente es el COMPROMISO y la
+ *     reserva sale de la imagen; con `STACK_SIZE_PARAM_IS_A_RESERVATION`
+ *     (0x10000) es la RESERVA y el compromiso sale de la imagen.  El oraculo
+ *     crea el mismo hilo de las dos formas y compara los dos tamaños
+ *     (virtual.c:1312 y 1319), asi que confundirlos se ve.
+ *   · EL HILO NO PUEDE «VOLVER».  El punto de entrada de un hilo de NT no
+ *     tiene a donde retornar: quien lo arranca pone rsp en el tope de la
+ *     pila y no hay direccion de retorno valida debajo.  kernel32 mete en el
+ *     medio `BaseThreadInitThunk`, que llama a la rutina y luego a
+ *     `ExitThread`.  Sin ese intermedio, un `return 0` de la rutina salta a
+ *     basura — y el fallo aparece LEJOS, cuando el hilo ya termino su
+ *     trabajo, que es el peor sitio para buscarlo.
+ *
+ * Y `ExitThread` termina EL HILO.  Terminaba el PROCESO, que mientras no
+ * habia mas que un hilo daba lo mismo y ahora no: un hilo que se va no se
+ * lleva puestos a los demas. */
+
 static void WINAPI ds_ExitThread(DWORD c)
-{ NtTerminateProcess(CURRENT_PROCESS, (LONG)c); for (;;) { } }
+{ RtlExitUserThread(c); ds_die_loudly(); }
+
+static HANDLE WINAPI ds_CreateThread(void *sa, SIZE_T stack, void *start,
+                                     void *param, DWORD flags, DWORD *tid)
+{
+    (void)sa;
+    if (!start) { ds_SetLastError(87 /*ERROR_INVALID_PARAMETER*/); return 0; }
+    SIZE_T reserve = 0, commit = 0;
+    if (flags & 0x10000u) reserve = stack; else commit = stack;
+
+    HANDLE h = 0;
+    ULONG_PTR cid[2] = { 0, 0 };
+    NTSTATUS st = RtlCreateUserThread(CURRENT_PROCESS, 0,
+                                      (flags & 4u /*CREATE_SUSPENDED*/) ? TRUE
+                                                                        : FALSE,
+                                      0, reserve, commit,
+                                      (PRTL_THREAD_START_ROUTINE)start,
+                                      param, &h, (CLIENT_ID *)cid);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st)); return 0; }
+    if (tid) *tid = (DWORD)cid[1];
+    return h;
+}
 
 static HANDLE WINAPI ds_CreateEventW(void *sa, BOOL man, BOOL init, const unsigned short *n)
 { (void)n; return ds_CreateEventA(sa, man, init, 0); }
@@ -1156,6 +1198,7 @@ IMP(VirtualQuery, ds_VirtualQuery);
 IMP(ReadProcessMemory, ds_ReadProcessMemory);
 IMP(TerminateProcess, ds_TerminateProcess);
 IMP(ExitThread, ds_ExitThread);
+IMP(CreateThread, ds_CreateThread);
 IMP(CreateEventW, ds_CreateEventW);
 
 /* Archivos y secciones · daVE tiene la mitad, pero el camino Win32 (rutas DOS,
