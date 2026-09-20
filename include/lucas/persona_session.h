@@ -53,9 +53,25 @@
  * Los campos son de tamaño fijo a proposito: este modulo es freestanding —
  * sin malloc, sin seL4, sin vfs— para poder probarlo en el host con `cc`, y
  * un puntero a una cadena de otro sitio volveria a repartir el hecho. */
+/* LA FAMILIA DE SISTEMA · una persona no tiene por que ser Linux.
+ *
+ * Esta aqui desde ahora, con las tres constantes, porque el arco de Windows y
+ * macOS ya esta pedido y porque el costo de NO tenerla se conoce: todo este
+ * trabajo fue sacar booleanos de dos valores que decidian sobre hechos de
+ * tres.  Un `es_linux` implicito —que es lo que hay hoy, en forma de codigo que
+ * da por sentado `uname`, `/proc` y una libc— es el mismo defecto esperando.
+ *
+ * Hoy las tres filas son LINUX y nada mas lee este campo todavia.  Lo que
+ * compra es que el dia que entre una fila WINDOWS, los caminos que asumen
+ * Linux se puedan preguntar en voz alta en vez de contestar que si. */
+#define LUCAS_PERSONA_FAM_LINUX    0
+#define LUCAS_PERSONA_FAM_WINDOWS  1
+#define LUCAS_PERSONA_FAM_MACOS    2
+
 typedef struct {
     uint8_t profile;                      /* lucas_profile_t (0=alpine,1=debian,2=fedora) */
     uint8_t tier;                         /* containment tier (2 = the canary surface) */
+    uint8_t family;                       /* LUCAS_PERSONA_FAM_* · linux hoy */
     char    name[LUCAS_PERSONA_NAME_MAX]; /* operator label, e.g. "alpine-edge" */
     char    host[LUCAS_PERSONA_HOST_MAX]; /* attacker-visible nodename, e.g. "prod-db-01" */
 
@@ -101,6 +117,17 @@ typedef struct {
  * son ni cuantas: si lo supiera, agregar una seria tocarlo a el tambien. */
 int  lucas_persona_count(void);
 const lucas_persona_t *lucas_persona_at(int i);
+
+/* Resuelve un NOMBRE a un indice del catalogo · devuelve -1 si no hay ninguna,
+ * o -2 si el nombre es ambiguo (dos personas empiezan igual).
+ *
+ * Acepta el `os_id` ("fedora"), el nombre de operador ("fedora-42") o un
+ * prefijo sin ambiguedad ("fed").  Existe para que el operador escriba el
+ * nombre de la distro y no un numero, y sobre todo para que AGREGAR UNA FILA
+ * la haga elegible sin tocar ningun parser: el selector del sotshell hacia
+ * `*a == 'a' ? 0 : *a == 'd' ? 1 : auto`, asi que Fedora no era elegible y
+ * Windows tampoco lo iba a ser. */
+int  lucas_persona_find(const char *name);
 
 void lucas_persona_session_init(void);
 

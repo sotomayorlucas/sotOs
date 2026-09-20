@@ -1,5 +1,11 @@
 add_executable(sotOs-shell
     main.c
+    # EL CATALOGO DE PERSONAS, DENTRO DEL SOTSHELL · para que `persona <nombre>`
+    # resuelva contra la MISMA tabla que sirve el box, y no contra una lista
+    # copiada aqui adentro que se queda vieja.  El modulo es freestanding a
+    # proposito (sin malloc, sin seL4, sin vfs) justamente para poder enlazarlo
+    # en los dos mundos.
+    ${CMAKE_SOURCE_DIR}/src/lucas/persona_session.c
     readline.c
     history.c
     completion.c

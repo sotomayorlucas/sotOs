@@ -1251,6 +1251,30 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         memset(&st->client_vspace_data, 0, sizeof(st->client_vspace_data));
         st->brk_base          = 0;
         st->brk_top           = 0;
+        /* HASTA DONDE LLEGA LA MEMORIA DEL HEAP TAMBIEN SE REINICIA.
+         *
+         * `brk_mapped_top` es un segundo registro del mismo hecho que las
+         * paginas: dice hasta donde hay memoria de verdad, para que un
+         * programa que achica y vuelve a crecer no pida un rango que ya tiene
+         * («Range not available»).  Aqui arriba se acaba de RECLAMAR el vspace
+         * entero: esas paginas ya no existen.  Se reiniciaban brk_base,
+         * brk_top y mmap_high_water — y este no, asi que seguia afirmando que
+         * el heap del programa ANTERIOR estaba mapeado.
+         *
+         * El efecto era total y silencioso: el primer brk() del programa nuevo
+         * calculaba `bytes_needed = 0` —porque el tope viejo ya cubria el
+         * rango pedido— no mapeaba nada, contestaba exito, y el programa
+         * escribia en `brk_base + 8` sobre una pagina que no estaba:
+         *
+         *   FAULT VMFault addr=0x180000008 fsr=0x6
+         *   non-syscall fault cap reached · suspending client
+         *
+         * O sea que TODO binario dinamico ejecutado desde un shell moria con
+         * `Segmentation fault` antes de su primera instruccion util.  No se
+         * notaba porque la persona por omision es Alpine y su busybox es
+         * estatico; aparecio al abrir las cajas Debian y Fedora, que corren
+         * bash y coreutils de glibc. */
+        st->brk_mapped_top    = 0;
         st->mmap_high_water   = 0;
         st->stack_region_top  = 0;   /* γ-0 · clear so stack_setup allocates fresh */
 

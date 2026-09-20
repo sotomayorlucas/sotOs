@@ -363,6 +363,32 @@ else
     tell "el self-test de persona no corrio (no esta en el log de consola)"
 fi
 
+# 9 · ELEGIR LA PERSONA DESDE LA CONSOLA DEL OPERADOR
+#
+# El guion de arranque corre `persona`, `persona fedora`, `persona noexiste` y
+# `persona default`.  Se verifica que las cuatro contesten lo que deben — en
+# particular que un nombre que NO existe deje la politica como estaba: el
+# selector viejo caia a round-robin en silencio, o sea que un tipeo del
+# operador le cambiaba la identidad al box sin decirlo.
+if LC_ALL=C grep -qa 'sotshell] persona «' "$SLOG"; then
+    ok "un nombre de persona inexistente se RECHAZA y lista el catalogo"
+else
+    tell "el camino de nombre invalido de \`persona\` no dejo rastro en la consola"
+fi
+n_pinned=$(LC_ALL=C grep -ac 'PERSONA selection for NEW sessions: PINNED' "$SLOG" || true)
+if [ "$n_pinned" -ge 3 ]; then
+    ok "\`persona <nombre>\` fija desde la consola ($n_pinned cambios en el arranque)"
+else
+    tell "\`persona <nombre>\` no fijo la persona desde la consola ($n_pinned)"
+fi
+# y la ULTIMA tiene que ser la del despliegue · `persona default` cierra el
+# ejercicio sin escribir el nombre de la persona por omision en otro sitio.
+last_pin="$(clean_serial(){ LC_ALL=C sed 's/\r//g' "$SLOG"; }; clean_serial | grep -a 'PERSONA selection for NEW sessions: PINNED' | tail -1 | sed 's/.*PINNED //')"
+if [ -n "$last_pin" ]; then
+    [ "$last_pin" = "$ID" ] && ok "\`persona default\` dejo el box en su identidad de despliegue ($last_pin)" \
+        || tell "tras el arranque la persona quedo en «$last_pin» y la sesion es «$ID»"
+fi
+
 # INFO · procfs-live preview (M1 target — not a fail here)
 if clean | sed -n '/^MAPS:/,/^EXE:/p' | grep -qaE '^[0-9a-f]+-[0-9a-f]+ '; then
     echo "INFO · /proc/self/maps returns map-like lines (verify they are REAL in M1)"

@@ -76,7 +76,7 @@ void lucas_persona_session_clear(uint32_t session)
  * los binarios de su userland; pero QUIEN ES no se toca en ningun otro sitio.
  */
 static const lucas_persona_t g_distros[] = {
-    { LUCAS_PERSONA_ALPINE, 2, "alpine-edge", "prod-db-01",
+    { LUCAS_PERSONA_ALPINE, 2, LUCAS_PERSONA_FAM_LINUX, "alpine-edge", "prod-db-01",
       "alpine", "Alpine Linux", "3.20.10",
       LUCAS_ALPINE_KREL,
       LUCAS_ALPINE_KVER,
@@ -85,7 +85,7 @@ static const lucas_persona_t g_distros[] = {
       "musl", "apk",
       "/bin/ash",  "\\h:\\w\\$ " },
 
-    { LUCAS_PERSONA_DEBIAN, 2, "debian-trixie", "debian-app-01",
+    { LUCAS_PERSONA_DEBIAN, 2, LUCAS_PERSONA_FAM_LINUX, "debian-trixie", "debian-app-01",
       "debian", "Debian GNU/Linux", "13",
       LUCAS_DEBIAN_KREL,
       LUCAS_DEBIAN_KVER,
@@ -94,7 +94,7 @@ static const lucas_persona_t g_distros[] = {
       "glibc", "apt",
       "/bin/bash", "\\u@\\h:\\w\\$ " },
 
-    { LUCAS_PERSONA_FEDORA, 2, "fedora-42", "rhel-web-01",
+    { LUCAS_PERSONA_FEDORA, 2, LUCAS_PERSONA_FAM_LINUX, "fedora-42", "rhel-web-01",
       "fedora", "Fedora Linux", "42",
       LUCAS_FEDORA_KREL,
       LUCAS_FEDORA_KVER,
@@ -124,6 +124,45 @@ int lucas_persona_banner(const lucas_persona_t *p, char *out, int cap)
         }
     out[n] = 0;
     return n;
+}
+
+/* Sin <string.h>: este modulo es freestanding a proposito (se compila suelto
+ * con `cc` para el test del host y se enlaza dentro del sotshell). */
+static int p_streq(const char *a, const char *b)
+{
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == 0 && *b == 0;
+}
+static int p_prefix(const char *full, const char *pre)
+{
+    while (*pre) { if (*full != *pre) return 0; ++full; ++pre; }
+    return 1;
+}
+
+/* ── BUSCAR UNA PERSONA POR NOMBRE ───────────────────────────────────────────
+ *
+ * Coincidencia exacta primero (`os_id` o nombre de operador), y si no hay,
+ * prefijo — pero un prefijo que le calce a DOS personas devuelve -2 en vez de
+ * elegir una.  Adivinar cual queria el operador es como se cambia la identidad
+ * de un box por un tipeo, que es justo lo que este arco vino a sacar. */
+int lucas_persona_find(const char *name)
+{
+    if (!name || !name[0]) return -1;
+    int n = lucas_persona_count();
+
+    for (int i = 0; i < n; ++i) {
+        const lucas_persona_t *p = &g_distros[i];
+        if (p_streq(p->os_id, name) || p_streq(p->name, name)) return i;
+    }
+    int hit = -1;
+    for (int i = 0; i < n; ++i) {
+        const lucas_persona_t *p = &g_distros[i];
+        if (p_prefix(p->os_id, name) || p_prefix(p->name, name)) {
+            if (hit >= 0) return -2;          /* ambiguo · no se adivina */
+            hit = i;
+        }
+    }
+    return hit;
 }
 
 int lucas_persona_count(void)

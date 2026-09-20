@@ -346,7 +346,9 @@ void sot_persona_print(uint32_t arg)
 {
     extern void orch_persona_pin_set(int);
     extern int  orch_persona_pin_get(void);
-    if (arg == SOTABI_PERSONA_AUTO)      orch_persona_pin_set(-1);
+    extern int orch_persona_pin_default(void);
+    if (arg == SOTABI_PERSONA_DEFAULT)   orch_persona_pin_set(orch_persona_pin_default());
+    else if (arg == SOTABI_PERSONA_AUTO) orch_persona_pin_set(-1);
     else if (arg != SOTABI_PERSONA_LIST) {
         /* Un indice fuera del catalogo se RECHAZA en voz alta · el clamp de
          * orch_persona_pin_set lo llevaria a round-robin, y un operador que

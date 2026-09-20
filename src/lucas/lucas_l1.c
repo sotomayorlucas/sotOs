@@ -153,6 +153,10 @@ int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
     st->entry_point = LUCAS_DYN_INTERP_BASE + lucas_elf_entry(ld_buf);
     st->brk_base    = LUCAS_DYN_BRK_BASE;
     st->brk_top     = st->brk_base;
+    /* Y el tope MAPEADO con ellos · una ranura reutilizada lo traeria del
+     * inquilino anterior y el primer brk() no mapearia nada.  Es el mismo
+     * olvido que rompia execve (ver orch/execve.c), un nivel mas arriba. */
+    st->brk_mapped_top = st->brk_base;
     printf("[lucas] dynamic ready · bin_base=0x%lx interp_base=0x%lx "
            "entry=0x%lx phdr=0x%lx phnum=%u\n",
            (unsigned long)st->bin_base, (unsigned long)st->interp_base,

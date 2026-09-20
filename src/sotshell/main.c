@@ -67,6 +67,7 @@ static volatile int  g_operator_f12   = 0;
  * stdout is forwarded to orch (ORCH_OP_FB_PUTS) so it renders in the GTK window
  * (its native printf only reaches the serial debug console otherwise). */
 #include <arch_stdio.h>                 /* sel4muslcsys_register_stdio_write_fn */
+#include <lucas/persona_session.h>   /* el catalogo de personas · `persona <nombre>` */
 static write_buf_fn g_orig_stdio_write = NULL;
 
 static void orch_fb_puts(const char *p, size_t n)
@@ -3856,19 +3857,55 @@ static int cmd_sotctl(seL4_CPtr orch_ep, const char *sub)
              * Sin esto, el arg caia en 0 y un `persona` pelado fijaba Alpine. */
             const char *a = sub + 7;
             while (*a == ' ') ++a;
-            if (strncmp(a, "set", 3) == 0) {
-                a += 3; while (*a == ' ') ++a;
-                /* La inicial elige la distro · `auto`/`rr` es la politica.
-                 * `a` es ambigua entre «alpine» y «auto», asi que auto se
-                 * reconoce por la palabra entera y alpine por la inicial. */
-                if      (strncmp(a, "auto", 4) == 0 ||
-                         strncmp(a, "rr",   2) == 0) arg = SOTABI_PERSONA_AUTO;
-                else if (*a == 'a') arg = 0;   /* alpine */
-                else if (*a == 'd') arg = 1;   /* debian */
-                else if (*a == 'f' || *a == 'r') arg = 2;   /* fedora · rhel */
-                else                arg = SOTABI_PERSONA_AUTO;
-            } else {
+            /* `persona set <nombre>` · y tambien `persona <nombre>` a secas,
+             * que es como se escribe cuando uno quiere arrancar un box con una
+             * identidad.  `persona` y `persona list` solo muestran. */
+            if (strncmp(a, "set", 3) == 0) { a += 3; while (*a == ' ') ++a; }
+            if (strncmp(a, "list", 4) == 0) { a += 4; while (*a == ' ') ++a; }
+
+            if (*a == '\0') {
                 arg = SOTABI_PERSONA_LIST;
+            } else if (strncmp(a, "auto", 4) == 0 || strncmp(a, "rr", 2) == 0) {
+                arg = SOTABI_PERSONA_AUTO;
+            } else if (strncmp(a, "default", 7) == 0) {
+                /* «como viene de fabrica» · existe para que nadie tenga que
+                 * escribir el nombre de la persona por omision en un segundo
+                 * sitio.  Ese fue exactamente el defecto del self-test de
+                 * arranque, que restauraba un 0 escrito a mano y por eso el
+                 * default documentado no decidia nada. */
+                arg = SOTABI_PERSONA_DEFAULT;
+            } else {
+                /* EL NOMBRE LO RESUELVE EL CATALOGO, no este parser.
+                 *
+                 * Aqui habia `*a == 'a' ? 0 : *a == 'd' ? 1 : auto`: la inicial
+                 * decidia, asi que Fedora NO ERA ELEGIBLE por mas que estuviera
+                 * en la tabla, y `persona set fedora` ponia round-robin en
+                 * silencio.  Con Windows y macOS por venir, un parser que
+                 * enumera las personas a mano es el proximo sitio que se olvida
+                 * — y el unico sintoma es un box con la identidad equivocada.
+                 *
+                 * Ahora el catalogo contesta.  Agregar una fila la hace
+                 * elegible por su nombre sin tocar una linea de esto. */
+                char nm[LUCAS_PERSONA_NAME_MAX];
+                size_t k = 0;
+                while (a[k] && a[k] != ' ' && k + 1 < sizeof nm) { nm[k] = a[k]; ++k; }
+                nm[k] = '\0';
+                int idx = lucas_persona_find(nm);
+                if (idx >= 0) {
+                    arg = (uint32_t)idx;
+                } else {
+                    /* NO se cae a «auto» · el operador pidio UNA identidad, y
+                     * darle «todas por turnos» sin avisar le cambia el box. */
+                    printf("[sotshell] persona «%s» %s · las que hay:\n", nm,
+                           idx == -2 ? "es ambigua" : "no esta en el catalogo");
+                    for (int i = 0; i < lucas_persona_count(); ++i) {
+                        const lucas_persona_t *q = lucas_persona_at(i);
+                        if (q) printf("[sotshell]   %-8s (%s · %s/%s)\n",
+                                      q->os_id, q->name, q->libc, q->pkg);
+                    }
+                    printf("[sotshell]   auto     (round-robin · recorre el catalogo)\n");
+                    return 0;
+                }
             }
         }
         else if (strncmp(sub, "policy", 6) == 0) {
@@ -4616,6 +4653,32 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         while (*rest == ' ') ++rest;            /* → the subcommand (or "") */
         return cmd_sotctl(orch_ep, rest);
     }
+    /* `persona` de primer nivel · elegir con que identidad se presenta el box
+     * es una decision de operador tan de todos los dias como `sessions` o
+     * `canary`, y tenerla solo detras de `sotctl persona set …` la escondia.
+     *
+     *   persona                 → el catalogo + la politica vigente
+     *   persona fedora          → las sesiones NUEVAS son Fedora
+     *   persona debian | alpine → idem
+     *   persona auto            → round-robin, recorre el catalogo
+     *
+     * El nombre lo resuelve el catalogo (lucas_persona_find), asi que el dia
+     * que entre una fila de Windows o de macOS se escribe `persona windows` sin
+     * tocar nada de aqui. */
+    if (strcmp(cmd, "persona") == 0) {
+        char sub[96];
+        int k = 0;
+        sub[k++] = 'p'; sub[k++] = 'e'; sub[k++] = 'r'; sub[k++] = 's';
+        sub[k++] = 'o'; sub[k++] = 'n'; sub[k++] = 'a';
+        const char *rest = line + 7;            /* skip "persona" */
+        while (*rest == ' ') ++rest;
+        if (*rest) {
+            sub[k++] = ' ';
+            while (*rest && k + 1 < (int)sizeof sub) sub[k++] = *rest++;
+        }
+        sub[k] = '\0';
+        return cmd_sotctl(orch_ep, sub);
+    }
     if (strcmp(cmd, "egress-dns") == 0) return cmd_egress_dns(orch_ep);
     if (strcmp(cmd, "egress-http") == 0) return cmd_egress_http(orch_ep);
     if (strcmp(cmd, "egress-install") == 0) return cmd_egress_install(orch_ep);
@@ -4653,6 +4716,17 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         printf("  inject-script <path>      · read a Python script from sotfs and spawn it via python3.12-static -c\n");
         printf("  tcc <path>                · SP1 · spawn embedded TinyCC trusted · argv [tcc,-B/tmp,-nostdlib,-run,<path>] · compile+run a freestanding C source\n");
         printf("  execmap-test              · SP1 PR 4 · spawn a trusted fixture that mmaps RWX + executes the writable page (exec OK)\n");
+        printf("  persona [<nombre>|auto]  · CON QUE IDENTIDAD se presenta el box a las sesiones NUEVAS.\n");
+        {
+            /* Se listan las que HAY, no una lista escrita aqui · agregar una
+             * fila al catalogo la muestra sin tocar la ayuda. */
+            printf("                             sin argumento muestra el catalogo y la politica vigente.  hoy: ");
+            for (int i = 0; i < lucas_persona_count(); ++i) {
+                const lucas_persona_t *q = lucas_persona_at(i);
+                if (q) printf("%s%s", i ? ", " : "", q->os_id);
+            }
+            printf(", auto\n");
+        }
         printf("  anomaly-log              · dump in-orch ring of recent anomaly events\n");
         printf("  tpm-pcrs                  · read PCR 8/9/10 from the TPM (sotBoot measurement bank)\n");
         printf("  tpm-quote [<nonce>]       · request a TPM quote (signed PCR digest) over a hex nonce (default: deadbeef)\n");
@@ -5284,6 +5358,20 @@ int main(int argc, char *argv[]) {
                       * dynamic closure from the sysroot.  `git log --oneline` printing the
                       * commit is the PASS signal.  Placed EARLY (fast static-ish run) so it
                       * lands well inside the headless boot window, before the slow GUI demos. */
+        /* PERSONA · elegir la identidad del box desde la consola del operador.
+         * Se ejercita en CADA arranque, de ida y de vuelta, porque el camino
+         * que no corre nadie es el que se rompe: el selector de nombres tenia
+         * `*a == 'a' ? alpine : *a == 'd' ? debian : auto`, asi que Fedora no
+         * era elegible por mas que estuviera en el catalogo — y el unico
+         * sintoma era un box con la identidad equivocada, en silencio.
+         *
+         * Las cuatro lineas cubren: listar, elegir por nombre, rechazar un
+         * nombre que no existe SIN cambiar nada, y volver al default sin
+         * escribirlo aqui (ver `persona default`). */
+        "persona",
+        "persona fedora",
+        "persona noexiste",
+        "persona default",
         FULL("sotctl sessions"), /* world-#3 native operator plane · spawns the NATIVE sotctl
                       * binary (sotcrt+sotlibc+sel4runtime · NOT a Linux guest) which
                       * pulls the live sessions view over sotabi and prints it.  Bounded

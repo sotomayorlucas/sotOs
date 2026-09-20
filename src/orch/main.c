@@ -2090,6 +2090,9 @@ static int g_persona_pin = ORCH_PERSONA_PIN_DEFAULT;
 void orch_persona_pin_set(int pin)
 { g_persona_pin = (pin < 0 || pin >= lucas_persona_count()) ? -1 : pin; }
 int  orch_persona_pin_get(void)    { return g_persona_pin; }
+/* El default del despliegue, para quien quiera VOLVER a el sin escribir el
+ * nombre de la persona en un segundo sitio. */
+int  orch_persona_pin_default(void) { return ORCH_PERSONA_PIN_DEFAULT; }
 
 /* native VIEW · `sotctl canary list` live-hits · iterate the sotbox slots and
  * report each box that has READ a canary file (canary_read_count > 0) — an IOC.

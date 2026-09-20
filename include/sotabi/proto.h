@@ -74,6 +74,7 @@
  *
  * Ahora el indice es el indice —cualquiera que haya en el catalogo— y los
  * codigos viven arriba, donde ninguna fila nueva los puede alcanzar. */
+#define SOTABI_PERSONA_DEFAULT 253    /* la del despliegue · ver ORCH_PERSONA_PIN_DEFAULT */
 #define SOTABI_PERSONA_AUTO   254     /* round-robin · recorre el catalogo   */
 #define SOTABI_PERSONA_LIST   255     /* solo mostrar · NO fija nada         */
 

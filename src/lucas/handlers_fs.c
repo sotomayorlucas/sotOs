@@ -1755,9 +1755,17 @@ static int lucas_persona_rewrite(const lucas_state_t *st, char *path, size_t cap
     extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
     lucas_persona_t pc;
     if (!lucas_persona_session_get(st->cow_session, &pc)) return 0;
-    /* Solo la familia RHEL · Debian ya usa el multiarch y Alpine no tiene
-     * /lib64 en absoluto (musl vive en /lib). */
-    if (strcmp(pc.pkg, "dnf") != 0) return 0;
+    /* TODA persona glibc, no solo la familia RHEL.
+     *
+     * Estaba acotado a `pkg == dnf` porque el sintoma se vio midiendo Fedora.
+     * Medir Debian despues mostro lo mismo: en una Debian de verdad
+     * `/lib64/ld-linux-x86-64.so.2` EXISTE —es el enlace que todo binario
+     * dinamico lleva en su PT_INTERP— y aqui no contestaba.  Un box que dice
+     * ser Debian donde no esta el cargador que sus propios binarios nombran es
+     * un tell de un `ls`.
+     *
+     * Alpine queda fuera sola: es musl, no tiene /lib64 en absoluto. */
+    if (strcmp(pc.libc, "glibc") != 0) return 0;
 
     char tmp[LUCAS_PATH_MAX];
     int n = snprintf(tmp, sizeof tmp, "/usr/lib/x86_64-linux-gnu/%s", rest);
@@ -2822,6 +2830,19 @@ int64_t lucas_sys_statx(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
         int frc = lucas_follow_symlinks(st, path, sizeof(path),
                                         /*follow_final=*/(flags & 0x100) == 0);
         if (frc < 0) return (int64_t)frc;
+        /* LA COHERENCIA DE PERSONA TAMBIEN VIVE AQUI.
+         *
+         * El ocultamiento y la reescritura de /lib64 estaban solo en open(2) y
+         * en el stat(2) clasico.  Los coreutils de glibc usan `statx`, asi que
+         * un `ls /lib/ld-musl-x86_64.so.1 /lib64/ld-linux-x86-64.so.2` en una
+         * sesion Debian o Fedora mostraba el cargador de MUSL y no el suyo —
+         * las dos mitades del tell al mismo tiempo, y por el camino que un
+         * atacante usa de verdad.
+         *
+         * Una regla que vive en dos de las tres puertas no es una regla: es una
+         * puerta abierta con dos carteles al lado. */
+        if (lucas_persona_hides(st, path)) return -(int64_t)LX_ENOENT;
+        lucas_persona_rewrite(st, path, sizeof(path));
         if (lucas_unveil_check(st, path, UNVEIL_R) < 0)
             return -(int64_t)LUCAS_EACCES_VAL;
         if ((flags & 0x100) && lucas_path_is_symlink(st, path)) {

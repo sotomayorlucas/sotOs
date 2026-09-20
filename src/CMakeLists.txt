@@ -383,6 +383,15 @@ add_custom_target(sotfs-img ALL
     # /usr/lib/x86_64-linux-gnu (the cp -a brings the x86_64-linux-gnu/ subdir).
     # ld-linux probes /lib/x86_64-linux-gnu/libc.so.6 → /usr/lib via the alias.
     COMMAND bash -c "test -d '${SOTFS_GLIBCDYN_DIR}/lib' && cp -a '${SOTFS_GLIBCDYN_DIR}/lib/.' '${SOTFS_SYSROOT_LIB}/' || echo '[glibcdyn] lib fixture absent'"
+    # EL CARGADOR TIENE QUE SER UN ARCHIVO, no solo una entrada del binstore.
+    # `ld-linux-x86-64.so.2` se inyectaba desde el binstore al cargar un ELF
+    # dinamico, asi que funcionaba — pero NO EXISTIA en el arbol: un
+    # `ls /lib64/ld-linux-x86-64.so.2` en una sesion Debian o Fedora no
+    # contestaba nada, y ese es el path que TODO binario dinamico lleva escrito
+    # en su PT_INTERP.  Un box cuyo cargador no esta donde sus propios binarios
+    # dicen que esta se cae con un `ls`.  (`/lib64` se reescribe al multiarch
+    # para las personas glibc · ver lucas_persona_rewrite.)
+    COMMAND bash -c "test -f '${SOTFS_GLIBCDYN_LD}' && mkdir -p '${SOTFS_SYSROOT_LIB}/x86_64-linux-gnu' && cp -a '${SOTFS_GLIBCDYN_LD}' '${SOTFS_SYSROOT_LIB}/x86_64-linux-gnu/' || echo '[glibcdyn] loader fixture absent'"
     # TUI · ncurses closure (libtinfo.so.6, libncursesw.so.6) into the Debian
     # multiarch dir /usr/lib/x86_64-linux-gnu (the cp -a brings the
     # x86_64-linux-gnu/ subdir).  ld-linux resolves them by soname for nano/less;
