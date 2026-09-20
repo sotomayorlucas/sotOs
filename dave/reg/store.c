@@ -56,8 +56,11 @@ int dave_reg_wow64(const char *in, size_t in_len, int view32,
                    char *out, size_t cap)
 {
     static const char PRE[]  = "\\registry\\machine\\software";
+    static const char CLS[]  = "\\registry\\machine\\software\\classes";
     static const char NODE[] = "\\wow6432node";
-    const size_t PL = sizeof(PRE) - 1, NL = sizeof(NODE) - 1;
+    const size_t PL0 = sizeof(PRE) - 1, CL = sizeof(CLS) - 1;
+    const size_t NL = sizeof(NODE) - 1;
+    size_t PL = PL0;
 
     if (!in || !out || in_len + 1 > cap) return -1;
     if (!view32) goto copy;                 /* vista nativa · nada que hacer */
@@ -70,6 +73,21 @@ int dave_reg_wow64(const char *in, size_t in_len, int view32,
     /* Y el siguiente caracter tiene que ser el final o una barra · si no,
      * `\software-de-otro` entraria por parecerse al prefijo. */
     if (in_len != PL && in[PL] != '\\') goto copy;
+
+    /* `Classes` TIENE SU PROPIO PUNTO DE INSERCION.
+     *
+     * La vista de 32 bits de `\Software\Classes` es
+     * `\Software\Classes\Wow6432Node`, NO `\Software\Wow6432Node\Classes`.
+     * En Windows la segunda existe, pero como ENLACE a la primera — y el
+     * oraculo las cuenta como la misma clave (reg.c:2006-2011, los mismos
+     * `subkeys32` por los tres caminos).
+     *
+     * Un solo punto de insercion para todo `\Software` partia esa rama en dos
+     * arboles distintos, y la mitad de `test_redirection` medias sobre claves
+     * que no existian. */
+    if (in_len >= CL && memcmp(in, CLS, CL) == 0 &&
+        (in_len == CL || in[CL] == '\\'))
+        PL = CL;
 
     /* YA REDIRIGIDA NO SE REDIRIGE OTRA VEZ · un `Wow6432Node\Wow6432Node` no
      * existe, y llegar ahi es el modo tipico de fallar de esta traduccion:

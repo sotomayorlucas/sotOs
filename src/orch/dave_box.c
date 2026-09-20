@@ -147,8 +147,21 @@ static void dave_reg_seed(void)
          * decian «handle invalido» cuando el hallazgo era una clave que
          * faltaba tres llamadas antes. */
         "\\registry\\machine\\software\\classes",
+        /* La vista de 32 bits de `Classes` cuelga de `Classes`, no de
+         * `Software` · ver `dave_reg_wow64`.  `Software\Wow6432Node\Classes`
+         * existe en Windows como ENLACE a esta; daVE la tiene como clave
+         * propia y esa divergencia queda anotada — un programa que las
+         * compare por identidad vera dos donde Windows tiene una. */
         "\\registry\\machine\\software\\classes\\wow6432node",
         "\\registry\\machine\\software\\wow6432node\\classes",
+        /* `Interface` y `CLSID` existen en toda maquina · son donde se
+         * registra un objeto COM, que es una de las formas de persistir que
+         * daVE tiene que poder ver.  Y el oraculo las abre directamente
+         * (reg.c:1798). */
+        "\\registry\\machine\\software\\classes\\interface",
+        "\\registry\\machine\\software\\classes\\clsid",
+        "\\registry\\machine\\software\\classes\\wow6432node\\interface",
+        "\\registry\\machine\\software\\classes\\wow6432node\\clsid",
         "\\registry\\machine\\software\\microsoft",
         "\\registry\\machine\\software\\microsoft\\windows",
         "\\registry\\machine\\software\\microsoft\\windows\\currentversion",

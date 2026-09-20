@@ -547,7 +547,22 @@ ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-391}"
 # un `SubKeys` que nunca se escribio — basura de pila.  Setecientas setenta mil
 # lineas de «NtEnumerateKey failed» y la maquina muerta por tiempo agotado.
 # El sintoma no se parecia a la causa ni de lejos.
-ntcheck reg     "${DAVE_NTDLL_MAX_REG:-332}"
+# Y DE 332 A 259 · `Classes` TIENE SU PROPIO PUNTO DE INSERCION.
+#
+# La vista de 32 bits de `\Software\Classes` es
+# `\Software\Classes\Wow6432Node`, NO `\Software\Wow6432Node\Classes`.  En
+# Windows la segunda existe como ENLACE a la primera, y el oraculo las cuenta
+# como la misma clave (reg.c:2006-2011, los mismos `subkeys32` por los tres
+# caminos).
+#
+# Un solo punto de insercion para todo `\Software` partia esa rama en dos
+# arboles distintos y medio `test_redirection` media sobre claves que no
+# existian.
+#
+# Sembradas ademas `Classes\Interface` y `Classes\CLSID` (y sus vistas de 32):
+# existen en toda maquina y son donde se registra un objeto COM — una de las
+# formas de persistir que daVE tiene que poder ver.
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-259}"
 ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1046}"
 # EL TOPE DE file.c SUBIO DE 162 A 169, Y ES UNA MEJORA.
 #

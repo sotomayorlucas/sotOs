@@ -580,6 +580,27 @@ int main(void)
             "puede estar a cualquier nivel, no solo justo despues de "
             "`\\software`");
 
+        /* `Classes` TIENE SU PROPIO PUNTO DE INSERCION.
+         *
+         * La vista de 32 de `\Software\Classes` es
+         * `\Software\Classes\Wow6432Node`, no
+         * `\Software\Wow6432Node\Classes`.  Un solo punto de insercion para
+         * todo `\Software` parte esa rama en dos arboles distintos, y medio
+         * `test_redirection` mide sobre claves que no existen. */
+        C.is32 = 0;
+        (void)mk_key("\\registry\\machine\\software\\classes\\app", KEY_ALL, NULL);
+        C.is32 = 1;
+        d = 0;
+        (void)mk_key("\\registry\\machine\\software\\classes\\app", KEY_ALL, &d);
+        chk(d == 1, "`classes\\app` desde 32 es OTRA clave");
+        C.is32 = 0;
+        d = 0;
+        (void)mk_key("\\registry\\machine\\software\\classes\\wow6432node\\app",
+                     KEY_ALL, &d);
+        chk(d == 2,
+            "…y esta bajo `classes\\wow6432node`, NO bajo "
+            "`wow6432node\\classes` · el punto de insercion es `Classes`");
+
         /* Y FUERA DE `software` NO SE REDIRIGE NADA · `\Registry\User` es la
          * misma para los dos anchos, e inventarle una vista seria una que
          * Windows no tiene. */
