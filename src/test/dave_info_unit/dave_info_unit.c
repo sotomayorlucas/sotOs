@@ -889,6 +889,53 @@ int main(void)
     }
 
 
+    grp("CL · las clases que el oraculo pedia · y el LARGO POR PROCESADOR");
+    {
+        reset();
+        /* `SYSTEM_CPU_INFORMATION` · 12 bytes, y la version `Emulation` es la
+         * MISMA estructura vista desde el otro ancho. */
+        chk(QSI(1u /*SystemCpuInformation*/, BUF, 12, RLEN) == S_SUCCESS,
+            "`SystemCpuInformation` contesta");
+        chk(get32(RLEN) == 12, "y mide 12");
+        { uint16_t a; memcpy(&a, gm + (BUF - GBASE), 2);
+          chk(a == 9, "arquitectura AMD64"); }
+        chk(QSI(63u /*SystemEmulationProcessorInformation*/, BUF, 12, RLEN)
+            == S_SUCCESS, "y la version `Emulation` contesta LO MISMO");
+        chk(QSI(62u /*SystemEmulationBasicInformation*/, BUF, 64, RLEN)
+            == S_SUCCESS, "igual que la `Basic`");
+
+        /* `SYSTEM_INTERRUPT_INFORMATION` · el largo es POR PROCESADOR.
+         * Tratarla como fija contesta el de uno y el llamador lee de mas en
+         * los otros siete. */
+        put32(RLEN, 0);
+        chk(QSI(23u /*SystemInterruptInformation*/, BUF, 0, RLEN)
+            == S_LEN_MISMATCH, "con cero dice que no");
+        chk(get32(RLEN) == 4 * 24,
+            "…y el largo es 24 POR PROCESADOR · con cuatro nucleos, 96");
+        chk(QSI(23u, BUF, 4 * 24, RLEN) == S_SUCCESS, "y con ese largo, si");
+
+        /* `ProcessTimes` · ningun proceso real lleva cero tiempo. */
+        C.boot_time_100ns = 0x01D000000000000ull;
+        C.uptime_100ns    = 300ull * 10000000ull;   /* cinco minutos */
+        chk(QIP(CURRENT_PROCESS, 4u /*ProcessTimes*/, BUF, 32, RLEN) == S_SUCCESS,
+            "`ProcessTimes` contesta");
+        chk(get64(BUF) == C.boot_time_100ns, "`CreateTime` es el de la caja");
+        chk(get64(BUF + 8) == 0,
+            "`ExitTime` es CERO y es la verdad · el proceso esta vivo");
+        chk(get64(BUF + 16) > 0 && get64(BUF + 24) > 0,
+            "y ni el tiempo de nucleo ni el de usuario son cero · un proceso "
+            "que no ejecuto nada es el tell mas facil de todos");
+        chk(get64(BUF + 16) + get64(BUF + 24) == C.uptime_100ns,
+            "los dos SUMAN el tiempo de la caja · dos relojes que no cierran "
+            "delatan mejor que cualquiera de los dos");
+
+        /* `ProcessHandleCount` · sale de CONTAR la tabla. */
+        chk(QIP(CURRENT_PROCESS, 20u, BUF, 4, RLEN) == S_SUCCESS,
+            "`ProcessHandleCount` contesta");
+        chk(get32(BUF) == HT.n_open,
+            "y es el numero que la tabla mantiene · no uno llevado aparte");
+    }
+
     printf("dave_info_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

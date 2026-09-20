@@ -1409,7 +1409,7 @@ static uint32_t nt_query_completion(void *ctx, const uint64_t *args, uint64_t *o
     dave_io_ctx_t *c = ctx;
     if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
     if (DAVE_ARG_U32(args[1]) != 0) {
-        c->n_info_unmodeled++;
+        dave_nt_unmodeled(c, "NtQueryDirectoryObject", 0);
         return DAVE_STATUS_INVALID_INFO_CLASS;
     }
     uint32_t err;

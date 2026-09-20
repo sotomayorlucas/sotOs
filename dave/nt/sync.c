@@ -461,7 +461,7 @@ static uint32_t query_common(dave_io_ctx_t *c, const uint64_t *args,
                              const void *src, uint64_t n)
 {
     if (DAVE_ARG_U32(args[1]) != 0) {   /* solo la clase 0 · Basic */
-        c->n_info_unmodeled++;
+        dave_nt_unmodeled(c, "NtQueryEvent/Mutant/Semaphore", DAVE_ARG_U32(args[1]));
         return DAVE_STATUS_INVALID_INFO_CLASS;
     }
     /* El largo se comprueba ANTES de escribir · NT devuelve

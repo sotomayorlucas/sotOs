@@ -1983,6 +1983,28 @@ static int dave_box_check_exit(dave_box_t *b)
                b->vm.n_wx_transition, b->vm.n_rwx_alloc, b->ctx.n_cross_process,
                b->ctx.n_hide_from_debugger, b->ctx.n_info_unmodeled);
 
+        /* ── Y CUALES · el total solo no sirve para trabajar ───────────────
+         *
+         * Una corrida del oraculo daba 562 clases no modeladas, y averiguar
+         * QUE clases eran obligaba a deducirlo desde las aserciones rojas —
+         * o sea, desde el efecto y no desde la causa.  Esta lista es la hoja
+         * de ruta que daVE se da a si mismo: quien pregunto, por que clase, y
+         * cuantas veces.
+         *
+         * `n_unmodeled_over` NO se calla: un histograma que se llena en
+         * silencio es otro stub silencioso con mas pasos. */
+        if (b->ctx.n_unmodeled_kinds) {
+            printf("[dave] sin modelar · %u clases distintas",
+                   b->ctx.n_unmodeled_kinds + b->ctx.n_unmodeled_over);
+            if (b->ctx.n_unmodeled_over)
+                printf(" (%u no entraron en la tabla)", b->ctx.n_unmodeled_over);
+            printf(":\n");
+            for (uint32_t i = 0; i < b->ctx.n_unmodeled_kinds; ++i)
+                printf("[dave]   %s clase %u · %u veces\n",
+                       b->ctx.unmodeled[i].who, b->ctx.unmodeled[i].cls,
+                       b->ctx.unmodeled[i].n);
+        }
+
         /* EL VEREDICTO · el grafo se examina a si mismo, sin que nadie le diga
          * que buscar y sin saber que binario corrio.  Es la otra mitad del
          * criterio global: no alcanza con que la muestra cifre, el grafo tiene

@@ -620,7 +620,7 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         return DAVE_STATUS_SUCCESS;
     }
     default:
-        c->n_info_unmodeled++;
+        dave_nt_unmodeled(c, "NtSetInformationFile", DAVE_ARG_U32(args[4]));
         return DAVE_STATUS_INVALID_INFO_CLASS;
     }
 }
@@ -641,7 +641,7 @@ static uint32_t nt_query_dir(void *ctx, const uint64_t *args, uint64_t *out)
     c->n_io_other++;
     if (args[1] || args[2]) return DAVE_STATUS_NOT_IMPLEMENTED;
     if (DAVE_ARG_U32(args[7]) != DAVE_FileDirectoryInformation) {
-        c->n_info_unmodeled++;
+        dave_nt_unmodeled(c, "NtQueryDirectoryFile", DAVE_ARG_U32(args[7]));
         return DAVE_STATUS_INVALID_INFO_CLASS;
     }
 
@@ -938,8 +938,10 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
         return st;
     }
     default:
-        /* CERO STUBS SILENCIOSOS · la clase se cuenta y se dice. */
-        c->n_info_unmodeled++;
+        /* CERO STUBS SILENCIOSOS · la clase se cuenta, se DICE cual, y se
+         * rechaza.  Ver `unmodeled` en io.h: el total solo no alcanza para
+         * trabajar. */
+        dave_nt_unmodeled(c, "NtQueryInformationFile", cls);
         return (cls == 0 || cls > 80) ? DAVE_STATUS_INVALID_INFO_CLASS
                                       : DAVE_STATUS_NOT_IMPLEMENTED;
     }

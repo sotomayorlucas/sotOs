@@ -522,7 +522,7 @@ static uint32_t nt_query_value(void *ctx, const uint64_t *args, uint64_t *out)
     memset(blob, 0, sizeof(blob));
     uint32_t hdr = 0;
     uint32_t n = value_blob(v, DAVE_ARG_U32(args[2]), blob, sizeof(blob), &hdr);
-    if (!n) { c->n_info_unmodeled++; return DAVE_STATUS_INVALID_INFO_CLASS; }
+    if (!n) { dave_nt_unmodeled(c, "NtQueryValueKey", DAVE_ARG_U32(args[2])); return DAVE_STATUS_INVALID_INFO_CLASS; }
 
     st = put_reg(c, args[3], DAVE_ARG_U32(args[4]), blob, n, hdr, args[5]);
     reg_prov(c, DAVE_PRED_READ, "NtQueryValueKey", k->obj_id, st, 0);
@@ -549,7 +549,7 @@ static uint32_t nt_enum_value(void *ctx, const uint64_t *args, uint64_t *out)
     memset(blob, 0, sizeof(blob));
     uint32_t hdr = 0;
     uint32_t n = value_blob(v, DAVE_ARG_U32(args[2]), blob, sizeof(blob), &hdr);
-    if (!n) { c->n_info_unmodeled++; return DAVE_STATUS_INVALID_INFO_CLASS; }
+    if (!n) { dave_nt_unmodeled(c, "NtEnumerateValueKey", DAVE_ARG_U32(args[2])); return DAVE_STATUS_INVALID_INFO_CLASS; }
     return put_reg(c, args[3], DAVE_ARG_U32(args[4]), blob, n, hdr, args[5]);
 }
 
@@ -566,7 +566,7 @@ static uint32_t nt_enum_key(void *ctx, const uint64_t *args, uint64_t *out)
     const dave_reg_key_t *ch = dave_reg_child_at_n(c->reg, k->path, k->path_len,
                                                  DAVE_ARG_U32(args[1]));
     if (!ch) return DAVE_STATUS_NO_MORE_ENTRIES;
-    if (DAVE_ARG_U32(args[2]) != 0) { c->n_info_unmodeled++;
+    if (DAVE_ARG_U32(args[2]) != 0) { dave_nt_unmodeled(c, "NtEnumerateKey", DAVE_ARG_U32(args[2]));
                                       return DAVE_STATUS_INVALID_INFO_CLASS; }
 
     /* El nombre que devuelve la enumeracion es el ULTIMO COMPONENTE, no la
@@ -638,7 +638,7 @@ static uint32_t nt_query_key(void *ctx, const uint64_t *args, uint64_t *out)
         memcpy(blob + 40, &maxvd, 4);
         return put_reg(c, args[2], DAVE_ARG_U32(args[3]), blob, 44, 44, args[4]);
     }
-    c->n_info_unmodeled++;
+    dave_nt_unmodeled(c, "NtQueryKey", DAVE_ARG_U32(args[1]));
     return DAVE_STATUS_INVALID_INFO_CLASS;
 }
 

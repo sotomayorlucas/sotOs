@@ -45,6 +45,9 @@
 #define DAVE_ProcessExecuteFlags      34
 #define DAVE_ProcessVmCounters         3
 #define DAVE_ProcessIoCounters         2
+#define DAVE_ProcessTimes              4
+#define DAVE_ProcessPriorityClass     18
+#define DAVE_ProcessHandleCount       20
 /* um/winternl.h:391 */
 #define DAVE_SystemBasicInformation    0
 #define DAVE_SystemPerformanceInformation 2
@@ -67,6 +70,10 @@
 #define DAVE_SystemKernelDebuggerInformation       35    /* :1952 */
 #define DAVE_SystemRegistryQuotaInformation        37    /* :1954 */
 #define DAVE_SystemLogicalProcessorInformation     73    /* :1990 */
+#define DAVE_SystemCpuInformation                   1    /* :1916 */
+#define DAVE_SystemInterruptInformation            23    /* :1938 */
+#define DAVE_SystemEmulationBasicInformation       62    /* :1979 */
+#define DAVE_SystemEmulationProcessorInformation   63    /* :1980 */
 #define DAVE_SystemProcessIdInformation            88    /* :2005 */
 #define DAVE_SystemKernelDebuggerInformationEx    149    /* :2066 */
 
@@ -211,6 +218,50 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
         memcpy(pbi + 8,  &c->peb_base, 8);
         { uint64_t pid = c->pid; memcpy(pbi + 32, &pid, 8); }
         return put_out(c, args[2], args[3], pbi, sizeof(pbi), args[4]);
+    }
+    case DAVE_ProcessTimes: {
+        /* `KERNEL_USER_TIMES` · CreateTime, ExitTime, KernelTime, UserTime ·
+         * cuatro LARGE_INTEGER, 32 bytes exactos.
+         *
+         * ES SUPERFICIE DE HUELLA · un proceso que dice llevar CERO tiempo de
+         * nucleo y cero de usuario no ha ejecutado nada, y el que lo pregunta
+         * suele estar midiendo cuanto tarda en correr para ver si hay alguien
+         * mirando.  Los numeros salen del reloj de la caja, que es lo mismo
+         * que alimenta `KUSER_SHARED_DATA`: dos relojes se separan y la resta
+         * entre ellos delata la caja mejor que cualquiera de los dos.
+         *
+         * `ExitTime` es CERO y es la verdad: el proceso esta vivo, y el
+         * llamador es el. */
+        uint8_t kut[32];
+        memset(kut, 0, sizeof(kut));
+        uint64_t create = c->boot_time_100ns;
+        uint64_t up     = c->uptime_100ns;
+        memcpy(kut + 0,  &create, 8);
+        /* El reparto nucleo/usuario · dos tercios en usuario es lo que da un
+         * proceso normal que no hace E/S pesada.  Es una APROXIMACION y esta
+         * dicha; lo que NO puede ser es cero. */
+        { uint64_t k = up / 3, u = up - k;
+          memcpy(kut + 16, &k, 8);
+          memcpy(kut + 24, &u, 8); }
+        return put_out(c, args[2], args[3], kut, sizeof(kut), args[4]);
+    }
+    case DAVE_ProcessHandleCount: {
+        /* Un ULONG · y sale de CONTAR la tabla, no de un contador aparte.
+         * `n_open` es el numero que la propia tabla mantiene y que su
+         * invariante `dave_ht_inv_count` comprueba. */
+        uint32_t n = c->ht ? c->ht->n_open : 0;
+        return put_out(c, args[2], args[3], &n, 4, args[4]);
+    }
+    case DAVE_ProcessPriorityClass: {
+        /* `PROCESS_PRIORITY_CLASS` · Foreground(1) PriorityClass(1).
+         *
+         * daVE no modela prioridades: contesta NORMAL (2), que es lo que
+         * tiene un proceso lanzado desde un shell.  La divergencia esta
+         * dicha, y su filo es que `SetPriorityClass` no cambia esto — un
+         * programa que baje su prioridad para pasar desapercibido lo vera
+         * ignorado. */
+        uint8_t pc[2] = { 0, 2 /*PROCESS_PRIOCLASS_NORMAL*/ };
+        return put_out(c, args[2], args[3], pc, sizeof(pc), args[4]);
     }
     case DAVE_ProcessIoCounters: {
         /* ── `IO_COUNTERS` · SEIS ULONGLONG, NI UNO MENOS ────────────────
@@ -378,7 +429,7 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
                                          RETLEN_W);
     }
     default:
-        c->n_info_unmodeled++;
+        dave_nt_unmodeled(c, "NtQueryInformationProcess", DAVE_ARG_U32(args[1]));
         return DAVE_STATUS_INVALID_INFO_CLASS;
     }
 }
@@ -397,6 +448,65 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
     if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
 
     switch (DAVE_ARG_U32(args[0])) {
+    case DAVE_SystemCpuInformation:
+    case DAVE_SystemEmulationProcessorInformation: {
+        /* `SYSTEM_CPU_INFORMATION` · Arquitectura(2) Nivel(2) Revision(2)
+         * MaximumProcessors(2) FeatureBits(4) · 12 bytes exactos.
+         *
+         * La version `Emulation` es la MISMA estructura vista desde el otro
+         * ancho: en una maquina x64 sin WoW64 contestan igual, y por eso
+         * comparten cuerpo.  Darles dos seria garantizar que se separen.
+         *
+         * ES SUPERFICIE DE HUELLA · `ProcessorLevel` y `ProcessorRevision`
+         * identifican el modelo, y coinciden con lo que ya dice
+         * `PROCESSOR_IDENTIFIER` del entorno.  Un procesador que el entorno
+         * llama «Family 6 Model 154 Stepping 3» y que aqui dijera otra cosa
+         * es una contradiccion que un analista cruza en dos lineas. */
+        uint8_t sci[12];
+        memset(sci, 0, sizeof(sci));
+        { uint16_t arch = 9;        /* PROCESSOR_ARCHITECTURE_AMD64 */
+          uint16_t lvl  = 6;        /* Family 6 · como el entorno       */
+          uint16_t rev  = (uint16_t)((154u << 8) | 3u);  /* Model|Stepping */
+          uint16_t maxp = (uint16_t)c->n_processors;
+          memcpy(sci + 0, &arch, 2); memcpy(sci + 2, &lvl, 2);
+          memcpy(sci + 4, &rev, 2);  memcpy(sci + 6, &maxp, 2); }
+        return put_out(c, args[1], args[2], sci, sizeof(sci), args[3]);
+    }
+    case DAVE_SystemInterruptInformation: {
+        /* `SYSTEM_INTERRUPT_INFORMATION` · SEIS ULONG **POR PROCESADOR**.
+         *
+         * El largo no es fijo: es `n_processors * 24`, y el oraculo lo pide
+         * primero con cero para que le digan cuanto (info.c:1080).  Tratarla
+         * como de largo fijo contesta el de UN procesador y el llamador lee
+         * de mas en los otros siete.
+         *
+         * `TimeIncrement` es el quantum del reloj —lo mismo que informa
+         * `KUSER_SHARED_DATA`— y los contadores de cambios de contexto son
+         * huella: un sistema con cero cambios de contexto no esta corriendo
+         * nada mas que a quien pregunta. */
+        uint32_t np = c->n_processors ? c->n_processors : 1;
+        uint32_t need = np * 24u;
+        if (DAVE_ARG_U32(args[2]) < need) {
+            if (args[3]) { uint32_t r = need;
+                           if (c->mem.write(c->mem.user, args[3], &r, 4) != 0)
+                               return DAVE_STATUS_ACCESS_VIOLATION; }
+            return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        }
+        static uint8_t sii[32 * 24];
+        if (need > sizeof(sii)) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        memset(sii, 0, need);
+        for (uint32_t i = 0; i < np; ++i) {
+            uint8_t *p = sii + i * 24;
+            /* Los cambios de contexto se derivan del tiempo que lleva la
+             * caja · no son un numero fijo, que seria el tell. */
+            uint32_t cs = (uint32_t)(c->uptime_100ns / 100000u) + i;
+            uint32_t ti = 156250u;         /* 15.625 ms en unidades de 100ns */
+            memcpy(p + 0,  &cs, 4);
+            memcpy(p + 12, &ti, 4);
+        }
+        return put_out(c, args[1], args[2], sii, need, args[3]);
+    }
+    case DAVE_SystemEmulationBasicInformation:
     case DAVE_SystemBasicInformation: {
         uint8_t sbi[DAVE_SBI_SIZE];
         memset(sbi, 0, sizeof(sbi));
@@ -1060,7 +1170,7 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
         return DAVE_STATUS_SUCCESS;
     }
     default:
-        c->n_info_unmodeled++;
+        dave_nt_unmodeled(c, "NtQuerySystemInformation", DAVE_ARG_U32(args[0]));
         return DAVE_STATUS_INVALID_INFO_CLASS;
     }
 }
@@ -1222,7 +1332,7 @@ static uint32_t nt_qit(void *ctx, const uint64_t *args, uint64_t *out)
         return put_fixed_quiet(c, args[2], args[3], &term, 4, args[4]);
     }
     default:
-        c->n_info_unmodeled++;
+        dave_nt_unmodeled(c, "NtQueryInformationThread", DAVE_ARG_U32(args[1]));
         return DAVE_STATUS_INVALID_INFO_CLASS;
     }
 }
@@ -1254,7 +1364,7 @@ static uint32_t nt_sit(void *ctx, const uint64_t *args, uint64_t *out)
         }
         return DAVE_STATUS_SUCCESS;
     }
-    c->n_info_unmodeled++;
+    dave_nt_unmodeled(c, "NtSetInformationProcess", DAVE_ARG_U32(args[1]));
     return DAVE_STATUS_INVALID_INFO_CLASS;
 }
 
@@ -1300,7 +1410,7 @@ static uint32_t nt_sip(void *ctx, const uint64_t *args, uint64_t *out)
         }
         return DAVE_STATUS_SUCCESS;
     }
-    c->n_info_unmodeled++;
+    dave_nt_unmodeled(c, "NtSetInformationThread", DAVE_ARG_U32(args[1]));
     return DAVE_STATUS_INVALID_INFO_CLASS;
 }
 

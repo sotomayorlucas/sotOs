@@ -309,7 +309,7 @@ static uint32_t nt_query_vm(void *ctx, const uint64_t *args, uint64_t *out)
     if (DAVE_ARG_U32(args[2]) == DAVE_MEMORY_MAPPED_FILENAME_CLASS)
         return query_mapped_filename(c, args);
     if (DAVE_ARG_U32(args[2]) != DAVE_MEMORY_BASIC_INFORMATION_CLASS) {
-        c->n_info_unmodeled++;
+        dave_nt_unmodeled(c, "NtQueryVirtualMemory", DAVE_ARG_U32(args[2]));
         return DAVE_STATUS_NOT_IMPLEMENTED;   /* las demas clases, Hito 4 */
     }
     if (DAVE_ARG_U32(args[4]) < DAVE_MBI_SIZE) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
@@ -455,7 +455,7 @@ static uint32_t nt_alloc_vm_ex(void *ctx, const uint64_t *args, uint64_t *out)
      *
      * `ExtendedParameters` SI es un puntero, y ahi los ocho bytes son suyos. */
     if (args[5] != 0 || DAVE_ARG_U32(args[6]) != 0) {
-        c->n_info_unmodeled++;
+        dave_nt_unmodeled(c, "NtQueryVirtualMemory", DAVE_ARG_U32(args[2]));
         return DAVE_STATUS_NOT_IMPLEMENTED;
     }
 

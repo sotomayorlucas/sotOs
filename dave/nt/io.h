@@ -434,6 +434,24 @@ typedef struct {
      * operacion igual).  Y un cero ahi es una huella: ningun proceso real
      * tiene cero operaciones «otras». */
     uint64_t n_io_other;
+    /* ── «CUANTAS» NO ALCANZA · HACE FALTA «CUALES» ──────────────────────
+     *
+     * `n_info_unmodeled` cuenta las clases de informacion que daVE recibe y
+     * no modela.  Es la mitad honesta de «cero stubs silenciosos»: la llamada
+     * se rechaza y se cuenta en vez de inventar una respuesta.
+     *
+     * Pero el numero solo no sirve para trabajar.  Una corrida del oraculo
+     * daba 562, y averiguar QUE clases eran esas 562 obligaba a deducirlo
+     * desde las aserciones rojas — o sea, desde el efecto y no desde la causa.
+     *
+     * Asi que se lleva ademas un HISTOGRAMA de las distintas: quien pregunto
+     * (el nombre de la Nt*), por que clase, y cuantas veces.  La tabla es
+     * chica a proposito; lo que no entra se cuenta aparte en
+     * `n_unmodeled_over`, porque un histograma que se llena en silencio es
+     * otro stub silencioso con mas pasos. */
+    struct { const char *who; uint32_t cls; uint32_t n; } unmodeled[64];
+    uint32_t n_unmodeled_kinds;    /* cuantas ranuras del histograma se usan */
+    uint32_t n_unmodeled_over;     /* distintas que no entraron */
     uint32_t n_info_unmodeled;
     /* ThreadHideFromDebugger · pedirlo ES la señal, aunque no haya nada que
      * ocultar. */
@@ -617,6 +635,12 @@ uint32_t dave_nt_put_unicode_string(dave_io_ctx_t *c, uint64_t buf,
  * DAVE_OM_NOT_DEVICE si el nombre no cae en uno. */
 #define DAVE_OM_NOT_DEVICE  0xFFFFFFFFu
 uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args);
+
+/* Cuenta una clase NO MODELADA · incrementa el total y anota el par
+ * (quien, clase) en el histograma.  Se llama SIEMPRE en vez de tocar
+ * `n_info_unmodeled` a mano: un sitio que solo incremente el total deja el
+ * histograma mintiendo por omision. */
+void dave_nt_unmodeled(dave_io_ctx_t *c, const char *who, uint32_t cls);
 
 uint32_t dave_nt_put_unicode_string_n(dave_io_ctx_t *c, uint64_t buf,
                                       uint64_t buflen, uint64_t retlen_ptr,

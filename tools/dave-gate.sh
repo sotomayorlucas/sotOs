@@ -939,7 +939,27 @@ ntexec  large_int "${DAVE_NTDLL_EXEC_LI:-650}"
 # 96 y 112 (sus tres versiones); `IO_COUNTERS` acepta 48 Y NADA MAS, ni
 # prefijo ni sufijo.  Las dos devuelven el largo CON el error, que es lo que
 # el llamador usa para reintentar.
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-334}"
+# Y DE 334 A 311 · «CUANTAS» NO ALCANZABA · HACIA FALTA «CUALES».
+#
+# `n_info_unmodeled` contaba las clases de informacion que daVE recibe y no
+# modela — la mitad honesta de «cero stubs silenciosos».  Pero el numero solo
+# no sirve para trabajar: una corrida daba 562, y averiguar QUE clases eran
+# obligaba a deducirlo desde las aserciones rojas, o sea desde el efecto.
+#
+# Ahora la caja imprime el HISTOGRAMA al terminar: quien pregunto, por que
+# clase y cuantas veces.  Eso convirtio 562 en una lista, y de esa lista
+# salieron estas seis:
+#
+#   `SystemCpuInformation` y su gemela `Emulation`, `SystemInterruptInformation`
+#   —cuyo largo es POR PROCESADOR y no fijo—, `SystemEmulationBasicInformation`,
+#   `ProcessTimes`, `ProcessHandleCount` y `ProcessPriorityClass`.
+#
+# Casi todas son superficie de huella.  Un proceso que dice llevar CERO tiempo
+# de nucleo y cero de usuario no ejecuto nada; un sistema con cero cambios de
+# contexto no esta corriendo nada mas que a quien pregunta; y el modelo de
+# procesador que informa `SystemCpuInformation` tiene que coincidir con el
+# `PROCESSOR_IDENTIFIER` del entorno — dos lineas que un analista cruza.
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-311}"
 ntexec  info    "${DAVE_NTDLL_MIN_INFO_EXEC:-1180}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \

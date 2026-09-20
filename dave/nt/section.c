@@ -253,7 +253,7 @@ static uint32_t nt_map_view_ex(void *ctx, const uint64_t *args, uint64_t *out)
     if (count) {
         uint32_t st = check_addr_req(c, args[7], count, &acota);
         if (st != DAVE_STATUS_SUCCESS) return st;
-        if (acota) { c->n_info_unmodeled++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+        if (acota) { dave_nt_unmodeled(c, "NtMapViewOfSectionEx", 0); return DAVE_STATUS_NOT_IMPLEMENTED; }
     }
 
     uint64_t a[10];
@@ -437,7 +437,7 @@ static uint32_t nt_query_section(void *ctx, const uint64_t *args, uint64_t *out)
     if (!o) return st;
 
     if (DAVE_ARG_U32(args[1]) != 0) {     /* SectionBasicInformation */
-        c->n_info_unmodeled++;
+        dave_nt_unmodeled(c, "NtQuerySection", DAVE_ARG_U32(args[1]));
         return DAVE_STATUS_INVALID_INFO_CLASS;
     }
     /* SECTION_BASIC_INFORMATION en x64 · 24 bytes:

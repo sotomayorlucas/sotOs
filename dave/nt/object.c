@@ -781,7 +781,7 @@ static uint32_t nt_query_object(void *ctx, const uint64_t *args, uint64_t *out)
     if (cls == DAVE_OBJQ_TYPE)  return query_type_info(c, e, args);
     if (cls == DAVE_OBJQ_BASIC) return query_basic_info(c, e, args);
     if (cls != DAVE_OBJQ_NAME) {
-        c->n_info_unmodeled++;
+        dave_nt_unmodeled(c, "NtQueryObject", cls);
         return DAVE_STATUS_INVALID_INFO_CLASS;
     }
 

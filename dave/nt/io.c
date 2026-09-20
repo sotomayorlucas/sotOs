@@ -406,3 +406,20 @@ void dave_nt_path_join(char *out, size_t cap, const char *pfx, const char *name)
     for (size_t j = 0; name[j] && i + 1 < cap; ++j, ++i) out[i] = name[j];
     out[i] = 0;
 }
+
+void dave_nt_unmodeled(dave_io_ctx_t *c, const char *who, uint32_t cls)
+{
+    if (!c) return;
+    c->n_info_unmodeled++;
+    uint32_t n = sizeof(c->unmodeled) / sizeof(c->unmodeled[0]);
+    for (uint32_t i = 0; i < c->n_unmodeled_kinds && i < n; ++i)
+        if (c->unmodeled[i].cls == cls && c->unmodeled[i].who == who) {
+            c->unmodeled[i].n++;
+            return;
+        }
+    if (c->n_unmodeled_kinds >= n) { c->n_unmodeled_over++; return; }
+    c->unmodeled[c->n_unmodeled_kinds].who = who;
+    c->unmodeled[c->n_unmodeled_kinds].cls = cls;
+    c->unmodeled[c->n_unmodeled_kinds].n   = 1;
+    c->n_unmodeled_kinds++;
+}
