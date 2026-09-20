@@ -2242,7 +2242,34 @@ IMP(CharLowerW, ds_not_impl);
 IMP(CreateDirectoryA, ds_CreateDirectoryA);
 IMP(CreateDirectoryW, ds_CreateDirectoryW);
 IMP(CreateIoCompletionPort, ds_not_impl);
-IMP(DuplicateHandle, ds_not_impl);
+/* ── `DuplicateHandle` · UN SEGUNDO NOMBRE PARA LA MISMA CAPACIDAD ───────
+ *
+ * En daVE los handles SON capacidades, asi que duplicar uno es exactamente lo
+ * que suena: otra entrada de la tabla apuntando al mismo objeto, con los
+ * derechos que se pidan.  `NtDuplicateObject` ya lo hace; esto es la
+ * traduccion de Win32, que son dos detalles:
+ *
+ *   · `DUPLICATE_SAME_ACCESS` (2) hace que `dwDesiredAccess` se IGNORE · sin
+ *     el, un cero ahi quiere decir «ningun derecho» y no «los mismos»;
+ *   · los procesos son pseudo-handles · daVE solo tiene el propio, y pedir
+ *     otro se dice en vez de inventarse un duplicado hacia ningun lado. */
+static BOOL WINAPI ds_DuplicateHandle(HANDLE sp, HANDLE src, HANDLE tp,
+                                      HANDLE *out, DWORD access, BOOL inherit,
+                                      DWORD opts)
+{
+    if (out) *out = 0;
+    if (sp != CURRENT_PROCESS || tp != CURRENT_PROCESS) {
+        ds_SetLastError(6 /*ERROR_INVALID_HANDLE*/);
+        return FALSE;
+    }
+    NTSTATUS st = NtDuplicateObject(CURRENT_PROCESS, src, CURRENT_PROCESS, out,
+                                    access, inherit ? 2u /*OBJ_INHERIT*/ : 0u,
+                                    opts);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
+                            return FALSE; }
+    return TRUE;
+}
+IMP(DuplicateHandle, ds_DuplicateHandle);
 IMP(FindClose, ds_not_impl);
 IMP(FindFirstFileW, ds_not_impl);
 /* ── EL DIRECTORIO ACTUAL SALE DEL PEB, COMO EN WINDOWS ─────────────────
@@ -2327,7 +2354,52 @@ IMP(GetTempFileNameW2, ds_not_impl);
 IMP(GetWindowsDirectoryW, ds_GetWindowsDirectoryW);
 IMP(lstrcmpiW, ds_not_impl);
 IMP(lstrcmpW, ds_not_impl);
-IMP(MultiByteToWideChar, ds_not_impl);
+/* ── `MultiByteToWideChar` / `WideCharToMultiByte` ───────────────────────
+ *
+ * El arnes trabaja en ASCII, asi que la conversion es directa: un byte por
+ * caracter.  Con una pagina de codigos de verdad esto seria otra cosa, y el
+ * dia que haga falta va en `ds_widen`/`ds_narrow`, que es donde ya esta.
+ *
+ * NO son cosmeticas.  `nt_get_file_attrs` (file.c) empieza convirtiendo el
+ * nombre y, si la conversion devuelve cero, se va con STATUS_UNSUCCESSFUL
+ * sin llegar a llamar a `NtQueryAttributesFile`.  O sea que un stub aqui
+ * hacia que dos docenas de aserciones midieran el ARNES y no a daVE, con un
+ * codigo —c0000001— que no menciona ni rutas ni conversiones.
+ *
+ * `cch == -1` quiere decir «hasta el terminador, y cuentalo»; con `cap == 0`
+ * se contesta cuanto haria falta sin escribir nada, que es como se pregunta
+ * el tamaño. */
+static int WINAPI ds_MultiByteToWideChar(UINT cp, DWORD fl, const char *in,
+                                         int cch, unsigned short *out, int cap)
+{
+    (void)cp; (void)fl;
+    if (!in) { ds_SetLastError(87); return 0; }
+    int n = cch;
+    if (n < 0) { n = 0; while (in[n]) n++; n++; }   /* con el terminador */
+    if (cap == 0) return n;
+    if (!out || cap < n) { ds_SetLastError(122 /*INSUFFICIENT_BUFFER*/); return 0; }
+    for (int i = 0; i < n; ++i) out[i] = (unsigned char)in[i];
+    return n;
+}
+IMP(MultiByteToWideChar, ds_MultiByteToWideChar);
+
+static int WINAPI ds_WideCharToMultiByte(UINT cp, DWORD fl,
+                                         const unsigned short *in, int cch,
+                                         char *out, int cap,
+                                         const char *def, BOOL *used)
+{
+    (void)cp; (void)fl; (void)def;
+    if (used) *used = FALSE;
+    if (!in) { ds_SetLastError(87); return 0; }
+    int n = cch;
+    if (n < 0) { n = 0; while (in[n]) n++; n++; }
+    if (cap == 0) return n;
+    if (!out || cap < n) { ds_SetLastError(122); return 0; }
+    for (int i = 0; i < n; ++i)
+        out[i] = (in[i] < 256) ? (char)in[i] : '?';
+    return n;
+}
+IMP(WideCharToMultiByte, ds_WideCharToMultiByte);
 IMP(QueueUserAPC, ds_not_impl);
 IMP(RemoveDirectoryA, ds_not_impl);
 IMP(RemoveDirectoryW, ds_RemoveDirectoryW);
@@ -2582,6 +2654,7 @@ __asm__(".text\n"
         THUNK(lstrcmpiW)
         THUNK(lstrcmpW)
         THUNK(MultiByteToWideChar)
+        THUNK(WideCharToMultiByte)
         THUNK(QueueUserAPC)
         THUNK(RemoveDirectoryA)
         THUNK(RemoveDirectoryW)

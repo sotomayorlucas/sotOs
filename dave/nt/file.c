@@ -108,6 +108,15 @@
  * problema.  El oraculo las separa (file.c:4938). */
 #define DAVE_STATUS_INVALID_USER_BUFFER   0xC00000E8u
 #define DAVE_STATUS_CANNOT_DELETE         0xC0000121u
+/* `STATUS_SHARING_VIOLATION` · la apertura contradice el contrato de otra
+ * que ya esta abierta.  No es ACCESS_DENIED: el permiso esta, lo que falta es
+ * que el otro lo comparta, y el que reintenta necesita saber cual de las dos
+ * cosas le pasa. */
+#define DAVE_STATUS_SHARING_VIOLATION   0xC0000043u
+/* `STATUS_DELETE_PENDING` · el nombre sigue ocupado, pero el objeto se esta
+ * yendo.  NO es «no existe»: el que recibe NOT_FOUND se va a crearlo y choca;
+ * el que recibe esto sabe que el nombre se libera solo. */
+#define DAVE_STATUS_DELETE_PENDING      0xC0000056u
 #define DAVE_STATUS_OBJECT_NAME_INVALID   0xC0000033u
 #define DAVE_STATUS_OBJECT_NAME_COLLISION 0xC0000035u
 #define DAVE_STATUS_END_OF_FILE           0xC0000011u
@@ -279,6 +288,35 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
     uint64_t info = 0;
 
     if (f) {
+        /* ── ¿ENTRA ESTA APERTURA JUNTO A LAS QUE YA HAY? ────────────────
+         *
+         * `ShareAccess` es la mitad del contrato de apertura: el que abre
+         * declara lo que QUIERE hacer y lo que le DEJA hacer a los demas, y
+         * NT rechaza con SHARING_VIOLATION toda apertura posterior que
+         * contradiga a alguna de las dos partes.
+         *
+         * daVE no lo modelaba, y eso es justo lo que hace que un archivo
+         * abierto en exclusiva —el truco de siempre para que nadie, ni el
+         * analisis, lo toque— se dejara abrir igual.
+         *
+         * Se mira ANTES que nada porque en NT el arbitraje de comparticion
+         * va antes que la disposicion: un `FILE_CREATE` sobre un archivo que
+         * alguien tiene abierto en exclusiva da SHARING_VIOLATION y no
+         * COLLISION (file.c:3333). */
+        /* UN ARCHIVO MARCADO PARA BORRAR YA NO SE ABRE · el nombre sigue
+         * ocupado pero el objeto se esta yendo.  `STATUS_DELETE_PENDING` es
+         * un estado propio y no «no existe»: el que lo recibe sabe que el
+         * nombre se va a liberar solo, y el que recibe NOT_FOUND se va a
+         * crearlo y choca.
+         *
+         * VA ANTES DE LA COMPARTICION · el oraculo abre un archivo marcado
+         * con comparticion CERO y espera el codigo del borrado pendiente, no
+         * el del contrato (file.c:3312-3315).  Tiene sentido: el objeto ya no
+         * esta disponible para nadie, asi que no hay contrato que arbitrar. */
+        if (f->delete_pending) return DAVE_STATUS_DELETE_PENDING;
+        if (!dave_ht_share_ok(c->ht, DAVE_OBJ_FILE, f->obj_id,
+                              (uint32_t)args[1], DAVE_ARG_U32(args[6])))
+            return DAVE_STATUS_SHARING_VIOLATION;
         if (sobreescribe && f->is_dir)
             return DAVE_STATUS_OBJECT_NAME_COLLISION;
         if ((opts & DAVE_FILE_DIRECTORY_FILE) && !f->is_dir)
@@ -342,6 +380,11 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
     if (c->mem.write(c->mem.user, args[0], &h, sizeof(h)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     dave_ht_set_file_mode(c->ht, h, opts & DAVE_FILE_MODE_MASK);
+    dave_ht_set_file_share(c->ht, h, DAVE_ARG_U32(args[6]));
+    /* `FILE_DELETE_ON_CLOSE` NO es la disposicion · ver `delete_on_close` en
+     * fs/store.h.  Borra igual al cerrar el ultimo handle, pero no bloquea
+     * las aperturas de por medio. */
+    if (opts & 0x00001000u) f->delete_on_close = 1;
     st = iosb2(c, args[3], DAVE_STATUS_SUCCESS, info);
     if (st != DAVE_STATUS_SUCCESS) return st;
 
@@ -349,6 +392,82 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
               who, f->obj_id, f->obj_id, DAVE_STATUS_SUCCESS, info);
     return DAVE_STATUS_SUCCESS;
 }
+
+/* ── PREGUNTAR POR UN NOMBRE, SIN ABRIRLO ────────────────────────────────
+ *
+ * `NtQueryAttributesFile` y su hermana COMPLETA son la forma de NT de mirar
+ * un archivo sin pedirle un handle, y son lo que hay debajo de
+ * `GetFileAttributes`.  Importan por lo que se usan: casi todo programa
+ * pregunta «¿existe esto?» muchas mas veces de las que abre nada, y una
+ * muestra pregunta por rutas que delatan lo que busca — el antivirus
+ * instalado, la carpeta de una sandbox, su propia copia anterior.  Sin
+ * modelo, daVE contestaba NOT_IMPLEMENTED y el programa no encontraba nunca
+ * nada, ni siquiera lo que el mismo acababa de crear.
+ *
+ * Las dos comparten la resolucion de nombre y difieren SOLO en la forma de
+ * la respuesta, asi que comparten el cuerpo.  Escribirlas separadas dejaria
+ * que una aprendiera algo que la otra no.
+ *
+ * NO HAY HANDLE, asi que tampoco hay derechos que comprobar: NT solo pide
+ * poder RECORRER el camino.  Y no se toca ningun IOSB — estas dos no lo
+ * llevan, que es la razon de que tengan dos argumentos y no cuatro. */
+static uint32_t file_query_attrs(dave_io_ctx_t *c, const uint64_t *args,
+                                 int full)
+{
+    if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!args[1]) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    char path[DAVE_FS_NAME_MAX], name[DAVE_FS_NAME_MAX];
+    if (dave_nt_read_oa_name(c, args[0], path, sizeof(path)) < 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    /* Una barra final aqui NO se rechaza · preguntar por `C:\tmp\` es
+     * preguntar por el directorio, y es lo que hace todo el mundo. */
+    size_t plen = strlen(path);
+    while (plen > 1 && path[plen - 1] == '\\') path[--plen] = 0;
+
+    dave_fs_basename(path, name, sizeof(name));
+    if (!name[0]) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+
+    dave_fs_file_t *f = dave_fs_open(c->fs, name);
+    if (!f) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+    /* UN ARCHIVO MARCADO PARA BORRAR TODAVIA ESTA, PERO NO SE PUEDE USAR ·
+     * `STATUS_DELETE_PENDING` es un estado propio y no «no existe»: el
+     * programa que lo reciba sabe que el nombre sigue ocupado y que se va a
+     * liberar solo.  Decirle NOT_FOUND lo mandaria a crearlo y a chocar. */
+    if (f->delete_pending) return DAVE_STATUS_DELETE_PENDING;
+
+    uint32_t at = f->attrs;
+    if (f->is_dir) at |= 0x10u;                 /* FILE_ATTRIBUTE_DIRECTORY */
+    if (!at) at = 0x80u;                        /* FILE_ATTRIBUTE_NORMAL    */
+
+    if (!full) {
+        /* FILE_BASIC_INFORMATION · cuatro LARGE_INTEGER y un ULONG · 40 B
+         * con el relleno de alineacion. */
+        uint8_t b[40];
+        memset(b, 0, sizeof(b));
+        memcpy(b + 32, &at, 4);
+        return c->mem.write(c->mem.user, args[1], b, sizeof(b)) == 0
+             ? DAVE_STATUS_SUCCESS : DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    /* FILE_NETWORK_OPEN_INFORMATION · los mismos cuatro tiempos, mas
+     * AllocationSize y EndOfFile, mas los atributos · 56 B.  El tamaño
+     * RESERVADO y el REAL son dos hechos distintos y daVE no reserva de mas,
+     * asi que aqui son el mismo numero — dicho, no inventado. */
+    uint8_t b[56];
+    memset(b, 0, sizeof(b));
+    uint64_t sz = f->size;
+    memcpy(b + 32, &sz, 8);
+    memcpy(b + 40, &sz, 8);
+    memcpy(b + 48, &at, 4);
+    return c->mem.write(c->mem.user, args[1], b, sizeof(b)) == 0
+         ? DAVE_STATUS_SUCCESS : DAVE_STATUS_ACCESS_VIOLATION;
+}
+
+static uint32_t nt_query_attrs_file(void *ctx, const uint64_t *args, uint64_t *out)
+{ (void)out; return file_query_attrs(ctx, args, 0); }
+static uint32_t nt_query_full_attrs_file(void *ctx, const uint64_t *args, uint64_t *out)
+{ (void)out; return file_query_attrs(ctx, args, 1); }
 
 static uint32_t nt_create_file(void *ctx, const uint64_t *args, uint64_t *out)
 {
@@ -880,11 +999,15 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         if (f->attrs & DAVE_FILE_ATTRIBUTE_READONLY)
             return DAVE_STATUS_CANNOT_DELETE;
 
-        uint64_t oid = f->obj_id;
-        dave_fs_delete(c->fs, f);
+        /* NO SE BORRA: SE MARCA · el archivo desaparece cuando se cierra el
+         * ultimo handle.  Borrar aqui cambia lo que ve el programa: el
+         * oraculo abre dos handles, marca por uno, cierra ese, y comprueba
+         * que el archivo SIGUE (file.c:3291-3321).  Es como un instalador se
+         * borra a si mismo — con el archivo todavia en uso. */
+        f->delete_pending = 1;
         (void)iosb2(c, args[1], DAVE_STATUS_SUCCESS, 0);
-        file_prov(c, DAVE_PRED_DELETE, "NtSetInformationFile", oid, e->cap,
-                  DAVE_STATUS_SUCCESS, 0);
+        file_prov(c, DAVE_PRED_DELETE, "NtSetInformationFile", f->obj_id,
+                  e->cap, DAVE_STATUS_SUCCESS, 0);
         return DAVE_STATUS_SUCCESS;
     }
     default:
@@ -1058,7 +1181,13 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
          * tecnica de enlazar-y-cifrar. */
         { uint32_t nl = (f && c->fs) ? dave_fs_links(c->fs, f) : 1u;
           memcpy(b + 16, &nl, 4); }
-        if (f && f->deleted) b[20] = 1;
+        /* `DeletePending` · el archivo esta MARCADO y se ira cuando cierre
+         * el ultimo handle.  Antes se informaba `deleted`, que es la lapida
+         * —el archivo YA no esta— y sobre una lapida nadie consulta nada: el
+         * campo salia siempre en cero justo en el unico momento en que
+         * importa, que es mientras el archivo todavia se puede ver
+         * (file.c:3286). */
+        if (f && (f->delete_pending || f->deleted)) b[20] = 1;
         /* `Directory` · el dato existe desde que NtCreateFile distingue los
          * dos tipos, y no informarlo aqui seria tenerlo y no decirlo: un
          * programa que recorre un arbol usa ESTE campo para saber en cual
@@ -1249,6 +1378,8 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
 int dave_file_register(void)
 {
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
+        { "NtQueryAttributesFile",     nt_query_attrs_file },
+        { "NtQueryFullAttributesFile", nt_query_full_attrs_file },
         { "NtCreateFile",          nt_create_file },
         { "NtOpenFile",            nt_open_file },
         { "NtReadFile",            nt_read_file },

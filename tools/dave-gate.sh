@@ -1246,7 +1246,34 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1091}"
 #
 # Las aserciones EJECUTADAS subieron de 2301 a 2309, que es la otra mitad de
 # la noticia: no es que fallen menos, es que se llega a mas.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-239}"
+# Y 239 → 222 · EL CONTRATO DE COMPARTICION, Y QUE BORRAR NO ES BORRAR.
+#
+# `ShareAccess` no es un adorno: el que abre declara lo que QUIERE hacer y lo
+# que le DEJA hacer a los demas, y NT rechaza toda apertura posterior que
+# contradiga a cualquiera de las dos partes.  La comprobacion es SIMETRICA y
+# ahi esta lo que no se adivina: no alcanza con mirar si lo que quiero lo
+# comparten los que ya estan; hay que mirar si lo que ELLOS quieren lo comparto
+# yo.  Mirar una sola direccion deja pasar justo el caso que importa — el
+# archivo que alguien abrio en exclusiva para que nadie, ni el analisis, lo
+# toque.
+#
+# Y `FileDispositionInformation` NO BORRA: MARCA.  El archivo se va cuando se
+# cierra el ULTIMO handle, y hasta entonces sigue ocupando su nombre pero ya no
+# se puede volver a abrir (`STATUS_DELETE_PENDING`, que no es «no existe»: el
+# que recibe NOT_FOUND se va a crearlo y choca).  daVE borraba en el acto, y
+# eso cambia lo que ve el programa — es exactamente como un instalador se borra
+# a si mismo, con el archivo todavia en uso.
+#
+# `FILE_DELETE_ON_CLOSE` es la TERCERA cosa y no una de las dos: borra igual al
+# ultimo cierre, pero NO bloquea las aperturas de por medio (file.c:3325-3331).
+# Son tres hechos distintos y por eso son tres campos.
+#
+# Ademas: `NtQueryAttributesFile` y `NtQueryFullAttributesFile` —preguntar por
+# un nombre SIN abrirlo, que es lo que hay debajo de `GetFileAttributes`— eran
+# stubs; y `MultiByteToWideChar` y `DuplicateHandle` lo eran en el ARNES, con
+# el efecto de que dos docenas de aserciones median el arnes y no a daVE, con
+# un codigo (c0000001) que no menciona ni rutas ni conversiones.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-222}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -1400,7 +1427,7 @@ ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2309}"
 #
 # Sobre un nombre LIBRE si funciona: ahi no hay nada que proteger todavia, y
 # el oraculo lo comprueba en la linea de al lado (om.c:3500 y :3507).
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-205}"
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-203}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,

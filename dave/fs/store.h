@@ -121,6 +121,30 @@ typedef struct {
      * de siempre: se informaria uno y se comprobaria el otro.  Al leer, el de
      * directorio se DERIVA. */
     uint32_t attrs;
+    /* ── MARCADO PARA BORRAR · EL ARCHIVO TODAVIA ESTA ───────────────────
+     *
+     * `FileDispositionInformation` no borra: MARCA.  El archivo desaparece
+     * cuando se cierra el ULTIMO handle, y hasta entonces sigue ocupando su
+     * nombre — pero ya no se puede volver a abrir: `STATUS_DELETE_PENDING`.
+     *
+     * daVE borraba en el acto, y eso no es un atajo: cambia lo que ve el
+     * programa.  El oraculo lo mide con dos handles abiertos y comprobando
+     * que el archivo sigue ahi despues de cerrar el primero (file.c:3291 y
+     * :3318).  Y no es un detalle academico — es EXACTAMENTE como un
+     * instalador se borra a si mismo y como una muestra se queda con el
+     * nombre de un archivo que nadie mas puede abrir. */
+    uint32_t delete_pending;
+    /* Y LA OTRA PROMESA · `FILE_DELETE_ON_CLOSE`.
+     *
+     * Tambien borra cuando se va el ultimo handle, pero NO bloquea las
+     * aperturas: el oraculo abre el archivo dos veces despues de crearlo con
+     * la bandera y las dos entran (file.c:3325-3331).  Son dos hechos y por
+     * eso son dos campos — fundirlos hace que un archivo abierto con la
+     * bandera deje de poder abrirse, que es lo contrario de lo que pasa.
+     *
+     * Es del ARCHIVO y no del handle: la promesa la hace una apertura pero
+     * la cumple el ULTIMO cierre, sea de quien sea (file.c:3338-3341). */
+    uint32_t delete_on_close;
     uint64_t bytes_read, bytes_written;
 } dave_fs_file_t;
 

@@ -239,6 +239,21 @@ typedef struct {
      * decirle al llamador que pidio algo que no pidio. */
     uint32_t        file_mode;
 
+    /* ── LO QUE ESTE HANDLE LE PERMITE A LOS DEMAS ───────────────────────
+     *
+     * `ShareAccess` no es un adorno de `NtCreateFile`: es la mitad del
+     * contrato de apertura.  El que abre declara DOS cosas —lo que quiere
+     * hacer (`DesiredAccess`) y lo que le deja hacer a los demas
+     * (`ShareAccess`)— y NT rechaza con `SHARING_VIOLATION` toda apertura
+     * posterior que las contradiga, EN LAS DOS DIRECCIONES.
+     *
+     * Vive en la entrada de la tabla y no en el archivo por la misma razon
+     * que el modo y el puntero: son dos handles al mismo archivo con dos
+     * contratos distintos, y guardarlo en el almacen haria que el segundo
+     * pisara al primero. */
+    uint32_t        file_share;
+
+
     /* EL PUNTERO DE ARCHIVO · `FILE_POSITION_INFORMATION`.
      *
      * Era la divergencia declarada mas cara que le quedaba a daVE: sin el,
@@ -359,6 +374,28 @@ int dave_ht_inv_count(const dave_handle_table_t *t);
  * devuelve la entrada const, igual que el cursor. */
 void     dave_ht_set_file_mode(dave_handle_table_t *t, dave_handle_t h,
                                uint32_t mode);
+
+/* Lo que este handle le permite a los demas · ver `file_share`. */
+void     dave_ht_set_file_share(dave_handle_table_t *t, dave_handle_t h,
+                                uint32_t share);
+
+
+/* ── ¿ENTRA OTRA APERTURA? ────────────────────────────────────────────────
+ *
+ * Comprueba `want`/`share` contra TODOS los handles que ya hay abiertos sobre
+ * `obj_id`.  Devuelve 1 si entra y 0 si choca.
+ *
+ * La comprobacion es SIMETRICA y ahi esta el detalle que no se adivina: no
+ * alcanza con mirar si lo que quiero lo comparten los que ya estan; hay que
+ * mirar TAMBIEN si lo que ellos quieren lo comparto yo.  Un handle abierto
+ * para leer con `FILE_SHARE_READ` no impide otra lectura, pero SI impide una
+ * apertura que quiera escribir aunque esa segunda comparta todo.
+ *
+ * Mirar una sola direccion deja pasar justo el caso que importa: el archivo
+ * que una muestra abrio en exclusiva para que nadie —ni el analisis— lo
+ * toque. */
+int      dave_ht_share_ok(const dave_handle_table_t *t, dave_obj_type_t type,
+                          uint64_t obj_id, uint32_t want, uint32_t share);
 
 /* El puntero de archivo del handle · lo mueven las lecturas y escrituras sin
  * desplazamiento explicito, y `NtSetInformationFile(FilePositionInformation)`.

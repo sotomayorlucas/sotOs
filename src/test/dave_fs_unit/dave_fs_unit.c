@@ -117,10 +117,17 @@ static uint32_t call(const char *name, const uint64_t *a)
  * Los grupos de abajo prueban justamente el puntero, asi que abrir sin esta
  * opcion los haria medir otra cosa. */
 #define O_SYNC 0x20u   /* FILE_SYNCHRONOUS_IO_NONALERT */
+/* Y COMPARTIENDO TODO por omision · `ShareAccess` 0 quiere decir EXCLUSIVO, y
+ * un archivo abierto en exclusiva no se puede volver a abrir.  Los grupos de
+ * abajo abren el mismo archivo dos veces a proposito para probar otras cosas;
+ * dejarlos en exclusivo los haria medir la comparticion sin querer.  Hay un
+ * grupo dedicado a eso, y usa su propia apertura. */
+#define O_SHARE_ALL 0x7u   /* READ | WRITE | DELETE */
 
 static uint32_t open_file(const char *path, uint32_t disp, dave_handle_t *h)
 {
-    uint64_t a[11] = { HOUT, ALL, mk_oa(path), IOSB, 0, 0, 0, disp, O_SYNC, 0, 0 };
+    uint64_t a[11] = { HOUT, ALL, mk_oa(path), IOSB, 0, 0, O_SHARE_ALL, disp,
+                       O_SYNC, 0, 0 };
     uint32_t st = call("NtCreateFile", a);
     if (h) *h = hout();
     return st;
@@ -133,7 +140,7 @@ static uint32_t open_opts(const char *path, uint32_t disp, uint32_t opts,
      * que pide ALERT a proposito no quiere ADEMAS el NONALERT: le quedaria un
      * modo que no es ninguno de los dos. */
     if (!(opts & 0x30u)) opts |= O_SYNC;
-    uint64_t a[11] = { HOUT, ALL, mk_oa(path), IOSB, 0, 0, 0, disp,
+    uint64_t a[11] = { HOUT, ALL, mk_oa(path), IOSB, 0, 0, O_SHARE_ALL, disp,
                        opts, 0, 0 };
     uint32_t st = call("NtCreateFile", a);
     if (h) *h = hout();
@@ -199,7 +206,7 @@ int main(void)
     }
 
     printf("dave_fs_unit\n");
-    chk(dave_file_register() == 6, "se registran las 6 Nt* de archivos");
+    chk(dave_file_register() == 8, "se registran las 8 Nt* de archivos");
     /* `NtOpenFile` era un stub declarado · el oraculo abria con el y recibia
      * NOT_IMPLEMENTED, asi que las quince vueltas de `test_file_mode`
      * fallaban tres veces cada una sobre un handle basura. */
@@ -281,11 +288,28 @@ int main(void)
         uint64_t id = dave_ht_lookup(&HT, h)->obj_id;
         gm[(BUF - GBASE)] = 1;
         uint64_t a[5] = { h, IOSB, BUF, 1, 13 /*FileDispositionInformation*/ };
-        chk(call("NtSetInformationFile", a) == 0, "borra");
-        chk(FS.n_deleted == 1 && FS.n_live == 0, "contado");
+        chk(call("NtSetInformationFile", a) == 0, "lo MARCA para borrar");
+
+        /* MARCAR NO ES BORRAR · el archivo sigue mientras haya un handle
+         * abierto, y el nombre sigue ocupado.  Lo que cambia es que ya no se
+         * puede volver a abrir: `STATUS_DELETE_PENDING`, que NO es «no
+         * existe» — el que recibe NOT_FOUND se va a crearlo y choca. */
+        chk(FS.n_live == 1 && FS.n_deleted == 0,
+            "y NO desaparece todavia · hay un handle abierto sobre el");
+        { dave_handle_t h2 = 0;
+          chk(open_file("a.txt", 1 /*FILE_OPEN*/, &h2) == 0xC0000056u,
+              "abrirlo ahora es DELETE_PENDING · el nombre sigue ocupado "
+              "pero el objeto se esta yendo"); }
+
+        /* Y AL CERRAR EL ULTIMO HANDLE, SI. */
+        { uint64_t cl[1] = { h };
+          chk(call("NtClose", cl) == 0, "se cierra el ultimo handle"); }
+        chk(FS.n_deleted == 1 && FS.n_live == 0,
+            "y AHORA desaparece · asi es como un instalador se borra a si "
+            "mismo, con el archivo todavia en uso");
         chk(open_file("a.txt", 1 /*FILE_OPEN*/, &h)
                 == DAVE_STATUS_OBJECT_NAME_NOT_FOUND,
-            "abrirlo despues dice que no existe · no lo recrea");
+            "y abrirlo dice que no existe · no lo recrea");
         /* LA LAPIDA · el id sigue resolviendo, con el nombre.  Es lo que el
          * grafo necesita para poder decir QUE archivo desaparecio: sin esto,
          * un evento de borrado apunta a un id que ya no resuelve y el informe
@@ -683,10 +707,15 @@ int main(void)
         reset(0);
         char nm[32];
         int creados = 0;
+        /* El handle con el que se CREO t0 se guarda · un archivo marcado para
+         * borrar desaparece cuando se va el ULTIMO handle, y el de la
+         * creacion cuenta igual que cualquier otro. */
+        dave_handle_t h_t0 = 0;
         for (int i = 0; i < DAVE_FS_MAX_FILES; ++i) {
             snprintf(nm, sizeof(nm), "\\??\\C:\\t%d", i);
             dave_handle_t hh = 0;
             if (open_file(nm, 2 /*FILE_CREATE*/, &hh) != 0) break;
+            if (i == 0) h_t0 = hh;
             creados++;
         }
         chk(creados == DAVE_FS_MAX_FILES, "el almacen se llena");
@@ -701,7 +730,20 @@ int main(void)
         chk(open_file("\\??\\C:\\t0", 1 /*FILE_OPEN*/, &hd) == 0, "se abre t0");
         { uint8_t one = 1; memcpy(gm + (BUF - GBASE), &one, 1); }
         { uint64_t a[5] = { hd, IOSB, BUF, 1, 13 /*Disposition*/ };
-          chk(call("NtSetInformationFile", a) == 0, "y se borra"); }
+          chk(call("NtSetInformationFile", a) == 0, "y se MARCA"); }
+        /* Marcar no libera la ranura · el archivo sigue hasta que se cierre
+         * el ultimo handle, y su nombre y su sitio siguen ocupados. */
+        { dave_handle_t hh = 0;
+          chk(open_file(nm, 2 /*FILE_CREATE*/, &hh) != 0,
+              "y el nuevo TODAVIA no entra · marcado no es borrado, y la "
+              "ranura sigue ocupada"); }
+        { uint64_t cl[1] = { hd };
+          chk(call("NtClose", cl) == 0, "se cierra un handle de t0"); }
+        { dave_handle_t hh = 0;
+          chk(open_file(nm, 2 /*FILE_CREATE*/, &hh) != 0,
+              "y sigue sin entrar · todavia queda el handle de la creacion"); }
+        { uint64_t cl[1] = { h_t0 };
+          chk(call("NtClose", cl) == 0, "se cierra el ULTIMO"); }
 
         { dave_handle_t hh = 0;
           chk(open_file(nm, 2 /*FILE_CREATE*/, &hh) == 0,
@@ -734,7 +776,7 @@ int main(void)
 
         /* NtOpenFile(handle, acceso, oa, iosb, share, opts) · SEIS. */
         dave_handle_t h2 = 0;
-        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\m.txt"), IOSB, 0,
+        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\m.txt"), IOSB, O_SHARE_ALL,
                             O_SYNC_NONALERT };
           chk(call("NtOpenFile", a) == 0,
               "`NtOpenFile` abre · era un stub DECLARADO, y media file.c "
@@ -755,7 +797,7 @@ int main(void)
 
         /* Y no todas las opciones son modo. */
         dave_handle_t h3 = 0;
-        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\m.txt"), IOSB, 0,
+        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\m.txt"), IOSB, O_SHARE_ALL,
                             O_DELETE_ON_CLOSE | O_SEQ };
           chk(call("NtOpenFile", a) == 0, "se abre con DELETE_ON_CLOSE|SEQ");
           h3 = hout(); }
@@ -765,7 +807,7 @@ int main(void)
             "solo SEQUENTIAL_ONLY es modo · DELETE_ON_CLOSE no se informa");
 
         /* Abrir lo que no hay NO lo crea · la disposicion es FIJA. */
-        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\no.txt"), IOSB, 0, 0 };
+        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\no.txt"), IOSB, O_SHARE_ALL, 0 };
           chk(call("NtOpenFile", a) == 0xC0000034u,
               "y abrir lo que no existe NO lo crea"); }
     }
@@ -776,7 +818,7 @@ int main(void)
         dave_handle_t h = 0;
         /* Crear con READONLY · sale ARCHIVE|READONLY, los dos. */
         { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\ro.txt"), IOSB, 0,
-                             0x01u /*READONLY*/, 0, 2 /*CREATE*/, 0, 0, 0 };
+                             0x01u /*READONLY*/, O_SHARE_ALL, 2 /*CREATE*/, 0, 0, 0 };
           chk(call("NtCreateFile", a) == 0, "se crea pidiendo READONLY");
           h = hout(); }
         { uint64_t a[5] = { h, IOSB, BUF2, 40, 4 /*Basic*/ };
@@ -787,17 +829,17 @@ int main(void)
 
         /* SOBREESCRIBIRLO SE RECHAZA · y no despues de truncar. */
         { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\ro.txt"), IOSB, 0,
-                             0, 0, 4 /*OVERWRITE*/, 0, 0, 0 };
+                             0, O_SHARE_ALL, 4 /*OVERWRITE*/, 0, 0, 0 };
           chk(call("NtCreateFile", a) == 0xC0000022u,
               "FILE_OVERWRITE sobre un READONLY es ACCESS_DENIED"); }
         { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\ro.txt"), IOSB, 0,
-                             0, 0, 0 /*SUPERSEDE*/, 0, 0, 0 };
+                             0, O_SHARE_ALL, 0 /*SUPERSEDE*/, 0, 0, 0 };
           chk(call("NtCreateFile", a) == 0xC0000022u,
               "y FILE_SUPERSEDE tambien"); }
 
         /* ABRIRLO NO · abrir no escribe, y los atributos del open se IGNORAN. */
         { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\ro.txt"), IOSB, 0,
-                             0x02u /*HIDDEN*/, 0, 1 /*OPEN*/, 0, 0, 0 };
+                             0x02u /*HIDDEN*/, O_SHARE_ALL, 1 /*OPEN*/, 0, 0, 0 };
           chk(call("NtCreateFile", a) == 0, "abrirlo si se puede"); }
         { uint64_t a[5] = { h, IOSB, BUF2, 40, 4 };
           (void)call("NtQueryInformationFile", a); }
@@ -806,12 +848,12 @@ int main(void)
 
         /* UNA BARRA FINAL AFIRMA QUE ES UN DIRECTORIO. */
         { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\dir1\\"), IOSB, 0,
-                             0, 0, 2 /*CREATE*/, 0, 0, 0 };
+                             0, O_SHARE_ALL, 2 /*CREATE*/, 0, 0, 0 };
           chk(call("NtCreateFile", a) == 0xC0000033u,
               "crear `dir1\\` como archivo es OBJECT_NAME_INVALID · no "
               "«no existe», que mandaria a crearlo"); }
         { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\dir1\\"), IOSB, 0,
-                             0, 0, 2, 0x1u /*DIRECTORY_FILE*/, 0, 0 };
+                             0, O_SHARE_ALL, 2, 0x1u /*DIRECTORY_FILE*/, 0, 0 };
           chk(call("NtCreateFile", a) == 0,
               "y con FILE_DIRECTORY_FILE si · el nombre y las opciones "
               "coinciden"); }
@@ -867,7 +909,7 @@ int main(void)
 
         /* DOS HANDLES, DOS PUNTEROS · la razon de que viva en el handle. */
         dave_handle_t h2 = 0;
-        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\p.txt"), IOSB, 0,
+        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\p.txt"), IOSB, O_SHARE_ALL,
                             O_SYNC };
           chk(call("NtOpenFile", a) == 0, "se abre otra vez");
           h2 = hout(); }
@@ -1111,7 +1153,7 @@ int main(void)
         /* Escribir por el nombre nuevo SE VE por el viejo · es lo que hace
          * peligrosa la tecnica de enlazar-y-cifrar. */
         dave_handle_t h2 = 0;
-        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\copia.txt"), IOSB, 0, 0 };
+        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\copia.txt"), IOSB, O_SHARE_ALL, 0 };
           chk(call("NtOpenFile", a) == 0, "se abre por el nombre nuevo");
           h2 = hout(); }
         memcpy(gm + (BUF - GBASE), "XXXX", 4);
@@ -1208,7 +1250,7 @@ int main(void)
          * manipulacion. */
         dave_handle_t ha = 0;
         { uint64_t a[11] = { HOUT, 0x00000004u /*FILE_APPEND_DATA*/,
-                             mk_oa("\\??\\C:\\log.txt"), IOSB, 0, 0, 0,
+                             mk_oa("\\??\\C:\\log.txt"), IOSB, 0, 0, O_SHARE_ALL,
                              1 /*FILE_OPEN*/, 0, 0, 0 };
           chk(call("NtCreateFile", a) == 0, "se abre solo para AGREGAR");
           ha = hout(); }
@@ -1235,7 +1277,7 @@ int main(void)
 
         dave_handle_t hd = 0;
         { uint64_t a[11] = { HOUT, 0x00010000u /*DELETE*/,
-                             mk_oa("\\??\\C:\\log.txt"), IOSB, 0, 0, 0,
+                             mk_oa("\\??\\C:\\log.txt"), IOSB, 0, 0, O_SHARE_ALL,
                              1, 0, 0, 0 };
           chk(call("NtCreateFile", a) == 0, "se reabre con DELETE");
           hd = hout(); }
@@ -1307,8 +1349,8 @@ int main(void)
 
         dave_handle_t ha = 0;
         { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\a.bin"), IOSB,
-                             0, 0, 0, 2 /*FILE_CREATE*/, 0 /*sin sincrono*/,
-                             0, 0 };
+                             0, 0, O_SHARE_ALL, 2 /*FILE_CREATE*/,
+                             0 /*sin sincrono*/, 0, 0 };
           chk(call("NtCreateFile", a) == 0, "se crea un handle ASINCRONO");
           ha = hout(); }
 
@@ -1452,6 +1494,91 @@ int main(void)
             "y el archivo SIGUE midiendo 4 · escribir y despues callarse el "
             "aviso seria peor que no escribir: el programa espera un evento "
             "que nadie va a señalar");
+    }
+
+
+    /* EL CONTRATO DE COMPARTICION · la mitad de `NtCreateFile` que daVE no
+     * modelaba.
+     *
+     * El que abre declara DOS cosas: lo que QUIERE hacer (`DesiredAccess`) y
+     * lo que le DEJA hacer a los demas (`ShareAccess`).  NT rechaza toda
+     * apertura posterior que contradiga a cualquiera de las dos partes, EN
+     * LAS DOS DIRECCIONES.
+     *
+     * Sin esto, un archivo abierto en exclusiva —el truco de siempre para que
+     * nadie, ni el analisis, lo toque— se dejaba abrir igual. */
+    {
+        grp("compartir · un contrato de dos partes, y simetrico");
+        reset(7);
+
+        /* Una apertura que abre en EXCLUSIVA. */
+        dave_handle_t hx = 0;
+        { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\ex.bin"), IOSB, 0, 0,
+                             0 /*ShareAccess CERO*/, 2 /*FILE_CREATE*/,
+                             O_SYNC, 0, 0 };
+          chk(call("NtCreateFile", a) == 0, "se crea en EXCLUSIVA");
+          hx = hout(); }
+        { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\ex.bin"), IOSB, 0, 0,
+                             O_SHARE_ALL, 1 /*FILE_OPEN*/, O_SYNC, 0, 0 };
+          chk(call("NtCreateFile", a) == 0xC0000043u /*SHARING_VIOLATION*/,
+              "y el segundo NO entra aunque comparta TODO · el contrato es de "
+              "dos partes y la primera no comparte nada"); }
+        { uint64_t cl[1] = { hx };
+          chk(call("NtClose", cl) == 0, "se cierra el exclusivo"); }
+
+        /* COMPARTIENDO SOLO LECTURA · otra lectura entra, una escritura no. */
+        reset(7);
+        { uint64_t a[11] = { HOUT, 0x0001u /*FILE_READ_DATA*/,
+                             mk_oa("\\??\\C:\\rd.bin"), IOSB, 0, 0,
+                             0x1u /*FILE_SHARE_READ*/, 2, O_SYNC, 0, 0 };
+          chk(call("NtCreateFile", a) == 0, "uno abre para LEER, compartiendo lectura"); }
+        { uint64_t a[11] = { HOUT, 0x0001u, mk_oa("\\??\\C:\\rd.bin"), IOSB, 0, 0,
+                             0x1u, 1 /*FILE_OPEN*/, O_SYNC, 0, 0 };
+          chk(call("NtCreateFile", a) == 0, "otra LECTURA entra"); }
+        { uint64_t a[11] = { HOUT, 0x0002u /*FILE_WRITE_DATA*/,
+                             mk_oa("\\??\\C:\\rd.bin"), IOSB, 0, 0,
+                             0x7u, 1, O_SYNC, 0, 0 };
+          chk(call("NtCreateFile", a) == 0xC0000043u,
+              "pero una ESCRITURA no · el primero no comparte escritura"); }
+
+        /* LA OTRA DIRECCION · el que ya esta quiere escribir, y el que llega
+         * no le deja.  Mirar una sola direccion deja pasar justo este caso. */
+        reset(7);
+        { uint64_t a[11] = { HOUT, 0x0002u /*FILE_WRITE_DATA*/,
+                             mk_oa("\\??\\C:\\wr.bin"), IOSB, 0, 0,
+                             0x7u /*comparte TODO*/, 2, O_SYNC, 0, 0 };
+          chk(call("NtCreateFile", a) == 0,
+              "uno abre para ESCRIBIR y comparte todo"); }
+        { uint64_t a[11] = { HOUT, 0x0001u /*solo leer*/,
+                             mk_oa("\\??\\C:\\wr.bin"), IOSB, 0, 0,
+                             0x1u /*solo comparte lectura*/, 1, O_SYNC, 0, 0 };
+          chk(call("NtCreateFile", a) == 0xC0000043u,
+              "y el que llega NO entra aunque el primero comparta todo · lo "
+              "que el primero QUIERE hacer es escribir, y el segundo no se lo "
+              "permite");}
+
+        /* `FILE_DELETE_ON_CLOSE` NO ES LA DISPOSICION · el archivo se sigue
+         * pudiendo abrir mientras tanto. */
+        reset(7);
+        dave_handle_t hd = 0;
+        { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\doc.bin"), IOSB, 0, 0,
+                             O_SHARE_ALL, 2, O_SYNC | 0x1000u, 0, 0 };
+          chk(call("NtCreateFile", a) == 0, "se crea con DELETE_ON_CLOSE");
+          hd = hout(); }
+        { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\doc.bin"), IOSB, 0, 0,
+                             O_SHARE_ALL, 1, O_SYNC, 0, 0 };
+          chk(call("NtCreateFile", a) == 0,
+              "y SE PUEDE volver a abrir · no es una marca en el archivo, es "
+              "una promesa de ese handle"); }
+        dave_handle_t hd2 = hout();
+        { uint64_t cl[1] = { hd };
+          chk(call("NtClose", cl) == 0, "se cierra el que prometio"); }
+        chk(FS.n_live == 1,
+            "y el archivo SIGUE · queda el otro handle, y el borrado es del "
+            "ULTIMO");
+        { uint64_t cl[1] = { hd2 };
+          chk(call("NtClose", cl) == 0, "se cierra el ultimo"); }
+        chk(FS.n_live == 0 && FS.n_deleted == 1, "y AHORA desaparece");
     }
 
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

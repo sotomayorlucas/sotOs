@@ -347,6 +347,48 @@ uint32_t dave_ht_count_obj(const dave_handle_table_t *t, dave_obj_type_t type,
     return n;
 }
 
+void dave_ht_set_file_share(dave_handle_table_t *t, dave_handle_t h,
+                            uint32_t share)
+{
+    const dave_handle_entry_t *e = dave_ht_lookup(t, h);
+    if (!e) return;
+    ((dave_handle_entry_t *)e)->file_share = share;
+}
+
+/* Los tres accesos que el compartir gobierna · el resto de los bits de
+ * `DesiredAccess` (leer atributos, SYNCHRONIZE, READ_CONTROL…) no entra en el
+ * contrato: NT solo arbitra datos y borrado. */
+#define HT_SHARE_READ    0x00000001u   /* FILE_SHARE_READ   */
+#define HT_SHARE_WRITE   0x00000002u   /* FILE_SHARE_WRITE  */
+#define HT_SHARE_DELETE  0x00000004u   /* FILE_SHARE_DELETE */
+
+/* Que bits de acceso cuentan como «leer», «escribir» y «borrar».  Salen de
+ * winnt.h y no de la intuicion: `FILE_EXECUTE` cuenta como LECTURA —ejecutar
+ * es leer el archivo— y `FILE_APPEND_DATA` como escritura. */
+#define HT_ACC_READ   (0x0001u /*READ_DATA*/ | 0x0020u /*EXECUTE*/)
+#define HT_ACC_WRITE  (0x0002u /*WRITE_DATA*/ | 0x0004u /*APPEND_DATA*/)
+#define HT_ACC_DELETE (0x00010000u /*DELETE*/)
+
+int dave_ht_share_ok(const dave_handle_table_t *t, dave_obj_type_t type,
+                     uint64_t obj_id, uint32_t want, uint32_t share)
+{
+    if (!t) return 1;
+    for (int i = 0; i < DAVE_HANDLE_MAX; ++i) {
+        const dave_handle_entry_t *e = &t->e[i];
+        if (!e->in_use || e->type != type || e->obj_id != obj_id) continue;
+
+        /* LO QUE YO QUIERO, ¿LO COMPARTE EL? */
+        if ((want & HT_ACC_READ)   && !(e->file_share & HT_SHARE_READ))   return 0;
+        if ((want & HT_ACC_WRITE)  && !(e->file_share & HT_SHARE_WRITE))  return 0;
+        if ((want & HT_ACC_DELETE) && !(e->file_share & HT_SHARE_DELETE)) return 0;
+        /* Y LO QUE EL QUIERE, ¿LO COMPARTO YO? */
+        if ((e->access & HT_ACC_READ)   && !(share & HT_SHARE_READ))   return 0;
+        if ((e->access & HT_ACC_WRITE)  && !(share & HT_SHARE_WRITE))  return 0;
+        if ((e->access & HT_ACC_DELETE) && !(share & HT_SHARE_DELETE)) return 0;
+    }
+    return 1;
+}
+
 uint64_t dave_ht_get_file_pos(const dave_handle_table_t *t, dave_handle_t h)
 {
     const dave_handle_entry_t *e = dave_ht_lookup(t, h);

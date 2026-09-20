@@ -328,6 +328,26 @@ static uint32_t nt_close(void *ctx, const uint64_t *args, uint64_t *out)
     if (st == DAVE_STATUS_SUCCESS && oid && c->objs &&
         ot != DAVE_OBJ_FILE && ot != DAVE_OBJ_PROCESS)
         dave_objs_release(c->objs, oid);
+
+    /* ── Y AQUI DESAPARECE UN ARCHIVO MARCADO PARA BORRAR ────────────────
+     *
+     * `FileDispositionInformation` y `FILE_DELETE_ON_CLOSE` MARCAN; el
+     * borrado ocurre cuando se va el ULTIMO handle.  Hacerlo en el momento de
+     * marcar es lo que hacia daVE, y cambia lo que ve el programa: el archivo
+     * desaparecia mientras otro handle seguia abierto sobre el.
+     *
+     * La cuenta se mira DESPUES de cerrar, que es cuando este handle ya no
+     * esta · mirarla antes daria siempre uno de mas y el archivo no se
+     * borraria nunca. */
+    if (st == DAVE_STATUS_SUCCESS && ot == DAVE_OBJ_FILE && oid && c->fs &&
+        dave_ht_count_obj(c->ht, DAVE_OBJ_FILE, oid) == 0) {
+        dave_fs_file_t *f = dave_fs_by_id(c->fs, oid);
+        if (f && (f->delete_pending || f->delete_on_close)) {
+            dave_fs_delete(c->fs, f);
+            io_prov(c, DAVE_PRED_DELETE, id_of("NtClose"), args[0], cap,
+                    DAVE_STATUS_SUCCESS, 1);
+        }
+    }
     io_prov(c, DAVE_PRED_DELETE, id_of("NtClose"), args[0], cap, st, 0);
     return st;
 }
