@@ -12,7 +12,7 @@
  * regenerar esto, `dave_nt_thunks_check()` lo dice en voz alta en vez
  * de ensanchar mal en silencio.
  *
- * 167 entradas · 154 con prototipo · 13 sin el (WIN32K no vive en
+ * 169 entradas · 156 con prototipo · 13 sin el (WIN32K no vive en
  * winternl.h, asi que sus HANDLE no se pueden deducir de ahi).
  */
 #include "nt_thunks.h"
@@ -82,6 +82,8 @@ const dave_nt_thunk_t DAVE_NT_THUNKS[] = {
     { "NtSetTimer",                        0x0001u, 1 },
     { "NtCancelTimer",                     0x0001u, 1 },
     { "NtQueryTimer",                      0x0001u, 1 },
+    { "NtQueryTimerResolution",            0x0000u, 1 },
+    { "NtSetTimerResolution",              0x0000u, 1 },
     { "NtCreateKeyedEvent",                0x0000u, 1 },
     { "NtWaitForSingleObject",             0x0001u, 1 },
     { "NtWaitForMultipleObjects",          0x0000u, 1 },

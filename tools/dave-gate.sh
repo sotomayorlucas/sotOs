@@ -1709,7 +1709,32 @@ ntcheck info    "${DAVE_NTDLL_MAX_INFO:-235}"
 #
 # Se miden igual, con el piso de syscalls: es lo unico que distingue «llego
 # lejos y fallo» de «no arranco».
-ntcheck time    "${DAVE_NTDLL_MAX_TIME:-41}"
+#
+# ACTUALIZACION · las doce exportaciones que faltaban ya estan, y las cuatro
+# siguen muriendo temprano por OTRA razon, tambien identificada: `string.c`
+# resuelve CINCUENTA funciones de CRT desde ntdll —`atoi`, `_itoa`, `qsort`,
+# `sscanf`, `_snprintf`, `wcschr`…— porque ntdll de verdad EXPORTA un
+# runtime de C.  daVE no lo tiene todavia.  No es relleno: una muestra que
+# quiera no importar de msvcrt llama a las de ntdll, y hoy daVE le contesta
+# con un salto a cero.
+# 41 → 1 · LA RESOLUCION DEL RELOJ.
+#
+# `Nt{Query,Set}TimerResolution` eran stubs, y sostienen la mitad de time.c.
+# Los tres numeros son FIJOS en una maquina y no se deducen: 156250 (un 64avo
+# de segundo, el HPET) es la resolucion MINIMA —la mas GRUESA— y 5000 (medio
+# milisegundo) la MAXIMA.  Que el «minimo» sea el numero mas grande es
+# exactamente lo que hay que leer del oraculo (time.c:259) en vez de razonar.
+#
+# Y la peticion tiene TRES estados, no dos: cada proceso puede tener una viva,
+# retirarla cuando existe es exito, y retirarla cuando no existe es
+# `STATUS_TIMER_RESOLUTION_NOT_SET` — que ademas devuelve la resolucion
+# actual (time.c:284).  Contestar INVALID_PARAMETER ahi dejaria a un programa
+# que sondea sin saber en que estado esta.
+#
+# Importa para lo que daVE hace: pedir un reloj fino es de las primeras cosas
+# que hace un programa que va a medir tiempos, o sea uno que va a intentar
+# detectar que lo estan observando.  Se cuenta.
+ntcheck time    "${DAVE_NTDLL_MAX_TIME:-1}"
 ntexec  time    "${DAVE_NTDLL_MIN_TIME_EXEC:-55}"
 ntexec  info    "${DAVE_NTDLL_MIN_INFO_EXEC:-1191}"
 

@@ -427,6 +427,18 @@ typedef struct {
     uint32_t n_processors;
     uint64_t boot_time_100ns, uptime_100ns;
 
+    /* ── LA RESOLUCION DEL RELOJ QUE EL PROGRAMA PIDIO ───────────────────
+     *
+     * `timer_res_set` es la peticion VIVA del proceso y `timer_res` su valor.
+     * Son dos campos y no uno porque «no pidio nada» y «pidio la resolucion
+     * por omision» son estados distintos: el segundo se retira con exito y el
+     * primero con `TIMER_RESOLUTION_NOT_SET`.
+     *
+     * `n_timer_res_req` es SEÑAL: pedir un reloj fino es de las primeras
+     * cosas que hace un programa que va a medir tiempos, o sea uno que va a
+     * intentar detectar que lo estan observando. */
+    uint32_t timer_res, timer_res_set, n_timer_res_req;
+
     /* ── EL PARK · UNA ESPERA QUE DE VERDAD ESPERA ───────────────────────
      *
      * Hasta aqui una espera que no se podia satisfacer devolvia

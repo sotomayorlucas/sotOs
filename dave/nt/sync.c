@@ -839,6 +839,86 @@ static uint32_t nt_delay_execution(void *ctx, const uint64_t *args, uint64_t *ou
                               DAVE_STATUS_SUCCESS, out);
 }
 
+/* ── LA RESOLUCION DEL RELOJ · UNA SEÑAL DE ENTORNO, NO UN AJUSTE ────────
+ *
+ * `NtQueryTimerResolution` dice cada cuanto tic-tac el reloj del sistema, en
+ * unidades de 100 ns.  Los tres numeros son FIJOS en una maquina y no se
+ * inventan: 156250 (un 64avo de segundo, que es el HPET) es la resolucion
+ * MINIMA —la mas gruesa— y 5000 (medio milisegundo) la MAXIMA.  Que el
+ * "minimo" sea el numero MAS GRANDE es exactamente el tipo de cosa que hay
+ * que leer del oraculo y no deducir (time.c:259).
+ *
+ * Importa para lo que daVE hace: pedir una resolucion fina es de las primeras
+ * cosas que hace un programa que va a medir tiempos —o sea, uno que va a
+ * intentar detectar que lo estan observando— y un sistema que conteste
+ * cualquier numero se delata con una resta.
+ *
+ * EL MODELO DE LA PETICION tiene tres estados y no dos.  Cada proceso puede
+ * tener UNA peticion viva; `NtSetTimerResolution(x, TRUE, &cur)` la pone o la
+ * reemplaza, y `(0, FALSE, &cur)` la retira.  Retirar cuando no hay ninguna
+ * NO es un error cualquiera: es `STATUS_TIMER_RESOLUTION_NOT_SET`, y
+ * ADEMAS devuelve la resolucion actual (time.c:284-286).  Contestar
+ * INVALID_PARAMETER ahi haria que un programa que sondea no sepa en que
+ * estado esta. */
+#define DAVE_TIMERES_MIN   156250u   /* 1/64 s · la mas GRUESA */
+#define DAVE_TIMERES_MAX     5000u   /* 0,5 ms · la mas FINA   */
+#define DAVE_STATUS_TIMER_RESOLUTION_NOT_SET 0xC0000245u
+
+static uint32_t nt_query_timer_res(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    /* LOS TRES PUNTEROS SON OBLIGATORIOS · el oraculo prueba los tres NULL
+     * uno por uno y espera ACCESS_VIOLATION en los tres (time.c:245-252).
+     * Aceptar un NULL «porque no lo necesito» seria decirle al llamador que
+     * pregunto algo que no pregunto. */
+    if (!args[0] || !args[1] || !args[2]) return DAVE_STATUS_ACCESS_VIOLATION;
+    uint32_t mn = DAVE_TIMERES_MIN, mx = DAVE_TIMERES_MAX;
+    uint32_t cur = c->timer_res_set ? c->timer_res : DAVE_TIMERES_MIN;
+    if (c->mem.write(c->mem.user, args[0], &mn, 4) != 0 ||
+        c->mem.write(c->mem.user, args[1], &mx, 4) != 0 ||
+        c->mem.write(c->mem.user, args[2], &cur, 4) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return dave_nt_apply_hook(c, DAVE_HOOK_TIMING, "NtQueryTimerResolution",
+                              DAVE_STATUS_SUCCESS, out);
+}
+
+static uint32_t nt_set_timer_res(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    /* El puntero de salida es obligatorio INCLUSO cuando la peticion no se va
+     * a atender · el oraculo lo comprueba con `set` puesto (time.c:269). */
+    if (!args[2]) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint32_t cur;
+    uint32_t st = DAVE_STATUS_SUCCESS;
+    if (DAVE_ARG_BOOL(args[1])) {
+        uint32_t want = DAVE_ARG_U32(args[0]);
+        /* SE RECORTA A LO QUE LA MAQUINA PUEDE · pedir mas fino que el
+         * maximo no falla, da el maximo (time.c:290). */
+        if (want < DAVE_TIMERES_MAX) want = DAVE_TIMERES_MAX;
+        if (want > DAVE_TIMERES_MIN) want = DAVE_TIMERES_MIN;
+        c->timer_res = want;
+        c->timer_res_set = 1;
+        c->n_timer_res_req++;          /* señal · quien mide tiempos lo pide */
+        cur = want;
+    } else if (c->timer_res_set) {
+        c->timer_res_set = 0;
+        cur = DAVE_TIMERES_MIN;
+    } else {
+        cur = DAVE_TIMERES_MIN;
+        st = DAVE_STATUS_TIMER_RESOLUTION_NOT_SET;
+    }
+    if (c->mem.write(c->mem.user, args[2], &cur, 4) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    return dave_nt_apply_hook(c, DAVE_HOOK_TIMING, "NtSetTimerResolution",
+                              DAVE_STATUS_SUCCESS, out);
+}
+
 int dave_sync_register(void)
 {
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
@@ -855,6 +935,8 @@ int dave_sync_register(void)
         { "NtCreateSemaphore",        nt_create_semaphore },
         { "NtOpenSemaphore",          nt_open_semaphore },
         { "NtReleaseSemaphore",       nt_release_semaphore },
+        { "NtQueryTimerResolution",   nt_query_timer_res },
+        { "NtSetTimerResolution",     nt_set_timer_res },
         { "NtWaitForKeyedEvent",      nt_wait_keyed },
         { "NtReleaseKeyedEvent",      nt_release_keyed },
         { "NtWaitForSingleObject",    nt_wait_single },

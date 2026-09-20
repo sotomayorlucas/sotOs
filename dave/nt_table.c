@@ -102,6 +102,8 @@ static dave_nt_entry_t g_tbl[] = {
     E("NtSetTimer",                7, DAVE_NT_STUB, DAVE_HOOK_TIMING),
     E("NtCancelTimer",             2, DAVE_NT_STUB, DAVE_HOOK_TIMING),
     E("NtQueryTimer",              5, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+    E("NtQueryTimerResolution",    3, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+    E("NtSetTimerResolution",      3, DAVE_NT_STUB, DAVE_HOOK_TIMING),
     E("NtCreateKeyedEvent",        4, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtWaitForSingleObject",     3, DAVE_NT_STUB, DAVE_HOOK_TIMING),
     E("NtWaitForMultipleObjects",  5, DAVE_NT_STUB, DAVE_HOOK_TIMING),

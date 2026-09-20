@@ -1062,6 +1062,257 @@ DN_EXPORT NTSTATUS DbgUiConvertStateChangeStructure(void *state, void *event)
     return STATUS_SUCCESS;
 }
 
+/* ── LAS QUE FALTABAN PARA QUE CUATRO ARCHIVOS DEL ORACULO ARRANQUEN ─────
+ *
+ * El oraculo resuelve sus punteros con `GetProcAddress` y llama SIN
+ * comprobar, asi que una sola exportacion que falte manda el archivo entero
+ * a la direccion cero y no mide nada.  Es el hallazgo O9 de este arbol, y van
+ * seis veces.  Las de abajo son las doce que faltaban para string.c, rtlstr.c
+ * y env.c.
+ *
+ * Ninguna es adorno: `RtlUpcaseUnicodeChar` es lo que hay debajo de toda
+ * comparacion de nombres de NT —que no distinguen mayusculas— y el bloque de
+ * entorno es de donde una muestra saca `%TEMP%`, `%APPDATA%` y `%USERNAME%`
+ * antes de decidir donde copiarse. */
+
+/* Mayuscula de UN caracter · ASCII y la mitad baja de Latin-1, que es lo que
+ * daVE puede afirmar sin una tabla de Unicode.  Lo que NO cubre se devuelve
+ * tal cual, que es mejor que devolver otra letra. */
+DN_EXPORT u16 RtlUpcaseUnicodeChar(u16 c)
+{
+    if (c >= 'a' && c <= 'z') return (u16)(c - 32);
+    if (c >= 0xE0 && c <= 0xFE && c != 0xF7) return (u16)(c - 32);
+    return c;
+}
+
+DN_EXPORT u16 RtlDowncaseUnicodeChar(u16 c)
+{
+    if (c >= 'A' && c <= 'Z') return (u16)(c + 32);
+    if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return (u16)(c + 32);
+    return c;
+}
+
+/* Un caracter ANSI a Unicode · AVANZA el puntero que recibe, que es la parte
+ * que sorprende: la firma es `WCHAR (CHAR **)` porque en una pagina de codigo
+ * DBCS un caracter puede ocupar dos bytes.  Aqui es ASCII, asi que avanza
+ * uno — y eso queda dicho en vez de escondido. */
+DN_EXPORT u16 RtlAnsiCharToUnicodeChar(u8 **src)
+{
+    if (!src || !*src) return 0;
+    u16 c = (u16)**src;
+    (*src)++;
+    return c;
+}
+
+/* `STRING` es el mismo layout que `ANSI_STRING` · NT los usa como sinonimos y
+ * por eso `RtlInitString` y `RtlInitAnsiString` hacen lo mismo.  Se
+ * implementa LLAMANDO a la otra, no copiandola: dos cuerpos iguales se
+ * separan el dia que uno aprenda algo. */
+DN_EXPORT void RtlInitString(ANSI_STRING *d, const char *s)
+{ RtlInitAnsiString(d, s); }
+
+/* Compara dos `STRING` · devuelve <0, 0 o >0 como `memcmp`, y el signo sale
+ * de la diferencia del PRIMER byte distinto.  Con `ci` puesto, pliega. */
+DN_EXPORT s32 RtlCompareString(const ANSI_STRING *a, const ANSI_STRING *b,
+                               u8 ci)
+{
+    if (!a || !b) return 0;
+    u16 n = a->Length < b->Length ? a->Length : b->Length;
+    for (u16 i = 0; i < n; ++i) {
+        u8 x = a->Buffer[i], y = b->Buffer[i];
+        if (ci) {
+            if (x >= 'a' && x <= 'z') x = (u8)(x - 32);
+            if (y >= 'a' && y <= 'z') y = (u8)(y - 32);
+        }
+        if (x != y) return (s32)x - (s32)y;
+    }
+    return (s32)a->Length - (s32)b->Length;
+}
+
+/* Copia `src` en `dst` EN MAYUSCULAS, hasta donde entre.
+ *
+ * `MaximumLength` manda: NT recorta y NO falla, y `Length` queda diciendo
+ * cuanto hay de verdad.  Escribir mas alla seria pisar la pila del llamador,
+ * que es el defecto que ya costo veinticinco aserciones en sync.c. */
+DN_EXPORT void RtlUpperString(ANSI_STRING *dst, const ANSI_STRING *src)
+{
+    if (!dst || !src) return;
+    u16 n = src->Length;
+    if (n > dst->MaximumLength) n = dst->MaximumLength;
+    for (u16 i = 0; i < n; ++i) {
+        u8 c = src->Buffer[i];
+        dst->Buffer[i] = (c >= 'a' && c <= 'z') ? (u8)(c - 32) : c;
+    }
+    dst->Length = n;
+}
+
+/* ── EL BLOQUE DE ENTORNO ────────────────────────────────────────────────
+ *
+ * Es una ristra de `NOMBRE=VALOR\0` cerrada por un `\0` de mas.  Vive en
+ * `PEB->ProcessParameters->Environment` y es de donde una muestra saca
+ * `%TEMP%`, `%APPDATA%` y `%USERNAME%` antes de decidir donde copiarse — o
+ * sea que es superficie de analisis, no relleno.
+ *
+ * `env == NULL` quiere decir EL DEL PROCESO, en las cuatro funciones.  Es la
+ * convencion de NT y tenerla en un solo sitio (`dn_env_of`) evita que una la
+ * respete y otra no. */
+static const u16 *dn_env_of(const u16 *env)
+{ return env ? env : dn_env_block(); }
+
+static u64 dn_env_bytes(const u16 *e)
+{
+    if (!e) return 0;
+    const u16 *p = e;
+    while (*p) { while (*p) ++p; ++p; }
+    return (u64)(p - e + 1) * 2;      /* incluye el cero de cierre */
+}
+
+/* Busca la entrada `name` y devuelve su principio, o 0. */
+static const u16 *dn_env_entry(const u16 *e, const u16 *name, u32 n)
+{
+    if (!e) return 0;
+    while (*e) {
+        u32 k = 0;
+        while (e[k] && e[k] != '=') ++k;
+        if (k == n) {
+            u32 i = 0;
+            while (i < n && dn_fold(e[i]) == dn_fold(name[i])) ++i;
+            if (i == n && e[k] == '=') return e;
+        }
+        while (*e) ++e;
+        ++e;
+    }
+    return 0;
+}
+
+DN_EXPORT NTSTATUS RtlCreateEnvironment(u8 inherit, u16 **env)
+{
+    if (!env) return STATUS_INVALID_PARAMETER;
+    *env = 0;
+    if (inherit) {
+        const u16 *cur = dn_env_block();
+        u64 nb = dn_env_bytes(cur);
+        if (!nb) nb = 4;
+        u16 *p = (u16 *)dn_alloc(nb + 4);
+        if (!p) return STATUS_NO_MEMORY;
+        if (cur) { for (u64 i = 0; i < nb / 2; ++i) p[i] = cur[i]; }
+        else { p[0] = 0; p[1] = 0; }
+        *env = p;
+        return STATUS_SUCCESS;
+    }
+    /* Un bloque VACIO no es un puntero nulo: son dos ceros.  Devolver NULL
+     * haria que quien lo recorra lea lo que haya delante. */
+    u16 *p = (u16 *)dn_alloc(8);
+    if (!p) return STATUS_NO_MEMORY;
+    p[0] = 0; p[1] = 0;
+    *env = p;
+    return STATUS_SUCCESS;
+}
+
+/* El arena del blob NO libera · se dice en vez de fingir que si.  Devolver
+ * SUCCESS es correcto —la operacion no puede fallar— y la divergencia es de
+ * memoria, no de comportamiento observable. */
+DN_EXPORT NTSTATUS RtlDestroyEnvironment(u16 *env)
+{ (void)env; return STATUS_SUCCESS; }
+
+DN_EXPORT NTSTATUS RtlQueryEnvironmentVariable_U(u16 *env,
+                                                 const UNICODE_STRING *name,
+                                                 UNICODE_STRING *value)
+{
+    if (!name || !value) return STATUS_INVALID_PARAMETER;
+    const u16 *e = dn_env_of(env);
+    const u16 *ent = dn_env_entry(e, name->Buffer, (u32)(name->Length / 2));
+    if (!ent) return (NTSTATUS)0xC0000100u /*STATUS_VARIABLE_NOT_FOUND*/;
+
+    u32 k = 0;
+    while (ent[k] != '=') ++k;
+    const u16 *v = ent + k + 1;
+    u32 m = 0;
+    while (v[m]) ++m;
+
+    /* `Length` trae lo que HACE FALTA aunque no entre · asi el llamador sabe
+     * cuanto reservar, que es el punto entero de BUFFER_TOO_SMALL. */
+    value->Length = (u16)(m * 2);
+    if (value->MaximumLength < (u16)(m * 2 + 2))
+        return (NTSTATUS)0xC0000023u /*STATUS_BUFFER_TOO_SMALL*/;
+    for (u32 i = 0; i < m; ++i) value->Buffer[i] = v[i];
+    value->Buffer[m] = 0;
+    return STATUS_SUCCESS;
+}
+
+DN_EXPORT NTSTATUS RtlSetCurrentEnvironment(u16 *env, u16 **old)
+{
+    u8 *teb = dn_teb();
+    if (!teb) return STATUS_INVALID_PARAMETER;
+    u8 *peb = *(u8 **)(teb + 0x60);
+    if (!peb) return STATUS_INVALID_PARAMETER;
+    u8 *par = *(u8 **)(peb + 0x20);
+    if (!par) return STATUS_INVALID_PARAMETER;
+    u16 **slot = (u16 **)(par + 0x80);
+    if (old) *old = *slot;
+    *slot = env;
+    return STATUS_SUCCESS;
+}
+
+/* Poner o BORRAR una variable · `value == NULL` borra.
+ *
+ * El bloque se rearma ENTERO en vez de parchearse en el sitio.  Es mas caro y
+ * es lo correcto: una ristra de cadenas no tiene hueco donde crecer, y
+ * escribir «un poco mas» sobre la que sigue es como se pierde la mitad del
+ * entorno sin que nada lo diga. */
+DN_EXPORT NTSTATUS RtlSetEnvironmentVariable(u16 **env,
+                                             const UNICODE_STRING *name,
+                                             const UNICODE_STRING *value)
+{
+    if (!name || !name->Length) return STATUS_INVALID_PARAMETER;
+    /* Un `=` en el NOMBRE partiria la entrada en dos al releerla. */
+    for (u16 i = 0; i < name->Length / 2; ++i)
+        if (name->Buffer[i] == '=') return STATUS_INVALID_PARAMETER;
+
+    const u16 *src = env ? (const u16 *)*env : dn_env_block();
+    u32 nn = (u32)(name->Length / 2);
+    u32 vn = value ? (u32)(value->Length / 2) : 0;
+
+    u64 have = dn_env_bytes(src);
+    u64 cap = have + (u64)(nn + vn + 3) * 2 + 8;
+    u16 *dst = (u16 *)dn_alloc(cap);
+    if (!dst) return STATUS_NO_MEMORY;
+
+    u64 o = 0;
+    int found = 0;
+    if (src) {
+        const u16 *e = src;
+        while (*e) {
+            u32 k = 0;
+            while (e[k] && e[k] != '=') ++k;
+            int same = 0;
+            if (k == nn) {
+                u32 i = 0;
+                while (i < nn && dn_fold(e[i]) == dn_fold(name->Buffer[i])) ++i;
+                same = (i == nn && e[k] == '=');
+            }
+            u32 len = 0;
+            while (e[len]) ++len;
+            if (same) found = 1;
+            else { for (u32 i = 0; i <= len; ++i) dst[o++] = e[i]; }
+            e += len + 1;
+        }
+    }
+    if (!value && !found)
+        return (NTSTATUS)0xC0000100u /*STATUS_VARIABLE_NOT_FOUND*/;
+    if (value) {
+        for (u32 i = 0; i < nn; ++i) dst[o++] = name->Buffer[i];
+        dst[o++] = '=';
+        for (u32 i = 0; i < vn; ++i) dst[o++] = value->Buffer[i];
+        dst[o++] = 0;
+    }
+    dst[o] = 0;   /* el cero de cierre */
+
+    if (env) *env = dst;
+    else (void)RtlSetCurrentEnvironment(dst, 0);
+    return STATUS_SUCCESS;
+}
+
 /* ── `RtlUserThreadStart` · POR DONDE ENTRA TODO HILO ────────────────────
  *
  * El punto de entrada de un hilo NO ES la rutina del programa.  Es esta, y la
