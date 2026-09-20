@@ -1684,11 +1684,86 @@ bool lucas_persona_hides(const lucas_state_t *st, const char *path) {
         lucas_persona_t pc;
         if (!lucas_persona_session_get(st->cow_session, &pc))
             return strstr(path, "x86_64-linux-gnu") != NULL;  /* sin ctx · Alpine */
+        /* EL GESTOR DE PAQUETES DE OTRA FAMILIA ES UN TELL TAN BUENO COMO LA
+         * LIBC · un `command -v apk apt dnf rpm dpkg` es de los primeros
+         * comandos de cualquier recon, y hoy `dpkg` contestaba en TODAS las
+         * sesiones porque esta en el PATH del sysroot.  Un box que dice ser
+         * Fedora y tiene dpkg no necesita mas analisis.
+         *
+         * Se compara el NOMBRE del archivo entero, no una subcadena: con
+         * `strstr(path, "apt")` se ocultarian `/usr/bin/adapter` y cualquier
+         * ruta que lleve esas tres letras. */
+        {
+            const char *b = path;
+            for (const char *q = path; *q; ++q) if (*q == '/') b = q + 1;
+            static const char *const M_APK[]  = { "apk", "apk.static", NULL };
+            static const char *const M_APT[]  = { "apt", "apt-get", "apt-cache",
+                                                  "dpkg", "dpkg-deb", "dpkg-split", NULL };
+            static const char *const M_DNF[]  = { "dnf", "dnf5", "rpm", "yum",
+                                                  "rpm2cpio", NULL };
+            const char *const *mine = NULL;
+            if      (strcmp(pc.pkg, "apk") == 0) mine = M_APK;
+            else if (strcmp(pc.pkg, "apt") == 0) mine = M_APT;
+            else if (strcmp(pc.pkg, "dnf") == 0) mine = M_DNF;
+            if (mine) {
+                const char *const *fam[] = { M_APK, M_APT, M_DNF };
+                for (int f = 0; f < 3; ++f) {
+                    if (fam[f] == mine) continue;       /* el propio, visible */
+                    for (int i = 0; fam[f][i]; ++i)
+                        if (strcmp(b, fam[f][i]) == 0) return true;
+                }
+            }
+        }
+
         if (strcmp(pc.libc, "glibc") == 0)
             return strstr(path, "ld-musl") != NULL ||
                    strstr(path, "/lib/apk") != NULL;   /* tells de musl/apk */
         return strstr(path, "x86_64-linux-gnu") != NULL; /* tell de glibc en musl */
     }
+}
+
+/* ── /lib64 · DONDE LA FAMILIA RHEL BUSCA SUS BIBLIOTECAS ────────────────────
+ *
+ * Todo el closure de glibc se instala en el multiarch de Debian
+ * (`/usr/lib/x86_64-linux-gnu/`, ver src/CMakeLists.txt).  Debian lo busca ahi
+ * y Fedora en `/lib64`, asi que en una sesion Fedora un
+ * `ls /lib64/ld-linux-x86-64.so.2` —de los primeros comandos de cualquier recon
+ * sobre un binario dinamico— no contestaba nada.  Esto reescribe esas rutas al
+ * sitio real: la sesion ve el camino que su distro tiene y abre el archivo que
+ * hay.
+ *
+ * LO QUE NO SE HACE, Y POR QUE.  Lo coherente del todo seria ademas OCULTAR
+ * `/lib/x86_64-linux-gnu` a Fedora, porque una Fedora no tiene ese directorio.
+ * No se puede todavia: el cargador que corre la sesion es el `ld-linux` de
+ * Debian, con SU ruta de busqueda compilada adentro, y esconderle el multiarch
+ * le saca las bibliotecas al propio shell — que es exactamente el fallo que
+ * este arco acaba de arreglar por el otro lado.  Se cierra el dia que haya un
+ * `ld-linux` de Fedora en el binstore, y queda escrito para que no se lea como
+ * un olvido.
+ *
+ * Devuelve 1 si reescribio.  Se aplica DESPUES de lucas_persona_hides, que
+ * tiene que ver la ruta tal como la pidio el programa. */
+static int lucas_persona_rewrite(const lucas_state_t *st, char *path, size_t cap)
+{
+    if (!st || st->cow_session == 0 || !path) return 0;
+    const char *rest;
+    if      (strncmp(path, "/lib64/", 7) == 0)      rest = path + 7;
+    else if (strncmp(path, "/usr/lib64/", 11) == 0) rest = path + 11;
+    else return 0;
+    if (!*rest) return 0;
+
+    extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
+    lucas_persona_t pc;
+    if (!lucas_persona_session_get(st->cow_session, &pc)) return 0;
+    /* Solo la familia RHEL · Debian ya usa el multiarch y Alpine no tiene
+     * /lib64 en absoluto (musl vive en /lib). */
+    if (strcmp(pc.pkg, "dnf") != 0) return 0;
+
+    char tmp[LUCAS_PATH_MAX];
+    int n = snprintf(tmp, sizeof tmp, "/usr/lib/x86_64-linux-gnu/%s", rest);
+    if (n <= 0 || (size_t)n >= sizeof tmp || (size_t)n >= cap) return 0;
+    memcpy(path, tmp, (size_t)n + 1);
+    return 1;
 }
 
 static const char *g_open_path_override = NULL;
@@ -1844,6 +1919,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     /* persona-coherence · hide the glibc multiarch dir from the Alpine honey
      * session (musl persona has no /lib/x86_64-linux-gnu).  ENOENT on open. */
     if (lucas_persona_hides(st, path)) return -(int64_t)2;
+    lucas_persona_rewrite(st, path, sizeof(path));   /* /lib64 → donde estan */
 
     /* /dev/tty · GNU bash's readline does ALL its interactive terminal I/O on
      * /dev/tty (open O_RDWR), not on fd0/1/2.  For an interactive console box
@@ -3030,6 +3106,7 @@ static int64_t lucas_stat_path_ex(lucas_state_t *st, const char *path_in,
     /* persona-coherence · glibc multiarch dir is hidden in the Alpine honey
      * session (musl persona).  ENOENT before any backend stat. */
     if (lucas_persona_hides(st, path)) return -(int64_t)2;
+    lucas_persona_rewrite(st, path, sizeof(path));   /* /lib64 → donde estan */
     if (!follow_final) {
         int64_t sl = symlink_stat_fill(st, path, out_statbuf);
         if (sl != LUCAS_NOT_FDLINK) return sl;

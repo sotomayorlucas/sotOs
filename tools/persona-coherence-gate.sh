@@ -318,12 +318,31 @@ fi
 # 7 · el hostname sale de la persona · lo unico que se puede exigir sin saber
 # cual es, es que `hostname` y `uname -n` digan lo MISMO (ya se compara arriba
 # contra /proc/sys/kernel/hostname) y que no sea un nombre de laboratorio.
+# UN HOSTNAME TIENE FORMA · esta asercion acepto «Segmentation fault» como si
+# fuera el nombre del host y lo dio por bueno, en la medicion de la sesion
+# Fedora.  Una asercion que toma un mensaje de error por dato no mide nada — es
+# el mismo defecto que este portin busca, escrito en el medidor.  RFC 1123: solo
+# letras, digitos, guiones y puntos.
 if [ -n "$HN" ]; then
-    case "$HN" in
-      localhost|localhost.localdomain|ubuntu|debian|fedora|alpine|box|test|sandbox|vm|vagrant)
-        tell "el hostname es «$HN» · ningun prod se llama asi" ;;
-      *) ok "hostname «$HN» · no es un nombre de laboratorio" ;;
-    esac
+    if ! printf '%s' "$HN" | grep -qaE '^[A-Za-z0-9][A-Za-z0-9.-]*$'; then
+        tell "«$HN» no es un hostname · el comando fallo y la sonda devolvio su error"
+    else
+        case "$HN" in
+          localhost|localhost.localdomain|ubuntu|debian|fedora|alpine|box|test|sandbox|vm|vagrant)
+            tell "el hostname es «$HN» · ningun prod se llama asi" ;;
+          *) ok "hostname «$HN» · no es un nombre de laboratorio" ;;
+        esac
+    fi
+fi
+
+# EL MISMO CUIDADO PARA TODA SONDA · si algun comando de la bateria devolvio un
+# fallo de verdad, la sesion no es utilizable y el resto de los OK valen poco.
+crashes="$(clean | grep -acE 'Segmentation fault|Bus error|core dumped' || true)"
+if [ "$crashes" -gt 0 ]; then
+    tell "$crashes comando(s) de la sonda CRASHEARON en la sesion"
+    clean | grep -aE 'Segmentation fault|Bus error|core dumped' | sort -u | head -4 | sed 's/^/       /'
+else
+    ok "ningun comando de la sonda crasheo"
 fi
 
 # 8 · EL SELF-TEST DE PERSONA DEL ARRANQUE · esta en el log de la consola, no en

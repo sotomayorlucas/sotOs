@@ -50,33 +50,60 @@ oculto, porque un `/lib/x86_64-linux-gnu` en una Fedora es un tell por si solo.
 Hoy el portin lo deja pasar con un INFO ("Fedora usa /lib64 · no es un tell"),
 que es correcto pero incompleto: falta la asercion de que /lib64 SI conteste.
 
-### 3 · no hay `dnf`, y si hay `dpkg`
+### 3 · no hay `dnf` · lo de `dpkg` YA ESTA ARREGLADO
 
     TELL · fedora no tiene dnf en el PATH
-    TELL · un box fedora expone gestores de otra familia: dpkg
+    (el tell de `dpkg` ya no aparece · ver abajo)
 
 `dnf5` (C++, Fedora 40+) y `rpm` son binarios reales que todavia no estan en el
 binstore.  `dpkg` en cambio esta en el PATH de TODAS las sesiones.
-`lucas_persona_hides` ya oculta `ld-musl` y `/lib/apk` a las personas glibc; le
-falta ocultar los gestores de las otras familias por persona: `dpkg`/`apt` a
-Fedora, `dnf`/`rpm` a Debian.  Eso es barato y no depende de traer binarios.
+`lucas_persona_hides` ahora oculta los gestores de las OTRAS familias por
+persona —comparando el nombre de archivo entero, no una subcadena, para no
+tapar `/usr/bin/adapter`—, asi que `dpkg` ya no contesta en una sesion Fedora.
+Lo que falta es el binario propio.
 
 Traer `dnf5` + `rpm` con su closure es la pieza cara y necesita el bump de la
 region del binstore (68 MiB, casi llena).
 
-### 4 · los coreutils de Debian rompen en la sesion Fedora
+### 4 · TODO binario dinamico crashea · PREEXISTENTE, medido
 
-    INFO · `ls --version` no contesto nada reconocible: Segmentation fault
-    OK   · hostname «Segmentation fault»   ← el portin se comio el fallo
+Es el hallazgo grande, y no es de Fedora: **una sesion Debian crashea igual**.
 
-Muy probablemente sea consecuencia del punto 2 (el binario carga pero su
-closure resuelve a medias).  Hay que medirlo DESPUES de arreglar /lib64, no
-antes.
+    root@debian-app-01:/# uname -a
+    Segmentation fault
 
-Y hay un defecto del portin a la vista en esa segunda linea: tomo
-`Segmentation fault` como si fuera el hostname y lo dio por bueno.  Una
-asercion que acepta un mensaje de error como dato es una asercion que no mide
-nada — el mismo defecto que este arco viene sacando, escrito en el medidor.
+26 comandos de la bateria crashean.  El cargador entra —`[execve] slot=1
+dynamic image · entry=0x14001d2c0 (interp) brk_base=0x180000000`— y despues:
+
+    [lucas] FAULT VMFault (slot=1) faultIP=0x400a6b98 addr=0x180000008 fsr=0x6
+    [lucas] non-syscall fault cap reached (slot=1) · suspending client
+
+`faultIP` cae en el ejecutable (cargado en 0x400000) y `addr` es
+`brk_base + 8`: el programa escribe en la primera pagina del heap y esa pagina
+no esta.  O `brk()` contesta exito sin mapear, o el manejador de fallos de VM
+no la puede traer (llega al tope de fallos y suspende al cliente).
+
+ATRIBUCION VERIFICADA, no supuesta.  Se revirtieron `orch/main.c`,
+`handlers_fs.c` y `orch/execve.c` al commit anterior a este arco, se forzo la
+persona Debian —hizo falta parchear TAMBIEN la linea de limpieza del self-test,
+que es el defecto del pin descrito arriba— y el resultado fue identico: 26
+crashes, mismo fallo.  El camino glibc de una sesion ya estaba roto; no se
+notaba porque el pin por omision es Alpine desde `e7667b5` y Alpine corre
+busybox estatico, que no usa brk de la misma forma.
+
+La medicion tambien confirmo el prompt: el arbol viejo contestaba `bash-5.2#`.
+
+Los puntos 2 y 3 no se pueden cerrar del todo hasta que esto se arregle,
+porque toda sonda que use un binario dinamico devuelve `Segmentation fault` en
+lugar de un dato.
+
+### 5 · un defecto DEL PORTIN que la medicion expuso (arreglado)
+
+El portin tomo `Segmentation fault` como si fuera el hostname y lo dio por
+bueno.  Una asercion que acepta un mensaje de error como dato no mide nada — el
+mismo defecto que este arco viene sacando, escrito en el medidor.  Ahora exige
+la forma de un hostname (RFC 1123) y cuenta los crashes de toda la bateria como
+un tell propio.
 
 ## El residuo conocido
 
