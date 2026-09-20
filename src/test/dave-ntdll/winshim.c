@@ -56,6 +56,15 @@
  * bugs propios metido entre las aserciones y el sistema medido. */
 static char  *g_heap;
 static SIZE_T g_heap_left;
+/* La BASE del primer bloque · es lo que devuelve `GetProcessHeap`.
+ *
+ * En Windows el «handle» de un heap ES su direccion base, y el oraculo se
+ * apoya en eso: le pregunta a `NtQueryVirtualMemory` por lo que devolvio
+ * `GetProcessHeap` y espera una region COMPROMETIDA y escribible
+ * (info.c:2976-2983).  Devolver un 1 —que era lo que habia— hace que esa
+ * pregunta falle con INVALID_PARAMETER sobre una direccion que no es una
+ * direccion.  Es un numero inventado con forma de handle. */
+static void  *g_heap_base;
 
 static void *ds_alloc(SIZE_T n)
 {
@@ -68,6 +77,7 @@ static void *ds_alloc(SIZE_T n)
             return 0;
         g_heap = (char *)base;
         g_heap_left = want;
+        if (!g_heap_base) g_heap_base = base;
     }
     void *p = g_heap;
     g_heap += n;
@@ -496,7 +506,13 @@ static BOOL  WINAPI ds_FreeLibrary(void *m) { (void)m; return TRUE; }
 static DWORD WINAPI ds_GetLastError(void) { return *(DWORD *)((char *)ds_teb() + 0x68); }
 static void  WINAPI ds_SetLastError(DWORD e) { *(DWORD *)((char *)ds_teb() + 0x68) = e; }
 
-static HANDLE WINAPI ds_GetProcessHeap(void) { return (HANDLE)(ULONG_PTR)1; }
+static HANDLE WINAPI ds_GetProcessHeap(void)
+{
+    /* El handle de un heap ES su base · si todavia no se pidio memoria, se
+     * pide ahora: contestar cero seria decir que el proceso no tiene heap. */
+    if (!g_heap_base) (void)ds_alloc(16);
+    return (HANDLE)g_heap_base;
+}
 static void * WINAPI ds_HeapAlloc(HANDLE h, DWORD fl, SIZE_T n)
 {
     (void)h;

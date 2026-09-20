@@ -185,6 +185,29 @@ int dave_vm_prot_valid(uint32_t protect);
  * proteccion de otra. */
 int dave_vm_prot_to_page(uint32_t protect);
 
+/* ── REGISTRAR UNA CORRIDA DE UNA IMAGEN MAPEADA ──────────────────────────
+ *
+ * Igual que `dave_vm_register`, pero con `alloc_base` y `alloc_protect`
+ * PROPIOS.  Una imagen no es una region: es MUCHAS, una por seccion, con
+ * protecciones distintas —el codigo ejecutable, los datos de solo lectura, la
+ * tabla de importaciones escribible— y todas pertenecen a la MISMA
+ * asignacion.
+ *
+ * `VirtualQuery` cuenta las dos cosas por separado y el oraculo las compara
+ * por separado (info.c:2962 y :2964): `AllocationProtect` es la proteccion
+ * con la que se MAPEO la imagen entera —siempre `PAGE_EXECUTE_WRITECOPY`,
+ * porque asi es como el cargador mapea una seccion de imagen— y `Protect` es
+ * la de ESTA pagina.
+ *
+ * daVE registraba la imagen como UNA region con EXECUTE_READ en todo, y eso
+ * dice dos mentiras a la vez: que los datos de solo lectura son ejecutables,
+ * y que el modulo se mapeo con una proteccion que ningun cargador usa.  La
+ * primera importa mas de lo que parece — un analisis que busque paginas
+ * ejecutables inesperadas las encuentra TODAS. */
+uint32_t dave_vm_register_run(dave_vm_t *v, uint64_t alloc_base,
+                              uint32_t alloc_protect, uint64_t base,
+                              uint64_t size, uint32_t protect, uint32_t type);
+
 /* NtAllocateVirtualMemory.  `*base` 0 = que elija el sistema.  `*base` y
  * `*size` se devuelven redondeados como los redondea NT.
  *

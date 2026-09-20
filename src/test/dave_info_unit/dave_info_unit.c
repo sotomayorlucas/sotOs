@@ -936,6 +936,87 @@ int main(void)
             "y es el numero que la tabla mantiene · no uno llevado aparte");
     }
 
+
+    grp("QUOTA_LIMITS · cuatro numeros que NO se inventan");
+    {
+        reset();
+        /* Los valores son los de Windows y no una eleccion: todo proceso
+         * arranca con el mismo conjunto minimo de trabajo —204800 y 1413120
+         * bytes, o sea 50 y 345 paginas— y sin limite de paginacion ni de
+         * tiempo.  Poner ceros «porque daVE no tiene cuotas» le diria al
+         * programa que no puede usar NADA de memoria, y hay codigo que
+         * reacciona a eso. */
+        chk(nt5("NtQueryInformationProcess", CURRENT_PROCESS, 1 /*QuotaLimits*/,
+                BUF, 48, RLEN) == 0, "`ProcessQuotaLimits` contesta");
+        chk(get32(RLEN) == 48, "y mide 48 · seis SIZE_T");
+        chk(get64(BUF + 0) == 0 && get64(BUF + 8) == 0,
+            "los dos limites de pool en cero · es lo que Windows devuelve "
+            "para un proceso sin cuota de pool asignada");
+        chk(get64(BUF + 16) == 204800, "MinimumWorkingSetSize = 204800");
+        chk(get64(BUF + 24) == 1413120, "MaximumWorkingSetSize = 1413120");
+        chk(get64(BUF + 32) == ~(uint64_t)0, "PagefileLimit sin limite");
+        chk(get64(BUF + 40) == ~(uint64_t)0, "TimeLimit tampoco");
+
+        /* LA LONGITUD SE COMPRUEBA EXACTA · es de las pocas clases donde NT
+         * rechaza un buffer MAS GRANDE, y `ReturnLength` trae el bueno igual
+         * para que el llamador sepa cuanto reservar. */
+        chk(nt5("NtQueryInformationProcess", CURRENT_PROCESS, 1, BUF, 96, RLEN)
+                == 0xC0000004u /*INFO_LENGTH_MISMATCH*/,
+            "un buffer MAS GRANDE tambien se rechaza");
+        chk(get32(RLEN) == 48, "y `ReturnLength` sigue diciendo 48");
+        chk(nt5("NtQueryInformationProcess", CURRENT_PROCESS, 1, BUF, 47, RLEN)
+                == 0xC0000004u, "y uno mas chico");
+    }
+
+    grp("RESERVAR UNA PILA SIN CREAR EL HILO");
+    {
+        reset();
+        static dave_vm_t VM;
+        dave_vm_init(&VM, 0x100000ull, 0x40000000ull);
+        C.vm = &VM;
+
+        /* PROCESS_STACK_ALLOCATION_INFORMATION · ReserveSize, ZeroBits y
+         * StackBase, y el tercero es de SALIDA. */
+        put64(BUF + 0, 0x100000);           /* ReserveSize */
+        put64(BUF + 8, 0);                  /* ZeroBits    */
+        put64(BUF + 16, 0xDEADBEEFull);     /* StackBase, veneno */
+        chk(nt("NtSetInformationProcess", CURRENT_PROCESS, 41 /*ThreadStackAllocation*/,
+               BUF, 24) == 0, "reserva una pila de 1 MB");
+        uint64_t base = get64(BUF + 16);
+        chk(base != 0xDEADBEEFull && base != 0, "y devuelve DONDE la puso");
+
+        /* ES UNA RESERVA · nada comprometido.  Una region comprometida ahi le
+         * diria al programa que ya puede escribir en su pila futura. */
+        dave_vm_query_t q;
+        chk(dave_vm_query(&VM, base, &q) == 0, "la region existe");
+        chk(q.state == 0x2000u /*MEM_RESERVE*/,
+            "y esta RESERVADA, no comprometida");
+        chk(q.protect == 0, "con proteccion CERO · una reserva no tiene");
+        chk(q.size == 0x100000, "y mide lo que se pidio");
+        chk(q.alloc_base == base, "y su base es la que se devolvio");
+
+        /* LA VARIANTE EX · cuatro ULONG delante (el nodo NUMA preferido y
+         * tres reservados), asi que la estructura de verdad empieza en +16 y
+         * el total mide 40. */
+        memset(gm + (BUF - GBASE), 0, 64);
+        put64(BUF + 16 + 0, 0x20000);
+        put64(BUF + 16 + 16, 0xDEADBEEFull);
+        chk(nt("NtSetInformationProcess", CURRENT_PROCESS, 41, BUF, 40) == 0,
+            "la variante EX tambien");
+        chk(get64(BUF + 16 + 16) != 0xDEADBEEFull,
+            "y escribe la base en SU sitio · en +32, no en +16");
+
+        /* LAS DOS LONGITUDES SON EXACTAS · un `>=` dejaria pasar una
+         * estructura que no es ninguna de las dos formas. */
+        chk(nt("NtSetInformationProcess", CURRENT_PROCESS, 41, BUF, 23) == 0xC0000004u,
+            "23 no es ninguna de las dos");
+        chk(nt("NtSetInformationProcess", CURRENT_PROCESS, 41, BUF, 25) == 0xC0000004u,
+            "25 tampoco");
+        chk(nt("NtSetInformationProcess", CURRENT_PROCESS, 41, BUF, 41) == 0xC0000004u,
+            "ni 41");
+        C.vm = 0;
+    }
+
     printf("dave_info_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

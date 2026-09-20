@@ -48,6 +48,8 @@
 #define DAVE_ProcessTimes              4
 #define DAVE_ProcessPriorityClass     18
 #define DAVE_ProcessHandleCount       20
+#define DAVE_ProcessQuotaLimits        1
+#define DAVE_ProcessThreadStackAllocation 41
 /* um/winternl.h:391 */
 #define DAVE_SystemBasicInformation    0
 #define DAVE_SystemPerformanceInformation 2
@@ -395,6 +397,39 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
          * concluye que es nativo, elige el camino de 64 bits, y lee
          * estructuras con el layout equivocado. */
         return put_ptr(c, args[2], args[3], c->peb32_base, args[4]);
+    }
+    case DAVE_ProcessQuotaLimits: {
+        /* ── QUOTA_LIMITS · SEIS `SIZE_T`, Y CUATRO DE ELLOS SON FIJOS ──
+         *
+         * PagedPoolLimit, NonPagedPoolLimit, MinimumWorkingSetSize,
+         * MaximumWorkingSetSize, PagefileLimit, TimeLimit · 48 bytes en x64.
+         *
+         * Los valores NO se inventan: Windows arranca todo proceso con el
+         * mismo conjunto minimo de trabajo —204800 y 1413120 bytes, o sea 50
+         * y 345 paginas— y sin limite de archivo de paginacion ni de tiempo
+         * (los dos en ~0).  El oraculo los compara uno por uno
+         * (info.c:2708-2715), asi que poner ceros «porque daVE no tiene
+         * cuotas» seria decir que el proceso no puede usar NADA de memoria.
+         *
+         * Los dos limites de pool quedan en cero, que es lo que Windows
+         * devuelve para un proceso sin cuota de pool asignada.
+         *
+         * Y LA LONGITUD SE COMPRUEBA EXACTA · ni mas ni menos.  Es de las
+         * pocas clases donde NT rechaza un buffer MAS GRANDE, y el oraculo lo
+         * mide con `sizeof*2`, `sizeof-1` y `sizeof+1` (info.c:2724-2737)
+         * exigiendo que `ReturnLength` traiga el tamaño bueno igual. */
+        uint8_t q[48];
+        memset(q, 0, sizeof(q));
+        { uint64_t v = 204800;  memcpy(q + 16, &v, 8); }
+        { uint64_t v = 1413120; memcpy(q + 24, &v, 8); }
+        { uint64_t v = ~(uint64_t)0; memcpy(q + 32, &v, 8);
+                                     memcpy(q + 40, &v, 8); }
+        if (args[4] && c->mem.write(c->mem.user, args[4], &(uint32_t){48}, 4) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        if (DAVE_ARG_U32(args[3]) != 48) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        if (c->mem.write(c->mem.user, args[2], q, sizeof(q)) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        return DAVE_STATUS_SUCCESS;
     }
     case DAVE_ProcessExecuteFlags: {
         /* La VERDAD · NX se aplica, asi que la ejecucion esta DESACTIVADA.
@@ -1410,7 +1445,46 @@ static uint32_t nt_sip(void *ctx, const uint64_t *args, uint64_t *out)
         }
         return DAVE_STATUS_SUCCESS;
     }
-    dave_nt_unmodeled(c, "NtSetInformationThread", DAVE_ARG_U32(args[1]));
+    if (DAVE_ARG_U32(args[1]) == DAVE_ProcessThreadStackAllocation) {
+        /* ── RESERVAR UNA PILA SIN CREAR EL HILO ─────────────────────────
+         *
+         * `PROCESS_STACK_ALLOCATION_INFORMATION` son tres `SIZE_T`:
+         * ReserveSize, ZeroBits y StackBase — y el tercero es de SALIDA.  La
+         * variante EX le pone delante cuatro ULONG (el nodo NUMA preferido y
+         * tres reservados), asi que mide 40 en vez de 24 y la estructura de
+         * verdad empieza en +16.
+         *
+         * Es una RESERVA y nada mas: nada queda comprometido, y el oraculo lo
+         * comprueba preguntandole a `NtQueryVirtualMemory` por el resultado y
+         * exigiendo MEM_RESERVE con proteccion CERO (info.c:2901).  Una
+         * region comprometida ahi le diria al programa que ya puede escribir
+         * en su pila futura.
+         *
+         * LAS DOS LONGITUDES SE COMPRUEBAN EXACTAS · el oraculo prueba
+         * `sizeof-1` y `sizeof+1` en las dos formas (info.c:2924-2935).  Un
+         * `>=` dejaria pasar una estructura que no es ninguna de las dos. */
+        uint32_t len = DAVE_ARG_U32(args[3]);
+        uint64_t base_off;
+        if (len == 24)      base_off = 0;
+        else if (len == 40) base_off = 16;
+        else return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+
+        uint64_t reserve = 0, zbits = 0;
+        if (c->mem.read(c->mem.user, args[2] + base_off, &reserve, 8) != 0 ||
+            c->mem.read(c->mem.user, args[2] + base_off + 8, &zbits, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        if (!reserve || !c->vm) return DAVE_STATUS_INVALID_PARAMETER;
+
+        uint64_t base = 0, size = reserve;
+        uint32_t st = dave_vm_alloc(c->vm, &base, &size, zbits,
+                                    DAVE_MEM_RESERVE, DAVE_PAGE_READWRITE);
+        if (st != DAVE_STATUS_SUCCESS) return st;
+        if (c->mem.write(c->mem.user, args[2] + base_off + 16, &base, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        return DAVE_STATUS_SUCCESS;
+    }
+
+    dave_nt_unmodeled(c, "NtSetInformationProcess", DAVE_ARG_U32(args[1]));
     return DAVE_STATUS_INVALID_INFO_CLASS;
 }
 

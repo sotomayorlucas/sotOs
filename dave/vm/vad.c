@@ -208,6 +208,28 @@ static uint32_t vm_register_ex(dave_vm_t *v, uint64_t base, uint64_t size,
     return DAVE_STATUS_SUCCESS;
 }
 
+uint32_t dave_vm_register_run(dave_vm_t *v, uint64_t alloc_base,
+                              uint32_t alloc_protect, uint64_t base,
+                              uint64_t size, uint32_t protect, uint32_t type)
+{
+    if (!v || !size) return DAVE_STATUS_INVALID_PARAMETER;
+    uint64_t b = down(base, PG), e = up(base + size, PG);
+    if (b < v->lo || e > v->hi) return DAVE_STATUS_CONFLICTING_ADDRESSES;
+    if (!range_free(v, b, e - b)) return DAVE_STATUS_CONFLICTING_ADDRESSES;
+
+    dave_vm_region_t r;
+    memset(&r, 0, sizeof(r));
+    r.base = b; r.size = e - b;
+    r.alloc_base = down(alloc_base, PG);
+    r.alloc_protect = alloc_protect;
+    r.state = DAVE_MEM_COMMIT;
+    r.protect = protect;
+    r.type = type;
+    if (!insert_at(v, slot_for(v, b), &r)) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+    coalesce(v);
+    return DAVE_STATUS_SUCCESS;
+}
+
 uint32_t dave_vm_alloc_in(dave_vm_t *v, uint64_t *base, uint64_t *size,
                           uint64_t zero_bits, uint32_t type, uint32_t protect,
                           uint64_t lo, uint64_t hi);

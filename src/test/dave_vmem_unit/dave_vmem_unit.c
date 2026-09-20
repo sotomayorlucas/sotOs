@@ -1005,6 +1005,59 @@ int main(void)
               "adelante devolveria memoria que no cumple lo pedido"); }
     }
 
+
+    grp("UNA IMAGEN SON MUCHAS REGIONES · y la asignacion es una sola");
+    {
+        reset();
+        /* Un modulo mapeado tiene una seccion por proteccion —cabeceras de
+         * solo lectura, codigo ejecutable, datos escribibles— y TODAS
+         * pertenecen a la misma asignacion.  `VirtualQuery` cuenta las dos
+         * cosas por separado:
+         *
+         *   AllocationBase / AllocationProtect · de la IMAGEN entera
+         *   BaseAddress    / Protect           · de ESTA pagina
+         *
+         * Registrarla como UNA region con EXECUTE_READ en todo decia dos
+         * mentiras a la vez: que las cabeceras son ejecutables y que el
+         * modulo se mapeo con una proteccion que ningun cargador usa.  La
+         * primera es la cara: un analisis que busque paginas ejecutables
+         * inesperadas —la señal de un desempacado— las encuentra todas, o sea
+         * ninguna. */
+        const uint64_t IB = VLO + 0x10000;
+        chk(dave_vm_register_run(&VM, IB, DAVE_PAGE_EXECUTE_WRITECOPY,
+                                 IB, 0x1000, DAVE_PAGE_READONLY,
+                                 DAVE_MEM_IMAGE) == 0, "las cabeceras");
+        chk(dave_vm_register_run(&VM, IB, DAVE_PAGE_EXECUTE_WRITECOPY,
+                                 IB + 0x1000, 0x2000, DAVE_PAGE_EXECUTE_READ,
+                                 DAVE_MEM_IMAGE) == 0, "el codigo");
+        chk(dave_vm_register_run(&VM, IB, DAVE_PAGE_EXECUTE_WRITECOPY,
+                                 IB + 0x3000, 0x1000, DAVE_PAGE_READWRITE,
+                                 DAVE_MEM_IMAGE) == 0, "los datos");
+
+        dave_vm_query_t q;
+        chk(dave_vm_query(&VM, IB, &q) == 0 && q.protect == DAVE_PAGE_READONLY,
+            "las cabeceras son de SOLO LECTURA");
+        chk(q.alloc_base == IB && q.alloc_protect == DAVE_PAGE_EXECUTE_WRITECOPY,
+            "y su asignacion es la imagen, con la proteccion del cargador");
+        chk(q.size == 0x1000,
+            "y la region NO se pego con la de al lado · tienen protecciones "
+            "distintas, y pegarlas devolveria una sola con la de una de las "
+            "dos");
+
+        chk(dave_vm_query(&VM, IB + 0x1000, &q) == 0 &&
+            q.protect == DAVE_PAGE_EXECUTE_READ, "el codigo es EJECUTABLE");
+        chk(q.alloc_base == IB,
+            "pero su asignacion sigue siendo la MISMA imagen · es lo que "
+            "permite decir «esta pagina ejecutable pertenece a tal modulo» en "
+            "vez de «hay codigo suelto aca»");
+        chk(q.size == 0x2000, "y mide las dos paginas de la seccion");
+
+        chk(dave_vm_query(&VM, IB + 0x3000, &q) == 0 &&
+            q.protect == DAVE_PAGE_READWRITE, "los datos son ESCRIBIBLES");
+        chk(q.alloc_base == IB && q.type == DAVE_MEM_IMAGE,
+            "y tambien son de la imagen · no memoria privada suelta");
+    }
+
     printf("dave_vmem_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

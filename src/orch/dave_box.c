@@ -1376,21 +1376,90 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * seria una huella enorme — no hay proceso real donde eso pase — y ademas
      * una reserva automatica podria elegir una direccion ya ocupada. */
     {
-        struct { uint64_t base, size; uint32_t prot, type; const char *what; } reg[] = {
-            { img.image_base, img.size_of_image, DAVE_PAGE_EXECUTE_READ,
-              DAVE_MEM_IMAGE, "imagen" },
-            { DAVE_NTDLL_BASE, g_ntinfo.size, DAVE_PAGE_EXECUTE_READ,
-              DAVE_MEM_IMAGE, "ntdll" },
-            { DAVE_TEB_BASE, 0x4000, DAVE_PAGE_READWRITE,
-              DAVE_MEM_PRIVATE, "TEB/PEB/Ldr" },
-        };
-        for (unsigned i = 0; i < sizeof(reg) / sizeof(reg[0]); ++i) {
-            uint32_t rs = dave_vm_register(&b->vm, reg[i].base, reg[i].size,
-                                           reg[i].prot, reg[i].type);
-            if (rs != DAVE_STATUS_SUCCESS)
-                printf("[dave] aviso · no se registro %s en el modelo (0x%x)\n",
-                       reg[i].what, rs);
+        /* ── UNA IMAGEN SON MUCHAS REGIONES, NO UNA ──────────────────────
+         *
+         * Registrarla entera con EXECUTE_READ decia dos mentiras a la vez:
+         * que los datos de solo lectura son ejecutables, y que el modulo se
+         * mapeo con una proteccion que ningun cargador usa.
+         *
+         * La primera es la cara: un analisis que busque paginas ejecutables
+         * inesperadas —la señal de un desempacado— las encuentra TODAS, o sea
+         * ninguna.  Ahora cada corrida del plan lleva SU proteccion, y todas
+         * comparten `alloc_base` (la base del modulo) y `alloc_protect`
+         * (`PAGE_EXECUTE_WRITECOPY`, que es como el cargador mapea una
+         * seccion de imagen).  Las dos cosas se informan por separado y el
+         * oraculo las compara por separado (info.c:2962 y :2964). */
+        uint32_t (*run_prot)(int) = 0; (void)run_prot;
+        int malas = 0;
+        for (int i = 0; i < b->plan.n_runs; ++i) {
+            const dave_map_run_t *r = &b->plan.runs[i];
+            uint32_t pg = (r->prot & DAVE_PROT_EXEC)
+                        ? ((r->prot & DAVE_PROT_WRITE) ? DAVE_PAGE_EXECUTE_READWRITE
+                                                       : DAVE_PAGE_EXECUTE_READ)
+                        : ((r->prot & DAVE_PROT_WRITE) ? DAVE_PAGE_READWRITE
+                                                       : DAVE_PAGE_READONLY);
+            if (dave_vm_register_run(&b->vm, img.image_base,
+                                     DAVE_PAGE_EXECUTE_WRITECOPY,
+                                     r->vaddr, r->n_pages * 0x1000, pg,
+                                     DAVE_MEM_IMAGE) != DAVE_STATUS_SUCCESS)
+                malas++;
         }
+        if (malas)
+            printf("[dave] aviso · %d corrida(s) de la imagen no entraron en "
+                   "el modelo\n", malas);
+
+        /* ntdll · el mismo reparto, sacado de SU tabla de secciones.  Sin
+         * esto, preguntar por la direccion de una funcion de ntdll y por sus
+         * cabeceras daba la misma respuesta, y en Windows no: las cabeceras
+         * son de solo lectura y el codigo es ejecutable (info.c:2964 contra
+         * :2974). */
+        {
+            const dave_pe_image_t *nti = b->is_pe32 ? &g_nt32img : &g_ntimg;
+            uint64_t ntbase = b->is_pe32 ? DAVE_NTDLL32_BASE : DAVE_NTDLL_BASE;
+            dave_map_plan_t ntplan;
+            if (dave_map_plan(nti, ntbase, &ntplan) == DAVE_MAP_OK) {
+                for (int i = 0; i < ntplan.n_runs; ++i) {
+                    const dave_map_run_t *r = &ntplan.runs[i];
+                    uint32_t pg = (r->prot & DAVE_PROT_EXEC)
+                                ? ((r->prot & DAVE_PROT_WRITE) ? DAVE_PAGE_EXECUTE_READWRITE
+                                                               : DAVE_PAGE_EXECUTE_READ)
+                                : ((r->prot & DAVE_PROT_WRITE) ? DAVE_PAGE_READWRITE
+                                                               : DAVE_PAGE_READONLY);
+                    (void)dave_vm_register_run(&b->vm, ntbase,
+                                               DAVE_PAGE_EXECUTE_WRITECOPY,
+                                               r->vaddr, r->n_pages * 0x1000,
+                                               pg, DAVE_MEM_IMAGE);
+                }
+            } else {
+                /* Si no hay plan se registra ENTERO y se dice · una region
+                 * con la proteccion de otra es peor que una sin detalle. */
+                printf("[dave] aviso · ntdll sin plan de secciones · se "
+                       "registra entero\n");
+                (void)dave_vm_register(&b->vm, ntbase, g_ntinfo.size,
+                                       DAVE_PAGE_EXECUTE_READ, DAVE_MEM_IMAGE);
+            }
+        }
+
+        if (dave_vm_register(&b->vm, DAVE_TEB_BASE, 0x4000,
+                             DAVE_PAGE_READWRITE, DAVE_MEM_PRIVATE)
+            != DAVE_STATUS_SUCCESS)
+            printf("[dave] aviso · no se registro TEB/PEB/Ldr en el modelo\n");
+
+        /* ── `KUSER_SHARED_DATA` TAMBIEN SE PUEDE PREGUNTAR ──────────────
+         *
+         * Es la pagina que se lee SIN syscall, y justamente por eso es la
+         * primera que mira quien quiere saber si esta en una maquina de
+         * verdad.  `VirtualQuery` sobre ella devuelve una region COMPROMETIDA
+         * de solo lectura, privada y de exactamente una pagina
+         * (info.c:3022-3030).  daVE la tenia mapeada pero NO registrada, asi
+         * que la pregunta contestaba MEM_FREE — que sobre 0x7FFE0000 no pasa
+         * en ningun Windows, y es una huella mas grande que cualquier
+         * respuesta equivocada. */
+        if (dave_vm_register(&b->vm, DAVE_KUSER_BASE, 0x1000,
+                             DAVE_PAGE_READONLY, DAVE_MEM_PRIVATE)
+            != DAVE_STATUS_SUCCESS)
+            printf("[dave] aviso · no se registro KUSER_SHARED_DATA en el "
+                   "modelo\n");
     }
 
     /* La pila · ms_abi.  Sin argv, sin envp, sin auxv: un PE no los lleva en

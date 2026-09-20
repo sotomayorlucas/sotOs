@@ -1523,7 +1523,39 @@ ntexec  large_int "${DAVE_NTDLL_EXEC_LI:-650}"
 # contexto no esta corriendo nada mas que a quien pregunta; y el modelo de
 # procesador que informa `SystemCpuInformation` tiene que coincidir con el
 # `PROCESSOR_IDENTIFIER` del entorno — dos lineas que un analista cruza.
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-308}"
+# 308 → 261 · TRES COSAS QUE daVE TENIA Y NO DECIA.
+#
+# `ProcessQuotaLimits` · seis SIZE_T, y cuatro de ellos NO se eligen: Windows
+# arranca todo proceso con el mismo conjunto minimo de trabajo (204800 y
+# 1413120 bytes, o sea 50 y 345 paginas) y sin limite de paginacion ni de
+# tiempo.  Poner ceros «porque daVE no tiene cuotas» le dice al programa que no
+# puede usar NADA de memoria, y hay codigo que reacciona a eso.  Es ademas de
+# las pocas clases donde NT rechaza un buffer MAS GRANDE.
+#
+# `ProcessThreadStackAllocation` · reservar una pila sin crear el hilo.  Es una
+# RESERVA y nada mas: nada comprometido, proteccion cero.  Una region
+# comprometida ahi le diria al programa que ya puede escribir en su pila
+# futura.  Dos formas, la normal y la EX con cuatro ULONG delante, y las dos
+# longitudes se comprueban EXACTAS — un `>=` dejaria pasar una estructura que
+# no es ninguna de las dos.
+#
+# Y UNA IMAGEN SON MUCHAS REGIONES, NO UNA.  daVE registraba la imagen entera
+# con EXECUTE_READ, y eso dice dos mentiras a la vez: que las cabeceras y los
+# datos de solo lectura son ejecutables, y que el modulo se mapeo con una
+# proteccion que ningun cargador usa.  La primera es la cara: un analisis que
+# busque paginas ejecutables inesperadas —la señal de un desempacado— las
+# encuentra TODAS, o sea ninguna.  Ahora cada corrida del plan lleva SU
+# proteccion y todas comparten `alloc_base` y `alloc_protect`
+# (PAGE_EXECUTE_WRITECOPY, que es como el cargador mapea una seccion de
+# imagen); `VirtualQuery` cuenta las dos cosas por separado y el oraculo las
+# compara por separado.
+#
+# De paso: `KUSER_SHARED_DATA` estaba MAPEADA pero no REGISTRADA, asi que
+# `VirtualQuery` sobre 0x7FFE0000 contestaba MEM_FREE — que no pasa en ningun
+# Windows, y es una huella mas grande que cualquier respuesta equivocada.  Y
+# `GetProcessHeap` del arnes devolvia un 1: en Windows el handle de un heap ES
+# su direccion base, y el oraculo le pregunta a `NtQueryVirtualMemory` por el.
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-261}"
 ntexec  info    "${DAVE_NTDLL_MIN_INFO_EXEC:-1191}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \
