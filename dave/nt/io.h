@@ -605,6 +605,11 @@ uint32_t dave_nt_put_unicode_string(dave_io_ctx_t *c, uint64_t buf,
                                     const char *ascii, int lenw);
 /* Igual, con el largo EXPLICITO · un nombre NT puede llevar un NUL en medio,
  * y la version de arriba lo tomaria por el final.  Ver object.h. */
+/* `NtCreateFile` sobre un DISPOSITIVO · ver el comentario en om.c.  Devuelve
+ * DAVE_OM_NOT_DEVICE si el nombre no cae en uno. */
+#define DAVE_OM_NOT_DEVICE  0xFFFFFFFFu
+uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args);
+
 uint32_t dave_nt_put_unicode_string_n(dave_io_ctx_t *c, uint64_t buf,
                                       uint64_t buflen, uint64_t retlen_ptr,
                                       const char *ascii, uint32_t nch, int lenw);

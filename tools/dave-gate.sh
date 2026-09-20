@@ -783,7 +783,7 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1046}"
 #     `file.c` crea sus temporales con FILE_FLAG_DELETE_ON_CLOSE, que kernel32
 #     traduce sumandole DELETE al acceso: por eso `FileAccessInformation` daba
 #     0012019f donde Windows da 0013019f.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-438}"
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-433}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -857,7 +857,18 @@ ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-1777}"
 # `INVALID_HANDLE_VALUE` y no con NULL: un NULL se cuela por
 # `ok(h != INVALID_HANDLE_VALUE)` y las diez aserciones siguientes miden sobre
 # un handle invalido.
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-347}"
+# Y DE 347 A 328 · `NtCreateFile` SOBRE UN DISPOSITIVO NO ABRE UN ARCHIVO.
+#
+# `CreateFileA("\\\\.\\pipe\\algo")` no busca nada en el sistema de archivos: el
+# nombre pasa por `\??\pipe\algo`, un enlace lo lleva a
+# `\Device\NamedPipe\algo` y el objeto que hay ahi es el que se abre.  daVE
+# hacia `basename` y buscaba un documento — abrir una tuberia terminaba
+# creando un archivo llamado como ella.
+#
+# La resolucion vive en om.c y no en file.c con un `if` sobre el prefijo.  Esa
+# habria sido la segunda copia del mapa del espacio de nombres, y el dia que
+# el enlace cambie `NtCreateFile` seguiria creyendo lo de antes.
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-328}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,

@@ -502,6 +502,85 @@ uint32_t dave_om_open(dave_io_ctx_t *c, const uint64_t *args,
     return DAVE_STATUS_SUCCESS;
 }
 
+/* ── `NtCreateFile` SOBRE UN DISPOSITIVO NO ABRE UN ARCHIVO ──────────────
+ *
+ * `CreateFileA("\\\\.\\pipe\\algo")` no busca nada en el sistema de archivos:
+ * el nombre pasa por `\??\pipe\algo`, un enlace simbolico lo lleva a
+ * `\Device\NamedPipe\algo` y el objeto que hay ahi es el que se abre.  En NT
+ * eso lo hace la RUTINA DE ANALISIS del dispositivo; aqui lo hace esta
+ * funcion, y vive en om.c A PROPOSITO.
+ *
+ * Podria haber vivido en file.c con un `if` sobre el prefijo, y habria sido
+ * la segunda copia del mapa del espacio de nombres — el dia que el enlace
+ * cambie, `NtCreateFile` seguiria creyendo lo de antes.  Aqui se resuelve con
+ * el MISMO resolvedor que usa todo lo demas, enlaces incluidos.
+ *
+ * Devuelve:
+ *   DAVE_STATUS_SUCCESS   · abierto, el handle ya esta escrito
+ *   DAVE_OM_NOT_DEVICE    · el nombre no cae en un dispositivo · seguí con el
+ *                           almacen de archivos
+ *   cualquier otro        · era un dispositivo y fallo · ese es el estado */
+#define DAVE_FILE_CREATED  2u
+#define DAVE_FILE_OPENED   1u
+
+static int om_prefix_is(const char *p, uint32_t n, const char *pre)
+{
+    uint32_t i = 0;
+    for (; pre[i]; ++i) {
+        if (i >= n) return 0;
+        char a = p[i], b = pre[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+        if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+        if (a != b) return 0;
+    }
+    /* Tiene que terminar ahi o seguir con separador · si no, `\Device\NamedPipeX`
+     * entraria por parecerse. */
+    return i == n || p[i] == '\\';
+}
+
+uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args)
+{
+    if (!c || !c->objs || !args) return DAVE_OM_NOT_DEVICE;
+
+    dave_om_oa_t r;
+    if (om_resolve(c, args[2], 1, &r) != DAVE_STATUS_SUCCESS)
+        return DAVE_OM_NOT_DEVICE;
+    if (r.anonymous || r.root_self || !r.name_stored) return DAVE_OM_NOT_DEVICE;
+
+    dave_obj_type_t want;
+    if (om_prefix_is(r.name, r.name_stored, "\\device\\namedpipe"))
+        want = DAVE_OBJ_NAMEDPIPE;
+    else if (om_prefix_is(r.name, r.name_stored, "\\device\\mailslot"))
+        want = DAVE_OBJ_MAILSLOT;
+    else
+        return DAVE_OM_NOT_DEVICE;
+
+    dave_nt_obj_t *o = dave_objs_open_any(c->objs, r.name, r.name_stored,
+                                          r.name_len, r.name_hash);
+    /* Un nombre bajo el dispositivo que NO existe es «no esta», no «no es un
+     * dispositivo» · devolver NOT_DEVICE mandaria la busqueda al almacen de
+     * archivos y ahi acabaria creando un archivo llamado como la tuberia. */
+    if (!o) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+    if (o->type != want) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+
+    o->refs++;
+    dave_handle_t h = 0;
+    uint32_t st = dave_ht_create(c->ht, o->type, (uint64_t)(uintptr_t)o,
+                                 o->obj_id, (dave_access_t)args[1],
+                                 r.attributes, &h);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    if (c->mem.write(c->mem.user, args[0], &h, sizeof(h)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    /* El IO_STATUS_BLOCK · `NtCreateFile` lo lleva en args[3] y quien lo lea
+     * tiene que ver FILE_OPENED, no la basura que traia. */
+    if (args[3]) {
+        uint64_t iosb[2] = { 0, DAVE_FILE_OPENED };
+        if (c->mem.write(c->mem.user, args[3], iosb, sizeof(iosb)) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
 /* ── los handlers ─────────────────────────────────────────────────────────*/
 #define OM_CREATE(fn, TYPE, NAME)                                            \
     static uint32_t fn(void *ctx, const uint64_t *args, uint64_t *out)       \
@@ -986,9 +1065,6 @@ static uint32_t nt_alloc_reserve(void *ctx, const uint64_t *args, uint64_t *out)
  * El IO_STATUS_BLOCK se rellena · un programa que lee `iosb.Information` para
  * saber si creo o abrio recibe FILE_CREATED, y dejarlo sin tocar le da la
  * basura que traia. */
-#define DAVE_FILE_CREATED  2u
-#define DAVE_FILE_OPENED   1u
-
 /* `disp` es la DISPOSICION · `FILE_OPEN` (1) exige que ya exista.  Un
  * mailslot no la lleva (siempre se crea) y por eso el llamador pasa 0.
  *

@@ -183,6 +183,15 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
     if (dave_nt_read_oa_name(c, args[2], path, sizeof(path)) < 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
 
+    /* ── UN DISPOSITIVO SE ABRE ANTES QUE UN ARCHIVO ────────────────────
+     *
+     * `\\.\pipe\algo` no es un nombre de archivo: es un objeto del espacio
+     * de nombres, y quien sabe resolverlo es el Object Manager.  Preguntarle
+     * PRIMERO evita el desenlace absurdo de que abrir una tuberia termine
+     * creando un archivo llamado como ella en el almacen de documentos. */
+    { uint32_t dv = dave_om_open_device(c, args);
+      if (dv != DAVE_OM_NOT_DEVICE) return dv; }
+
     uint32_t disp = DAVE_ARG_U32(args[7]);
     uint32_t opts = DAVE_ARG_U32(args[8]);
     if ((opts & DAVE_FILE_DIRECTORY_FILE) && (opts & DAVE_FILE_NON_DIRECTORY_FILE))
