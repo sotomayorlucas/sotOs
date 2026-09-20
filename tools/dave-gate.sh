@@ -475,6 +475,36 @@ ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
   && echo "PASS · HITO 7 · y el PBI no salio con la rama equivocada" \
   || { echo "FAIL · el PE32 recibio el PBI del ancho equivocado"; fail=1; }
 
+# HITO 7 · LA PUERTA DE WoW64 · `call dword ptr fs:[0xC0]`.
+#
+# Hay DOS caminos de 32 bits al kernel:
+#
+#     int 0x2E                     · la puerta cruda
+#     call dword ptr fs:[0xC0]     · el trampolin de WoW64
+#
+# `fs:[0xC0]` es `TEB32->WOW32Reserved`, donde vive la direccion del
+# trampolin.  Es por donde llama el ntdll32 de Windows —o sea el 99% del
+# software de 32 bits— y es TAMBIEN el camino que una muestra busca para
+# ejecutar codigo de 64 bits desde un proceso de 32 («Heaven's Gate»).
+#
+# Sin nada en `fs:[0xC0]`, una muestra que lo lea salta a la direccion cero y
+# se muere: el analisis registra «se rompio» en vez de «busco la puerta de
+# WoW64», que son dos hechos distintos.  Es el mismo argumento que el PEB32.
+[ "$(g 'Wow64Transition · trampolin en 0x')" -ge 1 ] \
+  && echo "PASS · HITO 7 · el trampolin de WoW64 y su variable existen" \
+  || { echo "FAIL · no se emitio Wow64Transition"; fail=1; }
+
+[ "$(g 'daVE/PE32: entre por fs:\[0xC0\]')" -ge 1 ] \
+  && echo "PASS · HITO 7 · un PE32 llamo por \`fs:[0xC0]\` y la llamada FUNCIONO" \
+  || { echo "FAIL · la puerta de WoW64 no despacho"; fail=1; }
+
+# Y DISTINGUIRLAS SALE GRATIS · el `int 0x2E` del trampolin esta en una
+# direccion que daVE eligio, asi que un fault con ese RIP vino por ahi.
+# Contarlas juntas daria un numero con dos significados.
+[ "$(g 'puertas de 32 bits · 1 por el trampolin de WoW64')" -ge 1 ] \
+  && echo "PASS · HITO 7 · y daVE distingue por cual de las dos entro cada una" \
+  || { echo "FAIL · las dos puertas se contaron juntas"; fail=1; }
+
 # HITO 8 · UN ENSAMBLADO .NET DE VERDAD · caracterizado entero.
 #
 # El artefacto es `InstallUtil.exe` del .NET Framework 4.0.30319 de este disco,

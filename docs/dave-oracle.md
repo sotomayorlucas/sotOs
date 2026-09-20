@@ -2054,9 +2054,9 @@ revertir. El gate comprueba las dos ramas: que la buena salga y que la mala no.
 | el `ntdll32` con tabla de exportaciones | ✅ |
 | el ancho del llamador (`is32`) disponible para las Nt* | ✅ |
 | `IO_STATUS_BLOCK` con el layout del llamador | ✅ |
-| el resto de las estructuras de salida con tamaño dependiente del ancho (`PROCESS_BASIC_INFORMATION`, `PEB`/`TEB` vistos desde `NtQueryInformationProcess`) | pendiente |
-| la tabla de thunks **por parámetro** para la ENTRADA | pendiente (hoy: ceros, salvo los dos pseudo-handles) |
-| `Wow64Transition` (cambio de modo en mitad de una llamada) | pendiente |
+| `PROCESS_BASIC_INFORMATION` y los `PVOID`/`HANDLE` de salida | ✅ |
+| la tabla de thunks **por parámetro** para la ENTRADA | ✅ |
+| `Wow64Transition` y `fs:[0xC0]` | ✅ |
 
 ---
 
@@ -2213,3 +2213,76 @@ Por eso cada fila lleva el **nombre pegado** y `dave_nt_thunks_check()` los
 compara uno por uno. Lo llama `test-dave-frame` (grupo 10), que es donde tiene
 que fallar: en el build, no en una muestra de 32 bits que de golpe recibe el
 handle de otra función.
+
+---
+
+## Vigesimoséptima tanda · **HITO 7 · cerrado** · la puerta de WoW64
+
+```
+[dave] HITO 7 · Wow64Transition · trampolin en 0x7c9018f0 · la variable en
+       0x7c901900 · y la misma direccion en `fs:[0xC0]`
+daVE/PE32: entre por fs:[0xC0] - la puerta de WoW64, no la cruda
+[dave] HITO 7 · puertas de 32 bits · 1 por el trampolin de WoW64 (`fs:[0xC0]`)
+       · 6 por `int 0x2E` directo, sin pasar por el ntdll32
+```
+
+Hay **dos** caminos de 32 bits al kernel, y hasta ahora daVE sólo tenía uno:
+
+```asm
+int 0x2E                     ; la puerta cruda
+call dword ptr fs:[0xC0]     ; el trampolín de WoW64
+```
+
+`fs:[0xC0]` es `TEB32->WOW32Reserved`, y ahí vive la dirección del trampolín.
+Es por donde llama el `ntdll32` de Windows — o sea el 99% del software de 32
+bits — y es **también** el camino que una muestra busca para ejecutar código de
+64 bits desde un proceso de 32 («Heaven's Gate»).
+
+Con `fs:[0xC0]` en cero, una muestra que lo lea salta a la dirección 0 y se
+muere: el análisis registra «se rompió» en vez de «buscó la puerta de WoW64».
+Es exactamente el mismo argumento que ya se hizo con el PEB32.
+
+### Dos cosas distintas, y confundirlas no falla: hace otra cosa
+
+`ntdll!Wow64Transition` **no es código**. Es un `PVOID` que *contiene* la
+dirección del trampolín, y el llamador hace una llamada **indirecta**:
+
+```asm
+call dword ptr [ntdll!Wow64Transition]
+```
+
+Exportar el trampolín bajo ese nombre haría que el programa leyera sus primeros
+cuatro bytes y saltara ahí — a una dirección compuesta por opcodes. Por eso el
+módulo emite **dos** RVA y el test comprueba que son distintos, que la variable
+contiene la dirección del trampolín, y que el trampolín son los tres bytes que
+tienen que ser.
+
+El trampolín de daVE es `int 0x2E; ret`. En Windows salta a modo de 64 bits;
+aquí la puerta **ya es** `int 0x2E` y el llamador dejó `eax` y `edx` puestos
+antes del `call`. El `ret` es el del trampolín — el stub conserva su
+`ret argc*4`, porque la convención sigue siendo `stdcall`.
+
+### Y distinguir las dos sale gratis
+
+El `int 0x2E` del trampolín está en una dirección que **daVE eligió**, así que
+un fault con ese RIP vino por ahí y cualquier otro es la puerta directa. No
+hace falta instrumentar nada.
+
+La diferencia importa: un binario compilado normal llama por el trampolín. Un
+`int 0x2E` en medio del `.text` de una muestra es código que alguien escribió
+para saltear los hooks de userland — que es justo lo que daVE existe para ver.
+Contarlos juntos daría un número con dos significados.
+
+El informe **no** dice «malware» por sí solo, y es a propósito: la sonda de 32
+bits de daVE también entra por la puerta directa. Dice «no pasó por el
+ntdll32», que es lo que realmente se midió.
+
+### El Hito 7 queda cerrado
+
+| pieza | estado |
+|---|---|
+| modo compatibilidad, segmentos, `int 0x2E`, TEB32/PEB32, terminación | ✅ |
+| el `ntdll32` con tabla de exportaciones | ✅ |
+| el ancho del llamador (`is32`) y las estructuras que dependen de él | ✅ |
+| la tabla de thunks **por parámetro**, generada de `winternl.h` | ✅ |
+| `Wow64Transition`, `fs:[0xC0]`, y la telemetría de por cuál puerta entró | ✅ |

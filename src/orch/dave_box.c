@@ -237,6 +237,18 @@ typedef struct dave_box {
     uint64_t            image_base;
     uint64_t            ntdll_base;
     uint32_t            n_syscalls;
+    /* HITO 7 · POR DONDE ENTRARON las de 32 bits · ver el gate.  Separados
+     * porque son dos hechos distintos: llamar por el trampolin de WoW64 es lo
+     * que hace un binario compilado normal, y un `int 0x2E` a mano en medio
+     * del `.text` es codigo escrito para saltear los hooks de userland. */
+    uint32_t            n_wow64_gate;
+    uint32_t            n_raw_gate32;
+    /* La direccion del trampolin · la sabe el constructor del ntdll32 y la
+     * necesita el gate, que es otra funcion.  Va en la CAJA y no en un static
+     * de `dave_box_load` porque describe a ESTA caja: dos cajas de 32 bits en
+     * la misma corrida comparten el ntdll32, pero si algun dia no lo
+     * compartieran, un static las mezclaria en silencio. */
+    uint64_t            wow64_transition;
     /* PRESUPUESTO DE PAGINAS · ver dave_vm_commit. */
     dave_peb_t          peb_desc;   /* lo que se le PRESENTA · ver mas abajo */
     uint64_t            pages_committed;
@@ -931,6 +943,12 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                "(%u stubs `int 0x2E`) · base=0x%llx\n",
                g_nt32info.n_exported, g_nt32info.n_stubs,
                (unsigned long long)DAVE_NTDLL32_BASE);
+        printf("[dave] HITO 7 · Wow64Transition · trampolin en 0x%llx · la "
+               "variable en 0x%llx · y la misma direccion en `fs:[0xC0]`\n",
+               (unsigned long long)(DAVE_NTDLL32_BASE
+                                    + g_nt32info.wow64_transition_rva),
+               (unsigned long long)(DAVE_NTDLL32_BASE
+                                    + g_nt32info.wow64_var_rva));
     }
 
     struct resolve_ctx rctx;
@@ -1087,7 +1105,9 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                                         b->ctx.pid, b->ctx.tid, img.image_base,
                                         b->peb_desc.stack_base,
                                         b->peb_desc.stack_limit,
-                                        b->peb_desc.being_debugged)
+                                        b->peb_desc.being_debugged,
+                                        (uint32_t)(DAVE_NTDLL32_BASE
+                                            + g_nt32info.wow64_transition_rva))
                        != DAVE_STATUS_SUCCESS) {
                 printf("[dave] PE32 · no se pudo escribir el TEB32/PEB32\n");
             } else {
@@ -1104,6 +1124,8 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                  * numero de sesion y `is_pe32`. */
                 b->ctx.teb32_base = DAVE_TEB32_BASE;
                 b->ctx.peb32_base = DAVE_PEB32_BASE;
+                b->wow64_transition = DAVE_NTDLL32_BASE
+                                    + g_nt32info.wow64_transition_rva;
                 printf("[dave] HITO 7 · TEB32 en 0x%llx · PEB32 en 0x%llx · "
                        "`fs:[0x30]` lleva al PEB, que es como lo busca todo "
                        "el codigo de 32 bits\n",
@@ -1620,6 +1642,24 @@ static int dave_compat32_gate(dave_box_t *b, seL4_CPtr tcb)
     uint64_t out = 0;
     const uint32_t sysno = (uint32_t)r.rax;
     b->n_syscalls++;
+
+    /* POR DONDE ENTRO · Y ESTE DATO SALE GRATIS.
+     *
+     * Hay dos caminos de 32 bits al kernel y daVE los distingue sin hacer
+     * nada extra: el `int 0x2E` del TRAMPOLIN de WoW64 esta en una direccion
+     * que daVE eligio, asi que un fault con ese RIP vino por ahi, y cualquier
+     * otro RIP es la puerta cruda.
+     *
+     * La diferencia importa para analizar.  Un binario compilado normal llama
+     * por el trampolin porque es lo que hace el ntdll32 de Windows; un `int
+     * 0x2E` a mano en medio del `.text` de una muestra es codigo que alguien
+     * escribio para saltear los hooks de userland, que es justo lo que daVE
+     * existe para ver.  Contarlos juntos daria un numero con dos
+     * significados. */
+    if (b->wow64_transition && r.rip == b->wow64_transition)
+        b->n_wow64_gate++;
+    else
+        b->n_raw_gate32++;
     /* EL PUNTERO A LOS ARGUMENTOS SALE DE EDX · es la convencion de NT y no
      * una eleccion.  Ver la cabecera de `dave_nt_args_from_stack32`: leerlos
      * de ESP funcionaria solo para un binario escrito a mano que no usa
@@ -1752,6 +1792,17 @@ static int dave_box_check_exit(dave_box_t *b)
             printf("[dave] deception · %s · aplicada %u veces · mintio %u\n",
                    b->policy.name, ap, mu);
         }
+        if (b->n_wow64_gate || b->n_raw_gate32)
+            /* La sonda de 32 bits de daVE tambien entra por la puerta
+             * cruda, asi que el numero no significa «malware» por si solo ·
+             * significa «no paso por el ntdll32».  Para una muestra ajena eso
+             * SI es la senial: un `int 0x2E` en medio de su `.text` es codigo
+             * escrito para saltear los hooks de userland.  Decirlo de mas
+             * seria afirmar sobre la sonda propia algo que no es cierto. */
+            printf("[dave] HITO 7 · puertas de 32 bits · %u por el trampolin "
+                   "de WoW64 (`fs:[0xC0]`) · %u por `int 0x2E` directo, sin "
+                   "pasar por el ntdll32\n",
+                   b->n_wow64_gate, b->n_raw_gate32);
         printf("[dave] señales · W^X=%u RWX=%u cross-proc=%u hide-dbg=%u "
                "info-sin-modelar=%u\n",
                b->vm.n_wx_transition, b->vm.n_rwx_alloc, b->ctx.n_cross_process,

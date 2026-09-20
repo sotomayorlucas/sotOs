@@ -78,6 +78,27 @@ El handle que se pasa es `-1` —«yo mismo»—, asi que la llamada ademas ejer
 la extension CON SIGNO del pseudo-handle: con ceros quedaria
 0x00000000FFFFFFFF, que es un handle que no existe.
 
+LA PUERTA DE WoW64 · `call dword ptr fs:[0xC0]`
+
+Hay DOS caminos de 32 bits al kernel, y este binario usa los dos a proposito:
+
+    int 0x2E                        ; la puerta CRUDA
+    call dword ptr fs:[0xC0]        ; el trampolin de WoW64
+
+`fs:[0xC0]` es `TEB32->WOW32Reserved`, y ahi vive la direccion del trampolin.
+Es por donde llama el ntdll32 de Windows, o sea por donde llama el 99% del
+software de 32 bits — y es TAMBIEN el camino que una muestra busca para
+ejecutar codigo de 64 bits desde un proceso de 32 («Heaven's Gate»).
+
+Que daVE distinga los dos sale gratis: el `int 0x2E` del trampolin esta en una
+direccion que daVE eligio, asi que un fault con ese RIP vino por ahi y
+cualquier otro es la puerta cruda.  Contarlos juntos daria un numero con dos
+significados.
+
+El puntero a los argumentos se arma ANTES del `call`, porque el `call` empuja
+una direccion de retorno y EDX ya tiene que estar puesto.  El trampolin son
+tres bytes —`int 0x2E` y `ret`— y el `ret` es el suyo, no el del stub.
+
 CONVENCION DE ENTRADA
 
 daVE deja el HANDLE de la consola en rcx, o sea en ECX visto desde 32 bits.
@@ -118,6 +139,8 @@ MSG_IOSB_BAD = b"daVE/PE32: IOSB.Information NO cuadra - me escribieron el de 64
 # DOS CAMINOS AL MISMO PEB · ver el comentario de abajo.
 MSG_PBI_OK  = b"daVE/PE32: PBI.PebBaseAddress == fs:[0x30] - los dos caminos coinciden\n"
 MSG_PBI_BAD = b"daVE/PE32: PBI.PebBaseAddress != fs:[0x30] - me contestaron en 64\n"
+# LA PUERTA DE WoW64 · ver el comentario de abajo.
+MSG_WOW = b"daVE/PE32: entre por fs:[0xC0] - la puerta de WoW64, no la cruda\n"
 
 def u32(v): return struct.pack("<I", v & 0xFFFFFFFF)
 
@@ -239,6 +262,23 @@ def build_text():
     # mismo», y el thunk lo tiene que ensanchar CON SIGNO: con ceros quedaria
     # 0x00000000FFFFFFFF, que no es «yo mismo» sino un handle que no existe.
 
+    # ── LA PUERTA DE WoW64 · ver el comentario de arriba ─────────────────
+    #
+    # La MISMA NtWriteFile, por el otro camino.  EDX se arma antes del `call`
+    # porque el `call` empuja una direccion de retorno.
+    push_imm(0)                                   # Key
+    push_imm(0)                                   # ByteOffset
+    push_imm(len(MSG_WOW))                        # Length
+    push_wow_at = len(code)
+    push_imm(0)                                   # Buffer (se parcha)
+    emit(b"\x55")                                # push ebp → IoStatusBlock
+    push_imm(0); push_imm(0); push_imm(0)          # ApcContext/Routine/Event
+    emit(b"\x53")                                # push ebx → FileHandle
+    emit(b"\xB8" + u32(SYS_NT_WRITE_FILE))
+    emit(b"\x89\xE2")                            # mov edx, esp  → ANTES del call
+    emit(b"\x64\xFF\x15\xC0\x00\x00\x00")      # call dword ptr fs:[0xC0]
+    emit(b"\x83\xC4\x24")                        # add esp, 0x24
+
     # ── la comprobacion anti-depurador · ver el comentario de MSG_LIMPIO ──
     emit(b"\x64\xA1\x30\x00\x00\x00")        # mov eax, fs:[0x30]  (PEB)
     emit(b"\x0F\xB6\x40\x02")                # movzx eax, byte [eax+2]
@@ -288,12 +328,15 @@ def build_text():
     emit(MSG_PBI_OK)
     pbi_bad_at = len(code)
     emit(MSG_PBI_BAD)
+    wow_at = len(code)
+    emit(MSG_WOW)
     code[push_mirado + 1: push_mirado + 5] = u32(IMAGE_BASE + TEXT_RVA + mirado_at)
     code[push_limpio + 1: push_limpio + 5] = u32(IMAGE_BASE + TEXT_RVA + limpio_msg_at)
     code[push_iosb_ok  + 1: push_iosb_ok  + 5] = u32(IMAGE_BASE + TEXT_RVA + iosb_ok_at)
     code[push_iosb_bad + 1: push_iosb_bad + 5] = u32(IMAGE_BASE + TEXT_RVA + iosb_bad_at)
     code[push_pbi_ok  + 1: push_pbi_ok  + 5] = u32(IMAGE_BASE + TEXT_RVA + pbi_ok_at)
     code[push_pbi_bad + 1: push_pbi_bad + 5] = u32(IMAGE_BASE + TEXT_RVA + pbi_bad_at)
+    code[push_wow_at  + 1: push_wow_at  + 5] = u32(IMAGE_BASE + TEXT_RVA + wow_at)
 
     # El `push imm32` del buffer lleva una direccion ABSOLUTA: en 32 bits no
     # hay direccionamiento relativo al puntero de instruccion, asi que la base

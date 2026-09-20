@@ -612,6 +612,43 @@ int main(void)
         for (int k = 0; k < EN; ++k)
             if (!strcmp(E[k].name, "DaveNotImplemented")) { ni32 = E[k].rva; break; }
         chk(ni32 != 0, "el stub de «no implementada» SI esta");
+
+        /* ── LA PUERTA DE WoW64 · `Wow64Transition` ───────────────────────
+         *
+         * Son DOS cosas y confundirlas no falla: HACE OTRA COSA.
+         *
+         * En Windows `ntdll!Wow64Transition` NO es codigo: es un `PVOID` que
+         * CONTIENE la direccion del trampolin, y el llamador hace
+         * `call dword ptr [Wow64Transition]` — una llamada INDIRECTA.
+         * Exportar el trampolin bajo ese nombre haria que el programa leyera
+         * sus primeros cuatro bytes y saltara ahi: a una direccion compuesta
+         * por opcodes. */
+        uint32_t wvar = 0;
+        for (int k = 0; k < EN; ++k)
+            if (!strcmp(E[k].name, "Wow64Transition")) { wvar = E[k].rva; break; }
+        chk(wvar != 0 && wvar == i32.wow64_var_rva,
+            "`Wow64Transition` se exporta, y lo exportado es LA VARIABLE");
+        chk(i32.wow64_transition_rva != 0 &&
+            i32.wow64_transition_rva != i32.wow64_var_rva,
+            "que NO es el trampolin · son dos RVA distintos porque son dos "
+            "cosas distintas");
+        { uint32_t v = 0; memcpy(&v, M32 + wvar, 4);
+          chk(v == (uint32_t)(B32 + i32.wow64_transition_rva),
+              "y la variable CONTIENE la direccion absoluta del trampolin · "
+              "absoluta porque es lo que el programa mete en un registro y "
+              "llama"); }
+        { const uint8_t *t = M32 + i32.wow64_transition_rva;
+          chk(t[0] == 0xCD && t[1] == 0x2E && t[2] == 0xC3,
+              "el trampolin son tres bytes · `int 0x2E` y `ret` · en Windows "
+              "salta a modo de 64 bits, aca la puerta YA es `int 0x2E` y el "
+              "llamador dejo eax y edx puestos antes del `call`"); }
+
+        /* El de 64 bits NO lleva nada de esto · no hay transicion que hacer,
+         * y emitirla ahi seria una exportacion que no existe en ningun ntdll
+         * nativo, o sea un tell. */
+        chk(INFO.wow64_transition_rva == 0 && INFO.wow64_var_rva == 0,
+            "y el ntdll de 64 bits no lleva ninguna de las dos · un proceso "
+            "nativo no tiene transicion que hacer, y exportarla seria un tell");
         chk(ni32 && M32[ni32] == 0xB8 && M32[ni32+5] == 0xC3,
             "y son los MISMOS bytes que en 64 · `B8 imm32` y `C3` codifican "
             "igual en los dos anchos; lo que cambia es quien limpia la pila");

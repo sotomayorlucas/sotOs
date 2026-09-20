@@ -83,6 +83,22 @@ typedef struct {
      * hechos distintos y juntarlos da un numero con dos significados. */
     uint32_t n_win32k;   /* en la tabla Nt* pero NO son syscalls (ver F1) */
     uint32_t size;           /* SizeOfImage del modulo sintetizado */
+
+    /* ── HITO 7 · LA PUERTA DE WoW64 · solo en el ntdll de 32 bits ────────
+     *
+     * `wow64_transition_rva` es el RVA del trampolin de transicion, y
+     * `wow64_var_rva` el de la VARIABLE `Wow64Transition` que lo apunta.
+     *
+     * Son dos cosas distintas y confundirlas es el error clasico: en Windows
+     * `ntdll!Wow64Transition` NO es codigo, es un `PVOID` que CONTIENE la
+     * direccion del trampolin.  El codigo hace `call dword ptr [Wow64Transition]`
+     * —una llamada INDIRECTA— y quien exporte el trampolin bajo ese nombre
+     * hace que el binario llame a la direccion del puntero como si fuera
+     * codigo.
+     *
+     * Valen 0 en el ntdll de 64 bits, donde no hay transicion que hacer. */
+    uint32_t wow64_transition_rva;
+    uint32_t wow64_var_rva;
 } dave_module_info_t;
 
 /* Sintetiza ntdll.dll en `img` (>= DAVE_MODULE_MIN_SIZE), para cargarse en

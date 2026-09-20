@@ -342,6 +342,7 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
 
     uint32_t nat_rva = (text_rva + text_size + 15u) & ~15u;
     uint32_t nat_off[8];
+    uint32_t wow_stub_rva = 0, wow_var_rva = 0;
     {
         uint32_t at = nat_rva;
         for (uint32_t i = 0; i < n_native; ++i) {
@@ -349,6 +350,59 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
             memcpy(img + at, NATIVE(i).code, NATIVE(i).len);
             nat_off[i] = at;
             at = (at + NATIVE(i).len + 15u) & ~15u;
+        }
+
+        /* ── HITO 7 · LA PUERTA DE WoW64 ──────────────────────────────────
+         *
+         * En Windows, un stub de syscall de 32 bits bajo WoW64 NO ejecuta
+         * `int 0x2E`: llama por un trampolin, y llega a el de dos maneras
+         * que apuntan al MISMO sitio —
+         *
+         *     call dword ptr fs:[0xC0]          ; TEB32->WOW32Reserved
+         *     call dword ptr [ntdll!Wow64Transition]
+         *
+         * Las dos importan para analizar, y por la misma razon: son el camino
+         * documentado por el que codigo de 32 bits alcanza el kernel, y por
+         * eso son tambien el camino que una muestra usa cuando quiere
+         * ejecutar en 64 bits desde un proceso de 32 («Heaven's Gate»).  Un
+         * binario que LEE `fs:[0xC0]` esta haciendo algo que un programa
+         * normal no hace nunca.
+         *
+         * DOS COSAS DISTINTAS, Y CONFUNDIRLAS NO FALLA · HACE OTRA COSA
+         *
+         * `Wow64Transition` no es codigo: es un `PVOID` que CONTIENE la
+         * direccion del trampolin, y el llamador hace una llamada INDIRECTA a
+         * traves de el.  Exportar el trampolin bajo ese nombre haria que el
+         * programa leyera los primeros cuatro bytes del trampolin y saltara
+         * ahi — a una direccion compuesta por opcodes.
+         *
+         * QUE HACE EL TRAMPOLIN EN daVE
+         *
+         * En Windows salta a modo de 64 bits.  Aca la puerta ya es `int 0x2E`
+         * y el llamador dejo `eax` y `edx` puestos antes del `call`, asi que
+         * el trampolin son tres bytes:
+         *
+         *     int 0x2E
+         *     ret
+         *
+         * Y el `ret` es el del trampolin, no el del stub: el stub sigue
+         * teniendo su `ret argc*4` para limpiar la pila del llamante, porque
+         * la convencion sigue siendo stdcall. */
+        if (is32) {
+            static const uint8_t WOW_STUB[] = { 0xCD, 0x2E, 0xC3 };
+            if ((size_t)at + sizeof(WOW_STUB) > cap) return -5;
+            memcpy(img + at, WOW_STUB, sizeof(WOW_STUB));
+            wow_stub_rva = at;
+            at = (at + (uint32_t)sizeof(WOW_STUB) + 15u) & ~15u;
+
+            /* La VARIABLE · cuatro bytes con la direccion ABSOLUTA del
+             * trampolin.  Absoluta y no RVA porque es lo que el programa
+             * mete en un registro y llama, y daVE no le pone ASLR a su ntdll
+             * (divergencia ya anotada; aqui se cobra otra vez). */
+            if ((size_t)at + 4 > cap) return -5;
+            w32(img + at, (uint32_t)(base + wow_stub_rva));
+            wow_var_rva = at;
+            at = (at + 4 + 15u) & ~15u;
         }
         text_size = at - text_rva;
     }
@@ -358,7 +412,10 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
      * AddressOfNames (4*n) · AddressOfNameOrdinals (2*n) · los nombres. */
     const uint32_t n_blob = is32 ? 0 : (uint32_t)(sizeof(DAVE_NATIVE_EXPORTS) /
                                        sizeof(DAVE_NATIVE_EXPORTS[0]));
-    uint32_t total = n + n_native + n_notimpl + n_alias + n_blob;
+    /* `Wow64Transition` se exporta como DATO · es una exportacion mas en la
+     * tabla, y eso es exactamente lo que es en el ntdll de Windows. */
+    const uint32_t n_wow = is32 ? 1u : 0u;
+    uint32_t total = n + n_native + n_notimpl + n_alias + n_blob + n_wow;
     uint32_t ed = DAVE_MODULE_EDATA_RVA;
     uint32_t afun = ed + 40;
     uint32_t anam = afun + total * 4;
@@ -408,6 +465,10 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
         if (k == n) return -6;
         names[n + n_native + n_notimpl + n_blob + i] = ALIAS[i].name;
         rvas[n + n_native + n_notimpl + n_blob + i]  = text_rva + k * DAVE_MODULE_STUB_SIZE;
+    }
+    if (n_wow) {
+        names[n + n_native + n_notimpl + n_blob + n_alias] = "Wow64Transition";
+        rvas [n + n_native + n_notimpl + n_blob + n_alias] = wow_var_rva;
     }
     /* NINGUN NOMBRE DOS VECES.
      *
@@ -564,6 +625,8 @@ secs_done:
         out->n_no_syscall = skipped;
         out->n_win32k = w32k;
         out->size = size_of_image;
+        out->wow64_transition_rva = wow_stub_rva;
+        out->wow64_var_rva        = wow_var_rva;
     }
     return 0;
 }

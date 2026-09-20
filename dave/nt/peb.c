@@ -168,7 +168,7 @@ uint32_t dave_peb_write_ldr(dave_io_ctx_t *c, const dave_peb_t *p)
 uint32_t dave_peb32_write(dave_io_ctx_t *c, uint64_t teb32, uint64_t peb32,
                           uint32_t pid, uint32_t tid, uint64_t image_base,
                           uint64_t stack_base, uint64_t stack_limit,
-                          uint8_t being_debugged)
+                          uint8_t being_debugged, uint32_t wow64_transition)
 {
     if (!c || !teb32 || !peb32) return DAVE_STATUS_INVALID_PARAMETER;
     /* NO CABEN ARRIBA DE 4 GiB · un puntero de 32 bits no llega, y truncarlo
@@ -199,6 +199,12 @@ uint32_t dave_peb32_write(dave_io_ctx_t *c, uint64_t teb32, uint64_t peb32,
     { uint32_t v = pid; memcpy(b + DAVE_TEB32_CLIENTID_OFF, &v, 4); }
     { uint32_t v = tid; memcpy(b + DAVE_TEB32_CLIENTID_OFF + 4, &v, 4); }
     { uint32_t v = (uint32_t)peb32; memcpy(b + DAVE_TEB32_PEB_OFF, &v, 4); }
+    /* WOW32Reserved · `fs:[0xC0]` · ver peb.h.  Va en el MISMO bloque que el
+     * resto del TEB porque es parte del TEB, no un anexo: escribirlo despues
+     * abriria una ventana en la que un hilo puede leer cero de una direccion
+     * que ya deberia estar puesta. */
+    { uint32_t v = wow64_transition;
+      memcpy(b + DAVE_TEB32_WOW32RESERVED_OFF, &v, 4); }
     if (c->mem.write(c->mem.user, teb32, b, sizeof(b)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     return DAVE_STATUS_SUCCESS;

@@ -96,6 +96,20 @@
 #define DAVE_TEB32_CLIENTID_OFF    0x20   /* UniqueProcess, +4 Thread */
 #define DAVE_TEB32_PEB_OFF         0x30   /* → PEB32 · fs:[0x30]      */
 #define DAVE_TEB32_LASTERROR_OFF   0x34
+/* WOW32Reserved · HITO 7 · `fs:[0xC0]`.
+ *
+ * Bajo WoW64 aqui vive la direccion del trampolin de transicion, y es EL
+ * camino por el que un stub de syscall de 32 bits llega al kernel:
+ *
+ *     call dword ptr fs:[0xC0]
+ *
+ * Tambien es el camino que una muestra usa para ejecutar codigo de 64 bits
+ * desde un proceso de 32 («Heaven's Gate»), y por eso importa que este: un
+ * binario que LEE `fs:[0xC0]` esta haciendo algo que un programa normal no
+ * hace nunca, y dejarlo en cero hace que se muera antes de exhibirlo — el
+ * analisis registra «se rompio» en vez de «busco la puerta de WoW64», que son
+ * dos hechos distintos.  Es el mismo argumento que ya se hizo con el PEB32. */
+#define DAVE_TEB32_WOW32RESERVED_OFF 0xC0
 #define DAVE_TEB32_SIZE            0x1000
 
 #define DAVE_PEB32_BEINGDEBUGGED_OFF   0x02
@@ -110,7 +124,7 @@
 uint32_t dave_peb32_write(dave_io_ctx_t *c, uint64_t teb32, uint64_t peb32,
                           uint32_t pid, uint32_t tid, uint64_t image_base,
                           uint64_t stack_base, uint64_t stack_limit,
-                          uint8_t being_debugged);
+                          uint8_t being_debugged, uint32_t wow64_transition);
 
 #define DAVE_PEB_SIZE   0x400
 /* EL TEB DE x64 MIDE 0x1818, NO UNA PAGINA.
