@@ -46,6 +46,8 @@ typedef int                NTSTATUS;
 #define STATUS_NO_MEMORY          0xC0000017
 #define STATUS_INVALID_PARAMETER  0xC000000D
 #define STATUS_INVALID_PARAMETER_3 ((NTSTATUS)0xC00000F1u)
+#define STATUS_INVALID_PARAMETER_2 ((NTSTATUS)0xC00000F0u)
+#define STATUS_NAME_TOO_LONG       ((NTSTATUS)0xC0000106u)
 #define STATUS_BUFFER_TOO_SMALL   0xC0000023
 #define STATUS_TIMEOUT            0x00000102
 #define STATUS_ACCESS_VIOLATION   0xC0000005
@@ -356,8 +358,12 @@ DN_EXPORT void RtlMoveMemory(void *d, const void *s, u64 n)
  * quepa dejaria una cadena a medias que el programa cree completa. */
 DN_EXPORT NTSTATUS RtlAppendUnicodeToString(UNICODE_STRING *d, const u16 *s)
 {
-    if (!d || !s) return STATUS_INVALID_PARAMETER;
+    if (!d) return STATUS_INVALID_PARAMETER;
+    /* `NULL` y la cadena VACIA son lo mismo aqui: no hay nada que añadir, y
+     * no se toca el destino · ver la nota en la hermana de abajo. */
+    if (!s) return STATUS_SUCCESS;
     u64 n = dn_wcslen(s);
+    if (!n) return STATUS_SUCCESS;
     if (d->Length + n * 2 > d->MaximumLength) return STATUS_BUFFER_TOO_SMALL;
     for (u64 i = 0; i < n; ++i) d->Buffer[d->Length / 2 + i] = s[i];
     d->Length = (u16)(d->Length + n * 2);
@@ -369,6 +375,14 @@ DN_EXPORT NTSTATUS RtlAppendUnicodeStringToString(UNICODE_STRING *d,
                                                   const UNICODE_STRING *s)
 {
     if (!d || !s) return STATUS_INVALID_PARAMETER;
+    /* UNA FUENTE VACIA NO TOCA NADA · ni siquiera para poner el terminador.
+     *
+     * Suena a detalle y no lo es: el oraculo llama con un destino cuyo
+     * `Buffer` es NULL y `MaximumLength` no, y NT devuelve exito sin mirarlo.
+     * daVE escribia el cero y se llevaba un fault dentro de ntdll — o sea que
+     * la biblioteca del sistema mataba al programa por una llamada que en
+     * Windows no hace nada. */
+    if (!s->Length) return STATUS_SUCCESS;
     if (d->Length + s->Length > d->MaximumLength) return STATUS_BUFFER_TOO_SMALL;
     for (u64 i = 0; i < (u64)(s->Length / 2); ++i)
         d->Buffer[d->Length / 2 + i] = s->Buffer[i];
@@ -1889,6 +1903,851 @@ DN_EXPORT s32 sscanf(const char *src, const char *fmt, ...)
 fin:
     __builtin_va_end(ap);
     return got;
+}
+
+/* ══ LAS `Rtl*` DE CADENA QUE FALTABAN ══════════════════════════════════
+ *
+ * Son la mitad de ntdll que nunca toca una syscall, y la que mas usa
+ * cualquier programa: convertir entre `ANSI_STRING` y `UNICODE_STRING`,
+ * parsear numeros, comparar sin distinguir mayusculas, armar y deshacer
+ * GUIDs.  `rtlstr.c` del oraculo las resuelve por nombre y llama sin
+ * comprobar, asi que faltaba una y el archivo entero saltaba a cero.
+ */
+
+DN_EXPORT char RtlUpperChar(char c)
+{ return (c >= 'a' && c <= 'z') ? (char)(c - 32) : c; }
+
+/* ── CADENA → ENTERO, LA FORMA DE NT ─────────────────────────────────────
+ *
+ * `RtlCharToInteger` y `RtlUnicodeStringToInteger` son el mismo parseo con
+ * dos lectores, y comparten el de arriba (`dn_strtoll`) en vez de traer uno
+ * propio.  Diferencias con el CRT que hay que respetar: base 0 significa
+ * «deducila del prefijo» —`0x`, `0o`, `0b`, `0` octal— y un numero que no
+ * empieza con digito es INVALID_PARAMETER, no cero. */
+static NTSTATUS dn_str_to_int(dn_rd *r, u32 base, u32 *out)
+{
+    if (!out) return STATUS_ACCESS_VIOLATION;
+    u64 i = 0;
+    while (dn_ctype(dn_rd_at(r, i)) & DN_SPACE) ++i;
+    int neg = 0;
+    u32 c = dn_rd_at(r, i);
+    if (c == '-') { neg = 1; ++i; } else if (c == '+') ++i;
+    if (base == 0) {
+        base = 10;
+        if (dn_rd_at(r, i) == '0') {
+            u32 p = dn_rd_at(r, i + 1);
+            if (p == 'x' || p == 'X') { base = 16; i += 2; }
+            else if (p == 'o' || p == 'O') { base = 8; i += 2; }
+            else if (p == 'b' || p == 'B') { base = 2; i += 2; }
+            else { base = 8; ++i; }
+        }
+    } else if (base != 2 && base != 8 && base != 10 && base != 16) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    u64 v = 0;
+    int any = 0;
+    for (;; ++i) {
+        u32 d = dn_rd_at(r, i), n;
+        if (d >= '0' && d <= '9') n = d - '0';
+        else if (d >= 'a' && d <= 'z') n = d - 'a' + 10;
+        else if (d >= 'A' && d <= 'Z') n = d - 'A' + 10;
+        else break;
+        if (n >= base) break;
+        v = v * base + n;
+        any = 1;
+    }
+    if (!any) { *out = 0; return STATUS_SUCCESS; }
+    *out = neg ? (u32)(0u - (u32)v) : (u32)v;
+    return STATUS_SUCCESS;
+}
+
+DN_EXPORT NTSTATUS RtlCharToInteger(const char *s, u32 base, u32 *out)
+{ if (!s) return STATUS_ACCESS_VIOLATION;
+  dn_rd r = { s, 0, 0 }; return dn_str_to_int(&r, base, out); }
+
+DN_EXPORT NTSTATUS RtlUnicodeStringToInteger(const UNICODE_STRING *s, u32 base,
+                                             u32 *out)
+{ if (!s || !s->Buffer) return STATUS_ACCESS_VIOLATION;
+  dn_rd r = { s->Buffer, 0, 1 }; return dn_str_to_int(&r, base, out); }
+
+/* ── ENTERO → CADENA, LA FORMA DE NT ─────────────────────────────────────
+ *
+ * `length` NO es «el tamaño del buffer»: es el ANCHO MINIMO, y se rellena
+ * con ceros a la izquierda.  Cero quiere decir «lo que haga falta».
+ * Confundirlo con la capacidad hace que un numero corto salga con basura
+ * delante. */
+static NTSTATUS dn_int_to_str(u32 v, u32 base, s32 length, char *tmp, u32 *n)
+{
+    if (base == 0) base = 10;
+    if (base != 2 && base != 8 && base != 10 && base != 16)
+        return STATUS_INVALID_PARAMETER;
+    u32 k = dn_itoa_core(v, 0, base, tmp);
+    if (length < 0) length = -length;
+    if ((u32)length > k) {
+        u32 pad = (u32)length - k;
+        for (u32 i = k + 1; i-- > 0; ) tmp[i + pad] = tmp[i];
+        for (u32 i = 0; i < pad; ++i) tmp[i] = '0';
+        k += pad;
+    }
+    *n = k;
+    return STATUS_SUCCESS;
+}
+
+DN_EXPORT NTSTATUS RtlIntegerToChar(u32 v, u32 base, s32 length, char *out)
+{
+    char tmp[80]; u32 n = 0;
+    NTSTATUS st = dn_int_to_str(v, base, length, tmp, &n);
+    if (st != STATUS_SUCCESS) return st;
+    if (!out) return STATUS_ACCESS_VIOLATION;
+    for (u32 i = 0; i <= n; ++i) out[i] = tmp[i];
+    return STATUS_SUCCESS;
+}
+
+DN_EXPORT NTSTATUS RtlIntegerToUnicodeString(u32 v, u32 base,
+                                             UNICODE_STRING *out)
+{
+    char tmp[80]; u32 n = 0;
+    NTSTATUS st = dn_int_to_str(v, base, 0, tmp, &n);
+    if (st != STATUS_SUCCESS) return st;
+    if (!out) return STATUS_ACCESS_VIOLATION;
+    /* El cero final CUENTA para la capacidad y NO para `Length` · es la
+     * distincion de siempre entre `MaximumLength` y `Length`, y aqui decide
+     * si el numero entra o no. */
+    if (out->MaximumLength < (u16)((n + 1) * 2)) return STATUS_BUFFER_OVERFLOW;
+    for (u32 i = 0; i <= n; ++i) out->Buffer[i] = (u16)(u8)tmp[i];
+    out->Length = (u16)(n * 2);
+    return STATUS_SUCCESS;
+}
+
+/* ── COPIAR Y AÑADIR ─────────────────────────────────────────────────────*/
+DN_EXPORT void RtlCopyString(ANSI_STRING *d, const ANSI_STRING *s)
+{
+    if (!d) return;
+    if (!s) { d->Length = 0; return; }
+    u16 n = s->Length;
+    if (n > d->MaximumLength) n = d->MaximumLength;
+    for (u16 i = 0; i < n; ++i) d->Buffer[i] = s->Buffer[i];
+    d->Length = n;
+}
+
+/* Añadir FALLA si no entra, y NO recorta · es lo contrario de `RtlCopyString`,
+ * que recorta y no falla.  Las dos son de NT y la diferencia es el punto:
+ * copiar es «pone lo que puedas» y añadir es «o entra o no pasa nada». */
+DN_EXPORT NTSTATUS RtlAppendStringToString(ANSI_STRING *d, const ANSI_STRING *s)
+{
+    if (!d || !s) return STATUS_INVALID_PARAMETER;
+    if (!s->Length) return STATUS_SUCCESS;
+    if ((u32)d->Length + s->Length > d->MaximumLength)
+        return STATUS_BUFFER_TOO_SMALL;
+    for (u16 i = 0; i < s->Length; ++i) d->Buffer[d->Length + i] = s->Buffer[i];
+    d->Length = (u16)(d->Length + s->Length);
+    return STATUS_SUCCESS;
+}
+
+DN_EXPORT NTSTATUS RtlAppendAsciizToString(ANSI_STRING *d, const char *s)
+{
+    if (!d) return STATUS_INVALID_PARAMETER;
+    if (!s) return STATUS_SUCCESS;
+    ANSI_STRING t; RtlInitAnsiString(&t, s);
+    return RtlAppendStringToString(d, &t);
+}
+
+/* ── ANSI ↔ UNICODE ──────────────────────────────────────────────────────
+ *
+ * `alloc` puesto quiere decir que la funcion RESERVA el destino; si no, usa
+ * el buffer que le dan y falla si no entra.  Son dos contratos de memoria
+ * distintos en una sola funcion, y el que los confunda o pierde memoria o
+ * escribe fuera. */
+DN_EXPORT NTSTATUS RtlAnsiStringToUnicodeString(UNICODE_STRING *d,
+                                                const ANSI_STRING *s, u8 alloc)
+{
+    if (!d || !s) return STATUS_INVALID_PARAMETER;
+    u32 n = s->Length;
+    u32 need = (n + 1) * 2;
+    if (need > 0xFFFF) return STATUS_INVALID_PARAMETER_2;
+    if (alloc) {
+        d->Buffer = (u16 *)dn_alloc(need);
+        if (!d->Buffer) return STATUS_NO_MEMORY;
+        d->MaximumLength = (u16)need;
+    } else if (d->MaximumLength < (u16)need) {
+        return STATUS_BUFFER_OVERFLOW;
+    }
+    for (u32 i = 0; i < n; ++i) d->Buffer[i] = (u16)(u8)s->Buffer[i];
+    d->Buffer[n] = 0;
+    d->Length = (u16)(n * 2);
+    return STATUS_SUCCESS;
+}
+
+/* Una pagina OEM que no es la ANSI seria otra tabla · daVE usa la misma y lo
+ * dice, en vez de tener dos nombres para el mismo codigo. */
+DN_EXPORT NTSTATUS RtlOemStringToUnicodeString(UNICODE_STRING *d,
+                                               const ANSI_STRING *s, u8 alloc)
+{ return RtlAnsiStringToUnicodeString(d, s, alloc); }
+
+static NTSTATUS dn_case_string(UNICODE_STRING *d, const UNICODE_STRING *s,
+                               u8 alloc, int up)
+{
+    if (!d || !s) return STATUS_INVALID_PARAMETER;
+    u32 n = s->Length / 2;
+    u32 need = (n + 1) * 2;
+    if (alloc) {
+        d->Buffer = (u16 *)dn_alloc(need);
+        if (!d->Buffer) return STATUS_NO_MEMORY;
+        d->MaximumLength = (u16)need;
+    } else if (d->MaximumLength < (u16)(n * 2)) {
+        return STATUS_BUFFER_OVERFLOW;
+    }
+    for (u32 i = 0; i < n; ++i)
+        d->Buffer[i] = up ? RtlUpcaseUnicodeChar(s->Buffer[i])
+                          : RtlDowncaseUnicodeChar(s->Buffer[i]);
+    d->Length = (u16)(n * 2);
+    if (d->MaximumLength >= (u16)need) d->Buffer[n] = 0;
+    return STATUS_SUCCESS;
+}
+
+DN_EXPORT NTSTATUS RtlUpcaseUnicodeString(UNICODE_STRING *d,
+                                          const UNICODE_STRING *s, u8 alloc)
+{ return dn_case_string(d, s, alloc, 1); }
+DN_EXPORT NTSTATUS RtlDowncaseUnicodeString(UNICODE_STRING *d,
+                                            const UNICODE_STRING *s, u8 alloc)
+{ return dn_case_string(d, s, alloc, 0); }
+
+/* Compara DOS TROZOS sueltos, sin `UNICODE_STRING` · es la forma que usa el
+ * propio ntdll por dentro. */
+DN_EXPORT s32 RtlCompareUnicodeStrings(const u16 *a, u64 alen,
+                                       const u16 *b, u64 blen, u8 ci)
+{
+    u64 n = alen < blen ? alen : blen;
+    for (u64 i = 0; i < n; ++i) {
+        u16 x = a[i], y = b[i];
+        if (ci) { x = RtlUpcaseUnicodeChar(x); y = RtlUpcaseUnicodeChar(y); }
+        if (x != y) return x < y ? -1 : 1;
+    }
+    return alen == blen ? 0 : (alen < blen ? -1 : 1);
+}
+
+/* ── BUSCAR UN CARACTER DE UN CONJUNTO ───────────────────────────────────
+ *
+ * Las banderas son bits y cada una invierte una parte: 1 = de atras hacia
+ * adelante, 2 = el que NO este en el conjunto, 4 = devolver el desplazamiento
+ * del SIGUIENTE.  Tratarlas como un enumerado —que es la lectura natural—
+ * daria la respuesta de otra combinacion. */
+DN_EXPORT NTSTATUS RtlFindCharInUnicodeString(u32 flags,
+                                              const UNICODE_STRING *str,
+                                              const UNICODE_STRING *chars,
+                                              u16 *pos)
+{
+    if (!pos) return STATUS_INVALID_PARAMETER;
+    *pos = 0;
+    if (flags & ~7u) return STATUS_INVALID_PARAMETER;
+    if (!str || !chars) return STATUS_INVALID_PARAMETER;
+    u32 n = str->Length / 2, m = chars->Length / 2;
+    int back = (flags & 1) != 0, inv = (flags & 2) != 0, after = (flags & 4) != 0;
+    for (u32 k = 0; k < n; ++k) {
+        u32 i = back ? (n - 1 - k) : k;
+        int in = 0;
+        for (u32 j = 0; j < m; ++j) if (str->Buffer[i] == chars->Buffer[j]) { in = 1; break; }
+        if (in == !inv) {
+            /* El desplazamiento va en BYTES, y «el siguiente» significa el
+             * siguiente en la direccion en que se buscaba. */
+            u32 off = after ? (back ? i : i + 1) : i;
+            *pos = (u16)(off * 2);
+            return STATUS_SUCCESS;
+        }
+    }
+    return (NTSTATUS)0xC0000225u /*STATUS_NOT_FOUND*/;
+}
+
+/* El hash de NT · `alg 0` es el unico que existe y es un multiplicador de 65599
+ * sobre los caracteres plegados.  Un hash inventado no rompe nada visible
+ * hasta que dos cadenas distintas colapsan, asi que se escribe el de verdad. */
+DN_EXPORT NTSTATUS RtlHashUnicodeString(const UNICODE_STRING *s, u8 ci,
+                                        u32 alg, u32 *out)
+{
+    if (!s || !out) return STATUS_INVALID_PARAMETER;
+    if (alg != 0) return STATUS_INVALID_PARAMETER;
+    u32 h = 0, n = s->Length / 2;
+    for (u32 i = 0; i < n; ++i) {
+        u16 c = ci ? RtlUpcaseUnicodeChar(s->Buffer[i]) : s->Buffer[i];
+        h = h * 65599 + c;
+    }
+    *out = h;
+    return STATUS_SUCCESS;
+}
+
+DN_EXPORT NTSTATUS RtlInitUnicodeStringEx(UNICODE_STRING *d, const u16 *s)
+{
+    if (!d) return STATUS_INVALID_PARAMETER;
+    if (!s) { d->Length = 0; d->MaximumLength = 0; d->Buffer = 0;
+              return STATUS_SUCCESS; }
+    u64 n = dn_wcslen(s);
+    /* La diferencia con `RtlInitUnicodeString` es ESTA · la version sin `Ex`
+     * trunca en silencio y esta DICE que no entra. */
+    if (n > 0x7FFE) return STATUS_NAME_TOO_LONG;
+    d->Length = (u16)(n * 2);
+    d->MaximumLength = (u16)(n * 2 + 2);
+    d->Buffer = (u16 *)s;
+    return STATUS_SUCCESS;
+}
+
+DN_EXPORT NTSTATUS RtlValidateUnicodeString(u32 flags, const UNICODE_STRING *s)
+{
+    if (flags) return STATUS_INVALID_PARAMETER;
+    if (!s) return STATUS_SUCCESS;              /* NULL es valido */
+    if (s->Length & 1) return STATUS_INVALID_PARAMETER;
+    if (s->MaximumLength & 1) return STATUS_INVALID_PARAMETER;
+    if (s->Length > s->MaximumLength) return STATUS_INVALID_PARAMETER;
+    if (!s->Buffer && (s->Length || s->MaximumLength))
+        return STATUS_INVALID_PARAMETER;
+    return STATUS_SUCCESS;
+}
+
+/* ── GUIDs ───────────────────────────────────────────────────────────────
+ *
+ * La forma de NT lleva LLAVES: `{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}`, 38
+ * caracteres.  Sin las llaves es otra convencion y no la de `RtlStringFromGUID`
+ * — y un GUID mal formado que se acepte igual hace que dos COM distintos
+ * parezcan el mismo. */
+typedef struct { u32 a; u16 b, c; u8 d[8]; } DN_GUID;
+
+DN_EXPORT NTSTATUS RtlStringFromGUID(const DN_GUID *g, UNICODE_STRING *out)
+{
+    static const char HEX[] = "0123456789ABCDEF";
+    if (!g || !out) return STATUS_INVALID_PARAMETER;
+    u16 *b = (u16 *)dn_alloc(40 * 2);
+    if (!b) return STATUS_NO_MEMORY;
+    u32 o = 0;
+    b[o++] = '{';
+    for (int i = 7; i >= 0; --i) b[o++] = (u16)(u8)HEX[(g->a >> (i * 4)) & 0xF];
+    b[o++] = '-';
+    for (int i = 3; i >= 0; --i) b[o++] = (u16)(u8)HEX[(g->b >> (i * 4)) & 0xF];
+    b[o++] = '-';
+    for (int i = 3; i >= 0; --i) b[o++] = (u16)(u8)HEX[(g->c >> (i * 4)) & 0xF];
+    b[o++] = '-';
+    for (int i = 0; i < 2; ++i) {
+        b[o++] = (u16)(u8)HEX[(g->d[i] >> 4) & 0xF];
+        b[o++] = (u16)(u8)HEX[g->d[i] & 0xF];
+    }
+    b[o++] = '-';
+    for (int i = 2; i < 8; ++i) {
+        b[o++] = (u16)(u8)HEX[(g->d[i] >> 4) & 0xF];
+        b[o++] = (u16)(u8)HEX[g->d[i] & 0xF];
+    }
+    b[o++] = '}';
+    b[o] = 0;
+    out->Buffer = b;
+    out->Length = (u16)(o * 2);
+    out->MaximumLength = (u16)((o + 1) * 2);
+    return STATUS_SUCCESS;
+}
+
+static int dn_hexv(u16 c, u32 *v)
+{
+    if (c >= '0' && c <= '9') { *v = c - '0'; return 1; }
+    if (c >= 'a' && c <= 'f') { *v = c - 'a' + 10; return 1; }
+    if (c >= 'A' && c <= 'F') { *v = c - 'A' + 10; return 1; }
+    return 0;
+}
+
+DN_EXPORT NTSTATUS RtlGUIDFromString(const UNICODE_STRING *s, DN_GUID *g)
+{
+    if (!s || !g || !s->Buffer) return STATUS_INVALID_PARAMETER;
+    if (s->Length != 38 * 2) return STATUS_INVALID_PARAMETER;
+    const u16 *p = s->Buffer;
+    if (p[0] != '{' || p[37] != '}') return STATUS_INVALID_PARAMETER;
+    if (p[9] != '-' || p[14] != '-' || p[19] != '-' || p[24] != '-')
+        return STATUS_INVALID_PARAMETER;
+    u32 v, acc;
+    acc = 0; for (int i = 1; i <= 8; ++i) { if (!dn_hexv(p[i], &v)) return STATUS_INVALID_PARAMETER; acc = acc * 16 + v; }
+    g->a = acc;
+    acc = 0; for (int i = 10; i <= 13; ++i) { if (!dn_hexv(p[i], &v)) return STATUS_INVALID_PARAMETER; acc = acc * 16 + v; }
+    g->b = (u16)acc;
+    acc = 0; for (int i = 15; i <= 18; ++i) { if (!dn_hexv(p[i], &v)) return STATUS_INVALID_PARAMETER; acc = acc * 16 + v; }
+    g->c = (u16)acc;
+    { int k = 0;
+      for (int i = 20; i <= 23; i += 2) {
+          u32 h, l;
+          if (!dn_hexv(p[i], &h) || !dn_hexv(p[i+1], &l)) return STATUS_INVALID_PARAMETER;
+          g->d[k++] = (u8)(h * 16 + l);
+      }
+      for (int i = 25; i <= 36; i += 2) {
+          u32 h, l;
+          if (!dn_hexv(p[i], &h) || !dn_hexv(p[i+1], &l)) return STATUS_INVALID_PARAMETER;
+          g->d[k++] = (u8)(h * 16 + l);
+      } }
+    return STATUS_SUCCESS;
+}
+
+/* ── ¿ESTO ES UTF-16? ────────────────────────────────────────────────────
+ *
+ * `RtlIsTextUnicode` ADIVINA, y eso es su contrato: devuelve TRUE/FALSE y
+ * deja en `flags` cuales de sus pruebas pasaron.  Es de las pocas de NT que
+ * no tiene una respuesta correcta — lo que si tiene es un conjunto de
+ * pruebas nombradas, y devolver un booleano sin decir por que seria quitarle
+ * al llamador lo unico con lo que puede decidir. */
+#define DN_IS_UNICODE_SIGNATURE       0x0008
+#define DN_IS_UNICODE_ODD_LENGTH      0x0200
+#define DN_IS_UNICODE_NULL_BYTES      0x0010
+#define DN_IS_UNICODE_REVERSE_SIGNATURE 0x0080
+
+DN_EXPORT u8 RtlIsTextUnicode(const void *buf, s32 len, s32 *flags)
+{
+    const u16 *s = (const u16 *)buf;
+    s32 want = flags ? *flags : ~0;
+    s32 got = 0;
+    u8 ret = 1;
+    if (!buf || len < (s32)sizeof(u16)) { if (flags) *flags = 0; return 0; }
+
+    if (len & 1) { got |= DN_IS_UNICODE_ODD_LENGTH; ret = 0; }
+    if (s[0] == 0xFEFF) got |= DN_IS_UNICODE_SIGNATURE;
+    else if (s[0] == 0xFFFE) { got |= DN_IS_UNICODE_REVERSE_SIGNATURE; ret = 0; }
+
+    /* Un byte alto en cero en casi todos los caracteres es la señal mas
+     * fuerte de que ESTO es UTF-16 de texto latino. */
+    { s32 n = (len / 2), z = 0;
+      for (s32 i = 0; i < n; ++i) if ((s[i] & 0xFF00) == 0) ++z;
+      if (n && z * 2 >= n) got |= DN_IS_UNICODE_NULL_BYTES; else ret = 0; }
+
+    if (flags) *flags = got & want;
+    return ret;
+}
+
+/* ── UTF-8 ↔ UTF-16, Y LA PAGINA DE CODIGOS ──────────────────────────────
+ *
+ * `daVE` trabaja en ASCII, asi que la pagina «multibyte» es la identidad
+ * para 0..127 y un `?` para el resto.  Esta dicho y no escondido: una
+ * conversion que invente caracteres altos es peor que una que los marque.
+ *
+ * UTF-8 SI es de verdad, porque es un algoritmo y no una tabla. */
+DN_EXPORT NTSTATUS RtlMultiByteToUnicodeN(u16 *dst, u32 dstmax, u32 *reslen,
+                                          const char *src, u32 srclen)
+{
+    u32 n = srclen;
+    if (n * 2 > dstmax) n = dstmax / 2;
+    if (dst) for (u32 i = 0; i < n; ++i) dst[i] = (u16)(u8)src[i];
+    if (reslen) *reslen = n * 2;
+    return (n < srclen) ? (NTSTATUS)0x80000005u /*BUFFER_OVERFLOW*/
+                        : STATUS_SUCCESS;
+}
+
+DN_EXPORT NTSTATUS RtlUnicodeToMultiByteN(char *dst, u32 dstmax, u32 *reslen,
+                                          const u16 *src, u32 srclen)
+{
+    u32 n = srclen / 2;
+    if (n > dstmax) n = dstmax;
+    if (dst) for (u32 i = 0; i < n; ++i)
+        dst[i] = (src[i] < 0x100) ? (char)src[i] : '?';
+    if (reslen) *reslen = n;
+    return (n < srclen / 2) ? (NTSTATUS)0x80000005u : STATUS_SUCCESS;
+}
+
+DN_EXPORT NTSTATUS RtlMultiByteToUnicodeSize(u32 *size, const char *src, u32 n)
+{ if (!size) return STATUS_INVALID_PARAMETER; (void)src; *size = n * 2;
+  return STATUS_SUCCESS; }
+DN_EXPORT NTSTATUS RtlUnicodeToMultiByteSize(u32 *size, const u16 *src, u32 n)
+{ if (!size) return STATUS_INVALID_PARAMETER; (void)src; *size = n / 2;
+  return STATUS_SUCCESS; }
+
+DN_EXPORT NTSTATUS RtlUnicodeToUTF8N(char *dst, u32 dstmax, u32 *reslen,
+                                     const u16 *src, u32 srcbytes)
+{
+    if (!reslen) return STATUS_INVALID_PARAMETER;
+    if (!src) return STATUS_INVALID_PARAMETER;
+    if (srcbytes & 1) return STATUS_INVALID_PARAMETER;
+    u32 n = srcbytes / 2, o = 0;
+    NTSTATUS st = STATUS_SUCCESS;
+    for (u32 i = 0; i < n; ++i) {
+        u32 c = src[i];
+        /* Los SUSTITUTOS van de a pares · uno suelto no es un caracter, y
+         * NT lo dice con SOME_NOT_MAPPED en vez de emitir basura. */
+        if (c >= 0xD800 && c <= 0xDBFF && i + 1 < n &&
+            src[i+1] >= 0xDC00 && src[i+1] <= 0xDFFF) {
+            c = 0x10000 + ((c - 0xD800) << 10) + (src[i+1] - 0xDC00);
+            ++i;
+        } else if (c >= 0xD800 && c <= 0xDFFF) {
+            c = 0xFFFD; st = (NTSTATUS)0x80000005u;
+        }
+        u32 need = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+        if (dst && o + need > dstmax) { st = (NTSTATUS)0x80000005u; break; }
+        if (!dst) { o += need; continue; }
+        if (need == 1) dst[o++] = (char)c;
+        else if (need == 2) { dst[o++] = (char)(0xC0 | (c >> 6));
+                              dst[o++] = (char)(0x80 | (c & 0x3F)); }
+        else if (need == 3) { dst[o++] = (char)(0xE0 | (c >> 12));
+                              dst[o++] = (char)(0x80 | ((c >> 6) & 0x3F));
+                              dst[o++] = (char)(0x80 | (c & 0x3F)); }
+        else { dst[o++] = (char)(0xF0 | (c >> 18));
+               dst[o++] = (char)(0x80 | ((c >> 12) & 0x3F));
+               dst[o++] = (char)(0x80 | ((c >> 6) & 0x3F));
+               dst[o++] = (char)(0x80 | (c & 0x3F)); }
+    }
+    *reslen = o;
+    return st;
+}
+
+DN_EXPORT NTSTATUS RtlUTF8ToUnicodeN(u16 *dst, u32 dstmax, u32 *reslen,
+                                     const char *src, u32 srclen)
+{
+    if (!reslen || !src) return STATUS_INVALID_PARAMETER;
+    u32 o = 0;
+    NTSTATUS st = STATUS_SUCCESS;
+    for (u32 i = 0; i < srclen; ) {
+        u32 b = (u8)src[i], c, extra;
+        if (b < 0x80) { c = b; extra = 0; }
+        else if ((b & 0xE0) == 0xC0) { c = b & 0x1F; extra = 1; }
+        else if ((b & 0xF0) == 0xE0) { c = b & 0x0F; extra = 2; }
+        else if ((b & 0xF8) == 0xF0) { c = b & 0x07; extra = 3; }
+        else { c = 0xFFFD; extra = 0; st = (NTSTATUS)0x80000005u; }
+        ++i;
+        for (u32 k = 0; k < extra; ++k) {
+            if (i >= srclen || ((u8)src[i] & 0xC0) != 0x80) {
+                c = 0xFFFD; st = (NTSTATUS)0x80000005u; break;
+            }
+            c = (c << 6) | ((u8)src[i] & 0x3F);
+            ++i;
+        }
+        u32 need = (c >= 0x10000) ? 2 : 1;
+        if (dst && (o + need) * 2 > dstmax) { st = (NTSTATUS)0x80000005u; break; }
+        if (!dst) { o += need; continue; }
+        if (need == 1) dst[o++] = (u16)c;
+        else { c -= 0x10000;
+               dst[o++] = (u16)(0xD800 + (c >> 10));
+               dst[o++] = (u16)(0xDC00 + (c & 0x3FF)); }
+    }
+    *reslen = o * 2;
+    return st;
+}
+
+/* ── EL BUFFER QUE CRECE ─────────────────────────────────────────────────
+ *
+ * `RTL_UNICODE_STRING_BUFFER` es un `UNICODE_STRING` con un buffer estatico
+ * detras y la promesa de crecer.  daVE NO crece: usa el estatico y dice que
+ * no cuando no entra.  La divergencia es de memoria y esta declarada — lo
+ * que NO se hace es escribir mas alla del estatico, que es lo que convierte
+ * una falta de memoria en una corrupcion. */
+typedef struct {
+    UNICODE_STRING String;      /* +0  */
+    u8 *Buffer;                 /* +16 */
+    u8 *StaticBuffer;           /* +24 */
+    u64 Size, StaticSize;       /* +32, +40 */
+    u64 ReservedForAllocatedSize;
+    void *ReservedForIMalloc;
+} DN_USTR_BUF;
+
+DN_EXPORT NTSTATUS RtlMultiAppendUnicodeStringBuffer(DN_USTR_BUF *buf,
+                                                     u32 count,
+                                                     const UNICODE_STRING *str)
+{
+    if (!buf || (count && !str)) return STATUS_INVALID_PARAMETER;
+    u64 add = 0;
+    for (u32 i = 0; i < count; ++i) add += str[i].Length;
+    u64 have = buf->String.Length;
+    if (have + add + 2 > buf->Size) return STATUS_NO_MEMORY;
+    u16 *p = (u16 *)buf->Buffer;
+    u64 o = have / 2;
+    for (u32 i = 0; i < count; ++i)
+        for (u32 j = 0; j < str[i].Length / 2u; ++j) p[o++] = str[i].Buffer[j];
+    p[o] = 0;
+    buf->String.Length = (u16)(o * 2);
+    return STATUS_SUCCESS;
+}
+
+/* `RtlFormatMessage` se DECLARA y dice que no · formatear un mensaje con
+ * insercion de argumentos tiene su propio lenguaje (`%1!s!`, `%n`, anchos) y
+ * hacerlo a medias daria textos que parecen bien.  Existe para que el que la
+ * resuelva por nombre no salte a cero, y contesta el codigo que corresponde:
+ * la funcion esta, el modelo no. */
+DN_EXPORT NTSTATUS RtlFormatMessage(const u16 *src, u32 width, u8 ignore,
+                                    u8 ansi, u8 array, void *args,
+                                    u16 *buf, u32 size, u32 *reslen)
+{
+    (void)src; (void)width; (void)ignore; (void)ansi; (void)array;
+    (void)args; (void)buf; (void)size; (void)reslen;
+    return (NTSTATUS)0xC0000002u /*STATUS_NOT_IMPLEMENTED*/;
+}
+
+/* ══ RUTAS DOS · LO QUE ntdll SABE DE `C:\` ═════════════════════════════
+ *
+ * Win32 y NT tienen espacios de nombres distintos y la traduccion la hace
+ * ntdll EN USUARIO.  Es la mitad del cargador que decide si una ruta es
+ * absoluta, si nombra un dispositivo, y en que se convierte — o sea, es
+ * donde se decide QUE archivo se abre.
+ *
+ * Importa para el analisis: una muestra que escriba en `\\?\C:\Windows\…`
+ * esta pidiendo saltarse la normalizacion a proposito, y un sistema que no
+ * distinga las siete formas de nombrar una ruta no puede decirlo. */
+enum {
+    DN_PATH_UNKNOWN = 0,   /* nada de lo de abajo            */
+    DN_PATH_UNC,           /* \\servidor\recurso             */
+    DN_PATH_ABS_DRIVE,     /* C:\algo                        */
+    DN_PATH_REL_DRIVE,     /* C:algo · relativo a SU unidad  */
+    DN_PATH_ABS_NODRIVE,   /* \algo · la unidad actual       */
+    DN_PATH_RELATIVE,      /* algo                           */
+    DN_PATH_DEVICE,        /* \\.\algo                       */
+    DN_PATH_DEVICE_UNC     /* \\?\algo                       */
+};
+
+DN_EXPORT u32 RtlDetermineDosPathNameType_U(const u16 *p)
+{
+    if (!p) return DN_PATH_UNKNOWN;
+    /* La barra NORMAL y la INVERTIDA valen lo mismo en Win32 · tratarlas
+     * distinto es como una ruta con `/` se escapa de la clasificacion. */
+    #define DN_SEP(c) ((c) == '\\' || (c) == '/')
+    if (DN_SEP(p[0])) {
+        if (!DN_SEP(p[1])) return DN_PATH_ABS_NODRIVE;
+        if (p[2] != '.' && p[2] != '?') return DN_PATH_UNC;
+        if (p[3] == 0 || DN_SEP(p[3]))
+            return (p[2] == '.') ? DN_PATH_DEVICE : DN_PATH_DEVICE_UNC;
+        return DN_PATH_UNC;
+    }
+    if (p[0] && p[1] == ':')
+        return DN_SEP(p[2]) ? DN_PATH_ABS_DRIVE : DN_PATH_REL_DRIVE;
+    return p[0] ? DN_PATH_RELATIVE : DN_PATH_UNKNOWN;
+}
+
+/* ¿Este nombre ES un dispositivo de DOS? · `CON`, `PRN`, `AUX`, `NUL`,
+ * `COM1`..`COM9`, `LPT1`..`LPT9`.  Devuelve el desplazamiento del nombre en
+ * la mitad alta y su largo en la baja, o 0.
+ *
+ * NO es una curiosidad historica: `CreateFile("NUL")` en CUALQUIER carpeta
+ * abre el dispositivo y no un archivo, y `foo.txt:CON` tambien.  Un sistema
+ * que no lo sepa crea archivos que en Windows nunca existirian. */
+DN_EXPORT u32 RtlIsDosDeviceName_U(const u16 *p)
+{
+    if (!p || !p[0]) return 0;
+    u32 n = (u32)dn_wcslen(p);
+    /* El tipo manda: en una ruta de dispositivo (`\\.\`) el nombre de atras
+     * NO se reinterpreta. */
+    u32 t = RtlDetermineDosPathNameType_U(p);
+    if (t == DN_PATH_DEVICE || t == DN_PATH_DEVICE_UNC || t == DN_PATH_UNC)
+        return 0;
+    /* Se mira la ULTIMA componente, y se le quitan el punto y los espacios
+     * del final — que es como `NUL.` y `NUL   ` siguen siendo el dispositivo. */
+    u32 start = 0;
+    for (u32 i = 0; i < n; ++i) if (p[i] == '\\' || p[i] == '/' || p[i] == ':') start = i + 1;
+    u32 end = n;
+    while (end > start && (p[end-1] == ' ' || p[end-1] == '.')) --end;
+    u32 len = end - start;
+    if (len < 3 || len > 4) return 0;
+    u16 a = RtlUpcaseUnicodeChar(p[start]);
+    u16 b = RtlUpcaseUnicodeChar(p[start+1]);
+    u16 c = RtlUpcaseUnicodeChar(p[start+2]);
+    int ok = 0;
+    if (len == 3) {
+        ok = (a=='C'&&b=='O'&&c=='N') || (a=='P'&&b=='R'&&c=='N') ||
+             (a=='A'&&b=='U'&&c=='X') || (a=='N'&&b=='U'&&c=='L');
+    } else {
+        u16 d = p[start+3];
+        ok = ((a=='C'&&b=='O'&&c=='M') || (a=='L'&&b=='P'&&c=='T')) &&
+             d >= '1' && d <= '9';
+    }
+    if (!ok) return 0;
+    return (start * 2) << 16 | (len * 2);
+}
+
+/* `RtlGetFullPathName_U` · la ruta COMPLETA, con `.` y `..` resueltos.
+ *
+ * Lo que daVE hace y esta dicho: resuelve `.` y `..`, colapsa las barras
+ * repetidas y antepone el directorio actual —que vive en el PEB— cuando la
+ * ruta es relativa.  Lo que NO hace: seguir enlaces ni normalizar unidades
+ * de red, que piden un sistema de archivos que no esta en usuario. */
+DN_EXPORT u32 RtlGetFullPathName_U(const u16 *name, u32 size, u16 *buf,
+                                   u16 **file_part)
+{
+    if (!name || !name[0]) return 0;
+    static u16 tmp[1040];
+    u32 o = 0;
+    u32 t = RtlDetermineDosPathNameType_U(name);
+    if (t == DN_PATH_RELATIVE || t == DN_PATH_ABS_NODRIVE) {
+        /* El directorio actual, del PEB · un segundo sitio donde guardarlo
+         * seria el defecto de siempre. */
+        u8 *teb = dn_teb();
+        u8 *peb = teb ? *(u8 **)(teb + 0x60) : 0;
+        u8 *par = peb ? *(u8 **)(peb + 0x20) : 0;
+        if (par) {
+            u16 cl = *(u16 *)(par + 0x38);
+            const u16 *cb = *(const u16 **)(par + 0x38 + 8);
+            u32 cn = cl / 2;
+            if (t == DN_PATH_ABS_NODRIVE && cn > 2) cn = 2;   /* solo `C:` */
+            for (u32 i = 0; i < cn && o + 1 < 1040; ++i) tmp[o++] = cb[i];
+            if (o && tmp[o-1] != '\\' && o + 1 < 1040) tmp[o++] = '\\';
+        }
+    }
+    for (u32 i = 0; name[i] && o + 1 < 1040; ++i)
+        tmp[o++] = (name[i] == '/') ? (u16)'\\' : name[i];
+    tmp[o] = 0;
+
+    /* Ahora se recorre por componentes · `.` desaparece y `..` se come la
+     * anterior.  Hacerlo con cadenas y no con indices es como se pierde el
+     * limite de la raiz y `C:\..` termina en otra unidad. */
+    static u16 out[1040];
+    u32 w = 0, root = 0;
+    if (out && o >= 2 && tmp[1] == ':') { out[w++] = tmp[0]; out[w++] = ':'; root = w; }
+    u32 i = root;
+    if (i < o && tmp[i] == '\\') { out[w++] = '\\'; ++i; root = w; }
+    while (i < o) {
+        u32 j = i;
+        while (j < o && tmp[j] != '\\') ++j;
+        u32 len = j - i;
+        if (len == 1 && tmp[i] == '.') { /* nada */ }
+        else if (len == 2 && tmp[i] == '.' && tmp[i+1] == '.') {
+            while (w > root && out[w-1] != '\\') --w;
+            if (w > root) --w;
+        } else if (len) {
+            if (w > root && out[w-1] != '\\' && w + 1 < 1040) out[w++] = '\\';
+            for (u32 k = 0; k < len && w + 1 < 1040; ++k) out[w++] = tmp[i+k];
+        }
+        i = (j < o) ? j + 1 : j;
+    }
+    if (w == root && root) { /* `C:` a secas · la raiz lleva su barra */ }
+    if (w && out[w-1] == ':' && w + 1 < 1040) out[w++] = '\\';
+    out[w] = 0;
+
+    u32 need = (w + 1) * 2;
+    if (!buf || size < need) return need;
+    for (u32 k = 0; k <= w; ++k) buf[k] = out[k];
+    if (file_part) {
+        u16 *last = 0;
+        for (u32 k = 0; k < w; ++k) if (buf[k] == '\\') last = buf + k + 1;
+        /* NULL cuando lo que queda es la RAIZ · no hay nombre de archivo, y
+         * devolver el principio haria creer que el archivo se llama como el
+         * volumen. */
+        *file_part = (last && *last) ? last : 0;
+    }
+    return w * 2;
+}
+
+DN_EXPORT u8 RtlDosPathNameToNtPathName_U(const u16 *dos, UNICODE_STRING *out,
+                                          u16 **file_part, void *reserved);
+
+DN_EXPORT NTSTATUS RtlDosPathNameToNtPathName_U_WithStatus(const u16 *dos,
+                                                           UNICODE_STRING *out,
+                                                           u16 **file_part,
+                                                           void *reserved)
+{
+    if (!dos || !dos[0]) return (NTSTATUS)0xC000003Bu /*OBJECT_PATH_SYNTAX_BAD*/;
+    return RtlDosPathNameToNtPathName_U(dos, out, file_part, reserved)
+         ? STATUS_SUCCESS : STATUS_NO_MEMORY;
+}
+
+/* ¿Cabe este nombre en 8.3? · lo que decidia si un archivo tenia nombre
+ * corto en FAT, y lo que hoy decide si Windows le genera uno.  Es
+ * observable: un nombre largo tiene DOS nombres y una enumeracion los
+ * muestra los dos. */
+DN_EXPORT u8 RtlIsNameLegalDOS8Dot3(const UNICODE_STRING *name,
+                                    ANSI_STRING *oem, u8 *spaces)
+{
+    static const char BAD[] = "*?<>|\"+=,;[]:/\\";
+    if (!name || !name->Buffer) return 0;
+    u32 n = name->Length / 2;
+    if (!n || n > 12) return 0;
+    u32 dot = 0xFFFFFFFFu, sp = 0;
+    for (u32 i = 0; i < n; ++i) {
+        u16 c = name->Buffer[i];
+        if (c > 0x7F || c < 0x20) return 0;
+        for (const char *b = BAD; *b; ++b) if (c == (u16)(u8)*b) return 0;
+        if (c == '.') { if (dot != 0xFFFFFFFFu) return 0; dot = i; }
+        if (c == ' ') sp = 1;
+    }
+    u32 base = (dot == 0xFFFFFFFFu) ? n : dot;
+    u32 ext  = (dot == 0xFFFFFFFFu) ? 0 : n - dot - 1;
+    if (!base || base > 8 || ext > 3) return 0;
+    if (spaces) *spaces = (u8)sp;
+    if (oem) {
+        if (oem->MaximumLength < (u16)n) return 0;
+        for (u32 i = 0; i < n; ++i)
+            oem->Buffer[i] = (u8)RtlUpcaseUnicodeChar(name->Buffer[i]);
+        oem->Length = (u16)n;
+    }
+    return 1;
+}
+
+/* ── LOS PARAMETROS DE PROCESO, DESDE USUARIO ────────────────────────────
+ *
+ * `RtlCreateProcessParameters` arma el bloque que un proceso nuevo recibe:
+ * la imagen, la linea de comandos, el directorio actual y el entorno.  Es
+ * exactamente lo que una muestra rellena antes de `NtCreateUserProcess`, o
+ * sea la superficie donde se ve QUE va a lanzar y CON QUE.
+ *
+ * daVE lo arma en la caja para el proceso que corre; esto es la version de
+ * usuario, que trabaja sobre memoria propia y no toca el PEB. */
+DN_EXPORT NTSTATUS RtlCreateProcessParameters(void **out,
+                                              const UNICODE_STRING *image,
+                                              const UNICODE_STRING *dllpath,
+                                              const UNICODE_STRING *curdir,
+                                              const UNICODE_STRING *cmdline,
+                                              u16 *env,
+                                              const UNICODE_STRING *title,
+                                              const UNICODE_STRING *desktop,
+                                              const UNICODE_STRING *shell,
+                                              const UNICODE_STRING *runtime)
+{
+    if (!out) return STATUS_INVALID_PARAMETER;
+    *out = 0;
+    /* El bloque lleva las cadenas DETRAS de la estructura, y los
+     * `UNICODE_STRING` de dentro apuntan ahi · es lo que hace que se pueda
+     * copiar entero a otro proceso con un solo `NtWriteVirtualMemory`. */
+    const UNICODE_STRING *all[8] = { image, dllpath, curdir, cmdline,
+                                     title, desktop, shell, runtime };
+    u64 bytes = 0x410;
+    for (int i = 0; i < 8; ++i) if (all[i]) bytes += (u64)all[i]->Length + 2;
+    bytes = (bytes + 7) & ~(u64)7;
+    u8 *p = (u8 *)dn_alloc(bytes);
+    if (!p) return STATUS_NO_MEMORY;
+    for (u64 i = 0; i < bytes; ++i) p[i] = 0;
+
+    *(u32 *)(p + 0x00) = (u32)bytes;    /* MaximumLength */
+    *(u32 *)(p + 0x04) = (u32)bytes;    /* Length        */
+    *(u32 *)(p + 0x08) = 1;             /* PROCESS_PARAMS_FLAG_NORMALIZED */
+    *(void **)(p + 0x80) = env;
+
+    static const u16 OFF[8] = { 0x60, 0x50, 0x38, 0x70, 0xB0, 0xC0, 0xD0, 0xE0 };
+    u64 at = 0x410;
+    for (int i = 0; i < 8; ++i) {
+        UNICODE_STRING *d = (UNICODE_STRING *)(p + OFF[i]);
+        if (!all[i] || !all[i]->Buffer) continue;
+        u32 n = all[i]->Length / 2;
+        u16 *b = (u16 *)(p + at);
+        for (u32 k = 0; k < n; ++k) b[k] = all[i]->Buffer[k];
+        b[n] = 0;
+        d->Length = (u16)(n * 2);
+        d->MaximumLength = (u16)((n + 1) * 2);
+        d->Buffer = b;
+        at += (u64)(n + 1) * 2;
+    }
+    *out = p;
+    return STATUS_SUCCESS;
+}
+
+DN_EXPORT NTSTATUS RtlDestroyProcessParameters(void *p)
+{ (void)p; return STATUS_SUCCESS; }   /* el arena no libera · ya anotado */
+
+/* Las dos formas SIN `_U` · la de ANSI.  Convierten y delegan, en vez de
+ * traer su propia copia de la busqueda. */
+DN_EXPORT NTSTATUS RtlQueryEnvironmentVariable(u16 *env, const u16 *name,
+                                               u64 namelen, u16 *value,
+                                               u64 valuelen, u64 *reslen)
+{
+    UNICODE_STRING n, v;
+    n.Buffer = (u16 *)name;
+    n.Length = (u16)(namelen * 2);
+    n.MaximumLength = n.Length;
+    v.Buffer = value;
+    v.Length = 0;
+    v.MaximumLength = (u16)(valuelen * 2 + 2);
+    NTSTATUS st = RtlQueryEnvironmentVariable_U(env, &n, &v);
+    if (reslen) *reslen = v.Length / 2;
+    return st;
+}
+
+DN_EXPORT NTSTATUS RtlExpandEnvironmentStrings(u16 *env, const u16 *src,
+                                               u64 srclen, u16 *dst,
+                                               u64 dstlen, u64 *reslen)
+{
+    (void)env;
+    u32 n = dn_expand(src, (u32)srclen, dst, (u32)dstlen + 1);
+    if (reslen) *reslen = n;
+    return n ? STATUS_SUCCESS : (NTSTATUS)0x80000005u /*BUFFER_OVERFLOW*/;
 }
 
 /* ── `RtlUserThreadStart` · POR DONDE ENTRA TODO HILO ────────────────────

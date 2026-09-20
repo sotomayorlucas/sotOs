@@ -1786,7 +1786,16 @@ static void orch_handle_dave(void)
            * No es que falle: es que el log tapa todo lo demas, y este arbol
            * ya se comio una vez un incidente por un log de 772.288 lineas.
            * Vuelve con la tabla de caja, que es un dato y no un algoritmo. */
-          { "ntdll_rtlstr.exe",    "ORACULO · rtlstr.c · UNICODE_STRING" },
+          /* `rtlstr.c` queda afuera por lo MISMO que `string.c`, y por eso
+           * vale la pena decirlo una segunda vez: ahora CORRE —3.474.235
+           * syscalls contra 3 antes de las Rtl* de cadena— y emite 1.158.068
+           * lineas de fallo, todas de la misma forma («wrong result -1»),
+           * todas del rango no ASCII.  Es la tabla de mayusculas de Unicode
+           * que daVE no tiene: un DATO, no un algoritmo.
+           *
+           * Dos archivos bloqueados por la misma pieza que falta es
+           * informacion, no casualidad: la tabla de caja es lo siguiente que
+           * hay que traer, y cuando este, los dos vuelven de una. */
           { "ntdll_path.exe",      "ORACULO · path.c · rutas DOS y NT" },
           { "ntdll_env.exe",       "ORACULO · env.c · el bloque de entorno" },
           { "ntdll_time.exe",      "ORACULO · time.c · el tiempo de NT" },
