@@ -415,6 +415,20 @@ ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
   && echo "PASS · HITO 7 · por \`int 0x2E\` · la puerta de syscall de la NT de 32 bits" \
   || { echo "FAIL · el PE32 no entro por int 0x2E"; fail=1; }
 
+# EL TEB/PEB DE 32 BITS · y la comprobacion que lo usa.
+#
+# `mov eax, fs:[0x30]` + `movzx eax, byte [eax+2]` es la comprobacion
+# anti-depurador mas comun que existe en codigo de 32 bits.  Que ANDE es la
+# diferencia entre registrar «la muestra se rompio» y «la muestra pregunto si
+# la estaban mirando», que son dos hechos distintos.
+[ "$(g 'HITO 7 · TEB32 en 0x20000 · PEB32 en 0x21000')" -ge 1 ] \
+  && echo "PASS · HITO 7 · el TEB y el PEB de 32 bits, por debajo de 4 GiB" \
+  || { echo "FAIL · no se armo el TEB32/PEB32"; fail=1; }
+
+[ "$(g 'daVE/PE32: fs:\[0x30\]->PEB->BeingDebugged = 0')" -ge 1 ] \
+  && echo "PASS · HITO 7 · el PE32 leyo su PEB por \`fs:[0x30]\` y eligio rama" \
+  || { echo "FAIL · el PE32 no pudo leer su PEB por fs:"; fail=1; }
+
 # maCH · HITO 9 · un Mach-O de VERDAD se reconoce, con sus datos de verdad.
 #
 # Las dos lineas son dos hechos: que se LEYO la cabecera (arquitectura, tipo,

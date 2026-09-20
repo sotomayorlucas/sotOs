@@ -194,6 +194,11 @@ const char *dave_box_policy_name(int which)
  * queda anotada: el dia que importe, sale de aqui y de ningun otro sitio. */
 #define DAVE_NTDLL_BASE   0x00007FFE00000000ull
 #define DAVE_TEB_BASE     0x00007FFE10000000ull
+/* HITO 7 · el TEB y el PEB de 32 bits · POR DEBAJO DE 4 GiB, que es todo lo
+ * que un puntero de 32 bits alcanza.  Lejos de la imagen (0x400000) y de la
+ * pila para que un desbordamiento de cualquiera de las dos no los pise. */
+#define DAVE_TEB32_BASE   0x0000000000020000ull
+#define DAVE_PEB32_BASE   0x0000000000021000ull
 #define DAVE_PEB_BASE     0x00007FFE10002000ull
 #define DAVE_LDR_BASE     0x00007FFE10003000ull
 /* Un TEB POR HILO · el principal usa DAVE_TEB_BASE (DAVE_TEB_SIZE) y los demas
@@ -716,6 +721,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                      DAVE_BOX_POOL); return -1; }
     b->st = st;
     b->image_base = img.image_base;
+    /* EL ANCHO DE LA IMAGEN SE ANOTA AQUI, junto con su base.
+     *
+     * Estaba cien lineas mas abajo y el bloque que arma el TEB/PEB lo lee
+     * mucho antes · el TEB de 32 bits no se escribia nunca y `fs:[0x30]`
+     * leia la direccion 0x30.  Es el MISMO defecto que ya se pago con el pid
+     * en esta misma funcion: un campo que se lee antes de asignarse.  Lo que
+     * describe a la imagen va junto, y va temprano. */
+    b->is_pe32 = img.is_pe32 ? 1 : 0;
     /* El acceso a la memoria de la caja se configura YA · el PEB y la IAT se
      * escriben antes de llegar al bloque que arma el resto del contexto, y un
      * `mem` a medio poner ahi escribe en la nada y devuelve exito. */
@@ -904,6 +917,43 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         b->ctx.peb_base = DAVE_PEB_BASE;
         b->ctx.teb_base = DAVE_TEB_BASE;
         st->dave_gs_base = DAVE_TEB_BASE;
+
+        /* HITO 7 · y el TEB/PEB DE 32 BITS, que son otra estructura y otro
+         * camino: `fs:[0x30]` en vez de `gs:[0x60]`.
+         *
+         * `mov eax, fs:[0x30]` + `movzx eax, byte [eax+2]` ES la
+         * comprobacion anti-depurador mas comun que existe en codigo de 32
+         * bits.  Sin PEB32 una muestra que la haga lee la direccion cero y se
+         * muere — y el analisis registra «se rompio» en vez de «pregunto si
+         * la estaban mirando», que son dos hechos distintos. */
+        if (b->is_pe32) {
+            uint64_t pg[2] = { DAVE_TEB32_BASE, DAVE_PEB32_BASE };
+            int okmap = 1;
+            for (int i = 0; i < 2; ++i)
+                if (b->be.map_run(b->be.user, pg[i], 1,
+                                  DAVE_PROT_READ | DAVE_PROT_WRITE) != 0) okmap = 0;
+            if (!okmap) {
+                printf("[dave] PE32 · no se pudo mapear el TEB32/PEB32\n");
+            } else if (dave_peb32_write(&b->ctx, DAVE_TEB32_BASE, DAVE_PEB32_BASE,
+                                        b->ctx.pid, b->ctx.tid, img.image_base,
+                                        b->peb_desc.stack_base,
+                                        b->peb_desc.stack_limit,
+                                        b->peb_desc.being_debugged)
+                       != DAVE_STATUS_SUCCESS) {
+                printf("[dave] PE32 · no se pudo escribir el TEB32/PEB32\n");
+            } else {
+                /* La base de FS · en modo compatibilidad `fs:` sigue saliendo
+                 * del MSR FSBASE, asi que la misma llamada sirve para los dos
+                 * anchos.  Va aqui y no en client_setup porque quien sabe que
+                 * la imagen es de 32 bits es la caja. */
+                st->dave_fs_base = DAVE_TEB32_BASE;
+                printf("[dave] HITO 7 · TEB32 en 0x%llx · PEB32 en 0x%llx · "
+                       "`fs:[0x30]` lleva al PEB, que es como lo busca todo "
+                       "el codigo de 32 bits\n",
+                       (unsigned long long)DAVE_TEB32_BASE,
+                       (unsigned long long)DAVE_PEB32_BASE);
+            }
+        }
     }
 
     /* ── lo que el cargador mapeo, EN EL MODELO ───────────────────────────
@@ -979,8 +1029,10 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * `client_setup` ya configuro; no hace falta un hilo aparte porque el
      * programa ENTERO es de 32 bits.  El kernel la lee en cada vuelta a
      * usuario (ver c_traps.c) y con ella elige el CS, el DS y el SS de 32
-     * bits — los tres, que es lo que costo averiguar. */
-    b->is_pe32 = img.is_pe32 ? 1 : 0;
+     * bits — los tres, que es lo que costo averiguar.
+     *
+     * `b->is_pe32` ya se anoto ARRIBA, junto con la base de la imagen: el
+     * bloque que escribe el TEB32 lo lee cien lineas antes que esto. */
 
     /* El estado NT de la caja.  Nada de esto es global: dos cajas daVE en el
      * mismo orch no comparten consola ni tabla de handles. */

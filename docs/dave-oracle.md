@@ -1810,3 +1810,72 @@ fabricada. Lo que la prueba ataca:
 
 Decirlo con nombre y apellido es la diferencia entre un hito cumplido y uno
 fingido.
+
+---
+
+## Vigesimotercera tanda · el TEB y el PEB de 32 bits · `fs:[0x30]`
+
+```
+[dave] HITO 7 · TEB32 en 0x20000 · PEB32 en 0x21000 · `fs:[0x30]` lleva al PEB
+daVE/PE32: un binario de 32 bits sobre sotOs
+daVE/PE32: fs:[0x30]->PEB->BeingDebugged = 0 - nadie me mira
+```
+
+Dos instrucciones:
+
+```asm
+mov   eax, fs:[0x30]        ; el PEB
+movzx eax, byte [eax+2]     ; PEB->BeingDebugged
+```
+
+Es **la comprobación anti-depurador más común que existe en código de 32 bits**,
+y todo el malware de 32 bits la hace. Sin un PEB32, una muestra que la ejecute
+lee la dirección cero y se muere — y el análisis registra «se rompió» en vez de
+«preguntó si la estaban mirando». Son dos hechos distintos y el segundo es el
+que sirve.
+
+### `fs:` en modo compatibilidad no sale del MSR
+
+En modo largo, `fs:` usa la base de 64 bits de `FSBASE` y el selector no
+importa: por eso `seL4_TCB_SetTLSBase` alcanza para el TEB de 64. En modo
+**compatibilidad** el procesador vuelve a la regla de siempre — **la base sale
+del descriptor del selector cargado** — y con un selector nulo cualquier acceso
+`fs:` dispara #GP.
+
+El camino hasta entenderlo fue el de siempre, y cada paso dijo algo:
+
+| intento | resultado | qué dijo |
+|---|---|---|
+| sólo escribir `FS_BASE` | **#GP** en `mov eax, fs:[0x30]` | el selector es nulo; el MSR no se usa en este modo |
+| cargar `SEL_FS` sin reprogramar el descriptor | **#PF en `0x30`** | el selector ya vale, pero su base es 0 |
+| reprogramar `gdt[GDT_FS]` con la base del hilo | **funciona** | que es como lo hace Windows |
+
+Windows resuelve esto igual: el TEB de 32 bits se alcanza por un selector cuyo
+descriptor tiene la base del TEB. daVE reprograma `GDT_FS` en cada vuelta a
+usuario, y **sólo para los hilos marcados** — dos escrituras a memoria.
+
+### Y el mismo defecto de ordenamiento, por tercera vez
+
+`b->is_pe32` se asignaba **cien líneas después** del bloque que lo lee para
+decidir si escribir el TEB32. El TEB de 32 bits no se escribía nunca y
+`fs:[0x30]` leía la dirección `0x30`.
+
+Es exactamente el mismo defecto que ya se pagó con el pid en esta misma
+función (`P.pid = b->ctx.pid` antes de asignar `b->ctx.pid`) y con el número de
+sesión (el PEB decía 0 y el namespace 1). **Lo que describe a la imagen va
+junto, y va temprano.**
+
+### Estado del Hito 7
+
+| pieza | estado |
+|---|---|
+| modo compatibilidad (`GDT_CS_3_32`, `seL4_TCBFlag_compat32`, `iretq`) | ✅ |
+| segmentos de datos y pila (`gdt_data_up`, `seg_type 3`) | ✅ |
+| la puerta `int 0x2E` | ✅ |
+| el thunk de argumentos (dword → qword) | ✅ |
+| el cargador de PE32 (un solo lector, dos anchos) | ✅ |
+| TEB32/PEB32 y `fs:[0x30]` | ✅ |
+| terminación (`NtTerminateProcess` con el pseudo-handle) | ✅ |
+| un `ntdll32` con tabla de exportaciones | pendiente |
+| la tabla de thunks **por parámetro** | pendiente (hoy: ceros, salvo los dos pseudo-handles) |
+| `Wow64Transition` (cambio de modo en mitad de una llamada) | pendiente |

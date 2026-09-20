@@ -78,6 +78,40 @@
  * DAVE_SESSION_ID (io.h), que es el mismo que usa el espacio de nombres. */
 #define DAVE_PEB_SESSION_ID_OFF       0x2C0
 
+/* ── EL TEB Y EL PEB DE 32 BITS · daVE Hito 7 ─────────────────────────────
+ *
+ * No son los de 64 bits con otro tamaño: son OTRA estructura, con los mismos
+ * campos en otros offsets y con punteros de cuatro bytes.  Y el camino para
+ * llegar a ellos tambien es otro — `fs:[0x30]` en vez de `gs:[0x60]`.
+ *
+ * Esto importa mas de lo que parece: `mov eax, fs:[0x30]` seguido de
+ * `movzx eax, byte [eax+2]` ES la comprobacion anti-depurador mas comun que
+ * existe en codigo de 32 bits.  Sin un PEB32, una muestra que la haga lee la
+ * direccion cero y se muere — y el analisis registra «se rompio» en vez de
+ * «pregunto si la estaban mirando».
+ *
+ * Offsets verificados contra la definicion de WOW64 de winternl.h y contra
+ * lo que el propio codigo de 32 bits espera. */
+#define DAVE_TEB32_SELF_OFF        0x18   /* NT_TIB32.Self            */
+#define DAVE_TEB32_CLIENTID_OFF    0x20   /* UniqueProcess, +4 Thread */
+#define DAVE_TEB32_PEB_OFF         0x30   /* → PEB32 · fs:[0x30]      */
+#define DAVE_TEB32_LASTERROR_OFF   0x34
+#define DAVE_TEB32_SIZE            0x1000
+
+#define DAVE_PEB32_BEINGDEBUGGED_OFF   0x02
+#define DAVE_PEB32_IMAGEBASE_OFF       0x08
+#define DAVE_PEB32_LDR_OFF             0x0C
+#define DAVE_PEB32_NTGLOBALFLAG_OFF    0x68
+#define DAVE_PEB32_SESSIONID_OFF       0x1D4
+#define DAVE_PEB32_SIZE                0x400
+
+/* Escribe los dos · `teb32`/`peb32` tienen que estar POR DEBAJO de 4 GiB, que
+ * es todo lo que un puntero de 32 bits alcanza.  Devuelve un NTSTATUS. */
+uint32_t dave_peb32_write(dave_io_ctx_t *c, uint64_t teb32, uint64_t peb32,
+                          uint32_t pid, uint32_t tid, uint64_t image_base,
+                          uint64_t stack_base, uint64_t stack_limit,
+                          uint8_t being_debugged);
+
 #define DAVE_PEB_SIZE   0x400
 /* EL TEB DE x64 MIDE 0x1818, NO UNA PAGINA.
  *

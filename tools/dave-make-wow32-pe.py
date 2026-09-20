@@ -46,7 +46,17 @@ SIZE_IMAGE   = 0x2000
 SYS_NT_WRITE_FILE        = 8    # build 26100 · el MISMO numero que el de 64
 SYS_NT_TERMINATE_PROCESS = 44   # bits: una sola tabla, que es la restriccion
 
-MSG = b"daVE/PE32: un binario de 32 bits sobre sotOs\n"
+MSG  = b"daVE/PE32: un binario de 32 bits sobre sotOs\n"
+# LA COMPROBACION ANTI-DEPURADOR MAS COMUN QUE EXISTE EN 32 BITS
+#
+#     mov eax, fs:[0x30]        ; el PEB
+#     movzx eax, byte [eax+2]   ; PEB->BeingDebugged
+#
+# Dos instrucciones, sin importar nada, y todo el malware de 32 bits las hace.
+# El binario elige rama con el resultado — que es justo lo que la cadena de
+# deception existe para poder transformar.
+MSG_LIMPIO = b"daVE/PE32: fs:[0x30]->PEB->BeingDebugged = 0 - nadie me mira\n"
+MSG_MIRADO = b"daVE/PE32: fs:[0x30]->PEB->BeingDebugged = 1 - EVASION\n"
 
 def u32(v): return struct.pack("<I", v & 0xFFFFFFFF)
 
@@ -78,18 +88,60 @@ def build_text():
     emit(b"\xCD\x2E")                            # int 0x2E · LA PUERTA
     emit(b"\x83\xC4\x24")                        # add esp, 0x24  (9 dwords)
 
-    # NtTerminateProcess(ProcessHandle, ExitStatus) · -1 = «yo mismo», y el
-    # thunk lo tiene que ensanchar CON SIGNO: con ceros quedaria
+    # NtTerminateProcess se llama al FINAL de la rama elegida · `-1` es «yo
+    # mismo», y el thunk lo tiene que ensanchar CON SIGNO: con ceros quedaria
     # 0x00000000FFFFFFFF, que no es «yo mismo» sino un handle que no existe.
-    push_imm(0)                                  # ExitStatus
-    push_imm(0xFFFFFFFF)                         # ProcessHandle = NtCurrentProcess()
+
+    # ── la comprobacion anti-depurador · ver el comentario de MSG_LIMPIO ──
+    emit(b"\x64\xA1\x30\x00\x00\x00")        # mov eax, fs:[0x30]  (PEB)
+    emit(b"\x0F\xB6\x40\x02")                # movzx eax, byte [eax+2]
+    emit(b"\x85\xC0")                        # test eax, eax
+    jz_at = len(code)
+    emit(b"\x74\x00")                        # jz limpio  (se parcha)
+    # rama MIRADO
+    push_mirado = len(code)
+    emit(b"\x68" + u32(0))                    # push <MSG_MIRADO>
+    emit(b"\x68" + u32(len(MSG_MIRADO)))      # push len
+    jmp_at = len(code)
+    emit(b"\xEB\x00")                        # jmp print  (se parcha)
+    limpio_at = len(code)
+    push_limpio = len(code)
+    emit(b"\x68" + u32(0))                    # push <MSG_LIMPIO>
+    emit(b"\x68" + u32(len(MSG_LIMPIO)))      # push len
+    print_at = len(code)
+    # [esp+0]=len, [esp+4]=ptr · se arma la llamada con ellos
+    emit(b"\x58")                             # pop eax   → len
+    emit(b"\x5A")                             # pop edx   → ptr
+    push_imm(0)                                # Key
+    push_imm(0)                                # ByteOffset
+    emit(b"\x50")                             # push eax  → Length
+    emit(b"\x52")                             # push edx  → Buffer
+    emit(b"\x55")                             # push ebp  → IoStatusBlock
+    push_imm(0); push_imm(0); push_imm(0)      # ApcContext/Routine/Event
+    emit(b"\x53")                             # push ebx  → FileHandle
+    emit(b"\xB8" + u32(SYS_NT_WRITE_FILE))
+    emit(b"\xCD\x2E")
+    emit(b"\x83\xC4\x24")                    # add esp, 0x24
+
+    # NtTerminateProcess(NtCurrentProcess(), 0) · ver abajo.
+    push_imm(0)
+    push_imm(0xFFFFFFFF)
     emit(b"\xB8" + u32(SYS_NT_TERMINATE_PROCESS))
     emit(b"\xCD\x2E")
-    emit(b"\xEB\xFE")                            # jmp $  (no deberia volver)
+    emit(b"\xEB\xFE")
+
+    code[jz_at + 1]  = (limpio_at - (jz_at + 2)) & 0xFF
+    code[jmp_at + 1] = (print_at  - (jmp_at + 2)) & 0xFF
 
     while len(code) % 4: emit(b"\x90")
     msg_at = len(code)
     emit(MSG)
+    mirado_at = len(code)
+    emit(MSG_MIRADO)
+    limpio_msg_at = len(code)
+    emit(MSG_LIMPIO)
+    code[push_mirado + 1: push_mirado + 5] = u32(IMAGE_BASE + TEXT_RVA + mirado_at)
+    code[push_limpio + 1: push_limpio + 5] = u32(IMAGE_BASE + TEXT_RVA + limpio_msg_at)
 
     # El `push imm32` del buffer lleva una direccion ABSOLUTA: en 32 bits no
     # hay direccionamiento relativo al puntero de instruccion, asi que la base

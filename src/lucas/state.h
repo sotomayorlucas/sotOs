@@ -495,6 +495,10 @@ typedef struct lucas_state {
      * Linux.  seL4 lo expone en seL4_UserContext.gs_base, asi que hay que
      * escribir el contexto COMPLETO (20 palabras) y no las 18 de siempre. */
     uintptr_t   dave_gs_base;
+    /* …y la de FS · el TEB de 32 bits vive ahi.  Son DOS campos y no uno con
+     * un significado segun el ABI: un hilo de 64 bits usa gs y uno de 32 usa
+     * fs, y en WoW64 de verdad los dos conviven en el mismo hilo. */
+    uintptr_t   dave_fs_base;
 
     /* Linux process state */
     uintptr_t   entry_point;        /* RIP at start */

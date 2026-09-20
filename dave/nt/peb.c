@@ -163,3 +163,43 @@ uint32_t dave_peb_write_ldr(dave_io_ctx_t *c, const dave_peb_t *p)
     }
     return DAVE_STATUS_SUCCESS;
 }
+
+/* ── el TEB y el PEB de 32 bits · el porque esta en peb.h ─────────────────*/
+uint32_t dave_peb32_write(dave_io_ctx_t *c, uint64_t teb32, uint64_t peb32,
+                          uint32_t pid, uint32_t tid, uint64_t image_base,
+                          uint64_t stack_base, uint64_t stack_limit,
+                          uint8_t being_debugged)
+{
+    if (!c || !teb32 || !peb32) return DAVE_STATUS_INVALID_PARAMETER;
+    /* NO CABEN ARRIBA DE 4 GiB · un puntero de 32 bits no llega, y truncarlo
+     * en silencio dejaria al programa leyendo otra direccion.  Se dice. */
+    if (teb32 >= 0x100000000ull || peb32 >= 0x100000000ull ||
+        image_base >= 0x100000000ull)
+        return DAVE_STATUS_INVALID_PARAMETER;
+
+    uint8_t b[0x1000];
+
+    /* El PEB32 primero · el TEB lo apunta y escribirlos al reves dejaria una
+     * ventana en la que `fs:[0x30]` apunta a memoria sin poner. */
+    memset(b, 0, DAVE_PEB32_SIZE);
+    b[DAVE_PEB32_BEINGDEBUGGED_OFF] = being_debugged;
+    { uint32_t v = (uint32_t)image_base;
+      memcpy(b + DAVE_PEB32_IMAGEBASE_OFF, &v, 4); }
+    { uint32_t v = DAVE_SESSION_ID;
+      memcpy(b + DAVE_PEB32_SESSIONID_OFF, &v, 4); }
+    if (c->mem.write(c->mem.user, peb32, b, DAVE_PEB32_SIZE) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    memset(b, 0, sizeof(b));
+    /* NT_TIB32 · StackBase es el TOPE y StackLimit el fondo, igual que en 64
+     * bits y igual de al reves de lo que los nombres sugieren. */
+    { uint32_t v = (uint32_t)stack_base; memcpy(b + 0x04, &v, 4); }
+    { uint32_t v = (uint32_t)stack_limit; memcpy(b + 0x08, &v, 4); }
+    { uint32_t v = (uint32_t)teb32; memcpy(b + DAVE_TEB32_SELF_OFF, &v, 4); }
+    { uint32_t v = pid; memcpy(b + DAVE_TEB32_CLIENTID_OFF, &v, 4); }
+    { uint32_t v = tid; memcpy(b + DAVE_TEB32_CLIENTID_OFF + 4, &v, 4); }
+    { uint32_t v = (uint32_t)peb32; memcpy(b + DAVE_TEB32_PEB_OFF, &v, 4); }
+    if (c->mem.write(c->mem.user, teb32, b, sizeof(b)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}

@@ -209,6 +209,9 @@ int lucas_client_setup(lucas_state_t *st) {
          * de lucAs escribe 18 palabras y deja las dos bases quietas, que es lo
          * correcto para Linux porque ahi las gobierna arch_prctl. */
         ctx.gs_base = (seL4_Word)st->dave_gs_base;
+        /* Y la de FS · el TEB de 32 bits.  En modo compatibilidad `fs:` sigue
+         * saliendo del MSR FSBASE, asi que la misma escritura sirve. */
+        ctx.fs_base = (seL4_Word)st->dave_fs_base;
     }
     err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
                                    sizeof(ctx)/sizeof(seL4_Word), &ctx);
