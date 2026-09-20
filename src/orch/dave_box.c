@@ -131,6 +131,24 @@ static void dave_reg_seed(void)
             "\\currentversion",
         "\\registry\\machine\\software\\wow6432node\\microsoft\\windows"
             "\\currentversion\\run",
+        /* ── `Classes` · HKEY_CLASSES_ROOT ───────────────────────────────
+         *
+         * Existe en toda maquina Windows y es donde viven las asociaciones de
+         * extension y los CLSID — o sea, donde una muestra registra un
+         * manejador de protocolo o un objeto COM para persistir.  Sin la
+         * clave, `NtCreateKey` sobre cualquier hijo falla con
+         * OBJECT_NAME_NOT_FOUND porque NT no crea rutas intermedias, y el
+         * analisis informa «no intento registrarse» cuando lo que pasa es que
+         * no habia donde.
+         *
+         * Lo encontro el oraculo: reg.c:1677 crea
+         * `…\Classes\Wow6432Node\Wine` y a partir de ahi arrastra un handle
+         * invalido por medio archivo — cincuenta y cuatro aserciones que
+         * decian «handle invalido» cuando el hallazgo era una clave que
+         * faltaba tres llamadas antes. */
+        "\\registry\\machine\\software\\classes",
+        "\\registry\\machine\\software\\classes\\wow6432node",
+        "\\registry\\machine\\software\\wow6432node\\classes",
         "\\registry\\machine\\software\\microsoft",
         "\\registry\\machine\\software\\microsoft\\windows",
         "\\registry\\machine\\software\\microsoft\\windows\\currentversion",

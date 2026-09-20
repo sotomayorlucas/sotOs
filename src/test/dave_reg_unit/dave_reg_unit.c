@@ -553,6 +553,33 @@ int main(void)
             "una ruta que YA lleva `wow6432node` no se redirige otra vez · "
             "`wow6432node\\wow6432node` no existe");
 
+        /* …NI A CUALQUIER NIVEL · `wow6432node` puede estar mas abajo.
+         *
+         * `\Software\Classes\Wow6432Node` YA ES la vista de 32 bits — en
+         * Windows `\Software\Wow6432Node\Classes` es un enlace a ella.
+         * Mirar solo el componente que sigue a `\software` dejaba pasar esta,
+         * y la traduccion producia
+         * `\Software\Wow6432Node\Classes\Wow6432Node`, que no existe.
+         *
+         * Lo cobro el oraculo de la peor forma: reg.c:2000 abria esa clave,
+         * recibia OBJECT_NAME_NOT_FOUND, y seguia usando como cota de un
+         * bucle de enumeracion un `SubKeys` que nunca se escribio.  Basura de
+         * pila.  Setecientas setenta mil lineas y la maquina muerta por
+         * tiempo agotado — una clave que falta se convirtio en un bucle
+         * infinito tres llamadas despues. */
+        C.is32 = 0;
+        (void)mk_key("\\registry\\machine\\software\\classes", KEY_ALL, NULL);
+        (void)mk_key("\\registry\\machine\\software\\classes\\wow6432node",
+                     KEY_ALL, NULL);
+        C.is32 = 1;
+        d = 0;
+        (void)mk_key("\\registry\\machine\\software\\classes\\wow6432node",
+                     KEY_ALL, &d);
+        chk(d == 2,
+            "`classes\\wow6432node` desde 32 abre LA QUE HAY · el componente "
+            "puede estar a cualquier nivel, no solo justo despues de "
+            "`\\software`");
+
         /* Y FUERA DE `software` NO SE REDIRIGE NADA · `\Registry\User` es la
          * misma para los dos anchos, e inventarle una vista seria una que
          * Windows no tiene. */

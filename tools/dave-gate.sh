@@ -527,7 +527,27 @@ ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-391}"
 # `USERNAME=sandbox` hacen que una muestra se vaya sin ejecutar nada.  Los
 # valores son los de una maquina plausible y COINCIDEN con lo que ya contestan
 # `GetSystemDirectoryW` del arnes y `NtQueryObject`.
-ntcheck reg     "${DAVE_NTDLL_MAX_REG:-363}"
+# Y DE 363 A 332 · UNA CLAVE QUE FALTA SE VUELVE UN BUCLE INFINITO.
+#
+# Dos piezas, y la segunda la destapo la primera:
+#
+#   · `\Registry\Machine\Software\Classes` no estaba sembrada.  Existe en
+#     toda maquina Windows y es donde una muestra registra un manejador de
+#     protocolo o un CLSID para persistir.  Sin ella `NtCreateKey` sobre
+#     cualquier hijo falla y el analisis informa «no intento registrarse».
+#
+#   · La redireccion de WoW64 se aplicaba DOS VECES.  La comprobacion de «ya
+#     redirigida» miraba solo el componente que sigue a `\software`, y
+#     `\Software\Classes\Wow6432Node` YA ES la vista de 32 bits —en Windows
+#     `\Software\Wow6432Node\Classes` es un enlace a ella—, asi que producia
+#     `\Software\Wow6432Node\Classes\Wow6432Node`, que no existe.
+#
+# Lo cobro de la peor forma posible: reg.c:2000 abria esa clave, recibia
+# OBJECT_NAME_NOT_FOUND, y seguia usando como cota de un bucle de enumeracion
+# un `SubKeys` que nunca se escribio — basura de pila.  Setecientas setenta mil
+# lineas de «NtEnumerateKey failed» y la maquina muerta por tiempo agotado.
+# El sintoma no se parecia a la causa ni de lejos.
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-332}"
 ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1046}"
 # EL TOPE DE file.c SUBIO DE 162 A 169, Y ES UNA MEJORA.
 #

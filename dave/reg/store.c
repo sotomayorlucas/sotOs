@@ -73,9 +73,30 @@ int dave_reg_wow64(const char *in, size_t in_len, int view32,
 
     /* YA REDIRIGIDA NO SE REDIRIGE OTRA VEZ · un `Wow6432Node\Wow6432Node` no
      * existe, y llegar ahi es el modo tipico de fallar de esta traduccion:
-     * aplicarla dos veces sobre la misma ruta. */
-    if (in_len >= PL + NL && memcmp(in + PL, NODE, NL) == 0 &&
-        (in_len == PL + NL || in[PL + NL] == '\\')) goto copy;
+     * aplicarla dos veces sobre la misma ruta.
+     *
+     * Y NO ALCANZA CON MIRAR JUSTO DESPUES DE `\software`.
+     *
+     * `\Software\Classes\Wow6432Node` YA ES la vista de 32 bits —Windows la
+     * tiene, y `\Software\Wow6432Node\Classes` es un enlace a ella— asi que
+     * redirigirla produce `\Software\Wow6432Node\Classes\Wow6432Node`, que
+     * no existe en ningun sitio.
+     *
+     * Costo una corrida entera del oraculo y de la peor manera: reg.c:2000
+     * abria esa clave, fallaba con OBJECT_NAME_NOT_FOUND, y el test seguia
+     * usando un `SubKeys` que nunca se escribio — basura de pila — como cota
+     * de un bucle de enumeracion.  Setecientas setenta mil lineas de
+     * «NtEnumerateKey failed» y la maquina muerta por tiempo agotado.  Una
+     * clave que falta puede convertirse en un bucle infinito tres llamadas
+     * despues.
+     *
+     * La regla es por COMPONENTE: si `wow6432node` aparece en cualquier nivel,
+     * la ruta ya esta en la vista de 32 bits. */
+    for (size_t i = PL; i + NL <= in_len; ++i) {
+        if (in[i] != '\\') continue;
+        if (memcmp(in + i, NODE, NL) != 0) continue;
+        if (i + NL == in_len || in[i + NL] == '\\') goto copy;
+    }
 
     if (in_len + NL + 1 > cap) return -1;
     memcpy(out, in, PL);
