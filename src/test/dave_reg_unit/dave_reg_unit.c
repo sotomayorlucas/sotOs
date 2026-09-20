@@ -147,7 +147,7 @@ static uint32_t mk_key(const char *path, uint32_t access, uint32_t *disp)
 int main(void)
 {
     printf("dave_reg_unit\n");
-    chk(dave_reg_register() == 10, "se registran las 10 Nt* del registro");
+    chk(dave_reg_register() == 11, "se registran las 11 Nt* del registro");
 
     grp("1 · normalizar · el registro NO distingue mayusculas");
     {
@@ -614,6 +614,69 @@ int main(void)
         (void)mk_key("\\registry\\user\\cfg", KEY_ALL, &d);
         chk(d == 2, "y desde 64 es LA MISMA · fuera de `software` no hay vistas");
         C.is32 = 0;
+    }
+
+    grp("LIC · `NtQueryLicenseValue` · lo que se mide es QUE NO SE TOCA");
+    {
+        reset();
+        (void)mk_key("\\registry", KEY_ALL, NULL);
+        (void)mk_key("\\registry\\machine", KEY_ALL, NULL);
+        (void)mk_key("\\registry\\machine\\system", KEY_ALL, NULL);
+        (void)mk_key("\\registry\\machine\\system\\currentcontrolset", KEY_ALL, NULL);
+        (void)mk_key("\\registry\\machine\\system\\currentcontrolset\\control",
+                     KEY_ALL, NULL);
+        uint32_t hk = mk_key("\\registry\\machine\\system\\currentcontrolset"
+                             "\\control\\productoptions", KEY_ALL, NULL);
+        chk(hk != 0, "existe la clave de licencias");
+
+        /* Un valor conocido · "EMPTY" en UTF-16, como en una maquina real. */
+        mk_us(UNI2, WST2, "Kernel-MUI-Language-Allowed");
+        { static const uint8_t EMPTY[] = { 'E',0,'M',0,'P',0,'T',0,'Y',0,0,0 };
+          memcpy(gm + (DATA - GBASE), EMPTY, sizeof(EMPTY));
+          uint64_t a[6] = { hk, UNI2, 0, DAVE_REG_SZ, DATA, sizeof(EMPTY) };
+          chk(ntN("NtSetValueKey", a) == S_OK, "y el valor de licencia"); }
+
+        /* EL ORDEN DE LAS VALIDACIONES ES LO QUE SE MIDE · `type` y el largo
+         * quedan como estaban en TODOS los caminos de error. */
+        #define TYP  ((uint64_t)GBASE + 0x900)
+        #define RLEN ((uint64_t)GBASE + 0x908)
+        put32(TYP, 0xDEAD); put32(RLEN, 0xBEEF);
+        { uint64_t a[5] = { 0, TYP, DATA, 64, RLEN };
+          chk(ntN("NtQueryLicenseValue", a) == 0xC000000Du,
+              "sin nombre es INVALID_PARAMETER"); }
+        chk(get32(TYP) == 0xDEAD && get32(RLEN) == 0xBEEF,
+            "…y NO toco ni el tipo ni el largo · un llamador los inicializa "
+            "en basura y mira uno de los dos despues");
+
+        { uint64_t a[5] = { UNI2, TYP, DATA, 64, 0 };
+          chk(ntN("NtQueryLicenseValue", a) == 0xC000000Du,
+              "sin donde devolver el largo, tambien"); }
+        chk(get32(TYP) == 0xDEAD, "…y el tipo sigue intacto");
+
+        mk_us(UNI, WSTR, "No-Existe");
+        { uint64_t a[5] = { UNI, TYP, DATA, 64, RLEN };
+          chk(ntN("NtQueryLicenseValue", a) == 0xC0000034u,
+              "un nombre que no esta es OBJECT_NAME_NOT_FOUND"); }
+        chk(get32(TYP) == 0xDEAD && get32(RLEN) == 0xBEEF,
+            "…y tampoco los toca · si un camino de error los escribiera, la "
+            "basura del llamador se volveria un dato creible");
+
+        /* Con el buffer chico · el TIPO Y EL LARGO SI se informan, que es
+         * como el llamador sabe cuanto pedir en la segunda vuelta. */
+        put32(TYP, 0xDEAD); put32(RLEN, 0);
+        { uint64_t a[5] = { UNI2, TYP, DATA, 0, RLEN };
+          chk(ntN("NtQueryLicenseValue", a) == 0xC0000023u,
+              "buffer de cero es BUFFER_TOO_SMALL"); }
+        chk(get32(TYP) == DAVE_REG_SZ && get32(RLEN) == 12,
+            "…pero el tipo y el largo SI salen · es lo unico que hace util al "
+            "error");
+
+        put32(TYP, 0xDEAD); put32(RLEN, 0);
+        memset(gm + (DATA - GBASE), 0x11, 16);
+        { uint64_t a[5] = { UNI2, TYP, DATA, 64, RLEN };
+          chk(ntN("NtQueryLicenseValue", a) == S_OK, "y con sitio, sale"); }
+        chk(get32(RLEN) == 12 && gm[DATA - GBASE] == 'E',
+            "con el dato de verdad");
     }
 
     printf("dave_reg_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

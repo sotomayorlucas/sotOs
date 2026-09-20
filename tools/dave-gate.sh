@@ -562,7 +562,19 @@ ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-391}"
 # Sembradas ademas `Classes\Interface` y `Classes\CLSID` (y sus vistas de 32):
 # existen en toda maquina y son donde se registra un objeto COM — una de las
 # formas de persistir que daVE tiene que poder ver.
-ntcheck reg     "${DAVE_NTDLL_MAX_REG:-259}"
+# Y DE 259 A 222 · `NtQueryLicenseValue` · LO QUE SE MIDE ES QUE NO SE TOCA.
+#
+# No toma handle: toma un NOMBRE suelto y contesta desde la politica de
+# licencia.  Era un stub declarado, y de sus treinta y siete aserciones la
+# mayoria no comprueban el dato sino que `type` y `ResultLength` SIGAN COMO
+# ESTABAN cuando la llamada falla.
+#
+# Ese es el hallazgo: el llamador los inicializa en basura y mira uno de los
+# dos despues.  Un camino de error que los escriba convierte esa basura en un
+# dato creible.  Por eso las validaciones van en orden y ninguna escribe antes
+# de haber decidido — y con el buffer chico el tipo y el largo SI salen, que
+# es lo unico que hace util a un BUFFER_TOO_SMALL.
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-222}"
 ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1046}"
 # EL TOPE DE file.c SUBIO DE 162 A 169, Y ES UNA MEJORA.
 #

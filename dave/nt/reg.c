@@ -240,6 +240,71 @@ static uint32_t nt_open_key(void *ctx, const uint64_t *args, uint64_t *out)
     return st;
 }
 
+/* ── `NtQueryLicenseValue` · NO ES UNA CONSULTA DE REGISTRO MAS ──────────
+ *
+ * No toma handle: toma un NOMBRE suelto y contesta desde la politica de
+ * licencia de la maquina.  Era un stub declarado, y lo que el oraculo mide no
+ * es el dato sino el ORDEN de las validaciones — veinte aserciones que
+ * comprueban que `type` y `ResultLength` NO SE TOCAN cuando la llamada falla.
+ *
+ * Ese es el punto: un llamador los inicializa en basura y mira uno de los dos
+ * despues.  Si un camino de error los escribe, la basura se vuelve un dato
+ * creible.  Por eso las comprobaciones van en este orden y ninguna escribe
+ * antes de haber decidido.
+ *
+ * DONDE VIVE EL DATO · en `…\System\CurrentControlSet\Control\ProductOptions`.
+ * En Windows moderno los valores de licencia salen de decodificar el blob
+ * binario `ProductPolicy`; daVE los guarda como valores normales de esa clave.
+ * Es una divergencia ANOTADA y observable: quien lea el blob directamente no
+ * encontrara nada. */
+#define DAVE_LICENSE_KEY "\\registry\\machine\\system\\currentcontrolset" \
+                         "\\control\\productoptions"
+
+static uint32_t nt_query_license(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->reg || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    /* 1 · el nombre tiene que existir Y no estar vacio, 2 · y hace falta
+     *     donde devolver el largo.  Las dos ANTES de tocar nada. */
+    if (!args[0] || !args[4]) return DAVE_STATUS_INVALID_PARAMETER;
+
+    uint16_t nlen = 0; uint64_t nbuf = 0;
+    if (c->mem.read(c->mem.user, args[0], &nlen, 2) != 0 ||
+        c->mem.read(c->mem.user, args[0] + 8, &nbuf, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (!nlen || !nbuf) return DAVE_STATUS_INVALID_PARAMETER;
+
+    char name[DAVE_REG_NAME_MAX];
+    size_t chars = nlen / 2;
+    if (chars >= sizeof(name)) chars = sizeof(name) - 1;
+    for (size_t i = 0; i < chars; ++i) {
+        uint16_t wc = 0;
+        if (c->mem.read(c->mem.user, nbuf + i * 2, &wc, 2) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        name[i] = wc < 0x80 ? (char)wc : '?';
+    }
+    name[chars] = 0;
+
+    dave_reg_key_t *k = dave_reg_open(c->reg, DAVE_LICENSE_KEY);
+    const dave_reg_value_t *v = k ? dave_reg_value_get(k, name) : 0;
+    /* 3 · no esta · y `type` y el largo SIGUEN COMO ESTABAN. */
+    if (!v) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+
+    /* Desde aca si se escribe · la llamada ya encontro el valor.  El TIPO se
+     * informa aunque el buffer no alcance: es lo que el llamador necesita
+     * para decidir cuanto pedir en la segunda vuelta. */
+    if (args[1] && c->mem.write(c->mem.user, args[1], &v->type, 4) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.write(c->mem.user, args[4], &v->size, 4) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (DAVE_ARG_U32(args[3]) < v->size) return DAVE_STATUS_BUFFER_TOO_SMALL;
+    if (v->size && c->mem.write(c->mem.user, args[2], v->data, v->size) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    return DAVE_STATUS_SUCCESS;
+}
+
 /* NtDeleteKey(Key) */
 static uint32_t nt_delete_key(void *ctx, const uint64_t *args, uint64_t *out)
 {
@@ -600,6 +665,7 @@ int dave_reg_register(void)
         { "NtDeleteValueKey",     nt_delete_value },
         { "NtQueryValueKey",      nt_query_value },
         { "NtEnumerateValueKey",  nt_enum_value },
+        { "NtQueryLicenseValue",  nt_query_license },
         { "NtEnumerateKey",       nt_enum_key },
         { "NtQueryKey",           nt_query_key },
         { "NtFlushKey",           nt_flush_key },

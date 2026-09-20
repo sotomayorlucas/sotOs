@@ -172,6 +172,12 @@ static void dave_reg_seed(void)
         "\\registry\\machine\\system",
         "\\registry\\machine\\system\\currentcontrolset",
         "\\registry\\machine\\system\\currentcontrolset\\services",
+        "\\registry\\machine\\system\\currentcontrolset\\control",
+        /* Donde daVE guarda los valores de LICENCIA · ver `nt_query_license`
+         * en dave/nt/reg.c.  En Windows moderno salen de decodificar el blob
+         * `ProductPolicy`; aqui son valores normales, y esta dicho. */
+        "\\registry\\machine\\system\\currentcontrolset\\control"
+            "\\productoptions",
         "\\registry\\user",
     };
     for (unsigned i = 0; i < sizeof(KEYS) / sizeof(KEYS[0]); ++i)
@@ -191,6 +197,24 @@ static void dave_reg_seed(void)
         dave_reg_value_set(&g_reg, sys, "Identifier",
                            DAVE_REG_SZ, IDENT, sizeof(IDENT));
     }
+    /* Los valores de LICENCIA · `Kernel-MUI-Language-Allowed` es el que el
+     * oraculo pide por nombre, y su valor en una maquina real es la cadena
+     * "EMPTY" (reg.c:865).  Sembrarlo con OTRO valor haria que la unica
+     * asercion que compara contenido mida una cadena inventada. */
+    dave_reg_key_t *lic = dave_reg_open(&g_reg,
+        "\\registry\\machine\\system\\currentcontrolset\\control\\productoptions");
+    if (lic) {
+        static const uint8_t EMPTY[] = { 'E',0,'M',0,'P',0,'T',0,'Y',0,0,0 };
+        dave_reg_value_set(&g_reg, lic, "Kernel-MUI-Language-Allowed",
+                           DAVE_REG_SZ, EMPTY, sizeof(EMPTY));
+        /* Y el de tipo DWORD · el oraculo comprueba que NO sea 0xdeadbeef,
+         * o sea que lo que importa es que se escriba de verdad.  Un 1 es lo
+         * que contesta una maquina con un solo idioma instalado. */
+        static const uint8_t ONE[] = { 1, 0, 0, 0 };
+        dave_reg_value_set(&g_reg, lic, "Kernel-MUI-Number-Allowed",
+                           DAVE_REG_DWORD, ONE, sizeof(ONE));
+    }
+
     /* La siembra NO cuenta como persistencia · es el entorno, no la muestra. */
     g_reg.n_persistence = 0;
     printf("[dave] entorno · registro sembrado · %u claves\n", g_reg.n_live);
