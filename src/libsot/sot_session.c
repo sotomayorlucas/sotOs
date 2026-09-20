@@ -427,8 +427,17 @@ void sot_help_print(void)
            "[sotctl]   sotctl replay-export       · export the WAL deception timeline\n"
            "[sotctl]   sotctl canary list         · tripwire inventory + live read-hits\n"
            "[sotctl]   sotctl persona list        · personas + selection policy + assignments\n"
-           "[sotctl]   sotctl persona set <alpine|debian|fedora|auto> · CONTROL · pin the persona\n"
+           "[sotctl]   sotctl persona set <nombre|auto|default> · CONTROL · pin the persona\n"
            "[sotctl]   sotctl help                · this\n");
+    /* LAS PERSONAS SE LISTAN DEL CATALOGO · la ayuda las tenia escritas a mano
+     * («alpine|debian|fedora») y quedo vieja al entrar openSUSE.  Una ayuda que
+     * enumera lo que hay es un sitio mas que se olvida. */
+    printf("[sotctl]   personas: ");
+    for (int i = 0; i < lucas_persona_count(); ++i) {
+        const lucas_persona_t *q = lucas_persona_at(i);
+        if (q) printf("%s%s", i ? ", " : "", q->os_id);
+    }
+    printf(", auto, default\n");
 }
 
 /* sotctl reap <session> · the FIRST native CONTROL op (the plane MUTATES the
