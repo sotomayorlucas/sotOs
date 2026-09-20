@@ -631,8 +631,17 @@ ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-336}"
 # dato creible.  Por eso las validaciones van en orden y ninguna escribe antes
 # de haber decidido — y con el buffer chico el tipo y el largo SI salen, que
 # es lo unico que hace util a un BUFFER_TOO_SMALL.
-ntcheck reg     "${DAVE_NTDLL_MAX_REG:-222}"
-ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1046}"
+# Y DE 222 A 214 · TRES CLASES QUE EL HISTOGRAMA SEÑALO.
+#
+# `KeyNameInformation` devuelve la ruta ENTERA y no la hoja — devolver la hoja
+# hace que quien la concatene con la del padre construya `…\Run\…\Run\foo`.
+# `KeyCachedInformation` son las mismas cuentas que `KeyFullInformation` en
+# otro orden, asi que comparten el recorrido del arbol: dos recorridos se
+# separan y la misma clave informa dos numeros segun por donde se pregunte.
+# Y `KeyValueFullInformationAlign64` es la misma estructura con el dato
+# empujado a multiplo de ocho — existe para leer un REG_QWORD sin copiarlo.
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-214}"
+ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1103}"
 # EL TOPE DE file.c SUBIO DE 162 A 169, Y ES UNA MEJORA.
 #
 # El arnes contestaba 0 a `GetSystemDirectoryW`, y file.c (3855-3871) hace
@@ -806,7 +815,28 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1046}"
 #
 # Nueve hallazgos mas sobre DOSCIENTAS CUARENTA Y OCHO aserciones que antes no
 # se ejecutaban — el bloque entero de renombrado moria en su primera fila.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-442}"
+# 442 → 453 · Y OTRA VEZ EL NUMERO QUE IMPORTA ES EL OTRO: 2027 → 2297.
+#
+# LOS ENLACES DUROS.  Un enlace no es una copia ni un acceso directo: es OTRO
+# NOMBRE para el mismo contenido, con el MISMO id.  Escribir por uno se ve por
+# el otro.
+#
+# Importa para lo que daVE cuenta.  Enlazar antes de cifrar es una tecnica
+# real: la muestra crea un segundo nombre, cifra por ahi, y un analisis que
+# mire solo el nombre original ve un archivo que nadie toco.  Con el id
+# compartido, el grafo ve las dos escrituras sobre UN SOLO NODO.
+#
+# `FileLinkInformation` comparte cuerpo con `FileRenameInformation` porque
+# todo lo demas es identico —la colision, el destino abierto, el reemplazo— y
+# la unica diferencia es si el nombre viejo se queda.  Y `NumberOfLinks` de
+# `FileStandardInformation` deja de ser un uno fijo: ese uno decia que no hay
+# enlaces justo cuando los hay.
+#
+# Esto devuelve los DOS bloques que este mismo comentario daba por perdidos mas
+# arriba («Tests skipped: FileLinkInformationEx not supported»): los saltos de
+# file.c bajan de 7 a 5.  Once hallazgos mas sobre DOSCIENTAS SETENTA
+# aserciones que antes no se ejecutaban.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-453}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -833,7 +863,7 @@ ntcheck file    "${DAVE_NTDLL_MAX_FILE:-442}"
 # baja legitimamente cuando la suite gana un `skip()` o cuando un bloque
 # colgado de un exito deja de correr porque el exito era el bug.  Un bajon SIN
 # una de esas dos explicaciones sigue siendo una alarma.
-ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2027}"
+ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2297}"
 # Los tres que LLEGAN AL FINAL llevan el piso bueno · el de aserciones
 # ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
 # syscalls hasta que tambien terminen: no tener resumen que leer es

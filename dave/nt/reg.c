@@ -464,11 +464,21 @@ static uint32_t value_blob(const dave_reg_value_t *v, uint32_t cls,
         memcpy(blob + 8, &nl, 4);
         return 12 + nl;
     }
+    case 4:     /* KeyValueFullInformationAlign64 · LA MISMA, con el dato
+                 * alineado a ocho.  Comparte cuerpo porque es la misma
+                 * estructura: lo unico que cambia es donde empieza `Data`, y
+                 * eso se decide abajo con `cls`.  Darle un cuerpo propio
+                 * seria copiar cinco campos para cambiar uno. */
     case 1: {   /* KeyValueFullInformation
                  * TitleIndex Type DataOffset DataLength NameLength Name[] Data[] */
         *hdr = 20;
         uint32_t nl = to_utf16(blob + 20, cap - 20, v->name);
         uint32_t doff = 20 + nl;
+        /* La variante `Align64` empuja el dato al siguiente multiplo de ocho ·
+         * existe para que un `REG_QWORD` se pueda leer sin copiarlo, y un
+         * desplazamiento sin alinear ahi produce una lectura desalineada en
+         * arquitecturas que no la perdonan. */
+        if (cls == 4) doff = (doff + 7u) & ~7u;
         memcpy(blob + 4, &v->type, 4);
         memcpy(blob + 8, &doff, 4);
         memcpy(blob + 12, &v->size, 4);
@@ -606,11 +616,13 @@ static uint32_t nt_query_key(void *ctx, const uint64_t *args, uint64_t *out)
         memcpy(blob + 12, &nl, 4);
         return put_reg(c, args[2], DAVE_ARG_U32(args[3]), blob, 16 + nl, 16, args[4]);
     }
-    if (cls == 2) {          /* KeyFullInformation · las CUENTAS */
-        /* LastWriteTime(8) TitleIndex(4) ClassOffset(4) ClassLength(4)
-         * SubKeys(4) MaxNameLen(4) MaxClassLen(4) Values(4)
-         * MaxValueNameLen(4) MaxValueDataLen(4) Class[] → 44 de cabecera. */
-        uint32_t subs = 0, maxname = 0;
+    /* Las CUENTAS de una clave las piden DOS clases · `KeyFullInformation` y
+     * `KeyCachedInformation`.  Se calculan una vez: dos recorridos separados
+     * del mismo arbol se separan en cuanto uno aprenda algo que el otro no
+     * —por ejemplo a saltar una clave borrada— y entonces la misma clave
+     * informaria dos numeros distintos segun por donde se pregunte. */
+    uint32_t subs = 0, maxname = 0, vals = 0, maxvn = 0, maxvd = 0;
+    if (cls == 2 || cls == 4) {
         for (uint32_t i = 0; ; ++i) {
             const dave_reg_key_t *ch = dave_reg_child_at_n(c->reg, k->path, k->path_len, i);
             if (!ch) break;
@@ -620,7 +632,6 @@ static uint32_t nt_query_key(void *ctx, const uint64_t *args, uint64_t *out)
             uint32_t l = (uint32_t)ll * 2;
             if (l > maxname) maxname = l;
         }
-        uint32_t vals = 0, maxvn = 0, maxvd = 0;
         for (uint32_t i = 0; ; ++i) {
             const dave_reg_value_t *v = dave_reg_value_at(k, i);
             if (!v) break;
@@ -629,6 +640,48 @@ static uint32_t nt_query_key(void *ctx, const uint64_t *args, uint64_t *out)
             if (l > maxvn) maxvn = l;
             if (v->size > maxvd) maxvd = v->size;
         }
+    }
+
+    if (cls == 3) {
+        /* ── `KeyNameInformation` · EL NOMBRE COMPLETO, NO LA HOJA ────────
+         *
+         * NameLength(4) + Name[] · y el nombre es la RUTA ENTERA, que es
+         * justo lo que la distingue de `KeyBasicInformation`.  Devolver la
+         * hoja aqui haria que quien la concatene con la del padre construya
+         * `…\Run\…\Run\foo` — el mismo error que ya se pago en la
+         * enumeracion, visto desde el otro lado.
+         *
+         * Es ademas como un programa averigua el nombre real de una clave que
+         * abrio por un handle heredado, y el oraculo lo compara contra la
+         * ruta que uso para abrirla (reg.c:2100). */
+        uint32_t nl = to_utf16_n(blob + 4, sizeof(blob) - 4, k->path, k->path_len);
+        memcpy(blob + 0, &nl, 4);
+        return put_reg(c, args[2], DAVE_ARG_U32(args[3]), blob, 4 + nl, 4, args[4]);
+    }
+    if (cls == 4) {
+        /* `KeyCachedInformation` · LastWriteTime(8) TitleIndex(4) SubKeys(4)
+         * MaxNameLen(4) Values(4) MaxValueNameLen(4) MaxValueDataLen(4)
+         * NameLength(4) = 36.
+         *
+         * Son las mismas cuentas que `KeyFullInformation` en OTRO orden y sin
+         * la clase — por eso comparten el recorrido de arriba.  `NameLength`
+         * es el de la HOJA, no el de la ruta: esta clase describe la clave,
+         * no su ubicacion. */
+        size_t ll = 0;
+        (void)leaf_of(k->path, k->path_len, &ll);
+        uint32_t nl = (uint32_t)ll * 2;
+        memcpy(blob + 12, &subs, 4);
+        memcpy(blob + 16, &maxname, 4);
+        memcpy(blob + 20, &vals, 4);
+        memcpy(blob + 24, &maxvn, 4);
+        memcpy(blob + 28, &maxvd, 4);
+        memcpy(blob + 32, &nl, 4);
+        return put_reg(c, args[2], DAVE_ARG_U32(args[3]), blob, 36, 36, args[4]);
+    }
+    if (cls == 2) {          /* KeyFullInformation · las CUENTAS */
+        /* LastWriteTime(8) TitleIndex(4) ClassOffset(4) ClassLength(4)
+         * SubKeys(4) MaxNameLen(4) MaxClassLen(4) Values(4)
+         * MaxValueNameLen(4) MaxValueDataLen(4) Class[] → 44 de cabecera. */
         uint32_t coff = 44;
         memcpy(blob + 12, &coff, 4);
         memcpy(blob + 20, &subs, 4);

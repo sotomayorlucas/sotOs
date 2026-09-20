@@ -32,7 +32,39 @@ dave_fs_file_t *dave_fs_open(dave_fs_t *s, const char *name)
         if (s->f[i].in_use && !s->f[i].deleted &&
             strncmp(s->f[i].name, name, DAVE_FS_NAME_MAX) == 0)
             return &s->f[i];
+    /* ── Y DESPUES LOS ALIAS · un enlace duro es OTRO NOMBRE, no otro
+     * archivo.  Se buscan SEGUNDO a proposito: el nombre propio de un archivo
+     * gana sobre un alias que apunte a otro, porque el alias se crea cuando
+     * el nombre esta libre y el propio no puede estarlo. */
+    for (uint32_t i = 0; i < s->n_alias; ++i)
+        if (strncmp(s->alias[i].name, name, DAVE_FS_NAME_MAX) == 0) {
+            dave_fs_file_t *f = dave_fs_by_id(s, s->alias[i].obj_id);
+            if (f && !f->deleted) return f;
+        }
     return NULL;
+}
+
+int dave_fs_link(dave_fs_t *s, dave_fs_file_t *f, const char *newname)
+{
+    if (!s || !f || f->deleted || !newname || !newname[0]) return 0;
+    if (dave_fs_open(s, newname)) return 0;          /* ya esta tomado */
+    if (s->n_alias >= DAVE_FS_MAX_ALIAS) return 0;
+    size_t n = strlen(newname);
+    if (n >= DAVE_FS_NAME_MAX) return 0;
+    memcpy(s->alias[s->n_alias].name, newname, n);
+    s->alias[s->n_alias].name[n] = 0;
+    s->alias[s->n_alias].obj_id = f->obj_id;
+    s->n_alias++;
+    return 1;
+}
+
+uint32_t dave_fs_links(const dave_fs_t *s, const dave_fs_file_t *f)
+{
+    if (!s || !f) return 1;
+    uint32_t n = 1;
+    for (uint32_t i = 0; i < s->n_alias; ++i)
+        if (s->alias[i].obj_id == f->obj_id) n++;
+    return n;
 }
 
 dave_fs_file_t *dave_fs_create(dave_fs_t *s, const char *name, int *existed)
@@ -171,6 +203,20 @@ void dave_fs_delete(dave_fs_t *s, dave_fs_file_t *f)
      * siempre, y el reciclado de lapidas hace que esa ranura se reuse para
      * un archivo cualquiera. */
     if (f->big) { f->big = 0; s->big_taken = 0; }
+    /* Y SUS ALIAS SE VAN CON EL.
+     *
+     * En NT de verdad, borrar UN nombre deja vivos los demas y el archivo
+     * muere con el ultimo.  daVE borra por HANDLE y el handle no recuerda por
+     * que nombre se abrio, asi que no puede distinguir cual quitar: se van
+     * todos.  Es una divergencia DICHA, y su filo esta del lado seguro — daVE
+     * informa que el archivo desaparecio cuando en Windows podria seguir por
+     * otro nombre, no al reves. */
+    for (uint32_t i = 0; i < s->n_alias; ) {
+        if (s->alias[i].obj_id == f->obj_id) {
+            s->alias[i] = s->alias[s->n_alias - 1];
+            s->n_alias--;
+        } else ++i;
+    }
     if (s->n_live) s->n_live--;
     s->n_deleted++;
     /* El contenido se borra, el NOMBRE y el ID se quedan · la lapida es lo que

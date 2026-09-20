@@ -979,6 +979,75 @@ int main(void)
               "mismo"); }
     }
 
+    grp("LN · ENLAZAR NO ES COPIAR · un archivo, varios nombres, UN id");
+    {
+        #define C_LINK 11u
+        reset(0);
+        dave_handle_t h = 0;
+        chk(open_opts("\\??\\C:\\orig.txt", 2 /*FILE_CREATE*/, 0, &h) == 0,
+            "hay `orig.txt`");
+        memcpy(gm + (BUF - GBASE), "HOLA", 4);
+        { uint64_t a[9] = { h, 0, 0, 0, IOSB, BUF, 4, 0, 0 };
+          chk(call("NtWriteFile", a) == 0, "con contenido"); }
+
+        /* FILE_LINK_INFORMATION · la MISMA forma que el renombrado. */
+        memset(gm + (BUF2 - GBASE), 0, 64);
+        { const char *n = "copia.txt";
+          uint32_t nl = 9 * 2;
+          put32(BUF2 + 16, nl);
+          for (unsigned i = 0; i < 9; ++i) {
+              uint16_t w = (uint16_t)(unsigned char)n[i];
+              memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2);
+          } }
+        { uint64_t a[5] = { h, IOSB, BUF2, 40, C_LINK };
+          chk(call("NtSetInformationFile", a) == 0, "se enlaza a `copia.txt`"); }
+
+        /* EL VIEJO NOMBRE SE QUEDA · eso es lo que lo distingue del
+         * renombrado, y es toda la diferencia. */
+        dave_fs_file_t *a1 = dave_fs_open(&FS, "orig.txt");
+        dave_fs_file_t *a2 = dave_fs_open(&FS, "copia.txt");
+        chk(a1 != 0, "`orig.txt` SIGUE · enlazar no es renombrar");
+        chk(a2 != 0, "y `copia.txt` tambien");
+        chk(a1 == a2,
+            "y son EL MISMO archivo · mismo id, no una copia · asi el grafo "
+            "ve las dos escrituras sobre un solo nodo");
+        chk(dave_fs_links(&FS, a1) == 2, "con DOS nombres");
+
+        /* Escribir por el nombre nuevo SE VE por el viejo · es lo que hace
+         * peligrosa la tecnica de enlazar-y-cifrar. */
+        dave_handle_t h2 = 0;
+        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\copia.txt"), IOSB, 0, 0 };
+          chk(call("NtOpenFile", a) == 0, "se abre por el nombre nuevo");
+          h2 = hout(); }
+        memcpy(gm + (BUF - GBASE), "XXXX", 4);
+        { uint64_t off = 0; put64(BUF2 + 48, off);
+          uint64_t a[9] = { h2, 0, 0, 0, IOSB, BUF, 4, BUF2 + 48, 0 };
+          chk(call("NtWriteFile", a) == 0, "y se escribe por ahi"); }
+        { uint8_t back[4];
+          chk(dave_fs_read(a1, 0, back, 4) == 4 &&
+              memcmp(back, "XXXX", 4) == 0,
+              "el cambio SE VE por el nombre original · un analisis que mire "
+              "solo ese nombre veria un archivo que nadie toco"); }
+
+        /* `NumberOfLinks` lo INFORMA · un uno fijo diria que no hay enlaces
+         * justo cuando los hay. */
+        { uint64_t a[5] = { h, IOSB, BUF2, 24, 5 /*Standard*/ };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get32(BUF2 + 16) == 2, "y `FileStandardInformation` dice DOS");
+
+        /* Un nombre que ya existe no se puede enlazar sin reemplazar. */
+        memset(gm + (BUF2 - GBASE), 0, 64);
+        { const char *n = "copia.txt";
+          put32(BUF2 + 16, 9 * 2);
+          for (unsigned i = 0; i < 9; ++i) {
+              uint16_t w = (uint16_t)(unsigned char)n[i];
+              memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2);
+          } }
+        { uint64_t a[5] = { h, IOSB, BUF2, 40, C_LINK };
+          chk(call("NtSetInformationFile", a) == 0xC0000035u,
+              "y enlazar sobre un nombre tomado es COLLISION"); }
+    }
+
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

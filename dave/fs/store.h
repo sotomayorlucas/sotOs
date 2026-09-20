@@ -56,6 +56,7 @@
 /* El area grande · lo justo para el ntdll sintetizado, con holgura.  Ver
  * `big` en la entrada. */
 #define DAVE_FS_BIG_BYTES   (256u * 1024u)
+#define DAVE_FS_MAX_ALIAS   16
 
 typedef struct {
     int      in_use;
@@ -133,6 +134,23 @@ typedef struct dave_fs {
      * un numero que no distingue un almacen que se las arregla de uno que se
      * quedo sin nada. */
     uint32_t       n_recycled;
+    /* ── LOS ENLACES DUROS · UN ARCHIVO, VARIOS NOMBRES ──────────────────
+     *
+     * Un enlace duro no es una copia ni un acceso directo: es OTRO NOMBRE
+     * para el mismo contenido, con el mismo id.  Escribir por uno se ve por
+     * el otro, y el archivo no desaparece hasta que se borra el ultimo.
+     *
+     * Importa para lo que daVE cuenta.  Enlazar antes de cifrar es una
+     * tecnica real: la muestra crea un segundo nombre, cifra por ahi, y un
+     * analisis que mire solo el nombre original ve un archivo que nadie
+     * toco.  Con el id compartido, el grafo ve las dos escrituras sobre el
+     * MISMO nodo, que es exactamente lo que hay que ver.
+     *
+     * Los alias viven en una tabla APARTE y no como un segundo `name` en la
+     * entrada: un archivo puede tener cero o muchos, y un campo fijo obligaria
+     * a elegir un maximo por archivo en vez de uno global. */
+    struct { char name[DAVE_FS_NAME_MAX]; uint64_t obj_id; } alias[DAVE_FS_MAX_ALIAS];
+    uint32_t       n_alias;
     /* El area grande · el DUEÑO la apunta con `f[i].big`, y `big_taken` dice
      * si esta ocupada.  Un solo hecho en dos sitios seria lo de siempre, asi
      * que `dave_fs_want_big` es la unica que los toca, y juntos. */
@@ -174,6 +192,15 @@ static inline uint32_t dave_fs_cap(const dave_fs_file_t *f)
 { return f->big ? DAVE_FS_BIG_BYTES : DAVE_FS_MAX_BYTES; }
 
 int dave_fs_rename(dave_fs_t *s, dave_fs_file_t *f, const char *newname);
+
+/* ENLAZA `f` con un nombre MAS · devuelve 1 si lo consiguio, 0 si el nombre
+ * ya esta tomado o no queda sitio.  No copia nada: el id es el mismo. */
+int dave_fs_link(dave_fs_t *s, dave_fs_file_t *f, const char *newname);
+
+/* Cuantos nombres tiene `f` · uno el suyo, mas sus alias.  Es el
+ * `NumberOfLinks` que informa `FileStandardInformation`, y un uno fijo ahi
+ * dice que no hay enlaces cuando puede haberlos. */
+uint32_t dave_fs_links(const dave_fs_t *s, const dave_fs_file_t *f);
 void dave_fs_delete(dave_fs_t *s, dave_fs_file_t *f);
 
 /* Enumeracion · devuelve el indice del siguiente archivo VIVO a partir de

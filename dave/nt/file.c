@@ -70,6 +70,8 @@
 #define DAVE_FileNameInformation         9
 #define DAVE_FileRenameInformation      10
 #define DAVE_FileRenameInformationEx    65
+#define DAVE_FileLinkInformation        11
+#define DAVE_FileLinkInformationEx      72
 #define DAVE_FilePositionInformation    14
 #define DAVE_FileModeInformation        16
 #define DAVE_FileAlignmentInformation   17
@@ -534,6 +536,8 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
                   e->cap, DAVE_STATUS_SUCCESS, eof);
         return DAVE_STATUS_SUCCESS;
     }
+    case DAVE_FileLinkInformation:
+    case DAVE_FileLinkInformationEx:
     case DAVE_FileRenameInformation:
     case DAVE_FileRenameInformationEx: {
         /* FILE_RENAME_INFORMATION · ddk/ntifs.h:3125 · en x64:
@@ -584,6 +588,10 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         if (c->mem.read(c->mem.user, args[2], &replace, 1) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
 
+        uint32_t klass = DAVE_ARG_U32(args[4]);
+        int enlazar = (klass == DAVE_FileLinkInformation ||
+                       klass == DAVE_FileLinkInformationEx);
+
         dave_fs_file_t *dst = dave_fs_open(c->fs, name);
         if (dst && dst != f) {
             if (!(replace & 1u)) return DAVE_STATUS_OBJECT_NAME_COLLISION;
@@ -596,8 +604,24 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
             dave_fs_delete(c->fs, dst);
         }
 
-        if (!dave_fs_rename(c->fs, f, name))
+        /* ── ENLAZAR NO ES RENOMBRAR · EL VIEJO NOMBRE SE QUEDA ──────────
+         *
+         * `FileLinkInformation` agrega un nombre; `FileRenameInformation` lo
+         * cambia.  Todo lo de arriba —la colision, el destino abierto, el
+         * reemplazo— es identico, y por eso comparten cuerpo: la unica
+         * diferencia es esta linea.
+         *
+         * Y es una diferencia con filo.  Enlazar antes de cifrar es una
+         * tecnica real: la muestra crea un segundo nombre, cifra por ahi, y
+         * un analisis que mire solo el nombre original ve un archivo que
+         * nadie toco.  Como el id es EL MISMO, el grafo ve las dos escrituras
+         * sobre un solo nodo. */
+        if (enlazar) {
+            if (!dave_fs_link(c->fs, f, name))
+                return DAVE_STATUS_OBJECT_NAME_COLLISION;
+        } else if (!dave_fs_rename(c->fs, f, name)) {
             return DAVE_STATUS_OBJECT_NAME_COLLISION;
+        }
         (void)iosb2(c, args[1], DAVE_STATUS_SUCCESS, 0);
         /* El id NO cambia · por eso el evento habla del MISMO objeto, y el
          * grafo puede encadenar leer→escribir→renombrar sobre un solo nodo. */
@@ -769,7 +793,11 @@ static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *ou
         need = 24;
         if (f) { uint64_t sz = f->size;
                  memcpy(b + 0, &sz, 8); memcpy(b + 8, &sz, 8); }
-        { uint32_t one = 1; memcpy(b + 16, &one, 4); }
+        /* `NumberOfLinks` DE VERDAD · un uno fijo dice que no hay enlaces
+         * duros cuando puede haberlos, y ese es justo el dato que delata la
+         * tecnica de enlazar-y-cifrar. */
+        { uint32_t nl = (f && c->fs) ? dave_fs_links(c->fs, f) : 1u;
+          memcpy(b + 16, &nl, 4); }
         if (f && f->deleted) b[20] = 1;
         /* `Directory` · el dato existe desde que NtCreateFile distingue los
          * dos tipos, y no informarlo aqui seria tenerlo y no decirlo: un
