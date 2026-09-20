@@ -7,6 +7,7 @@
 #include "../nt_table.h"
 #include "../vm/vad.h"
 #include "../pe/pe.h"    /* DAVE_PROT_* · la traduccion que espera el respaldo */
+#include "except.h"   /* dave_apc_queue · la APC de una E/S terminada */
 #include <string.h>
 
 #define CHUNK 256
@@ -110,6 +111,58 @@ static uint32_t file_handle(dave_io_ctx_t *c, uint64_t raw, dave_access_t want,
  *   0 FileHandle  1 Event  2 ApcRoutine  3 ApcContext  4 IoStatusBlock
  *   5 Buffer      6 Length 7 ByteOffset  8 Key
  */
+/* ── LA FINALIZACION DE UNA E/S ─────────────────────────────────────────
+ *
+ * Ver el comentario de io.h.  Dos avisos, y el orden importa: primero se
+ * señala el evento y despues se encola la APC.  Es el orden de NT y no es
+ * cosmetico — el oraculo comprueba que el evento YA esta señalado y que la
+ * APC TODAVIA no corrio en el mismo punto (file.c:661-664): la APC se entrega
+ * en la proxima espera ALERTABLE, no al terminar la E/S. */
+uint32_t dave_nt_io_notify_check(dave_io_ctx_t *c, const uint64_t *args)
+{
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    /* EL EVENTO SE VALIDA ANTES DE HACER NADA · un handle que no es un evento
+     * no se ignora en silencio: la E/S NO ocurre.  Dejarla ocurrir y callar
+     * el aviso es el stub silencioso exacto — el programa espera un evento
+     * que nadie va a señalar y el cuelgue aparece lejos de aqui. */
+    if (args[1]) {
+        if (!c->ht || !c->objs) return DAVE_STATUS_NOT_IMPLEMENTED;
+        const dave_handle_entry_t *e =
+            dave_ht_lookup(c->ht, (dave_handle_t)args[1]);
+        if (!e) return DAVE_STATUS_INVALID_HANDLE;
+        if (e->type != DAVE_OBJ_EVENT) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+        if (!dave_objs_by_id(c->objs, e->obj_id))
+            return DAVE_STATUS_INVALID_HANDLE;
+    }
+    /* Y SI NO HAY DONDE ENCOLAR LA APC, SE DICE · una caja sin estado de
+     * excepciones no puede entregarla, y hacer la E/S igual dejaria al
+     * programa esperando una rutina que nadie va a llamar. */
+    if (args[2] && !c->exc) return DAVE_STATUS_NOT_IMPLEMENTED;
+    return DAVE_STATUS_SUCCESS;
+}
+
+void dave_nt_io_complete(dave_io_ctx_t *c, const uint64_t *args)
+{
+    if (!c || !args) return;
+
+    if (args[1] && c->ht && c->objs) {
+        const dave_handle_entry_t *e =
+            dave_ht_lookup(c->ht, (dave_handle_t)args[1]);
+        if (e && e->type == DAVE_OBJ_EVENT) {
+            dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
+            if (o) o->signaled = 1;
+        }
+    }
+
+    /* LA APC LLEVA EL IOSB · su prototipo es
+     * `void (*)(void *ApcContext, IO_STATUS_BLOCK *iosb, ULONG reserved)`.
+     * Pasarle otra cosa en el segundo argumento haria que el manejador lea el
+     * resultado de la E/S de una direccion cualquiera. */
+    if (args[2] && c->exc)
+        (void)dave_apc_queue((dave_exc_t *)c->exc, c->tid, args[2],
+                             args[3], args[4], 0);
+}
+
 static uint32_t nt_write_file(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
@@ -121,15 +174,13 @@ static uint32_t nt_write_file(void *ctx, const uint64_t *args, uint64_t *out)
     const uint32_t length = DAVE_ARG_U32(args[6]);
     const uint16_t myid   = id_of("NtWriteFile");
 
-    /* Un Event o una APC que no se honran NO se ignoran.  Ignorarlos seria el
-     * stub silencioso exacto: el binario espera a un evento que nadie va a
-     * señalar, o a una APC que nadie va a encolar, y el cuelgue aparece lejos
-     * de aca.  El Hito 2 los implementa; hasta entonces se dicen. */
-    if (args[1] != 0 || args[2] != 0) {
-        io_prov(c, DAVE_PRED_WRITE, myid, args[0], 0,
-                DAVE_STATUS_NOT_IMPLEMENTED, 0);
-        return DAVE_STATUS_NOT_IMPLEMENTED;
-    }
+    /* El aviso se valida ANTES de escribir un byte · ver
+     * `dave_nt_io_notify_check`. */
+    { uint32_t nst = dave_nt_io_notify_check(c, args);
+      if (nst != DAVE_STATUS_SUCCESS) {
+          io_prov(c, DAVE_PRED_WRITE, myid, args[0], 0, nst, 0);
+          return nst;
+      } }
 
     /* ── ESCRIBIR A `NUL` SIEMPRE FUNCIONA, Y NO GUARDA NADA ────────────
      *
@@ -155,6 +206,7 @@ static uint32_t nt_write_file(void *ctx, const uint64_t *args, uint64_t *out)
                           return DAVE_STATUS_ACCESS_VIOLATION; }
           io_prov(c, DAVE_PRED_WRITE, myid, args[0], 0,
                   DAVE_STATUS_SUCCESS, length);
+          dave_nt_io_complete(c, args);
           return DAVE_STATUS_SUCCESS;
       } }
 
@@ -221,6 +273,7 @@ static uint32_t nt_write_file(void *ctx, const uint64_t *args, uint64_t *out)
 
     io_prov(c, DAVE_PRED_WRITE, myid, args[0], e->cap,
             DAVE_STATUS_SUCCESS, length);
+    dave_nt_io_complete(c, args);
     return DAVE_STATUS_SUCCESS;
 }
 

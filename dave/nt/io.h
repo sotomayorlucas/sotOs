@@ -695,6 +695,25 @@ uint32_t dave_om_open_device(dave_io_ctx_t *c, const uint64_t *args);
 /* Los dos que hacen SINCRONO a un handle · ALERT y NONALERT. */
 #define DAVE_FILE_MODE_SYNC   0x00000030u
 
+/* ── LA FINALIZACION DE UNA E/S · el evento y la APC ────────────────────
+ *
+ * `NtReadFile` y `NtWriteFile` reciben, ademas del IOSB, DOS formas de avisar
+ * que la operacion termino: un EVENTO que se señala y una APC que se encola.
+ * Las dos son opcionales y las dos son la forma normal de hacer E/S
+ * superpuesta, asi que ignorarlas es el stub silencioso exacto — el programa
+ * espera un evento que nadie señala o una APC que nadie encola, y el cuelgue
+ * aparece lejisimos de aqui.
+ *
+ * Sale aparte porque la lectura y la escritura tienen que hacer LO MISMO: dos
+ * copias se separan, y la que se separe es la que nadie ejercita.
+ *
+ * `args` es el marco de `NtReadFile`/`NtWriteFile` (Handle, Event, ApcRoutine,
+ * ApcContext, IoStatusBlock, …), que es el mismo en las dos. */
+void dave_nt_io_complete(dave_io_ctx_t *c, const uint64_t *args);
+/* Y la mitad que se mira ANTES · un aviso que no se va a poder dar cancela la
+ * E/S en vez de dejarla ocurrir sin avisar. */
+uint32_t dave_nt_io_notify_check(dave_io_ctx_t *c, const uint64_t *args);
+
 int dave_nt_park_ready(dave_io_ctx_t *c, uint64_t tid, int n, int wait_all,
                        const uint64_t *obj_ids, uint16_t nt_id, uint32_t *out);
 

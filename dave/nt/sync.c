@@ -770,6 +770,29 @@ static uint32_t nt_delay_execution(void *ctx, const uint64_t *args, uint64_t *ou
     dave_io_ctx_t *c = ctx;
     if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
 
+    /* ── ALERTABLE · AQUI ES DONDE UNA APC ENCOLADA SE VUELVE REAL ──────
+     *
+     * `SleepEx(ms, TRUE)` no es un sueño: es el sitio por donde el programa
+     * le da permiso al sistema para correrle una APC.  Es la mitad final de
+     * toda E/S superpuesta con APC —el evento avisa que termino, la APC
+     * corre en la siguiente espera alertable— y es tambien la mecanica
+     * entera de la inyeccion por APC: el que inyecta ENCOLA y espera a que
+     * la victima se duerma asi.
+     *
+     * `STATUS_USER_APC` no es un error: es «tu espera se interrumpio porque
+     * habia una APC», y el que llama reintenta.  Devolver exito haria que el
+     * programa crea que durmio lo que pidio.  Se mira ANTES de dormir,
+     * porque NT entrega la APC en vez de empezar la espera.  */
+    if (DAVE_ARG_BOOL(args[0]) && c->exc) {
+        dave_apc_t a;
+        if (dave_apc_take((dave_exc_t *)c->exc, c->tid, &a)) {
+            c->pending_apc = a;
+            c->apc_pending = 1;
+            return DAVE_STATUS_USER_APC;
+        }
+        c->n_alertable_ignored++;   /* alertable, pero no habia nada */
+    }
+
     uint64_t rel = 0;
     if (args[1]) {
         int64_t iv = 0;

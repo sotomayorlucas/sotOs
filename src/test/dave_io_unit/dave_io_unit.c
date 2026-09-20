@@ -204,16 +204,25 @@ int main(void)
         chk(sink_n == 4, "solo salieron los bytes de la escritura valida");
     }
 
-    grp("5 · CERO STUBS SILENCIOSOS · lo que no se honra se dice");
+    grp("5 · UN AVISO QUE NO SE VA A PODER DAR CANCELA LA E/S");
     {
+        /* `NtWriteFile` lleva DOS formas de avisar que la operacion termino:
+         * un evento que se señala y una APC que se encola.  Las dos estan
+         * implementadas, pero esta caja de prueba no tiene ni almacen de
+         * objetos ni estado de excepciones, o sea que no puede darlas.
+         *
+         * Lo que se comprueba aqui es que eso CANCELA la escritura en vez de
+         * hacerla y callarse.  Escribir y no avisar es el stub silencioso
+         * exacto: el programa espera un evento que nadie va a señalar, y el
+         * cuelgue aparece lejisimos de la llamada. */
         reset_all(); dave_io_register();
         dave_handle_t h = 0;
         dave_io_console_open(&C, DAVE_GENERIC_WRITE, &h);
         size_t n = put("con evento");
         chk(wr(h, IOSB, BUF, (uint32_t)n, 0x1234, 0) == DAVE_STATUS_NOT_IMPLEMENTED,
-            "un Event que nadie va a señalar NO se ignora");
+            "sin almacen de objetos no hay evento que señalar · se dice");
         chk(wr(h, IOSB, BUF, (uint32_t)n, 0, 0x5678) == DAVE_STATUS_NOT_IMPLEMENTED,
-            "una APC que nadie va a encolar tampoco");
+            "y sin estado de excepciones no hay APC que encolar");
         chk(sink_n == 0,
             "y en ninguno de los dos casos se escribe · seria exito a medias");
     }

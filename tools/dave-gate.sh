@@ -1224,7 +1224,29 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1091}"
 # `InternalHigh` los bytes — el IO_STATUS_BLOCK con otros nombres.  Leerlos es
 # todo lo que hace.  Si alguna vez quedara una operacion de verdad pendiente,
 # `STATUS_PENDING` sigue ahi y se contesta ERROR_IO_INCOMPLETE.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-268}"
+# Y 268 → 239 · EL EVENTO Y LA APC · las dos formas de avisar que una E/S
+# TERMINO, que eran stubs DECLARADOS.
+#
+# `NtReadFile` y `NtWriteFile` reciben, ademas del IOSB, un EVENTO que se
+# señala y una APC que se encola.  No son un extra: son la E/S superpuesta
+# entera, y `read_file_test` (file.c:649-900) no hace otra cosa.  daVE
+# contestaba NOT_IMPLEMENTED a toda esa region.
+#
+# El ORDEN es lo que no se puede adivinar: el evento se señala AL TERMINAR la
+# E/S y la APC corre en la siguiente espera ALERTABLE, no antes.  El oraculo
+# lo mide en el mismo punto (file.c:661-664): evento ya señalado, APC todavia
+# sin correr.  Por eso `NtDelayExecution` ahora mira su primer argumento —
+# `SleepEx(1, TRUE)` no es un sueño, es el permiso para que corran las APCs, y
+# es ademas la mecanica entera de la inyeccion por APC.
+#
+# Y un aviso que NO se va a poder dar CANCELA la E/S: un `Event` que no es un
+# evento da OBJECT_TYPE_MISMATCH y el archivo queda como estaba.  Escribir y
+# despues callarse el aviso seria peor que no escribir — el programa espera un
+# evento que nadie va a señalar y el cuelgue aparece lejisimos de la llamada.
+#
+# Las aserciones EJECUTADAS subieron de 2301 a 2309, que es la otra mitad de
+# la noticia: no es que fallen menos, es que se llega a mas.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-239}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -1251,7 +1273,7 @@ ntcheck file    "${DAVE_NTDLL_MAX_FILE:-268}"
 # baja legitimamente cuando la suite gana un `skip()` o cuando un bloque
 # colgado de un exito deja de correr porque el exito era el bug.  Un bajon SIN
 # una de esas dos explicaciones sigue siendo una alarma.
-ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2301}"
+ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2309}"
 # Los tres que LLEGAN AL FINAL llevan el piso bueno · el de aserciones
 # ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
 # syscalls hasta que tambien terminen: no tener resumen que leer es

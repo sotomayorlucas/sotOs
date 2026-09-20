@@ -15,6 +15,8 @@
  */
 #include "../../../dave/fs/store.h"
 #include "../../../dave/nt/io.h"
+#include "../../../dave/nt/object.h"
+#include "../../../dave/nt/except.h"
 #include "../../../dave/telemetry/detect.h"
 #include "../../../dave/nt_table.h"
 #include <stdio.h>
@@ -38,15 +40,22 @@ static dave_handle_table_t HT;
 static dave_fs_t           FS;
 static dave_console_t      CON;
 static dave_prov_t         PROV;
+/* El almacen de OBJETOS y el estado de EXCEPCIONES · los necesitan las dos
+ * formas de avisar que una E/S termino (el evento y la APC), que son la mitad
+ * de la E/S superpuesta y viven cada una en su casa. */
+static dave_nt_objstore_t  OBJS;
+static dave_exc_t          EXC;
 static dave_io_ctx_t       C;
 
 static void reset(uint32_t pid)
 {
     memset(gm, 0, sizeof(gm));
     dave_ht_init(&HT); dave_fs_init(&FS); dave_prov_init(&PROV);
+    dave_objs_init(&OBJS); dave_exc_init(&EXC);
     memset(&CON, 0, sizeof(CON)); CON.obj_id = 0xC0DE;
     memset(&C, 0, sizeof(C));
     C.ht = &HT; C.fs = &FS; C.con = &CON; C.prov = &PROV;
+    C.objs = &OBJS; C.exc = &EXC;
     C.mem.read = g_read; C.mem.write = g_write;
     C.pid = pid; C.tid = pid;
 }
@@ -62,6 +71,7 @@ static void reset(uint32_t pid)
  * mas el nombre, y compartir `BUF` con la escritura haria que la prueba
  * midiera sobre lo que ella misma acaba de poner. */
 #define BUF2 ((uint64_t)GBASE + 0x1800)
+#define TMO  ((uint64_t)GBASE + 0x1880)   /* un LARGE_INTEGER de timeout */
 #define OFF  ((uint64_t)GBASE + 0x380)
 #define REN  ((uint64_t)GBASE + 0x800)
 #define DIR  ((uint64_t)GBASE + 0x1000)
@@ -1366,6 +1376,82 @@ int main(void)
         chk(get64(IOSB) == 0xC0000011u && get64(IOSB + 8) == 0,
             "y aqui el IOSB SI se llena · la operacion termino en este mismo "
             "sitio, y su resultado es ese");
+    }
+
+
+    /* LAS DOS FORMAS DE AVISAR QUE UNA E/S TERMINO.
+     *
+     * `NtReadFile` y `NtWriteFile` reciben, ademas del IOSB, un EVENTO que se
+     * señala y una APC que se encola.  Las dos son la forma normal de hacer
+     * E/S superpuesta, y las dos eran stubs declarados: daVE contestaba
+     * NOT_IMPLEMENTED a la mitad de `read_file_test`. */
+    {
+        grp("el aviso de fin de E/S · el evento y la APC");
+        /* Un pid/tid que NO es cero · una APC se encola PARA UN HILO, y el
+         * cero no nombra a ninguno. */
+        reset(7);
+        (void)dave_sync_register();
+
+        dave_handle_t h = 0;
+        chk(open_file("\\??\\C:\\av.bin", 2 /*FILE_CREATE*/, &h) == 0, "un archivo");
+
+        /* Un evento de NOTIFICACION, apagado. */
+        uint64_t ev[5] = { HOUT, 0x1F0003u /*EVENT_ALL_ACCESS*/, 0, 0, 0 };
+        chk(call("NtCreateEvent", ev) == 0, "y un evento apagado · con SYNCHRONIZE, que es el derecho que hace falta para esperarlo");
+        dave_handle_t he = hout();
+
+        memcpy(gm + (BUF - GBASE), "hola", 4);
+        put64(OFF, 0);
+        { uint64_t a[9] = { h, he, 0x140001000ull /*ApcRoutine*/,
+                            0xC0FFEEull /*ApcContext*/, IOSB, BUF, 4, OFF, 0 };
+          chk(call("NtWriteFile", a) == 0, "se escribe con evento y APC"); }
+
+        /* EL EVENTO QUEDA SEÑALADO · un sondeo lo ve sin esperar. */
+        put64(TMO, 0);
+        { uint64_t a[3] = { he, 0, TMO };
+          chk(call("NtWaitForSingleObject", a) == 0,
+              "el evento quedo SEÑALADO · es como el programa se entera de "
+              "que la E/S termino, y no señalarlo lo deja esperando para "
+              "siempre"); }
+
+        /* LA APC NO CORRIO TODAVIA · se entrega en la proxima espera
+         * ALERTABLE, no al terminar la E/S.  El orden importa y el oraculo lo
+         * mide en el mismo punto (file.c:661-664). */
+        { uint64_t a[2] = { 0, TMO };
+          chk(call("NtDelayExecution", a) == 0,
+              "una espera NO alertable no entrega nada"); }
+        { uint64_t a[2] = { 1 /*Alertable*/, TMO };
+          chk(call("NtDelayExecution", a) == 0x000000C0u /*STATUS_USER_APC*/,
+              "y una ALERTABLE la entrega · `STATUS_USER_APC` no es un error, "
+              "es «tu espera se interrumpio porque habia una APC»"); }
+        chk(C.apc_pending == 1 && C.pending_apc.routine == 0x140001000ull,
+            "con la rutina que se pidio");
+        chk(C.pending_apc.arg1 == 0xC0FFEEull && C.pending_apc.arg2 == IOSB,
+            "y sus dos argumentos · el prototipo es (ApcContext, IOSB, res), "
+            "asi que pasarle otra cosa en el segundo haria que el manejador "
+            "lea el resultado de una direccion cualquiera");
+        { uint64_t a[2] = { 1, TMO };
+          chk(call("NtDelayExecution", a) == 0,
+              "y una sola vez · la cola se vacio"); }
+
+        /* UN EVENTO QUE NO ES UN EVENTO CANCELA LA E/S · no se hace y se
+         * calla.  El archivo tiene que quedar como estaba. */
+        { uint64_t a[5] = { h, IOSB, BUF2, 24, 5 /*FileStandard*/ };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get64(BUF2 + 8) == 4, "el archivo mide 4");
+        put64(OFF, 4);
+        { uint64_t a[9] = { h, h /*no es un evento*/, 0, 0, IOSB, BUF, 4, OFF, 0 };
+          chk(call("NtWriteFile", a) == 0xC0000024u /*TYPE_MISMATCH*/,
+              "un `Event` que no es un evento es OBJECT_TYPE_MISMATCH"); }
+        { uint64_t a[9] = { h, 0x9999 /*no existe*/, 0, 0, IOSB, BUF, 4, OFF, 0 };
+          chk(call("NtWriteFile", a) == 0xC0000008u,
+              "y uno que no existe, INVALID_HANDLE"); }
+        { uint64_t a[5] = { h, IOSB, BUF2, 24, 5 };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get64(BUF2 + 8) == 4,
+            "y el archivo SIGUE midiendo 4 · escribir y despues callarse el "
+            "aviso seria peor que no escribir: el programa espera un evento "
+            "que nadie va a señalar");
     }
 
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

@@ -450,7 +450,6 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !c->fs || !args) return DAVE_STATUS_INVALID_PARAMETER;
-    if (args[1] || args[2]) return DAVE_STATUS_NOT_IMPLEMENTED;   /* Event/APC · Hito 3 */
 
     dave_handle_t h = (dave_handle_t)args[0];
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, h);
@@ -475,6 +474,8 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
     uint32_t st = dave_ht_check_access(c->ht, h, DAVE_FILE_READ_DATA);
     if (st != DAVE_STATUS_SUCCESS) return st;
 
+    { uint32_t nst = dave_nt_io_notify_check(c, args);
+      if (nst != DAVE_STATUS_SUCCESS) return nst; }
     dave_fs_file_t *f = dave_fs_by_id(c->fs, e->obj_id);
     if (!f) return DAVE_STATUS_INVALID_HANDLE;
     /* UN DIRECTORIO NO SE LEE CON `NtReadFile` · se enumera con
@@ -518,6 +519,11 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
          * lo comprueba poniendolo en -1 antes de llamar (file.c:5469). */
         if (e->file_mode & DAVE_FILE_MODE_SYNC)
             (void)iosb2(c, args[4], DAVE_STATUS_END_OF_FILE, 0);
+        /* EL FIN DE ARCHIVO TAMBIEN ES UNA FINALIZACION · la E/S TERMINO,
+         * solo que sin datos.  El evento se señala y la APC se encola igual;
+         * no hacerlo dejaria al programa esperando para siempre un aviso de
+         * una operacion que ya acabo (file.c:694-699). */
+        dave_nt_io_complete(c, args);
         return DAVE_STATUS_END_OF_FILE;
     }
     if (got && c->mem.write(c->mem.user, args[5], tmp, got) != 0)
@@ -547,6 +553,7 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
 
     file_prov(c, DAVE_PRED_READ, "NtReadFile", f->obj_id, e->cap,
               DAVE_STATUS_SUCCESS, got);
+    dave_nt_io_complete(c, args);
     return DAVE_STATUS_SUCCESS;
 }
 
@@ -612,6 +619,7 @@ uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
 
     file_prov(c, DAVE_PRED_WRITE, "NtWriteFile", f->obj_id, e->cap,
               DAVE_STATUS_SUCCESS, put);
+    dave_nt_io_complete(c, args);
     return DAVE_STATUS_SUCCESS;
 }
 

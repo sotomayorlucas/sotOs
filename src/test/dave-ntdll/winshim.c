@@ -2334,7 +2334,28 @@ IMP(RemoveDirectoryW, ds_RemoveDirectoryW);
 IMP(ResetEvent, ds_not_impl);
 IMP(SetFileAttributesA, ds_SetFileAttributesA);
 IMP(SetFileAttributesW, ds_SetFileAttributesW);
-IMP(SleepEx, ds_not_impl);
+/* ── `SleepEx` · DORMIR, Y DEJAR QUE CORRAN LAS APCs ─────────────────────
+ *
+ * Con `alertable` en TRUE no es un sueño: es el sitio por donde el programa
+ * le da permiso al sistema para correrle las APCs que tenga encoladas.  Es la
+ * mitad final de toda E/S superpuesta con APC, y NT lo dice devolviendo
+ * `WAIT_IO_COMPLETION` (192) en vez de 0.
+ *
+ * `STATUS_USER_APC` interrumpe la espera, asi que se REINTENTA hasta que no
+ * quede ninguna — que es lo que hace kernel32.  Contestar a la primera
+ * dejaria las demas sin correr y el programa esperandolas. */
+static DWORD WINAPI ds_SleepEx(DWORD ms, BOOL alertable)
+{
+    LARGE_INTEGER t;
+    t.QuadPart = -((LONGLONG)ms * 10000);
+    NTSTATUS st = NtDelayExecution(alertable ? TRUE : FALSE, &t);
+    if (st != 0x000000C0 /*STATUS_USER_APC*/) return 0;
+    /* Hubo al menos una · se sigue vaciando la cola con esperas de cero. */
+    t.QuadPart = 0;
+    while (NtDelayExecution(TRUE, &t) == 0x000000C0) { }
+    return 192 /*WAIT_IO_COMPLETION*/;
+}
+IMP(SleepEx, ds_SleepEx);
 
 /* ── cadenas anchas · CRT PURA, no respuestas del sistema ────────────────
  *
