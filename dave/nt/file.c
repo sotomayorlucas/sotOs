@@ -400,6 +400,33 @@ static uint32_t nt_open_file(void *ctx, const uint64_t *args, uint64_t *out)
 #define DAVE_FILE_WRITE_TO_END        0xFFFFFFFFFFFFFFFFull
 #define DAVE_FILE_USE_FILE_POINTER    0xFFFFFFFFFFFFFFFEull
 
+/* ── UN HANDLE ASINCRONO NO TIENE PUNTERO, ASI QUE NO PUEDE OMITIR EL
+ *    DESPLAZAMIENTO ──────────────────────────────────────────────────────
+ *
+ * En un handle sincrono el sistema lleva la posicion por el llamador, y por
+ * eso `ByteOffset` puede faltar (NULL) o ser `-2`: las dos formas quieren
+ * decir «desde donde quedo».  En uno abierto con `FILE_FLAG_OVERLAPPED` no
+ * hay ninguna posicion que llevar —la lleva el `OVERLAPPED` de cada
+ * operacion— asi que pedir «desde donde quedo» es una peticion que se
+ * contradice: `STATUS_INVALID_PARAMETER`.
+ *
+ * Y NO SE TOCA EL IOSB.  Es una validacion de parametros, no una E/S que
+ * fallo; NT deja el bloque como estaba, y el oraculo lo comprueba dejandolo
+ * en -1 antes de llamar (file.c:5306).  Escribirlo le diria al programa que
+ * hubo una operacion.
+ *
+ * Costaba caro callarlo: daVE hacia la E/S «desde el puntero» y ADEMAS lo
+ * avanzaba, asi que tres llamadas que en Windows no escriben nada le dejaban
+ * el puntero en 42 — y el fallo se reportaba mucho mas abajo, en un
+ * `SetFilePointer` que no tiene nada que ver (file.c:5335). */
+static int pide_puntero(const dave_io_ctx_t *c, const uint64_t *args,
+                        uint64_t off)
+{
+    (void)c;
+    return !args[7] || off == DAVE_FILE_USE_FILE_POINTER;
+}
+
+
 /* `escribe` distingue las dos direcciones, y NO es un detalle.
  *
  * `-1` es FILE_WRITE_TO_END_OF_FILE · «al final».  Eso solo significa algo
@@ -469,6 +496,8 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
         return DAVE_STATUS_ACCESS_VIOLATION;
     /* Sin tocar el IOSB · ver `offset_invalido`. */
     if (offset_invalido(off, 0)) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!(e->file_mode & DAVE_FILE_MODE_SYNC) && pide_puntero(c, args, off))
+        return DAVE_STATUS_INVALID_PARAMETER;   /* ver `pide_puntero` */
     int usa_puntero = (off == DAVE_FILE_USE_FILE_POINTER);
     if (usa_puntero) off = e->file_pos;
 
@@ -479,8 +508,16 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
     uint32_t got = dave_fs_read(f, off, tmp, len);
     if (got == 0 && len > 0) {
         /* EL FIN DE ARCHIVO NO MUEVE EL PUNTERO · dejarlo avanzar haria que
-         * una lectura fallida corra el puntero de la siguiente. */
-        (void)iosb2(c, args[4], DAVE_STATUS_END_OF_FILE, 0);
+         * una lectura fallida corra el puntero de la siguiente.
+         *
+         * Y EL IOSB SOLO SE TOCA EN UN HANDLE SINCRONO.  En uno sincrono la
+         * operacion termino aqui mismo y su resultado es este (file.c:5116,
+         * donde el oraculo lee `ovl.Internal`).  En uno asincrono el bloque
+         * lo llena la FINALIZACION de la E/S, y una peticion que no llego a
+         * empezar no tiene finalizacion: NT lo deja como estaba y el oraculo
+         * lo comprueba poniendolo en -1 antes de llamar (file.c:5469). */
+        if (e->file_mode & DAVE_FILE_MODE_SYNC)
+            (void)iosb2(c, args[4], DAVE_STATUS_END_OF_FILE, 0);
         return DAVE_STATUS_END_OF_FILE;
     }
     if (got && c->mem.write(c->mem.user, args[5], tmp, got) != 0)
@@ -498,7 +535,12 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
      *
      * Tratarlos igual hace que una lectura con offset explicito deje el
      * puntero quieto, y la siguiente lectura sin offset repita lo mismo. */
-    if (usa_puntero || (e->file_mode & DAVE_FILE_MODE_SYNC))
+    /* EL PUNTERO ES DEL HANDLE SINCRONO Y DE NADIE MAS · en uno asincrono
+     * no hay posicion que llevar, y la E/S no la toca ni siquiera cuando el
+     * desplazamiento fue implicito.  Como un handle asincrono ya no PUEDE
+     * omitir el desplazamiento, `usa_puntero` solo pasa en los sincronos y
+     * la condicion se queda en una. */
+    if (e->file_mode & DAVE_FILE_MODE_SYNC)
         dave_ht_set_file_pos(c->ht, h, off + got);
     st = iosb2(c, args[4], DAVE_STATUS_SUCCESS, got);
     if (st != DAVE_STATUS_SUCCESS) return st;
@@ -523,6 +565,8 @@ uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
     else if (c->mem.read(c->mem.user, args[7], &off, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     if (offset_invalido(off, 1)) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!(e->file_mode & DAVE_FILE_MODE_SYNC) && pide_puntero(c, args, off))
+        return DAVE_STATUS_INVALID_PARAMETER;   /* ver `pide_puntero` */
 
     /* ── UN HANDLE DE SOLO AGREGAR NO PUEDE PISAR NADA ───────────────────
      *
@@ -547,10 +591,8 @@ uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
      * Las DOS mueven el puntero al final de lo escrito: despues de anexar,
      * `SetFilePointer(FILE_CURRENT)` tiene que dar el tamanio nuevo
      * (file.c:4993). */
-    int mueve = 1;
     if (off == DAVE_FILE_WRITE_TO_END)          off = f->size;
     else if (off == DAVE_FILE_USE_FILE_POINTER) off = e->file_pos;
-    else                                        mueve = 0;
 
     uint32_t len = DAVE_ARG_U32(args[6]);
     if (len && !args[5]) return DAVE_STATUS_INVALID_USER_BUFFER;
@@ -560,7 +602,10 @@ uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
         return DAVE_STATUS_ACCESS_VIOLATION;
 
     uint32_t put = dave_fs_write(f, off, tmp, len);
-    if (mueve || (e->file_mode & DAVE_FILE_MODE_SYNC))   /* ver la lectura */
+    /* Igual que en la lectura: SOLO el sincrono.  `-1`
+     * (FILE_WRITE_TO_END_OF_FILE) sobre un handle asincrono escribe al final
+     * y NO mueve nada — el oraculo lo mide justo despues (file.c:5548). */
+    if (e->file_mode & DAVE_FILE_MODE_SYNC)
         dave_ht_set_file_pos(c->ht, (dave_handle_t)args[0], off + put);
     uint32_t st = iosb2(c, args[4], DAVE_STATUS_SUCCESS, put);
     if (st != DAVE_STATUS_SUCCESS) return st;

@@ -1191,7 +1191,33 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1091}"
 # con `FILE_SYNCHRONOUS_IO_ALERT` tiene que decirlo en `FileModeInformation`,
 # igual que un archivo.  La mascara se mudo a io.h para que los dos caminos
 # lean la MISMA — dos copias se separan el dia que una aprenda un bit nuevo.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-320}"
+# Y DE 320 A 274 · UN HANDLE ASINCRONO NO TIENE PUNTERO.
+#
+# Es la unica diferencia real entre abrir con `FILE_SYNCHRONOUS_IO_*` y sin
+# el, y se paga en tres sitios que parecen no tener nada que ver:
+#
+#   · PEDIR «DESDE DONDE QUEDE» SE CONTRADICE.  `ByteOffset` NULL o `-2` en
+#     un handle asincrono es INVALID_PARAMETER, y el IOSB NO se toca: es una
+#     validacion de parametros, no una E/S que fallo.  daVE hacia la lectura
+#     «desde el puntero» y ademas lo avanzaba, asi que tres llamadas que en
+#     Windows no escriben nada le dejaban el puntero en 42 — y el fallo se
+#     reportaba mucho mas abajo, en un `SetFilePointer` que no tiene nada que
+#     ver (file.c:5335).  Es el patron de siempre: el sintoma lejos de la
+#     causa.
+#   · LA E/S NO MUEVE EL PUNTERO, ni siquiera con `-1`
+#     (FILE_WRITE_TO_END_OF_FILE).  En un handle asincrono no hay posicion
+#     que llevar; la lleva el `OVERLAPPED` de cada operacion.
+#   · EL FIN DE ARCHIVO NO LLENA EL IOSB.  En uno sincrono si —la operacion
+#     termino ahi mismo y ese es su resultado (file.c:5056)—; en uno
+#     asincrono el bloque lo llena la FINALIZACION, y una peticion que no
+#     llego a empezar no tiene finalizacion (file.c:5469).
+#
+# Y en la capa Win32, el MISMO fin de archivo se cuenta de dos formas: sin
+# `OVERLAPPED` es exito con cero bytes —asi termina cualquier bucle de
+# lectura— y con `OVERLAPPED` es `ERROR_HANDLE_EOF`, porque el llamador nombro
+# un desplazamiento que esta pasado el final.  NT devuelve lo mismo en los dos
+# casos; la distincion existe en kernel32 y por eso vive en el arnes.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-274}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el

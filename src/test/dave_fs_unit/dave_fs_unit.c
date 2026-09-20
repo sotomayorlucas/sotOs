@@ -98,9 +98,19 @@ static uint32_t call(const char *name, const uint64_t *a)
     uint64_t out = 0;
     return dave_nt_dispatch(&C, dave_nt_by_name(name)->id, (uint64_t *)a, &out);
 }
+/* SINCRONO POR OMISION · es lo que hace `CreateFile` de kernel32 cuando no le
+ * pasan `FILE_FLAG_OVERLAPPED`, o sea lo que usa casi todo programa.
+ *
+ * Importa para este arnes: un handle SIN `FILE_SYNCHRONOUS_IO_*` es
+ * ASINCRONO, y un handle asincrono no tiene puntero de archivo — pedirle una
+ * lectura «desde donde quedo» (ByteOffset NULL o -2) es INVALID_PARAMETER.
+ * Los grupos de abajo prueban justamente el puntero, asi que abrir sin esta
+ * opcion los haria medir otra cosa. */
+#define O_SYNC 0x20u   /* FILE_SYNCHRONOUS_IO_NONALERT */
+
 static uint32_t open_file(const char *path, uint32_t disp, dave_handle_t *h)
 {
-    uint64_t a[11] = { HOUT, ALL, mk_oa(path), IOSB, 0, 0, 0, disp, 0, 0, 0 };
+    uint64_t a[11] = { HOUT, ALL, mk_oa(path), IOSB, 0, 0, 0, disp, O_SYNC, 0, 0 };
     uint32_t st = call("NtCreateFile", a);
     if (h) *h = hout();
     return st;
@@ -109,7 +119,12 @@ static uint32_t open_file(const char *path, uint32_t disp, dave_handle_t *h)
 static uint32_t open_opts(const char *path, uint32_t disp, uint32_t opts,
                           dave_handle_t *h)
 {
-    uint64_t a[11] = { HOUT, ALL, mk_oa(path), IOSB, 0, 0, 0, disp, opts, 0, 0 };
+    /* Se agrega el sincrono SOLO si el llamador no pidio ya uno · un grupo
+     * que pide ALERT a proposito no quiere ADEMAS el NONALERT: le quedaria un
+     * modo que no es ninguno de los dos. */
+    if (!(opts & 0x30u)) opts |= O_SYNC;
+    uint64_t a[11] = { HOUT, ALL, mk_oa(path), IOSB, 0, 0, 0, disp,
+                       opts, 0, 0 };
     uint32_t st = call("NtCreateFile", a);
     if (h) *h = hout();
     return st;
@@ -698,7 +713,13 @@ int main(void)
         #define O_DELETE_ON_CLOSE 0x00001000u
         reset(0);
         dave_handle_t h = 0;
-        chk(open_opts("\\??\\C:\\m.txt", 2 /*FILE_CREATE*/, 0, &h) == 0,
+        /* El primero pide ALERT y el segundo NONALERT · los dos son
+         * sincronos, pero NO son el mismo modo, que es lo que este grupo
+         * comprueba.  Abrir uno de los dos sin ninguna opcion lo haria
+         * ASINCRONO, y un handle asincrono no tiene puntero: la mitad de las
+         * lecturas de mas abajo dejarian de tener sentido. */
+        chk(open_opts("\\??\\C:\\m.txt", 2 /*FILE_CREATE*/,
+                      0x10u /*FILE_SYNCHRONOUS_IO_ALERT*/, &h) == 0,
             "hay un archivo");
 
         /* NtOpenFile(handle, acceso, oa, iosb, share, opts) · SEIS. */
@@ -719,8 +740,8 @@ int main(void)
          * que el modo viva en la entrada de la tabla y no en el almacen. */
         { uint64_t a[5] = { h, IOSB, BUF2, 4, C_MODE };
           chk(call("NtQueryInformationFile", a) == 0, "el primero tambien"); }
-        chk(get32(BUF2) == 0,
-            "y dice CERO · dos handles al mismo archivo NO comparten modo");
+        chk(get32(BUF2) == 0x10u,
+            "y dice el SUYO · dos handles al mismo archivo NO comparten modo");
 
         /* Y no todas las opciones son modo. */
         dave_handle_t h3 = 0;
@@ -836,7 +857,8 @@ int main(void)
 
         /* DOS HANDLES, DOS PUNTEROS · la razon de que viva en el handle. */
         dave_handle_t h2 = 0;
-        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\p.txt"), IOSB, 0, 0 };
+        { uint64_t a[6] = { HOUT, ALL, mk_oa("\\??\\C:\\p.txt"), IOSB, 0,
+                            O_SYNC };
           chk(call("NtOpenFile", a) == 0, "se abre otra vez");
           h2 = hout(); }
         { uint64_t a[5] = { h2, IOSB, BUF2, 8, C_POS };
@@ -1260,6 +1282,90 @@ int main(void)
               "…y CON reemplazar tiene exito · no hay nada que borrar ni nada "
               "que mover"); }
         chk(dave_fs_open(&FS, "Documento.txt") != 0, "y el archivo sigue");
+    }
+
+
+    /* UN HANDLE ASINCRONO NO TIENE PUNTERO.
+     *
+     * Es la unica diferencia real entre abrir con `FILE_SYNCHRONOUS_IO_*` y
+     * sin el, y se paga en tres sitios distintos.  Un handle abierto con
+     * `FILE_FLAG_OVERLAPPED` —que es como abre cualquier programa que quiera
+     * E/S superpuesta— NO lleva posicion: la lleva cada operacion. */
+    {
+        grp("el handle ASINCRONO · sin puntero, y el IOSB no se toca");
+        reset(0);
+
+        dave_handle_t ha = 0;
+        { uint64_t a[11] = { HOUT, ALL, mk_oa("\\??\\C:\\a.bin"), IOSB,
+                             0, 0, 0, 2 /*FILE_CREATE*/, 0 /*sin sincrono*/,
+                             0, 0 };
+          chk(call("NtCreateFile", a) == 0, "se crea un handle ASINCRONO");
+          ha = hout(); }
+
+        memcpy(gm + (BUF - GBASE), "0123456789", 10);
+
+        /* PEDIR «DESDE DONDE QUEDE» SE CONTRADICE · no hay donde.  Ni con
+         * ByteOffset NULL ni con -2. */
+        { uint64_t a[9] = { ha, 0, 0, 0, IOSB, BUF, 4, 0 /*NULL*/, 0 };
+          put64(IOSB, 0xDEADull); put64(IOSB + 8, 0xBEEFull);
+          chk(call("NtWriteFile", a) == 0xC000000Du,
+              "escribir sin ByteOffset es INVALID_PARAMETER");
+          chk(get64(IOSB) == 0xDEADull && get64(IOSB + 8) == 0xBEEFull,
+              "y el IOSB queda COMO ESTABA · es una validacion de "
+              "parametros, no una E/S que fallo: escribirlo le diria al "
+              "programa que hubo una operacion"); }
+        chk(wr(ha, 0xFFFFFFFFFFFFFFFEull /*-2*/, 4) == 0xC000000Du,
+            "y con -2 tambien · las dos formas quieren decir lo mismo");
+        { uint64_t a[9] = { ha, 0, 0, 0, IOSB, BUF, 4, 0 /*NULL*/, 0 };
+          chk(call("NtReadFile", a) == 0xC000000Du, "leer, igual"); }
+        chk(rd(ha, 0xFFFFFFFFFFFFFFFEull, 4) == 0xC000000Du, "y con -2, igual");
+
+        /* CON DESPLAZAMIENTO EXPLICITO SI · y el puntero NO se mueve. */
+        chk(wr(ha, 0, 10) == 0, "con desplazamiento explicito se escribe");
+        { uint64_t a[5] = { ha, IOSB, BUF2, 8, 14 /*FilePositionInformation*/ };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get64(BUF2) == 0,
+            "y el puntero sigue en CERO · en un handle asincrono no hay "
+            "posicion que llevar, y moverla haria que la siguiente lectura "
+            "«desde donde quedo» —que ni siquiera se puede pedir— mintiera");
+
+        /* `-1` ESCRIBE AL FINAL Y TAMPOCO MUEVE NADA. */
+        chk(wr(ha, 0xFFFFFFFFFFFFFFFFull /*-1*/, 4) == 0,
+            "`-1` escribe al final");
+        { uint64_t a[5] = { ha, IOSB, BUF2, 8, 14 };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get64(BUF2) == 0, "y el puntero sigue en cero");
+        { uint64_t a[5] = { ha, IOSB, BUF2, 24, 5 /*FileStandard*/ };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get64(BUF2 + 8) == 14, "pero el archivo crecio a 14");
+
+        /* EL FIN DE ARCHIVO EN UN ASINCRONO NO TOCA EL IOSB. */
+        put64(IOSB, 0xDEADull); put64(IOSB + 8, 0xBEEFull);
+        chk(rd(ha, 14, 4) == 0xC0000011u, "leer pasado el final es END_OF_FILE");
+        chk(get64(IOSB) == 0xDEADull && get64(IOSB + 8) == 0xBEEFull,
+            "y el IOSB sigue intacto · en un asincrono el bloque lo llena la "
+            "FINALIZACION de la E/S, y una peticion que no llego a empezar no "
+            "tiene finalizacion");
+
+        /* EN UNO SINCRONO, LO CONTRARIO EN LOS TRES PUNTOS. */
+        dave_handle_t hs = 0;
+        chk(open_file("\\??\\C:\\a.bin", 1 /*FILE_OPEN*/, &hs) == 0,
+            "el mismo archivo, abierto SINCRONO");
+        chk(rd(hs, 0, 4) == 0, "lee desde el principio");
+        { uint64_t a[5] = { hs, IOSB, BUF2, 8, 14 };
+          (void)call("NtQueryInformationFile", a); }
+        chk(get64(BUF2) == 4,
+            "y el puntero SI avanzo · aunque el desplazamiento fuera "
+            "explicito: en el sincrono el sistema lleva la posicion por el "
+            "llamador, y eso es lo que lo hace sincrono");
+        { uint64_t a[9] = { hs, 0, 0, 0, IOSB, BUF, 4, 0 /*NULL*/, 0 };
+          chk(call("NtReadFile", a) == 0,
+              "y SI puede omitir el desplazamiento"); }
+        put64(IOSB, 0xDEADull); put64(IOSB + 8, 0xBEEFull);
+        chk(rd(hs, 14, 4) == 0xC0000011u, "en el final, END_OF_FILE");
+        chk(get64(IOSB) == 0xC0000011u && get64(IOSB + 8) == 0,
+            "y aqui el IOSB SI se llena · la operacion termino en este mismo "
+            "sitio, y su resultado es ese");
     }
 
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

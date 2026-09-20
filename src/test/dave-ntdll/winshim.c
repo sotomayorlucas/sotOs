@@ -1780,10 +1780,20 @@ static BOOL WINAPI ds_ReadFile(HANDLE h, void *buf, DWORD n,
     LARGE_INTEGER *poff = ds_ovl_off(ov, &off);
     memset(&iosb, 0, sizeof(iosb));
     NTSTATUS st = NtReadFile(h, 0, 0, 0, &iosb, buf, n, poff, 0);
-    /* EL FIN DE ARCHIVO ES EXITO CON CERO BYTES · y en la estructura
-     * `OVERLAPPED` se deja SUCCESS, no END_OF_FILE: el oraculo lo comprueba
-     * leyendo cero bytes de un handle vacio (file.c:5293). */
-    if (st == 0xC0000011u /*STATUS_END_OF_FILE*/) {
+    /* EL FIN DE ARCHIVO SE CUENTA DISTINTO SEGUN COMO SE PIDIO LA LECTURA.
+     *
+     * SIN `OVERLAPPED` —«leeme desde donde quedaste»— llegar al final es
+     * EXITO con cero bytes: es como termina cualquier bucle de lectura, y
+     * devolver un error lo haria parecer roto.
+     *
+     * CON `OVERLAPPED` —«leeme DESDE AQUI»— el llamador nombro un
+     * desplazamiento que esta pasado el final, y eso si es un error:
+     * `ERROR_HANDLE_EOF`, con `Internal` en STATUS_END_OF_FILE (file.c:5113).
+     *
+     * Son la misma condicion del modelo contada de dos formas, y la
+     * diferencia esta aqui —en la capa Win32— porque es aqui donde existe la
+     * distincion: NT devuelve STATUS_END_OF_FILE en los dos casos. */
+    if (st == 0xC0000011u /*STATUS_END_OF_FILE*/ && !ov) {
         ds_ovl_done(ov, 0, 0);
         return TRUE;
     }
