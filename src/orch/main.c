@@ -1446,6 +1446,107 @@ static void dave_run(const char *what, const void *pe, unsigned long sz,
     g_validate_used[0] = false;
 }
 
+/* ── UN .exe CONOCIDO Y REAL · whoami.exe de Windows 11 ───────────────────
+ *
+ * No es un binario escrito para esta demo: es el que trae el Windows de este
+ * disco, byte por byte.  Importa de ONCE DLLs —ADVAPI32, KERNEL32, msvcrt,
+ * USER32, WS2_32, VERSION, AUTHZ, SspiCli, wkscli, netutils y ntdll— y daVE
+ * presenta UNA.
+ *
+ * No se espera que imprima el nombre de usuario.  Lo que se mide es otra
+ * cosa, y es la que sirve: HASTA DONDE LLEGA, QUE PIDIO, y POR QUE PARA.  Un
+ * cargador que se niega a abrirlo no dice nada; uno que lo carga, lo arranca
+ * y registra sus primeras llamadas dice exactamente que le falta al sistema
+ * para correrlo — que es la diferencia entre «no soportado» y una hoja de
+ * ruta. */
+static void orch_handle_dave_real(void)
+{
+    const void *pe = NULL; unsigned long sz = 0; const char *src = "?";
+    if (spawn_load_elf("whoami.exe", &pe, &sz, &src) != 0) {
+        printf("[dave] aviso · 'whoami.exe' no esta en el binstore\n");
+        return;
+    }
+    printf("[dave] === UN .exe REAL DE WINDOWS · whoami.exe · %lu bytes via %s ===\n",
+           sz, src);
+    dave_run("whoami.exe", pe, sz, 0,
+             "UN .exe CONOCIDO · whoami.exe de Windows 11, sin tocar");
+}
+
+/* ── OCI · UNA IMAGEN DE CONTENEDOR, CORRIDA EN UNA sotBox ────────────────
+ *
+ * LA METODOLOGIA, Y POR QUE NO ES «PORTAR DOCKER»
+ *
+ * Docker no es un formato de ejecucion: es un demonio que habla con un
+ * runtime (runc) que habla con el kernel de Linux por namespaces, cgroups y
+ * capabilities.  Portar ESO a sotOs seria portar la implementacion de un
+ * aislamiento que sotOs ya tiene, y tenerlo dos veces.
+ *
+ * Lo que SI es un formato es la imagen: un rootfs en capas mas un
+ * `config.json`.  Y una sotBox ya es lo que un contenedor QUIERE ser — un
+ * espacio de direcciones propio, su vspace, su tabla de capabilities, su
+ * arena de memoria acotada y su vista de archivos.  Asi que la integracion no
+ * es un puerto: es un SHIM que traduce el config a una especificacion de
+ * sotBox.
+ *
+ *   config.json          →  sotBox
+ *   ───────────────────────────────────────────────────────────────────
+ *   rootfs (las capas)   →  el arbol montado en sotfs
+ *   process.args         →  argv del spawn
+ *   process.env          →  envp del spawn
+ *   process.cwd          →  el directorio de trabajo
+ *   linux.namespaces     →  NO se traduce · una sotBox ya esta aislada por
+ *                           construccion; no hay nada que «desconectar»
+ *   linux.resources      →  la arena de la caja (su tope de memoria ES el
+ *                           cgroup)
+ *   process.capabilities →  las capabilities de seL4 que se le dan, que es
+ *                           el modelo de verdad y no una lista de excepciones
+ *   mounts               →  las vistas de sotfs
+ *
+ * Lo que esta demo demuestra es la parte que no se puede afirmar sin correrla:
+ * que el BINARIO DE LA IMAGEN —no uno parecido, no uno recompilado— ejecuta.
+ * El busybox de abajo salio de `alpine:3.20` con `podman save`, y llega al
+ * binstore byte por byte. */
+static void orch_handle_oci(void)
+{
+    printf("[oci] handler START\n");
+    const void *bb = NULL; unsigned long bbsz = 0; const char *bbsrc = "?";
+    if (spawn_load_elf("oci-busybox", &bb, &bbsz, &bbsrc) != 0) {
+        printf("[oci] 'oci-busybox' no esta en el binstore · ABORT\n");
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+    printf("[oci] imagen: docker.io/library/alpine:3.20\n");
+    printf("[oci]   config digest sha256:bf8527eb54c3…a731 · Cmd=[\"/bin/sh\"] · 1 capa\n");
+    printf("[oci]   /bin/busybox de ESA capa · %lu bytes via %s · PIE musl\n",
+           bbsz, bbsrc);
+    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+
+    vfs_set_profile(LUCAS_PROFILE_ALPINE);
+    vfs_set_tier(0);
+
+    /* Lo que el shim traduciria del config · aqui se pasa a mano para que se
+     * vea QUE es lo que hay que traducir. */
+    extern void sotbox_spawn_set_envp_next(const char *const envp[]);
+    static const char *const OCI_ENVP[] = {
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        NULL };
+
+    /* `busybox` sin applet imprime su version y su lista · sale de ESTE
+     * binario, asi que es la prueba de que corrio el de la imagen. */
+    sotbox_spawn_set_envp_next(OCI_ENVP);
+    glibcdyn_run("oci-busybox", (const char *const[]){ "busybox", NULL },
+                 "OCI · busybox de alpine:3.20 · su propia version");
+    sotbox_spawn_set_envp_next(OCI_ENVP);
+    glibcdyn_run("oci-busybox", (const char *const[]){ "uname", "-a", NULL },
+                 "OCI · uname -a desde el contenedor");
+    sotbox_spawn_set_envp_next(OCI_ENVP);
+    glibcdyn_run("oci-busybox", (const char *const[]){ "sh", "-c",
+                 "echo \"hola desde alpine:3.20 sobre sotOs\"; id; pwd", NULL },
+                 "OCI · /bin/sh -c · el Cmd del config.json");
+
+    printf("[oci] handler DONE\n");
+}
+
 static void orch_handle_dave(void)
 {
     printf("[dave] handler START\n");
@@ -1489,6 +1590,9 @@ static void orch_handle_dave(void)
       } else {
           printf("[dave] aviso · 'wow32i.exe' no esta en el binstore\n");
       } }
+
+    /* Un .exe CONOCIDO Y REAL · ver el comentario de la funcion. */
+    orch_handle_dave_real();
 
     /* ── maCH · HITO 9 · un Mach-O se RECONOCE, no se carga ───────────────
      *
@@ -4412,6 +4516,10 @@ int main(int argc, char *argv[]) {
             case ORCH_OP_GLIBCDYN: {
                 if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
                 orch_handle_glibcdyn(); /* glibc-dynamic PIE via real ld-linux */
+                /* OCI · el binario de una imagen de contenedor DE VERDAD ·
+                 * comparte el runner porque comparte el caso: un PIE
+                 * dinamico que resuelve su interprete por el VFS. */
+                orch_handle_oci();
                 break;
             }
             case ORCH_OP_DAVE: {
@@ -5620,6 +5728,10 @@ int main(int argc, char *argv[]) {
                         } else if (shell_op == ORCH_OP_GLIBCDYN) {
                             /* compat-host · glibc-dynamic PIE via real ld-linux · same contract. */
                             orch_handle_glibcdyn();
+                            /* …y el binario de una IMAGEN OCI de verdad · el
+                             * mismo contrato, que es justo el punto: una
+                             * sotBox ya es lo que un contenedor quiere ser. */
+                            orch_handle_oci();
                         } else if (shell_op == ORCH_OP_INSTALL) {
                             /* install-arc P0.2 · dpkg-deb -x extracts a real tree to /tmp · same contract. */
                             orch_handle_install();

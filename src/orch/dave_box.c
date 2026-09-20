@@ -395,8 +395,15 @@ struct resolve_ctx {
     /* Los nombres que NO se resolvieron · se guardan TODOS los que quepan,
      * no solo el ultimo.  «La ultima que falto» no sirve para nada cuando
      * faltan tres: la que mata la corrida puede ser cualquiera de ellas, y
-     * hasta que no se nombran hay que adivinar. */
-    const char          *miss_names[8];
+     * hasta que no se nombran hay que adivinar.
+     *
+     * SE COPIAN, no se apunta.  `dave_pe_imports_foreach` lee cada nombre a
+     * un buffer LOCAL suyo y se lo pasa al callback; guardarse el puntero deja
+     * una referencia a una pila que ya volvio.  El sintoma fue perfecto en su
+     * inutilidad: `faltan: , , , ,` — ocho nombres vacios donde tenia que
+     * haber ocho funciones, justo en la corrida del primer .exe real, que es
+     * cuando mas falta hacian. */
+    char                 miss_names[8][48];
     unsigned             n_miss_names;
 };
 
@@ -413,8 +420,11 @@ static int find_export_cb(void *u, const char *name, uint16_t ord, uint32_t rva)
 static void note_missing(struct resolve_ctx *c, const char *name)
 {
     c->last_missing = name;
-    if (c->n_miss_names < sizeof(c->miss_names)/sizeof(c->miss_names[0]))
-        c->miss_names[c->n_miss_names++] = name;
+    if (c->n_miss_names >= sizeof(c->miss_names)/sizeof(c->miss_names[0])) return;
+    char *d = c->miss_names[c->n_miss_names++];
+    size_t k = 0, cap = sizeof(c->miss_names[0]) - 1;
+    while (name && name[k] && k < cap) { d[k] = name[k]; k++; }
+    d[k] = 0;
 }
 
 static uint64_t dave_resolve_import(void *user, const char *dll,
@@ -878,8 +888,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         printf("[dave] IAT · %u resueltas · %u atadas al stub NOT_IMPLEMENTED",
                rctx.bound, rctx.missing);
         for (unsigned i = 0; i < rctx.n_miss_names; ++i)
-            printf("%s%s", i ? ", " : " · faltan: ",
-                   rctx.miss_names[i] ? rctx.miss_names[i] : "(?)");
+            printf("%s%s", i ? ", " : " · faltan: ", rctx.miss_names[i]);
         if (rctx.missing > rctx.n_miss_names)
             printf(", +%u mas", rctx.missing - rctx.n_miss_names);
         printf("\n");
@@ -1039,6 +1048,23 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         return -1;
     }
     uintptr_t sp = (uintptr_t)stack_top;
+    /* EL ESPACIO DE SOMBRA VA ARRIBA DE rsp, Y TIENE QUE EXISTIR.
+     *
+     * El ABI de x64 de Windows dice que el LLAMANTE reserva 32 bytes encima
+     * del retorno para que el llamado guarde ahi sus cuatro primeros
+     * argumentos.  El prologo que emite MSVC lo usa SIEMPRE, aun sin
+     * argumentos: `mov [rsp+8], rbx` es literalmente la primera instruccion
+     * de medio Windows.
+     *
+     * daVE ponia rsp en el tope EXACTO de la pila mapeada, asi que `rsp+8`
+     * caia una pagina afuera.  Con los binarios de esta casa no se vio nunca
+     * —los escribi yo y empiezan con `sub rsp`— y lo encontro el primer .exe
+     * REAL que se cargo: whoami.exe de Windows 11 murio en su instruccion
+     * numero uno, con un VMFault en 0x10041000 que no menciona la palabra
+     * «sombra» por ningun lado.
+     *
+     * 256 bytes: los 32 del contrato y holgura para el marco del arranque. */
+    sp -= 0x100;
     sp &= ~(uintptr_t)0xF;          /* 16 */
     sp -= 8;                        /* como si un `call` hubiera empujado el
                                      * retorno · deja rsp+8 multiplo de 16 */
