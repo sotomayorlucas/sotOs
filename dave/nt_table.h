@@ -197,6 +197,23 @@ typedef void (*dave_nt_trace_t)(void *sink, int phase, uint16_t id,
                                 uint32_t status);
 
 void dave_nt_set_hook(dave_nt_hook_t hook, void *policy);
+
+/* ── APLICAR LA CADENA FUERA DE UNA SYSCALL ────────────────────────────────
+ *
+ * Hay superficie de sistema que el programa lee SIN llamar a nadie —
+ * `KUSER_SHARED_DATA` es el caso grande, y el PEB el otro—, y una politica que
+ * miente por la tabla `Nt*` y deja esa memoria con la verdad se CONTRADICE a
+ * si misma.  La contradiccion es mas detectable que cualquiera de las dos
+ * respuestas por separado: basta comparar `NtQuerySystemTime` con la pagina.
+ *
+ * `id` va en 0 · no es ninguna Nt*, y darle el de una haria que la auditoria
+ * («que mintio esta politica») nombre una llamada que nadie hizo.  El `name`
+ * dice de donde viene.
+ *
+ * Devuelve el `status` transformado; `out` puede venir y salir cambiado, y el
+ * funtor recibe la caja en `call_ctx` para reescribir su memoria. */
+uint32_t dave_nt_apply_hook(void *call_ctx, dave_hook_cat_t cat,
+                            const char *name, uint32_t status, uint64_t *out);
 void dave_nt_set_trace(dave_nt_trace_t trace, void *sink);
 
 /* Registra la implementacion de una Nt* y la marca IMPL.  Devuelve 0 si el ID

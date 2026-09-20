@@ -238,6 +238,7 @@ set(DAVE_SOURCES
     ${CMAKE_SOURCE_DIR}/dave/nt_syscalls_26100.c
     ${CMAKE_SOURCE_DIR}/dave/nt/io.c
     ${CMAKE_SOURCE_DIR}/dave/nt/frame.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/kuser.c
     ${CMAKE_SOURCE_DIR}/dave/nt/proc.c
     ${CMAKE_SOURCE_DIR}/dave/nt/object.c
     ${CMAKE_SOURCE_DIR}/dave/nt/om.c

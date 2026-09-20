@@ -372,11 +372,32 @@ ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-225}"
 #       EXITO y liberaba de verdad, asi que sesenta lineas median sobre
 #       memoria que ya no existia
 #
-# Sigue SIN llegar al final · ahora se muere leyendo KUSER_SHARED_DATA
-# (0x7FFE0000), que daVE no mapea · es el hallazgo F1, que ya era un requisito
-# pendiente del Hito 5 por el hook de TIMING.
-ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2500}"
-ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-454}"
+# Y DE 454 A 459 · con KUSER_SHARED_DATA mapeada y `VirtualAlloc` traducido.
+#
+# La pagina cerro el hallazgo F1: se mapea en 0x7FFE0000, se escribe con la
+# MISMA verdad que contestan las Nt* de tiempo, y PASA POR LA CADENA DE
+# DECEPTION — que era el requisito pendiente del Hito 5.  Una politica que
+# miente por la tabla y deja la pagina con la verdad se contradice a si misma,
+# y la contradiccion es mas detectable que cualquiera de las dos respuestas.
+#
+# Sigue SIN llegar al final · ahora se muere en `CreateFileMappingW(SEC_IMAGE)`
+# sobre su propia imagen, que es el cargador de PE otra vez: secciones de
+# IMAGEN con sus reubicaciones, no memoria compartida a secas.
+# HITO 5 · LA PAGINA QUE SE LEE SIN SYSCALL · el hallazgo F1, cerrado.
+#
+# `NtGetTickCount`, `NtQuerySystemTime` y `GetTickCount()` NO bajan al kernel:
+# leen KUSER_SHARED_DATA en 0x7FFE0000.  Cualquier packer la lee el mismo.  Un
+# enganche sobre la tabla `Nt*` no ve pasar ninguna de esas comprobaciones.
+#
+# Ahora la pagina existe, se escribe con la MISMA verdad que contestan las Nt*
+# de tiempo —el mismo `uptime_100ns`, para que el reloj no se contradiga
+# consigo mismo— y pasa por la cadena de deception antes de publicarse.
+[ "$(g 'KUSER_SHARED_DATA en 0x7ffe0000')" -ge 1 ] \
+  && echo "PASS · HITO 5 · KUSER_SHARED_DATA mapeada · la superficie que un hook de Nt* NO alcanza" \
+  || { echo "FAIL · no se mapeo KUSER_SHARED_DATA"; fail=1; }
+
+ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-2600}"
+ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-459}"
 ntcheck reg     "${DAVE_NTDLL_MAX_REG:-447}"
 ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-900}"
 # EL TOPE DE file.c SUBIO DE 162 A 169, Y ES UNA MEJORA.

@@ -29,6 +29,7 @@
 #include "../../dave/pe/clr.h"
 #include "../../dave/vm/mapper_sel4.h"
 #include "../../dave/nt/frame.h"
+#include "../../dave/nt/kuser.h"
 #include "../../dave/nt/io.h"
 #include "../../dave/nt/object.h"
 #include "../../dave/nt/module.h"
@@ -1083,8 +1084,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         P.tid = b->ctx.tid;
         /* being_debugged queda en 0 · es la VERDAD (daVE no es un depurador de
          * NT) y la politica de deception es la que decide si mentir. */
-        uint64_t pages[3] = { DAVE_TEB_BASE, DAVE_PEB_BASE, DAVE_LDR_BASE };
-        for (int i = 0; i < 3; ++i)
+        /* KUSER_SHARED_DATA entra en la MISMA lista · su direccion es fija
+         * en el ABI de NT (0x7FFE0000) y todo proceso la tiene.  Mapearla
+         * aparte seria tener dos sitios que deciden que paginas de sistema
+         * lleva una caja, y el dia que se agregue la tercera una de las dos
+         * se olvidaria.  Ver dave/nt/kuser.h: es el hallazgo F1. */
+        uint64_t pages[4] = { DAVE_TEB_BASE, DAVE_PEB_BASE, DAVE_LDR_BASE,
+                              DAVE_KUSER_BASE };
+        for (int i = 0; i < 4; ++i)
             /* El TEB principal se mapea DAVE_TEB_SIZE · el numero venia
              * escrito a mano («2») al lado de una constante que dice lo
              * mismo, y ese es el defecto de siempre en miniatura: al crecer
@@ -1235,6 +1242,18 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * TEB y esa lista tienen que decir lo MISMO sobre la misma pila. */
         b->ctx.stack_base  = b->peb_desc.stack_base;
         b->ctx.stack_limit = b->peb_desc.stack_limit;
+        /* Y LA PAGINA COMPARTIDA · se escribe en el mismo sitio que el PEB
+         * porque es el mismo hecho: lo que la caja PRESENTA como sistema.
+         * Su contenido sale del contexto —el mismo que contestan las `Nt*` de
+         * tiempo— para que el reloj de la pagina y el de las syscalls no se
+         * puedan separar. */
+        if (dave_kuser_write(&b->ctx, DAVE_KUSER_BASE) != DAVE_STATUS_SUCCESS)
+            printf("[dave] aviso · no se pudo escribir KUSER_SHARED_DATA\n");
+        else
+            printf("[dave] KUSER_SHARED_DATA en 0x%llx · la pagina que se lee "
+                   "SIN syscall (hallazgo F1)\n",
+                   (unsigned long long)DAVE_KUSER_BASE);
+
         if (dave_peb_write(&b->ctx, &b->peb_desc) != DAVE_STATUS_SUCCESS) {
             printf("[dave] no se pudo escribir el PEB/TEB\n");
             dave_box_release(b); return -1;

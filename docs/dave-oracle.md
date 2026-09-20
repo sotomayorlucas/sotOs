@@ -3006,3 +3006,80 @@ cosas se destraban con lo mismo.
 | `large_int.c` | 38 | 661 | ✅ |
 | `sync.c` | 140 | 231 | ✅ |
 | `virtual.c` | 454 | — | ❌ · `KUSER_SHARED_DATA` |
+
+---
+
+## Trigésima sexta tanda · **F1 cerrado** · la página que se lee sin syscall
+
+```
+PASS · HITO 5 · KUSER_SHARED_DATA mapeada · la superficie que un hook de Nt* NO alcanza
+```
+
+### El agujero que esta página tapa
+
+En x64 hay datos del sistema que el programa lee **directamente de memoria**,
+sin pasar por el kernel. Windows los publica en una página de sólo lectura
+mapeada en `0x7FFE0000` en todo proceso:
+
+- `NtGetTickCount` y `NtQuerySystemTime` **no son syscalls** — su ntdll es un
+  `jmp` a código de usuario que lee de ahí;
+- `GetTickCount()` de kernel32 tampoco baja al kernel;
+- y cualquier packer lee la página él mismo, sin llamar a nadie.
+
+Es el hallazgo **F1**, y era requisito pendiente del Hito 5 desde que se
+escribió: *una política que miente sobre el tiempo por la tabla `Nt*` y deja la
+página con la verdad se contradice a sí misma, y la contradicción es más
+detectable que cualquiera de las dos respuestas por separado* — basta comparar
+las dos.
+
+### Los valores salen del mismo sitio que las `Nt*`
+
+`boot_time_100ns`, `uptime_100ns`, `qpc_freq` y `n_processors` del contexto: los
+mismos que contestan `SystemTimeOfDayInformation` y `SystemBasicInformation`.
+Separarse aquí dejaría una máquina cuyo reloj no cuadra consigo mismo, que es un
+tell que ninguna máquina real tiene.
+
+Y **la deception se aplica a `uptime`, no a cada campo**. Los campos son el
+mismo hecho en tres unidades —tiempo de interrupción, hora del sistema y
+ticks—; dejarlos mentir por separado daría exactamente esa máquina imposible.
+Un funtor toca una magnitud y las tres salen coherentes.
+
+`dave_nt_apply_hook()` es la entrada nueva: aplicar la cadena **fuera de una
+syscall**, con `id = 0` porque no es ninguna `Nt*` —darle el de una haría que
+la auditoría nombre una llamada que nadie hizo— y con el rastro puesto, porque
+que una política reescriba la página compartida es tan auditable como que
+reescriba una respuesta.
+
+### El candado sin candado
+
+`KSYSTEM_TIME` es `{ ULONG LowPart; LONG High1Time; LONG High2Time; }`. Los dos
+campos altos no son un descuido: quien lee toma `High1`, `LowPart` y `High2`, y
+si los dos altos no coinciden vuelve a empezar. Escribir sólo uno deja al lector
+girando para siempre sobre un valor que nunca se estabiliza.
+
+### Y `VirtualAlloc` no es `NtAllocateVirtualMemory` con otro nombre
+
+Win32 documenta que con `lpAddress` NULL el sistema elige la dirección — y para
+elegirla hay que **reservar**, aunque el llamador sólo haya pedido
+`MEM_COMMIT`. La `Nt*` no hace eso.
+
+Pasar el `type` tal cual falla justo en la llamada más común que existe:
+`VirtualAlloc(NULL, n, MEM_COMMIT, ...)`. El oráculo la hace en
+`virtual.c:2102` para copiar el stub de `NtClose` a memoria RWX y llamarlo
+desde ahí — que es, literalmente, la técnica que daVE existe para observar.
+
+### Marcador
+
+`virtual.c`: 454 → **459** hallazgos, 2616 → 2655 syscalls. Gate **72 PASS**.
+
+Muere ahora en `CreateFileMappingW(SEC_IMAGE)` sobre su propia imagen — el
+cargador de PE otra vez: secciones de **imagen** con sus reubicaciones, no
+memoria compartida a secas.
+
+### Lo que queda anotado y no se inventó
+
+`NumberOfPhysicalPages` queda en **cero**, y es una divergencia declarada: daVE
+no modela la memoria física de la máquina —su arena es por caja— y un número
+inventado ahí sería indistinguible de una medición para quien lo lea. Es justo
+el dato que mira un anti-sandbox, así que el día que daVE tenga una respuesta
+honesta va ahí.

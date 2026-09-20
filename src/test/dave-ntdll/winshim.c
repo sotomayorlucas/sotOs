@@ -873,9 +873,22 @@ static BOOL WINAPI ds_IsBadStringPtrW(const unsigned short *s, UINT_PTR n)
 static BOOL WINAPI ds_IsBadStringPtrA(const char *s, UINT_PTR n)
 { (void)s; (void)n; return FALSE; }
 
+/* `VirtualAlloc` NO es `NtAllocateVirtualMemory` con otro nombre.
+ *
+ * Win32 documenta que con `lpAddress` NULL el sistema elige la direccion — y
+ * para elegirla hay que RESERVAR, aunque el llamador solo haya pedido
+ * `MEM_COMMIT`.  La `Nt*` no hace eso: sin `MEM_RESERVE` exige que el rango ya
+ * este reservado, y con base NULL no hay ninguno.
+ *
+ * Pasar el `type` tal cual es el atajo evidente y falla justo en la llamada
+ * mas comun que existe: `VirtualAlloc(NULL, n, MEM_COMMIT, ...)`.  El oraculo
+ * la hace en `virtual.c:2102` para copiar el stub de `NtClose` a memoria RWX y
+ * llamarlo desde ahi — que es, literalmente, la tecnica que daVE existe para
+ * observar. */
 static void *WINAPI ds_VirtualAlloc(void *addr, SIZE_T size, DWORD type, DWORD prot)
 {
     PVOID b = addr; SIZE_T s = size;
+    if (!addr) type |= 0x2000u /*MEM_RESERVE*/;
     if (NtAllocateVirtualMemory(CURRENT_PROCESS, &b, 0, &s, type, prot) != DS_SUCCESS)
         return 0;
     return b;

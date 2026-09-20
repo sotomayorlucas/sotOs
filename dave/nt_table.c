@@ -405,6 +405,20 @@ static dave_nt_hook_t    g_hook;      static void *g_policy;
 static dave_nt_trace_t   g_trace;     static void *g_sink;
 
 void dave_nt_set_hook(dave_nt_hook_t h, void *p)  { g_hook = h;  g_policy = p; }
+
+uint32_t dave_nt_apply_hook(void *call_ctx, dave_hook_cat_t cat,
+                            const char *name, uint32_t status, uint64_t *out)
+{
+    if (!g_hook) return status;
+    /* Se TRAZA igual que una llamada · que una politica reescriba la pagina
+     * compartida es un hecho tan auditable como que reescriba una respuesta,
+     * y dejarlo fuera del rastro haria que el grafo muestre una maquina cuyo
+     * reloj cambio sin que nadie lo tocara. */
+    if (g_trace) g_trace(g_sink, 0, 0, name ? name : "(memoria)", NULL, 0);
+    uint32_t st = g_hook(g_policy, call_ctx, cat, 0, status, NULL, out);
+    if (g_trace) g_trace(g_sink, 1, 0, name ? name : "(memoria)", NULL, st);
+    return st;
+}
 void dave_nt_set_trace(dave_nt_trace_t t, void *s){ g_trace = t; g_sink = s; }
 
 int dave_nt_register(uint16_t id, dave_nt_handler_t fn)
