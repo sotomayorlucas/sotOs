@@ -2,6 +2,7 @@
  * daVE · objetos NT sincronizables · el porque esta en object.h.
  */
 #include "object.h"
+#include "../reg/store.h"
 #include "../nt_table.h"
 #include <string.h>
 
@@ -750,7 +751,37 @@ static uint32_t nt_query_object(void *ctx, const uint64_t *args, uint64_t *out)
      * descubrir. */
     const char *name = "";
     uint32_t nch = 0;
-    if (c->objs) {
+
+    /* ── PERO «EL OBJETO» VIVE EN TRES SITIOS ─────────────────────────────
+     *
+     * daVE tiene TRES almacenes con ids propios —los objetos con nombre, el
+     * registro y los archivos— y `e->obj_id` significa una cosa distinta en
+     * cada uno.  Un campo con tres significados y nada que diga cual: es la
+     * familia de defecto que este arbol lleva pagando, y aqui se cobro.
+     *
+     * Preguntarle el nombre a un handle de CLAVE buscaba su id en el almacen
+     * de objetos, donde no esta, y devolvia la cadena vacia — con exito.  El
+     * oraculo lo ve como «wrong name (null)» y «unexpected len 0», y un
+     * programa lo ve como un objeto anonimo, que es una respuesta legitima
+     * sobre otro objeto.
+     *
+     * Y ESTUVO CERCA DE SER PEOR.  Las ids del registro se empaquetan como
+     * `(n << 8) | gen` y las de objetos como `(gen << 32) | (slot+1)`, asi
+     * que el `id_gen` de una clave da CERO — y la generacion cero no existe,
+     * porque los contadores arrancan en uno.  O sea que devolver NULL fue
+     * suerte de la codificacion, no diseño: con otro empaquetado, preguntarle
+     * el nombre a una clave habria devuelto el nombre de UN EVENTO CUALQUIERA
+     * con el mismo numero.
+     *
+     * El tipo del handle es lo unico que dice a que almacen ir, y por eso el
+     * despacho es por tipo y no por «probar los tres a ver cual contesta». */
+    if (e->type == DAVE_OBJ_KEY) {
+        /* Las rutas del registro se guardan NORMALIZADAS (minusculas).  Eso
+         * alcanza porque NT compara los nombres de objeto sin distinguir
+         * mayusculas — el propio oraculo usa `wcsnicmp` (om.c:1622). */
+        dave_reg_key_t *k = c->reg ? dave_reg_by_id(c->reg, e->obj_id) : NULL;
+        if (k) { name = k->path; nch = k->path_len; }
+    } else if (c->objs) {
         dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
         /* El largo sale de `name_stored` y NO de strlen · un nombre con un
          * NUL en medio se reportaria corto, y el oraculo compara el largo

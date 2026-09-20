@@ -69,6 +69,23 @@ typedef struct {
 typedef struct {
     int      in_use;
     char     path[DAVE_REG_PATH_MAX];   /* ruta COMPLETA, normalizada */
+    /* EL LARGO VA APARTE, Y NO ES REDUNDANTE.
+     *
+     * Un nombre de objeto de NT es una UNICODE_STRING: lleva su `Length`, y
+     * puede contener un NUL — `\Software\wine\0test` es una clave DISTINTA
+     * de `\Software\wine`, y `\Software\wine_test\0` distinta de
+     * `\Software\wine_test`.
+     *
+     * Mientras la ruta fue una cadena de C, las tres colapsaban en una sola.
+     * Y no fallaba: `NtOpenKey` de la segunda devolvia la PRIMERA, con exito.
+     * Para un sistema cuyo producto es la visibilidad eso es un agujero con
+     * intencion — una muestra le esconde una clave a daVE poniendole un NUL
+     * al nombre, y daVE informa el contenido de OTRA.
+     *
+     * El almacen de objetos ya llevaba su `name_stored` por esta misma razon
+     * (ver object.h).  Que el registro no lo llevara era el mismo hecho
+     * resuelto dos veces, y una de las dos mal. */
+    uint16_t path_len;
     uint32_t generation;
     uint64_t obj_id;
     uint32_t n_values;
@@ -92,15 +109,24 @@ typedef struct dave_reg {
 void dave_reg_init(dave_reg_t *r);
 
 /* Normaliza una ruta: pliega mayusculas, colapsa barras, quita la final.
- * Devuelve el largo, o -1 si no cabe. */
+ * Devuelve el largo, o -1 si no cabe.
+ *
+ * Las `_n` son las de verdad · las otras son ellas con `strlen`, y existen
+ * para los llamadores que trabajan con literales, donde un NUL interior no
+ * puede haber.  Un nombre que vino de un OBJECT_ATTRIBUTES SIEMPRE usa la
+ * `_n`: ahi el largo es un dato del programa, no del terminador. */
+int dave_reg_normalize_n(const char *in, size_t in_len, char *out, size_t cap);
 int dave_reg_normalize(const char *in, char *out, size_t cap);
 
 /* Busca por ruta ya normalizada, o NULL. */
+dave_reg_key_t *dave_reg_open_n(dave_reg_t *r, const char *path, size_t len);
 dave_reg_key_t *dave_reg_open(dave_reg_t *r, const char *path);
 
 /* Crea o abre.  `*created` queda en 1 si no existia.  Las claves PADRE tienen
  * que existir: NtCreateKey no crea rutas intermedias, y crearlas «por
  * comodidad» haria que un error de ruta produzca un arbol que nadie pidio. */
+dave_reg_key_t *dave_reg_create_n(dave_reg_t *r, const char *path, size_t len,
+                                  int *created);
 dave_reg_key_t *dave_reg_create(dave_reg_t *r, const char *path, int *created);
 
 dave_reg_key_t *dave_reg_by_id(dave_reg_t *r, uint64_t obj_id);
@@ -108,12 +134,16 @@ dave_reg_key_t *dave_reg_by_id(dave_reg_t *r, uint64_t obj_id);
 /* ¿Tiene subclaves?  NT se NIEGA a borrar una clave con hijas
  * (STATUS_CANNOT_DELETE) · borrarlas en cascada dejaria desaparecer un arbol
  * entero por una llamada que el programa creia acotada. */
+int dave_reg_has_children_n(const dave_reg_t *r, const char *path, size_t len);
 int dave_reg_has_children(const dave_reg_t *r, const char *path);
 
 /* La subclave numero `index` de `path`, o NULL si ya no hay mas. */
+const dave_reg_key_t *dave_reg_child_at_n(const dave_reg_t *r, const char *path,
+                                          size_t len, uint32_t index);
 const dave_reg_key_t *dave_reg_child_at(const dave_reg_t *r, const char *path,
                                         uint32_t index);
 
+uint32_t dave_reg_delete_n(dave_reg_t *r, const char *path, size_t len);
 uint32_t dave_reg_delete(dave_reg_t *r, const char *path);
 
 /* Valores. */

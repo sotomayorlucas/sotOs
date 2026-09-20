@@ -19,12 +19,12 @@ void dave_reg_init(dave_reg_t *r)
     r->next_obj_id = 1;
 }
 
-int dave_reg_normalize(const char *in, char *out, size_t cap)
+int dave_reg_normalize_n(const char *in, size_t in_len, char *out, size_t cap)
 {
     if (!in || !out || cap < 2) return -1;
     size_t o = 0;
     int last_sep = 0;
-    for (size_t i = 0; in[i]; ++i) {
+    for (size_t i = 0; i < in_len; ++i) {
         char c = in[i];
         if (c == '/') c = '\\';
         if (c == '\\') {
@@ -51,39 +51,55 @@ int dave_reg_normalize(const char *in, char *out, size_t cap)
     return (int)o;
 }
 
-static int slot_of(const dave_reg_t *r, const char *path)
+int dave_reg_normalize(const char *in, char *out, size_t cap)
+{ return in ? dave_reg_normalize_n(in, strlen(in), out, cap) : -1; }
+
+/* LA COMPARACION ES POR LARGO Y `memcmp`, NO POR `strcmp`.
+ *
+ * Con `strcmp`, `\software\wine` y `\software\wine\0test` son la misma
+ * clave — y no falla: la segunda abre la primera, con exito.  Ver el
+ * comentario de `path_len` en store.h. */
+static int slot_of_n(const dave_reg_t *r, const char *path, size_t len)
 {
     for (int i = 0; i < DAVE_REG_MAX_KEYS; ++i)
-        if (r->k[i].in_use && !strcmp(r->k[i].path, path)) return i;
+        if (r->k[i].in_use && r->k[i].path_len == len &&
+            !memcmp(r->k[i].path, path, len)) return i;
     return -1;
 }
 
-dave_reg_key_t *dave_reg_open(dave_reg_t *r, const char *path)
+dave_reg_key_t *dave_reg_open_n(dave_reg_t *r, const char *path, size_t len)
 {
     if (!r || !path) return 0;
-    int i = slot_of(r, path);
+    int i = slot_of_n(r, path, len);
     return i < 0 ? 0 : &r->k[i];
 }
 
-/* El padre de `path` en `out`, o 0 si es una raiz (sin barra interior). */
-static int parent_of(const char *path, char *out, size_t cap)
+dave_reg_key_t *dave_reg_open(dave_reg_t *r, const char *path)
+{ return (r && path) ? dave_reg_open_n(r, path, strlen(path)) : 0; }
+
+/* El padre de `path` en `out`, o 0 si es una raiz (sin barra interior).
+ * `*out_len` recibe su largo · un padre tambien puede llevar un NUL adentro. */
+static int parent_of(const char *path, size_t len, char *out, size_t cap,
+                     size_t *out_len)
 {
     const char *last = 0;
-    for (const char *p = path; *p; ++p) if (*p == '\\') last = p;
+    for (size_t i = 0; i < len; ++i) if (path[i] == '\\') last = path + i;
     if (!last || last == path) return 0;
     size_t n = (size_t)(last - path);
     if (n + 1 > cap) return 0;
     memcpy(out, path, n);
     out[n] = 0;
+    *out_len = n;
     return 1;
 }
 
-dave_reg_key_t *dave_reg_create(dave_reg_t *r, const char *path, int *created)
+dave_reg_key_t *dave_reg_create_n(dave_reg_t *r, const char *path, size_t len,
+                                  int *created)
 {
-    if (!r || !path || !*path) return 0;
+    if (!r || !path || !len) return 0;
     if (created) *created = 0;
 
-    int i = slot_of(r, path);
+    int i = slot_of_n(r, path, len);
     if (i >= 0) return &r->k[i];
 
     /* EL PADRE TIENE QUE EXISTIR.  NtCreateKey no crea rutas intermedias, y
@@ -91,14 +107,18 @@ dave_reg_key_t *dave_reg_create(dave_reg_t *r, const char *path, int *created)
      * arbol que nadie pidio — y que el analisis reporte claves que el
      * programa nunca nombro. */
     char par[DAVE_REG_PATH_MAX];
-    if (parent_of(path, par, sizeof(par)) && slot_of(r, par) < 0) return 0;
+    size_t parn = 0;
+    if (parent_of(path, len, par, sizeof(par), &parn) &&
+        slot_of_n(r, par, parn) < 0) return 0;
 
     for (int j = 0; j < DAVE_REG_MAX_KEYS; ++j) {
         if (r->k[j].in_use) continue;
         memset(&r->k[j], 0, sizeof(r->k[j]));
-        size_t n = strlen(path);
+        size_t n = len;
         if (n + 1 > sizeof(r->k[j].path)) return 0;
-        memcpy(r->k[j].path, path, n + 1);
+        memcpy(r->k[j].path, path, n);
+        r->k[j].path[n] = 0;       /* util para imprimir · NO para comparar */
+        r->k[j].path_len = (uint16_t)n;
         r->k[j].in_use = 1;
         r->k[j].generation = r->gen[j];
         r->k[j].obj_id = (r->next_obj_id++ << 8) | (uint64_t)r->gen[j];
@@ -109,6 +129,9 @@ dave_reg_key_t *dave_reg_create(dave_reg_t *r, const char *path, int *created)
     r->n_exhausted++;
     return 0;
 }
+
+dave_reg_key_t *dave_reg_create(dave_reg_t *r, const char *path, int *created)
+{ return (r && path) ? dave_reg_create_n(r, path, strlen(path), created) : 0; }
 
 dave_reg_key_t *dave_reg_by_id(dave_reg_t *r, uint64_t obj_id)
 {
@@ -121,52 +144,68 @@ dave_reg_key_t *dave_reg_by_id(dave_reg_t *r, uint64_t obj_id)
 /* ¿Es `child` hija DIRECTA de `path`?  Directa y no descendiente: la
  * enumeracion de NT devuelve un nivel, y devolver nietos haria que un
  * recorrido recursivo los visite dos veces. */
-static int is_direct_child(const char *path, const char *child)
+static int is_direct_child(const char *path, size_t n,
+                           const char *child, size_t cn)
 {
-    size_t n = strlen(path);
-    if (strncmp(child, path, n) != 0) return 0;
+    if (cn <= n + 1) return 0;
+    if (memcmp(child, path, n) != 0) return 0;
     if (child[n] != '\\') return 0;
-    const char *rest = child + n + 1;
-    if (!*rest) return 0;
-    for (const char *p = rest; *p; ++p) if (*p == '\\') return 0;
+    for (size_t i = n + 1; i < cn; ++i) if (child[i] == '\\') return 0;
     return 1;
 }
 
-int dave_reg_has_children(const dave_reg_t *r, const char *path)
+int dave_reg_has_children_n(const dave_reg_t *r, const char *path, size_t len)
 {
     if (!r || !path) return 0;
     for (int i = 0; i < DAVE_REG_MAX_KEYS; ++i)
-        if (r->k[i].in_use && is_direct_child(path, r->k[i].path)) return 1;
+        if (r->k[i].in_use &&
+            is_direct_child(path, len, r->k[i].path, r->k[i].path_len))
+            return 1;
     return 0;
 }
 
-const dave_reg_key_t *dave_reg_child_at(const dave_reg_t *r, const char *path,
-                                        uint32_t index)
+int dave_reg_has_children(const dave_reg_t *r, const char *path)
+{ return (r && path) ? dave_reg_has_children_n(r, path, strlen(path)) : 0; }
+
+const dave_reg_key_t *dave_reg_child_at_n(const dave_reg_t *r, const char *path,
+                                          size_t len, uint32_t index)
 {
     if (!r || !path) return 0;
     uint32_t seen = 0;
     for (int i = 0; i < DAVE_REG_MAX_KEYS; ++i) {
-        if (!r->k[i].in_use || !is_direct_child(path, r->k[i].path)) continue;
+        if (!r->k[i].in_use ||
+            !is_direct_child(path, len, r->k[i].path, r->k[i].path_len))
+            continue;
         if (seen == index) return &r->k[i];
         seen++;
     }
     return 0;
 }
 
-uint32_t dave_reg_delete(dave_reg_t *r, const char *path)
+const dave_reg_key_t *dave_reg_child_at(const dave_reg_t *r, const char *path,
+                                        uint32_t index)
+{ return (r && path) ? dave_reg_child_at_n(r, path, strlen(path), index) : 0; }
+
+uint32_t dave_reg_delete_n(dave_reg_t *r, const char *path, size_t len)
 {
     if (!r || !path) return DAVE_REG_STATUS_INVALID_PARAMETER;
-    int i = slot_of(r, path);
+    int i = slot_of_n(r, path, len);
     if (i < 0) return DAVE_REG_STATUS_OBJECT_NAME_NOT_FOUND;
     /* Con hijas NO se borra · NT dice CANNOT_DELETE.  Borrar en cascada
      * haria desaparecer un arbol entero por una llamada que el programa
      * creia acotada a una clave. */
-    if (dave_reg_has_children(r, path)) return DAVE_REG_STATUS_CANNOT_DELETE;
+    if (dave_reg_has_children_n(r, path, len)) return DAVE_REG_STATUS_CANNOT_DELETE;
 
     r->gen[i]++;                       /* la ranura se reusa · ver store.h */
     memset(&r->k[i], 0, sizeof(r->k[i]));
     if (r->n_live) r->n_live--;
     return DAVE_REG_STATUS_SUCCESS;
+}
+
+uint32_t dave_reg_delete(dave_reg_t *r, const char *path)
+{
+    return (r && path) ? dave_reg_delete_n(r, path, strlen(path))
+                       : DAVE_REG_STATUS_INVALID_PARAMETER;
 }
 
 static int name_eq(const char *a, const char *b)

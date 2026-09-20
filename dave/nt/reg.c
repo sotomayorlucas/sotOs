@@ -64,17 +64,31 @@ static void reg_prov(dave_io_ctx_t *c, uint8_t pred, const char *nt,
 /* La ruta COMPLETA que nombra un OBJECT_ATTRIBUTES · absoluta, o relativa a
  * `RootDirectory` si viene puesto.  Ver el comentario de arriba: la relativa
  * es la forma normal, no el caso raro. */
+/* EL LARGO SE LLEVA DE PUNTA A PUNTA · NUNCA SE RECALCULA CON `strlen`.
+ *
+ * Un nombre de objeto de NT es una UNICODE_STRING y PUEDE llevar un NUL
+ * adentro: `\Software\wine\0test` es una clave distinta de
+ * `\Software\wine`.  `dave_nt_read_oa_name` ya devolvia el largo correcto —
+ * era esta funcion la que lo tiraba y volvia a medir con `strlen`, y con eso
+ * las dos rutas colapsaban en una.
+ *
+ * No fallaba: `NtOpenKey` de la segunda devolvia LA PRIMERA, con exito.  Para
+ * un sistema cuyo producto es la visibilidad eso es un agujero con intencion
+ * — una muestra le esconde una clave a daVE poniendole un NUL al nombre.
+ *
+ * Devuelve el largo de la ruta normalizada, o negativo. */
 static int oa_full_path(dave_io_ctx_t *c, uint64_t oa, char *out, size_t cap)
 {
     char name[DAVE_REG_PATH_MAX];
-    if (dave_nt_read_oa_name(c, oa, name, sizeof(name)) < 0) return -1;
+    int nlen = dave_nt_read_oa_name(c, oa, name, sizeof(name));
+    if (nlen < 0) return -1;
 
     uint64_t root = 0;
     if (oa && c->mem.read(c->mem.user, oa + 8, &root, 8) != 0) return -1;
 
     if (!root) {
-        if (!name[0]) return -1;
-        return dave_reg_normalize(name, out, cap);
+        if (nlen == 0) return -1;
+        return dave_reg_normalize_n(name, (size_t)nlen, out, cap);
     }
 
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)root);
@@ -85,15 +99,16 @@ static int oa_full_path(dave_io_ctx_t *c, uint64_t oa, char *out, size_t cap)
     /* Sin nombre, la ruta ES la de la raiz · `NtOpenKey(root, "")` duplica el
      * handle, no falla. */
     char joined[DAVE_REG_PATH_MAX];
-    size_t n = strlen(k->path);
-    if (n + 1 > sizeof(joined)) return -1;
-    memcpy(joined, k->path, n + 1);
-    if (name[0]) {
-        if (n + 1 + strlen(name) + 1 > sizeof(joined)) return -1;
+    size_t n = k->path_len;
+    if (n > sizeof(joined)) return -1;
+    memcpy(joined, k->path, n);
+    if (nlen > 0) {
+        if (n + 1 + (size_t)nlen > sizeof(joined)) return -1;
         joined[n] = '\\';
-        memcpy(joined + n + 1, name, strlen(name) + 1);
+        memcpy(joined + n + 1, name, (size_t)nlen);
+        n += 1 + (size_t)nlen;
     }
-    return dave_reg_normalize(joined, out, cap);
+    return dave_reg_normalize_n(joined, n, out, cap);
 }
 
 /* Resuelve un handle a su clave, comprobando el TIPO y el ACCESO pedido. */
@@ -138,7 +153,7 @@ static uint32_t nt_create_key(void *ctx, const uint64_t *args, uint64_t *out)
     if (n < 0) return DAVE_STATUS_INVALID_PARAMETER;
 
     int created = 0;
-    dave_reg_key_t *k = dave_reg_create(c->reg, path, &created);
+    dave_reg_key_t *k = dave_reg_create_n(c->reg, path, (size_t)n, &created);
     if (!k) {
         /* Sin padre es OBJECT_NAME_NOT_FOUND y no un error de recursos · NT
          * no crea rutas intermedias, y decir «no hay memoria» mandaria a
@@ -176,7 +191,7 @@ static uint32_t nt_open_key(void *ctx, const uint64_t *args, uint64_t *out)
     if (n == -2) return DAVE_STATUS_INVALID_HANDLE;
     if (n < 0) return DAVE_STATUS_INVALID_PARAMETER;
 
-    dave_reg_key_t *k = dave_reg_open(c->reg, path);
+    dave_reg_key_t *k = dave_reg_open_n(c->reg, path, (size_t)n);
     if (!k) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
     k->n_reads++;
     uint32_t st = bind_handle(c, args[0], k, DAVE_ARG_U32(args[1]));
@@ -195,7 +210,7 @@ static uint32_t nt_delete_key(void *ctx, const uint64_t *args, uint64_t *out)
     dave_reg_key_t *k = key_of(c, args[0], 0x10000u /* DELETE */, &st);
     if (!k) return st;
     uint64_t id = k->obj_id;
-    st = dave_reg_delete(c->reg, k->path);
+    st = dave_reg_delete_n(c->reg, k->path, k->path_len);
     reg_prov(c, DAVE_PRED_DELETE, "NtDeleteKey", id, st, 0);
     return st;
 }
@@ -295,14 +310,31 @@ static uint32_t put_reg(dave_io_ctx_t *c, uint64_t buf, uint32_t buflen,
 }
 
 /* Pasa ASCII a UTF-16 en `dst`, devuelve los BYTES escritos. */
-static uint32_t to_utf16(uint8_t *dst, size_t cap, const char *s)
+static uint32_t to_utf16_n(uint8_t *dst, size_t cap, const char *s, size_t n)
 {
     uint32_t o = 0;
-    for (size_t i = 0; s[i] && o + 2 <= cap; ++i) {
+    for (size_t i = 0; i < n && o + 2 <= cap; ++i) {
         dst[o++] = (uint8_t)s[i];
         dst[o++] = 0;
     }
     return o;
+}
+
+static uint32_t to_utf16(uint8_t *dst, size_t cap, const char *s)
+{ return to_utf16_n(dst, cap, s, strlen(s)); }
+
+/* EL NOMBRE HOJA · con su largo, porque la ruta puede llevar un NUL adentro.
+ *
+ * Recorrer con `*p` se detiene en el primer NUL, y entonces el nombre hoja de
+ * `\software\wine\0test` sale `wine` en vez de `wine\0test` — o sea que
+ * enumerar el padre muestra una clave que NO es la que hay.  Es el mismo
+ * defecto que la comparacion de rutas, en el sitio donde se exhibe. */
+static const char *leaf_of(const char *path, size_t len, size_t *out_len)
+{
+    size_t start = 0;
+    for (size_t i = 0; i < len; ++i) if (path[i] == '\\') start = i + 1;
+    *out_len = len - start;
+    return path + start;
 }
 
 /* NtQueryValueKey(Key, *Name, Class, Buffer, Length, *ResultLength) */
@@ -417,7 +449,7 @@ static uint32_t nt_enum_key(void *ctx, const uint64_t *args, uint64_t *out)
     dave_reg_key_t *k = key_of(c, args[0], DAVE_KEY_ENUMERATE_SUB_KEYS, &st);
     if (!k) return st;
 
-    const dave_reg_key_t *ch = dave_reg_child_at(c->reg, k->path,
+    const dave_reg_key_t *ch = dave_reg_child_at_n(c->reg, k->path, k->path_len,
                                                  DAVE_ARG_U32(args[1]));
     if (!ch) return DAVE_STATUS_NO_MORE_ENTRIES;
     if (DAVE_ARG_U32(args[2]) != 0) { c->n_info_unmodeled++;
@@ -427,14 +459,14 @@ static uint32_t nt_enum_key(void *ctx, const uint64_t *args, uint64_t *out)
      * ruta entera.  Devolver la ruta hace que quien la concatene con la del
      * padre construya `…\Run\…\Run\foo`, y el error aparece un nivel mas
      * abajo de donde esta. */
-    const char *leaf = ch->path;
-    for (const char *p = ch->path; *p; ++p) if (*p == '\\') leaf = p + 1;
+    size_t ll = 0;
+    const char *leaf = leaf_of(ch->path, ch->path_len, &ll);
 
     /* KEY_BASIC_INFORMATION · LastWriteTime(8) TitleIndex(4) NameLength(4)
      * Name[] · 16 de cabecera. */
     uint8_t blob[16 + DAVE_REG_PATH_MAX * 2];
     memset(blob, 0, sizeof(blob));
-    uint32_t nl = to_utf16(blob + 16, sizeof(blob) - 16, leaf);
+    uint32_t nl = to_utf16_n(blob + 16, sizeof(blob) - 16, leaf, ll);
     memcpy(blob + 12, &nl, 4);
     return put_reg(c, args[3], DAVE_ARG_U32(args[4]), blob, 16 + nl, 16, args[5]);
 }
@@ -454,9 +486,9 @@ static uint32_t nt_query_key(void *ctx, const uint64_t *args, uint64_t *out)
     memset(blob, 0, sizeof(blob));
 
     if (cls == 0) {          /* KeyBasicInformation · el nombre hoja */
-        const char *leaf = k->path;
-        for (const char *p = k->path; *p; ++p) if (*p == '\\') leaf = p + 1;
-        uint32_t nl = to_utf16(blob + 16, sizeof(blob) - 16, leaf);
+        size_t ll = 0;
+        const char *leaf = leaf_of(k->path, k->path_len, &ll);
+        uint32_t nl = to_utf16_n(blob + 16, sizeof(blob) - 16, leaf, ll);
         memcpy(blob + 12, &nl, 4);
         return put_reg(c, args[2], DAVE_ARG_U32(args[3]), blob, 16 + nl, 16, args[4]);
     }
@@ -466,12 +498,12 @@ static uint32_t nt_query_key(void *ctx, const uint64_t *args, uint64_t *out)
          * MaxValueNameLen(4) MaxValueDataLen(4) Class[] → 44 de cabecera. */
         uint32_t subs = 0, maxname = 0;
         for (uint32_t i = 0; ; ++i) {
-            const dave_reg_key_t *ch = dave_reg_child_at(c->reg, k->path, i);
+            const dave_reg_key_t *ch = dave_reg_child_at_n(c->reg, k->path, k->path_len, i);
             if (!ch) break;
             subs++;
-            const char *leaf = ch->path;
-            for (const char *p = ch->path; *p; ++p) if (*p == '\\') leaf = p + 1;
-            uint32_t l = (uint32_t)strlen(leaf) * 2;
+            size_t ll = 0;
+            (void)leaf_of(ch->path, ch->path_len, &ll);
+            uint32_t l = (uint32_t)ll * 2;
             if (l > maxname) maxname = l;
         }
         uint32_t vals = 0, maxvn = 0, maxvd = 0;

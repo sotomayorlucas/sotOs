@@ -2286,3 +2286,88 @@ ntdll32», que es lo que realmente se midió.
 | el ancho del llamador (`is32`) y las estructuras que dependen de él | ✅ |
 | la tabla de thunks **por parámetro**, generada de `winternl.h` | ✅ |
 | `Wow64Transition`, `fs:[0xC0]`, y la telemetría de por cuál puerta entró | ✅ |
+
+---
+
+## Vigesimoctava tanda · un NUL en el nombre · tres claves que eran una
+
+Con los nueve hitos cerrados, lo que queda son los hallazgos del oráculo. El
+primero que se atacó no es el más numeroso: es el que tiene peso de
+**corrección**.
+
+### Lo que el oráculo dijo
+
+```
+om.c:3120: Test failed: got L"", expected L"\Registry\Machine\Software\wine_test"
+om.c:3126: Test failed: got 00000000          (esperaba OBJECT_NAME_NOT_FOUND)
+om.c:3131: Test failed: got 72, expected 74
+```
+
+Tres síntomas, dos causas.
+
+### Causa 1 · un `obj_id` con tres significados
+
+`NtQueryObject(ObjectNameInformation)` sobre un handle de **clave** devolvía la
+cadena vacía, con éxito.
+
+daVE tiene **tres** almacenes con ids propias —los objetos con nombre, el
+registro y los archivos— y `handle->obj_id` significa una cosa distinta en cada
+uno. `NtQueryObject` buscaba siempre en el de objetos. Un programa recibe «este
+objeto es anónimo», que es una respuesta legítima **sobre otro objeto**.
+
+Y estuvo cerca de ser peor. Las ids del registro se empaquetan como
+`(n << 8) | gen` y las de objetos como `(gen << 32) | (slot+1)`, así que el
+`id_gen` de una clave da **cero** — y la generación cero no existe, porque los
+contadores arrancan en uno. Devolver NULL fue **suerte de la codificación, no
+diseño**: con otro empaquetado, preguntarle el nombre a una clave habría
+devuelto el nombre de un evento cualquiera con el mismo número.
+
+El tipo del handle es lo único que dice a qué almacén ir.
+
+### Causa 2 · la ruta era una cadena de C
+
+Un nombre de objeto de NT es una `UNICODE_STRING`: lleva su `Length` y **puede
+contener un NUL**. Para NT éstas son tres claves distintas:
+
+```
+\Registry\Machine\Software\wine_test        (36 caracteres)
+\Registry\Machine\Software\wine_test\0      (37 · el NUL cuenta)
+\Registry\Machine\Software\wine\0test       (36 · el NUL en medio)
+```
+
+Mientras la ruta fue una cadena de C, las tres eran **la misma**. Y no fallaba:
+`NtOpenKey` de la segunda devolvía la primera, con éxito — de ahí el
+`got 00000000` donde NT dice `OBJECT_NAME_NOT_FOUND`.
+
+**Para un sistema cuyo producto es la visibilidad, eso es un agujero con
+intención.** Una muestra le esconde una clave a daVE poniéndole un NUL al
+nombre, y daVE informa el contenido de otra. Un ejecutivo consciente de la
+deception al que se engaña con un byte nulo es un hallazgo sobre sí mismo.
+
+`dave_nt_read_oa_name` **ya devolvía el largo correcto**. Era `oa_full_path`
+quien lo tiraba y volvía a medir con `strlen`.
+
+### El mismo hecho resuelto dos veces, y una mal
+
+El almacén de objetos ya llevaba su `name_stored` exactamente por esta razón —
+está comentado en `object.h` desde que el oráculo lo encontró del otro lado
+(`om.c:2867` esperaba 78 y recibía 76). Que el registro no lo llevara es la
+**novena** aparición de la familia.
+
+Ahora `dave_reg_key_t` lleva `path_len`, las comparaciones son `memcmp` sobre
+el largo, y las funciones del almacén tienen su variante `_n`. Las versiones
+sin `_n` siguen existiendo para los llamadores que trabajan con literales,
+donde un NUL interior no puede haber.
+
+Y el nombre hoja también: recorrer con `*p` se detiene en el primer NUL, así
+que enumerar el padre de `\software\wine\0test` mostraba `wine` — **una clave
+que no es la que hay**.
+
+### Marcador
+
+| archivo | antes | ahora |
+|---|---|---|
+| `om.c` | 415 | **406** |
+
+Nueve aserciones. Lo que importa no es el número: es que tres claves distintas
+dejaron de ser una.

@@ -20,6 +20,7 @@
  */
 #include "../../../dave/nt/io.h"
 #include "../../../dave/reg/store.h"
+#include "../../../dave/nt/object.h"
 #include "../../../dave/nt_table.h"
 #include <stdio.h>
 #include <string.h>
@@ -77,6 +78,24 @@ static void mk_us(uint64_t us, uint64_t ws, const char *s)
     memcpy(gm + (us - GBASE) + 2, &maxl, 2);
     put64(us + 8, ws);
 }
+/* La misma, con un LARGO EXPLICITO · para nombres que llevan un NUL adentro.
+ *
+ * Un nombre de objeto de NT es una UNICODE_STRING: lleva su `Length` y puede
+ * contener un NUL.  Sin esta variante no hay forma de escribir la prueba —
+ * `mk_us` para en el terminador, que es exactamente el error que se esta
+ * probando, y el test lo repetiria en vez de cazarlo. */
+static void mk_us_n(uint64_t us, uint64_t ws, const char *s, uint16_t nchars)
+{
+    for (uint16_t i = 0; i < nchars; ++i) {
+        uint16_t w = (uint8_t)s[i];
+        memcpy(gm + (ws - GBASE) + i * 2, &w, 2);
+    }
+    uint16_t len = (uint16_t)(nchars * 2), maxl = (uint16_t)(len + 2);
+    memcpy(gm + (us - GBASE), &len, 2);
+    memcpy(gm + (us - GBASE) + 2, &maxl, 2);
+    put64(us + 8, ws);
+}
+
 /* OBJECT_ATTRIBUTES: Length(0) RootDirectory(8) ObjectName(16) Attributes(24) */
 static void mk_oa(uint64_t oa, uint64_t root, uint64_t us)
 {
@@ -369,6 +388,93 @@ int main(void)
           ntN("NtSetValueKey", a); }
         chk(REG.n_persistence == 2,
             "y con otra capitalizacion TAMBIEN · es el agujero clasico");
+    }
+
+    grp("11 · UN NUL EN EL NOMBRE · tres claves que colapsaban en una");
+    {
+        /* Un nombre de objeto de NT es una UNICODE_STRING: lleva su `Length`
+         * y PUEDE contener un NUL.  Para NT estas son TRES claves distintas:
+         *
+         *     \registry\machine\soft          (18 chars)
+         *     \registry\machine\soft\0        (19 · el NUL cuenta)
+         *     \registry\machine\so\0ft        (19 · el NUL en medio)
+         *
+         * Mientras la ruta fue una cadena de C, las tres eran la MISMA.  Y no
+         * fallaba: `NtOpenKey` de la segunda devolvia la primera, con exito.
+         *
+         * Para un sistema cuyo producto es la visibilidad eso es un agujero
+         * con intencion: una muestra le esconde una clave a daVE poniendole
+         * un NUL al nombre, y daVE informa el contenido de OTRA.  El almacen
+         * de objetos ya llevaba su `name_stored` por esta razon; que el
+         * registro no lo llevara era el mismo hecho resuelto dos veces, y una
+         * de las dos mal. */
+        reset();
+        (void)mk_key("\\registry", KEY_ALL, NULL);
+        (void)mk_key("\\registry\\machine", KEY_ALL, NULL);
+
+        static const char A[] = "\\registry\\machine\\soft";
+        static const char B[] = "\\registry\\machine\\soft\0";
+        static const char D[] = "\\registry\\machine\\so\0ft";
+        const uint16_t NA = 24, NB = 25, ND = 25;
+
+        uint32_t d = 0;
+        uint64_t a[7];
+
+        /* A · la normal. */
+        mk_us_n(UNI, WSTR, A, NA); mk_oa(OA, 0, UNI);
+        a[0]=PH; a[1]=KEY_ALL; a[2]=OA; a[3]=0; a[4]=0; a[5]=0; a[6]=PD;
+        chk(ntN("NtCreateKey", a) == S_OK, "se crea la clave sin NUL");
+        d = get32(PD);
+        chk(d == 1, "y es NUEVA");
+        uint32_t hA = get32(PH);
+
+        /* B · la misma mas un NUL al final · TIENE que ser otra. */
+        mk_us_n(UNI, WSTR, B, NB); mk_oa(OA, 0, UNI);
+        a[0]=PH; a[2]=OA; a[6]=PD;
+        chk(ntN("NtCreateKey", a) == S_OK, "se crea la que termina en NUL");
+        chk(get32(PD) == 1,
+            "y tambien es NUEVA · si el NUL se tirara, esta llamada ABRIRIA "
+            "la anterior y diria «ya existia», que es una respuesta correcta "
+            "sobre otra clave");
+        uint32_t hB = get32(PH);
+        chk(hA != hB, "son dos handles distintos");
+
+        /* D · el NUL EN MEDIO · la tercera. */
+        mk_us_n(UNI, WSTR, D, ND); mk_oa(OA, 0, UNI);
+        a[0]=PH; a[2]=OA; a[6]=PD;
+        chk(ntN("NtCreateKey", a) == S_OK, "y la que lo lleva en medio");
+        chk(get32(PD) == 1, "tercera clave, tambien nueva");
+
+        /* Y ABRIR cada una tiene que dar la SUYA · es la mitad que importa:
+         * crear tres y despues confundirlas al abrir seria el mismo agujero
+         * un paso mas adelante. */
+        uint64_t o[3];
+        mk_us_n(UNI, WSTR, A, NA); mk_oa(OA, 0, UNI);
+        o[0]=PH; o[1]=KEY_ALL; o[2]=OA;
+        chk(ntN("NtOpenKey", o) == S_OK, "se abre la primera");
+        uint32_t oA = get32(PH);
+
+        mk_us_n(UNI, WSTR, B, NB); mk_oa(OA, 0, UNI);
+        o[0]=PH; o[2]=OA;
+        chk(ntN("NtOpenKey", o) == S_OK, "se abre la segunda");
+        uint32_t oB = get32(PH);
+
+        /* El NOMBRE que cada handle reporta es el que le corresponde · es la
+         * comprobacion que cierra el circulo, porque un almacen que guarda
+         * bien pero informa mal deja el mismo agujero del otro lado. */
+        /* `NtQueryObject` la registra `object.c`, no `reg.c` · y ESE es el
+         * punto del cierre: el nombre de una clave lo informa el Object
+         * Manager, que tiene que ir a buscarlo al almacen del REGISTRO.
+         * Tres almacenes con ids propias y un solo `obj_id` en el handle. */
+        dave_object_register();
+        uint64_t q[5] = { oA, 1u /* ObjectNameInformation */, BUF, 512, PRL };
+        chk(ntN("NtQueryObject", q) == S_OK, "y NtQueryObject contesta");
+        chk(get32(PRL) == 16 + (uint32_t)NA * 2 + 2,
+            "el largo del nombre de la primera es el SUYO");
+        q[0] = oB;
+        chk(ntN("NtQueryObject", q) == S_OK, "y de la segunda tambien");
+        chk(get32(PRL) == 16 + (uint32_t)NB * 2 + 2,
+            "…con DOS bytes mas · el NUL es parte del nombre, no su final");
     }
 
     printf("dave_reg_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
