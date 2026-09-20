@@ -350,16 +350,35 @@ void sot_persona_print(uint32_t arg)
     else if (arg == 1) orch_persona_pin_set(1);     /* pin Debian */
     else if (arg == 2) orch_persona_pin_set(-1);    /* auto / round-robin */
 
-    lucas_persona_t pa, pd;
-    lucas_persona_for_profile(LUCAS_PERSONA_ALPINE, &pa);
-    lucas_persona_for_profile(LUCAS_PERSONA_DEBIAN, &pd);
+    /* ── SE RECORRE EL CATALOGO · no se enumeran las distros a mano ──────
+     *
+     * Esto tenia a Alpine y Debian escritas una por una, y ademas REESCRIBIA
+     * «musl / apk / busybox» y «glibc / apt / GNU coreutils» — que ahora son
+     * campos de la persona.  Era el TERCER sitio con la misma historia, y el
+     * mas facil de olvidar: agregar una distro y que `sotctl persona list`
+     * siga mostrando dos no rompe ningun test, solo deja al operador viendo
+     * menos maquinas de las que hay.
+     *
+     * Recorriendo el catalogo, agregar una distro es una fila y esto la
+     * muestra sin tocarse. */
     printf("[sotctl] PERSONA definitions (the seeded stories · one per session):\n");
-    printf("[sotctl]   alpine · %-13s host=%-13s musl / apk / busybox\n", pa.name, pa.host);
-    printf("[sotctl]   debian · %-13s host=%-13s glibc / apt / GNU coreutils\n", pd.name, pd.host);
+    for (int i = 0; i < lucas_persona_count(); ++i) {
+        const lucas_persona_t *p = lucas_persona_at(i);
+        if (!p) continue;
+        printf("[sotctl]   %-8s · %-14s host=%-14s %s / %s · kernel %s\n",
+               p->os_id, p->name, p->host, p->libc, p->pkg, p->kernel_release);
+    }
     int pin = orch_persona_pin_get();
-    printf("[sotctl] PERSONA selection for NEW sessions: %s\n",
-           pin == 0 ? "PINNED alpine" : pin == 1 ? "PINNED debian"
-                                                  : "round-robin (alternating)");
+    if (pin < 0) {
+        printf("[sotctl] PERSONA selection for NEW sessions: round-robin "
+               "(alternating · DEMO de la costura por sesion)\n");
+    } else {
+        /* El nombre sale del catalogo · un `pin == 0 ? "alpine" : "debian"`
+         * vuelve a fijar la lista aqui adentro. */
+        lucas_persona_t pp;
+        lucas_persona_for_profile((uint8_t)pin, &pp);
+        printf("[sotctl] PERSONA selection for NEW sessions: PINNED %s\n", pp.os_id);
+    }
     /* live per-session assignments (truth-core · grouped by cow_session) */
     static struct sot_session ss[SOT_SESSION_MAX];
     int n = sot_session_list(ss, SOT_SESSION_MAX);
