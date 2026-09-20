@@ -360,6 +360,110 @@ static uint32_t wait_satisfied(dave_io_ctx_t *c, dave_nt_obj_t **objs, int n,
     return st;
 }
 
+/* ── LOS EVENTOS CON CLAVE · UNA CITA, NO UNA SEÑAL ──────────────────────
+ *
+ * Es el mecanismo que hay debajo de las secciones criticas de Windows cuando
+ * hay contencion, y por eso importa: un programa con dos hilos y un lock pasa
+ * por aqui, y sin modelo se queda colgado o —peor— sigue como si el lock
+ * fuera suyo.
+ *
+ * No se «señala» nada.  Dos hilos llegan con la MISMA CLAVE por lados
+ * opuestos: uno espera, el otro suelta.  El que llega primero se duerme; el
+ * segundo los libera a los dos.  Si los dos llegan por el mismo lado NO se
+ * citan — dos esperas con la misma clave se siguen esperando, y casarlas
+ * seria inventar una cita que nadie pidio.
+ *
+ * LA CLAVE TIENE QUE ESTAR ALINEADA.  NT usa el bit de abajo para sus cosas,
+ * asi que una clave impar es `INVALID_PARAMETER_1` — y se comprueba ANTES que
+ * el handle (el oraculo lo separa en sync.c:247 contra :252: el mismo handle
+ * invalido da un codigo u otro segun la clave).
+ *
+ * EL HANDLE NULO NO ES UN ERROR · es «el evento con clave del sistema», el
+ * que usa el propio ntdll cuando no puede reservar uno.  Aqui se materializa
+ * como un objeto con nombre, igual que en NT, para que no sea un caso aparte
+ * que nadie ejercita. */
+#define DAVE_KEYEDEVENT_WAIT  0x0001u
+#define DAVE_KEYEDEVENT_WAKE  0x0002u
+#define DAVE_STATUS_INVALID_PARAMETER_1 0xC00000EFu
+
+static const char DAVE_KE_GLOBAL[] =
+    "\\kernelobjects\\critsecoutofmemoryevent";
+
+static uint32_t ke_object(dave_io_ctx_t *c, uint64_t raw, int release,
+                          dave_nt_obj_t **out)
+{
+    if (!raw) {
+        /* El del sistema · se busca por nombre y se crea la primera vez.
+         * Crearlo al arrancar tambien valdria, pero entonces existiria en
+         * cajas que nunca lo usan y el espacio de nombres mentiria. */
+        int existed = 0;
+        dave_nt_obj_t *o = dave_objs_create(c->objs, DAVE_OBJ_KEYEDEVENT,
+                                            DAVE_KE_GLOBAL, &existed);
+        if (!o) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+        *out = o;
+        return DAVE_STATUS_SUCCESS;
+    }
+    return obj_from_handle(c, raw, DAVE_OBJ_KEYEDEVENT,
+                           release ? DAVE_KEYEDEVENT_WAKE
+                                   : DAVE_KEYEDEVENT_WAIT, out);
+}
+
+/* Nt{WaitFor,Release}KeyedEvent(Handle, Key, Alertable, Timeout) */
+static uint32_t ke_common(dave_io_ctx_t *c, const uint64_t *args, int release)
+{
+    if (!c || !c->objs || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    /* LA CLAVE PRIMERO · ver arriba: el oraculo distingue los dos codigos
+     * sobre el mismo handle invalido, o sea que el orden es observable. */
+    if (args[1] & 1u) return DAVE_STATUS_INVALID_PARAMETER_1;
+
+    dave_nt_obj_t *o = NULL;
+    uint32_t st = ke_object(c, args[0], release, &o);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    /* ¿Ya hay alguien del otro lado con esta clave? */
+    if (dave_ke_match(c->objs, o->obj_id, args[1], release)) {
+        if (c->prov) {
+            dave_prov_event_t ev; memset(&ev, 0, sizeof(ev));
+            ev.subj_pid = c->pid; ev.subj_tid = c->tid;
+            ev.nt_id = id_of(release ? "NtReleaseKeyedEvent"
+                                     : "NtWaitForKeyedEvent");
+            ev.pred = DAVE_PRED_CALL; ev.objkind = DAVE_OBJK_STO;
+            ev.object = o->obj_id; ev.status = DAVE_STATUS_SUCCESS;
+            ev.extra = args[1];
+            ev.timestamp = c->prov->next_seq;
+            dave_prov_emit(c->prov, &ev);
+        }
+        return DAVE_STATUS_SUCCESS;
+    }
+
+    /* No hay · un sondeo se rinde en el acto y NO deja cita puesta: dejarla
+     * haria que el proximo que suelte se cite con un hilo que ya se fue. */
+    int ok = 1;
+    if (timeout_is_poll(c, args[3], &ok)) {
+        c->objs->n_poll_miss++;
+        return DAVE_STATUS_TIMEOUT;
+    }
+    if (!ok) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    if (!dave_ke_park(c->objs, o->obj_id, c->tid, args[1], release))
+        return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+
+    c->park_req.active   = 1;
+    c->park_req.n        = 1;
+    c->park_req.wait_all = 0;
+    c->park_req.nt_id    = id_of(release ? "NtReleaseKeyedEvent"
+                                         : "NtWaitForKeyedEvent");
+    c->park_req.obj_ids[0] = o->obj_id;
+    c->park_req.has_deadline =
+        wait_deadline(c, args[3], &c->park_req.deadline);
+    return DAVE_STATUS_PENDING;
+}
+
+static uint32_t nt_wait_keyed(void *ctx, const uint64_t *args, uint64_t *out)
+{ (void)out; return ke_common(ctx, args, 0); }
+static uint32_t nt_release_keyed(void *ctx, const uint64_t *args, uint64_t *out)
+{ (void)out; return ke_common(ctx, args, 1); }
+
 /* ── REEVALUAR UN PARK ────────────────────────────────────────────────────
  *
  * La caja la llama despues de cada syscall con la descripcion que el modelo
@@ -380,6 +484,15 @@ int dave_nt_park_ready(dave_io_ctx_t *c, uint64_t tid, int n, int wait_all,
         /* EL OBJETO SE FUE MIENTRAS ESPERABA · no es un exito.  Dejar al hilo
          * parkeado para siempre seria peor todavia: nadie lo va a soltar. */
         if (!objs[i]) { *out = DAVE_STATUS_INVALID_HANDLE; return 1; }
+    }
+    /* LA CITA VA PRIMERO · un evento con clave esta SIEMPRE señalado para
+     * una espera normal, asi que si se mirara `dave_wait_check` antes, todo
+     * park sobre uno despertaria en el acto sin haberse encontrado con
+     * nadie. */
+    if (n == 1 && objs[0]->type == DAVE_OBJ_KEYEDEVENT) {
+        if (!dave_ke_take(c->objs, objs[0]->obj_id, tid)) return 0;
+        *out = DAVE_STATUS_SUCCESS;
+        return 1;
     }
     int idx = 0, aband = 0;
     if (!dave_wait_check(objs, n, wait_all, tid, &idx, &aband)) return 0;
@@ -706,6 +819,8 @@ int dave_sync_register(void)
         { "NtCreateSemaphore",        nt_create_semaphore },
         { "NtOpenSemaphore",          nt_open_semaphore },
         { "NtReleaseSemaphore",       nt_release_semaphore },
+        { "NtWaitForKeyedEvent",      nt_wait_keyed },
+        { "NtReleaseKeyedEvent",      nt_release_keyed },
         { "NtWaitForSingleObject",    nt_wait_single },
         { "NtWaitForMultipleObjects", nt_wait_multiple },
         { "NtYieldExecution",         nt_yield },

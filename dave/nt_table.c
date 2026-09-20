@@ -268,8 +268,8 @@ static dave_nt_entry_t g_tbl[] = {
      * Y para que no vuelva a pasar en silencio, `dave_module_unit` (grupo 17)
      * comprueba que TODO nombre que las suites resuelven este exportado, con
      * la lista generada de las fuentes de Wine. */
-    E("NtWaitForKeyedEvent",       4, DAVE_NT_STUB, DAVE_HOOK_NONE),
-    E("NtReleaseKeyedEvent",       4, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtWaitForKeyedEvent",       4, DAVE_NT_STUB, DAVE_HOOK_TIMING),
+    E("NtReleaseKeyedEvent",       4, DAVE_NT_STUB, DAVE_HOOK_TIMING),
     E("NtAlertThreadByThreadId",   1, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtWaitForAlertByThreadId",  2, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtOpenKeyEx",               4, DAVE_NT_STUB, DAVE_HOOK_REGISTRY),

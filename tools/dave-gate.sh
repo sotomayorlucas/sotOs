@@ -464,7 +464,27 @@ ntfresh
 # aserciones menos y once ejecutadas menos, que es la excepcion ya anotada:
 # una espera que ahora devuelve lo correcto hace que un `if (!status)` deje de
 # entrar, y Windows ejecuta las mismas.
-ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-161}"
+# 161 → 96 · LOS EVENTOS CON CLAVE · UNA CITA, NO UNA SEÑAL.
+#
+# Es el mecanismo que hay debajo de una seccion critica de Windows cuando hay
+# contencion, asi que cualquier programa con dos hilos y un lock pasa por el.
+# No se «señala» nada: dos hilos llegan con la MISMA CLAVE por lados opuestos
+# —uno espera, el otro suelta— y se liberan entre si.  Dos que lleguen por el
+# mismo lado NO se citan; casarlos seria inventar una cita que nadie pidio, y
+# el programa seguiria creyendo que tomo un lock que no tomo.
+#
+# Tres detalles que el oraculo separa y que no se pueden adivinar:
+#   · la clave va ALINEADA (NT usa el bit de abajo) y una impar es
+#     `INVALID_PARAMETER_1` — y se mira ANTES que el handle, lo que se ve
+#     porque el mismo handle invalido da un codigo u otro segun la clave;
+#   · el handle NULO no es un error: es el evento con clave del sistema, el
+#     que usa el propio ntdll cuando no puede reservar uno;
+#   · un `WaitForSingleObject` a secas sobre el handle vuelve EN EL ACTO — el
+#     objeto en si no tiene estado que esperar.
+#
+# Esto solo se pudo hacer despues de los parks: una cita es, por definicion,
+# una espera que espera.
+ntcheck sync    "${DAVE_NTDLL_MAX_SYNC:-96}"
 ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-285}"
 # virtual.c · DE 21 A 454, Y ES LA MISMA HISTORIA DE SIEMPRE.
 #

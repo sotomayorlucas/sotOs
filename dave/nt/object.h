@@ -48,6 +48,9 @@
 #include "io.h"     /* DAVE_STATUS_OBJECT_TYPE_MISMATCH y companyia */
 
 #define DAVE_NT_OBJ_MAX      256
+/* Citas de evento con clave vivas a la vez · una por hilo esperando, y daVE
+ * tiene nueve hilos como mucho.  El doble deja sitio para los dos lados. */
+#define DAVE_KE_MAX          24
 /* El nombre es la RUTA COMPLETA del espacio de nombres, no la hoja: dos
  * objetos `om.c-test` en directorios distintos son objetos distintos, y
  * guardar solo la hoja los funde.  Por eso 128 y no 64. */
@@ -281,7 +284,50 @@ typedef struct dave_nt_objstore {
     /* Cuantas veces se entrego un mutant ABANDONADO · la señal de que algo
      * murio con el estado protegido a medias. */
     uint32_t      n_abandoned;
+
+    /* ── LA CITA DE LOS EVENTOS CON CLAVE ────────────────────────────────
+     *
+     * Un evento con clave no se «señala»: es una CITA entre dos hilos que
+     * llegan con la misma clave por lados opuestos.  El que llega primero
+     * espera; el segundo los libera a los dos.  Es el mecanismo debajo de
+     * las secciones criticas de Windows cuando hay contencion, asi que sin
+     * el, cualquier programa con dos hilos y un lock se queda sin modelo.
+     *
+     * La tabla es del ALMACEN y no del objeto: son pocas citas a la vez y
+     * una tabla por objeto multiplicaria por 256 un espacio que casi siempre
+     * esta vacio.  El `obj_id` distingue de que evento es cada una — dos
+     * eventos con clave distintos no se citan entre si.
+     *
+     * `done` es la mitad que hace falta para el park: el hilo que espera se
+     * duerme, y lo que lo despierta es que ALGUIEN LE PUSO done, no que un
+     * objeto cambio de estado. */
+    struct {
+        uint8_t  in_use;
+        uint8_t  release;   /* 1 = llego por el lado que SUELTA */
+        uint8_t  done;      /* 1 = ya se encontro con su par */
+        uint64_t obj_id;
+        uint64_t tid;
+        uint64_t key;
+    } ke[DAVE_KE_MAX];
+    /* Citas que no entraron · un evento con clave que descarta en silencio
+     * deja a los dos lados esperando para siempre. */
+    uint32_t      n_ke_dropped;
 } dave_nt_objstore_t;
+
+/* ¿Hay una cita CUMPLIDA para este hilo en este evento?  La consulta el park
+ * cuando lo vuelven a mirar.  Si la hay, la consume y devuelve 1. */
+int dave_ke_take(dave_nt_objstore_t *s, uint64_t obj_id, uint64_t tid);
+/* Deja una cita PENDIENTE.  Devuelve 0 si no entro. */
+int dave_ke_park(dave_nt_objstore_t *s, uint64_t obj_id, uint64_t tid,
+                 uint64_t key, int release);
+/* Busca al par contrario con la misma clave y los casa a los dos.  Devuelve 1
+ * si encontro con quien. */
+int dave_ke_match(dave_nt_objstore_t *s, uint64_t obj_id, uint64_t key,
+                  int release);
+/* Saca la cita pendiente de un hilo · lo usa el camino del TIMEOUT: un hilo
+ * que se canso no puede quedar en la tabla, o el proximo que suelte se citaria
+ * con un fantasma. */
+void dave_ke_drop(dave_nt_objstore_t *s, uint64_t obj_id, uint64_t tid);
 
 void dave_objs_init(dave_nt_objstore_t *s);
 

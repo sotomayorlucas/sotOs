@@ -123,7 +123,7 @@ static void set_harr(int i, dave_handle_t h)
 int main(void)
 {
     printf("dave_sync_unit\n");
-    chk(dave_sync_register() == 20, "se registran las 20 Nt* de sincronizacion");
+    chk(dave_sync_register() == 22, "se registran las 22 Nt* de sincronizacion");
 
     grp("1 · eventos · manual y automatico son cosas distintas");
     {
@@ -554,6 +554,114 @@ int main(void)
         chk(call("NtWaitForSingleObject", h2, 0, TMO, 0, 0) == 0x00000102u,
             "y el CERO sigue siendo un sondeo · TIMEOUT en el acto");
         chk(C.park_req.active == 0, "sin parkear a nadie");
+    }
+
+
+    /* LOS EVENTOS CON CLAVE · UNA CITA, NO UNA SEÑAL.
+     *
+     * Es lo que hay debajo de una seccion critica de Windows cuando hay
+     * contencion: dos hilos llegan con la misma clave por lados opuestos y se
+     * liberan entre si.  Sin modelo, cualquier programa con dos hilos y un
+     * lock se cuelga o —peor— sigue creyendo que el lock es suyo. */
+    {
+        grp("eventos con clave · la cita de dos hilos");
+        reset(11);
+
+        /* El evento con clave se CREA en el gestor de objetos (es un objeto
+         * con nombre como cualquier otro) y se USA aqui · las dos mitades
+         * tienen que estar registradas o la prueba mediria sobre un stub. */
+        chk(dave_om_register() > 0, "el gestor de objetos tambien registra");
+        { uint32_t rc = call("NtCreateKeyedEvent", HOUT, ALL_ACCESS, 0, 0, 0);
+          if (rc) printf("      DBG create=%08x\n", rc);
+          chk(rc == 0, "se crea un evento con clave"); }
+        dave_handle_t ke = hout();
+
+        /* Un `WaitForSingleObject` a secas sobre el handle vuelve EN EL ACTO.
+         * Suena raro y es lo que hace NT: el objeto en si no tiene estado que
+         * esperar, la espera de verdad es la que lleva clave. */
+        set_timeout(0);
+        chk(call("NtWaitForSingleObject", ke, 0, TMO, 0, 0) == 0,
+            "una espera normal sobre el handle vuelve en el acto · el estado "
+            "que se espera es el de la CITA, no el del objeto");
+
+        /* LA CLAVE VA ALINEADA · NT usa el bit de abajo, y el codigo es
+         * distinto del de un handle malo.  El orden importa: se mira la clave
+         * ANTES que el handle. */
+        set_timeout(-100000);
+        chk(call("NtWaitForKeyedEvent", ke, 255, 0, TMO, 0) == 0xC00000EFu,
+            "una clave IMPAR es INVALID_PARAMETER_1");
+        chk(call("NtReleaseKeyedEvent", ke, 255, 0, TMO, 0) == 0xC00000EFu,
+            "del lado que suelta, igual");
+        chk(call("NtWaitForKeyedEvent", 0xDEADBEEFu, 9, 0, TMO, 0) == 0xC00000EFu,
+            "y con un handle MALO y clave impar gana la clave · se mira "
+            "primero, y el oraculo separa los dos codigos");
+        chk(call("NtWaitForKeyedEvent", 0xDEADBEEFu, 8, 0, TMO, 0) == 0xC0000008u,
+            "con la clave bien, recien ahi se ve que el handle no sirve");
+
+        /* SIN NADIE DEL OTRO LADO, UN SONDEO SE RINDE · y no deja cita
+         * puesta: si la dejara, el proximo que suelte se citaria con un hilo
+         * que ya se fue. */
+        set_timeout(0);
+        chk(call("NtWaitForKeyedEvent", ke, 254, 0, TMO, 0) == DAVE_STATUS_TIMEOUT,
+            "un sondeo sin par da TIMEOUT");
+        chk(call("NtReleaseKeyedEvent", ke, 254, 0, TMO, 0) == DAVE_STATUS_TIMEOUT,
+            "y del otro lado tambien · el sondeo anterior no dejo rastro");
+
+        /* LA CITA · uno espera y se parkea, el otro llega y los libera. */
+        C.park_req.active = 0;
+        chk(call("NtWaitForKeyedEvent", ke, 0x1234, 0, 0, 0) == DAVE_STATUS_PENDING,
+            "esperar sin timeout parkea");
+        chk(C.park_req.active == 1 && C.park_req.n == 1,
+            "y deja dicho en que evento");
+        uint64_t ids[1] = { C.park_req.obj_ids[0] };
+        uint32_t st = 0xEE;
+        chk(dave_nt_park_ready(&C, 11, 1, 0, ids, 0, &st) == 0,
+            "mirarlo otra vez no lo despierta · no llego nadie");
+
+        /* OTRO HILO, OTRA CLAVE · no es su par. */
+        C.tid = 22;
+        C.park_req.active = 0;
+        set_timeout(0);
+        chk(call("NtReleaseKeyedEvent", ke, 0x9998, 0, TMO, 0) == DAVE_STATUS_TIMEOUT,
+            "soltar con OTRA clave no lo despierta · la clave es la cita");
+        chk(dave_nt_park_ready(&C, 11, 1, 0, ids, 0, &st) == 0, "sigue dormido");
+
+        /* Y LA CLAVE BUENA. */
+        chk(call("NtReleaseKeyedEvent", ke, 0x1234, 0, TMO, 0) == 0,
+            "soltar con la clave buena tiene exito EN EL ACTO · su par ya "
+            "estaba esperando");
+        chk(dave_nt_park_ready(&C, 11, 1, 0, ids, 0, &st) == 1 && st == 0,
+            "y el que dormia despierta con SUCCESS");
+        chk(dave_nt_park_ready(&C, 11, 1, 0, ids, 0, &st) == 0,
+            "una sola vez · la cita se consume, no se queda puesta");
+
+        /* DOS DEL MISMO LADO NO SE CITAN · dos esperas con la misma clave se
+         * siguen esperando.  Casarlas seria inventar una cita que nadie
+         * pidio, y el programa seguiria con un lock que no tomo. */
+        reset(11);
+        chk(call("NtCreateKeyedEvent", HOUT, ALL_ACCESS, 0, 0, 0) == 0, "otro evento");
+        ke = hout();
+        chk(call("NtWaitForKeyedEvent", ke, 0x20, 0, 0, 0) == DAVE_STATUS_PENDING,
+            "el primero espera");
+        uint64_t ids2[1] = { C.park_req.obj_ids[0] };
+        C.tid = 22; C.park_req.active = 0;
+        chk(call("NtWaitForKeyedEvent", ke, 0x20, 0, 0, 0) == DAVE_STATUS_PENDING,
+            "el segundo TAMBIEN espera, con la misma clave");
+        chk(dave_nt_park_ready(&C, 11, 1, 0, ids2, 0, &st) == 0 &&
+            dave_nt_park_ready(&C, 22, 1, 0, ids2, 0, &st) == 0,
+            "y ninguno de los dos despierta al otro");
+
+        /* LOS DERECHOS · esperar necesita WAIT, soltar necesita WAKE.  Un
+         * handle que solo puede soltar no puede esperar, y al reves. */
+        reset(11);
+        chk(call("NtCreateKeyedEvent", HOUT, 0x0001u /*KEYEDEVENT_WAIT*/, 0, 0, 0) == 0,
+            "un handle que SOLO puede esperar");
+        ke = hout();
+        set_timeout(0);
+        chk(call("NtWaitForKeyedEvent", ke, 8, 0, TMO, 0) == DAVE_STATUS_TIMEOUT,
+            "espera (y se rinde, que es otra cosa)");
+        chk(call("NtReleaseKeyedEvent", ke, 8, 0, TMO, 0) == 0xC0000022u,
+            "pero NO suelta · un handle es una capacidad tambien aqui");
     }
 
     printf("dave_sync_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

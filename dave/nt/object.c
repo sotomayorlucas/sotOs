@@ -380,6 +380,15 @@ int dave_obj_signaled_for(const dave_nt_obj_t *o, uint64_t tid)
         /* Libre, o ya es MIO · un lock recursivo no se bloquea contra si
          * mismo, y olvidarlo produce un cuelgue que parece del scheduler. */
         return o->owner_tid == 0 || o->owner_tid == tid;
+    case DAVE_OBJ_KEYEDEVENT:
+        /* UN EVENTO CON CLAVE SIEMPRE ESTA SEÑALADO para una espera normal.
+         *
+         * Suena raro y el oraculo lo confirma (sync.c:221): un
+         * `WaitForSingleObject` sobre el handle vuelve en el acto.  No es una
+         * contradiccion: la espera CON clave —`NtWaitForKeyedEvent`— no pasa
+         * por aqui, va por la tabla de citas.  El objeto en si no tiene
+         * estado que esperar. */
+        return 1;
     case DAVE_OBJ_THREAD:
         /* Un hilo esta señalado cuando TERMINO · antes no.  Al reves —decir
          * que si mientras corre— hace que un `WaitForSingleObject(hilo)`
@@ -885,4 +894,68 @@ int dave_object_register(void)
                 ? dave_nt_by_name("NtQueryObject")->id : DAVE_NT_ID_NONE;
     if (id == DAVE_NT_ID_NONE) return 0;
     return dave_nt_register(id, nt_query_object) ? 1 : 0;
+}
+
+/* ── LAS CITAS DE LOS EVENTOS CON CLAVE ───────────────────────────────────
+ *
+ * Todo el mecanismo son cuatro operaciones sobre una tabla, y viven aqui —y
+ * no en sync.c— por la misma razon que `dave_wait_check`: el estado de los
+ * objetos tiene UN dueño.  Si el lado de la espera y el lado del soltar
+ * llevaran cada uno su media tabla, la primera vez que uno se limpiara sin
+ * que el otro se enterara habria un hilo esperando a un fantasma. */
+
+int dave_ke_match(dave_nt_objstore_t *s, uint64_t obj_id, uint64_t key,
+                  int release)
+{
+    if (!s) return 0;
+    for (int i = 0; i < DAVE_KE_MAX; ++i) {
+        if (!s->ke[i].in_use || s->ke[i].done) continue;
+        if (s->ke[i].obj_id != obj_id || s->ke[i].key != key) continue;
+        /* EL PAR ES EL DEL LADO CONTRARIO · dos hilos que esperan con la
+         * misma clave no se liberan entre si, y casarlos seria inventar una
+         * cita que nadie pidio. */
+        if (!!s->ke[i].release == !!release) continue;
+        s->ke[i].done = 1;
+        return 1;
+    }
+    return 0;
+}
+
+int dave_ke_park(dave_nt_objstore_t *s, uint64_t obj_id, uint64_t tid,
+                 uint64_t key, int release)
+{
+    if (!s) return 0;
+    for (int i = 0; i < DAVE_KE_MAX; ++i) {
+        if (s->ke[i].in_use) continue;
+        s->ke[i].in_use  = 1;
+        s->ke[i].release = release ? 1 : 0;
+        s->ke[i].done    = 0;
+        s->ke[i].obj_id  = obj_id;
+        s->ke[i].tid     = tid;
+        s->ke[i].key     = key;
+        return 1;
+    }
+    s->n_ke_dropped++;
+    return 0;
+}
+
+int dave_ke_take(dave_nt_objstore_t *s, uint64_t obj_id, uint64_t tid)
+{
+    if (!s) return 0;
+    for (int i = 0; i < DAVE_KE_MAX; ++i) {
+        if (!s->ke[i].in_use || !s->ke[i].done) continue;
+        if (s->ke[i].obj_id != obj_id || s->ke[i].tid != tid) continue;
+        s->ke[i].in_use = 0;
+        return 1;
+    }
+    return 0;
+}
+
+void dave_ke_drop(dave_nt_objstore_t *s, uint64_t obj_id, uint64_t tid)
+{
+    if (!s) return;
+    for (int i = 0; i < DAVE_KE_MAX; ++i)
+        if (s->ke[i].in_use && s->ke[i].obj_id == obj_id &&
+            s->ke[i].tid == tid)
+            s->ke[i].in_use = 0;
 }
