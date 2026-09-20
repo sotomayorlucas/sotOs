@@ -332,6 +332,17 @@ void dave_ht_set_cursor(dave_handle_table_t *t, dave_handle_t h, uint32_t v)
     ((dave_handle_entry_t *)e)->dir_cursor = v;
 }
 
+uint32_t dave_ht_count_obj(const dave_handle_table_t *t, dave_obj_type_t type,
+                           uint64_t obj_id)
+{
+    if (!t) return 0;
+    uint32_t n = 0;
+    for (int i = 0; i < DAVE_HANDLE_MAX; ++i)
+        if (t->e[i].in_use && t->e[i].type == type && t->e[i].obj_id == obj_id)
+            n++;
+    return n;
+}
+
 uint64_t dave_ht_get_file_pos(const dave_handle_table_t *t, dave_handle_t h)
 {
     const dave_handle_entry_t *e = dave_ht_lookup(t, h);

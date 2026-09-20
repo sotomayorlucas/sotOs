@@ -783,7 +783,30 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1046}"
 #     `file.c` crea sus temporales con FILE_FLAG_DELETE_ON_CLOSE, que kernel32
 #     traduce sumandole DELETE al acceso: por eso `FileAccessInformation` daba
 #     0012019f donde Windows da 0013019f.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-433}"
+# 433 → 442 · Y EL NUMERO QUE IMPORTA AQUI ES EL OTRO: 1779 → 2027.
+#
+# `FILE_RENAME_INFORMATION.ReplaceIfExists` no es un permiso generico.  El
+# oraculo separa TRES casos (file.c:1660-1760) y cada uno es un estado:
+#
+#   sin reemplazar          → OBJECT_NAME_COLLISION
+#   reemplazando, ABIERTO   → ACCESS_DENIED
+#   reemplazando, cerrado   → se borra el destino y se renombra
+#
+# El del medio importa fuera de la conformidad: es como un ransomware que
+# renombra su salida encima del original se entera de que el original sigue en
+# uso.  Fundirlo con el primero dice «ya hay uno» cuando lo que pasa es «hay
+# uno y esta ocupado».
+#
+# Y «esta abierto» se pregunta a la TABLA DE HANDLES, que es donde vive el
+# hecho.  Un contador en el archivo seria el mismo dato en dos sitios y se
+# separaria el dia que un handle se cierre por un camino que no lo decremente.
+#
+# `FileRenameInformationEx` (65) comparte cuerpo: es la MISMA estructura con el
+# primer campo ensanchado de BOOLEAN a ULONG de banderas.
+#
+# Nueve hallazgos mas sobre DOSCIENTAS CUARENTA Y OCHO aserciones que antes no
+# se ejecutaban — el bloque entero de renombrado moria en su primera fila.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-442}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -810,7 +833,7 @@ ntcheck file    "${DAVE_NTDLL_MAX_FILE:-433}"
 # baja legitimamente cuando la suite gana un `skip()` o cuando un bloque
 # colgado de un exito deja de correr porque el exito era el bug.  Un bajon SIN
 # una de esas dos explicaciones sigue siendo una alarma.
-ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-1777}"
+ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2027}"
 # Los tres que LLEGAN AL FINAL llevan el piso bueno · el de aserciones
 # ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
 # syscalls hasta que tambien terminen: no tener resumen que leer es

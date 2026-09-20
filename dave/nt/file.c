@@ -69,6 +69,7 @@
 #define DAVE_FileAccessInformation       8
 #define DAVE_FileNameInformation         9
 #define DAVE_FileRenameInformation      10
+#define DAVE_FileRenameInformationEx    65
 #define DAVE_FilePositionInformation    14
 #define DAVE_FileModeInformation        16
 #define DAVE_FileAlignmentInformation   17
@@ -531,10 +532,17 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
                   e->cap, DAVE_STATUS_SUCCESS, eof);
         return DAVE_STATUS_SUCCESS;
     }
-    case DAVE_FileRenameInformation: {
+    case DAVE_FileRenameInformation:
+    case DAVE_FileRenameInformationEx: {
         /* FILE_RENAME_INFORMATION · ddk/ntifs.h:3125 · en x64:
          *   ReplaceIfExists(1) pad(7) RootDirectory(8)@8 FileNameLength(4)@16
-         *   FileName@20, en UTF-16 y con el largo en BYTES. */
+         *   FileName@20, en UTF-16 y con el largo en BYTES.
+         *
+         * La version `Ex` es LA MISMA ESTRUCTURA · el primer campo pasa de ser
+         * un BOOLEAN a un ULONG de banderas, y el bit 0 sigue siendo
+         * «reemplaza si existe».  Por eso comparten cuerpo: darles dos seria
+         * garantizar que se separen, y el unico dia en que se note sera
+         * cuando una acepte una bandera que la otra ignora. */
         if (DAVE_ARG_U32(args[3]) < 20) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
         uint32_t nlen = 0;
         if (c->mem.read(c->mem.user, args[2] + 16, &nlen, 4) != 0)
@@ -552,6 +560,40 @@ static uint32_t nt_set_info_file(void *ctx, const uint64_t *args, uint64_t *out)
         char name[DAVE_FS_NAME_MAX];
         dave_fs_basename(path, name, sizeof(name));
         uint64_t oid = f->obj_id;
+
+        /* ── EL DESTINO QUE YA EXISTE · TRES RESPUESTAS, NO UNA ───────────
+         *
+         * `ReplaceIfExists` no es un permiso genérico.  El oraculo separa los
+         * tres casos (file.c:1660-1760) y cada uno es un estado distinto:
+         *
+         *   sin reemplazar          → OBJECT_NAME_COLLISION
+         *   reemplazando, ABIERTO   → ACCESS_DENIED
+         *   reemplazando, cerrado   → se borra el destino y se renombra
+         *
+         * El del medio es el que importa fuera de la conformidad: es como un
+         * ransomware que renombra su salida encima del original se entera de
+         * que el original sigue en uso.  Fundirlo con el primero le diria
+         * «ya hay uno» cuando lo que pasa es «hay uno y esta ocupado».
+         *
+         * Y EL IOSB NO SE TOCA EN NINGUNO DE LOS DOS ERRORES · misma regla
+         * que el `ByteOffset` negativo: escribirlo convierte «no ocurrio» en
+         * «ocurrio y no movio nada». */
+        uint8_t replace = 0;
+        if (c->mem.read(c->mem.user, args[2], &replace, 1) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+
+        dave_fs_file_t *dst = dave_fs_open(c->fs, name);
+        if (dst && dst != f) {
+            if (!(replace & 1u)) return DAVE_STATUS_OBJECT_NAME_COLLISION;
+            if (dave_ht_count_obj(c->ht, DAVE_OBJ_FILE, dst->obj_id) > 0)
+                return DAVE_STATUS_ACCESS_DENIED;
+            /* El destino DESAPARECE · y se cuenta como borrado, porque lo
+             * es: el grafo tiene que poder decir cuantos archivos del usuario
+             * dejaron de existir, y uno pisado por un rename cuenta igual que
+             * uno borrado a mano. */
+            dave_fs_delete(c->fs, dst);
+        }
+
         if (!dave_fs_rename(c->fs, f, name))
             return DAVE_STATUS_OBJECT_NAME_COLLISION;
         (void)iosb2(c, args[1], DAVE_STATUS_SUCCESS, 0);

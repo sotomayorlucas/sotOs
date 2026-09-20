@@ -340,6 +340,20 @@ uint64_t dave_ht_get_file_pos(const dave_handle_table_t *t, dave_handle_t h);
 void     dave_ht_set_file_pos(dave_handle_table_t *t, dave_handle_t h,
                               uint64_t pos);
 
+/* CUANTOS HANDLES VIVOS APUNTAN A ESE OBJETO.
+ *
+ * No es telemetria: es lo que distingue «el archivo existe» de «el archivo
+ * esta EN USO», y NT contesta cosas distintas en cada caso.  Renombrar encima
+ * de un archivo abierto es ACCESS_DENIED aunque el llamador haya pedido
+ * reemplazar; encima de uno cerrado, funciona.
+ *
+ * Se cuenta aqui y no en el almacen de archivos porque el hecho vive aqui: un
+ * archivo no sabe quien lo tiene abierto, la tabla de handles si.  Llevar un
+ * contador en el archivo seria el mismo hecho en dos sitios, y se separaria
+ * el dia que un handle se cierre por un camino que no lo decremente. */
+uint32_t dave_ht_count_obj(const dave_handle_table_t *t, dave_obj_type_t type,
+                           uint64_t obj_id);
+
 /* Cursor de enumeracion · 0 si el handle no existe. */
 uint32_t dave_ht_get_cursor(const dave_handle_table_t *t, dave_handle_t h);
 void     dave_ht_set_cursor(dave_handle_table_t *t, dave_handle_t h, uint32_t v);

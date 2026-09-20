@@ -911,6 +911,74 @@ int main(void)
         chk(dave_fs_check(&FS), "y el invariante se sostiene");
     }
 
+    grp("RN · RENOMBRAR ENCIMA · tres respuestas, no una");
+    {
+        #define C_REN 10u
+        reset(0);
+        dave_handle_t ha = 0, hb = 0;
+        chk(open_opts("\\??\\C:\\a.txt", 2 /*FILE_CREATE*/, 0, &ha) == 0, "hay `a.txt`");
+        chk(open_opts("\\??\\C:\\b.txt", 2 /*FILE_CREATE*/, 0, &hb) == 0, "y `b.txt`");
+
+        /* FILE_RENAME_INFORMATION · Replace(1) pad(7) Root(8) Len(4)@16
+         * Name@20, en UTF-16. */
+        memset(gm + (BUF2 - GBASE), 0, 64);
+        { const char *n = "b.txt";
+          uint32_t nl = 5 * 2;
+          put32(BUF2 + 16, nl);
+          for (unsigned i = 0; i < 5; ++i) {
+              uint16_t w = (uint16_t)(unsigned char)n[i];
+              memcpy(gm + (BUF2 - GBASE) + 20 + i * 2, &w, 2);
+          } }
+
+        /* 1 · SIN reemplazar · COLISION, y el IOSB no se toca. */
+        gm[BUF2 - GBASE] = 0;
+        memset(gm + (IOSB - GBASE), 0xDD, 16);
+        { uint64_t a[5] = { ha, IOSB, BUF2, 30, C_REN };
+          chk(call("NtSetInformationFile", a) == 0xC0000035u,
+              "sin reemplazar, el destino que existe es COLLISION"); }
+        chk((uint8_t)gm[IOSB - GBASE] == 0xDD,
+            "…y el IOSB sigue intacto · escribirlo convierte «no ocurrio» en "
+            "«ocurrio y no movio nada»");
+
+        /* 2 · REEMPLAZANDO, pero el destino esta ABIERTO · ACCESS_DENIED. */
+        gm[BUF2 - GBASE] = 1;
+        { uint64_t a[5] = { ha, IOSB, BUF2, 30, C_REN };
+          chk(call("NtSetInformationFile", a) == 0xC0000022u,
+              "reemplazando sobre un destino ABIERTO es ACCESS_DENIED · no "
+              "«ya hay uno»: hay uno y esta OCUPADO"); }
+
+        /* 3 · se cierra el destino y AHORA si. */
+        { uint64_t a[1] = { hb };
+          (void)call("NtClose", a); }
+        { uint64_t a[5] = { ha, IOSB, BUF2, 30, C_REN };
+          chk(call("NtSetInformationFile", a) == 0,
+              "cerrado el destino, el renombrado funciona"); }
+        chk(dave_fs_open(&FS, "a.txt") == 0, "`a.txt` ya no esta");
+        { dave_fs_file_t *g = dave_fs_open(&FS, "b.txt");
+          chk(g != 0, "y `b.txt` si");
+          chk(g->obj_id != 0, "con id propio"); }
+        chk(FS.n_deleted >= 1,
+            "y el destino pisado SE CUENTA como borrado · el grafo tiene que "
+            "poder decir cuantos archivos del usuario dejaron de existir");
+
+        /* La version `Ex` es la MISMA estructura · mismo cuerpo.
+         *
+         * Se cierra `ha` primero: quedo apuntando al `b.txt` recien
+         * renombrado, y con el abierto la regla de arriba diria
+         * ACCESS_DENIED — que es lo correcto, y por eso hay que cerrarlo para
+         * medir OTRA cosa. */
+        { uint64_t a[1] = { ha };
+          (void)call("NtClose", a); }
+        dave_handle_t hc = 0;
+        chk(open_opts("\\??\\C:\\c.txt", 2, 0, &hc) == 0, "hay `c.txt`");
+        gm[BUF2 - GBASE] = 1;
+        { uint64_t a[5] = { hc, IOSB, BUF2, 30, 65 /*RenameInformationEx*/ };
+          chk(call("NtSetInformationFile", a) == 0,
+              "`FileRenameInformationEx` hace lo mismo · el primer campo pasa "
+              "de BOOLEAN a ULONG de banderas y el bit 0 sigue siendo el "
+              "mismo"); }
+    }
+
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }
