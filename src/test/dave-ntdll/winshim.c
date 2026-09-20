@@ -1661,11 +1661,42 @@ IMP(MapViewOfFile, ds_MapViewOfFile);
 IMP(UnmapViewOfFile, ds_UnmapViewOfFile);
 IMP(DeleteFileA, ds_DeleteFileA);
 
+/* ── UN `OVERLAPPED` SOBRE UN HANDLE SINCRONO ES UN DESPLAZAMIENTO ──────
+ *
+ * No es E/S asincrona: es «leeme desde AQUI».  La operacion se completa antes
+ * de volver, y el sistema deja en la propia estructura el estado
+ * (`Internal`) y los bytes movidos (`InternalHigh`) — que son el
+ * IO_STATUS_BLOCK con otros nombres.
+ *
+ * El arnes contestaba 120 a cualquier `OVERLAPPED`, y eso descartaba una
+ * forma de llamar que el codigo real usa todo el tiempo.  Lo que daVE no
+ * modela es la E/S que NO se completa de inmediato, y eso se distingue por el
+ * HANDLE (abierto con FILE_FLAG_OVERLAPPED), no por el parametro.
+ *
+ * `OVERLAPPED` en x64 · Internal(8) InternalHigh(8) Offset(4) OffsetHigh(4)
+ * hEvent(8). */
+static LARGE_INTEGER *ds_ovl_off(void *ov, LARGE_INTEGER *out)
+{
+    if (!ov) return 0;
+    unsigned char *o = ov;
+    out->QuadPart = ((unsigned long long)*(DWORD *)(o + 20) << 32) |
+                    *(DWORD *)(o + 16);
+    return out;
+}
+static void ds_ovl_done(void *ov, NTSTATUS st, unsigned long long n)
+{
+    if (!ov) return;
+    unsigned char *o = ov;
+    *(unsigned long long *)(o + 0) = (unsigned long long)(long long)(int)st;
+    *(unsigned long long *)(o + 8) = n;
+}
+
 static BOOL WINAPI ds_WriteFile(HANDLE h, const void *buf, DWORD n,
                                 DWORD *written, void *ov)
 {
-    if (ov) { ds_SetLastError(120); return FALSE; }   /* overlapped · Hito 3 */
     IO_STATUS_BLOCK iosb;
+    LARGE_INTEGER off;
+    LARGE_INTEGER *poff = ds_ovl_off(ov, &off);
     memset(&iosb, 0, sizeof(iosb));
     /* NULL, NO CERO · `WriteFile` escribe DONDE QUEDO EL PUNTERO.
      *
@@ -1673,8 +1704,9 @@ static BOOL WINAPI ds_WriteFile(HANDLE h, const void *buf, DWORD n,
      * el principio del archivo: tres `WriteFile` seguidos de siete bytes
      * dejaban un archivo de siete, no de veintiuno.  Es la misma confusion que
      * el `-1`: «ninguno» no es «el primero». */
-    NTSTATUS st = NtWriteFile(h, 0, 0, 0, &iosb, (PVOID)buf, n, NULL, 0);
+    NTSTATUS st = NtWriteFile(h, 0, 0, 0, &iosb, (PVOID)buf, n, poff, 0);
     if (written) *written = (DWORD)iosb.Information;
+    ds_ovl_done(ov, st, iosb.Information);
     if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
                             return FALSE; }
     return TRUE;
@@ -1696,15 +1728,23 @@ static BOOL WINAPI ds_ReadFile(HANDLE h, void *buf, DWORD n,
                                DWORD *read, void *ov)
 {
     if (read) *read = 0;
-    if (ov) { ds_SetLastError(120); return FALSE; }   /* overlapped · Hito 3 */
     if (!h || h == DS_INVALID_HANDLE) {
         ds_SetLastError(6 /*ERROR_INVALID_HANDLE*/);
         return FALSE;
     }
     IO_STATUS_BLOCK iosb;
+    LARGE_INTEGER off;
+    LARGE_INTEGER *poff = ds_ovl_off(ov, &off);
     memset(&iosb, 0, sizeof(iosb));
-    NTSTATUS st = NtReadFile(h, 0, 0, 0, &iosb, buf, n, NULL, 0);
-    if (st == 0xC0000011u /*STATUS_END_OF_FILE*/) return TRUE;
+    NTSTATUS st = NtReadFile(h, 0, 0, 0, &iosb, buf, n, poff, 0);
+    /* EL FIN DE ARCHIVO ES EXITO CON CERO BYTES · y en la estructura
+     * `OVERLAPPED` se deja SUCCESS, no END_OF_FILE: el oraculo lo comprueba
+     * leyendo cero bytes de un handle vacio (file.c:5293). */
+    if (st == 0xC0000011u /*STATUS_END_OF_FILE*/) {
+        ds_ovl_done(ov, 0, 0);
+        return TRUE;
+    }
+    ds_ovl_done(ov, st, iosb.Information);
     if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
                             return FALSE; }
     if (read) *read = (DWORD)iosb.Information;

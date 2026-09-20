@@ -166,6 +166,8 @@ static uint32_t iosb2(dave_io_ctx_t *c, uint64_t iosb, uint32_t st, uint64_t inf
  * cosas que no pidio; devolver siempre cero —que es lo que habia— le dice que
  * no pidio ninguna. */
 #define DAVE_FILE_MODE_MASK   0x0000003Eu
+/* Los dos que hacen SINCRONO a un handle · ALERT y NONALERT. */
+#define DAVE_FILE_MODE_SYNC   0x00000030u
 
 /* El cuerpo COMPARTIDO de `NtCreateFile` y `NtOpenFile`.
  *
@@ -383,11 +385,22 @@ static uint32_t nt_open_file(void *ctx, const uint64_t *args, uint64_t *out)
 #define DAVE_FILE_WRITE_TO_END        0xFFFFFFFFFFFFFFFFull
 #define DAVE_FILE_USE_FILE_POINTER    0xFFFFFFFFFFFFFFFEull
 
-static int offset_invalido(uint64_t off)
+/* `escribe` distingue las dos direcciones, y NO es un detalle.
+ *
+ * `-1` es FILE_WRITE_TO_END_OF_FILE · «al final».  Eso solo significa algo
+ * cuando se ESCRIBE: leer al final es leer cero bytes, que no es una
+ * operacion util sino una peticion sin sentido, y NT la rechaza.
+ *
+ * El oraculo lo mide con dos bucles casi identicos: el de escritura salta el
+ * `-1` y el `-2` (file.c:5025), el de lectura salta SOLO el `-2`
+ * (file.c:5179).  Un `offset_invalido` sin esta distincion hace pasar uno de
+ * los dos y fallar el otro, y la diferencia es de una sola linea. */
+static int offset_invalido(uint64_t off, int escribe)
 {
     if (!(off & 0x8000000000000000ull)) return 0;      /* positivo · vale */
-    return off != DAVE_FILE_WRITE_TO_END &&
-           off != DAVE_FILE_USE_FILE_POINTER;
+    if (off == DAVE_FILE_USE_FILE_POINTER) return 0;
+    if (escribe && off == DAVE_FILE_WRITE_TO_END) return 0;
+    return 1;
 }
 
 static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
@@ -424,11 +437,9 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
     else if (c->mem.read(c->mem.user, args[7], &off, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     /* Sin tocar el IOSB · ver `offset_invalido`. */
-    if (offset_invalido(off)) return DAVE_STATUS_INVALID_PARAMETER;
+    if (offset_invalido(off, 0)) return DAVE_STATUS_INVALID_PARAMETER;
     int usa_puntero = (off == DAVE_FILE_USE_FILE_POINTER);
     if (usa_puntero) off = e->file_pos;
-    else if (off == DAVE_FILE_WRITE_TO_END) off = f->size;  /* leer al final:
-                                                             * cero bytes */
 
     uint32_t len = DAVE_ARG_U32(args[6]);
     if (len > DAVE_FS_MAX_BYTES) len = DAVE_FS_MAX_BYTES;
@@ -445,7 +456,18 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
     /* El puntero avanza SOLO cuando la lectura fue por el puntero · una
      * lectura con desplazamiento explicito no lo toca, que es lo que hace NT
      * en los handles sincronos. */
-    if (usa_puntero) dave_ht_set_file_pos(c->ht, h, off + got);
+    /* ── UN HANDLE SINCRONO MUEVE EL PUNTERO SIEMPRE ────────────────────
+     *
+     * Aunque la lectura traiga un desplazamiento EXPLICITO.  Es lo que
+     * distingue un handle sincrono de uno asincrono: en el sincrono el
+     * sistema lleva la posicion por el llamador, y por eso un `ReadFile` con
+     * OVERLAPPED sobre un handle sincrono deja el puntero al final de lo
+     * leido (file.c:5265).  En el asincrono no hay posicion que llevar.
+     *
+     * Tratarlos igual hace que una lectura con offset explicito deje el
+     * puntero quieto, y la siguiente lectura sin offset repita lo mismo. */
+    if (usa_puntero || (e->file_mode & DAVE_FILE_MODE_SYNC))
+        dave_ht_set_file_pos(c->ht, h, off + got);
     st = iosb2(c, args[4], DAVE_STATUS_SUCCESS, got);
     if (st != DAVE_STATUS_SUCCESS) return st;
 
@@ -468,7 +490,7 @@ uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
     if (!args[7]) off = DAVE_FILE_USE_FILE_POINTER;
     else if (c->mem.read(c->mem.user, args[7], &off, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
-    if (offset_invalido(off)) return DAVE_STATUS_INVALID_PARAMETER;
+    if (offset_invalido(off, 1)) return DAVE_STATUS_INVALID_PARAMETER;
     /* `-1` es ESCRIBIR AL FINAL · no es lo mismo que el desplazamiento cero,
      * y confundirlos hace que una escritura en modo anexar PISE el principio
      * del archivo.  `-2` —y la ausencia de `ByteOffset`— usan el puntero.
@@ -488,7 +510,7 @@ uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
         return DAVE_STATUS_ACCESS_VIOLATION;
 
     uint32_t put = dave_fs_write(f, off, tmp, len);
-    if (mueve)
+    if (mueve || (e->file_mode & DAVE_FILE_MODE_SYNC))   /* ver la lectura */
         dave_ht_set_file_pos(c->ht, (dave_handle_t)args[0], off + put);
     uint32_t st = iosb2(c, args[4], DAVE_STATUS_SUCCESS, put);
     if (st != DAVE_STATUS_SUCCESS) return st;

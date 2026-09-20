@@ -883,7 +883,30 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1103}"
 # codigos distintos seria decir mas de lo que se sabe.  El de solo lectura
 # ademas TIENE que coincidir con el que ya da `FILE_OVERWRITE` sobre el mismo
 # archivo: una respuesta por dos caminos.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-401}"
+# Y DE 401 A 367 · DOS ASIMETRIAS QUE PARECIAN SIMETRIAS.
+#
+#   · `-1` VALE PARA ESCRIBIR Y NO PARA LEER.  `FILE_WRITE_TO_END_OF_FILE`
+#     solo significa algo cuando se escribe: leer al final es leer cero bytes,
+#     que no es una operacion util sino una peticion sin sentido.  Los dos
+#     bucles del oraculo se diferencian en una sola linea — el de escritura
+#     salta el -1 y el -2 (file.c:5025), el de lectura salta SOLO el -2
+#     (file.c:5179) — y un `offset_invalido` sin la distincion hace pasar uno
+#     y fallar el otro.
+#
+#   · UN HANDLE SINCRONO MUEVE EL PUNTERO SIEMPRE, aunque la operacion traiga
+#     un desplazamiento EXPLICITO.  Es lo que distingue un handle sincrono de
+#     uno asincrono: en el sincrono el sistema lleva la posicion por el
+#     llamador.  Tratarlos igual deja el puntero quieto tras una lectura con
+#     offset, y la siguiente lectura sin offset repite lo mismo.
+#
+# Y EN EL ARNES · un `OVERLAPPED` sobre un handle sincrono NO es E/S asincrona:
+# es «leeme desde AQUI».  La operacion se completa antes de volver y el sistema
+# deja el estado y los bytes en la propia estructura — el IO_STATUS_BLOCK con
+# otros nombres.  El arnes contestaba 120 a cualquier `OVERLAPPED` y descartaba
+# una forma de llamar que el codigo real usa todo el tiempo.  Lo que daVE no
+# modela es la E/S que NO se completa de inmediato, y eso se distingue por el
+# HANDLE, no por el parametro.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-367}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el
@@ -910,7 +933,7 @@ ntcheck file    "${DAVE_NTDLL_MAX_FILE:-401}"
 # baja legitimamente cuando la suite gana un `skip()` o cuando un bloque
 # colgado de un exito deja de correr porque el exito era el bug.  Un bajon SIN
 # una de esas dos explicaciones sigue siendo una alarma.
-ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2297}"
+ntexec  file    "${DAVE_NTDLL_MIN_FILE_EXEC:-2301}"
 # Los tres que LLEGAN AL FINAL llevan el piso bueno · el de aserciones
 # ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
 # syscalls hasta que tambien terminen: no tener resumen que leer es

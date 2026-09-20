@@ -867,6 +867,21 @@ int main(void)
         chk(memcmp(gm + (BUF - GBASE), "AAAB\0\0\0\0", 8) == 0,
             "y los cuatro bytes nuevos son CEROS, no basura");
 
+        /* ── `-1` VALE PARA ESCRIBIR Y NO PARA LEER ─────────────────────
+         *
+         * `FILE_WRITE_TO_END_OF_FILE` solo significa algo cuando se escribe.
+         * Leer al final es leer cero bytes, que no es una operacion util sino
+         * una peticion sin sentido, y NT la rechaza.  La diferencia entre los
+         * dos bucles del oraculo es de una sola linea (file.c:5025 salta el
+         * -1 y el -2; file.c:5179 salta SOLO el -2). */
+        put64(BUF2 + 56, 0xFFFFFFFFFFFFFFFFull);
+        { uint64_t a[9] = { h2, 0, 0, 0, IOSB, BUF, 4, BUF2 + 56, 0 };
+          chk(call("NtReadFile", a) == 0xC000000Du,
+              "leer con `-1` es INVALID_PARAMETER"); }
+        { uint64_t a[9] = { h2, 0, 0, 0, IOSB, BUF, 4, BUF2 + 56, 0 };
+          chk(call("NtWriteFile", a) == 0,
+              "…y escribir con `-1` funciona · es «al final»"); }
+
         /* Un puntero NEGATIVO se rechaza · dejarlo entraria como un numero
          * gigante que despues se lee como «mas alla del final». */
         put64(BUF2, 0xFFFFFFFFFFFFFFFFull);
