@@ -1631,7 +1631,28 @@ ntexec  large_int "${DAVE_NTDLL_EXEC_LI:-650}"
 # Windows, y es una huella mas grande que cualquier respuesta equivocada.  Y
 # `GetProcessHeap` del arnes devolvia un 1: en Windows el handle de un heap ES
 # su direccion base, y el oraculo le pregunta a `NtQueryVirtualMemory` por el.
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-261}"
+# Y 261 → 235 · `DbgUiConvertStateChangeStructure`.
+#
+# NT entrega los sucesos de depuracion como `DBGUI_WAIT_STATE_CHANGE` y Win32
+# los quiere como `DEBUG_EVENT`.  La conversion la hace ntdll en USUARIO —no
+# hay syscall detras— y era un stub declarado.  No es relleno: es la funcion
+# que separa «daVE puede ser depurador» de «no».  `WaitForDebugEvent` no hace
+# otra cosa que llamar a `NtWaitForDebugEvent` y pasar el resultado por aqui.
+#
+# EL PID Y EL TID SE ESCRIBEN SIEMPRE, incluso cuando la conversion FALLA.  Es
+# lo contrario de lo razonable y el oraculo no deja lugar a dudas: llena el
+# `DEBUG_EVENT` de 0xcc, pide convertir un `DbgIdle` —que no es un suceso— y
+# exige que el pid y el tid traigan lo del `CLIENT_ID` (info.c:3661-3663).  La
+# primera version los escribia solo en el camino bueno, con el argumento de
+# que «un suceso que no ocurrio no se escribe»; el oraculo la corrigio.  Tiene
+# sentido si se mira de donde salen: el `CLIENT_ID` esta ANTES de la union, o
+# sea que ya se sabe de QUIEN es el aviso aunque no se sepa QUE aviso es.
+#
+# Y dos codigos de excepcion NO son excepciones: `DBG_PRINTEXCEPTION_C` es un
+# `OutputDebugString` y `DBG_RIPEXCEPTION` un aviso del sistema.  Entregarlos
+# como excepcion haria que el depurador crea que el programa fallo cuando lo
+# unico que hizo fue imprimir.
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-235}"
 ntexec  info    "${DAVE_NTDLL_MIN_INFO_EXEC:-1191}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \

@@ -894,6 +894,174 @@ DN_EXPORT NTSTATUS RtlCreateUserStack(u64 commit, u64 reserve, u64 zero_bits,
     return STATUS_SUCCESS;
 }
 
+/* ── `DbgUiConvertStateChangeStructure` · DOS FORMAS DEL MISMO SUCESO ────
+ *
+ * NT entrega los sucesos de depuracion como `DBGUI_WAIT_STATE_CHANGE`, y
+ * Win32 los quiere como `DEBUG_EVENT`.  La conversion la hace ntdll en
+ * USUARIO —no hay syscall detras— y por eso vive aqui.
+ *
+ * No es relleno: es la funcion que separa «daVE puede ser depurador» de «no».
+ * `WaitForDebugEvent` no hace otra cosa que llamar a `NtWaitForDebugEvent` y
+ * pasar el resultado por aqui, y un depurador que reciba basura en el primer
+ * suceso no llega al segundo.
+ *
+ * LO QUE **NO** SE TOCA CUANDO NO HAY CONVERSION.  `DbgIdle`,
+ * `DbgReplyPending` y cualquier estado que no exista devuelven
+ * STATUS_UNSUCCESSFUL y dejan el `DEBUG_EVENT` COMO ESTABA.  El oraculo lo
+ * comprueba llenandolo de 0xcc antes de llamar y exigiendo que siga
+ * (info.c:3662).  Escribir «por las dudas» le daria al depurador un suceso
+ * que no ocurrio.
+ *
+ * Y TRES CAMPOS SALEN DE LA NADA, a proposito:
+ *   · `lpThreadLocalBase` es NULL · el TEB del hilo no viaja en el suceso;
+ *   · `lpImageName` de un proceso es NULL · el nombre viene despues;
+ *   · `fUnicode` es TRUE · los nombres de NT son UTF-16 y no hay otra
+ *     opcion, asi que decirlo es informacion y no adorno.
+ *
+ * Los desplazamientos son de x64 y estan escritos como constantes con
+ * nombre: una estructura de union que se arma con `struct` se alinea sola, y
+ * un solo campo corrido rompe TODO lo que viene detras sin decir cual. */
+#define DBGUI_NEWSTATE      0x00
+#define DBGUI_CLIENT_PROC   0x08
+#define DBGUI_CLIENT_THREAD 0x10
+#define DBGUI_INFO          0x18   /* la union, alineada a 8 */
+
+/* DEBUG_EVENT · codigo(4) pid(4) tid(4) + relleno, union en +0x10. */
+#define DEVT_CODE           0x00
+#define DEVT_PID            0x04
+#define DEVT_TID            0x08
+#define DEVT_U              0x10
+
+enum { DN_DBG_IDLE = 0, DN_DBG_REPLY_PENDING, DN_DBG_CREATE_THREAD,
+       DN_DBG_CREATE_PROCESS, DN_DBG_EXIT_THREAD, DN_DBG_EXIT_PROCESS,
+       DN_DBG_EXCEPTION, DN_DBG_BREAKPOINT, DN_DBG_SINGLE_STEP,
+       DN_DBG_LOAD_DLL, DN_DBG_UNLOAD_DLL, DN_DBG_MAX };
+
+static u32  dn_ld32(const u8 *p, u64 o) { u32 v; RtlMoveMemory(&v, p + o, 4); return v; }
+static u64  dn_ld64(const u8 *p, u64 o) { u64 v; RtlMoveMemory(&v, p + o, 8); return v; }
+static void dn_st32(u8 *p, u64 o, u32 v) { RtlMoveMemory(p + o, &v, 4); }
+static void dn_st64(u8 *p, u64 o, u64 v) { RtlMoveMemory(p + o, &v, 8); }
+static void dn_st16(u8 *p, u64 o, u16 v) { RtlMoveMemory(p + o, &v, 2); }
+
+DN_EXPORT NTSTATUS DbgUiConvertStateChangeStructure(void *state, void *event)
+{
+    if (!state || !event) return STATUS_INVALID_PARAMETER;
+    const u8 *s = (const u8 *)state;
+    u8 *e = (u8 *)event;
+    u32 ns = dn_ld32(s, DBGUI_NEWSTATE);
+    const u8 *si = s + DBGUI_INFO;
+
+    /* EL PID Y EL TID SE ESCRIBEN SIEMPRE · incluso cuando la conversion
+     * FALLA.
+     *
+     * Es lo contrario de lo que parece razonable, y el oraculo no deja lugar
+     * a dudas: llena el `DEBUG_EVENT` de 0xcc, pide convertir un `DbgIdle`
+     * —que no es un suceso— y despues exige que el pid y el tid SI traigan
+     * lo que habia en el `CLIENT_ID` (info.c:3661-3663).  La primera version
+     * los escribia solo en el camino bueno, con el argumento de que «un
+     * suceso que no ocurrio no se escribe», y el oraculo la corrigio.
+     *
+     * Tiene sentido si se mira de donde salen: el `CLIENT_ID` esta en el
+     * estado ANTES de la union, o sea que ya se sabe de quien es el aviso
+     * aunque no se sepa que aviso es. */
+    dn_st32(e, DEVT_PID, (u32)dn_ld64(s, DBGUI_CLIENT_PROC));
+    dn_st32(e, DEVT_TID, (u32)dn_ld64(s, DBGUI_CLIENT_THREAD));
+
+    /* Lo que NO es un suceso no escribe nada MAS · ni el codigo ni la union.
+     * El oraculo lo comprueba dejando el resto en 0xcc. */
+    if (ns <= DN_DBG_REPLY_PENDING || ns >= DN_DBG_MAX)
+        return (NTSTATUS)0xC0000001u /*STATUS_UNSUCCESSFUL*/;
+
+    switch (ns) {
+    case DN_DBG_CREATE_THREAD:
+        /* DBGUI_CREATE_THREAD · HandleToThread(+0), NewThread{SubSystemKey(+8),
+         * StartAddress(+16)}.  CREATE_THREAD_DEBUG_INFO · hThread,
+         * lpThreadLocalBase, lpStartAddress. */
+        dn_st32(e, DEVT_CODE, 2 /*CREATE_THREAD_DEBUG_EVENT*/);
+        dn_st64(e, DEVT_U + 0x00, dn_ld64(si, 0x00));   /* hThread */
+        dn_st64(e, DEVT_U + 0x08, 0);                   /* lpThreadLocalBase */
+        dn_st64(e, DEVT_U + 0x10, dn_ld64(si, 0x10));   /* lpStartAddress */
+        break;
+
+    case DN_DBG_CREATE_PROCESS:
+        /* DBGUI_CREATE_PROCESS · HandleToProcess(+0), HandleToThread(+8),
+         * NewProcess{ SubSystemKey(+16), FileHandle(+24), BaseOfImage(+32),
+         * DebugInfoFileOffset(+40), DebugInfoSize(+44),
+         * InitialThread{ SubSystemKey(+48), StartAddress(+56) } }. */
+        dn_st32(e, DEVT_CODE, 3 /*CREATE_PROCESS_DEBUG_EVENT*/);
+        dn_st64(e, DEVT_U + 0x00, dn_ld64(si, 0x18));   /* hFile        */
+        dn_st64(e, DEVT_U + 0x08, dn_ld64(si, 0x00));   /* hProcess     */
+        dn_st64(e, DEVT_U + 0x10, dn_ld64(si, 0x08));   /* hThread      */
+        dn_st64(e, DEVT_U + 0x18, dn_ld64(si, 0x20));   /* lpBaseOfImage*/
+        dn_st32(e, DEVT_U + 0x20, dn_ld32(si, 0x28));   /* dwDebugInfoFileOffset */
+        dn_st32(e, DEVT_U + 0x24, dn_ld32(si, 0x2C));   /* nDebugInfoSize */
+        dn_st64(e, DEVT_U + 0x28, 0);                   /* lpThreadLocalBase */
+        dn_st64(e, DEVT_U + 0x30, dn_ld64(si, 0x38));   /* lpStartAddress */
+        dn_st64(e, DEVT_U + 0x38, 0);                   /* lpImageName  */
+        dn_st16(e, DEVT_U + 0x40, 1);                   /* fUnicode     */
+        break;
+
+    case DN_DBG_EXIT_THREAD:
+        dn_st32(e, DEVT_CODE, 4 /*EXIT_THREAD_DEBUG_EVENT*/);
+        dn_st32(e, DEVT_U + 0x00, dn_ld32(si, 0x00));   /* dwExitCode */
+        break;
+
+    case DN_DBG_EXIT_PROCESS:
+        dn_st32(e, DEVT_CODE, 5 /*EXIT_PROCESS_DEBUG_EVENT*/);
+        dn_st32(e, DEVT_U + 0x00, dn_ld32(si, 0x00));   /* dwExitCode */
+        break;
+
+    case DN_DBG_LOAD_DLL:
+        /* DBGKM_LOAD_DLL · FileHandle(+0), BaseOfDll(+8),
+         * DebugInfoFileOffset(+16), DebugInfoSize(+20), NamePointer(+24). */
+        dn_st32(e, DEVT_CODE, 6 /*LOAD_DLL_DEBUG_EVENT*/);
+        dn_st64(e, DEVT_U + 0x00, dn_ld64(si, 0x00));   /* hFile       */
+        dn_st64(e, DEVT_U + 0x08, dn_ld64(si, 0x08));   /* lpBaseOfDll */
+        dn_st32(e, DEVT_U + 0x10, dn_ld32(si, 0x10));   /* dwDebugInfoFileOffset */
+        dn_st32(e, DEVT_U + 0x14, dn_ld32(si, 0x14));   /* nDebugInfoSize */
+        dn_st64(e, DEVT_U + 0x18, dn_ld64(si, 0x18));   /* lpImageName  */
+        dn_st16(e, DEVT_U + 0x20, 1);                   /* fUnicode     */
+        break;
+
+    case DN_DBG_UNLOAD_DLL:
+        dn_st32(e, DEVT_CODE, 7 /*UNLOAD_DLL_DEBUG_EVENT*/);
+        dn_st64(e, DEVT_U + 0x00, dn_ld64(si, 0x00));   /* lpBaseOfDll */
+        break;
+
+    default: {
+        /* Las tres formas de excepcion · DBGKM_EXCEPTION lleva un
+         * EXCEPTION_RECORD (152 bytes en x64) y un FirstChance detras.
+         *
+         * Y DOS CODIGOS DE EXCEPCION NO SON EXCEPCIONES: `DBG_PRINTEXCEPTION_C`
+         * es un `OutputDebugString` y `DBG_RIPEXCEPTION` un aviso del sistema.
+         * Entregarlos como excepcion haria que el depurador crea que el
+         * programa fallo cuando lo unico que hizo fue imprimir. */
+        u32 code = dn_ld32(si, 0x00);
+        if (code == 0x40010006u /*DBG_PRINTEXCEPTION_C*/ ||
+            code == 0x4001000Au /*DBG_PRINTEXCEPTION_WIDE_C*/) {
+            /* OUTPUT_DEBUG_STRING_INFO · lpDebugStringData, fUnicode,
+             * nDebugStringLength · salen de los parametros del record. */
+            dn_st32(e, DEVT_CODE, 8 /*OUTPUT_DEBUG_STRING_EVENT*/);
+            dn_st64(e, DEVT_U + 0x00, dn_ld64(si, 0x28));  /* param[1] */
+            dn_st16(e, DEVT_U + 0x08, (u16)(code == 0x4001000Au));
+            dn_st16(e, DEVT_U + 0x0A, (u16)dn_ld64(si, 0x20)); /* param[0] */
+            break;
+        }
+        if (code == 0x40010007u /*DBG_RIPEXCEPTION*/) {
+            dn_st32(e, DEVT_CODE, 9 /*RIP_EVENT*/);
+            dn_st32(e, DEVT_U + 0x00, (u32)dn_ld64(si, 0x20));
+            dn_st32(e, DEVT_U + 0x04, (u32)dn_ld64(si, 0x28));
+            break;
+        }
+        dn_st32(e, DEVT_CODE, 1 /*EXCEPTION_DEBUG_EVENT*/);
+        RtlMoveMemory(e + DEVT_U, si, 152);             /* EXCEPTION_RECORD */
+        dn_st32(e, DEVT_U + 152, dn_ld32(si, 152));     /* dwFirstChance    */
+        break;
+    }
+    }
+    return STATUS_SUCCESS;
+}
+
 /* ── `RtlUserThreadStart` · POR DONDE ENTRA TODO HILO ────────────────────
  *
  * El punto de entrada de un hilo NO ES la rutina del programa.  Es esta, y la

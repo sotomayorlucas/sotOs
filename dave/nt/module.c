@@ -262,7 +262,6 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
      * real de este disco, no escrito de memoria. */
     static const char *const NOT_IMPL_EXPORTS[] = {
         "LdrProcessRelocationBlock",
-        "DbgUiConvertStateChangeStructure",
         "DbgUiGetThreadDebugObject",
         "DbgUiSetThreadDebugObject",
         /* ── LAS Rtl* QUE EL ORACULO RESUELVE POR NOMBRE ──────────────────
