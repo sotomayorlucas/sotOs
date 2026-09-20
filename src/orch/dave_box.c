@@ -91,7 +91,12 @@ static void fs_seed_system(void)
      * abre con `FILE_FLAG_BACKUP_SEMANTICS` para preguntarle el nombre al
      * objeto: el open fallaba y las ocho aserciones siguientes median sobre
      * un handle invalido. */
-    static const char *const DIRS[] = { "system32", "windows" };
+    /* `sotOs` es el DIRECTORIO ACTUAL del proceso · `DAVE_NT_WIN32_PREFIX`
+     * dice `C:\sotOs\` y el PEB lo informa como tal, asi que tiene que
+     * poder abrirse.  Tercera vez que aparece el mismo defecto y la tercera
+     * con el sintoma lejos: file.c:172 abre el directorio actual con
+     * `FILE_DIRECTORY_FILE` y sigue usando el handle sin mirar. */
+    static const char *const DIRS[] = { "system32", "windows", "sotOs" };
     for (unsigned i = 0; i < sizeof(DIRS) / sizeof(DIRS[0]); ++i) {
         dave_fs_file_t *d = dave_fs_create(&g_fs, DIRS[i], NULL);
         if (d) d->is_dir = 1;

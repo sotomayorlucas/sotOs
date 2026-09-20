@@ -836,7 +836,32 @@ ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1103}"
 # arriba («Tests skipped: FileLinkInformationEx not supported»): los saltos de
 # file.c bajan de 7 a 5.  Once hallazgos mas sobre DOSCIENTAS SETENTA
 # aserciones que antes no se ejecutaban.
-ntcheck file    "${DAVE_NTDLL_MAX_FILE:-453}"
+# Y DE 453 A 437 · UN DIRECTORIO NO SE SOBREESCRIBE, NI SE LEE, Y HAY NOMBRES
+# QUE NO SON NOMBRES.
+#
+#   · `SUPERSEDE`/`OVERWRITE`/`OVERWRITE_IF` significan «trunca el
+#     contenido», y un directorio no tiene contenido que truncar.  NT lo
+#     rechaza en los DOS sentidos con codigos DISTINTOS, porque son dos
+#     errores distintos: CON `FILE_DIRECTORY_FILE` la peticion se contradice a
+#     si misma (INVALID_PARAMETER); sin la bandera, la peticion tiene sentido
+#     y el nombre esta ocupado por otra cosa (OBJECT_NAME_COLLISION).  daVE
+#     truncaba el directorio y devolvia exito — un programa podia «vaciar» una
+#     carpeta con una llamada que en Windows falla.
+#
+#   · Leer un directorio es INVALID_DEVICE_REQUEST: «este objeto no atiende
+#     esta operacion».  daVE devolvia END_OF_FILE, que le dice al llamador que
+#     la carpeta esta VACIA.
+#
+#   · `" * / : < > ? |` no pueden ir en un nombre · OBJECT_NAME_INVALID, que
+#     no es OBJECT_NAME_NOT_FOUND.  `?` y `*` son COMODINES, y aceptarlos como
+#     texto literal deja en el almacen un archivo que ningun sistema real
+#     podria tener y que despues aparece en una enumeracion como si alguien lo
+#     hubiera creado.
+#
+# Y en el arnes, `GetCurrentDirectoryW` sale del PEB —donde kernel32 lo lee— en
+# vez de ser un stub: file.c ARRANCA con esa llamada, y con el stub las ocho
+# aserciones siguientes median sobre un nombre inventado.
+ntcheck file    "${DAVE_NTDLL_MAX_FILE:-437}"
 # file.c pasa al piso de LINEA y deja el de syscalls.
 #
 # Es el mismo aprendizaje que ya se pago con om.c, y esta vez lo cobro el

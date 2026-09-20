@@ -98,6 +98,7 @@
 #define DAVE_FILE_ATTRIBUTE_ARCHIVE   0x00000020u
 
 #define DAVE_STATUS_DISK_FULL             0xC000007Fu
+#define DAVE_STATUS_INVALID_DEVICE_REQUEST 0xC0000010u
 #define DAVE_STATUS_OBJECT_NAME_INVALID   0xC0000033u
 #define DAVE_STATUS_OBJECT_NAME_COLLISION 0xC0000035u
 #define DAVE_STATUS_END_OF_FILE           0xC0000011u
@@ -218,11 +219,51 @@ static uint32_t file_open_common(dave_io_ctx_t *c, const uint64_t *args,
     dave_fs_basename(path, name, sizeof(name));
     if (!name[0]) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
 
+    /* ── HAY CARACTERES QUE UN NOMBRE DE ARCHIVO NO PUEDE LLEVAR ─────────
+     *
+     * `" * / : < > ? |` estan prohibidos en una componente de nombre, y la
+     * barra invertida es el separador.  NT contesta OBJECT_NAME_INVALID —
+     * «ese nombre no es un nombre»— y no OBJECT_NAME_NOT_FOUND, que diria
+     * que podria existir.
+     *
+     * No es cosmetico: `?` y `*` son COMODINES.  Aceptarlos como texto
+     * literal hace que daVE guarde un archivo que ningun sistema de archivos
+     * real podria tener, y que despues aparezca en una enumeracion como si
+     * alguien lo hubiera creado a proposito. */
+    for (const char *q = name; *q; ++q)
+        if (*q == '"' || *q == '*' || *q == '/' || *q == ':' ||
+            *q == '<' || *q == '>' || *q == '?' || *q == '|')
+            return DAVE_STATUS_OBJECT_NAME_INVALID;
+
     uint32_t attr_in = DAVE_ARG_U32(args[5]);
+    /* ── UN DIRECTORIO NO SE SOBREESCRIBE ───────────────────────────────
+     *
+     * `FILE_SUPERSEDE`, `FILE_OVERWRITE` y `FILE_OVERWRITE_IF` significan
+     * «trunca el contenido».  Un directorio no tiene contenido que truncar, y
+     * NT lo rechaza en los DOS sentidos con codigos distintos, porque son dos
+     * errores distintos:
+     *
+     *   · pedir esas disposiciones CON `FILE_DIRECTORY_FILE` es
+     *     INVALID_PARAMETER · la peticion se contradice a si misma antes de
+     *     mirar el disco;
+     *   · pedirlas sin la bandera sobre algo que resulta ser un directorio es
+     *     OBJECT_NAME_COLLISION · la peticion tiene sentido, lo que pasa es
+     *     que el nombre esta ocupado por otra cosa.
+     *
+     * daVE truncaba el directorio y devolvia exito — o sea que un programa
+     * podia «vaciar» una carpeta con una llamada que en Windows falla. */
+    int sobreescribe = (disp == DAVE_FILE_SUPERSEDE ||
+                        disp == DAVE_FILE_OVERWRITE ||
+                        disp == DAVE_FILE_OVERWRITE_IF);
+    if (sobreescribe && (opts & DAVE_FILE_DIRECTORY_FILE))
+        return DAVE_STATUS_INVALID_PARAMETER;
+
     dave_fs_file_t *f = dave_fs_open(c->fs, name);
     uint64_t info = 0;
 
     if (f) {
+        if (sobreescribe && f->is_dir)
+            return DAVE_STATUS_OBJECT_NAME_COLLISION;
         if ((opts & DAVE_FILE_DIRECTORY_FILE) && !f->is_dir)
             return DAVE_STATUS_NOT_A_DIRECTORY;
         if ((opts & DAVE_FILE_NON_DIRECTORY_FILE) && f->is_dir)
@@ -365,6 +406,12 @@ static uint32_t nt_read_file(void *ctx, const uint64_t *args, uint64_t *out)
 
     dave_fs_file_t *f = dave_fs_by_id(c->fs, e->obj_id);
     if (!f) return DAVE_STATUS_INVALID_HANDLE;
+    /* UN DIRECTORIO NO SE LEE CON `NtReadFile` · se enumera con
+     * `NtQueryDirectoryFile`.  NT lo dice con INVALID_DEVICE_REQUEST, que no
+     * es «no hay datos» sino «este objeto no atiende esta operacion».
+     * Devolver END_OF_FILE —que es lo que hacia daVE— le dice al llamador que
+     * la carpeta esta vacia. */
+    if (f->is_dir) return DAVE_STATUS_INVALID_DEVICE_REQUEST;
 
     /* SIN `ByteOffset` SE USA EL PUNTERO DEL HANDLE · igual que `-2`.
      *
@@ -415,6 +462,7 @@ uint32_t dave_file_write(dave_io_ctx_t *c, const dave_handle_entry_t *e,
 {
     dave_fs_file_t *f = dave_fs_by_id(c->fs, e->obj_id);
     if (!f) return DAVE_STATUS_INVALID_HANDLE;
+    if (f->is_dir) return DAVE_STATUS_INVALID_DEVICE_REQUEST;   /* ver la lectura */
 
     uint64_t off;
     if (!args[7]) off = DAVE_FILE_USE_FILE_POINTER;

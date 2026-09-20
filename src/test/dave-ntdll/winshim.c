@@ -2152,7 +2152,49 @@ IMP(CreateIoCompletionPort, ds_not_impl);
 IMP(DuplicateHandle, ds_not_impl);
 IMP(FindClose, ds_not_impl);
 IMP(FindFirstFileW, ds_not_impl);
-IMP(GetCurrentDirectoryW, ds_not_impl);
+/* ── EL DIRECTORIO ACTUAL SALE DEL PEB, COMO EN WINDOWS ─────────────────
+ *
+ * `ProcessParameters->CurrentDirectory.DosPath` es donde vive, y kernel32 lo
+ * lee de ahi — no lleva una copia propia.  El arnes lo tenia en `ds_not_impl`
+ * y file.c arranca con `GetCurrentDirectoryW`: con el stub, el buffer quedaba
+ * con lo que hubiera y la suite abria un nombre inventado.  Ocho aserciones
+ * seguidas midiendo sobre `\??\02`.
+ *
+ * EL CONTRATO TIENE DOS RESPUESTAS, como `GetSystemDirectoryW`: con buffer
+ * suficiente devuelve el largo SIN el terminador; sin el, el largo CON el.
+ *
+ * Y LA BARRA FINAL SE QUITA · el PEB la lleva (ahi es una ruta de directorio)
+ * y `GetCurrentDirectoryW` no (ahi es un nombre).  Salvo en la raiz, donde
+ * `C:\` sin barra no es una ruta.  Dejarla puesta hace que
+ * `RtlDosPathNameToNtPathName_U` produzca un nombre que termina en separador,
+ * y eso —como ya se pago en `NtCreateFile`— AFIRMA que es un directorio. */
+static DWORD WINAPI ds_GetCurrentDirectoryW(DWORD cap, unsigned short *buf)
+{
+    char *peb = ds_peb();
+    char *par = peb ? *(char **)(peb + 0x20) : 0;
+    if (!par) { ds_SetLastError(120); return 0; }
+    unsigned short len = *(unsigned short *)(par + 0x38);   /* CurDir.DosPath */
+    unsigned short *src = *(unsigned short **)(par + 0x38 + 8);
+    if (!src || !len) { ds_SetLastError(120); return 0; }
+    unsigned n = len / 2;
+    if (n > 3 && src[n - 1] == '\\') n--;    /* `C:\algo\` → `C:\algo` */
+    if (!buf || cap < n + 1) return n + 1;
+    for (unsigned i = 0; i < n; ++i) buf[i] = src[i];
+    buf[n] = 0;
+    return n;
+}
+static DWORD WINAPI ds_GetCurrentDirectoryA(DWORD cap, char *buf)
+{
+    unsigned short w[520];
+    DWORD n = ds_GetCurrentDirectoryW(520, w);
+    if (!n) return 0;
+    if (!buf || cap < n + 1) return n + 1;
+    for (DWORD i = 0; i < n; ++i) buf[i] = (char)w[i];
+    buf[n] = 0;
+    return n;
+}
+IMP(GetCurrentDirectoryW, ds_GetCurrentDirectoryW);
+IMP(GetCurrentDirectoryA, ds_GetCurrentDirectoryA);
 IMP(GetFileAttributesA, ds_GetFileAttributesA);
 IMP(GetFileAttributesW, ds_GetFileAttributesW);
 IMP(GetFileInformationByHandle, ds_not_impl);
@@ -2386,6 +2428,7 @@ __asm__(".text\n"
         THUNK(FindClose)
         THUNK(FindFirstFileW)
         THUNK(GetCurrentDirectoryW)
+        THUNK(GetCurrentDirectoryA)
         THUNK(GetFileAttributesA)
         THUNK(GetFileAttributesW)
         THUNK(GetFileInformationByHandle)

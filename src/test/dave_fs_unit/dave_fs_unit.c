@@ -1048,6 +1048,53 @@ int main(void)
               "y enlazar sobre un nombre tomado es COLLISION"); }
     }
 
+    grp("DV · UN DIRECTORIO NO SE SOBREESCRIBE · NI SE LEE");
+    {
+        reset(0);
+        dave_handle_t hd = 0;
+        chk(open_opts("\\??\\C:\\carp", 2 /*FILE_CREATE*/, 0x1u, &hd) == 0,
+            "hay un directorio");
+
+        /* Pedir «truncar» CON `FILE_DIRECTORY_FILE` es una peticion que se
+         * contradice a si misma · INVALID_PARAMETER, antes de mirar nada. */
+        chk(open_opts("\\??\\C:\\carp", 0 /*SUPERSEDE*/, 0x1u, 0) == 0xC000000Du,
+            "SUPERSEDE con FILE_DIRECTORY_FILE es INVALID_PARAMETER");
+        chk(open_opts("\\??\\C:\\carp", 4 /*OVERWRITE*/, 0x1u, 0) == 0xC000000Du,
+            "OVERWRITE tambien");
+        chk(open_opts("\\??\\C:\\carp", 5 /*OVERWRITE_IF*/, 0x1u, 0) == 0xC000000Du,
+            "y OVERWRITE_IF");
+
+        /* Sin la bandera, la peticion tiene sentido · lo que pasa es que el
+         * nombre esta ocupado por otra cosa.  Otro error, otro codigo. */
+        chk(open_opts("\\??\\C:\\carp", 0, 0, 0) == 0xC0000035u,
+            "sin la bandera es COLLISION · el nombre esta ocupado por un "
+            "directorio, que es distinto de una peticion contradictoria");
+        chk(open_opts("\\??\\C:\\carp", 4, 0, 0) == 0xC0000035u, "idem");
+
+        /* Y ABRIRLO SIGUE FUNCIONANDO · lo prohibido es truncarlo. */
+        chk(open_opts("\\??\\C:\\carp", 1 /*OPEN*/, 0, 0) == 0,
+            "abrirlo sin truncar SI se puede");
+
+        /* LEERLO NO ES LEER CERO BYTES · es una operacion que no atiende. */
+        { uint64_t a[9] = { hd, 0, 0, 0, IOSB, BUF, 16, 0, 0 };
+          chk(call("NtReadFile", a) == 0xC0000010u,
+              "leer un directorio es INVALID_DEVICE_REQUEST · un END_OF_FILE "
+              "le diria al llamador que la carpeta esta vacia"); }
+        { uint64_t a[9] = { hd, 0, 0, 0, IOSB, BUF, 4, 0, 0 };
+          chk(call("NtWriteFile", a) == 0xC0000010u, "y escribirlo tambien"); }
+
+        /* ── LOS CARACTERES QUE UN NOMBRE NO PUEDE LLEVAR ────────────────
+         *
+         * `?` y `*` son COMODINES · aceptarlos como texto literal deja en el
+         * almacen un archivo que ningun sistema real podria tener. */
+        chk(open_opts("\\??\\C:\\ar?chivo", 2, 0, 0) == 0xC0000033u,
+            "un `?` en el nombre es OBJECT_NAME_INVALID");
+        chk(open_opts("\\??\\C:\\a|b", 2, 0, 0) == 0xC0000033u, "y un `|`");
+        chk(open_opts("\\??\\C:\\a*b", 2, 0, 0) == 0xC0000033u, "y un `*`");
+        chk(dave_fs_open(&FS, "ar?chivo") == 0,
+            "y ninguno llego al almacen · «no es un nombre» no es «no existe»");
+    }
+
     printf("dave_fs_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }
