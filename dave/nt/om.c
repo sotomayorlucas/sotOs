@@ -91,6 +91,7 @@ static uint16_t om_id(const char *n)
 /* ── lo que sale de resolver un OBJECT_ATTRIBUTES ─────────────────────────*/
 typedef struct {
     char     name[DAVE_NT_OBJ_NAME_MAX];  /* ruta COMPLETA, truncada */
+    uint32_t name_stored;                 /* bytes de verdad en `name` */
     uint32_t name_len;                    /* largo de la ruta COMPLETA */
     uint32_t name_hash;
     uint32_t attributes;                  /* OBJ_* del OBJECT_ATTRIBUTES */
@@ -117,12 +118,17 @@ typedef struct {
  *
  * Devuelve 1 si hubo alguna sustitucion, 0 si no, -1 si se paso del tope. */
 #define DAVE_OM_LINK_MAX 16
-static int om_follow_links(dave_io_ctx_t *c, char *path, size_t cap)
+static int om_follow_links(dave_io_ctx_t *c, char *path, size_t *plen, size_t cap)
 {
     int changed = 0;
     for (int round = 0; ; ++round) {
         if (round >= DAVE_OM_LINK_MAX) return -1;
-        size_t l = strlen(path);
+        /* EL LARGO VIENE DADO, no se deduce con strlen · un nombre NT puede
+         * llevar un NUL en medio, y `strlen` lo cortaria ahi.  La primera
+         * version lo deducia, y eso hacia que `…\wine_test` y
+         * `…\wine_test\0` volvieran del resolvedor con el mismo largo — o
+         * sea, colapsados en un solo objeto. */
+        size_t l = *plen;
         /* Cada prefijo que termina en separador · de izquierda a derecha, y
          * SIN incluir la ruta entera: la hoja no se sigue. */
         int hit = 0;
@@ -132,11 +138,12 @@ static int om_follow_links(dave_io_ctx_t *c, char *path, size_t cap)
             if (i >= sizeof(pre)) break;
             memcpy(pre, path, i); pre[i] = 0;
             dave_nt_obj_t *o = dave_objs_open_any(c->objs, pre, (uint32_t)i,
+                                                  (uint32_t)i,
                                                   dave_objs_name_hash(pre, i));
             if (!o || o->type != DAVE_OBJ_SYMLINK || !o->sym_set) continue;
             /* Sustituir el prefijo por el destino · el resto de la ruta se
              * conserva TAL CUAL, incluido su separador inicial. */
-            size_t tl = strlen(o->sym_target);
+            size_t tl = strlen(o->sym_target);   /* los destinos SI son C */
             size_t rest = l - i;
             if (tl + rest + 1 > cap) return -1;
             char tmp[DAVE_NT_OBJ_NAME_MAX * 2 + 2];
@@ -145,6 +152,7 @@ static int om_follow_links(dave_io_ctx_t *c, char *path, size_t cap)
             memcpy(tmp + tl, path + i, rest);
             tmp[tl + rest] = 0;
             memcpy(path, tmp, tl + rest + 1);
+            *plen = tl + rest;
             hit = 1; changed = 1;
             break;
         }
@@ -156,16 +164,18 @@ static int om_follow_links(dave_io_ctx_t *c, char *path, size_t cap)
  * nombre NO vino truncado: de un nombre truncado no se sabe donde acaba el
  * padre, y decir que no existe rechazaria algo valido.  Se prefiere dejar
  * pasar, que es el error que NO inventa. */
-static uint32_t om_parent_ok(dave_io_ctx_t *c, const char *n, uint32_t name_len)
+static uint32_t om_parent_ok(dave_io_ctx_t *c, const char *n, uint32_t stored,
+                             uint32_t name_len)
 {
     if (name_len + 1 > DAVE_NT_OBJ_NAME_MAX) return DAVE_STATUS_SUCCESS;
-    size_t l = strlen(n);
+    size_t l = stored;
     size_t cut = 0;
     for (size_t i = 0; i < l; ++i) if (n[i] == '\\') cut = i;
     if (cut == 0) return DAVE_STATUS_SUCCESS;     /* el padre es la raiz "\" */
     char parent[DAVE_NT_OBJ_NAME_MAX];
     memcpy(parent, n, cut); parent[cut] = 0;
     dave_nt_obj_t *d = dave_objs_open_any(c->objs, parent, (uint32_t)cut,
+                                          (uint32_t)cut,
                                           dave_objs_name_hash(parent, cut));
     if (!d) return DAVE_STATUS_OBJECT_PATH_NOT_FOUND;
     /* Un enlace simbolico en mitad del camino SE SIGUE · es para lo que
@@ -319,7 +329,7 @@ static uint32_t om_resolve(dave_io_ctx_t *c, uint64_t oa, int for_open,
         if (e->type != DAVE_OBJ_DIRECTORY) return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
         dave_nt_obj_t *d = dave_objs_by_id(c->objs, e->obj_id);
         if (!d) return DAVE_STATUS_INVALID_HANDLE;
-        size_t dl = strlen(d->name);
+        size_t dl = d->name_stored;
         memcpy(full, d->name, dl); nf = dl;
         /* La raiz "\" ya acaba en separador · meter otro haria "\\algo", que
          * es justo el nombre invalido que acabamos de rechazar arriba. */
@@ -334,9 +344,8 @@ static uint32_t om_resolve(dave_io_ctx_t *c, uint64_t oa, int for_open,
      * `\DosDevices` serian dos objetos distintos con el mismo destino, que
      * es justo la fusion que el oraculo comprueba que NO pasa. */
     if (nf + 1 <= sizeof(full)) {
-        if (om_follow_links(c, full, sizeof(full)) < 0)
+        if (om_follow_links(c, full, &nf, sizeof(full)) < 0)
             return DAVE_STATUS_OBJECT_PATH_NOT_FOUND;
-        nf = strlen(full);
     }
 
     uint32_t full_len = (uint32_t)nf;
@@ -348,13 +357,14 @@ static uint32_t om_resolve(dave_io_ctx_t *c, uint64_t oa, int for_open,
     size_t keep = nf;
     if (keep >= DAVE_NT_OBJ_NAME_MAX) keep = DAVE_NT_OBJ_NAME_MAX - 1;
     memcpy(r->name, full, keep); r->name[keep] = 0;
+    r->name_stored = (uint32_t)keep;
 
     if (trailing) {
         /* Un separador final es NAME_INVALID… salvo que el padre tampoco
          * exista, y entonces gana PATH_NOT_FOUND.  No es un capricho: NT anda
          * la ruta antes de mirar la hoja, y el oraculo lo mide con los dos
          * casos seguidos (om.c:1172 y :1173). */
-        uint32_t pst = om_parent_ok(c, r->name, full_len);
+        uint32_t pst = om_parent_ok(c, r->name, r->name_stored, full_len);
         if (pst != DAVE_STATUS_SUCCESS) return pst;
         return DAVE_STATUS_OBJECT_NAME_INVALID;
     }
@@ -400,18 +410,18 @@ uint32_t dave_om_create_ex(dave_io_ctx_t *c, const uint64_t *args,
     } else if (r.anonymous) {
         o = dave_objs_create(c->objs, type, NULL, &existed);
     } else {
-        st = om_parent_ok(c, r.name, r.name_len);
+        st = om_parent_ok(c, r.name, r.name_stored, r.name_len);
         if (st != DAVE_STATUS_SUCCESS) return st;
         /* Un nombre ya usado POR OTRO TIPO es una colision, no un objeto del
          * tipo pedido.  Sin esto, `\BaseNamedObjects\Local` —que es un
          * enlace— se dejaria crear otra vez como evento, y el enlace
          * desapareceria del namespace por debajo. */
-        dave_nt_obj_t *other = dave_objs_open_any(c->objs, r.name, r.name_len,
-                                                  r.name_hash);
+        dave_nt_obj_t *other = dave_objs_open_any(c->objs, r.name, r.name_stored,
+                                                  r.name_len, r.name_hash);
         if (other && other->type != type)
             return DAVE_STATUS_OBJECT_NAME_COLLISION;
-        o = dave_objs_create_long(c->objs, type, r.name, r.name_len,
-                                  r.name_hash, &existed);
+        o = dave_objs_create_long(c->objs, type, r.name, r.name_stored,
+                                  r.name_len, r.name_hash, &existed);
     }
     if (!o) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
     if (out_obj) *out_obj = o;
@@ -470,9 +480,10 @@ uint32_t dave_om_open(dave_io_ctx_t *c, const uint64_t *args,
          * hay algo y es de otra clase.  NT dice TYPE_MISMATCH, y la
          * diferencia es la que usa un programa para saber si el nombre esta
          * libre. */
-        o = dave_objs_open_any(c->objs, r.name, r.name_len, r.name_hash);
+        o = dave_objs_open_any(c->objs, r.name, r.name_stored, r.name_len,
+                               r.name_hash);
         if (!o) {
-            st = om_parent_ok(c, r.name, r.name_len);
+            st = om_parent_ok(c, r.name, r.name_stored, r.name_len);
             if (st != DAVE_STATUS_SUCCESS) return st;
             return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
         }
@@ -713,19 +724,29 @@ static uint32_t nt_compare_objects(void *ctx, const uint64_t *args, uint64_t *ou
  * entre «cabe a trozos» y «no cabe». */
 #define DAVE_STATUS_MORE_ENTRIES    0x00000105u
 
-/* La hoja de un nombre completo, o NULL si no es hijo DIRECTO de `dir`. */
-static const char *om_child_leaf(const char *full, const char *dir, size_t dl)
+/* La hoja de un nombre completo, o NULL si no es hijo DIRECTO de `dir`.
+ *
+ * `*leaflen` recibe cuantos bytes mide la hoja · un nombre con un NUL en
+ * medio tiene una hoja mas larga que su `strlen`, y enumerarla corta la
+ * mostraria truncada. */
+static const char *om_child_leaf(const dave_nt_obj_t *o, const char *dir,
+                                 size_t dl, size_t *leaflen)
 {
-    if (strncmp(full, dir, dl) != 0) return NULL;
+    const char *full = o->name;
+    size_t fl = o->name_stored;
+    if (fl < dl) return NULL;
+    if (memcmp(full, dir, dl) != 0) return NULL;
     /* La raiz "\" ya acaba en separador · sin este caso, "\Device" no seria
      * hijo de "\" porque se esperaria "\\Device". */
     const char *rest = full + dl;
+    size_t rl = fl - dl;
     if (dl && dir[dl-1] != '\\') {
-        if (*rest != '\\') return NULL;
-        rest++;
+        if (!rl || *rest != '\\') return NULL;
+        rest++; rl--;
     }
-    if (!*rest) return NULL;                 /* es el directorio mismo */
-    for (const char *q = rest; *q; ++q) if (*q == '\\') return NULL;  /* nieto */
+    if (!rl) return NULL;                    /* es el directorio mismo */
+    for (size_t k = 0; k < rl; ++k) if (rest[k] == '\\') return NULL;  /* nieto */
+    if (leaflen) *leaflen = rl;
     return rest;
 }
 
@@ -773,7 +794,7 @@ static uint32_t nt_query_directory(void *ctx, const uint64_t *args, uint64_t *ou
             return DAVE_STATUS_ACCESS_VIOLATION;
     }
 
-    size_t dl = strlen(d->name);
+    size_t dl = d->name_stored;
 
     /* PRIMERA PASADA · cuantos hijos quedan y cuanto ocupa cada uno.
      *
@@ -787,12 +808,13 @@ static uint32_t nt_query_directory(void *ctx, const uint64_t *args, uint64_t *ou
     uint32_t n = 0, skipped = 0;
     for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
         if (!c->objs->o[i].in_use) continue;
-        const char *leaf = om_child_leaf(c->objs->o[i].name, d->name, dl);
+        size_t ll = 0;
+        const char *leaf = om_child_leaf(&c->objs->o[i], d->name, dl, &ll);
         if (!leaf) continue;
         if (skipped++ < pos) continue;
         const char *tn = dave_obj_type_name(c->objs->o[i].type);
         idx[n] = i;
-        sz[n]  = (uint32_t)((strlen(leaf) + 1) * 2 + (strlen(tn) + 1) * 2);
+        sz[n]  = (uint32_t)((ll + 1) * 2 + (strlen(tn) + 1) * 2);
         n++;
         if (single) break;
     }
@@ -848,9 +870,11 @@ static uint32_t nt_query_directory(void *ctx, const uint64_t *args, uint64_t *ou
     uint64_t strp = buf + (uint64_t)(fit + 1) * DAVE_DIRINFO_SIZE;
     for (uint32_t k = 0; k < fit; ++k) {
         int i = idx[k];
-        const char *leaf = om_child_leaf(c->objs->o[i].name, d->name, dl);
+        size_t nl = 0;
+        const char *leaf = om_child_leaf(&c->objs->o[i], d->name, dl, &nl);
         const char *tn   = dave_obj_type_name(c->objs->o[i].type);
-        size_t nl = strlen(leaf), tl = strlen(tn);
+        size_t tl = strlen(tn);
+        if (!leaf) continue;
         if (om_put_us(c, slot, strp, leaf, nl) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
         strp += (nl + 1) * 2;

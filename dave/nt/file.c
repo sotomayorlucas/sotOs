@@ -49,7 +49,18 @@
 /* SIN VERIFICAR en este disco · no estan en winternl.h ni en el ntifs.h de
  * mingw.  Si alguno fuera otro, la operacion se rechaza con
  * INVALID_INFO_CLASS y se cuenta · no se ejecuta la equivocada. */
+#define DAVE_FileBasicInformation        4
+#define DAVE_FileStandardInformation     5
+#define DAVE_FileInternalInformation     6
+#define DAVE_FileEaInformation           7
+#define DAVE_FileAccessInformation       8
+#define DAVE_FileNameInformation         9
 #define DAVE_FileRenameInformation      10
+#define DAVE_FilePositionInformation    14
+#define DAVE_FileModeInformation        16
+#define DAVE_FileAlignmentInformation   17
+#define DAVE_FileAllInformation         18
+#define DAVE_FileIoCompletionNotificationInformation 32
 #define DAVE_FileDispositionInformation 13
 
 #define DAVE_STATUS_OBJECT_NAME_COLLISION 0xC0000035u
@@ -349,6 +360,132 @@ static uint32_t nt_query_dir(void *ctx, const uint64_t *args, uint64_t *out)
     return DAVE_STATUS_SUCCESS;
 }
 
+/* NtQueryInformationFile(Handle, IoStatusBlock, Buffer, Length, Class)
+ *
+ * EL TIPO DEL HANDLE SE MIRA ANTES QUE LA CLASE, y ese orden es lo que el
+ * oraculo mide.
+ *
+ * `test_no_file_info` (om.c:1560) llama a esta funcion sobre handles que NO
+ * son archivos —un evento, una seccion, un proceso— y exige
+ * OBJECT_TYPE_MISMATCH.  daVE no la tenia y contestaba NOT_IMPLEMENTED a
+ * todo, que es el codigo de «daVE no sabe» y no el de «ese handle no es un
+ * archivo».  Son 54 aserciones, y la diferencia importa: un programa que
+ * recibe TYPE_MISMATCH sabe que se equivoco de handle; uno que recibe
+ * NOT_IMPLEMENTED concluye que el sistema no soporta la llamada y toma otro
+ * camino.
+ *
+ * Con una CLASE invalida sobre un handle valido, NT contesta
+ * INVALID_INFO_CLASS.  O sea que hay tres respuestas distintas y ninguna es
+ * la misma: mal handle, mal tipo, mala clase. */
+static uint32_t nt_query_info_file(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)args[0]);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    uint32_t cls = DAVE_ARG_U32(args[4]);
+    /* La clase se valida DESPUES del tipo · om.c:1567 pasa 0xdeadbeef sobre
+     * un handle que tampoco es archivo y acepta las dos respuestas, pero
+     * :1571 pasa una clase VALIDA y exige TYPE_MISMATCH.  Mirar la clase
+     * primero daria INVALID_INFO_CLASS en el primer caso y nada en el
+     * segundo. */
+    if (e->type != DAVE_OBJ_FILE && e->type != DAVE_OBJ_NAMEDPIPE
+        && e->type != DAVE_OBJ_MAILSLOT) {
+        if (cls == 0 || cls > 80) return DAVE_STATUS_INVALID_INFO_CLASS;
+        return DAVE_STATUS_OBJECT_TYPE_MISMATCH;
+    }
+    if (!c->fs) return DAVE_STATUS_INVALID_HANDLE;
+    dave_fs_file_t *f = dave_fs_by_id(c->fs, e->obj_id);
+
+    uint64_t buf = args[2], blen = DAVE_ARG_U32(args[3]);
+    uint8_t b[64];
+    memset(b, 0, sizeof(b));
+    uint32_t need = 0;
+
+    switch (cls) {
+    case DAVE_FileAccessInformation:
+        /* FILE_ACCESS_INFORMATION · un solo ACCESS_MASK: el que CONCEDIO la
+         * tabla, no el que pidio el llamante. */
+        need = 4;
+        { uint32_t a = e->access; memcpy(b, &a, 4); }
+        break;
+    case DAVE_FileStandardInformation:
+        /* AllocationSize(8) EndOfFile(8) NumberOfLinks(4) DeletePending(1)
+         * Directory(1) pad(2) · ntifs.h. */
+        need = 24;
+        if (f) { uint64_t sz = f->size;
+                 memcpy(b + 0, &sz, 8); memcpy(b + 8, &sz, 8); }
+        { uint32_t one = 1; memcpy(b + 16, &one, 4); }
+        if (f && f->deleted) b[20] = 1;
+        break;
+    case DAVE_FilePositionInformation:
+        /* daVE no lleva puntero de archivo por handle · lo DICE en vez de
+         * devolver cero, que seria afirmar que esta al principio. */
+        c->n_info_unmodeled++;
+        return DAVE_STATUS_NOT_IMPLEMENTED;
+    case DAVE_FileInternalInformation:
+        need = 8;
+        { uint64_t id = e->obj_id; memcpy(b, &id, 8); }
+        break;
+    case DAVE_FileEaInformation:
+        need = 4;   /* EaSize = 0 · daVE no modela atributos extendidos */
+        break;
+    case DAVE_FileAlignmentInformation:
+        need = 4;   /* FILE_BYTE_ALIGNMENT */
+        break;
+    case DAVE_FileModeInformation:
+        need = 4;
+        break;
+    case DAVE_FileIoCompletionNotificationInformation:
+        need = 4;
+        break;
+    case DAVE_FileNameInformation: {
+        /* FILE_NAME_INFORMATION · FileNameLength(4) + FileName[] en UTF-16.
+         * NO es una UNICODE_STRING: el largo va suelto y el texto detras. */
+        const char *nm = f ? f->name : "";
+        size_t n = 0; while (nm[n]) n++;
+        need = (uint32_t)(4 + n * 2);
+        if (blen < 4) {
+            if (args[1]) { uint64_t io[2] = { DAVE_STATUS_INFO_LENGTH_MISMATCH, 0 };
+                           c->mem.write(c->mem.user, args[1], io, sizeof(io)); }
+            return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        }
+        uint32_t nl = (uint32_t)(n * 2);
+        if (c->mem.write(c->mem.user, buf, &nl, 4) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        uint32_t fit = (uint32_t)((blen - 4) / 2);
+        for (uint32_t i = 0; i < n && i < fit; ++i) {
+            uint16_t wc = (uint16_t)(uint8_t)nm[i];
+            if (c->mem.write(c->mem.user, buf + 4 + i * 2, &wc, 2) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+        }
+        uint32_t st = (blen < need) ? DAVE_STATUS_BUFFER_OVERFLOW : DAVE_STATUS_SUCCESS;
+        if (args[1]) { uint64_t io[2] = { st, blen < need ? blen : need };
+                       if (c->mem.write(c->mem.user, args[1], io, sizeof(io)) != 0)
+                           return DAVE_STATUS_ACCESS_VIOLATION; }
+        return st;
+    }
+    default:
+        /* CERO STUBS SILENCIOSOS · la clase se cuenta y se dice. */
+        c->n_info_unmodeled++;
+        return (cls == 0 || cls > 80) ? DAVE_STATUS_INVALID_INFO_CLASS
+                                      : DAVE_STATUS_NOT_IMPLEMENTED;
+    }
+
+    if (blen < need) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    if (!buf) return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.write(c->mem.user, buf, b, need) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (args[1]) {
+        uint64_t io[2] = { 0, need };
+        if (c->mem.write(c->mem.user, args[1], io, sizeof(io)) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
 int dave_file_register(void)
 {
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
@@ -356,6 +493,7 @@ int dave_file_register(void)
         { "NtReadFile",            nt_read_file },
         { "NtSetInformationFile",  nt_set_info_file },
         { "NtQueryDirectoryFile",  nt_query_dir },
+        { "NtQueryInformationFile", nt_query_info_file },
     };
     int n = 0;
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {

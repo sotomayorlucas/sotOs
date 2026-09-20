@@ -124,42 +124,49 @@ static uint32_t id_gen(uint64_t id) { return (uint32_t)(id >> 32); }
  * de fallo pasa de «seguro con nombres largos» a «una colision de FNV de 32
  * bits entre dos nombres del mismo largo». */
 static int name_eq_long(const dave_nt_obj_t *o, const char *name,
-                        uint32_t full_len, uint32_t hash)
+                        uint32_t stored, uint32_t full_len, uint32_t hash)
 {
-    if (!name || !name[0]) return 0;      /* anonimo no colisiona con nada */
-    if (!o->name[0]) return 0;
+    if (!name || !stored) return 0;       /* anonimo no colisiona con nada */
+    if (!o->name_stored) return 0;
     if (o->name_len != full_len || o->name_hash != hash) return 0;
-    return strncmp(o->name, name, DAVE_NT_OBJ_NAME_MAX) == 0;
+    if (o->name_stored != stored) return 0;
+    /* memcmp y NO strncmp · un NUL en medio del nombre es parte del nombre,
+     * y strncmp lo tomaria por el final.  Ver el comentario de
+     * `name_stored` en object.h. */
+    return memcmp(o->name, name, stored) == 0;
 }
 
 dave_nt_obj_t *dave_objs_open_long(dave_nt_objstore_t *s, dave_obj_type_t type,
-                                   const char *name, uint32_t full_len,
-                                   uint32_t hash)
+                                   const char *name, uint32_t stored,
+                                   uint32_t full_len, uint32_t hash)
 {
-    if (!s || !name || !name[0]) return NULL;
+    if (!s || !name || !stored) return NULL;
     for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i)
         if (s->o[i].in_use && s->o[i].type == type
-            && name_eq_long(&s->o[i], name, full_len, hash))
+            && name_eq_long(&s->o[i], name, stored, full_len, hash))
             return &s->o[i];
     return NULL;
 }
 
 dave_nt_obj_t *dave_objs_open_any(dave_nt_objstore_t *s, const char *name,
-                                  uint32_t full_len, uint32_t hash)
+                                  uint32_t stored, uint32_t full_len,
+                                  uint32_t hash)
 {
-    if (!s || !name || !name[0]) return NULL;
+    if (!s || !name || !stored) return NULL;
     for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i)
-        if (s->o[i].in_use && name_eq_long(&s->o[i], name, full_len, hash))
+        if (s->o[i].in_use && name_eq_long(&s->o[i], name, stored, full_len, hash))
             return &s->o[i];
     return NULL;
 }
 
+/* Atajo para nombres SIN NUL en medio · los que arma daVE por dentro.  Lo que
+ * viene del cliente pasa por la version larga, que lleva el largo explicito. */
 dave_nt_obj_t *dave_objs_open(dave_nt_objstore_t *s, dave_obj_type_t type,
                               const char *name)
 {
     if (!name) return NULL;
     size_t n = strlen(name);
-    return dave_objs_open_long(s, type, name, (uint32_t)n,
+    return dave_objs_open_long(s, type, name, (uint32_t)n, (uint32_t)n,
                                dave_objs_name_hash(name, n));
 }
 
@@ -167,14 +174,15 @@ dave_nt_obj_t *dave_objs_create(dave_nt_objstore_t *s, dave_obj_type_t type,
                                 const char *name, int *existed)
 {
     size_t n = name ? strlen(name) : 0;
-    return dave_objs_create_long(s, type, name, (uint32_t)n,
+    return dave_objs_create_long(s, type, name, (uint32_t)n, (uint32_t)n,
                                  dave_objs_name_hash(name ? name : "", n),
                                  existed);
 }
 
 dave_nt_obj_t *dave_objs_create_long(dave_nt_objstore_t *s, dave_obj_type_t type,
-                                     const char *name, uint32_t full_len,
-                                     uint32_t hash, int *existed)
+                                     const char *name, uint32_t stored,
+                                     uint32_t full_len, uint32_t hash,
+                                     int *existed)
 {
     if (existed) *existed = 0;
     if (!s) return NULL;
@@ -184,7 +192,7 @@ dave_nt_obj_t *dave_objs_create_long(dave_nt_objstore_t *s, dave_obj_type_t type
      * otra copia suya corriendo, y si daVE creara dos objetos distintos la
      * muestra se duplicaria — y el analisis veria un comportamiento que en una
      * maquina real no ocurre. */
-    dave_nt_obj_t *have = dave_objs_open_long(s, type, name, full_len, hash);
+    dave_nt_obj_t *have = dave_objs_open_long(s, type, name, stored, full_len, hash);
     if (have) { if (existed) *existed = 1; have->refs++; return have; }
 
     for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
@@ -196,13 +204,14 @@ dave_nt_obj_t *dave_objs_create_long(dave_nt_objstore_t *s, dave_obj_type_t type
         s->o[i].generation = gen;
         s->o[i].obj_id     = pack_id(i, gen);
         s->o[i].refs       = 1;
-        if (name && name[0]) {
-            size_t n = strlen(name);
+        if (name && stored) {
+            size_t n = stored;
             if (n >= DAVE_NT_OBJ_NAME_MAX) n = DAVE_NT_OBJ_NAME_MAX - 1;
             memcpy(s->o[i].name, name, n);
-            s->o[i].name[n] = 0;
-            s->o[i].name_len  = full_len;
-            s->o[i].name_hash = hash;
+            s->o[i].name[n] = 0;      /* por comodidad · el largo es el que manda */
+            s->o[i].name_stored = (uint16_t)n;
+            s->o[i].name_len    = full_len;
+            s->o[i].name_hash   = hash;
         }
         s->n_live++;
         if ((unsigned)type < 32) {
@@ -683,11 +692,16 @@ static uint32_t nt_query_object(void *ctx, const uint64_t *args, uint64_t *out)
      * dan el mismo nombre, que es justo lo que esta llamada sirve para
      * descubrir. */
     const char *name = "";
+    uint32_t nch = 0;
     if (c->objs) {
         dave_nt_obj_t *o = dave_objs_by_id(c->objs, e->obj_id);
-        if (o) name = o->name;
+        /* El largo sale de `name_stored` y NO de strlen · un nombre con un
+         * NUL en medio se reportaria corto, y el oraculo compara el largo
+         * (om.c:2867 esperaba 78 y recibia 76). */
+        if (o) { name = o->name; nch = o->name_stored; }
     }
-    return dave_nt_put_unicode_string(c, args[2], args[3], args[4], name, 4);
+    return dave_nt_put_unicode_string_n(c, args[2], args[3], args[4], name,
+                                        nch, 4);
 }
 
 int dave_object_register(void)

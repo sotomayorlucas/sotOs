@@ -170,6 +170,18 @@ typedef struct dave_nt_obj {
      * `name_len` y `name_hash` son del nombre ENTERO.  La comparacion exige
      * los tres: prefijo, largo y hash. */
     char            name[DAVE_NT_OBJ_NAME_MAX];
+    /* CUANTOS BYTES HAY DE VERDAD EN `name` · no se deduce con strlen.
+     *
+     * Un nombre NT puede llevar un NUL EN MEDIO —`Length` va en bytes y NT no
+     * lo interpreta— y el oraculo lo usa a proposito: crea
+     * `…\wine_test` y `…\wine_test\0` y exige que sean DOS objetos
+     * distintos (om.c:2863).  Con strlen los dos miden lo mismo, se guardan
+     * iguales y colapsan: una muestra encontraria un evento que no es el
+     * suyo, que es el hecho que daVE existe para observar.
+     *
+     * `name_len` sigue siendo el largo de la ruta COMPLETA (puede pasar del
+     * buffer) y `name_stored` es lo que cupo. */
+    uint16_t        name_stored;
     uint32_t        name_len;
     uint32_t        name_hash;
 
@@ -234,16 +246,18 @@ dave_nt_obj_t *dave_objs_create(dave_nt_objstore_t *s, dave_obj_type_t type,
  * es el camino que usa el espacio de nombres, donde los nombres pueden pasar
  * de 32000 caracteres.  Ver el comentario de `name_hash`. */
 dave_nt_obj_t *dave_objs_create_long(dave_nt_objstore_t *s, dave_obj_type_t type,
-                                     const char *name, uint32_t full_len,
-                                     uint32_t hash, int *existed);
+                                     const char *name, uint32_t stored,
+                                     uint32_t full_len, uint32_t hash,
+                                     int *existed);
 dave_nt_obj_t *dave_objs_open_long(dave_nt_objstore_t *s, dave_obj_type_t type,
-                                   const char *name, uint32_t full_len,
-                                   uint32_t hash);
+                                   const char *name, uint32_t stored,
+                                   uint32_t full_len, uint32_t hash);
 /* Busca por nombre SIN mirar el tipo · lo necesita la resolucion de rutas,
  * que tiene que encontrar el directorio o el enlace que hay en el camino sin
  * saber de antemano cual de los dos es. */
 dave_nt_obj_t *dave_objs_open_any(dave_nt_objstore_t *s, const char *name,
-                                  uint32_t full_len, uint32_t hash);
+                                  uint32_t stored, uint32_t full_len,
+                                  uint32_t hash);
 
 /* El hash de un nombre · FNV-1a de 32 bits.  UNA definicion: dos copias que
  * se separen harian que un objeto no se encuentre a si mismo. */

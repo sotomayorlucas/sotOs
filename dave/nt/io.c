@@ -292,8 +292,15 @@ uint32_t dave_nt_put_unicode_string(dave_io_ctx_t *c, uint64_t buf,
                                     uint64_t buflen, uint64_t retlen_ptr,
                                     const char *ascii, int lenw)
 {
-    uint16_t nch = 0;
-    while (ascii[nch] && nch < 500) nch++;
+    uint16_t n = 0;
+    while (ascii[n] && n < 500) n++;
+    return dave_nt_put_unicode_string_n(c, buf, buflen, retlen_ptr, ascii, n, lenw);
+}
+
+uint32_t dave_nt_put_unicode_string_n(dave_io_ctx_t *c, uint64_t buf,
+                                      uint64_t buflen, uint64_t retlen_ptr,
+                                      const char *ascii, uint32_t nch, int lenw)
+{
     uint64_t bytes = (uint64_t)nch * 2;
     uint64_t need  = 16 + bytes + 2;              /* + el NUL de terminacion */
 
@@ -317,7 +324,7 @@ uint32_t dave_nt_put_unicode_string(dave_io_ctx_t *c, uint64_t buf,
      * y no una conversion, porque las rutas que daVE arma son ASCII por
      * construccion.  Un byte >= 0x80 aqui seria un nombre que daVE mismo
      * invento, asi que no hay nada que decodificar. */
-    for (uint16_t i = 0; i < nch; ++i) {
+    for (uint32_t i = 0; i < nch; ++i) {
         uint16_t w = (uint8_t)ascii[i];
         if (c->mem.write(c->mem.user, buf + 16 + (uint64_t)i * 2, &w, 2) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;

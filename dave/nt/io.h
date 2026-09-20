@@ -66,6 +66,10 @@ _Static_assert(sizeof(dave_io_status_block_t) == 16,
 #define DAVE_STATUS_OBJECT_NAME_EXISTS   0x40000000u
 #define DAVE_STATUS_OBJECT_NAME_NOT_FOUND 0xC0000034u
 #define DAVE_STATUS_BUFFER_TOO_SMALL      0xC0000023u
+/* BUFFER_OVERFLOW es un EXITO con informacion (bit alto 1, severidad 0): «te
+ * di lo que cupo».  BUFFER_TOO_SMALL es un ERROR: «no te di nada».  Es la
+ * diferencia entre un nombre truncado y ningun nombre. */
+#define DAVE_STATUS_BUFFER_OVERFLOW       0x80000005u
 /* LA SESION · un solo numero, y dos sitios lo miran.
  *
  * El programa lo lee del PEB (+0x2C0) y el espacio de nombres lo usa para
@@ -520,6 +524,11 @@ uint32_t dave_nt_backend_prot(const dave_io_ctx_t *c, uint32_t page_protect);
 uint32_t dave_nt_put_unicode_string(dave_io_ctx_t *c, uint64_t buf,
                                     uint64_t buflen, uint64_t retlen_ptr,
                                     const char *ascii, int lenw);
+/* Igual, con el largo EXPLICITO · un nombre NT puede llevar un NUL en medio,
+ * y la version de arriba lo tomaria por el final.  Ver object.h. */
+uint32_t dave_nt_put_unicode_string_n(dave_io_ctx_t *c, uint64_t buf,
+                                      uint64_t buflen, uint64_t retlen_ptr,
+                                      const char *ascii, uint32_t nch, int lenw);
 
 /* Arma una ruta con prefijo · sin snprintf, que no hay libc aqui. */
 void dave_nt_path_join(char *out, size_t cap, const char *pfx, const char *name);

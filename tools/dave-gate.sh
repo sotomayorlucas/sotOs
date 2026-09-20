@@ -349,7 +349,7 @@ ntfloor file    "${DAVE_NTDLL_MIN_FILE:-1410}"
 # ejecutadas, que lo dice la propia suite.  Los demas siguen con el proxy de
 # syscalls hasta que tambien terminen: no tener resumen que leer es
 # exactamente lo que significa que todavia se mueren a mitad.
-ntcheck om      "${DAVE_NTDLL_MAX_OM:-577}"
+ntcheck om      "${DAVE_NTDLL_MAX_OM:-417}"
 ntexec  om      "${DAVE_NTDLL_EXEC_OM:-7400}"
 # CERO · el primer archivo del oraculo que pasa ENTERO.  El tope va en cero a
 # proposito: cualquier par que se rompa en la tabla aparece aqui de inmediato,
@@ -358,7 +358,7 @@ ntcheck error   "${DAVE_NTDLL_MAX_ERROR:-0}"
 ntexec  error   "${DAVE_NTDLL_EXEC_ERROR:-1440}"
 ntcheck large_int "${DAVE_NTDLL_MAX_LI:-38}"
 ntexec  large_int "${DAVE_NTDLL_EXEC_LI:-650}"
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-496}"
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-494}"
 ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \

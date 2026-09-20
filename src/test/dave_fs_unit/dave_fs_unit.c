@@ -126,8 +126,39 @@ static uint32_t rename_to(dave_handle_t h, const char *newname)
 
 int main(void)
 {
+    grp("9 · NtQueryInformationFile · TRES respuestas distintas, no una");
+    {
+        reset(9);
+        dave_file_register();
+        uint16_t qid = dave_nt_by_name("NtQueryInformationFile")->id;
+
+        /* Un handle que NO es archivo · TYPE_MISMATCH, no NOT_IMPLEMENTED.
+         *
+         * La diferencia no es cosmetica: un programa que recibe TYPE_MISMATCH
+         * sabe que se equivoco de handle; uno que recibe NOT_IMPLEMENTED
+         * concluye que el sistema no soporta la llamada y toma otro camino. */
+        dave_handle_t ev = 0;
+        chk(dave_ht_create(&HT, DAVE_OBJ_EVENT, 1, 77, 0x1F0003u, 0, &ev)
+                == DAVE_STATUS_SUCCESS, "(preparacion) un handle de evento");
+        { uint64_t a[5] = { ev, IOSB, BUF, 256, 8 /* FileAccessInformation */ };
+          uint64_t o = 0;
+          chk(dave_nt_dispatch(&C, qid, a, &o) == DAVE_STATUS_OBJECT_TYPE_MISMATCH,
+              "clase VALIDA sobre un handle que no es archivo es "
+              "OBJECT_TYPE_MISMATCH"); }
+        { uint64_t a[5] = { ev, IOSB, BUF, 256, 0xdeadbeefu };
+          uint64_t o = 0;
+          uint32_t st = dave_nt_dispatch(&C, qid, a, &o);
+          chk(st == DAVE_STATUS_INVALID_INFO_CLASS,
+              "clase INVALIDA es INVALID_INFO_CLASS · tres respuestas: mal "
+              "handle, mal tipo, mala clase, y ninguna es la misma"); }
+        { uint64_t a[5] = { 0x1234, IOSB, BUF, 256, 8 };
+          uint64_t o = 0;
+          chk(dave_nt_dispatch(&C, qid, a, &o) == DAVE_STATUS_INVALID_HANDLE,
+              "y un handle que no existe es INVALID_HANDLE"); }
+    }
+
     printf("dave_fs_unit\n");
-    chk(dave_file_register() == 4, "se registran las 4 Nt* de archivos");
+    chk(dave_file_register() == 5, "se registran las 5 Nt* de archivos");
     chk(dave_io_register() == 3, "y las de E/S, que comparten NtWriteFile");
 
     grp("1 · disposiciones · cada una hace lo que NT hace");

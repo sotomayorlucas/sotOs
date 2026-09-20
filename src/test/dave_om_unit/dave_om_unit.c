@@ -682,10 +682,10 @@ int main(void)
         /* Con nombre bueno · se crea, y queda EN el namespace. */
         a[2] = mk_oa("\\Device\\NamedPipe\\lateral", 0);
         chkst(dave_nt_dispatch(&C, pid, a, NULL), S_OK, "con nombre se crea");
-        dave_nt_obj_t *o = dave_objs_open_any(&OS, "\\Device\\NamedPipe\\lateral",
-                              (uint32_t)strlen("\\Device\\NamedPipe\\lateral"),
-                              dave_objs_name_hash("\\Device\\NamedPipe\\lateral",
-                                  strlen("\\Device\\NamedPipe\\lateral")));
+        const char *PN = "\\Device\\NamedPipe\\lateral";
+        size_t PL = strlen(PN);
+        dave_nt_obj_t *o = dave_objs_open_any(&OS, PN, (uint32_t)PL, (uint32_t)PL,
+                                              dave_objs_name_hash(PN, PL));
         chk(o != NULL, "y queda EN el namespace · `\\\\.\\pipe\\<algo>` es como "
                        "una muestra habla con su segunda etapa, y el nombre es "
                        "tan buena firma como la de un mutex");
@@ -774,6 +774,46 @@ int main(void)
           chk(okalign, "y cada entrada cae ALINEADA A 8 detras del nombre de "
                        "la anterior · pegadas, el llamante lee la segunda a "
                        "mitad de la primera"); }
+    }
+
+    grp("18 · un NUL EN MEDIO del nombre es parte del nombre");
+    {
+        reset();
+        /* El oraculo lo hace a proposito (om.c:2863): crea `…\\x` y
+         * `…\\x\\0` —el segundo con Length dos bytes mas— y exige que sean
+         * DOS objetos.  Con `strlen` los dos miden lo mismo y colapsan. */
+        const char *N = "\\BaseNamedObjects\\x";
+        size_t n = strlen(N);
+        for (size_t i = 0; i < n; ++i) {
+            uint16_t wc = (uint16_t)(unsigned char)N[i];
+            memcpy(gm + (NAME_AT - GBASE) + i * 2, &wc, 2);
+        }
+        { uint16_t z = 0; memcpy(gm + (NAME_AT - GBASE) + n * 2, &z, 2); }
+
+        uint64_t sin_nul = mk_oa_raw(48, 0, US_AT, (uint16_t)(n*2),
+                                     (uint16_t)(n*2+2), NAME_AT, 0);
+        chkst(create(sin_nul, DAVE_OBJ_EVENT), S_OK, "el primero se crea");
+        uint64_t con_nul = mk_oa_raw(48, 0, US_AT, (uint16_t)(n*2+2),
+                                     (uint16_t)(n*2+4), NAME_AT, 0);
+        chkst(create(con_nul, DAVE_OBJ_EVENT), S_OK,
+              "y el que lleva el NUL DENTRO tambien · si colapsaran saldria "
+              "OBJECT_NAME_EXISTS, y una muestra creeria que ya hay otra copia");
+        chk(dave_objs_n_created(&OS) == 2, "son DOS objetos");
+        chkst(open_(con_nul, DAVE_OBJ_EVENT), S_OK, "y cada uno se abre");
+        chkst(open_(sin_nul, DAVE_OBJ_EVENT), S_OK, "por su nombre exacto");
+
+        /* Y el largo que reporta NtQueryObject es el de VERDAD. */
+        dave_object_register();
+        uint64_t BUF = (uint64_t)GBASE + 0x1000;
+        uint64_t RL  = (uint64_t)GBASE + 0x908;
+        uint16_t qid = dave_nt_by_name("NtQueryObject")->id;
+        chkst(open_(con_nul, DAVE_OBJ_EVENT), S_OK, "(abre el del NUL)");
+        uint64_t a[5] = { hout(), 1, BUF, 1024, RL };
+        chkst(dave_nt_dispatch(&C, qid, a, NULL), S_OK, "ObjectNameInformation");
+        uint16_t l; memcpy(&l, gm + (BUF-GBASE), 2);
+        chk(l == (uint16_t)(n*2 + 2),
+            "el largo reportado INCLUYE el NUL de en medio · con strlen "
+            "saldria dos bytes corto, que es la asercion om.c:2867");
     }
 
     printf("dave_om_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
