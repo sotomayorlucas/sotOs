@@ -184,6 +184,67 @@ int main(void)
             "quien las cruce");
     }
 
+    grp("5 · `ProcessParameters` · ESTABA EN CERO, Y ES POR DONDE ARRANCA UNA CRT");
+    {
+        #define PARB ((uint64_t)GBASE + 0x8000)
+        P.params_base = PARB;
+        chk(dave_peb_write(&C, &P) == DAVE_STATUS_SUCCESS, "se reescribe");
+        chk(g64(PEBB + DAVE_PEB_PROCESS_PARAMS_OFF) == PARB,
+            "`PEB->ProcessParameters` ya no es un nulo");
+        chk((g32(PARB + DAVE_RUPP_FLAGS_OFF) & DAVE_RUPP_FLAG_NORMALIZED) != 0,
+            "y dice NORMALIZED · sin eso, los punteros se leen como "
+            "desplazamientos y quien los siga se va a cualquier lado");
+
+        /* El camino de la imagen · el mismo que informan las Nt*. */
+        uint64_t ip = g64(PARB + DAVE_RUPP_IMAGEPATH_OFF + 8);
+        uint16_t il = g16(PARB + DAVE_RUPP_IMAGEPATH_OFF);
+        char tmp[128]; size_t n = il / 2;
+        if (n > sizeof(tmp) - 1) n = sizeof(tmp) - 1;
+        for (size_t i = 0; i < n; ++i) tmp[i] = (char)g16(ip + i * 2);
+        tmp[n] = 0;
+        chk(strcmp(tmp, DAVE_NT_WIN32_PREFIX "muestra.exe") == 0,
+            "`ImagePathName` es la MISMA ruta que da `NtQueryInformationProcess`");
+
+        /* `Length` NO cuenta el terminador · y el terminador ESTA. */
+        chk(g16(ip + il) == 0, "la cadena esta terminada en cero");
+        chk(g16(PARB + DAVE_RUPP_IMAGEPATH_OFF + 2) == il + 2,
+            "`MaximumLength` = `Length` + el cero");
+
+        /* La linea de comandos lleva el camino ENTRECOMILLADO. */
+        uint64_t cp = g64(PARB + DAVE_RUPP_CMDLINE_OFF + 8);
+        chk(g16(cp) == (uint16_t)'"',
+            "`CommandLine` arranca con comillas · un argv[0] sin ellas se "
+            "parte en el primer espacio del camino");
+
+        /* EL ENTORNO · la ristra y su cero de mas. */
+        uint64_t env = g64(PARB + DAVE_RUPP_ENVIRONMENT_OFF);
+        chk(env > PARB && env < PARB + 0x2000, "hay bloque de entorno");
+        uint64_t esz = g64(PARB + DAVE_RUPP_ENVSIZE_OFF);
+        chk(esz > 0, "y su tamanio esta informado");
+        chk(g16(env + esz - 2) == 0 && g16(env + esz - 4) == 0,
+            "termina en DOS ceros · sin el de mas, quien lo recorra sigue "
+            "leyendo lo que haya detras y lo toma por otra variable");
+
+        /* Y las variables que una muestra mira para decidir si huir. */
+        int vio_sysroot = 0, vio_cpus = 0;
+        for (uint64_t a = env; a < env + esz; ) {
+            char v[160]; size_t k = 0;
+            while (k < sizeof(v) - 1) { uint16_t w = g16(a + k * 2);
+                                        if (!w) break; v[k++] = (char)w; }
+            v[k] = 0;
+            if (!k) break;
+            if (strcmp(v, "SystemRoot=C:\\windows") == 0) vio_sysroot = 1;
+            if (strcmp(v, "NUMBER_OF_PROCESSORS=8") == 0) vio_cpus = 1;
+            a += (k + 1) * 2;
+        }
+        chk(vio_sysroot,
+            "`SystemRoot` dice lo MISMO que `GetSystemDirectoryW` del arnes · "
+            "el volumen escrito en dos sitios es como empiezan a discrepar");
+        chk(vio_cpus,
+            "y `NUMBER_OF_PROCESSORS` no es 1 · un uno ahi es la huella que "
+            "hace que una muestra se vaya sin ejecutar nada");
+    }
+
     printf("dave_peb_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");
     return fails ? 1 : 0;
 }

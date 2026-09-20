@@ -511,7 +511,23 @@ ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-391}"
 #
 #     aserciones ejecutadas · 958 → 1046
 #     hallazgos             · 441 →  376
-ntcheck reg     "${DAVE_NTDLL_MAX_REG:-376}"
+# Y DE 376 A 363 · `PEB->ProcessParameters` ESTABA EN CERO.
+#
+# El offset llevaba tiempo escrito en peb.h y nadie llenaba el bloque, asi que
+# el puntero era nulo.  Ahi viven la linea de comandos, el directorio actual,
+# los tres handles estandar y EL BLOQUE DE ENTORNO — es por donde entra el
+# arranque de la CRT de cualquier PE de verdad, no solo estas filas.
+#
+# Con el entorno puesto, `RtlExpandEnvironmentStrings_U` existe y las filas
+# que expanden `%SYSTEMDRIVE%` pasan.  Una variable que NO esta se deja tal
+# cual, con sus dos porcientos: borrarla dejaria un camino truncado que parece
+# valido y falla en otro sitio.
+#
+# El entorno es SUPERFICIE DE HUELLA · `NUMBER_OF_PROCESSORS=1` o
+# `USERNAME=sandbox` hacen que una muestra se vaya sin ejecutar nada.  Los
+# valores son los de una maquina plausible y COINCIDEN con lo que ya contestan
+# `GetSystemDirectoryW` del arnes y `NtQueryObject`.
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-363}"
 ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1046}"
 # EL TOPE DE file.c SUBIO DE 162 A 169, Y ES UNA MEJORA.
 #

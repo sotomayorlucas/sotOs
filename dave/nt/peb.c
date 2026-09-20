@@ -58,6 +58,176 @@ uint32_t dave_teb_write(dave_io_ctx_t *c, uint64_t teb_base, uint64_t peb_base,
     return DAVE_STATUS_SUCCESS;
 }
 
+/* ── EL BLOQUE DE PARAMETROS · Y EL ENTORNO ──────────────────────────────
+ *
+ * `PEB->ProcessParameters` estaba en CERO.  El offset llevaba tiempo escrito
+ * en peb.h, pero nadie llenaba el bloque, asi que cualquiera que lo siguiera
+ * —la linea de comandos, el directorio actual, los handles estandar, el
+ * entorno— desreferenciaba un nulo.  Es por donde entra el arranque de la CRT
+ * de cualquier PE de verdad.
+ *
+ * LA DISPOSICION · la estructura, despues las cadenas, despues el entorno.
+ * Todo contiguo en las dos paginas de `params_base`, y los punteros son
+ * ABSOLUTOS (bandera NORMALIZED): sin esa bandera, quien lea el bloque los
+ * interpreta como desplazamientos y se va a cualquier lado.
+ *
+ * EL ENTORNO ES SUPERFICIE DE HUELLA, NO ADORNO.
+ *
+ * Una muestra mira `SystemRoot`, `NUMBER_OF_PROCESSORS`, `USERNAME` y
+ * `COMPUTERNAME` para decidir si esta en una caja de analisis — un
+ * `NUMBER_OF_PROCESSORS=1` y un `USERNAME=sandbox` la hacen irse sin ejecutar
+ * nada.  Los valores de abajo son los de una maquina PLAUSIBLE y coinciden con
+ * lo que ya contestan `GetSystemDirectoryW` del arnes y `NtQueryObject`: tener
+ * el volumen escrito en dos sitios es como empiezan a discrepar.
+ *
+ * Y por eso pasan por `dave_nt_apply_hook`: este es el sitio donde una
+ * politica de deception miente sobre el entorno, no un `if` desperdigado. */
+static const char *const DAVE_ENV[] = {
+    "ALLUSERSPROFILE=C:\\ProgramData",
+    "APPDATA=C:\\Users\\user\\AppData\\Roaming",
+    "COMPUTERNAME=DESKTOP-7QK2M1R",
+    "ComSpec=C:\\windows\\system32\\cmd.exe",
+    "HOMEDRIVE=C:",
+    "HOMEPATH=\\Users\\user",
+    "LOCALAPPDATA=C:\\Users\\user\\AppData\\Local",
+    "NUMBER_OF_PROCESSORS=8",
+    "OS=Windows_NT",
+    "Path=C:\\windows\\system32;C:\\windows;C:\\windows\\System32\\Wbem",
+    "PATHEXT=.COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC",
+    "PROCESSOR_ARCHITECTURE=AMD64",
+    "PROCESSOR_IDENTIFIER=Intel64 Family 6 Model 154 Stepping 3",
+    "PROCESSOR_LEVEL=6",
+    "ProgramData=C:\\ProgramData",
+    "ProgramFiles=C:\\Program Files",
+    "PUBLIC=C:\\Users\\Public",
+    "SystemDrive=C:",
+    "SystemRoot=C:\\windows",
+    "TEMP=C:\\Users\\user\\AppData\\Local\\Temp",
+    "TMP=C:\\Users\\user\\AppData\\Local\\Temp",
+    "USERDOMAIN=DESKTOP-7QK2M1R",
+    "USERNAME=user",
+    "USERPROFILE=C:\\Users\\user",
+    "windir=C:\\windows",
+};
+
+/* Escribe una cadena ASCII como UTF-16 en `at` y deja el UNICODE_STRING
+ * correspondiente en `us` (Length sin el terminador, MaximumLength con el).
+ * Devuelve cuantos bytes ocupo, o 0 si fallo. */
+static uint32_t put_ustr(dave_io_ctx_t *c, uint64_t at, const char *s,
+                         uint8_t *us)
+{
+    uint32_t n = 0;
+    while (s[n]) ++n;
+    for (uint32_t i = 0; i <= n; ++i) {
+        uint16_t wc = (uint16_t)(uint8_t)s[i];
+        if (c->mem.write(c->mem.user, at + i * 2, &wc, 2) != 0) return 0;
+    }
+    uint16_t len = (uint16_t)(n * 2), max = (uint16_t)(n * 2 + 2);
+    memcpy(us + 0, &len, 2);
+    memcpy(us + 2, &max, 2);
+    memcpy(us + 8, &at, 8);
+    return (n + 1) * 2;
+}
+
+uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p)
+{
+    if (!c || !p || !p->params_base) return 0;
+
+    uint8_t rupp[DAVE_RUPP_SIZE];
+    memset(rupp, 0, sizeof(rupp));
+    { uint32_t v = DAVE_RUPP_SIZE; memcpy(rupp + DAVE_RUPP_SIZE_OFF, &v, 4); }
+    { uint32_t v = DAVE_RUPP_FLAG_NORMALIZED;
+      memcpy(rupp + DAVE_RUPP_FLAGS_OFF, &v, 4); }
+
+    uint64_t at = p->params_base + DAVE_RUPP_SIZE;
+
+    /* El camino de la imagen · el MISMO que informa `NtQueryInformationProcess`
+     * y por la misma constante.  Armarlo aqui otra vez daria dos rutas para un
+     * solo archivo, y el programa que las compare no coincidiria consigo. */
+    char img[256];
+    /* EL NOMBRE SALE DEL CONTEXTO, NO DE UNA COPIA EN EL DESCRIPTOR.
+     *
+     * `c->image_name` es de donde lo toma `NtQueryInformationProcess`.  Tener
+     * un segundo campo en `dave_peb_t` habria sido comodo y habria creado la
+     * unica condicion que hace falta para que el PEB y las Nt* nombren
+     * archivos distintos: dos sitios donde escribirlo. */
+    { const char *nm = c->image_name ? c->image_name : "sotos.exe";
+      size_t i = 0;
+      const char *pre = DAVE_NT_WIN32_PREFIX;
+      while (pre[i] && i < sizeof(img) - 1) { img[i] = pre[i]; ++i; }
+      size_t j = 0;
+      while (nm[j] && i < sizeof(img) - 1) img[i++] = nm[j++];
+      img[i] = 0; }
+
+    uint32_t n;
+    n = put_ustr(c, at, img, rupp + DAVE_RUPP_IMAGEPATH_OFF);
+    if (!n) return 0;
+    uint64_t img_at = at;
+    at += n;
+
+    /* La LINEA DE COMANDOS lleva el camino ENTRECOMILLADO · es lo que hace el
+     * cargador de Windows, y un `argv[0]` sin comillas se parte en el primer
+     * espacio del camino.  Aca no hay espacios, pero la regla no depende de
+     * que el caso de hoy no los tenga. */
+    char cmd[260];
+    { size_t i = 0; cmd[i++] = '"';
+      for (size_t j = 0; img[j] && i < sizeof(cmd) - 2; ++j) cmd[i++] = img[j];
+      cmd[i++] = '"'; cmd[i] = 0; }
+    n = put_ustr(c, at, cmd, rupp + DAVE_RUPP_CMDLINE_OFF);
+    if (!n) return 0;
+    at += n;
+
+    n = put_ustr(c, at, DAVE_NT_WIN32_PREFIX, rupp + DAVE_RUPP_CURDIR_OFF);
+    if (!n) return 0;
+    at += n;
+
+    n = put_ustr(c, at, "C:\\windows\\system32", rupp + DAVE_RUPP_DLLPATH_OFF);
+    if (!n) return 0;
+    at += n;
+
+    n = put_ustr(c, at, "Winsta0\\Default", rupp + DAVE_RUPP_DESKTOP_OFF);
+    if (!n) return 0;
+    at += n;
+
+    /* El titulo de ventana ES el camino de la imagen · el bloque ya lo tiene
+     * escrito, asi que se APUNTA en vez de copiarlo otra vez. */
+    { uint16_t len = 0, max = 0;
+      memcpy(&len, rupp + DAVE_RUPP_IMAGEPATH_OFF + 0, 2);
+      memcpy(&max, rupp + DAVE_RUPP_IMAGEPATH_OFF + 2, 2);
+      memcpy(rupp + DAVE_RUPP_WINDOWTITLE_OFF + 0, &len, 2);
+      memcpy(rupp + DAVE_RUPP_WINDOWTITLE_OFF + 2, &max, 2);
+      memcpy(rupp + DAVE_RUPP_WINDOWTITLE_OFF + 8, &img_at, 8); }
+
+    /* ── EL ENTORNO · `NAME=VALOR\0` … `\0` ────────────────────────────── */
+    uint64_t env_at = at;
+    for (size_t i = 0; i < sizeof(DAVE_ENV) / sizeof(DAVE_ENV[0]); ++i) {
+        const char *e = DAVE_ENV[i];
+        uint32_t k = 0;
+        while (e[k]) ++k;
+        for (uint32_t j = 0; j <= k; ++j) {
+            uint16_t wc = (uint16_t)(uint8_t)e[j];
+            if (c->mem.write(c->mem.user, at + j * 2, &wc, 2) != 0) return 0;
+        }
+        at += (k + 1) * 2;
+    }
+    /* El cero DE MAS que cierra la lista · sin el, quien recorra el bloque
+     * sigue leyendo lo que haya detras y lo toma por otra variable. */
+    { uint16_t z = 0;
+      if (c->mem.write(c->mem.user, at, &z, 2) != 0) return 0;
+      at += 2; }
+
+    memcpy(rupp + DAVE_RUPP_ENVIRONMENT_OFF, &env_at, 8);
+    { uint64_t sz = at - env_at;
+      memcpy(rupp + DAVE_RUPP_ENVSIZE_OFF, &sz, 8); }
+
+    { uint32_t alloc = (uint32_t)(at - p->params_base);
+      memcpy(rupp + DAVE_RUPP_ALLOC_SIZE_OFF, &alloc, 4); }
+
+    if (c->mem.write(c->mem.user, p->params_base, rupp, sizeof(rupp)) != 0)
+        return 0;
+    return (uint32_t)(at - p->params_base);
+}
+
 uint32_t dave_peb_write(dave_io_ctx_t *c, const dave_peb_t *p)
 {
     if (!c || !p || !p->peb_base || !p->teb_base)
@@ -74,6 +244,13 @@ uint32_t dave_peb_write(dave_io_ctx_t *c, const dave_peb_t *p)
 
     /* PEB.Ldr · sin el, GetModuleHandleA no tiene donde mirar. */
     memcpy(peb + DAVE_PEB_LDR_OFF, &p->ldr_base, 8);
+
+    /* ProcessParameters · el bloque se escribe ANTES para que el puntero del
+     * PEB no llegue a existir apuntando a memoria sin poner. */
+    if (p->params_base) {
+        if (!dave_peb_write_params(c, p)) return DAVE_STATUS_ACCESS_VIOLATION;
+        memcpy(peb + DAVE_PEB_PROCESS_PARAMS_OFF, &p->params_base, 8);
+    }
 
     /* La SESION · el mismo numero que sembro el espacio de nombres.  No se
      * deja a cero por omision aunque el valor sea cero: escribirlo desde la

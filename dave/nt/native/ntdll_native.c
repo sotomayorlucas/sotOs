@@ -490,6 +490,96 @@ DN_EXPORT NTSTATUS RtlCheckRegistryKey(u32 rel, const u16 *path)
 #define STATUS_DATA_OVERRUN          0xC000003C
 #define STATUS_BUFFER_OVERFLOW       0x80000005
 
+static u8 *dn_teb(void);
+
+/* ── `%VARIABLE%` · LA EXPANSION SALE DEL PEB, NO DE UNA TABLA ───────────
+ *
+ * El bloque de entorno vive en `PEB->ProcessParameters->Environment` y es una
+ * ristra de `NOMBRE=VALOR\0` cerrada por un `\0` de mas.  Llegar hasta el es
+ * `gs:[0x30]` → TEB+0x60 → PEB+0x20 → +0x80.
+ *
+ * Una variable que NO ESTA se deja TAL CUAL, con sus dos porcientos.  Es lo
+ * que hace NT, y es la respuesta correcta: borrarla dejaria un camino
+ * truncado que parece valido, y el que lo abra fallara en otro sitio. */
+static const u16 *dn_env_block(void)
+{
+    u8 *teb = dn_teb();
+    if (!teb) return 0;
+    u8 *peb = *(u8 **)(teb + 0x60);
+    if (!peb) return 0;
+    u8 *par = *(u8 **)(peb + 0x20);
+    if (!par) return 0;
+    return *(const u16 **)(par + 0x80);
+}
+
+/* Busca `name` (largo `n`, sin distinguir mayusculas) y devuelve el valor. */
+static const u16 *dn_env_find(const u16 *name, u32 n, u32 *vlen)
+{
+    const u16 *e = dn_env_block();
+    if (!e) return 0;
+    while (*e) {
+        u32 k = 0;
+        while (e[k] && e[k] != '=') ++k;
+        if (k == n) {
+            u32 i = 0;
+            while (i < n && dn_fold(e[i]) == dn_fold(name[i])) ++i;
+            if (i == n && e[k] == '=') {
+                const u16 *v = e + k + 1;
+                u32 m = 0;
+                while (v[m]) ++m;
+                *vlen = m;
+                return v;
+            }
+        }
+        while (*e) ++e;
+        ++e;
+    }
+    return 0;
+}
+
+/* Expande en `dst` (capacidad en CARACTERES).  Devuelve cuantos escribio sin
+ * contar el cero, o 0 si no entra. */
+static u32 dn_expand(const u16 *src, u32 n, u16 *dst, u32 cap)
+{
+    u32 o = 0;
+    for (u32 i = 0; i < n; ) {
+        if (src[i] != '%') { if (o + 1 >= cap) return 0; dst[o++] = src[i++]; continue; }
+        u32 j = i + 1;
+        while (j < n && src[j] != '%') ++j;
+        u32 vl = 0;
+        const u16 *v = (j < n) ? dn_env_find(src + i + 1, j - i - 1, &vl) : 0;
+        if (!v) {   /* no esta · se copia el `%` y se sigue, sin perder nada */
+            if (o + 1 >= cap) return 0;
+            dst[o++] = src[i++];
+            continue;
+        }
+        if (o + vl + 1 >= cap) return 0;
+        for (u32 k = 0; k < vl; ++k) dst[o++] = v[k];
+        i = j + 1;
+    }
+    dst[o] = 0;
+    return o;
+}
+
+DN_EXPORT NTSTATUS RtlExpandEnvironmentStrings_U(void *env,
+                                                 const UNICODE_STRING *src,
+                                                 UNICODE_STRING *dst,
+                                                 u32 *ret_len)
+{
+    (void)env;   /* Un bloque de entorno ALTERNATIVO · daVE usa siempre el del
+                  * proceso.  Divergencia anotada: un programa que arme uno
+                  * propio para un hijo veria el suyo ignorado. */
+    static u16 tmp[2048];
+    if (!src || !dst) return STATUS_INVALID_PARAMETER;
+    u32 n = dn_expand(src->Buffer, (u32)(src->Length / 2), tmp, 2048);
+    u32 need = (n + 1) * 2;
+    if (ret_len) *ret_len = need;
+    if (!dst->Buffer || dst->MaximumLength < need) return STATUS_BUFFER_TOO_SMALL;
+    for (u32 i = 0; i <= n; ++i) dst->Buffer[i] = tmp[i];
+    dst->Length = (u16)(n * 2);
+    return STATUS_SUCCESS;
+}
+
 typedef NTSTATUS (__attribute__((ms_abi)) *dn_query_fn)(
     const u16 *name, u32 type, void *data, u32 len, void *ctx, void *entry);
 
@@ -566,9 +656,29 @@ static NTSTATUS dn_rq_enum_all(const DN_RQ_ROW *r, void *key, void *ctx)
 }
 
 /* Vuelca un valor en `EntryContext` · ver el comentario de arriba. */
+/* EXPANDE SI HACE FALTA · `REG_EXPAND_SZ` existe justo para eso, y NOEXPAND
+ * es la forma de pedir el dato crudo.  Devuelve el buffer a usar y ajusta
+ * `len` y `type`: expandido deja de ser EXPAND_SZ y pasa a ser SZ, que es lo
+ * que el llamador recibe — el tipo describe lo que se entrega, no lo que
+ * estaba guardado. */
+static u16 dn_rq_exp[2048];
+static const u8 *dn_rq_maybe_expand(const DN_RQ_ROW *r, u32 *type,
+                                    const u8 *data, u32 *len)
+{
+    if (*type != DN_REG_EXPAND_SZ || (r->Flags & DN_RQ_NOEXPAND)) return data;
+    u32 n = *len / 2;
+    while (n && ((const u16 *)data)[n - 1] == 0) --n;   /* sin el terminador */
+    u32 k = dn_expand((const u16 *)data, n, dn_rq_exp, 2048);
+    if (!k && n) return data;            /* no entro · se entrega el crudo */
+    *type = DN_REG_SZ;
+    *len = (k + 1) * 2;
+    return (const u8 *)dn_rq_exp;
+}
+
 static void dn_rq_direct(const DN_RQ_ROW *r, u32 type, const u8 *data, u32 len)
 {
     if (!r->EntryContext) return;
+    data = dn_rq_maybe_expand(r, &type, data, &len);
     if (type == DN_REG_SZ || type == DN_REG_EXPAND_SZ || type == DN_REG_MULTI_SZ) {
         UNICODE_STRING *us = (UNICODE_STRING *)r->EntryContext;
         /* `Length` NO CUENTA EL TERMINADOR · el buffer lo lleva, el largo no.
@@ -610,6 +720,7 @@ static NTSTATUS dn_rq_deliver(const DN_RQ_ROW *r, void *ctx, const u16 *name,
                               u32 type, u8 *data, u32 len)
 {
     if (!r->QueryRoutine) return STATUS_SUCCESS;
+    data = (u8 *)dn_rq_maybe_expand(r, &type, data, &len);
     if (type == DN_REG_MULTI_SZ && !(r->Flags & DN_RQ_NOEXPAND)) {
         /* UNA CADENA SIN SU CERO NO ES UNA CADENA · no se entrega.
          *

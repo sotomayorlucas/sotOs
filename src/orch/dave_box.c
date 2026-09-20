@@ -247,6 +247,12 @@ const char *dave_box_policy_name(int which)
 #define DAVE_PEB32_BASE   0x0000000000021000ull
 #define DAVE_PEB_BASE     0x00007FFE10002000ull
 #define DAVE_LDR_BASE     0x00007FFE10003000ull
+/* `RTL_USER_PROCESS_PARAMETERS` · DOS paginas.  La estructura son 0x410 bytes
+ * y detras van las cadenas y el bloque de entorno, que es lo que ocupa.  Va
+ * aqui y no dentro del VAD por la misma razon que el TEB: es memoria que el
+ * sistema le pone al proceso, no memoria del proceso. */
+#define DAVE_PARAMS_BASE  0x00007FFE10004000ull
+#define DAVE_PARAMS_PAGES 2u
 /* Un TEB POR HILO · el principal usa DAVE_TEB_BASE (DAVE_TEB_SIZE) y los demas
  * salen de aqui, uno por pagina.  Van en direcciones fijas y no en el VAD
  * porque el TEB no es memoria del programa: es memoria que el sistema le
@@ -1088,6 +1094,10 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          *
          * El id de lucAs es consecutivo; el de NT va de cuatro en cuatro (ver
          * el comentario de `pid` en dave/nt/io.h). */
+        /* EL NOMBRE, ANTES DE ESCRIBIR EL PEB · el bloque de parametros lo
+         * lee de aqui, y ponerlo despues dejaba el `ImagePathName` diciendo
+         * "sotos.exe" mientras las Nt* decian el de verdad. */
+        b->ctx.image_name = g_next_image;
         b->ctx.pid = (uint32_t)st->synthetic_pid * DAVE_NT_ID_STRIDE;
         b->ctx.tid = (uint32_t)st->synthetic_pid * DAVE_NT_ID_STRIDE;
 
@@ -1096,6 +1106,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         P.peb_base = DAVE_PEB_BASE;
         P.teb_base = DAVE_TEB_BASE;
         P.ldr_base = DAVE_LDR_BASE;
+        P.params_base = DAVE_PARAMS_BASE;
         P.image_base = img.image_base;
         P.ntdll_base = DAVE_NTDLL_BASE;
         /* `SizeOfImage` de cada entrada del LDR · dos datos que daVE ya tiene
@@ -1115,15 +1126,16 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * aparte seria tener dos sitios que deciden que paginas de sistema
          * lleva una caja, y el dia que se agregue la tercera una de las dos
          * se olvidaria.  Ver dave/nt/kuser.h: es el hallazgo F1. */
-        uint64_t pages[4] = { DAVE_TEB_BASE, DAVE_PEB_BASE, DAVE_LDR_BASE,
-                              DAVE_KUSER_BASE };
-        for (int i = 0; i < 4; ++i)
+        uint64_t pages[5] = { DAVE_TEB_BASE, DAVE_PEB_BASE, DAVE_LDR_BASE,
+                              DAVE_KUSER_BASE, DAVE_PARAMS_BASE };
+        static const uint32_t npg[5] = { DAVE_TEB_SIZE / 0x1000, 1, 1, 1,
+                                         DAVE_PARAMS_PAGES };
+        for (int i = 0; i < 5; ++i)
             /* El TEB principal se mapea DAVE_TEB_SIZE · el numero venia
              * escrito a mano («2») al lado de una constante que dice lo
              * mismo, y ese es el defecto de siempre en miniatura: al crecer
              * el TEB, una de las dos se movio y la otra no. */
-            if (b->be.map_run(b->be.user, pages[i],
-                              i == 0 ? DAVE_TEB_SIZE / 0x1000 : 1,
+            if (b->be.map_run(b->be.user, pages[i], npg[i],
                               DAVE_PROT_READ | DAVE_PROT_WRITE) != 0) {
                 printf("[dave] no se pudo mapear el bloque TEB/PEB\n");
                 dave_box_release(b); return -1;
@@ -1347,7 +1359,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
           printf("[dave] aviso · sin KiUserExceptionDispatcher · los faults matan la caja\n"); }
     b->ctx.cont_regs = &b->cont_regs;
     b->ctx.self_process_id = 0x9000 + (uint64_t)st->slot_index;
-    b->ctx.image_name = g_next_image;
+    /* (ya puesto antes de escribir el PEB · ver mas arriba) */
     /* LA VERDAD · NX se aplica en esta caja.  Un binario puede pedir
      * apagarlo y daVE se lo da —para poder ver que hace despues— pero el
      * estado de partida no se regala. */

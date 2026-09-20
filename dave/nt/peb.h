@@ -160,6 +160,38 @@ uint32_t dave_peb32_write(dave_io_ctx_t *c, uint64_t teb32, uint64_t peb32,
                           uint64_t stack_base, uint64_t stack_limit,
                           uint8_t being_debugged, uint32_t wow64_transition);
 
+/* ── `RTL_USER_PROCESS_PARAMETERS` · lo que el PEB APUNTA en +0x20 ───────
+ *
+ * Estaba en CERO.  El campo existia —el offset lleva tiempo escrito aqui—
+ * pero nadie lo llenaba, asi que `PEB->ProcessParameters` era un puntero nulo
+ * y cualquiera que lo siguiera moria: la linea de comandos, el directorio
+ * actual, los tres handles estandar y el BLOQUE DE ENTORNO viven todos ahi.
+ * Es por donde entra el arranque de la CRT de un PE de verdad.
+ *
+ * Offsets VERIFICADOS contra external/wine-tests/include/winternl.h:167-202
+ * midiendo la estructura con el compilador, no contandolos a ojo. */
+#define DAVE_RUPP_ALLOC_SIZE_OFF   0x000
+#define DAVE_RUPP_SIZE_OFF         0x004
+#define DAVE_RUPP_FLAGS_OFF        0x008
+#define DAVE_RUPP_CONSOLE_OFF      0x010
+#define DAVE_RUPP_STDIN_OFF        0x020
+#define DAVE_RUPP_STDOUT_OFF       0x028
+#define DAVE_RUPP_STDERR_OFF       0x030
+#define DAVE_RUPP_CURDIR_OFF       0x038   /* UNICODE_STRING + HANDLE */
+#define DAVE_RUPP_DLLPATH_OFF      0x050
+#define DAVE_RUPP_IMAGEPATH_OFF    0x060
+#define DAVE_RUPP_CMDLINE_OFF      0x070
+#define DAVE_RUPP_ENVIRONMENT_OFF  0x080
+#define DAVE_RUPP_WINDOWTITLE_OFF  0x0B0
+#define DAVE_RUPP_DESKTOP_OFF      0x0C0
+#define DAVE_RUPP_ENVSIZE_OFF      0x3F0
+#define DAVE_RUPP_SIZE             0x410
+
+/* `PROCESS_PARAMS_FLAG_NORMALIZED` · dice que los punteros de las cadenas son
+ * ABSOLUTOS y no desplazamientos desde el principio del bloque.  Sin el, quien
+ * lo lea los suma a la base y se va a cualquier lado. */
+#define DAVE_RUPP_FLAG_NORMALIZED  0x00000001u
+
 #define DAVE_PEB_SIZE   0x400
 /* EL TEB DE x64 MIDE 0x1818, NO UNA PAGINA.
  *
@@ -201,6 +233,10 @@ typedef struct {
      * de NT y cambiarlo «porque suena mejor» hace que un sondeo de pila mire
      * al lado equivocado. */
     uint64_t stack_base, stack_limit;
+    /* El bloque de parametros · 0 lo deja sin escribir (y `ProcessParameters`
+     * en cero, que es lo que habia).  Necesita DOS paginas: la estructura son
+     * 0x410 bytes y detras van las cadenas y el entorno. */
+    uint64_t params_base;
 } dave_peb_t;
 
 /* Escribe UN TEB · lo usan el hilo principal y cada hilo nuevo.  Ver el
@@ -219,5 +255,10 @@ uint32_t dave_peb_write(dave_io_ctx_t *c, const dave_peb_t *p);
 /* PEB_LDR_DATA + las entradas de modulo.  La llama dave_peb_write cuando hay
  * `ldr_base`; esta aparte para poder probarla sola. */
 uint32_t dave_peb_write_ldr(dave_io_ctx_t *c, const dave_peb_t *p);
+
+/* `RTL_USER_PROCESS_PARAMETERS` + las cadenas + el entorno.  La llama
+ * `dave_peb_write` cuando hay `params_base`; esta aparte para probarla sola.
+ * Devuelve cuantos bytes ocupo en total, o 0 si fallo. */
+uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p);
 
 #endif /* DAVE_PEB_H */
