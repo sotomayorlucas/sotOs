@@ -82,7 +82,7 @@ static const lucas_persona_t g_distros[] = {
       LUCAS_ALPINE_KVER,
       LUCAS_ALPINE_KBUILDER,
       LUCAS_ALPINE_KCC,
-      "musl", "apk",
+      "musl", "apk", "apk apk.static",
       "/bin/ash",  "\\h:\\w\\$ " },
 
     { LUCAS_PERSONA_DEBIAN, 2, LUCAS_PERSONA_FAM_LINUX, "debian-trixie", "debian-app-01",
@@ -91,7 +91,7 @@ static const lucas_persona_t g_distros[] = {
       LUCAS_DEBIAN_KVER,
       LUCAS_DEBIAN_KBUILDER,
       LUCAS_DEBIAN_KCC,
-      "glibc", "apt",
+      "glibc", "apt", "apt apt-get apt-cache dpkg dpkg-deb dpkg-split",
       "/bin/bash", "\\u@\\h:\\w\\$ " },
 
     { LUCAS_PERSONA_FEDORA, 2, LUCAS_PERSONA_FAM_LINUX, "fedora-42", "rhel-web-01",
@@ -100,8 +100,20 @@ static const lucas_persona_t g_distros[] = {
       LUCAS_FEDORA_KVER,
       LUCAS_FEDORA_KBUILDER,
       LUCAS_FEDORA_KCC,
-      "glibc", "dnf",
+      "glibc", "dnf", "dnf dnf5 yum rpm rpm2cpio",
       "/bin/bash", "[\\u@\\h \\W]\\$ " },
+
+    { LUCAS_PERSONA_SUSE, 2, LUCAS_PERSONA_FAM_LINUX, "suse-leap", "suse-ci-01",
+      "opensuse-leap", "openSUSE Leap", "15.6",
+      LUCAS_SUSE_KREL,
+      LUCAS_SUSE_KVER,
+      LUCAS_SUSE_KBUILDER,
+      LUCAS_SUSE_KCC,
+      /* zypper sobre rpm · comparte el formato de paquete con Fedora pero NO
+       * el gestor, que es justo lo que este arco necesitaba probar: `rpm` es de
+       * las dos familias y no se puede ocultar a ninguna. */
+      "glibc", "zypper", "zypper zypp-refresh rpm rpm2cpio",
+      "/bin/bash", "\\u@\\h:\\w> " },
 };
 
 /* El banner, armado igual que `init/version.c` del kernel.  Sin snprintf: este
@@ -145,6 +157,24 @@ static int p_prefix(const char *full, const char *pre)
  * prefijo — pero un prefijo que le calce a DOS personas devuelve -2 en vez de
  * elegir una.  Adivinar cual queria el operador es como se cambia la identidad
  * de un box por un tipeo, que es justo lo que este arco vino a sacar. */
+int lucas_persona_pkg_owns(const lucas_persona_t *p, const char *bin)
+{
+    if (!p || !bin || !bin[0]) return 0;
+    const char *s = p->pkg_bins;
+    while (*s) {
+        while (*s == ' ') ++s;
+        if (!*s) break;
+        const char *w = s;
+        while (*s && *s != ' ') ++s;
+        /* palabra entera · [w, s) contra bin */
+        const char *b = bin;
+        const char *q = w;
+        while (q < s && *b && *q == *b) { ++q; ++b; }
+        if (q == s && *b == 0) return 1;
+    }
+    return 0;
+}
+
 int lucas_persona_find(const char *name)
 {
     if (!name || !name[0]) return -1;

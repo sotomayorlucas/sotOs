@@ -4424,9 +4424,19 @@ int main(int argc, char *argv[]) {
                                 if (!q) { ok = 0; continue; }
                                 const char *osr = lucas_static_persona_content(
                                     q->profile, q->tier, "/etc/os-release");
+                                /* `ID=` PUEDE VENIR ENTRECOMILLADO · os-release
+                                 * lo permite y SUSE lo usa: `ID="opensuse-leap"`.
+                                 * Comparar solo la forma sin comillas hacia que
+                                 * openSUSE fallara este guardia con un
+                                 * os-release copiado LITERAL del rpm oficial.
+                                 * El guardia estaba bien; le faltaba conocer el
+                                 * formato entero del archivo que mira. */
                                 char want[LUCAS_PERSONA_ID_MAX + 8];
-                                snprintf(want, sizeof want, "ID=%s\n", q->os_id);
-                                int good = (osr && strstr(osr, want) != NULL);
+                                char wantq[LUCAS_PERSONA_ID_MAX + 10];
+                                snprintf(want,  sizeof want,  "ID=%s\n",   q->os_id);
+                                snprintf(wantq, sizeof wantq, "ID=\"%s\"\n", q->os_id);
+                                int good = (osr && (strstr(osr, want) != NULL ||
+                                                    strstr(osr, wantq) != NULL));
                                 printf("[persona-selftest] %-8s tabla · /etc/os-release %s · %s\n",
                                        q->os_id,
                                        osr ? (good ? "lleva su ID=" : "lleva OTRO ID=")
@@ -4439,7 +4449,7 @@ int main(int argc, char *argv[]) {
                         printf("[persona-selftest] catalogo=%d set-auto=%d idx-invalido→pin=%d "
                                "(esperado %d · sin cambio) default=%d · %s\n",
                                n, pina, pinbad, ORCH_PERSONA_PIN_DEFAULT, pinr,
-                               (ok && n >= 3 && pina == -1 &&
+                               (ok && n >= 4 && pina == -1 &&
                                 pinbad == ORCH_PERSONA_PIN_DEFAULT &&
                                 pinr == ORCH_PERSONA_PIN_DEFAULT) ? "OK" : "FAIL");
                     }

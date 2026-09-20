@@ -10,26 +10,30 @@ El portin acepta la persona esperada como argumento:
 
 ## Marcador
 
-    tools/persona-coherence-gate.sh alpine   →  PASS · 0 tells
-    tools/persona-coherence-gate.sh debian   →  PASS · 0 tells
-    tools/persona-coherence-gate.sh fedora   →  PASS · 0 tells
+    tools/persona-coherence-gate.sh alpine         →  PASS · 0 tells
+    tools/persona-coherence-gate.sh debian         →  PASS · 0 tells
+    tools/persona-coherence-gate.sh fedora         →  PASS · 0 tells
+    tools/persona-coherence-gate.sh opensuse-leap  →  PASS · 0 tells
 
-24 aserciones cada una.  Las tres cuentan UNA historia: identidad de kernel
-coherente por las seis puertas (`uname -r`, `uname -v`, `/proc/version`, la
-linea 0 de `dmesg`, y los sysctl `osrelease`/`version`), su archivo de version
-sin los de las otras dos familias, su libc, su gestor CONTESTANDO su version y
-los de las otras dos ocultos, su userland (busybox en Alpine · GNU coreutils en
-Debian y Fedora), su `$SHELL` y su prompt de fabrica, y cero comandos que
-crashean.
+| | alpine | debian | fedora | opensuse |
+|---|---|---|---|---|
+| distro | Alpine 3.20.10 | Debian 13 trixie | Fedora 42 Server | Leap 15.6 |
+| kernel | 6.6.30-0-lts | 6.12.43+deb13 | 6.19.14-108.fc42 | 6.4.0-150600.23.103 |
+| libc / gestor | musl / apk | glibc / apt | glibc / dnf+rpm | glibc / zypper+rpm |
+| userland | busybox | GNU coreutils | GNU coreutils | GNU coreutils |
+| host | prod-db-01 | debian-app-01 | rhel-web-01 | suse-ci-01 |
+| prompt | `\h:\w\$` | `\u@\h:\w\$` | `[\u@\h \W]\$` | `\u@\h:\w>` |
 
-| | alpine | debian | fedora |
-|---|---|---|---|
-| distro | Alpine 3.20.10 | Debian 13 trixie | Fedora 42 Server |
-| kernel | 6.6.30-0-lts | 6.12.43+deb13 | 6.19.14-108.fc42 |
-| libc / gestor | musl / apk | glibc / apt | glibc / dnf+rpm |
-| userland | busybox | GNU coreutils | GNU coreutils |
-| host | prod-db-01 | debian-app-01 | rhel-web-01 |
-| prompt | `\h:\w\$` | `\u@\h:\w\$` | `[\u@\h \W]\$` |
+Cada una cuenta UNA historia: identidad de kernel coherente por las seis
+puertas, su archivo de version sin los de las otras familias, su libc, su gestor
+contestando su version y los ajenos ocultos, su userland, su `$SHELL`, su prompt
+de fabrica y cero comandos que crashean.
+
+Entre las cuatro quedan cubiertos los cuatro gestores de paquetes y las dos
+libc con las que se construye practicamente todo Linux — y con Fedora y
+openSUSE, las dos ramas del mundo rpm.
+
+Para agregar otra: **docs/agregar-una-distro.md**.
 
 ## Lo que falta para que las cajas sean COMPLETAS
 

@@ -1694,23 +1694,22 @@ bool lucas_persona_hides(const lucas_state_t *st, const char *path) {
          * `strstr(path, "apt")` se ocultarian `/usr/bin/adapter` y cualquier
          * ruta que lleve esas tres letras. */
         {
+            /* EL CATALOGO DICE QUE GESTOR ES DE QUIEN · aqui habia tres listas
+             * escritas a mano (M_APK/M_APT/M_DNF) y un if que las elegia por
+             * el nombre del gestor.  Una persona nueva con `zypper` no calzaba
+             * en ninguna, `mine` quedaba NULL, y el box mostraba apk, apt,
+             * dpkg y rpm a la vez — un caso que el codigo no reconoce y
+             * contesta que si.
+             *
+             * Ahora cada fila trae SUS binarios (pkg_bins) y la regla se lee
+             * sola: se oculta lo que pertenece a OTRA persona del catalogo y no
+             * a la mia.  Agregar una distro con un gestor nuevo no toca esto. */
             const char *b = path;
             for (const char *q = path; *q; ++q) if (*q == '/') b = q + 1;
-            static const char *const M_APK[]  = { "apk", "apk.static", NULL };
-            static const char *const M_APT[]  = { "apt", "apt-get", "apt-cache",
-                                                  "dpkg", "dpkg-deb", "dpkg-split", NULL };
-            static const char *const M_DNF[]  = { "dnf", "dnf5", "rpm", "yum",
-                                                  "rpm2cpio", NULL };
-            const char *const *mine = NULL;
-            if      (strcmp(pc.pkg, "apk") == 0) mine = M_APK;
-            else if (strcmp(pc.pkg, "apt") == 0) mine = M_APT;
-            else if (strcmp(pc.pkg, "dnf") == 0) mine = M_DNF;
-            if (mine) {
-                const char *const *fam[] = { M_APK, M_APT, M_DNF };
-                for (int f = 0; f < 3; ++f) {
-                    if (fam[f] == mine) continue;       /* el propio, visible */
-                    for (int i = 0; fam[f][i]; ++i)
-                        if (strcmp(b, fam[f][i]) == 0) return true;
+            if (!lucas_persona_pkg_owns(&pc, b)) {
+                for (int i = 0; i < lucas_persona_count(); ++i) {
+                    const lucas_persona_t *o = lucas_persona_at(i);
+                    if (o && lucas_persona_pkg_owns(o, b)) return true;
                 }
             }
         }

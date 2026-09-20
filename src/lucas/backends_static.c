@@ -1175,6 +1175,177 @@ static const static_entry_t fedora_entries[] = {
 };
 #define FEDORA_ENTRIES_COUNT (sizeof(fedora_entries) / sizeof(fedora_entries[0]))
 
+/* ===========================================================================
+ * openSUSE Leap 15.6 (LUCAS_PROFILE_SUSE)
+ *
+ * LA CUARTA, Y LA QUE PRUEBA QUE AGREGAR UNA ES UNA RECETA.  Se escribio
+ * DESPUES de que todo pasara a salir del catalogo, y costo exactamente lo que
+ * dice docs/agregar-una-distro.md: cuatro macros de kernel, una fila, esta
+ * tabla y dos lineas de selector.  Nada de shell, prompt, ocultamiento de
+ * gestores, seleccion de binarios ni ayuda del sotshell hubo que tocar.
+ *
+ * Y trae el caso que hacia falta: `zypper` sobre `rpm`.  Comparte el formato
+ * de paquete con Fedora pero no el gestor, asi que `rpm` pertenece a DOS
+ * personas y no se le puede ocultar a ninguna — que es justo lo que una tabla
+ * de familias escrita a mano contesta mal.
+ *
+ * Todo el contenido sale de `registry.opensuse.org/opensuse/leap:15.6`.
+ * ========================================================================= */
+static const char suse_os_release[] =
+    "NAME=\"openSUSE Leap\"\n"
+    "VERSION=\"15.6\"\n"
+    "ID=\"opensuse-leap\"\n"
+    "ID_LIKE=\"suse opensuse\"\n"
+    "VERSION_ID=\"15.6\"\n"
+    "PRETTY_NAME=\"openSUSE Leap 15.6\"\n"
+    "ANSI_COLOR=\"0;32\"\n"
+    "CPE_NAME=\"cpe:/o:opensuse:leap:15.6\"\n"
+    "BUG_REPORT_URL=\"https://bugs.opensuse.org\"\n"
+    "HOME_URL=\"https://www.opensuse.org/\"\n"
+    "DOCUMENTATION_URL=\"https://en.opensuse.org/Portal:Leap\"\n"
+    "LOGO=\"distributor-logo-Leap\"\n";
+
+/* OJO CON `/etc/SuSE-release`: en 15.x NO EXISTE (se quito en Leap 15.0).
+ * Ponerlo «porque es SUSE» seria inventar un archivo que la distro borro, que
+ * es el mismo tipo de tell que los tres archivos de sysfs que este arco saco. */
+
+static const char suse_passwd[] =
+    "root:x:0:0:root:/root:/bin/bash\n"
+    "bin:x:1:1:bin:/bin:/sbin/nologin\n"
+    "daemon:x:2:2:Daemon:/sbin:/sbin/nologin\n"
+    "lp:x:4:7:Printing daemon:/var/spool/lpd:/sbin/nologin\n"
+    "mail:x:8:12:Mailer daemon:/var/spool/clientmqueue:/sbin/nologin\n"
+    "nobody:x:65534:65534:nobody:/var/lib/nobody:/sbin/nologin\n"
+    "sshd:x:472:469:SSH daemon:/var/lib/sshd:/sbin/nologin\n"
+    "messagebus:x:499:498:User for D-Bus:/run/dbus:/sbin/nologin\n"
+    "jenkins:x:1000:100:Jenkins CI:/home/jenkins:/bin/bash\n";
+
+static const char suse_group[] =
+    "root:x:0:\n" "bin:x:1:daemon\n" "daemon:x:2:\n" "sys:x:3:\n" "tty:x:5:\n"
+    "shadow:x:15:\n" "trusted:x:42:\n" "users:x:100:jenkins\n" "kmem:x:499:\n"
+    "lock:x:498:\n" "utmp:x:497:\n" "audio:x:496:\n" "cdrom:x:495:\n"
+    "dialout:x:494:\n" "disk:x:493:\n" "input:x:492:\n" "lp:x:491:\n"
+    "render:x:490:\n" "sgx:x:489:\n" "tape:x:488:\n" "video:x:487:\n"
+    "sshd:x:469:\n" "nogroup:x:65534:\n";
+
+/* /etc/shells de SUSE · lleva csh, ksh y mksh, que ni Debian ni Fedora traen.
+ * Es de los archivos que mas distinguen una familia de otra. */
+static const char suse_shells[] =
+    "/bin/ash\n/bin/bash\n/bin/csh\n/bin/dash\n/bin/false\n/bin/ksh\n"
+    "/bin/ksh93\n/bin/mksh\n/bin/sh\n/bin/tcsh\n/bin/zsh\n"
+    "/usr/bin/bash\n/usr/bin/sh\n";
+
+static const char suse_repo_oss[] =
+    "[repo-oss]\n"
+    "name=Main Repository\n"
+    "enabled=1\n"
+    "autorefresh=1\n"
+    "baseurl=http://download.opensuse.org/distribution/leap/$releasever/repo/oss/\n"
+    "path=/\n"
+    "type=rpm-md\n"
+    "keeppackages=0\n";
+
+static const char suse_repo_update[] =
+    "[repo-update]\n"
+    "name=Main Update Repository\n"
+    "enabled=1\n"
+    "autorefresh=1\n"
+    "baseurl=http://download.opensuse.org/update/leap/$releasever/oss\n"
+    "path=/\n"
+    "type=rpm-md\n"
+    "keeppackages=0\n";
+
+static const char suse_hostname[] = "suse-ci-01\n";
+
+static const char suse_hosts[] =
+    "127.0.0.1\tlocalhost\n"
+    "::1\t\tlocalhost ipv6-localhost ipv6-loopback\n"
+    "10.0.2.15\tsuse-ci-01\n";
+
+static const static_entry_t suse_entries[] = {
+    ENTRY("/",                   "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/proc",               "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys",                "",                   LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/bin",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sbin",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/usr",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/usr/bin",            "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/usr/sbin",           "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/usr/lib64",          "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/lib64",              "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/usr/lib",            "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/var",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/var/log",            "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/var/lib",            "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/var/lib/rpm",        "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/tmp",                "",                   LX_S_IFDIR | 01777, LX_DT_DIR),
+    ENTRY("/root",               "",                   LX_S_IFDIR | 0700, LX_DT_DIR),
+    ENTRY("/home",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/home/jenkins",       "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+
+    ENTRY("/etc/os-release",     suse_os_release,      LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/hostname",       suse_hostname,        LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/hosts",          suse_hosts,           LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/passwd",         suse_passwd,          LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/group",          suse_group,           LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/shells",         suse_shells,          LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/resolv.conf",    etc_resolv_conf,      LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/zypp",           "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc/zypp/repos.d",   "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc/zypp/repos.d/repo-oss.repo",    suse_repo_oss,    LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/zypp/repos.d/repo-update.repo", suse_repo_update, LX_S_IFREG | 0644, LX_DT_REG),
+
+    /* zypper y rpm · el stub hace que la busqueda del PATH acierte. */
+    ENTRY("/usr/bin/zypper",     bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/rpm",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/rpm",            bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+
+    ENTRY("/usr/bin/ls",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/cat",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/head",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/tail",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/uname",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/sort",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/env",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/date",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/wc",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/id",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/whoami",       bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/du",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/stat",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/tr",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/cut",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/nl",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/tac",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/tee",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/basename",     bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/dirname",      bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/realpath",     bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/readlink",     bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/sleep",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/seq",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/grep",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/mkdir",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/touch",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/rm",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/cp",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/mv",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ln",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/chmod",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/bash",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/sh",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/ls",               bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/cat",              bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/bash",             bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/sh",               bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/grep",             bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/uname",            bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/id",               bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+};
+#define SUSE_ENTRIES_COUNT (sizeof(suse_entries) / sizeof(suse_entries[0]))
+
+
 
 /* =========================================================================
  * L7 · Tier 2 isolated-write path canary content.
@@ -1842,7 +2013,11 @@ static size_t                  active_count    = 0;
 void vfs_set_profile(lucas_profile_t p) {
     g_profile = p;
     if (g_active_tier == 2) return;  /* canary overrides */
-    if (p == LUCAS_PROFILE_FEDORA) {
+    if (p == LUCAS_PROFILE_SUSE) {
+        active_entries = suse_entries;
+        active_count   = SUSE_ENTRIES_COUNT;
+        printf("[vfs] profile = SUSE\n");
+    } else if (p == LUCAS_PROFILE_FEDORA) {
         active_entries = fedora_entries;
         active_count   = FEDORA_ENTRIES_COUNT;
         printf("[vfs] profile = FEDORA\n");
@@ -1893,6 +2068,7 @@ static const static_entry_t *persona_table(uint8_t profile, uint8_t tier,
                                            size_t *count_out) {
     /* The Ubuntu persona serves its OWN coherent surface (glibc · apt) regardless
      * of tier — the Alpine canary bait (prod-db-01) is a different story. */
+    if (profile == LUCAS_PROFILE_SUSE)   { *count_out = SUSE_ENTRIES_COUNT;   return suse_entries; }
     if (profile == LUCAS_PROFILE_FEDORA) { *count_out = FEDORA_ENTRIES_COUNT; return fedora_entries; }
     if (profile == LUCAS_PROFILE_DEBIAN) { *count_out = DEBIAN_ENTRIES_COUNT; return debian_entries; }
     if (tier == 2)                       { *count_out = CANARY_ENTRIES_COUNT; return canary_entries; }

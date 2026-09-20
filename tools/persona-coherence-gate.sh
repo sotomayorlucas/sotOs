@@ -77,7 +77,7 @@ session_a(){
     send 'echo RHREL_BEG; cat /etc/redhat-release 2>/dev/null; echo RHREL_END' 1
     send 'echo LSB:; cat /etc/lsb-release 2>&1' 1
     send 'echo OSID_BEG; . /etc/os-release 2>/dev/null; echo $ID; echo OSID_END' 1
-    send 'echo PKG_BEG; command -v apk apt dnf rpm dpkg 2>/dev/null; echo PKG_END' 1
+    send 'echo PKG_BEG; command -v apk apt dnf zypper rpm dpkg 2>/dev/null; echo PKG_END' 1
     send 'echo LIBC_BEG; ls /lib/ld-musl-x86_64.so.1 /lib64/ld-linux-x86-64.so.2 2>/dev/null; echo LIBC_END' 1
     send 'echo LSVER_BEG; ls --version 2>&1 | head -1; echo LSVER_END' 1
     # EL GESTOR TIENE QUE CONTESTAR, no solo existir · un `/usr/bin/dnf` que
@@ -90,7 +90,7 @@ session_a(){
     # DESPUES del prompt, fuera del pipe del shell.  Medir por el pipe daba
     # vacio y el portin lo leia como «el gestor no contesta» — un tell
     # inventado por el medidor, que es el error que mas caro sale.
-    send 'echo PKGV_BEG; apk --version 2>&1; dpkg --version 2>&1; rpm --version 2>&1; echo PKGV_END' 4
+    send 'echo PKGV_BEG; apk --version 2>&1; dpkg --version 2>&1; zypper --version 2>&1; rpm --version 2>&1; echo PKGV_END' 5
     send 'echo SHVAR_BEG; echo $SHELL; echo SHVAR_END' 1
     send 'cat /proc/version' 1
     send 'echo SHELLS:; cat /etc/shells 2>&1' 1
@@ -161,11 +161,19 @@ case "$ID" in
   fedora|rhel|centos|rocky|almalinux)
           V_FILE=RHREL;  V_DESC="/etc/redhat-release"; V_RE='release [0-9]+'
           WANT_LIBC=glibc; WANT_PKG=dnf;  BAD_PKG='^(apk|apt|dpkg)$' ;;
+  opensuse-leap|opensuse-tumbleweed|sles|sled)
+          # SUSE 15.x NO TIENE archivo de version propio · `/etc/SuSE-release`
+          # se quito en Leap 15.0, asi que os-release es el unico.  Exigirle uno
+          # seria pedirle que invente un archivo que la distro borro.
+          V_FILE=NONE;   V_DESC="(os-release · SUSE 15.x no tiene otro)"; V_RE=''
+          WANT_LIBC=glibc; WANT_PKG=zypper; BAD_PKG='^(apk|apt|dpkg|dnf)$' ;;
   *)      V_FILE=""; V_DESC=""; V_RE=""; WANT_LIBC=""; WANT_PKG=""; BAD_PKG="" ;;
 esac
 
 if [ -n "$V_FILE" ]; then
-    if allof "$V_FILE" | grep -qaE "$V_RE"; then
+    if [ "$V_FILE" = NONE ]; then
+        ok "$ID no declara archivo de version propio $V_DESC"
+    elif allof "$V_FILE" | grep -qaE "$V_RE"; then
         ok "$V_DESC presente y con la forma de $ID"
     else
         tell "$V_DESC ausente o mal formado (es EL archivo de version de $ID)"
@@ -220,6 +228,7 @@ if [ -n "$WANT_PKG" ]; then
       alpine)               PKGV_RE='apk-tools|^[0-9]' ;;
       debian|ubuntu)        PKGV_RE="dpkg' package management|dpkg.*version" ;;
       fedora|rhel|centos|rocky|almalinux) PKGV_RE='RPM version' ;;
+      opensuse-leap|opensuse-tumbleweed|sles|sled) PKGV_RE='zypper [0-9]|RPM version' ;;
       *)                    PKGV_RE='.' ;;
     esac
     if [ -n "$PKGV" ] && echo "$PKGV" | grep -qaE "$PKGV_RE"; then

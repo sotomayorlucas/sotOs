@@ -25,11 +25,12 @@
 #define LUCAS_PERSONA_OSNAME_MAX 32   /* os-release NAME= · "Alpine Linux"    */
 #define LUCAS_PERSONA_VER_MAX    24   /* os-release VERSION_ID= · "3.20.10"   */
 #define LUCAS_PERSONA_KREL_MAX   40   /* uname -r · "6.6.30-0-lts"            */
-#define LUCAS_PERSONA_KVER_MAX   72   /* uname -v · la linea larga del kernel */
+#define LUCAS_PERSONA_KVER_MAX   80   /* uname -v · SUSE agrega el hash del commit */
 #define LUCAS_PERSONA_KBLD_MAX   48   /* quien compilo · Fedora usa mockbuild@<32 hex> */
-#define LUCAS_PERSONA_KCC_MAX    96   /* con que · la linea de gcc + GNU ld   */
+#define LUCAS_PERSONA_KCC_MAX   128   /* con que · SUSE mete la version de ld entera */
 #define LUCAS_PERSONA_BANNER_MAX 256  /* el banner compuesto · /proc/version  */
 #define LUCAS_PERSONA_TOOL_MAX    8   /* "musl"/"glibc" · "apk"/"apt"/"dnf"   */
+#define LUCAS_PERSONA_PKGBIN_MAX 64   /* los binarios del gestor, separados por espacio */
 #define LUCAS_PERSONA_SHELL_MAX  16   /* $SHELL · "/bin/ash" · "/bin/bash"    */
 #define LUCAS_PERSONA_PS1_MAX    32   /* el prompt · lo que el atacante VE    */
 
@@ -100,6 +101,20 @@ typedef struct {
     char    libc[LUCAS_PERSONA_TOOL_MAX];  /* "musl" · "glibc"        */
     char    pkg[LUCAS_PERSONA_TOOL_MAX];   /* "apk" · "apt" · "dnf"   */
 
+    /* LOS BINARIOS DE ESE GESTOR, separados por espacios · "apt apt-get dpkg".
+     *
+     * Estan en la FILA y no en una tabla dentro del codigo que oculta, porque
+     * esa tabla ya se escribio a mano una vez —M_APK/M_APT/M_DNF— y el dia que
+     * entre openSUSE con `zypper` no la encuentra, deja `mine` en NULL y no
+     * oculta NADA: el box nuevo mostraria apk, apt, dpkg y rpm a la vez.  Un
+     * caso que el codigo no reconoce y contesta que si es el mismo defecto que
+     * este arco lleva sacando en todos lados.
+     *
+     * Sirven para dos cosas a la vez: los de UNA persona se muestran, y los de
+     * las OTRAS del catalogo se ocultan — sin que nadie tenga que enumerar las
+     * familias en ningun lado. */
+    char    pkg_bins[LUCAS_PERSONA_PKGBIN_MAX];
+
     /* EL PROMPT ES LO QUE EL ATACANTE VE EN CADA LINEA · y las tres distros
      * traen uno distinto de fabrica: Alpine `\h:\w\$ ` (su /etc/profile),
      * Debian `\u@\h:\w\$ ` (el ~/.bashrc de skel), Fedora `[\u@\h \W]\$ `
@@ -129,6 +144,11 @@ const lucas_persona_t *lucas_persona_at(int i);
  * Windows tampoco lo iba a ser. */
 int  lucas_persona_find(const char *name);
 
+/* 1 si `bin` (un nombre de archivo suelto, sin directorio) es uno de los
+ * binarios del gestor de `p`.  Compara palabras enteras: con una subcadena se
+ * ocultaria `/usr/bin/adapter` por llevar "apt" adentro. */
+int  lucas_persona_pkg_owns(const lucas_persona_t *p, const char *bin);
+
 void lucas_persona_session_init(void);
 
 /* Register/overwrite `session`'s persona (session 0 is ignored → returns 0).
@@ -150,6 +170,7 @@ void lucas_persona_default(lucas_persona_t *out);
 #define LUCAS_PERSONA_ALPINE   0
 #define LUCAS_PERSONA_DEBIAN   1
 #define LUCAS_PERSONA_FEDORA   2
+#define LUCAS_PERSONA_SUSE     3
 
 /* The canonical persona for a profile — Alpine (prod-db-01, musl) or Ubuntu
  * (a coherent glibc box).  The round-robin SSH spawn stamps the chosen one.

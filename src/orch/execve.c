@@ -641,9 +641,17 @@ static int execve_caller_persona(lucas_state_t *st, lucas_persona_t *out) {
  * esta ORDENADA como la devuelve `rpm -qa | sort` y las versiones son
  * `5.2.37-1.fc42`, no numeros redondos que nadie usa.
  */
+/* `which` dice cual de los tres frentes se invoco · rpm, el gestor de alto
+ * nivel (dnf o zypper), y de que persona.  La version de rpm NO es la misma en
+ * Fedora 42 (4.20.1) que en Leap 15.6 (4.14.3): servir la de Fedora en un box
+ * que dice ser SUSE es una incoherencia de una linea, del tipo que un
+ * administrador de SUSE reconoce sin pensarlo. */
+enum { RPMFAC_RPM = 0, RPMFAC_DNF = 1, RPMFAC_ZYPPER = 2 };
+
 static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
-                              int is_dnf)
+                              int which, int is_suse)
 {
+    const int is_dnf = (which != RPMFAC_RPM);
     int want_version = 0, want_qa = 0, want_qi = 0, want_repolist = 0;
     const char *qpkg = NULL;
     for (int i = 1; argv && argv[i]; ++i) {
@@ -656,26 +664,34 @@ static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
             else want_qa = 1;                 /* `rpm -q` sin paquete */
         }
         else if (!strcmp(a, "-a") || !strcmp(a, "--all")) want_qa = 1;
-        else if (!strcmp(a, "repolist")) want_repolist = 1;
+        else if (!strcmp(a, "repolist") || !strcmp(a, "lr") ||
+                 !strcmp(a, "repos")) want_repolist = 1;
         else if (!strcmp(a, "list")) want_qa = 1;   /* `dnf list installed` */
         else if (a[0] != '-' && !qpkg && !is_dnf) qpkg = a;
     }
 
     if (want_version) {
-        lucas_console_emit_kstr(st, is_dnf
-            ? "dnf5 version 5.2.18.0\n"
-              "dnf5 plugin API version 2.0\n"
-              "libdnf5 version 5.2.18.0\n"
-              "libdnf5 plugin API version 2.2\n"
-            : "RPM version 4.20.1\n");
+        if (which == RPMFAC_ZYPPER)      lucas_console_emit_kstr(st, "zypper 1.14.94\n");
+        else if (which == RPMFAC_DNF)    lucas_console_emit_kstr(st,
+            "dnf5 version 5.2.18.0\n"
+            "dnf5 plugin API version 2.0\n"
+            "libdnf5 version 5.2.18.0\n"
+            "libdnf5 plugin API version 2.2\n");
+        else                             lucas_console_emit_kstr(st, is_suse
+            ? "RPM version 4.14.3\n"      /* Leap 15.6 */
+            : "RPM version 4.20.1\n");    /* Fedora 42 */
         return;
     }
     if (want_repolist) {
-        lucas_console_emit_kstr(st,
-            "repo id                        repo name\n"
-            "fedora                         Fedora 42 - x86_64\n"
-            "fedora-cisco-openh264          Fedora 42 openh264 (From Cisco) - x86_64\n"
-            "updates                        Fedora 42 - x86_64 - Updates\n");
+        lucas_console_emit_kstr(st, is_suse
+            ? "# | Alias        | Name                    | Enabled | GPG Check | Refresh\n"
+              "--+--------------+-------------------------+---------+-----------+--------\n"
+              "1 | repo-oss     | Main Repository         | Yes     | (r ) Yes  | Yes\n"
+              "2 | repo-update  | Main Update Repository  | Yes     | (r ) Yes  | Yes\n"
+            : "repo id                        repo name\n"
+              "fedora                         Fedora 42 - x86_64\n"
+              "fedora-cisco-openh264          Fedora 42 openh264 (From Cisco) - x86_64\n"
+              "updates                        Fedora 42 - x86_64 - Updates\n");
         return;
     }
     if (want_qi && qpkg) {
@@ -1194,16 +1210,24 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
          * fachada, no escondido detras de un silencio. */
         {
             lucas_persona_t pcf;
-            int is_rpm = (strcmp(base, "rpm") == 0);
-            int is_dnf = (strcmp(base, "dnf") == 0 || strcmp(base, "dnf5") == 0 ||
-                          strcmp(base, "yum") == 0);
-            if ((is_rpm || is_dnf) && execve_caller_persona(st, &pcf) &&
-                strcmp(pcf.pkg, "dnf") == 0) {
+            int which = -1;
+            if      (strcmp(base, "rpm") == 0)    which = RPMFAC_RPM;
+            else if (strcmp(base, "dnf") == 0 || strcmp(base, "dnf5") == 0 ||
+                     strcmp(base, "yum") == 0)    which = RPMFAC_DNF;
+            else if (strcmp(base, "zypper") == 0) which = RPMFAC_ZYPPER;
+            /* LA PERSONA TIENE QUE RECONOCER ESE BINARIO COMO SUYO · se
+             * pregunta al catalogo (pkg_bins) y no a una lista de nombres de
+             * gestor escrita aqui.  `rpm` pertenece a Fedora Y a openSUSE, y
+             * `zypper` solo a la segunda: enumerarlos a mano acierta hoy y
+             * falla con la proxima distro. */
+            if (which >= 0 && execve_caller_persona(st, &pcf) &&
+                lucas_persona_pkg_owns(&pcf, base)) {
                 extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                     uint64_t, uint64_t, uint64_t, uint64_t);
-                printf("[execve] pid=%d · '%s' → Fedora %s facade (recon)\n",
-                       st->synthetic_pid, base, is_dnf ? "dnf" : "rpm");
-                execve_rpm_facade(st, argv, is_dnf);
+                int is_suse = (strcmp(pcf.pkg, "zypper") == 0);
+                printf("[execve] pid=%d · '%s' → %s %s facade (recon)\n",
+                       st->synthetic_pid, base, pcf.os_id, base);
+                execve_rpm_facade(st, argv, which, is_suse);
                 return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
             }
         }

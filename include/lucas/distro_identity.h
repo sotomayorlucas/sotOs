@@ -94,4 +94,19 @@
     LUCAS_KERNEL_BANNER(LUCAS_FEDORA_KREL, LUCAS_FEDORA_KBUILDER, \
                         LUCAS_FEDORA_KCC,  LUCAS_FEDORA_KVER)
 
+/* ── openSUSE Leap 15.6 ──────────────────────────────────────────────────────
+ *
+ * Del `vmlinuz` del rpm oficial `kernel-default-6.4.0-150600.23.103.1`.  El
+ * builder `geeko@buildhost` es el de SUSE de verdad, y la linea de gcc dice
+ * «(SUSE Linux) 7.5.0» — un compilador viejo para un kernel 6.4, que es
+ * exactamente lo que hace SLE/Leap y lo que un atacante que conozca SUSE
+ * espera ver. */
+#define LUCAS_SUSE_KREL     "6.4.0-150600.23.103-default"
+#define LUCAS_SUSE_KVER     "#1 SMP PREEMPT_DYNAMIC Fri May  8 13:08:22 UTC 2026 (52e00eb)"
+#define LUCAS_SUSE_KBUILDER "geeko@buildhost"
+#define LUCAS_SUSE_KCC      "gcc (SUSE Linux) 7.5.0, GNU ld (GNU Binutils; SUSE Linux Enterprise 15) 2.45.0.20251103-150100757"
+#define LUCAS_SUSE_BANNER \
+    LUCAS_KERNEL_BANNER(LUCAS_SUSE_KREL, LUCAS_SUSE_KBUILDER, \
+                        LUCAS_SUSE_KCC,  LUCAS_SUSE_KVER)
+
 #endif /* LUCAS_DISTRO_IDENTITY_H */
