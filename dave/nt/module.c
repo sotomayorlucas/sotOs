@@ -380,6 +380,7 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
             "NtSetValueKey",             /* DN_IMP_SetValueKey    */
             "NtDeleteValueKey",          /* DN_IMP_DeleteValueKey */
             "NtClose",                   /* DN_IMP_Close          */
+            "NtEnumerateValueKey",       /* DN_IMP_EnumValueKey   */
         };
         uint8_t *itbl = img + DAVE_NATIVE_BLOB_RVA + DAVE_NATIVE_IMP_OFF;
         for (uint32_t i = 0; i < sizeof(IMP) / sizeof(IMP[0]); ++i) {

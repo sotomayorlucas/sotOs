@@ -377,6 +377,52 @@ static const char *leaf_of(const char *path, size_t len, size_t *out_len)
     return path + start;
 }
 
+/* ── LA DISPOSICION DE UN VALOR · UNA SOLA VEZ ───────────────────────────
+ *
+ * `NtQueryValueKey` y `NtEnumerateValueKey` devuelven EXACTAMENTE las mismas
+ * tres estructuras.  Estaban escritas dos veces y ya habian empezado a
+ * separarse: la consulta sabia las tres clases y la enumeracion solo la
+ * primera, asi que `RtlQueryRegistryValues` —que enumera pidiendo la
+ * completa— recibia INVALID_INFO_CLASS y creia que la clave estaba vacia.
+ *
+ * Devuelve el tamanio, o 0 si la clase no es ninguna de las tres.  `hdr` es
+ * lo que hay ANTES de la parte variable, que es lo que `put_reg` necesita
+ * para decidir entre BUFFER_TOO_SMALL y BUFFER_OVERFLOW. */
+static uint32_t value_blob(const dave_reg_value_t *v, uint32_t cls,
+                           uint8_t *blob, size_t cap, uint32_t *hdr)
+{
+    switch (cls) {
+    case 0: {   /* KeyValueBasicInformation · TitleIndex Type NameLength Name[] */
+        *hdr = 12;
+        uint32_t nl = to_utf16(blob + 12, cap - 12, v->name);
+        memcpy(blob + 4, &v->type, 4);
+        memcpy(blob + 8, &nl, 4);
+        return 12 + nl;
+    }
+    case 1: {   /* KeyValueFullInformation
+                 * TitleIndex Type DataOffset DataLength NameLength Name[] Data[] */
+        *hdr = 20;
+        uint32_t nl = to_utf16(blob + 20, cap - 20, v->name);
+        uint32_t doff = 20 + nl;
+        memcpy(blob + 4, &v->type, 4);
+        memcpy(blob + 8, &doff, 4);
+        memcpy(blob + 12, &v->size, 4);
+        memcpy(blob + 16, &nl, 4);
+        if (v->size) memcpy(blob + doff, v->data, v->size);
+        return doff + v->size;
+    }
+    case 2: {   /* KeyValuePartialInformation · TitleIndex Type DataLength Data[] */
+        *hdr = 12;
+        memcpy(blob + 4, &v->type, 4);
+        memcpy(blob + 8, &v->size, 4);
+        if (v->size) memcpy(blob + 12, v->data, v->size);
+        return 12 + v->size;
+    }
+    default:
+        return 0;
+    }
+}
+
 /* NtQueryValueKey(Key, *Name, Class, Buffer, Length, *ResultLength) */
 static uint32_t nt_query_value(void *ctx, const uint64_t *args, uint64_t *out)
 {
@@ -407,44 +453,11 @@ static uint32_t nt_query_value(void *ctx, const uint64_t *args, uint64_t *out)
     if (!v) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
     k->n_reads++;
 
-    uint8_t blob[16 + DAVE_REG_NAME_MAX * 2 + DAVE_REG_DATA_MAX];
+    uint8_t blob[24 + DAVE_REG_NAME_MAX * 2 + DAVE_REG_DATA_MAX];
     memset(blob, 0, sizeof(blob));
-    uint32_t n = 0, hdr = 0;
-
-    switch (DAVE_ARG_U32(args[2])) {
-    case 0: {   /* KeyValueBasicInformation · TitleIndex Type NameLength Name[] */
-        hdr = 12;
-        uint32_t nl = to_utf16(blob + 12, sizeof(blob) - 12, v->name);
-        memcpy(blob + 4, &v->type, 4);
-        memcpy(blob + 8, &nl, 4);
-        n = 12 + nl;
-        break;
-    }
-    case 1: {   /* KeyValueFullInformation
-                 * TitleIndex Type DataOffset DataLength NameLength Name[] Data[] */
-        hdr = 20;
-        uint32_t nl = to_utf16(blob + 20, sizeof(blob) - 20, v->name);
-        uint32_t doff = 20 + nl;
-        memcpy(blob + 4, &v->type, 4);
-        memcpy(blob + 8, &doff, 4);
-        memcpy(blob + 12, &v->size, 4);
-        memcpy(blob + 16, &nl, 4);
-        if (v->size) memcpy(blob + doff, v->data, v->size);
-        n = doff + v->size;
-        break;
-    }
-    case 2: {   /* KeyValuePartialInformation · TitleIndex Type DataLength Data[] */
-        hdr = 12;
-        memcpy(blob + 4, &v->type, 4);
-        memcpy(blob + 8, &v->size, 4);
-        if (v->size) memcpy(blob + 12, v->data, v->size);
-        n = 12 + v->size;
-        break;
-    }
-    default:
-        c->n_info_unmodeled++;
-        return DAVE_STATUS_INVALID_INFO_CLASS;
-    }
+    uint32_t hdr = 0;
+    uint32_t n = value_blob(v, DAVE_ARG_U32(args[2]), blob, sizeof(blob), &hdr);
+    if (!n) { c->n_info_unmodeled++; return DAVE_STATUS_INVALID_INFO_CLASS; }
 
     st = put_reg(c, args[3], DAVE_ARG_U32(args[4]), blob, n, hdr, args[5]);
     reg_prov(c, DAVE_PRED_READ, "NtQueryValueKey", k->obj_id, st, 0);
@@ -467,15 +480,11 @@ static uint32_t nt_enum_value(void *ctx, const uint64_t *args, uint64_t *out)
      * lo reporte como fallo. */
     if (!v) return DAVE_STATUS_NO_MORE_ENTRIES;
 
-    uint8_t blob[16 + DAVE_REG_NAME_MAX * 2 + DAVE_REG_DATA_MAX];
+    uint8_t blob[24 + DAVE_REG_NAME_MAX * 2 + DAVE_REG_DATA_MAX];
     memset(blob, 0, sizeof(blob));
-    uint32_t n = 0, hdr = 12;
-    uint32_t nl = to_utf16(blob + 12, sizeof(blob) - 12, v->name);
-    if (DAVE_ARG_U32(args[2]) != 0) { c->n_info_unmodeled++;
-                                      return DAVE_STATUS_INVALID_INFO_CLASS; }
-    memcpy(blob + 4, &v->type, 4);
-    memcpy(blob + 8, &nl, 4);
-    n = 12 + nl;
+    uint32_t hdr = 0;
+    uint32_t n = value_blob(v, DAVE_ARG_U32(args[2]), blob, sizeof(blob), &hdr);
+    if (!n) { c->n_info_unmodeled++; return DAVE_STATUS_INVALID_INFO_CLASS; }
     return put_reg(c, args[3], DAVE_ARG_U32(args[4]), blob, n, hdr, args[5]);
 }
 

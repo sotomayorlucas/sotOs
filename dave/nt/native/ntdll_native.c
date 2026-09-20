@@ -39,6 +39,7 @@ typedef unsigned short     u16;
 typedef unsigned int       u32;
 typedef unsigned long long u64;
 typedef long long          s64;
+typedef int                s32;
 typedef int                NTSTATUS;
 
 #define STATUS_SUCCESS            0x00000000
@@ -72,6 +73,7 @@ enum {
     DN_IMP_SetValueKey,     /* NtSetValueKey           */
     DN_IMP_DeleteValueKey,  /* NtDeleteValueKey        */
     DN_IMP_Close,           /* NtClose                 */
+    DN_IMP_EnumValueKey,    /* NtEnumerateValueKey     */
     DN_IMP_COUNT
 };
 
@@ -445,9 +447,351 @@ DN_EXPORT NTSTATUS RtlCheckRegistryKey(u32 rel, const u16 *path)
  *
  * CERO STUBS SILENCIOSOS: no devuelven exito, no devuelven basura.  Dicen que
  * no. */
+/* ── EL MOTOR · `RtlQueryRegistryValues` ─────────────────────────────────
+ *
+ * No es una consulta: es un INTERPRETE de una tabla de descriptores.  Cada
+ * fila puede cambiar la clave actual, leer un valor, aplicar un valor por
+ * defecto, partir una multi-cadena en varias llamadas o volcar el resultado
+ * directo en una estructura del llamador.  Por eso el oraculo le dedica
+ * cincuenta y tres filas: cada una es una combinacion.
+ *
+ * Las reglas de abajo NO son de memoria · salen de la tabla de
+ * `reg.c:2664-2918`, que dice para cada combinacion el estado, cuantas veces
+ * se llama a la rutina, y con que tipo, dato y tamanio.
+ *
+ * LO QUE HACE FALTA ENTENDER DE `DIRECT` · es donde esta la unica sutileza de
+ * disposicion.  `EntryContext` significa DOS cosas segun el tipo del valor:
+ *
+ *   · tipo CADENA (SZ, EXPAND_SZ, MULTI_SZ) → es un UNICODE_STRING, y se
+ *     copia respetando `MaximumLength`.  Si no entra, NO se copia nada y
+ *     `Length` queda en cero: media copia de una cadena es peor que ninguna.
+ *
+ *   · cualquier otro tipo → es un ULONG con el TAMANIO, y su SIGNO elige la
+ *     disposicion de lo que sigue:
+ *         positivo →  +4 recibe el TIPO y +8 los datos
+ *         negativo →  +4 recibe los datos y el tipo NO se informa
+ *     Es un campo cuyo signo cambia el significado de los de al lado — la
+ *     clase de cosa que este arbol persigue, pero aca es el contrato de NT y
+ *     hay que reproducirlo, no arreglarlo.  Queda escrito para que se lea. */
+#define DN_RQ_SUBKEY    0x00000001u
+#define DN_RQ_TOPKEY    0x00000002u
+#define DN_RQ_REQUIRED  0x00000004u
+#define DN_RQ_NOVALUE   0x00000008u
+#define DN_RQ_NOEXPAND  0x00000010u
+#define DN_RQ_DIRECT    0x00000020u
+#define DN_RQ_DELETE    0x00000040u
+
+#define DN_REG_NONE       0u
+#define DN_REG_SZ         1u
+#define DN_REG_EXPAND_SZ  2u
+#define DN_REG_MULTI_SZ   7u
+
+#define STATUS_OBJECT_NAME_NOT_FOUND 0xC0000034
+#define STATUS_DATA_OVERRUN          0xC000003C
+#define STATUS_BUFFER_OVERFLOW       0x80000005
+
+typedef NTSTATUS (__attribute__((ms_abi)) *dn_query_fn)(
+    const u16 *name, u32 type, void *data, u32 len, void *ctx, void *entry);
+
+/* La fila · el orden y los huecos son los de RTL_QUERY_REGISTRY_TABLE en
+ * x64 (ntddk.h), con los `pad` explicitos para que no dependa de que el
+ * compilador elija el mismo relleno. */
+typedef struct {
+    dn_query_fn QueryRoutine;
+    u32         Flags;   u32 _p0;
+    u16        *Name;
+    void       *EntryContext;
+    u32         DefaultType; u32 _p1;
+    void       *DefaultData;
+    u32         DefaultLength; u32 _p2;
+} DN_RQ_ROW;
+
+typedef NTSTATUS (__attribute__((ms_abi)) *queryval_fn)(void *, UNICODE_STRING *,
+                                                        u32, void *, u32, u32 *);
+typedef NTSTATUS (__attribute__((ms_abi)) *delval_fn)(void *, UNICODE_STRING *);
+typedef NTSTATUS (__attribute__((ms_abi)) *close_fn)(void *);
+
+/* KEY_VALUE_FULL_INFORMATION · TitleIndex(4) Type(4) DataOffset(4)
+ * DataLength(4) NameLength(4) Name[]. */
+#define DN_KVFI_TYPE_OFF    4u
+#define DN_KVFI_DATAOFF_OFF 8u
+#define DN_KVFI_DATALEN_OFF 12u
+#define DN_KVFI_NAMELEN_OFF 16u
+#define DN_KVFI_NAME_OFF    20u
+#define DN_KeyValueFullInformation 1u
+
+static u8 dn_rq_buf[4096];
+static u8 dn_rq_enum_buf[4096];
+
+typedef NTSTATUS (__attribute__((ms_abi)) *enumval_fn)(void *, u32, u32,
+                                                       void *, u32, u32 *);
+static NTSTATUS dn_rq_deliver(const DN_RQ_ROW *r, void *ctx, const u16 *name,
+                              u32 type, u8 *data, u32 len);
+
+/* UNA FILA SIN NOMBRE Y SIN NOVALUE RECORRE LA CLAVE ENTERA.
+ *
+ * Es la forma en que un driver dice «dame todo lo que haya aca»: la rutina se
+ * llama una vez por VALOR, con su nombre.  El oraculo lo mide contando las
+ * llamadas (seis, las que tiene la clave de prueba), asi que enumerar de mas
+ * o de menos se ve enseguida.
+ *
+ * El nombre viene en la misma estructura que los datos y NO esta terminado en
+ * cero — hay que copiarlo y cerrarlo, porque la rutina lo recibe como una
+ * cadena C. */
+static NTSTATUS dn_rq_enum_all(const DN_RQ_ROW *r, void *key, void *ctx)
+{
+    enumval_fn f = (enumval_fn)dave_native_imports[DN_IMP_EnumValueKey];
+    if (!f || !r->QueryRoutine) return STATUS_SUCCESS;
+    for (u32 i = 0; ; ++i) {
+        u32 got = 0;
+        NTSTATUS st = f(key, i, DN_KeyValueFullInformation, dn_rq_enum_buf,
+                        sizeof(dn_rq_enum_buf), &got);
+        if (st != STATUS_SUCCESS) break;     /* NO_MORE_ENTRIES y cualquier
+                                              * otro cortan igual · seguir
+                                              * pidiendo indices sobre un
+                                              * error es como se cuelga */
+        u32 type = *(u32 *)(dn_rq_enum_buf + DN_KVFI_TYPE_OFF);
+        u32 doff = *(u32 *)(dn_rq_enum_buf + DN_KVFI_DATAOFF_OFF);
+        u32 dlen = *(u32 *)(dn_rq_enum_buf + DN_KVFI_DATALEN_OFF);
+        u32 nlen = *(u32 *)(dn_rq_enum_buf + DN_KVFI_NAMELEN_OFF);
+        static u16 nm[256];
+        u32 nc = nlen / 2;
+        if (nc > 255) nc = 255;
+        RtlMoveMemory(nm, dn_rq_enum_buf + DN_KVFI_NAME_OFF, nc * 2);
+        nm[nc] = 0;
+        st = dn_rq_deliver(r, ctx, nm, type, dn_rq_enum_buf + doff, dlen);
+        if (st != STATUS_SUCCESS) return st;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* Vuelca un valor en `EntryContext` · ver el comentario de arriba. */
+static void dn_rq_direct(const DN_RQ_ROW *r, u32 type, const u8 *data, u32 len)
+{
+    if (!r->EntryContext) return;
+    if (type == DN_REG_SZ || type == DN_REG_EXPAND_SZ || type == DN_REG_MULTI_SZ) {
+        UNICODE_STRING *us = (UNICODE_STRING *)r->EntryContext;
+        /* `Length` NO CUENTA EL TERMINADOR · el buffer lo lleva, el largo no.
+         *
+         * El oraculo lo comprueba sumandoselo: `Length + sizeof(WCHAR) ==
+         * esperado` (reg.c:3020).  Guardar ahi el largo del dato del registro
+         * —que SI trae su cero— deja al llamador creyendo que la cadena tiene
+         * un caracter mas del que tiene, y el que lo recorra leera el cero
+         * como si fuera contenido.
+         *
+         * Y si no entra ENTERA no se copia nada: media cadena es peor que
+         * ninguna, porque tiene la forma de una respuesta. */
+        u32 term = (len >= 2 && ((const u16 *)data)[len / 2 - 1] == 0) ? 1u : 0u;
+        u32 need = term ? len : len + 2u;
+        if (!us->Buffer || need > (u32)us->MaximumLength) return;
+        RtlMoveMemory(us->Buffer, data, len);
+        if (!term) us->Buffer[len / 2] = 0;
+        us->Length = (u16)(need - 2u);
+        return;
+    }
+    {
+        u32 *sz = (u32 *)r->EntryContext;
+        s32 want = (s32)*sz;
+        u8 *dst;
+        u32 room;
+        if (want < 0) { room = (u32)(-want); dst = (u8 *)r->EntryContext + 4; }
+        else          { room = (u32)want;    dst = (u8 *)r->EntryContext + 8; }
+        if (len > room) return;            /* no entra · no se toca nada */
+        RtlMoveMemory(dst, data, len);
+        *sz = len;
+        if (want >= 0) ((u32 *)r->EntryContext)[1] = type;
+    }
+}
+
+/* Entrega un valor a la rutina · parte las multi-cadenas en una llamada por
+ * cadena salvo con NOEXPAND, que es lo que el oraculo mide con
+ * `expected_calls`. */
+static NTSTATUS dn_rq_deliver(const DN_RQ_ROW *r, void *ctx, const u16 *name,
+                              u32 type, u8 *data, u32 len)
+{
+    if (!r->QueryRoutine) return STATUS_SUCCESS;
+    if (type == DN_REG_MULTI_SZ && !(r->Flags & DN_RQ_NOEXPAND)) {
+        /* UNA CADENA SIN SU CERO NO ES UNA CADENA · no se entrega.
+         *
+         * El ultimo `u16` del bloque es el terminador DE LA LISTA, asi que
+         * una cadena solo esta completa si su propio cero cae ANTES.  Con
+         * `L"A\0B\0C"` (seis u16) eso deja "A" y "B" y descarta "C", que es
+         * lo que cuenta el oraculo (reg.c:2793, dos llamadas y no tres).
+         *
+         * Entregar la ultima igual seria inventarle un terminador al dato del
+         * llamador — y el largo que veria la rutina incluiria un cero que no
+         * esta en el buffer. */
+        u16 *p = (u16 *)data;
+        u32 total = len / 2;
+        NTSTATUS st = STATUS_SUCCESS;
+        if (total < 2) return STATUS_SUCCESS;
+        u16 *end = p + total - 1;
+        while (p < end && *p) {
+            u32 n = 0;
+            while (p + n < end && p[n]) ++n;
+            if (p + n >= end) break;          /* incompleta · se corta aca */
+            /* Cada cadena se entrega como REG_SZ · es lo que ve la rutina, y
+             * por eso `expected_type` de esas filas dice REG_SZ y no
+             * REG_MULTI_SZ. */
+            st = r->QueryRoutine(name, DN_REG_SZ, p, (n + 1) * 2, ctx,
+                                 r->EntryContext);
+            if (st != STATUS_SUCCESS) return st;
+            p += n + 1;
+        }
+        return st;
+    }
+    return r->QueryRoutine(name, type, data, len, ctx, r->EntryContext);
+}
+
+/* El largo REAL de un dato por defecto · `DefaultLength` en cero significa
+ * «medilo vos», y para las cadenas medir es contar hasta el cero. */
+static u32 dn_rq_deflen(const DN_RQ_ROW *r)
+{
+    if (r->DefaultLength) return r->DefaultLength;
+    if (!r->DefaultData) return 0;
+    if (r->DefaultType == DN_REG_SZ || r->DefaultType == DN_REG_EXPAND_SZ)
+        return (u32)(dn_wcslen((const u16 *)r->DefaultData) + 1) * 2;
+    if (r->DefaultType == DN_REG_MULTI_SZ) {
+        const u16 *p = (const u16 *)r->DefaultData;
+        u32 n = 0;
+        while (p[n] || p[n + 1]) ++n;
+        return (n + 2) * 2;
+    }
+    return 0;
+}
+
 DN_EXPORT NTSTATUS RtlQueryRegistryValues(u32 rel, const u16 *path,
                                           void *tbl, void *ctx, void *env)
-{ (void)rel; (void)path; (void)tbl; (void)ctx; (void)env; return (NTSTATUS)0xC0000002; }
+{
+    openkey_fn  fopen_  = (openkey_fn)dave_native_imports[DN_IMP_OpenKey];
+    queryval_fn fquery  = (queryval_fn)dave_native_imports[DN_IMP_QueryValueKey];
+    delval_fn   fdel    = (delval_fn)dave_native_imports[DN_IMP_DeleteValueKey];
+    close_fn    fclose_ = (close_fn)dave_native_imports[DN_IMP_Close];
+    (void)env;   /* La expansion de %VARIABLE% pide un bloque de entorno, que
+                  * daVE todavia no arma · las filas que la miden siguen rojas
+                  * A PROPOSITO, y son las unicas.  Ver NOEXPAND abajo. */
+
+    if (!tbl || !fopen_ || !fquery) return STATUS_INVALID_PARAMETER;
+
+    /* `RTL_REGISTRY_HANDLE` (0x40000000) dice que `path` ES un handle. */
+    void *top = 0, *cur = 0;
+    if (rel & 0x40000000u) {
+        top = (void *)path;
+    } else {
+        UNICODE_STRING name;
+        RtlInitUnicodeString(&name, path);
+        DN_OA oa; RtlZeroMemory(&oa, sizeof(oa));
+        oa.Length = sizeof(oa); oa.Name = &name; oa.Attributes = 0x40;
+        NTSTATUS st = fopen_(&top, 0x000F003F /*KEY_ALL_ACCESS*/, &oa);
+        if (st != STATUS_SUCCESS) {
+            /* OPTIONAL convierte «no esta» en exito · sin el, un arbol de
+             * configuracion incompleto aborta el arranque entero. */
+            if (rel & 0x80000000u) return STATUS_SUCCESS;
+            return st;
+        }
+    }
+    cur = top;
+
+    NTSTATUS ret = STATUS_SUCCESS;
+    const DN_RQ_ROW *r = (const DN_RQ_ROW *)tbl;
+    for (; r->QueryRoutine || r->Name; ++r) {
+        if (r->Flags & DN_RQ_TOPKEY) cur = top;
+
+        if ((r->Flags & DN_RQ_SUBKEY) && r->Name) {
+            /* SUBKEY cambia la clave actual SOBRE LA MARCHA y no lee ningun
+             * valor · la fila describe un movimiento, no una consulta. */
+            UNICODE_STRING sn;
+            RtlInitUnicodeString(&sn, r->Name);
+            DN_OA oa; RtlZeroMemory(&oa, sizeof(oa));
+            oa.Length = sizeof(oa); oa.Name = &sn; oa.Attributes = 0x40;
+            oa.Root = cur;
+            void *sub = 0;
+            NTSTATUS st = fopen_(&sub, 0x000F003F, &oa);
+            if (st != STATUS_SUCCESS) { ret = st; goto out; }
+            if (cur != top && fclose_) fclose_(cur);
+            cur = sub;
+            continue;
+        }
+
+        if (!r->Name) {
+            /* SIN NOMBRE · con NOVALUE se llama UNA vez con el defecto; sin
+             * el, se enumeran todos los valores de la clave.  Son dos cosas
+             * distintas y el oraculo cuenta las llamadas de cada una. */
+            if (r->Flags & DN_RQ_NOVALUE) {
+                if (r->QueryRoutine)
+                    r->QueryRoutine(0, r->DefaultType, r->DefaultData,
+                                    dn_rq_deflen(r), ctx, r->EntryContext);
+                continue;
+            }
+            ret = dn_rq_enum_all(r, cur, ctx);
+            if (ret != STATUS_SUCCESS) goto out;
+            continue;
+        }
+
+        /* DIRECT con rutina a la vez es una contradiccion · la fila pide dos
+         * destinos para el mismo dato.  NT lo rechaza y no elige uno. */
+        if ((r->Flags & DN_RQ_DIRECT) && r->QueryRoutine) {
+            ret = STATUS_INVALID_PARAMETER; goto out;
+        }
+
+        UNICODE_STRING vn;
+        RtlInitUnicodeString(&vn, r->Name);
+        u32 got = 0;
+        NTSTATUS st = fquery(cur, &vn, DN_KeyValueFullInformation, dn_rq_buf,
+                             sizeof(dn_rq_buf), &got);
+        if (st == STATUS_SUCCESS) {
+            u32 type = *(u32 *)(dn_rq_buf + DN_KVFI_TYPE_OFF);
+            u32 doff = *(u32 *)(dn_rq_buf + DN_KVFI_DATAOFF_OFF);
+            u32 dlen = *(u32 *)(dn_rq_buf + DN_KVFI_DATALEN_OFF);
+            u8 *data = dn_rq_buf + doff;
+            if (r->Flags & DN_RQ_DIRECT) dn_rq_direct(r, type, data, dlen);
+            else {
+                st = dn_rq_deliver(r, ctx, r->Name, type, data, dlen);
+                if (st != STATUS_SUCCESS) { ret = st; goto out; }
+            }
+            if ((r->Flags & DN_RQ_DELETE) && fdel) fdel(cur, &vn);
+            continue;
+        }
+
+        /* NO ESTA · el valor por defecto, si es VALIDO.
+         *
+         * Valido quiere decir las dos cosas: que haya dato y que el tipo no
+         * sea REG_NONE.  Un tipo sin dato es una fila a medio llenar, y NT lo
+         * dice con DATA_OVERRUN en vez de inventar un dato vacio. */
+        {
+            u32 dl = dn_rq_deflen(r);
+            /* EL LARGO CERO NO INVALIDA UN DEFECTO.
+             *
+             * `{ REG_DWORD, (void*)0xdeadbeef, 0 }` es una fila VALIDA: la
+             * rutina se llama con largo cero y el puntero NO se toca (el
+             * oraculo pone ahi una direccion basura justo para comprobarlo,
+             * reg.c:2801).  Lo que invalida un defecto es no tener DATO, o
+             * tener tipo REG_NONE. */
+            int valido = (r->DefaultType != DN_REG_NONE) && r->DefaultData;
+            if (!valido) {
+                if (r->DefaultType != DN_REG_NONE && !r->DefaultData) {
+                    ret = STATUS_DATA_OVERRUN; goto out;
+                }
+                if (r->Flags & DN_RQ_REQUIRED) {
+                    ret = STATUS_OBJECT_NAME_NOT_FOUND; goto out;
+                }
+                continue;
+            }
+            if (r->Flags & DN_RQ_DIRECT)
+                dn_rq_direct(r, r->DefaultType, (const u8 *)r->DefaultData, dl);
+            else {
+                st = dn_rq_deliver(r, ctx, r->Name, r->DefaultType,
+                                   (u8 *)r->DefaultData, dl);
+                if (st != STATUS_SUCCESS) { ret = st; goto out; }
+            }
+        }
+    }
+
+out:
+    if (cur && cur != top && fclose_) fclose_(cur);
+    if (top && !(rel & 0x40000000u) && fclose_) fclose_(top);
+    return ret;
+}
 
 DN_EXPORT NTSTATUS RtlpNtQueryValueKey(void *key, u32 *type, void *data,
                                        u32 *len, void *unused)

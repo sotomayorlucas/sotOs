@@ -480,8 +480,39 @@ ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-391}"
 #
 # Por eso el tope SUBE al arreglar: `RegDeleteTreeW` dice que no en vez de
 # decir que si, y su `ok()` pasa a rojo.  Es el numero correcto.
-ntcheck reg     "${DAVE_NTDLL_MAX_REG:-441}"
-ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-950}"
+# Y DE 441 A 376 · `RtlQueryRegistryValues` ERA UN MOTOR SIN ESCRIBIR.
+#
+# No es una consulta: es un INTERPRETE de una tabla de descriptores.  Cada
+# fila puede mover la clave actual, leer un valor, aplicar un defecto, partir
+# una multi-cadena en varias llamadas o volcar directo en una estructura del
+# llamador.  Por eso el oraculo le dedica cincuenta y tres filas.
+#
+# Lo que destrabo, y lo que enseño cada pieza:
+#
+#   · `NtEnumerateValueKey` solo sabia UNA de las tres clases que sabe
+#     `NtQueryValueKey` · la misma disposicion escrita dos veces, ya separada.
+#     Ahora hay una sola `value_blob` y las dos la usan.
+#   · Una multi-cadena sin su cero NO es una cadena · el ultimo u16 del bloque
+#     es el terminador de la LISTA, asi que la ultima solo cuenta si su propio
+#     cero cae antes.  El oraculo lo mide contando llamadas.
+#   · `Length` de un UNICODE_STRING NO incluye el terminador · el oraculo se
+#     lo suma para comprobarlo.
+#   · Un defecto de largo CERO sigue siendo valido · la fila
+#     `{REG_DWORD, 0xdeadbeef, 0}` existe para comprobar que nadie toca el
+#     puntero.
+#
+# Y `IsBadStringPtrW` DEL ARNES AFIRMABA QUE CUALQUIER PUNTERO ERA BUENO.
+#
+# Devolvia FALSE, que no es «no se» sino «esta bien».  `wine_dbgstr_wn` la usa
+# para no desreferenciar basura, asi que el `trace` del propio test seguia el
+# 0xdeadbeef de esa fila y la caja moria con un VMFault — la suite entera
+# dejaba de llegar a su resumen y el sintoma apuntaba al motor del registro.
+# Ahora se pregunta con `NtQueryVirtualMemory`.
+#
+#     aserciones ejecutadas · 958 → 1046
+#     hallazgos             · 441 →  376
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-376}"
+ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-1046}"
 # EL TOPE DE file.c SUBIO DE 162 A 169, Y ES UNA MEJORA.
 #
 # El arnes contestaba 0 a `GetSystemDirectoryW`, y file.c (3855-3871) hace

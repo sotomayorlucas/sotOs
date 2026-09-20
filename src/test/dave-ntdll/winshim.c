@@ -1039,10 +1039,56 @@ static void WINAPI ds_GetSystemInfo(void *si)
     *(DWORD *)(s + 28) = 0x10000;
 }
 
+/* ── `IsBad*Ptr` DEVOLVIENDO FALSE AFIRMA QUE EL PUNTERO ES BUENO ────────
+ *
+ * Era un stub con la polaridad invertida: `FALSE` no significa «no se» sino
+ * «esta bien».  O sea que el arnes CERTIFICABA cualquier direccion.
+ *
+ * Costo caro y de la forma mas indirecta posible.  `wine_dbgstr_wn` la usa
+ * para no desreferenciar basura (include/wine/debug.h:259), y el oraculo pasa
+ * `(WCHAR*)0xdeadbeef` A PROPOSITO como dato por defecto de una fila de
+ * `RtlQueryRegistryValues` — justo para comprobar que nadie lo toca.  Con el
+ * stub diciendo «esta bien», el `trace` del propio test lo desreferenciaba y
+ * la caja moria con un VMFault en 0xdeadbeef.  La suite entera dejaba de
+ * llegar a su resumen, y el sintoma apuntaba al motor del registro.
+ *
+ * Ahora se PREGUNTA, con `NtQueryVirtualMemory`: la region tiene que estar
+ * comprometida y no ser NOACCESS ni GUARD.
+ *
+ * Se mira el ARRANQUE, no la cadena entera · recorrer hasta el cero pidiendo
+ * la region de cada pagina cuesta mas de lo que aporta, y lo que esta funcion
+ * evita en la practica es el puntero basura, no el que se pasa de largo dos
+ * paginas mas alla.  Queda dicho en vez de disimulado. */
+static BOOL ds_ptr_malo(const void *p, int escribir)
+{
+    if (!p) return TRUE;
+    /* Los punteros por debajo de 64K no son direcciones · son handles,
+     * atomos o enteros disfrazados.  `wine_dbgstr_wn` ya los trata aparte. */
+    if ((ULONG_PTR)p < 0x10000u) return TRUE;
+
+    unsigned char mbi[48];
+    SIZE_T got = 0;
+    memset(mbi, 0, sizeof(mbi));
+    if (NtQueryVirtualMemory((HANDLE)(LONG_PTR)-1, (void *)p, 0 /*Basic*/,
+                             mbi, sizeof(mbi), &got) != DS_SUCCESS)
+        return TRUE;
+    DWORD state = *(DWORD *)(mbi + 32);
+    DWORD prot  = *(DWORD *)(mbi + 36);
+    if (state != 0x1000 /*MEM_COMMIT*/) return TRUE;
+    if (prot & 0x101u /*PAGE_NOACCESS | PAGE_GUARD*/) return TRUE;
+    if (escribir && !(prot & 0xCCu /*READWRITE|WRITECOPY|EXEC_RW|EXEC_WC*/))
+        return TRUE;
+    return FALSE;
+}
+
 static BOOL WINAPI ds_IsBadStringPtrW(const unsigned short *s, UINT_PTR n)
-{ (void)s; (void)n; return FALSE; }
+{ (void)n; return ds_ptr_malo(s, 0); }
 static BOOL WINAPI ds_IsBadStringPtrA(const char *s, UINT_PTR n)
-{ (void)s; (void)n; return FALSE; }
+{ (void)n; return ds_ptr_malo(s, 0); }
+static BOOL WINAPI ds_IsBadReadPtr(const void *p, UINT_PTR n)
+{ (void)n; return ds_ptr_malo(p, 0); }
+static BOOL WINAPI ds_IsBadWritePtr(void *p, UINT_PTR n)
+{ (void)n; return ds_ptr_malo(p, 1); }
 
 /* `VirtualAlloc` NO es `NtAllocateVirtualMemory` con otro nombre.
  *
@@ -1101,6 +1147,8 @@ IMP(GetModuleFileNameW, ds_GetModuleFileNameW);
 IMP(GetSystemInfo, ds_GetSystemInfo);
 IMP(IsBadStringPtrW, ds_IsBadStringPtrW);
 IMP(IsBadStringPtrA, ds_IsBadStringPtrA);
+IMP(IsBadReadPtr, ds_IsBadReadPtr);
+IMP(IsBadWritePtr, ds_IsBadWritePtr);
 IMP(VirtualAlloc, ds_VirtualAlloc);
 IMP(VirtualFree, ds_VirtualFree);
 IMP(VirtualProtect, ds_VirtualProtect);
@@ -2061,6 +2109,8 @@ __asm__(".text\n"
         THUNK(GetSystemInfo)
         THUNK(IsBadStringPtrW)
         THUNK(IsBadStringPtrA)
+        THUNK(IsBadReadPtr)
+        THUNK(IsBadWritePtr)
         THUNK(VirtualAlloc)
         THUNK(VirtualFree)
         THUNK(VirtualProtect)
