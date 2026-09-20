@@ -80,6 +80,17 @@ session_a(){
     send 'echo PKG_BEG; command -v apk apt dnf rpm dpkg 2>/dev/null; echo PKG_END' 1
     send 'echo LIBC_BEG; ls /lib/ld-musl-x86_64.so.1 /lib64/ld-linux-x86-64.so.2 2>/dev/null; echo LIBC_END' 1
     send 'echo LSVER_BEG; ls --version 2>&1 | head -1; echo LSVER_END' 1
+    # EL GESTOR TIENE QUE CONTESTAR, no solo existir · un `/usr/bin/dnf` que
+    # esta en el PATH y no arranca es peor que uno ausente: el atacante ya lo
+    # escribio y ve el error.
+    #
+    # Se piden LOS TRES y sin pipe, a proposito.  Los gestores de las otras dos
+    # familias estan ocultos, asi que solo contesta el propio; y un `| head -1`
+    # no sirve: `apk` es un spawn de verdad cuya salida llega a la consola
+    # DESPUES del prompt, fuera del pipe del shell.  Medir por el pipe daba
+    # vacio y el portin lo leia como «el gestor no contesta» — un tell
+    # inventado por el medidor, que es el error que mas caro sale.
+    send 'echo PKGV_BEG; apk --version 2>&1; dpkg --version 2>&1; rpm --version 2>&1; echo PKGV_END' 4
     send 'echo SHVAR_BEG; echo $SHELL; echo SHVAR_END' 1
     send 'cat /proc/version' 1
     send 'echo SHELLS:; cat /etc/shells 2>&1' 1
@@ -203,6 +214,19 @@ if [ -n "$WANT_PKG" ]; then
     leak="$(echo "$PKGS" | sed 's#.*/##' | grep -aE "$BAD_PKG" | tr '\n' ' ')"
     [ -z "$leak" ] && ok "sin gestores de otras familias" \
         || tell "un box $ID expone gestores de otra familia: $leak"
+
+    PKGV="$(allof PKGV | grep -av '^$' | tr '\n' ' ')"
+    case "$ID" in
+      alpine)               PKGV_RE='apk-tools|^[0-9]' ;;
+      debian|ubuntu)        PKGV_RE="dpkg' package management|dpkg.*version" ;;
+      fedora|rhel|centos|rocky|almalinux) PKGV_RE='RPM version' ;;
+      *)                    PKGV_RE='.' ;;
+    esac
+    if [ -n "$PKGV" ] && echo "$PKGV" | grep -qaE "$PKGV_RE"; then
+        ok "el gestor CONTESTA su version · «$PKGV»"
+    else
+        tell "el gestor de $ID no contesta su version (dio «$PKGV»)"
+    fi
 fi
 
 # ── EL USERLAND · busybox en una distro glibc es el tell mas profundo ────────

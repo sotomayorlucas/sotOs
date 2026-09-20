@@ -10,18 +10,48 @@ El portin acepta la persona esperada como argumento:
 
 ## Marcador
 
+    tools/persona-coherence-gate.sh alpine   →  PASS · 0 tells
+    tools/persona-coherence-gate.sh debian   →  PASS · 0 tells
+    tools/persona-coherence-gate.sh fedora   →  PASS · 0 tells
+
+24 aserciones cada una.  Las tres cuentan UNA historia: identidad de kernel
+coherente por las seis puertas (`uname -r`, `uname -v`, `/proc/version`, la
+linea 0 de `dmesg`, y los sysctl `osrelease`/`version`), su archivo de version
+sin los de las otras dos familias, su libc, su gestor CONTESTANDO su version y
+los de las otras dos ocultos, su userland (busybox en Alpine · GNU coreutils en
+Debian y Fedora), su `$SHELL` y su prompt de fabrica, y cero comandos que
+crashean.
+
 | | alpine | debian | fedora |
 |---|---|---|---|
-| tells | **0** | 0 | 1 |
-| identidad de kernel (6 puertas) | OK | OK | OK |
-| archivo de version propio, sin los otros dos | OK | OK | OK |
-| libc y gestor propios, sin los de otra familia | OK | OK | OK |
-| userland (`ls --version`) | busybox | GNU coreutils | GNU coreutils |
-| `$SHELL` y prompt de fabrica | OK | OK | OK |
-| comandos que crashean | 0 | 0 | 0 |
+| distro | Alpine 3.20.10 | Debian 13 trixie | Fedora 42 Server |
+| kernel | 6.6.30-0-lts | 6.12.43+deb13 | 6.19.14-108.fc42 |
+| libc / gestor | musl / apk | glibc / apt | glibc / dnf+rpm |
+| userland | busybox | GNU coreutils | GNU coreutils |
+| host | prod-db-01 | debian-app-01 | rhel-web-01 |
+| prompt | `\h:\w\$` | `\u@\h:\w\$` | `[\u@\h \W]\$` |
 
-Lo unico que queda rojo es que Fedora no tiene `dnf` ni `rpm` en el PATH — son
-binarios reales que todavia no estan en el binstore.  Ver abajo.
+## Lo que falta para que las cajas sean COMPLETAS
+
+`dnf` y `rpm` de Fedora son una FACHADA, igual que `dpkg` lo es para el canario
+Debian: contestan el recon (`--version`, `-qa`, `-q <pkg>`, `-qi`, `repolist`)
+con datos de una Fedora 42 real, pero no instalan.  Traer `dnf5` de verdad es
+C++ con libdnf5, librepo, libsolv, las libs de rpm, sqlite y openssl — decenas
+de MB sobre un binstore casi lleno.  Es el arco que sigue, el mismo que `apt`
+fue para Debian.
+
+El `bash` que sirven Debian y Fedora es el mismo binario de Debian, asi que
+`bash --version` dice `x86_64-pc-linux-gnu` donde una Fedora dice
+`x86_64-redhat-linux-gnu`.
+
+El cuerpo del log de arranque (`/var/log/dmesg` y `dmesg`) es el de Alpine para
+toda persona: la LINEA 0 sale de la persona y es coherente, pero el cuerpo
+habla de `BOOT_IMAGE=vmlinuz-lts`.
+
+Ocultarle a Fedora el directorio multiarch de Debian —que seria lo coherente,
+porque una Fedora no lo tiene— le saca las bibliotecas al propio shell: el
+`ld-linux` que corre la sesion es el de Debian con su ruta compilada adentro.
+Se cierra con un ld-linux de Fedora en el binstore.
 
 ## El hallazgo que desbloqueo las dos cajas glibc
 

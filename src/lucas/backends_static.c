@@ -838,6 +838,15 @@ static const static_entry_t debian_entries[] = {
     ENTRY("/bin",                "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/sbin",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    /* `/lib64` EXISTE en una Debian de verdad · lleva el enlace
+     * `ld-linux-x86-64.so.2`, que es el path que todo binario dinamico tiene
+     * escrito en su PT_INTERP.  Faltaba, asi que la comprobacion del camino
+     * fallaba en el directorio padre y la reescritura a /lib64 (ver
+     * lucas_persona_rewrite) nunca llegaba a correr: `ls
+     * /lib64/ld-linux-x86-64.so.2` no contestaba nada en una sesion Debian.
+     * Fedora ya lo tenia y por eso ahi si funcionaba — la misma regla mirada
+     * por dos tablas distintas, y una sin el directorio. */
+    ENTRY("/lib64",              "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/deploy",        "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/deploy/.ssh",   "",                   LX_S_IFDIR | 0700, LX_DT_DIR),
     ENTRY("/home/dbadmin",       "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
@@ -1102,6 +1111,14 @@ static const static_entry_t fedora_entries[] = {
     ENTRY("/etc/dnf/dnf.conf",   fedora_dnf_conf,      LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/yum.repos.d",    "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/yum.repos.d/fedora.repo", fedora_repo, LX_S_IFREG | 0644, LX_DT_REG),
+    /* rpm y dnf · el stub hace que la busqueda del PATH acierte y la
+     * intercepcion de execve sirve la fachada (ver execve_rpm_facade).  `dnf`
+     * es un enlace a `dnf5` en Fedora 41+, asi que los dos nombres existen. */
+    ENTRY("/usr/bin/rpm",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/dnf",        bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/dnf5",       bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/rpm",            bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/dnf",            bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
 
     /* EL USERLAND · stubs para que la busqueda del PATH acierte; el binario de
      * verdad lo resuelve la intercepcion de execve por basename contra el

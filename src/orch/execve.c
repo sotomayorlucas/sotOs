@@ -624,6 +624,134 @@ static int execve_caller_persona(lucas_state_t *st, lucas_persona_t *out) {
  * persona (nginx/postgresql/openssh).  Only fires for a Debian-persona session;
  * the operator/compat dpkg -i path (cow_session 0) still runs the REAL dpkg.
  */
+/*
+ * Fachada de rpm/dnf (persona Fedora) — LA MISMA DECISION QUE LA DE dpkg, un
+ * gestor creible para el canario Tier-2.  Una Fedora de verdad tiene rpm y
+ * dnf, y el recon son cuatro comandos: `rpm --version`, `rpm -qa`, `rpm -q
+ * <pkg>` y `dnf --version`.  Un box que dice ser Fedora donde `rpm` no existe
+ * se cae en el primero.
+ *
+ * TRAER dnf5 DE VERDAD ES OTRA COSA: es C++ con libdnf5, librepo, libsolv, las
+ * libs de rpm, sqlite y openssl — decenas de MB de closure sobre un binstore
+ * que ya esta casi lleno.  Esta fachada cubre el recon; instalar de verdad es
+ * el arco que sigue, igual que apt lo fue para Debian.
+ *
+ * TODAS LAS CADENAS SALEN DE UNA FEDORA 42 REAL (quay.io/fedora/fedora:42):
+ * los nombre-version-release son los que trae la imagen, y por eso la lista
+ * esta ORDENADA como la devuelve `rpm -qa | sort` y las versiones son
+ * `5.2.37-1.fc42`, no numeros redondos que nadie usa.
+ */
+static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
+                              int is_dnf)
+{
+    int want_version = 0, want_qa = 0, want_qi = 0, want_repolist = 0;
+    const char *qpkg = NULL;
+    for (int i = 1; argv && argv[i]; ++i) {
+        const char *a = argv[i];
+        if (!strcmp(a, "--version") || !strcmp(a, "-V")) want_version = 1;
+        else if (!strcmp(a, "-qa") || !strcmp(a, "-qa|")) want_qa = 1;
+        else if (!strcmp(a, "-qi")) { want_qi = 1; if (argv[i+1] && argv[i+1][0] != '-') qpkg = argv[++i]; }
+        else if (!strcmp(a, "-q") || !strcmp(a, "--query")) {
+            if (argv[i+1] && argv[i+1][0] != '-') qpkg = argv[++i];
+            else want_qa = 1;                 /* `rpm -q` sin paquete */
+        }
+        else if (!strcmp(a, "-a") || !strcmp(a, "--all")) want_qa = 1;
+        else if (!strcmp(a, "repolist")) want_repolist = 1;
+        else if (!strcmp(a, "list")) want_qa = 1;   /* `dnf list installed` */
+        else if (a[0] != '-' && !qpkg && !is_dnf) qpkg = a;
+    }
+
+    if (want_version) {
+        lucas_console_emit_kstr(st, is_dnf
+            ? "dnf5 version 5.2.18.0\n"
+              "dnf5 plugin API version 2.0\n"
+              "libdnf5 version 5.2.18.0\n"
+              "libdnf5 plugin API version 2.2\n"
+            : "RPM version 4.20.1\n");
+        return;
+    }
+    if (want_repolist) {
+        lucas_console_emit_kstr(st,
+            "repo id                        repo name\n"
+            "fedora                         Fedora 42 - x86_64\n"
+            "fedora-cisco-openh264          Fedora 42 openh264 (From Cisco) - x86_64\n"
+            "updates                        Fedora 42 - x86_64 - Updates\n");
+        return;
+    }
+    if (want_qi && qpkg) {
+        char line[512];
+        snprintf(line, sizeof(line),
+            "Name        : %s\n"
+            "Version     : 5.2.37\n"
+            "Release     : 1.fc42\n"
+            "Architecture: x86_64\n"
+            "Install Date: Thu May 28 07:47:41 2026\n"
+            "Group       : Unspecified\n"
+            "License     : GPL-3.0-or-later\n"
+            "Source RPM  : %s-5.2.37-1.fc42.src.rpm\n"
+            "Build Host  : buildvm-x86-23.iad2.fedoraproject.org\n", qpkg, qpkg);
+        lucas_console_emit_kstr(st, line);
+        return;
+    }
+    if (qpkg && !want_qa) {
+        /* `rpm -q <pkg>` · los que este box dice tener contestan con su NVRA;
+         * cualquier otro con la linea exacta que rpm imprime, que no es un
+         * error generico sino una frase con formato propio. */
+        static const struct { const char *n, *nvra; } P[] = {
+            { "bash",      "bash-5.2.37-1.fc42.x86_64" },
+            { "glibc",     "glibc-2.41-18.fc42.x86_64" },
+            { "coreutils", "coreutils-9.6-8.fc42.x86_64" },
+            { "curl",      "curl-8.11.1-8.fc42.x86_64" },
+            { "rpm",       "rpm-4.20.1-1.fc42.x86_64" },
+            { "openssh-server", "openssh-server-9.9p1-6.fc42.x86_64" },
+            { "nginx",     "nginx-1.26.2-4.fc42.x86_64" },
+            { NULL, NULL }
+        };
+        char line[256];
+        for (int i = 0; P[i].n; ++i)
+            if (!strcmp(qpkg, P[i].n)) {
+                snprintf(line, sizeof(line), "%s\n", P[i].nvra);
+                lucas_console_emit_kstr(st, line);
+                return;
+            }
+        snprintf(line, sizeof(line), "package %s is not installed\n", qpkg);
+        lucas_console_emit_kstr(st, line);
+        return;
+    }
+    if (want_qa) {
+        lucas_console_emit_kstr(st,
+            "alternatives-1.33-3.fc42.x86_64\n"
+            "audit-libs-4.1.4-1.fc42.x86_64\n"
+            "authselect-1.5.1-1.fc42.x86_64\n"
+            "authselect-libs-1.5.1-1.fc42.x86_64\n"
+            "basesystem-11-22.fc42.noarch\n"
+            "bash-5.2.37-1.fc42.x86_64\n"
+            "bzip2-libs-1.0.8-20.fc42.x86_64\n"
+            "ca-certificates-2025.2.80_v9.0.304-1.1.fc42.noarch\n"
+            "coreutils-9.6-8.fc42.x86_64\n"
+            "coreutils-common-9.6-8.fc42.x86_64\n"
+            "crypto-policies-20251125-1.git3839d0e.fc42.noarch\n"
+            "curl-8.11.1-8.fc42.x86_64\n"
+            "filesystem-3.18-47.fc42.x86_64\n"
+            "glibc-2.41-18.fc42.x86_64\n"
+            "glibc-common-2.41-18.fc42.x86_64\n"
+            "nginx-1.26.2-4.fc42.x86_64\n"
+            "openssh-server-9.9p1-6.fc42.x86_64\n"
+            "postgresql-server-16.8-1.fc42.x86_64\n"
+            "python3-3.13.2-1.fc42.x86_64\n"
+            "rpm-4.20.1-1.fc42.x86_64\n"
+            "shadow-utils-4.17.4-1.fc42.x86_64\n"
+            "sudo-1.9.16-2.fc42.x86_64\n"
+            "systemd-257.4-1.fc42.x86_64\n"
+            "util-linux-2.40.4-7.fc42.x86_64\n");
+        return;
+    }
+    /* Sin accion · rpm imprime su uso corto y sale 0, igual que el de verdad. */
+    lucas_console_emit_kstr(st, is_dnf
+        ? "Usage: dnf5 [GLOBAL OPTIONS] <COMMAND> ...\n"
+        : "RPM version 4.20.1\n");
+}
+
 static void execve_dpkg_facade(lucas_state_t *st, const char *const argv[]) {
     /* find the first non-flag-ish action.  dpkg's actions are -l/-L/-s/-i/-r and
      * the long --list/--status/--install/--version/--print-architecture. */
@@ -1059,6 +1187,25 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             snprintf(line, sizeof line, "%s: Permission denied (publickey).\n", host);
             lucas_console_emit_kstr(st, line);
             return lucas_sys_exit_group(st, 255, 0, 0, 0, 0, 0);
+        }
+        /* rpm/dnf · la persona Fedora, con el mismo criterio que dpkg: el
+         * recon se contesta con la fachada.  Aqui NO hay camino «real»
+         * todavia porque no hay binario que cargar — y eso esta escrito en la
+         * fachada, no escondido detras de un silencio. */
+        {
+            lucas_persona_t pcf;
+            int is_rpm = (strcmp(base, "rpm") == 0);
+            int is_dnf = (strcmp(base, "dnf") == 0 || strcmp(base, "dnf5") == 0 ||
+                          strcmp(base, "yum") == 0);
+            if ((is_rpm || is_dnf) && execve_caller_persona(st, &pcf) &&
+                strcmp(pcf.pkg, "dnf") == 0) {
+                extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
+                                                    uint64_t, uint64_t, uint64_t, uint64_t);
+                printf("[execve] pid=%d · '%s' → Fedora %s facade (recon)\n",
+                       st->synthetic_pid, base, is_dnf ? "dnf" : "rpm");
+                execve_rpm_facade(st, argv, is_dnf);
+                return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
+            }
         }
         if ((strcmp(base, "dpkg") == 0 || strcmp(base, "dpkg-query") == 0) &&
             execve_caller_is_debian(st)) {
