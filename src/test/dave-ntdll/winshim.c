@@ -1008,6 +1008,33 @@ IMP(OpenInputDesktop, ds_not_impl);
 IMP(OpenWindowStationA, ds_not_impl);
 IMP(ReadFile, ds_not_impl);
 
+/* Lo que file.c pide y el arnes no tiene · mismo criterio: dicen que NO. */
+IMP(CharLowerW, ds_not_impl);
+IMP(CreateDirectoryA, ds_not_impl);
+IMP(CreateDirectoryW, ds_not_impl);
+IMP(CreateIoCompletionPort, ds_not_impl);
+IMP(DuplicateHandle, ds_not_impl);
+IMP(FindClose, ds_not_impl);
+IMP(FindFirstFileW, ds_not_impl);
+IMP(GetCurrentDirectoryW, ds_not_impl);
+IMP(GetFileAttributesA, ds_not_impl);
+IMP(GetFileAttributesW, ds_not_impl);
+IMP(GetFileInformationByHandle, ds_not_impl);
+IMP(GetOverlappedResult, ds_not_impl);
+IMP(GetSystemDirectoryW, ds_not_impl);
+IMP(GetTempFileNameW2, ds_not_impl);
+IMP(GetWindowsDirectoryW, ds_not_impl);
+IMP(lstrcmpiW, ds_not_impl);
+IMP(lstrcmpW, ds_not_impl);
+IMP(MultiByteToWideChar, ds_not_impl);
+IMP(QueueUserAPC, ds_not_impl);
+IMP(RemoveDirectoryA, ds_not_impl);
+IMP(RemoveDirectoryW, ds_not_impl);
+IMP(ResetEvent, ds_not_impl);
+IMP(SetFileAttributesA, ds_not_impl);
+IMP(SetFileAttributesW, ds_not_impl);
+IMP(SleepEx, ds_not_impl);
+
 /* ── cadenas anchas · CRT PURA, no respuestas del sistema ────────────────
  *
  * Implementarlas no decide ningun resultado: operan sobre la memoria del

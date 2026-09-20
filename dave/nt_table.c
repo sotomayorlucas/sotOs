@@ -62,6 +62,12 @@ static dave_nt_entry_t g_tbl[] = {
     E("NtQueryAttributesFile",     2, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
     E("NtQueryFullAttributesFile", 2, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
     E("NtCancelIoFile",            2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    /* Las tres que file.c nombra y no estaban · syscalls reales del build.
+     * Van como STUB: declarar no es implementar, pero NO declarar cuesta el
+     * archivo entero (hallazgo O9, quinta vez). */
+    E("NtCancelIoFileEx",          3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    E("NtQueryEaFile",             9, DAVE_NT_STUB, DAVE_HOOK_FILESYS),
+    E("NtSetIoCompletionEx",       6, DAVE_NT_STUB, DAVE_HOOK_NONE),
 
     /* ── puertos de completado ────────────────────────────────────────────
      * Las pidio el oraculo: sync.c de Wine las usa para probar los waits

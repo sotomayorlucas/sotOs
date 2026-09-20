@@ -48,7 +48,7 @@ WINE_REF="${WINE_REF:-wine-10.0}"
 # superficie Win32 en el arnes, y esta escrito cual falta en cada caso.
 TESTS="sync virtual info file directory om error env time atom path string \
        rtlstr large_int reg pipe threadpool thread"
-[ -n "${DAVE_NTDLL_FREESTANDING:-}" ] && TESTS="sync virtual info reg om error large_int"
+[ -n "${DAVE_NTDLL_FREESTANDING:-}" ] && TESTS="sync virtual info reg om file error large_int"
 KNOWN_SKIP="exception"   # ver KNOWN
 
 log() { echo "[dave-ntdll] $*"; }
@@ -170,7 +170,7 @@ log "salida en $OUT/"
 # que pueden correr sobre daVE, y pisar la copia con un .exe que importa
 # kernel32 dejaria la imagen con un binario que no arranca.
 if [ -n "$FREE" ] && [ "$bad" -eq 0 ]; then
-    for t in sync virtual info reg om error large_int; do
+    for t in sync virtual info reg om file error large_int; do
         [ -f "$OUT/$t.exe" ] || continue
         if ! cmp -s "$OUT/$t.exe" "$HERE/../dave-pe/ntdll_$t.exe"; then
             cp "$OUT/$t.exe" "$HERE/../dave-pe/ntdll_$t.exe"

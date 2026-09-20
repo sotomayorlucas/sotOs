@@ -1138,3 +1138,47 @@ por eso la caja ahora **lo dice**:
 Ejecutar el IL pide CoreCLR entero, que es la superficie de Win32 completa. El
 ntdll compilado de la novena tanda es el camino por el que eso deja de ser
 imposible, pero sigue siendo grande.
+
+---
+
+## Decimosexta tanda · `file.c` · OCHO archivos del oráculo
+
+| archivo | hallazgos | syscalls |
+|---|---|---|
+| `om.c` | **3079** | 19802 |
+| `error.c` | 524 | 2627 |
+| `info.c` | 497 | 3568 |
+| **`file.c`** | **249** | **1445** |
+| `large_int.c` | 38 | 278 |
+| `sync.c` | 25 | 184 |
+| `reg.c` | 25 | 203 |
+| `virtual.c` | 12 | 130 |
+| | **4449** | **28237** |
+
+Ocho archivos, **4449 hallazgos medidos** y 28237 syscalls por corrida. Cada
+hallazgo es una diferencia concreta entre daVE y Windows, en su línea, sobre un
+binario que Wine escribió para correr en Windows real.
+
+### `file.c` costó dos cosas, y las dos ya tenían nombre
+
+**Tres syscalls sin declarar** —`NtCancelIoFileEx`, `NtQueryEaFile`,
+`NtSetIoCompletionEx`— y **dos `Rtl*` sin compilar**. Por faltar *una* de las
+cinco, el archivo entero saltaba a la dirección 0 y medía cero. Es el hallazgo
+**O9 por quinta vez**, y a esta altura la regla merece decirse sola:
+
+> En un ntdll sintetizado, **no exportar cuesta más que no implementar.** Un
+> nombre que falta mata la corrida entera; un nombre que devuelve
+> `NOT_IMPLEMENTED` produce una aserción roja en su línea y deja correr las
+> otras cuatro mil.
+
+**`RtlDosPathNameToNtPathName_U`** es la que valía la pena escribir. `C:\foo` en
+Win32 es `\??\C:\foo` en NT, y ninguna syscall acepta una ruta DOS: la
+conversión la hace ntdll en usuario. No es sólo plomería — un programa que pasa
+una ruta sin convertir recibe `OBJECT_PATH_NOT_FOUND`, y esa es una de las
+diferencias que separan «la muestra falló» de «la muestra nunca lo intentó».
+
+Lo que no hace queda dicho: no resuelve rutas relativas (daVE no tiene
+directorio actual), no expande `..`, y no trata los dispositivos con nombre.
+
+Y `RtlWow64EnableFsRedirectionEx` se exporta **diciendo que no** — es del Hito 7,
+bloqueado en el sustrato, y exportarla así cuesta una línea y salva el archivo.

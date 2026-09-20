@@ -652,3 +652,59 @@ DN_EXPORT void KiUserApcDispatcher(u64 routine, u64 a1, u64 a2, u64 a3,
     /* NtContinue no vuelve · si volvio, morir ruidoso es mejor que girar. */
     *(volatile int *)0 = 0xDEAD;
 }
+
+/* ── RUTAS DOS → NT ───────────────────────────────────────────────────────
+ *
+ * `C:\foo` en el espacio de nombres de Win32 es `\??\C:\foo` en el de NT.  La
+ * conversion la hace ntdll en USUARIO, y por eso vive aqui: ninguna syscall
+ * acepta una ruta DOS.
+ *
+ * Importa para el analisis y no solo para compilar: un programa que pasa una
+ * ruta sin convertir recibe OBJECT_PATH_NOT_FOUND, y esa es una de las
+ * diferencias que separan «la muestra fallo» de «la muestra nunca intento».
+ *
+ * Lo que NO hace, y queda dicho: no resuelve rutas relativas contra el
+ * directorio actual (daVE no tiene uno), no expande `..`, y no trata los
+ * dispositivos con nombre (`CON`, `NUL`).  Una ruta que ya empieza por `\??\`
+ * o por `\` se deja como esta, que es lo que hace NT. */
+DN_EXPORT u8 RtlDosPathNameToNtPathName_U(const u16 *dos, UNICODE_STRING *out,
+                                          u16 **file_part, void *reserved)
+{
+    (void)reserved;
+    if (!dos || !out) return 0;
+    u64 n = dn_wcslen(dos);
+    if (!n) return 0;
+
+    /* ¿Ya es una ruta NT?  `\??\…` o cualquier cosa que empiece por `\`. */
+    int ya_nt = (dos[0] == '\\');
+    static const u16 PFX[] = { '\\','?','?','\\' };
+    u64 np = ya_nt ? 0 : 4;
+
+    u16 *b = (u16 *)dn_alloc((np + n + 1) * 2);
+    if (!b) return 0;
+    for (u64 i = 0; i < np; ++i) b[i] = PFX[i];
+    for (u64 i = 0; i < n; ++i) b[np + i] = dos[i];
+    b[np + n] = 0;
+
+    out->Length = (u16)((np + n) * 2);
+    out->MaximumLength = (u16)((np + n + 1) * 2);
+    out->Buffer = b;
+
+    /* `file_part` apunta al ULTIMO componente · un NULL ahi es legal y
+     * significa «no me lo digas», pero devolver el principio de la cadena
+     * seria peor que no contestar: el llamador creeria que el archivo se
+     * llama como el volumen. */
+    if (file_part) {
+        u16 *last = 0;
+        for (u64 i = 0; i < np + n; ++i) if (b[i] == '\\') last = b + i + 1;
+        *file_part = last;
+    }
+    return 1;
+}
+
+/* WoW64 · daVE no lo tiene (Hito 7, bloqueado en el sustrato · ver
+ * docs/dave-oracle.md).  Se exporta diciendo que NO en vez de faltar: por
+ * faltar UNA sola, el archivo entero del oraculo salta a la direccion 0 y no
+ * mide nada — es el hallazgo O9, y van cinco veces. */
+DN_EXPORT NTSTATUS RtlWow64EnableFsRedirectionEx(void *disable, void *old)
+{ (void)disable; (void)old; return (NTSTATUS)0xC0000002; }
