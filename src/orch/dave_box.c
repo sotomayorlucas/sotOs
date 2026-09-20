@@ -1205,11 +1205,18 @@ static void dave_compat32_probe(dave_box_t *b)
      *
      * Dos testigos: la direccion del fault y `rax`.  Ninguno de los dos se
      * explica sin el otro. */
-    uint8_t stub[16];
+    uint8_t stub[32];
     int n = 0;
-    stub[n++] = 0xB8;                       /* mov eax, imm32 */
+    stub[n++] = 0xB8;                        /* mov eax, 0x12345678 */
     stub[n++] = 0x78; stub[n++] = 0x56; stub[n++] = 0x34; stub[n++] = 0x12;
-    stub[n++] = 0xE9;                       /* jmp rel32 */
+    /* `89 05 disp32` y no `A3 moffs32` · en 32 bits mod=00/rm=101 es una
+     * direccion ABSOLUTA; en 64 bits el mismo byte significa «relativo a
+     * RIP», asi que la forma tambien distingue los modos. */
+    stub[n++] = 0x89; stub[n++] = 0x05;      /* mov [0x30002000], eax */
+    stub[n++] = 0x00; stub[n++] = 0x20; stub[n++] = 0x00; stub[n++] = 0x30;
+    stub[n++] = 0x60;                        /* pusha · SOLO 32 bits */
+    stub[n++] = 0x61;                        /* popa                 */
+    stub[n++] = 0xE9;                        /* jmp rel32            */
     const uint64_t land = DAVE_C32_LAND;
     const uint64_t next = DAVE_C32_CODE + n + 4;
     uint32_t rel = (uint32_t)(land - next);  /* trunca a 32 bits · es el punto */
@@ -1254,15 +1261,28 @@ int dave_compat32_verdict(dave_box_t *b, uint64_t fault_ip, uint64_t rax)
     if (b->c32_tcb) seL4_TCB_Suspend(b->c32_tcb);
     /* LOS DOS TESTIGOS · la direccion del fault (ya comprobada arriba) y el
      * registro.  Uno solo se podria explicar de otra forma. */
-    if (rax == DAVE_C32_MAGIC)
+    /* LOS TRES TESTIGOS, y se exigen los tres · cada uno prueba una pieza
+     * distinta y ninguno solo alcanza.
+     *
+     *   rax   · la instruccion se decodifico con el ancho de 32 bits;
+     *   magia · el SEGMENTO DE DATOS sirve (el de 64 bits es expand-down y no
+     *           deja un solo offset valido en modo compatibilidad);
+     *   fault · el salto aterrizo en la direccion TRUNCADA a 32 bits, que es
+     *           lo que no pasa en modo largo.
+     *
+     * Y el `pusha`/`popa` que va entre la escritura y el salto prueba la
+     * PILA: si SS no sirviera, la sonda moriria ahi con #SS. */
+    uint32_t v = 0;
+    b->ctx.mem.read(b->ctx.mem.user, DAVE_C32_DATA, &v, 4);
+    if (v == DAVE_C32_MAGIC && (uint32_t)rax == DAVE_C32_MAGIC)
         printf("[dave] HITO 7 · CODIGO DE 32 BITS EJECUTADO SOBRE seL4 · "
-               "eax=0x%x y el salto aterrizo en 0x%llx (truncado a 32 bits) · "
-               "el sustrato ya NO bloquea el Hito 7\n",
-               (unsigned)rax, (unsigned long long)fault_ip);
+               "eax=0x%x · escribio 0x%x por DS · pusha/popa sobre SS · "
+               "y el salto aterrizo en 0x%llx (EIP truncado) · el sustrato ya "
+               "NO bloquea el Hito 7\n",
+               (unsigned)rax, v, (unsigned long long)fault_ip);
     else
-        printf("[dave] HITO 7 · el salto cayo en 0x%llx pero eax=0x%llx · "
-               "se decodifico con el ancho equivocado\n",
-               (unsigned long long)fault_ip, (unsigned long long)rax);
+        printf("[dave] HITO 7 · INCOMPLETO · eax=0x%llx magia=0x%x fault=0x%llx\n",
+               (unsigned long long)rax, v, (unsigned long long)fault_ip);
     return 1;
 }
 

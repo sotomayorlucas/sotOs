@@ -1561,11 +1561,57 @@ lucAs cree que faltó, emparejado por RSP— y la sonda tiene una pila que no es
 ninguna de las suyas. Salía `eax=0x2c`: el valor de **otro hilo**,
 perfectamente plausible y completamente ajeno. Se lee del TCB de la sonda.
 
+### El segundo hallazgo · `seg_type 7` es **expand-down**
+
+Los dos faults que quedaban —#GP en el `mov [abs], eax` y #SS en el `pusha`—
+tenían la misma causa, y no era la que parecía. La sonda leyó los selectores:
+
+```
+[dave] HITO 7 · segmentos del hilo de 32 bits · ds=0x33 ss=0x33
+```
+
+**Los selectores estaban bien.** El que no servía era el descriptor:
+
+```
+tagged_union gdt_entry seg_type {
+    tag gdt_data    7      /* 0b0111 · bit 2 = EXPAND-DOWN */
+```
+
+El bit 2 del nibble de tipo es la dirección de crecimiento. En modo largo da
+igual —el procesador ignora los segmentos— pero en modo compatibilidad un
+segmento *expand-down* con límite `0xFFFFFFFF` **no tiene un solo offset
+válido**: todo acceso muere con #GP, y la pila con #SS.
+
+El arreglo es un descriptor propio, `gdt_data_up` (`seg_type 3` = dato, hacia
+arriba, escribible), en `GDT_DS_3_32`. Los hilos de 64 bits no se tocan: su
+descriptor sigue siendo el de siempre, que en su modo es inerte.
+
+Y hace falta también en `SS`, que el marco de `iretq` lleva aparte — el mismo
+hecho por dos caminos distintos.
+
+### Los tres testigos
+
+```
+[dave] HITO 7 · CODIGO DE 32 BITS EJECUTADO SOBRE seL4 · eax=0x12345678 ·
+       escribio 0x12345678 por DS · pusha/popa sobre SS ·
+       y el salto aterrizo en 0xbad0000 (EIP truncado)
+```
+
+| testigo | qué prueba |
+|---|---|
+| `eax` | la instrucción se decodificó con el ancho de 32 bits |
+| la escritura | el **segmento de datos** sirve |
+| `pusha`/`popa` | la **pila** sirve |
+| el salto | **EIP se truncó** a 32 bits · no pasa en modo largo |
+
+El gate los exige en la misma línea. Cada uno por separado se podría explicar
+de otra forma.
+
 ### Lo que esto **no** es
 
 No es WoW64. Faltan el `ntdll` de 32 bits, los thunks de parámetros, el mapeo de
-la imagen por debajo de 4 GiB, los segmentos de datos de compatibilidad y el
-`Wow64Transition` que cambia de modo en mitad de una llamada.
+la imagen por debajo de 4 GiB y el `Wow64Transition` que cambia de modo en mitad
+de una llamada.
 
-Lo que **sí** es: la prueba de que el sustrato dejó de ser el bloqueo — que era
+Lo que **sí** es: el sustrato completo —código, datos y pila de 32 bits— que era
 lo único que daVE no podía arreglar desde su lado.

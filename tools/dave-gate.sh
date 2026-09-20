@@ -382,13 +382,13 @@ ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
 
 # HITO 7 · EL SUSTRATO · ¿corre esta maquina codigo de 32 bits?
 #
-# La comprobacion exige los DOS testigos porque cada uno solo se podria
-# explicar de otra forma: `eax` con la magia dice que la instruccion se
-# decodifico con el ancho correcto, y el salto aterrizando en la direccion
-# TRUNCADA A 32 BITS dice que EIP se trunco — que es lo que no pasa en modo
-# largo.  La linea los lleva juntos a proposito.
-[ "$(g 'HITO 7 · CODIGO DE 32 BITS EJECUTADO SOBRE seL4 · eax=0x12345678')" -ge 1 ] \
-  && echo "PASS · HITO 7 · el SUSTRATO corre codigo de 32 bits · eax y el salto truncado" \
+# La comprobacion exige los TRES testigos, y la linea los lleva juntos a
+# proposito: `eax` dice que se decodifico con el ancho de 32 bits, la escritura
+# dice que el SEGMENTO DE DATOS sirve, y el salto aterrizando en la direccion
+# TRUNCADA dice que EIP se trunco — que es lo que no pasa en modo largo.
+# Cada uno por separado se podria explicar de otra forma.
+[ "$(g 'HITO 7 · CODIGO DE 32 BITS EJECUTADO SOBRE seL4 · eax=0x12345678 · escribio 0x12345678 por DS')" -ge 1 ] \
+  && echo "PASS · HITO 7 · el SUSTRATO corre codigo de 32 bits · codigo, datos y pila" \
   || { echo "FAIL · el sustrato no ejecuto codigo de 32 bits"; fail=1; }
 
 echo "--- lineas de daVE ---"
