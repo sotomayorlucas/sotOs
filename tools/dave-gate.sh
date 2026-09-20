@@ -387,9 +387,15 @@ ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
 # dice que el SEGMENTO DE DATOS sirve, y el salto aterrizando en la direccion
 # TRUNCADA dice que EIP se trunco — que es lo que no pasa en modo largo.
 # Cada uno por separado se podria explicar de otra forma.
-[ "$(g 'HITO 7 · CODIGO DE 32 BITS EJECUTADO SOBRE seL4 · eax=0x12345678 · escribio 0x12345678 por DS')" -ge 1 ] \
-  && echo "PASS · HITO 7 · el SUSTRATO corre codigo de 32 bits · codigo, datos y pila" \
+[ "$(g 'HITO 7 · WoW64 EN MINIATURA · el hilo de 32 bits escribio 0x12345678 por DS')" -ge 1 ] \
+  && echo "PASS · HITO 7 · codigo de 32 bits: datos, pila Y la tabla Nt*" \
   || { echo "FAIL · el sustrato no ejecuto codigo de 32 bits"; fail=1; }
+
+# Y la SALIDA · lo que el hilo de 32 bits mando por la consola sale por la
+# MISMA consola que el de 64.  Un solo espacio de handles, una sola tabla.
+[ "$(g 'daVE/32: hola desde codigo de 32 bits')" -ge 1 ] \
+  && echo "PASS · HITO 7 · el texto lo IMPRIMIO codigo de 32 bits, por NtWriteFile" \
+  || { echo "FAIL · el hilo de 32 bits no llego a escribir"; fail=1; }
 
 echo "--- lineas de daVE ---"
 LC_ALL=C grep -a '══\|daVE/\|daVE:\|deception ·\|grafo ·' "$SLOG" | head -26

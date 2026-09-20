@@ -100,4 +100,40 @@ uint32_t dave_nt_dispatch_frame(void *ctx, uint32_t build,
                                 const dave_nt_frame_t *f,
                                 const dave_nt_mem_t *mem, uint64_t *out);
 
+/* ── EL THUNK DE WoW64 · Hito 7 ───────────────────────────────────────────
+ *
+ * Un hilo de 32 bits llama con la convencion `stdcall`: TODOS los argumentos
+ * en la pila, cada uno de CUATRO bytes.  La misma `Nt*` los espera en el ABI
+ * de 64: cuatro en registros y el resto de ocho en ocho.
+ *
+ * Convertir es ensanchar, y ensanchar tiene DOS reglas que no son la misma:
+ *
+ *   · un PUNTERO de 32 bits se extiende con CEROS · vive por debajo de 4 GiB
+ *     y el valor de arriba es cero de verdad;
+ *   · un PSEUDO-HANDLE se extiende con SIGNO · `NtCurrentProcess()` es
+ *     (HANDLE)-1, que en 32 bits es 0xFFFFFFFF y en 64 tiene que ser
+ *     0xFFFFFFFFFFFFFFFF.  Con ceros queda 0x00000000FFFFFFFF, que no es «yo
+ *     mismo»: es un handle que no existe.
+ *
+ * Y NO se puede decidir mirando el valor sin saber QUE es el argumento — por
+ * eso WoW64 de verdad lleva una tabla de thunks por parametro.  daVE hace lo
+ * que puede decir con honestidad: ensancha con ceros, y reconoce los DOS
+ * pseudo-handles por su valor exacto.  Un handle normal cabe en 32 bits sin
+ * ambiguedad, asi que la regla estrecha cubre el caso real y lo que no cubre
+ * queda dicho aqui.
+ *
+ * `esp` apunta al PRIMER argumento: no hay direccion de retorno, porque la
+ * puerta no es un `call` sino una instruccion que falla a proposito. */
+int dave_nt_args_from_stack32(uint32_t esp, uint8_t argc,
+                              const dave_nt_mem_t *mem,
+                              uint64_t out[DAVE_NT_MAX_ARGS]);
+
+/* El camino completo para un hilo de 32 bits · numero en eax, argumentos en
+ * la pila.  Va a la MISMA tabla que los de 64 bits, que es la restriccion del
+ * goal: dos tablas se separan, y separarse aqui significa que una muestra de
+ * 32 bits vea un sistema distinto del que ve la misma muestra de 64. */
+uint32_t dave_nt_dispatch_frame32(void *ctx, uint32_t build, uint32_t eax,
+                                  uint32_t esp, const dave_nt_mem_t *mem,
+                                  uint64_t *out);
+
 #endif /* DAVE_NT_FRAME_H */

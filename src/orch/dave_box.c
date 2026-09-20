@@ -244,7 +244,10 @@ typedef struct dave_box {
     /* HITO 7 · la sonda de 32 bits · ver dave_compat32_probe. */
     seL4_CPtr c32_tcb;
     uint64_t  c32_int3;
+    uint64_t  c32_gate;     /* donde el hilo de 32 bits entra a la tabla Nt* */
+    uint32_t  c32_con;      /* el handle de consola que le presta el cargador */
     int       c32_armed;
+    int       c32_called;   /* ¿la llamada de 32 bits llego a la tabla? */
 } dave_box_t;
 
 static dave_box_t g_box_pool[DAVE_BOX_POOL];
@@ -1086,6 +1089,10 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         return -1;
     }
     st->dave_entry_rcx = (uintptr_t)h;
+    /* El mismo handle se lo presta la sonda de 32 bits · que el codigo de 32
+     * escriba por el MISMO objeto que el de 64 es la mitad del punto: una
+     * sola tabla, un solo espacio de handles. */
+    b->c32_con = (uint32_t)h;
 
     /* La politica se instala DESPUES de registrar las implementaciones y antes
      * de arrancar la caja · instalarla antes no tendria a quien transformar, y
@@ -1149,6 +1156,12 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
 /* Donde aterriza el salto · SIN MAPEAR a proposito, y elegida para que se
  * reconozca de un vistazo en el log. */
 #define DAVE_C32_LAND  0x000000000BAD0000ull
+#define DAVE_C32_TEXT  0x0000000030002100ull   /* el texto que imprime */
+#define DAVE_C32_IOSB  0x0000000030002200ull   /* su IO_STATUS_BLOCK   */
+/* El numero de NtWriteFile en el build 26100 · el MISMO que usa el camino de
+ * 64 bits.  Dos tablas de numeros se separan, y separarse aqui significa que
+ * una muestra de 32 bits vea un sistema distinto. */
+#define DAVE_C32_SYSNO_WRITE 8u
 #define DAVE_C32_MAGIC 0x12345678u
 
 static void dave_compat32_probe(dave_box_t *b)
@@ -1205,7 +1218,13 @@ static void dave_compat32_probe(dave_box_t *b)
      *
      * Dos testigos: la direccion del fault y `rax`.  Ninguno de los dos se
      * explica sin el otro. */
-    uint8_t stub[32];
+    /* El mensaje que el codigo de 32 bits va a IMPRIMIR · lo escribe el
+     * cargador porque el stub no tiene de donde sacarlo, pero quien lo manda
+     * por la consola es el hilo de 32 bits, con SU syscall. */
+    static const char msg32[] = "daVE/32: hola desde codigo de 32 bits\n";
+    b->ctx.mem.write(b->ctx.mem.user, DAVE_C32_TEXT, msg32, sizeof(msg32) - 1);
+
+    uint8_t stub[96];
     int n = 0;
     stub[n++] = 0xB8;                        /* mov eax, 0x12345678 */
     stub[n++] = 0x78; stub[n++] = 0x56; stub[n++] = 0x34; stub[n++] = 0x12;
@@ -1216,7 +1235,37 @@ static void dave_compat32_probe(dave_box_t *b)
     stub[n++] = 0x00; stub[n++] = 0x20; stub[n++] = 0x00; stub[n++] = 0x30;
     stub[n++] = 0x60;                        /* pusha · SOLO 32 bits */
     stub[n++] = 0x61;                        /* popa                 */
-    stub[n++] = 0xE9;                        /* jmp rel32            */
+
+    /* ── LA LLAMADA · stdcall, TODO en la pila y de cuatro en cuatro ──────
+     *
+     * NtWriteFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock,
+     *             Buffer, Length, ByteOffset, Key) · nueve argumentos.
+     *
+     * Se empujan al REVES para que `[esp+0]` sea el primero.  No hay
+     * direccion de retorno porque la puerta no es un `call`: es una
+     * instruccion que falla a proposito, y daVE la reconoce POR SU DIRECCION
+     * —no por el opcode— que es como funciona `Wow64Transition` de verdad. */
+#define P32(v) do { stub[n++] = 0x68; uint32_t _v = (uint32_t)(v);            \
+                    stub[n++] = (uint8_t)_v;         stub[n++] = (uint8_t)(_v >> 8); \
+                    stub[n++] = (uint8_t)(_v >> 16); stub[n++] = (uint8_t)(_v >> 24); \
+                  } while (0)
+    P32(0);                                   /* Key           */
+    P32(0);                                   /* ByteOffset    */
+    P32(sizeof(msg32) - 1);                   /* Length        */
+    P32(DAVE_C32_TEXT);                       /* Buffer        */
+    P32(DAVE_C32_IOSB);                       /* IoStatusBlock */
+    P32(0);                                   /* ApcContext    */
+    P32(0);                                   /* ApcRoutine    */
+    P32(0);                                   /* Event         */
+    P32(b->c32_con);                          /* FileHandle    */
+#undef P32
+    stub[n++] = 0xB8;                        /* mov eax, <sysno NtWriteFile> */
+    stub[n++] = (uint8_t)DAVE_C32_SYSNO_WRITE;
+    stub[n++] = 0x00; stub[n++] = 0x00; stub[n++] = 0x00;
+    b->c32_gate = DAVE_C32_CODE + n;
+    stub[n++] = 0xCC;                        /* LA PUERTA */
+
+    stub[n++] = 0xE9;                        /* jmp rel32 */
     const uint64_t land = DAVE_C32_LAND;
     const uint64_t next = DAVE_C32_CODE + n + 4;
     uint32_t rel = (uint32_t)(land - next);  /* trunca a 32 bits · es el punto */
@@ -1251,6 +1300,83 @@ static void dave_compat32_probe(dave_box_t *b)
     printf("[dave] HITO 7 · sonda de 32 bits armada · codigo en 0x%llx · "
            "fault esperado en 0x%llx\n",
            (unsigned long long)DAVE_C32_CODE, (unsigned long long)int3_at);
+}
+
+/* LA PUERTA · un hilo de 32 bits entra a la MISMA tabla Nt*.
+ *
+ * Es `Wow64Transition` en miniatura: el codigo de 32 bits deja el numero en
+ * eax, los argumentos en su pila de cuatro en cuatro, y ejecuta una
+ * instruccion que falla en una DIRECCION CONOCIDA.  daVE la reconoce por la
+ * direccion —no por el opcode— que es como funciona de verdad: la puerta vive
+ * dentro de ntdll32 y el programa la llama, no la adivina.
+ *
+ * Lo que este manejador hace y el de 64 bits no tiene que hacer es ENSANCHAR:
+ * nueve dwords de la pila se convierten en nueve qwords para la misma `Nt*`.
+ * La regla —y su parte incomoda, los pseudo-handles— esta en frame.h.
+ *
+ * Devuelve 1 si la atendio. */
+static int dave_compat32_gate(dave_box_t *b)
+{
+    /* LA DIRECCION SALE DEL TCB, no del mensaje de fault.
+     *
+     * Para un `UserException` el MR1 que el bucle pasa como «addr» es el
+     * STACK POINTER, no el IP — para un `VMFault` si es la direccion.  El
+     * mismo parametro con dos significados segun el label, que es el defecto
+     * de siempre disfrazado de protocolo de seL4.
+     *
+     * Costó una vuelta: la puerta se disparo (rax=8, la pila con sus nueve
+     * dwords) y la comparacion fallo porque comparaba contra un RSP. */
+    seL4_UserContext r;
+    if (!b->c32_gate || !b->c32_tcb ||
+        seL4_TCB_ReadRegisters(b->c32_tcb, false, 0,
+                               sizeof(r) / sizeof(seL4_Word), &r) != 0)
+        return 0;
+    /* `int3` ES UN TRAP · el EIP guardado apunta a la instruccion SIGUIENTE,
+     * no a la puerta.  Es el hallazgo O26 otra vez, y esta vez a mi favor: no
+     * hay que avanzar nada al volver, porque el procesador ya avanzo.
+     *
+     * Compararlo con la direccion de la puerta «a secas» fallaba por uno, y
+     * el sintoma era que la llamada de 32 bits caia por el camino de
+     * excepciones normal — o sea, el programa recibia una excepcion que en
+     * realidad era una syscall. */
+    if (r.rip != b->c32_gate + 1) return 0;
+
+    uint64_t out = 0;
+    b->n_syscalls++;
+    uint32_t st = dave_nt_dispatch_frame32(&b->ctx, DAVE_BUILD,
+                                           (uint32_t)r.rax, (uint32_t)r.rsp,
+                                           &b->ctx.mem, &out);
+    /* El resultado va a EAX · en 32 bits el NTSTATUS vuelve ahi, y el hilo
+     * sigue en la instruccion de DESPUES de la puerta.  Dejarlo en la puerta
+     * lo haria fallar otra vez, para siempre. */
+    r.rax = st;
+    seL4_TCB_WriteRegisters(b->c32_tcb, false, 0,
+                            sizeof(r) / sizeof(seL4_Word), &r);
+    b->c32_called = 1;
+
+    /* EL VEREDICTO COMPLETO SE DA AQUI, y no en el aterrizaje del salto.
+     *
+     * El salto a la direccion truncada llega DESPUES, y para entonces la caja
+     * del programa de 64 bits ya termino — el veredicto se perdia.  La puerta
+     * ocurre mientras todo esta vivo, y ademas es el momento en que hay MAS
+     * que decir: a esta altura ya se sabe que el codigo corrio, que el
+     * segmento de datos sirve, que la pila sirve y que la llamada entro a la
+     * tabla.
+     *
+     * Los cuatro testigos van en UNA linea a proposito.  Cada uno por
+     * separado se podria explicar de otra forma; juntos, no. */
+    uint32_t magic = 0;
+    b->ctx.mem.read(b->ctx.mem.user, DAVE_C32_DATA, &magic, 4);
+    if (magic == DAVE_C32_MAGIC && st == 0)
+        printf("[dave] HITO 7 · WoW64 EN MINIATURA · el hilo de 32 bits "
+               "escribio 0x%x por DS, uso la pila (pusha/popa) y LLAMO A LA "
+               "MISMA TABLA Nt* (sysno %u → status 0x%x) con sus nueve "
+               "argumentos ensanchados de dword a qword\n",
+               magic, (unsigned)DAVE_C32_SYSNO_WRITE, st);
+    else
+        printf("[dave] HITO 7 · INCOMPLETO · magia=0x%x status=0x%x\n",
+               magic, st);
+    return 1;
 }
 
 /* La contesta el bucle de faults cuando llega el int3 · ver dave_box_exception. */
@@ -1401,6 +1527,10 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
      * despachador de excepciones le pondria un CONTEXT en la pila a un hilo
      * que corre en modo compatibilidad —donde ese CONTEXT no tiene sentido— y
      * el programa recibiria una excepcion que nunca lanzo. */
+    /* HITO 7 · la PUERTA va antes que el veredicto · el hilo de 32 bits pasa
+     * por aqui una vez por syscall y por el veredicto una sola vez, al final. */
+    if (b->c32_gate && dave_compat32_gate(b)) return 1;
+
     if (b->c32_armed) {
         /* Se lee del TCB DE LA SONDA y no del que el bucle cree que falto ·
          * `cur_fault_tcb` lo mantiene el lado de lucAs emparejando RSP, y la

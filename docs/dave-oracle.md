@@ -1607,11 +1607,62 @@ hecho por dos caminos distintos.
 El gate los exige en la misma línea. Cada uno por separado se podría explicar
 de otra forma.
 
-### Lo que esto **no** es
+### Y entonces: **WoW64 en miniatura**
 
-No es WoW64. Faltan el `ntdll` de 32 bits, los thunks de parámetros, el mapeo de
-la imagen por debajo de 4 GiB y el `Wow64Transition` que cambia de modo en mitad
-de una llamada.
+Con el sustrato completo, la pieza que falta es el *thunk*: un hilo de 32 bits
+llama con `stdcall` —todo en la pila, de cuatro en cuatro— y la misma `Nt*` los
+espera en el ABI de 64, cuatro en registros y el resto de ocho en ocho.
 
-Lo que **sí** es: el sustrato completo —código, datos y pila de 32 bits— que era
-lo único que daVE no podía arreglar desde su lado.
+```
+daVE/32: hola desde codigo de 32 bits
+[dave] HITO 7 · WoW64 EN MINIATURA · el hilo de 32 bits escribio 0x12345678
+       por DS, uso la pila (pusha/popa) y LLAMO A LA MISMA TABLA Nt*
+       (sysno 8 → status 0x0) con sus nueve argumentos ensanchados
+```
+
+Esa primera línea **la imprimió código de 32 bits**, con `NtWriteFile`, por el
+mismo handle de consola que usa el de 64. Un solo espacio de handles, una sola
+tabla — que es la restricción del goal: dos tablas se separan, y separarse aquí
+significa que una muestra de 32 bits vea un sistema distinto del que ve la misma
+muestra de 64.
+
+**La puerta se reconoce por su DIRECCIÓN, no por el opcode** — que es como
+funciona `Wow64Transition` de verdad: vive dentro de `ntdll32` y el programa la
+llama, no la adivina.
+
+### Ensanchar tiene dos reglas, y no son la misma
+
+| qué | cómo |
+|---|---|
+| un **puntero** de 32 bits | con **ceros** · vive por debajo de 4 GiB |
+| un **pseudo-handle** | con **signo** · `NtCurrentProcess()` es `(HANDLE)-1`, y con ceros queda `0x00000000FFFFFFFF`, que no es «yo mismo»: es un handle que no existe |
+
+No se puede decidir mirando el valor sin saber **qué es** el argumento — por eso
+WoW64 de verdad lleva una tabla de thunks por parámetro. daVE hace lo que puede
+defender: ensancha con ceros y reconoce los dos pseudo-handles por su valor
+exacto. Lo que no cubre queda dicho en `frame.h`.
+
+### Dos errores por uno, los dos del mismo tipo
+
+**`addr` significa dos cosas según el label.** Para un `VMFault`, el `MR1` que el
+bucle pasa como «addr» es la dirección del fault; para un `UserException` es el
+**stack pointer**. La puerta se disparó —`rax=8`, la pila con sus nueve
+dwords— y la comparación falló porque comparaba una dirección de código contra
+un RSP.
+
+**`int3` es un trap.** El EIP guardado apunta a la instrucción *siguiente*. Es
+el hallazgo O26 otra vez, esta vez a favor: no hay que avanzar nada al volver,
+porque el procesador ya avanzó. Comparar contra la dirección de la puerta «a
+secas» fallaba por uno, y el síntoma era que la llamada de 32 bits caía por el
+camino de excepciones — o sea, **el programa recibía una excepción que en
+realidad era una syscall**.
+
+### Lo que todavía **no** es
+
+No es WoW64 completo. Faltan el `ntdll` de 32 bits de verdad (con su tabla de
+exportaciones y sus stubs), el mapeo de una imagen PE32 por debajo de 4 GiB, la
+tabla de thunks por parámetro, y el `Wow64Transition` que cambia de modo en
+mitad de una llamada en vez de usar una puerta que falla.
+
+Lo que **sí** es: el camino entero —modo, segmentos, pila, puerta y thunk—
+recorrido de punta a punta por una llamada de verdad.
