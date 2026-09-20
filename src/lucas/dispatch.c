@@ -64,6 +64,7 @@ int64_t lucas_sys_geteuid         (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_getegid         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_gettimeofday    (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_clock_gettime   (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+int64_t lucas_sys_time            (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_fcntl           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_munmap          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_writev          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -444,6 +445,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_getegid:      return lucas_sys_getegid;
         case LX_SYS_gettimeofday: return lucas_sys_gettimeofday;
         case LX_SYS_clock_gettime:return lucas_sys_clock_gettime;
+        case LX_SYS_time:         return lucas_sys_time;
         case LX_SYS_fcntl:        return lucas_sys_fcntl;
         case LX_SYS_munmap:       return lucas_sys_munmap;
         case LX_SYS_readv:        return lucas_sys_readv;

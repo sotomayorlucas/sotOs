@@ -1848,6 +1848,31 @@ int64_t lucas_sys_gettimeofday(lucas_state_t *st, uint64_t tv_vaddr,
     return 0;
 }
 
+/* time(2) · SEGUNDOS DESDE EPOCH.
+ *
+ * Es el syscall mas viejo y mas simple del ABI, y faltaba: 75 llamadas con
+ * ENOSYS en una sola sesion de recon.  glibc normalmente lo resuelve por el
+ * vDSO sin bajar al kernel, asi que no se nota hasta que un binario toma el
+ * camino del syscall — y entonces recibe -ENOSYS donde espera una fecha.
+ *
+ * Lo encontro la cobertura contra userland REAL.  Ninguna prueba propia lo
+ * habria pedido: `time()` es lo que usa el codigo de otros.
+ *
+ * Linux escribe el valor en `*tloc` cuando no es NULL Y ADEMAS lo devuelve;
+ * devolver solo una de las dos cosas rompe a los dos tipos de llamador. */
+int64_t lucas_sys_time(lucas_state_t *st, uint64_t tloc_vaddr,
+                       uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                       uint64_t _a4, uint64_t _a5) {
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    int64_t sec, nsec;
+    lucas_now_realtime(&sec, &nsec);
+    if (tloc_vaddr) {
+        if (lucas_copy_to_client(st, tloc_vaddr, &sec, sizeof(sec)) != 0)
+            return -(int64_t)LX_EFAULT;
+    }
+    return sec;
+}
+
 #define LX_CLOCK_MONOTONIC 1
 int64_t lucas_sys_clock_gettime(lucas_state_t *st, uint64_t clockid,
                                  uint64_t tp_vaddr, uint64_t _a2, uint64_t _a3,

@@ -2,6 +2,7 @@
 #include "state.h"
 #include "dispatch.h"
 #include <lucas/syscalls.h>
+#include <lucas/linux_abi.h>   /* LX_ENOSYS · el contador de cobertura */
 #include <orch/proto.h>
 #include <sotguard/event.h>
 #include <sottrace/trace.h>
@@ -682,6 +683,27 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         if (ret == LUCAS_EXEC_REPLY_RAW) {
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
             return -3;
+        }
+
+        /* ── COBERTURA · TODO ENOSYS SE ANOTA, VENGA DE DONDE VENGA ─────────
+         *
+         * Habia un diagnostico de ENOSYS, pero SOLO en el caso por omision del
+         * despacho: el syscall que no esta en la tabla.  Los que SI estan y el
+         * handler devuelve -ENOSYS igual —una opcion que no soportamos, un
+         * modo que falta— no se anotaban en ningun lado.
+         *
+         * El medidor de cobertura conto CERO huecos en una corrida donde
+         * `uptime` le dijo al atacante «Function not implemented» en la cara.
+         * Un instrumento que mide de menos es peor que no tener instrumento:
+         * dice que no hay trabajo.
+         *
+         * Se anota aqui, que es el unico sitio por donde pasan TODOS los
+         * retornos, con el numero y los dos primeros argumentos — que es lo
+         * que hace falta para saber QUE variante del syscall falto. */
+        if (ret == -(int64_t)LX_ENOSYS) {
+            printf("[cov] ENOSYS sysno=%u pid=%d a0=0x%lx a1=0x%lx\n",
+                   (unsigned)sysno, st ? st->synthetic_pid : -1,
+                   (unsigned long)mr_rdi, (unsigned long)mr_rsi);
         }
 
         regs.rax = (uint64_t)ret;
