@@ -57,6 +57,11 @@ _Static_assert(sizeof(dave_io_status_block_t) == 16,
 /* NTSTATUS que esta capa devuelve · verificados contra shared/ntstatus.h del
  * Windows Kit de este disco, no escritos de memoria. */
 #define DAVE_STATUS_ACCESS_VIOLATION     0xC0000005u
+/* STATUS_INVALID_CID · «ese pid/tid no existe».  NO es INVALID_PARAMETER ni
+ * INVALID_HANDLE: es la respuesta propia de las llamadas que reciben un CLIENT_ID
+ * en vez de un handle, y un programa las distingue — «el numero esta mal» y
+ * «el proceso no esta» llevan a sitios distintos. */
+#define DAVE_STATUS_INVALID_CID          0xC000000Bu
 #define DAVE_STATUS_INFO_LENGTH_MISMATCH 0xC0000004u
 #define DAVE_STATUS_PARTIAL_COPY         0x8000000Du
 #define DAVE_STATUS_INVALID_INFO_CLASS   0xC0000003u

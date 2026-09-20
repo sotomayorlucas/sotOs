@@ -623,7 +623,44 @@ static BOOL  WINAPI ds_TlsSetValue(DWORD i, void *v)
 static BOOL WINAPI ds_not_impl(void)
 { ds_SetLastError(120 /*ERROR_CALL_NOT_IMPLEMENTED*/); return FALSE; }
 
+/* ── `__imp_X` NO ALCANZA · HACE FALTA TAMBIEN EL SIMBOLO `X` ─────────────
+ *
+ * Un `__declspec(dllimport)` hace que el compilador emita `call [__imp_X]`, y
+ * para eso la variable sola basta.  Pero cuando la cabecera NO lo declara asi
+ * —y muchas no: `EnumProcesses` de psapi.h es una— el compilador emite
+ * `call X` a secas.
+ *
+ * Ahi el enlazador de mingw no falla: aplica AUTO-IMPORT.  Ve que existe
+ * `__imp_X`, emite `call __imp_X` —una llamada A LA VARIABLE— y anota una
+ * entrada en `__RUNTIME_PSEUDO_RELOC_LIST__` para que
+ * `_pei386_runtime_relocator()` la reescriba al arrancar.
+ *
+ * ESE RELOCADOR VIVE EN LA CRT DE MINGW, Y ESTOS BINARIOS SE ENLAZAN CON
+ * `-nostdlib`.  Nunca corre.  El programa termina llamando a la DIRECCION DE
+ * UN PUNTERO, o sea saltando a ocho bytes de datos.
+ *
+ * El sintoma no se parece en nada a la causa: un `ifetch` en `.data` sobre
+ * los bytes de una direccion.  La corrida de `info.c` se moria ahi desde el
+ * principio y perdia sus ultimas treinta aserciones sin que nada lo dijera,
+ * porque «se murio» y «llego al final» se veian igual en la metrica de
+ * linea maxima.
+ *
+ * La salida no es implementar el relocador: es que no haga falta.  Con el
+ * simbolo `X` definido, el enlazador resuelve directo y no hay auto-import. */
 #define IMP(name, fn) void *__imp_##name = (void *)(fn)
+
+/* El thunk que define `X` · se emite APARTE, al final del archivo.
+ *
+ * Aparte porque este ensamblador de COFF no tiene `.pushsection`: hay que
+ * cambiar de seccion a mano, y un `.text`/`.data` por entrada deja al
+ * ensamblador donde UNO CREE que estaba y no donde estaba.  Con un bloque por
+ * entrada, el `ret` final de una funcion termino emitido en `.data` — la
+ * pagina no es ejecutable y el fault volvio a ser un `ifetch` sobre datos, o
+ * sea el MISMO sintoma que se venia arreglando, producido por el arreglo.
+ *
+ * Con un bloque UNICO se entra a `.text` una vez y se termina ahi, que es la
+ * seccion por defecto. */
+#define THUNK(name)  ".globl " #name "\n" #name ": jmp *__imp_" #name "(%rip)\n"
 IMP(GetModuleHandleA, ds_GetModuleHandleA);
 IMP(GetProcAddress, ds_GetProcAddress);
 IMP(FreeLibrary, ds_FreeLibrary);
@@ -1118,3 +1155,148 @@ static void *ds_kernel32_by_name(const char *n)
         if (ds_streq_i(DS_K32[i].name, n)) return *DS_K32[i].fn;
     return 0;
 }
+
+/* ── LOS THUNKS · ver el comentario de `THUNK`, arriba ────────────────────
+ *
+ * Faltan DOS a proposito —`__acrt_iob_func` y `_get_osfhandle`— porque su
+ * simbolo real ya lo define este mismo archivo.  Un thunk ahi seria una
+ * SEGUNDA definicion del mismo nombre, y el ensamblador la rechaza: asi se
+ * descubrio, de paso, que `build.sh` se tragaba los errores del ENSAMBLADOR
+ * (los escribe con `Error:`, no `error:`) y reportaba «ok» sobre el .exe de
+ * la compilada anterior. */
+__asm__(".text\n"
+        THUNK(GetModuleHandleA)
+        THUNK(GetProcAddress)
+        THUNK(FreeLibrary)
+        THUNK(GetLastError)
+        THUNK(SetLastError)
+        THUNK(GetProcessHeap)
+        THUNK(HeapAlloc)
+        THUNK(HeapFree)
+        THUNK(HeapReAlloc)
+        THUNK(CloseHandle)
+        THUNK(ExitProcess)
+        THUNK(GetTickCount)
+        THUNK(Sleep)
+        THUNK(WaitForSingleObject)
+        THUNK(WaitForMultipleObjects)
+        THUNK(CreateEventA)
+        THUNK(SetEvent)
+        THUNK(CreateMutexA)
+        THUNK(ReleaseMutex)
+        THUNK(GetCurrentProcessId)
+        THUNK(GetProcessId)
+        THUNK(GetConsoleMode)
+        THUNK(SetConsoleMode)
+        THUNK(SetErrorMode)
+        THUNK(SetUnhandledExceptionFilter)
+        THUNK(GetEnvironmentVariableA)
+        THUNK(TlsAlloc)
+        THUNK(TlsGetValue)
+        THUNK(TlsSetValue)
+        THUNK(CreateThread)
+        THUNK(CreateProcessA)
+        THUNK(GetExitCodeProcess)
+        THUNK(SignalObjectAndWait)
+        THUNK(GetQueuedCompletionStatus)
+        THUNK(GetQueuedCompletionStatusEx)
+        THUNK(PostQueuedCompletionStatus)
+        THUNK(LoadLibraryA)
+        THUNK(GetModuleHandleW)
+        THUNK(GetModuleFileNameW)
+        THUNK(GetSystemInfo)
+        THUNK(IsBadStringPtrW)
+        THUNK(IsBadStringPtrA)
+        THUNK(VirtualAlloc)
+        THUNK(VirtualFree)
+        THUNK(VirtualProtect)
+        THUNK(VirtualQuery)
+        THUNK(ReadProcessMemory)
+        THUNK(TerminateProcess)
+        THUNK(ExitThread)
+        THUNK(CreateEventW)
+        THUNK(CreateFileA)
+        THUNK(CreateFileW)
+        THUNK(CreateFileMappingA)
+        THUNK(CreateFileMappingW)
+        THUNK(MapViewOfFile)
+        THUNK(UnmapViewOfFile)
+        THUNK(SetEndOfFile)
+        THUNK(SetFilePointer)
+        THUNK(DeleteFileA)
+        THUNK(WriteFile)
+        THUNK(OpenProcess)
+        THUNK(IsWow64Process)
+        THUNK(FileTimeToSystemTime)
+        THUNK(SystemTimeToTzSpecificLocalTime)
+        THUNK(AddAccessAllowedAce)
+        THUNK(ContinueDebugEvent)
+        THUNK(DebugActiveProcess)
+        THUNK(DebugActiveProcessStop)
+        THUNK(WaitForDebugEvent)
+        THUNK(DuplicateTokenEx)
+        THUNK(GetTokenInformation)
+        THUNK(OpenProcessToken)
+        THUNK(InitializeAcl)
+        THUNK(InitializeSecurityDescriptor)
+        THUNK(SetSecurityDescriptorDacl)
+        THUNK(SetHandleInformation)
+        THUNK(GetPriorityClass)
+        THUNK(SetPriorityClass)
+        THUNK(SuspendThread)
+        THUNK(ResumeThread)
+        THUNK(K32EnumProcesses)
+        THUNK(DeleteFileW)
+        THUNK(GetTempPathW)
+        THUNK(GetTempFileNameW)
+        THUNK(RegSetKeyValueW)
+        THUNK(RegSaveKeyW)
+        THUNK(RegDeleteTreeW)
+        THUNK(RegDeleteKeyValueW)
+        THUNK(LookupPrivilegeValueA)
+        THUNK(AdjustTokenPrivileges)
+        THUNK(CloseDesktop)
+        THUNK(CloseWindowStation)
+        THUNK(CreateDesktopA)
+        THUNK(CreateMailslotA)
+        THUNK(CreateMutexW)
+        THUNK(CreateNamedPipeA)
+        THUNK(CreateSemaphoreA)
+        THUNK(CreateWaitableTimerA)
+        THUNK(CreateWindowStationA)
+        THUNK(GetProcessWindowStation)
+        THUNK(GetTempFileNameA)
+        THUNK(GetTempPathA)
+        THUNK(GetThreadDesktop)
+        THUNK(GetThreadId)
+        THUNK(GetWindowsDirectoryA)
+        THUNK(OpenDesktopA)
+        THUNK(OpenInputDesktop)
+        THUNK(OpenWindowStationA)
+        THUNK(ReadFile)
+        THUNK(CharLowerW)
+        THUNK(CreateDirectoryA)
+        THUNK(CreateDirectoryW)
+        THUNK(CreateIoCompletionPort)
+        THUNK(DuplicateHandle)
+        THUNK(FindClose)
+        THUNK(FindFirstFileW)
+        THUNK(GetCurrentDirectoryW)
+        THUNK(GetFileAttributesA)
+        THUNK(GetFileAttributesW)
+        THUNK(GetFileInformationByHandle)
+        THUNK(GetOverlappedResult)
+        THUNK(GetSystemDirectoryW)
+        THUNK(GetTempFileNameW2)
+        THUNK(GetWindowsDirectoryW)
+        THUNK(lstrcmpiW)
+        THUNK(lstrcmpW)
+        THUNK(MultiByteToWideChar)
+        THUNK(QueueUserAPC)
+        THUNK(RemoveDirectoryA)
+        THUNK(RemoveDirectoryW)
+        THUNK(ResetEvent)
+        THUNK(SetFileAttributesA)
+        THUNK(SetFileAttributesW)
+        THUNK(SleepEx)
+);

@@ -140,8 +140,24 @@ cc_one() {
 
 ok=0; bad=0
 for t in $TESTS; do
+    rm -f "$OUT/$t.exe"        # ver el comentario del filtro, abajo
     err="$(cc_one "$t")"
-    if [ -f "$OUT/$t.exe" ] && [ -z "$(echo "$err" | grep -E '^.*error:')" ]; then
+    # EL FILTRO MIRA `error:` EN MINUSCULA **Y** `Error:` EN MAYUSCULA.
+    #
+    # Con solo la primera se le escapaban los del ENSAMBLADOR, que los escribe
+    # asi:  `...ccX6knCh.s:757: Error: symbol X is already defined`.
+    #
+    # Y el modo de fallar era el peor posible: `$OUT/$t.exe` es el .exe de la
+    # compilada ANTERIOR, que sigue ahi.  La condicion lo encontraba, no veia
+    # ningun `error:`, y el build decia `ok` sobre un binario que esta
+    # compilada no habia producido.  Una vuelta entera del oraculo se midio
+    # contra un artefacto viejo creyendo que llevaba el arreglo.
+    #
+    # Es la misma familia que la «copia versionada» de mas abajo: DOS
+    # REGISTROS DEL MISMO HECHO —«lo que se acaba de compilar» y «el archivo
+    # que hay en disco»— y nada que los ate.  Por eso ahora el .exe se BORRA
+    # antes de compilar: si la compilada falla, no queda nada que confundir.
+    if [ -f "$OUT/$t.exe" ] && [ -z "$(echo "$err" | grep -E 'error:|Error:|undefined reference')" ]; then
         ok=$((ok+1)); printf '  %-12s ok\n' "$t"
     else
         bad=$((bad+1))

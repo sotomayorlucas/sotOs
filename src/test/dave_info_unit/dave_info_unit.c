@@ -46,7 +46,9 @@ static dave_io_ctx_t       C;
 #define BUF  ((uint64_t)GBASE + 0x400)
 #define RLEN ((uint64_t)GBASE + 0x100)
 
+#define DATA ((uint64_t)GBASE + 0x2000)   /* donde cae el nombre de imagen */
 static void put64(uint64_t at, uint64_t v){ memcpy(gm + (at-GBASE), &v, 8); }
+static void put32(uint64_t at, uint32_t v){ memcpy(gm + (at-GBASE), &v, 4); }
 static uint64_t get64(uint64_t at){ uint64_t v; memcpy(&v, gm + (at-GBASE), 8); return v; }
 static uint32_t get32(uint64_t at){ uint32_t v; memcpy(&v, gm + (at-GBASE), 4); return v; }
 static uint16_t get16(uint64_t at){ uint16_t v; memcpy(&v, gm + (at-GBASE), 2); return v; }
@@ -106,6 +108,12 @@ static int starts(const char *s, const char *p)
 
 #define ProcessBasicInformation    0u
 #define ProcessDebugPort           7u
+#define SystemKernelDebuggerInformation    35u
+#define SystemKernelDebuggerInformationEx 149u
+#define SystemRegistryQuotaInformation     37u
+#define SystemTimeAdjustmentInformation    28u
+#define SystemLogicalProcessorInformation  73u
+#define SystemProcessorPerformanceInformation 8u
 #define ProcessWow64Information   26u
 #define ProcessImageFileName      27u
 #define ProcessImageFileNameWin32 43u
@@ -627,6 +635,166 @@ int main(void)
         C.is32 = 0;
         chk(QIP(CURRENT_PROCESS, ProcessDebugPort, BUF, 8, RLEN) == S_SUCCESS,
             "y OCHO para uno de 64 · el mismo campo, dos anchos");
+    }
+
+    grp("S · SIETE CLASES NUEVAS · las que una muestra usa para medir la maquina");
+    {
+        /* Cada una con su tamaño verificado contra las cabeceras del oraculo,
+         * y todas del mismo tipo: aceptan un buffer MAS GRANDE y devuelven
+         * siempre el tamaño real.  Tratarlas como fijas rechaza una llamada
+         * legitima; tratarlas como variables acepta cualquier cosa. */
+        reset();
+        C.n_processors = 4;
+
+        /* EL DEPURADOR DE KERNEL · los dos campos estan AL REVES uno del
+         * otro, y esa es toda la trampa. */
+        chk(QSI(SystemKernelDebuggerInformation, BUF, 2, RLEN) == S_SUCCESS,
+            "SystemKernelDebuggerInformation contesta con sus DOS bytes");
+        chk(get32(RLEN) == 2, "y el largo es 2");
+        { uint8_t a = gm[BUF - GBASE], b = gm[BUF - GBASE + 1];
+          chk(a == 0, "DebuggerEnabled = FALSE · no hay depurador de kernel");
+          chk(b == 1,
+              "y DebuggerNotPresent = TRUE · el campo esta NEGADO respecto "
+              "del anterior, asi que copiarle el valor contesta «hay un "
+              "depurador conectado» a una maquina limpia"); }
+        chk(QSI(SystemKernelDebuggerInformation, BUF, 8, RLEN) == S_SUCCESS,
+            "un buffer mas grande vale");
+        chk(get32(RLEN) == 2, "…y el largo sigue siendo 2");
+        chk(QSI(SystemKernelDebuggerInformation, BUF, 1, RLEN)
+                == S_LEN_MISMATCH, "uno mas chico no");
+
+        reset(); C.n_processors = 4;
+        chk(QSI(SystemKernelDebuggerInformationEx, BUF, 3, RLEN) == S_SUCCESS,
+            "la version Ex son TRES bytes");
+        chk(gm[BUF - GBASE + 2] == 0,
+            "y su tercer campo es `DebuggerPresent`, NO negado · la Ex "
+            "invierte el sentido del ultimo campo respecto de la vieja, asi "
+            "que reusar la estructura de dos y sumarle un byte contesta lo "
+            "contrario justo donde importa");
+
+        /* LA TOPOLOGIA · el numero sale del MISMO sitio que SystemBasic. */
+        reset(); C.n_processors = 4;
+        chk(QSI(SystemLogicalProcessorInformation, BUF, 6 * 32, RLEN)
+                == S_SUCCESS, "SystemLogicalProcessorInformation contesta");
+        chk(get32(RLEN) == 6 * 32,
+            "cuatro nucleos + un nodo NUMA + un paquete, de 32 bytes cada "
+            "uno · 32 y no 16: la union lleva un ULONGLONG[2] que la alinea "
+            "a ocho, y contar la rama corta corre todas las entradas menos "
+            "la primera");
+        { uint32_t bits = 0;
+          for (int i = 0; i < 6; ++i) {
+              uint32_t rel = get32(BUF + (uint64_t)i * 32 + 8);
+              if (rel != 0) continue;              /* RelationProcessorCore */
+              uint64_t m = get64(BUF + (uint64_t)i * 32);
+              for (; m; m >>= 1) bits += (uint32_t)(m & 1);
+          }
+          chk(bits == C.n_processors,
+              "y los bits de las mascaras de tipo Core suman EXACTAMENTE el "
+              "numero de procesadores · el oraculo lo cruza contra el que "
+              "saco de SystemBasicInformation (info.c:1225), asi que dos "
+              "registros del mismo hecho se veria desde afuera"); }
+
+        /* LOS TIEMPOS POR PROCESADOR · la sonda del reloj. */
+        reset(); C.n_processors = 2; C.uptime_100ns = 36000000000ull; /* 1 h */
+        chk(QSI(SystemProcessorPerformanceInformation, BUF, 2 * 48, RLEN)
+                == S_SUCCESS, "SystemProcessorPerformanceInformation contesta");
+        chk(get32(RLEN) == 2 * 48,
+            "48 bytes por procesador · con el relleno final que imponen los "
+            "LARGE_INTEGER; contar 44 corre todas las entradas menos la "
+            "primera");
+        { uint64_t idle0 = get64(BUF), kern0 = get64(BUF + 8);
+          uint64_t idle1 = get64(BUF + 48);
+          chk(idle0 + kern0 == C.uptime_100ns,
+              "ocioso + kernel = el UPTIME que daVE ya publica por otro lado "
+              "· una maquina cuyo tiempo encendida no cuadra con lo que sus "
+              "nucleos hicieron es un tell PEOR que un uptime corto, porque "
+              "ninguna maquina real lo tiene");
+          chk(idle1 == C.uptime_100ns,
+              "y el segundo nucleo esta ocioso entero, que es literalmente "
+              "cierto en esta caja"); }
+
+        /* LA CUOTA DEL REGISTRO Y EL AJUSTE DEL RELOJ · los tamaños. */
+        reset(); C.n_processors = 1;
+        chk(QSI(SystemRegistryQuotaInformation, BUF, 16, RLEN) == S_SUCCESS,
+            "SystemRegistryQuotaInformation son DIECISEIS bytes");
+        chk(get32(RLEN) == 16,
+            "…y no doce · el PVOID final alinea la estructura a ocho, asi "
+            "que hay cuatro bytes de relleno tras el segundo ULONG");
+        chk(QSI(SystemTimeAdjustmentInformation, BUF, 12, RLEN) == S_SUCCESS,
+            "SystemTimeAdjustmentInformation son DOCE");
+        chk(get32(BUF) == get32(BUF + 4),
+            "TimeAdjustment y TimeIncrement coinciden · daVE no sincroniza "
+            "con nada, y el incremento es SU periodo, no una constante");
+        chk(gm[BUF - GBASE + 8] == 1, "y el ajuste esta DESACTIVADO");
+    }
+
+    grp("Q · pid → NOMBRE DE IMAGEN · un protocolo de cuatro pasos");
+    {
+        /* El buffer es de ENTRADA Y SALIDA, y NT contesta en cuatro pasos
+         * distinguibles.  Fundirlos en «fallo» le quita al programa la unica
+         * forma de saber si tiene que agrandar el buffer o si el pid no
+         * estaba. */
+        #define SPII 88u
+        reset();
+        C.pid = 3; C.image_name = "muestra.exe";
+
+        /* Paso 0 · `ImageName.Length` tiene que venir en CERO, Y ESO SE
+         * COMPRUEBA ANTES QUE EL PID.  El oraculo lo mide con un pid
+         * inexistente Y un Length puesto, y exige INVALID_PARAMETER: el
+         * ORDEN de las comprobaciones es observable. */
+        put64(BUF, 0xDEADBEEFull);          /* pid que no existe */
+        put32(BUF + 8, 0x00040004u);        /* Length = 4 (bajo), MaximumLength = 4 */
+        put64(BUF + 16, DATA);
+        chk(QSI(SPII, BUF, 24, RLEN) == 0xC000000Du,
+            "con `Length` puesto: INVALID_PARAMETER · y NO INVALID_CID, "
+            "aunque el pid tampoco exista · la comprobacion del campo de "
+            "salida va PRIMERO");
+
+        /* Paso 1 · el pid no existe. */
+        put64(BUF, 0xDEADBEEFull);
+        put32(BUF + 8, 0);
+        put64(BUF + 16, 0);
+        chk(QSI(SPII, BUF, 24, RLEN) == 0xC000000Bu,
+            "un pid que no existe: INVALID_CID · no INVALID_PARAMETER y no "
+            "INVALID_HANDLE · son tres respuestas distintas sobre tres "
+            "preguntas distintas");
+        chk(get32(RLEN) == 24, "y el largo de la estructura sale igual");
+        chk(get32(BUF + 8) == 0, "sin tocar `ImageName`");
+
+        /* Paso 2 · existe, pero no hay sitio · se dice CUANTO hace falta. */
+        put64(BUF, 3);
+        put32(BUF + 8, 0);
+        put64(BUF + 16, 0);
+        chk(QSI(SPII, BUF, 24, RLEN) == S_LEN_MISMATCH,
+            "el pid propio con MaximumLength 0: INFO_LENGTH_MISMATCH");
+        uint16_t maxl = (uint16_t)(get32(BUF + 8) >> 16);
+        uint16_t len0 = (uint16_t)get32(BUF + 8);
+        chk(len0 == 0, "`Length` queda en cero · todavia no se escribio nada");
+        chk(maxl > 2 && (maxl & 1) == 0,
+            "y `MaximumLength` dice cuanto hace falta · el nombre MAS los dos "
+            "bytes del terminador");
+
+        /* Paso 3 · hay sitio pero el Buffer no se puede escribir · el largo
+         * YA sale puesto, porque se supo antes de intentar. */
+        put64(BUF, 3);
+        { uint32_t lm = ((uint32_t)maxl << 16); put32(BUF + 8, lm); }
+        put64(BUF + 16, 0);                 /* Buffer NULL */
+        chk(QSI(SPII, BUF, 24, RLEN) == 0xC0000005u,
+            "con sitio y sin Buffer: ACCESS_VIOLATION");
+        chk((uint16_t)get32(BUF + 8) == maxl - 2,
+            "…pero `Length` YA salio puesto · el llamador se queda sabiendo "
+            "cuanto medía aunque la escritura no se haya podido hacer");
+
+        /* Paso 4 · y ahora si. */
+        put64(BUF, 3);
+        { uint32_t lm = ((uint32_t)maxl << 16); put32(BUF + 8, lm); }
+        put64(BUF + 16, DATA);
+        chk(QSI(SPII, BUF, 24, RLEN) == S_SUCCESS, "con todo puesto: exito");
+        chk((uint16_t)get32(BUF + 8) == maxl - 2, "con su largo");
+        chk(get32(DATA) == 0x005Cu || (get32(DATA) & 0xFFFFu) == 0x005Cu,
+            "y el nombre empieza por `\\` · es la ruta del espacio de NT, la "
+            "MISMA que devuelve ProcessImageFileName · dos rutas para un pid "
+            "harian creer a un analista que hay dos imagenes");
     }
 
     printf("dave_info_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

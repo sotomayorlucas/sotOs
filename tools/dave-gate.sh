@@ -373,8 +373,24 @@ ntcheck error   "${DAVE_NTDLL_MAX_ERROR:-0}"
 ntexec  error   "${DAVE_NTDLL_EXEC_ERROR:-1440}"
 ntcheck large_int "${DAVE_NTDLL_MAX_LI:-38}"
 ntexec  large_int "${DAVE_NTDLL_EXEC_LI:-650}"
-ntcheck info    "${DAVE_NTDLL_MAX_INFO:-391}"
-ntreach info    "${DAVE_NTDLL_MIN_REACH_INFO:-4017}"
+# info.c PASO A LA METRICA HONESTA · y por que se pudo.
+#
+# Hasta ahora llevaba `ntreach` —la linea mas alta reportada—, que es el proxy
+# que este archivo ya documenta como malo: BAJA cuando algo se arregla.  Se vio
+# en vivo: al modelar siete clases de `NtQuerySystemInformation` el piso salto
+# de 4017 a 3911 y el gate dijo «la corrida se murio antes» sobre una corrida
+# que iba MEJOR — las aserciones de las ultimas lineas habian dejado de fallar,
+# asi que dejaron de imprimirse.
+#
+# Pero el piso tampoco se podia cambiar por `ntexec`, porque `info.c` NUNCA
+# imprimia su resumen: se moria de verdad, en un salto a `.data`.  La causa
+# estaba en el ARNES —auto-import de mingw sin su relocador; ver winshim.c— y
+# hasta arreglarla las dos metricas estaban ciegas a la mitad del archivo.
+#
+# Con la suite llegando al final, `ntexec` mide lo unico que no tiene dos
+# significados: cuantas aserciones se EVALUARON.
+ntcheck info    "${DAVE_NTDLL_MAX_INFO:-354}"
+ntexec  info    "${DAVE_NTDLL_MIN_INFO_EXEC:-1180}"
 
 [ "$(g 'ORACULO · virtual.c')" -ge 1 ] && [ "$(g 'ORACULO · info.c')" -ge 1 ] \
   && echo "PASS · virtual.c e info.c tambien corrieron · 4550 aserciones mas" \

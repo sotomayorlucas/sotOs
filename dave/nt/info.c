@@ -29,6 +29,7 @@
  */
 #include "peb.h"
 #include "io.h"
+#include "../reg/store.h"
 #include "object.h"     /* la lista de procesos enumera los HILOS vivos */
 #include "../nt_table.h"
 #include "../deception/policy.h"
@@ -53,6 +54,17 @@
 #define DAVE_SystemTimeOfDayInformation 3
 #define DAVE_SystemHandleInformation   16
 #define DAVE_SystemFileCacheInformation 21
+/* Los numeros salen del enum de `external/wine-tests/include/winternl.h`, que
+ * es la misma cabecera contra la que compila el oraculo.  Escribirlos de
+ * memoria haria que daVE contestara una clase por otra — y eso no falla:
+ * devuelve una estructura perfectamente formada sobre otra pregunta. */
+#define DAVE_SystemProcessorPerformanceInformation  8    /* winternl.h:1923 */
+#define DAVE_SystemTimeAdjustmentInformation       28    /* :1944 */
+#define DAVE_SystemKernelDebuggerInformation       35    /* :1952 */
+#define DAVE_SystemRegistryQuotaInformation        37    /* :1954 */
+#define DAVE_SystemLogicalProcessorInformation     73    /* :1990 */
+#define DAVE_SystemProcessIdInformation            88    /* :2005 */
+#define DAVE_SystemKernelDebuggerInformationEx    149    /* :2066 */
 
 /* `fixed` = la clase tiene un tamaño FIJO.
  *
@@ -127,6 +139,22 @@ static uint32_t put_ptr(dave_io_ctx_t *c, uint64_t buf, uint64_t buflen,
     if (c->is32) { uint32_t v32 = (uint32_t)v;
                    return put_out(c, buf, buflen, &v32, 4, retlen_ptr); }
     return put_out(c, buf, buflen, &v, 8, retlen_ptr);
+}
+
+/* LA RUTA DE LA IMAGEN · UN SOLO SITIO QUE LA ARMA.
+ *
+ * La piden TRES clases distintas —`ProcessImageFileName`, su gemela de Win32
+ * y `SystemProcessIdInformation`— y las tres tienen que dar exactamente la
+ * misma respuesta.  Un analista que las cruce y vea dos rutas para un mismo
+ * pid concluye que hay dos imagenes, y eso es un hecho falso construido por
+ * tener el nombre armado en dos sitios.  Es la familia de defecto que este
+ * arbol lleva pagando; aqui se corta antes de que aparezca. */
+static void image_path(dave_io_ctx_t *c, int nt_space, char *out, size_t cap)
+{
+    const char *nm = c->image_name ? c->image_name : "sotos.exe";
+    dave_nt_path_join(out, cap,
+                      nt_space ? "\\Device\\HarddiskVolume1\\sotOs\\"
+                               : "C:\\sotOs\\", nm);
 }
 
 /* NtQueryInformationProcess(ProcessHandle, Class, Buffer, Length, *ReturnLength)
@@ -240,12 +268,8 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
          * memcmp sobre el buffer sin mirar el status — treinta funciones de
          * prueba detras no llegaron a correr nunca. */
         char path[160];
-        const char *nm = c->image_name ? c->image_name : "sotos.exe";
-        dave_nt_path_join(path, sizeof(path),
-                  DAVE_ARG_U32(args[1]) == DAVE_ProcessImageFileName
-                      ? "\\Device\\HarddiskVolume1\\sotOs\\"
-                      : "C:\\sotOs\\",
-                  nm);
+        image_path(c, DAVE_ARG_U32(args[1]) == DAVE_ProcessImageFileName,
+                   path, sizeof(path));
         return dave_nt_put_unicode_string(c, args[2], args[3], args[4], path,
                                          RETLEN_W);
     }
@@ -524,6 +548,301 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
         memset(sci, 0, sizeof(sci));
         return put_out_ex(c, args[1], args[2], sci, sizeof(sci), args[3], 0);
     }
+    /* ── EL DEPURADOR DE KERNEL · la sonda anti-depurador de sistema ──────
+     *
+     * `SystemKernelDebuggerInformation` es como un programa pregunta si la
+     * MAQUINA esta bajo un depurador de kernel (WinDbg en modo kernel).  No
+     * es la misma pregunta que `PEB->BeingDebugged`, que es sobre el PROCESO,
+     * y el malware hace las dos porque las dos se responden distinto.
+     *
+     * winternl.h:3020 · DOS BOOLEAN:
+     *   DebuggerEnabled    · hay un depurador de kernel habilitado
+     *   DebuggerNotPresent · …y NO esta conectado  (notar la NEGACION)
+     *
+     * El segundo campo esta al reves del primero A PROPOSITO en el ABI de
+     * Windows, y copiar el valor del primero en el segundo —que es lo que
+     * sale de leer el nombre rapido— contesta «hay un depurador conectado» a
+     * una maquina limpia.  Una muestra que lee esto se va por su rama de
+     * evasion y el analisis no ve el payload.
+     *
+     * La VERDAD de daVE: no hay depurador de kernel.  Que eso coincida con
+     * lo que una muestra quiere ver es casualidad; la mentira, si hace falta,
+     * la pone la politica. */
+    case DAVE_SystemKernelDebuggerInformation: {
+        uint8_t k[2];
+        k[0] = 0;                        /* DebuggerEnabled    = FALSE */
+        k[1] = 1;                        /* DebuggerNotPresent = TRUE  */
+        return put_out_ex(c, args[1], args[2], k, sizeof(k), args[3], 0);
+    }
+    case DAVE_SystemKernelDebuggerInformationEx: {
+        /* winternl.h:3025 · TRES BOOLEAN, y el tercero NO esta negado:
+         *   DebuggerAllowed · DebuggerEnabled · DebuggerPresent
+         * O sea que la version Ex invierte el sentido del ultimo campo
+         * respecto de la vieja.  Reusar la estructura de dos y sumarle un
+         * byte —que es lo que parece razonable— contesta «hay un depurador»
+         * justo donde la otra contestaba que no. */
+        uint8_t k[3] = { 0, 0, 0 };
+        return put_out_ex(c, args[1], args[2], k, sizeof(k), args[3], 0);
+    }
+
+    /* ── LA CUOTA DEL REGISTRO ────────────────────────────────────────────
+     *
+     * winternl.h:3098 · ULONG, ULONG, PVOID.  En x64 el puntero fuerza
+     * alineacion a ocho, asi que la estructura mide DIECISEIS y no doce: hay
+     * cuatro bytes de relleno detras del segundo ULONG.  Contar doce hace que
+     * el llamador lea el tercer campo corrido y que `ReturnLength` no cuadre
+     * con lo que el compilador reservo. */
+    case DAVE_SystemRegistryQuotaInformation: {
+        uint8_t q[16];
+        memset(q, 0, sizeof(q));
+        /* Lo que daVE PUEDE decir de verdad: cuantas claves caben y cuantas
+         * hay.  La cuota de Windows se mide en bytes y daVE no tiene un
+         * almacen de registro con presupuesto en bytes — tiene un numero de
+         * ranuras.  Se informa esa magnitud, escalada por el tamaño maximo de
+         * una clave, en vez de un numero redondo inventado: un valor que no
+         * sale de ningun lado es indistinguible de un dato para quien lo lee,
+         * y esta llamada existe justo para que alguien lo lea. */
+        uint32_t allowed = (uint32_t)(DAVE_REG_MAX_KEYS * DAVE_REG_PATH_MAX);
+        uint32_t used    = c->reg ? (uint32_t)(c->reg->n_live * DAVE_REG_PATH_MAX) : 0;
+        memcpy(q + 0, &allowed, 4);
+        memcpy(q + 4, &used, 4);
+        return put_out_ex(c, args[1], args[2], q, sizeof(q), args[3], 0);
+    }
+
+    /* ── EL AJUSTE DEL RELOJ ──────────────────────────────────────────────
+     *
+     * winternl.h · SYSTEM_TIME_ADJUSTMENT_QUERY · ULONG, ULONG, BOOLEAN → 12
+     * bytes con el relleno.
+     *
+     * `TimeIncrement` es cada cuanto avanza el reloj del sistema, y es un
+     * tell: el valor de una maquina real es 156250 unidades de 100 ns (15,625
+     * ms, el periodo del temporizador de NT).  daVE informa SU periodo, que
+     * es el mismo dato que ya publica por otro lado. */
+    case DAVE_SystemTimeAdjustmentInformation: {
+        uint8_t t[12];
+        memset(t, 0, sizeof(t));
+        uint32_t inc = (uint32_t)(c->qpc_step ? c->qpc_step : 156250u);
+        memcpy(t + 0, &inc, 4);          /* TimeAdjustment */
+        memcpy(t + 4, &inc, 4);          /* TimeIncrement  */
+        t[8] = 1;                        /* TimeAdjustmentDisabled = TRUE ·
+                                          * daVE no sincroniza con nada */
+        return put_out_ex(c, args[1], args[2], t, sizeof(t), args[3], 0);
+    }
+
+    /* ── LOS TIEMPOS POR PROCESADOR · LA sonda anti-sandbox del reloj ─────
+     *
+     * winternl.h:2914 · un arreglo, UNA ENTRADA POR PROCESADOR:
+     *   IdleTime(8) KernelTime(8) UserTime(8) Reserved1[2](16) Reserved2(4)
+     * = 48 bytes con el relleno final que impone la alineacion a ocho de los
+     * LARGE_INTEGER.  Contar 44 corre todas las entradas menos la primera, y
+     * el sintoma es «a partir del segundo nucleo los numeros son basura».
+     *
+     * POR QUE IMPORTA: una maquina de verdad lleva HORAS de IdleTime
+     * acumulado.  Un sandbox recien arrancado lleva segundos, y la proporcion
+     * entre ocioso y ocupado es de las comprobaciones mas baratas que existen
+     * — no necesita ninguna API sospechosa, solo restar dos numeros.
+     *
+     * Los numeros salen del uptime que daVE YA publica en
+     * `SystemTimeOfDayInformation`.  Que salgan de ahi y no de una constante
+     * es la mitad del punto: dos registros del mismo hecho se separan, y una
+     * muestra que compare las dos respuestas veria una maquina cuyo tiempo
+     * encendida no cuadra con lo que sus nucleos estuvieron haciendo.  Eso es
+     * un tell PEOR que un uptime corto, porque ninguna maquina real lo tiene.
+     *
+     * El reparto es la verdad de esta caja: daVE no planifica hilos de
+     * usuario en varios nucleos, asi que casi todo el tiempo esta ocioso. */
+    case DAVE_SystemProcessorPerformanceInformation: {
+        uint32_t np = c->n_processors ? c->n_processors : 1;
+        if (np > 64) np = 64;
+        uint32_t need = np * 48u;
+        uint8_t buf[64 * 48];
+        memset(buf, 0, need);
+
+        uint64_t up = c->uptime_100ns;
+        /* Lo que la caja EJECUTO de verdad · una syscall es tiempo de kernel
+         * y lo demas es de usuario.  No hay contador de ciclos aqui, asi que
+         * se informa la magnitud que si se midio —las llamadas— escalada al
+         * periodo del temporizador.  Es una cota inferior honesta, y esta
+         * dicho; inventar un porcentaje seria poner un numero con pinta de
+         * medicion donde no hubo ninguna. */
+        uint64_t ncalls = 0;
+        { const dave_nt_stats_t *st = dave_nt_stats();
+          if (st) for (int k = 0; k < 4; ++k) ncalls += st->calls[k]; }
+        uint64_t kern = ncalls * (c->qpc_step ? c->qpc_step : 156250u);
+        if (kern > up) kern = up;
+        uint64_t idle = up - kern;
+        for (uint32_t i = 0; i < np; ++i) {
+            uint8_t *e = buf + i * 48;
+            /* El nucleo 0 es el que corre · los demas estan ociosos enteros,
+             * que es literalmente cierto en esta caja. */
+            uint64_t k = (i == 0) ? kern : 0;
+            uint64_t d = (i == 0) ? idle : up;
+            memcpy(e + 0,  &d, 8);       /* IdleTime   */
+            memcpy(e + 8,  &k, 8);       /* KernelTime */
+            /* UserTime queda en cero · daVE no lo mide, y un cero medido es
+             * distinto de un numero repartido a ojo. */
+        }
+        return put_out_ex(c, args[1], args[2], buf, need, args[3], 0);
+    }
+
+    /* ── LA TOPOLOGIA DE PROCESADORES ─────────────────────────────────────
+     *
+     * winnt.h · SYSTEM_LOGICAL_PROCESSOR_INFORMATION · en x64 son 32 bytes:
+     *   ProcessorMask(8) Relationship(4) [relleno 4] union(16)
+     * La union lleva un `ULONGLONG Reserved[2]`, y ESO es lo que la alinea a
+     * ocho y la hace medir 16 — contar la rama mas corta (un solo BYTE en
+     * ProcessorCore) daria 16 bytes de estructura y todas las entradas
+     * saldrian corridas a partir de la segunda.
+     *
+     * POR QUE IMPORTA: «menos de dos nucleos» es la comprobacion anti-sandbox
+     * mas comun que existe, y esta es la llamada con la que se responde de
+     * verdad — `GetLogicalProcessorInformation` no hace otra cosa.
+     *
+     * EL NUMERO SALE DE `c->n_processors`, EL MISMO QUE
+     * `SystemBasicInformation`.  El oraculo lo comprueba de rebote: cuenta
+     * los bits de las mascaras de tipo Core y los compara contra el
+     * `dwNumberOfProcessors` que saco de la OTRA clase (info.c:1225).  Dos
+     * registros del mismo hecho que se separan es el defecto que este arbol
+     * lleva pagando; aqui el oraculo lo mide directamente. */
+    case DAVE_SystemLogicalProcessorInformation: {
+        uint32_t np = c->n_processors ? c->n_processors : 1;
+        if (np > 32) np = 32;            /* la mascara es de ULONG_PTR */
+        /* Un Core por procesador, mas UN Package y UN NumaNode que los
+         * cubren a todos · es la topologia de una maquina de un socket, que
+         * es lo que esta caja es. */
+        uint32_t nent = np + 2;
+        uint8_t buf[34 * 32];
+        memset(buf, 0, nent * 32u);
+        uint64_t all = (np >= 64) ? ~0ull : ((1ull << np) - 1ull);
+
+        for (uint32_t i = 0; i < np; ++i) {
+            uint8_t *e = buf + i * 32;
+            uint64_t mask = 1ull << i;
+            uint32_t rel = 0;            /* RelationProcessorCore */
+            memcpy(e + 0, &mask, 8);
+            memcpy(e + 8, &rel, 4);
+            /* ProcessorCore.Flags = 0 · sin SMT.  Un 1 diria que el nucleo
+             * comparte hilos, y eso cambia como un programa reparte trabajo. */
+        }
+        { uint8_t *e = buf + np * 32; uint32_t rel = 1;   /* RelationNumaNode */
+          memcpy(e + 0, &all, 8); memcpy(e + 8, &rel, 4);
+          /* NumaNode.NodeNumber = 0 */ }
+        { uint8_t *e = buf + (np + 1) * 32; uint32_t rel = 3; /* …Package */
+          memcpy(e + 0, &all, 8); memcpy(e + 8, &rel, 4); }
+
+        return put_out_ex(c, args[1], args[2], buf, nent * 32u, args[3], 0);
+    }
+
+    /* ── pid → NOMBRE DE IMAGEN · y un protocolo de tres pasos ───────────
+     *
+     * winternl.h:3132 · SYSTEM_PROCESS_ID_INFORMATION:
+     *   ULONG_PTR ProcessId; UNICODE_STRING ImageName;
+     *
+     * El buffer es de ENTRADA Y SALIDA, que es lo raro de esta clase: el
+     * llamador pone el pid Y el `Buffer`/`MaximumLength` donde quiere el
+     * nombre, y NT contesta en tres pasos distinguibles:
+     *
+     *   0 · `ImageName.Length` no es 0  → STATUS_INVALID_PARAMETER · es un
+     *                                     campo de SALIDA y traerlo puesto
+     *                                     significa que el llamador cree que
+     *                                     ya hay un nombre ahi.  VA PRIMERO,
+     *                                     antes incluso que el pid;
+     *   1 · el pid no existe            → STATUS_INVALID_CID · y NO se toca
+     *                                     `ImageName`, ni siquiera el
+     *                                     MaximumLength que el llamador puso;
+     *   2 · existe pero no hay sitio    → STATUS_INFO_LENGTH_MISMATCH ·
+     *                                     `Length` queda en 0 y
+     *                                     `MaximumLength` dice cuanto hace
+     *                                     falta (el nombre MAS el terminador);
+     *   3 · hay sitio y el Buffer es
+     *       ilegible                    → STATUS_ACCESS_VIOLATION · pero
+     *                                     `Length` YA sale puesto, porque el
+     *                                     largo se supo antes de intentar
+     *                                     escribir.
+     *
+     * Los tres son observables y el oraculo los mide uno por uno.  Fundirlos
+     * en «fallo» le quita al programa la unica forma de saber si tiene que
+     * agrandar el buffer o si el pid no estaba.
+     *
+     * Y `MaximumLength` es `Length + 2` · los dos bytes del NUL final.  El
+     * uno-mas-uno de siempre, con la diferencia de que aqui el oraculo lo
+     * comprueba en las dos direcciones. */
+    case DAVE_SystemProcessIdInformation: {
+        const uint32_t NEED = 24u;       /* 8 + UNICODE_STRING(16) en x64 */
+        uint32_t blen = DAVE_ARG_U32(args[2]);
+        if (args[3]) { uint32_t r = NEED;
+                       if (c->mem.write(c->mem.user, args[3], &r, RETLEN_W) != 0)
+                           return DAVE_STATUS_ACCESS_VIOLATION; }
+        if (blen < NEED) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        if (!args[1]) return DAVE_STATUS_ACCESS_VIOLATION;
+
+        uint64_t pid = 0;
+        uint16_t nlen_in = 0, maxl = 0;
+        uint64_t nbuf = 0;
+        if (c->mem.read(c->mem.user, args[1], &pid, 8) != 0 ||
+            c->mem.read(c->mem.user, args[1] + 8,  &nlen_in, 2) != 0 ||
+            c->mem.read(c->mem.user, args[1] + 10, &maxl, 2) != 0 ||
+            c->mem.read(c->mem.user, args[1] + 16, &nbuf, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+
+        /* Paso 0 · `ImageName.Length` TIENE QUE VENIR EN CERO.
+         *
+         * Es un campo de SALIDA, y NT se niega si el llamador lo trae puesto:
+         * STATUS_INVALID_PARAMETER, sin tocar nada.  Parece pedanteria y no
+         * lo es — un `Length` distinto de cero significa que el llamador cree
+         * que ahi ya hay un nombre, y escribirle encima le da un nombre
+         * nuevo en una estructura que el da por leida.
+         *
+         * Y VA ANTES QUE LA COMPROBACION DEL PID.  El oraculo lo mide con un
+         * pid inexistente Y un `Length` puesto (info.c:3988), y exige
+         * INVALID_PARAMETER, no INVALID_CID: el orden de las comprobaciones es
+         * observable, igual que en la escalera del OBJECT_ATTRIBUTES.
+         *
+         * Lo encontro una CORRIDA, no una lectura.  Sin esta comprobacion el
+         * oraculo seguia adelante con una estructura que daVE le habia
+         * reescrito y se moria treinta lineas despues, en un `wcscmp` sobre
+         * un buffer que ya no era el suyo — el fault llegaba como un salto a
+         * datos, que no se parece en nada a su causa. */
+        if (nlen_in != 0) return DAVE_STATUS_INVALID_PARAMETER;
+
+        /* Paso 1 · solo se conoce ESTE proceso.  Decir que si a cualquier pid
+         * seria peor que decir que no: el programa creeria estar mirando otro
+         * proceso y le atribuiria a EL lo que lea. */
+        if (pid != (uint64_t)c->pid) return DAVE_STATUS_INVALID_CID;
+
+        char path[160];
+        image_path(c, 1, path, sizeof(path));
+        uint16_t nlen = (uint16_t)(strlen(path) * 2);
+
+        /* Paso 2 · no hay sitio · se dice CUANTO hace falta, con su NUL. */
+        if (maxl < nlen + 2) {
+            uint16_t z = 0, need = (uint16_t)(nlen + 2);
+            if (c->mem.write(c->mem.user, args[1] + 8,  &z, 2) != 0 ||
+                c->mem.write(c->mem.user, args[1] + 10, &need, 2) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+            return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        }
+
+        /* El largo se publica ANTES de intentar escribir · si el buffer no se
+         * deja, el llamador se queda igual sabiendo cuanto medía. */
+        { uint16_t need = (uint16_t)(nlen + 2);
+          if (c->mem.write(c->mem.user, args[1] + 8,  &nlen, 2) != 0 ||
+              c->mem.write(c->mem.user, args[1] + 10, &need, 2) != 0)
+              return DAVE_STATUS_ACCESS_VIOLATION; }
+
+        /* Paso 3 · ahora si. */
+        if (!nbuf) return DAVE_STATUS_ACCESS_VIOLATION;
+        for (uint32_t i = 0; i * 2 < nlen; ++i) {
+            uint16_t wc = (uint16_t)(uint8_t)path[i];
+            if (c->mem.write(c->mem.user, nbuf + i * 2, &wc, 2) != 0)
+                return DAVE_STATUS_ACCESS_VIOLATION;
+        }
+        { uint16_t z = 0;
+          if (c->mem.write(c->mem.user, nbuf + nlen, &z, 2) != 0)
+              return DAVE_STATUS_ACCESS_VIOLATION; }
+        return DAVE_STATUS_SUCCESS;
+    }
+
     case DAVE_SystemHandleInformation: {
         /* LA TABLA DE HANDLES DEL SISTEMA.
          *

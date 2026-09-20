@@ -2371,3 +2371,124 @@ que no es la que hay**.
 
 Nueve aserciones. Lo que importa no es el número: es que tres claves distintas
 dejaron de ser una.
+
+---
+
+## Vigesimonovena tanda · siete clases, y el arnés que se moría en silencio
+
+```
+PASS · info.c · 354 aserciones fallan (tope 354) · cada una es un hallazgo
+PASS · info.c · la suite EJECUTO 1188 aserciones (piso 1180) y llego al final
+```
+
+Esa segunda línea es nueva. `info.c` **nunca** había llegado al final.
+
+### Primero, lo que se modeló
+
+Siete clases de `NtQuerySystemInformation`, elegidas por lo que miden —no por
+cuántas aserciones traen:
+
+| clase | por qué importa | trampa |
+|---|---|---|
+| `SystemLogicalProcessorInformation` | «menos de dos núcleos» es la comprobación anti-sandbox más común | 32 bytes, no 16: la unión lleva un `ULONGLONG[2]` que la alinea a ocho |
+| `SystemProcessorPerformanceInformation` | idle vs busy delata un sandbox recién arrancado | 48 bytes por procesador, con el relleno final |
+| `SystemProcessIdInformation` | pid → nombre de imagen | protocolo de cuatro pasos (ver abajo) |
+| `SystemKernelDebuggerInformation` | «¿hay un WinDbg de kernel?» | sus dos campos están **negados uno respecto del otro** |
+| `SystemKernelDebuggerInformationEx` | la misma pregunta, versión nueva | …y la Ex **invierte** el sentido del último campo |
+| `SystemRegistryQuotaInformation` | — | 16 bytes, no 12: el `PVOID` final alinea a ocho |
+| `SystemTimeAdjustmentInformation` | `TimeIncrement` es un tell | 12 bytes |
+
+Los tiempos por procesador salen del **mismo uptime** que daVE ya publica en
+`SystemTimeOfDayInformation`, y la topología del **mismo `n_processors`** que
+`SystemBasicInformation`. No es pulcritud: una máquina cuyo tiempo encendida no
+cuadra con lo que sus núcleos estuvieron haciendo es un tell **peor** que un
+uptime corto, porque ninguna máquina real lo tiene. El oráculo lo cruza
+directamente (`info.c:1225`).
+
+### El protocolo de cuatro pasos
+
+`SystemProcessIdInformation` recibe el buffer como entrada **y** salida, y NT
+contesta en cuatro pasos distinguibles:
+
+| situación | respuesta | qué queda escrito |
+|---|---|---|
+| `ImageName.Length` ≠ 0 al entrar | `INVALID_PARAMETER` | nada |
+| el pid no existe | `INVALID_CID` | nada |
+| existe, no hay sitio | `INFO_LENGTH_MISMATCH` | `MaximumLength` = lo que hace falta |
+| hay sitio, `Buffer` ilegible | `ACCESS_VIOLATION` | `Length` **ya** puesto |
+
+Y el orden es observable: el oráculo llama con un pid inexistente **y** un
+`Length` puesto, y exige `INVALID_PARAMETER`. La comprobación del campo de
+salida va **antes** que la del pid.
+
+### Y después, lo que se rompía desde el principio
+
+Las siete clases bajaron los hallazgos de 391 a 342 — y el gate dijo **FAIL**:
+
+```
+FAIL · info.c · solo llego a la linea 3911, menos que el piso 4017
+```
+
+El piso de `info.c` era «la línea más alta reportada», el proxy que este
+documento ya describe como malo: **baja cuando algo se arregla**. Las
+aserciones de las últimas líneas habían dejado de fallar, así que dejaron de
+imprimirse.
+
+Pero no se podía cambiar por `ntexec`, porque `info.c` **nunca imprimía su
+resumen**. Se moría de verdad:
+
+```
+FAULT VMFault · faultIP=0x140017208 addr=0x140017208 ifetch=1
+rip-bytes: 4f 58 01 40 01 00 00 00
+```
+
+Un `ifetch` en `.data` sobre los bytes de una dirección. Y **ya estaba ahí
+antes** — se comprobó revirtiendo el cambio y volviendo a correr: mismo
+`faultIP`, mismos registros. Los 4017 eran la última línea que fallaba antes de
+un choque que nadie veía.
+
+### La causa estaba en el arnés, no en daVE
+
+`__imp_K32EnumProcesses` en `.data` valía `&ds_not_impl`. El programa llamaba a
+**la dirección de la variable**.
+
+Es el **auto-import** de mingw. Cuando la cabecera no declara la función
+`__declspec(dllimport)` —`EnumProcesses` de psapi.h no lo hace— el compilador
+emite `call X` a secas; el enlazador ve que sólo existe `__imp_X`, emite
+`call __imp_X` y anota una entrada en `__RUNTIME_PSEUDO_RELOC_LIST__` para que
+`_pei386_runtime_relocator()` la reescriba al arrancar.
+
+**Ese relocador vive en la CRT de mingw, y estos binarios se enlazan con
+`-nostdlib`.** Nunca corre.
+
+La salida no fue implementar el relocador: fue que no hiciera falta. Con el
+símbolo `X` definido —un thunk `jmp *__imp_X(%rip)`— el enlazador resuelve
+directo y no hay auto-import. Cero `__fu0_*` en las ocho suites.
+
+### Tres defectos más, encontrados al arreglarlo
+
+**Uno** · el `.exe` viejo se hacía pasar por nuevo. `build.sh` filtraba
+`error:` en minúscula, y el ensamblador escribe `Error:`. Un fallo de
+ensamblado dejaba el binario de la compilada **anterior** en su sitio, la
+condición lo encontraba, y el build decía `ok`. Ahora el filtro mira las dos, y
+el `.exe` se **borra** antes de compilar: si la compilada falla, no queda nada
+que confundir.
+
+**Dos** · el arreglo reprodujo el bug que arreglaba. Con un `.text`/`.data` por
+entrada, el `.data` final dejaba al ensamblador donde *yo creía* que estaba y
+no donde estaba: el `ret` de una función terminó emitido en `.data`, y el fault
+volvió a ser un `ifetch` sobre datos. Este ensamblador de COFF no tiene
+`.pushsection`, así que los 134 thunks se emiten en **un solo bloque** al final.
+
+**Tres** · `__acrt_iob_func` y `_get_osfhandle` ya definen su símbolo real en
+el mismo archivo. Un thunk ahí es una segunda definición y el ensamblador la
+rechaza — que es justamente cómo se descubrió el defecto **Uno**.
+
+### Marcador
+
+| archivo | antes | ahora | nota |
+|---|---|---|---|
+| `info.c` | 391 | **354** | y por primera vez **llega al final** |
+
+Los 354 son sobre **1188 aserciones evaluadas**. Los 391 eran sobre una corrida
+que moría a treinta líneas del final sin decirlo.
