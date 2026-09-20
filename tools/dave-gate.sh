@@ -465,7 +465,22 @@ ntcheck virtual "${DAVE_NTDLL_MAX_VIRTUAL:-391}"
 # persistencia — que es justo lo que el CRITERIO GLOBAL mide.
 [ "$(g 'wow6432node')" -ge 0 ] && true   # la vista se ejercita en reg.c
 
-ntcheck reg     "${DAVE_NTDLL_MAX_REG:-440}"
+# 440 → 441 · Y EL +1 ES UNA MENTIRA QUE DEJO DE CONTARSE.
+#
+# `ds_not_impl` del arnes devuelve FALSE, que para la familia BOOL de kernel32
+# es «no pude».  Las `Reg*` de advapi32 NO devuelven BOOL: devuelven un codigo
+# de error de Win32, y ahi FALSE es 0 — ERROR_SUCCESS.  El stub que figuraba
+# como honesto contestaba EXITO.
+#
+# Se vio preparando `test_RtlQueryRegistryValues`: sus cuatro
+# `RegSetKeyValueW` pasaban sus `ok()` sin escribir un solo valor, y las
+# cincuenta y tres filas de la tabla median contra una clave vacia.  Ahora
+# `RegSetKeyValueW` y `RegDeleteKeyValueW` son de verdad —sobre NtCreateKey y
+# NtSetValueKey— y las que siguen sin implementarse devuelven 120.
+#
+# Por eso el tope SUBE al arreglar: `RegDeleteTreeW` dice que no en vez de
+# decir que si, y su `ok()` pasa a rojo.  Es el numero correcto.
+ntcheck reg     "${DAVE_NTDLL_MAX_REG:-441}"
 ntexec  reg     "${DAVE_NTDLL_MIN_REG_EXEC:-950}"
 # EL TOPE DE file.c SUBIO DE 162 A 169, Y ES UNA MEJORA.
 #

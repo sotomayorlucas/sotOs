@@ -1739,10 +1739,114 @@ void _pei386_runtime_relocator(void)
 IMP(DeleteFileW, ds_DeleteFileW);
 IMP(GetTempPathW, ds_GetTempPathW);
 IMP(GetTempFileNameW, ds_GetTempFileNameW);
-IMP(RegSetKeyValueW, ds_not_impl);
-IMP(RegSaveKeyW, ds_not_impl);
-IMP(RegDeleteTreeW, ds_not_impl);
-IMP(RegDeleteKeyValueW, ds_not_impl);
+/* ── `ds_not_impl` MIENTE EN LA FAMILIA `Reg*` ───────────────────────────
+ *
+ * `ds_not_impl` devuelve FALSE, que para la familia BOOL de kernel32 es
+ * exactamente «no pude».  Pero las `Reg*` de advapi32 no devuelven BOOL:
+ * devuelven un CODIGO DE ERROR de Win32, y ahi FALSE es 0 — ERROR_SUCCESS.
+ *
+ * O sea que el stub que creiamos honesto contestaba EXITO.  Se noto midiendo
+ * `test_RtlQueryRegistryValues`: sus cuatro `RegSetKeyValueW` de preparacion
+ * pasaban sus `ok()` sin crear un solo valor, y las cincuenta y tres filas de
+ * la tabla median contra una clave vacia.  Un stub silencioso disfrazado de
+ * stub honesto — la peor version, porque el conteo de pendientes ya lo daba
+ * por declarado.
+ *
+ * La convencion del valor de retorno es parte de la firma, y un «digo que no»
+ * generico no puede existir sin ella. */
+static LONG WINAPI ds_not_impl_win32err(void)
+{ return 120 /*ERROR_CALL_NOT_IMPLEMENTED*/; }
+
+/* Las cuatro raices predefinidas · `HKEY_*` son enteros magicos, no handles.
+ * Devuelve el prefijo NT o NULL.
+ *
+ * `HKEY_CURRENT_USER` cae en `\Registry\User` a secas y no en
+ * `\Registry\User\<SID>` · es la divergencia que ya declara
+ * `RtlFormatCurrentUserKeyPath`, y tiene que ser LA MISMA en los dos sitios:
+ * si el arnes escribe en una raiz y el ntdll lee en otra, el valor existe y
+ * la busqueda no lo encuentra. */
+static const char *ds_hkey_root(HANDLE h)
+{
+    switch ((unsigned)(unsigned long long)h) {
+    case 0x80000000u: return "\\Registry\\Machine\\Software\\Classes";
+    case 0x80000001u: return "\\Registry\\User";
+    case 0x80000002u: return "\\Registry\\Machine";
+    case 0x80000003u: return "\\Registry\\User";
+    default: return 0;
+    }
+}
+
+/* Arma `<raiz>\<subclave>` en UTF-16 y abre/crea la clave. */
+static NTSTATUS ds_reg_open_sub(HANDLE root, const unsigned short *sub,
+                                HANDLE *out)
+{
+    unsigned short path[512];
+    unsigned i = 0, k;
+    const char *r = ds_hkey_root(root);
+    if (!r) return 0xC0000008u /*INVALID_HANDLE*/;
+    for (k = 0; r[k] && i < 500; ++k) path[i++] = (unsigned char)r[k];
+    if (sub && sub[0]) {
+        path[i++] = '\\';
+        for (k = 0; sub[k] && i < 500; ++k) path[i++] = sub[k];
+    }
+    path[i] = 0;
+
+    UNICODE_STRING us;
+    us.Length = (USHORT)(i * 2);
+    us.MaximumLength = (USHORT)(i * 2 + 2);
+    us.Buffer = path;
+    OBJECT_ATTRIBUTES oa;
+    memset(&oa, 0, sizeof(oa));
+    oa.Length = sizeof(oa);
+    oa.ObjectName = &us;
+    oa.Attributes = 0x40 /*OBJ_CASE_INSENSITIVE*/;
+    ULONG disp = 0;
+    return NtCreateKey(out, 0x000F003F /*KEY_ALL_ACCESS*/, &oa, 0, 0, 0, &disp);
+}
+
+static LONG WINAPI ds_RegSetKeyValueW(HANDLE root, const unsigned short *sub,
+                                      const unsigned short *name, DWORD type,
+                                      const void *data, DWORD cb)
+{
+    HANDLE k = 0;
+    NTSTATUS st = ds_reg_open_sub(root, sub, &k);
+    if (st != DS_SUCCESS) return (LONG)RtlNtStatusToDosError(st);
+
+    UNICODE_STRING vn;
+    unsigned n = 0;
+    if (name) while (name[n]) n++;
+    vn.Length = (USHORT)(n * 2);
+    vn.MaximumLength = (USHORT)(n * 2 + 2);
+    vn.Buffer = (unsigned short *)name;
+
+    st = NtSetValueKey(k, &vn, 0, type, (void *)data, cb);
+    NtClose(k);
+    return st == DS_SUCCESS ? 0 : (LONG)RtlNtStatusToDosError(st);
+}
+
+static LONG WINAPI ds_RegDeleteKeyValueW(HANDLE root, const unsigned short *sub,
+                                         const unsigned short *name)
+{
+    HANDLE k = 0;
+    NTSTATUS st = ds_reg_open_sub(root, sub, &k);
+    if (st != DS_SUCCESS) return (LONG)RtlNtStatusToDosError(st);
+
+    UNICODE_STRING vn;
+    unsigned n = 0;
+    if (name) while (name[n]) n++;
+    vn.Length = (USHORT)(n * 2);
+    vn.MaximumLength = (USHORT)(n * 2 + 2);
+    vn.Buffer = (unsigned short *)name;
+
+    st = NtDeleteValueKey(k, &vn);
+    NtClose(k);
+    return st == DS_SUCCESS ? 0 : (LONG)RtlNtStatusToDosError(st);
+}
+
+IMP(RegSetKeyValueW, ds_RegSetKeyValueW);
+IMP(RegSaveKeyW, ds_not_impl_win32err);
+IMP(RegDeleteTreeW, ds_not_impl_win32err);
+IMP(RegDeleteKeyValueW, ds_RegDeleteKeyValueW);
 IMP(LookupPrivilegeValueA, ds_not_impl);
 IMP(AdjustTokenPrivileges, ds_not_impl);
 

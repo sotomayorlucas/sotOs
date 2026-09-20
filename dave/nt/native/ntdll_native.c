@@ -64,6 +64,14 @@ enum {
     DN_IMP_CreateKey,       /* NtCreateKey             */
     DN_IMP_Continue_,       /* NtContinue              */
     DN_IMP_RaiseException_, /* NtRaiseException        */
+    /* AL FINAL · las cuatro que necesita `RtlQueryRegistryValues`.  Ponerlas
+     * junto a las otras dos del registro habria sido mas prolijo de leer y
+     * habria corrido TODOS los indices de abajo, que es justo lo que el
+     * comentario de arriba prohibe. */
+    DN_IMP_QueryValueKey,   /* NtQueryValueKey         */
+    DN_IMP_SetValueKey,     /* NtSetValueKey           */
+    DN_IMP_DeleteValueKey,  /* NtDeleteValueKey        */
+    DN_IMP_Close,           /* NtClose                 */
     DN_IMP_COUNT
 };
 
