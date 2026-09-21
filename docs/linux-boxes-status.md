@@ -98,6 +98,45 @@ biblioteca, y solo en rutas que empiezan por /lib o /usr/lib.
 Debian trajo 17 MiB de bibliotecas propias · el sysroot quedo en 181952 de
 184320 KiB.  La proxima distro con OpenSSL propio necesita agrandar la region.
 
+### ABIERTO · `crontab -l` en Alpine mata la sesion
+
+Reproducible al byte con una bateria de tres comandos:
+
+    prod-db-01:/# echo M1
+    M1
+    prod-db-01:/# crontab -l
+    Connection to 127.0.0.1 closed.
+
+`/usr/bin/crontab` en la persona Alpine es un CEBO: un script con shebang
+(`bin_crontab_facade`).  La lectura queda registrada —`[canary] pid=2 read
+/etc/crontab`, el tripwire funciona— y despues el camino de shebang re-ejecuta
+`/bin/sh` con argv correcto (`argc=3`).
+
+El `sh` arranca, abre el script en fd 3, lo duplica con CLOEXEC… y ahi muere la
+sesion.  La linea que hay que mirar:
+
+    [sysroot] dup_handle · src=0x370e520 in_use=96 entry_idx=0 size=0
+
+DOS cosas raras en una sola linea: el handle duplicado dice `size=0` —asi que
+`sh` lee EOF y ejecuta un script vacio— y viene del backend SYSROOT cuando el
+archivo lo sirve el backend ESTATICO.  El `dup_handle` esta resolviendo contra
+la tabla equivocada.
+
+Falta atribuir: `crontab -l` entro en la bateria recien, asi que lo mas probable
+es que sea preexistente y nunca se hubiera corrido.  Lo tapa el portin nuevo —
+`MIDIO DE MENOS · 67 de 76`— en vez de reportar verde.
+
+### Dos fugas mas, de la misma familia que la de las regiones perezosas
+
+  · `procd exec slot=147` y subiendo · las ranuras de proceso NO se reusan.  El
+    tope es 256, asi que una segunda sesion larga en el mismo arranque las
+    agota y no puede ejecutar nada (`debian 0 de 76`, `fedora 0 de 76`).
+  · `[sysroot] dup_handle · in_use=96` · el pool de handles del sysroot trepa a
+    lo largo de la sesion.  Tope 256.
+
+Las dos son «recurso pedido por comando, nunca devuelto» — lo mismo que la fuga
+de handles de biblioteca que ya se cerro, en otros dos pools.
+
 ### Lo que sigue delatando en las tres
 
   · `top -bn1` contesta con el formato de BUSYBOX (`Mem: 655360K used`)
