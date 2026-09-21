@@ -1,0 +1,126 @@
+/*
+ * sotOs · prueba de los invariantes de Persona.
+ *
+ * Cada invariante se prueba DOS veces: una persona coherente pasa, y una
+ * persona rota por ESE invariante es rechazada CON ESE motivo.  Exigir el
+ * motivo exacto importa: una validacion que rechaza todo por la primera regla
+ * pasaria una prueba que solo mire «fue rechazado», y no estaria validando
+ * nada.
+ */
+#include "../persona/persona.h"
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+static int total = 0, passed = 0;
+
+static void check(const char *nombre, PersonaVerdict got, PersonaVerdict want)
+{
+    ++total;
+    int ok = (got == want);
+    if (ok) ++passed;
+    printf("  %-46s %-8s esperado=%-28s obtenido=%s\n",
+           nombre, ok ? "ok" : "FALLA",
+           persona_verdict_str(want), persona_verdict_str(got));
+}
+
+/* Una persona coherente, construida en codigo para que la prueba no dependa
+ * de leer archivos: aqui se prueban las REGLAS, no el lector. */
+static void base(Persona *p)
+{
+    memset(p, 0, sizeof *p);
+    strcpy(p->name, "base");
+    strcpy(p->hostname, "prod-db-01");
+    strcpy(p->user, "deploy");
+    strcpy(p->home, "/home/deploy");
+    p->uid = 1000; p->gid = 1000;
+    p->boot_time  = 1757894400;
+    p->wall_clock = 1758067200;
+    p->ncpu = 4; p->affinity_mask = 0xF;
+    p->ram_bytes = 4160749568LL;
+
+    p->n_iface = 1;
+    strcpy(p->iface[0].name, "eth0");
+    strcpy(p->iface[0].ip,   "10.0.2.15");
+    strcpy(p->iface[0].gw,   "10.0.2.2");
+    strcpy(p->iface[0].dns,  "10.0.2.3");
+    strcpy(p->iface[0].netmask, "255.255.255.0");
+
+    p->n_proc = 1;
+    p->proc[0].pid = 1; p->proc[0].ppid = 0;
+    p->proc[0].start_time = 1757894400;
+    strcpy(p->proc[0].cmd, "/sbin/init");
+    strcpy(p->proc[0].owner, "root");
+
+    p->n_file = 1;
+    strcpy(p->file[0].path,  "/home/deploy");
+    strcpy(p->file[0].owner, "deploy");
+    p->file[0].mtime = 1757980800;
+
+    p->n_decoy = 1;
+    strcpy(p->decoy[0].path,  "/home/deploy/Documents/credentials.txt");
+    strcpy(p->decoy[0].owner, "deploy");
+    p->decoy[0].mtime = 1757980800;
+}
+
+int main(void)
+{
+    Persona p;
+
+    printf("invariantes de Persona · cada uno con su caso positivo y su negativo\n\n");
+
+    base(&p);
+    check("coherente (caso positivo)", persona_validate(&p), PERSONA_OK);
+
+    base(&p); p.proc[0].start_time = p.boot_time - 1;
+    check("programa arrancado antes que la maquina", persona_validate(&p), PERSONA_ERR_PROC_BEFORE_BOOT);
+
+    base(&p); p.file[0].mtime = p.wall_clock + 1;
+    check("archivo modificado en el futuro", persona_validate(&p), PERSONA_ERR_FILE_IN_FUTURE);
+
+    base(&p); strcpy(p.file[0].owner, "root");
+    check("hogar del usuario con otro dueño", persona_validate(&p), PERSONA_ERR_OWNER_MISMATCH);
+
+    base(&p); strcpy(p.iface[0].gw, "10.0.99.1");
+    check("salida fuera de la red de la interfaz", persona_validate(&p), PERSONA_ERR_NET_SPLIT);
+
+    base(&p); strcpy(p.iface[0].dns, "8.8.8.8");
+    check("resolutor fuera de la red de la interfaz", persona_validate(&p), PERSONA_ERR_NET_SPLIT);
+
+    base(&p); p.affinity_mask = 0x7;           /* 3 bits para ncpu=4 */
+    check("mascara con menos bits que procesadores", persona_validate(&p), PERSONA_ERR_CPU_MASK);
+
+    base(&p); p.boot_time = p.wall_clock + 1;
+    check("maquina arrancada despues de ahora", persona_validate(&p), PERSONA_ERR_CLOCK_ORDER);
+
+    base(&p); p.hostname[0] = 0;
+    check("sin nombre de maquina", persona_validate(&p), PERSONA_ERR_EMPTY);
+
+    base(&p); p.decoy[0].mtime = p.wall_clock + 1;
+    check("señuelo modificado en el futuro", persona_validate(&p), PERSONA_ERR_FILE_IN_FUTURE);
+
+    /* Y LAS PERSONAS QUE EL ARBOL DE VERDAD EMBARCA.
+     *
+     * Las de arriba se construyen en codigo para probar las REGLAS.  Estas se
+     * leen del disco para probar que lo que se embarca las cumple: una regla
+     * que nadie aplica a los datos reales no protege nada. */
+    const char *reales[] = { "persona/prod-db-01.toml", "persona/ci-runner-07.toml" };
+    for (unsigned i = 0; i < sizeof reales / sizeof reales[0]; ++i) {
+        char buf[16384]; long n = 0;
+        FILE *f = fopen(reales[i], "rb");
+        if (f) { n = (long)fread(buf, 1, sizeof buf - 1, f); fclose(f); }
+        buf[n > 0 ? n : 0] = 0;
+        Persona q;
+        char nombre[128];
+        snprintf(nombre, sizeof nombre, "persona embarcada: %s", reales[i]);
+        if (n <= 0 || persona_parse(buf, (uint32_t)n, &q) != 0) {
+            ++total;
+            printf("  %-46s %-8s no se pudo leer\n", nombre, "FALLA");
+            continue;
+        }
+        check(nombre, persona_validate(&q), PERSONA_OK);
+    }
+
+    printf("\n%d invariants, %d passed, %d failed\n", total, passed, total - passed);
+    return (passed == total) ? 0 : 1;
+}

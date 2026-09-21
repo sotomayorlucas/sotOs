@@ -99,3 +99,7 @@ src/test/gvisor-syscalls/skip_default.h
 # bootstrap, not authored.  __pycache__ is Python's.
 /projects/
 __pycache__/
+
+# binarios de las pruebas de host de persona/
+tests/persona_invariants
+tests/persona_purity
