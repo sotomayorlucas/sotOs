@@ -1894,15 +1894,69 @@ int64_t lucas_sys_time(lucas_state_t *st, uint64_t tloc_vaddr,
     return sec;
 }
 
-#define LX_CLOCK_MONOTONIC 1
+/* ── LOS RELOJES DE LINUX SON NUEVE, NO DOS ───────────────────────────────
+ *
+ * Esto era `if (clockid == MONOTONIC) monotonic; else realtime;` — una rama de
+ * dos valores decidiendo un hecho de nueve.  Todo lo que no fuera el 1 recibia
+ * la hora de pared, y el que mas duele es CLOCK_BOOTTIME (7), porque es el que
+ * cualquiera usa para preguntar «hace cuanto que arranco esto».
+ *
+ * Lo encontro el probe adversarial, que hace la misma pregunta por dos
+ * caminos y compara:
+ *
+ *     cross encendido: reloj vs contador  1789473622  22  NO CIERRA
+ *
+ * 1789473622 es un epoch Unix; 22 son los segundos que esta caja llevaba
+ * encendida.  Cincuenta y seis años de diferencia entre dos respuestas que en
+ * un Linux de verdad difieren en cero.  No hace falta ser sutil para verlo:
+ * es una resta.
+ *
+ * BOOTTIME cae en monotonic y eso no es una aproximacion: BOOTTIME solo se
+ * separa de MONOTONIC cuando la maquina se suspende, y esta no suspende.
+ * Los relojes de CPU-time (2 y 3) SI son una aproximacion — miden tiempo de
+ * proceso, no de pared — y quedan anotados como tales aqui abajo.
+ *
+ * Un id que no conocemos se contesta EINVAL, que es lo que contesta Linux.
+ * Devolver la hora de pared ante un id desconocido es inventar una respuesta
+ * para una pregunta que no se entendio. */
+#define LX_CLOCK_REALTIME            0
+#define LX_CLOCK_MONOTONIC           1
+#define LX_CLOCK_PROCESS_CPUTIME_ID  2
+#define LX_CLOCK_THREAD_CPUTIME_ID   3
+#define LX_CLOCK_MONOTONIC_RAW       4
+#define LX_CLOCK_REALTIME_COARSE     5
+#define LX_CLOCK_MONOTONIC_COARSE    6
+#define LX_CLOCK_BOOTTIME            7
+#define LX_CLOCK_REALTIME_ALARM      8
+#define LX_CLOCK_BOOTTIME_ALARM      9
+#define LX_CLOCK_TAI                11
+
 int64_t lucas_sys_clock_gettime(lucas_state_t *st, uint64_t clockid,
                                  uint64_t tp_vaddr, uint64_t _a2, uint64_t _a3,
                                  uint64_t _a4, uint64_t _a5) {
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    int desde_el_arranque;
+    switch ((int)clockid) {
+    case LX_CLOCK_REALTIME:
+    case LX_CLOCK_REALTIME_COARSE:
+    case LX_CLOCK_REALTIME_ALARM:
+    case LX_CLOCK_TAI:
+        desde_el_arranque = 0; break;
+    case LX_CLOCK_MONOTONIC:
+    case LX_CLOCK_MONOTONIC_RAW:
+    case LX_CLOCK_MONOTONIC_COARSE:
+    case LX_CLOCK_BOOTTIME:
+    case LX_CLOCK_BOOTTIME_ALARM:
+    case LX_CLOCK_PROCESS_CPUTIME_ID:   /* aproximacion · ver arriba */
+    case LX_CLOCK_THREAD_CPUTIME_ID:
+        desde_el_arranque = 1; break;
+    default:
+        return -(int64_t)LX_EINVAL;
+    }
     if (tp_vaddr) {
         int64_t sec, nsec;
-        if ((int)clockid == LX_CLOCK_MONOTONIC) lucas_now_monotonic(&sec, &nsec);
-        else                                    lucas_now_realtime(&sec, &nsec);
+        if (desde_el_arranque) lucas_now_monotonic(&sec, &nsec);
+        else                   lucas_now_realtime(&sec, &nsec);
         struct lx_timespec tp = { sec, nsec };
         if (lucas_copy_to_client(st, tp_vaddr, &tp, sizeof(tp)) != 0)
             return -(int64_t)LX_EFAULT;
