@@ -9,6 +9,7 @@
  */
 #include "../persona/persona.h"
 #include <stdio.h>
+#include <dirent.h>
 #include <string.h>
 #include <stdlib.h>
 
@@ -104,21 +105,45 @@ int main(void)
      * Las de arriba se construyen en codigo para probar las REGLAS.  Estas se
      * leen del disco para probar que lo que se embarca las cumple: una regla
      * que nadie aplica a los datos reales no protege nada. */
-    const char *reales[] = { "persona/debian-app-01.toml", "persona/rhel-web-01.toml" };
-    for (unsigned i = 0; i < sizeof reales / sizeof reales[0]; ++i) {
-        char buf[16384]; long n = 0;
-        FILE *f = fopen(reales[i], "rb");
-        if (f) { n = (long)fread(buf, 1, sizeof buf - 1, f); fclose(f); }
-        buf[n > 0 ? n : 0] = 0;
-        Persona q;
-        char nombre[128];
-        snprintf(nombre, sizeof nombre, "persona embarcada: %s", reales[i]);
-        if (n <= 0 || persona_parse(buf, (uint32_t)n, &q) != 0) {
-            ++total;
-            printf("  %-46s %-8s no se pudo leer\n", nombre, "FALLA");
-            continue;
+    /* Se RECORRE el directorio · no se enumeran a mano.
+     *
+     * Esto era un arreglo con las dos personas escritas una por una, y al
+     * agregar la tercera el test siguio diciendo «12 de 12» sin haberla
+     * mirado: una lista a mano no falla cuando le falta algo, simplemente
+     * mide menos.  Es el mismo tropiezo que ya hubo con la lista de .toml de
+     * CMake, que se arreglo con un glob.  Aqui se abre el directorio, y una
+     * persona nueva queda validada por existir. */
+    {
+        DIR *d = opendir("persona");
+        if (!d) { ++total; printf("  %-46s %-8s\n", "no se pudo abrir persona/", "FALLA"); }
+        else {
+            struct dirent *e; int vistas = 0;
+            while ((e = readdir(d))) {
+                size_t ln = strlen(e->d_name);
+                if (ln < 6 || strcmp(e->d_name + ln - 5, ".toml") != 0) continue;
+                char ruta[512];
+                snprintf(ruta, sizeof ruta, "persona/%s", e->d_name);
+                char buf[16384]; long n = 0;
+                FILE *f = fopen(ruta, "rb");
+                if (f) { n = (long)fread(buf, 1, sizeof buf - 1, f); fclose(f); }
+                buf[n > 0 ? n : 0] = 0;
+                Persona q;
+                char nombre[640];
+                snprintf(nombre, sizeof nombre, "persona embarcada: %s", ruta);
+                ++vistas;
+                if (n <= 0 || persona_parse(buf, (uint32_t)n, &q) != 0) {
+                    ++total;
+                    printf("  %-46s %-8s no se pudo leer\n", nombre, "FALLA");
+                    continue;
+                }
+                check(nombre, persona_validate(&q), PERSONA_OK);
+            }
+            closedir(d);
+            /* Y que el recorrido haya encontrado algo: un glob vacio pasaria
+             * silencioso, que es la misma falla con otra forma. */
+            check("el directorio persona/ tiene personas",
+                  vistas > 0 ? PERSONA_OK : PERSONA_ERR_EMPTY, PERSONA_OK);
         }
-        check(nombre, persona_validate(&q), PERSONA_OK);
     }
 
     printf("\n%d invariants, %d passed, %d failed\n", total, passed, total - passed);

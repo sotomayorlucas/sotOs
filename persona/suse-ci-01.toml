@@ -1,0 +1,68 @@
+# sotOs · persona C · un nodo de build de openSUSE Leap.
+#
+# Existe porque el catalogo de PROYECCIONES tenia tres distros y el de HECHOS
+# dos, y la caja lo decia en voz alta cada vez que alguien pedia la tercera:
+#
+#   [sotctl] persona set: la proyeccion cambio a opensuse-leap pero NO hay
+#   hechos declarativos para ella · la caja queda describiendo rhel-web-01
+#
+# Un userland de SUSE contestando con el nombre y el encendido de un RHEL es
+# exactamente lo que un reconocimiento cruzado busca.  El mecanismo funcionaba
+# —avisaba— pero avisar no es cerrar.
+#
+# El usuario NO es inventado: /etc/passwd de esta distro trae
+# `jenkins:x:1000:100:Jenkins CI:/home/jenkins:/bin/bash` y /home/jenkins
+# existe.  Declarar otro seria declarar algo que la propia caja desmiente.
+name       = "suse-ci-01"
+hostname   = "suse-ci-01"
+user       = "jenkins"
+uid        = 1000
+gid        = 100
+home       = "/home/jenkins"
+shell      = "/bin/bash"
+
+boot_time  = 1757548800    # 2025-09-11 00:00:00 UTC
+wall_clock = 1758067200    # 2025-09-17 00:00:00 UTC · seis dias encendida
+
+ncpu          = 16
+affinity_mask = 65535      # 0b1111111111111111 · dieciseis procesadores
+ram_bytes     = 34359738368
+
+[[interfaces]]
+name    = "eth0"
+ip      = "10.0.2.15"
+gw      = "10.0.2.2"
+dns     = "10.0.2.3"
+netmask = "255.255.255.0"
+
+[[processes]]
+pid        = 1
+ppid       = 0
+start_time = 1757548800
+cmd        = "/usr/lib/systemd/systemd"
+owner      = "root"
+
+[[processes]]
+pid        = 1043
+ppid       = 1
+start_time = 1757548902
+cmd        = "/usr/bin/java -jar /opt/jenkins/agent.jar"
+owner      = "jenkins"
+
+[[files]]
+path  = "/etc/hostname"
+owner = "root"
+mtime = 1757548800
+size  = 11
+
+[[files]]
+path  = "/home/jenkins"
+owner = "jenkins"
+mtime = 1758060000
+size  = 4096
+
+[[decoys]]
+path  = "/home/jenkins/.netrc"
+owner = "jenkins"
+mtime = 1757894400
+size  = 166

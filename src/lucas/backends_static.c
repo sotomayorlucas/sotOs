@@ -1345,6 +1345,19 @@ static const char suse_os_release[] =
  * Ponerlo «porque es SUSE» seria inventar un archivo que la distro borro, que
  * es el mismo tipo de tell que los tres archivos de sysfs que este arco saco. */
 
+/* El señuelo de la persona SUSE · un .netrc de nodo de build, que es donde
+ * un agente de CI guarda con que se autentica contra los repos.  Se sirve como
+ * cualquier archivo; lo unico que lo hace señuelo es que persona/suse-ci-01
+ * lo NOMBRA.  Su largo lo verifica tests/persona_decoys.sh. */
+static const char jenkins_netrc[] =
+    "machine registry.internal.example.net\n"
+    "  login ci-agent\n"
+    "  password gT4r-Build-Token-9182\n"
+    "\n"
+    "machine git.internal.example.net\n"
+    "  login jenkins\n"
+    "  password 6Kd2mQz8XwLp0Vn3\n";
+
 static const char suse_passwd[] =
     "root:x:0:0:root:/root:/bin/bash\n"
     "bin:x:1:1:bin:/bin:/sbin/nologin\n"
@@ -1419,6 +1432,7 @@ static const static_entry_t suse_entries[] = {
     ENTRY("/root",               "",                   LX_S_IFDIR | 0700, LX_DT_DIR),
     ENTRY("/home",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/jenkins",       "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/home/jenkins/.netrc", jenkins_netrc,        LX_S_IFREG | 0600, LX_DT_REG),
 
     ENTRY("/etc/os-release",     suse_os_release,      LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/hostname",       suse_hostname,        LX_S_IFREG | 0644, LX_DT_REG),
