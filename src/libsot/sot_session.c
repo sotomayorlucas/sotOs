@@ -12,6 +12,7 @@
  * over a libsot IPC to orch — the accessors below do not change.
  */
 #include <libsot/sot_session.h>
+#include <persona/sentinel.h>  /* verdad · mostrado · observado */
 #include <persona/persona.h>   /* los hechos declarativos */
 #include <lucas/truth.h>
 #include <lucas/persona_session.h>   /* M3 · per-session persona name (sot_session_list) */
@@ -349,6 +350,61 @@ void sot_canary_print(void)
     }
 }
 
+
+/* ── EL VOLCADO DEL CENTINELA ─────────────────────────────────────────────
+ *
+ * Tres columnas, y las tres importan por separado: lo que la maquina de abajo
+ * sabe, lo que se le mostro a quien pregunto, y por donde pregunto.
+ *
+ * Las que DIFIEREN se marcan.  Ver solo la ultima columna seria un registro de
+ * actividad; ver las tres es lo que permite contestar en que se esta
+ * mintiendo — y por lo tanto con que otra cosa tiene que ser coherente. */
+/* ── UNA COLUMNA SE MIDE EN LETRAS, NO EN BYTES ───────────────────────────
+ *
+ * `%-22s` rellena contando bytes, y «señuelo» ocupa ocho letras en nueve
+ * bytes: cada acento corria una columna y el volcado salia torcido justo en
+ * las filas que mas importan.  Se cuentan los bytes que ARRANCAN una letra
+ * (los de continuacion UTF-8 son 10xxxxxx) y se rellena con esa cuenta. */
+static void col(const char *s, int ancho)
+{
+    /* El relleno se ARMA y se imprime de una sola vez.  Primero fue un
+     * `putchar(' ')` por espacio y el volcado salio sin ninguna separacion
+     * («sotOsdebian-app-01/proc/version»): en esta caja el putchar suelto no
+     * llega al serial.  Una sola llamada tambien es una sola salida al UART,
+     * que aqui cuesta ~65 µs por caracter. */
+    char buf[96];
+    int letras = 0, n = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        if ((*p & 0xC0) != 0x80) ++letras;
+        if (n < (int)sizeof(buf) - 2) buf[n++] = (char)*p;
+    }
+    while (letras < ancho && n < (int)sizeof(buf) - 2) { buf[n++] = ' '; ++letras; }
+    buf[n++] = ' ';
+    buf[n]   = '\0';
+    printf("%s", buf);
+}
+
+void sot_sentinel_print(uint32_t arg)
+{
+    (void)arg;
+    int n = sentinel_count();
+    printf("[sentinel] %d evento(s) · %d con la verdad y lo mostrado DISTINTOS\n",
+           n, sentinel_divergences());
+    printf("[sentinel] %-4s %-6s %-22s %-22s %-30s %s\n",
+           "#", "pid", "ground_truth", "presented", "observation", "dominio");
+    for (int i = 0; i < n; ++i) {
+        const SentinelEvent *e = sentinel_at(i);
+        const char *marca = "";
+        { const char *a = e->ground_truth, *b = e->presented;
+          while (*a && *a == *b) { ++a; ++b; }
+          if (*a || *b) marca = "  <-- DIFIERE"; }
+        printf("[sentinel] %-4d %-6d ", i, e->pid);
+        col(e->ground_truth, 22); col(e->presented, 22); col(e->observation, 30);
+        printf("%s%s\n", e->domain,
+               e->kind == SENTINEL_DECOY_TOUCHED ? "  [decoy_touched]" : marca);
+    }
+}
+
 /* sotctl persona list/set · la politica de persona para las sesiones NUEVAS +
  * las personas del catalogo + las asignaciones vivas.  `arg` es el INDICE de la
  * distro a fijar, o SOTABI_PERSONA_AUTO / SOTABI_PERSONA_LIST. */
@@ -562,6 +618,7 @@ int sot_render(int op, uint32_t arg, char *buf, int cap)
     case SOTABI_OP_REPLAY:     sot_replay_print();        break;
     case SOTABI_OP_CANARY:     sot_canary_print();        break;
     case SOTABI_OP_PERSONA:    sot_persona_print(arg);    break;
+    case SOTABI_OP_SENTINEL:   sot_sentinel_print(arg);   break;
     default:                 sot_help_print();          break;
     }
     int n = g_sink_pos;

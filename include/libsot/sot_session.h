@@ -48,6 +48,7 @@ void sot_promote_print(uint32_t pid);    /* sotctl promote <pid> · CONTROL · e
 void sot_quarantine_print(uint32_t pid); /* sotctl quarantine <pid> · CONTROL · max contain */
 void sot_replay_print(void);             /* sotctl replay-export · WAL deception timeline */
 void sot_canary_print(void);             /* sotctl canary list · tripwire inventory + live hits */
+void sot_sentinel_print(uint32_t arg);   /* sotctl sentinel · verdad · mostrado · observado */
 void sot_persona_print(uint32_t arg);    /* sotctl persona list/set · selection policy + assignments */
 void sot_help_print(void);               /* sotctl help */
 

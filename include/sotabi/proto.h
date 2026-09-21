@@ -65,6 +65,7 @@
 #define SOTABI_OP_REPLAY      13      /* export the WAL deception-replay timeline (per-record) */
 #define SOTABI_OP_CANARY      14      /* canary tripwire inventory + live read-hits (IOCs) */
 #define SOTABI_OP_PERSONA     15      /* persona list/set · ver SOTABI_PERSONA_* */
+#define SOTABI_OP_SENTINEL    16      /* volcado del centinela · verdad · mostrado · observado */
 
 /* EL `arg` DE PERSONA TENIA DOS SIGNIFICADOS · era a la vez el INDICE de la
  * distro (0=alpine, 1=debian) y un CODIGO de politica (2=auto, 3=list).  Con

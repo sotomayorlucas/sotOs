@@ -3847,6 +3847,7 @@ static int cmd_sotctl(seL4_CPtr orch_ep, const char *sub)
         else if (strncmp(sub, "wal",      3) == 0) op = SOTABI_OP_WAL;
         else if (strncmp(sub, "replay",   6) == 0) op = SOTABI_OP_REPLAY;
         else if (strncmp(sub, "canary",   6) == 0) op = SOTABI_OP_CANARY;
+        else if (strncmp(sub, "sentinel", 8) == 0) op = SOTABI_OP_SENTINEL;
         else if (strncmp(sub, "persona",  7) == 0) {
             op = SOTABI_OP_PERSONA;
             /* `persona` / `persona list` = solo vista (SOTABI_PERSONA_LIST · NO fija).  `persona set
@@ -4665,6 +4666,11 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
      * El nombre lo resuelve el catalogo (lucas_persona_find), asi que el dia
      * que entre una fila de Windows o de macOS se escribe `persona windows` sin
      * tocar nada de aqui. */
+    /* `sentinel dump --last` · lo que el centinela vio: la verdad de abajo, lo
+     * que se mostro, y por donde se pregunto.  Es del OPERADOR y no de la
+     * sesion: quien esta adentro no tiene por que poder leerlo. */
+    if (strncmp(cmd, "sentinel", 8) == 0) return cmd_sotctl(orch_ep, line);
+
     if (strcmp(cmd, "persona") == 0) {
         char sub[96];
         int k = 0;
