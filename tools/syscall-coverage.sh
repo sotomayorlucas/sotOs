@@ -139,6 +139,8 @@ dmesg | tail -3
 cat /var/log/auth.log /var/log/secure
 systemctl --version
 service --status-all
+bash --version
+echo COV_FIN_a7f3
 B
 }
 
@@ -212,14 +214,38 @@ echo
 echo "--- cobertura de la propia bateria ---"
 short=0
 for P in "${PERSONAS[@]}"; do
-    ran=$(LC_ALL=C tr -d '\000' < "/tmp/sotos-cov-$P.log" 2>/dev/null \
-          | sed 's/\r/\n/g;s/\x1b\[[0-9;?]*[a-zA-Z]//g' | grep -ac '#' || true)
-    if [ "$ran" -lt "$n_bat" ]; then
-        printf '%-14s MIDIO DE MENOS · %s de %s comandos · el resultado NO vale\n' \
+    # ── ¿LLEGO LA SESION HASTA EL FINAL? ─────────────────────────────────
+    #
+    # Tres intentos de contar esto fallaron, y vale dejar por que:
+    #
+    #  1. `grep -c '#'` contaba el prompt de root... de TRES de las cuatro
+    #     personas.  El de openSUSE es `\u@\h:\w> ` y termina en '>', asi que
+    #     una sesion que corrio los 76 comandos y salio limpia se informaba
+    #     como «1 de 76 · el resultado NO vale».
+    #
+    #  2. Buscar cada comando en el log tampoco: el ECO del terminal duplica un
+    #     caracter al llegar al borde de linea (se ve `/tmmp/s.sh`, `lnnk`),
+    #     aunque el comando llego entero y su salida es correcta.
+    #
+    #  3. Contar el marcador de readline (ESC[?2004h) anda en bash pero no en
+    #     el `ash` de Alpine, que no lo emite.
+    #
+    # Los tres compartian el error: medir el ECO, que lo dibuja el terminal y
+    # cambia con la persona.  El centinela de abajo es SALIDA del invitado —la
+    # imprime el shell mismo, no se redibuja, y es igual en las cuatro.
+    #
+    # Se informa ademas cuantos prompts se vieron, como dato, sin decidir nada.
+    LOG=$(LC_ALL=C tr -d '\000' < "/tmp/sotos-cov-$P.log" 2>/dev/null \
+          | sed 's/\r/\n/g;s/\x1b\[[0-9;?]*[a-zA-Z]//g')
+    llego=0
+    printf '%s\n' "$LOG" | grep -qa 'COV_FIN_a7f3' && llego=1
+    ran=$(printf '%s\n' "$LOG" | grep -ac 'head -6' || true)
+    if [ "$llego" -eq 0 ]; then
+        printf '%-14s NO LLEGO AL FINAL · se vieron %s de %s · el resultado NO vale\n' \
                "$P" "$ran" "$n_bat"
         short=1
     else
-        printf '%-14s %s de %s comandos\n' "$P" "$ran" "$n_bat"
+        printf '%-14s llego al final · %s de %s comandos vistos\n' "$P" "$ran" "$n_bat"
     fi
 done
 

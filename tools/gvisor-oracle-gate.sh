@@ -37,7 +37,19 @@ if [ -s "$SKIPFILE" ]; then
     echo "[oracle] default exclusions are COMPILED INTO the binary (src/test/gvisor-syscalls/SKIP):"
     tr ':' '\n' < "$SKIPFILE" | sed 's/^/           /'
 fi
-BUDGET="${SOTOS_ORACLE_BUDGET:-420}"
+# ── EL PRESUPUESTO DE RELOJ ──────────────────────────────────────────────
+#
+# Eran 420 s, y se dimensionaron cuando 73 casos de la suite NO LLEGABAN A
+# CORRER: seis casos de MMapFileTest se llevaban 4.3 de los 7 minutos porque
+# cada write(2) de un byte costaba ~15 ms (el 89% era recalcular la curvatura
+# del grafo — ver src/sotfs/graph_curvature.c).  Con eso arreglado el write
+# bajo 7x, los 73 se volvieron 4, y la suite entera pasa a durar ~7.2 min.
+#
+# O sea: el tope se calibro contra una suite mutilada.  Dejarlo en 420 s ahora
+# cortaria por reloj justo lo que se acaba de recuperar.  900 s deja margen sin
+# volverse una espera: es un TOPE, no una pausa — sobre una corrida sana no se
+# nota, y un atasco lo sigue cortando el detector de estancamiento a los 90 s.
+BUDGET="${SOTOS_ORACLE_BUDGET:-900}"
 SLOG=/tmp/sotos-oracle-serial.log
 HOSTLOG=/tmp/sotos-oracle-host.log
 MON=/tmp/sotos-oracle-mon.sock
@@ -212,18 +224,42 @@ boots="$(cut -d' ' -f2 "$MILEAGE" 2>/dev/null || echo 0)"
 case "$boots" in ''|*[!0-9]*) boots=0 ;; esac
 [ "$IMG_INO" = "$prev_ino" ] || boots=0      # imagen recreada · a cero
 boots=$((boots + 1)); echo "$IMG_INO $boots" > "$MILEAGE" 2>/dev/null || true
-if [ "$boots" -gt 6 ]; then
-    echo "[oracle] ================================================================"
-    echo "[oracle] CUIDADO · esta imagen lleva $boots boots sin regenerarse."
-    echo "[oracle] sotfs.img es persistente · lo que midas incluye la basura que"
-    echo "[oracle] dejaron las corridas anteriores.  fr32/fr34 reportaron una"
-    echo "[oracle] regresion de codigo que era exactamente esto."
-    echo "[oracle]   rm -f build/images/sotfs.img && just build-full"
-    echo "[oracle] ================================================================"
-elif [ "$boots" -gt 1 ]; then
-    echo "[oracle] imagen · $boots boots desde la ultima regeneracion"
-else
+# ── UNA IMAGEN SUCIA NO DA VEREDICTO ──────────────────────────────────────
+#
+# Esto avisaba a partir del boot 7 y por debajo imprimia una linea suelta que
+# se lee al pasar.  No alcanzo: en el boot 6 —sin aviso fuerte— TODO lo que
+# toca el sistema de archivos ya corria al DOBLE de tiempo, medido contra la
+# corrida anterior sobre la misma imagen:
+#
+#     AccessTest.RelativeFile      52 ms  ->  141 ms
+#     OpenTest.OTrunc              75 ms  ->  154 ms
+#     GetdentsTest/0.LargeDir    6387 ms -> 14564 ms
+#     MMapTest.NoReserve          164 ms ->  158 ms   (no toca FS · igual)
+#
+# y con eso la suite se corta antes por tiempo, que es justo lo que este gate
+# mide.  El veredicto salia igual, con numeros, sin decir que no valian.
+#
+# El aviso era correcto y llegaba tarde.  Ahora es una puerta: la imagen sucia
+# no se mide.  ORACLE_ALLOW_DIRTY=1 para forzar, y queda dicho en el log que el
+# resultado no es comparable con nada.
+if [ "$boots" -le 1 ]; then
     echo "[oracle] imagen · recien regenerada"
+elif [ "${ORACLE_ALLOW_DIRTY:-0}" = "1" ]; then
+    echo "[oracle] imagen · $boots boots · ORACLE_ALLOW_DIRTY=1 · NO COMPARABLE"
+else
+    echo "[oracle] ================================================================"
+    echo "[oracle] IMAGEN SUCIA · $boots boots desde la ultima regeneracion."
+    echo "[oracle] sotfs.img es persistente: lo que se mida incluye la basura de"
+    echo "[oracle] las corridas anteriores, y esa basura hace mas lento TODO lo"
+    echo "[oracle] que toca el sistema de archivos (medido: 2x en el boot 6)."
+    echo "[oracle] Un veredicto sacado de aqui no vale · no se corre."
+    echo "[oracle]"
+    echo "[oracle]   rm -f build/images/sotfs.img && just build-full"
+    echo "[oracle]"
+    echo "[oracle] (ORACLE_ALLOW_DIRTY=1 para forzar, sabiendo que no compara.)"
+    echo "[oracle] ================================================================"
+    echo "=== GVISOR-ORACLE: FAIL ==="
+    exit 1
 fi
 
 echo "[oracle] booting sotOs headless · virtio-gpu+keyboard (interactive path)…"
@@ -448,9 +484,23 @@ PY
 #
 # Los topes son los numeros MEDIDOS hoy.  Bajarlos es el trabajo; subirlos tiene
 # que ser un acto deliberado y visible en el diff.
-ORACLE_MIN_BOTH_PASS=550     # hoy: 557
+# ── LOS PISOS, RECALIBRADOS CONTRA UNA SUITE QUE TERMINA ─────────────────
+#
+# Eran 550 y 70, y estaban medidos contra una suite MUTILADA: se cortaba por
+# reloj en MMapFileTest y 73 casos no llegaban a correr nunca.  Un piso sacado
+# de ahi no protege nada — con 550 una regresion que perdiera 60 casos seguiria
+# dando PASS.
+#
+# Arreglado el coste del write (la curvatura se recalculaba en cada uno · ver
+# src/sotfs/graph_curvature.c), la suite llega al final y da 623 coincidencias
+# y 0 ausentes.  Los pisos siguen a eso.
+#
+# El tope de ausentes pasa a 0: ahora que la suite TERMINA, un caso que no
+# reporta ya no es «la cola que el reloj dejo afuera», es un caso que se
+# perdio.  El margen de 70 existia para tolerar el corte, y el corte ya no esta.
+ORACLE_MIN_BOTH_PASS=620     # hoy: 623
 ORACLE_MAX_DIVERGE=1         # hoy: 1 · TruncateTest.TruncateNonWriteable
-ORACLE_MAX_ABSENT=70         # hoy: 66 · la cola que el corte por tiempo dejo afuera
+ORACLE_MAX_ABSENT=0          # hoy: 0 · la suite termina · ninguno se pierde
 
 # 1 · ¿TERMINO la suite?  gtest cierra con «[==========] N tests … ran».  Sin esa
 #     linea, todo lo que sigue es una medicion parcial y no se puede comparar.

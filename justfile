@@ -56,6 +56,7 @@ configure:
 # Build everything. Usage: just build [target]
 build target="all":
     @test -d {{BUILD_DIR}} || just configure
+    @bash scripts/assert-image-not-in-use.sh {{BUILD_DIR}}/images/sotfs.img
     ninja -C {{BUILD_DIR}} {{target}}
 
 # Build with the FULL completed-arc demo battery at headless boot.
@@ -66,12 +67,14 @@ build target="all":
 # markers come back.  `just build-lean` restores the fast default.
 build-full:
     @test -d {{BUILD_DIR}} || just configure
+    @bash scripts/assert-image-not-in-use.sh {{BUILD_DIR}}/images/sotfs.img
     cd {{BUILD_DIR}} && cmake -DSOTOS_DEMO_FULL=ON .. >/dev/null
     ninja -C {{BUILD_DIR}}
 
 # Restore the fast default (LEAN demo battery).
 build-lean:
     @test -d {{BUILD_DIR}} || just configure
+    @bash scripts/assert-image-not-in-use.sh {{BUILD_DIR}}/images/sotfs.img
     cd {{BUILD_DIR}} && cmake -DSOTOS_DEMO_FULL=OFF .. >/dev/null
     ninja -C {{BUILD_DIR}}
 
