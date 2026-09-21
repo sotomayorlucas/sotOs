@@ -731,6 +731,38 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
               "address sizes\t: 46 bits physical, 48 bits virtual\n"
               "power management:\n\n" },
             { "/loadavg", "0.08 0.03 0.01 1/142 28471\n" },
+            /* ── /proc/vmstat · SIN ESTO `top` NO ARRANCA ──────────────────
+             *
+             * Medido: `top -bn1` salia con codigo 1 y NO imprimia nada, ni en
+             * stderr.  Un `top` vacio en un servidor de produccion es de los
+             * delatores mas baratos que hay, y llevaba asi desde antes: la
+             * bateria de syscalls no lo veia porque mide «sin ENOSYS» y «el
+             * comando se vio», no «contesto algo plausible».
+             *
+             * La causa es que libproc2 (procps-ng 4.x) arma la informacion de
+             * memoria leyendo /proc/meminfo Y /proc/vmstat; si el segundo no
+             * abre, procps_meminfo_new() falla y top aborta antes de imprimir
+             * su primera linea.  Los otros cinco archivos que necesita ya
+             * estaban; faltaba este.
+             *
+             * Los valores son coherentes con el /proc/meminfo que ya se sirve:
+             * una caja de 4 GiB con poca presion y sin swap usado. */
+            { "/vmstat",
+              "nr_free_pages 612345\nnr_zone_inactive_anon 20481\n"
+              "nr_zone_active_anon 81922\nnr_zone_inactive_file 152003\n"
+              "nr_zone_active_file 204805\nnr_zone_unevictable 0\n"
+              "nr_dirty 142\nnr_writeback 0\nnr_slab_reclaimable 18234\n"
+              "nr_slab_unreclaimable 9120\nnr_page_table_pages 1842\n"
+              "nr_anon_pages 102403\nnr_mapped 38214\nnr_file_pages 356808\n"
+              "nr_shmem 4021\nnr_written 88210\n"
+              "pgpgin 8472310\npgpgout 6418240\npswpin 0\npswpout 0\n"
+              "pgalloc_dma 0\npgalloc_dma32 128934\npgalloc_normal 4821033\n"
+              "pgfree 4951204\npgactivate 182043\npgdeactivate 20114\n"
+              "pgfault 9284712\npgmajfault 1842\n"
+              "pgscan_kswapd 0\npgsteal_kswapd 0\n"
+              "pageoutrun 0\nallocstall_normal 0\ndrop_pagecache 0\n"
+              "drop_slab 0\noom_kill 0\n"
+              "nr_unstable 0\nnr_bounce 0\nnr_free_cma 0\n" },
             { "/mounts",
               "/dev/vda3 / ext4 rw,relatime 0 0\n"
               "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n"
