@@ -16,6 +16,7 @@
  *   - Exfil staging → positive-κ spike in /tmp.
  */
 #include <sotfs/graph_curvature.h>
+#include <sotfs/op_log.h>
 #include <stdio.h>
 #include <stdint.h>
 
@@ -152,7 +153,33 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
 {
     sotfs_graph_t *g = backends_sotfs_get_graph();
     if (!g) return;
-    sotfs_graph_curvature_recompute_all(g);  /* small graph · O(E²) tolerable */
+
+    /* ── SOLO SI LA ESTRUCTURA CAMBIO ─────────────────────────────────────
+     *
+     * La curvatura de Forman sale de `degree()` y `triangles_through()`: es
+     * TOPOLOGIA pura, no mira el tamaño ni el contenido de ningun archivo.  Un
+     * write(2) no puede moverla.  Aun asi se recalculaba en cada commit, con un
+     * barrido O(E^2) sobre todas las aristas.
+     *
+     * Medido en la suite gVisor: el 89% del coste de un write de un byte era
+     * esto (36 M de ciclos), y los seis casos de MMapFileTest —que llenan una
+     * pagina de a un byte— se llevaban 4.3 de los 7 minutos de la suite.  Ese
+     * era el techo que dejaba 73 casos sin llegar a correr.
+     *
+     * Ademas corrige una atribucion: la regla LATERAL mira el MINIMO global y
+     * se disparaba en CADA operacion mientras existiera una arista puente, aun
+     * sin cambiar nada — su propio comentario dice «a single NEW edge».  Ahora
+     * se evalua cuando la estructura cambia, que es cuando puede haber una
+     * arista nueva. */
+    {
+        extern unsigned long sotfs_graph_topology_gen(void);
+        static unsigned long last_gen; static int have_gen;
+        unsigned long gen = sotfs_graph_topology_gen();
+        if (have_gen && gen == last_gen) return;   /* nada se movio */
+        last_gen = gen; have_gen = 1;
+    }
+
+    sotfs_graph_curvature_recompute_all(g);  /* solo en cambios de estructura */
     double mean_k       = sotfs_graph_curvature_mean(g);
     double min_k        = 0.0;
     int    min_edge_id  = sotfs_graph_curvature_min_edge(g, &min_k);
@@ -175,6 +202,7 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
     const char *interp = (mean_k >  0.5) ? "tight cluster (healthy structure)"
                        : (mean_k < -0.5) ? "fragmenting · bridges forming (watch)"
                        :                   "tree-like backbone (normal)";
+    if (sot_burst_ok(SOT_BURST_CURV, sot_burst_ident_str(op_name)))
     printf("[graph-curvature] op=%s mean_k=%s%d.%03d min_edge=%d min_k=%s%d.%03d · %s\n",
            op_name,
            mean_sign, mean_abs / 1000, mean_abs % 1000,

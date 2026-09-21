@@ -20,6 +20,7 @@
  */
 
 #include "sto_local.h"
+#include <sotfs/op_log.h>
 #include <sto/protocol.h>
 #include <sel4/sel4.h>
 #include <stdio.h>
@@ -27,11 +28,22 @@
 /* Provided by src/orch/sotbox_table.c. */
 extern seL4_CPtr orch_get_sto_ep(void);
 
+/* La identidad de la ultima tx abierta · su COMMIT/ABORT se calla
+ * exactamente cuando se callo su BEGIN, nunca por separado. */
+static uint64_t g_sto_last_ident;
+/* Y la DECISION que se tomo sobre ella.  El COMMIT no vuelve a consultar la
+ * racha: la consulta avanzaria el contador por su cuenta y podria imprimir
+ * un COMMIT huerfano, sin el BEGIN que le corresponde.  Se imprime el cierre
+ * exactamente cuando se imprimio la apertura. */
+static int g_sto_last_say = 1;
+
 static uint32_t g_local_tx = 0;
 
 sto_local_tx_t sto_local_begin(const char *op_label, const char *extra)
 {
     seL4_CPtr ep = orch_get_sto_ep();
+    g_sto_last_ident = sot_burst_ident_str(op_label);
+    const int say = g_sto_last_say = sot_burst_ok(SOT_BURST_STO_TX, g_sto_last_ident);
     if (ep != 0) {
         /* Real IPC · STO_OP_BEGIN: no args, server returns tx_id in MR(0). */
         seL4_MessageInfo_t info = seL4_MessageInfo_new(STO_OP_BEGIN, 0, 0, 0);
@@ -41,18 +53,18 @@ sto_local_tx_t sto_local_begin(const char *op_label, const char *extra)
             /* Server returned 0 = failure · fall back to local counter. */
             tx = ++g_local_tx;
             if (extra && extra[0] != '\0') {
-                printf("[sto] tx=%u BEGIN op=%s %s (local fallback · no STO server reply)\n",
+                if (say) printf("[sto] tx=%u BEGIN op=%s %s (local fallback · no STO server reply)\n",
                        tx, op_label, extra);
             } else {
-                printf("[sto] tx=%u BEGIN op=%s (local fallback · no STO server reply)\n",
+                if (say) printf("[sto] tx=%u BEGIN op=%s (local fallback · no STO server reply)\n",
                        tx, op_label);
             }
         } else {
             if (extra && extra[0] != '\0') {
-                printf("[sto] tx=%u BEGIN op=%s %s (real IPC)\n",
+                if (say) printf("[sto] tx=%u BEGIN op=%s %s (real IPC)\n",
                        tx, op_label, extra);
             } else {
-                printf("[sto] tx=%u BEGIN op=%s (real IPC)\n", tx, op_label);
+                if (say) printf("[sto] tx=%u BEGIN op=%s (real IPC)\n", tx, op_label);
             }
         }
         return (sto_local_tx_t)tx;
@@ -61,10 +73,10 @@ sto_local_tx_t sto_local_begin(const char *op_label, const char *extra)
     /* Fallback · in-process counter (Phase A behavior). */
     uint32_t tx = ++g_local_tx;
     if (extra && extra[0] != '\0') {
-        printf("[sto] tx=%u BEGIN op=%s %s (local · STO ep not delegated)\n",
+        if (say) printf("[sto] tx=%u BEGIN op=%s %s (local · STO ep not delegated)\n",
                tx, op_label, extra);
     } else {
-        printf("[sto] tx=%u BEGIN op=%s (local · STO ep not delegated)\n",
+        if (say) printf("[sto] tx=%u BEGIN op=%s (local · STO ep not delegated)\n",
                tx, op_label);
     }
     return (sto_local_tx_t)tx;
@@ -78,10 +90,10 @@ void sto_local_commit(sto_local_tx_t tx)
         seL4_MessageInfo_t info = seL4_MessageInfo_new(STO_OP_COMMIT, 0, 0, 1);
         seL4_SetMR(0, (seL4_Word)tx);
         seL4_Call(ep, info);
-        printf("[sto] tx=%u COMMIT (real IPC)\n", (unsigned)tx);
+        if (g_sto_last_say) printf("[sto] tx=%u COMMIT (real IPC)\n", (unsigned)tx);
         return;
     }
-    printf("[sto] tx=%u COMMIT\n", (unsigned)tx);
+    if (g_sto_last_say) printf("[sto] tx=%u COMMIT\n", (unsigned)tx);
 }
 
 void sto_local_abort(sto_local_tx_t tx)
@@ -94,8 +106,8 @@ void sto_local_abort(sto_local_tx_t tx)
         seL4_MessageInfo_t info = seL4_MessageInfo_new(STO_OP_ROLLBACK, 0, 0, 1);
         seL4_SetMR(0, (seL4_Word)tx);
         seL4_Send(ep, info);
-        printf("[sto] tx=%u ABORT (real IPC)\n", (unsigned)tx);
+        if (g_sto_last_say) printf("[sto] tx=%u ABORT (real IPC)\n", (unsigned)tx);
         return;
     }
-    printf("[sto] tx=%u ABORT\n", (unsigned)tx);
+    if (g_sto_last_say) printf("[sto] tx=%u ABORT\n", (unsigned)tx);
 }

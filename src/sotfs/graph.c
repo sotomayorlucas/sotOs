@@ -18,6 +18,28 @@
 #include <stddef.h>
 #include <string.h>
 
+/* ── LA GENERACION TOPOLOGICA DEL GRAFO ───────────────────────────────────
+ *
+ * Sube cada vez que cambia la ESTRUCTURA (un inodo o una arista que nace o
+ * muere).  No sube cuando cambia el CONTENIDO de un archivo, porque eso no
+ * mueve ninguna arista.
+ *
+ * Existe porque la curvatura se recalculaba en cada commit, incluido cada
+ * write(2).  Medido en la suite gVisor: el 89% del coste de un write de UN
+ * byte era ese recalculo —O(E^2) sobre todas las aristas— y los 2049 writes
+ * de MMapFileTest.Read imprimian 2049 veces el MISMO numero:
+ *
+ *     [graph-curvature] op=sotfs:write mean_k=30.153 min_edge=27 min_k=1.000
+ *
+ * 2049 veces, identico, porque no podia cambiar.  El comentario del
+ * recalculo decia «small graph · O(E^2) tolerable»: era cierto cuando se
+ * escribio y dejo de serlo cuando el grafo crecio.
+ *
+ * Se incrementa ACA, en las mutadoras, y no en quien las llama: asi no hay
+ * ningun camino nuevo que pueda olvidarse de avisar. */
+static unsigned long g_topo_gen;
+unsigned long sotfs_graph_topology_gen(void) { return g_topo_gen; }
+
 /* ── helpers ──────────────────────────────────────────────────────────── */
 
 static inline int
@@ -84,6 +106,7 @@ sotfs_alloc_inode(sotfs_graph_t *g, sotfs_inode_kind_t kind, uint32_t mode)
     for (i = 0; i < SOTFS_MAX_INODES; i++) {
         slot = (g->next_inode_hint + i) % SOTFS_MAX_INODES;
         if (g->inodes[slot].id == 0) {
+            ++g_topo_gen;                    /* nace un inodo */
             g->inodes[slot].id         = slot + 1;  /* 1-based id */
             g->inodes[slot].kind       = kind;
             g->inodes[slot].mode       = mode;
@@ -108,6 +131,7 @@ sotfs_alloc_edge(sotfs_graph_t *g, int parent_id, int child_id,
     for (i = 0; i < SOTFS_MAX_EDGES; i++) {
         slot = (g->next_edge_hint + i) % SOTFS_MAX_EDGES;
         if (g->edges[slot].id == 0) {
+            ++g_topo_gen;                    /* nace una arista */
             g->edges[slot].id        = slot + 1;  /* 1-based id */
             g->edges[slot].parent_id = parent_id;
             g->edges[slot].child_id  = child_id;
@@ -177,6 +201,7 @@ sotfs_free_inode(sotfs_graph_t *g, int id)
 {
     int slot = _inode_slot(g, id);
     if (slot >= 0)
+        ++g_topo_gen;                        /* muere un inodo */
         memset(&g->inodes[slot], 0, sizeof(sotfs_inode_t));
 }
 
@@ -184,8 +209,10 @@ void
 sotfs_free_edge(sotfs_graph_t *g, int id)
 {
     int slot = _edge_slot(g, id);
-    if (slot >= 0)
+    if (slot >= 0) {
+        ++g_topo_gen;                        /* muere una arista */
         memset(&g->edges[slot], 0, sizeof(sotfs_edge_t));
+    }
 }
 
 void

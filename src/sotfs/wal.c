@@ -14,6 +14,7 @@
  * hdr.seq == 0 (the zeroed/unwritten anomaly) or hdr.len underflows.
  */
 #include <sotfs/wal.h>
+#include <sotfs/op_log.h>
 #include <sotfs/graph.h>
 #include <sotfs/rewrite.h>
 #include <sotfs/layout.h>
@@ -778,8 +779,10 @@ void sotfs_wal_log_write(uint64_t tx, int file_id, uint32_t offset,
     r.blob_len  = n;
     memcpy(r.blob, buf, n);
     sotfs_wal_append(&r);
-    printf("[wal] tx=%lu kind=write inode=%d off=%u len=%u\n",
-           (unsigned long)tx, file_id, offset, len);
+    if (sot_burst_ok(SOT_BURST_WAL, (uint64_t)file_id))
+        printf("[wal] tx=%lu kind=write inode=%d off=%u len=%u%s\n",
+               (unsigned long)tx, file_id, offset, len,
+               sot_burst_muted(SOT_BURST_WAL) ? " · (racha · ver el contador)" : "");
 }
 
 /* Path-keyed write · replay resolves the inode by path (stable across
@@ -899,8 +902,9 @@ int sotfs_wal_log_procd_mut(const sotfs_wal_payload_procd_mut_t *p) {
 int sotfs_wal_log_anomaly_ev(const sotfs_wal_payload_anomaly_ev_t *p) {
     int rc = sotfs_wal_log_payload(SOTFS_WAL_KIND_ANOMALY_EV, p, sizeof(*p));
     if (rc == 0) {
-        printf("[wal] kind=anomaly_ev pid=%u kind=%u arg0=%u arg1=%u\n",
-               p->pid, (unsigned)p->kind, p->arg0, p->arg1);
+        if (sot_burst_ok(SOT_BURST_WAL_ANOM, (uint64_t)p->pid))
+            printf("[wal] kind=anomaly_ev pid=%u kind=%u arg0=%u arg1=%u\n",
+                   p->pid, (unsigned)p->kind, p->arg0, p->arg1);
     }
     return rc;
 }

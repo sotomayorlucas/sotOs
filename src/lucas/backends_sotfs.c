@@ -16,6 +16,7 @@
  */
 
 #include <sottrace/trace.h>
+#include <sotfs/op_log.h>
 #include <sotfs/graph.h>
 #include "lucas/clock.h"
 #include <sotfs/rewrite.h>
@@ -1402,18 +1403,47 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
         }
     }
 
+    /* ── DONDE SE VAN LOS MILISEGUNDOS DE UN write(2) ─────────────────────
+     *
+     * Medido: un write de UN byte cuesta ~15 ms, y seis casos de MMapFileTest
+     * —que llenan una pagina de a un byte, 2049 write(2) cada uno— se llevan
+     * 4.3 de los 7 minutos que dura la suite gVisor.  Ese es el techo que deja
+     * 73 casos sin llegar a correr.
+     *
+     * Ya me equivoque una vez atribuyendo el coste a la consola serie (bajar
+     * las lineas 3x solo bajo el tiempo un 20%).  Asi que aqui no se supone:
+     * se reparte el reloj entre las cuatro partes y se imprime cada tanto.
+     * Cuesta dos rdtsc por parte y se ve una linea cada 512 escrituras. */
+    extern uint64_t lucas_clock_now_tsc(void);
+    static uint64_t acc_tx, acc_data, acc_wal, acc_curv; static unsigned acc_n;
+    uint64_t t0 = lucas_clock_now_tsc();
+
     char op_extra[64];
     snprintf(op_extra, sizeof(op_extra), "inode=%d offset=%ld len=%zu",
              h->inode_id, (long)cursor, count);
     sto_local_tx_t tx = sto_local_begin("sotfs:write", op_extra);
+    uint64_t t1 = lucas_clock_now_tsc();
     int rc = sotfs_file_write(&g_sotfs, h->inode_id, (uint32_t)cursor,
                                (const uint8_t *)buf, (uint32_t)count);
+    uint64_t t2 = lucas_clock_now_tsc();
     if (rc < 0) {
         sto_local_abort(tx);
         return (int64_t)rc;
     }
     sotfs_wal_log_write((uint64_t)tx, h->inode_id, (uint32_t)cursor, buf, (uint32_t)rc);
+    uint64_t t3 = lucas_clock_now_tsc();
     sto_local_commit(tx);
+    uint64_t t4 = lucas_clock_now_tsc();
+    acc_tx += (t1 - t0) + (t4 - t3); acc_data += t2 - t1; acc_wal += t3 - t2;
+    if (++acc_n % 512 == 0) {
+        uint64_t tot = acc_tx + acc_data + acc_wal + acc_curv;
+        if (tot == 0) tot = 1;
+        printf("[write-perf] n=%u · tx(IPC)=%u%% datos=%u%% wal=%u%% curvatura=%u%%"
+               " · %lu kciclos/escritura\n", acc_n,
+               (unsigned)(acc_tx*100/tot), (unsigned)(acc_data*100/tot),
+               (unsigned)(acc_wal*100/tot), (unsigned)(acc_curv*100/tot),
+               (unsigned long)(tot/acc_n/1000));
+    }
     sotfs_stamp_write(h->inode_id);   /* clock-fidelity · bump mtime/ctime on write */
     /* γ · PR 3 · stamp F_persistence at write time too · covers the
      * truncate-then-write install pattern where O_CREAT was never used. */
@@ -1422,11 +1452,15 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
     {
         lucas_state_t *caller = lucas_get_current_caller();
         uint32_t cpid = (caller ? (uint32_t)caller->synthetic_pid : 0u);
+        uint64_t c0 = lucas_clock_now_tsc();
         sotfs_graph_curvature_on_commit(cpid, "sotfs:write"); /* sotFS-η */
+        acc_curv += lucas_clock_now_tsc() - c0;
     }
 
-    printf("[sotfs] write inode=%d offset=%ld len=%zu · %d bytes\n",
-           h->inode_id, (long)cursor, count, rc);
+    if (sot_burst_ok(SOT_BURST_SOTFS_WR, (uint64_t)h->inode_id))
+        printf("[sotfs] write inode=%d offset=%ld len=%zu · %d bytes%s\n",
+               h->inode_id, (long)cursor, count, rc,
+               sot_burst_muted(SOT_BURST_SOTFS_WR) ? " · racha en curso" : "");
     /* sottrace · P3 · FS_WRITE once per open (cursor==0), path from the handle. */
     if (cursor == 0) {
         lucas_state_t *fs_caller = lucas_get_current_caller();
