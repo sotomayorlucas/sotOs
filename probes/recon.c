@@ -434,6 +434,30 @@ static void dominio_procesos(void)
 #endif /* !_WIN32 */
 
 /* ───────────────────────────── Windows ──────────────────────────────────── */
+/* ── LA MITAD WINDOWS CORRE COMO PE, PERO TODAVIA NO DENTRO DE sotOs ──────
+ *
+ * `recon.exe` se construye y es un PE32+ de consola legitimo (mingw-w64, ver
+ * probes/build.sh).  Lo que NO se puede todavia es correrlo bajo daVE, y el
+ * motivo esta medido, no supuesto:
+ *
+ *     $ dave_ntdll_survey probes/recon.exe
+ *     funciones distintas pedidas . 73
+ *       Nt y Zw     0 . 0 en la tabla de daVE
+ *       el resto   73 . Rtl, kernel32, msvcrt . la capa Win32
+ *
+ * Cero Nt.  Este binario no le habla al nucleo: le habla a kernel32 y al CRT
+ * (CreateFileA, FindFirstFileA, GetComputerNameA...), y daVE implementa la
+ * superficie Nt y Zw, que es la de ABAJO.  Falta en el medio la capa que en
+ * Windows traen las DLL del sistema, que es lo mismo que tiene rojo a
+ * wine-gate.
+ *
+ * Cerrar esto por el camino corto seria agregarle a daVE las 73, que es
+ * justamente lo que no se hace: APIs que el probe no consume no se agregan, y
+ * estas no son del nucleo.  El camino largo y correcto es escribir la mitad
+ * Windows contra Nt y Zw directo, sin CRT: otro probe, no una API mas.
+ *
+ * Mientras tanto queda dicho aca. El PE existe y es valido; adentro de la
+ * caja, no corre. */
 #ifdef _WIN32
 #include <windows.h>
 
