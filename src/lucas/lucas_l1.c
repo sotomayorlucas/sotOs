@@ -9,6 +9,7 @@
  */
 
 #include "lucas_l1.h"
+#include <lucas/persona_session.h>
 #include "state.h"
 #include "elf_loader.h"
 #include "stack_setup.h"
@@ -145,12 +146,56 @@ int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
      *    an absolute "/lib/..." string; the binstore is keyed by basename. */
     const char *base = interp;
     for (const char *p = interp; *p; ++p) if (*p == '/') base = p + 1;
+
+    /* ── Y EL CARGADOR TAMBIEN PUEDE SER EL DE LA PERSONA ─────────────────
+     *
+     * Todo binario dinamico de x86_64 nombra el MISMO intérprete
+     * (`/lib64/ld-linux-x86-64.so.2`), asi que buscarlo por nombre base daba
+     * siempre el mismo: el de Debian.  Eso es lo que impedia darle a una
+     * persona su propia glibc, y esta escrito como limitacion conocida en
+     * lucas_persona_rewrite: el `libc.so.6` de openSUSE Leap (2.38) importa
+     * simbolos GLIBC_PRIVATE que solo exporta SU ld.so, asi que con el cargador
+     * de Debian ni arranca el shell.
+     *
+     * Con esto, una persona que traiga su propio `<os_id>-ld-linux-x86-64.so.2`
+     * lo usa, y la que no, sigue con el compartido.  Es el mismo idiom que ya
+     * resuelve los binarios (`<os_id>-<nombre>` y si no, el comun), asi que
+     * agregar una distro no toca este archivo. */
+    char pbase[96];
+    const char *use = base;
     uint64_t ld_off = 0;
-    long ld_size = binstore_lookup(base, &ld_off);
+    long ld_size = -1;
+    {
+        extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
+        extern const char *lucas_spawn_persona_next(void);
+        lucas_persona_t pl;
+        const char *osid = NULL;
+        if (st && st->cow_session &&
+            lucas_persona_session_get(st->cow_session, &pl) && pl.os_id[0])
+            osid = pl.os_id;
+        /* EL SHELL DE LA SESION TODAVIA NO TIENE SESION.
+         *
+         * Es el PRIMER proceso de la sesion: cuando se carga, `cow_session`
+         * aun es 0, asi que preguntarle a la sesion por su persona contesta
+         * «no se» justo para el proceso que mas importa.  Quien lo arma SI
+         * sabe cual es (main.c ya elige `<os_id>-bash` con ese dato), y lo
+         * deja anotado para el proximo spawn — mismo idiom que el envp. */
+        if (!osid) osid = lucas_spawn_persona_next();
+        if (osid && osid[0]) {
+            snprintf(pbase, sizeof pbase, "%s-%s", osid, base);
+            long ps = binstore_lookup(pbase, &ld_off);
+            if (ps > 0) {
+                use = pbase; ld_size = ps;
+                printf("[lucas] interp de la persona '%s' → '%s'\n", osid, pbase);
+            }
+        }
+    }
+    if (ld_size <= 0) ld_size = binstore_lookup(base, &ld_off);
     if (ld_size <= 0) {
         printf("[lucas] interp '%s' not in binstore\n", base);
         return -1;
     }
+    base = use;
     void *ld_buf = orch_spawn_stage((size_t)ld_size);
     if (!ld_buf || binstore_read(base, ld_buf, (size_t)ld_size) != ld_size) {
         printf("[lucas] interp '%s' binstore read failed\n", base);

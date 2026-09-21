@@ -82,39 +82,124 @@ typedef struct {
     const char  *cmdline;    /* full argv ("" → kernel thread → ps prints [comm]) */
 } synth_proc_t;
 
-static const synth_proc_t g_synth_procs[] = {
-    {    1,    0,  0, 'S', "init",         "/sbin/init" },
-    {    2,    0,  0, 'S', "kthreadd",     "" },
-    {    3,    2,  0, 'S', "rcu_gp",       "" },
-    {    9,    2,  0, 'S', "ksoftirqd/0",  "" },
-    {   10,    2,  0, 'S', "rcu_sched",    "" },
-    {   11,    2,  0, 'S', "migration/0",  "" },
-    {  398,    1,  0, 'S', "syslogd",      "/sbin/syslogd -t" },
-    {  412,    1,  0, 'S', "crond",        "/usr/sbin/crond -f -c /etc/crontabs" },
-    {  455,    1,  0, 'S', "sshd",         "/usr/sbin/sshd -D" },
-    {  503,    1, 70, 'S', "postgres",     "/usr/bin/postgres -D /var/lib/postgresql/16/data" },
-    {  511,  503, 70, 'S', "postgres",     "postgres: checkpointer" },
-    {  512,  503, 70, 'S', "postgres",     "postgres: background writer" },
-    {  513,  503, 70, 'S', "postgres",     "postgres: walwriter" },
-    {  514,  503, 70, 'S', "postgres",     "postgres: autovacuum launcher" },
-    {  515,  503, 70, 'S', "postgres",     "postgres: logical replication launcher" },
-    {  847,  455,  0, 'S', "sshd",         "sshd: root@pts/0" },
-    /* persona-reconciliation (Task 5) · the synthetic shell `851 sh "-sh"` under
-     * 847 was REMOVED.  Once the procfs renderer also lists the attacker's OWN
-     * SESSION's real live procs (their bash + fork children, named, from procd),
-     * keeping a fake "sh" under the same sshd that serves the session would
-     * double-show ONE login as two shells (fake sh + real bash) — incoherent.
-     * 847 ("sshd: root@pts/0") stays as the sshd that accepted the session; the
-     * REAL session bash IS the session's one shell.  The real bash's apparent
-     * parent comes from procd (its ppid display pid), not relinked to 847 — the
-     * key invariant is one coherent shell per session, which we hold without the
-     * fake entry. */
-};
-#define SYNTH_PROC_N (sizeof(g_synth_procs)/sizeof(g_synth_procs[0]))
+/* ── LAS FILAS QUE TODAS LAS DISTROS COMPARTEN ────────────────────────────
+ *
+ * Escritas UNA sola vez a proposito.  Cuatro tablas casi iguales es el defecto
+ * que esta sesion viene encontrando desde el principio: un hecho guardado en
+ * dos lugares que se separan.  Si manana cambia el cluster de postgres, cambia
+ * aqui y cambia para las cuatro personas. */
+#define SYNTH_KTHREADS                                          \
+    {    2,    0,  0, 'S', "kthreadd",     "" },                \
+    {    3,    2,  0, 'S', "rcu_gp",       "" },                \
+    {    9,    2,  0, 'S', "ksoftirqd/0",  "" },                \
+    {   10,    2,  0, 'S', "rcu_sched",    "" },                \
+    {   11,    2,  0, 'S', "migration/0",  "" }
 
-static const synth_proc_t *synth_proc_by_pid(int pid) {
-    for (size_t i = 0; i < SYNTH_PROC_N; ++i)
-        if (g_synth_procs[i].pid == pid) return &g_synth_procs[i];
+/* sshd + el cluster PostgreSQL · el escenario prod-db-01 es el MISMO en las
+ * cuatro personas; lo que cambia es el userland que lo rodea. */
+#define SYNTH_SCENARIO                                                                    \
+    {  455,    1,  0, 'S', "sshd",         "/usr/sbin/sshd -D" },                         \
+    {  503,    1, 70, 'S', "postgres",     "/usr/bin/postgres -D /var/lib/postgresql/16/data" }, \
+    {  511,  503, 70, 'S', "postgres",     "postgres: checkpointer" },                    \
+    {  512,  503, 70, 'S', "postgres",     "postgres: background writer" },               \
+    {  513,  503, 70, 'S', "postgres",     "postgres: walwriter" },                       \
+    {  514,  503, 70, 'S', "postgres",     "postgres: autovacuum launcher" },             \
+    {  515,  503, 70, 'S', "postgres",     "postgres: logical replication launcher" },    \
+    {  847,  455,  0, 'S', "sshd",         "sshd: root@pts/0" }
+    /* persona-reconciliation (Task 5) · el shell sintetico `851 sh "-sh"` bajo
+     * 847 se QUITO.  Como el renderizador de procfs tambien lista los procesos
+     * REALES vivos de la sesion del atacante (su bash + hijos, con nombre, desde
+     * procd), dejar un "sh" falso bajo el mismo sshd que sirve la sesion
+     * mostraria UN login como dos shells — incoherente.  847 ("sshd: root@pts/0")
+     * se queda como el sshd que acepto la sesion; el bash REAL es su unico
+     * shell. */
+
+/* ── Y LAS QUE NO ─────────────────────────────────────────────────────────
+ *
+ * `ps aux` es de las primeras cosas que corre quien entra, y delata la distro
+ * sin ambiguedad.  Antes habia UNA tabla con forma de Alpine para todas las
+ * personas, asi que la caja «Fedora 42» mostraba
+ *
+ *     syslogd  /sbin/syslogd -t                        (busybox)
+ *     crond    /usr/sbin/crond -f -c /etc/crontabs     (busybox)
+ *     init     /sbin/init                              (openrc)
+ *
+ * tres procesos que Fedora no corre nunca: Fedora arranca systemd, registra con
+ * journald y su cron es `crond -n`.  El kernel puede ser fachada —eso es la
+ * propuesta— pero el userland que se ve tiene que ser el de la distro que la
+ * caja dice ser.
+ *
+ * Los datos salen de una instalacion por defecto de cada distro. */
+static const synth_proc_t g_synth_alpine[] = {
+    {    1,    0,  0, 'S', "init",         "/sbin/init" },           /* openrc */
+    SYNTH_KTHREADS,
+    {  398,    1,  0, 'S', "syslogd",      "/sbin/syslogd -t" },     /* busybox */
+    {  412,    1,  0, 'S', "crond",        "/usr/sbin/crond -f -c /etc/crontabs" },
+    SYNTH_SCENARIO,
+};
+
+static const synth_proc_t g_synth_debian[] = {
+    {    1,    0,  0, 'S', "systemd",      "/sbin/init" },           /* systemd se llama init */
+    SYNTH_KTHREADS,
+    {  201,    1,  0, 'S', "systemd-journal", "/lib/systemd/systemd-journald" },
+    {  228,    1,  0, 'S', "systemd-udevd",   "/lib/systemd/systemd-udevd" },
+    {  390,    1, 81, 'S', "dbus-daemon",  "/usr/bin/dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only" },
+    {  398,    1,  0, 'S', "rsyslogd",     "/usr/sbin/rsyslogd -n -iNONE" },
+    {  412,    1,  0, 'S', "cron",         "/usr/sbin/cron -f" },
+    SYNTH_SCENARIO,
+};
+
+static const synth_proc_t g_synth_fedora[] = {
+    {    1,    0,  0, 'S', "systemd",      "/usr/lib/systemd/systemd --switched-root --system --deserialize 31" },
+    SYNTH_KTHREADS,
+    {  201,    1,  0, 'S', "systemd-journal", "/usr/lib/systemd/systemd-journald" },
+    {  228,    1,  0, 'S', "systemd-udevd",   "/usr/lib/systemd/systemd-udevd" },
+    {  390,    1, 81, 'S', "dbus-broker",  "dbus-broker --log 4 --controller 9 --machine-id 3f2b1c8d4e5a6b7c8d9e0f1a2b3c4d5e --max-bytes 536870912 --max-fds 4096 --max-matches 131072 --audit" },
+    /* Fedora NO trae rsyslog por defecto · el registro es journald, ya listado. */
+    {  412,    1,  0, 'S', "crond",        "/usr/sbin/crond -n" },
+    SYNTH_SCENARIO,
+};
+
+static const synth_proc_t g_synth_suse[] = {
+    {    1,    0,  0, 'S', "systemd",      "/usr/lib/systemd/systemd --switched-root --system --deserialize 26" },
+    SYNTH_KTHREADS,
+    {  201,    1,  0, 'S', "systemd-journal", "/usr/lib/systemd/systemd-journald" },
+    {  228,    1,  0, 'S', "systemd-udevd",   "/usr/lib/systemd/systemd-udevd" },
+    {  390,    1, 499,'S', "dbus-daemon",  "/usr/bin/dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only" },
+    {  398,    1,  0, 'S', "rsyslogd",     "/usr/sbin/rsyslogd -n -iNONE" },
+    {  412,    1,  0, 'S', "cron",         "/usr/sbin/cron -n" },
+    SYNTH_SCENARIO,
+};
+
+/* Elige la tabla por el os_id de la persona de la sesion que pregunta.  Sin
+ * sesion (arranque, o una consulta del propio orch) cae en Alpine, que es la
+ * persona canonica del arbol. */
+static const synth_proc_t *synth_procs_for(void *backend, size_t *out_n)
+{
+    const synth_proc_t *t = g_synth_alpine;
+    size_t n = sizeof(g_synth_alpine)/sizeof(g_synth_alpine[0]);
+
+    struct lucas_state *st = proc_caller_st((proc_state_t *)backend);
+    lucas_persona_t p;
+    if (st && st->cow_session && lucas_persona_session_get(st->cow_session, &p)) {
+        if (!strcmp(p.os_id, "debian") || !strcmp(p.os_id, "ubuntu")) {
+            t = g_synth_debian; n = sizeof(g_synth_debian)/sizeof(g_synth_debian[0]);
+        } else if (!strcmp(p.os_id, "fedora") || !strcmp(p.os_id, "rhel") ||
+                   !strcmp(p.os_id, "centos")) {
+            t = g_synth_fedora; n = sizeof(g_synth_fedora)/sizeof(g_synth_fedora[0]);
+        } else if (!strcmp(p.os_id, "opensuse") || !strcmp(p.os_id, "opensuse-leap") ||
+                   !strcmp(p.os_id, "sles")) {
+            t = g_synth_suse;   n = sizeof(g_synth_suse)/sizeof(g_synth_suse[0]);
+        }
+    }
+    *out_n = n;
+    return t;
+}
+
+static const synth_proc_t *synth_proc_by_pid(void *backend, int pid) {
+    size_t n; const synth_proc_t *t = synth_procs_for(backend, &n);
+    for (size_t i = 0; i < n; ++i)
+        if (t[i].pid == pid) return &t[i];
     return NULL;
 }
 
@@ -260,7 +345,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
     {
         int pid; const char *rest;
         if (proc_parse_pid(path, &pid, &rest)) {
-            const synth_proc_t *sp = synth_proc_by_pid(pid);
+            const synth_proc_t *sp = synth_proc_by_pid(backend, pid);
             if (!sp) {
                 /* procfs-live (Task 5) · NOT synth → is it one of the caller's
                  * OWN session's live procs?  Render stat/status/comm/cmdline
@@ -944,7 +1029,7 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out) {
     {
         int pid; const char *rest;
         if (proc_parse_pid(path, &pid, &rest)) {
-            const synth_proc_t *sp = synth_proc_by_pid(pid);
+            const synth_proc_t *sp = synth_proc_by_pid(backend, pid);
             if (!sp) {
                 /* procfs-live (Task 5) · stat for the caller's OWN session live
                  * procs: /proc/<pid> = DIR, the REG files = REG.  exe/cwd/root/fd
@@ -1130,7 +1215,7 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
          * root/fd ENOENT · op_open/op_stat return -2) — so list only those 4 for a
          * live pid, else `find /` errors on /proc/<pid>/{cwd,exe,root,fd}.  Synth
          * pids expose all 8 (their symlinks + fd dir are stat-able). */
-        size_t N = synth_proc_by_pid(h->pid) ? (sizeof(K) / sizeof(K[0])) : 4;
+        size_t N = synth_proc_by_pid(backend, h->pid) ? (sizeof(K) / sizeof(K[0])) : 4;
         while (h->cursor_dir < N) {
             if (!proc_emit_dirent(out, &written, count, 7000 + (int64_t)h->cursor_dir,
                                   (int64_t)(h->cursor_dir + 1), K[h->cursor_dir].n,
@@ -1191,12 +1276,14 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
                 int raw = truth_list_session_processes(cst->cow_session, live, 64);
                 for (int i = 0; i < raw && nlive < 64; ++i) {
                     if (live[i].pid == own) continue;            /* /self covers it */
-                    if (synth_proc_by_pid(live[i].pid)) continue;/* dedup vs synth */
+                    if (synth_proc_by_pid(backend, live[i].pid)) continue;/* dedup vs synth */
                     if (nlive != i) live[nlive] = live[i];       /* compact */
                     ++nlive;
                 }
             }
         }
+        size_t SYNTH_PROC_N; const synth_proc_t *synth_tab =
+            synth_procs_for(backend, &SYNTH_PROC_N);
         size_t total = NF + SYNTH_PROC_N + (size_t)nlive;
         while (h->cursor_dir < total) {
             size_t i = h->cursor_dir;
@@ -1206,7 +1293,7 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
                                       (int64_t)(i + 1), F[i].n, F[i].t);
             } else if (i < NF + SYNTH_PROC_N) {
                 char pidbuf[16];
-                int pid = g_synth_procs[i - NF].pid;
+                int pid = synth_tab[i - NF].pid;
                 snprintf(pidbuf, sizeof(pidbuf), "%d", pid);
                 ok = proc_emit_dirent(out, &written, count, 5000 + pid,
                                       (int64_t)(i + 1), pidbuf, LX_DT_DIR);
@@ -1269,7 +1356,7 @@ static int op_readlink(void *backend, const char *path, char *buf, size_t size) 
     {
         int pid; const char *rest;
         if (proc_parse_pid(path, &pid, &rest) && rest[0]) {
-            const synth_proc_t *sp = synth_proc_by_pid(pid);
+            const synth_proc_t *sp = synth_proc_by_pid(backend, pid);
             if (!sp) return -2;
             const char *tgt = NULL;
             char sockbuf[32];

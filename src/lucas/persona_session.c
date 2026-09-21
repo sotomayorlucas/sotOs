@@ -83,7 +83,9 @@ static const lucas_persona_t g_distros[] = {
       LUCAS_ALPINE_KBUILDER,
       LUCAS_ALPINE_KCC,
       "musl", "apk", "apk apk.static",
-      "/bin/ash",  "\\h:\\w\\$ " },
+      "/bin/ash",  "\\h:\\w\\$ ",
+      "/etc/alpine-release /etc/apk /lib/apk /sbin/apk /etc/crontabs /etc/periodic",
+      "build-3-20-x86-64.alpinelinux.org" },
 
     { LUCAS_PERSONA_DEBIAN, 2, LUCAS_PERSONA_FAM_LINUX, "debian-trixie", "debian-app-01",
       "debian", "Debian GNU/Linux", "13",
@@ -92,7 +94,9 @@ static const lucas_persona_t g_distros[] = {
       LUCAS_DEBIAN_KBUILDER,
       LUCAS_DEBIAN_KCC,
       "glibc", "apt", "apt apt-get apt-cache dpkg dpkg-deb dpkg-split",
-      "/bin/bash", "\\u@\\h:\\w\\$ " },
+      "/bin/bash", "\\u@\\h:\\w\\$ ",
+      "/etc/debian_version /var/lib/dpkg /etc/apt /var/spool/cron/crontabs",
+      "x86-conova-01.debian.org" },
 
     { LUCAS_PERSONA_FEDORA, 2, LUCAS_PERSONA_FAM_LINUX, "fedora-42", "rhel-web-01",
       "fedora", "Fedora Linux", "42",
@@ -101,7 +105,9 @@ static const lucas_persona_t g_distros[] = {
       LUCAS_FEDORA_KBUILDER,
       LUCAS_FEDORA_KCC,
       "glibc", "dnf", "dnf dnf5 yum rpm rpm2cpio",
-      "/bin/bash", "[\\u@\\h \\W]\\$ " },
+      "/bin/bash", "[\\u@\\h \\W]\\$ ",
+      "/etc/redhat-release /etc/fedora-release /var/lib/rpm /etc/dnf /etc/yum.repos.d /var/spool/cron/root",
+      "buildvm-x86-23.iad2.fedoraproject.org" },
 
     { LUCAS_PERSONA_SUSE, 2, LUCAS_PERSONA_FAM_LINUX, "suse-leap", "suse-ci-01",
       "opensuse-leap", "openSUSE Leap", "15.6",
@@ -113,7 +119,9 @@ static const lucas_persona_t g_distros[] = {
        * el gestor, que es justo lo que este arco necesitaba probar: `rpm` es de
        * las dos familias y no se puede ocultar a ninguna. */
       "glibc", "zypper", "zypper zypp-refresh rpm rpm2cpio",
-      "/bin/bash", "\\u@\\h:\\w> " },
+      "/bin/bash", "\\u@\\h:\\w> ",
+      "/etc/zypp /var/lib/zypp /var/lib/rpm /etc/products.d /var/spool/cron/tabs",
+      "sheep86" },
 };
 
 /* El banner, armado igual que `init/version.c` del kernel.  Sin snprintf: este
@@ -171,6 +179,25 @@ int lucas_persona_pkg_owns(const lucas_persona_t *p, const char *bin)
         const char *q = w;
         while (q < s && *b && *q == *b) { ++q; ++b; }
         if (q == s && *b == 0) return 1;
+    }
+    return 0;
+}
+
+/* Ver el campo `layout` en el encabezado.  Coincide la firma entera o algo
+ * DEBAJO de ella: `/etc/apk` le calza a `/etc/apk/repositories` pero no a
+ * `/etc/apkfoo`, que seria otra cosa con el mismo prefijo de letras. */
+int lucas_persona_layout_owns(const lucas_persona_t *p, const char *path)
+{
+    if (!p || !path || !path[0]) return 0;
+    const char *s = p->layout;
+    while (*s) {
+        while (*s == ' ') ++s;
+        if (!*s) break;
+        const char *w = s;
+        while (*s && *s != ' ') ++s;
+        const char *a = path, *q = w;
+        while (q < s && *a && *q == *a) { ++q; ++a; }
+        if (q == s && (*a == 0 || *a == '/')) return 1;   /* la firma, o debajo */
     }
     return 0;
 }

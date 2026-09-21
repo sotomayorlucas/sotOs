@@ -1806,6 +1806,24 @@ bool lucas_persona_hides(const lucas_state_t *st, const char *path) {
             }
         }
 
+        /* Y LA DISPOSICION DEL SISTEMA DE ARCHIVOS, POR EL MISMO MOTIVO ─────
+         *
+         * El binario del gestor era la mitad del tell; la otra mitad es donde
+         * la distro pone las cosas.  El tier 2 sirve UNA tabla —con forma de
+         * Alpine— a las cuatro personas, asi que la caja «Fedora Linux 42»
+         * mostraba /etc/alpine-release, /etc/apk/repositories, /lib/apk/db/ y
+         * /etc/crontabs/root.  Un `ls /etc` lo descubre; no hace falta mirar el
+         * kernel, que es lo unico que la propuesta acepta que sea fachada.
+         *
+         * Misma regla, misma forma: lo que es de OTRA persona del catalogo y
+         * no mio, no existe.  Ver el campo `layout`. */
+        if (!lucas_persona_layout_owns(&pc, path)) {
+            for (int i = 0; i < lucas_persona_count(); ++i) {
+                const lucas_persona_t *o = lucas_persona_at(i);
+                if (o && lucas_persona_layout_owns(o, path)) return true;
+            }
+        }
+
         if (strcmp(pc.libc, "glibc") == 0)
             return strstr(path, "ld-musl") != NULL ||
                    strstr(path, "/lib/apk") != NULL;   /* tells de musl/apk */
@@ -3762,6 +3780,20 @@ static int64_t access_at(lucas_state_t *st, int64_t dirfd, uint64_t path_vaddr,
     char path[LUCAS_PATH_MAX];
     int64_t rrc = u7_resolve_at(st, dirfd, rawpath, path, sizeof(path));
     if (rrc < 0) return rrc;
+
+    /* LO OCULTO TAMBIEN TIENE QUE ESTAR OCULTO PARA `access` ──────────────
+     *
+     * lucas_persona_hides se aplicaba SOLO en open, stat y statx.  Pero
+     * `test -e /etc/apk`, `[ -d /lib/apk ]` y `command -v` no abren ni hacen
+     * stat: llaman a access(2).  Asi que una caja Fedora contestaba que no
+     * tiene /etc/apk cuando la mirabas con `ls`, y que si lo tiene cuando la
+     * mirabas con `test -e` — dos puertas al mismo hecho, contestando distinto.
+     *
+     * Peor todavia porque `test -e` es mas comun en un script de recon que un
+     * `ls`, y la contradiccion no delata la distro: delata que hay una CAPA
+     * que esconde cosas, que es mucho mas caro. */
+    if (lucas_persona_hides(st, path)) return -(int64_t)LX_ENOENT;
+
     int frc = lucas_follow_symlinks(st, path, sizeof(path), follow_final);
     if (frc < 0) return (int64_t)frc;
 
@@ -3858,6 +3890,9 @@ int64_t lucas_sys_readlink(lucas_state_t *st, uint64_t path_vaddr,
      * /usr/bin/../lib/wine/...). */
     char path[LUCAS_PATH_MAX];
     lucas_resolve_path(st, rawpath, path, sizeof(path));
+    /* La misma ocultacion por persona que open/stat/access · una ruta que no
+     * existe para esta sesion tampoco se puede leer.  Ver lucas_persona_hides. */
+    if (lucas_persona_hides(st, path)) return -(int64_t)LX_ENOENT;
     int64_t fdr = readlink_proc_fd(st, path, buf_vaddr, size);
     if (fdr != LUCAS_NOT_FDLINK) return fdr;
     /* Contained per-session symlinks (attacker `ln -s` in /tmp) · return the
@@ -3901,6 +3936,7 @@ int64_t lucas_sys_readlinkat(lucas_state_t *st,
 
     char path[LUCAS_PATH_MAX];
     int64_t rrc = u7_resolve_at(st, (int64_t)dirfd, rawpath, path, sizeof(path));
+    if (rrc >= 0 && lucas_persona_hides(st, path)) return -(int64_t)LX_ENOENT;
     if (rrc < 0) return rrc;
     { int frc = lucas_follow_symlinks(st, path, sizeof(path), /*follow_final=*/0);
       if (frc < 0) return (int64_t)frc; }
@@ -4055,6 +4091,9 @@ int64_t lucas_sys_unlink(lucas_state_t *st, uint64_t path_vaddr,
      * reached the backend unresolved → split_path failed → -EINVAL.  git
      * tolerates it but it's a real fidelity bug for any relative-path unlink. */
     lucas_resolve_path(st, raw, path, sizeof(path));
+    /* Ocultacion por persona · una ruta que no existe para esta sesion no se
+     * puede borrar.  Ver lucas_persona_hides. */
+    if (lucas_persona_hides(st, path)) return -(int64_t)LX_ENOENT;
     /* The intermediate components are followed; the final one is not.  unlink on
      * a symlink removes the LINK — following it here would delete the target and
      * leave the link behind, which is the wrong file in both directions. */
@@ -4190,6 +4229,7 @@ int64_t lucas_sys_unlinkat(lucas_state_t *st, uint64_t dirfd, uint64_t path_vadd
      * dpkg/git route unlink+rmdir through unlinkat too. */
     int64_t rrc = u7_resolve_at(st, (int64_t)dirfd, raw, path, sizeof(path));
     if (rrc < 0) return rrc;
+    if (rrc >= 0 && lucas_persona_hides(st, path)) return -(int64_t)LX_ENOENT;
     { int frc = lucas_follow_symlinks(st, path, sizeof(path), /*follow_final=*/0);
       if (frc < 0) return (int64_t)frc; }
     { int64_t vrc = lucas_unlink_family_check(st, raw, path,

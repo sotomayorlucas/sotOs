@@ -287,7 +287,11 @@ set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/route.c
     PROPERTIES COMPILE_FLAGS "-Os")
 
 target_include_directories(sotOs-lucas-orch PRIVATE
-    ${CMAKE_SOURCE_DIR}/include)
+    ${CMAKE_SOURCE_DIR}/include
+    # La lista de paquetes por persona se GENERA desde los manifiestos · vive
+    # en el arbol de build (ver src/lucas/CMakeLists.txt).
+    ${CMAKE_BINARY_DIR}/include)
+add_dependencies(sotOs-lucas-orch persona-packages-header)
 
 # Phase 1b · fs-gate self-test gating.  src/orch/fs_gate_selftest.c is a NO-OP
 # unless SOTOS_FS_GATE is defined: the heavy 50 MiB write + simreboot persist

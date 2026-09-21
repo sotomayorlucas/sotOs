@@ -2487,6 +2487,66 @@ static void apt_tree_seed(void)
            "/var/cache/apt/archives/partial + /var/log/apt (config from /etc honey base)\n");
 }
 
+/* ── EL CRONTAB DE ROOT DE CADA DISTRO ────────────────────────────────────
+ *
+ * `crontab -l` contestaba, en las TRES personas glibc:
+ *
+ *     /var/spool/cron: No such file or directory
+ *     /var/spool/cron: mkdir: No such file or directory
+ *
+ * y no era el binario: el `crontab` que corre es el REAL de cada distro,
+ * importado de su repo oficial (debian-crontab, fedora-crontab).  Lo que
+ * faltaba era el directorio de cola, y por un motivo que costo encontrar: las
+ * entradas se habian puesto en la tabla estatica del canario, pero `/var` NO
+ * lo sirve esa tabla — es un montaje sotfs escribible con su propia raiz.
+ * Compilaba, no se consultaba nunca, y el sintoma no se movia.
+ *
+ * Se siembran las TRES disposiciones (Debian guarda en .../cron/crontabs/,
+ * Fedora directamente en .../cron/, openSUSE en .../cron/tabs/) y cada sesion
+ * ve solo la suya: lucas_persona_hides oculta lo que es de otra persona del
+ * catalogo, por el campo `layout`.
+ *
+ * El cebo de los backups va en las tres · antes solo existia en la ruta de
+ * Alpine, asi que `crontab -l` no lo encontraba salvo entrando por Alpine.
+ *
+ * Rutas relativas a la raiz de /var, igual que dpkg_db_seed y apt_tree_seed. */
+extern const char canary_crontab_debian[];
+extern const char canary_crontab_fedora[];
+extern const char canary_crontab_suse[];
+static bool g_cron_spool_seeded = false;
+static void cron_spool_seed(void)
+{
+    if (g_cron_spool_seeded) return;
+    g_cron_spool_seeded = true;
+
+    op_mkdir(&g_var_mount, "/spool",               0755);
+    op_mkdir(&g_var_mount, "/spool/cron",          0755);
+    op_mkdir(&g_var_mount, "/spool/cron/crontabs", 01730);  /* Debian  */
+    op_mkdir(&g_var_mount, "/spool/cron/tabs",     01730);  /* openSUSE */
+
+    static const struct { const char *path; const char *data; } files[] = {
+        { "/spool/cron/crontabs/root", canary_crontab_debian },
+        { "/spool/cron/root",          canary_crontab_fedora },
+        { "/spool/cron/tabs/root",     canary_crontab_suse   },
+    };
+    int ok = 0;
+    for (unsigned i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
+        void *h = NULL;
+        int rc = op_open(&g_var_mount, files[i].path,
+                         0x40 /*O_CREAT*/ | 0x1 /*O_WRONLY*/, 0600, &h);
+        if (rc == 0 && h) {
+            op_write(&g_var_mount, h, files[i].data,
+                     strlen(files[i].data), 0);
+            op_close(&g_var_mount, h);
+            ok++;
+        } else {
+            printf("[cron] siembra · open %s fallo rc=%d\n", files[i].path, rc);
+        }
+    }
+    printf("[cron] cola de crontabs sembrada · %d de 3 (debian/fedora/suse · "
+           "cada sesion ve la suya)\n", ok);
+}
+
 vfs_mount_t lucas_sotfs_var_mount(void)
 {
     lazy_init();
@@ -2496,6 +2556,7 @@ vfs_mount_t lucas_sotfs_var_mount(void)
     var_root_selftest();
     dpkg_db_seed();
     apt_tree_seed();
+    cron_spool_seed();
 
     /* apk-local-install · pre-create /var/cache/apk so apk does not have to
      * mkdir it at runtime (safer than relying on per-session upper mkdir).

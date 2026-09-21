@@ -3,6 +3,30 @@
 # tree; sotOs-lucas re-fires the conversion when the .py file changes.
 set(AGENT_DECEPTION_HEADER
     "${CMAKE_BINARY_DIR}/include/lucas/simulated_attacker_py.h")
+# ── LA LISTA DE PAQUETES DE CADA PERSONA ──────────────────────────────────
+# `rpm -qa` contestaba una lista de Fedora escrita a mano, IGUAL para las
+# cuatro personas: la caja openSUSE respondia paquetes `.fc42`.  Ahora sale de
+# src/test/personas/*.manifest, que es lo que se importo de verdad de los
+# repos oficiales, con su procedencia.  Se regenera cuando cambia un
+# manifiesto, para que no haya dos copias del mismo hecho separandose.
+set(PERSONA_PKGS_HEADER
+    "${CMAKE_BINARY_DIR}/include/lucas/persona_packages.h")
+add_custom_command(
+    OUTPUT "${PERSONA_PKGS_HEADER}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            "${CMAKE_BINARY_DIR}/include/lucas"
+    COMMAND bash "${CMAKE_SOURCE_DIR}/scripts/gen-persona-packages.sh"
+            "${PERSONA_PKGS_HEADER}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/scripts/gen-persona-packages.sh"
+            "${CMAKE_SOURCE_DIR}/src/test/personas/debian.manifest"
+            "${CMAKE_SOURCE_DIR}/src/test/personas/fedora.manifest"
+            "${CMAKE_SOURCE_DIR}/src/test/personas/opensuse-leap.manifest"
+    COMMENT "Generando la lista de paquetes por persona desde los manifiestos"
+    VERBATIM
+)
+add_custom_target(persona-packages-header
+    DEPENDS "${PERSONA_PKGS_HEADER}")
+
 add_custom_command(
     OUTPUT "${AGENT_DECEPTION_HEADER}"
     COMMAND ${CMAKE_COMMAND} -E make_directory

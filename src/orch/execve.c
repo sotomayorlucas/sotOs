@@ -32,6 +32,9 @@
 #include <vspace/vspace.h>
 #include <cpio/cpio.h>
 #include <sotfs/binstore.h>    /* SP2-migración · binstore_lookup/read for busybox re-exec */
+/* GENERADO desde src/test/personas/*.manifest en tiempo de compilacion ·
+ * ver scripts/gen-persona-packages.sh y src/lucas/CMakeLists.txt. */
+#include <lucas/persona_packages.h>
 
 extern char _cpio_archive[];
 extern char _cpio_archive_end[];
@@ -341,6 +344,28 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
                  * ponerlos aqui la resolucion `<os_id>-<nombre>` corre PRIMERO
                  * y el de la persona gana. */
                 "systemctl","ss","curl","openssl","wget",
+                /* top · crontab · ip · ssh · LOS QUE CONTESTABAN CON EL FORMATO
+                 * DE OTRA DISTRO, que es peor que no estar.
+                 *
+                 *   top -bn1   → «Mem: 655360K used, …» · el encabezado de
+                 *                busybox; procps escribe otro
+                 *   crontab -l → «can't change directory to
+                 *                /var/spool/cron/crontabs» · esa ruta es de
+                 *                ALPINE; Fedora usa /var/spool/cron
+                 *   ip         → contestaba busybox mientras `ss` ya era el
+                 *                real · dos mitades del MISMO paquete
+                 *                (iproute2) resueltas por caminos distintos
+                 *   ssh -V     → no existia · openssh viene de fabrica en las
+                 *                tres distros
+                 *
+                 * Un comando que contesta con el formato de otra familia dice
+                 * mas que uno ausente: el ausente puede ser una maquina pelada,
+                 * el otro es una maquina que MIENTE. */
+                "top","crontab","ip","ssh",
+                /* `w` y `lsblk` · los pedia la bateria y contestaban «command not
+                 * found» en las tres personas glibc, teniendo el binario real
+                 * importado.  Faltaban en esta lista, no en el binstore. */
+                "w","lsblk",
                 /* BASH · el shell en el que la sesion YA ESTA.
                  *
                  * `bash --version` contestaba `bash: command not found` en la
@@ -734,6 +759,25 @@ static int execve_caller_persona(lucas_state_t *st, lucas_persona_t *out) {
  * administrador de SUSE reconoce sin pensarlo. */
 enum { RPMFAC_RPM = 0, RPMFAC_DNF = 1, RPMFAC_ZYPPER = 2 };
 
+
+/* ── QUE PAQUETES TIENE LA CAJA QUE PREGUNTA ──────────────────────────────
+ *
+ * Devuelve la lista de la persona de ESTA sesion, sacada de su manifiesto de
+ * importacion.  Sin sesion (el shell del operador) o sin manifiesto para esa
+ * persona, devuelve NULL y quien llama no contesta nada — preferible a
+ * contestar los paquetes de otra distro, que es lo que hacia antes. */
+static const lucas_pkg_list_t *lucas_pkgs_for_caller(lucas_state_t *st)
+{
+    extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
+    lucas_persona_t p;
+    if (!st || st->cow_session == 0) return NULL;
+    if (!lucas_persona_session_get(st->cow_session, &p)) return NULL;
+    for (int i = 0; i < LUCAS_PKG_LISTS_N; ++i)
+        if (!strcmp(lucas_pkg_lists[i].os_id, p.os_id))
+            return &lucas_pkg_lists[i];
+    return NULL;
+}
+
 static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
                               int which, int is_suse)
 {
@@ -783,17 +827,59 @@ static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
         return;
     }
     if (want_qi && qpkg) {
-        char line[512];
+        /* ── rpm -qi · LOS DATOS DEL PAQUETE QUE PIDIERON ─────────────────
+         *
+         * Esto contestaba, para CUALQUIER paquete y CUALQUIER persona:
+         *
+         *     Version : 5.2.37        (la de bash · aunque pidieras glibc)
+         *     Release : 1.fc42        (Fedora · aunque la caja fuera SUSE)
+         *     Build Host: buildvm-x86-23.iad2.fedoraproject.org
+         *
+         * Tres mentiras que se comprueban con un segundo comando: `rpm -q
+         * glibc` daba una version y `rpm -qi glibc` daba otra.
+         *
+         * Ahora sale del manifiesto de la persona.  El campo del manifiesto es
+         * «version-release.arch», que es como lo escribe rpm, asi que se parte:
+         * el arch es el ultimo componente con punto y el primer '-' separa
+         * version de release. */
+        const lucas_pkg_list_t *L = lucas_pkgs_for_caller(st);
+        const char *vra = NULL;
+        if (L) for (int k = 0; k < L->n; ++k)
+            if (!strcmp(qpkg, L->names[k])) { vra = L->vers[k]; break; }
+        if (!vra) {
+            char nf[160];
+            snprintf(nf, sizeof(nf), "package %s is not installed\n", qpkg);
+            lucas_console_emit_kstr(st, nf);
+            return;
+        }
+        char ver[96] = {0}, rel[96] = {0}, arch[32] = {0};
+        {
+            char tmp[160];
+            snprintf(tmp, sizeof(tmp), "%s", vra);
+            char *dot = strrchr(tmp, '.');
+            if (dot) { snprintf(arch, sizeof(arch), "%s", dot + 1); *dot = 0; }
+            char *dash = strchr(tmp, '-');
+            if (dash) { *dash = 0; snprintf(rel, sizeof(rel), "%s", dash + 1); }
+            snprintf(ver, sizeof(ver), "%s", tmp);
+        }
+        lucas_persona_t pq;
+        extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
+        const char *bh = "localhost";
+        if (st && st->cow_session &&
+            lucas_persona_session_get(st->cow_session, &pq) && pq.pkg_buildhost[0])
+            bh = pq.pkg_buildhost;
+        char line[640];
         snprintf(line, sizeof(line),
             "Name        : %s\n"
-            "Version     : 5.2.37\n"
-            "Release     : 1.fc42\n"
-            "Architecture: x86_64\n"
+            "Version     : %s\n"
+            "Release     : %s\n"
+            "Architecture: %s\n"
             "Install Date: Thu May 28 07:47:41 2026\n"
             "Group       : Unspecified\n"
             "License     : GPL-3.0-or-later\n"
-            "Source RPM  : %s-5.2.37-1.fc42.src.rpm\n"
-            "Build Host  : buildvm-x86-23.iad2.fedoraproject.org\n", qpkg, qpkg);
+            "Source RPM  : %s-%s-%s.src.rpm\n"
+            "Build Host  : %s\n",
+            qpkg, ver, rel, arch[0] ? arch : "x86_64", qpkg, ver, rel, bh);
         lucas_console_emit_kstr(st, line);
         return;
     }
@@ -809,16 +895,11 @@ static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
          *
          * Los que este box dice tener contestan con su NVRA; cualquier otro con
          * la frase exacta de rpm, que no es un error generico. */
-        static const struct { const char *n, *nvra; } P[] = {
-            { "bash",      "bash-5.2.37-1.fc42.x86_64" },
-            { "glibc",     "glibc-2.41-18.fc42.x86_64" },
-            { "coreutils", "coreutils-9.6-8.fc42.x86_64" },
-            { "curl",      "curl-8.11.1-8.fc42.x86_64" },
-            { "rpm",       "rpm-4.20.1-1.fc42.x86_64" },
-            { "openssh-server", "openssh-server-9.9p1-6.fc42.x86_64" },
-            { "nginx",     "nginx-1.26.2-4.fc42.x86_64" },
-            { NULL, NULL }
-        };
+        /* La MISMA lista que contesta `-qa`, por el mismo motivo: dos tablas
+         * con los mismos paquetes se separan, y ademas esta estaba en fc42
+         * para las cuatro personas.  Ver el comentario en el bloque want_qa. */
+        const lucas_pkg_list_t *P = lucas_pkgs_for_caller(st);
+        if (!P) return;
         char line[256];
         /* Se recorre argv de nuevo: todo lo que no sea una opcion despues del
          * `-q` es un nombre de paquete. */
@@ -830,9 +911,9 @@ static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
             if (a[0] == '-') continue;
             if (!seen_q && strcmp(a, qpkg) != 0) continue;
             int hit = 0;
-            for (int k = 0; P[k].n; ++k)
-                if (!strcmp(a, P[k].n)) {
-                    snprintf(line, sizeof(line), "%s\n", P[k].nvra);
+            for (int k = 0; k < P->n; ++k)
+                if (!strcmp(a, P->names[k])) {
+                    snprintf(line, sizeof(line), "%s-%s\n", P->names[k], P->vers[k]);
                     lucas_console_emit_kstr(st, line);
                     hit = 1;
                     break;
@@ -845,31 +926,33 @@ static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
         return;
     }
     if (want_qa) {
-        lucas_console_emit_kstr(st,
-            "alternatives-1.33-3.fc42.x86_64\n"
-            "audit-libs-4.1.4-1.fc42.x86_64\n"
-            "authselect-1.5.1-1.fc42.x86_64\n"
-            "authselect-libs-1.5.1-1.fc42.x86_64\n"
-            "basesystem-11-22.fc42.noarch\n"
-            "bash-5.2.37-1.fc42.x86_64\n"
-            "bzip2-libs-1.0.8-20.fc42.x86_64\n"
-            "ca-certificates-2025.2.80_v9.0.304-1.1.fc42.noarch\n"
-            "coreutils-9.6-8.fc42.x86_64\n"
-            "coreutils-common-9.6-8.fc42.x86_64\n"
-            "crypto-policies-20251125-1.git3839d0e.fc42.noarch\n"
-            "curl-8.11.1-8.fc42.x86_64\n"
-            "filesystem-3.18-47.fc42.x86_64\n"
-            "glibc-2.41-18.fc42.x86_64\n"
-            "glibc-common-2.41-18.fc42.x86_64\n"
-            "nginx-1.26.2-4.fc42.x86_64\n"
-            "openssh-server-9.9p1-6.fc42.x86_64\n"
-            "postgresql-server-16.8-1.fc42.x86_64\n"
-            "python3-3.13.2-1.fc42.x86_64\n"
-            "rpm-4.20.1-1.fc42.x86_64\n"
-            "shadow-utils-4.17.4-1.fc42.x86_64\n"
-            "sudo-1.9.16-2.fc42.x86_64\n"
-            "systemd-257.4-1.fc42.x86_64\n"
-            "util-linux-2.40.4-7.fc42.x86_64\n");
+        /* ── LOS PAQUETES QUE ESTA CAJA TIENE DE VERDAD ───────────────────
+         *
+         * Aca habia una lista de Fedora escrita a mano y se emitia SEA CUAL
+         * SEA la persona.  Asi que la caja «openSUSE Leap 15.6» contestaba:
+         *
+         *     bash-5.2.37-1.fc42.x86_64
+         *     coreutils-9.6-8.fc42.x86_64
+         *
+         * paquetes `.fc42` —de Fedora— en un box SUSE.  openSUSE numera de
+         * otra forma (`coreutils-8.32-150400.9.9.1`), asi que un solo
+         * `rpm -qa` tiraba abajo la persona entera: no hace falta mirar el
+         * kernel, que es lo unico que la propuesta acepta que sea fachada.
+         *
+         * Ahora sale de src/test/personas/<os_id>.manifest —lo que
+         * tools/persona-import.sh trajo de los repos oficiales, con su
+         * sha256— generado en tiempo de compilacion.  La lista es corta
+         * comparada con una instalacion real, pero cada linea es CIERTA y
+         * trazable, que es lo que se pidio: procedencia sin perder el engaño.
+         *
+         * Formato de rpm: «nombre-version-release.arch». */
+        const lucas_pkg_list_t *L = lucas_pkgs_for_caller(st);
+        if (!L) return;
+        char line[256];
+        for (int k = 0; k < L->n; ++k) {
+            snprintf(line, sizeof(line), "%s-%s\n", L->names[k], L->vers[k]);
+            lucas_console_emit_kstr(st, line);
+        }
         return;
     }
     /* Sin accion · rpm imprime su uso corto y sale 0, igual que el de verdad. */
@@ -1341,8 +1424,44 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
              * La fachada queda SOLO para el gestor que todavia no se pudo
              * traer (dnf5 son 40 MiB de cierre, zypper otro tanto), y eso esta
              * escrito donde se decide, no escondido. */
+            /* ── EL BINARIO REAL, SALVO PARA LO QUE NECESITA LA BASE ──────
+             *
+             * La regla «si existe el binario real, se usa» es la correcta y es
+             * la propuesta entera: el kernel puede ser fachada, el userland no.
+             * Pero vale hasta donde el binario real PUEDE contestar.
+             *
+             * `rpm` guarda lo que hay instalado en una base de datos
+             * (/usr/lib/rpm/rpmrc + /var/lib/rpm), y esa base no existe en esta
+             * caja.  Asi que una consulta al rpm REAL contesta, medido en
+             * Fedora y en openSUSE:
+             *
+             *     error: Unable to open /usr/lib/rpm/rpmrc for reading:
+             *            No such file or directory
+             *
+             * mientras que `rpm --version` anda perfecto y da la version propia
+             * de cada distro (4.20.1 en Fedora, 4.14.3 en Leap).
+             *
+             * O sea: el binario real sirve para todo MENOS para preguntar que
+             * hay instalado.  Y justo para eso la fachada tiene una respuesta
+             * CIERTA —la lista sale de src/test/personas/<os_id>.manifest, lo
+             * que se importo de los repos oficiales con su sha256—, asi que
+             * para los verbos de consulta contesta mejor el que sabe.
+             *
+             * Esto NO es volver a la fachada: es no mandar al binario real a
+             * hacer lo unico que no puede.  El dia que haya una rpmdb de
+             * verdad, se borra esta excepcion y nada mas cambia. */
+            int rpm_query = 0;
+            if (which == RPMFAC_RPM && argv) {
+                for (int qi = 1; argv[qi]; ++qi) {
+                    const char *qa = argv[qi];
+                    if (!strcmp(qa, "--query") || (qa[0] == '-' && qa[1] == 'q')) {
+                        rpm_query = 1; break;
+                    }
+                }
+            }
             char realname[64];
-            if (which >= 0 && execve_caller_persona(st, &pcf) && pcf.os_id[0]) {
+            if (which >= 0 && !rpm_query &&
+                execve_caller_persona(st, &pcf) && pcf.os_id[0]) {
                 uint64_t rboff = 0;
                 snprintf(realname, sizeof realname, "%s-%s", pcf.os_id, base);
                 if (binstore_lookup(realname, &rboff) > 0) {

@@ -661,6 +661,25 @@ void sotbox_require_heavy_next(void) { s_force_heavy_next = 1; s_require_heavy_n
  * sotbox_spawn_into).  Set by a handler that launches an unmodified app needing
  * a launcher-provided environment; consumed + cleared by the next spawn. */
 static const char *const *s_spawn_envp_next = NULL;
+/* La persona del PROXIMO spawn · ver lucas_l1.c (la eleccion del interprete).
+ * Se consume una sola vez, como el envp: un valor que sobreviviera al spawn
+ * se lo comeria el siguiente proceso, que puede ser de otra persona. */
+static char g_spawn_persona_next[32];
+void sotbox_spawn_set_persona_next(const char *os_id) {
+    int i = 0;
+    if (os_id) while (os_id[i] && i + 1 < (int)sizeof g_spawn_persona_next) {
+        g_spawn_persona_next[i] = os_id[i]; ++i; }
+    g_spawn_persona_next[i] = '\0';
+}
+const char *lucas_spawn_persona_next(void) {
+    static char out[32];
+    int i = 0;
+    while (g_spawn_persona_next[i] && i + 1 < (int)sizeof out) {
+        out[i] = g_spawn_persona_next[i]; ++i; }
+    out[i] = '\0';
+    return out;
+}
+
 void sotbox_spawn_set_envp_next(const char *const envp[]) { s_spawn_envp_next = envp; }
 const char *const *orch_spawn_take_envp_override(void) {
     const char *const *e = s_spawn_envp_next; s_spawn_envp_next = NULL; return e;

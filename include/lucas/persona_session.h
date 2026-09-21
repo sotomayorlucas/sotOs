@@ -68,6 +68,7 @@
 #define LUCAS_PERSONA_FAM_LINUX    0
 #define LUCAS_PERSONA_FAM_WINDOWS  1
 #define LUCAS_PERSONA_FAM_MACOS    2
+#define LUCAS_PERSONA_LAYOUT_MAX   224
 
 typedef struct {
     uint8_t profile;                      /* lucas_profile_t (0=alpine,1=debian,2=fedora) */
@@ -125,11 +126,46 @@ typedef struct {
      * es el de NINGUNA distro: un box que ningun administrador configuro. */
     char    shell[LUCAS_PERSONA_SHELL_MAX];
     char    ps1[LUCAS_PERSONA_PS1_MAX];
+
+    /* LAS RUTAS QUE SOLO ESTA DISTRO TIENE, separadas por espacios.
+     *
+     * Mismo motivo que `pkg_bins`, y el mismo defecto evitado.  El tier 2 —la
+     * superficie que ve el atacante— sirve UNA sola tabla de archivos para las
+     * cuatro personas, y esa tabla tiene forma de Alpine.  Asi que un box que
+     * dice ser «Fedora Linux 42» servia, a la vez:
+     *
+     *     /etc/alpine-release        (lo dice todo en una linea)
+     *     /etc/apk/repositories      · /lib/apk/db/installed
+     *     /etc/crontabs/root         · /etc/periodic/{15min,hourly,daily,...}
+     *
+     * Un `ls /etc` alcanza.  No hace falta ni mirar el kernel, que es lo unico
+     * que la propuesta acepta que sea fachada.
+     *
+     * Con esto la tabla del canario puede tener la UNION de las cuatro
+     * disposiciones y cada sesion ve solo la suya: lo que pertenece a otra
+     * persona del catalogo y no a la mia, no existe.  Una ruta puede ser de
+     * varias (`/var/lib/rpm` es de Fedora y de openSUSE) · se lista en las dos.
+     *
+     * Agregar una distro es agregar una fila, como con los gestores. */
+    char    layout[LUCAS_PERSONA_LAYOUT_MAX];
+
+    /* QUIEN CONSTRUYO LOS PAQUETES · lo que `rpm -qi` llama «Build Host».
+     *
+     * Mismo tipo de hecho que `kernel_builder`, y por eso vive al lado.  El
+     * facade de rpm contestaba `buildvm-x86-23.iad2.fedoraproject.org` para
+     * TODAS las personas, asi que la caja openSUSE decia que sus paquetes los
+     * compilo Fedora.  Una fila mas por distro; nadie tiene que enumerar las
+     * familias en el codigo que lo imprime. */
+    char    pkg_buildhost[LUCAS_PERSONA_HOST_MAX];
 } lucas_persona_t;
 
 /* Cuantas distros conoce lucAs, y como recorrerlas.  Quien quiera LISTARLAS
  * —el operador, `sotctl`, el selector round-robin— no tiene que saber cuales
  * son ni cuantas: si lo supiera, agregar una seria tocarlo a el tambien. */
+/* 1 si `path` cae dentro de una de las rutas firma de `p` (la firma, o algo
+ * debajo de ella).  Ver el campo `layout`. */
+int  lucas_persona_layout_owns(const lucas_persona_t *p, const char *path);
+
 int  lucas_persona_count(void);
 const lucas_persona_t *lucas_persona_at(int i);
 

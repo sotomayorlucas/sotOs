@@ -143,6 +143,28 @@ int64_t lucas_mkdir_resolved(lucas_state_t *st, const char *rawname,
     { extern const char *lucas_symlink_get(uint32_t, const char *);
       if (lucas_symlink_get(st->cow_session, path) != NULL)
           return -(int64_t)LX_EEXIST; }
+    /* ── LO OCULTO NO EXISTE, TAMPOCO PARA `mkdir` ───────────────────────
+     *
+     * lucas_persona_hides hace que una ruta de OTRA persona del catalogo no
+     * exista para esta sesion: open, stat, statx, access, readlink y unlink ya
+     * contestan ENOENT.  `mkdir` no preguntaba, y preguntaba al backend, que si
+     * la tiene.  El resultado era una contradiccion que se comprueba con dos
+     * comandos seguidos, medida en la persona openSUSE:
+     *
+     *     crontabs: No such file or directory     (chdir · oculto)
+     *     crontabs: mkdir: File exists            (mkdir · el backend la ve)
+     *
+     * Eso no delata la distro: delata que hay una CAPA que esconde cosas, que
+     * es mucho mas caro.  Y es un sondeo comodo — `mkdir /etc/apk` sobre una
+     * caja Fedora demostraba que el arbol de Alpine estaba debajo.
+     *
+     * Lo correcto es lo que haria la distro de verdad: si el nombre no existe
+     * para vos, crearlo FUNCIONA.  Se saltea la prueba de existencia y la
+     * creacion cae en la capa superior de la sesion, donde despues si se ve. */
+    {
+        extern bool lucas_persona_hides(const lucas_state_t *, const char *);
+        if (lucas_persona_hides(st, path)) goto do_create;
+    }
     if (m->ops->stat) {
         struct lx_stat sb;
         memset(&sb, 0, sizeof(sb));
@@ -150,6 +172,7 @@ int64_t lucas_mkdir_resolved(lucas_state_t *st, const char *rawname,
             return -(int64_t)LX_EEXIST;
     }
 
+do_create:
     /* 3 · write · only now, and only for a name that does not exist yet. */
     { int pr = lucas_dir_permission(st, parent, 2 /*W_OK*/);
       if (pr < 0) return (int64_t)pr; }

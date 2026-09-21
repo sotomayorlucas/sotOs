@@ -858,6 +858,14 @@ static const static_entry_t debian_entries[] = {
      * una distro de verdad tiene.  Los binarios salen del binstore por
      * `<os_id>-<nombre>` (importados de los repos oficiales, con procedencia);
      * python del interprete que ya vive en la imagen. */
+    /* top · crontab · ip · ssh · los que contestaban con el formato de OTRA
+     * distro, que es peor que no estar: un ausente puede ser una maquina
+     * pelada, el otro es una maquina que MIENTE. */
+    ENTRY("/usr/bin/top",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/crontab",      bin_busybox_stub,   LX_S_IFREG | 04755, LX_DT_REG),
+    ENTRY("/usr/sbin/ip",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ip",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ssh",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/systemctl",    bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/ss",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/curl",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
@@ -943,6 +951,14 @@ static const static_entry_t debian_entries[] = {
      * wrapper, and runs the apt pool euid-root.  Setuid bit (04755) for fidelity
      * (`ls -l /usr/bin/sudo` shows the real -rwsr-xr-x). */
     ENTRY("/usr/bin/sudo",       bin_busybox_stub,      LX_S_IFREG | 04755, LX_DT_REG),
+    /* Las herramientas que la busqueda de PATH tiene que ENCONTRAR para que
+     * el intercepto de execve pueda poner el binario real de la persona.
+     * Sin la ruta, bash contesta «command not found» y nunca llama a
+     * execve — medido en openSUSE, que tenia systemctl, w, ss y lsblk
+     * importados de sus repos oficiales y empaquetados, y aun asi los
+     * cuatro daban «command not found». */
+    ENTRY("/usr/bin/w",               bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/lsblk",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
 };
 #define DEBIAN_ENTRIES_COUNT (sizeof(debian_entries) / sizeof(debian_entries[0]))
 
@@ -1139,6 +1155,14 @@ static const static_entry_t fedora_entries[] = {
      * una distro de verdad tiene.  Los binarios salen del binstore por
      * `<os_id>-<nombre>` (importados de los repos oficiales, con procedencia);
      * python del interprete que ya vive en la imagen. */
+    /* top · crontab · ip · ssh · los que contestaban con el formato de OTRA
+     * distro, que es peor que no estar: un ausente puede ser una maquina
+     * pelada, el otro es una maquina que MIENTE. */
+    ENTRY("/usr/bin/top",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/crontab",      bin_busybox_stub,   LX_S_IFREG | 04755, LX_DT_REG),
+    ENTRY("/usr/sbin/ip",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ip",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ssh",          bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/systemctl",    bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/ss",           bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/curl",         bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
@@ -1213,6 +1237,14 @@ static const static_entry_t fedora_entries[] = {
     ENTRY("/bin/id",               bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/lib64",              "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/usr/lib",            "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    /* Las herramientas que la busqueda de PATH tiene que ENCONTRAR para que
+     * el intercepto de execve pueda poner el binario real de la persona.
+     * Sin la ruta, bash contesta «command not found» y nunca llama a
+     * execve — medido en openSUSE, que tenia systemctl, w, ss y lsblk
+     * importados de sus repos oficiales y empaquetados, y aun asi los
+     * cuatro daban «command not found». */
+    ENTRY("/usr/bin/w",               bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/lsblk",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
 };
 #define FEDORA_ENTRIES_COUNT (sizeof(fedora_entries) / sizeof(fedora_entries[0]))
 
@@ -1383,6 +1415,22 @@ static const static_entry_t suse_entries[] = {
     ENTRY("/bin/grep",             bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/uname",            bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/id",               bin_busybox_stub,   LX_S_IFREG | 0755, LX_DT_REG),
+    /* Las herramientas que la busqueda de PATH tiene que ENCONTRAR para que
+     * el intercepto de execve pueda poner el binario real de la persona.
+     * Sin la ruta, bash contesta «command not found» y nunca llama a
+     * execve — medido en openSUSE, que tenia systemctl, w, ss y lsblk
+     * importados de sus repos oficiales y empaquetados, y aun asi los
+     * cuatro daban «command not found». */
+    ENTRY("/usr/bin/systemctl",       bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ss",              bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/top",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/w",               bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/lsblk",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/curl",            bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/openssl",         bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ip",              bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/crontab",         bin_busybox_stub,    LX_S_IFREG | 04755, LX_DT_REG),
+    ENTRY("/usr/bin/ssh",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
 };
 #define SUSE_ENTRIES_COUNT (sizeof(suse_entries) / sizeof(suse_entries[0]))
 
@@ -1541,6 +1589,18 @@ static const char canary_sshd_config[] =
     "Subsystem sftp /usr/lib/ssh/sftp-server\n";
 /* Root crontab · the Alpine /etc/crontabs/root template + a nightly pg_dump that
  * dangles the backup path / S3 trail (another honeytoken for the persona). */
+/* LAS DOS LINEAS QUE SON EL CEBO · escritas UNA vez.
+ *
+ * Son el honeytoken (la ruta de backups y el bucket S3) y tienen que aparecer
+ * en el crontab de root de las CUATRO personas.  Copiadas cuatro veces se
+ * separan al primer cambio — que es el defecto que este arco viene sacando de
+ * todos lados.  El resto del crontab SI cambia por distro, y por eso esta
+ * abajo, una vez por cada una. */
+#define CANARY_CRON_BAIT \
+    "30\t1\t*\t*\t*\tpg_dump -U postgres prod_customers | gzip > /var/backups/prod_customers_$(date +\\%F).sql.gz\n" \
+    "45\t1\t*\t*\t*\taws s3 cp /var/backups/ s3://acme-prod-backups/ --recursive --quiet\n"
+
+/* ALPINE · /etc/crontabs/root · busybox crond con run-parts sobre /etc/periodic. */
 static const char canary_crontab[] =
     "# do daily/weekly/monthly maintenance\n"
     "# min\thour\tday\tmonth\tweekday\tcommand\n"
@@ -1549,8 +1609,23 @@ static const char canary_crontab[] =
     "0\t2\t*\t*\t*\trun-parts /etc/periodic/daily\n"
     "0\t3\t*\t*\t6\trun-parts /etc/periodic/weekly\n"
     "0\t5\t1\t*\t*\trun-parts /etc/periodic/monthly\n"
-    "30\t1\t*\t*\t*\tpg_dump -U postgres prod_customers | gzip > /var/backups/prod_customers_$(date +\\%F).sql.gz\n"
-    "45\t1\t*\t*\t*\taws s3 cp /var/backups/ s3://acme-prod-backups/ --recursive --quiet\n";
+    CANARY_CRON_BAIT;
+
+/* DEBIAN · /var/spool/cron/crontabs/root · vixie-cron le pone SIEMPRE esta
+ * cabecera de tres lineas al instalar con `crontab -e`, y no hay /etc/periodic:
+ * el run-parts de Debian lo dispara /etc/crontab, no el crontab de root. */
+const char canary_crontab_debian[] =
+    "# DO NOT EDIT THIS FILE - edit the master and reinstall.\n"
+    "# (/tmp/crontab.4kR2nH/crontab installed on Tue Aug 12 03:14:07 2025)\n"
+    "# (Cron version -- $Id: crontab.c,v 2.13 1994/01/17 03:20:37 vixie Exp $)\n"
+    CANARY_CRON_BAIT;
+
+/* FEDORA · /var/spool/cron/root · cronie NO agrega cabecera. */
+const char canary_crontab_fedora[] = CANARY_CRON_BAIT;
+
+/* openSUSE · /var/spool/cron/tabs/root · cronie tambien, pero SUSE guarda los
+ * crontabs de usuario en .../tabs/ en vez de directamente en /var/spool/cron. */
+const char canary_crontab_suse[] = CANARY_CRON_BAIT;
 /* apk-local-install · a coherent apk config matching the persona's Alpine 3.20.
  * With no APKINDEX cached, a bare `apk add <name>` fails like a no-network box,
  * while `apk add --allow-untrusted /root/fixture.apk` installs from the local
@@ -1562,9 +1637,63 @@ static const char canary_apk_repositories[] =
  * the `apk add` writes land in the per-session sotfs upper, not this base. */
 static const char canary_apk_empty[] = "";
 
-static const char canary_proc_mounts[] =
-    "/dev/sda1 / ext4 rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\n"
-    "tmpfs /tmp tmpfs rw,nosuid,nodev 0 0\n";
+/* ── EL DISCO RAIZ, EN UN SOLO SITIO ──────────────────────────────────────
+ *
+ * Esto decia `/dev/sda1` mientras `/proc/self/mountinfo` y `/proc/diskstats`
+ * —que los sirve backends_proc.c— decian `/dev/vda3` con major 254 (virtio).
+ * Medido en la caja:
+ *
+ *     $ mount
+ *     /dev/vda3 on / type ext4 (rw,relatime)      ← mountinfo
+ *     $ cat /proc/mounts
+ *     /dev/sda1 / ext4 rw,relatime 0 0            ← esta tabla
+ *
+ * Dos puertas al mismo hecho contestando distinto, que es lo mas barato de
+ * notar que hay: no hace falta conocer la distro, alcanza con leer dos veces.
+ *
+ * Se deja UNA sola respuesta y sale de backends_proc.c, que es quien ya sirve
+ * mountinfo y diskstats.  Esta entrada se quita de la tabla estatica en vez de
+ * corregirle el texto: corregirlo dejaria las dos copias, de acuerdo por ahora
+ * y libres de separarse otra vez. */
+/* ── SYSFS DE BLOQUES · LO QUE `lsblk` NECESITA PARA EXISTIR ──────────────
+ *
+ * Medido en las tres personas glibc, con el `lsblk` REAL de cada distro
+ * importado de sus repos oficiales:
+ *
+ *     lsblk: failed to access sysfs directory: /sys/dev/block: No such file
+ *
+ * util-linux no lee /proc/partitions: enumera /sys/dev/block y lee los
+ * atributos de cada dispositivo.  Sin ese arbol no hay nada que listar.
+ *
+ * Los numeros NO se inventan: son los que ya sirven /proc/self/mountinfo y
+ * /proc/diskstats en backends_proc.c — disco virtio `vda`, major 254, raiz en
+ * vda3, /boot en vda1.  `size` va en sectores de 512 B, que es como lo escribe
+ * el kernel (y lo que lsblk multiplica), no en bytes. */
+static const char sysblk_dev_vda[]   = "254:0\n";
+static const char sysblk_dev_vda1[]  = "254:1\n";
+static const char sysblk_dev_vda3[]  = "254:3\n";
+static const char sysblk_size_vda[]  = "41943040\n";   /*  20 GiB / 512 */
+static const char sysblk_size_vda1[] = "1048576\n";    /* 512 MiB / 512 */
+static const char sysblk_size_vda3[] = "40890368\n";   /* el resto      */
+static const char sysblk_start1[]    = "2048\n";
+static const char sysblk_start3[]    = "1050624\n";
+static const char sysblk_zero[]      = "0\n";
+static const char sysblk_one[]       = "1\n";
+static const char sysblk_512[]       = "512\n";
+static const char sysblk_4096[]      = "4096\n";
+static const char sysblk_ranges[]    = "16\n";
+/* El numero de particion · Linux lo pone en cada .../vdaN/partition, y es
+ * como util-linux distingue una particion de un disco.  Sin el, `lsblk`
+ * listaba vda y ninguna de sus dos particiones. */
+static const char sysblk_part1[]     = "1\n";
+static const char sysblk_part3[]     = "3\n";
+static const char sysblk_uevent_vda[] =
+    "MAJOR=254\nMINOR=0\nDEVNAME=vda\nDEVTYPE=disk\n";
+static const char sysblk_uevent_vda1[] =
+    "MAJOR=254\nMINOR=1\nDEVNAME=vda1\nDEVTYPE=partition\nPARTN=1\n";
+static const char sysblk_uevent_vda3[] =
+    "MAJOR=254\nMINOR=3\nDEVNAME=vda3\nDEVTYPE=partition\nPARTN=3\n";
+
 static const char canary_proc_loadavg[] = "0.08 0.03 0.01 1/214 2531\n";
 static const char canary_proc_uptime[]  = "184726.43 1438209.11\n";
 static const char canary_proc_nettcp[]  =
@@ -1767,6 +1896,34 @@ static const static_entry_t canary_entries[] = {
      * Content is never loaded — the execve intercept catches the name pre-load. */
     ENTRY("/usr/bin/ssh",        bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/scp",        bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    /* ── LAS HERRAMIENTAS QUE LA BUSQUEDA EN PATH TIENE QUE ENCONTRAR ─────
+     *
+     * Estan como stub a proposito: el contenido no se carga nunca, porque el
+     * intercepto de execve resuelve `<os_id>-<nombre>` contra el binstore y
+     * pone el binario REAL de la persona (ver src/orch/execve.c).  Lo unico
+     * que hace falta aqui es que la ruta EXISTA, porque si no bash no llega a
+     * execve: contesta «command not found» en la busqueda de PATH.
+     *
+     * `debian_entries` y `fedora_entries` ya las tenian, pero el TIER 2 —la
+     * superficie que ve el atacante— sirve ESTA tabla, y aqui faltaban.  El
+     * sintoma medido en la persona openSUSE:
+     *
+     *     bash: systemctl: command not found
+     *     bash: w: command not found
+     *     bash: ss: command not found
+     *
+     * en una caja que tenia los tres binarios importados de los repos
+     * oficiales de openSUSE y empaquetados en el binstore. */
+    ENTRY("/usr/bin/systemctl",  bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ss",         bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/top",        bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/w",          bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/lsblk",      bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/curl",       bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/openssl",    bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/ip",         bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/sbin/ip",        bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/crontab",    bin_busybox_stub,     LX_S_IFREG | 04755, LX_DT_REG),
     /* persona DEPTH · sshd config, root crontab (both Alpine /etc/crontabs and the
      * busybox /var/spool path), the postgres data dir + periodic dirs referenced
      * by ps/history/crontab — so recon (`cat /etc/ssh/sshd_config`, `crontab -l`,
@@ -1775,6 +1932,30 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/etc/ssh/sshd_config", canary_sshd_config,  LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/crontabs",       "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/crontabs/root",  canary_crontab,       LX_S_IFREG | 0600, LX_DT_REG),
+    /* ── LA UNION DE LAS CUATRO DISPOSICIONES ────────────────────────────
+     *
+     * Esta tabla la sirve el TIER 2 —la superficie del atacante— para las
+     * cuatro personas, asi que hasta ahora una caja «Fedora 42» mostraba el
+     * arbol de Alpine y nada mas.  Ahora estan las cuatro, y cada sesion ve
+     * solo la suya: lucas_persona_hides oculta lo que pertenece a otra persona
+     * del catalogo (campo `layout`).  Poner de mas aqui es correcto; lo que
+     * sobra no se muestra.
+     *
+     * El cebo de los backups vive en las cuatro (CANARY_CRON_BAIT), asi que
+     * `crontab -l` lo encuentra se entre por donde se entre — antes solo
+     * aparecia si la persona era Alpine. */
+    /* Los crontabs de las OTRAS tres personas NO van aqui · `/var` no lo sirve
+     * esta tabla sino un montaje sotfs escribible con su propia raiz
+     * (lucas_sotfs_var_mount).  Puestos aqui compilaban, no se consultaban
+     * nunca, y `crontab -l` seguia diciendo «/var/spool/cron: No such file or
+     * directory» en las tres.  Se siembran en el sotfs al arrancar, junto a la
+     * base de dpkg y el arbol de apt · ver cron_spool_seed() en
+     * src/lucas/backends_sotfs.c. */
+    /* Los archivos de version de las otras tres · el mismo array que sirven sus
+     * propias tablas de persona, para que no se separen. */
+    ENTRY("/etc/debian_version",  debian_etcver,         LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/redhat-release",  fedora_redhat_release, LX_S_IFREG | 0644, LX_DT_REG),
+    ENTRY("/etc/fedora-release",  fedora_redhat_release, LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/periodic",       "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/periodic/15min", "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/periodic/hourly","",                   LX_S_IFDIR | 0755, LX_DT_DIR),
@@ -1818,7 +1999,7 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/proc/cpuinfo",       "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Xeon Gold 6248\n\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/1/cmdline",     "/sbin/init",       LX_S_IFREG | 0444, LX_DT_REG),  /* fidelity · init cmdline */
     ENTRY("/proc/meminfo",       "MemTotal:       16777216 kB\nMemFree:        14680064 kB\n", LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/proc/mounts",        canary_proc_mounts,   LX_S_IFREG | 0444, LX_DT_REG),
+    /* /proc/mounts lo sirve backends_proc.c · ver arriba */
     ENTRY("/proc/loadavg",       canary_proc_loadavg,  LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/uptime",        canary_proc_uptime,   LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/net/tcp",       canary_proc_nettcp,   LX_S_IFREG | 0444, LX_DT_REG),
@@ -2048,6 +2229,135 @@ static const static_entry_t canary_entries[] = {
 /* lucas_profile_t is declared in <lucas/vfs.h> (already included above). */
 static lucas_profile_t        g_profile       = LUCAS_PROFILE_ALPINE;
 static int                    g_active_tier   = 0;
+/* ── LO QUE NO DEPENDE DE LA DISTRO ────────────────────────────────────────
+ *
+ * Esta tabla se consulta SIEMPRE, despues de la de la persona activa.
+ *
+ * Existe porque el arbol tiene cinco tablas (alpine/debian/fedora/suse +
+ * canario) y un hecho que vale para todas no tenia donde ir.  Se terminaba
+ * poniendo en la del canario —que parece «la comun» pero es la del tier 2— y
+ * quedaba invisible para las sesiones que corren con la tabla de SU persona.
+ * Me paso tres veces en la misma sesion, con el mismo sintoma cada vez: el
+ * codigo compila, la entrada existe, y la caja sigue diciendo «No such file».
+ *
+ * Aqui va lo que es cierto para cualquier Linux de esta caja: el arbol de
+ * bloques de /sys (el disco virtio es el mismo se llame la distro como se
+ * llame), no lo que distingue a una distro de otra — eso sigue en su tabla.
+ *
+ * Se consulta DESPUES, asi que una persona siempre puede sobreescribir. */
+static const static_entry_t common_entries[] = {
+    ENTRY("/sys/block",                                   "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/dev",                                     "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/dev/block",                               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/block/vda",                               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/block/vda/dev",                           sysblk_dev_vda,       LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/size",                          sysblk_size_vda,      LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/ro",                            sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/removable",                     sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/hidden",                        sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/alignment_offset",              sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/uevent",                        sysblk_uevent_vda,    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/ext_range",                     sysblk_ranges,        LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/queue",                         "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/block/vda/queue/logical_block_size",      sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/queue/physical_block_size",     sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/queue/minimum_io_size",         sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/queue/optimal_io_size",         sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/queue/rotational",              sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/queue/discard_granularity",     sysblk_4096,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/queue/nr_requests",             sysblk_ranges,        LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1",                          "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/block/vda/vda1/dev",                      sysblk_dev_vda1,      LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/size",                     sysblk_size_vda1,     LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/ro",                       sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/removable",                sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/hidden",                   sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/alignment_offset",         sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/uevent",                   sysblk_uevent_vda1,   LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/start",                    sysblk_start1,        LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/partition", sysblk_part1, LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/queue",                    "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/block/vda/vda1/queue/logical_block_size",  sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/queue/physical_block_size",  sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/queue/minimum_io_size",    sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/queue/optimal_io_size",    sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/queue/rotational",         sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/queue/discard_granularity",  sysblk_4096,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda1/queue/nr_requests",        sysblk_ranges,        LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3",                          "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/block/vda/vda3/dev",                      sysblk_dev_vda3,      LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/size",                     sysblk_size_vda3,     LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/ro",                       sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/removable",                sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/hidden",                   sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/alignment_offset",         sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/uevent",                   sysblk_uevent_vda3,   LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/start",                    sysblk_start3,        LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/partition", sysblk_part3, LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/queue",                    "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/block/vda/vda3/queue/logical_block_size",  sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/queue/physical_block_size",  sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/queue/minimum_io_size",    sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/queue/optimal_io_size",    sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/queue/rotational",         sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/queue/discard_granularity",  sysblk_4096,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/block/vda/vda3/queue/nr_requests",        sysblk_ranges,        LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0",                         "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/dev/block/254:0/dev",                     sysblk_dev_vda,       LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0/size",                    sysblk_size_vda,      LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0/ro",                      sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0/removable",               sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0/hidden",                  sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0/alignment_offset",        sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0/uevent",                  sysblk_uevent_vda,    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0/ext_range",               sysblk_ranges,        LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0/queue",                   "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/dev/block/254:0/queue/logical_block_size",  sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0/queue/physical_block_size",  sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0/queue/minimum_io_size",   sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0/queue/optimal_io_size",   sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0/queue/rotational",        sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0/queue/discard_granularity",  sysblk_4096,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:0/queue/nr_requests",       sysblk_ranges,        LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1",                         "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/dev/block/254:1/dev",                     sysblk_dev_vda1,      LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/size",                    sysblk_size_vda1,     LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/ro",                      sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/removable",               sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/hidden",                  sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/alignment_offset",        sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/uevent",                  sysblk_uevent_vda1,   LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/start",                   sysblk_start1,        LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/partition", sysblk_part1, LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/queue",                   "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/dev/block/254:1/queue/logical_block_size",  sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/queue/physical_block_size",  sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/queue/minimum_io_size",   sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/queue/optimal_io_size",   sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/queue/rotational",        sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/queue/discard_granularity",  sysblk_4096,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:1/queue/nr_requests",       sysblk_ranges,        LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3",                         "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/dev/block/254:3/dev",                     sysblk_dev_vda3,      LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/size",                    sysblk_size_vda3,     LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/ro",                      sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/removable",               sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/hidden",                  sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/alignment_offset",        sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/uevent",                  sysblk_uevent_vda3,   LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/start",                   sysblk_start3,        LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/partition", sysblk_part3, LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/queue",                   "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/sys/dev/block/254:3/queue/logical_block_size",  sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/queue/physical_block_size",  sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/queue/minimum_io_size",   sysblk_512,           LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/queue/optimal_io_size",   sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/queue/rotational",        sysblk_zero,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/queue/discard_granularity",  sysblk_4096,          LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/dev/block/254:3/queue/nr_requests",       sysblk_ranges,        LX_S_IFREG | 0444, LX_DT_REG),
+};
+#define COMMON_ENTRIES_COUNT (sizeof(common_entries)/sizeof(common_entries[0]))
+
 static const static_entry_t  *active_entries  = NULL;
 static size_t                  active_count    = 0;
 
@@ -2298,6 +2608,10 @@ static const static_entry_t *find_entry(const char *path) {
     const static_entry_t *tbl = caller_entries(&n);
     for (size_t i = 0; i < n; ++i) {
         if (strcmp(tbl[i].path, path) == 0) return &tbl[i];
+    }
+    /* Lo que vale para todas las distros · ver common_entries. */
+    for (size_t i = 0; i < COMMON_ENTRIES_COUNT; ++i) {
+        if (strcmp(common_entries[i].path, path) == 0) return &common_entries[i];
     }
     /* Fidelity fallback · /bin/<applet> (etc.) with no explicit ENTRY → resolve
      * it iff <applet> is a real busybox applet (so seq/expr/basename/... all
@@ -2609,13 +2923,16 @@ int lucas_static_list_dir(const char *path, void *out_v, int max) {
     if (!path || !out || max <= 0) return -22;
     ensure_init();
     int count = 0;
-    for (size_t i = 0; i < active_count && count < max; ++i) {
-        if (!is_direct_child_of(path, active_entries[i].path)) continue;
-        const char *nm = basename_of(active_entries[i].path);
+    /* Las dos tablas · ver common_entries. */
+    for (size_t i = 0; i < active_count + COMMON_ENTRIES_COUNT && count < max; ++i) {
+        const static_entry_t *e = (i < active_count) ? &active_entries[i]
+                                                     : &common_entries[i - active_count];
+        if (!is_direct_child_of(path, e->path)) continue;
+        const char *nm = basename_of(e->path);
         strncpy(out[count].name, nm, 31);
         out[count].name[31] = '\0';
-        out[count].size = (uint32_t)facade_size(&active_entries[i]);
-        out[count].kind = ((active_entries[i].mode & LX_S_IFMT) == LX_S_IFDIR) ? 2 : 1;
+        out[count].size = (uint32_t)facade_size(e);
+        out[count].kind = ((e->mode & LX_S_IFMT) == LX_S_IFDIR) ? 2 : 1;
         out[count].pad[0] = out[count].pad[1] = out[count].pad[2] = 0;
         count++;
     }
@@ -2693,8 +3010,14 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
 
     size_t gd_n;
     const static_entry_t *gd_tbl = caller_entries(&gd_n);
-    while (h->next_child_idx < gd_n) {
-        const static_entry_t *child = &gd_tbl[h->next_child_idx];
+    /* El cursor recorre LAS DOS tablas: primero la de la persona y despues la
+     * comun.  Sin esto `ls /sys/dev/block` sale vacio aunque find_entry
+     * encuentre cada archivo por separado — y `lsblk` ENUMERA el directorio,
+     * asi que seguia sin poder listar nada. */
+    while (h->next_child_idx < gd_n + COMMON_ENTRIES_COUNT) {
+        const static_entry_t *child =
+            (h->next_child_idx < gd_n) ? &gd_tbl[h->next_child_idx]
+                                       : &common_entries[h->next_child_idx - gd_n];
         if (!is_direct_child_of(h->entry->path, child->path)) {
             ++h->next_child_idx;
             continue;
@@ -2704,7 +3027,7 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
         size_t reclen = (offsetof(struct lx_dirent64, d_name) + name_len + 7) & ~7UL;
         if (written + reclen > count) break;
         struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
-        de->d_ino    = (uint64_t)(child - gd_tbl) + 1;
+        de->d_ino    = (uint64_t)h->next_child_idx + 1;
         de->d_off    = (int64_t)(h->next_child_idx + 1);
         de->d_reclen = (uint16_t)reclen;
         de->d_type   = child->dirent_type;

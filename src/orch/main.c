@@ -3163,8 +3163,32 @@ void orch_ssh_shell_run(uint16_t conn_id)
      * fila nueva contesta sola. */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     int persona_glibc = (strcmp(sess_persona.libc, "glibc") == 0);
+    /* ── Y CUAL BASH · EL DE LA PERSONA, SI LO HAY ────────────────────────
+     *
+     * El arreglo de arriba dejo de elegir entre bash y busybox por un booleano
+     * y paso a preguntarle a la libc de la persona.  Correcto — pero se quedo
+     * un nivel mas arriba: CUAL bash seguia siendo «debian-bash» fijo para las
+     * tres personas glibc.
+     *
+     * Eso importa ahora que cada persona trae el suyo importado de sus repos
+     * oficiales, porque las versiones NO coinciden:
+     *
+     *     Debian 13     bash 5.2.37-2+b10
+     *     Fedora 42     bash 5.2.37-1.fc42
+     *     openSUSE 15.6 bash 4.4-150400.27.6.1     ← cuatro punto cuatro
+     *
+     * Con el shell fijo, `rpm -q bash` contestaba 4.4 en la caja SUSE y
+     * `bash --version` contestaba 5.2: dos puertas al mismo hecho, con dos
+     * respuestas, que es lo mas barato de notar que hay.  Y `bash --version`
+     * es de los primeros comandos de cualquier recon.
+     *
+     * Se prueba `<os_id>-bash` y se cae a `debian-bash`, igual que resuelve
+     * execve.  Una persona nueva con su bash importado no toca esto. */
+    char persona_bash[64];
+    snprintf(persona_bash, sizeof persona_bash, "%s-bash", sess_persona.os_id);
     int use_bash = persona_glibc &&
-                   (spawn_load_elf("debian-bash", &elf, &sz, &src) == 0);
+                   (spawn_load_elf(persona_bash, &elf, &sz, &src) == 0 ||
+                    spawn_load_elf("debian-bash", &elf, &sz, &src) == 0);
     if (persona_glibc && !use_bash) {
         /* NO se cae a busybox en silencio · una persona glibc servida con el
          * shell de Alpine es la incoherencia que este arco vino a sacar, y
@@ -3182,6 +3206,12 @@ void orch_ssh_shell_run(uint16_t conn_id)
     printf("[orch] ssh-shell: persona=%s (%s/%s · %s · %s)\n",
            sess_persona.name, sess_persona.os_id, sess_persona.libc,
            use_bash ? "bash" : "busybox-ash", src);
+    /* Que persona es · para que el cargador del PT_INTERP sea el suyo y no el
+     * compartido (ver lucas_l1.c).  Se anota aca porque el shell es el primer
+     * proceso de la sesion y todavia no tiene `cow_session` a quien preguntar. */
+    { extern void sotbox_spawn_set_persona_next(const char *);
+      sotbox_spawn_set_persona_next(sess_persona.os_id); }
+
     const char *bash_argv[] = { "bash", "-i", NULL };
     const char *bb_argv[]   = { "busybox", "sh", "-i", NULL };
     /* exec-mode (`ssh host 'cmd'`): run the command non-interactively and let it exit
