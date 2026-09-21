@@ -21,6 +21,12 @@
 #define LUCAS_PERSONA_SESS_MAX   16   /* concurrent sessions (== sotfs sess max) */
 #define LUCAS_PERSONA_NAME_MAX   16   /* operator persona label */
 #define LUCAS_PERSONA_HOST_MAX   24   /* attacker-visible nodename */
+/* El nombre del CONSTRUCTOR de paquetes es mucho mas largo que un nodename:
+ * «buildvm-x86-23.iad2.fedoraproject.org» son 37 caracteres.  Compartir el
+ * tope de 24 truncaba las cadenas en silencio —el compilador lo avisaba y yo
+ * no lo vi— y `rpm -qi` habria mostrado un Build Host cortado a la mitad, que
+ * es peor que no mostrarlo. */
+#define LUCAS_PERSONA_BUILDHOST_MAX 48
 #define LUCAS_PERSONA_ID_MAX     16   /* os-release ID= · "alpine", "debian"  */
 #define LUCAS_PERSONA_OSNAME_MAX 32   /* os-release NAME= · "Alpine Linux"    */
 #define LUCAS_PERSONA_VER_MAX    24   /* os-release VERSION_ID= · "3.20.10"   */
@@ -156,7 +162,7 @@ typedef struct {
      * TODAS las personas, asi que la caja openSUSE decia que sus paquetes los
      * compilo Fedora.  Una fila mas por distro; nadie tiene que enumerar las
      * familias en el codigo que lo imprime. */
-    char    pkg_buildhost[LUCAS_PERSONA_HOST_MAX];
+    char    pkg_buildhost[LUCAS_PERSONA_BUILDHOST_MAX];
 } lucas_persona_t;
 
 /* Cuantas distros conoce lucAs, y como recorrerlas.  Quien quiera LISTARLAS

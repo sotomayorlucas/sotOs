@@ -291,7 +291,7 @@ target_include_directories(sotOs-lucas-orch PRIVATE
     # La lista de paquetes por persona se GENERA desde los manifiestos · vive
     # en el arbol de build (ver src/lucas/CMakeLists.txt).
     ${CMAKE_BINARY_DIR}/include)
-add_dependencies(sotOs-lucas-orch persona-packages-header)
+add_dependencies(sotOs-lucas-orch persona-packages-header persona-blobs-header)
 
 # Phase 1b · fs-gate self-test gating.  src/orch/fs_gate_selftest.c is a NO-OP
 # unless SOTOS_FS_GATE is defined: the heavy 50 MiB write + simreboot persist
@@ -323,6 +323,7 @@ math(EXPR SOTOS_CONSOLE_CELL "${SOTOS_CONSOLE_SCALE} * 8")
 message(STATUS "sotOs · CONSOLE_SCALE=${SOTOS_CONSOLE_SCALE} · cell ${SOTOS_CONSOLE_CELL}x${SOTOS_CONSOLE_CELL} px")
 
 target_link_libraries(sotOs-lucas-orch
+    sotos-persona       # los HECHOS · ver persona/persona.h
     sotos-string
     sotos-sotguard
     sotos-sottrace

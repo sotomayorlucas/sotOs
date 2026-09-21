@@ -15,6 +15,7 @@
 #include <lucas/clock.h>
 #include <lucas/fs_trace.h>
 #include <lucas/procd_view.h>
+#include <persona/persona.h>       /* los hechos declarativos */
 #include <lucas/persona_session.h>   /* M3 · per-session persona context (uname nodename) */
 #include <orch/sotbox.h>
 #include <procd/functor.h>
@@ -296,10 +297,19 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
         lucas_persona_t pc;
         int have_ctx = (st->cow_session != 0 &&
                         lucas_persona_session_get(st->cow_session, &pc));
-        if (have_ctx && pc.host[0])
-            strcpy(utsname.nodename, pc.host);
-        else
-            strcpy(utsname.nodename, (st->tier == 2) ? "prod-db-01" : "alpine-host");
+        /* ── EL NOMBRE SALE DE LOS HECHOS, NO DE UN LITERAL ──────────────
+         *
+         * Antes habia dos fuentes y un literal de respaldo.  Ahora hay UNA: la
+         * persona declarativa que esta puesta (persona/persona.h).  Si nadie
+         * cargo ninguna, se cae a lo que traiga la sesion — pero no hay un
+         * nombre de maquina escrito en este archivo, porque un nombre escrito
+         * aqui es un nombre que nadie valido contra el resto de los hechos. */
+        {
+            const Persona *pa = persona_active();
+            if (pa && pa->hostname[0])        strcpy(utsname.nodename, pa->hostname);
+            else if (have_ctx && pc.host[0])  strcpy(utsname.nodename, pc.host);
+            else                              utsname.nodename[0] = '\0';
+        }
         /* release/version SALEN DE LA PERSONA · el `uname -a` de una sesion
          * tiene que coincidir con SU `/proc/version`, y la unica forma de que
          * no se puedan contradecir es que los dos LEAN el mismo campo.

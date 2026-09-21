@@ -12,6 +12,7 @@
  * over a libsot IPC to orch — the accessors below do not change.
  */
 #include <libsot/sot_session.h>
+#include <persona/persona.h>   /* los hechos declarativos */
 #include <lucas/truth.h>
 #include <lucas/persona_session.h>   /* M3 · per-session persona name (sot_session_list) */
 #include <lucas/sotfs_session.h>   /* overlay byte accounting + session_owner */
@@ -370,6 +371,24 @@ void sot_persona_print(uint32_t arg)
             arg = SOTABI_PERSONA_LIST;
         } else {
             orch_persona_pin_set((int)arg);
+            /* ── Y LOS HECHOS, CON LA MISMA ORDEN ─────────────────────────
+             *
+             * Cambiar la proyeccion sin cambiar los hechos deja las dos mitades
+             * describiendo maquinas distintas — que es exactamente lo que un
+             * reconocimiento cruzado encuentra primero.  Una sola orden mueve
+             * las dos, o no mueve ninguna. */
+            {
+                lucas_persona_t pn;
+                lucas_persona_for_profile((uint8_t)arg, &pn);
+                if (persona_select(pn.host) != 0 && persona_select(pn.os_id) != 0)
+                    printf("[sotctl] persona set: la proyeccion cambio a %s pero "
+                           "NO hay hechos declarativos para ella · la caja queda "
+                           "describiendo %s\n", pn.os_id,
+                           persona_active() ? persona_active()->hostname : "nada");
+                else
+                    printf("[sotctl] persona set: hechos puestos en %s\n",
+                           persona_active()->hostname);
+            }
         }
     }
 

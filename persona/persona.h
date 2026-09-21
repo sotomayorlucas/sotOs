@@ -115,4 +115,16 @@ PersonaVerdict persona_validate(const Persona *p);
 /* El motivo, en palabras. */
 const char *persona_verdict_str(PersonaVerdict v);
 
+/* ── EL CATALOGO · cual esta puesta ahora ────────────────────────────────
+ * Ver catalog.c.  La eleccion vive en un solo lugar a proposito: si cada
+ * consumidor eligiera por su cuenta, dos podrian proyectar personas distintas
+ * al mismo tiempo, y esa contradiccion es lo primero que encuentra un
+ * reconocimiento cruzado. */
+int            persona_load(const char *text, uint32_t len);
+const char    *persona_load_err(int rc);
+int            persona_select(const char *name);
+const Persona *persona_active(void);
+int            persona_count(void);
+const Persona *persona_at(int i);
+
 #endif /* SOTOS_PERSONA_H */

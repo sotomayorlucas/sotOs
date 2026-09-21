@@ -366,6 +366,9 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
                  * found» en las tres personas glibc, teniendo el binario real
                  * importado.  Faltaban en esta lista, no en el binstore. */
                 "w","lsblk",
+                /* el probe adversarial · se corre como cualquier binario traido
+                 * de afuera, por el mismo camino */
+                "recon-linux",
                 /* BASH · el shell en el que la sesion YA ESTA.
                  *
                  * `bash --version` contestaba `bash: command not found` en la

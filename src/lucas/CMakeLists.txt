@@ -11,6 +11,22 @@ set(AGENT_DECEPTION_HEADER
 # manifiesto, para que no haya dos copias del mismo hecho separandose.
 set(PERSONA_PKGS_HEADER
     "${CMAKE_BINARY_DIR}/include/lucas/persona_packages.h")
+# ── LAS PERSONAS, EMBEBIDAS ───────────────────────────────────────────────
+# La caja no tiene de donde leer archivos del host, asi que los hechos
+# declarativos viajan como arreglos C.  Se GENERAN: una copia a mano se
+# separaria del .toml el dia que alguien edite uno de los dos.
+set(PERSONA_BLOBS_HEADER "${CMAKE_BINARY_DIR}/include/lucas/persona_blobs.h")
+add_custom_command(
+    OUTPUT "${PERSONA_BLOBS_HEADER}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/include/lucas"
+    COMMAND bash "${CMAKE_SOURCE_DIR}/scripts/gen-persona-blobs.sh" "${PERSONA_BLOBS_HEADER}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/scripts/gen-persona-blobs.sh"
+            "${CMAKE_SOURCE_DIR}/persona/ci-runner-07.toml"
+            "${CMAKE_SOURCE_DIR}/persona/prod-db-01.toml"
+    COMMENT "Embebiendo las personas declarativas"
+    VERBATIM)
+add_custom_target(persona-blobs-header DEPENDS "${PERSONA_BLOBS_HEADER}")
+
 add_custom_command(
     OUTPUT "${PERSONA_PKGS_HEADER}"
     COMMAND ${CMAKE_COMMAND} -E make_directory
@@ -389,7 +405,7 @@ target_link_libraries(sotOs-lucas
     utils
     cpio
     sotos-sotguard      # SG-FS Phase 2 · sotGuard event bus producers
-)
+ sotos-persona)
 
 # Diagnostico de una corrida · ver src/orch/page_rights_diag.c y el bloque
 # SOTOS_DIAG_PAGE_RIGHTS en handlers_mem.c.  Apagado por defecto.

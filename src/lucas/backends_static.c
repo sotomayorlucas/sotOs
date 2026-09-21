@@ -724,8 +724,12 @@ static const char debian_etcver[] = "13.5\n";
 static const char debian_issue[] =
     "Debian GNU/Linux 13 \\n \\l\n\n";
 
+/* El saludo NO lleva el nombre de la maquina escrito · ese hecho vive en la
+ * persona declarativa y se sirve por las puertas que lo responden.  Un nombre
+ * copiado aqui es un nombre que nadie valido contra el resto de los hechos, y
+ * el dia que la persona cambie este saludo se queda atras. */
 static const char debian_motd[] =
-    LUCAS_KERNEL_UNAME_A("debian-app-01", LUCAS_DEBIAN_KREL, LUCAS_DEBIAN_KVER) "\n"
+    "Linux " LUCAS_DEBIAN_KREL " " LUCAS_DEBIAN_KVER " x86_64\n"
     "The programs included with the Debian GNU/Linux system are free software;\n"
     "the exact distribution terms for each program are described in the\n"
     "individual files in /usr/share/doc/*/copyright.\n\n";
@@ -1914,6 +1918,7 @@ static const static_entry_t canary_entries[] = {
      *
      * en una caja que tenia los tres binarios importados de los repos
      * oficiales de openSUSE y empaquetados en el binstore. */
+    ENTRY("/usr/bin/recon-linux", bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/systemctl",  bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/ss",         bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/top",        bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),

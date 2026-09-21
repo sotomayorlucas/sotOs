@@ -13,6 +13,8 @@
  */
 
 #include <stdio.h>
+#include <persona/persona.h>        /* los hechos declarativos */
+#include <lucas/persona_blobs.h>     /* GENERADO · persona/*.toml embebidas */
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
@@ -3987,6 +3989,29 @@ int main(int argc, char *argv[]) {
         return 1;
     }
     printf("[orch] alive · listening on EP slot=%lu\n", (unsigned long)listen_ep);
+
+    /* ── LOS HECHOS, ANTES QUE NADA ───────────────────────────────────────
+     *
+     * Las personas declarativas se cargan y se VALIDAN antes de que ninguna
+     * capa pueda proyectar nada.  Una que no cierra consigo misma no entra, y
+     * se dice cual y por que: aceptarla y proyectarla igual seria construir la
+     * incoherencia en vez de impedirla.
+     *
+     * Ver persona/persona.h · los hechos no saben quien los presenta. */
+    {
+        int cargadas = 0;
+        for (int i = 0; i < PERSONA_BLOBS_N; ++i) {
+            const char *b = persona_blobs[i];
+            uint32_t n = 0; while (b[n]) ++n;
+            int rc = persona_load(b, n);
+            if (rc == 0) ++cargadas;
+            else printf("[persona] blob %d RECHAZADO · %s\n", i, persona_load_err(rc));
+        }
+        const Persona *pa = persona_active();
+        printf("[persona] %d cargada(s) · puesta: %s (%s · %s · %d cpu)\n",
+               cargadas, pa ? pa->name : "ninguna", pa ? pa->hostname : "-",
+               pa ? pa->user : "-", pa ? pa->ncpu : 0);
+    }
 
     /* Anchor the live rdtsc clock once, before any guest can call a clock
      * syscall (kills the 1970 epoch tell · clock+fs-fidelity Phase 1a). */

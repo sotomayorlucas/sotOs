@@ -2,6 +2,7 @@
  * daVE · PEB y TEB · el porque y las fuentes estan en peb.h.
  */
 #include "peb.h"
+#include <persona/persona.h>   /* los hechos declarativos */
 #include <string.h>
 
 /* EL TEB · uno por HILO, y un solo escritor para todos.
@@ -82,10 +83,18 @@ uint32_t dave_teb_write(dave_io_ctx_t *c, uint64_t teb_base, uint64_t peb_base,
  *
  * Y por eso pasan por `dave_nt_apply_hook`: este es el sitio donde una
  * politica de deception miente sobre el entorno, no un `if` desperdigado. */
+/* Indice de la entrada que se completa en tiempo de ejecucion. */
+#define DAVE_ENV_COMPUTERNAME_IDX 2
+
 static const char *const DAVE_ENV[] = {
     "ALLUSERSPROFILE=C:\\ProgramData",
     "APPDATA=C:\\Users\\user\\AppData\\Roaming",
-    "COMPUTERNAME=DESKTOP-7QK2M1R",
+    /* EL NOMBRE DE LA MAQUINA NO SE ESCRIBE AQUI · sale de los hechos
+     * declarativos (persona/persona.h), igual que en la otra proyeccion.  Dos
+     * proyecciones con el nombre escrito adentro es el defecto exacto que esto
+     * viene a impedir: contestan distinto y quien pregunta por las dos puertas
+     * lo ve sin buscarlo.  La entrada se arma en dave_env_build(). */
+    NULL,   /* COMPUTERNAME= · se completa desde la persona puesta */
     "ComSpec=C:\\windows\\system32\\cmd.exe",
     "HOMEDRIVE=C:",
     "HOMEPATH=\\Users\\user",
@@ -200,8 +209,26 @@ uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p)
 
     /* ── EL ENTORNO · `NAME=VALOR\0` … `\0` ────────────────────────────── */
     uint64_t env_at = at;
+    /* La entrada del nombre de maquina se arma AHORA, desde los hechos
+     * declarativos, y no vive escrita en este archivo · ver arriba. */
+    static char cname[160];
+    {
+        const Persona *pa = persona_active();
+        const char *h = (pa && pa->hostname[0]) ? pa->hostname : 0;
+        unsigned k = 0;
+        const char *pre = "COMPUTERNAME=";
+        while (pre[k] && k < sizeof cname - 1) { cname[k] = pre[k]; ++k; }
+        if (h) { unsigned j = 0;
+                 while (h[j] && k < sizeof cname - 1) {
+                     char c2 = h[j++];
+                     /* el nombre va en mayusculas, como lo presenta el sistema */
+                     cname[k++] = (c2 >= 'a' && c2 <= 'z') ? (char)(c2 - 32) : c2;
+                 } }
+        cname[k] = 0;
+    }
     for (size_t i = 0; i < sizeof(DAVE_ENV) / sizeof(DAVE_ENV[0]); ++i) {
-        const char *e = DAVE_ENV[i];
+        const char *e = (i == DAVE_ENV_COMPUTERNAME_IDX) ? cname : DAVE_ENV[i];
+        if (!e) continue;
         uint32_t k = 0;
         while (e[k]) ++k;
         for (uint32_t j = 0; j <= k; ++j) {
