@@ -67,6 +67,13 @@
 #define SOTABI_OP_PERSONA     15      /* persona list/set · ver SOTABI_PERSONA_* */
 #define SOTABI_OP_SENTINEL    16      /* volcado del centinela · verdad · mostrado · observado */
 
+/* `sentinel dump` (arg 0) vuelca · `sentinel reset` pone los contadores en
+ * cero.  Hace falta para poder medir lo que dejo UNA corrida del probe y no la
+ * suma de todo lo que la sesion hizo desde que arranco: un volcado que solo
+ * sabe sumar no puede contestar «cuanto de esto fue esto».  El valor esta
+ * fuera del rango de cualquier indice, como las politicas de persona. */
+#define SOTABI_SENTINEL_RESET 0xFFFFFFFFu
+
 /* EL `arg` DE PERSONA TENIA DOS SIGNIFICADOS · era a la vez el INDICE de la
  * distro (0=alpine, 1=debian) y un CODIGO de politica (2=auto, 3=list).  Con
  * dos distros no chocaban; con la tercera si: Fedora es el indice 2, que es

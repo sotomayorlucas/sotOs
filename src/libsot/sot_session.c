@@ -386,7 +386,11 @@ static void col(const char *s, int ancho)
 
 void sot_sentinel_print(uint32_t arg)
 {
-    (void)arg;
+    if (arg == SOTABI_SENTINEL_RESET) {
+        sentinel_reset();
+        printf("[sentinel] contadores en cero\n");
+        return;
+    }
     int n = sentinel_count();
     uint32_t tot = sentinel_total(), totd = sentinel_total_divergences();
     printf("[sentinel] vistos=%u · divergencias=%u · en el anillo=%d\n",
@@ -402,6 +406,16 @@ void sot_sentinel_print(uint32_t arg)
     if (tot > (uint32_t)n)
         printf("[sentinel] el anillo perdio los %u mas viejos (capacidad %d)\n",
                tot - (uint32_t)n, SENTINEL_MAX_EV);
+    /* ── COBERTURA POR DOMINIO · NO SE CUENTA SOBRE EL ANILLO ─────────────
+     *
+     * Contar renglones del volcado para saber que se cubrio mide la capacidad
+     * del anillo: con 64 entradas llenas, las cuentas por dominio suman
+     * siempre 64.  Una medicion asi informaba «archivos 47 · tiempo 1» sobre
+     * una sesion donde el tiempo se consulto tres veces.  Esto sale de
+     * contadores que no se pierden. */
+    for (int d = 0; d < sentinel_domain_count(); ++d)
+        printf("[sentinel] dominio %-12s %u\n",
+               sentinel_domain_name(d), sentinel_domain_events(d));
     printf("[sentinel] %-4s %-6s %-22s %-22s %-30s %s\n",
            "#", "pid", "ground_truth", "presented", "observation", "dominio");
     for (int i = 0; i < n; ++i) {

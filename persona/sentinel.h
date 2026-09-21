@@ -66,4 +66,19 @@ int sentinel_divergences(void);
 uint32_t sentinel_total(void);
 uint32_t sentinel_total_divergences(void);
 
+/* ── Y CUANTOS POR DOMINIO ────────────────────────────────────────────────
+ *
+ * Contar renglones del volcado para saber que se cubrio mide la CAPACIDAD DEL
+ * ANILLO, no lo que paso: con el anillo lleno, las cuentas por dominio suman
+ * siempre 64 y se reparten segun que llego ultimo.  Paso tal cual —una
+ * medicion daba `archivos 47` y `tiempo 1` sobre una sesion donde el tiempo
+ * se consulto tres veces.
+ *
+ * Estos contadores no viven en el anillo.  Los dominios se descubren solos:
+ * no hay una lista escrita a mano que haya que acordarse de ampliar. */
+#define SENTINEL_MAX_DOM 12
+int         sentinel_domain_count(void);
+const char *sentinel_domain_name(int i);
+uint32_t    sentinel_domain_events(int i);
+
 #endif /* SOTOS_SENTINEL_H */

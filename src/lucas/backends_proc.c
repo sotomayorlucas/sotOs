@@ -905,10 +905,6 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             { "/diskstats",
               " 254       0 vda 128934 0 8472310 41203 88210 0 6418240 28471 0 38271 69674 0 0 0 0 0 0\n"
               " 254       1 vda1 128400 0 8460120 40980 88100 0 6418240 28400 0 38100 69380 0 0 0 0 0 0\n" },
-            { "/net/route",
-              "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
-              "eth0\t00000000\t0102000A\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
-              "eth0\t0002000A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n" },
             { "/net/dev",
               "Inter-|   Receive                                                |  Transmit\n"
               " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
@@ -942,6 +938,30 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         {
             /* `/proc/net/tcp{,6}` · armados desde lucas_net_socks[], la misma
              * tabla que contesta `ss` por netlink.  Ver net_sockets.h. */
+            /* ── LA TABLA DE RUTAS SE RENDERIZA, NO SE TRANSCRIBE ────────
+             *
+             * Era una cadena fija, y decia que la salida estaba en 10.0.2.1
+             * mientras el resto de la caja hablaba de 10.0.2.2: dos copias
+             * del mismo hecho y ya discrepaban.  Ahora sale de
+             * lucas_net_identity, igual que el ioctl de interfaz — que es la
+             * OTRA via con la que el probe pregunta lo mismo.  Dos respuestas
+             * que tienen que cerrar no pueden salir de dos literales. */
+            if (strcmp(path, "/net/route") == 0) {
+                int rc = alloc_handle(1, &h);
+                if (rc) return rc;
+                uint32_t ip = 0, mask = 0, gw = 0;
+                lucas_net_identity(&ip, &mask, &gw);
+                int bn = snprintf(h->buf, sizeof(h->buf),
+                    "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+                    "eth0\t00000000\t%08X\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+                    "eth0\t%08X\t00000000\t0001\t0\t0\t0\t%08X\t0\t0\t0\n",
+                    (unsigned)gw, (unsigned)(ip & mask), (unsigned)mask);
+                if (bn < 0) bn = 0;
+                if ((size_t)bn > sizeof(h->buf)) bn = (int)sizeof(h->buf);
+                h->buf_len = (size_t)bn;
+                *out_handle = h;
+                return 0;
+            }
             if (strcmp(path, "/net/tcp") == 0 || strcmp(path, "/net/tcp6") == 0) {
                 int rc = alloc_handle(1, &h);
                 if (rc) return rc;

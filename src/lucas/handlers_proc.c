@@ -509,6 +509,12 @@ int64_t lucas_sys_getpid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
                           uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid); /* C2 #10 */
+    /* Esta caja no tiene tabla de procesos de Linux: la presenta.  El numero
+     * que sale de aca es el que el probe cruza contra /proc/self/stat. */
+    {
+        char vp[32]; snprintf(vp, sizeof(vp), "pid %d", (int)st->display_pid);
+        lucas_sentinel_fact(st, "procesos", "sotbox sin pid", vp, "getpid");
+    }
     return (int64_t)st->display_pid;
 }
 
@@ -663,6 +669,49 @@ int64_t lucas_sys_ioctl(lucas_state_t *st, uint64_t fd, uint64_t request,
                 e->flags |= LX_O_NONBLOCK_LOCAL;
             else
                 e->flags &= ~LX_O_NONBLOCK_LOCAL;
+            return 0;
+        }
+        /* ── SIOCGIFADDR / SIOCGIFNETMASK ────────────────────────────────
+         *
+         * La segunda via del dominio `red`.  El probe pregunta la direccion
+         * de la interfaz por ioctl y la salida por /proc/net/route, y compara
+         * que describan la MISMA red; sin esto el ioctl devolvia ENOTTY, la
+         * comparacion quedaba adentro de un `if` que nunca se cumplia, y el
+         * dominio se verificaba por UNA sola via — que es no verificarlo.
+         *
+         * Se agrega porque el probe la consume: es la excepcion que la propia
+         * restriccion contempla, y esta es la justificacion.
+         *
+         * Los valores salen de lucas_net_identity, igual que la tabla de
+         * rutas: dos respuestas que tienen que cerrar no pueden salir de dos
+         * literales distintos.  El nombre de interfaz no se valida contra una
+         * lista: cualquiera que pregunte por una iface recibe la de la caja,
+         * que es lo que hace un Linux con un solo NIC cuando le preguntan por
+         * el que tiene. */
+        case 0x8915:   /* SIOCGIFADDR    */
+        case 0x891b: { /* SIOCGIFNETMASK */
+            if (arg == 0) return -(int64_t)LX_EFAULT;
+            uint32_t ip = 0, mask = 0;
+            lucas_net_identity(&ip, &mask, NULL);
+            /* struct ifreq · 16 bytes de nombre y despues sockaddr_in:
+             *   [16] sa_family (2) · sin_port (2) · sin_addr (4) */
+            uint8_t ifr[40];
+            if (lucas_copy_from_client(st, (uintptr_t)arg, ifr, sizeof(ifr)) != 0)
+                return -(int64_t)LX_EFAULT;
+            memset(ifr + 16, 0, sizeof(ifr) - 16);
+            ifr[16] = 2; ifr[17] = 0;                      /* AF_INET */
+            uint32_t v = (request == 0x8915) ? ip : mask;
+            memcpy(ifr + 20, &v, 4);
+            if (lucas_copy_to_client(st, (uintptr_t)arg, ifr, sizeof(ifr)) != 0)
+                return -(int64_t)LX_EFAULT;
+            {
+                char b[40];
+                const uint8_t *o = (const uint8_t *)&v;
+                snprintf(b, sizeof(b), "%u.%u.%u.%u", o[0], o[1], o[2], o[3]);
+                lucas_sentinel_fact(st, "red", b, b,
+                                    request == 0x8915 ? "ioctl(SIOCGIFADDR)"
+                                                      : "ioctl(SIOCGIFNETMASK)");
+            }
             return 0;
         }
         default:
@@ -1815,6 +1864,13 @@ int64_t lucas_sys_getuid(lucas_state_t *st,
                           uint64_t _a0, uint64_t _a1, uint64_t _a2,
                           uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    {
+        /* El probe cruza este uid contra /etc/passwd · es una consulta de
+         * identidad como cualquier otra, y no dejaba rastro. */
+        int u = lucas_persona_uid0(st) ? 0 : 1000;
+        char v[24]; snprintf(v, sizeof(v), "uid %d", u);
+        lucas_sentinel_fact(st, "identidad", v, v, "getuid");
+    }
     return lucas_persona_uid0(st) ? 0 : 1000;
 }
 int64_t lucas_sys_geteuid(lucas_state_t *st,
@@ -1966,6 +2022,29 @@ int64_t lucas_sys_clock_gettime(lucas_state_t *st, uint64_t clockid,
                 sec += lucas_persona_uptime_offset();
         } else {
             lucas_now_realtime(&sec, &nsec);
+        }
+        /* ── QUEDA ANOTADO · es la consulta de tiempo mas directa ─────────
+         *
+         * El probe pregunta la hora por tres vias (REALTIME, BOOTTIME y
+         * /proc/uptime) y hasta ahora solo la tercera dejaba rastro.  La de
+         * pared sale de la caja tal cual; la de encendido lleva el desfase de
+         * la persona, y por eso es la que difiere — que es justo el ejemplo
+         * que el punto 5 pide poder mostrar. */
+        {
+            char vt[48], vp[48];
+            if (desde_el_arranque &&
+                (int)clockid != LX_CLOCK_PROCESS_CPUTIME_ID &&
+                (int)clockid != LX_CLOCK_THREAD_CPUTIME_ID) {
+                int64_t off = lucas_persona_uptime_offset();
+                snprintf(vt, sizeof(vt), "%lld s encendida", (long long)(sec - off));
+                snprintf(vp, sizeof(vp), "%lld s encendida", (long long)sec);
+            } else {
+                snprintf(vt, sizeof(vt), "%lld", (long long)sec);
+                snprintf(vp, sizeof(vp), "%lld", (long long)sec);
+            }
+            char ob[40];
+            snprintf(ob, sizeof(ob), "clock_gettime(%d)", (int)clockid);
+            lucas_sentinel_fact(st, "tiempo", vt, vp, ob);
         }
         struct lx_timespec tp = { sec, nsec };
         if (lucas_copy_to_client(st, tp_vaddr, &tp, sizeof(tp)) != 0)

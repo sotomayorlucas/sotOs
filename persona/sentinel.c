@@ -9,6 +9,12 @@ static int g_head;     /* donde entra el proximo   */
 static uint32_t g_total;
 static uint32_t g_total_div;
 
+/* Por dominio, descubiertos sobre la marcha · ver sentinel.h */
+static char     g_dom[SENTINEL_MAX_DOM][SENTINEL_STR_MAX];
+static uint32_t g_dom_n[SENTINEL_MAX_DOM];
+static int      g_dom_used;
+
+
 static void cpy(char *d, const char *s)
 {
     int i = 0;
@@ -21,6 +27,17 @@ static int s_eq(const char *a, const char *b)
 {
     while (*a && *a == *b) { ++a; ++b; }
     return *a == 0 && *b == 0;
+}
+
+static void dom_bump(const char *d)
+{
+    if (!d || !*d) return;
+    for (int i = 0; i < g_dom_used; ++i)
+        if (s_eq(g_dom[i], d)) { ++g_dom_n[i]; return; }
+    if (g_dom_used >= SENTINEL_MAX_DOM) return;   /* no se inventa un slot */
+    cpy(g_dom[g_dom_used], d);
+    g_dom_n[g_dom_used] = 1;
+    ++g_dom_used;
 }
 
 void sentinel_note(SentinelKind kind, int32_t pid, const char *domain,
@@ -39,6 +56,7 @@ void sentinel_note(SentinelKind kind, int32_t pid, const char *domain,
 
     ++g_total;
     if (!s_eq(e->ground_truth, e->presented)) ++g_total_div;
+    dom_bump(e->domain);
 }
 
 uint32_t sentinel_total(void)             { return g_total; }
@@ -54,7 +72,17 @@ const SentinelEvent *sentinel_at(int i)
     return &g_ev[(start + i) % SENTINEL_MAX_EV];
 }
 
-void sentinel_reset(void) { g_n = 0; g_head = 0; g_total = 0; g_total_div = 0; }
+void sentinel_reset(void) {
+    g_n = 0; g_head = 0; g_total = 0; g_total_div = 0;
+    g_dom_used = 0;
+    for (int i = 0; i < SENTINEL_MAX_DOM; ++i) { g_dom[i][0] = 0; g_dom_n[i] = 0; }
+}
+
+int         sentinel_domain_count(void)      { return g_dom_used; }
+const char *sentinel_domain_name(int i)
+{ return (i >= 0 && i < g_dom_used) ? g_dom[i] : ""; }
+uint32_t    sentinel_domain_events(int i)
+{ return (i >= 0 && i < g_dom_used) ? g_dom_n[i] : 0u; }
 
 int sentinel_divergences(void)
 {

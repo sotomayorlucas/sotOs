@@ -13,6 +13,7 @@
 #include <sotos/pidrand.h>
 #include <lucas/persona_session.h>
 #include <lucas/clock.h>              /* el arranque que la persona declara */
+#include "../../persona/sentinel.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -314,4 +315,23 @@ unsigned long long truth_cpu_mask(const struct lucas_state *st)
     truth_get_machine(st, &m);
     int n = (m.cpus > 0 && m.cpus < 64) ? m.cpus : 1;
     return (n >= 64) ? ~0ULL : ((1ULL << n) - 1ULL);
+}
+
+/* ── ver truth.h ──────────────────────────────────────────────────────────── */
+void lucas_sentinel_fact(const struct lucas_state *st, const char *dom,
+                         const char *truth, const char *presented,
+                         const char *obs)
+{
+    sentinel_note(SENTINEL_QUERY, st ? st->synthetic_pid : 0,
+                  dom, truth, presented, obs);
+}
+
+/* ── ver truth.h ──────────────────────────────────────────────────────────── */
+void lucas_net_identity(uint32_t *ip_be, uint32_t *mask_be, uint32_t *gw_be)
+{
+    /* 10.0.2.15/24 con salida en 10.0.2.2 · la red que QEMU le da al invitado.
+     * En orden de red: 10.0.2.15 → 0x0F02000A leido como uint32 little endian. */
+    if (ip_be)   *ip_be   = 0x0F02000Au;   /* 10.0.2.15      */
+    if (mask_be) *mask_be = 0x00FFFFFFu;   /* 255.255.255.0  */
+    if (gw_be)   *gw_be   = 0x0202000Au;   /* 10.0.2.2       */
 }

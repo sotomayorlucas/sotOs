@@ -20,6 +20,7 @@
  * REAL caller (the central dispatch bracket sets the thread-local caller around
  * every syscall, so at a /proc open the caller IS the process that opened it).
  */
+#include <stdint.h>
 #include <stddef.h>
 
 struct lucas_state;
@@ -142,5 +143,36 @@ void truth_get_machine(const struct lucas_state *st, struct truth_machine *out);
 /* La mascara de afinidad de la caja · bit i encendido = CPU i visible.
  * Sale de truth_machine.cpus, NO de una constante en el handler. */
 unsigned long long truth_cpu_mask(const struct lucas_state *st);
+
+/* ── ANOTAR UN HECHO CONSULTADO ───────────────────────────────────────────
+ *
+ * El punto 5 pide que CADA consulta del probe deje un evento.  El centinela
+ * miraba /proc, `uname` y el señuelo, y nada mas: el probe declaraba 33
+ * observables y el centinela anotaba 13.  Las otras veinte entraban por otras
+ * puertas —clock_gettime, /etc/hostname, /etc/passwd, sched_getaffinity, los
+ * `stat`, el ioctl de interfaz— y salian sin registro.  Un centinela que mira
+ * una puerta informa de lo que paso por esa puerta, no de lo que paso.
+ *
+ * Vive aca porque truth_core es donde esta la verdad de la caja, y lo que se
+ * anota es exactamente eso contra lo que se entrego.  `st` puede ser NULL. */
+void lucas_sentinel_fact(const struct lucas_state *st, const char *dom,
+                         const char *truth, const char *presented,
+                         const char *obs);
+
+/* ── LA IDENTIDAD DE RED DE LA CAJA · UNA SOLA DEFINICION ─────────────────
+ *
+ * La direccion, la mascara y la salida estaban escritas como literales en
+ * cuatro sitios distintos: la cadena de /proc/net/route, el RTM_NEWADDR de
+ * netlink, el getsockname de los sockets reales y /etc/hosts.  Cuatro copias
+ * del mismo hecho que nadie obligaba a estar de acuerdo — y ya habia una
+ * discrepancia viva: la ruta declaraba la salida en 10.0.2.1 y el resto de la
+ * caja habla de 10.0.2.2.
+ *
+ * Agregar el ioctl de interfaz leyendo un quinto literal habria sido repetir
+ * el error para arreglar un hueco.  Todo sale de aca, en orden de red.
+ *
+ * El dia que `[[interfaces]]` de la persona se proyecte, se cambia ESTA
+ * funcion y las cuatro vias la siguen solas. */
+void lucas_net_identity(uint32_t *ip_be, uint32_t *mask_be, uint32_t *gw_be);
 
 #endif /* LUCAS_TRUTH_H */

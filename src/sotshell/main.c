@@ -3847,7 +3847,18 @@ static int cmd_sotctl(seL4_CPtr orch_ep, const char *sub)
         else if (strncmp(sub, "wal",      3) == 0) op = SOTABI_OP_WAL;
         else if (strncmp(sub, "replay",   6) == 0) op = SOTABI_OP_REPLAY;
         else if (strncmp(sub, "canary",   6) == 0) op = SOTABI_OP_CANARY;
-        else if (strncmp(sub, "sentinel", 8) == 0) op = SOTABI_OP_SENTINEL;
+        else if (strncmp(sub, "sentinel", 8) == 0) {
+            op = SOTABI_OP_SENTINEL;
+            /* `sentinel reset` pone los contadores en cero · hace falta para
+             * poder medir lo que dejo UNA corrida del probe y no la suma de
+             * todo lo que hizo la sesion desde que arranco.  Un volcado que
+             * solo sabe sumar no puede contestar «cuanto de esto fue esto». */
+            {
+                const char *a = sub + 8;
+                while (*a == ' ') ++a;
+                if (strncmp(a, "reset", 5) == 0) arg = SOTABI_SENTINEL_RESET;
+            }
+        }
         else if (strncmp(sub, "persona",  7) == 0) {
             op = SOTABI_OP_PERSONA;
             /* `persona` / `persona list` = solo vista (SOTABI_PERSONA_LIST · NO fija).  `persona set

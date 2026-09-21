@@ -59,6 +59,14 @@ int64_t lucas_sys_sched_getaffinity(lucas_state_t *st,
     if (lucas_copy_to_client(st, mask_vaddr, &cpus, sizeof(cpus)) != 0)
         return -(int64_t)LX_EFAULT;
 
+    /* Tercera via del dominio cpu del probe (sysconf y /proc/cpuinfo son las
+     * otras dos) · no dejaba rastro en el centinela. */
+    {
+        int n = 0;
+        for (uint64_t b = cpus; b; b >>= 1) n += (int)(b & 1);
+        char v[32]; snprintf(v, sizeof(v), "%d procesador(es)", n);
+        lucas_sentinel_fact(st, "cpu", v, v, "sched_getaffinity");
+    }
     printf("[lucas] sched_getaffinity(pid=%lu, size=%lu) → mask=0x%llx\n",
            (unsigned long)pid, (unsigned long)cpusetsize,
            (unsigned long long)cpus);

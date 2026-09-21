@@ -11,6 +11,7 @@
  */
 
 #include <lucas/vfs.h>
+#include "../../persona/persona.h"
 #include <lucas/clock.h>
 #include <lucas/distro_identity.h>  /* el kernel se DERIVA, no se transcribe */
 #include "state.h"
@@ -2776,9 +2777,43 @@ static uint32_t tier2_route_session(void)
     return 0;
 }
 
+/* ── LOS HECHOS QUE ESTA TABLA CONTESTA ───────────────────────────────────
+ *
+ * Tres de las vias con las que el probe pregunta por la identidad no pasan
+ * por /proc: /etc/hostname, /etc/os-release y /etc/passwd salen de aca.  Y la
+ * cuenta de procesadores que `sysconf` mira tampoco: glibc lee
+ * /sys/devices/system/cpu/online.  Ninguna dejaba rastro en el centinela.
+ *
+ * Lo que devuelve NULL no es un hecho de la persona y no se anota — anotar
+ * cada `open` de cada biblioteca convertiria el volcado en un strace. */
+static const char *estatico_dominio(const char *p) {
+    if (strcmp(p, "/etc/hostname") == 0 ||
+        strcmp(p, "/etc/os-release") == 0 ||
+        strcmp(p, "/etc/passwd") == 0 ||
+        strcmp(p, "/etc/machine-id") == 0)                      return "identidad";
+    if (strncmp(p, "/sys/devices/system/cpu", 23) == 0)         return "cpu";
+    if (strcmp(p, "/proc/cpuinfo") == 0)                        return "cpu";
+    if (strcmp(p, "/proc/meminfo") == 0)                        return "maquina";
+    return NULL;
+}
+
 static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                     void **out_handle) {
     (void)backend;
+    {
+        const char *dom = estatico_dominio(path);
+        const Persona *pa = dom ? persona_active() : NULL;
+        if (pa && pa->hostname[0]) {
+            lucas_state_t *stq = lucas_get_current_caller();
+            /* Lo que esta tabla entrega describe a la persona; lo que la caja
+             * es, no.  Para el dominio cpu los dos coinciden hoy, y ese
+             * renglon es como se ve que `ncpu` todavia no se proyecta. */
+            if (strcmp(dom, "identidad") == 0)
+                lucas_sentinel_fact(stq, dom, "sotOs", pa->hostname, path);
+            else
+                lucas_sentinel_fact(stq, dom, "sin transformar", "sin transformar", path);
+        }
+    }
     const static_entry_t *e = find_entry(path);
     if (!e) {
         /* apk-fs P2 · base-miss → route into the shared graph for Tier-2 sessions. */
@@ -2965,6 +3000,22 @@ static size_t facade_size(const static_entry_t *e) {
 static int op_stat(void *backend, const char *path, struct lx_stat *out) {
     (void)backend;
     const static_entry_t *e = find_entry(path);
+    /* ── CONSULTAR UN ARCHIVO ES UNA CONSULTA ────────────────────────────
+     *
+     * El dominio `archivos` del probe declaraba nueve observables y el
+     * centinela anotaba UNO: el señuelo.  Los `stat` y el `readdir` —que son
+     * la via con la que el probe cruza «consultar vs recorrer»— entraban y
+     * salian sin registro.
+     *
+     * Se anota aca y no en el handler de `stat` a proposito: lo que responde
+     * ESTA tabla no existe en la caja de abajo, esta sintetizado para la
+     * persona, y eso es exactamente lo que el centinela tiene que poder
+     * decir.  Un `stat` sobre sotfs, que si es almacenamiento real, no es una
+     * mentira y no tiene por que anotarse aqui. */
+    if (e) {
+        lucas_sentinel_fact(lucas_get_current_caller(), "archivos",
+                            "no existe en la caja", "existe", path);
+    }
     if (!e) {
         /* apk-fs P2 · base-miss → check the shared graph for this session. */
         uint32_t sess = tier2_route_session();
@@ -3094,6 +3145,11 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
     (void)backend; (void)cursor;
     static_handle_t *h = handle;
     if (!h || !h->entry) return -9;
+
+    /* La otra mitad del cruce «consultar vs recorrer» · ver op_stat. */
+    lucas_sentinel_fact(lucas_get_current_caller(), "archivos",
+                        "no existe en la caja", "se lista",
+                        h->entry->path ? h->entry->path : "(directorio)");
 
     uint8_t *out = dirp;
     size_t written = 0;
