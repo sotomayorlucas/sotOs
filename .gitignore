@@ -103,3 +103,7 @@ __pycache__/
 # binarios de las pruebas de host de persona/
 tests/persona_invariants
 tests/persona_purity
+
+# binarios del probe · se reconstruyen con probes/build.sh
+probes/recon-linux
+probes/recon.exe
