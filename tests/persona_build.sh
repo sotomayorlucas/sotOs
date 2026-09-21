@@ -5,4 +5,5 @@ cd "$(git rev-parse --show-toplevel)"
 cc -std=c99 -Wall -Wextra -Werror -O1 -o tests/persona_invariants \
    tests/persona_invariants.c persona/persona.c persona/invariants.c
 bash tests/persona_purity.sh
+bash tests/persona_decoys.sh   # señuelo declarado == señuelo servido
 ./tests/persona_invariants

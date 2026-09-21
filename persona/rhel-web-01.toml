@@ -54,4 +54,4 @@ size  = 4096
 path  = "/home/builder/.ssh/id_rsa"
 owner = "builder"
 mtime = 1758010000
-size  = 2602
+size  = 1823

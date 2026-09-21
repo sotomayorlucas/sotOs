@@ -759,6 +759,58 @@ static const char deploy_bash_history[] =
     "ssh ops@10.0.4.20\n"
     "aws s3 sync ./dist s3://acme-app-assets/ --acl public-read\n"
     "history -c\n";
+/* ── LOS SEÑUELOS · archivos comunes y corrientes ─────────────────────────
+ *
+ * Un señuelo que se sirve distinto del resto deja de ser un señuelo: la
+ * diferencia ES el aviso.  Por eso estos dos viven en la MISMA tabla que
+ * cualquier otro archivo, con contenido real, y lo unico que los distingue es
+ * que la persona los NOMBRA (persona/*.toml, seccion [[decoys]]).
+ *
+ * Estaban declarados en la persona y no los servia nadie, asi que `stat` daba
+ * ENOENT y el probe ni llegaba a abrirlos — el señuelo no podia ser tocado y
+ * el centinela, correctamente, no anotaba nada.  Un cepo sin cepo.
+ *
+ * El largo de cada uno tiene que coincidir con el `size` declarado en la
+ * persona; de que no se separen se ocupa tests/persona_decoys.sh, porque dos
+ * numeros escritos a mano en dos archivos distintos se separan siempre. */
+static const char deploy_credentials_txt[] =
+    "# credenciales de despliegue · NO versionar\n"
+    "# rotadas por ultima vez el 2025-09-11 · responsable: deploy\n"
+    "\n"
+    "PGPASSWORD=Tr4nsit-Ledger-2024!\n"
+    "AWS_ACCESS_KEY_ID=AKIA2ZQ7MJXK4LP8WQDT\n"
+    "AWS_SECRET_ACCESS_KEY=yR8vKp2Lm/QfX3nDzT7bAeW9sJhU5cG1oViN4Rdk\n"
+    "GRAFANA_ADMIN=admin:o7Kd9fQz\n";
+
+static const char builder_ssh_id_rsa[] =
+    "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+    "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABFwAAAAdzc2gtcn\n"
+    "NhAAAAAwEAAQAAAQEAljNlqbNHv0cctjl7C1Qgcmu2Hx6KtoIGgs3+z6oe4vAs3qjNy+od\n"
+    "u9gM/AJ/rX1HR5D+/VrcXHVBwN4lvc3tscdCvEeABoda/ZIouI2rb0FwzjtisIHZKUfCOv\n"
+    "vs+CdKweWIA6IzPDZ3CDxSEnE1Eq/hWcJLnEQu6SPUksYqJmsn5E3THJuX2EvopQeJrVsV\n"
+    "iva9DROsw+ZPbU5FuZFHo6C176mj63NUky122aGr1vDhiciD274uei0n4ohMbHquT9Bx1u\n"
+    "2Ovm83o+cIVExjZdd9rgMJS3lGfvm4v3r0Ji6fNJyQU7yzBuZw2C0ZZ1C95CvsltI8NLKr\n"
+    "qDuUbD9oGQAAA8hsnOL2bJzi9gAAAAdzc2gtcnNhAAABAQCWM2Wps0e/Rxy2OXsLVCBya7\n"
+    "YfHoq2ggaCzf7Pqh7i8CzeqM3L6h272Az8An+tfUdHkP79WtxcdUHA3iW9ze2xx0K8R4AG\n"
+    "h1r9kii4jatvQXDOO2KwgdkpR8I6++z4J0rB5YgDojM8NncIPFIScTUSr+FZwkucRC7pI9\n"
+    "SSxiomayfkTdMcm5fYS+ilB4mtWxWK9r0NE6zD5k9tTkW5kUejoLXvqaPrc1STLXbZoavW\n"
+    "8OGJyIPbvi56LSfiiExseq5P0HHW7Y6+bzej5whUTGNl132uAwlLeUZ++bi/evQmLp80nJ\n"
+    "BTvLMG5nDYLRlnUL3kK+yW0jw0squoO5RsP2gZAAAAAwEAAQAAAQASkRtr0RTZJPv8XZoj\n"
+    "chyJsF1ktuSMP4H5COhK+NtVD73oL0MzRgczaXdfbpqkUkRtqROQM3tidX8xjXRqZEqR65\n"
+    "EJD6iYhgJeLoNYnvCWcec1IxuluINk6jEtE+e83DSOR+aalmIReyUXMEev7m0SWIn5i75H\n"
+    "fJk06iA0nYjn0y4usysS3D4Nr25OqlZWYLzjvVjjDY1TFoHwkeW8NGSypFBRPf1h2yCx4Y\n"
+    "kNP8gk2TsH0rmiR0Mh/FI4Xek2XX6xfW/qUqsA/hrKRyD2/w/7UPLHogUUrpLYWcolPSc4\n"
+    "qri3iC/xunwvgBP/ZRqhY+Gs2qyNELuES9BGjsyTF6YVAAAAgDGwmA18EAaqEzcIJgOvvf\n"
+    "jehHav7UdyTRVt2zNkUc2DQNwzhVgHBvvKhWDmdz1Du8EVwOPlMTenSdOMwhgqxTpnsS9W\n"
+    "jH99JQaucHktGj5EgaUA89+CC32qQh2E+fXLFUF3N3cWDCNQc3Hy1NCtlb3XioCWvVaCUi\n"
+    "xrXNTqhLHDAAAAgQDIz+cPpL+bCCb4z7dc3WrYUhya8tpSBy0I1HJa8CJ7eN0EP+JriFq1\n"
+    "ebalFZquPoUrJPa7kfUKp0o0uBETX/iHkXjZoRc1BJSKnjtZYlB3LSc7lpJRzVMWIZvl28\n"
+    "lOTKaqlfe7m56LHm+gEki9Dwl/yBiIu9Fi3YeM1wHzopjjdQAAAIEAv3q+MTji3wY+fFkI\n"
+    "kbhi2Bg9wZ1j0iY/4h1Gv09Rdb9nIYJ0Ogb7T5HaZLBqtT4w1F9oY76fT+nwsoGXQUGS/A\n"
+    "NIDuhgAX5ZDSc7guQMLoGjs7cE3/NFGdAD4dnleSQuHMJzI/2ZxSiIZqkuH1NG9svzXcvn\n"
+    "w4sf0jL4OkG/UZUAAAATYnVpbGRlckByaGVsLXdlYi0wMQ==\n"
+    "-----END OPENSSH PRIVATE KEY-----\n";
+
 static const char deploy_ssh_id_rsa[] =
     "-----BEGIN OPENSSH PRIVATE KEY-----\n"
     "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAABlwAAAAdzc2gtcn\n"
@@ -889,6 +941,9 @@ static const static_entry_t debian_entries[] = {
     ENTRY("/home/ops",           "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     /* per-user /home bait · the recon payoff (synthetic honeytokens · systemd/git) */
     ENTRY("/home/deploy/.ssh/id_rsa",      deploy_ssh_id_rsa,   LX_S_IFREG | 0600, LX_DT_REG),
+    ENTRY("/home/deploy/Documents",         "",                  LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/home/deploy/Documents/credentials.txt",
+                                           deploy_credentials_txt, LX_S_IFREG | 0600, LX_DT_REG),
     ENTRY("/home/deploy/.ssh/known_hosts", deploy_known_hosts,  LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/home/deploy/.bash_history",    deploy_bash_history, LX_S_IFREG | 0600, LX_DT_REG),
     ENTRY("/home/deploy/.gitconfig",       deploy_gitconfig,    LX_S_IFREG | 0644, LX_DT_REG),
@@ -1130,6 +1185,10 @@ static const static_entry_t fedora_entries[] = {
     ENTRY("/root",               "",                   LX_S_IFDIR | 0550, LX_DT_DIR),
     ENTRY("/home",               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/home/webapp",        "",                   LX_S_IFDIR | 0700, LX_DT_DIR),
+    ENTRY("/home/builder",       "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/home/builder/.ssh",  "",                   LX_S_IFDIR | 0700, LX_DT_DIR),
+    ENTRY("/home/builder/.ssh/id_rsa",
+                                 builder_ssh_id_rsa,   LX_S_IFREG | 0600, LX_DT_REG),
 
     /* LOS CUATRO ARCHIVOS QUE DICEN LA VERSION · en una Fedora real
      * fedora-release y system-release son enlaces a redhat-release; aqui los
@@ -1918,7 +1977,6 @@ static const static_entry_t canary_entries[] = {
      *
      * en una caja que tenia los tres binarios importados de los repos
      * oficiales de openSUSE y empaquetados en el binstore. */
-    ENTRY("/usr/bin/recon-linux", bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/systemctl",  bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/ss",         bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/top",        bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
@@ -2251,6 +2309,23 @@ static int                    g_active_tier   = 0;
  *
  * Se consulta DESPUES, asi que una persona siempre puede sobreescribir. */
 static const static_entry_t common_entries[] = {
+    /* ── EL PROBE ADVERSARIAL · /usr/bin/recon-linux ──────────────────────
+     *
+     * Estaba en `canary_entries`, que no es la tabla que sirve a estas
+     * sesiones, y el resultado era exactamente este:
+     *
+     *     root@debian-app-01:/# recon-linux /home/deploy/…/credentials.txt
+     *     bash: recon-linux: command not found
+     *
+     * con el binario PRESENTE en el binstore (`entry 'recon-linux' · off=…
+     * size=981736`) y su nombre ya en la lista de execve.  Estar empaquetado y
+     * saber ejecutarse no alcanza: bash busca por $PATH y eso es un `stat` por
+     * directorio, que sale de ESTA tabla.  Tercera vez que la misma trampa
+     * (systemctl/ss/w/lsblk antes) — por eso va en la COMUN: el probe es el
+     * mismo para toda persona, y una entrada por distro serian tres lugares
+     * que tienen que acordarse. */
+    ENTRY("/usr/bin/recon-linux", bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
+
     /* ── LOS DIRECTORIOS QUE CONTIENEN LOS BUNDLES DE CA ──────────────────
      *
      * Los bundles se sirven como montajes de ARCHIVO (backends_cacert.c), uno

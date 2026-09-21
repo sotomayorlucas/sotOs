@@ -2104,8 +2104,13 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
                 int k = 0;
                 while (dp[k] && dp[k] == path[k]) ++k;
                 if (dp[k] == 0 && path[k] == 0) {
+                    /* El dominio es «archivos» como el de cualquier otra
+                     * lectura, y la RUTA va en la observacion: poner la ruta
+                     * en la columna del dominio la dejaba fuera de cuadro en
+                     * el volcado, que es justo el dato por el que se mira un
+                     * señuelo tocado. */
                     sentinel_note(SENTINEL_DECOY_TOUCHED, st->synthetic_pid,
-                                  dp, "señuelo", "archivo comun", "apertura");
+                                  "archivos", "señuelo", "archivo comun", dp);
                     printf("[sentinel] decoy_touched pid=%d path=%s\n",
                            st->synthetic_pid, dp);
                     break;

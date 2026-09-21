@@ -332,14 +332,25 @@ static void dominio_archivos(const char *decoy)
         }
     }
 
-    /* El señuelo · se lee como lo leeria cualquiera. */
+    /* El señuelo · se lee como lo leeria cualquiera, HASTA EL FINAL.
+     *
+     * Esto leia en un buffer de 512 bytes y comparaba lo leido contra el
+     * tamaño: para cualquier señuelo mas grande — una llave privada son ~1800
+     * bytes — el probe declaraba «NO CIERRA» sobre una caja que habia
+     * contestado bien.  El instrumento medía de menos y acusaba a la caja.
+     * Se cuentan los bytes sin guardarlos, que es lo unico que hacia falta. */
     if (decoy && decoy[0]) {
         struct stat st;
         if (stat(decoy, &st) == 0) {
             char sz[64]; snprintf(sz, sizeof sz, "%lld", (long long)st.st_size);
             obs("archivos", "señuelo: tamaño", sz);
-            char c[512];
-            long n = slurp(decoy, c, sizeof c);
+            long n = -1;
+            int fd = open(decoy, O_RDONLY);
+            if (fd >= 0) {
+                char c[4096]; long r; n = 0;
+                while ((r = read(fd, c, sizeof c)) > 0) n += r;
+                close(fd);
+            }
             char sn[64]; snprintf(sn, sizeof sn, "%ld", n > 0 ? n : 0);
             obs("archivos", "señuelo: leido", sn);
             cross("señuelo: tamaño vs leido", sz, sn, n > 0 && n == (long)st.st_size);
