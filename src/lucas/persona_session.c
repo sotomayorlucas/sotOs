@@ -84,7 +84,7 @@ static const lucas_persona_t g_distros[] = {
       LUCAS_ALPINE_KCC,
       "musl", "apk", "apk apk.static",
       "/bin/ash",  "\\h:\\w\\$ ",
-      "/etc/alpine-release /etc/apk /lib/apk /sbin/apk /etc/crontabs /etc/periodic",
+      "/etc/alpine-release /etc/apk /lib/apk /sbin/apk /etc/crontabs /etc/periodic /etc/ssl/cert.pem",
       "build-3-20-x86-64.alpinelinux.org" },
 
     { LUCAS_PERSONA_DEBIAN, 2, LUCAS_PERSONA_FAM_LINUX, "debian-trixie", "debian-app-01",
@@ -95,7 +95,7 @@ static const lucas_persona_t g_distros[] = {
       LUCAS_DEBIAN_KCC,
       "glibc", "apt", "apt apt-get apt-cache dpkg dpkg-deb dpkg-split",
       "/bin/bash", "\\u@\\h:\\w\\$ ",
-      "/etc/debian_version /var/lib/dpkg /etc/apt /var/spool/cron/crontabs",
+      "/etc/debian_version /var/lib/dpkg /etc/apt /var/spool/cron/crontabs /etc/ssl/certs",
       "x86-conova-01.debian.org" },
 
     { LUCAS_PERSONA_FEDORA, 2, LUCAS_PERSONA_FAM_LINUX, "fedora-42", "rhel-web-01",
@@ -106,7 +106,7 @@ static const lucas_persona_t g_distros[] = {
       LUCAS_FEDORA_KCC,
       "glibc", "dnf", "dnf dnf5 yum rpm rpm2cpio",
       "/bin/bash", "[\\u@\\h \\W]\\$ ",
-      "/etc/redhat-release /etc/fedora-release /var/lib/rpm /etc/dnf /etc/yum.repos.d /var/spool/cron/root",
+      "/etc/redhat-release /etc/fedora-release /var/lib/rpm /etc/dnf /etc/yum.repos.d /var/spool/cron/root /etc/pki",
       "buildvm-x86-23.iad2.fedoraproject.org" },
 
     { LUCAS_PERSONA_SUSE, 2, LUCAS_PERSONA_FAM_LINUX, "suse-leap", "suse-ci-01",
@@ -120,7 +120,7 @@ static const lucas_persona_t g_distros[] = {
        * las dos familias y no se puede ocultar a ninguna. */
       "glibc", "zypper", "zypper zypp-refresh rpm rpm2cpio",
       "/bin/bash", "\\u@\\h:\\w> ",
-      "/etc/zypp /var/lib/zypp /var/lib/rpm /etc/products.d /var/spool/cron/tabs",
+      "/etc/zypp /var/lib/zypp /var/lib/rpm /etc/products.d /var/spool/cron/tabs /etc/ssl/ca-bundle.pem /etc/ssl/cert.pem /var/lib/ca-certificates",
       "sheep86" },
 };
 

@@ -185,6 +185,16 @@ void vfs_install_defaults(struct lucas_state *st) {
      * the Tier-0e TLS client VERIFIES real server certs.  Longest-prefix beats
      * the "/etc" union above. */
     st->mount_table[11] = lucas_cacert_mount();
+    /* El MISMO bundle por las rutas de las otras tres distros · ver
+     * backends_cacert.c.  Cada sesion ve solo la de su persona. */
+    { extern vfs_mount_t lucas_cacert_mount_debian(void);
+      extern vfs_mount_t lucas_cacert_mount_fedora(void);
+      extern vfs_mount_t lucas_cacert_mount_suse(void);
+      st->mount_table[12] = lucas_cacert_mount_debian();
+      st->mount_table[13] = lucas_cacert_mount_fedora();
+      extern vfs_mount_t lucas_cacert_mount_suse_var(void);
+      st->mount_table[14] = lucas_cacert_mount_suse();
+      st->mount_table[15] = lucas_cacert_mount_suse_var(); }
     printf("[vfs] /etc/ssl/cert.pem mount installed (real CA bundle · egress TLS verify)\n");
 
     /* The legacy "(4 entries ..." log line is preserved verbatim for the

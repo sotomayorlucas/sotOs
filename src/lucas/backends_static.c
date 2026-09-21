@@ -2246,6 +2246,32 @@ static int                    g_active_tier   = 0;
  *
  * Se consulta DESPUES, asi que una persona siempre puede sobreescribir. */
 static const static_entry_t common_entries[] = {
+    /* ── LOS DIRECTORIOS QUE CONTIENEN LOS BUNDLES DE CA ──────────────────
+     *
+     * Los bundles se sirven como montajes de ARCHIVO (backends_cacert.c), uno
+     * por la ruta de cada distro.  Eso alcanza para abrirlos y no alcanza para
+     * nada mas: `statx` camina la ruta y se cae en el componente intermedio,
+     * que no existia en ningun lado.  Medido en la persona openSUSE:
+     *
+     *     cat  /etc/ssl/ca-bundle.pem | wc -c   →  217769      (abre y lee)
+     *     stat /etc/ssl/ca-bundle.pem           →  No such file
+     *     ls   /etc/ssl/                        →  No such file
+     *
+     * Abrir y mirar contestando distinto sobre la misma ruta es de las cosas
+     * mas baratas de notar: dos comandos seguidos.  Y un Linux de verdad tiene
+     * `/etc/ssl/` listable.
+     *
+     * Van en la tabla COMUN porque el arbol de directorios no cambia de forma
+     * con la distro; lo que cambia es CUAL bundle vive en cual, y de eso se
+     * ocupa el campo `layout` de cada persona. */
+    ENTRY("/etc/ssl",                            "", LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc/ssl/certs",                      "", LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc/pki",                            "", LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc/pki/tls",                        "", LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc/pki/tls/certs",                  "", LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc/pki/ca-trust",                   "", LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc/pki/ca-trust/extracted",         "", LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc/pki/ca-trust/extracted/pem",     "", LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/sys/block",                                   "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/sys/dev",                                     "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/sys/dev/block",                               "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
@@ -3021,6 +3047,26 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
         if (!is_direct_child_of(h->entry->path, child->path)) {
             ++h->next_child_idx;
             continue;
+        }
+        /* ── LO OCULTO TAMPOCO SE LISTA ───────────────────────────────────
+         *
+         * lucas_persona_hides ya responde en open, stat, statx, access,
+         * readlink, unlink y mkdir.  Faltaba el LISTADO: un `ls` del padre
+         * seguia mostrando el nombre, y despues cada operacion sobre el decia
+         * que no existe.  Dos puertas, dos respuestas.
+         *
+         * No es solo cosmetico.  Medido en la persona openSUSE: se listaba
+         * `/etc/ssl/certs` —el directorio de DEBIAN—, y la carga por defecto de
+         * OpenSSL agrega el archivo Y el directorio en una sola operacion.  Con
+         * un directorio de otra distro ahi, vacio, la carga entera fallaba y
+         * NINGUNA descarga HTTPS funcionaba, aunque `/etc/ssl/cert.pem` estaba
+         * y era valido (SSL_CERT_FILE apuntandole daba 200). */
+        {
+            extern bool lucas_persona_hides(const struct lucas_state *, const char *);
+            if (lucas_persona_hides(lucas_get_current_caller(), child->path)) {
+                ++h->next_child_idx;
+                continue;
+            }
         }
         const char *name = basename_of(child->path);
         size_t name_len = strlen(name) + 1;

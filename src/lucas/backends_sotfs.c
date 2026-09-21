@@ -2513,6 +2513,49 @@ static void apt_tree_seed(void)
 extern const char canary_crontab_debian[];
 extern const char canary_crontab_fedora[];
 extern const char canary_crontab_suse[];
+/* ── LOS DIRECTORIOS DEL BUNDLE DE openSUSE ───────────────────────────────
+ *
+ * Su libcrypto trae compilados DOS defaults:
+ *
+ *     CAfile  /var/lib/ca-certificates/ca-bundle.pem
+ *     CApath  /var/lib/ca-certificates/openssl
+ *
+ * El archivo se sirve como montaje (backends_cacert.c), pero sin los
+ * directorios padre la ruta no se puede caminar: `statx` se cae en el
+ * componente intermedio y OpenSSL no carga nada.  Medido en la caja: el bundle
+ * se leia entero (217769 bytes) y con SSL_CERT_FILE apuntandole daba 200,
+ * mientras la carga por defecto fallaba con «unable to get local issuer».
+ *
+ * No pueden ir en la tabla estatica: `/var` lo sirve ESTE montaje sotfs, con
+ * su propia raiz.  Es el mismo error que ya cometi con los crontabs — compila,
+ * no se consulta nunca, y el sintoma no se mueve.
+ *
+ * El directorio del CApath se crea VACIO a proposito: OpenSSL ignora si no
+ * encuentra nada ahi, pero necesita poder mirarlo. */
+static bool g_ca_dirs_seeded = false;
+static void ca_dirs_seed(void)
+{
+    if (g_ca_dirs_seeded) return;
+    g_ca_dirs_seeded = true;
+    op_mkdir(&g_var_mount, "/lib",                     0755);  /* puede existir */
+    op_mkdir(&g_var_mount, "/lib/ca-certificates",     0755);
+    /* El CApath por defecto · un openSUSE real lo tiene, con enlaces por hash.
+     * Aca va VACIO: OpenSSL tolera no encontrar nada, y probado que quitarlo no
+     * cambia nada (ver abajo).
+     *
+     * PENDIENTE, con lo medido hasta donde llegue.  En la persona openSUSE la
+     * verificacion por DEFECTO falla (verify error:num=20) mientras el MISMO
+     * archivo pasado con -CAfile o SSL_CERT_FILE verifica OK.  Descartado:
+     *   · no es curl      · `openssl s_client` solo falla igual
+     *   · no es la ruta   · el log de acceso muestra que abre /etc/ssl/ca-bundle.pem
+     *   · no es el contenido · -CAfile sobre ese mismo archivo da «Verification: OK»
+     *   · no es este CApath  · sin crearlo el sintoma no se mueve
+     *   · no es el lector    · op_read respeta el cursor y pagina por sectores
+     * Queda la diferencia entre como lee el camino por defecto y el explicito. */
+    op_mkdir(&g_var_mount, "/lib/ca-certificates/openssl", 0755);
+    printf("[ca] /var/lib/ca-certificates{,/openssl} sembrados (CAfile + CApath de openSUSE)\n");
+}
+
 static bool g_cron_spool_seeded = false;
 static void cron_spool_seed(void)
 {
@@ -2557,6 +2600,7 @@ vfs_mount_t lucas_sotfs_var_mount(void)
     dpkg_db_seed();
     apt_tree_seed();
     cron_spool_seed();
+    ca_dirs_seed();
 
     /* apk-local-install · pre-create /var/cache/apk so apk does not have to
      * mkdir it at runtime (safer than relying on per-session upper mkdir).

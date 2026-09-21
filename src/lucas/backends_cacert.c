@@ -154,12 +154,61 @@ static const vfs_ops_t cacert_ops = {
     .readlink = NULL,
 };
 
-vfs_mount_t lucas_cacert_mount(void)
+/* ── CADA DISTRO BUSCA EL BUNDLE EN OTRO LADO ─────────────────────────────
+ *
+ * El montaje era UNO solo, en `/etc/ssl/cert.pem`, que es la ruta de ALPINE.
+ * Las otras tres lo buscan en otra parte, asi que en ellas NINGUNA descarga
+ * por HTTPS funcionaba.  Medido en la persona Debian, con la salida abierta y
+ * el egress andando (HTTP=200 en 120 ms por el mismo camino):
+ *
+ *     curl: (77) error setting certificate file:
+ *           /etc/ssl/certs/ca-certificates.crt
+ *
+ * Un atacante que no puede traer nada por HTTPS se va, o sabe que algo pasa —
+ * hoy TODO se descarga por HTTPS.
+ *
+ * Son los MISMOS bytes por cuatro nombres: el bundle no cambia con la distro,
+ * cambia donde lo instala su paquete de certificados.  Asi que es un solo
+ * backend montado cuatro veces, y no cuatro copias.  lucas_persona_hides
+ * muestra a cada sesion solo la suya (campo `layout`). */
+static vfs_mount_t cacert_mount_at(const char *prefix)
 {
-    memset(g_handles, 0, sizeof(g_handles));
     return (vfs_mount_t) {
-        .prefix        = "/etc/ssl/cert.pem",
+        .prefix        = prefix,
         .ops           = &cacert_ops,
         .backend_state = (void *)1,  /* non-NULL sentinel */
     };
+}
+
+/* `/etc/ssl/cert.pem` NO es exclusiva de Alpine · es el default de OpenSSL
+ * ($OPENSSLDIR/cert.pem) y openSUSE tambien la tiene, como enlace a su bundle.
+ * Marcarla como firma de Alpine se la ocultaba a openSUSE, cuyo libcurl no
+ * trae NINGUNA ruta compilada y cae justo a ese default: encontraba la cadena
+ * por otro lado y fallaba con «unable to get local issuer certificate».
+ * Figura en el `layout` de las DOS · una ruta puede ser de varias personas. */
+vfs_mount_t lucas_cacert_mount(void)          /* Alpine y openSUSE · default de OpenSSL */
+{
+    memset(g_handles, 0, sizeof(g_handles));
+    return cacert_mount_at("/etc/ssl/cert.pem");
+}
+vfs_mount_t lucas_cacert_mount_debian(void)   /* ca-certificates */
+{
+    return cacert_mount_at("/etc/ssl/certs/ca-certificates.crt");
+}
+vfs_mount_t lucas_cacert_mount_fedora(void)   /* ca-certificates (RHEL) */
+{
+    /* La ruta REAL que compila curl en Fedora · `/etc/pki/tls/certs/ca-bundle.crt`
+     * es un ENLACE a esta, y el enlace no sirve si el destino no existe. */
+    return cacert_mount_at("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem");
+}
+vfs_mount_t lucas_cacert_mount_suse(void)     /* ca-certificates (SUSE) */
+{
+    return cacert_mount_at("/etc/ssl/ca-bundle.pem");
+}
+/* La ruta CANONICA de openSUSE · `/etc/ssl/ca-bundle.pem` es un ENLACE a esta,
+ * y es la que su curl trae como CAfile.  Con solo el enlace montado, `--cacert`
+ * explicito verificaba (200) y el default no encontraba nada. */
+vfs_mount_t lucas_cacert_mount_suse_var(void)
+{
+    return cacert_mount_at("/var/lib/ca-certificates/ca-bundle.pem");
 }

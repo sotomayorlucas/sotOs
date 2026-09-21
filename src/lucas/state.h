@@ -920,7 +920,9 @@ typedef struct lucas_state {
     lucas_unveil_state_t unveil;
 
     /* VFS · L2 mount table (populated by vfs_install_defaults). */
-#define LUCAS_MAX_MOUNTS 12   /* install-arc · +/var (+headroom for /usr union, /etc) */
+#define LUCAS_MAX_MOUNTS 16   /* install-arc · +/var (+/usr union, /etc) · +3 rutas de
+                               * CA: cada distro instala el bundle en otro sitio y sin
+                               * la suya no hay HTTPS (ver backends_cacert.c). */
     vfs_mount_t mount_table[LUCAS_MAX_MOUNTS];
 
     /* === LUCAS-surface batch · pre-scaffolded sentinels ===
