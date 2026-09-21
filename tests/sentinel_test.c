@@ -69,6 +69,32 @@ int main(void)
            strcmp(sentinel_at(SENTINEL_MAX_EV - 1)->domain, ultimo) == 0);
     }
 
+    /* ── PERDER RENGLONES ES ACEPTABLE · PERDER LA CUENTA NO ──────────────
+     *
+     * El anillo se come lo viejo a proposito, pero el numero que se informa
+     * tiene que seguir siendo «cuantos hubo» y no «cuantos me quedan».  Sin
+     * esto, una sesion activa desborda las 64 entradas y el volcado informa
+     * de menos sin decirlo — que es el defecto que hizo falta arreglar
+     * cuando el centinela paso de dos puntos de anotacion a anotar cada
+     * consulta de /proc. */
+    ck("el total NO se pierde cuando el anillo da la vuelta",
+       sentinel_total() == (uint32_t)(SENTINEL_MAX_EV + 10));
+    ck("y la diferencia dice exactamente cuanto se comio",
+       sentinel_total() - (uint32_t)sentinel_count() == 10);
+
+    /* Y las divergencias tampoco: arriba se anoto x/x (iguales) 74 veces, asi
+     * que el total de divergencias tiene que ser CERO aunque el anillo este
+     * lleno.  Un contador que sube con cada renglon seria un contador de
+     * actividad disfrazado de contador de mentiras. */
+    ck("divergencias totales = 0 cuando nada difirio",
+       sentinel_total_divergences() == 0);
+    {
+        int antes = (int)sentinel_total_divergences();
+        sentinel_note(SENTINEL_QUERY, 1, "identidad", "sotOs", "otra-cosa", "z");
+        ck("y sube solo cuando la verdad y lo mostrado difieren",
+           (int)sentinel_total_divergences() == antes + 1);
+    }
+
     printf("\n%d checks, %d passed, %d failed\n", total, passed, total - passed);
     return passed == total ? 0 : 1;
 }

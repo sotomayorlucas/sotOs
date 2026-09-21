@@ -306,6 +306,11 @@ static const char *proc_dominio(const char *p) {
         strcmp(p, "/sys/kernel/osrelease") == 0)                      return "identidad";
     if (strncmp(p, "/net/", 5) == 0)                                  return "red";
     if (strncmp(p, "/self", 5) == 0)                                  return "procesos";
+    /* /<pid>/… de OTRO proceso · la tabla de procesos sale de la persona igual
+     * que el resto, asi que mirar el vecino es tan consulta como mirarse a uno
+     * mismo.  Quedaba afuera porque la ruta no empieza con «/self»: el mismo
+     * hecho por dos caminos, anotado por uno solo. */
+    if (p[0] == '/' && p[1] >= '0' && p[1] <= '9')                    return "procesos";
     return NULL;   /* lo que no es un hecho de la persona no se anota */
 }
 

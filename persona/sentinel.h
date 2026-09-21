@@ -46,11 +46,24 @@ void sentinel_note(SentinelKind kind, int32_t pid, const char *domain,
                    const char *ground_truth, const char *presented,
                    const char *observation);
 
-int                  sentinel_count(void);
+int                  sentinel_count(void);        /* los que SOBREVIVEN en el anillo */
 const SentinelEvent *sentinel_at(int i);
 void                 sentinel_reset(void);
 
-/* Cuantos renglones tienen la verdad y lo mostrado DISTINTOS. */
+/* Cuantos renglones del ANILLO tienen la verdad y lo mostrado DISTINTOS. */
 int sentinel_divergences(void);
+
+/* ── Y CUANTOS HUBO EN TOTAL ──────────────────────────────────────────────
+ *
+ * El anillo pierde lo viejo, asi que `sentinel_count` contesta «cuantos me
+ * quedan», no «cuantos hubo».  Mientras solo se anotaban dos cosas eso daba
+ * igual; desde que queda anotada cada consulta del sistema, una sesion activa
+ * desborda las 64 entradas y el mismo numero pasa a significar otra cosa sin
+ * avisar — un instrumento que informa de menos y no lo dice.
+ *
+ * Estos dos contadores NO se pierden.  La diferencia contra los de arriba es
+ * exactamente lo que el anillo se comio, y por eso el volcado la imprime. */
+uint32_t sentinel_total(void);
+uint32_t sentinel_total_divergences(void);
 
 #endif /* SOTOS_SENTINEL_H */

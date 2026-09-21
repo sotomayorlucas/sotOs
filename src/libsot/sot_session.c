@@ -388,8 +388,20 @@ void sot_sentinel_print(uint32_t arg)
 {
     (void)arg;
     int n = sentinel_count();
-    printf("[sentinel] %d evento(s) · %d con la verdad y lo mostrado DISTINTOS\n",
-           n, sentinel_divergences());
+    uint32_t tot = sentinel_total(), totd = sentinel_total_divergences();
+    printf("[sentinel] vistos=%u · divergencias=%u · en el anillo=%d\n",
+           tot, totd, n);
+    /* ── LO QUE EL ANILLO SE COMIO SE DICE, NO SE CALLA ───────────────────
+     *
+     * Antes este renglon decia «N evento(s)» con N = los que sobreviven, y
+     * mientras solo se anotaban dos cosas eso era lo mismo que «cuantos
+     * hubo».  Desde que queda anotada cada consulta de /proc ya no lo es: una
+     * sesion activa desborda las 64 entradas y el mismo numero significa otra
+     * cosa.  Un volcado que no avisa de eso invita a concluir que no paso
+     * nada mas — que es peor que no volcar. */
+    if (tot > (uint32_t)n)
+        printf("[sentinel] el anillo perdio los %u mas viejos (capacidad %d)\n",
+               tot - (uint32_t)n, SENTINEL_MAX_EV);
     printf("[sentinel] %-4s %-6s %-22s %-22s %-30s %s\n",
            "#", "pid", "ground_truth", "presented", "observation", "dominio");
     for (int i = 0; i < n; ++i) {

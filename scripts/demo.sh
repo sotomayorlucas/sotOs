@@ -58,6 +58,7 @@ corrida() {   # $1 = persona · $2 = etiqueta · $3 = ruta del señuelo
       sleep 3
       printf 'uname -n\n';            sleep 3
       printf 'cat /etc/hostname\n';   sleep 3
+      printf 'ps aux\n';              sleep 5
       printf 'recon-linux %s\n' "$3"; sleep 18
       printf 'exit\n';                sleep 3
     } | timeout 300 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
@@ -90,8 +91,12 @@ num() { printf '%s' "$1" | grep -oE "$2=[0-9]+" | cut -d= -f2; }
 fail=0
 chk() { if [ "$2" = "1" ]; then echo "  PASS · $1"; else echo "  FAIL · $1"; fail=1; fi; }
 
-ev=$(LC_ALL=C grep -ac '^\[sentinel\] [0-9]' "$SLOG")
-dif=$(LC_ALL=C grep -ac 'DIFIERE' "$SLOG")
+# Los totales salen del ENCABEZADO del volcado, no de contar renglones: los
+# renglones son los que el anillo todavia tiene, y contar eso seria medir la
+# capacidad del anillo en vez de lo que paso.
+ev=$(LC_ALL=C grep -aoE '^\[sentinel\] vistos=[0-9]+' "$SLOG" | tail -1 | grep -oE '[0-9]+')
+dif=$(LC_ALL=C grep -aoE 'divergencias=[0-9]+' "$SLOG" | tail -1 | grep -oE '[0-9]+')
+ev=${ev:-0}; dif=${dif:-0}
 dec=$(LC_ALL=C grep -ac 'decoy_touched' "$SLOG")
 
 umbral() {  # $1 = la linea observables=... · 1 si cumple n>=30 m>=10 k==0

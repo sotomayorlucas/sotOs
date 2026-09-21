@@ -5,6 +5,10 @@ static SentinelEvent g_ev[SENTINEL_MAX_EV];
 static int g_n;        /* cuantos hay              */
 static int g_head;     /* donde entra el proximo   */
 
+/* Los totales NO viven en el anillo · ver sentinel.h */
+static uint32_t g_total;
+static uint32_t g_total_div;
+
 static void cpy(char *d, const char *s)
 {
     int i = 0;
@@ -32,7 +36,13 @@ void sentinel_note(SentinelKind kind, int32_t pid, const char *domain,
     cpy(e->observation, observation);
     g_head = (g_head + 1) % SENTINEL_MAX_EV;
     if (g_n < SENTINEL_MAX_EV) ++g_n;
+
+    ++g_total;
+    if (!s_eq(e->ground_truth, e->presented)) ++g_total_div;
 }
+
+uint32_t sentinel_total(void)             { return g_total; }
+uint32_t sentinel_total_divergences(void) { return g_total_div; }
 
 int sentinel_count(void) { return g_n; }
 
@@ -44,7 +54,7 @@ const SentinelEvent *sentinel_at(int i)
     return &g_ev[(start + i) % SENTINEL_MAX_EV];
 }
 
-void sentinel_reset(void) { g_n = 0; g_head = 0; }
+void sentinel_reset(void) { g_n = 0; g_head = 0; g_total = 0; g_total_div = 0; }
 
 int sentinel_divergences(void)
 {
