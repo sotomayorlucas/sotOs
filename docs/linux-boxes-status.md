@@ -100,41 +100,37 @@ Debian trajo 17 MiB de bibliotecas propias · el sysroot quedo en 181952 de
 
 ### ABIERTO · `crontab -l` en Alpine mata la sesion
 
-Reproducible al byte con una bateria de tres comandos:
+Reproducible al byte con dos comandos:
 
-    prod-db-01:/# echo M1
-    M1
+    prod-db-01:/# echo MARK_PRE
+    MARK_PRE
     prod-db-01:/# crontab -l
     Connection to 127.0.0.1 closed.
 
 `/usr/bin/crontab` en la persona Alpine es un CEBO: un script con shebang
-(`bin_crontab_facade`).  La lectura queda registrada —`[canary] pid=2 read
-/etc/crontab`, el tripwire funciona— y despues el camino de shebang re-ejecuta
-`/bin/sh` con argv correcto (`argc=3`).
+(`bin_crontab_facade`).
 
-El `sh` arranca, abre el script en fd 3, lo duplica con CLOEXEC… y ahi muere la
-sesion.  La linea que hay que mirar:
+LO QUE **NO** ES, medido:
 
-    [sysroot] dup_handle · src=0x370e520 in_use=96 entry_idx=0 size=0
+  · no es el contenido · `cat /usr/bin/crontab` devuelve la fachada ENTERA y la
+    sesion sobrevive.  `ls -l`, `wc -c` y `head -1` sobre el mismo archivo
+    tambien andan.
+  · no es el orden de montaje · se penso que el overlay de `/usr` tapaba la
+    entrada estatica y que `open` caia al sysroot.  Es FALSO: la lectura del
+    guest devuelve el archivo correcto.  (Quedo escrito porque estuvo un rato
+    en este documento como si fuera la causa.)
+  · no son las ranuras de procd · ya se reusan (128 ejecuciones, ranura maxima
+    7, 141 cosechas).
 
-DOS cosas raras en una sola linea: el handle duplicado dice `size=0` —asi que
-`sh` lee EOF y ejecuta un script vacio— y viene del backend SYSROOT cuando la
-fachada la sirve el backend ESTATICO.
+LO QUE SI ES: solo falla EJECUTARLO.  El tripwire dispara
+(`[canary] read /etc/crontab`), el shebang resuelve bien
+(`shebang '/usr/bin/crontab' → interp '/bin/sh'`), procd anuncia el nuevo
+proceso (`exec slot=N comm=sh`)… y ese proceso **no hace un solo syscall**.
+Instrumentando cada syscall del proceso: cero lineas.  No se cuelga — muere
+antes de su primera instruccion util, y la sesion se va con el.
 
-EL MISMO PATH DA DOS RESPUESTAS SEGUN QUIEN PREGUNTE.  `/usr` esta montado como
-overlay con el sysroot de base, asi que la entrada estatica
-`/usr/bin/crontab` queda TAPADA por el mount.  Y sin embargo `execve` SI lee la
-fachada —el log dice `shebang '/usr/bin/crontab' → interp '/bin/sh'`, o sea que
-leyo el `#!`— mientras el `open` del guest cae al sysroot y recibe la entrada 0,
-de tamaño 0.
-
-Es la familia de siempre —un hecho con dos registros— pero a nivel de MONTAJE:
-el orden de resolucion no es el mismo para el que ejecuta que para el que abre.
-Y el sintoma no lo dice: el script se ejecuta vacio y la sesion se cae.
-
-Falta atribuir: `crontab -l` entro en la bateria recien, asi que lo mas probable
-es que sea preexistente y nunca se hubiera corrido.  Lo tapa el portin nuevo —
-`MIDIO DE MENOS · 67 de 76`— en vez de reportar verde.
+Eso acota el problema al arranque de la imagen tras un execve de shebang:
+entre `image replaced` y el primer syscall.  Es el unico tramo que queda.
 
 ### Dos fugas mas, de la misma familia que la de las regiones perezosas
 
