@@ -168,6 +168,55 @@ LIBS=""
 for spec in "$@"; do
     bin="${spec%%:*}"; want="${spec#*:}"
     [ "$want" = "$bin" ] && want="$bin"
+
+    # ── PEDIR UNA BIBLIOTECA SUELTA ──────────────────────────────────────
+    #
+    # Hasta aca solo se podian pedir BINARIOS, y el cierre traia sus
+    # bibliotecas.  Alcanzaba mientras todo lo necesario colgara de algun
+    # ejecutable, y dejo de alcanzar con los stubs de compatibilidad de glibc:
+    # `libpthread.so.0`, `libdl.so.2` y `librt.so.1` estan vacios desde 2.34, no
+    # los pide ningun binario de Debian 13, y sin embargo las bibliotecas de
+    # openSUSE (rpm, boost, procps) los nombran en su DT_NEEDED porque se
+    # compilaron contra una glibc anterior.
+    #
+    # Sin ellos, el userland de SUSE no carga; con la glibc de SUSE, tampoco
+    # (su libc 2.38 importa simbolos GLIBC_PRIVATE que solo exporta SU ld.so, y
+    # el cargador que corre es el de Debian).  La salida correcta es la
+    # compatibilidad hacia adelante de glibc: UNA sola glibc, la mas nueva, y
+    # los stubs que las distros viejas nombran.
+    # El CARGADOR va a bin/, no a lib/ · el binstore se arma con el glob de
+    # bin/* y el kernel lo busca por `<os_id>-<nombre base>` (ver lucas_l1.c).
+    # Tampoco empieza con «lib», asi que no calzaba en el patron de abajo.
+    case "$bin" in
+      ld-*.so|ld-*.so.*)
+        for d in /lib64 /usr/lib64 /lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu /lib /usr/lib; do
+            [ -e "$d/$bin" ] || continue
+            owner="$(pkg_of "$d/$bin")"; [ -n "$owner" ] || owner="$want"
+            ver="$(pkg_ver "$owner")"
+            verif="$(pkg_verify "$d/$bin" "$owner")"
+            repo="$(pkg_repo "$owner")"; [ -n "$repo" ] || repo="-"
+            sum="$(sha256sum "$d/$bin" | cut -d' ' -f1)"
+            cp -L "$d/$bin" "$OUT/bin-$bin"
+            prov "bin/$bin" "$owner" "${ver:--}" "$verif" "$repo" "$sum"
+            break
+        done
+        [ -e "$OUT/bin-$bin" ] || say "MISS	$bin	(cargador no encontrado)"
+        continue ;;
+    esac
+
+    case "$bin" in
+      lib*.so|lib*.so.*)
+        for d in /lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu /lib64 /usr/lib64 /lib /usr/lib; do
+            [ -e "$d/$bin" ] && { LIBS="$LIBS $d/$bin"; break; }
+        done
+        [ -e "$d/$bin" ] || { pkg_install "$want"
+            for d in /lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu /lib64 /usr/lib64 /lib /usr/lib; do
+                [ -e "$d/$bin" ] && { LIBS="$LIBS $d/$bin"; break; }
+            done; }
+        [ -e "$d/$bin" ] || say "MISS	$bin	(biblioteca no encontrada en «$want»)"
+        continue ;;
+    esac
+
     path="$(command -v "$bin" 2>/dev/null)"
     if [ -z "$path" ]; then
         pkg_install "$want"
@@ -244,6 +293,11 @@ fail=0
   printf '# %-50s %-22s %-26s %-7s %s\n' fixture paquete version verif sha256
 } > "$MANIFEST.tmp"
 
+# Quien es dueño de `libc.so.6` en esta imagen · ese paquete no se comparte
+# entre personas (ver el enrutado mas abajo).  Se deduce, no se escribe.
+LIBC_PKG="$(awk -F'\t' '$1=="PROV" && $2 ~ /libc\.so\.6$/ {print $3; exit}' "$STAGE/log")"
+[ -n "$LIBC_PKG" ] && echo "[import] paquete de libc en esta imagen: $LIBC_PKG (no se comparte)"
+
 while IFS=$'\t' read -r _tag kind owner ver verif repo sum; do
     case "$kind" in
       bin/*) src="$STAGE/out/bin-${kind#bin/}"; dst="$OUT_BIN/${OS_ID}-${kind#bin/}" ;;
@@ -274,6 +328,58 @@ while IFS=$'\t' read -r _tag kind owner ver verif repo sum; do
     # glibc corriendo con la glibc de otra es una aproximacion conocida, y una
     # aproximacion escrita es manejable.  Una silenciosa no.
     case "$kind" in lib/*)
+        # ── UNA SOLA GLIBC, LA MAS NUEVA · LAS DEMAS NO SE TRAEN ────────────
+        #
+        # Primero se intento al reves —dar a cada persona SU glibc en
+        # `lib/<os_id>/`— y no arranca ni el shell:
+        #
+        #   bash: symbol lookup error: /lib/x86_64-linux-gnu/libc.so.6:
+        #         undefined symbol: __nptl_change_stack_perm, version GLIBC_PRIVATE
+        #
+        # Medido: el `libc.so.6` de openSUSE Leap (2.38) IMPORTA ese simbolo y
+        # no lo define nadie — lo exporta el `ld.so` de su propia generacion, y
+        # el cargador que corre la sesion es el de Debian.  Una glibc sin su
+        # ld.so no es una glibc.
+        #
+        # La salida no es traer tambien el ld.so de cada distro: es que no hace
+        # falta.  glibc es compatible HACIA ADELANTE — un binario compilado
+        # contra 2.38 corre sobre 2.41.  Lo que no se puede es MEZCLAR piezas de
+        # dos generaciones, que es lo que pasaba cuando el libpthread de SUSE
+        # caia en el directorio compartido junto al libc de Debian.
+        #
+        # Asi que del paquete de libc se queda UNA sola version —la de quien
+        # reclamo el `libc.so.6` compartido— y las demas no se traen.  Los stubs
+        # vacios que las distros viejas nombran (libpthread/libdl/librt) se
+        # piden explicitamente a esa misma persona, que es lo que garantiza que
+        # sean de la misma generacion.
+        if [ -n "${LIBC_PKG:-}" ] && [ "$owner" = "$LIBC_PKG" ]; then
+            libc_owner=""
+            for om in src/test/personas/*.manifest; do
+                [ -f "$om" ] || continue
+                grep -qa "^src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libc.so.6 " "$om" \
+                    && libc_owner="$(basename "$om" .manifest)"
+            done
+            if [ "${IMPORT_OWN_LIBC:-0}" = "1" ]; then
+                # ── LA PERSONA SE LLEVA SU PROPIA GLIBC ─────────────────────
+                #
+                # Solo con IMPORT_OWN_LIBC=1, y solo tiene sentido si ADEMAS se
+                # trae su `ld-linux-x86-64.so.2`: una glibc sin su cargador no
+                # arranca (el libc de Leap 15.6 importa __nptl_change_stack_perm
+                # y lo exporta su ld.so, no el de Debian).  El kernel elige el
+                # interprete por persona · ver lucas_l1.c.
+                priv="src/test/sotOs-glibc-dyn/lib/${OS_ID}/x86_64-linux-gnu"
+                mkdir -p "$priv"
+                install -m 755 "$src" "$priv/${kind#lib/}"
+                echo "[import] $kind es de $LIBC_PKG · va a lib/$OS_ID/ (glibc PROPIA)"
+                printf '%-52s %-22s %-26s %-7s %s\n' "$priv/${kind#lib/}" \
+                       "$owner" "$ver" "$verif" "$sum" >> "$MANIFEST.tmp"
+                continue
+            fi
+            if [ -n "$libc_owner" ] && [ "$libc_owner" != "$OS_ID" ]; then
+                echo "[import] $kind es de $LIBC_PKG · NO se trae (la glibc compartida es de «$libc_owner»)"
+                continue
+            fi
+        fi
         owner_persona=""
         for om in src/test/personas/*.manifest; do
             [ -f "$om" ] || continue
@@ -318,10 +424,20 @@ if [ "$fail" -ne 0 ]; then
     rm -f "$MANIFEST.tmp"; exit 1
 fi
 
-# se FUSIONA con lo que ya habia, sin duplicar
+# se FUSIONA con lo que ya habia, sin duplicar · PERO solo lo que sigue existiendo.
+#
+# Sin el chequeo de existencia el manifiesto conservaba filas de archivos
+# borrados, y eso no es un detalle de contabilidad: la lista de paquetes que
+# contesta `rpm -qa` SALE de aqui (scripts/gen-persona-packages.sh).  Medido al
+# reimportar openSUSE con el enrutado nuevo: `libdl.so.2`, `libpthread.so.0` y
+# `librt.so.1` pasaron al directorio propio de la persona, y el manifiesto
+# siguio afirmando que tambien estaban en el compartido — una procedencia
+# declarada para un archivo que ya no esta. Una constancia que sobrevive a lo
+# que describe es peor que no tenerla: se lee igual de segura.
 if [ -f "$MANIFEST" ]; then
     grep -a '^src/' "$MANIFEST" | while read -r line; do
         f="${line%% *}"
+        [ -e "$f" ] || continue
         grep -qa "^$f " "$MANIFEST.tmp" || echo "$line" >> "$MANIFEST.tmp"
     done
 fi

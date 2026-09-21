@@ -359,7 +359,20 @@ set(SOTFS_SYSROOT_TREE "${CMAKE_SOURCE_DIR}/src/test/sysroot-lib")
 # breaking Python at runtime.
 add_custom_target(sotfs-img ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/images"
-    COMMAND truncate -s 568M "${SOTFS_IMG_PATH}"
+    # ── EL TAMAÑO SALE DE layout.h, NO DE ACA ───────────────────────────
+    #
+    # Era un `592M` escrito a mano, y `SOTFS_IMG_TOTAL_BYTES` ya iba por 628:
+    # el mismo numero en dos lugares, separados.  El archivo quedaba 36 MiB mas
+    # corto que el layout que el kernel cree tener, asi que la cola del monton
+    # de datos apuntaba mas alla del final del archivo.  No exploto porque nada
+    # llego a escribir tan al fondo todavia — un fallo esperando su turno.
+    #
+    # Ahora se lee del encabezado, que es donde vive la verdad, y si no se
+    # puede leer el build FALLA en vez de inventar un numero.
+    COMMAND bash -c "set -e; MiB=$(sed -n 's/^#define SOTFS_IMG_TOTAL_BYTES .*((\\([0-9]*\\)u *+ *\\([0-9]*\\)u).*/\\1 \\2/p' '${CMAKE_SOURCE_DIR}/include/sotfs/layout.h' | awk '{print $1+$2}'); \
+        test -n \"$MiB\" || { echo '[sotfs-img] no pude leer SOTFS_IMG_TOTAL_BYTES de layout.h'; exit 1; }; \
+        truncate -s \"$MiB\"M '${SOTFS_IMG_PATH}'; \
+        echo \"[sotfs-img] tamaño segun layout.h: $MiB MiB\""
     COMMAND bash "${SOTFS_PACKER}" "${SOTFS_IMG_PATH}"
     COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}" "$<TARGET_FILE:sotOs-sto>" "$<TARGET_FILE:sotctl>" "$<TARGET_FILE:sotOs-shell>" "${LUCAS_LD_MUSL}" "${LUCAS_HELLO_DYN}" "${LUCAS_HELLO_DYN2}" "${LUCAS_HELLO_SSL}" "${DOOM_BIN}" "${DOOM_WAD}" "${DOOMSDL_BIN}" "${CHOCODOOM_BIN}" "${LUCAS_VFSPROBE_BIN}" "${SOTFS_SDL_SPIKE_BIN}" "${DOOMWL_BIN}" "${SOTFS_GTK_SPIKE_BIN}" "${SOTFS_GTK3DEMO_BIN}" "${SOTFS_WIDGETFACTORY_BIN}" "${SOTFS_MAPFIXED_BIN}" "${SOTFS_DNSPROBE_BIN}" "${SOTFS_WINE_LOADER}" "${SOTFS_WINE_PRELOADER}" "${SOTFS_WINE_SERVER}" "${SOTFS_GIT_BIN}" "${SOTFS_GLIBC_PROBE}" "${SOTFS_GNU_COREUTILS}" "${SOTFS_GNU_GREP}" "${SOTFS_GNU_SED}" "${SOTFS_GNU_GAWK}" "${SOTFS_GLIBCDYN_HELLO}" "${SOTFS_GLIBCDYN_LD}" "${SOTFS_GLIBCDYN_LS}" "${SOTFS_GLIBCDYN_DIR}/bin/debian-cat" "${SOTFS_GLIBCDYN_DIR}/bin/debian-head" "${SOTFS_GLIBCDYN_DIR}/bin/debian-uname" "${SOTFS_GLIBCDYN_DIR}/bin/debian-sort" "${SOTFS_GLIBCDYN_DIR}/bin/debian-env" "${SOTFS_GLIBCDYN_DIR}/bin/debian-date" "${SOTFS_GLIBCDYN_DIR}/bin/fedora-uname" "${SOTFS_GLIBCDYN_DIR}/bin/fedora-cat" "${SOTFS_GLIBCDYN_DIR}/bin/debian-bash" ${SOTFS_DEBIAN_COREUTILS} "${SOTFS_TUI_LESS}" "${SOTFS_TUI_NANO}" "${SOTFS_TUI_VIM}" "${SOTFS_DPKG_DPKG}" "${SOTFS_DPKG_DPKGDEB}" "${SOTFS_DPKG_DPKGSPLIT}" "${SOTFS_DPKG_TAR}" "${SOTFS_DPKG_XZ}" "${SOTFS_DPKG_GZIP}" "${SOTFS_DPKG_ZSTD}" "${SOTFS_OPENSSL_BIN}" "${SOTFS_CACERT}" "${SOTFS_CURL_BIN}" "${SOTFS_APK_BIN}" "${SOTFS_BASH_BIN}" "${SOTFS_APT_APT}" "${SOTFS_APT_APTGET}" "${SOTFS_APT_APTCACHE}" "${SOTFS_DAVE_HELLO}" "${SOTFS_DAVE_ANTIVM}" "${SOTFS_DAVE_RANSOM}" "${SOTFS_DAVE_INJECT}" "${SOTFS_DAVE_SEH}" "${SOTFS_DAVE_GUI}" "${SOTFS_DAVE_NTDLL_SYNC}" "${SOTFS_DAVE_NTDLL_VIRT}" "${SOTFS_DAVE_NTDLL_INFO}" "${SOTFS_DAVE_NTDLL_REG}" "${SOTFS_DAVE_NTDLL_OM}" "${SOTFS_DAVE_NTDLL_FILE}" "${SOTFS_DAVE_NTDLL_ERR}" "${SOTFS_DAVE_NTDLL_LI}" "${SOTFS_DAVE_NTDLL_STR}" "${SOTFS_DAVE_NTDLL_RTLSTR}" "${SOTFS_DAVE_NTDLL_PATH}" "${SOTFS_DAVE_NTDLL_ENV}" "${SOTFS_DAVE_NTDLL_TIME}" "${SOTFS_DAVE_NTDLL_DIR}" "${SOTFS_DAVE_WOW32}" "${SOTFS_DAVE_MACHO}" "${SOTFS_DAVE_WOW32I}" "${SOTFS_DAVE_WHOAMI}" "${SOTFS_DAVE_DOTNET}" "${SOTFS_OCI_BUSYBOX}" ${SOTFS_GVISOR_ORACLE}
     # tcc-libc · assemble the standard x86_64 musl (libc.a + crt1/crti/crtn.o)
@@ -526,7 +539,12 @@ add_custom_target(sotfs-img ALL
             "${SOTFS_SYSROOT_SHARE}"
             "${SOTFS_SYSROOT_BIN}"
     BYPRODUCTS "${SOTFS_IMG_PATH}"
-    COMMENT "Verifying sotfs.img · 568 MiB layout · [0..28M)=stdlib, [28..116M)=binstore, [116..296M)=sysroot, [296..308M)=rwbinstore, [308..312M)=WAL, [312..568M)=data heap"
+    # Sin numeros · los tenia escritos a mano y quedaron en 592/320/332 cuando
+    # el layout ya iba por 628/356/368.  Un mensaje de VERIFICACION que informa
+    # el tamaño equivocado es peor que no informarlo: se lee como confirmacion.
+    # Los numeros de verdad los imprime el propio empaquetador, que los saca de
+    # include/sotfs/layout.h.
+    COMMENT "Verifying sotfs.img · layout segun include/sotfs/layout.h"
     VERBATIM
 )
 # The sysroot's musl is the vendored standard x86_64 build (src/test/musl-x86_64),

@@ -10,55 +10,67 @@
 #
 image	quay.io/fedora/fedora:42
 digest	quay.io/fedora/fedora@sha256:63773f454664cd77e239f8e0b13ae7f18effe9e3d6612a325b5646eb3bda11f1
-imported	2026-09-20T23:33:40Z
+imported	2026-09-21T07:43:26Z
 #
 # fixture                                            paquete                version                    verif   sha256
+src/test/sotOs-glibc-dyn/bin/fedora-bash             bash                   5.2.37-1.fc42.x86_64       OK      ebaf6e903cbf5d685121859d3e6cd0d11da1ed5075b0c1761fce6362e78a0dfc
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libtinfo.so.6 ncurses-libs           6.5-5.20250125.fc42.x86_64 OK      9ba31be9139d102aa7617e6b0ddfee37e5020f71caf05429843001395b9674e5
+src/test/sotOs-glibc-dyn/bin/fedora-w                procps-ng              4.0.4-6.fc42.1.x86_64      OK      73eaf3be4e5c38a2c8079768f32589f5f06cad3a2e32c5a6c1741289a77671bb
+src/test/sotOs-glibc-dyn/bin/fedora-lsblk            util-linux             2.40.4-10.fc42.x86_64      OK      c24471684a7f8b9dfa07a9756db14fb6a4f5495e21afeaa6a00e0bd8514977ce
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libblkid.so.1 libblkid               2.40.4-10.fc42.x86_64      OK      aeeedd758f350bec90b1ecdf220115254fd618a16263dea15a636801a85acaf9
+src/test/sotOs-glibc-dyn/lib/fedora/x86_64-linux-gnu/libcap.so.2 libcap                 2.73-3.fc42.x86_64         OK      71c4ab6a37b317dc627b0c5bb6139b6970ac560a4d2f0b10960c21d8075182ce
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libgcc_s.so.1 libgcc                 15.2.1-7.fc42.x86_64       OK      882045dc8c546aca7a1034bceeab6af878b13a1ae49ca1f6c1479007f79f7d24
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libmount.so.1 libmount               2.40.4-10.fc42.x86_64      OK      6adf9cd4ad7984799e3dd00b9289afa49452a28dcbf040b3c792756091767a69
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libpcre2-8.so.0 pcre2                  10.46-1.fc42.x86_64        OK      b217d0fe5b2d033d6a136c3192c063b895b49443cc97a13ff6dc1afef2e2c168
+src/test/sotOs-glibc-dyn/lib/fedora/x86_64-linux-gnu/libproc2.so.0 procps-ng              4.0.4-6.fc42.1.x86_64      OK      9bd0e8b2f942364b08b05bcc14a8f283b9d213ca10b9700d4edfbd57308523f0
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libselinux.so.1 libselinux             3.8-3.fc42.x86_64          OK      b7af54fa876aaa9c7f6466504edbcb93b25941c8c729fea58f780945bc78222d
+src/test/sotOs-glibc-dyn/lib/fedora/x86_64-linux-gnu/libsmartcols.so.1 libsmartcols           2.40.4-10.fc42.x86_64      OK      9b20952f6eced5a83f70f3fc25bc5acb821fb3c5b71eaad4f431d9825fb5ff49
+src/test/sotOs-glibc-dyn/lib/fedora/x86_64-linux-gnu/libsystemd.so.0 systemd-libs           257.13-1.fc42.x86_64       OK      8408659de4f83a8587c5dab036c4c8f509654e3b9a6924e083c96aac867d09a9
+src/test/sotOs-glibc-dyn/lib/fedora/x86_64-linux-gnu/libudev.so.1 systemd-libs           257.13-1.fc42.x86_64       OK      5c89a7704b3af5d59d10f9c624010d866685e21308296fc312215dac072d8abe
+src/test/sotOs-glibc-dyn/bin/fedora-top              procps-ng              4.0.4-6.fc42.1.x86_64      OK      9bfdd9f70e5a85fd870628b723ee91d036b478341f338212a19a12a7a2a7dcd9
+src/test/sotOs-glibc-dyn/bin/fedora-crontab          cronie                 1.7.2-6.fc42.x86_64        OK      8d8b86e6b730195749199bf36d224e7403236488cc2e379842db541d4de09bef
+src/test/sotOs-glibc-dyn/bin/fedora-ip               iproute                6.12.0-3.fc42.x86_64       OK      212045f86eff0a02696c0cdde20f3fb819c36927244ae2c89954e32428104130
+src/test/sotOs-glibc-dyn/bin/fedora-ssh              openssh-clients        9.9p1-14.fc42.x86_64       OK      683b776cb536188ca678c79429e25b15ca1444c678bb81c113dc83ed36fde3bc
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libaudit.so.1 audit-libs             4.1.4-1.fc42.x86_64        OK      b410079e9c8ce1a5ce46ce79e74e9111e46264904a9be6596e8ef9240410f93a
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libbpf.so.1 libbpf                 1.5.0-2.fc42.x86_64        OK      d77b81f6405d948ed21658959564629774cd2d5146bb12d184c05b3754680a08
+src/test/sotOs-glibc-dyn/lib/fedora/x86_64-linux-gnu/libc.so.6 glibc                  2.41-18.fc42.x86_64        OK      df0427f668162287d2f315c66618257eaf1aebc66a87c1d54dfe826001f14bc7
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcap-ng.so.0 libcap-ng              0.9.3-1.fc42.x86_64        OK      717397cdfa1a271f57936f3042d9c8744436abe4aaad20414223c906a232664a
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcom_err.so.2 libcom_err             1.47.2-3.fc42.x86_64       OK      1e9cd12b2871835cf9487c2f0f9bfffadeaa742ffa2edac272e8fc02acb3e08f
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcrypto.so.3 openssl-libs           3.2.6-4.fc42.x86_64        OK      43a89239e5626e45442e39f23f68f15e49f285cad889f22de5df06f7b512d019
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libeconf.so.0 libeconf               0.7.6-2.fc42.x86_64        OK      21de9b1fabbf14e505740c712be0cadbc5ebbd8ed9101919bce60ea2ce762a94
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libelf.so.1 elfutils-libelf        0.195-1.fc42.x86_64        OK      fb59bca5f2b633c15dfe83394699f256744c642135704a59964e1a5b0abd8a25
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libgssapi_krb5.so.2 krb5-libs              1.21.3-7.fc42.x86_64       OK      ab7ddb07d95e95af6280ca7feef605cbf742aee18e6d0bf0f3863c9a89c761f3
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libk5crypto.so.3 krb5-libs              1.21.3-7.fc42.x86_64       OK      d223d3aefec7b4500ed6f2ce51f7ec7a818b057aa9edb0da69aa0394bf7bf8d1
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libkeyutils.so.1 keyutils-libs          1.6.3-5.fc42.x86_64        OK      224102acb48091762c147921a5e09253885989cf96875e4db62ab31bac08dcfe
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libkrb5.so.3 krb5-libs              1.21.3-7.fc42.x86_64       OK      3199bccbcf1159764783a19b024c85256523bf0cc74ff88415841e3c6af67455
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libkrb5support.so.0 krb5-libs              1.21.3-7.fc42.x86_64       OK      5e79caeec7d692cb447896ce82a0436343ecde412a916c8ec2f9bc00ef5f6ffa
+src/test/sotOs-glibc-dyn/lib/fedora/x86_64-linux-gnu/libm.so.6 glibc                  2.41-18.fc42.x86_64        OK      e49f43e92e4c083b41a53d4fb76e6e3ea962f6025edbc52f263c3f5a2afbeddc
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libmnl.so.0 libmnl                 1.0.5-7.fc42.x86_64        OK      c113cf0605887c9077ad1785afa8d70fbd66fc7a1c90c2d250303a9781d676f5
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libpam.so.0 pam-libs               1.7.0-7.fc42.x86_64        OK      146b5845fc417ab829118f2b5ff74a161a5ba884089f3e2f3b6d27abeebebdc0
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libresolv.so.2 glibc                  2.41-18.fc42.x86_64        OK      8ea87d2ea7beb3dd0ab66af2fc39e0d0452cb4ecbc56fe7195d3dacfb3ed4948
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libz.so.1 zlib-ng-compat         2.2.5-2.fc42.x86_64        OK      968574d67c54b1bbca160d5c6ff679d55ad28ba87680803b61b89e136bd472d3
+src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libzstd.so.1 libzstd                1.5.7-1.fc42.x86_64        OK      30e55db2580cbee5815fd0ac52d15f9863ad8dd83cff54f7d12cb46a3ece9573
 src/test/sotOs-glibc-dyn/bin/fedora-systemctl        systemd                257.13-1.fc42.x86_64       OK      b348074d120c293971e84ce3ba30ddd6451b3f581044a79110a8a6934d6a9205
 src/test/sotOs-glibc-dyn/bin/fedora-ss               iproute                6.12.0-3.fc42.x86_64       OK      994b71026837efb41b9093df4d23c38b3d99d6829bc8bb38e6cb7b3ff15db790
 src/test/sotOs-glibc-dyn/bin/fedora-curl             curl                   8.11.1-8.fc42.x86_64       OK      204da51417ee6c024c5031d0885806a06ac3a4de96a109dc5abaceb8a350c486
 src/test/sotOs-glibc-dyn/bin/fedora-openssl          openssl                3.2.6-4.fc42.x86_64        OK      633e965ce973575b80b845ebcc8c28cef14b2096d3093a12a242828bcc699609
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libacl.so.1 libacl                 2.3.2-3.fc42.x86_64        OK      fb851001c603a08a0a408d9c3ec0c5e4e281e85ef8368cf59e8fa02f42409bd3
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libattr.so.1 libattr                2.5.2-5.fc42.x86_64        OK      7faf83699d5ec3cb2168acae72fb8cdff7f64e83501292ce8cb480b1111e7b25
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libaudit.so.1 audit-libs             4.1.4-1.fc42.x86_64        OK      b410079e9c8ce1a5ce46ce79e74e9111e46264904a9be6596e8ef9240410f93a
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libblkid.so.1 libblkid               2.40.4-10.fc42.x86_64      OK      aeeedd758f350bec90b1ecdf220115254fd618a16263dea15a636801a85acaf9
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libbpf.so.1 libbpf                 1.5.0-2.fc42.x86_64        OK      d77b81f6405d948ed21658959564629774cd2d5146bb12d184c05b3754680a08
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libbrotlicommon.so.1 libbrotli              1.2.0-1.fc42.x86_64        OK      ff28c3863f952ba415df05771ec643aba425cc93eda21dbe618185f72ed194df
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libbrotlidec.so.1 libbrotli              1.2.0-1.fc42.x86_64        OK      9470e13d7e41844f6b8488fe28c3b89ccd9630f5a378d066a12e2736e2655f90
-#shared src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libc.so.6 de:debian              (sysroot unico · fedora corre con la de debian)
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcap-ng.so.0 libcap-ng              0.9.3-1.fc42.x86_64        OK      717397cdfa1a271f57936f3042d9c8744436abe4aaad20414223c906a232664a
-#shared src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcap.so.2 de:debian              (sysroot unico · fedora corre con la de debian)
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcom_err.so.2 libcom_err             1.47.2-3.fc42.x86_64       OK      1e9cd12b2871835cf9487c2f0f9bfffadeaa742ffa2edac272e8fc02acb3e08f
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcrypt.so.2 libxcrypt              4.5.2-1.fc42.x86_64        OK      4cbca3f6a69a61fd836ced61e35bc41d05b58b4cdf1d6739f747c935bc419577
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcrypto.so.3 openssl-libs           3.2.6-4.fc42.x86_64        OK      43a89239e5626e45442e39f23f68f15e49f285cad889f22de5df06f7b512d019
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libcurl.so.4 libcurl                8.11.1-8.fc42.x86_64       OK      9cae42dc9f0997281f165b9f664afcc21340647a5d148a42c6c3fc9cdf1e6868
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libeconf.so.0 libeconf               0.7.6-2.fc42.x86_64        OK      21de9b1fabbf14e505740c712be0cadbc5ebbd8ed9101919bce60ea2ce762a94
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libelf.so.1 elfutils-libelf        0.195-1.fc42.x86_64        OK      fb59bca5f2b633c15dfe83394699f256744c642135704a59964e1a5b0abd8a25
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libevent-2.1.so.7 libevent               2.1.12-15.fc42.x86_64      OK      78f04122cffda832162e951f99352cd9f81b7a44288a912c34c7a5ab2292295d
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libgcc_s.so.1 libgcc                 15.2.1-7.fc42.x86_64       OK      882045dc8c546aca7a1034bceeab6af878b13a1ae49ca1f6c1479007f79f7d24
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libgssapi_krb5.so.2 krb5-libs              1.21.3-7.fc42.x86_64       OK      ab7ddb07d95e95af6280ca7feef605cbf742aee18e6d0bf0f3863c9a89c761f3
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libidn2.so.0 libidn2                2.3.8-1.fc42.x86_64        OK      1fafbd9cb3f143c8ce8fe055f8edb5c7bb9d83a7aa9af54f85cd220b3325f653
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libk5crypto.so.3 krb5-libs              1.21.3-7.fc42.x86_64       OK      d223d3aefec7b4500ed6f2ce51f7ec7a818b057aa9edb0da69aa0394bf7bf8d1
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libkeyutils.so.1 keyutils-libs          1.6.3-5.fc42.x86_64        OK      224102acb48091762c147921a5e09253885989cf96875e4db62ab31bac08dcfe
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libkrb5.so.3 krb5-libs              1.21.3-7.fc42.x86_64       OK      3199bccbcf1159764783a19b024c85256523bf0cc74ff88415841e3c6af67455
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libkrb5support.so.0 krb5-libs              1.21.3-7.fc42.x86_64       OK      5e79caeec7d692cb447896ce82a0436343ecde412a916c8ec2f9bc00ef5f6ffa
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/liblber.so.2 openldap               2.6.13-1.fc42.x86_64       OK      8a127c8a5a67fc1743098e18e82f6fe3f9db79d8a6af8ef5acbd67dc78473e8d
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libldap.so.2 openldap               2.6.13-1.fc42.x86_64       OK      9e8dcbf6747f94a3b24efd5c3542d6ba2d7622a1c40c43805a70124bc36fd3c5
-#shared src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libm.so.6 de:debian              (sysroot unico · fedora corre con la de debian)
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libmnl.so.0 libmnl                 1.0.5-7.fc42.x86_64        OK      c113cf0605887c9077ad1785afa8d70fbd66fc7a1c90c2d250303a9781d676f5
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libmount.so.1 libmount               2.40.4-10.fc42.x86_64      OK      6adf9cd4ad7984799e3dd00b9289afa49452a28dcbf040b3c792756091767a69
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libnghttp2.so.14 libnghttp2             1.64.0-3.fc42.x86_64       OK      c72bd8c7c0c82f72a75a65448f931d98dd6163aaa007ff47a02217a19bfd5031
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libpam.so.0 pam-libs               1.7.0-7.fc42.x86_64        OK      146b5845fc417ab829118f2b5ff74a161a5ba884089f3e2f3b6d27abeebebdc0
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libpcre2-8.so.0 pcre2                  10.46-1.fc42.x86_64        OK      b217d0fe5b2d033d6a136c3192c063b895b49443cc97a13ff6dc1afef2e2c168
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libpsl.so.5 libpsl                 0.21.5-5.fc42.x86_64       OK      92d9cb014d9e4da7f9f38e411bc1b7ca5a9fdb7fad3f5c48db285418ebdc8bee
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libresolv.so.2 glibc                  2.41-18.fc42.x86_64        OK      8ea87d2ea7beb3dd0ab66af2fc39e0d0452cb4ecbc56fe7195d3dacfb3ed4948
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libsasl2.so.3 cyrus-sasl-lib         2.1.28-30.fc42.x86_64      OK      61164e13cdbdaae15742f559f7200dddf18c44169fd6983e5a1bb0a33764526c
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libseccomp.so.2 libseccomp             2.5.5-2.fc41.x86_64        OK      40bc4b6b11df3f4335824353017875dfcdcec2cdd231709f64dc01c25504a335
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libselinux.so.1 libselinux             3.8-3.fc42.x86_64          OK      b7af54fa876aaa9c7f6466504edbcb93b25941c8c729fea58f780945bc78222d
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libssh.so.4 libssh                 0.11.4-1.fc42.x86_64       OK      2d9f34635963ba5b3d7f9c69dcbab5fea9ed2e949c6c7c82d534b336a054d253
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libssl.so.3 openssl-libs           3.2.6-4.fc42.x86_64        OK      c60af903f922242fa8daad7078afd8242418c682a19819ec0e281af5022b555c
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libunistring.so.5 libunistring           1.1-9.fc42.x86_64          OK      445828f68d45a42f19902adc3ee383fd749ac248a3f5e0ccfd198031b08b2cc9
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libz.so.1 zlib-ng-compat         2.2.5-2.fc42.x86_64        OK      968574d67c54b1bbca160d5c6ff679d55ad28ba87680803b61b89e136bd472d3
-src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libzstd.so.1 libzstd                1.5.7-1.fc42.x86_64        OK      30e55db2580cbee5815fd0ac52d15f9863ad8dd83cff54f7d12cb46a3ece9573
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libsystemd-shared-257.13-1.fc42.so systemd-shared         257.13-1.fc42.x86_64       OK      557effc578d76e9ca003c9a3335de7eb8fcb36cc725c058f64521a993274b9e7
 src/test/sotOs-glibc-dyn/bin/fedora-rpm              rpm                    4.20.1-1.fc42.x86_64       OK      df27a99842f467f5957039d8859a298308f9c060ae0ee0ffd3b9f348fad03481
 src/test/sotOs-glibc-dyn/lib/x86_64-linux-gnu/libbz2.so.1 bzip2-libs             1.0.8-20.fc42.x86_64       OK      e29e26c2d8f393188cb4234f90a1bc94a54d65c017b7210f7f1d2b8e24718963
