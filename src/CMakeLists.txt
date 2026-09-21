@@ -435,6 +435,11 @@ add_custom_target(sotfs-img ALL
     # puso, con procedencia, tiene que ganarle a un fixture anonimo — si no, la
     # trazabilidad dice una cosa y la caja corre otra.
     COMMAND bash -c "test -d '${SOTFS_GLIBCDYN_DIR}/lib' && cp -a '${SOTFS_GLIBCDYN_DIR}/lib/.' '${SOTFS_SYSROOT_LIB}/' || echo '[glibcdyn] lib fixture absent'"
+    # LOS DIRECTORIOS POR PERSONA · `lib/<os_id>/` lleva las bibliotecas que
+    # CHOCAN entre distros (dos OpenSSL con simbolos distintos, p.ej.).  El
+    # `cp -a` de arriba ya los arrastra porque son subdirectorios de lib/; esta
+    # linea existe para dejar dicho que son parte del contrato, y para que
+    # `lucas_persona_rewrite` tenga donde mirar: /usr/lib/<os_id>/…
     # apt arc P0 · the apt toolchain's glibc lib closure into the GLIBC MULTIARCH
     # subdir /usr/lib/x86_64-linux-gnu — NOT the flat /usr/lib root.  This is the key
     # coexistence seam: glibc ld-linux's default search includes .../x86_64-linux-gnu

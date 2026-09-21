@@ -62,20 +62,41 @@ Todos importados de los repos oficiales con procedencia.  Lo que falta:
   · `python3` ARRANCA (`[python] spawn rc=0`) pero su salida va a otra sotbox y
     no vuelve a la terminal del atacante
 
-### Debian · el limite de la biblioteca compartida, con dientes
+### Debian · RESUELTO · bibliotecas por persona
 
-    openssl version   openssl: /lib/…/libssl.so.3: version `OPENSSL_3.4.0' not found
-    curl --version    curl: undefined symbol: curl_easy_ssls_import, CURL_OPENSSL_4
-    systemctl         undefined symbol: EVP_MD_CTX_get_size_ex, OPENSSL_3.4.0
+    curl --version      curl 8.14.1 (x86_64-pc-linux-gnu) OpenSSL/3.5.7 …
+                        Release-Date: 2025-06-04, security patched: 8.14.1-2+deb13u5
+    openssl version     OpenSSL 3.5.7 9 Jun 2026
+    systemctl --version systemd 257 (257.13-1~deb13u1)
+                        +PAM +AUDIT +SELINUX +APPARMOR … -GNUTLS +OPENSSL …
 
-La caja tiene UN sysroot, asi que hay UNA `libcrypto.so.3` para todas las
-personas.  Gano la de Fedora (3.2.6) y los binarios de Debian piden simbolos de
-3.4/3.5.  No es un bug: es el techo de la arquitectura actual, y recien ahora se
-toca porque hasta ayer no habia dos distros con binarios enlazados a OpenSSL.
+Y Fedora, la misma version de systemd, con SU juego de flags:
 
-El arreglo es un espacio de bibliotecas POR PERSONA: montar cada set en
-`/usr/lib/<os_id>/` y que `lucas_persona_rewrite` —que ya reescribe `/lib64`—
-apunte a la de su distro antes que a la compartida.  Es la pieza que sigue.
+    systemd 257 (257.13-1.fc42)
+    +PAM +AUDIT +SELINUX -APPARMOR … -GCRYPT +GNUTLS +OPENSSL …
+
+`+APPARMOR -GNUTLS` contra `-APPARMOR +GNUTLS`: las dos distros compilan systemd
+con opciones distintas, y ahora cada caja dice las suyas.  Eso no se falsifica —
+sale de correr el binario que esa distro publica.
+
+### Como se levanto el techo
+
+La caja tiene UN sysroot, asi que `libcrypto.so.3` es un archivo y solo puede
+ser uno.  Mientras las diferencias fueron cosmeticas alcanzo; dejo de alcanzar
+apenas entraron binarios enlazados a OpenSSL — Debian pide simbolos de 3.4/3.5
+y la compartida era la 3.2.6 de Fedora:
+
+    openssl: /lib/…/libssl.so.3: version `OPENSSL_3.4.0' not found
+    curl: undefined symbol: curl_easy_ssls_import, version CURL_OPENSSL_4
+
+Duplicar el cierre entero de cada distro no entra en la imagen.  Lo que se hizo:
+las bibliotecas que CHOCAN van a `/usr/lib/<os_id>/x86_64-linux-gnu/` y
+`lucas_persona_lib_private` las busca AHI PRIMERO; las que no chocan —la
+mayoria— siguen siendo una sola copia.  Se paga un `stat` extra por apertura de
+biblioteca, y solo en rutas que empiezan por /lib o /usr/lib.
+
+Debian trajo 17 MiB de bibliotecas propias · el sysroot quedo en 181952 de
+184320 KiB.  La proxima distro con OpenSSL propio necesita agrandar la region.
 
 ### Lo que sigue delatando en las tres
 

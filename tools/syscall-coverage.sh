@@ -39,7 +39,7 @@ rm -f "$IN" "$SLOG" /tmp/sotos-cov-trace.sock; mkfifo "$IN"; : > "$SLOG"
 # El SEGUNDO UART es lo que pone al sotshell en modo operador-serie (sin guion
 # de demo) · sin el, el arranque corre la bateria de demo y se apaga solo.
 echo "[cov] arrancando…"
-timeout 2400 qemu-system-x86_64 -m 4096 -display none -vga none -enable-kvm -cpu host \
+timeout 5400 qemu-system-x86_64 -m 4096 -display none -vga none -enable-kvm -cpu host \
     -serial mon:stdio \
     -serial unix:/tmp/sotos-cov-trace.sock,server,nowait \
     -kernel build/images/kernel-x86_64-pc99 \

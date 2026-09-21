@@ -1865,6 +1865,56 @@ static int lucas_persona_rewrite(const lucas_state_t *st, char *path, size_t cap
     return 1;
 }
 
+/* ── LA BIBLIOTECA DE SU DISTRO, SI LA HAY ───────────────────────────────────
+ *
+ * La caja tiene UN sysroot, asi que `libcrypto.so.3` es un archivo y solo puede
+ * ser uno.  Mientras las diferencias entre distros fueron cosmeticas eso
+ * alcanzo; dejo de alcanzar apenas entraron binarios enlazados a OpenSSL:
+ *
+ *   openssl: /lib/…/libssl.so.3: version `OPENSSL_3.4.0' not found
+ *   curl: undefined symbol: curl_easy_ssls_import, version CURL_OPENSSL_4
+ *
+ * Debian pide simbolos de 3.4 y la compartida era la 3.2.6 de Fedora.  No es un
+ * bug: era el techo de la arquitectura.
+ *
+ * Esto lo levanta sin duplicar el cierre entero —no entra en la imagen— :
+ * las bibliotecas que CHOCAN se guardan en `/usr/lib/<os_id>/x86_64-linux-gnu/`
+ * y esta funcion las busca AHI PRIMERO.  Las que no chocan, que son la mayoria,
+ * siguen siendo una sola copia compartida.
+ *
+ * Se paga un `stat` extra por cada apertura de biblioteca.  Es el precio de que
+ * dos distros con la misma soname y distintos simbolos convivan, y solo se paga
+ * en los caminos que empiezan por /lib o /usr/lib. */
+static int lucas_persona_lib_private(const lucas_state_t *st, char *path, size_t cap)
+{
+    if (!st || st->cow_session == 0 || !path) return 0;
+    /* solo rutas de biblioteca · ni /etc ni /tmp ni nada mas */
+    const char *base = NULL;
+    if      (!strncmp(path, "/lib/x86_64-linux-gnu/", 22))     base = path + 22;
+    else if (!strncmp(path, "/usr/lib/x86_64-linux-gnu/", 26)) base = path + 26;
+    else return 0;
+    if (!*base || strchr(base, '/')) return 0;   /* un nombre suelto, no un arbol */
+
+    extern int lucas_persona_session_get(uint32_t, lucas_persona_t *);
+    lucas_persona_t pc;
+    if (!lucas_persona_session_get(st->cow_session, &pc) || !pc.os_id[0]) return 0;
+
+    char cand[LUCAS_PATH_MAX];
+    int n = snprintf(cand, sizeof cand, "/usr/lib/%s/x86_64-linux-gnu/%s", pc.os_id, base);
+    if (n <= 0 || (size_t)n >= sizeof cand || (size_t)n >= cap) return 0;
+
+    const char *sfx = NULL;
+    const vfs_mount_t *m = vfs_resolve((lucas_state_t *)st, cand, &sfx);
+    if (!m || !m->ops->stat) return 0;
+    struct lx_stat sb;
+    memset(&sb, 0, sizeof sb);
+    if (m->ops->stat(m->backend_state, sfx, &sb) < 0) return 0;   /* esta distro no la tiene */
+    if ((sb.st_mode & LX_S_IFMT) != LX_S_IFREG) return 0;
+
+    memcpy(path, cand, (size_t)n + 1);
+    return 1;
+}
+
 static const char *g_open_path_override = NULL;
 
 int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
@@ -2019,6 +2069,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
      * session (musl persona has no /lib/x86_64-linux-gnu).  ENOENT on open. */
     if (lucas_persona_hides(st, path)) return -(int64_t)2;
     lucas_persona_rewrite(st, path, sizeof(path));   /* /lib64 → donde estan */
+    lucas_persona_lib_private(st, path, sizeof(path)); /* … y la de SU distro si la hay */
 
     /* /dev/tty · GNU bash's readline does ALL its interactive terminal I/O on
      * /dev/tty (open O_RDWR), not on fd0/1/2.  For an interactive console box
@@ -2934,6 +2985,7 @@ int64_t lucas_sys_statx(lucas_state_t *st, uint64_t dirfd, uint64_t path_vaddr,
          * puerta abierta con dos carteles al lado. */
         if (lucas_persona_hides(st, path)) return -(int64_t)LX_ENOENT;
         lucas_persona_rewrite(st, path, sizeof(path));
+        lucas_persona_lib_private(st, path, sizeof(path));
         if (lucas_unveil_check(st, path, UNVEIL_R) < 0)
             return -(int64_t)LUCAS_EACCES_VAL;
         if ((flags & 0x100) && lucas_path_is_symlink(st, path)) {
@@ -3219,6 +3271,7 @@ static int64_t lucas_stat_path_ex(lucas_state_t *st, const char *path_in,
      * session (musl persona).  ENOENT before any backend stat. */
     if (lucas_persona_hides(st, path)) return -(int64_t)2;
     lucas_persona_rewrite(st, path, sizeof(path));   /* /lib64 → donde estan */
+    lucas_persona_lib_private(st, path, sizeof(path)); /* … y la de SU distro si la hay */
     if (!follow_final) {
         int64_t sl = symlink_stat_fill(st, path, out_statbuf);
         if (sl != LUCAS_NOT_FDLINK) return sl;

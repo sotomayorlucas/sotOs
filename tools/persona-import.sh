@@ -282,9 +282,27 @@ while IFS=$'\t' read -r _tag kind owner ver verif repo sum; do
             [ -n "$other_sum" ] || continue
             owner_persona="$(basename "$om" .manifest)"
             if [ "$other_sum" != "$sum" ]; then
-                echo "[import] $kind ya es de la persona «$owner_persona» · se CONSERVA la suya"
-                printf '#shared %-45s %-22s %s\n' "$dst" "de:$owner_persona" \
-                       "(sysroot unico · $OS_ID corre con la de $owner_persona)" >> "$MANIFEST.tmp"
+                # ── CHOCA · VA AL DIRECTORIO DE ESTA PERSONA ────────────────
+                #
+                # Antes se conservaba la del otro y se anotaba.  Eso alcanzaba
+                # mientras las diferencias fueran cosmeticas, y dejo de alcanzar
+                # apenas entraron binarios enlazados a OpenSSL: Debian pide
+                # simbolos de 3.4 y la compartida era la 3.2.6 de Fedora, asi
+                # que `openssl`, `curl` y `systemctl` de Debian morian con
+                # «undefined symbol».
+                #
+                # Ahora cada persona puede tener SU version de una biblioteca en
+                # `lib/<os_id>/x86_64-linux-gnu/`, y el kernel reescribe la ruta
+                # a la suya antes de caer a la compartida (lucas_persona_rewrite).
+                # La compartida sigue existiendo para todo lo que no choca, que
+                # es la mayoria — duplicar el cierre entero de cada distro no
+                # entra en la imagen.
+                priv="src/test/sotOs-glibc-dyn/lib/${OS_ID}/x86_64-linux-gnu"
+                mkdir -p "$priv"
+                install -m 755 "$src" "$priv/${kind#lib/}"
+                echo "[import] $kind choca con «$owner_persona» · va a lib/$OS_ID/"
+                printf '%-52s %-22s %-26s %-7s %s\n' "$priv/${kind#lib/}" \
+                       "$owner" "$ver" "$verif" "$sum" >> "$MANIFEST.tmp"
                 continue 2
             fi
         done
