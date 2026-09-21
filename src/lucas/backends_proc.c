@@ -338,10 +338,52 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         const Persona *pa = dom ? persona_active() : NULL;
         if (pa && pa->hostname[0]) {
             struct lucas_state *stq = proc_caller_st((proc_state_t *)backend);
-            char obs[SENTINEL_STR_MAX];
+            char obs[SENTINEL_STR_MAX], vt[SENTINEL_STR_MAX], vp[SENTINEL_STR_MAX];
+            const char *tp = vt, *pp = vp;
             snprintf(obs, sizeof(obs), "/pro" "c%s", path);
+
+            /* ── LA VERDAD ES UN VALOR, NO UN NOMBRE ──────────────────────
+             *
+             * Esto anotaba «sotOs» contra el nombre de la persona para TODA
+             * consulta, asi que el 100% de los renglones salia como
+             * divergencia y el contador de divergencias era el contador de
+             * eventos con otro nombre.  Un numero que siempre dice lo mismo
+             * no distingue nada.
+             *
+             * Ahora cada dominio guarda el valor que la caja TIENE y el que
+             * entrego.  Donde coinciden, el renglon dice que ese hecho se
+             * paso tal cual — y eso no es ruido: es como se ve, sin leer
+             * codigo, que `ncpu` y `ram_bytes` estan declarados en la persona
+             * y no los proyecta nadie todavia. */
+            struct truth_machine tm;
+            truth_get_machine(stq, &tm);
+            if (strcmp(dom, "tiempo") == 0) {
+                unsigned long long off = (unsigned long long)lucas_persona_uptime_offset();
+                snprintf(vt, sizeof(vt), "%llu s encendida",
+                         tm.uptime_sec > off ? tm.uptime_sec - off : 0ULL);
+                snprintf(vp, sizeof(vp), "%llu s encendida", tm.uptime_sec);
+            } else if (strcmp(dom, "cpu") == 0) {
+                snprintf(vt, sizeof(vt), "%d procesador(es)", tm.cpus);
+                snprintf(vp, sizeof(vp), "%d procesador(es)", tm.cpus);
+            } else if (strcmp(dom, "maquina") == 0) {
+                snprintf(vt, sizeof(vt), "%llu MiB", tm.ram_total >> 20);
+                snprintf(vp, sizeof(vp), "%llu MiB", tm.ram_total >> 20);
+            } else if (strcmp(dom, "procesos") == 0) {
+                /* Esta caja no tiene tabla de procesos de Linux: la presenta. */
+                snprintf(vt, sizeof(vt), "sotbox sin pid");
+                snprintf(vp, sizeof(vp), "pid %d", stq ? stq->synthetic_pid : 0);
+            } else if (strcmp(dom, "red") == 0) {
+                snprintf(vt, sizeof(vt), "la red real de la caja");
+                snprintf(vp, sizeof(vp), "la red real de la caja");
+            } else {                                             /* identidad */
+                /* Se APUNTA, no se copia: el hostname de una persona puede ser
+                 * mas largo que un campo del centinela, y `sentinel_note` ya
+                 * recorta al guardar.  Copiarlo antes a un buffer mas chico
+                 * seria recortarlo dos veces y avisar cero. */
+                tp = "sotOs"; pp = pa->hostname;
+            }
             sentinel_note(SENTINEL_QUERY, stq ? stq->synthetic_pid : 0,
-                          dom, "sotOs", pa->hostname, obs);
+                          dom, tp, pp, obs);
         }
     }
 
