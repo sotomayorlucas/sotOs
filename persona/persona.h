@@ -1,0 +1,118 @@
+/*
+ * sotOs · Persona · LOS HECHOS DE UNA MAQUINA, Y NADA MAS.
+ *
+ * Esta estructura describe QUE ES la maquina: como se llama, quien la usa,
+ * desde cuando esta encendida, que tiene conectado, que programas corren y
+ * que archivos hay.  Nada mas.
+ *
+ * NO dice como se le contesta eso a nadie.  Ni por que puerta se pregunta, ni
+ * en que formato se responde, ni que capa lo proyecta.  Esa separacion es el
+ * punto entero del modulo: un hecho que vive en un solo lugar no se puede
+ * contradecir consigo mismo, y quien lo proyecta no puede inventarlo.
+ *
+ * La disciplina se verifica y no se promete: hay un porton que rastrilla estos
+ * archivos buscando cualquier mencion de los mecanismos de presentacion —las
+ * puertas del sistema operativo, sus tablas de configuracion, o el nombre de
+ * las capas que proyectan— y falla si encuentra una.  Ver tests/persona_purity.
+ *
+ * Si alguien escribe aqui COMO se sirve un dato, esa linea lo delata.
+ */
+#ifndef SOTOS_PERSONA_H
+#define SOTOS_PERSONA_H
+
+#include <stdint.h>
+
+#define PERSONA_STR_MAX    128
+#define PERSONA_MAX_IFACES   4
+#define PERSONA_MAX_PROCS   32
+#define PERSONA_MAX_FILES   32
+#define PERSONA_MAX_DECOYS   8
+
+/* Una interfaz de red · direccion, salida y resolutor. */
+typedef struct {
+    char name[PERSONA_STR_MAX];
+    char ip[PERSONA_STR_MAX];
+    char gw[PERSONA_STR_MAX];
+    char dns[PERSONA_STR_MAX];
+    char netmask[PERSONA_STR_MAX];
+} PersonaIface;
+
+/* Un programa en ejecucion.  `start_time` es absoluto (segundos desde la
+ * epoca), no relativo al arranque: relativo obliga a recalcular en cada
+ * proyeccion, y dos recalculos se separan. */
+typedef struct {
+    int32_t  pid;
+    int32_t  ppid;
+    int64_t  start_time;
+    char     cmd[PERSONA_STR_MAX];
+    char     owner[PERSONA_STR_MAX];
+} PersonaProc;
+
+/* Un archivo que existe en la maquina. */
+typedef struct {
+    char    path[PERSONA_STR_MAX];
+    char    owner[PERSONA_STR_MAX];
+    int64_t mtime;
+    int64_t size;
+} PersonaFile;
+
+/* Un archivo que existe PARA SER ENCONTRADO.  Misma forma que un archivo
+ * cualquiera: si tuviera una forma distinta, la diferencia seria el rastro. */
+typedef struct {
+    char    path[PERSONA_STR_MAX];
+    char    owner[PERSONA_STR_MAX];
+    int64_t mtime;
+    int64_t size;
+} PersonaDecoy;
+
+typedef struct {
+    char name[PERSONA_STR_MAX];        /* como se llama ESTA persona */
+
+    /* identidad */
+    char hostname[PERSONA_STR_MAX];
+    char user[PERSONA_STR_MAX];
+    int32_t uid;
+    int32_t gid;
+    char home[PERSONA_STR_MAX];
+    char shell[PERSONA_STR_MAX];
+
+    /* tiempo · dos instantes absolutos, no una duracion */
+    int64_t boot_time;
+    int64_t wall_clock;
+
+    /* maquina */
+    int32_t  ncpu;
+    uint64_t affinity_mask;            /* un bit por procesador presente */
+    int64_t  ram_bytes;
+
+    PersonaIface iface[PERSONA_MAX_IFACES];   int32_t n_iface;
+    PersonaProc  proc[PERSONA_MAX_PROCS];     int32_t n_proc;
+    PersonaFile  file[PERSONA_MAX_FILES];     int32_t n_file;
+    PersonaDecoy decoy[PERSONA_MAX_DECOYS];   int32_t n_decoy;
+} Persona;
+
+/* Lee una persona de un texto en memoria.  Devuelve 0 si pudo.  No abre
+ * archivos: quien la llama decide de donde salen los bytes. */
+int persona_parse(const char *text, uint32_t len, Persona *out);
+
+/* Lo que la validacion rechaza · ver invariants.c */
+typedef enum {
+    PERSONA_OK = 0,
+    PERSONA_ERR_PROC_BEFORE_BOOT,   /* un programa arrancado antes que la maquina */
+    PERSONA_ERR_FILE_IN_FUTURE,     /* un archivo modificado despues de ahora     */
+    PERSONA_ERR_OWNER_MISMATCH,     /* el hogar del usuario es de otro            */
+    PERSONA_ERR_NET_SPLIT,          /* salida o resolutor fuera de la propia red  */
+    PERSONA_ERR_CPU_MASK,           /* la cuenta de procesadores no coincide      */
+    PERSONA_ERR_CLOCK_ORDER,        /* la maquina arranco despues de ahora        */
+    PERSONA_ERR_EMPTY,              /* sin nombre de maquina o sin usuario        */
+    PERSONA_ERR__N
+} PersonaVerdict;
+
+/* Devuelve PERSONA_OK, o el PRIMER motivo por el que estos hechos no pueden
+ * ser todos ciertos a la vez. */
+PersonaVerdict persona_validate(const Persona *p);
+
+/* El motivo, en palabras. */
+const char *persona_verdict_str(PersonaVerdict v);
+
+#endif /* SOTOS_PERSONA_H */

@@ -1,0 +1,57 @@
+# sotOs · persona B · un corredor de integracion continua.
+#
+# Nombre de maquina y usuario DISTINTOS de la persona A, y otra red: es lo que
+# permite probar que quien proyecta estos hechos no los tiene escritos adentro.
+name       = "ci-runner-07"
+hostname   = "ci-runner-07"
+user       = "builder"
+uid        = 1100
+gid        = 1100
+home       = "/home/builder"
+shell      = "/bin/bash"
+
+boot_time  = 1758000000    # 2025-09-16 05:20:00 UTC
+wall_clock = 1758067200    # 2025-09-17 00:00:00 UTC · menos de un dia encendida
+
+ncpu          = 8
+affinity_mask = 255        # 0b11111111 · ocho procesadores
+ram_bytes     = 16777216000
+
+[[interfaces]]
+name    = "ens3"
+ip      = "192.168.40.22"
+gw      = "192.168.40.1"
+dns     = "192.168.40.1"
+netmask = "255.255.255.0"
+
+[[processes]]
+pid        = 1
+ppid       = 0
+start_time = 1758000000
+cmd        = "/usr/lib/systemd/systemd"
+owner      = "root"
+
+[[processes]]
+pid        = 612
+ppid       = 1
+start_time = 1758000031
+cmd        = "/usr/bin/gitlab-runner run"
+owner      = "builder"
+
+[[files]]
+path  = "/etc/hostname"
+owner = "root"
+mtime = 1758000000
+size  = 14
+
+[[files]]
+path  = "/home/builder"
+owner = "builder"
+mtime = 1758060000
+size  = 4096
+
+[[decoys]]
+path  = "/home/builder/.ssh/id_rsa"
+owner = "builder"
+mtime = 1758010000
+size  = 2602

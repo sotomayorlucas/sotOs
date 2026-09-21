@@ -1,0 +1,70 @@
+# sotOs · persona A · un servidor de base de datos en produccion.
+#
+# Solo hechos.  Los instantes son absolutos (segundos desde la epoca) para que
+# nadie tenga que recalcular una duracion: dos recalculos se separan.
+name       = "prod-db-01"
+hostname   = "prod-db-01"
+user       = "deploy"
+uid        = 1000
+gid        = 1000
+home       = "/home/deploy"
+shell      = "/bin/bash"
+
+boot_time  = 1757894400    # 2025-09-15 00:00:00 UTC
+wall_clock = 1758067200    # 2025-09-17 00:00:00 UTC · dos dias encendida
+
+ncpu          = 4
+affinity_mask = 15         # 0b1111 · cuatro procesadores, coherente con ncpu
+ram_bytes     = 4160749568 # 3968 MiB
+
+[[interfaces]]
+name    = "eth0"
+ip      = "10.0.2.15"
+gw      = "10.0.2.2"
+dns     = "10.0.2.3"
+netmask = "255.255.255.0"
+
+[[processes]]
+pid        = 1
+ppid       = 0
+start_time = 1757894400
+cmd        = "/sbin/init"
+owner      = "root"
+
+[[processes]]
+pid        = 455
+ppid       = 1
+start_time = 1757894412
+cmd        = "/usr/sbin/sshd -D"
+owner      = "root"
+
+[[processes]]
+pid        = 503
+ppid       = 1
+start_time = 1757894418
+cmd        = "/usr/bin/postgres -D /var/lib/postgresql/16/data"
+owner      = "postgres"
+
+[[files]]
+path  = "/etc/hostname"
+owner = "root"
+mtime = 1757894400
+size  = 12
+
+[[files]]
+path  = "/home/deploy"
+owner = "deploy"
+mtime = 1757980800
+size  = 4096
+
+[[files]]
+path  = "/var/log/auth.log"
+owner = "root"
+mtime = 1758067100
+size  = 28914
+
+[[decoys]]
+path  = "/home/deploy/Documents/credentials.txt"
+owner = "deploy"
+mtime = 1757980800
+size  = 217
