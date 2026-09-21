@@ -24,6 +24,8 @@
 #include <libsot/sot_session.h>  /* libsot · operator session view (sotctl sessions) */
 #include <lucas/persona_session.h>  /* el hostname sale del MISMO catalogo que uname */
 #include <lucas/net_sockets.h>      /* la MISMA tabla que `ss` lee por netlink */
+#include "../../persona/persona.h"
+#include "../../persona/sentinel.h"
 static int proc_render_net_tcp(char *out, int cap, int want_v6);
 
 /* Per-companion state pointer · so the backend can read st->synthetic_pid. */
@@ -288,11 +290,55 @@ static const char *proc_route_own_pid(void *backend, const char *path,
  * reaches 0x10000000). */
 #define PROC_PID_FD_INODE_BASE 0x10000000
 
+/* ── EL DOMINIO AL QUE PERTENECE CADA PREGUNTA ────────────────────────────
+ *
+ * El centinela no guarda rutas: guarda QUE se estaba tratando de averiguar.
+ * Dos rutas distintas que contestan la misma pregunta (`/proc/uptime` y
+ * `/proc/stat` btime, por ejemplo) caen en el mismo dominio a proposito —
+ * porque lo que hay que poder auditar despues es si las dos contestaron lo
+ * mismo, y eso solo se ve si estan juntas. */
+static const char *proc_dominio(const char *p) {
+    if (strcmp(p, "/uptime") == 0 || strcmp(p, "/stat") == 0)        return "tiempo";
+    if (strcmp(p, "/cpuinfo") == 0)                                   return "cpu";
+    if (strcmp(p, "/meminfo") == 0)                                   return "maquina";
+    if (strcmp(p, "/version") == 0 ||
+        strcmp(p, "/sys/kernel/hostname") == 0 ||
+        strcmp(p, "/sys/kernel/osrelease") == 0)                      return "identidad";
+    if (strncmp(p, "/net/", 5) == 0)                                  return "red";
+    if (strncmp(p, "/self", 5) == 0)                                  return "procesos";
+    return NULL;   /* lo que no es un hecho de la persona no se anota */
+}
+
 static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                     void **out_handle) {
     (void)flags; (void)mode;
     proc_handle_t *h = NULL;
     char rb[160]; path = proc_route_own_pid(backend, path, rb, sizeof(rb));
+
+    /* ── QUEDA ANOTADO · toda respuesta de /proc sale de la persona ───────
+     *
+     * `uname` ya se anotaba y era el UNICO.  Pero el nombre de la maquina es
+     * una de docenas de cosas que esta caja contesta desde los hechos
+     * declarados y no desde si misma: el arranque, los cores, los procesos,
+     * las interfaces.  Un centinela que solo mira `uname` mide una cosa y
+     * sugiere que mide todas — la clase de instrumento que informa de menos
+     * sin avisar.
+     *
+     * La verdad de abajo es SIEMPRE la misma («sotOs»), y ese es el punto:
+     * cada una de estas lecturas es esta caja presentandose como otra.  Se
+     * anota en el `open` y no en cada `read` porque lo que importa es la
+     * PREGUNTA, y releer el mismo archivo no es preguntar de nuevo. */
+    {
+        const char *dom = proc_dominio(path);
+        const Persona *pa = dom ? persona_active() : NULL;
+        if (pa && pa->hostname[0]) {
+            struct lucas_state *stq = proc_caller_st((proc_state_t *)backend);
+            char obs[SENTINEL_STR_MAX];
+            snprintf(obs, sizeof(obs), "/pro" "c%s", path);
+            sentinel_note(SENTINEL_QUERY, stq ? stq->synthetic_pid : 0,
+                          dom, "sotOs", pa->hostname, obs);
+        }
+    }
 
     /* path is the suffix after "/proc"; e.g. "/", "/self", "/self/cmdline". */
     if (strcmp(path, "/") == 0) {
