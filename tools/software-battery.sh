@@ -234,9 +234,43 @@ short=0
 for P in "${PERSONAS[@]}"; do
     L=$(LC_ALL=C tr -d '\000' < "/tmp/sotos-soft-$P.log" 2>/dev/null \
         | sed 's/\r/\n/g;s/\x1b\[[0-9;?]*[a-zA-Z]//g')
-    printf '%s\n' "$L" | grep -qa 'SOFTBAT_FIN_9c2e' || { short=1; fin="NO LLEGO AL FINAL"; }
-    printf '%s\n' "$L" | grep -qa 'SOFTBAT_FIN_9c2e' && fin="llego al final"
+    # ── A QUIEN SE LE ATRIBUYE UN FAULT ──────────────────────────────────
+    #
+    # Un bucle de fault deja la caja inservible para las personas que vienen
+    # DESPUES.  Paso: fedora murio en `tcc -run` con una desreferencia nula en
+    # bucle y openSUSE —que corriendo sola entra y llega a la clase 6 sin un
+    # solo fault— figuro como «NO LLEGO AL FINAL».  El informe mandaba a
+    # buscar el problema donde no estaba.
+    #
+    # La ventana de cada persona se saca del PROPIO serial, por el `persona
+    # <nombre>` que el operador tecleo.  La primera version llevaba
+    # contadores en vivo y leia el total al imprimir, asi que le adjudicaba
+    # los 64 faults de fedora a las tres — incluida la que no tuvo ninguno.
+    if printf '%s\n' "$L" | grep -qa 'SOFTBAT_FIN_9c2e'; then
+        fin="llego al final"
+    elif [ "${envenenada:-0}" = "1" ]; then
+        # La caja ya estaba en bucle de fault cuando le toco a esta persona:
+        # lo que se midio aca no dice nada sobre ELLA.
+        fin="SIN MEDIR · la caja ya estaba en bucle de fault"
+        short=1
+    else
+        fin="NO LLEGO AL FINAL"; short=1
+    fi
     printf -- '── %-14s %s\n' "$P" "$fin"
+    # ¿esta persona dejo la caja en bucle de fault?  Se dice aca y contamina
+    # explicitamente a las que siguen, en vez de dejar que hereden la culpa.
+    # El \r se quita ANTES de comparar: el serial trae CRLF y con el `$` del
+    # patron pegado al CR no empareja nada.  La primera version daba cero
+    # faults para las tres personas teniendo 64 en el log.
+    fa=$(awk -v quien="$P" '
+        { sub(/\r$/, "") }
+        /> *persona [a-z0-9-]+$/ { mio = ($NF == quien) }
+        mio && /FAULT VMFault/ { n++ }
+        END { print n+0 }' "$SLOG")
+    if [ "${fa:-0}" -gt 0 ]; then
+        printf '     %d fault(s) de la caja DURANTE esta persona · las que siguen quedan sin medir\n' "$fa"
+        envenenada=1
+    fi
     # fase A · lo que se pudo traer
     for k in 'curl_http=[0-9]*' 'bb_http=[0-9]* bb_bytes=[0-9]*'; do
         v=$(printf '%s\n' "$L" | LC_ALL=C grep -ao "$k" | tail -1)
