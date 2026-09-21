@@ -118,9 +118,19 @@ sesion.  La linea que hay que mirar:
     [sysroot] dup_handle · src=0x370e520 in_use=96 entry_idx=0 size=0
 
 DOS cosas raras en una sola linea: el handle duplicado dice `size=0` —asi que
-`sh` lee EOF y ejecuta un script vacio— y viene del backend SYSROOT cuando el
-archivo lo sirve el backend ESTATICO.  El `dup_handle` esta resolviendo contra
-la tabla equivocada.
+`sh` lee EOF y ejecuta un script vacio— y viene del backend SYSROOT cuando la
+fachada la sirve el backend ESTATICO.
+
+EL MISMO PATH DA DOS RESPUESTAS SEGUN QUIEN PREGUNTE.  `/usr` esta montado como
+overlay con el sysroot de base, asi que la entrada estatica
+`/usr/bin/crontab` queda TAPADA por el mount.  Y sin embargo `execve` SI lee la
+fachada —el log dice `shebang '/usr/bin/crontab' → interp '/bin/sh'`, o sea que
+leyo el `#!`— mientras el `open` del guest cae al sysroot y recibe la entrada 0,
+de tamaño 0.
+
+Es la familia de siempre —un hecho con dos registros— pero a nivel de MONTAJE:
+el orden de resolucion no es el mismo para el que ejecuta que para el que abre.
+Y el sintoma no lo dice: el script se ejecuta vacio y la sesion se cae.
 
 Falta atribuir: `crontab -l` entro en la bateria recien, asi que lo mas probable
 es que sea preexistente y nunca se hubiera corrido.  Lo tapa el portin nuevo —

@@ -382,9 +382,36 @@ procd_reply_t procd_handle_wait(const procd_request_t *req) {
     printf("[procd] wait reaped slot=%u synthetic_pid=%d status=%d (caller_slot=%u)\n",
            zombie->slot, pid, status, req->caller_slot);
 
-    return (procd_reply_t){ .result    = pid,
-                             .out_slot  = zombie->slot,
-                             .out_extra = (uint64_t)(uint32_t)status };
+    /* ── LA RANURA VUELVE AL POOL ────────────────────────────────────────────
+     *
+     * Un proceso cosechado por `wait()` deja de existir: eso es lo que dice
+     * POSIX y es la razon de que `wait` exista.  Aqui la ranura pasaba a
+     * PROC_STATE_DEAD y se quedaba ahi PARA SIEMPRE — `procd_slot_alloc` busca
+     * PROC_STATE_FREE, asi que ninguna se reusaba nunca.
+     *
+     * `procd_slot_free` existia desde el principio y la llamaba UNA sola cosa:
+     * el test unitario.  Un liberador que solo usa su propia prueba es un
+     * liberador que no libera.
+     *
+     * El tope son 256 ranuras y cada comando de una sesion consume dos (la
+     * tuberia forkea dos veces).  A los ~128 comandos se acaban, y de ahi en
+     * mas la sesion no puede ejecutar NADA.  Se veia como la segunda persona
+     * de una corrida multi-sesion contestando cero comandos, sin un error:
+     *
+     *     alpine   67 de 76 comandos
+     *     debian    0 de 76
+     *     fedora    0 de 76
+     *
+     * Se libera DESPUES de publicar el evento y de leer todo lo que hace falta
+     * de `zombie`, porque liberar borra la estructura. */
+    {
+        extern int procd_slot_free(uint32_t slot);
+        uint32_t freed = zombie->slot;
+        procd_slot_free(freed);
+        return (procd_reply_t){ .result    = pid,
+                                 .out_slot  = freed,
+                                 .out_extra = (uint64_t)(uint32_t)status };
+    }
 }
 
 /* PR 7 · OP_EXEC · shadow-announce that the caller has replaced its image.

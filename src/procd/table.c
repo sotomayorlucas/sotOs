@@ -11,6 +11,7 @@
  *
  * Spec: procd-process-server-design §5.5.
  */
+#include <stdio.h>
 #include <string.h>
 #include <procd/proc.h>
 #include <procd/shm.h>
@@ -67,6 +68,46 @@ int procd_slot_alloc(uint32_t *out_slot) {
             return 0;
         }
     }
+
+    /* ── SIN RANURAS LIBRES · SE RECICLA LA MAS VIEJA QUE YA TERMINO ─────────
+     *
+     * Una ranura solo volvia a PROC_STATE_FREE por `procd_slot_free`, y a esa
+     * la llamaba UNA sola cosa: el test unitario.  En el ciclo real un proceso
+     * que sale queda en ZOMBIE —el orch entrega el estado por su propio camino
+     * y nadie lo cosecha por aqui— o en DEAD si alguien lo cosecho.  De las dos
+     * formas, la ranura no vuelve nunca.
+     *
+     * El tope son 256 y cada comando de una sesion consume dos (una tuberia
+     * forkea dos veces).  A los ~128 comandos se acaban y la sesion no puede
+     * ejecutar NADA MAS, sin un solo error en el log.  Asi se veia:
+     *
+     *     alpine   67 de 76 comandos
+     *     debian    0 de 76
+     *     fedora    0 de 76
+     *
+     * Linux hace exactamente esto: los PID se reusan.  Se recicla el proceso
+     * TERMINADO mas viejo —el de menor synthetic_pid— y nunca uno vivo. */
+    uint32_t oldest = 0, oldest_pid = 0;
+    for (uint32_t i = 1; i < PROCD_MAX_PROCS; i++) {
+        if (g_procs[i].state != PROC_STATE_ZOMBIE &&
+            g_procs[i].state != PROC_STATE_DEAD) continue;
+        if (oldest == 0 || g_procs[i].synthetic_pid < oldest_pid) {
+            oldest = i; oldest_pid = g_procs[i].synthetic_pid;
+        }
+    }
+    if (oldest != 0) {
+        printf("[procd] tabla llena · reciclando la ranura %u (pid %u, terminado)\n",
+               oldest, oldest_pid);
+        memset(&g_procs[oldest], 0, sizeof(proc_t));
+        g_procs[oldest].slot           = oldest;
+        g_procs[oldest].synthetic_pid  = g_next_pid++;
+        g_procs[oldest].state          = PROC_STATE_NASCENT;
+        *out_slot = oldest;
+        return 0;
+    }
+
+    printf("[procd] tabla llena y NINGUNA ranura terminada · %u procesos vivos\n",
+           (unsigned)PROCD_MAX_PROCS);
     return -1;
 }
 
