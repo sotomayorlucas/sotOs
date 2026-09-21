@@ -12,6 +12,7 @@
 #include <lucas/procd_view.h>
 #include <sotos/pidrand.h>
 #include <lucas/persona_session.h>
+#include <lucas/clock.h>              /* el arranque que la persona declara */
 #include <string.h>
 #include <stdio.h>
 
@@ -279,6 +280,11 @@ void truth_get_machine(const struct lucas_state *st, struct truth_machine *out)
         int64_t now_s = 0, now_ns = 0;
         lucas_now_realtime(&now_s, &now_ns);
         unsigned long long up = lucas_clock_now_tsc() / 2500000000ULL;
+        /* … MAS lo que la persona declara que llevaba encendida.  `btime` de
+         * aca abajo se deriva de este numero, asi que las dos respuestas se
+         * mueven juntas por construccion: no hay forma de que se contradigan
+         * porque no son dos numeros, es uno. */
+        up += (unsigned long long)lucas_persona_uptime_offset();
         out->uptime_sec = up;
         out->boot_epoch = (now_s > (int64_t)up) ? (unsigned long long)now_s - up
                                                 : (unsigned long long)now_s;

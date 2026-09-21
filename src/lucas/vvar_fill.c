@@ -12,6 +12,7 @@
  */
 #include <string.h>
 #include "lucas/clock.h"
+#include "../../persona/persona.h"  /* el arranque declarado */
 #include "vdso/sotos_vvar.h"
 
 void lucas_vvar_fill(struct sotos_vvar *v)
@@ -32,6 +33,10 @@ void lucas_vvar_fill(struct sotos_vvar *v)
     v->mask       = ~(uint64_t)0;
     v->wall_sec   = (int64_t)LUCAS_CLOCK_EPOCH_SEC;
     v->wall_nsec  = 0;
-    v->mono_sec   = 0;
+    /* El mismo desfase que /proc/uptime.  Si estuviera solo en la ruta de
+     * syscall, un programa con glibc leeria el monotonico por el vDSO y otro
+     * por el nucleo, y los dos numeros discreparian en dos dias: el mismo
+     * hecho por dos caminos, que es justo lo que un probe compara primero. */
+    v->mono_sec   = lucas_persona_uptime_offset();
     v->mono_nsec  = 0;
 }

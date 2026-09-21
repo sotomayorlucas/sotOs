@@ -1,4 +1,5 @@
 #include "lucas/clock.h"
+#include "../../persona/persona.h"  /* el arranque declarado */
 
 void lucas_clock_walltime(uint64_t boot_tsc, uint64_t tsc_per_second,
                           uint64_t epoch_sec, uint64_t now_tsc,
@@ -61,6 +62,13 @@ void lucas_clock_params(uint64_t *boot_tsc, uint64_t *tsc_per_second) {
 
 uint64_t lucas_clock_now_tsc(void) {
     return clock_rdtsc();
+}
+
+int64_t lucas_persona_uptime_offset(void) {
+    const Persona *pa = persona_active();
+    if (!pa) return 0;
+    int64_t d = pa->wall_clock - pa->boot_time;
+    return d > 0 ? d : 0;   /* el invariante ya lo valida; aqui no se confia */
 }
 
 void lucas_now_realtime(int64_t *sec, int64_t *nsec) {

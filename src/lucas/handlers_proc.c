@@ -1955,8 +1955,18 @@ int64_t lucas_sys_clock_gettime(lucas_state_t *st, uint64_t clockid,
     }
     if (tp_vaddr) {
         int64_t sec, nsec;
-        if (desde_el_arranque) lucas_now_monotonic(&sec, &nsec);
-        else                   lucas_now_realtime(&sec, &nsec);
+        if (desde_el_arranque) {
+            lucas_now_monotonic(&sec, &nsec);
+            /* … mas lo que la persona declara que llevaba encendida, EXCEPTO
+             * los relojes de CPU-time: un proceso recien arrancado no consumio
+             * dos dias de procesador, y sumarselos seria una respuesta absurda
+             * para sostener una coherente en otro lado. */
+            if ((int)clockid != LX_CLOCK_PROCESS_CPUTIME_ID &&
+                (int)clockid != LX_CLOCK_THREAD_CPUTIME_ID)
+                sec += lucas_persona_uptime_offset();
+        } else {
+            lucas_now_realtime(&sec, &nsec);
+        }
         struct lx_timespec tp = { sec, nsec };
         if (lucas_copy_to_client(st, tp_vaddr, &tp, sizeof(tp)) != 0)
             return -(int64_t)LX_EFAULT;

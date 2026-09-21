@@ -33,6 +33,24 @@ void lucas_clock_walltime(uint64_t boot_tsc, uint64_t tsc_per_second,
 /* Capture boot_tsc + calibrate tsc_per_second once.  Call at boot. */
 void lucas_clock_init(void);
 
+/* ── CUANTO HACE QUE ARRANCO, SEGUN LA PERSONA ────────────────────────────
+ *
+ * Los hechos declarados traen `boot_time` y `wall_clock`, los invariantes
+ * validan que el primero no sea posterior al segundo, y hasta ahora no los
+ * proyectaba NADIE: la caja contestaba su encendido real.  `debian-app-01` se
+ * declara dos dias arriba y decia «up 0 min, 0 users» — para un servidor de
+ * produccion eso es un delator, y eran dos hechos validados que no llegaban a
+ * ninguna capa.
+ *
+ * Lo que se proyecta es la DIFERENCIA (wall_clock - boot_time), no las dos
+ * marcas absolutas.  Una duracion no vence; una marca absoluta si, y este
+ * archivo ya tiene arriba la historia de una constante de fecha que hubo que
+ * bumpear dos veces.  Ademas mover el reloj de pared al 2025 romperia toda
+ * verificacion de certificados TLS, que es egress real y funciona.
+ *
+ * Devuelve 0 si no hay persona puesta, que es lo que habia antes. */
+int64_t lucas_persona_uptime_offset(void);
+
 /* Realtime (advancing wall clock) and monotonic (since boot) readers. */
 void lucas_now_realtime(int64_t *sec, int64_t *nsec);
 void lucas_now_monotonic(int64_t *sec, int64_t *nsec);
