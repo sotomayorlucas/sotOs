@@ -2710,6 +2710,43 @@ static size_t static_render_dyn(const static_entry_t *e, char *out, size_t cap)
     } else if (strcmp(ep, "/proc/uptime") == 0) {
         truth_get_machine(lucas_get_current_caller(), &tm);
         n = snprintf(out, cap, "%llu.00 %llu.00\n", tm.uptime_sec, tm.uptime_sec);
+    } else if (strcmp(ep, "/etc/hosts") == 0) {
+        /* ── EL NOMBRE Y LA DIRECCION, DE LAS MISMAS DOS FUENTES ──────────
+         *
+         * Habia una copia por distro con la direccion escrita a mano
+         * ("10.0.2.15 rhel-web-01"): al proyectar la interfaz de la persona,
+         * `getent hosts` habria seguido contestando la vieja mientras `ip
+         * addr` contestaba la nueva.  Dos comandos seguidos, dos respuestas.
+         *
+         * La direccion sale de lucas_net_identity y el nombre de la persona,
+         * que son las mismas dos fuentes que alimentan todo lo demas. */
+        const Persona *pa_h = persona_active();
+        uint32_t hip = 0; lucas_net_identity(&hip, 0, 0);
+        const uint8_t *o = (const uint8_t *)&hip;
+        n = snprintf(out, cap,
+            "127.0.0.1\tlocalhost\n"
+            "%u.%u.%u.%u\t%s\n"
+            "::1\tlocalhost ip6-localhost ip6-loopback\n"
+            "fe00::0\tip6-localnet\nff00::0\tip6-mcastprefix\n"
+            "ff02::1\tip6-allnodes\nff02::2\tip6-allrouters\n",
+            o[0], o[1], o[2], o[3],
+            (pa_h && pa_h->hostname[0]) ? pa_h->hostname : "localhost");
+    } else if (strcmp(ep, "/sys/devices/system/cpu/online")   == 0 ||
+               strcmp(ep, "/sys/devices/system/cpu/present")  == 0 ||
+               strcmp(ep, "/sys/devices/system/cpu/possible") == 0) {
+        /* ── LO QUE `sysconf` LEE PRIMERO ─────────────────────────────────
+         *
+         * glibc resuelve _SC_NPROCESSORS_ONLN mirando este archivo antes que
+         * /proc/cpuinfo.  Decia "0" fijo, asi que una persona que declaraba
+         * ocho procesadores tenia un `nproc` que contestaba 1 — y el probe
+         * cruza justamente sysconf contra cpuinfo y contra la afinidad.
+         *
+         * El formato es el de Linux: "0" con un solo procesador, "0-7" con
+         * ocho.  Sale de truth-core, igual que /proc/cpuinfo y la mascara. */
+        truth_get_machine(lucas_get_current_caller(), &tm);
+        int nc = (tm.cpus > 0 && tm.cpus < 64) ? tm.cpus : 1;
+        n = (nc == 1) ? snprintf(out, cap, "0\n")
+                      : snprintf(out, cap, "0-%d\n", nc - 1);
     } else if (strcmp(ep, "/sys/fs/cgroup/memory.max") == 0) {
         truth_get_machine(lucas_get_current_caller(), &tm);
         /* "max" es lo que Linux escribe SIN cuota · un numero inventado haria
@@ -2808,10 +2845,21 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             /* Lo que esta tabla entrega describe a la persona; lo que la caja
              * es, no.  Para el dominio cpu los dos coinciden hoy, y ese
              * renglon es como se ve que `ncpu` todavia no se proyecta. */
-            if (strcmp(dom, "identidad") == 0)
+            if (strcmp(dom, "identidad") == 0) {
                 lucas_sentinel_fact(stq, dom, "sotOs", pa->hostname, path);
-            else
-                lucas_sentinel_fact(stq, dom, "sin transformar", "sin transformar", path);
+            } else {
+                struct truth_machine tmx;
+                truth_get_machine(stq, &tmx);
+                char a[40], b[40];
+                if (strcmp(dom, "cpu") == 0) {
+                    snprintf(a, sizeof(a), "%d procesador(es)", truth_real_cpus());
+                    snprintf(b, sizeof(b), "%d procesador(es)", tmx.cpus);
+                } else {
+                    snprintf(a, sizeof(a), "%llu MiB", truth_real_ram() >> 20);
+                    snprintf(b, sizeof(b), "%llu MiB", tmx.ram_total >> 20);
+                }
+                lucas_sentinel_fact(stq, dom, a, b, path);
+            }
         }
     }
     const static_entry_t *e = find_entry(path);

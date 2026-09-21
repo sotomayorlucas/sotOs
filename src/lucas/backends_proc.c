@@ -363,10 +363,10 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                          tm.uptime_sec > off ? tm.uptime_sec - off : 0ULL);
                 snprintf(vp, sizeof(vp), "%llu s encendida", tm.uptime_sec);
             } else if (strcmp(dom, "cpu") == 0) {
-                snprintf(vt, sizeof(vt), "%d procesador(es)", tm.cpus);
+                snprintf(vt, sizeof(vt), "%d procesador(es)", truth_real_cpus());
                 snprintf(vp, sizeof(vp), "%d procesador(es)", tm.cpus);
             } else if (strcmp(dom, "maquina") == 0) {
-                snprintf(vt, sizeof(vt), "%llu MiB", tm.ram_total >> 20);
+                snprintf(vt, sizeof(vt), "%llu MiB", truth_real_ram() >> 20);
                 snprintf(vp, sizeof(vp), "%llu MiB", tm.ram_total >> 20);
             } else if (strcmp(dom, "procesos") == 0) {
                 /* Esta caja no tiene tabla de procesos de Linux: la presenta. */
@@ -743,12 +743,26 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             n = snprintf(h->buf, sizeof(h->buf), "%llu.00 %llu.00\n",
                          m.uptime_sec, m.uptime_sec);
         } else if (strcmp(path, "/stat") == 0) {
-            n = snprintf(h->buf, sizeof(h->buf),
-                "cpu  0 0 0 %llu 0 0 0 0 0 0\ncpu0 0 0 0 %llu 0 0 0 0 0 0\n"
-                "intr 0\nctxt 0\nbtime %llu\nprocesses %d\n"
-                "procs_running 1\nprocs_blocked 0\n",
-                m.uptime_sec * 100ULL, m.uptime_sec * 100ULL,
-                m.boot_epoch, truth_list_processes(NULL, 0));
+            /* UNA LINEA POR PROCESADOR · habia una sola («cpu0») mientras
+             * la persona declaraba hasta dieciseis, y `top` lee de aca para
+             * dibujar el reparto por nucleo: una caja de ocho nucleos con un
+             * solo renglon en /proc/stat se contradice con su propio
+             * /proc/cpuinfo.  Los totales se reparten entre los nucleos. */
+            {
+                int nc = (m.cpus > 0 && m.cpus < 64) ? m.cpus : 1;
+                unsigned long long tot = m.uptime_sec * 100ULL;
+                unsigned long long por = tot / (unsigned long long)nc;
+                n = snprintf(h->buf, sizeof(h->buf),
+                    "cpu  0 0 0 %llu 0 0 0 0 0 0\n", tot);
+                for (int c = 0; c < nc && n > 0 && (size_t)n < sizeof(h->buf); ++c)
+                    n += snprintf(h->buf + n, sizeof(h->buf) - (size_t)n,
+                                  "cpu%d 0 0 0 %llu 0 0 0 0 0 0\n", c, por);
+                if (n > 0 && (size_t)n < sizeof(h->buf))
+                    n += snprintf(h->buf + n, sizeof(h->buf) - (size_t)n,
+                        "intr 0\nctxt 0\nbtime %llu\nprocesses %d\n"
+                        "procs_running 1\nprocs_blocked 0\n",
+                        m.boot_epoch, truth_list_processes(NULL, 0));
+            }
         } else if (strcmp(path, "/self/cgroup") == 0) {
             /* Jerarquia unificada v2 · UNA sola linea.  La docena de lineas de
              * v1 (1:memory:..., 2:cpu:...) ya no es lo que ve un contenedor
@@ -796,33 +810,6 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             /* `/proc/version` lo arma el handler de persona · escrito aqui
              * seria el banner de Alpine para toda sesion, y una Debian diria
              * 6.12.43 por `uname -r` y 6.6.30 por `/proc/version`. */
-            { "/cpuinfo",
-              "processor\t: 0\n"
-              "vendor_id\t: GenuineIntel\n"
-              "cpu family\t: 6\n"
-              "model\t\t: 85\n"
-              "model name\t: Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz\n"
-              "stepping\t: 7\n"
-              "microcode\t: 0x1\n"
-              "cpu MHz\t\t: 2500.000\n"
-              "cache size\t: 36608 KB\n"
-              "physical id\t: 0\n"
-              "siblings\t: 1\n"
-              "core id\t\t: 0\n"
-              "cpu cores\t: 1\n"
-              "apicid\t\t: 0\n"
-              "initial apicid\t: 0\n"
-              "fpu\t\t: yes\n"
-              "fpu_exception\t: yes\n"
-              "cpuid level\t: 13\n"
-              "wp\t\t: yes\n"
-              "flags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch invpcid_single pti fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid mpx avx512f avx512dq rdseed adx smap clflushopt clwb avx512cd avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves ida arat pku ospke\n"
-              "bugs\t\t: spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa itlb_multihit mmio_stale_data retbleed\n"
-              "bogomips\t: 5000.00\n"
-              "clflush size\t: 64\n"
-              "cache_alignment\t: 64\n"
-              "address sizes\t: 46 bits physical, 48 bits virtual\n"
-              "power management:\n\n" },
             { "/loadavg", "0.08 0.03 0.01 1/142 28471\n" },
             /* ── /proc/vmstat · SIN ESTO `top` NO ARRANCA ──────────────────
              *
@@ -946,6 +933,13 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
              * lucas_net_identity, igual que el ioctl de interfaz — que es la
              * OTRA via con la que el probe pregunta lo mismo.  Dos respuestas
              * que tienen que cerrar no pueden salir de dos literales. */
+            if (strcmp(path, "/cpuinfo") == 0) {
+                int rc = alloc_handle(9, &h);   /* ver cpuinfo_bloque */
+                if (rc) return rc;
+                h->buf_len = 0;
+                *out_handle = h;
+                return 0;
+            }
             if (strcmp(path, "/net/route") == 0) {
                 int rc = alloc_handle(1, &h);
                 if (rc) return rc;
@@ -1193,11 +1187,82 @@ static int proc_render_net_tcp(char *out, int cap, int want_v6)
     return n;
 }
 
+/* Cuantos procesadores presenta la caja · una sola fuente, truth-core. */
+static int truth_cpus_now(void)
+{
+    struct truth_machine m;
+    truth_get_machine(lucas_get_current_caller(), &m);
+    return (m.cpus > 0 && m.cpus < 64) ? m.cpus : 1;
+}
+
+/* ── /proc/cpuinfo · UN BLOQUE POR PROCESADOR, RENDERIZADO ────────────────
+ *
+ * Era un bloque fijo con "processor: 0", asi que la caja contestaba UN
+ * procesador mientras la persona declaraba cuatro, ocho o dieciseis — y el
+ * probe cuenta estas lineas y las cruza contra sysconf y sched_getaffinity.
+ *
+ * No se arma el archivo entero en memoria: dieciseis bloques son ~19 KB y el
+ * buffer del handle son 4 KB.  Agrandarlo a 8 x 24 KB serian ~190 KB de datos
+ * estaticos, que es exactamente la escala con la que este arbol ya se colgo
+ * en el arranque, sin error y sin aviso.  Se rinde el bloque que el offset
+ * pide y se descarta; N <= 63 y las lecturas son pocas, asi que recorrer los
+ * anteriores para ubicarse es mas barato que reservar la memoria. */
+static int cpuinfo_bloque(char *out, size_t cap, int i)
+{
+    return snprintf(out, cap,
+        "processor\t: %d\n"
+        "vendor_id\t: GenuineIntel\n"
+        "cpu family\t: 6\n"
+        "model\t\t: 85\n"
+        "model name\t: Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz\n"
+        "stepping\t: 7\n"
+        "microcode\t: 0x1\n"
+        "cpu MHz\t\t: 2500.000\n"
+        "cache size\t: 36608 KB\n"
+        "physical id\t: 0\n"
+        "siblings\t: %d\n"
+        "core id\t\t: %d\n"
+        "cpu cores\t: %d\n"
+        "apicid\t\t: %d\n"
+        "initial apicid\t: %d\n"
+        "fpu\t\t: yes\n"
+        "fpu_exception\t: yes\n"
+        "cpuid level\t: 13\n"
+        "wp\t\t: yes\n"
+        "flags\t\t: fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch invpcid_single pti fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms invpcid mpx avx512f avx512dq rdseed adx smap clflushopt clwb avx512cd avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves ida arat pku ospke\n"
+        "bugs\t\t: spectre_v1 spectre_v2 spec_store_bypass l1tf mds swapgs taa itlb_multihit mmio_stale_data retbleed\n"
+        "bogomips\t: 5000.00\n"
+        "clflush size\t: 64\n"
+        "cache_alignment\t: 64\n"
+        "address sizes\t: 46 bits physical, 48 bits virtual\n"
+        "power management:\n\n",
+        i, truth_cpus_now(), i, truth_cpus_now(), i, i);
+}
+
+
 static int64_t op_read(void *backend, void *handle, void *buf,
                         size_t count, int64_t cursor) {
     (void)backend;
     proc_handle_t *h = handle;
     if (!h) return -9;  /* -EBADF */
+    if (h->kind == 9) {   /* /proc/cpuinfo · ver cpuinfo_bloque */
+        int n = truth_cpus_now();
+        int64_t acc = 0;
+        for (int i = 0; i < n; ++i) {
+            int len = cpuinfo_bloque(h->buf, sizeof(h->buf), i);
+            if (len < 0) return 0;
+            if (len > (int)sizeof(h->buf) - 1) len = (int)sizeof(h->buf) - 1;
+            if (cursor < acc + len) {
+                size_t off   = (size_t)(cursor - acc);
+                size_t avail = (size_t)len - off;
+                size_t cp    = count < avail ? count : avail;
+                memcpy(buf, h->buf + off, cp);
+                return (int64_t)cp;
+            }
+            acc += len;
+        }
+        return 0;   /* pasado el final */
+    }
     if (h->kind != 1 && h->kind != 4 && h->kind != 5) return -9;  /* only cmdline/maps/status support read */
     if (cursor >= (int64_t)h->buf_len) return 0;
     size_t avail = h->buf_len - (size_t)cursor;

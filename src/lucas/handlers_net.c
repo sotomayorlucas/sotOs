@@ -19,6 +19,7 @@
  */
 
 #include "handlers.h"
+#include <lucas/truth.h>   /* lucas_net_identity */
 #include <lucas/net_sockets.h>   /* la misma tabla que /proc/net/tcp */
 #include "state.h"
 #include <lucas/linux_abi.h>
@@ -475,7 +476,12 @@ static size_t netlink_build_newlink(uint8_t *out, size_t cap, uint32_t seq, uint
 static size_t netlink_build_newaddr(uint8_t *out, size_t cap, uint32_t seq, uint32_t pid)
 {
     /* nlmsghdr 16 + ifaddrmsg 8 + rtattr IFA_LOCAL 8 + rtattr IFA_ADDRESS 8 = 40 */
-    const uint8_t ip[4] = { 10, 0, 2, 15 };   /* g_our_ip = 0x0F02000A */
+    /* La MISMA fuente que el ioctl de interfaz y /proc/net/route · `ip addr`
+     * lee esto por netlink y `ifconfig` lee el ioctl: dos comandos seguidos
+     * que contestaran distinto es de las cosas mas baratas de notar. */
+    uint32_t ip_be = 0; lucas_net_identity(&ip_be, 0, 0);
+    const uint8_t ip[4] = { (uint8_t)(ip_be), (uint8_t)(ip_be >> 8),
+                            (uint8_t)(ip_be >> 16), (uint8_t)(ip_be >> 24) };
     size_t newaddr_len = 16 + 8 + 8 + 8;
     if (newaddr_len > cap) return 0;
     memset(out, 0, newaddr_len);
@@ -4085,7 +4091,9 @@ int64_t lucas_sys_getsockname(lucas_state_t *st,
         __attribute__((packed)) sa;
     memset(&sa, 0, sizeof sa);
     sa.family  = LUCAS_AF_INET;
-    sa.addr_be = 0x0F02000Au;   /* 10.0.2.15 · g_our_ip (network byte order) */
+    /* De lucas_net_identity · un getsockname que contesta otra direccion que
+     * la que da el ioctl es la misma contradiccion vista desde el socket. */
+    { uint32_t a = 0; lucas_net_identity(&a, 0, 0); sa.addr_be = a; }
     sa.port_be = 0;             /* local port · glibc's address sort scores the IP */
     if (addr && addrlen) {
         uint32_t ulen = 0;

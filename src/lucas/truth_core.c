@@ -14,6 +14,11 @@
 #include <lucas/persona_session.h>
 #include <lucas/clock.h>              /* el arranque que la persona declara */
 #include "../../persona/sentinel.h"
+#include "../../persona/persona.h"
+
+/* Lo que la caja TIENE, antes de proyectar la persona · ver truth.h */
+static int                g_real_cpus = 1;
+static unsigned long long g_real_ram;
 #include <string.h>
 #include <stdio.h>
 
@@ -273,6 +278,57 @@ void truth_get_machine(const struct lucas_state *st, struct truth_machine *out)
      * Linux donde toda la RAM este libre. */
     out->ram_free   = total - comm;
     out->cpus       = TRUTH_CPUS;
+
+    /* ── LOS PROCESADORES Y LA MEMORIA SALEN DE LOS HECHOS ────────────────
+     *
+     * `ncpu` y `ram_bytes` estaban declarados en cada persona, los invariantes
+     * validaban la mascara de afinidad contra el primero, y no los proyectaba
+     * nadie: las tres personas declaraban 4, 8 y 16 procesadores y las tres
+     * contestaban 1, con los mismos 4 GB.  Un servidor de base de datos de
+     * produccion con un procesador es un delator tan barato como el `up 0
+     * min` que ya se arreglo — y era el propio centinela el que lo mostraba,
+     * con la verdad y lo presentado coincidiendo en el dominio `cpu`.
+     *
+     * Va aca y en ningun otro lado: truth.h designa este punto de despacho
+     * para la transformacion, `truth_cpu_mask` ya deriva de `out->cpus`, y
+     * /proc/cpuinfo, /proc/stat y /sys/devices/system/cpu se renderizan desde
+     * esto.  Poner el numero en cada renderer seria volver a tener cuatro
+     * copias del mismo hecho.
+     *
+     * LA MEMORIA LIBRE SE ESCALA, no se copia: declarar 16 GB totales y dejar
+     * los 3.4 GB libres reales daria una maquina con el 79% de la RAM ocupada
+     * por nada, que contradice el /proc/meminfo y el `top` de al lado.
+     *
+     * RIESGO CONOCIDO, dicho aca: declarar mas RAM de la que hay hace que un
+     * runtime que dimensiona su heap contra MemTotal —una JVM, un Go con
+     * GOMEMLIMIT— pida memoria que no existe y muera.  Es el mismo argumento
+     * que mantiene `mem_max` en 0 unas lineas mas abajo, con la diferencia de
+     * que MemTotal SI tiene que mentir para que la persona se sostenga.  La
+     * cuota de cgroup sigue diciendo "max". */
+    {
+        /* LO REAL SE GUARDA ANTES DE PROYECTAR.
+         *
+         * El centinela anota la verdad contra lo mostrado, y su verdad no
+         * puede salir de `truth_get_machine` una vez que esta proyecta: al
+         * poner ncpu en cuatro, el volcado paso a decir «4 procesador(es)»
+         * en las DOS columnas sobre una caja que tiene uno.  Proyectar sin
+         * esto convierte al centinela en un eco de la mentira. */
+        g_real_cpus = out->cpus;
+        g_real_ram  = out->ram_total;
+
+        const Persona *pa = persona_active();
+        if (pa) {
+            if (pa->ncpu > 0 && pa->ncpu < 64) out->cpus = pa->ncpu;
+            if (pa->ram_bytes > 0) {
+                unsigned long long libre_real = out->ram_free;
+                unsigned long long total_real = out->ram_total;
+                out->ram_total = (unsigned long long)pa->ram_bytes;
+                out->ram_free  = total_real ? (unsigned long long)
+                    ((__uint128_t)out->ram_total * libre_real / total_real)
+                    : out->ram_total / 2;
+            }
+        }
+    }
     /* Uptime real · el TSC desde el arranque, a 2.5 GHz nominales (el mismo
      * reloj que ya usa el resto del sistema).  Era la cadena fija
      * "184273.45 1472918.32" en /proc/uptime: mas de dos dias de actividad en
@@ -327,11 +383,63 @@ void lucas_sentinel_fact(const struct lucas_state *st, const char *dom,
 }
 
 /* ── ver truth.h ──────────────────────────────────────────────────────────── */
+/* "192.168.40.22" → 0x1628A8C0 (orden de red).  Devuelve 0 si no parsea, que
+ * es la señal de «no hay hecho declarado usable» y no una direccion. */
+static uint32_t ipv4_parse(const char *s)
+{
+    uint32_t o[4] = {0,0,0,0};
+    int i = 0;
+    if (!s || !*s) return 0;
+    for (; i < 4; ++i) {
+        if (*s < '0' || *s > '9') return 0;
+        uint32_t v = 0;
+        while (*s >= '0' && *s <= '9') { v = v * 10 + (uint32_t)(*s - '0'); ++s; }
+        if (v > 255) return 0;
+        o[i] = v;
+        if (i < 3) { if (*s != '.') return 0; ++s; }
+    }
+    if (*s) return 0;
+    return o[0] | (o[1] << 8) | (o[2] << 16) | (o[3] << 24);
+}
+
 void lucas_net_identity(uint32_t *ip_be, uint32_t *mask_be, uint32_t *gw_be)
 {
-    /* 10.0.2.15/24 con salida en 10.0.2.2 · la red que QEMU le da al invitado.
-     * En orden de red: 10.0.2.15 → 0x0F02000A leido como uint32 little endian. */
-    if (ip_be)   *ip_be   = 0x0F02000Au;   /* 10.0.2.15      */
-    if (mask_be) *mask_be = 0x00FFFFFFu;   /* 255.255.255.0  */
-    if (gw_be)   *gw_be   = 0x0202000Au;   /* 10.0.2.2       */
+    /* ── LA RED TAMBIEN SALE DE LOS HECHOS ────────────────────────────────
+     *
+     * `[[interfaces]]` estaba declarado en cada persona, el invariante 5 ya
+     * validaba que la salida y el resolutor cayeran DENTRO de la red de la
+     * interfaz, y no lo proyectaba nadie: las tres personas contestaban la
+     * 10.0.2.15 que QEMU le da al invitado.
+     *
+     * Que el invariante valide la coherencia de los tres valores es lo que
+     * hace seguro proyectarlos juntos: no se puede declarar una interfaz cuya
+     * salida este en otra red, asi que el cruce «iface y salida en la misma
+     * red» del probe no puede romperse por los datos.
+     *
+     * Lo que NO se toca es por donde sale el trafico de verdad: el egress
+     * vive en el stack de la caja y no consulta esta vista.  Y el resolutor
+     * de /etc/resolv.conf apunta a direcciones publicas, asi que el DNS no
+     * depende de esto tampoco. */
+    uint32_t ip = 0x0F02000Au;   /* 10.0.2.15     · lo que da QEMU */
+    uint32_t mk = 0x00FFFFFFu;   /* 255.255.255.0 */
+    uint32_t gw = 0x0202000Au;   /* 10.0.2.2      */
+    {
+        const Persona *pa = persona_active();
+        if (pa && pa->n_iface > 0) {
+            uint32_t a = ipv4_parse(pa->iface[0].ip);
+            uint32_t m = ipv4_parse(pa->iface[0].netmask);
+            uint32_t g = ipv4_parse(pa->iface[0].gw);
+            /* Los tres o ninguno · media proyeccion seria una maquina con la
+             * direccion de una red y la salida de otra, que es exactamente lo
+             * que el invariante 5 existe para impedir. */
+            if (a && m && g) { ip = a; mk = m; gw = g; }
+        }
+    }
+    if (ip_be)   *ip_be   = ip;
+    if (mask_be) *mask_be = mk;
+    if (gw_be)   *gw_be   = gw;
 }
+
+/* ── ver truth.h ──────────────────────────────────────────────────────────── */
+int                truth_real_cpus(void) { return g_real_cpus; }
+unsigned long long truth_real_ram(void)  { return g_real_ram; }

@@ -175,4 +175,13 @@ void lucas_sentinel_fact(const struct lucas_state *st, const char *dom,
  * funcion y las cuatro vias la siguen solas. */
 void lucas_net_identity(uint32_t *ip_be, uint32_t *mask_be, uint32_t *gw_be);
 
+/* ── LO QUE LA CAJA TIENE, SIN PROYECTAR ──────────────────────────────────
+ *
+ * `truth_get_machine` proyecta la persona (procesadores y memoria), asi que
+ * ya no sirve como lado «verdad» del centinela: anotaria lo mostrado contra
+ * lo mostrado.  Estos dos devuelven lo de abajo.  Validos despues de la
+ * primera llamada a truth_get_machine. */
+int                truth_real_cpus(void);
+unsigned long long truth_real_ram(void);
+
 #endif /* LUCAS_TRUTH_H */
