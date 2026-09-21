@@ -273,3 +273,37 @@ El bash que sirve una sesion Fedora es el binario de Debian
 dice `x86_64-redhat-linux-gnu`.  Queda escrito porque un binario compilado para
 Fedora es la unica forma de cerrarlo, y porque un residuo que no esta escrito se
 lee despues como que no existe.
+
+
+## El oraculo de gVisor · que quiere decir «pasamos»
+
+    552 comparable · 551 BOTH PASS · 1 diverge · 8 skipped · 72 never reported
+
+«Pasamos gVisor» es cierto sobre 551 casos y SILENCIOSO sobre 72.  Y esos 72 no
+fallan: **no llegan a correr**.
+
+    [==========] Running 715 tests from 43 test suites.   ← arranca
+    (no hay linea de cierre)                              ← nunca termina
+    [ OK ] MMapFileTest.ReadSharedConsistentWithOverwrite (28293 ms)
+
+Esos casos de mmap tardan ~28 SEGUNDOS cada uno donde el host tarda
+milisegundos.  Se comen el presupuesto, la corrida se corta, y los «never
+reported» son la cola.  Dos corridas seguidas dieron 66 y 72: el punto de corte
+se mueve solo, porque depende del reloj.
+
+EL PORTIN DECIA «MEASURED» IGUAL.  Su veredicto dependia de tres cosas —que el
+binario cargara, que la suite arrancara, y que sotOs no se rompiera— y ni los
+DIVERGE ni los ABSENT lo tocaban.  Es el mismo defecto que aparecio tres veces
+en `tools/syscall-coverage.sh` el mismo dia, y estaba en el portin mas
+importante del arbol.
+
+Ahora falla si la suite no llega al final, y dice DONDE se corto.  Tiene un piso
+de coincidencias (550) y un tope de divergencias (1).  El tope de ausentes solo
+se aplica cuando la suite termina: con la corrida truncada ese numero mide la
+velocidad de la maquina, no a sotOs, y contarlo seria contar dos veces la misma
+causa.
+
+LO QUE HAY QUE ARREGLAR para recuperar los 72: `MMapFileTest.ReadShared*` a 28 s
+por caso apunta al camino de fallas por demanda del mmap perezoso, que lee el
+archivo pagina por pagina.  Mientras eso no se acelere, la medicion del oraculo
+es parcial por construccion.

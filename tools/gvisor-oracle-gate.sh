@@ -366,7 +366,11 @@ else
     echo "FAIL · ${gf} fault(s) and no containment — sotOs itself broke"; fail=1
 fi
 
-python3 - "$SLOG" "$HOSTLOG" <<'PY'
+# La salida de la comparacion se GUARDA · el veredicto de mas abajo necesita sus
+# numeros, y volver a parsear el serial seria un segundo registro del mismo
+# hecho.
+RESULTLOG="${SLOG%.log}.compare.txt"
+python3 - "$SLOG" "$HOSTLOG" <<'PY' | tee "$RESULTLOG"
 import re, sys
 def cases(path, strip_guest=False):
     out = {}
@@ -421,7 +425,79 @@ if len(miss) > 15:
     print("ABSENT  · … and %d more" % (len(miss) - 15))
 PY
 
-echo "=== $( [ $fail -eq 0 ] && echo 'GVISOR-ORACLE: MEASURED' || echo 'GVISOR-ORACLE: BROKEN' ) ==="
+# ── EL VEREDICTO TIENE QUE DEPENDER DE CUANTO SE MIDIO ──────────────────────
+#
+# Hasta aca el portin fallaba por TRES cosas: que el binario no cargara, que la
+# suite no arrancara, y que sotOs se rompiera.  Los DIVERGE y los ABSENT se
+# imprimian como INFO y no tocaban el veredicto.  O sea que «MEASURED»
+# significaba «arranco», no «midio».
+#
+# Y eso tapaba algo concreto.  La corrida de hoy:
+#
+#     [==========] Running 715 tests from 43 test suites.   ← arranca
+#     (no hay linea de cierre)                              ← NUNCA TERMINA
+#     [ OK ] MMapFileTest.ReadSharedConsistentWithOverwrite (28293 ms)
+#
+# La suite se CORTA POR TIEMPO —esos casos de mmap tardan ~28 s cada uno donde
+# el host tarda milisegundos— y los 66 «never reported» son la cola que no
+# llego a correr.  El portin decia MEASURED igual.
+#
+# Es el mismo defecto que aparecio tres veces en tools/syscall-coverage.sh este
+# mismo dia: un instrumento que no dice CUANTO midio puede decir que todo esta
+# bien sobre la nada.  Aca estaba en el portin mas importante del arbol.
+#
+# Los topes son los numeros MEDIDOS hoy.  Bajarlos es el trabajo; subirlos tiene
+# que ser un acto deliberado y visible en el diff.
+ORACLE_MIN_BOTH_PASS=550     # hoy: 557
+ORACLE_MAX_DIVERGE=1         # hoy: 1 · TruncateTest.TruncateNonWriteable
+ORACLE_MAX_ABSENT=70         # hoy: 66 · la cola que el corte por tiempo dejo afuera
+
+# 1 · ¿TERMINO la suite?  gtest cierra con «[==========] N tests … ran».  Sin esa
+#     linea, todo lo que sigue es una medicion parcial y no se puede comparar.
+suite_complete=1
+if LC_ALL=C grep -aqE '\[=+\] [0-9]+ tests? from [0-9]+ test suites? ran' "$SLOG"; then
+    echo "PASS · la suite LLEGO AL FINAL dentro de sotOs"
+else
+    suite_complete=0
+    started=$(LC_ALL=C grep -aoE 'Running [0-9]+ tests' "$SLOG" | tail -1)
+    lastcase=$(LC_ALL=C grep -aoE '\[ +(OK|FAILED) +\] [A-Za-z][^ ]*' "$SLOG" | tail -1)
+    echo "FAIL · la suite NO TERMINO · $started · se corto en: $lastcase"
+    echo "       todo lo que falta se cuenta como «never reported» y NO es un fallo"
+    echo "       de implementacion: es una medicion truncada."
+    fail=1
+fi
+
+# 2 · los tres numeros contra sus topes
+n_both=$(LC_ALL=C sed -n 's/.*· \([0-9]*\) BOTH PASS .*/\1/p' "$RESULTLOG" 2>/dev/null | head -1)
+n_div=$( LC_ALL=C sed -n 's/.*· \([0-9]*\) diverge .*/\1/p'   "$RESULTLOG" 2>/dev/null | head -1)
+n_abs=$( LC_ALL=C sed -n 's/.*· \([0-9]*\) never reported.*/\1/p' "$RESULTLOG" 2>/dev/null | head -1)
+if [ -n "${n_both:-}" ]; then
+    # El piso SI vale truncada: son casos que corrieron y coincidieron.  Si baja,
+    # o hay una regresion real o el corte llego antes — las dos cosas hay que
+    # mirarlas.
+    [ "$n_both" -ge "$ORACLE_MIN_BOTH_PASS" ] \
+        && echo "PASS · $n_both casos coinciden (piso $ORACLE_MIN_BOTH_PASS)" \
+        || { echo "FAIL · solo $n_both coinciden · el piso es $ORACLE_MIN_BOTH_PASS · REGRESION"; fail=1; }
+    [ "${n_div:-0}" -le "$ORACLE_MAX_DIVERGE" ] \
+        && echo "PASS · $n_div divergencia(s) (tope $ORACLE_MAX_DIVERGE)" \
+        || { echo "FAIL · $n_div divergencias · el tope es $ORACLE_MAX_DIVERGE"; fail=1; }
+    # EL TOPE DE AUSENTES SOLO VALE SI LA SUITE TERMINO.
+    #
+    # Con la corrida truncada, «cuantos no reportaron» mide donde cayo el corte
+    # —o sea la velocidad de la maquina de hoy— y no a sotOs.  Dos corridas
+    # seguidas dieron 66 y 72: el punto de corte se mueve solo.  Hacer fallar el
+    # portin por eso es contar DOS VECES la misma causa, que ya fallo arriba, y
+    # ademas mete un numero que cambia sin que nadie toque el codigo.
+    if [ "$suite_complete" -eq 1 ]; then
+        [ "${n_abs:-0}" -le "$ORACLE_MAX_ABSENT" ] \
+            && echo "PASS · $n_abs sin reportar (tope $ORACLE_MAX_ABSENT)" \
+            || { echo "FAIL · $n_abs casos sin reportar · el tope es $ORACLE_MAX_ABSENT"; fail=1; }
+    else
+        echo "INFO · $n_abs sin reportar · SINTOMA del corte, no se cuenta aparte"
+    fi
+fi
+
+echo "=== $( [ $fail -eq 0 ] && echo 'GVISOR-ORACLE: PASS' || echo 'GVISOR-ORACLE: FAIL' ) ==="
 # Preservar el serial de ESTA corrida.
 #
 # $SLOG es una ruta fija, asi que la siguiente sonda angosta lo pisa.  Eso
