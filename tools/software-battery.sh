@@ -170,7 +170,11 @@ A
 fase_b() {
   cat <<'B'
 echo === 1 dinamico de la distro ===
-top -bn1 2>&1 | head -3
+for f in stat meminfo uptime vmstat loadavg cpuinfo; do printf "%-9s " "$f"; head -c 40 /proc/$f 2>&1 | tr '\n' ' '; echo; done
+top -bn1 > /tmp/t.txt 2>/tmp/t.err; echo "top_rc=$? out=$(wc -c < /tmp/t.txt) err=$(wc -c < /tmp/t.err)"
+head -c 200 /tmp/t.err
+head -3 /tmp/t.txt
+ps aux 2>&1 | head -2
 echo === 2 script con shebang ===
 printf '#!/bin/sh\necho SCRIPT_OK $(id -u)\n' > /tmp/s.sh; chmod +x /tmp/s.sh; /tmp/s.sh
 echo === 3 python ===
