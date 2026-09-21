@@ -2,8 +2,11 @@
 #
 # Solo hechos.  Los instantes son absolutos (segundos desde la epoca) para que
 # nadie tenga que recalcular una duracion: dos recalculos se separan.
-name       = "prod-db-01"
-hostname   = "prod-db-01"
+# El nombre de maquina es el MISMO que nombra la proyeccion: estos hechos no
+# describen otra caja, describen ESTA.  Dos catalogos paralelos con nombres
+# distintos es justo la contradiccion que el modulo viene a impedir.
+name       = "debian-app-01"
+hostname   = "debian-app-01"
 user       = "deploy"
 uid        = 1000
 gid        = 1000

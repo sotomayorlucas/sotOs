@@ -15,14 +15,16 @@ set(PERSONA_PKGS_HEADER
 # La caja no tiene de donde leer archivos del host, asi que los hechos
 # declarativos viajan como arreglos C.  Se GENERAN: una copia a mano se
 # separaria del .toml el dia que alguien edite uno de los dos.
+file(GLOB PERSONA_TOMLS "${CMAKE_SOURCE_DIR}/persona/*.toml")
 set(PERSONA_BLOBS_HEADER "${CMAKE_BINARY_DIR}/include/lucas/persona_blobs.h")
 add_custom_command(
     OUTPUT "${PERSONA_BLOBS_HEADER}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/include/lucas"
     COMMAND bash "${CMAKE_SOURCE_DIR}/scripts/gen-persona-blobs.sh" "${PERSONA_BLOBS_HEADER}"
-    DEPENDS "${CMAKE_SOURCE_DIR}/scripts/gen-persona-blobs.sh"
-            "${CMAKE_SOURCE_DIR}/persona/ci-runner-07.toml"
-            "${CMAKE_SOURCE_DIR}/persona/prod-db-01.toml"
+    # La lista de personas se DESCUBRE, no se escribe: escrita a mano, renombrar
+    # un .toml rompe el build con un "missing and no known rule" que no dice que
+    # el archivo se llama distinto ahora.  Me paso.
+    DEPENDS "${CMAKE_SOURCE_DIR}/scripts/gen-persona-blobs.sh" ${PERSONA_TOMLS}
     COMMENT "Embebiendo las personas declarativas"
     VERBATIM)
 add_custom_target(persona-blobs-header DEPENDS "${PERSONA_BLOBS_HEADER}")

@@ -104,7 +104,7 @@ int main(void)
      * Las de arriba se construyen en codigo para probar las REGLAS.  Estas se
      * leen del disco para probar que lo que se embarca las cumple: una regla
      * que nadie aplica a los datos reales no protege nada. */
-    const char *reales[] = { "persona/prod-db-01.toml", "persona/ci-runner-07.toml" };
+    const char *reales[] = { "persona/debian-app-01.toml", "persona/rhel-web-01.toml" };
     for (unsigned i = 0; i < sizeof reales / sizeof reales[0]; ++i) {
         char buf[16384]; long n = 0;
         FILE *f = fopen(reales[i], "rb");

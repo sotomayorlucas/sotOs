@@ -2,8 +2,8 @@
 #
 # Nombre de maquina y usuario DISTINTOS de la persona A, y otra red: es lo que
 # permite probar que quien proyecta estos hechos no los tiene escritos adentro.
-name       = "ci-runner-07"
-hostname   = "ci-runner-07"
+name       = "rhel-web-01"
+hostname   = "rhel-web-01"
 user       = "builder"
 uid        = 1100
 gid        = 1100
