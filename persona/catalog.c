@@ -14,7 +14,7 @@
  */
 #include "persona.h"
 
-#define PERSONA_REG_MAX 8
+#define PERSONA_REG_MAX 4   /* hay dos · cuatro deja margen sin costar */
 
 static Persona  g_reg[PERSONA_REG_MAX];
 static int      g_n;

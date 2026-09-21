@@ -1,0 +1,57 @@
+/* sotOs · Sentinel · ver sentinel.h */
+#include "sentinel.h"
+
+static SentinelEvent g_ev[SENTINEL_MAX_EV];
+static int g_n;        /* cuantos hay              */
+static int g_head;     /* donde entra el proximo   */
+
+static void cpy(char *d, const char *s)
+{
+    int i = 0;
+    if (!s) { d[0] = 0; return; }
+    while (s[i] && i < SENTINEL_STR_MAX - 1) { d[i] = s[i]; ++i; }
+    d[i] = 0;
+}
+
+static int s_eq(const char *a, const char *b)
+{
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == 0 && *b == 0;
+}
+
+void sentinel_note(SentinelKind kind, int32_t pid, const char *domain,
+                   const char *ground_truth, const char *presented,
+                   const char *observation)
+{
+    SentinelEvent *e = &g_ev[g_head];
+    e->kind = (uint8_t)kind;
+    e->pid  = pid;
+    cpy(e->domain, domain);
+    cpy(e->ground_truth, ground_truth);
+    cpy(e->presented, presented);
+    cpy(e->observation, observation);
+    g_head = (g_head + 1) % SENTINEL_MAX_EV;
+    if (g_n < SENTINEL_MAX_EV) ++g_n;
+}
+
+int sentinel_count(void) { return g_n; }
+
+/* En orden de llegada · el indice 0 es el mas viejo que sobrevive. */
+const SentinelEvent *sentinel_at(int i)
+{
+    if (i < 0 || i >= g_n) return 0;
+    int start = (g_n == SENTINEL_MAX_EV) ? g_head : 0;
+    return &g_ev[(start + i) % SENTINEL_MAX_EV];
+}
+
+void sentinel_reset(void) { g_n = 0; g_head = 0; }
+
+int sentinel_divergences(void)
+{
+    int k = 0;
+    for (int i = 0; i < g_n; ++i) {
+        const SentinelEvent *e = sentinel_at(i);
+        if (!s_eq(e->ground_truth, e->presented)) ++k;
+    }
+    return k;
+}

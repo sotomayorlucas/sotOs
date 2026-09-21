@@ -16,6 +16,8 @@
  */
 
 #include <stddef.h>   /* offsetof · the dirent64 header size the transcoder walks */
+#include <persona/sentinel.h>
+#include <persona/persona.h>
 #include <sotos/pidrand.h>   /* sotos_pid_display · the randomized pid a guest sees */
 #include <orch/sotbox.h>     /* SOTBOX_MAX_SLOTS / sotbox_get_slot · F_SETOWN's ESRCH */
 #include "handlers.h"
@@ -2086,6 +2088,31 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     /* persona-coherence · hide the glibc multiarch dir from the Alpine honey
      * session (musl persona has no /lib/x86_64-linux-gnu).  ENOENT on open. */
     if (lucas_persona_hides(st, path)) return -(int64_t)2;
+
+    /* ── ¿ALGUIEN TOCO UN SEÑUELO? ────────────────────────────────────────
+     *
+     * Un señuelo existe PARA SER ENCONTRADO, asi que lo unico que importa es
+     * cuando alguien lo abre, quien, y que creyo estar abriendo.  Se sirve
+     * como cualquier otro archivo: una respuesta distinta seria el rastro que
+     * lo delata.  La comparacion es contra los HECHOS declarativos y no contra
+     * una lista aparte — una segunda lista se separaria de la persona. */
+    {
+        const Persona *pa_d = persona_active();
+        if (pa_d) {
+            for (int di = 0; di < pa_d->n_decoy; ++di) {
+                const char *dp = pa_d->decoy[di].path;
+                int k = 0;
+                while (dp[k] && dp[k] == path[k]) ++k;
+                if (dp[k] == 0 && path[k] == 0) {
+                    sentinel_note(SENTINEL_DECOY_TOUCHED, st->synthetic_pid,
+                                  dp, "señuelo", "archivo comun", "apertura");
+                    printf("[sentinel] decoy_touched pid=%d path=%s\n",
+                           st->synthetic_pid, dp);
+                    break;
+                }
+            }
+        }
+    }
     lucas_persona_rewrite(st, path, sizeof(path));   /* /lib64 → donde estan */
     lucas_persona_lib_private(st, path, sizeof(path)); /* … y la de SU distro si la hay */
 

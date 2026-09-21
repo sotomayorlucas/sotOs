@@ -22,11 +22,20 @@
 
 #include <stdint.h>
 
-#define PERSONA_STR_MAX    128
-#define PERSONA_MAX_IFACES   4
-#define PERSONA_MAX_PROCS   32
-#define PERSONA_MAX_FILES   32
-#define PERSONA_MAX_DECOYS   8
+/* ── LOS TOPES, Y POR QUE SON CHICOS ──────────────────────────────────────
+ *
+ * Cada persona ocupa espacio estatico en la caja, y la caja arranca con un
+ * presupuesto ajustado: con 32 programas y 32 archivos por persona, mas un
+ * catalogo de 8, el arranque se colgaba antes de llegar a la consola.  No dio
+ * un error de memoria — se quedo quieto, que es peor.
+ *
+ * Los topes son los que hacen falta para describir una maquina creible, no los
+ * que entrarian «por las dudas». */
+#define PERSONA_STR_MAX     96
+#define PERSONA_MAX_IFACES   2
+#define PERSONA_MAX_PROCS    8
+#define PERSONA_MAX_FILES    8
+#define PERSONA_MAX_DECOYS   4
 
 /* Una interfaz de red · direccion, salida y resolutor. */
 typedef struct {

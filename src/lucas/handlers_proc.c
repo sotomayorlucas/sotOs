@@ -16,6 +16,7 @@
 #include <lucas/fs_trace.h>
 #include <lucas/procd_view.h>
 #include <persona/persona.h>       /* los hechos declarativos */
+#include <persona/sentinel.h>      /* verdad · presentado · observado */
 #include <lucas/persona_session.h>   /* M3 · per-session persona context (uname nodename) */
 #include <orch/sotbox.h>
 #include <procd/functor.h>
@@ -309,6 +310,16 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
             if (pa && pa->hostname[0])        strcpy(utsname.nodename, pa->hostname);
             else if (have_ctx && pc.host[0])  strcpy(utsname.nodename, pc.host);
             else                              utsname.nodename[0] = '\0';
+
+            /* ── QUEDA ANOTADO · los tres campos ──────────────────────────
+             *
+             * La verdad de abajo es como se llama ESTA maquina de verdad; lo
+             * presentado es lo que se acaba de contestar.  Guardar los dos por
+             * separado es lo que despues permite contestar en que se esta
+             * mintiendo — un registro que solo guarda lo ultimo es una lista
+             * de actividad, no una cuenta de lo que se sostiene. */
+            sentinel_note(SENTINEL_QUERY, st->synthetic_pid, "identidad",
+                          "sotOs", utsname.nodename, "consulta del sistema");
         }
         /* release/version SALEN DE LA PERSONA · el `uname -a` de una sesion
          * tiene que coincidir con SU `/proc/version`, y la unica forma de que
