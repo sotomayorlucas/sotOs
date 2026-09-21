@@ -135,6 +135,38 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
             /* Regular files are always readable + writable in POSIX. */
             return IOMUX_READABLE | IOMUX_WRITABLE;
         case LUCAS_FD_SOCKET:
+            /* ── UN SOCKET NETLINK CON VOLCADO EN COLA ESTA LEGIBLE ────────
+             *
+             * `ss` hace poll(POLLIN) sobre el socket ANTES de leerlo.  Un
+             * socket comun cae mas abajo y sale WRITABLE pero nunca READABLE,
+             * asi que el poll no devolvia nada y `ss` se quedaba esperando
+             * para siempre — la sesion entera colgada en `ss -tln`.
+             *
+             * El volcado ya estaba armado y entregado (medido: 284 bytes,
+             * 5 sockets).  Lo que faltaba era DECIR que habia algo para leer.
+             * Sin volcado pendiente no esta legible, que es lo que permite a
+             * `ss` terminar en vez de releer. */
+            if (e->is_netlink) {
+                /* SIEMPRE legible, haya volcado o no.
+                 *
+                 * Marcarlo legible solo con volcado pendiente dejaba a `ss`
+                 * bloqueado en el poll de DESPUES de leer: ya tenia los datos,
+                 * volvia a preguntar «¿hay mas?», y el poll no contestaba
+                 * nunca.  Medido: el volcado se entregaba (284 B, 5 sockets) y
+                 * el serial no mostraba ni una llamada mas del proceso.
+                 *
+                 * Un socket que siempre dice «proba a leer» es fiel a lo que
+                 * pasa despues: la lectura devuelve EAGAIN y `ss` termina.  Lo
+                 * que no se puede es dejarlo mudo. */
+                /* Legible SOLO con volcado en cola.  «Siempre legible» fue un
+                 * parche para el cuelgue y arriesga un giro en vacio:
+                 * poll(legible) → recvmsg(EAGAIN) → poll… sin imprimir nada.
+                 * La causa real era otra (el pid de la respuesta), asi que
+                 * esto vuelve a decir la verdad. */
+                int mask = IOMUX_WRITABLE;
+                if (e->netlink_dump_pending) mask |= IOMUX_READABLE;
+                return mask;
+            }
             /* Wayland broker fd: requests are accepted synchronously (always
              * writable); readable iff a buffered compositor reply (wl_rx) is
              * pending.  libwayland polls POLLIN before recvmsg in roundtrip.

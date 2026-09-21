@@ -23,6 +23,8 @@
 #include <lucas/truth.h>     /* truth-core · single source of truth (exe/cmdline/cwd) */
 #include <libsot/sot_session.h>  /* libsot · operator session view (sotctl sessions) */
 #include <lucas/persona_session.h>  /* el hostname sale del MISMO catalogo que uname */
+#include <lucas/net_sockets.h>      /* la MISMA tabla que `ss` lee por netlink */
+static int proc_render_net_tcp(char *out, int cap, int want_v6);
 
 /* Per-companion state pointer · so the backend can read st->synthetic_pid. */
 typedef struct {
@@ -793,15 +795,10 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
             /* /net/tcp · persona-coherent listeners (sshd :22 uid0, postgres :5432
              * uid70 on all + loopback) and the attacker's established SSH (st 01).
              * Hex local_address = LE-IP:port; st 0A=LISTEN, 01=ESTABLISHED. */
-            { "/net/tcp",
-              "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
-              "   0: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 14501 1 0000000000000000 100 0 0 10 0\n"
-              "   1: 00000000:1538 00000000:0000 0A 00000000:00000000 00:00000000 00000000    70        0 14622 1 0000000000000000 100 0 0 10 0\n"
-              "   2: 0100007F:1538 00000000:0000 0A 00000000:00000000 00:00000000 00000000    70        0 14623 1 0000000000000000 100 0 0 10 0\n"
-              "   3: 0F02000A:0016 0202000A:D54E 01 00000000:00000000 02:000A2F38 00000000     0        0 31204 4 0000000000000000 20 4 30 10 -1\n" },
-            { "/net/tcp6",
-              "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
-              "   0: 00000000000000000000000000000000:0016 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 14502 1 0000000000000000 100 0 0 10 0\n" },
+            /* /net/tcp y /net/tcp6 los ARMA proc_render_net_tcp() desde
+             * lucas_net_socks[] · ver include/lucas/net_sockets.h.  `ss` lee la
+             * misma tabla por netlink, asi que las dos puertas no se pueden
+             * contradecir. */
             { "/key-users", "    0:    12 11/11 8/1000000 142/25000000\n" },
         };
         /* `/proc/sys/kernel/hostname` · EL MISMO nodename que devuelve `uname`.
@@ -818,6 +815,19 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
          * por otra puerta.  Se resuelven juntos para que no haya forma de que
          * uno se actualice y otro no. */
         {
+            /* `/proc/net/tcp{,6}` · armados desde lucas_net_socks[], la misma
+             * tabla que contesta `ss` por netlink.  Ver net_sockets.h. */
+            if (strcmp(path, "/net/tcp") == 0 || strcmp(path, "/net/tcp6") == 0) {
+                int rc = alloc_handle(1, &h);
+                if (rc) return rc;
+                int bn = proc_render_net_tcp(h->buf, (int)sizeof(h->buf),
+                                             path[8] == '6');
+                if (bn < 0) bn = 0;
+                if ((size_t)bn > sizeof(h->buf)) bn = (int)sizeof(h->buf);
+                h->buf_len = (size_t)bn;
+                *out_handle = h;
+                return 0;
+            }
             /* `/proc/version` · el banner COMPUESTO, no una cadena guardada. */
             if (strcmp(path, "/version") == 0) {
                 proc_state_t *psb = (proc_state_t *)backend;
@@ -995,6 +1005,47 @@ static int op_close(void *backend, void *handle) {
     if (!h) return -9;
     h->kind = 0;
     return 0;
+}
+
+
+/* ── /proc/net/tcp{,6} DESDE LA TABLA ─────────────────────────────────────
+ *
+ * El formato del kernel: local y remoto como IP-hex:PUERTO-hex, la IP en el
+ * orden en que esta en memoria (little endian en x86, por eso 10.0.2.15 se
+ * escribe 0F02000A).  `st` es el estado en hex.  Ver net_sockets.h para por
+ * que esto no es una cadena fija.
+ *
+ * Devuelve los bytes escritos. */
+static int proc_render_net_tcp(char *out, int cap, int want_v6)
+{
+    int n = 0;
+    const char *hdr = want_v6
+      ? "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+      : "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+    n += snprintf(out + n, (size_t)(cap - n), "%s", hdr);
+
+    int sl = 0;
+    for (int i = 0; i < LUCAS_NET_SOCKS_N && n < cap - 160; ++i) {
+        const lucas_net_sock_t *k = &lucas_net_socks[i];
+        if (want_v6 != (k->family == 6)) continue;
+        /* la IP tal como la guarda la maquina · el kernel vuelca la palabra */
+        uint32_t lo = __builtin_bswap32(k->local_ip);
+        uint32_t re = __builtin_bswap32(k->remote_ip);
+        if (want_v6) {
+            n += snprintf(out + n, (size_t)(cap - n),
+                "%4d: %08X%08X%08X%08X:%04X %08X%08X%08X%08X:%04X %02X "
+                "00000000:00000000 00:00000000 00000000 %5u        0 %lu 1 0000000000000000 100 0 0 10 0\n",
+                sl++, 0, 0, 0, lo, k->local_port, 0, 0, 0, re, k->remote_port,
+                k->state, k->uid, (unsigned long)k->inode);
+        } else {
+            n += snprintf(out + n, (size_t)(cap - n),
+                "%4d: %08X:%04X %08X:%04X %02X 00000000:00000000 00:00000000 "
+                "00000000 %5u        0 %lu 1 0000000000000000 100 0 0 10 0\n",
+                sl++, lo, k->local_port, re, k->remote_port, k->state,
+                k->uid, (unsigned long)k->inode);
+        }
+    }
+    return n;
 }
 
 static int64_t op_read(void *backend, void *handle, void *buf,

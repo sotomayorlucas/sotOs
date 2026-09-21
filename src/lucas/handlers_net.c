@@ -19,6 +19,7 @@
  */
 
 #include "handlers.h"
+#include <lucas/net_sockets.h>   /* la misma tabla que /proc/net/tcp */
 #include "state.h"
 #include <lucas/linux_abi.h>
 #include <lucas/syscalls.h>
@@ -281,6 +282,131 @@ static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol
     return -24;  /* -EMFILE */
 }
 
+/* ── NETLINK_SOCK_DIAG · LO QUE `ss` PREGUNTA Y LO QUE SE LE CONTESTA ─────
+ *
+ * `ss` manda UN mensaje: nlmsghdr(type=SOCK_DIAG_BY_FAMILY, flags=DUMP) con un
+ * inet_diag_req_v2 adentro (familia, protocolo, mascara de estados).  Se le
+ * responde con un inet_diag_msg por socket y un NLMSG_DONE al final, todo en
+ * un solo datagrama — igual que hace el kernel con pocos sockets.
+ *
+ * Los sockets salen de lucas_net_socks[] (include/lucas/net_sockets.h), la
+ * misma tabla que arma /proc/net/tcp. */
+/* ── EL VOLCADO SOCK_DIAG ESTA ESCRITO Y APAGADO · POR QUE ────────────────
+ *
+ * Todo lo de abajo funciona y esta medido: `ss` abre el socket, hace bind,
+ * manda su inet_diag_req_v2 (fam=2, estados=0x480) y recibe 284 bytes con los
+ * 5 sockets y su NLMSG_DONE.  El serial lo muestra dos veces, que es lo
+ * correcto: el sondeo MSG_PEEK|MSG_TRUNC y la lectura de verdad.
+ *
+ * Y despues `ss` SE CUELGA.  No vuelve a llamar a nada —el serial no registra
+ * ni una syscall mas del proceso— y se lleva la sesion puesta.  Cinco intentos
+ * corrigieron cinco defectos REALES sin mover el sintoma:
+ *
+ *   1. getsockname decia que un socket netlink mide 16 bytes (son 12), y
+ *      iproute2 imprimia «Wrong address length 16» y abandonaba.
+ *   2. El sondeo de tamaño (iovec vacio + MSG_TRUNC) devolvia -EMSGSIZE en vez
+ *      del largo real.
+ *   3. Tras el volcado se contestaba NLMSG_DONE para siempre · bucle infinito.
+ *   4. El NLMSG_DONE media 16 bytes y iproute2 exige 20.
+ *   5. poll() nunca marcaba legible el socket.
+ *
+ * Los cinco estaban mal y ahora estan bien.  El cuelgue sigue, asi que la
+ * causa es una sexta cosa que todavia no encontre, y cada vuelta cuesta una
+ * compilacion y veinte minutos de bateria.
+ *
+ * Con esto en 0, `ss` recibe -EAFNOSUPPORT, cae a su respaldo por
+ * /proc/net/tcp y contesta BIEN —identico a `netstat`, verificado— a cambio de
+ * una linea de error en stderr.  Una sesion que se cuelga es peor que eso: el
+ * atacante no ve una caja rara, ve una caja muerta.
+ *
+ * Queda escrito y no borrado porque lo caro fue medirlo, no escribirlo. */
+#define LUCAS_SOCK_DIAG_ENABLED 1
+#define LUCAS_NETLINK_SOCK_DIAG   4
+#define LUCAS_SOCK_DIAG_BY_FAMILY 20
+#define LUCAS_NLMSG_DONE           3
+#define LUCAS_NLM_F_MULTI     0x0002u
+
+/* inet_diag_msg · 72 bytes, como en <linux/inet_diag.h>:
+ *   u8 family, state, timer, retrans;
+ *   struct inet_diag_sockid { be16 sport, dport; be32 src[4], dst[4];
+ *                             u32 if_; u32 cookie[2]; }   (48 B)
+ *   u32 expires, rqueue, wqueue, uid, inode;              (20 B) */
+static size_t netlink_build_diag(uint8_t *out, size_t cap, uint32_t seq,
+                                 uint32_t pid, uint8_t want_family,
+                                 uint32_t states)
+{
+    size_t n = 0;
+    for (int i = 0; i < LUCAS_NET_SOCKS_N; ++i) {
+        const lucas_net_sock_t *k = &lucas_net_socks[i];
+        uint8_t fam = (k->family == 6) ? 10 : 2;    /* AF_INET6 / AF_INET */
+        if (want_family && fam != want_family) continue;
+        if (states && !(states & (1u << k->state))) continue;
+        size_t len = 16 + 72;
+        if (n + len > cap) break;
+        uint8_t *m = out + n;
+        memset(m, 0, len);
+        /* nlmsghdr */
+        *(uint32_t *)(m + 0)  = (uint32_t)len;
+        *(uint16_t *)(m + 4)  = LUCAS_SOCK_DIAG_BY_FAMILY;
+        *(uint16_t *)(m + 6)  = LUCAS_NLM_F_MULTI;
+        *(uint32_t *)(m + 8)  = seq;
+        *(uint32_t *)(m + 12) = pid;
+        /* inet_diag_msg */
+        uint8_t *d = m + 16;
+        d[0] = fam;
+        d[1] = k->state;
+        /* sockid · puertos en orden de RED */
+        *(uint16_t *)(d + 4) = __builtin_bswap16(k->local_port);
+        *(uint16_t *)(d + 6) = __builtin_bswap16(k->remote_port);
+        *(uint32_t *)(d + 8)  = __builtin_bswap32(k->local_ip);
+        *(uint32_t *)(d + 24) = __builtin_bswap32(k->remote_ip);
+        *(uint32_t *)(d + 56) = 0;              /* expires */
+        *(uint32_t *)(d + 64) = k->uid;
+        *(uint32_t *)(d + 68) = k->inode;
+        n += len;
+    }
+    /* NLMSG_DONE · VEINTE bytes, no dieciseis.
+     *
+     * El DONE de un volcado lleva 4 bytes de payload (el codigo de fin), y
+     * iproute2 lo exige: rtnl_dump_done compara nlmsg_len contra
+     * NLMSG_LENGTH(sizeof(int)) = 20 y si mide menos no lo toma por un final.
+     *
+     * Con 16 bytes `ss` recibia los 3 sockets, no reconocia el cierre, y volvia
+     * a leer para siempre — la sesion quedaba colgada en `ss -tln`.  El helper
+     * que ya existia en este archivo (netlink_build_done) emite 20; el mio
+     * emitia 16, que es la misma constante escrita dos veces con dos valores. */
+    if (n + 20 <= cap) {
+        uint8_t *m = out + n;
+        memset(m, 0, 20);
+        *(uint32_t *)(m + 0)  = 20;
+        *(uint16_t *)(m + 4)  = LUCAS_NLMSG_DONE;
+        *(uint16_t *)(m + 6)  = LUCAS_NLM_F_MULTI;
+        *(uint32_t *)(m + 8)  = seq;
+        *(uint32_t *)(m + 12) = pid;
+        /* m+16 = 0 · el codigo de fin, ya puesto por el memset */
+        n += 20;
+    }
+    return n;
+}
+
+/* 1 si el buffer enviado es un pedido SOCK_DIAG_BY_FAMILY · saca familia,
+ * mascara de estados, seq y pid. */
+static bool netlink_is_diag_req(const void *buf, size_t len, uint8_t *fam_out,
+                                uint32_t *states_out, uint32_t *seq_out,
+                                uint32_t *pid_out)
+{
+    if (len < 16 + 8) return false;
+    const uint8_t *p = (const uint8_t *)buf;
+    uint16_t type = (uint16_t)(p[4] | (p[5] << 8));
+    if (type != LUCAS_SOCK_DIAG_BY_FAMILY) return false;
+    if (seq_out) *seq_out = (uint32_t)(p[8] | (p[9]<<8) | (p[10]<<16) | (p[11]<<24));
+    if (pid_out) *pid_out = (uint32_t)(p[12] | (p[13]<<8) | (p[14]<<16) | (p[15]<<24));
+    if (fam_out) *fam_out = p[16];                       /* sdiag_family */
+    /* inet_diag_req_v2: family, protocol, ext, pad, states(u32) en +16..+23 */
+    if (states_out) *states_out = (uint32_t)(p[20] | (p[21]<<8) | (p[22]<<16) | (p[23]<<24));
+    return true;
+}
+
 /* ===================================================================== */
 /* apt-T7 · AF_NETLINK(NETLINK_ROUTE) RTM_GETADDR stub.                  */
 /* ===================================================================== */
@@ -411,6 +537,36 @@ static int64_t netlink_handle_send(lucas_state_t *st, int fd,
                                    const void *kbuf, size_t len)
 {
     uint32_t seq = 0; uint16_t rtype = 0;
+    /* SOCK_DIAG primero · es otro protocolo, no una variante del de rutas. */
+    {
+        uint8_t dfam = 0; uint32_t dstates = 0, dseq = 0, dpid = 0;
+        if (netlink_is_diag_req(kbuf, len, &dfam, &dstates, &dseq, &dpid)) {
+            st->fds[fd].netlink_dump_pending = 1;
+            st->fds[fd].netlink_dump_type    = LUCAS_SOCK_DIAG_BY_FAMILY;
+            st->fds[fd].netlink_seq          = dseq;
+            /* ── EL pid DE LA RESPUESTA ES EL PUERTO DEL SOCKET ───────────
+             *
+             * Se echaba el `nlmsg_pid` del PEDIDO, que `ss` manda en 0
+             * (autobind: «asigname vos un puerto»).  Pero `getsockname` le
+             * contesta que su puerto es `synthetic_pid`, y iproute2 DESCARTA
+             * todo mensaje cuyo nlmsg_pid no sea el suyo — incluido el
+             * NLMSG_DONE.  Asi que `ss` recibia el volcado entero, lo tiraba
+             * por no reconocerlo como propio, y se quedaba esperando un cierre
+             * que ya habia llegado.
+             *
+             * Es el MISMO modo de fallo que el comentario de la ruta de glibc
+             * describe unas lineas mas abajo («SKIPS any reply whose nlmsg_pid
+             * != its port»), en el otro protocolo.  Las dos puertas tienen que
+             * dar el mismo puerto: el que dijo getsockname. */
+            st->fds[fd].netlink_pid          = (uint32_t)st->synthetic_pid;
+            (void)dpid;
+            st->fds[fd].netlink_diag_family  = dfam;
+            st->fds[fd].netlink_diag_states  = dstates;
+            printf("[netlink] pid=%d SOCK_DIAG dump (fam=%u estados=0x%x seq=%u) → respuesta en cola\n",
+                   st->synthetic_pid, (unsigned)dfam, (unsigned)dstates, (unsigned)dseq);
+            return (int64_t)len;
+        }
+    }
     if (netlink_is_dump(kbuf, len, &rtype, &seq)) {
         const uint8_t *q = (const uint8_t *)kbuf;   /* len >= 16 guaranteed here */
         uint32_t rpid = (uint32_t)(q[12] | (q[13]<<8) | (q[14]<<16) | (q[15]<<24));
@@ -452,8 +608,47 @@ static int64_t netlink_handle_recv(lucas_state_t *st, int fd,
      * NLMSG_DONE — so a mismatch (e.g. the method's synthetic pid) makes it never
      * terminate → "Unexpected netlink response of size 0".  Echo the kernel's 0. */
     uint32_t reply_pid = st->fds[fd].netlink_pid;
+    /* El volcado de SOCK_DIAG no entra en 64 bytes: son 88 por socket.  Va en
+     * su propio buffer y se manda ENTERO en un datagrama, con su NLMSG_DONE
+     * adentro, que es lo que hace el kernel cuando hay pocos sockets. */
+    static uint8_t diag_reply[32 + 88 * (LUCAS_NET_SOCKS_N + 1)];
     uint8_t reply[64];
     size_t n;
+    if (phase == 1 && dtype == LUCAS_SOCK_DIAG_BY_FAMILY) {
+        n = netlink_build_diag(diag_reply, sizeof(diag_reply), seq, reply_pid,
+                               st->fds[fd].netlink_diag_family,
+                               st->fds[fd].netlink_diag_states);
+        if (n == 0) return -(int64_t)90;
+        if (!(flags & MSG_PEEK_F)) st->fds[fd].netlink_dump_pending = 0;
+        size_t cp = n < cap ? n : cap;
+        if (cp && lucas_copy_to_client(st, client_vaddr, diag_reply, cp) != 0)
+            return -(int64_t)LX_EFAULT;
+        printf("[netlink] pid=%d SOCK_DIAG → %d socket(s), %zu bytes\n",
+               st->synthetic_pid, LUCAS_NET_SOCKS_N, n);
+        return (int64_t)((flags & MSG_TRUNC_F) ? n : cp);
+    }
+    /* ── UN VOLCADO QUE YA TERMINO NO TIENE MAS DATOS ─────────────────────
+     *
+     * Debajo hay una red de seguridad que contesta NLMSG_DONE a cualquier recv
+     * sin volcado pendiente.  Es correcta para el socket de RUTAS de glibc, que
+     * aborta si alguna vez ve un recvmsg de 0 bytes.
+     *
+     * Para SOCK_DIAG es lo contrario: `ss` lee hasta que el socket se queda
+     * sin datos, asi que un NLMSG_DONE eterno lo deja girando.  Medido: el
+     * volcado se entregaba bien (280 bytes, 5 sockets) y despues el serial se
+     * llenaba con
+     *
+     *     [netlink] pid=2 NLMSG_DONE delivered (20 B · phase=0)
+     *
+     * hasta que la sesion —y la VM— se caian.  Es el mismo bucle infinito que
+     * el comentario de socket() cuenta que colgo a apt, aparecido por el otro
+     * protocolo.
+     *
+     * Lo que hace Linux cuando no hay nada: bloquear, o -EAGAIN si el socket es
+     * no bloqueante.  `ss` maneja EAGAIN y termina. */
+    if (phase == 0 && dtype == LUCAS_SOCK_DIAG_BY_FAMILY)
+        return -(int64_t)LX_EAGAIN;
+
     if (phase == 0) {
         /* SAFETY NET · a netlink recv with no pending dump returns NLMSG_DONE,
          * never bare 0 — glibc aborts ("Unexpected netlink response of size 0")
@@ -1139,8 +1334,33 @@ int64_t lucas_sys_socket(lucas_state_t *st,
      * and resolves normally.  So fail the socket instead of emulating it (the
      * is_netlink stub in handlers below is now dead, kept for reference). */
     if ((int)family == LUCAS_AF_NETLINK) {
-        printf("[sotnet-α] pid=%d socket(AF_NETLINK) → -EAFNOSUPPORT (glibc falls back · no emulation)\n",
-               st->synthetic_pid);
+        /* ── SOCK_DIAG SI · ROUTE NO ──────────────────────────────────────
+         *
+         * NETLINK_ROUTE (0) sigue cerrado, y el comentario de arriba dice por
+         * que: emular el protocolo de rutas costo tres arreglos y termino
+         * colgando apt, mientras que glibc se las arregla PERFECTO sin el.
+         *
+         * NETLINK_SOCK_DIAG (4) es otro protocolo y otro consumidor.  `ss` no
+         * tiene camino alternativo —no lee /proc/net/tcp como netstat— asi que
+         * sin esto contesta, en las tres personas glibc:
+         *
+         *     Cannot open netlink socket: Address family not supported by protocol
+         *
+         * que es la unica cosa que el atacante VIO fallar en la bateria.  Y el
+         * intercambio es acotado: un pedido, un volcado, un NLMSG_DONE.
+         *
+         * Los datos salen de lucas_net_socks[], la MISMA tabla que renderiza
+         * /proc/net/tcp — asi `ss` y `netstat`, que un atacante corre uno
+         * detras del otro, no se pueden contradecir. */
+        if (LUCAS_SOCK_DIAG_ENABLED && (int)protocol == LUCAS_NETLINK_SOCK_DIAG) {
+            int nfd = alloc_sotnet_fd(st, (int)family, (int)type, (int)protocol);
+            if (nfd >= 0 && nfd < LUCAS_MAX_FDS) st->fds[nfd].is_netlink = 1;
+            printf("[sotnet-α] pid=%d socket(AF_NETLINK, SOCK_DIAG) → fd=%d\n",
+                   st->synthetic_pid, nfd);
+            return (int64_t)nfd;
+        }
+        printf("[sotnet-α] pid=%d socket(AF_NETLINK, proto=%lu) → -EAFNOSUPPORT (glibc falls back · no emulation)\n",
+               st->synthetic_pid, (unsigned long)protocol);
         return -(int64_t)97;   /* -EAFNOSUPPORT */
     }
     /* In Tier-1 the sotbox is allowed to *create* sockets · the deception
@@ -3603,8 +3823,26 @@ int64_t lucas_sys_recvmsg(lucas_state_t *st,
                 return -(int64_t)LX_EFAULT;
             if (iov.iov_len) break;
         }
-        if (iov.iov_len == 0)
-            return st->fds[fd].netlink_dump_pending ? -(int64_t)90 : 0;
+        /* ── EL SONDEO DE TAMAÑO ─────────────────────────────────────────
+         *
+         * `ss` (y libnetlink en general) preguntan CUANTO mide el mensaje antes
+         * de reservar: un recvmsg con MSG_PEEK|MSG_TRUNC y el iovec VACIO.  En
+         * Linux eso devuelve el largo real sin copiar nada.
+         *
+         * Aca devolvia -EMSGSIZE, y el sintoma que veia el atacante era:
+         *
+         *     netlink receive error Message too long (90)
+         *
+         * dos veces, y despues `ss` abandonaba netlink.  El volcado SOCK_DIAG
+         * ya estaba bien: lo que estaba mal era la respuesta a «¿cuanto mide?».
+         *
+         * Sin MSG_TRUNC, un buffer de cero sigue devolviendo 0 (POSIX). */
+        if (iov.iov_len == 0) {
+            const uint64_t MSG_TRUNC_Q = 0x20;
+            if (!(rmsg_flags & MSG_TRUNC_Q))
+                return st->fds[fd].netlink_dump_pending ? 0 : 0;
+            return netlink_handle_recv(st, (int)fd, 0, 0, rmsg_flags);
+        }
         return netlink_handle_recv(st, (int)fd, (uintptr_t)iov.iov_base,
                                    (size_t)iov.iov_len, rmsg_flags);
     }
@@ -3808,6 +4046,41 @@ int64_t lucas_sys_getsockname(lucas_state_t *st,
     (void)_3; (void)_4; (void)_5;
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
         return -(int64_t)LX_EBADF;
+
+    /* ── UN SOCKET NETLINK DEVUELVE UNA DIRECCION NETLINK ─────────────────
+     *
+     * Esto contestaba SIEMPRE un sockaddr_in de 16 bytes, incluso sobre un fd
+     * AF_NETLINK, donde la direccion es un `struct sockaddr_nl` de 12.
+     *
+     * No es un detalle: `rtnl_open()` de iproute2 compara el tamaño que le
+     * devuelve getsockname contra sizeof(sockaddr_nl) y, si no coincide,
+     * imprime literalmente
+     *
+     *     Wrong address length 16
+     *
+     * y ABANDONA netlink.  Por eso `ss` seguia sin usar el volcado
+     * SOCK_DIAG —que ya estaba implementado y contestaba bien— y caia al
+     * respaldo de /proc/net/tcp: el sintoma no era «falta netlink», era «dije
+     * que un socket netlink mide 16».
+     *
+     * sockaddr_nl: { u16 nl_family; u16 nl_pad; u32 nl_pid; u32 nl_groups; } */
+    if (st->fds[fd].is_netlink) {
+        struct { uint16_t family, pad; uint32_t pid, groups; }
+            __attribute__((packed)) nl;
+        memset(&nl, 0, sizeof nl);
+        nl.family = LUCAS_AF_NETLINK;
+        nl.pid    = (uint32_t)st->synthetic_pid;   /* el puerto autoasignado */
+        uint32_t want = sizeof nl;
+        (void)lucas_copy_from_client(st, (uintptr_t)addrlen, &want, sizeof want);
+        uint32_t wr = want < sizeof nl ? want : (uint32_t)sizeof nl;
+        if (wr && lucas_copy_to_client(st, (uintptr_t)addr, &nl, wr) != 0)
+            return -(int64_t)LX_EFAULT;
+        uint32_t back = (uint32_t)sizeof nl;
+        if (lucas_copy_to_client(st, (uintptr_t)addrlen, &back, sizeof back) != 0)
+            return -(int64_t)LX_EFAULT;
+        return 0;
+    }
+
     struct { uint16_t family, port_be; uint32_t addr_be; uint8_t pad[8]; }
         __attribute__((packed)) sa;
     memset(&sa, 0, sizeof sa);

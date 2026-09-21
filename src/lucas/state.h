@@ -367,6 +367,11 @@ typedef struct lucas_fd {
     uint8_t   netlink_dump_type;  /* RTM_GETADDR(22) or RTM_GETLINK(18) · phase-1 reply shape */
     uint32_t  netlink_seq;
     uint32_t  netlink_pid;   /* the request's nlmsg_pid · echoed in the reply (glibc skips a pid mismatch) */
+    /* NETLINK_SOCK_DIAG · lo que `ss` pidio: que familia y que estados.  Es
+     * otro protocolo que el de rutas (ver handlers_net.c), por eso son campos
+     * propios y no se reusan los de arriba. */
+    uint8_t   netlink_diag_family;
+    uint32_t  netlink_diag_states;
 
     /* F_SETOWN / F_SETOWN_EX / F_SETSIG · who is notified when this descriptor
      * becomes ready, and with which signal.  sotOs does not deliver SIGIO yet,
