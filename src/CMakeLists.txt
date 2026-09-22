@@ -352,6 +352,11 @@ set(SOTFS_SYSROOT_INCLUDE "${CMAKE_SOURCE_DIR}/src/test/musl-x86_64/include")
 set(SOTFS_MUSL_LIB "${CMAKE_SOURCE_DIR}/src/test/musl-x86_64/lib")
 set(SOTFS_LIBTCC1 "${CMAKE_SOURCE_DIR}/src/test/tcc-bin/libtcc1.a")
 set(SOTFS_SYSROOT_LIB "${CMAKE_BINARY_DIR}/sysroot-lib")
+# El tccdir que tcc.bin trae compilado adentro (/usr/local/lib/tcc).  runmain.o
+# y libtcc1.a son lo que `tcc -run` linkea SIEMPRE; sin ellos ahi el compilador
+# corre y no compila.  Ver scripts/build-sysroot.sh.
+set(SOTFS_RUNMAIN_O "${CMAKE_SOURCE_DIR}/src/test/tcc-bin/runmain.o")
+set(SOTFS_SYSROOT_TCC "${CMAKE_BINARY_DIR}/sysroot-tcc")
 # v2-real-vfs · committed recursive lib tree (subdirs + the libvfsprobe.so ->
 # libvfsprobe.so.1 symlink) staged with `cp -a` so symlinks survive as LNK.
 set(SOTFS_SYSROOT_TREE "${CMAKE_SOURCE_DIR}/src/test/sysroot-lib")
@@ -539,11 +544,14 @@ add_custom_target(sotfs-img ALL
     # ntdll reads these at init.  Guarded: a no-op if build/wine-sysroot/share is
     # absent (tools/wine-stage.sh not run).
     COMMAND bash -c "test -d '${SOTFS_WINE_STAGE}/share' && cp -a '${SOTFS_WINE_STAGE}/share/.' '${SOTFS_SYSROOT_SHARE}/' || echo '[wine] share subset absent'"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${SOTFS_SYSROOT_TCC}"
+    COMMAND ${CMAKE_COMMAND} -E copy "${SOTFS_RUNMAIN_O}" "${SOTFS_LIBTCC1}" "${SOTFS_SYSROOT_TCC}/"
     COMMAND bash "${SOTFS_SYSROOT_PACKER}" "${SOTFS_IMG_PATH}"
             "${SOTFS_SYSROOT_INCLUDE}"
             "${SOTFS_SYSROOT_LIB}"
             "${SOTFS_SYSROOT_SHARE}"
             "${SOTFS_SYSROOT_BIN}"
+            "${SOTFS_SYSROOT_TCC}"
     BYPRODUCTS "${SOTFS_IMG_PATH}"
     # Sin numeros · los tenia escritos a mano y quedaron en 592/320/332 cuando
     # el layout ya iba por 628/356/368.  Un mensaje de VERIFICACION que informa

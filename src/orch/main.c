@@ -487,6 +487,36 @@ void orch_record_python_argv(const char *const argv[])
     g_python_argc = i;
 }
 
+/* La sesion que corrio `python` · sin esto su salida no llega al cable SSH. */
+uint32_t           g_python_cow_session = 0;
+
+/* La sesion de origen se registra POR SEPARADO de argv a proposito: el argv lo
+ * arma el execve del hijo que se va a morir, y el cow_session es de la sesion
+ * que lo lanzo · son dos hechos de dueños distintos. */
+void orch_record_python_session(uint32_t conn) { g_python_cow_session = conn; }
+
+/* ── UNA CAJA ASINCRONA HEREDA LA CONSOLA DE SU SESION ────────────────────
+ *
+ * Para que la salida de una caja llegue al CABLE SSH hacen falta tres cosas a
+ * la vez: `console_interactive`, `console_src = SSH_RING`, y un `cow_session`
+ * igual a la conexion viva (ver lucas_stdio_emit_byte y lucas_ssh_out_to_wire).
+ * `sotbox_spawn_into` pone cow_session en 0, asi que hay que restaurarlo
+ * DESPUES del spawn.
+ *
+ * Estaban copiadas en apt, apk y heavy-exec — y el pool de PYTHON no las
+ * tenia, asi que `python3 -c 'print(1)'` por SSH no mostraba nada: el
+ * atacante veia un comando que no imprime y sale 0, que no es lo que hace
+ * ningun host real.  Tres lineas repetidas en tres lugares son tres lugares
+ * que hay que acordarse de tocar; la cuarta vez no se acordo nadie.
+ *
+ * Con `conn` en 0 la caja queda como estaba: salida al serial, no al cable. */
+static void orch_box_inherit_session(lucas_state_t *st, uint32_t conn)
+{
+    st->cow_session         = conn;
+    st->console_interactive = 1;
+    st->console_src         = LUCAS_CONSOLE_SRC_SSH_RING;
+}
+
 void orch_spawn_python_pool(void)
 {
     static lucas_state_t s_py_st;
@@ -518,6 +548,12 @@ void orch_spawn_python_pool(void)
         extern void sotbox_spawn_set_envp_next(const char *const envp[]);
         extern const char *const TRUSTED_SHELL_PY_ENVP[];  /* defined later · writable PIP_TARGET */
         sotbox_spawn_set_envp_next(TRUSTED_SHELL_PY_ENVP);
+    } else {
+        /* El canary tampoco puede salir con los avisos de prefijo · ver
+         * SOTOS_PY_HOME.  Antes no se le fijaba envp y heredaba el de fabrica. */
+        extern void sotbox_spawn_set_envp_next(const char *const envp[]);
+        extern const char *const CANARY_PY_ENVP[];
+        sotbox_spawn_set_envp_next(CANARY_PY_ENVP);
     }
     printf("[python] (%s) spawn argc=%d argv0=%s · %lu bytes · %s\n",
            py_trusted ? "trusted-egress" : "canary",
@@ -527,6 +563,13 @@ void orch_spawn_python_pool(void)
     printf("[python] (%s) spawn rc=%d slot=%d\n",
            py_trusted ? "trusted-egress" : "canary",
            rc, rc == 0 ? s_py_st.slot_index : -1);
+    /* LA SALIDA TIENE QUE VOLVER A QUIEN PREGUNTO · ver
+     * orch_box_inherit_session.  Sin esto `python3 -c 'print(1)'` por SSH no
+     * imprimia nada: la salida salia por el serial, o sea a la consola del
+     * OPERADOR y no a la sesion del atacante.  Un interprete que no contesta
+     * es de las cosas mas faciles de notar. */
+    if (rc == 0 && g_python_cow_session != 0)
+        orch_box_inherit_session(&s_py_st, g_python_cow_session);
     /* Console FOCUS · hand keyboard input to the python box so the shell (busybox,
      * parked at its prompt) stops competing for it (no display glitch) AND the
      * REPL can be Ctrl-D'd to exit → its heavy arena is released (no OOM-pileup).
@@ -608,9 +651,7 @@ void orch_spawn_apt_pool(void)
         /* sotbox_spawn_into memset cow_session to 0 — restore the originating
          * session so apt's /var/lib/apt writes are session-tagged + contained,
          * the Debian persona resolves, and the box streams stdout to the SSH ring. */
-        s_apt_st.cow_session         = g_apt_cow_session;
-        s_apt_st.console_interactive = 1;
-        s_apt_st.console_src         = LUCAS_CONSOLE_SRC_SSH_RING;
+        orch_box_inherit_session(&s_apt_st, g_apt_cow_session);
         /* `sudo apt …` → run the pool (and its forked dpkg, via *child=*parent)
          * euid-root so dpkg doesn't refuse "requires superuser privilege".  The
          * honey shell itself stays uid 1000; containment is VFS-session-based. */
@@ -687,9 +728,7 @@ void orch_spawn_apk_pool(void)
         /* Restore the originating Alpine session: apk's writes are session-tagged +
          * contained, the persona resolves, stdout streams to the SSH ring, runs root
          * (Tier-2 cow contains it).  NO console focus (apk doesn't read stdin). */
-        s_apk_st.cow_session         = r->cow_session;
-        s_apk_st.console_interactive = 1;
-        s_apk_st.console_src         = LUCAS_CONSOLE_SRC_SSH_RING;
+        orch_box_inherit_session(&s_apk_st, r->cow_session);
         s_apk_st.euid_root           = 1;
         s_apk_st.pkg_install         = 1;  /* exempt apk's mass-file-ops from the RANSOMWARE curvature alert */
     }
@@ -775,9 +814,7 @@ void orch_spawn_heavy_exec_pool(void)
         return;
     }
     if (rc == 0) {
-        s_hx_st.cow_session         = g_hx_cow_session;
-        s_hx_st.console_interactive = 1;
-        s_hx_st.console_src         = LUCAS_CONSOLE_SRC_SSH_RING;
+        orch_box_inherit_session(&s_hx_st, g_hx_cow_session);
         s_hx_st.euid_root           = g_hx_euid_root;
         /* Interactive TUI (micro reads stdin keystrokes + draws the screen) · take
          * console focus like the python REPL so the attacker's input reaches it;
@@ -2236,10 +2273,40 @@ const char *const EGRESS_PY_ENVP[] = {
  * to writable /tmp/site-packages (sotfs blkdev) and PYTHONPATH puts it on
  * sys.path so the freshly-installed package imports.  (The demos keep their own
  * explicit --target /tmp/sp and are unaffected — they use EGRESS_PY_ENVP.) */
+/* ── PYTHONHOME · SIN ESTO EL INTERPRETE SE DELATA SOLO ───────────────────
+ *
+ * python3.12-static viene compilado con prefijo `/install`, y como
+ * /install/lib/python3.12 no existe como DIRECTORIO (la stdlib es un zip),
+ * CPython no encuentra sus "landmarks" y lo dice en voz alta antes de
+ * cualquier salida del programa:
+ *
+ *     Could not find platform independent libraries <prefix>
+ *     Could not find platform dependent libraries <exec_prefix>
+ *
+ * Un python de Fedora o de Debian NO imprime eso.  Son dos renglones gratis
+ * para quien este mirando, y aparecieron recien cuando la salida empezo a
+ * llegar a la sesion SSH — antes iban al serial, donde el atacante no las
+ * veia y nosotros tampoco las mirabamos.
+ *
+ * Con PYTHONHOME puesto, CPython confia en el prefijo y no sale a buscarlo.
+ * PYTHONDONTWRITEBYTECODE evita que intente escribir __pycache__ sobre un
+ * montaje de solo lectura, que seria el segundo renglon raro. */
+#define SOTOS_PY_HOME "PYTHONHOME=/install"
+
+const char *const CANARY_PY_ENVP[] = {
+    "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "HOME=/root",
+    "LANG=C.UTF-8",
+    SOTOS_PY_HOME,
+    "PYTHONDONTWRITEBYTECODE=1",
+    NULL,
+};
+
 const char *const TRUSTED_SHELL_PY_ENVP[] = {
     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     "HOME=/root",
     "SSL_CERT_FILE=/etc/ssl/cert.pem",
+    SOTOS_PY_HOME,
     "PYTHONDONTWRITEBYTECODE=1",
     "PIP_TARGET=/tmp/site-packages",
     "PYTHONPATH=/tmp/site-packages",

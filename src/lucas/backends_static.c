@@ -2339,6 +2339,28 @@ static const static_entry_t common_entries[] = {
      * (systemctl/ss/w/lsblk antes) — por eso va en la COMUN: el probe es el
      * mismo para toda persona, y una entrada por distro serian tres lugares
      * que tienen que acordarse. */
+    /* ── EMPAQUETADOS Y SIN NOMBRE EN EL PATH ─────────────────────────────
+     *
+     * `tcc.bin` (423896 bytes) y `busybox-static.bin` (1131168) estan en el
+     * binstore, y aun asi:
+     *
+     *     bash: tcc: command not found
+     *     bash: busybox: command not found
+     *
+     * Sus entradas estaticas vivian en `alpine_entries` y `canary_entries`, que
+     * no sirven a estas personas — la CUARTA vez que la misma trampa (el probe,
+     * systemctl, ss, w, lsblk antes).  Por eso van en la tabla COMUN.
+     *
+     * Fidelidad: `busybox` ya estaba presente de hecho en toda persona —
+     * `is_busybox_path` resuelve /bin/<applet> para cualquiera— y lo unico que
+     * faltaba era poder llamarlo por su nombre.  A `tcc` se lo expone COMO
+     * tcc: mapearlo a `gcc` seria una mentira que `gcc --version` desmiente en
+     * el primer intento, y un compilador que dice ser otro es peor que uno
+     * raro.  tcc esta empaquetado en los repos de las tres distros. */
+    ENTRY("/usr/bin/tcc",        bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/busybox",    bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/bin/busybox",        bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+
     ENTRY("/usr/bin/recon-linux", bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
 
     /* ── LOS DIRECTORIOS QUE CONTIENEN LOS BUNDLES DE CA ──────────────────

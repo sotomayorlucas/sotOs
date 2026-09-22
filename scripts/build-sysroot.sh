@@ -1,19 +1,31 @@
 #!/usr/bin/env bash
 # sotOs · bake the musl sysroot tree into sotfs.img [96,256 MiB).
 # Mirror of include/sotfs/layout.h + include/sotfs/sysroot.h · keep in sync.
-# USAGE: bash scripts/build-sysroot.sh <sotfs.img> <include-dir> <lib-dir> [share-dir] [bin-dir]
+# USAGE: bash scripts/build-sysroot.sh <sotfs.img> <include-dir> <lib-dir> [share-dir] [bin-dir] [tcc-dir]
 #   <include-dir> → /usr/include;  <lib-dir> → /usr/lib;  [share-dir] → /usr/share;
 #   [bin-dir] → /usr/bin (real apps + realpath() need /usr/bin to exist · Wine M1)
+#   [tcc-dir] → /usr/local/lib/tcc · el tccdir COMPILADO de tcc.bin (lo dice su
+#     propio binario: `strings tcc.bin | grep lib/tcc` → /usr/local/lib/tcc).
+#     Sin runmain.o ahi, un `tcc -run foo.c` contesta «file 'runmain.o' not
+#     found» aunque el objeto este en la imagen: estaba instalado en sotfs, que
+#     un sotbox ve como /tmp, y solo lo encontraba quien pasara `-B/tmp`.  Un
+#     atacante no pasa -B.
 #   (all recursive · subdirs + symlinks preserved as LNK entries)
 set -euo pipefail
-{ [ "$#" -ge 3 ] && [ "$#" -le 5 ]; } || { echo "usage: $0 <sotfs.img> <include-dir> <lib-dir> [share-dir] [bin-dir]" >&2; exit 2; }
-IMG="$1"; INC="$2"; LIB="$3"; SHARE="${4:-}"; BIN="${5:-}"
+{ [ "$#" -ge 3 ] && [ "$#" -le 6 ]; } || { echo "usage: $0 <sotfs.img> <include-dir> <lib-dir> [share-dir] [bin-dir] [tcc-dir]" >&2; exit 2; }
+IMG="$1"; INC="$2"; LIB="$3"; SHARE="${4:-}"; BIN="${5:-}"; TCC="${6:-}"
 
-python3 - "$IMG" "$INC" "$LIB" "$SHARE" "$BIN" <<'PY'
+# El envoltorio REENVIA lo que recibe · la primera version agrego el sexto
+# argumento al uso, a la validacion y al lado python, y se olvido de esta
+# linea: el arbol quedo staged y empaquetado en ninguna parte, con el conteo de
+# entradas sin moverse y `tcc -run` fallando igual.  Cuatro lugares para un
+# argumento es uno que se olvida.
+python3 - "$IMG" "$INC" "$LIB" "$SHARE" "$BIN" "$TCC" <<'PY'
 import os, struct, sys
 img, inc_dir, lib_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 share_dir = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else ""
 bin_dir   = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else ""
+tcc_dir   = sys.argv[6] if len(sys.argv) > 6 and sys.argv[6] else ""
 
 SYSROOT_OFFSET = 116 * 1024 * 1024          # SOTFS_SYSROOT_OFFSET (…->96->116 MiB · el binstore crecio 20 para los binarios reales de systemctl/ss/curl/openssl)
 DATA_OFFSET    = SYSROOT_OFFSET + 512 * 1024 # SOTFS_SYSROOT_DATA_OFFSET (64K -> 512K header+table area)
@@ -47,7 +59,20 @@ def pack_tree(src_dir, prefix):
     Subdirs → DIR entries; regular files → FILE; symlinks (to files or dirs,
     dangling included) → LNK preserving the textual target.  dirs.sort()
     in-place keeps the descent order — and so the image — deterministic."""
-    add_dir(prefix)
+    # ── LOS ANCESTROS DE LA BASE TAMBIEN SON DIRECTORIOS ──────────────────
+    #
+    # Esto agregaba la base como UNA entrada: con prefix="local/lib/tcc" el
+    # lector tenia /usr/local/lib/tcc y NO tenia /usr/local ni
+    # /usr/local/lib.  La caminata de rutas se cae en el primer componente que
+    # falta, asi que `tcc -run` seguia contestando «file 'runmain.o' not
+    # found» con el objeto empaquetado y en su sitio.
+    #
+    # Es el mismo defecto que tenian /etc/ssl y /install: abrir y caminar
+    # contestando distinto sobre la misma ruta.  Para las bases de un solo
+    # componente ("lib", "include") no cambia nada.
+    partes = [x for x in prefix.split("/") if x]
+    for i in range(1, len(partes) + 1):
+        add_dir("/".join(partes[:i]))
     for root, dirs, files in os.walk(src_dir):
         dirs.sort()
         rel = os.path.relpath(root, src_dir)
@@ -72,6 +97,8 @@ if share_dir:                   # /usr/share (optional · xkb data etc.)
     pack_tree(share_dir, "share")
 if bin_dir:                     # /usr/bin (Wine M1 · real apps + realpath() need it)
     pack_tree(bin_dir, "bin")
+if tcc_dir:                     # /usr/local/lib/tcc · el tccdir compilado de tcc
+    pack_tree(tcc_dir, "local/lib/tcc")
 
 # capacity guards · explicit (NOT assert: must survive PYTHONOPTIMIZE) and
 # BEFORE any image write — an over-long path would ljust-PAD past NAME and

@@ -369,6 +369,15 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
                 /* el probe adversarial · se corre como cualquier binario traido
                  * de afuera, por el mismo camino */
                 "recon-linux",
+                /* `busybox` · empaquetado y sin nombre en el PATH: contestaba
+                 * «command not found» en las tres personas glibc.  Faltaba en
+                 * las DOS listas (esta y la tabla estatica), que es por que
+                 * sobrevivio a los arreglos anteriores de la misma familia.
+                 * `tcc` NO va aqui: esta lista es para coreutils con import
+                 * por persona (busca `<distro>-<nombre>`), y tcc es un binario
+                 * suelto del binstore — ponerlo aqui daba «applet not found»,
+                 * que es peor que no encontrarlo. */
+                "busybox",
                 /* BASH · el shell en el que la sesion YA ESTA.
                  *
                  * `bash --version` contestaba `bash: command not found` en la
@@ -388,14 +397,16 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
             /* PYTHON NO PASA POR AQUI · lo intercepta antes el camino
              * `'python' → request orch CPython spawn + exit`, que arranca en
              * una sotbox aparte el interprete de 24 MiB que ya vive en la
-             * imagen.  Funciona —el log dice `[python] spawn rc=0`— pero su
-             * salida va a ESA caja y no vuelve a la terminal del atacante:
-             * `python3 --version` contesta una linea vacia.
+             * imagen.
              *
-             * Se probo un alias aqui y quedo MUERTO, porque el otro camino
-             * gana.  Un camino que nunca corre es un stub silencioso, asi que
-             * no queda ninguno: queda escrito donde esta el problema de verdad,
-             * que es el retorno de salida de ese spawn. */
+             * Este comentario decia que su salida «no vuelve a la terminal del
+             * atacante».  YA VUELVE: el pool de python hereda la consola de la
+             * sesion que lo lanzo (orch_box_inherit_session), igual que apt,
+             * apk y heavy-exec.  Lo que FALTA es el orden: el hijo del execve
+             * sale enseguida, asi que el prompt vuelve antes de que el
+             * interprete imprima, y `python3 -c 'print(1)'; echo fin` muestra
+             * `fin` primero.  Un alias aqui seguiria muerto —el otro camino
+             * gana— asi que sigue sin haber ninguno. */
 
             if (is_cu && is_glibc) {
                 char gname[64];
@@ -438,6 +449,22 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
     if (strcmp(base, "busybox-static.bin") != 0) {
         uint64_t off = 0;
         long sz = binstore_lookup(base, &off);
+        /* ── EL BINSTORE GUARDA ALGUNAS ENTRADAS CON SUFIJO ───────────────
+         *
+         * `tcc` esta empaquetado como `tcc.bin` —y asi lo nombran los smoke
+         * tests, por eso no se renombra— pero el comando que alguien escribe
+         * es `tcc`.  Sin este reintento el nombre no resolvia y la ejecucion
+         * caia al despachador de applets: «tcc: applet not found», con el
+         * binario de 423896 bytes presente en la imagen.
+         *
+         * Se reintenta UNA vez y solo si el nombre pelado no estaba: un
+         * `foo` que existe nunca se desvia a `foo.bin`. */
+        static char with_bin[80];
+        if (sz <= 0 && strlen(base) + 4 < sizeof(with_bin)) {
+            snprintf(with_bin, sizeof(with_bin), "%s.bin", base);
+            sz = binstore_lookup(with_bin, &off);
+            if (sz > 0) base = with_bin;
+        }
         if (sz > 0) {
             void *buf = orch_spawn_stage((size_t)sz);
             if (buf) {
@@ -1227,10 +1254,12 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             strcmp(base, "python3.12") == 0 || strcmp(base, "python2") == 0) {
             extern int  g_python_request;
             extern void orch_record_python_argv(const char *const argv[]);
+            extern void orch_record_python_session(uint32_t);
             extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                 uint64_t, uint64_t, uint64_t, uint64_t);
             printf("[execve] pid=%d · 'python' → request orch CPython spawn + exit\n", st->synthetic_pid);
             orch_record_python_argv(argv);
+            orch_record_python_session(st->cow_session);   /* la salida vuelve por ahi */
             g_python_request = 1;
             return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
         }
@@ -1263,6 +1292,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             extern int  g_shell_trusted_egress;
             extern int  g_python_request;
             extern void orch_record_python_argv(const char *const argv[]);
+            extern void orch_record_python_session(uint32_t);
             extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                 uint64_t, uint64_t, uint64_t, uint64_t);
             if (g_shell_trusted_egress) {
@@ -1275,6 +1305,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 pyargv[n] = NULL;
                 printf("[execve] pid=%d · 'pip' (trusted) → real python3 -m pip\n", st->synthetic_pid);
                 orch_record_python_argv(pyargv);
+                orch_record_python_session(st->cow_session);
                 g_python_request = 1;
                 return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
             }
