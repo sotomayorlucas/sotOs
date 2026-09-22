@@ -160,6 +160,14 @@ static inline int lucas_is_real_frame(seL4_CPtr cap)
 #define LUCAS_PARK_VFORK      9
 #define LUCAS_INITIAL_STACK   (64 * 1024)
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
+/* ── VENTANA DE MAP_32BIT ─────────────────────────────────────────────────
+ *
+ * Linux atiende MAP_32BIT desde una ventana baja propia.  Aca va justo debajo
+ * de LUCAS_MMAP_BASE para no pelearse con el asignador general, con su propio
+ * puntero incremental (mmap32_high_water): mezclarlos arrastraria uno de los
+ * dos fuera de su rango.  ~1 GiB, de sobra para lo que pide este flag. */
+#define LUCAS_MMAP32_BASE     0x10000000UL
+#define LUCAS_MMAP32_TOP      0x3F000000UL
 /* L13 · wl_shm pool guest vaddr window. Chosen clear of LUCAS_MMAP_BASE (0x40000000
  * anon high-water) and the D3/N3 lazy file-backed spans (PIE 0x100000000,
  * ld-musl 0x140000000). */
@@ -632,6 +640,7 @@ typedef struct lucas_state {
      * y el motivo del fallo no tenia nada que ver con el limite. */
     uintptr_t   brk_mapped_top;
     uintptr_t   mmap_high_water;
+    uintptr_t mmap32_high_water;   /* MAP_32BIT · ver LUCAS_MMAP32_BASE */
     /* vDSO arc · Task 4 · actual [vvar][vdso] mapping recorded by lucas_map_vdso
      * so /proc/self/maps emits the REAL span.  vvar_base == SOTOS_VDSO_BASE,
      * vdso_base == SOTOS_VDSO_EHDR, vdso_code_pages == ceil(blob/4096).

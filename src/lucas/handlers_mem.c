@@ -141,9 +141,42 @@ int64_t lucas_sys_brk(lucas_state_t *st, uint64_t new_brk,
  * mmap that does not return the requested address; honouring addr verbatim (via
  * the fresh-reserve path, which fails if occupied) stops that probe loop, which
  * otherwise retypes a fresh frame per attempt and exhausts the arena untyped. */
+/* MAP_32BIT · el nucleo TIENE que devolver una direccion por debajo de 2^32.
+ * Estaba sin implementar: el asignador ignoraba el flag y entregaba donde
+ * estuviera su puntero incremental.  El caso Map32Bit de gVisor pasaba o
+ * fallaba segun cuantos mmap hubieran corrido antes — o sea, por suerte, y
+ * un dia el bump cruzo los 4 GiB (0x103219000) y se puso rojo.  Un test que
+ * pasa por donde quedo un contador no estaba midiendo nada. */
+#define LX_MAP_32BIT 0x40
 #ifndef LX_MAP_FIXED_NOREPLACE
 #define LX_MAP_FIXED_NOREPLACE 0x100000
 #endif
+
+/* ── MAP_32BIT · ELEGIR POR DEBAJO DE 2^32 ────────────────────────────────
+ *
+ * Linux atiende este flag desde una ventana baja propia, y quien lo pide es
+ * porque NECESITA punteros de 32 bits.  Devolver una direccion alta no es una
+ * aproximacion: es la respuesta equivocada a una pregunta explicita.
+ *
+ * Estaba sin implementar y el caso Map32Bit de gVisor pasaba o fallaba segun
+ * cuantos mmap hubieran corrido antes — o sea por suerte.  Un dia el puntero
+ * incremental cruzo los 4 GiB (0x103219000) y se puso rojo; el test no estaba
+ * midiendo la caja, estaba midiendo donde habia quedado un contador.
+ *
+ * Devuelve 1 y escribe `out` si entra; 0 si la ventana se agoto, y entonces el
+ * llamador sigue por el camino general (mejor una direccion alta que un ENOMEM
+ * donde Linux entrega algo). */
+static int lucas_pick_32bit(lucas_state_t *st, size_t length, uintptr_t *out)
+{
+    if (st->mmap32_high_water == 0) st->mmap32_high_water = LUCAS_MMAP32_BASE;
+    uintptr_t c = st->mmap32_high_water
+                + (uintptr_t)sotos_arc4random_uniform(16) * 4096;
+    uintptr_t e = (c + length + 0xFFFUL) & ~0xFFFUL;
+    if (e <= c || e > LUCAS_MMAP32_TOP) return 0;
+    st->mmap32_high_water = e + 4096;   /* pagina de guarda, como el general */
+    *out = c;
+    return 1;
+}
 
 /* N3/D3 · register a lazy file-backed region (span reserved, no frames yet). */
 static int lucas_lazy_register(lucas_state_t *st, uintptr_t vstart, uintptr_t vend,
@@ -1921,6 +1954,10 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         uintptr_t rv;
         if ((flags & LX_MAP_FIXED) && addr != 0) {
             rv = addr & ~4095UL;
+        } else if ((flags & LX_MAP_32BIT) && addr == 0 &&
+                   lucas_pick_32bit(st, length, &rv)) {
+            /* Este es el camino que toma el caso Map32Bit de gVisor: pide
+             * PROT_NONE, y una reserva sin marcos tambien tiene direccion. */
         } else {
             if (st->mmap_high_water == 0) st->mmap_high_water = LUCAS_MMAP_BASE;
             rv = lucas_resv_skip(st, st->mmap_high_water, length);
@@ -1988,6 +2025,9 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
          * behaviour — and for a free address (wine's probe) returns addr, ending
          * the retry loop.  Do not touch mmap_high_water (addr is caller-chosen). */
         chosen_vaddr = addr & ~4095UL;
+    } else if ((flags & LX_MAP_32BIT) && addr == 0 &&
+               lucas_pick_32bit(st, length, &chosen_vaddr)) {
+        /* nada mas que hacer · ver lucas_pick_32bit */
     } else {
         if (st->mmap_high_water == 0) {
             st->mmap_high_water = LUCAS_MMAP_BASE;
