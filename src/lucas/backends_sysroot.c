@@ -170,7 +170,7 @@ static const sotfs_sysroot_entry_t *find_follow(const char *relpath, int *err)
     return NULL;
 }
 
-struct sysroot_handle { bool in_use; int entry_idx; };
+struct sysroot_handle { bool in_use; int pins; int entry_idx; };
 /* GLOBAL pool (shared across sotboxes).  A lazy file-backed mmap PINS its handle
  * past the guest's close() (handlers_fs.c · lazy_pinned) so on-demand faults can
  * still read — so a dynamic guest holds one handle per mapped shared library for
@@ -251,7 +251,46 @@ static int op_open(void *b, const char *path, int flags, uint32_t mode, void **o
 }
 
 static int op_close(void *b, void *h)
-{ (void)b; if (h) ((struct sysroot_handle *)h)->in_use = false; return 0; }
+{
+    (void)b;
+    if (!h) return 0;
+    struct sysroot_handle *hd = (struct sysroot_handle *)h;
+    /* ── UN HANDLE PINCHADO NO VUELVE AL POOL · ver vfs.h ─────────────────
+     *
+     * En Linux `mmap` retiene el archivo y cerrar el fd no invalida el mapeo.
+     * Aca el fd se cerraba, el slot volvia al pool, un `open` posterior lo
+     * reciclaba y los faults del mapeo leian con `in_use=false` → -EBADF.
+     *
+     * Medido con `python3 -c "print(1+1)"`: veinticinco paginas seguidas de
+     * la libc de 2 MB devolvieron EBADF, quedaron en ceros, la ejecucion
+     * salto adentro y la caja entro en BUCLE DE FAULT — que ademas dejaba sin
+     * medir a toda persona que corriera despues en la misma bateria.
+     *
+     * Este pool ya tenia endurecida la IDENTIDAD de los slots cerrados (el
+     * incidente de las NLS de Wine, mas abajo).  Faltaba la otra mitad: que
+     * un slot con un mapeo vivo no se cierre siquiera. */
+    /* ES UN CONTEO, NO UN BOOLEANO.
+     *
+     * Este pool reparte el MISMO slot a cajas distintas cuando abren el mismo
+     * archivo (ver alloc_handle_slot: «un slot cerrado que ya tiene idx»).  Con
+     * un booleano, la primera caja que termina lo despincha y le rompe el mapeo
+     * a la otra — que es exactamente lo que se veia: pin, unpin, y despues
+     * `in_use=0 idx=-1` con un mapeo vivo leyendo por ahi. */
+    if (hd->pins > 0) return 0;
+    hd->in_use = false;
+    return 0;
+}
+
+/* ── ver vfs.h · pin ──────────────────────────────────────────────────── */
+static int op_pin(void *b, void *h, int on)
+{
+    (void)b;
+    if (!h) return -9;
+    struct sysroot_handle *hd = (struct sysroot_handle *)h;
+    if (on) ++hd->pins;
+    else if (hd->pins > 0) --hd->pins;
+    return 0;
+}
 
 /* Allocate a fresh, independent handle for the same entry as `src` — see the
  * vfs_ops dup_handle contract.  The wine PE loader file-backed-mmaps page-aligned
@@ -526,7 +565,8 @@ static int64_t op_getdents(void *b, void *h, void *dirp, size_t count, int64_t *
 }
 
 static const vfs_ops_t sysroot_ops = {
-    .open = op_open, .close = op_close, .read = op_read, .write = NULL,
+    .open = op_open, .close = op_close, .pin = op_pin,
+    .read = op_read, .write = NULL,
     .stat = op_stat, .fstat = op_fstat, .getdents = op_getdents, .readlink = op_readlink,
     .dup_handle = op_dup_handle,
 };

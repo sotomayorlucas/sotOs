@@ -152,6 +152,18 @@ static int lucas_lazy_register(lucas_state_t *st, uintptr_t vstart, uintptr_t ve
                                const void *mount, void *handle) {
     for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
         if (st->lazy_regions[i].in_use) continue;
+        /* ── EL MAPEO RETIENE EL ARCHIVO ──────────────────────────────────
+         *
+         * Igual que en Linux: cerrar el fd no invalida el mapeo.  Sin esto el
+         * backend devolvia el handle a su pool, un `open` posterior lo
+         * reciclaba, y los faults de esta region leian por un slot con
+         * `in_use=false` — EBADF pagina tras pagina, la pagina en ceros, y la
+         * ejecucion saltando adentro.  Ver vfs.h · pin. */
+        {
+            const vfs_mount_t *mm = (const vfs_mount_t *)mount;
+            if (mm && mm->ops && mm->ops->pin && handle)
+                mm->ops->pin(mm->backend_state, handle, 1);
+        }
         st->lazy_regions[i] = (lucas_lazy_region_t){
             .in_use = true, .vstart = vstart, .vend = vend,
             .file_off = file_off, .file_len = file_len, .rights = rights,
@@ -216,6 +228,8 @@ void lucas_release_lazy_regions_unreferenced(lucas_state_t *st) {
         }
         if (referenced) { ++kept; continue; }
         const vfs_mount_t *m = (const vfs_mount_t *)r->mount;
+        if (m && m->ops && m->ops->pin && r->handle)
+            m->ops->pin(m->backend_state, r->handle, 0);   /* recien ahora se suelta */
         if (m && m->ops && m->ops->close && r->handle)
             m->ops->close(m->backend_state, r->handle);
         r->in_use = false; r->mount = NULL; r->handle = NULL;
@@ -252,6 +266,8 @@ void lucas_release_lazy_regions(lucas_state_t *st) {
          * cada region la libera quien la creo, y una sola vez. */
         if (r->owner_slot != st->slot_index) continue;
         const vfs_mount_t *m = (const vfs_mount_t *)r->mount;
+        if (m && m->ops && m->ops->pin && r->handle)
+            m->ops->pin(m->backend_state, r->handle, 0);   /* recien ahora se suelta */
         if (m && m->ops && m->ops->close && r->handle)
             m->ops->close(m->backend_state, r->handle);
         r->in_use = false;
@@ -337,10 +353,22 @@ int lucas_lazy_back_page_ex(lucas_state_t *st, uintptr_t fault_vaddr, int is_wri
                  * function pointer if it lands in a GOT/.data.rel.ro/vtable page.
                  * The return was previously discarded; surface a short read (it
                  * fires only on a real backend mismatch · verified silent here). */
-                if (got < 0 || (size_t)got != want)
-                    printf("[lazy] WARN short read · page=0x%lx off=%lu file_off=%lu want=%zu got=%ld\n",
+                if (got < 0 || (size_t)got != want) {
+                    /* ── EL AVISO TIENE QUE DECIR CONTRA QUE FALLO ────────
+                     *
+                     * Decia la pagina y el offset y nada mas.  Con eso, un
+                     * `got=-9` (EBADF) sobre una biblioteca de 2 MB no dice
+                     * ni que montaje la servia ni que handle murio, y hay que
+                     * salir a cruzar el `[mmap] lazy ok` de mil lineas antes
+                     * para enterarse.  El montaje y el handle son los dos
+                     * datos que nombran al culpable. */
+                    printf("[lazy] WARN short read · page=0x%lx off=%lu file_off=%lu "
+                           "want=%zu got=%ld · mount=%s handle=%p region=[0x%lx+%lu)\n",
                            (unsigned long)page, (unsigned long)off_in_region,
-                           (unsigned long)r->file_off, want, (long)got);
+                           (unsigned long)r->file_off, want, (long)got,
+                           (m && m->prefix) ? m->prefix : "?", r->handle,
+                           (unsigned long)r->vstart, (unsigned long)r->file_len);
+                }
             }
             sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
         }

@@ -101,6 +101,20 @@ typedef struct vfs_ops {
     int     (*open)     (void *backend, const char *path, int flags,
                           uint32_t mode, void **out_handle);
     int     (*close)    (void *backend, void *handle);
+    /* ── PINCHAR UN HANDLE MIENTRAS UN MAPEO LO USA ──────────────────────
+     *
+     * En Linux, `mmap` retiene el archivo: cerrar el fd NO invalida el mapeo.
+     * Aqui un mapeo diferido guarda el handle del backend, y si el backend lo
+     * devuelve a su pool, un fault posterior lee por un handle reciclado — o
+     * el archivo equivocado, en silencio, o EBADF.
+     *
+     * Medido con `python3 -c "print(1+1)"`: veinticinco paginas seguidas de
+     * una libc de 2 MB volvieron `got=-9` (EBADF), la pagina quedo en ceros,
+     * la ejecucion salto adentro y la caja entro en bucle de fault — lo que
+     * ademas envenenaba a toda persona que corriera despues.
+     *
+     * Opcional: un backend que no la implemente se comporta como antes. */
+    int     (*pin)      (void *backend, void *handle, int on);
     int64_t (*read)     (void *backend, void *handle, void *buf,
                           size_t count, int64_t cursor);
     int64_t (*write)    (void *backend, void *handle, const void *buf,

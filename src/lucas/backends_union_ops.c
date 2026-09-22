@@ -93,6 +93,7 @@ static int union_static_fallback_open(union_state_t *us, const char *suffix,
 
 typedef struct {
     bool             in_use;
+    int              pins;        /* cuantos mapeos diferidos lo usan · ver vfs.h */
     union_layer_t    layer;       /* which layer `sub` belongs to */
     void            *sub;         /* sub-handle from the tagged layer */
     /* getdents merge state (only used for directory handles): */
@@ -267,10 +268,41 @@ static int u_close(void *backend, void *handle)
         return rc;
     }
     const vfs_ops_t *ops = (uh->layer == UNION_UPPER) ? us->upper_ops : us->base_ops;
+    /* Pinchado = un mapeo diferido todavia lee por aca.  Cerrar el fd no
+     * cierra el archivo, igual que en Linux; el handle se libera cuando la
+     * region se suelta (lucas_release_lazy_regions → pin(0) → close). */
+    if (uh->pins > 0) return 0;
     void *st = (uh->layer == UNION_UPPER) ? (void *)&us->upper : us->base_state;
     int rc = (uh->sub && ops->close) ? ops->close(st, uh->sub) : 0;
     uh->in_use = false;
     return rc;
+}
+
+/* ── ver vfs.h · pin ──────────────────────────────────────────────────────
+ *
+ * Un handle pinchado NO vuelve al pool: `u_close` lo deja vivo y
+ * `union_handle_alloc` no lo puede reciclar (sigue `in_use`).  Sin esto, el
+ * slot se reasignaba, el `open` siguiente fallaba dejando `sub` en NULL, y
+ * los faults del mapeo leian por ahi: EBADF pagina tras pagina. */
+static int u_pin(void *backend, void *handle, int on)
+{
+    union_state_t *us = backend;
+    union_handle_t *uh = handle;
+    if (!uh) return -9;
+    if (on) ++uh->pins; else if (uh->pins > 0) --uh->pins;
+    /* Y SE PROPAGA HACIA ABAJO.  El union no lee: delega.  Pinchar solo el
+     * handle de arriba dejaba al de sysroot volver al pool, que es de donde
+     * salia el EBADF — el sintoma no se movio ni un byte hasta propagarlo. */
+    if (uh->sub) {
+        const vfs_ops_t *ops = (uh->layer == UNION_UPPER) ? us->upper_ops
+                             : (uh->layer == UNION_STATIC) ? &vfs_static_ops
+                             : us->base_ops;
+        void *st = (uh->layer == UNION_UPPER) ? (void *)&us->upper
+                 : (uh->layer == UNION_STATIC) ? vfs_static_state()
+                 : us->base_state;
+        if (ops && ops->pin) ops->pin(st, uh->sub, on);
+    }
+    return 0;
 }
 
 static int64_t u_read(void *backend, void *handle, void *buf, size_t count, int64_t cursor)
@@ -553,7 +585,8 @@ static void *u_dup_handle(void *backend, void *src)
 }
 
 static const vfs_ops_t union_ops = {
-    .open = u_open, .close = u_close, .read = u_read, .write = u_write,
+    .open = u_open, .close = u_close, .pin = u_pin,
+    .read = u_read, .write = u_write,
     .stat = u_stat, .fstat = u_fstat, .getdents = u_getdents, .readlink = u_readlink,
     .dup_handle = u_dup_handle, .truncate = u_truncate,
     .mkdir = u_mkdir, .unlink = u_unlink, .rmdir = u_rmdir, .rename = u_rename,
