@@ -573,11 +573,36 @@ static const vfs_ops_t sysroot_ops = {
 
 vfs_mount_t lucas_sysroot_mount(void)
 {
-    memset(g_handles, 0, sizeof(g_handles));
-    /* entry_idx == -1 marks a NEVER-USED (or closed /usr-root) slot · alloc_handle_slot
-     * prefers these over recycling a closed file slot, so closed NLS-section handles
-     * keep their identity for a later SCM_RIGHTS dup (see alloc_handle_slot). */
-    for (int i = 0; i < SYSROOT_MAX_HANDLES; ++i) g_handles[i].entry_idx = -1;
+    /* ── EL POOL ES GLOBAL · SE INICIALIZA UNA VEZ, NO POR MONTAJE ────────
+     *
+     * Esto hacia `memset(g_handles, 0, sizeof(g_handles))` en cada llamada — y
+     * esta funcion corre en `vfs_install_defaults`, o sea CADA VEZ QUE SE ARMA
+     * UNA sotBox.  El pool esta declarado global y compartido entre cajas a
+     * proposito (un mapeo diferido pincha su handle para toda la vida del
+     * mapeo), asi que cada caja nueva le borraba los handles VIVOS a todas las
+     * demas: `in_use=0`, `entry_idx=-1`, y los faults de un mapeo ajeno
+     * leyendo por ahi.
+     *
+     * Como se veia desde afuera: `python3 -c "print(1+1)"` no imprimia nada y
+     * la caja entraba en bucle de fault.  Veinticinco paginas seguidas de la
+     * libc de 2 MB volvian -EBADF, quedaban en ceros, y la ejecucion saltaba
+     * adentro de los ceros.  Y como el bucle deja la caja inservible, toda
+     * persona que corriera despues en la misma bateria quedaba sin medir.
+     *
+     * Un pool que se comparte y un reset que es por instancia: dos premisas
+     * que no podian ser ciertas a la vez, y nada las obligaba a estar de
+     * acuerdo.
+     *
+     * entry_idx == -1 marca un slot NUNCA USADO (o una raiz /usr cerrada) ·
+     * alloc_handle_slot los prefiere antes que reciclar el de otro archivo,
+     * para que un handle de seccion NLS cerrado conserve su identidad para un
+     * dup posterior por SCM_RIGHTS (ver alloc_handle_slot). */
+    static bool g_pool_lista;
+    if (!g_pool_lista) {
+        g_pool_lista = true;
+        memset(g_handles, 0, sizeof(g_handles));
+        for (int i = 0; i < SYSROOT_MAX_HANDLES; ++i) g_handles[i].entry_idx = -1;
+    }
     /* Eagerly read the entry table so '[sysroot] ready · N entries · mounted /usr'
      * prints at boot (when vfs_install_defaults runs) rather than on the first
      * /usr open/stat.  virtio-blk is ready by mount time — backends_sotfs.c

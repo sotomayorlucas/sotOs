@@ -2359,6 +2359,27 @@ static const static_entry_t common_entries[] = {
      * Van en la tabla COMUN porque el arbol de directorios no cambia de forma
      * con la distro; lo que cambia es CUAL bundle vive en cual, y de eso se
      * ocupa el campo `layout` de cada persona. */
+    /* ── LOS COMPONENTES INTERMEDIOS DE /install ──────────────────────────
+     *
+     * La stdlib de CPython se sirve como un zip desde el montaje
+     * `/install/lib` (backends_python_stdlib.c), pero `/install` no existia en
+     * ninguna tabla — y `lucas_path_walk_check` camina la ruta ANTES de
+     * resolver el montaje, asi que se caia en el primer componente:
+     *
+     *     ls -l /install/lib/python312.zip → No such file or directory
+     *
+     * con el montaje instalado en las 16 ranuras de cada caja y su backend sin
+     * inicializarse una sola vez (ninguno de sus tres mensajes salio nunca).
+     * CPython entonces no encontraba `encodings` y moria en init_fs_encoding:
+     * `python3 -c` no imprimia nada.
+     *
+     * Es el MISMO defecto que tenian los bundles de CA aqui abajo — abrir y
+     * caminar contestando distinto sobre la misma ruta — y se arregla igual:
+     * el directorio intermedio tiene que existir para que la caminata llegue
+     * al montaje. */
+    ENTRY("/install",                            "", LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/install/lib",                        "", LX_S_IFDIR | 0755, LX_DT_DIR),
+
     ENTRY("/etc/ssl",                            "", LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/ssl/certs",                      "", LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/pki",                            "", LX_S_IFDIR | 0755, LX_DT_DIR),

@@ -151,6 +151,30 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out)
     (void)backend;
     int rc = python_stdlib_lazy_init();
     if (rc != 0) return -2;
+    /* ── LA RAIZ DEL MONTAJE TIENE QUE PODER MIRARSE ──────────────────────
+     *
+     * Este backend solo aceptaba "/python312.zip" y contestaba ENOENT para
+     * "/", que es su propia raiz.  Como el montaje gana el prefijo mas largo,
+     * tapa a cualquier entrada estatica que uno ponga en /install/lib — asi
+     * que la caminata de rutas moria justo ahi:
+     *
+     *     ls -l /install/lib/python312.zip → No such file or directory
+     *
+     * con el zip presente (9796420 bytes) y el backend ya inicializado.
+     * CPython no encontraba `encodings`, moria en init_fs_encoding, y
+     * `python3 -c` no imprimia nada.
+     *
+     * Un montaje cuya raiz no se puede stat'ear es un directorio que existe
+     * para abrir y no para mirar · la misma incoherencia que tenian los
+     * bundles de CA. */
+    if (path == NULL || path[0] == '\0' ||
+        (path[0] == '/' && path[1] == '\0')) {
+        memset(out, 0, sizeof(*out));
+        out->st_mode  = LX_S_IFDIR | 0555;
+        out->st_nlink = 2;
+        out->st_ino   = 0x7715;
+        return 0;
+    }
     if (strcmp(path, "/python312.zip") != 0) return -2;
 
     memset(out, 0, sizeof(*out));
@@ -259,8 +283,17 @@ static const vfs_ops_t python_stdlib_ops = {
 
 vfs_mount_t lucas_python_stdlib_mount(void)
 {
-    /* Reset handle pool on every mount (defensive · supports re-mount cycles). */
-    memset(g_handles, 0, sizeof(g_handles));
+    /* ── UNA VEZ, NO POR MONTAJE ──────────────────────────────────────────
+     *
+     * Esto se llamaba "defensivo" y era lo contrario: esta funcion corre en
+     * `vfs_install_defaults`, o sea cada vez que se arma una sotBox, y el pool
+     * es global — asi que cada caja nueva le borraba los handles vivos a las
+     * demas.  Es el mismo defecto que tenia el pool de sysroot y que dejaba a
+     * un mapeo diferido leyendo por un slot recien blanqueado.  Aca todavia no
+     * habia mordido porque estos handles son de vida corta, pero la premisa
+     * («nadie mas esta usando el pool») era igual de falsa. */
+    static bool pool_lista;
+    if (!pool_lista) { pool_lista = true; memset(g_handles, 0, sizeof(g_handles)); }
 
     return (vfs_mount_t) {
         .prefix        = "/install/lib",
