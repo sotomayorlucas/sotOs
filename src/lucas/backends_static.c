@@ -1359,6 +1359,70 @@ static const char jenkins_netrc[] =
     "  login jenkins\n"
     "  password 6Kd2mQz8XwLp0Vn3\n";
 
+/* ── /etc/nsswitch.conf DE openSUSE · SIN ESTO NO HAY DNS ─────────────────
+ *
+ * Debian y Fedora tenian el suyo en sus tablas; openSUSE NO — y sin ese
+ * archivo glibc no tiene linea `hosts:`, asi que getaddrinfo no consulta DNS:
+ *
+ *     root@suse-ci-01:/> curl https://example.com/
+ *     curl: (6) Could not resolve host: example.com
+ *
+ * Eso es lo que venia reportado como «el HTTPS de openSUSE no funciona» y se
+ * habia buscado durante dos sesiones en los bundles de CA, en la ruta, en el
+ * CApath y en el lector.  No era TLS: la conexion nunca llegaba a intentarse.
+ * El sintoma decia «resolve» desde el principio; lo que faltaba era mirarlo
+ * en vez de seguir la hipotesis que ya tenia armada.
+ *
+ * Contenido real de Leap 15.6: `compat` para passwd/group/shadow (nss-compat),
+ * que es lo que la distinguia de Fedora — copiarle el de Fedora habria
+ * arreglado el DNS y dejado una maquina SUSE con el nsswitch de un RHEL. */
+static const char suse_nsswitch[] =
+    "# /etc/nsswitch.conf\n"
+    "#\n"
+    "# An example Name Service Switch config file. This file should be\n"
+    "# sorted with the most-used services at the beginning.\n"
+    "#\n"
+    "# Valid entries include:\n"
+    "#\n"
+    "#\tnisplus\t\t\tUse NIS+ (NIS version 3)\n"
+    "#\tnis\t\t\tUse NIS (NIS version 2), also called YP\n"
+    "#\tdns\t\t\tUse DNS (Domain Name Service)\n"
+    "#\tfiles\t\t\tUse the local files\n"
+    "#\tdb\t\t\tUse the /var/db databases\n"
+    "#\tcompat\t\t\tUse NIS on compat mode\n"
+    "#\n"
+    "\n"
+    /* `files`, NO `compat`.  Leap trae `compat` de fabrica, y copiarlo tal cual
+     * rompio el prompt en el acto:
+     *
+     *     I have no name!@suse-ci-01:/>
+     *
+     * `compat` se resuelve con el modulo nss-compat, que se carga con dlopen y
+     * no esta en la imagen; `files` lo atiende glibc por dentro.  Un prompt que
+     * dice «no tengo nombre» es un delator muchisimo peor que la diferencia
+     * entre dos palabras en este archivo — y ademas prueba que el archivo SE
+     * LEE, que era lo que habia que saber. */
+    "passwd:\tfiles\n"
+    "group:\tfiles\n"
+    "shadow:\tfiles\n"
+    "\n"
+    "hosts:\tfiles dns\n"
+    "networks:\tfiles dns\n"
+    "\n"
+    "aliases:\tfiles\n"
+    "ethers:\tfiles\n"
+    "gshadow:\tfiles\n"
+    "netgroup:\tfiles\n"
+    "protocols:\tfiles\n"
+    "publickey:\tfiles\n"
+    "rpc:\tfiles\n"
+    "services:\tfiles\n"
+    "automount:\tfiles\n"
+    "bootparams:\tfiles\n"
+    "netmasks:\tfiles\n"
+    "bootparams:\tfiles\n"
+    "\n";
+
 static const char suse_passwd[] =
     "root:x:0:0:root:/root:/bin/bash\n"
     "bin:x:1:1:bin:/bin:/sbin/nologin\n"
@@ -1441,6 +1505,33 @@ static const static_entry_t suse_entries[] = {
     ENTRY("/etc/passwd",         suse_passwd,          LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/group",          suse_group,           LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/shells",         suse_shells,          LX_S_IFREG | 0644, LX_DT_REG),
+    /* ── EL CApath TIENE QUE EXISTIR, AUNQUE ESTE VACIO ───────────────────
+     *
+     * `$OPENSSLDIR/certs` es el directorio de CA por defecto de OpenSSL 3, y
+     * en esta persona OPENSSLDIR es /etc/ssl (lo dice `openssl version -d`).
+     * No existia:
+     *
+     *     root@suse-ci-01:/> ls -d /etc/ssl/certs
+     *     ls: cannot access '/etc/ssl/certs': No such file or directory
+     *
+     * Y eso alcanza para tirar la verificacion ENTERA: curl llama
+     * SSL_CTX_load_verify_locations(CAfile, CApath) con los dos, y si el
+     * CApath no se puede abrir la llamada falla y NO carga ninguno de los dos
+     * — de ahi `curl: (60) unable to get local issuer certificate` con el
+     * bundle de 217769 bytes ahi al lado.
+     *
+     * Eso explica el resultado que habia dejado esto trabado dos sesiones:
+     * pasar `-CAfile <el mismo archivo>` daba 200, porque ese camino no lleva
+     * CApath.  La conclusion de entonces («no es el CApath, quitarlo no cambia
+     * nada») venia de quitar el directorio, que es justo lo que hace fallar la
+     * llamada.
+     *
+     * Van en ESTA tabla y no solo en la comun porque el union de /etc no las
+     * alcanzaba para esta persona. */
+    ENTRY("/etc/ssl",            "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+    ENTRY("/etc/ssl/certs",      "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
+
+    ENTRY("/etc/nsswitch.conf",  suse_nsswitch,        LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/resolv.conf",    etc_resolv_conf,      LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/zypp",           "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/zypp/repos.d",   "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
@@ -3321,6 +3412,54 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
         memcpy(de->d_name, name, name_len);
         written += reclen;
         ++h->next_child_idx;
+    }
+
+    /* ── UN ARCHIVO MONTADO APARECE EN SU DIRECTORIO ──────────────────────
+     *
+     * Los bundles de CA se sirven como MONTAJES de archivo en rutas exactas
+     * (/etc/ssl/cert.pem, /etc/ssl/ca-bundle.pem, …) y el listado sale de la
+     * tabla estatica, asi que no figuraban.  Medido en la persona openSUSE,
+     * cuyo OpenSSL declara `OPENSSLDIR: "/etc/ssl"`:
+     *
+     *     root@suse-ci-01:/> ls -l /etc/ssl/
+     *     total 0
+     *
+     * Un /etc/ssl VACIO en una maquina que hace TLS es de las cosas mas
+     * baratas de notar, y es la misma incoherencia que ya se arreglo dos veces
+     * hoy por el otro lado (abrir vs caminar): aca es abrir vs LISTAR.
+     *
+     * VA EN EL MISMO CURSOR que las tablas estaticas, y no aparte: la primera
+     * version emitia los montajes en CADA llamada a getdents, asi que `ls`
+     * recibia las mismas entradas para siempre y la sesion se moria sin un
+     * solo fault.  Un directorio se enumera una vez, y quien lleva la cuenta
+     * de por donde iba es `next_child_idx`.
+     *
+     * Es general: tambien hace visible python312.zip en /install/lib y los
+     * bundles de /etc/pki. */
+    {
+        const size_t base_m = (size_t)gd_n + COMMON_ENTRIES_COUNT;
+        lucas_state_t *stm = lucas_get_current_caller();
+        while (stm && h->next_child_idx >= base_m &&
+               h->next_child_idx < base_m + LUCAS_MAX_MOUNTS) {
+            const vfs_mount_t *mp = &stm->mount_table[h->next_child_idx - base_m];
+            if (!mp->prefix || !is_direct_child_of(h->entry->path, mp->prefix) ||
+                find_entry(mp->prefix)) {   /* ya lo tiene la tabla · no duplicar */
+                ++h->next_child_idx;
+                continue;
+            }
+            const char *nm = basename_of(mp->prefix);
+            size_t nlen = strlen(nm);
+            size_t reclen = (19 + nlen + 1 + 7) & ~7UL;
+            if (written + reclen > count) break;   /* el cursor queda para la proxima */
+            struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
+            de->d_ino    = 0x4D4E54000ULL + (uint64_t)(h->next_child_idx - base_m);
+            de->d_off    = (int64_t)(written + reclen);
+            de->d_reclen = (uint16_t)reclen;
+            de->d_type   = LX_DT_REG;
+            memcpy(de->d_name, nm, nlen + 1);
+            written += reclen;
+            ++h->next_child_idx;
+        }
     }
 
     /* apk-fs P2 · merge this Tier-2 session's route children of the static dir. */
