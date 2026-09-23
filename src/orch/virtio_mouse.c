@@ -75,7 +75,9 @@ static int      g_have_under;
 
 /*
  * Allocate one 4K page from the kernel, mapped at a static VA in the
- * 0x32000000 region (distinct from kbd's 0x31000000 and gpu's 0x30000000).
+ * 0x32000000 region (distinct from kbd's 0x31000000 and gpu's 0x33000000 ·
+ * gpu moved off 0x30000000, which collides with lwip_egress.c's own DMA
+ * pool at that same address — see virtio_gpu.c for the story).
  */
 static void *mouse_alloc_page(uintptr_t *pa)
 {

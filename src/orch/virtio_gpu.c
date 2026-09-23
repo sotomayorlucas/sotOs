@@ -161,7 +161,23 @@ int gpu_init(void)
     /* allocate fb as per-page frames mapped at consecutive vaddrs (so g_fb is a
      * contiguous virtual buffer to draw into); capture each paddr for backing. */
     {
-        static uintptr_t fb_va = 0x30000000UL;
+        /* NO 0x30000000 · lwip_egress.c YA es dueño de esa direccion (OEG_DMA_VBASE,
+         * su pool DMA de 2 MiB) desde antes de que este driver arranque — page_rights_diag.c
+         * ya dejo escrito, para OTRO intento, "v2 fijo la direccion en 0x30000000 ·
+         * ya estaba ocupada". El comentario de virtio_mouse.c decia "gpu's 0x30000000"
+         * como si fuera un rango libre asignado a este driver; era una SEGUNDA
+         * asignacion del mismo numero, no coordinada con lwip_egress.c.
+         *
+         * La colision no fallaba limpio: `sel4utils_map_page` sobre una VA que otro
+         * mapeo ya ocupa se cuelga (spin sin salida), no devuelve error — asi que esto
+         * nunca aparecia como "fb map fail @0", aparecia como un arranque que no
+         * terminaba nunca, y SOLO bajo `-display gtk`/`virtio-gpu-pci` (headless jamas
+         * llama a gpu_init · nunca lo disparaba).
+         *
+         * 0x33000000 · el siguiente cajon de 16 MiB libre despues de kbd (0x31000000)
+         * y mouse (0x32000000, virtio_mouse.c), bien lejos del final del pool de
+         * lwip_egress.c (0x30000000+2MiB=0x30200000). */
+        static uintptr_t fb_va = 0x33000000UL;
         g_fb = (uint8_t *)fb_va;
         vka_t *vka = orch_vka();
         for (int i = 0; i < g_fb_pages; ++i) {
