@@ -1686,6 +1686,21 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         return -1;
     }
     st->dave_entry_rcx = (uintptr_t)h;
+    /* EL MISMO HANDLE, TAMBIEN donde Windows de verdad lo espera:
+     * PEB->ProcessParameters->Standard{In,Out,Error}.  RCX-al-entrar es un
+     * andamio de daVE (el Hito 1a lo dejo ahi antes de que hubiera ntdll que
+     * probar); un .exe que resuelva su consola por la via REAL —la que usa
+     * cualquier binario compilado normal contra ntdll, sin CRT ni kernel32—
+     * antes de este fix leia un puntero en CERO ahi y se moria en silencio.
+     * Se vio de verdad: banner.exe corriendo bajo Wine traia en RCX lo que el
+     * loader real dejara (nada util), NtWriteFile fallaba con
+     * STATUS_INVALID_HANDLE en las nueve llamadas, y el proceso terminaba
+     * limpio (exit 0) sin imprimir una letra. */
+    { uint64_t stdh = (uint64_t)h;
+      b->ctx.mem.write(b->ctx.mem.user, DAVE_PARAMS_BASE + DAVE_RUPP_STDIN_OFF,  &stdh, 8);
+      b->ctx.mem.write(b->ctx.mem.user, DAVE_PARAMS_BASE + DAVE_RUPP_STDOUT_OFF, &stdh, 8);
+      b->ctx.mem.write(b->ctx.mem.user, DAVE_PARAMS_BASE + DAVE_RUPP_STDERR_OFF, &stdh, 8);
+    }
     /* El mismo handle se lo presta la sonda de 32 bits · que el codigo de 32
      * escriba por el MISMO objeto que el de 64 es la mitad del punto: una
      * sola tabla, un solo espacio de handles. */
