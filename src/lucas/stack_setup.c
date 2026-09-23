@@ -46,6 +46,24 @@
 #define LX_AT_CLKTCK   17
 #define LX_AT_RANDOM   25
 #define LX_AT_SYSINFO_EHDR 33   /* vDSO arc · Task 4 · vDSO ELF header vaddr */
+/* ── LOS QUE UN KERNEL LINUX ENTREGA SIEMPRE ─────────────────────────────
+ *
+ * El vector auxiliar traia once pares y le faltaban estos, que Linux pone en
+ * TODO proceso.  El que rompio algo primero fue AT_SECURE: GLib lo consulta en
+ * g_check_setuid() y, si getauxval() falla, aborta el programa entero:
+ *
+ *     (process:5110): GLib-ERROR **: getauxval () failed: No such file or directory
+ *
+ * Aparecio con el `wget` de openSUSE (que linkea GLib) recien importado; el de
+ * Debian, que corria antes por el fallback, no pasaba por ahi.  Cualquier
+ * programa con GLib se moria igual. */
+#define LX_AT_UID      11
+#define LX_AT_EUID     12
+#define LX_AT_GID      13
+#define LX_AT_EGID     14
+#define LX_AT_HWCAP    16
+#define LX_AT_SECURE   23
+#define LX_AT_HWCAP2   26
 
 /* Number of 4K pages for the client initial stack (must be >= 1).
  * L1 used 1 page (4 KiB) which sufficed for hello.S.
@@ -219,7 +237,15 @@ int lucas_stack_setup(struct lucas_state *st,
      *                                                                     *
      * We need final RSP to be 16-byte aligned.                            *
      * ------------------------------------------------------------------ */
-    size_t total_qwords = (size_t)(argc + envc) + 25;  /* +4 AT_PHNUM/AT_PHENT, +2 AT_SYSINFO_EHDR */
+    /* LA CUENTA SE DERIVA, NO SE ESCRIBE.  Era `argc + envc + 25`, contado a
+     * mano, y solo era exacto cuando el vDSO mapeaba (AT_SYSINFO_EHDR es
+     * condicional): la paridad lo salvaba por casualidad.  Agregar pares al
+     * auxv sin tocar ese numero lo habria dejado mintiendo.
+     *   3 = argc + el NULL de argv + el NULL de envp
+     *   17 pares fijos: NULL ENTRY BASE PHDR PHNUM PHENT PAGESZ CLKTCK PLATFORM
+     *                   RANDOM · UID EUID GID EGID HWCAP SECURE HWCAP2 */
+    size_t auxv_pairs   = 17 + (st->vdso_base != 0 ? 1 : 0);
+    size_t total_qwords = (size_t)(argc + envc) + 3 + 2 * auxv_pairs;
     size_t total_bytes  = total_qwords * 8;
     uintptr_t final_sp  = sp - total_bytes;
     if (final_sp & 0xf) {
@@ -394,6 +420,35 @@ int lucas_stack_setup(struct lucas_state *st,
     err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
                                 st->vka, &val, 8, &sp);
     if (err) return err;
+
+    /* ── AT_SECURE · AT_UID/EUID/GID/EGID · AT_HWCAP/HWCAP2 ─────────────
+     * Ver los #define de arriba.  Las credenciales salen de la MISMA
+     * fuente que getuid/getgid: dos respuestas al mismo hecho no pueden
+     * salir de dos lugares.  AT_HWCAP es CPUID(1).EDX, que es lo que el
+     * invitado ve si ejecuta la instruccion (en KVM no se atrapa).
+     * AT_HWCAP2 en 0: el bit FSGSBASE diria que se puede usar wrfsbase, y
+     * este kernel no lo habilita para el usuario. */
+    {
+        extern int lucas_persona_uid0(lucas_state_t *);
+        uint64_t cred = lucas_persona_uid0(st) ? 0 : 1000;
+        uint32_t a = 1, b, c = 0, d;
+        __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+        const uint64_t pares[][2] = {
+            { LX_AT_SECURE, 0 },   { LX_AT_UID, cred },  { LX_AT_EUID, cred },
+            { LX_AT_GID, cred },   { LX_AT_EGID, cred }, { LX_AT_HWCAP, d },
+            { LX_AT_HWCAP2, 0 },
+        };
+        for (unsigned k = 0; k < sizeof(pares) / sizeof(pares[0]); ++k) {
+            val = pares[k][1];
+            err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                        st->vka, &val, 8, &sp);
+            if (err) return err;
+            val = pares[k][0];
+            err = sel4utils_stack_write(st->parent_vspace, &st->client_vspace_abs,
+                                        st->vka, &val, 8, &sp);
+            if (err) return err;
+        }
+    }
 
     /* NULL envp terminator. */
     val = 0;
