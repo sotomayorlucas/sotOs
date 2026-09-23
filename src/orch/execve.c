@@ -63,8 +63,6 @@ extern int  lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
  * the original static path (which must NOT touch st->is_dynamic). */
 extern bool lucas_elf_is_dynamic(const void *elf_bytes);
 
-#define LUCAS_EXEC_ARGV_MAX  16
-#define LUCAS_EXEC_ENVP_MAX  16
 #define LUCAS_EXEC_PATH_MAX  256
 
 /* Read one 64-bit pointer value from the client's vspace at client_vaddr.
@@ -126,11 +124,14 @@ static int read_cstr_array_from_client(lucas_state_t *st,
         /* Copy the string at ptr_val into the pool. */
         if (pool_used >= pool_size - 1) {
             printf("[execve] read_cstr_array: pool exhausted at entry %d\n", i);
-            return -1;
+            return -2;   /* no entra · E2BIG, no EFAULT */
         }
         char *dst = string_pool + pool_used;
         int slen = lucas_copy_cstr_from_client(st, (uintptr_t)ptr_val,
                                                 dst, pool_size - pool_used);
+        /* Una cadena que llena lo que queda del pool no se pudo copiar
+         * ENTERA: es falta de lugar, no un puntero invalido. */
+        if (slen >= 0 && (size_t)slen >= pool_size - pool_used - 1) return -2;
         if (slen < 0) {
             printf("[execve] read_cstr_array: copy_cstr failed at entry %d\n", i);
             return -1;
@@ -142,7 +143,7 @@ static int read_cstr_array_from_client(lucas_state_t *st,
 
     /* Exceeded max_count. */
     printf("[execve] read_cstr_array: exceeded max_count=%d\n", max_count);
-    return -1;
+    return -2;   /* no entra · E2BIG */
 }
 
 /* Resolve a path to an ELF image in orch's embedded CPIO archive.
@@ -603,13 +604,22 @@ static int64_t execve_try_shebang(lucas_state_t *st, const char *path,
     }
     if (interp[0] == '\0') return SHEBANG_NOT_A_SCRIPT;
 
-    /* New argv: [interp, (interp_arg,) scriptpath, original argv[1..]]. */
-    const char *newargv[40];
+    /* New argv: [interp, (interp_arg,) scriptpath, original argv[1..]].
+     *
+     * Era `newargv[40]` con un corte en 38: un script corrido con mas
+     * argumentos los PERDIA en silencio, sin error — `./script $(ls)` en un
+     * directorio grande procesaba solo los primeros.  Mismo tope que execve
+     * (state.h · LUCAS_EXEC_ARGV_MAX), y al pasarse E2BIG como Linux.
+     * Estatico: 4 K punteros no van en el stack del orch. */
+    static const char *newargv[LUCAS_EXEC_ARGV_MAX + 3];
     int ai = 0;
     newargv[ai++] = interp;
     if (interp_arg[0]) newargv[ai++] = interp_arg;
     newargv[ai++] = path;
-    if (argv) for (int i = 1; argv[i] && ai < 38; i++) newargv[ai++] = argv[i];
+    if (argv) for (int i = 1; argv[i]; i++) {
+        if (ai >= LUCAS_EXEC_ARGV_MAX + 2) return -(int64_t)7;   /* -E2BIG */
+        newargv[ai++] = argv[i];
+    }
     newargv[ai] = NULL;
     printf("[execve] pid=%d shebang '%s' → interp '%s' %s\n",
            st->synthetic_pid, path, interp, interp_arg);
@@ -2094,12 +2104,19 @@ int64_t lucas_sys_execve(lucas_state_t *st,
     }
 
     /* Read argv array from client vspace. */
-    char argv_pool[1024];
-    const char *argv_local[LUCAS_EXEC_ARGV_MAX + 1];
+    /* ESTATICOS · 128 KB no entran en el stack del orch.  execve no es
+     * reentrante (el orch atiende una syscall por vez), asi que un buffer
+     * estatico no se pisa. */
+    static char        argv_pool[LUCAS_EXEC_ARGV_BYTES];
+    static const char *argv_local[LUCAS_EXEC_ARGV_MAX + 1];
 
     int n_argv = read_cstr_array_from_client(st, (uintptr_t)argv_vaddr,
                                               argv_pool, sizeof(argv_pool),
                                               argv_local, LUCAS_EXEC_ARGV_MAX);
+    if (n_argv == -2) {
+        printf("[execve] argv supera ARG_MAX · -E2BIG\n");
+        return -(int64_t)7;   /* -E2BIG · lo que contesta Linux, no EFAULT */
+    }
     if (n_argv < 0) {
         printf("[execve] failed to read argv from client\n");
         return -(int64_t)14;  /* -EFAULT */
@@ -2120,14 +2137,19 @@ int64_t lucas_sys_execve(lucas_state_t *st,
      * WINEDLLPATH / WINEPREFIX) MUST survive each hop, else the preloader can't
      * find the loader.  A larger pool (env is bigger than argv); on any failure or
      * a NULL envp, fall back to an empty env (matches the old behavior). */
-    #define LUCAS_EXEC_ENVP_MAX 64     /* env is bigger than argv (Wine sets many) */
-    static char        envp_pool[8192];
+    static char        envp_pool[LUCAS_EXEC_ENVP_BYTES];
     static const char *envp_local[LUCAS_EXEC_ENVP_MAX + 1];
     const char *const *envp_use = (const char *const *)envp_local;
     if (envp_vaddr) {
         int n_envp = read_cstr_array_from_client(st, (uintptr_t)envp_vaddr,
                                                  envp_pool, sizeof(envp_pool),
                                                  envp_local, LUCAS_EXEC_ENVP_MAX);
+        if (n_envp == -2) {
+            /* Antes se DESCARTABA el entorno entero en silencio y el hijo
+             * arrancaba sin PATH ni HOME.  Linux contesta E2BIG. */
+            printf("[execve] envp supera el limite · -E2BIG\n");
+            return -(int64_t)7;
+        }
         if (n_envp < 0) {
             printf("[execve] failed to read envp · proceeding with empty env\n");
             envp_local[0] = NULL;

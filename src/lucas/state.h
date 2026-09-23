@@ -104,6 +104,34 @@ typedef enum {
  * handlers_proc.c), asi que lo declarado y lo aplicado vuelven a ser lo mismo.
  * (gVisor: DupTest.Rlimit dup2 al fd 201 y espera que ande.) */
 #define LUCAS_MAX_FDS         256
+
+/* ── LOS LIMITES DE execve · UNA SOLA DEFINICION ──────────────────────────
+ *
+ * El mismo hecho —cuanto argv y cuanto entorno entra en un execve— estaba
+ * decidido en TRES lugares, con tres numeros distintos:
+ *
+ *   · execve leia 16 argumentos y 1 KB de texto, y al pasarse devolvia EFAULT
+ *   · el entorno: 16 arriba y 64 redefinido en linea (el warning de
+ *     «LUCAS_EXEC_ENVP_MAX redefined» que salia en cada build), y al pasarse
+ *     se DESCARTABA entero en silencio
+ *   · el armado del stack del proceso nuevo cortaba en argc/envc > 32
+ *
+ * Linux admite ~2 MB combinados (ARG_MAX) y al pasarse devuelve E2BIG.  Lo que
+ * lo destapo fue un `ls` sobre un glob de 145 archivos: «Bad address».  Con
+ * esto tampoco andaban `ls *.c` en un directorio con 17 archivos, ni
+ * `gcc a.c b.c …`, ni `tar czf x.tgz dir/*`.
+ *
+ * NO son los 2 MB de Linux, y es a proposito.  Cada byte estatico del orch lo
+ * respalda un frame fisico al arrancar, y el arranque corre con un margen
+ * minimo (ver src/root/bootstrap.c y KernelRootCNodeSizeBits en
+ * settings.cmake): la primera version usaba 128+64 KB y, sumada a los pools de
+ * handles, dejo la caja SIN ARRANCAR.  64 KB / 4096 argumentos cubren un `ls`
+ * sobre un directorio de miles de archivos y un `$(seq 1 3000)`.  Al pasarse:
+ * E2BIG, como Linux, en vez del EFAULT de antes. */
+#define LUCAS_EXEC_ARGV_MAX    4096
+#define LUCAS_EXEC_ENVP_MAX    256
+#define LUCAS_EXEC_ARGV_BYTES  (64u * 1024u)
+#define LUCAS_EXEC_ENVP_BYTES  (16u * 1024u)
 /* Defence in depth only — NOT the fix for anything observed.
  *
  * sel4utils marks a reserved-but-unbacked page with RESERVED (UINTPTR_MAX).  I

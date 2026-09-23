@@ -163,11 +163,14 @@ int lucas_stack_setup(struct lucas_state *st,
      * ------------------------------------------------------------------ */
 
     /* We need separate arrays for argv and envp client-side pointers. */
-    uintptr_t argv_ptrs[32];
-    uintptr_t envp_ptrs[32];
+    /* Del MISMO tope que execve (state.h · LUCAS_EXEC_*).  Era 32 aca, 16 en
+     * execve: tres numeros para un hecho.  Estaticos: 5120 punteros no van en
+     * el stack del orch, y el armado no es reentrante. */
+    static uintptr_t argv_ptrs[LUCAS_EXEC_ARGV_MAX];
+    static uintptr_t envp_ptrs[LUCAS_EXEC_ENVP_MAX];
 
-    if (argc > 32 || envc > 32) {
-        printf("[lucas] stack: argc/envc exceed internal limit (32)\n");
+    if (argc > LUCAS_EXEC_ARGV_MAX || envc > LUCAS_EXEC_ENVP_MAX) {
+        printf("[lucas] stack: argc=%d/envc=%d superan el tope de execve\n", argc, envc);
         return -1;
     }
 
