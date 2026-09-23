@@ -298,6 +298,17 @@ void sotbox_destroy(int slot) {
      * binario que no tenia nada que ver. */
     { extern void dave_box_reap(lucas_state_t *); dave_box_reap(st); }
 
+    /* El que espera a este box (python y los demas pools) termina AHORA, con
+     * el codigo del box · ver lucas_pool_waiter_release.  Aca y no en
+     * exit_group: un box que muere por un fault no pasa por exit_group, y el
+     * que esperaba quedaria colgado para siempre — con la sesion SSH adentro. */
+    if (st->pool_waiter_pid) {
+        extern void lucas_pool_waiter_release(int, int, int);
+        int code = st->exited ? st->exit_code : 139;
+        lucas_pool_waiter_release(st->pool_waiter_slot, st->pool_waiter_pid, code);
+        st->pool_waiter_pid = 0;
+    }
+
     /* P2b · forked children now acquire their OWN arena (fork.c), and the shared-TEXT
      * cap-copies live in the child arena's cslot range so the uniform delete-sweep in
      * sotbox_arena_revoke reclaims them.  So a forked child is reclaimed like any sotbox;

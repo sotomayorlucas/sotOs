@@ -495,6 +495,12 @@ uint32_t           g_python_cow_session = 0;
  * que lo lanzo · son dos hechos de dueños distintos. */
 void orch_record_python_session(uint32_t conn) { g_python_cow_session = conn; }
 
+/* El hijo del execve que espera a que el interprete termine · ver
+ * lucas_pool_waiter_release.  pid 0 = nadie esperando. */
+static int g_python_waiter_slot, g_python_waiter_pid;
+void orch_record_python_waiter(int slot, int pid)
+{ g_python_waiter_slot = slot; g_python_waiter_pid = pid; }
+
 /* ── UNA CAJA ASINCRONA HEREDA LA CONSOLA DE SU SESION ────────────────────
  *
  * Para que la salida de una caja llegue al CABLE SSH hacen falta tres cosas a
@@ -520,17 +526,26 @@ static void orch_box_inherit_session(lucas_state_t *st, uint32_t conn)
 void orch_spawn_python_pool(void)
 {
     static lucas_state_t s_py_st;
+    extern void lucas_pool_waiter_release(int, int, int);
+    /* Quien espera a ESTE pedido.  Se toma y se limpia de entrada: cada camino
+     * de abajo que no llegue a lanzar el interprete TIENE que liberarlo, o el
+     * hijo del execve queda bloqueado para siempre con la sesion adentro. */
+    int w_slot = g_python_waiter_slot, w_pid = g_python_waiter_pid;
+    g_python_waiter_pid = 0;
     /* IN-FLIGHT GUARD · a re-entrant python spawn (e.g. os.system('python3') from
      * inside a live python box, or a concurrent session) would memset() the live
      * static state and orphan its heavy arena.  Drop it; same pattern as apt/apk. */
     if (s_py_st.seL4_objects_owned) {
         printf("[python] pool box still live (slot=%d) · ignoring re-entrant request\n",
                s_py_st.slot_index);
+        lucas_pool_waiter_release(w_slot, w_pid, 1);
         return;
     }
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
-        printf("[python] (canary) python3.12-static not found\n"); return;
+        printf("[python] (canary) python3.12-static not found\n");
+        lucas_pool_waiter_release(w_slot, w_pid, 127);
+        return;
     }
     if (g_python_argc == 0) {            /* bare `python` → interactive-style banner */
         g_python_argv[0] = "python3"; g_python_argv[1] = NULL; g_python_argc = 1;
@@ -570,6 +585,10 @@ void orch_spawn_python_pool(void)
      * es de las cosas mas faciles de notar. */
     if (rc == 0 && g_python_cow_session != 0)
         orch_box_inherit_session(&s_py_st, g_python_cow_session);
+    /* Despues del spawn, que memsetea el estado: el box sabe a quien liberar
+     * cuando termine.  Si el spawn fallo, se libera ya. */
+    if (rc == 0) { s_py_st.pool_waiter_slot = w_slot; s_py_st.pool_waiter_pid = w_pid; }
+    else         lucas_pool_waiter_release(w_slot, w_pid, 1);
     /* Console FOCUS · hand keyboard input to the python box so the shell (busybox,
      * parked at its prompt) stops competing for it (no display glitch) AND the
      * REPL can be Ctrl-D'd to exit → its heavy arena is released (no OOM-pileup).

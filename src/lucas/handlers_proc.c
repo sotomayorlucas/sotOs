@@ -2077,6 +2077,47 @@ int64_t lucas_sys_clock_gettime(lucas_state_t *st, uint64_t clockid,
 #define LX_SIGSYS  31
 #define LX_SIGCHLD 17
 
+/* ── EL QUE ESPERA A UN BOX DE POOL TERMINA CUANDO EL BOX TERMINA ─────────
+ *
+ * python corre en una caja aparte (necesita un arena pesado que el hijo del
+ * execve no puede cambiar), y el hijo SALIA ENSEGUIDA con 0.  El shell veia
+ * terminar a su hijo, imprimia el prompt, y la salida del interprete llegaba
+ * despues:
+ *
+ *     root@debian-app-01:/# python3 -c 'print(1)'; echo fin
+ *     fin
+ *     1
+ *
+ * Ningun host real hace eso, y ademas el $? era siempre 0.  Ahora el hijo
+ * queda BLOQUEADO en su execve (el orch no le contesta) y se lo termina aca,
+ * con el codigo de salida del box, cuando el box termina — por la via que sea,
+ * porque esto se llama desde sotbox_destroy, que es por donde pasa toda
+ * destruccion.
+ *
+ * Es la MISMA receta que kill usa para terminar a otro proceso (suspender,
+ * marcar salido, anotar la salida, despertar al padre que espera en wait4).
+ * El pid se verifica contra el slot: si el que esperaba ya se fue y el slot se
+ * reuso, no se toca a nadie. */
+void lucas_pool_waiter_release(int slot, int pid, int code)
+{
+    extern lucas_state_t *sotbox_get_slot(int slot);
+    if (pid <= 0) return;
+    lucas_state_t *w = sotbox_get_slot(slot);
+    if (!w || w->synthetic_pid != pid || w->exited) return;
+    seL4_TCB_Suspend(w->client_tcb);
+    w->exited              = 1;
+    w->exit_code           = code;
+    w->marked_for_teardown = 1;
+    {
+        extern void sotbox_record_exit_p(int pid, int exit_code, int parent_pid);
+        extern int  sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid);
+        int ppid = (w->parent_slot >= 0) ? (w->parent_slot + 1) : 0;
+        sotbox_record_exit_p(w->synthetic_pid, w->exit_code, ppid);
+        sotbox_try_wakeup_waiter_p(w->synthetic_pid, w->exit_code, ppid);
+    }
+    printf("[pool] el que esperaba (pid=%d) termina con el box · codigo %d\n", pid, code);
+}
+
 int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
                        uint64_t _2, uint64_t _3, uint64_t _4, uint64_t _5) {
     (void)_2; (void)_3; (void)_4; (void)_5;

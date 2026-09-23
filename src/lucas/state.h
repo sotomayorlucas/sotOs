@@ -701,6 +701,10 @@ typedef struct lucas_state {
     uint32_t    display_pid;  /* OBSD-ζ · random uint32_t returned by getpid/gettid */
     int         exited;
     int         exit_code;
+    /* Un proceso que ESPERA a que este box termine, para salir con su codigo
+     * · ver lucas_pool_waiter_release (handlers_proc.c).  pid 0 = nadie. */
+    int         pool_waiter_slot;
+    int         pool_waiter_pid;
 
     /* C2 #3 (v2) · per-sotbox stdout/stderr line buffer.  write_serial
      * accumulates the guest's own output here and flushes WHOLE lines with a

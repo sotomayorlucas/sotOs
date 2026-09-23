@@ -1270,8 +1270,23 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             printf("[execve] pid=%d · 'python' → request orch CPython spawn + exit\n", st->synthetic_pid);
             orch_record_python_argv(argv);
             orch_record_python_session(st->cow_session);   /* la salida vuelve por ahi */
+            /* EL HIJO ESPERA AL INTERPRETE en vez de salir enseguida · ver
+             * lucas_pool_waiter_release.  Se suspende el TCB YA (mismo patron
+             * que lucas_sys_exit() cuando muere un solo thread: "do NOT reply
+             * · its TCB is suspended, do NOT reap the sotbox") y se devuelve
+             * DEFERRED sin SaveCaller — este hilo no vuelve a correr nunca,
+             * asi que no hace falta un cap para contestarle mas tarde.  El
+             * box se queda vivo (no exited, no marked_for_teardown) hasta que
+             * el pool box de python termine; lucas_pool_waiter_release recien
+             * ahi lo marca salido con el codigo REAL, y el $? del shell deja
+             * de ser siempre 0. */
+            {
+                extern void orch_record_python_waiter(int slot, int pid);
+                orch_record_python_waiter(st->slot_index, st->synthetic_pid);
+            }
+            seL4_TCB_Suspend(st->client_tcb);
             g_python_request = 1;
-            return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
+            return LUCAS_WAIT4_DEFERRED;
         }
         /* `pip`/`pip3` · two faces.
          *  • In the OPERATOR trusted-egress shell (`shell --trusted`,
@@ -1316,8 +1331,13 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 printf("[execve] pid=%d · 'pip' (trusted) → real python3 -m pip\n", st->synthetic_pid);
                 orch_record_python_argv(pyargv);
                 orch_record_python_session(st->cow_session);
+                {   /* igual que arriba · el hijo espera al interprete */
+                    extern void orch_record_python_waiter(int slot, int pid);
+                    orch_record_python_waiter(st->slot_index, st->synthetic_pid);
+                }
+                seL4_TCB_Suspend(st->client_tcb);
                 g_python_request = 1;
-                return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
+                return LUCAS_WAIT4_DEFERRED;
             }
             execve_pip_facade(st, argv);   /* deception · synthetic transcript */
             return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
