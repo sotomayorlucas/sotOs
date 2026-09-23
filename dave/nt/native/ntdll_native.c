@@ -644,27 +644,37 @@ static const u16 *dn_env_find(const u16 *name, u32 n, u32 *vlen)
     return 0;
 }
 
-/* Expande en `dst` (capacidad en CARACTERES).  Devuelve cuantos escribio sin
- * contar el cero, o 0 si no entra. */
+/* Expande en `dst` (capacidad en CARACTERES).  Devuelve el largo TOTAL que
+ * hace falta, contando lo que no entro -- como `snprintf`, no como `strcpy`.
+ *
+ * ANTES abortaba (devolvia 0, sin escribir nada) apenas el resultado no
+ * entraba en `cap`.  Real NT no hace eso: `RtlExpandEnvironmentStrings[_U]`
+ * SIEMPRE dice cuanto hace falta (para que el llamador pida un buffer mas
+ * grande y reintente, el patron de siempre en esta API) y ADEMAS deja lo que
+ * entro escrito -- env.c:325 lo mide con el buffer envenenado con
+ * "abcdefghijklmnopqrstuv" y comparando cuanto de eso sigue intacto. */
 static u32 dn_expand(const u16 *src, u32 n, u16 *dst, u32 cap)
 {
     u32 o = 0;
     for (u32 i = 0; i < n; ) {
-        if (src[i] != '%') { if (o + 1 >= cap) return 0; dst[o++] = src[i++]; continue; }
+        if (src[i] != '%') {
+            if (o < cap) dst[o] = src[i];
+            ++o; ++i;
+            continue;
+        }
         u32 j = i + 1;
         while (j < n && src[j] != '%') ++j;
         u32 vl = 0;
         const u16 *v = (j < n) ? dn_env_find(src + i + 1, j - i - 1, &vl) : 0;
         if (!v) {   /* no esta · se copia el `%` y se sigue, sin perder nada */
-            if (o + 1 >= cap) return 0;
-            dst[o++] = src[i++];
+            if (o < cap) dst[o] = src[i];
+            ++o; ++i;
             continue;
         }
-        if (o + vl + 1 >= cap) return 0;
-        for (u32 k = 0; k < vl; ++k) dst[o++] = v[k];
+        for (u32 k = 0; k < vl; ++k) { if (o < cap) dst[o] = v[k]; ++o; }
         i = j + 1;
     }
-    dst[o] = 0;
+    if (o < cap) dst[o] = 0;
     return o;
 }
 
@@ -779,10 +789,23 @@ DN_EXPORT NTSTATUS RtlExpandEnvironmentStrings_U(void *env,
     u32 n = dn_expand(src->Buffer, (u32)(src->Length / 2), tmp, 2048);
     u32 need = (n + 1) * 2;
     if (ret_len) *ret_len = need;
-    if (!dst->Buffer || dst->MaximumLength < need) return STATUS_BUFFER_TOO_SMALL;
-    for (u32 i = 0; i <= n; ++i) dst->Buffer[i] = tmp[i];
-    dst->Length = (u16)(n * 2);
-    return STATUS_SUCCESS;
+    if (!dst->Buffer) return STATUS_BUFFER_TOO_SMALL;
+    u32 avail = dst->MaximumLength / 2;   /* capacidad de dst, en WCHARs */
+    if (avail > n) {
+        /* Entra CON el cero final. */
+        for (u32 i = 0; i <= n; ++i) dst->Buffer[i] = tmp[i];
+        dst->Length = (u16)(n * 2);
+        return STATUS_SUCCESS;
+    }
+    /* No entra.  Se copia lo que SI entra -- reservando UN lugar que se deja
+     * SIN TOCAR (no es el cero: `avail-1` queda con lo que ya tuviera el
+     * llamador, env.c:327/348 lo comprueban byte a byte contra el veneno del
+     * buffer) -- y se dice cuanto hacia falta de verdad via `ret_len`, que ya
+     * quedo puesto arriba. */
+    u32 copy_n = avail ? avail - 1 : 0;
+    for (u32 i = 0; i < copy_n; ++i) dst->Buffer[i] = tmp[i];
+    dst->Length = (u16)(copy_n * 2);
+    return STATUS_BUFFER_TOO_SMALL;
 }
 
 /* ── `RtlCreateUserStack` · UNA PILA NO ES UNA ASIGNACION MAS ────────────
@@ -2750,6 +2773,17 @@ DN_EXPORT NTSTATUS RtlCreateProcessParameters(void **out,
 
     *(u32 *)(p + 0x00) = (u32)bytes;    /* MaximumLength */
     *(u32 *)(p + 0x04) = (u32)bytes;    /* Length        */
+    /* REVERTIDO -- ver env.c:429 en el commit que lo probo.  `Flags == 0` es
+     * lo que la suite espera de un bloque recien creado (NORMALIZED se pone
+     * DESPUES, con `RtlNormalizeProcessParams`), pero esta implementacion
+     * SIEMPRE escribe punteros absolutos en los `UNICODE_STRING.Buffer` de
+     * abajo -- nunca offsets.  Poner Flags=0 sin cambiar eso mockea la mitad
+     * de la convencion: el codigo de prueba de Wine lee el bit, cree que
+     * `Buffer` es un OFFSET chico, y lo desreferencia como si lo fuera ->
+     * `VMFault` en un puntero de pocos cientos de KB, medido de verdad en
+     * QEMU.  Arreglarlo bien pide que `Buffer` tambien sea offset cuando
+     * Flags=0, que es un cambio mas grande que esta pasada — se deja
+     * anotado, no se fuerza. */
     *(u32 *)(p + 0x08) = 1;             /* PROCESS_PARAMS_FLAG_NORMALIZED */
     {
         u16 *envdst = (u16 *)(p + bytes);
@@ -2801,9 +2835,19 @@ DN_EXPORT NTSTATUS RtlExpandEnvironmentStrings(u16 *env, const u16 *src,
                                                u64 dstlen, u64 *reslen)
 {
     (void)env;
-    u32 n = dn_expand(src, (u32)srclen, dst, (u32)dstlen + 1);
-    if (reslen) *reslen = n;
-    return n ? STATUS_SUCCESS : (NTSTATUS)0x80000005u /*BUFFER_OVERFLOW*/;
+    /* Mismo veneno que `_U` (env.c:325): un lugar se deja SIN TOCAR cuando no
+     * entra -- por eso el `cap` que se le pasa a `dn_expand` es `avail-1`, no
+     * `avail`.  Y el status es `STATUS_BUFFER_TOO_SMALL`, no
+     * `STATUS_BUFFER_OVERFLOW`: son dos codigos de NT distintos, y esta
+     * familia de funciones usa el primero (env.c:326 lo compara exacto). */
+    u32 avail = (u32)dstlen;
+    u32 n = dn_expand(src, (u32)srclen, dst, avail ? avail - 1 : 0);
+    /* `reslen` cuenta el CERO final, no solo el texto -- env.c:325 pide
+     * exactamente `strlen+1` (lo mismo que ya hacia bien la version `_U` de
+     * al lado, que arma `need` como `(n+1)*2` bytes). */
+    if (reslen) *reslen = n + 1;
+    if (n < avail) { dst[n] = 0; return STATUS_SUCCESS; }
+    return STATUS_BUFFER_TOO_SMALL;
 }
 
 /* ── `RtlUserThreadStart` · POR DONDE ENTRA TODO HILO ────────────────────
