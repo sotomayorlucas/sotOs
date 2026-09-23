@@ -2018,10 +2018,12 @@ IMP(SetFilePointer, ds_SetFilePointer);
 /* ══ tercera tanda · lo que pide info.c ════════════════════════════════════
  *
  * info.c mide la familia Query*Information — la superficie que la cadena de
- * deception transforma.  Casi todo lo que le falta al arnes es depuracion,
- * tokens y descriptores de seguridad: daVE no tiene ninguna de las tres, asi
- * que la respuesta honesta es FALLAR.  Un GetTokenInformation que devolviera
- * un token inventado haria que el test mida sobre datos que nadie produjo. */
+ * deception transforma.  Casi todo lo que le falta al arnes es depuracion y
+ * descriptores de seguridad: daVE no tiene ninguna de las dos, asi que la
+ * respuesta honesta es FALLAR.  TOKENS dejo de estar en esta lista el dia que
+ * dave/nt/token.c empezo a contestar NtOpenProcessToken/NtQueryInformation-
+ * Token de verdad — ver OpenProcessToken/GetTokenInformation mas abajo, que
+ * son el mismo puente angosto que SetHandleInformation. */
 
 unsigned long strtoul(const char *s, char **end, int base)
 { return (unsigned long)strtol(s, end, base); }
@@ -2059,12 +2061,35 @@ static BOOL WINAPI ds_FileTimeToSystemTime(const void *ft, void *st)
 static BOOL WINAPI ds_SystemTimeToTzSpecificLocalTime(const void *tz, const void *in, void *out)
 { (void)tz; if (out && in) memcpy(out, in, 16); return TRUE; }
 
+/* `OpenProcessToken`/`GetTokenInformation` son la mitad Win32 de
+ * NtOpenProcessToken/NtQueryInformationToken -- traduccion de NTSTATUS a
+ * codigo de error de Win32 y nada mas, el mismo puente angosto que
+ * SetHandleInformation. `DuplicateTokenEx` queda en ds_not_impl: nadie la
+ * mide todavia (a diferencia de NtDuplicateToken, que si tiene aserciones
+ * propias en om.c y llama a NT directo, sin pasar por este arnes). */
+static BOOL WINAPI ds_OpenProcessToken(HANDLE proc, DWORD access, HANDLE *tok)
+{
+    NTSTATUS st = NtOpenProcessToken(proc, access, tok);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
+                            return FALSE; }
+    return TRUE;
+}
+
+static BOOL WINAPI ds_GetTokenInformation(HANDLE tok, TOKEN_INFORMATION_CLASS cls,
+                                          void *info, DWORD len, DWORD *retlen)
+{
+    NTSTATUS st = NtQueryInformationToken(tok, cls, info, len, retlen);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
+                            return FALSE; }
+    return TRUE;
+}
+
 IMP(OpenProcess, ds_OpenProcess);
 IMP(IsWow64Process, ds_IsWow64Process);
 IMP(FileTimeToSystemTime, ds_FileTimeToSystemTime);
 IMP(SystemTimeToTzSpecificLocalTime, ds_SystemTimeToTzSpecificLocalTime);
 
-/* Depuracion, tokens y seguridad · daVE no tiene ninguna de las tres.
+/* Depuracion y seguridad · daVE no tiene ninguna de las dos.
  * Fallar es la respuesta honesta y ademas la util: el test lo dice y sigue. */
 IMP(AddAccessAllowedAce, ds_not_impl);
 IMP(ContinueDebugEvent, ds_not_impl);
@@ -2072,8 +2097,8 @@ IMP(DebugActiveProcess, ds_not_impl);
 IMP(DebugActiveProcessStop, ds_not_impl);
 IMP(WaitForDebugEvent, ds_not_impl);
 IMP(DuplicateTokenEx, ds_not_impl);
-IMP(GetTokenInformation, ds_not_impl);
-IMP(OpenProcessToken, ds_not_impl);
+IMP(GetTokenInformation, ds_GetTokenInformation);
+IMP(OpenProcessToken, ds_OpenProcessToken);
 IMP(InitializeAcl, ds_not_impl);
 IMP(InitializeSecurityDescriptor, ds_not_impl);
 IMP(SetSecurityDescriptorDacl, ds_not_impl);
