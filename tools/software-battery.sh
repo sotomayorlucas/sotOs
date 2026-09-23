@@ -96,6 +96,14 @@ fase_a() {
   # SOFTBAT_PROBE=1 · sonda corta para acotar un cuelgue de red sin esperar la
   # bateria entera: HTTP plano contra HTTPS, con timeouts chicos, para separar
   # «no sale nada» de «no termina el TLS» y ver si -m dispara.
+  #
+  # SOFTBAT_PROBE_EXTRA=<archivo> agrega sus lineas a la sonda · para probar
+  # una hipotesis adentro de la caja sin reescribir la bateria cada vez.
+  #
+  # VAR_EXPL / VAR_ENV prueban la ruta que openSUSE trae COMPILADA en su
+  # libcrypto (`strings libcrypto.so.3` → /var/lib/ca-certificates/ca-bundle.pem),
+  # no /etc/ssl.  La sonda solo miraba /etc/ssl, que es la convencion de las
+  # otras distros, y por eso nunca pudo separar «el archivo» de «la ruta».
   if [ "${SOFTBAT_PROBE:-0}" = "1" ]; then
     cat <<'A'
 echo PROBE_START
@@ -106,6 +114,11 @@ curl -sS -m 10 -o /dev/null -w 'HTTPS_EXPL=%{http_code}\n' --cacert /etc/ssl/ca-
 openssl version
 SSL_CERT_FILE=/etc/ssl/ca-bundle.pem curl -sS -m 10 -o /dev/null -w 'ENVFILE=%{http_code}\n' https://example.com
 SSL_CERT_DIR=/etc/ssl/certs curl -sS -m 10 -o /dev/null -w 'ENVDIR=%{http_code}\n' https://example.com
+curl -sS -m 10 -o /dev/null -w 'VAR_EXPL=%{http_code}\n' --cacert /var/lib/ca-certificates/ca-bundle.pem https://example.com
+SSL_CERT_FILE=/var/lib/ca-certificates/ca-bundle.pem curl -sS -m 10 -o /dev/null -w 'VAR_ENV=%{http_code}\n' https://example.com
+echo VERBOSE_START
+curl -sv -m 10 -o /dev/null https://example.com 2>&1 | sed -n 1,22p
+echo VERBOSE_END
 openssl s_client -connect example.com:443 -brief < /dev/null 2>&1 | grep -iE 'verif|error' | head -3
 openssl s_client -connect example.com:443 -brief -CAfile /etc/ssl/cert.pem < /dev/null 2>&1 | grep -iE 'verif|error' | head -3
 openssl version -d
@@ -120,6 +133,12 @@ ls /etc/ssl/ 2>&1 | head -5
 ls -l /etc/ssl/ca-bundle.pem /etc/ssl/certs/ca-certificates.crt /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem 2>&1 | head -4
 echo PROBE_END
 A
+    # Las lineas extra se emiten AQUI, en el host, despues del heredoc: dentro
+    # del `cat <<'A'` quedaban como texto literal y se le mandaban a la caja
+    # como comando, que no tiene el archivo.
+    if [ -n "${SOFTBAT_PROBE_EXTRA:-}" ] && [ -f "$SOFTBAT_PROBE_EXTRA" ]; then
+      cat "$SOFTBAT_PROBE_EXTRA"
+    fi
     return
   fi
   cat <<A
@@ -216,7 +235,7 @@ for P in "${PERSONAS[@]}"; do
       #
       # Asi que despues de mandar todo se espera a que TERMINE de correr, y
       # recien ahi se manda `exit`.  Es tiempo de reloj, no de mas comandos.
-      if [ "${SOFTBAT_PROBE:-0}" = "1" ]; then sleep 45; else sleep 180; fi
+      if [ "${SOFTBAT_PROBE:-0}" = "1" ]; then sleep ${SOFTBAT_PROBE_WAIT:-45}; else sleep 180; fi
       printf 'exit\n'; sleep 5
     } | timeout 900 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
         ssh -tt -p "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \

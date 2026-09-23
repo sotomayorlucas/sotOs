@@ -29,6 +29,20 @@ add_custom_command(
     VERBATIM)
 add_custom_target(persona-blobs-header DEPENDS "${PERSONA_BLOBS_HEADER}")
 
+# El CApath hasheado de openSUSE · ver scripts/gen-ca-hashdir.sh.  Depende del
+# bundle: si cambia una autoridad, cambian los hashes.
+set(CA_HASHDIR_HEADER "${CMAKE_BINARY_DIR}/include/lucas/ca_hashdir.h")
+add_custom_command(
+    OUTPUT "${CA_HASHDIR_HEADER}"
+    COMMAND bash "${CMAKE_SOURCE_DIR}/scripts/gen-ca-hashdir.sh"
+            "${CMAKE_SOURCE_DIR}/src/test/sotOs-cacerts/ca-certificates.crt"
+            "${CA_HASHDIR_HEADER}"
+    DEPENDS "${CMAKE_SOURCE_DIR}/scripts/gen-ca-hashdir.sh"
+            "${CMAKE_SOURCE_DIR}/src/test/sotOs-cacerts/ca-certificates.crt"
+    COMMENT "Hasheando las autoridades del bundle (CApath de openSUSE)"
+    VERBATIM)
+add_custom_target(ca-hashdir-header DEPENDS "${CA_HASHDIR_HEADER}")
+
 add_custom_command(
     OUTPUT "${PERSONA_PKGS_HEADER}"
     COMMAND ${CMAKE_COMMAND} -E make_directory
@@ -373,6 +387,7 @@ add_library(sotOs-lucas STATIC
 
 add_dependencies(sotOs-lucas agent-deception-header)
 add_dependencies(sotOs-lucas tcc-runmain-header)
+add_dependencies(sotOs-lucas ca-hashdir-header)
 add_dependencies(sotOs-lucas hello-dyn-bin-header)
 add_dependencies(sotOs-lucas spike-dyn-bin-header)
 add_dependencies(sotOs-lucas spikelib-so-header)

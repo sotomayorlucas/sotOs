@@ -24,6 +24,8 @@
 #include <sotfs/wal.h>
 #include <sotfs/wal_ipc.h>
 #include <sotfs/storage_virtio_blk.h>
+#include <sotfs/binstore.h>            /* el bundle de CA vive en el binstore */
+#include <lucas/ca_hashdir.h>          /* generado · scripts/gen-ca-hashdir.sh */
 #include <sotfs/blkdev.h>
 #include <sotfs/layout.h>
 #include <lucas/linux_abi.h>
@@ -2539,21 +2541,60 @@ static void ca_dirs_seed(void)
     g_ca_dirs_seeded = true;
     op_mkdir(&g_var_mount, "/lib",                     0755);  /* puede existir */
     op_mkdir(&g_var_mount, "/lib/ca-certificates",     0755);
-    /* El CApath por defecto · un openSUSE real lo tiene, con enlaces por hash.
-     * Aca va VACIO: OpenSSL tolera no encontrar nada, y probado que quitarlo no
-     * cambia nada (ver abajo).
+    /* ── EL CApath DE openSUSE, POBLADO COMO EN UNA MAQUINA REAL ──────────
      *
-     * PENDIENTE, con lo medido hasta donde llegue.  En la persona openSUSE la
-     * verificacion por DEFECTO falla (verify error:num=20) mientras el MISMO
-     * archivo pasado con -CAfile o SSL_CERT_FILE verifica OK.  Descartado:
-     *   · no es curl      · `openssl s_client` solo falla igual
-     *   · no es la ruta   · el log de acceso muestra que abre /etc/ssl/ca-bundle.pem
-     *   · no es el contenido · -CAfile sobre ese mismo archivo da «Verification: OK»
-     *   · no es este CApath  · sin crearlo el sintoma no se mueve
-     *   · no es el lector    · op_read respeta el cursor y pagina por sectores
-     * Queda la diferencia entre como lee el camino por defecto y el explicito. */
+     * Este comentario decia: «Aca va VACIO: OpenSSL tolera no encontrar nada,
+     * y probado que quitarlo no cambia nada», y listaba «no es este CApath ·
+     * sin crearlo el sintoma no se mueve».  Era falso, y la prueba no podia
+     * haberlo mostrado: comparaba AUSENTE contra VACIO, que son dos estados
+     * rotos de la misma manera.  Un control calibrado contra un estado roto
+     * no distingue nada.
+     *
+     * La libcrypto de openSUSE trae compilado este directorio como CApath por
+     * defecto (`strings libcrypto.so.3` → /var/lib/ca-certificates/openssl) y
+     * encuentra las autoridades SOLO por aca: un archivo por CA, nombrado por
+     * el hash del sujeto, que en una maquina real genera
+     * update-ca-certificates.  Vacio, toda verificacion por defecto fallaba:
+     *
+     *     curl: (60) SSL certificate problem: unable to get local issuer certificate
+     *
+     * Poblado a mano adentro de la caja, `curl https://example.com` pelado dio
+     * 200.  Eso es lo que se hace aca, con los hashes calculados en build por
+     * el openssl del host (scripts/gen-ca-hashdir.sh): el arranque solo copia
+     * rangos del bundle que ya esta en el binstore — ni un parser X.509 en el
+     * orch ni 217 KB mas de datos estaticos. */
     op_mkdir(&g_var_mount, "/lib/ca-certificates/openssl", 0755);
-    printf("[ca] /var/lib/ca-certificates{,/openssl} sembrados (CAfile + CApath de openSUSE)\n");
+    {
+        uint64_t base = 0;
+        long bsz = binstore_lookup("ca-certificates.crt", &base);
+        int escritos = 0;
+        static uint8_t cert[4096], sec[512];
+        for (int i = 0; bsz > 0 && i < CA_HASHDIR_N; ++i) {
+            uint32_t off = ca_hashdir[i].off, len = ca_hashdir[i].len;
+            if (len > sizeof(cert) || (long)(off + len) > bsz) continue;
+            /* leer [base+off, base+off+len) del disco, sector por sector */
+            uint64_t d = base + off; uint32_t got = 0; int ok = 1;
+            while (got < len) {
+                uint64_t sn = d / 512u; uint32_t in = (uint32_t)(d % 512u);
+                if (virtio_blk_read_sector(sn, sec) != 0) { ok = 0; break; }
+                uint32_t ch = 512u - in;
+                if (ch > len - got) ch = len - got;
+                memcpy(cert + got, sec + in, ch);
+                got += ch; d += ch;
+            }
+            if (!ok) continue;
+            char path[64];
+            snprintf(path, sizeof(path), "/lib/ca-certificates/openssl/%s", ca_hashdir[i].name);
+            void *h = NULL;
+            if (op_open(&g_var_mount, path, 0x40 /*O_CREAT*/ | 0x1 /*O_WRONLY*/, 0644, &h) == 0 && h) {
+                op_write(&g_var_mount, h, cert, len, 0);
+                op_close(&g_var_mount, h);
+                ++escritos;
+            }
+        }
+        printf("[ca] /var/lib/ca-certificates/openssl · %d de %d autoridades por hash "
+               "(CApath por defecto de openSUSE)\n", escritos, CA_HASHDIR_N);
+    }
 }
 
 static bool g_cron_spool_seeded = false;

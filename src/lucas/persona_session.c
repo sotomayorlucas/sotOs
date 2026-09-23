@@ -95,7 +95,27 @@ static const lucas_persona_t g_distros[] = {
       LUCAS_DEBIAN_KCC,
       "glibc", "apt", "apt apt-get apt-cache dpkg dpkg-deb dpkg-split",
       "/bin/bash", "\\u@\\h:\\w\\$ ",
-      "/etc/debian_version /var/lib/dpkg /etc/apt /var/spool/cron/crontabs /etc/ssl/certs",
+      /* `/etc/ssl/certs/ca-certificates.crt` y NO `/etc/ssl/certs`.
+       *
+       * Estaba el DIRECTORIO, como si fuera firma de Debian, y no lo es:
+       * existe en las tres (en Leap es un enlace a /var/lib/ca-certificates/pem,
+       * en Fedora a /etc/pki/tls/certs).  Lo que es de Debian es el ARCHIVO de
+       * adentro.
+       *
+       * La regla de ocultamiento le escondia a openSUSE su propio CApath, y
+       * como su OPENSSLDIR es /etc/ssl, curl llamaba
+       * SSL_CTX_load_verify_locations(CAfile, CApath) con un CApath que no
+       * existia · la llamada fallaba entera y no cargaba NINGUNO de los dos:
+       *
+       *     curl: (60) SSL certificate problem: unable to get local issuer certificate
+       *
+       * con el bundle de 217769 bytes ahi al lado.  Eso es lo que tuvo trabado
+       * el HTTPS de openSUSE dos sesiones.  Fedora no lo sufria porque su
+       * OPENSSLDIR es /etc/pki/tls y su CApath nunca pasaba por aca.
+       *
+       * Una regla de fidelidad escrita con una premisa equivocada rompe mas que
+       * la que no se escribio: aquella se nota, esta esconde. */
+      "/etc/debian_version /var/lib/dpkg /etc/apt /var/spool/cron/crontabs /etc/ssl/certs/ca-certificates.crt",
       "x86-conova-01.debian.org" },
 
     { LUCAS_PERSONA_FEDORA, 2, LUCAS_PERSONA_FAM_LINUX, "fedora-42", "rhel-web-01",

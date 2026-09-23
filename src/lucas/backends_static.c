@@ -1505,32 +1505,6 @@ static const static_entry_t suse_entries[] = {
     ENTRY("/etc/passwd",         suse_passwd,          LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/group",          suse_group,           LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/shells",         suse_shells,          LX_S_IFREG | 0644, LX_DT_REG),
-    /* ── EL CApath TIENE QUE EXISTIR, AUNQUE ESTE VACIO ───────────────────
-     *
-     * `$OPENSSLDIR/certs` es el directorio de CA por defecto de OpenSSL 3, y
-     * en esta persona OPENSSLDIR es /etc/ssl (lo dice `openssl version -d`).
-     * No existia:
-     *
-     *     root@suse-ci-01:/> ls -d /etc/ssl/certs
-     *     ls: cannot access '/etc/ssl/certs': No such file or directory
-     *
-     * Y eso alcanza para tirar la verificacion ENTERA: curl llama
-     * SSL_CTX_load_verify_locations(CAfile, CApath) con los dos, y si el
-     * CApath no se puede abrir la llamada falla y NO carga ninguno de los dos
-     * — de ahi `curl: (60) unable to get local issuer certificate` con el
-     * bundle de 217769 bytes ahi al lado.
-     *
-     * Eso explica el resultado que habia dejado esto trabado dos sesiones:
-     * pasar `-CAfile <el mismo archivo>` daba 200, porque ese camino no lleva
-     * CApath.  La conclusion de entonces («no es el CApath, quitarlo no cambia
-     * nada») venia de quitar el directorio, que es justo lo que hace fallar la
-     * llamada.
-     *
-     * Van en ESTA tabla y no solo en la comun porque el union de /etc no las
-     * alcanzaba para esta persona. */
-    ENTRY("/etc/ssl",            "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
-    ENTRY("/etc/ssl/certs",      "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
-
     ENTRY("/etc/nsswitch.conf",  suse_nsswitch,        LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/resolv.conf",    etc_resolv_conf,      LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/zypp",           "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
