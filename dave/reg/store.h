@@ -89,6 +89,15 @@ typedef struct {
     uint16_t path_len;
     uint32_t generation;
     uint64_t obj_id;
+    /* LAPIDA · igual que dave/fs/store.h (mismo motivo, mismo nombre).
+     * `NtDeleteKey` NO cierra el handle: el handle sigue resolviendo al
+     * MISMO objeto (por eso `in_use` no se toca) pero cualquier operacion
+     * posterior tiene que contestar STATUS_KEY_DELETED, no
+     * STATUS_INVALID_HANDLE — es lo que dlls/ntdll/tests/reg.c:test_NtDeleteKey
+     * mide en NUEVE aserciones seguidas.  Sin la lapida, borrar invalidaba
+     * la ranura entera y la novena llamada de la cadena ya estaba operando
+     * sobre nada. */
+    int      deleted;
     uint32_t n_values;
     dave_reg_value_t v[DAVE_REG_MAX_VALUES];
     /* Telemetria por clave · «esta clave se leyo» es distinto de «se
@@ -119,7 +128,7 @@ typedef struct dave_reg {
     dave_reg_key_t k[DAVE_REG_MAX_KEYS];
     uint32_t       gen[DAVE_REG_MAX_KEYS];
     uint64_t       next_obj_id;
-    uint32_t       n_live, n_exhausted;
+    uint32_t       n_live, n_exhausted, n_deleted;
     /* Cuantas veces se escribio en una clave de ARRANQUE AUTOMATICO · es la
      * firma de persistencia, y se cuenta aparte de las escrituras normales
      * porque significa otra cosa. */
@@ -209,6 +218,18 @@ const dave_reg_key_t *dave_reg_child_at(const dave_reg_t *r, const char *path,
 uint32_t dave_reg_rename(dave_reg_t *r, dave_reg_key_t *k,
                          const char *leaf, size_t leaf_len);
 
+/* La forma que usa `NtDeleteKey` de verdad: opera sobre el `k` YA
+ * RESUELTO por el handle, no lo vuelve a buscar por ruta (una vez que hay
+ * lapidas, `slot_of_n` deja de encontrar una clave borrada A PROPOSITO, y
+ * researla por camino rompe justo el caso que esto arregla: borrar dos
+ * veces el MISMO handle).  Borrar una clave YA borrada tiene EXITO —
+ * `pNtDeleteKey` es idempotente en NT real, reg.c lo mide en la linea
+ * `ok(!status, ...)` justo despues de la primera cadena de KEY_DELETED. */
+uint32_t dave_reg_delete_key(dave_reg_t *r, dave_reg_key_t *k);
+
+/* Compatibilidad · busca por ruta y delega en `dave_reg_delete_key`.  Sin
+ * mas llamadores hoy que la propia store, pero queda por si alguno externo
+ * borra sin pasar por un handle ya resuelto. */
 uint32_t dave_reg_delete_n(dave_reg_t *r, const char *path, size_t len);
 uint32_t dave_reg_delete(dave_reg_t *r, const char *path);
 

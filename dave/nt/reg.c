@@ -35,6 +35,10 @@
 #define DAVE_STATUS_NO_MORE_ENTRIES    0x8000001Au
 #define DAVE_STATUS_BUFFER_OVERFLOW    0x80000005u
 #define DAVE_STATUS_BUFFER_TOO_SMALL   0xC0000023u
+/* NtDeleteKey deja el handle VIVO y la clave marcada · toda operacion
+ * posterior sobre ese handle (salvo NtDeleteKey de nuevo, y NtClose)
+ * contesta esto, no STATUS_INVALID_HANDLE.  Ver dave/reg/store.h. */
+#define DAVE_STATUS_KEY_DELETED        0xC000017Cu
 
 /* ACCESS_MASK del registro · um/winnt.h. */
 #define DAVE_KEY_QUERY_VALUE       0x0001u
@@ -120,6 +124,12 @@ static int oa_full_path(dave_io_ctx_t *c, uint64_t oa, char *out, size_t cap)
     if (!e || e->type != DAVE_OBJ_KEY) return -2;      /* raiz que no es clave */
     dave_reg_key_t *k = dave_reg_by_id(c->reg, e->obj_id);
     if (!k) return -2;
+    /* Abrir/crear BAJO una raiz borrada es STATUS_KEY_DELETED, no
+     * OBJECT_NAME_NOT_FOUND · reg.c:1826 lo mide justo asi con
+     * `attr.RootDirectory` puesto a un handle que `NtDeleteKey` ya toco.
+     * El -3 es un sentinel LOCAL a esta funcion; los dos llamadores lo
+     * traducen. */
+    if (k->deleted) return -3;
 
     /* Sin nombre, la ruta ES la de la raiz · `NtOpenKey(root, "")` duplica el
      * handle, no falla. */
@@ -214,6 +224,7 @@ static uint32_t nt_create_key(void *ctx, const uint64_t *args, uint64_t *out)
 
     char path[DAVE_REG_PATH_MAX];
     int n = oa_full_path(c, args[2], path, sizeof(path));
+    if (n == -3) return DAVE_STATUS_KEY_DELETED;
     if (n == -2) return DAVE_STATUS_INVALID_HANDLE;
     if (n < 0) return DAVE_STATUS_INVALID_PARAMETER;
 
@@ -292,6 +303,7 @@ static uint32_t open_key_opts(void *ctx, const uint64_t *args, uint64_t *out,
 
     char path[DAVE_REG_PATH_MAX];
     int n = oa_full_path(c, args[2], path, sizeof(path));
+    if (n == -3) return DAVE_STATUS_KEY_DELETED;
     if (n == -2) return DAVE_STATUS_INVALID_HANDLE;
     if (n < 0) return DAVE_STATUS_INVALID_PARAMETER;
 
@@ -466,7 +478,7 @@ static uint32_t nt_delete_key(void *ctx, const uint64_t *args, uint64_t *out)
     dave_reg_key_t *k = key_of(c, args[0], 0x10000u /* DELETE */, &st);
     if (!k) return st;
     uint64_t id = k->obj_id;
-    st = dave_reg_delete_n(c->reg, k->path, k->path_len);
+    st = dave_reg_delete_key(c->reg, k);
     reg_prov(c, DAVE_PRED_DELETE, "NtDeleteKey", id, st, 0);
     return st;
 }
@@ -568,6 +580,7 @@ static uint32_t nt_set_value(void *ctx, const uint64_t *args, uint64_t *out)
     uint32_t st = 0;
     dave_reg_key_t *k = key_of(c, args[0], DAVE_KEY_SET_VALUE, &st);
     if (!k) return st;
+    if (k->deleted) return DAVE_STATUS_KEY_DELETED;
 
     char name[DAVE_REG_NAME_MAX];
     { int r = read_value_name(c, args[1], name, sizeof(name));
@@ -638,6 +651,7 @@ static uint32_t nt_delete_value(void *ctx, const uint64_t *args, uint64_t *out)
     uint32_t st = 0;
     dave_reg_key_t *k = key_of(c, args[0], DAVE_KEY_SET_VALUE, &st);
     if (!k) return st;
+    if (k->deleted) return DAVE_STATUS_KEY_DELETED;
     char name[DAVE_REG_NAME_MAX];
     { int r = read_value_name(c, args[1], name, sizeof(name));
       if (r < 0) return DAVE_STATUS_ACCESS_VIOLATION;
@@ -766,6 +780,7 @@ static uint32_t nt_query_value(void *ctx, const uint64_t *args, uint64_t *out)
     uint32_t st = 0;
     dave_reg_key_t *k = key_of(c, args[0], DAVE_KEY_QUERY_VALUE, &st);
     if (!k) return st;
+    if (k->deleted) return DAVE_STATUS_KEY_DELETED;
 
     char name[DAVE_REG_NAME_MAX];
     { int r = read_value_name(c, args[1], name, sizeof(name));
@@ -797,6 +812,7 @@ static uint32_t nt_enum_value(void *ctx, const uint64_t *args, uint64_t *out)
     uint32_t st = 0;
     dave_reg_key_t *k = key_of(c, args[0], DAVE_KEY_QUERY_VALUE, &st);
     if (!k) return st;
+    if (k->deleted) return DAVE_STATUS_KEY_DELETED;
 
     const dave_reg_value_t *v = dave_reg_value_at(k, DAVE_ARG_U32(args[1]));
     /* Pasado el final es NO_MORE_ENTRIES y no un error · es como termina un
@@ -821,6 +837,7 @@ static uint32_t nt_enum_key(void *ctx, const uint64_t *args, uint64_t *out)
     uint32_t st = 0;
     dave_reg_key_t *k = key_of(c, args[0], DAVE_KEY_ENUMERATE_SUB_KEYS, &st);
     if (!k) return st;
+    if (k->deleted) return DAVE_STATUS_KEY_DELETED;
 
     const dave_reg_key_t *ch = dave_reg_child_at_n(c->reg, k->path, k->path_len,
                                                  DAVE_ARG_U32(args[1]));
@@ -853,6 +870,7 @@ static uint32_t nt_query_key(void *ctx, const uint64_t *args, uint64_t *out)
     uint32_t st = 0;
     dave_reg_key_t *k = key_of(c, args[0], 0, &st);
     if (!k) return st;
+    if (k->deleted) return DAVE_STATUS_KEY_DELETED;
 
     uint32_t cls = DAVE_ARG_U32(args[1]);
     uint8_t blob[64 + DAVE_REG_PATH_MAX * 2];

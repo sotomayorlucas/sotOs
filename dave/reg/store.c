@@ -141,7 +141,7 @@ int dave_reg_normalize(const char *in, char *out, size_t cap)
 static int slot_of_n(const dave_reg_t *r, const char *path, size_t len)
 {
     for (int i = 0; i < DAVE_REG_MAX_KEYS; ++i)
-        if (r->k[i].in_use && r->k[i].path_len == len &&
+        if (r->k[i].in_use && !r->k[i].deleted && r->k[i].path_len == len &&
             !memcmp(r->k[i].path, path, len)) return i;
     return -1;
 }
@@ -205,6 +205,44 @@ dave_reg_key_t *dave_reg_create_n(dave_reg_t *r, const char *path, size_t len,
         if (created) *created = 1;
         return &r->k[j];
     }
+
+    /* SIN RANURA LIBRE · reciclar la lapida mas vieja antes de darse por
+     * vencido.  Es el mismo trato que dave_fs_store le da a sus archivos
+     * borrados (ver el comentario ahi): una clave borrada YA NO ES
+     * observable por camino —`slot_of_n` la salta arriba— asi que su
+     * ranura es la candidata correcta.  Sin esto, una suite que crea y
+     * borra claves de sobra (exactamente lo que hace reg.c ahora que
+     * NtDeleteKey deja lapida en vez de liberar de una) agota
+     * DAVE_REG_MAX_KEYS a mitad de corrida y todo lo que sigue falla por
+     * agotamiento, no por lo que se estaba probando.
+     *
+     * La de generacion MAS BAJA es la que lleva mas tiempo muerta · reusar
+     * la primera que aparezca haria que el almacen se comporte distinto
+     * segun el orden de creacion. */
+    {
+        int best = -1;
+        for (int j = 0; j < DAVE_REG_MAX_KEYS; ++j)
+            if (r->k[j].in_use && r->k[j].deleted &&
+                (best < 0 || r->k[j].generation < r->k[best].generation))
+                best = j;
+        if (best >= 0) {
+            uint32_t g = ++r->gen[best];
+            memset(&r->k[best], 0, sizeof(r->k[best]));
+            size_t n = len;
+            if (n + 1 > sizeof(r->k[best].path)) return 0;
+            memcpy(r->k[best].path, path, n);
+            r->k[best].path[n] = 0;
+            r->k[best].path_len = (uint16_t)n;
+            r->k[best].in_use = 1;
+            r->k[best].generation = g;
+            r->k[best].obj_id = (r->next_obj_id++ << 8) | (uint64_t)g;
+            if (r->n_deleted) r->n_deleted--;
+            r->n_live++;
+            if (created) *created = 1;
+            return &r->k[best];
+        }
+    }
+
     r->n_exhausted++;
     return 0;
 }
@@ -237,7 +275,7 @@ int dave_reg_has_children_n(const dave_reg_t *r, const char *path, size_t len)
 {
     if (!r || !path) return 0;
     for (int i = 0; i < DAVE_REG_MAX_KEYS; ++i)
-        if (r->k[i].in_use &&
+        if (r->k[i].in_use && !r->k[i].deleted &&
             is_direct_child(path, len, r->k[i].path, r->k[i].path_len))
             return 1;
     return 0;
@@ -252,7 +290,7 @@ const dave_reg_key_t *dave_reg_child_at_n(const dave_reg_t *r, const char *path,
     if (!r || !path) return 0;
     uint32_t seen = 0;
     for (int i = 0; i < DAVE_REG_MAX_KEYS; ++i) {
-        if (!r->k[i].in_use ||
+        if (!r->k[i].in_use || r->k[i].deleted ||
             !is_direct_child(path, len, r->k[i].path, r->k[i].path_len))
             continue;
         if (seen == index) return &r->k[i];
@@ -265,20 +303,40 @@ const dave_reg_key_t *dave_reg_child_at(const dave_reg_t *r, const char *path,
                                         uint32_t index)
 { return (r && path) ? dave_reg_child_at_n(r, path, strlen(path), index) : 0; }
 
+uint32_t dave_reg_delete_key(dave_reg_t *r, dave_reg_key_t *k)
+{
+    if (!r || !k || !k->in_use) return DAVE_REG_STATUS_INVALID_PARAMETER;
+    /* IDEMPOTENTE · borrar una clave YA borrada tiene EXITO en NT real
+     * (dlls/ntdll/tests/reg.c, justo despues de la cadena de nueve
+     * STATUS_KEY_DELETED sobre el mismo handle).  Sin esto, la ranura ya
+     * no es alcanzable por camino y la segunda llamada volveria
+     * OBJECT_NAME_NOT_FOUND en vez de EXITO. */
+    if (k->deleted) return DAVE_REG_STATUS_SUCCESS;
+    /* Con hijas NO se borra · NT dice CANNOT_DELETE.  Borrar en cascada
+     * haria desaparecer un arbol entero por una llamada que el programa
+     * creia acotada a una clave. */
+    if (dave_reg_has_children_n(r, k->path, k->path_len))
+        return DAVE_REG_STATUS_CANNOT_DELETE;
+
+    /* LAPIDA, NO LIBERACION · el handle que ya estaba abierto tiene que
+     * seguir resolviendo (dave_reg_by_id no mira `deleted`), y cualquier
+     * operacion posterior sobre el la manda a contestar STATUS_KEY_DELETED
+     * desde dave/nt/reg.c.  Los valores se limpian: una clave borrada no
+     * puede seguir contestando lo que tenia. */
+    k->deleted = 1;
+    k->n_values = 0;
+    memset(k->v, 0, sizeof(k->v));
+    if (r->n_live) r->n_live--;
+    r->n_deleted++;
+    return DAVE_REG_STATUS_SUCCESS;
+}
+
 uint32_t dave_reg_delete_n(dave_reg_t *r, const char *path, size_t len)
 {
     if (!r || !path) return DAVE_REG_STATUS_INVALID_PARAMETER;
     int i = slot_of_n(r, path, len);
     if (i < 0) return DAVE_REG_STATUS_OBJECT_NAME_NOT_FOUND;
-    /* Con hijas NO se borra · NT dice CANNOT_DELETE.  Borrar en cascada
-     * haria desaparecer un arbol entero por una llamada que el programa
-     * creia acotada a una clave. */
-    if (dave_reg_has_children_n(r, path, len)) return DAVE_REG_STATUS_CANNOT_DELETE;
-
-    r->gen[i]++;                       /* la ranura se reusa · ver store.h */
-    memset(&r->k[i], 0, sizeof(r->k[i]));
-    if (r->n_live) r->n_live--;
-    return DAVE_REG_STATUS_SUCCESS;
+    return dave_reg_delete_key(r, &r->k[i]);
 }
 
 uint32_t dave_reg_delete(dave_reg_t *r, const char *path)
