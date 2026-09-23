@@ -1709,6 +1709,14 @@ static unsigned ds_narrow(const unsigned short *w, char *a, unsigned cap)
 static BOOL WINAPI ds_DeleteFileA(const char *n)
 { unsigned short w[520]; ds_widen(n, w, 520); return ds_DeleteFileW(w); }
 
+/* `RemoveDirectoryA` ancho→angosto, igual que `DeleteFileA` con `DeleteFileW`
+ * dos lineas arriba · faltaba SOLO este wrapper, `ds_RemoveDirectoryW` ya
+ * estaba bien.  Sin el, file.c abre el directorio, `RemoveDirectoryA`
+ * devuelve FALSE sin tocar nada (el stub `ds_not_impl` de mas abajo), y las
+ * aserciones que siguen ven un directorio que nunca se marco para borrar. */
+static BOOL WINAPI ds_RemoveDirectoryA(const char *n)
+{ unsigned short w[520]; ds_widen(n, w, 520); return ds_RemoveDirectoryW(w); }
+
 static BOOL WINAPI ds_CreateDirectoryA(const char *n, void *sa)
 { unsigned short w[520]; ds_widen(n, w, 520); return ds_CreateDirectoryW(w, sa); }
 
@@ -2673,8 +2681,22 @@ static int WINAPI ds_WideCharToMultiByte(UINT cp, DWORD fl,
     return n;
 }
 IMP(WideCharToMultiByte, ds_WideCharToMultiByte);
-IMP(QueueUserAPC, ds_not_impl);
-IMP(RemoveDirectoryA, ds_not_impl);
+
+/* `QueueUserAPC` NO es una Nt* propia · kernel32 la arma sobre
+ * `NtQueueApcThread`, reinterpretando el `PAPCFUNC` de un argumento
+ * (`void (ULONG_PTR)`) como el `PNTAPCFUNC` de tres que la rutina de APC
+ * recibe de verdad -- el hilo que la entrega solo llena el primero, y el
+ * resto quedan sin usar en los registros donde `PAPCFUNC` no los lee.  daVE
+ * ya implementa NtQueueApcThread entero (dave/nt/thread.c); faltaba SOLO
+ * este puente, como con RemoveDirectoryA/W dos IMP mas abajo. */
+static DWORD WINAPI ds_QueueUserAPC(PAPCFUNC apc, HANDLE thread, ULONG_PTR data)
+{
+    NTSTATUS st = NtQueueApcThread(thread, (PNTAPCFUNC)apc, data, 0, 0);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st)); return 0; }
+    return 1;
+}
+IMP(QueueUserAPC, ds_QueueUserAPC);
+IMP(RemoveDirectoryA, ds_RemoveDirectoryA);
 IMP(RemoveDirectoryW, ds_RemoveDirectoryW);
 IMP(ResetEvent, ds_not_impl);
 IMP(SetFileAttributesA, ds_SetFileAttributesA);
