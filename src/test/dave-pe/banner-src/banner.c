@@ -1,0 +1,29 @@
+typedef long NTSTATUS;
+typedef unsigned long ULONG;
+typedef struct { union { NTSTATUS Status; void *Pointer; } u; unsigned long long Information; } IO_STATUS_BLOCK;
+
+extern NTSTATUS NtWriteFile(void *FileHandle, void *Event, void *ApcRoutine,
+    void *ApcContext, IO_STATUS_BLOCK *IoStatusBlock, const void *Buffer,
+    ULONG Length, void *ByteOffset, void *Key);
+extern NTSTATUS NtTerminateProcess(void *ProcessHandle, NTSTATUS ExitStatus);
+
+static void put(void *con, const char *s, unsigned long n) {
+    IO_STATUS_BLOCK iosb;
+    NtWriteFile(con, 0, 0, 0, &iosb, s, n, 0, 0);
+}
+#define P(con, lit) put((con), (lit), sizeof(lit) - 1)
+
+void banner(void *con) {
+    P(con, "\x1b[1;35m\r\n");
+    P(con, "   ___  ___ _____  ___  ___\r\n");
+    P(con, "  / __|/ _ \\_   _|/ _ \\/ __|\r\n");
+    P(con, "  \\__ \\ (_) || | | (_) \\__ \\\r\n");
+    P(con, "  |___/\\___/ |_|  \\___/|___/  \x1b[0m\x1b[1;36msotOS\x1b[0m\r\n\r\n");
+    P(con, "\x1b[1;33m  daVE\x1b[0m \x1b[2m::\x1b[0m un PE32+ real, compilado con mingw-w64,\r\n");
+    P(con, "        importando NtWriteFile de ntdll.dll -- \x1b[1;32msin CRT, sin Wine\x1b[0m.\r\n\r\n");
+    P(con, "  \x1b[1;31m[ arsenal europe · london ]\x1b[0m \x1b[3mBASE4 Security\x1b[0m\r\n\r\n");
+    P(con, "\x1b[0m");
+
+    NtTerminateProcess((void *)-1, 0);
+    for (;;) { }
+}

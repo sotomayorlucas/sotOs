@@ -1887,6 +1887,20 @@ static void orch_handle_dave(void)
                    "HITO 6 · una VENTANA · crear, pintar, cerrar");
       } }
 
+    /* ── banner.exe · un PE32+ de un toolchain REAL ─────────────────────
+     * A diferencia del resto de esta suite (fabricados a mano, byte a byte,
+     * con tools/dave-make-*.py), este sale de mingw-w64 sin tocarlo despues:
+     * importa NtWriteFile y NtTerminateProcess de ntdll.dll por tabla de
+     * importaciones, sin CRT y sin kernel32 (fuente en
+     * src/test/dave-pe/banner-src/).  Prueba que la superficie no es un
+     * blanco que solo el propio generador de daVE sabe alcanzar. */
+    { const void *bn = NULL; unsigned long bnsz = 0; const char *bnsrc = "?";
+      if (spawn_load_elf("banner.exe", &bn, &bnsz, &bnsrc) == 0) {
+          printf("[dave] banner.exe via %s · %lu bytes\n", bnsrc, bnsz);
+          dave_run("banner.exe", bn, bnsz, 0,
+                   "banner.exe · un .exe de mingw-w64 sin recompilar para daVE");
+      } }
+
     /* ── LA INYECCION ────────────────────────────────────────────────────
      * RWX + escribir + un hilo que arranca ahi.  La señal no necesita que el
      * proceso sea otro: un hilo que empieza en memoria que el programa acaba
