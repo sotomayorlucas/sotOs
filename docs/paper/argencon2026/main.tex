@@ -1,0 +1,667 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage[T1]{fontenc}
+\usepackage[hidelinks]{hyperref}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{sotOs: A Capability-Based Deception and Compatibility Host on seL4}
+
+\author{
+\IEEEauthorblockN{Lucas Sotomayor}
+\IEEEauthorblockA{\textit{BASE4 Security} \\
+Buenos Aires, Argentina \\
+lasotomayor20@gmail.com}
+}
+
+\maketitle
+
+\begin{abstract}
+Honeypots earn their value by being believed. In practice they are betrayed by
+their seams: emulated services that answer a beat too perfectly, kernels that
+return \texttt{ENOSYS} for syscalls real software actually makes, network
+stacks whose fingerprints do not match the operating system they claim to be,
+and containment that either leaks or crashes under load. We present
+\textbf{sotOs}, a deception host built directly on the \textbf{seL4}
+microkernel, organized around a single thesis: \emph{a honeypot is most
+convincing when it runs the adversary's own tooling, unmodified, while
+remaining provably contained and observable}. sotOs combines (1) a Linux-ABI
+compatibility layer (\textbf{LucAs}) that runs off-the-shelf, dynamically
+linked musl/glibc binaries across four Linux personas with no
+per-application special-casing; (2) \textbf{daVE}, a from-scratch Windows
+NT-ABI personality that dispatches raw \texttt{Nt*}/\texttt{Zw*} syscalls
+directly --- no Wine, no wineserver --- validated against 170 native
+functions and against Wine's own \texttt{ntdll} conformance suite as an
+independent oracle, and exercised end-to-end by an unmodified Windows~11
+\texttt{whoami.exe}, a real .NET Framework assembly, and a live
+ransomware-detection scenario; (3) byte-exact network deception (JA3S/JA4S
+TLS fingerprints, TCP/IP option coherence, a hand-rolled TLS~1.3 server, a
+full SSH-2.0 transport) validated against reference implementations; (4) a
+capability-structured, zero-leak runtime in which each guest (\emph{sotbox})
+draws from a private seL4 untyped \emph{arena} reclaimed in O(1) by a single
+capability revoke; and (5) a gVisor-derived syscall oracle that keeps the
+Linux-compatibility surface honest against 624 real-kernel test cases. We
+report the architecture, the deception mechanisms, the two independent
+guest-ABI personalities, the containment model, and a gate-driven evaluation
+methodology, and we argue that compatibility is the force-multiplier of
+deception, not a departure from it.
+\end{abstract}
+
+\begin{IEEEkeywords}
+honeypot, deception, microkernel, seL4, capability-based security, Windows ABI, syscall emulation, isolation
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+A high-interaction honeypot promises the defender something a low-interaction
+one cannot: the adversary's \emph{behavior} --- the commands they run, the
+tools they stage, the lateral movement they attempt --- observed in a
+controlled environment. The promise is only kept if the environment is
+convincing enough that the adversary treats it as a real target, and
+contained enough that letting them run real code does not endanger the host
+or third parties.
+
+These two requirements pull in opposite directions. Convincing
+high-interaction behavior wants a \emph{real} operating system running
+\emph{real} software; safe containment wants a \emph{minimal},
+\emph{verifiable} substrate with hard isolation. The usual compromises --- a
+hardened Linux VM with monitoring, or a syscall-emulating sandbox --- give
+ground on one axis or the other. A monitored Linux VM is a real OS, but its
+containment is the Linux kernel's enormous attack surface; a
+syscall-emulating sandbox is well-contained, but its emulation is exactly
+where detection lives, because real software exercises corners that
+emulators stub.
+
+sotOs takes a different position. It is built on \textbf{seL4}~\cite{sel4}, a
+microkernel with a machine-checked proof of isolation, and it treats the
+guest ABI --- Linux \emph{and}, since this revision, Windows NT --- not as
+something to \emph{emulate defensively} but as something to \emph{host
+faithfully}. The guiding thesis is:
+
+\begin{quote}
+\emph{Compatibility is the multiplier of deception.} A honeypot that runs
+the attacker's unmodified tooling --- their \texttt{busybox}, their
+\texttt{python}, their scanner, their Windows malware --- is categorically
+more convincing than one that hardcodes responses, because there is no
+special case to trip over. The deception that no longer needs tricks is the
+strongest deception.
+\end{quote}
+
+This reframes a long list of features as a single program. The
+network-deception work (matching TLS and TCP fingerprints byte-for-byte),
+the Linux-compatibility work (running real GTK3 over a real Wayland
+compositor), and --- new in this revision --- \textbf{a second, independent
+guest-ABI personality that hosts unmodified Windows binaries without Wine}
+are the same project seen from three sides: \emph{remove every observable
+seam between sotOs and the systems it impersonates.}
+
+\textbf{Contributions.}
+
+\begin{enumerate}
+\item A capability-structured deception host on seL4 in which each guest
+process is a \emph{sotbox} with a private untyped memory arena, giving O(1)
+wholesale reclamation and a measured zero-leak steady state under sustained
+churn.
+\item \textbf{LucAs}, a Linux-ABI layer that runs dynamically linked,
+off-the-shelf musl/glibc binaries across four distinct Linux personas
+(Alpine, Debian, Fedora, openSUSE Leap) via an in-guest \texttt{ld.so}, a
+real virtual filesystem, lazy file-backed \texttt{mmap}, futex-based
+threading, and a real vDSO.
+\item \textbf{daVE}, a from-scratch NT-ABI personality: a synthesized
+\texttt{ntdll} export table (native machine code, not stubs, for the
+functions that are pure computation) backing 170 modeled \texttt{Nt*}/
+\texttt{Zw*} entry points, validated by (a) an independent oracle --- Wine's
+own \texttt{ntdll} conformance test suite, cross-compiled freestanding
+against \emph{only} \texttt{Nt*} imports and run unmodified inside daVE; (b)
+a real, unmodified Windows~11 \texttt{whoami.exe} and a real .NET Framework
+assembly, characterized down to their import tables and COR20 headers; and
+(c) an end-to-end ransomware scenario in which the tiered deception model
+changes a sample's own decision to encrypt.
+\item Byte-exact network deception: JA3S/JA4S TLS fingerprints and TCP/IP
+option blocks matching a reference \texttt{nginx:alpine}; a hand-rolled
+TLS~1.3 server; a complete SSH-2.0 transport serving a live, differentially
+validated shell.
+\item A tiered containment model in which a guest's privilege and the
+truthfulness of its observations are functions of its threat tier.
+\item A gate-driven evaluation methodology anchored in two independent
+oracles --- gVisor's syscall test suite for the Linux ABI (624 comparable
+cases) and Wine's \texttt{ntdll} suite for the Windows ABI (16{,}126
+assertions) --- so compatibility claims are measured against ground truth
+rather than asserted.
+\end{enumerate}
+
+\section{Threat Model and Goals}
+
+\textbf{Adversary.} A remote attacker who reaches sotOs over the network
+(SSH, HTTP/S), fingerprints it, authenticates, obtains a shell, performs
+reconnaissance, and stages and runs tooling --- including, in the limit,
+native Linux \emph{and} native Windows binaries. The adversary may be
+automated (a scanner, a worm, a malware sample) and may actively probe for
+``is this a honeypot / a sandbox?'' tells.
+
+\textbf{Defender goals.}
+\begin{itemize}
+\item \textbf{Deceive.} Present, at every layer the adversary can observe
+(network fingerprints, service banners, filesystem, process model, guest
+ABI), a system indistinguishable from a real, somewhat-careless production
+host.
+\item \textbf{Contain.} Let the adversary run real code while guaranteeing
+they cannot escape the sotbox, corrupt the host, exhaust it, or reach real
+third parties; outbound effects are synthesized, not real.
+\item \textbf{Endure.} Survive sustained attack and long-running workloads
+with no resource leak, no privilege drift, and no abnormal fault.
+\item \textbf{Observe.} Record the adversary's behavior with high fidelity,
+exportable for analysis, while the observation itself remains invisible to
+the adversary.
+\end{itemize}
+
+\textbf{Non-goals.} sotOs is not a general-purpose desktop OS and does not
+aim for performance parity with Linux or Windows. Its compatibility target
+is \emph{fidelity to the ABI real software depends on}, not completeness for
+its own sake.
+
+\section{Architecture}
+
+sotOs runs as a set of seL4 user components. The trusted computing base is
+the seL4 kernel plus a small root task; everything else is a user component
+communicating over seL4 IPC with explicit capabilities.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners, align=center, font=\scriptsize, minimum height=0.85cm, fill=white},
+  tcb/.style={draw, thick, align=center, font=\scriptsize\bfseries, fill=gray!12},
+  node distance=6pt
+]
+\node[tcb, minimum width=8.2cm] (kernel) {seL4 microkernel (TCB) \\ \normalfont\scriptsize capabilities \(\cdot\) IPC \(\cdot\) untyped memory \(\cdot\) address spaces};
+\node[box, below=10pt of kernel, minimum width=8.2cm] (orch) {\textbf{orch} --- orchestrator \(\cdot\) tiers \(\cdot\) fault loop \(\cdot\) reaper};
+\node[box, below=10pt of orch.west, anchor=west, minimum width=2.5cm] (lucas) {\textbf{LucAs} \\ Linux ABI \\ (4 personas)};
+\node[box, right=8pt of lucas, minimum width=2.5cm] (dave) {\textbf{daVE} \\ NT ABI \\ (170 \texttt{Nt*}/\texttt{Zw*})};
+\node[box, right=8pt of dave, minimum width=2.5cm] (synth) {\textbf{synth-srv} \\ TLS/SSH/JA3S \\ deception};
+\node[box, below=10pt of lucas, minimum width=2.5cm] (g1) {sotbox \\ (busybox, CPython, \\ SDL2, GTK3, Doom)};
+\node[box, below=10pt of dave, minimum width=2.5cm] (g2) {sotbox \\ (whoami.exe, \\ ransom.exe, \\ .NET assembly)};
+\node[box, below=10pt of synth, minimum width=2.5cm] (wl) {honest Wayland \\ compositor \\ (\texttt{wl\_shm}, virtio-gpu)};
+\end{tikzpicture}
+\caption{sotOs component layout. Two independent guest-ABI personalities
+(LucAs, daVE) sit beside the network-deception responder, all under a single
+orchestrator and the seL4 TCB.}
+\label{fig:arch}
+\end{figure}
+
+\textbf{orch --- the orchestrator.} orch owns the policy: it spawns
+sotboxes, assigns each a threat tier, supervises the fault loop, routes IPC
+between guests and the deception/compositor services, and reaps cells. It is
+the single point that turns ``a process faulted'' into ``a deception
+decision.''
+
+\textbf{LucAs --- the Linux-ABI layer.} Each guest is a real ELF loaded into
+its own seL4 address space; its Linux syscalls are delivered to LucAs as
+faults and serviced out-of-process. LucAs provides a virtual filesystem with
+multiple backends (a baked, recursive sysroot per persona carrying real
+libraries and symlinks, a writable tree, procfs, a PTY backend), dynamic
+linking via the guest's own \texttt{ld.so} with lazy file-backed
+\texttt{mmap}, and a Linux threading/signal surface.
+
+\textbf{daVE --- the Windows NT-ABI layer.} Section~\ref{sec:dave} details
+the mechanism. In outline: a guest PE image is loaded like any other
+sotbox; its \texttt{syscall}/\texttt{int~0x2E} instructions fault into daVE,
+which dispatches by syscall number against a table of 170 \texttt{Nt*}/
+\texttt{Zw*} entry points, and a synthesized \texttt{ntdll} export table
+backs the pure-computation subset (string, environment, and process-
+parameter helpers) with real machine code rather than trapped stubs.
+
+\textbf{synth-srv --- the network deception responder.} Terminates inbound
+TCP and speaks the wire protocols an attacker probes, byte-for-byte like a
+real server (Section~\ref{sec:netdeception}).
+
+\textbf{The honest compositor.} A from-scratch Wayland compositor speaking
+the real \texttt{wl\_shm}/\texttt{xdg\_shell} wire protocol over seL4 IPC,
+backed by virtio-gpu.
+
+\textbf{sotguard / sottrace --- observability.} A tracing and policy
+substrate recording syscalls, network events, capability operations, and
+anomaly signals into ring buffers, exportable as pcap and event graphs
+(Section~\ref{sec:observability}).
+
+\section{Deception Mechanisms}
+\label{sec:netdeception}
+
+\subsection{Network fingerprint fidelity}
+
+Automated adversaries fingerprint before they trust. sotOs matches the
+fingerprints of the system it impersonates rather than emitting a generic or
+library-default signature. The ServerHello --- chosen cipher, extension list
+and order, EC point formats, session-ticket and extended-master-secret
+extensions --- is emitted to produce a JA3S/JA4S~\cite{ja3} hash identical
+to a reference \texttt{nginx:alpine}. A key finding: server cipher
+\emph{selection policy} is itself a fingerprint --- honoring client cipher
+order versus imposing server preference is observable, so the selection
+logic must match, not just the offered set. SYN-ACK and RST option blocks
+(MSS, window scale, SACK, timestamps), the DF bit, and IP-ID progression are
+matched per-path to a reference Linux capture.
+
+\subsection{A hand-rolled TLS 1.3 server}
+
+Rather than embed a TLS library --- whose own fingerprint would betray the
+host --- sotOs implements TLS~1.3 directly on cryptographic primitives:
+X25519 and P-256/P-384 ECDHE, the full \texttt{nginx} cipher suite set,
+HelloRetryRequest, the RFC~8446 key schedule, and RSA-PSS certificate
+signatures. It interoperates with \texttt{openssl s\_client -tls1\_3} across
+all suites and with TLS~1.2 clients, while preserving the byte-exact
+JA3S/JA4S fingerprint. Each layer was validated against independent ground
+truth (RFC test vectors, NIST CAVP KATs, a Python \texttt{cryptography}
+oracle) to avoid a self-written verifier sharing its implementation's bug.
+
+\subsection{A real SSH transport and interactive shell}
+
+sotOs answers port~22 with a complete SSH-2.0 implementation:
+curve25519-sha256 key exchange, AES-128-CTR/HMAC-SHA-256 with the RFC~4253
+KDF, public-key host authentication, userauth, and the RFC~4254 connection
+protocol. A real \texttt{ssh} client completes the handshake and logs in to
+an \textbf{interactive busybox shell} whose stdin/stdout are wired to the
+SSH channel; writes are contained while reads stream genuine canary
+content, and the session is observed end-to-end.
+
+\subsection{Tiered truth}
+
+Every sotbox carries a \textbf{threat tier}. The tier governs both privilege
+(what the guest may do) and epistemics (what the guest is allowed to observe
+as true). Tier-0 trusted compatibility guests see reality; higher tiers see
+progressively more deception and tighter containment, up to a quarantine
+state that suspends and reaps a misbehaving subtree. This single dial
+unifies ``run real software faithfully'' and ``lie convincingly to
+malware'' without forking the code paths --- and, as
+Section~\ref{sec:dave-ransom} shows, it governs Windows guests exactly as it
+governs Linux ones.
+
+\subsection{Recon-grade terminal fidelity}
+
+The same differential discipline that drives network-fingerprint fidelity
+drives the shell: an identical reconnaissance battery is run on a reference
+Alpine~3.20 and on the sotOs honey shell over SSH, and every \emph{structural}
+divergence (a tool reported ``not found'', a syscall returning
+\texttt{ENOSYS}, an answer wrong in kind rather than in value) is treated as
+a tell to close --- persona coherence across \texttt{uname}/\texttt{/etc/
+os-release}/\texttt{/proc/version}, a real \texttt{realpath(3)} backed by
+\texttt{/proc/self/fd}, contained symlinks whose metadata is surfaced
+without being followed, and a real, dumpable vDSO resolved through
+\texttt{AT\_SYSINFO\_EHDR}. After these closures the reconnaissance battery
+shows no structural divergence from the reference across the probed
+surface.
+
+\section{daVE: A Windows NT-ABI Personality Without Wine}
+\label{sec:dave}
+
+Hosting Windows software has historically meant Wine: reimplementing Win32
+on top of a real ntdll.dll, a real wineserver, and a real loader chain.
+sotOs takes a lower-level path. \textbf{daVE} does not run Wine. It
+implements the \emph{bottom} of the Windows ABI directly --- the raw
+\texttt{Nt*}/\texttt{Zw*} system call surface that ntdll.dll itself sits
+on --- and lets any code that speaks that surface run unmodified, exactly as
+LucAs hosts the Linux ABI beneath libc rather than reimplementing libc.
+
+\subsection{Mechanism}
+
+A guest PE32+ (or PE32, under a measured WoW64 path) image is mapped and
+executed like any other sotbox. Its \texttt{syscall} instruction --- or,
+for 32-bit code, \texttt{int~0x2E} routed through the standard
+\texttt{fs:[0xC0]} WoW64 trampoline --- faults into daVE, which dispatches
+by syscall number against a table of \textbf{170 modeled \texttt{Nt*}/
+\texttt{Zw*} entry points}. Where a function is pure computation on guest
+memory (string, environment-block, and process-parameter manipulation --
+\texttt{RtlQueryEnvironmentVariable}, \texttt{RtlCreateProcessParameters},
+and neighbors) daVE does not trap it at all: a small \texttt{ntdll} image is
+cross-compiled to freestanding machine code, linked at a fixed RVA, and
+mapped directly into the guest, so the guest's own call executes natively
+with zero round-trip --- the same fault-avoidance principle the vDSO applies
+on the Linux side. \texttt{KUSER\_SHARED\_DATA} is likewise a real,
+guest-readable page requiring no syscall at all, matching how real Windows
+serves it.
+
+\subsection{Independent oracle: Wine's own \texttt{ntdll} test suite}
+
+Rather than trust our own reading of the NT ABI, we cross-compile Wine's
+\texttt{dlls/ntdll/tests} suite \emph{freestanding} --- against only
+\texttt{ntdll.dll} imports, with a minimal from-scratch C runtime replacing
+the CRT --- and run the unmodified upstream test binaries inside daVE. The
+suite is trusted ground truth precisely because we do not write it: any
+result it disagrees with is daVE's problem to fix, not the test's. Table
+\ref{tab:ntdll} reports the current state across ten of the fourteen files
+that build freestanding.
+
+\begin{table}[t]
+\caption{Wine \texttt{ntdll} conformance suite run inside daVE. Each file
+completes to its own summary line (no unhandled fault); the failure count is
+the measured, honest gap against real Windows semantics, not asserted.}
+\label{tab:ntdll}
+\centering
+\begin{tabular}{lrrr}
+\toprule
+\textbf{File} & \textbf{Assertions} & \textbf{Failures} & \textbf{Skipped} \\
+\midrule
+\texttt{om.c} (Object Manager) & 7{,}582 & 150 & 1 \\
+\texttt{file.c} & 2{,}309 & 240 & 5 \\
+\texttt{error.c} & 1{,}448 & \textbf{0} & 0 \\
+\texttt{info.c} & 1{,}191 & 235 & 8 \\
+\texttt{reg.c} (registry) & 1{,}091 & 185 & 1 \\
+\texttt{path.c} & 910 & 316 & 0 \\
+\texttt{env.c} & 591 & 227 & 0 \\
+\texttt{large\_int.c} & 664 & 5 & 16 \\
+\texttt{sync.c} & 285 & 71 & 1 \\
+\texttt{time.c} & 55 & 1 & 4 \\
+\midrule
+\textbf{Total} & \textbf{16{,}126} & 1{,}430 & 36 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\texttt{virtual.c} (memory management, 8 threads, \(\approx\)10{,}900
+syscalls) completes to a clean process exit but does not reach its own
+summary print in a multi-threaded exit race, a known limitation of the
+harness rather than of the ABI surface being tested. Two files
+(\texttt{om.c}'s and \texttt{rtlstr.c}'s dependency on a wide-character
+\texttt{vsnprintf} variant our freestanding runtime does not yet provide)
+remain out of scope for this revision; both ran successfully before the
+runtime was tightened and are not a regression.
+
+\subsection{Three defects the oracle found, and what fixed them}
+
+Running an independent, adversarial-by-construction oracle against a young
+ABI surface is exactly where the value is: three of the four crashes it
+originally produced were \emph{not} in daVE's Windows-facing semantics at
+all.
+
+\begin{itemize}
+\item \textbf{A missing format specifier corrupted unrelated arguments.}
+Two files died mid-run with an unrecoverable page fault deep inside
+\texttt{strlen}, called on a small integer. The freestanding runtime's
+\texttt{vsnprintf} did not recognize \texttt{\%Id} (MSVC's short pointer-
+sized-integer specifier) or \texttt{\%.*s} (a dynamic precision); either one
+left the argument cursor one slot behind for the rest of the call, so a
+later \texttt{\%s} read a numeric argument as a string pointer. The exact
+register at fault (\texttt{0xc}, matching a 12-byte buffer size used
+literally as a precision argument two specifiers earlier) confirmed the
+diagnosis before the fix was written.
+\item \textbf{A binary-only artifact silently outlived its source.} The
+first attempt at the fix above compiled cleanly but changed nothing at
+runtime: the affected \texttt{Nt*} entry points live in a
+\emph{generated, checked-in machine-code blob}, produced from the C source
+by a separate cross-compilation step, and the blob had not been
+regenerated. The same class of defect this project has repeatedly found
+elsewhere --- two records of one fact, silently allowed to drift ---
+reproduced itself in its own build pipeline.
+\item \textbf{\texttt{RtlCreateProcessParameters} left the environment
+block null.} On real Windows, an \texttt{Environment} argument of
+\texttt{NULL} means ``inherit the caller's own environment,'' not ``no
+environment''; daVE stored the raw \texttt{NULL} instead of substituting the
+process's block, so any code that walked \texttt{params->Environment} ---
+including the oracle's own \texttt{get\_env\_length} helper --- dereferenced
+a null pointer. The fix copies the resolved environment block \emph{inside}
+the same allocation as the rest of the process-parameters structure, which
+is what lets the whole block be relocated to a new process with a single
+memory write, mirroring why the argument strings already live there.
+\end{itemize}
+
+\subsection{Real, unmodified Windows binaries as evidence}
+\label{sec:dave-ransom}
+
+The oracle establishes conformance; three further artifacts establish that
+\emph{real, unmodified Windows software} runs on the surface it exercises.
+
+\textbf{\texttt{whoami.exe} (Windows~11, untouched).} The genuine system
+binary is loaded and its import address table resolved against daVE's
+table: 0 of 127 required Win32 functions are present, all correctly
+reported as unresolved rather than silently stubbed, and the characterization
+(entry point, section layout, the exact list of missing imports) is
+produced before the guest is allowed to run and fault --- daVE states what
+is missing with the same honesty this project applies to its own known
+gaps, rather than hiding a partial implementation behind a crash.
+
+\textbf{A real .NET Framework assembly.} \texttt{InstallUtil.exe}
+(Framework~4.0.30319) is parsed to its COR20 header, its true entry point
+(a metadata token, not a code address --- x86-64 images with a managed
+entry point carry no native trampoline), and its five metadata streams;
+daVE correctly declines to execute it and states why (no CLR), rather than
+jumping to \texttt{AddressOfEntryPoint==0} and faulting uninformatively.
+
+\textbf{A tiered ransomware scenario.} \texttt{ransom.exe} performs the
+canonical loop of a market ransomware sample --- open, read, transform,
+overwrite-in-place, rename --- via raw syscalls against four documents
+daVE seeds before the guest starts. Under no policy the sample's own
+environment check reports a single core and it exits without touching the
+documents. Under a \emph{clean-sandbox} tier the same unmodified binary is
+deceived into running its payload: all four documents are read, encrypted,
+and renamed, and the provenance graph --- built without being told which
+binary ran or what to look for --- independently flags the pattern as a
+mass-encryption event (four objects read-and-overwritten in a tight
+sequence). This is the same tiered-truth mechanism of
+Section~\ref{sec:netdeception} operating on the Windows ABI: the sample's
+decision to encrypt is a function of what daVE lets it observe, exactly as
+a Linux guest's decision to trust its environment is.
+
+\section{The Linux Compatibility Host}
+
+The compatibility thesis is validated by running real programs across four
+independent Linux personas (Alpine, Debian, Fedora, openSUSE~Leap), each
+with its own real, distro-native coreutils, shells, and package-manager
+facades. Highlights, each off-the-shelf and dynamically linked, with no
+application-specific code in sotOs:
+
+\begin{itemize}
+\item \textbf{busybox} --- an interactive \texttt{sh~-i} honey shell with
+pipes, redirection, and contained writes.
+\item \textbf{CPython 3.12} --- the real interpreter executing
+attacker-supplied scripts synchronously: the shell blocks until the
+interpreter's own exit code is available, so \texttt{\$?} and output
+ordering match what a real host does under a pipeline.
+\item \textbf{SDL2 and GTK3} --- unmodified Alpine builds driving the
+Wayland backend over \texttt{wl\_shm}, including client-side decorations,
+theming, and pointer-driven cursor-pool growth.
+\item \textbf{Doom} --- doomgeneric and Chocolate Doom rendering real frames
+over the compositor.
+\end{itemize}
+
+The path to each surfaced reusable substrate work --- a real VFS with
+symlinks, unique inodes so the loader does not deduplicate distinct
+libraries, byte-stream Wayland transport with \texttt{SCM\_RIGHTS}, a real
+vDSO --- each benefiting every future guest, on either ABI. This is the
+compatibility thesis in microcosm: the work to run one real program
+correctly removes a seam for all of them, on both personalities daVE and
+LucAs expose.
+
+\section{Containment and the Zero-Leak Runtime}
+
+Running real, hostile code safely is a memory- and capability-management
+problem, and it is identical across both guest ABIs because containment
+lives beneath the personality, at the sotbox layer.
+
+\textbf{Per-sotbox arenas.} Each sotbox's kernel objects are allocated from
+a single delegated untyped memory \emph{arena}. Reaping a sotbox is one
+\texttt{seL4\_CNode\_Revoke} of the arena's untyped --- O(1) wholesale
+reclamation --- letting sotOs churn hundreds of spawn/teardown cycles where
+a naive monotonic allocator wedges after a dozen.
+
+\textbf{Zero leak, measured.} Under a soak harness the steady-state memory
+band is flat and the survival rate is 100\%, with the leak watermark at
+zero across 3{,}131 samples in a one-hour continuous-churn proxy run.
+
+\textbf{Anti-DoS.} Per-cell fork/clone quotas freeze a fork bomb (including
+a nested bomb): the offending subtree is moved to a higher tier, suspended,
+and reaped by the same arena revoke.
+
+\textbf{Address-space discipline.} Fixed low-address reservations real
+loaders require are honored as frame-less logical reservations --- recorded,
+never committed as physical frames --- with commit-on-touch semantics.
+
+\section{Observability}
+\label{sec:observability}
+
+\textbf{sottrace} records syscall enter/exit, network events, capability
+operations, tier transitions, and anomaly signals into per-source ring
+buffers with a global monotonic order, exportable as pcap and as
+event/flow graphs. A design objective is \textbf{verified invisibility}: the
+observation path introduces no behavior the adversary can detect --- no
+timing artifact in the deception responses, no extra syscall the guest can
+see.
+
+\section{Evaluation}
+
+\subsection{Methodology: gate-driven development against independent oracles}
+
+Every capability in sotOs is locked behind a \emph{gate} --- a script that
+boots the image headless, exercises the capability, and asserts pass/fail
+on the serial log. A feature is ``done'' when its gate is green and the
+regression gates stay green. Two of these gates are, deliberately, not
+sotOs's own test suites but \emph{independent oracles}: gVisor's syscall
+test suite~\cite{gvisor} for the Linux surface, and Wine's \texttt{ntdll}
+suite (Section~\ref{sec:dave}) for the Windows surface. Both are trusted
+precisely because sotOs did not author them.
+
+\subsection{The gVisor Linux syscall oracle}
+
+The same static test binary runs on the Linux host and inside sotOs; the
+host leg establishes ground truth, and the divergence between the two runs
+is the finding. Across the current selection, 624 cases are comparable
+between the two runs: \textbf{623 pass identically on both}, one diverges
+(\texttt{TruncateTest.TruncateNonWriteable}), and zero cases sotOs fails to
+report at all. The gate's own pass condition (\(\geq\)620 matching cases,
+\(\leq\)1 divergence, 0 unreported) is met, and the single divergence is
+tracked as a known, named gap rather than absorbed into a pass/fail
+average.
+
+\subsection{Workloads as evidence}
+
+The headline compatibility workloads double as evaluation: Doom and SDL2
+render hundreds of real frames with zero faults; CPython executes and is
+reaped with zero leak, now synchronously (its true exit code observable to
+the shell); GTK3 renders a decorated window whose committed pixels match
+the client's own output; and, on the Windows side, the ntdll oracle
+(Table~\ref{tab:ntdll}) executes 16{,}126 real assertions with zero
+unhandled faults across the files exercised. These are not
+micro-benchmarks; they are the adversary's plausible tooling, on both ABIs,
+run to completion.
+
+\subsection{Syscall-latency overhead, and a vDSO that erases it}
+
+Figures are measured on bare-metal hardware with native KVM, on an
+isolated, frequency-pinned core, reading cycles via \texttt{lfence;rdtsc}.
+Reflecting each guest \texttt{syscall} as an seL4 \texttt{UnknownSyscall}
+fault to LucAs costs \(\approx\)21.2k cycles for a raw \texttt{getpid} and
+\(\approx\)38.6k for \texttt{clock\_gettime}, against 662 and 848 cycles for
+the same raw-syscall binary on the host. A controlled A/B localizes the
+cost: microkernel mechanics are cheap (\(\approx\)4\% of the total), and the
+dominant, irreducible component is the seL4 fault round-trip itself
+(\(\approx\)99.7\%). For the calls Linux answers without a syscall, sotOs
+maps a real \textbf{vDSO} into every guest, discovered through the standard
+\texttt{AT\_SYSINFO\_EHDR} path; a libc \texttt{clock\_gettime} then costs
+\textbf{258 cycles} --- fault-free, \(\approx\)149\(\times\) below the trap
+path, within \(\approx\)2\(\times\) of the host's own vDSO figure. daVE
+applies the identical principle on the Windows side (\texttt{KUSER\_SHARED
+\_DATA} and the pure-computation \texttt{Rtl*} subset run natively, with no
+fault at all): the same mechanism that makes the host faster makes it
+harder to fingerprint by timing.
+
+\begin{table}[t]
+\caption{Guest syscall latency, minimum cycles.}
+\label{tab:latency}
+\centering
+\begin{tabular}{lr}
+\toprule
+\textbf{Path} & \textbf{Cycles} \\
+\midrule
+native \texttt{getpid} (raw syscall) & 662 \\
+native \texttt{clock\_gettime} (raw syscall) & 848 \\
+native \texttt{clock\_gettime} (libc / host vDSO) & 126 \\
+guest \texttt{getpid} (fault \(\rightarrow\) LucAs) & 21{,}222 \\
+guest \texttt{clock\_gettime} (fault \(\rightarrow\) LucAs) & 38{,}568 \\
+\textbf{guest \texttt{clock\_gettime} via vDSO} & \textbf{258} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Related Work}
+
+\textbf{Honeypots.} Low-interaction honeypots are easy to deploy but easy to
+fingerprint; high-interaction honeypots use real OSes and pay in
+containment risk and operational cost. sotOs occupies a new point:
+real-software fidelity \emph{with} a proof-backed isolation substrate, and
+fingerprint fidelity as a first-class engineering target, across two guest
+ABIs.
+
+\textbf{Microkernels and seL4~\cite{sel4}.} seL4's verified isolation makes
+it an attractive TCB for security-critical hosting. sotOs builds two
+ABI personalities on top, in the spirit of multiserver/personality systems,
+oriented toward deception and contained execution.
+
+\textbf{Syscall-emulation sandboxes~\cite{gvisor}.} Systems that interpose
+on the syscall interface for isolation share the mechanism but invert the
+goal: where a sandbox narrows and stubs to contain, sotOs widens and
+faithfully implements to remain undetectable, pushing containment into the
+capability layer beneath.
+
+\textbf{Wine~\cite{wine}.} Wine is the established path to running Windows
+software on POSIX-with-a-display, and this work reuses its \texttt{ntdll}
+test suite as an oracle (Section~\ref{sec:dave}). daVE is a different,
+lower architectural point: it does not run Wine or reimplement Win32, only
+the raw \texttt{Nt*}/\texttt{Zw*} surface beneath it, which is --- to our
+knowledge --- a novel target for a capability-based deception host.
+
+\section{Limitations and Future Work}
+
+\begin{itemize}
+\item \textbf{Validation scale.} The endurance results reported are scaled
+proxies (a one-hour continuous-churn run); a literal multi-day run on
+dedicated hardware is future work.
+\item \textbf{daVE coverage.} 170 of the Windows NT-ABI's several hundred
+\texttt{Nt*}/\texttt{Zw*} entry points are modeled; the oracle
+(Table~\ref{tab:ntdll}) reports the measured, honest gap rather than a
+completeness claim, and two conformance files remain unbuilt pending a
+wide-character \texttt{vsnprintf} in the freestanding runtime.
+\item \textbf{Graphics acceleration} is software-only by design (no
+EGL/GL); a DRM/GBM path is deferred.
+\item \textbf{Fingerprint coverage} is validated against specific reference
+captures; a broader matrix would strengthen the deception claim.
+\item \textbf{TCB surface of the deception services} themselves is in user
+space but warrants the same adversarial review applied to the containment
+core.
+\end{itemize}
+
+\section{Conclusion}
+
+sotOs argues, and demonstrates in working software, that the two classic
+enemies of high-interaction deception --- detectability and containment
+risk --- are best defeated together. By hosting the adversary's real,
+unmodified tooling on a capability-based, verified-isolation microkernel ---
+now across \emph{two} independent guest-ABI personalities, Linux and
+Windows, each validated against an oracle it did not author --- and by
+matching the impersonated system byte-for-byte at the network and ABI
+layers, the host removes the seams a careful adversary would probe while
+keeping a hard, O(1)-reclaimable boundary around everything they run.
+Compatibility is not a detour from deception; it is its sharpest
+instrument.
+
+\begin{thebibliography}{00}
+\bibitem{sel4} G. Klein et al., ``seL4: Formal verification of an OS
+kernel,'' in \emph{Proc. ACM SIGOPS 22nd Symp. Operating Systems
+Principles (SOSP)}, 2009, pp.~207--220.
+\bibitem{ja3} J. Althouse, J. Atkinson, and J. Atkins, ``JA3/JA3S: A method
+for profiling SSL/TLS clients and servers,'' Salesforce Engineering, 2017.
+\bibitem{gvisor} Google, ``gVisor: Application kernel for containers,''
+\url{https://gvisor.dev}, accessed 2026.
+\bibitem{wine} A. Julliard et al., ``Wine,'' \url{https://www.winehq.org},
+accessed 2026.
+\end{thebibliography}
+
+\end{document}

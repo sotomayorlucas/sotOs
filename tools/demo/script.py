@@ -398,6 +398,13 @@ PROFILES = {
     "fidelity": ACT1 + ACT4,
     # Solo la medicion, para quien ya vio el resto o para grabar el video.
     "tells": ACT4,
+    # Video de Arsenal Europe (Londres) · sin red y sin depender de Wine: la
+    # asimetria (1), que el señuelo no es hueco (2 offline) y la medicion (4).
+    # El Acto 5 (daVE, Windows sin Wine) NO esta aca: `dave` es un comando
+    # unico que corre su propia bateria fija (ver docs/operations/
+    # arsenal-video-script-en.md) y no tiene beats individuales que filtrar
+    # como los demas actos, asi que se graba aparte y se edita despues.
+    "arsenal": ACT1 + ACT2_OFFLINE + ACT4,
 }
 
 
