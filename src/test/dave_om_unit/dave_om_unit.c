@@ -128,6 +128,24 @@ static uint64_t mk_oa(const char *name, uint64_t root)
                      NAME_AT, 0);
 }
 
+/* Igual, pero con `OBJ_CASE_INSENSITIVE` (0x40 · winternl.h:3383) puesto —
+ * la bandera que kernel32 manda SIEMPRE.  `mk_oa` sola (Attributes=0) es la
+ * llamada NT DIRECTA, sin kernel32 en el medio, y esa es sensible a
+ * mayusculas por DEFECTO en NT de verdad: es lo que el oraculo de Wine
+ * comprueba en `test_case_sensitive` (om.c:99) y lo que destapo que
+ * `dave_objs_*` plegaba SIEMPRE sin mirar esta bandera. */
+static uint64_t mk_oa_ci(const char *name, uint64_t root)
+{
+    size_t n = name ? strlen(name) : 0;
+    for (size_t i = 0; i < n; ++i) {
+        uint16_t wc = (uint16_t)(unsigned char)name[i];
+        memcpy(gm + (NAME_AT - GBASE) + i * 2, &wc, 2);
+    }
+    if (!name) return mk_oa_raw(48, root, 0, 0, 0, 0, 0x40);
+    return mk_oa_raw(48, root, US_AT, (uint16_t)(n*2), (uint16_t)(n*2+2),
+                     NAME_AT, 0x40);
+}
+
 static uint32_t create(uint64_t oa, dave_obj_type_t t)
 {
     uint64_t a[4] = { HOUT, DAVE_GENERIC_ALL, oa, 0 };
@@ -888,16 +906,21 @@ int main(void)
               "caeria a mitad de la primera"); }
     }
 
-    grp("20 · LOS NOMBRES NO DISTINGUEN MAYUSCULAS · pero se GUARDAN como vienen");
+    grp("20 · CON OBJ_CASE_INSENSITIVE LOS NOMBRES NO DISTINGUEN MAYUSCULAS · pero se GUARDAN como vienen");
     {
         reset();
-        /* Una muestra crea su mutex y mira si YA EXISTIA para saber si hay
-         * otra copia suya corriendo.  Con la comparacion sensible a
-         * mayusculas, la segunda copia escribe otro objeto, no encuentra el
-         * primero y se cree la unica — y el grafo ve dos nodos donde hay uno. */
-        uint64_t A = mk_oa("\\BaseNamedObjects\\MiMutex", 0);
+        /* Una muestra que pase por kernel32 (que SIEMPRE manda
+         * OBJ_CASE_INSENSITIVE) crea su mutex y mira si YA EXISTIA para saber
+         * si hay otra copia suya corriendo.  Con la comparacion sensible a
+         * mayusculas Y la bandera puesta, la segunda copia tendria que
+         * encontrar la primera igual — `mk_oa_ci` es esa llamada.
+         *
+         * SIN la bandera (NT directo, `mk_oa` a secas) el default de NT es
+         * sensible: `MiMutex` y `mimutex` son DOS objetos.  Eso lo prueba el
+         * oraculo de Wine (om.c:99, `test_case_sensitive`), no este test. */
+        uint64_t A = mk_oa_ci("\\BaseNamedObjects\\MiMutex", 0);
         chkst(create(A, DAVE_OBJ_MUTANT), S_OK, "se crea `MiMutex`");
-        uint64_t B = mk_oa("\\BaseNamedObjects\\mimutex", 0);
+        uint64_t B = mk_oa_ci("\\BaseNamedObjects\\mimutex", 0);
         chkst(create(B, DAVE_OBJ_MUTANT), S_EXISTS,
               "y `mimutex` dice YA EXISTIA · es el MISMO objeto");
         chk(dave_objs_n_created(&OS) == 1, "y el almacen tiene uno solo");

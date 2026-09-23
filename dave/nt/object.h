@@ -373,6 +373,23 @@ dave_nt_obj_t *dave_objs_open_any(dave_nt_objstore_t *s, const char *name,
                                   uint32_t stored, uint32_t full_len,
                                   uint32_t hash);
 
+/* Las tres de arriba (`_create_long`, `_open_long`, `_open_any`), pero
+ * SENSIBLES a mayusculas — para el unico llamador que sabe si el cliente
+ * paso `OBJ_CASE_INSENSITIVE` (`dave_om_create`/`dave_om_open`, que miran
+ * `OBJECT_ATTRIBUTES.Attributes`).  Todo lo demas sigue plegando: es plomeria
+ * interna de daVE, no una decision que tome el cliente. Ver el comentario
+ * grande en object.c. */
+dave_nt_obj_t *dave_objs_create_long_cs(dave_nt_objstore_t *s, dave_obj_type_t type,
+                                        const char *name, uint32_t stored,
+                                        uint32_t full_len, uint32_t hash,
+                                        int *existed);
+dave_nt_obj_t *dave_objs_open_long_cs(dave_nt_objstore_t *s, dave_obj_type_t type,
+                                      const char *name, uint32_t stored,
+                                      uint32_t full_len, uint32_t hash);
+dave_nt_obj_t *dave_objs_open_any_cs(dave_nt_objstore_t *s, const char *name,
+                                     uint32_t stored, uint32_t full_len,
+                                     uint32_t hash);
+
 /* El hash de un nombre · FNV-1a de 32 bits.  UNA definicion: dos copias que
  * se separen harian que un objeto no se encuentre a si mismo. */
 uint32_t dave_objs_name_hash(const char *s, size_t n);

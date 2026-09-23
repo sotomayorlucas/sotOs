@@ -189,21 +189,40 @@ static uint32_t id_gen(uint64_t id) { return (uint32_t)(id >> 32); }
  * tres juntos no dan garantia absoluta —nada que trunque la da— pero el modo
  * de fallo pasa de «seguro con nombres largos» a «una colision de FNV de 32
  * bits entre dos nombres del mismo largo». */
-static int name_eq_long(const dave_nt_obj_t *o, const char *name,
-                        uint32_t stored, uint32_t full_len, uint32_t hash)
+/* `case_sensitive` es el ULTIMO parametro y no el primero A PROPOSITO: los
+ * ~20 llamadores que YA EXISTEN (seguir un symlink en medio del camino,
+ * sembrar el namespace, KeyedEvent, hilos anonimos...) no piden nada sobre
+ * mayusculas — son plomeria interna de daVE, no una ruta con OBJECT_ATTRIBUTES
+ * de un cliente — y quedan intactos llamando a las versiones SIN el sufijo
+ * `_cs`, que fijan `case_sensitive=0` y no cambian una sola linea de su
+ * comportamiento. */
+static int name_eq_long_ex(const dave_nt_obj_t *o, const char *name,
+                           uint32_t stored, uint32_t full_len, uint32_t hash,
+                           int case_sensitive)
 {
     if (!name || !stored) return 0;       /* anonimo no colisiona con nada */
     if (!o->name_stored) return 0;
     if (o->name_len != full_len || o->name_hash != hash) return 0;
     if (o->name_stored != stored) return 0;
-    /* Comparacion PLEGADA y por LARGO EXPLICITO · lo primero porque NT no
-     * distingue mayusculas (ver `dn_fold_c`), lo segundo porque un NUL en
-     * medio del nombre es parte del nombre y `strncmp` lo tomaria por el
-     * final.  Ver el comentario de `name_stored` en object.h. */
-    for (uint32_t i = 0; i < stored; ++i)
-        if (dn_fold_c(o->name[i]) != dn_fold_c(name[i])) return 0;
+    /* El HASH siempre pliega (`dave_objs_name_hash`) · es solo un filtro
+     * grueso, asi que dos nombres que difieren en mayusculas SIGUEN pasando
+     * este prefiltro y la decision real queda en el bucle de abajo, que si
+     * respeta `case_sensitive`.
+     *
+     * Por LARGO EXPLICITO, no `strncmp`: un NUL en medio del nombre es parte
+     * del nombre.  Ver el comentario de `name_stored` en object.h. */
+    if (case_sensitive) {
+        for (uint32_t i = 0; i < stored; ++i)
+            if (o->name[i] != name[i]) return 0;
+    } else {
+        for (uint32_t i = 0; i < stored; ++i)
+            if (dn_fold_c(o->name[i]) != dn_fold_c(name[i])) return 0;
+    }
     return 1;
 }
+static int name_eq_long(const dave_nt_obj_t *o, const char *name,
+                        uint32_t stored, uint32_t full_len, uint32_t hash)
+{ return name_eq_long_ex(o, name, stored, full_len, hash, 0); }
 
 dave_nt_obj_t *dave_objs_open_long(dave_nt_objstore_t *s, dave_obj_type_t type,
                                    const char *name, uint32_t stored,
@@ -228,6 +247,39 @@ dave_nt_obj_t *dave_objs_open_any(dave_nt_objstore_t *s, const char *name,
     return NULL;
 }
 
+/* ── LAS DOS DE ARRIBA, PERO RESPETANDO `OBJ_CASE_INSENSITIVE` DE VERDAD ──
+ *
+ * NT compara los nombres de \BaseNamedObjects SENSIBLE a mayusculas por
+ * DEFECTO; `OBJ_CASE_INSENSITIVE` es la bandera que lo apaga, y kernel32 la
+ * pasa siempre — por eso el resto de esta store sigue plegando sin
+ * preguntar, y solo el llamador que SI mira `OBJECT_ATTRIBUTES.Attributes`
+ * (`dave_om_create`/`dave_om_open`) usa estas dos. Antes de esto, daVE plegaba
+ * SIEMPRE: creaba `\BaseNamedObjects\test` y `\BaseNamedObjects\Test` como
+ * el MISMO objeto (om.c:117 del oraculo, "Failed to create Event(c0000035)" ·
+ * STATUS_OBJECT_NAME_COLLISION en un nombre que en NT real es otro). */
+dave_nt_obj_t *dave_objs_open_long_cs(dave_nt_objstore_t *s, dave_obj_type_t type,
+                                      const char *name, uint32_t stored,
+                                      uint32_t full_len, uint32_t hash)
+{
+    if (!s || !name || !stored) return NULL;
+    for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i)
+        if (s->o[i].in_use && s->o[i].type == type
+            && name_eq_long_ex(&s->o[i], name, stored, full_len, hash, 1))
+            return &s->o[i];
+    return NULL;
+}
+
+dave_nt_obj_t *dave_objs_open_any_cs(dave_nt_objstore_t *s, const char *name,
+                                     uint32_t stored, uint32_t full_len,
+                                     uint32_t hash)
+{
+    if (!s || !name || !stored) return NULL;
+    for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i)
+        if (s->o[i].in_use && name_eq_long_ex(&s->o[i], name, stored, full_len, hash, 1))
+            return &s->o[i];
+    return NULL;
+}
+
 /* Atajo para nombres SIN NUL en medio · los que arma daVE por dentro.  Lo que
  * viene del cliente pasa por la version larga, que lleva el largo explicito. */
 dave_nt_obj_t *dave_objs_open(dave_nt_objstore_t *s, dave_obj_type_t type,
@@ -248,22 +300,14 @@ dave_nt_obj_t *dave_objs_create(dave_nt_objstore_t *s, dave_obj_type_t type,
                                  existed);
 }
 
-dave_nt_obj_t *dave_objs_create_long(dave_nt_objstore_t *s, dave_obj_type_t type,
-                                     const char *name, uint32_t stored,
-                                     uint32_t full_len, uint32_t hash,
-                                     int *existed)
+/* La ranura NUEVA · lo que hacen `dave_objs_create_long` y su variante `_cs`
+ * DESPUES de decidir (cada una a su manera) que el nombre no existe todavia.
+ * Separado para que las dos compartan esto y solo difieran en COMO buscaron
+ * antes. */
+static dave_nt_obj_t *objs_alloc_slot(dave_nt_objstore_t *s, dave_obj_type_t type,
+                                      const char *name, uint32_t stored,
+                                      uint32_t full_len, uint32_t hash)
 {
-    if (existed) *existed = 0;
-    if (!s) return NULL;
-
-    /* EL PATRON DEL RANSOMWARE.  Crear un objeto con nombre que ya existe no
-     * crea otro: devuelve el que hay.  Es como una muestra sabe que ya hay
-     * otra copia suya corriendo, y si daVE creara dos objetos distintos la
-     * muestra se duplicaria — y el analisis veria un comportamiento que en una
-     * maquina real no ocurre. */
-    dave_nt_obj_t *have = dave_objs_open_long(s, type, name, stored, full_len, hash);
-    if (have) { if (existed) *existed = 1; have->refs++; return have; }
-
     for (int i = 0; i < DAVE_NT_OBJ_MAX; ++i) {
         if (s->o[i].in_use) continue;
         uint32_t gen = ++s->gen[i];
@@ -293,6 +337,40 @@ dave_nt_obj_t *dave_objs_create_long(dave_nt_objstore_t *s, dave_obj_type_t type
      * diagnostica rio abajo como otra cosa. */
     s->n_exhausted++;
     return NULL;
+}
+
+dave_nt_obj_t *dave_objs_create_long(dave_nt_objstore_t *s, dave_obj_type_t type,
+                                     const char *name, uint32_t stored,
+                                     uint32_t full_len, uint32_t hash,
+                                     int *existed)
+{
+    if (existed) *existed = 0;
+    if (!s) return NULL;
+
+    /* EL PATRON DEL RANSOMWARE.  Crear un objeto con nombre que ya existe no
+     * crea otro: devuelve el que hay.  Es como una muestra sabe que ya hay
+     * otra copia suya corriendo, y si daVE creara dos objetos distintos la
+     * muestra se duplicaria — y el analisis veria un comportamiento que en una
+     * maquina real no ocurre. */
+    dave_nt_obj_t *have = dave_objs_open_long(s, type, name, stored, full_len, hash);
+    if (have) { if (existed) *existed = 1; have->refs++; return have; }
+    return objs_alloc_slot(s, type, name, stored, full_len, hash);
+}
+
+/* Igual que `dave_objs_create_long`, pero el chequeo de «ya existe» es
+ * SENSIBLE a mayusculas — la pareja de `dave_objs_open_long_cs`, para el
+ * unico llamador (`dave_om_create`) que sabe si el cliente paso
+ * `OBJ_CASE_INSENSITIVE` o no. */
+dave_nt_obj_t *dave_objs_create_long_cs(dave_nt_objstore_t *s, dave_obj_type_t type,
+                                        const char *name, uint32_t stored,
+                                        uint32_t full_len, uint32_t hash,
+                                        int *existed)
+{
+    if (existed) *existed = 0;
+    if (!s) return NULL;
+    dave_nt_obj_t *have = dave_objs_open_long_cs(s, type, name, stored, full_len, hash);
+    if (have) { if (existed) *existed = 1; have->refs++; return have; }
+    return objs_alloc_slot(s, type, name, stored, full_len, hash);
 }
 
 /* Suelta una referencia · destruye al llegar a cero.
@@ -583,10 +661,12 @@ int dave_objs_abandon_by_tid(dave_nt_objstore_t *s, uint64_t tid)
  *     tiene nombre» es una respuesta.
  *   2 ObjectTypeInformation · empieza igual, con el nombre del TIPO.
  */
-#define DAVE_OBJQ_BASIC 0u
-#define DAVE_OBJQ_NAME  1u
-#define DAVE_OBJQ_TYPE  2u
-#define DAVE_OBJQ_TYPES 3u
+#define DAVE_OBJQ_BASIC        0u
+#define DAVE_OBJQ_NAME         1u
+#define DAVE_OBJQ_TYPE         2u
+#define DAVE_OBJQ_TYPES        3u
+#define DAVE_OBJQ_HANDLE_FLAGS 4u   /* OBJ_INHERIT + OBJ_PROTECT_CLOSE · ver
+                                      * dave_ht_set_flags y nt_set_information_object */
 
 
 
@@ -834,6 +914,21 @@ static uint32_t nt_query_object(void *ctx, const uint64_t *args, uint64_t *out)
     uint32_t cls = DAVE_ARG_U32(args[1]);
     if (cls == DAVE_OBJQ_TYPE)  return query_type_info(c, e, args);
     if (cls == DAVE_OBJQ_BASIC) return query_basic_info(c, e, args);
+    if (cls == DAVE_OBJQ_HANDLE_FLAGS) {
+        /* El lado de lectura de nt_set_information_object · el llamador de
+         * Win32 (SetHandleInformation) necesita el estado VIEJO antes de
+         * combinarlo con la mascara, y sin esto leia basura (la llamada
+         * completa estaba en DAVE_NT_STUB). */
+        uint64_t buf = args[2], blen = args[3], rlp = args[4];
+        if (rlp) { uint32_t r = 2; c->mem.write(c->mem.user, rlp, &r, 4); }
+        if (blen < 2) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+        if (!buf) return DAVE_STATUS_ACCESS_VIOLATION;
+        uint8_t flags[2] = { (e->attrs & DAVE_OBJ_INHERIT) ? 1 : 0,
+                             (e->attrs & DAVE_OBJ_PROTECT_CLOSE) ? 1 : 0 };
+        if (c->mem.write(c->mem.user, buf, flags, 2) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        return DAVE_STATUS_SUCCESS;
+    }
     if (cls != DAVE_OBJQ_NAME) {
         dave_nt_unmodeled(c, "NtQueryObject", cls);
         return DAVE_STATUS_INVALID_INFO_CLASS;
@@ -911,12 +1006,56 @@ static uint32_t nt_query_object(void *ctx, const uint64_t *args, uint64_t *out)
                                         nch, 4);
 }
 
+/* ── NtSetInformationObject · SOLO ObjectHandleFlagInformation ───────────
+ *
+ * La mitad de escritura de lo que NtQueryObject ya lee: OBJ_INHERIT y
+ * OBJ_PROTECT_CLOSE son bits que `dave_ht_close` viene consultando desde
+ * siempre (ver el comentario ahi), pero hasta ahora nadie podia CAMBIARLOS
+ * despues de abrir el handle — esta syscall estaba en DAVE_NT_STUB, asi
+ * que el `SetHandleInformation` de kernel32 volvia ERROR_CALL_NOT_IMPLEMENTED
+ * (visto en el oraculo: info.c, cuatro sitios distintos, mismo sintoma).
+ *
+ * El valor que llega es ABSOLUTO, no una mascara — eso lo resuelve el
+ * LLAMADOR (el Win32 SetHandleInformation lee el estado viejo con
+ * NtQueryObject y combina antes de llamar aca), igual que en NT real. */
+static uint32_t nt_set_information_object(void *ctx, const uint64_t *args,
+                                          uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+
+    uint32_t cls = DAVE_ARG_U32(args[1]);
+    if (cls != DAVE_OBJQ_HANDLE_FLAGS) {
+        dave_nt_unmodeled(c, "NtSetInformationObject", cls);
+        return DAVE_STATUS_INVALID_INFO_CLASS;
+    }
+
+    uint64_t buf = args[2], blen = args[3];
+    /* OBJECT_HANDLE_FLAG_INFORMATION son dos BOOLEAN · 2 bytes, sin relleno
+     * (winternl.h:2575). */
+    if (blen < 2) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    if (!buf) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint8_t flags[2];
+    if (c->mem.read(c->mem.user, buf, flags, 2) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    return dave_ht_set_flags(c->ht, (dave_handle_t)args[0], flags[0], flags[1]);
+}
+
 int dave_object_register(void)
 {
     uint16_t id = dave_nt_by_name("NtQueryObject")
                 ? dave_nt_by_name("NtQueryObject")->id : DAVE_NT_ID_NONE;
-    if (id == DAVE_NT_ID_NONE) return 0;
-    return dave_nt_register(id, nt_query_object) ? 1 : 0;
+    int ok = id != DAVE_NT_ID_NONE && dave_nt_register(id, nt_query_object);
+
+    uint16_t id2 = dave_nt_by_name("NtSetInformationObject")
+                 ? dave_nt_by_name("NtSetInformationObject")->id : DAVE_NT_ID_NONE;
+    if (id2 != DAVE_NT_ID_NONE)
+        ok = dave_nt_register(id2, nt_set_information_object) && ok;
+
+    return ok ? 1 : 0;
 }
 
 /* ── LAS CITAS DE LOS EVENTOS CON CLAVE ───────────────────────────────────

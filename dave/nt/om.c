@@ -89,6 +89,11 @@
 #define DAVE_OBJ_OPENLINK  0x00000100u
 #define DAVE_OBJ_PERMANENT 0x00000010u
 #define DAVE_STATUS_PRIVILEGE_NOT_HELD 0xC0000061u
+/* `OBJ_CASE_INSENSITIVE` · winternl.h:3383.  NT compara \BaseNamedObjects
+ * SENSIBLE a mayusculas por DEFECTO — esta bandera es la que lo apaga, y
+ * kernel32 la manda siempre.  Ver el comentario grande en object.c:
+ * `dave_objs_open_any_cs`/`_open_long_cs`/`_create_long_cs`. */
+#define DAVE_OBJ_CASE_INSENSITIVE 0x00000040u
 
 static uint16_t om_id(const char *n)
 { const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }
@@ -477,6 +482,9 @@ uint32_t dave_om_create_ex(dave_io_ctx_t *c, const uint64_t *args,
     dave_om_oa_t r;
     st = om_resolve(c, args[2], need_name, &r);
     if (st != DAVE_STATUS_SUCCESS) return st;
+    /* NT compara sensible a mayusculas SALVO que el cliente pida lo
+     * contrario · ver el comentario grande en object.c. */
+    int cs = !(r.attributes & DAVE_OBJ_CASE_INSENSITIVE);
 
     /* ── UN OBJETO PERMANENTE NECESITA UN PRIVILEGIO ────────────────────
      *
@@ -502,8 +510,9 @@ uint32_t dave_om_create_ex(dave_io_ctx_t *c, const uint64_t *args,
      * todavia, y el oraculo lo comprueba en la linea de al lado
      * (om.c:3507). */
     if (args[1] == 0 && !r.anonymous && !r.root_self && r.name_stored) {
-        dave_nt_obj_t *prev = dave_objs_open_any(c->objs, r.name, r.name_stored,
-                                                 r.name_len, r.name_hash);
+        dave_nt_obj_t *prev = cs
+            ? dave_objs_open_any_cs(c->objs, r.name, r.name_stored, r.name_len, r.name_hash)
+            : dave_objs_open_any(c->objs, r.name, r.name_stored, r.name_len, r.name_hash);
         if (prev) return DAVE_STATUS_ACCESS_DENIED;
     }
 
@@ -523,12 +532,16 @@ uint32_t dave_om_create_ex(dave_io_ctx_t *c, const uint64_t *args,
          * tipo pedido.  Sin esto, `\BaseNamedObjects\Local` —que es un
          * enlace— se dejaria crear otra vez como evento, y el enlace
          * desapareceria del namespace por debajo. */
-        dave_nt_obj_t *other = dave_objs_open_any(c->objs, r.name, r.name_stored,
-                                                  r.name_len, r.name_hash);
+        dave_nt_obj_t *other = cs
+            ? dave_objs_open_any_cs(c->objs, r.name, r.name_stored, r.name_len, r.name_hash)
+            : dave_objs_open_any(c->objs, r.name, r.name_stored, r.name_len, r.name_hash);
         if (other && other->type != type)
             return DAVE_STATUS_OBJECT_NAME_COLLISION;
-        o = dave_objs_create_long(c->objs, type, r.name, r.name_stored,
-                                  r.name_len, r.name_hash, &existed);
+        o = cs
+            ? dave_objs_create_long_cs(c->objs, type, r.name, r.name_stored,
+                                       r.name_len, r.name_hash, &existed)
+            : dave_objs_create_long(c->objs, type, r.name, r.name_stored,
+                                    r.name_len, r.name_hash, &existed);
     }
     if (!o) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
     if (out_obj) *out_obj = o;
@@ -576,6 +589,7 @@ uint32_t dave_om_open(dave_io_ctx_t *c, const uint64_t *args,
     dave_om_oa_t r;
     st = om_resolve(c, args[2], 1, &r);
     if (st != DAVE_STATUS_SUCCESS) return st;
+    int cs = !(r.attributes & DAVE_OBJ_CASE_INSENSITIVE);
 
     dave_nt_obj_t *o = NULL;
     if (r.root_self) {
@@ -590,8 +604,9 @@ uint32_t dave_om_open(dave_io_ctx_t *c, const uint64_t *args,
          * hay algo y es de otra clase.  NT dice TYPE_MISMATCH, y la
          * diferencia es la que usa un programa para saber si el nombre esta
          * libre. */
-        o = dave_objs_open_any(c->objs, r.name, r.name_stored, r.name_len,
-                               r.name_hash);
+        o = cs
+            ? dave_objs_open_any_cs(c->objs, r.name, r.name_stored, r.name_len, r.name_hash)
+            : dave_objs_open_any(c->objs, r.name, r.name_stored, r.name_len, r.name_hash);
         if (!o) {
             st = om_parent_ok(c, r.name, r.name_stored, r.name_len);
             if (st != DAVE_STATUS_SUCCESS) return st;
