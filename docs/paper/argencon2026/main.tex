@@ -34,29 +34,25 @@ their seams: emulated services that answer a beat too perfectly, kernels that
 return \texttt{ENOSYS} for syscalls real software actually makes, network
 stacks whose fingerprints do not match the operating system they claim to be,
 and containment that either leaks or crashes under load. We present
-\textbf{sotOs}, a deception host built directly on the \textbf{seL4}
-microkernel, organized around a single thesis: \emph{a honeypot is most
-convincing when it runs the adversary's own tooling, unmodified, while
-remaining provably contained and observable}. sotOs combines (1) a Linux-ABI
-compatibility layer (\textbf{LucAs}) that runs off-the-shelf, dynamically
-linked musl/glibc binaries across four Linux personas with no
-per-application special-casing; (2) \textbf{daVE}, a from-scratch Windows
-NT-ABI personality that dispatches raw \texttt{Nt*}/\texttt{Zw*} syscalls
-directly --- no Wine, no wineserver --- validated against 170 native
-functions and against Wine's own \texttt{ntdll} conformance suite as an
-independent oracle, and exercised end-to-end by an unmodified Windows~11
-\texttt{whoami.exe}, a real .NET Framework assembly, and a live
-ransomware-detection scenario; (3) byte-exact network deception (JA3S/JA4S
-TLS fingerprints, TCP/IP option coherence, a hand-rolled TLS~1.3 server, a
-full SSH-2.0 transport) validated against reference implementations; (4) a
-capability-structured, zero-leak runtime in which each guest (\emph{sotbox})
-draws from a private seL4 untyped \emph{arena} reclaimed in O(1) by a single
-capability revoke; and (5) a gVisor-derived syscall oracle that keeps the
-Linux-compatibility surface honest against 624 real-kernel test cases. We
-report the architecture, the deception mechanisms, the two independent
-guest-ABI personalities, the containment model, and a gate-driven evaluation
-methodology, and we argue that compatibility is the force-multiplier of
-deception, not a departure from it.
+\textbf{sotOs} (\emph{State Of Truth OS}), a deception host built directly on
+the \textbf{seL4} microkernel, organized around a single thesis: \emph{a
+honeypot is most convincing when it runs the adversary's own tooling,
+unmodified, while remaining provably contained and observable}. sotOs hosts
+two independent guest-ABI personalities inside a capability-structured,
+zero-leak runtime in which each guest (\emph{sotbox}) is reclaimed in O(1) by
+a single capability revoke: \textbf{LucAs}, a Linux-ABI layer running
+off-the-shelf musl/glibc binaries with no per-application special-casing, and
+--- new in this revision --- \textbf{daVE}, a from-scratch Windows NT-ABI
+personality that dispatches raw \texttt{Nt*}/\texttt{Zw*} syscalls directly,
+with no Wine and no wineserver. Two results anchor the evaluation. First, a
+differential fidelity discipline closes every structural tell a
+reconnaissance battery exposes against a reference system, from byte-exact
+TLS/TCP fingerprints to libc-internal interfaces. Second, daVE's syscall
+surface is validated against Wine's own \texttt{ntdll} conformance suite as
+an independent oracle and exercised end-to-end by unmodified Windows
+binaries, including a live ransomware sample whose decision to encrypt is
+governed by the host's tiered deception model. Compatibility, we argue, is
+the force-multiplier of deception, not a departure from it.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -141,6 +137,44 @@ cases) and Wine's \texttt{ntdll} suite for the Windows ABI (16{,}126
 assertions) --- so compatibility claims are measured against ground truth
 rather than asserted.
 \end{enumerate}
+
+\section{Related Work}
+\label{sec:related}
+
+\textbf{Honeypots.} Low-interaction honeypots are easy to deploy but easy to
+fingerprint; high-interaction honeypots use real OSes and pay in
+containment risk and operational cost. Fingerprint detectability is
+well documented and still an active area: a single packet suffices to
+distinguish many low- and medium-interaction honeypots from the systems
+they impersonate~\cite{vetterl}, and a more recent multistage framework
+extends that result at Internet scale, fingerprinting 21{,}855 honeypot
+instances across a 2.9-billion-address IPv4 scan~\cite{srinivasa}. A 2024
+survey categorizes the deception techniques these systems use and the
+evasion mechanisms that defeat them~\cite{javadpour}, framing the gap this
+work addresses: coverage of \emph{stock library and kernel implementation
+differences} is precisely what these surveys identify as the recurring
+weak point, and precisely what running real software rather than emulating
+it removes. sotOs occupies a new point in that space: real-software
+fidelity \emph{with} a proof-backed isolation substrate, and fingerprint
+fidelity as a first-class engineering target, across two guest ABIs.
+
+\textbf{Microkernels and seL4~\cite{sel4}.} seL4's verified isolation makes
+it an attractive TCB for security-critical hosting. sotOs builds two
+ABI personalities on top, in the spirit of multiserver/personality systems,
+oriented toward deception and contained execution.
+
+\textbf{Syscall-emulation sandboxes~\cite{gvisor}.} Systems that interpose
+on the syscall interface for isolation share the mechanism but invert the
+goal: where a sandbox narrows and stubs to contain, sotOs widens and
+faithfully implements to remain undetectable, pushing containment into the
+capability layer beneath.
+
+\textbf{Wine~\cite{wine}.} Wine is the established path to running Windows
+software on POSIX-with-a-display, and this work reuses its \texttt{ntdll}
+test suite as an oracle (Section~\ref{sec:dave}). daVE is a different,
+lower architectural point: it does not run Wine or reimplement Win32, only
+the raw \texttt{Nt*}/\texttt{Zw*} surface beneath it, which is --- to our
+knowledge --- a novel target for a capability-based deception host.
 
 \section{Threat Model and Goals}
 
@@ -517,6 +551,7 @@ timing artifact in the deception responses, no extra syscall the guest can
 see.
 
 \section{Evaluation}
+\label{sec:eval}
 
 \subsection{Methodology: gate-driven development against independent oracles}
 
@@ -591,51 +626,43 @@ guest \texttt{clock\_gettime} (fault \(\rightarrow\) LucAs) & 38{,}568 \\
 \end{tabular}
 \end{table}
 
-\section{Related Work}
+\section{Limitations}
+\label{sec:limitations}
 
-\textbf{Honeypots.} Low-interaction honeypots are easy to deploy but easy to
-fingerprint; high-interaction honeypots use real OSes and pay in
-containment risk and operational cost. sotOs occupies a new point:
-real-software fidelity \emph{with} a proof-backed isolation substrate, and
-fingerprint fidelity as a first-class engineering target, across two guest
-ABIs.
-
-\textbf{Microkernels and seL4~\cite{sel4}.} seL4's verified isolation makes
-it an attractive TCB for security-critical hosting. sotOs builds two
-ABI personalities on top, in the spirit of multiserver/personality systems,
-oriented toward deception and contained execution.
-
-\textbf{Syscall-emulation sandboxes~\cite{gvisor}.} Systems that interpose
-on the syscall interface for isolation share the mechanism but invert the
-goal: where a sandbox narrows and stubs to contain, sotOs widens and
-faithfully implements to remain undetectable, pushing containment into the
-capability layer beneath.
-
-\textbf{Wine~\cite{wine}.} Wine is the established path to running Windows
-software on POSIX-with-a-display, and this work reuses its \texttt{ntdll}
-test suite as an oracle (Section~\ref{sec:dave}). daVE is a different,
-lower architectural point: it does not run Wine or reimplement Win32, only
-the raw \texttt{Nt*}/\texttt{Zw*} surface beneath it, which is --- to our
-knowledge --- a novel target for a capability-based deception host.
-
-\section{Limitations and Future Work}
+These are boundaries of the system as measured today, stated alongside the
+experimental conditions of Section~\ref{sec:eval} rather than deferred to
+the end of the paper.
 
 \begin{itemize}
 \item \textbf{Validation scale.} The endurance results reported are scaled
-proxies (a one-hour continuous-churn run); a literal multi-day run on
-dedicated hardware is future work.
+proxies: a one-hour continuous-churn run, not a literal multi-day one.
 \item \textbf{daVE coverage.} 170 of the Windows NT-ABI's several hundred
 \texttt{Nt*}/\texttt{Zw*} entry points are modeled; the oracle
 (Table~\ref{tab:ntdll}) reports the measured, honest gap rather than a
-completeness claim, and two conformance files remain unbuilt pending a
+completeness claim, and two conformance files do not yet build, pending a
 wide-character \texttt{vsnprintf} in the freestanding runtime.
 \item \textbf{Graphics acceleration} is software-only by design (no
-EGL/GL); a DRM/GBM path is deferred.
+EGL/GL).
 \item \textbf{Fingerprint coverage} is validated against specific reference
-captures; a broader matrix would strengthen the deception claim.
-\item \textbf{TCB surface of the deception services} themselves is in user
-space but warrants the same adversarial review applied to the containment
-core.
+captures, not a broad matrix of personas.
+\item \textbf{TCB surface of the deception services.} synth-srv and the
+protocol responders run in user space but have not yet received the same
+adversarial review as the containment core.
+\end{itemize}
+
+\section{Future Work}
+
+\begin{itemize}
+\item Run the endurance harness literally multi-day, on dedicated hardware,
+rather than as a scaled proxy.
+\item Provide the wide-character \texttt{vsnprintf} the freestanding
+runtime is missing, to unblock the two remaining \texttt{ntdll} conformance
+files.
+\item A DRM/GBM graphics-acceleration path, to remove the software-only
+constraint.
+\item A broader matrix of reference personas, to strengthen the
+fingerprint-fidelity claim beyond the captures validated so far.
+\item Extend adversarial review to the deception services' own TCB.
 \end{itemize}
 
 \section{Conclusion}
@@ -662,6 +689,17 @@ for profiling SSL/TLS clients and servers,'' Salesforce Engineering, 2017.
 \url{https://gvisor.dev}, accessed 2026.
 \bibitem{wine} A. Julliard et al., ``Wine,'' \url{https://www.winehq.org},
 accessed 2026.
+\bibitem{vetterl} A. Vetterl and R. Clayton, ``Bitter harvest: Systematically
+fingerprinting low- and medium-interaction honeypots at Internet scale,'' in
+\emph{Proc. 12th USENIX Workshop on Offensive Technologies (WOOT)}, 2018.
+\bibitem{srinivasa} S. Srinivasa, J. M. Pedersen, and E. Vasilomanolakis,
+``Gotta catch 'em all: A multistage framework for honeypot fingerprinting,''
+\emph{ACM Digital Threats: Research and Practice}, vol.~4, no.~3, art.~42,
+2023.
+\bibitem{javadpour} A. Javadpour, F. Ja'fari, T. Taleb, M. Shojafar, and C.
+Benza{\"\i}d, ``A comprehensive survey on cyber deception techniques to
+improve honeypot performance,'' \emph{Computers \& Security}, vol.~140,
+art.~103792, 2024.
 \end{thebibliography}
 
 \end{document}
