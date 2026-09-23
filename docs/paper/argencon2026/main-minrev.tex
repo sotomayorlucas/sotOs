@@ -1,0 +1,660 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage[T1]{fontenc}
+\usepackage[hidelinks]{hyperref}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{sotOs: Low-Detectability High-Interaction Deception via Real-Software
+Fidelity on a Capability Microkernel}
+
+\author{
+\IEEEauthorblockN{Lucas Sotomayor}
+\IEEEauthorblockA{\textit{BASE4 Security} \\
+Buenos Aires, Argentina \\
+lasotomayor20@gmail.com}
+}
+
+\maketitle
+
+\begin{abstract}
+In high-interaction honeypots, detectability and fragile containment are
+coupled limitations: raising a decoy's fidelity introduces observable
+divergences and weakens isolation, whereas hardening isolation produces the
+seams by which honeypots are identified. This paper proposes an architecture
+that decouples the two objectives. Rather than adding containment on top of
+a high-fidelity operating system, \textbf{sotOs} (\emph{State Of Truth OS})
+builds fidelity on \textbf{seL4}, a microkernel whose isolation rests on
+machine-checked proofs, by running real, unmodified software. Each decoy, a
+\emph{sotbox}, runs as a capability-confined task that can touch only what
+is explicitly delegated to it, while a user-space Linux-ABI layer,
+\textbf{lucAs}, executes stock, dynamically linked musl/Alpine binaries with
+no per-application special cases --- busybox, CPython, SDL2, GTK3, and Doom
+--- plus an in-progress Wine bring-up that loads and executes
+\texttt{ntdll}, indicating a path toward unmodified Windows PE binaries.
+Two results anchor the evaluation. First, a differential fidelity
+discipline closes the structural tells a reconnaissance battery exposes in
+its first minute against it, from byte-exact JA3S/JA4S TLS and TCP/IP
+fingerprints to persona coherence and libc-internal interfaces. Second,
+hosting Wine on a non-Linux capability microkernel exercises the Linux ABI
+more aggressively than any other guest we run. The governing thesis is that
+compatibility is the multiplier of deception: the machinery that makes the
+host credible to a human also makes it credible to an automated scanner,
+and the capability substrate keeps a compromised decoy contained by
+construction rather than by chance.
+\end{abstract}
+
+\begin{IEEEkeywords}
+cyber deception, anti-fingerprinting, high-interaction honeypot, honeypot
+evasion, seL4, Linux ABI, Wine
+\end{IEEEkeywords}
+
+\section{Problem Statement and Approach}
+
+A high-interaction honeypot must deliver the attacker's behavior to the
+defender --- the commands executed, the tools deployed, the lateral movement
+attempted --- all observed within a controlled environment. This is
+achievable only if the environment is convincing enough that the attacker
+treats it as a real target, and contained enough that running real code
+grants no pivot. The two goals pull in opposite directions: plausibility
+demands a real operating system running real software, whereas safe
+containment demands a minimal, verifiable substrate with strong isolation.
+Common designs concede one side or the other. A monitored Linux VM is a real
+operating system, but its containment boundary is the entire attack surface
+of the Linux kernel. A syscall-emulating sandbox contains well, but its
+emulation is precisely where detection lives, because real software
+exercises the corners that emulators leave as stubs.
+
+This work begins from a testable hypothesis: if fidelity is obtained by
+running real software on a kernel whose isolation is formally verified, the
+seams that betray a honeypot disappear without sacrificing containment. On
+that basis, sotOs treats the Linux ABI as a surface to host with fidelity
+rather than to emulate defensively.
+
+\subsection{Compatibility is the multiplier of deception}
+
+A honeypot that runs the attacker's unmodified tools --- their busybox,
+their Python, their scanner, and eventually their Windows malware under
+Wine~\cite{wine} --- is fundamentally harder to detect than one that
+hand-codes responses, because there is no special case left to stumble
+over.
+
+\subsection{Threat model and objectives}
+
+We assume a remote attacker, human or automated, who reaches sotOs over SSH
+or HTTPS, fingerprints it, obtains a shell, performs reconnaissance, and
+deploys tooling up to native Linux and Windows binaries, all while actively
+probing for signs that the system is a honeypot or a sandbox. The host must
+meet four objectives. \textbf{Deceive}: present, at every observable layer,
+a system indistinguishable, under battery~B, from a real and somewhat
+neglected production box. \textbf{Contain}: run real code while ensuring
+that it cannot escape the sotBox, corrupt or exhaust the host, or reach real
+third parties. \textbf{Endure}: survive sustained attack and long-running
+workloads with no leaks, no privilege drift, and no anomalous faults.
+\textbf{Observe}: record everything without observable side effects. sotOs
+is not a general-purpose desktop operating system and does not pursue
+performance parity with Linux; the compatibility goal is fidelity to the
+ABI on which real software depends, and no more than that.
+
+\subsection{Architecture in brief}
+
+sotOs boots as an seL4 root task that delegates authority to an
+orchestrator (\emph{orch}), which creates each decoy as a sotBox with its
+own address space and a private memory arena. Each guest's Linux system
+calls are delivered to lucAs, the Linux-ABI layer, as faults and serviced
+out of process. Network deception is a separate user-space component
+(\emph{synth-srv}), and graphics are handled by a Wayland compositor built
+from scratch. Section~\ref{sec:arch} gives the full detail.
+
+We frame this work as an architecture rather than a tool. Our contribution
+is not a particular honeypot binary but a design in which observable
+fidelity and provable containment are decoupled and then reconciled on a
+capability substrate; the components described here (orch, lucAs,
+synth-srv, the compositor, and sotTrace) are one realization of that
+design, and we report them as evidence that the architecture is buildable,
+not as the deliverable itself.
+
+\subsection{Contributions}
+
+The two results that should matter to an operator, with the remainder of
+the work supporting them, are:
+
+\begin{itemize}
+\item A differential fidelity discipline for anti-fingerprinting
+(Section~\ref{sec:recon}): run the reconnaissance battery against a real
+Alpine system, compare against it, and close the structural tells it
+exposes, from byte-exact TLS and TCP/IP fingerprints to the libc-internal
+kernel interfaces.
+\item Wine on seL4 (Section~\ref{sec:wine}): hosting Windows software on a
+non-Linux capability microkernel, which exercises the Linux ABI more
+demandingly than any other guest and is, to the best of our knowledge,
+novel.
+\end{itemize}
+
+Underlying both is capability-structured containment, reclaimable by a
+single orchestrator operation, on a capability model whose isolation is
+formally verified~\cite{sel4,sel4-infoflow} (with the patch caveat of
+Section~\ref{sec:containment}), so that a compromised decoy remains
+contained by construction.
+
+\section{Related Work}
+\label{sec:related}
+
+Low-interaction honeypots are simple to deploy but trivial to fingerprint;
+high-interaction ones use real operating systems and pay for that realism
+in containment risk. Fingerprint detectability is documented: the
+systematic fingerprinting of low- and medium-interaction honeypots shows
+that a single packet suffices to distinguish them from the system they
+claim to impersonate, precisely because their stock libraries implement the
+protocols in subtly different ways~\cite{vetterl}. A more recent multistage
+framework extends that result to Internet scale, fingerprinting 21{,}855
+honeypot instances across a 2.9-billion-address IPv4 scan~\cite{srinivasa},
+and a 2024 survey categorizes the deception techniques these systems use
+against the evasion mechanisms that defeat them~\cite{javadpour}. sotOs
+attacks that problem at its root by running the real software.
+
+sotOs occupies a new point in the design space: real-software fidelity over
+an isolation model backed by machine-checked proofs~\cite{sel4,sel4-infoflow}
+(see Section~\ref{sec:containment} for the relationship to our patched
+kernel), with fingerprint fidelity as a first-class objective, supported by
+TLS fingerprinting techniques such as JA3/JA3S~\cite{ja3}. seL4's verified
+isolation makes it an attractive TCB; sotOs builds a Linux-ABI personality
+on top, in the spirit of multiserver and personality-based systems but
+aimed at deception and contained execution. Syscall-emulation
+sandboxes~\cite{gvisor} share lucAs's mechanism but invert the objective:
+where a sandbox narrows and stubs in order to contain, sotOs widens and
+implements with fidelity in order to remain undetectable, pushing
+containment down into the capability layer beneath. The broader discipline
+of deception is framed by frameworks such as MITRE Engage~\cite{engage}.
+Running Wine on a non-Linux capability host is, to the best of our
+knowledge, novel.
+
+The lineage of these ideas predates the present framing. Early accounts of
+engaging an intruder in an instrumented environment~\cite{cuckoosegg}
+established deception as an operational practice, and the honeypot was
+later formalized as a security construct~\cite{spitzner}. Subsequent
+frameworks made deployment systematic, from virtual honeypot
+infrastructures that emulate many hosts on one machine~\cite{provos} to
+widely used medium-interaction services such as the Cowrie SSH/Telnet
+honeypot~\cite{cowrie}. These systems prioritize breadth of coverage and
+ease of deployment, and it is precisely their reliance on emulated or stock
+service implementations that the fingerprinting results
+above~\cite{vetterl,srinivasa} exploit. sotOs takes the opposite trade: a
+single host presented with full real-software fidelity rather than many
+emulated ones, accepting narrower coverage in exchange for removing the
+structural tells on which detection depends.
+
+\section{Surviving Reconnaissance: A Differential-Fidelity Methodology}
+\label{sec:recon}
+
+Automated adversaries fingerprint a target before trusting it, and the
+first thing a careful human does in a fresh shell is check whether it is
+real. sotOs treats each such check as a test to pass, measured against a
+real reference system rather than guessed at.
+
+\subsection{Byte-exact network fingerprints}
+
+\textbf{TLS (JA3S/JA4S).} The ServerHello, comprising the chosen cipher,
+the list and order of extensions, the EC point formats, and the
+session-ticket and extended-master-secret extensions, is emitted so as to
+produce a JA3S/JA4S~\cite{ja3} hash identical to that of a reference
+\texttt{nginx:alpine}. One finding is worth highlighting: the server's
+cipher-selection policy is itself a fingerprint. Honoring the client's
+cipher order (nginx's default behavior) versus imposing the server's
+preference is observable, so the selection logic must match as well.
+
+\textbf{TCP/IP coherence.} The SYN-ACK and RST option blocks (MSS, window
+scale, SACK, timestamps), the DF bit, and the IP-ID progression match a
+reference Linux capture on a per-path basis. The IP-IDs of ICMP, UDP, and
+established TCP increment, whereas those of SYN-ACK and RST are zero with
+DF set, and the responses to probes (ECN echo, NULL/Xmas behavior) follow
+the reference operating system. All of this is measured from real captures
+rather than assumed.
+
+\subsection{A hand-built TLS~1.3 server}
+
+Linking a TLS library would betray the host through the library's own
+fingerprint, so sotOs implements TLS~1.3 directly on primitives: ECDHE
+over X25519 and P-256/P-384, the full set of nginx cipher suites
+(AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305), HelloRetryRequest, the
+RFC~8446 key schedule, and RSA-PSS certificate signatures. It interoperates
+with \texttt{openssl s\_client -tls1\_3} across all suites and with
+TLS~1.2 clients while preserving a byte-exact JA3S/JA4S fingerprint. Each
+layer was validated against an independent ground truth (RFC test vectors,
+NIST CAVP known-answer tests, and a Python \texttt{cryptography} oracle) so
+that a homegrown verifier would not silently share a bug with the
+implementation it checks.
+
+\subsection{A real SSH transport and shell}
+
+The service plane exposes the ports of a typical production host, each
+served by a responder that speaks the real protocol. On port~22, a
+complete SSH-2.0 implementation provides curve25519-sha256 key exchange,
+AES-128-CTR with HMAC-SHA-256 under the RFC~4253 KDF, public-key host
+authentication (including the easily overlooked requirement that SSH signs
+SHA256(H), not H, under RSASSA-PKCS1-v1.5), userauth, and the RFC~4254
+connection protocol. A real \texttt{ssh} client completes the handshake, is
+rejected a configurable number of times, and then enters an interactive
+busybox shell whose stdin and stdout are wired to the SSH channel. The
+attacker runs \texttt{cat /etc/passwd}, \texttt{id}, \texttt{ls}, and
+pipes, and receives genuine canary content in return, encrypted, while
+writes are contained (``Permission denied'') and the session is logged end
+to end.
+
+\subsection{The shell that survives reconnaissance}
+
+This is where most high-interaction honeypots fail. We run the same
+reconnaissance battery an attacker types in the first minute, against a
+reference Alpine~3.20 and against the sotOs honey shell over SSH, and we
+treat every structural divergence (a tool reported ``not found,'' a system
+call returning \texttt{ENOSYS}, a response wrong in type rather than in
+value) as a tell to close. Each of the following classes is a seam that a
+careful human, or an automated anti-honeypot check, would probe, and each
+fix preserves containment.
+
+\begin{itemize}
+\item \textbf{Persona coherence, per tier.} A single identity must hold
+across \texttt{uname}, \texttt{/etc/os-release}, \texttt{/etc/alpine-release},
+\texttt{/etc/hostname}, \texttt{/proc/version}, and \texttt{/sys/kernel/*},
+and it is tier-dependent: the Tier-2 canary presents a production-database
+persona (\texttt{prod-db-01}), whereas trusted compatibility guests present
+the host's real Alpine identity, so the nodename reported by
+\texttt{uname~-n} must equal the \texttt{/etc/hostname} read by the same
+session. Our differential harness caught a regression in which making the
+compatibility persona coherent silently desynchronized the canary's,
+precisely because \texttt{uname~-n} versus \texttt{hostname} is one of the
+checks a suspicious attacker runs.
+\item \textbf{Missing tools, synthesized and contained.} A real Alpine
+always has its package manager; the absence of \texttt{apk} is a
+categorical tell. sotOs serves \texttt{apk} (and \texttt{getconf}) as
+containment-respecting facades: byte-credible output for read-only probes
+(\texttt{apk --version}, \texttt{apk info}), and for mutating operations
+the real ``no repository cache'' error, which reads as a network-restricted
+box and contains the attacker, since no real installation occurs.
+\item \textbf{libc-internal interfaces.} \texttt{realpath(3)}, which sits
+behind \texttt{realpath}, \texttt{readlink -f}, and countless build tools,
+canonicalizes by opening the target with \texttt{O\_PATH} and reading the
+magic link \texttt{/proc/self/fd/N}; without that link it fails with
+\texttt{EINVAL}. Serving the per-descriptor link closes an entire family of
+failures at once. This is the recurring shape: a visible tool breaks
+because of an invisible kernel interface it depends on, found only by
+tracing the real binary.
+\item \textbf{Contained symlinks.} Symlinks the attacker creates
+(\texttt{ln -s} in writable space) are tracked per session so that
+\texttt{readlink} and \texttt{ls -l} behave as on Linux, but \texttt{open}
+does not follow them; a symlink to \texttt{/etc/shadow} still cannot be
+read through the link. Fidelity and containment are reconciled by exposing
+the edge's metadata without ever traversing it.
+\item \textbf{\texttt{ENOSYS} elimination.} A real kernel rarely returns
+\texttt{ENOSYS} for a common system call; having \texttt{ls} and \texttt{id}
+call \texttt{llistxattr} and receive \texttt{ENOSYS} is a tell visible
+under \texttt{strace}, closed with a credible no-op (an empty
+extended-attribute list) rather than left betraying the host under
+tracing.
+\item \textbf{Version coherence.} Even the busybox build banner must agree
+with the \texttt{apk} metadata (v1.36.1), down to the build-date string.
+\end{itemize}
+
+After these closures, the reconnaissance battery shows no structural
+divergence from a real Alpine across battery~B: the shell is
+differentially matched, not merely plausible. The threat tier governs
+everything. A sotBox's privilege and what it is allowed to observe as true
+are both functions of its tier, so that ``running real software with
+fidelity'' (Tier-0) and ``lying convincingly to malware'' (higher tiers,
+up to a quarantine-and-collect state) are a single dial rather than two
+code paths.
+
+\textbf{Results --- T1: TLS fingerprints.} We exercised the sotOs TLS
+responder and a reference \texttt{nginx:alpine} (OpenSSL~3.5) with a fixed
+set of seven \texttt{openssl} clients (TLS~1.3 default, P-256 and P-384
+groups, reordered suite list, AES-256, ChaCha20, and TLS~1.2 fallback),
+three runs per client, capturing the ServerHello with \texttt{tcpdump} and
+deriving JA3S and JA4S with a standard-library extractor. Across all seven
+clients, the JA3S and JA4S of sotOs matched those of nginx exactly on all
+three runs (Table~\ref{tab:tls}): the sotOs TLS stack is indistinguishable
+at the ServerHello level, under passive fingerprinting, from that of the
+system it claims to be.
+
+\begin{table}[t]
+\caption{Seven \texttt{openssl} client configurations, grouped into four
+ServerHello equivalence classes; all values identical to
+\texttt{nginx:alpine} and stable across three runs. JA3S shown as a
+5-character prefix.}
+\label{tab:tls}
+\centering
+\begin{tabular}{p{2.1cm}p{2.3cm}rp{1.1cm}}
+\toprule
+\textbf{Client} & \textbf{Negotiated suite} & \textbf{JA3S} & \textbf{JA4S} \\
+\midrule
+TLS~1.3 default, AES-256 (2 clients) & AES-256-GCM-SHA384 & 15af9\ldots & t130200\_1302 \\
+TLS~1.3 P-256/P-384, reordered (3 clients) & AES-128-GCM-SHA256 & f4feb\ldots & t130200\_1301 \\
+TLS~1.3 ChaCha20 (1 client) & ChaCha20-Poly1305 & 475c9\ldots & t130200\_1303 \\
+TLS~1.2 fallback (1 client) & ECDHE-RSA-AES256-GCM-SHA384 & ec74a\ldots & t120400\_c030 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Wine on seL4}
+\label{sec:wine}
+
+The upper bound on compatibility addressed by this work is the execution
+of Windows software. The design decision that minimizes porting risk is to
+use Wine's native \texttt{winewayland} driver against the existing
+compositor, rather than to port an X server.
+
+Building on the address-space reservation work (Section~\ref{sec:containment}),
+the bring-up cleared a chain of substrate gaps, each one a reusable fix:
+routing the \texttt{execve} of a real binary to the binstore, rather than
+to the shell's multi-call binary, and propagating the environment through
+it; returning the executable's real path via \texttt{/proc/self/exe} and
+via \texttt{readlinkat} (to which musl reduces \texttt{readlink}); and
+serving a real \texttt{/usr/bin} and a minimal \texttt{/lib} so that
+\texttt{realpath} resolves each path component. Finally, the dynamic
+loader had to be exposed as a file the process can open.
+
+With these in place, the Wine loader runs, the \texttt{wine-preloader}
+runs and its Windows range reservations succeed through the frameless
+reservation path, and \texttt{ntdll.so} loads and executes. The current
+boundary is the segment-ABI and loader-bootstrap layer (the CPU state of
+the re-executed loader), followed by IPC with wineserver and the setup of
+the TEB and PEB through \texttt{\%fs}/\texttt{\%gs}. These remain in
+progress.
+
+The methodological note generalizes: each wall was a missing ABI behavior
+on which real software depends, and resolving it removed a seam for every
+future guest, not only for Wine.
+
+\section{The Compatibility Host: Running Real Software}
+
+The compatibility thesis is validated by running real programs, each one
+stock, dynamically linked, with no application-specific code in sotOs;
+orch supplies only an environment. These programs serve a dual purpose as
+evaluation: they are the attacker's plausible tools, run to completion,
+not micro-benchmarks.
+
+\begin{itemize}
+\item \textbf{busybox}: an interactive \texttt{sh -i} honey shell with
+pipes, redirection, reconnaissance applets, and contained writes.
+\item \textbf{CPython~3.12}: the real interpreter (a heavy arena, the
+stdlib mounted from a zip) running attacker-supplied scripts, contained.
+\item \textbf{SDL2} (software renderer): Alpine's unmodified SDL2 driving
+its Wayland backend over \texttt{wl\_shm}, without EGL.
+\item \textbf{Doom}: doomgeneric and Chocolate Doom rendering real frames,
+first to a framebuffer and then onto the Wayland compositor through
+dynamic SDL2.
+\item \textbf{GTK3}: Alpine's unmodified \texttt{gtk3-demo} rendering a
+decorated demo-browser window over \texttt{wl\_shm}, exercising
+client-side decorations, theming, fonts, image loading, and
+pointer-driven growth of the cursor pool. Hundreds of real frames are
+rendered, with committed pixels matching the client's cairo output and no
+faults.
+\end{itemize}
+
+Each of these surfaced reusable substrate: a real VFS with symlinks,
+unique inodes so that musl's loader does not deduplicate distinct
+libraries, byte-stream Wayland transport with \texttt{SCM\_RIGHTS},
+\texttt{xdg\_shell}, read-only \texttt{MAP\_SHARED} file \texttt{mmap}, a
+\texttt{statfs} ABI fix, restoration of the futex wake registration, and a
+heavy memory arena. Each of these benefits every guest, not only the
+program that motivated it. This is the thesis in miniature: the work of
+running one real program correctly removes a seam for all of them.
+
+\section{Architecture}
+\label{sec:arch}
+
+sotOs runs as a set of seL4 user components. The TCB is the seL4 kernel
+plus a small root task; everything else is a user component that
+communicates over seL4 IPC with explicit capabilities.
+
+\textbf{orch, the orchestrator.} orch owns policy: it creates sotBoxes,
+assigns each a threat tier, supervises the fault loop, routes IPC between
+the guests and the deception and compositor services, and reclaims cells.
+It is the single point that turns ``a process faulted'' into ``a
+deception decision.''
+
+\textbf{lucAs, the Linux-ABI layer.} Each guest is a real ELF in its own
+seL4 address space. Its Linux system calls are delivered to lucAs as
+faults and serviced out of process. lucAs provides real software with the
+surface it actually uses, along four fronts. The filesystem is a VFS with
+multiple backends: a baked-in, recursively populated \texttt{/usr}
+sysroot with real musl libraries and their symlinks, an in-memory writable
+tree, a procfs, a PTY backend, POSIX shared memory, and a binstore.
+Dynamic linking goes through musl's \texttt{ld.so} inside the guest; sotOs
+places only the main image and the interpreter and backs the \texttt{.so}
+segments lazily, so that the closure of roughly 57 GTK3 libraries loads
+with no per-library special cases. Memory covers \texttt{brk}, anonymous
+and file-backed \texttt{mmap}, \texttt{mprotect}, guard pages, and
+frameless address-space reservations with \texttt{MAP\_FIXED}
+commit-within-reservation for loaders such as Wine's preloader. Threads
+and signals are \texttt{clone}/\texttt{pthread} over shared address spaces
+with a real futex, together with a Linux signal surface.
+
+\textbf{synth-srv.} synth-srv terminates inbound TCP and speaks the wire
+protocols byte for byte (Section~\ref{sec:recon}).
+
+\textbf{The honest compositor.} A from-scratch Wayland compositor that
+speaks real \texttt{wl\_shm} and \texttt{xdg\_shell} over seL4 IPC,
+backed by virtio-gpu. It is honest in the sense that it serves real
+clients with full protocol fidelity; any deception lies in what is
+presented to hostile clients, not in a protocol infidelity.
+
+\textbf{sotTrace.} sotTrace records system calls, network events,
+capability operations, and anomaly signals (Section~\ref{sec:observability}).
+
+\section{Containment: Capability-Structured and Reclaimable in a Single
+Operation}
+\label{sec:containment}
+
+Running real, hostile code safely is a problem of memory and capability
+management, and this is where seL4 earns its place: containment does not
+depend on that code being free of bugs.
+
+\textbf{Per-sotBox arenas.} Each sotBox's kernel objects are drawn from a
+single delegated untyped memory arena through a minimal, purpose-built
+allocator. Reclaiming a sotBox is a single \texttt{seL4\_CNode\_Revoke} of
+the arena's untyped, a single-operation reclamation (one revoke regardless
+of how much the sotBox allocated, O(1) in the operations the orchestrator
+issues, not in kernel time), sidestepping the LIFO free-path limits of a
+shared allocator. This is what lets sotOs rotate hundreds of
+spawn/teardown cycles where a na\"{\i}ve monotonic allocator jams after a
+dozen.
+
+\textbf{Zero leaks, measured.} The last residue, a client-vspace
+accounting leak of a few frames per spawn, was closed with per-sotBox
+page-table-aligned windows whose arena-backed leaf frames are freed by the
+revoke. Under a soak harness the steady-state memory band is flat,
+survival is 100\%, and the leak watermark is zero.
+
+\textbf{Anti-DoS.} Per-cell fork/clone quotas freeze a fork bomb, nested
+ones included: the offending subtree is moved to a higher tier, its
+threads are suspended, and the subtree is reclaimed by the same arena
+revoke.
+
+\textbf{Address-space discipline.} The low fixed reservations real
+loaders need (Wine's preloader reserves the DOS area, a low window of
+roughly 1.7~GiB, and a high top-down window before the PE loader runs) are
+honored as frameless logical reservations, recorded but never committed as
+physical frames.
+
+\textbf{Kernel-level patches.} sotOs runs on an seL4 kernel with two
+narrow patches. The first preserves the user RSP across syscall entry
+(about 15 lines across \texttt{traps.S}, \texttt{c\_traps.c}, and
+\texttt{syscall.c}), since the Linux syscall instruction does not save it.
+The second adds a per-TCB flag that routes all system calls from a
+Linux-ABI thread to seL4's existing \texttt{UnknownSyscall} fault
+mechanism, resolving a register collision between \texttt{poll(timeout=-1)}
+and seL4's own syscall selector. Neither patch modifies the capability
+model, IPC, untyped memory management, or the capability derivation tree,
+and the flag confers no new authority. Both patches do touch kernel source
+within the scope of the functional-correctness~\cite{sel4} and
+information-flow~\cite{sel4-infoflow} proofs, so the binary we run is not
+covered by those proofs as stated; re-verifying these two patches is
+future work (Section~\ref{sec:future}).
+
+The consequence for an operator is the following. Even when an attacker
+fully compromises a decoy, it holds capabilities only over the resources
+explicitly handed to that sotBox. There is no ambient authority to
+escalate toward, and the entirety of those resources is reclaimed by a
+single revoke.
+
+\section{Observability}
+\label{sec:observability}
+
+sotTrace records system-call entry and exit, network events, capability
+operations, tier transitions, and anomaly signals in per-source ring
+buffers under a global monotonic ordering, exportable as pcap (for
+standard tooling) and as event and flow graphs. A design goal is verified
+invisibility, validated empirically: the observation path introduces no
+extra system call visible to the guest and no protocol-level artifact.
+
+\section{Evaluation: Gate-Driven Development}
+\label{sec:eval}
+
+Each capability sits behind a gate: a script that boots the image
+headless (or drives it through the emulator's input injection), exercises
+the capability, and asserts pass or fail against the serial log. Gates are
+the unit of truth: a feature is ready when its gate is green and the
+regression gates remain green. Debugging is empirical, that is, reproduce,
+instrument, refute a hypothesis against the reference ground truth, fix,
+and confirm no regression, rather than reasoning in the abstract.
+
+An adversarial escape-deny gate launches a battery of escape attempts
+(\texttt{..} traversal, symlink-to-sensitive-file, \texttt{/proc/self/fd},
+and writes to sensitive and persistence locations) and asserts that each
+is contained and that no real secret reaches the attacker through the
+tested escape vectors. This sharpened a distinction on which the
+deception model depends: an intentional honeytoken, a fake
+\texttt{/etc/shadow} hash served as bait, readable by a real root and
+meant to waste the attacker's time on cracking it, is a deception asset,
+not a leak. A secret detector that flags it mistakes the bait for a fault;
+the gate whitelists known honeytokens while still failing on any non-bait
+secret.
+
+The deception surface is evaluated in the same way as the fingerprints:
+the reconnaissance battery is run on a reference Alpine~3.20 and on the
+honey shell over SSH, the outputs are compared per command, and the pass
+condition is zero structural divergence over battery~B, with the
+escape-deny gate asserting containment over the same shell. Treating a
+real Alpine as the oracle makes reconnaissance fidelity a measured
+property rather than a matter of judgment.
+
+\section{Limitations}
+\label{sec:limitations}
+
+These are boundaries of the system as measured today, stated alongside the
+experimental conditions of Section~\ref{sec:eval} rather than deferred to
+the end of the paper.
+
+\begin{itemize}
+\item \textbf{Validation scale.} The endurance results reported here are
+scaled proxies; a literal multi-day run in KVM-backed CI has not yet been
+performed. Concurrent multi-sample containment (running several live
+malware samples in parallel sotBoxes) has not yet been evaluated.
+\item \textbf{Trusted computing base.} sotOs applies two narrow patches to
+the seL4 kernel (Section~\ref{sec:containment}). They do not alter the
+capability or isolation model, but they touch source within the scope of
+seL4's published proofs~\cite{sel4,sel4-infoflow}.
+\item \textbf{Wine is mid bring-up} (Section~\ref{sec:wine}); a complete
+Win32 GUI under \texttt{winewayland} is not yet reached.
+\item \textbf{Graphics acceleration} is software-only by design (no
+EGL/GL).
+\item \textbf{Fingerprint coverage} is validated against specific
+reference captures, not a wider matrix of personas.
+\item \textbf{Terminal fidelity} is validated against one reference
+persona (Alpine~3.20) over its probed command set. Some closures are
+deliberately shallow: the busybox banner is re-stamped rather than
+rebuilt at 1.36.1 (so applet-list parity is approximate), and contained
+symlinks expose metadata without being followed by \texttt{open}.
+\item \textbf{The deception services' own TCB} (synth-srv and the
+protocol responders) runs in user space but has not yet received the same
+adversarial review as the containment core.
+\end{itemize}
+
+\section{Future Work}
+\label{sec:future}
+
+\begin{itemize}
+\item A literal multi-day endurance run in KVM-backed CI, and evaluation
+of concurrent multi-sample containment across parallel sotBoxes.
+\item Re-verifying the two seL4 kernel patches against the
+functional-correctness and information-flow proofs they currently fall
+outside of.
+\item Completing the Wine bring-up to a full Win32 GUI under
+\texttt{winewayland}.
+\item A DRM/GBM graphics-acceleration path, to remove the software-only
+constraint.
+\item A wider matrix of reference personas, and a larger reconnaissance
+battery with a behavioral differential rather than an output-only one.
+\item Extending adversarial review to the deception services' own TCB.
+\end{itemize}
+
+\section{Conclusion}
+
+sotOs argues, and demonstrates in working software, that the two classic
+enemies of high-interaction deception, namely detectability and the
+containment risk of running real code, are best addressed together rather
+than in isolation. By hosting the adversary's real, unmodified tools on a
+capability-based microkernel and matching the impersonated system byte
+for byte at the network and ABI layers, the host removes the seams a
+careful adversary would probe while maintaining a hard containment
+boundary, reclaimable in a single orchestrator operation, around
+everything it runs. Compatibility is not a detour from deception; it is
+its sharpest instrument.
+
+\begin{thebibliography}{00}
+\bibitem{sel4} G. Klein et al., ``seL4: Formal verification of an OS
+kernel,'' in \emph{Proc. 22nd ACM Symp. Operating Systems Principles
+(SOSP)}, Big Sky, MT, USA, 2009, pp.~207--220,
+doi: 10.1145/1629575.1629596.
+\bibitem{wine} The Wine Project, ``WineHQ --- Run Windows applications on
+Linux, BSD, Solaris and macOS,'' \url{https://www.winehq.org/}, accessed
+Jun. 27, 2026.
+\bibitem{vetterl} A. Vetterl and R. Clayton, ``Bitter harvest:
+Systematically fingerprinting low- and medium-interaction honeypots at
+Internet scale,'' in \emph{Proc. 12th USENIX Workshop on Offensive
+Technologies (WOOT)}, Baltimore, MD, USA, 2018.
+\bibitem{sel4-infoflow} T. Murray et al., ``seL4: From general purpose to
+a proof of information flow enforcement,'' in \emph{Proc. IEEE Symp.
+Security and Privacy (S\&P)}, Berkeley, CA, USA, 2013, pp.~415--429.
+\bibitem{ja3} J. Althouse, J. Atkinson, and J. Atkins, ``TLS fingerprinting
+with JA3 and JA3S,'' Salesforce Engineering, accessed Jun. 27, 2026.
+[Online]. Available: \url{https://engineering.salesforce.com/tls-fingerprinting-with-ja3-and-ja3s-247362855967/}
+\bibitem{gvisor} E. G. Young, P. Zhu, T. Caraza-Harter, A. C.
+Arpaci-Dusseau, and R. H. Arpaci-Dusseau, ``The true cost of containing: A
+gVisor case study,'' in \emph{Proc. 11th USENIX Workshop on Hot Topics in
+Cloud Computing (HotCloud)}, Renton, WA, USA, 2019.
+\bibitem{engage} MITRE Corporation, ``MITRE Engage: An adversary
+engagement framework,'' accessed Jun. 27, 2026. [Online]. Available:
+\url{https://engage.mitre.org/}
+\bibitem{cuckoosegg} C. Stoll, \emph{The Cuckoo's Egg: Tracking a Spy
+Through the Maze of Computer Espionage}. New York, NY, USA: Doubleday,
+1989.
+\bibitem{spitzner} L. Spitzner, \emph{Honeypots: Tracking Hackers}.
+Boston, MA, USA: Addison-Wesley, 2002.
+\bibitem{provos} N. Provos, ``A virtual honeypot framework,'' in
+\emph{Proc. 13th USENIX Security Symp.}, San Diego, CA, USA, 2004,
+pp.~1--14.
+\bibitem{cowrie} M. Oosterhof, ``Cowrie SSH/Telnet honeypot,'' GitHub,
+accessed Jun. 27, 2026. [Online]. Available:
+\url{https://github.com/cowrie/cowrie}
+\bibitem{srinivasa} S. Srinivasa, J. M. Pedersen, and E. Vasilomanolakis,
+``Gotta catch 'em all: A multistage framework for honeypot
+fingerprinting,'' \emph{ACM Digital Threats: Research and Practice},
+vol.~4, no.~3, art.~42, 2023.
+\bibitem{javadpour} A. Javadpour, F. Ja'fari, T. Taleb, M. Shojafar, and
+C. Benza{\"\i}d, ``A comprehensive survey on cyber deception techniques to
+improve honeypot performance,'' \emph{Computers \& Security}, vol.~140,
+art.~103792, 2024.
+\end{thebibliography}
+
+\end{document}
