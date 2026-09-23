@@ -186,9 +186,23 @@ uint32_t dave_peb_write_params(dave_io_ctx_t *c, const dave_peb_t *p)
     if (!n) return 0;
     at += n;
 
-    n = put_ustr(c, at, DAVE_NT_WIN32_PREFIX, rupp + DAVE_RUPP_CURDIR_OFF);
-    if (!n) return 0;
-    at += n;
+    /* CurrentDirectory es el UNICO de estos campos que un programa MUTA
+     * despues (SetCurrentDirectoryA) · los demas se escriben una vez y
+     * quedan.  `put_ustr` le da a MaximumLength el tamaño EXACTO del valor
+     * inicial (`DAVE_NT_WIN32_PREFIX`, 9 caracteres) — asi que cualquier
+     * directorio mas largo que eso se truncaba en silencio: SetCurrentDirectoryA
+     * respeta MaximumLength (correctamente) y escribia hasta ahi y paraba,
+     * y "C:\windows\" salia "C:\windo".  Se ve de verdad: la suite de path.c
+     * de Wine hace exactamente ese cambio de directorio y esa es la causa
+     * raiz detras de buena parte de sus fallas.  El resto de los campos NO
+     * necesita esto: nadie les vuelve a escribir. */
+    {
+        uint16_t maxres = DAVE_RUPP_CURDIR_RESERVE;
+        n = put_ustr(c, at, DAVE_NT_WIN32_PREFIX, rupp + DAVE_RUPP_CURDIR_OFF);
+        if (!n) return 0;
+        memcpy(rupp + DAVE_RUPP_CURDIR_OFF + 2, &maxres, 2);
+        at += DAVE_RUPP_CURDIR_RESERVE;
+    }
 
     n = put_ustr(c, at, "C:\\windows\\system32", rupp + DAVE_RUPP_DLLPATH_OFF);
     if (!n) return 0;

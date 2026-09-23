@@ -178,6 +178,11 @@ uint32_t dave_peb32_write(dave_io_ctx_t *c, uint64_t teb32, uint64_t peb32,
 #define DAVE_RUPP_STDOUT_OFF       0x028
 #define DAVE_RUPP_STDERR_OFF       0x030
 #define DAVE_RUPP_CURDIR_OFF       0x038   /* UNICODE_STRING + HANDLE */
+/* Cuanto se le reserva a CurrentDirectory MAS ALLA de su valor inicial —
+ * es el UNICO de estos campos que SetCurrentDirectoryA vuelve a escribir,
+ * asi que necesita margen para crecer.  260 WCHAR · el mismo MAX_PATH que
+ * usa el propio Windows para este campo. */
+#define DAVE_RUPP_CURDIR_RESERVE   0x208
 #define DAVE_RUPP_DLLPATH_OFF      0x050
 #define DAVE_RUPP_IMAGEPATH_OFF    0x060
 #define DAVE_RUPP_CMDLINE_OFF      0x070

@@ -344,6 +344,22 @@ int __mingw_vsprintf(char *b, const char *f, va_list ap)
 { return vsnprintf(b, (size_t)-1, f, ap); }
 int __mingw_vfprintf(void *st, const char *f, va_list ap)
 { (void)st; return vprintf(f, ap); }
+/* Este mingw-w64 (13.2.0) redirige tambien la variante SIN va_list —
+ * `sprintf` directo, no solo `vsprintf` — a `__mingw_sprintf`.  path.c la
+ * llama asi (`<stdio.h>` de Wine, sin tocar), y sin este reenvio el link
+ * fallaba con "undefined reference to `__mingw_sprintf'" recien al pasar a
+ * un mingw mas nuevo que el que se uso la vez anterior — mismo patron que
+ * los tres de arriba, un simbolo mas del mismo problema. */
+int __mingw_sprintf(char *b, const char *f, ...)
+{ va_list ap; va_start(ap, f); int r = vsnprintf(b, (size_t)-1, f, ap); va_end(ap); return r; }
+/* Mismo cuento con `vprintf`/`printf`: el sitio que LLAMA los ve redirigidos
+ * por el header, pero la DEFINICION de aca arriba no pasa por ese mismo
+ * header (viene antes en la cadena de includes) asi que queda con el
+ * nombre viejo — el linker pide el nuevo y no lo encuentra. */
+int __mingw_vprintf(const char *f, va_list ap)
+{ return vprintf(f, ap); }
+int __mingw_printf(const char *f, ...)
+{ va_list ap; va_start(ap, f); int r = vprintf(f, ap); va_end(ap); return r; }
 
 int setvbuf(void *st, char *b, int m, size_t s) { (void)st; (void)b; (void)m; (void)s; return 0; }
 int fileno(void *st) { (void)st; return 1; }
@@ -2524,7 +2540,7 @@ static BOOL WINAPI ds_SetCurrentDirectoryW(const unsigned short *path)
     unsigned short maxl = *(unsigned short *)(par + 0x38 + 2);
     if (!dst || !maxl) { ds_SetLastError(120); return FALSE; }
     unsigned n = 0;
-    while (path[n] && (n + 2) * 2 < maxl) { dst[n] = path[n]; ++n; }
+    while (path[n] && (n + 2) * 2 <= maxl) { dst[n] = path[n]; ++n; }
     /* NT guarda el directorio actual CON barra final · `GetCurrentDirectory`
      * la saca al devolverlo, y las dos cosas juntas son el contrato. */
     if (n && dst[n - 1] != '\\') dst[n++] = '\\';

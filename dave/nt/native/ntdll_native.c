@@ -2572,6 +2572,29 @@ DN_EXPORT u32 RtlGetFullPathName_U(const u16 *name, u32 size, u16 *buf,
             for (u32 i = 0; i < cn && o + 1 < 1040; ++i) tmp[o++] = cb[i];
             if (o && tmp[o-1] != '\\' && o + 1 < 1040) tmp[o++] = '\\';
         }
+    } else if (t == DN_PATH_REL_DRIVE) {
+        /* `C:algo` · relativo a la unidad QUE SEA, no a la actual.  daVE
+         * lleva UN solo directorio actual (el del proceso, no uno por
+         * unidad como NT de verdad); si la letra coincide se usa ese, y si
+         * no se cae a la raiz de esa unidad — mejor una raiz que una ruta
+         * sin resolver. */
+        u8 *teb = dn_teb();
+        u8 *peb = teb ? *(u8 **)(teb + 0x60) : 0;
+        u8 *par = peb ? *(u8 **)(peb + 0x20) : 0;
+        u16 drive = name[0];
+        u32 cn = 0; const u16 *cb = 0;
+        if (par) {
+            u16 cl = *(u16 *)(par + 0x38);
+            cb = *(const u16 **)(par + 0x38 + 8);
+            cn = cl / 2;
+        }
+        if (cn >= 2 && cb && (cb[0] | 0x20) == (drive | 0x20)) {
+            for (u32 i = 0; i < cn && o + 1 < 1040; ++i) tmp[o++] = cb[i];
+            if (o && tmp[o-1] != '\\' && o + 1 < 1040) tmp[o++] = '\\';
+        } else if (o + 3 < 1040) {
+            tmp[o++] = drive; tmp[o++] = ':'; tmp[o++] = '\\';
+        }
+        name += 2;   /* saltar la "X:" del original: ya esta en tmp */
     }
     for (u32 i = 0; name[i] && o + 1 < 1040; ++i)
         tmp[o++] = (name[i] == '/') ? (u16)'\\' : name[i];
@@ -2601,6 +2624,16 @@ DN_EXPORT u32 RtlGetFullPathName_U(const u16 *name, u32 size, u16 *buf,
     }
     if (w == root && root) { /* `C:` a secas · la raiz lleva su barra */ }
     if (w && out[w-1] == ':' && w + 1 < 1040) out[w++] = '\\';
+    /* La barra final se PRESERVA cuando la entrada la traia — es la señal
+     * de «esto es un directorio» que NtCreateFile usa para exigir
+     * FILE_DIRECTORY_FILE.  Perderla aca (el bug real: este componente
+     * vacio se salta en el recorrido de arriba, en `if (len) {...}`, y sin
+     * este agregado esa barra desaparecia sin dejar rastro) hacia que una
+     * ruta terminada en `\` se viera igual que una sin terminar — el
+     * oraculo lo mide en test_RtlDosPathNameToNtPathName_U Y en
+     * test_CreateFile · las dos fallaban por la misma causa. */
+    if (o && tmp[o-1] == '\\' && w > root && out[w-1] != '\\' && w + 1 < 1040)
+        out[w++] = '\\';
     out[w] = 0;
 
     u32 need = (w + 1) * 2;
@@ -3561,31 +3594,105 @@ DN_EXPORT void KiUserApcDispatcher(u64 routine, u64 a1, u64 a2, u64 a3,
  * ruta sin convertir recibe OBJECT_PATH_NOT_FOUND, y esa es una de las
  * diferencias que separan «la muestra fallo» de «la muestra nunca intento».
  *
- * Lo que NO hace, y queda dicho: no resuelve rutas relativas contra el
- * directorio actual (daVE no tiene uno), no expande `..`, y no trata los
- * dispositivos con nombre (`CON`, `NUL`).  Una ruta que ya empieza por `\??\`
- * o por `\` se deja como esta, que es lo que hace NT. */
+ * EL BUG QUE ENCONTRO EL ORACULO: esta funcion copiaba la ruta VERBATIM
+ * despues del prefijo — ni barras convertidas, ni `.`/`..` resueltos, ni
+ * directorio actual para las relativas — cuando `RtlGetFullPathName_U`,
+ * ACA AL LADO, ya hace las tres cosas.  El sintoma era literal: pasar
+ * "C:/foo/bar" devolvia "\??\C:/foo/bar" (barras intactas) en vez de
+ * "\??\C:\foo\bar".  Es la falla mas repetida de todo el oraculo de
+ * path.c — 96 de 316 — y todas por la misma causa: no reusar el
+ * canonicalizador que ya estaba escrito y ya andaba bien.
+ *
+ * Lo que SIGUE sin hacer, y queda dicho: los prefijos de dispositivo Win32
+ * (`\\?\`, `\\.\`) y las rutas ya-NT (`\??\`) se dejan casi verbatim — sus
+ * reglas de normalizacion son otras y no las mide este archivo tanto como
+ * mide el camino comun.  Tampoco trata los dispositivos con nombre
+ * (`CON`, `NUL`) como nombres reservados: los deja pasar como un archivo
+ * mas. */
 DN_EXPORT u8 RtlDosPathNameToNtPathName_U(const u16 *dos, UNICODE_STRING *out,
                                           u16 **file_part, void *reserved)
 {
     (void)reserved;
-    if (!dos || !out) return 0;
+    if (!dos || !dos[0] || !out) return 0;
     u64 n = dn_wcslen(dos);
-    if (!n) return 0;
 
-    /* ¿Ya es una ruta NT?  `\??\…` o cualquier cosa que empiece por `\`. */
-    int ya_nt = (dos[0] == '\\');
-    static const u16 PFX[] = { '\\','?','?','\\' };
-    u64 np = ya_nt ? 0 : 4;
+    static const u16 PFX[]     = { '\\','?','?','\\' };
+    static const u16 PFX_UNC[] = { '\\','?','?','\\','U','N','C','\\' };
 
-    u16 *b = (u16 *)dn_alloc((np + n + 1) * 2);
+    /* `\??\…` · ya es una ruta NT · se deja verbatim. */
+    int is_nt_prefix  = (n >= 4 && dos[0] == '\\' && dos[1] == '?' &&
+                          dos[2] == '?' && dos[3] == '\\');
+    if (is_nt_prefix) {
+        u16 *b = (u16 *)dn_alloc((n + 1) * 2);
+        if (!b) return 0;
+        for (u64 i = 0; i < n; ++i) b[i] = dos[i];
+        b[n] = 0;
+        out->Length = (u16)(n * 2);
+        out->MaximumLength = (u16)((n + 1) * 2);
+        out->Buffer = b;
+        if (file_part) {
+            u16 *last = 0;
+            for (u64 i = 0; i < n; ++i) if (b[i] == '\\') last = b + i + 1;
+            *file_part = last;
+        }
+        return 1;
+    }
+
+    /* `\\?\…` / `\\.\…` · el prefijo de dispositivo Win32.  Se PELA (4
+     * caracteres) y se antepone `\??\` — lo que sigue va VERBATIM, sin
+     * convertir barras ni resolver `.`/`..`: es lo que separa este prefijo
+     * del camino comun de mas abajo, y confundirlos era el bug (`\\?\foo/bar`
+     * tiene que dar `\??\foo/bar`, barra `/` intacta, no `\??\foo\bar`). */
+    int is_dev_prefix = (n >= 4 && (dos[0] == '\\' || dos[0] == '/') &&
+                          (dos[1] == '\\' || dos[1] == '/') &&
+                          (dos[2] == '?' || dos[2] == '.') &&
+                          (dos[3] == '\\' || dos[3] == '/'));
+    if (is_dev_prefix) {
+        u64 rest = n - 4;
+        u16 *b = (u16 *)dn_alloc((4 + rest + 1) * 2);
+        if (!b) return 0;
+        for (u64 i = 0; i < 4; ++i) b[i] = PFX[i];
+        for (u64 i = 0; i < rest; ++i) b[4 + i] = dos[4 + i];
+        b[4 + rest] = 0;
+        out->Length = (u16)((4 + rest) * 2);
+        out->MaximumLength = (u16)((4 + rest + 1) * 2);
+        out->Buffer = b;
+        if (file_part) {
+            u16 *last = 0;
+            for (u64 i = 0; i < 4 + rest; ++i) if (b[i] == '\\') last = b + i + 1;
+            *file_part = (last && *last) ? last : 0;
+        }
+        return 1;
+    }
+
+    /* UNC: `\\server\share` o `//server/share` — dos separadores de
+     * entrada, ninguno de los prefijos especiales de arriba. */
+    int is_unc = (n >= 2 && (dos[0] == '\\' || dos[0] == '/') &&
+                  (dos[1] == '\\' || dos[1] == '/'));
+
+    /* EL CAMINO COMUN: la MISMA normalizacion de barras, `.`/`..` y
+     * directorio actual que `RtlGetFullPathName_U` ya hace, con el
+     * prefijo NT antepuesto — que es exactamente lo que NT hace por
+     * dentro (la una llama a la otra). */
+    static u16 full[1040];
+    u32 flen = RtlGetFullPathName_U(dos, sizeof(full), full, 0);
+    if (!flen) return 0;
+    u32 blen = flen / 2;
+    const u16 *body = full;
+    if (is_unc)
+        while (blen && (body[0] == '\\' || body[0] == '/')) { ++body; --blen; }
+
+    const u16 *pfx = is_unc ? PFX_UNC : PFX;
+    u64 pn = is_unc ? 8 : 4;
+
+    u16 *b = (u16 *)dn_alloc((pn + blen + 1) * 2);
     if (!b) return 0;
-    for (u64 i = 0; i < np; ++i) b[i] = PFX[i];
-    for (u64 i = 0; i < n; ++i) b[np + i] = dos[i];
-    b[np + n] = 0;
+    for (u64 i = 0; i < pn; ++i) b[i] = pfx[i];
+    for (u64 i = 0; i < blen; ++i) b[pn + i] = body[i];
+    b[pn + blen] = 0;
 
-    out->Length = (u16)((np + n) * 2);
-    out->MaximumLength = (u16)((np + n + 1) * 2);
+    out->Length = (u16)((pn + blen) * 2);
+    out->MaximumLength = (u16)((pn + blen + 1) * 2);
     out->Buffer = b;
 
     /* `file_part` apunta al ULTIMO componente · un NULL ahi es legal y
@@ -3594,8 +3701,8 @@ DN_EXPORT u8 RtlDosPathNameToNtPathName_U(const u16 *dos, UNICODE_STRING *out,
      * llama como el volumen. */
     if (file_part) {
         u16 *last = 0;
-        for (u64 i = 0; i < np + n; ++i) if (b[i] == '\\') last = b + i + 1;
-        *file_part = last;
+        for (u64 i = 0; i < pn + blen; ++i) if (b[i] == '\\') last = b + i + 1;
+        *file_part = (last && *last) ? last : 0;
     }
     return 1;
 }
