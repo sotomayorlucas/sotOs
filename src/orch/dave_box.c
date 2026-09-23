@@ -32,6 +32,7 @@
 #include "../../dave/nt/kuser.h"
 #include "../../dave/nt/io.h"
 #include "../../dave/nt/object.h"
+#include "../../dave/nt/token.h"
 #include "../../dave/nt/module.h"
 #include "../../dave/nt/peb.h"
 #include "../../dave/vm/vad.h"
@@ -1669,7 +1670,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
                 dave_section_register() + dave_reg_register() +
                 dave_thread_register() + dave_except_register() +
                 dave_win_register() + dave_object_register() +
-                dave_om_register();
+                dave_om_register() + dave_token_register();
         size_t cov[4];
         dave_nt_coverage(cov);
         printf("[dave] Nt* registradas=%d · cobertura impl=%zu stub=%zu de %zu\n",

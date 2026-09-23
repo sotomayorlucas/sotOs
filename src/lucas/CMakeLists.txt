@@ -297,6 +297,7 @@ set(DAVE_SOURCES
     ${CMAKE_SOURCE_DIR}/dave/nt/kuser.c
     ${CMAKE_SOURCE_DIR}/dave/nt/proc.c
     ${CMAKE_SOURCE_DIR}/dave/nt/object.c
+    ${CMAKE_SOURCE_DIR}/dave/nt/token.c
     ${CMAKE_SOURCE_DIR}/dave/nt/om.c
     ${CMAKE_SOURCE_DIR}/dave/pe/clr.c
     ${CMAKE_SOURCE_DIR}/dave/mach/macho.c

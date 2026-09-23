@@ -167,7 +167,7 @@ static dave_nt_entry_t g_tbl[] = {
     E("NtResumeProcess",           1, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtFlushInstructionCache",   3, DAVE_NT_STUB, DAVE_HOOK_NONE),
 
-    /* ── tokens ───────────────────────────────────────────────────────── */
+    /* ── tokens · el mas chico que la suite pide, ver dave/nt/token.h ──── */
     E("NtOpenProcessToken",        3, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
     E("NtOpenThreadToken",         4, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
     E("NtQueryInformationToken",   5, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
