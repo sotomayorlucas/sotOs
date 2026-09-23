@@ -738,19 +738,36 @@ static int dave_thr_start(void *user, uint64_t tid, uint64_t entry,
                                       uint64_t, uint64_t,
                                       const lucas_thread_start_t *);
     int n0 = b->st->n_threads;
+    /* El comentario de abajo decia «se toma del slot que el clone AGREGO,
+     * no el ultimo indice a secas» -- pero el codigo hacia justo eso:
+     * thread_list[n0] asume que el nuevo hilo cae en el indice IGUAL a la
+     * cuenta vieja, cuando lucas_thread_clone (threading.c) elige el
+     * PRIMER SLOT LIBRE, que puede ser uno mas chico si un hilo anterior ya
+     * murio y libero su lugar.  Con eso, thread_list[n0] podia ser OTRO
+     * hilo vivo -- no el que se acaba de crear -- y b->thr[slot].tcb
+     * terminaba apuntando al TCB de un hilo ajeno.  Todo lo que despues
+     * tratara a ese slot como «el hilo nuevo» (pararlo, escribirle
+     * registros) en realidad tocaba al hilo viejo: el sintoma es exactamente
+     * el que ya se habia visto antes con otro nombre, un hilo girando con
+     * rsp en cero.  El fix real: comparar quien estaba OCUPADO antes y
+     * despues, no un indice. */
+    uint8_t occ_before[LUCAS_MAX_THREADS];
+    for (int i = 0; i < LUCAS_MAX_THREADS; ++i)
+        occ_before[i] = (b->st->thread_list[i].tcb != 0);
     int64_t rc = lucas_thread_clone(b->st, 0, 0, 0, 0, &ts);
     if (rc < 0) {
         printf("[dave] hilo %llu · lucas_thread_clone fallo (%lld)\n",
                (unsigned long long)tid, (long long)rc);
         return -1;
     }
-    /* El TCB que acaba de nacer · se anota para poder pararlo despues.  Se
-     * toma del slot que el clone AGREGO y no del ultimo indice a secas: los
-     * slots se reusan, y «el ultimo» deja de ser «el nuevo» en cuanto uno
-     * muera. */
+    int new_idx = -1;
     if (b->st->n_threads > n0) {
+        for (int i = 0; i < LUCAS_MAX_THREADS; ++i)
+            if (!occ_before[i] && b->st->thread_list[i].tcb != 0) { new_idx = i; break; }
+    }
+    if (new_idx >= 0) {
         b->thr[slot].tid = tid;
-        b->thr[slot].tcb = b->st->thread_list[n0].tcb;
+        b->thr[slot].tcb = b->st->thread_list[new_idx].tcb;
     }
     printf("[dave] hilo %llu CORRIENDO · entry=0x%llx teb=0x%llx rsp=0x%llx\n",
            (unsigned long long)tid, (unsigned long long)entry,
