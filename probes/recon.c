@@ -32,20 +32,37 @@
  * `k` mayor que cero es una caja que se delata sola.
  */
 
+#ifdef DAVE_FREESTANDING
+/* Sin <stdio.h> aca: con mingw, esa cabecera reescribe printf/snprintf con
+ * envoltorios que llaman a `__mingw_vfprintf` (parte del CRT que -nostdlib
+ * deja afuera) — el mismo motivo por el que la suite ntdll de daVE tampoco
+ * la incluye (ver src/test/dave-ntdll/winshim.c).  printf/snprintf de
+ * verdad, contra NtWriteFile, salen de winshim.c; esto solo declara lo que
+ * recon.c usa a nivel de archivo, antes de su propia definicion de obs()/
+ * cross() (que tambien llaman a printf). */
+extern int printf(const char *f, ...);
+extern int snprintf(char *b, __SIZE_TYPE__ c, const char *f, ...);
+#else
 #include <stdio.h>
+#endif
 #include <string.h>
 #include <stdlib.h>
 
 static int n_obs = 0, n_cross = 0, n_bad = 0;
 static int verbose = 0;
 
-static void obs(const char *dominio, const char *via, const char *valor)
+/* NO static bajo DAVE_FREESTANDING · probes/recon_dave_nt.c es OTRA unidad de
+ * traduccion (los seis dominios Nt/Zw de daVE) y llama a estas dos desde
+ * ahi.  En los otros dos objetivos (Linux, Windows CRT) nada las referencia
+ * afuera de este archivo, asi que perder `static` no cambia el codigo
+ * generado para esos dos. */
+void obs(const char *dominio, const char *via, const char *valor)
 {
     ++n_obs;
     if (verbose) printf("  obs   %-10s %-22s %s\n", dominio, via, valor);
 }
 
-static void cross(const char *que, const char *a, const char *b, int igual)
+void cross(const char *que, const char *a, const char *b, int igual)
 {
     ++n_cross;
     if (!igual) ++n_bad;
@@ -434,31 +451,28 @@ static void dominio_procesos(void)
 #endif /* !_WIN32 */
 
 /* ───────────────────────────── Windows ──────────────────────────────────── */
-/* ── LA MITAD WINDOWS CORRE COMO PE, PERO TODAVIA NO DENTRO DE sotOs ──────
+/* ── DOS PEs DE recon.exe, NO UNO ─────────────────────────────────────────
  *
- * `recon.exe` se construye y es un PE32+ de consola legitimo (mingw-w64, ver
- * probes/build.sh).  Lo que NO se puede todavia es correrlo bajo daVE, y el
- * motivo esta medido, no supuesto:
+ * `recon.exe` (CRT + kernel32, este bloque) es el que corre en el ORACULO:
+ * Windows real o wine, ninguno de los dos implementa solo Nt/Zw.
  *
  *     $ dave_ntdll_survey probes/recon.exe
  *     funciones distintas pedidas . 73
  *       Nt y Zw     0 . 0 en la tabla de daVE
  *       el resto   73 . Rtl, kernel32, msvcrt . la capa Win32
  *
- * Cero Nt.  Este binario no le habla al nucleo: le habla a kernel32 y al CRT
- * (CreateFileA, FindFirstFileA, GetComputerNameA...), y daVE implementa la
- * superficie Nt y Zw, que es la de ABAJO.  Falta en el medio la capa que en
- * Windows traen las DLL del sistema, que es lo mismo que tiene rojo a
- * wine-gate.
+ * Cero Nt: este binario le habla a kernel32 y al CRT, y daVE solo implementa
+ * la superficie de ABAJO (dave/nt_table.c). Agregarle a daVE esas 73 seria el
+ * camino corto que el proyecto ya decidio no tomar: APIs que un probe pide no
+ * se agregan porque las pide.
  *
- * Cerrar esto por el camino corto seria agregarle a daVE las 73, que es
- * justamente lo que no se hace: APIs que el probe no consume no se agregan, y
- * estas no son del nucleo.  El camino largo y correcto es escribir la mitad
- * Windows contra Nt y Zw directo, sin CRT: otro probe, no una API mas.
- *
- * Mientras tanto queda dicho aca. El PE existe y es valido; adentro de la
- * caja, no corre. */
-#ifdef _WIN32
+ * El camino largo esta en `probes/recon_dave_nt.c`: los mismos seis dominios,
+ * contra Nt y Zw directo y sin CRT — un binario DISTINTO (`DAVE_FREESTANDING`,
+ * ver probes/build.sh), que es el que corre adentro de la caja. Este bloque
+ * queda intacto para el oraculo; el `!defined(DAVE_FREESTANDING)` de abajo es
+ * lo unico que lo separa del otro binario cuando los dos se compilan con el
+ * mismo mingw. */
+#if defined(_WIN32) && !defined(DAVE_FREESTANDING)
 #include <windows.h>
 
 static void dominio_tiempo(void)
@@ -614,7 +628,20 @@ static void dominio_procesos(void)
     if (GetModuleFileNameA(NULL, path, sizeof path) > 0)
         obs("procesos", "mi imagen", path);
 }
-#endif /* _WIN32 */
+#endif /* _WIN32 && !DAVE_FREESTANDING */
+
+#ifdef DAVE_FREESTANDING
+/* Los seis dominios estan definidos en probes/recon_dave_nt.c, OTRA unidad
+ * de traduccion (ver el comentario de cabecera de ese archivo) · sin esto
+ * `main()` los usa antes de declararlos, y con -Wall bajo gnu99 eso es
+ * -Wimplicit-function-declaration. */
+void dominio_tiempo(void);
+void dominio_identidad(void);
+void dominio_cpu(void);
+void dominio_archivos(const char *decoy);
+void dominio_red(void);
+void dominio_procesos(void);
+#endif
 
 int main(int argc, char **argv)
 {

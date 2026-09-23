@@ -1900,6 +1900,28 @@ static void orch_handle_dave(void)
         printf("[dave] 'inject.exe' no esta en el binstore · se salta la inyeccion\n");
     }
 
+    /* ── recon, LA OTRA MITAD ─────────────────────────────────────────────
+     *
+     * probes/recon.c ya corre como recon-linux en cada persona (ver
+     * software-battery.sh).  Esta es su mitad Windows, pero NO el
+     * `recon.exe` de siempre —ese pide 73 funciones de kernel32/CRT y daVE
+     * solo implementa Nt/Zw, asi que no carga— sino `recon_dave.exe`
+     * (probes/recon_dave_nt.c + probes/recon_dave_rt.c), reescrito contra
+     * Nt* directo y sin CRT, como el resto de esta suite.
+     *
+     * Termina imprimiendo `observables=N crosschecks=M inconsistencies=K`,
+     * igual que las otras dos mitades · ver el comentario de cabecera de
+     * recon.c para lo que cada dominio puede medir hoy bajo daVE y lo que
+     * todavia no (el almacen de archivos y el registro arrancan vacios). */
+    const void *rc2 = NULL; unsigned long rc2sz = 0; const char *rc2src = "?";
+    if (spawn_load_elf("recon_dave.exe", &rc2, &rc2sz, &rc2src) == 0) {
+        printf("[dave] recon_dave.exe via %s · %lu bytes\n", rc2src, rc2sz);
+        dave_run("recon_dave.exe", rc2, rc2sz, 0,
+                 "recon · seis dominios, contra Nt/Zw directo");
+    } else {
+        printf("[dave] 'recon_dave.exe' no esta en el binstore · se salta recon\n");
+    }
+
     /* ── EL ORACULO SOBRE seL4 ────────────────────────────────────────────
      *
      * sync.c de la suite ntdll de Wine · 308 aserciones escritas por gente que
