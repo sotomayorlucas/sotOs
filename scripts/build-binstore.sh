@@ -18,7 +18,7 @@ DATA_OFFSET=$((BIN_OFFSET + 16384))   # SOTFS_BINSTORE_DATA_OFFSET · 16 KiB de 
 REGION_END=$((116 * 1024 * 1024))     # SOTFS_SYSROOT_OFFSET · el binstore tiene que terminar antes (…-> 96 · apt arc P0 -> 116 · systemctl/ss/curl/openssl de dos distros)
                                       # (round-11 fix: chocodoom overran 60 MiB into the
                                       # sysroot region → its tail got overwritten with mtio.h)
-MAX_ENTRIES=192                       # MUST match SOTFS_BINSTORE_MAX_ENTRIES (include/sotfs/binstore.h)
+MAX_ENTRIES=204                       # MUST match SOTFS_BINSTORE_MAX_ENTRIES (include/sotfs/binstore.h) · 204 es el techo con DATA_OFFSET=+16384
 # EL ENCABEZADO NO PUEDE ALCANZAR AL DATO · con 128 entradas medía 10256 B y el
 # dato arrancaba a +8192: pisaba los primeros 2 KiB del primer binario, en
 # silencio.  Esto lo dice en voz alta antes de escribir nada.
