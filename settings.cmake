@@ -37,7 +37,20 @@ set(LibSel4MuslcSys            ON  CACHE BOOL "")
 set(LibSel4DebugFunctionInstrumentation OFF CACHE BOOL "")
 
 # Image generation
-set(KernelRootCNodeSizeBits    "16" CACHE STRING "") # 13→16 (8K→64K slots) for L11-β-2 CPython embed · root needs ~6500 frame caps for 26 MiB orch.elf
+# 13→16 (8K→64K slots) for L11-β-2 CPython embed · root needs ~6500 frame caps for 26 MiB orch.elf
+# 16→17 (64K→128K slots) · EL ARRANQUE CORRIA CON MARGEN CERO DE SLOTS.
+#   Cada pagina del orch (text+data+bss) le cuesta a la raiz un slot de esta
+#   CNode al cargarlo, y el orch ya son ~15000 paginas.  Agregar ~25 paginas de
+#   estaticos (pools de handles, buffers de execve) alcanzo para que la raiz ya
+#   no pudiera lanzar a sus otros hijos:
+#       [root] procd spawn failed (rc=-1) … sotinit/sotcron/wayland spawn failed
+#       vka_alloc_object_at_maybe_dev: Failed to allocate cslot: error 1
+#   y la caja no llegaba a la consola.  Es el mismo borde que src/root/
+#   bootstrap.c ya documentaba («600 bytes de relleno muerto colgaban el
+#   arranque»), del lado de los slots.  Con margen cero cualquier cambio al
+#   orch es una mina; el doble de slots cuesta 2 MB mas de memoria de arranque
+#   del kernel (2^17 * 32 B).
+set(KernelRootCNodeSizeBits    "17" CACHE STRING "")
 
 # sotOs PY7: gated kernel-side diagnostic trace at the iretq/sysretq return
 # paths.  When ON the kernel prints [k:iretq]/[k:sysrt] lines whenever the
