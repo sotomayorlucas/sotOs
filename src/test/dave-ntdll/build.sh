@@ -120,15 +120,25 @@ cc_one() {
         free="-nostdlib -nodefaultlibs -e mainCRTStartup"
         extra=""
     fi
+    # `-include io.h` · algunas versiones de mingw-w64 (la de Debian/Ubuntu, al
+    # menos) definen `_findfirst64i32`/`_findnext64i32` en su PROPIO io.h
+    # llamando a `strncpy` — y wine/winbase.h envenena ese nombre
+    # (`#define strncpy(...) error do_not_use...`) para que ningun TEST lo
+    # use por accidente.  Si algo mas adelante en la cadena de includes
+    # arrastra io.h DESPUES de winbase.h, el veneno le cae encima a mingw y
+    # la compilada entera falla con «unknown type name 'error'» — no es un
+    # bug de wine ni de mingw por separado, es el orden.  Precargar io.h ACA,
+    # antes que cualquier cosa de wine, lo saca del alcance del veneno sin
+    # tocar ni un archivo de ninguno de los dos.
     if [ "$MODE" = native ]; then
         "$MINGW_NATIVE" -O1 -DSTANDALONE -D__WINESRC__ $free $norepro \
-            -include "$HERE/prologue.h" \
+            -include "$HERE/prologue.h" -include io.h \
             -I "$HERE/shim-include" -I "$WINE/include" -I "$WINE/include/ddk" \
             -o "$out" "$src" "$HERE/shim.c" \
             ${FREE:+"$HERE/winshim.c"} -lntdll $extra 2>&1
     else
         wine "$WINLIBS/bin/gcc.exe" -O1 -DSTANDALONE -D__WINESRC__ $free $norepro \
-            -include "$(winpath "$HERE/prologue.h")" \
+            -include "$(winpath "$HERE/prologue.h")" -include io.h \
             -I "$(winpath "$HERE/shim-include")" \
             -I "$(winpath "$WINE/include")" \
             -I "$(winpath "$WINE/include/ddk")" \

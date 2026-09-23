@@ -172,9 +172,22 @@ long strtol(const char *s, char **end, int base)
  * solo imprime por el formato.  Eso es lo que lo hace aceptable aqui.
  *
  * Cubre lo que la suite usa: %s %c %d %i %u %x %X %p %% con ancho, relleno de
- * ceros, y los modificadores l, ll, z, I64.  Un especificador desconocido se
- * copia LITERAL en vez de ignorarse: asi un mensaje raro se nota en el log en
- * vez de desaparecer. */
+ * ceros, y los modificadores l, ll, z, I64, %I<conv> (sin el 64 · el mismo
+ * tamaño en Windows LLP64: SIZE_T/ptrdiff_t son de 64 bits igual que con
+ * I64, la I sola es solo la forma corta que MSVC/mingw admiten).  Un
+ * especificador desconocido se copia LITERAL en vez de ignorarse: asi un
+ * mensaje raro se nota en el log en vez de desaparecer.
+ *
+ * `%Id`/`%Iu`/`%Ix` SIN el 64 faltaban, y no fallaban en silencio: la I
+ * sola no calzaba en NINGUN caso (ni `l`, ni `z`, ni el `I64` de tres
+ * caracteres), asi que caia al `default:` — copiaba "%Id" LITERAL y **no
+ * consumia el argumento**.  El proximo especificador de la MISMA llamada a
+ * `ok()` leia el argumento QUE LE TOCABA A `%Id`, desincronizado uno para
+ * atras: si el corrido era number, string, el `%s` terminaba leyendo el
+ * numero como puntero.  `strlen()` sobre un entero chico (visto: 0x4, 0xc)
+ * hace fault, y el fault no cierra nunca (0xc no es una direccion mapeada),
+ * asi que la caja se mataba a la mitad de la corrida — env.c y path.c, las
+ * dos con `%Id` en el mensaje de `ok()` que fallaba, las dos murieron ahi. */
 static int u_to_buf(char *b, unsigned long long v, unsigned base, int upper)
 {
     static const char *dl = "0123456789abcdef", *du = "0123456789ABCDEF";
@@ -203,11 +216,26 @@ int vsnprintf(char *out, size_t cap, const char *fmt, va_list ap)
         }
         if (*f == '*') { width = va_arg(ap, int); ++f; }
         else while (*f >= '0' && *f <= '9') width = width * 10 + (*f++ - '0');
-        if (*f == '.') { ++f; while (*f >= '0' && *f <= '9') ++f; }  /* precision ignorada */
+        /* precision ignorada PARA EL FORMATO — pero `%.*s` toma su valor de un
+         * argumento (el mismo protocolo que el ancho con `*`, arriba), y ese
+         * argumento HAY que consumirlo aunque no se use para nada: si no, el
+         * proximo especificador de la MISMA llamada lee el argumento que le
+         * tocaba a este, desincronizado uno para atras. Era el otro camino al
+         * mismo choque que %Id: path.c usa `%.*s` con oem_ret.Length (12, el
+         * tamaño de su buffer) como precision, y sin este consumo ese 12
+         * terminaba leido como PUNTERO por el `%s` que seguia — `strlen(12)`
+         * hace fault, y el fault no cierra (0xc no es una direccion mapeada). */
+        if (*f == '.') {
+            ++f;
+            if (*f == '*') { (void)va_arg(ap, int); ++f; }
+            else while (*f >= '0' && *f <= '9') ++f;
+        }
         while (*f == 'l') { lng++; ++f; }
         if (*f == 'z' || *f == 'j' || *f == 't') { lng = 2; ++f; }
         if (*f == 'h') { ++f; if (*f == 'h') ++f; }
         if (f[0] == 'I' && f[1] == '6' && f[2] == '4') { lng = 2; f += 3; }
+        else if (f[0] == 'I' && (f[1] == 'd' || f[1] == 'i' || f[1] == 'u' ||
+                                  f[1] == 'x' || f[1] == 'X')) { lng = 2; f += 1; }
 
         char buf[64]; int n = 0; const char *src = buf;
         switch (*f) {
@@ -302,6 +330,21 @@ size_t fwrite(const void *p, size_t sz, size_t n, void *st)
 int fflush(void *st) { (void)st; return 0; }
 int fprintf(void *st, const char *f, ...)
 { (void)st; va_list ap; va_start(ap, f); int r = vprintf(f, ap); va_end(ap); return r; }
+
+/* Este mingw-w64 (distinto del que compilo esta suite la primera vez —
+ * ver el comentario de build.sh sobre la cadena de compilacion) reescribe
+ * printf/fprintf/vs[n]printf en su propio <stdio.h> para llamar a las
+ * variantes `__mingw_*`, no a las de siempre — una conformidad de UCRT que
+ * winshim.c no tenia por que anticipar cuando se escribio. env.c/path.c
+ * (arbol de Wine, no se toca) incluyen <stdio.h> directo, asi que solo
+ * hace falta REENVIAR a lo que ya esta arriba, no reimplementarlo. */
+int __mingw_vsnprintf(char *b, size_t c, const char *f, va_list ap)
+{ return vsnprintf(b, c, f, ap); }
+int __mingw_vsprintf(char *b, const char *f, va_list ap)
+{ return vsnprintf(b, (size_t)-1, f, ap); }
+int __mingw_vfprintf(void *st, const char *f, va_list ap)
+{ (void)st; return vprintf(f, ap); }
+
 int setvbuf(void *st, char *b, int m, size_t s) { (void)st; (void)b; (void)m; (void)s; return 0; }
 int fileno(void *st) { (void)st; return 1; }
 int isatty(int fd) { (void)fd; return 0; }
