@@ -905,7 +905,21 @@ IMP(GetEnvironmentVariableA, ds_GetEnvironmentVariableA);
 IMP(TlsAlloc, ds_TlsAlloc);
 IMP(TlsGetValue, ds_TlsGetValue);
 IMP(TlsSetValue, ds_TlsSetValue);
-IMP(CreateProcessA, ds_not_impl);
+/* CreateProcessA · SOLO self-relaunch (ver el comentario de `procback` en
+ * dave/nt/io.h). La suite de Wine solo pide esto: sus cuatro sitios pasan
+ * `lpApplicationName=NULL` y arman `cmdline` como "<su propio argv[0]> ...
+ * debuggee" — se relanzan a si mismos con un token de mas, que es como
+ * reconocen a su propio hijo y se quedan quietos en vez de correr la
+ * bateria entera otra vez. Una imagen ARBITRARIA no esta en este alcance.
+ *
+ * La funcion vive mas abajo (necesita `ds_widen`/`ds_GetModuleFileNameW`,
+ * que se definen despues en este archivo); aca solo el prototipo, para que
+ * `IMP` tenga a que apuntar en su lugar alfabetico de siempre. */
+static BOOL WINAPI ds_CreateProcessA(const char *app, char *cmdline, void *pa,
+                                     void *ta, BOOL inherit, DWORD flags,
+                                     void *env, const char *curdir, void *si,
+                                     PROCESS_INFORMATION *pi);
+IMP(CreateProcessA, ds_CreateProcessA);
 IMP(GetExitCodeProcess, ds_not_impl);
 IMP(SignalObjectAndWait, ds_not_impl);
 IMP(GetQueuedCompletionStatus, ds_not_impl);
@@ -924,6 +938,10 @@ IMP(_get_osfhandle, _get_osfhandle);
  * mismo andamio declarado que usan hello_syscall.exe y antivm.exe, y lo
  * reemplaza NtCreateFile sobre \\Device\\ConDrv cuando el Hito 4 lo tenga. */
 int main(int argc, char **argv);
+/* `ds_narrow` se define mucho mas abajo (junto a `ds_widen`, que la
+ * necesita) pero `mainCRTStartup` la usa aca arriba -- forward declaration,
+ * mismo motivo que la de `main` en la linea de encima. */
+static unsigned ds_narrow(const unsigned short *w, char *a, unsigned cap);
 
 void mainCRTStartup(void)
 {
@@ -931,9 +949,47 @@ void mainCRTStartup(void)
     __asm__ __volatile__ ("movq %%rcx, %0" : "=r"(con));
     __ds_set_stdout(con);
 
+    /* argc/argv REALES, leidos del PEB -- no el "argc=1" fijo de antes.
+     *
+     * El self-relaunch (ds_CreateProcessA, mas abajo) arma un cmdline con UN
+     * TOKEN DE MAS ("<self> ... subprocess"/"debuggee") para que el hijo se
+     * reconozca y se quede quieto en vez de correr la bateria entera otra
+     * vez -- es el mecanismo que el comentario de arriba de ds_CreateProcessA
+     * ya describia. Con argc fijo en 1 esa distincion nunca llegaba al
+     * hijo: el proceso reentrante volvia a correr TODO el test, incluyendo
+     * su propio CreateProcessA -- una recursion sin fin que terminaba
+     * matando al padre con un fault y dejando una caja huerfana.
+     *
+     * El token 0 del cmdline real es el self-path (lo arma ds_CreateProcessA
+     * con GetModuleFileNameW) -- se descarta porque ya tenemos `arg0` fijo
+     * abajo; los tokens siguientes SI son los que el test compara. */
     static char arg0[] = "ntdll_test.exe";
-    static char *argv[2] = { arg0, 0 };
-    int rc = main(1, argv);
+    static char argbuf[512];
+    static char *argv[8];
+    int argc = 1;
+    argv[0] = arg0;
+
+    PEB *peb = (PEB *)ds_peb();
+    if (peb && peb->ProcessParameters
+        && peb->ProcessParameters->CommandLine.Buffer
+        && peb->ProcessParameters->CommandLine.Length) {
+        unsigned n = ds_narrow(peb->ProcessParameters->CommandLine.Buffer,
+                               argbuf, sizeof(argbuf));
+        char *p = argbuf, *end = argbuf + n;
+        int tok_index = 0;
+        while (p < end && argc < 8) {
+            while (p < end && *p == ' ') *p++ = 0;
+            if (p >= end) break;
+            char *tok = p;
+            while (p < end && *p != ' ') ++p;
+            if (p < end) *p++ = 0;
+            if (tok_index++ == 0) continue;  /* self-path: ya esta en arg0 */
+            argv[argc++] = tok;
+        }
+    }
+    if (argc < 8) argv[argc] = 0;
+
+    int rc = main(argc, argv);
     NtTerminateProcess(CURRENT_PROCESS, rc);
     ds_die_loudly();   /* ver el comentario de ds_ExitProcess */
 }
@@ -1724,6 +1780,69 @@ static unsigned ds_narrow(const unsigned short *w, char *a, unsigned cap)
     for (; w[i] && i + 1 < cap; ++i) a[i] = (char)(w[i] < 0x80 ? w[i] : '?');
     a[i] = 0;
     return i;
+}
+
+/* `RtlCreateProcessParameters`/`NtCreateUserProcess` ya estan declaradas por
+ * winternl.h (WINE/include, en el -I de esta compilada) con los tipos REALES
+ * -- RTL_USER_PROCESS_PARAMETERS**, PS_CREATE_INFO*, etc. Nada que declarar
+ * de nuevo aca. */
+static BOOL WINAPI ds_CreateProcessA(const char *app, char *cmdline, void *pa,
+                                     void *ta, BOOL inherit, DWORD flags,
+                                     void *env, const char *curdir, void *si,
+                                     PROCESS_INFORMATION *pi)
+{
+    (void)pa; (void)ta; (void)inherit; (void)flags; (void)env; (void)curdir; (void)si;
+    if (!cmdline && !app) { ds_SetLastError(87 /*ERROR_INVALID_PARAMETER*/); return FALSE; }
+
+    /* La IMAGEN es la que YA esta corriendo -- self-relaunch, no
+     * `lpApplicationName` (que la suite nunca usa: siempre pasa NULL). */
+    unsigned short wimg[520];
+    DWORD nimg = ds_GetModuleFileNameW(0, wimg, 520);
+    UNICODE_STRING us_img;
+    us_img.Length = (USHORT)(nimg * 2);
+    us_img.MaximumLength = (USHORT)(nimg * 2 + 2);
+    us_img.Buffer = wimg;
+
+    unsigned short wcmd[520];
+    unsigned ncmd = ds_widen(cmdline ? cmdline : app, wcmd, 520);
+    UNICODE_STRING us_cmd;
+    us_cmd.Length = (USHORT)(ncmd * 2);
+    us_cmd.MaximumLength = (USHORT)(ncmd * 2 + 2);
+    us_cmd.Buffer = wcmd;
+
+    RTL_USER_PROCESS_PARAMETERS *params = 0;
+    NTSTATUS st = RtlCreateProcessParameters(&params, &us_img, NULL, NULL,
+                                             &us_cmd, NULL, NULL, NULL, NULL, NULL);
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st)); return FALSE; }
+
+    PS_CREATE_INFO ci;
+    memset(&ci, 0, sizeof(ci));
+    ci.Size = sizeof(ci);
+    HANDLE hproc = 0, hthr = 0;
+    st = NtCreateUserProcess(&hproc, &hthr, PROCESS_ALL_ACCESS,
+                             THREAD_ALL_ACCESS, NULL, NULL, 0, 0,
+                             params, &ci, NULL);
+    if (st != DS_SUCCESS || ci.State != PsCreateSuccess) {
+        ds_SetLastError(st != DS_SUCCESS ? RtlNtStatusToDosError(st) : 31 /*ERROR_GEN_FAILURE*/);
+        return FALSE;
+    }
+
+    if (pi) {
+        pi->hProcess = hproc;
+        pi->hThread  = hthr;
+        /* PS_CREATE_INFO no lleva un campo de pid (Windows real lo saca con
+         * NtQueryInformationProcess sobre el handle, algo que esta pasada no
+         * construye para handles cruzados) -- ver el comentario de
+         * nt_create_user_process en dave/nt/proc.c: reusa
+         * SuccessState.UserProcessParametersWow64, que un hijo de 64 bits
+         * nunca ocupa, para cargarlo. daVE tampoco distingue todavia el tid
+         * del hilo inicial del pid del proceso, asi que los dos campos
+         * llevan el mismo numero -- decirlo es mejor que inventar un tid
+         * que nadie verifico. */
+        pi->dwProcessId = ci.SuccessState.UserProcessParametersWow64;
+        pi->dwThreadId  = ci.SuccessState.UserProcessParametersWow64;
+    }
+    return TRUE;
 }
 
 static BOOL WINAPI ds_DeleteFileA(const char *n)
