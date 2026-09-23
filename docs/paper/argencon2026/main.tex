@@ -221,7 +221,7 @@ communicating over seL4 IPC with explicit capabilities.
 ]
 \node[tcb, minimum width=8.2cm] (kernel) {seL4 microkernel (TCB) \\ \normalfont\scriptsize capabilities \(\cdot\) IPC \(\cdot\) untyped memory \(\cdot\) address spaces};
 \node[box, below=10pt of kernel, minimum width=8.2cm] (orch) {\textbf{orch} --- orchestrator \(\cdot\) tiers \(\cdot\) fault loop \(\cdot\) reaper};
-\node[box, below=10pt of orch.west, anchor=west, minimum width=2.5cm] (lucas) {\textbf{LucAs} \\ Linux ABI \\ (4 personas)};
+\node[box, below=10pt of orch.south west, anchor=north west, minimum width=2.5cm] (lucas) {\textbf{LucAs} \\ Linux ABI \\ (4 personas)};
 \node[box, right=8pt of lucas, minimum width=2.5cm] (dave) {\textbf{daVE} \\ NT ABI \\ (170 \texttt{Nt*}/\texttt{Zw*})};
 \node[box, right=8pt of dave, minimum width=2.5cm] (synth) {\textbf{synth-srv} \\ TLS/SSH/JA3S \\ deception};
 \node[box, below=10pt of lucas, minimum width=2.5cm] (g1) {sotbox \\ (busybox, CPython, \\ SDL2, GTK3, Doom)};
