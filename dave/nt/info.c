@@ -193,6 +193,20 @@ static uint32_t nt_qip(void *ctx, const uint64_t *args, uint64_t *out)
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    /* LA EXCEPCION A "EL HANDLE ANTES QUE LA CLASE" · info.c:2552 pide
+     * `NtQueryInformationProcess(NULL, ProcessDebugFlags, NULL, 0, NULL)` y
+     * espera INFO_LENGTH_MISMATCH, con handle Y buffer los dos invalidos.
+     * O sea que ProcessDebugFlags valida el LARGO antes que el handle —
+     * al reves que el resto de esta funcion.  Si el largo pedido YA es el
+     * correcto (4), no hace falta esta rama: el camino generico de abajo
+     * (`who<0` -> INVALID_HANDLE, `put_out` -> ACCESS_VIOLATION sobre un
+     * buffer nulo) contesta lo mismo que NT real para esos casos. */
+    if (DAVE_ARG_U32(args[1]) == DAVE_PROCESS_DEBUG_FLAGS &&
+        DAVE_ARG_U32(args[3]) != 4) {
+        uint64_t n = 4;
+        if (args[4]) c->mem.write(c->mem.user, args[4], &n, RETLEN_W);
+        return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    }
     /* EL HANDLE ANTES QUE LA CLASE · NT valida en ese orden, y se nota: el
      * oraculo llama con handle NULL a una clase valida y espera
      * INVALID_HANDLE.  Contestar INVALID_INFO_CLASS ahi diria que la clase no
