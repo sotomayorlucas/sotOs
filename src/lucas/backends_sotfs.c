@@ -57,7 +57,33 @@ _Static_assert(LUCAS_SOTFS_SESS_MAX_INODES == SOTFS_MAX_INODES,
 #include <stddef.h>
 #include <stdint.h>
 
-#define SOTFS_HANDLE_POOL 128   /* dir-fd/build churn opens many concurrent handles */
+/* ── LOS POOLS DE HANDLES SON GLOBALES · Y ERAN DIMINUTOS ────────────────
+ *
+ * Cada backend guarda sus archivos abiertos en un pool que comparten TODAS
+ * las cajas.  Eran: sotfs 128, tabla estatica 16, /proc 8, bundles de CA 4,
+ * stdlib de python 8.  Un solo proceso que mantenga 16 archivos estaticos
+ * abiertos dejaba sin servicio a todo el sistema — /etc, /sys, los stubs de
+ * /bin — y Linux no tiene ningun tope global parecido.
+ *
+ * Lo encontro awk partiendo el bundle de CA en un archivo por autoridad: se
+ * quedo sin descriptores en el 129 con la tabla de fds del proceso en 256.
+ * No era la tabla: era este pool, que devuelve EMFILE al agotarse.
+ *
+ * Cuanto se agranda cada uno esta MEDIDO, no elegido por comodidad: cada
+ * byte estatico del orch lo respalda un frame fisico al arrancar, y el
+ * arranque corre con un margen minimo (ver src/root/bootstrap.c).  La primera
+ * version los llevo a 1024/256/64/64/64 (~480 KB) y, junto con los buffers de
+ * execve, la caja NO ARRANCO: «Mapping structure allocation failed».
+ *
+ * Asi que se agranda lo que se vio fallar o lo que no cuesta: sotfs a 384
+ * (88 B c/u · awk necesito 145 abiertos), la tabla estatica a 48 (608 B c/u),
+ * CA y stdlib a 32 (un bool c/u).  /proc queda en 8: cada handle lleva un
+ * buffer de 4 KB y no se lo vio agotarse.
+ *
+ * La tabla de fds POR PROCESO sigue en 256 (`ulimit -n`): cada fd extra
+ * cuesta 1488 B en cada una de las 34 cajas estaticas.  Llevarla a 1024
+ * pide tablas dinamicas, no un numero mas grande. */
+#define SOTFS_HANDLE_POOL 384   /* GLOBAL · ver la nota de abajo */
 
 /* Per-open-file descriptor in the handle pool. */
 typedef struct {
@@ -406,6 +432,36 @@ static void lazy_init(void)
      * (procd / anomaly / sotnet) to per-subsystem replays. */
     sotfs_wal_replay_apply(&g_sotfs);   /* replays any records written in a prior boot */
 
+    /* ── LO QUE SOBREVIVE A UN REINICIO NO PUEDE SER DE 1970 ─────────────
+     *
+     * El WAL reconstruye el grafo en cada arranque pero NO persiste las
+     * fechas, asi que todo inodo que viene de un arranque anterior quedaba
+     * con mtime 0:
+     *
+     *     drwxr-xr-x 5 root root 0 1970-01-01 /var/lib
+     *     drwxr-xr-x 3 root root 0 1970-01-01 /var/log
+     *     drwxrwxrwt 2 root root 0 1970-01-01 /var/tmp
+     *
+     * Un `ls -la /var` entero fechado en la epoca Unix es un delator a la
+     * vista.  La fecha verdadera se perdio y esto no la inventa: estampa la
+     * hora de ESTE arranque, que es coherente con el btime de la caja
+     * ("creado al arrancar", como un directorio que se regenera).  El arreglo
+     * de fondo es que el WAL guarde las fechas; queda pendiente. */
+    {
+        int64_t now; uint32_t nsec; sotfs_now(&now, &nsec);
+        int sin_fecha = 0;
+        for (int i = 0; i < SOTFS_MAX_INODES; ++i) {
+            sotfs_inode_t *in = &g_sotfs.inodes[i];
+            if (in->id == 0 || in->mtime_sec != 0) continue;
+            in->mtime_sec = in->ctime_sec = in->atime_sec = now;
+            in->mtime_nsec = in->ctime_nsec = in->atime_nsec = nsec;
+            ++sin_fecha;
+        }
+        if (sin_fecha)
+            printf("[sotfs] %d inodo(s) sin fecha tras el replay · estampados con la hora de arranque\n",
+                   sin_fecha);
+    }
+
     /* procd-authoritative-GC · now that the WAL backend is up AND replay-apply
      * has finalized the append cursor, durably snapshot procd's authoritative
      * proc table to the WAL (orch-side, in-process · the non-blocking
@@ -660,6 +716,27 @@ typedef struct sotfs_dirent {
 
 /* Strip the sotfs VFS mount prefix "/tmp" from an operator path.
  * e.g. "/tmp" -> "/", "/tmp/welcome" -> "/welcome". */
+static const char *strip_tmp_prefix(const char *path);
+
+/* ── EL PREFIJO /tmp ES DEL MONTAJE DE /tmp, NO DE TODOS ──────────────────
+ *
+ * sotfs sirve varias raices en el mismo grafo (tmp, var, usr, etc).  Las
+ * operaciones por raiz (mkdir/unlink/rmdir) le quitaban «/tmp» a la ruta
+ * SIEMPRE — tambien cuando servian /var.  La VFS ya le saca «/var» al
+ * prefijo, asi que /var/tmp llegaba como «/tmp» y quedaba como «/»:
+ *
+ *     root@suse-ci-01:/> cd /var/tmp
+ *     bash: cd: /var/tmp: No such file or directory
+ *
+ * ni sembrandolo se creaba.  Y lo peor no se veia: `rm /var/tmp/x` habria
+ * borrado /var/x — el archivo equivocado, en silencio. */
+static const char *strip_tmp_prefix_root(int root, const char *path)
+{
+    extern int lucas_sotfs_tmp_root(void);
+    return (root == lucas_sotfs_tmp_root()) ? strip_tmp_prefix(path)
+                                           : (path ? path : "/");
+}
+
 static const char *strip_tmp_prefix(const char *path)
 {
     if (!path) return "/";
@@ -1493,11 +1570,15 @@ static int op_stat(void *backend, const char *path, struct lx_stat *out)
     memset(out, 0, sizeof(*out));
 
     if (ino->kind == SOTFS_KIND_DIR)
-        out->st_mode = LX_S_IFDIR | (ino->mode & 0777);
+        /* 07777 y no 0777: chmod ya GUARDA setuid/setgid/sticky (ver
+         * op_chmod), pero stat los ESCONDIA al reportar.  /tmp y /var/tmp
+         * salian `drwxrwxrwx` en vez de `drwxrwxrwt` — el sticky bit es de
+         * lo que `ls -ld /tmp` muestra en cualquier Linux. */
+        out->st_mode = LX_S_IFDIR | (ino->mode & 07777);
     else if ((ino->mode & LX_S_IFMT) == LX_S_IFSOCK)   /* WINE-M1 · AF_UNIX socket node */
-        out->st_mode = LX_S_IFSOCK | (ino->mode & 0777);
+        out->st_mode = LX_S_IFSOCK | (ino->mode & 07777);
     else
-        out->st_mode = LX_S_IFREG | (ino->mode & 0777);
+        out->st_mode = LX_S_IFREG | (ino->mode & 07777);
 
     out->st_size    = (int64_t)ino->size;
     out->st_blksize = 4096;
@@ -1535,11 +1616,11 @@ static int op_fstat(void *backend, void *handle, struct lx_stat *out)
     memset(out, 0, sizeof(*out));
 
     if (ino->kind == SOTFS_KIND_DIR)
-        out->st_mode = LX_S_IFDIR | (ino->mode & 0777);
+        out->st_mode = LX_S_IFDIR | (ino->mode & 07777);
     else if ((ino->mode & LX_S_IFMT) == LX_S_IFSOCK)   /* WINE-M1 · AF_UNIX socket node */
-        out->st_mode = LX_S_IFSOCK | (ino->mode & 0777);
+        out->st_mode = LX_S_IFSOCK | (ino->mode & 07777);
     else
-        out->st_mode = LX_S_IFREG | (ino->mode & 0777);
+        out->st_mode = LX_S_IFREG | (ino->mode & 07777);
 
     out->st_size    = (int64_t)ino->size;
     out->st_blksize = 4096;
@@ -1718,7 +1799,7 @@ static int lucas_sotfs_mkdir_root(int root, const char *path, uint32_t mode)
      * directory" (same bug starved gtk's /tmp/fontconfig cache).  Idempotent vs
      * the orch caller's orch_strip_tmp pre-strip (an already-stripped path no
      * longer begins with /tmp). */
-    path = strip_tmp_prefix(path);
+    path = strip_tmp_prefix_root(root, path);
 
     /* apk-fs G1 · a Tier-2 SSH session (cow_session != 0) is allowed to mkdir
      * into the shared graph — the new dir inode is tagged to the session (Step 2)
@@ -1857,7 +1938,7 @@ static int lucas_sotfs_unlink_root(int root, const char *path)
     }
 
     if (!path) return -22; /* EINVAL */
-    const char *fs_path = strip_tmp_prefix(path);
+    const char *fs_path = strip_tmp_prefix_root(root, path);
     char parent_path[256];
     const char *leaf;
     if (split_path(fs_path, parent_path, &leaf) != 0) return -22;
@@ -1941,7 +2022,7 @@ static int lucas_sotfs_rmdir_root(int root, const char *path)
     }
 
     if (!path) return -22; /* EINVAL */
-    const char *fs_path = strip_tmp_prefix(path);
+    const char *fs_path = strip_tmp_prefix_root(root, path);
     char parent_path[256];
     const char *leaf;
     if (split_path(fs_path, parent_path, &leaf) != 0) return -22;
@@ -2642,6 +2723,19 @@ vfs_mount_t lucas_sotfs_var_mount(void)
     apt_tree_seed();
     cron_spool_seed();
     ca_dirs_seed();
+    /* ── LOS DIRECTORIOS QUE TODO /var TIENE ──────────────────────────────
+     * /var/tmp no existia:
+     *     root@suse-ci-01:/> cd /var/tmp
+     *     bash: cd: /var/tmp: No such file or directory
+     * Esta en toda distro (FHS) y es de los primeros lugares donde alguien
+     * deja algo, porque sobrevive al reinicio y /tmp no.  op_mkdir tolera que
+     * ya exista. */
+    op_mkdir(&g_var_mount, "/tmp",   01777);
+    op_mkdir(&g_var_mount, "/log",   0755);
+    op_mkdir(&g_var_mount, "/cache", 0755);
+    op_mkdir(&g_var_mount, "/opt",   0755);
+    op_mkdir(&g_var_mount, "/local", 0755);
+    op_mkdir(&g_var_mount, "/mail",  01777);
 
     /* apk-local-install · pre-create /var/cache/apk so apk does not have to
      * mkdir it at runtime (safer than relying on per-session upper mkdir).
@@ -2714,3 +2808,6 @@ void sotfs_graph_curvature_anomaly_notify(uint32_t pid, int rule_kind, int sever
         (void)sotguard_emit(&ev);
     }
 }
+
+/* ver strip_tmp_prefix_root · la raiz del montaje de /tmp */
+int lucas_sotfs_tmp_root(void) { return g_sotfs.root_id; }
