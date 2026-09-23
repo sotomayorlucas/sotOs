@@ -206,6 +206,18 @@ uint32_t dave_ht_close(dave_handle_table_t *t, dave_handle_t h)
     return DAVE_STATUS_SUCCESS;
 }
 
+uint32_t dave_ht_set_flags(dave_handle_table_t *t, dave_handle_t h,
+                           int inherit, int protect_close)
+{
+    if (!t) return DAVE_STATUS_INVALID_PARAMETER;
+    int i = handle_to_idx(h);
+    if (i < 0 || !t->e[i].in_use) return DAVE_STATUS_INVALID_HANDLE;
+    t->e[i].attrs = (t->e[i].attrs & ~(DAVE_OBJ_INHERIT | DAVE_OBJ_PROTECT_CLOSE))
+                  | (inherit ? DAVE_OBJ_INHERIT : 0)
+                  | (protect_close ? DAVE_OBJ_PROTECT_CLOSE : 0);
+    return DAVE_STATUS_SUCCESS;
+}
+
 uint32_t dave_ht_duplicate(dave_handle_table_t *src_t, dave_handle_t src,
                            dave_handle_table_t *dst_t, dave_access_t desired,
                            uint32_t options, uint32_t attrs,

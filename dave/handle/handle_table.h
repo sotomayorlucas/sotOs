@@ -346,6 +346,14 @@ uint32_t dave_ht_check_access(const dave_handle_table_t *t, dave_handle_t h,
 
 uint32_t dave_ht_close(dave_handle_table_t *t, dave_handle_t h);
 
+/* NtSetInformationObject(ObjectHandleFlagInformation) · pisa OBJ_INHERIT y
+ * OBJ_PROTECT_CLOSE con un valor ABSOLUTO, no los combina — asi es como NT
+ * define esta llamada.  La mascara del Win32 SetHandleInformation (que bits
+ * tocar) la resuelve el llamador leyendo el estado viejo primero; aca solo
+ * llega el resultado ya combinado. */
+uint32_t dave_ht_set_flags(dave_handle_table_t *t, dave_handle_t h,
+                           int inherit, int protect_close);
+
 /* NtDuplicateObject.
  *
  * `desired` se INTERSECA con el acceso del origen · nunca lo amplia.  Con

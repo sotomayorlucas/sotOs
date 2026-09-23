@@ -596,6 +596,26 @@ static void *WINAPI ds_HeapReAlloc(HANDLE h, DWORD fl, void *p, SIZE_T n)
 { void *q = ds_HeapAlloc(h, fl, n); if (q && p) memcpy(q, p, n); return q; }
 
 static BOOL WINAPI ds_CloseHandle(HANDLE h) { return NtClose(h) == DS_SUCCESS; }
+
+/* `SetHandleInformation` es la mitad Win32 de NtSetInformationObject sobre
+ * ObjectHandleFlagInformation (clase 4) -- que solo acepta un valor
+ * ABSOLUTO. La mascara (`mask`, que bits tocar) es invencion de kernel32:
+ * lee el estado VIEJO con NtQueryObject, lo combina con `flags`, y recien
+ * ahi llama a NT. Sin este puente la llamada entera volvia
+ * ERROR_CALL_NOT_IMPLEMENTED -- estaba en `ds_not_impl`. */
+static BOOL WINAPI ds_SetHandleInformation(HANDLE h, DWORD mask, DWORD flags)
+{
+    unsigned char cur[2] = { 0, 0 };
+    NtQueryObject(h, 4 /*ObjectHandleFlagInformation*/, cur, sizeof(cur), NULL);
+    if (mask & 1 /*HANDLE_FLAG_INHERIT*/)
+        cur[0] = (flags & 1) ? 1 : 0;
+    if (mask & 2 /*HANDLE_FLAG_PROTECT_FROM_CLOSE*/)
+        cur[1] = (flags & 2) ? 1 : 0;
+    NTSTATUS st = NtSetInformationObject(h, 4, cur, sizeof(cur));
+    if (st != DS_SUCCESS) { ds_SetLastError(RtlNtStatusToDosError(st));
+                            return FALSE; }
+    return TRUE;
+}
 /* SI NtTerminateProcess VUELVE, ALGO ESTA MAL · y colgarse es la peor
  * respuesta posible.
  *
@@ -2057,7 +2077,7 @@ IMP(OpenProcessToken, ds_not_impl);
 IMP(InitializeAcl, ds_not_impl);
 IMP(InitializeSecurityDescriptor, ds_not_impl);
 IMP(SetSecurityDescriptorDacl, ds_not_impl);
-IMP(SetHandleInformation, ds_not_impl);
+IMP(SetHandleInformation, ds_SetHandleInformation);
 IMP(GetPriorityClass, ds_not_impl);
 IMP(SetPriorityClass, ds_not_impl);
 IMP(SuspendThread, ds_not_impl);
