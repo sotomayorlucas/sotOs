@@ -68,9 +68,10 @@ static int python_stdlib_lazy_init(void)
 
 struct stdlib_handle {
     bool in_use;
+    bool is_dir;   /* la raiz del montaje · ver op_open */
 };
 
-#define STDLIB_MAX_HANDLES 8
+#define STDLIB_MAX_HANDLES 32    /* GLOBAL · ver backends_sotfs.c SOTFS_HANDLE_POOL */
 static struct stdlib_handle g_handles[STDLIB_MAX_HANDLES];
 
 /* ── ops ─────────────────────────────────────────────────────────────── */
@@ -83,14 +84,21 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode, vo
     if (rc != 0) return -2;  /* -ENOENT */
 
     /* Path is the suffix after the mount prefix "/install/lib" was stripped.
-     * For "/install/lib/python312.zip" the suffix is "/python312.zip". */
-    if (strcmp(path, "/python312.zip") != 0) {
+     * For "/install/lib/python312.zip" the suffix is "/python312.zip".
+     *
+     * LA RAIZ TAMBIEN SE ABRE.  op_stat ya contestaba que "/" es un directorio
+     * y op_getdents ya sabia listarlo, pero op_open la rechazaba:
+     *     ls: cannot open directory '/install/lib/': No such file or directory
+     * un directorio que se puede mirar y no abrir. */
+    bool dir = (path[0] == '\0' || (path[0] == '/' && path[1] == '\0'));
+    if (!dir && strcmp(path, "/python312.zip") != 0) {
         return -2;  /* -ENOENT */
     }
 
     for (int i = 0; i < STDLIB_MAX_HANDLES; ++i) {
         if (!g_handles[i].in_use) {
             g_handles[i].in_use = true;
+            g_handles[i].is_dir = dir;
             *out_handle = &g_handles[i];
             printf("[python-stdlib] open · slot=%d\n", i);
             return 0;
@@ -112,6 +120,7 @@ static int64_t op_read(void *backend, void *handle, void *buf, size_t count, int
     (void)backend;
     struct stdlib_handle *h = (struct stdlib_handle *)handle;
     if (!h || !h->in_use) return -9;  /* -EBADF */
+    if (h->is_dir)         return -21; /* -EISDIR · leer un directorio, como Linux */
     if (!g_ready)          return -5; /* -EIO · should be unreachable post-open */
     if (cursor < 0)        return -22; /* -EINVAL */
     if ((uint64_t)cursor >= g_header.zip_size) return 0;  /* EOF */
@@ -196,6 +205,13 @@ static int op_fstat(void *backend, void *handle, struct lx_stat *out)
     if (!g_ready)          return -5; /* -EIO · should be unreachable */
 
     memset(out, 0, sizeof(*out));
+    if (h->is_dir) {                    /* la raiz · igual que op_stat("/") */
+        out->st_mode  = LX_S_IFDIR | 0555;
+        out->st_nlink = 2;
+        out->st_ino   = 0x7715;
+        out->st_dev   = 6;
+        return 0;
+    }
     out->st_mode    = LX_S_IFREG | 0444;
     out->st_size    = (int64_t)g_header.zip_size;
     out->st_blksize = 4096;

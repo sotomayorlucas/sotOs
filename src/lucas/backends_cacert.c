@@ -48,7 +48,7 @@ static int cacert_lazy_init(void)
 
 struct cacert_handle { bool in_use; };
 
-#define CACERT_MAX_HANDLES 4
+#define CACERT_MAX_HANDLES 32    /* GLOBAL · ver backends_sotfs.c SOTFS_HANDLE_POOL */
 static struct cacert_handle g_handles[CACERT_MAX_HANDLES];
 
 /* The suffix after the mount prefix "/etc/ssl/cert.pem" is "" (exact match).

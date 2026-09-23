@@ -3114,6 +3114,36 @@ int64_t lucas_fstat_fill(lucas_state_t *st, uint64_t fd, struct lx_stat *out) {
             sb.st_size    = 0;
             sb.st_blksize = 4096;
             break;
+        case LUCAS_FD_NULL:
+        case LUCAS_FD_ZERO:
+        case LUCAS_FD_URANDOM: {
+            /* ── LOS DISPOSITIVOS TIENEN stat ────────────────────────────
+             *
+             * /dev/null, /dev/zero y /dev/urandom tienen tipo de fd propio y
+             * NINGUNO estaba en este switch: caian al `default` y fstat
+             * contestaba EBADF.  GNU cat hace fstat(1) antes de copiar, asi
+             * que el patron mas comun que hay fallaba entero:
+             *
+             *     $ cat archivo > /dev/null
+             *     cat: standard output: Bad file descriptor
+             *
+             * Se le pregunta al backend estatico por la ruta canonica — el
+             * mismo major:minor e inodo que ya contesta `stat /dev/null` —,
+             * asi fstat sobre el fd y stat sobre la ruta no pueden decir cosas
+             * distintas.  /dev/random comparte tipo con /dev/urandom: si el fd
+             * guardo su ruta, se usa esa. */
+            extern const vfs_ops_t vfs_static_ops;
+            extern void *vfs_static_state(void);
+            const char *dp = (e->kind == LUCAS_FD_NULL) ? "/dev/null"
+                           : (e->kind == LUCAS_FD_ZERO) ? "/dev/zero" : "/dev/urandom";
+            if (strncmp(e->fd_path, "/dev/", 5) == 0) dp = e->fd_path;
+            if (vfs_static_ops.stat(vfs_static_state(), dp, &sb) < 0) {
+                sb.st_mode    = LX_S_IFCHR | 0666;   /* sin entrada: al menos el tipo */
+                sb.st_blksize = 4096;
+                sb.st_nlink   = 1;
+            }
+            break;
+        }
         case LUCAS_FD_STDIO:
             sb.st_mode    = LX_S_IFCHR | 0666;
             sb.st_rdev    = 0x500 + fd;
@@ -3205,20 +3235,27 @@ int64_t lucas_sys_fstat(lucas_state_t *st, uint64_t fd, uint64_t out_statbuf,
 static int64_t u7_validate_dirfd(lucas_state_t *st, int64_t dirfd,
                                   const char *pathname) {
     (void)st;
-    if (dirfd == LX_AT_FDCWD) return 0;
-    /* AT_FDCWD (-100) sometimes arrives ZERO-extended (0x00000000FFFFFF9C) from
-     * glibc's *at wrappers (e.g. tar's fstatat(AT_FDCWD,".") to stat its
-     * extraction dir → was a spurious -EBADF "Cannot stat: Bad file descriptor"
-     * that aborted dpkg-deb --control).  Recognise it ONLY for the cwd-SELF
-     * paths "."/".."/"" — arbitrary relative paths keep the int64 mismatch →
-     * -EBADF, because making THEM resolve-from-cwd broke vim's relative config/
-     * temp probes (vim's prior :w-window stopped exiting cleanly).  Absolute
-     * paths are handled by the next check regardless of the extension. */
-    if ((int32_t)dirfd == LX_AT_FDCWD && pathname &&
-        (pathname[0] == '\0' ||
-         (pathname[0] == '.' && (pathname[1] == '\0' ||
-           (pathname[1] == '.' && pathname[2] == '\0')))))
-        return 0;
+    /* ── UN dirfd ES UN int · LOS 32 BITS ALTOS NO EXISTEN ───────────────
+     *
+     * La glibc moderna (2.36+: la 2.38 de Leap, la 2.41 de Debian) extiende
+     * con CEROS los argumentos int de las syscalls, asi que AT_FDCWD llega
+     * como 0x00000000FFFFFF9C.  Linux lo trata como int y descarta los bits
+     * altos (do_sys_open(int dfd, …)); aca solo se aceptaba asi para ".",
+     * ".." y "", y cualquier otra ruta relativa daba EBADF.
+     *
+     * Eso rompia TODA operacion relativa al directorio actual:
+     *
+     *     root@suse-ci-01:/tmp> echo a > archivo
+     *     bash: 1: Bad file descriptor
+     *
+     * que es de lo primero que alguien escribe despues de un `cd`.  Nadie lo
+     * habia visto porque la bateria usa rutas absolutas en todo — un
+     * instrumento que no cubria el caso.
+     *
+     * La restriccion se habia puesto porque «resolver desde el cwd rompio los
+     * sondeos de vim».  Se midio antes de sacarla: el gate de TUI ya fallaba
+     * con ella puesta, asi que no estaba protegiendo nada. */
+    if ((int32_t)dirfd == LX_AT_FDCWD) return 0;
     if (pathname && pathname[0] == '/') return 0;  /* absolute · dirfd ignored */
     /* Invalid fd range → -EBADF (POSIX). */
     if (dirfd < 0 || dirfd >= LUCAS_MAX_FDS) return -(int64_t)LX_EBADF;
@@ -3584,6 +3621,92 @@ static int64_t dirents_next_off(const uint8_t *buf, size_t len)
     return off;
 }
 
+/* ── UN MONTAJE APARECE EN EL DIRECTORIO QUE LO CONTIENE ──────────────────
+ *
+ * Varios archivos se sirven como MONTAJES en rutas exactas —los bundles de CA
+ * (/etc/ssl/cert.pem, /var/lib/ca-certificates/ca-bundle.pem, …), la stdlib
+ * de python— y el listado de un directorio lo arma SOLO el backend que lo
+ * sirve, que no sabe nada de los montajes que tiene adentro:
+ *
+ *     root@suse-ci-01:/> ls /var/lib/ca-certificates/
+ *     openssl
+ *
+ * con ca-bundle.pem abrible ahi mismo.  Abrir y listar contestando distinto
+ * sobre la misma ruta es de las incoherencias mas baratas de notar.
+ *
+ * Esto antes se arreglo SOLO en el backend estatico, y cada backend (sotfs,
+ * el union de /usr y /etc) enumera por su cuenta: el mismo arreglo habria
+ * tenido que repetirse tres veces.  Va aca, una vez, en la capa VFS: cuando el
+ * backend termina, se agregan los montajes que son hijos DIRECTOS del
+ * directorio.  Para no duplicar, la regla es una sola: si el backend del
+ * directorio ya puede stat-ear ese nombre, ya lo listo.
+ *
+ * EL CURSOR DE ESTA FASE NO CUESTA MEMORIA.  Cuando el backend termina, su
+ * cursor pasa a codificar el indice de montaje como NEGATIVO (-1 - idx):
+ * ningun backend usa cursores negativos, asi que no se confunde, y
+ * `rewinddir` (lseek a 0) vuelve a la fase del backend sin tocar nada mas.
+ * La primera version agregaba un campo al fd, que son ~70 KB repartidos en 34
+ * cajas estaticas — y el arranque no tiene ese margen. */
+static size_t emit_mount_children(lucas_state_t *st, lucas_fd_t *e,
+                                  uint8_t *out, size_t cap, int64_t *cur)
+{
+    uint16_t idx = (uint16_t)(*cur < 0 ? -(*cur) - 1 : 0);
+    const char *dir = e->fd_path;
+    if (!dir || !dir[0]) return 0;
+    size_t dlen = strlen(dir);
+    while (dlen > 1 && dir[dlen - 1] == '/') --dlen;   /* "/tmp/" == "/tmp" */
+    size_t w = 0;
+    while (idx < LUCAS_MAX_MOUNTS) {
+        const vfs_mount_t *mp = &st->mount_table[idx];
+        const char *pf = mp->prefix;
+        /* hijo DIRECTO de `dir`: "<dir>/<nombre>" sin otra barra */
+        const char *nm = NULL;
+        if (pf && pf[0] == '/' && pf[1]) {
+            if (dlen == 1) { if (!strchr(pf + 1, '/')) nm = pf + 1; }
+            else if (strncmp(pf, dir, dlen) == 0 && pf[dlen] == '/' &&
+                     pf[dlen + 1] && !strchr(pf + dlen + 1, '/'))
+                nm = pf + dlen + 1;
+        }
+        if (!nm || mp == e->mount) { ++idx; continue; }
+        /* ¿el backend del directorio ya lo tiene?  Entonces ya lo listo. */
+        {
+            char sfx[LUCAS_PATH_MAX];
+            const char *mpfx = e->mount->prefix;
+            size_t ml = strlen(mpfx);
+            const char *rest = (ml == 1) ? pf : pf + ml;
+            snprintf(sfx, sizeof(sfx), "%s", rest[0] ? rest : "/");
+            struct lx_stat sb;
+            if (e->mount->ops->stat &&
+                e->mount->ops->stat(e->mount->backend_state, sfx, &sb) >= 0) {
+                ++idx; continue;
+            }
+        }
+        /* tipo: el que declara el propio montaje sobre su raiz */
+        uint8_t dt = LX_DT_REG;
+        {
+            struct lx_stat sb;
+            memset(&sb, 0, sizeof(sb));
+            if (mp->ops && mp->ops->stat && mp->ops->stat(mp->backend_state, "/", &sb) >= 0 &&
+                (sb.st_mode & LX_S_IFMT) == LX_S_IFDIR)
+                dt = LX_DT_DIR;
+        }
+        size_t nlen = strlen(nm);
+        size_t reclen = (19 + nlen + 1 + 7) & ~(size_t)7;
+        if (w + reclen > cap) break;          /* lo que no entra va en la proxima */
+        struct lx_dirent64 *de = (struct lx_dirent64 *)(out + w);
+        memset(de, 0, reclen);
+        de->d_ino    = 0x4D4E540000ULL + idx;
+        de->d_off    = (int64_t)(w + reclen);
+        de->d_reclen = (uint16_t)reclen;
+        de->d_type   = dt;
+        memcpy(de->d_name, nm, nlen + 1);
+        w += reclen;
+        ++idx;
+    }
+    *cur = -1 - (int64_t)idx;   /* la fase de montajes, codificada · ver arriba */
+    return w;
+}
+
 int64_t lucas_sys_getdents64(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr,
                               uint64_t count, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a3; (void)_a4; (void)_a5;
@@ -3598,11 +3721,21 @@ int64_t lucas_sys_getdents64(lucas_state_t *st, uint64_t fd, uint64_t dirp_vaddr
     int64_t *cur  = lucas_fd_cursor(st, e);
     int64_t  cur0 = cur ? *cur : 0;
 
-    int64_t got = e->mount->ops->getdents(e->mount->backend_state,
+    /* Cursor negativo = ya se esta en la fase de montajes: el backend
+     * termino antes y no se lo vuelve a llamar. */
+    int64_t got = (cur && *cur < 0) ? 0
+                : e->mount->ops->getdents(e->mount->backend_state,
                                            e->handle, local,
                                            local_count, cur);
     if (got < 0) return got;
-    if (got == 0) return 0;
+    if (got == 0 && cur) {
+        /* El backend termino · ahora los montajes que cuelgan de aca. */
+        size_t m = emit_mount_children(st, e, local, local_count, cur);
+        if (m == 0) return 0;
+        if (lucas_copy_to_client(st, dirp_vaddr, local, m)) return -(int64_t)LX_EFAULT;
+        return (int64_t)m;
+    }
+    if (got == 0) return 0;   /* sin cursor no hay fase de montajes: fin */
 
     size_t fit = getdents_fit_before_denied(st, dirp_vaddr, local, (size_t)got);
     /* Ni un registro entra: el directorio no avanzo.  Devolver EFAULT DEJANDO

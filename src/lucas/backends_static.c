@@ -2719,7 +2719,7 @@ typedef struct {
 } static_handle_t;
 
 /* Bounded pool of open handles. */
-#define LUCAS_STATIC_MAX_OPEN  16
+#define LUCAS_STATIC_MAX_OPEN  48   /* GLOBAL · ver backends_sotfs.c SOTFS_HANDLE_POOL */
 static static_handle_t handle_pool[LUCAS_STATIC_MAX_OPEN];
 
 /* busybox 1.36 applet INSTALL PATHS (Alpine 3.20 · busybox --list-full) ·
@@ -3386,54 +3386,6 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
         memcpy(de->d_name, name, name_len);
         written += reclen;
         ++h->next_child_idx;
-    }
-
-    /* ── UN ARCHIVO MONTADO APARECE EN SU DIRECTORIO ──────────────────────
-     *
-     * Los bundles de CA se sirven como MONTAJES de archivo en rutas exactas
-     * (/etc/ssl/cert.pem, /etc/ssl/ca-bundle.pem, …) y el listado sale de la
-     * tabla estatica, asi que no figuraban.  Medido en la persona openSUSE,
-     * cuyo OpenSSL declara `OPENSSLDIR: "/etc/ssl"`:
-     *
-     *     root@suse-ci-01:/> ls -l /etc/ssl/
-     *     total 0
-     *
-     * Un /etc/ssl VACIO en una maquina que hace TLS es de las cosas mas
-     * baratas de notar, y es la misma incoherencia que ya se arreglo dos veces
-     * hoy por el otro lado (abrir vs caminar): aca es abrir vs LISTAR.
-     *
-     * VA EN EL MISMO CURSOR que las tablas estaticas, y no aparte: la primera
-     * version emitia los montajes en CADA llamada a getdents, asi que `ls`
-     * recibia las mismas entradas para siempre y la sesion se moria sin un
-     * solo fault.  Un directorio se enumera una vez, y quien lleva la cuenta
-     * de por donde iba es `next_child_idx`.
-     *
-     * Es general: tambien hace visible python312.zip en /install/lib y los
-     * bundles de /etc/pki. */
-    {
-        const size_t base_m = (size_t)gd_n + COMMON_ENTRIES_COUNT;
-        lucas_state_t *stm = lucas_get_current_caller();
-        while (stm && h->next_child_idx >= base_m &&
-               h->next_child_idx < base_m + LUCAS_MAX_MOUNTS) {
-            const vfs_mount_t *mp = &stm->mount_table[h->next_child_idx - base_m];
-            if (!mp->prefix || !is_direct_child_of(h->entry->path, mp->prefix) ||
-                find_entry(mp->prefix)) {   /* ya lo tiene la tabla · no duplicar */
-                ++h->next_child_idx;
-                continue;
-            }
-            const char *nm = basename_of(mp->prefix);
-            size_t nlen = strlen(nm);
-            size_t reclen = (19 + nlen + 1 + 7) & ~7UL;
-            if (written + reclen > count) break;   /* el cursor queda para la proxima */
-            struct lx_dirent64 *de = (struct lx_dirent64 *)(out + written);
-            de->d_ino    = 0x4D4E54000ULL + (uint64_t)(h->next_child_idx - base_m);
-            de->d_off    = (int64_t)(written + reclen);
-            de->d_reclen = (uint16_t)reclen;
-            de->d_type   = LX_DT_REG;
-            memcpy(de->d_name, nm, nlen + 1);
-            written += reclen;
-            ++h->next_child_idx;
-        }
     }
 
     /* apk-fs P2 · merge this Tier-2 session's route children of the static dir. */
