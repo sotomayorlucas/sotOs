@@ -11,13 +11,21 @@
 \usepackage{multirow}
 \usepackage[T1]{fontenc}
 \usepackage[hidelinks]{hyperref}
+\usepackage{enumitem}
+\setlist{noitemsep, topsep=2pt, parsep=0pt, partopsep=0pt}
+\setlength{\textfloatsep}{4pt plus 2pt minus 2pt}
+\setlength{\floatsep}{4pt plus 2pt minus 2pt}
+\setlength{\intextsep}{4pt plus 2pt minus 2pt}
+\setlength{\abovecaptionskip}{2pt}
+\setlength{\belowcaptionskip}{0pt}
 
 \def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
     T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
 
 \begin{document}
 
-\title{sotOs: A Capability-Based Deception and Compatibility Host on seL4}
+\title{sotOs: Low-Detectability High-Interaction Deception via Real-Software
+Fidelity on a Capability Microkernel}
 
 \author{
 \IEEEauthorblockN{Lucas Sotomayor}
@@ -85,7 +93,7 @@ syscall-emulating sandbox is well-contained, but its emulation is exactly
 where detection lives, because real software exercises corners that
 emulators stub.
 
-sotOs takes a different position. It is built on \textbf{seL4}~\cite{sel4}, a
+sotOs takes a different position. It is built on \textbf{seL4}~\cite{sel4,sel4-infoflow}, a
 microkernel with a machine-checked proof of isolation, and it treats the
 guest ABI --- Linux \emph{and}, since this revision, Windows NT --- not as
 something to \emph{emulate defensively} but as something to \emph{host
@@ -163,10 +171,10 @@ it removes. sotOs occupies a new point in that space: real-software
 fidelity \emph{with} a proof-backed isolation substrate, and fingerprint
 fidelity as a first-class engineering target, across two guest ABIs.
 
-\textbf{Microkernels and seL4~\cite{sel4}.} seL4's verified isolation makes
-it an attractive TCB for security-critical hosting. sotOs builds two
-ABI personalities on top, in the spirit of multiserver/personality systems,
-oriented toward deception and contained execution.
+\textbf{Microkernels and seL4~\cite{sel4,sel4-infoflow}.} seL4's verified
+isolation makes it an attractive TCB for security-critical hosting. sotOs
+builds two ABI personalities on top, in the spirit of multiserver/personality
+systems, oriented toward deception and contained execution.
 
 \textbf{Syscall-emulation sandboxes~\cite{gvisor}.} Systems that interpose
 on the syscall interface for isolation share the mechanism but invert the
@@ -180,6 +188,22 @@ test suite as an oracle (Section~\ref{sec:dave}). daVE is a different,
 lower architectural point: it does not run Wine or reimplement Win32, only
 the raw \texttt{Nt*}/\texttt{Zw*} surface beneath it, which is --- to our
 knowledge --- a novel target for a capability-based deception host.
+
+\textbf{Deception lineage.} The lineage of these ideas predates the present
+framing. Early accounts of engaging an intruder in an instrumented
+environment~\cite{cuckoosegg} established deception as an operational
+practice, and the honeypot was later formalized as a security
+construct~\cite{spitzner}. Subsequent frameworks made deployment systematic,
+from virtual honeypot infrastructures that emulate many hosts on one
+machine~\cite{provos} to widely used medium-interaction services such as the
+Cowrie SSH/Telnet honeypot~\cite{cowrie}, with the broader discipline of
+deception framed by frameworks such as MITRE Engage~\cite{engage}. These
+systems prioritize breadth of coverage and ease of deployment, and it is
+precisely their reliance on emulated or stock service implementations that
+the fingerprinting results above~\cite{vetterl,srinivasa} exploit. sotOs
+takes the opposite trade: a single host presented with full real-software
+fidelity rather than many emulated ones, accepting narrower coverage in
+exchange for removing the structural tells on which detection depends.
 
 \section{Threat Model and Goals}
 
@@ -280,16 +304,16 @@ anomaly signals into ring buffers, exportable as pcap and event graphs
 \subsection{Network fingerprint fidelity}
 
 Automated adversaries fingerprint before they trust. sotOs matches the
-fingerprints of the system it impersonates rather than emitting a generic or
-library-default signature. The ServerHello --- chosen cipher, extension list
+fingerprints of the system it impersonates rather than emitting a generic
+or library-default signature. The ServerHello --- cipher, extension list
 and order, EC point formats, session-ticket and extended-master-secret
 extensions --- is emitted to produce a JA3S/JA4S~\cite{ja3} hash identical
 to a reference \texttt{nginx:alpine}. A key finding: server cipher
 \emph{selection policy} is itself a fingerprint --- honoring client cipher
 order versus imposing server preference is observable, so the selection
-logic must match, not just the offered set. SYN-ACK and RST option blocks
-(MSS, window scale, SACK, timestamps), the DF bit, and IP-ID progression are
-matched per-path to a reference Linux capture.
+logic must match too. SYN-ACK/RST option blocks (MSS, window scale, SACK,
+timestamps), the DF bit, and IP-ID progression are matched per-path to a
+reference Linux capture.
 
 \subsection{A hand-rolled TLS 1.3 server}
 
@@ -297,48 +321,44 @@ Rather than embed a TLS library --- whose own fingerprint would betray the
 host --- sotOs implements TLS~1.3 directly on cryptographic primitives:
 X25519 and P-256/P-384 ECDHE, the full \texttt{nginx} cipher suite set,
 HelloRetryRequest, the RFC~8446 key schedule, and RSA-PSS certificate
-signatures. It interoperates with \texttt{openssl s\_client -tls1\_3} across
-all suites and with TLS~1.2 clients, while preserving the byte-exact
-JA3S/JA4S fingerprint. Each layer was validated against independent ground
-truth (RFC test vectors, NIST CAVP KATs, a Python \texttt{cryptography}
-oracle) to avoid a self-written verifier sharing its implementation's bug.
+signatures. It interoperates with \texttt{openssl s\_client -tls1\_3} and
+with TLS~1.2 clients while preserving the byte-exact JA3S/JA4S fingerprint.
+Each layer was validated against independent ground truth (RFC test
+vectors, NIST CAVP KATs, a Python \texttt{cryptography} oracle) so a
+homegrown verifier would not share its implementation's own bug.
 
 \subsection{A real SSH transport and interactive shell}
 
 sotOs answers port~22 with a complete SSH-2.0 implementation:
-curve25519-sha256 key exchange, AES-128-CTR/HMAC-SHA-256 with the RFC~4253
-KDF, public-key host authentication, userauth, and the RFC~4254 connection
-protocol. A real \texttt{ssh} client completes the handshake and logs in to
-an \textbf{interactive busybox shell} whose stdin/stdout are wired to the
-SSH channel; writes are contained while reads stream genuine canary
-content, and the session is observed end-to-end.
+curve25519-sha256 key exchange, AES-128-CTR/HMAC-SHA-256 under RFC~4253,
+public-key host authentication, userauth, and the RFC~4254 connection
+protocol. A real \texttt{ssh} client completes the handshake and logs in
+to an \textbf{interactive busybox shell} wired to the SSH channel; writes
+are contained while reads stream genuine canary content, observed
+end-to-end.
 
 \subsection{Tiered truth}
 
-Every sotbox carries a \textbf{threat tier}. The tier governs both privilege
-(what the guest may do) and epistemics (what the guest is allowed to observe
-as true). Tier-0 trusted compatibility guests see reality; higher tiers see
-progressively more deception and tighter containment, up to a quarantine
-state that suspends and reaps a misbehaving subtree. This single dial
-unifies ``run real software faithfully'' and ``lie convincingly to
-malware'' without forking the code paths --- and, as
-Section~\ref{sec:dave-ransom} shows, it governs Windows guests exactly as it
-governs Linux ones.
+Every sotbox carries a \textbf{threat tier}, governing both privilege
+(what the guest may do) and epistemics (what it may observe as true).
+Tier-0 trusted guests see reality; higher tiers see progressively more
+deception and tighter containment, up to a quarantine state that suspends
+and reaps a misbehaving subtree --- a single dial rather than forked code
+paths, and, as Section~\ref{sec:dave-ransom} shows, it governs Windows
+guests exactly as it governs Linux ones.
 
 \subsection{Recon-grade terminal fidelity}
 
-The same differential discipline that drives network-fingerprint fidelity
-drives the shell: an identical reconnaissance battery is run on a reference
-Alpine~3.20 and on the sotOs honey shell over SSH, and every \emph{structural}
-divergence (a tool reported ``not found'', a syscall returning
-\texttt{ENOSYS}, an answer wrong in kind rather than in value) is treated as
-a tell to close --- persona coherence across \texttt{uname}/\texttt{/etc/
-os-release}/\texttt{/proc/version}, a real \texttt{realpath(3)} backed by
-\texttt{/proc/self/fd}, contained symlinks whose metadata is surfaced
-without being followed, and a real, dumpable vDSO resolved through
-\texttt{AT\_SYSINFO\_EHDR}. After these closures the reconnaissance battery
-shows no structural divergence from the reference across the probed
-surface.
+The same differential discipline drives the shell: a reconnaissance
+battery is run on a reference Alpine~3.20 and on the sotOs honey shell,
+and every \emph{structural} divergence (a tool reported ``not found'', a
+syscall returning \texttt{ENOSYS}, an answer wrong in kind rather than in
+value) is a tell to close --- persona coherence across \texttt{uname}/
+\texttt{/etc/os-release}/\texttt{/proc/version}, a real
+\texttt{realpath(3)} backed by \texttt{/proc/self/fd}, contained symlinks
+whose metadata is surfaced without being followed, and a real, dumpable
+vDSO via \texttt{AT\_SYSINFO\_EHDR}. After these closures the battery
+shows no structural divergence from the reference.
 
 \section{daVE: A Windows NT-ABI Personality Without Wine}
 \label{sec:dave}
@@ -560,58 +580,52 @@ see.
 
 \subsection{Methodology: gate-driven development against independent oracles}
 
-Every capability in sotOs is locked behind a \emph{gate} --- a script that
-boots the image headless, exercises the capability, and asserts pass/fail
-on the serial log. A feature is ``done'' when its gate is green and the
-regression gates stay green. Two of these gates are, deliberately, not
-sotOs's own test suites but \emph{independent oracles}: gVisor's syscall
-test suite~\cite{gvisor} for the Linux surface, and Wine's \texttt{ntdll}
-suite (Section~\ref{sec:dave}) for the Windows surface. Both are trusted
-precisely because sotOs did not author them.
+Every capability sits behind a \emph{gate}: a script that boots the image
+headless, exercises the capability, and asserts pass/fail on the serial
+log. A feature is ``done'' when its gate and the regression gates are
+green. Two gates are, deliberately, not sotOs's own test suites but
+\emph{independent oracles}: gVisor's syscall test suite~\cite{gvisor} for
+the Linux surface, and Wine's \texttt{ntdll} suite
+(Section~\ref{sec:dave}) for the Windows surface --- trusted precisely
+because sotOs did not author them.
 
 \subsection{The gVisor Linux syscall oracle}
 
 The same static test binary runs on the Linux host and inside sotOs; the
-host leg establishes ground truth, and the divergence between the two runs
-is the finding. Across the current selection, 624 cases are comparable
-between the two runs: \textbf{623 pass identically on both}, one diverges
-(\texttt{TruncateTest.TruncateNonWriteable}), and zero cases sotOs fails to
-report at all. The gate's own pass condition (\(\geq\)620 matching cases,
-\(\leq\)1 divergence, 0 unreported) is met, and the single divergence is
-tracked as a known, named gap rather than absorbed into a pass/fail
-average.
+host leg is ground truth, and the divergence between the two runs is the
+finding. Of 624 comparable cases, \textbf{623 pass identically on both},
+one diverges (\texttt{TruncateTest.TruncateNonWriteable}), and zero go
+unreported. The gate's pass condition (\(\geq\)620 matching, \(\leq\)1
+divergence, 0 unreported) is met, and the single divergence is tracked as
+a named gap rather than averaged away.
 
 \subsection{Workloads as evidence}
 
-The headline compatibility workloads double as evaluation: Doom and SDL2
-render hundreds of real frames with zero faults; CPython executes and is
-reaped with zero leak, now synchronously (its true exit code observable to
-the shell); GTK3 renders a decorated window whose committed pixels match
-the client's own output; and, on the Windows side, the ntdll oracle
+The headline workloads double as evaluation: Doom and SDL2 render
+hundreds of real frames with zero faults; CPython executes and is reaped
+with zero leak, synchronously; GTK3 renders a decorated window whose
+committed pixels match the client's own output; and the ntdll oracle
 (Table~\ref{tab:ntdll}) executes 16{,}126 real assertions with zero
-unhandled faults across the files exercised. These are not
-micro-benchmarks; they are the adversary's plausible tooling, on both ABIs,
-run to completion.
+unhandled faults. These are the adversary's plausible tooling, on both
+ABIs, run to completion --- not micro-benchmarks.
 
 \subsection{Syscall-latency overhead, and a vDSO that erases it}
 
 Figures are measured on bare-metal hardware with native KVM, on an
 isolated, frequency-pinned core, reading cycles via \texttt{lfence;rdtsc}.
-Reflecting each guest \texttt{syscall} as an seL4 \texttt{UnknownSyscall}
-fault to LucAs costs \(\approx\)21.2k cycles for a raw \texttt{getpid} and
-\(\approx\)38.6k for \texttt{clock\_gettime}, against 662 and 848 cycles for
-the same raw-syscall binary on the host. A controlled A/B localizes the
-cost: microkernel mechanics are cheap (\(\approx\)4\% of the total), and the
-dominant, irreducible component is the seL4 fault round-trip itself
-(\(\approx\)99.7\%). For the calls Linux answers without a syscall, sotOs
-maps a real \textbf{vDSO} into every guest, discovered through the standard
-\texttt{AT\_SYSINFO\_EHDR} path; a libc \texttt{clock\_gettime} then costs
-\textbf{258 cycles} --- fault-free, \(\approx\)149\(\times\) below the trap
-path, within \(\approx\)2\(\times\) of the host's own vDSO figure. daVE
-applies the identical principle on the Windows side (\texttt{KUSER\_SHARED
-\_DATA} and the pure-computation \texttt{Rtl*} subset run natively, with no
-fault at all): the same mechanism that makes the host faster makes it
-harder to fingerprint by timing.
+Reflecting a guest \texttt{syscall} as an seL4 \texttt{UnknownSyscall}
+fault to LucAs costs \(\approx\)21.2k cycles for \texttt{getpid} and
+\(\approx\)38.6k for \texttt{clock\_gettime}, against 662 and 848 cycles
+natively. A controlled A/B localizes the cost: microkernel mechanics are
+cheap (\(\approx\)4\%), and the dominant component is the seL4 fault
+round-trip itself (\(\approx\)99.7\%). For calls Linux answers without a
+syscall, sotOs maps a real \textbf{vDSO} into every guest via
+\texttt{AT\_SYSINFO\_EHDR}; \texttt{clock\_gettime} then costs
+\textbf{258 cycles} --- fault-free, \(\approx\)149\(\times\) below the
+trap path. daVE applies the same principle on Windows
+(\texttt{KUSER\_SHARED\_DATA} and pure-computation \texttt{Rtl*} run
+natively, no fault at all): the mechanism that makes the host faster
+makes it harder to fingerprint by timing.
 
 \begin{table}[t]
 \caption{Guest syscall latency, minimum cycles.}
@@ -635,39 +649,32 @@ guest \texttt{clock\_gettime} (fault \(\rightarrow\) LucAs) & 38{,}568 \\
 \label{sec:limitations}
 
 These are boundaries of the system as measured today, stated alongside the
-experimental conditions of Section~\ref{sec:eval} rather than deferred to
-the end of the paper.
+experimental conditions of Section~\ref{sec:eval} rather than deferred.
 
 \begin{itemize}
-\item \textbf{Validation scale.} The endurance results reported are scaled
-proxies: a one-hour continuous-churn run, not a literal multi-day one.
-\item \textbf{daVE coverage.} 170 of the Windows NT-ABI's several hundred
-\texttt{Nt*}/\texttt{Zw*} entry points are modeled; the oracle
-(Table~\ref{tab:ntdll}) reports the measured, honest gap rather than a
-completeness claim, and two conformance files do not yet build, pending a
-wide-character \texttt{vsnprintf} in the freestanding runtime.
-\item \textbf{Graphics acceleration} is software-only by design (no
-EGL/GL).
-\item \textbf{Fingerprint coverage} is validated against specific reference
-captures, not a broad matrix of personas.
-\item \textbf{TCB surface of the deception services.} synth-srv and the
-protocol responders run in user space but have not yet received the same
-adversarial review as the containment core.
+\item \textbf{Validation scale}: a one-hour continuous-churn proxy, not a
+literal multi-day run.
+\item \textbf{daVE coverage}: 170 of several hundred \texttt{Nt*}/
+\texttt{Zw*} entry points, an honest gap (Table~\ref{tab:ntdll}) rather
+than a completeness claim; two conformance files await a wide-character
+\texttt{vsnprintf}.
+\item \textbf{Graphics acceleration} is software-only by design.
+\item \textbf{Fingerprint coverage} is validated against specific
+reference captures, not a broad persona matrix.
+\item \textbf{TCB surface of the deception services} (synth-srv, protocol
+responders) has not yet had the same adversarial review as the
+containment core.
 \end{itemize}
 
 \section{Future Work}
 
 \begin{itemize}
-\item Run the endurance harness literally multi-day, on dedicated hardware,
-rather than as a scaled proxy.
-\item Provide the wide-character \texttt{vsnprintf} the freestanding
-runtime is missing, to unblock the two remaining \texttt{ntdll} conformance
-files.
-\item A DRM/GBM graphics-acceleration path, to remove the software-only
-constraint.
-\item A broader matrix of reference personas, to strengthen the
-fingerprint-fidelity claim beyond the captures validated so far.
-\item Extend adversarial review to the deception services' own TCB.
+\item A literal multi-day endurance run on dedicated hardware.
+\item The wide-character \texttt{vsnprintf} to unblock the two remaining
+\texttt{ntdll} files.
+\item A DRM/GBM graphics-acceleration path.
+\item A broader matrix of reference personas.
+\item Adversarial review of the deception services' own TCB.
 \end{itemize}
 
 \section{Conclusion}
@@ -685,9 +692,13 @@ Compatibility is not a detour from deception; it is its sharpest
 instrument.
 
 \begin{thebibliography}{00}
+\small
 \bibitem{sel4} G. Klein et al., ``seL4: Formal verification of an OS
 kernel,'' in \emph{Proc. ACM SIGOPS 22nd Symp. Operating Systems
 Principles (SOSP)}, 2009, pp.~207--220.
+\bibitem{sel4-infoflow} T. Murray et al., ``seL4: From general purpose to
+a proof of information flow enforcement,'' in \emph{Proc. IEEE Symp.
+Security and Privacy (S\&P)}, Berkeley, CA, USA, 2013, pp.~415--429.
 \bibitem{ja3} J. Althouse, J. Atkinson, and J. Atkins, ``JA3/JA3S: A method
 for profiling SSL/TLS clients and servers,'' Salesforce Engineering, 2017.
 \bibitem{gvisor} Google, ``gVisor: Application kernel for containers,''
@@ -705,6 +716,20 @@ fingerprinting low- and medium-interaction honeypots at Internet scale,'' in
 Benza{\"\i}d, ``A comprehensive survey on cyber deception techniques to
 improve honeypot performance,'' \emph{Computers \& Security}, vol.~140,
 art.~103792, 2024.
+\bibitem{engage} MITRE Corporation, ``MITRE Engage: An adversary
+engagement framework,'' accessed Jun. 27, 2026. [Online]. Available:
+\url{https://engage.mitre.org/}
+\bibitem{cuckoosegg} C. Stoll, \emph{The Cuckoo's Egg: Tracking a Spy
+Through the Maze of Computer Espionage}. New York, NY, USA: Doubleday,
+1989.
+\bibitem{spitzner} L. Spitzner, \emph{Honeypots: Tracking Hackers}.
+Boston, MA, USA: Addison-Wesley, 2002.
+\bibitem{provos} N. Provos, ``A virtual honeypot framework,'' in
+\emph{Proc. 13th USENIX Security Symp.}, San Diego, CA, USA, 2004,
+pp.~1--14.
+\bibitem{cowrie} M. Oosterhof, ``Cowrie SSH/Telnet honeypot,'' GitHub,
+accessed Jun. 27, 2026. [Online]. Available:
+\url{https://github.com/cowrie/cowrie}
 \end{thebibliography}
 
 \end{document}
