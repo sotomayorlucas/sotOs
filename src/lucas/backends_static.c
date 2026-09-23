@@ -1506,6 +1506,15 @@ static const static_entry_t suse_entries[] = {
     ENTRY("/etc/group",          suse_group,           LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/shells",         suse_shells,          LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/nsswitch.conf",  suse_nsswitch,        LX_S_IFREG | 0644, LX_DT_REG),
+    /* python3 · estaba en las tablas de alpine, debian, fedora y canary, y NO
+     * en esta: `python3 -c …` contestaba «command not found» en openSUSE.
+     * Sin `/usr/bin/python` a secas: Leap 15.6 no lo trae.
+     * DESAJUSTE CONOCIDO: el python3 de un Leap 15.6 real es 3.6.15; el
+     * interprete de esta caja contesta 3.12.13.  Leap tambien empaqueta
+     * python312, asi que no es imposible, pero `python3 --version` no es lo
+     * que diria una instalacion de fabrica. */
+    ENTRY("/usr/bin/python3",    bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
+    ENTRY("/usr/bin/python3.12", bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/etc/resolv.conf",    etc_resolv_conf,      LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/etc/zypp",           "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/etc/zypp/repos.d",   "",                   LX_S_IFDIR | 0755, LX_DT_DIR),
