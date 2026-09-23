@@ -2692,14 +2692,37 @@ DN_EXPORT NTSTATUS RtlCreateProcessParameters(void **out,
     u64 bytes = 0x410;
     for (int i = 0; i < 8; ++i) if (all[i]) bytes += (u64)all[i]->Length + 2;
     bytes = (bytes + 7) & ~(u64)7;
-    u8 *p = (u8 *)dn_alloc(bytes);
+
+    /* `env == NULL` quiere decir EL DEL PROCESO — la misma convencion que
+     * `dn_env_of` ya respeta para las cuatro Rtl* de entorno (ver su
+     * comentario, mas arriba).  Esta era la UNICA que no la seguia: dejaba
+     * el puntero NULL tal cual, y `params->Environment` NULL es lo que hace
+     * `get_env_length()` (asi se llama en la propia suite de tests de
+     * Wine — y lo mismo haria una muestra real leyendo `%PATH%`) un
+     * null-deref inmediato en vez de un entorno vacio.
+     *
+     * El entorno va DETRAS de las cadenas, DENTRO del mismo bloque — no un
+     * puntero a memoria ajena — por la MISMA razon que las cadenas ya
+     * viven ahi: un solo `NtWriteVirtualMemory` copia el bloque entero a
+     * otro proceso. */
+    const u16 *src_env = env ? env : dn_env_block();
+    u64 env_bytes = dn_env_bytes(src_env);
+    if (!env_bytes) env_bytes = 2;                  /* al menos el cero de cierre */
+    env_bytes = (env_bytes + 1) & ~(u64)1;           /* par · alineado a WCHAR */
+    u64 total = bytes + env_bytes;
+
+    u8 *p = (u8 *)dn_alloc(total);
     if (!p) return STATUS_NO_MEMORY;
-    for (u64 i = 0; i < bytes; ++i) p[i] = 0;
+    for (u64 i = 0; i < total; ++i) p[i] = 0;
 
     *(u32 *)(p + 0x00) = (u32)bytes;    /* MaximumLength */
     *(u32 *)(p + 0x04) = (u32)bytes;    /* Length        */
     *(u32 *)(p + 0x08) = 1;             /* PROCESS_PARAMS_FLAG_NORMALIZED */
-    *(void **)(p + 0x80) = env;
+    {
+        u16 *envdst = (u16 *)(p + bytes);
+        for (u64 i = 0; i < env_bytes / 2; ++i) envdst[i] = src_env[i];
+        *(void **)(p + 0x80) = envdst;
+    }
 
     static const u16 OFF[8] = { 0x60, 0x50, 0x38, 0x70, 0xB0, 0xC0, 0xD0, 0xE0 };
     u64 at = 0x410;
