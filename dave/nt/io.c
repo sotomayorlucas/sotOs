@@ -395,6 +395,57 @@ int dave_nt_process_self(dave_io_ctx_t *c, uint64_t h)
     return 0;
 }
 
+/* ── EL RESPALDO DEL HIJO · un buffer, no el vspace ────────────────────────
+ *
+ * El hijo NUNCA corre (es el relaunch «sleep» de la suite), asi que su memoria
+ * no vive en el vspace de seL4: vive en un BUFFER.  La direccion logica del
+ * hijo (desde `child_vm->lo`) se traduce a `child_mem_base` + offset.  Fuera
+ * del rango es un fallo, no un truncado silencioso: leer de mas es como un
+ * AV en memoria real. */
+static int dave_child_mem_read(void *user, uint64_t addr, void *dst, size_t n)
+{
+    dave_io_ctx_t *c = user;
+    uint64_t lo = c->child_vm ? c->child_vm->lo : 0;
+    if (!c->child_mem_base || addr < lo || addr - lo > c->child_mem_size ||
+        n > c->child_mem_size - (addr - lo))
+        return -1;
+    memcpy(dst, c->child_mem_base + (addr - lo), n);
+    return 0;
+}
+
+static int dave_child_mem_write(void *user, uint64_t addr, const void *src, size_t n)
+{
+    dave_io_ctx_t *c = user;
+    uint64_t lo = c->child_vm ? c->child_vm->lo : 0;
+    if (!c->child_mem_base || addr < lo || addr - lo > c->child_mem_size ||
+        n > c->child_mem_size - (addr - lo))
+        return -1;
+    memcpy(c->child_mem_base + (addr - lo), src, n);
+    return 0;
+}
+
+void dave_io_child_mem_setup(dave_io_ctx_t *c, uint8_t *base, size_t size)
+{
+    if (!c) return;
+    c->child_mem_base = base;
+    c->child_mem_size = size;
+    c->child_mem.read  = dave_child_mem_read;
+    c->child_mem.write = dave_child_mem_write;
+    c->child_mem.user  = c;
+}
+
+/* Vuelve el vspace del hijo a cero · lo llama NtCreateUserProcess antes de
+ * marcar el hijo nuevo, para que un segundo hijo no herede las vistas del
+ * primero.  El rango (lo/hi) se conserva; el bump vuelve a lo y las regiones
+ * se borran. */
+void dave_io_child_reset(dave_io_ctx_t *c)
+{
+    if (!c || !c->child_vm) return;
+    uint64_t lo = c->child_vm->lo, hi = c->child_vm->hi;
+    dave_vm_init(c->child_vm, lo, hi);
+    if (c->child_mem_base) memset(c->child_mem_base, 0, c->child_mem_size);
+}
+
 /* Ver io.h · el modelo guarda lo pedido, el respaldo recibe lo permitido. */
 uint32_t dave_nt_backend_prot(const dave_io_ctx_t *c, uint32_t page_protect)
 {

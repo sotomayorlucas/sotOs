@@ -273,6 +273,25 @@ typedef struct {
      * espacio de direcciones es lo mas privado que tiene un proceso. */
     struct dave_vm *vm;
 
+    /* ── EL VSPACE DEL HIJO · NtCreateUserProcess lo arranca ──────────────
+     *
+     * Antes el hijo COMPARTIA el vspace del padre (divergencia anotada): dos
+     * procesos que en Windows ven espacios separados aqui veian el mismo.  El
+     * oraculo lo mide con `get_zero_bits(ptr)` sobre la direccion que devuelve
+     * NtMapViewOfSection para el HIJO (virtual.c:1538): una direccion alta —
+     * la del bump del padre — hace que el zero_bits salga mal y la respuesta
+     * se vaya a MAPPED_ALIGNMENT en vez de INVALID_PARAMETER_4.
+     *
+     * El hijo tiene ahora su VAD propio (arranca BAJO, como en Windows) y un
+     * respaldo propio.  Como el hijo NUNCA corre —es el relaunch «sleep» de la
+     * suite— el respaldo es un BUFFER, no el vspace de seL4: solo se mapea y se
+     * lee, y `NtReadVirtualMemory` contesta desde el.  `0` = sin hijo. */
+    struct dave_vm *child_vm;
+    /* read/write del hijo · traducen direccion logica → child_mem_base. */
+    dave_nt_mem_t   child_mem;
+    uint8_t        *child_mem_base;
+    size_t          child_mem_size;
+
     /* El RESPALDO de esa memoria.
      *
      * El modelo de VADs dice quien reservo que y con que proteccion; estas
@@ -832,6 +851,25 @@ static inline dave_obj_type_t dave_nt_pseudo_type(uint64_t h)
     return DAVE_OBJ_NONE;
 }
 int dave_nt_process_self(dave_io_ctx_t *c, uint64_t h);
+
+/* El VAD que le toca a `who` · el del hijo (2) es el suyo, no el del padre.
+ * `who` sale de dave_nt_process_self: 1 = yo, 2 = hijo, 0 = ajeno. */
+static inline struct dave_vm *dave_nt_vm_of(dave_io_ctx_t *c, int who)
+{
+    return (who == 2 && c->child_vm) ? c->child_vm : c->vm;
+}
+
+/* La MEMORIA que le toca a `who` · la del hijo es su buffer propio.  La del
+ * padre es el vspace de la caja. */
+static inline const dave_nt_mem_t *dave_nt_mem_of(dave_io_ctx_t *c, int who)
+{
+    return (who == 2 && c->child_mem_base) ? &c->child_mem : &c->mem;
+}
+
+/* Arma el respaldo del hijo (un buffer, no el vspace) · la llama la caja. */
+void dave_io_child_mem_setup(dave_io_ctx_t *c, uint8_t *base, size_t size);
+/* Vuelve el vspace del hijo a cero · la llama NtCreateUserProcess. */
+void dave_io_child_reset(dave_io_ctx_t *c);
 
 /* Lee el nombre de un OBJECT_ATTRIBUTES · layout verificado contra
  * um/winternl.h.  Vive en sync.c y lo usan tambien los archivos: DOS lectores

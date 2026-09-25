@@ -450,8 +450,14 @@ static uint32_t rw_vm(dave_io_ctx_t *c, const uint64_t *args, int write,
 {
     if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
     /* SOBRE OTRO PROCESO ES LA INYECCION CLASICA · y decir que si sin escribir
-     * nada haria que el analisis reporte una inyeccion que no ocurrio. */
-    if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+     * nada haria que el analisis reporte una inyeccion que no ocurrio.  El HIJO
+     * (who == 2) es otro proceso PERO suyo: su memoria es un buffer aparte. */
+    int who = dave_nt_process_self(c, args[0]);
+    if (who < 0) return DAVE_STATUS_INVALID_HANDLE;
+    if (who == 0) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+    /* La memoria del OTRO lado · la del hijo es su buffer, la del yo es la caja.
+     * El Buffer del LLAMADOR siempre es `c->mem`. */
+    const dave_nt_mem_t *remote = dave_nt_mem_of(c, who);
 
     uint64_t n = DAVE_ARG_U32(args[3]);
     if (n == 0) {
@@ -460,13 +466,15 @@ static uint32_t rw_vm(dave_io_ctx_t *c, const uint64_t *args, int write,
     }
     uint64_t src = write ? args[2] : args[1];
     uint64_t dst = write ? args[1] : args[2];
+    const dave_nt_mem_t *m_src = write ? &c->mem : remote;
+    const dave_nt_mem_t *m_dst = write ? remote  : &c->mem;
 
     uint8_t tmp[256];
     uint64_t done = 0;
     while (done < n) {
         uint64_t take = (n - done) < sizeof(tmp) ? (n - done) : sizeof(tmp);
-        if (c->mem.read(c->mem.user, src + done, tmp, (size_t)take) != 0) break;
-        if (c->mem.write(c->mem.user, dst + done, tmp, (size_t)take) != 0) break;
+        if (m_src->read(m_src->user, src + done, tmp, (size_t)take) != 0) break;
+        if (m_dst->write(m_dst->user, dst + done, tmp, (size_t)take) != 0) break;
         done += take;
     }
     /* Lo TRANSFERIDO de verdad · NT escribe el conteo aunque falle a la mitad,

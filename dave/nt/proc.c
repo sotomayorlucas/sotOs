@@ -160,6 +160,9 @@ static uint32_t nt_create_user_process(void *ctx, const uint64_t *args, uint64_t
     uint64_t child_pid = c->self_process_id + DAVE_NT_ID_STRIDE;
     uint64_t child_tid = c->tid + DAVE_NT_ID_STRIDE;
     c->child_process_id = child_pid;
+    /* El hijo nuevo arranca con SU vspace vacio · un segundo hijo no hereda
+     * las vistas que el primero mapeo. */
+    dave_io_child_reset(c);
 
     dave_handle_t hproc = 0, hthr = 0;
     uint32_t st = dave_ht_create(c->ht, DAVE_OBJ_PROCESS, 0, child_pid,

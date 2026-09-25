@@ -369,6 +369,13 @@ static uint32_t nt_map_view_impl(void *ctx, const uint64_t *args, uint64_t *out,
     if (who < 0) return DAVE_STATUS_INVALID_HANDLE;
     if (who == 0) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
 
+    /* El HIJO mapea en SU vspace (VAD + buffer), no en el del padre.  Los
+     * punteros del LLAMADOR (*Base, *Offset, *ViewSize) siguen siendo los del
+     * padre: solo el CONTENIDO de la vista va al buffer del hijo. */
+    struct dave_vm *vm = dave_nt_vm_of(c, who);
+    const dave_nt_mem_t *remote = dave_nt_mem_of(c, who);
+    const int is_child = (who == 2);
+
     uint32_t st = 0;
     dave_nt_obj_t *o = sec_of(c, args[0], &st);
     if (!o) return st;
@@ -443,7 +450,7 @@ static uint32_t nt_map_view_impl(void *ctx, const uint64_t *args, uint64_t *out,
     if (off + view > o->sec_size) return DAVE_STATUS_INVALID_VIEW_SIZE;
 
     uint64_t base = want_base, size = view;
-    st = dave_vm_alloc_in(c->vm, &base, &size, args[3],
+    st = dave_vm_alloc_in(vm, &base, &size, args[3],
                           DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, prot, lo, hi, 0);
     if (st != DAVE_STATUS_SUCCESS) {
         sec_prov(c, DAVE_PRED_MAP, "NtMapViewOfSection", o->obj_id, st, 0);
@@ -453,14 +460,16 @@ static uint32_t nt_map_view_impl(void *ctx, const uint64_t *args, uint64_t *out,
     /* El VAD ya dice que el rango es nuestro · ahora se convierte en VISTA.
      * Colocar lo hizo dave_vm_alloc, que es quien sabe (base pedida o no,
      * ZeroBits, granularidad); aqui solo se marca. */
-    st = dave_vm_mark_view(c->vm, base, size, o->obj_id, off);
+    st = dave_vm_mark_view(vm, base, size, o->obj_id, off);
     if (st != DAVE_STATUS_SUCCESS) {
         uint64_t b0 = base, s0 = 0;
-        (void)dave_vm_free(c->vm, &b0, &s0, DAVE_MEM_RELEASE);
+        (void)dave_vm_free(vm, &b0, &s0, DAVE_MEM_RELEASE);
         return st;
     }
 
-    if (c->vmback.sec_map) {
+    /* El respaldo de seL4 solo toca al padre · el hijo es un buffer, no el
+     * vspace, asi que su «respaldo» es el `mem.write` de abajo. */
+    if (!is_child && c->vmback.sec_map) {
         if (c->vmback.sec_map(c->vmback.user, o->obj_id, off, base,
                               size / PG, (int)dave_nt_backend_prot(c, prot)) != 0) {
             /* El respaldo dijo que no · el modelo NO se queda la vista.  Es
@@ -468,22 +477,23 @@ static uint32_t nt_map_view_impl(void *ctx, const uint64_t *args, uint64_t *out,
              * una vista sin paginas detras se desmapearia despues contra
              * nada y el contador de vistas de la seccion quedaria alto. */
             uint64_t b2 = base, s2 = 0;
-            (void)dave_vm_free(c->vm, &b2, &s2, DAVE_MEM_RELEASE);
+            (void)dave_vm_free(vm, &b2, &s2, DAVE_MEM_RELEASE);
             c->n_vm_backend_refused++;
             return DAVE_STATUS_NO_MEMORY;
         }
     }
 
     /* Una seccion de archivo se rellena LA PRIMERA VEZ que se mapea.  Queda
-     * dicho arriba que las escrituras no vuelven al STO. */
+     * dicho arriba que las escrituras no vuelven al STO.  Para el hijo, la
+     * escritura va a SU buffer (`remote`). */
     if (o->sec_file_id && o->sec_views == 0 && c->fs) {
         const dave_fs_file_t *f = dave_fs_by_id(c->fs, o->sec_file_id);
         if (f) {
             uint64_t n = f->size > off ? f->size - off : 0;
             if (n > size) n = size;
-            if (n) c->mem.write(c->mem.user, base,
-                                dave_fs_data((dave_fs_file_t *)f) + off,
-                                (size_t)n);
+            if (n) remote->write(remote->user, base,
+                                 dave_fs_data((dave_fs_file_t *)f) + off,
+                                 (size_t)n);
         }
     }
 
@@ -511,6 +521,8 @@ static uint32_t nt_unmap_view(void *ctx, const uint64_t *args, uint64_t *out)
     int who = dave_nt_process_self(c, args[0]);
     if (who < 0) return DAVE_STATUS_INVALID_HANDLE;
     if (who == 0) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+    struct dave_vm *vm = dave_nt_vm_of(c, who);
+    const int is_child = (who == 2);
 
     /* CUALQUIER direccion DENTRO de la vista sirve · NT busca el VAD que la
      * contiene y suelta la vista entera.  Yo habia exigido la base exacta,
@@ -518,15 +530,15 @@ static uint32_t nt_unmap_view(void *ctx, const uint64_t *args, uint64_t *out)
      * oraculo lo desmintio: info.c:2874 llama con base+0x1050 —sin alinear
      * siquiera— y espera SUCCESS.  La premisa era falsa, no el razonamiento:
      * no queda media vista porque no se suelta un trozo. */
-    const dave_vm_region_t *r = dave_vm_view_at(c->vm, args[1]);
+    const dave_vm_region_t *r = dave_vm_view_at(vm, args[1]);
     if (!r) return DAVE_STATUS_NOT_MAPPED_VIEW;
 
     uint64_t sec_id = r->sec_id, base = r->base, size = r->size;
-    if (c->vmback.sec_unmap)
+    if (!is_child && c->vmback.sec_unmap)
         c->vmback.sec_unmap(c->vmback.user, sec_id, base, size / PG);
 
     uint64_t fb = base, fs = 0;
-    uint32_t st = dave_vm_free(c->vm, &fb, &fs, DAVE_MEM_RELEASE);
+    uint32_t st = dave_vm_free(vm, &fb, &fs, DAVE_MEM_RELEASE);
     if (st != DAVE_STATUS_SUCCESS) return st;
 
     dave_nt_obj_t *o = dave_objs_by_id(c->objs, sec_id);

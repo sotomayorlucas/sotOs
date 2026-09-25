@@ -346,9 +346,17 @@ const char *dave_box_policy_name(int which)
  * pool deja margen sin que el tamaño dependa de cuantas se hayan lanzado. */
 #define DAVE_BOX_POOL 2
 
+/* El respaldo del vspace del HIJO.  El hijo nunca corre —solo se mapea y se
+ * lee— asi que su memoria no va al vspace de seL4: va a este buffer.  16 MiB
+ * cubren de sobra las vistas de seccion que el oraculo mapea en el hijo (el
+ * bump del hijo arranca en 0x10000, igual que el del padre). */
+#define DAVE_CHILD_MEM_SIZE (16u * 1024u * 1024u)
+static uint8_t g_child_mem[DAVE_CHILD_MEM_SIZE];
+
 typedef struct dave_box {
     dave_handle_table_t ht;
     dave_vm_t           vm;
+    dave_vm_t           child_vm;      /* vspace del HIJO · separado del padre */
     dave_policy_t       policy;
     int                 policy_kind;
     dave_console_t      con;
@@ -1123,6 +1131,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * direccion que entre en pocos bits, y con el rango alto no habia ninguna
      * — el oraculo lo marca veinte veces seguidas (virtual.c:159). */
     dave_vm_init(&b->vm, 0x0000000000010000ull, 0x00007FFFFFFE0000ull);
+
+    /* EL VSPACE DEL HIJO · arranca igual de BAJO que el del padre, pero es otro.
+     * El respaldo es un buffer (el hijo nunca corre).  Se arma AQUI, junto al
+     * del padre, para que NtCreateUserProcess no tenga que decidir la forma del
+     * espacio: solo marca que hay hijo. */
+    dave_vm_init(&b->child_vm, 0x0000000000010000ull, 0x00007FFFFFFE0000ull);
+    b->ctx.child_vm = &b->child_vm;
+    dave_io_child_mem_setup(&b->ctx, g_child_mem, DAVE_CHILD_MEM_SIZE);
 
     /* El modelo de VADs se inicializa AQUI y no mas abajo · todo lo que el
      * cargador mapea se registra en el, y registrar contra un modelo sin rango
