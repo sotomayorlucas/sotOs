@@ -603,6 +603,18 @@ uint32_t dave_vm_free(dave_vm_t *v, uint64_t *base, uint64_t *size,
                 }
             if (rb < ab || re > aend) return DAVE_STATUS_UNABLE_TO_FREE_VM;
 
+            /* El trozo tiene que estar ENTERO dentro de UNA reserva.  Un
+             * rango que cruza dos alloc_base distintos —un placeholder
+             * PARTIDO, que deja cada trozo con su propia base de asignacion—
+             * no se libera a secas: UNABLE_TO_FREE_VM (virtual.c:552), y el
+             * MEM_COALESCE_PLACEHOLDERS existe justo para ese caso. */
+            for (uint64_t a = rb; a < re; ) {
+                int j = find_at(v, a);
+                if (j < 0) return DAVE_STATUS_UNABLE_TO_FREE_VM;
+                if (v->r[j].alloc_base != ab) return DAVE_STATUS_UNABLE_TO_FREE_VM;
+                a = v->r[j].base + v->r[j].size;
+            }
+
             uint64_t freed = 0;
             for (uint64_t a = rb; a < re; ) {
                 int j = find_at(v, a);

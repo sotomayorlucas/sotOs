@@ -302,7 +302,7 @@ uint32_t dave_nt_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
 }
 
 static uint32_t check_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
-                               int *acota)
+                               uint64_t *out_lo, uint64_t *out_hi)
 {
     uint64_t lo = 0, hi = 0, align = 0;
     uint32_t st = dave_nt_addr_req(c, ext, count, &lo, &hi, &align);
@@ -310,7 +310,8 @@ static uint32_t check_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
      * recorre las potencias de dos y espera INVALID_PARAMETER en TODAS
      * (virtual.c:1826-1890). */
     if (st == DAVE_STATUS_SUCCESS && align) return DAVE_STATUS_INVALID_PARAMETER;
-    *acota = (lo || hi) ? 1 : 0;
+    *out_lo = lo;
+    *out_hi = hi;
     return st;
 }
 
@@ -321,7 +322,11 @@ static uint32_t check_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
  * `InheritDisposition`, y llegaron los dos ultimos.  Sin parametros
  * extendidos ES la otra llamada, asi que delega — tener dos implementaciones
  * del mismo mapeo seria el defecto de siempre. */
-static uint32_t nt_map_view(void *ctx, const uint64_t *args, uint64_t *out);
+static uint32_t nt_map_view_impl(void *ctx, const uint64_t *args, uint64_t *out,
+                                 uint64_t lo, uint64_t hi);
+
+static uint32_t nt_map_view(void *ctx, const uint64_t *args, uint64_t *out)
+{ return nt_map_view_impl(ctx, args, out, 0, 0); }
 
 static uint32_t nt_map_view_ex(void *ctx, const uint64_t *args, uint64_t *out)
 {
@@ -331,11 +336,10 @@ static uint32_t nt_map_view_ex(void *ctx, const uint64_t *args, uint64_t *out)
     uint32_t count = DAVE_ARG_U32(args[8]);
     if (count && !args[7]) return DAVE_STATUS_INVALID_PARAMETER;
 
-    int acota = 0;
+    uint64_t lo = 0, hi = 0;
     if (count) {
-        uint32_t st = check_addr_req(c, args[7], count, &acota);
+        uint32_t st = check_addr_req(c, args[7], count, &lo, &hi);
         if (st != DAVE_STATUS_SUCCESS) return st;
-        if (acota) { dave_nt_unmodeled(c, "NtMapViewOfSectionEx", 0); return DAVE_STATUS_NOT_IMPLEMENTED; }
     }
 
     uint64_t a[10];
@@ -349,10 +353,11 @@ static uint32_t nt_map_view_ex(void *ctx, const uint64_t *args, uint64_t *out)
     a[7] = 1;                       /* ViewShare  */
     a[8] = DAVE_ARG_U32(args[5]);   /* AllocationType · ULONG, en la PILA */
     a[9] = DAVE_ARG_U32(args[6]);   /* Protect       · idem */
-    return nt_map_view(ctx, a, out);
+    return nt_map_view_impl(ctx, a, out, lo, hi);
 }
 
-static uint32_t nt_map_view(void *ctx, const uint64_t *args, uint64_t *out)
+static uint32_t nt_map_view_impl(void *ctx, const uint64_t *args, uint64_t *out,
+                                 uint64_t lo, uint64_t hi)
 {
     (void)out;
     dave_io_ctx_t *c = ctx;
@@ -404,6 +409,19 @@ static uint32_t nt_map_view(void *ctx, const uint64_t *args, uint64_t *out)
     if (args[5] && c->mem.read(c->mem.user, args[5], &off, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
 
+    /* SI VIENE UNA BASE CON zero_bits, LA BASE TIENE QUE CUMPLIRLO.  Va ANTES
+     * del MAPPED_ALIGNMENT: el oraculo mide `ptr + 0x1000` con
+     * `zero_bits = get_zero_bits(ptr2 >> 1)` y espera INVALID_PARAMETER_4
+     * (virtual.c:1538), no MAPPED_ALIGNMENT — que es lo que pide la linea de
+     * abajo (:1546) cuando el zero_bits SI se cumple y lo que falla es la
+     * granularidad.  La forma MASCARA (>= 32) no es un conteo: se deja pasar. */
+    {
+        uint32_t zb = DAVE_ARG_U32(args[3]);
+        if (want_base && zb && zb < 32) {
+            if (want_base >> (32 - zb)) return DAVE_STATUS_INVALID_PARAMETER_4;
+        }
+    }
+
     /* LA BASE, SI VIENE DADA, TAMBIEN VA A 64 KiB · igual que el offset.  El
      * oraculo mide `ptr + 42` y `ptr + 0x1000` (virtual.c:1523, :1530): una
      * base alineada a pagina pero no a granularidad es MAPPED_ALIGNMENT. */
@@ -420,8 +438,8 @@ static uint32_t nt_map_view(void *ctx, const uint64_t *args, uint64_t *out)
     if (off + view > o->sec_size) return DAVE_STATUS_INVALID_VIEW_SIZE;
 
     uint64_t base = want_base, size = view;
-    st = dave_vm_alloc(c->vm, &base, &size, args[3],
-                       DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, prot);
+    st = dave_vm_alloc_in(c->vm, &base, &size, args[3],
+                          DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, prot, lo, hi, 0);
     if (st != DAVE_STATUS_SUCCESS) {
         sec_prov(c, DAVE_PRED_MAP, "NtMapViewOfSection", o->obj_id, st, 0);
         return st;

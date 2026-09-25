@@ -199,7 +199,12 @@ static uint32_t nt_free_vm(void *ctx, const uint64_t *args, uint64_t *out)
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !c->vm || !args) return DAVE_STATUS_INVALID_PARAMETER;
-    if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+    /* El handle 0 NO es «un proceso ajeno»: es INVALIDO, y el oraculo lo mide
+     * con NULL (virtual.c:2211) esperando INVALID_HANDLE.  «Ajeno» es un
+     * handle valido de OTRO proceso, que es otra cosa y se cuenta. */
+    int who = dave_nt_process_self(c, args[0]);
+    if (who < 0) return DAVE_STATUS_INVALID_HANDLE;
+    if (who == 0) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
     if (!args[1] || !args[2]) return DAVE_STATUS_ACCESS_VIOLATION;
 
     uint64_t base = 0, size = 0;

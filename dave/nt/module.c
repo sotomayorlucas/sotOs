@@ -285,7 +285,6 @@ int dave_module_build_ntdll_ex(uint8_t *img, size_t cap, uint64_t base,
         "RtlAcquireResourceExclusive",
         "RtlReleaseResource",
         "RtlFindExportedRoutineByName",
-        "RtlGetEnabledExtendedFeatures",
         "RtlIsEcCode",
         /* `NtQuerySystemTime` y `NtGetTickCount` ESTAN en la tabla Nt* y aun
          * asi no se exportaban.

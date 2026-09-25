@@ -478,15 +478,16 @@ int main(void)
         chk(MAPEX(1) == S_INVP_,
             "ni una direccion por encima del maximo de usuario");
 
-        /* Y UN RANGO VALIDO QUE DE VERDAD ACOTA · daVE no puede COLOCAR la
-         * vista dentro de un rango, asi que lo DICE.  Devolver una direccion
-         * FUERA del rango seria peor que fallar: el programa pidio un limite
-         * precisamente porque le importa. */
+        /* Y UN RANGO VALIDO QUE DE VERDAD ACOTA · daVE COLOCA la vista dentro
+         * de [LowestStartingAddress, HighestEndingAddress].  Devolver una
+         * direccion FUERA del rango seria peor que fallar: el programa pidio
+         * un limite precisamente porque le importa. */
         put64(PB, 0); put64(PS, 0x1000); put64(POF, 0);
         put64(REQ + 8, 0x20001000ull - 1);
-        chk(MAPEX(1) == DAVE_STATUS_NOT_IMPLEMENTED,
-            "un rango valido que acota: NOT_IMPLEMENTED y contado · una "
-            "direccion fuera del rango seria peor que fallar");
+        chk(MAPEX(1) == DAVE_STATUS_SUCCESS,
+            "un rango valido que acota se coloca dentro del rango");
+        chk(get64(PB) + get64(PS) <= 0x20001000ull,
+            "la vista no se sale del HighestEndingAddress");
     }
 
     printf("dave_section_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

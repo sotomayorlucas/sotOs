@@ -1714,7 +1714,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.mod[b->ctx.n_mod].name = g_next_image;
     b->ctx.n_mod++;
     b->ctx.mod[b->ctx.n_mod].base = DAVE_NTDLL_BASE;
-    b->ctx.mod[b->ctx.n_mod].size = DAVE_MODULE_MIN_SIZE;
+    b->ctx.mod[b->ctx.n_mod].size = g_ntinfo.size;
     b->ctx.mod[b->ctx.n_mod].name = "ntdll.dll";
     b->ctx.n_mod++;
     /* EL BITMAP DE LA VENTANA · una pagina, mapeada y REGISTRADA en el modelo.

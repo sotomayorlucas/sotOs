@@ -728,6 +728,18 @@ DN_EXPORT u32 NtGetTickCount(void)
     return (u32)((t * mult) >> 24);
 }
 
+/* `RtlGetEnabledExtendedFeatures` · la interseccion entre `mask` y las
+ * caracteristicas XState habilitadas.  daVE no habilita ninguna, asi que
+ * devuelve 0: el oraculo lo trata como «no hay XState» y se salta la bateria
+ * (virtual.c:1993).  Era un stub NOT_IMPLEMENTED (0xC0000002 leido como u64),
+ * que el test leia como un feature_mask inventado y comparaba contra un
+ * EnabledFeatures en cero — un tell. */
+DN_EXPORT u64 RtlGetEnabledExtendedFeatures(u64 mask)
+{
+    (void)mask;
+    return 0;
+}
+
 /* ── `RtlWaitOnAddress` · UN FUTEX, Y daVE TIENE UN SOLO HILO ────────────
  *
  * «Esperar en una direccion» es: si el valor sigue siendo el que creo, duermo;
