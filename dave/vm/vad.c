@@ -635,19 +635,23 @@ uint32_t dave_vm_free(dave_vm_t *v, uint64_t *base, uint64_t *size,
             return DAVE_STATUS_SUCCESS;
         }
 
-        /* Tamaño CERO · la reserva entera, y la base tiene que ser la suya.
-         * Aceptar otra cosa dejaria media reserva viva con el programa
-         * creyendo que la solto entera — y la siguiente reserva fallaria por
-         * un conflicto que el programa no puede explicar. */
-        if (b != v->r[i].alloc_base) return DAVE_STATUS_FREE_VM_NOT_AT_BASE;
+        /* Tamaño CERO · suelta la reserva DESDE la base hacia el final.  La
+         * base tiene que ser la de una REGION, no un punto cualquiera de
+         * adentro: virtual.c:2217 mide «adentro de una region» y exige
+         * FREE_VM_NOT_AT_BASE, y :2275 mide «base de region» y exige SUCCESS
+         * — soltando desde ahi hasta el final, sin llevarse por delante el
+         * trozo que quedo ANTES (que pertenece a otra reserva re-hecha). */
+        if (b != v->r[i].base && b != v->r[i].alloc_base)
+            return DAVE_STATUS_FREE_VM_NOT_AT_BASE;
 
         uint64_t ab = v->r[i].alloc_base;
         uint64_t released = 0;
         for (int j = 0; j < v->n; ) {
-            if (v->r[j].alloc_base == ab) { released += v->r[j].size; remove_at(v, j); }
-            else ++j;
+            if (v->r[j].alloc_base == ab && v->r[j].base >= b) {
+                released += v->r[j].size; remove_at(v, j);
+            } else ++j;
         }
-        *base = ab;
+        *base = b;
         *size = released;
         return DAVE_STATUS_SUCCESS;
     }
@@ -665,6 +669,15 @@ uint32_t dave_vm_free(dave_vm_t *v, uint64_t *base, uint64_t *size,
      * que no tenia. */
     if (v->r[i].state != DAVE_MEM_COMMIT)
         return DAVE_STATUS_FREE_VM_NOT_AT_BASE;
+    /* Un HUECO dentro del rango es UNABLE_TO_FREE_VM · no se puede soltar el
+     * respaldo de lo que no esta (virtual.c:2256: el rango cruza un hueco que
+     * dejo un MEM_RELEASE previo).  El primer trozo ya se comprobo arriba; esto
+     * mira el resto. */
+    for (uint64_t a = db; a < de; ) {
+        int k = find_at(v, a);
+        if (k < 0) return DAVE_STATUS_UNABLE_TO_FREE_VM;
+        a = v->r[k].base + v->r[k].size;
+    }
     for (uint64_t a = db; a < de; ) {
         int k = find_at(v, a);
         if (k < 0) { a += PG; continue; }

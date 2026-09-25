@@ -83,12 +83,32 @@ static int s4_map_run(void *user, uint64_t vaddr, uint64_t n_pages, int prot)
     size_t bytes = (size_t)(n_pages * DAVE_PAGE_SIZE);
     seL4_CapRights_t r = rights_of(prot);
 
-    reservation_t res = vspace_reserve_range_at(m->client, (void *)(uintptr_t)vaddr,
-                                                bytes, r, 1 /* cacheable */);
-    if (res.res == NULL) {
-        printf("[dave] map_run · reserve(0x%lx,%zu) fallo\n",
-               (unsigned long)vaddr, bytes);
-        return -1;
+    /* REUTILIZAR UNA RESERVA QUE YA CUBRE EL RANGO.
+     *
+     * Un `NtFreeVirtualMemory` parcial desmapea un trozo de una reserva grande
+     * y la DEJA (una reserva cubierta a medias no se libera).  El re-commit de
+     * ese trozo cae aqui con el rango YA apartado: pedir OTRA reserva sobre el
+     * mismo sitio falla con «range not available» y el programa recibe
+     * INSUFFICIENT_RESOURCES por una direccion que el modelo daba por buena
+     * (virtual.c:2250).  Si ya hay una reserva que lo cubre entero, se usa esa
+     * y no se vuelve a registrar. */
+    reservation_t res;
+    int reused = 0;
+    for (int i = 0; i < m->n_res; ++i) {
+        uint64_t rb = m->res[i].vaddr;
+        uint64_t re = rb + m->res[i].n_pages * DAVE_PAGE_SIZE;
+        if (vaddr >= rb && vaddr + bytes <= re) {
+            res = m->res[i].res; reused = 1; break;
+        }
+    }
+    if (!reused) {
+        res = vspace_reserve_range_at(m->client, (void *)(uintptr_t)vaddr,
+                                      bytes, r, 1 /* cacheable */);
+        if (res.res == NULL) {
+            printf("[dave] map_run · reserve(0x%lx,%zu) fallo\n",
+                   (unsigned long)vaddr, bytes);
+            return -1;
+        }
     }
 
     for (uint64_t i = 0; i < n_pages; ++i) {
@@ -117,7 +137,7 @@ static int s4_map_run(void *user, uint64_t vaddr, uint64_t n_pages, int prot)
              * servidor raiz, en una asercion dentro de vspace.c. */
             if (i) vspace_unmap_pages(m->client, (void *)(uintptr_t)vaddr,
                                       (size_t)i, seL4_PageBits, m->vka);
-            vspace_free_reservation(m->client, res);
+            if (!reused) vspace_free_reservation(m->client, res);
             return -1;
         }
 
@@ -133,10 +153,12 @@ static int s4_map_run(void *user, uint64_t vaddr, uint64_t n_pages, int prot)
         }
     }
 
-    m->res[m->n_res].vaddr   = vaddr;
-    m->res[m->n_res].n_pages = n_pages;
-    m->res[m->n_res].res     = res;
-    m->n_res++;
+    if (!reused) {
+        m->res[m->n_res].vaddr   = vaddr;
+        m->res[m->n_res].n_pages = n_pages;
+        m->res[m->n_res].res     = res;
+        m->n_res++;
+    }
     return 0;
 }
 
