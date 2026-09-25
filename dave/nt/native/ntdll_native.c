@@ -740,6 +740,49 @@ DN_EXPORT u64 RtlGetEnabledExtendedFeatures(u64 mask)
     return 0;
 }
 
+/* `RtlFindExportedRoutineByName` · la exportacion por nombre es una busqueda
+ * binaria sobre la tabla ORDENADA de exportaciones del PE.  No es un stub ni
+ * un puntero a una tabla a mano: es el mismo algoritmo que usa el cargador, y
+ * por eso sirve tanto para el ntdll sintetizado como para la COPIA mapeada
+ * (virtual.c:2138, :2140) — las dos tienen la misma estructura, a distinto
+ * base. */
+static int dn_streq(const char *a, const char *b)
+{
+    while (*a && *b && *a == *b) { ++a; ++b; }
+    return (int)(u8)*a - (int)(u8)*b;
+}
+
+DN_EXPORT void *RtlFindExportedRoutineByName(void *base, const char *name)
+{
+    if (!base || !name) return 0;
+    const u8 *b = (const u8 *)base;
+    if (b[0] != 'M' || b[1] != 'Z') return 0;
+    u32 e = *(const u32 *)(b + 0x3C);              /* e_lfanew */
+    if (*(const u32 *)(b + e) != 0x00004550u) return 0;  /* "PE\0\0" */
+    const u8 *opt = b + e + 4 + 20;                /* optional header */
+    u16 magic = *(const u16 *)opt;
+    u32 ddir  = (magic == 0x020Bu) ? 112 : 96;     /* DataDirectory */
+    u32 ed    = *(const u32 *)(opt + ddir);        /* export RVA */
+    if (!ed) return 0;
+    u32 n_names = *(const u32 *)(b + ed + 24);
+    u32 afun    = *(const u32 *)(b + ed + 28);
+    u32 anam    = *(const u32 *)(b + ed + 32);
+    u32 aord    = *(const u32 *)(b + ed + 36);
+    u32 lo = 0, hi = n_names;
+    while (lo < hi) {
+        u32 mid = (lo + hi) >> 1;
+        const char *n = (const char *)(b + *(const u32 *)(b + anam + mid * 4));
+        int c = dn_streq(name, n);
+        if (c == 0) {
+            u16 ord = *(const u16 *)(b + aord + mid * 2);
+            u32 rva = *(const u32 *)(b + afun + (u32)ord * 4);
+            return (void *)(b + rva);
+        }
+        if (c < 0) hi = mid; else lo = mid + 1;
+    }
+    return 0;
+}
+
 /* ── `RtlWaitOnAddress` · UN FUTEX, Y daVE TIENE UN SOLO HILO ────────────
  *
  * «Esperar en una direccion» es: si el valor sigue siendo el que creo, duermo;

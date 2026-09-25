@@ -1516,11 +1516,39 @@ static uint32_t nt_sip(void *ctx, const uint64_t *args, uint64_t *out)
     return DAVE_STATUS_INVALID_INFO_CLASS;
 }
 
+/* NtQuerySystemInformationEx(Class, InputBuffer, InputBufferLength,
+ *                            Buffer, Length, *ReturnLength) · la version con
+ * buffer de entrada.  Ninguna de las clases que daVE atiende LO USA, asi que
+ * relega a `nt_qsi` con los tres argumentos de salida — dos implementaciones
+ * del mismo switch serian el defecto de siempre. */
+static uint32_t nt_qsi_ex(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    uint64_t a[4];
+    a[0] = args[0];   /* Class            */
+    a[1] = args[3];   /* Buffer           */
+    a[2] = args[4];   /* Length           */
+    a[3] = args[5];   /* *ReturnLength    */
+    return nt_qsi(ctx, a, out);
+}
+
+/* NtGetCurrentProcessorNumber · daVE corre en UNA cpu.  En x64 real esto no es
+ * un syscall (es un `mov` sobre el GS), pero daVE lo tiene en la tabla: la
+ * respuesta honesta es 0, que coincide ademas con STATUS_SUCCESS. */
+static uint32_t nt_get_processor_number(void *ctx, const uint64_t *args,
+                                        uint64_t *out)
+{
+    (void)ctx; (void)args;
+    if (out) *out = 0;
+    return 0;
+}
+
 int dave_info_register(void)
 {
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
         { "NtQueryInformationProcess", nt_qip },
         { "NtQuerySystemInformation",  nt_qsi },
+        { "NtQuerySystemInformationEx", nt_qsi_ex },
+        { "NtGetCurrentProcessorNumber", nt_get_processor_number },
         { "NtQueryPerformanceCounter", nt_qpc },
         { "NtQueryInformationThread",  nt_qit },
         { "NtSetInformationThread",    nt_sit },

@@ -4201,17 +4201,17 @@ static int cmd_dave_run(seL4_CPtr orch_ep, const char *name)
 }
 
 /* cmd_dave_list / cmd_linux_bins · pedirle a orch el inventario del binstore.
- * La lista sale por el serial de orch (firehose), no por esta consola. */
+ * La lista sale por la CONSOLA del operador (orch la pinta en el fb). */
 static int cmd_dave_list(seL4_CPtr orch_ep)
 {
-    printf("[sotshell] dave list · pidiendo el inventario .exe/.macho (mirar el firehose)\n");
+    printf("[sotshell] dave list · inventario .exe/.macho\n");
     seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_DAVE_LIST, 0, 0, 0));
     return 0;
 }
 
 static int cmd_linux_bins(seL4_CPtr orch_ep)
 {
-    printf("[sotshell] linux-bins · pidiendo el inventario Linux (mirar el firehose)\n");
+    printf("[sotshell] linux-bins · inventario Linux\n");
     seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_LINUX_BINS, 0, 0, 0));
     return 0;
 }
@@ -4778,8 +4778,8 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         printf("  (filesystem rooted at '/': merged view — synthetic /etc,/bin · real Alpine /usr,/lib · writable /tmp · cd/pwd/relative paths work · any other command runs for REAL via busybox)\n");
         printf("  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
         printf("  shell [--trusted]         · interactive busybox sh -i.  --trusted = Tier-0e OPERATOR shell with REAL egress (pip install / python3 reach the internet); bare = Tier-2 canary (same as bbsh)\n");
-        printf("  dave [<nombre.exe>|list]  · Windows/daVE.  `dave` solo = bateria fija; `dave <nombre.exe>` = un .exe suelto por nombre; `dave list` = el inventario .exe/.macho.  La salida va al firehose.\n");
-        printf("  linux-bins                · listar los binarios Linux del binstore (inventario, por el firehose).\n");
+        printf("  dave [<nombre.exe>|list]  · Windows/daVE.  `dave` solo = bateria fija; `dave <nombre.exe>` = un .exe suelto por nombre; `dave list` = el inventario .exe/.macho en la consola.\n");
+        printf("  linux-bins                · listar los binarios Linux del binstore (inventario, en la consola).\n");
         printf("  inject-script <path>      · read a Python script from sotfs and spawn it via python3.12-static -c\n");
         printf("  tcc <path>                · SP1 · spawn embedded TinyCC trusted · argv [tcc,-B/tmp,-nostdlib,-run,<path>] · compile+run a freestanding C source\n");
         printf("  execmap-test              · SP1 PR 4 · spawn a trusted fixture that mmaps RWX + executes the writable page (exec OK)\n");

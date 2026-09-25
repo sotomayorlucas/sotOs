@@ -139,7 +139,7 @@ static int starts(const char *s, const char *p)
 int main(void)
 {
     printf("dave_info_unit\n");
-    chk(dave_info_register() == 6, "se registran las 6 Nt* de informacion");
+    chk(dave_info_register() == 8, "se registran las 8 Nt* de informacion");
 
     grp("1 · SystemHandleInformation · el largo VIENE con el error");
     {

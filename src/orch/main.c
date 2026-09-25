@@ -1534,16 +1534,32 @@ static int name_has_suffix(const char *n, const char *suf)
     return nl >= sl && strcmp(n + nl - sl, suf) == 0;
 }
 
+/* Escribe UNA linea a la CONSOLA DEL OPERADOR (el GTK window, via el fb)
+ * ADEMAS del firehose (printf).  Los inventarios salian solo por el serial de
+ * orch y el operador tenia que «mirar el firehose» — ahora los ve en su propia
+ * consola.  En headless (sin fb) `console_fb_puts` es un no-op y el firehose
+ * sigue siendo el unico registro. */
+static void op_echo(const char *line)
+{
+    printf("%s", line);
+    console_fb_puts(line);
+}
+
 static void orch_handle_dave_list(void)
 {
     static char names[SOTFS_BINSTORE_MAX_ENTRIES][SOTFS_BINSTORE_NAME_BYTES];
     long n = binstore_list_names(names, SOTFS_BINSTORE_MAX_ENTRIES);
-    if (n < 0) { printf("[dave] list · binstore no disponible (rc=%ld)\n", n);
+    if (n < 0) { char err[48];
+                 snprintf(err, sizeof(err), "[dave] list · binstore no disponible (rc=%ld)\n", n);
+                 op_echo(err);
                  seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0)); return; }
-    printf("[dave] .exe/.macho disponibles · correr con `dave <nombre>`:\n");
+    op_echo("[dave] .exe/.macho disponibles · correr con `dave <nombre>`:\n");
     for (long i = 0; i < n; ++i)
-        if (name_has_suffix(names[i], ".exe") || name_has_suffix(names[i], ".macho"))
-            printf("  %s\n", names[i]);
+        if (name_has_suffix(names[i], ".exe") || name_has_suffix(names[i], ".macho")) {
+            char line[SOTFS_BINSTORE_NAME_BYTES + 4];
+            snprintf(line, sizeof(line), "  %s\n", names[i]);
+            op_echo(line);
+        }
     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
 }
 
@@ -1551,12 +1567,17 @@ static void orch_handle_linux_bins(void)
 {
     static char names[SOTFS_BINSTORE_MAX_ENTRIES][SOTFS_BINSTORE_NAME_BYTES];
     long n = binstore_list_names(names, SOTFS_BINSTORE_MAX_ENTRIES);
-    if (n < 0) { printf("[linux-bins] binstore no disponible (rc=%ld)\n", n);
+    if (n < 0) { char err[48];
+                 snprintf(err, sizeof(err), "[linux-bins] binstore no disponible (rc=%ld)\n", n);
+                 op_echo(err);
                  seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0)); return; }
-    printf("[linux-bins] binarios Linux del binstore (coreutils por persona con prefijo <distro>-):\n");
+    op_echo("[linux-bins] binarios Linux del binstore (coreutils por persona con prefijo <distro>-):\n");
     for (long i = 0; i < n; ++i)
-        if (!name_has_suffix(names[i], ".exe") && !name_has_suffix(names[i], ".macho"))
-            printf("  %s\n", names[i]);
+        if (!name_has_suffix(names[i], ".exe") && !name_has_suffix(names[i], ".macho")) {
+            char line[SOTFS_BINSTORE_NAME_BYTES + 4];
+            snprintf(line, sizeof(line), "  %s\n", names[i]);
+            op_echo(line);
+        }
     seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
 }
 

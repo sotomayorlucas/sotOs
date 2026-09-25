@@ -409,6 +409,11 @@ static uint32_t nt_map_view_impl(void *ctx, const uint64_t *args, uint64_t *out,
     if (args[5] && c->mem.read(c->mem.user, args[5], &off, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
 
+    /* Pedir una base CONCRETA y ademas una ventana es una contradiccion · el
+     * sistema elige la base O el programa la fija, no las dos (virtual.c:1875:
+     * `ptr` no-NULL con `HighestEndingAddress` → INVALID_PARAMETER). */
+    if (want_base && (lo || hi)) return DAVE_STATUS_INVALID_PARAMETER;
+
     /* SI VIENE UNA BASE CON zero_bits, LA BASE TIENE QUE CUMPLIRLO.  Va ANTES
      * del MAPPED_ALIGNMENT: el oraculo mide `ptr + 0x1000` con
      * `zero_bits = get_zero_bits(ptr2 >> 1)` y espera INVALID_PARAMETER_4
