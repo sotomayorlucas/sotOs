@@ -480,7 +480,13 @@ uint32_t dave_vm_free(dave_vm_t *v, uint64_t *base, uint64_t *size,
 
     uint64_t b = down(*base, PG);
     int i = find_at(v, b);
-    if (i < 0) return DAVE_STATUS_MEMORY_NOT_ALLOCATED;
+    /* PRESERVE sobre un HUECO aparta un placeholder nuevo (virtual.c:562) —
+     * no es «no hay nada», es el inverso del COALESCE.  Las demas operaciones
+     * necesitan que YA exista una region. */
+    if (i < 0 &&
+        !((free_type & DAVE_MEM_RELEASE) &&
+          (free_type & DAVE_MEM_PRESERVE_PLACEHOLDER)))
+        return DAVE_STATUS_MEMORY_NOT_ALLOCATED;
 
     /* ── LIBERAR PRESERVANDO EL PLACEHOLDER ───────────────────────────────
      *
@@ -499,7 +505,27 @@ uint32_t dave_vm_free(dave_vm_t *v, uint64_t *base, uint64_t *size,
         uint64_t rs = up(*size, PG);
         uint64_t rb = down(*base, PG);
         int k = find_at(v, rb);
-        if (k < 0) return DAVE_STATUS_MEMORY_NOT_ALLOCATED;
+        if (k < 0) {
+            /* EL HUECO LIBRE SE CONVIERTE EN PLACEHOLDER · `MEM_RELEASE |
+             * PRESERVE_PLACEHOLDER` sobre espacio libre no es un error: aparta
+             * un hueco que no existia (virtual.c:562).  Es la operacion
+             * inversa del COALESCE, y la usa el test justo despues de fundir
+             * tres placeholders de vuelta a hueco. */
+            if (!range_free(v, rb, rs)) return DAVE_STATUS_CONFLICTING_ADDRESSES;
+            dave_vm_region_t r;
+            memset(&r, 0, sizeof(r));
+            r.base = rb;
+            r.size = rs;
+            r.alloc_base = rb;
+            r.alloc_protect = DAVE_PAGE_NOACCESS;
+            r.state = DAVE_MEM_RESERVE;
+            r.placeholder = 1;
+            if (!insert_at(v, slot_for(v, rb), &r))
+                return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+            *base = rb;
+            *size = rs;
+            return DAVE_STATUS_SUCCESS;
+        }
         int ph = v->r[k].placeholder;
         if (ph == 0) return DAVE_STATUS_CONFLICTING_ADDRESSES;
         if (ph == 1 && v->r[k].base == rb && v->r[k].size == rs)

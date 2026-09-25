@@ -861,6 +861,31 @@ int main(void)
         put64(PB, ph); put64(PS, 0x10000);
         chk(EXALLOC(DAVE_MEM_RESERVE | DAVE_MEM_COMMIT | PH_REP, RX) == 0,
             "y se vuelve a ocupar, con OTRA proteccion");
+
+        /* CARVE · `MEM_RELEASE|PRESERVE` sobre un HUECO libre aparta un
+         * placeholder NUEVO (virtual.c:562) · el inverso del COALESCE. */
+        put64(PB, 0); put64(PS, 0x10000);
+        chk(EXALLOC(DAVE_MEM_RESERVE, RW) == 0, "una reserva normal para el carve");
+        uint64_t car = get64(PB);
+        put64(PB, car); put64(PS, 0x10000);
+        { uint64_t a[4] = { DAVE_CURRENT_PROCESS, PB, PS, DAVE_MEM_RELEASE };
+          chk(dave_nt_dispatch(&C, dave_nt_by_name("NtFreeVirtualMemory")->id,
+                               a, &out) == 0,
+              "se libera entera · queda un hueco"); }
+        put64(PB, car); put64(PS, 0x4000);
+        { uint64_t a[4] = { DAVE_CURRENT_PROCESS, PB, PS,
+                            DAVE_MEM_RELEASE | PH_PRE };
+          chk(dave_nt_dispatch(&C, dave_nt_by_name("NtFreeVirtualMemory")->id,
+                               a, &out) == 0,
+              "PRESERVE sobre el hueco aparta un placeholder (carve)"); }
+        chk(get64(PB) == car, "la base no se movio");
+        chk(get64(PS) == 0x4000, "y el tamaño es el pedido");
+        { uint64_t a[6] = { DAVE_CURRENT_PROCESS, car, 0, MBI, 48, PRL };
+          chk(dave_nt_dispatch(&C, dave_nt_by_name("NtQueryVirtualMemory")->id,
+                               a, &out) == 0, "se consulta"); }
+        chk(get32(MBI + 32) == DAVE_MEM_RESERVE,
+            "el hueco quedo RESERVADO · es un placeholder");
+        chk(get32(MBI + 16) == NOACC, "y sin acceso · hueco apartado, no memoria");
     }
 
     grp("PR · MEM_RELEASE CON TAMAÑO · suelta un TROZO, no la reserva");
