@@ -291,8 +291,12 @@ uint32_t dave_vm_alloc_in(dave_vm_t *v, uint64_t *base, uint64_t *size,
          * Y la coincidencia es EXACTA · ocupar media region pide ademas
          * `MEM_SPLIT_PLACEHOLDER`, que es otra operacion.  El oraculo lo mide
          * pidiendo 0x1000 sobre un placeholder de 0x10000 y exigiendo
-         * CONFLICTING_ADDRESSES (virtual.c:391). */
-        uint64_t rb = down(*base, GRAN);
+         * CONFLICTING_ADDRESSES (virtual.c:391).
+         *
+         * La base va a PAGINA, no a granularidad de 64 KiB: un placeholder
+         * puede arrancar en una direccion que no es multiplo de 64 KiB (el
+         * trozo de abajo de un split, virtual.c:568), y reemplazarlo es legal. */
+        uint64_t rb = down(*base, PG);
         uint64_t rs = up(*size, PG);
         int i = *base ? find_at(v, rb) : -1;
         if (i < 0 || v->r[i].placeholder != 1 ||
@@ -575,16 +579,15 @@ uint32_t dave_vm_free(dave_vm_t *v, uint64_t *base, uint64_t *size,
         if (want != cend - cb)
             return DAVE_STATUS_CONFLICTING_ADDRESSES;
 
-        /* Se libera el rango fundido entero · todo vuelve a ser LIBRE. */
-        uint64_t removed = 0;
-        for (int j = 0; j < v->n; ) {
-            if (v->r[j].base >= cb && v->r[j].base + v->r[j].size <= cend) {
-                removed += v->r[j].size;
-                remove_at(v, j);
-            } else ++j;
-        }
+        /* Se FUNDEN en UNO · el primero crece y los demas desaparecen.  NO se
+         * liberan: un placeholder fundido SIGUE SIENDO placeholder (virtual.c:568
+         * lo reemplaza justo despues con MEM_REPLACE_PLACEHOLDER).  Devolverlos
+         * a LIBRE aqui romperia ese reemplazo. */
+        v->r[k].size = cend - cb;
+        int j = k + 1;
+        while (j < v->n && v->r[j].base < cend) remove_at(v, j);
         *base = cb;
-        *size = removed ? removed : (cend - cb);
+        *size = cend - cb;
         return DAVE_STATUS_SUCCESS;
     }
 
