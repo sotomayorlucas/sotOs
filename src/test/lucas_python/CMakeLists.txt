@@ -1,4 +1,4 @@
-# L11-β-2 · Static CPython 3.12 binary for LUCAS execution.
+# L11--2 · Static CPython 3.12 binary for LUCAS execution.
 #
 # Source: python-build-standalone (astral-sh) release 20260510 ·
 #   cpython-3.12.13+20260510-x86_64-unknown-linux-musl-lto+static-full.tar.zst
@@ -12,17 +12,17 @@
 #   strip -o external/python/python3.12-static python/install/bin/python3.12
 #   rm -rf cpython-* python/
 #
-# Provenance · stripped binary (δ-1 reference):
+# Provenance · stripped binary (-1 reference):
 #   sha256: 9a5ea4d5431896b1a9778cacf61f42bc7966d0e1b9703959ddce2215ba5fcfff
 #   size:   24430960 bytes (24 MB)
 #   type:   ELF 64-bit LSB executable, x86-64, statically linked, stripped
 #
-# δ-1 STATUS · scaffold only.  CPIO embed (in src/orch/CMakeLists.txt) is
+# -1 STATUS · scaffold only.  CPIO embed (in src/orch/CMakeLists.txt) is
 # DISABLED · 24 MB binary balloons sotOs-lucas-orch.elf to 26 MB which
 # exceeds root's spawn budget (allocman frame allocation fails during
 # anomaly + orch ELF segment load).  Confirmed empirically on 2026-05-23.
 #
-# δ-2 path forward · load python lazily from virtio-blk (sotfs.img is
+# -2 path forward · load python lazily from virtio-blk (sotfs.img is
 # 4 MiB · too small for 24 MB binary · add second virtio-blk OR grow it).
 # A spawn entry in src/root/main.c already attempts the spawn (logs
 # `[orch] SPAWN 'python3.12-static' not found in CPIO`) as a marker.

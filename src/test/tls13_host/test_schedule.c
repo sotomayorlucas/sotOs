@@ -2,7 +2,7 @@
  *
  * Validation mode: RFC 8448 §3 "Simple 1-RTT Handshake" ANCHOR (authoritative).
  * Golden hex copied byte-for-byte from https://www.rfc-editor.org/rfc/rfc8448.txt §3.
- * Suite TLS_AES_128_GCM_SHA256 (0x1301, SHA-256) — identical to ε1, values apply directly.
+ * Suite TLS_AES_128_GCM_SHA256 (0x1301, SHA-256) — identical to 1, values apply directly.
  *
  * We feed the RFC ECDHE shared secret + the two transcript hashes into our C
  * key schedule and assert every derived secret / key / iv matches the RFC.
@@ -49,7 +49,7 @@ static void unhex(const char *hex, uint8_t *out, int n){
 #define RFC_S_AP_KEY  "9f02283b6c9c07efc26bb9f2ac92e356"
 #define RFC_S_AP_IV   "cf782b88dd83549aadf1e984"
 
-/* ── ε2 task 7(c): P-384 key-schedule vector (48-byte IKM) ───────────────────
+/* ── 2 task 7(c): P-384 key-schedule vector (48-byte IKM) ───────────────────
  * Proves the keysched IKM-length change (tls13_hkdf_extract honors
  * s->ecdhe_shared_len) is correct for P-384.  ECDHE = oracle_ecdh.py's P384
  * SHARED (48B X-coordinate); the golden is the SAME RFC 8446 §7.1 ladder run
@@ -67,7 +67,7 @@ static void unhex(const char *hex, uint8_t *out, int n){
 #define P384_S_HS_IV  "037f57d43c762516f7c25274"
 #define P384_MASTER   "45dc58dcac04033bd7bac639290511acea8aa387172689dfe2c260609e3c6716"
 
-/* ── ε3 task A2: SHA-384 key schedule (suite 0x1302, TLS_AES_256_GCM_SHA384) ──
+/* ── 3 task A2: SHA-384 key schedule (suite 0x1302, TLS_AES_256_GCM_SHA384) ──
  * The STRUCTURAL change: H=SHA-384, HLEN=48 → every secret/finished is 48B, the
  * AEAD key is 32B (AES-256), iv stays 12B.  Goldens are the INDEPENDENT Python
  * SHA-384 ladder (oracle_schedule.py "SHA-384 (suite 0x1302)" block), NOT a C
@@ -97,7 +97,7 @@ int main(void){
     tls13_sess_t s; memset(&s,0,sizeof s);
     uint8_t th_chsh[32], th_full[32];
     unhex(RFC_ECDHE, s.ecdhe_shared, 32);
-    s.ecdhe_shared_len = 32;   /* X25519/P-256 path: 32B IKM (byte-identical to ε1) */
+    s.ecdhe_shared_len = 32;   /* X25519/P-256 path: 32B IKM (byte-identical to 1) */
     unhex(RFC_TH_CHSH, th_chsh, 32);
     unhex(RFC_TH_FULL, th_full, 32);
 
@@ -142,7 +142,7 @@ int main(void){
     assert(memcmp(k, s.c_ap_key, 16)==0 && "c_ap_key matches independent derive");
     assert(memcmp(iv, s.c_ap_iv, 12)==0 && "c_ap_iv matches independent derive");
 
-    /* ── ε2 task 7(c): P-384 key schedule with a 48-byte IKM ────────────────
+    /* ── 2 task 7(c): P-384 key schedule with a 48-byte IKM ────────────────
      * Run the SAME tls13_key_schedule_handshake with ecdhe_shared_len==48 and
      * assert every handshake secret/key/iv + master match the independent
      * Python 48B-IKM ladder (oracle_schedule.py).  This is the only behavior the
@@ -163,12 +163,12 @@ int main(void){
         assert(hexeq(p.master_secret, P384_MASTER, 32) && "P-384 master secret (48B IKM)");
     }
 
-    /* ── ε3 task A2: SHA-384 key schedule (suite 0x1302) ────────────────────
+    /* ── 3 task A2: SHA-384 key schedule (suite 0x1302) ────────────────────
      * Drive the SAME tls13_key_schedule_handshake/_application with
      * s.suite = tls13_suite_by_id(0x1302) → H=SHA-384, HLEN=48, key=32B.  Assert
      * every secret/finished/key/iv (48B / 32B / 12B) matches the independent
      * Python SHA-384 ladder (oracle_schedule.py "SHA-384 (suite 0x1302)").  This
-     * is the structural ε3 change; the SHA-256 anchors above prove 0x1301 stays
+     * is the structural 3 change; the SHA-256 anchors above prove 0x1301 stays
      * byte-identical (regression). */
     {
         tls13_sess_t q; memset(&q,0,sizeof q);

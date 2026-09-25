@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # verify_sign.py — INDEPENDENT RSA-PSS verify of the C signer's CertificateVerify
 # signature.  Reads hex lines from stdin.  The authority: if cryptography rejects,
-# the C EMSA-PSS encoding is wrong (the ζ false-green trap — do NOT self-verify).
+# the C EMSA-PSS encoding is wrong (the  false-green trap — do NOT self-verify).
 #
-#   ε1 (sigalg 0x0804): rsa_pss_rsae_sha256, sLen=32, over a 130-byte content blob.
+#   1 (sigalg 0x0804): rsa_pss_rsae_sha256, sLen=32, over a 130-byte content blob.
 #     labels: N, E, CONTENT, SIG, SIGBAD
-#   ε3 (sigalg 0x0805): rsa_pss_rsae_sha384, sLen=48, over a 146-byte content blob.
+#   3 (sigalg 0x0805): rsa_pss_rsae_sha384, sLen=48, over a 146-byte content blob.
 #     labels: N, E, CONTENT384, SIG384, SIGBAD384  (SHA-384, MGF1-SHA-384, salt=48)
 import sys
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
@@ -48,8 +48,8 @@ def verify_block(tag, content_key, sig_key, sigbad_key, hash_alg, slen):
         print("%s PSS TAMPER REJECTED OK" % tag)
 
 
-# ε1: SHA-256 path (0x0804) — must stay green (regression).
+# 1: SHA-256 path (0x0804) — must stay green (regression).
 verify_block("SHA256", "CONTENT", "SIG", "SIGBAD", hashes.SHA256(), 32)
 
-# ε3: SHA-384 path (0x0805) — new.  146-byte blob, MGF1-SHA-384, salt=48.
+# 3: SHA-384 path (0x0805) — new.  146-byte blob, MGF1-SHA-384, salt=48.
 verify_block("SHA384", "CONTENT384", "SIG384", "SIGBAD384", hashes.SHA384(), 48)

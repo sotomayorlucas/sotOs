@@ -1,4 +1,4 @@
-/* sotOs · net-synth · γ-3-γ-2a · in-process TLS 1.2 loopback self-handshake.
+/* sotOs · net-synth · -3--2a · in-process TLS 1.2 loopback self-handshake.
  * Proves BearSSL's engine + cert + RNG run on-target, with no transport. */
 #ifndef NET_SYNTH_TLS_SELFTEST_H
 #define NET_SYNTH_TLS_SELFTEST_H

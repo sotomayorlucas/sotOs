@@ -88,7 +88,7 @@ for name, val in checks:
     print(f"  {status:4} {name:12} {got}")
 print("oracle reproduces RFC 8448 §3:", "PASS" if ok else "FAIL")
 
-# ── ε2 task 7(c): P-384 key-schedule vector (48-byte IKM) ───────────────────
+# ── 2 task 7(c): P-384 key-schedule vector (48-byte IKM) ───────────────────
 # Proves the keysched IKM-length change (tls13_hkdf_extract uses
 # s->ecdhe_shared_len) is correct for P-384: the SAME RFC 8446 §7.1 ladder run
 # with a 48-byte ECDHE shared secret (from oracle_ecdh.py's P384 SHARED) and a
@@ -120,7 +120,7 @@ print(f"  s_hs_key     {p384_s_hs_key.hex()}")
 print(f"  s_hs_iv      {p384_s_hs_iv.hex()}")
 print(f"  master       {p384_master.hex()}")
 
-# ── ε3 task A2: SHA-384 key-schedule vector (suite 0x1302) ───────────────────
+# ── 3 task A2: SHA-384 key-schedule vector (suite 0x1302) ───────────────────
 # INDEPENDENT re-derivation of the RFC 8446 §7.1 ladder run with H=SHA-384 /
 # HLEN=48 (NOT a mirror of the C — pure stdlib hmac/hashlib here).  This is the
 # structural change 0x1302 (TLS_AES_256_GCM_SHA384) brings: every secret /
@@ -190,7 +190,7 @@ print(f"  c_ap_iv      {s384_c_ap_iv.hex()}")
 print(f"  s_ap_key     {s384_s_ap_key.hex()}")
 print(f"  s_ap_iv      {s384_s_ap_iv.hex()}")
 
-# ── ε3 task A2: RFC 4231 §4.5 HMAC-SHA-384 known-answer vector (Test Case 4) ──
+# ── 3 task A2: RFC 4231 §4.5 HMAC-SHA-384 known-answer vector (Test Case 4) ──
 # Anchors the br_sha384_vtable HMAC wiring independently of the schedule.  Key =
 # 0x01..0x19 (25B), Data = 0xcd × 50.  Pinned from RFC 4231 §4.5 (authoritative).
 # The C test (test_keysched.c) drives tls13_hkdf_extract(key, data) — which is

@@ -1,9 +1,9 @@
 #include <lucas/vfs.h>
-#include <lucas/backends_python_stdlib.h>  /* L11-γ · U2 provides */
+#include <lucas/backends_python_stdlib.h>  /* L11- · U2 provides */
 #include <lucas/backends_sysroot.h>        /* tcc-libc · /usr musl sysroot */
 #include "backends_doom_wad.h"             /* doom · /doom1.wad WAD backend */
 #include "backends_cacert.h"               /* egress · /etc/ssl/cert.pem real CA bundle */
-#include <sotos/path_matcher.h>             /* γ · F_persistence sensitive-path detector */
+#include <sotos/path_matcher.h>             /*  · F_persistence sensitive-path detector */
 
 #include "state.h"
 #include <string.h>
@@ -24,7 +24,7 @@ extern vfs_mount_t lucas_sotfs_var_mount(void);   /* install-arc · writable /va
 extern vfs_mount_t lucas_etc_union_mount(void);   /* install-arc P1b · writable /etc (honey base + sotfs upper) */
 extern vfs_mount_t lucas_pty_mount(void);
 extern vfs_mount_t lucas_shm_mount(void);    /* U4 · /dev/shm backend */
-/* L11-γ · lucas_python_stdlib_mount declared in <lucas/backends_python_stdlib.h>;
+/* L11- · lucas_python_stdlib_mount declared in <lucas/backends_python_stdlib.h>;
  * defined by U2 in src/lucas/backends_python_stdlib.c. */
 
 const vfs_mount_t *vfs_resolve(struct lucas_state *st,
@@ -73,7 +73,7 @@ const vfs_mount_t *vfs_resolve(struct lucas_state *st,
      * install vectors (crontab, unit files, shell rc, freedesktop autostart)
      * MUST route to the writable sotfs backend rather than vfs_static_ops
      * (which is read-only and returns -ENOENT for unknown paths).  Without
-     * this alias the malware's open(O_CREAT) calls silently fail and the γ
+     * this alias the malware's open(O_CREAT) calls silently fail and the 
      * demo never persists anything · post-simreboot `cat /etc/crontab`
      * returns -ENOENT instead of the lie.  Mirrors the V-CANARY-ALIAS
      * pattern · sotfs_resolve_path accepts the leading-slash path as-is. */
@@ -137,7 +137,7 @@ void vfs_install_defaults(struct lucas_state *st) {
     st->mount_table[1].ops           = &vfs_static_ops;
     st->mount_table[1].backend_state = vfs_static_state();
 
-    /* sotFS-α Phase 2: writable in-memory DPO graph backend at /tmp. */
+    /* sotFS- Phase 2: writable in-memory DPO graph backend at /tmp. */
     st->mount_table[2] = lucas_sotfs_mount();
 
     /* L10: PTY backend at /dev/p (covers /dev/ptmx + /dev/pts/N). */
@@ -153,7 +153,7 @@ void vfs_install_defaults(struct lucas_state *st) {
     st->mount_table[5].ops        = &vfs_static_ops;
     /* (no backend_state needed for static_vfs · uses global table) */
 
-    /* L11-γ scaffold · /install/lib for Python stdlib zip (slot 6). */
+    /* L11- scaffold · /install/lib for Python stdlib zip (slot 6). */
     st->mount_table[6] = lucas_python_stdlib_mount();
 
     /* Install-arc · /usr as a writable OVERLAY (sotfs upper + sysroot base, slot 7).
@@ -201,5 +201,5 @@ void vfs_install_defaults(struct lucas_state *st) {
      * smoke harness, then augmented with the U4 mount on a second line. */
     printf("[lucas] vfs: installed mount table (4 entries · /proc + / + /tmp + /dev/p) + U4 /dev/shm\n");
     printf("[vfs] /lib mount installed (MS-M5 scaffold · placeholder)\n");
-    printf("[vfs] /install/lib mount installed (L11-γ · stdlib zip)\n");
+    printf("[vfs] /install/lib mount installed (L11- · stdlib zip)\n");
 }

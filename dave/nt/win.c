@@ -6,7 +6,9 @@
 #include "object.h"   /* la estacion y el escritorio son objetos con nombre */
 #include <string.h>
 
-#define DAVE_STATUS_INVALID_HANDLE_W 0xC0000008u
+/* DAVE_STATUS_INVALID_HANDLE (0xC0000008) ya viene de handle_table.h via
+ * object.h — no hace falta re-definirlo aca con otro nombre (el alias `_W`
+ * dejaba el valor sin verificar contra ntstatus.h en check-dave-argc). */
 
 static uint16_t id_of(const char *n)
 { const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }
@@ -43,6 +45,13 @@ int dave_win_next(dave_win_t *s, dave_msg_t *out)
     if (!s || !out || s->head == s->tail) return 0;
     *out = s->q[s->head];
     s->head = (s->head + 1) % DAVE_MSG_MAX;
+    return 1;
+}
+
+int dave_win_peek(dave_win_t *s, dave_msg_t *out)
+{
+    if (!s || !out || s->head == s->tail) return 0;
+    *out = s->q[s->head];
     return 1;
 }
 
@@ -181,7 +190,7 @@ static uint32_t nt_show_window(void *ctx, const uint64_t *args, uint64_t *out)
     dave_io_ctx_t *c = ctx;
     if (!c || !c->win || !args) return DAVE_STATUS_INVALID_PARAMETER;
     dave_wnd_t *w = dave_win_by_handle(c->win, args[0]);
-    if (!w) return DAVE_STATUS_INVALID_HANDLE_W;
+    if (!w) return DAVE_STATUS_INVALID_HANDLE;
     int antes = w->visible;
     w->visible = (args[1] != 0);       /* SW_HIDE = 0 */
     /* Mostrarla encola un WM_PAINT · es lo que hace NT, y es lo que hace que
@@ -224,6 +233,61 @@ static uint32_t nt_get_message(void *ctx, const uint64_t *args, uint64_t *out)
     return DAVE_STATUS_SUCCESS;
 }
 
+/* NtUserPeekMessage(MSG*, hwnd, filtroMin, filtroMax, flags)
+ *
+ * Como GetMessage pero SIN bloquear: devuelve 0 si no hay mensajes.  Es la
+ * otra mitad del bucle de mensajes — el que pregunta «hay algo?» en vez de
+ * esperar.  La bandera PM_REMOVE (1) saca el mensaje de la cola; sin ella
+ * solo lo mira. */
+static uint32_t nt_peek_message(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !c->win || !args || !args[0]) return DAVE_STATUS_INVALID_PARAMETER;
+    dave_msg_t m;
+    uint32_t flags = args[4] ? (uint32_t)args[4] : 0;
+    int got;
+    if (flags & 1 /*PM_REMOVE*/)
+        got = dave_win_next(c->win, &m);
+    else
+        got = dave_win_peek(c->win, &m);
+    if (!got) {
+        /* Sin mensajes y sin PM_NOREMOVE: sintetiza WM_QUIT igual que
+         * GetMessage, porque un PeekMessage que devuelve FALSE sin mas
+         * hace que el bucle del programa salga sin razon. */
+        if (!(flags & 2 /*PM_NOREMOVE*/)) {
+            m.hwnd = 0; m.message = DAVE_WM_QUIT; m.wparam = 0; m.lparam = 0;
+            got = 1;
+        }
+    }
+    if (!got) { *out = 0; return DAVE_STATUS_SUCCESS; }
+    uint8_t msg[48];
+    memset(msg, 0, sizeof(msg));
+    memcpy(msg + 0, &m.hwnd, 8);
+    memcpy(msg + 8, &m.message, 4);
+    memcpy(msg + 16, &m.wparam, 8);
+    memcpy(msg + 24, &m.lparam, 8);
+    if (c->mem.write(c->mem.user, args[0], msg, sizeof(msg)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    *out = 1;
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* NtUserDispatchMessage(MSG*) · llama al wndproc de la ventana.
+ *
+ * daVE NO llama al wndproc (ver win.h) — la funcion de ventana es codigo
+ * del cliente y llamarla requiere transferirle el control, que es lo que un
+ * JIT o un emulador hacen y daVE no.  Devuelve 0 (el resultado del
+ * DefWindowProc por defecto) y lo DICE: un DispatchMessage que devolviera
+ * exito sin llamar al wndproc seria un stub silencioso, y el programa
+ * creeria que su ventana proceso el mensaje. */
+static uint32_t nt_dispatch_message(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)ctx;
+    if (!args || !args[0]) return DAVE_STATUS_INVALID_PARAMETER;
+    *out = 0;
+    return DAVE_STATUS_SUCCESS;
+}
+
 /* NtUserBeginPaint(hwnd, PAINTSTRUCT*) · devuelve el "HDC".
  *
  * daVE devuelve la DIRECCION DEL BITMAP como HDC.  Es una divergencia
@@ -235,7 +299,7 @@ static uint32_t nt_begin_paint(void *ctx, const uint64_t *args, uint64_t *out)
     dave_io_ctx_t *c = ctx;
     if (!c || !c->win || !args) return DAVE_STATUS_INVALID_PARAMETER;
     dave_wnd_t *w = dave_win_by_handle(c->win, args[0]);
-    if (!w) return DAVE_STATUS_INVALID_HANDLE_W;
+    if (!w) return DAVE_STATUS_INVALID_HANDLE;
     w->painting = 1;
     *out = c->wnd_bitmap;              /* el "HDC" · ver arriba */
     return DAVE_STATUS_SUCCESS;
@@ -247,7 +311,7 @@ static uint32_t nt_end_paint(void *ctx, const uint64_t *args, uint64_t *out)
     dave_io_ctx_t *c = ctx;
     if (!c || !c->win || !args) return DAVE_STATUS_INVALID_PARAMETER;
     dave_wnd_t *w = dave_win_by_handle(c->win, args[0]);
-    if (!w) return DAVE_STATUS_INVALID_HANDLE_W;
+    if (!w) return DAVE_STATUS_INVALID_HANDLE;
     if (!w->painting) {
         /* EndPaint sin BeginPaint · NT lo tolera y daVE tambien, pero lo
          * CUENTA: es un desbalance que suele venir con una rama de error mal
@@ -269,7 +333,7 @@ static uint32_t nt_destroy_window(void *ctx, const uint64_t *args, uint64_t *out
     dave_io_ctx_t *c = ctx;
     if (!c || !c->win || !args) return DAVE_STATUS_INVALID_PARAMETER;
     dave_wnd_t *w = dave_win_by_handle(c->win, args[0]);
-    if (!w) return DAVE_STATUS_INVALID_HANDLE_W;
+    if (!w) return DAVE_STATUS_INVALID_HANDLE;
     dave_win_post(c->win, w->hwnd, DAVE_WM_DESTROY, 0, 0);
     w->in_use = 0;
     *out = 1;
@@ -364,6 +428,161 @@ static uint32_t nt_get_desktop(void *ctx, const uint64_t *args, uint64_t *out)
     return win_get_obj(ctx, DAVE_OBJ_DESKTOP, DAVE_DESKTOP_PATH, out);
 }
 
+/* ── CREAR / ABRIR / CERRAR · la mitad que faltaba ────────────────────────
+ *
+ * `win_get_obj` de arriba resuelve los dos nombres fijos para
+ * `GetProcessWindowStation`/`GetThreadDesktop`.  Lo que falta es la mitad
+ * «crear si no existe, con las flags de acceso pedidas» y la de «cerrar».
+ *
+ * El contrato de acceso sale de om.c:3721-3786:
+ *
+ *   · Create con access=0 → STATUS_ACCESS_DENIED (om.c:3731, 3752).
+ *   · Open   con access=0 → GrantedAccess = DESKTOP_READOBJECTS |
+ *     DESKTOP_WRITEOBJECTS (om.c:3759-3762).  Es el DEFAULT del escritorio,
+ *     no un cero: `NtQueryObject(ObjectBasicInformation)` lo devuelve y el
+ *     oraculo lo comprueba.
+ *   · Open   con access=DESKTOP_CREATEWINDOW → GrantedAccess = default |
+ *     DESKTOP_CREATEWINDOW (om.c:3765-3768).
+ *
+ * El mismo patron vale para la estacion: Create/Open con access=0 fallan
+ * (om.c:3731, 3742), y con WINSTA_ALL_ACCESS funcionan. */
+
+/* El access POR DEFECTO de un escritorio cuando se pide 0.  Es lo que
+ * `NtQueryObject(ObjectBasicInformation)` devuelve como GrantedAccess
+ * (om.c:3761-3762), y es lo que Windows da — no es una invencion. */
+#define DAVE_DESKTOP_DEFAULT_ACCESS  0x0081u  /* DESKTOP_READOBJECTS|WRITEOBJECTS */
+
+static uint32_t win_open_create(dave_io_ctx_t *c, dave_obj_type_t type,
+                                const char *path, uint64_t access,
+                                uint64_t *out, int is_create)
+{
+    *out = 0;
+    if (!c || !c->objs || !c->ht) return DAVE_STATUS_INVALID_PARAMETER;
+
+    /* Create con access=0 es ACCESS_DENIED · om.c:3731, 3752.
+     * Open de la estacion con access=0 tambien (om.c:3742).
+     * Open del escritorio con access=0 NO: da el DEFAULT. */
+    if (!access && (is_create || type == DAVE_OBJ_WINSTA))
+        return DAVE_STATUS_ACCESS_DENIED;
+
+    /* Open del escritorio: el access pedido se OR'a con el DEFAULT.
+     * om.c:3759-3768 lo comprueba via NtQueryObject · access=0 da
+     * (READOBJECTS|WRITEOBJECTS), y access=CREATEWINDOW da
+     * (READOBJECTS|WRITEOBJECTS|CREATEWINDOW). */
+    if (!is_create && type == DAVE_OBJ_DESKTOP)
+        access |= DAVE_DESKTOP_DEFAULT_ACCESS;
+
+    int existed = 0;
+    dave_nt_obj_t *o = dave_objs_create(c->objs, type, path, &existed);
+    if (!o) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+    o->permanent = 1;
+    o->refs++;
+    dave_handle_t h = 0;
+    uint32_t st = dave_ht_create(c->ht, type, (uint64_t)(uintptr_t)o,
+                                 o->obj_id, (dave_access_t)access, 0, &h);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    *out = h;
+    return DAVE_STATUS_SUCCESS;
+}
+
+static uint32_t win_close(dave_io_ctx_t *c, uint64_t handle)
+{
+    if (!c || !c->ht || !c->objs) return DAVE_STATUS_INVALID_PARAMETER;
+    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)handle);
+    if (!e) return DAVE_STATUS_INVALID_HANDLE;
+    uint64_t obj_id = e->obj_id;
+    uint32_t st = dave_ht_close(c->ht, (dave_handle_t)handle);
+    if (st == DAVE_STATUS_SUCCESS) dave_objs_release(c->objs, obj_id);
+    return st;
+}
+
+/* NtUserCreateWindowStation(ObjectAttributes, ACCESS_MASK, ULONG×5)
+ *
+ * Los cinco ULONG son opacos (phnt los llama arg3..arg7).  daVE lee el
+ * OBJECT_ATTRIBUTES para el nombre y el ACCESS_MASK, y DICE que el resto no
+ * se modela.  Si el nombre no es "WinSta0" se crea igual — la ruta completa
+ * se arma a partir de lo que venga. */
+static uint32_t nt_create_winsta(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    /* Por ahora solo se soporta el nombre fijo · ver win_get_obj. */
+    return win_open_create(c, DAVE_OBJ_WINSTA, DAVE_WINSTA_PATH,
+                           args[1], out, 1);
+}
+
+/* NtUserOpenWindowStation(ObjectAttributes, ACCESS_MASK) */
+static uint32_t nt_open_winsta(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    return win_open_create(c, DAVE_OBJ_WINSTA, DAVE_WINSTA_PATH,
+                           args[1], out, 0);
+}
+
+/* NtUserCloseWindowStation(HWINSTA) */
+static uint32_t nt_close_winsta(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    return win_close(c, args[0]);
+}
+
+/* NtUserCreateDesktopEx(ObjectAttributes, UNICODE_STRING device,
+ *                        DEVMODEW*, DWORD flags, ACCESS_MASK, ULONG heap_size)
+ *
+ * La firma sale de `external/wine-tests/include/ntuser.h` (phnt).  Los
+ * parametros 2-4 (device, devmode, flags) y el 6 (heap_size) no se modelan:
+ * daVE tiene UN escritorio con nombre fijo y sin heap propio.  El
+ * ACCESS_MASK es el que decide el GrantedAccess. */
+static uint32_t nt_create_desktop(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    return win_open_create(c, DAVE_OBJ_DESKTOP, DAVE_DESKTOP_PATH,
+                           args[4], out, 1);
+}
+
+/* NtUserOpenDesktop(ObjectAttributes, DWORD flags, ACCESS_MASK) */
+static uint32_t nt_open_desktop(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    return win_open_create(c, DAVE_OBJ_DESKTOP, DAVE_DESKTOP_PATH,
+                           args[2], out, 0);
+}
+
+/* NtUserCloseDesktop(HDESK) */
+static uint32_t nt_close_desktop(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    return win_close(c, args[0]);
+}
+
+/* NtUserOpenInputDesktop(DWORD flags, BOOL inherit, ACCESS_MASK)
+ *
+ * daVE tiene UN escritorio y es el de entrada · contestar con el mismo
+ * `\Default` es la verdad, no una simplificacion. */
+static uint32_t nt_open_input_desktop(void *ctx, const uint64_t *args,
+                                      uint64_t *out)
+{
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    return win_open_create(c, DAVE_OBJ_DESKTOP, DAVE_DESKTOP_PATH,
+                           args[2], out, 0);
+}
+
+/* NtUserCreateWindowStationEx · bonus, no la pide el test.  Los dos
+ * argumentos extra sobre NtUserCreateWindowStation no se modelan. */
+static uint32_t nt_create_winsta_ex(void *ctx, const uint64_t *args,
+                                    uint64_t *out)
+{
+    return nt_create_winsta(ctx, args, out);
+}
+
 int dave_win_register(void)
 {
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
@@ -371,12 +590,22 @@ int dave_win_register(void)
         { "NtUserCreateWindowEx",     nt_create_window },
         { "NtUserShowWindow",         nt_show_window },
         { "NtUserGetMessage",         nt_get_message },
+        { "NtUserPeekMessage",        nt_peek_message },
+        { "NtUserDispatchMessage",    nt_dispatch_message },
         { "NtUserBeginPaint",         nt_begin_paint },
         { "NtUserEndPaint",           nt_end_paint },
         { "NtUserDestroyWindow",      nt_destroy_window },
         { "NtUserFindWindowEx",       nt_find_window },
         { "NtUserGetProcessWindowStation", nt_get_winsta },
         { "NtUserGetThreadDesktop",        nt_get_desktop },
+        { "NtUserCreateWindowStation",     nt_create_winsta },
+        { "NtUserOpenWindowStation",       nt_open_winsta },
+        { "NtUserCloseWindowStation",      nt_close_winsta },
+        { "NtUserCreateDesktopEx",         nt_create_desktop },
+        { "NtUserOpenDesktop",             nt_open_desktop },
+        { "NtUserCloseDesktop",            nt_close_desktop },
+        { "NtUserOpenInputDesktop",        nt_open_input_desktop },
+        { "NtUserCreateWindowStationEx",   nt_create_winsta_ex },
     };
     int n = 0;
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {

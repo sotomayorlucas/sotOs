@@ -9,7 +9,7 @@ static int eq(const uint8_t*a,const char*hex){
 static int eqn(const uint8_t*a,const char*hex,int n){
     for(int i=0;i<n;i++){ unsigned v; sscanf(hex+2*i,"%2x",&v); if(a[i]!=(uint8_t)v) return 0; } return 1; }
 int main(void){
-    /* SHA-256 path (suite=NULL → default): regression, byte-identical to ε1. */
+    /* SHA-256 path (suite=NULL → default): regression, byte-identical to 1. */
     uint8_t emptyhash[32]; tls13_transcript_hash(NULL,(const uint8_t*)"",0,emptyhash);
     assert(eq(emptyhash,"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
     uint8_t secret[32]={0}, out[32];
@@ -21,7 +21,7 @@ int main(void){
     tls13_hkdf_extract(NULL,NULL,0,(const uint8_t*)"",0,prk);
     assert(eq(prk,"b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"));
 
-    /* ── ε3 task A2: RFC 4231 §4.5 HMAC-SHA-384 known-answer vector ──────────
+    /* ── 3 task A2: RFC 4231 §4.5 HMAC-SHA-384 known-answer vector ──────────
      * Anchors the br_sha384_vtable HMAC wiring INDEPENDENTLY of the schedule.
      * tls13_hkdf_extract is HMAC(salt=key, ikm=data); driving it with the 0x1302
      * suite (→ SHA-384) over RFC 4231 Test Case 4 (key=0x01..0x19 25B,

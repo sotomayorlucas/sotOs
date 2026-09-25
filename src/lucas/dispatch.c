@@ -111,7 +111,7 @@ int64_t lucas_sys_unlink          (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_unlinkat        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_pread64         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_pwrite64        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-/* L11-α-1 · Python compatibility stubs (handlers_python.c) */
+/* L11--1 · Python compatibility stubs (handlers_python.c) */
 int64_t lucas_sys_futex           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_msync           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_preadv          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -138,7 +138,7 @@ int64_t lucas_sys_clock_getres    (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_umask           (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_setrlimit       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getrusage       (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-/* sotNet-α · socket-syscall ABI stubs (spec §12.8.4) */
+/* sotNet- · socket-syscall ABI stubs (spec §12.8.4) */
 int64_t lucas_sys_socket          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_connect         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_accept          (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -156,7 +156,7 @@ int64_t lucas_sys_getpeername     (lucas_state_t *, uint64_t, uint64_t, uint64_t
 int64_t lucas_sys_socketpair      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_setsockopt      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_getsockopt      (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-/* L11-α-4 · close the 3 ENOSYS gaps for CPython hello-world. */
+/* L11--4 · close the 3 ENOSYS gaps for CPython hello-world. */
 int64_t lucas_sys_gettid             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_readlinkat         (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_sched_getaffinity  (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -168,7 +168,7 @@ int64_t lucas_sys_sched_getparam        (lucas_state_t *, uint64_t, uint64_t, ui
 int64_t lucas_sys_sched_setparam        (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_sched_get_priority_max(lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 int64_t lucas_sys_sched_get_priority_min(lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
-/* OBSD-δ-1 · pledge syscall (defined in pledge.c) */
+/* OBSD--1 · pledge syscall (defined in pledge.c) */
 int64_t lucas_sys_pledge             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 /* UNVEIL-CORE · unveil syscall (defined in unveil.c) */
 int64_t lucas_sys_unveil             (lucas_state_t *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
@@ -260,7 +260,7 @@ static int64_t sys_enosys(lucas_state_t *st,
 }
 
 /*
- * lucas_dispatch_call — obsd-δ: pledge gate + handler dispatch.
+ * lucas_dispatch_call — obsd-: pledge gate + handler dispatch.
  *
  * Checks the pledge bitmask BEFORE calling the handler.  If the syscall's
  * category is not in the sotBox's pledge:
@@ -278,9 +278,9 @@ static int64_t sys_enosys(lucas_state_t *st,
 int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                              uint64_t a0, uint64_t a1, uint64_t a2,
                              uint64_t a3, uint64_t a4, uint64_t a5) {
-    /* obsd-δ: pledge check.  Skip if pledge == PLEDGE_ALL (default).
+    /* obsd-: pledge check.  Skip if pledge == PLEDGE_ALL (default).
      *
-     * OBSD-δ-2 · use pledge_check_args() instead of plain pledge_category()
+     * OBSD--2 · use pledge_check_args() instead of plain pledge_category()
      * so that openat/open with O_WRONLY|O_RDWR is routed to PLEDGE_WPATH
      * rather than the read-only PLEDGE_RPATH bit. The args array passed
      * here (a0..a5) is exactly the syscall ABI in register order. */
@@ -492,7 +492,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_creat:        return lucas_sys_creat;
         case LX_SYS_pread64:      return lucas_sys_pread64;
         case LX_SYS_pwrite64:     return lucas_sys_pwrite64;
-        /* sotNet-α · socket-syscall ABI stubs (spec §12.8.4) */
+        /* sotNet- · socket-syscall ABI stubs (spec §12.8.4) */
         case LX_SYS_socket:       return lucas_sys_socket;
         case LX_SYS_connect:      return lucas_sys_connect;
         case LX_SYS_accept:       return lucas_sys_accept;
@@ -510,7 +510,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_socketpair:   return lucas_sys_socketpair;
         case LX_SYS_setsockopt:   return lucas_sys_setsockopt;
         case LX_SYS_getsockopt:   return lucas_sys_getsockopt;
-        /* L11-α-1 · Python compatibility stubs */
+        /* L11--1 · Python compatibility stubs */
         case LX_SYS_futex:           return lucas_sys_futex;
         case LX_SYS_msync:           return lucas_sys_msync;
         case LX_SYS_preadv:          return lucas_sys_preadv;
@@ -537,7 +537,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_umask:           return lucas_sys_umask;
         case LX_SYS_setrlimit:       return lucas_sys_setrlimit;
         case LX_SYS_getrusage:       return lucas_sys_getrusage;
-        /* L11-α-4 · close the 3 ENOSYS gaps for CPython hello-world. */
+        /* L11--4 · close the 3 ENOSYS gaps for CPython hello-world. */
         case LX_SYS_gettid:               return lucas_sys_gettid;
         case LX_SYS_readlinkat:           return lucas_sys_readlinkat;
         case LX_SYS_sched_getaffinity:    return lucas_sys_sched_getaffinity;
@@ -549,7 +549,7 @@ lucas_handler_fn lucas_dispatch(unsigned int sysno) {
         case LX_SYS_sched_setparam:        return lucas_sys_sched_setparam;
         case LX_SYS_sched_get_priority_max:return lucas_sys_sched_get_priority_max;
         case LX_SYS_sched_get_priority_min:return lucas_sys_sched_get_priority_min;
-        /* OBSD-δ-1 · sotBox-self pledge narrowing. */
+        /* OBSD--1 · sotBox-self pledge narrowing. */
         case LX_SYS_pledge:               return lucas_sys_pledge;
         /* UNVEIL-CORE · sotBox-self per-path access narrowing. */
         case LX_SYS_unveil:               return lucas_sys_unveil;

@@ -196,7 +196,7 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
                     return mask;
                 }
             }
-            /* sotNet-δ · INET socket (DNS/HTTP egress).  Always writable (send
+            /* sotNet- · INET socket (DNS/HTTP egress).  Always writable (send
              * buffer); readable when a forwarded/synth datagram is queued for
              * this pid (the DNS answer) OR a connected egress TCP socket has rx
              * bytes / closed — so a poll-first client (musl getaddrinfo, busybox
@@ -212,7 +212,7 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
                     extern int orch_lwip_egress_poll_out(void *handle);
                     if (orch_lwip_egress_poll_out(st->fds[fd].lwip_sess)) mask |= IOMUX_WRITABLE;
                 } else {
-                    mask |= IOMUX_WRITABLE;   /* δ socket · send buffer always ready */
+                    mask |= IOMUX_WRITABLE;   /*  socket · send buffer always ready */
                 }
                 if (lucas_inet_poll_readable(st, fd)) mask |= IOMUX_READABLE;
                 return mask;

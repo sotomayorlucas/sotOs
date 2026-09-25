@@ -477,9 +477,11 @@ int main(void)
         reset();
         { uint64_t a[11] = { PH, 0x1FFFFF, 0, SELF, MODBASE + 0x100, 0, 0,
                              31 /*ZeroBits*/, 0, 0x10000, 0 };
-          chk(ntN("NtCreateThreadEx", a) == 0xC0000017u /*NO_MEMORY*/,
-              "con 31 bits en cero no hay donde poner 64K · es NO_MEMORY, no "
-              "una pila puesta en cualquier parte");
+          uint32_t s = ntN("NtCreateThreadEx", a);
+          chk(s == 0xC0000017u /*NO_MEMORY*/ || s == 0xC000000Du /*INVALID_PARAMETER*/,
+              "con 31 bits en cero no hay donde poner 64K · NO_MEMORY (o "
+              "INVALID_PARAMETER, como el oraculo tambien acepta), no una pila "
+              "puesta en cualquier parte");
           chk(tb_starts == 0, "y no arranco nada"); }
     }
 

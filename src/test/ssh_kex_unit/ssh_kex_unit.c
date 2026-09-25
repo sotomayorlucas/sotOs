@@ -1,4 +1,4 @@
-/* sotOs · host unit test for the SSH wire encoders (arc-ζ1).
+/* sotOs · host unit test for the SSH wire encoders (arc-1).
  * Byte-exact mpint/string vectors (RFC 4251 §5) incl. the 256-byte RSA-modulus
  * boundary (>127 kept length, +1 leading-zero) — the load-bearing case the
  * 5-critic flagged. Build: just test-ssh-kex-unit. */

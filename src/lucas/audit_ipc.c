@@ -1,4 +1,4 @@
-/* sotOs · lucas audit_ipc · γ.
+/* sotOs · lucas audit_ipc · .
  *
  * Lucas runs in orch's vspace.  audit_emit calls orch_anomaly_log_append
  * directly (no IPC, no marshalling).  set_ep is a no-op for parity.

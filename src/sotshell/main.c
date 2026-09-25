@@ -30,10 +30,10 @@
 #include <orch/proto.h>
 #include <sotabi/proto.h>         /* world-#3 · SOTABI_OP_* for the native sotctl console verb */
 #include <net-synth/response_profiles.h>   /* response_profile_name_to_kind, response_profile_kind_t */
-#include <sotguard/event.h>       /* α · PR 9 · SOTGUARD_KIND_* audit kinds */
+#include <sotguard/event.h>       /*  · PR 9 · SOTGUARD_KIND_* audit kinds */
 #include <lucas/pledge.h>         /* SPAWN-PLEDGE-CLI · PLEDGE_T_* + PLEDGE_* bits */
-#include <sotinit/proto.h>        /* β · PR 5 · SOTINIT_OP_* + sotinit_*_t */
-#include <sotcron/proto.h>        /* β · PR 9 · SOTCRON_OP_* + sotcron_*_t */
+#include <sotinit/proto.h>        /*  · PR 5 · SOTINIT_OP_* + sotinit_*_t */
+#include <sotcron/proto.h>        /*  · PR 9 · SOTCRON_OP_* + sotcron_*_t */
 #include <sotcron/timer.h>        /* SOTCRON_NAME_MAX */
 #include "parser.h"               /* v0.7 · S2 · parser layer */
 #include "glob.h"                 /* v0.7 · S2 · glob expansion */
@@ -101,13 +101,13 @@ static size_t sotshell_fb_tee_write(void *data, size_t count)
     return r;
 }
 
-/* β · PR 5 · sotinit listen EP cap in sotShell's CSpace · filled from argv[3]
+/*  · PR 5 · sotinit listen EP cap in sotShell's CSpace · filled from argv[3]
  * by orch_spawn_native.  0 when sotinit wasn't pre-spawned by root or the
  * forward mint failed · cmd_systemctl short-circuits with a "not available"
  * message in that case. */
 static seL4_CPtr g_sotinit_ep_slot = 0;
 
-/* β · PR 9 · sotcron listen EP cap in sotShell's CSpace · filled from argv[4]
+/*  · PR 9 · sotcron listen EP cap in sotShell's CSpace · filled from argv[4]
  * by orch_spawn_native.  0 when sotcron wasn't pre-spawned by root or the
  * forward mint failed · cmd_cron short-circuits with a "not available"
  * message in that case.  Minted BADGED with BADGE_SOTCRON_OPERATOR by orch
@@ -321,7 +321,7 @@ static int cmd_sotinfo(seL4_CPtr orch_ep)
             const char *slot_kind = (e->slot_index == -2) ? "zombie" :
                                      (e->slot_index >= 0)  ? "active" :
                                                               "empty";
-            /* OBSD-ζ · display the random per-sotbox pid (anti-fingerprinting),
+            /* OBSD- · display the random per-sotbox pid (anti-fingerprinting),
              * with the internal slot index in parentheses for operator clarity. */
             if (e->tier == 2) {
                 printf("              [sotBox pid=%u(slot=%d) %s] state=%-16s exit=%d %s · %d canary reads · synth_redirects=%u · curvature_alerts=%u\n",
@@ -443,13 +443,13 @@ static const char *anomaly_kind_label(uint16_t kind)
         case ANOMALY_EV_PROCD_SYNTH_FORK:     return "PROCD_SYNTH_FORK";
         case ANOMALY_EV_PROCD_DENIED_TIER3:     return "PROCD_DENIED_TIER3";
         case ANOMALY_EV_PROCD_OTHER:            return "PROCD_OTHER";
-        /* α · PR 9 · v0.26.0-persistence-substrate · audit-event labels */
+        /*  · PR 9 · v0.26.0-persistence-substrate · audit-event labels */
         case SOTGUARD_KIND_WAL_FULL_DROP:    return "WAL_FULL_DROP";
         case SOTGUARD_KIND_WAL_TORN_RECORD:  return "WAL_TORN_RECORD";
         case SOTGUARD_KIND_WAL_REPLAY_DONE:  return "WAL_REPLAY_DONE";
         case SOTGUARD_KIND_SIMREBOOT_BEGIN:  return "SIMREBOOT_BEGIN";
         case SOTGUARD_KIND_SIMREBOOT_END:    return "SIMREBOOT_END";
-        /* β · PR 11 · v0.27.0-init-cron · audit-event labels */
+        /*  · PR 11 · v0.27.0-init-cron · audit-event labels */
         case SOTGUARD_KIND_SOTINIT_SERVICE_START:  return "SOTINIT_SERVICE_START";
         case SOTGUARD_KIND_SOTINIT_SERVICE_EXIT:   return "SOTINIT_SERVICE_EXIT";
         case SOTGUARD_KIND_SOTINIT_SERVICE_FAILED: return "SOTINIT_SERVICE_FAILED";
@@ -492,7 +492,7 @@ static int cmd_anomaly_log(seL4_CPtr orch_ep)
     for (uint32_t i = 0; i < n; ++i) {
         const orch_anomaly_log_entry_t *e = &reply.entries[i];
         /* S-PID · print BOTH the load-bearing synthetic_pid (anomaly-ring index)
-         * and the OBSD-ζ display_pid the sotbox sees through getpid().
+         * and the OBSD- display_pid the sotbox sees through getpid().
          * display_pid=0 means the slot has been freed since the event was
          * logged · still show it so operators can correlate exited pids. */
         printf("  [anomaly-log] seq=%u synthetic=%u display=%u kind=%u arg0=0x%lx arg1=0x%lx  (%s)\n",
@@ -904,7 +904,7 @@ static int cmd_bench(seL4_CPtr orch_ep, const char *name)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_simreboot · α · PR 7 · userspace-only reset cascade            */
+/* cmd_simreboot ·  · PR 7 · userspace-only reset cascade            */
 /*                                                                    */
 /* Usage: simreboot                                                   */
 /* Sends SOTOS_OP_SIMREBOOT, orch runs the 5-phase cascade in its     */
@@ -928,7 +928,7 @@ static int cmd_simreboot(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_tpm_pcrs · OBSD-η · operator reads PCR 8/9/10 (sotBoot bank)   */
+/* cmd_tpm_pcrs · OBSD- · operator reads PCR 8/9/10 (sotBoot bank)   */
 /*                                                                    */
 /* Usage: tpm-pcrs                                                    */
 /* Sends ORCH_OP_TPM_PCRS, prints PCR values hex-encoded.             */
@@ -962,7 +962,7 @@ static int cmd_tpm_pcrs(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_tpm_quote · OBSD-η · operator requests TPM quote over a nonce  */
+/* cmd_tpm_quote · OBSD- · operator requests TPM quote over a nonce  */
 /*                                                                    */
 /* Usage: tpm-quote [<nonce_hex>]                                     */
 /* Default nonce: "deadbeef" if no argument supplied.                 */
@@ -1046,7 +1046,7 @@ static int cmd_tpm_quote(seL4_CPtr orch_ep, const char *nonce_hex)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_sotnet · sotNet-ζ · list active network flows                  */
+/* cmd_sotnet · sotNet- · list active network flows                  */
 /* ------------------------------------------------------------------ */
 static int cmd_sotnet(seL4_CPtr orch_ep)
 {
@@ -1619,7 +1619,7 @@ static int cmd_grep(seL4_CPtr orch_ep, const char *pattern, const char *path)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_dns_list · sotNet-ζ · list all canary domain entries            */
+/* cmd_dns_list · sotNet- · list all canary domain entries            */
 /* ------------------------------------------------------------------ */
 static int cmd_dns_list(seL4_CPtr orch_ep)
 {
@@ -1644,7 +1644,7 @@ static int cmd_dns_list(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_dns_install · sotNet-ζ · operator installs a new canary domain      */
+/* cmd_dns_install · sotNet- · operator installs a new canary domain      */
 /* ------------------------------------------------------------------ */
 static int cmd_dns_install(seL4_CPtr orch_ep, const char *domain, const char *ip_str)
 {
@@ -1677,7 +1677,7 @@ static int cmd_dns_install(seL4_CPtr orch_ep, const char *domain, const char *ip
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_dns_lookup · sotNet-ζ · canary-domain lookup tripwire           */
+/* cmd_dns_lookup · sotNet- · canary-domain lookup tripwire           */
 /*                                                                    */
 /* Client-side (Path A): we reuse the existing ORCH_OP_DNS_LIST IPC   */
 /* to pull the full canary table, then match the operator-supplied     */
@@ -1729,13 +1729,13 @@ static int cmd_dns_lookup(seL4_CPtr orch_ep, const char *domain)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_synth_trigger · sotNet-γ Phase 3-D-2 · operator-driven redirect */
+/* cmd_synth_trigger · sotNet- Phase 3-D-2 · operator-driven redirect */
 /*                                                                    */
 /* Usage: synth-trigger <a.b.c.d> <port>                            */
 /* Sends ORCH_OP_SYNTH_TRIGGER to orch · orch synthesizes a Tier 2  */
 /* sendto-style redirect via synth_record_redirect, which forwards  */
 /* to net-synth, which calls back with ORCH_OP_SYNTH_RESPONSE.    */
-/* Exercises the full γ Phase 3-D close-the-loop path on demand.      */
+/* Exercises the full  Phase 3-D close-the-loop path on demand.      */
 /* ------------------------------------------------------------------ */
 static int cmd_synth_trigger(seL4_CPtr orch_ep, const char *ip_str, const char *port_str)
 {
@@ -1767,7 +1767,7 @@ static int cmd_synth_trigger(seL4_CPtr orch_ep, const char *ip_str, const char *
     return 0;
 }
 
-/* cmd_synth_install · sotNet-γ-3-ε · operator installs a per-destination       */
+/* cmd_synth_install · sotNet--3- · operator installs a per-destination       */
 /* response_profile.  Usage: synth-install <a.b.c.d> <port> <response_profile>                  */
 /*   response_profile ∈ { c2-ack, updater, dns, bank, supply }                        */
 static int cmd_synth_install(seL4_CPtr orch_ep, const char *ip_str,
@@ -1808,12 +1808,12 @@ static int cmd_synth_install(seL4_CPtr orch_ep, const char *ip_str,
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_synth_queue · sotNet-γ Phase 3-D-2 · pending_recv introspection */
+/* cmd_synth_queue · sotNet- Phase 3-D-2 · pending_recv introspection */
 /*                                                                    */
 /* Usage: synth-queue                                               */
 /* Sends ORCH_OP_SYNTH_QUEUE_DUMP to orch · orch prints the contents */
 /* of sotnet's pending_recv table (synthetic synth responses staged  */
-/* for sotbox recvfrom · δ-D-3 will wire the consumer).               */
+/* for sotbox recvfrom · -D-3 will wire the consumer).               */
 /* ------------------------------------------------------------------ */
 static int cmd_synth_queue(seL4_CPtr orch_ep)
 {
@@ -1829,20 +1829,20 @@ static int cmd_synth_queue(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_python · L11-γ · operator runs Python code via Tier 0 sotbox    */
+/* cmd_python · L11- · operator runs Python code via Tier 0 sotbox    */
 /*                                                                    */
 /* Usage: python [--pledge <template>] "<code>"                        */
 /*                                                                    */
 /* Spawns a fresh python3.12-static sotBox under Tier 0 (pass-through) */
 /* with argv = { "python3", "-c", <code> }.  Whether Python actually   */
 /* runs depends on the orch frame budget + sotfs being able to back    */
-/* the stdlib (landed by sibling L11-γ workers).                      */
+/* the stdlib (landed by sibling L11- workers).                      */
 /*                                                                    */
 /* SPAWN-PLEDGE-CLI: pledge_mask is the resolved bitmask from the      */
 /* --pledge flag (default PLEDGE_ALL).  It is packed into the spawn    */
 /* message and applied to the new sotBox's lucas_state_t.pledge by     */
 /* sotbox_init() before the first instruction · gates the dispatch     */
-/* table per OBSD-δ semantics.                                         */
+/* table per OBSD- semantics.                                         */
 /* ------------------------------------------------------------------ */
 static int cmd_python(seL4_CPtr orch_ep, const char *code, uint64_t pledge_mask)
 {
@@ -2029,7 +2029,7 @@ static int cmd_procd_cond_test(seL4_CPtr orch_ep)
     return 0;
 }
 
-/* cmd_tls_probe · sotNet γ-3-γ-2b · spawn the BearSSL TLS client fixture.   */
+/* cmd_tls_probe · sotNet -3--2b · spawn the BearSSL TLS client fixture.   */
 static int cmd_tls_probe(seL4_CPtr orch_ep)
 {
     static orch_spawn_msg_t tp_msg;
@@ -2686,7 +2686,7 @@ static int cmd_shellhook_test(seL4_CPtr orch_ep)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_stage7_demo · γ · spawn stage7_demo.bin fixture · the sotbox   */
+/* cmd_stage7_demo ·  · spawn stage7_demo.bin fixture · the sotbox   */
 /*                   spawns at Tier-2 and writes to 4 sensitive paths */
 /*                   (crontab + bashrc + backdoor.service +           */
 /*                    backdoor.timer).  Lucas intercepts each write   */
@@ -2707,7 +2707,7 @@ static int cmd_stage7_demo(seL4_CPtr orch_ep)
             ORCH_SPAWN_BINNAME_BYTES);
     s7_msg.argc         = 1;
     s7_msg.profile      = 0;
-    s7_msg.initial_tier = 2;  /* γ · spawn at Tier-2 so F_persistence fires */
+    s7_msg.initial_tier = 2;  /*  · spawn at Tier-2 so F_persistence fires */
     s7_msg.pledge       = (uint64_t)-1;  /* PLEDGE_ALL */
     size_t off = 0;
     size_t l = strlen(s7_argv[0]) + 1;
@@ -3506,7 +3506,7 @@ static uint64_t shell_resolve_pledge(const char *arg, int *ok)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_systemctl · β · PR 5 · operator-driven sotinit query verbs     */
+/* cmd_systemctl ·  · PR 5 · operator-driven sotinit query verbs     */
 /*                                                                    */
 /* Usage: systemctl <list|status|start|stop> [name]                   */
 /*                                                                    */
@@ -3570,7 +3570,7 @@ static int cmd_systemctl(int argc, char **argv)
 }
 
 /* ------------------------------------------------------------------ */
-/* cmd_cron · β · PR 9 · operator-driven sotcron query verbs          */
+/* cmd_cron ·  · PR 9 · operator-driven sotcron query verbs          */
 /*                                                                    */
 /* Usage: cron <list|now> [name]                                      */
 /*                                                                    */
@@ -4175,6 +4175,47 @@ static int cmd_dave(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* cmd_dave_run · `dave <nombre.exe>` · un .exe SUELTO por nombre.
+ * El nombre (hasta 64 bytes) viaja en los MR 0..7.  La salida del .exe va al
+ * serial de orch (el firehose en `run-4pane`), igual que la bateria `dave`. */
+static int cmd_dave_run(seL4_CPtr orch_ep, const char *name)
+{
+    char nbuf[64];
+    memset(nbuf, 0, sizeof(nbuf));
+    size_t l = strlen(name);
+    if (l >= sizeof(nbuf)) l = sizeof(nbuf) - 1;
+    memcpy(nbuf, name, l);
+
+    seL4_Word words[8];
+    memcpy(words, nbuf, sizeof(nbuf));
+    for (int k = 0; k < 8; ++k) seL4_SetMR(k, words[k]);
+
+    printf("[sotshell] dave %s · cargando como caja de ABI NT\n", nbuf);
+    seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_DAVE_RUN, 0, 0, 8);
+    info = seL4_Call(orch_ep, info);
+    if (seL4_MessageInfo_get_label(info) != 0) {
+        printf("[sotshell] dave %s · NO esta en el binstore (ver `dave list`)\n", nbuf);
+        return -1;
+    }
+    return 0;
+}
+
+/* cmd_dave_list / cmd_linux_bins · pedirle a orch el inventario del binstore.
+ * La lista sale por el serial de orch (firehose), no por esta consola. */
+static int cmd_dave_list(seL4_CPtr orch_ep)
+{
+    printf("[sotshell] dave list · pidiendo el inventario .exe/.macho (mirar el firehose)\n");
+    seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_DAVE_LIST, 0, 0, 0));
+    return 0;
+}
+
+static int cmd_linux_bins(seL4_CPtr orch_ep)
+{
+    printf("[sotshell] linux-bins · pidiendo el inventario Linux (mirar el firehose)\n");
+    seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_LINUX_BINS, 0, 0, 0));
+    return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* cmd_install · ORCH_OP_INSTALL · install-arc P0.2                    */
 /* ------------------------------------------------------------------ */
@@ -4341,7 +4382,7 @@ static int cmd_interactive(seL4_CPtr orch_ep)
 /* ------------------------------------------------------------------ */
 /* execute_pipeline · v0.7 · S2 · run a parsed pipeline               */
 /*                                                                    */
-/* δ-1 scope:                                                         */
+/* -1 scope:                                                         */
 /*  - n_cmds == 1 with stdout redirection · capture output via install. */
 /*  - n_cmds  > 1 · log "pipes not yet supported · running first      */
 /*    command only" and dispatch the first command's argv.            */
@@ -4714,7 +4755,14 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "glibc") == 0)    return cmd_glibc(orch_ep);
     if (strcmp(cmd, "gnu") == 0)      return cmd_gnu(orch_ep);
     if (strcmp(cmd, "glibcdyn") == 0) return cmd_glibcdyn(orch_ep);
-    if (strcmp(cmd, "dave") == 0)     return cmd_dave(orch_ep);
+    if (strcmp(cmd, "dave") == 0) {
+        const char *arg = (line[i] == ' ') ? line + i + 1 : "";
+        while (*arg == ' ') arg++;
+        if (strcmp(arg, "list") == 0) return cmd_dave_list(orch_ep);
+        if (*arg) return cmd_dave_run(orch_ep, arg);
+        return cmd_dave(orch_ep);
+    }
+    if (strcmp(cmd, "linux-bins") == 0) return cmd_linux_bins(orch_ep);
     if (strcmp(cmd, "dpkg-install") == 0) return cmd_dpkg_install(orch_ep);
     if (strcmp(cmd, "doomwl") == 0)   return cmd_doomwl(orch_ep);
     if (strcmp(cmd, "gtkspike") == 0) return cmd_gtkspike(orch_ep);
@@ -4730,6 +4778,8 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         printf("  (filesystem rooted at '/': merged view — synthetic /etc,/bin · real Alpine /usr,/lib · writable /tmp · cd/pwd/relative paths work · any other command runs for REAL via busybox)\n");
         printf("  python [--pledge <T_*|\"promises\">] \"<code>\"  · run Python 3.12 in a fresh Tier 0 sotbox\n");
         printf("  shell [--trusted]         · interactive busybox sh -i.  --trusted = Tier-0e OPERATOR shell with REAL egress (pip install / python3 reach the internet); bare = Tier-2 canary (same as bbsh)\n");
+        printf("  dave [<nombre.exe>|list]  · Windows/daVE.  `dave` solo = bateria fija; `dave <nombre.exe>` = un .exe suelto por nombre; `dave list` = el inventario .exe/.macho.  La salida va al firehose.\n");
+        printf("  linux-bins                · listar los binarios Linux del binstore (inventario, por el firehose).\n");
         printf("  inject-script <path>      · read a Python script from sotfs and spawn it via python3.12-static -c\n");
         printf("  tcc <path>                · SP1 · spawn embedded TinyCC trusted · argv [tcc,-B/tmp,-nostdlib,-run,<path>] · compile+run a freestanding C source\n");
         printf("  execmap-test              · SP1 PR 4 · spawn a trusted fixture that mmaps RWX + executes the writable page (exec OK)\n");
@@ -4748,10 +4798,10 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         printf("  tpm-pcrs                  · read PCR 8/9/10 from the TPM (sotBoot measurement bank)\n");
         printf("  tpm-quote [<nonce>]       · request a TPM quote (signed PCR digest) over a hex nonce (default: deadbeef)\n");
         printf("  dump-heap <pid> <path>    · capture sotbox heap [brk_base,brk_top) to a sotfs file (sotGuard live-dump · ≤1 MiB)\n");
-        printf("  simreboot                 · α · PR 7 · userspace-only reset cascade · 5-phase WAL CHECKPOINT + replay-apply\n");
+        printf("  simreboot                 ·  · PR 7 · userspace-only reset cascade · 5-phase WAL CHECKPOINT + replay-apply\n");
         printf("  bbsh                      · launch an interactive busybox sh -i at Tier-2 (canary VFS) over the serial console · 'exit' to return\n");
-        printf("  systemctl <action> [unit] · β · PR 5 · operator-driven sotinit query (list|status|start|stop)\n");
-        printf("  cron <action> [timer]     · β · PR 9 · operator-driven sotcron query (list|now)\n");
+        printf("  systemctl <action> [unit] ·  · PR 5 · operator-driven sotinit query (list|status|start|stop)\n");
+        printf("  cron <action> [timer]     ·  · PR 9 · operator-driven sotcron query (list|now)\n");
         printf("  nano <path> (or edit)     · full-screen editor · arrows, ^O save, ^X exit, ^W search, ^K/^U cut, ^Z undo\n");
         return 0;
     }
@@ -4824,7 +4874,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         return cmd_simreboot(orch_ep);
     }
     if (strcmp(cmd, "systemctl") == 0) {
-        /* β · PR 5 · parse argv inline: rebuild a small argv array from the
+        /*  · PR 5 · parse argv inline: rebuild a small argv array from the
          * raw line for the cmd_systemctl helper.  We split on single spaces ·
          * names with whitespace are not yet supported (matches systemd unit-
          * name conventions where spaces would themselves be illegal). */
@@ -4856,7 +4906,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         return cmd_systemctl(local_argc, local_argv);
     }
     if (strcmp(cmd, "cron") == 0) {
-        /* β · PR 9 · parse argv inline · same single-space split pattern
+        /*  · PR 9 · parse argv inline · same single-space split pattern
          * used for systemctl above.  Two args max (action + optional timer
          * name).  Operator-driven verb · NOT in demo_commands so the
          * smoke gate stays MANUAL (the operator types `cron list` or
@@ -5098,7 +5148,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "shellhook-test") == 0) {
         return cmd_shellhook_test(orch_ep);
     }
-    /* γ · spawn the stage7-demo fixture · Tier-2 sotbox writes to
+    /*  · spawn the stage7-demo fixture · Tier-2 sotbox writes to
      * 4 sensitive paths so lucas fires F_persistence + sotfs sets
      * inode.functor_persistence=1.  Post-simreboot the lie survives. */
     if (strcmp(cmd, "stage7-demo") == 0) {
@@ -5144,7 +5194,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     if (strcmp(cmd, "execmap-test") == 0) {
         return cmd_execmap_test(orch_ep);
     }
-    /* sotNet γ-3-γ-2b · spawn the BearSSL TLS client fixture · real TLS 1.2
+    /* sotNet -3--2b · spawn the BearSSL TLS client fixture · real TLS 1.2
      * handshake against the responder over the byte-pipe. */
     if (strcmp(cmd, "tls-probe") == 0) {
         return cmd_tls_probe(orch_ep);
@@ -5300,13 +5350,13 @@ int main(int argc, char *argv[]) {
     if (argc > 2) {
         g_io_port_cap = (seL4_CPtr)atol(argv[2]);
     }
-    /* β · PR 5 · argv[3] = sotinit listen EP slot (0 if root did not
+    /*  · PR 5 · argv[3] = sotinit listen EP slot (0 if root did not
      * pre-spawn sotinit or the forward mint failed).  cmd_systemctl
      * short-circuits with a "not available" message when 0. */
     if (argc > 3) {
         g_sotinit_ep_slot = (seL4_CPtr)atol(argv[3]);
     }
-    /* β · PR 9 · argv[4] = sotcron listen EP slot (0 if root did not
+    /*  · PR 9 · argv[4] = sotcron listen EP slot (0 if root did not
      * pre-spawn sotcron or the forward mint failed).  cmd_cron
      * short-circuits with a "not available" message when 0.  Minted
      * BADGED with BADGE_SOTCRON_OPERATOR so sotcron's NBRecv drain
@@ -5455,7 +5505,7 @@ int main(int argc, char *argv[]) {
         "promote 1 1",
         "sotinfo",
         "anomaly-log",  /* ANOMALY-DASHBOARD · show recent anomaly events */
-        "sotnet",    /* sotNet-ζ · show active flows */
+        "sotnet",    /* sotNet- · show active flows */
         "ls /tmp",   /* L4-Phase-D · operator-side VFS · read-only · smoke-safe */
         "mkdir /tmp/operator-dir",          /* C1-A · create directory */
         "ls /tmp",                          /* should show 4 entries incl operator-dir */
@@ -5470,26 +5520,26 @@ int main(int argc, char *argv[]) {
         "banner PHASE 2 · FILESYSTEM + DECEPTION (canary bait · graded trust)",
         "tail /tmp/honey-readme.txt",       /* C1-A · last 5 lines */
         "grep aws_access /tmp/honey-aws-creds", /* C1-A · filter matching lines */
-        "dns list",                             /* sotNet-ζ · show seeded canary domains */
-        "dns install operator-c2.example. 192.168.99.7", /* sotNet-ζ · operator installs entry */
-        "dns list",                             /* sotNet-ζ · show 5 entries after install */
+        "dns list",                             /* sotNet- · show seeded canary domains */
+        "dns install operator-c2.example. 192.168.99.7", /* sotNet- · operator installs entry */
+        "dns list",                             /* sotNet- · show 5 entries after install */
         /* Look up the entry the PREVIOUS line just installed.  This asked for
          * "ransomware-pay.example." — a name the seed table has not carried
          * since the canaries moved to realistic infra — so the tripwire demo
          * could only ever print MISS.  Using the just-installed domain also
          * makes the beat prove install→lookup end to end instead of depending
          * on what happens to be seeded. */
-        "dns lookup operator-c2.example.",      /* sotNet-ζ · canary tripwire HIT demo */
-        /* γ-3-ε · install a response_profile for a destination with NO static entry,
+        "dns lookup operator-c2.example.",      /* sotNet- · canary tripwire HIT demo */
+        /* -3- · install a response_profile for a destination with NO static entry,
          * FIRST (the synth responder is idle → the install is reliably
          * delivered + inserted · the deterministic '[synth-srv] install ·
          * dst=203.0.113.7' line is the boot proof).  The "served on redirect"
          * narrative uses the pre-existing (fire-and-forget · lossy when the
          * responder is busy) redirect path · eyeballed in operator runs. */
         "synth-install 203.0.113.7 8080 c2-ack",
-        "synth-trigger 10.0.2.15 80",         /* γ Phase 3-D-2 · operator-driven synth redirect demo */
+        "synth-trigger 10.0.2.15 80",         /*  Phase 3-D-2 · operator-driven synth redirect demo */
         "synth-trigger 203.0.113.7 8080",
-        "synth-queue",                        /* γ Phase 3-D-2 · dump in-orch pending_recv queue */
+        "synth-queue",                        /*  Phase 3-D-2 · dump in-orch pending_recv queue */
         FULL("banner PHASE 3 · SUBSYSTEM SELF-TESTS"),
         FULL("procd-fork-test"),                      /* procd PR 6 · fork/exit/wait4 shadow-announce smoke */
         FULL("procd-exec-test"),                      /* procd PR 7 · execve shadow-announce smoke */
@@ -5498,12 +5548,12 @@ int main(int argc, char *argv[]) {
         FULL("procd-cond-test"),                      /* procd PR 12 · futex WAIT_BITSET/WAKE_BITSET broadcast smoke */
         FULL("procd-robust-test"),                    /* procd PR 13 · set_robust_list announce + thread-exit walk smoke */
         FULL("shellhook-test"),                       /* init-cron PR 10 · lucas execve argv-rewrite smoke (BASHRC-MARKER) */
-        FULL("stage7-demo"),                          /* γ · Stage 7 · F_persistence end-to-end via C-static fixture */
+        FULL("stage7-demo"),                          /*  · Stage 7 · F_persistence end-to-end via C-static fixture */
         FULL("syscall-test"),                         /* POSIX-surface PR 6 · unlink/iov/madvise + console/FS boundary (ALL PASS) */
         FULL("anomaly-test"),                        /* ANOMALY PR 7 · cred+writes+unlink-burst drives score across T1/T2 (ALL PASS) */
         FULL("sottrace"),                             /* sottrace · snapshot the trace plane (syscalls + tier + dns) */
         FULL("execmap-test"),                         /* SP1 PR 4 · trusted mmap RWX + execute writable page (exec OK) */
-        FULL("tls-probe"),                            /* sotNet γ-3-γ-2b · guest BearSSL fixture (T1 sha256 smoke · T4 TLS handshake) */
+        FULL("tls-probe"),                            /* sotNet -3--2b · guest BearSSL fixture (T1 sha256 smoke · T4 TLS handshake) */
         FULL("wayland-connect"),                      /* L12-beta · AF_UNIX /run/user/1000/wayland-0 route smoke */
         FULL("wayland-sync"),                         /* L12-gamma · wl_display.sync round trip → callback done */
         FULL("wayland-info"),                         /* L12-delta · wl_registry globals + bind */
@@ -5575,7 +5625,7 @@ int main(int argc, char *argv[]) {
          * tcc.bin is served from rwbinstore (gate RWBIN·write-spawn). */
         FULL("tcc -o /tmp/hello-libc.elf /tmp/hello-libc.c"),
         FULL("run /tmp/hello-libc.elf"),
-        /* α · PR 7 · simreboot cascade · userspace-only reset.  Drives
+        /*  · PR 7 · simreboot cascade · userspace-only reset.  Drives
          * the 5-phase teardown + respawn + replay-apply in orch's vspace.
          * Placed AFTER mkdir + anomaly-log so the WAL has real records
          * to checkpoint and replay (file ops feed sotfs WAL, anomaly
@@ -5591,7 +5641,7 @@ int main(int argc, char *argv[]) {
          * to a follow-up so PR 7 keeps the scope-reduction discipline.) */
         FULL("banner PHASE 5 · PERSISTENCE + REBOOT (WAL · simreboot cascade)"),
         FULL("ls /tmp"),                              /* PR 7 · snapshot pre-simreboot inventory */
-        /* β · PR 5 · operator-driven sotinit listen-EP query · drives the
+        /*  · PR 5 · operator-driven sotinit listen-EP query · drives the
          * systemctl `list` verb against sotinit's IPC loop.  Smoke gate
          * "[sotshell] systemctl" greps the result-print line below so this
          * doubles as the end-to-end proof that the orch → sotShell EP
@@ -5599,7 +5649,7 @@ int main(int argc, char *argv[]) {
         FULL("systemctl list"),
         FULL("simreboot"),                            /* PR 7 · trigger 5-phase cascade */
         FULL("ls /tmp"),                              /* PR 7 · verify directory state survived */
-        FULL("python \"print('hello from python on sotOs · stdlib loaded')\""),  /* L11-γ · operator-driven Python spawn */
+        FULL("python \"print('hello from python on sotOs · stdlib loaded')\""),  /* L11- · operator-driven Python spawn */
         /* C2 #4/#11/#14/#9 · PHASE 6 · incident rollup + post-attack integrity
          * proof (re-read the REAL /welcome file · the deception never touched
          * real data).  Runs after all attack/deception activity above. */

@@ -474,6 +474,27 @@ void sot_persona_print(uint32_t arg)
         }
     }
 
+    /* `persona default` RESTAURA TAMBIEN LOS HECHOS, NO SOLO EL PIN.
+     *
+     * El pin decide la identidad de las sesiones NUEVAS; `persona_select`
+     * (g_active en el catalogo) decide lo que `uname`/`hostname` contestan
+     * AHORA.  `persona default` solo movia el pin, asi que despues de un
+     * `persona fedora` → `persona default`, el pin volvia a Alpine pero el
+     * catalogo seguia describiendo Fedora — `hostname` decia `rhel-web-01`
+     * en una sesion Alpine, que es justo la contradiccion que este camino
+     * existe para no dejar pasar.  Una sola orden mueve las dos mitades, o no
+     * mueve ninguna. */
+    if (arg == SOTABI_PERSONA_DEFAULT) {
+        lucas_persona_t pn;
+        lucas_persona_for_profile((uint8_t)orch_persona_pin_default(), &pn);
+        if (persona_select(pn.host) != 0 && persona_select(pn.os_id) != 0)
+            printf("[sotctl] persona default: NO hay hechos declarativos para "
+                   "la persona de despliegue (%s)\n", pn.os_id);
+        else
+            printf("[sotctl] persona default: hechos puestos en %s\n",
+                   persona_active()->hostname);
+    }
+
     /* ── SE RECORRE EL CATALOGO · no se enumeran las distros a mano ──────
      *
      * Esto tenia a Alpine y Debian escritas una por una, y ademas REESCRIBIA

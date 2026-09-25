@@ -1,5 +1,5 @@
 /*
- * sotOs · sotNet-ε Phase 2 · orch-side backends for sotnet weak hooks.
+ * sotOs · sotNet- Phase 2 · orch-side backends for sotnet weak hooks.
  *
  * This file provides STRONG overrides for the weak symbols declared in
  * src/sotnet/*.c · same pattern as src/lucas/backends_sotfs.c overrides
@@ -19,7 +19,7 @@
 /* Anomaly EP accessor lives in src/orch/sotbox_table.c. */
 extern seL4_CPtr orch_get_anomaly_ep(void);
 
-/* ── sotNet-ε Phase 2 · DNS canary-hit → anomaly-ext correlation ────── */
+/* ── sotNet- Phase 2 · DNS canary-hit → anomaly-ext correlation ────── */
 
 /* Strong override of the weak stub in src/sotnet/dns.c.
  * Called by dns_lookup() on every canary-domain HIT.

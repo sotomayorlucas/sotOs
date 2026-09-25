@@ -1,4 +1,4 @@
-/* sotOs · net-synth · SSH-2.0 wire encoders (arc-ζ1). Pure; see ssh_wire.h. */
+/* sotOs · net-synth · SSH-2.0 wire encoders (arc-1). Pure; see ssh_wire.h. */
 #include <net-synth/ssh_wire.h>
 #include <string.h>
 

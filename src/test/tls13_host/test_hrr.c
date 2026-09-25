@@ -1,10 +1,10 @@
-/* test_hrr.c — ε2: P-256 direct-accept + a GENUINE HelloRetryRequest.
+/* test_hrr.c — 2: P-256 direct-accept + a GENUINE HelloRetryRequest.
  *
- * ε2 honors the client's SENT key_share (select_group), so the two cases here
+ * 2 honors the client's SENT key_share (select_group), so the two cases here
  * are:
  *
- *  (A) P-256 HAPPY PATH (no HRR).  The original ε1 test_hrr CH listed X25519 +
- *      P-256 in supported_groups and key_shared P-256 ONLY.  Under ε2 the server
+ *  (A) P-256 HAPPY PATH (no HRR).  The original 1 test_hrr CH listed X25519 +
+ *      P-256 in supported_groups and key_shared P-256 ONLY.  Under 2 the server
  *      now SERVES P-256, so that share is honored DIRECTLY — ServerHello carries
  *      a P-256 key_share, selected_group 0x0017, state WAIT_FINISHED, NO HRR.
  *      The on-curve client point comes from the Python ECDH oracle so the real
@@ -467,7 +467,7 @@ static int case_genuine_hrr(void)
     return 0;
 }
 
-/* ── ε3 A5: build a 0x1302-only HRR-triggering CH ──────────────────────────
+/* ── 3 A5: build a 0x1302-only HRR-triggering CH ──────────────────────────
  * cipher_suites = {0x1302}, supported_groups = {X25519, x448}, key_share = x448
  * (a group we do NOT serve) → select_group()==0 → genuine HRR for X25519 with the
  * SHA-384 (48B) synthetic message_hash (because the suite is selected pre-HRR). */

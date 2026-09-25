@@ -4,7 +4,7 @@
 #include <sotfs/graph.h>
 #include <stdint.h>
 
-/* Compute Forman-Ricci κ(e) for the given edge.  Caller validates id. */
+/* Compute Forman-Ricci (e) for the given edge.  Caller validates id. */
 double sotfs_graph_curvature_forman(const sotfs_graph_t *g, int edge_id);
 
 /* Recompute curvature on every edge.  O(E * max_degree).  Use at boot

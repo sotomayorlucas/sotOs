@@ -214,6 +214,14 @@ uint32_t dave_peb32_write(dave_io_ctx_t *c, uint64_t teb32, uint64_t peb32,
  * del TEB lo arma dave_teb_write.  Verificados en winternl.h:502 y :552. */
 #define DAVE_TEB_LAST_ERROR_OFF   0x0068
 #define DAVE_TEB_LAST_STATUS_OFF  0x1250
+/* `DeallocationStack` · winternl.h:555 · 0x1478 en x64.
+ *
+ * Es el fondo de la RESERVA, no del compromiso: en una pila que crece hacia
+ * abajo, `StackBase - StackLimit` es lo COMPROMETIDO y `StackBase -
+ * DeallocationStack` lo RESERVADO.  Sin escribirlo, un hilo que mide su propia
+ * reserva (como hace test_stack_size) resta un cero y lee un numero del tamaño
+ * de la direccion de su pila, que es un tell. */
+#define DAVE_TEB_DEALLOC_STACK_OFF 0x1478
 
 /* Lo que daVE PRESENTA en el PEB.  Es un registro de decisiones, no una copia
  * del PEB de Windows: solo estan los campos que daVE sabe rellenar y que algo
@@ -249,7 +257,8 @@ typedef struct {
  * que el hilo principal y los demas tengan TEBs distintos. */
 uint32_t dave_teb_write(dave_io_ctx_t *c, uint64_t teb_base, uint64_t peb_base,
                         uint32_t pid, uint32_t tid,
-                        uint64_t stack_base, uint64_t stack_limit);
+                        uint64_t stack_base, uint64_t stack_limit,
+                        uint64_t dealloc_stack);
 
 /* Escribe el PEB y el TEB en la memoria de la caja.  La cadena que un binario
  * recorre es TEB(gs:0) → +0x60 → PEB → +2, asi que los dos tienen que estar y

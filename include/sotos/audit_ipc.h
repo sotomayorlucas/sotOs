@@ -1,4 +1,4 @@
-/* sotOs · audit IPC · cross-process audit emission · γ.
+/* sotOs · audit IPC · cross-process audit emission · .
  *
  * Lucas runs in orch's vspace → direct call to orch_anomaly_log_append.
  * sotinit/sotcron are separate ELFs → seL4_Call to orch's audit-receive EP.
@@ -17,7 +17,7 @@ void sotos_audit_emit(uint16_t kind, uint32_t slot, uint64_t arg0);
  * EP they got minted into argv. */
 void sotos_audit_set_ep(uintptr_t ep_slot);
 
-/* γ · PR 7 · expose the saved audit EP for other in-process IPC clients
+/*  · PR 7 · expose the saved audit EP for other in-process IPC clients
  * (sotinit_sotfs_scan / sotcron's sister scan) that need to seL4_Call
  * back into orch.  Same EP serves AUDIT_APPEND + F_PERSIST_STAT today;
  * if PR 8+ adds caller-specific badging this getter is the choke point

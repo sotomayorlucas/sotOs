@@ -70,7 +70,7 @@ def test_sll2():
     _assert_expected(_run([_sll2(_ip_tcp(_handshake_record(), 443, 50000, 1000))], linktype=276))
     print("test_sll2 OK")
 
-# --- TLS 1.3 JA3S + JA4S goldens (ε4 — pinned oracle constants) -------------
+# --- TLS 1.3 JA3S + JA4S goldens (4 — pinned oracle constants) -------------
 #
 # The sotOs hand-rolled 1.3 ServerHello emits exactly the ext list
 # [0x002b supported_versions, 0x0033 key_share] (byte-exact with nginx). For

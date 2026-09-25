@@ -123,7 +123,7 @@ int lucas_stack_setup(struct lucas_state *st,
 
     /* ------------------------------------------------------------------ *
      * Step 1: write AT_RANDOM 16-byte block (strings area, high on stack) *
-     * obsd-β: filled with CSPRNG output instead of hardcoded magic bytes. *
+     * obsd-: filled with CSPRNG output instead of hardcoded magic bytes. *
      * ------------------------------------------------------------------ */
     uint8_t random_bytes[16];
     sotos_arc4random_buf(random_bytes, sizeof(random_bytes));

@@ -574,14 +574,24 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
 static int64_t execve_try_shebang(lucas_state_t *st, const char *path,
                                   const char *const argv[], const char *const envp[]) {
     const char *suffix = NULL;
+    /* La fachada /usr/bin/crontab (y cualquier script #! que viva en una tabla
+     * por persona) se resuelve por la persona de ESTA sesion.  Sin fijar el
+     * caller, caller_entries() cae al global y una fachada de persona (crontab,
+     * apk, getconf) cae al fallback de busybox — un stub VACIO — y el shebang
+     * se lee con 0 bytes, o sea «no es un script», y el comando muere en
+     * busybox con "can't open 'root'" en vez de correr la fachada.  Es el mismo
+     * contrato que resolve_path_vfs: set caller, resolver, y soltarlo. */
+    lucas_set_current_caller(st);
     const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
-    if (!m || !m->ops || !m->ops->open) return SHEBANG_NOT_A_SCRIPT;
+    if (!m || !m->ops || !m->ops->open) { lucas_set_current_caller(NULL); return SHEBANG_NOT_A_SCRIPT; }
     void *h = NULL;
-    if (m->ops->open(m->backend_state, suffix, 0 /*O_RDONLY*/, 0, &h) != 0)
-        return SHEBANG_NOT_A_SCRIPT;
+    if (m->ops->open(m->backend_state, suffix, 0 /*O_RDONLY*/, 0, &h) != 0) {
+        lucas_set_current_caller(NULL); return SHEBANG_NOT_A_SCRIPT;
+    }
     char line[160];
     int64_t n = m->ops->read ? m->ops->read(m->backend_state, h, line, sizeof(line) - 1, 0) : -1;
     if (m->ops->close) m->ops->close(m->backend_state, h);
+    lucas_set_current_caller(NULL);
     if (n < 2 || line[0] != '#' || line[1] != '!') return SHEBANG_NOT_A_SCRIPT;
     line[n] = '\0';
 
@@ -1833,7 +1843,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
          * bash y coreutils de glibc. */
         st->brk_mapped_top    = 0;
         st->mmap_high_water   = 0;
-        st->stack_region_top  = 0;   /* γ-0 · clear so stack_setup allocates fresh */
+        st->stack_region_top  = 0;   /* -0 · clear so stack_setup allocates fresh */
 
         /* WINE-M1 · execve replaces the ENTIRE address space (POSIX).  The
          * fresh vspace created below has none of the old image's mappings, so
@@ -1906,7 +1916,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             }
             st->entry_point     = (uintptr_t)lucas_elf_entry(elf_bytes);
             st->brk_base        = (uintptr_t)lucas_elf_load_end(elf_bytes);
-            /* OBSD-ζ HEAP-BASE-RANDOM (kbind-equivalent) · per-execve jitter so
+            /* OBSD- HEAP-BASE-RANDOM (kbind-equivalent) · per-execve jitter so
              * a sotbox calling execve() does not get a deterministic brk_base.
              * 1 MiB aligned · max 256 MiB (keeps heap_top < mmap_base 0x40000000). */
             {

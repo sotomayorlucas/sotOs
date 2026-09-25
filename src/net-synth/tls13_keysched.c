@@ -4,7 +4,7 @@
 #include "tls13_wire.h"
 #include <bearssl.h>
 
-/* ── ε3: cipher suite table ─────────────────────────────────────────────── */
+/* ── 3: cipher suite table ─────────────────────────────────────────────── */
 static const tls13_suite_t SUITES[] = {
     /* id      hash_vtable           hash_len aead                           key_len iv_len tag_len finished_len sigalg */
     { 0x1301, &br_sha256_vtable, 32, TLS13_AEAD_AES_128_GCM,       16, 12, 16, 32, 0x0804 },
@@ -17,7 +17,7 @@ const tls13_suite_t *tls13_suite_by_id(uint16_t id) {
     return NULL;
 }
 
-/* ── ε3: suite-threaded HKDF.  suite==NULL ⇒ SHA-256/32B (the ε1/ε2 default;
+/* ── 3: suite-threaded HKDF.  suite==NULL ⇒ SHA-256/32B (the 1/2 default;
  * every existing call passes NULL and stays byte-identical).  suite==0x1302 ⇒
  * SHA-384/48B (the structural path).  The hash vtable is held in the descriptor
  * as const void*; cast back to const br_hash_class* and drive via the generic
@@ -91,7 +91,7 @@ void tls13_derive_secret(const tls13_suite_t *suite,const uint8_t *secret,
  *   Master  = HKDF-Extract(derived2, 0)
  */
 void tls13_key_schedule_handshake(tls13_sess_t *s, const uint8_t th_chsh[32]){
-    /* ε3: all derivations driven by s->suite (NULL ⇒ SHA-256/16B-key, the ε1/ε2
+    /* 3: all derivations driven by s->suite (NULL ⇒ SHA-256/16B-key, the 1/2
      * default).  Secret/finished buffers are sized to SHA-384 max (48B); only the
      * first suite->hash_len bytes are written.  Local scratch sized to 48B max. */
     const tls13_suite_t *su = s->suite;

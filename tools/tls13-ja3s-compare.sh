@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# TLS 1.3 ε4 nginx-ref comparison — prove sotOs's hand-rolled 1.3 ServerHello
+# TLS 1.3 4 nginx-ref comparison — prove sotOs's hand-rolled 1.3 ServerHello
 # fingerprint (JA3S+JA4S) == what REAL nginx:alpine emits, for the SAME client.
 #
-# The honesty cross-check behind the pinned ε4 oracle constants: the live gate
+# The honesty cross-check behind the pinned 4 oracle constants: the live gate
 # proves sotOs's captured-on-the-wire 1.3 SH == our pinned JA3S/JA4S; THIS script
 # proves the pinned constants ARE real nginx (not just our own derivation). If the
 # pin and real nginx ever disagree, we FAIL LOUD — never trust a single source.
@@ -34,7 +34,7 @@ NAME="tls13-ja3s-nginx-ref"
 SNIFF="tls13-ja3s-sniffer"
 CLIENT="tls13-ja3s-client"
 
-# --- pinned ε4 oracle constants (the frozen target == real nginx) -------------
+# --- pinned 4 oracle constants (the frozen target == real nginx) -------------
 declare -A PIN_JA3S=( [1301]=f4febc55ea12b31ae17cfb7e614afda8 \
                       [1302]=15af977ce25de452b96affa2addb1036 \
                       [1303]=475c9302dc42b2751db9edcac3b74891 )
@@ -60,7 +60,7 @@ trap cleanup EXIT
 
 # 1. self-signed RSA cert + a TLS1.3-only server block. ssl_prefer_server_ciphers
 #    is left at its DEFAULT (off) so nginx honors the client's cipher order —
-#    exactly sotOs's ε4 behavior, so the fingerprint is a fair comparison.
+#    exactly sotOs's 4 behavior, so the fingerprint is a fair comparison.
 openssl req -x509 -nodes -newkey rsa:2048 -keyout "$WORK/k.pem" -out "$WORK/c.pem" \
     -days 1 -subj "/CN=nginx-ref" >/dev/null 2>&1 || {
         echo "error: host openssl could not generate the cert" >&2; exit 1; }
@@ -69,7 +69,7 @@ events {}
 http {
     server {
         listen 443 ssl;
-        ssl_protocols TLSv1.3;                # 1.3 only — the ε4 surface
+        ssl_protocols TLSv1.3;                # 1.3 only — the 4 surface
         # ssl_prefer_server_ciphers off (default) → nginx honors client order
         ssl_certificate     /etc/nginx/c.pem;
         ssl_certificate_key /etc/nginx/k.pem;
@@ -202,9 +202,9 @@ done
 
 echo
 if [ "$FAIL" = 0 ]; then
-    echo "ε4-NGINX-COMPARE: PASS  (nginx $NGINX_VER 1.3 SH == pinned == sotOs; 0x1301 JA3S=${PIN_JA3S[1301]} JA4S=${PIN_JA4S[1301]})"
+    echo "4-NGINX-COMPARE: PASS  (nginx $NGINX_VER 1.3 SH == pinned == sotOs; 0x1301 JA3S=${PIN_JA3S[1301]} JA4S=${PIN_JA4S[1301]})"
     exit 0
 else
-    echo "ε4-NGINX-COMPARE: FAIL"
+    echo "4-NGINX-COMPARE: FAIL"
     exit 1
 fi

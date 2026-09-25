@@ -8,7 +8,7 @@
  * Single-threaded usage from orch's fault loop · no locks needed.
  *
  * Sizing: 3 of the slots are permanent LISTENers (:80 :22 :443), leaving 13 for
- * live connections.  ε3 (TLS 1.3 suite agility) added a 6th sequential :443
+ * live connections.  3 (TLS 1.3 suite agility) added a 6th sequential :443
  * probe to tls13-gate.sh; openssl `-ign_eof` holds each conn open (SIGKILL'd by
  * `timeout`, so the slot only frees on the 60000-tick TIME_WAIT timer, which
  * does not elapse within the back-to-back gate window).  8 slots (5 live)
@@ -24,7 +24,7 @@
 
 #define TCP_CONN_MAX 32   /* headroom vs scans/concurrency; the idle reaper (tcp_timer.c) is the real anti-leak */
 #define TCP_TX_BUF_SIZE 256
-/* δ-2 · the rx buffer ACCUMULATES in-order segments (append, not overwrite) so a
+/* -2 · the rx buffer ACCUMULATES in-order segments (append, not overwrite) so a
  * multi-segment response (HTTP body, TLS record flight) isn't truncated.  16 KiB
  * holds a typical HTTP response + a TLS handshake flight; the advertised receive
  * window tracks the free space (tcp_send_segment) so the peer never overruns it.
@@ -62,11 +62,11 @@ struct tcp_conn {
     /* Expected next inbound seq (host order). */
     uint32_t     rcv_nxt;
 
-    /* β · peer's window-scale shift (0..14) parsed from its SYN/SYN-ACK; and the
+    /*  · peer's window-scale shift (0..14) parsed from its SYN/SYN-ACK; and the
      * peer's most-recently-advertised window, already scaled. PARSE-ONLY — NOT
      * read by send logic (replies are <=256B; forward-compat for >256B replies). */
     uint8_t      peer_wscale;
-    /* β · which TCP options the peer's active-open SYN advertised (SOTFP_OPT_*).
+    /*  · which TCP options the peer's active-open SYN advertised (SOTFP_OPT_*).
      * The SYN-ACK mirrors the peer's SACK/WS/TS like real Linux; read by
      * tcp_send_segment when building a passive-open SYN-ACK option block. */
     uint8_t      peer_opt_mask;
@@ -97,7 +97,7 @@ struct tcp_conn {
     /* For accept queue · -1 if not on queue, else the LISTEN slot index. */
     int          listen_slot;
 
-    /* δ-2 · set when a GUEST sotbox accept()s this inbound conn and binds it to
+    /* -2 · set when a GUEST sotbox accept()s this inbound conn and binds it to
      * an fd (handlers_net.c) → its payload is drained from rx_buf by the guest's
      * read().  When 0 on a bridged inbound port (:22/:80/:443), the segment is
      * consumed ONLY by the net-synth responder (orch_inbound_push → in_c2p), so
@@ -106,7 +106,7 @@ struct tcp_conn {
      * `apk update`, stalls).  See tcp_data_on_segment. */
     uint8_t      app_owned;
 
-    /* δ-2 · originating sotbox synthetic_pid for anomaly TCP_OPEN attribution.
+    /* -2 · originating sotbox synthetic_pid for anomaly TCP_OPEN attribution.
      * 0 = system / passive-open / unattributed. */
     uint32_t     origin_pid;
 };

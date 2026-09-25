@@ -1,13 +1,13 @@
-/* sotOs · sotcron · F_persistence path-pattern stub registration · γ · PR 9.
+/* sotOs · sotcron · F_persistence path-pattern stub registration ·  · PR 9.
  *
  * Mirror of PR 8 sotinit pattern (sotinit/sotfs_scan.c · sotinit_sotfs_scan_now):
  * orch's main listen EP is captive in seL4_Recv(shell_ep) for the entire
  * sotShell-active window · sotShell has no `quit` opcode yet · so a
  * seL4_Call from sotcron→orch's F_PERSIST_STAT dispatcher would block
- * indefinitely.  Live IPC is a δ follow-up once sotShell grows a quit
+ * indefinitely.  Live IPC is a  follow-up once sotShell grows a quit
  * path (or a post-shell rescan context exists).
  *
- * γ scope reduction: register stub timers directly from a hardcoded path
+ *  scope reduction: register stub timers directly from a hardcoded path
  * list (the same set sotinit_sotfs_paths[] enumerates · just the .timer
  * subset).  Each stub gets next_fire_tsc = UINT64_MAX so the existing
  * sotcron_process_timers `if (t->next_fire_tsc > now_tsc) continue;` gate
@@ -15,7 +15,7 @@
  * SOTGUARD_KIND_PERSISTENCE_NEVER_FIRE audit emit makes the lie visible
  * on the anomaly timeline.
  *
- * Regular timers from β (demo-tick.timer · 30 s OnUnitActiveSec) keep
+ * Regular timers from  (demo-tick.timer · 30 s OnUnitActiveSec) keep
  * firing normally · F_persistence is per-timer state, not global.
  *
  * Spec: stage7-gamma-fpersistence §PR-9.
@@ -47,7 +47,7 @@ static const char *sotcron_sotfs_timer_paths[] = {
 int sotcron_sotfs_scan_now(void) {
     int loaded = 0;
 
-    /* γ · PR 9 scope-reduction banner · matches sotinit's sotfs_scan_now
+    /*  · PR 9 scope-reduction banner · matches sotinit's sotfs_scan_now
      * banner so smoke / triage sees a consistent story across the two
      * Path D ELFs that participate in F_persistence enforcement. */
     printf("[sotcron] sotfs scan_now · IPC deferred (orch shell-loop captive) · "
@@ -91,9 +91,9 @@ int sotcron_sotfs_scan_now(void) {
          * does a seL4_Call into orch's audit-receive EP, but orch's main
          * listen loop is captive in an INNER seL4_Recv(shell_ep) for the
          * entire sotShell-active window (sotShell has no `quit` opcode ·
-         * δ follow-up).  The Call blocks indefinitely, which strands
+         *  follow-up).  The Call blocks indefinitely, which strands
          * sotcron's boot pass before `polling loop entering` and stops
-         * the β baseline (demo-tick.timer fire) from ever happening ·
+         * the  baseline (demo-tick.timer fire) from ever happening ·
          * empirical regression in the PR 9 first build (PASS 58/9 vs
          * baseline 61/6).
          *
@@ -102,7 +102,7 @@ int sotcron_sotfs_scan_now(void) {
          * (NO_EP) fallback uses, so the smoke gate (which greps the
          * literal log line, not the orch anomaly-log ring) sees the
          * boot-time NEVER_FIRE breadcrumb.  No IPC, no block, no
-         * regression.  When sotShell grows `quit` (δ), this can flip
+         * regression.  When sotShell grows `quit` (), this can flip
          * back to sotos_audit_emit() and the event will land in the
          * anomaly-log ring proper. */
         printf("[sotcron] AUDIT kind=0x%02x PERSISTENCE_NEVER_FIRE timer=%s "

@@ -7,7 +7,7 @@
  * into the orch's parent vspace (sel4utils_dup_and_map) so read/write ops
  * touch it as a plain byte buffer.
  *
- * δ-1 scope (this commit):
+ * -1 scope (this commit):
  *   - Single-sotbox lifetime: opens from the SAME sotbox to the SAME name
  *     return fds backed by the SAME 4 KiB frame.  Cross-process sharing
  *     (different client vspaces sharing one frame) is follow-up work · for

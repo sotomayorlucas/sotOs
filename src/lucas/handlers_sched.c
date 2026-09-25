@@ -1,7 +1,7 @@
 /*
  * sotOs · LUCAS · scheduler-family handlers.
  *
- * L11-α-4 · close the third ENOSYS gap for CPython hello-world.
+ * L11--4 · close the third ENOSYS gap for CPython hello-world.
  *
  * Currently houses sched_getaffinity only · single-CPU model: the
  * client always sees exactly bit 0 set in its CPU mask (cpu_count() == 1).

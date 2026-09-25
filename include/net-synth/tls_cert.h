@@ -1,7 +1,7 @@
 /*
  * sotOs · net-synth · baked self-signed TLS credential (RSA-2048, CN=sotos-phantom).
  * DECEPTION HONEYPOT credential — NOT a security boundary.
- * Host-generated (γ-3-γ-2a). Regenerate:
+ * Host-generated (-3--2a). Regenerate:
  *   openssl req -x509 -nodes -newkey rsa:2048 -keyout sk.pem -out crt.pem \
  *       -days 3650 -subj "/CN=sotos-phantom"
  *   external/bearssl/build/brssl skey -C sk.pem | grep -v '^RSA key'  (emits `RSA` → SERVER_KEY)

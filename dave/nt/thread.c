@@ -131,23 +131,78 @@ static uint32_t nt_create_thread_ex(void *ctx, const uint64_t *args, uint64_t *o
     /* SON DOS NUMEROS, NO UNO · `StackSize` es lo que se COMPROMETE y
      * `MaximumStackSize` lo que se RESERVA.  Quedarse solo con el primero
      * daba un hilo con la pila del tamaño del compromiso: crece dos paginas y
-     * se acaba el mundo, justo lo que la reserva estaba ahi para evitar. */
+     * se acaba el mundo, justo lo que la reserva estaba ahi para evitar.
+     *
+     * LOS DEFAULT SALEN DE LA IMAGEN · `SizeOfStackReserve`/`SizeOfStackCommit`
+     * del OptionalHeader son lo que el enlazador pidio (el oraculo los compara,
+     * virtual.c:1264), y no un numero de la casa.  La reserva se redondea a la
+     * GRANULARIDAD de asignacion (64 KiB), que es como NT la alinea. */
     uint64_t commit = args[8];
-    uint64_t want   = args[9] ? args[9] : DAVE_THREAD_STACK_DEFAULT;
+    uint64_t want   = args[9];
+    if (want == 0) want = c->image_stack_reserve;
+    if (commit == 0) commit = c->image_stack_commit;
+    if (want == 0) want = DAVE_THREAD_STACK_DEFAULT;
+    if (commit == 0) commit = 0x1000;
+    /* Redondear la reserva · 0x3ff000 pasa a 0x400000, que es lo que NT
+     * contesta.  Se redondea ANTES de comparar con el compromiso: el
+     * compromiso cabe en la reserva redondeada, no en la pedida. */
+    want = (want + DAVE_VM_GRANULARITY - 1) & ~(uint64_t)(DAVE_VM_GRANULARITY - 1);
     if (commit > want) want = commit;
     if (want < 0x1000) want = 0x1000;
-    /* `ZeroBits` es un TECHO PARA LA PILA · si no entra debajo de el, la
-     * respuesta es que no hay sitio.  Ponerla en cualquier lado seria
-     * contestar que si a una restriccion que no se cumplio, y quien la pidio
-     * la pidio por algo (un hilo cuyo puntero de pila tiene que caber en 32
-     * bits, por ejemplo). */
+    if (commit > want) commit = want;
+    commit = (commit + 0xFFF) & ~0xFFFull;
+
+    /* ── LA PILA SE RESERVA Y LUEGO SE COMPROMETE EL FINAL ───────────────
+     *
+     * Una pila crece HACIA ABAJO: se reserva todo el rango y se compromete
+     * solo el final, con una guardia entre la parte comprometida y la
+     * reservada.  `test_stack_size` mide exactamente eso — `committed` es
+     * `StackBase - StackLimit` y `reserved` es `StackBase -
+     * DeallocationStack` — y comprometer la reserva entera (lo que se hacia)
+     * hacia que el hilo reportara un commit del tamaño de la reserva, que es
+     * un tell.
+     *
+     * El modelo de VADs ya separa las dos cosas: RESERVE toma espacio de
+     * direcciones (protect 0, sin respaldo) y COMMIT le pone paginas.  Aqui se
+     * reserva `want` y se compromete `commit` AL FINAL del rango. */
     uint64_t sbase = 0, ssize = want;
     uint32_t st = dave_vm_alloc(c->vm, &sbase, &ssize, args[7],
-                                DAVE_MEM_RESERVE | DAVE_MEM_COMMIT,
-                                DAVE_PAGE_READWRITE);
+                                DAVE_MEM_RESERVE, DAVE_PAGE_READWRITE);
     if (st != DAVE_STATUS_SUCCESS) return st;
+
+    /* El final de la reserva · donde vive la parte comprometida. */
+    uint64_t cbase = sbase + ssize - commit;
+    uint64_t csize = commit;
+    st = dave_vm_alloc(c->vm, &cbase, &csize, 0,
+                       DAVE_MEM_COMMIT, DAVE_PAGE_READWRITE);
+    if (st != DAVE_STATUS_SUCCESS) {
+        uint64_t fb = sbase, fs = 0;
+        (void)dave_vm_free(c->vm, &fb, &fs, DAVE_MEM_RELEASE);
+        return st;
+    }
+    /* LA PAGINA DE GUARDIA · justo debajo de lo comprometido, y SOLO si queda
+     * reserva para ponerla (commit == reserve no tiene sitio para crecer, y ahi
+     * NT no guarda nada: la pila es todo compromiso).
+     *
+     * Se COMPROMETE en el modelo con PAGE_GUARD, pero NO se mapea en el
+     * respaldo: una pagina de guardia existe para DETONAR — tocarla es el fault
+     * que le dice al sistema «crece» — y mapearla legible la convertiria en una
+     * pagina mas, con el hilo creyendo que tiene mas pila de la que puede usar.
+     * El fault de la guardia es el que la compromete de verdad, mas abajo. */
+    uint64_t guard = 0;
+    if (commit + DAVE_VM_PAGE <= ssize) {
+        guard = cbase - DAVE_VM_PAGE;
+        uint64_t gsize = DAVE_VM_PAGE;
+        st = dave_vm_alloc(c->vm, &guard, &gsize, 0,
+                           DAVE_MEM_COMMIT, DAVE_PAGE_READWRITE | DAVE_PAGE_GUARD);
+        if (st != DAVE_STATUS_SUCCESS) {
+            uint64_t fb = sbase, fs = 0;
+            (void)dave_vm_free(c->vm, &fb, &fs, DAVE_MEM_RELEASE);
+            return st;
+        }
+    }
     if (c->vmback.commit &&
-        c->vmback.commit(c->vmback.user, sbase, ssize / DAVE_VM_PAGE,
+        c->vmback.commit(c->vmback.user, cbase, csize / DAVE_VM_PAGE,
                          (int)dave_nt_backend_prot(c, DAVE_PAGE_READWRITE)) != 0) {
         uint64_t fb = sbase, fs = 0;
         (void)dave_vm_free(c->vm, &fb, &fs, DAVE_MEM_RELEASE);
@@ -159,7 +214,7 @@ static uint32_t nt_create_thread_ex(void *ctx, const uint64_t *args, uint64_t *o
     if (!o) {
         uint64_t fb = sbase, fs = 0;
         if (c->vmback.decommit)
-            c->vmback.decommit(c->vmback.user, sbase, ssize / DAVE_VM_PAGE);
+            c->vmback.decommit(c->vmback.user, cbase, csize / DAVE_VM_PAGE);
         (void)dave_vm_free(c->vm, &fb, &fs, DAVE_MEM_RELEASE);
         return DAVE_STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -176,6 +231,8 @@ static uint32_t nt_create_thread_ex(void *ctx, const uint64_t *args, uint64_t *o
     o->thr_param  = args[5];
     o->thr_stack  = sbase;
     o->thr_stack_top = sbase + ssize;
+    o->thr_stack_limit = cbase;
+    o->thr_guard   = guard;
     o->thr_exited = 0;
     o->thr_suspend = (DAVE_ARG_U32(args[6]) & DAVE_THREAD_CREATE_SUSPENDED) ? 1 : 0;
 
@@ -233,10 +290,13 @@ uint32_t dave_thread_died(dave_io_ctx_t *c, dave_nt_obj_t *o, uint32_t status)
      * fuga que crece con cada worker, y el sintoma llega mucho despues. */
     if (o->thr_stack && c->vm) {
         uint64_t fb = o->thr_stack, fs = 0;
-        dave_vm_query_t q;
-        if (dave_vm_query(c->vm, o->thr_stack, &q) == DAVE_STATUS_SUCCESS &&
-            c->vmback.decommit)
-            c->vmback.decommit(c->vmback.user, q.alloc_base, q.size / DAVE_VM_PAGE);
+        /* Se desmapea TODO lo que pudo estar comprometido — de la base de la
+         * reserva al tope — y no solo una region del modelo: la pila es una
+         * reserva con un trozo comprometido y otro no, y desmapear solo la
+         * parte reservada dejaria el compromiso puesto para siempre. */
+        if (c->vmback.decommit && o->thr_stack_top > o->thr_stack)
+            c->vmback.decommit(c->vmback.user, o->thr_stack,
+                               (o->thr_stack_top - o->thr_stack) / DAVE_VM_PAGE);
         (void)dave_vm_free(c->vm, &fb, &fs, DAVE_MEM_RELEASE);
         o->thr_stack = 0;
     }

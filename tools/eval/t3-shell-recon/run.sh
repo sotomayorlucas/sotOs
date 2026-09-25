@@ -10,11 +10,11 @@
 #   bash run.sh [--ref-host <host>] [--ref-port <port>] [--honey-port 18022]
 #               [--iterations 1] [--output-dir ./results]
 #   
-# Default: 1 iteration, compare against reference Alpine via SSH (localhost:22),
+# Default: 1 iteration, compare against reference Alpine via SSH (localhost:2222),
 # sotOs honey (:18022), output to ./t3-results-<timestamp>
 #
 # Prerequisites:
-#   - Reference Alpine 3.20.10 running on port 22 (or custom --ref-port)
+#   - Reference Alpine 3.20.10 running on port 2222 (or custom --ref-port)
 #   - sotOs booted with SSH on :18022 (or custom --honey-port)
 #   - SSH key/password auth configured for both
 #   - normalize.py in the same directory
@@ -24,7 +24,12 @@ set -uo pipefail
 cd "$(dirname "$0")" || exit 2
 
 REF_HOST="${REF_HOST:-127.0.0.1}"
-REF_PORT="${REF_PORT:-22}"
+# The retained reference (PROVENANCE.md, t3-shell-recon-divergence.md) is on
+# :2222, NOT :22.  A bare `run.sh` defaulting to :22 is how the battery silently
+# compared against whatever was on :22 (e.g. sotOs itself) and produced a FALSE
+# "0 structural divergence" green — the pre-flight guard below now also aborts on
+# that, but the default must point at the real reference to begin with.
+REF_PORT="${REF_PORT:-2222}"
 HONEY_PORT="${HONEY_PORT:-18022}"
 ITERATIONS="${ITERATIONS:-1}"
 OUTPUT_DIR="${OUTPUT_DIR:-.}"
@@ -106,6 +111,36 @@ run_ssh() {
     rm -f "$askpass"
     return $rc
 }
+
+# ── Pre-flight reference sanity check ─────────────────────────────────────
+# A 0-structural verdict only means anything against a REAL reference.  If the
+# reference is accidentally sotOs itself (wrong --ref-port — e.g. the default
+# :22 instead of the documented Alpine :2222), every command compares
+# byte-identical and the battery reads 0 structural as a FALSE green.  A real
+# Alpine and the honey MUST differ on `uname -a` (the honey carries a GNU/Linux
+# tail + its own persona kernel), so identity there is the tripwire.
+ref_uname="$(run_ssh "$REF_HOST" "$REF_PORT" 'uname -a' 2>&1 | sed 's/\r//')"
+honey_uname="$(run_ssh "127.0.0.1" "$HONEY_PORT" 'uname -a' 2>&1 | sed 's/\r//')"
+ref_os="$(run_ssh "$REF_HOST" "$REF_PORT" 'grep -E "^ID=" /etc/os-release' 2>&1 | sed 's/\r//')"
+echo "[T3] ref   uname: $ref_uname"
+echo "[T3] honey uname: $honey_uname"
+echo "[T3] ref   os-release: $ref_os"
+if [ -z "$ref_uname" ]; then
+    echo "[T3] ABORT · cannot reach the reference at $REF_HOST:$REF_PORT (empty 'uname -a')." >&2
+    echo "[T3]         Boot the real Alpine and pass the right --ref-port (retained ref is :2222)." >&2
+    exit 3
+fi
+if [ "$ref_uname" = "$honey_uname" ]; then
+    echo "[T3] ABORT · reference and honey returned IDENTICAL 'uname -a'." >&2
+    echo "[T3]         The reference looks like sotOs itself — re-run with the real" >&2
+    echo "[T3]         Alpine port, e.g. --ref-port 2222." >&2
+    exit 3
+fi
+case "$ref_os" in
+    *alpine*) : ;;
+    *) echo "[T3] ABORT · ref /etc/os-release does not say alpine ('$ref_os') — this is not a real Alpine reference." >&2
+       exit 3 ;;
+esac
 
 # CSV header
 CSV_FILE="$RESULT_DIR/results.csv"

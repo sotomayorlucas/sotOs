@@ -2,7 +2,7 @@
  *
  * The framing is AEAD-independent (RFC 5116 / RFC 8446 §5.3): the 12-byte nonce
  * (static_iv XOR (00..00||be64(seq))), the 5-byte AAD (17 03 03 || u16(ct_len)),
- * the inner_plaintext = content || inner_type (ε: zero padding), ct_len =
+ * the inner_plaintext = content || inner_type (: zero padding), ct_len =
  * inner_len + 16-byte tag, and the trailing-zero strip on open are all shared.
  *
  * The cipher is selected by suite->aead:
@@ -118,7 +118,7 @@ size_t tls13_record_seal(const tls13_suite_t *suite, const uint8_t *key,
     /* Overflow-safe capacity guard: need at least 5 (header) + pt_len + 1 (inner_type) + 16 (tag) */
     if (out_cap < 22 || pt_len > out_cap - 22) return 0;
 
-    /* inner_plaintext = content || inner_type_byte  (ε: zero padding) */
+    /* inner_plaintext = content || inner_type_byte  (: zero padding) */
     size_t inner_len = pt_len + 1;
     size_t ct_len    = inner_len + 16;   /* +16-byte AEAD tag */
     size_t rec_len   = 5 + ct_len;

@@ -1,5 +1,5 @@
 /*
- * sotOs · sotNet-β-3 · minimal Ethernet/ARP/ICMP stack.
+ * sotOs · sotNet--3 · minimal Ethernet/ARP/ICMP stack.
  *
  * Sits above virtio_net_tx / virtio_net_rx_poll (implemented in
  * src/sotfs/storage_virtio_net.c) and provides:
@@ -46,12 +46,12 @@
  * include/sotguard/event.h line 17 for semantics. */
 static uint64_t g_sg_net_send_ts = 0;
 
-/* sotNet-δ Phase 2 · anomaly EP accessor (defined in orch/sotbox_table.c,
+/* sotNet- Phase 2 · anomaly EP accessor (defined in orch/sotbox_table.c,
  * linked into the same orch image as sotnet.c). */
 extern seL4_CPtr orch_get_anomaly_ep(void);
 
 /* -------------------------------------------------------------------------
- * sotNet-δ · STS (Secure Transactional Sockets) Phase 1 counters.
+ * sotNet- · STS (Secure Transactional Sockets) Phase 1 counters.
  * -------------------------------------------------------------------------*/
 static uint32_t g_sotnet_sto_commits = 0;
 static uint32_t g_sotnet_sto_aborts  = 0;
@@ -70,6 +70,11 @@ extern void virtio_net_get_mac(uint8_t out[6]);
 static uint32_t g_our_ip  = 0;       /* our IP in network byte order */
 static uint8_t  g_our_mac[6] = {0};  /* our Ethernet MAC */
 
+/* Raw-ICMP socket registry: maps a sotbox pid to its SOCK_RAW/ICMP socket
+ * so incoming ICMP echo replies can be delivered to the right recvfrom.
+ * Single-slot: only one ping process at a time (matches the honeypot model). */
+static uint32_t g_raw_icmp_pid = 0;
+
 /* v2.9+ · inbound-probe liveness counter.  The headless idle-poweroff watermark
  * (ORCH_OP_QUERY_NET) counted only inbound conns that reached ESTABLISHED, so a
  * host being PROBED by ping / ARP / a SYN scan — none of which complete a TCP
@@ -83,7 +88,7 @@ static uint32_t g_inbound_activity = 0;
 uint32_t sotnet_inbound_activity(void)      { return g_inbound_activity; }
 void     sotnet_inbound_activity_bump(void) { g_inbound_activity++; }
 
-/* sotNet-ζ · flow tracker */
+/* sotNet- · flow tracker */
 static sotnet_flow_entry_t g_flows[SOTNET_MAX_FLOWS];
 
 /* -------------------------------------------------------------------------
@@ -116,7 +121,7 @@ static uint16_t inet_csum(const void *buf, size_t len)
 void sotnet_init(uint32_t our_ip_be)
 {
     g_our_ip = our_ip_be;
-    /* β · seed the egress IP-ID counter from our IP so the sequence start isn't a fixed 1. */
+    /*  · seed the egress IP-ID counter from our IP so the sequence start isn't a fixed 1. */
     sotfp_ip_id_seed((uint16_t)(g_our_ip ^ (g_our_ip >> 16)));
     virtio_net_get_mac(g_our_mac);
     /* N5 · ARP cache · ensure clean LRU state on every boot. */
@@ -271,6 +276,25 @@ static void handle_icmp(const uint8_t *frame, size_t len)
 
     const struct icmp_hdr *icmp = (const struct icmp_hdr *)(frame + 14 + ihl);
 
+    /* Echo REPLY (type 0) → deliver to the raw ICMP socket if one is registered.
+     * This is the return path for ping: the echo request we sent comes back as
+     * type 0 from the remote host, and the guest's recvfrom() is parked waiting
+     * for it.  Without this the reply is silently dropped at the type check. */
+    if (icmp->type == 0 && icmp->code == 0 && g_raw_icmp_pid != 0) {
+        const uint8_t *icmp_bytes = frame + 14 + ihl;
+        size_t icmp_len = len - 14 - ihl;
+        if (icmp_len > 0) {
+            uint8_t src_ip[4];
+            src_ip[0] = (uint8_t)(ip->src);
+            src_ip[1] = (uint8_t)(ip->src >> 8);
+            src_ip[2] = (uint8_t)(ip->src >> 16);
+            src_ip[3] = (uint8_t)(ip->src >> 24);
+            sotnet_recv_enqueue(g_raw_icmp_pid, src_ip, 0,
+                                icmp_bytes, icmp_len);
+        }
+        return;
+    }
+
     /* Only handle echo request (type 8, code 0). */
     if (icmp->type != 8 || icmp->code != 0) return;
 
@@ -300,7 +324,7 @@ static void handle_icmp(const uint8_t *frame, size_t len)
     uint32_t tmp_ip   = rep_ip->src;
     rep_ip->src       = rep_ip->dst;
     rep_ip->dst       = tmp_ip;
-    /* β · ICMP echo-reply IP fingerprint (MEASURED real Linux): own INCREMENTING
+    /*  · ICMP echo-reply IP fingerprint (MEASURED real Linux): own INCREMENTING
      * IP-ID + DF CLEAR + TTL 64. Was echoing the prober's IP-ID (via the memcpy
      * above) with no DF — the egregious tell. ihl==20 for a normal echo. */
     sotfp_ip_set(rep_ip, sotfp_next_ip_id(), 0);
@@ -343,7 +367,7 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
                     uint16_t src_port_be, const void *data, size_t data_len,
                     uint32_t pid)
 {
-    /* sotNet-δ · STS Phase 1 · wrap the send in an STO transaction. */
+    /* sotNet- · STS Phase 1 · wrap the send in an STO transaction. */
     sto_local_tx_t tx = sto_local_begin("sotnet:send_udp", "");
 
     struct udp_hdr {
@@ -355,7 +379,7 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
 
     if (data_len > 1400) data_len = 1400;
 
-    /* sotNet-δ Phase 2 · build the packet INTO a per-tx buffer.
+    /* sotNet- Phase 2 · build the packet INTO a per-tx buffer.
      * Bytes go into tx_buffer first; only transmitted after anomaly
      * pre-commit hook grants COMMIT. */
     static uint8_t tx_buffer[1518];
@@ -376,7 +400,7 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     ip->proto      = 17;   /* UDP */
     ip->src        = g_our_ip;
     ip->dst        = dst_ip_be;
-    sotfp_ip_set(ip, sotfp_next_ip_id(), 0);   /* β · incrementing IP-ID + DF clear (was 0x1234 swapped) */
+    sotfp_ip_set(ip, sotfp_next_ip_id(), 0);   /*  · incrementing IP-ID + DF clear (was 0x1234 swapped) */
     ip->hdr_csum   = 0;
     ip->hdr_csum   = inet_csum(ip, 20);
     off += 20;
@@ -394,7 +418,7 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     off += data_len;
     size_t pkt_len = off;
 
-    /* sotNet-δ Phase 2 · anomaly pre-commit hook.
+    /* sotNet- Phase 2 · anomaly pre-commit hook.
      * Ask anomaly-ext whether this packet may go to wire.
      * Decisions: 0 = COMMIT (default), 1 = ABORT, 2 = SYNTH (redirect). */
     seL4_CPtr anomaly_ep = orch_get_anomaly_ep();
@@ -453,7 +477,7 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
         g_sotnet_sto_aborts++;
         return 0;  /* synthetic success · caller treats bytes as delivered */
     } else if (decision != 0) {
-        printf("[sotnet-δ] tx=%u ABORT · pre-commit hook rejected pkt_len=%zu · wire saw nothing\n",
+        printf("[sotnet-] tx=%u ABORT · pre-commit hook rejected pkt_len=%zu · wire saw nothing\n",
                tx, pkt_len);
         g_sotnet_sto_aborts++;
         sto_local_abort(tx);
@@ -463,11 +487,11 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     /* COMMIT path · anomaly approved · actually transmit. */
     /* Log: print dest IP bytes from network-order uint32 (little-endian on x86). */
     const uint8_t *dip = (const uint8_t *)&dst_ip_be;
-    printf("[sotnet-β] UDP send · %u.%u.%u.%u:%u len=%zu\n",
+    printf("[sotnet-] UDP send · %u.%u.%u.%u:%u len=%zu\n",
            dip[0], dip[1], dip[2], dip[3],
            ntohs_(dst_port_be), data_len);
 
-    /* sotNet-ζ · record flow for telemetry */
+    /* sotNet- · record flow for telemetry */
     sotnet_record_send(0, dst_ip_be, dst_port_be, src_port_be, (uint32_t)data_len);
 
     /* N4 · routing table consult · owned by routing worker · select dst eth_mac */
@@ -481,7 +505,7 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
 
     int rc = virtio_net_tx(tx_buffer, pkt_len);
 
-    /* sotNet-δ · STS · commit or abort based on tx result. */
+    /* sotNet- · STS · commit or abort based on tx result. */
     if (rc == 0) {
         g_sotnet_sto_commits++;
         sto_local_commit(tx);
@@ -493,7 +517,94 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
 }
 
 /* -------------------------------------------------------------------------
- * sotNet-ζ · flow tracker implementations
+ * sotnet_send_raw: build eth+IPv4 with an arbitrary L4 protocol (e.g. ICMP
+ * proto=1).  The payload starts at the L4 header (ICMP header + data) — no
+ * UDP/TCP framing is added.  Used by SOCK_RAW sendto() for ping/traceroute.
+ * -------------------------------------------------------------------------*/
+int sotnet_send_raw(uint32_t dst_ip_be, uint8_t protocol,
+                    const void *data, size_t data_len, uint32_t pid)
+{
+    sto_local_tx_t tx = sto_local_begin("sotnet:send_raw", "");
+
+    if (data_len > 1400) data_len = 1400;
+
+    static uint8_t tx_buffer[1518];
+    size_t off = 0;
+
+    struct eth_hdr *eth = (struct eth_hdr *)tx_buffer;
+    memset(eth->dst, 0xFF, 6);
+    memcpy(eth->src, g_our_mac, 6);
+    eth->ethertype = htons_(0x0800);
+    off = 14;
+
+    struct ipv4_hdr *ip = (struct ipv4_hdr *)(tx_buffer + off);
+    ip->ihl_ver    = (4u << 4) | 5u;
+    ip->tos        = 0;
+    ip->total_len  = htons_((uint16_t)(20 + data_len));
+    ip->proto      = protocol;
+    ip->src        = g_our_ip;
+    ip->dst        = dst_ip_be;
+    sotfp_ip_set(ip, sotfp_next_ip_id(), 0);
+    ip->hdr_csum   = 0;
+    ip->hdr_csum   = inet_csum(ip, 20);
+    off += 20;
+
+    memcpy(tx_buffer + off, data, data_len);
+    off += data_len;
+    size_t pkt_len = off;
+
+    seL4_CPtr anomaly_ep = orch_get_anomaly_ep();
+    int decision = 0;
+    int promote_tier = 0;
+    if (anomaly_ep != 0) {
+        seL4_SetMR(0, (seL4_Word)pid);
+        seL4_SetMR(1, ANOMALY_EV_NET_PRECOMMIT);
+        seL4_SetMR(2, (seL4_Word)dst_ip_be);
+        seL4_SetMR(3, (seL4_Word)pkt_len);
+        seL4_MessageInfo_t reply_info =
+            seL4_Call(anomaly_ep,
+                      seL4_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 4));
+        seL4_Word rlen = seL4_MessageInfo_get_length(reply_info);
+        if (rlen > 0) decision = (int)seL4_GetMR(0);
+        if (rlen > 1) promote_tier = (int)seL4_GetMR(1);
+    }
+    if (promote_tier > 0) {
+        extern void orch_anomaly_apply_promote(uint32_t pid, int tier);
+        orch_anomaly_apply_promote(pid, promote_tier);
+    }
+    if (decision == 1) { sto_local_abort(tx); return -1; }
+
+    int rc = virtio_net_tx(tx_buffer, pkt_len);
+    if (rc == 0) {
+        g_sotnet_sto_commits++;
+        sto_local_commit(tx);
+    } else {
+        g_sotnet_sto_aborts++;
+        sto_local_abort(tx);
+    }
+    return rc;
+}
+
+/* -------------------------------------------------------------------------
+ * Raw-ICMP socket registry accessors (state declared above, near g_our_ip).
+ * -------------------------------------------------------------------------*/
+void sotnet_register_raw_icmp(uint32_t pid)
+{
+    g_raw_icmp_pid = pid;
+}
+
+void sotnet_unregister_raw_icmp(uint32_t pid)
+{
+    if (g_raw_icmp_pid == pid) g_raw_icmp_pid = 0;
+}
+
+uint32_t sotnet_raw_icmp_pid(void)
+{
+    return g_raw_icmp_pid;
+}
+
+/* -------------------------------------------------------------------------
+ * sotNet- · flow tracker implementations
  * -------------------------------------------------------------------------*/
 void sotnet_record_send(uint32_t pid, uint32_t dst_ip, uint16_t dst_port,
                         uint16_t src_port, uint32_t len)
@@ -541,7 +652,7 @@ int sotnet_get_flows(sotnet_flow_entry_t *out, int max)
 }
 
 /* -------------------------------------------------------------------------
- * sotNet-γ Phase 1 · Silenced Connection drop counters.
+ * sotNet- Phase 1 · Silenced Connection drop counters.
  * -------------------------------------------------------------------------*/
 static uint32_t g_silenced_drops_total = 0;
 static uint32_t g_silenced_bytes_total = 0;
@@ -556,11 +667,11 @@ uint32_t sotnet_get_silenced_drops(void) { return g_silenced_drops_total; }
 uint32_t sotnet_get_silenced_bytes(void) { return g_silenced_bytes_total; }
 
 /* -------------------------------------------------------------------------
- * sotNet-γ Phase 3-D-2 · pending_recv queue (synthetic synth delivery).
+ * sotNet- Phase 3-D-2 · pending_recv queue (synthetic synth delivery).
  *
  * Fixed-size static array · 16 slots × 256B body each = 4 KiB BSS.  Sized
  * for the operator-demo close-the-loop path; real RX backpressure for
- * production Tier 2 sockets is out of scope (δ-D-3 will revisit if needed).
+ * production Tier 2 sockets is out of scope (-D-3 will revisit if needed).
  * -------------------------------------------------------------------------*/
 struct pending_recv {
     int      in_use;
@@ -596,7 +707,7 @@ int sotnet_recv_enqueue(uint32_t pid, const uint8_t src_ip[4],
         /* src_port arrives in network byte order; print host-order for humans. */
         uint16_t port_host = (uint16_t)(((src_port & 0xFF) << 8) |
                                         ((src_port >> 8) & 0xFF));
-        printf("[sotnet-γ] queued recv · pid=%u src=%u.%u.%u.%u:%u body_len=%u\n",
+        printf("[sotnet-] queued recv · pid=%u src=%u.%u.%u.%u:%u body_len=%u\n",
                pid, src_ip[0], src_ip[1], src_ip[2], src_ip[3],
                port_host, (unsigned)len);
         /* BG2 · wake any sotbox blocked in recvfrom on this pid · drains the
@@ -605,7 +716,7 @@ int sotnet_recv_enqueue(uint32_t pid, const uint8_t src_ip[4],
         (void)lucas_recv_wake_waiter(pid);
         return 0;
     }
-    printf("[sotnet-γ] queued recv · pid=%u DROPPED · queue full (16 slots)\n", pid);
+    printf("[sotnet-] queued recv · pid=%u DROPPED · queue full (16 slots)\n", pid);
     return -1;
 }
 
@@ -722,14 +833,14 @@ void sotnet_recv_dump(void)
         if (!g_recv_queue[i].in_use) continue;
         uint16_t port_host = (uint16_t)(((g_recv_queue[i].src_port & 0xFF) << 8) |
                                         ((g_recv_queue[i].src_port >> 8) & 0xFF));
-        printf("[sotnet-γ] queue · slot=%d pid=%u src=%u.%u.%u.%u:%u body_len=%u\n",
+        printf("[sotnet-] queue · slot=%d pid=%u src=%u.%u.%u.%u:%u body_len=%u\n",
                i, g_recv_queue[i].sotbox_pid,
                g_recv_queue[i].src_ip[0], g_recv_queue[i].src_ip[1],
                g_recv_queue[i].src_ip[2], g_recv_queue[i].src_ip[3],
                port_host, (unsigned)g_recv_queue[i].body_len);
         seen++;
     }
-    printf("[sotnet-γ] queue · total in_use=%d / %d\n", seen, SOTNET_RECV_QUEUE_SIZE);
+    printf("[sotnet-] queue · total in_use=%d / %d\n", seen, SOTNET_RECV_QUEUE_SIZE);
 }
 
 /* -------------------------------------------------------------------------

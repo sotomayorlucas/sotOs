@@ -22,11 +22,15 @@ def test_verdict_tally_postfix():
     tally = {}
     for r in rows:
         tally[r["verdict"]] = tally.get(r["verdict"], 0) + 1
-    # After the SSH exit-status fix: structural 23 -> 9, 14 flipped to benign.
-    # After the SSH exit-status fix (23->9) AND the ip/AF_NETLINK facade (9->7).
-    assert tally.get("structural-divergence") == 7, tally
-    assert tally.get("benign-variance") == 16, tally
-    assert tally.get("exact-match") == 7, tally
+    # Re-measured against a REAL Alpine 3.20.10 reference (2026-06-30, see
+    # PROVENANCE.md): 23 -> 9 (SSH exit-status) -> 7 (ip/AF_NETLINK facade) ->
+    # 1 (the re-measurement: minimal Alpine also lacks ss/file, and cpuinfo/find/
+    # ldd are benign or exact).  The single structural left is #28 grep -r /proc,
+    # a REFERENCE-side artifact (real Alpine /proc hangs -> battery timeout 124),
+    # not a sotOs deception tell.
+    assert tally.get("structural-divergence") == 1, tally
+    assert tally.get("benign-variance") == 18, tally
+    assert tally.get("exact-match") == 11, tally
     print("test_verdict_tally_postfix OK")
 
 
@@ -58,9 +62,9 @@ def test_documented_tells_present_in_captures():
 
 def test_report_states_claim_and_fix():
     text = open(DOC).read()
-    for needle in ("zero structural divergence", "23 → 9 → 7", "exit-status",
+    for needle in ("zero structural divergence", "23 → 9 → 7 → 1", "exit-status",
                    "RFC 4254", "ssh_put_exit_status", "execve_ip_facade",
-                   "AF_NETLINK", "busybox", "byte-identical"):
+                   "AF_NETLINK", "busybox", "byte-identical", "reference-side"):
         assert needle in text, f"report missing: {needle!r}"
     print("test_report_states_claim_and_fix OK")
 

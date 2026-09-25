@@ -1,4 +1,4 @@
-/* sotOs · F_persistence path matcher · γ.
+/* sotOs · F_persistence path matcher · .
  *
  * Heuristic: suffix + parent-dir prefix + exact-match whitelist.
  * Covers crontab, systemd units, freedesktop autostart, shell rc files.

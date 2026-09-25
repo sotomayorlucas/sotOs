@@ -1,14 +1,17 @@
 # T3 · Shell Reconnaissance Battery — sotOs honey vs real Alpine 3.20 (divergence map)
 
-Status: **The "zero structural divergence" claim is NOT supported, but two tells
-are now FIXED: structural divergences dropped 23 → 9 → 7 (SSH exec exit-status,
-then the `ip`/AF_NETLINK "fake kernel" tell). 7 tells remain, documented below.**
+Status: **Structural divergences dropped 23 → 9 → 7 → 1. The single structural
+left is a REFERENCE-side artifact (real Alpine's `/proc` hangs the battery on
+`grep -r`, exit 124), not a sotOs deception tell.**
+The literal "zero structural divergence" claim is not yet met, but the one
+remaining divergence is sotOs being *more* responsive than a real Alpine, not
+less Linux-like.
 
 This report retains an end-to-end run of the frozen 30-command shell recon battery
-(`tools/eval/t3-shell-recon/battery.txt`) over SSH against (a) a **real Alpine 3.20
-kernel** reference and (b) the sotOs canary honey shell, plus the before/after of a
-fix landed in this slice. It is conservative: it records exactly what the captured
-outputs show, including the divergences that remain.
+(`tools/eval/t3-shell-recon/battery.txt`) over SSH against (a) a **real Alpine 3.20.10
+kernel** reference and (b) the sotOs canary honey shell, plus the before/after of each
+fix landed. It is conservative: it records exactly what the captured outputs show,
+including the divergences that remain.
 
 ## Method
 
@@ -25,13 +28,21 @@ Retained artifacts (POST-FIX run): `tools/eval/t3-shell-recon/results/results.cs
 (per-command verdicts) and `tools/eval/t3-shell-recon/results/captures.txt`
 (consolidated raw ref-vs-honey outputs).
 
-## Headline result (before/after the SSH exit-status fix)
+## Headline result (before/after each fix)
 
-| Verdict | Before | After exit-status fix | After `ip` facade |
-| --- | --- | --- | --- |
-| structural-divergence | **23** | **9** | **7** |
-| benign-variance | 0 | 14 | 16 |
-| exact-match | 7 | 7 | 7 |
+| Verdict | Before | After exit-status fix | After `ip` facade | Re-measured (2026-06-30) |
+| --- | --- | --- | --- | --- |
+| structural-divergence | **23** | **9** | **7** | **1** |
+| benign-variance | 0 | 14 | 16 | 18 |
+| exact-match | 7 | 7 | 7 | 11 |
+
+The re-measurement (see `results/PROVENANCE.md`) used a fresh REAL Alpine 3.20.10
+reference and showed the remaining "structural" items were mostly reference
+artifacts: minimal Alpine also lacks `ss`/`file` (exit 127 → exact-match), and
+`cpuinfo`/`find`/`ldd` classify benign or exact. The only structural left is #28
+`grep -r "QEMU|BOCHS|VirtualPC" /proc`: real Alpine's `/proc` has blocking
+pseudo-files so the battery times out (ref_exit=124) while sotOs's synthetic
+`/proc` returns promptly (exit 2) — a **reference-side artifact**, not a sotOs tell.
 
 Honey SSH exit codes after the fix: 21×`0`, 5×`1`, 2×`127`, 2×`2` (real per-command
 codes) — **before the fix every command returned 255**.
@@ -63,28 +74,27 @@ believable iproute2 transcript (lo + eth0 with the persona's `10.0.2.15`/MAC) fo
 `ip route` now list the interfaces (no AF_NETLINK error). Both `ip` commands
 flipped structural → benign-variance.
 
-## Remaining structural tells (7 — candidate follow-up fixes)
+## Remaining tells after the re-measurement
 
-1. **The default shell is `bash`, not Alpine's busybox `ash`** (cmds `ss` 16,
-   `strace` 21, `file` 22 — tools both lack, but the honey error reads
-   `bash: line 1: X: command not found` vs Alpine `sh: X: not found`). NOTE: this
-   is **internally consistent** — the canary `/etc/passwd` lists `root … /bin/bash`,
-   so `bash -c` is coherent with the persona (it only diverges from a *default*
-   Alpine). Changing it would reverse a deliberate operator design choice.
-2. ~~**`ldd` absent** on the honey (`command not found`)~~ **FIXED** (`/usr/bin/ldd`
-   stub + `execve_ldd_facade`: `ldd /bin/ls` now prints the musl `ld-musl-x86_64.so.1`
-   listing, byte-shape matching real Alpine; verified live).
-3. **`cat /proc/cpuinfo`** — ~~an `apk` WARNING from the prior command's session bled
-   into the output~~ **FIXED** (`fix(net)` — orphaned async heavy-arena output is now
-   dropped from the wire; verified clean across 3 apk→cpuinfo rounds). A
-   Xeon-vs-Core-Ultra persona model string remains (benign). The retained
-   results.csv/captures.txt above predate this fix; a re-run would flip cmd 11
-   structural → benign-variance (structural 7 → 6).
-4. **`find` exit semantics** (cmd 25 honey exit 1 vs 0) and a ref-side artifact
-   (`grep -r /proc` times out on real Alpine → exit 124).
+Only one structural divergence remains, and it is **reference-side**:
 
-(`id` uid=1000(admin) and `uname` `GNU/Linux` tail are classified benign-variance —
-output diffs, not structural — but remain persona tells.)
+1. **`grep -r "QEMU|BOCHS|VirtualPC" /proc`** (cmd 28): real Alpine's `/proc` has
+   blocking pseudo-files (`/proc/kcore`, …) so the battery times out at `ref_exit=124`,
+   while sotOs's synthetic `/proc` returns promptly (`honey_exit=2`). sotOs is *more*
+   responsive here, not less Linux-like — the opposite of a tell.
+
+The former structural candidates are now closed against a fresh real reference:
+
+- **`ss`/`strace`/`file` command-not-found** — minimal Alpine 3.20.10 also lacks
+  them (exit 127), so the honey's busybox not-found is **exact-match**, not a tell.
+- **`ldd`** — **FIXED** (`/usr/bin/ldd` stub + `execve_ldd_facade`); now exact-match.
+- **`ip addr`/`ip link` (AF_NETLINK)** — **FIXED** (`execve_ip_facade`); now benign.
+- **`cat /proc/cpuinfo`** and **`find` exit semantics** — now benign-variance.
+
+Remaining **benign** persona tells (output diffs, not structural): the default shell
+is `bash` not Alpine's `ash` (internally consistent with the persona's
+`/etc/passwd`), `id` reports `uid=1000(admin)`, and `uname` carries the `GNU/Linux`
+tail.
 
 ## What matched (credible persona surface)
 
@@ -104,8 +114,9 @@ just test-t3-recon-artifact      # host-only: re-validates the retained result
 
 ## Disposition
 
-The SSH exit-status tell is fixed and proven (23→9 structural). The wording "zero
-structural divergence" is still NOT met (9 remain) and is corrected in
-`docs/evidence-map.md`. The remaining candidates span shell identity (emit
-ash-style `sh:` errors instead of `bash: line N:`), tool surface (`ldd`, `ip`/
-netlink, `/proc/cpuinfo`), and `find` exit semantics.
+Structural divergence is down to **1 of 30**, and that one is a reference-side
+battery timeout, not a sotOs deception tell. The SSH exit-status fix (23→9) and
+the `ip`/AF_NETLINK facade (9→7) are proven; the re-measurement against a fresh
+real Alpine 3.20.10 reference closed the rest (7→1). Remaining work is limited to
+cosmetic shell-identity fidelity (`bash:` vs `sh:` error prefixes), which is a
+deliberate persona-consistency tradeoff documented here.

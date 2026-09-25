@@ -1,4 +1,4 @@
-/* tls13.c — ε1 ClientHello parse + TLS 1.3 dispatch peek (Task 6) +
+/* tls13.c — 1 ClientHello parse + TLS 1.3 dispatch peek (Task 6) +
               handshake-message serializers (Task 7). */
 #include <net-synth/tls13.h>
 #include <net-synth/tls_cert.h>
@@ -258,7 +258,7 @@ int tls13_parse_clienthello(const uint8_t *rec, uint32_t reclen,
     off += 2;
     if ((uint64_t)off + cs_len > hs_end) return -1;
     /* Scan the offered cipher_suites for the three TLS 1.3 suites we serve.
-     * GREASE / unknown suites are ignored (no flag set).  ε4: also record the
+     * GREASE / unknown suites are ignored (no flag set).  4: also record the
      * FIRST served suite in client wire order (first_served_suite) so
      * select_suite can honor the client's order (match default nginx). */
     for (uint32_t i = 0; i + 2 <= (uint32_t)cs_len; i += 2) {
@@ -809,7 +809,7 @@ int tls13_derive_ecdhe_for_test(tls13_sess_t *s, uint16_t group,
     return derive_ecdhe(s, group, client_pub, client_pub_len);
 }
 
-/* ── ε2 task 6: group selection ─────────────────────────────────────────────
+/* ── 2 task 6: group selection ─────────────────────────────────────────────
  * Choose the ECDHE group to USE from a parsed ClientHello, HONORING the share
  * the client actually sent so a single round-trip completes (no gratuitous HRR).
  * Returns the selected group id when the client sent a usable key_share for one
@@ -831,12 +831,12 @@ static uint16_t select_group(const tls13_clienthello_t *ch)
     return 0;   /* no usable (shared AND listed) group → caller decides HRR vs reject */
 }
 
-/* ── ε4 A5: cipher-suite selection — CLIENT order ───────────────────────────
+/* ── 4 A5: cipher-suite selection — CLIENT order ───────────────────────────
  * Honor the CLIENT's offered cipher order (RFC 8446 §4.1.1 leaves the choice to
  * the server, but default nginx with `ssl_prefer_server_ciphers off` — and the
  * OpenSSL stack it defers to — serve the client's FIRST-offered suite). This is
  * the deception target and is consistent with the shipped 1.2 JA3S reference
- * (also default nginx).  ε3 shipped server-preference (0x1302>0x1303>0x1301), a
+ * (also default nginx).  3 shipped server-preference (0x1302>0x1303>0x1301), a
  * fingerprint divergence corrected here.  first_served_suite is the first served
  * suite in client wire order (0 if none); returns NULL when none was offered. */
 static const tls13_suite_t *select_suite(const tls13_clienthello_t *ch)
@@ -878,7 +878,7 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
             if (tls13_parse_clienthello(rec, reclen, &ch) < 0) { s->st = TLS13_ST_ERR; return -1; }
             if (!ch.ok) { s->st = TLS13_ST_ERR; return -1; }
 
-            /* ── ε3 A5: cipher-suite selection ────────────────────────────
+            /* ── 3 A5: cipher-suite selection ────────────────────────────
              * Select the suite BEFORE the HRR branch: the HRR synthetic
              * message_hash length depends on the selected suite's hash. On CH1
              * fix s->suite; on CH2 (post-HRR) §4.1.4 forbids changing it, so
@@ -893,7 +893,7 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
                 }
             }
 
-            /* ── ε2 group selection (task 6) ──────────────────────────────
+            /* ── 2 group selection (task 6) ──────────────────────────────
              * HONOR the client's sent share so the handshake completes in one
              * round-trip; only HRR when no usable share was sent. */
             uint16_t pick = select_group(&ch);
@@ -1045,7 +1045,7 @@ int tls13_inbound_feed(tls13_sess_t *s, const uint8_t *in, uint32_t inlen,
             }
 
             /* ST_APP: app-data (inner 0x17). Hand to app(), seal the reply. */
-            if (inner == 0x15) continue;          /* alert: ignore for ε1      */
+            if (inner == 0x15) continue;          /* alert: ignore for 1      */
             if (inner != 0x17) { s->st = TLS13_ST_ERR; return -1; }
             if (!app) continue;                   /* no responder configured   */
 

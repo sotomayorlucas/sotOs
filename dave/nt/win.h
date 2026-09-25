@@ -104,6 +104,8 @@ void dave_win_init(dave_win_t *s);
 int dave_win_post(dave_win_t *s, uint64_t hwnd, uint32_t msg,
                   uint64_t wp, uint64_t lp);
 int dave_win_next(dave_win_t *s, dave_msg_t *out);
+/* Mira sin sacar · PeekMessage lo necesita.  Devuelve 0 si esta vacia. */
+int dave_win_peek(dave_win_t *s, dave_msg_t *out);
 
 dave_wnd_t *dave_win_by_handle(dave_win_t *s, uint64_t hwnd);
 

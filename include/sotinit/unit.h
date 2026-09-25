@@ -40,7 +40,7 @@ typedef enum {
     UNIT_STATE_DISABLED = 4,
 } unit_state_t;
 
-/* γ · PR 7 · unit_t.flags bitfield.
+/*  · PR 7 · unit_t.flags bitfield.
  *
  * UNIT_FLAG_F_PERSISTENCE is set by sotinit_sotfs_scan when a unit's
  * backing sotfs inode carries functor_persistence=1.  PR 8 wires the
@@ -73,7 +73,7 @@ typedef struct {
     char          after[SOTINIT_MAX_AFTER][SOTINIT_NAME_MAX];
     uint8_t       after_count;
     uint8_t       _pad[3];     /* explicit pad before 4-byte flags */
-    uint32_t      flags;       /* γ · PR 7 · UNIT_FLAG_* bitfield */
+    uint32_t      flags;       /*  · PR 7 · UNIT_FLAG_* bitfield */
 } unit_t;
 
 /* Plan budget · 900 B is the post-PR-4 upper bound.  PR 4 added 3 × 64-byte
@@ -105,7 +105,7 @@ unit_t  *sotinit_unit_table(void);
  */
 int sotinit_scan_units(const char *dir);
 
-/* γ · PR 7 · sotfs scan for F_persistence units.
+/*  · PR 7 · sotfs scan for F_persistence units.
  *
  * Walks a hardcoded list of paths known to be common persistence-install
  * targets (systemd backdoor.service / backdoor.timer) and seL4_Calls
@@ -117,8 +117,8 @@ int sotinit_scan_units(const char *dir);
  * persistence files from firing.
  *
  * Returns the number of units successfully loaded into the registry.
- * Today the path list is bounded + hardcoded (γ scope); generalized
- * directory listing is a δ follow-up once sotfs grows a readdir IPC.
+ * Today the path list is bounded + hardcoded ( scope); generalized
+ * directory listing is a  follow-up once sotfs grows a readdir IPC.
  *
  * Boot-time behavior: sotinit_sotfs_scan() at boot is observationally a
  * no-op (logs "deferred" + returns 0) because orch's inner sotShell
@@ -129,7 +129,7 @@ int sotinit_scan_units(const char *dir);
  */
 int sotinit_sotfs_scan(void);
 
-/* γ · PR 8 · activate-time sotfs scan · runs the actual ORCH_OP_F_PERSIST_STAT
+/*  · PR 8 · activate-time sotfs scan · runs the actual ORCH_OP_F_PERSIST_STAT
  * IPC for each path in sotinit_sotfs_paths[].  Called from main.c at the top
  * of the activate loop · post boot orch has left its inner sotShell command
  * loop so the seL4_Call to the listen_ep succeeds.  Tagged hits become stub
@@ -138,7 +138,7 @@ int sotinit_sotfs_scan(void);
  * count of units successfully loaded into the registry. */
 int sotinit_sotfs_scan_now(void);
 
-/* γ · PR 7 · single-path F_persistence query helper.
+/*  · PR 7 · single-path F_persistence query helper.
  *
  * seL4_Call ORCH_OP_F_PERSIST_STAT for `path` and return:
  *   >0  · path resolves to a sotfs inode with functor_persistence=1

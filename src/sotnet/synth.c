@@ -1,5 +1,5 @@
 /*
- * sotOs · sotNet-γ Phase 2/3 · Synth Internet stub.
+ * sotOs · sotNet- Phase 2/3 · Synth Internet stub.
  *
  * When a sotbox at Tier 2 (isolated-write path) calls sendto, instead of
  * routing to the real network stack the request is diverted here.
@@ -14,7 +14,7 @@
 #include <sel4/sel4.h>
 #include <stdio.h>
 
-/* sotNet γ-3-γ-1 · byte-channel readiness, defined in orch/main.c. */
+/* sotNet -3--1 · byte-channel readiness, defined in orch/main.c. */
 extern int orch_bytepipe_ready(void);
 
 static uint32_t g_synth_redirects_total = 0;
@@ -28,7 +28,7 @@ static uint32_t g_synth_bytes_total = 0;
  * full valid pid range directly without offset arithmetic. */
 static uint32_t g_synth_redirects_pid[ORCH_STATUS_MAX_ENTRIES + 1];
 
-/* sotNet-γ Phase 3-D-1 · one-shot synthetic boot trigger.
+/* sotNet- Phase 3-D-1 · one-shot synthetic boot trigger.
  * Fires a recognizable SYNTHETIC_C2 redirect on the FIRST organic invocation of
  * synth_record_redirect, exercising the full synth→orch callback loop
  * at boot for demo evidence (close-the-loop smoke check).  Guarded so it
@@ -58,7 +58,7 @@ static void synth_redirect_emit(uint32_t pid, uint32_t dst_ip_be,
            ((dst_port_be & 0xFF) << 8) | ((dst_port_be >> 8) & 0xFF),
            len);
 
-    /* sotNet-γ Phase 3-A · forward to the synth server.
+    /* sotNet- Phase 3-A · forward to the synth server.
      *
      * Phase 3-D-1 · switched from seL4_Call to seL4_NBSend.  Rationale:
      * synth_record_redirect is typically called from orch's single-threaded
@@ -88,7 +88,7 @@ static void synth_redirect_emit(uint32_t pid, uint32_t dst_ip_be,
     }
 }
 
-/* γ-3-ε · NBSend an operator response_profile-install to the synth server.
+/* -3- · NBSend an operator response_profile-install to the synth server.
  * Fire-and-forget (same pattern as synth_redirect_emit) so the caller
  * (orch's shell-op handler) never blocks / clobbers its reply cap. */
 void synth_install_emit(uint32_t dst_ip_be, uint16_t dst_port_be, uint32_t response_profile_kind) {
@@ -102,7 +102,7 @@ void synth_install_emit(uint32_t dst_ip_be, uint16_t dst_port_be, uint32_t respo
 
 void synth_record_redirect(uint32_t pid, uint32_t dst_ip_be,
                               uint16_t dst_port_be, uint32_t len) {
-    /* sotNet-γ Phase 3-D-1 · synthetic boot trigger.
+    /* sotNet- Phase 3-D-1 · synthetic boot trigger.
      * On the first organic redirect (any Tier 2 sotbox sendto), additionally
      * emit a synthetic SYNTHETIC_C2 redirect (1.2.3.4:6667) to demonstrate the
      * full synth→orch close-the-loop path with a recognizable response_profile
@@ -115,8 +115,8 @@ void synth_record_redirect(uint32_t pid, uint32_t dst_ip_be,
          * response_profile table).  Either the catch-all SYNTHETIC_UPDATER or SYNTHETIC_C2
          * response_profile will match · both call response_profile_get_payload → 0 →
          * net-synth seL4_Calls back with ORCH_OP_SYNTH_RESPONSE,
-         * closing the γ Phase 3-D loop visibly in the boot log. */
-        /* γ-3-γ-1 · deterministic byte-channel boot probe: push a recognizable
+         * closing the  Phase 3-D loop visibly in the boot log. */
+        /* -3--1 · deterministic byte-channel boot probe: push a recognizable
          * 200-byte pattern through c2p (this runs in orch, which holds the c2p
          * RW mapping) so the round-trip exercises with the responder idle. */
         if (orch_bytepipe_ready()) {
@@ -127,7 +127,7 @@ void synth_record_redirect(uint32_t pid, uint32_t dst_ip_be,
                                     : (uint8_t)('0' + (int)(i % 10));
             bytepipe_ring_t *c2p = (bytepipe_ring_t *)BYTEPIPE_C2P_VADDR;
             uint32_t pushed = bytepipe_push(c2p, probe, sizeof(probe));
-            printf("[sotnet-γ] c2p tx · pid=99 pushed=%u bytes (boot probe)\n",
+            printf("[sotnet-] c2p tx · pid=99 pushed=%u bytes (boot probe)\n",
                    pushed);
         }
         synth_redirect_emit(/*pid=*/99,

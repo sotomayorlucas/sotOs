@@ -64,7 +64,7 @@ void lucas_park_clear(lucas_state_t *st, int idx)
         sotos_cap_release(st, st->parks[idx].reply_cap, "park_clear");
         vka_cspace_free(st->vka, st->parks[idx].reply_cap);
     }
-    /* OBSD-ε · junk on free · la entrada entera, no solo kind. */
+    /* OBSD- · junk on free · la entrada entera, no solo kind. */
     memset(&st->parks[idx], 0, sizeof(st->parks[idx]));
 }
 

@@ -1,5 +1,5 @@
 /*
- * sotOs · OBSD-η · userland TPM 2.0 TIS driver (orch-side).
+ * sotOs · OBSD- · userland TPM 2.0 TIS driver (orch-side).
  *
  * Provides a minimal TPM 2.0 client speaking the TIS register interface at
  * MMIO base 0xFED40000 (the QEMU/swtpm default).  All commands are marshaled

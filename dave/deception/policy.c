@@ -224,6 +224,174 @@ static uint32_t f_timing_jitter(void *u, const dave_deception_ctx_t *ctx,
     return DAVE_NT_STATUS_SUCCESS;
 }
 
+/* COHERENCIA DE RELOJES · los cuatro caminos cuentan lo mismo ──────────────
+ *
+ * En Windows, `QPC`, `GetTickCount`, `NtQuerySystemTime` y `KUSER_SHARED_DATA`
+ * avanzan al MISMO ritmo — son la misma magnitud en distintas unidades.  Si
+ * uno se separa, la resta entre dos caminos delata la instrumentacion.
+ *
+ * En daVE los relojes viven en `dave_io_ctx_t`:
+ *   · `uptime_100ns`  · el reloj de pared (avanza al dormir)
+ *   · `qpc`           · el contador de rendimiento (avanza al consultarlo)
+ *
+ * Sin este funtor, `qpc` avanza por su cuenta y `uptime_100ns` por la suya:
+ * dormir un segundo mueve uno y no el otro, y un binario que mida ambos
+ * encuentra la trampa.
+ *
+ * Este funtor SINCRONIZA LOS CAMPOS DEL CONTEXTO, no el valor de retorno.
+ * El valor de retorno lo genera `f_timing_jitter` (que va ANTES en la cadena);
+ * este se asegura de que `qpc` y `uptime_100ns` no se separen.  Tocar `*out`
+ * aqui pisaria el jitter y dejaria un contador que no avanza. */
+static uint32_t f_timing_coherent(void *u, const dave_deception_ctx_t *ctx,
+                                  uint32_t st, uint64_t *out)
+{
+    (void)u; (void)out;
+    if (!ctx || !ctx->box || !ctx->name) return st;
+    dave_io_ctx_t *c = ctx->box;
+    uint64_t freq = c->qpc_freq ? c->qpc_freq : 10000000ull;
+    if (!freq) return st;
+
+    /* "KUSER_SHARED_DATA" → el uptime viene en el contexto, se recalcula qpc.
+     * "NtQueryPerformanceCounter" → el qpc viene en el contexto, se recalcula
+     * uptime.  Se decide por el nombre para no tocar la magnitud equivocada. */
+    if (ctx->name[0] == 'K') {
+        c->qpc = (c->uptime_100ns * freq) / 10000000ull;
+    } else if (ctx->name[0] == 'N' && ctx->name[1] == 't') {
+        c->uptime_100ns = (c->qpc * 10000000ull) / freq;
+    }
+    return st;
+}
+
+/* «No hay artefactos de VM en el registro» · los binarios evasivos buscan
+ * claves de VMware, VirtualBox, Xen, Hyper-V y QEMU para saber si corren en
+ * una VM de analisis.  Si la clave existe, se contesta OBJECT_NAME_NOT_FOUND.
+ *
+ * Se mira el NOMBRE de la clave (args[2] de NtOpenKey/NtCreateKey es el
+ * OBJECT_ATTRIBUTES, y su ObjectName es una UNICODE_STRING).  Solo se tocan
+ * las rutas que empiezan con los prefijos de VM — sobreescribir el resultado
+ * de CUALQUIER apertura de clave romperia el registro normal. */
+static int str_ieq_prefix(const char *s, const char *prefix)
+{
+    for (; *prefix; ++s, ++prefix) {
+        char a = *s, b = *prefix;
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (b >= 'A' && b <= 'Z') b += 32;
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+static const char *g_vm_reg_prefixes[] = {
+    "\\registry\\machine\\software\\vmware",
+    "\\registry\\machine\\software\\oracle",
+    "\\registry\\machine\\software\\xen",
+    "\\registry\\machine\\software\\microsoft\\virtual machine",
+    "\\registry\\machine\\software\\microsoft\\hyper-v",
+    "\\registry\\machine\\software\\qemu",
+    "\\registry\\machine\\system\\currentcontrolset\\services\\vmmouse",
+    "\\registry\\machine\\system\\currentcontrolset\\services\\vmhgfs",
+    "\\registry\\machine\\system\\currentcontrolset\\services\\vboxguest",
+    "\\registry\\machine\\system\\currentcontrolset\\services\\vboxmouse",
+    NULL,
+};
+
+/* Lee el nombre del OBJECT_ATTRIBUTES del cliente · `oa` es el puntero al
+ * OBJECT_ATTRIBUTES en la memoria de la caja.
+ *
+ * OBJECT_ATTRIBUTES en x64:
+ *   +0x00 Length(4) +0x04 pad(4) +0x08 RootDirectory(8)
+ *   +0x10 ObjectName(8)  ← puntero a UNICODE_STRING
+ *   +0x18 Attributes(4)  ...
+ *
+ * UNICODE_STRING:
+ *   +0x00 Length(2) +0x02 MaximumLength(2) +0x04 pad(4) +0x08 Buffer(8) */
+static void read_oa_name(const dave_deception_ctx_t *ctx, uint64_t oa,
+                         char *out, size_t cap)
+{
+    out[0] = 0;
+    if (!ctx || !ctx->box || !oa) return;
+    dave_io_ctx_t *c = ctx->box;
+    uint64_t us = 0;
+    if (c->mem.read(c->mem.user, oa + 0x10, &us, 8) != 0) return;
+    if (!us) return;
+    uint16_t len = 0; uint64_t buf = 0;
+    if (c->mem.read(c->mem.user, us, &len, 2) != 0) return;
+    if (c->mem.read(c->mem.user, us + 8, &buf, 8) != 0) return;
+    if (!buf || !len) return;
+    size_t n = len / 2;
+    if (n >= cap) n = cap - 1;
+    for (size_t i = 0; i < n; ++i) {
+        uint16_t w = 0;
+        if (c->mem.read(c->mem.user, buf + i * 2, &w, 2) != 0) break;
+        out[i] = w < 0x80 ? (char)w : '?';
+    }
+    out[n] = 0;
+}
+
+static uint32_t f_hide_vm_registry(void *u, const dave_deception_ctx_t *ctx,
+                                   uint32_t st, uint64_t *out)
+{
+    (void)u; (void)out;
+    /* NtOpenKey(*Key, Access, OA) · NtCreateKey(*Key, Access, OA, ...)
+     * El OA esta en args[2] en las dos. */
+    if (!ctx->args || ctx->argc < 3) return st;
+    char name[520];
+    read_oa_name(ctx, ctx->args[2], name, sizeof(name));
+    if (!name[0]) return st;
+    for (int i = 0; g_vm_reg_prefixes[i]; ++i)
+        if (str_ieq_prefix(name, g_vm_reg_prefixes[i]))
+            return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+    return st;
+}
+
+/* «No hay archivos de VM en el disco» · los mismos binarios buscan drivers
+ * y herramientas de VMware, VirtualBox, Xen y Hyper-V. */
+static const char *g_vm_file_suffixes[] = {
+    "\\vmmouse.sys", "\\vmhgfs.sys", "\\vboxguest.sys", "\\vboxmouse.sys",
+    "\\vboxsf.sys",  "\\vboxvideo.sys",
+    "\\vmtoolsd.exe", "\\vmwaretray.exe", "\\vmwareuser.exe",
+    "\\vboxservice.exe", "\\vboxtray.exe",
+    "\\xenagent.exe", "\\xenservice.exe",
+    "\\vm3dservice.exe", "\\vmcompute.exe",
+    NULL,
+};
+
+static uint32_t f_hide_vm_files(void *u, const dave_deception_ctx_t *ctx,
+                                uint32_t st, uint64_t *out)
+{
+    (void)u; (void)out;
+    /* NtCreateFile(*Handle, Access, OA, ...) · NtOpenFile(idem)
+     *   → OA en args[2].
+     * NtQueryAttributesFile(OA, ...) · NtQueryFullAttributesFile(idem)
+     *   → OA en args[0]. */
+    if (!ctx->args || ctx->argc < 1) return st;
+    char name[520];
+    uint64_t oa = (ctx->argc >= 3) ? ctx->args[2] : ctx->args[0];
+    read_oa_name(ctx, oa, name, sizeof(name));
+    if (!name[0] && ctx->argc >= 3) {
+        /* Si args[2] no tenia nombre, probar args[0] por si es una consulta
+         * de atributos (NtQueryAttributesFile). */
+        read_oa_name(ctx, ctx->args[0], name, sizeof(name));
+    }
+    if (!name[0]) return st;
+    for (int i = 0; g_vm_file_suffixes[i]; ++i) {
+        size_t sl = 0; while (g_vm_file_suffixes[i][sl]) sl++;
+        size_t nl = 0; while (name[nl]) nl++;
+        if (nl >= sl) {
+            const char *tail = name + (nl - sl);
+            int match = 1;
+            for (size_t j = 0; j < sl; ++j) {
+                char a = tail[j], b = g_vm_file_suffixes[i][j];
+                if (a >= 'A' && a <= 'Z') a += 32;
+                if (b >= 'A' && b <= 'Z') b += 32;
+                if (a != b) { match = 0; break; }
+            }
+            if (match) return DAVE_STATUS_OBJECT_NAME_NOT_FOUND;
+        }
+    }
+    return st;
+}
+
 void dave_policy_clean_sandbox(dave_policy_t *p)
 {
     dave_policy_init(p, "sandbox-limpio");
@@ -231,6 +399,12 @@ void dave_policy_clean_sandbox(dave_policy_t *p)
     dave_policy_add(p, DAVE_HOOK_SYSINFO,  f_normal_machine, NULL, "maquina-normal");
     dave_policy_add(p, DAVE_HOOK_TIMING,   f_timing_jitter,
                     &g_clean_timing, "timing-coherente");
+    dave_policy_add(p, DAVE_HOOK_TIMING,   f_timing_coherent,
+                    &g_clean_timing, "relojes-unidos");
+    dave_policy_add(p, DAVE_HOOK_REGISTRY, f_hide_vm_registry, NULL,
+                    "sin-artefactos-vm");
+    dave_policy_add(p, DAVE_HOOK_FILESYS,  f_hide_vm_files, NULL,
+                    "sin-archivos-vm");
 }
 
 void dave_policy_honey(dave_policy_t *p)
@@ -242,4 +416,21 @@ void dave_policy_honey(dave_policy_t *p)
      * binario vea un sistema de analista, y un analista real no tiene el reloj
      * falseado.  Mentir en una categoria e inventar en otra es como se
      * construye un entorno incoherente, que es justo lo que delata. */
+    /* Los artefactos VM SI se muestran · un analista real los tiene. */
+}
+
+void dave_policy_peb_values(dave_policy_t *p,
+                            uint8_t *being_debugged, uint32_t *nt_global_flag)
+{
+    /* Sin politica: proceso normal. */
+    uint8_t bd = 0; uint32_t ngf = 0;
+    if (p && p->name) {
+        if (strcmp(p->name, "honey-environment") == 0) {
+            bd = 1;    /* «si me estan depurando» */
+            ngf = 0x70; /* FLG_HEAP_ENABLE_TAIL_CHECK|FREE_CHECK|VALIDATE_PARAMETERS */
+        }
+        /* «sandbox-limpio» y cualquier otra: 0, 0 · ya es el default. */
+    }
+    if (being_debugged)   *being_debugged = bd;
+    if (nt_global_flag)   *nt_global_flag = ngf;
 }

@@ -1,4 +1,4 @@
-# sotOs · BearSSL 0.6 static lib for the seL4/musl target (sotNet γ-3-γ-2).
+# sotOs · BearSSL 0.6 static lib for the seL4/musl target (sotNet -3--2).
 #
 # Tracked build glue. The upstream BearSSL source is bootstrap-fetched
 # (gitignored, like util_libs/musllibc) under external/bearssl/ — see

@@ -12,7 +12,7 @@ struct lucas_state;
  * if not registered. */
 lucas_handler_fn lucas_dispatch(unsigned int sysno);
 
-/* obsd-δ: pledge gate + handler dispatch.
+/* obsd-: pledge gate + handler dispatch.
  * Checks the sotBox pledge bitmask before calling the handler.
  * On violation: promotes tier to 1 (silenced), logs, returns 0 (synthetic success).
  * Otherwise: calls the handler and returns its result. */

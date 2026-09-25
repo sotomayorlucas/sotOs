@@ -21,7 +21,7 @@ typedef struct dns_list_entry {
 } dns_list_entry_t;
 int dns_list(dns_list_entry_t *out, int max);
 
-/* sotNet-ε Phase 2 · anomaly notify hook.
+/* sotNet- Phase 2 · anomaly notify hook.
  * Declared as a weak symbol so dns.c (which has no seL4 headers) can
  * call it.  The strong override lives in src/orch/backends_sotnet.c
  * next to the other sotnet anomaly hooks · same weak/strong pattern as

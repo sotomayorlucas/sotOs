@@ -102,6 +102,8 @@ static void coalesce(dave_vm_t *v)
         if (a->base + a->size == b->base && a->state == b->state &&
             a->protect == b->protect && a->alloc_base == b->alloc_base &&
             a->type == b->type &&
+            a->placeholder == b->placeholder &&
+            a->write_watch == b->write_watch &&
             /* Y la MISMA vista, contigua tambien EN LA SECCION.  Pegar dos
              * trozos de secciones distintas —o del mismo objeto pero de
              * offsets que no se tocan— daria una region que dice venir de un
@@ -232,21 +234,29 @@ uint32_t dave_vm_register_run(dave_vm_t *v, uint64_t alloc_base,
 
 uint32_t dave_vm_alloc_in(dave_vm_t *v, uint64_t *base, uint64_t *size,
                           uint64_t zero_bits, uint32_t type, uint32_t protect,
-                          uint64_t lo, uint64_t hi);
+                          uint64_t lo, uint64_t hi, uint64_t align);
 
 uint32_t dave_vm_alloc(dave_vm_t *v, uint64_t *base, uint64_t *size,
                        uint64_t zero_bits, uint32_t type, uint32_t protect)
-{ return dave_vm_alloc_in(v, base, size, zero_bits, type, protect, 0, 0); }
+{ return dave_vm_alloc_in(v, base, size, zero_bits, type, protect, 0, 0, 0); }
 
 uint32_t dave_vm_alloc_in(dave_vm_t *v, uint64_t *base, uint64_t *size,
                           uint64_t zero_bits, uint32_t type, uint32_t protect,
-                          uint64_t lo, uint64_t hi)
+                          uint64_t lo, uint64_t hi, uint64_t align)
 {
     if (!v || !base || !size) return DAVE_STATUS_INVALID_PARAMETER;
     if (*size == 0) return DAVE_STATUS_INVALID_PARAMETER;
     if (!(type & (DAVE_MEM_RESERVE | DAVE_MEM_COMMIT)))
         return DAVE_STATUS_INVALID_PARAMETER;
     if (!dave_vm_prot_valid(protect)) return DAVE_STATUS_INVALID_PAGE_PROTECTION;
+
+    /* El conteo de `zero_bits` se VALIDA aun con base pedida · un conteo que no
+     * deja ni una pagina es INVALID_PARAMETER, no «conflicto» (virtual.c:825).
+     * La forma MASCARA (> 31) no es un conteo: se deja pasar. */
+    if (zero_bits && zero_bits < 32) {
+        uint64_t lim = 1ull << (32 - zero_bits);
+        if (lim < PG) return DAVE_STATUS_INVALID_PARAMETER;
+    }
 
     /* ── LOS PLACEHOLDERS · reservar ahora y ocupar despues ───────────────
      *
@@ -285,14 +295,15 @@ uint32_t dave_vm_alloc_in(dave_vm_t *v, uint64_t *base, uint64_t *size,
         uint64_t rb = down(*base, GRAN);
         uint64_t rs = up(*size, PG);
         int i = *base ? find_at(v, rb) : -1;
-        if (i < 0 || !v->r[i].placeholder ||
+        if (i < 0 || v->r[i].placeholder != 1 ||
             v->r[i].base != rb || v->r[i].size != rs)
             return DAVE_STATUS_CONFLICTING_ADDRESSES;
 
-        v->r[i].placeholder = 0;
+        v->r[i].placeholder = 2;   /* OCUPADO · fue reemplazado */
         v->r[i].alloc_protect = protect;
         v->r[i].state = DAVE_MEM_RESERVE;
         v->r[i].protect = 0;
+        v->r[i].write_watch = (type & DAVE_MEM_WRITE_WATCH) ? 1 : 0;
         *base = rb; *size = rs;
         if (!(type & DAVE_MEM_COMMIT)) return DAVE_STATUS_SUCCESS;
         /* Con COMMIT cae al bloque de abajo, sobre lo que acaba de dejar de
@@ -332,9 +343,12 @@ uint32_t dave_vm_alloc_in(dave_vm_t *v, uint64_t *base, uint64_t *size,
                 return (lo || hi) ? DAVE_STATUS_INVALID_PARAMETER
                                   : DAVE_STATUS_INSUFFICIENT_RESOURCES;
             if (zero_bits) {
+                /* La forma MASCARA (> 31) no puede alojar una reserva: el
+                 * techo que impone es mas chico que una pagina.  NO_MEMORY, y
+                 * solo cuando el SISTEMA elige la base —con base pedida la
+                 * mascara no manda (virtual.c:1369 contra :831). */
                 if (zero_bits >= 32) return DAVE_STATUS_NO_MEMORY;
                 uint64_t lim = 1ull << (32 - zero_bits);
-                if (lim <= PG) return DAVE_STATUS_NO_MEMORY;
                 if (lim < ceiling) ceiling = lim;
             }
 
@@ -343,14 +357,24 @@ uint32_t dave_vm_alloc_in(dave_vm_t *v, uint64_t *base, uint64_t *size,
              * el, o siempre fallaria despues de la primera reserva alta. */
             uint64_t at = (v->bump > floor_ && v->bump < ceiling)
                             ? v->bump : floor_;
-            while (at + want <= ceiling && !range_free(v, at, want)) at += GRAN;
+            /* LA ALINEACION se pide con `MEM_ADDRESS_REQUIREMENTS.Alignment`:
+             * la base tiene que ser MULTIPLO de `align`.  Se redondea el arranque
+             * hacia arriba y se avanza de a `align` —que ya es multiplo de la
+             * granularidad, por la validacion de arriba— para que dos reservas
+             * alineadas no se pisen el paso. */
+            uint64_t step = align ? align : GRAN;
+            if (align) at = (at + align - 1) & ~(align - 1);
+            while (at + want <= ceiling && !range_free(v, at, want)) at += step;
             if (at + want > ceiling) {
                 /* Con ventana, «no hay hueco» es CONFLICTING_ADDRESSES · el
                  * rango era posible y esta ocupado, que es otra cosa que un
-                 * rango imposible. */
-                if (lo || hi) return DAVE_STATUS_CONFLICTING_ADDRESSES;
-                return zero_bits ? DAVE_STATUS_NO_MEMORY
-                                 : DAVE_STATUS_INSUFFICIENT_RESOURCES;
+                 * rango imposible.  PERO si lo que lo hace imposible es la
+                 * ALINEACION (que empujo la base por encima del techo), la
+                 * respuesta es NO_MEMORY: la peticion es valida y no cabe,
+                 * como con zero_bits (virtual.c:874). */
+                if ((lo || hi) && !align) return DAVE_STATUS_CONFLICTING_ADDRESSES;
+                return (zero_bits || align) ? DAVE_STATUS_NO_MEMORY
+                                            : DAVE_STATUS_INSUFFICIENT_RESOURCES;
             }
             b = at;
             /* El BUMP solo se mueve en las peticiones SIN restriccion · una
@@ -372,6 +396,7 @@ uint32_t dave_vm_alloc_in(dave_vm_t *v, uint64_t *base, uint64_t *size,
         r.protect = 0;
         r.type = DAVE_MEM_PRIVATE;
         r.placeholder = (uint8_t)ph_reserve;
+        r.write_watch = (type & DAVE_MEM_WRITE_WATCH) ? 1 : 0;
         if (!insert_at(v, slot_for(v, b), &r))
             return DAVE_STATUS_INSUFFICIENT_RESOURCES;
 
@@ -406,6 +431,12 @@ commit_path:
          * y tratarlo como fallo rompe el patron normal de un allocator que
          * pide commit sobre un bloque que ya tenia parte comprometida. */
         if (v->r[i].state != DAVE_MEM_COMMIT) {
+            /* Un placeholder PURO no se compromete a secas: para ocuparlo hace
+             * falta MEM_REPLACE_PLACEHOLDER (que ya se resolvio arriba y cayo
+             * aqui con el estado OCUPADO).  Un MEM_COMMIT desnudo sobre un
+             * hueco apartado es CONFLICTING_ADDRESSES (virtual.c:397). */
+            if (v->r[i].placeholder == 1)
+                return DAVE_STATUS_CONFLICTING_ADDRESSES;
             v->r[i].state = DAVE_MEM_COMMIT;
             v->r[i].protect = protect;
         } else if (is_write(v->r[i].protect) && is_exec(protect)) {
@@ -414,6 +445,11 @@ commit_path:
         } else {
             v->r[i].protect = protect;
         }
+        /* La vigilancia de escritura viaja en la RESERVA: si se pidio con
+         * MEM_WRITE_WATCH se prende, y una commit posterior SIN el bit la
+         * hereda.  Aqui solo se PRENDE, nunca se apaga — apagarla haria que
+         * una commit desnuda de un rango vigilado dejara de vigilarlo. */
+        if (type & DAVE_MEM_WRITE_WATCH) v->r[i].write_watch = 1;
         a = rend;
     }
     *base = cb;
@@ -426,9 +462,21 @@ uint32_t dave_vm_free(dave_vm_t *v, uint64_t *base, uint64_t *size,
                       uint32_t free_type)
 {
     if (!v || !base || !size) return DAVE_STATUS_INVALID_PARAMETER;
+    /* `MEM_COALESCE_PLACEHOLDERS` solo vale con `MEM_RELEASE` · sin el, el
+     * argumento mal formado es el CUARTO (virtual.c:532).  Va ANTES del «ni
+     * release ni decommit» porque COALESCE no es ninguna de las dos. */
+    if ((free_type & DAVE_MEM_COALESCE_PLACEHOLDERS) &&
+        !(free_type & DAVE_MEM_RELEASE))
+        return DAVE_STATUS_INVALID_PARAMETER_4;
     int both = (free_type & DAVE_MEM_RELEASE) && (free_type & DAVE_MEM_DECOMMIT);
     if (both || !(free_type & (DAVE_MEM_RELEASE | DAVE_MEM_DECOMMIT)))
         return DAVE_STATUS_INVALID_PARAMETER;
+    /* Las dos operaciones de placeholder (PRESERVE y COALESCE) exigen un
+     * TAMAÑO · «hasta el final» no dice que trozo vuelve a hueco ni que
+     * placeholders se funden (virtual.c:508, :549). */
+    if ((free_type & (DAVE_MEM_PRESERVE_PLACEHOLDER |
+                      DAVE_MEM_COALESCE_PLACEHOLDERS)) && *size == 0)
+        return DAVE_STATUS_INVALID_PARAMETER_3;
 
     uint64_t b = down(*base, PG);
     int i = find_at(v, b);
@@ -439,28 +487,78 @@ uint32_t dave_vm_free(dave_vm_t *v, uint64_t *base, uint64_t *size,
      * `MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER` no devuelve el espacio de
      * direcciones: lo devuelve al estado de HUECO APARTADO.  Es la otra mitad
      * del mecanismo — el asignador suelta lo que ocupaba y se queda con el
-     * sitio.
+     * sitio — y tambien la operacion que PARTE un placeholder en varios cuando
+     * el rango es un TROZO del todo.
      *
-     * Y aqui el `size` SI cuenta.  Un `MEM_RELEASE` normal exige tamaño CERO
-     * porque suelta la reserva entera; este dice QUE PARTE vuelve a ser hueco,
-     * asi que exigir cero seria rechazar la llamada que el mecanismo necesita.
-     * Son dos reglas de tamaño opuestas bajo la misma bandera, y confundirlas
-     * hace que una de las dos formas de liberar sea imposible.
-     *
-     * La coincidencia se exige EXACTA · devolver media region a hueco pide
-     * ademas `MEM_SPLIT_PLACEHOLDER`, que es otra operacion. */
+     * Los estados deciden el veredicto (virtual.c:354, :455, :471, :478):
+     *   · reserva NORMAL · nunca fue placeholder · CONFLICTING
+     *   · placeholder PURO + el TODO · no hay nada que partir · CONFLICTING
+     *   · lo demas · se devuelve a PURO (partiendo si hace falta) · SUCCESS */
     if ((free_type & DAVE_MEM_RELEASE) &&
         (free_type & DAVE_MEM_PRESERVE_PLACEHOLDER)) {
         uint64_t rs = up(*size, PG);
-        if (v->r[i].base != b || v->r[i].size != rs)
+        uint64_t rb = down(*base, PG);
+        int k = find_at(v, rb);
+        if (k < 0) return DAVE_STATUS_MEMORY_NOT_ALLOCATED;
+        int ph = v->r[k].placeholder;
+        if (ph == 0) return DAVE_STATUS_CONFLICTING_ADDRESSES;
+        if (ph == 1 && v->r[k].base == rb && v->r[k].size == rs)
             return DAVE_STATUS_CONFLICTING_ADDRESSES;
-        v->r[i].placeholder  = 1;
-        v->r[i].state        = DAVE_MEM_RESERVE;
-        v->r[i].protect      = 0;
-        v->r[i].alloc_protect = DAVE_PAGE_NOACCESS;
-        v->r[i].alloc_base   = b;
-        *base = b;
+
+        /* Se parte el placeholder alrededor de [rb, rb+rs) si hace falta. */
+        if (v->r[k].base < rb) { k = split(v, k, rb);
+                                 if (k < 0) return DAVE_STATUS_INSUFFICIENT_RESOURCES; }
+        if (v->r[k].base + v->r[k].size > rb + rs) {
+            if (split(v, k, rb + rs) < 0) return DAVE_STATUS_INSUFFICIENT_RESOURCES;
+        }
+        /* El trozo vuelve a ser un hueco PURO.  Se le da SU PROPIA base de
+         * asignacion para que no se funda con los vecinos: un placeholder
+         * partido en tres tiene que seguir siendo TRES regiones, que es lo que
+         * el oraculo mide con check_region_size (virtual.c:482-484). */
+        v->r[k].placeholder  = 1;
+        v->r[k].state        = DAVE_MEM_RESERVE;
+        v->r[k].protect      = 0;
+        v->r[k].alloc_protect = DAVE_PAGE_NOACCESS;
+        v->r[k].alloc_base   = rb;
+        *base = rb;
         *size = rs;
+        return DAVE_STATUS_SUCCESS;
+    }
+
+    /* ── FUNDIR PLACEHOLDERS AL LIBERAR · `MEM_COALESCE_PLACEHOLDERS` ──────
+     *
+     * Suelta un placeholder y, de paso, los placeholders PUROS contiguos que
+     * tiene pegados.  El rango pedido tiene que empezar en la base de un
+     * placeholder puro y medir EXACTAMENTE lo que miden el y sus vecinos
+     * fundidos — el oraculo rechaza un trozo parcial (virtual.c:528-557). */
+    if ((free_type & DAVE_MEM_RELEASE) &&
+        (free_type & DAVE_MEM_COALESCE_PLACEHOLDERS)) {
+        uint64_t cb = down(*base, PG);
+        int k = find_at(v, cb);
+        if (k < 0) return DAVE_STATUS_MEMORY_NOT_ALLOCATED;
+        if (v->r[k].placeholder != 1 || v->r[k].base != cb)
+            return DAVE_STATUS_CONFLICTING_ADDRESSES;
+
+        /* Se extiende hacia arriba por los placeholders puros contiguos. */
+        uint64_t cend = cb + v->r[k].size;
+        for (int j = k + 1; j < v->n; ++j)
+            if (v->r[j].placeholder == 1 && v->r[j].state == DAVE_MEM_RESERVE &&
+                v->r[j].base == cend) cend += v->r[j].size;
+            else break;
+        uint64_t want = up(*size, PG);
+        if (want != cend - cb)
+            return DAVE_STATUS_CONFLICTING_ADDRESSES;
+
+        /* Se libera el rango fundido entero · todo vuelve a ser LIBRE. */
+        uint64_t removed = 0;
+        for (int j = 0; j < v->n; ) {
+            if (v->r[j].base >= cb && v->r[j].base + v->r[j].size <= cend) {
+                removed += v->r[j].size;
+                remove_at(v, j);
+            } else ++j;
+        }
+        *base = cb;
+        *size = removed ? removed : (cend - cb);
         return DAVE_STATUS_SUCCESS;
     }
 
@@ -547,7 +645,14 @@ uint32_t dave_vm_free(dave_vm_t *v, uint64_t *base, uint64_t *size,
      * una reserva grande desaparezca cuando el programa solo queria soltar el
      * respaldo de una parte. */
     uint64_t db = b;
+    int zero = (*size == 0);
     uint64_t de = *size ? up(*base + *size, PG) : v->r[i].base + v->r[i].size;
+    /* Descomprometer lo que NO esta comprometido no es un exito silencioso: el
+     * oraculo exige FREE_VM_NOT_AT_BASE (virtual.c:248).  Devolver SUCCESS y
+     * reescribir base/tamaño haria que el programa crea que solto un respaldo
+     * que no tenia. */
+    if (v->r[i].state != DAVE_MEM_COMMIT)
+        return DAVE_STATUS_FREE_VM_NOT_AT_BASE;
     for (uint64_t a = db; a < de; ) {
         int k = find_at(v, a);
         if (k < 0) { a += PG; continue; }
@@ -559,7 +664,10 @@ uint32_t dave_vm_free(dave_vm_t *v, uint64_t *base, uint64_t *size,
         a = rend;
     }
     *base = db;
-    *size = de - db;
+    /* Con tamaño CERO el tamaño se queda en cero: «hasta el final» no es un
+     * numero, es la ausencia de uno, y devolver el trozo descomprometido haria
+     * que el programa crea que pidio justo eso (virtual.c:256). */
+    *size = zero ? 0 : de - db;
     coalesce(v);
     return DAVE_STATUS_SUCCESS;
 }
@@ -626,6 +734,7 @@ uint32_t dave_vm_query(const dave_vm_t *v, uint64_t addr, dave_vm_query_t *q)
         q->state = v->r[i].state;
         q->protect = v->r[i].protect;
         q->type = v->r[i].type;
+        q->write_watch = v->r[i].write_watch;
         return DAVE_STATUS_SUCCESS;
     }
 

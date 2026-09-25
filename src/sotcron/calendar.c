@@ -11,7 +11,7 @@
  * patterns) is rejected by sotcron_parse_on_calendar with -1 and the
  * caller marks the timer load as failed (the smoke gate would catch the
  * resulting "[sotcron] WARN · bad OnCalendar=..." log).  These are good
- * enough for the β-mandated demo-tick.timer fixture and exercise the full
+ * enough for the -mandated demo-tick.timer fixture and exercise the full
  * scan/parse/fire pipeline end-to-end.
  *
  * sotcron_compute_next_calendar walks forward one second at a time over a

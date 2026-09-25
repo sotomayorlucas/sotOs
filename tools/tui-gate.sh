@@ -99,7 +99,7 @@ WINCH_COLS=137; WINCH_ROWS=42       # initial pty-req size (distinctive · net-s
 WINCH_COLS2=110; WINCH_ROWS2=33     # live window-change size at the busybox prompt ([tty] winch proof)
 WINCH_COLS3=132; WINCH_ROWS3=50     # G1 · live window-change size WHILE vim is OPEN (reaches the forked editor)
 # Phase C · the /tmp canary the attacker vim-edits.  /tmp/welcome is boot-installed
-# (lucas_sotfs_install("/welcome", "HOLA from sotFS-α DPO\n") · backends_sotfs.c) →
+# (lucas_sotfs_install("/welcome", "HOLA from sotFS- DPO\n") · backends_sotfs.c) →
 # exists at Tier-2 so vim opens it cleanly (a NEW-file create is dropped, an EXISTING
 # file's :w lands in the overlay).  We substitute a KNOWN word so the read-back is a
 # distinctive, un-fakeable string.

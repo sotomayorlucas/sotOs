@@ -32,17 +32,17 @@ int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
 int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                             void *dst_buf, size_t size);
 
-/* OBSD-ε OMALLOC · bounded-array alignment asserts (defense-in-depth).
+/* OBSD- OMALLOC · bounded-array alignment asserts (defense-in-depth).
  * Linux x86_64 has 64 signals, indexed 1..64 → array size 64.  Pending
  * queue is a small bounded buffer.  Sizes must be multiples of 8 so the
  * memset-on-release path on these slots is well-defined. */
 _Static_assert((sizeof(((lucas_state_t *)0)->signal_handlers) /
                  sizeof(((lucas_state_t *)0)->signal_handlers[0])) == 64,
-               "OBSD-ε: signal_handlers must have 64 slots");
+               "OBSD-: signal_handlers must have 64 slots");
 _Static_assert((sizeof(((lucas_state_t *)0)->signal_handlers) % 8) == 0,
-               "OBSD-ε: signal_handlers must be 8-byte aligned");
+               "OBSD-: signal_handlers must be 8-byte aligned");
 _Static_assert((sizeof(((lucas_state_t *)0)->pending_signals) % 8) == 0,
-               "OBSD-ε: pending_signals must be 8-byte aligned");
+               "OBSD-: pending_signals must be 8-byte aligned");
 
 /* Linux x86_64 sigprocmask "how" codes. */
 #define LUCAS_SIG_BLOCK    0
@@ -126,7 +126,7 @@ int64_t lucas_signals_rt_sigaction(lucas_state_t *st, int sig,
                st->synthetic_pid, sig,
                (unsigned long)newact.handler,
                (unsigned long)newact.flags);
-        /* OBSD-ε OMALLOC · junk on free · when the client resets a signal
+        /* OBSD- OMALLOC · junk on free · when the client resets a signal
          * to the default disposition (SIG_DFL == 0), the handler slot is
          * effectively released.  Force the auxiliary fields to zero AFTER
          * the assignments above so future reads of this signal's slot
@@ -397,7 +397,7 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
         uint64_t h = st->signal_handlers[sig - 1];
         if (h == LUCAS_SIG_DFL) {
             /* No handler installed.  If default is "ignore", drop;
-             * otherwise the signal should terminate.  For δ-1 we drop
+             * otherwise the signal should terminate.  For -1 we drop
              * and log · termination is L11+. */
             (void)default_is_ignore(sig);
             continue;
@@ -424,7 +424,7 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
         st->pending_info[i]    = st->pending_info[i + 1];
     }
     st->n_pending -= 1;
-    /* OBSD-ε OMALLOC · junk on free · the slot now past n_pending is a
+    /* OBSD- OMALLOC · junk on free · the slot now past n_pending is a
      * released queue entry.  Zero it AFTER the compaction so a future
      * over-read of pending_signals[n_pending] cannot observe a stale
      * signal number from the previous queue state. */

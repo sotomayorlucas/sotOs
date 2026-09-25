@@ -1,6 +1,6 @@
 /* test_ecdhe.c — ORACLE-GATED test for the group-dispatched derive_ecdhe.
  *
- * This is the crypto-core gate of ε2. It feeds the production C derive_ecdhe
+ * This is the crypto-core gate of 2. It feeds the production C derive_ecdhe
  * (src/net-synth/tls13.c) the EXACT fixed server scalar + fixed client point
  * the Python ECDH oracle (oracle_ecdh.py) used, then asserts the C server public
  * point AND the C shared secret (X-coordinate only, the TLS 1.3 ECDHE secret)

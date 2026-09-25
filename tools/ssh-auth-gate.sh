@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# arc-ζ2 gate: a real OpenSSH client completes the ENCRYPTED transport + userauth.
+# arc-2 gate: a real OpenSSH client completes the ENCRYPTED transport + userauth.
 # `ssh -v` negotiates curve25519-sha256 + aes128-ctr + hmac-sha2-256, exchanges
 # NEWKEYS (so encrypted packets flow), and reaches "Permission denied (password)"
 # — proving the KDF + AES-CTR/HMAC codec + USERAUTH_FAILURE all work end-to-end.

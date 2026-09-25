@@ -93,9 +93,9 @@ sotos:/> sotctl reap <sesion>       # soltar su overlay
 sotos:/> persona auto
 ```
 
-y abrir DOS sesiones SSH seguidas: la primera es Alpine, la segunda Debian, la
-tercera Fedora — cada una con su kernel, su libc, su gestor y su prompt.
-`sotctl sessions` las muestra juntas.
+y abrir sesiones SSH seguidas: la primera es Alpine, la segunda Debian, la
+tercera Fedora, la cuarta openSUSE — cada una con su kernel, su libc, su gestor
+y su prompt.  `sotctl sessions` las muestra juntas.
 
 Ojo con lo que eso significa: **en un despliegue real esto NO se usa**.  Una
 misma IP que cambia de distro entre conexiones es una delacion por si sola.  El

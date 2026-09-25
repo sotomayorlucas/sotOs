@@ -79,7 +79,7 @@ A_ATTACKER = [
 ]
 # RIGHT — operator: serial ground truth
 A_OPERATOR = [
-    seg(t(BLUE, "[orch] "), t(FG, "spawn python  display_pid=0xab23ef91"), t(DIM, "  (OBSD-ζ)")),
+    seg(t(BLUE, "[orch] "), t(FG, "spawn python  display_pid=0xab23ef91"), t(DIM, "  (OBSD-)")),
     seg(t(DIM, "       heap base jittered +187 MiB")),
     seg(t(CYAN, "[sentinel-ext] "), t(FG, "HONEY_READ /tmp/honey-aws-creds"), t(RED, "  PHANTOM")),
     seg(t(CYAN, "[sentinel-ext] "), t(FG, "HONEY_READ /tmp/honey-readme.txt"), t(RED, "  PHANTOM")),

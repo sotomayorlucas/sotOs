@@ -72,7 +72,7 @@ uintptr_t orch_canary_screenshot_map_view(vspace_t *cv, uintptr_t base, uint32_t
 {
     if (!g_canary_screenshot.used || !cv) return 0;
     vka_t *vka = orch_vka();
-    /* β·static: orch_main is single-threaded — one map_view completes before the next begins,
+    /* ·static: orch_main is single-threaded — one map_view completes before the next begins,
      * so a shared static view-buffer is safe and avoids a ~120 KiB stack frame at full-res. */
     static seL4_CPtr ro[CANARY_SCREENSHOT_MAX_FRAMES]; static cspacepath_t rop[CANARY_SCREENSHOT_MAX_FRAMES]; size_t made = 0;
     for (size_t i=0;i<g_canary_screenshot.nframes;++i) {            /* fresh RO copy per view */

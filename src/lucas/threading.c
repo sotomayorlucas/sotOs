@@ -54,7 +54,7 @@
 #define THREAD_IPC_BASE   0x7ffff1001000UL
 #define THREAD_IPC_STRIDE 0x1000UL
 
-/* OBSD-ε OMALLOC · bounded-array alignment asserts (defense-in-depth).
+/* OBSD- OMALLOC · bounded-array alignment asserts (defense-in-depth).
  * Verify the threading tables are sized so memset on release is well-
  * defined, and that the bounds in this file (literal 8 / 16) match the
  * actual array sizes declared in state.h.
@@ -66,10 +66,10 @@
  * bytes" assert remains valid because every field in the struct is at
  * least 4-byte aligned and the largest field is 8-byte. */
 _Static_assert((sizeof(((lucas_state_t *)0)->thread_list) % 8) == 0,
-               "OBSD-ε: thread_list must be 8-byte aligned");
+               "OBSD-: thread_list must be 8-byte aligned");
 _Static_assert((sizeof(((lucas_state_t *)0)->thread_list) /
                  sizeof(((lucas_state_t *)0)->thread_list[0])) == LUCAS_MAX_THREADS,
-               "OBSD-ε: thread_list size must match LUCAS_MAX_THREADS");
+               "OBSD-: thread_list size must match LUCAS_MAX_THREADS");
 /* PR 12 · pthread_cond_broadcast with N threads enqueues N waiters
  * simultaneously on the cond.  glibc/musl cap unique cond waiters at
  * runtime via thread count, but a single fixture can stack 8+ waiters
@@ -80,7 +80,7 @@ _Static_assert((sizeof(((lucas_state_t *)0)->thread_list) /
  * AND the literal `32` in the loop bounds below. */
 _Static_assert((sizeof(((lucas_state_t *)0)->futex_waiters) /
                  sizeof(((lucas_state_t *)0)->futex_waiters[0])) == 32,
-               "OBSD-ε: futex_waiters must have 32 slots");
+               "OBSD-: futex_waiters must have 32 slots");
 #define LUCAS_FUTEX_WAITERS_MAX 32
 
 /* --- futex waiter queue ------------------------------------------------- */
@@ -201,7 +201,7 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
     st->futex_waiters[i].owner_slot = -1;
     st->futex_waiters[i].bitset     = 0;
     if (st->n_futex_waiters > 0) --st->n_futex_waiters;
-    /* OBSD-ε OMALLOC · junk on free · zero the whole waiter slot AFTER
+    /* OBSD- OMALLOC · junk on free · zero the whole waiter slot AFTER
      * the queue bookkeeping above so a future UAF cannot misuse a stale
      * reply_cap or owner_slot index.  Defense-in-depth. */
     memset(&st->futex_waiters[i], 0, sizeof(st->futex_waiters[i]));
@@ -626,12 +626,12 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
                st->n_threads, st->slot_index, st->synthetic_pid);
     }
     st->n_threads = 0;
-    /* OBSD-ε OMALLOC · junk on free · zero the entire thread_list array
+    /* OBSD- OMALLOC · junk on free · zero the entire thread_list array
      * AFTER the per-slot Suspend + bookkeeping above.  The per-element
      * zero above is enough today (thread_list[] is small), but an
      * explicit array memset guarantees a future addition to the
      * "thread cleanup" path can't accidentally leave residue and keeps
-     * the OBSD-ε contract uniform across all release sites. */
+     * the OBSD- contract uniform across all release sites. */
     memset(st->thread_list, 0, sizeof(st->thread_list));
 }
 

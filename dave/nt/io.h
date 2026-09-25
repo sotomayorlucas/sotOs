@@ -96,8 +96,11 @@ _Static_assert(sizeof(dave_io_status_block_t) == 16,
 /* De cuanto en cuanto van los ids de cliente de NT · ver `pid` mas abajo. */
 #define DAVE_NT_ID_STRIDE 4u
 /* NtCompareObjects · «son handles distintos a objetos distintos».  NO es
- * un error de handle: los dos son validos. */
-#define DAVE_STATUS_NOT_SAME_OBJECT       0xC0000238u
+ * un error de handle: los dos son validos.  0xC00001AC es el valor REAL de
+ * STATUS_NOT_SAME_OBJECT; 0xC0000238 era STATUS_ADDRESS_ALREADY_ASSOCIATED
+ * (otro status, sin relacion) — un invitado que comprueba STATUS_NOT_SAME_OBJECT
+ * tomaba la rama equivocada.  Lo encontro check-dave-argc contra ntstatus.h. */
+#define DAVE_STATUS_NOT_SAME_OBJECT       0xC00001ACu
 #define DAVE_STATUS_OBJECT_TYPE_MISMATCH 0xC0000024u
 #define DAVE_STATUS_NOT_IMPLEMENTED      0xC0000002u
 /* «tu espera se interrumpio porque habia un APC» · NO es un error: el que
@@ -200,6 +203,16 @@ typedef struct {
      * contexto ES la caja.  0 significa "sin objeto de proceso todavia". */
     uint64_t self_process_id;
 
+    /* EL PROCESO HIJO · el que NtCreateUserProcess relauncha.
+     *
+     * daVE corre UN proceso por caja, asi que el hijo no tiene un vspace
+     * propio: COMPARTE el del padre.  Es una divergencia ANOTADA —dos
+     * procesos que en Windows tienen espacios de direcciones separados aqui
+     * ven el mismo— y el punto es que el MAPEO de secciones y la lectura de
+     * memoria entregan los MISMOS bytes, que es lo que el oraculo mide.  La
+     * señal de inyeccion no se pierde: `n_cross_process` sigue contando. */
+    uint64_t child_process_id;   /* 0 = no hay hijo */
+
     /* El NOMBRE del binario que corre en esta caja, sin ruta · lo pone el que
      * lanza.  Con el se arma la ruta que pide ProcessImageFileName, y por eso
      * es un puntero a algo estatico y no un buffer: el nombre vive mas que la
@@ -216,6 +229,13 @@ typedef struct {
      * modulo mapeado. */
     uint64_t image_base;
     uint64_t image_entry;
+
+    /* Los DEFAULT de la pila de un hilo · SizeOfStackReserve/Commit del
+     * OptionalHeader de la imagen.  NtCreateThreadEx los usa cuando el llamador
+     * no especifica un tamaño: un binario que enlazo con una pila grande la
+     * recibe, no un numero de la casa.  Los deja el cargador al parsear el PE. */
+    uint64_t image_stack_reserve;
+    uint64_t image_stack_commit;
 
     /* ── LOS MODULOS MAPEADOS, POR DIRECCION ─────────────────────────────
      *
@@ -286,6 +306,16 @@ typedef struct {
         int (*sec_unmap)(void *user, uint64_t sec_id, uint64_t base,
                          uint64_t n_pages);
         int (*sec_free)(void *user, uint64_t sec_id);
+
+        /* ── ESCRITURA VIGILADA · la parte RUNTIME de MEM_WRITE_WATCH ─────
+         *
+         * El modelo (VAD) dice QUE region esta vigilada; el RESPALDO es quien
+         * de verdad detecta la escritura —mapeando la pagina SOLO-LECTURA y
+         * despertando en el primer fault— y lleva la cuenta de las paginas
+         * sucias.  `ww_get` las copia en `pages` (hasta `max`) y devuelve
+         * cuantas hay; si `reset` no es cero, ademas las vuelve a vigilar
+         * (las re-mapea solo-lectura y borra la cuenta). */
+        uint32_t (*ww_get)(void *user, uint64_t *pages, uint32_t max, int reset);
 
         void *user;
     } vmback;
@@ -730,7 +760,7 @@ int dave_nt_park_ready(dave_io_ctx_t *c, uint64_t tid, int n, int wait_all,
                        const uint64_t *obj_ids, uint16_t nt_id, uint32_t *out);
 
 uint32_t dave_nt_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
-                          uint64_t *out_lo, uint64_t *out_hi);
+                          uint64_t *out_lo, uint64_t *out_hi, uint64_t *out_align);
 
 /* Cuenta una clase NO MODELADA · incrementa el total y anota el par
  * (quien, clase) en el histograma.  Se llama SIEMPRE en vez de tocar

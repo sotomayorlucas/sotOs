@@ -1,5 +1,5 @@
 /*
- * sotOs · deception functor (sotFS-ι · spec §12.6.2).
+ * sotOs · deception functor (sotFS- · spec §12.6.2).
  *
  * Categorical framing of Tier 0/1/2: F: Graph → Graph with
  *   F_0 = identity (transparent pass-through)
@@ -12,7 +12,7 @@
  *
  * Each instance is a static const struct.  No allocation; sotboxes
  * hold a const pointer.  Tier transitions are pointer reassignments
- * (the categorical 'natural transformation' η: F_a → F_b is just
+ * (the categorical 'natural transformation' : F_a → F_b is just
  * st->functor = &F_b).
  */
 

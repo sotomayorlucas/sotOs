@@ -130,6 +130,17 @@ typedef struct dave_nt_obj {
      * usarla tambien para arrancar pone el puntero de pila en el fondo, y el
      * primer push se sale de la region por abajo. */
     uint64_t        thr_stack_top;
+    /* EL FONDO COMPROMETIDO Y LA GUARDIA · la pila crece hacia abajo, asi que
+     * `thr_stack_top` (el tope) y `thr_stack` (la base de la RESERVA) no
+     * alcanzan para describirla: entre los dos hay una parte comprometida, una
+     * pagina de guardia y una parte reservada sin comprometer.  `thr_stack_limit`
+     * es el fondo de la parte COMPROMETIDA — lo que el TEB reporta como
+     * StackLimit — y `thr_guard` el principio de la pagina de guardia, que esta
+     * justo debajo.  Son dos numeros distintos porque cuando la pila crece la
+     * guardia baja y `thr_stack_limit` baja con ella, mientras que `thr_stack`
+     * y `thr_stack_top` no se mueven. */
+    uint64_t        thr_stack_limit;
+    uint64_t        thr_guard;
     /* El hilo PRINCIPAL no lo creo daVE: su TCB es el de la caja y su pila
      * tambien.  Pedirle al respaldo que lo pare es pedirle que toque un TCB
      * que no conoce, y el sintoma es un aviso por cada caja que muere. */

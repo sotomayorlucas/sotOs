@@ -153,6 +153,21 @@ static dave_nt_entry_t g_tbl[] = {
     EW("NtUserFindWindowEx",        5, DAVE_NT_STUB, DAVE_HOOK_PROCINFO),
     EW("NtUserGetProcessWindowStation", 0, DAVE_NT_STUB, DAVE_HOOK_NONE),
     EW("NtUserGetThreadDesktop",        1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    /* Estacion de ventanas y escritorio · lo que pide om.c:3721-3786.
+     * Las firmas salen de `external/wine-tests/include/ntuser.h` (phnt /
+     * System Informer), la misma fuente que usa el resto de daVE para las
+     * Nt* sin documentar.  Los argc de ahi estan comprobados; los de
+     * NtUserCreateWindowStationEx no (los arg3-arg7 son opacos). */
+    EW("NtUserCreateWindowStation",     7, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserOpenWindowStation",       2, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserCloseWindowStation",      1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserCreateDesktopEx",         6, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserOpenDesktop",             3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserCloseDesktop",            1, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    EW("NtUserOpenInputDesktop",        3, DAVE_NT_STUB, DAVE_HOOK_NONE),
+    /* Bonus · no la pide el test, pero esta en win32u y seria ruido no
+     * modelarla.  argc=9 verificado contra ntuser.h. */
+    EW("NtUserCreateWindowStationEx",   9, DAVE_NT_STUB, DAVE_HOOK_NONE),
 
     E("NtContinue",                2, DAVE_NT_STUB, DAVE_HOOK_NONE),
     E("NtRaiseException",          3, DAVE_NT_STUB, DAVE_HOOK_NONE),

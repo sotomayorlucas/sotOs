@@ -64,6 +64,9 @@ static uint32_t nt_terminate_process(void *ctx, const uint64_t *args,
         int who = dave_nt_process_self(c, h);
         if (who < 0) return DAVE_STATUS_INVALID_HANDLE;
         if (who == 0) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+        /* Terminar el HIJO (2) · comparte el vspace pero es un objeto de
+         * proceso DISTINTO: se marca como terminado y el padre sigue vivo. */
+        if (who == 2) { c->child_process_id = 0; return DAVE_STATUS_SUCCESS; }
     }
 
     /* Una segunda llamada no reescribe el codigo de salida · el proceso ya
@@ -137,11 +140,58 @@ static uint32_t nt_open_process(void *ctx, const uint64_t *args, uint64_t *out)
     return DAVE_STATUS_SUCCESS;
 }
 
+/* NtCreateUserProcess(*ProcHandle, *ThrHandle, ProcAccess, ThrAccess,
+ *                     ProcOA, ThrOA, Flags, Inherit, ProcParams,
+ *                     *CreateInfo, AttrList)
+ *
+ * EL HIJO ES UN RELAUNCH · la suite de Wine se relanza a si misma con un token
+ * de mas («sleep»/«debuggee») y el hijo se queda quieto.  daVE corre UN proceso
+ * por caja, asi que el hijo NO tiene un vspace propio: COMPARTE el del padre
+ * (verio.h, `child_process_id`).  Es una divergencia ANOTADA —lo que importa es
+ * que el MAPEO de secciones y la LECTURA de memoria devuelven los MISMOS bytes,
+ * que es lo que el oraculo mide— y la señal de inyeccion no se pierde. */
+static uint32_t nt_create_user_process(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!args[0] || !args[1] || !args[9]) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint64_t child_pid = c->self_process_id + DAVE_NT_ID_STRIDE;
+    uint64_t child_tid = c->tid + DAVE_NT_ID_STRIDE;
+    c->child_process_id = child_pid;
+
+    dave_handle_t hproc = 0, hthr = 0;
+    uint32_t st = dave_ht_create(c->ht, DAVE_OBJ_PROCESS, 0, child_pid,
+                                 (dave_access_t)args[2], 0, &hproc);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+    st = dave_ht_create(c->ht, DAVE_OBJ_THREAD, 0, child_tid,
+                        (dave_access_t)args[3], 0, &hthr);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    if (c->mem.write(c->mem.user, args[0], &hproc, sizeof(hproc)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (c->mem.write(c->mem.user, args[1], &hthr, sizeof(hthr)) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    /* PS_CREATE_INFO · State en +8 (PsCreateSuccess = 6) y el pid del hijo en
+     * +48 (SuccessState.UserProcessParametersWow64) · winternl.h:4113-4169. */
+    { uint32_t state = 6;
+      if (c->mem.write(c->mem.user, args[9] + 8, &state, 4) != 0)
+          return DAVE_STATUS_ACCESS_VIOLATION; }
+    { uint32_t pid = (uint32_t)child_pid;
+      if (c->mem.write(c->mem.user, args[9] + 48, &pid, 4) != 0)
+          return DAVE_STATUS_ACCESS_VIOLATION; }
+
+    return DAVE_STATUS_SUCCESS;
+}
+
 int dave_proc_register(void)
 {
     static const struct { const char *n; dave_nt_handler_t f; } m[] = {
-        { "NtTerminateProcess", nt_terminate_process },
-        { "NtOpenProcess",      nt_open_process },
+        { "NtTerminateProcess",  nt_terminate_process },
+        { "NtOpenProcess",       nt_open_process },
+        { "NtCreateUserProcess", nt_create_user_process },
     };
     int n = 0;
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {

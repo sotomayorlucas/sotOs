@@ -1,7 +1,7 @@
 /*
  * sotOs · pidrand · deterministic, reproducible-by-design display pid.
  *
- * The per-sotbox display_pid (the pid a sotbox sees via getpid · OBSD-ζ
+ * The per-sotbox display_pid (the pid a sotbox sees via getpid · OBSD-
  * anti-fingerprinting cosmetic) used to be drawn from the GLOBAL arc4random
  * stream, which (a) made it non-reproducible across boots and (b) coupled it
  * positionally to the ASLR draws on that same stream.  sotos_pid_display is a

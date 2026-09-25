@@ -60,7 +60,7 @@ void lucas_set_tier(struct lucas_state *st, int tier) {
     st->tier    = tier;
     st->functor = lucas_functor_for_tier(tier);
     if (prev != st->functor) {
-        printf("[functor] pid=%d transition %s → %s (η^%d→%d)\n",
+        printf("[functor] pid=%d transition %s → %s (^%d→%d)\n",
                st->synthetic_pid,
                prev ? prev->name : "(null)",
                st->functor->name,

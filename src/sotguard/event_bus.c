@@ -10,7 +10,7 @@
  * head index laps and overwrites the oldest entry.  Rules MUST tolerate
  * gaps.
  *
- * α · PR 4 · every successful emit is mirrored to the sotfs WAL via
+ *  · PR 4 · every successful emit is mirrored to the sotfs WAL via
  * sotfs_wal_log_anomaly_ev (gated by g_wal_attached so the boot-time
  * pre-bootstrap events from lazy_init paths stay out of the WAL).
  */
@@ -46,7 +46,7 @@ sotguard_emit(const sotguard_event_t *ev)
     g_head = (g_head + 1) % SOTGUARD_RING_CAPACITY;
     g_total++;
 
-    /* α · PR 4 · mirror to sotfs WAL.  In orch (host of sotos-sotfs)
+    /*  · PR 4 · mirror to sotfs WAL.  In orch (host of sotos-sotfs)
      * this is a direct call; in other subsystems that link sotguard
      * but not sotos-sotfs (none today, but future-proofing) the symbol
      * stays unresolved and the call would fail at link time.  Today

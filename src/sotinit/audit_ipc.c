@@ -1,4 +1,4 @@
-/* sotOs · sotinit audit_ipc · γ.  IPC to orch's audit-receive EP. */
+/* sotOs · sotinit audit_ipc · .  IPC to orch's audit-receive EP. */
 #include <stdint.h>
 #include <stdio.h>
 #include <sel4/sel4.h>

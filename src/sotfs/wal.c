@@ -1,5 +1,5 @@
 /*
- * sotOs · sotFS-γ Phase 1 · Write-Ahead Log + storage abstraction.
+ * sotOs · sotFS- Phase 1 · Write-Ahead Log + storage abstraction.
  *
  * Every DPO rewrite that commits emits a sotfs_wal_record_t serialized
  * to the storage backend.  Phase 1 backend is RAM; Phase 2 is virtio-blk.
@@ -24,7 +24,7 @@
 #include <string.h>
 #include <sotos/string.h>
 
-/* α · PR 9 · v0.26.0 · audit-event bridge.  Defined as a weak no-op
+/*  · PR 9 · v0.26.0 · audit-event bridge.  Defined as a weak no-op
  * stub here so sotos-sotfs links cleanly without orch headers; the
  * real implementation lives in src/orch/main.c where it routes the
  * (kind, arg0) pair into the in-orch anomaly-log ring (the same
@@ -99,7 +99,7 @@ static uint64_t rdtsc_now(void) {
 
 void sotfs_wal_init(sotfs_storage_t *storage) {
     g_storage    = *storage;
-    g_wal_cursor = SOTFS_WAL_OFFSET;   /* L11-γ · WAL lives at [SOTFS_WAL_OFFSET, +SOTFS_WAL_REGION_BYTES); see include/sotfs/layout.h */
+    g_wal_cursor = SOTFS_WAL_OFFSET;   /* L11- · WAL lives at [SOTFS_WAL_OFFSET, +SOTFS_WAL_REGION_BYTES); see include/sotfs/layout.h */
     g_wal_seq    = 1;
     g_initialised = 1;
     printf("[wal] init · backend capacity=%lu bytes · WAL offset=%u (stdlib region in [0..%u))\n",
@@ -435,7 +435,7 @@ int sotfs_wal_append(const sotfs_wal_record_t *rec) {
         } else {
         printf("[wal] capacity exhausted · offset=%lu len=%u cap=%lu\n",
                (unsigned long)g_wal_cursor, hdr.len, (unsigned long)cap);
-        /* α · PR 9 · audit event · operator triages WAL exhaustion
+        /*  · PR 9 · audit event · operator triages WAL exhaustion
          * from anomaly-log.  arg0 = current cursor so the operator
          * sees the wrap point. */
         sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_FULL_DROP, g_wal_cursor);
@@ -476,7 +476,7 @@ static int wal_split_parent(const sotfs_graph_t *g, const char *path,
     return sotfs_resolve_path(g, pbuf);
 }
 
-/* δ-1: replay is not idempotent · dup tx_ids may produce -EEXIST · ignored */
+/* -1: replay is not idempotent · dup tx_ids may produce -EEXIST · ignored */
 static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
     /* Compacted CREATE_FILE/MKDIR records are path-keyed (parent_id ==
      * SOTFS_WAL_PARENT_BY_PATH) for the same reason WRITE is: inode ids are not
@@ -549,7 +549,7 @@ static int apply_record(sotfs_graph_t *g, const sotfs_wal_record_t *rec) {
  * records, advance g_wal_cursor + g_wal_seq past the last good slot. */
 int sotfs_wal_replay_files(sotfs_graph_t *g) {
     if (!g_initialised) return -22;
-    uint64_t off = SOTFS_WAL_OFFSET;   /* L11-γ · WAL region starts at SOTFS_WAL_OFFSET (see include/sotfs/layout.h) */
+    uint64_t off = SOTFS_WAL_OFFSET;   /* L11- · WAL region starts at SOTFS_WAL_OFFSET (see include/sotfs/layout.h) */
     const uint64_t cap = SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES;
     uint32_t applied = 0;
     uint32_t torn = 0;
@@ -563,7 +563,7 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
         if (hdr.seq == 0 || hdr.len < sizeof(hdr)) break;  /* end of WAL · zeroed/unwritten slot */
         if (off + hdr.len > cap) break;
 
-        /* α · skip non-FS kinds · PR 6 routes them to per-subsystem replays. */
+        /*  · skip non-FS kinds · PR 6 routes them to per-subsystem replays. */
         if (hdr.kind >= SOTFS_WAL_KIND_PROCD_MUT) {
             off += hdr.len;
             last_seq = hdr.seq;
@@ -583,7 +583,7 @@ int sotfs_wal_replay_files(sotfs_graph_t *g) {
                 printf("[wal] CRC mismatch · skip torn record · off=%lu seq=%lu kind=0x%x\n",
                        (unsigned long)off, (unsigned long)hdr.seq, hdr.kind);
                 torn++;
-                /* α · PR 9 · audit event · arg0 = seq of the torn frame
+                /*  · PR 9 · audit event · arg0 = seq of the torn frame
                  * so the operator can correlate against the WAL hex dump. */
                 sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_TORN_RECORD, hdr.seq);
             }
@@ -832,7 +832,7 @@ void sotfs_wal_log_install(uint64_t tx, const char *path,
            (unsigned long)tx, path, len);
 }
 
-/* α · per-subsystem WAL writers (PR 1 declared prototypes · PR 3 lands
+/*  · per-subsystem WAL writers (PR 1 declared prototypes · PR 3 lands
  * the implementations).  Each builds a v2 outer header for the payload
  * type, CRC-stamps the payload, and appends the frame to the storage
  * backend at g_wal_cursor.  Pre-init mutations are rejected with
@@ -864,7 +864,7 @@ static int sotfs_wal_log_payload(uint32_t kind, const void *p, uint32_t len) {
         } else {
         printf("[wal] capacity exhausted · offset=%lu len=%u cap=%lu kind=0x%x\n",
                (unsigned long)g_wal_cursor, hdr.len, (unsigned long)cap, kind);
-        /* α · PR 9 · same audit event as the FS-record path · operator
+        /*  · PR 9 · same audit event as the FS-record path · operator
          * sees the wrap regardless of which writer hit the cap first. */
         sotfs_wal_audit_emit(SOTGUARD_KIND_WAL_FULL_DROP, g_wal_cursor);
         return -28; /* ENOSPC */

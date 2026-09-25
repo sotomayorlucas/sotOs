@@ -20,7 +20,8 @@
  * nombre sugiere. */
 uint32_t dave_teb_write(dave_io_ctx_t *c, uint64_t teb_base, uint64_t peb_base,
                         uint32_t pid, uint32_t tid,
-                        uint64_t stack_base, uint64_t stack_limit)
+                        uint64_t stack_base, uint64_t stack_limit,
+                        uint64_t dealloc_stack)
 {
     if (!c || !teb_base) return DAVE_STATUS_INVALID_PARAMETER;
     /* SOLO LA PRIMERA PAGINA VA EN LA PILA.
@@ -56,6 +57,11 @@ uint32_t dave_teb_write(dave_io_ctx_t *c, uint64_t teb_base, uint64_t peb_base,
         if (c->mem.write(c->mem.user, teb_base + off, teb, (size_t)n) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
     }
+    /* `DeallocationStack` cae en la COLA (0x1478) y no en la primera pagina ·
+     * se escribe APARTE y DESPUES, porque la cola se cero y lo borraria. */
+    if (c->mem.write(c->mem.user, teb_base + DAVE_TEB_DEALLOC_STACK_OFF,
+                     &dealloc_stack, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
     return DAVE_STATUS_SUCCESS;
 }
 
@@ -300,6 +306,13 @@ uint32_t dave_peb_write(dave_io_ctx_t *c, const dave_peb_t *p)
     { uint32_t sid = DAVE_SESSION_ID;
       memcpy(peb + DAVE_PEB_SESSION_ID_OFF, &sid, 4); }
 
+    /* NumberOfProcessors @0xb8 (x64) · el MISMO numero que KUSER_SHARED_DATA
+     * ActiveProcessorCount.  El oraculo los compara (virtual.c:1979), y dos
+     * respuestas distintas sobre la misma maquina son la contradiccion exacta
+     * que un anti-sandbox mira. */
+    { uint32_t np = c->n_processors ? c->n_processors : 1;
+      memcpy(peb + 0xb8, &np, 4); }
+
     if (c->mem.write(c->mem.user, p->peb_base, peb, sizeof(peb)) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
 
@@ -307,7 +320,8 @@ uint32_t dave_peb_write(dave_io_ctx_t *c, const dave_peb_t *p)
      * se separaria del primero, y separarse aqui significa que el hilo
      * principal y los demas tengan TEBs con campos distintos. */
     { uint32_t st = dave_teb_write(c, p->teb_base, p->peb_base, p->pid, p->tid,
-                                   p->stack_base, p->stack_limit);
+                                   p->stack_base, p->stack_limit,
+                                   p->stack_limit);
       if (st != DAVE_STATUS_SUCCESS) return st; }
 
     if (p->ldr_base) {

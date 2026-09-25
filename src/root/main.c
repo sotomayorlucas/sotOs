@@ -30,11 +30,11 @@
 #define BADGE_STO_SERVER             0x1000  /* the server's listen endpoint badge */
 #define BADGE_HELLO                  0xA001  /* sto_hello session badge */
 #define BADGE_CAP_REVOKE             0xA002  /* sto_cap_revoke session badge */
-#define BADGE_ORCH_STO               0xA003  /* sotFS-β-Phase-B · orch's STO session badge */
+#define BADGE_ORCH_STO               0xA003  /* sotFS--Phase-B · orch's STO session badge */
 #define BADGE_ORCH_ANOMALY_EVENT    0xA004  /* Path D · badged anomaly event EP in orch's CSpace */
 #define BADGE_ANOMALY_ORCH_CALLBACK 0xA005  /* Path D · badged orch EP in anomaly's CSpace */
-#define BADGE_ORCH_SYNTH_EVENT     0xA006  /* sotNet-γ Phase 3-A · synth event EP in orch's CSpace */
-#define BADGE_SYNTH_RESPONSE_TO_ORCH 0xA007 /* sotNet-γ Phase 3-D · badged orch main EP in synth's CSpace */
+#define BADGE_ORCH_SYNTH_EVENT     0xA006  /* sotNet- Phase 3-A · synth event EP in orch's CSpace */
+#define BADGE_SYNTH_RESPONSE_TO_ORCH 0xA007 /* sotNet- Phase 3-D · badged orch main EP in synth's CSpace */
 #define BADGE_PROCD_EVENT            0xA008  /* procd PR 4 · badged NTF cap in procd's CSpace (signals OR'd) */
 #define BADGE_ANOMALY_OP_SET_TIER   0xA009  /* procd PR 10 · anomaly's badged procd EP (OP_SET_TIER + OP_REBIND_FUNCTOR) */
 
@@ -100,7 +100,7 @@ int main(void)
         }
     }
 
-    /* sotNet-γ Phase 3-A Path D · Phase 1: allocate synth event EP + configure
+    /* sotNet- Phase 3-A Path D · Phase 1: allocate synth event EP + configure
      * synth process BEFORE spawning orch (same rationale as anomaly above). */
     vka_object_t synth_event_ep_obj;
     memset(&synth_event_ep_obj, 0, sizeof(synth_event_ep_obj));
@@ -503,7 +503,7 @@ int main(void)
         }
     }
 
-    /* sotNet γ-3-γ-1 · stand up the orch<->responder byte channel.  The
+    /* sotNet -3--1 · stand up the orch<->responder byte channel.  The
      * responder is configured (Phase 1) but resumed only in Phase 2 below, so
      * it cannot touch the region before it is mapped; orch is running but
      * never dereferences it until BOOTSTRAP sets bytepipe_ready.  On any
@@ -551,7 +551,7 @@ int main(void)
         int ut_total = simple_get_untyped_count(&env.simple);
         const size_t MIN_BITS = 18;   /* take untypeds >= 256 KiB so orch
                                           can carve several frames + TCBs */
-        /* OBSD-η · also delegate the device untyped covering TPM MMIO
+        /* OBSD- · also delegate the device untyped covering TPM MMIO
          * (0xFED40000-0xFED40FFF · TIS locality 0) so orch's userland
          * TPM driver can vka_alloc_frame_at that paddr.  We accept any
          * device untyped whose [paddr, paddr+(1<<size_bits)) interval
@@ -804,7 +804,7 @@ int main(void)
         printf("[root] anomaly configured but orch failed · A3-Phase-B disabled\n");
     }
 
-    /* sotNet-γ Phase 3-A Path D · Phase 2: complete synth wiring now that orch is live.
+    /* sotNet- Phase 3-A Path D · Phase 2: complete synth wiring now that orch is live.
      *   (a) Copy event EP into orch's CSpace → bs.synth_event_ep_slot
      *   (b) Mint orch's main EP into synth's CSpace as Phase 3-D callback EP
      *       (badged BADGE_SYNTH_RESPONSE_TO_ORCH=0xA007).  Synth seL4_Calls
@@ -818,7 +818,7 @@ int main(void)
 
         /* (b) Mint orch's listen EP into synth's CSpace with badge 0xA007.
          * Synth seL4_Calls this for ORCH_OP_SYNTH_RESPONSE callbacks
-         * (closes the γ Phase 3-D synth→orch loop). */
+         * (closes the  Phase 3-D synth→orch loop). */
         cspacepath_t orch_ep_path_ph;
         vka_cspace_make_path(&env.vka, orch_ep, &orch_ep_path_ph);
         seL4_CPtr synth_callback_slot = sel4utils_mint_cap_to_process(
@@ -939,7 +939,7 @@ int main(void)
         }
     }
 
-    /* β · PR 5 · mint sotinit's listen EP into orch's CSpace.  Orch then
+    /*  · PR 5 · mint sotinit's listen EP into orch's CSpace.  Orch then
      * forwards the same slot to sotShell on ORCH_OP_SPAWN_NATIVE so the
      * operator can drive `systemctl <action> <unit>` directly against
      * sotinit's operator-query IPC loop.  0 if sotinit was not
@@ -961,7 +961,7 @@ int main(void)
         }
     }
 
-    /* β · PR 9 · mint sotcron's listen EP into orch's CSpace.  Orch then
+    /*  · PR 9 · mint sotcron's listen EP into orch's CSpace.  Orch then
      * forwards the same slot to sotShell on ORCH_OP_SPAWN_NATIVE so the
      * operator can drive `cron list` / `cron now <timer>` directly
      * against sotcron's non-blocking IPC drain.  0 if sotcron was not
@@ -1177,7 +1177,7 @@ int main(void)
             }
         }
 
-        /* γ · F_persistence PR 5 · mint orch's listen EP into sotinit's
+        /*  · F_persistence PR 5 · mint orch's listen EP into sotinit's
          * CSpace.  sotinit's audit_ipc.c uses this EP to seL4_Call
          * ORCH_OP_AUDIT_APPEND so its audit events land in the same
          * anomaly-log ring sotShell queries.  Reuses orch's existing
@@ -1261,7 +1261,7 @@ int main(void)
             }
         }
 
-        /* γ · F_persistence PR 5 · mint orch's listen EP into sotcron's
+        /*  · F_persistence PR 5 · mint orch's listen EP into sotcron's
          * CSpace · same rationale as the sotinit mint above (audit_ipc.c
          * uses this EP to seL4_Call ORCH_OP_AUDIT_APPEND).  Non-fatal if
          * orch_ep == 0. */
@@ -1526,8 +1526,8 @@ int main(void)
             }
         }
 
-        /* sotFS-ε demo · same sh -c reads all three installed canary files (reads
-         * are unaffected at Tier 2 in minimal ε) THEN attempts a write which
+        /* sotFS- demo · same sh -c reads all three installed canary files (reads
+         * are unaffected at Tier 2 in minimal ) THEN attempts a write which
          * is silently dropped by the isolated-write path · logs [isolated] line +
          * shell reports "Permission denied".
          * Placed FIRST among Linux demos so the allocman pool is fresh. */
@@ -1543,7 +1543,7 @@ int main(void)
             strlcpy(fs_msg.binname, binname, ORCH_SPAWN_BINNAME_BYTES);
             fs_msg.argc         = (uint32_t)fs_argc;
             fs_msg.profile      = 0;  /* ALPINE */
-            fs_msg.initial_tier = 2;  /* sotFS-ε: Tier 2 isolated-write path */
+            fs_msg.initial_tier = 2;  /* sotFS-: Tier 2 isolated-write path */
             size_t fs_off = 0;
             for (int i = 0; i < fs_argc; ++i) {
                 size_t l = strlen(fs_argv[i]) + 1;
@@ -1555,7 +1555,7 @@ int main(void)
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             seL4_Call(orch_ep, info);
-            printf("[root] sotFS-ε demo (sh -c cat 3 canary files + mirror write) completed\n");
+            printf("[root] sotFS- demo (sh -c cat 3 canary files + mirror write) completed\n");
         }
 
         /* L6 silenced demo: spawn echo at Tier 1 · 'SYNTH-OUTPUT-NEVER-SHOULD-APPEAR'
@@ -1611,13 +1611,13 @@ int main(void)
             printf("[root] L7 demo (cat /etc/passwd · Tier 2 canary) completed\n");
         }
 
-        /* sotNet-β-4 demo · udp_send.bin · tiny asm fixture that calls
+        /* sotNet--4 demo · udp_send.bin · tiny asm fixture that calls
          * socket(AF_INET, SOCK_DGRAM, 0) + sendto(10.0.2.2, 9999, "hi", 2).
          * Only ~4.5 KiB stripped (vs busybox 1.1 MB), needs ~10 frames total.
          * Placed at spawn 4 — the allocman pool budget is tight but sufficient
          * for this minimal ELF since each LOAD segment fits in one 4-KiB frame.
          * Triggers: lucas_sys_sendto → sotnet_send_udp → virtio_net_tx.
-         * Smoke check: [sotnet-β] UDP send line → 32/32 PASS. */
+         * Smoke check: [sotnet-] UDP send line → 32/32 PASS. */
         {
             static orch_spawn_msg_t udp_msg;
             memset(&udp_msg, 0, sizeof(udp_msg));
@@ -1640,14 +1640,14 @@ int main(void)
             seL4_MessageInfo_t reply_udp = seL4_Call(orch_ep, info_udp);
             seL4_Word rc_udp = seL4_MessageInfo_get_label(reply_udp);
             if (rc_udp != 0) {
-                printf("[root] sotNet-β-4 udp_send demo · SPAWN failed (rc=%lu)\n",
+                printf("[root] sotNet--4 udp_send demo · SPAWN failed (rc=%lu)\n",
                        (unsigned long)rc_udp);
             } else {
-                printf("[root] sotNet-β-4 udp_send.bin spawned · UDP sendto in flight\n");
+                printf("[root] sotNet--4 udp_send.bin spawned · UDP sendto in flight\n");
             }
         }
 
-        /* sotNet-γ Phase 3-D-1 · udp_send.bin at Tier 2 (isolated-write path).
+        /* sotNet- Phase 3-D-1 · udp_send.bin at Tier 2 (isolated-write path).
          * Reuses the same tiny ~4.5 KiB asm fixture but with the shadow functor,
          * so sendto routes through synth_record_redirect → sotOs-net-synth →
          * response_profile_dispatch → orch ORCH_OP_SYNTH_RESPONSE.  This closes the
@@ -1677,10 +1677,10 @@ int main(void)
             seL4_MessageInfo_t reply_udp_t2 = seL4_Call(orch_ep, info_udp_t2);
             seL4_Word rc_udp_t2 = seL4_MessageInfo_get_label(reply_udp_t2);
             if (rc_udp_t2 != 0) {
-                printf("[root] γ Phase 3-D-1 Tier 2 udp_send · SPAWN failed (rc=%lu)\n",
+                printf("[root]  Phase 3-D-1 Tier 2 udp_send · SPAWN failed (rc=%lu)\n",
                        (unsigned long)rc_udp_t2);
             } else {
-                printf("[root] γ Phase 3-D-1 Tier 2 udp_send.bin spawned · synth loop active\n");
+                printf("[root]  Phase 3-D-1 Tier 2 udp_send.bin spawned · synth loop active\n");
             }
         }
 
@@ -1780,8 +1780,8 @@ int main(void)
             printf("[root] PY4 · arch_prctl_test.bin spawn rc=%lu\n", (unsigned long)rc_ap);
         }
 
-        /* L11-β-2 · CPython 3.12 hello-world attempt (now L11-γ exercise).
-         * 24 MiB static binary, ~30 MiB of LOAD segments.  With L11-γ
+        /* L11--2 · CPython 3.12 hello-world attempt (now L11- exercise).
+         * 24 MiB static binary, ~30 MiB of LOAD segments.  With L11-
          * stdlib infra landed (orch budget bump + sotfs-backed stdlib),
          * we now expect Python to actually print the confirmation message
          * rather than fail in the allocator.  argv carries the new
@@ -1789,7 +1789,7 @@ int main(void)
         {
             static orch_spawn_msg_t py_msg;
             memset(&py_msg, 0, sizeof(py_msg));
-            const char *py_argv[] = { "python3", "-c", "print('hello from python on sotOs · L11-γ stdlib loaded')" };
+            const char *py_argv[] = { "python3", "-c", "print('hello from python on sotOs · L11- stdlib loaded')" };
             strlcpy(py_msg.binname, "python3.12-static", ORCH_SPAWN_BINNAME_BYTES);
             py_msg.argc    = 3;
             py_msg.profile = 0;
@@ -1805,14 +1805,14 @@ int main(void)
             seL4_Word *src_py = (seL4_Word *)&py_msg;
             for (size_t i = 0; i < nwords_py; ++i) seL4_SetMR(i, src_py[i]);
             seL4_MessageInfo_t info_py = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_py);
-            printf("[root] L11-γ attempt · spawning python3.12-static (24 MiB ELF · expect 'stdlib loaded' banner with γ infra)\n");
+            printf("[root] L11- attempt · spawning python3.12-static (24 MiB ELF · expect 'stdlib loaded' banner with  infra)\n");
             seL4_MessageInfo_t reply_py = seL4_Call(orch_ep, info_py);
             seL4_Word rc_py = seL4_MessageInfo_get_label(reply_py);
             if (rc_py != 0) {
-                printf("[root] L11-γ · SPAWN failed (rc=%lu) · γ infra incomplete · diagnostic captured\n",
+                printf("[root] L11- · SPAWN failed (rc=%lu) ·  infra incomplete · diagnostic captured\n",
                        (unsigned long)rc_py);
             } else {
-                printf("[root] L11-γ · python3.12-static SPAWNED · stdlib-loaded banner incoming?\n");
+                printf("[root] L11- · python3.12-static SPAWNED · stdlib-loaded banner incoming?\n");
             }
         }
 

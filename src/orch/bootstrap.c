@@ -68,7 +68,7 @@
  * Mspace watermark chunks (see A1-Robust comment above) are pre-reserved
  * inside this pool so that if/when the virtual pool is attached later the
  * re-entrancy path has buffers available. */
-/* L11-β-2 · bumped 512 KiB → 16 MiB to handle CPython 3.12 sotbox spawn
+/* L11--2 · bumped 512 KiB → 16 MiB to handle CPython 3.12 sotbox spawn
  * (24 MiB ELF = ~6000 frames per LOAD segments · allocman tracks each
  * frame cap in its metadata pool).  Untyped memory budget is plentiful
  * (orch gets 256+ MiB delegated from root); the bottleneck was just the
@@ -108,14 +108,14 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         return -1;
     }
 
-    /* OBSD-η · configure PKRU so key 1 = Access-Disable on this thread.
+    /* OBSD- · configure PKRU so key 1 = Access-Disable on this thread.
      * PKRU is per-thread; this is the orch fault-loop thread.  Combined
      * with attaching key 1 to PROT_EXEC mappings in lucas_sys_mmap, this
      * gives pure execute-only (malware can jump to .text but cannot read
      * its bytes).  No-op when CONFIG_X86_MPK is unset (M1 patch absent). */
     lucas_pkru_init();
 #ifdef CONFIG_X86_MPK
-    printf("[orch] OBSD-η · PKRU configured · key 1 = Access-Disable\n");
+    printf("[orch] OBSD- · PKRU configured · key 1 = Access-Disable\n");
 #endif
 
     seL4_CPtr free_start = bs->cnode_slot_first + bs->untyped_count;
@@ -131,7 +131,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         && (seL4_CPtr)bs->anomaly_event_ep_slot >= free_start) {
         free_start = (seL4_CPtr)bs->anomaly_event_ep_slot + 1;
     }
-    /* sotNet-γ Phase 3-A: root may have placed the synth event EP into orch's CSpace.
+    /* sotNet- Phase 3-A: root may have placed the synth event EP into orch's CSpace.
      * Advance free_start past it so allocman does not hand out an occupied slot. */
     if (bs->synth_event_ep_slot != 0
         && (seL4_CPtr)bs->synth_event_ep_slot >= free_start) {
@@ -156,7 +156,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         && (seL4_CPtr)bs->procd_set_tier_ep_slot >= free_start) {
         free_start = (seL4_CPtr)bs->procd_set_tier_ep_slot + 1;
     }
-    /* β · PR 5: root may have placed the sotinit listen EP into orch's
+    /*  · PR 5: root may have placed the sotinit listen EP into orch's
      * CSpace (orch forwards it to sotShell so the operator can drive
      * `systemctl <action> <unit>` against sotinit's IPC loop).  Same
      * free_start dance · don't let allocman reuse the slot. */
@@ -164,7 +164,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         && (seL4_CPtr)bs->sotinit_listen_ep_slot >= free_start) {
         free_start = (seL4_CPtr)bs->sotinit_listen_ep_slot + 1;
     }
-    /* β · PR 9: root may have placed the sotcron listen EP into orch's
+    /*  · PR 9: root may have placed the sotcron listen EP into orch's
      * CSpace (orch forwards it to sotShell so the operator can drive
      * `cron list` / `cron now <timer>` against sotcron's non-blocking
      * IPC drain).  Same free_start dance · without this, allocman's
@@ -324,7 +324,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * passes so we can tag device untypeds (ALLOCMAN_UT_DEV) separately from
      * RAM untypeds (ALLOCMAN_UT_KERNEL).  Device untypeds will only be used
      * by allocman when the caller explicitly requests a specific paddr — this
-     * is exactly the access pattern of the OBSD-η TPM driver
+     * is exactly the access pattern of the OBSD- TPM driver
      * (vka_alloc_frame_at(0xFED40000)). */
     cspacepath_t paths_k [ORCH_MAX_DELEGATED_UNTYPEDS];
     size_t       sizes_k [ORCH_MAX_DELEGATED_UNTYPEDS];
@@ -376,7 +376,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     }
     printf("[orch] P2a arena pool ready · %d arenas free\n", sotbox_arena_pool_count_free());
 
-    /* obsd-β: seed arc4random immediately after allocman is ready.
+    /* obsd-: seed arc4random immediately after allocman is ready.
      * Sources: rdtsc (always available on x86_64) + low bytes of
      * delegated untyped physical addresses (layout-dependent entropy)
      * + rdrand (if CPUID flags bit 30 of ECX for CPUID.1). */
@@ -447,7 +447,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     printf("[orch] shared fault EP cap=%lu\n",
            (unsigned long)fault_ep_obj.cptr);
 
-    /* sotFS-β-Phase-B · if root delegated a pre-existing STO endpoint (future
+    /* sotFS--Phase-B · if root delegated a pre-existing STO endpoint (future
      * path where root spawns sotOs-sto before orch), capture it now.
      * In the current deployment, root does NOT spawn sotOs-sto; orch spawns
      * it from its own CPIO after this bootstrap call returns (in main.c). */
@@ -467,7 +467,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                (unsigned long)bs->io_port_slot);
     }
 
-    /* sotNet-γ Phase 3-A · capture the synth event EP delegated by root.
+    /* sotNet- Phase 3-A · capture the synth event EP delegated by root.
      * synth_record_redirect() sends ORCH_OP_SYNTH_REDIRECT on this EP
      * to the sotOs-net-synth server process. */
     if (bs->synth_event_ep_slot != 0) {
@@ -567,9 +567,9 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         fs_gate_selftest();
     }
     {
-        /* sotNet-β-1: discover virtio-net on PCI bus 0.
-         * sotNet-β-2: init virtqueues (RX + TX) when device is present.
-         * sotNet-β-3: initialise minimal IP stack + drain RX for 200 cycles. */
+        /* sotNet--1: discover virtio-net on PCI bus 0.
+         * sotNet--2: init virtqueues (RX + TX) when device is present.
+         * sotNet--3: initialise minimal IP stack + drain RX for 200 cycles. */
         extern int  virtio_net_probe(void);
         extern int  virtio_net_present(void);
         extern int  virtio_net_init_queues(void);
@@ -612,7 +612,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         }
     }
 
-    /* sotNet-ε Phase 1 · seed the DNS canary domain table and confirm
+    /* sotNet- Phase 1 · seed the DNS canary domain table and confirm
      * the synth A record lookup path is wired.  The first call to
      * dns_lookup initialises the table and prints the seeded-count line;
      * the lookup itself prints '[dns] synth A record · ...' to prove
@@ -634,7 +634,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
            "(tripwires) · real secrets untouched · silenced/shadow functors serve "
            "lies to Tier-2 sotboxes\n");
 
-    /* OBSD-η · userland TPM 2.0 TIS driver + measured boot.
+    /* OBSD- · userland TPM 2.0 TIS driver + measured boot.
      *
      * tpm_init attempts to map MMIO at TPM_TIS_BASE (0xFED40000) via
      * vka_alloc_frame_at.  If root has not delegated a device untyped

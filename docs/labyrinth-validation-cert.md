@@ -1,6 +1,6 @@
 # sotOs · v1.4.0 — Labyrinth Validation Certificate
 
-**Campaign:** `v1.4.0-labyrinth-validation` — the adversarial campaign AFTER pozo ε
+**Campaign:** `v1.4.0-labyrinth-validation` — the adversarial campaign AFTER pozo 
 (TLS identity complete).
 **Subject:** the sotOs deception host under sustained adversarial probing — recon,
 escape attempts, the full TLS matrix, interactive workloads, and a lifetime soak.
@@ -124,7 +124,7 @@ a clean failure (not a fault); no leaks.
 | JA3S/JA4S 1.3 | byte-exact vs `nginx:alpine` (cipher selection == client order) | `tls13-ja3s-compare.sh` |
 | crypto units | HKDF/key-sched vs RFC 8448, AES-GCM vs NIST CAVP, RSA-PSS, ChaCha vs RFC 7539 | `test-tls13-unit` |
 
-This gate is largely *consolidation* of the shipped pozo-ε work — it certifies that
+This gate is largely *consolidation* of the shipped pozo- work — it certifies that
 the deceptive network identity (the thing a scanner fingerprints first) holds up under
 the full probe matrix, with the fingerprint indistinguishable from a real nginx.
 

@@ -1,4 +1,4 @@
-/* test_fingerprint.c — ε4: PIN the ServerHello/HRR extension byte layout.
+/* test_fingerprint.c — 4: PIN the ServerHello/HRR extension byte layout.
  *
  * These exact bytes are what tools/ja3s.py / ja4s() hash to the pinned
  * nginx-identical fingerprints (JA3S 771,<dec>,43-51 + JA4S t130200_<suite>_…).

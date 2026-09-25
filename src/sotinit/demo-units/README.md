@@ -1,4 +1,4 @@
-# sotinit · bundled demo units (PR 2 + PR 4 · β)
+# sotinit · bundled demo units (PR 2 + PR 4 · )
 
 These files are the canonical text for the demo systemd unit fragments
 that ship inside the sotinit ELF as `.rodata` blobs (see `src/sotinit/scan.c`).

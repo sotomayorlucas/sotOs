@@ -70,7 +70,7 @@ typedef enum {
  * The validity gate in sotguard_emit rejects anything above this ceiling. */
 #define SOTGUARD_EMIT_MAX_KIND  SG_EV_CANARY_READ
 
-/* α · PR 9 · v0.26.0-persistence-substrate · audit event kinds.
+/*  · PR 9 · v0.26.0-persistence-substrate · audit event kinds.
  *
  * These reuse the uint16_t `kind` field in orch_anomaly_log_entry_t · the
  * values are picked at 0x70+ to leave 1..15 (existing ANOMALY_EV_*) and
@@ -87,7 +87,7 @@ typedef enum {
     SOTGUARD_KIND_SIMREBOOT_BEGIN  = 0x73,
     SOTGUARD_KIND_SIMREBOOT_END    = 0x74,
 
-    /* β · PR 11 · v0.27.0-init-cron · audit event kinds.
+    /*  · PR 11 · v0.27.0-init-cron · audit event kinds.
      *
      * These extend the 0x70+ block (PR 9 added WAL/simreboot at 0x70-0x74)
      * with one sub-block per init-cron-scheduler subsystem:
@@ -98,7 +98,7 @@ typedef enum {
      *
      * Producer-side wiring lives in sotinit / sotcron / lucas (printf
      * audit lines today · routed into orch_anomaly_log_append once the
-     * cross-process audit IPC channel lands · α PR 4 deferred work).
+     * cross-process audit IPC channel lands ·  PR 4 deferred work).
      * The anomaly_kind_label switch in sotshell decodes them so the
      * unified `sotos> anomaly-log` view surfaces a readable label as
      * soon as the routing arrives.  Scope-reduction note: the values are

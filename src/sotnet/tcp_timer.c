@@ -18,7 +18,7 @@
  *
  * NOTE on units · "ticks" are NOT real milliseconds.  They are increments of
  * the poll-loop counter and fire much faster than wall-clock seconds in QEMU.
- * The 1000/60000 thresholds are tuning knobs · δ-1 accepts aggressive retx
+ * The 1000/60000 thresholds are tuning knobs · -1 accepts aggressive retx
  * and fast TIME_WAIT cleanup as a deliberate trade-off.
  *
  * Bounded, no malloc, C11.  Single-threaded use from orch's fault loop.

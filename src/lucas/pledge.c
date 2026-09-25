@@ -2,7 +2,7 @@
  * sotOs · LUCAS · pledge · operation-class capability gate.
  *
  * Phase 0 shipped the per-sotBox `pledge` bitmask field and the dispatcher
- * gate (src/lucas/dispatch.c).  OBSD-δ-1 adds the user-facing surface:
+ * gate (src/lucas/dispatch.c).  OBSD--1 adds the user-facing surface:
  *
  *   - pledge_parse(): OpenBSD-style promise-string → bitmask
  *   - pledge_class_name(): bit → canonical name (for diagnostics)
@@ -12,7 +12,7 @@
  *
  * The dispatcher gate itself is unchanged; it already emits
  * ANOMALY_EV_PLEDGE_VIOLATION when a categorised syscall falls outside
- * the current mask.  In δ-1 the default mask is PLEDGE_ALL (set at spawn)
+ * the current mask.  In -1 the default mask is PLEDGE_ALL (set at spawn)
  * so no violations fire until a sotBox calls pledge() to narrow.
  */
 #include <lucas/pledge.h>
@@ -97,7 +97,7 @@ uint64_t pledge_category(uint64_t sysno) {
             return PLEDGE_INET;
 
         /* PROC · fork/clone/wait/signal family (NO execve · see EXEC below).
-         * OBSD-δ-3 follow-up: PROC and EXEC are now distinct bits per spec §3
+         * OBSD--3 follow-up: PROC and EXEC are now distinct bits per spec §3
          * ("daemons can fork but not exec"). Previously LX_SYS_execve lived in
          * this case because PLEDGE_EXEC was a #define alias of PLEDGE_PROC. */
         case LX_SYS_fork:
@@ -136,7 +136,7 @@ uint64_t pledge_category(uint64_t sysno) {
 }
 
 /* ────────────────────────────────────────────────────────────────────
- * OBSD-δ-2 · argument-aware classification.
+ * OBSD--2 · argument-aware classification.
  *
  * pledge_category() above only sees the syscall number, so it routed
  * every openat to PLEDGE_RPATH regardless of the open mode. A
@@ -189,7 +189,7 @@ static const struct pledge_name_entry pledge_class_table[] = {
     { "inet",    PLEDGE_INET   },
     { "unix",    PLEDGE_UNIX   },
     { "proc",    PLEDGE_PROC   },
-    { "exec",    PLEDGE_EXEC   },   /* OBSD-δ-3: distinct bit from PROC */
+    { "exec",    PLEDGE_EXEC   },   /* OBSD--3: distinct bit from PROC */
     { "setid",   PLEDGE_SETID  },
     { "fattr",   PLEDGE_FATTR  },
     { "vminfo",  PLEDGE_VMINFO },

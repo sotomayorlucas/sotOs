@@ -188,7 +188,7 @@ For the paper table:
 | IP-ID (SYN-ACK) | [1–1000] | 0 | NO | 100% | TI |
 | IP-ID (ICMP) | [1–1000] | [1–1000] | YES | 0% | II |
 | DF (SYN-ACK) | 1 | 1 | YES | 0 | FP |
-| Window | 65535 (σ=0) | 64240 (σ=0) | NO | 1295 | FP |
+| Window | 65535 (=0) | 64240 (=0) | NO | 1295 | FP |
 | MSS | 1460 | 1460 | YES | 0 | FP |
 | Wscale | 10 | 10 | YES | 0 | FP |
 | **Pass** | — | — | — | **≥80%** | — |

@@ -1,8 +1,8 @@
-/* sotOs · net-synth · entropy for the TLS engine (sotNet γ-3-γ-2).
+/* sotOs · net-synth · entropy for the TLS engine (sotNet -3--2).
  * HONEYPOT entropy: rdtsc jitter. NOT a security boundary — sufficient for a
  * contained-sample threat model. BearSSL's engine owns its own HMAC-DRBG; this
  * just fills the initial-entropy buffer fed to br_ssl_engine_inject_entropy().
- * TPM-RNG top-up (OBSD-η) is a future enhancement, not in 2a. */
+ * TPM-RNG top-up (OBSD-) is a future enhancement, not in 2a. */
 #ifndef NET_SYNTH_TLS_RNG_H
 #define NET_SYNTH_TLS_RNG_H
 #include <stddef.h>

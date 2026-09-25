@@ -45,8 +45,8 @@
 #include <procd/proto.h>
 #include <procd/proc.h>
 #include <sotinit/unit.h>
-#include <sotguard/event.h>  /* β · PR 11 · SOTGUARD_KIND_SOTINIT_* audit kinds */
-#include <sotos/audit_ipc.h> /* γ · PR 8 · sotos_audit_emit for NEVER_ACTIVATE */
+#include <sotguard/event.h>  /*  · PR 11 · SOTGUARD_KIND_SOTINIT_* audit kinds */
+#include <sotos/audit_ipc.h> /*  · PR 8 · sotos_audit_emit for NEVER_ACTIVATE */
 
 /* procd listen EP in sotinit's CSpace · set from argv[2] in main().  0 means
  * root either did not configure procd or the mint failed · activate_service
@@ -120,7 +120,7 @@ int sotinit_procd_spawn(uint32_t caller_slot, uint32_t initial_tier,
 int sotinit_activate_service(unit_t *u) {
     if (!u || u->kind != UNIT_KIND_SERVICE) return -1;
 
-    /* γ · PR 8 · F_persistence short-circuit.
+    /*  · PR 8 · F_persistence short-circuit.
      *
      * Units tagged UNIT_FLAG_F_PERSISTENCE were registered by the
      * sotinit_sotfs_scan_now() pass that ran at the top of the activate
@@ -155,7 +155,7 @@ int sotinit_activate_service(unit_t *u) {
     if (argc == 0) {
         u->state = UNIT_STATE_FAILED;
         printf("[sotinit] %s · empty ExecStart · marked FAILED\n", u->name);
-        /* β · PR 11 · audit · empty ExecStart is a structural unit defect ·
+        /*  · PR 11 · audit · empty ExecStart is a structural unit defect ·
          * surface as UNIT_INVALID so operators can triage from anomaly-log. */
         printf("[sotinit] AUDIT kind=0x%02x SOTINIT_UNIT_INVALID unit=%s reason=empty_execstart\n",
                (unsigned)SOTGUARD_KIND_SOTINIT_UNIT_INVALID, u->name);
@@ -199,7 +199,7 @@ int sotinit_activate_service(unit_t *u) {
     u->state      = UNIT_STATE_ACTIVE;
     printf("[sotinit] %s started · slot=%u synthetic_pid=%u argc=%d exec=%s\n",
            u->name, slot, synthetic_pid, argc, argv_buf[0]);
-    /* β · PR 11 · audit · per-service start event for the unified anomaly-log
+    /*  · PR 11 · audit · per-service start event for the unified anomaly-log
      * timeline.  arg0=procd_slot, arg1=synthetic_pid carry the same identifiers
      * that the [sotinit] started line above already prints. */
     printf("[sotinit] AUDIT kind=0x%02x SOTINIT_SERVICE_START unit=%s slot=%u synthetic_pid=%u\n",

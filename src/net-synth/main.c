@@ -40,7 +40,7 @@
  * 0 means callback is disabled (Phase 3-A/B compatibility). */
 static seL4_CPtr g_orch_callback_ep = 0;
 
-/* sotNet γ-3-γ-1 · byte channel.  The responder is the CONSUMER of c2p (it
+/* sotNet -3--1 · byte channel.  The responder is the CONSUMER of c2p (it
  * drains the bytes a redirected sendto carried) and the PRODUCER of p2c (it
  * pushes its reply).  g_c2p_rd is the responder's private read cursor. */
 static int      g_bytepipe_ready = 0;
@@ -57,7 +57,7 @@ static int      g_bytepipe3_ready = 0;
 static uint32_t g_shell_out_rd    = 0;
 static uint16_t g_ssh_shell_conn  = 0;
 
-/* sotNet γ-3-γ-2b · per-connection TLS server sessions, keyed by (pid,dst).
+/* sotNet -3--2b · per-connection TLS server sessions, keyed by (pid,dst).
  * A real redirected client's handshake spans several redirect doorbells; the
  * br_ssl_server_context persists across them in a small LRU table. */
 #include <bearssl.h>
@@ -68,7 +68,7 @@ static uint16_t g_ssh_shell_conn  = 0;
 typedef struct {
     int      used;
     int      announced;            /* logged "handshake complete" once */
-    int      app_replied;          /* γ-3-γ-2c · sent the response_profile reply once */
+    int      app_replied;          /* -3--2c · sent the response_profile reply once */
     uint32_t pid, dst_ip_be;
     uint16_t dst_port_be;
     uint16_t conn_id;              /* N2-R · inbound HTTPS session key */
@@ -89,10 +89,18 @@ static void tls_engine_init(tls_sess_t *s) {
     s->announced = 0; s->app_replied = 0;
     br_ssl_server_init_mine2g(&s->sc, CHAIN, CHAIN_LEN, &SERVER_KEY);
     br_ssl_engine_set_buffer(&s->sc.eng, s->iobuf, sizeof s->iobuf, 1);
-    uint8_t seed[32];
+    /* Inject 64 bytes (not 32) BEFORE reset — BearSSL's HMAC-DRBG wants at
+     * least 48 bytes of seed material for a full reseed.  A short seed leaves
+     * the DRBG under-seeded and the Finished MAC fails with err=3. */
+    uint8_t seed[64];
     tls_rng_fill(seed, sizeof seed);
-    br_ssl_engine_inject_entropy(&s->sc.eng, seed, sizeof seed);  /* before reset */
+    br_ssl_engine_inject_entropy(&s->sc.eng, seed, sizeof seed);
     br_ssl_server_reset(&s->sc);
+    /* Top up AFTER reset too — the reset consumes entropy for the ECDHE
+     * ephemeral key, so a post-reset injection keeps the DRBG healthy for
+     * the handshake flight. */
+    tls_rng_fill(seed, sizeof seed);
+    br_ssl_engine_inject_entropy(&s->sc.eng, seed, sizeof seed);
 }
 
 /* Find the session for (pid,dst) or (re)initialize the LRU/free slot as a
@@ -142,7 +150,7 @@ static tls_sess_t *tls_sess_get_inbound(uint16_t conn_id) {
     return s;
 }
 
-/* ε1 · TLS 1.3 inbound sessions, keyed by conn_id, separate LRU from the 1.2 table. */
+/* 1 · TLS 1.3 inbound sessions, keyed by conn_id, separate LRU from the 1.2 table. */
 #define TLS13_IN_MAX 4
 static tls13_sess_t g_tls13_in[TLS13_IN_MAX];
 static uint32_t     g_tls13_in_clock;
@@ -184,7 +192,7 @@ static uint8_t tls_ver_decide(uint16_t conn_id, const uint8_t *firstframe, uint3
     return d;
 }
 
-/* ε1 · LEADING-RECORD REASSEMBLY.  A real `openssl s_client` ClientHello is
+/* 1 · LEADING-RECORD REASSEMBLY.  A real `openssl s_client` ClientHello is
  * ~1.4 KiB and arrives as TWO inbound frames (the kernel MSS splits it, e.g.
  * 1460 + 4 bytes — observed live).  The version decision (tls_ver_decide) must
  * see a COMPLETE TLS record: the truncated first frame parses as -1 (record
@@ -331,7 +339,7 @@ int main(int argc, char *argv[]) {
     printf("[synth-srv] spawned · recv_ep=%lu callback_ep=%lu · waiting for Tier 2 redirects\n",
            (unsigned long)recv_ep, (unsigned long)g_orch_callback_ep);
 
-    /* γ-3-γ-2a · prove BearSSL runs a full TLS 1.2 handshake on-target. */
+    /* -3--2a · prove BearSSL runs a full TLS 1.2 handshake on-target. */
     tls_selftest_run();
 
     while (1) {
@@ -352,7 +360,7 @@ int main(int argc, char *argv[]) {
             uint16_t dst_port_be = (uint16_t)seL4_GetMR(2);
             uint32_t len        = (uint32_t)seL4_GetMR(3);
 
-            /* γ-3-γ-1 · drain the exact sent bytes from c2p (the doorbell's
+            /* -3--1 · drain the exact sent bytes from c2p (the doorbell's
              * `len` is now advisory; the ring cursor is authoritative). */
             static uint8_t c2p_rx[BYTEPIPE_DATA_BYTES];
             uint32_t got = 0;
@@ -373,7 +381,7 @@ int main(int argc, char *argv[]) {
              * the body travels in p2c (no 64-byte cap); the doorbell carries
              * only routing + length.  Only fires if root wired argv[2]. */
             if (g_orch_callback_ep != 0) {
-                /* γ-3-γ-1 echo proof: when the drained request carries the boot
+                /* -3--1 echo proof: when the drained request carries the boot
                  * probe marker, reply with the EXACT drained bytes so the
                  * round-trip is byte-identical (the deterministic gate).  Over
                  * the byte channel the body travels in p2c (no 64-byte cap) and
@@ -391,7 +399,7 @@ int main(int argc, char *argv[]) {
                                 seL4_MessageInfo_new(ORCH_OP_SYNTH_RESPONSE,
                                                      0, 0, 0));
                 } else if (g_bytepipe_ready && got > 0) {
-                    /* γ-3-γ-2b · real TLS · feed the client's flight into the
+                    /* -3--2b · real TLS · feed the client's flight into the
                      * per-connection engine, pump, drain the response to p2c.
                      * The session persists across redirect doorbells. */
                     tls_sess_t *s = tls_sess_get(pid, dst_ip_be, dst_port_be);
@@ -406,7 +414,7 @@ int main(int argc, char *argv[]) {
                         br_ssl_engine_recvrec_ack(eng, n);
                         fed += (uint32_t)n;
                     }
-                    /* γ-3-γ-2c · service the decrypted application stream on top
+                    /* -3--2c · service the decrypted application stream on top
                      * of the proven record pump. The client's encrypted beacon
                      * record was just fed into recvrec; the engine has decrypted
                      * it, so recvapp now yields the plaintext (deception
@@ -596,7 +604,7 @@ int main(int argc, char *argv[]) {
                             printf("[synth-srv] ssh-shell KILL · conn=%u → orch\n", fh.conn_id);
                         }
                     } else if (fh.local_port == 443) {
-                        /* ε1 · the version decision needs a COMPLETE leading TLS
+                        /* 1 · the version decision needs a COMPLETE leading TLS
                          * record (the ClientHello), which a real openssl client
                          * splits across frames.  While undecided, reassemble; once
                          * decided, frames flow straight through (both paths buffer
@@ -614,7 +622,7 @@ int main(int argc, char *argv[]) {
                             dbuf = rec; dlen = reclen;
                         }
                         if (tls_ver_decide(fh.conn_id, dbuf, dlen) == 1) {
-                            /* ε1 · TLS 1.3 path: feed the inbound frame; push any produced records. */
+                            /* 1 · TLS 1.3 path: feed the inbound frame; push any produced records. */
                             tls13_sess_t *t = tls13_in_get(fh.conn_id);
                             /* server flight (SH+EE+Cert+CertVerify+Finished) < 2 KiB; 8192 is ample */
                             static uint8_t t13_out[8192];
@@ -633,7 +641,7 @@ int main(int argc, char *argv[]) {
                                 printf("[synth-srv] inbound TLS1.3 error · conn=%u\n", fh.conn_id);
                                 t->used = 0;
                             } else {
-                                /* ε3: report the SERVER-selected cipher suite (set on
+                                /* 3: report the SERVER-selected cipher suite (set on
                                  * CH1 by select_suite) — proves the server, not just
                                  * openssl, chose the suite. */
                                 printf("[synth-srv] inbound TLS1.3 · conn=%u in=%u out=%u suite=0x%04x\n",

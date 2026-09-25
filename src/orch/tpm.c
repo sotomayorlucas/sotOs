@@ -1,5 +1,5 @@
 /*
- * sotOs · OBSD-η · userland TPM 2.0 TIS driver.
+ * sotOs · OBSD- · userland TPM 2.0 TIS driver.
  *
  * Implements the PC-Client TPM Interface Specification (TIS) register
  * interface at MMIO base 0xFED40000 (QEMU/swtpm default).  Used by orch
@@ -411,7 +411,7 @@ int tpm_pcr_extend_precomputed(uint32_t pcr_idx,
  * We invoke TPM2_Quote against the NULL hierarchy (TPM_RH_NULL) using the
  * empty password session.  In practice TPM2_Quote requires a signing key
  * handle (TPMI_DH_OBJECT) so a real attestation flow would first run
- * TPM2_CreatePrimary to materialise an AIK.  For OBSD-η scope we ship a
+ * TPM2_CreatePrimary to materialise an AIK.  For OBSD- scope we ship a
  * stub that emits the command structure and reports the raw TPM response;
  * if the TPM lacks a usable signing key the response RC will reflect that
  * and we return -1.  A future iteration wires up proper key provisioning.

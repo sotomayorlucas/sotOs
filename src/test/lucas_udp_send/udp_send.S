@@ -1,5 +1,5 @@
 /*
- * sotOs · sotNet-β-4 · UDP send fixture.
+ * sotOs · sotNet--4 · UDP send fixture.
  *
  * Tiny x86_64 Linux ELF that calls:
  *   fd = socket(AF_INET=2, SOCK_DGRAM=2, 0)   ; syscall 41

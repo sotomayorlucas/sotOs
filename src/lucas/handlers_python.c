@@ -1,8 +1,8 @@
 /*
- * sotOs · LUCAS · L11-α-2 · syscall stubs for Python compatibility.
+ * sotOs · LUCAS · L11--2 · syscall stubs for Python compatibility.
  *
  * Minimal implementations that return "harmless" values:
- *   - futex: per-op dispatch with value check (L11-α-2).
+ *   - futex: per-op dispatch with value check (L11--2).
  *   - epoll_create1: synthetic fd 100
  *   - epoll_ctl: 0 (success)
  *   - epoll_wait: 0 (timeout immediately · no events)
@@ -14,7 +14,7 @@
  *   - get_robust_list: 0 (musl thread init)
  *   - getgroups: 0 groups (Python os module)
  *
- * L11-β will replace these with real implementations.  Phase L11-δ needs
+ * L11- will replace these with real implementations.  Phase L11- needs
  * real futex for threading; epoll/eventfd for asyncio.
  */
 #include "state.h"

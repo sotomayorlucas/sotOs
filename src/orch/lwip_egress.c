@@ -3,7 +3,7 @@
  *
  * Bridges the vendored mature TCP/IP stack (liblwip + libethdrivers virtio_pci)
  * to orch's seL4 primitives, so OUTBOUND connections (apk/apt/pip) ride a
- * battle-tested stack instead of the hand-rolled δ busy-poll path.  The δ stack
+ * battle-tested stack instead of the hand-rolled  busy-poll path.  The  stack
  * stays for inbound deception (its crafted Linux SYN-ACK / JA3S fingerprint).
  *
  * What this file provides (the "DMA glue"):
@@ -16,7 +16,7 @@
  *   - sys_now() (TSC→ms, approximate) for lwIP's TCP timers (NO_SYS + LWIP_TIMERS).
  *
  * NOT auto-run: orch_lwip_egress_init() must be called explicitly (a later task
- * wires it + a dedicated 2nd virtio-net so it doesn't fight the δ stack on one
+ * wires it + a dedicated 2nd virtio-net so it doesn't fight the  stack on one
  * NIC).  orch_lwip_egress_test() does a raw-API GET to prove an egress download.
  */
 
@@ -43,13 +43,13 @@
 
 extern vka_t    *orch_vka(void);
 extern seL4_CPtr orch_get_io_port_cap(void);
-extern uint32_t  virtio_net_bar0(void);     /* legacy I/O BAR of the 1st (δ) NIC */
+extern uint32_t  virtio_net_bar0(void);     /* legacy I/O BAR of the 1st () NIC */
 extern int       virtio_net_present(void);
 extern uint32_t  sotos_pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t off);
 
-/* lwIP must NOT fight the δ stack over one NIC.  Find the SECOND virtio-net-pci
+/* lwIP must NOT fight the  stack over one NIC.  Find the SECOND virtio-net-pci
  * (vendor 0x1af4, legacy device 0x1000) on bus 0 and return its I/O BAR base; the
- * δ stack owns the first.  0 if there is no second NIC (→ egress self-test skips,
+ *  stack owns the first.  0 if there is no second NIC (→ egress self-test skips,
  * so normal single-NIC boots are unaffected). */
 static uint16_t oeg_second_virtio_net_iobase(void)
 {
@@ -59,7 +59,7 @@ static uint16_t oeg_second_virtio_net_iobase(void)
             uint32_t vd = sotos_pci_config_read32(0, (uint8_t)dev, (uint8_t)func, 0);
             if ((vd & 0xFFFF) != 0x1AF4) continue;
             if (((vd >> 16) & 0xFFFF) != 0x1000) continue;   /* legacy virtio-net */
-            if (seen++ == 0) continue;                        /* skip the δ NIC */
+            if (seen++ == 0) continue;                        /* skip the  NIC */
             uint32_t bar0 = sotos_pci_config_read32(0, (uint8_t)dev, (uint8_t)func, 0x10);
             uint32_t intr = sotos_pci_config_read32(0, (uint8_t)dev, (uint8_t)func, 0x3C);
             printf("[lwip-egress] 2nd virtio-net @0:%d.%d · BAR0=0x%x · IRQ line=%u pin=%u\n",
@@ -102,7 +102,7 @@ static int oeg_io_out(void *cookie, uint32_t port, int io_size, uint32_t val)
 /* ------------------------------------------------------------------ */
 /* ps_dma_man · vka frames + PD-slot mapping, contiguity-verified.     */
 /* ------------------------------------------------------------------ */
-#define OEG_DMA_VBASE       0x30000000UL   /* free orch vaddr window (above the δ virtio 0x29M-0x2DM) */
+#define OEG_DMA_VBASE       0x30000000UL   /* free orch vaddr window (above the  virtio 0x29M-0x2DM) */
 #define OEG_DMA_MAX_REGIONS 16
 #define OEG_DMA_MAX_FRAMES  224            /* ≥ 512 KiB lwIP heap (128 pg) + vrings + margin */
 
@@ -291,7 +291,7 @@ int orch_lwip_egress_init(void)
     lwip_init();
 
     ethif_virtio_pci_config_t cfg = {
-        .io_base   = io_base,    /* the 2nd NIC's legacy I/O BAR (the δ stack owns the 1st) */
+        .io_base   = io_base,    /* the 2nd NIC's legacy I/O BAR (the  stack owns the 1st) */
         .mmio_base = NULL,       /* legacy: I/O ports, no MMIO */
     };
     g_oeg_iface = ethif_new_lwip_driver(g_oeg_io_ops, &g_oeg_io_ops.dma_manager,
@@ -347,14 +347,14 @@ void orch_lwip_egress_poll(void)
 }
 
 /* Is the lwIP egress path up (netif bound)?  lucas's connect() uses this to
- * decide whether an outbound connection rides lwIP or the legacy δ stack. */
+ * decide whether an outbound connection rides lwIP or the legacy  stack. */
 int orch_lwip_egress_up(void) { return g_oeg_up; }
 
 /* ================================================================== */
 /* Egress session API · the SOCKET DEMUX backend.                     */
 /*                                                                    */
 /* lucas routes an OUTBOUND connect()/send()/recv()/close() through   */
-/* these when lwIP egress is up; INBOUND deception stays on the δ     */
+/* these when lwIP egress is up; INBOUND deception stays on the      */
 /* stack.  Each session owns an lwIP PCB + a byte ring the recv       */
 /* callback fills, drained by orch_lwip_egress_recv.  Single-threaded */
 /* (orch), so no locking; the pump is the busy-poll (IRQ throughput   */
@@ -606,7 +606,7 @@ void orch_lwip_egress_close(void *handle)
 /* ------------------------------------------------------------------ */
 /* Self-test · raw-API GET to the host (10.0.2.2:8099, the local harness        */
 /* server) over lwIP.  Proves the mature stack completes an egress download     */
-/* that the δ stack stalled on.  Logs total bytes received.                     */
+/* that the  stack stalled on.  Logs total bytes received.                     */
 /* ------------------------------------------------------------------ */
 /* Exercises the SESSION API (connect/send/recv/close) — the exact path lucas's
  * socket demux uses — so a green run proves the demux backend end to end. */

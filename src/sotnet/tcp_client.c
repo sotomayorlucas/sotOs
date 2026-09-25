@@ -45,7 +45,7 @@ struct tcp_conn *tcp_active_open(uint32_t dst_ip_be, uint16_t dst_port_be,
         return NULL;
     }
 
-    /* δ-2 · stash originating sotbox pid for anomaly TCP_OPEN attribution. */
+    /* -2 · stash originating sotbox pid for anomaly TCP_OPEN attribution. */
     conn->origin_pid = pid;
 
     /* Ephemeral local port · RFC 6056 dynamic/private range. */
@@ -122,7 +122,7 @@ void tcp_client_on_synack(struct tcp_conn *conn, const uint8_t *frame, size_t le
     conn->snd_nxt = expected_ack;        /* next data segment seq */
     conn->state   = TCP_STATE_ESTABLISHED;
 
-    /* β · parse the peer's window-scale from the SYN-ACK. */
+    /*  · parse the peer's window-scale from the SYN-ACK. */
     {
         const struct ipv4_hdr *ip = (const struct ipv4_hdr *)(frame + 14);
         uint8_t  ihl  = (uint8_t)((ip->ihl_ver & 0x0Fu) * 4u);

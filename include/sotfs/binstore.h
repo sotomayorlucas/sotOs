@@ -77,6 +77,12 @@ long binstore_lookup(const char *name, uint64_t *offset_out);
  * Returns bytes read (>0) or a negative errno. */
 long binstore_read(const char *name, void *buf, size_t cap);
 
+/* Enumera los NOMBRES de las entradas.  Rellena `names` (cada uno un buffer de
+ * SOTFS_BINSTORE_NAME_BYTES) y devuelve cuantos escribio (0..max), o un errno
+ * negativo.  Es la primitiva de `dave list` / `linux-bins`: el inventario vivo
+ * de que hay correr, sin hardcodear la lista en el handler. */
+long binstore_list_names(char (*names)[SOTFS_BINSTORE_NAME_BYTES], uint32_t max);
+
 /* Boot-time self-test · logs region contents + a round-trip read of tcc.bin. */
 void binstore_selftest(void);
 

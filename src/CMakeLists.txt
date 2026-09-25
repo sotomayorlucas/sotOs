@@ -46,7 +46,7 @@ add_subdirectory(wayland-compositor)
 add_subdirectory(wayland-canary)
 add_subdirectory(root)
 
-# sotFS-γ Phase 2a · backing image for virtio-blk.  4 MiB zero-filled raw file
+# sotFS- Phase 2a · backing image for virtio-blk.  4 MiB zero-filled raw file
 # created at build time.  Phase 2b+ wires the driver to read/write this.
 # Phase 2d swaps the WAL RAM backend to virtio-blk so the log persists.
 set(SOTFS_IMG_PATH "${CMAKE_BINARY_DIR}/images/sotfs.img")

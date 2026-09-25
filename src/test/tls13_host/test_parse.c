@@ -248,7 +248,7 @@ static uint32_t build_ch_suites(const uint16_t *suites, uint16_t nsuites,
     return cbn;
 }
 
-/* ── ε3 B3 (a): empty cipher_suites list → no suite flag → select_suite NULL →
+/* ── 3 B3 (a): empty cipher_suites list → no suite flag → select_suite NULL →
  *               driver fails closed (ST_ERR), no crash / no OOB. ── */
 static int case_empty_cipher_list(void)
 {
@@ -271,7 +271,7 @@ static int case_empty_cipher_list(void)
     return 0;
 }
 
-/* ── ε3 B3 (b): duplicate suite entries → flags idempotent, still selects the
+/* ── 3 B3 (b): duplicate suite entries → flags idempotent, still selects the
  *               suite, no crash. ── */
 static int case_duplicate_suites(void)
 {
@@ -295,7 +295,7 @@ static int case_duplicate_suites(void)
     return 0;
 }
 
-/* ── ε3 B3 (c): GREASE / unknown-only cipher list → no suite flag → fail-closed.
+/* ── 3 B3 (c): GREASE / unknown-only cipher list → no suite flag → fail-closed.
  *               (GREASE 0x0a0a / 0x?a?a + an unassigned suite 0x1305.) ── */
 static int case_grease_only(void)
 {
@@ -318,7 +318,7 @@ static int case_grease_only(void)
     return 0;
 }
 
-/* ── ε3 B3 (d): a SUPPORTED suite offered WITH only an UNSUPPORTED group.
+/* ── 3 B3 (d): a SUPPORTED suite offered WITH only an UNSUPPORTED group.
  *               The CH offers 0x1302 but key_shares ONLY x448 (0x001e, not
  *               served) while supported_groups lists X25519 (servable).  The
  *               suite MUST be selected (0x1302) and group selection MUST fall
@@ -500,7 +500,7 @@ int main(void)
 
     free(ch);
 
-    /* ── ε3 B3: adversarial cipher-suite agility (operator task-7 list a–d) ── */
+    /* ── 3 B3: adversarial cipher-suite agility (operator task-7 list a–d) ── */
     if (case_empty_cipher_list() != 0)         return 1;
     if (case_duplicate_suites() != 0)          return 1;
     if (case_grease_only() != 0)               return 1;

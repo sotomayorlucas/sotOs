@@ -102,6 +102,14 @@ typedef struct {
 
     int               n_sections;
     dave_pe_section_t sections[DAVE_PE_MAX_SECTIONS];
+
+    /* Lo que el enlazador pidio para la PILA de un hilo · SizeOfStackReserve y
+     * SizeOfStackCommit del OptionalHeader.  Son los DEFAULT que NtCreateThreadEx
+     * usa cuando el llamador no dice un tamaño: un binario que enlazo con una
+     * pila de 2 MiB tiene que recibir esa, no un numero inventado.  El oraculo
+     * los compara (virtual.c:1264). */
+    uint64_t size_of_stack_reserve;
+    uint64_t size_of_stack_commit;
 } dave_pe_image_t;
 
 /* Errores · negativos, y cada uno dice QUE estaba mal, no solo que fallo.

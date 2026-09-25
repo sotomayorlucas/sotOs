@@ -1,5 +1,5 @@
 /*
- * sotOs · sotFS-α Phase 1 · File IO helpers
+ * sotOs · sotFS- Phase 1 · File IO helpers
  *
  * sotfs_file_write / sotfs_file_read operate at the block level.
  *

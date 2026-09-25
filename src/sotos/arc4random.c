@@ -25,7 +25,7 @@
  *   - No rekey-on-fork via MAP_INHERIT_ZERO (orch controls fork).
  *   - No /dev/urandom fallback; seed is supplied explicitly via
  *     sotos_arc4random_init().  Caller MUST seed before consuming.
- *   - No automatic rekey after 1.6 MB output (TODO: sotFS-η-grade rekey).
+ *   - No automatic rekey after 1.6 MB output (TODO: sotFS--grade rekey).
  *   - Uses __builtin_memcpy / __builtin_memset to avoid libc dependency.
  */
 
@@ -37,7 +37,7 @@
 #define BLOCKSZ 64
 /* sotOs L4: 4 * BLOCKSZ = 256 bytes.  Keeps BSS footprint minimal while
  * still amortising chacha_encrypt_bytes() calls.  Upstream OpenBSD uses
- * 16 * BLOCKSZ (1024 bytes); increase when sotFS-η rekey lands. */
+ * 16 * BLOCKSZ (1024 bytes); increase when sotFS- rekey lands. */
 #define RSBUFSZ (4 * BLOCKSZ)   /* 256 bytes per refill */
 
 /* Static state — single-threaded orch, no locks needed. */
@@ -88,7 +88,7 @@ _rs_stir(const uint8_t *buf, size_t n)
 static void
 _rs_stir_if_needed(size_t len)
 {
-    /* TODO (sotFS-η): rekey every 1.6 MB to limit key exposure.
+    /* TODO (sotFS-): rekey every 1.6 MB to limit key exposure.
      * For L4-grade single-boot orch, one-time seed is sufficient. */
     (void)len;
 }

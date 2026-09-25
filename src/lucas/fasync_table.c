@@ -54,7 +54,7 @@ int fasync_table_unset(fasync_table_t *t, const void *file, int read_end)
 {
     int idx = fasync_table_find(t, file, read_end);
     if (idx < 0) return 0;
-    /* OBSD-ε · junk on free · la entrada entera, no solo `file`. */
+    /* OBSD- · junk on free · la entrada entera, no solo `file`. */
     memset(&t->e[idx], 0, sizeof(t->e[idx]));
     return 1;
 }

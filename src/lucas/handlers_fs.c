@@ -68,16 +68,16 @@
 #include <stdio.h>
 #include <string.h>
 
-/* OBSD-ε OMALLOC · bounded-array alignment asserts (defense-in-depth).
+/* OBSD- OMALLOC · bounded-array alignment asserts (defense-in-depth).
  * Verify the fd table fits the assumptions of the zero-on-release path:
  * its byte size is a multiple of 8 so memset is well-defined, and it has
  * the bounded element count we expect.  Fails the build loudly if the
  * struct layout ever changes underneath us. */
 _Static_assert((sizeof(((lucas_state_t *)0)->fds) % 8) == 0,
-               "OBSD-ε: fd table size must be 8-byte aligned");
+               "OBSD-: fd table size must be 8-byte aligned");
 _Static_assert((sizeof(((lucas_state_t *)0)->fds) /
                  sizeof(((lucas_state_t *)0)->fds[0])) == LUCAS_MAX_FDS,
-               "OBSD-ε: fd table must have LUCAS_MAX_FDS slots");
+               "OBSD-: fd table must have LUCAS_MAX_FDS slots");
 
 /* L8: global pointer to the sotBox currently executing a VFS read.
  * Set by lucas_sys_read before calling the backend op so static_vfs
@@ -577,7 +577,7 @@ int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
 int64_t lucas_wayland_drain(lucas_state_t *st, uint64_t fd,
                             uint64_t buf_vaddr, uint64_t count);
 
-/* N1 · δ-2 · connected-TCP data path (defined in handlers_net.c). */
+/* N1 · -2 · connected-TCP data path (defined in handlers_net.c). */
 int64_t lucas_tcp_send(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint64_t len);
 int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint64_t count);
 void    lucas_socket_close_conn(lucas_state_t *st, uint64_t fd);
@@ -816,7 +816,7 @@ int64_t lucas_sys_write(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 ret = lucas_unix_send(st, fd, buf_vaddr, count);
                 break;
             }
-            if (e->tcp_conn != NULL || e->lwip_sess != NULL) {  /* δ TCP or lwIP egress (demux) */
+            if (e->tcp_conn != NULL || e->lwip_sess != NULL) {  /*  TCP or lwIP egress (demux) */
                 ret = lucas_tcp_send(st, fd, buf_vaddr, count);  /* routes to the right stack */
                 break;
             }
@@ -1171,7 +1171,7 @@ int64_t lucas_sys_read(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr,
                 rc = lucas_unix_recv(st, fd, buf_vaddr, count);  /* may park (DEFERRED) */
                 goto out;
             }
-            if (e->tcp_conn != NULL || e->lwip_sess != NULL) {  /* δ TCP or lwIP egress (demux) */
+            if (e->tcp_conn != NULL || e->lwip_sess != NULL) {  /*  TCP or lwIP egress (demux) */
                 rc = lucas_tcp_recv(st, fd, buf_vaddr, count);  /* routes to the right stack */
                 goto out;
             }
@@ -1391,7 +1391,7 @@ int lucas_console_winch_foreground(uint32_t session, uint16_t cols, uint16_t row
 
 /* EL DESCRIPTOR LIBRE MAS BAJO · POSIX lo GARANTIZA.
  *
- * Esto elegia un slot AL AZAR, con este argumento: "OBSD-ε RANDOM-FD · defeats
+ * Esto elegia un slot AL AZAR, con este argumento: "OBSD- RANDOM-FD · defeats
  * emulator-fingerprinting via sequential fd pattern".  El argumento esta dado
  * vuelta, y de las dos maneras:
  *
@@ -2263,7 +2263,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
     const vfs_mount_t *m = vfs_resolve(st, path, &suffix);
     if (!m || !m->ops->open) return -(int64_t)2;  /* -ENOENT */
 
-    /* F_persistence γ PR 4 · when a Tier-2 sotbox opens a persistence-sensitive
+    /* F_persistence  PR 4 · when a Tier-2 sotbox opens a persistence-sensitive
      * path with create-or-write intent, flag the inode via the pending hint so
      * sotfs's apply_pending_sotfs_hint() (PR 3) stamps functor_persistence=1.
      * The hint is consumed by the very next VFS op on this caller, then
@@ -2314,7 +2314,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
         extern unsigned int lucas_umask_get(void);
         if (flags & 0x40 /*O_CREAT*/) mode = mode & 07777u & ~lucas_umask_get();
     }
-    /* L8-ε: thread caller state so op_open can attribute tier info. */
+    /* L8-: thread caller state so op_open can attribute tier info. */
     lucas_set_current_caller(st);
     int rc = m->ops->open(m->backend_state, suffix, (int)flags,
                            (uint32_t)mode, &handle);
@@ -2341,7 +2341,7 @@ int64_t lucas_sys_open(lucas_state_t *st, uint64_t path_vaddr,
         }
     }
 
-    /* γ · PR 4 follow-up · clear pending_sotfs_hint unconditionally so it
+    /*  · PR 4 follow-up · clear pending_sotfs_hint unconditionally so it
      * does not bleed into the next syscall from this caller.  On success
      * paths the hint was already consumed (and cleared) by
      * apply_pending_sotfs_hint() inside the sotfs backend (op_open create
@@ -2397,7 +2397,7 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
         case LUCAS_FD_STDIO:
             e->kind   = LUCAS_FD_INVALID;
             e->is_std = false;
-            /* OBSD-ε OMALLOC · junk on free · zero stale slot fields so a
+            /* OBSD- OMALLOC · junk on free · zero stale slot fields so a
              * future UAF cannot misuse residual handle/mount/pipe pointers. */
             memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return 0;
@@ -2405,14 +2405,14 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
             lucas_pipe_close_reader(e->pipe);
             e->pipe = NULL;
             e->kind = LUCAS_FD_INVALID;
-            /* OBSD-ε OMALLOC · junk on free. */
+            /* OBSD- OMALLOC · junk on free. */
             memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return 0;
         case LUCAS_FD_PIPE_WRITE:
             lucas_pipe_close_writer(e->pipe);
             e->pipe = NULL;
             e->kind = LUCAS_FD_INVALID;
-            /* OBSD-ε OMALLOC · junk on free. */
+            /* OBSD- OMALLOC · junk on free. */
             memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return 0;
         case LUCAS_FD_VFS:
@@ -2438,7 +2438,7 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
              * until the table is full — after which every read/write pays a
              * full-table scan before falling back. */
             e->kind   = LUCAS_FD_INVALID;
-            /* OBSD-ε OMALLOC · junk on free. */
+            /* OBSD- OMALLOC · junk on free. */
             memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return (int64_t)rc;
         case LUCAS_FD_EVENTFD:
@@ -2452,14 +2452,14 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
             memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return 0;
         case LUCAS_FD_SOCKET:
-            lucas_socket_close_conn(st, fd);   /* N1 · δ-2 · release the real TCP conn */
+            lucas_socket_close_conn(st, fd);   /* N1 · -2 · release the real TCP conn */
             {                                  /* WINE-M1 · AF_UNIX rendezvous teardown */
                 extern void lucas_unix_close_fd(lucas_state_t *, int);
                 lucas_unix_close_fd(st, (int)fd);
             }
             e->kind  = LUCAS_FD_INVALID;
             e->flags = 0;
-            /* OBSD-ε OMALLOC · junk on free. */
+            /* OBSD- OMALLOC · junk on free. */
             memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
             return 0;
         default:
@@ -2468,7 +2468,7 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
     /* Legacy path: is_std without kind set (pre-T4 sotBoxes). */
     if (e->is_std) {
         e->is_std = false;
-        /* OBSD-ε OMALLOC · junk on free. */
+        /* OBSD- OMALLOC · junk on free. */
         memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
         return 0;
     }
@@ -2497,7 +2497,7 @@ int64_t lucas_sys_close(lucas_state_t *st, uint64_t fd,
              * fresh description just to write 0 into it, leaking one per close
              * until the table is full — after which every read/write pays a
              * full-table scan before falling back. */
-    /* OBSD-ε OMALLOC · junk on free. */
+    /* OBSD- OMALLOC · junk on free. */
     memset(&st->fds[fd], 0, sizeof(lucas_fd_t));
     return (int64_t)rc;
 }
@@ -4082,7 +4082,7 @@ int64_t lucas_sys_readlink(lucas_state_t *st, uint64_t path_vaddr,
     return got;
 }
 
-/* L11-α-4 · readlinkat(2), dirfd-aware.
+/* L11--4 · readlinkat(2), dirfd-aware.
  * Alpine/Linux behavior used here:
  * - readlinkat(AT_FDCWD, "link", ...) matches readlink("link", ...).
  * - readlinkat(dirfd, "link", ...) resolves the relative path under dirfd.
@@ -5230,7 +5230,7 @@ static void close_fd_entry(lucas_state_t *st, lucas_fd_t *e) {
         default:
             break;
     }
-    /* OBSD-ε OMALLOC · junk on free · zero whole slot so future bugs that
+    /* OBSD- OMALLOC · junk on free · zero whole slot so future bugs that
      * race a UAF can't misuse stale handle/mount/pipe pointers. */
     memset(e, 0, sizeof(*e));
 }

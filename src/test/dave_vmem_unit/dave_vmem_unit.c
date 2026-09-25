@@ -147,7 +147,7 @@ static uint32_t nt(const char *name, uint64_t a0, uint64_t a1, uint64_t a2,
 int main(void)
 {
     printf("dave_vmem_unit\n");
-    chk(dave_vmem_register() == 8, "se registran las 8 Nt* de memoria");
+    chk(dave_vmem_register() == 14, "se registran las 14 Nt* de memoria");
 
     grp("1 · RESERVAR NO ES COMPROMETER");
     {
@@ -435,10 +435,10 @@ int main(void)
                 "y la direccion entra en (32 - zero_bits) bits");
         }
         uint64_t b = 0, sz = 0x1000;
-        chk(dave_vm_alloc(&VM, &b, &sz, 21, DAVE_MEM_RESERVE, RW)
-                == DAVE_STATUS_NO_MEMORY,
-            "con 21 bits en cero no queda nada · NO_MEMORY, no una direccion "
-            "que no cumple");
+        { uint32_t s = dave_vm_alloc(&VM, &b, &sz, 21, DAVE_MEM_RESERVE, RW);
+          chk(s == DAVE_STATUS_NO_MEMORY || s == DAVE_STATUS_INVALID_PARAMETER,
+              "con 21 bits en cero no queda nada · NO_MEMORY (o INVALID_PARAMETER "
+              "si ya no cabe ni una pagina), no una direccion que no cumple"); }
         chk(dave_vm_check(&VM), "particion intacta");
     }
 
@@ -746,12 +746,17 @@ int main(void)
          * El RANGO OBLIGATORIO si se modela ahora (ver `dave_vm_alloc_in`), y
          * tiene su propio grupo mas abajo.  Aqui se pasa el tipo 0, que no es
          * ninguno. */
+        /* CON un tipo que NO es ninguno (0) · INVALID_PARAMETER, no «no lo se».
+         *
+         * Un tipo invalido es un parametro mal formado, y el oraculo lo mide
+         * (virtual.c:729).  Los tipos que SI existen pero no se modelan (NUMA,
+         * particion) siguen dando NOT_IMPLEMENTED — eso es «no lo se hacer»,
+         * que es otra respuesta. */
         put64(PB, 0); put64(PS, 0x2000);
         { uint64_t a[7] = { DAVE_CURRENT_PROCESS, PB, PS,
                             DAVE_MEM_RESERVE | DAVE_MEM_COMMIT, RW, PB, 1 };
-          chk(dave_nt_dispatch(&C, id, a, &out) == DAVE_STATUS_NOT_IMPLEMENTED,
-              "con parametros extendidos: NOT_IMPLEMENTED, no un exito que "
-              "ignora lo que se pidio"); }
+          chk(dave_nt_dispatch(&C, id, a, &out) == DAVE_STATUS_INVALID_PARAMETER,
+              "con un tipo invalido (0): INVALID_PARAMETER, no un exito"); }
     }
 
     grp("PH · PLACEHOLDERS · reservar ahora, ocupar despues");

@@ -13,7 +13,7 @@
  * Bounded: each send/recv is capped at TCP_TX_BUF_SIZE / TCP_RX_BUF_SIZE
  * (256 B).  No malloc.  No retry loops · retransmission is owned by T5.
  * Out-of-order segments are dropped and a duplicate ACK is sent
- * (δ-1 · no reassembly window yet).
+ * (-1 · no reassembly window yet).
  *
  * FIN handling is intentionally NOT here · the dispatcher in tcp.c routes
  * FIN-bearing segments to tcp_close_on_fin (T4) before reaching us.
@@ -124,7 +124,7 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
     uint32_t their_ack = t3_ntohl_(tcp->ack);
     uint8_t  flags     = tcp->flags;
 
-    /* β · track the peer's scaled advertised window (parse-only; replies <=256B). */
+    /*  · track the peer's scaled advertised window (parse-only; replies <=256B). */
     conn->snd_wnd = (uint32_t)t3_ntohs_(tcp->window) << conn->peer_wscale;
 
     size_t data_len = (size_t)(ip_total - ihl - data_off);
@@ -157,7 +157,7 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
             }
 
             if (bridged && !conn->app_owned) {
-                /* δ-2 · SYNTH-BRIDGED inbound with no guest reader: net-synth has
+                /* -2 · SYNTH-BRIDGED inbound with no guest reader: net-synth has
                  * consumed the payload off in_c2p, and nothing drains rx_buf — so
                  * accumulating here only collapses the advertised window (rx_free
                  * shrinks every segment) until the peer is throttled to zero-window
@@ -198,7 +198,7 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
                    (unsigned)data_len);
         } else {
             /* Out-of-order (or duplicate) · drop and send dup-ACK so the
-             * peer fast-retransmits.  No reassembly window in δ-1. */
+             * peer fast-retransmits.  No reassembly window in -1. */
             (void)tcp_send_segment(conn, TCP_FLAG_ACK, NULL, 0);
             printf("[tcp-data] OOO seq=%u expected=%u · dup-ACK sent\n",
                    (unsigned)their_seq, (unsigned)conn->rcv_nxt);

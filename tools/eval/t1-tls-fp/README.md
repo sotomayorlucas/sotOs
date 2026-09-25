@@ -20,8 +20,8 @@ and multiple runs.
 | client_3_tls13_p256 | 1.3 | AES-128-GCM-SHA256 | P-256 | secp256r1 (65B uncompressed point) |
 | client_4_tls13_p384 | 1.3 | AES-128-GCM-SHA256 | P-384 | secp384r1 (97B uncompressed point) |
 | client_5_tls13_reordered | 1.3 | 0x1301:0x1303:0x1302 | default | Reordered: 0x1301 first (tests client-order) |
-| client_6_tls13_1302 | 1.3 | AES-256-GCM-SHA384 (0x1302) | default | Suite ε3 coverage |
-| client_7_tls13_1303 | 1.3 | ChaCha20-Poly1305-SHA256 (0x1303) | default | Suite ε3 coverage + hand-rolled AEAD |
+| client_6_tls13_1302 | 1.3 | AES-256-GCM-SHA384 (0x1302) | default | Suite 3 coverage |
+| client_7_tls13_1303 | 1.3 | ChaCha20-Poly1305-SHA256 (0x1303) | default | Suite 3 coverage + hand-rolled AEAD |
 
 ## Hostfwd Ports (from justfile:191)
 

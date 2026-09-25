@@ -118,4 +118,16 @@ void dave_policy_honey(dave_policy_t *p);
 #define DAVE_PROCESS_DEBUG_OBJECT_HANDLE  30
 #define DAVE_PROCESS_DEBUG_FLAGS          31
 
+/* ── valores del PEB que la politica decide ────────────────────────────────
+ *
+ * `BeingDebugged` y `NtGlobalFlag` se leen DIRECTAMENTE de la memoria del
+ * PEB (`gs:[0x60]` → offset 2 y 0xBC), no por syscall.  Por eso la politica
+ * no los puede transformar como un resultado de Nt*: tiene que decidirlos
+ * ANTES de que el PEB se escriba, y el escritor del PEB los toma de aca.
+ *
+ * sandbox-limpio:  BeingDebugged=0, NtGlobalFlag=0 (proceso normal).
+ * honey-environment:  BeingDebugged=1, NtGlobalFlag=0x70 (depurado). */
+void dave_policy_peb_values(dave_policy_t *p,
+                            uint8_t *being_debugged, uint32_t *nt_global_flag);
+
 #endif /* DAVE_POLICY_H */

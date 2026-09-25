@@ -294,7 +294,7 @@ run-tpm-headless timeout="240" log="/tmp/sotos-tpm-boot.log":
         > {{log}} 2>&1 || true
     @echo ""
     @echo "=== Quick summary ==="
-    @grep -E "TPM|tpm|L11-γ.*stdlib loaded|hello from python|RANSOMWARE|LATERAL|tier2-auto|VMFault|Fatal Python" {{log}} | head -10 || echo "(no markers matched)"
+    @grep -E "TPM|tpm|L11-.*stdlib loaded|hello from python|RANSOMWARE|LATERAL|tier2-auto|VMFault|Fatal Python" {{log}} | head -10 || echo "(no markers matched)"
     @echo ""
     @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
@@ -320,7 +320,7 @@ run-headless timeout="240" log="/tmp/sotos-boot.log":
         > {{log}} 2>&1 || true
     @echo ""
     @echo "=== Quick summary ==="
-    @grep -E "L11-γ.*stdlib loaded|hello from python|RANSOMWARE|LATERAL|tier2-auto|VMFault|Fatal Python" {{log}} | head -10 || echo "(no markers matched)"
+    @grep -E "L11-.*stdlib loaded|hello from python|RANSOMWARE|LATERAL|tier2-auto|VMFault|Fatal Python" {{log}} | head -10 || echo "(no markers matched)"
     @echo ""
     @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
@@ -347,7 +347,7 @@ run-churn timeout="400" log="/tmp/sotos-churn.log":
         > {{log}} 2>&1 || true
     @echo ""
     @echo "=== Quick summary ==="
-    @grep -E "L11-γ.*stdlib loaded|hello from python|RANSOMWARE|LATERAL|tier2-auto|VMFault|Fatal Python" {{log}} | head -10 || echo "(no markers matched)"
+    @grep -E "L11-.*stdlib loaded|hello from python|RANSOMWARE|LATERAL|tier2-auto|VMFault|Fatal Python" {{log}} | head -10 || echo "(no markers matched)"
     @echo ""
     @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
@@ -846,11 +846,11 @@ run-egress timeout="90" log="/tmp/n1a.log":
         > {{log}} 2>&1 || true
     @echo ""
     @echo "=== Quick summary ==="
-    @grep -E "L11-γ.*stdlib loaded|hello from python|RANSOMWARE|LATERAL|tier2-auto|VMFault|Fatal Python" {{log}} | head -10 || echo "(no markers matched)"
+    @grep -E "L11-.*stdlib loaded|hello from python|RANSOMWARE|LATERAL|tier2-auto|VMFault|Fatal Python" {{log}} | head -10 || echo "(no markers matched)"
     @echo ""
     @echo "Full log: {{log}} ($(wc -l < {{log}}) lines)"
 
-# L11-β-2 / δ-2 · fetch the static CPython 3.12 (~24 MB) + seed the stdlib
+# L11--2 / -2 · fetch the static CPython 3.12 (~24 MB) + seed the stdlib
 # cache — one download serves the binstore python demo AND the stdlib zip
 # packer. Idempotent. Run BEFORE `just build` so sotfs.img embeds python.
 fetch-python:
@@ -1027,8 +1027,12 @@ test-dave-io:
 # hace que el despachador lea basura del stack y el fallo aparece adentro de
 # la Nt*, lejos de la causa.
 #
-# Depende de tener las cabeceras montadas · fuera de `test-dave` a proposito:
-# una prueba que pasa porque no encontro contra que comparar no es una prueba.
+# Usa `external/wine-tests/include/winternl.h` como oraculo in-tree (la misma
+# cabecera contra la que compilan las suites), asi que CORRE en cualquier
+# maquina; si ademas estan montadas las Windows Kits las usa tambien.  Tambien
+# verifica los NTSTATUS de daVE contra ntstatus.h (atrapo STATUS_NOT_SAME_OBJECT
+# con un valor equivocado).  Sigue fuera de `test-dave`: una prueba que pasa
+# porque no encontro contra que comparar no es una prueba.
 check-dave-argc:
     @python3 tools/dave-argc-check.py
 
@@ -1183,7 +1187,7 @@ test-dave-clr:
 # pruebas, `FullDllName` estuvo OCHO BYTES antes de donde va durante toda la
 # vida del modulo — y no lo cazo nadie porque el ARNES copiaba el mismo error.
 test-dave-peb:
-    cc -O1 -Wall -o /tmp/dave_peb_unit src/test/dave_peb_unit/dave_peb_unit.c dave/nt/peb.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/nt/om.c dave/fs/store.c dave/reg/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
+    cc -O1 -Wall -I . -o /tmp/dave_peb_unit src/test/dave_peb_unit/dave_peb_unit.c dave/nt/peb.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/nt/om.c dave/fs/store.c dave/reg/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c persona/persona.c persona/invariants.c persona/catalog.c
     /tmp/dave_peb_unit
 
 test-dave-om:
@@ -1225,12 +1229,12 @@ test-fasync-unit:
     cc -I include -o /tmp/fasync_unit src/test/fasync_unit/fasync_unit.c src/lucas/fasync_table.c
     /tmp/fasync_unit
 
-# arc β · host unit test for the pure TCP/IP fingerprint logic (the primary β gate).
+# arc  · host unit test for the pure TCP/IP fingerprint logic (the primary  gate).
 test-sotnet-fp-unit:
     cc -I include src/test/sotnet_fp_unit/sotnet_fp_unit.c src/sotnet/tcp_fp.c -o /tmp/sotnet_fp_unit
     /tmp/sotnet_fp_unit
 
-# arc ζ1 · host unit test for the pure SSH wire encoders (byte-exact mpint/string/framer).
+# arc 1 · host unit test for the pure SSH wire encoders (byte-exact mpint/string/framer).
 test-ssh-kex-unit:
     cc -I include src/test/ssh_kex_unit/ssh_kex_unit.c src/net-synth/ssh_wire.c -o /tmp/ssh_kex_unit
     /tmp/ssh_kex_unit
@@ -1277,7 +1281,7 @@ test-tty-session-unit:
 test-tty-fg-unit:
     cc -I include src/test/tty_fg_unit/tty_fg_unit.c -o /tmp/tfu && /tmp/tfu
 
-# ε1 · host unit test for the TLS 1.3 wire helpers (big-endian read/write).
+# 1 · host unit test for the TLS 1.3 wire helpers (big-endian read/write).
 test-tls13-unit:
     cd src/test/tls13_host && make clean && make CC=gcc
 
@@ -1292,12 +1296,12 @@ test-sysroot-pack:
 # handle, readlink semantics.  Compiles the REAL backends_sysroot.c against a
 # synthetic in-memory image (virtio-blk stubbed) — no boot, no QEMU.
 test-sysroot-lnk-unit:
-    cc -I include src/test/sysroot_lnk_unit/sysroot_lnk_unit.c src/lucas/backends_sysroot.c -o /tmp/srlnk
+    cc -I include src/test/sysroot_lnk_unit/sysroot_lnk_unit.c src/lucas/backends_sysroot.c src/lucas/clock.c persona/persona.c persona/invariants.c persona/catalog.c -o /tmp/srlnk
     /tmp/srlnk
 
 # host unit · lucas_clock TSC->walltime conversion (no seL4)
 test-clock-unit:
-    cc -I include src/test/clock_unit/clock_unit.c src/lucas/clock.c -o /tmp/clock_unit && /tmp/clock_unit
+    cc -I include src/test/clock_unit/clock_unit.c src/lucas/clock.c persona/persona.c persona/invariants.c persona/catalog.c -o /tmp/clock_unit && /tmp/clock_unit
 
 # host unit · apk-fs P4 PACKAGE_INSTALL path predicate
 test-apk-ioc-unit:
@@ -1343,7 +1347,7 @@ test-sotfs-session-route-unit:
 test-sotfs-wal-compact-unit:
     cc -I include -o /tmp/swc src/test/sotfs_wal_compact_unit/sotfs_wal_compact_unit.c \
         src/sotfs/wal.c src/sotfs/graph.c src/sotfs/rewrite.c src/sotfs/io.c \
-        src/sotfs/blkdev.c src/sotfs/crc64.c src/sotos/string.c && /tmp/swc
+        src/sotfs/blkdev.c src/sotfs/crc64.c src/sotos/string.c src/sotfs/op_log.c && /tmp/swc
 
 # host unit · contained per-session symlink table (Tier-2 `ln -s` in /tmp)
 test-symlink-table-unit:
@@ -1433,7 +1437,7 @@ test-blkdev-unit:
 test-union-unit:
     cc -I include src/test/union_unit/union_unit.c src/lucas/backends_union.c -o /tmp/uu && /tmp/uu
 
-# ε1 · live-interop gate · openssl s_client -tls1_3 completes the hand-rolled
+# 1 · live-interop gate · openssl s_client -tls1_3 completes the hand-rolled
 # TLS 1.3 handshake against the honeypot :443 (hostfwd :18443) + returns the
 # nginx response_profile body, AND a -tls1_2 client falls back to mine2g.  Boots the
 # full system headless; NO pkill (operator QEMU holds the sotfs.img write lock).

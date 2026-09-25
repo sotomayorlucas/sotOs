@@ -387,7 +387,12 @@ int dave_nt_process_self(dave_io_ctx_t *c, uint64_t h)
     if (h == 0) return -1;
     const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)h);
     if (!e || e->type != DAVE_OBJ_PROCESS) return -1;
-    return e->obj_id == c->self_process_id ? 1 : 0;
+    if (e->obj_id == c->self_process_id) return 1;
+    /* El HIJO comparte el vspace del padre pero es un objeto de proceso
+     * distinto: devuelve 2 para que los caminos de memoria lo atiendan igual
+     * que al padre, y NtTerminateProcess lo distinga y no mate al padre. */
+    if (c->child_process_id && e->obj_id == c->child_process_id) return 2;
+    return 0;
 }
 
 /* Ver io.h · el modelo guarda lo pedido, el respaldo recibe lo permitido. */

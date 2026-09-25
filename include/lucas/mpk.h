@@ -1,7 +1,7 @@
 /*
  * sotOs · LUCAS · Intel MPK (Memory Protection Keys) glue.
  *
- * OBSD-η · userland integration for the MPK kernel patch (sibling Unit
+ * OBSD- · userland integration for the MPK kernel patch (sibling Unit
  * M1 · KernelLucasMPK cmake flag → CONFIG_X86_MPK).  Provides:
  *
  *   1. wrpkru / rdpkru wrappers (PKRU is per-thread).
@@ -79,7 +79,7 @@ static inline void lucas_pkru_restore(uint32_t saved) {
 #else   /* CONFIG_X86_MPK not defined · M1 kernel patch absent */
 
 /* No-op stubs so callers compile cleanly without the kernel patch.
- * The XONLY rights downgrade from OBSD-ε continues to apply at the
+ * The XONLY rights downgrade from OBSD- continues to apply at the
  * vspace_reserve_range_at level; we just lose the pure execute-only
  * data-fault behaviour until the kernel patch lands. */
 static inline void lucas_pkru_init(void) {

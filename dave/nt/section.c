@@ -201,24 +201,56 @@ static uint32_t nt_open_section(void *ctx, const uint64_t *args, uint64_t *out)
  * direccion FUERA del rango seria peor que fallar: el programa pidio un limite
  * precisamente porque le importa. */
 #define DAVE_MEM_EXT_ADDR_REQUIREMENTS  1u
+/* Los tipos de `MEM_EXTENDED_PARAMETER` · winnt.h `MEM_EXTENDED_PARAMETER_TYPE`.
+ * Solo se modelan dos (el rango y las banderas de atributo); el resto se
+ * cuenta y se dice, porque devolver memoria que no cumple lo pedido es un stub
+ * silencioso con forma de exito. */
+#define DAVE_MEM_EXT_ATTRIBUTE_FLAGS    5u
+#define DAVE_MEM_EXT_MAX                7u
 
 /* Se exporta porque la piden DOS · `NtMapViewOfSectionEx` y
  * `NtAllocateVirtualMemoryEx`.  Escrita dos veces se separaria, y la primera
  * vez que se note sera cuando una acepte un rango que la otra rechaza —
  * misma estructura, dos opiniones. */
 uint32_t dave_nt_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
-                          uint64_t *out_lo, uint64_t *out_hi)
+                          uint64_t *out_lo, uint64_t *out_hi, uint64_t *out_align)
 {
     int acota_tmp = 0;
     int *acota = &acota_tmp;
     if (out_lo) *out_lo = 0;
     if (out_hi) *out_hi = 0;
+    if (out_align) *out_align = 0;
     *acota = 0;
+    uint32_t seen = 0;
     for (uint32_t i = 0; i < count; ++i) {
         uint64_t tag = 0, val = 0;
         if (c->mem.read(c->mem.user, ext + i * 16, &tag, 8) != 0 ||
             c->mem.read(c->mem.user, ext + i * 16 + 8, &val, 8) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
+        uint32_t type = (uint32_t)(tag & 0xFFu);
+        /* Un tipo INVALIDO (0) o uno que ya no existe (>= Max) es un parametro
+         * que no se puede interpretar: INVALID_PARAMETER, no «no lo se»
+         * (virtual.c:729, :737). */
+        if (type == 0 || type >= DAVE_MEM_EXT_MAX)
+            return DAVE_STATUS_INVALID_PARAMETER;
+        /* Repetir el MISMO tipo dos veces es un parametro duplicado · el
+         * oraculo lo mide con dos AddressRequirements (virtual.c:756) y con
+         * dos AttributeFlags (virtual.c:635). */
+        if (seen & (1u << type)) return DAVE_STATUS_INVALID_PARAMETER;
+        seen |= 1u << type;
+
+        if (type == DAVE_MEM_EXT_ATTRIBUTE_FLAGS) {
+            /* El valor ES el juego de banderas, no un puntero.  Cero banderas
+             * es un parametro inofensivo y se acepta; cualquier bandera que
+             * daVE no modela (EC_CODE, etc.) se dice y se rechaza con
+             * NOT_SUPPORTED — no NOT_IMPLEMENTED, que el oraculo no acepta
+             * aqui (virtual.c:702). */
+            if (val != 0) {
+                dave_nt_unmodeled(c, "MEM_EXTENDED_PARAMETER_ATTR", (uint32_t)val);
+                return 0xC00000BBu /*STATUS_NOT_SUPPORTED*/;
+            }
+            continue;
+        }
         /* ── UN PARAMETRO EXTENDIDO QUE NO SE MODELA NO SE IGNORA ───────
          *
          * `MEM_EXTENDED_PARAMETER` puede pedir un nodo NUMA, una particion de
@@ -229,8 +261,8 @@ uint32_t dave_nt_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
          *
          * Se atiende UNO: el rango obligatorio.  Los demas se cuentan y se
          * dicen. */
-        if ((tag & 0xFFu) != DAVE_MEM_EXT_ADDR_REQUIREMENTS) {
-            dave_nt_unmodeled(c, "MEM_EXTENDED_PARAMETER", (uint32_t)(tag & 0xFFu));
+        if (type != DAVE_MEM_EXT_ADDR_REQUIREMENTS) {
+            dave_nt_unmodeled(c, "MEM_EXTENDED_PARAMETER", type);
             return DAVE_STATUS_NOT_IMPLEMENTED;
         }
         if (!val) return DAVE_STATUS_INVALID_PARAMETER;
@@ -241,7 +273,15 @@ uint32_t dave_nt_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
             c->mem.read(c->mem.user, val + 16, &align, 8) != 0)
             return DAVE_STATUS_ACCESS_VIOLATION;
 
-        if (align) return DAVE_STATUS_INVALID_PARAMETER;
+        if (align) {
+            /* La ALINEACION es para `NtAllocateVirtualMemoryEx`: tiene que ser
+             * potencia de dos y al menos la granularidad de asignacion (64 KiB).
+             * El oraculo rechaza 0x8000 (< 64 KiB) y 0x30000 (no potencia de
+             * dos) (virtual.c:882, :889). */
+            if (align < GRAN || (align & (align - 1)) != 0)
+                return DAVE_STATUS_INVALID_PARAMETER;
+            if (out_align) *out_align = align;
+        }
         if (hi) {
             /* `n*PAGINA - 1` · el ULTIMO byte utilizable. */
             if (((hi + 1) & 0xFFFu) != 0) return DAVE_STATUS_INVALID_PARAMETER;
@@ -249,7 +289,14 @@ uint32_t dave_nt_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
             *acota = 1;
             if (out_hi) *out_hi = hi;
         }
-        if (lo) { *acota = 1; if (out_lo) *out_lo = lo; }
+        /* `LowestStartingAddress` va a GRANULARIDAD de asignacion, como toda
+         * base de reserva · 0x20001000 no esta alineado y es INVALID_PARAMETER
+         * (virtual.c:916, :923, :930). */
+        if (lo) {
+            if (lo & (GRAN - 1)) return DAVE_STATUS_INVALID_PARAMETER;
+            *acota = 1;
+            if (out_lo) *out_lo = lo;
+        }
     }
     return DAVE_STATUS_SUCCESS;
 }
@@ -257,8 +304,12 @@ uint32_t dave_nt_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
 static uint32_t check_addr_req(dave_io_ctx_t *c, uint64_t ext, uint32_t count,
                                int *acota)
 {
-    uint64_t lo = 0, hi = 0;
-    uint32_t st = dave_nt_addr_req(c, ext, count, &lo, &hi);
+    uint64_t lo = 0, hi = 0, align = 0;
+    uint32_t st = dave_nt_addr_req(c, ext, count, &lo, &hi, &align);
+    /* Para una VISTA DE SECCION la alineacion no se pide por aqui · el oraculo
+     * recorre las potencias de dos y espera INVALID_PARAMETER en TODAS
+     * (virtual.c:1826-1890). */
+    if (st == DAVE_STATUS_SUCCESS && align) return DAVE_STATUS_INVALID_PARAMETER;
     *acota = (lo || hi) ? 1 : 0;
     return st;
 }
@@ -352,6 +403,11 @@ static uint32_t nt_map_view(void *ctx, const uint64_t *args, uint64_t *out)
         return DAVE_STATUS_ACCESS_VIOLATION;
     if (args[5] && c->mem.read(c->mem.user, args[5], &off, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
+
+    /* LA BASE, SI VIENE DADA, TAMBIEN VA A 64 KiB · igual que el offset.  El
+     * oraculo mide `ptr + 42` y `ptr + 0x1000` (virtual.c:1523, :1530): una
+     * base alineada a pagina pero no a granularidad es MAPPED_ALIGNMENT. */
+    if (want_base & (GRAN - 1)) return DAVE_STATUS_MAPPED_ALIGNMENT;
 
     /* EL OFFSET VA A GRANULARIDAD DE ASIGNACION, no de pagina · 64 KiB.
      * Aceptar un offset de pagina «porque funciona» es como se pierde la

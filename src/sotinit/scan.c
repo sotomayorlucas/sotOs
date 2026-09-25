@@ -7,11 +7,11 @@
  *
  * SCOPE-REDUCTION NOTE (PR 2 · "Scope reductions allowed" path #2):
  *
- *   The β spec (§3.3, §5.1) expects sotinit to walk a real sotfs directory
+ *   The  spec (§3.3, §5.1) expects sotinit to walk a real sotfs directory
  *   via IPC.  sotinit runs in its own seL4 process; the sotfs graph lives
  *   inside orch and is not addressable from sotinit's CSpace until an
  *   `sotfs_query_ep` IPC channel is plumbed in PR 3 / PR 5.  Rather than
- *   block PR 2 on that IPC work, we ship the two β-mandated demo units
+ *   block PR 2 on that IPC work, we ship the two -mandated demo units
  *   (`multi-user.target` + `demo-noop.service`) as `.rodata` blobs inside
  *   the sotinit ELF.  The scan/parse pipeline is exercised end-to-end at
  *   boot and the smoke gates light up · only the source of the bytes is
@@ -25,12 +25,12 @@
 #include <string.h>
 #include <sotinit/ini.h>
 #include <sotinit/unit.h>
-#include <sotguard/event.h>  /* β · PR 11 · SOTGUARD_KIND_SOTINIT_UNIT_INVALID */
+#include <sotguard/event.h>  /*  · PR 11 · SOTGUARD_KIND_SOTINIT_UNIT_INVALID */
 
 /* ── bundled demo units (Option C · embedded in .rodata) ────────────────
  *
  * Kept here (not in a separate translation unit) so the entire scan path
- * is reviewable in one place.  The two β-mandated demo unit files match
+ * is reviewable in one place.  The two -mandated demo unit files match
  * spec §4.1 / §4.3 verbatim.
  */
 static const char k_demo_multi_user_target[] =
@@ -197,7 +197,7 @@ int sotinit_scan_units(const char *dir) {
         const bundled_unit_t *src = &g_bundled[i];
         unit_kind_t kind = kind_from_filename(src->name);
         if (kind == 0) {
-            /* β · PR 11 · audit · file rejected for unknown suffix.  The
+            /*  · PR 11 · audit · file rejected for unknown suffix.  The
              * bundled list is curated so this branch is unreachable today,
              * but emitting the kind here makes the contract visible for
              * the future sotfs-IPC scan path where arbitrary directories
@@ -210,7 +210,7 @@ int sotinit_scan_units(const char *dir) {
         unit_t *u = sotinit_unit_alloc();
         if (!u) {
             printf("[sotinit] %s · ERROR · registry full\n", src->name);
-            /* β · PR 11 · audit · registry-exhaustion bubble.  Operator-
+            /*  · PR 11 · audit · registry-exhaustion bubble.  Operator-
              * visible signal that the next units (if any) will be dropped. */
             printf("[sotinit] AUDIT kind=0x%02x SOTINIT_UNIT_INVALID name=%s reason=registry_full\n",
                    (unsigned)SOTGUARD_KIND_SOTINIT_UNIT_INVALID, src->name);

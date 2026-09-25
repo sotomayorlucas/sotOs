@@ -1,5 +1,5 @@
 /*
- * sotOs · sotFS-γ Phase 1 · RAM-backed storage for the WAL.
+ * sotOs · sotFS- Phase 1 · RAM-backed storage for the WAL.
  *
  * Fixed-size buffer.  No persistence across reboot.  Phase 2 swaps
  * this for virtio-blk via the same sotfs_storage_ops_t vtable.

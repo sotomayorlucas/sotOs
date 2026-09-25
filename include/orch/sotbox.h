@@ -85,7 +85,7 @@ int             sotbox_has_live_text_sharer(int owner_slot);
 void            sotbox_fork_release_storage(lucas_state_t *st);
 
 /* S-PID · translate synthetic_pid (anomaly-ring index = slot+1) to the random
- * display_pid the sotbox sees through getpid() (OBSD-ζ).  Returns 0 if the
+ * display_pid the sotbox sees through getpid() (OBSD-).  Returns 0 if the
  * slot is empty or synthetic_pid is out of range.  Display-layer helper used
  * by anomaly-log reply build · DOES NOT change synthetic_pid semantics. */
 uint32_t        sotbox_synthetic_to_display_pid(uint32_t synthetic_pid);

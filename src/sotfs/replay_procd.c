@@ -32,7 +32,7 @@
 #include <procd/proc.h>
 #include <procd/shm.h>
 
-/* α · PR 9 · audit-event bridge · weak-stub override lives in
+/*  · PR 9 · audit-event bridge · weak-stub override lives in
  * src/orch/main.c.  Declared as `extern` so the C front-end accepts
  * the call even though the weak no-op stub is defined in wal.c. */
 extern void sotfs_wal_audit_emit(uint16_t kind, uint64_t arg0);

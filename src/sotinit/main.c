@@ -3,7 +3,7 @@
  * argv[0] = "sotOs-sotinit"
  * argv[1] = listen EP slot
  * argv[2] = procd listen EP slot (PR 3 · 0 if procd was not configured)
- * argv[3] = orch audit EP slot (γ · F_persistence PR 5 · 0 disables
+ * argv[3] = orch audit EP slot ( · F_persistence PR 5 · 0 disables
  *          cross-process audit · audit_emit falls back to printf-only)
  *
  * PR 1 · scaffold (banner + idle yield · cascade smoke).
@@ -56,7 +56,7 @@ int main(int argc, char *argv[]) {
     printf("[sotinit] alive · ep=%lu procd_ep=%lu\n",
            (unsigned long)listen_ep, (unsigned long)g_procd_listen_ep);
 
-    /* γ · F_persistence PR 5 · wire the audit-emit EP captured from argv[3]
+    /*  · F_persistence PR 5 · wire the audit-emit EP captured from argv[3]
      * into audit_ipc.c.  After this call, sotos_audit_emit seL4_Calls the
      * orch dispatcher (ORCH_OP_AUDIT_APPEND) so events land in the same
      * anomaly-log ring sotShell queries.  When argv[3] is 0 (root could
@@ -71,7 +71,7 @@ int main(int argc, char *argv[]) {
      * of the "[sotinit] loaded N units" banner from inside scan(). */
     sotinit_scan_units("/etc/systemd/system");
 
-    /* γ · PR 7 · sotfs scan for F_persistence-tagged unit files.  Walks
+    /*  · PR 7 · sotfs scan for F_persistence-tagged unit files.  Walks
      * a hardcoded path list (the simulated_attacker Stage 7 demo installs
      * /etc/systemd/system/backdoor.{service,timer}) and seL4_Calls
      * orch's ORCH_OP_F_PERSIST_STAT op to query each path's inode flag.
@@ -82,7 +82,7 @@ int main(int argc, char *argv[]) {
      * of the activation order · PR 8 hands them an audit-only path). */
     sotinit_sotfs_scan();
 
-    /* γ · PR 8 · activate-time sotfs scan · path-pattern registration of
+    /*  · PR 8 · activate-time sotfs scan · path-pattern registration of
      * F_persistence stub units, ran BEFORE the topo sort so those stubs
      * land in the activation order alongside the rest.  The scope-reduction
      * rationale (why this is no longer the real IPC) lives in
@@ -106,7 +106,7 @@ int main(int argc, char *argv[]) {
      * Targets stay in LOADED (no ExecStart to fire); timers wait for PR 7+.
      * Activation order now respects After= via the topo-sorted walk above.
      *
-     * γ · PR 8 · units tagged UNIT_FLAG_F_PERSISTENCE by sotinit_sotfs_scan_now
+     *  · PR 8 · units tagged UNIT_FLAG_F_PERSISTENCE by sotinit_sotfs_scan_now
      * are walked here too · sotinit_activate_service short-circuits with an
      * audit emit instead of dispatching to procd. */
     uint32_t active = 0;

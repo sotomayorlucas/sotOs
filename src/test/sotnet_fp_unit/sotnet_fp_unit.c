@@ -1,4 +1,4 @@
-/* Host unit test for src/sotnet/tcp_fp.c (arc β primary gate).
+/* Host unit test for src/sotnet/tcp_fp.c (arc  primary gate).
  * Build+run on the host (NOT part of `just build`):
  *   cc -I include src/test/sotnet_fp_unit/sotnet_fp_unit.c src/sotnet/tcp_fp.c \
  *      -o /tmp/sotnet_fp_unit && /tmp/sotnet_fp_unit

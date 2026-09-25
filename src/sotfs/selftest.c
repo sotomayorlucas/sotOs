@@ -1,5 +1,5 @@
 /*
- * sotOs · sotFS-α Phase 1 · Self-test
+ * sotOs · sotFS- Phase 1 · Self-test
  *
  * sotfs_selftest() · 9 checks covering graph primitives and all 5 DPO
  * rewrites plus file IO.

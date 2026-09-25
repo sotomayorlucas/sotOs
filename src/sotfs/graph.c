@@ -1,5 +1,5 @@
 /*
- * sotOs · sotFS-α Phase 1 · DPO graph primitives
+ * sotOs · sotFS- Phase 1 · DPO graph primitives
  *
  * Manages the in-memory DPO graph: Inodes, Edges, and Blocks.
  * Sizes per graph instance:

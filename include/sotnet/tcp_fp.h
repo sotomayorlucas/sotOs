@@ -1,5 +1,5 @@
 /*
- * sotOs · sotNet · TCP/IP fingerprint logic (arc β).
+ * sotOs · sotNet · TCP/IP fingerprint logic (arc ).
  *
  * Pure, leaf, dependency-free functions that decide the OS-fingerprint-relevant
  * fields/behaviors. The packet builders (tcp.c / sotnet.c) call these so the

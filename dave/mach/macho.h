@@ -61,6 +61,10 @@ typedef enum {
     DAVE_MACHO_FAT,
 } dave_macho_kind_t;
 
+#define DAVE_MACHO_MAX_SEGS   16
+#define DAVE_MACHO_MAX_DYLIBS 16
+#define DAVE_MACHO_NAME_MAX   64
+
 typedef struct {
     dave_macho_kind_t kind;
     int      swapped;        /* la cabecera esta en el orden contrario */
@@ -79,6 +83,30 @@ typedef struct {
     int      has_signature;  /* LC_CODE_SIGNATURE                  */
     uint32_t n_dylibs;       /* LC_LOAD_DYLIB · cuantas bibliotecas */
     uint32_t n_arch;         /* solo para FAT */
+
+    /* Los SEGMENTOS con nombre · LC_SEGMENT_64.  Dicen que se mapea donde. */
+    struct {
+        char     name[16];   /* "__TEXT", "__DATA", … */
+        uint64_t vmaddr;
+        uint64_t vmsize;
+        uint64_t fileoff;
+        uint64_t filesize;
+        uint32_t maxprot;
+        uint32_t initprot;
+    } segs[DAVE_MACHO_MAX_SEGS];
+    uint32_t n_segs_parsed;
+
+    /* Los DYLIBS con nombre · LC_LOAD_DYLIB.  Dicen de que depende. */
+    struct {
+        char name[DAVE_MACHO_NAME_MAX];
+    } dylibs[DAVE_MACHO_MAX_DYLIBS];
+    uint32_t n_dylibs_parsed;
+
+    /* Para FAT · la primera arquitectura (la que elegiria dyld en x86_64). */
+    uint32_t fat_cputype;
+    uint32_t fat_cpusubtype;
+    uint32_t fat_offset;
+    uint32_t fat_size;
 } dave_macho_t;
 
 /* ¿Es un Mach-O?  Devuelve el tipo sin leer mas que los cuatro primeros
@@ -99,5 +127,20 @@ const char *dave_macho_filetype_name(uint32_t filetype);
 /* QUE FALTA para correrlo en esta maquina · una frase, la mas informativa que
  * se pueda decir con lo que se leyo.  Nunca NULL. */
 const char *dave_macho_verdict(const dave_macho_t *m);
+
+/* ── EL LAYOUT · mapear los segmentos en un buffer de imagen ───────────────
+ *
+ * Igual que `dave_pe_layout` para PE: toma el archivo, los segmentos
+ * parseados, y un buffer de salida.  Copia cada segmento desde su `fileoff`
+ * hasta su `vmaddr` relativo a `load_base`.
+ *
+ * Mach-O NO usa relocations como PE · los punteros son relativos o se
+ * arreglan en tiempo de carga por dyld.  Por eso no hay callback de resolve.
+ *
+ * Devuelve 0 si el layout es correcto, negativo si no. */
+int dave_macho_layout(const uint8_t *file, size_t file_len,
+                      const dave_macho_t *m,
+                      uint8_t *image, size_t image_len,
+                      uint64_t load_base);
 
 #endif /* DAVE_MACHO_H */

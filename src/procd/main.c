@@ -43,13 +43,13 @@
  * the sotfs WAL via SOTFS_OP_WAL_LOG. */
 int g_wal_attached = 0;
 
-/* α · PR 4 · sotfs WAL EP cap in procd's CSpace.  Minted by root from
+/*  · PR 4 · sotfs WAL EP cap in procd's CSpace.  Minted by root from
  * orch's listen EP (unbadged · op label routes the call).  The IPC
  * stub below seL4_Calls this slot with SOTFS_OP_WAL_LOG and packs the
  * 48-byte procd_mut payload into MR(2..7).  0 until argv[3] arrives. */
 seL4_CPtr g_sotfs_wal_ep = 0;
 
-/* α · PR 4 · cross-process WAL writer IPC client.  Sends the procd_mut
+/*  · PR 4 · cross-process WAL writer IPC client.  Sends the procd_mut
  * payload to orch over the WAL EP and returns the orch-side rc.  Payload
  * is 48 B = 6 MRs (matches sotfs_wal_payload_procd_mut_t alignment).
  *
@@ -120,7 +120,7 @@ extern procd_reply_t procd_handle_set_session(const procd_request_t *req,
 int main(int argc, char *argv[]) {
     seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
     seL4_CPtr ev_ntf    = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
-    /* α · PR 4 · WAL EP slot (orch listen, unbadged copy minted by root).
+    /*  · PR 4 · WAL EP slot (orch listen, unbadged copy minted by root).
      * The cap is captured for diagnostics only.
      *
      * IMPORTANT · g_wal_attached stays 0 PERMANENTLY by design (not deferred).

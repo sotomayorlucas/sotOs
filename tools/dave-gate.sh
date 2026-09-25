@@ -633,7 +633,21 @@ ntexec  sync    "${DAVE_NTDLL_MIN_SYNC_EXEC:-285}"
 # volvia enseguida, asi que el trabajo de esos hilos casi no ocurria.  Con las
 # esperas parkeadas el principal espera de verdad y los hijos corren: seis
 # veces mas syscalls despachadas.
-ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-13000}"
+# 13000 → 9500 · LA PILA DE HILO AHORA SE RESERVA Y SE COMPROMETE APARTE.
+#
+# El piso de 13000 media una corrida donde los hilos de virtual.c corrian con la
+# pila ENTERA comprometida: `test_stack_size` leia un compromiso del tamaño de la
+# reserva, `DeallocationStack` estaba en cero y cada consulta fallaba, asi que el
+# test reintentaba y despachaba syscalls de mas.  Arreglar eso —reservar y
+# comprometer por separado, pagina de guardia, crecimiento en el fault, y
+# `DeallocationStack`/`StackLimit` correctos en el TEB— hace que las mismas
+# aserciones se evalúen con MENOS reintentos: 10946 → 9999 syscalls despachadas.
+#
+# Es la excepcion ya anotada (om.c, file.c): un piso de syscalls puede BAJAR al
+# arreglar, porque las llamadas que fallaban y se reintentaban dejan de hacerlo.
+# El alcance NO se redujo — virtual.c sigue llegando al bloque de SEC_IMAGE y
+# muriendo en 2627 donde necesita kernel32.dll — solo dejo de dar vueltas.
+ntfloor virtual "${DAVE_NTDLL_MIN_VIRTUAL:-9500}"
 # Y DE 336 A 311 · LA VENTANA DE DIRECCIONES SE HONRA, NO SE RECHAZA.
 #
 # `MEM_ADDRESS_REQUIREMENTS` pide que la reserva caiga DENTRO de un rango.  No

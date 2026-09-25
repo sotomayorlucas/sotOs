@@ -1,5 +1,5 @@
 /*
- * sotOs · LUCAS · python_stdlib VFS backend (L11-γ U2).
+ * sotOs · LUCAS · python_stdlib VFS backend (L11- U2).
  *
  * Mount prefix:        "/install/lib"
  * Single exposed file: "/install/lib/python312.zip"
@@ -13,7 +13,7 @@
  * (returns -ENOENT for open/stat) · the "stdlib not populated" condition.
  *
  * Reads are sector-by-sector via virtio_blk_read_sector.  No caching · each
- * client read may trigger many virtio requests.  Acceptable for the L11-γ
+ * client read may trigger many virtio requests.  Acceptable for the L11-
  * Python bring-up.  Future U-batches can add a 1-sector look-aside cache
  * if zipimport's access pattern proves expensive.
  *

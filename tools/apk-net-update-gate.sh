@@ -86,7 +86,7 @@ clean_a(){ LC_ALL=C sed 's/\r//g; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ALOG"; }
 # SOTFS_MAX_BLOCKS=49152 (192 MiB) + 192 MiB session-upper cap + the full-count
 # write loop — apt already commits the real 54 MB trixie index, and apk shows 0
 # ENOSPC.  The remaining gap to a full "OK: NNNNN distinct packages" commit is
-# egress THROUGHPUT, not fs capacity: a δ-2 fix drained the synth-bridged inbound
+# egress THROUGHPUT, not fs capacity: a -2 fix drained the synth-bridged inbound
 # rx_buf so the honey-SSH window no longer collapses (apk update used to freeze
 # the session); a multi-hundred-KB real-CDN fetch over the single-threaded
 # busy-poll egress + intermittent SLIRP DNS still does not reliably finish in the

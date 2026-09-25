@@ -749,8 +749,8 @@ static uint32_t nt_qsi(void *ctx, const uint64_t *args, uint64_t *out)
                     /* El hilo PRINCIPAL no lleva su pila en el objeto —es de
                      * la caja, no del objeto, para no soltarla dos veces— asi
                      * que sus limites salen del contexto.  Los demas si. */
-                    uint64_t sb = o->thr_is_main ? c->stack_base : o->thr_stack;
-                    uint64_t sl = o->thr_is_main ? c->stack_limit : 0;
+                    uint64_t sb = o->thr_is_main ? c->stack_base : o->thr_stack_top;
+                    uint64_t sl = o->thr_is_main ? c->stack_limit : o->thr_stack_limit;
                     memcpy(ti + 0x50, &sb, 8);
                     memcpy(ti + 0x58, &sl, 8);
                     memcpy(ti + 0x60, &o->thr_start, 8);
@@ -1240,7 +1240,18 @@ static uint32_t nt_qpc(void *ctx, const uint64_t *args, uint64_t *out)
      * tiempo no corre», y media familia de packers mide justo eso.
      * Cuanto avanza es decision de la politica de timing; que avance, no. */
     c->qpc += c->qpc_step ? c->qpc_step : 1000;
-    if (c->mem.write(c->mem.user, args[0], &c->qpc, 8) != 0)
+
+    /* Pasa por la cadena de deception ANTES de escribir el buffer · es lo
+     * que permite que un funtor de timing sincronice `qpc` con
+     * `uptime_100ns`, que es la coherencia que el Hito 5 pide.  Sin esto el
+     * QPC avanza por su cuenta y el resto del reloj por la suya. */
+    uint64_t qpc_val = c->qpc;
+    uint32_t hook_st = dave_nt_apply_hook(c, DAVE_HOOK_TIMING,
+                                          "NtQueryPerformanceCounter",
+                                          DAVE_STATUS_SUCCESS, &qpc_val);
+    if (hook_st != DAVE_STATUS_SUCCESS) return hook_st;
+
+    if (c->mem.write(c->mem.user, args[0], &qpc_val, 8) != 0)
         return DAVE_STATUS_ACCESS_VIOLATION;
     if (args[1]) {
         uint64_t f = c->qpc_freq ? c->qpc_freq : 10000000ull;

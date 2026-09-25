@@ -28,7 +28,7 @@
 #include <sel4/sel4.h>
 #include <orch/proto.h>
 #include <procd/proto.h>
-/* α · PR 4 · anomaly writer · mirror events to the sotfs WAL over the
+/*  · PR 4 · anomaly writer · mirror events to the sotfs WAL over the
  * orch listen EP via SOTFS_OP_WAL_LOG.  anomaly is a separate process
  * that does NOT link sotos-sotfs, so the WAL log path is pure IPC. */
 #include <sotfs/wal.h>
@@ -214,7 +214,7 @@ int main(int argc, char *argv[]) {
      * dual-write OP_SET_TIER without threading the cap through the dispatch
      * loop.  The local procd_ep stays in use by the async branches below. */
     anomaly_procd_ep = procd_ep;
-    /* α · PR 4 · WAL EP slot (orch listen, unbadged copy minted by root).
+    /*  · PR 4 · WAL EP slot (orch listen, unbadged copy minted by root).
      * 0 = WAL IPC disabled · g_wal_attached stays 0 and the mirror call
      * inside the dispatch loop becomes a no-op. */
     seL4_CPtr wal_ep     = (argc > 4) ? (seL4_CPtr)atol(argv[4]) : 0;
@@ -267,7 +267,7 @@ int main(int argc, char *argv[]) {
         printf("[anomaly-ext] event pid=%d kind=%d arg=%lu\n",
                pid, kind, (unsigned long)arg);
 
-        /* α · PR 4 · WAL mirror is INTENTIONALLY NOT performed here.
+        /*  · PR 4 · WAL mirror is INTENTIONALLY NOT performed here.
          * Calling seL4_Call(g_sotfs_wal_ep) inside this loop would
          * deadlock because orch is blocked waiting for OUR reply (the
          * ANOMALY_EVENT IPC is a synchronous call from orch / lucas).
@@ -282,7 +282,7 @@ int main(int argc, char *argv[]) {
          * tier-promote decisions) once the IPC ordering can guarantee
          * orch is back in seL4_Recv. */
 
-        /* sotNet-δ Phase 3 · NET_PRECOMMIT must reply with a decision
+        /* sotNet- Phase 3 · NET_PRECOMMIT must reply with a decision
          * BEFORE the caller can proceed.  Handle it first, then continue
          * to skip the default fire-and-forget reply below. */
         if (kind == ANOMALY_EV_NET_PRECOMMIT) {
@@ -359,7 +359,7 @@ int main(int argc, char *argv[]) {
             continue;  /* skip default reply at end of loop */
         }
 
-        /* sotFS-θ · CURVATURE event · audit-log rule firings from graph_curvature.c. */
+        /* sotFS- · CURVATURE event · audit-log rule firings from graph_curvature.c. */
         if (kind == ANOMALY_EV_CURVATURE) {
             /* MR(2) = rule kind (1=RANSOMWARE, 2=LATERAL), MR(3) = severity */
             uint32_t rule_kind = (uint32_t)seL4_GetMR(2);
@@ -394,7 +394,7 @@ int main(int argc, char *argv[]) {
             continue;  /* skip default reply at end of loop */
         }
 
-        /* sotNet-ε Phase 2 · DNS_HIT event · audit-log canary-domain lookups.
+        /* sotNet- Phase 2 · DNS_HIT event · audit-log canary-domain lookups.
          * MR(0) = pid (DNS-PID-PREWORK · 0 = operator/bootstrap, >0 = sotbox)
          * MR(2) = ip_be (synth A record, network byte order)
          * MR(3..9) = domain bytes 0..55, packed 8 bytes per word (null-padded). */
@@ -443,7 +443,7 @@ int main(int argc, char *argv[]) {
             continue;  /* skip default reply at end of loop */
         }
 
-        /* OBSD-ε MSYSCALL · syscall-site RIP outside ELF text range ·
+        /* OBSD- MSYSCALL · syscall-site RIP outside ELF text range ·
          * shellcode signature · auto-promote to Tier-2 (isolated-write path).
          * MR(0) = pid, MR(2) = rip, MR(3) = sysno.  Single-fire per pid
          * via promoted[].  Audit-log when pid is unattributed (0). */
@@ -484,7 +484,7 @@ int main(int argc, char *argv[]) {
             continue;
         }
 
-        /* sotNet-δ-2 · TCP open audit + auto-promote on non-local connect.
+        /* sotNet--2 · TCP open audit + auto-promote on non-local connect.
          *   MR(0) = origin_pid · MR(2) = remote_ip_be (NBO)
          *   MR(3) = (remote_port_be << 16) | local_port_be (both BE, packed)
          * REPLY-DRIVEN: returns the promote tier in MR(0) (NO seL4_Call(orch_ep)

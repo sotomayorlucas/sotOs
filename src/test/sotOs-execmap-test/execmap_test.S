@@ -5,12 +5,12 @@
  * PR 5) generates machine code into a writable buffer and jumps into it;
  * before this can work, LUCAS's mmap handler must grant a page that is
  * BOTH writable (ReadWrite caprights) AND executable (default no-NX
- * VMAttributes).  PR 4 relaxes the OBSD-ε W^X rejection for st->trusted
+ * VMAttributes).  PR 4 relaxes the OBSD- W^X rejection for st->trusted
  * sotboxes; this fixture proves the relaxation actually yields an
  * executable writable page on this build.
  *
  * DESIGN · why the executed stub does NOT issue a syscall itself:
- *   LUCAS has a separate OBSD-ε MSYSCALL gate (src/lucas/fault_loop.c)
+ *   LUCAS has a separate OBSD- MSYSCALL gate (src/lucas/fault_loop.c)
  *   that flags any `syscall` whose RIP is outside the ELF .text range —
  *   i.e. a syscall issued FROM a writable/anon page — as exploit-shellcode
  *   behaviour.  That gate is orthogonal to PR 4's W^X relaxation and is

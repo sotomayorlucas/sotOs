@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include "net-synth/tls13.h"   /* tls13_suite_t (suite->aead / key_len) */
 
-/* ε3: the record layer is suite-dispatched.  `suite` selects the AEAD and the
+/* 3: the record layer is suite-dispatched.  `suite` selects the AEAD and the
  * key length (suite->aead / suite->key_len); `key` points at suite->key_len
  * bytes (16 for AES-128-GCM, 32 for AES-256-GCM / ChaCha20-Poly1305).  If
  * `suite` is NULL the pre-A5 default 0x1301 (AES-128-GCM-SHA256) is used, so the

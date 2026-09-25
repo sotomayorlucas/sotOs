@@ -99,7 +99,7 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
      * n_threads == 0 (the common single-threaded L1 path). */
     lucas_threads_suspend_all(st);
 
-    /* OBSD-ε OMALLOC · junk on free · the sotBox is about to be released
+    /* OBSD- OMALLOC · junk on free · the sotBox is about to be released
      * (st->exited = 1 below).  Zero all sotbox-local tracking tables AFTER
      * the close-fds + suspend-threads cleanup above so the next user of
      * this slot cannot observe stale tracking metadata from the exiting
@@ -502,7 +502,7 @@ int64_t lucas_sys_syslog(lucas_state_t *st, uint64_t type, uint64_t buf_vaddr,
     }
 }
 
-/* OBSD-ζ PID-DISPLAY-RANDOM · getpid/gettid return a per-sotbox random
+/* OBSD- PID-DISPLAY-RANDOM · getpid/gettid return a per-sotbox random
  * uint32_t (anti-fingerprinting); internal LUCAS state still indexes by
  * the sequential synthetic_pid. */
 int64_t lucas_sys_getpid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
@@ -518,9 +518,9 @@ int64_t lucas_sys_getpid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
     return (int64_t)st->display_pid;
 }
 
-/* L11-α-4 · gettid stub.  LUCAS has no real threading yet (α-4 will share
+/* L11--4 · gettid stub.  LUCAS has no real threading yet (-4 will share
  * vspace between TCBs), so a single-threaded process has tid == pid.
- * OBSD-ζ · return the randomized display_pid for anti-fingerprinting. */
+ * OBSD- · return the randomized display_pid for anti-fingerprinting. */
 int64_t lucas_sys_gettid(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
                           uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
@@ -1003,7 +1003,7 @@ int64_t lucas_sys_fork(lucas_state_t *st,
 int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
                         uint64_t ptid, uint64_t ctid, uint64_t tls,
                         uint64_t _5) {
-    /* L11-α-3 · log threading flags for visibility.  Python uses
+    /* L11--3 · log threading flags for visibility.  Python uses
      * CLONE_VM | CLONE_FILES | CLONE_FS | CLONE_SIGHAND | CLONE_THREAD
      * | CLONE_SYSVSEM | CLONE_SETTLS | CLONE_PARENT_SETTID |
      * CLONE_CHILD_CLEARTID = 0x3d0f00.  Detect and log.
@@ -1356,7 +1356,7 @@ int64_t lucas_sys_getpgrp(lucas_state_t *st,
         }
         return (int64_t)pgid;
     }
-    /* OBSD-ζ · process-group id mirrors the randomized display_pid so
+    /* OBSD- · process-group id mirrors the randomized display_pid so
      * anti-fingerprinting is consistent across all pid-returning calls. */
     if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid); /* C2 #10 */
     return (int64_t)st->display_pid;
@@ -1400,7 +1400,7 @@ int64_t lucas_sys_getpgid(lucas_state_t *st,
         if (pd_rc < 0) return (int64_t)pd_rc;
         return (int64_t)pgid;
     }
-    /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
+    /* OBSD- · anti-fingerprinting: return randomized display_pid. */
     if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
@@ -1424,7 +1424,7 @@ int64_t lucas_sys_setsid(lucas_state_t *st,
         }
         return (int64_t)sid;
     }
-    /* OBSD-ζ · anti-fingerprinting: return randomized display_pid. */
+    /* OBSD- · anti-fingerprinting: return randomized display_pid. */
     if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
@@ -1444,7 +1444,7 @@ int64_t lucas_sys_getsid(lucas_state_t *st,
     }
     if (ok && view.valid && view.sid != 0) return (int64_t)view.sid;
 
-    /* Fallback · OBSD-ζ anti-fingerprinting: return randomized display_pid. */
+    /* Fallback · OBSD- anti-fingerprinting: return randomized display_pid. */
     if (st->display_pid == 0) st->display_pid = sotos_pid_display((uint32_t)st->synthetic_pid); /* C2 #10 */
     return (int64_t)st->display_pid;
 }
@@ -1633,7 +1633,7 @@ int64_t lucas_sys_set_robust_list(lucas_state_t *st,
 }
 
 /* getrandom (sysno 318): fill client buffer with CSPRNG bytes.
- * obsd-β: backed by sotos_arc4random_buf (ChaCha20).
+ * obsd-: backed by sotos_arc4random_buf (ChaCha20).
  * flags (GRND_RANDOM / GRND_NONBLOCK) are ignored at L4 — all paths
  * return immediately with bytes from the arc4random pool.
  * count is capped at 4096 bytes per call to bound the stage buffer. */
@@ -2148,7 +2148,7 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
 
     /* Resolve by DISPLAY pid first.  synthetic_pid (= slot + 1) is an internal
      * index; the number a guest knows itself by is display_pid, the random
-     * value getpid()/gettid() return (OBSD-ζ).  So glibc's raise() —
+     * value getpid()/gettid() return (OBSD-).  So glibc's raise() —
      * tgkill(getpid(), gettid(), sig) — arrived here as a five-digit pid, hit
      * the `pid > 8` guard below and got a SILENT ESRCH.
      *
@@ -2298,7 +2298,7 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
      * read.  PROT_WRITE without PROT_READ is unusual but mappable.
      *
      * SP1 PR 4 · note on W^X: unlike the mmap rights blocks in
-     * handlers_mem.c, mprotect has never carried the OBSD-ε W^X
+     * handlers_mem.c, mprotect has never carried the OBSD- W^X
      * rejection — a PROT_WRITE|PROT_EXEC request here maps to
      * can_read=1,can_write=1 (ReadWrite caprights, executable via the
      * default no-NX VMAttributes below) for trusted AND untrusted alike.

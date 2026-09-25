@@ -1889,7 +1889,12 @@ static UINT WINAPI ds_GetTempFileNameA(const char *dir, const char *pfx,
 
 IMP(CreateFileA, ds_CreateFileA);
 IMP(CreateFileW, ds_CreateFileW);
-IMP(CreateFileMappingA, ds_not_impl);
+/* `CreateFileMappingA` es la ANCHA con el nombre angosto · hasta ahora era
+ * `ds_not_impl` (FALSE), y con eso el oraculo no podia crear NI UNA seccion por
+ * la puerta ANSI — que es la que usa virtual.c:1403.  El wrapper vive mas
+ * abajo, junto a `ds_CreateFileMappingW` que necesita. */
+static HANDLE WINAPI ds_CreateFileMappingA(HANDLE file, void *sa, DWORD prot,
+                                           DWORD hi, DWORD lo, const char *name);
 /* ── LAS TRES DE MAPEO · `CreateFileMapping` NO ES `NtCreateSection` ─────
  *
  * Win32 mete DOS cosas en `flProtect`: la proteccion de pagina en el byte
@@ -1936,6 +1941,15 @@ static HANDLE WINAPI ds_CreateFileMappingW(HANDLE file, void *sa, DWORD prot,
     return ds_named_result(st, h);
 }
 
+static HANDLE WINAPI ds_CreateFileMappingA(HANDLE file, void *sa, DWORD prot,
+                                           DWORD hi, DWORD lo, const char *name)
+{
+    unsigned short w[320];
+    const unsigned short *wn = 0;
+    if (name && name[0]) { ds_widen(name, w, 320); wn = w; }
+    return ds_CreateFileMappingW(file, sa, prot, hi, lo, wn);
+}
+
 static void *WINAPI ds_MapViewOfFile(HANDLE sec, DWORD access, DWORD hi,
                                      DWORD lo, SIZE_T bytes)
 {
@@ -1967,6 +1981,7 @@ static BOOL WINAPI ds_UnmapViewOfFile(const void *p)
 }
 
 IMP(CreateFileMappingW, ds_CreateFileMappingW);
+IMP(CreateFileMappingA, ds_CreateFileMappingA);
 IMP(MapViewOfFile, ds_MapViewOfFile);
 IMP(UnmapViewOfFile, ds_UnmapViewOfFile);
 IMP(DeleteFileA, ds_DeleteFileA);
@@ -2510,9 +2525,124 @@ IMP(CreateNamedPipeA, ds_CreateNamedPipeA);
 IMP(CreateNamedPipeW, ds_CreateNamedPipeW);
 IMP(CreateMailslotA, ds_CreateMailslotA);
 
-IMP(CloseDesktop, ds_not_impl);
-IMP(CloseWindowStation, ds_not_impl);
-IMP(CreateDesktopA, ds_not_impl);
+/* ── LA ESTACION DE VENTANAS Y EL ESCRITORIO · los seis de om.c:3721-3786 ─
+ *
+ * Van por syscall CRUDA de win32k, igual que GetProcessWindowStation /
+ * GetThreadDesktop de mas abajo.  Los numeros salen de
+ * `dave/nt_syscalls_win32k.c` (extraido de win32u.dll real).
+ *
+ * El OBJECT_ATTRIBUTES se arma con `ds_oa_named`, que ya sabe poner el
+ * prefijo de sesion.  El ACCESS_MASK viaja tal cual: es el que decide el
+ * GrantedAccess que NtQueryObject despues devuelve (om.c:3761-3768). */
+
+/* Syscall de win32k con hasta 7 argumentos · el maximo que pide
+ * NtUserCreateWindowStation.  Los argumentos van en rcx, rdx, r8, r9 y
+ * despues en la pila, igual que la convencion de Windows x64. */
+static ULONG_PTR ds_win32k_call7(ULONG sysno, ULONG_PTR a1, ULONG_PTR a2,
+                                 ULONG_PTR a3, ULONG_PTR a4, ULONG_PTR a5,
+                                 ULONG_PTR a6, ULONG_PTR a7)
+{
+    ULONG_PTR ret;
+    __asm__ __volatile__ (
+        "movq %%rcx, %%r10\n\t"
+        "syscall"
+        : "=a"(ret)
+        : "a"(sysno), "c"(a1), "d"(a2), "r"(a3), "r"(a4),
+          "r"(a5), "r"(a6), "r"(a7)
+        : "r11", "memory");
+    return ret;
+}
+
+/* NtUserCreateWindowStation(OBJECT_ATTRIBUTES*, ACCESS_MASK, ULONG×5)
+ *   → 0x13DB (5083).  Devuelve HWINSTA. */
+static HANDLE WINAPI ds_CreateWindowStationA(const char *nm, DWORD reserved,
+                                             DWORD access, void *sa)
+{
+    (void)reserved; (void)sa;
+    unsigned short buf[320]; UNICODE_STRING us; OBJECT_ATTRIBUTES oa, *poa;
+    ds_oa_named(nm ? nm : "WinSta0", buf, 320, &us, &oa, &poa);
+    ULONG_PTR r = ds_win32k_call7(0x13DBu /*NtUserCreateWindowStation*/,
+                                  (ULONG_PTR)poa, access, 0, 0, 0, 0, 0);
+    if (!r) ds_SetLastError(RtlNtStatusToDosError(0xC0000022u /*ACCESS_DENIED*/));
+    return (HANDLE)r;
+}
+
+/* NtUserOpenWindowStation(OBJECT_ATTRIBUTES*, ACCESS_MASK) → 0x1097 (4247) */
+static HANDLE WINAPI ds_OpenWindowStationA(const char *nm, BOOL inherit,
+                                           DWORD access)
+{
+    (void)inherit;
+    unsigned short buf[320]; UNICODE_STRING us; OBJECT_ATTRIBUTES oa, *poa;
+    ds_oa_named(nm ? nm : "WinSta0", buf, 320, &us, &oa, &poa);
+    ULONG_PTR r = ds_win32k_call7(0x1097u /*NtUserOpenWindowStation*/,
+                                  (ULONG_PTR)poa, access, 0, 0, 0, 0, 0);
+    if (!r) ds_SetLastError(RtlNtStatusToDosError(0xC0000022u));
+    return (HANDLE)r;
+}
+
+/* NtUserCloseWindowStation(HWINSTA) → 0x10A7 (4263).  Devuelve BOOL. */
+static BOOL WINAPI ds_CloseWindowStation(HANDLE h)
+{
+    return (BOOL)ds_win32k_call7(0x10A7u /*NtUserCloseWindowStation*/,
+                                 (ULONG_PTR)h, 0, 0, 0, 0, 0, 0);
+}
+
+/* NtUserCreateDesktopEx(OBJECT_ATTRIBUTES*, UNICODE_STRING*, DEVMODEW*,
+ *                       DWORD flags, ACCESS_MASK, ULONG heap_size)
+ *   → 0x13D2 (5074).  Devuelve HDESK.
+ *
+ * Los parametros 2-3 (device, devmode) y el 6 (heap_size) no se modelan:
+ * daVE tiene UN escritorio sin heap propio.  El ACCESS_MASK es el que
+ * decide el GrantedAccess (om.c:3761-3768). */
+static HANDLE WINAPI ds_CreateDesktopA(const char *nm, const char *device,
+                                       void *devmode, DWORD flags,
+                                       DWORD access, void *sa)
+{
+    (void)device; (void)devmode; (void)flags; (void)sa;
+    unsigned short buf[320]; UNICODE_STRING us; OBJECT_ATTRIBUTES oa, *poa;
+    ds_oa_named(nm ? nm : "default", buf, 320, &us, &oa, &poa);
+    ULONG_PTR r = ds_win32k_call7(0x13D2u /*NtUserCreateDesktopEx*/,
+                                  (ULONG_PTR)poa, 0, 0, flags, access, 0, 0);
+    if (!r) ds_SetLastError(RtlNtStatusToDosError(0xC0000022u));
+    return (HANDLE)r;
+}
+
+/* NtUserOpenDesktop(OBJECT_ATTRIBUTES*, DWORD flags, ACCESS_MASK)
+ *   → 0x109A (4250).  Devuelve HDESK. */
+static HANDLE WINAPI ds_OpenDesktopA(const char *nm, DWORD flags,
+                                     BOOL inherit, DWORD access)
+{
+    (void)inherit;
+    unsigned short buf[320]; UNICODE_STRING us; OBJECT_ATTRIBUTES oa, *poa;
+    ds_oa_named(nm ? nm : "default", buf, 320, &us, &oa, &poa);
+    ULONG_PTR r = ds_win32k_call7(0x109Au /*NtUserOpenDesktop*/,
+                                  (ULONG_PTR)poa, flags, access, 0, 0, 0, 0);
+    if (!r) ds_SetLastError(RtlNtStatusToDosError(0xC0000022u));
+    return (HANDLE)r;
+}
+
+/* NtUserCloseDesktop(HDESK) → 0x1099 (4249).  Devuelve BOOL. */
+static BOOL WINAPI ds_CloseDesktop(HANDLE h)
+{
+    return (BOOL)ds_win32k_call7(0x1099u /*NtUserCloseDesktop*/,
+                                 (ULONG_PTR)h, 0, 0, 0, 0, 0, 0);
+}
+
+/* NtUserOpenInputDesktop(DWORD flags, BOOL inherit, ACCESS_MASK)
+ *   → 0x14E6 (5350).  Devuelve HDESK. */
+static HANDLE WINAPI ds_OpenInputDesktop(DWORD flags, BOOL inherit,
+                                         DWORD access)
+{
+    (void)inherit;
+    ULONG_PTR r = ds_win32k_call7(0x14E6u /*NtUserOpenInputDesktop*/,
+                                  flags, 0, access, 0, 0, 0, 0);
+    if (!r) ds_SetLastError(RtlNtStatusToDosError(0xC0000022u));
+    return (HANDLE)r;
+}
+
+IMP(CloseDesktop, ds_CloseDesktop);
+IMP(CloseWindowStation, ds_CloseWindowStation);
+IMP(CreateDesktopA, ds_CreateDesktopA);
 /* ── `CreateMutexW` · la forma ANCHA, que es la que usa el oraculo ───────
  *
  * Era un stub, y el que se lo comio no fue un test de mutex: `get_base_dir()`
@@ -2534,7 +2664,7 @@ static HANDLE WINAPI ds_CreateMutexW(void *sa, BOOL owner,
 IMP(CreateMutexW, ds_CreateMutexW);
 IMP(CreateSemaphoreA, ds_not_impl);
 IMP(CreateWaitableTimerA, ds_not_impl);
-IMP(CreateWindowStationA, ds_not_impl);
+IMP(CreateWindowStationA, ds_CreateWindowStationA);
 /* ── `GetProcessWindowStation` / `GetThreadDesktop` · POR SYSCALL CRUDA ──
  *
  * Estas dos no estan en ntdll: viven en win32u.dll, que usa la SEGUNDA tabla
@@ -2573,9 +2703,9 @@ IMP(GetTempPathA, ds_GetTempPathA);
 IMP(GetThreadId, ds_not_impl);
 IMP(GetWindowsDirectoryA, ds_GetWindowsDirectoryA);
 IMP(GetSystemDirectoryA, ds_GetSystemDirectoryA);
-IMP(OpenDesktopA, ds_not_impl);
-IMP(OpenInputDesktop, ds_not_impl);
-IMP(OpenWindowStationA, ds_not_impl);
+IMP(OpenDesktopA, ds_OpenDesktopA);
+IMP(OpenInputDesktop, ds_OpenInputDesktop);
+IMP(OpenWindowStationA, ds_OpenWindowStationA);
 IMP(ReadFile, ds_ReadFile);
 
 /* Lo que file.c pide y el arnes no tiene · mismo criterio: dicen que NO. */
@@ -2922,11 +3052,15 @@ int wcsnicmp(const unsigned short *a, const unsigned short *b, size_t n)
 /* swprintf MINIMO · om.c solo usa %u y %s (ancho).  Cualquier otra conversion
  * se copia TAL CUAL en vez de inventarse un formato: una cadena con un `%d`
  * literal es rara y visible; una conversion adivinada produce texto plausible
- * y equivocado, que es peor. */
-int swprintf(unsigned short *out, size_t cap, const unsigned short *fmt, ...)
+ * y equivocado, que es peor.
+ *
+ * El mingw de Debian/Ubuntu define `swprintf` como `__mingw_swprintf` via
+ * __USE_MINGW_ANSI_STDIO, y en modo freestanding (-nostdlib) libmingwex no se
+ * enlaza, asi que ese nombre interno queda sin definir.  Por eso hay DOS
+ * nombres publicos sobre el MISMO cuerpo. */
+static int ds_swprintf_v(unsigned short *out, size_t cap, const unsigned short *fmt,
+                         __builtin_va_list ap)
 {
-    __builtin_va_list ap;
-    __builtin_va_start(ap, fmt);
     size_t o = 0;
     for (size_t i = 0; fmt[i] && o + 1 < cap; ++i) {
         if (fmt[i] != '%') { out[o++] = fmt[i]; continue; }
@@ -2949,8 +3083,25 @@ int swprintf(unsigned short *out, size_t cap, const unsigned short *fmt, ...)
         }
     }
     out[o] = 0;
-    __builtin_va_end(ap);
     return (int)o;
+}
+
+int swprintf(unsigned short *out, size_t cap, const unsigned short *fmt, ...)
+{
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+    int r = ds_swprintf_v(out, cap, fmt, ap);
+    __builtin_va_end(ap);
+    return r;
+}
+
+int __mingw_swprintf(unsigned short *out, size_t cap, const unsigned short *fmt, ...)
+{
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+    int r = ds_swprintf_v(out, cap, fmt, ap);
+    __builtin_va_end(ap);
+    return r;
 }
 
 #define K32(n) { #n, &__imp_##n }

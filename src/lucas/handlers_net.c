@@ -1,9 +1,9 @@
 /*
- * sotOs · LUCAS · sotNet-α · socket syscall ABI stubs (spec §12.8.4).
+ * sotOs · LUCAS · sotNet- · socket syscall ABI stubs (spec §12.8.4).
  *
  * No actual network operations yet · these handlers return coherent
  * values so binaries calling socket() don't crash on ENOSYS.  Phase
- * β wires the IPC channel to sotOs-net-stack; Phase γ adds the STAR
+ *  wires the IPC channel to sotOs-net-stack; Phase  adds the STAR
  * tiers (Silenced Connection / Synth Internet).
  *
  * fd allocation reuses the existing LUCAS fd table.  The 'sotnet'
@@ -11,7 +11,7 @@
  * handlers can dispatch on it.  Close is handled by the LUCAS_FD_SOCKET
  * case added to lucas_sys_close in handlers_fs.c.
  *
- * Phase β plan:
+ * Phase  plan:
  *   handlers_net.c becomes the IPC client side.
  *   sotOs-net-driver (new process) handles virtio-net frames.
  *   sotOs-net-stack (new process) maintains the IP/TCP state machine.
@@ -34,7 +34,7 @@
 #include <sotnet/bytepipe.h>
 #include <sottrace/trace.h>
 
-/* sotNet γ-3-γ-1 · byte-channel readiness, defined in orch/main.c. */
+/* sotNet -3--1 · byte-channel readiness, defined in orch/main.c. */
 extern int orch_bytepipe_ready(void);
 /* L12-beta · Wayland route readiness, defined in orch/main.c. */
 extern int orch_wayland_ready(void);
@@ -43,7 +43,7 @@ extern seL4_CPtr orch_wayland_listen_ep(void);
 extern seL4_CPtr orch_wayland_pd_cap(void);
 /* L14a-A1 · shadow compositor listen EP minted by root, defined in orch/main.c. */
 extern seL4_CPtr orch_wayland_canary_ep(void);
-/* α · PR 4 · WAL writer for synth redirects.  sotos-sotfs is linked
+/*  · PR 4 · WAL writer for synth redirects.  sotos-sotfs is linked
  * into the orch ELF (via sotOs-lucas) so this is an in-process call ·
  * gated by g_wal_attached from <sotfs/wal_ipc.h>. */
 #include <sotfs/wal.h>
@@ -65,7 +65,7 @@ static inline uint32_t net_ntohl(uint32_t v) {
            ((v << 24) & 0xFF000000u);
 }
 
-/* δ-1 default local port (BE) used until lucas_sys_bind stores a real port.
+/* -1 default local port (BE) used until lucas_sys_bind stores a real port.
  * 80 → BE = 0x5000 = 20480. */
 static inline uint16_t lucas_default_local_port_be(void) {
     return net_htons(80);
@@ -235,11 +235,10 @@ int lucas_copy_to_client(struct lucas_state *st, uintptr_t client_vaddr,
                           const void *src_buf, size_t size);
 
 /* Allocate a free fd slot (>=3) and mark it as a sotNet socket.
- * Stores family and type in flags for future Phase-β dispatch.
+ * Stores family and type in flags for future Phase- dispatch.
  * Returns the new fd index, or -(int)LX_EMFILE on exhaustion. */
 static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol)
 {
-    (void)protocol;
     for (int i = 3; i < lucas_fd_limit(st); ++i) {
         if (st->fds[i].kind == LUCAS_FD_INVALID && !st->fds[i].is_std) {
             st->fds[i].kind   = LUCAS_FD_SOCKET;
@@ -253,6 +252,7 @@ static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol
              * TCP socket connect() as UDP, no SYN).  `flags` starts clear and
              * holds O_NONBLOCK/O_CLOEXEC like any other fd. */
             st->fds[i].sock_typefam = (family << 16) | (type & 0xFFFF);
+            st->fds[i].sock_protocol = (uint8_t)protocol;
             st->fds[i].flags  = 0;
             st->fds[i].synth_recv_consumed = 0;
             st->fds[i].wayland_connected     = 0;
@@ -261,14 +261,14 @@ static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol
             memset(st->fds[i].wl_rx, 0, sizeof(st->fds[i].wl_rx));
             st->fds[i].wl_rx_len    = 0;
             st->fds[i].wl_rx_cursor = 0;
-            st->fds[i].connect_peer_ip_be    = 0;  /* γ-3-γ-2b */
+            st->fds[i].connect_peer_ip_be    = 0;  /* -3--2b */
             st->fds[i].connect_peer_port_be  = 0;
             if (st->fds[i].lwip_sess) {             /* SOCKET DEMUX · free lwIP egress session */
                 extern void orch_lwip_egress_close(void *handle);
                 orch_lwip_egress_close(st->fds[i].lwip_sess);
                 st->fds[i].lwip_sess = NULL;
             }
-            st->fds[i].tcp_conn = NULL;             /* N1 · δ-2 */
+            st->fds[i].tcp_conn = NULL;             /* N1 · -2 */
             st->fds[i].unix_listener_idx1 = 0;      /* WINE-M1 · AF_UNIX rendezvous */
             st->fds[i].unix_chan_idx1     = 0;
             st->fds[i].unix_server_end    = 0;
@@ -277,6 +277,13 @@ static int alloc_sotnet_fd(lucas_state_t *st, int family, int type, int protocol
             st->fds[i].netlink_dump_type    = 0;
             st->fds[i].netlink_seq          = 0;
             st->fds[i].netlink_pid          = 0;
+            /* Raw ICMP socket (SOCK_RAW + IPPROTO_ICMP) → register so the
+             * sotnet RX path can deliver echo replies to this pid. */
+            if (family == LUCAS_AF_INET && type == 3 /* SOCK_RAW */ &&
+                protocol == 1 /* IPPROTO_ICMP */) {
+                extern void sotnet_register_raw_icmp(uint32_t pid);
+                sotnet_register_raw_icmp((uint32_t)st->synthetic_pid);
+            }
             return i;
         }
     }
@@ -1252,7 +1259,7 @@ void lucas_unix_inherit_fd(lucas_state_t *child, int fd) {
 }
 
 /* iomux predicates (poll/ppoll/select/epoll readiness · called from iomux.c). */
-/* sotNet-δ · POLLIN readiness for an INET socket (DNS/HTTP egress).  poll()/
+/* sotNet- · POLLIN readiness for an INET socket (DNS/HTTP egress).  poll()/
  * select() must report it readable BEFORE the guest's recvfrom/read, or a
  * poll-first client stalls: musl's getaddrinfo poll()s the DNS socket before
  * recvfrom (a not-ready report → timeout → retry → 'bad address'); an HTTP
@@ -1361,11 +1368,11 @@ int64_t lucas_sys_socket(lucas_state_t *st,
         if (LUCAS_SOCK_DIAG_ENABLED && (int)protocol == LUCAS_NETLINK_SOCK_DIAG) {
             int nfd = alloc_sotnet_fd(st, (int)family, (int)type, (int)protocol);
             if (nfd >= 0 && nfd < LUCAS_MAX_FDS) st->fds[nfd].is_netlink = 1;
-            printf("[sotnet-α] pid=%d socket(AF_NETLINK, SOCK_DIAG) → fd=%d\n",
+            printf("[sotnet-] pid=%d socket(AF_NETLINK, SOCK_DIAG) → fd=%d\n",
                    st->synthetic_pid, nfd);
             return (int64_t)nfd;
         }
-        printf("[sotnet-α] pid=%d socket(AF_NETLINK, proto=%lu) → -EAFNOSUPPORT (glibc falls back · no emulation)\n",
+        printf("[sotnet-] pid=%d socket(AF_NETLINK, proto=%lu) → -EAFNOSUPPORT (glibc falls back · no emulation)\n",
                st->synthetic_pid, (unsigned long)protocol);
         return -(int64_t)97;   /* -EAFNOSUPPORT */
     }
@@ -1377,7 +1384,7 @@ int64_t lucas_sys_socket(lucas_state_t *st,
      * FAST-PATH`, no `[dns] HIT`).  Let the cap through · gates are at
      * connect()/sendto() where the destination is observable. */
     int fd = alloc_sotnet_fd(st, (int)family, (int)type, (int)protocol);
-    printf("[sotnet-α] pid=%d socket(family=%lu, type=%lu, protocol=%lu) → fd=%d\n",
+    printf("[sotnet-] pid=%d socket(family=%lu, type=%lu, protocol=%lu) → fd=%d\n",
            st->synthetic_pid,
            (unsigned long)family, (unsigned long)type,
            (unsigned long)protocol, fd);
@@ -1385,7 +1392,7 @@ int64_t lucas_sys_socket(lucas_state_t *st,
 }
 
 /* ------------------------------------------------------------------ */
-/* bind() · no-op success; addr is parsed-but-ignored in Phase α.      */
+/* bind() · no-op success; addr is parsed-but-ignored in Phase .      */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_bind(lucas_state_t *st,
                         uint64_t fd, uint64_t addr_vaddr, uint64_t addrlen,
@@ -1427,15 +1434,15 @@ int64_t lucas_sys_bind(lucas_state_t *st,
         return 0;
     }
 
-    printf("[sotnet-α] pid=%d bind(fd=%lu, addrlen=%lu) → 0 (stub)\n",
+    printf("[sotnet-] pid=%d bind(fd=%lu, addrlen=%lu) → 0 (stub)\n",
            st->synthetic_pid, (unsigned long)fd, (unsigned long)addrlen);
     return 0;
 }
 
 /* ------------------------------------------------------------------ */
-/* listen() · sotNet-δ-1 · drive tcp_passive_open to create LISTEN slot. */
-/* For δ-1: bind() is a stub, so we use a default local port (80).      */
-/* δ-2 will wire bind to stash a real port into the fd struct.          */
+/* listen() · sotNet--1 · drive tcp_passive_open to create LISTEN slot. */
+/* For -1: bind() is a stub, so we use a default local port (80).      */
+/* -2 will wire bind to stash a real port into the fd struct.          */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_listen(lucas_state_t *st,
                           uint64_t fd, uint64_t backlog,
@@ -1491,7 +1498,7 @@ int64_t lucas_sys_listen(lucas_state_t *st,
 }
 
 /* ------------------------------------------------------------------ */
-/* accept() · sotNet-δ-1 · dequeue an ESTABLISHED conn from the LISTEN  */
+/* accept() · sotNet--1 · dequeue an ESTABLISHED conn from the LISTEN  */
 /* slot.  Returns -EAGAIN if no completed handshakes are pending.       */
 /* On success, allocates a fresh LUCAS_FD_SOCKET fd for the new conn    */
 /* and fills *addr_out / *addrlen_out (when non-NULL) with the peer.    */
@@ -1560,7 +1567,7 @@ static int64_t do_accept(lucas_state_t *st, int listen_fd,
      * Without this, read/write on an accepted fd hits the tcp_conn==NULL guard
      * and returns EBADF (the v0 inbound dead-path). Mirrors connect at :460. */
     st->fds[new_fd].tcp_conn = conn;
-    /* δ-2 · a guest now owns this conn → its read() drains rx_buf, so the data
+    /* -2 · a guest now owns this conn → its read() drains rx_buf, so the data
      * path MUST keep accumulating inbound payload (vs the synth-bridged default
      * that drains it to keep the receive window open).  See tcp_data_on_segment. */
     conn->app_owned = 1;
@@ -1658,7 +1665,7 @@ int64_t lucas_sys_accept(lucas_state_t *st,
 
 /* ------------------------------------------------------------------ */
 /* accept4() · thin wrapper around accept.  flags (SOCK_NONBLOCK /     */
-/* SOCK_CLOEXEC) are ignored in δ-1 · they affect the new fd state     */
+/* SOCK_CLOEXEC) are ignored in -1 · they affect the new fd state     */
 /* and will be wired when alloc_sotnet_fd grows a flags arg.           */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_accept4(lucas_state_t *st,
@@ -1671,10 +1678,10 @@ int64_t lucas_sys_accept4(lucas_state_t *st,
 }
 
 /* ------------------------------------------------------------------ */
-/* connect() · sotNet-δ-1 · drive TCP active open synchronously.       */
+/* connect() · sotNet--1 · drive TCP active open synchronously.       */
 /* Calls tcp_active_open() then spins sotnet_poll + tcp_timer_tick     */
 /* until the conn reaches ESTABLISHED, CLOSED (RST), or 100-tick TO.   */
-/* The fd↔conn linkage is δ-2 work · here we only return success/fail. */
+/* The fd↔conn linkage is -2 work · here we only return success/fail. */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_connect(lucas_state_t *st,
                            uint64_t fd, uint64_t addr_vaddr, uint64_t addrlen,
@@ -1872,7 +1879,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
         }
     }
 
-    /* γ-3-γ-2b · cache the connect peer so a connected send()/recv() (no
+    /* -3--2b · cache the connect peer so a connected send()/recv() (no
      * per-call address · how a TLS client talks) routes over the byte-pipe. */
     if (fd < LUCAS_MAX_FDS && st->fds[fd].kind == LUCAS_FD_SOCKET) {
         st->fds[fd].connect_peer_ip_be   = sa.addr_be;
@@ -1915,9 +1922,9 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     }
 
     /* SOCKET DEMUX · a real OUTBOUND TCP connect rides the mature lwIP egress
-     * stack when it is up (the δ stack stalled on real downloads).  Inbound
-     * deception (listen/accept on :80/:22/:443) stays on δ — it never reaches
-     * here.  On lwIP-connect failure, fall through to the legacy δ path. */
+     * stack when it is up (the  stack stalled on real downloads).  Inbound
+     * deception (listen/accept on :80/:22/:443) stays on  — it never reaches
+     * here.  On lwIP-connect failure, fall through to the legacy  path. */
     {
         extern int   orch_lwip_egress_up(void);
         extern void *orch_lwip_egress_connect(uint32_t addr_be, uint16_t port_be);
@@ -1947,7 +1954,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
                     return 0;
                 }
             }
-            printf("[connect] pid=%d → %u.%u.%u.%u:%u lwIP egress connect failed · δ fallback\n",
+            printf("[connect] pid=%d → %u.%u.%u.%u:%u lwIP egress connect failed ·  fallback\n",
                    st->synthetic_pid, a, b, c, d, port_host);
         }
     }
@@ -1980,7 +1987,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
          * field then reads as 0 = TCP_STATE_CLOSED, which is what we
          * want for the refused branch. */
         if (conn->state == TCP_STATE_ESTABLISHED) {
-            st->fds[fd].tcp_conn = conn;   /* N1 · δ-2 · bind conn to fd for write/read */
+            st->fds[fd].tcp_conn = conn;   /* N1 · -2 · bind conn to fd for write/read */
             printf("[connect] pid=%d → %u.%u.%u.%u:%u ESTABLISHED · fd=%lu bound\n",
                    st->synthetic_pid, a, b, c, d, port_host, (unsigned long)fd);
             return 0;
@@ -2001,7 +2008,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
 }
 
 /* ------------------------------------------------------------------ */
-/* N1 · δ-2 · connected-TCP data path.  write()/read() on a socket fd  */
+/* N1 · -2 · connected-TCP data path.  write()/read() on a socket fd  */
 /* bound to a real tcp_conn (Tier-0e egress) drive the existing        */
 /* tcp_send_data() / conn->rx_buf primitives in src/sotnet/tcp_data.c. */
 /* ------------------------------------------------------------------ */
@@ -2179,7 +2186,7 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
      * segment arrives — but a paused sender sends nothing, so without a proactive
      * update the transfer only resumes on the peer's slow zero-window probe.
      *
-     * δ-2 · re-advertise on EVERY drained read, not only when the buffer was
+     * -2 · re-advertise on EVERY drained read, not only when the buffer was
      * >half full.  Once the window has collapsed to a few bytes the sender pins
      * its segments to that tiny window (we saw 36–76 B APKINDEX segments), so the
      * buffer never refills past half and the old `rx_free_before < HALF` gate
@@ -2761,7 +2768,7 @@ int64_t lucas_wayland_drain(lucas_state_t *st, uint64_t fd,
 }
 
 /* ------------------------------------------------------------------ */
-/* sendto() · sotNet-β-4 · routes UDP through the sotnet stack.        */
+/* sendto() · sotNet--4 · routes UDP through the sotnet stack.        */
 /* ------------------------------------------------------------------ */
 int64_t lucas_sys_sendto(lucas_state_t *st,
                           uint64_t fd, uint64_t buf_vaddr, uint64_t len,
@@ -2781,7 +2788,7 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
         return netlink_handle_send(st, (int)fd, kb, n);
     }
 
-    /* Silenced Connection · sotNet-γ Phase 1.  Bytes never reach wire.
+    /* Silenced Connection · sotNet- Phase 1.  Bytes never reach wire.
      * TIER1-REVOKE-GATES · also bump cap_revoke_count so the operator
      * counter reflects this denial; the silent-drop semantics + the
      * silenced_drops anomaly are preserved for backward compat. */
@@ -2811,10 +2818,57 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
         }
     }
 
+    /* SOCK_RAW (type=3) · the payload is the L4 header (ICMP header + data).
+     * Send as raw IP with the socket's protocol — NOT as UDP.  Must run BEFORE
+     * the is_isolated/synth-redirect branch below, otherwise ping's echo request
+     * gets captured by the synth path and sent as UDP (which produces an ICMP
+     * port-unreachable instead of echo-reply). */
+    if (fd < LUCAS_MAX_FDS && st->fds[fd].kind == LUCAS_FD_SOCKET) {
+        int raw_type = lucas_socket_type(st, fd);
+        if ((raw_type & LUCAS_SOCK_TYPEMASK) == 3 /* SOCK_RAW */) {
+            /* Copy payload from client. */
+            if (len > 1400) len = 1400;
+            static uint8_t raw_payload[1400];
+            if (lucas_copy_from_client(st, (uintptr_t)buf_vaddr, raw_payload, (size_t)len) != 0)
+                return -(int64_t)LX_EFAULT;
+            /* Parse dest sockaddr. */
+            struct {
+                uint16_t family;
+                uint16_t port_be;
+                uint32_t addr_be;
+            } __attribute__((packed)) rsa;
+            memset(&rsa, 0, sizeof(rsa));
+            if (dest_vaddr) {
+                if (lucas_copy_from_client(st, (uintptr_t)dest_vaddr, &rsa, sizeof(rsa)) != 0)
+                    return -(int64_t)LX_EFAULT;
+            } else if (st->fds[fd].connect_peer_ip_be) {
+                rsa.family  = 2;
+                rsa.port_be = (uint16_t)st->fds[fd].connect_peer_port_be;
+                rsa.addr_be = st->fds[fd].connect_peer_ip_be;
+            } else {
+                return (int64_t)len;  /* no dest · drop like the UDP path */
+            }
+            extern int sotnet_send_raw(uint32_t dst_ip_be, uint8_t protocol,
+                                        const void *data, size_t data_len,
+                                        uint32_t pid);
+            uint8_t proto = st->fds[fd].sock_protocol;
+            if (proto == 0) proto = 1;  /* default ICMP for raw sockets */
+            printf("[sotnet-] RAW send · proto=%u %u.%u.%u.%u len=%lu\n",
+                   proto,
+                   (rsa.addr_be) & 0xFF, (rsa.addr_be >> 8) & 0xFF,
+                   (rsa.addr_be >> 16) & 0xFF, (rsa.addr_be >> 24) & 0xFF,
+                   (unsigned long)len);
+            sotnet_send_raw(rsa.addr_be, proto,
+                            raw_payload, (size_t)len,
+                            (uint32_t)st->synthetic_pid);
+            return (int64_t)len;
+        }
+    }
+
     if (st->functor && st->functor->is_isolated) {
         /* Peek at the destination port early · DNS UDP queries (dest
          * port 53) must NOT be synth-redirected.  sotnet's DNS
-         * subsystem (sotNet-ε) intercepts them downstream and returns
+         * subsystem (sotNet-) intercepts them downstream and returns
          * the canary IP for known domains, which is the operator-visible
          * narrative for Stage 5.  Synth redirect is the wrong layer
          * for DNS because the synth server doesn't parse the DNS
@@ -2835,7 +2889,7 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
                 dst_port_be = sa.port_be;
             }
         } else if (fd < LUCAS_MAX_FDS) {
-            /* γ-3-γ-2b · connected send() (no dest) · use the connect() peer
+            /* -3--2b · connected send() (no dest) · use the connect() peer
              * cached on the fd, so a TLS client's stream send routes to c2p. */
             dst_ip_be   = st->fds[fd].connect_peer_ip_be;
             dst_port_be = (uint16_t)st->fds[fd].connect_peer_port_be;
@@ -2843,10 +2897,10 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
         uint16_t dst_port_h = (uint16_t)(((dst_port_be & 0xFF) << 8) |
                                          ((dst_port_be >> 8) & 0xFF));
         if (dst_port_h != 53) {
-            /* isolated-write path · sotNet-γ Phase 2/3 · N-SYNTH.
+            /* isolated-write path · sotNet- Phase 2/3 · N-SYNTH.
              * Bytes are diverted to the synth server.  Return
              * synthetic full-byte-count success without wire egress. */
-            /* γ-3-γ-1 · copy the real payload and push it into the c2p ring so
+            /* -3--1 · copy the real payload and push it into the c2p ring so
              * the responder sees the exact bytes (not just the length).  Falls
              * back silently to the metadata-only doorbell when the byte channel
              * is disabled. */
@@ -2859,7 +2913,7 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
                                            redir_payload, plen) == 0) {
                     bytepipe_ring_t *c2p = (bytepipe_ring_t *)BYTEPIPE_C2P_VADDR;
                     uint32_t pushed = bytepipe_push(c2p, redir_payload, plen);
-                    printf("[sotnet-γ] c2p tx · pid=%d pushed=%u bytes\n",
+                    printf("[sotnet-] c2p tx · pid=%d pushed=%u bytes\n",
                            st->synthetic_pid, pushed);
                 }
             }
@@ -2871,7 +2925,7 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
             printf("[synth-srv] pid=%d sendto fd=%lu len=%lu (synthetic ack · no wire egress)\n",
                    st->synthetic_pid, (unsigned long)fd, (unsigned long)len);
 
-            /* α · PR 4 · mirror the synth redirect to the sotfs WAL
+            /*  · PR 4 · mirror the synth redirect to the sotfs WAL
              * so a simreboot can replay the deception event timeline.
              * Direct in-process call · gated by orch's g_wal_attached.
              * src_slot uses procd_slot when bound (PR 10 path) and
@@ -2906,19 +2960,19 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
 
     /* CONNECTED UDP · glibc's resolver connect()s the DNS socket to the nameserver
      * then send()s the query with NO dest addr.  Synthesize the dest from the
-     * connect peer cached on the fd (γ-3-γ-2b) so the query FORWARDS instead of
+     * connect peer cached on the fd (-3--2b) so the query FORWARDS instead of
      * dropping — without this glibc getaddrinfo times out and apt Ign's the index.
      * musl uses sendto-with-dest and takes the else branch. */
     if (dest_vaddr == 0) {
         if (fd >= LUCAS_MAX_FDS || st->fds[fd].connect_peer_ip_be == 0) {
-            printf("[sotnet-β] pid=%d sendto(fd=%lu, len=%lu) · no dest + no connect peer · drop\n",
+            printf("[sotnet-] pid=%d sendto(fd=%lu, len=%lu) · no dest + no connect peer · drop\n",
                    st->synthetic_pid, (unsigned long)fd, (unsigned long)len);
             return (int64_t)len;
         }
         sa.family  = 2; /* AF_INET */
         sa.port_be = (uint16_t)st->fds[fd].connect_peer_port_be;
         sa.addr_be = st->fds[fd].connect_peer_ip_be;
-        printf("[sotnet-β] pid=%d sendto(fd=%lu len=%lu) · connected UDP · dest from peer %u.%u.%u.%u:%u\n",
+        printf("[sotnet-] pid=%d sendto(fd=%lu len=%lu) · connected UDP · dest from peer %u.%u.%u.%u:%u\n",
                st->synthetic_pid, (unsigned long)fd, (unsigned long)len,
                (sa.addr_be) & 0xFF, (sa.addr_be >> 8) & 0xFF,
                (sa.addr_be >> 16) & 0xFF, (sa.addr_be >> 24) & 0xFF,
@@ -2928,7 +2982,7 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
     }
 
     if (sa.family != 2 /* AF_INET */) {
-        printf("[sotnet-β] pid=%d sendto(fd=%lu) · non-INET family=%u · drop\n",
+        printf("[sotnet-] pid=%d sendto(fd=%lu) · non-INET family=%u · drop\n",
                st->synthetic_pid, (unsigned long)fd, (unsigned int)sa.family);
         return (int64_t)len;
     }
@@ -3047,7 +3101,7 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
 }
 
 /* ------------------------------------------------------------------ */
-/* recvfrom() · sotNet-δ-1 · consume sotnet_recv_dequeue (synth RX). */
+/* recvfrom() · sotNet--1 · consume sotnet_recv_dequeue (synth RX). */
 /* Linux signature:                                                    */
 /*   ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,    */
 /*                   struct sockaddr *src_addr, socklen_t *addrlen);   */
@@ -3070,13 +3124,13 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
  * On a -EFAULT path the queue slot has already been consumed (matches
  * existing pre-BG2 behaviour); we surface the errno so the caller can
  * still return a coherent syscall result. */
-static int64_t recvfrom_deliver(lucas_state_t *st,
+static int64_t recvfrom_deliver(lucas_state_t *st, int fd,
                                  uintptr_t buf_vaddr, size_t buf_size,
                                  uintptr_t addr_vaddr,
                                  uintptr_t addrlen_vaddr,
                                  uint32_t want_ip_be)
 {
-    /* γ-3-γ-2b · TLS/stream mode: a Tier-2 (shadow) sotbox's recv drains the
+    /* -3--2b · TLS/stream mode: a Tier-2 (shadow) sotbox's recv drains the
      * p2c ring directly — multi-KB, partial reads, no 256-byte queue cap, no
      * one-shot EOF.  When the ring is momentarily empty we SPIN-WITH-YIELD:
      * seL4_Yield() lets the equal-priority responder run (it processes the
@@ -3139,6 +3193,22 @@ static int64_t recvfrom_deliver(lucas_state_t *st,
          * guard (recvfrom_deliver has no fd to call it directly). */
         if (st->cow_session == 0 &&
             st->functor && st->functor->is_isolated && orch_bytepipe_ready()) {
+            /* -3--2b · p2c EOF latch: once the spin window expires and we
+             * return 0 (EOF), every subsequent recv() on THIS fd returns 0
+             * IMMEDIATELY without re-entering the 1M-yield spin.  Without this
+             * the client (e.g. ping's recv loop) calls recv() N times and each
+             * call burns 1M seL4_Yield() rounds — 18 EOFs × 1M yields = 18M
+             * wasted cycles and a serial console flooded with "p2c idle after
+             * spin" lines.
+             *
+             * The latch lives in lucas_fd_t.p2c_eof_seen (cleared on close via
+             * the whole-fd memset), NOT a function-local static: a static here
+             * is ONE variable for the whole system, so the first sotbox to hit
+             * EOF poisons recv() for every other box and the next SSH session's
+             * shell output never arrives ("probe did not run"). */
+            uint8_t *eof = (fd >= 0 && fd < LUCAS_MAX_FDS)
+                               ? &st->fds[fd].p2c_eof_seen : 0;
+            if (eof && *eof) return 0;
             static uint8_t sbuf[8192];
             uint32_t scap = (buf_size < sizeof(sbuf)) ? (uint32_t)buf_size
                                                       : (uint32_t)sizeof(sbuf);
@@ -3149,6 +3219,7 @@ static int64_t recvfrom_deliver(lucas_state_t *st,
                 seL4_Yield();  /* let the responder run + fill p2c */
             }
             if (got == 0) {
+                if (eof) *eof = 1;
                 printf("[tls-net] pid=%d recv · p2c idle after spin · EOF\n",
                        st->synthetic_pid);
                 return 0;      /* graceful EOF · client fails, no boot hang */
@@ -3253,7 +3324,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
 
     /* SOCKET DEMUX · lwIP-backed egress fd → recv from the mature stack.  curl/wget
      * read the response via recvfrom() (NOT read()), so without this the recv falls
-     * through to the δ stack and parks forever (the data is on lwIP).  Honour
+     * through to the  stack and parks forever (the data is on lwIP).  Honour
      * MSG_DONTWAIT + the fd's O_NONBLOCK. */
     if (st->fds[fd].lwip_sess != NULL) {
         extern int64_t orch_lwip_egress_recv(void *handle, uint8_t *buf, uint32_t len, int nb);
@@ -3283,7 +3354,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
     if (is_synth_redirected(st, fd) && buf_size == 0) {
         return 0;
     }
-    /* γ-3-γ-2b · STREAM MODE (byte-pipe on): skip the legacy one-shot
+    /* -3--2b · STREAM MODE (byte-pipe on): skip the legacy one-shot
      * HTTP-stub / 256-queue / EOF path entirely and fall through to the
      * normal recvfrom_deliver→park flow below, which drains the p2c ring as a
      * stream (multi-KB · partial reads · no one-shot EOF · block-on-empty).
@@ -3296,12 +3367,12 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
                    st->synthetic_pid, (unsigned long)fd);
             return 0;
         }
-        /* γ-3-γ-1 · prefer a real ring-fed reply if the responder pushed one
+        /* -3--1 · prefer a real ring-fed reply if the responder pushed one
          * for this pid (delivered into the pending_recv queue via the p2c
          * drain).  Falls through to the static stub when the queue is empty,
          * preserving the existing single-ACK demo behavior. */
         {
-            int64_t qr = recvfrom_deliver(st, (uintptr_t)buf_vaddr,
+            int64_t qr = recvfrom_deliver(st, fd, (uintptr_t)buf_vaddr,
                                           (size_t)buf_size,
                                           (uintptr_t)addr_vaddr,
                                           (uintptr_t)addrlen_vaddr,
@@ -3347,7 +3418,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
         return (int64_t)out_len;
     }
 
-    int64_t r = recvfrom_deliver(st,
+    int64_t r = recvfrom_deliver(st, fd,
                                   (uintptr_t)buf_vaddr, (size_t)buf_size,
                                   (uintptr_t)addr_vaddr,
                                   (uintptr_t)addrlen_vaddr,
@@ -3359,7 +3430,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
 
     /* No pending recv for this pid. */
     if (nonblock) {
-        printf("[sotnet-δ] pid=%d recvfrom(fd=%lu) · no pending · -EAGAIN\n",
+        printf("[sotnet-] pid=%d recvfrom(fd=%lu) · no pending · -EAGAIN\n",
                st->synthetic_pid, (unsigned long)fd);
         return -(int64_t)11;  /* EAGAIN */
     }
@@ -3369,7 +3440,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
      * Sends to this cap once a synth response lands. */
     seL4_CPtr cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) {
-        printf("[sotnet-δ] pid=%d recvfrom park · vka_cspace_alloc FAILED · -EAGAIN\n",
+        printf("[sotnet-] pid=%d recvfrom park · vka_cspace_alloc FAILED · -EAGAIN\n",
                st->synthetic_pid);
         return -(int64_t)11;  /* EAGAIN · best-effort fall back */
     }
@@ -3378,7 +3449,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
     int err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
     if (err) {
         vka_cspace_free(st->vka, cslot);
-        printf("[sotnet-δ] pid=%d recvfrom park · SaveCaller FAILED (err=%d) · -EAGAIN\n",
+        printf("[sotnet-] pid=%d recvfrom park · SaveCaller FAILED (err=%d) · -EAGAIN\n",
                st->synthetic_pid, err);
         return -(int64_t)11;
     }
@@ -3394,7 +3465,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
     st->waiting_recv_addr_vaddr   = (uintptr_t)addr_vaddr;
     st->waiting_recv_addrlen_vaddr = (uintptr_t)addrlen_vaddr;
     sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_RECV);
-    printf("[sotnet-δ] PARK recvfrom pid=%d fd=%lu buf_size=%lu cslot=%lu\n",
+    printf("[sotnet-] PARK recvfrom pid=%d fd=%lu buf_size=%lu cslot=%lu\n",
            st->synthetic_pid, (unsigned long)fd, (unsigned long)buf_size,
            (unsigned long)cslot);
     return LUCAS_WAIT4_DEFERRED;
@@ -3446,14 +3517,14 @@ int lucas_recv_wake_waiter(uint32_t pid)
         uint32_t want_ip_be =
             (st->waiting_recv_fd >= 0 && st->waiting_recv_fd < LUCAS_MAX_FDS)
             ? st->fds[st->waiting_recv_fd].connect_peer_ip_be : 0;
-        int64_t r = recvfrom_deliver(st,
+        int64_t r = recvfrom_deliver(st, st->waiting_recv_fd,
                                       st->waiting_recv_buf_vaddr,
                                       st->waiting_recv_buf_size,
                                       st->waiting_recv_addr_vaddr,
                                       st->waiting_recv_addrlen_vaddr,
                                       want_ip_be);
         if (r == -1) {
-            printf("[sotnet-δ] WAKE recv pid=%u · queue empty (race) · stay parked\n",
+            printf("[sotnet-] WAKE recv pid=%u · queue empty (race) · stay parked\n",
                    pid);
             return 0;
         }
@@ -3485,14 +3556,14 @@ int lucas_recv_wake_waiter(uint32_t pid)
         st->waiting_recv_addr_vaddr    = 0;
         st->waiting_recv_addrlen_vaddr = 0;
         sotbox_set_state(st, SOTBOX_STATE_RUNNING);
-        printf("[sotnet-δ] WAKE recvfrom pid=%u · %lld bytes delivered\n",
+        printf("[sotnet-] WAKE recvfrom pid=%u · %lld bytes delivered\n",
                pid, (long long)r);
         return 1;
     }
     return 0;
 }
 
-/* γ-3-γ-2b · is a sotbox parked in recvfrom for `pid`?  Used by orch's p2c
+/* -3--2b · is a sotbox parked in recvfrom for `pid`?  Used by orch's p2c
  * drain to decide whether to wake the waiter (stream delivery) vs leave the
  * bytes in p2c for its next recvfrom.  Mirrors the wake scan. */
 int lucas_recv_waiter_present(uint32_t pid)
@@ -3671,7 +3742,7 @@ int64_t lucas_sys_sendmsg(lucas_state_t *st,
                                        &iov, sizeof(iov)) != 0) break;
             tot += (int64_t)iov.iov_len;
         }
-        printf("[sotnet-α] pid=%d sendmsg(fd=%lu) → %lld (non-wl stub)\n",
+        printf("[sotnet-] pid=%d sendmsg(fd=%lu) → %lld (non-wl stub)\n",
                st->synthetic_pid, (unsigned long)fd, (long long)tot);
         return tot;
     }
@@ -3751,7 +3822,7 @@ int64_t lucas_sys_sendmmsg(lucas_state_t *st, uint64_t fd, uint64_t msgvec_vaddr
         (void)lucas_copy_to_client(st, mm + 56, &mlen, 4);   /* mmsghdr.msg_len */
         ++sent;
     }
-    printf("[sotnet-α] pid=%d sendmmsg fd=%lu vlen=%lu → %u sent\n",
+    printf("[sotnet-] pid=%d sendmmsg fd=%lu vlen=%lu → %u sent\n",
            st->synthetic_pid, (unsigned long)fd, (unsigned long)vlen, sent);
     return (int64_t)sent;
 }
@@ -3956,7 +4027,7 @@ int64_t lucas_sys_recvmsg(lucas_state_t *st,
                 uint64_t z64 = 0; uint32_t z32 = 0;
                 lucas_copy_to_client(st, (uintptr_t)(msg_vaddr + 40), &z64, 8);
                 lucas_copy_to_client(st, (uintptr_t)(msg_vaddr + 48), &z32, 4);
-                printf("[sotnet-α] pid=%d recvmsg(fd=%lu) · DNS-queue %zu B from %u.%u.%u.%u:%u\n",
+                printf("[sotnet-] pid=%d recvmsg(fd=%lu) · DNS-queue %zu B from %u.%u.%u.%u:%u\n",
                        st->synthetic_pid, (unsigned long)fd, out_len,
                        q_ip[0], q_ip[1], q_ip[2], q_ip[3],
                        (uint16_t)(((q_port_be & 0xFF) << 8) | ((q_port_be >> 8) & 0xFF)));
@@ -3966,7 +4037,7 @@ int64_t lucas_sys_recvmsg(lucas_state_t *st,
     }
 
     if (!st->fds[fd].wayland_connected) {
-        printf("[sotnet-α] pid=%d recvmsg(fd=%lu) → 0 (EOF · non-wl stub)\n",
+        printf("[sotnet-] pid=%d recvmsg(fd=%lu) → 0 (EOF · non-wl stub)\n",
                st->synthetic_pid, (unsigned long)fd);
         return 0;
     }
@@ -4026,12 +4097,12 @@ int64_t lucas_sys_shutdown(lucas_state_t *st,
             else                             g_unix_channels[ci].client_wr_shut = 1;
             lucas_unix_wake_reader(ci, (uint8_t)(st->fds[fd].unix_server_end ? 0 : 1));
             iomux_check_epoll_waiters(NULL);
-            printf("[sotnet-α] pid=%d shutdown(fd=%lu, how=%lu) → 0 (channel write half-close · peer EOF)\n",
+            printf("[sotnet-] pid=%d shutdown(fd=%lu, how=%lu) → 0 (channel write half-close · peer EOF)\n",
                    st->synthetic_pid, (unsigned long)fd, (unsigned long)how);
             return 0;
         }
     }
-    printf("[sotnet-α] pid=%d shutdown(fd=%lu, how=%lu) → 0 (stub)\n",
+    printf("[sotnet-] pid=%d shutdown(fd=%lu, how=%lu) → 0 (stub)\n",
            st->synthetic_pid, (unsigned long)fd, (unsigned long)how);
     return 0;
 }
@@ -4104,7 +4175,7 @@ int64_t lucas_sys_getsockname(lucas_state_t *st,
         uint32_t actual = sizeof(sa);
         (void)lucas_copy_to_client(st, (uintptr_t)addrlen, &actual, sizeof(actual));
     }
-    printf("[sotnet-α] pid=%d getsockname(fd=%lu) → 10.0.2.15\n",
+    printf("[sotnet-] pid=%d getsockname(fd=%lu) → 10.0.2.15\n",
            st->synthetic_pid, (unsigned long)fd);
     return 0;
 }
@@ -4127,7 +4198,7 @@ int64_t lucas_sys_getpeername(lucas_state_t *st,
     int connected = e->connect_peer_ip_be != 0 ||
                     (e->tcp_conn && e->tcp_conn->state != TCP_STATE_CLOSED);
     if (!connected) {
-        printf("[sotnet-α] pid=%d getpeername(fd=%lu) → -ENOTCONN (no peer)\n",
+        printf("[sotnet-] pid=%d getpeername(fd=%lu) → -ENOTCONN (no peer)\n",
                st->synthetic_pid, (unsigned long)fd);
         return -(int64_t)107;  /* ENOTCONN */
     }
@@ -4159,7 +4230,7 @@ int64_t lucas_sys_setsockopt(lucas_state_t *st,
     (void)_3; (void)_4; (void)_5;
     if (fd >= LUCAS_MAX_FDS || st->fds[fd].kind != LUCAS_FD_SOCKET)
         return -(int64_t)LX_EBADF;
-    printf("[sotnet-α] pid=%d setsockopt(fd=%lu, level=%lu, opt=%lu) → 0 (stub)\n",
+    printf("[sotnet-] pid=%d setsockopt(fd=%lu, level=%lu, opt=%lu) → 0 (stub)\n",
            st->synthetic_pid, (unsigned long)fd,
            (unsigned long)level, (unsigned long)optname);
     return 0;
@@ -4202,12 +4273,12 @@ int64_t lucas_sys_getsockopt(lucas_state_t *st,
             uint32_t actual = sizeof(val);
             (void)lucas_copy_to_client(st, (uintptr_t)optlen, &actual, sizeof(actual));
         }
-        printf("[sotnet-α] pid=%d getsockopt(fd=%lu, SOL_SOCKET, %s) → %d\n",
+        printf("[sotnet-] pid=%d getsockopt(fd=%lu, SOL_SOCKET, %s) → %d\n",
                st->synthetic_pid, (unsigned long)fd,
                optname == 3 ? "SO_TYPE" : "SO_ERROR", (int)val);
         return 0;
     }
-    printf("[sotnet-α] pid=%d getsockopt(fd=%lu, level=%lu, opt=%lu) → 0 (stub)\n",
+    printf("[sotnet-] pid=%d getsockopt(fd=%lu, level=%lu, opt=%lu) → 0 (stub)\n",
            st->synthetic_pid, (unsigned long)fd,
            (unsigned long)level, (unsigned long)optname);
     return 0;
@@ -4266,7 +4337,7 @@ int64_t lucas_sys_socketpair(lucas_state_t *st,
         st->fds[fd2].kind = LUCAS_FD_INVALID;
         return -(int64_t)LX_EFAULT;
     }
-    printf("[sotnet-α] pid=%d socketpair(family=%lu, type=%lu) → fds=[%d, %d] (%s)\n",
+    printf("[sotnet-] pid=%d socketpair(family=%lu, type=%lu) → fds=[%d, %d] (%s)\n",
            st->synthetic_pid,
            (unsigned long)family, (unsigned long)type, fd1, fd2,
            connected ? "connected channel" : "stub");

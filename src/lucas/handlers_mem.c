@@ -4,7 +4,7 @@
  * L1 scope: brk grows a contiguous heap region; mmap supports only
  * MAP_ANONYMOUS|MAP_PRIVATE (added in T18).
  *
- * obsd-γ: guard pages + ASLR jitter in lucas_sys_mmap (spec §12.7.3).
+ * obsd-: guard pages + ASLR jitter in lucas_sys_mmap (spec §12.7.3).
  */
 
 #include "handlers.h"
@@ -1350,7 +1350,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
         st->mmap_high_water = end + 4096;  /* one-page guard gap */
     }
 
-    /* OBSD-ε XONLY / W⊕X enforcement.  Reject contradictory combos
+    /* OBSD- XONLY / W⊕X enforcement.  Reject contradictory combos
      * outright; downgrade EXEC-only to read-only (closest seL4 has
      * to pure execute-only on x86_64).  Mirror of OpenBSD mprotect
      * semantics adapted for capability-based MMU.  File-backed seeding
@@ -1374,7 +1374,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
             } else {
                 /* W⊕X violation · OpenBSD rejects this outright.  We log + reject
                  * with -EINVAL.  Anomaly logs this as an exploit indicator. */
-                printf("[obsd-ε] W^X violation pid=%d prot=0x%lx · rejecting (file-backed)\n",
+                printf("[obsd-] W^X violation pid=%d prot=0x%lx · rejecting (file-backed)\n",
                        st->synthetic_pid, (unsigned long)prot);
                 return -(int64_t)22;  /* -EINVAL */
             }
@@ -1733,7 +1733,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
     }
 
 #ifdef CONFIG_X86_MPK
-    /* OBSD-η · attach protection key 1 to execute-only mappings.
+    /* OBSD- · attach protection key 1 to execute-only mappings.
      * Combined with the orch-startup PKRU config that sets key 1 = AD,
      * this gives pure execute-only: malware can jump to .text but
      * cannot read its bytes back (defeats ROP gadget scouting). */
@@ -2032,10 +2032,10 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         if (st->mmap_high_water == 0) {
             st->mmap_high_water = LUCAS_MMAP_BASE;
         }
-        /* obsd-γ (§12.7.3): jitter base by 0-15 pages before each
+        /* obsd- (§12.7.3): jitter base by 0-15 pages before each
          * allocation so successive mmaps don't land on predictable
          * addresses (ASLR).  arc4random is seeded at orch BOOTSTRAP
-         * (obsd-β). */
+         * (obsd-). */
         jitter_pages = sotos_arc4random_uniform(16);
         chosen_vaddr = st->mmap_high_water + (uintptr_t)jitter_pages * 4096;
         /* Wine-prep · skip past any reserved Windows window (LUCAS_MMAP_BASE
@@ -2045,13 +2045,13 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         /* Round the end of the mapped region up to a page boundary. */
         uintptr_t end = (chosen_vaddr + length + 0xFFFUL) & ~0xFFFUL;
 
-        /* obsd-γ: leave a 1-page guard gap so any overrun past `end`
+        /* obsd-: leave a 1-page guard gap so any overrun past `end`
          * hits an unmapped page and page-faults rather than silently
          * corrupting the next allocation. */
         st->mmap_high_water = end + 4096;
     }
 
-    /* OBSD-ε XONLY / W⊕X enforcement.  Reject contradictory combos
+    /* OBSD- XONLY / W⊕X enforcement.  Reject contradictory combos
      * outright; downgrade EXEC-only to read-only (closest seL4 has
      * to pure execute-only on x86_64).  Mirror of OpenBSD mprotect
      * semantics adapted for capability-based MMU. */
@@ -2071,7 +2071,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         } else {
             /* W⊕X violation · OpenBSD rejects this outright.  We log + reject
              * with -EINVAL.  Anomaly logs this as an exploit indicator. */
-            printf("[obsd-ε] W^X violation pid=%d prot=0x%lx · rejecting\n",
+            printf("[obsd-] W^X violation pid=%d prot=0x%lx · rejecting\n",
                    st->synthetic_pid, (unsigned long)prot);
             return -(int64_t)22;  /* -EINVAL */
         }
@@ -2255,7 +2255,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     }
 
 #ifdef CONFIG_X86_MPK
-    /* OBSD-η · attach protection key 1 to execute-only mappings.
+    /* OBSD- · attach protection key 1 to execute-only mappings.
      * Combined with the orch-startup PKRU config that sets key 1 = AD,
      * this gives pure execute-only: malware can jump to .text but
      * cannot read its bytes back (defeats ROP gadget scouting).
@@ -2276,15 +2276,15 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     }
 #endif
 
-    /* obsd-γ: log every successful anonymous mmap for visibility.
+    /* obsd-: log every successful anonymous mmap for visibility.
      * guard@ is the first byte of the unmapped guard page past the
      * allocation's end.  Anomaly composition point: a VMFault on
-     * the guard page is the signal sotFS-θ uses for the overrun-
+     * the guard page is the signal sotFS- uses for the overrun-
      * detector rule (wired in L6-Phase-B, A3). */
     {
         uintptr_t end = (chosen_vaddr + length + 0xFFFUL) & ~0xFFFUL;
         if (!g_orch_quiet)
-        printf("[mmap] pid=%d obsd-γ vaddr=0x%lx len=%lu guard@0x%lx (jitter=%u pages)\n",
+        printf("[mmap] pid=%d obsd- vaddr=0x%lx len=%lu guard@0x%lx (jitter=%u pages)\n",
                st->synthetic_pid,
                (unsigned long)chosen_vaddr,
                (unsigned long)length,

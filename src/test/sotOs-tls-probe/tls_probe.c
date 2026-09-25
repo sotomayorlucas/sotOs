@@ -1,10 +1,10 @@
-/* sotOs · guest fixture · sotOs-tls-probe (sotNet γ-3-γ-2b).
+/* sotOs · guest fixture · sotOs-tls-probe (sotNet -3--2b).
  *
  * A sandboxed C TLS client: connect() to a non-local IP (→ auto-promoted to
  * Tier-2 · all socket I/O is redirected over the byte-pipe to the internal
  * responder), then drive a real TLS 1.2 handshake with a BearSSL br_ssl_client.
  * Exit proof: "[tls-probe] handshake OK · suite=0x...". Links BearSSL (guest
- * ABI) + the guest Alpine musl. No app-data exchange (that is γ-3-γ-2c). */
+ * ABI) + the guest Alpine musl. No app-data exchange (that is -3--2c). */
 #include <bearssl.h>
 #include <stdio.h>
 #include <string.h>
@@ -80,7 +80,7 @@ int main(void) {
     br_ssl_engine_get_session_parameters(&cc.eng, &sp);
     printf("[tls-probe] handshake OK · suite=0x%04x\n", (unsigned)sp.cipher_suite);
 
-    /* γ-3-γ-2c · encrypted app-data round-trip over the established session.
+    /* -3--2c · encrypted app-data round-trip over the established session.
      * Send a beacon, flush, then pump records (same blocking send()/recv() as
      * the handshake · they cross the byte-pipe to the responder) until the
      * responder's encrypted response_profile reply has been decrypted. */

@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* L11-β-2 · Option C probe · bump from 1 MiB → 16 MiB so root can track
+/* L11--2 · Option C probe · bump from 1 MiB → 16 MiB so root can track
  * the ~6500 frame caps needed to load sotOs-lucas-orch.elf (26 MiB after
  * embedding CPython 3.12 static into its CPIO archive).
  * Untyped memory itself is plenty (QEMU gives ~1 GB); the bottleneck was
@@ -163,7 +163,7 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
         return err_ep;
     }
 
-    /* L11-β-2 · Configure with a larger CNode.  17 bits (131072 slots) held
+    /* L11--2 · Configure with a larger CNode.  17 bits (131072 slots) held
      * Python, but `apt-get update` over the FULL trixie index is the heavy-tail
      * consumer: its 256 MiB arena holds a ~156 MiB pkgCache = ~40k frame cslots
      * BORROWED from this CNode (arena.c heavy_cspace_alloc → orch allocman), and

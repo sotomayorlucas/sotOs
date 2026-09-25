@@ -31,7 +31,7 @@
  * from MR(1) and route to the local sotfs_wal_log_* function. */
 #include <sotfs/wal.h>
 #include <sotfs/wal_ipc.h>
-/* γ · F_persistence PR 7 · cross-process sotfs inode stat.
+/*  · F_persistence PR 7 · cross-process sotfs inode stat.
  * sotinit / sotcron seL4_Call ORCH_OP_F_PERSIST_STAT to query the
  * in-orch sotfs_graph (via backends_sotfs_get_graph) for an inode's
  * functor_persistence byte · keeps the graph singleton local to orch. */
@@ -53,7 +53,7 @@
 #include <lucas/truth.h>       /* truth_list_processes (sotabi OP_STATS reply) */
 #include <lucas/persona_session.h> /* M3 · per-session persona context (lucas_persona_t) */
 #include <libsot/sot_session.h>/* sot_session_list  (sotabi OP_STATS reply) */
-/* β · init-cron PR 6 · orch forwards each PROCD_EV_PROC_EXITED into
+/*  · init-cron PR 6 · orch forwards each PROCD_EV_PROC_EXITED into
  * sotinit's listen EP as a one-way SOTINIT_OP_PROC_EXITED notification.
  * sotinit applies its per-unit Restart= policy (no / on-failure /
  * always) with a 500 ms TSC backoff.  Forward is best-effort: NBSend
@@ -80,7 +80,7 @@ extern int orch_spawn_native(const char *binname, const void *elf_bytes,
                                seL4_CPtr extra_cap_in_orch,
                                seL4_CPtr extra_cap_in_orch_2,
                                seL4_CPtr *out_shell_ep);
-/* sotFS-β-Phase-B · STO endpoint accessor from sotbox_table.c */
+/* sotFS--Phase-B · STO endpoint accessor from sotbox_table.c */
 extern void orch_set_sto_ep(seL4_CPtr ep);
 /* L5: profile selector in the static VFS backend (typed per vfs.h). */
 #include <lucas/vfs.h>
@@ -206,7 +206,7 @@ static int oproot_read_at(const char *path, uint32_t off, uint8_t *out, uint32_t
     if (oproot_is_sysroot(path)) return lucas_sysroot_read_abs_at(path, out, max, (int64_t)off);
     return lucas_sotfs_read_at(path, off, out, max);
 }
-/* γ · F_persistence PR 7 · accessor returning the singleton sotfs graph
+/*  · F_persistence PR 7 · accessor returning the singleton sotfs graph
  * lucas/backends_sotfs.c lazily initialises.  Defined non-static in that
  * TU · the same symbol simreboot.c uses to drive replay-apply.  Returns
  * NULL only if lazy_init hasn't fired yet (impossible after the first
@@ -236,7 +236,7 @@ extern vspace_t *orch_parent_vspace_ptr(void);
 extern int       orch_env_init(void);
 extern seL4_CPtr orch_get_anomaly_ep(void);
 
-/* OBSD-η · TPM driver hooks (sibling unit T2 provides strong defs in
+/* OBSD- · TPM driver hooks (sibling unit T2 provides strong defs in
  * src/orch/tpm.c).  Until T2 lands we keep the orch build green with
  * weak fallbacks that report "TPM unavailable" · sotShell prints the
  * graceful "TPM not available" message and exits with rc=0. */
@@ -1502,6 +1502,62 @@ static void dave_run(const char *what, const void *pe, unsigned long sz,
     g_validate_used[0] = true;
     orch_fault_loop(orch_get_fault_ep());
     g_validate_used[0] = false;
+}
+
+/* ── UN .exe SUELTO, POR NOMBRE ────────────────────────────────────────────
+ *
+ * El analogo Windows del `run /tmp/<elf>`: se busca por nombre en
+ * binstore/rwbinstore/CPIO y se corre como caja de ABI NT.  Reusa el MISMO
+ * `dave_run` que la bateria; el ABI (PE/PE32/Mach-O) lo decide el spawn por el
+ * magic, no aca — un `.macho` se reconoce y se rechaza con su motivo, igual
+ * que en el Hito 9. */
+static void orch_handle_dave_run(const char *name)
+{
+    const void *pe = NULL; unsigned long sz = 0; const char *src = "?";
+    if (spawn_load_elf(name, &pe, &sz, &src) != 0) {
+        printf("[dave] run '%s' · NO esta en el binstore/sotfs/CPIO\n", name);
+        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+        return;
+    }
+    printf("[dave] === '%s' · %lu bytes via %s ===\n", name, sz, src);
+    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+    if (g_validate_used[0]) { printf("[dave] pool slot 0 ocupado · ABORT\n"); return; }
+    dave_run(name, pe, sz, 0, "un .exe suelto");
+}
+
+/* Los DOS inventarios · `dave list` (Windows) y `linux-bins` (Linux).  Salen
+ * del MISMO binstore, filtrados por sufijo: es la forma de responder «que hay
+ * para correr, y de que lado», sin hardcodear listas en el handler. */
+static int name_has_suffix(const char *n, const char *suf)
+{
+    size_t nl = strlen(n), sl = strlen(suf);
+    return nl >= sl && strcmp(n + nl - sl, suf) == 0;
+}
+
+static void orch_handle_dave_list(void)
+{
+    static char names[SOTFS_BINSTORE_MAX_ENTRIES][SOTFS_BINSTORE_NAME_BYTES];
+    long n = binstore_list_names(names, SOTFS_BINSTORE_MAX_ENTRIES);
+    if (n < 0) { printf("[dave] list · binstore no disponible (rc=%ld)\n", n);
+                 seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0)); return; }
+    printf("[dave] .exe/.macho disponibles · correr con `dave <nombre>`:\n");
+    for (long i = 0; i < n; ++i)
+        if (name_has_suffix(names[i], ".exe") || name_has_suffix(names[i], ".macho"))
+            printf("  %s\n", names[i]);
+    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+}
+
+static void orch_handle_linux_bins(void)
+{
+    static char names[SOTFS_BINSTORE_MAX_ENTRIES][SOTFS_BINSTORE_NAME_BYTES];
+    long n = binstore_list_names(names, SOTFS_BINSTORE_MAX_ENTRIES);
+    if (n < 0) { printf("[linux-bins] binstore no disponible (rc=%ld)\n", n);
+                 seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0)); return; }
+    printf("[linux-bins] binarios Linux del binstore (coreutils por persona con prefijo <distro>-):\n");
+    for (long i = 0; i < n; ++i)
+        if (!name_has_suffix(names[i], ".exe") && !name_has_suffix(names[i], ".macho"))
+            printf("  %s\n", names[i]);
+    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
 }
 
 /* ── UN .exe CONOCIDO Y REAL · whoami.exe de Windows 11 ───────────────────
@@ -3202,7 +3258,7 @@ static uint16_t      g_ssh_shell_conn   = 0;   /* conn_id of the live SSH shell 
  * spawn (apk/apt) whose exec session already closed cannot bleed its late output
  * into the next session's channel. */
 uint16_t orch_live_ssh_conn(void) { return g_ssh_shell_conn; }
-/* Override sotnet's weak tcp_conn_protected: the δ idle-reaper (tcp_timer.c) must NOT
+/* Override sotnet's weak tcp_conn_protected: the  idle-reaper (tcp_timer.c) must NOT
  * free the live interactive SSH shell conn — it is legitimately long-lived and idle
  * between keystrokes (no TX), unlike a stuck/abandoned deception conn. */
 int tcp_conn_protected(uint16_t conn_id) { return conn_id != 0 && conn_id == g_ssh_shell_conn; }
@@ -3615,7 +3671,7 @@ seL4_CPtr orch_lwip_pit_handler(void) { return g_lwip_pit_handler; }
  * latency-critical wait4 quick-path"). */
 void *g_procd_shm_ro = NULL;
 
-/* sotNet γ-3-γ-1 · byte channel.  g_bytepipe_ready is set from
+/* sotNet -3--1 · byte channel.  g_bytepipe_ready is set from
  * bs.bytepipe_ready at BOOTSTRAP.  orch is the PRODUCER of c2p (it pushes the
  * bytes a redirected sendto carried) and the CONSUMER of p2c (it drains the
  * responder's reply).  g_p2c_rd is orch's private read cursor into p2c. */
@@ -3648,7 +3704,7 @@ seL4_CPtr orch_wayland_pd_cap(void) { return g_wayland_pd_cap; }
 static seL4_CPtr g_wayland_canary_ep = 0;
 seL4_CPtr orch_wayland_canary_ep(void) { return g_wayland_canary_ep; }
 
-/* sotNet γ-3-γ-1 · drain any reply bytes the responder pushed into p2c and
+/* sotNet -3--1 · drain any reply bytes the responder pushed into p2c and
  * deliver them to the addressed sotbox's recv queue.  Cursor-driven and
  * idempotent: safe to call both opportunistically (every main-loop pass) and
  * on the responder's NBSend wake.  Decoupled from the wake — a dropped doorbell
@@ -3679,7 +3735,7 @@ static void orch_bytepipe_drain_p2c(void)
      * the recvfrom stream advances it). */
     uint32_t pid = p2c->meta_pid;
 
-    /* γ-3-γ-2b · STREAM mode: a real Tier-2 sotbox owns its p2c stream.
+    /* -3--2b · STREAM mode: a real Tier-2 sotbox owns its p2c stream.
      *  - parked on recvfrom → wake it; the wake drains p2c (recvfrom_deliver).
      *  - running (not parked) → leave the bytes; its next recvfrom drains them.
      * Either way orch does NOT consume here (single consumer · shared cursor). */
@@ -3690,7 +3746,7 @@ static void orch_bytepipe_drain_p2c(void)
         return;
     }
 
-    /* γ-3-γ-1 · synthetic boot probe (pid=99 · no real recv consumer) ·
+    /* -3--1 · synthetic boot probe (pid=99 · no real recv consumer) ·
      * drain to the pending_recv queue (preserves the SOTNET·bytepipe gate). */
     uint8_t  body[SOTNET_RECV_BODY_MAX];
     uint32_t got = bytepipe_pull(p2c, &g_p2c_rd, body, sizeof(body));
@@ -3844,7 +3900,7 @@ void orch_ssh_shell_kick_out(void)
         seL4_NBSend(ep, seL4_MessageInfo_new(ORCH_OP_SYNTH_INBOUND, 0, 0, 0));
 }
 
-/* γ-3-γ-2b · pull up to `max` bytes from p2c via the SHARED read cursor (the
+/* -3--2b · pull up to `max` bytes from p2c via the SHARED read cursor (the
  * sole p2c consumer for real sotboxes · called from recvfrom_deliver). */
 uint32_t orch_bytepipe_p2c_pull(uint8_t *dst, uint32_t max)
 {
@@ -3853,21 +3909,21 @@ uint32_t orch_bytepipe_p2c_pull(uint8_t *dst, uint32_t max)
     return bytepipe_pull(p2c, &g_p2c_rd, dst, max);
 }
 
-/* β · PR 5 · sotinit listen EP cap in orch's CSpace.  Captured from the
+/*  · PR 5 · sotinit listen EP cap in orch's CSpace.  Captured from the
  * BOOTSTRAP message (bs.sotinit_listen_ep_slot) so the ORCH_OP_SPAWN_NATIVE
  * handler can forward the same slot to sotShell as argv[3].  0 if root
  * did not pre-spawn sotinit or the mint failed · sotShell's
  * cmd_systemctl short-circuits with "sotinit EP not available". */
 static seL4_CPtr           g_sotinit_listen_ep = 0;
 
-/* β · PR 9 · sotcron listen EP cap in orch's CSpace.  Captured from the
+/*  · PR 9 · sotcron listen EP cap in orch's CSpace.  Captured from the
  * BOOTSTRAP message (bs.sotcron_listen_ep_slot) so the ORCH_OP_SPAWN_NATIVE
  * handler can forward the same slot to sotShell as argv[4].  0 if root
  * did not pre-spawn sotcron or the mint failed · sotShell's cmd_cron
  * short-circuits with "sotcron EP not available". */
 static seL4_CPtr           g_sotcron_listen_ep = 0;
 
-/* α · PR 4 · WAL writer gate for orch-internal callers (lucas/handlers_net.c
+/*  · PR 4 · WAL writer gate for orch-internal callers (lucas/handlers_net.c
  * → sotfs_wal_log_sotnet_synth, sotguard_emit → sotfs_wal_log_anomaly_ev).
  * Set to 1 after BOOTSTRAP completes · orch hosts sotos-sotfs as a linked
  * library so the writes are direct calls (no IPC).  This is the LOCAL
@@ -3877,7 +3933,7 @@ int g_wal_attached = 0;
 
 /* Forward declaration · the audit-trail bridge in orch_procd_drain
  * (PR 15) calls orch_anomaly_log_append which is defined below.
- * α · PR 9 · v0.26.0 · NOT static so wal.c (via weak-symbol bridge
+ *  · PR 9 · v0.26.0 · NOT static so wal.c (via weak-symbol bridge
  * sotfs_wal_audit_emit) and simreboot.c can append audit events
  * directly into the anomaly-log ring without going through IPC. */
 void orch_anomaly_log_append(uint32_t pid, uint16_t kind,
@@ -4021,7 +4077,7 @@ static void orch_procd_drain(void)
              * g_procd_shm_ro at drain time · no procd→orch seL4_Call). */
             orch_procd_wal_mirror_slot((uint32_t)buf[i].slot);
 
-            /* β · init-cron PR 6 · forward PROC_EXITED to sotinit so it
+            /*  · init-cron PR 6 · forward PROC_EXITED to sotinit so it
              * can apply Restart= policy.  One-way NBSend so orch never
              * blocks on sotinit · if sotinit isn't currently in seL4_Recv
              * the message is dropped and the next event resyncs.  We do
@@ -4088,7 +4144,7 @@ int orch_anomaly_log_snapshot(orch_anomaly_log_entry_t *out, int max)
     return n;
 }
 
-/* α · PR 9 · v0.26.0-persistence-substrate · strong override of the
+/*  · PR 9 · v0.26.0-persistence-substrate · strong override of the
  * weak no-op stub defined in src/sotfs/wal.c.  Routes WAL/replay audit
  * events from inside sotos-sotfs (which has no orch headers) into the
  * in-orch anomaly-log ring so sotShell `anomaly-log` surfaces them
@@ -4166,7 +4222,7 @@ int main(int argc, char *argv[]) {
          * Cost: one syscall per loop iter when nothing is pending. */
         orch_procd_drain();
 
-        /* sotNet γ-3-γ-1 · drain any responder reply bytes parked in p2c
+        /* sotNet -3--1 · drain any responder reply bytes parked in p2c
          * (before the blocking Recv · same IPC-buffer ordering rule). */
         orch_bytepipe_drain_p2c();
         /* N2-T · drain inbound reply frames (in_p2c) → tcp_send_data by conn_id. */
@@ -4285,7 +4341,7 @@ int main(int argc, char *argv[]) {
                        (unsigned long)g_procd_ntf, g_procd_shm_ro,
                        g_procd_shm_ro ? "xvm-drain pending" : "NTF-only");
 
-                /* sotNet γ-3-γ-1 · capture byte-channel readiness + init the
+                /* sotNet -3--1 · capture byte-channel readiness + init the
                  * c2p ring (orch is its producer).  Idle until a redirected
                  * sendto pushes bytes; the responder reads our magic to
                  * confirm the cross-vspace mapping is live. */
@@ -4340,7 +4396,7 @@ int main(int argc, char *argv[]) {
                            g_procd_set_tier_ep ? "active" : "absent · OP_SET_TIER disabled");
                 }
 
-                /* β · PR 5 · capture sotinit's listen EP slot so the
+                /*  · PR 5 · capture sotinit's listen EP slot so the
                  * SPAWN_NATIVE handler can forward it to sotShell as
                  * argv[3] for operator-driven `systemctl` queries.  0 if
                  * sotinit wasn't pre-spawned · sotShell short-circuits
@@ -4350,7 +4406,7 @@ int main(int argc, char *argv[]) {
                        (unsigned long)g_sotinit_listen_ep,
                        g_sotinit_listen_ep ? "active" : "absent · systemctl disabled");
 
-                /* β · PR 9 · capture sotcron's listen EP slot so the
+                /*  · PR 9 · capture sotcron's listen EP slot so the
                  * SPAWN_NATIVE handler can forward it to sotShell as
                  * argv[4] for operator-driven `cron` queries.  0 if
                  * sotcron wasn't pre-spawned · sotShell short-circuits
@@ -4380,7 +4436,7 @@ int main(int argc, char *argv[]) {
                     printf("[orch] orch_bootstrap_init failed (rc=%d)\n", rc);
                 } else {
                     bootstrapped = true;
-                    /* α · PR 4 · activate the in-process WAL writer gate.
+                    /*  · PR 4 · activate the in-process WAL writer gate.
                      * sotos-sotfs is linked into orch via sotOs-lucas;
                      * bootstrap completed so sotfs_wal_init has run (in
                      * orch_bootstrap_init via the storage_virtio_blk or
@@ -4631,7 +4687,7 @@ int main(int argc, char *argv[]) {
                                 pinr == ORCH_PERSONA_PIN_DEFAULT) ? "OK" : "FAIL");
                     }
 
-                    /* sotFS-β-Phase-B · spawn sotOs-sto from orch's own VKA
+                    /* sotFS--Phase-B · spawn sotOs-sto from orch's own VKA
                      * so sto_local.c can do real seL4_Call IPC.  The ELF is in
                      * orch's CPIO archive (added by orch/CMakeLists.txt). */
                     const void *sto_elf = NULL;
@@ -4934,6 +4990,24 @@ int main(int argc, char *argv[]) {
                 orch_handle_dave();     /* daVE Hito 1a · un PE32+ como caja NT */
                 break;
             }
+            case ORCH_OP_DAVE_RUN: {
+                if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
+                char nm[64];
+                memset(nm, 0, sizeof(nm));
+                for (int k = 0; k < 8; ++k) { seL4_Word w = seL4_GetMR(k); memcpy(nm + k * 8, &w, 8); }
+                orch_handle_dave_run(nm);
+                break;
+            }
+            case ORCH_OP_DAVE_LIST: {
+                if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
+                orch_handle_dave_list();
+                break;
+            }
+            case ORCH_OP_LINUX_BINS: {
+                if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
+                orch_handle_linux_bins();
+                break;
+            }
             case ORCH_OP_INSTALL: {
                 if (!bootstrapped) { seL4_Reply(seL4_MessageInfo_new(1,0,0,0)); break; }
                 orch_handle_install(); /* install-arc P0.2 · dpkg-deb -x extracts a real tree */
@@ -5120,13 +5194,13 @@ int main(int argc, char *argv[]) {
                        msg.binname, elf_size);
 
                 seL4_CPtr shell_ep = 0;
-                /* β · PR 5 · forward the sotinit listen EP to sotShell so the
+                /*  · PR 5 · forward the sotinit listen EP to sotShell so the
                  * operator can drive `systemctl <action> <unit>` directly.
                  * g_sotinit_listen_ep is 0 when sotinit wasn't pre-spawned ·
                  * orch_spawn_native skips the mint silently and the child
                  * sees "0" in argv[3].
                  *
-                 * β · PR 9 · also forward the sotcron listen EP so the
+                 *  · PR 9 · also forward the sotcron listen EP so the
                  * operator can drive `cron list` / `cron now <timer>`
                  * directly.  g_sotcron_listen_ep is 0 when sotcron wasn't
                  * pre-spawned · same silent-skip pattern · sotShell sees
@@ -5150,7 +5224,7 @@ int main(int argc, char *argv[]) {
                                                    * (live SSH attacker) services sotctl too */
                     bool shell_done = false;
                     while (!shell_done) {
-                        /* sotNet γ-3-γ-1 · drain any responder reply bytes parked
+                        /* sotNet -3--1 · drain any responder reply bytes parked
                          * in p2c between shell commands (orch lives in this nested
                          * loop during the interactive session · same IPC-buffer
                          * ordering rule · before the blocking shell Recv). */
@@ -5572,7 +5646,7 @@ int main(int argc, char *argv[]) {
                             seL4_Reply(seL4_MessageInfo_new(drc == 0 ? 0 : 1, 0, 0, 0));
                             printf("[orch] sotShell DNS_INSTALL domain=%s rc=%d\n", domain, drc);
                         } else if (shell_op == ORCH_OP_SYNTH_RESPONSE) {
-                            /* sotNet-γ Phase 3-C · synth server sends synthetic
+                            /* sotNet- Phase 3-C · synth server sends synthetic
                              * response back for a Tier 2 sotbox's sendto.
                              * Phase 3-D will enqueue in sotnet's pending-recv queue;
                              * Phase 3-C just logs the close-the-loop arrival. */
@@ -5598,9 +5672,9 @@ int main(int argc, char *argv[]) {
                                    ((pr_src_port & 0xFF) << 8) | ((pr_src_port >> 8) & 0xFF),
                                    pr_body_len, pr_body,
                                    pr_body_len > 40 ? "..." : "");
-                            /* γ Phase 3-D-2 · stash payload in sotnet pending_recv
+                            /*  Phase 3-D-2 · stash payload in sotnet pending_recv
                              * queue keyed by (pid, src_ip, src_port); LUCAS recvfrom
-                             * dispatch (δ-D-3) will dequeue on next syscall. */
+                             * dispatch (-D-3) will dequeue on next syscall. */
                             {
                                 uint8_t src_ip[4] = {
                                     (uint8_t)(pr_src_ip & 0xFF),
@@ -5614,7 +5688,7 @@ int main(int argc, char *argv[]) {
                             }
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                         } else if (shell_op == ORCH_OP_SYNTH_TRIGGER) {
-                            /* sotNet-γ Phase 3-D-2 · operator-driven synth
+                            /* sotNet- Phase 3-D-2 · operator-driven synth
                              * redirect demo · sotShell `synth-trigger` cmd.
                              * Synthesize a Tier 2 sendto-style redirect using
                              * the operator pid anomaly (99 · same convention
@@ -5629,7 +5703,7 @@ int main(int argc, char *argv[]) {
                                                     pt_port_be, /*len=*/16);
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                         } else if (shell_op == ORCH_OP_SYNTH_QUEUE_DUMP) {
-                            /* γ Phase 3-D-2 · sotShell `synth-queue` cmd:
+                            /*  Phase 3-D-2 · sotShell `synth-queue` cmd:
                              * dump in-orch sotnet pending_recv table.  No
                              * payload either direction · printing happens
                              * orch-side via sotnet_recv_dump(). */
@@ -5637,7 +5711,7 @@ int main(int argc, char *argv[]) {
                             sotnet_recv_dump();
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                         } else if (shell_op == ORCH_OP_SYNTH_INSTALL) {
-                            /* γ-3-ε · relay an operator response_profile-install to the
+                            /* -3- · relay an operator response_profile-install to the
                              * synth server (NBSend · fire-and-forget · same
                              * non-blocking pattern as the redirect path · must
                              * NOT seL4_Call here, which would clobber the
@@ -5670,7 +5744,7 @@ int main(int argc, char *argv[]) {
                             for (uint16_t k = 0; k < total; ++k) {
                                 uint16_t idx = (uint16_t)((start + k) % ORCH_ANOMALY_LOG_MAX);
                                 slog_reply.entries[k] = g_anomaly_log[idx];
-                                /* S-PID · attach the OBSD-ζ display_pid the
+                                /* S-PID · attach the OBSD- display_pid the
                                  * sotbox sees through getpid().  Translation
                                  * happens here at display-time so the on-wire
                                  * producer side (orch_anomaly_log_append)
@@ -5807,7 +5881,7 @@ int main(int argc, char *argv[]) {
                             printf("[orch] QUERY_TRACE_GRAPH offset=%u total=%u page=%u\n",
                                    offset, gr.total_len, gr.page_len);
                         } else if (shell_op == ORCH_OP_TPM_PCRS) {
-                            /* OBSD-η · operator reads PCR 8/9/10 (sotBoot bank). */
+                            /* OBSD- · operator reads PCR 8/9/10 (sotBoot bank). */
                             orch_tpm_pcrs_reply_t tpm_reply;
                             memset(&tpm_reply, 0, sizeof(tpm_reply));
                             if (tpm_is_available()) {
@@ -5823,7 +5897,7 @@ int main(int argc, char *argv[]) {
                             printf("[orch] sotShell TPM_PCRS served (available=%u)\n",
                                    (unsigned)tpm_reply.available);
                         } else if (shell_op == ORCH_OP_TPM_QUOTE) {
-                            /* OBSD-η · operator requests TPM quote over a nonce.
+                            /* OBSD- · operator requests TPM quote over a nonce.
                              * MR(0) = nonce_len (bytes, 0..TPM_QUOTE_MAX_NONCE),
                              * MR(1..) = nonce bytes packed 8/word. */
                             uint32_t nonce_len = (uint32_t)seL4_GetMR(0);
@@ -6072,7 +6146,7 @@ int main(int argc, char *argv[]) {
                                 }
                             }
                         } else if (shell_op == SOTOS_OP_SIMREBOOT) {
-                            /* α · PR 7 · sotShell-driven userspace-only reset
+                            /*  · PR 7 · sotShell-driven userspace-only reset
                              * cascade.  Drives sotfs CHECKPOINT write + replay
                              * apply in orch's vspace (where sotfs is linked).
                              * See src/orch/simreboot.c for the 5-phase logic
@@ -6132,6 +6206,15 @@ int main(int argc, char *argv[]) {
                         } else if (shell_op == ORCH_OP_DAVE) {
                             /* daVE Hito 1a · un PE32+ x64 como caja de ABI NT. */
                             orch_handle_dave();
+                        } else if (shell_op == ORCH_OP_DAVE_RUN) {
+                            char nm[64];
+                            memset(nm, 0, sizeof(nm));
+                            for (int k = 0; k < 8; ++k) { seL4_Word w = seL4_GetMR(k); memcpy(nm + k * 8, &w, 8); }
+                            orch_handle_dave_run(nm);
+                        } else if (shell_op == ORCH_OP_DAVE_LIST) {
+                            orch_handle_dave_list();
+                        } else if (shell_op == ORCH_OP_LINUX_BINS) {
+                            orch_handle_linux_bins();
                         } else if (shell_op == ORCH_OP_GLIBCDYN) {
                             /* compat-host · glibc-dynamic PIE via real ld-linux · same contract. */
                             orch_handle_glibcdyn();
@@ -6456,8 +6539,8 @@ int main(int argc, char *argv[]) {
                 break;
             }
             case ORCH_OP_SYNTH_RESPONSE: {
-                /* sotNet-γ · responder signals that a reply is ready.
-                 * γ-3-γ-1 byte-channel path: the reply bytes are in p2c and
+                /* sotNet- · responder signals that a reply is ready.
+                 * -3--1 byte-channel path: the reply bytes are in p2c and
                  * this is a bare NBSend wake (no MRs, no reply expected) · the
                  * loop-top drain already delivers it, but drain here too for
                  * immediacy. */
@@ -6508,7 +6591,7 @@ int main(int argc, char *argv[]) {
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
                 return 0;
             }
-            /* γ · F_persistence PR 5 · cross-process audit emission.
+            /*  · F_persistence PR 5 · cross-process audit emission.
              *
              * sotinit / sotcron seL4_Call here to land their audit events
              * in orch's anomaly_log ring (same buffer sotShell queries via
@@ -6526,7 +6609,7 @@ int main(int argc, char *argv[]) {
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 1));
                 break;
             }
-            /* γ · F_persistence PR 7 · sotfs inode stat for F_persistence.
+            /*  · F_persistence PR 7 · sotfs inode stat for F_persistence.
              *
              * sotinit_sotfs_scan (and the sotcron sister scan from PR 9)
              * seL4_Calls here with a 128-byte path packed into MR(0..15).
@@ -6560,7 +6643,7 @@ int main(int argc, char *argv[]) {
                 seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 2));
                 break;
             }
-            /* α · PR 4 · cross-process WAL writer EP.
+            /*  · PR 4 · cross-process WAL writer EP.
              * Path D siblings (procd, anomaly) call this op to mirror
              * their proc_t / event mutations into the sotfs WAL · sotfs
              * lives inside orch as a linked library so we just unpack the

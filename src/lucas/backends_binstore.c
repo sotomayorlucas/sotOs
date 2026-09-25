@@ -108,6 +108,16 @@ long binstore_read(const char *name, void *buf, size_t cap)
     return (long)copied;
 }
 
+long binstore_list_names(char (*names)[SOTFS_BINSTORE_NAME_BYTES], uint32_t max)
+{
+    if (binstore_lazy_init() != 0) return -2;
+    if (!names || max == 0) return -22;
+    uint32_t n = g_bs_header.count < max ? g_bs_header.count : max;
+    for (uint32_t i = 0; i < n; ++i)
+        memcpy(names[i], g_bs_header.entries[i].name, SOTFS_BINSTORE_NAME_BYTES);
+    return (long)n;
+}
+
 void binstore_selftest(void)
 {
     if (binstore_lazy_init() != 0) {

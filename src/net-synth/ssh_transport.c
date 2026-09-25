@@ -1,10 +1,10 @@
-/* sotOs · net-synth · SSH-2.0 transport — arc-ζ1 cleartext KEX.
+/* sotOs · net-synth · SSH-2.0 transport — arc-1 cleartext KEX.
  *
  * Replaces the banner-only :22 response_profile with a REAL SSH key exchange:
  * version exchange + concrete KEXINIT + curve25519-sha256 ECDH + an
  * rsa-sha2-256 host-key signature over the exchange hash + KEX_ECDH_REPLY +
  * NEWKEYS, built on BearSSL primitives (X25519, SHA-256, RSA PKCS#1 sign).
- * The host key reuses the honeypot's existing RSA-2048 credential. ζ2 will add
+ * The host key reuses the honeypot's existing RSA-2048 credential. 2 will add
  * the AES-CTR/HMAC encrypted layer + userauth. NOT a security boundary — a
  * deception responder; entropy is honeypot-grade (rdtsc).
  *
@@ -49,10 +49,10 @@ static void ssh_slot_init(ssh_conn_t *c, uint16_t conn_id) {
 /* Find-or-allocate the slot for conn_id. `fresh_connect` (the len==0 ESTABLISHED
  * greet) means a NEW TCP connection — reset any stale slot for this conn_id so a
  * reused conn_id (the 16-bit counter wraps) starts clean and re-greets. With no
- * CONN_CLOSE hook in ζ1, slot reclamation relies on (a) fresh-reset on reuse and
+ * CONN_CLOSE hook in 1, slot reclamation relies on (a) fresh-reset on reuse and
  * (b) evicting a TERMINAL slot (aborted or completed KEX) before any in-flight
  * one when the pool is full — so a flood of malformed handshakes cannot wedge an
- * active session (a CONN_CLOSE-driven free is a ζ2 follow-up). */
+ * active session (a CONN_CLOSE-driven free is a 2 follow-up). */
 static ssh_conn_t *ssh_slot(uint16_t conn_id, int fresh_connect) {
     for (int i = 0; i < SSH_SESS_MAX; ++i)
         if (g_ssh[i].used && g_ssh[i].conn_id == conn_id) {

@@ -208,6 +208,24 @@ int dave_pe_parse(const uint8_t *buf, size_t len, dave_pe_image_t *out)
     if (!rd16(buf, len, opt + 70, &dllch))      return DAVE_PE_E_SHORT;
     if (!rd32(buf, len, opt + off_ndirs, &n_dirs)) return DAVE_PE_E_SHORT;
 
+    /* SizeOfStackReserve y SizeOfStackCommit · los DEFAULT de la pila de un
+     * hilo.  Viven en el MISMO offset (+72) en los dos anchos, pero SizeOfStackReserve
+     * mide 8 bytes en PE32+ y 4 en PE32 — y SizeOfStackCommit arranca justo
+     * despues (+80 en PE32+, +76 en PE32).  Leer con el ancho equivocado no
+     * falla: da el numero del campo de al lado. */
+    out->size_of_stack_reserve = 0;
+    out->size_of_stack_commit  = 0;
+    if (out->is_pe32) {
+        uint32_t r32 = 0, c32 = 0;
+        if (!rd32(buf, len, opt + 72, &r32)) return DAVE_PE_E_SHORT;
+        if (!rd32(buf, len, opt + 76, &c32)) return DAVE_PE_E_SHORT;
+        out->size_of_stack_reserve = r32;
+        out->size_of_stack_commit  = c32;
+    } else {
+        if (!rd64(buf, len, opt + 72, &out->size_of_stack_reserve)) return DAVE_PE_E_SHORT;
+        if (!rd64(buf, len, opt + 80, &out->size_of_stack_commit))  return DAVE_PE_E_SHORT;
+    }
+
     /* Alineaciones: potencias de dos, y la de seccion nunca menor que la de
      * archivo.  Un SectionAlignment de 0 haria division por cero rio abajo; uno
      * que no es potencia de dos rompe todo el redondeo del cargador. */

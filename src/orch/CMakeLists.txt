@@ -21,7 +21,7 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     "${PROCD_ROBUST_TEST_BIN}"
     # init-cron PR 10 · lucas shellhook execve argv-rewrite fixture.
     "${SHELLHOOK_TEST_BIN}"
-    # γ · Stage 7 · F_persistence end-to-end fixture (C-static; the
+    #  · Stage 7 · F_persistence end-to-end fixture (C-static; the
     # Python simulated_attacker.py path can't run today because the
     # python312 stdlib zip is not populated in the install image).
     "${STAGE7_DEMO_BIN}"
@@ -42,7 +42,7 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # in-OS C compiler's code generation).  Always-on regression proof of the
     # W^X relaxation for st->trusted.
     "${EXECMAP_TEST_BIN}"
-    # sotNet γ-3-γ-2b · BearSSL TLS client fixture (basename tls_probe.bin).
+    # sotNet -3--2b · BearSSL TLS client fixture (basename tls_probe.bin).
     "${TLS_PROBE_BIN}"
     # L12-beta · AF_UNIX wayland-0 route fixture.
     "${WAYLAND_CONNECT_BIN}"
@@ -130,7 +130,7 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # SP2 PR4 · TCC migrated out of orch's CPIO into the sotfs binstore region.
     # tcc.bin is now resolved at runtime via spawn_load_elf (binstore-first), so
     # the CPIO copy is removed to drop ~414 KiB from orch.elf.
-# L11-β-2 · CPython 3.12 static (24 MiB) embedded · pair this with the
+# L11--2 · CPython 3.12 static (24 MiB) embedded · pair this with the
 # ALLOCATOR_STATIC_POOL_SIZE bump in src/root/bootstrap.c to handle the
 # 26 MiB orch.elf at root load time.
 # PY4 · arch_prctl_test.bin is a ~4.5 KiB asm isolator for the Python
@@ -234,28 +234,28 @@ set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
 # the sotfs source set.  Keeps the orch.elf text section budget intact.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/replay_procd.c
     PROPERTIES COMPILE_FLAGS "-Os")
-# sotNet-β-1 · virtio-net PCI discovery at -Os alongside virtio-blk.
+# sotNet--1 · virtio-net PCI discovery at -Os alongside virtio-blk.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # virtio-modern · PCI cap-chain + BAR map + negotiate + virtqueue + request/poll.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/virtio_pci_modern.c
     PROPERTIES COMPILE_FLAGS "-Os")
-# sotNet-β-3 · minimal ARP/ICMP stack.
+# sotNet--3 · minimal ARP/ICMP stack.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/sotnet.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet · N1 · DHCP client.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/dhcp.c
     PROPERTIES COMPILE_FLAGS "-Os")
-# sotNet-γ Phase 2 · Synth Internet stub.
+# sotNet- Phase 2 · Synth Internet stub.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/synth.c
     PROPERTIES COMPILE_FLAGS "-Os")
-# sotNet-ε Phase 1 · DNS deception canary domain table.
+# sotNet- Phase 1 · DNS deception canary domain table.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/dns.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet · N2 · TCP-RST visibility responder.
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp.c
     PROPERTIES COMPILE_FLAGS "-Os")
-# sotNet · arc β · pure TCP/IP fingerprint logic (leaf module).
+# sotNet · arc  · pure TCP/IP fingerprint logic (leaf module).
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotnet/tcp_fp.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # sotNet · T1 · TCP server-side 3-way handshake.

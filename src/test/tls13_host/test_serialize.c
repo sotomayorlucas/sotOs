@@ -26,7 +26,7 @@ static void test_ee(void)
     puts("PASS test_ee");
 }
 
-/* ── test: ServerHello structure (X25519 — ε1 byte-identical) ──────────── */
+/* ── test: ServerHello structure (X25519 — 1 byte-identical) ──────────── */
 static void test_serverhello(void)
 {
     uint8_t srv_pub[32]; memset(srv_pub, 0x22, 32);
@@ -76,7 +76,7 @@ static void test_serverhello(void)
     puts("PASS test_serverhello");
 }
 
-/* ── test: ServerHello key_share header for ANY group (ε2 task 5) ────────
+/* ── test: ServerHello key_share header for ANY group (2 task 5) ────────
  * For each of X25519/P-256/P-384, build a SH and byte-verify:
  *   - key_share ext header (type 0033, ext_body_len, group id, klen)
  *   - klen == on-wire key length (32/65/97) and the key bytes echoed
@@ -124,15 +124,15 @@ static void test_serverhello_groups(void)
     puts("PASS test_serverhello_groups");
 }
 
-/* ── test: HelloRetryRequest key_share group (ε2 task 5) ─────────────────
+/* ── test: HelloRetryRequest key_share group (2 task 5) ─────────────────
  * HRR carries the selected group with NO key: key_share = 00 33 00 02 <group>.
- * X25519 stays byte-identical to ε1 (00 33 00 02 00 1d); P-256 = 00 17. */
+ * X25519 stays byte-identical to 1 (00 33 00 02 00 1d); P-256 = 00 17. */
 static void test_hrr(void)
 {
     uint8_t sid[32]; memset(sid, 0x33, 32);
     uint8_t out[256];
 
-    /* X25519 HRR — ε1 byte-identical. */
+    /* X25519 HRR — 1 byte-identical. */
     size_t n = tls13_make_hrr(out, sizeof(out), 0x1301, TLS13_GROUP_X25519, sid, 32);
     /* body = 2(lver)+32(rand)+1+32(sid)+2(cs)+1(comp)+2(extlen)+6+6 = 84 */
     assert(n == 4 + 84);
@@ -182,7 +182,7 @@ static void test_finished(void)
     };
     assert(memcmp(out + 4, golden, 32) == 0);
 
-    /* ── ε3 0x1302 (SHA-384): finished_key = 0x00..0x2f, th = 0xaa*48 ──
+    /* ── 3 0x1302 (SHA-384): finished_key = 0x00..0x2f, th = 0xaa*48 ──
      * length byte 0x30 (48) + a 48-byte HMAC-SHA-384 verify_data. */
     uint8_t fk6[48]; for (int i=0;i<48;i++) fk6[i]=(uint8_t)i;
     uint8_t th6[48]; memset(th6, 0xaa, 48);

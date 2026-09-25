@@ -1,5 +1,5 @@
 /*
- * sotOs · sotNet γ-3-γ-1 · cross-vspace byte channel between orch and the
+ * sotOs · sotNet -3--1 · cross-vspace byte channel between orch and the
  * internal network responder.  Two SPSC rings:
  *   c2p (orch -> responder): RW in orch, RO in responder.  Producer = orch.
  *   p2c (responder -> orch): RW in responder, RO in orch.  Producer = responder.

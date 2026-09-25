@@ -5,7 +5,7 @@
  * Each open file occupies a slot in a fixed-size handle pool.
  *
  * Phase 2 wires the 5 DPO rewrites from sotos-sotfs into the existing
- * LUCAS VFS interface.  No persistence (Phase γ adds the WAL).
+ * LUCAS VFS interface.  No persistence (Phase  adds the WAL).
  *
  * Hard constraints (§12.6):
  *   - selftest is NOT called here; it lives in sotos-sotfs-test only.
@@ -188,7 +188,7 @@ static void sotfs_stamp_write(int inode_id)
     g_sotfs.inodes[slot].ctime_nsec = nsec;
 }
 
-/* sotFS-η · expose the graph to graph_curvature.c without coupling the header. */
+/* sotFS- · expose the graph to graph_curvature.c without coupling the header. */
 sotfs_graph_t *backends_sotfs_get_graph(void)
 {
     if (!g_initialised) return NULL;
@@ -227,7 +227,7 @@ void lucas_sotfs_session_reap(uint32_t session)
     lucas_sotfs_session_clear(session);
 }
 
-/* γ · PR 3 · apply caller's pending SOTFS hint to the just-resolved inode.
+/*  · PR 3 · apply caller's pending SOTFS hint to the just-resolved inode.
  * Reads lucas_state_t.pending_sotfs_hint (set by PR 4 right before the op),
  * stamps inode->functor_persistence on SOTFS_HINT_FUNCTOR_PERSISTENCE, and
  * clears the hint so it never bleeds across subsequent ops.  No-op when
@@ -249,14 +249,14 @@ static void apply_pending_sotfs_hint(int inode_id)
     caller->pending_sotfs_hint = 0;
 }
 
-/* sotFS-ζ · canary-installing API · atomic create-or-overwrite.
+/* sotFS- · canary-installing API · atomic create-or-overwrite.
  *
  * Path semantics: full path under /tmp (root of the sotFS mount).
  * Content is copied into the graph as a single transactional rewrite.
  * Returns 0 on success, negative errno-like on failure.
  *
  * Currently this is two underlying ops (create_file + file_write) +
- * one STO transaction.  sotFS-ζ-Phase-B will make it a single
+ * one STO transaction.  sotFS--Phase-B will make it a single
  * compound DPO rewrite once the rewrite engine supports composite
  * rules.
  */
@@ -398,7 +398,7 @@ static void lazy_init(void)
            SOTFS_MAX_INODES, SOTFS_MAX_EDGES, SOTFS_MAX_BLOCKS,
            (SOTFS_MAX_BLOCKS * SOTFS_BLOCK_SIZE) / 1024);
 
-    /* sotFS-γ Phase 2d · prefer virtio-blk if the device is ready;
+    /* sotFS- Phase 2d · prefer virtio-blk if the device is ready;
      * fall back to RAM if virtio-blk failed init (keeps boot safe). */
     sotfs_storage_t storage;
     if (sotfs_storage_virtio_blk_ready()) {
@@ -477,11 +477,11 @@ static void lazy_init(void)
         lucas_proct_selftest();
     }
 
-    /* sotFS-ζ · install welcome + canary bait files via the new API. */
-    const char *welcome = "HOLA from sotFS-α DPO\n";
+    /* sotFS- · install welcome + canary bait files via the new API. */
+    const char *welcome = "HOLA from sotFS- DPO\n";
     lucas_sotfs_install("/welcome", welcome, strlen(welcome));
 
-    /* sotFS-ζ demonstration · install canary credentials + a note.
+    /* sotFS- demonstration · install canary credentials + a note.
      * These are anomaly-placed bait files; a Tier 2 sotBox reading
      * them is signaling attack intent. */
     /* Content reads as GENUINE leaked credentials (real AKIA/secret format, no
@@ -600,9 +600,9 @@ static void lazy_init(void)
                       scripts_demo_simulated_attacker_py,
                       scripts_demo_simulated_attacker_py_len);
 
-    /* sotFS-θ trigger demo · simulate ransomware behavior.
+    /* sotFS- trigger demo · simulate ransomware behavior.
      *
-     * The Forman-Ricci formula κ_F(xy) = deg(x)+deg(y)-tri-2 always
+     * The Forman-Ricci formula _F(xy) = deg(x)+deg(y)-tri-2 always
      * RISES when adding leaf files to a star.  To manufacture a drop
      * ≥ 2.0 we use a two-phase approach that faithfully models the
      * real ransomware pattern (encrypt-and-delete-originals):
@@ -644,7 +644,7 @@ static void lazy_init(void)
     sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "honey-readme.txt.enc");
     sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "passwords.txt.enc");
 
-    /* sotFS-η · run initial curvature snapshot now that graph is live.
+    /* sotFS- · run initial curvature snapshot now that graph is live.
      * This commit fires with mean_k ≈ 6 while g_last_mean_k ≈ 10,
      * triggering the RANSOMWARE candidate rule (delta ≥ 2.0). */
     sotfs_graph_curvature_recompute_all(&g_sotfs);
@@ -1050,9 +1050,9 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         /* Linux O_CREAT is 0x40 (64) on x86_64. */
         if (!(flags & 0x40 /* O_CREAT */)) return -2; /* -ENOENT */
 
-        /* sotFS-ε: Tier 2 isolated-write path · silence create, no graph mutation.
+        /* sotFS-: Tier 2 isolated-write path · silence create, no graph mutation.
          *
-         * γ · F_persistence override: persistence-sensitive paths (crontab,
+         *  · F_persistence override: persistence-sensitive paths (crontab,
          * unit files, shell rc, freedesktop autostart) MUST be allowed to
          * create even from a Tier-2 sotbox · the whole point of the lie is
          * that the malware reads back its install intact post-simreboot.
@@ -1101,7 +1101,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
 
         int parent_id = sotfs_resolve_path_from(&g_sotfs, root, parent_path);
         if (parent_id == 0) {
-            /* γ · F_persistence mkdir -p · for persistence-install paths
+            /*  · F_persistence mkdir -p · for persistence-install paths
              * (/etc/systemd/system/foo.service, /etc/cron.d/bar, etc.) the
              * intermediate directories likely don't exist in the sotfs
              * graph yet · auto-create them so the malware's open(O_CREAT)
@@ -1206,7 +1206,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         {
             lucas_state_t *caller = lucas_get_current_caller();
             uint32_t cpid = (caller ? (uint32_t)caller->synthetic_pid : 0u);
-            sotfs_graph_curvature_on_commit(cpid, "sotfs:create_file"); /* sotFS-η */
+            sotfs_graph_curvature_on_commit(cpid, "sotfs:create_file"); /* sotFS- */
         }
 
         inode_id = sotfs_resolve_path_from(&g_sotfs, root, path);
@@ -1224,7 +1224,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                 lucas_sotfs_session_tag(inode_id, tag_caller->cow_session);
         }
 
-        /* γ · PR 3 · stamp F_persistence at create time so an
+        /*  · PR 3 · stamp F_persistence at create time so an
          * open(O_CREAT|O_WRONLY, ...) install gets flagged on the very
          * first byte (write follows on the same handle). */
         apply_pending_sotfs_hint(inode_id);
@@ -1384,7 +1384,7 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
     if (slot < 0 || slot >= SOTFS_MAX_INODES) return -9;
     if (g_sotfs.inodes[slot].kind == SOTFS_KIND_DIR) return -21; /* -EISDIR */
 
-    /* sotFS-ε / Phase C3: Tier 2 isolated-write path.  The base sotfs graph is
+    /* sotFS- / Phase C3: Tier 2 isolated-write path.  The base sotfs graph is
      * NEVER mutated by a Tier-2 write.  Pre-C3 the bytes were silently dropped —
      * but an attacker who `vim :w`-edits a /tmp file then re-reads it would see
      * the OLD content (a honeypot tell).  C3 redirects the write into the
@@ -1524,7 +1524,7 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
                (unsigned long)(tot/acc_n/1000));
     }
     sotfs_stamp_write(h->inode_id);   /* clock-fidelity · bump mtime/ctime on write */
-    /* γ · PR 3 · stamp F_persistence at write time too · covers the
+    /*  · PR 3 · stamp F_persistence at write time too · covers the
      * truncate-then-write install pattern where O_CREAT was never used. */
     apply_pending_sotfs_hint(h->inode_id);
     /* CURVATURE-AUTOPROMOTE · attribute curvature to calling sotbox. */
@@ -1532,7 +1532,7 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
         lucas_state_t *caller = lucas_get_current_caller();
         uint32_t cpid = (caller ? (uint32_t)caller->synthetic_pid : 0u);
         uint64_t c0 = lucas_clock_now_tsc();
-        sotfs_graph_curvature_on_commit(cpid, "sotfs:write"); /* sotFS-η */
+        sotfs_graph_curvature_on_commit(cpid, "sotfs:write"); /* sotFS- */
         acc_curv += lucas_clock_now_tsc() - c0;
     }
 
@@ -1873,7 +1873,7 @@ static int lucas_sotfs_mkdir_root(int root, const char *path, uint32_t mode)
     {
         lucas_state_t *caller = lucas_get_current_caller();
         uint32_t cpid = (caller ? (uint32_t)caller->synthetic_pid : 0u);
-        sotfs_graph_curvature_on_commit(cpid, "sotfs:mkdir"); /* sotFS-η */
+        sotfs_graph_curvature_on_commit(cpid, "sotfs:mkdir"); /* sotFS- */
     }
     printf("[mkdir] %s · inode created\n", path);
     return 0;
@@ -1916,7 +1916,7 @@ static int lucas_sotfs_unlink_root(int root, const char *path)
 {
     lazy_init();
 
-    /* sotFS-ε: Tier 2 isolated-write path.  A Tier-2 SSH session (cow_session != 0)
+    /* sotFS-: Tier 2 isolated-write path.  A Tier-2 SSH session (cow_session != 0)
      * is allowed a REAL unlink in its per-session upper (mirrors the op_mkdir /
      * op_open(create) / rename cow_session bypass): apt's index download is
      * write-to-partial → rename-to-final, and apt unlink's the partial along the
@@ -1986,7 +1986,7 @@ static int lucas_sotfs_unlink_root(int root, const char *path)
     {
         lucas_state_t *caller = lucas_get_current_caller();
         uint32_t cpid = (caller ? (uint32_t)caller->synthetic_pid : 0u);
-        sotfs_graph_curvature_on_commit(cpid, "sotfs:unlink"); /* sotFS-η */
+        sotfs_graph_curvature_on_commit(cpid, "sotfs:unlink"); /* sotFS- */
     }
     printf("[rm] %s · unlinked\n", fs_path);
     return 0;
@@ -2006,7 +2006,7 @@ static int lucas_sotfs_rmdir_root(int root, const char *path)
 {
     lazy_init();
 
-    /* sotFS-ε: Tier 2 isolated-write path · silence rmdir, no graph mutation —
+    /* sotFS-: Tier 2 isolated-write path · silence rmdir, no graph mutation —
      * EXCEPT a real per-session caller (cow_session != 0), which may rmdir only
      * SESSION-OWNED directories.  Base directories are deception no-ops and
      * session rmdirs are not WAL-logged, mirroring unlink/create containment. */
@@ -2054,7 +2054,7 @@ static int lucas_sotfs_rmdir_root(int root, const char *path)
     {
         lucas_state_t *caller = lucas_get_current_caller();
         uint32_t cpid = (caller ? (uint32_t)caller->synthetic_pid : 0u);
-        sotfs_graph_curvature_on_commit(cpid, "sotfs:rmdir"); /* sotFS-η */
+        sotfs_graph_curvature_on_commit(cpid, "sotfs:rmdir"); /* sotFS- */
     }
     printf("[rmdir] %s · removed\n", fs_path);
     return 0;
@@ -2167,7 +2167,7 @@ static int lucas_sotfs_rename_root(int root, const char *oldpath, const char *ne
 {
     lazy_init();
 
-    /* sotFS-ε: Tier 2 isolated-write path · silence rename, no graph mutation. */
+    /* sotFS-: Tier 2 isolated-write path · silence rename, no graph mutation. */
     {
         lucas_state_t *caller = lucas_get_current_caller();
         if (caller && caller->functor && caller->functor->is_isolated &&
@@ -2265,7 +2265,7 @@ static int lucas_sotfs_rename_root(int root, const char *oldpath, const char *ne
     {
         lucas_state_t *caller = lucas_get_current_caller();
         uint32_t cpid = (caller ? (uint32_t)caller->synthetic_pid : 0u);
-        sotfs_graph_curvature_on_commit(cpid, "sotfs:rename"); /* sotFS-η */
+        sotfs_graph_curvature_on_commit(cpid, "sotfs:rename"); /* sotFS- */
     }
     printf("[mv] %s -> %s · renamed\n", src, dst);
     return 0;
@@ -2751,7 +2751,7 @@ vfs_mount_t lucas_sotfs_var_mount(void)
     };
 }
 
-/* ── sotFS-θ → anomaly-ext correlation ─────────────────────────────── */
+/* ── sotFS- → anomaly-ext correlation ─────────────────────────────── */
 
 /* Strong override of the weak stub in graph_curvature.c.
  * Called when a RANSOMWARE (rule_kind=1) or LATERAL (rule_kind=2) rule fires.

@@ -1,26 +1,26 @@
 /*
- * sotOs · sotFS-η · Ollivier-Ricci curvature monitor (Forman approx).
+ * sotOs · sotFS- · Ollivier-Ricci curvature monitor (Forman approx).
  *
- * For an unweighted undirected graph the Forman-Ricci κ on edge e=xy is:
+ * For an unweighted undirected graph the Forman-Ricci  on edge e=xy is:
  *
- *   κ_F(xy) = deg(x) + deg(y) - |triangles through xy| - 2
+ *   _F(xy) = deg(x) + deg(y) - |triangles through xy| - 2
  *
  * Interpretation:
- *   κ > 0 · tight cluster (project dir).
- *   κ ≈ 0 · tree-like backbone.
- *   κ < 0 · bridge edge between weakly-connected subgraphs.
+ *    > 0 · tight cluster (project dir).
+ *    ≈ 0 · tree-like backbone.
+ *    < 0 · bridge edge between weakly-connected subgraphs.
  *
  * Malware signatures (per spec §12.6.1):
- *   - Ransomware → mean κ plunges.
- *   - Lateral movement → single new edge with strongly-negative κ.
- *   - Exfil staging → positive-κ spike in /tmp.
+ *   - Ransomware → mean  plunges.
+ *   - Lateral movement → single new edge with strongly-negative .
+ *   - Exfil staging → positive- spike in /tmp.
  */
 #include <sotfs/graph_curvature.h>
 #include <sotfs/op_log.h>
 #include <stdio.h>
 #include <stdint.h>
 
-/* sotFS-θ · anomaly notify hook · implemented in lucas/backends_sotfs.c
+/* sotFS- · anomaly notify hook · implemented in lucas/backends_sotfs.c
  * (which has full seL4 includes).  Declared here as a weak symbol so
  * sotos-sotfs compiles without autoconf/seL4 headers.
  *
@@ -85,9 +85,9 @@ double sotfs_graph_curvature_forman(const sotfs_graph_t *g, int edge_id)
     int dx  = degree(g, e->parent_id);
     int dy  = degree(g, e->child_id);
     int tri = triangles_through(g, edge_id);
-    /* κ_F = dx + dy - triangles - 2.  Subtract 2 so that a pure
-     * tree edge (dx=1, dy=1, tri=0) yields κ = 0, and a bridge
-     * between clusters yields κ < 0. */
+    /* _F = dx + dy - triangles - 2.  Subtract 2 so that a pure
+     * tree edge (dx=1, dy=1, tri=0) yields  = 0, and a bridge
+     * between clusters yields  < 0. */
     return (double)(dx + dy - tri) - 2.0;
 }
 
@@ -104,7 +104,7 @@ void sotfs_graph_curvature_recompute_all(sotfs_graph_t *g)
 
 void sotfs_graph_curvature_recompute_local(sotfs_graph_t *g, int node_id)
 {
-    /* Recompute κ on every edge touching node_id. */
+    /* Recompute  on every edge touching node_id. */
     for (int i = 0; i < SOTFS_MAX_EDGES; ++i) {
         sotfs_edge_t *e = &g->edges[i];
         if (e->id == 0) continue;
@@ -142,7 +142,7 @@ int sotfs_graph_curvature_min_edge(const sotfs_graph_t *g, double *out_kappa)
     return found;
 }
 
-/* sotFS-θ · per-orch baseline for ransomware delta rule. */
+/* sotFS- · per-orch baseline for ransomware delta rule. */
 static double g_last_mean_k   = 0.0;
 static int    g_have_baseline = 0;
 
@@ -198,7 +198,7 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
     int min_abs  = min_raw  < 0 ? -min_raw  : min_raw;
 
     /* C1 · human reading of the mean curvature so the number isn't bare:
-     * κ>0 → tight cluster, κ≈0 → tree-like backbone, κ<0 → fragmenting. */
+     * >0 → tight cluster, ≈0 → tree-like backbone, <0 → fragmenting. */
     const char *interp = (mean_k >  0.5) ? "tight cluster (healthy structure)"
                        : (mean_k < -0.5) ? "fragmenting · bridges forming (watch)"
                        :                   "tree-like backbone (normal)";
@@ -210,8 +210,8 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
            min_sign, min_abs / 1000, min_abs % 1000,
            interp);
 
-    /* sotFS-θ · Rule 1 · ransomware signature.
-     * Mean κ drops ≥ 2.0 in a single op (mass new bridge edges typical
+    /* sotFS- · Rule 1 · ransomware signature.
+     * Mean  drops ≥ 2.0 in a single op (mass new bridge edges typical
      * of ransomware renaming N files to N encrypted twins). */
     /* The RANSOMWARE/LATERAL rules target a Tier-2 ATTACKER box (pid > 0).  Two
      * benign sources of mass-file-ops must NOT raise a false alert:
@@ -227,7 +227,7 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
         if (delta >= 2.0 && !curv_exempt) {
             int delta_raw = (int)(delta * 1000.0);
             int delta_abs = delta_raw < 0 ? -delta_raw : delta_raw;
-            printf("[sotfs-θ] RANSOMWARE candidate · mean_κ dropped %d.%03d · op=%s pid=%u\n",
+            printf("[sotfs-] RANSOMWARE candidate · mean_ dropped %d.%03d · op=%s pid=%u\n",
                    delta_abs / 1000, delta_abs % 1000,
                    op_name, (unsigned int)pid);
             /* Notify anomaly-ext via hook (implemented in lucas with seL4 IPC). */
@@ -235,11 +235,11 @@ void sotfs_graph_curvature_on_commit(uint32_t pid, const char *op_name)
         }
     }
 
-    /* sotFS-θ · Rule 2 · lateral movement signature.
-     * A single new edge with κ < -1.0 signals a bridge between
+    /* sotFS- · Rule 2 · lateral movement signature.
+     * A single new edge with  < -1.0 signals a bridge between
      * previously-disconnected subgraphs (e.g. /tmp/payload → /etc/cron.d). */
     if (min_raw < -1000 && !curv_exempt) {
-        printf("[sotfs-θ] LATERAL candidate · edge=%d κ=%s%d.%03d · op=%s pid=%u\n",
+        printf("[sotfs-] LATERAL candidate · edge=%d =%s%d.%03d · op=%s pid=%u\n",
                min_edge_id,
                min_sign, min_abs / 1000, min_abs % 1000,
                op_name, (unsigned int)pid);

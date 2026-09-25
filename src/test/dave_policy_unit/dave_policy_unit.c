@@ -273,6 +273,111 @@ int main(void)
         dave_nt_register(q->id, NULL);
     }
 
+    grp("10 · REGISTRY · los artefactos de VM desaparecen");
+    {
+        dave_policy_t C, H;
+        dave_policy_clean_sandbox(&C);
+        dave_policy_honey(&H);
+        const dave_nt_entry_t *q = dave_nt_by_name("NtOpenKey");
+        chk(q && q->hook == DAVE_HOOK_REGISTRY, "NtOpenKey es REGISTRY");
+        /* OBJECT_ATTRIBUTES x64: Length(4) pad(4) RootDirectory(8)
+         *   ObjectName(8 en +0x10) → UNICODE_STRING */
+        uint64_t oa = GBASE + 0x100;
+        uint64_t us = GBASE + 0x140;
+        uint64_t nm = GBASE + 0x160;
+        memset(gm + (oa - GBASE), 0, 48);
+        { uint32_t ln = 48; memcpy(gm + (oa - GBASE), &ln, 4); }
+        memcpy(gm + (oa + 0x10 - GBASE), &us, 8);  /* ObjectName → us */
+        { uint16_t ulen = 66; memcpy(gm + (us - GBASE), &ulen, 2);
+          uint16_t umax = 68; memcpy(gm + (us + 2 - GBASE), &umax, 2);
+          memcpy(gm + (us + 8 - GBASE), &nm, 8); }
+        { const char *s = "\\registry\\machine\\software\\vmware";
+          for (int i = 0; s[i]; ++i) { uint16_t w = (uint8_t)s[i];
+            memcpy(gm + (nm - GBASE) + i * 2, &w, 2); } }
+        uint64_t args[3] = { 0, 0x20019, oa };
+        uint64_t out = 0;
+        dave_deception_ctx_t c = { DAVE_HOOK_REGISTRY, q->id, q->name,
+                                   args, q->argc, &BOX };
+        uint32_t st = dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        chk(st == DAVE_STATUS_OBJECT_NAME_NOT_FOUND,
+            "la politica limpia OCULTA la clave VMware");
+        st = dave_policy_apply(&H, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        chk(st == DAVE_NT_STATUS_SUCCESS,
+            "la honey la MUESTRA · un analista real la tiene");
+    }
+
+    grp("11 · FILESYSTEM · los drivers de VM desaparecen");
+    {
+        dave_policy_t C;
+        dave_policy_clean_sandbox(&C);
+        const dave_nt_entry_t *q = dave_nt_by_name("NtCreateFile");
+        chk(q && q->hook == DAVE_HOOK_FILESYS, "NtCreateFile es FILESYS");
+        uint64_t oa = GBASE + 0x100;
+        uint64_t us = GBASE + 0x140;
+        uint64_t nm = GBASE + 0x160;
+        memset(gm + (oa - GBASE), 0, 48);
+        { uint32_t ln = 48; memcpy(gm + (oa - GBASE), &ln, 4); }
+        memcpy(gm + (oa + 0x10 - GBASE), &us, 8);
+        { uint16_t ulen = 42; memcpy(gm + (us - GBASE), &ulen, 2);
+          uint16_t umax = 44; memcpy(gm + (us + 2 - GBASE), &umax, 2);
+          memcpy(gm + (us + 8 - GBASE), &nm, 8); }
+        { const char *s = "\\System32\\vmmouse.sys";
+          for (int i = 0; s[i]; ++i) { uint16_t w = (uint8_t)s[i];
+            memcpy(gm + (nm - GBASE) + i * 2, &w, 2); } }
+        uint64_t args[11] = { 0, 0x80100000, oa, 0, 0, 0, 0, 0, 0, 0, 0 };
+        uint64_t out = 0;
+        dave_deception_ctx_t c = { DAVE_HOOK_FILESYS, q->id, q->name,
+                                   args, q->argc, &BOX };
+        uint32_t st = dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        chk(st == DAVE_STATUS_OBJECT_NAME_NOT_FOUND,
+            "la politica limpia OCULTA vmmouse.sys");
+    }
+
+    grp("12 · PEB · BeingDebugged y NtGlobalFlag segun la politica");
+    {
+        dave_policy_t C, H;
+        dave_policy_clean_sandbox(&C);
+        dave_policy_honey(&H);
+        uint8_t bd = 0xFF; uint32_t ngf = 0xDEAD;
+        dave_policy_peb_values(&C, &bd, &ngf);
+        chk(bd == 0 && ngf == 0,
+            "sandbox-limpio: sin depurador, sin flags de depuracion");
+        dave_policy_peb_values(&H, &bd, &ngf);
+        chk(bd == 1 && ngf == 0x70,
+            "honey: depurado con FLG_HEAP_ENABLE_TAIL_CHECK|FREE_CHECK|VALIDATE");
+        dave_policy_peb_values(NULL, &bd, &ngf);
+        chk(bd == 0 && ngf == 0,
+            "sin politica: proceso normal");
+    }
+
+    grp("13 · TIMING COHERENCE · qpc y uptime no se separan");
+    {
+        dave_policy_t C;
+        dave_policy_clean_sandbox(&C);
+        /* Se pone un uptime conocido y se aplica la cadena con nombre
+         * KUSER_SHARED_DATA · el funtor debe recalcular qpc. */
+        BOX.uptime_100ns = 36000000000ull;  /* 1 hora en 100ns */
+        BOX.qpc = 0;
+        BOX.qpc_freq = 10000000ull;
+        uint64_t out = BOX.uptime_100ns;
+        dave_deception_ctx_t ck = { DAVE_HOOK_TIMING, 0, "KUSER_SHARED_DATA",
+                                    NULL, 0, &BOX };
+        (void)dave_policy_apply(&C, &ck, 0, &out);
+        uint64_t expected_qpc = (36000000000ull * 10000000ull) / 10000000ull;
+        chk(BOX.qpc == expected_qpc,
+            "KUSER: qpc se recalcula desde uptime · 1:1 con freq=10MHz");
+        /* Ahora al reves: se pone un qpc conocido y se consulta QPC. */
+        BOX.qpc = 72000000000ull;  /* 2 horas */
+        BOX.uptime_100ns = 0;
+        uint64_t out2 = BOX.qpc;
+        dave_deception_ctx_t cq = { DAVE_HOOK_TIMING, 0,
+                                    "NtQueryPerformanceCounter",
+                                    NULL, 0, &BOX };
+        (void)dave_policy_apply(&C, &cq, 0, &out2);
+        chk(BOX.uptime_100ns == 72000000000ull,
+            "QPC: uptime se recalcula desde qpc · 1:1 con freq=10MHz");
+    }
+
     printf("dave_policy_unit · %d grupos · %s\n", groups, fails ? "FALLA" : "OK");
     return fails ? 1 : 0;
 }

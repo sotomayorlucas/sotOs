@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# arc-ζ1 gate: prove the :22 honeypot completes a REAL SSH-2.0 key exchange.
+# arc-1 gate: prove the :22 honeypot completes a REAL SSH-2.0 key exchange.
 # ssh-keyscan does version exchange + KEXINIT + curve25519 KEX, then RECOMPUTES
 # the exchange hash H and VERIFIES the rsa-sha2-256 signature over it before
 # printing the host key — so a printed host key proves X25519 + the exchange-hash

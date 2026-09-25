@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent AEAD ground-truth oracle for the TLS 1.3 record layer (ε3).
+"""Independent AEAD ground-truth oracle for the TLS 1.3 record layer (3).
 
 This is the AUTHORITY for the sealed-record bytes the C path
 (src/net-synth/tls13_aead.c tls13_record_seal/open) must reproduce. The C
@@ -110,7 +110,7 @@ def _aead(cipher, key):
 def seal(key, iv, seq, inner_type, pt, cipher="aes256"):
     """Produce one full TLS 1.3 ciphertext record (RFC 8446 §5.2).
 
-    inner_plaintext = pt || inner_type (ε: zero padding).
+    inner_plaintext = pt || inner_type (: zero padding).
     ct_len = len(inner) + 16 (tag).  AAD = 17 03 03 || u16(ct_len).
     record = 17 03 03 || u16(ct_len) || ciphertext || tag.
 

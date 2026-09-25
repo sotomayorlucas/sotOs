@@ -267,7 +267,7 @@ static const static_entry_t alpine_entries[] = {
      * served by the real /usr sysroot via the /lib->/usr/lib alias in
      * vfs_resolve(); only the directory entry remains here so stat("/lib") works. */
     ENTRY("/lib",                              "",                    LX_S_IFDIR | 0755, LX_DT_DIR),
-    /* L11-γ scaffold · /install + /install/lib dir entries so stat() succeeds
+    /* L11- scaffold · /install + /install/lib dir entries so stat() succeeds
      * along the path before resolution reaches the python_stdlib mount. */
     ENTRY("/install",                          "",                    LX_S_IFDIR | 0755, LX_DT_DIR),
     ENTRY("/install/lib",                      "",                    LX_S_IFDIR | 0755, LX_DT_DIR),
@@ -2075,7 +2075,7 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/usr/bin/openssl",    bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/ip",         bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/sbin/ip",        bin_busybox_stub,     LX_S_IFREG | 0755, LX_DT_REG),
-    ENTRY("/usr/bin/crontab",    bin_busybox_stub,     LX_S_IFREG | 04755, LX_DT_REG),
+    ENTRY("/usr/bin/crontab",    bin_crontab_facade,   LX_S_IFREG | 04755, LX_DT_REG),
     /* persona DEPTH · sshd config, root crontab (both Alpine /etc/crontabs and the
      * busybox /var/spool path), the postgres data dir + periodic dirs referenced
      * by ps/history/crontab — so recon (`cat /etc/ssh/sshd_config`, `crontab -l`,
@@ -2231,7 +2231,7 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/sys/devices/system/cpu/cpu0/topology",     "",       LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/devices/system/cpu/cpu0/topology/core_id",             "0\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/sys/devices/system/cpu/cpu0/topology/physical_package_id", "0\n", LX_S_IFREG | 0444, LX_DT_REG),
-    /* sotFS-ε: reads at Tier 2 unaffected · busybox applet stubs must be
+    /* sotFS-: reads at Tier 2 unaffected · busybox applet stubs must be
      * present so that shell commands (cat, echo, sh) can be found.
      * Executable resolution routes to busybox-static.bin via execve.c.
      * Fidelity · the common recon set (id/uname/ps/...) so a bare applet name
@@ -2287,7 +2287,6 @@ static const static_entry_t canary_entries[] = {
      * the execve intercept fires. */
     ENTRY("/sbin/apk",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/usr/bin/getconf",    bin_getconf_facade,  LX_S_IFREG | 0755, LX_DT_REG),
-    ENTRY("/usr/bin/crontab",    bin_crontab_facade,  LX_S_IFREG | 04755, LX_DT_REG),
     ENTRY("/bin/du",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/df",             bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),
     ENTRY("/bin/free",           bin_busybox_stub,    LX_S_IFREG | 0755, LX_DT_REG),

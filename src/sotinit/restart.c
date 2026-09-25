@@ -11,7 +11,7 @@
  *                                                                       v
  *                                                            sotinit_on_proc_exited
  *
- * Scope-reduction note · the β spec (§3.4) called for sotinit to read
+ * Scope-reduction note · the  spec (§3.4) called for sotinit to read
  * procd's event ring directly from a RO SHM mapping.  Mapping procd's
  * 1 MiB SHM region into sotinit's vspace requires the same cross-process
  * SHM transport that PR 4 of persistence-substrate documented as deferred
@@ -30,7 +30,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <sotinit/unit.h>
-#include <sotguard/event.h>  /* β · PR 11 · SOTGUARD_KIND_SOTINIT_* audit kinds */
+#include <sotguard/event.h>  /*  · PR 11 · SOTGUARD_KIND_SOTINIT_* audit kinds */
 
 extern unit_t *sotinit_unit_by_procd_slot(uint32_t slot);
 extern int sotinit_activate_service(unit_t *u);
@@ -71,7 +71,7 @@ void sotinit_on_proc_exited(uint32_t procd_slot, int32_t exit_code) {
     if (!u) {
         printf("[sotinit] proc_exited slot=%u · no matching unit\n",
                (unsigned)procd_slot);
-        /* β · PR 11 · audit · still record the exit even if no unit
+        /*  · PR 11 · audit · still record the exit even if no unit
          * binding · slot may have been recycled or unit stopped.  This
          * gives an operator a fail-closed signal in anomaly-log that
          * orch's procd-event drain saw an unbindable EXIT. */
@@ -81,7 +81,7 @@ void sotinit_on_proc_exited(uint32_t procd_slot, int32_t exit_code) {
         return;
     }
 
-    /* β · PR 11 · audit · every observed exit emits one SERVICE_EXIT event
+    /*  · PR 11 · audit · every observed exit emits one SERVICE_EXIT event
      * at the entry of the handler · prior to restart-policy evaluation so
      * the timeline shows EXIT then (optionally) FAILED on backoff hit. */
     printf("[sotinit] AUDIT kind=0x%02x SOTINIT_SERVICE_EXIT unit=%s slot=%u exit_code=%d\n",
@@ -108,7 +108,7 @@ void sotinit_on_proc_exited(uint32_t procd_slot, int32_t exit_code) {
                     now - g_last_restart_tsc[u->index] < BACKOFF_TSC) {
                     u->state = UNIT_STATE_FAILED;
                     printf("[sotinit] %s · restart backoff\n", u->name);
-                    /* β · PR 11 · audit · restart policy gave up under
+                    /*  · PR 11 · audit · restart policy gave up under
                      * crash-loop backoff · operator-visible FAILED event. */
                     printf("[sotinit] AUDIT kind=0x%02x SOTINIT_SERVICE_FAILED unit=%s reason=backoff_on_failure\n",
                            (unsigned)SOTGUARD_KIND_SOTINIT_SERVICE_FAILED,

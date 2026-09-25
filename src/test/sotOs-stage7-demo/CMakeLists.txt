@@ -1,4 +1,4 @@
-# Marker target for the γ Stage 7 F_persistence demo fixture · the
+# Marker target for the  Stage 7 F_persistence demo fixture · the
 # binary is pre-built and committed (same pattern as shellhook_test /
 # sotOs-procd-fork-test).  We expose its path as a variable for the
 # orch CPIO bundling step.

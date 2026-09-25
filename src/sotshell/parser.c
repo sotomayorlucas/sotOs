@@ -38,7 +38,7 @@ enum tok_kind {
     TK_REDIR_IN,   /* < */
     TK_REDIR_OUT,  /* > */
     TK_APPEND,     /* >> */
-    TK_REDIR_ERR,  /* 2> · treated like > for δ-1 */
+    TK_REDIR_ERR,  /* 2> · treated like > for -1 */
 };
 
 #define MAX_TOKENS 64
@@ -149,7 +149,7 @@ static int tokenize(const char *line,
         if (bp == 0) continue;   /* defensive · shouldn't happen */
 
         /* Glob expansion?  Only on words that contain * or ? AND were not
-         * quoted in their entirety.  For δ-1 we apply glob if any wildcard
+         * quoted in their entirety.  For -1 we apply glob if any wildcard
          * present (sufficient for the demo). */
         int has_wild = 0;
         for (size_t i = 0; i < bp; ++i) {

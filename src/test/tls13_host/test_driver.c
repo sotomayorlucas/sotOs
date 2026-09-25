@@ -5,7 +5,7 @@
  * first flight.  Full crypto interop against openssl is Task 11; this catches
  * structural / state-machine bugs early.
  *
- * ε2 task 6 adds two group-selection cases: a hand-crafted CH that key_shares
+ * 2 task 6 adds two group-selection cases: a hand-crafted CH that key_shares
  * P-256 (then P-384) with a REAL on-curve client point (fetched from the
  * oracle) must be ACCEPTED directly — ServerHello carries that group's
  * key_share, NO HRR, state WAIT_FINISHED, and the X-coord shared secret has the
@@ -122,7 +122,7 @@ static long find_record(const uint8_t *buf, uint32_t len, uint8_t type, uint32_t
     return -1;
 }
 
-/* ── ε2 task 6: prime-curve key_share ClientHello + on-curve client point ──
+/* ── 2 task 6: prime-curve key_share ClientHello + on-curve client point ──
  *
  * A hand-crafted minimal TLS 1.3 ClientHello that key_shares a SINGLE prime
  * curve (P-256 or P-384) with a real on-curve point.  The point comes from the
@@ -284,11 +284,11 @@ static int run_share_curve(const char *curve, uint16_t group,
     return 0;
 }
 
-/* ── ε3 A5: 0x1302 (TLS_AES_256_GCM_SHA384) suite selection end-to-end ──────
+/* ── 3 A5: 0x1302 (TLS_AES_256_GCM_SHA384) suite selection end-to-end ──────
  *
  * A CH offering BOTH 0x1302 and 0x1301 (0x1302 FIRST) with an X25519 key_share
  * must make the server SELECT 0x1302 — the client's first served suite under
- * ε4 client-order selection (was justified by ε3 server-preference; the VALUE is
+ * 4 client-order selection (was justified by 3 server-preference; the VALUE is
  * unchanged because 0x1302 is offered first here).  Then:
  *   - the ServerHello carries cipher_suite 0x1302,
  *   - the key schedule runs the SHA-384 (48B) ladder (s.suite->hash_len == 48),
@@ -425,7 +425,7 @@ static size_t make_client_finished_wrong_transcript(const tls13_sess_t *s,
 
 static int case_1302_select(void)
 {
-    fprintf(stdout, "--- ε3: 0x1302 suite selection (SHA-384, AES-256-GCM) ---\n");
+    fprintf(stdout, "--- 3: 0x1302 suite selection (SHA-384, AES-256-GCM) ---\n");
 
     /* Offer 0x1302 FIRST, then 0x1301 (client-order → server serves 0x1302). */
     uint32_t chlen = build_suite_ch(TLS13_AES_256_GCM_SHA384,
@@ -501,7 +501,7 @@ static int case_1302_select(void)
         ASSERT(sbad.st == TLS13_ST_ERR, "state == ERR after tampered Finished");
     }
 
-    /* ── ε3 B3 (g): transcript mismatch — a well-formed Finished whose
+    /* ── 3 B3 (g): transcript mismatch — a well-formed Finished whose
      * verify_data is HMAC'd over the WRONG transcript hash MUST be rejected. ── */
     {
         tls13_sess_t swt = s;
@@ -518,10 +518,10 @@ static int case_1302_select(void)
     return 0;
 }
 
-/* ── ε4: client-order cipher selection (match default nginx) ────────────────
+/* ── 4: client-order cipher selection (match default nginx) ────────────────
  * Real default nginx (ssl_prefer_server_ciphers off) honors the CLIENT's
  * offered cipher order: it serves the client's FIRST-offered suite among the
- * three we support.  This replaces ε3's server-preference (0x1302>0x1303>0x1301).
+ * three we support.  This replaces 3's server-preference (0x1302>0x1303>0x1301).
  * Drive build_suite_ch({first, second}) end-to-end and assert the SELECTED suite
  * (s.suite->id AND the ServerHello cipher_suite bytes) equals the client's first
  * served suite — NOT the old server-preference winner.
@@ -565,7 +565,7 @@ static int run_client_order(uint16_t first, uint16_t second, uint16_t expect)
 
 static int case_client_order(void)
 {
-    fprintf(stdout, "--- ε4: client-order cipher selection (match default nginx) ---\n");
+    fprintf(stdout, "--- 4: client-order cipher selection (match default nginx) ---\n");
     /* [0x1301, 0x1302] → 0x1301  (THE discriminator: server-pref would pick 0x1302) */
     if (run_client_order(TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384,
                          TLS13_AES_128_GCM_SHA256) != 0) return 1;
@@ -613,7 +613,7 @@ int main(void)
     ASSERT(sh[0] == 0x02, "ServerHello handshake type 0x02");
 
     /* The real openssl CH_HEX offers cipher_suites { 1302 1303 1301 1304 } —
-     * 0x1302 FIRST — so ε4 client-order selection MUST serve 0x1302 (the client's
+     * 0x1302 FIRST — so 4 client-order selection MUST serve 0x1302 (the client's
      * first served suite).  Read the cipher_suite at its exact body offset (after
      * type+len+ver+random+sid_len+sid) rather than scanning (which could
      * false-match key bytes). */
@@ -662,14 +662,14 @@ int main(void)
 
     free(ch);
 
-    /* ── ε2 task 6: prime-curve key_share happy paths (honor the sent share) ── */
+    /* ── 2 task 6: prime-curve key_share happy paths (honor the sent share) ── */
     if (run_share_curve("P256", TLS13_GROUP_SECP256R1, 65, 32) != 0) return 1;
     if (run_share_curve("P384", TLS13_GROUP_SECP384R1, 97, 48) != 0) return 1;
 
-    /* ── ε3 A5: 0x1302 (TLS_AES_256_GCM_SHA384) end-to-end selection. ── */
+    /* ── 3 A5: 0x1302 (TLS_AES_256_GCM_SHA384) end-to-end selection. ── */
     if (case_1302_select() != 0) return 1;
 
-    /* ── ε4: client-order cipher selection (match default nginx). ── */
+    /* ── 4: client-order cipher selection (match default nginx). ── */
     if (case_client_order() != 0) return 1;
 
     fprintf(stdout, "=== PASS ===\n");

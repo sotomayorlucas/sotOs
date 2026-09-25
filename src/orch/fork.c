@@ -581,7 +581,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         lucas_unix_inherit_fd(child, i);
     child->synthetic_pid   = slot + 1;   /* simple but collision-free for L3b */
     { extern void sotbox_clear_zombie(int pid); sotbox_clear_zombie(child->synthetic_pid); }
-    /* OBSD-ζ PID-DISPLAY · child gets a display_pid distinct from the parent
+    /* OBSD- PID-DISPLAY · child gets a display_pid distinct from the parent
      * (keyed on the child's own synthetic_pid) so the Linux-visible getpid() differs
      * between parent and child · C2 #10 · reproducible-by-design (deterministic
      * · never 0) · SEPARATE PRNG so the ASLR/entropy stream is untouched. */

@@ -1,4 +1,4 @@
-/* sotOs · net-synth · SSH-2.0 wire encoders (arc-ζ1).
+/* sotOs · net-synth · SSH-2.0 wire encoders (arc-1).
  * Pure (no BearSSL, no seL4) → host-unit-testable. RFC 4251 §5 data types +
  * the RFC 4253 §6 binary-packet framer. All encoders APPEND at `off` into
  * b[0..cap); they return the new offset, or SSH_WIRE_ERR on overflow.

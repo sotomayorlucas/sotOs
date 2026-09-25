@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent ECDH ground-truth oracle for the TLS 1.3 ε2 key-share groups.
+"""Independent ECDH ground-truth oracle for the TLS 1.3 2 key-share groups.
 
 This is the AUTHORITY for the prime-curve ECDHE shared secret. The C path
 (src/net-synth/tls13.c derive_ecdhe) uses BearSSL br_ec_prime_i31: mul()

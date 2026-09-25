@@ -54,17 +54,23 @@
  * que produce un 0 no solo pasa: destruye. */
 #define DAVE_CURRENT_PROCESS  ((uint64_t)0xFFFFFFFFFFFFFFFFull)
 #define DAVE_MEMORY_BASIC_INFORMATION_CLASS 0
+#define DAVE_MEMORY_REGION_INFORMATION_CLASS 3
+#define DAVE_MEMORY_IMAGE_INFORMATION_CLASS 6
+/* MEMORY_REGION_INFORMATION x64 · AllocationBase(8) AllocationProtect(4)
+ * RegionType(4) RegionSize(8) CommitSize(8) PartitionId(8) NodePreference(8). */
+#define DAVE_MRI_SIZE 48
+/* MEMORY_IMAGE_INFORMATION · ImageBase(8) SizeOfImage(8) ImageFlags(4). */
+#define DAVE_MII_SIZE 24
 
 static uint16_t id_of(const char *n)
 { const dave_nt_entry_t *e = dave_nt_by_name(n); return e ? e->id : DAVE_NT_ID_NONE; }
 
 static int is_self(dave_io_ctx_t *c, uint64_t h)
 {
-    if (h == DAVE_CURRENT_PROCESS) return 1;
-    if (h == 0) return 0;   /* el cero NO es «yo» · ver arriba */
-    const dave_handle_entry_t *e = dave_ht_lookup(c->ht, (dave_handle_t)h);
-    if (!e || e->type != DAVE_OBJ_PROCESS) return 0;
-    return e->obj_id == c->self_process_id;
+    /* El HIJO (2) comparte el vspace del padre · se atiende igual que «yo
+     * mismo».  dave_nt_process_self devuelve 1 (yo), 2 (hijo), 0 (ajeno) o
+     * -1 (invalido). */
+    return dave_nt_process_self(c, h) >= 1;
 }
 
 static void vm_prov(dave_io_ctx_t *c, uint8_t pred, const char *name,
@@ -90,13 +96,24 @@ static void vm_prov(dave_io_ctx_t *c, uint8_t pred, const char *name,
  * dos comparten cuerpo.  Meterla en un `args` inventado seria darle a la
  * version vieja un parametro que no tiene. */
 static uint32_t alloc_vm_in(void *ctx, const uint64_t *args, uint64_t *out,
-                            uint64_t win_lo, uint64_t win_hi);
+                            uint64_t win_lo, uint64_t win_hi, uint64_t win_align);
 
 static uint32_t nt_alloc_vm(void *ctx, const uint64_t *args, uint64_t *out)
-{ return alloc_vm_in(ctx, args, out, 0, 0); }
+{
+    /* `NtAllocateVirtualMemory` (SIN Ex) NO soporta placeholders ni
+     * `AT_ROUND_TO_PAGE` · esas banderas las trajo `NtAllocateVirtualMemoryEx`
+     * (los placeholders) y `NtMapViewOfSection` (el redondeo).  El oraculo lo
+     * mide pidiendo MEM_RESERVE_PLACEHOLDER por la puerta de siempre y
+     * exigiendo INVALID_PARAMETER (virtual.c:337). */
+    uint32_t type = DAVE_ARG_U32(args[4]);
+    if (type & (DAVE_MEM_RESERVE_PLACEHOLDER | DAVE_MEM_REPLACE_PLACEHOLDER |
+                0x40000000u /*AT_ROUND_TO_PAGE*/))
+        return DAVE_STATUS_INVALID_PARAMETER;
+    return alloc_vm_in(ctx, args, out, 0, 0, 0);
+}
 
 static uint32_t alloc_vm_in(void *ctx, const uint64_t *args, uint64_t *out,
-                            uint64_t win_lo, uint64_t win_hi)
+                            uint64_t win_lo, uint64_t win_hi, uint64_t win_align)
 {
     (void)out;
     dave_io_ctx_t *c = ctx;
@@ -107,6 +124,12 @@ static uint32_t alloc_vm_in(void *ctx, const uint64_t *args, uint64_t *out,
     uint64_t base = 0, size = 0;
     if (c->mem.read(c->mem.user, args[1], &base, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
     if (c->mem.read(c->mem.user, args[3], &size, 8) != 0) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    /* La ventana y la alineacion SOLO mandan cuando el SISTEMA elige la base:
+     * pedir una direccion concreta Y una ventana es una contradiccion, y el
+     * oraculo la rechaza (virtual.c:821). */
+    if (base != 0 && (win_lo || win_hi || win_align))
+        return DAVE_STATUS_INVALID_PARAMETER;
 
     /* EL MODELO Y EL VSPACE NO SABEN LO MISMO.
      *
@@ -130,7 +153,7 @@ static uint32_t alloc_vm_in(void *ctx, const uint64_t *args, uint64_t *out,
         base = base0; size = size0;
         st = dave_vm_alloc_in(c->vm, &base, &size, args[2],
                               DAVE_ARG_U32(args[4]), DAVE_ARG_U32(args[5]),
-                              win_lo, win_hi);
+                              win_lo, win_hi, win_align);
         if (st != DAVE_STATUS_SUCCESS) {
             vm_prov(c, DAVE_PRED_MAP, "NtAllocateVirtualMemory", base, st, 0);
             return st;
@@ -312,17 +335,83 @@ static uint32_t query_mapped_filename(dave_io_ctx_t *c, const uint64_t *args)
     return st;
 }
 
+/* MemoryRegionInformation · el TODO de la RESERVA y su proteccion de
+ * asignacion, no el estado de una pagina.  El minimo util son 24 bytes (hasta
+ * RegionSize inclusive): por debajo es INFO_LENGTH_MISMATCH (virtual.c:2428). */
+static uint32_t query_region_information(dave_io_ctx_t *c, const uint64_t *args)
+{
+    if (DAVE_ARG_U32(args[4]) < 24) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+    dave_vm_query_t q;
+    uint32_t st = dave_vm_query(c->vm, args[1], &q);
+    if (st != DAVE_STATUS_SUCCESS) return st;
+
+    uint8_t mri[DAVE_MRI_SIZE];
+    memset(mri, 0, sizeof(mri));
+    memcpy(mri + 0, &q.alloc_base, 8);
+    memcpy(mri + 8, &q.alloc_protect, 4);
+    /* RegionType · daVE no distingue datos/archivo/imagen a nivel de REGION:
+     * se queda en cero, que es lo que el oraculo comprueba (virtual.c:2437). */
+    memcpy(mri + 16, &q.size, 8);
+    { uint64_t commit = (q.state == DAVE_MEM_COMMIT) ? q.size : 0;
+      memcpy(mri + 24, &commit, 8); }
+    /* PartitionId y NodePreference en cero. */
+    if (c->mem.write(c->mem.user, args[3], mri, DAVE_MRI_SIZE) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (args[5]) { uint64_t rl = DAVE_MRI_SIZE;
+                   if (c->mem.write(c->mem.user, args[5], &rl, 8) != 0)
+                       return DAVE_STATUS_ACCESS_VIOLATION; }
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* MemoryImageInformation · la imagen que hay en `addr`, o nada.  Una
+ * direccion fuera de todo modulo y fuera de toda region es INVALID_ADDRESS;
+ * dentro de una region que no es modulo, ImageBase y SizeOfImage en cero. */
+static uint32_t query_image_information(dave_io_ctx_t *c, const uint64_t *args)
+{
+    if (DAVE_ARG_U32(args[4]) < DAVE_MII_SIZE) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
+
+    uint64_t base = 0, size = 0;
+    int in_module = 0;
+    for (uint32_t i = 0; i < c->n_mod; ++i)
+        if (args[1] >= c->mod[i].base && args[1] < c->mod[i].base + c->mod[i].size)
+        { base = c->mod[i].base; size = c->mod[i].size; in_module = 1; break; }
+
+    if (!in_module) {
+        dave_vm_query_t q;
+        uint32_t st = dave_vm_query(c->vm, args[1], &q);
+        if (st != DAVE_STATUS_SUCCESS || q.state == DAVE_MEM_FREE)
+            return DAVE_STATUS_INVALID_ADDRESS;
+    }
+
+    uint8_t mii[DAVE_MII_SIZE];
+    memset(mii, 0, sizeof(mii));
+    memcpy(mii + 0, &base, 8);
+    memcpy(mii + 8, &size, 8);
+    /* ImageFlags en cero · ImageSigningLevel 0 (virtual.c:2576 lo acepta). */
+    if (c->mem.write(c->mem.user, args[3], mii, DAVE_MII_SIZE) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+    if (args[5]) { uint64_t rl = DAVE_MII_SIZE;
+                   if (c->mem.write(c->mem.user, args[5], &rl, 8) != 0)
+                       return DAVE_STATUS_ACCESS_VIOLATION; }
+    return DAVE_STATUS_SUCCESS;
+}
+
 static uint32_t nt_query_vm(void *ctx, const uint64_t *args, uint64_t *out)
 {
     (void)out;
     dave_io_ctx_t *c = ctx;
     if (!c || !c->vm || !args) return DAVE_STATUS_INVALID_PARAMETER;
     if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
-    if (DAVE_ARG_U32(args[2]) == DAVE_MEMORY_MAPPED_FILENAME_CLASS)
+    uint32_t cls = DAVE_ARG_U32(args[2]);
+    if (cls == DAVE_MEMORY_MAPPED_FILENAME_CLASS)
         return query_mapped_filename(c, args);
-    if (DAVE_ARG_U32(args[2]) != DAVE_MEMORY_BASIC_INFORMATION_CLASS) {
-        dave_nt_unmodeled(c, "NtQueryVirtualMemory", DAVE_ARG_U32(args[2]));
-        return DAVE_STATUS_NOT_IMPLEMENTED;   /* las demas clases, Hito 4 */
+    if (cls == DAVE_MEMORY_REGION_INFORMATION_CLASS)
+        return query_region_information(c, args);
+    if (cls == DAVE_MEMORY_IMAGE_INFORMATION_CLASS)
+        return query_image_information(c, args);
+    if (cls != DAVE_MEMORY_BASIC_INFORMATION_CLASS) {
+        dave_nt_unmodeled(c, "NtQueryVirtualMemory", cls);
+        return DAVE_STATUS_NOT_IMPLEMENTED;   /* las demas clases */
     }
     if (DAVE_ARG_U32(args[4]) < DAVE_MBI_SIZE) return DAVE_STATUS_INFO_LENGTH_MISMATCH;
 
@@ -477,13 +566,22 @@ static uint32_t nt_alloc_vm_ex(void *ctx, const uint64_t *args, uint64_t *out)
      * verdad acotaba — honesto, pero caro: devolver una direccion FUERA del
      * rango habria sido peor, y no devolver ninguna dejaba sin medir todo el
      * bloque.  Ahora el modelo de VADs sabe colocar dentro de una ventana. */
-    uint64_t win_lo = 0, win_hi = 0;
+    uint64_t win_lo = 0, win_hi = 0, win_align = 0;
     uint32_t count = DAVE_ARG_U32(args[6]);
     if (count && !args[5]) return DAVE_STATUS_INVALID_PARAMETER;
     if (count) {
-        uint32_t st = dave_nt_addr_req(c, args[5], count, &win_lo, &win_hi);
+        uint32_t st = dave_nt_addr_req(c, args[5], count, &win_lo, &win_hi,
+                                       &win_align);
         if (st != DAVE_STATUS_SUCCESS) return st;
     }
+
+    /* La ventana y la alineacion SOLO valen para RESERVE · un COMMIT desnudo
+     * con MEM_ADDRESS_REQUIREMENTS no tiene sentido (no hay nada que colocar),
+     * y el oraculo lo mide (virtual.c:810, :900). */
+    { uint32_t at = DAVE_ARG_U32(args[3]);
+      if ((win_lo || win_hi || win_align) &&
+          (at & DAVE_MEM_COMMIT) && !(at & DAVE_MEM_RESERVE))
+          return DAVE_STATUS_INVALID_PARAMETER; }
 
     /* Se rearma el marco de la otra: `ZeroBits` en cero, que es lo que
      * significa «sin preferencia». */
@@ -496,7 +594,112 @@ static uint32_t nt_alloc_vm_ex(void *ctx, const uint64_t *args, uint64_t *out)
     a[5] = DAVE_ARG_U32(args[4]);   /* Protect        · ULONG, y en la PILA:
                                      * se estrecha AQUI, en el borde, y no se
                                      * confia en que la de abajo lo haga */
-    return alloc_vm_in(ctx, a, out, win_lo, win_hi);
+    return alloc_vm_in(ctx, a, out, win_lo, win_hi, win_align);
+}
+
+/* ── LAS TRES DE CACHE Y BLOQUEO DE PAGINAS ──────────────────────────────
+ *
+ * `NtFlushVirtualMemory` en x86-64 no tiene cache de instrucciones separada, y
+ * daVE no pagina —las paginas estan todas en el arena del cliente—, asi que
+ * `NtLockVirtualMemory`/`NtUnlockVirtualMemory` no tienen nada que asegurar.
+ * El exito es la respuesta CORRECTA, no un stub: se valida el proceso y se
+ * cuenta, igual que NtFlushInstructionCache. */
+static uint32_t nt_flush_vm(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+    c->n_icache_flush++;
+    return DAVE_STATUS_SUCCESS;
+}
+static uint32_t nt_lock_vm(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+    return DAVE_STATUS_SUCCESS;
+}
+static uint32_t nt_unlock_vm(void *ctx, const uint64_t *args, uint64_t *out)
+{ return nt_lock_vm(ctx, args, out); }
+
+/* ── NtSetInformationVirtualMemory · EL PREFETCH ES UNA PISTA ────────────
+ *
+ * Solo se modela `VmPrefetchInformation`: es una HINTA al sistema para que
+ * acerque paginas, no una operacion que devuelve datos.  El trabajo real es la
+ * VALIDACION, que el oraculo mide argumento por argumento (virtual.c:2296-2402):
+ * clase, puntero de informacion, tamaño, numero de entradas y entradas vacias. */
+static uint32_t nt_set_info_vm(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+
+    uint32_t cls = DAVE_ARG_U32(args[1]);
+    if (cls > 7) return DAVE_STATUS_INVALID_PARAMETER_2;   /* VmRemoveFromWorkingSetInformation */
+    if (!args[4]) return DAVE_STATUS_INVALID_PARAMETER_5;  /* MemoryInformation nulo */
+    if (DAVE_ARG_U32(args[5]) != 4) return DAVE_STATUS_INVALID_PARAMETER_6;
+
+    uint64_t count = args[2];
+    if (count == 0) return DAVE_STATUS_INVALID_PARAMETER_3;
+    if (!args[3]) return DAVE_STATUS_ACCESS_VIOLATION;
+
+    for (uint64_t i = 0; i < count; ++i) {
+        uint64_t va = 0, nb = 0;
+        if (c->mem.read(c->mem.user, args[3] + i * 16, &va, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        if (c->mem.read(c->mem.user, args[3] + i * 16 + 8, &nb, 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+        if (va == 0 && nb == 0) return DAVE_STATUS_INVALID_PARAMETER_4;  /* entrada vacia */
+    }
+    return DAVE_STATUS_SUCCESS;
+}
+
+/* ── ESCRITURA VIGILADA · NtGetWriteWatch / NtResetWriteWatch ────────────
+ *
+ * La deteccion la hace el RESPALDO (mapea solo-lectura y despierta en el primer
+ * fault de escritura); aqui se traduce: se leen las paginas sucias, se escriben
+ * en el buffer del llamador y, si pidio RESET, se vuelven a vigilar. */
+static uint32_t nt_get_write_watch(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+    if (!c->vmback.ww_get) return DAVE_STATUS_NOT_IMPLEMENTED;
+
+    uint64_t count = 0;
+    if (args[5] && c->mem.read(c->mem.user, args[5], &count, 8) != 0)
+        return DAVE_STATUS_ACCESS_VIOLATION;
+
+    uint64_t pages[256];
+    uint32_t max = count < 256 ? (uint32_t)count : 256;
+    int reset = (DAVE_ARG_U32(args[1]) & 1u) != 0;   /* WRITE_WATCH_FLAG_RESET */
+    uint32_t n = c->vmback.ww_get(c->vmback.user, pages, max, reset);
+
+    for (uint32_t i = 0; i < n; ++i)
+        if (c->mem.write(c->mem.user, args[4] + i * 8, &pages[i], 8) != 0)
+            return DAVE_STATUS_ACCESS_VIOLATION;
+
+    if (args[5]) { uint64_t v = n;
+                   if (c->mem.write(c->mem.user, args[5], &v, 8) != 0)
+                       return DAVE_STATUS_ACCESS_VIOLATION; }
+    if (args[6]) { uint32_t gran = DAVE_VM_PAGE;
+                   if (c->mem.write(c->mem.user, args[6], &gran, 4) != 0)
+                       return DAVE_STATUS_ACCESS_VIOLATION; }
+    return DAVE_STATUS_SUCCESS;
+}
+static uint32_t nt_reset_write_watch(void *ctx, const uint64_t *args, uint64_t *out)
+{
+    (void)out;
+    dave_io_ctx_t *c = ctx;
+    if (!c || !args) return DAVE_STATUS_INVALID_PARAMETER;
+    if (!is_self(c, args[0])) { c->n_cross_process++; return DAVE_STATUS_NOT_IMPLEMENTED; }
+    if (!c->vmback.ww_get) return DAVE_STATUS_NOT_IMPLEMENTED;
+    c->vmback.ww_get(c->vmback.user, NULL, 0, 1);
+    return DAVE_STATUS_SUCCESS;
 }
 
 
@@ -512,6 +715,12 @@ int dave_vmem_register(void)
         { "NtReadVirtualMemory",      nt_read_vm },
         { "NtWriteVirtualMemory",     nt_write_vm },
         { "NtFlushInstructionCache",  nt_flush_icache },
+        { "NtFlushVirtualMemory",     nt_flush_vm },
+        { "NtLockVirtualMemory",      nt_lock_vm },
+        { "NtUnlockVirtualMemory",    nt_unlock_vm },
+        { "NtGetWriteWatch",          nt_get_write_watch },
+        { "NtResetWriteWatch",        nt_reset_write_watch },
+        { "NtSetInformationVirtualMemory", nt_set_info_vm },
     };
     int n = 0;
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i) {

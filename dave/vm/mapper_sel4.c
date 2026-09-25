@@ -65,6 +65,21 @@ static int s4_map_run(void *user, uint64_t vaddr, uint64_t n_pages, int prot)
         return -1;
     }
 
+    /* IDEMPOTENCIA · comprometer lo ya comprometido no es un error.
+     *
+     * NT deja que `NtAllocateVirtualMemory(MEM_COMMIT)` caiga sobre paginas ya
+     * puestas — cambia la PROTECCION, no vuelve a mapear.  Volver a mapear una
+     * pagina ocupada falla con «range not available», y el oraculo lo mide
+     * haciendo MEM_COMMIT con PAGE_GUARD sobre la pila ya comprometida
+     * (virtual.c:1096).  Si TODAS las paginas del rango ya estan puestas, no
+     * hay nada que hacer y la llamada es un exito. */
+    int all_mapped = 1;
+    for (uint64_t i = 0; i < n_pages; ++i) {
+        void *pv = (void *)(uintptr_t)(vaddr + i * DAVE_PAGE_SIZE);
+        if (vspace_get_cap(m->client, pv) == seL4_CapNull) { all_mapped = 0; break; }
+    }
+    if (all_mapped) return 0;
+
     size_t bytes = (size_t)(n_pages * DAVE_PAGE_SIZE);
     seL4_CapRights_t r = rights_of(prot);
 

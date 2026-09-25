@@ -75,7 +75,7 @@ int sotbox_pid_has_real_tcb(int synthetic_pid) {
  * S-PID · Translate a synthetic_pid (anomaly-ring index, slot+1) to the random
  * display_pid the sotbox sees through getpid().  Returns 0 if synthetic_pid is
  * out of range or the slot is empty.  Used at display-time (anomaly-log
- * reply build) to attach OBSD-ζ display values without disturbing the
+ * reply build) to attach OBSD- display values without disturbing the
  * load-bearing synthetic_pid index in producer call sites.
  */
 uint32_t sotbox_synthetic_to_display_pid(uint32_t synthetic_pid) {
@@ -91,7 +91,7 @@ static seL4_CPtr g_orch_fault_ep = 0;
 void orch_set_fault_ep(seL4_CPtr ep) { g_orch_fault_ep = ep; }
 seL4_CPtr orch_get_fault_ep(void) { return g_orch_fault_ep; }
 
-/* sotFS-β-Phase-B · STO server endpoint delegated from root at BOOTSTRAP.
+/* sotFS--Phase-B · STO server endpoint delegated from root at BOOTSTRAP.
  * 0 = not delegated (falls back to in-process counter in sto_local.c). */
 static seL4_CPtr g_sto_ep = 0;
 
@@ -139,7 +139,7 @@ seL4_CPtr orch_get_anomaly_ep(void) {
     return g_egress_trusted_active ? 0 : g_anomaly_ep;
 }
 
-/* sotNet-γ Phase 3-A · sotOs-net-synth process event EP (Path D).
+/* sotNet- Phase 3-A · sotOs-net-synth process event EP (Path D).
  * synth_record_redirect() sends ORCH_OP_SYNTH_REDIRECT on this EP.
  * 0 = synth server not yet spawned (Phase 3-A disabled). */
 static seL4_CPtr g_synth_event_ep = 0;

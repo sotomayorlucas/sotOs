@@ -45,7 +45,7 @@
  * exported way to reach it from outside lucas. */
 extern struct sotfs_graph *backends_sotfs_get_graph(void);
 
-/* α · PR 9 · anomaly-log writer · defined non-static in src/orch/main.c.
+/*  · PR 9 · anomaly-log writer · defined non-static in src/orch/main.c.
  * Same address space (orch) · direct C call, no IPC. */
 extern void orch_anomaly_log_append(uint32_t pid, uint16_t kind,
                                      uint64_t arg0, uint64_t arg1);
@@ -59,7 +59,7 @@ int orch_simreboot_cascade(void)
 {
     int rc;
 
-    /* α · PR 9 · audit event · operator marks the boundary in the
+    /*  · PR 9 · audit event · operator marks the boundary in the
      * anomaly-log timeline.  arg0 = simreboot count BEFORE this
      * cascade runs (matches the count Phase 1's CHECKPOINT stamps
      * for the new epoch · g_simreboot_count + 1 lands AFTER). */
@@ -144,7 +144,7 @@ int orch_simreboot_cascade(void)
         }
     }
 
-    /* α · PR 9 · audit event · arg0 = g_simreboot_count (post-bump
+    /*  · PR 9 · audit event · arg0 = g_simreboot_count (post-bump
      * from Phase 1 above · matches the new epoch_seq that the
      * CHECKPOINT just stamped). */
     orch_anomaly_log_append(0, SOTGUARD_KIND_SIMREBOOT_END,

@@ -211,7 +211,7 @@ historic window remains the fallback when no span was recorded.
 
 `kill`/`tgkill` resolved targets by `synthetic_pid` (= slot + 1) and rejected
 anything above 8 with a silent `ESRCH`. But the pid a guest knows itself by is
-`display_pid` — the random value `getpid()`/`gettid()` return (OBSD-ζ). So
+`display_pid` — the random value `getpid()`/`gettid()` return (OBSD-). So
 glibc's `raise()`, which is `tgkill(getpid(), gettid(), sig)`, arrived as a
 five-digit pid and was refused.
 
@@ -683,7 +683,7 @@ mmap is committed eagerly**, so it costs its full length in frames the moment it
 is made. glibc gives each pthread an 8 MiB stack:
 
 ```
-[mmap] pid=1 obsd-γ vaddr=0x40004000 len=8392704 guard@0x40805000
+[mmap] pid=1 obsd- vaddr=0x40004000 len=8392704 guard@0x40805000
 ```
 
 Five threads is 40 MiB of stack against a 32 MiB arena. The writes are
@@ -4080,7 +4080,7 @@ Tres defectos encadenados, y ninguno era visible desde el anterior:
 
 `alloc_fd` elegía un slot al azar con este argumento en el código:
 
-> `OBSD-ε RANDOM-FD · Defeats emulator-fingerprinting via sequential fd pattern`
+> `OBSD- RANDOM-FD · Defeats emulator-fingerprinting via sequential fd pattern`
 
 El argumento está dado vuelta, y de las dos maneras:
 

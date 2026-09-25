@@ -65,6 +65,7 @@
 #define DAVE_MEM_PRIVATE     0x00020000u
 #define DAVE_MEM_MAPPED      0x00040000u
 #define DAVE_MEM_TOP_DOWN    0x00100000u
+#define DAVE_MEM_WRITE_WATCH 0x00200000u
 #define DAVE_MEM_IMAGE       0x01000000u
 
 /* shared/ntstatus.h · verificados */
@@ -76,6 +77,13 @@
 #define DAVE_STATUS_FREE_VM_NOT_AT_BASE     0xC000009Fu
 #define DAVE_STATUS_MEMORY_NOT_ALLOCATED    0xC00000A0u
 #define DAVE_STATUS_NO_MEMORY               0xC0000017u
+/* La familia de INVALID_PARAMETER_n · el `n` nombra el ARGUMENTO que fallo.
+ * El oraculo los distingue (virtual.c:508, :532, :2297, :2310, :2326). */
+#define DAVE_STATUS_INVALID_PARAMETER_2     0xC00000F0u
+#define DAVE_STATUS_INVALID_PARAMETER_3     0xC00000F1u
+#define DAVE_STATUS_INVALID_PARAMETER_4     0xC00000F2u
+#define DAVE_STATUS_INVALID_PARAMETER_5     0xC00000F3u
+#define DAVE_STATUS_INVALID_PARAMETER_6     0xC00000F4u
 
 #define DAVE_VM_PAGE        0x1000u
 /* La granularidad de reserva de NT · SYSTEM_INFO.dwAllocationGranularity.
@@ -94,6 +102,10 @@
 #define DAVE_MEM_REPLACE_PLACEHOLDER   0x00004000u
 #define DAVE_MEM_RESERVE_PLACEHOLDER   0x00040000u
 #define DAVE_MEM_PRESERVE_PLACEHOLDER  0x00000002u
+/* `MEM_COALESCE_PLACEHOLDERS` (1) y `MEM_SPLIT_PLACEHOLDER` (0x20) viven en el
+ * juego de `FreeType` · el oraculo los mide en virtual.c:528-557 y :813. */
+#define DAVE_MEM_COALESCE_PLACEHOLDERS 0x00000001u
+#define DAVE_MEM_SPLIT_PLACEHOLDER     0x00000020u
 
 /* De handle_table.h · los comparte toda la superficie Nt*. */
 #ifndef DAVE_STATUS_SUCCESS
@@ -127,15 +139,32 @@ typedef struct {
      * PAGE_NOACCESS— y despues se ocupa con `MEM_REPLACE_PLACEHOLDER`,
      * volviendo a la reserva vacia al liberar con `MEM_PRESERVE_PLACEHOLDER`.
      *
-     * NO es «reservada» a secas, y por eso hace falta el bit: sobre una
+     * NO es «reservada» a secas, y por eso hace falta el estado: sobre una
      * reserva normal, `MEM_REPLACE_PLACEHOLDER` tiene que FALLAR.  Sin
      * distinguirlas, daVE dejaria ocupar cualquier reserva ajena, que es
      * justamente la confusion que el mecanismo existe para evitar.
      *
-     * El bit NO se le muestra al programa · `VirtualQuery` sobre un
+     * Son TRES estados, no un bit:
+     *   0 · reserva NORMAL · nunca fue placeholder
+     *   1 · placeholder PURO · hueco apartado, sin ocupar
+     *   2 · placeholder OCUPADO · reemplazado con MEM_REPLACE_PLACEHOLDER
+     *
+     * El tercero existe porque `MEM_PRESERVE_PLACEHOLDER` devuelve al estado
+     * PURO un placeholder ocupado, pero tiene que RECHAZAR una reserva normal:
+     * con un bit no se distinguen (los dos dirian 0), y el oraculo los separa
+     * (virtual.c:354 contra :455).
+     *
+     * El estado NO se le muestra al programa · `VirtualQuery` sobre un
      * placeholder dice MEM_RESERVE y PAGE_NOACCESS, que es lo que Windows
      * contesta.  Es estado del modelo, no del ABI. */
-    uint8_t  placeholder;
+    uint8_t  placeholder;   /* 0 normal · 1 puro · 2 ocupado */
+    /* ESCRITURA VIGILADA · `MEM_WRITE_WATCH`.  La pagina esta comprometida con
+     * su proteccion normal, pero el sistema CUENTA si se escribio.  En daVE se
+     * emula mapeandola SOLO-LECTURA en el respaldo y despertando en el primer
+     * fault de escritura: el fault la marca sucia, la vuelve escribible y la
+     * anota para `NtGetWriteWatch`.  Es estado del MODELO, no del ABI: la
+     * proteccion que ve VirtualQuery es la pedida, no «solo lectura». */
+    uint8_t  write_watch;
 } dave_vm_region_t;
 
 /* LOS TOTALES QUE `ProcessVmCounters` INFORMA · salen del modelo, no de un
@@ -239,7 +268,7 @@ uint32_t dave_vm_register_run(dave_vm_t *v, uint64_t alloc_base,
  * quien reintenta con otro rango no sepa si vale la pena. */
 uint32_t dave_vm_alloc_in(dave_vm_t *v, uint64_t *base, uint64_t *size,
                           uint64_t zero_bits, uint32_t type, uint32_t protect,
-                          uint64_t lo, uint64_t hi);
+                          uint64_t lo, uint64_t hi, uint64_t align);
 
 uint32_t dave_vm_alloc(dave_vm_t *v, uint64_t *base, uint64_t *size,
                        uint64_t zero_bits, uint32_t alloc_type,
@@ -273,6 +302,7 @@ uint32_t dave_vm_protect(dave_vm_t *v, uint64_t *base, uint64_t *size,
 typedef struct {
     uint64_t base, alloc_base, size;
     uint32_t alloc_protect, state, protect, type;
+    uint8_t  write_watch;
 } dave_vm_query_t;
 
 uint32_t dave_vm_query(const dave_vm_t *v, uint64_t addr, dave_vm_query_t *q);

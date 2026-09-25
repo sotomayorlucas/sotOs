@@ -58,7 +58,7 @@ static const uint8_t LINUX_SYNACK_OPTS[] = {
     0x03, 0x03, 0x0a,         /* Window scale = 10                   */
 };  /* sizeof == 12, a multiple of 4 */
 #define LINUX_SYNACK_WINDOW 64240u
-#define IP_FLAGS_DF tcp_htons_(0x4000)   /* β: superseded by sotfp_ip_set; kept for reference */
+#define IP_FLAGS_DF tcp_htons_(0x4000)   /* : superseded by sotfp_ip_set; kept for reference */
 
 static uint16_t tcp_csum(const uint8_t *pseudo, size_t pseudo_len,
                          const uint8_t *seg, size_t seg_len)
@@ -263,7 +263,7 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
     ip->ihl_ver    = (4u << 4) | 5u;
     ip->tos        = 0;
     ip->total_len  = tcp_htons_((uint16_t)(20 + 20 + opt_len + data_len));
-    /* β · MEASURED Linux: SYN-ACK -> IP-ID 0 (keeps the α gate); established data/
+    /*  · MEASURED Linux: SYN-ACK -> IP-ID 0 (keeps the  gate); established data/
      * ACK/FIN -> incrementing per-socket IP-ID (was wrongly 0); DF set always. */
     sotfp_ip_set(ip, (flags & TCP_FLAG_SYN) ? 0 : sotfp_next_ip_id(), 1);
     ip->proto      = 6;
@@ -280,7 +280,7 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
     tcp->data_off  = (uint8_t)(((20 + opt_len) / 4) << 4);
     tcp->flags     = flags;
     /* SYN/SYN-ACK keep the fixed Linux window — it is a p0f/JA TCP fingerprint
-     * tell (the α/β gates pin the SYN-ACK window).  A NON-SYN segment (a data ACK
+     * tell (the / gates pin the SYN-ACK window).  A NON-SYN segment (a data ACK
      * on an established conn) advertises the REAL free receive-buffer space, so the
      * peer never sends more than rx_buf can hold (was a fixed 64240 into a tiny
      * buffer → the overflow was ACK'd-but-lost · multi-segment corruption). */
@@ -361,7 +361,7 @@ static void send_rst(const uint8_t *in_frame, size_t in_len)
 
     ip->ihl_ver    = (4u << 4) | 5u;
     ip->total_len  = tcp_htons_(40);
-    sotfp_ip_set(ip, 0, 1);    /* β · RST: IP-ID 0 + DF set + TTL 64 (measured) */
+    sotfp_ip_set(ip, 0, 1);    /*  · RST: IP-ID 0 + DF set + TTL 64 (measured) */
     ip->proto      = 6;
     ip->src        = in_ip->dst;
     ip->dst        = in_ip->src;
@@ -369,7 +369,7 @@ static void send_rst(const uint8_t *in_frame, size_t in_len)
 
     tcp->src_port = in_tcp->dst_port;
     tcp->dst_port = in_tcp->src_port;
-    /* β · RFC 9293 reset: ACK-triggered -> seq=in.ack, flags=RST (no ACK);
+    /*  · RFC 9293 reset: ACK-triggered -> seq=in.ack, flags=RST (no ACK);
      * otherwise seq=0, ack=in.seq+seglen, flags=RST|ACK. */
     uint8_t  in_doff   = (uint8_t)((in_tcp->data_off >> 4) * 4u);
     uint32_t payload   = 0;
@@ -445,7 +445,7 @@ void tcp_handle_packet(const uint8_t *frame, size_t len)
         }
         case SOTFP_ACT_DROP:
         default:
-            return;   /* β · open-port NULL/FIN/Xmas silence; never answer a RST */
+            return;   /*  · open-port NULL/FIN/Xmas silence; never answer a RST */
         }
     }
 

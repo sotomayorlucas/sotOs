@@ -34,7 +34,7 @@ int response_profile_get_payload(uint32_t dst_ip_be, uint16_t dst_port_be,
                         char *out_banner, size_t banner_max,
                         char *out_body,   size_t body_max);
 
-/* γ-3-ε · install/override the runtime response_profile for a destination.
+/* -3- · install/override the runtime response_profile for a destination.
  * Returns 0 on success, -1 if the runtime table is full or kind is unknown. */
 int response_profile_install(uint32_t dst_ip_be, uint16_t dst_port_be, response_profile_kind_t kind);
 

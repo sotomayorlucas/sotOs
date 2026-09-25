@@ -1,11 +1,11 @@
 # sotOs-tls-probe
 
-Guest fixture for sotNet γ-3-γ-2b: a sandboxed C TLS client (BearSSL
+Guest fixture for sotNet -3--2b: a sandboxed C TLS client (BearSSL
 `br_ssl_client`) that connects to a redirected IP and completes a TLS 1.2
 handshake against the internal responder, every byte crossing the byte-pipe.
 
-The fixture drives a real `br_ssl_client`: handshake (γ-3-γ-2b) then an
-encrypted app-data round-trip (γ-3-γ-2c) — it sends the beacon
+The fixture drives a real `br_ssl_client`: handshake (-3--2b) then an
+encrypted app-data round-trip (-3--2c) — it sends the beacon
 `"BEACON sotos-probe v1"`, then decrypts + verifies the responder's encrypted
 response_profile reply. Proofs: `[tls-probe] handshake OK · suite=0x...` then
 `[tls-probe] app-data OK · got '...'`.

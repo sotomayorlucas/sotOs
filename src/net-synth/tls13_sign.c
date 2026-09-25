@@ -1,8 +1,8 @@
-/* tls13_sign.c — TLS 1.3 server CertificateVerify signing (ε1 + ε3).
+/* tls13_sign.c — TLS 1.3 server CertificateVerify signing (1 + 3).
  *
  * RFC 8446 §4.4.3: with an RSA cert the CertificateVerify is signed with an
- * RSA-PSS scheme.  ε1/ε3-0x1301/0x1303 use rsa_pss_rsae_sha256 (sig alg 0x0804);
- * ε3-0x1302 (AES-256-GCM-SHA384) uses rsa_pss_rsae_sha384 (sig alg 0x0805).
+ * RSA-PSS scheme.  1/3-0x1301/0x1303 use rsa_pss_rsae_sha256 (sig alg 0x0804);
+ * 3-0x1302 (AES-256-GCM-SHA384) uses rsa_pss_rsae_sha384 (sig alg 0x0805).
  * BearSSL has no PSS sign, so we hand-roll EMSA-PSS-ENCODE + MGF1 (RFC 8017
  * §9.1.1) over the transcript hash, then call the raw RSA private op
  * (br_rsa_i31_private).

@@ -49,6 +49,8 @@ static uint8_t *slurp(const char *p, size_t *n)
 
 static void put32(uint8_t *b, size_t at, uint32_t v)
 { b[at]=(uint8_t)v; b[at+1]=(uint8_t)(v>>8); b[at+2]=(uint8_t)(v>>16); b[at+3]=(uint8_t)(v>>24); }
+static void put32be(uint8_t *b, size_t at, uint32_t v)
+{ b[at]=(uint8_t)(v>>24); b[at+1]=(uint8_t)(v>>16); b[at+2]=(uint8_t)(v>>8); b[at+3]=(uint8_t)v; }
 
 int main(void)
 {
@@ -186,6 +188,128 @@ int main(void)
         chk(strstr(dave_macho_verdict(&m), "TRAMPAS DE MACH") != NULL,
             "el veredicto nombra lo que falta: las trampas de Mach, que NO "
             "son syscalls de BSD y viajan por otro camino");
+    }
+
+    grp("5 · SEGMENT NAMES · que se mapea donde");
+    {
+        size_t n = 0;
+        uint8_t *b = slurp("src/test/dave-mach/osx-x64.macho", &n);
+        chk(b != NULL, "el dylib x86_64 esta");
+        if (b) {
+            dave_macho_t m;
+            chk(dave_macho_parse(b, n, &m) == 0, "se analiza");
+            chk(m.n_segs_parsed > 0, "hay segmentos con nombre");
+            int has_text = 0, has_data = 0;
+            for (uint32_t i = 0; i < m.n_segs_parsed; ++i) {
+                if (strcmp(m.segs[i].name, "__TEXT") == 0) has_text = 1;
+                if (strcmp(m.segs[i].name, "__DATA") == 0) has_data = 1;
+            }
+            chk(has_text, "hay un segmento __TEXT (el codigo)");
+            chk(has_data, "hay un segmento __DATA (los datos)");
+            free(b);
+        }
+    }
+
+    grp("6 · DYLIB NAMES · de que depende el binario");
+    {
+        size_t n = 0;
+        uint8_t *b = slurp("src/test/dave-mach/osx-x64.macho", &n);
+        chk(b != NULL, "el dylib x86_64 esta");
+        if (b) {
+            dave_macho_t m;
+            chk(dave_macho_parse(b, n, &m) == 0, "se analiza");
+            chk(m.n_dylibs_parsed > 0, "hay dylibs con nombre");
+            int has_libsystem = 0;
+            for (uint32_t i = 0; i < m.n_dylibs_parsed; ++i) {
+                if (strstr(m.dylibs[i].name, "libSystem") != NULL)
+                    has_libsystem = 1;
+            }
+            chk(has_libsystem,
+                "depende de libSystem · es la dependencia base de todo "
+                "binario de Darwin, y su ausencia dice que el binario no es "
+                "de verdad");
+            free(b);
+        }
+    }
+
+    grp("7 · FAT BINARIOS · el sobre con varias arquitecturas");
+    {
+        /* Se arma un FAT minimo: magic + narch + una entrada fat_arch.
+         * El encabezado FAT va SIEMPRE en big-endian. */
+        uint8_t b[256];
+        memset(b, 0, sizeof(b));
+        put32be(b, 0, 0xCAFEBABE);       /* FAT_MAGIC */
+        put32be(b, 4, 1);                /* narch = 1 */
+        put32be(b, 8, 0x00000007);       /* cputype = i386 */
+        put32be(b, 12, 0x00000003);      /* cpusubtype */
+        put32be(b, 16, 0x00001000);      /* offset = 0x1000 */
+        put32be(b, 20, 0x00002000);      /* size = 0x2000 */
+        put32be(b, 24, 0x0000000C);      /* align = 12 */
+        dave_macho_t m;
+        chk(dave_macho_parse(b, sizeof(b), &m) == 0, "se analiza");
+        chk(m.kind == DAVE_MACHO_FAT, "es un FAT");
+        chk(m.n_arch == 1, "trae una arquitectura");
+        chk(m.fat_cputype == 0x00000007,
+            "la primera entrada es i386 · el encabezado FAT va en "
+            "big-endian SIEMPRE, y leerlo al derecho daria un numero "
+            "de arquitecturas absurdo");
+        chk(m.fat_offset == 0x1000 && m.fat_size == 0x2000,
+            "con su offset y tamano · quien elige la arquitectura es dyld");
+        chk(strstr(dave_macho_verdict(&m), "sobre") != NULL,
+            "el veredicto dice que es un sobre, no un ejecutable");
+    }
+
+    grp("8 · SEGMENT MAPPING · copiar los segmentos a la imagen");
+    {
+        /* Se arma un Mach-O mínimo con un segmento __TEXT que tiene datos.
+         * El archivo necesita ser lo bastante grande para que fileoff+filesize
+         * quepa dentro. */
+        uint8_t file[512];
+        memset(file, 0, sizeof(file));
+        /* Mach-O 64 header */
+        put32(file, 0,  DAVE_MH_MAGIC_64);
+        put32(file, 4,  0x01000007);       /* x86_64 */
+        put32(file, 12, 2);                 /* MH_EXECUTE */
+        put32(file, 16, 1);                 /* ncmds = 1 */
+        put32(file, 20, 72);                /* sizeofcmds = 72 */
+        /* LC_SEGMENT_64 en offset 32 */
+        put32(file, 32, 0x19);              /* LC_SEGMENT_64 */
+        put32(file, 36, 72);                /* cmdsize = 72 */
+        /* segname "__TEXT" (16 bytes) en offset 40 */
+        { const char *sn = "__TEXT";
+          for (int k = 0; sn[k]; ++k) file[40+k] = (uint8_t)sn[k]; }
+        /* vmaddr=0x1000, vmsize=0x40, fileoff=0x100, filesize=0x40 */
+        put32(file, 56, 0x1000); put32(file, 60, 0);   /* vmaddr (lo,hi) */
+        put32(file, 64, 0x40);   put32(file, 68, 0);   /* vmsize (lo,hi) */
+        put32(file, 72, 0x100);  put32(file, 76, 0);   /* fileoff (lo,hi) */
+        put32(file, 80, 0x40);   put32(file, 84, 0);   /* filesize (lo,hi) */
+        put32(file, 88, 0x5);                        /* maxprot = r-x */
+        put32(file, 92, 0x5);                        /* initprot = r-x */
+        /* Poner datos conocidos en fileoff=0x100 */
+        for (int k = 0; k < 0x40; ++k) file[0x100 + k] = (uint8_t)(k + 1);
+
+        dave_macho_t m;
+        chk(dave_macho_parse(file, sizeof(file), &m) == 0, "se analiza");
+        chk(m.n_segs_parsed == 1, "hay un segmento parseado");
+        chk(strcmp(m.segs[0].name, "__TEXT") == 0, "llamado __TEXT");
+        chk(m.segs[0].vmaddr == 0x1000 && m.segs[0].filesize == 0x40,
+            "con vmaddr=0x1000 y filesize=0x40");
+
+        /* Mapear en una imagen de 0x2000 bytes con load_base=0x1000 */
+        uint8_t image[0x2000];
+        chk(dave_macho_layout(file, sizeof(file), &m, image,
+                              sizeof(image), 0x1000) == 0,
+            "el layout se calcula");
+        /* El segmento va a offset 0 en la imagen (vmaddr - load_base) */
+        chk(image[0] == 1 && image[0x3F] == 0x40,
+            "los datos del archivo estan en la imagen");
+        chk(image[0x40] == 0,
+            "y fuera del segmento queda en cero · las secciones BSS");
+
+        /* load_base incorrecto → error */
+        chk(dave_macho_layout(file, sizeof(file), &m, image,
+                              sizeof(image), 0x2000) != 0,
+            "un load_base que desborda la imagen se rechaza");
     }
 
     printf("dave_macho_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

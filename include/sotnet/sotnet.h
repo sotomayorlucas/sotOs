@@ -1,5 +1,5 @@
 /*
- * sotOs · sotNet-β-3 · minimal Ethernet/ARP/ICMP stack header.
+ * sotOs · sotNet--3 · minimal Ethernet/ARP/ICMP stack header.
  *
  * Provides a thin network stack above virtio-net raw frame TX/RX.
  * Handles:
@@ -111,14 +111,14 @@ int sotnet_poll(void);
  *                (cumulative byte budget, Tier-2 auto-promote) can attribute.
  *
  * Returns 0 on success, negative on error (forwarded from virtio_net_tx).
- * Emits: [sotnet-β] UDP send · <ip>:<port> len=<n>
+ * Emits: [sotnet-] UDP send · <ip>:<port> len=<n>
  */
 int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
                     uint16_t src_port_be, const void *data, size_t data_len,
                     uint32_t pid);
 
 /* -------------------------------------------------------------------------
- * Flow tracker · sotNet-ζ
+ * Flow tracker · sotNet-
  * -------------------------------------------------------------------------*/
 
 #define SOTNET_MAX_FLOWS 8
@@ -149,7 +149,7 @@ void sotnet_record_send(uint32_t pid, uint32_t dst_ip, uint16_t dst_port,
 int sotnet_get_flows(sotnet_flow_entry_t *out, int max);
 
 /* -------------------------------------------------------------------------
- * sotNet-γ Phase 1 · Silenced Connection drop counters.
+ * sotNet- Phase 1 · Silenced Connection drop counters.
  * -------------------------------------------------------------------------*/
 
 /*
@@ -172,7 +172,7 @@ uint32_t sotnet_get_silenced_drops(void);
 uint32_t sotnet_get_silenced_bytes(void);
 
 /* -------------------------------------------------------------------------
- * sotNet-δ · STS (Secure Transactional Sockets) Phase 1 counters.
+ * sotNet- · STS (Secure Transactional Sockets) Phase 1 counters.
  * -------------------------------------------------------------------------*/
 
 /*
@@ -188,15 +188,15 @@ uint32_t sotnet_get_sto_commits(void);
 uint32_t sotnet_get_sto_aborts(void);
 
 /* -------------------------------------------------------------------------
- * sotNet-γ Phase 3-D-2 · pending_recv queue.
+ * sotNet- Phase 3-D-2 · pending_recv queue.
  *
  * When net-synth returns a synthetic response via ORCH_OP_SYNTH_RESPONSE,
  * the payload lands in orch but the originating sotbox is not currently
  * blocked in a recvfrom() syscall.  Buffer the body in a small fixed-size
  * static queue keyed by (sotbox_pid, src_ip, src_port) so that LUCAS can
- * deliver it on a later recvfrom (LUCAS dispatch wiring → δ-D-3).
+ * deliver it on a later recvfrom (LUCAS dispatch wiring → -D-3).
  *
- * Scope for δ-D-2: queue side ONLY · enqueue from orch, dequeue API exposed,
+ * Scope for -D-2: queue side ONLY · enqueue from orch, dequeue API exposed,
  * dump for sotShell introspection.  No LUCAS integration yet.
  * -------------------------------------------------------------------------*/
 
@@ -207,7 +207,7 @@ uint32_t sotnet_get_sto_aborts(void);
  * sotnet_recv_enqueue: stash a synthetic response payload for the sotbox
  * with `pid` to consume on its next recvfrom().  Returns 0 on success, -1
  * if the queue is full.  Emits:
- *   [sotnet-γ] queued recv · pid=X src=A.B.C.D:P body_len=N
+ *   [sotnet-] queued recv · pid=X src=A.B.C.D:P body_len=N
  * len is truncated to SOTNET_RECV_BODY_MAX.
  */
 int sotnet_recv_enqueue(uint32_t pid, const uint8_t src_ip[4],
@@ -248,7 +248,7 @@ int sotnet_recv_peek_len(uint32_t pid, uint32_t want_ip_be);
 /*
  * sotnet_recv_dump: print all in-use slots (introspection · sotShell
  * `synth-queue` command).  Emits one line per slot:
- *   [sotnet-γ] queue · slot=i pid=X src=A.B.C.D:P body_len=N
+ *   [sotnet-] queue · slot=i pid=X src=A.B.C.D:P body_len=N
  */
 void sotnet_recv_dump(void);
 

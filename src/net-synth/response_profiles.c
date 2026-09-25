@@ -47,7 +47,7 @@ static const struct {
     const char *body_sample;
 } g_response_profile_table[] = {
     /* the seeded canary domains resolve to 10.0.2.15 via DNS deception
-     * (sotNet-ε · commit 35d3036) · synth catches the connect. */
+     * (sotNet- · commit 35d3036) · synth catches the connect. */
     { 0x0F02000A, 0x0050,  /* :80 */  RESPONSE_PROFILE_SYNTHETIC_C2,
       "HTTP/1.1 200 OK\r\nServer: nginx/1.26.3\r\n\r\n",
       "ACK 7d9a · NEXT-STAGE-PAYLOAD-URL: hxxp://shell.example/x.bin" },
@@ -57,7 +57,7 @@ static const struct {
     { 0x0F02000A, 0,  RESPONSE_PROFILE_SYNTHETIC_UPDATER,
       "HTTP/1.1 200 OK\r\nServer: update-server/2.0\r\n\r\n",
       "{\"version\":\"1.0\",\"url\":\"trap://update.example/v1\"}" },
-    /* γ-3-γ-2c-fix · the sotOs-tls-probe fixture connects here
+    /* -3--2c-fix · the sotOs-tls-probe fixture connects here
      * (dst_ip_be=0x077100CB = 203.0.113.7 · non-local → Tier-2 redirect).
      * Serve the synthetic-C2 response_profile so the responder's encrypted TLS app-data reply
      * IS that response_profile. Port 0 = any port on this IP (sidesteps the static
@@ -70,7 +70,7 @@ static const struct {
 
 #define RESPONSE_PROFILE_TABLE_SIZE (sizeof(g_response_profile_table) / sizeof(g_response_profile_table[0]))
 
-/* γ-3-ε · operator-installed response_profiles · consulted BEFORE the static table.
+/* -3- · operator-installed response_profiles · consulted BEFORE the static table.
  * Long-lived (the synth process never exits), so installs persist across
  * operator commands.  In-memory only · not durable across reboot. */
 #define RUNTIME_RESPONSE_PROFILE_MAX 16

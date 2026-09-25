@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# arc β · capture a REAL Linux's ICMP echo-reply + closed-port RST IP/TCP fields
+# arc  · capture a REAL Linux's ICMP echo-reply + closed-port RST IP/TCP fields
 # as the fingerprint target (don't-guess). Best-effort: needs rootless podman.
 # Mirrors tools/tcpfp-compare.sh's netns + tcpdump-sidecar pattern.
 set -u
@@ -8,7 +8,7 @@ NET=ipfpref
 podman rm -f ipfp-srv ipfp-cap >/dev/null 2>&1
 podman network rm "$NET" >/dev/null 2>&1
 podman network create "$NET" >/dev/null 2>&1 || { echo "[ipfp-compare] no podman netns — SKIP"; exit 0; }
-# Reference host: alpine (modern musl/kernel, matches the α nginx:alpine profile).
+# Reference host: alpine (modern musl/kernel, matches the  nginx:alpine profile).
 podman run -d --name ipfp-srv --network "$NET" alpine:3.19 sleep 60 >/dev/null 2>&1 \
     || { echo "[ipfp-compare] no alpine image — SKIP"; exit 0; }
 SRVIP=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' ipfp-srv)

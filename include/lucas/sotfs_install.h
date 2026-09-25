@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 
-/* sotFS-ζ · canary-installing API.
+/* sotFS- · canary-installing API.
  *
  * Install a canary file at the given path with content.
  * Atomic: either the file appears fully with content, or the

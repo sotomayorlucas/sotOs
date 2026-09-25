@@ -200,7 +200,7 @@ uint32_t dave_ht_close(dave_handle_table_t *t, dave_handle_t h)
 
     /* Se borra la entrada ENTERA, no solo in_use · una cap o un obj_id que
      * sobreviven a su handle son exactamente lo que el libro de caps de lucAs
-     * atrapo como doble-free.  (OBSD-ε: junk on free.) */
+     * atrapo como doble-free.  (OBSD-: junk on free.) */
     memset(&t->e[i], 0, sizeof(t->e[i]));
     if (t->n_open > 0) t->n_open--;
     return DAVE_STATUS_SUCCESS;

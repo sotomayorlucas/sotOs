@@ -68,6 +68,10 @@ uint32_t dave_kuser_write(dave_io_ctx_t *c, uint64_t base)
     { uint16_t arch = 9; memcpy(pg + 0x26a, &arch, 2); }  /* AMD64 */
     put32(pg + 0x26c, 10);                          /* NtMajorVersion      */
     put32(pg + 0x270, 0);                           /* NtMinorVersion      */
+    /* ProcessorFeatures · las del x86-64 estandar, RDTSC incluida (PF_ 8).
+     * El oraculo la comprueba directamente (virtual.c:1976): un sandbox que
+     * dice «no hay RDTSC» en una maquina x86-64 es una huella. */
+    for (unsigned i = 0; i < 16; ++i) pg[0x274 + i] = 1;
 
     /* ── LA SONDA ANTI-DEPURADOR QUE NO PASA POR NINGUNA Nt* ─────────────
      *

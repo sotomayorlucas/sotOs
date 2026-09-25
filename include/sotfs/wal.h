@@ -18,7 +18,7 @@
  * Records written with a real parent_id (>= 0) replay exactly as before. */
 #define SOTFS_WAL_PARENT_BY_PATH (-1)
 
-#define SOTFS_WAL_VERSION 2u  /* was 1 · α adds non-fs kinds */
+#define SOTFS_WAL_VERSION 2u  /* was 1 ·  adds non-fs kinds */
 
 /* v2 outer header · prepended to every record on disk.
  * Existing v1 records had no CRC and no separate header · v2 wraps
@@ -44,10 +44,10 @@ typedef enum {
     SOTFS_WAL_KIND_RMDIR       = 4,
     SOTFS_WAL_KIND_RENAME      = 5,
     SOTFS_WAL_KIND_WRITE       = 6,
-    SOTFS_WAL_KIND_INSTALL       = 7,    /* sotFS-ζ canary installing */
+    SOTFS_WAL_KIND_INSTALL       = 7,    /* sotFS- canary installing */
     SOTFS_WAL_KIND_LINK          = 8,    /* hard link · name=new path, name2=existing path */
 
-    /* α · v2 non-FS kinds */
+    /*  · v2 non-FS kinds */
     SOTFS_WAL_KIND_PROCD_MUT      = 0x10,
     SOTFS_WAL_KIND_ANOMALY_EV    = 0x20,
     SOTFS_WAL_KIND_SOTNET_SYNTH = 0x30,
@@ -72,7 +72,7 @@ typedef struct sotfs_wal_record {
     uint8_t  blob[SOTFS_WAL_MAX_BLOB];       /* file content for write/install */
 } sotfs_wal_record_t;
 
-/* α · non-FS payloads.  Each goes inside a v2 record body following
+/*  · non-FS payloads.  Each goes inside a v2 record body following
  * the sotfs_wal_v2_header_t.  Total record bytes on disk =
  * sizeof(header) + sizeof(payload). */
 
@@ -161,7 +161,7 @@ void  sotfs_wal_flush(void);
 void  sotfs_wal_set_graph_source(sotfs_graph_t *(*fn)(void));
 int   sotfs_wal_compact(void);
 
-/* α · v2 write cursor · used by per-subsystem writers (PR 3-4). */
+/*  · v2 write cursor · used by per-subsystem writers (PR 3-4). */
 uint64_t sotfs_wal_cursor(void);
 uint64_t sotfs_wal_seq(void);    /* libsot · record seq counter (sotctl wal) */
 /* libsot · sotctl replay-export · format up to max_records on-disk WAL records as
@@ -201,7 +201,7 @@ void  sotfs_wal_log_write_path (uint64_t tx, const char *path, uint32_t offset,
 void  sotfs_wal_log_install      (uint64_t tx, const char *path,
                                   const void *content, uint32_t len);
 
-/* α · per-subsystem writers.  Each computes the v2 header + CRC, writes
+/*  · per-subsystem writers.  Each computes the v2 header + CRC, writes
  * to virtio-blk synchronously, returns 0 on commit, -1 on full / IO. */
 int sotfs_wal_log_procd_mut    (const sotfs_wal_payload_procd_mut_t    *p);
 int sotfs_wal_log_anomaly_ev  (const sotfs_wal_payload_anomaly_ev_t  *p);

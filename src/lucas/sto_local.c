@@ -1,5 +1,5 @@
 /*
- * sotOs · sotFS-β-Phase-B · STO transaction wrapper
+ * sotOs · sotFS--Phase-B · STO transaction wrapper
  *
  * When the STO server endpoint is delegated from root at orch bootstrap
  * (bs->sto_ep_slot != 0), uses real seL4_Call IPC to the sotOs-sto server.

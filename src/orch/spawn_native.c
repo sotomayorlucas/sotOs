@@ -29,7 +29,7 @@
 #include <vka/capops.h>
 #include <orch/sotbox.h>
 #include <orch/proto.h>      /* BADGE_SOTSHELL_OPERATOR */
-#include <sotcron/proto.h>   /* β · PR 9 · BADGE_SOTCRON_OPERATOR */
+#include <sotcron/proto.h>   /*  · PR 9 · BADGE_SOTCRON_OPERATOR */
 
 /* From spawn.c / bootstrap.c */
 extern vka_t       *orch_vka(void);
@@ -47,13 +47,13 @@ extern seL4_CPtr    orch_get_io_port_cap(void);
  * elf_size       : byte count
  * listen_ep      : unused (kept for API compatibility; was the badged EP from
  *                 root — cannot be re-minted)
- * extra_cap_in_orch  : β · PR 5 · optional extra cap (in orch's CSpace) to
+ * extra_cap_in_orch  :  · PR 5 · optional extra cap (in orch's CSpace) to
  *                     mint unbadged into the child as argv[3].  Today this
  *                     is the sotinit listen EP forwarded to sotShell so the
  *                     operator can drive `systemctl <action> <unit>`.  Pass 0
  *                     to skip the mint · argv[3] then carries "0" and the
  *                     child treats it as "feature disabled".
- * extra_cap_in_orch_2 : β · PR 9 · optional second extra cap (in orch's
+ * extra_cap_in_orch_2 :  · PR 9 · optional second extra cap (in orch's
  *                       CSpace) to mint BADGED into the child as argv[4].
  *                       Today this is the sotcron listen EP forwarded to
  *                       sotShell so the operator can drive `cron list` /
@@ -194,7 +194,7 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
         printf("[orch] spawn_native(%s): no IO_Port cap available · serial disabled\n", binname);
     }
 
-    /* β · PR 5 · mint the optional extra cap (sotinit listen EP) into the
+    /*  · PR 5 · mint the optional extra cap (sotinit listen EP) into the
      * child's CSpace unbadged.  Skips silently when extra_cap_in_orch is 0
      * (sotinit not pre-spawned by root) · the child sees "0" in argv[3]
      * and disables the dependent feature (cmd_systemctl for sotShell).
@@ -215,7 +215,7 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
         }
     }
 
-    /* β · PR 9 · mint the optional second extra cap (sotcron listen EP)
+    /*  · PR 9 · mint the optional second extra cap (sotcron listen EP)
      * into the child's CSpace BADGED with BADGE_SOTCRON_OPERATOR so
      * sotcron's non-blocking IPC drain can distinguish "real message
      * arrived" from "no message pending" · the kernel writes the cap
@@ -242,8 +242,8 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
     }
 
     /* Build argv: argv[0]=binname, argv[1]=orch_ep_slot, argv[2]=io_port_slot,
-     * argv[3]=sotinit_ep_slot (β · PR 5 · 0 if not forwarded),
-     * argv[4]=sotcron_ep_slot (β · PR 9 · 0 if not forwarded). */
+     * argv[3]=sotinit_ep_slot ( · PR 5 · 0 if not forwarded),
+     * argv[4]=sotcron_ep_slot ( · PR 9 · 0 if not forwarded). */
     char slot_str[32];
     char io_slot_str[32];
     char extra_slot_str[32];

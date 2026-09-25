@@ -577,8 +577,16 @@ static void *u_dup_handle(void *backend, void *src)
     union_handle_t *d = union_handle_alloc();
     if (!d) return NULL;
     d->layer = s->layer;
-    const vfs_ops_t *ops = (s->layer == UNION_UPPER) ? us->upper_ops : us->base_ops;
-    void *st = (s->layer == UNION_UPPER) ? (void *)&us->upper : us->base_state;
+    /* UNION_STATIC duplica contra el backend ESTATICO (la fachada /usr/bin/crontab
+     * y sus hermanos), NO contra el sysroot base.  Duplicarlo con base_ops daba
+     * un handle del sysroot (entry 0 · size 0) sobre un fd que el llamador cree
+     * que es el script — el fstat/read posterior se cuelga y el `crontab -l`
+     * de una sesion canary nunca imprime la fachada. */
+    const vfs_ops_t *ops;
+    void *st;
+    if (s->layer == UNION_UPPER)      { ops = us->upper_ops; st = (void *)&us->upper; }
+    else if (s->layer == UNION_STATIC){ ops = &vfs_static_ops; st = vfs_static_state(); }
+    else                              { ops = us->base_ops;  st = us->base_state; }
     d->sub = (s->sub && ops->dup_handle) ? ops->dup_handle(st, s->sub) : NULL;
     if (!d->sub) { d->in_use = false; return NULL; }
     return d;

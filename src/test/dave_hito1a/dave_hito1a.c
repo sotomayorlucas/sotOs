@@ -201,7 +201,7 @@ int main(void)
         C.mem.read = m_read; C.mem.write = m_write;
         C.pid = 1; C.tid = 1; C.self_process_id = 0x9001;
         chk(dave_io_register() == 3, "se registran las tres de E/S");
-        chk(dave_proc_register() == 2, "y NtTerminateProcess + NtOpenProcess");
+        chk(dave_proc_register() == 3, "y NtTerminateProcess + NtOpenProcess + NtCreateUserProcess");
         dave_prov_install(&PROV, 1, 1);
 
         /* La convencion de entrada del Hito 1a · daVE deja el HANDLE en rcx. */

@@ -3,8 +3,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* ε3: suite-threaded HKDF primitives.  `suite` selects the hash (SHA-256 vs
- * SHA-384) and its output length; suite==NULL ⇒ SHA-256/32B (the ε1/ε2 default,
+/* 3: suite-threaded HKDF primitives.  `suite` selects the hash (SHA-256 vs
+ * SHA-384) and its output length; suite==NULL ⇒ SHA-256/32B (the 1/2 default,
  * every legacy call passes NULL → byte-identical).  `out` buffers must hold
  * suite->hash_len (≤48) bytes for the hash/extract/derive entry points. */
 struct tls13_suite; /* fwd (defined in net-synth/tls13.h) */

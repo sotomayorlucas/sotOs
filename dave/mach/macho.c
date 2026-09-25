@@ -61,6 +61,14 @@ int dave_macho_parse(const void *buf, size_t len, dave_macho_t *out)
         uint32_t n = bswap32(rd32(p + 4));
         if (n > 64) return -1;          /* ninguna imagen real trae tantas */
         out->n_arch = n;
+        /* La primera entrada fat · la que dyld elegiria en x86_64.
+         * fat_arch: cputype(4) cpusubtype(4) offset(4) size(4) align(4) */
+        if (len >= 8 + 20) {
+            out->fat_cputype    = bswap32(rd32(p + 8));
+            out->fat_cpusubtype = bswap32(rd32(p + 12));
+            out->fat_offset     = bswap32(rd32(p + 16));
+            out->fat_size       = bswap32(rd32(p + 20));
+        }
         return 0;
     }
 
@@ -95,8 +103,46 @@ int dave_macho_parse(const void *buf, size_t len, dave_macho_t *out)
         if (cmdsize < 8 || cmdsize > len - at) return -1;
 
         switch (cmd) {
-        case LC_SEGMENT: case LC_SEGMENT_64: out->n_segments++;  break;
-        case LC_LOAD_DYLIB:                  out->n_dylibs++;    break;
+        case LC_SEGMENT: case LC_SEGMENT_64: {
+            out->n_segments++;
+            /* LC_SEGMENT_64: cmd(4) cmdsize(4) segname(16) vmaddr(8)
+             *   vmsize(8) fileoff(8) filesize(8) maxprot(4) initprot(4)
+             *   nsects(4) flags(4) */
+            if (out->n_segs_parsed < DAVE_MACHO_MAX_SEGS && cmdsize >= 72) {
+                int si = (int)out->n_segs_parsed;
+                for (int k = 0; k < 15; ++k)
+                    out->segs[si].name[k] = (char)p[at + 8 + k];
+                out->segs[si].name[15] = 0;
+                if (cmd == LC_SEGMENT_64) {
+                    out->segs[si].vmaddr  = out->swapped ? ((uint64_t)bswap32((uint32_t)rd64(p+at+24)) | ((uint64_t)bswap32((uint32_t)(rd64(p+at+24)>>32)) << 32)) : rd64(p+at+24);
+                    out->segs[si].vmsize  = out->swapped ? ((uint64_t)bswap32((uint32_t)rd64(p+at+32)) | ((uint64_t)bswap32((uint32_t)(rd64(p+at+32)>>32)) << 32)) : rd64(p+at+32);
+                    out->segs[si].fileoff = out->swapped ? ((uint64_t)bswap32((uint32_t)rd64(p+at+40)) | ((uint64_t)bswap32((uint32_t)(rd64(p+at+40)>>32)) << 32)) : rd64(p+at+40);
+                    out->segs[si].filesize= out->swapped ? ((uint64_t)bswap32((uint32_t)rd64(p+at+48)) | ((uint64_t)bswap32((uint32_t)(rd64(p+at+48)>>32)) << 32)) : rd64(p+at+48);
+                    out->segs[si].maxprot = out->swapped ? bswap32(rd32(p+at+56)) : rd32(p+at+56);
+                    out->segs[si].initprot= out->swapped ? bswap32(rd32(p+at+60)) : rd32(p+at+60);
+                }
+                out->n_segs_parsed++;
+            }
+            break;
+        }
+        case LC_LOAD_DYLIB: {
+            out->n_dylibs++;
+            /* LC_LOAD_DYLIB: cmd(4) cmdsize(4) name_offset(4) timestamp(4)
+             *   current_version(4) compatibility_version(4) name_string... */
+            if (out->n_dylibs_parsed < DAVE_MACHO_MAX_DYLIBS && cmdsize >= 24) {
+                uint32_t name_off = out->swapped ? bswap32(rd32(p+at+8)) : rd32(p+at+8);
+                if (name_off < cmdsize) {
+                    size_t ni = at + name_off;
+                    size_t k = 0;
+                    while (ni + k < at + cmdsize && k + 1 < DAVE_MACHO_NAME_MAX
+                           && p[ni + k])
+                    { out->dylibs[out->n_dylibs_parsed].name[k] = (char)p[ni+k]; k++; }
+                    out->dylibs[out->n_dylibs_parsed].name[k] = 0;
+                    out->n_dylibs_parsed++;
+                }
+            }
+            break;
+        }
         case LC_LOAD_DYLINKER:               out->has_dyld = 1;  break;
         case LC_UNIXTHREAD:                  out->has_unixthread = 1; break;
         case LC_CODE_SIGNATURE:              out->has_signature = 1;  break;
@@ -170,4 +216,42 @@ const char *dave_macho_verdict(const dave_macho_t *m)
     return "estatico y de esta arquitectura · lo que falta son las TRAMPAS DE "
            "MACH (mach_msg_trap y compania, que no son syscalls de BSD y "
            "viajan por otro camino) y el lado BSD de XNU";
+}
+
+/* ── EL LAYOUT · mapear los segmentos ──────────────────────────────────────
+ *
+ * Copia cada segmento desde su `fileoff` en el archivo hasta su `vmaddr`
+ * relativo a `load_base` en el buffer de imagen.
+ *
+ * Mach-O NO usa relocations como PE · los punteros son relativos o los
+ * arregla dyld en tiempo de carga.  Por eso no hay callback de resolve.
+ *
+ * El `initprot` de cada segmento dice que permisos tiene al arrancar:
+ *   0x1 = leer, 0x2 = escribir, 0x4 = ejecutar.
+ * Se copia el CONTENIDO del archivo; los permisos los pone la caja. */
+int dave_macho_layout(const uint8_t *file, size_t file_len,
+                      const dave_macho_t *m,
+                      uint8_t *image, size_t image_len,
+                      uint64_t load_base)
+{
+    if (!file || !m || !image) return -1;
+    if (m->kind != DAVE_MACHO_64 && m->kind != DAVE_MACHO_32) return -1;
+
+    /* Limpiar la imagen de destino · las secciones que no se llenan quedan
+     * en cero, igual que hace el cargador de Windows con las secciones BSS. */
+    memset(image, 0, image_len);
+
+    for (uint32_t i = 0; i < m->n_segs_parsed; ++i) {
+        const typeof(m->segs[0]) *s = &m->segs[i];
+        /* Solo los segmentos con contenido en el archivo · los BSS tienen
+         * filesize=0 y vmsize>0, y ya quedaron en cero por el memset. */
+        if (!s->filesize) continue;
+        /* El offset y el tamano tienen que CABER en el archivo. */
+        if (s->fileoff + s->filesize > file_len) return -1;
+        /* La direccion destino tiene que caber en la imagen. */
+        uint64_t dst = s->vmaddr - load_base;
+        if (dst + s->filesize > image_len) return -1;
+        memcpy(image + dst, file + s->fileoff, (size_t)s->filesize);
+    }
+    return 0;
 }

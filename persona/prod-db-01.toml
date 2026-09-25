@@ -1,0 +1,72 @@
+# sotOs · persona Alpine · el prod-db-01 canary (postgres + OpenRC + ash).
+#
+# El catalogo de HECHOS tenia tres personas y el de PROYECCIONES cuatro: la
+# primera (Alpine · prod-db-01, EL DEFAULT del despliegue) no tenia hechos
+# declarativos.  El self-test de arranque recorre las cuatro proyecciones y
+# vuelve al default Alpine; sin esta persona, `persona_select("prod-db-01")`
+# no encontraba a nadie y la caja quedaba describiendo la ULTIMA que si existia
+# (suse-ci-01) — un `uname` que servia kernel Alpine con hostname openSUSE, y
+# un shell ash intentando arrancar /bin/bash (el login shell de SUSE).
+#
+# Coherente con backends_static.c canary_* (prod-db-01, admin, /bin/ash,
+# postgres, OpenRC) y con el hostname de la proyeccion Alpine en g_distros.
+name       = "prod-db-01"
+hostname   = "prod-db-01"
+user       = "admin"
+uid        = 1000
+gid        = 1000
+home       = "/home/admin"
+shell      = "/bin/ash"
+
+boot_time  = 1757894400    # 2025-09-15 00:00:00 UTC
+wall_clock = 1758067200    # 2025-09-17 00:00:00 UTC · dos dias encendida
+
+ncpu          = 4
+affinity_mask = 15         # 0b1111 · cuatro procesadores, coherente con ncpu
+ram_bytes     = 4160749568 # 3968 MiB
+
+[[interfaces]]
+name    = "eth0"
+ip      = "10.0.2.15"
+gw      = "10.0.2.2"
+dns     = "10.0.2.3"
+netmask = "255.255.255.0"
+
+[[processes]]
+pid        = 1
+ppid       = 0
+start_time = 1757894400
+cmd        = "/sbin/init"
+owner      = "root"
+
+[[processes]]
+pid        = 455
+ppid       = 1
+start_time = 1757894412
+cmd        = "/usr/sbin/sshd -D"
+owner      = "root"
+
+[[processes]]
+pid        = 503
+ppid       = 1
+start_time = 1757894418
+cmd        = "/usr/bin/postgres -D /var/lib/postgresql/16/data"
+owner      = "postgres"
+
+[[files]]
+path  = "/etc/hostname"
+owner = "root"
+mtime = 1757894400
+size  = 11
+
+[[files]]
+path  = "/home/admin"
+owner = "admin"
+mtime = 1757980800
+size  = 4096
+
+[[decoys]]
+path  = "/home/admin/.ssh/id_rsa"
+owner = "admin"
+mtime = 1757980800
+size  = 2602

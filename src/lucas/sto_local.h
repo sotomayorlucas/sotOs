@@ -1,8 +1,8 @@
 /*
- * sotOs · sotFS-β · in-process STO transaction tracker
+ * sotOs · sotFS- · in-process STO transaction tracker
  *
  * Phase-B placeholder for real STO IPC integration (deferred to
- * sotFS-β-Phase-B once cap delegation pattern from root→orch is
+ * sotFS--Phase-B once cap delegation pattern from root→orch is
  * settled for the orch image).
  *
  * The STO server (src/sto/) runs in a separate seL4 image and its

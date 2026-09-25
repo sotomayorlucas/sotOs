@@ -16,7 +16,7 @@
  * and pre-set to 0 until A3-Phase-B-v2 spawns anomaly-ext.
  *
  * Message layout (canonical · also documented in include/orch/proto.h):
- *   MR(0) = pid (δ-2 · origin_pid stashed on the conn at tcp_active_open;
+ *   MR(0) = pid (-2 · origin_pid stashed on the conn at tcp_active_open;
  *                0 for passive opens or unattributed flows)
  *   MR(1) = ANOMALY_EV_TCP_OPEN
  *   MR(2) = remote_ip_be (network byte order)
@@ -69,7 +69,7 @@ void tcp_audit_open(struct tcp_conn *conn)
         uint32_t ports_packed =
             ((uint32_t)rport_be << 16) | (uint32_t)lport_be;
 
-        seL4_SetMR(0, (seL4_Word)conn->origin_pid);  /* δ-2: per-sotbox attribution */
+        seL4_SetMR(0, (seL4_Word)conn->origin_pid);  /* -2: per-sotbox attribution */
         seL4_SetMR(1, ANOMALY_EV_TCP_OPEN);
         seL4_SetMR(2, (seL4_Word)conn->remote_ip_be);
         seL4_SetMR(3, (seL4_Word)ports_packed);

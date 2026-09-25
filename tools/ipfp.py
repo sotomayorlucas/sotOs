@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """ipfp — stdlib pcap parser for ICMP-echo-reply + TCP IP/TCP fingerprint fields
-(arc β). Mirrors tools/tcpfp.py's libpcap handling: no scapy/tshark.
+(arc ). Mirrors tools/tcpfp.py's libpcap handling: no scapy/tshark.
 parse_icmp/parse_rst/parse_tcp take a single Ethernet frame (bytes).
 Usage:
   ipfp.py <pcap>                  -> first ICMP-reply + first RST

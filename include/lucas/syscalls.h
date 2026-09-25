@@ -112,7 +112,7 @@
 #define LX_SYS_pselect6      270 /* pselect6 · signal-safe select */
 #define LX_SYS_ppoll         271 /* ppoll · signal-safe poll */
 
-/* sotNet-α · socket-syscall ABI surface (spec §12.8.4).
+/* sotNet- · socket-syscall ABI surface (spec §12.8.4).
  * Numbers match Linux x86_64 arch/x86/entry/syscalls/syscall_64.tbl. */
 #define LX_SYS_socket       41
 #define LX_SYS_connect      42
@@ -205,7 +205,7 @@
 #define LX_FUTEX_CMD_MASK         (~(LX_FUTEX_PRIVATE_FLAG | LX_FUTEX_CLOCK_REALTIME))
 #endif
 
-/* L11-α-1 · syscall stubs for Python/CPython compatibility.
+/* L11--1 · syscall stubs for Python/CPython compatibility.
  * Numbers from Linux x86_64 ABI (arch/x86/entry/syscalls/syscall_64.tbl). */
 #define LX_SYS_madvise         28  /* madvise · PyMalloc arena trim · stub returns 0 */
 #define LX_SYS_ftruncate       77  /* ftruncate · tempfile module */
@@ -230,7 +230,7 @@
 #define LX_SYS_sendfile        40  /* sendfile · importlib zip loading · stub returns 0 (EOF) */
 #define LX_SYS_epoll_pwait    281  /* epoll_pwait · Python 3.12 selectors · alias of epoll_wait */
 
-/* L11-α-4 · close the 3 ENOSYS gaps for CPython hello-world. */
+/* L11--4 · close the 3 ENOSYS gaps for CPython hello-world. */
 #define LX_SYS_gettid             186  /* gettid · musl thread bookkeeping · returns synthetic_pid */
 #define LX_SYS_sched_getaffinity  204  /* sched_getaffinity · os.cpu_count() · single-CPU mask */
 #define LX_SYS_readlinkat         267  /* readlinkat · /proc/self/exe probe · synthetic resolve */
@@ -276,7 +276,7 @@
 #define LX_SYS_munlock      150   /* munlock · inverse of mlock */
 #define LX_SYS_fadvise64    221   /* fadvise64 · file-access advice · hint only */
 
-/* OBSD-δ-1 · LUCAS-private syscall numbers, allocated above the Linux ABI
+/* OBSD--1 · LUCAS-private syscall numbers, allocated above the Linux ABI
  * range to avoid collisions with arch/x86/entry/syscalls/syscall_64.tbl.
  * The dispatcher owns this namespace · userland calls into LUCAS via the
  * fault-loop, so we are free to pick numbers that Linux does not. The

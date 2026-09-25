@@ -1,4 +1,4 @@
-/* sotOs · sotNet · arc β · TCP/IP fingerprint logic. See tcp_fp.h. */
+/* sotOs · sotNet · arc  · TCP/IP fingerprint logic. See tcp_fp.h. */
 #include <sotnet/tcp_fp.h>
 
 /* Global incrementing IP-ID source. Module-global mutable state (still leaf at LINK

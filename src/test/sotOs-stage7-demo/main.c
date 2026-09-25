@@ -1,5 +1,5 @@
 /*
- * sotOs · γ · Stage 7 demo · C-static fixture.
+ * sotOs ·  · Stage 7 demo · C-static fixture.
  *
  * Exercises the F_persistence path end-to-end via raw Linux syscalls
  * (no libc).  A Tier-2 sotbox spawned by orch writes to 4 sensitive

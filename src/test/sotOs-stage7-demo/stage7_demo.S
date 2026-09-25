@@ -1,4 +1,4 @@
-/* sotOs · γ · Stage 7 demo · C-static fixture (asm).
+/* sotOs ·  · Stage 7 demo · C-static fixture (asm).
  *
  * Exercises the F_persistence path: a Tier-2 sotbox writes to 4 sensitive
  * paths (crontab / bashrc / unit file / timer file).  Lucas detects the

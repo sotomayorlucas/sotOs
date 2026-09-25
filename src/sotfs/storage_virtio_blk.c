@@ -1,5 +1,5 @@
 /*
- * sotOs · sotFS-γ Phase 2b/2c/2d · virtio-blk PCI discovery + virtqueue I/O.
+ * sotOs · sotFS- Phase 2b/2c/2d · virtio-blk PCI discovery + virtqueue I/O.
  *
  * Phase 2b: walks PCI bus 0 reading vendor/device IDs via legacy config-space
  * access through I/O ports 0xCF8 (CONFIG_ADDRESS) and 0xCFC (CONFIG_DATA).

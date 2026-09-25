@@ -136,7 +136,7 @@ int main(void)
      * seria funcionalmente equivalente y el test no lo notaria — medido con
      * mutacion.  Pero el dia que alguien agregue un campo al struct y olvide
      * inicializarlo en `create`, ese campo sobrevive al handle cerrado y lo
-     * hereda el siguiente.  Es el patron OBSD-ε (junk on free) y es
+     * hereda el siguiente.  Es el patron OBSD- (junk on free) y es
      * exactamente como el libro de caps de lucAs atrapo un doble-free.
      *
      * Por eso se exige la PROPIEDAD —la entrada esta toda en cero— y no su

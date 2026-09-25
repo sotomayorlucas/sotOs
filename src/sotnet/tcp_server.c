@@ -111,7 +111,7 @@ void tcp_server_on_syn(const uint8_t *frame, size_t len)
     conn->remote_port_be = tcp->src_port;
     conn->local_port_be  = tcp->dst_port;
     conn->listen_slot    = listen_idx;
-    /* δ-2 · passive open has no originating sotbox (server-side). */
+    /* -2 · passive open has no originating sotbox (server-side). */
     conn->origin_pid     = 0;
 
     /* Random ISN (host order). */
@@ -121,7 +121,7 @@ void tcp_server_on_syn(const uint8_t *frame, size_t len)
     /* Their SYN consumes one sequence; rcv_nxt = their_seq + 1. */
     conn->rcv_nxt = srv_ntohl_(tcp->seq) + 1u;
 
-    /* β · parse the peer's window-scale option (RX-parse correctness) and the
+    /*  · parse the peer's window-scale option (RX-parse correctness) and the
      * set of options it advertised, so the SYN-ACK mirrors SACK/WS like Linux. */
     conn->peer_opt_mask = 0;
     conn->ts_ok = 0;
@@ -143,7 +143,7 @@ void tcp_server_on_syn(const uint8_t *frame, size_t len)
     }
 
     /* Send SYN-ACK.  tcp_send_segment uses snd_nxt for seq and rcv_nxt for ack. */
-    uint8_t synack_flags = sotfp_synack_flags(tcp->flags);   /* β · echo ECE iff ECN-setup SYN */
+    uint8_t synack_flags = sotfp_synack_flags(tcp->flags);   /*  · echo ECE iff ECN-setup SYN */
     (void)tcp_send_segment(conn, synack_flags, NULL, 0);
 
     const uint8_t *sip = (const uint8_t *)&ip->src;
@@ -233,7 +233,7 @@ struct tcp_conn *tcp_passive_open(uint16_t local_port_be)
     conn->state         = TCP_STATE_LISTEN;
     conn->local_port_be = local_port_be;
     conn->listen_slot   = -1;  /* this IS the listen slot · points to nothing */
-    /* δ-2 · LISTEN slot has no originating sotbox. */
+    /* -2 · LISTEN slot has no originating sotbox. */
     conn->origin_pid    = 0;
     conn->conn_id       = 0;   /* v1 · LISTEN is not a session */
 

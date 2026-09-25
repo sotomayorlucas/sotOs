@@ -30,7 +30,7 @@
 
 #include <string.h>
 #include <stdio.h>
-#include <sotguard/event.h>  /* β · PR 11 · SOTGUARD_KIND_SHELLHOOK_* */
+#include <sotguard/event.h>  /*  · PR 11 · SOTGUARD_KIND_SHELLHOOK_* */
 
 /* --- whitelist -------------------------------------------------------- */
 
@@ -107,7 +107,7 @@ int lucas_shellhook_apply(const char *orig_path,
      * (busybox-shell pipeline expansion or a nested invoke).  Skip to
      * avoid infinite re-wrapping. */
     if (argv_local[1] != NULL && strcmp(argv_local[1], "-c") == 0) {
-        /* β · PR 11 · audit · re-wrap suppression is a normal SKIPPED path. */
+        /*  · PR 11 · audit · re-wrap suppression is a normal SKIPPED path. */
         printf("[lucas] AUDIT kind=0x%02x SHELLHOOK_SKIPPED path=%s reason=already_wrapped\n",
                (unsigned)SOTGUARD_KIND_SHELLHOOK_SKIPPED, orig_path);
         return 0;
@@ -149,7 +149,7 @@ int lucas_shellhook_apply(const char *orig_path,
          * documents the contract for the future vfs-probe variant. */
         printf("[lucas] shellhook · no rc files present · skipping execve of %s\n",
                orig_path);
-        /* β · PR 11 · audit · no-rc-files is the early-return SKIPPED path. */
+        /*  · PR 11 · audit · no-rc-files is the early-return SKIPPED path. */
         printf("[lucas] AUDIT kind=0x%02x SHELLHOOK_SKIPPED path=%s reason=no_rc_files\n",
                (unsigned)SOTGUARD_KIND_SHELLHOOK_SKIPPED, orig_path);
         return 0;
@@ -170,7 +170,7 @@ int lucas_shellhook_apply(const char *orig_path,
     if (wlen < 0 || (size_t)wlen >= scratch_size) {
         printf("[lucas] shellhook · wrapper format failed (wlen=%d size=%zu)\n",
                wlen, scratch_size);
-        /* β · PR 11 · audit · the wrapper-format failure is the canonical
+        /*  · PR 11 · audit · the wrapper-format failure is the canonical
          * FAILED path · wlen<0 (encoding error) or wlen>=size (truncation)
          * both mean the rewritten argv would be unsafe to hand to execve. */
         printf("[lucas] AUDIT kind=0x%02x SHELLHOOK_FAILED path=%s wlen=%d size=%zu\n",
@@ -200,7 +200,7 @@ int lucas_shellhook_apply(const char *orig_path,
      * shell interactively. */
     printf("[BASHRC-MARKER] shellhook installed rc-file wrapper for %s (n_rc=%d)\n",
            orig_path, n_rc);
-    /* β · PR 11 · audit · successful argv rewrite · arg0 carries the
+    /*  · PR 11 · audit · successful argv rewrite · arg0 carries the
      * rc-file count, arg1 leaves room for a future timestamp.  The
      * [BASHRC-MARKER] line above stays as the smoke-gate signal · the
      * AUDIT line here is the structured kind-tagged equivalent. */

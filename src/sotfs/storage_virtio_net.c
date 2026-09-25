@@ -1,12 +1,12 @@
 /*
- * sotOs · sotNet-β-1 · virtio-net PCI discovery.
- * sotOs · sotNet-β-2 · virtio-net device init + RX/TX virtqueue setup.
+ * sotOs · sotNet--1 · virtio-net PCI discovery.
+ * sotOs · sotNet--2 · virtio-net device init + RX/TX virtqueue setup.
  *
- * β-1: Walks PCI bus 0 looking for vendor=0x1AF4 device=0x1000 (legacy)
+ * -1: Walks PCI bus 0 looking for vendor=0x1AF4 device=0x1000 (legacy)
  * or device=0x1041 (modern).  Records BAR0 + IRQ line for later
  * phases (virtqueue setup, raw frame TX/RX, IP stack).
  *
- * β-2: virtio_net_init_queues() sets up the device (Reset → ACK → DRIVER
+ * -2: virtio_net_init_queues() sets up the device (Reset → ACK → DRIVER
  * → feature negotiation skip → DRIVER_OK), reads the MAC address from
  * config space (6 bytes at BAR0 + 0x14), allocates frames for RX queue
  * (queue 0) and TX queue (queue 1), and populates the RX queue with empty
@@ -105,7 +105,7 @@ uint8_t virtio_net_irq_line(void) { return g_virtio_net.irq_line; }
 uint8_t virtio_net_irq_pin(void)  { return g_virtio_net.irq_pin; }
 
 /* =========================================================================
- * sotNet-β-2 · virtio-net init + RX/TX virtqueue setup
+ * sotNet--2 · virtio-net init + RX/TX virtqueue setup
  * =========================================================================*/
 
 /* DMA virtual address range for virtio-net: 0x2A000000-0x2B000000.
@@ -342,7 +342,7 @@ int virtio_net_init_queues(void)
     /* -----------------------------------------------------------------------
      * TX queue (queue 1) setup.
      * Select queue, read size, write PFN.  No descriptors published yet
-     * (TX happens in β-3).
+     * (TX happens in -3).
      * ----------------------------------------------------------------------- */
     vn_out16(0x0E, 1);  /* Queue Select 1 = TX */
     uint16_t qs_tx = vn_in16(0x0C);
@@ -361,7 +361,7 @@ int virtio_net_init_queues(void)
 }
 
 /* =========================================================================
- * sotNet-β-3 · raw frame TX / RX + MAC accessor
+ * sotNet--3 · raw frame TX / RX + MAC accessor
  * =========================================================================*/
 
 /* Byte-swap helpers (avoid pulling in <arpa/inet.h> which isn't available). */
@@ -381,15 +381,15 @@ typedef struct {
     uint16_t csum_offset;
 } __attribute__((packed)) vnet_net_hdr_t;
 
-/* Convenience TX buffer vaddr/paddr (frame VNET_FRAME_TX_BUF, allocated in β-2). */
+/* Convenience TX buffer vaddr/paddr (frame VNET_FRAME_TX_BUF, allocated in -2). */
 static void     *g_vn_tx_buf_vaddr = NULL;
 static uintptr_t g_vn_tx_buf_paddr = 0;
 
-/* Convenience RX buffer vaddr array (set after β-2 mapping). */
+/* Convenience RX buffer vaddr array (set after -2 mapping). */
 static void     *g_vn_rx_bufs_vaddr[VNET_NUM_RX_BUFS];
 
 /* -----------------------------------------------------------------------
- * β-2 sets g_vnet_vaddrs/g_vnet_paddrs but the TX/RX buffer pointers used
+ * -2 sets g_vnet_vaddrs/g_vnet_paddrs but the TX/RX buffer pointers used
  * here are initialised lazily on first call in case the caller invokes these
  * before init_queues finishes.  In normal operation init_queues runs first
  * so the pointers below are already valid; this guard just prevents crashes.
@@ -424,7 +424,7 @@ void virtio_net_get_mac(uint8_t out[6])
  * We do NOT poll the used ring after notifying the device.  QEMU processes
  * the TX descriptor synchronously with the MMIO/IOPort notify, so by the
  * time Out16 returns the frame has been placed in the TAP/user-net socket.
- * A proper implementation (β-3-Phase-B) would poll the used ring and
+ * A proper implementation (-3-Phase-B) would poll the used ring and
  * recycle descriptors, but for the minimal case with one slot this is safe.
  */
 int virtio_net_tx(const uint8_t *frame, size_t len)
@@ -475,9 +475,9 @@ int virtio_net_tx(const uint8_t *frame, size_t len)
 /* ----------------------------------------------------------------------- */
 /* virtio_net_rx_poll: check if a frame has landed in one of the RX buffers.
  *
- * HACK NOTE (β-3 minimal):
+ * HACK NOTE (-3 minimal):
  *   The used ring for RX queue 0 lives at an offset beyond the single 4 KiB
- *   queue page allocated in β-2.  The legacy virtio used-ring offset is
+ *   queue page allocated in -2.  The legacy virtio used-ring offset is
  *   ALIGN(sizeof(desc)*Q + 2 + 2*Q, 4096), which for Q=8 is 4096 bytes from
  *   the start of the queue page — exactly one full page.  We only allocated
  *   ONE page for the RX queue (VNET_FRAME_RX_QUEUE), so the used ring is
@@ -498,9 +498,9 @@ int virtio_net_tx(const uint8_t *frame, size_t len)
  *         smaller buf_max.
  *     (b) There's a tiny TOCTOU: after we zero the buffer to re-arm it and
  *         before we bump the avail ring index, QEMU might fill the slot again
- *         and we'd miss the second frame (no practical issue at β-3 pace).
+ *         and we'd miss the second frame (no practical issue at -3 pace).
  *
- *   TODO (β-3-Phase-B): Allocate 2 contiguous pages for the RX queue so that
+ *   TODO (-3-Phase-B): Allocate 2 contiguous pages for the RX queue so that
  *   the used ring at offset 4096 is accessible, then poll the used ring
  *   properly and recycle descriptors by index.
  *
@@ -568,8 +568,8 @@ int virtio_net_rx_poll(uint8_t *out_buf, size_t buf_max, size_t *out_len)
                                            (size_t)g_vn_rx_qsz * sizeof(vnet_desc_t));
         /* Place descriptor index i into the next avail ring slot and bump idx.
          * We track a separate avail publish counter to avoid clobbering the
-         * initial ring set up in β-2. */
-        static uint16_t g_rx_avail_publish = VNET_NUM_RX_BUFS;  /* β-2 published 4 */
+         * initial ring set up in -2. */
+        static uint16_t g_rx_avail_publish = VNET_NUM_RX_BUFS;  /* -2 published 4 */
         rx_avail[2 + (g_rx_avail_publish % g_vn_rx_qsz)] = (uint16_t)i;
         __asm__ volatile("" ::: "memory");
         rx_avail[1] = (uint16_t)(g_rx_avail_publish + 1);

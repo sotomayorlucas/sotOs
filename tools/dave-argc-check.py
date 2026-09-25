@@ -27,6 +27,18 @@ arbol viene pagando.
 import re, sys, os
 
 HDRS = [
+    # In-tree oracle first: `external/wine-tests/include/winternl.h` is the SAME
+    # header the wine suites (daVE's conformance oracle) compile against, and the
+    # one dave-gen-thunks.py already trusts for HANDLE classification.  Keeping it
+    # first means the argc check still RUNS on a box without the /mnt/windows Kits.
+    os.path.join(os.path.dirname(__file__), "..", "external",
+                 "wine-tests", "include", "winternl.h"),
+    # The win32k NtUser* live in ntuser.h (not winternl.h) — their argc is the
+    # EW(...) entries in nt_table.c.  Without this header those 20 entries are
+    # silently skipped, which is exactly the "unverified but looks verified" gap
+    # this oracle exists to close.
+    os.path.join(os.path.dirname(__file__), "..", "external",
+                 "wine-tests", "include", "ntuser.h"),
     "/mnt/windows/Users/Lucas/AppData/Local/Microsoft/WinGet/Packages/"
     "BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe/"
     "mingw64/x86_64-w64-mingw32/include/ddk/ntifs.h",
@@ -77,6 +89,17 @@ NO_SYSCALL_X64 = {
     "NtQuerySystemTime": "lee KUSER_SHARED_DATA 0x7FFE0014 en usuario",
 }
 
+# argc que NO sale de una cabecera sino del desensamblado de win32u.dll: phnt
+# (y por lo tanto wine-tests/ntuser.h) PADDEE la firma de NtUserCreateWindowEx
+# a 17 con dos parametros de relleno que la syscall real no consume.  La syscall
+# toma QUINCE (docs/dave-oracle.md: «NtUserCreateWindowEx toma quince»).  No es
+# un error de daVE; es el oraculo de la cabecera que esta de mas.
+#    tabla -> argc que la syscall real consume
+#    hdr   -> argc que la cabecera declara (se reporta y se justifica)
+KNOWN_ARGC_PADDED = {
+    "NtUserCreateWindowEx": (15, 17, "win32u.dll consume 15; ntuser.h padea a 17"),
+}
+
 def real_syscall_names():
     """Los nombres que SI son syscalls, segun las tablas generadas."""
     names = set()
@@ -109,6 +132,10 @@ def check_names(ent):
 
 NTSTATUS_H = ("/mnt/windows/Program Files (x86)/Windows Kits/10/Include/"
               "10.0.26100.0/shared/ntstatus.h")
+# In-tree fallback · wine-tests ships its own ntstatus.h, so the value check
+# still RUNS without the Windows Kits mount.
+NTSTATUS_H_IN_TREE = os.path.join(os.path.dirname(__file__), "..", "external",
+                                  "wine-tests", "include", "ntstatus.h")
 
 def check_statuses():
     """Cada DAVE_STATUS_* / DAVE_NT_STATUS_* contra shared/ntstatus.h.
@@ -118,12 +145,16 @@ def check_statuses():
     para saber si ya hay otra copia suya, STATUS_PARTIAL_COPY para saber hasta
     donde llego una lectura— y uno parecido pero distinto le hace tomar la
     rama que no es.  No falla: se comporta distinto."""
-    if not os.path.exists(NTSTATUS_H):
+    ntstatus_h = NTSTATUS_H if os.path.exists(NTSTATUS_H) else NTSTATUS_H_IN_TREE
+    if not os.path.exists(ntstatus_h):
         print("  (sin ntstatus.h · los NTSTATUS quedan SIN VERIFICAR)")
         return 0
     real = {}
-    for m in re.finditer(r'#define\s+(STATUS_\w+)\s+\(\(NTSTATUS\)(0x[0-9A-Fa-f]+)L?\)',
-                         open(NTSTATUS_H, errors="ignore").read()):
+    # wine-tests ntstatus.h writes `((NTSTATUS) 0x… )` (space after the cast);
+    # the Windows Kits writes `((NTSTATUS)0x…L)`.  Allow the optional space and
+    # suffix so BOTH oracles parse.
+    for m in re.finditer(r'#define\s+(STATUS_\w+)\s+\(\(NTSTATUS\)\s*(0x[0-9A-Fa-f]+)L?\)',
+                         open(ntstatus_h, errors="ignore").read()):
         real.setdefault(m.group(1), int(m.group(2), 16))
 
     root = os.path.join(os.path.dirname(__file__), "..", "dave")
@@ -161,23 +192,30 @@ def main():
         print("  argc queda SIN VERIFICAR.  Eso no es un aprobado.")
         return 0
 
-    ent = re.findall(r'E\("(\w+)",\s*(\d+)', open(TABLE).read())
+    ent = re.findall(r'EW?\("(\w+)",\s*(\d+)', open(TABLE).read())
     ok, bad, miss = [], [], []
+    padded = []   # KNOWN_ARGC_PADDED · la cabecera padea, la syscall no
     for name, ac in ent:
         ac = int(ac)
         if name not in p:
             miss.append(name)
         elif ac in p[name]:
             ok.append(name)
+        elif name in KNOWN_ARGC_PADDED and ac == KNOWN_ARGC_PADDED[name][0]:
+            padded.append((name, ac, KNOWN_ARGC_PADDED[name][1],
+                           KNOWN_ARGC_PADDED[name][2]))
         else:
             bad.append((name, ac, sorted(p[name])))
 
     for name, ac, hdr in bad:
         print(f"  DIVERGE · {name}: tabla={ac} cabecera={hdr}")
+    for name, ac, hdr, why in padded:
+        print(f"  padeado · {name}: tabla={ac} cabecera={hdr} · {why}")
 
     print(f"dave-argc-check · {len(ent)} entradas · "
           f"{len(ok)} argc verificados contra cabeceras de Microsoft · "
-          f"{len(bad)} divergen · {len(miss)} sin prototipo publico")
+          f"{len(bad)} divergen · {len(padded)} padeados por la cabecera · "
+          f"{len(miss)} sin prototipo publico")
     rc_names = check_names(ent)
     rc_st = check_statuses()
     if miss:

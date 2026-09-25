@@ -1,5 +1,5 @@
 /*
- * sotOs · sotfs.img on-disk layout constants (L11-γ).
+ * sotOs · sotfs.img on-disk layout constants (L11-).
  *
  * The single 628 MiB sotfs.img backing store is partitioned into:
  *

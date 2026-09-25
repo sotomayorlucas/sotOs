@@ -3,17 +3,17 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* ε1 scope: suite 0x1301 (AES-128-GCM-SHA256), group X25519 (0x001d). */
+/* 1 scope: suite 0x1301 (AES-128-GCM-SHA256), group X25519 (0x001d). */
 #define TLS13_AES_128_GCM_SHA256       0x1301
-/* ε3 scope: additional cipher suites. */
+/* 3 scope: additional cipher suites. */
 #define TLS13_AES_256_GCM_SHA384       0x1302
 #define TLS13_CHACHA20_POLY1305_SHA256 0x1303
 #define TLS13_GROUP_X25519             0x001d
-/* ε2 scope: additional ECDHE key-share groups (prime curves, X-coord secret). */
+/* 2 scope: additional ECDHE key-share groups (prime curves, X-coord secret). */
 #define TLS13_GROUP_SECP256R1          0x0017
 #define TLS13_GROUP_SECP384R1          0x0018
 
-/* ── ε3: cipher suite descriptor ──────────────────────────────────────────
+/* ── 3: cipher suite descriptor ──────────────────────────────────────────
  * Static const immutable descriptor.  hash_vtable is held as const void* so
  * the header need not pull <bearssl.h>; tls13_keysched.c casts back to
  * const br_hash_class*. */
@@ -51,7 +51,7 @@ typedef struct tls13_sess {
     uint32_t      last_seen;
     tls13_state_t st;
 
-    /* ε3: active cipher suite (set on CH1, before key schedule). */
+    /* 3: active cipher suite (set on CH1, before key schedule). */
     const tls13_suite_t *suite;
 
     /* transcript: a running hash over every handshake message, in order.
@@ -71,8 +71,8 @@ typedef struct tls13_sess {
     uint16_t      selected_group;
 
     /* derived keys — widened to SHA-384 max (key=32, iv=12, finished/secrets=48).
-     * ε1/ε2 (0x1301): uses first 16B of key, first 32B of finished/secrets.
-     * ε3/0x1302: uses 32B key, 48B finished/secrets.
+     * 1/2 (0x1301): uses first 16B of key, first 32B of finished/secrets.
+     * 3/0x1302: uses 32B key, 48B finished/secrets.
      * *_iv stays 12 (all suites per RFC 8446 §5.3). */
     uint8_t       c_hs_key[32], c_hs_iv[12];
     uint8_t       s_hs_key[32], s_hs_iv[12];
@@ -124,7 +124,7 @@ typedef struct {
     int     suite_1301;         /* TLS_AES_128_GCM_SHA256 offered */
     int     suite_1302;         /* TLS_AES_256_GCM_SHA384 offered */
     int     suite_1303;         /* TLS_CHACHA20_POLY1305_SHA256 offered */
-    /* ε4: the FIRST suite (in client wire order) that is one of the three we
+    /* 4: the FIRST suite (in client wire order) that is one of the three we
      * serve {0x1301,0x1302,0x1303}; 0 if none.  select_suite honors client
      * order (match default nginx, ssl_prefer_server_ciphers off). */
     uint16_t first_served_suite;

@@ -1,4 +1,4 @@
-/* sotOs · F_persistence path matcher · γ.
+/* sotOs · F_persistence path matcher · .
  *
  * Heuristic detector for "persistence install" sensitive paths.
  * Used by lucas to flag Tier-2 sotbox writes to crontab / unit files / rc files.

@@ -36,7 +36,7 @@ typedef struct sotfs_inode {
     uint32_t            size;
     uint32_t            generation;
     int                 nlink;
-    uint8_t             functor_persistence;  /* γ · 0 = identity, 1 = F_persistence */
+    uint8_t             functor_persistence;  /*  · 0 = identity, 1 = F_persistence */
     uint8_t             orphan;               /* POSIX delete-on-last-close: unlinked
                                                * (nlink==0) but a handle is still open;
                                                * freed when open_count drops to 0. */
@@ -71,7 +71,7 @@ typedef struct sotfs_edge {
     int    parent_id;
     int    child_id;
     char   name[SOTFS_MAX_NAME];
-    double curvature;   /* sotFS-η · Forman-Ricci · 0 = unmeasured */
+    double curvature;   /* sotFS- · Forman-Ricci · 0 = unmeasured */
 } sotfs_edge_t;
 
 typedef struct sotfs_block {

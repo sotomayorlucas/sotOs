@@ -12,10 +12,10 @@ import hashlib, os, struct, subprocess, sys, tempfile
 MAGIC = 0x52535953                       # SOTFS_SYSROOT_MAGIC
 NAME = 192                               # SOTFS_SYSROOT_PATH_BYTES
 ENTRY = NAME + 24                        # path + type(4)+pad(4)+offset(8)+size(8)
-SYSROOT_OFFSET = 64 * 1024 * 1024        # SOTFS_SYSROOT_OFFSET
+SYSROOT_OFFSET = 116 * 1024 * 1024       # SOTFS_SYSROOT_OFFSET (see include/sotfs/layout.h)
 DATA_OFFSET = SYSROOT_OFFSET + 512 * 1024  # SOTFS_SYSROOT_DATA_OFFSET
-REGION_END = SYSROOT_OFFSET + 48 * 1024 * 1024
-IMG_BYTES = 128 * 1024 * 1024            # SOTFS_IMG_TOTAL_BYTES
+REGION_END = SYSROOT_OFFSET + 240 * 1024 * 1024  # SOTFS_SYSROOT_REGION_BYTES
+IMG_BYTES = (372 + 256) * 1024 * 1024    # SOTFS_IMG_TOTAL_BYTES (628 MiB)
 DIR, FILE, LNK = 0, 1, 2
 FIXTURE_NODES = 8   # include, include/stub.h, lib, lib/sub, libvfsprobe.so.1,
                     # libvfsprobe.so, lib/sub/nested.so, lib/sub/nested-link.so

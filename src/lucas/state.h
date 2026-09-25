@@ -235,7 +235,7 @@ typedef enum {
     LUCAS_FD_VFS        = 2,
     LUCAS_FD_PIPE_READ  = 3,
     LUCAS_FD_PIPE_WRITE = 4,
-    LUCAS_FD_SOCKET     = 5,   /* sotNet-α · stub socket fd (spec §12.8.4) */
+    LUCAS_FD_SOCKET     = 5,   /* sotNet- · stub socket fd (spec §12.8.4) */
     LUCAS_FD_EPOLL      = 6,   /* U3 · epoll instance fd */
     LUCAS_FD_FB         = 7,   /* Doom · /dev/fb0 present sink */
     LUCAS_FD_DOOMKBD    = 8,   /* Doom · /dev/doomkbd raw-key source (virtio-keyboard) */
@@ -290,6 +290,7 @@ typedef struct lucas_fd {
      * overwrites — that previously clobbered the socket type, so a TCP socket
      * apt made non-blocking was misread as UDP and connect() sent no SYN. */
     int                sock_typefam;
+    uint8_t            sock_protocol;  /* IP protocol from socket(2) · 1=ICMP 6=TCP 17=UDP */
     bool               is_std;  /* kept for backward compat · true when kind==STDIO */
     uint8_t            is_console_tty; /* /dev/tty alias of the interactive console:
                                         * read/poll route to the console like fd0 (GNU
@@ -313,6 +314,13 @@ typedef struct lucas_fd {
      * believes egress works while no packet leaves the host.  Cleared on close
      * via the whole-fd memset. */
     uint8_t            synth_sinkhole;
+    /* -3--2b · p2c byte-pipe EOF latch.  Set when recvfrom_deliver's p2c
+     * stream path returns 0 (EOF) after its spin-with-yield window.  Subsequent
+     * recv() calls return 0 IMMEDIATELY without re-entering the 1M-yield spin
+     * loop — prevents the 18× "p2c idle after spin · EOF" spam that burns CPU
+     * and floods the serial console.  Cleared on close() via the whole-fd
+     * memset, matching synth_recv_consumed. */
+    uint8_t            p2c_eof_seen;
     /* L12-beta · narrow AF_UNIX route state for /run/user/1000/wayland-0.
      * General AF_UNIX stays out of scope; this records only the compositor
      * path and route cap captured by orch bootstrap. */
@@ -341,17 +349,17 @@ typedef struct lucas_fd {
      * close via the whole-fd memset. */
     uint8_t            wl_txacc[512];
     uint16_t           wl_txacc_len;
-    /* sotNet γ-3-γ-2b · connected-socket peer cached at connect() time, so a
+    /* sotNet -3--2b · connected-socket peer cached at connect() time, so a
      * connected send()/recv() (no per-call address) routes over the byte-pipe.
      * Network byte order · 0 = not connected. */
     uint32_t           connect_peer_ip_be;
     uint32_t           connect_peer_port_be;
-    /* N1 · δ-2 · the real TCP connection bound to this fd by connect() once it
+    /* N1 · -2 · the real TCP connection bound to this fd by connect() once it
      * reaches ESTABLISHED.  NULL unless a real (non-synth) TCP connect
      * succeeded; write()/read() then drive tcp_send_data / conn->rx_buf. */
     struct tcp_conn   *tcp_conn;
     /* SOCKET DEMUX · when non-NULL this fd's OUTBOUND connection rides the lwIP
-     * egress stack (orch_lwip_egress_*) instead of the δ stack — opaque handle
+     * egress stack (orch_lwip_egress_*) instead of the  stack — opaque handle
      * (oeg_session_t*) so state.h needn't pull in lwIP headers.  Set by connect()
      * for egress; send/recv/close route to lwIP when set.  Cleared on close. */
     void              *lwip_sess;
@@ -698,7 +706,7 @@ typedef struct lucas_state {
     uint16_t    ofd_refs[LUCAS_MAX_FDS];
 
     int         synthetic_pid;
-    uint32_t    display_pid;  /* OBSD-ζ · random uint32_t returned by getpid/gettid */
+    uint32_t    display_pid;  /* OBSD- · random uint32_t returned by getpid/gettid */
     int         exited;
     int         exit_code;
     /* Un proceso que ESPERA a que este box termine, para salir con su codigo
@@ -895,7 +903,7 @@ typedef struct lucas_state {
      * RANSOMWARE/LATERAL curvature heuristics.  Set by orch_spawn_apk/apt_pool so
      * sotfs_curvature_exempt() skips the false alert for this box. */
     uint8_t     pkg_install;
-    const lucas_functor_t *functor;  /* sotFS-ι · new · Phase 2 reads this */
+    const lucas_functor_t *functor;  /* sotFS- · new · Phase 2 reads this */
     int         silenced_write_count;  /* writes silenced in Tier 1 */
     int         canary_read_count;      /* L8 · Tier 2 sotBox reads of canary files */
     int         doom_frame;            /* Doom · presented-frame counter (/dev/fb0) */
@@ -924,7 +932,7 @@ typedef struct lucas_state {
      * fires attributed to this sotbox's synthetic_pid. */
     uint32_t    curvature_alerts;
 
-    /* obsd-δ: pledge template bitmask + violation counter. */
+    /* obsd-: pledge template bitmask + violation counter. */
     uint64_t    pledge;              /* PLEDGE_ALL = unrestricted (default) */
 
     /* Linux capability sets (capget/capset · syscalls 125/126).
@@ -1215,7 +1223,7 @@ typedef struct lucas_state {
      * back to the /bin/busybox deception default for untrusted attacker shells. */
     char exe_path[128];
 
-    /* OBSD-ε MSYSCALL · per-sotbox count of UnknownSyscall faults whose
+    /* OBSD- MSYSCALL · per-sotbox count of UnknownSyscall faults whose
      * syscall-site RIP fell outside the legitimate ELF .text range.
      * Incremented in lucas_handle_one_fault and used by the anomaly to
      * auto-promote the offending sotbox to Tier-2 (STAR deception · the
@@ -1224,7 +1232,7 @@ typedef struct lucas_state {
      * implicit field offsets used elsewhere. */
     uint32_t    msyscall_violations;
 
-    /* γ · PR 3 · pending SOTFS hint bits (SOTFS_HINT_* in wal_ipc.h).
+    /*  · PR 3 · pending SOTFS hint bits (SOTFS_HINT_* in wal_ipc.h).
      * Producer (PR 4 · lucas write/openat F_persistence detector) sets
      * this just before invoking the sotfs VFS op; the sotfs backend
      * (backends_sotfs.c · op_open create branch + op_write) inspects it

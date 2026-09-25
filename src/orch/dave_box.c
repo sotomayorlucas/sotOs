@@ -390,7 +390,13 @@ typedef struct dave_box {
      * el slot se REUSA cuando su hilo muere, y volver a mapear la misma
      * direccion falla con «range not available» — un error que suena a falta
      * de memoria y en realidad es «ya estaba». */
-    struct { uint64_t tid; seL4_CPtr tcb; int teb_mapped; } thr[DAVE_TEB_POOL_N];
+    struct { uint64_t tid; seL4_CPtr tcb; int teb_mapped;
+             /* La pila de ESTE hilo, tal como la ve el TEB: `stack_top` es el
+              * tope (StackBase), `stack_limit` el fondo COMPROMETIDO (StackLimit,
+              * que BAJA cuando la pila crece) y `dealloc` el fondo de la RESERVA.
+              * Los guarda el respaldo para poder hacer crecer la pila en un fault
+              * de guardia sin volver a preguntarle al objeto del hilo. */
+             uint64_t stack_top, stack_limit, dealloc; } thr[DAVE_TEB_POOL_N];
 
     /* ── HILOS PARKEADOS · los que estan esperando de verdad ─────────────
      *
@@ -415,6 +421,13 @@ typedef struct dave_box {
     uint32_t n_parks, n_park_wakes, n_park_walls, n_clock_jumps, n_deadlocks;
     uint64_t clock_jumped_100ns;
     int      deadlocked;
+    /* ── ESCRITURA VIGILADA · las paginas que se escribieron y todavia no se
+     * leyeron con NtGetWriteWatch.  Las anota el fault de escritura: la pagina
+     * vigilada se mapea SOLO-LECTURA, el primer fault la marca sucia y la
+     * vuelve escribible.  Se limpia con el RESET de NtGetWriteWatch. */
+    #define DAVE_WW_MAX 256
+    uint64_t  ww_dirty[DAVE_WW_MAX];
+    uint32_t  ww_n;
     /* HITO 7 · la sonda de 32 bits · ver dave_compat32_probe. */
     int       is_pe32;      /* la imagen de ESTA caja es de 32 bits */
     seL4_CPtr c32_tcb;
@@ -702,13 +715,20 @@ static int dave_thr_start(void *user, uint64_t tid, uint64_t entry,
         }
         b->thr[slot].teb_mapped = 1;
     }
-    /* stack_top es el TOPE; el fondo es el que reservo el modelo. */
+    /* stack_top es el TOPE; el FONDO COMPROMETIDO y la RESERVA los dice el
+     * modelo.  Son TRES numeros —StackBase (el tope), StackLimit (el fondo de
+     * lo COMPROMETIDO) y DeallocationStack (el fondo de la RESERVA)— y en una
+     * pila que crece hacia abajo los tres son distintos: confundir los dos de
+     * abajo hace que un hilo mida su compromiso como si fuera su reserva. */
     dave_vm_query_t q;
-    uint64_t limit = stack_top;
-    if (dave_vm_query(&b->vm, stack_top - 8, &q) == DAVE_STATUS_SUCCESS)
-        limit = q.alloc_base;
+    uint64_t limit = stack_top;   /* por si el modelo no sabe · todo comprometido */
+    uint64_t dealloc = 0;
+    if (dave_vm_query(&b->vm, stack_top - 8, &q) == DAVE_STATUS_SUCCESS) {
+        limit  = q.base;          /* el fondo de la region COMPROMETIDA */
+        dealloc = q.alloc_base;   /* el fondo de la RESERVA */
+    }
     if (dave_teb_write(&b->ctx, teb, b->ctx.peb_base, b->ctx.pid,
-                       (uint32_t)tid, stack_top, limit) != DAVE_STATUS_SUCCESS) {
+                       (uint32_t)tid, stack_top, limit, dealloc) != DAVE_STATUS_SUCCESS) {
         printf("[dave] hilo %llu · no se pudo escribir su TEB\n",
                (unsigned long long)tid);
         return -1;
@@ -768,6 +788,9 @@ static int dave_thr_start(void *user, uint64_t tid, uint64_t entry,
     if (new_idx >= 0) {
         b->thr[slot].tid = tid;
         b->thr[slot].tcb = b->st->thread_list[new_idx].tcb;
+        b->thr[slot].stack_top   = stack_top;
+        b->thr[slot].stack_limit = limit;
+        b->thr[slot].dealloc     = dealloc;
     }
     printf("[dave] hilo %llu CORRIENDO · entry=0x%llx teb=0x%llx rsp=0x%llx\n",
            (unsigned long long)tid, (unsigned long long)entry,
@@ -844,9 +867,18 @@ static int dave_vm_commit(void *user, uint64_t base, uint64_t n_pages, int prot)
     /* prot 0 (PAGE_NOACCESS) no se puede mapear como "nada" · se mapea legible
      * y el modelo sigue diciendo NOACCESS.  Es una divergencia ANOTADA: un
      * acceso a una pagina NOACCESS no fallara hasta que el mapeador sepa
-     * pedirle a seL4 una pagina sin derechos. */
-    int rc = b->be.map_run(b->be.user, base, n_pages,
-                           prot ? prot : DAVE_PROT_READ);
+     * pedirle a seL4 una pagina sin derechos.
+     *
+     * LA ESCRITURA VIGILADA se emula con una pagina SOLO-LECTURA: el primer
+     * fault de escritura la marca sucia y la vuelve escribible.  El modelo
+     * sigue diciendo la proteccion pedida — es estado del modelo, no del
+     * respaldo. */
+    dave_vm_query_t q;
+    int map_prot = prot ? prot : DAVE_PROT_READ;
+    if (dave_vm_query(&b->vm, base, &q) == DAVE_STATUS_SUCCESS &&
+        q.write_watch)
+        map_prot &= ~DAVE_PROT_WRITE;
+    int rc = b->be.map_run(b->be.user, base, n_pages, map_prot);
     /* La cuenta sube SOLO si el mapeo salio · sumar antes y restar en el
      * error es la forma de que un fallo a medias deje el presupuesto
      * mintiendo, y un presupuesto que miente termina rechazando peticiones
@@ -898,6 +930,31 @@ static int dave_vm_decommit(void *user, uint64_t base, uint64_t n_pages)
     b->pages_committed = (b->pages_committed > n_pages)
                        ? b->pages_committed - n_pages : 0;
     return 0;
+}
+
+/* La lectura de NtGetWriteWatch · devuelve las paginas sucias y, si `reset`,
+ * las vuelve a vigilar (solo-lectura) y borra la cuenta. */
+static uint32_t dave_ww_get(void *user, uint64_t *pages, uint32_t max, int reset)
+{
+    dave_box_t *b = user;
+    if (!b) return 0;
+    uint32_t n = b->ww_n < max ? b->ww_n : max;
+    if (pages) for (uint32_t i = 0; i < n; ++i) pages[i] = b->ww_dirty[i];
+    if (reset) {
+        for (uint32_t i = 0; i < b->ww_n; ++i) {
+            uint64_t page = b->ww_dirty[i];
+            seL4_CPtr fr = vspace_get_cap(b->map.client, (void *)(uintptr_t)page);
+            if (fr != seL4_CapNull) {
+                seL4_CapRights_t r = seL4_CapRights_new(0, 0, 1, 0); /* solo R */
+                (void)seL4_X86_Page_Map(fr, b->map.client_vroot,
+                                        (seL4_Word)page, r,
+                                        seL4_X86_Default_VMAttributes |
+                                        seL4_X86_ExecuteNever);
+            }
+        }
+        b->ww_n = 0;
+    }
+    return n;
 }
 
 /* El lector de CLR no sabe de PE: pide un traductor de RVA a desplazamiento y
@@ -1285,6 +1342,11 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         b->ctx.image_name = g_next_image;
         b->ctx.pid = (uint32_t)st->synthetic_pid * DAVE_NT_ID_STRIDE;
         b->ctx.tid = (uint32_t)st->synthetic_pid * DAVE_NT_ID_STRIDE;
+        /* Los default de la pila salen del OptionalHeader · es lo que el
+         * enlazador pidio, y NtCreateThreadEx los usa cuando el hilo no dice
+         * su propio tamaño. */
+        b->ctx.image_stack_reserve = img.size_of_stack_reserve;
+        b->ctx.image_stack_commit  = img.size_of_stack_commit;
 
         dave_peb_t P;
         memset(&P, 0, sizeof(P));
@@ -1303,9 +1365,14 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
         P.image_size = img.size_of_image;
         P.ntdll_size = g_ntinfo.size;
         P.pid = b->ctx.pid;
-        P.tid = b->ctx.tid;
-        /* being_debugged queda en 0 · es la VERDAD (daVE no es un depurador de
-         * NT) y la politica de deception es la que decide si mentir. */
+        P.tid = b->ctx.tid;        /* being_debugged queda en 0 · es la VERDAD (daVE no es un depurador de
+         * NT) y la politica de deception es la que decide si mentir.  La
+         * politica se consulta AQUI, justo antes de escribir el PEB, porque
+         * BeingDebugged y NtGlobalFlag se leen directamente de la memoria
+         * (`gs:[0x60]` → offset 2 y 0xBC) y ningun hook de syscall los ve. */
+        if (b->policy_kind)
+            dave_policy_peb_values(&b->policy, &P.being_debugged,
+                                   &P.nt_global_flag);
         /* KUSER_SHARED_DATA entra en la MISMA lista · su direccion es fija
          * en el ABI de NT (0x7FFE0000) y todo proceso la tiene.  Mapearla
          * aparte seria tener dos sitios que deciden que paginas de sistema
@@ -1534,6 +1601,11 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
          * TEB y esa lista tienen que decir lo MISMO sobre la misma pila. */
         b->ctx.stack_base  = b->peb_desc.stack_base;
         b->ctx.stack_limit = b->peb_desc.stack_limit;
+        /* EL NUMERO DE PROCESADORES se fija ANTES de escribir la pagina
+         * compartida y el PEB: los DOS tienen que decir lo mismo (la pagina
+         * en ActiveProcessorCount y el PEB en NumberOfProcessors), y el
+         * oraculo los compara (virtual.c:1979).  Aqui es 1, la VERDAD. */
+        b->ctx.n_processors = 1;
         /* Y LA PAGINA COMPARTIDA · se escribe en el mismo sitio que el PEB
          * porque es el mismo hecho: lo que la caja PRESENTA como sistema.
          * Su contenido sale del contexto —el mismo que contestan las `Nt*` de
@@ -1591,6 +1663,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
     b->ctx.vmback.sec_map   = dave_sec_map;
     b->ctx.vmback.sec_unmap = dave_sec_unmap;
     b->ctx.vmback.sec_free  = dave_sec_free;
+    b->ctx.vmback.ww_get    = dave_ww_get;
     b->ctx.vmback.user     = b;
     b->ctx.thrback.start   = dave_thr_start;
     b->ctx.thrback.stop    = dave_thr_stop;
@@ -2460,6 +2533,109 @@ int dave_box_syscall(lucas_state_t *st, uint64_t rax, uint64_t r10,
 }
 
 
+/* ── LA ESCRITURA VIGILADA SE DETECTA EN UN FAULT ────────────────────────
+ *
+ * Una pagina con MEM_WRITE_WATCH esta mapeada SOLO-LECTURA en el respaldo (el
+ * modelo dice su proteccion de verdad).  El primer fault de ESCRITURA la marca
+ * sucia, la vuelve escribible y la anota para NtGetWriteWatch.  Se decide ANTES
+ * del despachador de excepciones: no es una excepcion, es el mecanismo normal.
+ *
+ * Devuelve 1 si era una escritura vigilada (ya atendida) y 0 si no. */
+static int dave_box_ww_fault(dave_box_t *b, uint64_t addr, uint64_t errcode)
+{
+    if (!b || !(errcode & 2)) return 0;   /* solo las ESCRITURAS interesan */
+    uint64_t page = addr & ~(uint64_t)(DAVE_VM_PAGE - 1);
+    dave_vm_query_t q;
+    if (dave_vm_query(&b->vm, page, &q) != DAVE_STATUS_SUCCESS || !q.write_watch)
+        return 0;
+
+    /* Se vuelve escribible · deja de fallar y la instruccion se reintenta. */
+    seL4_CPtr fr = vspace_get_cap(b->map.client, (void *)(uintptr_t)page);
+    if (fr != seL4_CapNull) {
+        seL4_CapRights_t r = seL4_CapRights_new(0, 0, 1, 1);   /* R + W */
+        (void)seL4_X86_Page_Map(fr, b->map.client_vroot, (seL4_Word)page, r,
+                                seL4_X86_Default_VMAttributes |
+                                seL4_X86_ExecuteNever);
+    }
+    /* Y se anota como sucia, sin duplicar. */
+    for (uint32_t i = 0; i < b->ww_n; ++i)
+        if (b->ww_dirty[i] == page) return 1;
+    if (b->ww_n < DAVE_WW_MAX) b->ww_dirty[b->ww_n++] = page;
+    return 1;
+}
+
+/* ── LA PILA CRECE EN UN FAULT ───────────────────────────────────────────
+ *
+ * Una pila de hilo se RESERVA entera y se COMPROMETE solo el final, con una
+ * pagina de guardia justo debajo.  Tocar la guardia es el fault que le dice al
+ * sistema «crece»: se compromete la guardia (que pasa a ser pila util), se
+ * pone una guardia nueva una pagina mas abajo y el StackLimit del TEB baja.
+ *
+ * Esto se decide ANTES que el despachador de excepciones: un fault de guardia
+ * no es una excepcion del programa, es el mecanismo normal de crecimiento, y
+ * entregarlo como ACCESS_VIOLATION mataria al hilo en su primer `alloca` grande.
+ *
+ * Devuelve 1 si crecio (y la instruccion que falto puede reintentarse) y 0 si
+ * el fault no es de pila y tiene que seguir su camino.
+ */
+static int dave_box_grow_stack(dave_box_t *b, uint64_t addr)
+{
+    if (!b) return 0;
+    /* EL HILO SE ENCUENTRA POR SU PILA, no por su TCB.
+     *
+     * `st->cur_fault_tcb` solo lo pone el camino de SYSCALL; en un VMFault vale
+     * lo del syscall anterior y no el hilo que de verdad falto.  Las pilas no
+     * se solapan, asi que la direccion del fault dice de que hilo es. */
+    int slot = -1;
+    for (int i = 0; i < DAVE_TEB_POOL_N; ++i) {
+        if (!b->thr[i].tid) continue;
+        if (addr >= b->thr[i].dealloc && addr < b->thr[i].stack_top) {
+            slot = i; break;
+        }
+    }
+    if (slot < 0) return 0;
+
+    uint64_t top    = b->thr[slot].stack_top;
+    uint64_t limit  = b->thr[slot].stack_limit;
+    uint64_t dealloc = b->thr[slot].dealloc;
+    if (!top || !dealloc) return 0;
+
+    /* El fault tiene que ser DEBAJO del compromiso actual (ahi vive la guardia
+     * y, mas abajo, lo reservado) y DENTRO de la reserva: fuera de ella no hay
+     * pila que crecer. */
+    if (addr >= limit || addr < dealloc) return 0;
+
+    uint64_t new_limit = addr & ~(uint64_t)(DAVE_VM_PAGE - 1);
+    if (new_limit >= limit) return 0;
+    if (new_limit < dealloc) new_limit = dealloc;
+
+    /* 1 · comprometer [new_limit, limit) · la guardia vieja pasa a ser pila
+     *     util y lo reservado de en medio tambien se compromete. */
+    uint64_t cb = new_limit, cs = limit - new_limit;
+    uint32_t st = dave_vm_alloc(&b->vm, &cb, &cs, 0,
+                                DAVE_MEM_COMMIT, DAVE_PAGE_READWRITE);
+    if (st != DAVE_STATUS_SUCCESS) return 0;
+    /* 2 · ponerle respaldo de verdad. */
+    if (b->ctx.vmback.commit &&
+        b->ctx.vmback.commit(b->ctx.vmback.user, cb, cs / DAVE_VM_PAGE,
+                             (int)dave_nt_backend_prot(&b->ctx,
+                                                       DAVE_PAGE_READWRITE)) != 0)
+        return 0;
+    /* 3 · la guardia nueva, una pagina mas abajo, si todavia queda reserva. */
+    if (new_limit > dealloc) {
+        uint64_t g = new_limit - DAVE_VM_PAGE, gs = DAVE_VM_PAGE;
+        st = dave_vm_alloc(&b->vm, &g, &gs, 0, DAVE_MEM_COMMIT,
+                           DAVE_PAGE_READWRITE | DAVE_PAGE_GUARD);
+        if (st != DAVE_STATUS_SUCCESS) return 0;
+    }
+    /* 4 · el StackLimit del TEB baja al nuevo fondo. */
+    uint64_t teb = DAVE_TEB_POOL + (uint64_t)slot * DAVE_TEB_SIZE;
+    if (b->ctx.mem.write(b->ctx.mem.user, teb + 0x10, &new_limit, 8) != 0)
+        return 0;
+    b->thr[slot].stack_limit = new_limit;
+    return 1;
+}
+
 /* ── UN FAULT QUE PUEDE NO SER EL FINAL ───────────────────────────────────
  *
  * El porque esta en dave/nt/except.h.  Esto es la traduccion: se leen los
@@ -2513,6 +2689,18 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
                                    sizeof(cr) / sizeof(seL4_Word), &cr) == 0)
             rax = cr.rax;
         if (dave_compat32_verdict(b, addr, rax)) return 1;
+    }
+
+    /* LA PILA CRECE EN UN FAULT · se mira ANTES que el despachador de
+     * excepciones, porque un fault de guardia no es una excepcion del programa:
+     * es el mecanismo normal de crecimiento de la pila.  Entregarlo como
+     * ACCESS_VIOLATION mataria al hilo en su primer `alloca` o `_chkstk`.
+     *
+     * `label == 5` es el VMFault de lucAs (LUCAS_FAULT_VM); el 3 es
+     * UserException y se mira mas abajo. */
+    if (label == 5) {
+        if (dave_box_grow_stack(b, addr)) return 1;
+        if (dave_box_ww_fault(b, addr, errcode)) return 1;
     }
 
     /* La lista de manejadores vive EN USUARIO (es donde vive en Windows), y

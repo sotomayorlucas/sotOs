@@ -1,5 +1,5 @@
 /*
- * sotOs · LUCAS · python_stdlib VFS backend (L11-γ U2).
+ * sotOs · LUCAS · python_stdlib VFS backend (L11- U2).
  *
  * Exposes ONE file at /install/lib/python312.zip · backed by the stdlib
  * region of sotfs.img (header at sector 0, zip starting at offset 4 KiB).

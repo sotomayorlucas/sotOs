@@ -1,12 +1,12 @@
-/* sotOs · net-synth · SSH-2.0 transport state (arc-ζ).
- * ζ1: cleartext KEX (version + KEXINIT + curve25519-sha256 + rsa-sha2-256
- * host-key signature + KEX_ECDH_REPLY + NEWKEYS). ζ2 will extend ssh_conn_t
+/* sotOs · net-synth · SSH-2.0 transport state (arc-).
+ * 1: cleartext KEX (version + KEXINIT + curve25519-sha256 + rsa-sha2-256
+ * host-key signature + KEX_ECDH_REPLY + NEWKEYS). 2 will extend ssh_conn_t
  * with the derived keys + per-direction seqnums/CTR counters for the
  * encrypted layer. */
 #ifndef NET_SYNTH_SSH_TRANSPORT_H
 #define NET_SYNTH_SSH_TRANSPORT_H
 #include <stdint.h>
-#include <bearssl.h>          /* br_aes_ct64_ctr_keys for the ζ2 cipher state */
+#include <bearssl.h>          /* br_aes_ct64_ctr_keys for the 2 cipher state */
 #include <sotnet/bytepipe.h>  /* SSH_EXEC_CMD_MAX · the SHELL_START channel's command cap */
 
 #define SSH_RX_MAX   4096   /* per-conn inbound reassembly · holds client KEXINIT (~1.7K with
@@ -14,9 +14,9 @@
 #define SSH_IC_MAX   2560   /* client KEXINIT payload (I_C) capture (full OpenSSH 9.7 lists) */
 #define SSH_VC_MAX    256   /* client ID line (V_C), CRLF stripped */
 #define SSH_IS_MAX   1280   /* server KEXINIT payload (I_S) · full OpenSSH 9.7 algo lists (~1043B) */
-#define SSH_PL_MAX   2560   /* decrypted-payload scratch (ζ2) */
+#define SSH_PL_MAX   2560   /* decrypted-payload scratch (2) */
 
-/* SSH transport message numbers (ζ1 + ζ2 userauth) */
+/* SSH transport message numbers (1 + 2 userauth) */
 #define SSH_MSG_DISCONNECT      1
 #define SSH_MSG_SERVICE_REQUEST 5
 #define SSH_MSG_SERVICE_ACCEPT  6
@@ -59,7 +59,7 @@ typedef struct {
     uint8_t  scalar[32];          /* our ephemeral X25519 private scalar */
     uint8_t  qs[32];              /* our ephemeral X25519 public key Q_S */
     uint8_t  session_id[64];      /* = first exchange hash H (32B SHA256 / 64B SHA512) */
-    /* ζ2 encrypted transport */
+    /* 2 encrypted transport */
     uint8_t  k_raw[32];           /* X25519 shared secret (mpint-encoded for the KDF) */
     /* KEX-hash generalisation (curve25519-sha256 vs sntrup761x25519-sha512) */
     uint8_t  kex_sha512;          /* 0 = SHA256 KEX hash, 1 = SHA512 (hybrid PQ) */

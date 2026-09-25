@@ -13,8 +13,9 @@ cd "$(git rev-parse --show-toplevel)" || exit 2
 
 PORT=18022
 SLOG=/tmp/sotos-2persona-serial.log
+IN=/tmp/sotos-2persona-serial.in
 ALOG=/tmp/sotos-2persona-sessA.log   # session 1 · Alpine
-BLOG=/tmp/sotos-2persona-sessB.log   # session 2 · Ubuntu
+BLOG=/tmp/sotos-2persona-sessB.log   # session 2 · Debian
 
 if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
     echo "[2persona] BLOCKED: operator QEMU live"; exit 3
@@ -22,7 +23,8 @@ fi
 for t in build/images/kernel-x86_64-pc99 build/images/sotOs-root-image-x86_64-pc99 build/images/sotfs.img; do
     [ -f "$t" ] || { echo "[2persona] missing $t · run 'just build'"; exit 2; }
 done
-rm -f "$SLOG" "$ALOG" "$BLOG"
+rm -f "$SLOG" "$ALOG" "$BLOG" "$IN"
+mkfifo "$IN"; : > "$SLOG"
 
 echo "[2persona] booting honeypot headless…"
 timeout 260 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
@@ -32,11 +34,20 @@ timeout 260 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -
     -device virtio-blk-pci,drive=sd0 \
     -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::${PORT}-:22,hostfwd=tcp::18443-:443 \
     -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
-    < /dev/null > "$SLOG" 2>&1 &
-QPID=$!; trap 'kill $QPID 2>/dev/null' EXIT
+    < "$IN" > "$SLOG" 2>&1 &
+QPID=$!; trap 'exec 3>&- 2>/dev/null; kill $QPID 2>/dev/null' EXIT
+exec 3>"$IN"
 
 for i in $(seq 1 60); do LC_ALL=C grep -qaE 'N2 inbound LISTEN' "$SLOG" && break; sleep 1; done
 LC_ALL=C grep -qaE 'N2 inbound LISTEN' "$SLOG" || { echo "[2persona] FAIL · :22 never LISTENed"; exit 1; }
+
+# Round-robin is OPT-IN (deployment default pins Alpine so one IP never flips
+# distro).  The gate demos the per-session seam, so ask for it explicitly —
+# BEFORE the first SSH, so sess1 = Alpine and sess2 = Debian (counter 0 → 1).
+for i in $(seq 1 120); do LC_ALL=C grep -qaE 'operator console' "$SLOG" && break; sleep 1; done
+printf 'persona auto\n' >&3
+sleep 2
+printf 'persona\n' >&3   # echo the catalog + active policy for the serial trace
 sleep 2
 
 ASK=/tmp/sotos-2persona-ask.sh

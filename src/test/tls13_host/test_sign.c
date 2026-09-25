@@ -1,10 +1,10 @@
-/* test_sign.c — RSA-PSS CertificateVerify signing test (ε1 + ε3).
+/* test_sign.c — RSA-PSS CertificateVerify signing test (1 + 3).
  * Emits N, E, CONTENT*, SIG*, SIGBAD* as hex to stdout for an INDEPENDENT
- * Python PSS verify (verify_sign.py) — the ζ lesson: do NOT self-verify.
+ * Python PSS verify (verify_sign.py) — the  lesson: do NOT self-verify.
  *
- *   ε1 (sigalg 0x0804): rsa_pss_rsae_sha256, sLen=32, 130-byte blob.
+ *   1 (sigalg 0x0804): rsa_pss_rsae_sha256, sLen=32, 130-byte blob.
  *     labels CONTENT / SIG / SIGBAD.
- *   ε3 (sigalg 0x0805): rsa_pss_rsae_sha384, sLen=48, 146-byte blob (0x1302).
+ *   3 (sigalg 0x0805): rsa_pss_rsae_sha384, sLen=48, 146-byte blob (0x1302).
  *     labels CONTENT384 / SIG384 / SIGBAD384. */
 #include <stdio.h>
 #include <stdint.h>
@@ -41,7 +41,7 @@ int main(void)
     put_hex("N", TA0_RSA_N, sizeof(TA0_RSA_N));
     put_hex("E", TA0_RSA_E, sizeof(TA0_RSA_E));
 
-    /* ── ε1: SHA-256 / sigalg 0x0804 / 130-byte blob ───────────────────── */
+    /* ── 1: SHA-256 / sigalg 0x0804 / 130-byte blob ───────────────────── */
     {
         uint8_t th[32];
         for (int i = 0; i < 32; i++) th[i] = (uint8_t)(i * 7 + 3);
@@ -66,7 +66,7 @@ int main(void)
         put_hex("SIGBAD", sigbad, sl);
     }
 
-    /* ── ε3: SHA-384 / sigalg 0x0805 / 146-byte blob (suite 0x1302) ─────── */
+    /* ── 3: SHA-384 / sigalg 0x0805 / 146-byte blob (suite 0x1302) ─────── */
     {
         uint8_t th[48];
         for (int i = 0; i < 48; i++) th[i] = (uint8_t)(i * 11 + 5);

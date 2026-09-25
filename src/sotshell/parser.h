@@ -6,7 +6,7 @@
  * the dispatch layer can use to execute single-command or
  * piped commands with stdin/stdout redirection.
  *
- * For δ-1 the executor only handles single-command + redirection;
+ * For -1 the executor only handles single-command + redirection;
  * multi-command pipelines log a "not yet supported" line and run
  * the first command directly.
  *
@@ -55,7 +55,7 @@ struct parsed_pipeline {
  *  - Single quotes 'foo bar' or double quotes "foo bar" produce one token.
  *  - No variable expansion, no escape sequences.
  *  - Operators recognised: |, >, <, >>, 2> (2> is consumed but stderr is
- *    treated identically to stdout for δ-1).
+ *    treated identically to stdout for -1).
  *  - Tokens containing * or ? are passed to glob_expand for expansion.
  */
 int sotshell_parse(const char *line, struct parsed_pipeline *out);

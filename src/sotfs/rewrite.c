@@ -1,5 +1,5 @@
 /*
- * sotOs · sotFS-α Phase 1 · DPO rewrite rules
+ * sotOs · sotFS- Phase 1 · DPO rewrite rules
  *
  * Each function implements one DPO rewrite rule.  Function header
  * comments document the rule as a span L←K→R + NACs (Negative

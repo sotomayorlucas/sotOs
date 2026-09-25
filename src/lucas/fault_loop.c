@@ -533,7 +533,7 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         }
         lucas_last_enosys_sysno = sysno;
 
-        /* OBSD-ε MSYSCALL · verify the syscall site is within the legitimate
+        /* OBSD- MSYSCALL · verify the syscall site is within the legitimate
          * ELF text range.  Shellcode running from heap/stack/anon-mmap will
          * have RIP outside this range · first hit triggers STAR Tier-2
          * deception.  OpenBSD's msyscall would kill the process; sotOs

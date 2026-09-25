@@ -95,7 +95,7 @@ static uint64_t ntv(const char *name, const uint64_t *a, uint32_t *st_out)
 int main(void)
 {
     printf("dave_win_unit\n");
-    chk(dave_win_register() == 10, "se registran las 10 Nt* de ventanas");
+    chk(dave_win_register() == 20, "se registran las 20 Nt* de ventanas");
 
     grp("1 · la clase tiene que estar REGISTRADA");
     {
@@ -176,6 +176,37 @@ int main(void)
             "TODO programa de Windows · devolver siempre 1 lo deja girando, y "
             "una caja que gira sin faultear no se puede desalojar");
         chk(get32(MSGB + 8) == DAVE_WM_QUIT, "con WM_QUIT");
+    }
+
+    grp("3b · PeekMessage y DispatchMessage · la otra mitad del bucle");
+    {
+        reset();
+        mk_us(UCLS, WSTR, "c"); mk_us(UTIT, WTIT, "t");
+        memset(gm + (WC - GBASE), 0, 80);
+        uint64_t rc[7] = { WC, UCLS, 0,0,0,0,0 };
+        ntv("NtUserRegisterClassExWOW", rc, 0);
+        uint64_t cw[15] = { 0, UCLS, 0, UTIT, 0, 0,0, 1,1, 0,0,0, 0, 0, 0 };
+        uint64_t h = ntv("NtUserCreateWindowEx", cw, 0);
+        (void)h;
+
+        /* PeekMessage con PM_REMOVE saca el mensaje. */
+        uint64_t pm[5] = { MSGB, 0, 0, 0, 1 /*PM_REMOVE*/ };
+        uint32_t st = 0;
+        chk(ntv("NtUserPeekMessage", pm, &st) == 1,
+            "PeekMessage encuentra el WM_CREATE");
+        chk(get32(MSGB + 8) == DAVE_WM_CREATE, "con su mensaje");
+
+        /* PeekMessage sin PM_REMOVE no lo saca. */
+        uint64_t pm2[5] = { MSGB, 0, 0, 0, 0 };
+        chk(ntv("NtUserPeekMessage", pm2, &st) == 1,
+            "PeekMessage sin REMOVE sigue viendo el siguiente");
+        chk(ntv("NtUserPeekMessage", pm2, &st) == 1,
+            "y lo sigue viendo · no se saco");
+
+        /* DispatchMessage devuelve 0 · daVE no llama al wndproc. */
+        uint64_t dm[1] = { MSGB };
+        chk(ntv("NtUserDispatchMessage", dm, &st) == 0,
+            "DispatchMessage devuelve 0 · daVE no llama al wndproc");
     }
 
     grp("4 · el MSG de x64 lleva relleno tras `message`");
@@ -294,6 +325,93 @@ int main(void)
           dave_nt_obj_t *o = ed ? dave_objs_by_id(&OBJS, ed->obj_id) : 0;
           chk(o && strcmp(o->name, "\\Default") == 0,
               "y se llama `\\Default` a secas"); }
+    }
+
+    grp("8 · Create/Open/Close · el acceso decide el GrantedAccess");
+    {
+        reset();
+        dave_win_register();
+        uint32_t st = 0;
+
+        /* ── Create con access=0 es ACCESS_DENIED · om.c:3731, 3752 ── */
+        uint64_t cw[7] = { 0, 0, 0, 0, 0, 0, 0 };  /* access=0 */
+        uint64_t hw = ntv("NtUserCreateWindowStation", cw, &st);
+        chk(st == DAVE_STATUS_ACCESS_DENIED && hw == 0,
+            "CreateWindowStation con access=0 → ACCESS_DENIED");
+
+        /* ── Create con WINSTA_ALL_ACCESS funciona ── */
+        uint64_t cw2[7] = { 0, 0x037F, 0, 0, 0, 0, 0 };  /* access=WINSTA_ALL_ACCESS */
+        hw = ntv("NtUserCreateWindowStation", cw2, &st);
+        chk(st == S_OK && hw != 0, "CreateWindowStation con WINSTA_ALL_ACCESS funciona");
+        { const dave_handle_entry_t *e = dave_ht_lookup(&HT, (dave_handle_t)hw);
+          chk(e && strcmp(dave_obj_type_name(e->type), "WindowStation") == 0,
+              "y es una WindowStation"); }
+
+        /* ── Open con WINSTA_ALL_ACCESS funciona ── */
+        uint64_t ow[2] = { 0, 0x037F };
+        uint64_t hw2 = ntv("NtUserOpenWindowStation", ow, &st);
+        chk(st == S_OK && hw2 != 0, "OpenWindowStation con WINSTA_ALL_ACCESS funciona");
+
+        /* ── Open con access=0 es ACCESS_DENIED · om.c:3742 ── */
+        uint64_t ow0[2] = { 0, 0 };
+        uint64_t hw3 = ntv("NtUserOpenWindowStation", ow0, &st);
+        chk(st == DAVE_STATUS_ACCESS_DENIED && hw3 == 0,
+            "OpenWindowStation con access=0 → ACCESS_DENIED");
+
+        /* ── Close devuelve OK ── */
+        uint64_t cl[1] = { hw2 };
+        chk(ntv("NtUserCloseWindowStation", cl, &st) == S_OK,
+            "CloseWindowStation funciona");
+
+        /* ── CreateDesktop con access=0 → ACCESS_DENIED · om.c:3752 ── */
+        uint64_t cd[6] = { 0, 0, 0, 0, 0, 0 };  /* default, access=0 */
+        uint64_t hd = ntv("NtUserCreateDesktopEx", cd, &st);
+        chk(st == DAVE_STATUS_ACCESS_DENIED && hd == 0,
+            "CreateDesktopEx con access=0 → ACCESS_DENIED");
+
+        /* ── CreateDesktop con DESKTOP_ALL_ACCESS funciona ── */
+        uint64_t cd2[6] = { 0, 0, 0, 0, 0x01FF, 0 };
+        hd = ntv("NtUserCreateDesktopEx", cd2, &st);
+        chk(st == S_OK && hd != 0, "CreateDesktopEx con DESKTOP_ALL_ACCESS funciona");
+        { const dave_handle_entry_t *e = dave_ht_lookup(&HT, (dave_handle_t)hd);
+          chk(e && strcmp(dave_obj_type_name(e->type), "Desktop") == 0,
+              "y es un Desktop"); }
+
+        /* ── OpenDesktop con access=0 → GrantedAccess = DEFAULT · om.c:3759-3762 ── */
+        uint64_t od[3] = { 0, 0, 0 };
+        uint64_t hd2 = ntv("NtUserOpenDesktop", od, &st);
+        chk(st == S_OK && hd2 != 0, "OpenDesktop con access=0 funciona");
+        { const dave_handle_entry_t *e = dave_ht_lookup(&HT, (dave_handle_t)hd2);
+          chk(e && e->access == 0x0081u /*DESKTOP_READOBJECTS|WRITEOBJECTS*/,
+              "GrantedAccess = DESKTOP_READOBJECTS|WRITEOBJECTS (default)"); }
+
+        /* ── OpenDesktop con DESKTOP_CREATEWINDOW → default|CREATEWINDOW ── */
+        uint64_t od2[3] = { 0, 0, 0x0002 };
+        uint64_t hd3 = ntv("NtUserOpenDesktop", od2, &st);
+        chk(st == S_OK && hd3 != 0, "OpenDesktop con DESKTOP_CREATEWINDOW funciona");
+        { const dave_handle_entry_t *e = dave_ht_lookup(&HT, (dave_handle_t)hd3);
+          chk(e && e->access == 0x0083u /*0x0081|0x0002*/,
+              "GrantedAccess = default|DESKTOP_CREATEWINDOW"); }
+
+        /* ── OpenInputDesktop con access=0 → default ── */
+        uint64_t oi[3] = { 0, 0, 0 };
+        uint64_t hi = ntv("NtUserOpenInputDesktop", oi, &st);
+        chk(st == S_OK && hi != 0, "OpenInputDesktop con access=0 funciona");
+        { const dave_handle_entry_t *e = dave_ht_lookup(&HT, (dave_handle_t)hi);
+          chk(e && e->access == 0x0081u,
+              "GrantedAccess = default"); }
+
+        /* ── OpenInputDesktop con DESKTOP_ENUMERATE → default|ENUMERATE ── */
+        uint64_t oi2[3] = { 0, 0, 0x0040 };
+        uint64_t hi2 = ntv("NtUserOpenInputDesktop", oi2, &st);
+        chk(st == S_OK && hi2 != 0, "OpenInputDesktop con DESKTOP_ENUMERATE funciona");
+        { const dave_handle_entry_t *e = dave_ht_lookup(&HT, (dave_handle_t)hi2);
+          chk(e && e->access == 0x00C1u /*0x0081|0x0040*/,
+              "GrantedAccess = default|DESKTOP_ENUMERATE"); }
+
+        /* ── CloseDesktop funciona ── */
+        uint64_t cld[1] = { hd2 };
+        chk(ntv("NtUserCloseDesktop", cld, &st) == S_OK, "CloseDesktop funciona");
     }
 
     printf("dave_win_unit · %d grupos · %s\n", groups, fails ? "FALLAS" : "OK");

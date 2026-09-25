@@ -1,4 +1,4 @@
-/* sotOs · sotinit · sotfs scan for F_persistence units · γ · PR 7.
+/* sotOs · sotinit · sotfs scan for F_persistence units ·  · PR 7.
  *
  * Walks a hardcoded list of paths known to be common persistence-install
  * targets (the simulated_attacker Stage 7 demo installs
@@ -15,7 +15,7 @@
  * needed (the EP already serves AUDIT_APPEND and F_PERSIST_STAT shares the
  * same listen loop).
  *
- * BOOT TIMING GOTCHA (γ scope reduction):
+ * BOOT TIMING GOTCHA ( scope reduction):
  *
  *   Orch enters an INNER `seL4_Recv(shell_ep)` loop inside its
  *   ORCH_OP_SPAWN_NATIVE handler (sotShell command window) shortly after
@@ -23,10 +23,10 @@
  *   unattended · a seL4_Call from sotinit→orch listen_ep blocks
  *   indefinitely.  Since the simulated_attacker demo installs the persistence
  *   files at runtime (long AFTER sotinit's boot scan would have looked),
- *   the boot-time scan is observationally a no-op anyway.  γ ships the
+ *   the boot-time scan is observationally a no-op anyway.   ships the
  *   IPC plumbing (dispatcher case + op code + reply struct) so the path
  *   is exercisable from a later context (PR 8 activate-side query, or a
- *   δ follow-up that wires a post-shell-quit re-scan) without blocking
+ *    follow-up that wires a post-shell-quit re-scan) without blocking
  *   sotinit's listen loop here.
  *
  *   The scan therefore prints "deferred" at boot and returns 0.  This is
@@ -39,7 +39,7 @@
  *   the unit at that point.  By PR 10's runtime, orch has long since left
  *   the inner shell loop · the IPC succeeds.
  *
- * γ scope · hardcoded path list.  Generalized sotfs readdir is a δ
+ *  scope · hardcoded path list.  Generalized sotfs readdir is a 
  * follow-up once the underlying sotfs IPC grows a list_dir op for paths
  * outside the existing /tmp-rooted operator namespace.
  *
@@ -56,7 +56,7 @@
 
 /* The simulated_attacker Stage 7 demo writes its persistence payload to
  * these two paths.  Keeping the list short and explicit avoids dragging
- * the full sotfs readdir IPC into γ · PR 9 ships an identical list on
+ * the full sotfs readdir IPC into  · PR 9 ships an identical list on
  * the sotcron side so the timer-fire guard sees the same set.  Kept
  * non-static + extern-visible so PR 8's activate-side query can reuse
  * the canonical list (sotinit_sotfs_paths[]) rather than re-declaring
@@ -109,7 +109,7 @@ int sotinit_sotfs_scan(void) {
      * sotinit→orch's listen_ep would block indefinitely · breaking
      * sotinit's downstream service activation + listen loop.
      *
-     * γ scope · log the deferral so smoke / operator triage can see the
+     *  scope · log the deferral so smoke / operator triage can see the
      * banner without firing the IPC.  PR 8 wires the activate-side query
      * (per-unit, called from sotinit_activate_service) which runs after
      * orch has left the inner shell loop · IPC succeeds there. */
@@ -119,7 +119,7 @@ int sotinit_sotfs_scan(void) {
     return 0;
 }
 
-/* γ · PR 8 · activate-time sotfs scan · run from main.c right before the
+/*  · PR 8 · activate-time sotfs scan · run from main.c right before the
  * activate iteration.
  *
  * DESIGN: this was originally intended to fire the actual ORCH_OP_F_PERSIST_STAT
@@ -133,7 +133,7 @@ int sotinit_sotfs_scan(void) {
  *   leave the inner loop" situation · orch never leaves until the smoke run
  *   ends and the process tears down.
  *
- * γ scope reduction (path-pattern matching · no IPC):
+ *  scope reduction (path-pattern matching · no IPC):
  *
  *   For each path in sotinit_sotfs_paths[] we register a stub unit with
  *   UNIT_FLAG_F_PERSISTENCE pre-set, unconditionally.  The path list IS the
@@ -150,7 +150,7 @@ int sotinit_sotfs_scan(void) {
  *
  *   The IPC plumbing (sotinit_f_persist_stat_ipc + the orch dispatcher case)
  *   stays in place behind an explicit "deferred · blocked by shell loop"
- *   banner so a δ follow-up that lands a `sotos> quit` opcode (or runs the
+ *   banner so a  follow-up that lands a `sotos> quit` opcode (or runs the
  *   scan from a post-shutdown context) can flip back to live IPC by simply
  *   replacing this scope-reduced loop with the original IPC body.
  *
@@ -161,7 +161,7 @@ int sotinit_sotfs_scan_now(void) {
     int loaded = 0;
     int persistence = 0;
 
-    /* γ · PR 8 scope-reduction banner · documents the IPC path we deferred
+    /*  · PR 8 scope-reduction banner · documents the IPC path we deferred
      * and explains why the loop below is path-pattern only · matches the
      * sotfs_scan() boot banner so smoke / triage sees a consistent story. */
     printf("[sotinit] sotfs scan_now · IPC deferred (orch shell-loop captive) · "
