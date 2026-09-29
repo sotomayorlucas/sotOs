@@ -190,6 +190,13 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
          * dims the TLS/HTTP bait or lets stuck conns leak. */
         (void)sotnet_poll();              /* inbound request bytes → in_c2p (net-synth)   */
         tcp_timer_tick();                 /* retransmit timers + idle/stuck-conn reaper    */
+        {   /* alarm(2)/setitimer expiry → SIGALRM (interrupts a parked recvfrom).  Here,
+             * on EVERY iteration and not only in the idle branch, for the same reason as
+             * the lines above: a guest parked on a wait must not be starved of its timeout
+             * by another box faulting in a tight loop. */
+            extern void lucas_timers_tick(void);
+            lucas_timers_tick();
+        }
         orch_bytepipe_drain_in_p2c_pub(); /* net-synth replies → tcp_send_data (ALL conns) */
 
         seL4_Word badge = 0;

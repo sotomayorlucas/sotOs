@@ -14,11 +14,11 @@ fi
 IMG="$1"; shift
 
 BIN_OFFSET=$((28 * 1024 * 1024))      # SOTFS_BINSTORE_HEADER_OFFSET
-DATA_OFFSET=$((BIN_OFFSET + 16384))   # SOTFS_BINSTORE_DATA_OFFSET · 16 KiB de encabezado
-REGION_END=$((116 * 1024 * 1024))     # SOTFS_SYSROOT_OFFSET · el binstore tiene que terminar antes (…-> 96 · apt arc P0 -> 116 · systemctl/ss/curl/openssl de dos distros)
+DATA_OFFSET=$((BIN_OFFSET + 57344))   # SOTFS_BINSTORE_DATA_OFFSET · 56 KiB de encabezado (640 entradas)
+REGION_END=$((188 * 1024 * 1024))     # SOTFS_SYSROOT_OFFSET · el binstore tiene que terminar antes (…-> 116 -> 188 · set base completo de las 4 personas · MUST match layout.h)
                                       # (round-11 fix: chocodoom overran 60 MiB into the
                                       # sysroot region → its tail got overwritten with mtio.h)
-MAX_ENTRIES=204                       # MUST match SOTFS_BINSTORE_MAX_ENTRIES (include/sotfs/binstore.h) · 204 es el techo con DATA_OFFSET=+16384
+MAX_ENTRIES=640                       # MUST match SOTFS_BINSTORE_MAX_ENTRIES (include/sotfs/binstore.h) · header 640 = 51216 B con DATA_OFFSET=+57344
 # EL ENCABEZADO NO PUEDE ALCANZAR AL DATO · con 128 entradas medía 10256 B y el
 # dato arrancaba a +8192: pisaba los primeros 2 KiB del primer binario, en
 # silencio.  Esto lo dice en voz alta antes de escribir nada.

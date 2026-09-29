@@ -503,6 +503,8 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     /* P2b · arena-backed fork child (closes P2a's B2 leak); acquired after slot alloc. */
     child->arena             = NULL;   /* set below, after sotbox_alloc_slot */
     child->fork_attempts     = 0;      /* do NOT inherit the parent's count (*child=*parent) */
+    child->alarm_deadline_ns = 0;      /* alarms are not inherited across fork · without this */
+    child->alarm_interval_ns = 0;      /* a child fires a SIGALRM its parent armed          */
     child->marked_for_teardown            = 0;
     child->parent_slot       = parent->slot_index;
     child->child_storage_idx = local_idx;

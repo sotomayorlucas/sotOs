@@ -984,8 +984,19 @@ test-dave-nt:
 # invertir el orden de composicion, 2; contar "mintio" sin haber cambiado
 # nada, 2; congelar el reloj, 3.
 test-dave-policy:
-    cc -O1 -Wall -o /tmp/dave_policy_unit src/test/dave_policy_unit/dave_policy_unit.c dave/deception/policy.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/handle/handle_table.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
+    cc -O1 -Wall -o /tmp/dave_policy_unit src/test/dave_policy_unit/dave_policy_unit.c dave/deception/policy.c dave/deception/features.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/handle/handle_table.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
     /tmp/dave_policy_unit
+
+# daVE · la consola de armado de sesion · la maquina de estados pura.
+#
+# El operador entra por la puerta (login), arma el checklist modular de la
+# deception y elige la persona (linux/windows) de la sesion.  Toda esa maquina
+# de estados corre en el host sin UART ni seL4: el fixture empuja teclas y mira
+# el estado.  Ataca la exclusion por grupo (ocultar XOR mostrar depurador), el
+# filtro de familia, y que compilar CERO features siga siendo la identidad F_0.
+test-dave-console:
+    cc -O1 -Wall -Iinclude -o /tmp/dave_console_unit src/test/dave_console_unit/dave_console_unit.c dave/deception/console.c dave/deception/features.c dave/deception/opcred.c src/sotos/sha256.c dave/deception/policy.c src/lucas/persona_session.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/handle/handle_table.c dave/telemetry/prov.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c
+    /tmp/dave_console_unit
 
 # daVE · el exportador de procedencia · que el grafo NO MIENTA.
 #
@@ -1234,6 +1245,11 @@ test-sotnet-fp-unit:
     cc -I include src/test/sotnet_fp_unit/sotnet_fp_unit.c src/sotnet/tcp_fp.c -o /tmp/sotnet_fp_unit
     /tmp/sotnet_fp_unit
 
+# TCP retransmission: a lost segment with later data in flight is resent from snd_una.
+test-tcp-retx-unit:
+    cc -I include -Wall src/test/tcp_retx_unit/tcp_retx_unit.c src/sotnet/tcp.c src/sotnet/tcp_data.c src/sotnet/tcp_fp.c -o /tmp/tcp_retx_unit
+    /tmp/tcp_retx_unit
+
 # arc 1 · host unit test for the pure SSH wire encoders (byte-exact mpint/string/framer).
 test-ssh-kex-unit:
     cc -I include src/test/ssh_kex_unit/ssh_kex_unit.c src/net-synth/ssh_wire.c -o /tmp/ssh_kex_unit
@@ -1243,6 +1259,137 @@ test-ssh-kex-unit:
 test-sottrace-unit:
     cc -I include src/sottrace/trace.c src/test/sottrace_unit/sottrace_unit.c -o /tmp/sottrace_unit
     /tmp/sottrace_unit
+    # Hito 1 · the structured export is validated by a real JSON parser, not by
+    # string matching: every sample line must round-trip and carry its OCSF keys.
+    python3 -c "import json,sys; \
+      ls=[l for l in open('/tmp/sottrace_json_sample.ndjson') if l.strip()]; \
+      os=[json.loads(l) for l in ls]; \
+      assert len(os)==6, f'expected 6 events, got {len(os)}'; \
+      assert all(o['class_uid']*100+o['activity_id']==o['type_uid'] for o in os), 'type_uid != class_uid*100+activity_id'; \
+      assert all('tsc' in o['unmapped'] for o in os), 'missing unmapped.tsc'; \
+      assert all('time' not in o for o in os), 'OCSF time must stay absent (TSC is not wall-clock)'; \
+      assert os[0]['file']['path']=='/home/ops/\"weird\"\\\\path\x01/id_rsa', 'path did not round-trip'; \
+      assert os[1]['dst_endpoint']=={'ip':'38.145.32.48','port':443}, os[1]['dst_endpoint']; \
+      assert os[2]['query']['hostname']=='mirrors.fedoraproject.org'; \
+      assert os[4]['action_id']==2, 'contained write must report Denied'; \
+      print(f'sottrace_json OK ({len(os)} events round-tripped through json.loads)')"
+
+# Hito 1 · typing-cadence aggregator + the host classifier that runs on it.
+# Asserts the real chain: C aggregator → C JSON formatter → Python classifier,
+# and that the two synthetic populations actually come out on opposite sides.
+test-sottrace-cadence:
+    cc -I include src/sottrace/trace.c src/sottrace/cadence.c \
+       src/test/sottrace_cadence_unit/sottrace_cadence_unit.c -o /tmp/sottrace_cadence_unit
+    /tmp/sottrace_cadence_unit
+    python3 tools/agent_classify.py --json /tmp/sottrace_cadence_sample.ndjson > /tmp/cadence_report.json
+    python3 -c "import json; \
+      r=json.load(open('/tmp/cadence_report.json')); \
+      h=r['11']; a=r['22']; \
+      assert h['verdict']=='human-like', f\"conn 11 → {h['verdict']} (expected human-like)\"; \
+      assert a['verdict']=='agent-like', f\"conn 22 → {a['verdict']} (expected agent-like)\"; \
+      assert h['keystroke_ratio'] > 3*a['keystroke_ratio'], \
+        f\"populations too close: {h['keystroke_ratio']:.2f} vs {a['keystroke_ratio']:.2f}\"; \
+      assert h['correction_rate']>0 and a['correction_rate']==0, 'corrections did not separate'; \
+      print(f\"agent_classify OK · human {h['keystroke_ratio']:.2f} seg/byte · agent {a['keystroke_ratio']:.2f} · {h['keystroke_ratio']/a['keystroke_ratio']:.0f}x apart\")"
+
+# ── DEPLOY · run sotOS as a SENSOR, the way it is meant to be deployed ───────
+# No operator, no demo battery, no tmux: boot it, let it serve, keep the evidence.
+# The audit UART (COM2) is what makes the structured export turn itself on, and
+# it is written straight to a file — the NDJSON is the primary evidence now, and
+# a stream nobody is reading is a stream that does not exist.
+#
+# In-RAM limits that still apply (see docs): the forensic transcript store keeps
+# 64 KiB per direction for the last 8 sessions, so a long engagement loses the
+# oldest raw keystrokes. The OCSF event stream below does NOT have that limit.
+#
+# EGRESS is chosen HERE, in the deploy command, and printed at boot:
+#     just sensor 60 on         real wire to ANY destination (lab)
+#     just sensor 60 guarded    allowlist + DNS, everything else sinkholed
+#     just sensor 60 off        synth-only, no real wire
+#     just sensor 60            no fw_cfg key: the tree's default stands
+# Containment belongs OUTSIDE the sensor (host firewall, VLAN, the egress rules of
+# the network it is deployed on); this only states what the sensor should do, so a
+# half-applied in-guest policy cannot leave seams (ICMP out while TCP is not).
+#
+# Usage: just sensor [minutes] [on|off|guarded] [evidence_dir]
+sensor minutes="60" egress="" dir="/var/tmp/sotos-evidence":
+    @case "{{egress}}" in ""|on|off|guarded) ;; *) echo "egress must be on|off|guarded (got '{{egress}}')"; exit 1;; esac
+    @test -f {{BUILD_DIR}}/images/sotfs.img || (echo "build first: just build"; exit 1)
+    @mkdir -p {{dir}}
+    @echo "[sensor] honey-SSH on :18022 · HTTP :18080 · HTTPS :18443"
+    @echo "[sensor] egress    → {{ if egress == "" { "tree default" } else { egress } }}"
+    @echo "[sensor] evidence  → {{dir}}/audit-<stamp>.ndjson (OCSF) + console-<stamp>.log"
+    @echo "[sensor] stamp it with wall-clock:  tools/sottrace_ocsf.py < audit-<stamp>.ndjson"
+    stamp=$(date +%Y%m%d-%H%M%S); \
+    timeout $(({{minutes}} * 60)) qemu-system-x86_64 \
+        -m 4096 -display none \
+        -serial file:{{dir}}/console-$stamp.log \
+        -serial file:{{dir}}/audit-$stamp.ndjson \
+        {{ if egress == "" { "" } else { "-fw_cfg name=opt/sotos/egress,string=" + egress } }} \
+        {{KVM_FLAGS}} \
+        -kernel {{BUILD_DIR}}/images/kernel-x86_64-pc99 \
+        -initrd {{BUILD_DIR}}/images/sotOs-root-image-x86_64-pc99 \
+        -drive file={{BUILD_DIR}}/images/sotfs.img,format=raw,if=none,id=sd0 \
+        -device virtio-blk-pci,drive=sd0 \
+        -netdev user,id=net0,hostfwd=tcp::18022-:22,hostfwd=tcp::18080-:80,hostfwd=tcp::18443-:443 \
+        -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+        < /dev/null || true; \
+    echo ""; \
+    echo "[sensor] stopped · $(grep -ac '^{"class_uid"' {{dir}}/audit-$stamp.ndjson 2>/dev/null || echo 0) OCSF events kept"; \
+    echo "[sensor] classify the sessions:  tools/agent_classify.py {{dir}}/audit-$stamp.ndjson"
+
+# Egress is a deployment decision (fw_cfg) and every mode must tell ONE story:
+# ICMP and TCP contained together, a rejected value never attributed to fw_cfg.
+# Sends no traffic to the internet unless SOTOS_GATE_REAL_WIRE=1.
+# Usage: just test-egress-config
+test-egress-config:
+    tools/egress-config-gate.sh
+
+# Fidelity tells found by a person typing into the honeypot, kept fixed: ping ends
+# (SIGALRM), the prompt returns AFTER apk/apt output with the tool's real exit code, no
+# "fixture" file in root's home. The TTL check sends real ICMP so it is opt-in:
+#   SOTOS_GATE_REAL_WIRE=1 just test-fidelity-tells
+# Usage: just test-fidelity-tells
+test-fidelity-tells:
+    tools/fidelity-tells-gate.sh
+
+# MVP gate · the sensor must serve AND report with nobody at the console.
+# Usage: just test-unattended [timeout_s]
+test-unattended timeout="115":
+    tools/unattended-gate.sh {{timeout}}
+
+# Lateral pivot · the decoy second host must be coherent in both directions
+# (prompt, hostname, uname nodename+release, /etc) and must restore on exit.
+# Usage: just test-lateral-pivot [timeout_s]
+test-lateral-pivot timeout="130":
+    tools/lateral-pivot-gate.sh {{timeout}}
+
+# Hito 1 · capture a LABELLED attacker dataset and score the classifier on it.
+# Boots, turns the export on, runs tools/attacker-harness.py, joins the labels
+# to the telemetry and prints a confusion matrix.
+# Every 'human' row is human-sim (a program imitating a typist) unless you add
+# the human-real profile, which pauses so a PERSON can connect and type — the
+# only profile that produces ground truth for the human class.
+#   just dataset                                        # 3 synthetic profiles
+#   SOTOS_LLM_KEY=... just dataset agent-pipe,agent-expect,agent-llm,human-sim 3
+#   just dataset agent-pipe,human-real 1                # with a real operator
+dataset profiles="agent-pipe,agent-expect,human-sim" repeat="2":
+    tools/dataset-capture.sh {{profiles}} {{repeat}}
+
+# Hito 1 · human vs agent over TWO REAL honey-SSH sessions (one scripted, one
+# typed a keystroke at a time), classified from the NDJSON off the audit UART.
+# This is the gate that matters: the synthetic unit test above passed on a
+# mechanism that misclassified real sessions.
+# Usage: just test-agent-cadence [timeout_s]
+test-agent-cadence timeout="240":
+    tools/agent-cadence-gate.sh {{timeout}}
+
+# Hito 1 · end-to-end gate for the structured export: boots, drives the operator
+# console (`sottrace json on` + `sottrace on`), has the attacker touch honeytokens,
+# and parses what reached the serial with a real JSON parser.
+# Usage: just test-sottrace-json [timeout_s]
+test-sottrace-json timeout="150":
+    tools/sottrace-json-gate.sh {{timeout}}
 
 # host unit test for the pure framebuffer text-console renderer.
 test-console-fb-unit:

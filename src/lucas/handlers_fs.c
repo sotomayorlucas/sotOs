@@ -267,7 +267,15 @@ static void lucas_stdio_emit_byte(lucas_state_t *st, char c) {
             case 0: st->dsr_scan = (c == 0x1b) ? 1 : 0; break;
             case 1: st->dsr_scan = (c == '[')  ? 2 : (c == 0x1b ? 1 : 0); break;
             case 2: st->dsr_scan = (c == '6')  ? 3 : (c == 0x1b ? 1 : 0); break;
-            case 3: if (c == 'n') st->dsr_emit = 6;
+            /* NO rearmar si ya hay una respuesta en vuelo: `rep[6 - dsr_emit]`
+             * asume una secuencia limpia de 6 bytes, asi que un segundo ESC[6n
+             * llegado a mitad de camino reinicia el indice y deja bytes sueltos
+             * en la cola de entrada.  Medido en una sesion real: el atacante
+             * tipeo `pwd` (builtin) y recibio `sh: <ESC>pwd: not found` — un
+             * comando valido corrompido por un escape que se colo adelante.
+             * Corromper el input del atacante al azar delata mas que cualquier
+             * incoherencia estatica. */
+            case 3: if (c == 'n' && st->dsr_emit == 0) st->dsr_emit = 6;
                     st->dsr_scan = (c == 0x1b ? 1 : 0); break;
         }
         return;
@@ -289,7 +297,8 @@ static void lucas_stdio_emit_dsr_scan(lucas_state_t *st, char c) {
         case 0: st->dsr_scan = (c == 0x1b) ? 1 : 0; break;
         case 1: st->dsr_scan = (c == '[')  ? 2 : (c == 0x1b ? 1 : 0); break;
         case 2: st->dsr_scan = (c == '6')  ? 3 : (c == 0x1b ? 1 : 0); break;
-        case 3: if (c == 'n') st->dsr_emit = 6;
+        /* mismo motivo que arriba: no rearmar a mitad de una respuesta */
+        case 3: if (c == 'n' && st->dsr_emit == 0) st->dsr_emit = 6;
                 st->dsr_scan = (c == 0x1b ? 1 : 0); break;
     }
 }
@@ -894,6 +903,12 @@ static int lucas_console_src_getbyte(lucas_state_t *st)
              * half of the transcript) keyed by the SSH conn_id (== cow_session). */
             extern void sottrace_capture_append(uint16_t, int, const uint8_t *, uint32_t);
             sottrace_capture_append((uint16_t)st->cow_session, SOTTRACE_DIR_IN, &ch, 1);
+            /* Hito 1 · the classifier's raw signal.  This is the point where a
+             * person and an agent separate: a person leaves the ring empty
+             * between keystrokes, an agent has the whole line already sitting in
+             * it.  Shape only — the content is the capture above. */
+            extern void sottrace_cadence_byte(uint16_t, uint8_t);
+            sottrace_cadence_byte((uint16_t)st->cow_session, ch);
             return (int)ch;
         }
         return -1;

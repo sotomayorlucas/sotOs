@@ -70,6 +70,7 @@
 #define LX_SYS_getegid       108
 #define LX_SYS_arch_prctl    158
 #define LX_SYS_getitimer     36
+#define LX_SYS_alarm         37
 #define LX_SYS_setitimer     38
 #define LX_SYS_sigaltstack      131
 #define LX_SYS_set_tid_address  218

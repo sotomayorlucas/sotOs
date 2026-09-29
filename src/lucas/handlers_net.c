@@ -1736,9 +1736,26 @@ int64_t lucas_sys_connect(lucas_state_t *st,
         if (strcmp(usa.path, WAYLAND_SOCKET_PATH) != 0 || !orch_wayland_ready()) {
             int li = unix_listener_find(usa.path);
             if (li < 0) {
-                printf("[unix] pid=%d connect path='%s' · no listener · -ECONNREFUSED\n",
+                /* No listener for this path.  We used to return ECONNREFUSED
+                 * (111) here, but that is the WRONG errno for our world and it
+                 * drove a busy-retry storm: real Linux returns ECONNREFUSED
+                 * only when the socket file EXISTS but nobody is accept()ing
+                 * (i.e. a daemon that is starting up), so well-behaved clients
+                 * treat it as "present, not ready yet → retry".  libzypp's init
+                 * (real `opensuse-leap-zypper`) hammered an unnamed/abstract
+                 * AF_UNIX endpoint thousands of times per invocation on that
+                 * signal — a latency + serial-noise tell.  In our world a
+                 * missing listener means the endpoint is simply not there, for
+                 * which Linux returns ENOENT (missing socket file), and clients
+                 * treat ENOENT as terminal ("daemon absent → use the fallback
+                 * path") and give up on the first try.  An empty/abstract path
+                 * has no filesystem node either, so ENOENT is a plausible
+                 * terminal errno there too and no recon tool distinguishes it.
+                 * Listener-backed rendezvous (Wayland/wineserver) take the
+                 * li>=0 branch below and are unaffected. */
+                printf("[unix] pid=%d connect path='%s' · no listener · -ENOENT\n",
                        st->synthetic_pid, usa.path);
-                return -(int64_t)111;  /* ECONNREFUSED */
+                return -(int64_t)LX_ENOENT;
             }
             unix_listener_t *L = &g_unix_listeners[li];
             if (L->bl_count >= LUCAS_UNIX_BACKLOG) {
@@ -1897,8 +1914,13 @@ int64_t lucas_sys_connect(lucas_state_t *st,
     if (st->functor && st->functor->is_isolated && !lucas_real_wire(st)) {
         bool non_local = (a != 127) && !(a == 10 && b == 0 && c == 2);
         if (non_local) {
-            printf("[synth] connect FAST-PATH · pid=%d tier=2 dst=%u.%u.%u.%u:%u · synthetic success\n",
-                   st->synthetic_pid, a, b, c, d, port_host);
+            /* cow/policy/guarded are printed on purpose: this line is where a "real wire"
+             * session silently degrades to synthetic, and the two things that decide it
+             * (a session id, and the egress policy) are invisible from the outside. */
+            printf("[synth] connect FAST-PATH · pid=%d tier=2 dst=%u.%u.%u.%u:%u · synthetic success "
+                   "(cow_session=%u policy=%d guarded=%d)\n",
+                   st->synthetic_pid, a, b, c, d, port_host,
+                   (unsigned)st->cow_session, g_lucas_net_egress_policy, g_egress_guarded);
             return 0;
         }
     }
@@ -2853,6 +2875,43 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
                                         uint32_t pid);
             uint8_t proto = st->fds[fd].sock_protocol;
             if (proto == 0) proto = 1;  /* default ICMP for raw sockets */
+            /* ── GATE · GUARDED tambien vale para sockets RAW ─────────────────
+             *
+             * Este camino no consultaba la politica de egress EN ABSOLUTO, asi
+             * que en modo GUARDED —el default "seguro para engagement"— un
+             * atacante podia mandar paquetes IP crudos a cualquier destino de
+             * internet REAL.  Y `proto` lo elige el: no era solo ICMP.
+             *
+             * Encontrado en una sesion manual: `ping 1.1.1.1` contestaba con
+             * latencia y TTL reales mientras `apk` (TCP) estaba sinkholeado.
+             * Para el atacante eso es una incoherencia que grita "honeypot";
+             * para quien despliega es su sensor convertido en plataforma de
+             * lanzamiento, que es exactamente lo que GUARDED existe para
+             * impedir.  El puerto no aplica a un raw, asi que se consulta la
+             * lista con puerto 0 (coincide con las reglas sin puerto). */
+            {
+                uint8_t ra = (rsa.addr_be) & 0xFF, rb = (rsa.addr_be >> 8) & 0xFF;
+                uint8_t rc = (rsa.addr_be >> 16) & 0xFF, rd = (rsa.addr_be >> 24) & 0xFF;
+                bool raw_non_local = (ra != 127) && !(ra == 10 && rb == 0 && rc == 2);
+                /* MISMA regla que TCP, o la historia no cierra: si esta caja no
+                 * tiene cable real, un raw tampoco sale; si lo tiene y hay
+                 * allowlist, el raw la respeta.  Antes no consultaba NINGUNA de
+                 * las dos, asi que los paquetes crudos escapaban incluso con el
+                 * egress APAGADO — `ping 1.1.1.1` contestaba real mientras apk
+                 * ni siquiera alcanzaba sus repos. */
+                if (raw_non_local && (!lucas_real_wire(st) ||
+                                      !lucas_egress_dest_allowed(rsa.addr_be, 0))) {
+                    printf("[egress] pid=%d → SINKHOLE RAW proto=%u %u.%u.%u.%u "
+                           "(%s · no real packets)\n",
+                           st->synthetic_pid, proto, ra, rb, rc, rd,
+                           !lucas_real_wire(st) ? "no real wire" : "guarded · not allowlisted");
+                    trace_emit_net(st->slot_index, (uint32_t)st->synthetic_pid, 0,
+                                   SG_EV_NET_CONNECT, rsa.addr_be, 0, (uint64_t)len);
+                    /* report success: a silent destination is what a filtered
+                     * host looks like, and it keeps the deception intact */
+                    return (int64_t)len;
+                }
+            }
             printf("[sotnet-] RAW send · proto=%u %u.%u.%u.%u len=%lu\n",
                    proto,
                    (rsa.addr_be) & 0xFF, (rsa.addr_be >> 8) & 0xFF,
@@ -3499,6 +3558,44 @@ bool lucas_egress_inflight(void)
         if (st && lucas_park_find(st, LUCAS_PARK_RECV) >= 0) return true;
     }
     return false;
+}
+
+/* A signal that WILL run a handler interrupts a blocking recvfrom: reply -EINTR so the
+ * syscall returns, then deliver the signal on that return path.  Same shape as
+ * lucas_console_wake_parked_eintr (SIGWINCH on a parked console read) and the same
+ * epilogue as lucas_recv_wake_waiter below.  After the handler's rt_sigreturn the
+ * guest resumes with rax=-EINTR, which is exactly "the handler ran and the
+ * interrupted recvfrom returned EINTR" — busybox ping then loops back into recvfrom.
+ * Returns true if it woke a parked receiver. */
+bool lucas_recv_wake_parked_eintr(lucas_state_t *st)
+{
+    extern int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs);
+    if (!st || lucas_park_find(st, LUCAS_PARK_RECV) < 0) return false;
+
+    seL4_UserContext regs;
+    if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
+        regs.rax = (uint64_t)(int64_t)(-4);   /* -EINTR */
+        regs.rip += 2;                        /* advance past the syscall instruction */
+        regs.rcx  = regs.rip;
+        regs.r11  = regs.rflags;
+        /* this wake path bypasses the fault loop's own post-syscall try_deliver */
+        if (st->n_pending > 0) (void)lucas_signals_try_deliver(st, &regs);
+        seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+    }
+    if (!lucas_park_wake(st, LUCAS_PARK_RECV)) {
+        SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "recv/eintr Send");
+        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        sotbox_drop_waiting_reply_cap(st);
+    }
+    st->waiting_recv_fd            = 0;
+    st->waiting_recv_buf_vaddr     = 0;
+    st->waiting_recv_buf_size      = 0;
+    st->waiting_recv_addr_vaddr    = 0;
+    st->waiting_recv_addrlen_vaddr = 0;
+    sotbox_set_state(st, SOTBOX_STATE_RUNNING);
+    printf("[sotnet-] EINTR recvfrom pid=%d · a signal interrupted the wait\n",
+           st->synthetic_pid);
+    return true;
 }
 
 int lucas_recv_wake_waiter(uint32_t pid)

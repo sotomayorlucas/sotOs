@@ -21,7 +21,7 @@
 
 #define SOTFS_BINSTORE_MAGIC       0x4e494253u  /* "SBIN" on disk (bytes 53 42 49 4e) */
 #define SOTFS_BINSTORE_VERSION     1u
-#define SOTFS_BINSTORE_MAX_ENTRIES 204 /* 32->48->51->64->96->128->192->204
+#define SOTFS_BINSTORE_MAX_ENTRIES 640 /* 32->48->51->64->96->128->192->204->640
                                         *
                                         * EL ENCABEZADO NO PUEDE LLEGAR HASTA EL
                                         * DATO, Y LLEGABA.  header = 16 + N*80.
@@ -52,7 +52,15 @@
                                         * El PROXIMO que necesite mas tiene que
                                         * mover SOTFS_BINSTORE_DATA_OFFSET —
                                         * no hay mas margen aca.
-                                        * KEEP in sync con build-binstore.sh. */
+                                        *
+                                        * 204->640 (sep 2026): se importo el set
+                                        * base completo de las 4 personas (~430
+                                        * binarios reales).  DATA_OFFSET se movio
+                                        * a +57344 (56 KiB · header 640 = 51216 B)
+                                        * y el lector de backends_binstore.c lee
+                                        * 112 sectores.  KEEP in sync con
+                                        * build-binstore.sh (MAX_ENTRIES + DATA_
+                                        * OFFSET) y con el buf del lector. */
 #define SOTFS_BINSTORE_NAME_BYTES  64
 
 typedef struct sotfs_binstore_entry {

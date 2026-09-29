@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# sotOs · lateral pivot · the decoy second host must be COHERENT, in both directions.
+#
+# `ssh deploy@10.0.4.12` from the canary shell swaps the session's persona and
+# replaces the ssh process with a shell, so the attacker lands on another distro.
+# The illusion holds only if EVERY identity surface moves together — prompt,
+# hostname(1), uname nodename, uname release, /etc/os-release — and only if
+# leaving puts all of them back.
+#
+# This exists because two bugs got that wrong in ways a smoke test would miss:
+#   · the restore flag was inherited by forked children, so the first command
+#     after the pivot undid it (busybox forks once per command);
+#   · uname resolved its nodename from the GLOBAL persona before the session's,
+#     so the kernel and /etc moved to Debian while the hostname stayed Alpine —
+#     the login banner promised one host and `uname -n` answered another, on the
+#     same screen.
+# Both left a working-looking pivot, which is why each surface is asserted.
+#
+# Usage: tools/lateral-pivot-gate.sh [timeout_s]
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+TIMEOUT="${1:-130}"
+PORT=18022
+LOG=/tmp/lateral-pivot-gate.log
+OUT=/tmp/lateral-pivot-gate.client.log
+ASK=/tmp/lateral-pivot-askpass.sh
+
+test -f build/images/sotfs.img || { echo "[pivot-gate] build first: just build"; exit 2; }
+if pgrep -f "qemu-system-x86_64 -" >/dev/null 2>&1; then
+    echo "[pivot-gate] BLOCKED · another qemu holds the image lock"; exit 2
+fi
+
+printf '#!/bin/sh\necho %s\n' "${SOTOS_SSH_PW:-hunter2}" > "$ASK"; chmod +x "$ASK"
+rm -f "$LOG" "$OUT"
+
+( sleep 34
+  ( sleep 3
+    printf 'hostname; uname -a\n';            sleep 4
+    printf 'ssh deploy@10.0.4.12\n';          sleep 6
+    printf 'hostname; uname -a\n';            sleep 4
+    printf 'cat /etc/os-release | head -2\n'; sleep 4
+    printf 'exit\n';                          sleep 4
+    printf 'hostname; uname -a\n';            sleep 4
+    printf 'exit\n';                          sleep 3
+  ) | timeout 100 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
+      ssh -tt -p "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -o PreferredAuthentications=password -o PubkeyAuthentication=no \
+        -o NumberOfPasswordPrompts=3 -o LogLevel=ERROR root@127.0.0.1 > "$OUT" 2>&1
+) &
+DRIVER=$!
+
+timeout "$TIMEOUT" qemu-system-x86_64 \
+    -m 4096 -display none -serial stdio -serial file:/tmp/lateral-pivot-gate.com2 \
+    -enable-kvm -cpu host \
+    -kernel build/images/kernel-x86_64-pc99 \
+    -initrd build/images/sotOs-root-image-x86_64-pc99 \
+    -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 \
+    -device virtio-blk-pci,drive=sd0 \
+    -netdev user,id=net0,hostfwd=tcp::${PORT}-:22 \
+    -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+    < /dev/null > "$LOG" 2>&1
+wait $DRIVER 2>/dev/null
+rm -f "$ASK"
+
+# strip ANSI + the DSR query so the assertions read plain text
+CLEAN=/tmp/lateral-pivot-gate.clean
+LC_ALL=C sed 's/\x1b\[[0-9;]*[a-zA-Z]//g; s/\r//g' "$OUT" > "$CLEAN" 2>/dev/null
+
+fail=0
+say() { if [ "$2" -eq 1 ]; then echo "PASS · $1"; else echo "FAIL · $1"; fail=1; fi; }
+
+# ---- the pivot happened at all ----
+say "orch logged the decoy pivot" \
+    "$(LC_ALL=C grep -aqc 'DECOY HOST' "$LOG" >/dev/null && LC_ALL=C grep -aq 'DECOY HOST' "$LOG" && echo 1 || echo 0)"
+
+# ---- slice the transcript by PROMPT, not by the echoed command ----
+# The client echoes commands WITH their prompt ("debian-app-01:/# exit"), so a
+# /^exit$/ range never closes and swallows the rest of the session. Cutting on
+# the prompt is also what actually marks which host each line belongs to.
+# `next` matters: the line that STARTS the decoy section is itself printed at
+# the ORIGIN prompt ("prod-db-01:/# ssh deploy@..."), so without skipping it the
+# range opens and closes on the same line and the slice comes out empty.
+after=$(LC_ALL=C awk '/ssh deploy@10\.0\.4\.12/{on=1; next} on&&/^prod-db-01:/{exit} on' "$CLEAN")
+say "prompt moved to the decoy host" \
+    "$(echo "$after" | grep -q '^debian-app-01:' && echo 1 || echo 0)"
+say "hostname(1) reports the decoy host" \
+    "$(echo "$after" | grep -qx 'debian-app-01' && echo 1 || echo 0)"
+say "uname nodename matches hostname(1)" \
+    "$(echo "$after" | grep -q 'Linux debian-app-01 ' && echo 1 || echo 0)"
+say "uname release is the decoy's kernel" \
+    "$(echo "$after" | grep -q 'Linux debian-app-01 6\.12\.' && echo 1 || echo 0)"
+say "/etc came with it" \
+    "$(echo "$after" | grep -qi 'Debian GNU/Linux' && echo 1 || echo 0)"
+# the tell that started all this: banner says one host, uname says another
+say "no split identity on the decoy (no Alpine left behind)" \
+    "$(echo "$after" | grep -q 'Linux prod-db-01 ' && echo 0 || echo 1)"
+
+# ---- AFTER exit: everything must be back ----
+# everything from the first origin prompt that follows the decoy session
+back=$(LC_ALL=C awk '/^debian-app-01:/{seen=1} seen&&/^prod-db-01:/{on=1} on' "$CLEAN")
+say "returned to the origin host" \
+    "$(echo "$back" | grep -q 'Linux prod-db-01 6\.6\.' && echo 1 || echo 0)"
+say "origin /etc restored" \
+    "$(echo "$back" | grep -qi 'Alpine Linux' && echo 1 || echo 0)"
+say "no decoy identity leaked back" \
+    "$(echo "$back" | grep -q 'debian-app-01' && echo 0 || echo 1)"
+
+# ---- the restore must fire ONCE, by the pivoting process only ----
+n_restore=$(LC_ALL=C grep -ac 'lateral pivot · sesion' "$LOG")
+say "persona restored exactly once (got $n_restore · children must not restore)" \
+    "$([ "$n_restore" -eq 1 ] && echo 1 || echo 0)"
+
+echo ""
+if [ $fail -eq 0 ]; then echo "=== LATERAL PIVOT: PASS ==="; else
+    echo "=== LATERAL PIVOT: FAIL ===";  echo "client: $CLEAN · serial: $LOG"; fi
+exit $fail

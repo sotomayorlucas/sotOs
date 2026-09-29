@@ -28,9 +28,10 @@ static int binstore_lazy_init(void)
      * binarios del oraculo de daVE, y la cabecera dejo de caber en 16.  El
      * buffer y la asercion se mueven JUNTOS a proposito: son dos registros
      * del mismo hecho, y separarlos hace que se lea media cabecera. */
-    _Static_assert(sizeof(sotfs_binstore_header_t) <= 32u * 512u,
+    _Static_assert(sizeof(sotfs_binstore_header_t) <= 112u * 512u,
                    "binstore header must fit in the sectors we read");
-    uint8_t buf[32u * 512u];
+    /* static · 56 KiB no va en la pila (640 entradas = 51216 B de header). */
+    static uint8_t buf[112u * 512u];
     uint64_t base_sector = (uint64_t)SOTFS_BINSTORE_HEADER_OFFSET / 512u;
     size_t   nsect = (sizeof(sotfs_binstore_header_t) + 511u) / 512u;
     for (size_t s = 0; s < nsect; ++s) {
@@ -76,6 +77,21 @@ long binstore_lookup(const char *name, uint64_t *offset_out)
         }
     }
     return -2; /* ENOENT */
+}
+
+/* Enumeracion · para listar los binarios de una persona en getdents.  El VFS
+ * recorre esto filtrando por el prefijo «<os_id>-». */
+uint32_t binstore_count(void)
+{
+    if (binstore_lazy_init() != 0) return 0;
+    return g_bs_header.count;
+}
+
+const char *binstore_name_at(uint32_t i)
+{
+    if (binstore_lazy_init() != 0) return 0;
+    if (i >= g_bs_header.count) return 0;
+    return g_bs_header.entries[i].name;
 }
 
 long binstore_read(const char *name, void *buf, size_t cap)

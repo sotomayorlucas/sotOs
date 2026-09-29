@@ -29,6 +29,7 @@ static const char *const g_builtins[] = {
     "sotinfo", "list", "sotnet", "ls", "cat", "mkdir", "rm", "tail",
     "grep", "install", "silence", "synth", "synth-trigger", "synth-queue",
     "dns", "promote", "kill", "clear", "help", "quit",
+    "deception", "persona",
     NULL,
 };
 

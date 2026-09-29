@@ -935,6 +935,21 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
         }
     }
 
+    /* brk demand-back · a fault inside the guest's own program break that the
+     * eager map somehow left as a hole (a pthread worker reading a main-arena
+     * pointer → the real zypper/libzypp SIGSEGV).  Repair it as Linux would
+     * (anonymous zero below the break).  This runs for static and dynamic boxes
+     * alike, and only ever fires on the anomaly — a normally-mapped brk page is
+     * a no-op inside the helper.  A fault AT OR ABOVE brk_top is left for the
+     * fatal path, and diagnosed below so a genuine over-read is not hidden. */
+    if (label == LUCAS_FAULT_VM) {
+        extern int lucas_brk_back_page(lucas_state_t *st, uintptr_t fault_vaddr);
+        if (lucas_brk_back_page(st, (uintptr_t)mr1) == 0) {
+            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            return 0;
+        }
+    }
+
     /* A fault inside a RESERVATION is backed here, for static and dynamic boxes
      * alike.  Two things land in this path:
      *
@@ -1282,6 +1297,41 @@ int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info) {
             }
             if (!hits) printf("[doom-dbg] no paddr alias found in scanned ranges\n");
         }
+    }
+
+    /* DECEPTION-ROBUST THREADING · a fatal fault in a WORKER (non-main) thread
+     * must not take the whole box down.  The real opensuse-leap-zypper's libzypp
+     * logger thread dereferences and calls through a wild pointer ~1 MB past its
+     * own heap break (see lucas_brk_back_page): on a real glibc that slot holds a
+     * valid pointer, here it never was, so no page-backing can make it valid.
+     * Left to the fault cap below, the worker's fault storm RACES the main
+     * thread's exit_group — `zypper lr` flipped between exit 0 (correct repo
+     * table already printed) and exit 139 "Segmentation fault" run to run.
+     * Instead: suspend JUST the faulting worker and keep the box alive.  The main
+     * thread — which has already produced the command's output — runs to its own
+     * exit(2), so recon is deterministic and the attacker never sees a segfault.
+     *
+     * Bounded on purpose: only NON-main threads (fault_tcb != client_tcb).  A
+     * fault in the main thread still takes the fatal path below, and a worker
+     * fault the guest's own SIGSEGV handler / a JIT guard page wants was already
+     * backed on the lazy/brk/mmap paths above and never reaches here.  Suspending
+     * on the FIRST fatal worker fault also collapses the fault storm to a single
+     * diagnostic dump.  (Risk accepted: if the main thread were joining this
+     * worker it could block — but a crashing detached logger is the case here,
+     * and Linux would have killed the whole process anyway.) */
+    if (label == LUCAS_FAULT_VM && fault_tcb != st->client_tcb && !st->exited) {
+        seL4_TCB_Suspend(fault_tcb);
+        for (int ti = 0; ti < LUCAS_MAX_THREADS; ++ti) {
+            if (st->thread_list[ti].tcb == fault_tcb) {
+                st->thread_list[ti].tcb = 0;
+                if (st->n_threads > 0) st->n_threads--;
+                break;
+            }
+        }
+        printf("[lucas] worker-thread fault (slot=%d) · thread suspended, box stays alive "
+               "(main continues)\n", st->slot_index);
+        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+        return 0;
     }
 
     /* EL PROGRAMA PUEDE QUERER ATENDER SU PROPIO FALLO.

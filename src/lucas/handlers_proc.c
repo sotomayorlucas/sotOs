@@ -64,6 +64,32 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
                               uint64_t _a1, uint64_t _a2, uint64_t _a3,
                               uint64_t _a4, uint64_t _a5) {
     (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    /* Lateral pivot · this process WAS the decoy host's shell (execve replaced
+     * the ssh image with it).  Leaving it has to put the session back on the
+     * host they pivoted FROM, or the parent shell keeps showing the neighbour's
+     * hostname and /etc — a tell that unravels the whole illusion. */
+    {   /* an exiting process takes its alarm with it: the slot is reused, and a stale
+         * deadline would fire SIGALRM into whatever runs there next */
+        extern void lucas_timer_clear(lucas_state_t *st);
+        lucas_timer_clear(st);
+    }
+    if (st && st->pivot_restore_valid && st->cow_session != 0 &&
+        st->synthetic_pid == st->pivot_owner_pid) {
+        extern int lucas_persona_count(void);
+        extern const lucas_persona_t *lucas_persona_at(int);
+        extern int lucas_persona_session_set(uint32_t, const lucas_persona_t *);
+        for (int i = 0, n = lucas_persona_count(); i < n; ++i) {
+            const lucas_persona_t *q = lucas_persona_at(i);
+            if (!q || q->profile != st->pivot_prev_profile) continue;
+            lucas_persona_t back = *q;
+            back.tier = st->pivot_prev_tier;
+            lucas_persona_session_set(st->cow_session, &back);
+            printf("[lucas] lateral pivot · sesion %u vuelve a %s\n",
+                   st->cow_session, back.host);
+            break;
+        }
+        st->pivot_restore_valid = 0;
+    }
     /* C2 #3 (v2) · flush any buffered partial guest stdout line (a program that
      * exits without a trailing newline) before the system trace below. */
     extern void lucas_guest_line_flush(lucas_state_t *st);
@@ -307,8 +333,18 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
          * aqui es un nombre que nadie valido contra el resto de los hechos. */
         {
             const Persona *pa = persona_active();
-            if (pa && pa->hostname[0])        strcpy(utsname.nodename, pa->hostname);
-            else if (have_ctx && pc.host[0])  strcpy(utsname.nodename, pc.host);
+            /* PRECEDENCIA · lo de la SESION le gana a lo global.
+             *
+             * Estaba al reves, y eso volvia decorativa la "costura por sesion"
+             * que este mismo comentario describe: la persona declarativa global
+             * ganaba siempre, asi que una sesion NO podia vestir otra identidad.
+             * Se vio con el pivot lateral: tras `ssh deploy@10.0.4.12` el kernel
+             * y /etc/os-release pasaban a Debian y el nodename seguia siendo
+             * prod-db-01 — el banner del login prometia un host y `uname -n`
+             * contestaba otro, en la misma pantalla.  Lo especifico manda; la
+             * persona global queda de respaldo para quien no tiene sesion. */
+            if (have_ctx && pc.host[0])       strcpy(utsname.nodename, pc.host);
+            else if (pa && pa->hostname[0])   strcpy(utsname.nodename, pa->hostname);
             else                              utsname.nodename[0] = '\0';
 
             /* ── QUEDA ANOTADO · los tres campos ──────────────────────────
@@ -926,27 +962,61 @@ int64_t lucas_sys_getrlimit(lucas_state_t *st, uint64_t resource, uint64_t rlim,
     return lucas_sys_prlimit64(st, 0, resource, 0, rlim, _a4, _a5);
 }
 
-/* setitimer/getitimer · no-op.  busybox wget arms an ITIMER_REAL alarm around
- * the openssl s_client helper as a watchdog; we never deliver SIGALRM (the
- * guest read paths have their own poll budgets, so no real timer is needed).
- * Accept the call and clear *old_value so callers that read it see "disarmed". */
+/* setitimer/getitimer · ITIMER_REAL is real now (see the block in signals.c).
+ *
+ * It used to be a no-op that never delivered SIGALRM, which froze anything that
+ * waits with a signal-driven timeout — busybox ping first among them.  Only
+ * ITIMER_REAL (which=0) is implemented; ITIMER_VIRTUAL/PROF measure CPU time the
+ * guest has no honest way to report, so they keep the old accept-and-report-
+ * disarmed behaviour rather than pretending. */
+struct lx_itimerval { int64_t it_iv_s, it_iv_us, it_v_s, it_v_us; };
+
+extern int64_t lucas_timer_remaining_ns(lucas_state_t *st);
+extern int64_t lucas_timer_arm(lucas_state_t *st, int64_t value_ns, int64_t interval_ns);
+
+static void itimer_fill(struct lx_itimerval *o, int64_t value_ns, int64_t interval_ns) {
+    o->it_v_s   = value_ns / 1000000000LL;
+    o->it_v_us  = (value_ns % 1000000000LL) / 1000;
+    o->it_iv_s  = interval_ns / 1000000000LL;
+    o->it_iv_us = (interval_ns % 1000000000LL) / 1000;
+}
+
 int64_t lucas_sys_setitimer(lucas_state_t *st, uint64_t which, uint64_t new_val,
                              uint64_t old_val, uint64_t _a3,
                              uint64_t _a4, uint64_t _a5) {
-    (void)which; (void)new_val; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a3; (void)_a4; (void)_a5;
+    if (which != 0) {                       /* not ITIMER_REAL */
+        if (old_val) {
+            struct lx_itimerval z = { 0, 0, 0, 0 };
+            if (lucas_copy_to_client(st, old_val, &z, sizeof(z))) return -(int64_t)LX_EFAULT;
+        }
+        return 0;
+    }
+    struct lx_itimerval nv;
+    if (!new_val || lucas_copy_from_client(st, new_val, &nv, sizeof(nv)))
+        return -(int64_t)LX_EFAULT;
+    if (nv.it_v_s < 0 || nv.it_iv_s < 0 || nv.it_v_us < 0 || nv.it_v_us >= 1000000 ||
+        nv.it_iv_us < 0 || nv.it_iv_us >= 1000000)
+        return -(int64_t)LX_EINVAL;
+
+    int64_t prev_interval = st->alarm_interval_ns;
+    int64_t prev_left = lucas_timer_arm(st,
+        nv.it_v_s * 1000000000LL + nv.it_v_us * 1000LL,
+        nv.it_iv_s * 1000000000LL + nv.it_iv_us * 1000LL);
     if (old_val) {
-        struct lx_itimerval { int64_t it_iv_s, it_iv_us, it_v_s, it_v_us; } z = { 0, 0, 0, 0 };
-        if (lucas_copy_to_client(st, old_val, &z, sizeof(z))) return -(int64_t)LX_EFAULT;
+        struct lx_itimerval ov; itimer_fill(&ov, prev_left, prev_interval);
+        if (lucas_copy_to_client(st, old_val, &ov, sizeof(ov))) return -(int64_t)LX_EFAULT;
     }
     return 0;
 }
 
 int64_t lucas_sys_getitimer(lucas_state_t *st, uint64_t which, uint64_t cur_val,
                              uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
-    (void)which; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     if (cur_val) {
-        struct lx_itimerval { int64_t it_iv_s, it_iv_us, it_v_s, it_v_us; } z = { 0, 0, 0, 0 };
-        if (lucas_copy_to_client(st, cur_val, &z, sizeof(z))) return -(int64_t)LX_EFAULT;
+        struct lx_itimerval o = { 0, 0, 0, 0 };
+        if (which == 0) itimer_fill(&o, lucas_timer_remaining_ns(st), st->alarm_interval_ns);
+        if (lucas_copy_to_client(st, cur_val, &o, sizeof(o))) return -(int64_t)LX_EFAULT;
     }
     return 0;
 }

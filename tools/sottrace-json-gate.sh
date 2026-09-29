@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# sotOs · Hito 1 gate · the structured export must produce real NDJSON in a real boot.
+#
+# `just test-sottrace-unit` proves the formatter in isolation.  This proves the
+# whole path: the operator logs in, turns the export on, touches honeytokens, an
+# attacker knocks on the honey-SSH, and every line that reaches the audit UART is
+# parsed by a real JSON parser.
+#
+# Why a second serial is REQUIRED, not a nicety: the serial is not atomic between
+# processes.  On a single-serial boot the drain shares COM1 with sotshell and the
+# guest, and a concurrent printf cuts JSON lines in half (measured: 2 of 1769).
+# COM2 gives the drain a UART nobody else writes to.
+#
+# Note orch's rule (src/orch/main.c · ORCH_OP_QUERY_INTERACTIVE):
+#     imode = kbd_present ? 1 : (com2_present() ? 2 : 0)
+# so asking for COM2 also selects the SERIAL-INTERACTIVE operator boot: no
+# scripted demo, an operator login instead.  That is why this gate drives the
+# console the way an operator would — and why it needs no source edit and no
+# rebuild, unlike tools/bbsh-gate.sh.
+#
+# Usage: tools/sottrace-json-gate.sh [timeout_s]
+#   SOTOS_OP_PW=... to override the operator password (default: the repo default)
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+TIMEOUT="${1:-140}"
+OP_PW="${SOTOS_OP_PW:-sotdeception}"
+LOG=/tmp/sottrace-json-gate.log          # COM1 · operator console
+COM2LOG=/tmp/sottrace-json-gate.com2.log # COM2 · the audit channel, drain-only
+NDJSON=/tmp/sottrace-json-gate.ndjson
+
+test -f build/images/sotOs-root-image-x86_64-pc99 || { echo "[json-gate] build first: just build"; exit 2; }
+test -f build/images/sotfs.img || { echo "[json-gate] sotfs.img missing · just build"; exit 2; }
+if pgrep -f "qemu-system-x86_64 -" >/dev/null 2>&1; then
+    echo "[json-gate] BLOCKED · another qemu holds the image lock"
+    echo "            close it, or: pkill -9 -f 'qemu-system-x86_64 -'"
+    exit 2
+fi
+
+echo "[json-gate] booting · COM1=operator console, COM2=audit channel (${TIMEOUT}s)"
+rm -f "$LOG" "$COM2LOG" "$NDJSON"
+
+# an attacker knocks on the honey-SSH once the export is live → 4001 events
+( sleep 78
+  for _ in 1 2 3; do
+      timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18022 && head -c 64 <&3 >/dev/null' 2>/dev/null
+      sleep 2
+  done
+) &
+KNOCK=$!
+
+( sleep 32
+  printf '%s\r' "$OP_PW";          sleep 3     # login
+  for _ in 1 2 3 4 5 6; do printf '\r'; sleep 2; done   # features→services→family→persona→confirm
+  printf 'sottrace json on\r';     sleep 3
+  printf 'sottrace on\r';          sleep 3
+  printf 'cat /etc/passwd\r';      sleep 4
+  printf 'cat /etc/shadow\r';      sleep 4
+  printf 'cat /root/.aws/credentials\r'; sleep 4
+  printf 'sotinfo\r';              sleep 3
+  printf 'dns\r';                  sleep 4
+  sleep 20                                      # let the SSH knocks land
+) | timeout "$TIMEOUT" qemu-system-x86_64 \
+    -m 4096 -display none -serial stdio -serial "file:$COM2LOG" \
+    -enable-kvm -cpu host \
+    -kernel build/images/kernel-x86_64-pc99 \
+    -initrd build/images/sotOs-root-image-x86_64-pc99 \
+    -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 \
+    -device virtio-blk-pci,drive=sd0 \
+    -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::18022-:22,hostfwd=tcp::18443-:443 \
+    -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+    > "$LOG" 2>&1
+kill $KNOCK 2>/dev/null; wait $KNOCK 2>/dev/null
+
+fail=0
+echo ""
+echo "=== assertions ==="
+
+if LC_ALL=C grep -aq 'live-drain . COM2\|live-drain.*COM2' "$LOG"; then
+    echo "PASS · drain claimed its own UART (COM2)"
+else
+    echo "FAIL · COM2 not detected · the export would share COM1 and be corrupted"; fail=1
+fi
+
+if LC_ALL=C grep -aq 'sin acceso' "$LOG"; then
+    echo "FAIL · operator login rejected (set SOTOS_OP_PW)"; fail=1
+elif LC_ALL=C grep -aq 'sottrace json on' "$LOG"; then
+    echo "PASS · operator reached the console and issued the toggle"
+else
+    echo "FAIL · never reached the operator console"; fail=1
+fi
+
+if LC_ALL=C grep -aq '+json' "$LOG"; then
+    echo "PASS · orch acknowledged the json bit"
+else
+    echo "FAIL · orch never reported '+json'"; fail=1
+fi
+
+if LC_ALL=C grep -aq 'WARNING . structured export is sharing COM1' "$LOG"; then
+    echo "FAIL · orch warned the export is sharing COM1"; fail=1
+fi
+
+# whole lines off the audit UART — no grep -o salvage, because a line that needs
+# salvaging is exactly the corruption this gate exists to catch
+LC_ALL=C tr -d '\r' < "$COM2LOG" 2>/dev/null | LC_ALL=C grep -a '^{"class_uid"' > "$NDJSON"
+n=$(wc -l < "$NDJSON")
+if [ "$n" -ge 3 ]; then
+    echo "PASS · $n NDJSON lines on the audit channel"
+else
+    echo "FAIL · only $n NDJSON lines (expected at least 3)"; fail=1
+fi
+
+if [ "$n" -ge 1 ]; then
+    json_first=$(LC_ALL=C grep -an '^{"class_uid"' "$COM2LOG" | head -1 | cut -d: -f1)
+    humans_after=$(LC_ALL=C tail -n +"${json_first}" "$COM2LOG" | grep -ac '\[sottrace\] tsc=[0-9]* pid=')
+    if [ "$humans_after" -eq 0 ]; then
+        echo "PASS · human trace lines silenced once the export is on"
+    else
+        echo "FAIL · $humans_after human trace lines interleaved with the NDJSON"; fail=1
+    fi
+
+    python3 - "$NDJSON" <<'PY'
+import json, sys
+ok = bad = 0
+kinds = set()
+for line in open(sys.argv[1], errors="replace"):
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        o = json.loads(line)
+    except json.JSONDecodeError:
+        bad += 1
+        if bad <= 3:
+            print(f"       malformed: {line[:110]}")
+        continue
+    ok += 1
+    kinds.add(o.get("class_uid"))
+    if o.get("class_uid", 0) * 100 + o.get("activity_id", 0) != o.get("type_uid"):
+        print(f"FAIL · type_uid mismatch: {line[:110]}"); bad += 1
+    if "time" in o:
+        print("FAIL · guest wrote an OCSF `time` (wall-clock must stay host-side)"); bad += 1
+    if "tsc" not in o.get("unmapped", {}):
+        print("FAIL · missing unmapped.tsc"); bad += 1
+print(f"{'PASS' if ok and not bad else 'FAIL'} · {ok} lines parsed by json.loads, {bad} malformed")
+print(f"INFO · OCSF classes seen: {sorted(k for k in kinds if k)}")
+sys.exit(0 if ok and not bad else 1)
+PY
+    [ $? -eq 0 ] || fail=1
+fi
+
+echo ""
+if [ $fail -eq 0 ]; then
+    echo "=== SOTTRACE STRUCTURED EXPORT: PASS ==="
+else
+    echo "=== SOTTRACE STRUCTURED EXPORT: FAIL ==="
+    echo "log: $LOG · audit: $COM2LOG · ndjson: $NDJSON"
+fi
+exit $fail

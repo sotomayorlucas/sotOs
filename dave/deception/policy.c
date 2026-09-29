@@ -419,6 +419,59 @@ void dave_policy_honey(dave_policy_t *p)
     /* Los artefactos VM SI se muestran · un analista real los tiene. */
 }
 
+/* ── EL BINDING · indice de feature → funtor real ──────────────────────────
+ *
+ * La METADATA de las features (nombre, categoria, que miente) vive en
+ * features.c, que es pura y la enlaza hasta el sotshell.  ACA esta lo que solo
+ * tiene sentido del lado del box: el funtor que cada feature enchufa.  Se ata
+ * por `key`, no por posicion, asi el orden de un archivo no amarra al otro.
+ *
+ * `dave_policy_add_feature` toma el indice del registro (features.c), busca su
+ * `key` aca y agrega el funtor con su categoria (que sale de la metadata).
+ * Asi el box arma la MISMA politica que el operador eligio en la consola. */
+typedef struct {
+    const char    *key;
+    dave_functor_t fn;
+    void          *user;
+    const char    *audit;   /* el nombre con que se cuenta la mentira */
+} functor_binding_t;
+
+static const functor_binding_t g_bindings[] = {
+    { "no-debugger",     f_no_debugger,     NULL,            "sin-depurador"    },
+    { "reveal-debugger", f_yes_debugger,    NULL,            "con-depurador"    },
+    { "normal-machine",  f_normal_machine,  NULL,            "maquina-normal"   },
+    { "analyst-machine", f_analyst_machine, NULL,            "maquina-analista" },
+    { "timing-jitter",   f_timing_jitter,   &g_clean_timing, "timing-coherente" },
+    { "timing-coherent", f_timing_coherent, &g_clean_timing, "relojes-unidos"   },
+    { "hide-vm-registry",f_hide_vm_registry,NULL,            "sin-artefactos-vm"},
+    { "hide-vm-files",   f_hide_vm_files,   NULL,            "sin-archivos-vm"  },
+};
+#define DAVE_BINDING_N ((int)(sizeof g_bindings / sizeof g_bindings[0]))
+
+static const functor_binding_t *binding_for(const char *key)
+{
+    for (int i = 0; i < DAVE_BINDING_N; ++i)
+        if (strcmp(g_bindings[i].key, key) == 0) return &g_bindings[i];
+    return NULL;
+}
+
+int dave_policy_add_feature(dave_policy_t *p, int idx)
+{
+    if (!p) return -1;
+    const dave_feature_meta_t *m = dave_feature_at(idx);
+    if (!m) return -1;
+    const functor_binding_t *b = binding_for(m->key);
+    if (!b) return -1;      /* feature sin funtor · el registro y el binding se separaron */
+    return dave_policy_add(p, m->cat, b->fn, b->user, b->audit) ? 0 : -2;
+}
+
+void dave_policy_from_mask(dave_policy_t *p, uint64_t mask)
+{
+    dave_policy_init(p, "sesion-operador");
+    for (int i = 0; i < dave_feature_count() && i < 64; ++i)
+        if (mask & (1ull << i)) dave_policy_add_feature(p, i);
+}
+
 void dave_policy_peb_values(dave_policy_t *p,
                             uint8_t *being_debugged, uint32_t *nt_global_flag)
 {

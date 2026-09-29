@@ -6,6 +6,14 @@ add_executable(sotOs-shell
     # proposito (sin malloc, sin seL4, sin vfs) justamente para poder enlazarlo
     # en los dos mundos.
     ${CMAKE_SOURCE_DIR}/src/lucas/persona_session.c
+    # La consola de armado de sesion (`deception`) y su credencial.  Todo lo que
+    # entra aca es FREESTANDING a proposito: la metadata de features, la maquina
+    # de estados de la TUI y el verificador de la puerta.  El MOTOR de deception
+    # (dave/deception/policy.c) NO entra: corre en el dave box, no en el shell.
+    ${CMAKE_SOURCE_DIR}/dave/deception/features.c
+    ${CMAKE_SOURCE_DIR}/dave/deception/console.c
+    ${CMAKE_SOURCE_DIR}/dave/deception/opcred.c
+    ${CMAKE_SOURCE_DIR}/src/sotos/sha256.c
     readline.c
     history.c
     completion.c

@@ -17,6 +17,7 @@
 #include "state.h"
 #include "handlers.h"
 #include <lucas/linux_abi.h>
+#include <lucas/clock.h>
 
 #include <sel4/sel4.h>
 #include <stdio.h>
@@ -810,4 +811,115 @@ int64_t lucas_sys_rt_sigtimedwait(lucas_state_t *st,
     printf("[signals] rt_sigtimedwait pid=%d · entrego sig=%d (quedan %d)\n",
            st->synthetic_pid, sig, st->n_pending);
     return (int64_t)sig;
+}
+
+
+/* === ITIMER_REAL / alarm(2) ===========================================
+ *
+ * Until now the guest NEVER received SIGALRM: setitimer was a declared no-op and
+ * alarm(2) was not even dispatched.  Anything that needs a timeout by way of a
+ * signal therefore could not make progress.  The visible case is busybox `ping`:
+ * it sends one packet from a SIGALRM handler and waits for the reply in a blocking
+ * recvfrom; the same alarm is what ends the wait.  With no SIGALRM it printed the
+ * first reply and froze, and against a host that does not answer (the normal case
+ * in a containing egress mode) it never returned — where a real machine prints
+ * "100% packet loss" after -W seconds.
+ *
+ * Model: an expiry per process in lucas_now_realtime() nanoseconds (the SAME clock
+ * the guest reads), checked from the orch loops by lucas_timers_tick().  On expiry
+ * SIGALRM is queued and, if the process is parked in a blocking recvfrom, that wait
+ * is interrupted with -EINTR so the handler runs — Linux semantics, and the same
+ * wake pattern SIGWINCH already uses for a parked console read.
+ *
+ * SCOPE, deliberately narrow:
+ *   · only a process that installed a SIGALRM handler and does not mask it is
+ *     touched.  DFL/IGN/masked behave exactly as before (nothing delivered), so
+ *     tools that arm an alarm as a watchdog with no handler (busybox wget around
+ *     its TLS helper) keep their current behaviour instead of suddenly dying;
+ *   · only a parked RECV wait is interrupted.  A process running normally gets the
+ *     signal on its next syscall return; other park kinds are left alone. */
+#define LX_SIGALRM 14
+#define LUCAS_NS_PER_SEC 1000000000LL
+
+static int64_t timer_now_ns(void) {
+    int64_t s, n;
+    lucas_now_realtime(&s, &n);
+    return s * LUCAS_NS_PER_SEC + n;
+}
+
+/* Remaining nanoseconds of the armed timer, 0 if disarmed or already due. */
+int64_t lucas_timer_remaining_ns(lucas_state_t *st) {
+    if (!st || st->alarm_deadline_ns == 0) return 0;
+    int64_t left = st->alarm_deadline_ns - timer_now_ns();
+    return left > 0 ? left : 0;
+}
+
+/* (Re)arm the timer: fires value_ns from now, then every interval_ns if > 0.
+ * value_ns <= 0 disarms.  Returns the remaining time of the PREVIOUS timer. */
+int64_t lucas_timer_arm(lucas_state_t *st, int64_t value_ns, int64_t interval_ns) {
+    if (!st) return 0;
+    int64_t prev = lucas_timer_remaining_ns(st);
+    if (value_ns <= 0) {
+        st->alarm_deadline_ns = 0;
+        st->alarm_interval_ns = 0;
+    } else {
+        st->alarm_deadline_ns = timer_now_ns() + value_ns;
+        st->alarm_interval_ns = interval_ns > 0 ? interval_ns : 0;
+    }
+    return prev;
+}
+
+void lucas_timer_clear(lucas_state_t *st) {
+    if (!st) return;
+    st->alarm_deadline_ns = 0;
+    st->alarm_interval_ns = 0;
+}
+
+/* alarm(seconds) → seconds left on the previous alarm, rounded up (Linux). */
+int64_t lucas_sys_alarm(lucas_state_t *st, uint64_t seconds,
+                        uint64_t _a1, uint64_t _a2, uint64_t _a3,
+                        uint64_t _a4, uint64_t _a5) {
+    (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
+    int64_t prev = lucas_timer_arm(st, (int64_t)(uint32_t)seconds * LUCAS_NS_PER_SEC, 0);
+    return (prev + LUCAS_NS_PER_SEC - 1) / LUCAS_NS_PER_SEC;
+}
+
+/* A signal interrupts a blocking syscall only if it will actually RUN a handler. */
+static int sig_would_run_handler(lucas_state_t *st, int sig) {
+    if (sig < 1 || sig > 64) return 0;
+    uint64_t h = st->signal_handlers[sig - 1];
+    if (h == LUCAS_SIG_DFL || h == LUCAS_SIG_IGN) return 0;
+    if (*lucas_thread_sigmask(st) & sigmask_bit(sig)) return 0;
+    return 1;
+}
+
+extern lucas_state_t *sotbox_get_slot(int i);
+extern bool lucas_recv_wake_parked_eintr(lucas_state_t *st);
+#ifndef SOTBOX_MAX_SLOTS
+#define SOTBOX_MAX_SLOTS 8  /* fall-back · matches include/orch/sotbox.h */
+#endif
+
+/* Called from the orch loops on every iteration.  Cheap when nothing is armed: one
+ * pointer and one integer compare per slot, and the clock is read only if some
+ * timer is set. */
+void lucas_timers_tick(void) {
+    int64_t now = 0;
+    int have_now = 0;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (!st || st->alarm_deadline_ns == 0) continue;
+        if (!have_now) { now = timer_now_ns(); have_now = 1; }
+        if (now < st->alarm_deadline_ns) continue;
+
+        if (st->alarm_interval_ns > 0) {          /* periodic · skip missed ticks */
+            do { st->alarm_deadline_ns += st->alarm_interval_ns; }
+            while (st->alarm_deadline_ns <= now);
+        } else {
+            st->alarm_deadline_ns = 0;            /* one-shot · consumed */
+        }
+        if (!sig_would_run_handler(st, LX_SIGALRM)) continue;
+
+        lucas_signals_queue_pending(st, LX_SIGALRM);
+        (void)lucas_recv_wake_parked_eintr(st);
+    }
 }

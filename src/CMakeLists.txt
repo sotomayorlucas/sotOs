@@ -277,7 +277,10 @@ set(SOTFS_OCI_BUSYBOX "${CMAKE_SOURCE_DIR}/src/test/sotOs-oci/bin/oci-busybox")
 #
 # Un glob que enumera UNA distro es el mismo defecto que este arco lleva
 # sacando: una lista escrita a mano que decide sobre un hecho de N.
-file(GLOB SOTFS_PERSONA_BINS "${SOTFS_GLIBCDYN_DIR}/bin/*")
+# CONFIGURE_DEPENDS · que ninja re-evalue el glob en cada build.  Sin esto, un
+# binario nuevo importado con tools/persona-import.sh NO entra al binstore hasta
+# que alguien reconfigure cmake a mano — el sintoma es «lo baje y no aparece».
+file(GLOB SOTFS_PERSONA_BINS CONFIGURE_DEPENDS "${SOTFS_GLIBCDYN_DIR}/bin/*")
 list(REMOVE_ITEM SOTFS_PERSONA_BINS
     "${SOTFS_GLIBCDYN_DIR}/bin/hello-glibc-dyn")   # no es de ninguna persona
 set(SOTFS_DEBIAN_COREUTILS ${SOTFS_PERSONA_BINS})

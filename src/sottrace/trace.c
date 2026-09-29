@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 
 int g_trace_live = 0;
 int g_trace_to_fb = 0;   /* live drain also renders the clean dashboard to the framebuffer */
@@ -21,6 +22,7 @@ void sottrace_set_fb_sink(void (*fn)(const char *line)) { g_trace_fb_sink = fn; 
  * its line-termination. */
 static void (*g_trace_text_sink)(const char *line) = 0;
 void sottrace_set_text_sink(void (*fn)(const char *line)) { g_trace_text_sink = fn; }
+int  sottrace_has_text_sink(void) { return g_trace_text_sink != 0; }
 
 static void sottrace_emit_line(const char *line) {
     if (g_trace_text_sink) g_trace_text_sink(line);
@@ -234,6 +236,40 @@ void trace_emit_response_profile(int slot, uint16_t conn_id, uint16_t local_port
     ev.detail.net.len = reply_len;             /* bytes served back to the adversary */
     ring_publish(ring_of(slot), &ev);
 }
+/* Hito 1 · one attacker input LINE and the shape of how it was typed.  Keyed by
+ * conn_id only (the cadence aggregator has no sotbox slot), so it rides the
+ * system ring. */
+void trace_emit_input_cadence(uint16_t conn_id, uint64_t bytes, uint64_t span_ticks,
+                              uint64_t max_gap_ticks, uint64_t idle_ticks,
+                              uint32_t backspaces, uint32_t flags) {
+    sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.type = SG_EV_INPUT_CADENCE;
+    ev.conn_id = conn_id; ev.timestamp = sottrace_rdtsc();
+    ev.detail.cadence.bytes = bytes;
+    ev.detail.cadence.span_ticks = span_ticks;
+    ev.detail.cadence.max_gap_ticks = max_gap_ticks;
+    ev.detail.cadence.idle_ticks = idle_ticks;
+    ev.detail.cadence.backspaces = backspaces;
+    ev.detail.cadence.flags = flags;
+    ring_publish(ring_of(-1), &ev);
+}
+
+void trace_emit_lateral_pivot(uint16_t conn_id, const char *target, const char *decoy) {
+    sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
+    ev.type = SG_EV_LATERAL_PIVOT;
+    ev.conn_id = conn_id; ev.timestamp = sottrace_rdtsc();
+    /* one field, both ends: "10.0.4.12->debian-app-01", or just the target when
+     * the pivot was refused */
+    if (decoy && decoy[0])
+        snprintf(ev.detail.fs.path, sizeof(ev.detail.fs.path), "%s->%s",
+                 target ? target : "?", decoy);
+    else
+        snprintf(ev.detail.fs.path, sizeof(ev.detail.fs.path), "%s",
+                 target ? target : "?");
+    ev.detail.fs.bytes = (decoy && decoy[0]) ? 1 : 0;   /* 1 = landed, 0 = refused */
+    ring_publish(ring_of(-1), &ev);
+}
+
 void trace_emit_canary_screenshot(int slot, uint16_t conn_id, uint32_t reply_len) {
     sotguard_event_t ev; memset(&ev, 0, sizeof(ev));
     ev.type = SG_EV_CANARY_SCREENSHOT;
@@ -440,11 +476,259 @@ void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e) {
                 (unsigned long long)e->timestamp, e->pid,
                 (unsigned long long)e->detail.net.len);
             break;
+        case SG_EV_LATERAL_PIVOT:
+            snprintf(buf, n, "[sottrace] tsc=%llu conn=%u LATERAL_PIVOT %s (%s)",
+                (unsigned long long)e->timestamp, e->conn_id, e->detail.fs.path,
+                e->detail.fs.bytes ? "landed on decoy" : "refused");
+            break;
+        case SG_EV_INPUT_CADENCE:
+            snprintf(buf, n, "[sottrace] tsc=%llu conn=%u INPUT_LINE bytes=%llu span=%llu "
+                             "maxgap=%llu idle=%llu bs=%u flags=0x%x",
+                (unsigned long long)e->timestamp, e->conn_id,
+                (unsigned long long)e->detail.cadence.bytes,
+                (unsigned long long)e->detail.cadence.span_ticks,
+                (unsigned long long)e->detail.cadence.max_gap_ticks,
+                (unsigned long long)e->detail.cadence.idle_ticks,
+                e->detail.cadence.backspaces, e->detail.cadence.flags);
+            break;
         default:
             snprintf(buf, n, "[sottrace] tsc=%llu pid=%u kind=%u",
                 (unsigned long long)e->timestamp, e->pid, e->type);
             break;
     }
+}
+
+/* ---- structured export · NDJSON in OCSF shape -------------------------
+ *
+ * One JSON object per event, rendered from the SAME ring the human drain
+ * reads.  No allocation, no JSON library: a cursor plus snprintf, the same
+ * discipline as sottrace_format_line above.
+ *
+ * Mapping notes (OCSF 1.3.0 class/activity ids):
+ *   File System Activity 1001 · activity 2=Read 3=Update 14=Open
+ *   Network Activity     4001 · activity 1=Open 2=Close 6=Traffic
+ *   DNS Activity         4003 · activity 1=Query
+ *   Process Activity     1007 · activity 6=Other
+ *   Detection Finding    2004 · deception state changes and containment
+ * `type_uid` is class_uid*100 + activity_id, per the OCSF rule.
+ * Everything sotOS-specific (tsc, conn_id, tier, syscall detail) rides in
+ * `unmapped`, which is where OCSF puts vendor fields.
+ */
+int g_trace_json = 0;
+
+/* Append `src` JSON-escaped, reading at most `cap` bytes of a possibly
+ * unterminated fixed char array.  Truncates rather than overflowing. */
+static void j_str(char *buf, size_t n, size_t *off, const char *src, size_t cap) {
+    for (size_t i = 0; i < cap && src[i]; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        char esc[8];
+        const char *rep = esc;
+        size_t rl;
+        if (c == '"')       { rep = "\\\""; rl = 2; }
+        else if (c == '\\') { rep = "\\\\"; rl = 2; }
+        else if (c < 0x20 || c == 0x7F) {
+            int w = snprintf(esc, sizeof(esc), "\\u%04x", c);
+            rl = (w > 0) ? (size_t)w : 0;
+        } else { esc[0] = (char)c; rl = 1; }
+        if (rl == 0 || *off + rl + 1 >= n) return;   /* leave room for the NUL */
+        memcpy(buf + *off, rep, rl);
+        *off += rl;
+        buf[*off] = '\0';
+    }
+}
+
+/* printf-append at the cursor; silently stops once the buffer is full. */
+static void j_add(char *buf, size_t n, size_t *off, const char *fmt, ...) {
+    if (*off + 1 >= n) return;
+    va_list ap;
+    va_start(ap, fmt);
+    int w = vsnprintf(buf + *off, n - *off, fmt, ap);
+    va_end(ap);
+    if (w < 0) return;
+    *off = ((size_t)w >= n - *off) ? n - 1 : *off + (size_t)w;
+}
+
+/* "1.2.3.4" from the little-endian-stored network-order word the text
+ * formatter above also decodes byte-by-byte. */
+static void j_ip(char *buf, size_t n, size_t *off, uint32_t ip) {
+    j_add(buf, n, off, "%u.%u.%u.%u",
+          ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, (ip >> 24) & 0xFF);
+}
+
+void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
+    if (!buf || n == 0) return;
+    buf[0] = '\0';
+    if (!e) return;
+    size_t off = 0;
+
+    uint32_t cls = 1007, act = 6, sev = 1;
+    const char *cname = "Process Activity", *aname = "Other";
+
+    switch (e->type) {
+        case SG_EV_FS_OPEN:
+            cls = 1001; cname = "File System Activity"; act = 14; aname = "Open"; break;
+        case SG_EV_FS_READ:
+            cls = 1001; cname = "File System Activity"; act = 2;  aname = "Read"; break;
+        case SG_EV_FS_WRITE:
+        case SG_EV_PACKAGE_INSTALL:
+            cls = 1001; cname = "File System Activity"; act = 3;  aname = "Update"; break;
+        case SG_EV_CANARY_READ:
+            cls = 1001; cname = "File System Activity"; act = 2;  aname = "Read"; sev = 4; break;
+        case SG_EV_ISOLATED_WRITE_DROP:
+            cls = 1001; cname = "File System Activity"; act = 3;  aname = "Update"; sev = 3; break;
+        case SG_EV_PERSISTENCE_INSTALL:
+            cls = 1001; cname = "File System Activity"; act = 3;  aname = "Update"; sev = 4; break;
+        case SG_EV_NET_CONNECT:
+            cls = 4001; cname = "Network Activity"; act = 1; aname = "Open"; sev = 2; break;
+        case SG_EV_INBOUND_ACCEPT:
+            cls = 4001; cname = "Network Activity"; act = 1; aname = "Open"; sev = 2; break;
+        case SG_EV_CONN_CLOSE:
+            cls = 4001; cname = "Network Activity"; act = 2; aname = "Close"; break;
+        case SG_EV_NET_SEND:
+        case SG_EV_NET_RECV:
+        case SG_EV_RESPONSE_PROFILE_SERVED:
+        case SG_EV_CANARY_SCREENSHOT:
+        case SG_EV_INPUT_INJECT:
+            cls = 4001; cname = "Network Activity"; act = 6; aname = "Traffic"; break;
+        case SG_EV_DNS_LOOKUP:
+            cls = 4003; cname = "DNS Activity"; act = 1; aname = "Query"; sev = 2; break;
+        case SG_EV_TIER_ASSIGN:
+            cls = 2004; cname = "Detection Finding"; act = 1; aname = "Create";
+            sev = e->detail.tier.new_tier >= 2 ? 4 : 2; break;
+        case SG_EV_FORKBOMB_QUARANTINED:
+            cls = 2004; cname = "Detection Finding"; act = 1; aname = "Create"; sev = 4; break;
+        case SG_EV_LATERAL_PIVOT:
+            /* this one IS a finding, not raw input: someone tried to move
+             * sideways, which is a stage of an intrusion, not a measurement */
+            cls = 2004; cname = "Detection Finding"; act = 1; aname = "Create"; sev = 4; break;
+        case SG_EV_INPUT_CADENCE:
+            /* OCSF has no class for "the shape of how a line was typed", and
+             * forcing it into Network Activity would misdescribe it.  Base Event
+             * (class_uid 0) is the honest home: the envelope stays valid and the
+             * features ride in `unmapped`, where vendor fields belong.  It is not
+             * a Detection Finding either — the classifier downstream makes the
+             * finding; this is only its input. */
+            cls = 0; cname = "Base Event"; act = 1; aname = "Input Line"; sev = 1; break;
+        default: break;
+    }
+
+    j_add(buf, n, &off,
+          "{\"class_uid\":%u,\"class_name\":\"%s\","
+          "\"activity_id\":%u,\"activity_name\":\"%s\","
+          "\"category_uid\":%u,\"type_uid\":%u,\"severity_id\":%u,"
+          "\"metadata\":{\"version\":\"1.3.0\",\"product\":{\"name\":\"sotOS\","
+          "\"vendor_name\":\"BASE4\",\"feature\":{\"name\":\"sottrace\"}}},"
+          "\"actor\":{\"process\":{\"pid\":%u}}",
+          cls, cname, act, aname, cls / 1000, cls * 100 + act, sev, e->pid);
+
+    switch (e->type) {
+        case SG_EV_FS_OPEN: case SG_EV_FS_READ: case SG_EV_FS_WRITE:
+        case SG_EV_CANARY_READ: case SG_EV_ISOLATED_WRITE_DROP:
+        case SG_EV_PERSISTENCE_INSTALL: case SG_EV_PACKAGE_INSTALL:
+            j_add(buf, n, &off, ",\"file\":{\"type_id\":1,\"path\":\"");
+            j_str(buf, n, &off, e->detail.fs.path, sizeof(e->detail.fs.path));
+            j_add(buf, n, &off, "\"},\"count\":%llu",
+                  (unsigned long long)e->detail.fs.bytes);
+            /* the attacker's write landed in the per-session overlay, not on
+             * the base image — OCSF action_id 2 = Denied says that plainly */
+            if (e->type == SG_EV_ISOLATED_WRITE_DROP)
+                j_add(buf, n, &off, ",\"action_id\":2,\"action\":\"Denied\"");
+            else
+                j_add(buf, n, &off, ",\"action_id\":1,\"action\":\"Allowed\"");
+            break;
+        case SG_EV_NET_CONNECT: case SG_EV_NET_SEND: case SG_EV_NET_RECV:
+            j_add(buf, n, &off, ",\"dst_endpoint\":{\"ip\":\"");
+            j_ip(buf, n, &off, e->detail.net.ip_be);
+            j_add(buf, n, &off, "\",\"port\":%u},"
+                  "\"connection_info\":{\"direction_id\":2,\"direction\":\"Outbound\"},"
+                  "\"traffic\":{\"bytes\":%llu}",
+                  __builtin_bswap16(e->detail.net.port_be),
+                  (unsigned long long)e->detail.net.len);
+            break;
+        case SG_EV_INBOUND_ACCEPT:
+            j_add(buf, n, &off, ",\"src_endpoint\":{\"ip\":\"");
+            j_ip(buf, n, &off, e->detail.net.ip_be);
+            j_add(buf, n, &off, "\",\"port\":%u},\"dst_endpoint\":{\"port\":%u},"
+                  "\"connection_info\":{\"direction_id\":1,\"direction\":\"Inbound\"}",
+                  __builtin_bswap16(e->detail.net.port_be),
+                  __builtin_bswap16(e->detail.net.pad));
+            break;
+        case SG_EV_CONN_CLOSE:
+            j_add(buf, n, &off, ",\"traffic\":{\"bytes_in\":%llu,\"bytes_out\":%u}",
+                  (unsigned long long)e->detail.net.len, e->detail.net.ip_be);
+            break;
+        case SG_EV_DNS_LOOKUP:
+            j_add(buf, n, &off, ",\"query\":{\"hostname\":\"");
+            j_str(buf, n, &off, e->detail.dns.domain, sizeof(e->detail.dns.domain));
+            j_add(buf, n, &off, "\"},\"answers\":[{\"rdata\":\"");
+            j_ip(buf, n, &off, e->detail.dns.ip_be);
+            j_add(buf, n, &off, "\"}]");
+            break;
+        case SG_EV_TIER_ASSIGN:
+            j_add(buf, n, &off,
+                  ",\"finding_info\":{\"title\":\"deception tier %u->%u\","
+                  "\"types\":[\"deception-tier\"]}",
+                  e->detail.tier.old_tier, e->detail.tier.new_tier);
+            break;
+        case SG_EV_FORKBOMB_QUARANTINED:
+            j_add(buf, n, &off,
+                  ",\"finding_info\":{\"title\":\"fork bomb quarantined\","
+                  "\"types\":[\"resource-abuse\"]}");
+            break;
+        case SG_EV_SYSCALL_ENTER:
+            j_add(buf, n, &off, ",\"syscall\":{\"nr\":%u,\"args\":["
+                  "%llu,%llu,%llu,%llu,%llu,%llu],\"rip\":%llu}",
+                  e->detail.syscall.sysno,
+                  (unsigned long long)e->detail.syscall.args[0],
+                  (unsigned long long)e->detail.syscall.args[1],
+                  (unsigned long long)e->detail.syscall.args[2],
+                  (unsigned long long)e->detail.syscall.args[3],
+                  (unsigned long long)e->detail.syscall.args[4],
+                  (unsigned long long)e->detail.syscall.args[5],
+                  (unsigned long long)e->detail.syscall.rip);
+            break;
+        case SG_EV_SYSCALL_EXIT:
+            j_add(buf, n, &off, ",\"syscall\":{\"nr\":%u,\"ret\":%lld,\"rip\":%llu}",
+                  e->detail.syscall.sysno, (long long)e->detail.syscall.ret,
+                  (unsigned long long)e->detail.syscall.rip);
+            break;
+        case SG_EV_LATERAL_PIVOT:
+            j_add(buf, n, &off, ",\"finding_info\":{\"title\":\"lateral movement attempt\","
+                  "\"types\":[\"lateral-movement\"]},\"unmapped_target\":\"");
+            j_str(buf, n, &off, e->detail.fs.path, sizeof(e->detail.fs.path));
+            j_add(buf, n, &off, "\",\"landed\":%s", e->detail.fs.bytes ? "true" : "false");
+            break;
+        case SG_EV_INPUT_CADENCE:
+            /* raw ticks: a ratio of two is TSC-frequency independent, so the
+             * classifier needs no calibration (see include/sottrace/cadence.h) */
+            j_add(buf, n, &off,
+                  ",\"cadence\":{\"bytes\":%llu,\"span_ticks\":%llu,"
+                  "\"max_gap_ticks\":%llu,\"idle_ticks\":%llu,"
+                  "\"backspaces\":%u,\"line_end\":%s,\"sample\":\"%s\"}",
+                  (unsigned long long)e->detail.cadence.bytes,
+                  (unsigned long long)e->detail.cadence.span_ticks,
+                  (unsigned long long)e->detail.cadence.max_gap_ticks,
+                  (unsigned long long)e->detail.cadence.idle_ticks,
+                  e->detail.cadence.backspaces,
+                  (e->detail.cadence.flags & SOT_CAD_F_LINE_END) ? "true" : "false",
+                  /* which clock the sample came off — they are NOT comparable */
+                  (e->detail.cadence.flags & SOT_CAD_F_SEGMENT) ? "arrival" : "consumption");
+            break;
+        default: break;
+    }
+
+    /* vendor block: the monotonic TSC (see the header on why no OCSF `time`),
+     * the raw sotOS event kind, and the connection it belongs to. */
+    j_add(buf, n, &off, ",\"unmapped\":{\"tsc\":%llu,\"sot_kind\":%u,\"conn_id\":%u",
+          (unsigned long long)e->timestamp, e->type, e->conn_id);
+    if (e->type == SG_EV_TIER_ASSIGN || e->type == SG_EV_LIFECYCLE_STATE)
+        j_add(buf, n, &off, ",\"old\":%u,\"new\":%u",
+              e->detail.tier.old_tier, e->detail.tier.new_tier);
+    if (e->type == SG_EV_CANARY_READ)
+        j_add(buf, n, &off, ",\"honeytoken\":true");
+    if (e->type == SG_EV_PERSISTENCE_INSTALL)
+        j_add(buf, n, &off, ",\"contained\":true");
+    j_add(buf, n, &off, "}}");
 }
 
 /* v2.8 · the DECEPTION MONITOR view: a clean, severity-tagged one-liner per
@@ -531,7 +815,9 @@ void sottrace_format_dashboard_line(char *buf, size_t n, const sotguard_event_t 
 
 void sottrace_drain_to_serial(void) {
     if (!g_trace_live) return;
-    char line[256];   /* ENTER worst-case ~201 chars + NUL; 256 gives headroom */
+    /* text ENTER worst-case ~201 chars; the JSON envelope plus an escaped
+     * 64-byte path runs longer, so size for the wider of the two. */
+    char line[512];
     for (int rdx = 0; rdx < SOTTRACE_NRINGS; ++rdx) {
         sottrace_ring_t *r = &g_trace_rings[rdx];
         uint64_t head = __atomic_load_n(&r->head_seq, __ATOMIC_ACQUIRE);
@@ -561,7 +847,8 @@ void sottrace_drain_to_serial(void) {
              * (they are already dropped from the dashboard). */
             int noisy = (e->type == SG_EV_RESPONSE_PROFILE_SERVED || e->type == SG_EV_CONN_CLOSE);
             if (!(g_orch_quiet && noisy)) {
-                sottrace_format_line(line, sizeof(line), e);
+                if (g_trace_json) sottrace_format_json(line, sizeof(line), e);
+                else              sottrace_format_line(line, sizeof(line), e);
                 sottrace_emit_line(line); /* COM1 printf by default · COM2 sink when registered */
             }
             /* v2.8 · the operator `watch` dashboard: render the clean tagged view

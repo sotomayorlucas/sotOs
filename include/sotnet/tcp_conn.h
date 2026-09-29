@@ -24,6 +24,9 @@
 
 #define TCP_CONN_MAX 32   /* headroom vs scans/concurrency; the idle reaper (tcp_timer.c) is the real anti-leak */
 #define TCP_TX_BUF_SIZE 256
+/* Unacknowledged-bytes window: everything sent and not yet ACKed is kept here so a lost
+ * segment can be resent from snd_una (tx_buf only ever held the LAST segment). */
+#define TCP_RT_WINDOW 8192
 /* -2 · the rx buffer ACCUMULATES in-order segments (append, not overwrite) so a
  * multi-segment response (HTTP body, TLS record flight) isn't truncated.  16 KiB
  * holds a typical HTTP response + a TLS handshake flight; the advertised receive
@@ -86,6 +89,10 @@ struct tcp_conn {
     uint8_t      tx_buf[TCP_TX_BUF_SIZE];
     size_t       tx_len;
     uint8_t      tx_flags;       /* flags used for last segment (for retx) */
+    uint8_t      rt_buf[TCP_RT_WINDOW];   /* bytes [rt_seq, rt_seq+rt_len) sent, un-ACKed */
+    uint32_t     rt_seq;
+    uint32_t     rt_len;
+    uint8_t      dup_acks;       /* consecutive duplicate ACKs at snd_una (fast retransmit at 3) */
     uint16_t     retx_count;     /* consecutive retransmits w/o ACK · capped (see tcp_timer.c) */
 
     /* Inbound buffer (data received and waiting for app). */
@@ -137,6 +144,11 @@ struct tcp_conn *tcp_conn_iter(int *iter_state);
  * flags = combination of TCP_FLAG_* from include/sotnet/tcp.h.
  * data may be NULL for pure-control segments.
  * Returns 0 on success, -1 on validation failure. */
+/* Same as tcp_send_segment but with an explicit sequence number (retransmission). */
+int tcp_send_segment_at(struct tcp_conn *conn, uint8_t flags, uint32_t seq,
+                        const uint8_t *data, size_t data_len);
+/* Resend the oldest unacknowledged segment, from snd_una. */
+void tcp_retransmit_from_una(struct tcp_conn *conn);
 int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
                      const uint8_t *data, size_t data_len);
 

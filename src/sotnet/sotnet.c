@@ -281,16 +281,31 @@ static void handle_icmp(const uint8_t *frame, size_t len)
      * type 0 from the remote host, and the guest's recvfrom() is parked waiting
      * for it.  Without this the reply is silently dropped at the type check. */
     if (icmp->type == 0 && icmp->code == 0 && g_raw_icmp_pid != 0) {
-        const uint8_t *icmp_bytes = frame + 14 + ihl;
-        size_t icmp_len = len - 14 - ihl;
-        if (icmp_len > 0) {
+        /* DELIVER THE WHOLE IP PACKET, NOT JUST THE ICMP BYTES.
+         *
+         * A raw IPPROTO_ICMP socket on Linux hands the reader the packet WITH its IP
+         * header, and tools parse it that way: busybox ping reads `iphdr->ttl` at byte 8
+         * and skips `ihl*4` bytes to reach the ICMP header.  This used to enqueue only
+         * `frame + 14 + ihl`, so ping read the ICMP bytes AS an IP header: its "ttl" was
+         * whatever byte sat at offset 8 of the ICMP message (the first byte of the echo
+         * payload), which is how a real reply from 1.1.1.1 printed `ttl=212`.  Not a value
+         * the network produced — a misparse, and one no real Linux host shows.
+         *
+         * Now the reader gets the header the reply actually arrived with, so `ttl=` is the
+         * network's own.  Bounded by the packet's own total_len: an Ethernet frame can carry
+         * padding past the end of the IP packet, and that is not part of it. */
+        const uint8_t *ip_bytes = frame + 14;
+        size_t ip_len = len - 14;
+        size_t total  = ((size_t)((const uint8_t *)&ip->total_len)[0] << 8) |
+                         (size_t)((const uint8_t *)&ip->total_len)[1];
+        if (total >= (size_t)ihl + 8 && total < ip_len) ip_len = total;
+        if (ip_len > (size_t)ihl) {
             uint8_t src_ip[4];
             src_ip[0] = (uint8_t)(ip->src);
             src_ip[1] = (uint8_t)(ip->src >> 8);
             src_ip[2] = (uint8_t)(ip->src >> 16);
             src_ip[3] = (uint8_t)(ip->src >> 24);
-            sotnet_recv_enqueue(g_raw_icmp_pid, src_ip, 0,
-                                icmp_bytes, icmp_len);
+            sotnet_recv_enqueue(g_raw_icmp_pid, src_ip, 0, ip_bytes, ip_len);
         }
         return;
     }

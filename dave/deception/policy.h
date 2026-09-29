@@ -130,4 +130,29 @@ void dave_policy_honey(dave_policy_t *p);
 void dave_policy_peb_values(dave_policy_t *p,
                             uint8_t *being_debugged, uint32_t *nt_global_flag);
 
+/* ── DE UNA SELECCION DE FEATURES A UNA POLITICA ───────────────────────────
+ *
+ * El registro de features (nombre, categoria, que miente) es metadata pura y
+ * vive en features.h — lo enumera la consola del operador SIN enlazar el motor
+ * NT.  Lo de aca es el binding real: enchufar el funtor de una feature a una
+ * politica.  Corre del lado del box, donde los funtores existen.
+ *
+ * POR QUE LA CONSOLA NO LLAMA A ESTO
+ *
+ * La cadena se ejecuta en el dave box, no en el sotshell.  La consola arma un
+ * MASK de features (un bit por fila de features.h) y ese mask viaja al box; es
+ * el box quien lo convierte en una dave_policy_t con dave_policy_from_mask.
+ * Asi el shell no arrastra dave/nt solo para describir un checklist. */
+#include "features.h"
+
+/* Enchufa la feature `idx` (indice de features.h) a `p`, buscando su funtor
+ * por `key`.  Devuelve 0 si la agrego, o <0 si el indice no existe, no tiene
+ * funtor, o no habia lugar en la categoria (dave_policy_add lo cuenta en
+ * overflow). */
+int  dave_policy_add_feature(dave_policy_t *p, int idx);
+
+/* Arma `p` (init + agrega cada feature encendida en `mask`).  Con mask==0 es
+ * la politica identidad — F_0 exacto. */
+void dave_policy_from_mask(dave_policy_t *p, uint64_t mask);
+
 #endif /* DAVE_POLICY_H */

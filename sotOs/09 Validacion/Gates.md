@@ -1,0 +1,35 @@
+---
+tipo: referencia
+area: validacion
+tags: [validacion, gate]
+estado: completo
+---
+
+# Gates · inventario de validación
+
+Los *gates* son los scripts de prueba que aseguran que sotOs no retrocede. El inventario completo está en `docs/gate-inventory.md`.
+
+## Los gates principales
+
+| Gate | Qué asegura |
+|---|---|
+| `tools/dave-gate.sh` | el oráculo de Wine sobre daVE (fallos ≤ tope, syscalls ≥ piso, alcance) |
+| `scripts/smoke-l1-l8.sh` | smoke de los niveles L1–L8 |
+| `scripts/validate.sh` | validación del laberinto |
+| `just verify` | TLA+ (`STO.tla`) |
+| `just verify-cspace` | TLA+ Teorema 1 (cslots de reply) |
+| `just verify-threadfacts` | TLA+ la familia de defectos |
+
+## El principio del gate
+
+> Un tope que **baja** puede ser estado que se filtró; un piso que **no** sube puede ser una mejora que rompió el alcance. Los dos van juntos — *cero fallos es ≤ tope*, pero el piso de syscalls premia que la suite **corrió de verdad** hasta el final.
+
+## El oráculo de daVE
+
+`tools/dave-gate.sh` corre la suite `ntdll` de Wine sobre daVE. Ver [[08 daVE/oracle|oráculo]].
+
+## El inventario
+
+Para la lista completa de gates, fixtures y binarios del oráculo: `docs/gate-inventory.md`.
+
+Ver [[09 Validacion/TLA+ e Isabelle|TLA+]], [[09 Validacion/ADRs|ADRs]], [[09 Validacion/Certificados de validacion|Certificados]].

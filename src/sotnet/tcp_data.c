@@ -68,8 +68,15 @@ int tcp_send_data(struct tcp_conn *conn, const uint8_t *buf, size_t len)
     }
     if (!buf || len == 0) return 0;
 
-    /* Bounded: cap to TX buffer size (T5 owns retx; one-segment-at-a-time). */
+    /* One segment per call, and only as much as the retransmit window can still hold:
+     * every byte sent stays in rt_buf until ACKed.  0 = window full (caller retries). */
     if (len > TCP_TX_BUF_SIZE) len = TCP_TX_BUF_SIZE;
+    if (conn->rt_len >= TCP_RT_WINDOW) {
+        printf("[tcp-data] send deferred · %u bytes un-ACKed (window full)\n",
+               (unsigned)conn->rt_len);
+        return 0;
+    }
+    if (len > TCP_RT_WINDOW - conn->rt_len) len = TCP_RT_WINDOW - conn->rt_len;
 
     uint32_t seq_before = conn->snd_nxt;
     int rc = tcp_send_segment(conn, (uint8_t)(TCP_FLAG_ACK | TCP_FLAG_PSH),
@@ -78,6 +85,11 @@ int tcp_send_data(struct tcp_conn *conn, const uint8_t *buf, size_t len)
         printf("[tcp-data] send failed · tx_rc=%d\n", rc);
         return -1;
     }
+
+    /* Keep the bytes until they are ACKed (retransmission source). */
+    if (conn->rt_len == 0) conn->rt_seq = seq_before;
+    memcpy(conn->rt_buf + conn->rt_len, buf, len);
+    conn->rt_len += (uint32_t)len;
 
     /* Advance snd_nxt by the number of payload bytes consumed. */
     conn->snd_nxt = seq_before + (uint32_t)len;
@@ -134,10 +146,32 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
         /* Use signed delta so wrap-around comparisons are safe. */
         if ((int32_t)(their_ack - conn->snd_una) > 0) {
             conn->snd_una = their_ack;
+            conn->dup_acks = 0;
+            /* free the ACKed prefix of the retransmit window */
+            uint32_t acked = their_ack - conn->rt_seq;
+            if (acked >= conn->rt_len) { conn->rt_len = 0; }
+            else if ((int32_t)acked > 0) {
+                memmove(conn->rt_buf, conn->rt_buf + acked, conn->rt_len - acked);
+                conn->rt_len -= acked;
+                conn->rt_seq = their_ack;
+            }
+            /* partial ACK during loss recovery: the next hole is at their_ack, do not
+             * wait another RTO for it */
+            if (conn->retx_count > 0 && conn->snd_una != conn->snd_nxt)
+                tcp_retransmit_from_una(conn);
             conn->retx_count = 0;   /* progress · reset the retransmit-cap counter */
             if (!g_orch_quiet)
             printf("[tcp-data] our seq=%u ACK'd by peer\n",
                    (unsigned)their_ack);
+        }
+    }
+
+    /* fast retransmit: 3 duplicate ACKs at snd_una with data outstanding = a hole */
+    if ((flags & TCP_FLAG_ACK) && data_len == 0 && their_ack == conn->snd_una &&
+        conn->snd_una != conn->snd_nxt && !(flags & (TCP_FLAG_SYN | TCP_FLAG_FIN))) {
+        if (++conn->dup_acks == 3) {
+            printf("[tcp-data] 3 dup ACKs at %u · fast retransmit\n", (unsigned)their_ack);
+            tcp_retransmit_from_una(conn);
         }
     }
 
@@ -146,6 +180,13 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
         if (their_seq == conn->rcv_nxt) {
             const uint8_t *payload = frame + 14 + ihl + data_off;
             sottrace_capture_append(conn->conn_id, SOTTRACE_DIR_IN, payload, (uint32_t)data_len);
+            /* Hito 1 · the classifier's TIMING signal, sampled where the bytes
+             * actually land.  Only the honey-SSH: :80/:443 are request/response,
+             * not typing, so their arrival pattern says nothing about an operator. */
+            if (__builtin_bswap16(conn->local_port_be) == 22) {
+                extern void sottrace_cadence_segment(uint16_t, uint32_t);
+                sottrace_cadence_segment(conn->conn_id, (uint32_t)data_len);
+            }
 
             /* N2-T · an inbound responder-port conn (local :80/:22/:443) is bridged
              * to the net-synth responder via in_c2p. */

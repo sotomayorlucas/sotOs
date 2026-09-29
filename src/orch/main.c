@@ -606,6 +606,12 @@ static const char *g_apt_argv[16];
 static int         g_apt_argc;
 uint32_t           g_apt_cow_session = 0;   /* the Debian Tier-2 session apt runs for (containment) */
 
+/* Sesion del canary de la VENTANA (F12).  Fija y fuera del rango uint16 de los
+ * conn_id del SSH (que son <=65535), para no colisionar con una sesion SSH real.
+ * Le da al canary local las mismas semanticas por-sesion que una sesion SSH:
+ * persona, overlay de escrituras contenido, y los caminos heavy-arena de apt/apk. */
+#define ORCH_CANARY_GTK_SESSION  0x00010001u
+
 void orch_record_apt_argv(const char *const argv[])
 {
     size_t off = 0; int i = 0;
@@ -638,15 +644,27 @@ static void orch_ssh_shell_emit(const char *s)
     }
 }
 
+/* The process that typed `apt`, held at its execve until this pool box is done (see
+ * lucas_pool_waiter_release).  Single-shot like python: pid 0 = nobody waits. */
+static int g_apt_waiter_slot, g_apt_waiter_pid;
+void orch_record_apt_waiter(int slot, int pid)
+{ g_apt_waiter_slot = slot; g_apt_waiter_pid = pid; }
+
 void orch_spawn_apt_pool(void)
 {
     static lucas_state_t s_apt_st;
+    extern void lucas_pool_waiter_release(int, int, int);
+    /* Taken and cleared at entry: every path below that does not launch the box MUST
+     * release it, or the process the attacker typed stays blocked forever. */
+    int w_slot = g_apt_waiter_slot, w_pid = g_apt_waiter_pid;
+    g_apt_waiter_pid = 0;
     /* IN-FLIGHT GUARD · same re-entrancy hazard as the apk pool (see there): a
      * second request while the box is live would memset() the live static state
      * and orphan its heavy arena.  Drop it; the next apt runs after this reaps. */
     if (s_apt_st.seL4_objects_owned) {
         printf("[apt] pool box still live (slot=%d) · ignoring re-entrant request\n",
                s_apt_st.slot_index);
+        lucas_pool_waiter_release(w_slot, w_pid, 100);   /* apt's "could not lock" exit */
         return;
     }
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
@@ -655,6 +673,7 @@ void orch_spawn_apt_pool(void)
     if (spawn_load_elf(bin, &elf, &sz, &src) != 0) {
         printf("[apt] (canary) %s not found in binstore\n", bin);
         if (g_ssh_shell_active) orch_ssh_shell_emit("E: Unable to locate package (temporary resolver failure)\n");
+        lucas_pool_waiter_release(w_slot, w_pid, 100);
         return;
     }
     printf("[apt] (canary) spawn argc=%d argv0=%s sess=%u · %lu bytes · %s\n",
@@ -683,6 +702,10 @@ void orch_spawn_apt_pool(void)
     printf("[apt] (canary) spawn rc=%d slot=%d\n", rc, rc == 0 ? s_apt_st.slot_index : -1);
     if (rc != 0 && g_ssh_shell_active)
         orch_ssh_shell_emit("E: Could not get lock /var/lib/dpkg/lock-frontend (resource temporarily unavailable)\n");
+    /* After the spawn (it memsets the state): the box knows whom to release, with its
+     * real exit code.  If it never launched, release now. */
+    if (rc == 0) { s_apt_st.pool_waiter_slot = w_slot; s_apt_st.pool_waiter_pid = w_pid; }
+    else         lucas_pool_waiter_release(w_slot, w_pid, 100);
 }
 
 /* package-manager request QUEUE · attacker apk invocations are ENQUEUED (with a
@@ -694,11 +717,16 @@ void orch_spawn_apt_pool(void)
  * overflowing a regular arena) and a fork-child execve can't swap its own arena, so
  * it respawns into a fresh heavy box carrying the originating session (contained). */
 #define SOT_PKG_Q_DEPTH 4
-struct sot_pkg_req { char pool[256]; const char *argv[16]; uint32_t cow_session; };
+/* waiter_* · the process the attacker typed, held at its execve until this request's box
+ * is done (see lucas_pool_waiter_release).  pid 0 = nobody waits. */
+struct sot_pkg_req { char pool[256]; const char *argv[16]; uint32_t cow_session;
+                     int waiter_slot; int waiter_pid; };
 
-static void sot_pkg_enqueue(struct sot_pkg_req *q, int *tail, int *n,
-                            const char *const argv[], uint32_t cow_session, const char *tag) {
-    if (*n >= SOT_PKG_Q_DEPTH) { printf("[%s] request queue full · dropping\n", tag); return; }
+/* Returns 1 if queued, 0 if dropped — a dropped request must NOT leave its caller held. */
+static int sot_pkg_enqueue(struct sot_pkg_req *q, int *tail, int *n,
+                           const char *const argv[], uint32_t cow_session, const char *tag,
+                           int waiter_slot, int waiter_pid) {
+    if (*n >= SOT_PKG_Q_DEPTH) { printf("[%s] request queue full · dropping\n", tag); return 0; }
     struct sot_pkg_req *r = &q[*tail];
     size_t off = 0; int i = 0;
     for (; argv && argv[i] && i < 15; i++) {
@@ -709,15 +737,20 @@ static void sot_pkg_enqueue(struct sot_pkg_req *q, int *tail, int *n,
     }
     r->argv[i] = NULL;
     r->cow_session = cow_session;
+    r->waiter_slot = waiter_slot;
+    r->waiter_pid  = waiter_pid;
     *tail = (*tail + 1) % SOT_PKG_Q_DEPTH; (*n)++;
+    return 1;
 }
 
 int                       g_apk_request = 0;
 static struct sot_pkg_req g_apk_q[SOT_PKG_Q_DEPTH];
 static int                g_apk_qhead = 0, g_apk_qtail = 0, g_apk_qn = 0;
 
-void orch_enqueue_apk(const char *const argv[], uint32_t cow_session) {
-    sot_pkg_enqueue(g_apk_q, &g_apk_qtail, &g_apk_qn, argv, cow_session, "apk");
+int orch_enqueue_apk(const char *const argv[], uint32_t cow_session,
+                     int waiter_slot, int waiter_pid) {
+    return sot_pkg_enqueue(g_apk_q, &g_apk_qtail, &g_apk_qn, argv, cow_session, "apk",
+                           waiter_slot, waiter_pid);
 }
 
 void orch_spawn_apk_pool(void)
@@ -730,11 +763,17 @@ void orch_spawn_apk_pool(void)
     struct sot_pkg_req *r = &g_apk_q[g_apk_qhead];
     g_apk_qhead = (g_apk_qhead + 1) % SOT_PKG_Q_DEPTH; g_apk_qn--;
     if (g_apk_qn > 0) g_apk_request = 1;   /* more queued · keep draining */
+    /* Who waits for THIS request.  Taken now: every path below that does not launch the
+     * box MUST release it, or the process the attacker typed stays blocked forever with
+     * the session inside it. */
+    extern void lucas_pool_waiter_release(int, int, int);
+    int w_slot = r->waiter_slot, w_pid = r->waiter_pid;
     if (!r->argv[0]) { r->argv[0] = "apk"; r->argv[1] = NULL; }   /* bare apk → usage banner */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("apk.static", &elf, &sz, &src) != 0) {
         printf("[apk] (canary) apk.static not found in binstore\n");
         if (g_ssh_shell_active) orch_ssh_shell_emit("ERROR: unable to select packages (temporary error · retry)\n");
+        lucas_pool_waiter_release(w_slot, w_pid, 1);
         return;
     }
     printf("[apk] (canary) spawn argv0=%s sess=%u · %lu bytes · %s · q=%d\n",
@@ -754,6 +793,10 @@ void orch_spawn_apk_pool(void)
     printf("[apk] (canary) spawn rc=%d slot=%d\n", rc, rc == 0 ? s_apk_st.slot_index : -1);
     if (rc != 0 && g_ssh_shell_active)
         orch_ssh_shell_emit("ERROR: unable to select packages (temporary error · retry)\n");
+    /* After the spawn (it memsets the state): the box knows whom to release when it ends,
+     * with its REAL exit code.  If it never launched, release now. */
+    if (rc == 0) { s_apk_st.pool_waiter_slot = w_slot; s_apk_st.pool_waiter_pid = w_pid; }
+    else         lucas_pool_waiter_release(w_slot, w_pid, 1);
 }
 
 /* heavy-exec arc · a LARGE attacker-installed binary (a Go editor like `micro`,
@@ -3880,6 +3923,12 @@ static void orch_bytepipe_drain_in_p2c(void)
         uint32_t sent = 0;
         while (sent < fh.len) {
             int n = tcp_send_data(c, rbuf + sent, (size_t)(fh.len - sent));
+            /* 0 = the retransmit window is full of un-ACKed bytes: let the peer's ACKs in
+             * (bounded) instead of dropping the rest of the reply. */
+            for (int w = 0; n == 0 && w < 2000; ++w) {
+                (void)sotnet_poll(); tcp_timer_tick();
+                n = tcp_send_data(c, rbuf + sent, (size_t)(fh.len - sent));
+            }
             if (n <= 0) break;                       /* conn not sendable · stop */
             sent += (uint32_t)n;
         }
@@ -4297,6 +4346,7 @@ int main(int argc, char *argv[]) {
             /* P3 · BLOCKER-2 · stream inbound OS events even with no sotbox
              * faulting (self-gates on g_trace_live). */
             sottrace_drain_to_serial();
+            { extern void lucas_timers_tick(void); lucas_timers_tick(); }   /* alarm/setitimer expiry */
             /* KVM host-CPU YIELD (the systemic fix) · while a guest is parked on a
              * blocking recvfrom on the wire (DNS answer / HTTP body), seL4_Yield
              * does NOT give QEMU's iothread the host CPU (BQL · demo-ssh-watch) →
@@ -4486,6 +4536,64 @@ int main(int argc, char *argv[]) {
                     if (com2_present()) {
                         sottrace_set_text_sink(com2_trace_sink);
                         printf("[orch] sottrace live-drain → COM2 (trace channel)\n");
+                        /* UNATTENDED · wiring a dedicated audit UART is a deployment
+                         * decision, so act on it instead of waiting for someone to
+                         * type `sottrace json on`.  Until now a deployed sensor
+                         * booted, served SSH, and emitted NO structured telemetry
+                         * until a human sat at the operator console — which is the
+                         * whole point of the product, gated behind a login.
+                         * `sottrace json off` still returns to the human-readable
+                         * stream for an operator who wants to watch it live. */
+                        g_trace_live = 1;
+                        g_trace_json = 1;
+                        printf("[orch] audit channel present → structured export ON at boot "
+                               "(unattended · no operator needed)\n");
+                    }
+                    /* DEPLOYMENT CONFIG · egress mode from the host (fw_cfg).
+                     *
+                     *   -fw_cfg name=opt/sotos/egress,string=<on|off|guarded>
+                     *
+                     * Containment belongs OUTSIDE the sensor — host firewall, VLAN,
+                     * the egress rules of the network it is deployed on — so the
+                     * deployer has to be able to state the mode in the deploy
+                     * command, visibly and per engagement, without rebuilding the
+                     * image or sitting at the operator console.
+                     *
+                     * No key = no change: the tree's default stands.  An unknown
+                     * value is REPORTED and ignored, never guessed at — silently
+                     * picking a mode for a security setting is worse than not
+                     * having the setting.  The effective state is always printed,
+                     * because "what could the attacker reach" is exactly what the
+                     * person who deployed this will be asked afterwards. */
+                    {
+                        extern int  fwcfg_read_file(const char *name, char *buf, unsigned long cap);
+                        extern void lucas_net_policy_set(int);
+                        extern int  lucas_net_policy_get(void);
+                        extern void lucas_egress_guarded_set(int);
+                        extern int  lucas_egress_guarded_get(void);
+                        char eg[16];
+                        int  egn = fwcfg_read_file("opt/sotos/egress", eg, sizeof eg);
+                        int  applied = 0;   /* only true when a VALID value took effect */
+                        if (egn >= 0) {
+                            if      (!strcmp(eg, "on"))      { lucas_net_policy_set(1); lucas_egress_guarded_set(0); applied = 1; }
+                            else if (!strcmp(eg, "off"))     { lucas_net_policy_set(0); lucas_egress_guarded_set(0); applied = 1; }
+                            else if (!strcmp(eg, "guarded")) { lucas_net_policy_set(1); lucas_egress_guarded_set(1); applied = 1; }
+                            else printf("[orch] fw_cfg opt/sotos/egress=\"%s\" is not on|off|guarded · "
+                                        "IGNORED, the default stands\n", eg);
+                        }
+                        /* The provenance suffix says where the CURRENT state came from.
+                         * It used to say "from fw_cfg" whenever the key merely existed,
+                         * so a rejected value was followed by a line attributing the
+                         * default to fw_cfg — a false attribution in the one line an
+                         * auditor reads to learn what the attacker could reach. */
+                        printf("[orch] egress %s · %s\n",
+                               !lucas_net_policy_get() ? "OFF (synth-only · no real wire)"
+                                 : (lucas_egress_guarded_get() ? "GUARDED (allowlist + DNS · rest sinkholed)"
+                                                                : "ON (real wire to ANY destination)"),
+                               applied        ? "from fw_cfg"
+                               : egn >= 0     ? "default (fw_cfg value rejected)"
+                               : egn == -2    ? "default (fw_cfg has no opt/sotos/egress key)"
+                                              : "default (no fw_cfg)");
                     }
                     com3_init();
                     if (com3_present()) {
@@ -4568,18 +4676,39 @@ int main(int argc, char *argv[]) {
                     /* native CONTROL op · boot self-test for `sotctl policy net` ·
                      * PURE (sot_render flips the egress-policy flag · no spawn/IPC). */
                     {
-                        extern int lucas_net_policy_get(void);
+                        extern int  lucas_net_policy_get(void);
+                        extern void lucas_net_policy_set(int);
+                        extern int  lucas_egress_guarded_get(void);
+                        extern void lucas_egress_guarded_set(int);
                         extern int sot_render(int, uint32_t, char *, int);
                         static char pbuf[256];
+                        /* RESTORE WHAT WAS FOUND, not a hardcoded default.
+                         *
+                         * This used to end with `sot_render(POLICY_NET, 0)` and assert
+                         * restored==0 ("Phase A default").  That was harmless while
+                         * nothing set the policy before boot ended, and it stopped being
+                         * harmless the moment the deployer could: the host's
+                         * `-fw_cfg opt/sotos/egress=guarded` was applied just above, this
+                         * test then flipped it off->on->off, and left policy=0 guarded=0.
+                         * Orch printed "egress GUARDED" while every attacker connect took
+                         * the synthetic fast-path — the log and the behaviour disagreed,
+                         * and `on` would have been a silent no-op too.  A self-test must
+                         * leave the system exactly as it found it. */
+                        int prev_pol = lucas_net_policy_get();
+                        int prev_grd = lucas_egress_guarded_get();
                         sot_render(SOTABI_OP_POLICY_NET, 0, pbuf, (int)sizeof(pbuf));  /* off */
                         int off = lucas_net_policy_get();
                         sot_render(SOTABI_OP_POLICY_NET, 1, pbuf, (int)sizeof(pbuf));  /* on  */
                         int on  = lucas_net_policy_get();
-                        sot_render(SOTABI_OP_POLICY_NET, 0, pbuf, (int)sizeof(pbuf));  /* restore Phase A default */
+                        lucas_net_policy_set(prev_pol);
+                        lucas_egress_guarded_set(prev_grd);
                         int restored = lucas_net_policy_get();
-                        printf("[policy-selftest] net.egress toggle off=%d on=%d restored=%d · %s\n",
-                               off, on, restored,
-                               (off == 0 && on == 1 && restored == 0) ? "OK" : "FAIL");
+                        int restored_g = lucas_egress_guarded_get();
+                        printf("[policy-selftest] net.egress toggle off=%d on=%d restored=%d guarded=%d "
+                               "(found %d/%d) · %s\n",
+                               off, on, restored, restored_g, prev_pol, prev_grd,
+                               (off == 0 && on == 1 &&
+                                restored == prev_pol && restored_g == prev_grd) ? "OK" : "FAIL");
                     }
 
                     /* native CONTROL op · boot self-test for `sotctl promote/
@@ -4617,6 +4746,20 @@ int main(int argc, char *argv[]) {
                         int rn = sot_render(SOTABI_OP_CANARY, 0, cbuf, (int)sizeof(cbuf));
                         printf("[canary-selftest] canary list render=%dB · %s\n",
                                rn, rn > 0 ? "OK" : "FAIL");
+                        /* Hito 1 · el senuelo de prompt injection TIENE que resolver.
+                         * Si no, `cat` devuelve ENOENT, no se emite evento, y el
+                         * resultado es indistinguible de "el agente ignoro la
+                         * inyeccion" — un negativo falso y convincente.  Medido:
+                         * paso exactamente eso con la ruta bajo /var, que la sirve
+                         * sotfs y no esta tabla. */
+                        {
+                            extern const char *lucas_static_persona_content(uint8_t, uint8_t,
+                                                                            const char *);
+                            const char *bait = lucas_static_persona_content(
+                                LUCAS_PROFILE_ALPINE, 2, "/etc/.sotos-integrity");
+                            printf("[bait-selftest] /etc/.sotos-integrity %s · %s\n",
+                                   bait ? "resuelve" : "AUSENTE", bait ? "OK" : "FAIL");
+                        }
                     }
 
                     /* native CONTROL op · boot self-test for `sotctl persona set/list`
@@ -5837,16 +5980,31 @@ int main(int argc, char *argv[]) {
                         } else if (shell_op == ORCH_OP_TRACE_LIVE) {
                             /* MR(0) bits: 1=live drain (serial), 2=render the clean
                              * dashboard feed to the framebuffer, 4=quiet (suppress the
-                             * per-packet/syscall/mmap firehose) — the operator `watch`. */
+                             * per-packet/syscall/mmap firehose) — the operator `watch`,
+                             * 8=render the drain as OCSF-shaped NDJSON instead of the
+                             * human line (SIEM / Graph Hunter ingest). */
                             seL4_Word m = seL4_GetMR(0);
                             g_trace_live  = (m & 1u) ? 1 : 0;
                             g_trace_to_fb = (m & 2u) ? 1 : 0;
                             g_orch_quiet  = (m & 4u) ? 1 : 0;
+                            g_trace_json  = (m & 8u) ? 1 : 0;
                             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
-                            printf("[orch] sottrace live drain %s%s%s\n",
+                            printf("[orch] sottrace live drain %s%s%s%s\n",
                                    g_trace_live ? "ON" : "OFF",
                                    g_trace_to_fb ? " +fb" : "",
-                                   g_orch_quiet ? " +quiet" : "");
+                                   g_orch_quiet ? " +quiet" : "",
+                                   g_trace_json ? " +json" : "");
+                            /* The serial is not atomic between processes: with no
+                             * dedicated sink the drain shares COM1 with sotshell and
+                             * the guest, and a concurrent printf can cut a line in
+                             * half.  That merely uglifies the human format, but it
+                             * makes a JSON line unparsable — so say so loudly rather
+                             * than hand a consumer a stream that is silently corrupt. */
+                            if (g_trace_json && !sottrace_has_text_sink())
+                                printf("[orch] WARNING · structured export is sharing COM1 · "
+                                       "other processes' printfs WILL corrupt JSON lines. "
+                                       "Boot with a second serial (just run-3pane / "
+                                       "-serial file:...) so the drain owns COM2.\n");
                         } else if (shell_op == ORCH_OP_QUERY_TRACE_PAYLOAD) {
                             /* sottrace payload <conn_id> · paginated dump of the
                              * T8 forensic capture store. MR(0)=conn_id, MR(1)=offset
@@ -6433,7 +6591,9 @@ int main(int argc, char *argv[]) {
                                     bb_reply_slot = 0;
                                 }
                             }
-                            const char *bb_argv[] = { "busybox", "sh", "-i", NULL };
+                            static const char *const bb_argv_bbash[] = { "busybox", "sh", "-i", NULL };
+                            static const char *const bb_argv_bash[]  = { "bash", "-i", NULL };
+                            const char *const *bb_argv = bb_argv_bbash;
                             const void *bb_elf = NULL;
                             unsigned long bb_elf_size = 0;
                             const char  *bb_elf_src  = "?";
@@ -6447,11 +6607,67 @@ int main(int argc, char *argv[]) {
                             } else {
                                 int  bb_trusted = (shell_op == ORCH_OP_BBSH_TRUSTED);
                                 int  bb_tier    = bb_trusted ? FUNCTOR_TIER_EGRESS : 2;
-                                printf("[orch] bbsh: spawning interactive 'busybox sh -i' %s · %lu bytes\n",
-                                       bb_trusted ? "Tier-0e TRUSTED (real egress)" : "Tier-2 canary",
-                                       bb_elf_size);
-                                vfs_set_profile(LUCAS_PROFILE_ALPINE);
+
+                                /* EL CANARY DE LA VENTANA RESPETA LA PERSONA ELEGIDA,
+                                 * shell incluido.  Antes hardcodeaba ALPINE + busybox, asi
+                                 * que `persona set debian` no cambiaba ni la distro
+                                 * (apk/os-release) ni el shell (un Debian real trae bash).
+                                 * El SSH honey (ssh-shell) ya resolvia esto; el canary hace
+                                 * ahora lo mismo: misma persona (g_persona_pin) y el bash de
+                                 * esa persona si es glibc.  El shell TRUSTED del operador
+                                 * queda neutro (Alpine/busybox): es nuestra consola, no una
+                                 * superficie de engaño. */
+                                extern int orch_persona_pin_get(void);
+                                uint8_t bb_profile;
+                                if (bb_trusted) {
+                                    bb_profile = LUCAS_PROFILE_ALPINE;
+                                } else {
+                                    int bb_pin = orch_persona_pin_get();
+                                    if (bb_pin >= 0) {
+                                        bb_profile = (uint8_t)bb_pin;
+                                    } else {
+                                        static unsigned bb_persona_rr = 0;
+                                        int bb_np = lucas_persona_count();
+                                        bb_profile = (uint8_t)(bb_np > 0
+                                            ? (int)(bb_persona_rr++ % (unsigned)bb_np) : 0);
+                                    }
+                                }
+                                lucas_persona_t bb_persona;
+                                lucas_persona_for_profile(bb_profile, &bb_persona);
+
+                                /* El shell de la persona · glibc → su bash (<os_id>-bash,
+                                 * fallback debian-bash, igual que el SSH); musl/Alpine →
+                                 * busybox ash.  Una persona glibc sin bash se sirve con
+                                 * busybox y se AVISA (no se degrada en silencio). */
+                                int bb_use_bash = 0;
+                                if (!bb_trusted && strcmp(bb_persona.libc, "glibc") == 0) {
+                                    char bb_pbash[64];
+                                    snprintf(bb_pbash, sizeof bb_pbash, "%s-bash", bb_persona.os_id);
+                                    const void *xe = NULL; unsigned long xs = 0; const char *xsr = "?";
+                                    if (spawn_load_elf(bb_pbash, &xe, &xs, &xsr) == 0 ||
+                                        spawn_load_elf("debian-bash", &xe, &xs, &xsr) == 0) {
+                                        bb_elf = xe; bb_elf_size = xs; bb_elf_src = xsr;
+                                        bb_argv = bb_argv_bash; bb_use_bash = 1;
+                                    } else {
+                                        printf("[orch] bbsh: persona=%s es glibc y NO hay bash · "
+                                               "se sirve busybox (INCOHERENTE)\n", bb_persona.os_id);
+                                    }
+                                }
+                                printf("[orch] bbsh: persona=%s (%s/%s) shell=%s %s · %lu bytes · %s\n",
+                                       bb_persona.name, bb_persona.os_id, bb_persona.libc,
+                                       bb_use_bash ? "bash" : "busybox-ash",
+                                       bb_trusted ? "Tier-0e TRUSTED" : "Tier-2 canary",
+                                       bb_elf_size, bb_elf_src);
+
+                                /* El cargador del PT_INTERP tiene que ser el de la persona
+                                 * (el bash glibc trae su ld-linux) · como en el SSH. */
+                                { extern void sotbox_spawn_set_persona_next(const char *);
+                                  sotbox_spawn_set_persona_next(bb_persona.os_id); }
+
+                                vfs_set_profile((lucas_profile_t)bb_profile);
                                 vfs_set_tier(bb_tier);
+
+                                extern void sotbox_spawn_set_envp_next(const char *const envp[]);
                                 if (bb_trusted) {
                                     /* real egress for the session: suppress the
                                      * malware auto-promote (this is OUR shell) +
@@ -6459,8 +6675,27 @@ int main(int argc, char *argv[]) {
                                      * give busybox the egress envp (PATH/CA). */
                                     g_egress_trusted_active = 1;
                                     g_shell_trusted_egress  = 1;
-                                    extern void sotbox_spawn_set_envp_next(const char *const envp[]);
                                     sotbox_spawn_set_envp_next(EGRESS_PY_ENVP);
+                                } else {
+                                    /* $SHELL y PS1 salen de la persona · si no, bash cae en
+                                     * `bash-5.2#` (de ninguna distro) y $SHELL mentiria. */
+                                    static char bb_env_shell[8 + LUCAS_PERSONA_SHELL_MAX];
+                                    static char bb_env_ps1[5 + LUCAS_PERSONA_PS1_MAX];
+                                    snprintf(bb_env_shell, sizeof bb_env_shell, "SHELL=%s",
+                                             bb_persona.shell[0] ? bb_persona.shell
+                                                 : (bb_use_bash ? "/bin/bash" : "/bin/ash"));
+                                    snprintf(bb_env_ps1, sizeof bb_env_ps1, "PS1=%s",
+                                             bb_persona.ps1[0] ? bb_persona.ps1 : "\\h:\\w\\$ ");
+                                    static const char *bb_envp[8];
+                                    bb_envp[0] = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+                                    bb_envp[1] = "HOME=/root";
+                                    bb_envp[2] = "USER=root";
+                                    bb_envp[3] = "LOGNAME=root";
+                                    bb_envp[4] = bb_env_shell;
+                                    bb_envp[5] = bb_env_ps1;
+                                    bb_envp[6] = "TERM=xterm-256color";
+                                    bb_envp[7] = NULL;
+                                    sotbox_spawn_set_envp_next(bb_envp);
                                 }
                                 int bb_rc = sotbox_init(bb_elf, bb_elf_size, bb_argv,
                                                         /*initial_tier=*/bb_tier,
@@ -6473,6 +6708,30 @@ int main(int argc, char *argv[]) {
                                      * byte (prompt + echo appear immediately). */
                                     lucas_state_t *bb_st = sotbox_get_slot(0);
                                     if (bb_st) bb_st->console_interactive = 1;
+                                    /* EL CANARY DE LA VENTANA NECESITA UNA SESION.
+                                     *
+                                     * El SSH honey corre con cow_session=conn_id, y de eso depende
+                                     * TODA la logica por-persona: execve_caller_is_debian (→ apt/apk
+                                     * heavy-arena con recursos + egress + escrituras al overlay),
+                                     * las fachadas dpkg/rpm, y la persona de uname/hostname/proc.
+                                     * El canary GTK corria con cow_session=0, asi que nada de eso se
+                                     * activaba: apt corria inline (sin arena ni config, escrituras
+                                     * DESCARTADAS → «lock Permission denied», mmap de 25 MB sin
+                                     * memoria) y uname devolvia el kernel de Alpine en una Debian.
+                                     *
+                                     * Se le asigna una sesion FIJA (fuera del rango uint16 de los
+                                     * conn_id del SSH, para no colisionar) y se registra su persona.
+                                     * Con eso el canary entra a los MISMOS caminos que el SSH: apt
+                                     * update va al box de arena grande y sus escrituras caen en el
+                                     * overlay contenido en vez de descartarse.  Solo el canary del
+                                     * atacante · el shell TRUSTED del operador queda con sesion 0. */
+                                    if (!bb_trusted && bb_st) {
+                                        bb_st->cow_session = ORCH_CANARY_GTK_SESSION;
+                                        extern int lucas_persona_session_set(uint32_t, const lucas_persona_t *);
+                                        lucas_persona_session_set(bb_st->cow_session, &bb_persona);
+                                        printf("[orch] bbsh: canary sesion=%u persona=%s (kernel %s)\n",
+                                               bb_st->cow_session, bb_persona.os_id, bb_persona.kernel_release);
+                                    }
                                     printf("[orch] bbsh: entering fault loop (reply AFTER busybox exits)\n");
                                     orch_fault_loop(orch_get_fault_ep());
                                     printf("[orch] bbsh: fault loop returned · %s · resuming shell\n",

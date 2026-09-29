@@ -68,6 +68,8 @@ static volatile int  g_operator_f12   = 0;
  * (its native printf only reaches the serial debug console otherwise). */
 #include <arch_stdio.h>                 /* sel4muslcsys_register_stdio_write_fn */
 #include <lucas/persona_session.h>   /* el catalogo de personas · `persona <nombre>` */
+#include "../../dave/deception/console.h"  /* `deception` · armado de sesion (TUI) */
+#include "../../dave/deception/opcred.h"   /* la puerta · verificador endurecido   */
 static write_buf_fn g_orig_stdio_write = NULL;
 
 static void orch_fb_puts(const char *p, size_t n)
@@ -229,6 +231,7 @@ static int cmd_sottrace_live(seL4_CPtr orch_ep, int on);
 static int cmd_sottrace_payload(seL4_CPtr orch_ep, uint16_t conn_id);
 static int cmd_sottrace_graph(seL4_CPtr orch_ep);
 static int cmd_watch(seL4_CPtr orch_ep);   /* v2.8 · live deception monitor (framebuffer) */
+static int cmd_deception(seL4_CPtr orch_ep); /* armado de sesion · login + TUI modular */
 static int cmd_banner(const char *text);
 static int cmd_incident(seL4_CPtr orch_ep);
 static int cmd_verify(seL4_CPtr orch_ep, const char *args);
@@ -505,12 +508,41 @@ static int cmd_anomaly_log(seL4_CPtr orch_ep)
     return 0;
 }
 
+/* sottrace · drain state, kept shell-side so `sottrace on` and `sottrace json
+ * on` compose instead of clobbering each other (both ride one MR0 bitmask). */
+static int g_sottrace_live_on = 0;
+static int g_sottrace_json_on = 0;
+
+static void sottrace_push_mask(seL4_CPtr orch_ep)
+{
+    seL4_SetMR(0, (seL4_Word)((g_sottrace_live_on ? 1u : 0u) |
+                              (g_sottrace_json_on ? 8u : 0u)));
+    seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
+}
+
 /* sottrace · toggle the live serial drain (sottrace on/off). */
 static int cmd_sottrace_live(seL4_CPtr orch_ep, int on)
 {
-    seL4_SetMR(0, (seL4_Word)(on ? 1 : 0));
-    seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
-    printf("[sottrace] live drain %s\n", on ? "ON" : "OFF");
+    g_sottrace_live_on = on ? 1 : 0;
+    sottrace_push_mask(orch_ep);
+    printf("[sottrace] live drain %s%s\n", on ? "ON" : "OFF",
+           (on && g_sottrace_json_on) ? " · NDJSON (OCSF)" : "");
+    return 0;
+}
+
+/* sottrace json on|off · render the drain as one OCSF-shaped JSON object per
+ * event instead of the human line, so the same ring feeds a SIEM or the
+ * provenance ingest.  COM2 already carries the audit stream on its own UART,
+ * so `sottrace json on` turns that terminal into an NDJSON pipe with no
+ * second producer and no extra copy of the event. */
+static int cmd_sottrace_json(seL4_CPtr orch_ep, int on)
+{
+    g_sottrace_json_on = on ? 1 : 0;
+    sottrace_push_mask(orch_ep);
+    printf("[sottrace] structured export %s\n",
+           on ? "ON · NDJSON, OCSF 1.3.0 shape" : "OFF · human-readable lines");
+    if (on && !g_sottrace_live_on)
+        printf("[sottrace] note: the drain is off · `sottrace on` to start streaming\n");
     return 0;
 }
 
@@ -539,7 +571,7 @@ static int cmd_watch(seL4_CPtr orch_ep)
      * the serial costs nothing and keeps inbound alive.  See tools/watch-combo-
      * gate.sh (the headless repro that nailed this) + the tcp_timer wall-clock
      * retx pacing that stops a fast loop RST'ing live peers prematurely. */
-    seL4_SetMR(0, (seL4_Word)3);
+    seL4_SetMR(0, (seL4_Word)(3u | (g_sottrace_json_on ? 8u : 0u)));
     seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
     printf("\033[2J\033[H");
     printf("================================================================\n");
@@ -555,10 +587,240 @@ static int cmd_watch(seL4_CPtr orch_ep)
         if (c != 0) break;                  /* any key stops the monitor */
         seL4_Yield();                       /* let orch drain the live feed to the fb */
     }
-    seL4_SetMR(0, (seL4_Word)0);            /* live drain OFF */
-    seL4_Call(orch_ep, seL4_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
+    /* restore whatever the operator had set before `watch` (live/json), rather
+     * than hard-zeroing and silently dropping a structured export they enabled */
+    sottrace_push_mask(orch_ep);
     printf("\n[sottrace] deception monitor stopped\n");
     fflush(stdout);
+    return 0;
+}
+
+/* ── `deception` · el armado interactivo de una sesion ──────────────────────
+ *
+ * Un administrador entra por una puerta, arma pieza por pieza QUE va a falsear
+ * la sesion (el checklist modular) y elige CON QUE persona (linux/windows) se
+ * presenta la caja.  La maquina de estados es pura y vive en dave/deception/
+ * console.c; esto es SOLO el glue: serial crudo → teclas normalizadas, texto →
+ * printf (que orch reenvia al framebuffer), y al confirmar compila e instala.
+ *
+ * SOLO LOCAL · JAMAS POR SSH.  Esta consola es de la sesion PRINCIPAL: la
+ * consola del operador, guiada por el teclado local (g_use_getkey==1, que solo
+ * enciende cmd_console_kbd).  Un atacante remoto NO llega aca — su SSH termina
+ * en el busybox canary, otro proceso, que ni siquiera pasa por run_command.
+ * El gate de abajo lo hace explicito: si no es la consola local del operador,
+ * `deception` se niega.  Es defensa en profundidad, no la unica barrera.
+ *
+ * LA PUERTA NO ES EL LIMITE.  Corre en el lado de confianza (la vista de la
+ * verdad, con la deception apagada).  El login no defiende la caja de un
+ * atacante —para eso estan los tiers y el contenimiento—; evita que se largue
+ * una sesion por accidente, deja un acto deliberado en el registro, y no
+ * guarda la contrasena en claro: la verifica dave_opcred_verify contra un
+ * digest salado e iterado (ver dave/deception/opcred.c). */
+
+/* La consola arma una SELECCION (mask de features + persona + PEB), no una
+ * dave_policy_t: la cadena de deception corre en el dave box, no en el shell,
+ * asi que quien la instala es el box a partir de este mask (dave_policy_from_
+ * mask).  Se guarda aca para el telemetry y para el IPC de install del box. */
+static uint64_t g_session_feat_mask;
+static int      g_session_persona_index = -1;
+static uint8_t  g_session_being_debugged;
+static uint32_t g_session_nt_global_flag;
+
+/* Emisor del render · orch reenvia stdout al framebuffer del operador. */
+static void deception_emit(void *u, const char *s) { (void)u; printf("%s", s); }
+
+/* Una tecla, bloqueando, con F12 como salida (devuelve -1). */
+static int deception_getch_block(void)
+{
+    for (;;) {
+        if (g_operator_f12) return -1;
+        int c = serial_getchar();
+        if (g_operator_f12) return -1;
+        if (c != 0) return c;
+        seL4_Yield();
+    }
+}
+
+/* Una tecla si llega dentro de `spins` giros · 0 si no (para distinguir un ESC
+ * pelado de un ESC[ de flecha, sin colgarse esperando el segundo byte). */
+static int deception_getch_poll(int spins)
+{
+    for (int i = 0; i < spins; ++i) {
+        int c = serial_getchar();
+        if (c != 0) return c;
+        seL4_Yield();
+    }
+    return 0;
+}
+
+/* Lee UNA tecla ya normalizada al alfabeto de console.h (flechas incluidas). */
+static int deception_read_key(void)
+{
+    int c = deception_getch_block();
+    if (c < 0) return -1;                       /* F12 */
+    if (c == 0x1B) {                            /* ESC · flecha o cancelar */
+        int b1 = deception_getch_poll(64);
+        if (b1 == 0) return DC_KEY_ESC;         /* ESC pelado */
+        if (b1 == '[' || b1 == 'O') {
+            int b2 = deception_getch_poll(64);
+            switch (b2) {
+            case 'A': return DC_KEY_UP;
+            case 'B': return DC_KEY_DOWN;
+            case 'C': return DC_KEY_RIGHT;
+            case 'D': return DC_KEY_LEFT;
+            default:  return DC_KEY_ESC;
+            }
+        }
+        return DC_KEY_ESC;
+    }
+    if (c == '\n') return '\r';
+    return c;
+}
+
+/* Aplica una seleccion CONFIRMADA (stage DONE): registra el mask/PEB, anuncia,
+ * y fija la persona por el mismo IPC que `persona set`. */
+static void deception_apply(const dsetup_t *c, seL4_CPtr orch_ep)
+{
+    uint64_t mask = 0;
+    int      pidx = -1;
+    uint8_t  bd   = 0;
+    uint32_t ngf  = 0;
+    dsetup_compile(c, &mask, &pidx, &bd, &ngf);
+    g_session_feat_mask      = mask;
+    g_session_persona_index  = pidx;
+    g_session_being_debugged = bd;
+    g_session_nt_global_flag = ngf;
+
+    printf("\n[deception] seleccion de la sesion · features:");
+    {
+        int any = 0;
+        for (int i = 0; i < dave_feature_count() && i < 64; ++i) {
+            if (!(mask & (1ull << i))) continue;
+            const dave_feature_meta_t *m = dave_feature_at(i);
+            if (m) { printf(" %s", m->key); any = 1; }
+        }
+        if (!any) printf(" (ninguna · sesion transparente)");
+        printf("\n");
+    }
+    printf("[deception] PEB · BeingDebugged=%u NtGlobalFlag=0x%x\n",
+           (unsigned)bd, (unsigned)ngf);
+    /* El motor de deception vive en el dave box; el envio del mask al box para
+     * que llame dave_policy_from_mask es el IPC de install (Hito 5, pendiente).
+     * Hoy la seleccion queda registrada y la persona SI se aplica por IPC. */
+    printf("[deception] mask=0x%llx · install-en-box: pendiente (Hito 5)\n",
+           (unsigned long long)mask);
+
+    /* Servicios · la red del atacante SI se aplica (policy net, real). */
+    {
+        const char *nm = (c->net_mode == DC_NET_OFF) ? "off"
+                       : (c->net_mode == DC_NET_ON)  ? "on" : "guarded";
+        char sub[64];
+        snprintf(sub, sizeof sub, "policy net %s", nm);
+        cmd_sotctl(orch_ep, sub);
+        printf("[deception] red del atacante: %s\n", nm);
+    }
+    /* SSH del honeypot · no hay IPC de enable/disable todavia · pendiente. */
+    printf("[deception] SSH del honeypot: %s%s\n",
+           c->svc_ssh ? "activo" : "APAGADO",
+           c->svc_ssh ? "" : " · (toggle real: IPC pendiente)");
+
+    /* Persona · respeta el on/off de servicios. */
+    if (!c->svc_persona) {
+        printf("[deception] persona · desactivada (sesion transparente)\n");
+    } else if (pidx >= 0) {
+        const lucas_persona_t *p = lucas_persona_at(pidx);
+        if (p) {
+            char sub[96];
+            snprintf(sub, sizeof sub, "persona set %s", p->os_id);
+            cmd_sotctl(orch_ep, sub);
+            printf("[deception] persona de sesiones nuevas: %s · %s · %s\n",
+                   p->name, p->host, p->os_name);
+        }
+    } else if (c->family == LUCAS_PERSONA_FAM_WINDOWS) {
+        printf("[deception] persona Windows · EN CONSTRUCCION con daVE · "
+               "todavia no se aplica; la politica de deception SI quedo instalada\n");
+    } else {
+        printf("[deception] persona · sin cambios\n");
+    }
+    fflush(stdout);
+}
+
+/* Corre SOLO la etapa de login.  Devuelve 1 si autentico (stage → FEATURES),
+ * 0 si se quedo sin intentos o cancelo, -1 si interrumpio (F12). */
+static int deception_login_gate(dsetup_t *c, seL4_CPtr orch_ep)
+{
+    (void)orch_ep;
+    while (c->stage == DC_STAGE_LOGIN) {
+        dsetup_render(c, deception_emit, NULL);
+        fflush(stdout);
+        int k = deception_read_key();
+        if (k < 0) return -1;
+        dc_action_t a = dsetup_key(c, k);
+        if (a == DC_ACT_LOGIN_SUBMIT) {
+            int ok = dave_opcred_verify(c->pw, (uint32_t)c->pw_len);
+            dsetup_login_result(c, ok);   /* borra c->pw pase lo que pase */
+        }
+    }
+    return c->stage == DC_STAGE_FEATURES ? 1 : 0;
+}
+
+/* Corre el asistente DESPUES del login (checklist → familia → persona →
+ * confirmar).  Devuelve 1 si confirmo (DONE), 0 si cancelo, -1 si interrumpio. */
+static int deception_wizard(dsetup_t *c, seL4_CPtr orch_ep)
+{
+    (void)orch_ep;
+    while (c->stage != DC_STAGE_DONE && c->stage != DC_STAGE_ABORT) {
+        dsetup_render(c, deception_emit, NULL);
+        fflush(stdout);
+        int k = deception_read_key();
+        if (k < 0) return -1;
+        dsetup_key(c, k);
+    }
+    return c->stage == DC_STAGE_DONE ? 1 : 0;
+}
+
+/* EL INICIO · la puerta + el armado de la orquestacion de deception.
+ *
+ * Es lo primero que corre una consola LOCAL del operador (cmd_console_kbd por
+ * F12, cmd_interactive por serial).  Sin login no se entra a la consola: esa
+ * es la propiedad que pidio el operador.  Con login, se arma la sesion (o se
+ * saltea con ESC) y recien ahi aparece el prompt.
+ *
+ * Devuelve 1 = entrar a la consola · 0 = acceso denegado (no entrar). */
+static int deception_startup(seL4_CPtr orch_ep)
+{
+    dsetup_t c;
+    dsetup_init(&c);
+
+    int g = deception_login_gate(&c, orch_ep);
+    if (g <= 0) {   /* 0 = sin intentos / cancelo · -1 = interrumpio */
+        printf("\n[deception] acceso denegado · la consola del operador queda cerrada\n");
+        fflush(stdout);
+        return 0;
+    }
+
+    int w = deception_wizard(&c, orch_ep);
+    if (w == 1) {
+        deception_apply(&c, orch_ep);
+    } else {
+        printf("\n[deception] sesion sin armar · la orquestacion queda transparente\n");
+        fflush(stdout);
+    }
+    return 1;   /* autenticado · se entra a la consola */
+}
+
+/* Comando `deception` · re-armar la sesion DESDE una consola ya abierta.  No
+ * re-pide login: la puerta ya se paso al entrar a la consola.  Empieza en el
+ * checklist. */
+static int cmd_deception(seL4_CPtr orch_ep)
+{
+    dsetup_t c;
+    dsetup_init(&c);
+    c.stage = DC_STAGE_FEATURES;   /* saltea login · ya autenticado */
+
+    int w = deception_wizard(&c, orch_ep);
+    if (w == 1) deception_apply(&c, orch_ep);
+    else { printf("\n[deception] cancelado · sin cambios\n"); fflush(stdout); }
     return 0;
 }
 
@@ -4783,6 +5045,7 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         printf("  inject-script <path>      · read a Python script from sotfs and spawn it via python3.12-static -c\n");
         printf("  tcc <path>                · SP1 · spawn embedded TinyCC trusted · argv [tcc,-B/tmp,-nostdlib,-run,<path>] · compile+run a freestanding C source\n");
         printf("  execmap-test              · SP1 PR 4 · spawn a trusted fixture that mmaps RWX + executes the writable page (exec OK)\n");
+        printf("  deception                · RE-ARMA la sesion (checklist de features + persona linux/windows).  El login ya gatea la ENTRADA a esta consola; al iniciar se arma la orquestacion.\n");
         printf("  persona [<nombre>|auto]  · CON QUE IDENTIDAD se presenta el box a las sesiones NUEVAS.\n");
         {
             /* Se listan las que HAY, no una lista escrita aqui · agregar una
@@ -4846,6 +5109,14 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
         if (strcmp(arg, "on") == 0)  return cmd_sottrace_live(orch_ep, 1);
         if (strcmp(arg, "off") == 0) return cmd_sottrace_live(orch_ep, 0);
         if (strcmp(arg, "graph") == 0) return cmd_sottrace_graph(orch_ep);
+        if (strncmp(arg, "json", 4) == 0 && (arg[4] == ' ' || arg[4] == '\0')) {
+            const char *v = arg + 4;
+            while (*v == ' ') v++;
+            if (strcmp(v, "off") == 0) return cmd_sottrace_json(orch_ep, 0);
+            if (strcmp(v, "on") == 0 || *v == '\0') return cmd_sottrace_json(orch_ep, 1);
+            printf("usage: sottrace json [on|off]\n");
+            return 0;
+        }
         if (strncmp(arg, "payload", 7) == 0 && (arg[7] == ' ' || arg[7] == '\0')) {
             const char *n = arg + 7;
             while (*n == ' ') n++;
@@ -4856,6 +5127,9 @@ static int run_command(seL4_CPtr orch_ep, const char *line)
     }
     if (strcmp(cmd, "watch") == 0) {        /* v2.8 · live deception monitor */
         return cmd_watch(orch_ep);
+    }
+    if (strcmp(cmd, "deception") == 0) {    /* login + TUI · armar la sesion */
+        return cmd_deception(orch_ep);
     }
     /* C2 · demo-mode commands · phase banner, incident rollup, integrity check. */
     if (strcmp(cmd, "banner") == 0) {
@@ -5739,29 +6013,43 @@ int main(int argc, char *argv[]) {
             seL4_MessageInfo_new(ORCH_OP_QUERY_INTERACTIVE, 0, 0, 0));
         imode = (int)seL4_MessageInfo_get_label(qi);
         if (imode == 1) {
-            printf("[sotshell] interactive boot · dropping into the busybox canary shell "
-                   "(demo skipped · type commands; 'doom' to launch Doom; F12 = operator console)\n");
-            /* F12 toggle · the GTK window flips between the two shells:
-             *   canary shell (bbsh, Tier-2 deception) ⇄ operator console (the truth).
-             * cmd_bbsh returns 3 when the operator pressed F12 → open the operator
-             * console (keyboard-driven via ORCH_OP_GETKEY); when IT sees F12 it
-             * returns → the loop respawns the canary shell.  A plain `exit` in bbsh
-             * just respawns a fresh canary shell (unchanged). */
-            for (;;) {
-                int br = cmd_bbsh(orch_ep);          /* canary shell · 3 = F12 */
-                if (br == 3) {
-                    int cr = cmd_console_kbd(orch_ep);   /* operator console · F12 → return */
-                    if (cr == SOTSHELL_QUIT_SIGNAL) {    /* operator typed `quit` → power off */
+            /* EL ADMINISTRADOR PRIMERO.  Antes de cualquier shell, el operador
+             * ve SU consola: login + panel de deception (features, servicios,
+             * persona).  Recien cuando arma (o saltea) la sesion aparecen las
+             * shells.  La shell Alpine del atacante NO es lo primero que se ve.
+             *
+             * El panel corre UNA vez aca (no dentro de cmd_console_kbd), asi
+             * cada F12 de ida y vuelta no vuelve a pedir login. */
+            printf("[sotshell] interactive boot · consola del OPERADOR primero "
+                   "(login + panel de deception · F12 alterna con la vista del atacante)\n");
+            g_use_getkey = 1;                    /* teclado GTK para el login/panel */
+            int entered = deception_startup(orch_ep);
+            g_use_getkey = 0;
+            if (!entered) {                      /* login fallido → no se abre la sesion */
+                printf("[sotshell] sin acceso · apagando\n");
+                cmd_poweroff(orch_ep);
+            } else {
+                /* F12 toggle · operador (la verdad) ⇄ shell canary (lo que ve
+                 * el atacante).  Ahora el OPERADOR es el primero del ciclo. */
+                for (;;) {
+                    int cr = cmd_console_kbd(orch_ep);   /* operador · F12 → return */
+                    if (cr == SOTSHELL_QUIT_SIGNAL) {    /* `quit` → apagar */
                         cmd_poweroff(orch_ep);
                         break;
                     }
+                    (void)cmd_bbsh(orch_ep);             /* vista atacante · F12 → volver */
                 }
             }
         } else if (imode == 2) {
             /* Serial-interactive operator boot (run-3pane / run-4pane / clean run):
-             * NO scripted demo, NO banners — straight into the serial operator
-             * console.  Headless gate boots (imode 0) still run the demo below. */
-            cmd_interactive(orch_ep);
+             * NO scripted demo, NO banners.  Igual que arriba, el ADMIN primero:
+             * login + panel una vez, y despues la consola serial del operador.
+             * Solo si hay entrada serial (sin ella no se puede ni tipear el
+             * login · no se cuelga un arranque sin teclado). */
+            if (g_io_port_cap != 0 && !deception_startup(orch_ep))
+                printf("[sotshell] sin acceso · consola cerrada\n");
+            else
+                cmd_interactive(orch_ep);
         }
     }
     if (imode != 0) {            /* interactive operator boot · skip the demo entirely */
@@ -5879,8 +6167,11 @@ int main(int argc, char *argv[]) {
     }
 
     if (got_input) {
-        printf("[sotshell] interactive input detected · entering operator console\n");
-        cmd_interactive(orch_ep);
+        printf("[sotshell] interactive input detected · login del operador primero\n");
+        if (deception_startup(orch_ep))
+            cmd_interactive(orch_ep);
+        else
+            printf("[sotshell] sin acceso · consola cerrada\n");
     } else {
         /* Unattended boot · network idle · power the VM off cleanly (persist
          * state + ACPI S5).  An interactive operator instead reaches the

@@ -72,6 +72,13 @@ static inline uint64_t tcp_rdtsc(void) {
  * it — see tcp.c), so a banner-stuck SSH conn finally ages out. The live interactive
  * shell is exempt (tcp_conn_protected). */
 #define TCP_IDLE_TICKS       30000u
+/* CEILING on the live-shell exemption.  The interactive shell must survive the
+ * 30 s window (a real session is idle between keystrokes), but the honeypot
+ * serves ONE shell at a time: a session held open and left idle keeps the only
+ * slot and the sensor stops serving anyone else — a self-DoS that costs an
+ * attacker nothing.  No data at all for this long means the session is over,
+ * protected or not. */
+#define TCP_PROTECTED_MAX_IDLE_TICKS  600000u   /* 10 min */
 /* CLOSE_WAIT completion · the peer FIN'd us and the deception reply already went out, but
  * the honey "app" never calls close — so a couple seconds after the peer's FIN, complete
  * the passive close ourselves (FIN → LAST_ACK).  Without it conns leak in CLOSE_WAIT, where
@@ -131,21 +138,25 @@ void tcp_timer_tick(void)
                 printf("[tcp-timer] retx conn=%d seq=%u len=%u (try %u/%u)\n",
                        iter_state,
                        (unsigned)conn->snd_una,
-                       (unsigned)conn->tx_len,
+                       (unsigned)(conn->rt_len > conn->snd_una - conn->rt_seq
+                                   ? conn->rt_len - (conn->snd_una - conn->rt_seq) : 0),
                        (unsigned)conn->retx_count, (unsigned)TCP_RETX_MAX);
                 /* tcp_send_segment refreshes conn->last_tx_ms internally, so
                  * we won't busy-loop retransmitting on the next tick. */
-                tcp_send_segment(conn, conn->tx_flags,
-                                 conn->tx_buf, conn->tx_len);
+                tcp_retransmit_from_una(conn);
             }
             /* IDLE REAP · ESTABLISHED with no unACKed data, silent for too long, and
              * not the protected live shell → a stuck/abandoned conn leaking a slot. */
             else if (conn->state == TCP_STATE_ESTABLISHED &&
                      conn->snd_una == conn->snd_nxt &&
-                     (now - conn->last_tx_ms) > TCP_IDLE_TICKS &&
-                     !tcp_conn_protected(conn->conn_id)) {
-                printf("[tcp-timer] conn=%d idle %u ticks (no progress) · stuck/abandoned · RST + free\n",
-                       iter_state, (unsigned)(now - conn->last_tx_ms));
+                     ((now - conn->last_tx_ms) > TCP_PROTECTED_MAX_IDLE_TICKS ||
+                      ((now - conn->last_tx_ms) > TCP_IDLE_TICKS &&
+                       !tcp_conn_protected(conn->conn_id)))) {
+                printf("[tcp-timer] conn=%d idle %u ticks%s · RST + free\n",
+                       iter_state, (unsigned)(now - conn->last_tx_ms),
+                       tcp_conn_protected(conn->conn_id)
+                           ? " (live shell past the exemption ceiling · freeing the slot)"
+                           : " (no progress) · stuck/abandoned");
                 tcp_send_segment(conn, TCP_FLAG_RST, NULL, 0);
                 tcp_conn_free(conn);
                 break;

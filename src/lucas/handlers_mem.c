@@ -415,6 +415,66 @@ int lucas_lazy_back_page(lucas_state_t *st, uintptr_t fault_vaddr) {
     return lucas_lazy_back_page_ex(st, fault_vaddr, 0);
 }
 
+/* ------------------------------------------------------------------ *
+ * brk demand-back · repair a hole inside the heap the guest owns.     *
+ *                                                                     *
+ * brk() maps eagerly, so a fault inside [brk_base, brk_top) should be *
+ * impossible — yet a secondary (pthread) thread reading a main-arena  *
+ * pointer faulted on a brk page that lucas claimed mapped (real       *
+ * opensuse-leap-zypper's libzypp worker → SIGSEGV on `zypper lr`).    *
+ * Linux keeps the ENTIRE program break accessible as anonymous zero,  *
+ * so the correct answer to a fault below the break is to back it, not *
+ * to kill the box.  This maps a single zero page at the fault and is  *
+ * bounded to the guest's own break: a fault AT OR ABOVE brk_top is a  *
+ * genuine over-read (Linux would SIGSEGV too) and is left to the      *
+ * caller's fatal path.  Returns 0 if backed/handled, -1 otherwise.    */
+int lucas_brk_back_page(lucas_state_t *st, uintptr_t fault_vaddr) {
+    if (st->brk_base == 0) return -1;
+    uintptr_t page = fault_vaddr & ~0xFFFUL;
+    /* Bounded to the guest's actual heap [brk_base, brk_top): repairs a hole
+     * inside memory the guest legitimately owns.  A fault AT OR ABOVE brk_top
+     * is a genuine over-read (Linux would SIGSEGV too) and is left fatal —
+     * zeroing it does NOT help the real zypper case (libzypp reads a wild
+     * pointer ~1 MB past its break, and a zero there just becomes a NULL call),
+     * and backing the whole band would mask heap over-reads for every guest. */
+    if (page < st->brk_base || page >= st->brk_top) return -1;
+
+    /* Already mapped (the common, non-hole case)?  Nothing to do. */
+    if (lucas_is_real_frame(vspace_get_cap(&st->client_vspace_abs, (void *)page)))
+        return 0;
+
+    reservation_t res = vspace_reserve_range_at(&st->client_vspace_abs,
+                                                (void *)page, 4096,
+                                                seL4_ReadWrite, 1);
+    if (res.res == NULL) {
+        printf("[brk-back] pid=%d reserve_at(0x%lx) failed\n",
+               st->synthetic_pid, (unsigned long)page);
+        return -1;
+    }
+    int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
+                                        (void *)page, 1, 12, res);
+    if (err) {
+        printf("[brk-back] pid=%d new_pages(0x%lx) err=%d\n",
+               st->synthetic_pid, (unsigned long)page, err);
+        vspace_free_reservation(&st->client_vspace_abs, res);
+        return -1;
+    }
+    /* Zero the fresh page · a heap page the guest believes it already owns
+     * must read as zero, not as whatever frame the vka just handed back. */
+    seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page);
+    void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
+                                        frame, seL4_PageBits);
+    if (local) {
+        memset(local, 0, 4096);
+        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+    }
+    printf("[brk-back] pid=%d backed heap page @ 0x%lx %s (base=0x%lx top=0x%lx)\n",
+           st->synthetic_pid, (unsigned long)page,
+           page >= st->brk_top ? "above-break" : "hole",
+           (unsigned long)st->brk_base, (unsigned long)st->brk_top);
+    return 0;
+}
+
 /* ===================================================================== *
  * Wine-prep · logical address-space RESERVATIONS (state.h resv_regions). *
  *                                                                        *

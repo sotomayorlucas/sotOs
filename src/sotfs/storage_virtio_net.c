@@ -421,11 +421,9 @@ void virtio_net_get_mac(uint8_t out[6])
  * reuse the same slot (single-entry avail ring pattern that is sufficient
  * for synchronous one-at-a-time transmit).
  *
- * We do NOT poll the used ring after notifying the device.  QEMU processes
- * the TX descriptor synchronously with the MMIO/IOPort notify, so by the
- * time Out16 returns the frame has been placed in the TAP/user-net socket.
- * A proper implementation (-3-Phase-B) would poll the used ring and
- * recycle descriptors, but for the minimal case with one slot this is safe.
+ * The used ring is polled BEFORE the next frame reuses the buffer (see below): the
+ * old assumption that QEMU consumes the descriptor synchronously with the notify is
+ * false under KVM and lost frames.
  */
 int virtio_net_tx(const uint8_t *frame, size_t len)
 {
@@ -435,6 +433,34 @@ int virtio_net_tx(const uint8_t *frame, size_t len)
     if (g_vn_tx_buf_vaddr == NULL || g_vn_tx_queue_vaddr == NULL) {
         printf("[virtio-net] tx: queues not initialised\n");
         return -1;
+    }
+
+    /* The scratch buffer and descriptor 0 are shared by EVERY frame, so the device must be
+     * done with the previous one before we overwrite them.  QEMU does NOT process the kick
+     * synchronously (ioeventfd / another thread under KVM): a late device read two kicks off
+     * the same overwritten descriptor = the first frame lost, the second sent twice ~10 us
+     * apart (captured in a pcap: HUECO + REPITE INMEDIATO).  Wait for the used ring to catch
+     * up with what we published (legacy layout: used ring at ALIGN(desc + avail, 4096)). */
+    {
+        static uint16_t g_tx_published = 0;             /* frames handed to the device */
+        size_t used_off = ((size_t)g_vn_tx_qsz * sizeof(vnet_desc_t) +
+                           6u + 2u * g_vn_tx_qsz + 4095u) & ~(size_t)4095u;
+        volatile uint16_t *tx_used_idx =
+            (volatile uint16_t *)((uint8_t *)g_vn_tx_queue_vaddr + used_off + 2);
+        uint32_t spins = 0;
+        while (*tx_used_idx != g_tx_published && spins < 20000000u) {
+            __asm__ volatile("pause" ::: "memory");
+            spins++;
+        }
+        if (*tx_used_idx != g_tx_published) {
+            static int warned;
+            if (!warned++)
+                printf("[virtio-net] tx: device did not consume the previous frame "
+                       "(used=%u published=%u) · sending anyway\n",
+                       (unsigned)*tx_used_idx, (unsigned)g_tx_published);
+            g_tx_published = *tx_used_idx;              /* resync, do not deadlock the stack */
+        }
+        g_tx_published++;
     }
 
     /* Build virtio_net_hdr (zeroed) + Ethernet frame in the scratch buffer. */

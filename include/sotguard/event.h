@@ -59,7 +59,23 @@ typedef enum {
     SG_EV_PERSISTENCE_INSTALL   = 23, /* sottrace · Tier-2 persistence-path install (crontab/etc) contained */
     SG_EV_PACKAGE_INSTALL       = 24, /* sottrace · Tier-2 apk/pkg install into the contained per-session upper */
     SG_EV_LIFECYCLE_STATE       = 25, /* sottrace · sotbox lifecycle state old->new */
+    SG_EV_INPUT_CADENCE         = 26, /* sottrace · one attacker input LINE, with its typing shape */
+    SG_EV_LATERAL_PIVOT         = 27, /* sottrace · attacker pivoted to a neighbour (decoy host) */
 } sotguard_event_type_t;
+
+/* SG_EV_INPUT_CADENCE flags (detail.cadence.flags). */
+#define SOT_CAD_F_LINE_END   0x1u   /* the line was terminated by CR/LF (a submitted command) */
+#define SOT_CAD_F_TRUNCATED  0x2u   /* flushed on the byte cap, not on a line end */
+#define SOT_CAD_F_CTRL       0x4u   /* carried a control byte other than CR/LF/backspace */
+/* ARRIVAL-side sample: one inbound TCP segment of attacker input, stamped when
+ * it landed on the wire.  Without this flag the event is a CONSUMPTION-side line,
+ * stamped when the canary shell got around to reading it — which measures the
+ * shell's schedule, not the attacker's.  Measured: consumption-side pacing has a
+ * ~4.2 ms/byte floor (the per-read fault round-trip) that compresses the
+ * human/agent separation from ~10^5 down to ~36x, and reports a 2 s pause
+ * between commands as 0.16 s.  Timing features belong on the arrival samples;
+ * corrections and line boundaries only exist on the consumption ones. */
+#define SOT_CAD_F_SEGMENT    0x8u
 
 /* sotguard_emit accepts ONLY kinds 1..SG_EV_CANARY_READ (the security/
  * correlation + WAL ring). The sottrace kinds (SG_EV_SYSCALL_ENTER/EXIT/
@@ -133,6 +149,20 @@ typedef struct {
         struct { char domain[64]; uint32_t ip_be; } dns;
         struct { uint32_t sysno; int64_t ret; uint64_t rip; uint64_t args[6]; } syscall; /* 72B < fs's 80B */
         struct { uint32_t old_tier; uint32_t new_tier; } tier;                            /* 8B */
+        /* One attacker input line and the SHAPE of how it was typed.  Every
+         * duration is raw TSC ticks: a ratio of two of them (max_gap/span) is
+         * independent of the TSC frequency, so the classifier never has to know
+         * it.  A human leaves real gaps between keystrokes because the ring is
+         * empty between them; an agent's whole line is already in the ring, so
+         * span and max_gap collapse toward zero. */
+        struct {
+            uint64_t bytes;        /* bytes in the line (backspaces included)   */
+            uint64_t span_ticks;   /* first byte -> last byte of THIS line      */
+            uint64_t max_gap_ticks;/* largest inter-byte gap inside the line    */
+            uint64_t idle_ticks;   /* previous line's last byte -> this first   */
+            uint32_t backspaces;   /* DEL/BS seen in the line                   */
+            uint32_t flags;        /* SOT_CAD_F_*                               */
+        } cadence;                                                                        /* 40B */
     } detail;
 } sotguard_event_t;
 

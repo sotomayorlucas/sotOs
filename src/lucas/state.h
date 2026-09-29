@@ -914,6 +914,23 @@ typedef struct lucas_state {
      * vim child inherits the session and its `:w` edits read back within the
      * session while the base canary file stays pristine. */
     uint32_t    cow_session;
+    /* lateral pivot · set when `ssh <neighbour>` swapped this session's persona
+     * for a decoy host, so exiting the remote shell comes back to the first one.
+     * Profile+tier only: the full persona is re-looked-up, which keeps this
+     * header free of the persona struct. */
+    uint8_t     pivot_restore_valid;
+    uint8_t     pivot_prev_profile;
+    uint8_t     pivot_prev_tier;
+    /* The pid that performed the pivot.  Without this, a forked CHILD inherits
+     * pivot_restore_valid and its exit restores the persona — busybox forks one
+     * child per command, so the very first command undid the pivot before the
+     * attacker could see anything, five times over. */
+    uint32_t    pivot_owner_pid;
+    /* ITIMER_REAL / alarm(2) · expiry in lucas_now_realtime() nanoseconds, 0 = disarmed.
+     * Per PROCESS: `fork` copies the whole struct (`*child = *parent`) and MUST reset
+     * these, or a child fires an alarm its parent armed. */
+    int64_t     alarm_deadline_ns;
+    int64_t     alarm_interval_ns;   /* 0 = one-shot */
 
     /* TIER1-REVOKE-GATES · operator-visible counter incremented every
      * time the Tier-1 gates actively deny an escape attempt: a write on

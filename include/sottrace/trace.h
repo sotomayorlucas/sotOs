@@ -100,6 +100,16 @@ void trace_emit_input_inject(int slot, uint16_t conn_id, uint32_t n_events);
 /* sottrace · P2b · a fork-bomb cell was detected and quarantined/terminated.
  * synthetic_pid is the offending cell's display pid; attempts is its fork/clone count. */
 void trace_emit_forkbomb_quarantined(int slot, uint32_t synthetic_pid, uint32_t attempts);
+/* sottrace · Hito 1 · one attacker input LINE plus the shape of how it was typed
+ * (see include/sottrace/cadence.h for why this is the classifier's raw signal).
+ * Carries no content — the transcript is captured separately. */
+void trace_emit_input_cadence(uint16_t conn_id, uint64_t bytes, uint64_t span_ticks,
+                              uint64_t max_gap_ticks, uint64_t idle_ticks,
+                              uint32_t backspaces, uint32_t flags);
+/* sottrace · the attacker tried to move sideways.  `decoy` is the persona they
+ * landed on, or "" when the target was not a known neighbour and got the
+ * locked-down answer instead.  Either way the ATTEMPT is the finding. */
+void trace_emit_lateral_pivot(uint16_t conn_id, const char *target, const char *decoy);
 void trace_emit_isolated_write_drop(int slot, uint32_t synthetic_pid, const char *path);
 /* sottrace · a Tier-2 sotbox opened a persistence-sensitive path (crontab, init,
  * cron.d, …) write-intent — the install is contained; surfaced distinctly in the
@@ -135,6 +145,23 @@ void sottrace_drain_to_serial(void);
  * Shared by the live drain; exposed for the host unit test. */
 void sottrace_format_line(char *buf, size_t n, const sotguard_event_t *e);
 
+/* Structured-export toggle for the live drain. Default 0 → the human-readable
+ * line above (a normal boot stays byte-identical). Flipped by `sottrace json
+ * on`/`off`; the drain then renders sottrace_format_json instead, so the same
+ * ring feeds an operator terminal OR a SIEM/provenance ingest with no second
+ * producer and no extra copy of the event. */
+extern int g_trace_json;
+
+/* Format ONE event as a single OCSF-shaped JSON object (NDJSON: no trailing
+ * newline, no embedded newline). Exposed for the host unit test.
+ *
+ * Deliberately NOT emitting an OCSF `time`: the ring carries a monotonic TSC,
+ * not wall-clock, so the raw counter goes to `unmapped.tsc` and the host-side
+ * consumer stamps `time` from the periodic "[sottrace] tsc-anchor" line
+ * (sottrace_emit_tsc_anchor). Inventing an epoch here would be a lie a SIEM
+ * would happily index. */
+void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e);
+
 /* v2.8 · clean, severity-tagged dashboard line for the operator `watch` monitor
  * (no raw tsc/hex).  Sets buf[0]='\0' for events not worth surfacing. */
 void sottrace_format_dashboard_line(char *buf, size_t n, const sotguard_event_t *e);
@@ -147,6 +174,14 @@ void sottrace_set_fb_sink(void (*fn)(const char *line));
  * orch points this at COM2 (com2_trace_sink) so the audit stream gets its own
  * terminal instead of interleaving with the operator console on COM1. */
 void sottrace_set_text_sink(void (*fn)(const char *line));
+
+/* Non-zero when a dedicated sink is registered (COM2). With no sink the drain
+ * falls back to printf on COM1, which sotshell and the guest also write to —
+ * and the serial is NOT atomic between processes, so a long line can be cut in
+ * half by another process's printf. A mangled human line is merely ugly; a
+ * mangled JSON line does not parse, so the structured export checks this and
+ * warns the operator instead of quietly producing a corrupt stream. */
+int sottrace_has_text_sink(void);
 
 /* Emit a "[sottrace] tsc-anchor tsc=<TSC>\n" serial line. The host stamps it
  * with its own wall-clock on read, giving a coarse per-boot TSC<->wall map. */

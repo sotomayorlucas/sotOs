@@ -27,9 +27,9 @@ share_dir = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else ""
 bin_dir   = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else ""
 tcc_dir   = sys.argv[6] if len(sys.argv) > 6 and sys.argv[6] else ""
 
-SYSROOT_OFFSET = 116 * 1024 * 1024          # SOTFS_SYSROOT_OFFSET (…->96->116 MiB · el binstore crecio 20 para los binarios reales de systemctl/ss/curl/openssl)
+SYSROOT_OFFSET = 188 * 1024 * 1024          # SOTFS_SYSROOT_OFFSET (…->96->116->188 MiB · el binstore crecio a 160 para el set base completo de las 4 personas · MUST match layout.h)
 DATA_OFFSET    = SYSROOT_OFFSET + 512 * 1024 # SOTFS_SYSROOT_DATA_OFFSET (64K -> 512K header+table area)
-REGION_END     = SYSROOT_OFFSET + 240 * 1024 * 1024  # SOTFS_SYSROOT_REGION_BYTES (… -> 160 -> 180 MiB · el cierre de systemctl/curl/openssl de dos distros)
+REGION_END     = SYSROOT_OFFSET + 320 * 1024 * 1024  # SOTFS_SYSROOT_REGION_BYTES (… -> 160 -> 180 MiB · el cierre de systemctl/curl/openssl de dos distros)
 MAGIC, VERSION = 0x52535953, 1
 MAX_ENTRIES, NAME = 2048, 192               # SOTFS_SYSROOT_MAX_ENTRIES / SOTFS_SYSROOT_PATH_BYTES
 DIR, FILE, LNK = 0, 1, 2                    # mirrors SOTFS_SYSROOT_TYPE_{DIR,FILE,LNK}

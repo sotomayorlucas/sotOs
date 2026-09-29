@@ -1,0 +1,49 @@
+---
+tipo: componente
+area: nucleo
+tags: [componente, nucleo, orch]
+estado: completo
+---
+
+# orch · orquestador
+
+**orch** (`src/orch/`, binario `sotOs-lucas-orch`) es el corazón de sotOs. Es hijo de `root` (no el root task) y posee el **loop de IPC principal** y el **loop de faults compartido**.
+
+## Responsabilidad
+
+- Hospedar la maquinaria de **sotBoxes**: construye `allocman`/`vka` desde los untypeds delegados, lanza ELF (Linux) o PE (daVE), y atiende sus syscalls vía el fault EP badgeado.
+- Ser el **dispatcher** de la API del orquestador: `BOOTSTRAP`, `SPAWN`, `SHUTDOWN` + opcodes de WAL, persistencia, audit, anomaly, sotabi.
+- Albergar **sotfs** (VFS transaccional) y **sotnet** (red).
+
+## Archivos clave
+
+| Archivo | Qué hace | Detalle |
+|---|---|---|
+| `main.c` | bucle de despacho sobre el EP escuchado | `seL4_Recv`, desempaqueta `MR(0)` → handler |
+| `bootstrap.c` | allocman/vka desde untypeds delegados | pool estático de 512 KiB, "watermark chunks" |
+| `dave_box.c` | caja ABI NT (daVE) | misma ranura de sotbox; `ms_abi`, despacho `Nt*` |
+| `execve.c` | `execve()` | reemplaza imagen, mismo TCB/CSpace/pid |
+| `fault_loop.c` | loop compartido | `seL4_NBRecv` + badge → `lucas_handle_one_fault` |
+| `spawn.c` / `fork.c` | lanzar / clonar sotBox | fork copia vspace eager |
+| `sotbox_table.c` | `g_slots[]` (badge → `lucas_state_t`) | badge = slot_index + 1 |
+| `arena.c` | vka por sotBox | slots de CNode, LIFO |
+| `shm_pool.c` | SHM compositor (Wayland L13) | cap-copy RO, cero copias |
+| `canary_screenshot.c` | captura canaria (L14a) | frame GNOME horneado, RO en el cliente |
+| `console_fb.c` + `virtio_*` | E/S gráfica y de entrada | teclado/ratón/GPU |
+| `sotguard_pump.c` | poll del anillo de sotguard | ventana de poll 16 |
+| `procd_client.c` | cliente RPC hacia procd | `orch_procd_spawn/fork/exit/wait/exec` |
+| `tpm.c` | driver TPM 2.0 | `tpm_pcr_extend`, `tpm-quote` |
+| `vdso_map.c` | inyecta vDSO/vvar | `AT_SYSINFO_EHDR` |
+| `cap_invariants.c` | espejo de `CSpaceLifecycle.tla` | `sotos_cap_alloc/release/check` |
+| `serial_aux.c` | UARTs COM2/COM3 | COM2 = audit, COM3 = firehose |
+| `lwip_egress.c` | glue de salida lwIP | apk/apt/pip |
+
+## La división orch/procd
+
+> orch hace la **mecánica** seL4 (spawn, fork, mapeo, faults); procd hace el **accounting** (slot, pid, tier, functor, pledge). Un hecho, un dueño.
+
+## El fault loop
+
+`orch_fault_loop` recibe faults de **todos** los sotBoxes por el fault EP badgeado; `badge = slot_index + 1` identifica cuál falló. `orch_fault_loop_set_owner_pid` — la sesión termina al salir su "owner pid".
+
+Ver [[root]], [[procd]], [[04 LucAs/LucAs|LucAs]], [[09 Validacion/TLA+ e Isabelle|TLA+]].

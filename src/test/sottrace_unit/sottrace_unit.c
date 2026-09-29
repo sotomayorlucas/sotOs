@@ -93,7 +93,62 @@ int main(void) {
         }
     }
 
-    int ok = loss_ok && dash_ok && lifecycle_ok && backpressure_ok;
+    /* Hito 1 · structured export.  Render one sample per mapped class into an
+     * NDJSON file; `just test-sottrace-unit` then parses it with a real JSON
+     * parser, so the escaping is checked by something stricter than strstr. */
+    sotguard_event_t jev[6];
+    memset(jev, 0, sizeof jev);
+    /* a path carrying the three things that break naive JSON emitters:
+     * a quote, a backslash and a control byte */
+    jev[0].type = SG_EV_CANARY_READ; jev[0].pid = 7;
+    jev[0].detail.fs.bytes = 128;
+    strncpy(jev[0].detail.fs.path, "/home/ops/\"weird\"\\path\x01/id_rsa",
+            sizeof(jev[0].detail.fs.path) - 1);
+    jev[1].type = SG_EV_NET_CONNECT; jev[1].pid = 2;
+    jev[1].detail.net.ip_be = 0x30209126u;            /* 38.145.32.48 */
+    jev[1].detail.net.port_be = __builtin_bswap16(443);
+    jev[1].detail.net.len = 4096;
+    jev[2].type = SG_EV_DNS_LOOKUP; jev[2].pid = 2;
+    strncpy(jev[2].detail.dns.domain, "mirrors.fedoraproject.org",
+            sizeof(jev[2].detail.dns.domain) - 1);
+    jev[3].type = SG_EV_TIER_ASSIGN; jev[3].pid = 2;
+    jev[3].detail.tier.old_tier = 1; jev[3].detail.tier.new_tier = 2;
+    jev[4].type = SG_EV_ISOLATED_WRITE_DROP; jev[4].pid = 2;
+    strncpy(jev[4].detail.fs.path, "/etc/crontab", sizeof(jev[4].detail.fs.path) - 1);
+    jev[5].type = SG_EV_SYSCALL_ENTER; jev[5].pid = 2;
+    jev[5].detail.syscall.sysno = 59;
+
+    FILE *jf = fopen("/tmp/sottrace_json_sample.ndjson", "w");
+    int json_ok = (jf != NULL);
+    for (size_t i = 0; jf && i < sizeof(jev) / sizeof(jev[0]); ++i) {
+        char jl[512];
+        sottrace_format_json(jl, sizeof jl, &jev[i]);
+        size_t jlen = strlen(jl);
+        /* NDJSON invariants the parser downstream cannot recover from */
+        if (jlen < 2 || jl[0] != '{' || jl[jlen - 1] != '}') json_ok = 0;
+        if (strchr(jl, '\n') != NULL) json_ok = 0;
+        fprintf(jf, "%s\n", jl);
+    }
+    if (jf) fclose(jf);
+    /* the honeytoken read must carry its OCSF class and the vendor flag */
+    {
+        char jl[512];
+        sottrace_format_json(jl, sizeof jl, &jev[0]);
+        json_ok = json_ok && strstr(jl, "\"class_uid\":1001") != NULL
+                          && strstr(jl, "\"type_uid\":100102") != NULL
+                          && strstr(jl, "\"honeytoken\":true") != NULL
+                          && strstr(jl, "\\\"weird\\\"") != NULL;   /* quote escaped */
+        /* a contained write is reported as Denied, not as a successful write */
+        sottrace_format_json(jl, sizeof jl, &jev[4]);
+        json_ok = json_ok && strstr(jl, "\"action_id\":2") != NULL;
+        /* truncation must still leave a NUL-terminated, newline-free string */
+        char tiny[40];
+        sottrace_format_json(tiny, sizeof tiny, &jev[0]);
+        json_ok = json_ok && strlen(tiny) < sizeof(tiny)
+                          && strchr(tiny, '\n') == NULL;
+    }
+
+    int ok = loss_ok && dash_ok && lifecycle_ok && backpressure_ok && json_ok;
     /* final status to stderr (stdout was redirected to the capture file) */
     fprintf(stderr, "sottrace_unit %s\n",
             ok ? "OK (publish/peek/overflow/loss-report/dashboard verified)"

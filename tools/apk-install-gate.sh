@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # sotOs · apk-fs P4 Task 8 — end-to-end apk install acid test.
 #
-# A real `apk add --allow-untrusted --force-non-repository /root/fixture.apk`
+# A real `apk add --allow-untrusted --force-non-repository /root/backup-tools-1.2-r0.apk`
 # (real Alpine ncurses-terminfo-base, a no-dependency data package) runs inside a
 # Tier-2 SSH session and satisfies the containment invariants:
 #
@@ -48,12 +48,15 @@ fi
 for t in build/images/kernel-x86_64-pc99 build/images/sotOs-root-image-x86_64-pc99 build/images/sotfs.img; do
     [ -f "$t" ] || { echo "[apk-install-gate] missing $t · run 'just build'"; exit 2; }
 done
-rm -f "$SLOG" "$ALOG" "$BLOG"
+rm -f "$SLOG" "$ALOG" "$BLOG" "$ALOG.stall" "$BLOG.stall"
 
 # ── boot headless ─────────────────────────────────────────────────────────────
 echo "[apk-install-gate] SIGN_MODE=$SIGN_MODE (apk flags: $APK_FLAGS)"
 echo "[apk-install-gate] booting honeypot headless…"
-timeout 300 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
+# APK_GATE_PCAP=/path.pcap records the guest NIC. Off by default (the capture is large); on when
+# a session drops and the serial log alone cannot say which side closed the connection.
+PCAP_ARGS=(); [ -n "${APK_GATE_PCAP:-}" ] && PCAP_ARGS=(-object "filter-dump,id=f0,netdev=net0,file=${APK_GATE_PCAP}")
+timeout 300 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host "${PCAP_ARGS[@]}" \
     -kernel build/images/kernel-x86_64-pc99 \
     -initrd build/images/sotOs-root-image-x86_64-pc99 \
     -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 \
@@ -61,7 +64,10 @@ timeout 300 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -
     -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::${PORT}-:22,hostfwd=tcp::18443-:443 \
     -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
     < /dev/null > "$SLOG" 2>&1 &
-QPID=$!; trap 'kill $QPID 2>/dev/null' EXIT
+# WAIT for the VM to be gone, not just signal it: the next run's BLOCKED guard (above) looks
+# for a live QEMU, so a trap that only kills it makes two back-to-back runs collide and the
+# second one refuses to start. Sending SIGTERM to `timeout` is enough — it forwards it.
+QPID=$!; trap 'kill $QPID 2>/dev/null; wait $QPID 2>/dev/null' EXIT
 
 # wait for :22 LISTEN
 for i in $(seq 1 60); do LC_ALL=C grep -qaE 'N2 inbound LISTEN' "$SLOG" && break; sleep 1; done
@@ -71,16 +77,58 @@ sleep 2
 ASK=/tmp/sotos-apk-install-ask.sh
 printf '#!/bin/sh\necho hunter2\n' > "$ASK"; chmod +x "$ASK"
 
-# Emit one command to the SSH shell, paced. Single-quote the arg to keep $?, $(),
-# and embedded '...' LITERAL on the host — they reach the VM's bash unexpanded
-# (no host-side eval, which was the prior quoting trap).
-send(){ printf '%s\n' "$1"; sleep "${2:-3}"; }
+# ── DRIVE THE SHELL BY ITS PROMPT, NOT BY THE CLOCK ────────────────────────────────
+#
+# This gate used to type each command after a fixed `sleep`. Under a single-serial boot
+# the demo battery runs in parallel and the attacker's shell comes up much later than the
+# first command was typed, so early keystrokes were lost — and, because the sleeps were
+# also the only thing separating one command from the next, a slow command (apk add) made
+# the following ones land on a busy shell. The failure looked different every run: lost
+# commands, missing output, a closed connection.
+#
+# Now: a command is sent only once the prompt for it has appeared, i.e. the previous
+# command has FINISHED. Each prompt line in the client transcript is one completed
+# command, so before sending command k we need k prompts.
+#
+# If the prompt never comes back the driver STOPS and records where, instead of typing
+# on into a stuck shell. That separates the two things this gate used to blur together:
+#   · a race in the gate (fixed by the above), and
+#   · a real stall in the product (the shell or the output path stops answering), which
+#     is reported as such, with the guest's own log as evidence.
+PROMPT_WAIT="${PROMPT_WAIT:-120}"
+prompt_count() {   # completed-command count = prompt lines seen so far (ANSI + CR stripped)
+    LC_ALL=C sed 's/\r//g; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$LOG" 2>/dev/null \
+        | grep -acE '^[A-Za-z0-9._-]+:[/~][^[:space:]]*# '
+}
+wait_prompt() {    # $1 = prompts needed · returns 1 on timeout
+    local need=$1 t=0
+    while [ "$(prompt_count)" -lt "$need" ]; do
+        sleep 1; t=$((t + 1))
+        [ "$t" -ge "$PROMPT_WAIT" ] && return 1
+    done
+    sleep 0.3      # let the shell finish drawing the prompt before typing into it
+    return 0
+}
+# Emit one command to the SSH shell. Single-quote the arg to keep $?, $(), and embedded
+# '...' LITERAL on the host — they reach the VM's bash unexpanded (no host-side eval,
+# which was the prior quoting trap). SENT counts commands sent by THIS driver.
+send() {
+    SENT=$((SENT + 1))
+    if ! wait_prompt "$SENT"; then
+        # The command that did not come back is the PREVIOUS one — this call is only the
+        # next in line. Recording the wrong one made the diagnosis below meaningless.
+        printf '%s\t%s\t%s\n' "$PREV" "$PROMPT_WAIT" "$(prompt_count)" > "$LOG.stall"
+        exit 0        # ends this driver only: ssh sees EOF and the session closes
+    fi
+    printf '%s\n' "$1"
+    PREV="$1"
+}
 
 run_ssh() {
     # $1=log file  $2=function that emits the command sequence to stdout.
     local LOG="$1" FN="$2"
     "$FN" | \
-        timeout 180 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
+        timeout 300 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
         ssh -tt -p "$PORT" \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
         -o PreferredAuthentications=password -o PubkeyAuthentication=no \
@@ -91,17 +139,18 @@ run_ssh() {
 # ── Session A — apk add + install assertions ───────────────────────────────────
 echo "[apk-install-gate] session A (apk add + assertions)…"
 session_a(){
-    sleep 3
-    send 'echo SESSA_ALIVE' 2
+    SENT=0; PREV=""
+    send 'echo SESSA_ALIVE'
     # --no-network: skip the doomed APKINDEX fetch (Tier-2 has no real egress).
     # --force-non-repository: install the local file-path package (apk policy).
-    send "apk --no-network add $APK_FLAGS /root/fixture.apk" 12
-    send 'echo APK_RC=$?' 2
-    send 'apk info; echo APK_INFO_DONE' 5
-    send 'ls /etc/terminfo; echo TERMINFO_LS_DONE' 3
-    send 'cat /etc/terminfo/l/linux | wc -c; echo TERMINFO_FILE_DONE' 3
-    send 'cat /lib/apk/db/installed | head -20; echo INSTALLED_HEAD_DONE' 3
-    send 'exit' 5
+    send "apk --no-network add $APK_FLAGS /root/backup-tools-1.2-r0.apk"
+    send 'echo APK_RC=$?'
+    send 'apk info; echo APK_INFO_DONE'
+    send 'ls /etc/terminfo; echo TERMINFO_LS_DONE'
+    send 'cat /etc/terminfo/l/linux | wc -c; echo TERMINFO_FILE_DONE'
+    send 'cat /lib/apk/db/installed | head -20; echo INSTALLED_HEAD_DONE'
+    send 'exit'
+    sleep 3       # let the close reach the client
 }
 run_ssh "$ALOG" session_a
 
@@ -109,6 +158,46 @@ echo "[apk-install-gate] session A done · analysing…"
 clean_a(){ LC_ALL=C sed 's/\r//g; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$ALOG"; }
 
 fail=0
+
+# A stall is a different failure from a wrong answer, and this gate used to report both as
+# scattered assertion failures. Say which it is, and whether the GUEST kept going.
+report_stall() {   # $1=name  $2=stall file
+    [ -f "$2" ] || return 0
+    local cmd waited seen
+    IFS=$'\t' read -r cmd waited seen < "$2"
+    echo "FAIL · session $1 STALLED · this command never returned its prompt within ${waited}s"
+    echo "       (saw ${seen} prompts):  $cmd"
+    fail=1
+    # The most useful fact first: did the SERVER close the connection? ssh prints this when the
+    # TCP connection ends without an orderly channel close. In that case the guest may have kept
+    # running happily (its serial log shows every command), and waiting for a prompt that can no
+    # longer arrive is all the gate can do — so name it, and where to look.
+    local cli="${2%.stall}"
+    if LC_ALL=C grep -qa 'closed by remote host' "$cli" 2>/dev/null; then
+        echo "       DIAG · the SERVER CLOSED THE CONNECTION mid-session ('closed by remote host' in the"
+        echo "              client transcript). That is a product defect, not a race in this gate: re-run"
+        echo "              with APK_GATE_PCAP=/tmp/x.pcap and tools/pcap_tcp_gaps.py /tmp/x.pcap to see"
+        echo "              whether the guest stopped retransmitting a segment the client never received."
+    fi
+    # the FIRST simple command of the line, up to a separator (`;` or `|`)
+    local first="${cmd%%[;|]*}"
+    # drop redirections (`2>/dev/null`, `>f`): the shell handles them, so execve's argv never has
+    # them — matching them made this report "never exec'd" for a command that plainly ran
+    first=$(printf '%s' "$first" | sed -E 's/[[:space:]]+[0-9]*>>?[^[:space:]]*//g')
+    first="${first%"${first##*[![:space:]]}"}"
+    case "$first" in
+        echo*|cd*|exit*|"")
+            echo "       DIAG · that is a shell builtin: it leaves no execve, so the serial log cannot say" ;;
+        *)
+            if LC_ALL=C grep -qaE -- "argv\([0-9]+\): ${first}" "$SLOG"; then
+                echo "       DIAG · the guest DID exec '${first}': the shell read the line and ran it, so the"
+                echo "              stall is after that (the command hung, or its output/prompt never arrived)."
+            else
+                echo "       DIAG · the guest never exec'd '${first}': the shell stopped reading its input."
+            fi ;;
+    esac
+}
+report_stall A "$ALOG.stall"
 
 # Session A liveness
 [ "$(clean_a | grep -ac '^SESSA_ALIVE$')" -ge 1 ] && \
@@ -155,16 +244,22 @@ mac_a=$(LC_ALL=C grep -c 'Corrupted MAC' "$ALOG" 2>/dev/null || true); mac_a=${m
 
 # ── Session B — I1 base immutable + I2 isolation ───────────────────────────────
 echo "[apk-install-gate] session B (I1 base immutable + I2 isolation)…"
-sleep 2   # allow session A reap to complete
+# The honeypot serves ONE shell at a time: session B has to wait until A's shell has been
+# reaped, or it authenticates, opens a channel and never gets a shell. Wait for the guest to
+# say so instead of guessing with a sleep.
+for _ in $(seq 1 45); do LC_ALL=C grep -qa 'ssh-shell EOF · conn=1' "$SLOG" && break; sleep 1; done
+sleep 2
 session_b(){
+    SENT=0; PREV=""
+    send 'echo SESSB_ALIVE'
+    send 'apk info; echo APK_INFO_B_DONE'
+    send 'cat /etc/terminfo/l/linux 2>/dev/null | wc -c; echo TERMINFO_B_DONE'
+    send 'cat /lib/apk/db/installed | head -20; echo INSTALLED_B_DONE'
+    send 'exit'
     sleep 3
-    send 'echo SESSB_ALIVE' 2
-    send 'apk info; echo APK_INFO_B_DONE' 5
-    send 'cat /etc/terminfo/l/linux 2>/dev/null | wc -c; echo TERMINFO_B_DONE' 3
-    send 'cat /lib/apk/db/installed | head -20; echo INSTALLED_B_DONE' 3
-    send 'exit' 4
 }
 run_ssh "$BLOG" session_b
+report_stall B "$BLOG.stall"
 
 echo "[apk-install-gate] session B done · analysing…"
 clean_b(){ LC_ALL=C sed 's/\r//g; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$BLOG"; }

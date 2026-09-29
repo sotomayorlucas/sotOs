@@ -205,6 +205,13 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
                      const uint8_t *data, size_t data_len)
 {
     if (!conn) return -1;
+    return tcp_send_segment_at(conn, flags, conn->snd_nxt, data, data_len);
+}
+
+int tcp_send_segment_at(struct tcp_conn *conn, uint8_t flags, uint32_t seq,
+                        const uint8_t *data, size_t data_len)
+{
+    if (!conn) return -1;
     /* JA3S Fase 2 · TCP options.  A passive-open SYN-ACK (SYN|ACK) MIRRORS the
      * client's offered SACK/WS/TS like real Linux — a bare MSS-only client SYN
      * gets an MSS-only SYN-ACK (the over-advertisement tell), a rich SYN gets the
@@ -275,7 +282,7 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
     /* TCP */
     tcp->src_port  = conn->local_port_be;
     tcp->dst_port  = conn->remote_port_be;
-    tcp->seq       = tcp_htonl_(conn->snd_nxt);
+    tcp->seq       = tcp_htonl_(seq);
     tcp->ack       = tcp_htonl_(conn->rcv_nxt);
     tcp->data_off  = (uint8_t)(((20 + opt_len) / 4) << 4);
     tcp->flags     = flags;
@@ -332,6 +339,24 @@ int tcp_send_segment(struct tcp_conn *conn, uint8_t flags,
         conn->last_tx_ms = tcp_now_ms();
 
     return virtio_net_tx(frame, pkt_len);
+}
+
+/* Resend the oldest unACKed segment at ITS sequence number (snd_una).  Before this the
+ * timer re-sent the last segment's payload with seq=snd_nxt: wrong bytes at the wrong
+ * place, so a hole with later data in flight could never be filled. */
+void tcp_retransmit_from_una(struct tcp_conn *conn)
+{
+    if (!conn) return;
+    uint32_t off = conn->snd_una - conn->rt_seq;
+    if (conn->rt_len > 0 && off < conn->rt_len) {
+        size_t chunk = conn->rt_len - off;
+        if (chunk > TCP_TX_BUF_SIZE) chunk = TCP_TX_BUF_SIZE;
+        tcp_send_segment_at(conn, (uint8_t)(TCP_FLAG_ACK | TCP_FLAG_PSH),
+                            conn->snd_una, conn->rt_buf + off, chunk);
+        return;
+    }
+    /* nothing but a SYN / FIN outstanding: resend it (no payload) at snd_una */
+    tcp_send_segment_at(conn, conn->tx_flags, conn->snd_una, NULL, 0);
 }
 
 /* ------------------------------------------------------------------ */

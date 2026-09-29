@@ -450,6 +450,23 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
     if (strcmp(base, "busybox-static.bin") != 0) {
         uint64_t off = 0;
         long sz = binstore_lookup(base, &off);
+        /* PERSONA glibc · CUALQUIER binario importado como `<os_id>-<base>`, no
+         * solo la lista cu[] de arriba: strace, tcpdump, nano, vim, file, gpg,
+         * rsync, lsof, htop, ...  Asi todo lo bajado con persona-import.sh corre
+         * por nombre.  Se prueba antes del nombre pelado para que un Debian corra
+         * SU `find` (debian-find) y no uno suelto de otra familia. */
+        if (sz <= 0) {
+            lucas_persona_t pcx;
+            if (execve_caller_persona(st, &pcx) && pcx.os_id[0] &&
+                strcmp(pcx.libc, "glibc") == 0) {
+                static char pkey[80];
+                int pk = snprintf(pkey, sizeof pkey, "%s-%s", pcx.os_id, base);
+                if (pk > 0 && pk < (int)sizeof pkey) {
+                    long psz = binstore_lookup(pkey, &off);
+                    if (psz > 0) { sz = psz; base = pkey; }
+                }
+            }
+        }
         /* ── EL BINSTORE GUARDA ALGUNAS ENTRADAS CON SUFIJO ───────────────
          *
          * `tcc` esta empaquetado como `tcc.bin` —y asi lo nombran los smoke
@@ -833,11 +850,29 @@ static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
 {
     const int is_dnf = (which != RPMFAC_RPM);
     int want_version = 0, want_qa = 0, want_qi = 0, want_repolist = 0;
+    int want_update = 0, want_meta = 0, want_install = 0, want_remove = 0;
+    const char *inst_pkg = NULL;     /* primer paquete de `dnf install <pkg>` */
     int n_extra = 0;                 /* `rpm -q` acepta VARIOS paquetes */
     const char *qpkg = NULL;
     for (int i = 1; argv && argv[i]; ++i) {
         const char *a = argv[i];
         if (!strcmp(a, "--version") || !strcmp(a, "-V")) want_version = 1;
+        /* dnf/dnf5 · subcomandos de alto nivel (Fedora · dnf5 no es real todavia,
+         * la fachada tiene que responder como uno).  update/install son lo primero
+         * que escribe un atacante en una Fedora; sin esto caian en la linea de
+         * «Usage» de abajo, que es un tell. */
+        /* dnf: update/upgrade · zypper: dup/dist-upgrade/patch */
+        else if (is_dnf && (!strcmp(a,"update")||!strcmp(a,"upgrade")||!strcmp(a,"up")||
+                            !strcmp(a,"dup")||!strcmp(a,"dist-upgrade")||!strcmp(a,"patch"))) want_update = 1;
+        /* dnf: makecache/check-update/clean · zypper: refresh/ref */
+        else if (is_dnf && (!strcmp(a,"makecache")||!strcmp(a,"check-update")||
+                            !strcmp(a,"clean")||!strcmp(a,"distro-sync")||!strcmp(a,"dsync")||
+                            !strcmp(a,"refresh")||!strcmp(a,"ref"))) want_meta = 1;
+        /* dnf: install/in · zypper: install/in */
+        else if (is_dnf && (!strcmp(a,"install")||!strcmp(a,"in")||!strcmp(a,"reinstall"))) want_install = 1;
+        /* dnf: remove/erase · zypper: remove/rm */
+        else if (is_dnf && (!strcmp(a,"remove")||!strcmp(a,"erase")||!strcmp(a,"rm"))) want_remove = 1;
+        else if (is_dnf && want_install && a[0] != '-' && !inst_pkg) inst_pkg = a;
         else if (!strcmp(a, "-qa") || !strcmp(a, "-qa|")) want_qa = 1;
         else if (!strcmp(a, "-qi")) { want_qi = 1; if (argv[i+1] && argv[i+1][0] != '-') qpkg = argv[++i]; }
         else if (!strcmp(a, "-q") || !strcmp(a, "--query")) {
@@ -862,6 +897,65 @@ static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
         else                             lucas_console_emit_kstr(st, is_suse
             ? "RPM version 4.14.3\n"      /* Leap 15.6 */
             : "RPM version 4.20.1\n");    /* Fedora 42 */
+        return;
+    }
+    /* dnf update/upgrade · una Fedora al dia · repos cargados, nada que hacer.
+     * (dnf5 imprime este encabezado y despues «Nothing to do» cuando no hay
+     * upgrades · es la salida mas comun de un box mantenido.) */
+    if (want_update) {
+        lucas_console_emit_kstr(st, is_suse
+            ? "Loading repository data...\n"
+              "Reading installed packages...\n"
+              "Nothing to do.\n"
+            : "Updating and loading repositories:\n"
+              "Repositories loaded.\n"
+              "Nothing to do.\n");
+        return;
+    }
+    /* refresca metadata y sale 0.  dnf: makecache/check-update · zypper: refresh */
+    if (want_meta) {
+        lucas_console_emit_kstr(st, is_suse
+            ? "Repository 'Main Repository' is up to date.\n"
+              "Repository 'Main Update Repository' is up to date.\n"
+              "All repositories have been refreshed.\n"
+            : "Updating and loading repositories:\n"
+              "Repositories loaded.\n"
+              "Metadata cache created.\n");
+        return;
+    }
+    /* install · el paquete pedido ya esta (box mantenido) · sin descarga.  Es la
+     * respuesta con menos tell: fingir descarga+instalacion deja al atacante con
+     * un `which <pkg>` que falla despues.  «already installed» es coherente con
+     * lo que `rpm -q <pkg>` dice que el box tiene. */
+    if (want_install) {
+        char line[192];
+        if (inst_pkg && is_suse) {
+            snprintf(line, sizeof line,
+                     "Loading repository data...\n"
+                     "Reading installed packages...\n"
+                     "'%s' is already installed.\n"
+                     "No update candidate for '%s'.\n"
+                     "Nothing to do.\n", inst_pkg, inst_pkg);
+        } else if (inst_pkg) {
+            snprintf(line, sizeof line,
+                     "Updating and loading repositories:\n"
+                     "Repositories loaded.\n"
+                     "Package \"%s\" is already installed.\n"
+                     "Nothing to do.\n", inst_pkg);
+        } else {
+            snprintf(line, sizeof line, "Nothing to do.\n");
+        }
+        lucas_console_emit_kstr(st, line);
+        return;
+    }
+    /* remove · nada para quitar (el paquete no esta) · sale 0. */
+    if (want_remove) {
+        lucas_console_emit_kstr(st, is_suse
+            ? "Loading repository data...\n"
+              "Reading installed packages...\n"
+              "Nothing to do.\n"
+            : "No packages marked for removal.\n"
+              "Nothing to do.\n");
         return;
     }
     if (want_repolist) {
@@ -1415,8 +1509,16 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
             orch_record_apt_argv(apt_argv);
             g_apt_cow_session = st->cow_session;
             g_apt_sudo    = apt_via_sudo;
+            /* The prompt comes back AFTER apt's output, and `$?` is apt's real code: same
+             * recipe as `python` and `apk` (see lucas_pool_waiter_release).  This thread is
+             * suspended and left un-replied; the pool box releases it when it ends. */
+            {
+                extern void orch_record_apt_waiter(int slot, int pid);
+                orch_record_apt_waiter(st->slot_index, st->synthetic_pid);
+            }
             g_apt_request = 1;
-            return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
+            seL4_TCB_Suspend(st->client_tcb);
+            return LUCAS_WAIT4_DEFERRED;
         }
         /* apk arc · the Alpine attacker's apk is the mirror image of apt: it mmaps
          * a large package-DB index (and extracts .apk archives) at runtime and so
@@ -1428,25 +1530,48 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         if (strcmp(base, "apk") == 0 &&
             st->cow_session != 0 && !execve_caller_is_debian(st)) {
             extern int      g_apk_request;
-            extern void     orch_enqueue_apk(const char *const argv[], uint32_t cow_session);
+            extern int      orch_enqueue_apk(const char *const argv[], uint32_t cow_session,
+                                             int waiter_slot, int waiter_pid);
             extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                 uint64_t, uint64_t, uint64_t, uint64_t);
             printf("[execve] pid=%d · 'apk' (Alpine) → enqueue heavy-arena apk spawn + exit\n",
                    st->synthetic_pid);
-            orch_enqueue_apk(argv, st->cow_session);   /* per-request snapshot · FIFO drained one at a time */
+            /* THE PROMPT COMES BACK AFTER THE OUTPUT.  This process used to exit at once and
+             * the shell printed its prompt before apk's output:
+             *     prod-db-01:~# apk updatte
+             *     prod-db-01:~# ERROR: 'updatte' is not an apk command.
+             * Same recipe as `python` above (see lucas_pool_waiter_release): the request
+             * carries the waiter, this thread is suspended and left un-replied, and the pool
+             * box releases it — with its real exit code — when it ends.  Only if the queue
+             * dropped the request do we exit at once, so a dropped request never hangs. */
+            if (orch_enqueue_apk(argv, st->cow_session, st->slot_index, st->synthetic_pid)) {
+                g_apk_request = 1;
+                seL4_TCB_Suspend(st->client_tcb);
+                return LUCAS_WAIT4_DEFERRED;
+            }
             g_apk_request = 1;
             return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
         }
-        /* LATERAL-PIVOT BAIT (phase 1) · the canary bash_history hints at other
-         * hosts (`ssh deploy@10.0.4.12`, `scp ... backup@10.0.4.30`).  ssh/scp MUST
-         * exist — "command not found" while the history shows their use is a
-         * coherence tell — and must behave like a real client reaching a
-         * real-but-locked-down host: we record the pivot target as a lateral IOC
-         * (operator-visible + already in the keystroke transcript) and reply
-         * "Permission denied (publickey)" — implying the target is UP, baiting the
-         * attacker to try harder / other creds, while NO real packet leaves the
-         * host.  Landing them on a DECOY second-host shell is a follow-up phase;
-         * capturing the ATTEMPT (who they pivot to) is the core observability win. */
+        /* ── LATERAL PIVOT · phase 2 · the DECOY SECOND HOST ──────────────
+         *
+         * Phase 1 recorded the pivot ATTEMPT and answered "Permission denied
+         * (publickey)", which captured who they pivot to but ended the story
+         * there.  Now the neighbours the bait advertises are real destinations:
+         * `ssh deploy@10.0.4.12` lands the attacker on a DIFFERENT persona —
+         * another distro, another hostname, another /etc, another process list.
+         *
+         * No packet leaves and no second box is spawned.  The session's persona
+         * is swapped and THIS process is replaced by an interactive shell, which
+         * is exactly what a real ssh does to its own process image: the attacker
+         * gets a nested shell, and `exit` drops them back to the first host
+         * because the parent shell is still there waiting.
+         *
+         * Why they get in without a password: the canary seeds an id_rsa under
+         * each home .ssh directory, plus a known_hosts entry for these very hosts.  Rewarding the key they
+         * found is better deception than a password prompt, and it keeps the
+         * whole flow inside one execve interception.
+         *
+         * An unknown target still gets phase-1 behaviour: UP but locked down. */
         if ((strcmp(base, "ssh") == 0 || strcmp(base, "scp") == 0) &&
             st->cow_session != 0) {
             extern void    lucas_console_emit_kstr(lucas_state_t *st, const char *s);
@@ -1459,13 +1584,82 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 if (strchr(argv[i], '@')) { target = argv[i]; break; }  /* prefer user@host */
             }
             if (!target) target = "host";
-            /* host part only (strip a scp ':path' suffix) for the message */
+            /* host part only (strip a scp ':path' suffix and any user@) */
             char host[128]; size_t hn = 0;
-            for (const char *p = target; *p && *p != ':' && hn < sizeof(host) - 1; ++p)
-                host[hn++] = *p;
+            const char *hp = strchr(target, '@');
+            hp = hp ? hp + 1 : target;
+            for (const char *p2 = hp; *p2 && *p2 != ':' && hn < sizeof(host) - 1; ++p2)
+                host[hn++] = *p2;
             host[hn] = '\0';
+
+            /* The neighbours the seeded bait already names (bash_history,
+             * known_hosts, .pgpass).  Keep this table in step with those files:
+             * a host that answers but is not referenced anywhere is as much of a
+             * tell as one that is referenced and does not answer. */
+            static const struct { const char *ip; uint8_t profile; } neighbours[] = {
+                { "10.0.4.12", LUCAS_PROFILE_DEBIAN },   /* deploy@ · app box   */
+                { "10.0.4.20", LUCAS_PROFILE_SUSE   },   /* ops@    · ci box    */
+                { "10.0.4.30", LUCAS_PROFILE_FEDORA },   /* backup@ · web box   */
+            };
+            int nb = -1;
+            for (size_t i = 0; i < sizeof(neighbours)/sizeof(neighbours[0]); ++i)
+                if (strcmp(host, neighbours[i].ip) == 0) { nb = (int)i; break; }
+
+            /* scp is not a shell: record it and keep phase-1 semantics. */
+            if (nb >= 0 && strcmp(base, "ssh") == 0) {
+                const lucas_persona_t *dst = NULL;
+                for (int i = 0, n = lucas_persona_count(); i < n; ++i) {
+                    const lucas_persona_t *q = lucas_persona_at(i);
+                    if (q && q->profile == neighbours[nb].profile) { dst = q; break; }
+                }
+                if (dst) {
+                    lucas_persona_t cur;
+                    int had = lucas_persona_session_get(st->cow_session, &cur);
+                    printf("[execve] pid=%d · LATERAL-PIVOT ssh '%s' → DECOY HOST "
+                           "(persona %s · %s)\n", st->synthetic_pid, target,
+                           dst->os_id, dst->host);
+                    extern void trace_emit_lateral_pivot(uint16_t, const char *, const char *);
+                    trace_emit_lateral_pivot((uint16_t)st->cow_session, host, dst->host);
+
+                    /* the persona swap IS the pivot · everything the attacker can
+                     * look at (uname, /etc, hostname, ps) follows from it */
+                    lucas_persona_t next = *dst;
+                    /* tier 2 ALWAYS: the decoy is attacker-facing, and the
+                     * canary surface is only selected at tier 2 (persona_table
+                     * in backends_static.c). Inheriting a lower tier would both
+                     * loosen containment and serve the wrong /etc. */
+                    next.tier = 2;
+                    lucas_persona_session_set(st->cow_session, &next);
+                    if (had) {                 /* remember where to come back to */
+                        st->pivot_restore_valid = 1;
+                        st->pivot_prev_profile  = cur.profile;
+                        st->pivot_prev_tier     = cur.tier;
+                        st->pivot_owner_pid     = st->synthetic_pid;
+                    }
+
+                    char line[320];
+                    snprintf(line, sizeof line,
+                             "Warning: Permanently added '%s' (ED25519) to the list of known hosts.\n"
+                             "Linux %s %s %s\n\n"
+                             "The programs included with this system are free software.\n"
+                             "Last login: Fri Sep 26 18:22:41 2025 from 10.0.4.9\n",
+                             host, dst->host, dst->kernel_release, dst->os_name);
+                    lucas_console_emit_kstr(st, line);
+
+                    /* replace this process with the remote shell · `exit` there
+                     * returns to the first host, because the parent shell that
+                     * forked to run ssh is untouched */
+                    static const char *const sh_argv[] = { "sh", "-i", NULL };
+                    return sotbox_execve(st, "/bin/sh", sh_argv, envp);
+                }
+            }
+
             printf("[execve] pid=%d · LATERAL-PIVOT %s '%s' → IOC + synth reject (no real pivot)\n",
                    st->synthetic_pid, base, target);
+            {
+                extern void trace_emit_lateral_pivot(uint16_t, const char *, const char *);
+                trace_emit_lateral_pivot((uint16_t)st->cow_session, host, "");
+            }
             char line[192];
             snprintf(line, sizeof line, "%s: Permission denied (publickey).\n", host);
             lucas_console_emit_kstr(st, line);
@@ -1533,8 +1727,34 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                     }
                 }
             }
+            /* zypper es REAL (opensuse-leap-zypper), pero sus comandos de RED
+             * (refresh/dup/install/patch...) chocarian con el mismo muro que apt
+             * antes del arco completo (arena del index de libsolv, /etc/zypp,
+             * repos).  Esos van por la FACHADA (transcript creible); el recon
+             * (version/lr/search/if) sigue corriendo el binario real.
+             *
+             * dnf YA ES REAL en Fedora: `fedora-dnf` es dnf5 (C++, importado de
+             * quay.io/fedora/fedora:42 con procedencia), y el repo apunta al
+             * metalink real de mirrors.fedoraproject.org.  Como no lleva la
+             * exclusion de net-op que tiene zypper, TODO dnf (recon Y red) cae al
+             * binario real por el binstore_lookup de abajo; con egress ON baja
+             * metadata/paquetes de verdad, y el fix de fault-loop (suspender el
+             * thread worker) evita que su thread de libdnf tumbe la caja. */
+            int zypper_net_op = 0;
+            if (which == RPMFAC_ZYPPER && argv) {
+                for (int zi = 1; argv[zi]; ++zi) {
+                    const char *za = argv[zi];
+                    if (za[0] == '-') continue;
+                    if (!strcmp(za,"refresh")||!strcmp(za,"ref")||!strcmp(za,"update")||
+                        !strcmp(za,"up")||!strcmp(za,"dup")||!strcmp(za,"dist-upgrade")||
+                        !strcmp(za,"patch")||!strcmp(za,"install")||!strcmp(za,"in")||
+                        !strcmp(za,"remove")||!strcmp(za,"rm")||!strcmp(za,"erase"))
+                        zypper_net_op = 1;
+                    break;   /* el primer no-flag es el subcomando */
+                }
+            }
             char realname[64];
-            if (which >= 0 && !rpm_query &&
+            if (which >= 0 && !rpm_query && !zypper_net_op &&
                 execve_caller_persona(st, &pcf) && pcf.os_id[0]) {
                 uint64_t rboff = 0;
                 snprintf(realname, sizeof realname, "%s-%s", pcf.os_id, base);
@@ -1629,7 +1849,21 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
      * until the next stage call — none happens before the respawn consumes it) +
      * argv + env + session, flag orch, exit THIS box.  Only an interactive attacker
      * session (cow_session != 0), never an already-heavy pool box (pkg_install). */
-    if (elf_size > LUCAS_HEAVY_EXEC_MIN && st->cow_session != 0 && !st->pkg_install) {
+    /* dnf5 is a SMALL binary (~1.6 MB) but on `makecache`/`install` it pulls
+     * libsolv + librepo + libcurl worker threads and mmaps tens of MB of repo
+     * metadata over real TLS — that overruns the regular forked arena's 8192
+     * cslots and the kernel dumps its whole cspace (a cap-exhaustion panic, not
+     * a userspace error), exactly the wall apt hit.  apk in the sotshell worked
+     * precisely because it runs in the heavy pool.  So force the real Fedora dnf
+     * into the same heavy arena regardless of ELF size — the launcher apt/apk/
+     * micro already use.  Gated on a real interactive session (cow_session != 0)
+     * and never a pool box (pkg_install), so no re-bounce loop. */
+    const char *hx_base = path ? path : "";
+    for (const char *p = hx_base; *p; ++p) if (*p == '/') hx_base = p + 1;
+    int pm_needs_heavy = (strcmp(hx_base, "dnf") == 0 || strcmp(hx_base, "dnf5") == 0 ||
+                          strcmp(hx_base, "microdnf") == 0 || strcmp(hx_base, "yum") == 0);
+    if ((elf_size > LUCAS_HEAVY_EXEC_MIN || pm_needs_heavy) &&
+        st->cow_session != 0 && !st->pkg_install) {
         extern int          g_hx_request;
         extern const void  *g_hx_elf;        extern unsigned long g_hx_sz;
         extern uint32_t     g_hx_cow_session; extern uint8_t       g_hx_euid_root;

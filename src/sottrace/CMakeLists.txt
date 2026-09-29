@@ -3,6 +3,7 @@
 set(SOTTRACE_SOURCES
     trace.c
     capture.c
+    cadence.c
 )
 
 add_library(sotos-sottrace STATIC ${SOTTRACE_SOURCES})
