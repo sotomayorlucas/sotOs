@@ -8,6 +8,10 @@
 # Exit: 0=PASS/SKIP, 1=FAIL, 2=missing image, 3=BLOCKED (operator QEMU live).
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
+# shared host-egress discriminator: a guest that cannot reach the network is
+# only a SKIP when the HOST cannot either (see tools/lib/host-egress.sh).
+. "$(dirname "$0")/lib/host-egress.sh"
+
 PORT=18031
 PKG="${1:-hello}"
 MEM="${SOTOS_MEM:-8192}"   # dpkg-unpack fork eager-copies the ~156MB apt cache → needs a 4th heavy arena
@@ -73,7 +77,20 @@ waitfor(){ local m="$1" n="$2"; for _ in $(seq 1 "$n"); do
   LC_ALL=C grep -qa "$m" "$BLOG" 2>/dev/null && return 0; sleep 3; done; return 0; }
 ( printf '\n'; sleep 6                                   # let the shell + 3-try auth settle
   printf 'echo SHELL_WARMUP_READY\n'; sleep 4            # absorb the first-command race
-  printf 'for i in 1 2; do apt-get update && break; echo UPDATE_RETRY_$i; sleep 5; done; echo UPDATE_RC=$?\n'
+  # OJO CON EL $? DE UN for/done: NO es el estado del comando que te importa.
+  #
+  # Esto decia:
+  #   for i in 1 2; do apt-get update && break; echo UPDATE_RETRY_$i; sleep 5; done; echo UPDATE_RC=$?
+  #
+  # `$?` despues de `done` es el estado del ULTIMO comando ejecutado del cuerpo.
+  # Si `apt-get update` falla las dos veces, el ultimo comando es `sleep 5`, que
+  # sale 0, y se imprime UPDATE_RC=0. O sea que UPDATE_RC NO PODIA ser distinto
+  # de cero nunca, y la linea "PASS · apt-get update RC=0" era incondicional.
+  #
+  # Medido: con `apt-get: not found` en el invitado (persona sin Debian), el
+  # gate igual imprimia ese PASS y recien fallaba mas abajo en el dpkg. Un verde
+  # falso es peor que un rojo falso: el rojo se investiga, el verde se cita.
+  printf 'rc=1; for i in 1 2; do if apt-get update; then rc=0; break; fi; echo UPDATE_RETRY_$i; sleep 5; done; echo UPDATE_RC=$rc\n'
   waitfor 'UPDATE_RC=' 150                               # up to ~7.5 min for update(+1 retry)
   printf 'apt-cache policy %s; echo POLICY_RC=$?\n' "$PKG"; sleep 4
   # the honey shell is a compromised NON-root user (uid 1000, sudo group) → a
@@ -92,13 +109,22 @@ sleep 2; kill "$QPID" 2>/dev/null
 # ---- verdict ----
 bg(){ LC_ALL=C sed 's/\r//g; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$BLOG" 2>/dev/null | grep -acE "$1"; }
 if LC_ALL=C grep -qaiE 'Temporary failure resolving|Could not resolve|Network is unreachable' "$BLOG"; then
-  say "[apt-install] SKIP · archive unreachable (network-gated)"; exit 0; fi
+  guest_net_verdict "apt-install" "$BLOG"; fi
 
 say ""; say "==== apt-get install $PKG proof (real archive · contained) ===="
 LC_ALL=C sed 's/\r//g; s/\x1b\[[0-9;?]*[a-zA-Z]//g' "$BLOG" | grep -aiE \
   "UPDATE_RC|POLICY_RC|INSTALL_RC|DPKG_DONE|RUN_DONE|Get:|Fetched|Unpacking|Setting up|Candidate:|^[a-z].*installed|error|E:" | tail -40
 say "---- verdict ----"
 fail=0
+# Precondicion: este gate necesita la persona Debian. Sin apt-get en el
+# invitado no hay nada que evaluar, y reportarlo como FAIL acusa al producto
+# por una persona que no se pidio. Sale 2 = no evaluable.
+if [ "$(bg 'apt-get: not found')" -ge 1 ]; then
+    say "  SKIP · apt-get no existe en el invitado · este gate necesita la persona"
+    say "         Debian (Tier-2 SSH). La sesion arranco con otra persona."
+    say "=== APT-INSTALL: SKIP (no evaluable) ==="
+    exit 2
+fi
 [ "$(bg 'UPDATE_RC=0')" -ge 1 ] && say "  PASS · apt-get update RC=0" || { say "  FAIL · apt-get update"; fail=1; }
 [ "$(bg 'INSTALL_RC=0')" -ge 1 ] && say "  PASS · apt-get install RC=0" || { say "  INFO · apt-get install non-zero (see tail)"; }
 LC_ALL=C grep -qaiE 'Unpacking|Setting up' "$BLOG" && say "  PASS · dpkg unpack/configure ran" || { say "  FAIL · no dpkg unpack/configure"; fail=1; }

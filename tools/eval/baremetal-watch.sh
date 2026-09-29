@@ -29,7 +29,13 @@ snapshot(){
   bl="$RUN/guest-build.log"; sl="$RUN/guest-serial.log"; kl="$RUN/soak.log"
   ev="$(ls -dt evidence/v1.5-*/ 2>/dev/null | head -1)"
   newest="$(ls -t "$bl" "$sl" "$kl" 2>/dev/null | head -1)"
-  qemu_up=0; pgrep -x qemu-system-x86_64 >/dev/null 2>&1 && qemu_up=1
+  # pgrep -x matches the kernel's comm, which is truncated to 15 chars --
+  # "qemu-system-x86" -- so `pgrep -x qemu-system-x86_64` can NEVER match and
+  # this indicator read "down" for every run, live or not. Measured: comm is
+  # [qemu-system-x86] (15); pgrep -x does not match, pgrep -f does, and
+  # `ps -C qemu-system-x86_64` does too (procps -C compares the full name), so
+  # the 73 gates that use ps -C are fine and this was the only broken site.
+  qemu_up=0; pgrep -f qemu-system-x86_64 >/dev/null 2>&1 && qemu_up=1
 
   case "$newest" in
     "$kl")  # ───────────── SOAK ─────────────

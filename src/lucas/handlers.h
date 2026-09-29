@@ -39,4 +39,25 @@ int lucas_recv_wake_waiter(uint32_t pid);
  * waiter was woken, 0 otherwise (no box parked / queue race). */
 int lucas_accept_wake_waiter(void);
 
+/* Raise ANOMALY_EV_CRED_CHANGE (+ the sotGuard ring) for a credential-changing
+ * syscall.  Defined in handlers_abi.c; declared here because setuid and setgid
+ * live in handlers_proc.c and must report through the same path.
+ *
+ * Call it from the HANDLER, not the pledge gate: a session pledged without
+ * SETID trips the gate first and reports ANOMALY_EV_PLEDGE_VIOLATION instead,
+ * so the two never both fire for one call — and this covers every unpledged
+ * sotbox, which is all of them except the SSH honey session. */
+void lucas_capture_cred(struct lucas_state *st, unsigned int sysno);
+
+/* Raise ANOMALY_EV_PRIVOP_ATTEMPT for a kernel-surface syscall.  Defined in
+ * handlers_abi.c alongside the [abi-capture] handlers; declared here because
+ * ptrace lives in handlers_proc.c and reports through the same path. */
+void lucas_capture_privop(struct lucas_state *st, unsigned int sysno);
+
+
+/* Is this pid one the guest can see (synthetic table or a live session box)?
+ * Defined in backends_proc.c, next to the table it reads.  ptrace uses it to
+ * answer -ESRCH for a pid that is not there instead of -EPERM, which would be
+ * a process-existence oracle. */
+int lucas_pid_visible(int pid);
 #endif

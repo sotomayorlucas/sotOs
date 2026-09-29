@@ -80,4 +80,10 @@ starts.
 - `src/lucas/handlers_fs.c`: VFS syscall mediation and caller-context mutation.
 - `src/sottrace/trace.c`: trace ring publication, overflow, and unit-tested
   loss reporting.
-- `src/sotshell/main.c`: operator-visible status formatting.
+- `src/sotshell/main.c`: operator startup and console loops.
+- `src/sotshell/dispatch.c`: command routing through the shared catalog.
+- `src/sotshell/commands_process.c`: operator-visible process/resource status.
+- `src/sotshell/commands_observe.c`: trace, live monitor and incident replies.
+- `src/sotshell/commands_network.c`: network flows, DNS and synthetic profiles.
+- `src/sotshell/commands_system.c`: system requests and delegated workloads.
+- `src/sotshell/spawn.c`: complete spawn request transport; caller-owned policy.

@@ -48,6 +48,23 @@
 #define SOTFS_RWBIN_DATA_OFFSET      (SOTFS_RWBIN_OFFSET + 4096u)
 #define SOTFS_WAL_OFFSET             (520u * 1024u * 1024u)  /* 332 -> 368 (sysroot 204->240) */  /* 92 -> 124 -> 140 -> 164 -> 212 (sysroot 80->128) -> 216 (binstore +4 · A5) -> 224 (binstore +8 · install-arc P0.1 dpkg) -> 228 (binstore +4 · 2nd-persona coreutils) -> 236 (binstore +8 · apt arc P0) -> 268 (sysroot 128->160 · Wine M1 subset) */
 #define SOTFS_WAL_REGION_BYTES       (4u * 1024u * 1024u)
+/* §10 · the WAL region is TWO halves, because compaction has to be crash-safe.
+ *
+ * The region never wrapped and never compacted: once the cursor reached the end
+ * every append was rejected and journalling stopped permanently, silently, for
+ * the life of the image. Compacting in place is not an option -- a crash midway
+ * leaves a new prefix followed by old records that still parse, which replays as
+ * a graph that never existed.
+ *
+ * So the compacted image is written into the INACTIVE half and only then made
+ * current, by an epoch record at its start (SOTFS_WAL_KIND_EPOCH). A crash
+ * before that record lands leaves the previous half untouched and still
+ * current; after it lands, the new half is complete. There is no in-between.
+ * The cost is half the capacity per generation, which compaction more than
+ * repays: a full battery writes ~740 records and a compacted image of the same
+ * graph is dozens. */
+#define SOTFS_WAL_HALF_BYTES         (SOTFS_WAL_REGION_BYTES / 2u)
+#define SOTFS_WAL_HALF_OFFSET(h)     ((uint64_t)SOTFS_WAL_OFFSET + (uint64_t)(h) * SOTFS_WAL_HALF_BYTES)
 /* writable data heap (sotfs_blkdev · disk block store) · after the WAL. */
 #define SOTFS_DATA_OFFSET            (SOTFS_WAL_OFFSET + SOTFS_WAL_REGION_BYTES)  /* 232 MiB */
 #define SOTFS_DATA_REGION_BYTES      (256u * 1024u * 1024u)  /* 256 MiB writable heap · ~65536 4 KiB blocks */

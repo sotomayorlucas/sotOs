@@ -7,4 +7,5 @@
 - [0005] Use Isabelle/HOL, not Coq, for sotOs proofs
 - [0006] cap_ext scope v1: STO objects only
 - [0007] Manual Isabelle specs, no AutoCorres in v1
-- [0008] Inherit test suites and design patterns, not source code
+- [0008 · Inherit test suites and design patterns, not source code](0008-inherit-tests-and-patterns-not-code.md)
+- [0008 · Repository structure and code style](0008-repository-structure-and-style.md) — accepted, in progress; [implementation plan](../plans/repository-cleanup.md)

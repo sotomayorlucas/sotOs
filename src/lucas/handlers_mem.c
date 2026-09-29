@@ -178,6 +178,90 @@ static int lucas_pick_32bit(lucas_state_t *st, size_t length, uintptr_t *out)
     return 1;
 }
 
+/* ---- PROTPRES · the protection-exception table ---------------------------
+ *
+ * See lucas_prot_range_t in state.h for why this exists. Two rules keep it
+ * honest:
+ *
+ *   - Recording a span first PUNCHES IT OUT of every existing entry. Without
+ *     that, an mprotect(RW) over a previously PROT_NONE span would leave the
+ *     old entry standing and fork would re-apply a protection the guest had
+ *     already lifted -- a lie that only shows up in the child.
+ *   - Only departures from seL4_ReadWrite are stored. A lookup that finds
+ *     nothing means "the default", which is what the overwhelming majority of
+ *     pages are.
+ */
+static inline int prot_is_rw(seL4_CapRights_t r) {
+    return r.words[0] == seL4_ReadWrite.words[0];
+}
+
+/* Remove [vs,ve) from every recorded span · trimming, splitting or freeing as
+ * the overlap requires. Returns 0, or -1 if a split needed a slot and none was
+ * free (the caller reports it; silently dropping a protection is exactly the
+ * failure mode this table exists to prevent). */
+static int lucas_prot_punch(lucas_state_t *st, uintptr_t vs, uintptr_t ve) {
+    int rc = 0;
+    for (int i = 0; i < LUCAS_MAX_PROT_RANGES; ++i) {
+        lucas_prot_range_t *p = &st->prot_ranges[i];
+        if (!p->in_use) continue;
+        if (ve <= p->vstart || vs >= p->vend) continue;        /* disjoint */
+        if (vs <= p->vstart && ve >= p->vend) { p->in_use = false; continue; }
+        if (vs > p->vstart && ve < p->vend) {                  /* split in two */
+            int f = -1;
+            for (int j = 0; j < LUCAS_MAX_PROT_RANGES; ++j)
+                if (!st->prot_ranges[j].in_use) { f = j; break; }
+            if (f < 0) { rc = -1; p->vend = vs; continue; }     /* keep the low half */
+            st->prot_ranges[f] = (lucas_prot_range_t){
+                .in_use = true, .vstart = ve, .vend = p->vend, .rights = p->rights };
+            p->vend = vs;
+            continue;
+        }
+        if (vs <= p->vstart) p->vstart = ve;                   /* trim the front */
+        else                 p->vend   = vs;                   /* trim the back  */
+    }
+    return rc;
+}
+
+void lucas_prot_note(lucas_state_t *st, uintptr_t vstart, uintptr_t vend,
+                     seL4_CapRights_t rights) {
+    if (!st || vend <= vstart) return;
+    vstart &= ~0xFFFUL;
+    vend    = (vend + 0xFFFUL) & ~0xFFFUL;
+    if (lucas_prot_punch(st, vstart, vend) != 0) {
+        ++st->prot_overflow;
+        printf("[protpres] pid=%d table full while splitting 0x%lx..0x%lx · a "
+               "forked child may inherit RW where the guest asked for less "
+               "(overflows=%u)\n",
+               st->synthetic_pid, (unsigned long)vstart, (unsigned long)vend,
+               st->prot_overflow);
+    }
+    if (prot_is_rw(rights)) return;      /* the default needs no entry */
+    for (int i = 0; i < LUCAS_MAX_PROT_RANGES; ++i) {
+        if (st->prot_ranges[i].in_use) continue;
+        st->prot_ranges[i] = (lucas_prot_range_t){
+            .in_use = true, .vstart = vstart, .vend = vend, .rights = rights };
+        return;
+    }
+    ++st->prot_overflow;
+    printf("[protpres] pid=%d protection table FULL · 0x%lx..0x%lx not recorded "
+           "· a forked child will inherit RW there (overflows=%u)\n",
+           st->synthetic_pid, (unsigned long)vstart, (unsigned long)vend,
+           st->prot_overflow);
+}
+
+/* The rights a page should be mapped with in a fresh copy of this vspace.
+ * Defaults to seL4_ReadWrite, which is what every unrecorded page is. */
+seL4_CapRights_t lucas_prot_lookup(const lucas_state_t *st, uintptr_t vaddr) {
+    if (st) {
+        for (int i = 0; i < LUCAS_MAX_PROT_RANGES; ++i) {
+            const lucas_prot_range_t *p = &st->prot_ranges[i];
+            if (p->in_use && vaddr >= p->vstart && vaddr < p->vend)
+                return p->rights;
+        }
+    }
+    return seL4_ReadWrite;
+}
+
 /* N3/D3 · register a lazy file-backed region (span reserved, no frames yet). */
 static int lucas_lazy_register(lucas_state_t *st, uintptr_t vstart, uintptr_t vend,
                                uint64_t file_off, uint64_t file_len,
@@ -359,9 +443,17 @@ int lucas_lazy_back_page_ex(lucas_state_t *st, uintptr_t fault_vaddr, int is_wri
         int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
                                             (void *)page, 1, 12, r->res);
         if (err) {
-            printf("[lazy] back page 0x%lx · new_pages err=%d\n",
-                   (unsigned long)page, err);
-            return 0;  /* consume the fault (avoid a tight refault loop) */
+            printf("[lazy] back page 0x%lx · new_pages err=%d · region [0x%lx,0x%lx) slot=%d owner=%d me=%d res=%p\n",
+                   (unsigned long)page, err, (unsigned long)r->vstart,
+                   (unsigned long)r->vend, i, (int)r->owner_slot,
+                   (int)st->slot_index, (void *)r->res.res);
+            /* NO consumir el fault.  Devolver 0 aca hacia que el handler
+             * respondiera "resuelto" sin haber mapeado nada: el guest volvia a
+             * fallar en la misma instruccion, para siempre (medido: `tar`
+             * girando con "Range ... not reserved!" en cada vuelta).  -1 deja
+             * que el fault siga por brk/reserva y, si nadie lo respalda,
+             * termine en SIGSEGV como uno real. */
+            return -1;
         }
         seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page);
         lucas_doom_watch_frame(frame, page, "lazy-back");
@@ -1853,6 +1945,7 @@ seed_fail:
 
 int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                        uint64_t prot, uint64_t flags, uint64_t fd, uint64_t offset) {
+    st->mmap_calls++;
     /* L13 · wl_shm pool: map the shared frames RW into the guest. Must precede the
      * file-backed early-return (MAP_SHARED would otherwise hit -ENOSYS). */
     if (fd < LUCAS_MAX_FDS && st->fds[fd].is_memfd && (flags & LX_MAP_SHARED)) {
@@ -1952,7 +2045,31 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     }
 
     (void)offset;
-    if (!(flags & LX_MAP_PRIVATE)) {
+    /* known-gaps §5j · Linux's rule is "exactly one of MAP_PRIVATE / MAP_SHARED",
+     * not "MAP_PRIVATE is set".  Testing only for PRIVATE rejected every
+     * MAP_SHARED|MAP_ANONYMOUS mapping with EINVAL — and that is CPython's
+     * mmap module's DEFAULT: mmap.mmap(-1, n) issues
+     * mmap(NULL, n, PROT_READ|PROT_WRITE, 0x21, -1, 0).  Every mmap sotOs
+     * normally sees comes from malloc and is 0x22 (MAP_PRIVATE|MAP_ANONYMOUS),
+     * which is why nothing had hit this: the bit that differs is the one bit
+     * nobody else sets.  Measured by strace of the guest's own python3.12-static
+     * running host-side, and confirmed on the guest console as
+     * `[syserr] sysno=9 -> -22 (a0=0x0 a1=0x1000 a2=0x3)`.
+     *
+     * Keep the "neither bit → EINVAL" half.  Do NOT simplify this to accepting
+     * everything: flags==0 must still fail, exactly as the file-backed helper
+     * requires, or the leniency itself becomes a deception tell.
+     *
+     * MAP_SHARED|MAP_ANONYMOUS with fd == -1 has no second mapper — no file and
+     * no other process holds the frames — so for one process it is
+     * indistinguishable from the private case and takes the same zero-fill
+     * path.  CAVEAT: that equivalence ends the day fork gains real shared
+     * frames.  Today orch/fork.c eagerly COPIES the anonymous mmap range, so
+     * this patch cannot lose sharing that works; it would become a silent lie
+     * (two private copies where the guest expects one shared region) rather
+     * than a clean EINVAL, and whoever implements shared-frame fork has to
+     * revisit this line. */
+    if (!(flags & (LX_MAP_PRIVATE | LX_MAP_SHARED))) {
         return -(int64_t)LX_EINVAL;
     }
     if (fd != (uint64_t)-1 && !(flags & LX_MAP_ANONYMOUS)) {
@@ -2147,10 +2264,37 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         /* Pure read-only */
         rights = seL4_CanRead;
     } else {
-        /* PROT_NONE · map but make unreadable.  seL4 forces at least
-         * CanRead; fault-on-access is the userland-visible effect via
-         * a guard-page handler.  Use seL4_CanRead and document. */
-        rights = seL4_CanRead;
+        /* PROT_NONE · genuinely inaccessible.
+         *
+         * This used to be seL4_CanRead, justified by "seL4 forces at least
+         * CanRead". That is not true, and the tree refutes it twice over.
+         *
+         * The kernel, first. maskVMRights(VMReadWrite, seL4_NoRights) --
+         * external/kernel/src/arch/x86/kernel/vspace.c:673 -- tries three
+         * guards: VMReadOnly (no), VMReadWrite && capAllowRead (no, NoRights
+         * has none), !read && write (no). It falls through to VMKernelOnly at
+         * :690. Then SuperUserFromVMRights(VMKernelOnly) is 0 (:604-616), so
+         * makeUserPTE builds a page that is present and writable but SUPERVISOR
+         * ONLY. Any access from the guest takes a #PF. That is PROT_NONE, in
+         * hardware, with no guard-page handler needed.
+         *
+         * And mprotect, second: lucas_sys_mprotect has computed rights the
+         * honest way all along (can_read = prot & (READ|EXEC)), so prot==0
+         * there already yields NoRights. The two syscalls disagreed about what
+         * PROT_NONE means, and a guest measures that disagreement in two lines:
+         * mmap(PROT_NONE) then read -> succeeds; mmap(RW) + mprotect(PROT_NONE)
+         * then read -> dies. No Linux does that.
+         *
+         * mmap also contradicted ITSELF: a large PROT_NONE region takes the
+         * reservation early-return (this file, the wine-reserve path) and is
+         * never backed at all, so it faults today. Only the small case was
+         * readable. One literal closes both divergences.
+         *
+         * Raising the rights later needs no remap: decodeX86FrameInvocation
+         * masks from the frame cap's own capFVMRights (still VMReadWrite) and
+         * never narrows it, so musl's mmap(PROT_NONE) + mprotect(RW) guard-page
+         * idiom keeps working exactly as before. */
+        rights = seL4_NoRights;
     }
 
     /* TIER1-MMAP-RO · disabled · forcing seL4_CanRead on every Tier-1
@@ -2312,6 +2456,11 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                (unsigned long)chosen_vaddr, (unsigned long)c, ue);
     }
 #endif
+    /* PROTPRES · remember a non-default protection so fork() can reproduce it.
+     * Placed after the mapping succeeded: a span that never got mapped has no
+     * protection to inherit, and recording it would make fork narrow pages the
+     * guest does not have. */
+    lucas_prot_note(st, chosen_vaddr, chosen_vaddr + pages * 4096, rights);
     }
 
 #ifdef CONFIG_X86_MPK
@@ -2562,10 +2711,67 @@ int64_t lucas_sys_msync(lucas_state_t *st, uint64_t addr, uint64_t length,
     return 0;
 }
 
+/* Return the unused mmap tail to the address allocator.  A reservation may
+ * have no frames (lazy files / Wine / guards), and fork copies can have frames
+ * WITHOUT reservations, so neither bookkeeping source is sufficient alone.
+ * Keep the highest reservation end plus its guard, then inspect actual caps
+ * above it.  Bound the walk to 4096 pages per munmap: a malicious sparse window
+ * cannot turn this reclaim into an unbounded orch stall. */
+static void lucas_mmap_trim_tail(lucas_state_t *st)
+{
+    const uintptr_t page = 4096;
+    uintptr_t old = st->mmap_high_water, floor = LUCAS_MMAP_BASE;
+    if (old <= floor || old > LUCAS_SHM_POOL_BASE) return;
+    sel4utils_alloc_data_t *data =
+        (sel4utils_alloc_data_t *)st->client_vspace_abs.data;
+    if (!data) return;
+
+    for (sel4utils_res_t *r = data->reservation_head; r; r = r->next) {
+        if (r->start >= old || r->end <= LUCAS_MMAP_BASE) continue;
+        uintptr_t end = r->end >= old - page ? old : r->end + page;
+        if (end > floor) floor = end;
+    }
+    for (int i = 0; i < LUCAS_MAX_LAZY_REGIONS; ++i) {
+        const lucas_lazy_region_t *r = &st->lazy_regions[i];
+        if (!r->in_use || r->vstart >= old || r->vend <= LUCAS_MMAP_BASE) continue;
+        uintptr_t end = r->vend >= old - page ? old : r->vend + page;
+        if (end > floor) floor = end;
+    }
+    for (int i = 0; i < LUCAS_MAX_RESV_REGIONS; ++i) {
+        const struct lucas_resv_region *r = &st->resv_regions[i];
+        if (!r->in_use || r->vstart >= old || r->vend <= LUCAS_MMAP_BASE) continue;
+        uintptr_t end = r->vend >= old - page ? old : r->vend + page;
+        if (end > floor) floor = end;
+    }
+
+    uintptr_t va = old - page;
+    for (unsigned scanned = 0; va >= floor && scanned < 4096; ++scanned) {
+        /* Check the old guard too: MAP_FIXED can have populated it. */
+        if (vspace_get_cap(&st->client_vspace_abs, (void *)va) != seL4_CapNull)
+            break;
+        va -= page;
+    }
+    /* va is the last occupied/unexamined page; keep its guard. */
+    uintptr_t cursor = va < floor ? floor : va + 2 * page;
+    if (cursor > old) cursor = old;
+    if (cursor < floor) cursor = floor;
+    st->mmap_high_water = cursor;
+}
+
 int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                          uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
+    st->munmap_calls++;
     (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     if (addr == 0 || length == 0) return 0;
+
+    /* PROTPRES · forget any protection recorded for this span.
+     *
+     * Noting ReadWrite punches the range out without storing anything (the
+     * default needs no entry). Without it the record outlives the mapping, and
+     * a later mmap that lands on the same address would have its pages narrowed
+     * in a forked child to whatever the PREVIOUS tenant had asked for -- a
+     * protection the guest never requested, appearing only after a fork. */
+    lucas_prot_note(st, addr, addr + length, seL4_ReadWrite);
 
     /* ARENA IN-LIFE RECLAIM.  Historically munmap was a NO-OP that LEAKED the pages
      * (seL4's untyped watermark can't roll back, so a freed frame's memory is lost
@@ -2661,7 +2867,6 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         lucas_resv_release(st, req_start, req_end);
         return 0;
     }
-    size_t    npages = (end - start) >> 12;
     static const uint8_t zero4k[4096];   /* .bss · all-zero */
     int recycled = 0;
 
@@ -2736,6 +2941,7 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     vma_table_clear(&st->vmas, req_start, req_end);
     lucas_resv_release(st, req_start, req_end);
     lucas_free_reclaimed_reservations(st, start, end);
+    lucas_mmap_trim_tail(st);
     if (recycled)
         printf("[munmap] pid=%d · reclaimed %d frame(s) [0x%lx..0x%lx)\n",
                st->synthetic_pid, recycled, (unsigned long)start, (unsigned long)end);

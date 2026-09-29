@@ -70,7 +70,7 @@ int tcp_send_data(struct tcp_conn *conn, const uint8_t *buf, size_t len)
 
     /* One segment per call, and only as much as the retransmit window can still hold:
      * every byte sent stays in rt_buf until ACKed.  0 = window full (caller retries). */
-    if (len > TCP_TX_BUF_SIZE) len = TCP_TX_BUF_SIZE;
+    if (len > TCP_SEG_MAX) len = TCP_SEG_MAX;   /* one wire segment · see tcp_conn.h */
     if (conn->rt_len >= TCP_RT_WINDOW) {
         printf("[tcp-data] send deferred · %u bytes un-ACKed (window full)\n",
                (unsigned)conn->rt_len);
@@ -141,6 +141,60 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
 
     size_t data_len = (size_t)(ip_total - ihl - data_off);
 
+#ifdef SOTOS_TCP_DROP_ACK_NTH
+    /* TEST INSTRUMENT · pretend the Nth inbound ACK never arrived, so the
+     * retransmit timer has to fire.  The repaired retransmit path (tcp_timer.c
+     * + the tx_seq cache in tcp.c) is otherwise unobservable: a loopback QEMU
+     * link does not lose packets, so a run can pass with the path never once
+     * executed, which is exactly the state the fix was committed in.
+     *
+     * Compile-time and loud.  Never in a deployed build. */
+    /* A WINDOW, not one packet: TCP acknowledgements are cumulative, so losing a
+     * single ACK is invisible -- the next one covers the same ground.  The
+     * silence has to outlast the retransmit timer for the path to run, and then
+     * end, so the connection also gets to recover. */
+#ifndef SOTOS_TCP_DROP_ACK_RUN
+#  define SOTOS_TCP_DROP_ACK_RUN 40
+#endif
+    /* Deafness by DEADLINE, armed once per connection the first time it has a
+     * cached unACKed segment.  Holding it for longer than TCP_RETX_TICKS is the
+     * whole point: the retransmit timer fires on silence, not on loss, so an
+     * instrument that drops a few packets and stops never reaches it. */
+    {
+        extern uint32_t tcp_now_ms(void);
+        uint32_t now_ms = tcp_now_ms();
+        if (conn->tx_len > 0 && conn->test_deaf_until == 0) {
+            conn->test_deaf_until = now_ms + (SOTOS_TCP_DROP_ACK_NTH);
+            printf("[tcp-test] conn deaf for %u ms · %u bytes unACKed\n",
+                   (unsigned)(SOTOS_TCP_DROP_ACK_NTH),
+                   (unsigned)(conn->snd_nxt - conn->snd_una));
+        }
+        if (conn->test_deaf_until && (int32_t)(conn->test_deaf_until - now_ms) > 0)
+            flags &= (uint8_t)~TCP_FLAG_ACK;
+    }
+    /* Count and drop only the ACKs that MATTER: ones arriving on a connection
+     * that has a cached unACKed segment and would advance its window.  A global
+     * counter spends the drop window on whichever connection happens to be
+     * chattiest -- port 80 pokes, a second session -- and the connection with
+     * data outstanding never goes unacknowledged, so the retransmit timer has
+     * nothing to fire about.  That is why the first two attempts at this test
+     * saw the instrument trigger and no retransmit follow. */
+    if ((flags & TCP_FLAG_ACK) && conn->tx_len > 0 &&
+        (int32_t)(their_ack - conn->snd_una) > 0) {
+        static unsigned s_acks;
+        unsigned n = ++s_acks;
+        if (n >= (SOTOS_TCP_DROP_ACK_NTH) &&
+            n <  (SOTOS_TCP_DROP_ACK_NTH) + (SOTOS_TCP_DROP_ACK_RUN)) {
+            if (n == (SOTOS_TCP_DROP_ACK_NTH))
+                printf("[tcp-test] deaf to advancing ACKs from #%u for %u · conn has %u unACKed\n",
+                       n, (unsigned)(SOTOS_TCP_DROP_ACK_RUN),
+                       (unsigned)(conn->snd_nxt - conn->snd_una));
+            flags &= (uint8_t)~TCP_FLAG_ACK;
+        } else if (n == (SOTOS_TCP_DROP_ACK_NTH) + (SOTOS_TCP_DROP_ACK_RUN)) {
+            printf("[tcp-test] hearing ACKs again at #%u\n", n);
+        }
+    }
+#endif
     /* ---- ACK handling: advance snd_una if peer ACK'd new ground. ---- */
     if (flags & TCP_FLAG_ACK) {
         /* Use signed delta so wrap-around comparisons are safe. */
@@ -160,6 +214,11 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
             if (conn->retx_count > 0 && conn->snd_una != conn->snd_nxt)
                 tcp_retransmit_from_una(conn);
             conn->retx_count = 0;   /* progress · reset the retransmit-cap counter */
+            /* The cached segment is ACKed once snd_una passes its end; drop it so
+             * the next send caches the new head of the unACKed window. */
+            if (conn->tx_len &&
+                (int32_t)(conn->snd_una - (conn->tx_seq + (uint32_t)conn->tx_len)) >= 0)
+                conn->tx_len = 0;
             if (!g_orch_quiet)
             printf("[tcp-data] our seq=%u ACK'd by peer\n",
                    (unsigned)their_ack);
@@ -192,13 +251,23 @@ void tcp_data_on_segment(struct tcp_conn *conn, const uint8_t *frame, size_t len
              * to the net-synth responder via in_c2p. */
             uint16_t lport = __builtin_bswap16(conn->local_port_be);
             int bridged = (lport == 80 || lport == 22 || lport == 443);
+            int handed  = 0;
             if (bridged) {
-                extern void orch_inbound_push(uint16_t, uint16_t, const uint8_t *, uint32_t);
-                orch_inbound_push(conn->conn_id, lport, payload, (uint32_t)data_len);
+                extern int orch_inbound_push(uint16_t, uint16_t, const uint8_t *, uint32_t);
+                handed = orch_inbound_push(conn->conn_id, lport, payload, (uint32_t)data_len);
             }
 
-            if (bridged && !conn->app_owned) {
-                /* -2 · SYNTH-BRIDGED inbound with no guest reader: net-synth has
+            if (bridged && !handed) {
+                /* The responder is behind.  Consume NOTHING: acknowledging a
+                 * segment we then discard is how a client's KEXINIT stopped
+                 * existing between here and net-synth.  And do not fall into the
+                 * buffering branch either -- rx_buf is drained by a guest
+                 * read(), a bridged connection has no guest reader, so
+                 * buffering would collapse the advertised window while the bytes
+                 * still never arrive.  Leaving rcv_nxt alone makes our next ACK
+                 * a duplicate and the peer, a real TCP, retransmits. */
+            } else if (bridged && !conn->app_owned) {
+                /* δ-2 · SYNTH-BRIDGED inbound with no guest reader: net-synth has
                  * consumed the payload off in_c2p, and nothing drains rx_buf — so
                  * accumulating here only collapses the advertised window (rx_free
                  * shrinks every segment) until the peer is throttled to zero-window

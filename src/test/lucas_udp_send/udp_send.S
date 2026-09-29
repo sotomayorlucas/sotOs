@@ -34,7 +34,7 @@ _start:
     syscall
     /* rax = fd on success, negative on error */
     test rax, rax
-    js   .Lfail
+    js   .Lsocket_fail
     mov r12, rax        /* save fd */
 
     /*
@@ -60,17 +60,44 @@ _start:
     lea r8,  [rip + sa] /* dest_addr */
     mov r9,  16         /* addrlen */
     syscall
+    cmp rax, 2
+    jne .Lsend_fail
+    lea rsi, [rip + sent]
+    mov rdx, OFFSET FLAT:sent_len
+    xor r12, r12
+    jmp .Lreport
 
-.Lfail:
-    /* exit_group(0) */
+.Lsocket_fail:
+    lea rsi, [rip + socket_fail]
+    mov rdx, OFFSET FLAT:socket_fail_len
+    mov r12, 1
+    jmp .Lreport
+.Lsend_fail:
+    lea rsi, [rip + send_fail]
+    mov rdx, OFFSET FLAT:send_fail_len
+    mov r12, 1
+.Lreport:
+    mov rax, 1
+    mov rdi, 1
+    syscall
+    /* Preserve failure in the process status, as well as the serial report. */
     mov rax, 231        /* SYS_exit_group */
-    xor rdi, rdi
+    mov rdi, r12
     syscall
     ud2
 
 .section .rodata
 msg:
     .ascii "hi"
+sent:
+    .ascii "[udp-send] sent=2\n"
+.set sent_len, . - sent
+socket_fail:
+    .ascii "[udp-send] socket FAILED\n"
+.set socket_fail_len, . - socket_fail
+send_fail:
+    .ascii "[udp-send] sendto FAILED\n"
+.set send_fail_len, . - send_fail
 
 sa:
     .word  0x0002           /* sin_family = AF_INET (LE) */

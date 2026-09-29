@@ -1,0 +1,4937 @@
+{
+  "scope": "Pre-refactor parser/glob/readline with production history and completion; only IPC and polling are controlled.",
+  "cases": [
+    {
+      "args": [
+        "match",
+        0,
+        0,
+        ""
+      ],
+      "sha256": "6f95c548c35fbeb628cd48ed68fb43a7e94498cbcd7c904291fbb863a7fc0214"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        ""
+      ],
+      "sha256": "163080703a54b57a3a8788bf6f6db087888200031274042287a9a363f2f6d2b1"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "   \t"
+      ],
+      "sha256": "163080703a54b57a3a8788bf6f6db087888200031274042287a9a363f2f6d2b1"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "echo hello"
+      ],
+      "sha256": "5eac806f75ce72475277597cfac8e8aaa6e831d78e489574a544e2b7ebbc9891"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "echo \"hello world\""
+      ],
+      "sha256": "a164efc6c65b827e83518818f4a45673450f8f9e2ee46b4f0d75107813ca0016"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "echo '' x"
+      ],
+      "sha256": "bca82e650d92069c64c5ebdb556947a4250d9439b7d3afeeed8fb8258cf9ddf7"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "echo \"\""
+      ],
+      "sha256": "1865342bfa2717e8a2a71614ab6e3f9df3224b5ec0f776e12067e79c417e9841"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "echo \"unterminated"
+      ],
+      "sha256": "8b21b575ec7d337abfce6fa0d73e7b3550ff9c5a38404ff6b016b96ddebe2b66"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "a\"b c\"d"
+      ],
+      "sha256": "785930b532b1846a56e948e2b5f2665a15a3ab30ca387dc0c9f6aaff836c2b60"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "echo 'a|b>c'"
+      ],
+      "sha256": "9717801d6ccfb15969d8c561bd55cca3720027868c4a114827c71e032928c88e"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "echo x2>y"
+      ],
+      "sha256": "58fa5701472a6ddacd682fdd2d5ac78664d0e04c4ddad1c4ce5c34acbb532408"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "a|b|c|d"
+      ],
+      "sha256": "9ade19748c665152bf3b76efcf74e5bbca3c7c50d03be7c1aca27e7e9364e334"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "a|b|c|d|e"
+      ],
+      "sha256": "9a1cb5f1d84974b99bb7258bbaf1052611aad5498daf5b7ce527e23f8ff206e4"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "|a"
+      ],
+      "sha256": "53bbb2918699267b08c614b6c85fc95b5b5af54d7df0ecc8e05c9f27bad324e7"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "a||b"
+      ],
+      "sha256": "68bfe7431f3c65fe99e60c92bce0d72b72e606047c47bdb411794269b8f893de"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "a|"
+      ],
+      "sha256": "b1e04f9107a5edf7b80f9a8d6a9c81335c25a3cb2203846d66c8612b1cd09888"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        ">x"
+      ],
+      "sha256": "b9fab65179e32fc5deab5f885ed246aeef9abd9895189de6b6a15d20db2fea95"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "a >"
+      ],
+      "sha256": "142897491e93e79324ba116ee0e7683541df79558b3d6324fd8b17a86b38c1f9"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "a > | b"
+      ],
+      "sha256": "246e5c1f0a512f669c6f8805e93d4807cf496cf21569953e7977d80f235fc013"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "a >x >>y 2>z <in"
+      ],
+      "sha256": "7d25f03fdb0da3ae22c26e284e81f089f3d4099bfbc7e210fee620c1f1a3ca6c"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "echo *.txt"
+      ],
+      "sha256": "4c16b5cc05eb4c7291f876f821f1d0f8d2297a9bc9c313e572d8ec3e653a516b"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "echo \"*.txt\""
+      ],
+      "sha256": "9c864b271612fd90f3f292c5d9c6e00fe349dd6668b13190dc9d8cc46bcffd90"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "echo /tmp/n*"
+      ],
+      "sha256": "5d82857ca512aa89d212b8cb9e6a924ed751a662f94bbac31e2c26f403fd983c"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "echo no*.match"
+      ],
+      "sha256": "83ddd774fcadc4c18bb7aa91e55af1963c413d9dfa0c9320a23b975407252376"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "echo /x*/a*"
+      ],
+      "sha256": "bf6e3b21bf9627c0aeb213c0b37a736194948e837a7c4bfa3e4e2934b993441e"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "a a a a a a a a a a a a a a a"
+      ],
+      "sha256": "f63f59ffbe4a02369fbcb54f0043cf41b20d5bb05419707038a8d83285a356f4"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "a a a a a a a a a a a a a a a a"
+      ],
+      "sha256": "f27b7944c85c0d93f4c42b01f7f23587d2ec1d9b6151078afde3d886afb16e74"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "sha256": "838488904fb9d6479f163d12a33c3bd55a29b699f173b02cafbb04c0d2bf3f11"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "sha256": "a5f72d7aef1702ce57096a1a4cb61a1d8e4c3004071383ad1dc19beae12bf61c"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "sha256": "34263cd2ff71d2c61ad958bb357cf385165af18d75748c404b3ef76d6e74a277"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\""
+      ],
+      "sha256": "7a34b4d35ccbed355f24576b0e00fe3662327780f011c9876dad13d6de9b97f0"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "* * * * * * * * * * * * * * * * * * * *"
+      ],
+      "sha256": "e0c5ad57f73c9d360159d141af121c23b77011f279e86e84f5686add8ec0aa84"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "| | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | "
+      ],
+      "sha256": "f7a86de6e1be3b6821c48bc883aaa5182808581f4fd4f3069db04dde8fa73063"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "<|a\"'aa?\">>'< \"*\t<>**>2'|"
+      ],
+      "sha256": "5e090c00a5d2f9d4adb51cdf97ed1cd6c94c3f8ae3f401ff9bfc45816b8d3f66"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "<'| >"
+      ],
+      "sha256": "81a02732fa27f084882159dfda28329ba7b267c8ab49257359889d7dcd700e29"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "|b \t2\t*>aa' a<aab<>>a\t>?<\t'**>22>\"b |< a>*a **|ba\t22b* 2 *><'b\""
+      ],
+      "sha256": "231e92596fcc6267ed5ff78572167f68c489d1841dcc4b3b53a32a97f5b08f7e"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "?'<>2|<?? >?|' '\" ?a>\t>b? "
+      ],
+      "sha256": "0664eea2cc9fb0d615f06d90c339dba5082bcebf74336fde96f70dfdd1e0ef1a"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\t<\"*2\t\t"
+      ],
+      "sha256": "71d976648f5953735dbeb2844284b7ff2cb44e99ef63e04243c0ea55608b65e7"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "b'?*>> ?b\t|\t ' |a\t?'*<>||'<"
+      ],
+      "sha256": "ba5c26d6881b5d7c138d4843d2441ad992e46a31f10fe96419dc4cfd83e392d5"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "b>\"\"><a2'aab <>>\t'2a*<'?|*><?\">|22b>> '*"
+      ],
+      "sha256": "60766014e9ee026c754530b674d38cfa65f2275d9ca5dcf2a97a365236a00ac7"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "'>??|aab<>\"b*|b|b a<>b'**>'''2b><'' <'2?'\t<'b\t'2 '2<<< >*|\tb\t|"
+      ],
+      "sha256": "92cc2be8bdd0c1e748688061ef109b1f84e06b70e7f703fbdfea959e700ed7d0"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        ">|*>>*2>\" > \"b|2a?> 2''?"
+      ],
+      "sha256": "cca0689f2434edfb88c6baf659d13ccdebc7637e8d428cc551486ecb0303654f"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\t\"? b\t2  ?b  \"*2'*?b*a\t?"
+      ],
+      "sha256": "d23c43d9b1f8f414e9e42db72b55b73659ddf88586e509f8be9f304c5004a810"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "2*ab'2 ?*2<b>>?|b'*<a>?\t* *\"\t?\ta*??\tb?"
+      ],
+      "sha256": "ef192ce0202aae78ead083d41296594b2df75570f56a2e59c888d50665691c7a"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        ">'2?**  a\"a*| a||<\"><\" *< ab **"
+      ],
+      "sha256": "327dc24135b3382e5ad5bfff843b083bbd9f457ecb311ed245f46643d11caf26"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "|<<\"?a<\t  b*\">a>\t\t<*\tb>*' \"2'?  ?b|\t\t>|*''"
+      ],
+      "sha256": "deae4a763be4f12a23dbd5fb0310edd9fc87bb0cafa7049674fc8be23ed854bf"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "*2?2\"2|a'bb? >a>'>|"
+      ],
+      "sha256": "a8841fc7b213c9db366f50ef848338395200a31a97cf6e784c8b626a6b58c0bc"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\" *\t<a*<*'\"'\t"
+      ],
+      "sha256": "0243bb8bccba1745c2b1b8b2d903f700f38cd94fc9b27787c8de8ef7e7a079e0"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "'?\"a2'|a2\"*ab \t\t\"<<|b<ba* b2*aba>*2\"2|2"
+      ],
+      "sha256": "07b08cfb0c611ba72cd65f4ed0cf03a2fc9da76db78c93b30d8cd6f34270dd00"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "ab*2' |\ta< |?\t\"'ba'a b?|a2<>><\"|*\tb' >2|<?>*a"
+      ],
+      "sha256": "c878ccf2f7193d17cc008cd76e3eb6baa7bd2b2a929a9dfd4b0317351fc17287"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        " |b ?2b\" *<b\t2*\t *?2*b\t <<a\"|\t' ?'?*>\tb\"*?>' ?\"*a'"
+      ],
+      "sha256": "8297d592ff5e369c353c0bbf02aa27ce67c9e6d2d47ae9b3978338ba444fe8c5"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        ">2b'|<|?' \"'*\"2'b2*ba*<>* \"\t|"
+      ],
+      "sha256": "07d941606ce999484b6f1711a65f79d08295482cd0fbbf4ed3aacb59d1481248"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "|<'2\"\">ab"
+      ],
+      "sha256": "b3a4b45226e0c12ac155458d7078958cc79117a117d89eea3575ad554f7049fc"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "|*>a|*>22'ba2'<b\t*|a'> 22 '\t >'2"
+      ],
+      "sha256": "e934ff70b0231643967078b80368dff86df0cc8c95fa11ddc1d22dfe3ef18d8e"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "*\"22*\t\"b'"
+      ],
+      "sha256": "70583ed3e5a98e0bf451f232ead6c20b1c586acb135372ca430d1ac21d24b087"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "?? 2>\""
+      ],
+      "sha256": "b9ff5ab64501b722149cc7374563d24a0da44df414a4ac97f969ca01b294a61d"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        " *\t'<*2a>b* '|||>2<ab2|a<a ??\tb"
+      ],
+      "sha256": "c0b7d7032f44f323e00a81b8669d1473ef9417da9cf34d59abaee68a40e02a28"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "*2\"<'>22|'?> b?|<<aaa\"||?'|\t*|\t?2* 2b\"|'"
+      ],
+      "sha256": "aa625f07f9cc50c83f68f3330361c541e28fdef8e0f4443faa0b5b93099e0480"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "2'<|'\t*>>?a"
+      ],
+      "sha256": "9cfc91dcdffb8ed3859962acfe73eeb87bd61032ff6617ca8d948d1a1ef616fb"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "2> <2\t<||''|a | <*><* *'\"<a ?\t|"
+      ],
+      "sha256": "5e141ff0200781317283051c19a49b200795199eba77d2667af0b5fa9c219c63"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "a\tbb\"a2bb*<'?*<< \"a?|*>\t\" >a\" b>|'*ab|a  >\"||"
+      ],
+      "sha256": "8bec1ae4212a5a24b584ceeda4d2388393a3e55f0027e92caab4961f9335653e"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "*?\"a<b*"
+      ],
+      "sha256": "00520198616e66ee3f71455b1fba32df2d2d1773a7fedaf519a335bb0b085336"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "2b2 2\"2*"
+      ],
+      "sha256": "29bb1dae7ba735e050adaadef068bf21ea9f28178e818def721a5a6e21b7755f"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "|b2\"2? >b>| b\"*  "
+      ],
+      "sha256": "7e5fd411830eba4c1ec68d006c11ffd05c11c1948278880692b4d8f93bb9adef"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "b|*a''b"
+      ],
+      "sha256": "442fd2678f13184beb9c27177cc1150c1c4c8399e26fa40a342ecde233b3677a"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "|\" |a *2b\t<"
+      ],
+      "sha256": "406f169ae228249f56910dfb59f3b51e5a2310de0f193eca3bd20195f7ef5e49"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "ba>aa?<*  b?'ab'\t||' ''\t\t"
+      ],
+      "sha256": "b2cd1d8b707465f85a48379fa50540075d113c15dbdfc10657d271e7584693be"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "*'|aaa*>a2\t<|\t2<<|>2?|<abb?'\"|*?||aa<*a'\">?bbb?\tb\tb"
+      ],
+      "sha256": "a750cf4090e3e285addc1319138be22ca7c5cf68e0784d0f55890a8f95f7e46c"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "'?< b2>|"
+      ],
+      "sha256": "16933e9996cd14beeb40232d82d34dcd748ae7188d6456379bd4373cf7797d5b"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        ">'<b>\t\"'>'a>"
+      ],
+      "sha256": "fa9d966b1ebea6fe0a6c00d77573423e1a806dee0e0accf682cc406044bd35e6"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\"*2"
+      ],
+      "sha256": "6fa586c97edacf3b5f7013d0f24d659a9b55f87c3108999c2ab0150f13690f5a"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\"b*>ba*2b>> 'a'|\" b>>?|<\t**2*< ?\ta\t*<2<?"
+      ],
+      "sha256": "5ded747103ac0c390c799fa05d726428ccd3094e54988d3f8aca3861ec166a5c"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\"a>b'2\t|22b\"??*a<\"'\t>'b\"><a*ba '>??a\t?|2a>' ?"
+      ],
+      "sha256": "f8f2a09e8a77a20e7a1445a76096a563557ed0af59f6913704967bcdbc2cd398"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        ">><\t*?b <>?\t\t\ta|a\"b'' '\t"
+      ],
+      "sha256": "cca0689f2434edfb88c6baf659d13ccdebc7637e8d428cc551486ecb0303654f"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\"b''2*?a\" '\"<2\t2?><<?a<?*<<\"\t<?a"
+      ],
+      "sha256": "5acc344e89c206078c77901415143ff86a8f381fb74bb73ee78f6fd7064d1a01"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "?\"'\"b?|?<?a?b?'**22a|?\"|> \t' ab'?2"
+      ],
+      "sha256": "96bda796c57adafd4cf5d334f939d4b319d29646bf2e0de4cc9b1d87cbef8f8d"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "*>'\t|"
+      ],
+      "sha256": "c33b33ea8bc0163b17d5e471993df383f1cbc34ed0ca061326e4889329dfdc52"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\ta?aab' '?<<2\t<<'aa\t'<'|><<**<> 2\"?\t*b*"
+      ],
+      "sha256": "82f8aa23e3c14915cb8682579012b61276b468cb8db54075290a399ed0270ea9"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\"< *\"'<>a\t*"
+      ],
+      "sha256": "b16267abcd544d2c0c9ecdb3f5307d4b32766487db155be6725053b1c263341a"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        ">\"\t|b *2?2aa?|ab2 a<?>< abbba>?\"?aab>*<2\"\"?*\t?2b\"'>a<>"
+      ],
+      "sha256": "70ead17bfa708d095b45c2266e4a0eb27d4e1c5c0f535cd89e91fb348ddd294a"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "*| ||<|'<*  >>?b2b\t<2>2<bb>a'?\t\t*<>?b"
+      ],
+      "sha256": "d9f473e9213fd24fc3155bec35a8c6b99a8465b67398a161fe9b0912dd2b0583"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "?|\"||<'b\" 2 b|\"bb2? 'a\"\t|<|\t<\ta>\t?|\t?b?b2 2>a<>'ba|'\">?\t|2*"
+      ],
+      "sha256": "2ec864bcfb13b3c6d088188d706adbde2a95443680cab904c5ccf515b0be656f"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        ">>\">?aa2'<\ta\"\"?a\t?"
+      ],
+      "sha256": "48bab39494c95d6bf4bc7cd5e2f2263cb714051726f590b631d71f49daa4b6f0"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        " \"<?<*'\"\">?>|\t?*\">\t\"\ta2a\"< '?'''<?a|<?b>|<b>\"'2?ab\"a*'b|b|"
+      ],
+      "sha256": "bf588e42ab9886381350b29105bf84747d36b6dada96bb85476858cab2411a0e"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        ">|<2b'*<?>b2b'? >*\t|a\"b*2'\"><?*2<'* \"'||a?\" >a ?abb<* 2?2>>\t<'"
+      ],
+      "sha256": "e8ec9f65e8e744c7be26f42a9ffc5a7a4248ac5b5565d8daacf9b2144c723d7b"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        ">'"
+      ],
+      "sha256": "e5564a28f9b5c4cfcb20a6db0ea23698b1b62e9d2650d496daa7cb4acabf34e4"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "<<?b *<b*?\"ba<a\"b*?b*2 2"
+      ],
+      "sha256": "06b4523c5c6bd98f59c11491796453b13d436ac60af482c9cc83c9b64a9748ee"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\t"
+      ],
+      "sha256": "163080703a54b57a3a8788bf6f6db087888200031274042287a9a363f2f6d2b1"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        " '2>'<\"b* a\"a''* 2\"\"*a'<\">a*a*2 <\"*2\"|>>?>2\""
+      ],
+      "sha256": "316202ffeff843b7ba0df6538ab841ec0d26a319df02ff574681efe581418233"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        " '|?>\t'2<|a \t2\t|*<<*>\tb|bb?bb''a\t'>*\"\"a*2?2\"<|\"|a?<>"
+      ],
+      "sha256": "78db72ae081382adfaa3216071487efc516808516f18f5ca4178fe5d17755cf2"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\""
+      ],
+      "sha256": "163080703a54b57a3a8788bf6f6db087888200031274042287a9a363f2f6d2b1"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "aa\"'\"|?\"b\"b*a\t b?|*>>a\"?|"
+      ],
+      "sha256": "34b722d12a741922fa540455e959a7f84cefc91b798eebb71402b1d4b2b1568a"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "*2|'\"|<?22\tb<>' '?>>>\t a\"|>'2\"bba\t?\ta<|<\taa||"
+      ],
+      "sha256": "74da883eb52bc8639dfab8bf3958b6109154c5d82966d7c73900bdfd8fa27a6f"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "|<'2 b> b* |a>2"
+      ],
+      "sha256": "3d56c1abee334fe190701c68cdf1573728d0a681fe91de2446ec0325c09d90f8"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "bb?\t?2*2?'\"?2\tb'b<b<'*bb?||"
+      ],
+      "sha256": "c90717bcc61be574f37a71c4a1762bad3a1c3f67c1cd7538faf65f5e503872d2"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "?\t*'\t2?'? ?<b|<*>>'\t>>\t |b'\"?'\"|b>|'b*a?\"'a?2?b|a"
+      ],
+      "sha256": "63207b7663eaaaedb3fd6cae93f1284b13eccb5b3f09b6689672b85e4e830bbd"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "|<a''|>?<?'| 2<ab|>\tb\t <\"'?>\t |2|\">ab|2'bb|2>>b**'>'"
+      ],
+      "sha256": "416dcf80e2ede872dfafee693312895afc568418278f66f4e67d47c39b1ff5ab"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "<b> *| \"|*<'2b?  a?b<>\"*\t a>2b>>|<2?2>b*a*>|<*2?\t\""
+      ],
+      "sha256": "22218c7e9611046d980196327263769af1636c70fbdd67e96122fe2dcdbefc2b"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        " |>|*\"?\"a?>>>>*>b'b>< a\t  b ><|?\t| a|\t?\"<a?b?\""
+      ],
+      "sha256": "22218c7e9611046d980196327263769af1636c70fbdd67e96122fe2dcdbefc2b"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "'>2>'>?\"<a2|2\t2|b>\"?\"b\"\"*a> aaa'2\"b2?<<>"
+      ],
+      "sha256": "1a4d3e4159af3fb4de11baa338d8cb28527697679a7cf7b08e14069cb57cc1e9"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "a2|'||\tb<?<''aa2b> \t2\t* \"<?>*b2|\"|2b'b"
+      ],
+      "sha256": "0f9349ad56b99e7fee57654a264c73fa7eaf7d810a571f1523863b18918c1443"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "*? b2a||\t''?\"**babba|?'\t2b*>2>>?2'2'\"<"
+      ],
+      "sha256": "aff70c4bcb64bd7f71d88ab286ef4013fc539a7caf62612a3989c5da5aadffc4"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "'?>\"' b? 'a*>|*"
+      ],
+      "sha256": "9d118b4d4ceb7c9dfff4bcf9f0c417bb5cb7342b5bd83f0dc5aadeb7acbec1b5"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "22*|''b 2| <b2 '\"b|\""
+      ],
+      "sha256": "a63fc75aa8ff9da1dce02dc19336bfa83ec3339f855072d68adefa6d73051427"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\"b'>b ' ?|\" |'\t?*"
+      ],
+      "sha256": "e2d12c73196e03cf48c366dc6121e4b05b732382471d8e1d03eb571f39f29603"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "*\"<*|>| '<<?b<a\"'||||\"*?ab><a\""
+      ],
+      "sha256": "5415635d6bb352b473a21a6361e0d625360148b461697e29651fb1e6718fbb9f"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "|"
+      ],
+      "sha256": "06791f80cbf434b41fcfbb3b5d23058805642aea956dee4c54145a39a62a1da2"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "|*  a22' < ||b"
+      ],
+      "sha256": "8c4e7dfd5a733e3f31ad20260a4de3d4c1bfd82f22a19e892decd7b9799fe8d4"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "2\"a*? |  >|a<?'bab*\"2 |??a'> a*'>\"*b*\"*\ta\">"
+      ],
+      "sha256": "ab78a670f8e1896ac982e81046a09d28e329a08a922804d947c1d47696e9538c"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "???*> *a?<<'<?2>*'>\t?\"*>a'a2??*2?**22|'b<\t?|'>b\t| >\t'?2b\t*|<? 'b"
+      ],
+      "sha256": "fd6637a8632c13e8e63911d673584acf4110d55ef0634bb59d906d46907d0988"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "2?<*<2\"\t|b >2a|\t"
+      ],
+      "sha256": "5d1ef568b6ba7f126b07cef08cf79543ec46f8d61a750ed7eb59d75488364472"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "'\t \" *\tb*2<2? 2<\tb'|<b|'  ' b"
+      ],
+      "sha256": "cda82b7429be881865e2a63387de8a2647f4af52751797f630d27c3837ac036b"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "<a'*\t'a*ba2\"|\">?b><'>?a\"?'\"'|''a "
+      ],
+      "sha256": "a0c2934b4f59ab7ab2ba97e2eaa8f48a70a2f9ff358c34751787e845d79b0ea1"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        ">>2>\t|\ta*<<||?|'a>b**\" ''*>b\t |??ba>? aa'\"\" ? a>\">*b||2? '"
+      ],
+      "sha256": "78db72ae081382adfaa3216071487efc516808516f18f5ca4178fe5d17755cf2"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        " \t\"a<> ?>\"> |b< 2\"'* 2<2>a'\t\tb'2*<2a*a'><|?>'\t<\t a<"
+      ],
+      "sha256": "92cc2be8bdd0c1e748688061ef109b1f84e06b70e7f703fbdfea959e700ed7d0"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "|*ab \t<?*b\tba\tb\tb>|'b>b?<2"
+      ],
+      "sha256": "ba5c26d6881b5d7c138d4843d2441ad992e46a31f10fe96419dc4cfd83e392d5"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "2*>bb<''*?|\t?'|\t* a>?  |a??|?< ? |22"
+      ],
+      "sha256": "a8ce7bce554397887759fdbd1b64905e0875d8f3df9061679fc6d12a9d92c0ca"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "<|b>\"|2? a| "
+      ],
+      "sha256": "e9239c7409a8a69b151b4f793328b76fa53f2f3fea4d8d8a6392481e3f3f9cec"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\"\tba a\t>aba 2a a ?* ?2|\"2\tabab?\"*'|>'' >2'\t\""
+      ],
+      "sha256": "16af43fc9c3a04aac9e1276485edd75c53947ae7c9ad85c1a333728f5bf518f7"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "\"*'2a<*?'?b\ta*\"> 2'*\"2''2|2\t> \"??>\t *|*>>*?a2a<ab<"
+      ],
+      "sha256": "3f583ad58d5e81853daf5894900d67632c3ffc7c783851a4703a3c46e828feb9"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "?\"?<\">>a|? a\"'*b?ab<?'|*'' <|*\t<\ta|*>\t<\tb2\t*'>\">|\"a"
+      ],
+      "sha256": "160713ffbe23023f5aaeae5be55eaa7f48d83e7ac0968c5695c36a83e5e4dffc"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "b\t\t'|*< "
+      ],
+      "sha256": "fa359699458c209176564b7af49e71c9f2d224723262c28f1d2b6f35a47063e1"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        0,
+        "|'"
+      ],
+      "sha256": "c43abbca679a3bd269e2968f006ffb3118d14f28ac399c6641dc373ab153e0e1"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        ""
+      ],
+      "sha256": "163080703a54b57a3a8788bf6f6db087888200031274042287a9a363f2f6d2b1"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "   \t"
+      ],
+      "sha256": "163080703a54b57a3a8788bf6f6db087888200031274042287a9a363f2f6d2b1"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "echo hello"
+      ],
+      "sha256": "5eac806f75ce72475277597cfac8e8aaa6e831d78e489574a544e2b7ebbc9891"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "echo \"hello world\""
+      ],
+      "sha256": "a164efc6c65b827e83518818f4a45673450f8f9e2ee46b4f0d75107813ca0016"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "echo '' x"
+      ],
+      "sha256": "bca82e650d92069c64c5ebdb556947a4250d9439b7d3afeeed8fb8258cf9ddf7"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "echo \"\""
+      ],
+      "sha256": "1865342bfa2717e8a2a71614ab6e3f9df3224b5ec0f776e12067e79c417e9841"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "echo \"unterminated"
+      ],
+      "sha256": "8b21b575ec7d337abfce6fa0d73e7b3550ff9c5a38404ff6b016b96ddebe2b66"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "a\"b c\"d"
+      ],
+      "sha256": "785930b532b1846a56e948e2b5f2665a15a3ab30ca387dc0c9f6aaff836c2b60"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "echo 'a|b>c'"
+      ],
+      "sha256": "9717801d6ccfb15969d8c561bd55cca3720027868c4a114827c71e032928c88e"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "echo x2>y"
+      ],
+      "sha256": "58fa5701472a6ddacd682fdd2d5ac78664d0e04c4ddad1c4ce5c34acbb532408"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "a|b|c|d"
+      ],
+      "sha256": "9ade19748c665152bf3b76efcf74e5bbca3c7c50d03be7c1aca27e7e9364e334"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "a|b|c|d|e"
+      ],
+      "sha256": "9a1cb5f1d84974b99bb7258bbaf1052611aad5498daf5b7ce527e23f8ff206e4"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "|a"
+      ],
+      "sha256": "53bbb2918699267b08c614b6c85fc95b5b5af54d7df0ecc8e05c9f27bad324e7"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "a||b"
+      ],
+      "sha256": "68bfe7431f3c65fe99e60c92bce0d72b72e606047c47bdb411794269b8f893de"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "a|"
+      ],
+      "sha256": "b1e04f9107a5edf7b80f9a8d6a9c81335c25a3cb2203846d66c8612b1cd09888"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        ">x"
+      ],
+      "sha256": "b9fab65179e32fc5deab5f885ed246aeef9abd9895189de6b6a15d20db2fea95"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "a >"
+      ],
+      "sha256": "142897491e93e79324ba116ee0e7683541df79558b3d6324fd8b17a86b38c1f9"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "a > | b"
+      ],
+      "sha256": "246e5c1f0a512f669c6f8805e93d4807cf496cf21569953e7977d80f235fc013"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "a >x >>y 2>z <in"
+      ],
+      "sha256": "7d25f03fdb0da3ae22c26e284e81f089f3d4099bfbc7e210fee620c1f1a3ca6c"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "echo *.txt"
+      ],
+      "sha256": "e03489c155cc4236cdcaa859ae6152678d622f442f2514bd7e2e0cf15d65f36d"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "echo \"*.txt\""
+      ],
+      "sha256": "e03489c155cc4236cdcaa859ae6152678d622f442f2514bd7e2e0cf15d65f36d"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "echo /tmp/n*"
+      ],
+      "sha256": "f18e8516bd04c7a1463ac069cb8dbddb60709a5798f6866f0799db7ea14ee86e"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "echo no*.match"
+      ],
+      "sha256": "91899e827f43f3e9a6aa0354afc72fde503df5e20c38df40b62f521b2b458240"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "echo /x*/a*"
+      ],
+      "sha256": "e570d02085798b39167bbab7a65200d270cec4fb7a0d8d7809306a257080884c"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "a a a a a a a a a a a a a a a"
+      ],
+      "sha256": "f63f59ffbe4a02369fbcb54f0043cf41b20d5bb05419707038a8d83285a356f4"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "a a a a a a a a a a a a a a a a"
+      ],
+      "sha256": "f27b7944c85c0d93f4c42b01f7f23587d2ec1d9b6151078afde3d886afb16e74"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "sha256": "838488904fb9d6479f163d12a33c3bd55a29b699f173b02cafbb04c0d2bf3f11"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "sha256": "a5f72d7aef1702ce57096a1a4cb61a1d8e4c3004071383ad1dc19beae12bf61c"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "sha256": "34263cd2ff71d2c61ad958bb357cf385165af18d75748c404b3ef76d6e74a277"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\" \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\""
+      ],
+      "sha256": "7a34b4d35ccbed355f24576b0e00fe3662327780f011c9876dad13d6de9b97f0"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "* * * * * * * * * * * * * * * * * * * *"
+      ],
+      "sha256": "423fea72f85af121297b0e38c2000e676240b5ad6e1a2a9efc67578ac29d3905"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "| | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | | "
+      ],
+      "sha256": "f7a86de6e1be3b6821c48bc883aaa5182808581f4fd4f3069db04dde8fa73063"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "<|a\"'aa?\">>'< \"*\t<>**>2'|"
+      ],
+      "sha256": "4f93e03f126260e0191419d3992a1552f0032d44444ba455ebce6435c17f6dfb"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "<'| >"
+      ],
+      "sha256": "81a02732fa27f084882159dfda28329ba7b267c8ab49257359889d7dcd700e29"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "|b \t2\t*>aa' a<aab<>>a\t>?<\t'**>22>\"b |< a>*a **|ba\t22b* 2 *><'b\""
+      ],
+      "sha256": "996c11abbddae7f8baef30650cc413253edfe5b2ec139a3e68d98c5e61bd2c2d"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "?'<>2|<?? >?|' '\" ?a>\t>b? "
+      ],
+      "sha256": "c6e521e45f906054742e50a81c6f7e72b9a06d384ae1fdc18ab8fd126c4fec74"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\t<\"*2\t\t"
+      ],
+      "sha256": "e256480486d126d0e7e97eb3ebc688bf653e90e69db9572572b2c142f1a1559e"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "b'?*>> ?b\t|\t ' |a\t?'*<>||'<"
+      ],
+      "sha256": "1a1830d6b6e1d16509a9381cc62aa846ad6f32487f4d86943a28b2dfbab0ab90"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "b>\"\"><a2'aab <>>\t'2a*<'?|*><?\">|22b>> '*"
+      ],
+      "sha256": "84c75776ca74bde54818a9f4e842a681a5fc1dcdb96e4ba1feb149e1441e556e"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "'>??|aab<>\"b*|b|b a<>b'**>'''2b><'' <'2?'\t<'b\t'2 '2<<< >*|\tb\t|"
+      ],
+      "sha256": "62fc0384eb203e08490806cfc54c9c96e35abe3af686e7038a424d11ef95a2fb"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        ">|*>>*2>\" > \"b|2a?> 2''?"
+      ],
+      "sha256": "f2f3c1fb7cd21fab2b5885afef8dd126be39363dae0d46438c5f749b6f6b51b6"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\t\"? b\t2  ?b  \"*2'*?b*a\t?"
+      ],
+      "sha256": "ffe8f1942d7d2fa851043a28ad2d74958e76e458cfb4591d9ebbecb36d2e4a18"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "2*ab'2 ?*2<b>>?|b'*<a>?\t* *\"\t?\ta*??\tb?"
+      ],
+      "sha256": "948937654aeb9232b8b32faa828853ee368012639a31feca59e39780f6ffefd3"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        ">'2?**  a\"a*| a||<\"><\" *< ab **"
+      ],
+      "sha256": "d84c08c87eb70976d912fdda19fe1bfb1eb3239fa6348bc37a1ec6c2f1ea7fe9"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "|<<\"?a<\t  b*\">a>\t\t<*\tb>*' \"2'?  ?b|\t\t>|*''"
+      ],
+      "sha256": "fbe11892a5754a0ea88f0d8aefecd10b4132d2a61d96104c2af055038f90a106"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "*2?2\"2|a'bb? >a>'>|"
+      ],
+      "sha256": "b89626079de43439aa9f4ebb5210e4d5776d83c31fe44f73112aa3f7da20a153"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\" *\t<a*<*'\"'\t"
+      ],
+      "sha256": "d637f43edb975f005f96981ff47fa9944078fd665f3c060e0fc39c49cb7f5909"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "'?\"a2'|a2\"*ab \t\t\"<<|b<ba* b2*aba>*2\"2|2"
+      ],
+      "sha256": "d29881b6bbbc13c069e7e8074deba383c1a265173e8c0bb6fb946eac964debb3"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "ab*2' |\ta< |?\t\"'ba'a b?|a2<>><\"|*\tb' >2|<?>*a"
+      ],
+      "sha256": "84f47a73c2f493377f3922a80bbda28decc58c55e6da7e8cf3e25cbad9bfc0e0"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        " |b ?2b\" *<b\t2*\t *?2*b\t <<a\"|\t' ?'?*>\tb\"*?>' ?\"*a'"
+      ],
+      "sha256": "d4362965a6807af98b00eb015a27e66ec9022bd1ed8677373bb7a0bfa661ebf0"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        ">2b'|<|?' \"'*\"2'b2*ba*<>* \"\t|"
+      ],
+      "sha256": "bbb06825bd17b1e5e9fcda9f1f76a5f0a604e5c1c56026159ca406aacfbd3af1"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "|<'2\"\">ab"
+      ],
+      "sha256": "b3a4b45226e0c12ac155458d7078958cc79117a117d89eea3575ad554f7049fc"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "|*>a|*>22'ba2'<b\t*|a'> 22 '\t >'2"
+      ],
+      "sha256": "b6f051d3a33cd0e75616415c2e8c55f41c2c81ee4bc30ea84d28dd26d9a06e96"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "*\"22*\t\"b'"
+      ],
+      "sha256": "055459878555b3fa6d441dd62493d51b65e7676898670db95945ca023a9ac755"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "?? 2>\""
+      ],
+      "sha256": "5fb16498c57244c303bd31716e95279bc56241e3a36858d9e44f1cdfe7686374"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        " *\t'<*2a>b* '|||>2<ab2|a<a ??\tb"
+      ],
+      "sha256": "b2d5d541b89d71cd859a13b7d528d4c0d70e085deeca943c49bf5468d9c2817f"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "*2\"<'>22|'?> b?|<<aaa\"||?'|\t*|\t?2* 2b\"|'"
+      ],
+      "sha256": "16882a91b4296f212dd0e64102987dd03d10406396cfe167b50456fa45172676"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "2'<|'\t*>>?a"
+      ],
+      "sha256": "bc4d6163c765ab2d8b0bdcd22e576aeeeb648942f625f42143405bdbabbcc2d5"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "2> <2\t<||''|a | <*><* *'\"<a ?\t|"
+      ],
+      "sha256": "6f401c7b817fdc1b23d288e8b7896b0b39b8c710ce2aee2033f504fae766c591"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "a\tbb\"a2bb*<'?*<< \"a?|*>\t\" >a\" b>|'*ab|a  >\"||"
+      ],
+      "sha256": "8e653c0cd8e94ccafb4db9b9eef0531012ac963d81a2b8bd5df740dfaab2c86c"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "*?\"a<b*"
+      ],
+      "sha256": "47b2fb5d1b1441ac4f96806e40db53f40ffc3136bca41bd0aa5bd07eb3f232b0"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "2b2 2\"2*"
+      ],
+      "sha256": "96ea246f30a45adc532b480c1189b5e89f7fb1341455c9717dbba2ea4cfd1d17"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "|b2\"2? >b>| b\"*  "
+      ],
+      "sha256": "d7464cdd7615a8a9f60a558e9c3e7306cadc94a12a8226c9ed008ffe8f8e29d2"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "b|*a''b"
+      ],
+      "sha256": "b5d87fbd97dc5f984d848d8fb39da46051668f5851da8a4812d5d85065564017"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "|\" |a *2b\t<"
+      ],
+      "sha256": "410dd5fc279beb1d67dab2c8e27b98f6d7a02b9edb7343d48367e4d574fb55d7"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "ba>aa?<*  b?'ab'\t||' ''\t\t"
+      ],
+      "sha256": "72801c71ea70f062300e834953df1973df674b395ea2cd03967f0b532e75d9cc"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "*'|aaa*>a2\t<|\t2<<|>2?|<abb?'\"|*?||aa<*a'\">?bbb?\tb\tb"
+      ],
+      "sha256": "bcc332a6f28d26106cf8e58ceb6eb56cb26d4823a68f283f1fd1a8450d69ae29"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "'?< b2>|"
+      ],
+      "sha256": "51ce8bc45dc822da187cd8910d4191e6d79c80a52e7ba35d3d3e2131678bfce1"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        ">'<b>\t\"'>'a>"
+      ],
+      "sha256": "fa9d966b1ebea6fe0a6c00d77573423e1a806dee0e0accf682cc406044bd35e6"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\"*2"
+      ],
+      "sha256": "e9da94566ee0ebad0a99ff4b1e110cc0cdb3f22dbc5d80bd5015279e79639bb2"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\"b*>ba*2b>> 'a'|\" b>>?|<\t**2*< ?\ta\t*<2<?"
+      ],
+      "sha256": "d3cff6e3cfec09fc963f0edafc86f0b99b5a5241abfa5034df0cf44fd24abce8"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\"a>b'2\t|22b\"??*a<\"'\t>'b\"><a*ba '>??a\t?|2a>' ?"
+      ],
+      "sha256": "043c5971b1dca7f0b538f418778e821336aa43218db79bbe8a2e2fe212a4df4b"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        ">><\t*?b <>?\t\t\ta|a\"b'' '\t"
+      ],
+      "sha256": "cfb183867c2bbefc971ca42e03e046364f52204622ff1c577214a40b1cfd2826"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\"b''2*?a\" '\"<2\t2?><<?a<?*<<\"\t<?a"
+      ],
+      "sha256": "3273c9956105cdbf7ae8a4f44e670852b15d1a9e5e90ea8e8476375762966874"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "?\"'\"b?|?<?a?b?'**22a|?\"|> \t' ab'?2"
+      ],
+      "sha256": "8c8a39d7054c9448f8080c6742684418e339637a28bfc40c4c92fd36d3185d69"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "*>'\t|"
+      ],
+      "sha256": "25f348b7a0c082782c4f7acf9e7f22c767c0c4b896ac99f4b5ae121ed7dfd299"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\ta?aab' '?<<2\t<<'aa\t'<'|><<**<> 2\"?\t*b*"
+      ],
+      "sha256": "59697a001d78a9ae4c05172f994392ec2135e6dd90b63be27fbcd16641670cde"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\"< *\"'<>a\t*"
+      ],
+      "sha256": "522256f0d3ec57b64184c716fd5847c7a2d97289b31649b9c9d7a5078e89bd06"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        ">\"\t|b *2?2aa?|ab2 a<?>< abbba>?\"?aab>*<2\"\"?*\t?2b\"'>a<>"
+      ],
+      "sha256": "a23cc9ecc3f9e4e47db82f6a0d18b7b841106de815615a812c4708e836593620"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "*| ||<|'<*  >>?b2b\t<2>2<bb>a'?\t\t*<>?b"
+      ],
+      "sha256": "4e107eaf7772445b237760707e8a0e0ebdde41e7d8f513a23d225c678c02bfda"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "?|\"||<'b\" 2 b|\"bb2? 'a\"\t|<|\t<\ta>\t?|\t?b?b2 2>a<>'ba|'\">?\t|2*"
+      ],
+      "sha256": "fb759ff84ae99185ee60c5cc9d05dd0095f951d15770429eeb0b490c758460c2"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        ">>\">?aa2'<\ta\"\"?a\t?"
+      ],
+      "sha256": "e70973717a2934755b94b71ae70c96c536bea19bcdc45b0a968f0a5ff3be8c68"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        " \"<?<*'\"\">?>|\t?*\">\t\"\ta2a\"< '?'''<?a|<?b>|<b>\"'2?ab\"a*'b|b|"
+      ],
+      "sha256": "791539cdd2cfc5dba45f39c8237e70f619c391354bb414b9bbb1f826642e9147"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        ">|<2b'*<?>b2b'? >*\t|a\"b*2'\"><?*2<'* \"'||a?\" >a ?abb<* 2?2>>\t<'"
+      ],
+      "sha256": "894832c8ce7c8943cf65ecea670bf47801ba49032a225bfc585a818daec8b3ab"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        ">'"
+      ],
+      "sha256": "e5564a28f9b5c4cfcb20a6db0ea23698b1b62e9d2650d496daa7cb4acabf34e4"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "<<?b *<b*?\"ba<a\"b*?b*2 2"
+      ],
+      "sha256": "e8d31c5633e99ea95c40f954b987cf04cb5132048df96860132780a59e5760d2"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\t"
+      ],
+      "sha256": "163080703a54b57a3a8788bf6f6db087888200031274042287a9a363f2f6d2b1"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        " '2>'<\"b* a\"a''* 2\"\"*a'<\">a*a*2 <\"*2\"|>>?>2\""
+      ],
+      "sha256": "bfd721dfcd4f688835e4f044c973402557b8f814cb8dc13c8cf9dfad4a2ece7c"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        " '|?>\t'2<|a \t2\t|*<<*>\tb|bb?bb''a\t'>*\"\"a*2?2\"<|\"|a?<>"
+      ],
+      "sha256": "7fa22a7765b20e571e785802bcdf81895209c00b4fc174cd901ab85850a6c12e"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\""
+      ],
+      "sha256": "163080703a54b57a3a8788bf6f6db087888200031274042287a9a363f2f6d2b1"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "aa\"'\"|?\"b\"b*a\t b?|*>>a\"?|"
+      ],
+      "sha256": "2035305a2be4d451a7a90c73f77828e795c7e957b9e860da499b0a6c797fd39f"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "*2|'\"|<?22\tb<>' '?>>>\t a\"|>'2\"bba\t?\ta<|<\taa||"
+      ],
+      "sha256": "5b3d381db7d0772b0cb267e97d67d887dba86b52f054c833d1a504171de1a980"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "|<'2 b> b* |a>2"
+      ],
+      "sha256": "72c4d7a5f526666b3e73eadd2a370e9e040ee74f9383dc6e151ed737bb2cbb22"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "bb?\t?2*2?'\"?2\tb'b<b<'*bb?||"
+      ],
+      "sha256": "2240d2e9cf1b6184ad8443b9b65a10e2b4ec433eae257e45c6bf892cce6fd65f"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "?\t*'\t2?'? ?<b|<*>>'\t>>\t |b'\"?'\"|b>|'b*a?\"'a?2?b|a"
+      ],
+      "sha256": "9e416176513c1a6b469f6e53284243e09ec7e68649ea7b0cc9941c689cc1020b"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "|<a''|>?<?'| 2<ab|>\tb\t <\"'?>\t |2|\">ab|2'bb|2>>b**'>'"
+      ],
+      "sha256": "36f7b2beb179a33654f1d267e4c277ce2c849ed6f6a303dd293543e16b30fe31"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "<b> *| \"|*<'2b?  a?b<>\"*\t a>2b>>|<2?2>b*a*>|<*2?\t\""
+      ],
+      "sha256": "0f38e7a74c372dd2ded77579c506c095dadeb73a152a8c5bfc0dab628464d3f4"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        " |>|*\"?\"a?>>>>*>b'b>< a\t  b ><|?\t| a|\t?\"<a?b?\""
+      ],
+      "sha256": "7c638a1981d713aa5edb3522dc54f591b67d2ad3da8a0ee492b75ec8708286f4"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "'>2>'>?\"<a2|2\t2|b>\"?\"b\"\"*a> aaa'2\"b2?<<>"
+      ],
+      "sha256": "198a79292ec5cca2f6abadb0a9c79217c0afeeee2b54035af0719ba59b6901fe"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "a2|'||\tb<?<''aa2b> \t2\t* \"<?>*b2|\"|2b'b"
+      ],
+      "sha256": "fea5053228c724bf9e1e2cea1f5f903d9d1a0ce0e098dfbc4acf224f1923e5a5"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "*? b2a||\t''?\"**babba|?'\t2b*>2>>?2'2'\"<"
+      ],
+      "sha256": "3386e35301d59141663f231ae21063bdde6bdb0e7223f195a46cb596096a26d9"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "'?>\"' b? 'a*>|*"
+      ],
+      "sha256": "e4023073dc21f487c49d33abd7394220f5dfb561db40b58664398a5d7fc94069"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "22*|''b 2| <b2 '\"b|\""
+      ],
+      "sha256": "8bdf03a719aa3f71a2b4c02b6041b56340ee4850ba1c45cb4ad57b1b0a19e18a"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\"b'>b ' ?|\" |'\t?*"
+      ],
+      "sha256": "b3fd7d8b8f19d9a492aab49f97f39dd3f1fcb8fd7106b55afd0212069648eb76"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "*\"<*|>| '<<?b<a\"'||||\"*?ab><a\""
+      ],
+      "sha256": "4d9a91991191230a45644bd546ed4d07129c9d7dfe14dfcafe874b6319ec63ee"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "|"
+      ],
+      "sha256": "06791f80cbf434b41fcfbb3b5d23058805642aea956dee4c54145a39a62a1da2"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "|*  a22' < ||b"
+      ],
+      "sha256": "06cfbd3132f9a28f708ddf3a2d3ff728b3cd7fb02e279f2317eb9d21937bdb5e"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "2\"a*? |  >|a<?'bab*\"2 |??a'> a*'>\"*b*\"*\ta\">"
+      ],
+      "sha256": "2fa460538fd19275a45c45dfbef1e2847694f1133bb8dda3b8b27c71c8588b1e"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "???*> *a?<<'<?2>*'>\t?\"*>a'a2??*2?**22|'b<\t?|'>b\t| >\t'?2b\t*|<? 'b"
+      ],
+      "sha256": "75539288342152cf0ae38f95bc6cf64d16e6f2106f49cec54487714c527a7a34"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "2?<*<2\"\t|b >2a|\t"
+      ],
+      "sha256": "2ace00c6ace7b8a96f7f8c1380ae99e864fdac25def6cc36a541d6d065c951b7"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "'\t \" *\tb*2<2? 2<\tb'|<b|'  ' b"
+      ],
+      "sha256": "b4c4efaef35e2038fd252ad3a0229ca0ce53589024ab36f19531a4350678faca"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "<a'*\t'a*ba2\"|\">?b><'>?a\"?'\"'|''a "
+      ],
+      "sha256": "68ebdd1cc61dc35831b0366b6268a0731677d5bbb45c6793a80a1489258b1f33"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        ">>2>\t|\ta*<<||?|'a>b**\" ''*>b\t |??ba>? aa'\"\" ? a>\">*b||2? '"
+      ],
+      "sha256": "7d32d3039836db3425b76a4e822a9263702acdb2e773952dfe2f2b701d313590"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        " \t\"a<> ?>\"> |b< 2\"'* 2<2>a'\t\tb'2*<2a*a'><|?>'\t<\t a<"
+      ],
+      "sha256": "49baa4ec066c997a8368566fc88491e59a2c6669fd4a53d69d894ad809d6dedf"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "|*ab \t<?*b\tba\tb\tb>|'b>b?<2"
+      ],
+      "sha256": "90b7bea7f7859e01121fdb515865a2f04a2cc8693d50fb0795cc3eb8aeca4cf8"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "2*>bb<''*?|\t?'|\t* a>?  |a??|?< ? |22"
+      ],
+      "sha256": "8e2398855c55ab33ce0fdfe53c00f2e8c3dcb6b75ffec4df8c63b527cdba9feb"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "<|b>\"|2? a| "
+      ],
+      "sha256": "2dfece0bc62685301a759640dc5704fe7187448a052e7e9f22b642495164a1db"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\"\tba a\t>aba 2a a ?* ?2|\"2\tabab?\"*'|>'' >2'\t\""
+      ],
+      "sha256": "25a382c2554a93d5acd72b3e16d71156f4e239fcce6f10a7cc460e909daf8b8a"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "\"*'2a<*?'?b\ta*\"> 2'*\"2''2|2\t> \"??>\t *|*>>*?a2a<ab<"
+      ],
+      "sha256": "faa0640a017a6f3f6147ba934209154bf49879665d1ad5a6ce53efe5a8fa6480"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "?\"?<\">>a|? a\"'*b?ab<?'|*'' <|*\t<\ta|*>\t<\tb2\t*'>\">|\"a"
+      ],
+      "sha256": "1c97a7ba0545ea5c0533acfb1c3f7d6df7e9c2981955b6ae38620ea4282f7a86"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "b\t\t'|*< "
+      ],
+      "sha256": "3ef74d075a63499dbb07580cb7127ea0cb8290b4e2884961150a4aa2415f15c3"
+    },
+    {
+      "args": [
+        "parse",
+        0,
+        1,
+        "|'"
+      ],
+      "sha256": "c43abbca679a3bd269e2968f006ffb3118d14f28ac399c6641dc373ab153e0e1"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        0,
+        "plain"
+      ],
+      "sha256": "36f6836163f573741767c8f4592276d388c3023855f6cc38f99d2b654ef4efbe"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        8,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        32,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        1024,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        0,
+        "*.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        8,
+        "*.txt"
+      ],
+      "sha256": "2875d7d15136c85644b0c74f638ad36f3589177ba564d5c9899e619570c0700d"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        32,
+        "*.txt"
+      ],
+      "sha256": "097228cd0cdae128015c1319ea3371ef28a675e5a3150c85de71eb3ec22cabd0"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        1024,
+        "*.txt"
+      ],
+      "sha256": "097228cd0cdae128015c1319ea3371ef28a675e5a3150c85de71eb3ec22cabd0"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        0,
+        "/a*"
+      ],
+      "sha256": "cb26680c69c0339e344c68bbbf7326cde75fd641002b79e5658c1175938fc543"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        8,
+        "/a*"
+      ],
+      "sha256": "d62aebba06bdccb193d7e93b305551f556002e2a72ad1083135a1fa72168605f"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        32,
+        "/a*"
+      ],
+      "sha256": "4a8a1fb1cfcfb2fb0d7208ce85800e6fec88ecc1980872a7927d4e3e78ba5efe"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        1024,
+        "/a*"
+      ],
+      "sha256": "4a8a1fb1cfcfb2fb0d7208ce85800e6fec88ecc1980872a7927d4e3e78ba5efe"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        0,
+        "/tmp/*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        8,
+        "/tmp/*"
+      ],
+      "sha256": "9acf1c18bdae91b1a80de571f5ccd7cf864c2c1d3f1fda874a9e09327f0092c8"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        32,
+        "/tmp/*"
+      ],
+      "sha256": "097228cd0cdae128015c1319ea3371ef28a675e5a3150c85de71eb3ec22cabd0"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        1024,
+        "/tmp/*"
+      ],
+      "sha256": "d6e83521ddcf7c41263e0143a14974a129f6afc7fc08154ebcbd08fd1e161a37"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        0,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        8,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        32,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "39e276c29155fdc3c91697608feed798827a57747a5ac99745192af319244ea2"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        1024,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "39e276c29155fdc3c91697608feed798827a57747a5ac99745192af319244ea2"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        0,
+        "no*.match"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        8,
+        "no*.match"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        32,
+        "no*.match"
+      ],
+      "sha256": "16b9f26524cd42f89bbc040834876d25be246164b3515e3e82b300bcf5ff2d12"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        1024,
+        "no*.match"
+      ],
+      "sha256": "16b9f26524cd42f89bbc040834876d25be246164b3515e3e82b300bcf5ff2d12"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        0,
+        "/tmp/nested/*"
+      ],
+      "sha256": "3557861ce6df4b96c30b234713103d0788a7a6c730bdeb5509993ba86551d215"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        8,
+        "/tmp/nested/*"
+      ],
+      "sha256": "3557861ce6df4b96c30b234713103d0788a7a6c730bdeb5509993ba86551d215"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        32,
+        "/tmp/nested/*"
+      ],
+      "sha256": "f0344bf1506e25b610476cef76990db5798150d646ff9cc6300d3b5024d5e305"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        1024,
+        "/tmp/nested/*"
+      ],
+      "sha256": "7c3cbc185b81e3b03f7cefeb2278138daa1a90d1c6b64e90ac436f8ff879c9d7"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        0,
+        "/tmp/.h*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        8,
+        "/tmp/.h*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        32,
+        "/tmp/.h*"
+      ],
+      "sha256": "897a26b0b9b153ab386e626c5736f84bf0a9932ff14814398fb930523482c4f6"
+    },
+    {
+      "args": [
+        "glob",
+        0,
+        1024,
+        "/tmp/.h*"
+      ],
+      "sha256": "897a26b0b9b153ab386e626c5736f84bf0a9932ff14814398fb930523482c4f6"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        0,
+        "plain"
+      ],
+      "sha256": "36f6836163f573741767c8f4592276d388c3023855f6cc38f99d2b654ef4efbe"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        8,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        32,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        1024,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        0,
+        "*.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        8,
+        "*.txt"
+      ],
+      "sha256": "2875d7d15136c85644b0c74f638ad36f3589177ba564d5c9899e619570c0700d"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        32,
+        "*.txt"
+      ],
+      "sha256": "2875d7d15136c85644b0c74f638ad36f3589177ba564d5c9899e619570c0700d"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        1024,
+        "*.txt"
+      ],
+      "sha256": "2875d7d15136c85644b0c74f638ad36f3589177ba564d5c9899e619570c0700d"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        0,
+        "/a*"
+      ],
+      "sha256": "cb26680c69c0339e344c68bbbf7326cde75fd641002b79e5658c1175938fc543"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        8,
+        "/a*"
+      ],
+      "sha256": "d62aebba06bdccb193d7e93b305551f556002e2a72ad1083135a1fa72168605f"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        32,
+        "/a*"
+      ],
+      "sha256": "d62aebba06bdccb193d7e93b305551f556002e2a72ad1083135a1fa72168605f"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        1024,
+        "/a*"
+      ],
+      "sha256": "d62aebba06bdccb193d7e93b305551f556002e2a72ad1083135a1fa72168605f"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        0,
+        "/tmp/*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        8,
+        "/tmp/*"
+      ],
+      "sha256": "9acf1c18bdae91b1a80de571f5ccd7cf864c2c1d3f1fda874a9e09327f0092c8"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        32,
+        "/tmp/*"
+      ],
+      "sha256": "9acf1c18bdae91b1a80de571f5ccd7cf864c2c1d3f1fda874a9e09327f0092c8"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        1024,
+        "/tmp/*"
+      ],
+      "sha256": "9acf1c18bdae91b1a80de571f5ccd7cf864c2c1d3f1fda874a9e09327f0092c8"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        0,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        8,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        32,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "7b49683bdd319c7bf2e7efcbfd10ba5150c9784d0235ca32fe86812d5b597d5d"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        1024,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "7b49683bdd319c7bf2e7efcbfd10ba5150c9784d0235ca32fe86812d5b597d5d"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        0,
+        "no*.match"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        8,
+        "no*.match"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        32,
+        "no*.match"
+      ],
+      "sha256": "16b9f26524cd42f89bbc040834876d25be246164b3515e3e82b300bcf5ff2d12"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        1024,
+        "no*.match"
+      ],
+      "sha256": "16b9f26524cd42f89bbc040834876d25be246164b3515e3e82b300bcf5ff2d12"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        0,
+        "/tmp/nested/*"
+      ],
+      "sha256": "3557861ce6df4b96c30b234713103d0788a7a6c730bdeb5509993ba86551d215"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        8,
+        "/tmp/nested/*"
+      ],
+      "sha256": "3557861ce6df4b96c30b234713103d0788a7a6c730bdeb5509993ba86551d215"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        32,
+        "/tmp/nested/*"
+      ],
+      "sha256": "f105fe092047fe4f564eeb9953d6f9cbc668a9a9519320c8038781f4a1d3ecfa"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        1024,
+        "/tmp/nested/*"
+      ],
+      "sha256": "f105fe092047fe4f564eeb9953d6f9cbc668a9a9519320c8038781f4a1d3ecfa"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        0,
+        "/tmp/.h*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        8,
+        "/tmp/.h*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        32,
+        "/tmp/.h*"
+      ],
+      "sha256": "321fd8db302a8cab51a41fd2c8d0a9652c8d6fd9f91cd8757c76705b4f4ac391"
+    },
+    {
+      "args": [
+        "glob",
+        1,
+        1024,
+        "/tmp/.h*"
+      ],
+      "sha256": "321fd8db302a8cab51a41fd2c8d0a9652c8d6fd9f91cd8757c76705b4f4ac391"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        0,
+        "plain"
+      ],
+      "sha256": "36f6836163f573741767c8f4592276d388c3023855f6cc38f99d2b654ef4efbe"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        8,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        32,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        1024,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        0,
+        "*.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        8,
+        "*.txt"
+      ],
+      "sha256": "2875d7d15136c85644b0c74f638ad36f3589177ba564d5c9899e619570c0700d"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        32,
+        "*.txt"
+      ],
+      "sha256": "2875d7d15136c85644b0c74f638ad36f3589177ba564d5c9899e619570c0700d"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        1024,
+        "*.txt"
+      ],
+      "sha256": "2875d7d15136c85644b0c74f638ad36f3589177ba564d5c9899e619570c0700d"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        0,
+        "/a*"
+      ],
+      "sha256": "cb26680c69c0339e344c68bbbf7326cde75fd641002b79e5658c1175938fc543"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        8,
+        "/a*"
+      ],
+      "sha256": "d62aebba06bdccb193d7e93b305551f556002e2a72ad1083135a1fa72168605f"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        32,
+        "/a*"
+      ],
+      "sha256": "d62aebba06bdccb193d7e93b305551f556002e2a72ad1083135a1fa72168605f"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        1024,
+        "/a*"
+      ],
+      "sha256": "d62aebba06bdccb193d7e93b305551f556002e2a72ad1083135a1fa72168605f"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        0,
+        "/tmp/*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        8,
+        "/tmp/*"
+      ],
+      "sha256": "9acf1c18bdae91b1a80de571f5ccd7cf864c2c1d3f1fda874a9e09327f0092c8"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        32,
+        "/tmp/*"
+      ],
+      "sha256": "9acf1c18bdae91b1a80de571f5ccd7cf864c2c1d3f1fda874a9e09327f0092c8"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        1024,
+        "/tmp/*"
+      ],
+      "sha256": "d9ce00003b8ce380b8c71a9dfaace3b68147ab967231c83a26c3c059e74125b5"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        0,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        8,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        32,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "7b49683bdd319c7bf2e7efcbfd10ba5150c9784d0235ca32fe86812d5b597d5d"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        1024,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "7b49683bdd319c7bf2e7efcbfd10ba5150c9784d0235ca32fe86812d5b597d5d"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        0,
+        "no*.match"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        8,
+        "no*.match"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        32,
+        "no*.match"
+      ],
+      "sha256": "16b9f26524cd42f89bbc040834876d25be246164b3515e3e82b300bcf5ff2d12"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        1024,
+        "no*.match"
+      ],
+      "sha256": "16b9f26524cd42f89bbc040834876d25be246164b3515e3e82b300bcf5ff2d12"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        0,
+        "/tmp/nested/*"
+      ],
+      "sha256": "3557861ce6df4b96c30b234713103d0788a7a6c730bdeb5509993ba86551d215"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        8,
+        "/tmp/nested/*"
+      ],
+      "sha256": "3557861ce6df4b96c30b234713103d0788a7a6c730bdeb5509993ba86551d215"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        32,
+        "/tmp/nested/*"
+      ],
+      "sha256": "f105fe092047fe4f564eeb9953d6f9cbc668a9a9519320c8038781f4a1d3ecfa"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        1024,
+        "/tmp/nested/*"
+      ],
+      "sha256": "fc9aebe2059ac83054754f3bff875d4a0e17312c2762163c9697ccb7797d0335"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        0,
+        "/tmp/.h*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        8,
+        "/tmp/.h*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        32,
+        "/tmp/.h*"
+      ],
+      "sha256": "321fd8db302a8cab51a41fd2c8d0a9652c8d6fd9f91cd8757c76705b4f4ac391"
+    },
+    {
+      "args": [
+        "glob",
+        2,
+        1024,
+        "/tmp/.h*"
+      ],
+      "sha256": "321fd8db302a8cab51a41fd2c8d0a9652c8d6fd9f91cd8757c76705b4f4ac391"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        0,
+        "plain"
+      ],
+      "sha256": "36f6836163f573741767c8f4592276d388c3023855f6cc38f99d2b654ef4efbe"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        8,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        32,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        1024,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        0,
+        "*.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        8,
+        "*.txt"
+      ],
+      "sha256": "2875d7d15136c85644b0c74f638ad36f3589177ba564d5c9899e619570c0700d"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        32,
+        "*.txt"
+      ],
+      "sha256": "2875d7d15136c85644b0c74f638ad36f3589177ba564d5c9899e619570c0700d"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        1024,
+        "*.txt"
+      ],
+      "sha256": "2875d7d15136c85644b0c74f638ad36f3589177ba564d5c9899e619570c0700d"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        0,
+        "/a*"
+      ],
+      "sha256": "cb26680c69c0339e344c68bbbf7326cde75fd641002b79e5658c1175938fc543"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        8,
+        "/a*"
+      ],
+      "sha256": "d62aebba06bdccb193d7e93b305551f556002e2a72ad1083135a1fa72168605f"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        32,
+        "/a*"
+      ],
+      "sha256": "d62aebba06bdccb193d7e93b305551f556002e2a72ad1083135a1fa72168605f"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        1024,
+        "/a*"
+      ],
+      "sha256": "d62aebba06bdccb193d7e93b305551f556002e2a72ad1083135a1fa72168605f"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        0,
+        "/tmp/*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        8,
+        "/tmp/*"
+      ],
+      "sha256": "9acf1c18bdae91b1a80de571f5ccd7cf864c2c1d3f1fda874a9e09327f0092c8"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        32,
+        "/tmp/*"
+      ],
+      "sha256": "9acf1c18bdae91b1a80de571f5ccd7cf864c2c1d3f1fda874a9e09327f0092c8"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        1024,
+        "/tmp/*"
+      ],
+      "sha256": "9acf1c18bdae91b1a80de571f5ccd7cf864c2c1d3f1fda874a9e09327f0092c8"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        0,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        8,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        32,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "7b49683bdd319c7bf2e7efcbfd10ba5150c9784d0235ca32fe86812d5b597d5d"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        1024,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "7b49683bdd319c7bf2e7efcbfd10ba5150c9784d0235ca32fe86812d5b597d5d"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        0,
+        "no*.match"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        8,
+        "no*.match"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        32,
+        "no*.match"
+      ],
+      "sha256": "16b9f26524cd42f89bbc040834876d25be246164b3515e3e82b300bcf5ff2d12"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        1024,
+        "no*.match"
+      ],
+      "sha256": "16b9f26524cd42f89bbc040834876d25be246164b3515e3e82b300bcf5ff2d12"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        0,
+        "/tmp/nested/*"
+      ],
+      "sha256": "3557861ce6df4b96c30b234713103d0788a7a6c730bdeb5509993ba86551d215"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        8,
+        "/tmp/nested/*"
+      ],
+      "sha256": "3557861ce6df4b96c30b234713103d0788a7a6c730bdeb5509993ba86551d215"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        32,
+        "/tmp/nested/*"
+      ],
+      "sha256": "f105fe092047fe4f564eeb9953d6f9cbc668a9a9519320c8038781f4a1d3ecfa"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        1024,
+        "/tmp/nested/*"
+      ],
+      "sha256": "f105fe092047fe4f564eeb9953d6f9cbc668a9a9519320c8038781f4a1d3ecfa"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        0,
+        "/tmp/.h*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        8,
+        "/tmp/.h*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        32,
+        "/tmp/.h*"
+      ],
+      "sha256": "321fd8db302a8cab51a41fd2c8d0a9652c8d6fd9f91cd8757c76705b4f4ac391"
+    },
+    {
+      "args": [
+        "glob",
+        4,
+        1024,
+        "/tmp/.h*"
+      ],
+      "sha256": "321fd8db302a8cab51a41fd2c8d0a9652c8d6fd9f91cd8757c76705b4f4ac391"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        0,
+        "plain"
+      ],
+      "sha256": "36f6836163f573741767c8f4592276d388c3023855f6cc38f99d2b654ef4efbe"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        8,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        32,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        1024,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        0,
+        "*.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        8,
+        "*.txt"
+      ],
+      "sha256": "2875d7d15136c85644b0c74f638ad36f3589177ba564d5c9899e619570c0700d"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        32,
+        "*.txt"
+      ],
+      "sha256": "2875d7d15136c85644b0c74f638ad36f3589177ba564d5c9899e619570c0700d"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        1024,
+        "*.txt"
+      ],
+      "sha256": "2875d7d15136c85644b0c74f638ad36f3589177ba564d5c9899e619570c0700d"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        0,
+        "/a*"
+      ],
+      "sha256": "cb26680c69c0339e344c68bbbf7326cde75fd641002b79e5658c1175938fc543"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        8,
+        "/a*"
+      ],
+      "sha256": "d62aebba06bdccb193d7e93b305551f556002e2a72ad1083135a1fa72168605f"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        32,
+        "/a*"
+      ],
+      "sha256": "d62aebba06bdccb193d7e93b305551f556002e2a72ad1083135a1fa72168605f"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        1024,
+        "/a*"
+      ],
+      "sha256": "d62aebba06bdccb193d7e93b305551f556002e2a72ad1083135a1fa72168605f"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        0,
+        "/tmp/*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        8,
+        "/tmp/*"
+      ],
+      "sha256": "3332ab874d278a97247bf52e79b29970b08c15dc9403d870534329990c8a917a"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        32,
+        "/tmp/*"
+      ],
+      "sha256": "bf84c2cb402b1b9d3e42a65ad699447b05ee359a31259c96b19ee77beaee63b8"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        1024,
+        "/tmp/*"
+      ],
+      "sha256": "bf84c2cb402b1b9d3e42a65ad699447b05ee359a31259c96b19ee77beaee63b8"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        0,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        8,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        32,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "7b49683bdd319c7bf2e7efcbfd10ba5150c9784d0235ca32fe86812d5b597d5d"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        1024,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "7b49683bdd319c7bf2e7efcbfd10ba5150c9784d0235ca32fe86812d5b597d5d"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        0,
+        "no*.match"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        8,
+        "no*.match"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        32,
+        "no*.match"
+      ],
+      "sha256": "16b9f26524cd42f89bbc040834876d25be246164b3515e3e82b300bcf5ff2d12"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        1024,
+        "no*.match"
+      ],
+      "sha256": "16b9f26524cd42f89bbc040834876d25be246164b3515e3e82b300bcf5ff2d12"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        0,
+        "/tmp/nested/*"
+      ],
+      "sha256": "3557861ce6df4b96c30b234713103d0788a7a6c730bdeb5509993ba86551d215"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        8,
+        "/tmp/nested/*"
+      ],
+      "sha256": "3557861ce6df4b96c30b234713103d0788a7a6c730bdeb5509993ba86551d215"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        32,
+        "/tmp/nested/*"
+      ],
+      "sha256": "3a6fa52104a586a7b9205b4d0646a02784b0c33ab0e519172db4f413535e9506"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        1024,
+        "/tmp/nested/*"
+      ],
+      "sha256": "37528c09af52acde20c77c19092cc605a3735641aceb9defb8bd51834eefcb05"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        0,
+        "/tmp/.h*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        8,
+        "/tmp/.h*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        32,
+        "/tmp/.h*"
+      ],
+      "sha256": "321fd8db302a8cab51a41fd2c8d0a9652c8d6fd9f91cd8757c76705b4f4ac391"
+    },
+    {
+      "args": [
+        "glob",
+        5,
+        1024,
+        "/tmp/.h*"
+      ],
+      "sha256": "321fd8db302a8cab51a41fd2c8d0a9652c8d6fd9f91cd8757c76705b4f4ac391"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        0,
+        "plain"
+      ],
+      "sha256": "36f6836163f573741767c8f4592276d388c3023855f6cc38f99d2b654ef4efbe"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        8,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        32,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        1024,
+        "plain"
+      ],
+      "sha256": "b05608f78857d95f1a5774a4d2536817ff73bc897729c76be89ea03f5301b4a2"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        0,
+        "*.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        8,
+        "*.txt"
+      ],
+      "sha256": "2875d7d15136c85644b0c74f638ad36f3589177ba564d5c9899e619570c0700d"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        32,
+        "*.txt"
+      ],
+      "sha256": "097228cd0cdae128015c1319ea3371ef28a675e5a3150c85de71eb3ec22cabd0"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        1024,
+        "*.txt"
+      ],
+      "sha256": "097228cd0cdae128015c1319ea3371ef28a675e5a3150c85de71eb3ec22cabd0"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        0,
+        "/a*"
+      ],
+      "sha256": "cb26680c69c0339e344c68bbbf7326cde75fd641002b79e5658c1175938fc543"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        8,
+        "/a*"
+      ],
+      "sha256": "d62aebba06bdccb193d7e93b305551f556002e2a72ad1083135a1fa72168605f"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        32,
+        "/a*"
+      ],
+      "sha256": "4a8a1fb1cfcfb2fb0d7208ce85800e6fec88ecc1980872a7927d4e3e78ba5efe"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        1024,
+        "/a*"
+      ],
+      "sha256": "4a8a1fb1cfcfb2fb0d7208ce85800e6fec88ecc1980872a7927d4e3e78ba5efe"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        0,
+        "/tmp/*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        8,
+        "/tmp/*"
+      ],
+      "sha256": "9acf1c18bdae91b1a80de571f5ccd7cf864c2c1d3f1fda874a9e09327f0092c8"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        32,
+        "/tmp/*"
+      ],
+      "sha256": "097228cd0cdae128015c1319ea3371ef28a675e5a3150c85de71eb3ec22cabd0"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        1024,
+        "/tmp/*"
+      ],
+      "sha256": "d6e83521ddcf7c41263e0143a14974a129f6afc7fc08154ebcbd08fd1e161a37"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        0,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        8,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        32,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "39e276c29155fdc3c91697608feed798827a57747a5ac99745192af319244ea2"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        1024,
+        "/tmp/?eta.txt"
+      ],
+      "sha256": "39e276c29155fdc3c91697608feed798827a57747a5ac99745192af319244ea2"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        0,
+        "no*.match"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        8,
+        "no*.match"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        32,
+        "no*.match"
+      ],
+      "sha256": "16b9f26524cd42f89bbc040834876d25be246164b3515e3e82b300bcf5ff2d12"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        1024,
+        "no*.match"
+      ],
+      "sha256": "16b9f26524cd42f89bbc040834876d25be246164b3515e3e82b300bcf5ff2d12"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        0,
+        "/tmp/nested/*"
+      ],
+      "sha256": "3557861ce6df4b96c30b234713103d0788a7a6c730bdeb5509993ba86551d215"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        8,
+        "/tmp/nested/*"
+      ],
+      "sha256": "3557861ce6df4b96c30b234713103d0788a7a6c730bdeb5509993ba86551d215"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        32,
+        "/tmp/nested/*"
+      ],
+      "sha256": "f0344bf1506e25b610476cef76990db5798150d646ff9cc6300d3b5024d5e305"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        1024,
+        "/tmp/nested/*"
+      ],
+      "sha256": "7c3cbc185b81e3b03f7cefeb2278138daa1a90d1c6b64e90ac436f8ff879c9d7"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        0,
+        "/tmp/.h*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        8,
+        "/tmp/.h*"
+      ],
+      "sha256": "d2806004d14959b5e9ac649babcdbe6be1aba2ebdf578bfcc3d200ee3bfdd3da"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        32,
+        "/tmp/.h*"
+      ],
+      "sha256": "897a26b0b9b153ab386e626c5736f84bf0a9932ff14814398fb930523482c4f6"
+    },
+    {
+      "args": [
+        "glob",
+        6,
+        1024,
+        "/tmp/.h*"
+      ],
+      "sha256": "897a26b0b9b153ab386e626c5736f84bf0a9932ff14814398fb930523482c4f6"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "0a"
+      ],
+      "sha256": "7ff6ed47054078a7f1ed5332da02c51c2d7dd6d24963ad5b4db55d7a0e4f1919"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "68656c6c6f0a"
+      ],
+      "sha256": "9a8dedbe79a87d6863f9bbbd4f71b4364a34d81d3825ecb3f412569921725748"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "68656c6c6f0d"
+      ],
+      "sha256": "9a8dedbe79a87d6863f9bbbd4f71b4364a34d81d3825ecb3f412569921725748"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "61621b5b445a0a"
+      ],
+      "sha256": "a14ec6581e65e9a2a90784510f7934646ac8746d2e20e9fa4f00c90181aece3a"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "61621b5b48211b5b463f0a"
+      ],
+      "sha256": "a14ec6581e65e9a2a90784510f7934646ac8746d2e20e9fa4f00c90181aece3a"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "616208580a"
+      ],
+      "sha256": "a14ec6581e65e9a2a90784510f7934646ac8746d2e20e9fa4f00c90181aece3a"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "61627f7f7f580a"
+      ],
+      "sha256": "a14ec6581e65e9a2a90784510f7934646ac8746d2e20e9fa4f00c90181aece3a"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "61621b5b4408580a"
+      ],
+      "sha256": "a14ec6581e65e9a2a90784510f7934646ac8746d2e20e9fa4f00c90181aece3a"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "1b5b410a"
+      ],
+      "sha256": "f07add52041c2e28c7f53d61985edb6fbe7e892dc2e3cc38b8b1c66f338b26cb"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "1b5b411b5b410a"
+      ],
+      "sha256": "f07add52041c2e28c7f53d61985edb6fbe7e892dc2e3cc38b8b1c66f338b26cb"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "1b5b411b5b420a"
+      ],
+      "sha256": "f07add52041c2e28c7f53d61985edb6fbe7e892dc2e3cc38b8b1c66f338b26cb"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "1b5b420a"
+      ],
+      "sha256": "fcc1fffff8fc351fa01af2258f7476a7cc8125008652a0407091f1596fff49a1"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "1b5b41211b5b410a"
+      ],
+      "sha256": "f07add52041c2e28c7f53d61985edb6fbe7e892dc2e3cc38b8b1c66f338b26cb"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "1b5b41081b5b420a"
+      ],
+      "sha256": "f07add52041c2e28c7f53d61985edb6fbe7e892dc2e3cc38b8b1c66f338b26cb"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "1b5b31323b3544580a"
+      ],
+      "sha256": "5f4832ad6f0bd5abf63d8bad2a6a6cc7c8ac905e44c3268f8849ec588a5184f0"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "1b5a580a"
+      ],
+      "sha256": "21d6768930fdd860fa2e1eeec8b65f0b323e7d65b7a22a8088d2e9b8c5f42fe1"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "1b5b7e580a"
+      ],
+      "sha256": "b5d8424cacf4937bb372db455c0de08496f26881810836040e475cbed3e15272"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "0000780a"
+      ],
+      "sha256": "643c7af7ccc1d8a82147e09cb2d5b59daf0eaf2d82103878fb1abe2131ac77ff"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "010315ff580a"
+      ],
+      "sha256": "35aba08e8f47a1c654129fc43e211ab6ed3a0debe22fd5eddea4f30819263290"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "7077090a"
+      ],
+      "sha256": "92ac281f753a1e8a87a5d723627b63081b2215f78473450fc2984236f94a3f47"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "73797374096c6973740a"
+      ],
+      "sha256": "a22f9ebd03d57495677a9f43d6d143597161d232ac19cbda43940dfc939a1eba"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "73796e7468090a"
+      ],
+      "sha256": "a22f9ebd03d57495677a9f43d6d143597161d232ac19cbda43940dfc939a1eba"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "636174202f746d702f616c090a"
+      ],
+      "sha256": "321577c6adb9f718d6670c99b07b6e6dc8000f213bee2500e6dfe9dffa3c6f35"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "090a"
+      ],
+      "sha256": "77bf18fe01683632c83ed6a2a6915514d29cbedc4be3bbedb06fb6af201a35be"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "6162636465660a"
+      ],
+      "sha256": "a14ec6581e65e9a2a90784510f7934646ac8746d2e20e9fa4f00c90181aece3a"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "1b5b410a"
+      ],
+      "sha256": "f07add52041c2e28c7f53d61985edb6fbe7e892dc2e3cc38b8b1c66f338b26cb"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        2,
+        "61621b5b441b5b435a0a"
+      ],
+      "sha256": "a14ec6581e65e9a2a90784510f7934646ac8746d2e20e9fa4f00c90181aece3a"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "0a"
+      ],
+      "sha256": "7ff6ed47054078a7f1ed5332da02c51c2d7dd6d24963ad5b4db55d7a0e4f1919"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "68656c6c6f0a"
+      ],
+      "sha256": "82c2eb1abd429fa4d84686148f59dd90071df0341754963c9b9642ffdfd444e5"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "68656c6c6f0d"
+      ],
+      "sha256": "82c2eb1abd429fa4d84686148f59dd90071df0341754963c9b9642ffdfd444e5"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "61621b5b445a0a"
+      ],
+      "sha256": "bb68d7f9e482013ab76c4a6be8b291273626326fe98ccb4f509bafa707004ad3"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "61621b5b48211b5b463f0a"
+      ],
+      "sha256": "8bea506c5da53d8b291f8445f8289bf56a5488ecf0bdc02a0d65b5e681334add"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "616208580a"
+      ],
+      "sha256": "c533613cfe91ecf7a934a6be94e1bb5f20298e608cf16fa72172175032e0cd76"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "61627f7f7f580a"
+      ],
+      "sha256": "8a8f3d109cab0fb6c5e8d96a781f7a9e271cd45649d80265fe8ec8d6554a64d3"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "61621b5b4408580a"
+      ],
+      "sha256": "ab7d416d1d777381c71a04734028081ef729b2dde18381493214ff08ad8aca53"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "1b5b410a"
+      ],
+      "sha256": "7294f81f6e70376bf7dca55c8508be13d6e1ed6baaa9f004efe479d6f826fbd8"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "1b5b411b5b410a"
+      ],
+      "sha256": "7294f81f6e70376bf7dca55c8508be13d6e1ed6baaa9f004efe479d6f826fbd8"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "1b5b411b5b420a"
+      ],
+      "sha256": "7294f81f6e70376bf7dca55c8508be13d6e1ed6baaa9f004efe479d6f826fbd8"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "1b5b420a"
+      ],
+      "sha256": "fcc1fffff8fc351fa01af2258f7476a7cc8125008652a0407091f1596fff49a1"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "1b5b41211b5b410a"
+      ],
+      "sha256": "7294f81f6e70376bf7dca55c8508be13d6e1ed6baaa9f004efe479d6f826fbd8"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "1b5b41081b5b420a"
+      ],
+      "sha256": "7294f81f6e70376bf7dca55c8508be13d6e1ed6baaa9f004efe479d6f826fbd8"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "1b5b31323b3544580a"
+      ],
+      "sha256": "3a9d2ea1e8ae7d2b6f06acd14d623b7ec729458a7d95d0d7afcea43e1730d0d4"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "1b5a580a"
+      ],
+      "sha256": "d17741127b559a1a12d205f4c2d882ce4757b08bd237b535f49340fb4075ad7f"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "1b5b7e580a"
+      ],
+      "sha256": "1d32ea8b04414ca50c4c4ee120d041e43500384a88d88176cd1b6305c04137a3"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "0000780a"
+      ],
+      "sha256": "9a957cce3dc657eaf5253e14f1c7395f44b9411705e7a9408b0fc4a0034d33d8"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "010315ff580a"
+      ],
+      "sha256": "a325b027bd0d41d2ced956319a63b40cad628892272ddfd9156cb058f6cef624"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "7077090a"
+      ],
+      "sha256": "a66219a89155f92bdd3e6e2b65163945c1a090977f2375c5dce5329cf8b487e6"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "73797374096c6973740a"
+      ],
+      "sha256": "377f5cbe19cb751ca7d9fc9574d0b732422b70ac4f5f788d611345dfa0488344"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "73796e7468090a"
+      ],
+      "sha256": "57d7650aea7298b5f717cc7a50ce5fccb6ef228378e835ae7834b4130564ff35"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "636174202f746d702f616c090a"
+      ],
+      "sha256": "716b462ac747d4969705387c516edd14564679e0119678199632026dbe4263d0"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "090a"
+      ],
+      "sha256": "77bf18fe01683632c83ed6a2a6915514d29cbedc4be3bbedb06fb6af201a35be"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "6162636465660a"
+      ],
+      "sha256": "daea91b7b7fe52aeed9063211d333c92ea17f8f598d4539013c5bb8e143135ee"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "1b5b410a"
+      ],
+      "sha256": "7294f81f6e70376bf7dca55c8508be13d6e1ed6baaa9f004efe479d6f826fbd8"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        5,
+        "61621b5b441b5b435a0a"
+      ],
+      "sha256": "dda8052111bcc75903dcc071e001a1d417426a495422587c08891919d6d59701"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "0a"
+      ],
+      "sha256": "7ff6ed47054078a7f1ed5332da02c51c2d7dd6d24963ad5b4db55d7a0e4f1919"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "68656c6c6f0a"
+      ],
+      "sha256": "c7dc7f7334a9c7a3079368baa081c7b5bfd9b33abbfb3758fbe8040c3fda7dd8"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "68656c6c6f0d"
+      ],
+      "sha256": "c7dc7f7334a9c7a3079368baa081c7b5bfd9b33abbfb3758fbe8040c3fda7dd8"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "61621b5b445a0a"
+      ],
+      "sha256": "bb68d7f9e482013ab76c4a6be8b291273626326fe98ccb4f509bafa707004ad3"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "61621b5b48211b5b463f0a"
+      ],
+      "sha256": "ccc3e4fdef52514431b35f226bf76bcc2aa1608d917472c5a19a85ce2a7086d5"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "616208580a"
+      ],
+      "sha256": "c533613cfe91ecf7a934a6be94e1bb5f20298e608cf16fa72172175032e0cd76"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "61627f7f7f580a"
+      ],
+      "sha256": "8a8f3d109cab0fb6c5e8d96a781f7a9e271cd45649d80265fe8ec8d6554a64d3"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "61621b5b4408580a"
+      ],
+      "sha256": "ab7d416d1d777381c71a04734028081ef729b2dde18381493214ff08ad8aca53"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "1b5b410a"
+      ],
+      "sha256": "ec732af23edc6b2832644dabb393d11c8970d08cc730185e3531f39e9b6c36c0"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "1b5b411b5b410a"
+      ],
+      "sha256": "244991f0794b66358ca0af367997aae2d961b4d59091241d427409208f771513"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "1b5b411b5b420a"
+      ],
+      "sha256": "5196efea9f732e19bb758158ebded6f1c5f56c4f29be20b18243da186bfb505d"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "1b5b420a"
+      ],
+      "sha256": "fcc1fffff8fc351fa01af2258f7476a7cc8125008652a0407091f1596fff49a1"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "1b5b41211b5b410a"
+      ],
+      "sha256": "2600580e19e138788611e82a50e6dad25bec2f1b8867dfc72d3c1c550af4e3d4"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "1b5b41081b5b420a"
+      ],
+      "sha256": "329306f59a30b15eba468f17bd047902118a429685a94c95e2a35681b4a965b2"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "1b5b31323b3544580a"
+      ],
+      "sha256": "3a9d2ea1e8ae7d2b6f06acd14d623b7ec729458a7d95d0d7afcea43e1730d0d4"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "1b5a580a"
+      ],
+      "sha256": "d17741127b559a1a12d205f4c2d882ce4757b08bd237b535f49340fb4075ad7f"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "1b5b7e580a"
+      ],
+      "sha256": "1d32ea8b04414ca50c4c4ee120d041e43500384a88d88176cd1b6305c04137a3"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "0000780a"
+      ],
+      "sha256": "9a957cce3dc657eaf5253e14f1c7395f44b9411705e7a9408b0fc4a0034d33d8"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "010315ff580a"
+      ],
+      "sha256": "a325b027bd0d41d2ced956319a63b40cad628892272ddfd9156cb058f6cef624"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "7077090a"
+      ],
+      "sha256": "fad16e58a90e739a39150a55339e5b5eeda50cdde28b1054d440ec650aa46dff"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "73797374096c6973740a"
+      ],
+      "sha256": "e85a96da0d830cefab4de2d43a2b0c833d4073f71b7e96e95aa28170dad9cde0"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "73796e7468090a"
+      ],
+      "sha256": "87b86e88570231ec9a1f37fb15a887482f66b6eddf04aac2346e4b85bf2444ff"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "636174202f746d702f616c090a"
+      ],
+      "sha256": "d68b7f509e6ea0f7931a6171794ea0480741eb871809be17ac91d09962424552"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "090a"
+      ],
+      "sha256": "77bf18fe01683632c83ed6a2a6915514d29cbedc4be3bbedb06fb6af201a35be"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "6162636465660a"
+      ],
+      "sha256": "5f6074d6529241e3ff9084ac80f5ed7f6efe8741757f0d77dd67a61dee8146d0"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "1b5b410a"
+      ],
+      "sha256": "ec732af23edc6b2832644dabb393d11c8970d08cc730185e3531f39e9b6c36c0"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        64,
+        "61621b5b441b5b435a0a"
+      ],
+      "sha256": "dda8052111bcc75903dcc071e001a1d417426a495422587c08891919d6d59701"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "0a"
+      ],
+      "sha256": "7ff6ed47054078a7f1ed5332da02c51c2d7dd6d24963ad5b4db55d7a0e4f1919"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "68656c6c6f0a"
+      ],
+      "sha256": "c7dc7f7334a9c7a3079368baa081c7b5bfd9b33abbfb3758fbe8040c3fda7dd8"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "68656c6c6f0d"
+      ],
+      "sha256": "c7dc7f7334a9c7a3079368baa081c7b5bfd9b33abbfb3758fbe8040c3fda7dd8"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "61621b5b445a0a"
+      ],
+      "sha256": "bb68d7f9e482013ab76c4a6be8b291273626326fe98ccb4f509bafa707004ad3"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "61621b5b48211b5b463f0a"
+      ],
+      "sha256": "ccc3e4fdef52514431b35f226bf76bcc2aa1608d917472c5a19a85ce2a7086d5"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "616208580a"
+      ],
+      "sha256": "c533613cfe91ecf7a934a6be94e1bb5f20298e608cf16fa72172175032e0cd76"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "61627f7f7f580a"
+      ],
+      "sha256": "8a8f3d109cab0fb6c5e8d96a781f7a9e271cd45649d80265fe8ec8d6554a64d3"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "61621b5b4408580a"
+      ],
+      "sha256": "ab7d416d1d777381c71a04734028081ef729b2dde18381493214ff08ad8aca53"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "1b5b410a"
+      ],
+      "sha256": "ec732af23edc6b2832644dabb393d11c8970d08cc730185e3531f39e9b6c36c0"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "1b5b411b5b410a"
+      ],
+      "sha256": "244991f0794b66358ca0af367997aae2d961b4d59091241d427409208f771513"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "1b5b411b5b420a"
+      ],
+      "sha256": "5196efea9f732e19bb758158ebded6f1c5f56c4f29be20b18243da186bfb505d"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "1b5b420a"
+      ],
+      "sha256": "fcc1fffff8fc351fa01af2258f7476a7cc8125008652a0407091f1596fff49a1"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "1b5b41211b5b410a"
+      ],
+      "sha256": "2600580e19e138788611e82a50e6dad25bec2f1b8867dfc72d3c1c550af4e3d4"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "1b5b41081b5b420a"
+      ],
+      "sha256": "329306f59a30b15eba468f17bd047902118a429685a94c95e2a35681b4a965b2"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "1b5b31323b3544580a"
+      ],
+      "sha256": "3a9d2ea1e8ae7d2b6f06acd14d623b7ec729458a7d95d0d7afcea43e1730d0d4"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "1b5a580a"
+      ],
+      "sha256": "d17741127b559a1a12d205f4c2d882ce4757b08bd237b535f49340fb4075ad7f"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "1b5b7e580a"
+      ],
+      "sha256": "1d32ea8b04414ca50c4c4ee120d041e43500384a88d88176cd1b6305c04137a3"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "0000780a"
+      ],
+      "sha256": "9a957cce3dc657eaf5253e14f1c7395f44b9411705e7a9408b0fc4a0034d33d8"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "010315ff580a"
+      ],
+      "sha256": "a325b027bd0d41d2ced956319a63b40cad628892272ddfd9156cb058f6cef624"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "7077090a"
+      ],
+      "sha256": "fad16e58a90e739a39150a55339e5b5eeda50cdde28b1054d440ec650aa46dff"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "73797374096c6973740a"
+      ],
+      "sha256": "e85a96da0d830cefab4de2d43a2b0c833d4073f71b7e96e95aa28170dad9cde0"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "73796e7468090a"
+      ],
+      "sha256": "87b86e88570231ec9a1f37fb15a887482f66b6eddf04aac2346e4b85bf2444ff"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "636174202f746d702f616c090a"
+      ],
+      "sha256": "d68b7f509e6ea0f7931a6171794ea0480741eb871809be17ac91d09962424552"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "090a"
+      ],
+      "sha256": "77bf18fe01683632c83ed6a2a6915514d29cbedc4be3bbedb06fb6af201a35be"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "6162636465660a"
+      ],
+      "sha256": "5f6074d6529241e3ff9084ac80f5ed7f6efe8741757f0d77dd67a61dee8146d0"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "1b5b410a"
+      ],
+      "sha256": "ec732af23edc6b2832644dabb393d11c8970d08cc730185e3531f39e9b6c36c0"
+    },
+    {
+      "args": [
+        "readline",
+        0,
+        512,
+        "61621b5b441b5b435a0a"
+      ],
+      "sha256": "dda8052111bcc75903dcc071e001a1d417426a495422587c08891919d6d59701"
+    },
+    {
+      "args": [
+        "readline",
+        7,
+        0,
+        ""
+      ],
+      "sha256": "4f83829166fc36dafa55bbd7e4d981fb7457c71a4156ff38ee70a317aac4c90f"
+    },
+    {
+      "args": [
+        "readline",
+        7,
+        1,
+        ""
+      ],
+      "sha256": "4f83829166fc36dafa55bbd7e4d981fb7457c71a4156ff38ee70a317aac4c90f"
+    },
+    {
+      "args": [
+        "readline",
+        7,
+        64,
+        ""
+      ],
+      "sha256": "4f83829166fc36dafa55bbd7e4d981fb7457c71a4156ff38ee70a317aac4c90f"
+    }
+  ]
+}

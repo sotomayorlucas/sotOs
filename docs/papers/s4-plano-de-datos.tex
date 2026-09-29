@@ -1,0 +1,330 @@
+\documentclass[11pt,a4paper]{article}
+\newcommand{\seriename}{sotOs · Sistema IV · El plano de datos}
+\input{sotos-common}
+
+\title{\Large Transporte entre dominios bajo restricción de capabilities:\\
+doce anillos, un control de flujo,\\
+y un deframer que no puede validar nada}
+\author{Lucas Sotomayor}
+\date{Agosto de 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{resumenes}
+\noindent\textbf{Abstract.} Bytes cross between sotOs's trusted orchestrator and
+its attacker-facing responder through twelve single-producer, single-consumer
+rings in shared memory. Every ring is read-write for its producer and read-only
+for its consumer, and no child process holds a frame capability at all. We show
+that this discipline is load-bearing rather than stylistic: it forbids the
+canonical flow-control design for such a ring --- the consumer publishing its
+read cursor into the shared header --- because that is the consumer writing the
+ring it reads. The project built it, it faulted the responder and took SSH down,
+and it was reverted with the right conclusion: the read-only mapping is the
+confinement working. The replacement sends the cursor the other way round,
+through the ring the consumer produces. We then report what that costs. Flow
+control exists on \emph{one} of the twelve rings; the reply ring that carries
+every TLS flight and every SSH channel byte has no space check and no lap
+detection, so the diagnosed failure mode exists identically in the reverse
+direction with nobody watching. And the frame header carries no magic, no
+checksum and no version, so after a lap the deframer resynchronises mid-stream
+and cannot tell a frame from the bytes that happen to be there --- which we
+confirmed on the host produces a phantom frame, and which the project's own
+notes show can deliver payload under another connection's identity.
+
+\smallskip
+\noindent\textbf{Keywords:} shared memory, SPSC ring, flow control, capability
+confinement, trust boundary, deception.
+
+\smallskip
+\noindent\textbf{Resumen.} Los bytes cruzan entre el orquestador confiable de
+sotOs y su respondedor expuesto al atacante por doce anillos de un productor y
+un consumidor en memoria compartida. Todo anillo es lectura-escritura para su
+productor y sólo lectura para su consumidor, y ningún proceso hijo tiene
+siquiera una capability de marco. Mostramos que esa disciplina carga peso en vez
+de ser estilo: prohíbe el diseño canónico de control de flujo para un anillo así
+---que el consumidor publique su cursor de lectura en la cabecera compartida---
+porque eso es el consumidor escribiendo el anillo que lee. El proyecto lo
+construyó, falteó al respondedor y se llevó SSH puesto, y se revirtió con la
+conclusión correcta: el mapeo de sólo lectura es el confinamiento funcionando.
+El reemplazo manda el cursor al revés, por el anillo que el consumidor produce.
+Reportamos después lo que eso cuesta. El control de flujo existe en \emph{uno}
+de los doce anillos; el anillo de respuesta que lleva cada vuelo de TLS y cada
+byte de canal de SSH no tiene chequeo de espacio ni detección de adelantamiento,
+así que el modo de falla diagnosticado existe idéntico en el sentido inverso sin
+que nadie lo mire. Y el encabezado de cuadro no lleva número mágico, ni suma de
+verificación, ni versión, de modo que tras un adelantamiento el deframer
+resincroniza a mitad de flujo y no puede distinguir un cuadro de los bytes que
+haya ahí ---lo que confirmamos en el host que produce un cuadro fantasma, y que
+las notas del propio proyecto muestran que puede entregar carga bajo la
+identidad de otra conexión.
+
+\smallskip
+\noindent\textbf{Palabras clave:} memoria compartida, anillo SPSC, control de
+flujo, confinamiento por capabilities, frontera de confianza, engaño.
+\end{resumenes}
+
+\section{Introducción}
+
+En un sistema de capabilities, mover bytes entre dos procesos de distinta
+confianza es un problema de diseño y no una llamada a biblioteca. La IPC del
+microkernel es segura pero copia y sincroniza; la memoria compartida es barata
+pero exige decidir, explícitamente, quién puede escribir qué.
+
+sotOs elige memoria compartida: doce anillos de un productor y un consumidor,
+768\,KiB en total, mapeados por el proceso raíz. Este paper describe el modelo,
+la disciplina de derechos que lo gobierna, y ---sobre todo--- lo que esa
+disciplina hace imposible.
+
+\paragraph{Método.} Descripción respaldada por \archivo{archivo:línea}. Dos
+afirmaciones se verificaron de forma independiente en el host, y se indican
+donde aparecen.
+
+\section{El modelo: el cursor es la fuente de verdad}
+
+El productor es dueño único de un cursor de escritura que cuenta \emph{bytes
+acumulados}, no un índice. Cada consumidor guarda su cursor de lectura en
+memoria \textbf{privada} y drena el intervalo entre ambos.
+
+Sólo hay un par ordenado en todo el mecanismo: escribir los datos, y después
+publicar el cursor con una escritura de liberación; el consumidor hace una
+lectura de adquisición del cursor antes de tocar los datos. Nada más es atómico
+---los bytes se copian con escrituras simples.
+
+\paragraph{Por qué un contador acumulado y no un índice.} Hace que la resta entre
+cursores sea segura ante el desborde del entero sin necesidad de una bandera de
+lleno o vacío. Es una elección modesta con una consecuencia grande, que el
+encabezado enuncia bien:
+
+\begin{quote}\small
+«El cursor es la fuente de verdad, así que un despertar perdido ---el timbre es
+IPC de disparar y olvidar--- nunca pierde bytes: el próximo despertar drena todo
+hasta el cursor actual.»
+\end{quote}
+
+Es decir: el timbre puede fallar y el transporte sigue siendo correcto. Separar
+la \emph{notificación} de la \emph{verdad} es lo que hace robusto a este diseño,
+y es la decisión que mejor envejeció del subsistema.
+
+\medido{Verificamos el código generado en el host} (x86-64, optimización
+activada): la escritura de liberación compila a un movimiento simple sin barrera
+---el modelo de memoria del procesador lo permite--- y las escrituras de datos
+quedan antes en orden de programa.
+
+\section{La disciplina de derechos, y lo que prohíbe}
+
+\subsection{Doce anillos, una regla}
+
+Los doce anillos siguen la misma regla sin excepción: lectura-escritura para el
+productor, sólo lectura para el consumidor. La mitad de sólo lectura se instala
+copiando la capability del marco con permiso de lectura y mapeándola aparte.
+
+Y hay una propiedad más fuerte, que compartimos con el Paper~I porque es la misma
+observación: \medido{ningún hijo posee la capability del marco}. El proceso raíz
+mapea ambas vistas desde su propio CSpace contra el directorio de páginas del
+hijo. El lado de sólo lectura no puede re-mapear, ni desmapear, ni elevar
+derechos, ni delegar la región: la inmutabilidad está impuesta dos veces, por la
+tabla de páginas \emph{y} por la ausencia de toda capability desde donde
+re-derivar.
+
+\subsection{El control de flujo canónico viola la frontera}
+
+El diseño estándar para un anillo de un productor y un consumidor es que el
+consumidor publique su cursor de lectura en la cabecera compartida, para que el
+productor sepa cuánto espacio queda.
+
+Aquí eso es imposible, y no por una limitación de implementación: \emph{es el
+consumidor escribiendo en el anillo que lee}. La cabecera vivía en el mapeo de
+sólo lectura. El campo destinado a ese cursor existía desde hacía tiempo con un
+comentario que prometía exactamente ese control de flujo y ningún código
+tocándolo: no meramente sin uso, sino \emph{inutilizable tal como estaba
+especificado}.
+
+Se construyó. Falteó al respondedor en su primer drenaje y se llevó SSH entero
+por delante. Y la conclusión que quedó escrita es la que hace publicable a este
+subsistema:
+
+\begin{quote}\small
+«Ese mapeo de sólo lectura es el confinamiento funcionando: net-synth es el lado
+menos confiable y no debe escribir la memoria de orch.»
+\end{quote}
+
+\subsection{El cursor viaja al revés}
+
+La solución es elegante y merece enunciarse como patrón general: \textbf{si el
+consumidor no puede escribir el anillo que lee, que publique su cursor en el
+anillo que produce.}
+
+El respondedor es productor del anillo de respuesta, así que escribe ahí «hasta
+dónde leí el anillo de entrada»; el orquestador, que mapea ese anillo de
+respuesta como sólo lectura, lo consulta. Sin capabilities nuevas y sin debilitar
+ninguna existente.
+
+Una decisión secundaria acompaña a ésta y es igual de correcta: las primitivas de
+empuje y extracción quedaron \textbf{intactas}. La decisión de rechazar vive en
+el llamador, porque sólo el llamador conoce cuál es el anillo par. La primitiva
+no sabe con quién está apareada.
+
+\paragraph{Y una distinción que costó caro.} «No listo» y «rechazado» no son la
+misma respuesta. Si el anillo todavía no existe, el empuje reporta el byte como
+consumido, no como rechazado. Confundirlos trabó toda conexión que llegara
+durante el arranque: el llamador leía el rechazo como «retransmitir» y el par
+reenviaba para siempre hacia un anillo que no existía.
+
+\section{Control de flujo en uno de doce}
+
+Aquí está el hallazgo principal de este recorrido.
+
+\medido{El control de flujo tiene exactamente un sitio de uso, sobre un par de
+anillos, y en una sola dirección.} Los otros once siguen siendo de
+sobreescritura con pérdida: el par de salida, el de respuesta, y los ocho de
+sesión interactiva.
+
+En particular, el \textbf{anillo de respuesta} ---el que lleva cada vuelo de TLS
+y cada byte de canal de SSH hacia el atacante--- no tiene chequeo de espacio en
+ninguno de los nueve sitios que escriben en él, ni detección de adelantamiento en
+el drenaje del orquestador.
+
+\medido{El modo de falla que se diagnosticó, se persiguió y se corrigió en la
+dirección de entrada existe idéntico en la dirección de salida, y nadie lo está
+mirando.}
+
+\subsection{Y el guard que existe cubre el caso que no ocurre}
+
+La primitiva de empuje \textbf{no puede fallar}: no comprueba llenado, escribe
+módulo el buffer y avanza el cursor incondicionalmente. Como consecuencia, el
+único guard del lado del llamador ---comprobar si el empuje de cuadro devolvió
+cero--- sólo llega a atrapar un cuadro sobredimensionado.
+
+Las propias notas del proyecto lo dicen mejor de lo que podríamos: «un retorno
+silencioso que no cubre el caso que ocurre».
+
+\section{El deframer no puede validar nada}
+
+El encabezado de cuadro lleva identificador de conexión, puerto y longitud. No
+lleva \textbf{número mágico}, ni \textbf{suma de verificación}, ni
+\textbf{versión}.
+
+Mientras el flujo esté alineado eso no importa. Pero el anillo es de
+sobreescritura con pérdida: cuando el productor adelanta al consumidor, el
+consumidor resincroniza saltando a una posición \emph{arbitraria} del buffer,
+que casi nunca es un borde de cuadro. Lo que lea a continuación son los bytes
+que haya ahí.
+
+El único filtro es el rango de la longitud, y aguas abajo que la búsqueda de
+conexión no encuentre nada.
+
+\begin{itemize}
+  \item \medido{Verificado en el host:} si la resincronización cae sobre relleno
+        de ceros, el deframer entrega un \textbf{cuadro fantasma} con conexión
+        cero, puerto cero y longitud cero. En el respondedor eso cae en la rama
+        que hace eco de puertos desconocidos, y genera un empuje espurio de
+        vuelta.
+  \item Y la variante peor, documentada por el propio proyecto: si el encabezado
+        de basura lleva por azar una longitud plausible, el lector entrega un
+        cuadro con \emph{el identificador de conexión que esos bytes
+        contuvieran}. Es decir, \textbf{atribución cruzada}: carga entregada bajo
+        la identidad de otra conexión.
+\end{itemize}
+
+Para un honeypot esto no es sólo un problema de corrección. La transcripción
+forense se indexa por identificador de conexión. Un cuadro entregado bajo la
+identidad equivocada es un registro que atribuye actividad a la sesión
+equivocada ---la misma clase de daño que el defecto de ruteo de sesiones que este
+proyecto ya encontró y corrigió por otro camino.
+
+Un número mágico de cuatro bytes en el encabezado no resuelve el problema, pero
+convertiría la mayoría de las resincronizaciones en un descarte detectable en vez
+de un cuadro plausible.
+
+\section{Lo que cuesta}
+
+\begin{table}[h]
+\centering\small
+\caption{Costos del transporte, medidos o derivados del código.}
+\begin{tabular}{p{4.6cm}p{9.6cm}}
+\toprule
+Costo & Detalle \\
+\midrule
+Copia byte a byte &
+El módulo es sobre un tamaño que no es potencia de dos, así que no hay
+enmascarado. \medido{Código generado verificado:} el compilador lo resuelve con
+multiplicación mágica, unas cinco instrucciones aritméticas más carga,
+almacenamiento e incremento \emph{por cada byte}, en un bucle que no se
+vectoriza. Es el precio de que encabezado y datos entren exactamente en
+dieciséis páginas. \\[3pt]
+Búfer de preparación duplicado &
+El empuje de cuadro es una función en línea dentro de un encabezado, con un
+búfer estático adentro: cada unidad de traducción que lo incluya paga su propia
+copia. Hoy son cuatro, unos 256\,KiB duplicados. Tampoco es reentrante, y nada
+en el tipo ni en el comentario lo declara. \\[3pt]
+Retransmisiones observables &
+El rechazo se paga delegando el control de flujo al TCP: no se consume el
+segmento, el siguiente reconocimiento sale duplicado y el par retransmite.
+Funciona ---y significa que bajo carga el señuelo emite un patrón que un
+servicio sano no emitiría. \medido{Ningún comentario del código reconoce esto
+como delación}; el razonamiento escrito se detiene en «un TCP real
+retransmite». \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Dos detalles que preferimos registrar}
+
+\paragraph{Un solo espacio de ruteo para todo un anillo.} El par de salida lleva
+un único triple de identificación ---proceso, dirección y puerto de origen---
+para el anillo entero, sobrescrito inmediatamente antes de cada empuje. Si se
+encolan dos respuestas de procesos distintos antes de que el consumidor drene, el
+triple vale por la segunda y los bytes de la primera se entregan al flujo
+equivocado. Se acota por convención de uso ---un sandbox de ese tipo por vez--- y
+en el camino de entrada se resolvió de verdad, inventando el encabezado con
+identificador de conexión.
+
+\paragraph{Un campo que parece una compuerta y es un cartel.} El anillo lleva un
+número mágico que se escribe una vez y \textbf{nunca se usa para decidir nada}:
+sus únicos tres lectores están dentro de sentencias de impresión. El respondedor
+anuncia en el arranque si el anillo está «vivo» o «no vivo» y continúa igual en
+los dos casos. El nombre del campo, y la comprobación estática que lo rodea,
+sugieren lo contrario.
+
+\section{Amenazas a la validez}
+
+\textbf{Descripción, no experimento.} Salvo el código generado y el cuadro
+fantasma, que verificamos en el host compilando los encabezados, nada se obtuvo
+ejecutando el sistema completo.
+
+\textbf{El cuadro fantasma se reprodujo fuera del sistema.} Confirmamos que el
+deframer entrega un cuadro de longitud cero tras resincronizar sobre ceros. No
+observamos la consecuencia aguas abajo dentro de una corrida real.
+
+\textbf{La atribución cruzada no la reprodujimos.} Es la variante peor y está
+documentada en las notas del proyecto; nosotros verificamos la ausencia de
+validación en el encabezado, que es su condición necesaria, no el evento.
+
+\section{Conclusión}
+
+La disciplina de derechos de este transporte no es una convención de estilo: es
+una restricción que cambió el diseño. Prohibió el control de flujo canónico,
+forzó a mandar el cursor por el anillo contrario, y esa solución ---publicar en
+lo que uno produce, leer en lo que uno consume--- nos parece un patrón
+reutilizable para cualquier transporte entre dominios de distinta confianza.
+
+Lo que el recorrido deja como deuda es más concreto: el control de flujo se
+construyó donde se había diagnosticado la pérdida y no en los otros once
+anillos, incluido el que lleva todo el tráfico hacia el atacante; y el
+encabezado de cuadro no tiene con qué defenderse de una resincronización, de
+modo que el mecanismo que existe para \emph{sobrevivir} a la pérdida puede
+convertirla en algo peor que la pérdida: un cuadro plausible bajo la identidad
+equivocada.
+
+\begin{thebibliography}{9}\small
+\bibitem{sel4} Klein, G. et al. \emph{seL4: Formal Verification of an OS
+  Kernel}. SOSP, 2009.
+\bibitem{lamport} Lamport, L. \emph{Specifying Concurrent Program Modules}. ACM
+  TOPLAS, 1983.
+\bibitem{spitzner} Spitzner, L. \emph{Honeypots: Tracking Hackers}.
+  Addison-Wesley, 2002.
+\end{thebibliography}
+
+\end{document}

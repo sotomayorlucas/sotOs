@@ -1,0 +1,23 @@
+# sotOs · va en /etc/udev/rules.d/99-sotos-kvm-0666.rules DE LA OTRA DISTRO.
+#
+# WSL2 corre todas las distros en una sola VM con un solo kernel y un solo
+# devtmpfs, así que /dev/kvm es UN nodo compartido y la última distro que arranca
+# le estampa sus permisos a las demás. Debian/Ubuntu usa MODE="0660" donde Fedora
+# usa "0666", y su grupo kvm es GID 991 mientras que en Fedora ese GID es otro
+# grupo. Resultado: cada arranque de Ubuntu le sacaba KVM a Fedora, con un
+# `root:pcscd 0660` que no se explica por nada de la configuración de Fedora.
+#
+# Con MODE="0666" el grupo deja de importar y el conflicto desaparece en la
+# fuente. Gana sobre /usr/lib/udev/rules.d/50-udev-default.rules:116 por orden
+# lexicográfico, y porque esa regla asigna con "=" y no con ":=".
+#
+# systemd-tmpfiles pide 0660 por su lado, así que además hay que copiar
+# /usr/lib/tmpfiles.d/static-nodes-permissions.conf a /etc/tmpfiles.d/ y cambiar
+# la línea de /dev/kvm a 0666 (el archivo de /etc sombrea al de /usr por nombre).
+#
+# Instalar (WSL permite entrar como root sin contraseña):
+#   wsl -d Ubuntu -u root -e sh -c 'cat > /etc/udev/rules.d/99-sotos-kvm-0666.rules' < este-archivo
+#
+# Verificado: con esto puesto y el demonio de Fedora APAGADO, reiniciar Ubuntu
+# deja el nodo en 991:666 y QEMU abre KVM sin problema desde Fedora.
+KERNEL=="kvm", MODE="0666"

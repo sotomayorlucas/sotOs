@@ -1,0 +1,352 @@
+\documentclass[11pt,a4paper]{article}
+\newcommand{\seriename}{sotOs · Paper II · Siete defectos silenciosos}
+\input{sotos-common}
+
+\title{\Large Siete defectos silenciosos en un host de engaño:\\
+por qué el peor modo de falla de un honeypot\\
+es el que no dice nada}
+\author{Lucas Sotomayor}
+\date{Agosto de 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{resumenes}
+\noindent\textbf{Abstract.} We report seven defects found and fixed in sotOs, a
+capability-secure deception host on seL4, over a single working period, and
+argue that what they share matters more than what each one was. None of them
+crashed anything. The system kept booting, answering, and serving sessions
+through every one: a 1461-session endurance run passed cleanly over a defect
+that routed every attacker's keystrokes into another attacker's shell. Each
+defect was \emph{silent}, and silence is the worst failure mode a deception
+system can have, for two reasons that compound. To the operator, a silent
+failure is indistinguishable from correct behaviour, so it is not found by
+running the system --- only by asking a question nobody had asked. To the
+adversary, it is not silent at all: an attacker whose 500-byte command runs a
+different command, or whose typing appears in someone else's terminal, has
+learned something the honeypot did not intend to tell them. We give the
+mechanism and the measurement for each, and include one case that presented
+identically and turned out not to be a defect at all --- a fidelity property
+that we nearly ``fixed''.
+
+\smallskip
+\noindent\textbf{Keywords:} honeypot, deception, silent failure, seL4, Linux
+ABI, fault taxonomy, empirical software engineering.
+
+\smallskip
+\noindent\textbf{Resumen.} Reportamos siete defectos encontrados y corregidos en
+sotOs, un host de engaño con seguridad por capabilities sobre seL4, durante un
+mismo período de trabajo, y sostenemos que lo que comparten importa más que lo
+que cada uno era. Ninguno hizo caer nada. El sistema siguió arrancando,
+respondiendo y sirviendo sesiones a través de todos ellos: una corrida de
+resistencia de 1461 sesiones pasó limpia por encima de un defecto que enrutaba
+las teclas de cada atacante al shell de otro. Cada defecto era \emph{silencioso},
+y el silencio es el peor modo de falla que puede tener un sistema de engaño, por
+dos razones que se componen. Para el operador, una falla silenciosa es
+indistinguible del comportamiento correcto, así que no se encuentra ejecutando
+el sistema sino haciendo una pregunta que nadie había hecho. Para el adversario
+no es silenciosa en absoluto: un atacante cuyo comando de 500 bytes ejecuta otro
+comando, o cuyo tecleo aparece en la terminal de otro, aprendió algo que el
+honeypot no quería contarle. Damos el mecanismo y la medición de cada uno, e
+incluimos un caso que se presentaba idéntico y no era un defecto: una propiedad
+de fidelidad que estuvimos a punto de «arreglar».
+
+\smallskip
+\noindent\textbf{Palabras clave:} honeypot, engaño, falla silenciosa, seL4, ABI
+Linux, taxonomía de fallas, ingeniería de software empírica.
+\end{resumenes}
+
+\section{Introducción}
+
+Un sistema que se cae es un sistema que te avisa. La caída es información: hay
+un log, un fallo, un momento. Los siete defectos de este trabajo no se cayeron
+nunca. El sistema siguió funcionando encima de todos ellos, sirviendo sesiones y
+pasando sus propias pruebas.
+
+Eso los vuelve caros de dos maneras distintas y simultáneas.
+
+\paragraph{Para el operador, el silencio es indistinguible del acierto.} No se
+encuentran ejecutando el sistema, porque ejecutar el sistema es exactamente lo
+que no los muestra. Se encuentran haciendo una pregunta que nadie había hecho:
+¿las teclas de esta sesión llegan al shell \emph{de esta} sesión? ¿el comando
+que ejecutó es el que se pidió? La pregunta hay que inventarla, y ninguna
+cantidad de horas de corrida la inventa sola.
+
+\paragraph{Para el adversario, no son silenciosos.} Ésta es la parte específica
+de un honeypot. Un atacante que escribe un comando de 500 bytes y ve que no pasa
+nada, o cuyo tecleo aparece en la terminal de otra sesión, obtuvo evidencia de
+que el sistema no es lo que dice ser. El defecto es mudo hacia adentro y ruidoso
+hacia afuera. En un sistema de engaño esa asimetría invierte el orden habitual
+de prioridades: una falla que hace caer el proceso es un problema de
+disponibilidad; una falla silenciosa es un problema de \emph{la función
+principal del producto}.
+
+\paragraph{Y hay una tercera víctima: el registro.} Un honeypot produce evidencia
+sobre lo que hizo un atacante. Varios de estos defectos corrompen esa evidencia
+sin tocar la disponibilidad: la transcripción atribuye comandos a la sesión
+equivocada, o registra lo que se tecleó mientras el sistema ejecutó otra cosa.
+
+\section{Los siete}
+
+\begin{table}[h]
+\centering\small
+\caption{Los siete defectos. «Medición» es lo que cambió, medido, no argumentado.}
+\begin{tabular}{p{3.3cm}p{5.2cm}p{5.2cm}}
+\toprule
+Defecto & Qué hacía en silencio & Medición \\
+\midrule
+Badge sin comparar &
+El componente expuesto al atacante alcanzaba las 37 operaciones del despachador
+en vez de 2 &
+0 denegaciones falsas en un arranque con SSH y CPython; whitelist derivada de
+los 5 sitios de envío reales \\[3pt]
+
+vfork libera la lista del padre &
+El teardown de un hijo liberaba las reservas de espacio de direcciones del
+padre, vivo &
+Guarda activa 8/8; 0 en la imagen sin parchear \\[3pt]
+
+\texttt{mmap} rechaza el modo por defecto de CPython &
+Todo \texttt{MAP\_SHARED|MAP\_ANONYMOUS} devolvía \texttt{EINVAL} &
+\texttt{pos=hello}, \texttt{neg=22}, coincidiendo con Linux en ambas mitades \\[3pt]
+
+Pool de \texttt{argv} de 512 B &
+Un comando que no entraba \emph{ejecutaba otro comando} &
+490 B corría, 500 B desaparecía; \texttt{argc=4} contra \texttt{argc=3} \\[3pt]
+
+Ruteo de sesiones al slot 0 &
+Las teclas de toda sesión iban a un único anillo &
+4 líneas cruzadas $\rightarrow$ 0; cada sesión ve sólo su marca \\[3pt]
+
+Anillo trabado para siempre &
+Un encabezado inusable se releía sin avanzar el cursor &
+Test unitario en las dos direcciones \\[3pt]
+
+48 abortos mudos &
+Cualquier error de protocolo mataba la sesión sin decir nada &
+Motivo y línea en el aborto provocado; 0 líneas en sesión sana \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{El que ninguna corrida iba a encontrar}
+
+net-synth reserva una ranura de anillo por conexión y las inicializa todas por
+índice. Pero el manejador de datos de canal empujaba al macro \emph{sin} índice,
+que el encabezado define como la ranura cero. Las teclas de toda sesión caían en
+un único anillo.
+
+La medición, con dos sesiones abiertas a la vez, cada una escribiendo y después
+buscando una marca con su propio nombre:
+
+\begin{lstlisting}[style=plain]
+client-A.log : vacío
+client-B.log : las dos sesiones, con eco de prompt incluido
+                 db-prod-07:/# echo ROUTE-A-alive
+                 ROUTE-A-alive
+                 db-prod-07:/# echo ROUTE-B-alive
+                 ROUTE-B-alive
+cruce        : 4 líneas de A en el canal de B, 0 al revés
+\end{lstlisting}
+
+Los comandos de un atacante se ejecutaban en el shell de otro, y la
+transcripción forense se los atribuía a quien no fue.
+
+\medido{Ninguna prueba del árbol podía encontrarlo.} La prueba de concurrencia
+mide que las sesiones sean \emph{atendidas} ---shell lanzado, banner
+entregado---, no que lo tecleado llegue al shell que lo tecleó.
+\medido{1461 sesiones de resistencia pasaron por encima.} Es el ejemplo más
+claro de un gate que mide la cosa \emph{de al lado} de la que importa: se lee
+exactamente igual que un gate que funciona.
+
+\subsection{El que ejecutaba otro comando}
+
+El orquestador guardaba el \texttt{argv} de lanzamiento en un pool de 512 bytes
+y, al desbordar, hacía \texttt{break}: descartaba en silencio las entradas que no
+entraban y lanzaba el binario con lo que hubiera sobrevivido. Cuatro sitios
+compartían el bucle.
+
+Para \texttt{python3 -u -c "<programa>"} eso significaba que todo programa de
+más de \(\sim\)497 bytes se lanzaba como un \texttt{python3 -u -c} pelado, y
+CPython respondía \emph{«Argument expected for the -c option»} por \textbf{stderr},
+que no llega a la consola. Desde afuera, el comando simplemente se desvanecía.
+
+La aritmética es exacta: \texttt{"python3"} más \texttt{"-u"} más \texttt{"-c"}
+son 14 bytes de pool, así que 497 es el último programa que entra en 512.
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lll}
+\toprule
+Programa & Resultado & Log de lanzamiento \\
+\midrule
+440 / 470 / 490 B & corría & \texttt{argc=4} \\
+500 / 520 / 560 / 640 B & se desvanecía & \texttt{argc=3} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Esto no es un límite de tamaño: es \emph{un comando distinto}. El atacante pide
+una cosa y el honeypot ejecuta otra, sin error en ningún lado que él pueda ver.
+El límite de Linux para un solo argumento es 128\,KiB.
+
+La corrección no fue sólo agrandar el pool. Descartar argumentos en silencio es
+la peor de tres opciones; ejecutar lo pedido es lo correcto y rechazar en voz
+alta es un respaldo aceptable. El pool ahora rechaza y vacía el vector, de modo
+que ningún llamador pueda lanzar un comando truncado, y se distingue
+explícitamente «\texttt{argc==0} porque el usuario escribió \texttt{python}» de
+«\texttt{argc==0} porque rechazamos», porque confundirlos convertiría un
+one-liner rechazado en un REPL interactivo: el mismo fallo con otro disfraz.
+
+\subsection{El predicado que preguntaba lo que no era}
+
+La ruta de \texttt{mmap} anónimo preguntaba \emph{«¿está \texttt{MAP\_PRIVATE}?»}
+cuando la regla de Linux es \emph{«¿está exactamente uno de \texttt{MAP\_PRIVATE}
+/ \texttt{MAP\_SHARED}?»}. Todo mapeo \texttt{MAP\_SHARED|MAP\_ANONYMOUS} se
+rechazaba con \texttt{EINVAL} ---y ése es el modo por defecto del módulo
+\texttt{mmap} de CPython.
+
+Nadie lo había pisado en toda la vida del proyecto porque
+\medido{el único bit que difiere es el único bit que nadie más prende}: todo
+\texttt{mmap} que el sistema ve normalmente viene de \texttt{malloc} y lleva
+\texttt{MAP\_PRIVATE}.
+
+\begin{lstlisting}[style=c]
+/* Linux: exactamente uno de PRIVATE / SHARED. Ninguno -> EINVAL. */
+if (!(flags & (LX_MAP_PRIVATE | LX_MAP_SHARED))) {
+    return -(int64_t)LX_EINVAL;
+}
+\end{lstlisting}
+
+Se mantuvo deliberadamente la mitad de \emph{ninguno de los dos $\rightarrow$
+EINVAL}: una corrección que borra el chequeo en vez de ensancharlo acepta
+\texttt{flags==0}, y esa indulgencia es en sí misma una pista de que no se es
+Linux.
+
+\paragraph{El gate es diferencial.} El intérprete del invitado también corre en
+el host, así que la prueba mide la respuesta de Linux \emph{en cada corrida} y
+afirma que el sistema coincide, en vez de codificar qué debería contestar Linux.
+Si CPython cambia sus defaults, el gate lo sigue.
+
+\subsection{El anillo que se trababa para siempre}
+
+La función que saca un cuadro del anillo compartido tenía dos retornos que no
+tocaban el cursor de lectura, y el comentario de uno decía «\emph{skip}». No
+avanzar el cursor significa releer el mismo encabezado en cada llamada futura: el
+anillo deja de entregar cuadros por el resto del arranque, sin log, mientras el
+productor sigue escribiendo.
+
+Es alcanzable desde el manejo de lapso que está tres líneas más arriba: al
+lapsar, el cursor se reposiciona a un desplazamiento \emph{arbitrario}, que casi
+nunca cae en un borde de cuadro, así que el encabezado siguiente es basura.
+\medido{El manejador de lapso existe para sobrevivir a la pérdida, y podía en
+cambio causar un atasco.}
+
+La aserción del test no es «devuelve 0» ---eso ya lo hacía--- sino que
+\emph{el anillo sirva después}.
+
+\subsection{Cuarenta y ocho maneras de morir sin decirlo}
+
+El transporte SSH marcaba una conexión como abortada en 48 lugares y ninguno
+imprimía nada. A partir de ahí el consumidor devuelve cero para todo cuadro
+siguiente: la conexión queda muda de forma permanente. Un operador no podía
+distinguir una desconexión del cliente de un desajuste criptográfico de un
+paquete malformado de un error del propio sistema.
+
+La corrección imprime una vez por conexión, con contexto, y ---decisión
+deliberada--- \textbf{el número de línea viaja automáticamente}, no escrito en
+los mensajes: 48 ubicaciones mantenidas a mano se despegarían del código la
+primera vez que alguien edite el archivo, y un log forense que apunta a la línea
+equivocada es peor que uno que no apunta a ninguna.
+
+\begin{lstlisting}[style=plain]
+speaks · [ssh] conn=2 ABORT · cleartext pktlen <2 o >SSH_RX_MAX-4
+         · ssh_transport.c:767 (phase=1 recv_enc=0 send_enc=0 rxlen=68)
+quiet  · ninguna línea de aborto durante la sesión sana
+\end{lstlisting}
+
+La sonda envió \texttt{0xFFFFFFFF} como longitud de paquete y el aborto que
+disparó fue el sitio de longitud en texto plano, con \texttt{phase=1} y
+\texttt{recv\_enc=0} ubicándolo antes del intercambio de claves: exactamente
+donde una longitud inválida corresponde.
+
+\paragraph{Los motivos se verificaron de forma adversaria, y ahí estuvo el
+valor.} Seis clases de sobre-afirmación se corrigieron antes de publicarse. Dos
+ejemplos: describir un test \texttt{!ok || z == 0} como si fuera sólo una guarda
+de clave en cero mandaría a quien lea el log a buscar un atacante cuando un
+fallo de multiplicación encaja igual de bien; y los sitios de cifrado autenticado
+colapsan \emph{cinco} rechazos distintos en un solo código de error, de modo que
+encabezar el mensaje con «\emph{tag mismatch}» se lee como manipulación cuando
+puede ser un problema de encuadre. \medido{Un mensaje forense confiadamente
+equivocado es peor que ninguno.}
+
+\section{El control: lo que se veía igual y no era un defecto}
+
+Persiguiendo el defecto del \texttt{argv} apareció una segunda pared: comandos
+de más de 1024 bytes no se ejecutaban, sin error. Cuatro hipótesis se refutaron
+por medición ---módulo faltante, comillas perdidas, un mapeo grande matando el
+sandbox, un tope de línea en el transporte--- antes de encontrar la causa.
+
+La causa es que \texttt{busybox ash} acepta un máximo de 1022 caracteres por
+línea interactiva y descarta el resto en silencio, incluida la nueva línea. La
+línea truncada queda a mitad de un literal, el shell baja al prompt de
+continuación y espera para siempre.
+
+La sonda que lo demostró estaba dentro del sistema todo el tiempo: busybox
+escribe cada comando aceptado a su archivo de historial, y el largo de esa
+escritura es exactamente lo que el editor de línea aceptó.
+
+\begin{lstlisting}[style=plain]
+aceptado=32, 462, 512, 622  ->  cada uno seguido de un lanzamiento
+aceptado=1023               ->  sin lanzamiento   (1022 + '\n')
+\end{lstlisting}
+
+\medido{Un busybox real en un Linux real hace exactamente lo mismo. Es fidelidad,
+no un defecto}, y estuvimos a punto de «arreglarla». Lo incluimos porque es el
+control que le da sentido a los otros siete: una falla silenciosa y una
+propiedad correcta se presentan idénticas desde afuera, y sólo la medición las
+separa.
+
+\section{Qué los hizo encontrables}
+
+\paragraph{Redirigir el error estándar.} Tres fallas sin relación entre sí ---un
+módulo ausente, un \texttt{EINVAL}, un \texttt{argv} descartado--- se veían
+idénticas desde la consola: «no imprime nada». Las tres escribían su explicación
+a un descriptor que nadie estaba leyendo. Es el cambio de una línea que más
+rindió en todo el período.
+
+\paragraph{Sondas que el sistema ya tenía.} El archivo de historial de busybox y
+el contador de argumentos del log de lanzamiento resolvieron dos preguntas que
+parecían necesitar instrumentación nueva. Un sistema con buen registro ya
+contiene sondas que nadie ha usado como tales.
+
+\paragraph{Preguntar por el efecto, no por la plomería.} El defecto de ruteo se
+midió abriendo dos sesiones y haciendo que cada una buscara una marca con su
+propio nombre. No inspecciona qué anillo se usa; observa a quién le llega. Un
+test sobre la plomería habría pasado en cuanto la plomería existiera.
+
+\section{Conclusión}
+
+Los siete defectos no comparten un subsistema ni una causa técnica. Comparten un
+modo: ninguno interrumpió el servicio, todos alteraron el comportamiento, y la
+alteración era observable desde afuera del sistema y no desde adentro.
+
+Para un honeypot esa combinación es la peor posible, porque el producto no es
+la disponibilidad sino la indistinguibilidad y el registro, y son exactamente
+las dos cosas que una falla silenciosa daña primero. Una corrida de resistencia
+mide lo primero que uno se acuerda de medir; el defecto de ruteo sobrevivió
+1461 sesiones de ella.
+
+\begin{thebibliography}{9}\small
+\bibitem{sel4} Klein, G. et al. \emph{seL4: Formal Verification of an OS
+  Kernel}. SOSP, 2009.
+\bibitem{spitzner} Spitzner, L. \emph{Honeypots: Tracking Hackers}.
+  Addison-Wesley, 2002.
+\bibitem{provos} Provos, N. \emph{A Virtual Honeypot Framework}. USENIX
+  Security, 2004.
+\bibitem{holz} Holz, T. y Raynal, F. \emph{Detecting Honeypots and Other
+  Suspicious Environments}. IEEE Information Assurance Workshop, 2005.
+\end{thebibliography}
+
+\end{document}

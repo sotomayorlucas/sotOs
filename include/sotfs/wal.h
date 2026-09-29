@@ -44,14 +44,59 @@ typedef enum {
     SOTFS_WAL_KIND_RMDIR       = 4,
     SOTFS_WAL_KIND_RENAME      = 5,
     SOTFS_WAL_KIND_WRITE       = 6,
-    SOTFS_WAL_KIND_INSTALL       = 7,    /* sotFS- canary installing */
-    SOTFS_WAL_KIND_LINK          = 8,    /* hard link · name=new path, name2=existing path */
+    SOTFS_WAL_KIND_INSTALL       = 7,    /* sotFS-ζ canary installing */
+    /* BLOCK MAP · the record that carries where the bytes ARE instead of the
+     * bytes themselves.  See sotfs_wal_blkmap_ent_t below for why. */
+    SOTFS_WAL_KIND_BLKMAP        = 8,
+    /* mkdir -p KEYED BY PATH.  KIND_MKDIR above carries a numeric parent_id,
+     * which sotfs_alloc_inode hands out by scanning for a free slot -- so a
+     * graph with holes (any boot that unlinked something) renumbers, and the
+     * record points at the wrong parent on replay.  A path has no such
+     * ambiguity, which is why KIND_WRITE and KIND_BLKMAP are keyed that way
+     * too. */
+    SOTFS_WAL_KIND_MKDIRP        = 9,
+    /* unlink KEYED BY PATH · KIND_UNLINK carries a numeric parent_id, so it is
+     * only replay-safe where that parent is the root. A deletion under any other
+     * directory had no safe record at all, which is why some of them were simply
+     * not journalled -- and an unjournalled deletion replays as a resurrection,
+     * which is dangerous now that replay REATTACHES blocks rather than rewriting
+     * content (see docs/known-gaps.md §10d). */
+    SOTFS_WAL_KIND_UNLINKP       = 10,
+    /* rename KEYED BY PATH, y el clobber POSIX ADENTRO del mismo record.
+     *
+     * Dos problemas de KIND_RENAME arriba, y el primero esta medido.
+     *
+     * UNO · lleva parent_id numerico, y los ids de inodo no son estables
+     * entre replays (sotfs_alloc_inode reparte escaneando ranuras libres, asi
+     * que cualquier arranque que haya borrado algo renumera). Medido sobre un
+     * arranque: los records que se journalan son
+     *     kind=rename 224:<x>.NEW -> 224:<x>
+     * o sea parent 224, NO la raiz, y los cuatro BLKMAP que fallan el replay
+     * con -28 son exactamente esos cuatro `.NEW`. El rename no aterriza donde
+     * debe, quedan el `.NEW` y la base en el grafo, y se pelean el bloque.
+     *
+     * DOS · el clobber va en un record aparte (log_unlink del destino). El
+     * comentario del sitio de llamada explica con cuidado que por eso se
+     * emiten DESPUES de que las dos mutaciones en RAM salieron bien -- pero
+     * eso ordena la escritura, no la hace atomica: si el WAL se llena entre
+     * los dos appends, el replay borra el destino y no hace el rename. Un
+     * solo record con el clobber adentro del apply cierra ese hueco.
+     *
+     * Sin cambio de layout: name y name2 ya estan en el record. */
+    SOTFS_WAL_KIND_RENAMEP       = 11,
+    /* hard link · name=new path, name2=existing path.  12 (not 8): 8..11 were
+     * already taken by the path-keyed kinds on the other lineage. */
+    SOTFS_WAL_KIND_LINK          = 12,
 
     /*  · v2 non-FS kinds */
     SOTFS_WAL_KIND_PROCD_MUT      = 0x10,
     SOTFS_WAL_KIND_ANOMALY_EV    = 0x20,
     SOTFS_WAL_KIND_SOTNET_SYNTH = 0x30,
     SOTFS_WAL_KIND_CHECKPOINT     = 0xF0,
+    /* §10 · FIRST frame of a compacted half · written LAST, so its presence is
+     * what makes that half current. Skipped by the FS replay like every other
+     * kind >= PROCD_MUT. */
+    SOTFS_WAL_KIND_EPOCH          = 0xF1,
 } sotfs_wal_kind_t;
 
 typedef struct sotfs_wal_record {
@@ -125,6 +170,59 @@ _Static_assert(sizeof(sotfs_wal_payload_anomaly_ev_t)    == 24, "anomaly_ev");
 _Static_assert(sizeof(sotfs_wal_payload_sotnet_synth_t) == 16, "sotnet_synth");
 _Static_assert(sizeof(sotfs_wal_payload_checkpoint_t)     == 24, "checkpoint");
 
+/* §10 · the epoch marker that decides which half is current. */
+typedef struct {
+    uint64_t generation;   /* strictly increasing · the higher half wins */
+    uint64_t records;      /* how many frames follow it in this half */
+    uint64_t graph_inodes; /* diagnostics · what was serialised */
+} sotfs_wal_payload_epoch_t;
+_Static_assert(sizeof(sotfs_wal_payload_epoch_t) == 24, "epoch");
+
+/* THE FS RECORD SETS THE REGION'S CAPACITY, so pin it like the others.
+ *
+ * The four asserts above cover the small non-FS payloads and left the biggest
+ * record -- the one that actually fills the WAL -- unpinned. A filesystem frame
+ * is 24 + 824 = 848 B against a 4 MiB region, so 4946 of them fit; the 72-byte
+ * procd_mut frame fits 58254. A 12x spread, and only one of the two numbers is
+ * the one a guest can drive.
+ *
+ * 824 = 52 bytes of scalars + name[128] + name2[128] + blob[512], and `blob` is
+ * FILE CONTENT (apply_record's WRITE case feeds it straight to
+ * sotfs_file_write), which is why guest writes and not guest metadata are what
+ * exhausts the region. Changing SOTFS_WAL_MAX_BLOB or the name sizes changes how
+ * much a deployment can hold before journalling stops for good -- this assert is
+ * where that shows up. */
+_Static_assert(sizeof(sotfs_wal_record_t) == 824, "fs record · sets WAL capacity");
+
+/* BLOCK-MAP ENTRY · what a WRITE record should have carried all along.
+ *
+ * The WAL journals file CONTENT: blob[] holds the bytes and every emitter
+ * truncates at SOTFS_WAL_MAX_BLOB = 512 while reporting the untruncated length.
+ * The bytes, meanwhile, are ALREADY durable -- sotfs_file_write puts each 4 KiB
+ * page on the block device with sotfs_blk_write. What is not durable is the
+ * 20-byte mapping in sotfs_block_t saying which disk block belongs to which
+ * file at which offset; that lives only in the RAM-resident graph.
+ *
+ * So replay had to rebuild files from journalled content, which (a) cannot
+ * restore anything past 512 bytes and (b) allocates FRESH blocks, orphaning the
+ * ones that already held the data -- 63 blocks leaked per boot with the guest
+ * idle, and the WAL itself exhausted in ~159 boots from re-logging the same
+ * fixtures. Both measured; see tools/heap-leak-gate.sh and docs/known-gaps.md.
+ *
+ * This entry inverts that: journal the mapping, leave the bytes where they are.
+ * 12 bytes covers a 4 KiB block, so one record's blob carries 42 of them --
+ * 172 KiB of file per frame instead of 512 bytes. */
+/* The layout lives in sotfs/graph.h so io.c can fill it without depending on
+ * the WAL · the assert below is what makes it on-disk format. */
+typedef sotfs_blkmap_t sotfs_wal_blkmap_ent_t;
+_Static_assert(sizeof(sotfs_wal_blkmap_ent_t) == 12, "blkmap entry");
+
+/* How many entries fit in one record's blob. Not a budget to tune blindly: the
+ * emitter splits across records at this boundary, and replay reads blob_len, so
+ * the two only agree because both derive from here. */
+#define SOTFS_WAL_BLKMAP_PER_REC \
+    ((uint32_t)(SOTFS_WAL_MAX_BLOB / sizeof(sotfs_wal_blkmap_ent_t)))
+
 /* Storage backend · phase-agnostic interface · Phase 2 swaps virtio-blk. */
 typedef struct sotfs_storage_ops {
     int  (*write_block)(void *backend, uint64_t offset, const void *buf, size_t len);
@@ -175,6 +273,14 @@ int sotfs_wal_export(char *buf, int cap, int max_records);
  * replay is a future optimisation pending the durability invariant). */
 uint64_t sotfs_wal_find_last_checkpoint(void);
 
+/* §10 · compaction. sotfs_wal_set_graph hands the WAL the graph it should
+ * re-serialise; without it compaction cannot run and the region behaves exactly
+ * as it did before (fills, then stops). Called once at mount by the owner of the
+ * graph. sotfs_wal_compact is also callable directly, e.g. at checkpoint. */
+struct sotfs_graph;
+void sotfs_wal_set_graph(struct sotfs_graph *g);
+int  sotfs_wal_compact(void);
+
 /* PR 6 · raw storage read helper · per-subsystem replays (procd,
  * anomaly, sotnet) walk the WAL region using this thin wrapper around
  * the storage vtable's read_block.  Returns 0 on success, negative
@@ -201,7 +307,22 @@ void  sotfs_wal_log_write_path (uint64_t tx, const char *path, uint32_t offset,
 void  sotfs_wal_log_install      (uint64_t tx, const char *path,
                                   const void *content, uint32_t len);
 
-/*  · per-subsystem writers.  Each computes the v2 header + CRC, writes
+/* Journal WHERE a file's bytes are, not the bytes.  Splits across records at
+ * SOTFS_WAL_BLKMAP_PER_REC, so `n` is not capped by the caller.  Keyed by PATH
+ * for the same reason KIND_WRITE is: inode ids are not stable across replay. */
+void  sotfs_wal_log_blkmap       (uint64_t tx, const char *path,
+                                  const sotfs_wal_blkmap_ent_t *ents, uint32_t n);
+/* Journal a directory chain by PATH · the parent side of a path-keyed write.
+ * `mode` applies to the final component (0 → 0755), like mkdir -p -m. */
+void  sotfs_wal_log_mkdirp       (uint64_t tx, const char *path, uint32_t mode);
+/* Journal a deletion by PATH · safe under any parent, unlike KIND_UNLINK. */
+void  sotfs_wal_log_unlinkp      (uint64_t tx, const char *path);
+/* Journal a rename by PATH · safe under any parent, unlike KIND_RENAME, y con
+ * el clobber del destino adentro del mismo record. */
+void  sotfs_wal_log_renamep      (uint64_t tx, const char *oldpath,
+                                  const char *newpath);
+
+/* α · per-subsystem writers.  Each computes the v2 header + CRC, writes
  * to virtio-blk synchronously, returns 0 on commit, -1 on full / IO. */
 int sotfs_wal_log_procd_mut    (const sotfs_wal_payload_procd_mut_t    *p);
 int sotfs_wal_log_anomaly_ev  (const sotfs_wal_payload_anomaly_ev_t  *p);

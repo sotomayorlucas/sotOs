@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # sotOs · SSH busybox canary-shell Phase-B gate (v0.84.0-ssh-busybox)
-# A real ssh -tt logs in (2 rejects → 3rd accepted) and gets a REAL busybox sh -i
+# A real ssh -tt logs in (the CREDENTIAL decides, not the attempt count) and gets
+# a REAL busybox sh -i
 # at Tier-2 over the encrypted SSH channel: cat /etc/passwd = canary, write =
 # mirror-drop, exit clean. Asserts ZERO invalid-cap/CapFault/cspace/MAC faults.
 set -uo pipefail
@@ -31,7 +32,22 @@ ASK=/tmp/sotos-askpass.sh; printf '#!/bin/sh\necho hunter2\n' > "$ASK"; chmod +x
 echo "=== SSH BUSYBOX PHASE-B gate ==="; fail=0
 sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }; cg(){ LC_ALL=C grep -aic "$1" "$CLOG"; }
 [ "$(sg 'ssh-shell:.*entering fault loop')" -ge 1 ] && echo "PASS · orch spawned busybox sh -i over SSH" || { echo "FAIL · busybox not spawned"; fail=1; }
-[ "$(sg '\[synth-srv\] SSH cred conn=')" -ge 2 ] && echo "PASS · creds captured (>=2)" || { echo "FAIL · cred capture"; fail=1; }
+# The credential decides, not the attempt count.  This asserted >=2 cred lines,
+# which encoded the OLD policy of rejecting twice and accepting the third
+# password whatever it was -- a behaviour that was removed precisely because
+# "three wrong guesses then welcome, always on the third" answers "is this a
+# honeypot?" for the attacker.  With the right password the very first attempt
+# is accepted, so the old count made a correct login look like a failure.
+# Assert what the policy actually claims: the credential was captured, and the
+# accept was a credential hit rather than an attempt-count timeout.
+[ "$(sg '\[synth-srv\] SSH cred conn=')" -ge 1 ] && echo "PASS · credential captured" || { echo "FAIL · cred capture"; fail=1; }
+# Anchor SHORT.  The full string 'SSH auth ACCEPT ... (weak-credential hit)'
+# is long enough to be split by another writer mid-line -- one run logged
+# '(w64)' where '(weak-credential hit)' belonged, and the gate reported a
+# failure for a session that had worked end to end.  'SSH auth ACCEPT' only
+# ever prints on the credential path (the other prints 'SSH auth EXHAUSTED'),
+# so the short form asserts the same thing and survives a tear.
+[ "$(sg 'SSH auth ACCEPT')" -ge 1 ] && echo "PASS · accepted on the credential, not the attempt count" || { echo "FAIL · auth not credential-decided"; fail=1; }
 { [ "$(sg 'CANARY path=/etc/passwd')" -ge 1 ] || [ "$(cg 'root:')" -ge 1 ]; } && echo "PASS · canary /etc/passwd served over SSH" || { echo "FAIL · no canary passwd"; fail=1; }
 { [ "$(sg 'silently dropped')" -ge 1 ] || [ "$(cg 'Permission denied')" -ge 1 ]; } && echo "PASS · Tier-2 mirror-drop on write" || echo "WARN · mirror-drop not confirmed"
 [ "$(sg 'ssh-shell: busybox exited')" -ge 1 ] && echo "PASS · clean exit + SHELL_EOF" || echo "WARN · clean-exit marker not seen"

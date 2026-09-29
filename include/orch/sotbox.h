@@ -90,10 +90,40 @@ void            sotbox_fork_release_storage(lucas_state_t *st);
  * by anomaly-log reply build · DOES NOT change synthetic_pid semantics. */
 uint32_t        sotbox_synthetic_to_display_pid(uint32_t synthetic_pid);
 
+/* PIDUNI · the guest-visible pid space.
+ *
+ * synthetic_pid stays exactly what it has always been: an INDEX (slot+1) that
+ * addresses the slot table, the anomaly ring, the zombie table and the fault-EP
+ * badge. It is not a pid and must never reach the guest, because 1..8 collides
+ * head-on with the synthetic /proc persona (1 init, 2 kthreadd, 3 rcu_gp, ...):
+ * `sleep 300 & cat /proc/$!/comm` used to answer `rcu_gp`.
+ *
+ * display_pid is what the guest sees. It USED to be a pure function of the slot
+ * index, which is what let these translate rather than look up -- and also
+ * what made two processes through the same slot the same pid (known-gaps 9w).
+ * Now it derives from st->proc_id (sotbox_pid_display_for): the live table
+ * answers for live processes and the zombie table keeps the display of a dead
+ * child so wait4 can still hand it back.
+ *
+ * The rule: translate at the boundary and nowhere else. Operator output on the
+ * serial console keeps speaking synthetic_pid. */
+uint32_t        sotbox_pid_display_of(uint32_t synthetic_pid);
+uint32_t        sotbox_display_to_synthetic_pid(uint32_t display_pid);
+int64_t         sotbox_pid_arg_to_synthetic(int64_t pid);
+/* 9w · identidad de proceso (ver sotbox_table.c). */
+uint32_t        sotbox_pid_display_for(lucas_state_t *st);
+uint32_t        sotbox_pid_display_probe(uint32_t proc_id);
+int64_t         sotbox_pid_arg_to_key(int64_t pid);
+int             sotbox_key_has_real_tcb(int key);
+void            sotbox_record_exit_x(lucas_state_t *ex, int parent_pid);
+int             sotbox_reap_x(int64_t want, int caller_pid, int *out_exit, int *out_display);
+int             sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_display,
+                                           int exit_code, int parent_pid);
+
 /* L3b-T6: returns true if the process at caller_slot has any living children
  * or uncollected zombies.  Used by wait4 to return -ECHILD instead of parking
  * when there are no children left. */
-bool            sotbox_has_children(int caller_slot);
+bool            sotbox_has_children(int caller_slot, int64_t want);
 bool            sotbox_pid_exists(int pid);
 
 /* L4-T1: dump zombie table into entries[] at start_idx; returns count added. */

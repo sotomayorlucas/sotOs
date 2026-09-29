@@ -1,0 +1,114 @@
+{
+  "scripts/v1.5-endurance-run.sh": {
+    "sections": [
+      {
+        "start": "    # -- parse this boot",
+        "end": null,
+        "sha256": "f295c6db24b1838f11df0df16a7b74c7b464d8d36e0e444561ca2ca29f870e08"
+      },
+      {
+        "start": "DURATION=\"${DURATION:-86400}\"",
+        "end": "# ---- composite abnormal-fault",
+        "sha256": "7f90a1d01dca62535cd7c9a4525b120913b5821cc0211582f064337adf7e9432"
+      }
+    ],
+    "qemu_argv": [
+      "-m",
+      "4096",
+      "-display",
+      "none",
+      "-serial",
+      "stdio",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-kernel",
+      "$K",
+      "-initrd",
+      "$RD",
+      "-drive",
+      "file=$IMG,format=raw,if=none,id=sd0",
+      "-device",
+      "virtio-blk-pci,drive=sd0",
+      "-netdev",
+      "user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::${SSH_PORT}-:22,hostfwd=tcp::${TLS_PORT}-:443",
+      "-device",
+      "virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56"
+    ],
+    "script_sha256": "d5b78350387063e218bd5c490ce5d40f4cc821b16e4e94f0ebf82e60ec294994"
+  },
+  "tools/fidelity/fidelity-diff.sh": {
+    "sections": [
+      {
+        "start": "normalize() {",
+        "end": "capture_ref() {",
+        "sha256": "9a1e8d002144eeca444e7365e2f7cfa73198c288f12a04bed153850df62a88ab"
+      },
+      {
+        "start": "echo \"================ DIFFERENTIAL",
+        "end": null,
+        "sha256": "015fc12f0088d1d9002e0eb261bdb06130983b11c82a8cbaf4247c5768763dbd"
+      }
+    ],
+    "qemu_argv": [
+      "-m",
+      "2048",
+      "-display",
+      "none",
+      "-serial",
+      "stdio",
+      "$ACCEL",
+      "-kernel",
+      "build/images/kernel-x86_64-pc99",
+      "-initrd",
+      "build/images/sotOs-root-image-x86_64-pc99",
+      "-drive",
+      "file=build/images/sotfs.img,format=raw,if=none,id=sd0",
+      "-device",
+      "virtio-blk-pci,drive=sd0",
+      "-netdev",
+      "user,id=net0",
+      "-device",
+      "virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56"
+    ],
+    "script_sha256": "37e1e4d9387fc80a6b37b33b2a325f6bc4d86fe6944a7673db338a7010a1fd99"
+  },
+  "tools/eval/baremetal-rerun.sh": {
+    "sections": [
+      {
+        "start": "# \u2500\u2500 0. Refuse WSL2",
+        "end": "\necho\n\n",
+        "sha256": "654241ef35f4120a4af7dc53ab7f47a75eb2531ff9afae9984b8d9d4e0cb6969"
+      },
+      {
+        "start": "# \u2500\u2500 4. Native baseline",
+        "end": "# \u2500\u2500 5. Guest microbench",
+        "sha256": "44a8eb98256f41d4550f8dea99598ec087cd645c77cdc89809106d5e8050c2ac"
+      }
+    ],
+    "qemu_argv": [
+      "-m",
+      "4096",
+      "-display",
+      "none",
+      "-serial",
+      "stdio",
+      "-enable-kvm",
+      "-cpu",
+      "host",
+      "-kernel",
+      "build/images/kernel-x86_64-pc99",
+      "-initrd",
+      "build/images/sotOs-root-image-x86_64-pc99",
+      "-drive",
+      "file=build/images/sotfs.img,format=raw,if=none,id=sd0",
+      "-device",
+      "virtio-blk-pci,drive=sd0",
+      "-netdev",
+      "user,id=net0",
+      "-device",
+      "virtio-net-pci,netdev=net0"
+    ],
+    "script_sha256": "3ea56c1c3f183f80bef819b06c692ed55986d49bab1463a93077ecf8fa230952"
+  }
+}

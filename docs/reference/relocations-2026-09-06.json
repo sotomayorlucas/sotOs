@@ -1,0 +1,162 @@
+[
+  {
+    "from": "CINE.md",
+    "to": "docs/operations/cinematic-storyboard.md",
+    "sha256": "286b132ecb21462e942e7c79ca985aaae68d2f508a38539c45b42238cbf4bb2e"
+  },
+  {
+    "from": "DEMO.md",
+    "to": "docs/operations/guided-demo.md",
+    "sha256": "6468b95f2b8b20b634675a7c2c392fa48f87152db4e50c87cb0dc3dc7943230d"
+  },
+  {
+    "from": "ONBOARDING.md",
+    "to": "docs/development/onboarding.md",
+    "sha256": "95c2a6ec3504c318d6f9d2a3e3af9e1c7c5326788ab9c0a4df275ba6df1c234e"
+  },
+  {
+    "from": "docs/paper/sotos-paper-reconciled.md",
+    "to": "docs/papers/overview/sotos-paper.md",
+    "sha256": "08d2e4f2396314b64f799643784ed77a29ae93f8e815ab187bd0249205f00767"
+  },
+  {
+    "from": "docs/paper/RECONCILIATION.md",
+    "to": "docs/papers/overview/RECONCILIATION.md",
+    "sha256": "9d238fc8c79853a3e1246f27db7a7434325752a3ba168e743f58147d60c1d989"
+  },
+  {
+    "from": "docs/paper/sotos-paper-draft.md",
+    "to": "docs/papers/archive/legacy-drafts/sotos-paper-draft.md",
+    "sha256": "8e96810a2d5c8f7c918e3470b83fa7ad9bf55d4464d9d210e22c871a65a09a84"
+  },
+  {
+    "from": "docs/paper-sotos-draft.md",
+    "to": "docs/papers/archive/legacy-drafts/paper-sotos-draft.md",
+    "sha256": "cf1f7b80d612733ce59d784f3ce7535a09761bea098047ffaf9d5c6117fd6626"
+  },
+  {
+    "from": "docs/paper-sotos-draft.docx",
+    "to": "docs/papers/archive/legacy-drafts/paper-sotos-draft.docx",
+    "sha256": "b3dd437a460fa22172adec2807c8edcc895e86cb08c34401a7eb2153bf5a5dde"
+  },
+  {
+    "from": "docs/paper-sotos-draft.updated.docx",
+    "to": "docs/papers/archive/legacy-drafts/paper-sotos-draft.updated.docx",
+    "sha256": "fbd952d6d708a12c4a6cac36989986631104ec4f5625d40253ddd3a2aab6373f"
+  },
+  {
+    "from": "docs/paper-sotos-draft-final.docx",
+    "to": "docs/papers/archive/legacy-drafts/paper-sotos-draft-final.docx",
+    "sha256": "f7234784d11f10f73be5499fd1dd7b9b6736fcb4302595cdbd11e1c7292c5559"
+  },
+  {
+    "from": "captures/cine/01-attacker-recon.png",
+    "to": "docs/assets/cine/01-attacker-recon.png",
+    "sha256": "b6a76191d059fc5bb965efb97d13a7bd801c6376616e03d0fd4c854fb7eabe45"
+  },
+  {
+    "from": "captures/cine/02-operator-truth.png",
+    "to": "docs/assets/cine/02-operator-truth.png",
+    "sha256": "43b8c7953f5e6c8edc0205ab2dd5f03fcd6784b511b9be4c13f60832225e57ea"
+  },
+  {
+    "from": "captures/cine/03-pip-pypi.png",
+    "to": "docs/assets/cine/03-pip-pypi.png",
+    "sha256": "08c2baa7bf2eb536aebdf81af55045a740347be2627ad57f46fab7d73649a953"
+  },
+  {
+    "from": "captures/cine/04-wine-crt.png",
+    "to": "docs/assets/cine/04-wine-crt.png",
+    "sha256": "dafe3f894851eea5440b432acc6122c6e18cf694524d59ee8650633a52ebd376"
+  },
+  {
+    "from": "captures/cine/05-doom.png",
+    "to": "docs/assets/cine/05-doom.png",
+    "sha256": "2e058e21bdbd108ec4686ae9456d58f6ae0f05c58357066925bb3942a4209db4"
+  },
+  {
+    "from": "docs/captures/demo-ssh.cast",
+    "to": "docs/assets/captures/demo-ssh.cast",
+    "sha256": "f050294c3cd3d60e5335390284bfc9ac551c0ac1cf2e4c52dc2c237b0825dac2"
+  },
+  {
+    "from": "docs/captures/demo-ssh.svg",
+    "to": "docs/assets/captures/demo-ssh.svg",
+    "sha256": "423c6b0f548fda9e9e684b0f1c3d1649485dc76d69ebf9abd27ee0ccdf6bcc98"
+  },
+  {
+    "from": "docs/captures/README.md",
+    "to": "docs/assets/captures/README.md",
+    "sha256": "a0d015a9850c9f5b426b83726c3bc9d4fc81635202811d36068dd949c716d27a"
+  },
+  {
+    "from": "docs/captures/scenario-A-inhost-REAL.png",
+    "to": "docs/assets/captures/scenario-A-inhost-REAL.png",
+    "sha256": "bc1e2743ff6a501bf36bf53428d03b0ad9d930cacbf44ffa7bfacdacf8f9c3cf"
+  },
+  {
+    "from": "docs/captures/scenario-A-inhost-REAL.svg",
+    "to": "docs/assets/captures/scenario-A-inhost-REAL.svg",
+    "sha256": "fc2670dc4a4e3cdf0e1fc2debf8c89dde1727e49d9d696b3dc3be221bdb6e38d"
+  },
+  {
+    "from": "docs/captures/scenario-A-inhost.png",
+    "to": "docs/assets/captures/scenario-A-inhost.png",
+    "sha256": "c3d3931cc1af91ebf9fe7b2babfc13cc90e074d65f22de9f2889b97d0ba68541"
+  },
+  {
+    "from": "docs/captures/scenario-A-inhost.svg",
+    "to": "docs/assets/captures/scenario-A-inhost.svg",
+    "sha256": "05c64af61f103b4a8ebd72bc9f2b990371bac037bc9c665bc4c0add3988f4047"
+  },
+  {
+    "from": "docs/captures/scenario-B-recon-REAL.png",
+    "to": "docs/assets/captures/scenario-B-recon-REAL.png",
+    "sha256": "d08e4c668858968b287b915c0ea6fcf010bbf73252771eedaa4417b22086dc05"
+  },
+  {
+    "from": "docs/captures/scenario-B-recon-REAL.svg",
+    "to": "docs/assets/captures/scenario-B-recon-REAL.svg",
+    "sha256": "b50414c9491dbbbb5309c0637f98db20e62a39e1699fee7ec9ba338330871ec0"
+  },
+  {
+    "from": "docs/captures/scenario-B-recon.png",
+    "to": "docs/assets/captures/scenario-B-recon.png",
+    "sha256": "5e9a7d262c22e1fa82f9971a9e67da697fd93e1aed7520991486bd9b9ce9b8a5"
+  },
+  {
+    "from": "docs/captures/scenario-B-recon.svg",
+    "to": "docs/assets/captures/scenario-B-recon.svg",
+    "sha256": "41b567baf14b629c17f16d9618d9c8d4b70a3458b6bc5c873765f321833e419d"
+  },
+  {
+    "from": "docs/captures/sottrace-netgraph-REAL.png",
+    "to": "docs/assets/captures/sottrace-netgraph-REAL.png",
+    "sha256": "9a00b1219dabb22ebc5365ca9490059a763dd9034bea4588c374befe256918fe"
+  },
+  {
+    "from": "docs/captures/sottrace-netgraph-REAL.svg",
+    "to": "docs/assets/captures/sottrace-netgraph-REAL.svg",
+    "sha256": "b5149c099bfc3fd6225129cb76d33f0b1602dcc35b284d3686e81cd10f7b92f7"
+  },
+  {
+    "from": "docs/captures/sottrace-netgraph.png",
+    "to": "docs/assets/captures/sottrace-netgraph.png",
+    "sha256": "5add702b9d2315328c8ee934c2088a2568ca05942afa4d0ab0ff11132387fea7"
+  },
+  {
+    "from": "docs/captures/sottrace-netgraph.svg",
+    "to": "docs/assets/captures/sottrace-netgraph.svg",
+    "sha256": "0636f4956e38c7d4c7b62a7de7b82e5d1420b64da54eaeeeb07af49ea9ac2d7a"
+  },
+  {
+    "from": "docs/captures/sottrace.netgraph.dot",
+    "to": "docs/assets/captures/sottrace.netgraph.dot",
+    "sha256": "c26426d22dc49372ae883a5dbf42cd345d37750e98117169fb267aeb42937cae"
+  },
+  {
+    "from": "docs/captures/sottrace.netgraph.real.dot",
+    "to": "docs/assets/captures/sottrace.netgraph.real.dot",
+    "sha256": "3f20ce83cd9df681e173077f8b84a1c199f2d1338bcc0ce1d0578b111a529383"
+  }
+]

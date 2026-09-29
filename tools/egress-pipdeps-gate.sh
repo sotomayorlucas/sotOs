@@ -78,9 +78,17 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
   && echo "PASS · requests + urllib3 + certifi + idna + charset_normalizer import from /tmp/sp" \
   || { echo "FAIL · could not import the installed dep tree"; fail=1; }
 
-[ "$(LC_ALL=C grep -ac 'MemoryError' "$SLOG")" -eq 0 ] \
-  && echo "PASS · no MemoryError (the arena held through the resolver churn)" \
-  || { echo "FAIL · MemoryError — the resolver/install exhausted the arena"; fail=1; }
+# A zero from grep is not an absence: components write the UART one char at a
+# time, so another writer can tear this line in half and the string would be
+# present yet unfindable.  Prove it -- and keep "cannot prove" apart from
+# "found it", because they call for different responses.
+if python3 tools/serial-absent.py "$SLOG" 'MemoryError' >/dev/null 2>&1; then
+  echo "PASS · no MemoryError (the arena held through the resolver churn) [proven]"
+elif LC_ALL=C grep -qa 'MemoryError' "$SLOG"; then
+  echo "FAIL · MemoryError — the resolver/install exhausted the arena"; fail=1
+else
+  echo "FAIL · INCONCLUSIVE — log torn where 'MemoryError' could hide"; fail=1
+fi
 
 nf=$(LC_ALL=C grep -acE 'CapFault|VMFault|code=139|FAULT UserException' "$SLOG")
 [ "${nf:-0}" -eq 0 ] && echo "PASS · 0 faults" || { echo "FAIL · ${nf} fault(s)"; fail=1; }

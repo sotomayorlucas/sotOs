@@ -65,6 +65,13 @@ typedef enum {
     SOTBOX_STATE_REAPING                = 15, /* teardown entered; resources are being reclaimed. */
     SOTBOX_STATE_REAPED                 = 16, /* teardown completed; slot will be freed. */
     SOTBOX_STATE_FAILED                 = 17, /* spawn/teardown failed before normal lifecycle completion. */
+    /* nanosleep/clock_nanosleep · parked until timer_deadline_ms.  Same park
+     * machinery as WAITING_FOR_CONSOLE: SaveCaller into the reusable reply
+     * cslot, return LUCAS_WAIT4_DEFERRED, and let the fault loop's idle branch
+     * wake it.  Before this the handler returned 0 immediately -- `sleep 10`
+     * came back instantly, which is a first-order tell: `time sleep 5` reads it
+     * without any tooling at all. */
+    SOTBOX_STATE_WAITING_FOR_TIMER      = 18,
 } sotbox_state_t;
 
 /* console_wait_kind discriminator (Task 5) · a box parked in
@@ -83,27 +90,21 @@ typedef enum {
  * per-client sockets); 16 overflowed during init_signals (4th signal pipe hit
  * EMFILE → "failed to initialize signal handlers").  64 covers wineserver + a
  * wine client comfortably; lucas_fd_t is ~1 KiB so the per-sotbox table grows
- * ~48 KiB (acceptable across the slot pool).
+ * ~48 KiB (acceptable across the slot pool). */
+/* 1024 · the Linux default soft RLIMIT_NOFILE, and what getrlimit reports.
  *
- * 64 -> 128 · UN PROGRAMA QUE PIERDE DESCRIPTORES ES UN PROGRAMA NORMAL.
- * El suite de gVisor deja escapar 2 fds por caso en FcntlSignalTest (el fixture
- * no tiene TearDown, a proposito) y otros 2 en MMapTest.MapPipe: 30 en total,
- * que Linux absorbe sin pestañear contra su limite de 1024.  Aca la mesa tenia
- * 64 y el caso 619 (MMapTest.ProtNoneDeath) pidio un pipe, no encontro dos
- * huecos, recibio EMFILE y abortó el proceso ENTERO — 98 casos dejaron de
- * medirse por un techo, no por un defecto de semantica.
+ * This was 64, and 64 is what killed ~4% of honey SSH sessions: busybox ash
+ * walks its saved-descriptor allocation up to whatever ceiling this table has,
+ * asks for one past it, gets EMFILE and dies with exit 1 -- silently, no fork,
+ * no message.  Measured over 150 sessions each: 64 -> 6 failures, 128 -> 2,
+ * 256 -> 1.  The guest always asked for exactly the table size, because it was
+ * discovering our real limit rather than the one we advertised.
  *
- * Esa es la clase de falla que un reproductor angosto no puede ver: aislado,
- * ProtNoneDeath tiene la mesa vacia y pasa.  Solo aparece con la historia de
- * 618 casos encima.
- *
- * 128 -> 256 · y getrlimit deja de mentir.  El numero que getrlimit contestaba
- * (524288) y el techo real de la mesa eran dos numeros para un hecho, y el que
- * manda es el segundo: un programa que confia en el primero se estrella en el
- * fd 129 sin aviso.  Ahora getrlimit(RLIMIT_NOFILE) reporta ESTE numero (ver
- * handlers_proc.c), asi que lo declarado y lo aplicado vuelven a ser lo mismo.
- * (gVisor: DupTest.Rlimit dup2 al fd 201 y espera que ande.) */
-#define LUCAS_MAX_FDS         256
+ * The ceiling was low because lucas_fd_t carried 872 bytes of Wayland scratch
+ * on EVERY descriptor, making this array the bulk of lucas_state_t.  That
+ * scratch now lives in a four-slot pool (lucas_wl_scratch_t), so a descriptor
+ * costs 560 bytes instead of 1432 and a Linux-shaped table is affordable. */
+#define LUCAS_MAX_FDS         1024
 
 /* ── LOS LIMITES DE execve · UNA SOLA DEFINICION ──────────────────────────
  *
@@ -186,6 +187,7 @@ static inline int lucas_is_real_frame(seL4_CPtr cap)
 #define LUCAS_PARK_UNIX       7
 #define LUCAS_PARK_CHILD      8
 #define LUCAS_PARK_VFORK      9
+#include "lucas/fault_inject.h"
 #define LUCAS_INITIAL_STACK   (64 * 1024)
 #define LUCAS_MMAP_BASE       0x40000000UL  /* where MAP_ANONYMOUS lives */
 /* ── VENTANA DE MAP_32BIT ─────────────────────────────────────────────────
@@ -263,6 +265,34 @@ typedef enum {
 #define LX_EFD_CLOEXEC    0x00080000
 
 /* Per-open-fd entry for the companion's fd table. */
+/* Wayland protocol scratch, kept OUT of lucas_fd_t.
+ *
+ * These three buffers are 872 of the 1432 bytes a descriptor used to cost, and
+ * lucas_fd_t[LUCAS_MAX_FDS] is the bulk of lucas_state_t -- so every shell that
+ * only ever touches fds 0,1,2 was still paying for a compositor's reassembly
+ * buffers on all of them.  That is what held the fd table at 64, and the table
+ * being 64 is what killed ~4% of honey SSH sessions (see LUCAS_MAX_FDS).
+ *
+ * A box holds one Wayland connection in practice; the pool is sized for four.
+ * Attached at the single point a wayland fd is born and released when it dies,
+ * so `e->wl` is non-NULL exactly while `e->wayland_connected` is. */
+typedef struct lucas_wl_scratch {
+    uint8_t   rx[256];       /* compositor reply staged for the next read()      */
+    uint16_t  rx_len;
+    uint16_t  rx_cursor;
+    uint8_t   txacc[512];    /* partial client request held across write() calls */
+    uint16_t  txacc_len;
+    /* Synthesized wl_pointer events live in their OWN buffer (not rx) so a
+     * compositor reply (which overwrites rx on any client request) can never
+     * clobber staged input; the reader drains this only after rx is fully
+     * consumed, never spliced mid-reply. */
+    uint8_t   in[96];
+    uint16_t  in_len, in_cursor;
+} lucas_wl_scratch_t;
+
+#define LUCAS_WL_SCRATCH_SLOTS 4
+
+
 typedef struct lucas_fd {
     lucas_fd_kind_t    kind;     /* discriminant · replaces ad-hoc is_std test */
     /* VFS fields: */
@@ -338,18 +368,16 @@ typedef struct lucas_fd {
     /* L12-gamma · compositor reply bytes buffered by a wayland write(),
      * drained by the following read(s).  Tiny control frames only; the
      * whole fd struct is memset on close, so this clears automatically. */
-    uint8_t            wl_rx[256];   /* L12-delta · holds the multi-event get_registry reply */
-    uint16_t           wl_rx_len;
-    uint16_t           wl_rx_cursor;
+    /* Wayland scratch · attached from st->wl_pool while wayland_connected. */
+    struct lucas_wl_scratch *wl;
     /* v2.x · TX reassembly · libwayland can split a wl request across sendmsg/
      * iov boundaries (real apps like gtk3-demo do; gtkspike never did).  The
      * forwarder buffers a trailing PARTIAL message here and prepends it to the
      * next sendmsg so messages are reassembled before forwarding (a single wl
      * message is <= LUCAS_WL_MAX_WORDS*4 = 256B, so 512 is ample).  Cleared on
      * close via the whole-fd memset. */
-    uint8_t            wl_txacc[512];
-    uint16_t           wl_txacc_len;
-    /* sotNet -3--2b · connected-socket peer cached at connect() time, so a
+
+    /* sotNet γ-3-γ-2b · connected-socket peer cached at connect() time, so a
      * connected send()/recv() (no per-call address) routes over the byte-pipe.
      * Network byte order · 0 = not connected. */
     uint32_t           connect_peer_ip_be;
@@ -376,7 +404,7 @@ typedef struct lucas_fd {
     uint32_t  wl_capture_obj_id; /* L14a-C1 · bound sotos_capture object id (0 = not yet bound) */
     uint32_t  wl_seat_obj_id;  /* L14b · bound wl_seat object id (0 = not yet bound) */
     /* v2.7 live pointer input · ids sniffed off the HONEST client's forwarded
-     * requests so LUCAS can synthesize real wl_pointer events into wl_rx from the
+     * requests so LUCAS can synthesize real wl_pointer events into wl->rx from the
      * virtio-tablet cursor (the sync transport has no async push, so events ride
      * the client's next poll/read of the wayland fd · see lucas_wl_try_stage_input). */
     uint32_t  wl_xdg_obj_id;        /* bound xdg_wm_base (registry name=5) */
@@ -387,13 +415,7 @@ typedef struct lucas_fd {
     uint8_t   wl_ptr_entered;       /* 1 once wl_pointer.enter was delivered */
     int16_t   wl_ptr_x, wl_ptr_y;   /* last-delivered surface-local cursor (px) */
     uint8_t   wl_ptr_btn;           /* last-delivered left-button state (0/1) */
-    /* Synthesized wl_pointer events live in their OWN buffer (not wl_rx) so a
-     * compositor reply (which overwrites wl_rx on any client request) can never
-     * clobber staged-but-unread input → no lost-enter / state desync.  Drained
-     * only after wl_rx is fully consumed (never spliced mid-reply). 96B > the
-     * largest batch (enter+motion+frame = 52B). */
-    uint8_t   wl_in[96];
-    uint16_t  wl_in_len, wl_in_cursor;
+
     /* dir-fd support · the absolute, normalized path this fd was opened with.
      * Lets the *at family (openat/newfstatat/statx/unlinkat/getdents-by-fd …)
      * resolve a RELATIVE pathname against a real directory fd — what os.scandir
@@ -514,6 +536,32 @@ typedef struct {
      * hace otra cosa.  Por eso viaja con el arranque y no despues. */
     uint32_t tcb_flags;
 } lucas_thread_start_t;
+/* PROTPRES · ranges whose mapping rights are NOT the default seL4_ReadWrite.
+ *
+ * fork() copies the parent's pages into a fresh child vspace, and it had no way
+ * to know what the guest had asked for: src/orch/fork.c reserved every region
+ * with seL4_ReadWrite unconditionally, so a PROT_NONE page came back readable
+ * in the child and a read-only one came back WRITABLE. Any mprotect hardening
+ * was bypassable by forking, in two lines from the guest. Measured with
+ * src/test/sotOs-protnone: a child that maps its own PROT_NONE page dies
+ * (VMFault, exit 139), while a child reading a page fork copied survives.
+ *
+ * This is an EXCEPTION table, not a VMA tree. Almost every page is ReadWrite,
+ * so only the departures are recorded and a lookup that misses means "the
+ * default" -- which keeps it small enough to copy wholesale into the child on
+ * every fork. A real VMA tree is the right long-term answer (it would also give
+ * /proc/self/maps its permissions from truth rather than from a guess); this is
+ * the part of it that the fork defect actually needs.
+ *
+ * 64 entries · a guest that hardens more spans than that gets a loud line
+ * rather than a silently unprotected child. */
+#define LUCAS_MAX_PROT_RANGES 64
+typedef struct lucas_prot_range {
+    bool             in_use;
+    uintptr_t        vstart;     /* page-aligned span start */
+    uintptr_t        vend;       /* page-aligned span end (exclusive) */
+    seL4_CapRights_t rights;     /* what the guest asked for, as caprights */
+} lucas_prot_range_t;
 
 typedef struct lucas_state {
     /* Borrowed from root's environment · NOT freed by lucas. */
@@ -569,6 +617,15 @@ typedef struct lucas_state {
      * client RIP is the interpreter's entry, and the auxv carries the binary's
      * program-header / entry addresses so ld-musl can relocate + hand off. */
     bool        is_dynamic;         /* binary has PT_INTERP */
+    /* Fin (alineado a pagina) del PT_LOAD mas alto de la imagen ESTATICA.
+     *
+     * Existe porque fork.c propagaba la imagen con dos ventanas hardcodeadas de
+     * 2 MiB (0x400000 y 0x600000): 4 MiB en total.  Un estatico mas grande --
+     * CPython lo es -- dejaba al hijo sin su parte de arriba, y el hijo moria en
+     * instruction-fetch apenas volvia de la syscall del fork.  Ver
+     * docs/known-gaps.md 9n.  0 = desconocido (el fork cae al comportamiento
+     * viejo). */
+    uintptr_t   image_end;
     uintptr_t   bin_base;           /* load base of the main PIE */
     uintptr_t   interp_base;        /* load base of ld-musl */
     uintptr_t   bin_phdr_vaddr;     /* AT_PHDR: bin_base + e_phoff */
@@ -584,6 +641,10 @@ typedef struct lucas_state {
     #define LUCAS_DYN_BRK_BASE     0x180000000UL   /* 6 GiB · dynamic brk */
     /* N3/D3 · lazy file-backed mmap regions (the .so spans · backed on-fault). */
     lucas_lazy_region_t lazy_regions[LUCAS_MAX_LAZY_REGIONS];
+    /* PROTPRES · spans whose rights differ from seL4_ReadWrite · consulted by
+     * fork so the child inherits the guest's protections instead of RW. */
+    lucas_prot_range_t  prot_ranges[LUCAS_MAX_PROT_RANGES];
+    unsigned            prot_overflow;   /* spans we could not record (honest) */
     /* Wine-prep · address-space RESERVATIONS (frame-less).  A large PROT_NONE
      * anonymous mmap (the wine-preloader reserves the Windows low ranges: the DOS
      * area + ~1.7 GiB low + a high top-down window, all PROT_NONE, BEFORE the PE
@@ -693,6 +754,20 @@ typedef struct lucas_state {
     uintptr_t   vvar_base;
     uintptr_t   vdso_base;
     uint32_t    vdso_code_pages;
+    /* Determinism fingerprint · folded on every dispatched syscall and printed
+     * at exit_group.  Two digests on purpose:
+     *   seq  — syscall NUMBERS only · the control flow the program took
+     *   full — numbers + args + returns · the data it saw as well
+     * Matching seq with differing full means the divergence is in values (a
+     * timestamp, an address) and not in the path, which is the difference
+     * between "not reproducible" and "not yet reproducible". */
+    /* Fault-injection hit counters · one pair per rule (fault_inject.h).
+     * Per PROCESS: "the third open" means the third THIS process made. */
+    uint16_t    fault_seen[LUCAS_FAULT_RULES_MAX];
+    uint16_t    fault_fired[LUCAS_FAULT_RULES_MAX];
+    uint64_t    dtrace_seq;
+    uint64_t    dtrace_full;
+    uint64_t    dtrace_n;
     lucas_fd_t  fds[LUCAS_MAX_FDS];
     /* Open file descriptions.  At most one per fd (a dup adds a reference, not
      * a description), so the fd count is also the ceiling here. */
@@ -705,8 +780,15 @@ typedef struct lucas_state {
     uint64_t    ofd_id[LUCAS_MAX_FDS];
     uint16_t    ofd_refs[LUCAS_MAX_FDS];
 
+    /* Wayland scratch pool · see lucas_wl_scratch_t.  Attached to a descriptor
+     * for as long as it is a live wayland connection, so the 872 bytes are paid
+     * once per connection instead of once per descriptor. */
+    lucas_wl_scratch_t wl_scratch_pool[LUCAS_WL_SCRATCH_SLOTS];
+    uint8_t            wl_scratch_used[LUCAS_WL_SCRATCH_SLOTS];
+
     int         synthetic_pid;
-    uint32_t    display_pid;  /* OBSD- · random uint32_t returned by getpid/gettid */
+    uint32_t    display_pid;  /* OBSD-ζ · random uint32_t returned by getpid/gettid */
+    uint32_t    proc_id;      /* 9w · identidad de proceso · monotonica · la asigna sotbox_alloc_slot */
     int         exited;
     int         exit_code;
     /* Un proceso que ESPERA a que este box termine, para salir con su codigo
@@ -747,7 +829,33 @@ typedef struct lucas_state {
     /* L3b-T2: blocking wait4 state machine. */
     volatile sotbox_state_t state;          /* RUNNING by default */
     seL4_CPtr               waiting_reply_cap;    /* 0 when not waiting (shared by wait4 + pipe) */
+    /* The THREAD parked on waiting_reply_cap.  Paired with it, because the
+     * pair is what a wake needs and keeping them apart is how a worker's
+     * return value ends up in the main thread's registers.  0 falls back to
+     * client_tcb, which is correct in a single-threaded box and was the only
+     * thing fourteen of the sixteen waking paths ever used. */
+    seL4_CPtr               waiting_parked_tcb;
     int                     waiting_for_pid;      /* -1 = any; >0 = specific */
+    /* Monotonic milliseconds at which a WAITING_FOR_TIMER box becomes runnable. */
+    uint64_t                timer_deadline_ms;
+    /* The timer park's OWN reusable reply cslot.  It borrowed
+     * console_reply_cslot at first, which was wrong in a way that only a
+     * multi-threaded box shows: that slot belongs to the three console parks,
+     * the park sequence CNode_Deletes it before SaveCaller, and so a sleep
+     * issued while another thread sat blocked on read(fd0) destroyed the
+     * console waiter's saved reply cap -- that thread could then never be
+     * woken, and the cap was gone rather than leaked. One slot per waiting
+     * PRIMITIVE, not one per sotbox. */
+    seL4_CPtr               timer_reply_cslot;
+    /* The TCB that called nanosleep.  NOT client_tcb: a multi-threaded box parks
+     * DIFFERENT threads on DIFFERENT primitives at once, and resuming
+     * client_tcb would write the sleeper's return value and stepped rip into
+     * whichever thread happens to be the main one -- corrupting that thread and
+     * leaving the sleeper parked forever.  Python's time.sleep() reaches here
+     * through clock_nanosleep, so a threaded script is enough to hit it.  The
+     * futex path learned this first (see cur_fault_tcb below and the dpkg-deb
+     * note further down); this mirrors it. */
+    seL4_CPtr               timer_parked_tcb;
     uint64_t                waiting_status_vaddr; /* client vaddr for wstatus, or 0 */
 
     /* L3b-T4: pipe-blocking fields. */
@@ -765,7 +873,8 @@ typedef struct lucas_state {
      * could no longer match the parked writer and tar deadlocked.  These fields
      * are touched ONLY by pipe.c, so a sibling thread's futex/wait4 can't lose
      * the pipe wait.  pipe_wait_kind: 0=none, 1=read, 2=write. */
-    seL4_CPtr               pipe_reply_cap;     /* SaveCaller cap for the pipe-parked thread */
+    seL4_CPtr               pipe_reply_cap;    /* SaveCaller cap for the pipe-parked thread */
+    seL4_CPtr               pipe_parked_tcb;   /* the thread parked on pipe_reply_cap */
     uint8_t                 pipe_wait_kind;     /* 0 none · 1 read · 2 write */
 
     /* TEOREMA 1e-1f · la generalizacion de los dos campos de arriba.
@@ -845,6 +954,11 @@ typedef struct lucas_state {
      * UART (the bbsh / operator path); SSH_RING = the SHELL_IN/SHELL_OUT
      * bytepipes (decrypted SSH stream · set by orch_ssh_shell_run). */
     uint8_t                 console_src;         /* LUCAS_CONSOLE_SRC_{SERIAL,SSH_RING} */
+    /* Which SSH shell ring PAIR this box's stdio rides · see
+     * BYTEPIPE_SHELL_SLOTS in include/sotnet/bytepipe.h.  0 for everything that
+     * is not an SSH honey session, and also the only slot that existed before
+     * concurrent sessions, so the default is the old behaviour. */
+    uint8_t                 ssh_ring_slot;
     uint32_t                shell_in_rd;         /* private read cursor into SHELL_IN (console_src==SSH_RING) */
     /* TUI · per-sotbox terminal state for the ring-backed stdio (console_src==SSH_RING).
      * tty_init=0 → lazily seeded to the cooked default on first tty ioctl. */
@@ -905,7 +1019,7 @@ typedef struct lucas_state {
     uint8_t     pkg_install;
     const lucas_functor_t *functor;  /* sotFS- · new · Phase 2 reads this */
     int         silenced_write_count;  /* writes silenced in Tier 1 */
-    int         canary_read_count;      /* L8 · Tier 2 sotBox reads of canary files */
+    int         canary_read_count;      /* this process's reads; zero at fork/vfork */
     int         doom_frame;            /* Doom · presented-frame counter (/dev/fb0) */
 
     /* Phase C · per-session COW-lite overlay key.  Set to the SSH conn_id on the
@@ -980,6 +1094,12 @@ typedef struct lucas_state {
     uint64_t    cap_permitted;
     uint64_t    cap_inheritable;
     uint32_t    pledge_violations;   /* counter for sotinfo / diagnostics */
+    /* Census · the OR of every pledge category this process has actually
+     * exercised, accumulated whether or not a mask is armed.  Arming needs
+     * measurement, not guesswork: this is what proves a candidate mask would
+     * not have tripped on ordinary session traffic. Zero at fork/vfork,
+     * retained across exec, reported at exit; not a process-tree aggregate. */
+    uint64_t    pledge_observed;
 
     /* UNVEIL-CORE · OpenBSD-style per-path access table.  Default-permit
      * until first lucas_sys_unveil() call flips initialized=1. */
@@ -1173,6 +1293,14 @@ typedef struct lucas_state {
         seL4_CPtr parked_tcb;       /* the THREAD that called FUTEX_WAIT (NOT
                                      * necessarily client_tcb in a multi-thread
                                      * box) · the wake fixup restores ITS regs */
+        uint64_t  deadline_ms;      /* monotonic ms at which this wait expires ·
+                                     * 0 = no timeout (wait forever).  Before
+                                     * this existed the handler did
+                                     * `(void)timeout;` and every timed wait
+                                     * parked permanently: pthread_cond_timedwait
+                                     * never returned, which is worse than the
+                                     * nanosleep stub it resembled -- that one at
+                                     * least came back early. */
     } futex_waiters[32];
     int       n_futex_waiters;
     /* The TCB that issued the syscall currently being dispatched.  Set by
@@ -1271,8 +1399,10 @@ typedef struct lucas_state {
 
     /* P2b · anti-DoS fork-bomb containment. */
     uint32_t fork_attempts;     /* cumulative fork+clone calls (success OR -EAGAIN) */
+    uint32_t mmap_calls, munmap_calls;   /* 9x · sonda del costo de fork */
     int      marked_for_teardown;            /* 1 = flagged for teardown (quarantined hostile cell/subtree) */
     int      parent_slot;       /* fork parent's slot_index; -1 for the primary / non-forked */
+    uint32_t parent_proc_id;    /* parent's stable identity; never inherit a reused slot */
     int      child_storage_idx; /* fork.c child_storage[] index, or -1; freed on reap */
 
     /* v1.0-rc1 lifetime fix · slot whose per-sotbox ARENA owns the TEXT+RODATA
@@ -1320,6 +1450,14 @@ void lucas_parks_forget_cap(lucas_state_t *st, seL4_CPtr cap);
  * hilo principal.  Puntero y no copia: leer, escribir y restaurar en
  * rt_sigreturn tienen que tocar la misma. */
 uint64_t *lucas_thread_sigmask(lucas_state_t *st);
+/* Attach scratch to a descriptor becoming a wayland connection · NULL if the
+ * pool is full (a box holds one connection in practice).  Detach is idempotent
+ * and MUST run before a descriptor is recycled, or the slot leaks.
+ * Declared after the structs are complete: a prototype naming `struct
+ * lucas_state` ahead of its definition mints a NEW incomplete type and every
+ * call site then "conflicts" with the definition. */
+lucas_wl_scratch_t *lucas_wl_scratch_attach(lucas_state_t *st, lucas_fd_t *e);
+void                lucas_wl_scratch_detach(lucas_state_t *st, lucas_fd_t *e);
 
 /* L8: current-caller accessor — set in handlers_fs.c before every VFS read
  * so that static_vfs op_read can attribute canary access to the right sotBox. */

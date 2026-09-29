@@ -19,6 +19,7 @@ Stdlib only.  Edit the LINE LISTS below to match a fresh real capture, then reru
 """
 import html
 import os
+import textwrap
 
 # ── geometry / palette ──────────────────────────────────────────────────────
 FS      = 13          # font-size px
@@ -30,6 +31,8 @@ GUTTER  = 116         # center "truth-gap" gutter width
 MARGIN  = 26
 TITLE_H = 64
 FOOT_H  = 34
+FOOT_CW = 6.32       # ancho de caracter mono @ font-size 10.5
+FOOT_LH = 14         # interlineado del footer envuelto
 FONT    = "Consolas, 'DejaVu Sans Mono', 'Courier New', monospace"
 
 BG       = "#0b0e14"   # page background
@@ -194,7 +197,13 @@ def figure(scenario_id, subtitle, attacker, operator, links, outfile, footer=Non
     rows = max(len(attacker), len(operator))
     pane_h = CHROME + 2 * PAD + rows * LH
     W = MARGIN + paneA_w + GUTTER + paneB_w + MARGIN
-    H = TITLE_H + pane_h + FOOT_H + MARGIN
+    # el footer se envuelve al ancho real y el alto crece con el
+    foot_txt = footer or ("Representative of real serial/sottrace output "
+                          "(see docs/assets/captures/README.md). "
+                          "Regenerate live: tools/captures/capture.sh")
+    foot_cols = max(20, int((W - 2 * MARGIN) / FOOT_CW))
+    foot_lines = textwrap.wrap(foot_txt, foot_cols) or [""]
+    H = TITLE_H + pane_h + FOOT_H + (len(foot_lines) - 1) * FOOT_LH + MARGIN
     xA = MARGIN
     xB = MARGIN + paneA_w + GUTTER
     yP = TITLE_H
@@ -214,9 +223,14 @@ def figure(scenario_id, subtitle, attacker, operator, links, outfile, footer=Non
     s.append(render_pane(xB, yP, paneB_w, pane_h, "OPERATOR VIEW  —  ground truth (serial / sottrace)",
                          CYAN, operator, PANE_BG2))
     # truth-gap gutter label
+    # ANTES ESTO IBA EN yP-8 = 56, Y EL SUBTITULO TIENE SU BASELINE EN 50: se
+    # superponian unos 5px cada vez que el subtitulo llegaba hasta el centro del
+    # gutter, que es siempre. Va adentro del gutter, a la altura de las barras de
+    # titulo de los dos paneles, donde no dibuja nada mas (el primer conector
+    # arranca recien en yP+95).
     cx = xA + paneA_w + GUTTER / 2
-    s.append(f'<text x="{cx}" y="{yP-8}" font-family="{FONT}" font-size="11" fill="{RED}" '
-             f'text-anchor="middle" font-weight="bold">TRUTH GAP</text>')
+    s.append(f'<text x="{cx}" y="{yP + CHROME / 2 + 4}" font-family="{FONT}" font-size="11" '
+             f'fill="{RED}" text-anchor="middle" font-weight="bold">TRUTH GAP</text>')
     # connectors
     ty0A = yP + CHROME + PAD + FS
     for (lidx, ridx, label) in links:
@@ -232,11 +246,19 @@ def figure(scenario_id, subtitle, attacker, operator, links, outfile, footer=Non
         s.append(f'<text x="{midx}" y="{(y1+y2)/2-3}" font-family="{FONT}" font-size="9.5" '
                  f'fill="{RED}" text-anchor="middle">{esc(label)}</text>')
     # footer
+    #
+    # ESTO ERA UN <text> SOLO Y SE CORTABA EN SILENCIO. El SVG no envuelve texto:
+    # lo que pasa el ancho simplemente no se dibuja, sin error y sin marca. Las dos
+    # figuras venian perdiendo ~70% del footer (A: 155 de 441 caracteres; B: 186 de
+    # 590), y el footer es justo la linea de procedencia -- de que log salio cada
+    # linea, en que branch, con que acelerador. O sea que lo unico que hace
+    # defendible a la figura era lo que se estaba tirando.
     fy = yP + pane_h + 22
-    foot = footer or ("Representative of real serial/sottrace output (see docs/captures/README.md). "
+    foot = footer or ("Representative of real serial/sottrace output (see docs/assets/captures/README.md). "
                       "Regenerate live: tools/captures/capture.sh")
-    s.append(f'<text x="{MARGIN}" y="{fy}" font-family="{FONT}" font-size="10.5" fill="{DIM}">'
-             f'{esc(foot)}</text>')
+    for k, ln in enumerate(foot_lines):
+        s.append(f'<text x="{MARGIN}" y="{fy + k * FOOT_LH}" font-family="{FONT}" '
+                 f'font-size="10.5" fill="{DIM}">{esc(ln)}</text>')
     s.append('</svg>')
     with open(outfile, "w", encoding="utf-8") as f:
         f.write("\n".join(s))
@@ -244,7 +266,7 @@ def figure(scenario_id, subtitle, attacker, operator, links, outfile, footer=Non
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
-    outdir = os.path.normpath(os.path.join(here, "..", "..", "docs", "captures"))
+    outdir = os.path.normpath(os.path.join(here, "..", "..", "docs", "assets", "captures"))
     os.makedirs(outdir, exist_ok=True)
     figure("Scenario A: in-host payload",
            "agent_deception.py runs UNMODIFIED · every '[+] SUCCESS' is a lie about the world below",

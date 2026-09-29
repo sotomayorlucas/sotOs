@@ -1,0 +1,25 @@
+# sotOs · example fault matrix · scripts/gen-fault-matrix.sh tools/faults.example.txt
+#
+#   <syscall>  <when>  <errno>  [label]
+#
+# when:  nth=N | every=N | after=N | always     (+ optional limit=N)
+#
+# Reproducible firing needs a fixed seed -- `just build-deterministic <seed>` --
+# otherwise "the third call" is not the same third call on the next run.
+
+# The rule that pays for the whole feature.  musl's F_DUPFD_CLOEXEC treats
+# EINVAL as "this kernel is too old to know the command" and silently retries
+# with arg 0, handing the caller a LOW descriptor where it asked for a high one.
+# busybox ash dies on that with exit 1 and no message.  Found by hand-editing
+# the fcntl handler; this line is that experiment, kept.
+fcntl   nth=3             EINVAL   musl retries F_DUPFD_CLOEXEC with arg 0
+
+# Does the caller restart the read, or silently lose the bytes it already had?
+read    every=7           EINTR    restart-on-EINTR discipline
+
+# Late failures on a path the program has already used successfully ten times,
+# which is where "we checked at startup" assumptions break.
+openat  after=10 limit=3  ENOENT   the file disappears after it worked
+
+# Write pressure without filling anything, at a point past initialisation.
+write   nth=40            ENOSPC   partial-write and short-write handling

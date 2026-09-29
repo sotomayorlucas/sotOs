@@ -1,6 +1,6 @@
 /*
  * sotOs · LUCAS · musl sysroot VFS backend (tcc-libc).
- * Mounts the read-only musl tree at "/usr": /usr/include/* + /usr/lib/*.
+ * Mounts the read-only musl tree at "/usr": the /usr/include and /usr/lib subtrees.
  * Reads the entry table once (lazy-init) and serves open/read/stat/getdents/
  * readlink from the baked tree in sotfs.img [64,112 MiB) via
  * virtio_blk_read_sector.  LNK entries (symlinks) are followed on open/stat
@@ -9,6 +9,7 @@
  */
 #include <lucas/backends_sysroot.h>
 #include <lucas/vfs.h>
+#include <lucas/operator_fs.h>
 #include <lucas/clock.h>
 #include <sotfs/layout.h>
 #include <sotfs/sysroot.h>
@@ -377,7 +378,7 @@ int64_t lucas_sysroot_pread(const char *relpath, void *buf, size_t count, int64_
  * under /usr (+ the /lib alias), so `ls /usr/lib/wine` / `cat /usr/...` work
  * from the operator console.  They mirror op_getdents/op_read but emit the
  * compact operator dirent (name/size/kind) the ORCH_OP_SOTFS_LS reply uses. */
-typedef struct { char name[32]; uint32_t size; uint8_t kind; uint8_t pad[3]; } op_dirent_t;
+typedef sotfs_dirent_t op_dirent_t;
 
 /* Map an absolute operator path to a sysroot entry-table key (relative to /usr).
  * "/usr" -> "" (tree root) · "/usr/lib/x" -> "lib/x" · "/lib" -> "lib" ·

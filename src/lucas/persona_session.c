@@ -7,6 +7,7 @@
  * Like sotfs_session.c / cow_overlay.c this is a freestanding static-pool module
  * (no malloc, no seL4/vfs deps) so it host-unit-tests with plain `cc`.
  */
+#include <lucas/persona_identity.h>   /* SOTOS_PERSONA_HOSTNAME · per-installation decoy name */
 #include "lucas/persona_session.h"
 #include <lucas/distro_identity.h>
 
@@ -76,7 +77,7 @@ void lucas_persona_session_clear(uint32_t session)
  * los binarios de su userland; pero QUIEN ES no se toca en ningun otro sitio.
  */
 static const lucas_persona_t g_distros[] = {
-    { LUCAS_PERSONA_ALPINE, 2, LUCAS_PERSONA_FAM_LINUX, "alpine-edge", "prod-db-01",
+    { LUCAS_PERSONA_ALPINE, 2, LUCAS_PERSONA_FAM_LINUX, "alpine-edge", SOTOS_PERSONA_HOSTNAME,
       "alpine", "Alpine Linux", "3.20.10",
       LUCAS_ALPINE_KREL,
       LUCAS_ALPINE_KVER,

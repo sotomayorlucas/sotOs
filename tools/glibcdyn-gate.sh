@@ -101,9 +101,17 @@ sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
   && echo "PASS · bash builtins: for-loop + arithmetic + \${^^} expansion + [ ] test" \
   || { echo "FAIL · bash builtins"; fail=1; }
 # getcwd syscall-ABI fix (was returning the buffer ptr, glibc wanted the length).
-[ "$(LC_ALL=C grep -ac 'cannot access parent directories' "$SLOG")" -eq 0 ] \
-  && echo "PASS · no bash getcwd warning (syscall returns length, not the ptr)" \
-  || { echo "FAIL · bash getcwd warning (getcwd ABI)"; fail=1; }
+# A zero from grep is not an absence: components write the UART one char at a
+# time, so another writer can tear this line in half and the string would be
+# present yet unfindable.  Prove it -- and keep "cannot prove" apart from
+# "found it", because they call for different responses.
+if python3 tools/serial-absent.py "$SLOG" 'cannot access parent directories' >/dev/null 2>&1; then
+  echo "PASS · no bash getcwd warning (syscall returns length, not the ptr) [proven]"
+elif LC_ALL=C grep -qa 'cannot access parent directories' "$SLOG"; then
+  echo "FAIL · bash getcwd warning (getcwd ABI)"; fail=1
+else
+  echo "FAIL · INCONCLUSIVE — log torn where 'cannot access parent directories' could hide"; fail=1
+fi
 
 # Clean exit + handler completion.
 { [ "$(sg 'pid=1 (slot=0) exited code=0')" -ge 1 ] && [ "$(sg '\[glibcdyn\] handler DONE')" -ge 1 ]; } \

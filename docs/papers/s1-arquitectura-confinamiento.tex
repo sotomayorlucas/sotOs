@@ -1,0 +1,405 @@
+\documentclass[11pt,a4paper]{article}
+\newcommand{\seriename}{sotOs · Sistema I · Arquitectura y confinamiento}
+\input{sotos-common}
+
+\title{\Large Confinamiento por construcción, y lo que cuesta:\\
+el proceso raíz, la arena y el ciclo de vida del sandbox\\
+en un host de engaño sobre seL4}
+\author{Lucas Sotomayor}
+\date{Agosto de 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+\begin{resumenes}
+\noindent\textbf{Abstract.} sotOs runs unmodified Linux binaries inside per-session
+sandboxes on the seL4 microkernel, so that a high-interaction honeypot can offer
+real software without offering a real kernel. We describe the three mechanisms
+that carry its containment claim --- the root task's delegation order, the
+\emph{arena} as a unit of wholesale reclamation, and the sandbox life cycle ---
+and argue that they divide cleanly into two very different problems. Confining
+\emph{authority} is structural and cheap: a sandbox holds exactly one capability,
+in a 16-slot guarded CSpace, and cannot name anything else. Confining
+\emph{resources} is neither: every sandbox draws from pools that are global to
+the orchestrator, and a single guest that exhausts the arena pool makes every
+other spawn fail. We show that this asymmetry, and not the capability model, is
+where the engineering actually happens: essentially every constant in the system
+has a measured failure behind it, and we give them. We close with a third
+observation that is uncomfortable for a security argument: the \emph{description}
+of these mechanisms has drifted from the code in twenty-one places, including a
+complexity claim that is not defensible and a function whose header comment
+describes an implementation that no longer exists.
+
+\smallskip
+\noindent\textbf{Keywords:} seL4, capability security, sandbox, resource
+isolation, honeypot, deception, wholesale reclamation.
+
+\smallskip
+\noindent\textbf{Resumen.} sotOs ejecuta binarios Linux sin modificar dentro de
+sandboxes por sesión sobre el microkernel seL4, de modo que un honeypot de alta
+interacción pueda ofrecer software real sin ofrecer un kernel real. Describimos
+los tres mecanismos que sostienen su afirmación de contención ---el orden de
+delegación del proceso raíz, la \emph{arena} como unidad de reclamo mayorista, y
+el ciclo de vida del sandbox--- y sostenemos que se dividen en dos problemas muy
+distintos. Confinar \emph{autoridad} es estructural y barato: un sandbox tiene
+exactamente una capability, en un CSpace de 16 ranuras con guarda, y no puede
+nombrar nada más. Confinar \emph{recursos} no es ninguna de las dos cosas: cada
+sandbox se sirve de pools globales al orquestador, y un solo invitado que agote
+el pool de arenas hace fallar el lanzamiento de todos los demás. Mostramos que
+esa asimetría, y no el modelo de capabilities, es donde ocurre la ingeniería:
+prácticamente cada constante del sistema tiene una falla medida detrás, y las
+damos. Cerramos con una tercera observación incómoda para un argumento de
+seguridad: la \emph{descripción} de estos mecanismos se despegó del código en
+veintiún lugares, incluidas una afirmación de complejidad que no es defendible y
+una función cuyo comentario de cabecera describe una implementación que ya no
+existe.
+
+\smallskip
+\noindent\textbf{Palabras clave:} seL4, seguridad por capabilities, sandbox,
+aislamiento de recursos, honeypot, engaño, reclamo mayorista.
+\end{resumenes}
+
+\section{Introducción}
+
+Un honeypot de alta interacción tiene que resolver dos cosas a la vez que tiran
+en direcciones opuestas. Para ser creíble tiene que ejecutar software real: un
+shell de verdad, un intérprete de verdad, con los tiempos y los errores de un
+sistema de verdad. Para ser seguro tiene que garantizar que el atacante que
+consigue ejecución no salga del señuelo. La forma histórica de comprar fidelidad
+ha sido exponer un núcleo Linux completo, y con él su superficie de ataque.
+
+sotOs toma el camino contrario: ejecuta los binarios Linux \emph{sin} un núcleo
+Linux. Cada sesión vive en un \emph{sotbox}, un proceso seL4 con su propio
+CSpace, su propio espacio de direcciones y su propia arena de memoria, y las
+llamadas al sistema del invitado llegan al orquestador como fallos que éste
+atiende. La contención no descansa en la corrección de un núcleo monolítico sino
+en que el sandbox \emph{no puede nombrar} nada fuera de su CSpace.
+
+Este trabajo describe los tres mecanismos que sostienen esa afirmación y,
+sobre todo, lo que cuestan.
+
+\subsection{Nota de método, y una advertencia}
+\label{sec:metodo}
+
+Todo lo que sigue se obtuvo \textbf{leyendo el árbol}, no ejecutándolo. Es una
+descripción de diseño respaldada por \archivo{archivo:línea}, no un conjunto de
+resultados experimentales, y lo declaramos por adelantado porque la diferencia
+importa: podemos afirmar qué hace el código y qué razón dejó escrita su autor,
+no qué logra el sistema en producción.
+
+Hay una segunda advertencia, y es específica de este subsistema. Muchas de las
+razones más informativas son \emph{mediciones anotadas en comentarios}: «medimos
+que con prioridad 0 o 254 los hijos se mueren de hambre», «el pico de apt es
+\(\sim\)170\,MB». Las citamos como lo que son ---reportes del equipo--- y no como
+resultados derivables del fuente. La sección~\ref{sec:deriva} explica por qué esa
+distinción no es pedantería.
+
+\section{El proceso raíz: el orden como recurso escaso}
+
+En un sistema de capabilities el proceso raíz recibe del kernel toda la memoria
+sin tipar y la reparte. Lo interesante de sotOs no es \emph{qué} reparte sino
+\emph{en qué orden}, porque el orden resultó ser el recurso escaso.
+
+\paragraph{Los hermanos antes que el orquestador.} root configura los diez
+procesos hermanos ---el detector de anomalías, el respondedor de red, el demonio
+de procesos, el compositor gráfico y el resto--- \emph{antes} de lanzar el
+orquestador, y recién después los reanuda. La razón está escrita: el CNode del
+orquestador «consume una porción significativa del presupuesto de untypeds», y
+hacer la configuración después «falló de forma silenciosa y reproducible» en una
+ronda de pruebas anterior.
+
+\paragraph{Dos pasadas para delegar.} La memoria sin tipar se delega en dos
+pasadas: primero la RAM, después los dispositivos seleccionados. La razón es
+concreta: en el emulador los untypeds de dispositivo se enumeran primero, y un
+único bucle con tope llenó las 32 ranuras con dispositivos, de modo que el
+orquestador recibió \emph{cero} RAM y su pool de arenas quedó vacío.
+
+\paragraph{Y no todos los dispositivos.} De los untypeds de dispositivo sólo se
+delegan los que solapan las dos ventanas MMIO de PCI y el marco del TPM;
+explícitamente \emph{no} los \(\sim\)20 diminutos del APIC y el HPET, que
+inundarían el tope de 32 y volverían a desplazar la RAM. La ventana de 64 bits
+existe por una razón puramente empírica: el emulador moderno ubica el BAR de la
+GPU virtual en el agujero PCI alto, y sin esa ventana la consola gráfica arranca
+sin cabeza.
+
+\paragraph{La cadena de dieciséis comparaciones.} Cada capability que root
+coloca en el CSpace del orquestador obliga a éste a avanzar manualmente el
+puntero de ranura libre de su asignador. Olvidar una sola mata el arranque con
+un código concreto. Hoy son dieciséis comparaciones consecutivas. Es
+mantenimiento frágil por construcción, y es el precio de que el layout de
+capabilities sea determinista.
+
+\medskip
+La lección de esta sección no es ninguno de esos hechos por separado. Es que
+\medido{prácticamente cada constante del sistema tiene una falla medida detrás}
+---y que ninguna de esas fallas se parece a la anterior.
+
+\begin{table}[h]
+\centering\small
+\caption{Constantes del arranque, y la falla que las fijó. Las magnitudes entre
+comillas son reportes del equipo anotados en comentarios (§\ref{sec:metodo}).}
+\begin{tabular}{p{3.5cm}p{2.4cm}p{7.6cm}}
+\toprule
+Constante & Valor & La falla que la fijó \\
+\midrule
+Pool del asignador de root & 1\,MiB $\rightarrow$ 16\,MiB &
+Rastrear «\(\sim\)6500 capabilities de marco» para cargar un ejecutable de
+26\,MiB con el intérprete embebido. El cuello no era la memoria sino los
+metadatos del asignador. \\[3pt]
+Prioridad de los hijos & \texttt{MaxPrio}, igual que root &
+Con prioridad menor los hijos nunca corren: root los expropia. «Lo medimos: 0 y
+254 ambos matan de hambre.» \\[3pt]
+Bits del CNode del orquestador & 17 $\rightarrow$ 18 &
+Un \texttt{apt-get update} sobre el índice completo consume «\(\sim\)40k»
+ranuras de marco, y al bifurcarse el hijo copia «\(\sim\)30k» más. Costo
+aceptado: exige 4\,GiB de RAM en el emulador. \\[3pt]
+Piso de la arena regular & 8\,MiB $\rightarrow$ 32\,MiB &
+Un juego con su biblioteca gráfica necesita «\(\sim\)24\,MiB» y desbordaba,
+abortando en una aserción de la biblioteca de utilidades. \\[3pt]
+Ranuras por arena & 4096 $\rightarrow$ 8192 &
+La zona de 16\,MiB de ese mismo juego son 4096 marcos: el rango entero, antes
+de contar binario, superficies y pilas. \\[3pt]
+Arenas pesadas & 1 $\rightarrow$ pool de 4 &
+El arranque de la capa de compatibilidad Windows es multiproceso: cada proceso
+carga las mismas bibliotecas y necesita su propia arena pesada. Con una sola,
+el primero se la quedaba y el resto agotaba su CSpace. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{La arena: reclamo mayorista y sus tres deudas}
+
+Una \emph{arena} es un untyped delegado entero más un rango contiguo de ranuras
+en el CNode del orquestador, expuesto por un asignador mínimo hecho a mano. Un
+sotbox construye todos sus objetos ---hilo, CSpace, espacio de direcciones,
+buffer de IPC, marcos del ejecutable, tablas de páginas--- dentro de su arena.
+Al terminar, una sola revocación se lleva todo.
+
+La elección es deliberada y su ventaja es enorme: el desarme no depende de
+recordar qué se creó. La memoria \emph{no puede} sobrevivir a la sesión porque
+no hay nada que recordar liberar.
+
+Pero el mecanismo trae tres deudas, y el diseño las asume explícitamente.
+
+\subsection{Primera deuda: liberar no devuelve nada}
+
+seL4 no permite retroceder la marca de agua de un untyped, así que liberar un
+objeto no devuelve memoria hasta la revocación mayorista. La implementación lo
+dice sin vueltas: la operación de liberación es un no-op.
+
+Eso convierte a un invitado que hace churn ---asignar y liberar en ciclo--- en un
+problema, aunque su conjunto vivo sea diminuto. Se compensa con dos mecanismos
+de reuso \emph{en vida}: una lista LIFO de ranuras recicladas, y una lista libre
+de marcos de 4\,KiB que \texttt{munmap} desmapea, pone a cero y devuelve a la
+arena para que la próxima asignación los reuse en vez de retipar.
+
+El segundo mecanismo tiene una sutileza que vale la pena porque es donde el
+diseño casi se equivoca. Reusar un marco es seguro sólo si nadie más lo tiene
+mapeado ---y en un \texttt{fork} sí lo tienen: el hijo comparte el texto del
+padre. La salvaguarda \emph{no} es la clase de arena sino un acotamiento por
+rango de direcciones: sólo la ventana anónima privada. El propio código admite
+que restringirlo además a las arenas pesadas fue «una elección conservadora de
+radio de daño, nunca un requisito de corrección».
+
+\subsection{Segunda deuda: la revocación no alcanza}
+
+Revocar el untyped de la arena elimina los objetos retipados \emph{desde} ella.
+No elimina las capabilities que no son sus hijas y que igual viven en su rango de
+ranuras: el endpoint con badge que el sandbox recibió, las capabilities de
+respuesta que quedaron aparcadas, y las copias de sólo lectura del texto del
+padre en un hijo bifurcado.
+
+Por eso la ruta regular hace, \emph{además} de la revocación, un barrido
+explícito de borrado sobre todo el rango.
+
+\paragraph{Y aquí la descripción falla.} La cabecera de la arena promete reclamo
+«en \(O(1)\) vía \texttt{seL4\_CNode\_Revoke}». La ruta regular ejecuta hasta
+8192 syscalls de borrado además de la revocación. Es \(O(1)\) en el untyped y
+\(O(n)\) en operaciones de CSpace. \medido{La afirmación de \(O(1)\) no es
+defendible sin esa aclaración}, y la registramos porque es exactamente el tipo
+de propiedad que un lector usaría para razonar sobre el costo de desarmar mil
+sesiones.
+
+\subsection{Tercera deuda: cuatro residuos fuera de la arena}
+
+El reclamo mayorista no cubre todo lo que consume un sotbox. Quedan cuatro
+residuos deliberados, cada uno con su propia ruta de liberación: los nodos de
+reserva del espacio de direcciones (que son memoria del montón del orquestador,
+no de la arena), los marcos de respaldo por desborde de ventana, los pools de
+memoria compartida del compositor gráfico ---que deben liberarse \emph{antes} de
+la revocación, mientras el espacio de direcciones del invitado sigue siendo
+válido--- y los descriptores de archivo anclados.
+
+El diseño los nombra uno por uno. Es la forma correcta de tener una excepción:
+declarada y enumerada, en vez de descubierta.
+
+\section{El ciclo de vida de un sotbox}
+
+\subsection{Nacimiento}
+
+El CSpace de un sotbox mide \textbf{16 ranuras} y está guardado de modo que nada
+por encima de la ranura 15 se resuelve. Contiene exactamente \textbf{una}
+capability: el endpoint de fallos, con un badge que codifica su índice de ranura.
+Todo lo demás ---el buffer de IPC, el ejecutable, la pila--- son objetos que el
+orquestador construye desde la arena y mapea en el espacio de direcciones del
+sandbox, sin entregarle nunca la capability correspondiente.
+
+Esa asimetría es el corazón del argumento de contención, y es más fuerte de lo
+que suele enunciarse: el sandbox no tiene capabilities de marco, así que no puede
+re-mapear, desmapear, elevar permisos ni ceder ninguna de sus propias páginas.
+
+\subsection{Bifurcación: fidelidad contra dependencia}
+
+Un \texttt{fork} real comparte el texto entre padre e hijo, y es barato
+precisamente por eso. sotOs lo imita: el hijo recibe copias de sólo lectura de
+las capabilities de los marcos de texto del padre.
+
+Eso crea una dependencia incómoda: revocar la arena del padre mata la ejecución
+del hijo. El diseño la resuelve en dos movimientos. Primero, el hijo recibe su
+\emph{propia} arena, de modo que sus copias viven en su rango y su propio barrido
+las limpia. Segundo, el desarme es ordenado: antes de revocar la arena de un
+dueño se enumeran los que comparten su texto, se les suspende el hilo y se los
+destruye recursivamente, registrándolos como zombis con el código de salida que
+corresponde a una terminación por señal.
+
+\subsection{Muerte}
+
+El desarme recorre en orden: liberar los pools gráficos mientras el espacio de
+direcciones vive, liberar los nodos de reserva sólo si el sotbox es su dueño real
+---no si los está tomando prestados de su padre---, revocar la arena, barrer el
+rango de ranuras, y devolver la ventana de contabilidad.
+
+Si la revocación falla, la arena \emph{no} vuelve al pool: queda marcada en uso
+para siempre. Es una decisión que preferimos destacar, porque va en la dirección
+correcta: ante una falla de reclamo, perder una arena es mejor que reciclar una
+posiblemente corrupta.
+
+\section{Lo que el aislamiento da, y lo que no}
+
+Aquí está, a nuestro juicio, el resultado más útil de este trabajo.
+
+\begin{table}[h]
+\centering\small
+\caption{Los dos planos de aislamiento entre sandboxes concurrentes.}
+\begin{tabular}{p{3.2cm}p{5.4cm}p{5.4cm}}
+\toprule
+& Plano de \textbf{autoridad} & Plano de \textbf{recursos} \\
+\midrule
+Qué se comparte &
+Nada nombrable. Una capability por caja, CSpace de 16 ranuras con guarda. &
+El pool de 8 arenas regulares y 4 pesadas, el CNode del orquestador, el pool del
+asignador, el endpoint de fallos, la tabla de zombis, la región de staging, los
+pools de descriptores. \\[3pt]
+Cómo se garantiza &
+Estructuralmente: el kernel no puede resolver lo que no está en el CSpace. &
+Por convención y por cotas. \\[3pt]
+Qué pasa si un invitado abusa &
+Nada: no tiene con qué. &
+Un invitado que agota el pool de arenas hace fallar el lanzamiento de los demás. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Además, el orquestador es \textbf{monohilo}: toda syscall de todo sandbox se
+serializa en un único bucle de fallos. Y los sandboxes corren a la misma
+prioridad que el orquestador que los vigila, porque con prioridad menor no
+correrían en absoluto.
+
+\medido{El modelo de capabilities resuelve el confinamiento de autoridad y no
+dice nada sobre el de recursos.} Toda la ingeniería descrita en la
+sección anterior ---los dos tamaños de arena, las listas de reuso, las cotas, los
+pools--- existe para acotar el segundo problema, que el kernel no resuelve.
+
+Para un honeypot esto tiene una consecuencia directa: la contención en el sentido
+de «el atacante no sale» está estructuralmente asegurada; la contención en el
+sentido de «un atacante no degrada el servicio para los otros» es un problema de
+ingeniería abierto, y el bucle de fallos ya lleva mitigaciones explícitas para
+que un sandbox que faultea en ciclo cerrado no mate de hambre al plano de
+respuesta de red.
+
+\section{La deriva documental como problema de seguridad}
+\label{sec:deriva}
+
+Al recorrer el subsistema para escribir este paper se registraron
+\medido{veintiún lugares donde la descripción no coincide con el código}. No son
+erratas: son afirmaciones que un lector usaría para razonar.
+
+\begin{itemize}
+  \item El tamaño del CNode del orquestador aparece como \textbf{14 bits} en
+        cuatro comentarios. El valor real es 18. Un quinto sitio imprime una
+        etiqueta de diagnóstico que dice \texttt{1<<17} mientras imprime
+        \texttt{1<<18}: \medido{la etiqueta miente sobre el número que ella misma
+        imprime}.
+  \item El pool del asignador del orquestador convive en el árbol como 64\,KiB,
+        512\,KiB y 16\,MiB. Tres cifras para la misma cosa.
+  \item El tamaño de la arena pesada tiene una constante de 256\,MiB y
+        comentarios que dicen 64 y 128; el mensaje que imprime la revocación
+        anuncia una cifra que no es la real.
+  \item La afirmación de \(O(1)\) de la sección anterior.
+  \item Y la más seria: el comentario de cabecera de la función de destrucción
+        \textbf{describe una implementación que ya no existe}. Dice que reclama
+        cada objeto a mano y explica por qué debe hacerlo; la función no contiene
+        ninguna de esas llamadas, y todo el reclamo es la revocación de la arena.
+\end{itemize}
+
+Sostenemos que esto no es higiene sino seguridad, por una razón concreta. La
+propiedad de confinamiento de este sistema \emph{no es local}: depende de que
+cada delegación se escriba de cierta manera y se mantenga así. Quien tenga que
+juzgar si un cambio la rompe va a leer estos comentarios. Un comentario que
+describe un reclamo manual que ya no ocurre invita exactamente a la clase de
+edición que reintroduce la fuga que la arena eliminó.
+
+Es, además, la misma familia de defecto que este proyecto encontró en su motor de
+políticas: una regla que medía un contador y lo llamaba tiempo. Una descripción
+que se despega del código produce, tarde o temprano, una decisión tomada sobre la
+descripción.
+
+\section{Amenazas a la validez}
+
+\textbf{Lectura, no ejecución.} Declarado en §\ref{sec:metodo}. Ninguna cifra de
+este paper se obtuvo corriendo el sistema.
+
+\textbf{Mediciones de segunda mano.} Las magnitudes empíricas más informativas
+---picos de memoria, conteos de ranuras, umbrales de agotamiento--- provienen de
+comentarios. Las citamos como reportes, no como resultados.
+
+\textbf{Cobertura parcial.} El recorrido no leyó el bucle de despacho de
+syscalls, la recarga de imagen por \texttt{execve}, ni el cuerpo completo de la
+bifurcación. Las afirmaciones sobre esos caminos se apoyan en fragmentos y en
+comentarios de los archivos vecinos, y están marcadas como tales en el material
+de origen.
+
+\textbf{Un solo árbol, un solo momento.} El inventario corresponde a un commit.
+La sección~\ref{sec:deriva} es, precisamente, el argumento de por qué eso importa.
+
+\section{Conclusión}
+
+El confinamiento de autoridad en sotOs es estructural, barato y más fuerte de lo
+que su propia documentación enuncia: un sandbox tiene una capability y no puede
+nombrar nada más. Ese resultado se obtiene del modelo de seL4 casi gratis.
+
+Todo lo demás cuesta. Las dos clases de arena, los dos mecanismos de reuso, las
+cotas, los pools, el orden de arranque y la cadena de dieciséis comparaciones
+existen para acotar un problema ---el reparto de recursos entre sandboxes
+concurrentes--- que el modelo de capabilities no toca. Prácticamente cada
+constante involucrada tiene una falla concreta detrás, y ninguna se parece a la
+anterior.
+
+Y hay una tercera capa, que no esperábamos encontrar al escribir un paper de
+arquitectura: la descripción de estos mecanismos se despegó del código en
+veintiún lugares. En un sistema cuya propiedad de seguridad es no local y
+depende de mantenerse, eso no es un problema de prolijidad.
+
+\begin{thebibliography}{9}\small
+\bibitem{sel4} Klein, G. et al. \emph{seL4: Formal Verification of an OS
+  Kernel}. SOSP, 2009.
+\bibitem{l4} Elphinstone, K. y Heiser, G. \emph{From L3 to seL4: What Have We
+  Learnt in 20 Years of L4 Microkernels?} SOSP, 2013.
+\bibitem{spitzner} Spitzner, L. \emph{Honeypots: Tracking Hackers}.
+  Addison-Wesley, 2002.
+\bibitem{provos} Provos, N. \emph{A Virtual Honeypot Framework}. USENIX
+  Security, 2004.
+\end{thebibliography}
+
+\end{document}

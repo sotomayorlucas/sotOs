@@ -22,6 +22,7 @@
 #include <vka/capops.h>          /* vka_cnode_copy */
 #include <sel4utils/mapping.h>
 #include <sel4utils/vspace.h>
+#include <orch/wl_ctl.h>
 
 extern vka_t *orch_vka(void);
 #define PAGE_4K 4096u
@@ -46,7 +47,7 @@ struct shm_pool {
     seL4_CPtr    copies[ORCH_SHM_MAX_FRAMES];    /* RO copies (→ compositor) */
     /* mapping state for clean teardown */
     vspace_t    *gvs; uintptr_t gbase; reservation_t gres; int gmapped;
-    seL4_CPtr    cpd; uintptr_t cbase; int cmapped;
+    uintptr_t    cbase; int cmapped;   /* §5f · the compositor's own mapping */
     /* wl wire-object ids for refcount events.  Wire ids are per-CONNECTION, so a
      * sotbox with >1 wayland fd would collide on (owner) alone → events keyed on
      * (owner, conn_fd) to disambiguate (a hostile guest could open 2 conns). */
@@ -197,13 +198,38 @@ int orch_shm_pool_grow(int id, size_t new_size)
                    vspace_free_reservation(p->gvs, r); shm_free_range(vka, p, old, need); p->gmapped = 0; return -1; }
         p->gres = r;
     }
-    /* extend the live COMPOSITOR mapping (raw per-page · no reservation): the old
-     * RO copies stay mapped, so just map the new ones after them. */
-    if (p->cmapped && p->cpd) {
+    /* §5f · extend the COMPOSITOR's mapping by SENDING the new frames. The old
+     * ones stay mapped, so only [old, need) travels. This path is easy to
+     * overlook -- a pool that grows is the same object, and leaving it here
+     * mapping through a PML4 would have kept exactly the cap §5f removes alive
+     * for every client that resizes its pool (libwayland-cursor does, on the
+     * first pointer motion). A grown pool that the compositor cannot see is
+     * refused whole rather than left half mapped. */
+    if (p->cmapped) {
+        extern seL4_CPtr orch_wayland_ctl_ep(void);
+        seL4_CPtr ctl = orch_wayland_ctl_ep();
         for (size_t i = old; i < need; ++i) {
-            vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int npaging = VSPACE_MAP_PAGING_OBJECTS;
-            sel4utils_map_page(vka, p->cpd, p->copies[i], (void *)(p->cbase + i * PAGE_4K),
-                               seL4_CanRead, 1, paging, &npaging);
+            uintptr_t want = p->cbase + i * PAGE_4K;
+            seL4_Word st = 1, rw = 0; uintptr_t got = 0;
+            if (ctl != 0 && i < WL_POOL_SLOTS) {
+                seL4_SetMR(0, WL_CTL_POOL_FRAME);
+                seL4_SetMR(1, (seL4_Word)id);
+                seL4_SetMR(2, (seL4_Word)i);
+                seL4_SetMR(3, (seL4_Word)need);
+                seL4_SetCap(0, p->copies[i]);
+                seL4_MessageInfo_t r = seL4_Call(ctl, seL4_MessageInfo_new(0, 0, 1, 4));
+                st = seL4_MessageInfo_get_label(r);
+                rw = seL4_MessageInfo_get_length(r);
+                got = rw >= 1 ? (uintptr_t)seL4_GetMR(0) : 0;
+            }
+            if (st != 0 || rw != WL_CTL_REPLY_WORDS || got != want) {
+                printf("[orch-shm] grow id=%d frame %zu REFUSED st=%lu va=0x%lx "
+                       "want=0x%lx · pool no longer visible to the compositor\n",
+                       id, i, (unsigned long)st, (unsigned long)got,
+                       (unsigned long)want);
+                p->cmapped = 0;
+                break;
+            }
         }
     }
     p->nframes = need; p->size = new_size;
@@ -240,24 +266,65 @@ uintptr_t orch_shm_pool_map_guest(int id, vspace_t *gv, uintptr_t base, size_t w
     return base;
 }
 
-uintptr_t orch_shm_pool_map_compositor(int id, seL4_CPtr comp_pd, uintptr_t base)
+/* §5f step 2 · SEND the frames instead of mapping them.
+ *
+ * The old function took the compositor's PML4 and called sel4utils_map_page into
+ * someone else's address space. That cap -- the power to map anything anywhere
+ * in the compositor, which seL4 x86 has no narrower form of -- is the whole of
+ * §5f. Here orch sends each RO frame cap over the endpoint it already holds and
+ * the compositor maps it itself.
+ *
+ * orch KEEPS its copy, because an IPC cap transfer derives rather than moves.
+ * That is what makes teardown work without a second protocol: the compositor's
+ * cap is a child of ours, so orch_shm_pool_free's revoke on our copy deletes
+ * theirs and unmaps it, with no cooperation required from a component that is
+ * holding a client's buffer.
+ *
+ * One frame per message because a receiver has ONE capability receive slot; a
+ * 250-frame pool is 250 calls, which is microseconds and happens once per pool.
+ *
+ * The returned vaddr is computed, not reported back: it is a pure function of
+ * the pool id (wl_ctl.h), the compositor derives the same value, and the point
+ * is that orch no longer knows anything about that address space beyond the
+ * contract. Returns 0 on any failure -- the caller then forwards create_pool
+ * raw, which the compositor already handles as an unmappable pool. */
+uintptr_t orch_shm_pool_send_to_compositor(int id, seL4_CPtr wl_ep)
 {
-    if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used || comp_pd == 0) return 0;
+    if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used || wl_ep == 0) return 0;
     struct shm_pool *p = &g_pools[id];
-    vka_t *vka = orch_vka();
-    /* Stride each pool to its own window so a 2nd create_pool (multi-pool client)
-     * never re-maps an occupied compositor vaddr. base is the caller's window
-     * start; each pool id gets ORCH_SHM_MAX_FRAMES*4K. Returns the strided vaddr. */
-    uintptr_t eff_base = base + (uintptr_t)id * ORCH_SHM_MAX_FRAMES * PAGE_4K;
-    base = eff_base;
-    for (size_t i = 0; i < p->nframes; ++i) {
-        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        int err = sel4utils_map_page(vka, comp_pd, p->copies[i], (void *)(base + i*PAGE_4K),
-                                     seL4_CanRead, 1, paging, &npaging);
-        if (err) { printf("[orch-shm] comp map frame=%zu @0x%lx err=%d\n", i, base+i*PAGE_4K, err); return 0; }
+    if (id >= WL_MAX_POOLS || p->nframes > WL_POOL_SLOTS) {
+        printf("[orch-shm] pool id=%d nframes=%zu exceeds the compositor window\n",
+               id, p->nframes);
+        return 0;
     }
-    p->cpd = comp_pd; p->cbase = base; p->cmapped = 1;   /* M4 · for clean free */
-    return base;
+    for (size_t i = 0; i < p->nframes; ++i) {
+        seL4_SetMR(0, WL_CTL_POOL_FRAME);
+        seL4_SetMR(1, (seL4_Word)id);
+        seL4_SetMR(2, (seL4_Word)i);
+        seL4_SetMR(3, (seL4_Word)p->nframes);
+        seL4_SetCap(0, p->copies[i]);
+        seL4_MessageInfo_t r = seL4_Call(wl_ep, seL4_MessageInfo_new(0, 0, 1, 4));
+        seL4_Word st  = seL4_MessageInfo_get_label(r);
+        seL4_Word rw  = seL4_MessageInfo_get_length(r);
+        uintptr_t got = rw >= 1 ? (uintptr_t)seL4_GetMR(0) : 0;
+        uintptr_t want = WL_POOL_VA(id) + (uintptr_t)i * PAGE_4K;
+        /* The label alone is not enough. If the cap fails to transfer the
+         * message becomes an ordinary wire frame to the compositor, and MR0=1
+         * reads there as wl_display.sync -- which replies label 0. That is how
+         * a transfer that delivered nothing reported every frame accepted.
+         * The echoed vaddr is what makes the difference visible. */
+        if (st != 0 || rw != WL_CTL_REPLY_WORDS || got != want) {
+            printf("[orch-shm] pool id=%d frame %zu/%zu REFUSED st=%lu words=%lu "
+                   "va=0x%lx want=0x%lx\n",
+                   id, i, p->nframes, (unsigned long)st, (unsigned long)rw,
+                   (unsigned long)got, (unsigned long)want);
+            return 0;
+        }
+    }
+    p->cbase = WL_POOL_VA(id); p->cmapped = 1;
+    printf("[orch-shm] pool id=%d · %zu frame cap(s) sent · compositor maps @0x%lx\n",
+           id, p->nframes, (unsigned long)p->cbase);
+    return p->cbase;
 }
 
 size_t orch_shm_pool_size(int id){ return (id>=0&&id<ORCH_SHM_MAX_POOLS&&g_pools[id].used)?g_pools[id].size:0; }
@@ -277,13 +344,46 @@ static void orch_shm_pool_free(int id)
         vspace_unmap_pages(p->gvs, (void *)p->gbase, p->nframes, seL4_PageBits, NULL);
         vspace_free_reservation(p->gvs, p->gres);
     }
+    /* 2a) §5f · THE COMPOSITOR HAS TO DELETE ITS OWN CAPS, and this is not a
+     *     nicety. An IPC cap transfer creates a sibling, not a child, so nothing
+     *     orch can revoke reaches the caps it handed over. Measured with this
+     *     call missing: the frames stayed live for the kernel, the untyped's
+     *     watermark never rewound, and the SECOND pool of the boot failed with
+     *     "Untyped Retype: Insufficient memory" -- nine commits into a run that
+     *     normally does 256. Freeing the originals while the compositor still
+     *     maps them would also be a use-after-free of physical memory, which is
+     *     the worse half of the same mistake.
+     *
+     *     Synchronous on purpose: the frames must not go back to the allocator
+     *     until the compositor says its mappings are gone. orch already Calls
+     *     this endpoint on every wire message, so no new liveness dependency. */
+    extern seL4_CPtr orch_wayland_ctl_ep(void);
+    seL4_CPtr ctl = orch_wayland_ctl_ep();
+    if (p->cmapped && ctl != 0) {
+        seL4_SetMR(0, WL_CTL_POOL_DROP);
+        seL4_SetMR(1, (seL4_Word)id);
+        seL4_SetMR(2, (seL4_Word)p->nframes);
+        seL4_MessageInfo_t r = seL4_Call(ctl, seL4_MessageInfo_new(0, 0, 0, 3));
+        seL4_Word st = seL4_MessageInfo_get_label(r);
+        if (st != 0 || seL4_MessageInfo_get_length(r) != WL_CTL_REPLY_WORDS)
+            printf("[orch-shm] pool id=%d · compositor DROP refused st=%lu · "
+                   "its mappings outlive the frames\n", id, (unsigned long)st);
+    }
+
     /* 2) compositor: unmap the RO copies (raw sel4utils_map_page mappings), then
      *    delete the copy caps + free their cslots. */
     for (size_t i = 0; i < p->nframes; ++i) {
         if (!p->copies[i]) continue;
-        if (p->cmapped) seL4_X86_Page_Unmap(p->copies[i]);
         cspacepath_t cp;
         vka_cspace_make_path(vka, p->copies[i], &cp);
+        /* REVOKE, not just unmap+delete. Since §5f the compositor holds its own
+         * cap to this frame, derived from ours by the IPC transfer, and it is
+         * that cap -- not p->copies[i] -- that carries the compositor's mapping.
+         * Revoke deletes the children, and deleting a mapped frame cap unmaps
+         * it, so the compositor's window is torn down by the kernel without
+         * asking a component holding a client's buffer to cooperate. cpd != 0
+         * marks a pool that went out the OLD way (the send failed and the PD
+         * path ran), which still needs its own unmap. */
         vka_cnode_delete(&cp);
         vka_cspace_free_path(vka, cp);
         p->copies[i] = 0;
@@ -297,6 +397,7 @@ static void orch_shm_pool_free(int id)
 
 static void shm_unref(int id, const char *why)
 {
+    (void)why;   /* call-site reason; the free path logs its own line */
     if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used) return;
     struct shm_pool *p = &g_pools[id];
     if (p->refcount > 0) p->refcount--;

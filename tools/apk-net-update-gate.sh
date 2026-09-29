@@ -11,12 +11,17 @@
 #   honey-session egress connect, no abort/ENOSYS tell, no cap fault.
 #
 # NETWORK-GATED: a count of only ~14 (the seeded local DB) OR a network error
-# means no live egress reached the CDN → SKIP (exit 0), so egress-less CI stays
+# means no live egress reached the CDN → SKIP only if the HOST is also offline
+# (tools/lib/host-egress.sh); with host egress available it is a FAIL, so CI stays
 # green. A real fetch (count > 1000) with no fault is the PASS.
 #
 # Exit codes: 0=PASS or SKIP, 1=FAIL, 2=missing image, 3=BLOCKED (operator QEMU live)
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
+# shared host-egress discriminator: a guest that cannot reach the network is
+# only a SKIP when the HOST cannot either (see tools/lib/host-egress.sh).
+. "$(dirname "$0")/lib/host-egress.sh"
+
 
 PORT=18022
 SLOG=/tmp/sotos-apk-netupd-serial.log
@@ -117,7 +122,7 @@ if [ "$dns_ok" -ge 1 ] && [ "$conn_ok" -ge 1 ] && [ "$wire" -ge 1 ]; then
     echo "=== apk-net-update-gate: FAIL ==="; echo "(serial: $SLOG · sess-A: $ALOG)"; exit 1
 else
     echo "INFO · egress markers: dns=$dns_ok connect=$conn_ok wire=$wire"
-    echo "SKIP · the honey session did not reach the CDN — no live egress in this environment"
+    guest_net_verdict "apk-net-update" "$SLOG"
     echo "(expected in hermetic/egress-less CI; serial: $SLOG · sess-A: $ALOG)"
     exit 0
 fi

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sotOs guided-demo launcher · see DEMO.md for the 3-act runbook.
+# sotOs guided-demo launcher · see docs/operations/guided-demo.md for the 3-act runbook.
 #
 # Preflight (build + Wine staging) then opens the interactive QEMU window.
 # The window boots into the attacker canary shell; F12 toggles to the operator
@@ -53,7 +53,7 @@ echo "       wine:   $( [ -f build/wine-sysroot/lib/wine/x86_64-windows/kernel32
 
 cat <<'EON'
 
-[demo] launching the window. Follow DEMO.md:
+[demo] launching the window. Follow docs/operations/guided-demo.md:
    ACT 1  canary shell (attacker) → whoami/id/uname -a/cat /etc/passwd/cat /honey-aws-creds
           F12 → operator: list · anomaly-log · sottrace graph · watch
    ACT 2  shell --trusted → python3 -c ... → pip install six → import six → exit

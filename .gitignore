@@ -11,6 +11,7 @@ external/doomgeneric/
 /init-build.sh
 /tools/cmake-tool
 /projects/musllibc
+/projects/.musllibc.rev
 /projects/util_libs
 /projects/seL4_libs
 /projects/sel4runtime
@@ -19,6 +20,12 @@ external/doomgeneric/
 # Build artifacts
 build/
 build-*/
+# Source tools live here; the generic build-directory rule must not hide them.
+!/tools/build/
+# Local temporary work and prepared deliverables. Retain evidence separately;
+# ignoring an output does not authorize deleting it.
+/tmp/
+/output/
 *.o
 *.a
 *.elf
@@ -73,6 +80,11 @@ build/wine-sysroot/
 !src/test/sotOs-linux-gtk/gtk3-demo.bin
 !src/test/sotOs-linux-gtk/widget-factory.bin
 !src/test/sotOs-linux-mmap/mapfixed.bin
+# Fixture de ransomware destructivo: binario pre-armado y commiteado, igual
+# que anomaly_test.bin / stage7_demo.bin (que estan trackeados desde antes de
+# la regla *.bin y por eso no necesitan excepcion). Sin esta linea, rearmarlo
+# segun Makefile.fixture y commitearlo no funciona.
+!src/test/sotOs-ransom-demo/ransom_demo.bin
 
 # Local agent/editor state (session caches, personal overrides — never commit)
 .superpowers/
@@ -110,3 +122,5 @@ probes/recon.exe
 probes/recon_dave.exe
 tests/sentinel_test
 docs/operations/arsenal-footage/
+# python bytecode from host gates that import tools/*.py
+*.pyc

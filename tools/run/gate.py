@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 GATES = {'bbsh': 'tools/bbsh-gate.sh', 'ls-churn': 'tools/ls-churn-oom-gate.sh',
          'mmap-leak': 'tools/mmap-leak-gate.sh', 'orch-vspace': 'tools/orch-vspace-leak-gate.sh',
          'endurance': 'scripts/v1.5-endurance-run.sh', 'fidelity': 'tools/fidelity/fidelity-diff.sh',
-         'baremetal': 'tools/eval/baremetal-rerun.sh', 'combo': 'tools/watch-combo-gate.sh'}
+         'baremetal': 'tools/eval/baremetal-rerun.sh', 'combo': 'tools/demo-combo-gate.py'}
 CLEANUP_GRACE = {'endurance': 25, 'baremetal': 30, 'combo': 30}
 
 

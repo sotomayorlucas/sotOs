@@ -1,0 +1,24 @@
+{
+  "session_live_evidence": "40ab92e01117cb2f9919985fb977fbaa1e1bea636b2fa9129afe159d11c1fc64",
+  "return": "1f34a2d0416b43b7c18e94ba7bcb55a6f7549c892c15be85729403f2198ae677",
+  "passed": "136c47e8b738dc94802b1ed32405bd0b619b5ed0e80ebd572e063b21c42f482c",
+  "verdict": "d25e1313e5f2f127643bb3510428bacc869d7303199c130ff0fc7427a6ea34fe",
+  "attack_driver_sha256": "4a42acbaffc87d89812ff28d152ed3e603eb68fa04837f707ecad85b7ddd2960",
+  "base_commit": "89d950f98858a410f548abc806d2fda71fc36ee5",
+  "boot_timeout": 180,
+  "watch_timeout": 25,
+  "attack_timeout": 125,
+  "checker_timeout": 30,
+  "commands": [
+    [
+      "just",
+      "run-demo"
+    ],
+    [
+      "bash",
+      "tools/demo-ssh.sh",
+      "attack"
+    ]
+  ],
+  "comparison": "SHA-256 of original source segments; no AST-version-dependent dump"
+}

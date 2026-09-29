@@ -28,6 +28,8 @@
  * on the way out, so every other caller keeps the old behaviour.
  */
 
+#include "deferred_launch.h"
+#include <lucas/clock.h>
 #include <orch/sotbox.h>
 #include <orch/proto.h>          /* ORCH_OP_SOTCTL · operator shell op labels */
 #include <sotabi/proto.h>        /* SOTABI_OP_SESSIONS · sotctl default view */
@@ -61,20 +63,26 @@ extern int sotbox_try_wakeup_waiter(int exited_pid, int exit_code);
 extern int  sotnet_poll(void);     /* drains one inbound frame · -1 if RX empty */
 extern void tcp_timer_tick(void);  /* retransmit/timeout timers · self-gated */
 extern void lucas_console_resume_parked(void); /* wake a shell parked on read(fd0) */
+extern void lucas_timer_resume_parked(void);   /* wake a box parked on nanosleep */
+extern void lucas_futex_timeout_scan(void);    /* expire timed FUTEX_WAITs */
 extern void orch_bytepipe_drain_in_p2c_pub(void); /* SSH replies flow while busybox runs */
 extern void orch_ssh_shell_kick_out(void);        /* wake net-synth to pump busybox stdout */
+extern void orch_synth_time_push_retry(void);     /* HTTP Date time base · bounded retry   */
 extern void kbd_poll(void);    /* virtio-keyboard · no-op if no device (headless) */
 extern void mouse_poll(void);  /* virtio-tablet  · no-op if no device · moves the cursor */
-extern int  g_doom_request;    /* M2 · operator typed 'doom' in the terminal */
-extern void orch_spawn_doom_pool(void);  /* spawn Doom into the current fault loop */
+extern int g_shell_trusted_egress;
+/* PENDING-REQUEST LAUNCHERS THAT KEEP THE POOL-WAITER DEFERRED-RETURN FIX ·
+ * python/apt/apk each register a waiter (see lucas_pool_waiter_release) so the
+ * requesting shell's $? reflects the pool box's REAL exit code instead of
+ * always reading 0 · execve.c sets these flags, this loop's idle branch
+ * services them (doom/heavy-exec/sotctl route through orch_launch_poll
+ * instead, which has no waiter equivalent to preserve). */
 extern int  g_python_request;  /* attacker execve('python') in the canary shell */
-extern void orch_spawn_python_pool(void);/* spawn CPython into the current fault loop */
+extern void orch_spawn_python_pool(void);
 extern int  g_apt_request;     /* Debian attacker execve('apt'/'apt-get'/'apt-cache') */
-extern void orch_spawn_apt_pool(void);   /* spawn the REAL apt into a heavy arena, contained */
+extern void orch_spawn_apt_pool(void);
 extern int  g_apk_request;     /* Alpine attacker execve('apk') */
-extern void orch_spawn_apk_pool(void);   /* spawn the REAL apk into a heavy arena, contained */
-extern int  g_hx_request;      /* attacker execve('d a LARGE binary (micro/Go) too big for the regular arena */
-extern void orch_spawn_heavy_exec_pool(void); /* respawn the staged large binary into a heavy box */
+extern void orch_spawn_apk_pool(void);
 extern int  g_sotctl_request;  /* operator typed `sotctl <sub>` in the trusted shell */
 extern void orch_spawn_sotctl_pool(void);/* spawn the NATIVE sotctl + serve its render-stream */
 extern int  kbd_f12_take(void);/* F12 toggle · operator pressed F12 (clears) */
@@ -169,6 +177,10 @@ static void fl_reap_session_remnants(void) {
     sotos_cap_report();
 }
 
+/* Dispatcher-rate counters · reported once, then left alone (see the loop). */
+static uint64_t g_loop_pass, g_loop_idle, g_loop_fault, g_loop_first_ms;
+static int      g_loop_reported;
+
 void orch_fault_loop(seL4_CPtr shared_ep) {
     printf("[orch] orch_fault_loop entering · shared_ep=%lu · alive=%d\n",
            (unsigned long)shared_ep, sotbox_alive_count());
@@ -198,6 +210,49 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             lucas_timers_tick();
         }
         orch_bytepipe_drain_in_p2c_pub(); /* net-synth replies → tcp_send_data (ALL conns) */
+        orch_synth_time_push_retry();     /* HTTP Date base · NBSend drops when busy      */
+
+        /* Concurrent honey sessions · hoist any SHELL_START that arrived while
+         * this dispatcher was already running.  The drain deliberately only
+         * STASHES it (re-entrancy), and before sessions were per-slot there was
+         * nowhere to put a second one, so it waited for the first to exit — and
+         * net-synth refused it outright long before that.  This loop already
+         * services every live sotbox by badge, so a session spawned here is
+         * serviced alongside the others rather than nested behind them. */
+        {
+            extern int  orch_ssh_pending_take(uint16_t *conn_out);
+            extern void orch_ssh_shell_spawn(uint16_t conn_id, int slot);
+            uint16_t pc = 0; int ps;
+            while ((ps = orch_ssh_pending_take(&pc)) >= 0)
+                orch_ssh_shell_spawn(pc, ps);
+        }
+
+        /* Dispatcher rate, reported ONCE per boot after the first full second
+         * of dispatching.  It is here because the number was assumed and the
+         * assumption was wrong in an expensive direction: every parked thread
+         * is woken from the idle branch below, so the loop period is the wake
+         * latency floor, and a design was being drawn up on the belief that the
+         * floor was hundreds of milliseconds.  Measured, it is ~65000 passes/s
+         * -- about 15 microseconds.  The 286 ms a nanosleep wake actually takes
+         * end-to-end is downstream of here (guest write, bytepipe, net-synth,
+         * TCP, SSH), not the dispatcher.
+         *
+         * One line, once, so it can never become log noise: a rate that is
+         * orders of magnitude off is visible immediately, and a healthy one
+         * costs a single line per boot. */
+        if (!g_loop_reported) {
+            int64_t _s = 0, _n = 0;
+            lucas_now_monotonic(&_s, &_n);
+            uint64_t now_ms = (uint64_t)_s * 1000ull + (uint64_t)(_n / 1000000ll);
+            g_loop_pass++;
+            if (g_loop_first_ms == 0) g_loop_first_ms = now_ms;
+            else if (now_ms - g_loop_first_ms >= 1000ull) {
+                printf("[orch] dispatch: %lu passes/s (%lu idle, %lu faults)\n",
+                       (unsigned long)g_loop_pass, (unsigned long)g_loop_idle,
+                       (unsigned long)g_loop_fault);
+                g_loop_reported = 1;
+            }
+        }
 
         seL4_Word badge = 0;
         sottrace_drain_to_serial();          /* gated: no-op unless g_trace_live */
@@ -208,6 +263,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             printf("[captrace] fault_loop/NBRecv(shared_ep) cap=0x%lx  <<< BAD\n",
                    (unsigned long)shared_ep);
         seL4_MessageInfo_t info = seL4_NBRecv(shared_ep, &badge);
+        if (!g_loop_reported) { if (badge == 0) g_loop_idle++; else g_loop_fault++; }
 
         if (badge == 0) {
             /* v1 · no fault pending · operator/input housekeeping only (the inbound TCP
@@ -218,10 +274,8 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             { extern void gpu_flush_if_dirty(void);   /* coalesced present · one full-screen
                                               * flush per idle pass (vs a flood per commit) */
               gpu_flush_if_dirty(); }
-            if (g_doom_request) {            /* operator typed 'doom' → spawn it into THIS loop */
-                g_doom_request = 0;
-                orch_spawn_doom_pool();
-            }
+            orch_launch_poll(g_shell_trusted_egress != 0, g_ssh_shell_active);
+
             if (g_python_request) {          /* attacker ran 'python' → spawn CPython here */
                 g_python_request = 0;
                 orch_spawn_python_pool();
@@ -233,10 +287,6 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             if (g_apk_request) {             /* Alpine attacker ran 'apk' → heavy-arena apk here */
                 g_apk_request = 0;
                 orch_spawn_apk_pool();
-            }
-            if (g_hx_request) {              /* attacker ran a LARGE binary (micro/Go) → heavy box */
-                g_hx_request = 0;
-                orch_spawn_heavy_exec_pool();
             }
 
             if (g_sotctl_request) {          /* operator ran `sotctl <sub>` → native CLI */
@@ -283,7 +333,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
                 lucas_state_t *prim = sotbox_get_slot(0);   /* NULL when slot free */
                 if (prim) {
                     int slot = prim->slot_index;
-                    sotbox_record_exit(prim->synthetic_pid, 0);
+                    { extern void sotbox_record_exit_x(lucas_state_t *, int); sotbox_record_exit_x(prim, 0); }
                     sotbox_drop_waiting_reply_cap(prim);
                     sotbox_destroy(slot);
                     sotbox_free_slot(slot);
@@ -292,6 +342,8 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
                 continue;   /* alive_count==0 next check → loop returns like a guest exit */
             }
             lucas_console_resume_parked();   /* wake a shell parked on read(fd0) */
+            lucas_timer_resume_parked();     /* wake a box whose nanosleep is up */
+            lucas_futex_timeout_scan();      /* -ETIMEDOUT for expired futex waits */
             orch_ssh_shell_kick_out();       /* wake net-synth to pump busybox stdout */
             seL4_Yield();
             continue;
@@ -330,11 +382,9 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
         if (result == 1) {
             /* Client exited: record in zombie table, free slot.
              * This covers both the normal lucas_sys_exit_group path and
-             * forced exits (e.g. VM fault cap limit).  lucas_sys_exit_group
-             * already called sotbox_try_wakeup_waiter (to unblock a waiting
-             * parent via SaveCaller before returning); we call
-             * sotbox_record_exit here for the normal exit path so the zombie
-             * is visible to future wait4 calls (quick-path reap). */
+             * forced exits (e.g. VM fault cap limit). Record FIRST: the wakeup
+             * consumes this zombie when it delivers the status. If no parent
+             * is waiting, a later wait4 consumes it through the quick path. */
             fl_note_reap(st);   /* stamp BEFORE the slot is freed and the pid recycled */
             int pid  = st->synthetic_pid;
             int code = st->exit_code;
@@ -342,19 +392,30 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             int ppid = (st->parent_slot >= 0) ? (st->parent_slot + 1) : 0;
             printf("[orch] sotBox pid=%d (slot=%d) exited code=%d · reaping\n",
                    pid, slot, code);
-            extern void sotbox_record_exit_p(int pid, int exit_code, int parent_pid);
-            extern int  sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid);
-            sotbox_record_exit_p(pid, code, ppid);
-            /* For forced exits (where lucas_sys_exit_group did NOT run),
-             * also try to wake a waiter now. */
-            /* La guarda era `!st->exited`, leyendo ese flag como "exit_group
-             * ya desperto al waiter".  Pero `exited` tambien lo pone el camino
-             * que mata la caja por exceso de VM-faults, donde exit_group nunca
-             * corrio — y ahi el padre quedaba en wait4 para siempre.  Ahora se
-             * consulta el flag que dice exactamente eso.  Ver state.h. */
-            if (!st->waiter_woken) {
-                sotbox_try_wakeup_waiter_p(pid, code, ppid);
-            }
+            extern void sotbox_record_exit_x(lucas_state_t *, int);
+            extern int  sotbox_try_wakeup_waiter_x(int, int, uint32_t, int, int);
+            extern uint32_t sotbox_pid_display_for(lucas_state_t *);
+            sotbox_record_exit_x(st, ppid);
+            /* Wake a waiting parent · UNCONDITIONALLY.
+             *
+             * This used to be guarded by `if (!st->exited)`, on the reading that
+             * st->exited means "lucas_sys_exit_group ran, and it already woke
+             * the waiter". But that flag carries a second meaning, and the fault
+             * path sets it for THAT one: src/lucas/fault_loop.c, on reaching the
+             * non-syscall fault cap, suspends the client and sets
+             * `st->exited = 1; st->exit_code = 139`. exit_group never ran, so
+             * nobody woke the parent -- and the guard here then skipped the one
+             * call that would have.
+             *
+             * A guest whose child segfaults hangs in wait() forever. Measured
+             * with the PROT_NONE fixture: three wait4 PARKED lines, two WAKEUPs.
+             * The missing one is the child that died reading a protected page,
+             * and any real program that reaps a crashing child deadlocks the
+             * same way.
+             *
+             * Both normal and forced exits use this ordered record/consume
+             * path. No earlier wake runs inside lucas_sys_exit_group. */
+            sotbox_try_wakeup_waiter_x(pid, (int)st->proc_id, sotbox_pid_display_for(st), code, ppid);
             /* WINE-M1 · safety net · a vfork child force-reaped by a fault
              * (never reached execve/exit) would otherwise leave its parent
              * wedged forever in WAITING_FOR_VFORK.  Resume it (no-op unless
@@ -391,6 +452,10 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * (an interactive `python` REPL), return input to the shell that
              * spawned it. */
             { extern void lucas_console_clear_focus(int slot); lucas_console_clear_focus(slot); }
+            /* Concurrent honey sessions · run THIS session's teardown at the moment
+             * its box exits.  With one session that was the same instant as the
+             * dispatcher returning; with several it is not. */
+            { extern void orch_ssh_shell_on_exit(lucas_state_t *st); orch_ssh_shell_on_exit(st); }
             sotbox_destroy(slot);
             sotbox_free_slot(slot);
             sotbox_fork_release_storage(st);   /* P2b · free the child_storage slot if forked */

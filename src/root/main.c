@@ -26,17 +26,44 @@
 #include <vka/vka.h>
 #include <vka/capops.h>
 #include <orch/proto.h>
+#include <orch/bootstrap_wire.h>
+#include <orch/wl_ctl.h>
+#ifdef SOTOS_BOOTSTRAP_NO_TAIL
+#define SOTOS_BOOTSTRAP_TAIL_SUPPRESSED 1   /* TEST ONLY · see src/CMakeLists.txt */
+#else
+#define SOTOS_BOOTSTRAP_TAIL_SUPPRESSED 0
+#endif
 
 #define BADGE_STO_SERVER             0x1000  /* the server's listen endpoint badge */
 #define BADGE_HELLO                  0xA001  /* sto_hello session badge */
 #define BADGE_CAP_REVOKE             0xA002  /* sto_cap_revoke session badge */
-#define BADGE_ORCH_STO               0xA003  /* sotFS--Phase-B · orch's STO session badge */
-#define BADGE_ORCH_ANOMALY_EVENT    0xA004  /* Path D · badged anomaly event EP in orch's CSpace */
+#define BADGE_ORCH_STO               0xA003  /* sotFS-β-Phase-B · orch's STO session badge */
 #define BADGE_ANOMALY_ORCH_CALLBACK 0xA005  /* Path D · badged orch EP in anomaly's CSpace */
-#define BADGE_ORCH_SYNTH_EVENT     0xA006  /* sotNet- Phase 3-A · synth event EP in orch's CSpace */
-#define BADGE_SYNTH_RESPONSE_TO_ORCH 0xA007 /* sotNet- Phase 3-D · badged orch main EP in synth's CSpace */
+/* BADGE_ORCH_ANOMALY_EVENT (0xA004), BADGE_ORCH_SYNTH_EVENT (0xA006) and
+ * BADGE_SYNTH_RESPONSE_TO_ORCH (0xA007) now live in <orch/proto.h>, included
+ * above: orch has to see it to compare it (known-gaps §5b).  A badge defined
+ * only on the minting side can never be an authorisation decision. */
 #define BADGE_PROCD_EVENT            0xA008  /* procd PR 4 · badged NTF cap in procd's CSpace (signals OR'd) */
-#define BADGE_ANOMALY_OP_SET_TIER   0xA009  /* procd PR 10 · anomaly's badged procd EP (OP_SET_TIER + OP_REBIND_FUNCTOR) */
+/* §5e · A BADGE NAMES A PRINCIPAL, NOT AN OPERATION.
+ *
+ * This was BADGE_ANOMALY_OP_SET_TIER and was minted into BOTH anomaly and orch,
+ * which is what an operation-named badge invites: procd could not tell which
+ * process was asking, and its "anomaly-only" gate was not true -- orch calls
+ * OP_SET_TIER too, through lucas_set_tier -> orch_procd_set_tier.
+ *
+ * One badge per principal, one cap per (principal, endpoint). The value 0xA009
+ * is kept for anomaly so nothing on its wire changes. */
+#define BADGE_PRINCIPAL_ANOMALY     0xA009  /* anomaly, on procd's listen EP */
+#define BADGE_PRINCIPAL_ORCH        0xA00A  /* orch, on procd's listen EP    */
+
+/* §5f · the compositor's untyped budget.
+ *
+ * Three small blocks: enough for the page tables of a few mapping windows, not
+ * a heap. Deliberately NOT large ones -- taking those would strand blocks root's
+ * own allocman needs, which is the failure mode root already demonstrated once
+ * (see the arena-poisoning note in §5a). */
+#define WL_UT_COUNT     3
+#define WL_UT_BITS      16   /* 64 KiB each · ~15 page tables */
 
 static sotos_env_t env;
 
@@ -397,6 +424,9 @@ int main(void)
     sel4utils_process_t wayland_proc;
     memset(&wayland_proc, 0, sizeof(wayland_proc));
     int wayland_configured = 0;
+    /* §5f · untypeds delegated to the compositor · argv[2]=first slot, argv[3]=count */
+    seL4_CPtr wayland_ut_first = 0;
+    unsigned  wayland_ut_count = 0;
     seL4_CPtr wayland_listen_slot = 0;
 
     {
@@ -407,6 +437,13 @@ int main(void)
             sel4utils_process_config_t cfg = process_config_default_simple(
                 &env.simple, "sotOs-wl-compositor", seL4_MaxPrio);
             cfg = process_config_mcp(cfg, seL4_MaxPrio);
+            /* §5f · a bigger CSpace than the 12-bit default, because since the
+             * inversion this process RECEIVES a cap per shared frame: four pool
+             * windows of ORCH_SHM_MAX_FRAMES plus the scanout do not fit in
+             * 4096 slots. The map is static (include/orch/wl_ctl.h) precisely so
+             * that a client cannot drive it -- pool id N always lands in pool
+             * N's slots, so there is nothing to leak and nothing to exhaust. */
+            cfg = process_config_create_cnode(cfg, WL_CNODE_BITS);
             int cfg_rc = sel4utils_configure_process_custom(
                 &wayland_proc, &env.vka, &env.vspace, cfg);
             if (cfg_rc != 0) {
@@ -481,6 +518,35 @@ int main(void)
         printf("[root] orchestrator EP=%lu\n", (unsigned long)orch_ep);
     }
 
+    /* §5e · root calls orch on a BADGED copy, and mints from the original.
+     *
+     * Two reasons, and the second is the load-bearing one. Root was the last
+     * holder whose messages arrived with badge 0, which made badge 0 mean two
+     * different things at the receiver -- "root is asking" and "nothing arrived"
+     * -- so orch's idle detector had to fall back on the message LABEL, which
+     * seL4 does not clear on an empty NBRecv. With root badged, badge 0 means
+     * exactly one thing.
+     *
+     * The mint goes this way round because seL4 refuses to re-badge an endpoint
+     * cap that already carries one: orch_ep must stay the unbadged ORIGINAL for
+     * the mints into anomaly/synth/procd/sotinit/sotcron below, and root's own
+     * calls go through the copy. */
+    seL4_CPtr orch_ep_root = orch_ep;
+    if (orch_ep != 0) {
+        cspacepath_t obr_src, obr_dst;
+        vka_cspace_make_path(&env.vka, orch_ep, &obr_src);
+        if (vka_cspace_alloc_path(&env.vka, &obr_dst) == 0 &&
+            vka_cnode_mint(&obr_dst, &obr_src, seL4_AllRights,
+                           BADGE_PRINCIPAL_ROOT) == 0) {
+            orch_ep_root = obr_dst.capPtr;
+            printf("[root] orch EP badged for root's own calls · slot=%lu badge=0x%x\n",
+                   (unsigned long)orch_ep_root, BADGE_PRINCIPAL_ROOT);
+        } else {
+            printf("[root] orch EP badge mint FAILED · orch cannot tell root's "
+                   "calls from an empty NBRecv\n");
+        }
+    }
+
     /* procd-authoritative-GC · cross-vspace SHM mapping (replaces the PR4
      * NTF-only deferral).  Allocate the 1 MiB SHM as explicit frames NOW,
      * while the allocman pool is fresh and before untyped delegation, then
@@ -538,6 +604,7 @@ int main(void)
             printf("[root] shell bytepipe SHM map failed · SSH shell disabled\n");
     }
 
+
     /* T3: iterate untypeds, delegate non-device ones >= 2^18 (256 KiB) into
      * the orchestrator's CSpace, then send the BOOTSTRAP message with the
      * populated orch_bootstrap_info_t payload. */
@@ -546,6 +613,70 @@ int main(void)
     bs.bytepipe_ready = (uint64_t)bytepipe_ready;
     bs.bytepipe2_ready = (uint64_t)bytepipe2_ready;
     bs.bytepipe3_ready = (uint64_t)bytepipe3_ready;
+
+    /* §5a · ISSUE THE I/O CAPS STRAIGHT INTO ORCH'S CSPACE.
+     *
+     * Not into root's and then copied, which is what the old full-range cap did
+     * and what two earlier attempts here did. Root's allocman is tight -- the
+     * procd SHM block above already has to run "while the allocman pool is
+     * fresh" -- and five extra vka_cspace_alloc_path calls destabilised it
+     * wherever they were placed. After the untyped delegation, allocman grew its
+     * CSpace out of an untyped it had ALREADY copied to orch (the copy checks
+     * ensureNoChildren at copy time; the child appeared later), and orch's arena
+     * died on its first retype with err=8 DeleteFirst. Moved before the
+     * delegation, root died earlier still: "VSPACE RECURSION ON MALLOC".
+     *
+     * seL4_X86_IOPortControl_Issue takes a DESTINATION path, and nothing says it
+     * has to be in the issuer's own CSpace. Handing it orch's CNode costs root
+     * zero slots and zero allocation, so root's allocator is not perturbed at
+     * all. sel4utils keeps next_free_slot() private but the three fields it
+     * reads are public, so the path is built the same way it would.
+     *
+     * The ranges are DISJOINT because seL4 refuses to issue one overlapping a
+     * live cap (isIOPortRangeFree -> seL4_RevokeFirst; measured err=9 issuing
+     * 0x3F8 while a full-range cap existed). And an IOPort cap cannot be
+     * narrowed by derivation -- mint keeps [first,last] -- so every narrow cap
+     * has to be born here, from IOPortControl, which only root holds.
+     *
+     * Two single ports rather than the interval containing them: between 0x3F8
+     * and 0x3FD sit IER/IIR/LCR/MCR, and an LCR write flips DLAB and turns
+     * 0x3F8 into the baud divisor. The minimal interval containing two ports is
+     * not the minimal authority over two ports.
+     *
+     * The PIT (0x40-0x43) used to be programmed here from root's full-range cap.
+     * It moved to orch's bootstrap, which is where it belongs: orch holds the lo
+     * fragment now, and orch is the one whose egress pump blocks on that tick. */
+    if (orch_ep != 0) {
+        const struct { uint16_t first, last; const char *what; uint64_t *dst; }
+        io_caps[] = {
+            { 0x0000, 0x03F7, "lo",        &bs.io_port_lo_slot     },
+            { 0x03F8, 0x03F8, "uart-data", &bs.uart_data_port_slot },
+            { 0x03F9, 0x03FC, "mid",       &bs.io_port_mid_slot    },
+            { 0x03FD, 0x03FD, "uart-lsr",  &bs.uart_lsr_port_slot  },
+            { 0x03FE, 0xFFFF, "hi",        &bs.io_port_hi_slot     },
+        };
+        for (unsigned u = 0; u < sizeof(io_caps)/sizeof(io_caps[0]); ++u) {
+            if (orch_proc.cspace_next_free >= (1u << orch_proc.cspace_size)) {
+                printf("[root] IOPort %s · orch CSpace full · not issued\n",
+                       io_caps[u].what);
+                break;
+            }
+            seL4_CPtr slot = (seL4_CPtr)orch_proc.cspace_next_free;
+            seL4_Error e = (seL4_Error)simple_get_IOPort_cap(
+                &env.simple, io_caps[u].first, io_caps[u].last,
+                orch_proc.cspace.cptr, slot, (seL4_Word)orch_proc.cspace_size);
+            if (e != seL4_NoError) {
+                printf("[root] IOPort %s · Issue(0x%04X-0x%04X) into orch failed (err=%d)\n",
+                       io_caps[u].what, io_caps[u].first, io_caps[u].last, (int)e);
+                continue;   /* slot untouched · next range reuses it */
+            }
+            orch_proc.cspace_next_free++;
+            *io_caps[u].dst = (uint64_t)slot;
+            printf("[root] IOPort %s · 0x%04X-0x%04X · orch slot=%lu\n",
+                   io_caps[u].what, io_caps[u].first, io_caps[u].last,
+                   (unsigned long)slot);
+        }
+    }
 
     if (orch_ep != 0) {
         int ut_total = simple_get_untyped_count(&env.simple);
@@ -635,58 +766,6 @@ int main(void)
                taken, (unsigned long)bs.cnode_slot_first);
     }
 
-    /* virtio-blk Phase 2b · delegate the x86 IOPort cap to orch so it
-     * can enumerate PCI + drive virtio-blk via ports 0xCF8/0xCFC.
-     * TODO: tighten to sub-range 0xCF8-0xCFF + virtio device own ports once
-     *       BAR0 is known (Phase 2c).  For now we issue the full 0x0000-0xFFFF
-     *       range so orch can probe all PCI config space without further minting.
-     *
-     * Implementation: simple_get_IOPort_cap calls seL4_X86_IOPortControl_Issue,
-     * which mints a new IOPort cap into a CNode slot we specify.  We use
-     * vka_cspace_alloc_path to get a correctly-formed cspacepath_t (with the
-     * right root CNode address), issue the cap there, then copy it into orch's
-     * CSpace via sel4utils_copy_cap_to_process.  The temp slot in root's CSpace
-     * is intentionally not freed after the copy (freeing it would revoke the
-     * derived copy in orch's CSpace). */
-    if (orch_ep != 0) {
-        cspacepath_t io_path;
-        int io_alloc_err = vka_cspace_alloc_path(&env.vka, &io_path);
-        if (io_alloc_err != 0) {
-            printf("[root] vka_cspace_alloc_path for IOPort failed (err=%d) · skipping delegation\n",
-                   io_alloc_err);
-        } else {
-            /* Issue a full-range IOPort cap (0x0000-0xFFFF) into the allocated slot.
-             * simple_get_IOPort_cap(simple, start, end, cnode_root, slot, depth) */
-            seL4_Error io_issue = (seL4_Error)simple_get_IOPort_cap(
-                &env.simple, 0, 0xFFFF,
-                io_path.root, io_path.capPtr, (seL4_Word)io_path.capDepth);
-            if (io_issue != seL4_NoError) {
-                printf("[root] simple_get_IOPort_cap failed (err=%d) · skipping delegation\n",
-                       (int)io_issue);
-                vka_cspace_free(&env.vka, io_path.capPtr);
-            } else {
-                seL4_CPtr dst_slot = sel4utils_copy_cap_to_process(&orch_proc,
-                                                                     &env.vka,
-                                                                     io_path.capPtr);
-                if (dst_slot != 0) {
-                    bs.io_port_slot = (uint64_t)dst_slot;
-                    printf("[root] IOPort cap delegated to orch · slot=%lu\n",
-                           (unsigned long)dst_slot);
-                } else {
-                    printf("[root] sel4utils_copy_cap_to_process IOPort failed · skipping delegation\n");
-                }
-                /* Program PIT (i8254) channel 0 for a periodic ~100 Hz tick (mode 2,
-                 * rate generator).  Its IRQ (claimed below as GSI 2) gives the lwIP
-                 * egress pump a periodic wake so raw_poll/complete_tx runs even with
-                 * no RX IRQ.  cmd 0x34 = ch0, lo/hi access, mode 2, binary; divisor
-                 * 11932 = 1193182/100 Hz.  Uses root's full-range IOPort cap. */
-                (void)seL4_X86_IOPort_Out8(io_path.capPtr, 0x43, 0x34);
-                (void)seL4_X86_IOPort_Out8(io_path.capPtr, 0x40, 0x9C); /* divisor lo */
-                (void)seL4_X86_IOPort_Out8(io_path.capPtr, 0x40, 0x2E); /* divisor hi */
-                printf("[root] PIT ch0 → ~100 Hz periodic (egress pump tick)\n");
-            }
-        }
-    }
 
     /* Path D · Phase 2: now that orch is spawned (orch_proc + orch_ep are live),
      * complete anomaly wiring:
@@ -697,8 +776,15 @@ int main(void)
     if (orch_ep != 0 && anomaly_configured) {
         /* (a) Copy event EP into orch's CSpace.
          * sel4utils_copy_cap_to_process uses CNode_Copy (unbadged). */
-        seL4_CPtr orch_event_slot = sel4utils_copy_cap_to_process(
-            &orch_proc, &env.vka, anomaly_event_ep_obj.cptr);
+        /* MINT, not Copy. A Copy is unbadged, and proto.h documented this field
+         * as carrying BADGE_ORCH_ANOMALY_EVENT. anomaly reads the badge out of
+         * its seL4_Recv and had nothing to compare it against, so an event from
+         * orch and one from any other holder of that endpoint looked identical
+         * to the process that decides tier promotions. §5e. */
+        cspacepath_t anomaly_ev_path;
+        vka_cspace_make_path(&env.vka, anomaly_event_ep_obj.cptr, &anomaly_ev_path);
+        seL4_CPtr orch_event_slot = sel4utils_mint_cap_to_process(
+            &orch_proc, anomaly_ev_path, seL4_AllRights, BADGE_ORCH_ANOMALY_EVENT);
 
         /* (b) Mint orch's listen EP into anomaly's CSpace with badge 0xA005.
          * Anomaly seL4_Calls this for ORCH_OP_PROMOTE_TIER callbacks. */
@@ -709,7 +795,7 @@ int main(void)
             BADGE_ANOMALY_ORCH_CALLBACK);
 
         /* (b') procd PR 10 · mint procd's listen EP into anomaly's CSpace
-         * badged with BADGE_ANOMALY_OP_SET_TIER (0xA009).  Anomaly
+         * badged with BADGE_PRINCIPAL_ANOMALY (0xA009).  Anomaly
          * seL4_Calls this for OP_SET_TIER + OP_REBIND_FUNCTOR; procd's
          * dispatcher reads the badge off seL4_Recv and only honours the
          * mutation when badge == 0xA009.  Non-fatal if procd never came
@@ -723,26 +809,33 @@ int main(void)
                                  &procd_listen_path);
             anomaly_procd_ep_slot = sel4utils_mint_cap_to_process(
                 &anomaly_proc, procd_listen_path, seL4_AllRights,
-                BADGE_ANOMALY_OP_SET_TIER);
+                BADGE_PRINCIPAL_ANOMALY);
             if (anomaly_procd_ep_slot != 0) {
                 printf("[root] procd EP minted into anomaly (badged 0x%x) · slot=%lu\n",
-                       (unsigned)BADGE_ANOMALY_OP_SET_TIER,
+                       (unsigned)BADGE_PRINCIPAL_ANOMALY,
                        (unsigned long)anomaly_procd_ep_slot);
             } else {
                 printf("[root] procd EP mint into anomaly failed · OP_SET_TIER disabled (legacy path remains)\n");
             }
         }
 
-        /* PR 4 · WAL IPC · mint an UNBADGED copy of orch's listen EP into
-         * anomaly's CSpace.  anomaly uses this to seL4_Call
-         * SOTFS_OP_WAL_LOG and mirror anomaly events into the sotfs
-         * WAL.  Distinct from anomaly_callback_slot (badged 0xA005 for
-         * ORCH_OP_PROMOTE_TIER) · the WAL op routes purely on the message
-         * label so an unbadged cap is sufficient.  0 if mint fails ·
-         * anomaly's g_wal_attached stays 0 and the writer hook is a no-op. */
-        seL4_CPtr anomaly_wal_ep_slot = sel4utils_mint_cap_to_process(
-            &anomaly_proc, orch_ep_path, seL4_AllRights,
-            0 /* unbadged · op label routes the call */);
+        /* PR 4 · WAL IPC · anomaly seL4_Calls SOTFS_OP_WAL_LOG on orch's listen
+         * EP to mirror anomaly events into the sotfs WAL.
+         *
+         * §5e · THE SAME CAP AS THE CALLBACK, not a second unbadged one.
+         *
+         * This used to be a separate UNBADGED mint, on the argument that the WAL
+         * op routes on the message label so a badge was unnecessary. True about
+         * routing, and beside the point about identity: with both caps in hand
+         * anomaly CHOOSES which badge orch sees, so orch's `badge == 0xA005`
+         * test was not a check on who was calling -- anomaly could always
+         * present the unbadged one instead. A test the caller can opt out of is
+         * not an authorisation decision.
+         *
+         * Reusing anomaly_callback_slot costs the WAL path nothing (it never
+         * looked at the badge) and leaves anomaly with exactly one cap to this
+         * endpoint, carrying its own identity. */
+        seL4_CPtr anomaly_wal_ep_slot = anomaly_callback_slot;
         if (anomaly_wal_ep_slot != 0) {
             printf("[root] anomaly WAL EP (orch listen) minted · anomaly_slot=%lu\n",
                    (unsigned long)anomaly_wal_ep_slot);
@@ -813,8 +906,11 @@ int main(void)
      * synth_configured == 1 means Phase 1 succeeded. */
     if (orch_ep != 0 && synth_configured) {
         /* (a) Copy event EP into orch's CSpace (unbadged). */
-        seL4_CPtr orch_synth_slot = sel4utils_copy_cap_to_process(
-            &orch_proc, &env.vka, synth_event_ep_obj.cptr);
+        /* MINT, not Copy · same reason as the anomaly event EP above. */
+        cspacepath_t synth_ev_path;
+        vka_cspace_make_path(&env.vka, synth_event_ep_obj.cptr, &synth_ev_path);
+        seL4_CPtr orch_synth_slot = sel4utils_mint_cap_to_process(
+            &orch_proc, synth_ev_path, seL4_AllRights, BADGE_ORCH_SYNTH_EVENT);
 
         /* (b) Mint orch's listen EP into synth's CSpace with badge 0xA007.
          * Synth seL4_Calls this for ORCH_OP_SYNTH_RESPONSE callbacks
@@ -897,45 +993,44 @@ int main(void)
 
         /* procd PR 5 · CROSSING-OF-RUBICON · also mint the procd LISTEN
          * EP into orch's CSpace so orch_procd_spawn can seL4_Call procd
-         * with OP_SPAWN payloads.  Unbadged because procd only has one
-         * caller in PR 5 (orch); badging arrives when anomaly and
-         * lucas start calling too (PR 10+). */
+         * with OP_SPAWN payloads. Badged as ORCH · see below. */
         cspacepath_t pd_listen_path_for_orch;
         vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr,
                              &pd_listen_path_for_orch);
-        seL4_CPtr procd_listen_slot_in_orch = sel4utils_mint_cap_to_process(
-            &orch_proc, pd_listen_path_for_orch, seL4_AllRights, 0 /* unbadged */);
-        if (procd_listen_slot_in_orch != 0) {
-            bs.procd_listen_ep_slot = (uint64_t)procd_listen_slot_in_orch;
-            printf("[root] procd listen EP minted into orch · orch_slot=%lu\n",
-                   (unsigned long)procd_listen_slot_in_orch);
-        } else {
-            bs.procd_listen_ep_slot = 0;
-            printf("[root] procd listen EP mint into orch failed · OP_SPAWN announce disabled\n");
-        }
-
-        /* procd PR 10 · BADGED procd listen EP for orch's CSpace.  Distinct
-         * from the unbadged copy above · this one carries
-         * BADGE_ANOMALY_OP_SET_TIER (0xA009) so the OP_SET_TIER /
-         * OP_REBIND_FUNCTOR ops accept the call.  Used by
-         * lucas_set_tier() (which runs inside orch's vspace) to mirror
-         * every legacy tier flip into procd's authoritative proc_t state.
-         * Without this orch's lucas_set_tier sites would have only the
-         * unbadged cap and procd would reject the mutation with -EPERM.
-         * The badge is shared with anomaly-ext's copy because procd
-         * only checks the badge identity (not who minted what cap from
-         * where) when deciding whether to honour OP_SET_TIER. */
-        seL4_CPtr procd_set_tier_slot_in_orch = sel4utils_mint_cap_to_process(
+        /* §5e · ONE CAP, ONE BADGE, ONE PRINCIPAL.
+         *
+         * orch used to hold TWO caps to this endpoint: an unbadged one
+         * and a second badged BADGE_ANOMALY_OP_SET_TIER -- the same badge root
+         * mints into anomaly. Two separate defects came out of that.
+         *
+         * A holder of both CHOOSES which badge the receiver sees, so any badge
+         * test on this endpoint was bypassable by picking the other cap. And
+         * because the badge was shared with anomaly, procd could not tell the
+         * two apart: its gate read "anomaly only" while orch was calling
+         * OP_SET_TIER through lucas_set_tier the whole time. The old comment
+         * here recorded that as intended -- "procd only checks the badge
+         * identity, not who minted what cap from where" -- which is exactly the
+         * property that makes a badge useless as an identity.
+         *
+         * Now orch gets exactly one cap, badged as ORCH. It cannot present any
+         * other identity because it holds no other cap to this endpoint, and
+         * procd authorises by principal against an explicit list. Both bootstrap
+         * fields point at that one cap: the normal procd ops never inspected the
+         * badge (see the "No badge gate" note in handlers_lifecycle.c), so
+         * carrying one costs them nothing. */
+        seL4_CPtr procd_slot_in_orch = sel4utils_mint_cap_to_process(
             &orch_proc, pd_listen_path_for_orch, seL4_AllRights,
-            BADGE_ANOMALY_OP_SET_TIER);
-        if (procd_set_tier_slot_in_orch != 0) {
-            bs.procd_set_tier_ep_slot = (uint64_t)procd_set_tier_slot_in_orch;
-            printf("[root] procd badged EP minted into orch (0x%x) · orch_slot=%lu\n",
-                   (unsigned)BADGE_ANOMALY_OP_SET_TIER,
-                   (unsigned long)procd_set_tier_slot_in_orch);
+            BADGE_PRINCIPAL_ORCH);
+        if (procd_slot_in_orch != 0) {
+            bs.procd_listen_ep_slot   = (uint64_t)procd_slot_in_orch;
+            bs.procd_set_tier_ep_slot = (uint64_t)procd_slot_in_orch;
+            printf("[root] procd EP minted into orch · badge=0x%x (ORCH) · slot=%lu\n",
+                   (unsigned)BADGE_PRINCIPAL_ORCH,
+                   (unsigned long)procd_slot_in_orch);
         } else {
+            bs.procd_listen_ep_slot   = 0;
             bs.procd_set_tier_ep_slot = 0;
-            printf("[root] procd badged EP mint into orch failed · OP_SET_TIER from lucas_set_tier disabled\n");
+            printf("[root] procd EP mint into orch failed · announce + set_tier disabled\n");
         }
     }
 
@@ -1004,23 +1099,34 @@ int main(void)
             printf("[root] wayland listen EP mint into orch failed · wayland-0 disabled\n");
         }
 
-        /* L13-A1 · mint the compositor page-directory (PML4) cap into orch so
-         * L13-A2 can call sel4utils_map_page to install shared SHM frames into
-         * the compositor vspace.  Same condition as the listen-EP mint above:
-         * wayland_proc.pd is valid whenever wayland_configured is set. */
-        cspacepath_t wayland_pd_path_for_orch;
-        vka_cspace_make_path(&env.vka, wayland_proc.pd.cptr,
-                             &wayland_pd_path_for_orch);
-        seL4_CPtr wayland_pd_slot_in_orch = sel4utils_mint_cap_to_process(
-            &orch_proc, wayland_pd_path_for_orch, seL4_AllRights, 0 /* unbadged */);
-        if (wayland_pd_slot_in_orch != 0) {
-            bs.wayland_pd_slot = (uint64_t)wayland_pd_slot_in_orch;
-            printf("[root] wayland PD minted to orch · slot=%lu\n",
-                   (unsigned long)wayland_pd_slot_in_orch);
-        } else {
-            bs.wayland_pd_slot = 0;
-            printf("[root] wayland PD mint into orch failed · L13 shm disabled\n");
-        }
+        /* §5f · a SECOND cap to the SAME endpoint, badged. The compositor's
+         * listen EP carries two kinds of traffic now: forwarded Wayland wire
+         * frames whose words come from an untrusted guest, and orch's control
+         * messages that hand over frame capabilities and tear pools down. The
+         * badge is what separates them, and root minting it is what makes it a
+         * principal statement rather than orch labelling its own mail. */
+        cspacepath_t wayland_ctl_path;
+        vka_cspace_make_path(&env.vka, wayland_listen_ep_obj.cptr, &wayland_ctl_path);
+        seL4_CPtr wayland_ctl_in_orch = sel4utils_mint_cap_to_process(
+            &orch_proc, wayland_ctl_path, seL4_AllRights, BADGE_WL_ORCH_CTL);
+        bs.wayland_ctl_ep_slot = (uint64_t)wayland_ctl_in_orch;
+        printf("[root] wayland CTL EP minted into orch · orch_slot=%lu badge=0x%x\n",
+               (unsigned long)wayland_ctl_in_orch, BADGE_WL_ORCH_CTL);
+
+        /* §5f · THE PML4 MINT IS GONE, and that is the whole point of the item.
+         *
+         * root used to hand orch the compositor's vspace ROOT with AllRights so
+         * orch could sel4utils_map_page shared frames into it. That cap is the
+         * power to map anything, anywhere, in that address space, permanently,
+         * with nothing the compositor holds to constrain it -- and seL4 x86
+         * offers no narrower form, because X86PageMap takes the root. No amount
+         * of rights-tightening changes it; only changing WHO maps does.
+         *
+         * orch now sends frame capabilities over the badged control endpoint
+         * above and the compositor maps them itself (include/orch/wl_ctl.h).
+         * What orch holds is the authority to hand over specific frames, not a
+         * key to the address space. bs.wayland_pd_slot stays zero. */
+        bs.wayland_pd_slot = 0;
     }
 
     /* L14a-A1 · mint the shadow compositor listen EP into orch so a later
@@ -1054,7 +1160,7 @@ int main(void)
         vka_cspace_make_path(&env.vka, orch_ep, &orch_ep_path_for_procd);
         procd_wal_ep_slot = sel4utils_mint_cap_to_process(
             &procd_proc, orch_ep_path_for_procd, seL4_AllRights,
-            0 /* unbadged · op label routes the call */);
+            BADGE_PRINCIPAL_PROCD);   /* §5e · was unbadged = indistinguishable from root */
         if (procd_wal_ep_slot != 0) {
             printf("[root] procd WAL EP (orch listen) minted · procd_slot=%lu\n",
                    (unsigned long)procd_wal_ep_slot);
@@ -1189,7 +1295,8 @@ int main(void)
             cspacepath_t orch_path;
             vka_cspace_make_path(&env.vka, orch_ep, &orch_path);
             orch_audit_ep_in_sotinit = sel4utils_mint_cap_to_process(
-                &sotinit_proc, orch_path, seL4_AllRights, 0 /* unbadged */);
+                &sotinit_proc, orch_path, seL4_AllRights,
+                BADGE_PRINCIPAL_SOTINIT);   /* §5e · was unbadged = root */
             if (orch_audit_ep_in_sotinit != 0) {
                 printf("[root] orch audit EP minted into sotinit · slot=%lu\n",
                        (unsigned long)orch_audit_ep_in_sotinit);
@@ -1270,7 +1377,8 @@ int main(void)
             cspacepath_t orch_path_c;
             vka_cspace_make_path(&env.vka, orch_ep, &orch_path_c);
             orch_audit_ep_in_sotcron = sel4utils_mint_cap_to_process(
-                &sotcron_proc, orch_path_c, seL4_AllRights, 0 /* unbadged */);
+                &sotcron_proc, orch_path_c, seL4_AllRights,
+                BADGE_PRINCIPAL_SOTCRON);   /* §5e · was unbadged = root */
             if (orch_audit_ep_in_sotcron != 0) {
                 printf("[root] orch audit EP minted into sotcron · slot=%lu\n",
                        (unsigned long)orch_audit_ep_in_sotcron);
@@ -1304,6 +1412,53 @@ int main(void)
         }
     }
 
+    /* §5f · GIVE THE COMPOSITOR MEMORY OF ITS OWN.
+     *
+     * The end state is that orch stops holding this process's PML4 -- the power
+     * to map anywhere in its address space, which seL4 x86 offers no narrower
+     * form of, because X86PageMap takes the vspace root. The only fix is to
+     * invert: orch hands over a FRAME and the compositor maps it. For that the
+     * compositor has to be able to build page tables, which needs untyped. It
+     * had none: a Recv loop with no memory of its own.
+     *
+     * RETYPED, NOT DELEGATED, and that distinction cost two boots to find.
+     * Handing over whole existing untypeds puts this in direct competition with
+     * root's own allocator and with orch's delegation, and the competition has
+     * no good side: taken EARLY, root starved and sotOs-shell never spawned
+     * (spawn_native=0, no demo); taken LATE, every suitable block was already
+     * gone. The blocks small enough that orch does not want them (below its
+     * 18-bit floor) are exactly the ones root's allocman has already carved up
+     * for its own bookkeeping -- measured, the first four candidates all failed
+     * to copy with "Error deriving cap", which is ensureNoChildren saying so.
+     *
+     * vka_alloc_untyped asks the allocman for a small untyped the normal way, so
+     * it competes with nothing: root accounts for it like any other allocation.
+     * 64 KiB is ~15 page tables -- plenty for a few mapping windows and nowhere
+     * near a heap. The compositor faces hostile clients and should not have one. */
+    if (wayland_configured) {
+        vka_object_t wl_ut;
+        unsigned taken = 0;
+        for (unsigned i = 0; i < WL_UT_COUNT; ++i) {
+            if (vka_alloc_untyped(&env.vka, WL_UT_BITS, &wl_ut) != 0) {
+                printf("[root] wayland untyped %u · alloc(%d bits) failed\n",
+                       i, WL_UT_BITS);
+                break;
+            }
+            cspacepath_t up;
+            vka_cspace_make_path(&env.vka, wl_ut.cptr, &up);
+            seL4_CPtr dst = sel4utils_copy_path_to_process(&wayland_proc, up);
+            if (dst == 0) {
+                printf("[root] wayland untyped %u · copy to compositor failed\n", i);
+                break;
+            }
+            if (taken == 0) wayland_ut_first = dst;
+            taken++;
+        }
+        wayland_ut_count = taken;
+        printf("[root] wayland untypeds · %u x %d bits · first compositor slot=%lu\n",
+               taken, WL_UT_BITS, (unsigned long)wayland_ut_first);
+    }
+
     /* L12-alpha · resume the native Wayland compositor scaffold.  The process
      * is intentionally idle until L12-beta routes AF_UNIX wayland-0 connects
      * to its listen EP. */
@@ -1313,9 +1468,18 @@ int main(void)
         snprintf(wayland_argv0, sizeof(wayland_argv0), "sotOs-wl-compositor");
         snprintf(wayland_argv1, sizeof(wayland_argv1), "%lu",
                  (unsigned long)wayland_listen_slot);
-        char *wayland_argv_ptrs[2] = { wayland_argv0, wayland_argv1 };
+        /* §5f · argv[2] = first delegated untyped slot, argv[3] = how many.
+         * Both 0 when the delegation failed; the compositor then reports that it
+         * has no memory of its own instead of faulting on a retype. */
+        char wayland_argv2[32];
+        char wayland_argv3[32];
+        snprintf(wayland_argv2, sizeof(wayland_argv2), "%lu",
+                 (unsigned long)wayland_ut_first);
+        snprintf(wayland_argv3, sizeof(wayland_argv3), "%u", wayland_ut_count);
+        char *wayland_argv_ptrs[4] = { wayland_argv0, wayland_argv1,
+                                        wayland_argv2, wayland_argv3 };
         int rc = sel4utils_spawn_process_v(&wayland_proc, &env.vka,
-                                           &env.vspace, 2,
+                                           &env.vspace, 4,
                                            wayland_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] wayland spawned · pid=%lu\n",
@@ -1475,14 +1639,36 @@ int main(void)
     if (orch_ep != 0) {
         size_t nwords = sizeof(orch_bootstrap_info_t) / sizeof(seL4_Word);
         seL4_Word *src = (seL4_Word *)&bs;
-        for (size_t i = 0; i < nwords; ++i) {
+        /* The struct outgrew one message years ago and the overflow was silent:
+         * seL4_SetMR past seL4_MsgMaxLength writes into the IPC buffer's own
+         * tail (userData, then caps_or_badges) and the kernel simply delivers
+         * 120 words. See the note over ORCH_OP_BOOTSTRAP_TAIL in proto.h for
+         * what the three lost fields cost. Tail first, head second: orch's
+         * existing BOOTSTRAP handler then completes the struct in place. */
+        size_t tail_sent = 0;
+        if (ORCH_BS_TAIL_WORDS > 0 && !SOTOS_BOOTSTRAP_TAIL_SUPPRESSED) {
+            seL4_SetMR(0, (seL4_Word)ORCH_BS_HEAD_WORDS);      /* word offset */
+            for (size_t i = 0; i < ORCH_BS_TAIL_WORDS; ++i)
+                seL4_SetMR(1 + i, src[ORCH_BS_HEAD_WORDS + i]);
+            seL4_Call(orch_ep_root, seL4_MessageInfo_new(ORCH_OP_BOOTSTRAP_TAIL, 0, 0,
+                                                    ORCH_BS_TAIL_WORDS + 1));
+            tail_sent = ORCH_BS_TAIL_WORDS;
+        }
+        size_t head = nwords > ORCH_BS_HEAD_WORDS ? ORCH_BS_HEAD_WORDS : nwords;
+        for (size_t i = 0; i < head; ++i) {
             seL4_SetMR(i, src[i]);
         }
         seL4_MessageInfo_t bs_info = seL4_MessageInfo_new(ORCH_OP_BOOTSTRAP,
-                                                            0, 0, nwords);
-        seL4_Call(orch_ep, bs_info);
+                                                            0, 0, head);
+        seL4_Call(orch_ep_root, bs_info);
         printf("[root] BOOTSTRAP delivered (%u untypeds, %zu words)\n",
                bs.untyped_count, nwords);
+        /* tail_sent, NOT the constant. The constant says what the struct NEEDS;
+         * only the counter says what left. A gate that reads the constant here
+         * passes against a build that sends no tail at all -- which is exactly
+         * the mutant it is supposed to catch. */
+        printf("[root] BOOTWIRE head=%zu tail=%zu total=%zu msgmax=%d\n",
+               head, tail_sent, nwords, (int)seL4_MsgMaxLength);
     }
 
     /* L3b-T6: Demo #1 · busybox sh -c "ls /etc | grep passwd"
@@ -1516,7 +1702,7 @@ int main(void)
 
             seL4_MessageInfo_t info_n = seL4_MessageInfo_new(ORCH_OP_SPAWN_NATIVE,
                                                                0, 0, nwords_n);
-            seL4_MessageInfo_t reply_n = seL4_Call(orch_ep, info_n);
+            seL4_MessageInfo_t reply_n = seL4_Call(orch_ep_root, info_n);
             seL4_Word rc_n = seL4_MessageInfo_get_label(reply_n);
             if (rc_n != 0) {
                 printf("[root] SPAWN_NATIVE sotOs-shell failed (rc=%lu) · demo skipped\n",
@@ -1554,8 +1740,8 @@ int main(void)
             seL4_Word *src = (seL4_Word *)&fs_msg;
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            seL4_Call(orch_ep, info);
-            printf("[root] sotFS- demo (sh -c cat 3 canary files + mirror write) completed\n");
+            seL4_Call(orch_ep_root, info);
+            printf("[root] sotFS-ε demo (sh -c cat 3 canary files + mirror write) completed\n");
         }
 
         /* L6 silenced demo: spawn echo at Tier 1 · 'SYNTH-OUTPUT-NEVER-SHOULD-APPEAR'
@@ -1580,7 +1766,7 @@ int main(void)
             seL4_Word *src = (seL4_Word *)&silenced_msg;
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            seL4_Call(orch_ep, info);
+            seL4_Call(orch_ep_root, info);
             printf("[root] L6 silenced demo (echo · Tier 1) completed\n");
         }
 
@@ -1607,7 +1793,7 @@ int main(void)
             seL4_Word *src = (seL4_Word *)&t2_msg;
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            seL4_Call(orch_ep, info);
+            seL4_Call(orch_ep_root, info);
             printf("[root] L7 demo (cat /etc/passwd · Tier 2 canary) completed\n");
         }
 
@@ -1637,7 +1823,7 @@ int main(void)
             seL4_Word *src_udp = (seL4_Word *)&udp_msg;
             for (size_t i = 0; i < nwords_udp; ++i) seL4_SetMR(i, src_udp[i]);
             seL4_MessageInfo_t info_udp = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_udp);
-            seL4_MessageInfo_t reply_udp = seL4_Call(orch_ep, info_udp);
+            seL4_MessageInfo_t reply_udp = seL4_Call(orch_ep_root, info_udp);
             seL4_Word rc_udp = seL4_MessageInfo_get_label(reply_udp);
             if (rc_udp != 0) {
                 printf("[root] sotNet--4 udp_send demo · SPAWN failed (rc=%lu)\n",
@@ -1674,7 +1860,7 @@ int main(void)
             seL4_Word *src_udp_t2 = (seL4_Word *)&udp_t2_msg;
             for (size_t i = 0; i < nwords_udp_t2; ++i) seL4_SetMR(i, src_udp_t2[i]);
             seL4_MessageInfo_t info_udp_t2 = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_udp_t2);
-            seL4_MessageInfo_t reply_udp_t2 = seL4_Call(orch_ep, info_udp_t2);
+            seL4_MessageInfo_t reply_udp_t2 = seL4_Call(orch_ep_root, info_udp_t2);
             seL4_Word rc_udp_t2 = seL4_MessageInfo_get_label(reply_udp_t2);
             if (rc_udp_t2 != 0) {
                 printf("[root]  Phase 3-D-1 Tier 2 udp_send · SPAWN failed (rc=%lu)\n",
@@ -1702,7 +1888,7 @@ int main(void)
             seL4_Word *src = (seL4_Word *)&pt_msg;
             for (size_t i = 0; i < nw; ++i) seL4_SetMR(i, src[i]);
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
-            seL4_MessageInfo_t reply = seL4_Call(orch_ep, info);
+            seL4_MessageInfo_t reply = seL4_Call(orch_ep_root, info);
             seL4_Word rc = seL4_MessageInfo_get_label(reply);
             printf("[root] MS-M2 · pthread_test.bin spawn rc=%lu\n", (unsigned long)rc);
         }
@@ -1738,7 +1924,7 @@ int main(void)
             seL4_MessageInfo_t info_pft = seL4_MessageInfo_new(
                 ORCH_OP_SPAWN, 0, 0, nwords_pft);
             printf("[root] procd PR 6 · spawning procd_fork_test.bin (fork+wait4 smoke)\n");
-            seL4_MessageInfo_t reply_pft = seL4_Call(orch_ep, info_pft);
+            seL4_MessageInfo_t reply_pft = seL4_Call(orch_ep_root, info_pft);
             seL4_Word rc_pft = seL4_MessageInfo_get_label(reply_pft);
             printf("[root] procd PR 6 · procd_fork_test.bin spawn rc=%lu\n",
                    (unsigned long)rc_pft);
@@ -1775,7 +1961,7 @@ int main(void)
             for (size_t i = 0; i < nwords_ap; ++i) seL4_SetMR(i, src_ap[i]);
             seL4_MessageInfo_t info_ap = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_ap);
             printf("[root] PY4 · spawning arch_prctl_test.bin (syscall+ret isolator · expect 'AP-PASS')\n");
-            seL4_MessageInfo_t reply_ap = seL4_Call(orch_ep, info_ap);
+            seL4_MessageInfo_t reply_ap = seL4_Call(orch_ep_root, info_ap);
             seL4_Word rc_ap = seL4_MessageInfo_get_label(reply_ap);
             printf("[root] PY4 · arch_prctl_test.bin spawn rc=%lu\n", (unsigned long)rc_ap);
         }
@@ -1805,8 +1991,8 @@ int main(void)
             seL4_Word *src_py = (seL4_Word *)&py_msg;
             for (size_t i = 0; i < nwords_py; ++i) seL4_SetMR(i, src_py[i]);
             seL4_MessageInfo_t info_py = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_py);
-            printf("[root] L11- attempt · spawning python3.12-static (24 MiB ELF · expect 'stdlib loaded' banner with  infra)\n");
-            seL4_MessageInfo_t reply_py = seL4_Call(orch_ep, info_py);
+            printf("[root] L11-γ attempt · spawning python3.12-static (24 MiB ELF · expect 'stdlib loaded' banner with γ infra)\n");
+            seL4_MessageInfo_t reply_py = seL4_Call(orch_ep_root, info_py);
             seL4_Word rc_py = seL4_MessageInfo_get_label(reply_py);
             if (rc_py != 0) {
                 printf("[root] L11- · SPAWN failed (rc=%lu) ·  infra incomplete · diagnostic captured\n",
@@ -1843,7 +2029,7 @@ int main(void)
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
 
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            seL4_Call(orch_ep, info);
+            seL4_Call(orch_ep_root, info);
             printf("[root] L5 demo (cat /etc/os-release · Ubuntu) completed\n");
         }
 
@@ -1873,7 +2059,7 @@ int main(void)
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
 
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            seL4_Call(orch_ep, info);
+            seL4_Call(orch_ep_root, info);
             printf("[root] L3c demo (cat /proc/self/maps · Alpine) completed\n");
         }
 
@@ -1923,7 +2109,7 @@ int main(void)
             for (size_t i = 0; i < nwords; ++i) seL4_SetMR(i, src[i]);
 
             seL4_MessageInfo_t info = seL4_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            seL4_Call(orch_ep, info);
+            seL4_Call(orch_ep_root, info);
             printf("[root] A3-Z anomaly stress (60 echo writes · Tier 0) completed\n");
         }
 

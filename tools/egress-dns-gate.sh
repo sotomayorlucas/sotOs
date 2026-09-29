@@ -70,17 +70,28 @@ sleep 1; kill $QPID 2>/dev/null; wait $QPID 2>/dev/null || true
 echo "=== egress Phase-1 · DNS canary gate ==="; fail=0
 sg(){ LC_ALL=C grep -ac "$1" "$SLOG"; }
 
-# THE assertion · the canary domain resolves via the local synth table (contained).
-# The domain MUST be one src/sotnet/dns.c actually seeds.  This gate spent its
-# life asserting the retired "malicious-c2.example", which no longer hits the
-# table — so it reported FAIL for a real reason nobody read: the canary leg was
-# going out to 1.1.1.1 instead of being answered hermetically.
+# EL dominio tiene que ser uno de los que siembra sotnet/dns.c:140-145. El que
+# habia aca --malicious-c2.example-- lo borro el rename de los senuelos, asi
+# que dns_lookup_quiet fallaba, el interceptor se caia al forward real y esta
+# asercion media el vacio. Se afirma la FORMA + el sufijo del senuelo vivo.
 [ "$(sg '\[dns-intercept\].*cdn-edge-telemetry.net')" -ge 1 ] \
-  && echo "PASS · canary cdn-edge-telemetry.net resolved via the synth table (contained)" \
-  || { echo "FAIL · canary domain not synth-answered"; fail=1; }
-[ "$(LC_ALL=C grep -acE 'dnsprobe\] RESOLVED cdn-edge-telemetry.net -> 10.0.2.15' "$SLOG")" -ge 1 ] \
-  && echo "PASS · dnsprobe got the controlled IP 10.0.2.15 (no real wire)" \
-  || { echo "FAIL · dnsprobe did not get the canary IP"; fail=1; }
+  && echo "PASS · canary cdn-edge-telemetry.net resuelto por la tabla synth (contenido)" \
+  || { echo "FAIL · el dominio canario no fue respondido por la tabla synth"; fail=1; }
+[ "$(LC_ALL=C grep -acE 'RESOLVED cdn-edge-telemetry.net[.]? -> 10.0.2.15' "$SLOG")" -ge 1 ] \
+  && echo "PASS · dnsprobe recibio la IP controlada 10.0.2.15 (sin cable real)" \
+  || { echo "FAIL · dnsprobe no recibio la IP del canario"; fail=1; }
+# EL ESLABON QUE ESTE GATE NO MIRABA: que la alerta LLEGUE al motor de
+# anomalia. El aviso viaja por un seL4_NBSend fire-and-forget, que entrega
+# solo si hay alguien bloqueado en el endpoint en ese instante; medido sobre el
+# probe del bootstrap, se pierde ~1 de cada 12 (docs/known-gaps.md §9i). Este es
+# el camino que pisaria un atacante, y hasta ahora nadie estaba contando su
+# perdida. Si esto parpadea, NO bajarle la exigencia: es la alerta que se cae.
+[ "$(sg '\[dns\] synth A record')" -ge 1 ] \
+  && echo "PASS · el camino de auditoria del canario corrio" \
+  || { echo "FAIL · dns_lookup_audit no corrio"; fail=1; }
+[ "$(sg '\[anomaly-ext\] DNS HIT')" -ge 1 ] \
+  && echo "PASS · la alerta llego a anomaly-ext" \
+  || { echo "FAIL · la alerta NO llego a anomaly-ext (NBSend perdido?)"; fail=1; }
 [ "$(sg '\[egress-dns\] handler DONE')" -ge 1 ] \
   && echo "PASS · egress-dns handler completed cleanly" \
   || { echo "FAIL · egress-dns handler did not finish"; fail=1; }

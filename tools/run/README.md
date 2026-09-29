@@ -11,7 +11,7 @@ bash tools/orch-vspace-leak-gate.sh
 bash scripts/v1.5-endurance-run.sh
 bash tools/fidelity/fidelity-diff.sh all
 bash tools/eval/baremetal-rerun.sh
-bash tools/watch-combo-gate.sh
+python3 tools/demo-combo-gate.py
 ```
 
 Cada ejecución imprime una carpeta nueva bajo `evidence/gates/`. Endurance

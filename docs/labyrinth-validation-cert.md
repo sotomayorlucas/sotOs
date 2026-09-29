@@ -231,7 +231,7 @@ tools/ssh-shell-fidelity-gate.sh       # G1 deception-recon (SSH recon fidelity)
 tools/abi-gate.sh                      # G1 deception-recon (zero-ENOSYS ABI)
 tools/python-canary-gate.sh            # G1 attacker python, contained
 tools/escape-deny-gate.sh              # G2 escape-deny (SSH escape battery, contained)
-tools/tls13-gate.sh ; python3 tools/test_ja3s.py   # G3 tls-matrix
+tools/tls13-gate.sh ; python3 tests/host/fingerprints/test_ja3s.py   # G3 tls-matrix
 tools/doom-gate.sh ; tools/doomwl-gate.sh ; tools/gtk-gate.sh   # G4 interactive-workload
 scripts/soak.sh /tmp/labyrinth-soak.log            # G5 lifetime-soak
 ```

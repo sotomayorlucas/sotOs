@@ -47,9 +47,11 @@
 #include <orch/sotbox.h>
 #include <orch/arena.h>
 #include <orch/tpm.h>
+#include <orch/entropy.h>
 #include <sotos/random.h>
 #include <sotos/sha256.h>
 #include <lucas/anomaly.h>
+#include <lucas/clock.h>   /* ORCH_OP_TIME_PUSH · the base net-synth's Date rides on */
 #include <lucas/mpk.h>
 #include <sotnet/dns.h>
 #include <stdio.h>
@@ -90,6 +92,78 @@ static vka_t       g_vka;
 static unsigned long long g_ram_total_bytes;
 unsigned long long orch_ram_total_bytes(void) { return g_ram_total_bytes; }
 
+/* ---- HTTP `Date` time base · pushed to net-synth, with a bounded retry -----
+ *
+ * seL4_NBSend DISCARDS the message when the receiver is not blocked in Recv,
+ * and that is exactly what happened to the first version of this: orch sent the
+ * entropy push and the time push back to back, net-synth was still handling the
+ * entropy, and the serial log recorded the whole story in three lines --
+ *
+ *   [orch] entropy pushed to net-synth · 40 bytes
+ *   [orch] time pushed to net-synth · wall=... tsc_hz=...
+ *   [synth-srv] CSPRNG seeded · running TLS selftest
+ *
+ * -- orch reporting a send that nobody was there to receive, and net-synth
+ * never logging the time base at all. The HTTP Date silently kept its fallback.
+ *
+ * So retry from the fault loop's idle branch. The push is idempotent (net-synth
+ * just re-installs the base) and the values are re-read on each attempt, so a
+ * later one is not a stale copy of an earlier one -- it is a better one.
+ * Bounded, because an unbounded retry would be an NBSend in a hot loop for the
+ * life of the boot, and because if fifty attempts spread across the early loop
+ * all miss, something is wrong that a fifty-first will not fix. */
+static seL4_CPtr g_time_push_ep    = 0;
+static int       g_time_push_left  = 0;
+
+static void orch_synth_time_push_once(const char *why)
+{
+    int64_t  wsec = 0, wnsec = 0;
+    uint64_t hz = 0; const char *hsrc = 0;
+    lucas_now_realtime(&wsec, &wnsec);
+    lucas_clock_report(&hz, &hsrc);
+    uint64_t tsc = lucas_clock_now_tsc();
+    if (hz == 0 || wsec <= 0) {
+        printf("[orch] time NOT pushed (%s) · wall=%lld hz=%llu "
+               "· net-synth Date falls back to the boot epoch\n",
+               why, (long long)wsec, (unsigned long long)hz);
+        g_time_push_left = 0;                 /* no rate · retrying cannot help */
+        return;
+    }
+    seL4_SetMR(0, (seL4_Word)wsec);
+    seL4_SetMR(1, (seL4_Word)tsc);
+    seL4_SetMR(2, (seL4_Word)hz);
+    seL4_NBSend(g_time_push_ep,
+                seL4_MessageInfo_new(ORCH_OP_TIME_PUSH, 0, 0, ORCH_TIME_WORDS));
+    /* Deliberately NOT logged as "pushed": NBSend cannot tell us whether anyone
+     * received it, and claiming delivery it cannot observe is what made the
+     * first version look healthy while the Date stayed frozen. net-synth logs
+     * the arrival; that line is the evidence, and it is on the other side. */
+    printf("[orch] time push attempt (%s) · wall=%lld tsc_hz=%llu (%s)\n",
+           why, (long long)wsec, (unsigned long long)hz, hsrc ? hsrc : "?");
+}
+
+void orch_synth_time_push_arm(seL4_CPtr sep)
+{
+    if (sep == 0) return;
+    g_time_push_ep   = sep;
+    g_time_push_left = 8;
+    orch_synth_time_push_once("bootstrap");
+}
+
+void orch_synth_time_push_retry(void)
+{
+    if (g_time_push_left <= 0 || g_time_push_ep == 0) return;
+    /* SPACED.  Eight attempts back to back would all land inside the same
+     * window in which net-synth is busy — which is the entire reason the first
+     * one was dropped. The fault loop's idle branch spins fast, so counting
+     * passes is the cheapest clock available here and 4096 of them is long
+     * enough for the receiver to have gone back to Recv. */
+    static uint32_t pass;
+    if ((++pass & 0xFFFu) != 0) return;
+    --g_time_push_left;
+    orch_synth_time_push_once("retry");
+}
+
 int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
 {
     /* Los untyped de DISPOSITIVO (MMIO de PCI, TPM) no son RAM: cuentan como
@@ -122,8 +196,20 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     /* virtio-blk Phase 2b: root may have placed extra caps (IOPort) into
      * orch's CSpace immediately after the untyped caps.  Advance free_start
      * past any such cap so allocman does not hand out an occupied slot. */
-    if (bs->io_port_slot != 0 && (seL4_CPtr)bs->io_port_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->io_port_slot + 1;
+    /* §5a · FIVE IOPort caps now, not one. Every slot root fills has to be
+     * stepped over or allocman hands it out again -- and the symptom of missing
+     * one is a cap silently overwritten, not an error. Kept as a table so
+     * adding a sixth cannot quietly forget this loop. */
+    {
+        const uint64_t io_slots[] = {
+            bs->io_port_lo_slot, bs->uart_data_port_slot, bs->io_port_mid_slot,
+            bs->uart_lsr_port_slot, bs->io_port_hi_slot,
+        };
+        for (unsigned i = 0; i < sizeof(io_slots)/sizeof(io_slots[0]); ++i) {
+            if (io_slots[i] != 0 && (seL4_CPtr)io_slots[i] >= free_start) {
+                free_start = (seL4_CPtr)io_slots[i] + 1;
+            }
+        }
     }
     /* Path D: root may have placed the anomaly event EP into orch's CSpace.
      * Advance free_start past it so allocman does not hand out an occupied slot. */
@@ -218,6 +304,17 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         && (seL4_CPtr)bs->lwip_pit_irq_handler_slot >= free_start) {
         free_start = (seL4_CPtr)bs->lwip_pit_irq_handler_slot + 1;
     }
+    /* §5f · the badged compositor control EP. Same free_start dance: a slot root
+     * filled that orch does not step over is a cap the allocman hands out again
+     * (§5m is what that costs when it is forgotten). */
+    if (bs->wayland_ctl_ep_slot != 0
+        && (seL4_CPtr)bs->wayland_ctl_ep_slot >= free_start) {
+        free_start = (seL4_CPtr)bs->wayland_ctl_ep_slot + 1;
+    }
+
+    printf("[orch] BOOTWIRE free_start=%lu (cnode_first=%lu +%u untypeds)\n",
+           (unsigned long)free_start, (unsigned long)bs->cnode_slot_first,
+           bs->untyped_count);
 
     /* ---- P2a · select arena untypeds + reserve their cslot ranges BEFORE the
      * allocman bootstrap consumes free_start, and BEFORE the add-loop excludes
@@ -370,54 +467,87 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
 
     allocman_make_vka(&g_vka, g_allocman);
 
+    /* PROBE EACH ARENA UNTYPED BEFORE TRUSTING IT · see docs/known-gaps.md §5a.
+     *
+     * A delegated untyped can arrive with CHILDREN and nothing on either side
+     * notices: root copies it while pristine (seL4_CNode_Copy checks
+     * ensureNoChildren at COPY time) and may retype out of it afterwards to grow
+     * its own CSpace. Orch's copy is then a cap over memory that is no longer
+     * free, and the arena discovers it on its FIRST retype with err=8
+     * (DeleteFirst), inside whatever sotbox spawn happens to be running -- an
+     * abort ten screens from the cause, naming neither root nor the untyped.
+     *
+     * The probe is the cheapest possible and is exactly the operation that
+     * fails: retype ONE 4 KiB frame at the start and delete it. It cannot pass
+     * here and fail later for the same reason. The target is the arena's own
+     * first cslot -- reserved for it, unused until acquired -- so no allocation.
+     *
+     * Poisoned untypeds are EXCLUDED, not fatal: the pool comes up smaller,
+     * which is degraded but honest, and the line says which one and why. */
+    int poisoned = 0, dirty = 0;
     for (int a = 0; a < arena_n; ++a) {
-        sotbox_arena_pool_add(arena_uts[a], arena_sb[a],
-                              arena_cslot_base + (seL4_CPtr)a * SOTBOX_ARENA_CSLOTS);
+        seL4_CPtr cbase = arena_cslot_base + (seL4_CPtr)a * SOTBOX_ARENA_CSLOTS;
+        /* seL4_DeleteFirst has TWO causes here and this probe used to assert one
+         * of them. Measured: the kernel said "Slot #52 in destination window
+         * non-empty" and the line under it read "it already has children" -- a
+         * healthy 32 MiB block excluded on a diagnosis nothing established. The
+         * cause was orch's own free_start, three slots short because the
+         * BOOTSTRAP message was truncated (see proto.h).
+         *
+         * So retry into the next few slots of the arena's OWN reserved range. If
+         * one of them takes the retype, the untyped is fine and the cslot window
+         * is dirty -- a different fault, with a different owner, that must not be
+         * reported as a poisoned untyped. */
+        int pe = seL4_NoError; unsigned tries = 0;
+        cspacepath_t probe;
+        for (; tries < 4; ++tries) {
+            vka_cspace_make_path(&g_vka, cbase + tries, &probe);
+            pe = seL4_Untyped_Retype(arena_uts[a], seL4_X86_4K, 12,
+                                     probe.root, probe.dest, probe.destDepth,
+                                     probe.offset, 1);
+            if (pe == seL4_NoError) break;
+        }
+        if (pe != seL4_NoError) {
+            poisoned++;
+            printf("[orch] ARENA UNTYPED POISONED · ut=%lu szbits=%zu err=%d · "
+                   "4 distinct cslots all refused · it already has children · "
+                   "EXCLUDED from the pool\n",
+                   (unsigned long)arena_uts[a], arena_sb[a], pe);
+            continue;
+        }
+        seL4_CNode_Delete(probe.root, probe.capPtr, probe.capDepth);
+        if (tries > 0) {
+            dirty++;
+            printf("[orch] ARENA CSLOT WINDOW DIRTY · ut=%lu is HEALTHY but slot(s) "
+                   "%lu..%lu already hold a cap · someone filled orch's CSpace above "
+                   "free_start · EXCLUDED from the pool\n",
+                   (unsigned long)arena_uts[a], (unsigned long)cbase,
+                   (unsigned long)(cbase + tries - 1));
+            continue;
+        }
+        sotbox_arena_pool_add(arena_uts[a], arena_sb[a], cbase);
     }
+    if (dirty)
+        printf("[orch] %d arena cslot window(s) arrived occupied · free_start is "
+               "WRONG, not the untypeds · see known-gaps §5a\n", dirty);
+    if (poisoned)
+        printf("[orch] %d of %d arena untyped(s) arrived poisoned · root retyped "
+               "from memory it had already delegated · see known-gaps §5a\n",
+               poisoned, arena_n);
     printf("[orch] P2a arena pool ready · %d arenas free\n", sotbox_arena_pool_count_free());
 
-    /* obsd-: seed arc4random immediately after allocman is ready.
-     * Sources: rdtsc (always available on x86_64) + low bytes of
-     * delegated untyped physical addresses (layout-dependent entropy)
-     * + rdrand (if CPUID flags bit 30 of ECX for CPUID.1). */
-    {
-        uint8_t seed[40];
-        uint64_t ts;
-        /* Source 1: rdtsc timestamp (least significant bytes). */
-        asm volatile("rdtsc" : "=A"(ts));
-        __builtin_memcpy(seed, &ts, 8);
-        /* Source 2: physical addresses of delegated untypeds. */
-        size_t off = 8;
-        for (uint32_t i = 0; i < bs->untyped_count && off < 32; ++i) {
-            seed[off++] = (uint8_t)(bs->ut_paddr[i] >> 12);
-        }
-        /* Fill up to byte 32 with more rdtsc if fewer untypeds than needed. */
-        while (off < 32) {
-            asm volatile("rdtsc" : "=A"(ts));
-            seed[off++] = (uint8_t)ts;
-        }
-        /* Source 3: rdrand if CPUID supports it (bit 30 of ECX, CPUID.1). */
-        {
-            uint32_t eax, ebx, ecx, edx;
-            asm volatile("cpuid"
-                         : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
-                         : "a"(1));
-            if (ecx & (1u << 30)) {
-                uint64_t r = 0;
-                unsigned char ok = 0;
-                asm volatile("rdrand %0; setc %1" : "=r"(r), "=qm"(ok));
-                if (ok) __builtin_memcpy(seed + 32, &r, 8);
-            }
-        }
-        /* Fill remaining bytes (seed[32..39]) with rdtsc if rdrand unavailable. */
-        while (off < 40) {
-            asm volatile("rdtsc" : "=A"(ts));
-            seed[off++] = (uint8_t)ts;
-        }
-        sotos_arc4random_init(seed, sizeof(seed));
-        __builtin_memset(seed, 0, sizeof(seed));
-        printf("[orch] arc4random seeded (40 bytes from rdtsc + UT paddrs + rdrand)\n");
-    }
+    /* Seed the entropy pool immediately after allocman is ready — the TPM
+     * driver needs the vka to map its MMIO frame, and nothing between here and
+     * the measured-boot block consumes randomness.
+     *
+     * This replaces an in-line seeder that took rdtsc plus the low byte of each
+     * untyped's physical address as its 40 bytes.  Two things were wrong with
+     * it beyond the choice of sources: the rdrand contribution was written to
+     * seed[32..39] without advancing `off`, so the very next loop overwrote it
+     * with rdtsc bytes — the log line claimed rdrand had contributed when it
+     * never did — and every rdtsc read used the "=A" constraint, which on
+     * x86-64 yields only EAX and silently clobbers EDX.  See orch/entropy.c. */
+    (void)orch_entropy_init(bs->ut_paddr, bs->untyped_count);
 
     /* Sanity check: allocate one endpoint via the vka.  Proves we can
      * carve from the delegated untypeds. */
@@ -460,11 +590,42 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
 
     /* virtio-blk Phase 2b · capture the delegated x86 IOPort cap, then
      * probe PCI bus 0 to discover and identify the virtio-blk device. */
-    if (bs->io_port_slot != 0) {
-        extern void orch_set_io_port_cap(seL4_CPtr cap);
-        orch_set_io_port_cap((seL4_CPtr)bs->io_port_slot);
-        printf("[orch] IOPort cap received from root · slot=%lu\n",
-               (unsigned long)bs->io_port_slot);
+    {
+        /* §5a · orch holds all five fragments and routes each access to the one
+         * that covers the port. It does NOT hold a cap that covers everything
+         * any more, so a port it was never given is a lookup that returns 0 --
+         * an error at the call site rather than a successful access. */
+        extern void orch_set_io_port_caps(seL4_CPtr lo, seL4_CPtr uart_data,
+                                          seL4_CPtr mid, seL4_CPtr uart_lsr,
+                                          seL4_CPtr hi);
+        orch_set_io_port_caps((seL4_CPtr)bs->io_port_lo_slot,
+                              (seL4_CPtr)bs->uart_data_port_slot,
+                              (seL4_CPtr)bs->io_port_mid_slot,
+                              (seL4_CPtr)bs->uart_lsr_port_slot,
+                              (seL4_CPtr)bs->io_port_hi_slot);
+        printf("[orch] IOPort caps from root · lo=%lu data=%lu mid=%lu lsr=%lu hi=%lu\n",
+               (unsigned long)bs->io_port_lo_slot,
+               (unsigned long)bs->uart_data_port_slot,
+               (unsigned long)bs->io_port_mid_slot,
+               (unsigned long)bs->uart_lsr_port_slot,
+               (unsigned long)bs->io_port_hi_slot);
+
+        /* §5a · the PIT moved here from root. It was programmed there off the
+         * full-range cap, which no longer exists; 0x40-0x43 now lives in the lo
+         * fragment, which orch holds. And this is where it belongs anyway: the
+         * ~100 Hz tick exists for orch's lwIP egress pump, which blocks on it.
+         * Channel 0, mode 2 rate generator, divisor 11932 = 1193182/100. */
+        extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
+        seL4_CPtr pit = orch_io_cap_for_port(0x43);
+        if (pit != 0) {
+            seL4_X86_IOPort_Out8(pit, 0x43, 0x34);
+            seL4_X86_IOPort_Out8(pit, 0x40, 0x9C);   /* divisor lo */
+            seL4_X86_IOPort_Out8(pit, 0x40, 0x2E);   /* divisor hi */
+            printf("[orch] PIT ch0 -> ~100 Hz periodic (egress pump tick)\n");
+        } else {
+            printf("[orch] PIT NOT programmed · no cap covers 0x43 · the egress "
+                   "pump loses its periodic wake\n");
+        }
     }
 
     /* sotNet- Phase 3-A · capture the synth event EP delegated by root.
@@ -475,6 +636,46 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         orch_set_synth_event_ep((seL4_CPtr)bs->synth_event_ep_slot);
         printf("[orch] synth event EP received from root · slot=%lu (Phase 3-A active)\n",
                (unsigned long)bs->synth_event_ep_slot);
+
+        /* Push seed material to net-synth now that we have BOTH a pool and its
+         * endpoint.  orch_entropy_init() ran further up in this function, so
+         * the pool is ready by the time we get here.
+         *
+         * This is the only workable direction.  net-synth's own startup request
+         * is always refused on a cold boot (root spawns it before we seed), and
+         * it cannot retry from its event loop without making a blocking call
+         * into an orch that is often inside a nested fault loop — which wedged
+         * the responder for the rest of the boot when it was tried.  NBSend
+         * cannot block us, and a dropped push simply leaves TLS/SSH refused,
+         * which is the same fail-closed state as no push at all. */
+        {
+            uint8_t eseed[ORCH_ENTROPY_WORDS * sizeof(seL4_Word)];
+            seL4_CPtr sep = (seL4_CPtr)bs->synth_event_ep_slot;
+            if (orch_entropy_fill(eseed, sizeof(eseed)) == 0) {
+                for (int i = 0; i < ORCH_ENTROPY_WORDS; ++i) {
+                    seL4_Word w;
+                    __builtin_memcpy(&w, eseed + (size_t)i * sizeof(w), sizeof(w));
+                    seL4_SetMR(i, w);
+                }
+                seL4_NBSend(sep, seL4_MessageInfo_new(ORCH_OP_ENTROPY_PUSH,
+                                                      0, 0, ORCH_ENTROPY_WORDS));
+                printf("[orch] entropy pushed to net-synth · %zu bytes\n",
+                       sizeof(eseed));
+            } else {
+                printf("[orch] entropy NOT pushed · pool is not hardware-backed "
+                       "· net-synth will refuse :22/:443\n");
+            }
+            __builtin_memset(eseed, 0, sizeof(eseed));
+
+            /* Time base for the HTTP `Date`.  OUTSIDE the entropy branch above:
+             * that one fails closed (no hardware-backed pool -> :22/:443
+             * refuse), but a clock has no business depending on the TPM, and a
+             * missing push only costs accuracy — net-synth falls back to the
+             * boot epoch, which is the same date the guest's own `date` reports.
+             *
+             * Armed rather than sent once: see orch_synth_time_push_retry. */
+            orch_synth_time_push_arm(sep);
+        }
     }
 
     /* Path D · capture the anomaly event EP delegated by root.
@@ -533,9 +734,49 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * keyed on synthetic_pid) · the values below are stable across boots and the
      * ASLR/entropy stream is untouched.  Gate asserts the exact values. */
     {
-        extern uint32_t sotos_pid_display(uint32_t synthetic_pid);
-        printf("[pidrand] selftest · display(1)=%u display(2)=%u (deterministic · ASLR untouched)\n",
-               sotos_pid_display(1), sotos_pid_display(2));
+        /* Semilla del arranque para los display pids.
+         *
+         * Esto NO es material de clave: es cosmetica anti-fingerprint, del
+         * mismo lado que el jitter de ASLR. Por eso, si el pool esta
+         * degradado, se usa un fold de rdtsc en vez de rehusarse: la politica
+         * de fallar cerrado de orch_entropy_fill protege sesiones, y aca
+         * quedarse con la semilla de compilacion (la misma en toda
+         * instalacion de sotOs) es estrictamente peor que un rdtsc.
+         *
+         * Y NO toca el stream de arc4random, que es la razon por la que
+         * pidrand existe separado: las tiradas de ASLR quedan donde estaban. */
+        extern void sotos_pid_seed_boot(uint64_t seed);
+        uint64_t pid_seed = 0;
+        int hw = (orch_entropy_fill((uint8_t *)&pid_seed, sizeof pid_seed) == 0);
+        if (!hw || pid_seed == 0) {
+            uint32_t lo, hi;
+            __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+            pid_seed = ((uint64_t)hi << 32) | lo;
+            pid_seed ^= 0xD1B54A32D192ED03ULL;
+        }
+        sotos_pid_seed_boot(pid_seed);
+
+        /* El selftest afirma las PROPIEDADES, no dos numeros.
+         *
+         * Antes imprimia display(1)=43465 display(2)=5110 y el gate (smoke-procd)
+         * comparaba contra esos literales: verificaba justamente el tell. Ahora
+         * (9w) el display es secuencial desde una base por arranque; lo que se
+         * afirma es que ocho identidades consecutivas den ocho valores distintos
+         * y dentro de [1000, 32768), y se imprime la base para que un lector
+         * pueda ver que cambia entre arranques. */
+        extern uint32_t sotbox_pid_display_probe(uint32_t proc_id);
+        unsigned distintos = 0, fuera = 0;
+        uint32_t vistos[SOTBOX_MAX_SLOTS];
+        for (unsigned i = 0; i < (unsigned)SOTBOX_MAX_SLOTS; ++i) {
+            uint32_t v = sotbox_pid_display_probe(i + 1u);
+            if (v < 1000u || v >= 32768u) fuera++;
+            unsigned dup = 0;
+            for (unsigned j = 0; j < i; ++j) if (vistos[j] == v) dup = 1;
+            vistos[i] = v;
+            if (!dup) distintos++;
+        }
+        printf("[pidrand] selftest · %u/%u distintos · %u fuera de rango · base=%u secuencial · semilla de arranque (hw=%d)\n",
+               distintos, (unsigned)SOTBOX_MAX_SLOTS, fuera, sotbox_pid_display_probe(0), hw);
     }
     /* A2 PR2 · rwbinstore lazy-init (a fresh image = empty store · count=0). */
     {
@@ -582,16 +823,48 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                 extern int  sotnet_poll(void);
                 extern int  sotnet_dhcp_acquire_or_fallback(void);
                 extern void tcp_timer_tick(void);
+                /* LISTEN FIRST, THEN DHCP.
+                 *
+                 * These three used to run AFTER the address was acquired, which
+                 * left a window where the IP answered ARP and ICMP echo (from
+                 * sotnet_init, called inside the DHCP path) while all three
+                 * ports were closed. A SYN in that window correctly got a RST --
+                 * but a real Linux has no such window at all: sshd and nginx are
+                 * already bound when the interface gets its address. "Host that
+                 * answers ping, RSTs 22/80/443, and then opens all three in the
+                 * same millisecond" is not a shape systemd or openrc produces.
+                 *
+                 * Moving them costs nothing: tcp_passive_open touches neither
+                 * the IP nor the driver, only the static g_tcp_conns table with
+                 * its own lazy_init.
+                 *
+                 * The three calls stay CONSECUTIVE with nothing between them,
+                 * and that is load-bearing. No sotnet_poll runs in between, so
+                 * the RX ring is not drained and no SYN can be examined between
+                 * one open and the next: from the network the three ports appear
+                 * in the same observable instant. Do not stagger them and do not
+                 * put a poll or a delay in the middle -- that would CREATE the
+                 * tell this change exists to remove. (The printf order is fixed
+                 * and reproducible, but a serial printf is not observable from
+                 * the network.) */
+                extern struct tcp_conn *tcp_passive_open(uint16_t local_port_be);
+                (void)tcp_passive_open(__builtin_bswap16(80));   /* N2 canary HTTP  */
+                (void)tcp_passive_open(__builtin_bswap16(22));   /* N2 canary SSH   */
+                (void)tcp_passive_open(__builtin_bswap16(443));  /* N2 canary HTTPS */
                 sotnet_dhcp_acquire_or_fallback();
                 for (int _i = 0; _i < 200; ++_i) {
                     sotnet_poll();
                     tcp_timer_tick();
                 }
-                extern struct tcp_conn *tcp_passive_open(uint16_t local_port_be);
-                (void)tcp_passive_open(__builtin_bswap16(80));   /* N2 canary HTTP  */
-                (void)tcp_passive_open(__builtin_bswap16(22));   /* N2 canary SSH   */
-                (void)tcp_passive_open(__builtin_bswap16(443));  /* N2 canary HTTPS */
-                printf("[orch] N2 inbound LISTEN · :80 :22 :443\n");
+                /* The readiness line stays HERE, after the address is up.
+                 *
+                 * The bind moved earlier; this marker did not, and that is
+                 * deliberate: every gate in tools/ waits for this exact string
+                 * before it starts connecting. Printing it before DHCP would
+                 * have them dial an interface with no address yet and fail as a
+                 * group -- a change to the test harness disguised as a change to
+                 * the product. */
+                printf("[orch] N2 inbound LISTEN · :80 :22 :443 · address up\n");
             }
         }
     }
@@ -612,19 +885,74 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         }
     }
 
-    /* sotNet- Phase 1 · seed the DNS canary domain table and confirm
-     * the synth A record lookup path is wired.  The first call to
-     * dns_lookup initialises the table and prints the seeded-count line;
-     * the lookup itself prints '[dns] synth A record · ...' to prove
-     * the deception path is live at bootstrap. */
+    /* sotNet-ε Phase 1 · sembrar la tabla de dominios canario y probar que
+     * el camino del A record sintetico esta cableado.
+     *
+     * ESTE PROBE ESTUVO MUERTO Y NO SE NOTABA. Consultaba el literal
+     * "malicious-c2.example.", y dns.c:136-139 explica que esos nombres se
+     * cambiaron a proposito --un canario que se llama "malicious-c2" deletrea
+     * la trampa, y .example esta reservado por IANA--. La tabla quedo con
+     * otros cuatro nombres y este llamador se quedo con el viejo: devolvia
+     * -1, no imprimia nada y no notificaba a nadie.
+     *
+     * La consecuencia es mas grande que un probe roto: dns_lookup() es el
+     * UNICO productor de [dns] synth A record, del evento de traza y del
+     * aviso a anomaly-ext, y su UNICO llamador del lado servidor es esta
+     * linea (cmd_dns_lookup de sotshell es 100% del lado cliente: pide la
+     * tabla por ORCH_OP_DNS_LIST y compara con strcmp, no resuelve nada).
+     * O sea que con el nombre viejo el camino entero del canario DNS no se
+     * ejecutaba NI UNA VEZ por arranque. Medido: cero ocurrencias de
+     * '[dns] synth A record' en cuatro arranques completos.
+     *
+     * Por eso ahora NO se hardcodea el nombre: se saca de la tabla. El
+     * proximo rename de los senuelos no puede volver a apagar esto en
+     * silencio, que es exactamente como se apago la vez pasada. */
+    /* DOS senuelos, no uno, y la razon es una medicion incomoda.
+     *
+     * El aviso a anomaly-ext viaja por seL4_NBSend fire-and-forget
+     * (backends_sotnet.c:62), que entrega SOLO si hay alguien bloqueado en el
+     * endpoint en ese instante. Medido sobre doce arranques: 11 entregados,
+     * 1 perdido. O sea que el canario DNS pierde alrededor del 8% de sus
+     * avisos, y no porque el puente este roto · el puente anda, el transporte
+     * es best-effort por construccion.
+     *
+     * Eso no es solo un gate intermitente: es un hecho de producto. Una alerta
+     * de canario tiene ~8% de chance de no llegar al motor de anomalia, y
+     * queda anotado como tal en docs/known-gaps.md, no disimulado aca.
+     *
+     * "Dos chances independientes" era FALSO y lo medi despues: yendo pegados,
+     * el segundo se pierde casi siempre, porque el receptor sigue procesando
+     * el primero. Por eso hay un seL4_Yield() en el medio (ver el loop). Con
+     * el, 18 de 18. Las dos entradas se consultan para ejercitar dos filas de
+     * la tabla, no para ganar redundancia. */
     {
-        uint32_t test_ip;
-        /* DNS-PID-PREWORK · pid=0 (operator / bootstrap path · no sotbox context). */
-        /* Trailing dot on purpose: dns_parse_qname emits an FQDN and the seed
-         * table stores one, so the bootstrap self-test has to match that form.
-         * It also has to name a SEEDED domain — asking for the retired
-         * "malicious-c2.example." made this self-test silently prove nothing. */
-        dns_lookup(0, "cdn-edge-telemetry.net.", &test_ip);
+        dns_list_entry_t seeds[2];
+        int nseed = dns_list(seeds, 2);
+        if (nseed <= 0) {
+            printf("[dns] BUG · la tabla de canarios quedo vacia tras sembrarla\n");
+        } else {
+            for (int i = 0; i < nseed; ++i) {
+                uint32_t test_ip;
+                /* CEDER ENTRE UNO Y OTRO, y no es cosmetico.
+                 *
+                 * Medido: con los dos lookups pegados, el SEGUNDO aviso se
+                 * pierde casi siempre --5 de 6 corridas-- porque el NBSend
+                 * entrega solo si hay alguien BLOQUEADO en el endpoint, y
+                 * cuando sale el segundo anomaly-ext todavia esta procesando
+                 * el primero. O sea que dos avisos consecutivos NO son dos
+                 * chances independientes: son una chance y una perdida.
+                 *
+                 * Ceder le da a anomaly-ext la oportunidad de terminar y
+                 * volver a su Recv. Es tambien la caracterizacion mas util
+                 * que tenemos del transporte: no pierde al azar, pierde
+                 * cuando lo apuran. */
+                if (i > 0) seL4_Yield();
+                /* DNS-PID-PREWORK · pid=0 (operador / bootstrap · sin sotbox). */
+                if (dns_lookup(0, seeds[i].domain, &test_ip) != 0)
+                    printf("[dns] BUG · %s esta en la tabla y dns_lookup lo "
+                           "rechaza\n", seeds[i].domain);
+            }
+        }
     }
 
     /* C1 · state the deception policy once at boot so the serial output is

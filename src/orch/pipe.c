@@ -11,6 +11,7 @@
  * Same pattern in reverse for blocked writers.
  */
 
+#include <lucas/park.h>
 #include <orch/sotbox.h>
 #include <orch/pipe.h>
 #include <lucas/syscalls.h>
@@ -210,25 +211,15 @@ static int pipe_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
 
 /* Unblock register write + Send pattern: shared by wake_readers/writers. */
 static void pipe_resume_sotbox(lucas_state_t *st, int64_t retval) {
-    seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
-        regs.rax = (uint64_t)retval;
-        regs.rip += 2;          /* advance past syscall instruction */
-        regs.rcx  = regs.rip;  /* sysret restores RIP from RCX */
-        regs.r11  = regs.rflags;
-#ifdef LUCAS_TRACE_L2_WR
-        printf("[l:wr-orch_pipe:166] tcb=%lu rax=0x%lx rip=0x%lx (pipe_resume)\n",
-               (unsigned long)st->client_tcb,
-               (unsigned long)regs.rax,
-               (unsigned long)regs.rip);
-#endif
-        seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
-    }
-    /* Resume via the DEDICATED pipe cap — NOT st->waiting_reply_cap, which a
-     * sibling thread's futex wake may have zeroed (see state.h pipe_reply_cap). */
-    seL4_Send(st->pipe_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+    /* Resume via the DEDICATED pipe cap and the DEDICATED pipe TCB — not
+     * st->waiting_reply_cap, which a sibling thread's futex wake may have
+     * zeroed, and not client_tcb, which in a multi-threaded box is some other
+     * thread entirely (see state.h pipe_reply_cap / pipe_parked_tcb). */
+    lucas_park_resume(st->pipe_parked_tcb ? st->pipe_parked_tcb : st->client_tcb,
+                      st->pipe_reply_cap, retval);
     vka_cspace_free(st->vka, st->pipe_reply_cap);
     st->pipe_reply_cap     = 0;
+    st->pipe_parked_tcb    = 0;
     st->waiting_pipe       = NULL;
     st->pipe_wait_kind     = 0;
     /* Only clear `state` if it still reflects OUR pipe wait — a sibling thread
@@ -326,6 +317,7 @@ int64_t lucas_pipe_read(lucas_state_t *st, struct lucas_pipe *p,
         return -(int64_t)11;
     }
     st->pipe_reply_cap     = cslot;   /* dedicated · futex/wait4 won't clobber it */
+    st->pipe_parked_tcb    = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->waiting_pipe       = p;
     st->waiting_pipe_buf   = client_vaddr;
     st->waiting_pipe_count = count;
@@ -398,6 +390,7 @@ int64_t lucas_pipe_write(lucas_state_t *st, struct lucas_pipe *p,
         return -(int64_t)11;
     }
     st->pipe_reply_cap     = cslot;   /* dedicated · futex/wait4 won't clobber it */
+    st->pipe_parked_tcb    = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     st->waiting_pipe       = p;
     st->waiting_pipe_buf   = client_vaddr;
     st->waiting_pipe_count = count;

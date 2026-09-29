@@ -4,8 +4,12 @@ LIB := $(BSSL)/build/libbearssl.a
 SRC := ../../net-synth/tls13_wire.c ../../net-synth/tls13_keysched.c
 SRC_AEAD := $(SRC) ../../net-synth/tls13_aead.c
 # tls13.c now contains the inbound_feed driver → it needs the AEAD + RNG units.
+# tls_rng_hoststub.c, NOT ../../net-synth/tls_rng.c: the real one reaches
+# orch's entropy service over IPC and includes <sel4/sel4.h>, which does not
+# exist on the host -- this target had been failing to compile for that reason
+# alone.  The stub is deterministic on purpose; see its header comment.
 SRC_DRV   := $(SRC) ../../net-synth/tls13.c ../../net-synth/tls13_sign.c \
-             ../../net-synth/tls13_aead.c ../../net-synth/tls_rng.c
+             ../../net-synth/tls13_aead.c tls_rng_hoststub.c
 SRC_PARSE := $(SRC_DRV)
 SRC_SER   := $(SRC_DRV)
 SRC_HRR   := $(SRC_DRV)

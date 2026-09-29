@@ -25,11 +25,20 @@
  * next (parent or child).
  */
 
+#include <lucas/linuxabi_flag.h>
 #include <orch/sotbox.h>
 #include <orch/arena.h>
 #include <orch/pipe.h>
 #include <sotos/random.h>
 #include <sotos/pidrand.h>   /* C2 #10 · deterministic display_pid (ASLR-independent) */
+
+/* 9x · sonda del costo de fork. Lo que el atacante puede medir es el tiempo;
+ * lo demas es para saber de que esta hecho. */
+static inline uint64_t fork_rdtsc(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>   /* free() · reservation-node reclaim on teardown */
@@ -71,8 +80,13 @@ extern int orch_procd_fork(uint32_t parent_slot,
 /* Eager copy of a single page from parent vspace to child vspace.
  * Both vaddrs are the SAME (POSIX fork).  If `shared_res` is non-NULL the page
  * maps into that pre-placed region reservation (no per-page reserve); else it
- * reserves a fresh 4 KiB range for this page.  Returns 0 on success, -1 on
- * error. */
+ * reserves a fresh 4 KiB range for this page.
+ *
+ * 9x · devuelve 0 = copiada, 1 = SALTADA, -1 = error. Antes una pagina
+ * saltada devolvia 0 igual que una copiada, y copy_region contaba `== 0`, asi
+ * que `N pages copied` era el TAMANO DE LA VENTANA y no el trabajo hecho. De
+ * ese contador salio el 64->72->82->89->100 que se leyo como "el fork se
+ * encarece con la sesion" (known-gaps 9q). */
 static seL4_CapRights_t fork_rights_for(lucas_state_t *parent, uintptr_t va);
 static seL4_X86_VMAttributes fork_vmattrs_for(lucas_state_t *parent, uintptr_t va);
 
@@ -83,7 +97,7 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
                                        (void *)page_vaddr);
     /* RESERVED (UINTPTR_MAX) is a marker, not a frame · copying it into the
      * child would hand the child a capability that is not one. */
-    if (!lucas_is_real_frame(p_frame)) return 0;  /* not mapped · skip silently */
+    if (!lucas_is_real_frame(p_frame)) return 1;  /* not mapped · skip silently (9x: skipped, not copied) */
 
     /* Already present in the child?  An earlier overlapping region copied it
      * (e.g. STACK ⊂ LIVE-STACK for a static-ELF fork whose live rsp sits near
@@ -91,7 +105,7 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
      * library's ZF_LOGE("Range not available") AND our own log. */
     if (lucas_is_real_frame(vspace_get_cap(&child->client_vspace_abs,
                                            (void *)page_vaddr)))
-        return 0;
+        return 1;   /* 9x · saltada, no copiada */
 
     /* Allocate + map a fresh frame in the child at the same vaddr.  Reuse the
      * caller's whole-region reservation when given (coalesced · the per-page
@@ -197,6 +211,41 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
      * post-load · the mapping persists). */
     if (!shared_res)
         vspace_free_reservation(&child->client_vspace_abs, local_res);
+
+    /* PROTPRES · give the child the protection the PARENT had on this page.
+     *
+     * Everything above maps the copy seL4_ReadWrite, and it has to: the copy
+     * itself goes through orch's own dup_and_map of the frame, but the child's
+     * reservation is created once for a whole region and cannot carry per-page
+     * rights. So the mapping is narrowed afterwards, which is exactly the idiom
+     * mprotect already uses (seL4_X86_Page_Map over an existing cap · see
+     * lucas_sys_mprotect) and needs no unmap: decodeX86FrameInvocation masks
+     * from the frame cap's own capFVMRights, which is still ReadWrite.
+     *
+     * Without this, fork was a protection laundry. A PROT_NONE page came back
+     * readable in the child and a read-only page came back WRITABLE, so any
+     * mprotect hardening was bypassable by forking -- measured with
+     * src/test/sotOs-protnone: a child mapping its OWN PROT_NONE page dies
+     * (C-status=35584 = 139<<8) while a child reading a page fork copied
+     * survives (A/B-status=0). On Linux all three die.
+     *
+     * A page with no recorded exception returns seL4_ReadWrite and skips the
+     * call, so the common case costs one table scan and no extra invocation. */
+    {
+        extern seL4_CapRights_t lucas_prot_lookup(const lucas_state_t *, uintptr_t);
+        seL4_CapRights_t want = lucas_prot_lookup(parent, page_vaddr);
+        if (want.words[0] != seL4_ReadWrite.words[0]) {
+            int perr = seL4_X86_Page_Map(c_frame, child->client_vspace,
+                                         (seL4_Word)page_vaddr, want,
+                                         seL4_X86_Default_VMAttributes);
+            if (perr) {
+                /* Loud: a child silently running with MORE access than its
+                 * parent is the defect this whole path exists to close. */
+                printf("[fork] PROTPRES remap(0x%lx) failed err=%d · child keeps RW\n",
+                       (unsigned long)page_vaddr, perr);
+            }
+        }
+    }
     return 0;
 }
 
@@ -269,13 +318,18 @@ static int copy_region(lucas_state_t *parent, lucas_state_t *child,
                                                        (void *)start, end - start,
                                                        region_rights, 1);
     reservation_t *res = (region_res.res != NULL) ? &region_res : NULL;
-    int copied = 0;
+    int copied = 0, skipped = 0;
     for (uintptr_t p = start; p < end; p += 4096) {
-        if (copy_page_res(parent, child, p, res, region_rights) == 0) ++copied;
+        int r = copy_page_res(parent, child, p, res, region_rights);
+        if (r == 0) ++copied; else if (r == 1) ++skipped;
     }
     if (!g_orch_quiet)
-    printf("[fork]   region %s: 0x%lx..0x%lx · %d pages copied%s\n",
-           what, (unsigned long)start, (unsigned long)end, copied,
+    /* 9x · se conserva el texto "pages copied" (hay greps colgados de el) y se
+     * agrega lo que faltaba: cuantas se saltaron y de que ventana. */
+    printf("[fork]   region %s: 0x%lx..0x%lx · %d pages copied, %d saltadas"
+           " (ventana %d pag)%s\n",
+           what, (unsigned long)start, (unsigned long)end, copied, skipped,
+           (int)((end - start) / 4096),
            res ? " (coalesced)" : " (per-page)");
     /* LEAK FIX (THE primary one) · the coalesced whole-region reservation was never
      * freed — one leaked allocman node PER REGION PER FORK (DATA/BRK/STACK/LIVE-
@@ -285,7 +339,7 @@ static int copy_region(lucas_state_t *parent, lucas_state_t *child,
      * are mapped (the mappings persist · see copy_page_res / sel4utils elf.c). */
     if (region_res.res != NULL)
         vspace_free_reservation(&child->client_vspace_abs, region_res);
-    return 0;
+    return copied;   /* 9x · paginas vivas copiadas, para la sonda */
 }
 
 /* Share a read-only region from parent into child WITHOUT allocating new
@@ -416,6 +470,8 @@ static void lucas_dup_vfs_handles(lucas_state_t *child)
 }
 
 int64_t sotbox_fork(lucas_state_t *parent) {
+    uint64_t fork_t0 = fork_rdtsc();   /* 9x */
+    int      fork_mmap_live = 0;
     /* PR 11 · synth fork policy gate.
      *
      * If the parent is Tier 2 (shadow / synth), skip the seL4 mechanics
@@ -495,11 +551,27 @@ int64_t sotbox_fork(lucas_state_t *parent) {
 
     /* --- Step 2: shallow-copy parent state, reset owned caps --- */
     *child = *parent;
+    /* Policy is inherited; observations belong to this new process. Keep
+     * them across exec (same process), but never credit a child with reads or
+     * syscall categories exercised only by its parent. */
+    child->pledge_observed   = 0;
+    child->canary_read_count = 0;
     /* Phase C · the COW-lite session id MUST follow the child so a fork+exec'd
      * vim reads back its own `:w` edits within the SSH session.  The `*child =
      * *parent` above already copies it; this explicit line documents the
      * invariant and survives a future switch to a field-by-field copy. */
     child->cow_session       = parent->cow_session;
+    /* `*child = *parent` copied the wayland scratch pool BY VALUE but left every
+     * descriptor's wl pointer aimed at the PARENT's pool.  Re-base onto the
+     * child's own copy -- same slot index, contents already there.  Anything
+     * pointing outside the parent's pool is not ours to alias. */
+    for (int _i = 0; _i < LUCAS_MAX_FDS; ++_i) {
+        lucas_fd_t *_e = &child->fds[_i];
+        if (!_e->wl) continue;
+        long _k = _e->wl - parent->wl_scratch_pool;
+        _e->wl = (_k >= 0 && _k < LUCAS_WL_SCRATCH_SLOTS)
+                 ? &child->wl_scratch_pool[_k] : NULL;
+    }
     /* P2b · arena-backed fork child (closes P2a's B2 leak); acquired after slot alloc. */
     child->arena             = NULL;   /* set below, after sotbox_alloc_slot */
     child->fork_attempts     = 0;      /* do NOT inherit the parent's count (*child=*parent) */
@@ -507,6 +579,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     child->alarm_interval_ns = 0;      /* a child fires a SIGALRM its parent armed          */
     child->marked_for_teardown            = 0;
     child->parent_slot       = parent->slot_index;
+    child->parent_proc_id    = parent->proc_id;
     child->child_storage_idx = local_idx;
     child->text_owner_slot   = -1;     /* set below iff share_region_ro shares TEXT */
     /* child->vka stays the inherited parent value for now; overwritten below
@@ -582,12 +655,15 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     for (int i = 0; i < LUCAS_MAX_FDS; ++i)
         lucas_unix_inherit_fd(child, i);
     child->synthetic_pid   = slot + 1;   /* simple but collision-free for L3b */
-    { extern void sotbox_clear_zombie(int pid); sotbox_clear_zombie(child->synthetic_pid); }
-    /* OBSD- PID-DISPLAY · child gets a display_pid distinct from the parent
+    /* 9w · ya NO se borra el zombie del ocupante anterior de la ranura. Eso era
+     * el bug: el padre que esperaba a ese hijo muerto se quedaba esperando un
+     * numero que nadie producia. La tabla va por proc_id y aquel zombie sigue
+     * siendo cosechable por su padre. */
+    /* OBSD-ζ PID-DISPLAY · child gets a display_pid distinct from the parent
      * (keyed on the child's own synthetic_pid) so the Linux-visible getpid() differs
      * between parent and child · C2 #10 · reproducible-by-design (deterministic
      * · never 0) · SEPARATE PRNG so the ASLR/entropy stream is untouched. */
-    child->display_pid = sotos_pid_display((uint32_t)child->synthetic_pid);
+    child->display_pid = sotbox_pid_display_for(child);   /* 9w · desde proc_id */
     sotbox_set_state(child, SOTBOX_STATE_RUNNING);
     printf("[fork] parent pid=%d → child pid=%d (slot=%d) child_display_pid=%u\n",
            parent->synthetic_pid, child->synthetic_pid, slot,
@@ -715,7 +791,16 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     /* DATA: everything from the RO split to the end of the image — writable,
      * so it must be copied (COW semantics).  Pages the parent never mapped are
      * skipped by copy_region, so an over-wide range costs nothing but is the
-     * difference between a working child and one that faults on a global. */
+     * difference between a working child and one that faults on a global.
+     *
+     * img_lo/img_hi (elf_segments.c) are the REAL span across every PT_LOAD,
+     * not a hardcoded 0x600000..0x800000 guess: the earlier fixed window
+     * silently truncated any image bigger than it, and the child only found
+     * out by faulting on its own globals mid-fork-return.  Measured with
+     * CPython static (~18 MiB image): a forked `pip` child died in
+     * instruction-fetch (VMFault faultIP=0x11f3858, rcx==rip · the syscall
+     * return address) inside the gap the fixed window left unmapped.
+     * Deterministic, 3 of 3 · known-gaps 9n. */
     if (img_hi > ro_end)
         copy_region(parent, child, ro_end, img_hi - ro_end, "DATA");
     /* BRK: heap grown by sbrk/brk */
@@ -782,7 +867,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     }
     /* MMAP: anonymous mappings above LUCAS_MMAP_BASE */
     if (parent->mmap_high_water > 0x40000000UL) {
-        copy_region(parent, child, 0x40000000UL,
+        fork_mmap_live = copy_region(parent, child, 0x40000000UL,
                     parent->mmap_high_water - 0x40000000UL, "MMAP");
     }
     /* WINE-M1 · dynamic-PIE image regions.  The hardcoded 0x400000/0x600000
@@ -947,15 +1032,35 @@ int64_t sotbox_fork(lucas_state_t *parent) {
 
     /* Return child_pid to parent's fault handler.
      * orch_fault_loop writes this into parent's rax and replies normally.
-     * Child and parent are now both live TCBs in the shared-EP table. */
-    return (int64_t)child->synthetic_pid;
+     * Child and parent are now both live TCBs in the shared-EP table.
+     *
+     * PIDUNI · display_pid, not synthetic_pid. This value lands in the guest's
+     * rax and becomes `$!`, so it is a pid and not an index. Returning slot+1
+     * put it in 1..8, which collides with the synthetic /proc persona this same
+     * tree serves (backends_proc.c: 1 init, 2 kthreadd, 3 rcu_gp): the guest
+     * could run `sleep 300 & cat /proc/$!/comm` and be told its own child was
+     * a kernel thread. Two lines, no privilege, no timing.
+     *
+     * display_pid is already computed above and is >= 1000, so it stays well
+     * clear of this function's negative error returns and of the small-integer
+     * space the caller treats as slot arithmetic. kill() and wait4() translate
+     * back at their own boundary (sotbox_pid_arg_to_synthetic). */
+    /* 9x · una linea por fork con lo que cuesta y de que esta hecho. */
+    printf("[fork-costo] pid=%d → %d · %llu Mciclos · mmap-ventana=%lu pag"
+           " · mmap-copiadas=%d · mmaps=%u munmaps=%u\n",
+           parent->synthetic_pid, child->synthetic_pid,
+           (unsigned long long)((fork_rdtsc() - fork_t0) / 1000000ULL),
+           (unsigned long)((parent->mmap_high_water > 0x40000000UL)
+                           ? (parent->mmap_high_water - 0x40000000UL) / 4096 : 0),
+           fork_mmap_live, parent->mmap_calls, parent->munmap_calls);
+    return (int64_t)child->display_pid;
 
 fail_child:
     /* P2b · every post-acquire failure lands here: revoke the child's arena
      * (else it permanently burns 1 of 8 arenas → pool drain under churn) and
      * release the slot + child_storage index. */
     sotbox_set_state(child, SOTBOX_STATE_FAILED);
-    if (child->arena) { sotbox_arena_revoke(child->arena); child->arena = NULL; }
+    if (child->arena) { sotbox_arena_revoke(child->arena, child->synthetic_pid); child->arena = NULL; }
     extern void orch_vspace_window_release(int slot);
     orch_vspace_window_release(slot);
     sotbox_free_slot(slot);
@@ -1019,11 +1124,15 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
 
     /* --- Step 2: shallow-copy, reset owned caps — but KEEP the vspace shared. */
     *child = *parent;
+    /* Match fork: inherit policy/session, start this process's census empty. */
+    child->pledge_observed   = 0;
+    child->canary_read_count = 0;
     child->cow_session       = parent->cow_session;   /* Phase C · inherit the SSH overlay session */
     child->arena             = NULL;
     child->fork_attempts     = 0;
     child->marked_for_teardown = 0;
     child->parent_slot       = parent->slot_index;
+    child->parent_proc_id    = parent->proc_id;
     child->child_storage_idx = local_idx;
     child->text_owner_slot   = -1;     /* shares the WHOLE vspace, not a TEXT cap-copy set */
     child->procd_slot        = 0;
@@ -1084,8 +1193,11 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     for (int i = 0; i < LUCAS_MAX_FDS; ++i)
         lucas_unix_inherit_fd(child, i);
     child->synthetic_pid = slot + 1;
-    { extern void sotbox_clear_zombie(int pid); sotbox_clear_zombie(child->synthetic_pid); }
-    child->display_pid   = sotos_pid_display((uint32_t)child->synthetic_pid);
+    /* 9w · ya NO se borra el zombie del ocupante anterior de la ranura. Eso era
+     * el bug: el padre que esperaba a ese hijo muerto se quedaba esperando un
+     * numero que nadie producia. La tabla va por proc_id y aquel zombie sigue
+     * siendo cosechable por su padre. */
+    child->display_pid   = sotbox_pid_display_for(child);   /* 9w · desde proc_id */
     sotbox_set_state(child, SOTBOX_STATE_RUNNING);
     child->vfork_parent_slot1 = parent->slot_index + 1;   /* 1-based; >0 marks a vfork child */
     printf("[vfork] parent pid=%d → child pid=%d (slot=%d) · SHARED vspace cap=%lu newsp=0x%lx\n",
@@ -1195,8 +1307,17 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
         seL4_TCB_SetPriority(child->client_tcb,
                              simple_get_init_cap(child->simple, seL4_CapInitThreadTCB),
                              seL4_MaxPrio);
-        int ferr = seL4_TCB_SetFlags(child->client_tcb, 0, seL4_TCBFlag_linuxABI).error;
-        if (ferr) printf("[vfork] SetFlags(linuxABI) failed err=%d\n", ferr);
+        /* FAIL CLOSED · a vfork child SHARES the parent's PML4, so a child the
+         * kernel does not route through handleUnknownSyscall is a thread that
+         * can invoke caps while sitting in the parent's address space. This used
+         * to print and continue. fail_child clears the vspace owner first, so
+         * jumping from inside this block is safe. */
+        int ferr = lucas_set_linuxabi(child->client_tcb, "vfork child tcb");
+        if (ferr) {
+            printf("[vfork] REFUSING to start an uncontained child in the "
+                   "parent's vspace\n");
+            goto fail_child;
+        }
     }
     orch_set_vspace_owner(NULL);
 
@@ -1246,7 +1367,10 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
                                                         : parent->client_tcb,
                           cslot, LUCAS_PARK_VFORK, 1);
         sotbox_set_state(parent, SOTBOX_STATE_WAITING_FOR_VFORK);
-        parent->vfork_child_pid   = child->synthetic_pid;
+        /* PIDUNI · this is written straight into the parent's rax by
+         * sotbox_vfork_resume_parent, so it is the guest-visible pid for the
+         * same reason fork's return is. The resume site needs no change. */
+        parent->vfork_child_pid   = (int)child->display_pid;
         parent->vfork_parent_tcb  = parent->cur_fault_tcb ? parent->cur_fault_tcb
                                                           : parent->client_tcb;
     }
@@ -1283,7 +1407,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
 fail_child:
     orch_set_vspace_owner(NULL);
     sotbox_set_state(child, SOTBOX_STATE_FAILED);
-    if (child->arena) { sotbox_arena_revoke(child->arena); child->arena = NULL; }
+    if (child->arena) { sotbox_arena_revoke(child->arena, child->synthetic_pid); child->arena = NULL; }
     extern void orch_vspace_window_release(int slot);
     orch_vspace_window_release(slot);
     sotbox_free_slot(slot);

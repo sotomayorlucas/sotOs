@@ -61,6 +61,8 @@ typedef enum {
     SG_EV_LIFECYCLE_STATE       = 25, /* sottrace · sotbox lifecycle state old->new */
     SG_EV_INPUT_CADENCE         = 26, /* sottrace · one attacker input LINE, with its typing shape */
     SG_EV_LATERAL_PIVOT         = 27, /* sottrace · attacker pivoted to a neighbour (decoy host) */
+    SG_EV_PRIVOP_ATTEMPT        = 28, /* lucas · guest reached for the kernel surface (module load, mount, ptrace, bpf, reboot) */
+    SG_EV_CRED_CHANGE           = 29, /* lucas · guest changed credentials (the setuid / setgid / setgroups family) */
 } sotguard_event_type_t;
 
 /* SG_EV_INPUT_CADENCE flags (detail.cadence.flags). */

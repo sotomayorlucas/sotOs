@@ -2,7 +2,7 @@
 # sotOs · differential-fidelity harness (BHEU rigor backbone).
 #
 # Runs an identical fingerprint-probe battery on (a) a REAL alpine:3.20 (podman)
-# and (b) sotOs (boot + demo-injection + serial capture), normalizes volatile
+# and (b) sotOs (boot + fidelity scenario + serial capture), normalizes volatile
 # fields, and diffs per-probe.  Every divergence is a candidate fingerprint.
 #
 # The success metric is NOT "match count" (sotOs is a coherent 1-core Alpine VM;
@@ -20,15 +20,22 @@
 #   wsl -d podman-machine-default podman run --rm alpine:3.20 sh -c "$(cat ...)" > build/fp-ref.txt
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
+if [ "${SOTOS_GATE_ACTIVE:-}" != fidelity ]; then
+    exec python3 tools/run/gate.py fidelity "$@"
+fi
+source tools/run/gate-runtime.sh
 MODE="${1:-all}"
-REF=build/fp-ref.txt          # generated artifact (build/ is gitignored)
-SOT=/tmp/fp-sot.txt
-SRC=src/sotshell/main.c
+REF="$GATE_DIR/fp-ref.txt"
+SOT="$GATE_DIR/fp-sot.txt"
+REF_CACHE=build/fp-ref.txt
+# Preserve the reusable reference independently of this run's capture.
+if [ -f "$REF_CACHE" ]; then
+    cp -- "$REF_CACHE" "$GATE_DIR/fp-ref.previous.txt" || exit 2
+    cp -- "$REF_CACHE" "$REF" || exit 2
+fi
 
-# Probe battery · ONE line (≤ ~340 chars · fits cmd_exec_real's 368-byte argv pool
-# as a single busybox `sh -c`).  @FP-<label> markers section the output.  Keep this
-# in sync with the perl-injected copy in capture_sot below.
-BATTERY='echo @FP-uname; uname -a; echo @FP-osrel; cat /etc/os-release; echo @FP-alpinerel; cat /etc/alpine-release; echo @FP-nproc; nproc; echo @FP-cpu; cat /proc/cpuinfo; echo @FP-mem; cat /proc/meminfo; echo @FP-kver; cat /proc/version; echo @FP-sysrel; cat /proc/sys/kernel/osrelease; echo @FP-id; id; echo @FP-END'
+# Use the same single command for the Alpine reference and the guest prefix.
+BATTERY=$(python3 tools/build/demo_scenario.py command fidelity) || exit 2
 
 normalize() {
     sed -E \
@@ -52,6 +59,8 @@ capture_ref() {
     fi
     echo "[fp] capturing REAL alpine:3.20 reference via podman -> $REF"
     podman run --rm alpine:3.20 sh -c "$BATTERY" > "$REF" 2>&1
+    mkdir -p build
+    cp -- "$REF" "$REF_CACHE" || return 2
     echo "[fp] reference: $(wc -l < "$REF") lines"
 }
 
@@ -59,26 +68,19 @@ capture_sot() {
     if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
         echo "[fp] BLOCKED: a QEMU is live (sotfs.img lock)."; return 3
     fi
-    local BAK=/tmp/fp-main.c.bak
-    cp "$SRC" "$BAK" || return 2           # snapshot WITH uncommitted edits
-    trap '[ -f /tmp/fp-main.c.bak ] && cp /tmp/fp-main.c.bak '"$SRC"' && rm -f /tmp/fp-main.c.bak' RETURN
-    if ! grep -q 'FP-INJECT' "$SRC"; then
-      perl -0pi -e 's/(static const char \*demo_commands\[\] = \{\n)/$1        "echo \@FP-uname; uname -a; echo \@FP-osrel; cat \/etc\/os-release; echo \@FP-alpinerel; cat \/etc\/alpine-release; echo \@FP-nproc; nproc; echo \@FP-cpu; cat \/proc\/cpuinfo; echo \@FP-mem; cat \/proc\/meminfo; echo \@FP-kver; cat \/proc\/version; echo \@FP-sysrel; cat \/sys\/kernel\/osrelease; echo \@FP-id; id; echo \@FP-END",   \/* FP-INJECT *\/\n/' "$SRC"
-    fi
-    grep -q 'FP-INJECT' "$SRC" || { echo "[fp] inject failed"; return 2; }
     echo "[fp] rebuilding (fresh sotfs.img)..."
-    rm -f build/images/sotfs.img
-    just build > /tmp/fp-build.log 2>&1 || { echo "[fp] build FAILED"; tail -8 /tmp/fp-build.log; return 2; }
+    gate_archive_disk || { echo "[fp] cannot preserve the previous disk"; return 2; }
+    SOTOS_DEMO_SCENARIO=fidelity just build > "$BUILD_LOG" 2>&1 || { echo "[fp] build FAILED"; tail -8 "$BUILD_LOG"; return 2; }
     local ACCEL; ACCEL=$(test -w /dev/kvm && echo "-enable-kvm -cpu host" || echo "-accel tcg -cpu max")
     echo "[fp] booting sotOs ($ACCEL)..."
-    rm -f "$SOT.raw"
-    timeout 600 qemu-system-x86_64 -m 2048 -display none -serial stdio $ACCEL \
+    gate_start_qemu 600 -m 2048 -display none -serial stdio $ACCEL \
         -kernel build/images/kernel-x86_64-pc99 \
         -initrd build/images/sotOs-root-image-x86_64-pc99 \
         -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 \
         -device virtio-blk-pci,drive=sd0 \
         -netdev user,id=net0 -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
         < /dev/null > "$SOT.raw" 2>&1
+    gate_wait_qemu || true
     LC_ALL=C grep -aE '@FP-|guest:' "$SOT.raw" | sed -E 's/^.*guest:[0-9]+[^ ]* //' > "$SOT"
     echo "[fp] sotOs: $(wc -l < "$SOT") probe lines ($(wc -l < "$SOT.raw") serial lines)"
 }

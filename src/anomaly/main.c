@@ -41,7 +41,8 @@
 int g_wal_attached = 0;
 static seL4_CPtr g_sotfs_wal_ep = 0;
 
-static void anomaly_wal_log_ev(const sotfs_wal_payload_anomaly_ev_t *p) {
+static void __attribute__((unused))
+anomaly_wal_log_ev(const sotfs_wal_payload_anomaly_ev_t *p) {
     if (!g_wal_attached || g_sotfs_wal_ep == 0 || p == NULL) return;
     _Static_assert(sizeof(sotfs_wal_payload_anomaly_ev_t) == 24,
                    "anomaly_ev must remain 24 B for 3-MR packing");
@@ -64,6 +65,29 @@ static void anomaly_wal_log_ev(const sotfs_wal_payload_anomaly_ev_t *p) {
 #define ANOMALY_T1_THRESHOLD 20u
 #define ANOMALY_T2_THRESHOLD 40u
 
+/* Kind → name, for the operator log.  The event line printed "kind=19" and
+ * left whoever was reading it to go look the number up in orch/proto.h; the
+ * whole point of an operator timeline is that it reads without a decoder. */
+static const char *anomaly_kind_name(int kind) {
+    switch (kind) {
+        case ANOMALY_EV_WRITE:            return "write";
+        case ANOMALY_EV_OPERATOR_PROMOTE: return "operator-promote";
+        case ANOMALY_EV_PLEDGE_VIOLATION: return "pledge-violation";
+        case ANOMALY_EV_NET_PRECOMMIT:    return "net-precommit";
+        case ANOMALY_EV_CURVATURE:        return "curvature";
+        case ANOMALY_EV_DNS_HIT:          return "dns-hit";
+        case ANOMALY_EV_TCP_OPEN:         return "tcp-open";
+        case ANOMALY_EV_MSYSCALL:         return "msyscall";
+        case ANOMALY_EV_CRED_ACCESS:      return "cred-access";
+        case ANOMALY_EV_UNLINK:           return "unlink";
+        case ANOMALY_EV_EXEC:             return "exec";
+        case ANOMALY_EV_PRIVOP_ATTEMPT:   return "privop-attempt";
+        case ANOMALY_EV_CRED_CHANGE:      return "cred-change";
+        case ANOMALY_EV_PERSISTENCE_INSTALL: return "persistence-install";
+        default:                          return "?";
+    }
+}
+
 /* Per-kind base weights.  Contributions are EVENT COUNTS (1 per event),
  * never byte counts.  unlink burst escalation is computed in
  * anomaly_handle_sync from the per-pid run counter, not here. */
@@ -72,12 +96,37 @@ static uint32_t anomaly_weight(int kind) {
         case ANOMALY_EV_WRITE:        return 1;
         case ANOMALY_EV_UNLINK:       return 2;   /* base · escalates by burst */
         case ANOMALY_EV_EXEC:         return 8;
+        /* Credential manipulation.  Not an instant escalator: a single `su`
+         * makes three of these (setgroups, setgid, setuid), and at this weight
+         * that reaches 24 — over the Tier-1 threshold of 20, under the Tier-2
+         * threshold of 40.  So one credential switch makes the box suspect and
+         * sustained manipulation escalates, which is the behaviour a honeypot
+         * wants: the guest is already root, so a setuid is interesting rather
+         * than alarming on its own. */
+        case ANOMALY_EV_CRED_CHANGE:  return 8;
         case ANOMALY_EV_CRED_ACCESS:  return 15;
+        /* Instalacion de persistencia · el IOC menos ambiguo que ve este
+         * sistema. El sitio esta gateado a Tier 2, asi que esto NO promueve:
+         * cuando dispara la caja ya esta ahi. El peso es para el score y para
+         * que la sesion quede marcada, no para fingir una promocion. */
+        case ANOMALY_EV_PERSISTENCE_INSTALL: return ANOMALY_T1_THRESHOLD;
         case ANOMALY_EV_NET_PRECOMMIT:
         case ANOMALY_EV_CURVATURE:
         case ANOMALY_EV_DNS_HIT:
         case ANOMALY_EV_TCP_OPEN:
-        case ANOMALY_EV_MSYSCALL:     return ANOMALY_T2_THRESHOLD; /* instant T2 */
+        case ANOMALY_EV_MSYSCALL:
+        /* A guest reaching for the kernel surface is the least ambiguous
+         * signal this system receives: no legitimate workload in a honeypot
+         * loads a module, mounts a filesystem or reboots the host.  It carries
+         * the same weight as the other single-event escalators.
+         *
+         * That weight is what this event contributes, NOT the tier that
+         * results — the score is cumulative per synthetic_pid and the demo
+         * battery reuses pid 1 for every sotbox in slot 0, so the tier a given
+         * event produces depends on what that pid has already accumulated.
+         * Observed on a headless boot: the probe's first init_module promoted
+         * pid 1 from Tier 0 to Tier 1. */
+        case ANOMALY_EV_PRIVOP_ATTEMPT: return ANOMALY_T2_THRESHOLD;
         default:                       return 0;
     }
 }
@@ -159,13 +208,41 @@ static void anomaly_procd_set_tier(seL4_CPtr procd_ep,
 static int anomaly_handle_sync(int pid, int kind, seL4_Word mr2,
                                 uint32_t lucas_count, uint32_t pd_slot) {
     if (pid < 1 || pid >= 16) return 0;
+    /* FRESH-TENANT RESET · dos senales, y hasta 2026-08-26 habia UNA sola.
+     *
+     * La unica era: el contador monotonico de lucas (st->write_count) retrocede
+     * respecto del guardado. Funciona, y se le escapa una clase entera de caja:
+     * LA QUE NO ESCRIBE. write_count solo sube con writes a un fd >= 3, asi que
+     * una caja que crea archivos y los borra manda lucas_count = 0 en cada
+     * evento, el `!= 0` la saca, y la caja HEREDA el score y el applied_tier del
+     * inquilino anterior de esa ranura de pid.
+     *
+     * Medido, y en la direccion peligrosa. El fixture de ransomware (que a
+     * proposito no escribe un byte) tomo el pid 1 despues de anomaly-test, que
+     * habia dejado applied_tier=2. Entonces `target > applied_tier` fue falso en
+     * los ocho borrados: ni una linea de promocion, ni una llamada a
+     * procd_set_tier, y la caja borro los ocho archivos sin que nada la tocara.
+     * El motor tenia anotado que ya la habia contenido. No la habia contenido.
+     * `[ransom] originals deleted ok=8 contained=0`.
+     *
+     * La segunda senal no necesita plumbing nuevo: procd_slot ya viaja en MR(4)
+     * y ya se guarda. Es unico por spawn (230 spawns en un arranque, ranuras
+     * 1..N sin repetir), o sea que es la identidad de inquilino que el contador
+     * de writes intentaba aproximar. Se resetea si CUALQUIERA de las dos
+     * dispara; la vieja se queda porque cubre el caso en que el announce a
+     * procd fallo y procd_slot es 0. */
+    int fresh_tenant = 0;
+    if (pd_slot != 0 && anomaly_procd_slots[pid] != 0 &&
+        pd_slot != anomaly_procd_slots[pid])
+        fresh_tenant = 1;   /* otro sotbox tomo esta ranura de pid */
+    if (lucas_count != 0 && lucas_count < anomaly_write_counts[pid])
+        fresh_tenant = 1;   /* el contador monotonico retrocedio */
     if (pd_slot != 0) anomaly_procd_slots[pid] = pd_slot;
-    /* fresh-tenant reset · lucas's per-state monotonic counter dropping
-     * below the stored value means a new sotbox took this slot. */
-    if (lucas_count != 0 && lucas_count < anomaly_write_counts[pid]) {
+    if (fresh_tenant) {
         anomaly_score[pid] = 0; anomaly_applied_tier[pid] = 0;
         anomaly_unlink_run[pid] = 0; anomaly_events_since_unlink[pid] = 0;
         anomaly_promoted[pid] = false;
+        anomaly_write_counts[pid] = 0;
     }
     anomaly_write_counts[pid] = (lucas_count != 0) ? lucas_count
                                                     : anomaly_write_counts[pid] + 1;
@@ -191,6 +268,9 @@ static int anomaly_handle_sync(int pid, int kind, seL4_Word mr2,
         case ANOMALY_EV_WRITE:
         case ANOMALY_EV_CRED_ACCESS:
         case ANOMALY_EV_EXEC:
+        case ANOMALY_EV_PRIVOP_ATTEMPT:
+        case ANOMALY_EV_CRED_CHANGE:
+        case ANOMALY_EV_PERSISTENCE_INSTALL:
             /* Non-unlink scored event ages the unlink-burst window so
              * spaced cleanup deletes decay instead of escalating. */
             anomaly_events_since_unlink[pid]++;
@@ -253,6 +333,17 @@ int main(int argc, char *argv[]) {
         seL4_MessageInfo_t info = seL4_Recv(recv_ep, &badge);
         seL4_Word op = seL4_MessageInfo_get_label(info);
 
+        /* §5e · the badge came out of seL4_Recv and was thrown away. root
+         * mints this endpoint into orch carrying BADGE_ORCH_ANOMALY_EVENT, so
+         * anything arriving without it is not orch · and this process decides
+         * tier promotions, so who is telling it is not a detail. */
+        if (badge != BADGE_ORCH_ANOMALY_EVENT) {
+            printf("[anomaly-ext] event badge=0x%lx (expected 0x%x) · refused\n",
+                   (unsigned long)badge, BADGE_ORCH_ANOMALY_EVENT);
+            seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+            continue;
+        }
+
         if (op != ORCH_OP_ANOMALY_EVENT) {
             printf("[anomaly-ext] unknown op=%lu · ignoring\n", (unsigned long)op);
             seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
@@ -264,8 +355,8 @@ int main(int argc, char *argv[]) {
         int kind = (int)seL4_GetMR(1);
         seL4_Word arg = seL4_GetMR(2);
 
-        printf("[anomaly-ext] event pid=%d kind=%d arg=%lu\n",
-               pid, kind, (unsigned long)arg);
+        printf("[anomaly-ext] event pid=%d kind=%d(%s) arg=%lu\n",
+               pid, kind, anomaly_kind_name(kind), (unsigned long)arg);
 
         /*  · PR 4 · WAL mirror is INTENTIONALLY NOT performed here.
          * Calling seL4_Call(g_sotfs_wal_ep) inside this loop would
@@ -473,8 +564,17 @@ int main(int argc, char *argv[]) {
          * it locally (no orch_ep callback · that avoids the orch-blocked
          * deadlock).  WRITE/CRED/UNLINK are emitted today; EXEC lands in
          * PR 5. */
+        /* PRIVOP_ATTEMPT / CRED_CHANGE / PERSISTENCE_INSTALL are emitted with
+         * anomaly_forward_sync() too, and lucas reads the target tier from
+         * MR(0) of the reply.  They used to be missing from this list, fell
+         * through to the zero-length "reply immediately" below, and lucas then
+         * read back its OWN request MR(0) -- the synthetic pid -- as the target
+         * tier: pid 3 was "promoted" Tier 2 -> 3 by apk's mount(/proc) probe,
+         * which silently disabled every `tier == 2` rule for that box. */
         if (kind == ANOMALY_EV_WRITE || kind == ANOMALY_EV_UNLINK ||
-            kind == ANOMALY_EV_CRED_ACCESS || kind == ANOMALY_EV_EXEC) {
+            kind == ANOMALY_EV_CRED_ACCESS || kind == ANOMALY_EV_EXEC ||
+            kind == ANOMALY_EV_PRIVOP_ATTEMPT || kind == ANOMALY_EV_CRED_CHANGE ||
+            kind == ANOMALY_EV_PERSISTENCE_INSTALL) {
             uint32_t lucas_count = (uint32_t)seL4_GetMR(3);
             uint32_t pd_slot     = (uint32_t)seL4_GetMR(4);
             int sync_target = anomaly_handle_sync(pid, kind, seL4_GetMR(2),

@@ -1,0 +1,50 @@
+# sotOs · pinned external dependencies.
+#
+# Single source of truth for bootstrap.sh AND .github/workflows/smoke.yml.
+# Before this file existed, each cloned https://github.com/seL4/<repo> with
+# `git clone --depth 1` and no ref, and CI re-implemented the whole sequence
+# by hand — so two builds of the same sotOs commit made on different days could
+# incorporate different kernel, library and tool revisions, and nothing
+# anywhere recorded which ones had been used.  That is why no released
+# certificate can name the kernel it was validated against.
+#
+# HONEST PROVENANCE NOTE.  These SHAs ESTABLISH a pin as of 2026-08-22; they do
+# NOT recover the revisions the v1.0-v1.5 evidence was produced against.  Those
+# are unrecoverable: no manifest, changelog or build record ever captured them.
+# Everything from this commit forward is reproducible; everything before it is
+# not, and no document should claim otherwise.
+#
+# To move a pin: update the SHA here, rebuild, re-run the gates, and record the
+# bump in CHANGELOG.md.  Never edit a revision in bootstrap.sh or in CI.
+#
+# Format · one record per line, whitespace-separated, '#' starts a comment:
+#   git   <dir-under-external>  <url>                              <commit-sha>
+#   sha256 <label>              <url>                              <hex-digest>
+
+# ---- seL4 stack ------------------------------------------------------------
+git kernel      https://github.com/seL4/seL4         1326364bc9135d9445d936ebc01e38a402c1f4c6
+git seL4_libs   https://github.com/seL4/seL4_libs    d8abd95e7114c852f6636e3084eb1f66091a75ee
+git util_libs   https://github.com/seL4/util_libs    6e55b3c62687779692150e1de411ce61b9d2919a
+git musllibc    https://github.com/seL4/musllibc     b0005f86fecbd6d0257b15363a5b013446914265
+git seL4_tools  https://github.com/seL4/seL4_tools   7dd5ba144b1fecf1358a12d2bef3eb365aab35c7
+git sel4runtime https://github.com/seL4/sel4runtime  86489cf6efab9f314964e79468c036e9035394c7
+
+# lwIP upstream source · util_libs/liblwip is only the seL4 CMake glue; the
+# real stack (src/core/tcp.c, src/api sockets) lives here.  Omitting this clone
+# is what made every CI run since 2026-06-16 die at `just configure` with
+# "No SOURCES given to target: lwip".
+git lwip        https://github.com/seL4/lwip         4599f551dead9eac233b91c0b9ee5879f5d0620a
+
+# ---- tarballs --------------------------------------------------------------
+# BearSSL 0.6 · already fatally verified before this file existed; recorded
+# here so every dependency has one home.
+sha256 bearssl https://bearssl.org/bearssl-0.6.tar.gz 6705bba1714961b41a728dfc5debbe348d2966c117649392f8c8139efc83ff14
+
+# python-build-standalone · CPython 3.12.13 x86_64-unknown-linux-musl.
+# Digest taken from the release's own SHA256SUMS.  Both scripts/fetch-python.sh
+# and scripts/build-python-stdlib-zip.sh pull THIS tarball and, until now,
+# neither verified it — ~30 MB of executable code fetched over the network with
+# no integrity check, in the build of a security product.  (The sha256 those
+# scripts did compare is the POST-strip binary, which legitimately varies with
+# the local binutils; that comparison stays a warning, this one is fatal.)
+sha256 cpython https://github.com/astral-sh/python-build-standalone/releases/download/20260510/cpython-3.12.13%2B20260510-x86_64-unknown-linux-musl-lto%2Bstatic-full.tar.zst c73f9d154e8f6de23575240dd2260e11269e929cf13d44a1ea427cc669aec3a1

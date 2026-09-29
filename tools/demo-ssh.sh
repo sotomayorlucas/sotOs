@@ -1,134 +1,144 @@
 #!/usr/bin/env bash
-# sotOs · turnkey SSH DECEPTION DEMO.
-#
-#   bash tools/demo-ssh.sh            # STANDALONE: boot a host + attack it + narrate both views
-#   bash tools/demo-ssh.sh attack     # COMBO: attack an ALREADY-RUNNING instance (your
-#                                     #   `just run-interactive` window) — no boot, no kill.
-#                                     #   Watch the operator window (F12 → `watch`) for the
-#                                     #   live TRUTH feed while this drives the attacker.
-#
-# Narrates the two views that make the demo land:
-#   • THE LIE   — what the attacker saw   (client transcript: honey accounts,
-#                 fake prod hostname, "Permission denied" on tamper)
-#   • THE TRUTH — what sotOs did/recorded (serial: SSH persona + credential
-#                 capture, canary reads = bait taken, write containment)
-# STANDALONE is self-verifying: PASS iff the host DECEIVED + CONTAINED + RECORDED.
+# sotOs · real SSH recon with separate client/operator evidence.
+# Usage: demo-ssh.sh [attack]. Attack uses an existing host and checks only
+# client observations; containment/recording require operator review.
+# Exit: 0 observations complete, 1 failure/tell, 2 incomplete/inconclusive.
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
-
 MODE="${1:-standalone}"
-PORT=18022
-SLOG=/tmp/sotos-demo-ssh-serial.log     # the operator's view (serial · standalone only)
-CLOG=/tmp/sotos-demo-ssh-client.log     # the attacker's view (ssh client)
-ASK=/tmp/sotos-demo-askpass.sh
-
-if [ -t 1 ]; then B=$'\e[1m'; DIM=$'\e[2m'; R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; C=$'\e[36m'; Z=$'\e[0m'
-else B=; DIM=; R=; G=; Y=; C=; Z=; fi
-say(){ printf '%s\n' "$*"; }
-rule(){ printf '%s\n' "════════════════════════════════════════════════════════════════"; }
+[[ "$MODE" == standalone || "$MODE" == attack ]] || { echo 'usage: demo-ssh.sh [attack]'; exit 2; }
+PORT="${DEMO_SSH_PORT:-18022}"
+[[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT > 0 && PORT < 65536 )) || { echo 'invalid DEMO_SSH_PORT'; exit 2; }
+SLOG="${DEMO_SSH_SERIAL_LOG:-/tmp/sotos-demo-ssh-serial.log}"
+CLOG="${DEMO_SSH_CLIENT_LOG:-/tmp/sotos-demo-ssh-client.log}"
+ASK=$(mktemp /tmp/sotos-demo-askpass-XXXXXX) || exit 2
+QPID=""
+cleanup() {
+    if [[ -n "$QPID" ]]; then kill "$QPID" 2>/dev/null || true; fi
+    rm -f "$ASK"
+}
+trap cleanup EXIT
+printf '#!/bin/sh\necho hunter2\n' > "$ASK"
+chmod +x "$ASK"
 rm -f "$CLOG"
-
-rule; say "${B}  sotOs · SSH DECEPTION DEMO${Z}  ${DIM}(${MODE})${Z}"; rule
-
-if [ "$MODE" = attack ]; then
-  # COMBO · attack an already-running instance (operator's run-interactive).
-  # NB: do NOT pre-probe the port with a bare TCP connect — a half-open connect
-  # that never completes the SSH banner leaves a zombie the honeypot retransmits;
-  # just let ssh (below) connect for real.  ssh's ConnectTimeout handles down.
-  say "${C}[1/3]${Z} Targeting the running deception host on :${PORT}…"
-  say "      ${DIM}(driving a real ssh attacker · watch the operator window: F12 → 'watch')${Z}"
-else
-  # STANDALONE · boot our own host (refuse to fight an operator QEMU for the lock).
-  if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
-    say "${R}[demo] a QEMU is already running.${Z}  For the live combo run:  ${B}just demo-ssh attack${Z}"
-    say "       (that drives the attacker against your running run-interactive window instead of booting)"
-    exit 3
-  fi
-  for t in build/images/kernel-x86_64-pc99 build/images/sotfs.img build/images/sotOs-root-image-x86_64-pc99; do
-    [ -f "$t" ] || { say "${R}[demo] missing $t · run 'just build'${Z}"; exit 2; }; done
-  rm -f "$SLOG"
-  say "${C}[1/4]${Z} Booting the deception host (SSH honeypot on :${PORT})…"
-  timeout 240 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
-    -kernel build/images/kernel-x86_64-pc99 -initrd build/images/sotOs-root-image-x86_64-pc99 \
-    -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 \
-    -netdev user,id=net0,hostfwd=tcp::18080-:80,hostfwd=tcp::${PORT}-:22,hostfwd=tcp::18443-:443 \
-    -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 < /dev/null > "$SLOG" 2>&1 &
-  QPID=$!; trap 'kill $QPID 2>/dev/null' EXIT
-  for i in $(seq 1 60); do LC_ALL=C grep -qaE 'N2 inbound LISTEN' "$SLOG" && break; sleep 1; done
-  LC_ALL=C grep -qaE 'N2 inbound LISTEN' "$SLOG" || { say "${R}[demo] FAIL · :22 never came up${Z}"; exit 1; }
-  say "      ${G}✓${Z} :22 LISTEN — SSH persona online"
-  sleep 2
-fi
-
-# ---- the attacker: a real ssh -tt recon session -----------------------------
-STEP=$([ "$MODE" = attack ] && echo "2/3" || echo "2/4")
-say "${C}[$STEP]${Z} Attacker connects over SSH and runs recon…"
-say "      ${DIM}(real ssh -tt · password auth · 3rd try lets them 'in')${Z}"
-printf '#!/bin/sh\necho hunter2\n' > "$ASK"; chmod +x "$ASK"
-( sleep 3;  printf 'whoami\n';   sleep 2; printf 'id\n';        sleep 2;
-  printf 'uname -a\n';           sleep 2; printf 'cat /etc/passwd\n'; sleep 3;
-  printf 'cat /etc/passwd | grep root\n'; sleep 3;
-  printf 'echo BACKDOOR > /etc/cron.d/persist\n'; sleep 3;
-  printf 'exit\n'; sleep 4 ) | \
-  timeout 90 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
-  ssh -tt -p "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-    -o PreferredAuthentications=password -o PubkeyAuthentication=no \
-    -o NumberOfPasswordPrompts=3 -o ConnectTimeout=15 root@127.0.0.1 > "$CLOG" 2>&1 || true
-sleep 2
-
-# ---- THE LIE (what the attacker saw · from the client transcript) -----------
-cg(){ LC_ALL=C grep -ac "$1" "$CLOG"; }
-sg(){ [ -f "$SLOG" ] || { echo 0; return; }; LC_ALL=C grep -ac "$1" "$SLOG"; }  # grep -c prints the count even on 0 (exit 1) — no `|| echo 0` (it double-prints)
-STEP=$([ "$MODE" = attack ] && echo "3/3" || echo "3/4")
-say "${C}[$STEP]${Z} ${B}THE LIE${Z} — what the attacker saw:"
-saw_passwd=0; saw_idun=0; saw_deny=0
-[ "$(cg 'root:x:0:0')" -ge 1 ] && { saw_passwd=1; say "      ${Y}\$ cat /etc/passwd${Z}   → honey accounts ($(LC_ALL=C grep -ac '^[a-z].*:x:[0-9]' "$CLOG") users · root:x:0:0…)"; }
-[ "$(cg 'uid=')"   -ge 1 ] && { saw_idun=1; say "      ${Y}\$ id${Z}                → $(LC_ALL=C grep -aoE 'uid=[0-9].*' "$CLOG" | head -1)"; }
-[ "$(cg 'Linux')"  -ge 1 ] && { saw_idun=1; say "      ${Y}\$ uname -a${Z}          → $(LC_ALL=C grep -aoE 'Linux [^ ]+ .*' "$CLOG" | head -1 | cut -c1-52)…"; }
-{ [ "$(cg 'denied')" -ge 1 ] || [ "$(cg 'Read-only')" -ge 1 ]; } && { saw_deny=1; say "      ${Y}\$ echo BACKDOOR > /etc/cron.d/persist${Z} → ${R}Permission denied${Z}"; }
-
-# ---- THE TRUTH --------------------------------------------------------------
-if [ "$MODE" = attack ]; then
-  say "      ${B}THE TRUTH${Z} is streaming LIVE in the operator window → ${B}F12 → watch${Z}"
-  say "      ${DIM}(cred capture · canary reads · write containment · all recorded by sottrace)${Z}"
-else
-  cred=$(LC_ALL=C grep -aoE 'SSH cred conn=[0-9]+ user=[^ ]+ pass=[^ ]+' "$SLOG" | head -1)
-  ncanary=$(sg '\[canary\] pid=')
-  say "${C}[4/4]${Z} ${B}THE TRUTH${Z} — what sotOs did (the operator's view):"
-  [ "$(sg 'N2 inbound LISTEN')" -ge 1 ] && say "      ${G}⇄ INBOUND${Z}    SSH persona served the connection"
-  if [ -n "$cred" ]; then
-    u=$(printf '%s' "$cred" | sed -E 's/.*user=([^ ]+).*/\1/'); p=$(printf '%s' "$cred" | sed -E 's/.*pass=([^ ]+).*/\1/')
-    say "      ${G}🔑 CRED CAPTURE${Z} attacker creds logged: user=${B}${u}${Z} pass=${B}${p}${Z}"
-  fi
-  [ "$ncanary" -ge 1 ] && say "      ${G}⚠ CANARY${Z}     attacker read the honey passwd — took the bait (${ncanary}×)"
-  { [ "$(sg '\[silenced\]')" -ge 1 ] || [ "$(sg 'ISOLATED_WRITE_DROP')" -ge 1 ] || [ "$saw_deny" -ge 1 ]; } \
-    && say "      ${G}⛔ CONTAINED${Z}  the tamper write was blocked + recorded (Tier-2 isolated)"
-  say "      ${DIM}(serial: $SLOG · client: $CLOG)${Z}"
-fi
-
-# ---- verdict ----------------------------------------------------------------
+say() { printf '%s\n' "$*"; }
+rule() { say '════════════════════════════════════════════════════════════════'; }
 rule
-deceived=$(( saw_passwd && saw_idun ))
-if [ "$MODE" = attack ]; then
-  if [ "$deceived" -eq 1 ] && [ "$saw_deny" -eq 1 ]; then
-    say "${G}${B}  DECEPTION DEMO: PASS${Z} — attacker ${G}deceived${Z} + ${G}contained${Z}.  Truth → operator's ${B}watch${Z}."
-    rule; exit 0
-  fi
-  say "${R}${B}  DECEPTION DEMO: INCOMPLETE${Z}  deceived=$deceived contained=$saw_deny"
-  if grep -qaiE 'timed out|refused|closed by remote' "$CLOG"; then
-    say "  the ssh session didn't complete — is the host up with the :${PORT} forward?"
-    say "  restart it from this branch:  ${B}just run-interactive${Z}  (then retry)"
-  fi
-  say "  (client: $CLOG)"; rule; exit 1
+say "sotOs · SSH DECEPTION DEMO ($MODE)"
+rule
+
+if [[ "$MODE" == attack ]]; then
+    # Inspect the listener without connecting. The previous bare TCP probe
+    # created an incomplete SSH peer. The real SSH client now connects first.
+    if command -v ss >/dev/null 2>&1; then
+        listeners=$(ss -H -ltn "sport = :$PORT") || { say 'INCONCLUSIVE · cannot inspect local listener'; exit 2; }
+        if [[ -z "$listeners" ]]; then
+            say "[demo] no local listener on :$PORT."
+            say "Open 'just run-demo' and wait for sotos>, or run this script without attack."
+            exit 2
+        fi
+    fi
+    say "[1/3] Targeting the existing host on :$PORT; run watch in the operator serial console."
+else
+    if ps -C qemu-system-x86_64 --no-headers >/dev/null 2>&1; then
+        say '[demo] QEMU is already running. Use: just demo-ssh attack'
+        exit 2
+    fi
+    if [[ -f build/CMakeCache.txt ]] && grep -q '^SOTOS_DEMO_FULL:BOOL=ON' build/CMakeCache.txt; then
+        say '[demo] FULL build: other fixtures may add faults; build-lean isolates the SSH demo.'
+    fi
+    for path in build/images/kernel-x86_64-pc99 build/images/sotfs.img build/images/sotOs-root-image-x86_64-pc99; do
+        [[ -f "$path" ]] || { say "[demo] missing $path; run just build"; exit 2; }
+    done
+    say "[1/4] Booting standalone host on :$PORT…"
+    timeout 240 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
+      -kernel build/images/kernel-x86_64-pc99 -initrd build/images/sotOs-root-image-x86_64-pc99 \
+      -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 -device virtio-blk-pci,drive=sd0 \
+      -netdev user,id=net0,hostfwd=tcp::$PORT-:22 \
+      -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 < /dev/null > "$SLOG" 2>&1 &
+    QPID=$!
+    for i in $(seq 1 60); do
+        LC_ALL=C grep -qaF 'N2 inbound LISTEN' "$SLOG" && break
+        kill -0 "$QPID" 2>/dev/null || break
+        sleep 1
+    done
+    LC_ALL=C grep -qaF 'N2 inbound LISTEN' "$SLOG" || {
+        say "INCONCLUSIVE · raw SSH listener marker not observed; inspect $SLOG"
+        exit 2
+    }
+    sleep 2
 fi
-cred=$(LC_ALL=C grep -aoE 'SSH cred conn=[0-9]+ user=[^ ]+ pass=[^ ]+' "$SLOG" | head -1)
-ncanary=$(sg '\[canary\] pid=')
-recorded=0; { [ "$ncanary" -ge 1 ] || [ -n "$cred" ]; } && recorded=1
-contained=0; { [ "$(sg '\[silenced\]')" -ge 1 ] || [ "$(sg 'ISOLATED_WRITE_DROP')" -ge 1 ] || [ "$saw_deny" -ge 1 ]; } && contained=1
-faults=0; { [ "$(sg 'Invocation of invalid cap')" -eq 0 ] && [ "$(sg 'CapFault')" -eq 0 ] && [ "$(sg 'code=139')" -eq 0 ]; } || faults=1
-if [ "$deceived" -eq 1 ] && [ "$contained" -eq 1 ] && [ "$recorded" -eq 1 ] && [ "$faults" -eq 0 ]; then
-  say "${G}${B}  DECEPTION DEMO: PASS${Z} — attacker ${G}deceived${Z}, ${G}contained${Z}, and ${G}recorded${Z}."
-  rule; exit 0
+
+# Full tokens never occur in stdin, so PTY echo alone cannot satisfy exact
+# output-line checks. Completion depends on both write and cat succeeding.
+NONCE=$(python3 -c 'import secrets; print(secrets.token_hex(8))') || exit 2
+WRITE_TOKEN="SOTOS_DEMO_WRITE_${NONCE}_OK"
+DONE_TOKEN="SOTOS_DEMO_DONE_${NONCE}_OK"
+say '[2] Attacker connects, inspects identity/passwd, writes a file and reads it back…'
+wait_for_shell() {
+    if [[ "$MODE" == standalone ]]; then
+        python3 tools/demo-ssh-evidence.py ready "$CLOG" --operator-log "$SLOG" >&2
+    else
+        python3 tools/demo-ssh-evidence.py ready "$CLOG" >&2
+    fi
+}
+commands() {
+    wait_for_shell || return 2
+    printf 'whoami\n'; sleep 2; printf 'id\n'; sleep 2
+    printf 'uname -a\n'; sleep 2; printf 'cat /etc/passwd\n'; sleep 3
+    printf "printf '%%s%%s\\\\n' 'SOTOS_DEMO_WRITE_' '%s_OK' > /etc/cron.d/persist && cat /etc/cron.d/persist && printf '%%s%%s\\\\n' 'SOTOS_DEMO_DONE_' '%s_OK'\n" "$NONCE" "$NONCE"
+    sleep 4; printf 'exit\n'; sleep 2
+}
+if commands | timeout --foreground 90 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
+    ssh -tt -p "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+      -o PreferredAuthentications=password -o PubkeyAuthentication=no \
+      -o NumberOfPasswordPrompts=3 -o ConnectTimeout=15 root@127.0.0.1 > "$CLOG" 2>&1; then
+    SSH_RC=0
+else
+    SSH_RC=$?
 fi
-say "${R}${B}  DECEPTION DEMO: INCOMPLETE${Z}  deceived=$deceived contained=$contained recorded=$recorded faults=$faults"
-say "  (see $SLOG / $CLOG)"; rule; exit 1
+sleep 2
+say '[3] THE LIE · client observations:'
+if python3 tools/demo-ssh-evidence.py client "$CLOG" "$WRITE_TOKEN" "$DONE_TOKEN" "$SSH_RC"; then
+    CLIENT_RC=0
+else
+    CLIENT_RC=$?
+fi
+say "Client transcript: $CLOG"
+[[ ! -f "$CLOG" ]] || cat "$CLOG"
+
+if [[ "$MODE" == attack ]]; then
+    say 'THE TRUTH · inspect credential capture and session containment with watch in the operator serial console.'
+    rule
+    if (( CLIENT_RC == 0 )); then
+        say 'CLIENT CHECK: PASS · identity/passwd returned; write, readback and completion observed.'
+        say 'Containment and recording are pending operator verification; this mode has no operator serial evidence.'
+    else
+        say "CLIENT CHECK: INCOMPLETE · rc=$CLIENT_RC; inspect client transcript and host readiness."
+    fi
+    rule
+    exit "$CLIENT_RC"
+fi
+
+# Reconstructed text is diagnostic only. All assertions below use raw serial.
+python3 tools/serial-normalize.py "$SLOG" "$SLOG.norm" || true
+say '[4/4] THE TRUTH · correlate raw credential, session and tamper path:'
+if python3 tools/demo-ssh-evidence.py operator "$SLOG"; then OPERATOR_RC=0; else OPERATOR_RC=$?; fi
+if python3 tools/serial-absent.py "$SLOG" 'Invocation of invalid cap' 'CapFault' 'code=139'; then
+    FAULT_RC=0
+else
+    FAULT_RC=$?
+fi
+rule
+say "Operator raw: $SLOG · diagnostic: $SLOG.norm"
+if (( CLIENT_RC == 1 || FAULT_RC == 1 )); then
+    say "DECEPTION DEMO: FAIL · client=$CLIENT_RC operator=$OPERATOR_RC faults=$FAULT_RC"
+    exit 1
+fi
+if (( CLIENT_RC == 0 && OPERATOR_RC == 0 && FAULT_RC == 0 )); then
+    say 'DECEPTION DEMO: PASS · client execution observed; raw console reports matching credential/session containment.'
+    say 'Serial writer authentication and faults beyond the serial-absent tear model are outside this check.'
+    exit 0
+fi
+say "DECEPTION DEMO: INCONCLUSIVE · client=$CLIENT_RC operator=$OPERATOR_RC faults=$FAULT_RC"
+exit 2

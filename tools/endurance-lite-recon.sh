@@ -110,6 +110,12 @@ leak_ok=0
 # (2) abnormal faults
 FAULTS="$EVID/faults.txt"; LC_ALL=C grep -aEn "$FAULT_RE" "$SERIAL" 2>/dev/null > "$FAULTS" || true
 nfaults=$(wc -l < "$FAULTS")
+# A zero here is not an absence until proven: the UART tears lines, so a fault
+# string can be present yet unfindable by grep.  Record when it cannot be settled.
+if [ "$nfaults" -eq 0 ]; then
+    IFS='|' read -r -a _nd <<< "$FAULT_RE"
+    python3 tools/serial-absent.py "$SERIAL" "${_nd[@]}" >/dev/null 2>&1         && echo "[recon] fault absence PROVEN (no tear could hide one)"         || { echo "[recon] fault absence INCONCLUSIVE - log torn where one could hide"; nfaults=1; }
+fi
 
 # (3) responsiveness · 2nd-half median session latency must not blow past the 1st
 #     half (a leak/degradation would show as monotonically slower sessions).

@@ -22,6 +22,196 @@ cmake_minimum_required(VERSION 3.16.0)
 # es lo que las capas leen.
 add_subdirectory(${CMAKE_SOURCE_DIR}/persona ${CMAKE_BINARY_DIR}/persona)
 
+# ---------------------------------------------------------------------------
+# Warning + hardening flags for sotOs's OWN code.
+#
+# add_compile_options() here scopes to this directory and every
+# add_subdirectory() below it — i.e. exactly src/*, and never the seL4 kernel
+# or seL4_libs (those are added by all.cmake from the top-level CMakeLists).
+# Target-level options are emitted AFTER directory-level ones, so bearssl's
+# existing -Wno-unused-function/-Wno-sign-compare/-Wno-unused-parameter still
+# win for the vendored tree — its CMakeLists already says it silences those
+# "under the project flags", and these are the project flags it meant.
+#
+add_compile_options(-Wall -Wextra)
+
+# The warning backlog is now zero in sotOs's own sources: a full rebuild that
+# reported 104 warnings across 35 files reports none from src/. The classes
+# that can hide an actual defect are fatal so they cannot creep back in:
+#
+#   sign-compare          a signed/unsigned comparison on attacker-supplied
+#                         framing is a bounds check that may not hold
+#   address               `if (array)` — an always-true guard
+#   discarded-qualifiers  a const that the callee does not honour
+#   unused-function       dead code, or a helper wired to nothing
+#   unused-variable       ditto
+#   return-type           missing return in a non-void function
+#   uninitialized         self-explanatory
+#
+# The three cosmetic classes that used to be excluded are gone too:
+#   -Wcomment (34) · -Wmisleading-indentation (23) · -Wunused-parameter (27).
+# The unused-parameter count was structural — the syscall dispatch table forces
+# a fixed 7-argument signature on all 194 handlers — but only 17 sites actually
+# warned, so they took (void) casts (the idiom already used across handlers_*)
+# rather than a scoped -Wno- or 194 rewrites.
+#
+# seL4_libs reached sotOs translation units through plain -I, so the 9
+# warnings upstream's headers emit under -Wall -Wextra — 2 sign-compare and 4
+# unused-parameter in libsel4utils/include/sel4utils/vspace_internal.h, 3
+# unused-parameter in libsel4allocman/include/allocman/utspace/twinkle.h —
+# were attributed to whichever sotOs file included them. They are not sotOs's
+# to fix, and while they counted as sotOs warnings neither -Werror=sign-compare
+# nor SotOsWerror could be turned on at all.
+#
+# Promoting those targets' INTERFACE include dirs to SYSTEM gives consumers
+# -isystem, which is what upstream would have used. It does not modify the
+# seL4_libs tree and does not change how seL4_libs compiles ITSELF — only how
+# its headers are seen from here. Verified: the 9 warnings go to zero and the
+# build is unchanged otherwise.
+foreach(_sel4lib sel4utils sel4allocman sel4vka sel4platsupport sel4simple
+                 sel4simple-default sel4muslcsys sel4debug utils)
+    if(TARGET ${_sel4lib})
+        get_target_property(_sel4inc ${_sel4lib} INTERFACE_INCLUDE_DIRECTORIES)
+        if(_sel4inc)
+            set_target_properties(${_sel4lib} PROPERTIES
+                INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_sel4inc}")
+        endif()
+    endif()
+endforeach()
+
+add_compile_options(
+    -Werror=sign-compare
+    -Werror=address
+    -Werror=discarded-qualifiers
+    -Werror=unused-function
+    -Werror=unused-variable
+    -Werror=return-type
+    -Werror=uninitialized)
+
+# Both opt-in, default OFF, for different reasons.
+#
+#  * SotOsWerror is now VERIFIED to build clean — `just build-werror` was run
+#    against this tree and ninja returned 0 with 0 errors. It stays OFF by
+#    default anyway: a different gcc can always invent a new cosmetic warning,
+#    and breaking someone's build over one is worse than the warning. The
+#    classes that CAN hide a real defect are already fatal unconditionally (the
+#    -Werror= list above), which is the protection that actually matters.
+#  * SotOsStackProtector is unverified: -fstack-protector-strong needs
+#    __stack_chk_fail/__stack_chk_guard at link time. muslc supplies them, but
+#    sotlibc/ is freestanding with NO muslc symbols and vdso/ already builds
+#    -fno-stack-protector, so this needs a real build to confirm before it
+#    becomes the default.
+#  * -D_FORTIFY_SOURCE is NOT offered at all: musl has no __*_chk symbols and
+#    this tree already hit that exact wall ("Error relocating /lib/libz.so.1:
+#    __snprintf_chk: symbol not found" — see the sysroot staging comment below).
+option(SotOsWerror         "Treat sotOs warnings as errors (after triage)" OFF)
+
+# DETERMINISM MODE · replaces the entropy pool key with a fixed derivation of
+# this string, making a whole boot reproducible: the fd allocator's picks, mmap
+# ASLR jitter, and the guest's own getrandom/AT_RANDOM all descend from it.
+# That is what a fault-injection harness needs -- replaying the run you found
+# something in, including the randomness the program under test consumed.
+#
+# It ends every entropy guarantee the box has.  Empty by default, announced on
+# the serial console when set, and it must never ship in a deployed honeypot.
+#   cmake -DSotOsDeterminismSeed=run-42 ..
+# TEST INSTRUMENT · drop the Nth inbound TCP ACK so the retransmit path has to
+# run.  A loopback QEMU link never loses a packet, so that path can sit broken
+# for a long time while every run passes -- which is how a retransmit that sent
+# the wrong bytes at the wrong sequence survived until someone read the wire log.
+#   cmake -DSotOsTcpDropAckNth=5 ..
+set(SotOsTcpDropAckNth "" CACHE STRING
+    "Drop the Nth inbound TCP ACK · forces a retransmit · TEST ONLY")
+if(SotOsTcpDropAckNth)
+    add_compile_definitions(SOTOS_TCP_DROP_ACK_NTH=${SotOsTcpDropAckNth})
+    message(WARNING "sotOs: TCP ACK-DROP test instrument active (N=${SotOsTcpDropAckNth}) · not deployable")
+endif()
+
+# TEST INSTRUMENT · tear the Nth WAL frame: write the payload, then HALT before
+# the header (or, with the old order, write the header and halt before the
+# payload).  Same reasoning as the ACK-drop above, and the same evidence that it
+# is needed: killing QEMU at a random instant cannot hit this window.
+#
+# The window between a WAL frame's two writes is one virtio round-trip -- microseconds.
+# Measured: three kill -9 cuts across ~180 files each hit it zero times, so the
+# gate passed identically against BOTH frame orders and demonstrated nothing.
+# The vulnerable fraction is ~0.1% per cut; finding it by luck needs thousands.
+#   cmake -DSotOsWalTearNth=20 ..
+set(SotOsWalTearNth "" CACHE STRING
+    "Halt between a WAL frame's two writes at append N · TEST ONLY")
+if(SotOsWalTearNth)
+    add_compile_definitions(SOTOS_WAL_TEAR_NTH=${SotOsWalTearNth})
+    message(WARNING "sotOs: WAL TEAR test instrument active (N=${SotOsWalTearNth}) · not deployable")
+endif()
+
+# CAPABILITY INJECTORS · §5 of docs/known-gaps.md.
+#
+# Why these have to exist. A gate that boots the box and sees sotboxes running
+# proves the system works; it does NOT prove the security property is the reason.
+# The only way to know a gate actually traverses fault delivery is to build a
+# MUTANT that should die, and watch it die. Same argument the tree already wrote
+# for SotOsTcpDropAckNth and SotOsWalTearNth.
+#
+#   cmake -DSotOsFaultEpRights=write ..
+# Mints the sotbox's fault endpoint Write-only. This build is non-MCS, so
+# faulthandler.c's #else branch demands CanSend && (CanGrant || CanGrantReply)
+# and otherwise reaches handleDoubleFault -- so every sotbox must die on its
+# first syscall. If a gate stays green against THIS, it is not looking at the
+# fault path at all.
+set(SotOsFaultEpRights "" CACHE STRING
+    "Fault-EP rights mutant: 'write' = Write-only (must brick every sotbox) · TEST ONLY")
+if(SotOsFaultEpRights)
+    if(SotOsFaultEpRights STREQUAL "write")
+        add_compile_definitions(SOTOS_FAULT_EP_WRITE_ONLY=1)
+    else()
+        message(FATAL_ERROR "SotOsFaultEpRights: only write is defined")
+    endif()
+    message(WARNING "sotOs: FAULT-EP RIGHTS mutant active (${SotOsFaultEpRights}) · not deployable")
+endif()
+
+#   cmake -DSotOsSetFlagsFailNth=1 ..
+# Makes the Nth seL4_TCB_SetFlags(linuxABI) report failure without touching the
+# kernel. The three call sites used to print and continue to the Resume, i.e.
+# start a thread the kernel would NOT route through handleUnknownSyscall. They
+# now fail closed, and this is what proves it: without an injector the branch is
+# unreachable, because SetFlags does not fail on a healthy kernel.
+set(SotOsSetFlagsFailNth "" CACHE STRING
+    "Force the Nth SetFlags(linuxABI) to fail · exercises the fail-closed paths · TEST ONLY")
+if(SotOsSetFlagsFailNth)
+    add_compile_definitions(SOTOS_SETFLAGS_FAIL_NTH=${SotOsSetFlagsFailNth})
+    message(WARNING "sotOs: SETFLAGS-FAIL instrument active (N=${SotOsSetFlagsFailNth}) · not deployable")
+endif()
+
+#   cmake -DSotOsBootstrapNoTail=ON ..
+# Suppresses the BOOTSTRAP tail message, restoring the truncation exactly: orch
+# gets 120 of 123 words and the last three delegated caps arrive as zero. This
+# failed silently for months -- the boot stays healthy, the demo completes, and
+# the only honest witness is one kernel line naming a cslot. A gate that stays
+# green against THIS build is reading presence, not the word count.
+set(SotOsBootstrapNoTail OFF CACHE BOOL
+    "Drop the BOOTSTRAP tail message · reinstates the 123-vs-120 truncation · TEST ONLY")
+if(SotOsBootstrapNoTail)
+    add_compile_definitions(SOTOS_BOOTSTRAP_NO_TAIL=1)
+    message(WARNING "sotOs: BOOTSTRAP-NO-TAIL mutant active · not deployable")
+endif()
+
+set(SotOsDeterminismSeed "" CACHE STRING
+    "Fixed entropy seed · reproducible boots for fault injection · NEVER deploy")
+if(SotOsDeterminismSeed)
+    add_compile_definitions(SOTOS_DETERMINISM_SEED="${SotOsDeterminismSeed}")
+    message(WARNING "sotOs: DETERMINISM MODE · seed='${SotOsDeterminismSeed}' · this build has NO entropy guarantee and must not be deployed")
+endif()
+option(SotOsStackProtector "Build sotOs code with -fstack-protector-strong" OFF)
+if(SotOsWerror)
+    add_compile_options(-Werror)
+    message(STATUS "sotOs hardening: -Werror ON")
+endif()
+if(SotOsStackProtector)
+    add_compile_options(-fstack-protector-strong)
+    message(STATUS "sotOs hardening: -fstack-protector-strong ON")
+endif()
+# ---------------------------------------------------------------------------
+
 add_subdirectory(bearssl)
 add_subdirectory(sotos)
 add_subdirectory(sotguard)
@@ -98,6 +288,25 @@ set(SOTFS_WIDGETFACTORY_BIN "${CMAKE_SOURCE_DIR}/src/test/sotOs-linux-gtk/widget
 # Wine-prep · MAP_FIXED-low gate fixture (static musl · the wine-preloader mmap
 # PATTERN: reserve large PROT_NONE Windows ranges + commit via MAP_FIXED/mprotect).
 set(SOTFS_MAPFIXED_BIN    "${CMAKE_SOURCE_DIR}/src/test/sotOs-linux-mmap/mapfixed.bin")
+# PROT_NONE symmetry fixture · asks for PROT_NONE by BOTH routes (mmap and
+# mprotect) and reads the page each time from a forked child, so the parent
+# survives to report both wait statuses.
+#
+# BUILT HERE rather than checked in like its neighbours: it is freestanding
+# (-nostdlib, raw syscalls), so the host cc compiles it and no musl-cross
+# toolchain is needed.  That matters — mapfixed.bin cannot be rebuilt in this
+# environment at all, and a fixture that cannot be rebuilt silently stops
+# tracking the code it exists to measure.
+set(SOTFS_PROTNONE_SRC    "${CMAKE_SOURCE_DIR}/src/test/sotOs-protnone/protnone.c")
+set(SOTFS_PROTNONE_BIN    "${CMAKE_CURRENT_BINARY_DIR}/protnone.bin")
+add_custom_command(
+    OUTPUT  "${SOTFS_PROTNONE_BIN}"
+    COMMAND cc -O2 -static -no-pie -nostdlib -fno-stack-protector
+                -fno-asynchronous-unwind-tables -ffreestanding
+                -Wall -Wextra -o "${SOTFS_PROTNONE_BIN}" "${SOTFS_PROTNONE_SRC}"
+    DEPENDS "${SOTFS_PROTNONE_SRC}"
+    COMMENT "Building PROT_NONE symmetry fixture (freestanding · host cc)")
+add_custom_target(protnone-fixture DEPENDS "${SOTFS_PROTNONE_BIN}")
 # Internet-egress Phase 1 · DNS forwarder gate fixture (static musl · resolves a
 # name via UDP:53 + prints the first A record).  Spawned Tier-0e (real forward)
 # AND non-egress (hermetic canary synth) by the egress-dns orch demo.
@@ -400,7 +609,7 @@ add_custom_target(sotfs-img ALL
         truncate -s \"$MiB\"M '${SOTFS_IMG_PATH}'; \
         echo \"[sotfs-img] tamaño segun layout.h: $MiB MiB\""
     COMMAND bash "${SOTFS_PACKER}" "${SOTFS_IMG_PATH}"
-    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}" "$<TARGET_FILE:sotOs-sto>" "$<TARGET_FILE:sotctl>" "$<TARGET_FILE:sotOs-shell>" "${LUCAS_LD_MUSL}" "${LUCAS_HELLO_DYN}" "${LUCAS_HELLO_DYN2}" "${LUCAS_HELLO_SSL}" "${DOOM_BIN}" "${DOOM_WAD}" "${DOOMSDL_BIN}" "${CHOCODOOM_BIN}" "${LUCAS_VFSPROBE_BIN}" "${SOTFS_SDL_SPIKE_BIN}" "${DOOMWL_BIN}" "${SOTFS_GTK_SPIKE_BIN}" "${SOTFS_GTK3DEMO_BIN}" "${SOTFS_WIDGETFACTORY_BIN}" "${SOTFS_MAPFIXED_BIN}" "${SOTFS_DNSPROBE_BIN}" "${SOTFS_WINE_LOADER}" "${SOTFS_WINE_PRELOADER}" "${SOTFS_WINE_SERVER}" "${SOTFS_GIT_BIN}" "${SOTFS_GLIBC_PROBE}" "${SOTFS_GNU_COREUTILS}" "${SOTFS_GNU_GREP}" "${SOTFS_GNU_SED}" "${SOTFS_GNU_GAWK}" "${SOTFS_GLIBCDYN_HELLO}" "${SOTFS_GLIBCDYN_LD}" "${SOTFS_GLIBCDYN_LS}" "${SOTFS_GLIBCDYN_DIR}/bin/debian-cat" "${SOTFS_GLIBCDYN_DIR}/bin/debian-head" "${SOTFS_GLIBCDYN_DIR}/bin/debian-uname" "${SOTFS_GLIBCDYN_DIR}/bin/debian-sort" "${SOTFS_GLIBCDYN_DIR}/bin/debian-env" "${SOTFS_GLIBCDYN_DIR}/bin/debian-date" "${SOTFS_GLIBCDYN_DIR}/bin/fedora-uname" "${SOTFS_GLIBCDYN_DIR}/bin/fedora-cat" "${SOTFS_GLIBCDYN_DIR}/bin/debian-bash" ${SOTFS_DEBIAN_COREUTILS} "${SOTFS_TUI_LESS}" "${SOTFS_TUI_NANO}" "${SOTFS_TUI_VIM}" "${SOTFS_DPKG_DPKG}" "${SOTFS_DPKG_DPKGDEB}" "${SOTFS_DPKG_DPKGSPLIT}" "${SOTFS_DPKG_TAR}" "${SOTFS_DPKG_XZ}" "${SOTFS_DPKG_GZIP}" "${SOTFS_DPKG_ZSTD}" "${SOTFS_OPENSSL_BIN}" "${SOTFS_CACERT}" "${SOTFS_CURL_BIN}" "${SOTFS_APK_BIN}" "${SOTFS_BASH_BIN}" "${SOTFS_APT_APT}" "${SOTFS_APT_APTGET}" "${SOTFS_APT_APTCACHE}" "${SOTFS_DAVE_HELLO}" "${SOTFS_DAVE_ANTIVM}" "${SOTFS_DAVE_RANSOM}" "${SOTFS_DAVE_INJECT}" "${SOTFS_DAVE_SEH}" "${SOTFS_DAVE_GUI}" "${SOTFS_DAVE_NTDLL_SYNC}" "${SOTFS_DAVE_NTDLL_VIRT}" "${SOTFS_DAVE_NTDLL_INFO}" "${SOTFS_DAVE_NTDLL_REG}" "${SOTFS_DAVE_NTDLL_OM}" "${SOTFS_DAVE_NTDLL_FILE}" "${SOTFS_DAVE_NTDLL_ERR}" "${SOTFS_DAVE_NTDLL_LI}" "${SOTFS_DAVE_NTDLL_STR}" "${SOTFS_DAVE_NTDLL_RTLSTR}" "${SOTFS_DAVE_NTDLL_PATH}" "${SOTFS_DAVE_NTDLL_ENV}" "${SOTFS_DAVE_NTDLL_TIME}" "${SOTFS_DAVE_NTDLL_DIR}" "${SOTFS_DAVE_WOW32}" "${SOTFS_DAVE_MACHO}" "${SOTFS_DAVE_WOW32I}" "${SOTFS_DAVE_WHOAMI}" "${SOTFS_DAVE_BANNER}" "${SOTFS_DAVE_RECON}" "${SOTFS_DAVE_DOTNET}" "${SOTFS_OCI_BUSYBOX}" "${SOTFS_RECON}" ${SOTFS_GVISOR_ORACLE}
+    COMMAND bash "${SOTFS_BINSTORE_PACKER}" "${SOTFS_IMG_PATH}" "${TCC_BIN}" "${LUCAS_PYTHON_BIN}" "${LUCAS_BUSYBOX_BIN}" "$<TARGET_FILE:sotOs-sto>" "$<TARGET_FILE:sotctl>" "$<TARGET_FILE:sotOs-shell>" "${LUCAS_LD_MUSL}" "${LUCAS_HELLO_DYN}" "${LUCAS_HELLO_DYN2}" "${LUCAS_HELLO_SSL}" "${DOOM_BIN}" "${DOOM_WAD}" "${DOOMSDL_BIN}" "${CHOCODOOM_BIN}" "${LUCAS_VFSPROBE_BIN}" "${SOTFS_SDL_SPIKE_BIN}" "${DOOMWL_BIN}" "${SOTFS_GTK_SPIKE_BIN}" "${SOTFS_GTK3DEMO_BIN}" "${SOTFS_WIDGETFACTORY_BIN}" "${SOTFS_MAPFIXED_BIN}" "${SOTFS_PROTNONE_BIN}" "${SOTFS_DNSPROBE_BIN}" "${SOTFS_WINE_LOADER}" "${SOTFS_WINE_PRELOADER}" "${SOTFS_WINE_SERVER}" "${SOTFS_GIT_BIN}" "${SOTFS_GLIBC_PROBE}" "${SOTFS_GNU_COREUTILS}" "${SOTFS_GNU_GREP}" "${SOTFS_GNU_SED}" "${SOTFS_GNU_GAWK}" "${SOTFS_GLIBCDYN_HELLO}" "${SOTFS_GLIBCDYN_LD}" "${SOTFS_GLIBCDYN_LS}" "${SOTFS_GLIBCDYN_DIR}/bin/debian-cat" "${SOTFS_GLIBCDYN_DIR}/bin/debian-head" "${SOTFS_GLIBCDYN_DIR}/bin/debian-uname" "${SOTFS_GLIBCDYN_DIR}/bin/debian-sort" "${SOTFS_GLIBCDYN_DIR}/bin/debian-env" "${SOTFS_GLIBCDYN_DIR}/bin/debian-date" "${SOTFS_GLIBCDYN_DIR}/bin/fedora-uname" "${SOTFS_GLIBCDYN_DIR}/bin/fedora-cat" "${SOTFS_GLIBCDYN_DIR}/bin/debian-bash" ${SOTFS_DEBIAN_COREUTILS} "${SOTFS_TUI_LESS}" "${SOTFS_TUI_NANO}" "${SOTFS_TUI_VIM}" "${SOTFS_DPKG_DPKG}" "${SOTFS_DPKG_DPKGDEB}" "${SOTFS_DPKG_DPKGSPLIT}" "${SOTFS_DPKG_TAR}" "${SOTFS_DPKG_XZ}" "${SOTFS_DPKG_GZIP}" "${SOTFS_DPKG_ZSTD}" "${SOTFS_OPENSSL_BIN}" "${SOTFS_CACERT}" "${SOTFS_CURL_BIN}" "${SOTFS_APK_BIN}" "${SOTFS_BASH_BIN}" "${SOTFS_APT_APT}" "${SOTFS_APT_APTGET}" "${SOTFS_APT_APTCACHE}" "${SOTFS_DAVE_HELLO}" "${SOTFS_DAVE_ANTIVM}" "${SOTFS_DAVE_RANSOM}" "${SOTFS_DAVE_INJECT}" "${SOTFS_DAVE_SEH}" "${SOTFS_DAVE_GUI}" "${SOTFS_DAVE_NTDLL_SYNC}" "${SOTFS_DAVE_NTDLL_VIRT}" "${SOTFS_DAVE_NTDLL_INFO}" "${SOTFS_DAVE_NTDLL_REG}" "${SOTFS_DAVE_NTDLL_OM}" "${SOTFS_DAVE_NTDLL_FILE}" "${SOTFS_DAVE_NTDLL_ERR}" "${SOTFS_DAVE_NTDLL_LI}" "${SOTFS_DAVE_NTDLL_STR}" "${SOTFS_DAVE_NTDLL_RTLSTR}" "${SOTFS_DAVE_NTDLL_PATH}" "${SOTFS_DAVE_NTDLL_ENV}" "${SOTFS_DAVE_NTDLL_TIME}" "${SOTFS_DAVE_NTDLL_DIR}" "${SOTFS_DAVE_WOW32}" "${SOTFS_DAVE_MACHO}" "${SOTFS_DAVE_WOW32I}" "${SOTFS_DAVE_WHOAMI}" "${SOTFS_DAVE_BANNER}" "${SOTFS_DAVE_RECON}" "${SOTFS_DAVE_DOTNET}" "${SOTFS_OCI_BUSYBOX}" "${SOTFS_RECON}" ${SOTFS_GVISOR_ORACLE}
     # tcc-libc · assemble the standard x86_64 musl (libc.a + crt1/crti/crtn.o)
     # + the vendored libtcc1.a into a build-staging lib dir, then bake the
     # sysroot tree (/usr/include + /usr/lib) into [64,112 MiB).  v2-real-vfs:
@@ -567,7 +776,11 @@ add_custom_target(sotfs-img ALL
             "${SOTFS_SYSROOT_SHARE}"
             "${SOTFS_SYSROOT_BIN}"
             "${SOTFS_SYSROOT_TCC}"
-    BYPRODUCTS "${SOTFS_IMG_PATH}"
+    # Record the scenario packaged into this disk; later builds may select another.
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE_DIR:sotOs-shell>/demo-config.json"
+            "${CMAKE_BINARY_DIR}/images/DEMO.json"
+    BYPRODUCTS "${SOTFS_IMG_PATH}" "${CMAKE_BINARY_DIR}/images/DEMO.json"
     # Sin numeros · los tenia escritos a mano y quedaron en 592/320/332 cuando
     # el layout ya iba por 628/356/368.  Un mensaje de VERIFICACION que informa
     # el tamaño equivocado es peor que no informarlo: se lee como confirmacion.
@@ -581,3 +794,9 @@ add_custom_target(sotfs-img ALL
 # muslc_gen still builds the OS libc that the OS binaries link; keeping the
 # (harmless) ordering edge avoids racing the shared images/ dir at build time.
 add_dependencies(sotfs-img muslc_gen)
+# The PROT_NONE fixture is BUILT (freestanding · host cc), not checked in, so the
+# image target must wait for it: the binstore packer reads the .bin by path and
+# would otherwise pack whatever happened to be there — or nothing at all on a
+# clean tree, which the fixture's own "not found in binstore" abort would report
+# honestly but only after a full boot.
+add_dependencies(sotfs-img protnone-fixture)

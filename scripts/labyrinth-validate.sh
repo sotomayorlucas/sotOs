@@ -70,7 +70,21 @@ wait_qemu_clear(){ for _ in $(seq 1 30); do ps -C qemu-system-x86_64 --no-header
 for entry in "${GATES[@]}"; do
     IFS='|' read -r key crit script log hard <<< "$entry"
     say "---------- gate: $key  ·  $crit ----------"
-    if [ ! -f "$script" ]; then say "  SKIP · $script not found"; RESULT[$key]="SKIP"; continue; fi
+    # A missing script is a MISSING RESULT, not a pass.  This used to SKIP and
+    # continue without touching hard_fail, so deleting or renaming a hard gate's
+    # script — tools/abi-gate.sh, say — turned the whole campaign green while
+    # silently dropping the property it was supposed to prove.  A soft gate may
+    # still be absent (it is advisory); a hard one may not.
+    if [ ! -f "$script" ]; then
+        if [ "$hard" = "1" ]; then
+            say "  FAIL · $script not found (hard gate · cannot certify '$crit')"
+            RESULT[$key]="MISSING"; hard_fail=1
+        else
+            say "  SKIP · $script not found (soft gate)"
+            RESULT[$key]="SKIP"; soft_warn=1
+        fi
+        continue
+    fi
     wait_qemu_clear
     timeout 340 bash "$script" >>"$REPORT" 2>&1; rc=$?
     [ -n "$log" ] && LOGS[$key]="$log"
@@ -94,7 +108,7 @@ say ""
 # host unit suites (deterministic, no QEMU)
 say "---------- host unit suites (deterministic, no QEMU) ----------"
 if just test-tls13-unit >>"$REPORT" 2>&1; then say "  PASS · just test-tls13-unit"; RESULT[tls13_unit]="PASS"; else say "  FAIL · just test-tls13-unit"; RESULT[tls13_unit]="FAIL"; hard_fail=1; fi
-if python3 tools/test_ja3s.py >>"$REPORT" 2>&1; then say "  PASS · test_ja3s.py (JA3S 1.2 byte-exact)"; RESULT[ja3s_unit]="PASS"; else say "  FAIL · test_ja3s.py"; RESULT[ja3s_unit]="FAIL"; hard_fail=1; fi
+if python3 tests/host/fingerprints/test_ja3s.py >>"$REPORT" 2>&1; then say "  PASS · test_ja3s.py (JA3S 1.2 byte-exact)"; RESULT[ja3s_unit]="PASS"; else say "  FAIL · test_ja3s.py"; RESULT[ja3s_unit]="FAIL"; hard_fail=1; fi
 say ""
 
 # ---- composite cross-cutting invariant: NO abnormal fault anywhere (endures) ----
@@ -102,16 +116,36 @@ say ""
 # = the LucAs Linux-syscall dispatch path); the rest are abnormal (0 in a clean run).
 say "========== composite invariant scan · ENDURES (all gate serial logs) =========="
 FAULT_RE='Invocation of invalid cap|FAULT CapFault|FAULT UserException|FAULT NullFault|FAULT Timeout|non-syscall fault cap reached|cspace exhausted|root server abort|SIGSEGV|exited code=139'
+torn_logs=0
 for key in "${!LOGS[@]}"; do
     f="${LOGS[$key]}"; [ -f "$f" ] || continue
     n=$(LC_ALL=C grep -aEc "$FAULT_RE" "$f" 2>/dev/null)
     flood=$(LC_ALL=C grep -ac 'DNS_INSTALL domain= rc' "$f" 2>/dev/null)
-    if [ "${n:-0}" -eq 0 ] && [ "${flood:-0}" -lt 20 ]; then say "  clean · $key ($f)";
+    if [ "${n:-0}" -eq 0 ] && [ "${flood:-0}" -lt 20 ]; then
+        # A zero from grep is not yet an absence.  Every component formats to the
+        # UART one seL4_DebugPutChar at a time, so another writer can land inside
+        # a line and tear it -- a fault string would then be PRESENT yet
+        # unfindable, and this scan would call that clean.  Prove it instead: the
+        # string is absent only if no line holds it AND no tear could carry it.
+        IFS="|" read -r -a _nd <<< "$FAULT_RE"
+        if python3 tools/serial-absent.py "$f" "${_nd[@]}" >/dev/null 2>&1; then
+            say "  clean · $key ($f)  [absence proven]"
+        else
+            say "  INCONCLUSIVE · $key: torn where a fault string could hide ($f)"
+            torn_logs=$((torn_logs+1))
+        fi
     else
         [ "${n:-0}"     -gt 0  ] && { say "  FAULT · $key: $n abnormal-fault hit(s) in $f"; hard_fail=1; }
         [ "${flood:-0}" -ge 20 ] && { say "  FLOOD · $key: $flood empty-domain DNS_INSTALL in $f"; hard_fail=1; }
     fi
 done
+# The composite invariant is only as good as the logs it was read from.  Say how
+# many were proven rather than merely un-matched, so a torn log cannot pass for
+# a clean one in the certification this scan feeds.
+if [ "${torn_logs:-0}" -gt 0 ]; then
+    say "  NOTE: $torn_logs log(s) INCONCLUSIVE -- a tear could hide a fault string there."
+    say "        Absence is unproven for those; see tools/serial-absent.py."
+fi
 say ""
 
 say "================ v1.4.0-labyrinth SUMMARY (by campaign property) ================"

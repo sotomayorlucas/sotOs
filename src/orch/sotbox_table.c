@@ -16,6 +16,9 @@
 
 #include <orch/sotbox.h>
 #include <orch/proto.h>
+#include <sotos/pidrand.h>   /* PIDUNI · synthetic_pid -> display_pid is this map */
+#include <lucas/procd_view.h>
+#include <procd/proc.h>
 #include <orch/arena.h>
 #include <vka/capops.h>
 #include <vka/object.h>      /* P2a · vka_free_object */
@@ -42,15 +45,40 @@ lucas_state_t *sotbox_get_slot(int i) {
 
 /* Curvature-anomaly exemption (strong override of the weak stub in
  * src/sotfs/graph_curvature.c): true when `pid` is a live package-manager box
- * (apk/apt pool · pkg_install set).  Such a box's install legitimately does mass
- * file ops that would otherwise trip the Forman-Ricci RANSOMWARE/LATERAL rules
- * and raise a false alert + tier-escalate.  Self-clearing — when the box reaps it
- * leaves g_slots, so no stale pid stays exempt. */
+ * (apk/apt pool · pkg_install set) o una caja TRUSTED.  Self-clearing — when
+ * the box reaps it leaves g_slots, so no stale pid stays exempt.
+ *
+ * POR QUE SE AGREGO `trusted`, con la medicion que lo obligo. La Regla 1
+ * reescrita (drenaje: una cadena de borrados en un mismo directorio) disparo
+ * CUATRO veces en un arranque completo. Una era el fixture. Las otras tres
+ * eran dpkg:
+ *
+ *     κ0=8   /usr/share/doc/hello/*.dpkg-tmp     (limpieza de temporales)
+ *     κ0=7   /var/lib/dpkg/updates/0001,0002...  (limpieza del journal)
+ *     κ0=12  una corrida de renames sobre existentes
+ *
+ * Tres de cada cuatro alertas falsas es exactamente como muere un detector:
+ * el operador aprende a ignorar el marcador. Y la topologia NO puede
+ * separarlas · un package manager vaciando un directorio de temporales deja
+ * la misma forma que un ransomware vaciando uno de documentos. Lo unico que
+ * las distingue es la PROCEDENCIA, que el honeypot conoce gratis.
+ *
+ * `trusted` es la propiedad correcta y no un parche por nombre: dpkg llega
+ * por install_run (orch/main.c:1500), que spawnea con trusted=true, o sea que
+ * es el honeypot corriendo sus propias herramientas · la misma categoria que
+ * pid==0. Ademas lucas_set_tier ya se niega a promover una caja trusted
+ * (functor.c:54), asi que la alerta ahi no contenia nada: era ruido puro.
+ *
+ * LO QUE ESTO CIEGA, dicho de frente: quien logre correr codigo en una caja
+ * trusted drena sin alerta. Si un atacante llego ahi ya derroto la maquinaria
+ * de tiers entera, y esta regla no es el control que importa en ese caso.
+ * El drenaje igual queda en el log, etiquetado (exento). */
 int sotfs_curvature_exempt(uint32_t pid) {
     if (pid == 0) return 0;
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = g_slots[i];
-        if (st && (uint32_t)st->synthetic_pid == pid && st->pkg_install) return 1;
+        if (st && (uint32_t)st->synthetic_pid == pid && (st->pkg_install || st->trusted))
+            return 1;
     }
     return 0;
 }
@@ -65,7 +93,10 @@ int sotbox_pid_has_real_tcb(int synthetic_pid) {
     if (synthetic_pid <= 0) return 0;
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = g_slots[i];
-        if (st && st->synthetic_pid == (uint32_t)synthetic_pid && st->client_tcb)
+        /* No cast: lucas_state_t::synthetic_pid is `int` (lucas/state.h), so the
+         * (uint32_t) that used to sit on the right was what CREATED the
+         * signedness mismatch rather than silencing one. */
+        if (st && st->synthetic_pid == synthetic_pid && st->client_tcb)
             return 1;
     }
     return 0;
@@ -83,6 +114,158 @@ uint32_t sotbox_synthetic_to_display_pid(uint32_t synthetic_pid) {
     lucas_state_t *st = sotbox_get_slot((int)synthetic_pid - 1);
     if (!st) return 0;
     return (uint32_t)st->display_pid;
+}
+
+/* PIDUNI · the same translation, but INDEPENDENT of whether the slot is still
+ * occupied.
+ *
+ * The function above deliberately returns 0 for a freed slot, and a caller
+ * relies on it: sotshell/main.c:494 reads display_pid==0 in an anomaly-log
+ * entry as "the slot has been freed since the event was recorded". That is a
+ * useful signal and it is not being taken away. But a pid that CROSSES TO THE
+ * GUEST cannot go blank just because the process it names has exited -- wait4
+ * returns the pid of a child that is, by definition, already dead.
+ *
+ * There is no table to consult and no lifetime to worry about, because the map
+ * is a pure function: every one of the eight assignment sites in the tree
+ * computes display_pid as sotos_pid_display(synthetic_pid), and pidrand.h
+ * declares that generator stateless and keyed only on synthetic_pid. So the
+ * translation is the generator itself, and the inverse is a scan of the eight
+ * possible inputs. */
+/* 9w · identidad de proceso, semilla del arranque y display.
+ *
+ * synthetic_pid sigue siendo slot+1: es el handle de RANURA y lo usan badges,
+ * procd, WAL y el operador. La identidad de PROCESO es proc_id, monotonica,
+ * asignada en sotbox_alloc_slot, por la que van la tabla de zombies y el
+ * matching de wait4. El display (lo que ve el invitado) sale de proc_id.
+ *
+ * SECUENCIAL, no hash: Linux asigna pids con last_pid++, asi que tres hijos
+ * seguidos son N, N+1, N+2. Un salto aleatorio por fork es otro tell. La base
+ * es por arranque (de la semilla), en [1000, 20000): por encima de los
+ * demonios de la persona (sshd 455, postgres 5xx, sshd:root 847) y por
+ * debajo de pid_max. Envuelve en 32768 como el kernel.
+ *
+ * Todo vive aca y no en pidrand.c porque sotos-string la linkean PDs que no
+ * tienen tabla de sotboxes; el hash de pidrand queda para los pids de procd
+ * sin sotbox (truth_core). */
+static uint64_t g_pid_seed     = SOTOS_PIDRAND_SEED;
+static uint32_t g_pid_base     = 1000u;
+static uint32_t g_next_proc_id = 1u;
+
+void sotos_pid_seed_boot(uint64_t seed) {
+    if (!seed) return;
+    g_pid_seed = seed;
+    g_pid_base = 1000u + (sotos_pid_display_keyed(seed, 0) - 1000u) % 19000u;
+}
+
+uint32_t sotos_pid_display(uint32_t procd_pid) {
+    return sotos_pid_display_keyed(g_pid_seed, procd_pid);
+}
+
+static uint32_t pid_display_from_proc_id(uint32_t proc_id) {
+    return 1000u + ((g_pid_base - 1000u) + proc_id) % 31768u;   /* [1000, 32768) */
+}
+uint32_t sotbox_pid_display_probe(uint32_t proc_id) { return pid_display_from_proc_id(proc_id); }
+
+uint32_t sotbox_pid_display_for(lucas_state_t *st) {
+    if (!st) return 0;
+    if (st->proc_id == 0) st->proc_id = g_next_proc_id++;   /* red: un st que no paso por alloc */
+    return pid_display_from_proc_id(st->proc_id);
+}
+
+/* El display del ocupante VIVO de una ranura, o 0. Ya no sirve para un hijo
+ * muerto: para eso esta el display anotado en su entrada de zombie. */
+uint32_t sotbox_pid_display_of(uint32_t synthetic_pid) {
+    if (synthetic_pid == 0 || synthetic_pid > SOTBOX_MAX_SLOTS) return 0;
+    lucas_state_t *st = g_slots[synthetic_pid - 1];
+    return st ? sotbox_pid_display_for(st) : 0;
+}
+
+/* Inverso sobre los VIVOS: display -> synthetic (ranura+1), o 0. Es lo que
+ * necesita kill(): un objetivo vivo. wait4 usa sotbox_pid_arg_to_key. */
+uint32_t sotbox_display_to_synthetic_pid(uint32_t display_pid) {
+    if (display_pid == 0) return 0;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = g_slots[i];
+        if (st && sotbox_pid_display_for(st) == display_pid) return (uint32_t)i + 1u;
+    }
+    return 0;
+}
+
+/* PIDUNI · accept a pid argument from the guest in EITHER space.
+ *
+ * The guest should only ever hold display pids once fork() returns them. This
+ * still accepts a raw synthetic pid, and that is not politeness: a sotbox that
+ * was forked BEFORE this change, a fixture that hardcodes a small pid, and the
+ * `kill 1`-style commands in the demo scripts all pass 1..8. Rejecting them
+ * would turn a cosmetic unification into a behaviour change in kill() and
+ * wait4(), which is a much larger blast radius than the tell being closed.
+ *
+ * The two spaces cannot collide: sotos_pid_display never returns below 1000
+ * (pidrand.h), and synthetic pids never exceed SOTBOX_MAX_SLOTS. Negative and
+ * zero values (wait4's -1 = any child, kill's 0 = process group) pass through
+ * untouched -- they are not pids. */
+/* PIDUNI · the display pid of whichever sotbox owns this procd slot, or 0 if
+ * no live sotbox does.
+ *
+ * procd mints its OWN pid from a monotonic counter that has nothing to do with
+ * slot+1, so /proc and `ps` -- which render from procd -- were showing a third
+ * number for a process whose getpid() said something else entirely. A guest
+ * could create a child, be handed one pid by fork(), and find no such entry in
+ * /proc.
+ *
+ * Resolved here rather than by teaching procd about display pids: orch already
+ * holds both halves (every sotbox records its procd_slot), so this needs no
+ * protocol change, no ABI field, and no second writer of a value that must
+ * agree with getpid(). Eight iterations, cold path. */
+static uint32_t zombie_display_for_procd(uint32_t slot);
+uint32_t sotbox_display_pid_for_procd_slot(uint32_t procd_slot) {
+    if (procd_slot == 0) return 0;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = sotbox_get_slot(i);
+        if (st && st->procd_slot == procd_slot)
+            return (uint32_t)st->display_pid;
+    }
+    return zombie_display_for_procd(procd_slot);
+}
+
+int64_t sotbox_pid_arg_to_synthetic(int64_t pid) {
+    if (pid <= 0) return pid;
+    if (pid <= (int64_t)SOTBOX_MAX_SLOTS) return pid;      /* already synthetic */
+    uint32_t s = sotbox_display_to_synthetic_pid((uint32_t)pid);
+    return s ? (int64_t)s : pid;                           /* unknown · unchanged */
+}
+
+/* 9w · wait4 traduce a IDENTIDAD (proc_id), no a ranura: el hijo que se espera
+ * puede estar muerto y su ranura reasignada. Vivos primero, zombies despues.
+ * Un synthetic chico (1..8) nombra al ocupante vivo de esa ranura, o al zombie
+ * que salio de ella. Lo desconocido pasa sin cambios, como antes. */
+static uint32_t sotbox_zombie_key_of_display(uint32_t display_pid);
+static uint32_t sotbox_zombie_key_of_synthetic(uint32_t synthetic_pid);
+int64_t sotbox_pid_arg_to_key(int64_t pid) {
+    if (pid <= 0) return pid;
+    if (pid <= (int64_t)SOTBOX_MAX_SLOTS) {
+        lucas_state_t *st = g_slots[pid - 1];
+        if (st) { (void)sotbox_pid_display_for(st); return (int64_t)st->proc_id; }
+        uint32_t z = sotbox_zombie_key_of_synthetic((uint32_t)pid);
+        return z ? (int64_t)z : pid;
+    }
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = g_slots[i];
+        if (st && sotbox_pid_display_for(st) == (uint32_t)pid) return (int64_t)st->proc_id;
+    }
+    uint32_t z = sotbox_zombie_key_of_display((uint32_t)pid);
+    return z ? (int64_t)z : pid;
+}
+
+/* Twin de sotbox_pid_has_real_tcb por identidad. */
+int sotbox_key_has_real_tcb(int key) {
+    if (key <= 0) return 0;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *st = g_slots[i];
+        if (st && (int)st->proc_id == key && st->client_tcb) return 1;
+    }
+    return 0;
 }
 
 /* L3b-T1: shared fault EP for all sotBoxes. */
@@ -107,12 +290,44 @@ static seL4_CPtr g_sto_listen_ep = 0;
 void orch_set_sto_listen_ep(seL4_CPtr ep) { g_sto_listen_ep = ep; }
 seL4_CPtr orch_get_sto_listen_ep(void) { return g_sto_listen_ep; }
 
-/* virtio-blk Phase 2b · x86 IOPort cap delegated from root at BOOTSTRAP.
- * 0 = not delegated (PCI probe will be skipped). */
-static seL4_CPtr g_io_port_cap = 0;
 
-void orch_set_io_port_cap(seL4_CPtr cap) { g_io_port_cap = cap; }
-seL4_CPtr orch_get_io_port_cap(void) { return g_io_port_cap; }
+/* §5a · FIVE DISJOINT FRAGMENTS, and a lookup by port.
+ *
+ * There is deliberately no "the IOPort cap" any more. orch used to hold one cap
+ * for 0x0000-0xFFFF and hand copies of it to every natively spawned child; the
+ * two ports a child actually reads had to be cut OUT of orch's range, because
+ * seL4 refuses to issue a range overlapping a live one (isIOPortRangeFree ->
+ * seL4_RevokeFirst) and offers no way to narrow a cap by derivation.
+ *
+ * The consequence worth keeping: a port orch was never given now resolves to 0,
+ * so the access fails at the call site instead of succeeding quietly. The old
+ * shape could not express "not allowed" at all. */
+static seL4_CPtr g_io_lo   = 0;   /* 0x0000-0x03F7 */
+static seL4_CPtr g_io_data = 0;   /* 0x03F8        · also handed to sotShell */
+static seL4_CPtr g_io_mid  = 0;   /* 0x03F9-0x03FC */
+static seL4_CPtr g_io_lsr  = 0;   /* 0x03FD        · also handed to sotShell */
+static seL4_CPtr g_io_hi   = 0;   /* 0x03FE-0xFFFF */
+
+void orch_set_io_port_caps(seL4_CPtr lo, seL4_CPtr uart_data,
+                           seL4_CPtr mid, seL4_CPtr uart_lsr, seL4_CPtr hi) {
+    g_io_lo = lo; g_io_data = uart_data; g_io_mid = mid;
+    g_io_lsr = uart_lsr; g_io_hi = hi;
+}
+
+/* The one entry point for an I/O port access in orch. Returns 0 when no cap
+ * covers `port`, which callers must treat as "not permitted" -- every seL4
+ * IOPort invocation on cap 0 fails, so a missed check is loud, not silent. */
+seL4_CPtr orch_io_cap_for_port(uint16_t port) {
+    if (port <  0x03F8) return g_io_lo;
+    if (port == 0x03F8) return g_io_data;
+    if (port <= 0x03FC) return g_io_mid;
+    if (port == 0x03FD) return g_io_lsr;
+    return g_io_hi;
+}
+
+/* The two the child may be given · spawn_native copies exactly these. */
+seL4_CPtr orch_get_uart_data_cap(void) { return g_io_data; }
+seL4_CPtr orch_get_uart_lsr_cap(void)  { return g_io_lsr;  }
 
 /* A3-Phase-B · external anomaly process event EP.
  * orch sends ORCH_OP_ANOMALY_EVENT to this EP when anomaly_on_write fires.
@@ -175,6 +390,11 @@ int sotbox_alloc_slot(lucas_state_t *st) {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         if (g_slots[i] == NULL) {
             g_slots[i] = st;
+            /* 9w · proceso nuevo, identidad nueva. display_pid a 0 para que el
+             * sitio que asigna (o el re-calculo perezoso) la derive de proc_id;
+             * `*child = *parent` en fork.c corre ANTES de este alloc y habia
+             * copiado el display del padre. */
+            if (st) { st->proc_id = g_next_proc_id++; st->display_pid = 0; }
             return i;
         }
     }
@@ -485,17 +705,36 @@ void sotbox_destroy(int slot) {
      * reclaims their frames but never the reservation list itself — each reaped
      * sotbox leaked ~1 node, the slow residual that survived the fork-side
      * reservation fixes.  Do it BEFORE the revoke while the vspace is still valid;
-     * it frees metadata only (unmaps nothing). */
-    {
+     * it frees metadata only (unmaps nothing).
+     *
+     * known-gaps §5d · but only free the list we actually OWN.  A vfork child
+     * borrows its parent's address space and fork.c deliberately leaves
+     * client_vspace_abs pointing at the parent (fork.c:890-900); the binding is
+     * made once, on the parent, at lucas_l1.c:64.  Freeing through that alias
+     * here frees the LIVE parent's reservation nodes and NULLs its
+     * reservation_head — and by this point vfork has already resumed the parent,
+     * so it is running against a freed list.  Reachable from an unmodified
+     * guest: posix_spawn with a bad path is vfork + _exit, no execve (the
+     * fault-loop comment names the case).  The execve path is already safe
+     * because it memsets client_vspace_abs at execve.c:1248 before any teardown;
+     * the _exit path has no such reset, so the ownership test lives here. */
+    if (st->client_vspace_abs.data == (void *)&st->client_vspace_data) {
         extern void orch_free_client_reservations(vspace_t *vspace);
         orch_free_client_reservations(&st->client_vspace_abs);
+    } else if (st->client_vspace_abs.data != NULL) {
+        /* Expected exactly for a vfork child reaped without execve.  Logged
+         * rather than silent: if this ever fires for a box that is NOT a vfork
+         * borrower, the reservation nodes leak and we want to see it. */
+        printf("[sotbox] destroy slot=%d pid=%d · reservation list is borrowed"
+               " (vfork, parent_slot1=%d) · not freeing\n",
+               slot, st->synthetic_pid, st->vfork_parent_slot1);
     }
 
     /* Revoke the arena untyped → TCB, client CNode (+ its EP copy), vspace/PML4,
      * IPC frame, ELF/stack frames, page-table intermediates, client-vspace
      * bookkeeping all gone at once; untyped freeIndex resets; cslot bump resets;
      * arena returns to the free-list. */
-    sotbox_arena_revoke(st->arena);
+    sotbox_arena_revoke(st->arena, st->synthetic_pid);
     st->arena = NULL;
     /* zero-leak · the revoke just freed + unmapped this slot's arena-backed
      * client-vspace bookkeeping leaf frames; reset the slot's bookkeeping window
@@ -523,6 +762,50 @@ void sotbox_destroy(int slot) {
                (unsigned)post_resources.arena_attached);
     }
     sotbox_set_state(st, SOTBOX_STATE_REAPED);
+    /* Forensic footer, one line per session, emitted where the record ends.
+     *
+     * emitted is every event this slot's ring ever published; retained is how
+     * many survived the 128-entry window; chain is the rolling fold over ALL of
+     * them, including the overwritten ones.  A reader that has the drained
+     * events can recompute the fold and compare -- that is the difference
+     * between a log nobody can pause (which seL4 already gives) and one that
+     * can be shown not to have been edited.
+     *
+     * emitted > retained is the ring being a ring.  It is printed rather than
+     * implied because a forensic report has to state what it does not have.
+     *
+     * `desde` es el ancla que hace verificable lo que SI se tiene. chain pliega
+     * TODOS los eventos, incluidos los desalojados; con lost>0 un lector no
+     * puede recomputarlo, porque le faltan entradas. Arrancando de `desde` y
+     * plegando las retenidas en orden tiene que llegar a `chain`. Sin eso,
+     * chain era un ancla contra la que no se podia anclar nada justamente en
+     * las sesiones largas. Ver docs/known-gaps.md 9r. */
+    {
+        extern void sottrace_ring_integrity(int, uint64_t *, uint64_t *,
+                                            uint64_t *, uint64_t *);
+        uint64_t em = 0, re = 0, ch = 0, ev = 0;
+        sottrace_ring_integrity(slot, &em, &re, &ch, &ev);
+        extern void sottrace_forensic_integrity(int, uint64_t *, uint64_t *,
+                                                uint64_t *, uint64_t *);
+        uint64_t fem = 0, fre = 0, fch = 0, fev = 0;
+        sottrace_forensic_integrity(slot, &fem, &fre, &fch, &fev);
+        printf("[forensic] slot=%d pid=%d · events=%llu retained=%llu lost=%llu"
+               " · chain=%016llx desde=%016llx\n",
+               slot, st->synthetic_pid, (unsigned long long)em,
+               (unsigned long long)re, (unsigned long long)(em > re ? em - re : 0),
+               (unsigned long long)ch, (unsigned long long)ev);
+        /* Y el material solo, sin el caudal. Esta es la linea que un lector
+         * forense quiere: en las sesiones medidas el ring general perdia el
+         * 98% mientras el material eran 34 eventos, asi que este casi nunca
+         * deberia mostrar lost>0. Si lo muestra, el ring forense quedo chico
+         * y hay que agrandarlo -- por eso se imprime igual. */
+        printf("[forensic] slot=%d pid=%d · material=%llu retenido=%llu perdido=%llu"
+               " · chain=%016llx desde=%016llx\n",
+               slot, st->synthetic_pid, (unsigned long long)fem,
+               (unsigned long long)fre,
+               (unsigned long long)(fem > fre ? fem - fre : 0),
+               (unsigned long long)fch, (unsigned long long)fev);
+    }
     printf("[p2a] destroy slot=%d pid=%d · arena revoked\n", slot, st->synthetic_pid);
 
     /* recon-churn leak telemetry · the [stats] heartbeat is otherwise gated on the
@@ -553,12 +836,16 @@ lucas_state_t *sotbox_lookup_by_badge(seL4_Word badge) {
  * eviction is a rare, logged event rather than routine. */
 #define MAX_ZOMBIES 32
 /* parent_pid · the synthetic_pid of the box that forked this child (0 = unknown,
- * matches any waiter).  Recorded so a wait4(-1)/waitpid only reaps a process's
+ * only accepted by the bootstrap selftest). wait4/waitpid only reaps a process's
  * OWN direct children, never a grandchild (Linux semantics).  Without it, a
  * busybox shell's wait4(-1) stole apt-get's `dpkg --print-foreign-architectures`
  * grandchild, hanging `apt-get update` (apt parked on a child reaped by the
  * wrong process). */
-static struct { int pid; int exit_code; int exit_signal; int parent_pid;
+/* 9w · proc_id y display_pid se ANOTAN al morir, no se recalculan: el mapa
+ * dejo de ser puro sobre la ranura. proc_id=0 marca una entrada legada (el
+ * selftest REAP_TEST), que se sigue matcheando por pid. */
+static struct { int pid; uint32_t proc_id; int display_pid; int exit_code; int exit_signal; int parent_pid;
+                uint32_t parent_proc_id, procd_slot, procd_pid;
                 bool waiting; uint64_t seq; } g_zombies[MAX_ZOMBIES];
 
 /* La señal con la que murio el pid, si murio por señal · 0 si salio normal.
@@ -575,19 +862,67 @@ static int g_last_reap_signal;
 int sotbox_last_reap_signal(void) { return g_last_reap_signal; }
 static uint64_t g_zombie_seq      = 0;   /* monotonic insertion order */
 static uint64_t g_zombies_evicted = 0;   /* total oldest-evictions (honest accounting) */
+/* procd can retain a zombie after the bounded wait queue evicts it or its
+ * parent exits. Preserve display identity for the lifetime of that procd slot. */
+static struct { uint32_t pid, display; } g_procd_displays[PROCD_MAX_PROCS];
+
+static void zombie_put(int pid, uint32_t proc_id, int display_pid, int exit_code, int parent_pid);
 
 void sotbox_record_exit_p(int pid, int exit_code, int parent_pid) {
+    zombie_put(pid, 0, 0, exit_code, parent_pid);
+}
+
+/* 9w · la version con identidad. Ademas: los zombies cuyo padre es el que
+ * acaba de salir se van con el · en Linux init los adopta y los cosecha. Sin
+ * esto, y sin el clear_zombie de fork.c (que era el bug), una sesion que
+ * lanza hijos sin esperarlos llenaria la tabla y desalojaria zombies buenos. */
+void sotbox_record_exit_x(lucas_state_t *ex, int parent_pid) {
+    if (!ex) return;
+    zombie_put(ex->synthetic_pid, ex->proc_id, (int)sotbox_pid_display_for(ex),
+               ex->exit_code, parent_pid);
+    for (int i = 0; i < MAX_ZOMBIES; ++i)
+        if (g_zombies[i].waiting && g_zombies[i].parent_proc_id == ex->proc_id &&
+            g_zombies[i].proc_id != ex->proc_id)
+            g_zombies[i].waiting = false;
+}
+
+static uint32_t sotbox_zombie_key_of_display(uint32_t display_pid) {
+    for (int i = 0; i < MAX_ZOMBIES; ++i)
+        if (g_zombies[i].waiting && g_zombies[i].display_pid == (int)display_pid)
+            return g_zombies[i].proc_id;
+    return 0;
+}
+static uint32_t sotbox_zombie_key_of_synthetic(uint32_t synthetic_pid) {
+    for (int i = 0; i < MAX_ZOMBIES; ++i)
+        if (g_zombies[i].waiting && g_zombies[i].pid == (int)synthetic_pid)
+            return g_zombies[i].proc_id;
+    return 0;
+}
+
+static void zombie_put(int pid, uint32_t proc_id, int display_pid, int exit_code, int parent_pid) {
     /* First free slot. */
     for (int i = 0; i < MAX_ZOMBIES; ++i) {
         if (!g_zombies[i].waiting) {
             g_zombies[i].pid        = pid;
-            g_zombies[i].exit_code   = exit_code;
+            g_zombies[i].proc_id    = proc_id;
+            g_zombies[i].display_pid= display_pid;
+            g_zombies[i].exit_code  = exit_code;
             g_zombies[i].exit_signal = g_pending_exit_signal;
             /* Consumido · una salida NORMAL posterior no puede heredar la
              * señal de esta.  Es la misma clase de residuo que este campo
              * existe para evitar, un nivel mas abajo. */
             g_pending_exit_signal = 0;
             g_zombies[i].parent_pid = parent_pid;
+            lucas_state_t *ex = pid > 0 && pid <= SOTBOX_MAX_SLOTS ? g_slots[pid - 1] : NULL;
+            lucas_proc_view_t pv;
+            g_zombies[i].parent_proc_id = ex && ex->proc_id == proc_id ? ex->parent_proc_id : 0;
+            g_zombies[i].procd_slot = ex && ex->proc_id == proc_id ? ex->procd_slot : 0;
+            g_zombies[i].procd_pid = g_zombies[i].procd_slot &&
+                lucas_proct_load(g_zombies[i].procd_slot, &pv) == 0 && pv.valid ? pv.synthetic_pid : 0;
+            if (g_zombies[i].procd_pid && g_zombies[i].procd_slot < PROCD_MAX_PROCS) {
+                g_procd_displays[g_zombies[i].procd_slot].pid = g_zombies[i].procd_pid;
+                g_procd_displays[g_zombies[i].procd_slot].display = (uint32_t)display_pid;
+            }
             g_zombies[i].waiting    = true;
             g_zombies[i].seq        = ++g_zombie_seq;
             return;
@@ -602,15 +937,46 @@ void sotbox_record_exit_p(int pid, int exit_code, int parent_pid) {
     printf("[sotbox] zombie table full · evicted oldest pid=%d (evicted %lu total) to record pid=%d\n",
            g_zombies[oldest].pid, (unsigned long)g_zombies_evicted, pid);
     g_zombies[oldest].pid        = pid;
-    g_zombies[oldest].exit_code   = exit_code;
+    g_zombies[oldest].proc_id    = proc_id;
+    g_zombies[oldest].display_pid= display_pid;
+    g_zombies[oldest].exit_code  = exit_code;
     g_zombies[oldest].exit_signal = g_pending_exit_signal;
     g_pending_exit_signal = 0;   /* consumido · ver arriba */
     g_zombies[oldest].parent_pid = parent_pid;
+    lucas_state_t *ex = pid > 0 && pid <= SOTBOX_MAX_SLOTS ? g_slots[pid - 1] : NULL;
+    lucas_proc_view_t pv;
+    g_zombies[oldest].parent_proc_id = ex && ex->proc_id == proc_id ? ex->parent_proc_id : 0;
+    g_zombies[oldest].procd_slot = ex && ex->proc_id == proc_id ? ex->procd_slot : 0;
+    g_zombies[oldest].procd_pid = g_zombies[oldest].procd_slot &&
+        lucas_proct_load(g_zombies[oldest].procd_slot, &pv) == 0 && pv.valid ? pv.synthetic_pid : 0;
+    if (g_zombies[oldest].procd_pid && g_zombies[oldest].procd_slot < PROCD_MAX_PROCS) {
+        g_procd_displays[g_zombies[oldest].procd_slot].pid = g_zombies[oldest].procd_pid;
+        g_procd_displays[g_zombies[oldest].procd_slot].display = (uint32_t)display_pid;
+    }
     g_zombies[oldest].waiting    = true;
     g_zombies[oldest].seq        = ++g_zombie_seq;
 }
 
-/* Back-compat shim · unknown parent (matches any waiter). */
+/* Keep the guest PID while procd retains this incarnation, including zombies.
+ * A reused procd slot must never inherit the old display PID. */
+static uint32_t zombie_display_for_procd(uint32_t slot) {
+    lucas_proc_view_t pv;
+    if (!slot || slot >= PROCD_MAX_PROCS || lucas_proct_load(slot, &pv) != 0 || !pv.valid)
+        return 0;
+    return g_procd_displays[slot].pid == pv.synthetic_pid ? g_procd_displays[slot].display : 0;
+}
+
+static bool zombie_owned_by(int i, int caller_pid) {
+    if (caller_pid == 0) return true; /* bootstrap selftest only */
+    if (g_zombies[i].parent_pid != caller_pid) return false;
+    if (!g_zombies[i].proc_id) return true; /* explicit legacy parent */
+    lucas_state_t *caller = caller_pid > 0 && caller_pid <= SOTBOX_MAX_SLOTS
+                          ? g_slots[caller_pid - 1] : NULL;
+    return caller && g_zombies[i].parent_proc_id != 0 &&
+           g_zombies[i].parent_proc_id == caller->proc_id;
+}
+
+/* Back-compat shim: unknown parents are only reapable by the selftest. */
 void sotbox_record_exit(int pid, int exit_code) {
     sotbox_record_exit_p(pid, exit_code, 0);
 }
@@ -702,6 +1068,7 @@ int sotbox_dump_zombies(orch_status_entry_t *entries, int max, int start_idx) {
             orch_status_entry_t *e = &entries[start_idx + added];
             e->slot_index = -2;   /* zombie marker */
             e->synthetic_pid   = g_zombies[i].pid;
+            e->display_pid = (uint32_t)g_zombies[i].display_pid;
             e->exit_code  = g_zombies[i].exit_code;
             e->state      = 4;    /* SOTBOX_STATE_EXITED */
             e->tier       = 0;
@@ -712,21 +1079,36 @@ int sotbox_dump_zombies(orch_status_entry_t *entries, int max, int start_idx) {
     return added;
 }
 
-/* caller_pid · the synthetic_pid of the wait4 caller.  A zombie is only reapable
- * by its OWN parent (zombie.parent_pid == caller_pid) — or by anyone when the
- * parent is unknown (parent_pid==0, legacy/force-exit) or the caller is unknown
- * (caller_pid==0).  This stops a grandparent's wait4(-1) stealing a grandchild. */
-int sotbox_reap_p(int pid_want, int caller_pid, int *out_exit) {
+/* Real waiters must match both the parent's slot and stable process identity.
+ * caller_pid=0 is reserved for the bootstrap reaper selftest. */
+/* 9w · `want` es una IDENTIDAD (proc_id) o -1; una entrada legada (proc_id=0)
+ * se matchea por pid. out_display devuelve el display ANOTADO al morir. */
+int sotbox_reap_x(int64_t want, int caller_pid, int *out_exit, int *out_display) {
     for (int i = 0; i < MAX_ZOMBIES; ++i) {
         if (!g_zombies[i].waiting) continue;
-        if (pid_want != -1 && g_zombies[i].pid != pid_want) continue;
-        if (caller_pid != 0 && g_zombies[i].parent_pid != 0 &&
-            g_zombies[i].parent_pid != caller_pid) continue;   /* not your child */
+        if (want != -1) {
+            int hit = g_zombies[i].proc_id ? ((int64_t)g_zombies[i].proc_id == want)
+                                           : ((int64_t)g_zombies[i].pid == want);
+            if (!hit) continue;
+        }
+        if (!zombie_owned_by(i, caller_pid)) continue;
+        /* Both immediate and blocked waits announce the exact saved procd
+         * identity, even after the child's runtime slot has been reused. */
+        lucas_state_t *caller = caller_pid > 0 && caller_pid <= SOTBOX_MAX_SLOTS
+                              ? g_slots[caller_pid - 1] : NULL;
+        if (caller && caller->procd_slot && g_zombies[i].procd_pid) {
+            extern int orch_procd_wait(uint32_t, int32_t, int32_t, int32_t *, int32_t *);
+            int32_t pd_pid = 0, pd_status = 0;
+            int rc = orch_procd_wait(caller->procd_slot, (int32_t)g_zombies[i].procd_pid,
+                                    1 /* WNOHANG */, &pd_pid, &pd_status);
+            if (rc < 0) printf("[orch] procd reap announce failed rc=%d\n", rc);
+        }
         *out_exit = g_zombies[i].exit_code;
         /* La señal viaja con el codigo · sin esto el reap inmediato arma un
          * wstatus WIFEXITED para una muerte por señal, que es el bug que este
          * campo existe para cerrar. */
         g_last_reap_signal = g_zombies[i].exit_signal;
+        if (out_display) *out_display = g_zombies[i].display_pid;
         int got = g_zombies[i].pid;
         g_zombies[i].waiting = false;
         return got;
@@ -734,6 +1116,9 @@ int sotbox_reap_p(int pid_want, int caller_pid, int *out_exit) {
     return -1;
 }
 
+int sotbox_reap_p(int pid_want, int caller_pid, int *out_exit) {
+    return sotbox_reap_x(pid_want, caller_pid, out_exit, NULL);
+}
 /* Back-compat shim · no parent filtering (selftest + legacy callers). */
 int sotbox_reap(int pid_want, int *out_exit) {
     return sotbox_reap_p(pid_want, 0, out_exit);
@@ -756,41 +1141,26 @@ int sotbox_reap(int pid_want, int *out_exit) {
 bool sotbox_pid_exists(int pid) {
     if (pid <= 0) return true;              /* -1/0 = "cualquiera": no aplica */
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i)
-        if (g_slots[i] && g_slots[i]->synthetic_pid == (uint32_t)pid) return true;
+        if (g_slots[i] && (uint32_t)g_slots[i]->synthetic_pid == (uint32_t)pid) return true;
     for (int i = 0; i < MAX_ZOMBIES; ++i)
         if (g_zombies[i].waiting && g_zombies[i].pid == pid) return true;
     return false;
 }
 
-/* Returns true if there are any zombies in the reap table that match pid_want
- * OR any living processes in the slot table other than the caller (by slot).
- * Used by wait4 to decide whether to park or return -ECHILD. */
-bool sotbox_has_children(int caller_slot) {
-    /* Check for zombies. */
-    for (int i = 0; i < MAX_ZOMBIES; ++i) {
-        if (g_zombies[i].waiting) return true;
-    }
-    /* UN HIJO ES UN HIJO, NO «CUALQUIER OTRA RANURA OCUPADA».
-     *
-     * Esto decia: si hay ALGUNA ranura ocupada que no sea la mia, tengo hijos.
-     * Una relacion padre→hijo contestada con un hecho aproximado — y el hecho
-     * aproximado coincide con el real exactamente cuando hay dos procesos.
-     *
-     * Con tres deja de coincidir, y el modo de fallar es el peor: un proceso
-     * SIN hijos llama `wait4(-1)`, esto contesta que si tiene, y en vez de
-     * devolver -ECHILD —lo que hace Linux— el proceso se DUERME PARA SIEMPRE.
-     * La sesion SSH entera queda colgada sin un solo error en el log.
-     *
-     * Medido: `tar -tf /tmp/t.tar` en Alpine.  tar lee el archivo hasta EOF
-     * correctamente, y al terminar el proceso llama `wait4(-1)`; ahi moria la
-     * sesion.  Tres cuartos de hora de bateria de cobertura se estaban
-     * midiendo contra sesiones que se colgaban por esto.
-     *
-     * `st->parent_slot` es el vinculo de verdad y ya estaba ahi. */
-    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
-        if (i == caller_slot) continue;
-        if (g_slots[i] != NULL && g_slots[i]->parent_slot == caller_slot)
+/* wait4 only waits for this process's selected direct children (want == -1
+ * for "any"). Used by wait4 to decide whether to park or return -ECHILD. */
+bool sotbox_has_children(int caller_slot, int64_t want) {
+    lucas_state_t *caller = caller_slot >= 0 && caller_slot < SOTBOX_MAX_SLOTS
+                          ? g_slots[caller_slot] : NULL;
+    if (!caller) return false;
+    for (int i = 0; i < MAX_ZOMBIES; ++i)
+        if (g_zombies[i].waiting && zombie_owned_by(i, caller->synthetic_pid) &&
+            (want == -1 || want == (int64_t)(g_zombies[i].proc_id ? g_zombies[i].proc_id : (uint32_t)g_zombies[i].pid)))
             return true;
+    for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
+        lucas_state_t *child = g_slots[i];
+        if (child && child != caller && child->parent_proc_id == caller->proc_id &&
+            (want == -1 || want == (int64_t)child->proc_id)) return true;
     }
     return false;
 }
@@ -800,7 +1170,7 @@ extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                                  const void *src_buf, size_t size);
 
 /*
- * sotbox_try_wakeup_waiter — called by lucas_sys_exit_group when a sotBox exits.
+ * sotbox_try_wakeup_waiter — called after recording a sotBox exit.
  *
  * Iterates the slot table for any sotBox in WAITING_FOR_CHILD state whose
  * waiting_for_pid matches exited_pid (or is -1 = any child).  If found:
@@ -812,15 +1182,18 @@ extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
  *
  * Returns 1 if a waiter was found and woken, 0 otherwise.
  */
-int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
+/* 9w · exited_key/exited_display son la identidad del que salio; exited_pid
+ * (synthetic) queda para el operador. */
+int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_display,
+                               int exit_code, int parent_pid) {
     /* Wake the waiter that is the genuine parent of the exited box.  A process
      * tree with two concurrent waiters — e.g. the busybox shell blocked in
      * wait4(-1) on its apt-get child, AND apt-get blocked in waitpid(3) on its
      * own `dpkg --print-foreign-architectures` grandchild — must NOT let the
      * SHELL's wildcard wait STEAL apt-get's child (Linux: wait4(-1) reaps only
-     * DIRECT children).  Filter wildcard waiters by parent identity; an exact-pid
-     * waiter is the true parent by definition (only a parent waitpid's its child).
-     * Two passes: exact-pid first, then parent-matched wildcard. */
+     * DIRECT children). Filter wildcard waiters by parent identity; the queue
+     * reap below enforces ownership for exact-pid waits too. Two passes:
+     * exact-pid first, then parent-matched wildcard. */
     for (int pass = 0; pass < 2; ++pass) {
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *st = g_slots[i];
@@ -840,14 +1213,20 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
                st->synthetic_pid, st->waiting_for_pid, exited_pid, pass,
                parent_pid, st->synthetic_pid);
         if (pass == 0) {
-            /* Pass 0 · exact-pid waiters only (the real parent). */
-            if (st->waiting_for_pid != exited_pid) continue;
+            /* Pass 0 · exact-pid waiters; queue ownership is checked below. */
+            if (st->waiting_for_pid != exited_key) continue;
         } else {
-            /* Pass 1 · wildcard wait4(-1) waiters — but only the genuine parent.
-             * parent_pid==0 (unknown) falls back to legacy any-waiter behaviour. */
+            /* Pass 1 · wildcard wait4(-1); queue ownership remains authoritative. */
             if (st->waiting_for_pid != -1) continue;
             if (parent_pid != 0 && st->synthetic_pid != parent_pid) continue;
         }
+
+        /* A wake is a reap. Claim the queued status before touching the
+         * waiter: this also rejects an exact-pid wait by a non-parent, and a
+         * repeated exit notification after the parent has parked again. */
+        int consumed_exit = 0;
+        if (sotbox_reap_x(exited_key, st->synthetic_pid, &consumed_exit, NULL) < 0)
+            continue;
 
         /* Match · unblock this parent. */
         /* WIFSIGNALED vs WIFEXITED · un hijo matado por una señal NO salio
@@ -875,11 +1254,22 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
                                         &wstatus, sizeof(wstatus));
         }
 
-        /* Write parent's RAX = exited_pid, RIP += 2 (skip syscall instr). */
+        /* Write parent's RAX = exited_pid, RIP += 2 (skip syscall instr).
+         * The PARKED thread, not client_tcb: a multi-threaded parent can have
+         * a worker in wait4 while the main thread runs on. */
+        seL4_CPtr wtcb = st->waiting_parked_tcb ? st->waiting_parked_tcb
+                                                : st->client_tcb;
         seL4_UserContext regs;
-        int err = seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs);
+        int err = seL4_TCB_ReadRegisters(wtcb, false, 0, 18, &regs);
         if (err == 0) {
-            regs.rax = (uint64_t)exited_pid;
+            /* PIDUNI · rax crosses to the guest, so it carries the DISPLAY pid.
+             * This is the parked twin of lucas_sys_wait4's immediate-reap return
+             * and must agree with it: a shell that waits on one child and gets a
+             * different number back than fork() gave it is a worse tell than the
+             * one being closed. Falls back to the raw value outside the slot
+             * range (synth-fork pids, selftest pids). */
+            uint32_t disp = exited_display;
+            regs.rax = (uint64_t)(disp ? (int)disp : exited_pid);
             regs.rip += 2;
             regs.rcx = regs.rip;    /* mirror for sysret path */
             regs.r11 = regs.rflags;
@@ -889,7 +1279,7 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
                    (unsigned long)regs.rax,
                    (unsigned long)regs.rip);
 #endif
-            seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+            seL4_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
         }
 
         /* Unblock via Send to saved reply cap. */
@@ -917,8 +1307,9 @@ int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
          * (see lucas_sys_wait4) so a long interactive session isn't SIGKILL'd as
          * a fork bomb after 16 commands. */
         if (st->fork_attempts > 0) st->fork_attempts--;
-        printf("[orch] WAKEUP · sotbox pid=%d reaped child pid=%d code=%d\n",
-               st->synthetic_pid, exited_pid, exit_code);
+        printf("[orch] WAKEUP · sotbox pid=%d reaped child pid=%d code=%d"
+               " child_proc_id=%d child_display=%u\n",
+               st->synthetic_pid, exited_pid, exit_code, exited_key, exited_display);
         return 1;
     }
     }
@@ -946,6 +1337,13 @@ int sotbox_exit_signal_of(int pid)
 }
 
 /* Back-compat shim · unknown parent (legacy any-waiter behaviour). */
+int sotbox_try_wakeup_waiter_p(int exited_pid, int exit_code, int parent_pid) {
+    /* Legado: sin identidad a mano, la del ocupante vivo de la ranura (si sigue
+     * ahi) o nada. Los tres callers reales usan la version _x. */
+    lucas_state_t *st = (exited_pid > 0 && exited_pid <= SOTBOX_MAX_SLOTS) ? g_slots[exited_pid - 1] : NULL;
+    return sotbox_try_wakeup_waiter_x(exited_pid, st ? (int)st->proc_id : exited_pid,
+                                      st ? sotbox_pid_display_for(st) : 0u, exit_code, parent_pid);
+}
 int sotbox_try_wakeup_waiter(int exited_pid, int exit_code) {
     return sotbox_try_wakeup_waiter_p(exited_pid, exit_code, 0);
 }

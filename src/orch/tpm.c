@@ -66,6 +66,7 @@ extern vka_t *orch_vka(void);
 #define TPM_CC_PCR_EXTEND       0x00000182u
 #define TPM_CC_HASH             0x0000017Du
 #define TPM_CC_QUOTE            0x00000158u
+#define TPM_CC_GET_RANDOM       0x0000017Bu
 
 #define TPM_SU_CLEAR            0x0000
 
@@ -376,6 +377,58 @@ int tpm_pcr_read(uint32_t pcr_idx, uint8_t *out_hash)
     uint16_t dsize = be16_get(resp + 28);
     if (dsize != 32) return -1;
     memcpy(out_hash, resp + 30, 32);
+    return 0;
+}
+
+/* =========================================================================
+ * TPM2_GetRandom · the chip's hardware RNG.  This is the ONLY defensible
+ * entropy source available to orch: RDTSC is a counter, and untyped physical
+ * addresses are a boot-layout constant.
+ *
+ * Request layout (no sessions):
+ *   tag(2), size(4)=12, cc(4)=TPM_CC_GET_RANDOM, bytesRequested(2)
+ *
+ * Response layout (no sessions):
+ *   header(10), randomBytes: size(2), buffer[size]
+ *
+ * The spec permits the chip to return FEWER bytes than asked (it caps at the
+ * largest implemented digest, 32 for the SHA-256 bank), so callers must loop.
+ * A chip that keeps returning nothing is treated as FAILED rather than as a
+ * source of zeroes — this output becomes key material, so the failure mode
+ * has to be "no key" and never "a predictable key".
+ * ========================================================================= */
+int tpm_get_random(uint8_t *out, size_t len)
+{
+    if (!g_tpm_ready || !out || len == 0) return -1;
+
+    size_t   got   = 0;
+    unsigned stall = 0;
+    while (got < len) {
+        size_t want = len - got;
+        if (want > 32) want = 32;               /* SHA-256 bank ceiling */
+
+        uint8_t *c = g_tpm_cmdbuf;
+        uint32_t total = 12;
+        be16_put(c + 0, TPM_ST_NO_SESSIONS);
+        be32_put(c + 2, total);
+        be32_put(c + 6, TPM_CC_GET_RANDOM);
+        be16_put(c + 10, (uint16_t)want);
+
+        uint8_t resp[64];
+        size_t  resp_len = 0;
+        if (tpm_send_command(c, total, resp, sizeof(resp), &resp_len) != 0)
+            return -1;
+        if (resp_len < 12) return -1;
+
+        uint16_t n = be16_get(resp + 10);
+        if (n == 0 || (size_t)n > want || resp_len < (size_t)12 + n) {
+            if (++stall > 8) return -1;         /* chip is not producing */
+            continue;
+        }
+        stall = 0;
+        memcpy(out + got, resp + 12, n);
+        got += n;
+    }
     return 0;
 }
 

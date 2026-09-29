@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
-# sotOs v2-real-vfs gate · boots, runs `real-vfs`, asserts the five markers.
+# sotOs v2-real-vfs gate · asserts the five `real-vfs` markers in a boot log.
+#
+# LA CABECERA DECIA "boots, runs real-vfs" Y ESTE SCRIPT NO BOOTEA NADA.
+# Solo grepea un log que espera que ya exista. Con el log ausente, grep
+# escribia 'No such file or directory' a stderr -- que nadie mira -- y los
+# cinco asserts imprimian FAIL. Cinco fallas con forma de defecto de producto
+# (symlink-so, fstat, read+lseek, mmap, getdents) generadas por un archivo
+# que no estaba. Ver tools/gate-preflight.sh.
 set -euo pipefail
 LOG="${1:-/tmp/real-vfs.log}"
+. "$(dirname "$0")/gate-preflight.sh"
+gate_need_log "$LOG" "pasa el log de un arranque que haya corrido 'real-vfs', o generalo primero."
 need=( "\[real-vfs\] symlink-so OK"
        "\[real-vfs\] fstat OK"
        "\[real-vfs\] read\\+lseek OK"

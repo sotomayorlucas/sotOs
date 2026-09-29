@@ -10,8 +10,17 @@
 #include <stdint.h>
 #include <string.h>
 #include <sel4/sel4.h>
+#include <orch/wl_ctl.h>
 
 #define SEL4UTILS_INITIAL_EP_SLOT 1
+/* §5f · the rest of the sel4utils child-CSpace layout this process sits in.
+ * Declared here rather than pulled in, because this binary deliberately does not
+ * link sel4utils -- it is a Recv loop, and the existing EP-slot define above set
+ * that precedent. Values from libsel4utils/include/sel4utils/process.h; the
+ * PD slot is the one that matters, it is this process's OWN vspace root. */
+#define SEL4UTILS_CNODE_SLOT      1
+#define SEL4UTILS_PD_SLOT         3
+#define SEL4UTILS_FIRST_FREE      8
 
 /* L12-delta · advertised registry globals (name / interface / len-incl-NUL / version). */
 struct wl_global { uint32_t name; const char *iface; uint32_t ifacelen; uint32_t version; };
@@ -83,7 +92,8 @@ static void obj_del(uint32_t id){
  * semantics (the active client's objects were added last). Per-connection state
  * is a future (L14 multi-client) refinement. */
 static struct wl_obj *obj_find(uint32_t id){
-    for (int i=g_nobjs-1;i>=0;--i) if (g_objs[i].id==id && g_objs[i].type!=WL_NONE) return &g_objs[i]; return 0; }
+    for (int i=g_nobjs-1;i>=0;--i) if (g_objs[i].id==id && g_objs[i].type!=WL_NONE) return &g_objs[i];
+    return 0; }
 static uint32_t fnv1a(const uint8_t *p, size_t n){ uint32_t h=2166136261u; for(size_t i=0;i<n;i++){h^=p[i];h*=16777619u;} return h; }
 
 /* Emit one wl_registry.global(name, interface, version) event into the reply
@@ -134,6 +144,228 @@ static size_t emit_str(size_t mr, const char *s, uint32_t slen)
     return mr;
 }
 
+/* ---------------------------------------------------------------------------
+ * §5f · MEMORY OF ITS OWN, so the compositor can map instead of being mapped.
+ *
+ * Today orch holds this process's PML4 with seL4_AllRights and installs frames
+ * into it. That is the power to map anywhere in this address space, permanently,
+ * and this process holds no cap that constrains it. seL4 x86 offers no narrower
+ * form -- X86PageMap takes the vspace root -- so the only fix is to invert:
+ * orch hands over a FRAME and this process maps it.
+ *
+ * This is the half that has to work first. Before any cap travels over IPC, the
+ * compositor has to be able to build a mapping at all, which means retyping page
+ * tables, which means having untyped. It had none: a Recv loop with no memory of
+ * its own.
+ *
+ * Everything below is deliberately minimal -- a bump allocator over a handful of
+ * delegated untypeds and a retype-on-demand map. No allocman, no vspace_t. The
+ * compositor faces hostile clients; a general allocator in here would be a
+ * larger thing to defend than the problem being solved.
+ * ------------------------------------------------------------------------- */
+static seL4_CPtr g_ut[8];          /* delegated untyped caps                  */
+static unsigned  g_ut_n;           /* how many arrived                        */
+static unsigned  g_ut_cur;         /* which one we are carving from           */
+static seL4_CPtr g_slot_next;      /* bump cursor into our own CNode          */
+static seL4_CPtr g_recv_slot;      /* where an arriving cap lands             */
+
+/* Our CNode is one level and cptrs address it directly, so a slot is named at
+ * full word depth from SEL4UTILS_CNODE_SLOT. */
+#define WL_CNODE      SEL4UTILS_CNODE_SLOT
+#define WL_CNODE_D    seL4_WordBits
+
+static seL4_CPtr wl_slot_alloc(void)
+{
+    /* The bump region is for paging structures only and ends where the pool
+     * windows begin (wl_ctl.h). Running past it would start overwriting the
+     * frames of pool 0, which is a corruption, not an allocation failure. */
+    if (g_slot_next >= WL_BUMP_SLOT_END) {
+        printf("[wl-compositor] cslot bump exhausted at %lu\n",
+               (unsigned long)g_slot_next);
+        return 0;
+    }
+    return g_slot_next++;
+}
+
+/* Retype one object out of the current untyped, advancing to the next when one
+ * is exhausted. Returns the slot, or 0. */
+static seL4_CPtr wl_retype(seL4_Word type, seL4_Word size_bits)
+{
+    while (g_ut_cur < g_ut_n) {
+        seL4_CPtr slot = wl_slot_alloc();
+        if (slot == 0) return 0;
+        int e = seL4_Untyped_Retype(g_ut[g_ut_cur], type, size_bits,
+                                    WL_CNODE, 0, 0, slot, 1);
+        if (e == seL4_NoError) return slot;
+        /* seL4_NotEnoughMemory (10) means this block is spent · move on. Any
+         * other error is a real fault and retrying elsewhere would only hide
+         * it, so it is reported once and given up on. */
+        if (e != seL4_NotEnoughMemory) {
+            printf("[wl-compositor] retype type=%lu err=%d · giving up\n",
+                   (unsigned long)type, e);
+            return 0;
+        }
+        g_ut_cur++;
+    }
+    printf("[wl-compositor] out of untyped · %u block(s) spent\n", g_ut_n);
+    return 0;
+}
+
+/* Map `frame` at `vaddr`, building whatever paging structures are missing.
+ *
+ * seL4 reports a missing level as seL4_FailedLookup, and does not say WHICH
+ * level, so the recovery tries them outermost-first: a PDPT, then a PD, then a
+ * PT, retrying the map after each. That converges in at most three rounds
+ * because each success fills exactly one level. Returns 0 on success. */
+static int wl_map_frame(seL4_CPtr frame, uintptr_t vaddr, seL4_CapRights_t rights)
+{
+    for (int round = 0; round < 4; ++round) {
+        int e = seL4_X86_Page_Map(frame, SEL4UTILS_PD_SLOT, vaddr, rights,
+                                  seL4_X86_Default_VMAttributes);
+        if (e == seL4_NoError) return 0;
+        if (e != seL4_FailedLookup) {
+            printf("[wl-compositor] map @0x%lx err=%d\n", (unsigned long)vaddr, e);
+            return e;
+        }
+        seL4_CPtr pdpt = wl_retype(seL4_X86_PDPTObject, 0);
+        if (pdpt && seL4_X86_PDPT_Map(pdpt, SEL4UTILS_PD_SLOT, vaddr,
+                                      seL4_X86_Default_VMAttributes) == seL4_NoError)
+            continue;
+        seL4_CPtr pd = wl_retype(seL4_X86_PageDirectoryObject, 0);
+        if (pd && seL4_X86_PageDirectory_Map(pd, SEL4UTILS_PD_SLOT, vaddr,
+                                             seL4_X86_Default_VMAttributes) == seL4_NoError)
+            continue;
+        seL4_CPtr pt = wl_retype(seL4_X86_PageTableObject, 0);
+        if (pt && seL4_X86_PageTable_Map(pt, SEL4UTILS_PD_SLOT, vaddr,
+                                         seL4_X86_Default_VMAttributes) == seL4_NoError)
+            continue;
+        printf("[wl-compositor] map @0x%lx · could not build paging levels\n",
+               (unsigned long)vaddr);
+        return -1;
+    }
+    return -1;
+}
+
+/* Prove the machinery before anything depends on it: allocate a frame, map it,
+ * write a pattern, read it back through the mapping. A log line that says
+ * "mapped" without touching the page would pass with a mapping that resolves to
+ * the wrong frame. */
+/* Below WL_POOL_VA_BASE on purpose: pool 0's window starts there and this
+ * page would silently occupy the first frame's slot in the page table. */
+#define WL_SELFTEST_VA 0x5F000000UL
+static void wl_selfmap_selftest(void)
+{
+    if (g_ut_n == 0) {
+        printf("[wl-compositor] self-map · NO untyped delegated · this process "
+               "cannot map its own memory\n");
+        return;
+    }
+    seL4_CPtr f = wl_retype(seL4_X86_4K, 12);
+    if (f == 0) { printf("[wl-compositor] self-map · frame retype failed\n"); return; }
+    if (wl_map_frame(f, WL_SELFTEST_VA, seL4_ReadWrite) != 0) {
+        printf("[wl-compositor] self-map · FAILED to map\n"); return;
+    }
+    volatile uint32_t *p = (volatile uint32_t *)WL_SELFTEST_VA;
+    p[0] = 0x5F5F0001u; p[1] = 0xA5A5A5A5u;
+    int ok = (p[0] == 0x5F5F0001u && p[1] == 0xA5A5A5A5u);
+    printf("[wl-compositor] self-map · frame mapped @0x%lx · readback %s\n",
+           WL_SELFTEST_VA, ok ? "OK" : "MISMATCH");
+}
+
+/* ---------------------------------------------------------------------------
+ * §5f step 2 · RECEIVING A CAPABILITY.
+ *
+ * The first cap transfer in sotOs: nothing in the tree called
+ * seL4_SetCapReceivePath before this. orch sends one frame per message and this
+ * maps it into our own vspace, so the authority that arrives is a specific
+ * frame rather than the key to this address space that orch holds today.
+ *
+ * Every cap lands in ONE slot (WL_RECV_SLOT) and is then moved to its home in
+ * the static map. Landing slot first, rather than pointing the receive path
+ * straight at the destination: the destination depends on the message body,
+ * which is not known until after the Recv that delivers it.
+ *
+ * The Delete before the Move is not defensive noise. orch revokes its own copy
+ * when a pool is freed, which deletes ours and unmaps it -- but a pool id can be
+ * reused and the two events are ordered by a different component. Move into an
+ * occupied slot fails, and the failure would look like a bad cap rather than a
+ * stale one. Deleting an empty slot is a no-op.
+ * ------------------------------------------------------------------------- */
+static unsigned g_ctl_pool_frames, g_ctl_scanout_frames;
+
+static seL4_Word wl_ctl(seL4_Word op, seL4_Word len, unsigned ncaps, uintptr_t *out_va)
+{
+    /* DROP is the teardown half and carries no capability. It exists because an
+     * IPC cap transfer makes a SIBLING, not a child: orch cannot revoke away
+     * what it handed us, so the frames stay live for the kernel until WE delete
+     * them, and orch's allocator runs dry (see include/orch/wl_ctl.h). */
+    if (op == WL_CTL_POOL_DROP && len >= 3) {
+        seL4_Word id = seL4_GetMR(1), n = seL4_GetMR(2);
+        if (ncaps != 0 || id >= WL_MAX_POOLS || n > WL_POOL_SLOTS) return 22;
+        for (seL4_Word i = 0; i < n; ++i) {
+            seL4_CPtr slot = (seL4_CPtr)WL_POOL_SLOT(id, i);
+            seL4_X86_Page_Unmap(slot);
+            seL4_CNode_Delete(WL_CNODE, slot, WL_CNODE_D);
+        }
+        g_ctl_pool_frames -= (g_ctl_pool_frames < n) ? g_ctl_pool_frames : (unsigned)n;
+        printf("[wl-compositor] ctl drop pool=%lu · %lu frame(s) unmapped + deleted\n",
+               (unsigned long)id, (unsigned long)n);
+        *out_va = WL_POOL_VA(id);
+        return 0;
+    }
+
+    if (ncaps != 1) {
+        printf("[wl-compositor] ctl op=%lu with %u caps · refused\n",
+               (unsigned long)op, ncaps);
+        return 22;   /* EINVAL */
+    }
+    seL4_CPtr dst; uintptr_t va; seL4_CapRights_t rights;
+
+    if (op == WL_CTL_POOL_FRAME && len >= 4) {
+        seL4_Word id = seL4_GetMR(1), idx = seL4_GetMR(2);
+        if (id >= WL_MAX_POOLS || idx >= WL_POOL_SLOTS) {
+            printf("[wl-compositor] ctl pool frame out of range · id=%lu idx=%lu\n",
+                   (unsigned long)id, (unsigned long)idx);
+            return 22;
+        }
+        dst    = (seL4_CPtr)WL_POOL_SLOT(id, idx);
+        va     = WL_POOL_VA(id) + (uintptr_t)idx * 4096;
+        rights = seL4_CanRead;          /* the client draws · we only read */
+        g_ctl_pool_frames++;
+    } else if (op == WL_CTL_SCANOUT && len >= 3) {
+        seL4_Word idx = seL4_GetMR(1);
+        if (idx >= WL_SCANOUT_SLOTS) {
+            printf("[wl-compositor] ctl scanout idx=%lu out of range\n", (unsigned long)idx);
+            return 22;
+        }
+        dst    = (seL4_CPtr)(WL_SCANOUT_SLOT_BASE + idx);
+        va     = WL_SCANOUT_VA + (uintptr_t)idx * 4096;
+        rights = seL4_ReadWrite;        /* we composite INTO the scanout */
+        g_ctl_scanout_frames++;
+    } else {
+        printf("[wl-compositor] ctl unknown op=%lu len=%lu\n",
+               (unsigned long)op, (unsigned long)len);
+        return 22;
+    }
+
+    seL4_CNode_Delete(WL_CNODE, dst, WL_CNODE_D);
+    int e = seL4_CNode_Move(WL_CNODE, dst, WL_CNODE_D,
+                            WL_CNODE, g_recv_slot, WL_CNODE_D);
+    if (e != seL4_NoError) {
+        printf("[wl-compositor] ctl move -> slot %lu err=%d\n", (unsigned long)dst, e);
+        seL4_CNode_Delete(WL_CNODE, g_recv_slot, WL_CNODE_D);
+        return 5;    /* EIO */
+    }
+    e = wl_map_frame(dst, va, rights);
+    if (e != 0) {
+        printf("[wl-compositor] ctl map @0x%lx err=%d\n", (unsigned long)va, e);
+        seL4_CNode_Delete(WL_CNODE, dst, WL_CNODE_D);
+        return 5;
+    }
+    *out_va = va;
+    return 0;
+}
+
 int main(int argc, char *argv[])
 {
     seL4_CPtr listen_ep = SEL4UTILS_INITIAL_EP_SLOT;
@@ -142,14 +374,57 @@ int main(int argc, char *argv[])
         if (slot != 0) listen_ep = slot;
     }
 
+    /* §5f · argv[2] = first delegated untyped slot, argv[3] = count. */
+    if (argc > 3 && argv[2] && argv[3]) {
+        seL4_CPtr first = (seL4_CPtr)atol(argv[2]);
+        unsigned  n     = (unsigned)atol(argv[3]);
+        if (n > (sizeof(g_ut)/sizeof(g_ut[0]))) n = sizeof(g_ut)/sizeof(g_ut[0]);
+        for (unsigned i = 0; first != 0 && i < n; ++i) g_ut[g_ut_n++] = first + i;
+        /* Our own free slots start after everything root placed: the untypeds
+         * are the last of those, so the bump cursor starts past them. */
+        g_slot_next = (first != 0) ? (first + g_ut_n) : SEL4UTILS_FIRST_FREE;
+        printf("[wl-compositor] untypeds: %u (first=%lu) · free slots from %lu\n",
+               g_ut_n, (unsigned long)first, (unsigned long)g_slot_next);
+    } else {
+        g_slot_next = SEL4UTILS_FIRST_FREE;
+    }
+    /* The landing slot comes from OUR OWN free range, never a fixed number:
+     * root's caps end wherever its layout says, and a receive path aimed at an
+     * occupied slot makes the kernel drop the transfer silently. */
+    g_recv_slot = wl_slot_alloc();
+    printf("[wl-compositor] cap landing slot=%lu\n", (unsigned long)g_recv_slot);
+    wl_selfmap_selftest();
+
     printf("[wl-compositor] alive · listen_ep=%lu path=/run/user/1000/wayland-0\n",
            (unsigned long)listen_ep);
 
     uint32_t serial = 0;   /* monotonic · wl_callback.done serial source */
 
     while (1) {
-        seL4_MessageInfo_t info = seL4_Recv(listen_ep, NULL);
+        /* Armed before every Recv: the path is consumed by a transfer, and a
+         * message carrying a cap with no path set has the cap DROPPED silently
+         * -- the mapping would then fail far from here, on a frame that never
+         * arrived. */
+        seL4_SetCapReceivePath(WL_CNODE, g_recv_slot, WL_CNODE_D);
+        seL4_Word badge = 0;
+        seL4_MessageInfo_t info = seL4_Recv(listen_ep, &badge);
         seL4_Word len = seL4_MessageInfo_get_length(info);
+
+        /* Two things guard this branch and they guard different failures. The
+         * BADGE says the sender used orch's control cap, which root minted and
+         * which a client's wire words can never select -- that is what keeps a
+         * guest from reaching this code. extraCaps is set by the KERNEL from the
+         * sender's MessageInfo, and it is what tells a transfer that DELIVERED a
+         * cap apart from one whose receive path was bad; that distinction was
+         * missing once and a dropped transfer read as success. */
+        unsigned ncaps = (unsigned)seL4_MessageInfo_get_extraCaps(info);
+        if (badge == BADGE_WL_ORCH_CTL) {
+            uintptr_t mapped = 0;
+            seL4_Word st = wl_ctl(len >= 1 ? seL4_GetMR(0) : 0, len, ncaps, &mapped);
+            seL4_SetMR(0, (seL4_Word)mapped);
+            seL4_Reply(seL4_MessageInfo_new(st, 0, 0, WL_CTL_REPLY_WORDS));
+            continue;
+        }
 
         if (len < 2) {   /* min valid request = object id + header word (e.g. wl_surface.commit) */
             printf("[wl-compositor] short frame len=%lu · status EPROTO\n",

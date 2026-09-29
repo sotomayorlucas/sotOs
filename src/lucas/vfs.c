@@ -50,15 +50,29 @@ const vfs_mount_t *vfs_resolve(struct lucas_state *st,
             best_len = plen;
         }
     }
-    /* V-CANARY-ALIAS · the simulated_attacker.py demo opens "/canary-*" without
-     * the "/tmp/" prefix.  Longest-prefix match routes those to the root
-     * mount (vfs_static_ops), which returns ENOENT.  Redirect "/canary-*"
-     * paths to the sotFS mount (where canary files are installed at boot)
-     * by handing the sotFS mount the path as its own suffix.  sotFS's
-     * sotfs_resolve_path() accepts leading-slash paths relative to its
-     * root, so "/honey-aws-creds" resolves directly without rewriting. */
+    /* V-CANARY-ALIAS · el malware abre la carnada por la RAIZ, sin el prefijo
+     * "/tmp/".  El match de prefijo mas largo manda esos paths al mount raiz
+     * (vfs_static_ops), que devuelve ENOENT.  Se redirigen al mount de sotFS
+     * --donde la carnada se instala al arrancar-- pasandole el path como su
+     * propio sufijo: sotfs_resolve_path() acepta paths con barra inicial
+     * relativos a su raiz, asi que "/honey-aws-creds" resuelve sin reescribir.
+     *
+     * FALTABA /honey-*, Y ESO ERA UN TELL. La ultima frase de este comentario
+     * ya nombraba /honey-aws-creds, pero la condicion de abajo solo miraba
+     * "/canary-": describia una cobertura que el codigo no tenia. Medido, el
+     * open del fixture devuelve -2 (`[syserr] sysno=2 -> -2`), y la figura de
+     * Scenario A muestra al atacante viendo literalmente
+     * `[-] /honey-aws-creds: No such file`.
+     *
+     * Un honeypot cuya carnada no existe cuando el atacante la busca por el
+     * nombre que el propio senuelo sugiere no es una carnada: es una pista de
+     * que hay una escenografia mal armada. Los dos prefijos ahora.
+     *
+     * (Y el conteo era 7 sobre un prefijo de 8, o sea que "/canaryX" tambien
+     * entraba. Corregido de paso.) */
     if (best && best_len == 1 && best->prefix[0] == '/' &&
-        strncmp(path, "/canary-", 7) == 0) {
+        (strncmp(path, "/canary-", 8) == 0 ||
+         strncmp(path, "/honey-", 7) == 0)) {
         for (size_t i = 0; i < LUCAS_MAX_MOUNTS; ++i) {
             const vfs_mount_t *m = &st->mount_table[i];
             if (m->prefix != NULL && strcmp(m->prefix, "/tmp") == 0) {
@@ -177,7 +191,7 @@ void vfs_install_defaults(struct lucas_state *st) {
      * tree (passwd/group/shadow/os-release/…) stays the read-only BASE; a real
      * postinst's `cp foo /etc/foo` lands in the writable sotfs upper and reads
      * back, while `cat /etc/passwd` still returns the persona honey (deception
-     * intact).  Longer prefix "/etc" shadows the static "/" mount for /etc/*. */
+     * intact).  Longer prefix "/etc" shadows the static "/" mount for /etc entries. */
     st->mount_table[10] = lucas_etc_union_mount();
     printf("[vfs] /etc mount installed (writable overlay · honey base + sotfs upper)\n");
 

@@ -1,3 +1,5 @@
 # sotOs targets Linux: every text file must check out with LF, also on Windows.
 # CRLF breaks shebangs ("env: bash\r"), shell scripts, and the seL4 build.
 * text=auto eol=lf
+# Immutable source snapshots retain the bytes identified by their recorded hash.
+docs/archive/*.md.txt -text

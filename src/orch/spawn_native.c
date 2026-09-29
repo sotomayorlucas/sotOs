@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <sel4/sel4.h>
 #include <sel4utils/process.h>
@@ -37,7 +38,9 @@ extern simple_t    *orch_simple(void);
 extern vspace_t    *orch_parent_vspace_ptr(void);
 extern int          orch_env_init(void);
 /* From sotbox_table.c · the x86 IOPort cap delegated from root */
-extern seL4_CPtr    orch_get_io_port_cap(void);
+/* §5a · the two single-port UART caps root issues FOR A CHILD · sotbox_table.c */
+extern seL4_CPtr    orch_get_uart_data_cap(void);
+extern seL4_CPtr    orch_get_uart_lsr_cap(void);
 
 /*
  * orch_spawn_native — spawn a native seL4 binary from orch's CPIO.
@@ -144,7 +147,7 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
         sel4utils_elf_read_phdrs(&elf, child.num_elf_phdrs, child.elf_phdrs);
         /* Neutralise PT_PHDR so muslc does not relocate the phdr block (the
          * exact fixup the auto-load path applies · process.c:578-590). */
-        for (uint32_t i = 0; i < child.num_elf_phdrs; i++) {
+        for (int i = 0; i < child.num_elf_phdrs; i++) {
             if (child.elf_phdrs[i].p_type == PT_PHDR) {
                 child.elf_phdrs[i].p_type = PT_NULL;
             }
@@ -177,21 +180,80 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
         return -1;
     }
 
-    /* L4-Phase-C v2: copy the IO_Port cap into sotShell's CSpace so it can
-     * poll the UART (0x3F8/0x3FD) for interactive serial input. */
-    seL4_CPtr io_port_child_slot = 0;
-    seL4_CPtr io_cap = orch_get_io_port_cap();
-    if (io_cap != 0) {
-        io_port_child_slot = sel4utils_copy_cap_to_process(&child, vka, io_cap);
-        if (io_port_child_slot == 0) {
-            printf("[orch] spawn_native(%s): copy io_port cap failed · serial disabled\n",
-                   binname);
-        } else {
-            printf("[orch] spawn_native(%s): IO_Port cap copied · child_slot=%lu\n",
-                   binname, (unsigned long)io_port_child_slot);
-        }
+    /* §5a · TWO SINGLE PORTS, and only to the binary that reads them.
+     *
+     * This used to copy orch's own IOPort cap -- the full 0x0000-0xFFFF root
+     * issues -- into EVERY natively spawned child, with no per-binary gate. Two
+     * separate things were wrong with that.
+     *
+     * The reach: 65536 ports includes 0xCF8/0xCFC (all PCI config space, so
+     * every BAR and every bus-master bit -- DMA reprogramming of both virtio-net
+     * devices and the GPU), 0x604/0xB004 (ACPI PM1a_CNT: power off the machine),
+     * 0x40-0x43 (the i8254 root programmed to 100 Hz, which orch's egress pump
+     * blocks on), plus 0x60/0x64, 0x70/0x71, 0x92.
+     *
+     * The inheritance: a decision taken once in an ancestor became ambient
+     * authority for every descendant. The graph looks bounded at its top edges
+     * while each new node is handed the universe again. Measured: `sotOs-sto`
+     * received it on every spawn and never reads argv[2] at all.
+     *
+     * sotShell's actual need is two ports (main.c: In8 on 0x3FD, then In8 on
+     * 0x3F8), so it gets two caps of one port each -- not the 0x3F8-0x3FD
+     * interval, whose four interior addresses are IER/IIR/LCR/MCR, and whose LCR
+     * write would reinterpret 0x3F8 as the baud divisor.
+     *
+     * Failure is downward-only: a cap that cannot be issued or copied leaves the
+     * child slot 0, the child sees "0" in its argv and disables interactive
+     * serial. Less authority, never more. */
+    const bool wants_uart = (binname && strcmp(binname, "sotOs-shell") == 0);
+    seL4_CPtr io_port_child_slot = 0;   /* argv[2] · 0x3F8 data */
+    seL4_CPtr uart_lsr_child_slot = 0;  /* argv[5] · 0x3FD line status */
+    if (!wants_uart) {
+        printf("[orch] spawn_native(%s): no UART caps (not the serial shell)\n", binname);
     } else {
-        printf("[orch] spawn_native(%s): no IO_Port cap available · serial disabled\n", binname);
+        const seL4_CPtr data_cap = orch_get_uart_data_cap();
+        const seL4_CPtr lsr_cap  = orch_get_uart_lsr_cap();
+        if (data_cap == 0 || lsr_cap == 0) {
+            printf("[orch] spawn_native(%s): root issued no single-port UART caps "
+                   "(data=%lu lsr=%lu) · serial disabled\n", binname,
+                   (unsigned long)data_cap, (unsigned long)lsr_cap);
+        } else {
+            io_port_child_slot   = sel4utils_copy_cap_to_process(&child, vka, data_cap);
+            uart_lsr_child_slot  = sel4utils_copy_cap_to_process(&child, vka, lsr_cap);
+            if (io_port_child_slot == 0 || uart_lsr_child_slot == 0) {
+                /* Half a UART is not a smaller grant, it is a broken one: the
+                 * shell would spin on a status register it cannot read. Drop
+                 * both so the child takes the no-serial path cleanly. */
+                printf("[orch] spawn_native(%s): UART cap copy failed "
+                       "(data=%lu lsr=%lu) · serial disabled\n", binname,
+                       (unsigned long)io_port_child_slot,
+                       (unsigned long)uart_lsr_child_slot);
+                io_port_child_slot = 0;
+                uart_lsr_child_slot = 0;
+            } else {
+                printf("[orch] spawn_native(%s): UART caps copied · 2 ports "
+                       "(0x3F8 slot=%lu, 0x3FD slot=%lu) · not the full range\n",
+                       binname, (unsigned long)io_port_child_slot,
+                       (unsigned long)uart_lsr_child_slot);
+            }
+        }
+    }
+
+    /* THE QUANTITATIVE INVARIANT · total I/O ports this child may address.
+     *
+     * Printed as a number, on purpose. "sotShell still works" is compatible with
+     * handing it 65536 ports, which is exactly how the old grant survived so
+     * long; a count is not. A regression from 2 back to the full range shows up
+     * here as ports=65536 and a gate can assert on it arithmetically, without
+     * knowing anything about UARTs.
+     *
+     * Derived from the caps actually copied, not from what we intended to copy:
+     * if a copy failed above, both slots are 0 and this prints 0. */
+    {
+        unsigned io_ports = 0;
+        if (io_port_child_slot  != 0) io_ports += 1;   /* 0x3F8 */
+        if (uart_lsr_child_slot != 0) io_ports += 1;   /* 0x3FD */
+        printf("[orch] spawn_native(%s): io-authority ports=%u\n", binname, io_ports);
     }
 
     /*  · PR 5 · mint the optional extra cap (sotinit listen EP) into the
@@ -252,16 +314,27 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
     snprintf(io_slot_str,      sizeof(io_slot_str),      "%lu", (unsigned long)io_port_child_slot);
     snprintf(extra_slot_str,   sizeof(extra_slot_str),   "%lu", (unsigned long)extra_child_slot);
     snprintf(extra_slot_str_2, sizeof(extra_slot_str_2), "%lu", (unsigned long)extra_child_slot_2);
-    char *argv[6];
+    /* argv[5] = the 0x3FD line-status cap · appended rather than folded into
+     * argv[2] so an older child that only reads argv[2] still gets a working
+     * data port instead of a slot number it would misparse. */
+    char lsr_slot_str[32];
+    snprintf(lsr_slot_str, sizeof(lsr_slot_str), "%lu",
+             (unsigned long)uart_lsr_child_slot);
+    char *argv[7];
     argv[0] = (char *)binname;
     argv[1] = slot_str;
     argv[2] = io_slot_str;
     argv[3] = extra_slot_str;
     argv[4] = extra_slot_str_2;
-    argv[5] = NULL;
+    argv[5] = lsr_slot_str;
+    argv[6] = NULL;
 
     err = sel4utils_spawn_process_v(&child, vka, vs,
-                                     5, argv, 1 /* resume */);
+                                     /* argc=6 · argv[5] is the 0x3FD cap added
+                                      * by §5a. This was 5 and the shell never
+                                      * saw it: its selftest reported SKIPPED,
+                                      * which is exactly what that probe is for. */
+                                     6, argv, 1 /* resume */);
     if (err) {
         printf("[orch] spawn_native(%s): spawn_process_v failed (err=%d)\n",
                binname, err);
@@ -343,7 +416,7 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
             return -1;
         }
         sel4utils_elf_read_phdrs(&elf, child.num_elf_phdrs, child.elf_phdrs);
-        for (uint32_t i = 0; i < child.num_elf_phdrs; i++)
+        for (int i = 0; i < child.num_elf_phdrs; i++)
             if (child.elf_phdrs[i].p_type == PT_PHDR)
                 child.elf_phdrs[i].p_type = PT_NULL;
     } else {

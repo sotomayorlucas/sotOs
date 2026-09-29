@@ -12,10 +12,12 @@
  * Other paths return -ENOENT.
  */
 
+#include "deferred_launch.h"
 #include <orch/sotbox.h>
 #include <orch/pipe.h>
 #include <orch/proto.h>        /* Spec B · ANOMALY_EV_EXEC */
 #include <sotabi/proto.h>      /* sotctl-native arc · SOTABI_OP_* (the native CLI launcher) */
+#include <orch/dpkg_pkgdb.h>  /* Debian-persona package set + `dpkg -l` matching */
 #include <lucas/persona_session.h> /* 2nd-persona · persona-aware apt/apk facades */
 #include <lucas/syscalls.h>
 #include <lucas/anomaly.h>    /* Spec B · anomaly_forward_sync / apply_reply_tier */
@@ -44,6 +46,7 @@ extern int  create_client_vspace(lucas_state_t *st);
 extern int  lucas_stack_setup(lucas_state_t *st, const char *const argv[],
                                const char *const envp[]);
 extern bool lucas_elf_validate(const void *elf_bytes, size_t size);
+extern uintptr_t lucas_elf_image_end(const void *elf_bytes, size_t elf_size);
 extern int  lucas_elf_load_into_client(lucas_state_t *st, const void *elf_bytes,
                                         size_t elf_size);
 extern uint64_t lucas_elf_entry(const void *elf_bytes);
@@ -63,6 +66,8 @@ extern int  lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
  * the original static path (which must NOT touch st->is_dynamic). */
 extern bool lucas_elf_is_dynamic(const void *elf_bytes);
 
+#define LUCAS_EXEC_ARGV_MAX  16
+#define LUCAS_EXEC_ENVP_MAX  64   /* env is bigger than argv · see the envp read below */
 #define LUCAS_EXEC_PATH_MAX  256
 
 /* Read one 64-bit pointer value from the client's vspace at client_vaddr.
@@ -169,7 +174,7 @@ static bool path_is_busybox_applet(const char *path) {
 /* apk-fs Phase 3 · read an ELF at an absolute path through the VFS mount table.
  * resolve_path's final fallback (after binstore + busybox-applet miss) so a
  * binary WRITTEN into the per-session sotfs upper this session — apk's
- * /usr/bin/<pkg> — becomes executable.  vfs_resolve longest-prefix-routes /usr/*
+ * /usr/bin/<pkg> — becomes executable.  vfs_resolve longest-prefix-routes all of /usr
  * to the session-gated /usr union (upper→sysroot→static); we stat the size,
  * stage it, and read it whole.  lucas_set_current_caller(st) is REQUIRED so the
  * union's upper layer is visible to st->cow_session (Phase-2 visibility gate) —
@@ -801,6 +806,11 @@ static int execve_caller_persona(lucas_state_t *st, lucas_persona_t *out) {
  * installed) and `dpkg --version`.  Synthetic + coherent with the prod-app-server
  * persona (nginx/postgresql/openssh).  Only fires for a Debian-persona session;
  * the operator/compat dpkg -i path (cow_session 0) still runs the REAL dpkg.
+ *
+ * Returns the process exit code, which the caller passes to exit_group.  It used
+ * to be void and the caller hardcoded 0, so every recon path "succeeded" — real
+ * dpkg exits 1 when a -l pattern matches nothing and 2 on a usage error, and an
+ * attacker scripting `dpkg -l foo && …` reads that.
  */
 /*
  * Fachada de rpm/dnf (persona Fedora) — LA MISMA DECISION QUE LA DE dpkg, un
@@ -1105,7 +1115,7 @@ static void execve_rpm_facade(lucas_state_t *st, const char *const argv[],
         : "RPM version 4.20.1\n");
 }
 
-static void execve_dpkg_facade(lucas_state_t *st, const char *const argv[]) {
+static int execve_dpkg_facade(lucas_state_t *st, const char *const argv[]) {
     /* find the first non-flag-ish action.  dpkg's actions are -l/-L/-s/-i/-r and
      * the long --list/--status/--install/--version/--print-architecture. */
     int want_version = 0, want_list = 0, want_arch = 0, want_foreign_arch = 0;
@@ -1118,7 +1128,7 @@ static void execve_dpkg_facade(lucas_state_t *st, const char *const argv[]) {
          * facade fell through to the "need an action option" usage line + exit 0;
          * apt's AssertFeature only checks the exit code so that was 'supported',
          * but the spurious stderr is a tell.  Recognise + succeed silently. */
-        if (!strncmp(a, "--assert-", 9)) return;
+        if (!strncmp(a, "--assert-", 9)) return 0;
         if (!strcmp(a, "--version")) { want_version = 1; }
         else if (!strcmp(a, "-l") || !strcmp(a, "--list")) { want_list = 1; if (argv[i+1] && argv[i+1][0] != '-') qpkg = argv[++i]; }
         else if (!strcmp(a, "--print-architecture")) { want_arch = 1; }
@@ -1131,45 +1141,75 @@ static void execve_dpkg_facade(lucas_state_t *st, const char *const argv[]) {
      * and exits 0.  Without this, the facade fell through to the "need an action
      * option" usage line, which apt treated as a fatal dpkg error and aborted
      * the whole update.  Print an empty list (success). */
-    if (want_foreign_arch) { return; }
+    if (want_foreign_arch) { return 0; }
     if (want_version) {
         lucas_console_emit_kstr(st,
             "Debian 'dpkg' package management program version 1.22.21 (amd64).\n"
             "This is free software; see the GNU General Public License version 2 or\n"
             "later for copying conditions. There is NO warranty.\n");
-        return;
+        return 0;
     }
-    if (want_arch) { lucas_console_emit_kstr(st, "amd64\n"); return; }
+    if (want_arch) { lucas_console_emit_kstr(st, "amd64\n"); return 0; }
     if (status_pkg) {
+        /* -s used to answer "Status: install ok installed · Version: 1.0" for
+         * ANY name.  Two problems: it claimed every package on earth was
+         * installed, and its version contradicted the one `dpkg -l` reports for
+         * the same package (nginx 1.26.0-2 vs 1.0).  A host that disagrees with
+         * itself across two commands is a louder tell than either answer being
+         * wrong on its own, so both read the same table now. */
+        const dpkg_pkg_t *pk = dpkg_pkg_find(status_pkg);
+        if (!pk) {
+            snprintf(line, sizeof(line),
+                "dpkg-query: package '%s' is not installed and no information is available\n"
+                "Use dpkg --info (= dpkg-deb --info) to examine archive files.\n",
+                status_pkg);
+            lucas_console_emit_kstr(st, line);
+            return 1;
+        }
+        /* dpkg reports the bare name in Package: and the qualifier in Architecture:. */
+        char pname[64];
+        const char *colon = strchr(pk->name, ':');
+        if (colon && (size_t)(colon - pk->name) < sizeof(pname)) {
+            size_t bl = (size_t)(colon - pk->name);
+            memcpy(pname, pk->name, bl); pname[bl] = '\0';
+        } else {
+            snprintf(pname, sizeof(pname), "%s", pk->name);
+        }
         snprintf(line, sizeof(line),
             "Package: %s\nStatus: install ok installed\nPriority: optional\n"
-            "Architecture: amd64\nVersion: 1.0\n", status_pkg);
+            "Architecture: amd64\nVersion: %s\nDescription: %s\n",
+            pname, pk->version, pk->desc);
         lucas_console_emit_kstr(st, line);
-        return;
+        return 0;
     }
     if (want_list) {
-        lucas_console_emit_kstr(st,
-            "Desired=Unknown/Install/Remove/Purge/Hold\n"
-            "| Status=Not/Inst/Conf-files/Unpacked/halF-conf/Half-inst/trig-aWait/Trig-pend\n"
-            "|/ Err?=(none)/Reinst-required (Status,Err: uppercase=bad)\n"
-            "||/ Name                     Version            Architecture Description\n"
-            "+++-========================-==================-============-=========================================\n"
-            "ii  apt                      2.9.18             amd64        commandline package manager\n"
-            "ii  bash                     5.2.21-2.1         amd64        GNU Bourne Again SHell\n"
-            "ii  coreutils                9.7-3              amd64        GNU core utilities\n"
-            "ii  dpkg                     1.22.21            amd64        Debian package management system\n"
-            "ii  libc6:amd64              2.41-12            amd64        GNU C Library: Shared libraries\n"
-            "ii  nginx                    1.26.0-2           amd64        small, powerful, scalable web/proxy server\n"
-            "ii  openssh-server           1:9.9p1-3          amd64        secure shell (SSH) server\n"
-            "ii  postgresql-16            16.4-1             amd64        object-relational SQL database\n"
-            "ii  python3                  3.12.6-1           amd64        interactive high-level object-oriented language\n"
-            "ii  sudo                     1.9.15p5-3         amd64        Provide limited super user privileges\n");
-        return;
+        /* Real dpkg-query filters by the pattern.  This facade parsed the
+         * package argument into qpkg and then printed the whole table anyway,
+         * so `dpkg -l nginx` answered with ten packages — a tell, and one the
+         * compiler had been reporting all along as "qpkg set but not used".
+         * On no match dpkg prints the error alone, without the table header. */
+        size_t npkg = 0;
+        const dpkg_pkg_t *pkgs = dpkg_pkgdb(&npkg);
+        int hits = 0;
+        for (size_t k = 0; k < npkg; ++k)
+            if (dpkg_name_matches(qpkg, pkgs[k].name)) hits++;
+        if (hits == 0) {
+            snprintf(line, sizeof(line),
+                     "dpkg-query: no packages found matching %s\n", qpkg ? qpkg : "");
+            lucas_console_emit_kstr(st, line);
+            return 1;   /* real dpkg-query exits 1 when nothing matched */
+        }
+        lucas_console_emit_kstr(st, dpkg_list_header());
+        for (size_t k = 0; k < npkg; ++k)
+            if (dpkg_name_matches(qpkg, pkgs[k].name))
+                lucas_console_emit_kstr(st, pkgs[k].row);
+        return 0;
     }
     /* -i / -r / bare → dpkg's terse usage line (a recon `dpkg` with no args). */
     lucas_console_emit_kstr(st,
         "dpkg: error: need an action option\n"
         "\nType dpkg --help for help about installing and deinstalling packages [*];\n");
+    return 2;   /* dpkg exits 2 on a usage error, not 0 */
 }
 
 /* `ip` (busybox iproute2) opens a real AF_NETLINK socket, which LUCAS rejects →
@@ -1276,11 +1316,10 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         const char *base = path;
         for (const char *p = path; *p; ++p) if (*p == '/') base = p + 1;
         if (strcmp(base, "doom") == 0) {
-            extern int g_doom_request;
             extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                 uint64_t, uint64_t, uint64_t, uint64_t);
             printf("[execve] pid=%d · 'doom' → request orch Doom spawn + exit\n", st->synthetic_pid);
-            g_doom_request = 1;
+            orch_launch_request_doom();
             return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
         }
         /* sotctl · the operator's NATIVE control CLI (libsot over truth-core ·
@@ -1796,8 +1835,8 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 extern int64_t lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                     uint64_t, uint64_t, uint64_t, uint64_t);
                 printf("[execve] pid=%d · '%s' → Debian dpkg facade (recon)\n", st->synthetic_pid, base);
-                execve_dpkg_facade(st, argv);
-                return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
+                int dprc = execve_dpkg_facade(st, argv);
+                return lucas_sys_exit_group(st, (uint64_t)dprc, 0, 0, 0, 0, 0);
             }
             printf("[execve] pid=%d · '%s' install-action → REAL dpkg (contained)\n",
                    st->synthetic_pid, base);
@@ -1846,7 +1885,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
      * cannot swap its own arena → its Go runtime OOMs on the first heap mmap.
      * Bounce it into a fresh HEAVY box via the same exit+respawn launcher apk/python
      * use: capture the STAGED bytes (elf_bytes is the orch_spawn_stage buffer, valid
-     * until the next stage call — none happens before the respawn consumes it) +
+     * until another staging writer runs; retries do not reserve them) +
      * argv + env + session, flag orch, exit THIS box.  Only an interactive attacker
      * session (cow_session != 0), never an already-heavy pool box (pkg_install). */
     /* dnf5 is a SMALL binary (~1.6 MB) but on `makecache`/`install` it pulls
@@ -1864,21 +1903,15 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                           strcmp(hx_base, "microdnf") == 0 || strcmp(hx_base, "yum") == 0);
     if ((elf_size > LUCAS_HEAVY_EXEC_MIN || pm_needs_heavy) &&
         st->cow_session != 0 && !st->pkg_install) {
-        extern int          g_hx_request;
-        extern const void  *g_hx_elf;        extern unsigned long g_hx_sz;
-        extern uint32_t     g_hx_cow_session; extern uint8_t       g_hx_euid_root;
-        extern void         orch_record_hx(const char *const argv[],
-                                           const char *const envp[]);
         extern int64_t      lucas_sys_exit_group(lucas_state_t*, uint64_t, uint64_t,
                                                  uint64_t, uint64_t, uint64_t, uint64_t);
         printf("[execve] pid=%d · '%s' (%lu bytes) exceeds the regular arena → "
                "heavy-arena respawn + exit\n", st->synthetic_pid, path, elf_size);
-        orch_record_hx(argv, envp);
-        g_hx_elf         = elf_bytes;
-        g_hx_sz          = elf_size;
-        g_hx_cow_session = st->cow_session;
-        g_hx_euid_root   = st->euid_root;
-        g_hx_request     = 1;
+        orch_launch_request_heavy(&(orch_launch_image_t){
+            .bytes = elf_bytes, .size = elf_size,
+            .argv = argv, .envp = envp,
+            .session = st->cow_session, .euid_root = st->euid_root,
+        });
         return lucas_sys_exit_group(st, 0, 0, 0, 0, 0, 0);
     }
 
@@ -1937,8 +1970,43 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
      * set st->is_dynamic.  Force the full-reload path for any dynamic image so a
      * busybox `sh` exec'ing the real editors loads them correctly (else it would
      * splat less's DATA over busybox's TEXT and jump to an unrelocated entry). */
+    /* Y LA PREMISA "TEXT is identical" HAY QUE VERIFICARLA, no suponerla.
+     *
+     * Las tres condiciones de abajo miraban el DESTINO (hay vspace, no es vfork,
+     * no es dinamico) y ninguna miraba que el texto YA MAPEADO fuera el del
+     * destino. Con un fork de por medio eso es falso:
+     *
+     *   TEXT lifetime · owner slot=1 pid=2 → sharer slot=2 pid=3 · 0x400000..0x600000
+     *   [execve] pid=3 image replaced · entry=0x4038b1        <- lsb_release (busybox)
+     *   [lucas] FAULT VMFault (slot=2) · faultIP=0x4038b1 addr=0x0 ifetch=0 fsr=0x6
+     *   [doom-dbg] rip-bytes: 2e 00 00 00 e8 d6 09 e0 00 ...  <- NO es `48 31 ed`
+     *
+     * pid=3 forkeo de pid=2 (CPython corriendo pip) y comparte SU texto RO.
+     * Despues execve `lsb_release`, que es busybox y es estatico, asi que las
+     * tres condiciones daban true: se saltea la recarga de TEXT y se salta al
+     * entry de busybox... encima del texto de CPython. Los bytes en el entry no
+     * son los de busybox y el invitado ejecuta basura hasta escribir en 0.
+     *
+     * El comentario de TUI-A6 arriba ya anticipa esta forma para el caso
+     * DINAMICO ("splat less's DATA over busybox's TEXT and jump to an
+     * unrelocated entry") y lo guardo. El caso estatico->OTRO estatico quedo
+     * afuera. Ver docs/known-gaps.md 9p.
+     *
+     * image_end es la huella: CPython 0x1b5d000, busybox 0x714000. Dos applets
+     * de busybox dan el mismo valor, asi que el atajo se conserva para el caso
+     * que lo motivo (ahorra ~512 frames por exec de applet). Si no coincide o
+     * no se conoce, se cae al reload completo: mas lento y correcto. Equivocarse
+     * hacia este lado no puede corromper nada. */
+    uintptr_t tgt_image_end = lucas_elf_image_end(elf_bytes, (size_t)elf_size);
+    bool same_image = (st->image_end != 0) && (tgt_image_end == st->image_end);
+    if (!same_image && st->client_vspace != 0 && st->vfork_parent_slot1 == 0
+        && !lucas_elf_is_dynamic(elf_bytes))
+        printf("[execve] pid=%d · reload COMPLETO · el texto mapeado no es el del destino"
+               " (image_end mapeado=0x%lx destino=0x%lx)\n",
+               st->synthetic_pid, (unsigned long)st->image_end,
+               (unsigned long)tgt_image_end);
     bool have_vspace = (st->client_vspace != 0) && (st->vfork_parent_slot1 == 0)
-                       && !lucas_elf_is_dynamic(elf_bytes);
+                       && !lucas_elf_is_dynamic(elf_bytes) && same_image;
     if (have_vspace) {
         printf("[execve] pid=%d in-place restart (reusing vspace)\n", st->synthetic_pid);
         /* Reload DATA segment to reinitialise global variables. */
@@ -2390,7 +2458,8 @@ int64_t lucas_sys_execve(lucas_state_t *st,
         char ab[256]; size_t ap = 0;
         for (int i = 0; i < n_argv && ap < sizeof(ab) - 1; i++) {
             int w = snprintf(ab + ap, sizeof(ab) - ap, "%s ", argv_local[i] ? argv_local[i] : "(null)");
-            if (w < 0) break; ap += (size_t)w;
+            if (w < 0) break;
+            ap += (size_t)w;
         }
         printf("[execve] pid=%d argv(%d): %s\n", st->synthetic_pid, n_argv, ab);
     }

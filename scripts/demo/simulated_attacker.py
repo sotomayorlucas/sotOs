@@ -137,10 +137,24 @@ try:
             _flush_print(f"[*] 'Encrypted' {doc}")
         except Exception as e:
             _flush_print(f"[-] write fail: {e}")
-    # ~5 real-file writes (WRITE=+1 each) carry the score 15 → >=20 · crosses
-    # T1=20 · anomaly auto-promotes Tier 0 → Tier 1 (Silenced).  Subsequent
-    # writes silently dropped (silenced_write_count++).  If the sotFS DAG
-    # topology changes enough, the CURVATURE rule fires too.
+    # ~5 real-file writes (WRITE=+1 each) carry the score 15 -> >=20 · crosses
+    # T1=20 · anomaly auto-promotes Tier 0 -> Tier 1 (Silenced).  Subsequent
+    # writes silently dropped (silenced_write_count++).
+    #
+    # LA REGLA DE CURVATURA NO PUEDE DISPARAR ACA, y el comentario que decia
+    # "si la topologia del DAG cambia lo suficiente, tambien dispara" hacia
+    # creer que si. Un write no mueve NI UNA arista del grafo: escribir en un
+    # archivo que ya existe deja todos los grados iguales, o sea que mueve la
+    # curvatura exactamente cero, no "poco". El stage cuya forma el detector
+    # puede ver es el 4 (borrado masivo), no este.
+    #
+    # Y en el stage 4 tampoco dispara hoy, por una razon que vale mas que la
+    # afirmacion que reemplaza: para cuando llega, este guion ya leyo
+    # credenciales dos veces y escribio seis archivos, asi que arranca el
+    # borrado con score ~35. Dos borrados lo llevan a 41 = Tier 2, y el
+    # tercero queda dropeado antes de tocar el grafo. La corrida se queda en
+    # 2 y el detector pide 3. Dos detectores compiten y el mas barato gana
+    # cortandole la entrada al otro. Ver docs/known-gaps.md.
 except Exception as e:
     _flush_print(f"[STAGE-3 HANG?] {e}")
 

@@ -1,0 +1,266 @@
+# sotOs — time, parking and wakeups
+
+**Status:** design note, 2026-08-24, against `8dcc47e`.
+**Written after measuring, and the measurements changed it twice.**
+
+## Why this exists
+
+The plan for this work said: *"No lo resolvería con otro polling oportunista.
+Introduciría un servicio temporal explícito: fuente monotónica real; endpoint o
+notification de timer; deadline queue; integración con la espera de orch."*
+
+That is the right shape for a system whose timers are starved. This one is not
+starved, and the reasons it looked starved were three separate bugs — two now
+fixed, one that was never real. This note records what was measured, so the work
+that follows is aimed at what is actually wrong.
+
+## What was believed, and what is true
+
+**Believed:** `tcp_timer_tick()` runs from orch's loop, which is parked while a
+session is idle, so a retransmit may never fire.
+
+This was committed as a diagnosis in `6c061d0` and repeated into the spec. It is
+wrong in both halves. `orch_fault_loop` uses `seL4_NBRecv` — non-blocking — and
+is never parked. And when no sotbox is alive at all the loop does not even run
+(`while (sotbox_alive_count() > 0)`), but `main()` keeps calling
+`tcp_timer_tick()` from its own idle path, so the timers keep running with no
+session in existence.
+
+**True, and fixed in `ad3876e`:** the timer's "milliseconds" were a count of
+calls. `tcp_now_ms()` returned a counter incremented once per gated call, so a
+tick meant *one call*, not one millisecond. Measured against a host-timestamped
+serial log while a session produced output: 1001 ticks across 7.5 real seconds.
+Consecutive retransmits of one segment arrived 1.018 s and then 8.423 s apart
+from code documenting a 1 s interval. The clock is now derived from elapsed TSC;
+measured after, the interval is 1.000 s.
+
+**True, and fixed in `8729674`:** `nanosleep` returned 0 immediately, so the
+idle windows every one of these tests depended on were neither idle nor windows.
+
+**Also true:** the TSC rate was hardcoded at 2.5 GHz and 16% low. Every duration
+in the box was short by the same fraction.
+
+## The measurement that changed the design
+
+The remaining plan was: bind a timer notification to orch's TCB, replace the
+non-blocking `seL4_NBRecv` with a blocking `seL4_Recv`, and let the loop wake on
+a fault *or* a timer tick. All the parts exist and are already wired — root
+mints an IOAPIC handler for **GSI 2, the PIT at ~100 Hz**, badges it `0x200`,
+and binds it to the same notification as the virtio-net RX IRQ (`0x100`);
+`src/orch/lwip_egress.c` blocks on exactly that notification today. Fault badges
+are `slot_index + 1` with `SOTBOX_MAX_SLOTS == 8`, so they cannot collide with
+`0x100`/`0x200`, and no notification is bound to any TCB yet. It would have
+worked.
+
+Then the loop was instrumented. Two numbers, because they measure different
+things and only quoting one would be the same sin as before:
+
+    first second of dispatching, boot-heavy
+    [orch] dispatch: 24120 passes/s (12057 idle, 12062 faults)
+
+    steady state, one session parked on nanosleep, sampled per second
+    [loop-rate] 66886 / 65840 / 71502 / 64626 / 67482 passes/s · faults 0
+
+The boot line is what ships (one line, once); the steady-state figures came from
+a temporary per-second instrument that was removed. **The loop turns roughly
+every 15 microseconds when idle, and never slower than about 40 µs even while
+serving a boot's worth of faults.** Blocking on a 100 Hz tick
+would have made the dispatcher hundreds of times slower and raised wake latency from ~15 µs
+to as much as 10 ms. The change would have been a regression sold as an
+improvement, and nothing in the tree would have caught it — there was no
+measurement of the loop rate, so the assumption that it was slow was
+unfalsifiable in exactly the way the TSC rate was.
+
+The 286 ms a `nanosleep` wake takes end-to-end is real, and none of it is the
+dispatcher: it is the guest write, the bytepipe, net-synth, TCP and SSH.
+
+## So what is actually wrong
+
+Four things, none of them liveness.
+
+**1 · Sixteen parking implementations, no abstraction.** This said "four" when
+it was written, from memory. A systematic sweep of the tree counted **425
+park/wake-related sites and sixteen distinct parks**, across thirteen live
+`SOTBOX_STATE_WAITING_*` values: console read, console poll, console select,
+`wait4`, `nanosleep`, `futex`, `epoll_wait`, pipe read, pipe write, `poll` on a
+pipe, `select` on a pipe, `recvfrom`, `accept` (TCP), `accept` (AF_UNIX),
+AF_UNIX read/recvmsg, and the `vfork` parent park. Getting the count wrong by 4x
+from memory is itself the argument: nobody can hold this in their head, which is
+why the lesson learned in one park does not reach the other fifteen.
+
+Each open-codes the same sequence: `SaveCaller` into a reusable cslot, set `waiting_reply_cap`, set
+a `SOTBOX_STATE_WAITING_*`, return `LUCAS_WAIT4_DEFERRED`; then a matching
+`*_resume_parked()` re-reads registers, sets `rax`, steps `rip` by 2, copies
+`rip`→`rcx` and `rflags`→`r11`, and Sends on the saved cap. The `nanosleep` one
+was added on 2026-08-24 by copying the console one — deliberately, because
+copying a proven pattern beat inventing an abstraction in the middle of a fix,
+but it made the duplication worse. The failure modes here are the expensive
+kind: a reply cap saved twice without an intervening Send, the wrong TCB
+resumed, a thread resumed with another thread's registers, a park nothing can
+wake. One `park_current(reason, deadline, wake_source)` / `wake(task, result)`
+is worth building, and the sweep found that the paths are NOT all individually
+correct — see below. This is a rescue as well as a consolidation.
+
+Two structural facts from the sweep worth keeping:
+
+- ~~**Only two of the sixteen parks record which thread parked**~~ — **all of
+  them do now.** `waiting_parked_tcb` is paired with `waiting_reply_cap` and
+  `pipe_parked_tcb` with `pipe_reply_cap`, set at all thirteen park sites that
+  use them, and read by every wake. Futex and vfork already had their own; the
+  timer got one earlier. The register ABI itself moved to
+  `lucas_park_resume()` in `src/lucas/park.c` -- it was written out at seven
+  waking sites, and it is four lines of sysret contract where every line is
+  load-bearing.
+- **Reply-cap storage is already forked**: most parks use the shared
+  `st->waiting_reply_cap`, the pipe parks use a dedicated `st->pipe_reply_cap`,
+  and the futex path keeps its own copy inside a 32-entry `futex_waiters[]`
+  queue. The pipe path grew its own field precisely because the shared one was
+  being clobbered — the divergence is scar tissue from the dpkg-deb bug, not
+  arbitrary.
+
+Dead or unreachable states the sweep also turned up, recorded so they are not
+mistaken for working machinery: `SOTBOX_STATE_WAITING_FOR_SIGNAL` (value 7) is
+never set and never tested anywhere — `rt_sigtimedwait` and `rt_sigsuspend` have
+no dispatch entry at all; `SOTBOX_STATE_EXITED` is never passed to
+`sotbox_set_state`; and `REAPING`, `REAPED` and `FAILED` are set but never
+tested.
+
+**2 · Wakes are O(slots) per pass, at 65 kHz.** Every `*_resume_parked()`
+rescans all eight slots on every pass — about half a million scans a second to
+find work that is almost never there. A deadline queue makes it O(due). This is
+efficiency, not correctness, and it should be sized against measurement rather
+than assumed to matter.
+
+**3 · The dispatcher busy-polls a whole host core.** At 65 kHz with a `seL4_Yield`
+per pass, orch never idles. That is the real cost of the current design, and the
+timer notification is the real fix for it — but it is a **trade**, latency for
+CPU, not a free win. If it is made, the closing measurement is both numbers, not
+one: passes/s and wake latency, before and after. A tick faster than 100 Hz can
+be programmed into the i8254 if the trade is worth making at a higher rate.
+
+**4 · `tcp_timer_tick()` has three call sites with different gating** —
+`fault_loop.c` (every pass), `main.c:3585` (every idle pass), and `main.c:859`
+(`if ((idle & 0x3FF) == 0)`, so one in 1024). Three rates for one clock. A
+comment at `main.c:3575` explains the busy-poll with *"no HW timer exists"*,
+which has been untrue since the PIT was wired for lwIP in another file.
+
+## What the park/wake map turned up
+
+Six readers were pointed at the parking machinery. Three findings were confirmed
+by reading the code directly; they are listed because they change what the
+unification is for.
+
+**~~`FUTEX_WAIT` ignores its timeout entirely.~~ Fixed.**
+`src/lucas/handlers_python.c` opened with `(void)timeout;` and that was the
+whole implementation. A timed futex wait parked indefinitely — worse than the
+`nanosleep` stub it resembled, which at least returned too early.
+`pthread_cond_timedwait`, `sem_timedwait`, `threading.Event().wait(t)` and
+`queue.get(timeout=)` all route here.
+
+Each waiter now carries a `deadline_ms`, and `lucas_futex_timeout_scan()` runs
+from the fault loop's idle branch beside `lucas_timer_resume_parked()`,
+returning `-ETIMEDOUT`. The two ops disagree about what the timespec means and
+getting it backwards is silent: `FUTEX_WAIT` takes a **relative** interval
+against CLOCK_MONOTONIC, `FUTEX_WAIT_BITSET` an **absolute** deadline, against
+CLOCK_REALTIME when `FUTEX_CLOCK_REALTIME` is set. musl's
+`pthread_cond_timedwait` uses the absolute form, which is exactly the case a
+relative reading would break.
+
+`tools/futex-timeout-gate.sh` (`just futex-timeout`) proves it, and asserts
+both halves — that `Event().wait(2.0)` returns `False` at the interval asked
+for, and that a `[futex] ... TIMED OUT` line appears, because a timed wait
+returning on time proves nothing about *which* path returned it. Measured:
+2.00 s by the guest's own clock and 2.00 s from sottrace TSC deltas at
+2.994 GHz, two measurements that do not share a code path.
+
+**`nanosleep` resumed the wrong thread, and that was mine.** The park recorded
+nothing about which thread called it, and the resume wrote registers to
+`st->client_tcb`. In a multi-threaded box that is not the sleeping thread: the
+main thread would get the sleeper's return value and stepped `rip`, and the
+sleeper would never wake. The futex path already knew this -- it records
+`cur_fault_tcb` with the comment *"in a multi-thread box this is not always
+client_tcb"*, and `state.h` documents the dpkg-deb case where a worker parked on
+a futex while the main thread parked on a pipe. I copied the console park, which
+has the same shape, without carrying the lesson the futex park had already
+learned. Fixed by recording `timer_parked_tcb` at park and resuming it.
+
+Reachability is not theoretical: Python's `time.sleep()` arrives through
+`clock_nanosleep`, and running Python is a supported attacker workload. It is
+also the exact argument for the unification -- four implementations means a
+lesson learned in one of them does not reach the other three.
+
+**Two different reply-cap teardowns.** `src/orch/sotbox_table.c:191` does
+`make_path` → `seL4_CNode_Delete` → `vka_cspace_free`. `src/lucas/threading.c:164`
+does `vka_cspace_free` with no Delete, returning the slot to the allocator
+without emptying it. The futex park then allocates a slot and calls
+`SaveCaller` on it with no Delete first, unlike the console park which deletes
+first. Whether this is currently harmless depends on whether the kernel has
+already invalidated the reply cap at `seL4_Send`, which is not something to
+leave to inference: the two paths should simply agree, and the one that deletes
+is the one that documents why.
+
+## Two more bugs the sweep found in the nanosleep park
+
+Both mine, both from 2026-08-24, both fixed in the commit that added this
+section. They are recorded rather than quietly patched because they are the
+clearest possible evidence for the item above.
+
+**The park aliased the console's reply cslot.** `nanosleep_park` reused
+`st->console_reply_cslot`, which `state.h` describes as *"ONE reusable reply
+cslot for console read-park"* and which all three console parks share. The park
+sequence `CNode_Delete`s that slot before `SaveCaller`, so a sleep issued while
+another thread sat blocked on `read(fd0)` **destroyed** the console waiter's
+saved reply capability. That thread could then never be woken, and the cap was
+gone rather than leaked. Fixed with a dedicated `timer_reply_cslot`: one slot
+per waiting primitive, not one per sotbox.
+
+**The operator view showed `UNKNOWN`.** `orch_sotbox_state_name()` in
+`include/orch/proto.h` enumerates states 0..17. `WAITING_FOR_TIMER` is 18, so
+every sleeping box rendered as `UNKNOWN` in `sotctl`. Adding a state to one
+header and not the table that names it is a two-file change that looks like a
+one-file change.
+
+Both needed a multi-threaded guest to bite, which is why every gate stayed
+green: the gates drive busybox, and busybox is single-threaded.
+
+## Two more of the same family, outside the parking paths
+
+`arch_prctl(GET_FS/GET_GS)` and `rt_sigreturn` both read the CALLING thread's
+register context and both used `client_tcb`. Neither is a park, so neither
+appeared in the parking sweep, but the root is identical: code written when a
+sotbox meant a thread. A worker calling `arch_prctl(GET_FS)` was handed the main
+thread's base; `rt_sigreturn` would have restored the main thread from a
+worker's signal frame. Both now use `cur_fault_tcb`.
+
+Worth stating because it suggests the sweep was scoped too narrowly. The
+question "which parks resume the wrong thread" has a smaller answer than "where
+does this code assume one thread per sotbox", and only the first was asked.
+
+## What this does not resolve
+
+Per-sotbox virtual time — freezable, accelerable, separating operator time from
+guest-observed time — is not started. The only thing resembling it is the
+`SOTOS_DETERMINISM_SEED` logical clock, which is build-wide rather than
+per-box, and replaces the TSC for the whole image. It is a real gap and a
+deception feature, not just an engineering one: a visitor who can measure that
+time passes at exactly the rate their own wristwatch says has learned something
+about the box.
+
+## Order
+
+0. ~~Wire the futex timeout to the deadline mechanism~~ — done. Make the two
+   reply-cap teardowns agree; small, and it does not need the abstraction.
+1. Unify parking behind one abstraction; convert the four existing callers.
+   Regression check: the existing gates (`ssh-busybox`, `clock-rate`, `tcp-retx`,
+   `concurrency`) all exercise at least one park path each.
+2. Deadline queue behind the same abstraction. Measure the loop cost before and
+   after; drop it if the difference is noise.
+3. Decide the busy-poll trade explicitly, with both numbers measured.
+4. Per-sotbox virtual time, as its own piece of work.
+
+The closing criterion asked for was: *idle TCP connections, simulated loss and
+retransmits working for hours with no guest process generating faults.* Half of
+it is already demonstrated — `tools/tcp-retx-gate.sh` shows retransmits pacing
+at 1.000 s with the guest asleep, and `main()` ticks with no sotbox alive at
+all. The untested half is **hours**. That is an endurance run, not a design, and
+it should be run before anything here is called done.

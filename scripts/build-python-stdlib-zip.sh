@@ -62,18 +62,35 @@ fi
 
 if [ ! -d "$CACHE_DIR" ]; then
     echo "[stdlib-pack] cache miss · downloading python-build-standalone tarball (one-time, ~1 min)..."
-    for tool in curl zstd tar; do
+    for tool in curl zstd tar sha256sum; do
         if ! command -v "$tool" >/dev/null 2>&1; then
             echo "[stdlib-pack] FATAL: $tool not found in PATH" >&2
             exit 1
         fi
     done
-    TARBALL_URL='https://github.com/astral-sh/python-build-standalone/releases/download/20260510/cpython-3.12.13%2B20260510-x86_64-unknown-linux-musl-lto%2Bstatic-full.tar.zst'
+    # URL + digest from deps.lock · the same tarball scripts/fetch-python.sh
+    # pulls, so the two cannot drift.
+    LOCKFILE="$REPO_ROOT/deps.lock"
+    if [ ! -f "$LOCKFILE" ]; then
+        echo "[stdlib-pack] FATAL: falta deps.lock" >&2
+        exit 1
+    fi
+    TARBALL_URL=$(awk '$1=="sha256" && $2=="cpython" {print $3; exit}' "$LOCKFILE")
+    TARBALL_SHA=$(awk '$1=="sha256" && $2=="cpython" {print $4; exit}' "$LOCKFILE")
+    if [ -z "$TARBALL_URL" ] || [ -z "$TARBALL_SHA" ]; then
+        echo "[stdlib-pack] FATAL: deps.lock sin registro 'sha256 cpython'" >&2
+        exit 1
+    fi
     TMPDIR=$(mktemp -d -t sotos-stdlib-XXXXXX)
     trap 'rm -rf "$TMPDIR"' EXIT
     (
         cd "$TMPDIR"
         curl -sSL -o cpython.tar.zst "$TARBALL_URL"
+        # Verify before unpacking · ~30 MB of executable code off the network.
+        echo "$TARBALL_SHA  cpython.tar.zst" | sha256sum -c - || {
+            echo "[stdlib-pack] FATAL: tarball sha256 mismatch (supply-chain)" >&2
+            exit 1
+        }
         zstd -d -q cpython.tar.zst -o cpython.tar
         tar xf cpython.tar
         if [ ! -d "python/install/lib/python3.12" ]; then

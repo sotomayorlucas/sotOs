@@ -15,6 +15,10 @@
  *     sotBoxes (orch is single-threaded).
  */
 
+#include <lucas/persona_identity.h>   /* SOTOS_PERSONA_HOSTNAME · per-installation decoy name */
+#include <sotos/path_matcher.h>       /* SOTOS_BAIT_AWS_CREDS · el mismo literal
+                                       * que el clasificador de credenciales
+                                       * tiene que reconocer */
 #include <sottrace/trace.h>
 #include <sotfs/op_log.h>
 #include <sotfs/graph.h>
@@ -30,6 +34,7 @@
 #include <sotfs/layout.h>
 #include <lucas/linux_abi.h>
 #include <lucas/vfs.h>
+#include <lucas/operator_fs.h>
 #include <lucas/sotfs_mount.h>   /* Install-arc · per-mount root state */
 #include <orch/proto.h>
 #include "lucas/cow_overlay.h"   /* Phase C · per-session COW-lite read-merge */
@@ -137,6 +142,54 @@ static void lazy_init(void);
  * backend (or root_id<=0) falls back to the real graph root — keeping every
  * legacy/direct caller (orch honey-install, the public lucas_sotfs_*) working
  * exactly as before. */
+/* A PATH KEY IS ONLY STABLE IF IT IS ABSOLUTE IN THE SAME NAMESPACE.
+ *
+ * There is more than one root. sotfs_mount_make_root("var") creates a /var node
+ * under the global root, and every op under that mount resolves its path with
+ * sotfs_resolve_path_from(&g_sotfs, mount_root, path) -- so "/lib/dpkg/status"
+ * under the var mount means "/var/lib/dpkg/status" in the graph.
+ *
+ * The WAL stored the mount-relative form, and replay resolves from the GLOBAL
+ * root, so those records named a path that does not exist. Measured every boot:
+ *   apply FAILED kind=0x2 rc=-3  name=apk
+ *   apply FAILED kind=0x1 rc=-2  name=dpkg.list
+ *   apply FAILED kind=0x8 rc=-28 name=/lib/apk/db/installed
+ * and the blocks those records would have reattached stayed owned by nobody.
+ *
+ * Qualifying costs no new machinery: the mount node itself is a child of the
+ * global root, and its own mkdir is journalled with the ROOT as parent -- the
+ * one numeric parent id that does mean the same thing on replay.
+ *
+ * Reusing g_hidden_roots rather than keeping a second id->name table: two
+ * registries of "which mounts exist" is two things to keep in step. Bounded at
+ * 8 and only walked for a non-global root, so the cost lands on /var-family
+ * mutations and nothing else. */
+static const char *mount_name_of(int root_id)
+{
+    char p[72];
+    for (int i = 0; i < g_hidden_root_count; ++i) {
+        snprintf(p, sizeof(p), "/%s", g_hidden_roots[i]);
+        if (sotfs_resolve_path_from(&g_sotfs, g_sotfs.root_id, p) == root_id)
+            return g_hidden_roots[i];
+    }
+    return NULL;
+}
+
+/* Returns `path` itself when it is already global-root relative, so callers can
+ * pass the result straight to a WAL emitter without a branch. `buf` must
+ * outlive that call. An unknown mount falls through unchanged -- wrong, but no
+ * more wrong than before, and it does not invent a path that resolves to
+ * something else. */
+static const char *wal_qualify(int root, const char *path, char *buf, size_t n)
+{
+    if (path == NULL || path[0] != '/') return path;
+    if (root <= 0 || root == g_sotfs.root_id) return path;
+    const char *mn = mount_name_of(root);
+    if (mn == NULL) return path;
+    snprintf(buf, n, "/%s%s", mn, path);
+    return buf;
+}
+
 static inline int backend_root(void *backend)
 {
     if (backend) {
@@ -148,7 +201,7 @@ static inline int backend_root(void *backend)
 
 /* Clock-fidelity · wall-clock seconds from the real-time clock.  The pure
  * sotfs library stays clock-free; the lucas layer stamps the inode here. */
-static int64_t sotfs_now_sec(void) { int64_t s, n; lucas_now_realtime(&s, &n); (void)n; return s; }
+__attribute__((unused)) static int64_t sotfs_now_sec(void) { int64_t s, n; lucas_now_realtime(&s, &n); (void)n; return s; }
 
 /* …y la misma hora CON los nanosegundos, que es la que se guarda.  Ver el
  * comentario de mtime_nsec en include/sotfs/graph.h: el reloj siempre los
@@ -260,7 +313,6 @@ static void apply_pending_sotfs_hint(int inode_id)
  * compound DPO rewrite once the rewrite engine supports composite
  * rules.
  */
-int lucas_sotfs_install_at(const char *path, const void *content, size_t len);
 
 int lucas_sotfs_install(const char *path, const void *content, size_t len)
 {
@@ -278,28 +330,76 @@ int lucas_sotfs_install(const char *path, const void *content, size_t len)
  * (symlink ../drive_c -> dosdevices/c:) would create on a real FS — but LUCAS's
  * symlink is a no-op, so the literal path dosdevices/c:/... must exist as real
  * dirs or wineboot fails "Cannot set the dir to C:\\windows" (ENOENT). */
-static int sotfs_mkdir_p(const char *abspath)
+/* IT CREATED DIRECTORIES AND JOURNALLED NOTHING.
+ *
+ * The old body recursed with sotfs_rewrite_mkdir and never touched the WAL, so
+ * every directory it made existed only in RAM. After a reboot the chain was
+ * gone, and a path-keyed record underneath it -- a block map for
+ * /lib/dpkg/status, say -- could not resolve its parent and was dropped:
+ * `apply FAILED kind=0x8 rc=-2`, with the file's blocks left owned by nobody.
+ * Seven such drops in the second boot, twenty-seven in the third.
+ *
+ * The walk itself now lives at graph level (sotfs_rewrite_mkdir_p) because the
+ * replay needs the same walk to apply a KIND_MKDIRP record, and two copies of
+ * "create the missing components of this path" would be two chances to
+ * disagree. */
+/* JOURNAL WHERE THE BYTES ARE, not the bytes · the one place both journalled
+ * write paths go through.
+ *
+ * sotfs_wal_log_write_path stores at most SOTFS_WAL_MAX_BLOB = 512 bytes of
+ * content and reports the untruncated length, so anything larger came back from
+ * a reboot as a 512-byte stub; and replay rebuilding the file from that content
+ * ALLOCATED FRESH BLOCKS over the ones already holding the data -- 63 blocks
+ * leaked per boot with the guest idle (tools/heap-leak-gate.sh). A block map
+ * fixes both: the bytes never move, and 42 mappings per record covers 172 KiB
+ * of file where a content record covered 512 bytes.
+ *
+ * The fallback to the old content record is deliberate and is NOT dead code: a
+ * write to a sparse/unbacked file (blkdev down, RAM-WAL boot) has no disk block
+ * to point at, and there the journalled content is the only durable copy there
+ * has ever been. Falling back keeps that boot exactly as good as before rather
+ * than trading a truncation bug for a total-loss bug. */
+#define LUCAS_BLKMAP_STAGE 1024u   /* 12 KiB · covers a 4 MiB single write */
+
+/* ONE staging buffer for both journalled write paths. Not per-call-site: orch
+ * is single-threaded and neither path can be inside the other, so a second
+ * 12 KiB array would only cost .bss -- which this tree already watches (see
+ * docs/known-gaps.md §3/§4 on the .bss floor). */
+static sotfs_blkmap_t g_blkmap_stage[LUCAS_BLKMAP_STAGE];
+
+static void sotfs_journal_write(uint64_t tx, const char *fs_path, uint32_t off,
+                                const uint8_t *data, uint32_t len,
+                                const sotfs_blkmap_t *map, uint32_t n)
+{
+    if (n > 0 && n <= LUCAS_BLKMAP_STAGE) {
+        sotfs_wal_log_blkmap(tx, fs_path, map, n);
+        return;
+    }
+    /* n == 0  · nothing on the device to name (sparse / store down)
+     * n > cap · the write spans more blocks than the staging buffer holds, and
+     *           journalling only the ones that fit would restore a file with
+     *           HOLES -- worse than the truncation, because a short file is at
+     *           least obviously short. Take the old path and say so. */
+    if (n > LUCAS_BLKMAP_STAGE)
+        printf("[wal] blkmap SKIPPED · %s spans %u blocks > %u staged · "
+               "falling back to the 512-byte content record\n",
+               fs_path, n, LUCAS_BLKMAP_STAGE);
+    sotfs_wal_log_write_path(tx, fs_path, off, data, len);
+}
+
+static int sotfs_mkdir_p(const char *abspath, uint32_t mode)
 {
     if (sotfs_resolve_path(&g_sotfs, abspath) > 0) return 0;     /* already exists */
-    char buf[256];
-    size_t n = 0;
-    while (abspath[n] && n < sizeof(buf) - 1) { buf[n] = abspath[n]; ++n; }
-    buf[n] = '\0';
-    char *slash = NULL;
-    for (char *p = buf; *p; ++p) if (*p == '/') slash = p;       /* last '/' */
-    if (!slash) return -1;
-    *slash = '\0';
-    const char *leaf   = slash + 1;
-    const char *parent = buf[0] ? buf : "/";
-    int pid = sotfs_resolve_path(&g_sotfs, parent);
-    if (pid <= 0) {                                              /* create parents first */
-        if (sotfs_mkdir_p(parent) != 0) return -1;
-        pid = sotfs_resolve_path(&g_sotfs, parent);
-    }
-    if (pid <= 0) return -1;
-    int id = sotfs_rewrite_mkdir(&g_sotfs, pid, leaf, 0755);
-    if (id > 0) sotfs_stamp_create(id);   /* clock-fidelity */
-    return id > 0 ? 0 : -1;
+
+    sto_local_tx_t tx = sto_local_begin("sotfs:mkdirp", abspath);
+    int id = sotfs_rewrite_mkdir_p(&g_sotfs, abspath, mode);
+    if (id <= 0) { sto_local_abort(tx); return -1; }
+    sotfs_stamp_create(id);   /* clock-fidelity */
+    /* One record for the whole chain, keyed by path · replaying it rebuilds
+     * every missing component and descends the ones that are already there. */
+    sotfs_wal_log_mkdirp((uint64_t)tx, abspath, mode);
+    sto_local_commit(tx);
+    return 0;
 }
 
 /* WINE-M1 · Track M1 (PE execution) · seed a PRE-BAKED, version-matched wine
@@ -316,9 +416,16 @@ int lucas_seed_baked_wineprefix(void)
     lazy_init();
     extern int64_t lucas_sysroot_pread(const char *relpath, void *buf, size_t count, int64_t off);
 
+    /* THROUGH sotfs_mkdir_p, so it is JOURNALLED · this whole function used to
+     * emit zero WAL records against five kinds of mutation. Every 4 KiB it wrote
+     * claimed a bit in the persistent bitmap that nothing would ever name again,
+     * so a reboot lost the hives and kept their blocks. Mode 0700 rather than the
+     * 0755 mkdir -p would default to: a prefix directory that comes back from a
+     * reboot with different permissions than the thing that made it is a tell. */
+    if (sotfs_mkdir_p("/.wine", 0700) != 0) {
+        printf("[wine-baked] FAILED to create /.wine\n"); return -1; }
     int dir_id = sotfs_resolve_path(&g_sotfs, "/.wine");
-    if (dir_id == 0) { dir_id = sotfs_rewrite_mkdir(&g_sotfs, g_sotfs.root_id, ".wine", 0700); sotfs_stamp_create(dir_id); }
-    if (dir_id <= 0) { printf("[wine-baked] FAILED to create /.wine (rc=%d)\n", dir_id); return -1; }
+    if (dir_id <= 0) { printf("[wine-baked] FAILED to resolve /.wine\n"); return -1; }
 
     /* WINE-M1 (M2a) · materialize the Windows prefix directory skeleton at the
      * literal path wine resolves C: to (dosdevices/c:/...), since LUCAS's symlink
@@ -344,7 +451,7 @@ int lucas_seed_baked_wineprefix(void)
     };
     int skel_ok = 0;
     for (size_t s = 0; s < sizeof(SKEL) / sizeof(SKEL[0]); ++s)
-        if (sotfs_mkdir_p(SKEL[s]) == 0) ++skel_ok;
+        if (sotfs_mkdir_p(SKEL[s], 0755) == 0) ++skel_ok;
     printf("[wine-baked] prefix dir skeleton · %d/%zu dirs created (C:\\windows navigable)\n",
            skel_ok, sizeof(SKEL) / sizeof(SKEL[0]));
 
@@ -358,25 +465,63 @@ int lucas_seed_baked_wineprefix(void)
     int seeded = 0;
     sto_local_tx_t tx = sto_local_begin("sotfs:baked-prefix", "path=/.wine");
     for (size_t k = 0; k < sizeof(F) / sizeof(F[0]); ++k) {
-        if (sotfs_find_edge(&g_sotfs, dir_id, F[k].name) != 0)
+        char hpath[SOTFS_MAX_NAME];
+        snprintf(hpath, sizeof(hpath), "/.wine/%s", F[k].name);
+
+        /* JOURNALLED overwrite. The unlink used to be invisible to the log, and
+         * an invisible deletion replays as a resurrection -- which since replay
+         * started REATTACHING blocks means the resurrected file can be handed a
+         * block that now belongs to someone else (docs/known-gaps.md §10d).
+         * Path-keyed, because /.wine's inode id is not the root's and so is
+         * reassigned across replays. */
+        if (sotfs_find_edge(&g_sotfs, dir_id, F[k].name) != 0) {
             sotfs_rewrite_unlink(&g_sotfs, dir_id, F[k].name);
+            sotfs_wal_log_unlinkp((uint64_t)tx, hpath);
+        }
         int fid = sotfs_rewrite_create_file(&g_sotfs, dir_id, F[k].name, 0644);
         if (fid <= 0) { printf("[wine-baked] create /.wine/%s failed (rc=%d)\n", F[k].name, fid); continue; }
         sotfs_stamp_create(fid);   /* clock-fidelity */
+        /* No create record: the block map below resolves by path and creates
+         * what it does not find, parent chain included. A create_file record
+         * here would cost a frame per hive AND carry /.wine's unstable id. */
         int64_t off = 0, total = 0; int bad = 0;
         for (;;) {
             int64_t got = lucas_sysroot_pread(F[k].rel, chunk, sizeof(chunk), off);
             if (got < 0) { printf("[wine-baked] read %s @%ld → %ld\n", F[k].rel, (long)off, (long)got); bad = 1; break; }
             if (got == 0) break;
-            if (sotfs_file_write(&g_sotfs, fid, (uint32_t)off, chunk, (uint32_t)got) < 0) {
+            /* _mapped, not the plain write · the plain one cannot report which
+             * disk blocks it used, so there was nothing to journal even in
+             * principle. A 64 KiB chunk is 16 blocks, one frame's worth. */
+            uint32_t nmap = 0;
+            if (sotfs_file_write_mapped(&g_sotfs, fid, (uint32_t)off, chunk,
+                                        (uint32_t)got, g_blkmap_stage,
+                                        LUCAS_BLKMAP_STAGE, &nmap) < 0) {
                 printf("[wine-baked] write /.wine/%s @%ld failed\n", F[k].name, (long)off); bad = 1; break;
             }
+            sotfs_journal_write((uint64_t)tx, hpath, (uint32_t)off,
+                                chunk, (uint32_t)got, g_blkmap_stage, nmap);
             off += got; total += got;
             if (got < (int64_t)sizeof(chunk)) break;
         }
         if (!bad) { printf("[wine-baked] seeded /.wine/%s · %ld bytes (inode=%d)\n", F[k].name, (long)total, fid); seeded++; }
     }
     sto_local_commit(tx);
+
+    /* FLUSH HERE, because this is the last moment that can.
+     *
+     * ~3 MiB of prefix has just been written, and the caller (orch_handle_wine)
+     * goes straight from here into orch_fault_loop -- a CAPTIVE loop that does
+     * not return until the whole wine process tree dies, which per the notes
+     * around it can mean an OOM or not at all. Until something else happens to
+     * power the box off, none of this is durable: the block cache holds dirty
+     * pages and the allocation bitmap on disk is stale.
+     *
+     * That is not a testing convenience. A bulk seed followed by an unbounded
+     * handover is exactly where a durability boundary belongs, and its absence
+     * is why the persistence gate could not get a clean shutdown out of this
+     * path at all. */
+    sotfs_wal_flush();
+
     printf("[wine-baked] PRE-BAKED PREFIX seeded · %d/%zu hives into /.wine · "
            "wine should SKIP wineboot (prefix is pre-baked, NOT in-guest booted)\n",
            seeded, sizeof(F) / sizeof(F[0]));
@@ -421,8 +566,20 @@ static void lazy_init(void)
      * just RAM-backed and non-persistent that boot.  A freshly-zeroed region
      * (first boot of a new image) self-formats; an existing one re-attaches. */
     if (sotfs_blkdev_init(&storage, SOTFS_DATA_OFFSET, SOTFS_DATA_REGION_BYTES, /*fresh=*/0) == 0) {
-        printf("[sotfs] blkdev · data heap up · %lu blocks total\n",
-               (unsigned long)sotfs_blk_total());
+        /* `used` is the INHERITED count, printed before replay runs · that is
+         * what makes the per-boot heap leak measurable.
+         *
+         * The bitmap persists (blkdev.c re-attaches it and recomputes g_used
+         * with a popcount) but the graph that named those blocks does NOT: it is
+         * RAM-only and rebuilt from the WAL, and replay's writes take fresh
+         * blocks from sotfs_blk_alloc's lowest-clear-bit scan. So the previous
+         * boot's blocks stay marked used with nothing referencing them. Boot the
+         * same image twice with identical activity and this number should not
+         * move; if it climbs, that is the leak, and it only ever climbs. */
+        const unsigned long tot = (unsigned long)sotfs_blk_total();
+        const unsigned long usd = (unsigned long)sotfs_blk_used();
+        printf("[sotfs] blkdev · data heap up · %lu blocks total · used=%lu (%lu%%) inherited\n",
+               tot, usd, tot ? (usd * 100UL) / tot : 0UL);
     } else {
         printf("[sotfs] blkdev · init FAILED · writable fs degraded\n");
     }
@@ -430,8 +587,25 @@ static void lazy_init(void)
     /* PR 5 · top-level WAL replay dispatcher.  Drives the file-only
      * handler today; PR 6 will extend it to dispatch non-FS kinds
      * (procd / anomaly / sotnet) to per-subsystem replays. */
+    /* §10 · hand the WAL the graph BEFORE replay, not after.
+     *
+     * Compaction re-serialises this graph, and the one moment a legacy image can
+     * be normalised safely is the instant replay finishes -- the history is
+     * fully understood and nothing has been appended on top of it yet. Setting
+     * it afterwards would leave the first boot of every legacy image running on
+     * a WAL that still cannot compact, which is the state this fixes. */
+    sotfs_wal_set_graph(&g_sotfs);
     sotfs_wal_replay_apply(&g_sotfs);   /* replays any records written in a prior boot */
 
+    /* SPLIT THE HEAP ACCOUNTING AT THE REPLAY BOUNDARY.
+     *
+     * The `inherited` count above and this one bracket exactly the replay, so
+     * the difference is what REPLAY allocated -- separately from what the
+     * fixture re-install below allocates. Without the split the per-boot leak is
+     * one number with two causes mixed in, and the first blkmap landing moved it
+     * from 63 to 62, which says nothing about which half moved. */
+    printf("[sotfs] blkdev · post-replay · used=%lu\n",
+           (unsigned long)sotfs_blk_used());
     /* ── LO QUE SOBREVIVE A UN REINICIO NO PUEDE SER DE 1970 ─────────────
      *
      * El WAL reconstruye el grafo en cada arranque pero NO persiste las
@@ -498,11 +672,14 @@ static void lazy_init(void)
         "aws_access_key_id = AKIA5XK7QJ3NVB8TQ9RT\n"
         "aws_secret_access_key = aB3kPq7Xz1nMv5RsT9uWp2YdGf8HjKlN0QcErZxV\n"
         "region = us-east-1\n";
-    lucas_sotfs_install("/honey-aws-creds", aws_creds, strlen(aws_creds));
+    /* El nombre sale de path_matcher.h a proposito: es el mismo literal que
+     * el clasificador de credenciales tiene que reconocer, y la vez que se
+     * separaron la senal se apago sin que nadie lo notara. */
+    lucas_sotfs_install(SOTOS_BAIT_AWS_CREDS, aws_creds, strlen(aws_creds));
 
     const char *readme =
         "S3 backup rotation: prod-db snapshots → s3 nightly via cron (see runbook).\n"
-        "keys rotated quarterly; last rotation 2026-03-01 by deploy@prod-db-01\n";
+        "keys rotated quarterly; last rotation 2026-03-01 by deploy@" SOTOS_PERSONA_HOSTNAME "\n";
     lucas_sotfs_install("/honey-readme.txt", readme, strlen(readme));
 
     /* SP1 PR 5 · install the `tcc -run` milestone files FIRST (before the
@@ -639,17 +816,98 @@ static void lazy_init(void)
      * This drops the graph curvature WITHOUT updating g_last_mean_k,
      * so the next graph_curvature commit sees a large drop and fires the rule.
      * The 3 baseline canary files are preserved for the L1-L8 smoke tests. */
-    sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "welcome.enc");
-    sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "honey-aws-creds.enc");
-    sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "honey-readme.txt.enc");
-    sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, "passwords.txt.enc");
+    /* JOURNALLED · these four deletions used to bypass the WAL entirely.
+     *
+     * A log that records creations but not deletions is not a history, it is a
+     * list of things that were once true. Replay then resurrects these four,
+     * and once replay REATTACHES blocks instead of rewriting content that stops
+     * being merely wasteful: the resurrected file gets a block that now belongs
+     * to somebody else. Measured at aliased=1 before this line existed.
+     *
+     * Root-level, so the parent_id in the record (the root's id) means the same
+     * thing on replay as it did here -- the instability that forced block maps
+     * to be path-keyed does not reach this one. */
+    {
+        static const char *const enc_twins[] = {
+            "welcome.enc", "honey-aws-creds.enc",
+            "honey-readme.txt.enc", "passwords.txt.enc",
+        };
+        for (size_t i = 0; i < sizeof(enc_twins)/sizeof(enc_twins[0]); ++i) {
+            if (sotfs_find_edge(&g_sotfs, g_sotfs.root_id, enc_twins[i]) == 0)
+                continue;
+            sto_local_tx_t utx = sto_local_begin("sotfs:unlink", enc_twins[i]);
+            sotfs_rewrite_unlink(&g_sotfs, g_sotfs.root_id, enc_twins[i]);
+            sotfs_wal_log_unlink((uint64_t)utx, g_sotfs.root_id, enc_twins[i]);
+            sto_local_commit(utx);
+        }
+    }
 
-    /* sotFS- · run initial curvature snapshot now that graph is live.
-     * This commit fires with mean_k ≈ 6 while g_last_mean_k ≈ 10,
-     * triggering the RANSOMWARE candidate rule (delta ≥ 2.0). */
+    /* sotFS-η · primer snapshot de curvatura, ahora que el grafo esta vivo.
+     *
+     * LO QUE DECIA ESTE COMENTARIO Y ERA IMPOSIBLE: "este commit dispara con
+     * mean_k ~ 6 contra g_last_mean_k ~ 10, o sea la regla RANSOMWARE". Es el
+     * PRIMER on_commit del arranque: g_have_baseline vale 0 y no hay contra que
+     * comparar, asi que ninguna regla podia entrar. Y es pid=0, que ademas
+     * esta exento por ser el propio honeypot sembrando la carnada.
+     *
+     * Lo que hace de verdad es fijar la linea de base y emitir el primer
+     * [graph-curvature]. */
     sotfs_graph_curvature_recompute_all(&g_sotfs);
     /* CURVATURE-AUTOPROMOTE · boot-time snapshot · pid=0 (system). */
     sotfs_graph_curvature_on_commit(0, "sotfs:init");  /* emit first [graph-curvature] line */
+    /* The third bracket · replay is [inherited → post-replay] and the fixture
+     * re-install is [post-replay → here]. Two numbers instead of one is the
+     * difference between "the heap leaks 62 blocks a boot" and knowing which
+     * half to fix.
+     *
+     * And `live` is the one that settles it without rebooting at all: it counts
+     * the blocks the GRAPH still references, against the blocks the BITMAP says
+     * are taken. Anything in the gap is owned by nobody -- unreachable, and
+     * unfreeable, because the only thing that could name it is gone. Comparing
+     * two boots told us the total moved by 62; this says how much of the heap is
+     * already dead at any single instant, which is what a leak actually is. */
+    {
+        unsigned long live = 0, aliased = 0;
+        for (int i = 0; i < SOTFS_MAX_BLOCKS; i++) {
+            if (g_sotfs.blocks[i].id == 0 || g_sotfs.blocks[i].disk_blk == 0)
+                continue;
+            live++;
+            /* ALIASED · a disk block named by more than one mapping.
+             *
+             * live > used is the tell that found this, and it is a worse
+             * failure than the leak: two files sharing a 4 KiB page means
+             * writing one silently corrupts the other. The suspected cause is
+             * that the WAL is a HISTORY with holes in it -- lazy_init unlinks
+             * four .enc twins by calling sotfs_rewrite_unlink directly, which
+             * journals nothing, so replay resurrects deleted files and can hand
+             * their old blocks to a file that legitimately owns them now.
+             *
+             * O(n²) over live mappings only, and only at boot: this is a
+             * diagnostic, not a hot path. */
+            for (int j = 0; j < i; j++)
+                if (g_sotfs.blocks[j].id != 0 &&
+                    g_sotfs.blocks[j].disk_blk == g_sotfs.blocks[i].disk_blk) {
+                    aliased++;
+                    /* NAME THE COLLIDING PAIR. A count says corruption
+                     * happened; it does not say between what, and the two
+                     * candidate causes (a history with holes, and a
+                     * compaction that mis-attributes a block) are told apart
+                     * only by which files are involved. First four only. */
+                    if (aliased <= 4)
+                        printf("[sotfs] ALIAS disk_blk=%d · fid=%d off=%u len=%u "
+                               "AND fid=%d off=%u len=%u\n",
+                               g_sotfs.blocks[i].disk_blk,
+                               g_sotfs.blocks[j].file_id, g_sotfs.blocks[j].offset,
+                               g_sotfs.blocks[j].length,
+                               g_sotfs.blocks[i].file_id, g_sotfs.blocks[i].offset,
+                               g_sotfs.blocks[i].length);
+                    break;
+                }
+        }
+        const unsigned long usd = (unsigned long)sotfs_blk_used();
+        printf("[sotfs] blkdev · post-init · used=%lu live=%lu orphaned=%lu aliased=%lu\n",
+               usd, live, usd > live ? usd - live : 0UL, aliased);
+    }
     printf("[sotfs] mounted /tmp · root_id=%d\n", g_sotfs.root_id);
 }
 
@@ -703,16 +961,10 @@ static int split_path(const char *path,
  * This is a read-only accessor; it does not mutate the graph.
  */
 /* NB: name[32] is the OPERATOR-display cap (the `ls` command's IPC reply budget,
- * mirrored by op_dirent_t / orch_sotfs_dirent_t), INTENTIONALLY narrower than the
+ * shared via lucas/operator_fs.h and copied to orch_sotfs_dirent_t), INTENTIONALLY narrower than the
  * 64-byte SOTFS_MAX_NAME graph edges.  A guest's own getdents64 (op_getdents)
  * uses the full edge name, so git's 38-char object names are intact for git;
  * only the operator `ls` of such a dir truncates the display to 31 chars. */
-typedef struct sotfs_dirent {
-    char     name[32];
-    uint32_t size;
-    uint8_t  kind;   /* 1=file, 2=dir */
-    uint8_t  pad[3];
-} sotfs_dirent_t;
 
 /* Strip the sotfs VFS mount prefix "/tmp" from an operator path.
  * e.g. "/tmp" -> "/", "/tmp/welcome" -> "/welcome". */
@@ -792,6 +1044,7 @@ int lucas_sotfs_list_dir(const char *path, sotfs_dirent_t *out, int max)
  *
  * This is a read-only accessor; it does not mutate the graph.
  */
+
 int lucas_sotfs_read_file(const char *path, void *buf, size_t max)
 {
     lazy_init();
@@ -847,11 +1100,15 @@ int lucas_sotfs_write_at(const char *path, uint32_t off, const uint8_t *data,
             /* WAL-log the unlink inside a tx · without this the shrink is
              * not replayed on simreboot and the old (longer) file
              * resurrects, leaving a stale tail past the new content. */
-            char ux[80];
+            char ux[sizeof("path=") + 256];   /* full path: this line is operator audit */
             snprintf(ux, sizeof(ux), "path=%s", fs_path);
             sto_local_tx_t utx = sto_local_begin("sotfs:unlink", ux);
             sotfs_rewrite_unlink(&g_sotfs, parent_id, leaf);
-            sotfs_wal_log_unlink((uint64_t)utx, parent_id, leaf);
+            /* POR PATH · ver la nota larga del otro sitio de unlink. Aca no
+             * hace falta wal_qualify: lucas_sotfs_write_at resuelve contra la
+             * raiz global del grafo, asi que fs_path YA es el path absoluto que
+             * el replay va a resolver. */
+            sotfs_wal_log_unlinkp((uint64_t)utx, fs_path);
             sto_local_commit(utx);
         }
     }
@@ -875,14 +1132,16 @@ int lucas_sotfs_write_at(const char *path, uint32_t off, const uint8_t *data,
     char ex2[80];
     snprintf(ex2, sizeof(ex2), "off=%u len=%u", off, len);
     sto_local_tx_t tx = sto_local_begin("sotfs:write", ex2);
-    int w = sotfs_file_write(&g_sotfs, file_id, off, data, len);
+    uint32_t nmap = 0;
+    int w = sotfs_file_write_mapped(&g_sotfs, file_id, off, data, len,
+                                    g_blkmap_stage, LUCAS_BLKMAP_STAGE, &nmap);
     if (w < 0) { sto_local_abort(tx); return -28; }
     sotfs_stamp_write(file_id);   /* clock-fidelity · bump mtime on write */
     /* Log keyed on PATH (not inode_id) so the file survives simreboot:
      * inode IDs are not stable across WAL replay (demo installs run after
      * replay and shift allocation), so a target_id-keyed write replays to
      * the wrong inode and the edited file comes back empty. */
-    sotfs_wal_log_write_path((uint64_t)tx, fs_path, off, data, len);
+    sotfs_journal_write((uint64_t)tx, fs_path, off, data, len, g_blkmap_stage, nmap);
     sto_local_commit(tx);
     return w;
 }
@@ -1079,15 +1338,19 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                 return -13; /* -EACCES · shell will report "Permission denied" */
             }
             if (session_create) {
+                /* The backend receives mount-relative paths. Keep the mount
+                 * prefix in operator evidence so /etc and /tmp cannot alias. */
+                char evidence_path[SOTFS_MAX_NAME * 2];
+                const char *display_path = wal_qualify(root, path, evidence_path, sizeof(evidence_path));
                 printf("[isolated] pid=%d tier=2 sess=%u · sotfs create %s → session upper (tagged, base intact)\n",
-                       caller->synthetic_pid, caller->cow_session, path);
+                       caller->synthetic_pid, caller->cow_session, display_path);
                 /* TODO(apk-fs P4/C5): trace_emit_isolated_write_drop renders as
                  * "write denied" on the operator dashboard, but this path is a
                  * SUCCESSFUL contained create, not a drop.  Re-emit as the proper
                  * PACKAGE_INSTALL/contained-create IOC when C5 lands; for now we
                  * keep this so the create stays observable in the trace. */
                 trace_emit_isolated_write_drop(caller->slot_index,
-                                               (uint32_t)caller->synthetic_pid, path);
+                                               (uint32_t)caller->synthetic_pid, display_path);
             }
             if (fpersist_override) {
                 printf("[mirror+fpersist] pid=%d tier=2 · %s · F_persistence override · proceeding with create\n",
@@ -1139,7 +1402,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                 int existing = sotfs_resolve_path_from(&g_sotfs, root, cur);
                 if (existing == 0) {
                     /* auto-mkdir this component */
-                    char mk_extra[80];
+                    char mk_extra[sizeof("path=") + sizeof(cur)];
                     snprintf(mk_extra, sizeof(mk_extra), "path=%s", cur);
                     sto_local_tx_t mtx = sto_local_begin("sotfs:mkdir", mk_extra);
                     int mrc = sotfs_rewrite_mkdir(&g_sotfs, cur_parent, seg, 0755);
@@ -1152,8 +1415,14 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
                      * base dir the operator sees immediately).  A sessionless
                      * fpersist caller (cow_session==0 · captured-malware
                      * persistence) keeps the durable, observable behavior. */
-                    if (!caller_for_mkdir || caller_for_mkdir->cow_session == 0)
-                        sotfs_wal_log_mkdir((uint64_t)mtx, cur_parent, seg, 0755);
+                    if (!caller_for_mkdir || caller_for_mkdir->cow_session == 0) {
+                        /* Qualified mkdirp · same reason as op_mkdir. `cur` is
+                         * the path so far, mount-relative, which is exactly what
+                         * mkdirp wants once it names the right namespace. */
+                        char qbuf[SOTFS_MAX_NAME * 2];
+                        sotfs_wal_log_mkdirp((uint64_t)mtx,
+                                             wal_qualify(root, cur, qbuf, sizeof(qbuf)), 0755);
+                    }
                     sto_local_commit(mtx);
                     existing = sotfs_resolve_path_from(&g_sotfs, root, cur);
                     if (existing == 0) return -5;
@@ -1376,7 +1645,9 @@ static int64_t op_read(void *backend, void *handle, void *buf,
 static int64_t op_write(void *backend, void *handle, const void *buf,
                          size_t count, int64_t cursor)
 {
-    (void)backend;
+    /* `backend` used to be discarded here. It is the mount, and without it the
+     * journalled path was mount-relative while the replay resolved it from the
+     * global root -- see wal_qualify. */
     sotfs_handle_t *h = handle;
     if (!h || !h->in_use) return -9; /* -EBADF */
 
@@ -1502,14 +1773,37 @@ static int64_t op_write(void *backend, void *handle, const void *buf,
              h->inode_id, (long)cursor, count);
     sto_local_tx_t tx = sto_local_begin("sotfs:write", op_extra);
     uint64_t t1 = lucas_clock_now_tsc();
-    int rc = sotfs_file_write(&g_sotfs, h->inode_id, (uint32_t)cursor,
-                               (const uint8_t *)buf, (uint32_t)count);
+    uint32_t nmap = 0;
+    int rc = sotfs_file_write_mapped(&g_sotfs, h->inode_id, (uint32_t)cursor,
+                               (const uint8_t *)buf, (uint32_t)count,
+                               g_blkmap_stage, LUCAS_BLKMAP_STAGE, &nmap);
     uint64_t t2 = lucas_clock_now_tsc();
     if (rc < 0) {
         sto_local_abort(tx);
         return (int64_t)rc;
     }
-    sotfs_wal_log_write((uint64_t)tx, h->inode_id, (uint32_t)cursor, buf, (uint32_t)rc);
+    /* A block map is keyed by PATH, like write_path and for the same reason
+     * (inode ids move across replay). h->path is the open-time VFS path with
+     * the /tmp mount already stripped -- the same key write_path uses. If it is
+     * empty there is nothing to key on, so keep the legacy inode-keyed content
+     * record: worse, but not worse than today. */
+    if (h->path[0] != '\0') {
+        /* QUALIFIED · h->path is relative to the mount this handle was opened
+         * on, and the replay resolves from the global root. Unqualified, a
+         * /var-mount write journalled "/lib/dpkg/status" and replayed as
+         * `apply FAILED kind=0x8 rc=-28`, leaving its blocks orphaned. The
+         * backend was already being passed in and discarded. */
+        char qbuf[SOTFS_MAX_NAME * 2];
+        sotfs_journal_write((uint64_t)tx,
+                            wal_qualify(backend_root(backend), h->path,
+                                        qbuf, sizeof(qbuf)),
+                            (uint32_t)cursor,
+                            (const uint8_t *)buf, (uint32_t)rc,
+                            g_blkmap_stage, nmap);
+    }
+    else
+        sotfs_wal_log_write((uint64_t)tx, h->inode_id, (uint32_t)cursor,
+                            buf, (uint32_t)rc);
     uint64_t t3 = lucas_clock_now_tsc();
     sto_local_commit(tx);
     uint64_t t4 = lucas_clock_now_tsc();
@@ -1856,8 +2150,18 @@ static int lucas_sotfs_mkdir_root(int root, const char *path, uint32_t mode)
     {
         lucas_state_t *wc = lucas_get_current_caller();
         bool sess = wc && wc->cow_session != 0;
-        if (!sess)
-            sotfs_wal_log_mkdir((uint64_t)tx, parent_id, leaf, mode ? mode : 0755);
+        if (!sess) {
+            /* KIND_MKDIRP, qualified · not KIND_MKDIR with a numeric parent_id.
+             * That record replayed as `apply FAILED kind=0x2 rc=-3 name=apk`
+             * every boot: the id was reassigned once the graph had holes, and
+             * even a correct id named a path in the wrong namespace when the
+             * mount was not the global root. A qualified absolute path has
+             * neither problem, and mkdirp is idempotent so replaying it over a
+             * chain that already exists descends instead of duplicating. */
+            char qbuf[SOTFS_MAX_NAME * 2];
+            sotfs_wal_log_mkdirp((uint64_t)tx,
+                                 wal_qualify(root, path, qbuf, sizeof(qbuf)), mode ? mode : 0755);
+        }
     }
     sto_local_commit(tx);
     sotfs_stamp_create(rc);   /* clock-fidelity · rc == created inode_id */
@@ -1979,8 +2283,38 @@ static int lucas_sotfs_unlink_root(int root, const char *path)
      * base pristine) · do NOT WAL-log it, mirroring the session mkdir/create gate
      * (a WAL-logged session op would replay on reboot as an untagged base mutation
      * = containment leak).  Tier-0/boot unlinks stay WAL-logged (durable). */
-    if (!ul_session)
-        sotfs_wal_log_unlink((uint64_t)tx, parent_id, leaf);
+    /* POR PATH, NO POR parent_id, y esto es lo que arregla el grueso del
+     * replay.
+     *
+     * KIND_UNLINK lleva un parent_id numerico, y sotfs_alloc_inode los reparte
+     * escaneando ranuras libres: cualquier arranque que haya borrado algo
+     * renumera, asi que el record apunta a otro directorio en el replay. El
+     * propio wal.h lo dice desde que se agrego KIND_UNLINKP... que hasta hoy
+     * NO LO EMITIA NADIE. El kind existia y ningun sitio lo usaba.
+     *
+     * Medido sobre una imagen NUEVA (que es donde se ve, ver abajo):
+     *     kind=unlink parent=35  x14
+     *     kind=unlink parent=411 x10
+     *     kind=unlink parent=54  x4
+     *     kind=unlinkp           x0
+     * y los cuatro archivos que dominan las fallas del replay --
+     * /var/lib/dpkg/status, /usr/.uprobe, /probe, /var/probe-- SI tienen
+     * record de unlink, con parent numerico. O sea que la cadena era: el
+     * unlink no aterriza en el replay → el archivo viejo no se saca del grafo
+     * → sus bloques quedan enganchados → el BLKMAP del que HOY es dueno de
+     * esos bloques choca con el guard nunca-alias y da -28.
+     *
+     * POR QUE HAY QUE MEDIRLO SOBRE IMAGEN NUEVA: sobre la imagen reusada del
+     * arbol de trabajo esto casi no se ve (7 fallas por replay, y los unlinks
+     * que quedan son todos parent=1). Sobre imagen nueva son 168-252 sobre
+     * ~900 records, 18-30%, que es el rango que docs/known-gaps.md siempre
+     * dijo. Medir sobre la imagen que uno viene arrastrando da el estado mas
+     * favorable, no el representativo. */
+    if (!ul_session) {
+        char qu[SOTFS_WAL_NAME_BYTES];
+        sotfs_wal_log_unlinkp((uint64_t)tx,
+                              wal_qualify(root, fs_path, qu, sizeof(qu)));
+    }
     sto_local_commit(tx);
     /* CURVATURE-AUTOPROMOTE · attribute curvature to calling sotbox. */
     {
@@ -2253,12 +2587,32 @@ static int lucas_sotfs_rename_root(int root, const char *oldpath, const char *ne
         sto_local_abort(tx);
         return sotfs_err_to_errno(rc);   /* SOTFS_ERR_* → -errno */
     }
-    /* WAL-log only AFTER both in-memory mutations succeed: on replay either
-     * unlink-then-rename both apply, or neither does.  Logging the clobber-unlink
-     * before a rename that then failed would, on replay, delete the dest without
-     * the rename — a destination-loss on simreboot. */
-    if (had_dst) sotfs_wal_log_unlink((uint64_t)tx, p_dst, dleaf);
-    sotfs_wal_log_rename((uint64_t)tx, p_src, sleaf, p_dst, dleaf);
+    /* UN SOLO RECORD, POR PATH, con el clobber adentro.
+     *
+     * Antes eran dos (log_unlink del destino + log_rename) y el comentario
+     * explicaba con cuidado que por eso se emitian DESPUES de que las dos
+     * mutaciones en RAM salieran bien. Eso ordena la escritura pero no la hace
+     * atomica: si el WAL se llena entre los dos appends, el replay borra el
+     * destino y no hace el rename. KIND_RENAMEP hace el clobber adentro de su
+     * propio apply, asi que o pasan las dos cosas o ninguna.
+     *
+     * Y por path, no por parent_id: los ids de inodo no son estables entre
+     * replays. Medido, los records que se emitian eran
+     * `kind=rename 224:<x>.NEW -> 224:<x>` --parent 224, no la raiz-- y los
+     * cuatro BLKMAP que fallaban el replay con -28 eran exactamente esos
+     * cuatro `.NEW`: el rename no aterrizaba, quedaban el .NEW y la base en el
+     * grafo, y se peleaban el bloque. (fontconfig escribe X.NEW y renombra a
+     * X, que es el patron de escritura atomica de medio mundo.)
+     *
+     * wal_qualify NO es opcional: esto entra por op_rename con backend_root(),
+     * que puede ser un mount, y el path que ve el replay tiene que ser el
+     * absoluto del grafo. */
+    {
+        char qsrc[SOTFS_WAL_NAME_BYTES], qdst[SOTFS_WAL_NAME_BYTES];
+        sotfs_wal_log_renamep((uint64_t)tx,
+                              wal_qualify(root, src, qsrc, sizeof(qsrc)),
+                              wal_qualify(root, dst, qdst, sizeof(qdst)));
+    }
     sto_local_commit(tx);
     if (rn_credit_session != 0 && rn_credit_bytes != 0)
         lucas_sotfs_session_uncharge(rn_credit_session, rn_credit_bytes);
@@ -2293,7 +2647,7 @@ int lucas_sotfs_install_at(const char *path, const void *content, size_t len)
     if (parent_id == 0 && strcmp(parent_path, "/") != 0) {
         /* auto-create the parent chain (mkdir -p) so a NESTED install lands the
          * leaf UNDER its dir, not as a malformed slash-name edge. */
-        sotfs_mkdir_p(parent_path);
+        sotfs_mkdir_p(parent_path, 0755);
         parent_id = sotfs_resolve_path(&g_sotfs, parent_path);
     }
     if (parent_id == 0) return -2; /* -ENOENT (parent dir missing) */
@@ -2307,14 +2661,37 @@ int lucas_sotfs_install_at(const char *path, const void *content, size_t len)
     if (rc <= 0) { sto_local_abort(tx); return -28; }
     int file_id = sotfs_resolve_path(&g_sotfs, fs);
     if (file_id == 0) { sto_local_abort(tx); return -5; }
-    if (len && sotfs_file_write(&g_sotfs, file_id, 0,
-                                (const uint8_t *)content, (uint32_t)len) < 0) {
+    uint32_t nmap = 0;
+    if (len && sotfs_file_write_mapped(&g_sotfs, file_id, 0,
+                                (const uint8_t *)content, (uint32_t)len,
+                                g_blkmap_stage, LUCAS_BLKMAP_STAGE, &nmap) < 0) {
         sotfs_rewrite_unlink(&g_sotfs, parent_id, leaf);
         sto_local_abort(tx);
         return -28;
     }
     sotfs_stamp_create(file_id);   /* clock-fidelity */
-    sotfs_wal_log_install((uint64_t)tx, fs, content, (uint32_t)len);
+
+    /* JOURNAL THE MAP, and only where replay can reproduce the parent.
+     *
+     * A KIND_INSTALL record replays as create-under-root + write-from-content,
+     * which is what orphans the heap: replay rebuilds every fixture out of
+     * journalled bytes into FRESH blocks, so the previous boot's blocks end up
+     * marked used with no graph entry naming them. Measured at post-init:
+     * live=34 constant while used climbed 34 → 96 → 157, i.e. each boot
+     * orphaned the whole previous set (tools/heap-leak-gate.sh).
+     *
+     * A block map replays as create-by-path + REATTACH, so the bytes stay put.
+     * No create_file record alongside it and no root-only restriction: the
+     * KIND_BLKMAP case makes its own path, parent chain included. Pairing it
+     * with create_file would cost a frame per install AND reintroduce the
+     * numeric parent_id that made nested paths unreplayable in the first place.
+     *
+     * len == 0 has no blocks to name, so an empty file still goes out as the
+     * legacy install record -- which for an empty file is exactly a create. */
+    if (nmap > 0)
+        sotfs_wal_log_blkmap((uint64_t)tx, fs, g_blkmap_stage, nmap);
+    else
+        sotfs_wal_log_install((uint64_t)tx, fs, content, (uint32_t)len);
     sto_local_commit(tx);
     sotfs_graph_curvature_on_commit(0, "sotfs:install");
     printf("[install] %s · %zu bytes · inode=%d (nested)\n", fs, len, file_id);
@@ -2540,7 +2917,7 @@ static void dpkg_db_seed(void)
  * every other /etc honey file (passwd, sources.list, sshd_config) is served as a
  * static debian_entries[] entry in backends_static.c — so the apt config lives
  * there too (debian_sources_list / debian_apt_conf_99sotos), readable at boot by
- * any process at /etc/apt/*.  apt_tree_seed.h keeps those bytes in sync with the
+ * any process under /etc/apt.  apt_tree_seed.h keeps those bytes in sync with the
  * src/test/sotOs-apt fixture.  Idempotent one-shot (g_apt_tree_seeded);
  * mkdir tolerates -EEXIST. */
 static bool g_apt_tree_seeded = false;

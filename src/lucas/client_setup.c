@@ -1,3 +1,4 @@
+#include <lucas/linuxabi_flag.h>
 #include "client_setup.h"
 #include "state.h"
 
@@ -18,6 +19,40 @@
  */
 #define CLIENT_CNODE_BITS   4
 #define CLIENT_FAULT_EP_SLOT 1
+
+/* THE ONE CAP A SOTBOX HOLDS · narrowed to the least the kernel accepts.
+ *
+ * It was minted and copied with seL4_AllRights = Write|Read|Grant|GrantReply,
+ * on an endpoint that services EVERY sotbox. Read on that EP means a holder
+ * could dequeue another sotbox's fault IPC; Grant means it could transfer caps
+ * across it. Neither is needed, and both are exactly the confinement the
+ * capability argument rests on.
+ *
+ * WRITE ALONE IS NOT ENOUGH, and the obvious narrowing would have bricked every
+ * sotbox. This build is non-MCS (CONFIG_KERNEL_MCS disabled), so the fault path
+ * is faulthandler.c's `#else` branch, which demands:
+ *
+ *     capCanSend(cap) && (capCanGrant(cap) || capCanGrantReply(cap))
+ *
+ * and on the else falls to EXCEPTION_FAULT -> handleDoubleFault, i.e. the thread
+ * dies. A sotbox runs ENTIRELY through faults -- seL4_TCBFlag_linuxABI routes
+ * every syscall to handleUnknownSyscall -- so a Write-only fault EP would kill
+ * each box on its first syscall.
+ *
+ * GrantReply is what the handler needs to reply and resume the faulter; Grant is
+ * what would let caps travel, and dropping it also clears the canGrant the
+ * kernel forwards into the fault IPC itself (faulthandler.c passes
+ * capCanGrant(handlerCap) straight through to sendIPC).
+ *
+ * Argument order is seL4_CapRights_new(grantReply, grant, read, write). */
+#ifdef SOTOS_FAULT_EP_WRITE_ONLY
+/* TEST MUTANT · Write-only. Every sotbox MUST die on its first syscall; a gate
+ * that stays green against this build is not looking at fault delivery at all.
+ * Built with: cmake -DSotOsFaultEpRights=write .. */
+#define LUCAS_FAULT_EP_RIGHTS seL4_CapRights_new(0, 0, 0, 1)
+#else
+#define LUCAS_FAULT_EP_RIGHTS seL4_CapRights_new(1, 0, 0, 1)
+#endif
 
 int lucas_client_setup(lucas_state_t *st) {
     int err;
@@ -49,7 +84,7 @@ int lucas_client_setup(lucas_state_t *st) {
 
     /* Mint: badged_path = shared_ep_path with badge = slot_index + 1. */
     seL4_Word badge = (seL4_Word)(st->slot_index + 1);
-    err = vka_cnode_mint(&badged_path, &shared_ep_path, seL4_AllRights, badge);
+    err = vka_cnode_mint(&badged_path, &shared_ep_path, LUCAS_FAULT_EP_RIGHTS, badge);
     if (err) {
         printf("[lucas] vka_cnode_mint (badge=%lu) failed (%d)\n",
                (unsigned long)badge, err);
@@ -83,7 +118,7 @@ int lucas_client_setup(lucas_state_t *st) {
      *   src_root   = orch's CNode cap (via simple)
      *   src_index  = badged_slot  (slot of badged copy in orch CSpace)
      *   src_depth  = seL4_WordBits (64)
-     *   rights     = seL4_AllRights
+     *   rights     = LUCAS_FAULT_EP_RIGHTS (Write|GrantReply · see above)
      *
      * Use simple to resolve the CNode cap so this works both in root task
      * (CNode at seL4_CapInitThreadCNode=2) and in orch child
@@ -96,7 +131,7 @@ int lucas_client_setup(lucas_state_t *st) {
         cnode_cap,                      /* src CNode (orch's own CNode) */
         badged_slot,                    /* src slot (badged copy) */
         seL4_WordBits,                  /* src depth */
-        seL4_AllRights
+        LUCAS_FAULT_EP_RIGHTS
     );
     if (err) {
         printf("[lucas] badged EP copy to client CNode failed (%d)\n", err);
@@ -177,8 +212,22 @@ int lucas_client_setup(lucas_state_t *st) {
     /* ADR-006 · mark this as a Linux-ABI thread so the kernel routes ALL its
      * syscalls to UnknownSyscall (LUCAS dispatches; avoids the seL4 syscall-selector
      * collision on e.g. poll(timeout=-1)). clear=0, set=linuxABI. */
-    err = seL4_TCB_SetFlags(st->client_tcb, 0, seL4_TCBFlag_linuxABI).error;
-    if (err) printf("[lucas] SetFlags(linuxABI) failed (err=%d) on main tcb\n", err);
+    /* FAIL CLOSED · this flag is the whole containment, not a nicety.
+     *
+     * The kernel gate it installs (c_traps.c) routes EVERY syscall of this
+     * thread to handleUnknownSyscall before any cap invocation can happen. With
+     * it set, the thread cannot invoke the fault EP it holds no matter what
+     * rights that cap carries. Without it, it can.
+     *
+     * This used to print and continue to the Resume, which resumed a thread with
+     * a live cap on the endpoint that serves every other sotbox. The narrowed
+     * rights above make that far less useful to an attacker, but "less useful"
+     * is not the property being claimed here -- so this returns instead. */
+    err = lucas_set_linuxabi(st->client_tcb, "sotbox main tcb");
+    if (err) {
+        printf("[lucas] REFUSING to start the sotbox uncontained\n");
+        return err;
+    }
 
     /* Write initial registers: RIP = entry_point, RSP = stack_top, all else 0.
      * seL4_UserContext on x86_64 has fields: rip, rsp, rflags, rax..r15,

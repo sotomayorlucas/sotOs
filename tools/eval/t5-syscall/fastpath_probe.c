@@ -72,6 +72,33 @@ void _start(void) {
         if (d < mn) mn = d;
     }
 
+    /* CONTROL: getpid (sysno 39).
+     *
+     * getpid is in the SAME lucas_is_trivial_syscall() set as sched_yield and
+     * takes the SAME fast path in lucas_handle_one_fault -- identical gating
+     * conditions, identical register-frame reconstruction.  The ONLY thing
+     * sched_yield does that getpid does not is the seL4_Yield() its handler
+     * makes when st->n_threads != 0.
+     *
+     * So timing both in ONE boot is what separates the two explanations the
+     * gate could not tell apart:
+     *
+     *   both slow   -> the fast path is not being taken at all
+     *   getpid fast -> the fast path works and sched_yield pays a Yield IPC
+     *
+     * Without this control the gate reports one number with two possible
+     * causes and no way to choose between them, which is exactly where the
+     * diagnosis stalled. */
+    for (int i = 0; i < WARMUP; i++) sys0(39 /*getpid*/);
+    u64 mn_getpid = ~(u64)0;
+    for (int i = 0; i < ITERS; i++) {
+        u64 a = rdtsc();
+        (void)sys0(39 /*getpid*/);
+        u64 b = rdtsc();
+        u64 d = b - a;
+        if (d < mn_getpid) mn_getpid = d;
+    }
+
     /* emit gate marker: [fastpath-probe] sched_yield_cycles=<min> ret=<ret> */
     char buf[256];
     char *p = buf;
@@ -84,6 +111,10 @@ void _start(void) {
     s = " ret=";
     while (*s) *p++ = *s++;
     p += itoa_signed(last_ret, p);
+
+    s = " getpid_cycles=";
+    while (*s) *p++ = *s++;
+    p += utoa(mn_getpid, p);
     *p++ = '\n';
 
     sys3(1 /*write*/, 1 /*stdout*/, (i64)buf, (i64)(p - buf));

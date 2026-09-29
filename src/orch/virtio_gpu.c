@@ -8,6 +8,7 @@
 #include <sel4utils/process.h>
 #include <string.h>
 #include <stdio.h>
+#include <orch/wl_ctl.h>
 extern vka_t *orch_vka(void);
 
 #define VIRTIO_GPU_DEVID                  0x1050
@@ -318,33 +319,60 @@ uint8_t *gpu_fb(int *w, int *h, int *stride)
     return g_fb;
 }
 
-/* v2.6 · map the scanout framebuffer into ANOTHER process's PD (the honest Wayland
- * compositor) at `va`, so the compositor can blit committed surfaces straight into
- * the scanout (orch keeps owning the virtqueue flush → no compositor→orch IPC on
- * the commit path, which would deadlock LUCAS while it awaits the commit reply).
- * Each fb page's cap is COPIED (a cap maps once per slot; orch's mapping stays) and
- * the copy is mapped RW.  Returns `va` and reports dims; 0 on failure. */
-uintptr_t gpu_export_to_pd(seL4_CPtr pd, uintptr_t va, int *w, int *h, int *stride)
+/* §5f step 2 · SEND the scanout to the compositor instead of mapping it there.
+ *
+ * The compositor composites into the scanout and orch owns the virtqueue flush,
+ * so the direction is right and always was; what was wrong is that installing it
+ * required orch to hold the compositor's PML4 -- the power to map anything
+ * anywhere in that address space, which is the whole of §5f and which seL4 x86
+ * gives no narrower form of. Now each page's cap travels over the endpoint and
+ * the compositor maps it.
+ *
+ * Still RW to the receiver: it is the producer here. And still a per-page COPY,
+ * because a frame cap maps once per slot and orch keeps its own mapping -- it is
+ * orch that DMAs the buffer to the device.
+ *
+ * NOTE the second writer, which this does not fix and which rights cannot:
+ * virtio_mouse.c draws the cursor into this same buffer and console_fb.c renders
+ * into it, so the scanout has two writers and no arbitration, one of them the
+ * untrusted side. That is a separate defect (see known-gaps §5f). */
+uintptr_t gpu_send_to_compositor(seL4_CPtr wl_ep, int *w, int *h, int *stride)
 {
-    if (!g_fb || pd == 0) return 0;
+    if (!g_fb || wl_ep == 0) return 0;
+    if (g_fb_pages > WL_SCANOUT_SLOTS) {
+        printf("[gpu] scanout is %d pages · the compositor window holds %d\n",
+               g_fb_pages, WL_SCANOUT_SLOTS);
+        return 0;
+    }
     vka_t *vka = orch_vka();
     for (int i = 0; i < g_fb_pages; ++i) {
         cspacepath_t src, dst;
         vka_cspace_make_path(vka, g_fb_caps[i], &src);
-        if (vka_cspace_alloc_path(vka, &dst)) { printf("[gpu] export cspace_alloc fail @%d\n", i); return 0; }
-        if (vka_cnode_copy(&dst, &src, seL4_AllRights)) { printf("[gpu] export cnode_copy fail @%d\n", i); return 0; }
-        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        if (sel4utils_map_page(vka, pd, dst.capPtr, (void *)(va + (uintptr_t)i * 0x1000),
-                               seL4_AllRights, 1, paging, &npaging)) {
-            printf("[gpu] export map fail @%d @0x%lx\n", i, (unsigned long)(va + (uintptr_t)i*0x1000)); return 0;
+        if (vka_cspace_alloc_path(vka, &dst)) { printf("[gpu] send cspace_alloc fail @%d\n", i); return 0; }
+        if (vka_cnode_copy(&dst, &src, seL4_AllRights)) { printf("[gpu] send cnode_copy fail @%d\n", i); return 0; }
+        seL4_SetMR(0, WL_CTL_SCANOUT);
+        seL4_SetMR(1, (seL4_Word)i);
+        seL4_SetMR(2, (seL4_Word)g_fb_pages);
+        seL4_SetCap(0, dst.capPtr);
+        seL4_MessageInfo_t r = seL4_Call(wl_ep, seL4_MessageInfo_new(0, 0, 1, 3));
+        seL4_Word st  = seL4_MessageInfo_get_label(r);
+        seL4_Word rw  = seL4_MessageInfo_get_length(r);
+        uintptr_t got = rw >= 1 ? (uintptr_t)seL4_GetMR(0) : 0;
+        uintptr_t want = WL_SCANOUT_VA + (uintptr_t)i * 0x1000;
+        /* Checked, not trusted · see the same guard in orch/shm_pool.c. */
+        if (st != 0 || rw != WL_CTL_REPLY_WORDS || got != want) {
+            printf("[gpu] scanout page %d/%d REFUSED st=%lu words=%lu va=0x%lx want=0x%lx\n",
+                   i, g_fb_pages, (unsigned long)st, (unsigned long)rw,
+                   (unsigned long)got, (unsigned long)want);
+            return 0;
         }
     }
     if (w)      *w      = g_fb_w;
     if (h)      *h      = g_fb_h;
     if (stride) *stride = g_fb_stride;
     printf("[gpu] scanout exported to compositor %dx%d stride=%d @0x%lx (%d pages)\n",
-           g_fb_w, g_fb_h, g_fb_stride, (unsigned long)va, g_fb_pages);
-    return va;
+           g_fb_w, g_fb_h, g_fb_stride, (unsigned long)WL_SCANOUT_VA, g_fb_pages);
+    return WL_SCANOUT_VA;
 }
 
 void gpu_flush(int x, int y, int w, int h)

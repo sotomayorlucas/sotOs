@@ -277,6 +277,37 @@ add_custom_command(
     VERBATIM)
 add_custom_target(apk-basedb-header DEPENDS "${APK_BASEDB_HEADER}")
 
+# Per-installation persona identity (scripts/gen-persona-identity.sh).  Mirrors
+# the TLS identity wiring in src/net-synth: when the generated header exists it
+# overrides the committed hostname, and when it does not we say so loudly —
+# every installation that ships the fallback answers the same name from
+# /etc/hostname, uname -n and its own fabricated syslog.
+# Re-run CMake when the generated identity appears, changes or is removed.
+# Without this the file can be created and `just build` will not notice: nothing
+# in the dependency graph mentions it, so ninja skips the reconfigure and keeps
+# compiling with the fallback while the operator believes the new identity took.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${CMAKE_SOURCE_DIR}/external/sotos_persona.h")
+# Fault matrix (scripts/gen-fault-matrix.sh).  CONFIGURE_DEPENDS for the same
+# reason the persona identity has it: without a mention in the dependency graph
+# the file can be created and ninja skips the reconfigure, so the operator
+# believes the matrix took while the build carries none.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${CMAKE_SOURCE_DIR}/external/sotos_faults.h")
+if(EXISTS "${CMAKE_SOURCE_DIR}/external/sotos_faults.h")
+    add_compile_definitions(SOTOS_FAULT_MATRIX_GENERATED)
+    include_directories("${CMAKE_SOURCE_DIR}/external")
+    message(WARNING "sotOs: FAULT MATRIX active · this build INJECTS syscall failures into every guest and must not be deployed")
+endif()
+
+if(EXISTS "${CMAKE_SOURCE_DIR}/external/sotos_persona.h")
+    add_compile_definitions(SOTOS_PERSONA_IDENTITY_GENERATED)
+    include_directories("${CMAKE_SOURCE_DIR}/external")
+    message(STATUS "lucas: using per-installation persona identity")
+else()
+    message(WARNING "lucas: no external/sotos_persona.h · falling back to the COMMITTED hostname (prod-db-01), which every other installation also serves. Run scripts/gen-persona-identity.sh <hostname>")
+endif()
+
 # ── daVE ───────────────────────────────────────────────────────────────────
 # Los modulos PORTABLES de daVE (sin dependencias de seL4) se compilan aqui
 # ademas de en sus pruebas de host, para que no se separen: un archivo que solo
@@ -325,6 +356,7 @@ set(DAVE_SOURCES
 
 add_library(sotOs-lucas STATIC
     ${DAVE_SOURCES}
+    park.c
     functor.c
     truth_core.c
     ${CMAKE_SOURCE_DIR}/src/libsot/sot_session.c   # libsot · native operator API (sotctl) over truth-core
@@ -333,6 +365,7 @@ add_library(sotOs-lucas STATIC
     cow_overlay.c
     sotfs_session.c
     persona_session.c
+    persona_kernel.c
     apk_ioc.c
     sotfs_session_route.c
     symlink_table.c
@@ -344,6 +377,7 @@ add_library(sotOs-lucas STATIC
     client_setup.c
     fault_loop.c
     dispatch.c
+    fault_inject.c
     handlers_fs.c
     handlers_abi.c
     handlers_fb.c
@@ -371,6 +405,7 @@ add_library(sotOs-lucas STATIC
     handlers_shm.c
     sto_local.c
     pledge.c
+    pledge_classify.c
     unveil.c
     anomaly.c
     signals.c

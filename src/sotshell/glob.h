@@ -1,9 +1,6 @@
 /*
- * sotOs · sotShell · v0.7 · S2 · glob expansion
- *
- * Simple wildcard expansion against the sotFS via existing
- * ORCH_OP_SOTFS_LS IPC.  Supports `*` and `?` only — no character
- * classes, no recursive globs.
+ * Wildcard expansion against one sotFS directory via ORCH_OP_SOTFS_LS.
+ * Supports '*' and '?' only; no character classes or recursive directories.
  *
  * Bounded: MAX_GLOB_EXPANSIONS expansions per call.  Result paths
  * are written into a caller-supplied buffer (no malloc).
@@ -15,13 +12,13 @@
 #include <sel4/sel4.h>
 
 #define MAX_GLOB_EXPANSIONS 32
-#define MAX_GLOB_PATH_LEN   128
+#define MAX_GLOB_PATH_LEN 128
 
 struct glob_result {
-    int n_matches;
-    /* Caller-allocated output buffer is filled with up to n_matches
+	int n_matches;
+	/* Caller-allocated output buffer is filled with up to n_matches
      * NUL-terminated path strings.  out_paths[i] points into out_buf. */
-    char *out_paths[MAX_GLOB_EXPANSIONS];
+	char *out_paths[MAX_GLOB_EXPANSIONS];
 };
 
 /*
@@ -32,18 +29,27 @@ struct glob_result {
  * result     : output structure populated by callee
  * buf, bufsz : storage for matched paths (NUL-terminated, packed)
  *
- * Returns the number of matches (>= 0) on success, or negative on error.
- * If the pattern contains no wildcard the function returns 1 with the
- * single path being the pattern itself.
+ * All arguments are borrowed. Pattern must be NUL-terminated; result paths
+ * point into buf until the caller changes it. Returns 1..MAX_GLOB_EXPANSIONS
+ * on success, -1 on invalid arguments or insufficient space for a literal.
+ * Without wildcards, or without a path that fits, returns the original pattern
+ * as one result. A full buffer can retain a partial list in directory order.
+ *
+ * Only the last component is matched. Patterns without '/' scan /tmp,
+ * independently of the operator cwd. The current IPC reply limits listings
+ * to 16 entries; no pagination or sorting is performed. The endpoint must be
+ * available for wildcard queries; the parser skips glob when its endpoint is 0.
  */
 int glob_expand(const char *pattern,
-                seL4_CPtr orch_ep,
-                struct glob_result *result,
-                char *buf, size_t bufsz);
+    seL4_CPtr orch_ep,
+    struct glob_result *result,
+    char *buf,
+    size_t bufsz);
 
 /*
  * glob_match — pure helper: does `name` match shell wildcard `pattern`?
- * Returns 1 on match, 0 otherwise.  Pure function, no I/O.
+ * Borrowed NUL-terminated strings; NULL returns 0. Returns 1 on match, 0
+ * otherwise. No I/O or allocation; constant stack space, no recursion.
  */
 int glob_match(const char *pattern, const char *name);
 

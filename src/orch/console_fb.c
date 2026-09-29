@@ -59,8 +59,10 @@ static void clear_all(void){ for (int y=0;y<g_h;++y) for (int x=0;x<g_w;++x) put
 /* Erase the cell rectangle [cx0,cx1) x [cy0,cy1) to the background (clamped).
  * Backs the parameter-aware ESC[J / ESC[K (erase-in-display / erase-in-line). */
 static void fill_cells(int cx0,int cy0,int cx1,int cy1){
-    if(cx0<0)cx0=0; if(cy0<0)cy0=0;
-    if(cx1>g_cols)cx1=g_cols; if(cy1>g_rows)cy1=g_rows;
+    if(cx0<0)cx0=0;
+    if(cy0<0)cy0=0;
+    if(cx1>g_cols)cx1=g_cols;
+    if(cy1>g_rows)cy1=g_rows;
     for(int y=cy0*CELL; y<cy1*CELL && y<g_h; ++y)
         for(int x=cx0*CELL; x<cx1*CELL && x<g_w; ++x)
             put_px(x,y,g_bg);
@@ -119,7 +121,8 @@ void console_fb_putc(char ch) {
         else if (c=='C'){ int n=g_params[0]?g_params[0]:1; g_cx+=n; if(g_cx>=g_cols)g_cx=g_cols-1; } /* cursor right */
         else if (c=='D'){ int n=g_params[0]?g_params[0]:1; g_cx-=n; if(g_cx<0)g_cx=0; }       /* cursor left  */
         else if (c=='H'){ g_cy=g_params[0]?g_params[0]-1:0; g_cx=(g_nparam>=1&&g_params[1])?g_params[1]-1:0;
-                          if(g_cy>=g_rows)g_cy=g_rows-1; if(g_cx>=g_cols)g_cx=g_cols-1; }
+                          if(g_cy>=g_rows)g_cy=g_rows-1;
+                          if(g_cx>=g_cols)g_cx=g_cols-1; }
         g_esc=0; g_in=0; return;
     }
     switch (c) {

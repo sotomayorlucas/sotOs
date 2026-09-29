@@ -71,6 +71,50 @@
 #define ANOMALY_EV_CRED_ACCESS     16  /* MR(2) = cred path category (0 = generic) */
 #define ANOMALY_EV_UNLINK          17  /* MR(2) = bit0: unlinked path was cred/canary */
 #define ANOMALY_EV_EXEC            18  /* MR(2) = 0 (reserved) */
+/* The guest reached for the kernel surface: module load, mount, chroot,
+ * pivot_root, ptrace, bpf, keyctl, reboot, clock/hostname set.  MR(2) = the
+ * Linux syscall number, so the operator sees WHICH one.
+ *
+ * src/lucas/handlers_abi.c has had a purpose-built capture handler for each of
+ * these since long before this event existed — it logs "[abi-capture] ... ·
+ * -EPERM" and denies the call.  What it did NOT do was tell anyone: a grep for
+ * ANOMALY_EV / sotguard_emit across that file returned zero.  So a guest could
+ * attempt to load a rootkit or reboot the host, and the line landed on the
+ * operator console while the correlation engine, the suspicion score and the
+ * tier machinery never heard about it. */
+#define ANOMALY_EV_PRIVOP_ATTEMPT  19  /* MR(2) = the attempted syscall number */
+/* The guest changed, or tried to change, its credentials: the setuid / setgid /
+ * setres* / setre* / setfs* / setgroups family.  MR(2) = the syscall number.
+ *
+ * All nine handlers accept unconditionally and return 0, which is what busybox
+ * expects; eight of the nine did not even print, and none raised anything.  So
+ * the single most common step of a privilege-escalation attempt was invisible
+ * to the correlation engine.  Note this fires from the HANDLER, so it covers
+ * unpledged sotboxes; a session pledged without SETID trips the dispatch gate
+ * first and reports ANOMALY_EV_PLEDGE_VIOLATION instead, never both. */
+#define ANOMALY_EV_CRED_CHANGE     20  /* MR(2) = the attempted syscall number */
+/* Instalacion de persistencia · MR(2) = slot.
+ *
+ * POR QUE EXISTE. El sitio que la detecta (handlers_fs.c, un openat
+ * escribible sobre una ruta persistence-sensitive) ya emitia tres cosas: el
+ * printf, el AUDIT kind=0xc0, y el sottrace PERSISTENCE_INSTALL. Ninguna de
+ * las tres es el stream de anomalias.
+ *
+ * Medido sobre una sesion de atacante real: el stream completo era 2x
+ * tcp-open, 7x write (todas de .ash_history, benignas) y 5x exec. El unico
+ * IOC de la sesion -- escribir /etc/cron.d/persist -- NO figuraba, y un
+ * consumidor que se alimente del stream veia la sesion como ruido de shell.
+ *
+ * OJO CON EL PESO: el sitio esta gateado a `st->tier == 2`, asi que este
+ * evento NO puede promover -- cuando dispara, la caja ya esta en Tier 2. Lo
+ * que aporta es el REGISTRO (que la sesion quede marcada en el stream y en el
+ * WAL) y el score acumulado.
+ *
+ * Y OJO CON EL NUMERO: los ANOMALY_EV_* de este archivo NO estan en orden.
+ * Van 1..8, despues 16..20 (aca), y recien despues 9..15. Elegir el siguiente
+ * libre leyendo solo el bloque final da 16, que ya es CRED_ACCESS, y el
+ * compilador lo caza como `duplicate case value`. El proximo libre es 21. */
+#define ANOMALY_EV_PERSISTENCE_INSTALL 21
 
 /* procd PR 15 · audit-trail bridge.  procd publishes events through its
  * SHM ring; orch drains them and re-emits the load-bearing ones into the
@@ -145,6 +189,10 @@ static inline const char *orch_sotbox_state_name(int state)
     case 15: return "REAPING";
     case 16: return "REAPED";
     case 17: return "FAILED";
+    case 18: return "WAIT_TIMER";   /* nanosleep/clock_nanosleep · added with the
+                                     * state itself; the table had stopped at 17,
+                                     * so a sleeping box rendered as UNKNOWN in
+                                     * the operator view. */
     default: return "UNKNOWN";
     }
 }
@@ -171,13 +219,48 @@ typedef struct orch_bootstrap_info {
     uint64_t  ut_is_device[ORCH_MAX_DELEGATED_UNTYPEDS];
     /* sotFS--Phase-B · STO server endpoint in orch's CSpace, 0 if not delegated */
     uint64_t  sto_ep_slot;
-    /* virtio-blk Phase 2b · x86 IO_Port cap in orch's CSpace, 0 if not delegated.
-     * TODO: tighten to sub-range 0xCF8-0xCFF + virtio device ports once BAR0 is known. */
-    uint64_t  io_port_slot;
-    /* Path D · EP that orch sends anomaly events on (badged BADGE_ORCH_ANOMALY_EVENT=0xA004).
+    /* §5a · THE I/O PORT SPACE, CUT INTO FIVE DISJOINT CAPS.
+     *
+     * This was one cap for 0x0000-0xFFFF, copied wholesale into orch and from
+     * orch into every natively spawned child. Two facts forced the shape below.
+     *
+     * An IOPort cap cannot be narrowed. seL4 has no derivation that shrinks its
+     * [first,last]; mint keeps the range. The only source of a narrower cap is
+     * seL4_X86_IOPortControl_Issue, and IOPortControl lives in root alone -- so
+     * orch could not have handed a child anything smaller even in principle.
+     *
+     * And the ranges must be DISJOINT: decodeX86PortControlInvocation refuses
+     * with seL4_RevokeFirst when isIOPortRangeFree() says any port in the
+     * request is already issued. Measured: issuing 0x3F8 while the full range
+     * was live failed with err=9. So the two ports a child may hold have to be
+     * carved OUT of orch's range, not duplicated from inside it.
+     *
+     * Hence: two single-port caps, and orch's own authority as the three
+     * fragments around them. orch is copied all five (it drives the UART itself
+     * in serial_aux.c and handlers_fs.c); a child is copied exactly two.
+     *
+     * Two caps rather than one 0x3F8-0x3FD interval, deliberately: the four
+     * addresses between them are IER, IIR/FCR, LCR and MCR -- writing LCR sets
+     * DLAB and reinterprets 0x3F8 as the baud divisor, writing IER turns on
+     * interrupts. The minimal interval containing two ports is not the minimal
+     * authority over two ports. Any of these may be 0 if its issue failed; the
+     * effect is always less authority, never more. */
+    uint64_t  io_port_lo_slot;       /* 0x0000-0x03F7 */
+    uint64_t  uart_data_port_slot;   /* 0x03F8 only · RX/TX data   · child-visible */
+    uint64_t  io_port_mid_slot;      /* 0x03F9-0x03FC · IER/IIR/LCR/MCR */
+    uint64_t  uart_lsr_port_slot;    /* 0x03FD only · line status  · child-visible */
+    uint64_t  io_port_hi_slot;       /* 0x03FE-0xFFFF */
+    /* Path D · EP that orch sends anomaly events on, badged
+     * BADGE_ORCH_ANOMALY_EVENT so anomaly can tell an event from orch apart
+     * from one sent by anyone else holding a cap to its event endpoint. This
+     * comment CLAIMED that badge for a long time while root copied the cap
+     * unbadged: documentation that was not code, which is what §5's audit
+     * rule is about.
      * 0 if anomaly was not pre-spawned by root (A3-Phase-B disabled). */
     uint64_t  anomaly_event_ep_slot;
-    /* sotNet- Phase 3-A · Path D · EP that orch/synth.c sends SYNTH_REDIRECT events on.
+    /* sotNet-γ Phase 3-A · Path D · EP that orch/synth.c sends
+     * SYNTH_REDIRECT events on, badged BADGE_ORCH_SYNTH_EVENT for the same
+     * reason as the anomaly one above.
      * 0 if sotOs-net-synth was not pre-spawned by root (Phase 3-A disabled). */
     uint64_t  synth_event_ep_slot;
     /* procd PR 4 · notification cap that procd Signals after publishing
@@ -239,13 +322,15 @@ typedef struct orch_bootstrap_info {
      * L12-beta will route connect(AF_UNIX, "/run/user/1000/wayland-0") to this
      * slot. 0 means compositor unavailable and AF_UNIX wayland-0 must fail. */
     uint64_t  wayland_listen_ep_slot;
-    /* L13-A1 · compositor page-directory (PML4) cap in orch's CSpace.
-     * Root mints wayland_proc.pd.cptr into orch immediately after the
-     * wayland_listen_ep_slot mint (same condition: wayland_configured).
-     * Orch uses this cap as the target vspace root for sel4utils_map_page
-     * calls that install shared SHM frames into the compositor address space
-     * (L13-A2 shm_pool).  0 if compositor was not pre-spawned or mint failed
-     * → L13 SHM disabled. */
+    /* RETIRED by §5f, kept as a word so the wire layout does not move.
+     *
+     * root used to mint the compositor's PML4 here with AllRights: the power to
+     * map anything anywhere in that address space, which seL4 x86 has no
+     * narrower form of (X86PageMap takes the vspace root). orch now sends frame
+     * capabilities over the badged control endpoint and the compositor maps them
+     * itself. Root writes 0 and orch reports the value it reads, so a regression
+     * that starts minting it again says so on the console instead of quietly
+     * restoring the authority. */
     uint64_t  wayland_pd_slot;
     /* N2-T · inbound framed transport · 1 if root mapped the SECOND (inbound)
      * byte-pipe ring pair (SPSC rings live at BYTEPIPE_IN_C2P_VADDR /
@@ -286,7 +371,47 @@ typedef struct orch_bootstrap_info {
      * completion deadlock that stalls a pure blocking-Wait at one TX-ring fill.
      * 0 = not delegated (pump stays busy-poll). */
     uint64_t  lwip_pit_irq_handler_slot;
+    /* §5f · a SECOND cap to the compositor's listen EP, badged
+     * BADGE_WL_ORCH_CTL, so orch's frame-transfer and pool-teardown messages are
+     * told apart from the client wire traffic that shares the endpoint. Appended
+     * last, like every field before it. Note this field only fits because §5m
+     * fixed the truncation: it is word 123, three past what one message carries. */
+    uint64_t  wayland_ctl_ep_slot;
 } orch_bootstrap_info_t;
+
+/* ---------------------------------------------------------------------------
+ * BOOTSTRAP DOES NOT FIT IN ONE MESSAGE, and for a long time nothing said so.
+ *
+ * The struct is 123 words; seL4_MsgMaxLength is 120. Root filled 123 MRs and the
+ * kernel delivered 120, so the last three fields -- the lwIP egress NIC IRQ pair
+ * and the PIT tick handler -- arrived as zero. Nothing failed. orch read three
+ * zeros as "root did not delegate these" and fell back to busy-poll, which is
+ * exactly what a real absence looks like, so the IRQ-driven egress path and the
+ * PIT tick that the comments above describe had never once run.
+ *
+ * The second consequence was worse and even quieter. orch derives free_start --
+ * where its allocman may start handing out cslots -- as the maximum over every
+ * slot root reports filling. Three of those reports were the lost ones, so
+ * free_start stopped at 52 while root had really filled 52, 53 and 54. Measured,
+ * orch's first arena retype then targeted slot #52 and the kernel answered
+ *   "Untyped Retype: Slot #52 in destination window non-empty."
+ * which surfaces as seL4_DeleteFirst -- the same code an untyped with children
+ * returns. The arena probe blamed the untyped and permanently excluded a healthy
+ * 32 MiB block from the sotbox pool. One truncated message, three symptoms, and
+ * the only honest report of it was a kernel line naming the slot.
+ *
+ * The fix keeps the head message byte-identical and sends the overflow as its own
+ * message BEFORE it, so orch's existing handler completes the struct in place.
+ * Tail first, deliberately: it means the receiver never holds a half-initialised
+ * bootstrap, and a lost tail leaves the same zeros as before rather than a new
+ * failure mode. The asserts below are the real repair -- they make the next field
+ * that overflows a build error instead of three silent zeros. */
+/* MR0 = word offset into orch_bootstrap_info_t, MR1.. = the words from there. */
+#define ORCH_OP_BOOTSTRAP_TAIL 75
+/* The chunk sizes and the guard need seL4_MsgMaxLength, and this header is also
+ * included by translation units that never see <sel4/sel4.h> (libsot, the guest
+ * shims). They live in <orch/bootstrap_wire.h>, which the two ends include. */
+
 
 /* L3b-T6: ORCH_OP_SPAWN payload carrying binary name + argv.
  *
@@ -424,7 +549,8 @@ typedef struct orch_bench_req {
  * an external request and read the synth's reply (in_p2c).  Opcodes 1-34 are
  * all taken; 35 is the next free value. */
 #define ORCH_OP_SYNTH_INBOUND 35
-void orch_inbound_push(uint16_t conn_id, uint16_t local_port, const uint8_t *data, uint32_t len);
+/* 1 = handed to net-synth · 0 = responder behind, the caller must NOT consume it. */
+int orch_inbound_push(uint16_t conn_id, uint16_t local_port, const uint8_t *data, uint32_t len);
 
 #define ORCH_SOTFS_WRITE_AT_CHUNK 256
 typedef struct {
@@ -477,7 +603,66 @@ _Static_assert(sizeof(orch_sotfs_read_at_reply_t)  <= 120 * sizeof(long),
  */
 #define ORCH_OP_SYNTH_RESPONSE 18
 
-/* sotNet- Phase 3-D-2 · operator-driven synth redirect trigger.
+/* known-gaps §5b · the badge root applies when it mints orch's main listen
+ * endpoint into net-synth's CSpace (root/main.c).  It lives HERE, not privately
+ * in root, because a badge only means something if the RECEIVING dispatcher can
+ * compare it — and this one could not be compared for as long as its only
+ * definition was a #define inside root's main.c.  net-synth is the first process
+ * an attacker reaches; through this cap it sends exactly two op labels,
+ * ORCH_OP_SYNTH_RESPONSE and ORCH_OP_ENTROPY_REQUEST (five call sites, all in
+ * src/net-synth: main.c:494, :589, :622, :640 and tls_rng.c:26).  Orch's
+ * dispatcher enforces exactly that whitelist. */
+#define BADGE_SYNTH_RESPONSE_TO_ORCH 0xA007
+
+/* §5e · THE OTHER THREE HOLDERS, which were unbadged and therefore ROOT.
+ *
+ * root mints this same endpoint into procd, sotinit and sotcron. All three
+ * arrived unbadged, on the argument that "the op label routes the call" — true
+ * about routing, and the second time this document has had to say it is beside
+ * the point about identity. Unbadged makes them indistinguishable from root's
+ * own original, which is the most privileged cap in the system: through it each
+ * could reach every op label in orch's dispatcher, including ORCH_OP_SHUTDOWN
+ * and ORCH_OP_SPAWN_NATIVE (which hands the spawned binary IOPort caps).
+ *
+ * The §5e text called what remained "hygiene, not bypasses". These three are
+ * bypasses; they were simply not found, because the earlier pass read the badge
+ * MACROS rather than every mint of the endpoint.
+ *
+ * What each actually sends, measured over a full battery plus the call sites:
+ *   procd   → SOTFS_OP_WAL_LOG (main.c:80), and nothing else.
+ *   sotinit → ORCH_OP_AUDIT_APPEND, from one rare branch (launcher.c:139).
+ *   sotcron → ORCH_OP_AUDIT_APPEND. Its own scan path documents that it CANNOT
+ *             use the cap (sotfs_scan.c:90) and prints locally instead.
+ * So two of the three hold full dispatcher authority for a path that in
+ * practice never runs. */
+#define BADGE_PRINCIPAL_PROCD   0xA00C
+#define BADGE_PRINCIPAL_SOTINIT 0xA00D
+#define BADGE_PRINCIPAL_SOTCRON 0xA00E
+
+/* §5e · ROOT IS A PRINCIPAL TOO, and it has to be, for a reason that is not
+ * symmetry. orch's dispatcher told "no message" from "a message" by reading the
+ * LABEL, and seL4 does not clear the label on an empty seL4_NBRecv: the kernel's
+ * doNBRecvFailedTransfer sets ONLY the badge register to 0 and leaves the
+ * message-info register stale (kernel/src/kernel/thread.c:300). The loop
+ * survived on an accident -- seL4_Reply overwrites that register, and most
+ * replies carry label 0. A handler that replies with a non-zero label (the
+ * refusal below does, and so does every `if (!bootstrapped)` guard) leaves a
+ * stale non-zero label behind, and the next empty NBRecv re-dispatches that op
+ * with stale message registers.
+ *
+ * The badge IS cleared by the kernel, so it is the sound half -- but only once
+ * no legitimate sender uses badge 0. Root minting itself a badged copy is what
+ * makes badge 0 mean "nothing arrived" and nothing else. */
+#define BADGE_PRINCIPAL_ROOT    0xA00F
+
+/* §5e · the two badges that were declared in root/main.c and never applied.
+ * They live here now for the reason §5b's does: a badge only means something
+ * if the RECEIVING dispatcher can compare it, and neither receiver could while
+ * the only definition was a #define inside root's main.c. */
+#define BADGE_ORCH_ANOMALY_EVENT 0xA004
+#define BADGE_ORCH_SYNTH_EVENT   0xA006
+
+/* sotNet-γ Phase 3-D-2 · operator-driven synth redirect trigger.
  * sotShell command `synth-trigger <dst_ip> <dst_port>` synthesizes a Tier 2
  * sendto-style redirect on demand, exercising the close-the-loop path for
  * operator demos without needing a real Tier 2 sotbox transmission.
@@ -654,6 +839,19 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * LUCAS honors fixed low-address reservations before the Wine swamp.  No payload. */
 #define ORCH_OP_MAPFIXED 48
 
+/* PROT_NONE symmetry fixture · spawn protnone.bin, which asks for PROT_NONE by
+ * BOTH routes (mmap(PROT_NONE) and mmap(RW)+mprotect(0)) and reads the page each
+ * time from a forked child, so it survives to report both wait statuses.
+ *
+ * Separate from ORCH_OP_MAPFIXED on purpose even though both exercise
+ * PROT_NONE: mapfixed-gate asserts ZERO VM faults across its whole run, and
+ * this fixture's entire point is to cause two. Folding them together would make
+ * one gate's success the other's failure.
+ *
+ * Same orch contract as MAPFIXED: reply after spawning, then run the fault loop
+ * until it exits. No payload. */
+#define ORCH_OP_PROTNONE 74
+
 /* Wine M1 SPIKE · spawn the `wine` loader on a trivial console PE (hello.exe).
  * Heavy arena + full Wine env (WINEDLLPATH/WINEPREFIX).  Same orch contract as
  * gtk3-demo (reply after spawn, run the fault loop until exit).  Exploratory:
@@ -789,8 +987,13 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * ordinary Tier-0 guest, so what it measures is LucAs's syscall layer and
  * nothing else.  The MRs carry a NUL-terminated --gtest_filter string (same
  * packing as ORCH_OP_DNS_INSTALL); empty = run all.  orch replies after the
- * spawn, then runs the fault loop until it exits. */
-#define ORCH_OP_SYSCALLTEST 71
+ * spawn, then runs the fault loop until it exits.
+ *
+ * NOTE renumbered 71→76 during the arsenal/pre-arsenal merge: 71-73 collided
+ * with ORCH_OP_ENTROPY_REQUEST/PUSH/ORCH_OP_TIME_PUSH below, and 74-75
+ * collided with ORCH_OP_PROTNONE/ORCH_OP_BOOTSTRAP_TAIL (defined elsewhere in
+ * this file). All call sites use the macro, never the literal. */
+#define ORCH_OP_SYSCALLTEST 76
 /* Filter buffer.  A gtest filter naming a handful of suites runs past 90
  * characters easily, and a truncated one drops whole suites without a word —
  * their cases then read as "sotOs never reported them", which looks exactly
@@ -805,17 +1008,67 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * en vez de a lucas_dispatch (ver el discriminante `abi` en state.h).  orch
  * contesta despues del spawn y corre el bucle hasta que la caja termina.
  * Sin payload. */
-#define ORCH_OP_DAVE 72
+#define ORCH_OP_DAVE 77
 
 /* daVE · correr UN .exe suelto por NOMBRE · el analogo Windows del `run
  * /tmp/<elf>` de Linux.  El nombre (hasta 64 bytes) viaja en los MR 0..7.
  * Sin payload de respuesta mas que el label (0 = ok, 1 = no encontrado). */
-#define ORCH_OP_DAVE_RUN  73
+#define ORCH_OP_DAVE_RUN  78
 /* daVE · listar los .exe/.macho del binstore · sin payload. */
-#define ORCH_OP_DAVE_LIST 74
+#define ORCH_OP_DAVE_LIST 79
 /* linux-bins · listar los binarios Linux (no .exe/.macho) del binstore ·
  * sin payload. */
-#define ORCH_OP_LINUX_BINS 75
+#define ORCH_OP_LINUX_BINS 80
+
+/* net-synth → orch · request seed material from the orch entropy service.
+ *
+ * net-synth lives in its own ELF and vspace and has no device caps, so it
+ * cannot reach the TPM itself; orch owns the TIS MMIO frame.  The responder
+ * seL4_Calls this once at startup on its badged callback EP and seeds its own
+ * arc4random pool from the reply.
+ *
+ * Request:  no MRs.
+ * Reply:    label 0 = granted, ORCH_ENTROPY_WORDS words of seed in MR0..MR4.
+ *           label 1 = REFUSED · orch has no hardware-backed pool.  The caller
+ *           must then refuse to serve TLS/SSH rather than key a session from a
+ *           predictable stream (see orch/entropy.h · fail closed). */
+#define ORCH_OP_ENTROPY_REQUEST 81
+
+/* orch → net-synth · PUSH seed material (the inverse of the request above).
+ *
+ * The pull direction alone cannot work on a cold boot: root spawns net-synth
+ * before orch's bootstrap seeds its pool, so net-synth's one startup request
+ * is always refused.  Retrying from net-synth's event loop is not an option
+ * either — it would be a BLOCKING seL4_Call to an orch that is frequently
+ * inside a nested fault loop, which wedges the responder (measured: the
+ * responder stopped for the rest of the boot and a :443 ClientHello was ACKed
+ * and never processed).
+ *
+ * So orch pushes instead, with seL4_NBSend, immediately after it has both a
+ * hardware-backed pool AND net-synth's event endpoint.  Non-blocking in the
+ * direction that must never block, and net-synth reads the words out of a
+ * message it received rather than issuing IPC mid-loop.
+ *
+ * Payload: ORCH_ENTROPY_WORDS words of seed in MR0..MR4.  No reply. */
+#define ORCH_OP_ENTROPY_PUSH    82
+/* 5 * 8 = 40 bytes — exactly what sotos_arc4random_init() consumes
+ * (32-byte ChaCha20 key + 8-byte nonce), so no local expansion is needed. */
+#define ORCH_ENTROPY_WORDS      5
+
+/* Time base for net-synth's HTTP `Date`, pushed the same way and for the same
+ * reason as the entropy above: net-synth cannot make a blocking call into an
+ * orch that is often inside a nested fault loop, so orch pushes.
+ *
+ * MR0 = wall seconds, MR1 = the TSC read at that same instant, MR2 = the
+ * kernel-calibrated TSC rate in Hz. net-synth interpolates; it has no clock of
+ * its own, and an uncalibrated rdtsc would drift visibly against the client's.
+ *
+ * Pushed OUTSIDE the entropy branch on purpose. Entropy fails closed — no
+ * hardware-backed pool means :22/:443 refuse — but a clock has no business
+ * depending on the TPM, and a missing push only costs accuracy (net-synth falls
+ * back to the boot epoch, which is still the guest's own date). */
+#define ORCH_OP_TIME_PUSH       83
+#define ORCH_TIME_WORDS         3
 
 typedef struct orch_trace_entry {
     uint64_t seq;          /* global monotonic order */
