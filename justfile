@@ -2547,3 +2547,24 @@ papers:
 # puede perder por suerte.
 ssh-slot-eviction:
     bash tools/ssh-slot-eviction-gate.sh
+
+# ── sotKernel (F0) ──────────────────────────────────────────────────────────
+# Spec ejecutable + fuzzer + mutaciones (cada defecto reconstruido DEBE ser detectado).
+test-sotkernel-spec:
+    python3 sotkernel/spec/test_arena_spec.py
+
+# Protocolo BKL/IPI/ack en TLA+: los dos diseños correctos pasan y los tres defectos fallan.
+test-sotkernel-tla:
+    bash sotkernel/tools/check_tla.sh
+
+# El núcleo en C compilado como librería hosted, bajo ASan+UBSan y con -Werror -Wvla.
+test-sotkernel-core:
+    clang -std=c11 -Wall -Wextra -Werror -Wvla -fsanitize=address,undefined -fno-sanitize-recover=all -g \
+        sotkernel/core/test_arena.c sotkernel/core/arena.c -o /tmp/sotk_test_arena
+    /tmp/sotk_test_arena
+
+# Cuántas líneas de TCB hay hoy (regla fija en sotkernel/tools/loc.py); falla si pasa de 5000.
+sotkernel-loc:
+    python3 sotkernel/tools/loc.py -v --budget 5000
+
+test-sotkernel: test-sotkernel-spec test-sotkernel-tla test-sotkernel-core sotkernel-loc

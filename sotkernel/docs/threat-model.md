@@ -1,0 +1,57 @@
+# sotKernel · modelo de amenazas (F0)
+
+Qué puede hacer y medir el código que corre dentro de una celda, qué responde el kernel y qué
+**no** se puede ocultar. Fuente: roadmap apéndice C, ordenado por vector. `[VERIFICAR]` = falta
+contrastar con el SDM o medir en HW.
+
+## Atacante
+
+- Corre dentro de una **celda**: ring 3 (Modo N) o, si hay Modo V pleno, también ring 0 non-root.
+- Quiere (a) **saber que está en un sandbox o un señuelo** y comportarse distinto, (b) **escapar**
+  al host o a otra celda, (c) **degradar** el host (DoS), (d) **envenenar la telemetría**.
+- Puede: leer relojes y contadores, ejecutar CPUID/MSR/instrucciones privilegiadas, medir latencias
+  de memoria/TLB/caché, hablar por red, lanzar muchos hilos y celdas hijas.
+- **No puede** (fuera de alcance de v1): ataques físicos, firmware/ME/SMM, DMA sin IOMMU (no hay
+  dispositivos asignados), canales laterales entre celdas más allá de los listados abajo, y el
+  operador (es de confianza).
+
+## Vectores de detección y respuesta
+
+| Vector | Respuesta del kernel | Residual |
+|---|---|---|
+| RDTSC / RDTSCP | Modo V: offset + compensación por exit. Modo N: `CR4.TSD`, emulación sobre reloj virtual | jitter de entrada/salida de HW; en N cada lectura es un trap |
+| Timing de CPUID | tabla `t_nativo` calibrada en metal por hoja | jitter |
+| Contenido de CPUID | perfil por celda, **subconjunto** del host, coherente con `synth-srv` | consistencia con otras fuentes |
+| Probes de MSR | `#GP(0)` como HW real; `IA32_VMX_*` dan `#GP` | — |
+| `INVD` / `WBINVD` | `INVD` = NOP (como KVM/Xen); `WBINVD` = NOP mientras no haya dispositivos no coherentes | INVD solo lo ejecuta ring 0: favorece V-split |
+| TSC-deadline | no se pasa el MSR: se intercepta y se emula con offset y multiplicador (aritmética de 128 bits) | jitter del timer emulado |
+| `RDTSCP`/`RDPID`/`TSC_AUX` | control "Enable RDTSCP" coherente con el CPUID; `TSC_AUX` por vCPU, coherente con x2APIC ID, `getcpu` y `GetCurrentProcessorNumber` | codificación de Windows `[VERIFICAR]` |
+| Semántica de instrucciones | perfil ⊆ host; fuzzing diferencial metal vs celda | instrucciones que el perfil oculta pero el HW ejecuta |
+| Depuración (TF, DR, INT3) | comportamiento de HW real | — |
+| `KUSER_SHARED_DATA` / vDSO | derivados de `vtsc` (un solo dominio de tiempo) | — |
+| Hilo contador en memoria | **no mitigable** | **declarado** |
+| RDPMC, APERF/MPERF, UMWAIT/TPAUSE | bloquear o virtualizar donde se pueda | **declarado** |
+| Timing de TLB/caché con EPT (walk 2D) | no mitigable por completo | **declarado** |
+| Artefactos de entorno (registro, WMI, procesos, MAC) | fuera del kernel: daVE y `synth-srv` | coherencia con el perfil de CPU |
+| Fuentes de tiempo externas (NTP) | `synth-srv` coherente con `vtsc` | — |
+
+## Amenazas al kernel (no solo a la fidelidad)
+
+| Amenaza | Defensa | Invariante / prueba |
+|---|---|---|
+| Un cap viejo resucita tras reutilizar una arena | epoch por arena, no se reinicia al reusar | I5 · `test_arena.c` (mutación: reset del epoch) |
+| Retype fuera de la arena o con overflow de tamaño | aritmética con `__builtin_*_overflow` | I1, I2 · `test_arena.c` |
+| Memoria sucia entre celdas | zero-on-retype | Z · spec (mutación `retype_no_zero`) |
+| Un hilo de una arena muerta se reanuda | validar epoch en todo dequeue y retorno a user | I5 · spec + `BklIpi-noepoch` |
+| Deadlock de BKL con IPI de shootdown | `arena_kill` publica y vuelve; el spin sondea el mailbox; la salida del kernel drena el mailbox | I6 · `BklIpi.tla` (defecto: deadlock) |
+| Reap con una CPU con estado viejo | reap solo con todos los acks | I6 · `BklIpi-reap` |
+| Listas intrusivas cruzando arenas | una lista guarda handles, no punteros; el dueño es quien duerme | I4 · spec (mutación `sleeper_cross_arena`) |
+| SYSRET con RIP no canónico | verificar antes de `sysretq`, `iretq` si no | F5 |
+| `WRPKRU` desde ring 3 | MPK **no** es frontera contra código hostil (D2); frontera = CR3+PCID | diseño |
+
+## Residuales que el paper debe declarar (no eliminables)
+
+1. Un hilo contador en memoria mide tiempo sin ninguna instrucción interceptable.
+2. El costo de un VM exit deja una constante calibrada más jitter, detectable con muchas muestras.
+3. Los walks EPT de 2 niveles cambian el timing de TLB/caché.
+4. Estas tres se reducen (CPUs aisladas, SMT off, menos exits) pero no desaparecen.

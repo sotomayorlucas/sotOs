@@ -1,0 +1,30 @@
+# sotKernel
+
+Microkernel de ciberengaño y ejecución contenida, en C puro bajo disciplina OpenBSD, que
+reemplazaría a seL4 en sotOs.  Hoja de ruta completa: `docs/roadmap.md` (F0–F10).  Estado:
+**F0 — fundamentos**.
+
+| Dónde | Qué |
+|---|---|
+| `docs/tcb-budget.md` | presupuesto de ~5000 líneas de TCB, qué cabe y la decisión pendiente |
+| `docs/threat-model.md` | qué puede medir el malware, respuestas y residuales |
+| `spec/arena_spec.py` | spec ejecutable de untyped/retype/caps/epoch/kill-reap + fuzzer + mutaciones |
+| `spec/BklIpi.tla` | protocolo BKL / IPI / ack (regla I6), con defectos que **deben** fallar |
+| `core/` | el kernel (hoy: arenas, aritmética con overflow, `KASSERT`); compilable como librería hosted |
+| `tools/loc.py` | cuenta las líneas de TCB con una regla fija |
+
+```sh
+just test-sotkernel        # spec + TLA+ + núcleo bajo ASan/UBSan + presupuesto
+just sotkernel-loc         # cuántas líneas tiene la TCB hoy
+```
+
+## Reglas del proyecto
+
+- KNF / style(9); sin VLAs, sin `alloca`, sin recursión sin cota en Ring 0; aritmética de tamaños
+  con `__builtin_*_overflow` (`core/overflow.h`).
+- `KASSERT` no se compila fuera: en producción es `panic`.
+- Sin asignación dinámica en Ring 0 después del arranque.
+- **Un invariante sin dientes no cuenta**: toda propiedad se prueba también contra el defecto que
+  debería detectar (mutaciones en `spec/`, configuraciones de defecto en TLA+, variantes rotas en
+  los tests de C).
+- Nada de "verificado formalmente" sin nivel (L0/L1/L2, ver `docs/tcb-budget.md`) ni cotas.
