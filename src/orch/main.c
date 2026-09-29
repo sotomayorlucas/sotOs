@@ -3507,7 +3507,8 @@ void orch_ssh_shell_spawn(uint16_t conn_id, int slot)
      * to re-read the previous session's stale bytes from the beginning of the ring.
      * The SHELL_START snapshot is always ≥ the end of the previous session's bytes,
      * so it cleanly separates session N's data from session N+1's data. */
-    S->shell_in_rd = g_ssh_shell_pending_ring_rd[slot];
+    *lucas_shell_in_rd_slot((unsigned)slot) = g_ssh_shell_pending_ring_rd[slot];
+    lucas_shell_in_publish((unsigned)slot);
     /* Phase C · key the per-session COW-lite overlay to this SSH connection.
      * conn_id is non-zero for a live SSH shell, so a Tier-2 `:w` of a canary
      * file reads back the attacker's own edit within the session while the base

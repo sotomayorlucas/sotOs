@@ -42,6 +42,7 @@ rm -f "$LOG" "$OUT"
     printf 'cat /etc/os-release | head -2\n'; sleep 4
     printf 'exit\n';                          sleep 4
     printf 'hostname; uname -a\n';            sleep 4
+    printf 'cat /etc/os-release | head -2\n'; sleep 4
     printf 'exit\n';                          sleep 3
   ) | timeout 100 env SSH_ASKPASS="$ASK" SSH_ASKPASS_REQUIRE=force \
       ssh -tt -p "$PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
@@ -101,8 +102,11 @@ say "no split identity on the decoy (no Alpine left behind)" \
 back=$(LC_ALL=C awk '/^debian-app-01:/{seen=1} seen&&/^prod-db-01:/{on=1} on' "$CLEAN")
 say "returned to the origin host" \
     "$(echo "$back" | grep -q 'Linux prod-db-01 6\.6\.' && echo 1 || echo 0)"
-say "origin /etc restored" \
-    "$(echo "$back" | grep -qi 'Alpine Linux' && echo 1 || echo 0)"
+# EXACTLY one: the cat typed on the origin host.  It used to pass on the strength of the
+# decoy's `cat /etc/os-release` being RE-EXECUTED on the origin (the pivot child consumed the
+# input but the parent's read cursor stayed behind and replayed it) -- two would mean replay.
+say "origin /etc restored (typed here, not replayed)" \
+    "$([ "$(echo "$back" | grep -ci 'Alpine Linux')" = 1 ] && echo 1 || echo 0)"
 say "no decoy identity leaked back" \
     "$(echo "$back" | grep -q 'debian-app-01' && echo 0 || echo 1)"
 

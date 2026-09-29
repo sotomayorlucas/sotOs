@@ -995,7 +995,8 @@ static int lucas_console_src_getbyte(lucas_state_t *st)
     if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
         bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
         uint8_t ch;
-        if (bytepipe_pull(in, &st->shell_in_rd, &ch, 1) == 1) {
+        if (bytepipe_pull(in, lucas_shell_in_rd_slot(st->ssh_ring_slot), &ch, 1) == 1) {
+            lucas_shell_in_publish(st->ssh_ring_slot);
             /* Block B · forensic capture · record the attacker keystroke (the IN
              * half of the transcript) keyed by the SSH conn_id (== cow_session). */
             extern void sottrace_capture_append(uint16_t, int, const uint8_t *, uint32_t);
@@ -1381,7 +1382,7 @@ void lucas_console_resume_parked(void)
              * not the UART. */
             if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
                 bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
-                if (__atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == st->shell_in_rd)
+                if (__atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == *lucas_shell_in_rd_slot(st->ssh_ring_slot))
                     continue;   /* no SSH byte yet · stay parked */
             } else if (!lucas_console_data_ready()) {
                 continue;
@@ -1397,7 +1398,7 @@ void lucas_console_resume_parked(void)
             if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
                 bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
                 if (st->dsr_emit == 0 &&
-                    __atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == st->shell_in_rd)
+                    __atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == *lucas_shell_in_rd_slot(st->ssh_ring_slot))
                     continue;   /* no SSH byte yet · stay parked */
             } else if (st->dsr_emit == 0 && !lucas_console_data_ready()) {
                 continue;
@@ -5684,4 +5685,21 @@ int64_t lucas_sys_mknodat(lucas_state_t *st, uint64_t a0, uint64_t a1, uint64_t 
     printf("[lucas] mknodat dirfd=%d mode=0%o dev=0x%lx · -EPERM (device files not supported)\n",
            dirfd, mode, dev);
     return -(int64_t)1;  /* EPERM */
+}
+
+/* One SHELL_IN read cursor per SSH session (ring slot), shared by all its processes: they read
+ * one tty input queue, like on a real host.  After every read the cursor is published in the
+ * SHELL_OUT ring header (orch owns that ring, net-synth reads it) so the SSH server can refuse
+ * to overwrite input the shell has not consumed (bytepipe_room_via). */
+static uint32_t g_shell_in_rd[BYTEPIPE_SHELL_SLOTS];
+
+uint32_t *lucas_shell_in_rd_slot(unsigned slot)
+{
+    return &g_shell_in_rd[slot < BYTEPIPE_SHELL_SLOTS ? slot : 0];
+}
+
+void lucas_shell_in_publish(unsigned slot)
+{
+    if (slot >= BYTEPIPE_SHELL_SLOTS) slot = 0;
+    bytepipe_publish_peer_rd((bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(slot), g_shell_in_rd[slot]);
 }

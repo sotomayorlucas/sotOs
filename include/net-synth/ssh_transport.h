@@ -36,6 +36,7 @@
 #define SSH_MSG_CHANNEL_OPEN_CONFIRM   91
 #define SSH_MSG_CHANNEL_OPEN_FAILURE   92
 #define SSH_MSG_CHANNEL_WINDOW_ADJUST  93
+#define SSH_OUR_WINDOW                 0x00200000u   /* 2 MiB · what OpenSSH's sshd advertises */
 #define SSH_MSG_CHANNEL_DATA           94
 #define SSH_MSG_CHANNEL_EOF            96
 #define SSH_MSG_CHANNEL_CLOSE          97
@@ -120,6 +121,7 @@ typedef struct {
     uint16_t exec_len;       /* bytes in exec_cmd (0 = interactive shell) */
     char     exec_cmd[SSH_EXEC_CMD_MAX];  /* the exec command line (bounded by the single SSH packet) */
     uint32_t peer_chan;      /* the client's sender-channel id (recipient for our channel msgs) */
+    uint32_t our_window_left; /* bytes the client may still send us before a WINDOW_ADJUST (we replenish, like sshd) */
     uint32_t peer_window;    /* client's advertised receive window (we decrement as we send DATA) */
 } ssh_conn_t;
 

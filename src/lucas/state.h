@@ -959,7 +959,10 @@ typedef struct lucas_state {
      * is not an SSH honey session, and also the only slot that existed before
      * concurrent sessions, so the default is the old behaviour. */
     uint8_t                 ssh_ring_slot;
-    uint32_t                shell_in_rd;         /* private read cursor into SHELL_IN (console_src==SSH_RING) */
+    /* The SHELL_IN read cursor is NOT here: it is one per SSH session (ring slot), shared by
+     * every process of the session -- see lucas_shell_in_rd_slot().  A per-process cursor made
+     * a child that consumed input (the pivot shell) leave the parent's cursor behind, so the
+     * parent re-read and re-executed it. */
     /* TUI · per-sotbox terminal state for the ring-backed stdio (console_src==SSH_RING).
      * tty_init=0 → lazily seeded to the cooked default on first tty ioctl. */
     struct lx_termios       cur_termios;
@@ -1647,5 +1650,9 @@ static inline uint64_t lucas_fd_ofd_id(lucas_state_t *st, lucas_fd_t *e)
     if (e->ofd1 == 0 || e->ofd1 > LUCAS_MAX_FDS) return 0;
     return st->ofd_id[e->ofd1 - 1];
 }
+
+/* Shared per-session SHELL_IN cursor + the backpressure cursor net-synth reads. */
+uint32_t *lucas_shell_in_rd_slot(unsigned slot);
+void      lucas_shell_in_publish(unsigned slot);
 
 #endif /* SOTOS_LUCAS_STATE_H */

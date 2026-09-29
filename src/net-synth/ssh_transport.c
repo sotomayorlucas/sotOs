@@ -497,7 +497,7 @@ static int64_t cc20_open(const uint8_t *K, uint32_t seqnr, const uint8_t *in, ui
     uint8_t tag[16]; poly1305_auth(tag, in, 4 + pktlen, poly_key);
     uint8_t diff = 0; for (int i = 0; i < 16; ++i) diff |= tag[i] ^ in[4 + pktlen + i];
     if (diff) return -1;                                   /* auth failure */
-    static uint8_t dec[2560];
+    static uint8_t dec[SSH_PL_MAX + 64];   /* >= pktlen bound checked above (plmax + 64) */
     if (pktlen > sizeof dec) return -1;
     memcpy(dec, in + 4, pktlen);
     (void)br_chacha20_ct_run(K2, iv, 1, dec, pktlen);
@@ -544,7 +544,7 @@ static int64_t gcm_open(br_gcm_context *g, uint8_t iv[12], const uint8_t *in, ui
     if ((pktlen & 15u) || pktlen < 16 || pktlen > plmax + 64) return -1;
     uint32_t total = 4u + pktlen + 16u;
     if (avail < total) return 0;
-    static uint8_t dec[2560];
+    static uint8_t dec[SSH_PL_MAX + 64];   /* >= pktlen bound checked above (plmax + 64) */
     if (pktlen > sizeof dec) return -1;
     memcpy(dec, in + 4, pktlen);
     br_gcm_reset(g, iv, 12);
@@ -1229,12 +1229,13 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                 ssh_rd_u32(c->pl, c->pllen, &q, &sender) == 0 &&
                 ssh_rd_u32(c->pl, c->pllen, &q, &win) == 0) {
                 c->peer_chan = sender; c->peer_window = win;
-                /* CONFIRMATION: recipient=peer, sender=0, our window 1 MiB, max packet 32 KiB */
+                c->our_window_left = SSH_OUR_WINDOW;
+                /* CONFIRMATION: recipient=peer, sender=0, our window 2 MiB (OpenSSH's CHAN_SES_WINDOW_DEFAULT), max packet 32 KiB */
                 uint8_t rep[20]; uint32_t r = 0;
                 r = ssh_put_byte(rep, r, sizeof rep, SSH_MSG_CHANNEL_OPEN_CONFIRM);
                 r = ssh_put_u32 (rep, r, sizeof rep, c->peer_chan);
                 r = ssh_put_u32 (rep, r, sizeof rep, 0);
-                r = ssh_put_u32 (rep, r, sizeof rep, 0x00100000);
+                r = ssh_put_u32 (rep, r, sizeof rep, SSH_OUR_WINDOW);
                 r = ssh_put_u32 (rep, r, sizeof rep, 0x00008000);
                 if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
                     if (!n) { ssh_abort(c, "emit CHANNEL_OPEN_CONFIRM: out buf full"); return off; } off += n; }
@@ -1365,8 +1366,20 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                     extern int synth_shell_slot_of(uint16_t conn_id);
                     int si = synth_shell_slot_of(c->conn_id);
                     if (si >= 0) {
-                        bytepipe_push((bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(si),
-                                      data, dlen);
+                        /* Never overwrite input the shell has not read: the ring is 64 KiB and
+                         * the client may have up to SSH_OUR_WINDOW (2 MiB) in flight.  orch
+                         * publishes its read cursor in the SHELL_OUT header; refuse what does
+                         * not fit and say so, instead of silently corrupting older keystrokes. */
+                        bytepipe_ring_t *sin  = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(si);
+                        uint32_t room = bytepipe_room_via(sin,
+                            (const bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(si));
+                        uint32_t take = dlen < room ? dlen : room;
+                        if (take) bytepipe_push(sin, data, take);
+                        if (take < dlen) {
+                            __atomic_fetch_add(&sin->refused, 1u, __ATOMIC_RELAXED);
+                            printf("[ssh] conn=%u SHELL_IN full · %u of %u bytes refused\n",
+                                   (unsigned)c->conn_id, (unsigned)(dlen - take), (unsigned)dlen);
+                        }
                     } else {
                         /* No slot for this conn: the shell is active but the
                          * session is not in the table. Say so rather than
@@ -1387,6 +1400,23 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                         if (r != SSH_WIRE_ERR) { uint32_t n = ssh_emit(c, out + off, outmax - off, rep, r);
                             if (!n) { ssh_abort(c, "emit echo CHANNEL_DATA: out buf full"); return off; } off += n; }
                         done += take;
+                    }
+                }
+                /* Flow control: the client may only send what we advertised.  We never
+                 * replenished it, so after 1 MiB of input on one channel (an upload, a
+                 * long heredoc) the client stalled for good; real sshd sends a
+                 * WINDOW_ADJUST once half the window is consumed. */
+                c->our_window_left = c->our_window_left > dlen ? c->our_window_left - dlen : 0;
+                if (c->our_window_left < SSH_OUR_WINDOW / 2) {
+                    uint8_t adj[16]; uint32_t ar = 0;
+                    ar = ssh_put_byte(adj, ar, sizeof adj, SSH_MSG_CHANNEL_WINDOW_ADJUST);
+                    ar = ssh_put_u32 (adj, ar, sizeof adj, c->peer_chan);
+                    ar = ssh_put_u32 (adj, ar, sizeof adj, SSH_OUR_WINDOW - c->our_window_left);
+                    if (ar != SSH_WIRE_ERR) {
+                        uint32_t n = ssh_emit(c, out + off, outmax - off, adj, ar);
+                        if (!n) { c->aborted = 1; return off; }
+                        off += n;
+                        c->our_window_left = SSH_OUR_WINDOW;
                     }
                 }
             }
