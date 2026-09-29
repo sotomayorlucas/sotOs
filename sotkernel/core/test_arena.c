@@ -79,16 +79,38 @@ test_kill_reap(void)
 	CHECK(arena_reap(a) == 0 && a->a_state == A_FREE && a->a_mark == a->a_base);
 	CHECK(arena_retype(a, 0x1000, 0x1000, &off) == -1);	/* a FREE arena hands out nothing */
 
-	arena_reuse(a);						/* a new life ... */
+	CHECK(arena_reuse(a) == 0);				/* a new life ... */
 	CHECK(a->a_state == A_LIVE && a->a_epoch == 2);		/* ... on a later epoch */
 	CHECK(!cap_valid(&c));					/* the old cap must NOT come back (I5) */
 	CHECK(arena_retype(a, 0x1000, 0x1000, &off) == 0 && off == 0x10000);
+}
+
+static void
+test_epoch_saturation(void)
+{
+	struct arena *a = &arena_tab[4];
+	struct cap c;
+	uint64_t off;
+
+	CHECK(arena_init(a, 0x40000, 0x4000) == 0);
+	CHECK(arena_retype(a, 0x1000, 0x1000, &off) == 0);
+	a->a_epoch = EPOCH_MAX - 1;			/* 2^64 kills of one arena: reachable only in theory */
+	c.c_ref = ((uint64_t)4 << 48) | off; c.c_epoch = a->a_epoch;
+	arena_kill(a);					/* -> EPOCH_MAX */
+	CHECK(a->a_epoch == EPOCH_MAX && !cap_valid(&c));
+	CHECK(arena_reap(a) == 0);
+	CHECK(arena_reuse(a) == -1 && a->a_state == A_FREE);	/* retired, not revived */
+	a->a_state = A_DYING; a->a_cpus = a->a_acks = 0;
+	a->a_epoch = EPOCH_MAX; a->a_state = A_LIVE;
+	arena_kill(a);					/* saturates: no wrap to 0 */
+	CHECK(a->a_epoch == EPOCH_MAX);
 }
 
 int
 main(void)
 {
 	test_overflow();
+	test_epoch_saturation();
 	test_retype();
 	test_kill_reap();
 	puts(fails ? "sotkernel core: FAIL" : "sotkernel core: OK");

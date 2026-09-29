@@ -21,23 +21,32 @@ struct arena {
 	uint64_t	a_end;
 	uint64_t	a_cpus;		/* CPUs frozen at kill (bitmask) */
 	uint64_t	a_acks;		/* CPUs that acknowledged the shootdown */
-	uint32_t	a_epoch;	/* I5: a cap is valid iff its epoch == this */
+	uint64_t	a_epoch;	/* I5: a cap is valid iff its epoch == this.  64 bits: with 32 a
+				 * create/kill loop wraps in about an hour at 10^6/s and every stale
+				 * cap of that epoch comes back to life. */
 	uint8_t		a_state;	/* enum arena_state */
-	uint8_t		a_pad[3];
+	uint8_t		a_pad[7];
 };
-_Static_assert(sizeof(struct arena) == 48, "struct arena layout");
+_Static_assert(sizeof(struct arena) == 56, "struct arena layout");
 _Static_assert(__builtin_offsetof(struct arena, a_epoch) == 40, "struct arena layout");
+
+/* An arena whose epoch reaches EPOCH_MAX is retired: it can be killed but never reused, because a
+ * new life on the same epoch would revalidate the caps of the last one. */
+#define EPOCH_MAX	UINT64_MAX
 
 struct cap {
 	uint64_t	c_ref;		/* arena:16 | offset:48 -- never a raw pointer (I3) */
-	uint32_t	c_epoch;
+	uint64_t	c_epoch;
 	uint8_t		c_type;
 	uint8_t		c_rights;
 	uint16_t	c_flags;
+	uint32_t	c_pad;
 };
-_Static_assert(sizeof(struct cap) == 16, "struct cap layout");
+_Static_assert(sizeof(struct cap) == 24, "struct cap layout");
 
+#ifndef ARENA_MAX
 #define ARENA_MAX	64
+#endif
 #define CAP_ARENA(c)	((unsigned)((c)->c_ref >> 48))
 #define CAP_OFF(c)	((c)->c_ref & ((1ULL << 48) - 1))
 
@@ -50,7 +59,7 @@ void	arena_kill(struct arena *);
 void	arena_ack(struct arena *, unsigned cpu);
 void	arena_enter(struct arena *, unsigned cpu);
 int	arena_reap(struct arena *);		/* 0 = freed, -1 = acks missing, retry */
-void	arena_reuse(struct arena *);		/* FREE -> LIVE; keeps the epoch (I5) */
+int	arena_reuse(struct arena *);		/* FREE -> LIVE; keeps the epoch (I5); -1 if retired */
 int	cap_valid(const struct cap *);		/* I5 */
 
 #endif /* SOTK_ARENA_H */

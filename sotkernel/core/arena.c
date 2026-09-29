@@ -60,7 +60,8 @@ void
 arena_kill(struct arena *a)
 {
 	KASSERT(a->a_state == A_LIVE);
-	a->a_epoch++;
+	if (a->a_epoch != EPOCH_MAX)
+		a->a_epoch++;		/* at EPOCH_MAX the arena is retired instead, see arena_reuse() */
 	a->a_state = A_DYING;
 	a->a_acks = 0;
 }
@@ -89,14 +90,17 @@ arena_reap(struct arena *a)
  * life carries an older epoch and must keep failing cap_valid().  (Resetting it in arena_init()
  * would resurrect every stale cap whose epoch happens to be 1.)
  */
-void
+int
 arena_reuse(struct arena *a)
 {
 	KASSERT(a->a_state == A_FREE);
+	if (a->a_epoch == EPOCH_MAX)
+		return -1;		/* retired: a new life on this epoch would revive the old caps */
 	a->a_mark = a->a_base;
 	a->a_cpus = 0;
 	a->a_acks = 0;
 	a->a_state = A_LIVE;
+	return 0;
 }
 
 int

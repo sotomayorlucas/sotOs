@@ -42,7 +42,7 @@ put_handle(const struct handle *h)
 	if (h->h_arena == 0)
 		putchar('-');
 	else
-		printf("%u.%llu.%u", h->h_arena, (unsigned long long)h->h_off, h->h_epoch);
+		printf("%u.%llu.%llu", h->h_arena, (unsigned long long)h->h_off, (unsigned long long)h->h_epoch);
 }
 
 static int
@@ -74,9 +74,9 @@ dump(void)
 		struct handle slp[MAX_SLEEP];
 		unsigned n = 0;
 
-		printf("%sa%u:%llu:%llu:%llu:%u:%s:%llu:%llu:", id > 1 ? " " : "", id,
+		printf("%sa%u:%llu:%llu:%llu:%llu:%s:%llu:%llu:", id > 1 ? " " : "", id,
 		    (unsigned long long)a->a_base, (unsigned long long)a->a_mark, (unsigned long long)a->a_end,
-		    a->a_epoch, sname[a->a_state], (unsigned long long)a->a_cpus, (unsigned long long)a->a_acks);
+		    (unsigned long long)a->a_epoch, sname[a->a_state], (unsigned long long)a->a_cpus, (unsigned long long)a->a_acks);
 		for (uint64_t p = a->a_base / PAGE; p < a->a_end / PAGE; p++)
 			putchar(kst.ks_page[p]);
 		putchar(':');

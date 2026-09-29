@@ -79,8 +79,7 @@ k_arena_create(uint64_t npages)
 	for (uint32_t id = 1; id <= kst.ks_narena; id++) {
 		struct arena *a = &arena_tab[id];
 
-		if (a->a_state == A_FREE && a->a_end - a->a_base == size) {
-			arena_reuse(a);
+		if (a->a_state == A_FREE && a->a_end - a->a_base == size && arena_reuse(a) == 0) {
 			kst.ks_nobj[id] = 0;
 			kst.ks_nsleep[id] = 0;
 			return id;
@@ -92,6 +91,8 @@ k_arena_create(uint64_t npages)
 	if (ck_add(base, size, &end) || arena_init(&arena_tab[kst.ks_narena + 1], base, size))
 		return -1;
 	kst.ks_nextfree += npages;
+	kst.ks_nobj[kst.ks_narena + 1] = 0;		/* do not rely on the slot being pristine */
+	kst.ks_nsleep[kst.ks_narena + 1] = 0;
 	return ++kst.ks_narena;
 }
 

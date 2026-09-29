@@ -13,13 +13,27 @@
 #include "arena.h"
 
 #define PAGE		4096ULL
+#ifndef MEM_PAGES
 #define MEM_PAGES	64
+#endif
+#ifndef MAX_OBJS
 #define MAX_OBJS	64		/* per arena */
+#endif
+#ifndef MAX_CAPS
 #define MAX_CAPS	2048
+#endif
+#ifndef MAX_SLEEP
 #define MAX_SLEEP	256		/* per arena */
+#endif
+#ifndef MAX_RUNQ
 #define MAX_RUNQ	1024
+#endif
+#ifndef MAX_MBOX
 #define MAX_MBOX	256		/* per CPU */
+#endif
+#ifndef MAX_CPU
 #define MAX_CPU		8
+#endif
 
 enum obj_type {
 	T_NONE = 0, T_FRAME = 1, T_CNODE, T_TCB, T_ENDPOINT, T_PORTAL, T_NOTIFICATION, T_MAX
@@ -29,7 +43,7 @@ enum obj_type {
 struct handle {
 	uint32_t	h_arena;	/* 0 = none */
 	uint64_t	h_off;
-	uint32_t	h_epoch;
+	uint64_t	h_epoch;
 };
 
 struct kobj {
