@@ -1,7 +1,8 @@
 # sotKernel · presupuesto de TCB
 
-**Meta fijada por Lucas: ~5000 líneas de C, C puro, legible y auditable al estilo OpenBSD,
-verificado formalmente.**  Este documento dice qué cabe en 5000 y qué no, con las cifras marcadas
+**Meta: C puro, legible y auditable al estilo OpenBSD, verificado formalmente por módulos.
+Presupuesto: ≤ 10000 líneas de TCB (Lucas eligió la opción C el 2026-09-29; el punto de partida
+era ~5000).**  Este documento dice qué cabe en 5000 y qué no, con las cifras marcadas
 como estimación `[EST]` (nada de esto está medido: el único número real hoy es
 `python3 tools/loc.py`, que cuenta el código que existe).
 
@@ -25,33 +26,50 @@ comentarios cuenta 3000: el presupuesto mide código, no prosa.
 | VMX root | VMXON/VMCS, EPT, exits, `vmcs_validate`, reloj virtual, política CPUID/MSR, canaries | **1500–2500** |
 | **Total con VMX** | | **5400–6400** |
 
-**Conclusión honesta: con VMX dentro, 5000 no cierra.** Sale entre un 8 % y un 28 % por encima
+**Conclusión honesta: con VMX dentro, 5000 no cierra** (motivo por el que se eligió 10000). Sale entre un 8 % y un 28 % por encima
 incluso con estimaciones optimistas, y el arranque (1100) es el módulo más difícil de comprimir
 sin perder soporte de hardware real. seL4, que sí está verificado, ronda las 10 mil líneas de C sin
 un hipervisor `[VERIFICAR]`; que 5000 con capacidades, SMP, portales y VMX sea posible depende de
 recortar alcance, no de escribir más apretado.
 
-## Decisión que hay que tomar (F0)
+## Decisión tomada (2026-09-29): opción C
 
-**Opción A · recomendada. Dos presupuestos, un solo Ring 0.**
-- **Núcleo ≤ 5000 líneas**, sin VMX: capacidades, arenas, hilos, IPC, portales, arranque. Es lo que
-  se verifica al máximo nivel alcanzable (ver escalera abajo) y lo que el paper puede llamar "el
-  kernel".
-- **Módulo VMX ≤ 2500 líneas**, con auditoría y pruebas propias (`vmcs_validate`, fuzzing
-  diferencial, kvm-unit-tests), sin la misma garantía formal.
-- **Advertencia que hay que escribir en el paper:** ambos corren en Ring 0 y ambos están en la TCB.
-  El límite entre los dos es de verificación, no de aislamiento por hardware. Decir "TCB de 5000
-  líneas" sin esa frase sería sobreafirmar.
+**TCB total ≤ 10000 líneas, todo el Ring 0 incluido el VMX root, con verificación por módulos.**
+Lucas eligió C sobre A (núcleo 5000 + módulo VMX aparte) y B (todo en 5000). Consecuencias:
 
-**Opción B. Todo ≤ 5000.** Exige sacar cosas: SMP fuera de v1 (un solo CPU: desaparecen I6, el
-mailbox de IPI y ~500 líneas), arranque solo por UEFI-stub con tablas mínimas, y VMX reducido a
-un único modo (V-split, D3c). Es coherente con el objetivo pero deja de servir para el hardware y
-los modos que el roadmap pide en F6–F7.
+- **No hay "el kernel de 5000 líneas".** Se dice "TCB ≈ 10 mil líneas, con niveles de verificación
+  distintos por módulo". Es escala seL4 `[VERIFICAR: seL4 ronda 10 mil líneas de C sin hipervisor]`,
+  con SMP, portales y VMX encima, así que el margen es más justo de lo que parece.
+- **SMP, I6 y el mailbox de IPI se quedan en v1.** Con B habrían salido.
+- **El tope es duro:** `just sotkernel-loc` falla si `core/` pasa de 10000.
 
-**Opción C. Todo ≤ 10000, verificación por módulos.** Realista para seL4-scale pero no es lo que
-pediste.
+### Reparto y nivel de verificación por módulo `[EST]`
 
-Mi recomendación es **A**, con la frase del párrafo anterior en cualquier texto público.
+El nivel es el que el módulo puede alcanzar de forma realista, no una promesa (escalera abajo).
+Los módulos de hardware puro (arranque, asm) no admiten más que L0: se prueban, no se demuestran.
+
+| Módulo | Tope LOC | Nivel objetivo | Por qué ese nivel |
+|---|---|---|---|
+| Arenas, capacidades, CDT | 1300 | **L1 + L2** | lógica pura sobre estructuras: CBMC acotado y contratos Frama-C/WP |
+| Hilos, scheduler, IPC | 1000 | L1 | estado más complejo (listas, colas): CBMC acotado; L2 en dequeue/epoch |
+| Portales y fast path | 500 | L0 (+ L1 en la parte en C) | mitad ensamblador y registros: fuzz y aislamiento, no prueba |
+| Arranque y CPU | 1800 | L0 | depende del hardware real; solo se puede medir |
+| Interrupciones, IPI, timers | 600 | L0 + modelo TLA+ del protocolo | el protocolo está modelado (`BklIpi.tla`); el código, no |
+| libk | 400 | L1 | aritmética con overflow y `mem*`: CBMC |
+| VMX root | 3000 | L0 (`vmcs_validate`, fuzz diferencial, kvm-unit-tests) | la superficie de errores es de HW, no de lógica |
+| **Reserva** | 1400 | — | 14 %: las estimaciones de arriba no están medidas |
+| **Total** | **10000** | | |
+
+Suma de los módulos: 8600; con la reserva, 10000. **Solo `core/arena` y libk pueden llegar a
+"verificado" en algún sentido fuerte**; el resto son L0/L1, y así se dice.
+
+### Qué hay que escribir en cualquier texto público
+
+> TCB de ~10 mil líneas de C. La lógica de capacidades y arenas tiene modelo ejecutable, fuzzing
+> diferencial y verificación acotada (L1/L2); el resto (arranque, VMX, ensamblador) se valida por
+> prueba y fuzzing, no por demostración.
+
+Sin esa aclaración, "verificado formalmente" sobreafirma.
 
 ## Escalera de "verificado" (qué se puede afirmar en cada nivel)
 
@@ -68,4 +86,4 @@ formalmente" sin nivel es una frase que no debe aparecer; siempre L0, L1 o L2, c
 ## Estado (2026-09-29)
 
 `core/` tiene 163 líneas (`arena`, `overflow`, `kassert`). El presupuesto se re-mide en cada commit
-con `just sotkernel-loc`; pasar de 5000 hace fallar el recipe.
+con `just sotkernel-loc`; pasar de 10000 hace fallar el recipe.

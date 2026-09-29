@@ -2563,8 +2563,8 @@ test-sotkernel-core:
         sotkernel/core/test_arena.c sotkernel/core/arena.c -o /tmp/sotk_test_arena
     /tmp/sotk_test_arena
 
-# Cuántas líneas de TCB hay hoy (regla fija en sotkernel/tools/loc.py); falla si pasa de 5000.
+# Cuántas líneas de TCB hay hoy (regla fija en sotkernel/tools/loc.py); falla si pasa de 10000.
 sotkernel-loc:
-    python3 sotkernel/tools/loc.py -v --budget 5000
+    python3 sotkernel/tools/loc.py -v --budget 10000
 
 test-sotkernel: test-sotkernel-spec test-sotkernel-tla test-sotkernel-core sotkernel-loc

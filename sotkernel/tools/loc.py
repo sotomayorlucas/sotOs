@@ -18,7 +18,7 @@ def count(path):
     return n
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--budget", type=int, default=0)
+ap.add_argument("--budget", type=int, default=0)  # the project cap is 10000 (docs/tcb-budget.md)
 ap.add_argument("-v", action="store_true")
 a = ap.parse_args()
 root = pathlib.Path(__file__).resolve().parent.parent / "core"

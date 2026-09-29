@@ -6,7 +6,7 @@ reemplazaría a seL4 en sotOs.  Hoja de ruta completa: `docs/roadmap.md` (F0–F
 
 | Dónde | Qué |
 |---|---|
-| `docs/tcb-budget.md` | presupuesto de ~5000 líneas de TCB, qué cabe y la decisión pendiente |
+| `docs/tcb-budget.md` | presupuesto de TCB (≤ 10000 líneas, opción C) y verificación por módulo |
 | `docs/threat-model.md` | qué puede medir el malware, respuestas y residuales |
 | `spec/arena_spec.py` | spec ejecutable de untyped/retype/caps/epoch/kill-reap + fuzzer + mutaciones |
 | `spec/BklIpi.tla` | protocolo BKL / IPI / ack (regla I6), con defectos que **deben** fallar |
