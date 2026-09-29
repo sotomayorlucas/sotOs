@@ -581,9 +581,12 @@ int64_t lucas_sys_sendfile(lucas_state_t *st,
     lucas_fd_t *ein  = &st->fds[fd_in];
     lucas_fd_t *eout = &st->fds[fd_out];
 
-    /* Source must be a readable VFS file · else fall back (return 0). */
+    /* Source must be a readable VFS file.  Anything else (the tty / SSH stdin, a pipe) is EINVAL:
+     * that is what Linux answers for an in_fd with no splice_read, and busybox/coreutils `cat`
+     * then fall back to read()+write().  Returning 0 here meant "end of file": `cat` believed it
+     * had copied everything, exited 0 and printed nothing (`printf x | ssh host cat`). */
     if (ein->kind != LUCAS_FD_VFS || !ein->mount || !ein->mount->ops->read)
-        return 0;
+        return -(int64_t)LX_EINVAL;
 
     /* CONTAINMENT PARITY · sendfile is a general syscall (any sotbox, incl.
      * Tier-1/Tier-2 fixtures), so the SINK must pass the SAME gates as
@@ -964,6 +967,8 @@ int g_console_focus_slot = -1;
 void lucas_console_set_focus(int slot)   { g_console_focus_slot = slot; }
 void lucas_console_clear_focus(int slot) { if (g_console_focus_slot == slot) g_console_focus_slot = -1; }
 
+#define LUCAS_CONSOLE_EOF (-2)   /* getbyte(): SHELL_IN drained and the client closed stdin */
+
 static int lucas_console_src_getbyte(lucas_state_t *st)
 {
     /* ANSI DSR responder: if busybox just wrote ESC[6n (detected in write_serial),
@@ -1009,6 +1014,16 @@ static int lucas_console_src_getbyte(lucas_state_t *st)
             sottrace_cadence_byte((uint16_t)st->cow_session, ch);
             return (int)ch;
         }
+        /* stdin closed by the client (CHANNEL_EOF): once the ring is drained, read() = 0.
+         * The marker is set AFTER the last data byte, so look again for a byte that raced
+         * in before declaring EOF. */
+        if (__atomic_load_n(&in->eof, __ATOMIC_ACQUIRE)) {
+            if (bytepipe_pull(in, lucas_shell_in_rd_slot(st->ssh_ring_slot), &ch, 1) == 1) {
+                lucas_shell_in_publish(st->ssh_ring_slot);
+                return (int)ch;
+            }
+            return LUCAS_CONSOLE_EOF;
+        }
         /* EL DISPARADOR · el ring de entrada esta vacio, o sea el invitado se
          * va a quedar esperando. Un tty real drena su salida antes de que el
          * lector se duerma; esto es lo mismo, y es lo que junta el eco de una
@@ -1030,6 +1045,7 @@ static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
      * its own Ctrl-D (exit-shell) logic. */
     if (b == 0x04 && g_console_focus_slot >= 0 && st->slot_index == g_console_focus_slot)
         return 0;
+    if (b == LUCAS_CONSOLE_EOF) return 0;
     if (b >= 0) {
         uint8_t ch = (uint8_t)b;
         if (lucas_copy_to_client(st, (uintptr_t)buf_vaddr, &ch, 1) != 0)
@@ -1382,8 +1398,9 @@ void lucas_console_resume_parked(void)
              * not the UART. */
             if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
                 bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
-                if (__atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == *lucas_shell_in_rd_slot(st->ssh_ring_slot))
-                    continue;   /* no SSH byte yet · stay parked */
+                if (__atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == *lucas_shell_in_rd_slot(st->ssh_ring_slot) &&
+                    !__atomic_load_n(&in->eof, __ATOMIC_ACQUIRE))
+                    continue;   /* no SSH byte yet (and stdin still open) · stay parked */
             } else if (!lucas_console_data_ready()) {
                 continue;
             }
@@ -1398,8 +1415,9 @@ void lucas_console_resume_parked(void)
             if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
                 bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
                 if (st->dsr_emit == 0 &&
-                    __atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == *lucas_shell_in_rd_slot(st->ssh_ring_slot))
-                    continue;   /* no SSH byte yet · stay parked */
+                    __atomic_load_n(&in->w, __ATOMIC_ACQUIRE) == *lucas_shell_in_rd_slot(st->ssh_ring_slot) &&
+                    !__atomic_load_n(&in->eof, __ATOMIC_ACQUIRE))
+                    continue;   /* no SSH byte yet (and stdin still open) · stay parked */
             } else if (st->dsr_emit == 0 && !lucas_console_data_ready()) {
                 continue;
             }
@@ -1411,8 +1429,10 @@ void lucas_console_resume_parked(void)
         } else {
             /* read(fd0): deliver exactly one byte (UART or SHELL_IN per console_src). */
             int b = lucas_console_src_getbyte(st);
-            if (b < 0) continue;
-            if (b == 0x04 && g_console_focus_slot >= 0 && st->slot_index == g_console_focus_slot) {
+            if (b < 0 && b != LUCAS_CONSOLE_EOF) continue;
+            if (b == LUCAS_CONSOLE_EOF) {
+                r = 0;   /* the client closed stdin and the ring is drained: read() = 0 */
+            } else if (b == 0x04 && g_console_focus_slot >= 0 && st->slot_index == g_console_focus_slot) {
                 r = 0;   /* VEOF · Ctrl-D → EOF for the focused REPL (exits it) */
             } else {
                 uint8_t ch = (uint8_t)b;

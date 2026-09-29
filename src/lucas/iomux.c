@@ -107,9 +107,10 @@ static int iomux_fd_ready(lucas_state_t *st, int fd) {
             int mask = IOMUX_WRITABLE;
             if (fd == 0 || e->is_console_tty) {   /* fd0, or /dev/tty (bash readline) */
                 if (st->console_src == LUCAS_CONSOLE_SRC_SSH_RING) {
-                    bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR;
+                    bytepipe_ring_t *in = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(st->ssh_ring_slot);
                     if (st->dsr_emit > 0 ||
-                        __atomic_load_n(&in->w, __ATOMIC_ACQUIRE) != *lucas_shell_in_rd_slot(st->ssh_ring_slot))
+                        __atomic_load_n(&in->w, __ATOMIC_ACQUIRE) != *lucas_shell_in_rd_slot(st->ssh_ring_slot) ||
+                        __atomic_load_n(&in->eof, __ATOMIC_ACQUIRE))   /* EOF is "readable": read() returns 0 */
                         mask |= IOMUX_READABLE;
                 } else {
                     /* SERIAL/keyboard console: report readable when a pending

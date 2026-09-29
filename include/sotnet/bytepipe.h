@@ -178,7 +178,13 @@ typedef struct {
     volatile uint32_t lost_bytes;   /* bytes the peer consumer was lapped past          */
     volatile uint32_t lost_events;  /* how many times that happened                     */
     volatile uint32_t refused;      /* producer-side: pushes declined for want of room  */
-    uint32_t          _rsvd[1014];  /* pad header to BYTEPIPE_HDR_BYTES (one page)      */
+    volatile uint32_t eof;          /* SHELL_IN only: the client closed its stdin (CHANNEL_EOF).  Set by
+                                     * the producer AFTER the last data byte; a reader that drains the ring
+                                     * and then sees eof gets read()==0.                                   */
+    volatile uint32_t session_start;/* SHELL_IN only: ring->w when net-synth allocated this slot to a new session.
+                                     * orch starts reading here: sampling ->w at SHELL_START receipt raced with input
+                                     * that arrives right behind the exec request (`printf x | ssh host cat`).   */
+    uint32_t          _rsvd[1012];  /* pad header to BYTEPIPE_HDR_BYTES (one page)      */
     uint8_t           data[BYTEPIPE_DATA_BYTES];
 } bytepipe_ring_t;
 

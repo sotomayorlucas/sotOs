@@ -4015,7 +4015,7 @@ static void orch_bytepipe_drain_in_p2c(void)
                 bytepipe_ring_t *in_shell =
                     (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(slot);
                 g_ssh_shell_pending_ring_rd[slot] =
-                    __atomic_load_n(&in_shell->w, __ATOMIC_ACQUIRE);
+                    __atomic_load_n(&in_shell->session_start, __ATOMIC_ACQUIRE);
             }
             continue;
         }

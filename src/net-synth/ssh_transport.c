@@ -1381,11 +1381,17 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                                    (unsigned)c->conn_id, (unsigned)(dlen - take), (unsigned)dlen);
                         }
                     } else {
-                        /* No slot for this conn: the shell is active but the
-                         * session is not in the table. Say so rather than
-                         * defaulting to slot 0, which is the bug. */
-                        printf("[ssh] conn=%u shell active but no ring slot · %u bytes dropped\n",
-                               (unsigned)c->conn_id, (unsigned)dlen);
+                        /* No slot yet: `printf x | ssh host cat` sends stdin in the same burst as
+                         * the exec request, before net-synth's main loop has allocated the ring
+                         * pair.  Keep it (bounded) and let the loop flush it when the slot exists;
+                         * defaulting to slot 0 would be the bug this branch exists to avoid. */
+                        if (c->early_len + dlen <= SSH_EARLY_MAX) {
+                            memcpy(c->early_in + c->early_len, data, dlen);
+                            c->early_len += dlen;
+                        } else {
+                            printf("[ssh] conn=%u shell active but no ring slot · %u bytes dropped "
+                                   "(early buffer full)\n", (unsigned)c->conn_id, (unsigned)dlen);
+                        }
                     }
                 } else {
                     /* Pre-shell echo fallback: `rep` is small, so echo big inputs
@@ -1421,6 +1427,10 @@ static uint32_t consume(ssh_conn_t *c, uint8_t *out, uint32_t outmax) {
                 }
             }
         } else if (msg == SSH_MSG_CHANNEL_EOF && c->recv_enc) {
+            /* stdin of the remote command is closed.  Record it; net-synth's main loop turns
+             * it into the SHELL_IN `eof` marker once the bytes that preceded it are in the
+             * ring, so `cat f | ssh host wc -c` finishes like it does on a real sshd. */
+            c->stdin_eof = 1;
             /* client signalled no-more-INPUT (stdin closed) — the channel is still
              * OPEN and busybox keeps running the already-buffered commands (incl its
              * own `exit`). Do NOT reap on EOF: an automated/heredoc client sends all
@@ -1512,6 +1522,21 @@ uint32_t ssh_take_exec_cmd(uint16_t conn_id, uint8_t *buf, uint32_t buflen) {
     memcpy(buf, c->exec_cmd, n);
     c->is_exec = 0; c->exec_len = 0;   /* consume */
     return n;
+}
+
+/* Input buffered before the ring slot existed; returns its length and empties it. */
+uint32_t ssh_take_early_input(uint16_t conn_id, const uint8_t **out) {
+    ssh_conn_t *c = ssh_slot(conn_id, 0);
+    if (!c || c->early_len == 0) return 0;
+    uint32_t n = c->early_len; c->early_len = 0;
+    *out = c->early_in;
+    return n;
+}
+
+/* Sticky (not "take"): the marker must survive until the ring slot exists. */
+int ssh_stdin_eof(uint16_t conn_id) {
+    ssh_conn_t *c = ssh_slot(conn_id, 0);
+    return c && c->stdin_eof;
 }
 
 int ssh_take_client_eof(uint16_t conn_id) {

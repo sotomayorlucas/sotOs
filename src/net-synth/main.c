@@ -860,6 +860,10 @@ int main(int argc, char *argv[]) {
                                 printf("[synth-srv] ssh-shell START · conn=%u REFUSED · all %u slots busy\n",
                                        fh.conn_id, BYTEPIPE_SHELL_SLOTS);
                             } else {
+                            {   bytepipe_ring_t *ss = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(slot);
+                                __atomic_store_n(&ss->session_start,
+                                                 __atomic_load_n(&ss->w, __ATOMIC_ACQUIRE),
+                                                 __ATOMIC_RELEASE); }
                             extern uint32_t ssh_take_exec_cmd(uint16_t, uint8_t *, uint32_t);
                             uint8_t excmd[SSH_EXEC_CMD_MAX + 1];
                             excmd[0] = (uint8_t)slot;
@@ -868,6 +872,9 @@ int main(int argc, char *argv[]) {
                             bytepipe_push_frame(in_p2c, fh.conn_id, BYTEPIPE_PORT_SHELL_START,
                                                 excmd, exlen + 1);
                             g_ssh_shell_conn[slot] = fh.conn_id;
+                            /* a recycled slot must not inherit the previous session's EOF */
+                            __atomic_store_n(&((bytepipe_ring_t *)
+                                BYTEPIPE_SHELL_IN_VADDR_N(slot))->eof, 0u, __ATOMIC_RELEASE);
                             /* Start reading at the ring's CURRENT write position, NOT 0:
                              * a recycled slot still holds the previous session's bytes, and
                              * rewinding to 0 replays them into the new attacker's channel
@@ -880,6 +887,25 @@ int main(int argc, char *argv[]) {
                             printf("[synth-srv] ssh-shell START · conn=%u slot=%d → orch (%d free)\n",
                                    fh.conn_id, slot, synth_shell_slots_free());
                             }
+                        }
+                        /* stdin that arrived before the slot existed goes in first, then EOF. */
+                        {   extern uint32_t ssh_take_early_input(uint16_t, const uint8_t **);
+                            int fslot = synth_shell_slot_of(fh.conn_id);
+                            const uint8_t *ep = 0;
+                            uint32_t en = (fslot >= 0) ? ssh_take_early_input(fh.conn_id, &ep) : 0;
+                            if (en) {
+                                bytepipe_ring_t *sin2 = (bytepipe_ring_t *)BYTEPIPE_SHELL_IN_VADDR_N(fslot);
+                                uint32_t room = bytepipe_room_via(sin2,
+                                    (const bytepipe_ring_t *)BYTEPIPE_SHELL_OUT_VADDR_N(fslot));
+                                bytepipe_push(sin2, ep, en < room ? en : room);
+                            }
+                        }
+                        /* CHANNEL_EOF → SHELL_IN eof marker (after the data that preceded it). */
+                        {   extern int ssh_stdin_eof(uint16_t);
+                            int eslot = synth_shell_slot_of(fh.conn_id);
+                            if (eslot >= 0 && ssh_stdin_eof(fh.conn_id))
+                                __atomic_store_n(&((bytepipe_ring_t *)
+                                    BYTEPIPE_SHELL_IN_VADDR_N(eslot))->eof, 1u, __ATOMIC_RELEASE);
                         }
                         /* Phase B · R4 · attacker disconnected (CHANNEL_EOF/CLOSE) →
                          * tell orch to reap busybox (SHELL_KILL on in_p2c). */
