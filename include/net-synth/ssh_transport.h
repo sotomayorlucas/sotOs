@@ -9,12 +9,13 @@
 #include <bearssl.h>          /* br_aes_ct64_ctr_keys for the 2 cipher state */
 #include <sotnet/bytepipe.h>  /* SSH_EXEC_CMD_MAX · the SHELL_START channel's command cap */
 
-#define SSH_RX_MAX   4096   /* per-conn inbound reassembly · holds client KEXINIT (~1.7K with
+#define SSH_RX_MAX   34816  /* must hold a whole 32 KiB packet (the max packet size we advertise) + MAC; was 4096.
+                             * Also: per-conn inbound reassembly · holds client KEXINIT (~1.7K with
                              * PQ algo lists) + the 1190B sntrup761 KEX_ECDH_INIT coalesced */
 #define SSH_IC_MAX   2560   /* client KEXINIT payload (I_C) capture (full OpenSSH 9.7 lists) */
 #define SSH_VC_MAX    256   /* client ID line (V_C), CRLF stripped */
 #define SSH_IS_MAX   1280   /* server KEXINIT payload (I_S) · full OpenSSH 9.7 algo lists (~1043B) */
-#define SSH_PL_MAX   2560   /* decrypted-payload scratch (2) */
+#define SSH_PL_MAX   33792  /* decrypted-payload scratch · a 32 KiB packet's plaintext (was 2560) */
 
 /* SSH transport message numbers (1 + 2 userauth) */
 #define SSH_MSG_DISCONNECT      1

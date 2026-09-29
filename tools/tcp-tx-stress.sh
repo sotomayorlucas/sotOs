@@ -17,12 +17,10 @@
 # (tools/pcap_tcp_gaps.py). A clean run is the evidence that the fix works; a run that
 # reproduces the bug is the evidence that this test can see it.
 #
-# NOTE on line length: the honeypot's SSH server silently DROPS any channel-data packet
-# larger than 1024 bytes (ssh_transport.c) while advertising a 32 KiB maximum, so a single
-# long line typed at once never reaches the shell at all — this test's first version sent
-# 1500-character lines and saw nothing, not even an echo. Each line is therefore kept under
-# that limit; the limit itself is a separate finding, not something this test works around.
-#
+# NOTE on line length: the honeypot's SSH server used to silently DROP channel-data packets
+# larger than 1024 bytes (and abort the session past ~2.5 KiB) while advertising 32 KiB; fixed by
+# enlarging SSH_RX_MAX/SSH_PL_MAX, so long lines now reach the shell (6 x 1500 and 4 x 6000 verified).
+
 # Usage: [STRESS_HOST_LOAD=1] tools/tcp-tx-stress.sh [lines] [chars]   (default 12 × 900)
 set -uo pipefail
 cd "$(dirname "$0")/.."
