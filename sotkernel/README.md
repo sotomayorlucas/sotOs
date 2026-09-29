@@ -10,7 +10,9 @@ reemplazaría a seL4 en sotOs.  Hoja de ruta completa: `docs/roadmap.md` (F0–F
 | `docs/threat-model.md` | qué puede medir el malware, respuestas y residuales |
 | `spec/arena_spec.py` | spec ejecutable de untyped/retype/caps/epoch/kill-reap + fuzzer + mutaciones |
 | `spec/BklIpi.tla` | protocolo BKL / IPI / ack (regla I6), con defectos que **deben** fallar |
-| `core/` | el kernel (hoy: arenas, aritmética con overflow, `KASSERT`); compilable como librería hosted |
+| `core/` | el kernel (hoy: arenas, capacidades con derivación/revocación, sleepers, run queue, kill/reap con mailboxes); sin malloc ni recursión; compilable hosted |
+| `spec/difftest.py` | fuzzer **diferencial**: la spec y el C deben coincidir en cada paso; 4 variantes rotas del C deben detectarse |
+| `tools/check_core.sh` | sin símbolos libc/malloc, sin VLAs, sin recursión directa (probado contra su propio defecto) |
 | `tools/loc.py` | cuenta las líneas de TCB con una regla fija |
 
 ```sh

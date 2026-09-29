@@ -276,6 +276,28 @@ class Model:
         }
 
 
+# --------------------------------------------------------------- canonical text
+def _h(h):
+    return "-" if h is None else f"{h.arena}.{h.offset}.{h.epoch}"
+
+
+def render(m: "Model"):
+    """The canonical one-line state, byte-identical to core/test_harness.c's dump()."""
+    parts = []
+    for aid, a in sorted(m.arenas.items()):
+        pages = "".join(a.pages[p] for p in range(a.base // PAGE, a.end // PAGE))
+        objs = ",".join(f"{o.offset}.{o.typ}.{o.size}.{int(o.fresh)}.{_h(o.blocked_on)}"
+                        for o in sorted(a.objects.values(), key=lambda o: o.offset))
+        slp = ",".join(_h(h) for h in sorted(a.sleepers, key=lambda h: (h.arena, h.offset, h.epoch)))
+        cpus = sum(1 << c for c in a.cpus)
+        acks = sum(1 << c for c in a.acks)
+        parts.append(f"a{aid}:{a.base}:{a.mark}:{a.end}:{a.epoch}:{a.state}:{cpus}:{acks}:{pages}:{objs}:{slp}")
+    caps = " ".join(f"c{i}:{_h(c.handle)}:{c.rights}:{c.parent or 0}" for i, c in sorted(m.caps.items()))
+    mbox = " ".join(f"m{c}:" + ",".join(str(x) for x in v) for c, v in sorted(m.mbox.items()))
+    runq = ",".join(_h(h) for h in m.runq)
+    return " ".join(parts) + " | " + caps + " | " + mbox + " | " + runq
+
+
 # ------------------------------------------------------------------ invariants
 def check(m: Model):
     """Return a list of violated invariants (empty = state is consistent)."""

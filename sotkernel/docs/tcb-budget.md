@@ -85,5 +85,5 @@ formalmente" sin nivel es una frase que no debe aparecer; siempre L0, L1 o L2, c
 
 ## Estado (2026-09-29)
 
-`core/` tiene 163 líneas (`arena`, `overflow`, `kassert`). El presupuesto se re-mide en cada commit
+`core/` tiene 502 líneas (`arena`, `kern`, `overflow`, `kassert`); F2 hosted completo salvo CBMC. El presupuesto se re-mide en cada commit
 con `just sotkernel-loc`; pasar de 10000 hace fallar el recipe.

@@ -2562,9 +2562,17 @@ test-sotkernel-core:
     clang -std=c11 -Wall -Wextra -Werror -Wvla -fsanitize=address,undefined -fno-sanitize-recover=all -g \
         sotkernel/core/test_arena.c sotkernel/core/arena.c -o /tmp/sotk_test_arena
     /tmp/sotk_test_arena
+    bash sotkernel/tools/check_core.sh
+
+# F2 · el núcleo en C y la spec Python deben coincidir en CADA paso (resultado y estado completo);
+# y cuatro variantes rotas del C (-DMUT_*) DEBEN ser detectadas: sin eso "coincide" no significa nada.
+test-sotkernel-diff:
+    python3 sotkernel/spec/difftest.py --ncpu 2
+    python3 sotkernel/spec/difftest.py --ncpu 4 --seeds 100
+    for m in RETYPE_NO_ZERO REVOKE_SKIP KILL_NO_EPOCH REAP_NO_ACK; do python3 sotkernel/spec/difftest.py --mutant $m --seeds 100 || exit 1; done
 
 # Cuántas líneas de TCB hay hoy (regla fija en sotkernel/tools/loc.py); falla si pasa de 10000.
 sotkernel-loc:
     python3 sotkernel/tools/loc.py -v --budget 10000
 
-test-sotkernel: test-sotkernel-spec test-sotkernel-tla test-sotkernel-core sotkernel-loc
+test-sotkernel: test-sotkernel-spec test-sotkernel-tla test-sotkernel-core test-sotkernel-diff sotkernel-loc
