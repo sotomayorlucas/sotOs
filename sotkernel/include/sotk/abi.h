@@ -54,6 +54,8 @@
 #define SOT_OBJ_UT_SPLIT 29	/* rsi = untyped slot, rdx = pages, r8 = dest slot: a new untyped with that many pages of the source's budget */
 #define SOT_OBJ_UT_INFO	30	/* rsi = untyped slot: rax = pages of budget left */
 #define SOT_OBJ_SAVE_CALLER 31	/* rsi = dest slot: the reply to the last Call received, as a capability (Send on it answers once) */
+#define SOT_OBJ_SET_TLS	32	/* rsi = TLS base for the calling thread */
+#define SOT_OBJ_TCB_SUSPEND 33	/* rsi = tcb slot: stop the thread; a waiting call is cancelled and retried on resume */
 #define SOT_OBJ_STAT	12	/* rax = number of live user threads (tests, accounting) */
 #define SOT_OBJ_INFO	10	/* rsi = slot: rax = type | rights << 8, rdx = size in bytes */
 
@@ -72,13 +74,22 @@ struct sot_cnode_op {
 };
 
 #define SOT_TCB_INTERCEPT 1	/* struct sot_tcb_cfg.flags: every syscall of the thread is a fault */
+#define SOT_CFG_SPACE	1	/* cnode, vspace, fault, flags */
+#define SOT_CFG_PRIO	2
+#define SOT_CFG_CTX	4	/* entry, sp, arg */
+#define SOT_CFG_IPCBUF	8
+#define SOT_CFG_TLS	16
+#define SOT_CFG_ALL	31
 struct sot_tcb_cfg {
+	uint64_t mask;		/* which of the fields below apply (SOT_CFG_*); the others are left as they are */
 	uint64_t cnode;		/* slot of a CNode capability (R+W), or SOT_CNODE_SELF: the thread's capability space */
 	uint64_t vspace;	/* slot of a VSpace capability (W), or SOT_CNODE_SELF: the thread's address space */
 	uint64_t fault;		/* slot of an endpoint capability (W) that receives its faults, 0 = none */
 	uint64_t prio;		/* 1..20 */
 	uint64_t flags;
 	uint64_t entry, sp, arg;	/* rip, rsp and rdi at the first instruction */
+	uint64_t ipcbuf;	/* user va of its IPC buffer, 0 = none */
+	uint64_t tls;		/* its TLS base (IA32_FS_BASE) */
 };
 
 /* ---- IPC messages, in seL4's layout so a shim needs no translation.  rsi = info: length in words (bits 0..6, at most

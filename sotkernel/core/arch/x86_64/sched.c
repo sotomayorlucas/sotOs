@@ -33,6 +33,7 @@ static unsigned n_user_alive;
 volatile uint64_t sched_ticks;
 struct tcb *sched_current;
 int sched_active;
+static uint64_t fs_loaded;			/* what IA32_FS_BASE holds now (single CPU scheduler) */
 extern uint64_t tsc_hz;
 void tsc_delay_us(uint64_t);
 
@@ -80,6 +81,8 @@ alloc_tcb(void)
 			pool[i].cs = NULL;
 			pool[i].fault_cid = pool[i].fault_badge = 0;
 			pool[i].ipcbuf = 0;
+			pool[i].fs_base = 0;
+			pool[i].suspended = 0;
 			pool[i].send_grant = 0;
 			pool[i].intercept = pool[i].faulted = 0;
 			return &pool[i];
@@ -202,6 +205,10 @@ sched_switch(struct trapframe *cur)
 		pc->tss.rsp[0] = next->kstack_top;
 		if (!prev || prev->as != next->as)
 			uas_switch(next->as);
+		if (next->fs_base != fs_loaded) {
+			wrmsr(0xC0000100, next->fs_base);	/* IA32_FS_BASE */
+			fs_loaded = next->fs_base;
+		}
 	} else if (!prev->kernel) {
 		write_cr3(kernel_cr3);			/* back to the kernel's own tables for kernel threads */
 	}
@@ -300,6 +307,53 @@ thread_release(struct tcb *t)
 			sched_wake(c);
 		}
 	}
+}
+
+void
+thread_suspend(struct tcb *t)
+{
+	KASSERT(t != sched_current && !t->kernel);
+	if (t->suspended || t->state == TS_FREE)
+		return;
+	if (t->state == TS_BLOCKED) {
+		if (t->wake_tick != 0) {
+			n_sleepers--;
+			t->wake_tick = 0;
+		}
+		/* a system call that was waiting (or a fault waiting for its handler) is cancelled: on resume the thread executes the
+		 * same instruction again, which is seL4's "restart" -- the two bytes of `syscall` go back onto rip */
+		if (t->wait_kind == W_RECV || t->wait_kind == W_SEND || t->wait_kind == W_CALL_REPLY || t->wait_kind == W_NOTIFY) {
+#ifndef MUT_SUSPEND_NO_RESTART
+			if (!t->faulted || (t->fw[0] >> 12 & 0xFF) == 1)
+				t->saved->rip -= 2;
+#endif
+		}
+		t->faulted = 0;
+		t->reply_from = (struct tref){ 0, 0 };
+	}
+	t->state = TS_BLOCKED;
+	t->wait_kind = W_SUSPEND;
+	t->suspended = 1;
+}
+
+void
+thread_resume(struct tcb *t)
+{
+	if (!t->suspended)
+		return;
+	t->suspended = 0;
+	t->wait_kind = W_NONE;
+	t->state = TS_RUNNABLE;
+	rq_push(t);
+}
+
+void
+thread_set_prio(struct tcb *t, unsigned prio)
+{
+	KASSERT(prio > 0 && prio < SCHED_PRIOS - 1);
+	t->prio = (uint8_t)prio;
+	if (t->state == TS_RUNNABLE)
+		rq_push(t);			/* the entry in the old queue goes stale */
 }
 
 void

@@ -71,8 +71,9 @@ struct tcbobj {
 	struct cspace	cs;
 	struct uas	*as;
 	uint64_t	cs_cid, vs_cid, fault_cid, fault_badge;
-	uint64_t	entry, sp, arg;
-	uint8_t		prio, intercept, configured;
+	uint64_t	entry, sp, arg, ipcbuf, tls;
+	uint8_t		prio, intercept, configured, regs_valid;
+	struct sot_regs	regs;			/* the registers a not-yet-started thread will begin with (WriteRegisters before Resume) */
 };
 _Static_assert(sizeof(struct tcbobj) <= 4096, "a TCB object is one page");
 _Static_assert(sizeof(struct vsobj) <= 4096, "a VSpace header is one page");
@@ -404,26 +405,44 @@ within(const void *p, uint64_t lo, uint64_t hi)
 	return (uint64_t)p >= lo && (uint64_t)p < hi;
 }
 
-/* Start the scheduler thread a configured TCB object describes. */
+/* Start the scheduler thread a configured TCB object describes, or wake a suspended one. */
 static int64_t
 tcb_resume(struct tcbobj *tb, unsigned cpu, uint32_t tcb_aid)
 {
 	struct tcb *t;
+	struct trapframe *f;
 
-	if (!tb->configured)
+	if (tb->ref.gen != 0 && (t = tref_get(tb->ref)) != NULL) {
+		if (!t->suspended)
+			return -SOT_EEXIST;
+		thread_resume(t);
+		return 0;
+	}
+	if (!tb->configured || tb->cs.slot == NULL || tb->as == NULL || tb->prio == 0 || (tb->entry == 0 && !tb->regs_valid))
 		return -SOT_EINVAL;
-	if (tb->ref.gen != 0 && tref_get(tb->ref) != NULL)
-		return -SOT_EEXIST;			/* one thread per TCB object */
 	if ((tb->cs_cid != 0 && k_lookup(tb->cs_cid) == NULL) || (tb->vs_cid != 0 && k_lookup(tb->vs_cid) == NULL) ||
 	    (tb->fault_cid != 0 && k_lookup(tb->fault_cid) == NULL))
 		return -SOT_EINVAL;			/* something it was configured with has died since */
 	k_enter_kernel(cpu, tcb_aid);
 	t = thread_create_user(tb->as, tb->entry, tb->sp, tb->prio);
+	f = t->saved;
+	if (tb->regs_valid) {
+		f->rax = tb->regs.rax; f->rbx = tb->regs.rbx; f->rcx = tb->regs.rcx; f->rdx = tb->regs.rdx;
+		f->rsi = tb->regs.rsi; f->rdi = tb->regs.rdi; f->rbp = tb->regs.rbp; f->r8 = tb->regs.r8;
+		f->r9 = tb->regs.r9; f->r10 = tb->regs.r10; f->r11 = tb->regs.r11; f->r12 = tb->regs.r12;
+		f->r13 = tb->regs.r13; f->r14 = tb->regs.r14; f->r15 = tb->regs.r15;
+		f->rip = tb->regs.rip;
+		f->rsp = tb->regs.rsp;
+		f->rflags = (tb->regs.rflags & 0x8D5) | 0x202;
+	} else {
+		f->rdi = tb->arg;
+	}
 	t->cs = &tb->cs;
 	t->fault_cid = tb->fault_cid;
 	t->fault_badge = tb->fault_badge;
 	t->intercept = tb->intercept;
-	t->saved->rdi = tb->arg;
+	t->ipcbuf = tb->ipcbuf;
+	t->fs_base = tb->tls;
 	tb->ref = tref_of(t);
 	return 0;
 }
@@ -674,11 +693,14 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 		break;
 	case SOT_OBJ_TCB_CONFIGURE: {
+		/* Only the fields named in cfg.mask change (seL4 configures a TCB in pieces).  Nothing changes unless all of
+		 * them are valid. */
 		struct sot_tcb_cfg cfg;
 		struct tcbobj *tb;
 		struct cap_slot *cn = NULL, *vs = NULL, *fs = NULL;
-		struct cspace tmp, *csv;
-		struct uas *as;
+		struct cspace tmp, *csv = NULL;
+		struct uas *as = NULL;
+		struct tcb *live;
 
 		s = slot_at(cur, a1);
 		if ((tb = slot_payload(s, T_TCB, 2)) == NULL)
@@ -687,37 +709,68 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			r = -SOT_EFAULT;
 			break;
 		}
-		if (cfg.prio == 0 || cfg.prio > 20 || (cfg.flags & ~(uint64_t)SOT_TCB_INTERCEPT) != 0 || !user_range_ok(cfg.entry, 1) ||
-		    !user_range_ok(cfg.sp, 1) || (cfg.sp & 7))
+		live = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
+		if ((cfg.mask & ~(uint64_t)SOT_CFG_ALL) != 0 || (cfg.flags & ~(uint64_t)SOT_TCB_INTERCEPT) != 0)
 			break;
-		if ((csv = cn_resolve(cur, cfg.cnode, 3, &tmp)) == NULL || (as = vs_resolve(cur, cfg.vspace)) == NULL)
+		if ((cfg.mask & SOT_CFG_SPACE) && live != NULL) {
+			r = -SOT_EEXIST;		/* the spaces of a started thread do not change */
 			break;
-		if (cfg.cnode != SELF)
-			cn = slot_at(cur, cfg.cnode);
-		if (cfg.vspace != SELF)
-			vs = slot_at(cur, cfg.vspace);
-		if (cfg.fault != 0) {			/* a live endpoint we may send to */
-			fs = slot_at(cur, cfg.fault);
-			if (fs == NULL || fs->type != CS_EP || obj_payload(fs->cid, T_ENDPOINT, 2) == NULL)
+		}
+		if ((cfg.mask & SOT_CFG_PRIO) && (cfg.prio == 0 || cfg.prio > 20))
+			break;
+		if ((cfg.mask & SOT_CFG_CTX) && (!user_range_ok(cfg.entry, 1) || !user_range_ok(cfg.sp, 1) || (cfg.sp & 7)))
+			break;
+		if (cfg.mask & SOT_CFG_IPCBUF) {
+			if (cfg.ipcbuf != 0 && (!user_range_ok(cfg.ipcbuf, sizeof(struct sot_ipcbuf)) || (cfg.ipcbuf & 7) ||
+			    (cfg.ipcbuf & 0xFFF) + sizeof(struct sot_ipcbuf) > 4096))
 				break;
-		} else if (cfg.flags & SOT_TCB_INTERCEPT) {
-			break;				/* intercepting with nobody to ask */
 		}
-		if (tb->ref.gen != 0 && tref_get(tb->ref) != NULL) {
-			r = -SOT_EEXIST;
+		if ((cfg.mask & SOT_CFG_TLS) && cfg.tls != 0 && !user_range_ok(cfg.tls, 1))
 			break;
+		if (cfg.mask & SOT_CFG_SPACE) {
+			if ((csv = cn_resolve(cur, cfg.cnode, 3, &tmp)) == NULL || (as = vs_resolve(cur, cfg.vspace)) == NULL)
+				break;
+			if (cfg.cnode != SELF)
+				cn = slot_at(cur, cfg.cnode);
+			if (cfg.vspace != SELF)
+				vs = slot_at(cur, cfg.vspace);
+			if (cfg.fault != 0) {			/* a live endpoint we may send to */
+				fs = slot_at(cur, cfg.fault);
+				if (fs == NULL || fs->type != CS_EP || obj_payload(fs->cid, T_ENDPOINT, 2) == NULL)
+					break;
+			} else if (cfg.flags & SOT_TCB_INTERCEPT) {
+				break;				/* intercepting with nobody to ask */
+			}
 		}
-		tb->cs = *csv;
-		tb->as = as;
-		tb->cs_cid = cn != NULL ? cn->cid : 0;
-		tb->vs_cid = vs != NULL ? vs->cid : 0;
-		tb->fault_cid = fs != NULL ? fs->cid : 0;
-		tb->fault_badge = fs != NULL ? fs->badge : 0;
-		tb->intercept = (cfg.flags & SOT_TCB_INTERCEPT) != 0;
-		tb->prio = (uint8_t)cfg.prio;
-		tb->entry = cfg.entry;
-		tb->sp = cfg.sp;
-		tb->arg = cfg.arg;
+		if (cfg.mask & SOT_CFG_SPACE) {
+			tb->cs = *csv;
+			tb->as = as;
+			tb->cs_cid = cn != NULL ? cn->cid : 0;
+			tb->vs_cid = vs != NULL ? vs->cid : 0;
+			tb->fault_cid = fs != NULL ? fs->cid : 0;
+			tb->fault_badge = fs != NULL ? fs->badge : 0;
+			tb->intercept = (cfg.flags & SOT_TCB_INTERCEPT) != 0;
+		}
+		if (cfg.mask & SOT_CFG_PRIO) {
+			tb->prio = (uint8_t)cfg.prio;
+			if (live != NULL)
+				thread_set_prio(live, (unsigned)cfg.prio);
+		}
+		if (cfg.mask & SOT_CFG_CTX) {
+			tb->entry = cfg.entry;
+			tb->sp = cfg.sp;
+			tb->arg = cfg.arg;
+		}
+		if (cfg.mask & SOT_CFG_IPCBUF) {
+			tb->ipcbuf = cfg.ipcbuf;
+			if (live != NULL)
+				live->ipcbuf = cfg.ipcbuf;
+		}
+		if (cfg.mask & SOT_CFG_TLS) {
+			tb->tls = cfg.tls;
+			if (live != NULL)
+				live->fs_base = cfg.tls;
+		}
 		tb->configured = 1;
 		r = 0;
 		break;
@@ -732,8 +785,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 	}
 	case SOT_OBJ_TCB_START: {
 		/* the short form: run a thread in the caller's own space and cspace.  r9 = prio | fault slot << 8 | INTERCEPT */
-		struct sot_tcb_cfg cfg = { SELF, SELF, (a4 >> SOT_START_FAULT_SHIFT) & 0xFF, a4 & 0xFF,
-		    (a4 & SOT_START_INTERCEPT) ? SOT_TCB_INTERCEPT : 0, a2, a3, 0 };
+		struct sot_tcb_cfg cfg = { .mask = SOT_CFG_ALL, .cnode = SELF, .vspace = SELF, .fault = (a4 >> SOT_START_FAULT_SHIFT) & 0xFF,
+		    .prio = a4 & 0xFF, .flags = (a4 & SOT_START_INTERCEPT) ? SOT_TCB_INTERCEPT : 0, .entry = a2, .sp = a3 };
 		struct tcbobj *tb;
 		struct cap_slot *fs;
 
@@ -764,6 +817,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		tb->entry = a2;
 		tb->sp = a3;
 		tb->arg = 0;
+		tb->ipcbuf = 0;
+		tb->tls = 0;
 		tb->configured = 1;
 		r = tcb_resume(tb, cpu, slot_at(cur, a1)->obj);
 		break;
@@ -853,28 +908,34 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		break;
 	case SOT_OBJ_REGS_READ:
 	case SOT_OBJ_REGS_WRITE: {
+		/* M6: the registers of another thread, with a capability for its TCB: a thread that has not started (they are what it
+		 * will begin with) or one that is not running (stopped, waiting for IPC, waiting for its fault handler). */
 		struct tcbobj *tb;
 		struct tcb *t;
 		struct sot_regs rg;
-		struct trapframe *f;
+		struct trapframe *f = NULL;
 
 		s = slot_at(cur, a1);
-		if ((tb = slot_payload(s, T_TCB, 1)) == NULL)
+		if ((tb = slot_payload(s, T_TCB, op == SOT_OBJ_REGS_READ ? 1 : 2)) == NULL)
 			break;
-		t = tref_get(tb->ref);
-		if (t == NULL || t == cur || !t->faulted || t->state != TS_BLOCKED) {
-			r = -SOT_EBUSY;			/* only a thread parked on its fault handler has registers to show */
+		t = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
+		if (t == cur) {
+			r = -SOT_EBUSY;
 			break;
 		}
-		f = t->saved;
+		if (t != NULL)
+			f = t->saved;
 		if (op == SOT_OBJ_REGS_READ) {
-			rg = (struct sot_regs){ f->rax, f->rbx, f->rcx, f->rdx, f->rsi, f->rdi, f->rbp, f->r8, f->r9, f->r10, f->r11,
-			    f->r12, f->r13, f->r14, f->r15, f->rip, f->rsp, f->rflags };
+			if (f != NULL)
+				rg = (struct sot_regs){ f->rax, f->rbx, f->rcx, f->rdx, f->rsi, f->rdi, f->rbp, f->r8, f->r9, f->r10, f->r11,
+				    f->r12, f->r13, f->r14, f->r15, f->rip, f->rsp, f->rflags };
+			else if (tb->regs_valid)
+				rg = tb->regs;
+			else
+				rg = (struct sot_regs){ .rdi = tb->arg, .rip = tb->entry, .rsp = tb->sp, .rflags = 0x202 };
 			r = copy_to_user(a2, &rg, sizeof(rg)) == 0 ? 0 : -SOT_EFAULT;
 			break;
 		}
-		if (slot_payload(s, T_TCB, 2) == NULL)
-			break;
 		if (copy_from_user(&rg, a2, sizeof(rg)) != 0) {
 			r = -SOT_EFAULT;
 			break;
@@ -883,10 +944,33 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		if (!user_range_ok(rg.rip, 1) || !user_range_ok(rg.rsp, 1))
 			break;				/* never a kernel or non-canonical address into a user frame */
 #endif
+		rg.rflags = (rg.rflags & 0x8D5) | 0x202;
+		if (f == NULL) {
+			tb->regs = rg;			/* not started: these are its initial registers */
+			tb->regs_valid = 1;
+			r = 0;
+			break;
+		}
 		f->rax = rg.rax; f->rbx = rg.rbx; f->rcx = rg.rcx; f->rdx = rg.rdx; f->rsi = rg.rsi; f->rdi = rg.rdi;
 		f->rbp = rg.rbp; f->r8 = rg.r8; f->r9 = rg.r9; f->r10 = rg.r10; f->r11 = rg.r11; f->r12 = rg.r12;
 		f->r13 = rg.r13; f->r14 = rg.r14; f->r15 = rg.r15; f->rip = rg.rip; f->rsp = rg.rsp;
-		f->rflags = (rg.rflags & 0x8D5) | 0x202;
+		f->rflags = rg.rflags;
+		r = 0;
+		break;
+	}
+	case SOT_OBJ_TCB_SUSPEND: {
+		struct tcbobj *tb;
+		struct tcb *t;
+
+		s = slot_at(cur, a1);
+		if ((tb = slot_payload(s, T_TCB, 2)) == NULL)
+			break;
+		t = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
+		if (t == NULL || t == cur) {
+			r = t == cur ? -SOT_EBUSY : -SOT_EINVAL;
+			break;
+		}
+		thread_suspend(t);
 		r = 0;
 		break;
 	}
@@ -1014,6 +1098,13 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		*d = (struct cap_slot){ .type = CS_REPLY, .obj = cur->reply_to.id, .gen = cur->reply_to.gen };
 		cur->reply_to = (struct tref){ 0, 0 };
 		r = 0;
+		break;
+	case SOT_OBJ_SET_TLS:
+		if (a1 == 0 || user_range_ok(a1, 1)) {
+			cur->fs_base = a1;
+			wrmsr(0xC0000100, a1);
+			r = 0;
+		}
 		break;
 	case SOT_OBJ_STAT:
 		r = sched_user_threads();

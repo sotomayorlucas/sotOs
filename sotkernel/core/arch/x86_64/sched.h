@@ -27,7 +27,7 @@ struct tref {
 
 struct cspace;
 
-enum wait_kind { W_NONE = 0, W_SLEEP, W_RECV, W_SEND, W_CALL_REPLY, W_NOTIFY };
+enum wait_kind { W_NONE = 0, W_SLEEP, W_RECV, W_SEND, W_CALL_REPLY, W_NOTIFY, W_SUSPEND };
 
 struct tcb {
 	struct trapframe *saved;		/* where its context lives when it is not running */
@@ -45,11 +45,13 @@ struct tcb {
 	uint64_t	send_badge;		/* a blocked sender: the badge of the capability it sent through */
 	struct tref	reply_to;		/* a receiver: the caller it owes a reply (gen 0 = none) */
 	struct tref	reply_from;		/* a caller blocked for a reply: who owes it */
+	uint64_t	fs_base;		/* the thread's TLS pointer: loaded into IA32_FS_BASE whenever it runs */
 	uint64_t	ipcbuf;			/* user VA of its struct sot_ipcbuf, 0 = none */
 	uint8_t		send_grant;		/* a blocked sender: may its message carry capabilities? */
 	uint64_t	fault_cid;		/* capability id of the fault endpoint (0 = none): faults become IPC to its handler */
 	uint64_t	fault_badge;
 	uint8_t		intercept;		/* every syscall of this thread is a fault (a guest whose kernel is emulated) */
+	uint8_t		suspended;		/* stopped by its controller: not runnable until resumed (its blocked IPC was cancelled) */
 	uint8_t		faulted;		/* blocked waiting for its fault handler: the words below are its pending message */
 	uint64_t	fw[4];
 	struct cspace	*cs;			/* capability slots (shared by the threads of a process) */
@@ -70,6 +72,9 @@ void		sched_wait_all_user(void);			/* boot thread: sleep until every user thread
 int		sched_wait_all_user_until(uint64_t ticks);	/* same, but gives up after `ticks`; 1 = all exited, 0 = timed out */
 void		sched_init_once(void);
 void		thread_exit(void);
+void		thread_suspend(struct tcb *);		/* seL4 TCB_Suspend: cancel what it waits for (it will retry on resume) and stop it */
+void		thread_resume(struct tcb *);
+void		thread_set_prio(struct tcb *, unsigned prio);
 void		thread_kill(struct tcb *);			/* end another thread: frees it, fails whoever awaited a reply */
 struct tcb	*sched_tcb(uint32_t id);
 struct tref	tref_of(const struct tcb *);

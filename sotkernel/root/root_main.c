@@ -8,6 +8,15 @@
 #define VA(n)	(0x0000008040000000ULL + (uint64_t)(n) * 0x100000)
 #define UT	SOT_ROOT_UNTYPED_SLOT
 
+void *memset(void *d, int c, size_t n)
+{
+	uint8_t *p = d;
+
+	while (n--)
+		*p++ = (uint8_t)c;
+	return d;
+}
+
 static unsigned checks;
 
 static void
@@ -341,7 +350,8 @@ extern const uint8_t child_a_start[], child_a_end[], child_b_start[], child_b_en
 static int64_t
 spawn(uint64_t base, uint64_t arena_slot, const uint8_t *cs, const uint8_t *ce, uint64_t fault_slot, uint64_t vs_pages)
 {
-	struct sot_tcb_cfg cfg = { base, base + 1, fault_slot, 10, 0, CHILD_CODE, CHILD_STACK + 4096 - 16, 0 };
+	struct sot_tcb_cfg cfg = { .mask = SOT_CFG_ALL, .cnode = base, .vspace = base + 1, .fault = fault_slot, .prio = 10,
+	    .entry = CHILD_CODE, .sp = CHILD_STACK + 4096 - 16 };
 	volatile uint8_t *stage = (volatile uint8_t *)VA(20);
 	int64_t r;
 
@@ -692,6 +702,88 @@ seL4_shaped(void)
 	eq("reap S", sot_obj(SOT_OBJ_REAP, 170, 0, 0, 0), 0);
 }
 
+/* ---- TCB control: registers before start, suspend/resume, cancelled IPC that is retried, priority ---- */
+static volatile uint64_t tc_arg, tc_count, tc_got;
+
+static void
+tc_worker(uint64_t arg)
+{
+	tc_arg = arg;
+	for (;;)
+		tc_count++;
+}
+
+static void
+tc_receiver(void)
+{
+	struct sot_msg m = { 0 };
+
+	(void)sot_recv(193, &m);
+	tc_got = SOT_INFO_LABEL(m.w[0]);
+	sot_exit(0);
+}
+
+static void
+tcb_control(void)
+{
+	struct sot_tcb_cfg cfg = { .mask = SOT_CFG_SPACE | SOT_CFG_PRIO, .cnode = SOT_CNODE_SELF, .vspace = SOT_CNODE_SELF, .prio = 8 };
+	struct sot_regs rg = { 0 };
+	struct sot_msg m = { .w = { SOT_INFO(31, 0, 0) } };
+	uint64_t c1, c2;
+
+	for (unsigned sl = 190; sl < 200; sl++)
+		(void)sot_obj(SOT_OBJ_DELETE, sl, 0, 0, 0);
+	eq("arena T", arena(190, 12) > 0, 1);
+	eq("tcb", sot_obj(SOT_OBJ_RETYPE, 190, SOT_T_TCB, 1, 191), 0);
+	eq("configure the spaces and the priority only", sot_obj(SOT_OBJ_TCB_CONFIGURE, 191, (uint64_t)&cfg, 0, 0), 0);
+	eq("no context yet: resume is refused", sot_obj(SOT_OBJ_TCB_RESUME, 191, 0, 0, 0), -SOT_EINVAL);
+	eq("registers of a thread that has not started", sot_obj(SOT_OBJ_REGS_READ, 191, (uint64_t)&rg, 0, 0), 0);
+	rg.rip = (uint64_t)tc_worker;
+	rg.rsp = STACK(3);
+	rg.rdi = 77;
+	eq("write its initial registers", sot_obj(SOT_OBJ_REGS_WRITE, 191, (uint64_t)&rg, 0, 0), 0);
+	eq("a kernel rip is refused here too", (rg.rip = 0xFFFFFFFF80000000ULL, sot_obj(SOT_OBJ_REGS_WRITE, 191, (uint64_t)&rg, 0, 0)), -SOT_EINVAL);
+	eq("start it", sot_obj(SOT_OBJ_TCB_RESUME, 191, 0, 0, 0), 0);
+	sot_sleep(3);
+	eq("it began with the registers we wrote (rdi = 77)", (int64_t)tc_arg, 77);
+	eq("it is running", tc_count > 0, 1);
+	eq("suspend it", sot_obj(SOT_OBJ_TCB_SUSPEND, 191, 0, 0, 0), 0);
+	c1 = tc_count;
+	sot_sleep(5);
+	c2 = tc_count;
+	eq("a suspended thread does not run", (int64_t)(c2 - c1), 0);
+	eq("its registers can be read while suspended", sot_obj(SOT_OBJ_REGS_READ, 191, (uint64_t)&rg, 0, 0), 0);
+	eq("...it is inside the worker", rg.rip >= (uint64_t)tc_worker && rg.rip < (uint64_t)tc_worker + 64, 1);
+	eq("resume it", sot_obj(SOT_OBJ_TCB_RESUME, 191, 0, 0, 0), 0);
+	eq("resuming a running thread is refused", sot_obj(SOT_OBJ_TCB_RESUME, 191, 0, 0, 0), -SOT_EEXIST);
+	sot_sleep(5);
+	eq("it runs again", tc_count > c2, 1);
+	cfg = (struct sot_tcb_cfg){ .mask = SOT_CFG_PRIO, .prio = 1 };
+	eq("change the priority of a running thread", sot_obj(SOT_OBJ_TCB_CONFIGURE, 191, (uint64_t)&cfg, 0, 0), 0);
+	cfg = (struct sot_tcb_cfg){ .mask = SOT_CFG_SPACE, .cnode = SOT_CNODE_SELF, .vspace = SOT_CNODE_SELF };
+	eq("the spaces of a started thread cannot change", sot_obj(SOT_OBJ_TCB_CONFIGURE, 191, (uint64_t)&cfg, 0, 0), -SOT_EEXIST);
+	eq("kill the worker with its arena", sot_obj(SOT_OBJ_KILL, 190, 0, 0, 0), 0);
+	eq("reap", sot_obj(SOT_OBJ_REAP, 190, 0, 0, 0), 0);
+	(void)sot_obj(SOT_OBJ_DELETE, 191, 0, 0, 0);
+
+	/* a thread blocked in Recv is suspended: its IPC is cancelled, and retried when it is resumed */
+	eq("arena R", arena(190, 12) > 0, 1);
+	eq("endpoint", sot_obj(SOT_OBJ_RETYPE, 190, SOT_T_ENDPOINT, 1, 192), 0);
+	eq("recv side", sot_obj(SOT_OBJ_COPY, 192, 193, SOT_R, 0), 0);
+	eq("send side", sot_obj(SOT_OBJ_COPY, 192, 194, SOT_W, 0), 0);
+	eq("tcb", sot_obj(SOT_OBJ_RETYPE, 190, SOT_T_TCB, 1, 195), 0);
+	eq("receiver", sot_obj(SOT_OBJ_TCB_START, 195, (uint64_t)tc_receiver, STACK(3), 10), 0);
+	sot_sleep(3);
+	eq("suspend it while it waits", sot_obj(SOT_OBJ_TCB_SUSPEND, 195, 0, 0, 0), 0);
+	eq("resume it: it goes back to waiting", sot_obj(SOT_OBJ_TCB_RESUME, 195, 0, 0, 0), 0);
+	sot_sleep(3);
+	eq("a message now reaches it (the cancelled Recv was retried)", sot_send(194, &m), 0);
+	sot_sleep(3);
+	eq("...with the label we sent", (int64_t)tc_got, 31);
+	eq("kill R", sot_obj(SOT_OBJ_KILL, 190, 0, 0, 0), 0);
+	eq("reap R", sot_obj(SOT_OBJ_REAP, 190, 0, 0, 0), 0);
+}
+
 void
 _start_c(const struct sot_bootinfo *bi)
 {
@@ -718,6 +810,7 @@ _start_c(const struct sot_bootinfo *bi)
 	long_ipc();
 	io_tests();
 	seL4_shaped();
+	tcb_control();
 	sot_puts("root: kernel objects ok, ");
 	sot_puthex(checks);
 	sot_puts(" checks\n");
