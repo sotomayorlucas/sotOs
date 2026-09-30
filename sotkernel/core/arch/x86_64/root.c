@@ -20,6 +20,7 @@
 #include "../../kassert.h"
 #include "../../kprintf.h"
 #include "../../overflow.h"
+#include "../../kern.h"
 
 extern uint64_t tsc_hz;
 
@@ -124,6 +125,7 @@ root_run(uint64_t ram_top)
 	uint8_t *stack;
 
 	KASSERT(nmodules > 0);
+	obj_boot();						/* the object pool comes out of RAM before the root task is told what RAM is left */
 	uas_init(&root_as);
 	if (elf_load_user(p2v(modules[0].base), modules[0].size, &root_as, &entry) != 0) {
 		kprintf("root: the boot module is not a loadable ELF64 executable: refused\n");
@@ -139,6 +141,9 @@ root_run(uint64_t ram_top)
 	bi->version = SOT_BOOTINFO_VERSION;
 	bi->ncpu = cpus_online;
 	bi->tsc_hz = tsc_hz;
+	bi->pool_paddr = obj_phys();
+	bi->pool_pages = MEM_PAGES;
+	bi->root_slots = obj_root_cspace()->n;
 	for (unsigned i = 0; i < memmap_n && bi->nregions < SOT_MAX_REGIONS; i++) {
 		uint64_t base = memmap[i].base, end = base + memmap[i].size;
 
@@ -155,7 +160,6 @@ root_run(uint64_t ram_top)
 	}
 	uas_map(&root_as, SOT_BOOTINFO_VA, (uint64_t)bi, UP_R);
 
-	obj_boot();
 	sched_init_once();
 	sched_start_timer();
 	t = thread_create_user(&root_as, entry, SOT_ROOT_STACK_TOP - 8, 20);

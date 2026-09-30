@@ -45,6 +45,7 @@ struct tcb {
 	uint64_t	send_badge;		/* a blocked sender: the badge of the capability it sent through */
 	struct tref	reply_to;		/* a receiver: the caller it owes a reply (gen 0 = none) */
 	struct tref	reply_from;		/* a caller blocked for a reply: who owes it */
+	uint64_t	gs_base;			/* its user GS base (kept in IA32_KERNEL_GS_BASE while it runs in the kernel) */
 	uint64_t	fs_base;		/* the thread's TLS pointer: loaded into IA32_FS_BASE whenever it runs */
 	uint64_t	ipcbuf;			/* user VA of its struct sot_ipcbuf, 0 = none */
 	uint8_t		send_grant;		/* a blocked sender: may its message carry capabilities? */
@@ -55,6 +56,7 @@ struct tcb {
 	uint8_t		faulted;		/* blocked waiting for its fault handler: the words below are its pending message */
 	uint64_t	fw[4];
 	struct cspace	*cs;			/* capability slots (shared by the threads of a process) */
+	uint8_t		fpu[512] __attribute__((aligned(16)));	/* FXSAVE area: x87/SSE state, saved when the thread is switched away from */
 	uint8_t		stack[TSTACK_SIZE] __attribute__((aligned(16)));
 };
 

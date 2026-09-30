@@ -54,8 +54,12 @@ struct kobj {
 	struct handle	k_blocked;	/* tcb: endpoint it sleeps on, h_arena==0 if none */
 };
 
-/* A capability id is seq * MAX_CAPS + index + 1: lookup is one array access, and the id of a freed slot's next
- * occupant differs (seq moves), so a stale id never resolves.  64 bits: a 32-bit counter would wrap. */
+/* A capability id is (seq << CAP_BITS) | index, seq >= 1: lookup is one array access, and the id of a freed slot's next
+ * occupant differs (seq moves), so a stale id never resolves.  64 bits: a 32-bit counter would wrap.  MAX_CAPS is a power of
+ * two so the split is a mask and a shift. */
+#define CAP_BITS	__builtin_ctz(MAX_CAPS)
+#define CAP_IDX(cid)	((unsigned)((cid) & (MAX_CAPS - 1)))
+_Static_assert((MAX_CAPS & (MAX_CAPS - 1)) == 0 && MAX_CAPS >= 2, "MAX_CAPS is a power of two");
 struct kcap {
 	uint64_t	kc_id;		/* 0 = slot unused (then kc_next chains the free list) */
 	struct handle	kc_h;

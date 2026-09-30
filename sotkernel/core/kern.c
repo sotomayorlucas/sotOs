@@ -26,6 +26,7 @@ k_init(unsigned ncpu)
 	for (unsigned i = 0; i < MAX_CAPS; i++)			/* every slot free; the list hands them out in index order */
 		kst.ks_cap[i].kc_next = i + 1 < MAX_CAPS ? i + 2 : 0;
 	kst.ks_capfree = 1;
+	kst.ks_nextcid = 1;					/* ids start at seq 1, so an id is never 0 */
 	kst.ks_ncpu = ncpu;
 }
 
@@ -36,7 +37,7 @@ k_cap(uint64_t cid)
 
 	if (cid == 0)
 		return NULL;
-	c = &kst.ks_cap[(cid - 1) % MAX_CAPS];
+	c = &kst.ks_cap[CAP_IDX(cid)];
 	return c->kc_id == cid ? c : NULL;
 }
 
@@ -103,7 +104,7 @@ cap_link(struct kcap *c, const struct handle *h, uint8_t rights, struct kcap *pa
 	unsigned idx = cap_index(c);
 	uint32_t *head = &kst.ks_acap[h->h_arena];
 
-	c->kc_id = kst.ks_nextcid++ * MAX_CAPS + idx + 1;
+	c->kc_id = (kst.ks_nextcid++ << CAP_BITS) | idx;
 	c->kc_h = *h;
 	c->kc_rights = rights;
 	c->kc_child = 0;
@@ -218,7 +219,7 @@ k_retype(uint32_t aid, unsigned type, uint64_t npages)
 	a = &arena_tab[aid];
 	if (a->a_state != A_LIVE || ck_mul(npages, PAGE, &size))
 		return -1;
-	if (kst.ks_nextcid >= (uint64_t)INT64_MAX / MAX_CAPS - 1 || kst.ks_capfree == 0)
+	if (kst.ks_nextcid >= ((uint64_t)INT64_MAX >> CAP_BITS) - 1 || kst.ks_capfree == 0)
 		return -1;
 	if (arena_retype(a, size, PAGE, &off))
 		return -1;
@@ -249,7 +250,7 @@ k_derive(uint64_t cid, unsigned rights)
 	struct handle h;
 	uint8_t r;
 
-	if (p == NULL || k_lookup(cid) == NULL || kst.ks_nextcid >= (uint64_t)INT64_MAX / MAX_CAPS - 1 || kst.ks_capfree == 0)
+	if (p == NULL || k_lookup(cid) == NULL || kst.ks_nextcid >= ((uint64_t)INT64_MAX >> CAP_BITS) - 1 || kst.ks_capfree == 0)
 		return -1;
 	h = p->kc_h;
 	r = (uint8_t)(p->kc_rights & rights);

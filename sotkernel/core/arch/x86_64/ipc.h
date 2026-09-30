@@ -35,7 +35,8 @@ enum cap_type { CS_NONE = 0, CS_EP, CS_NF, CS_THREAD, CS_UNTYPED, CS_ARENA, CS_O
     CS_IRQ,	/* obj = vector, cid = notification capability id, badge = badge to signal with */
     CS_ROOTCNODE,
     CS_REPLY,
-    CS_ROOTVSPACE };	/* the address space of whoever holds it */	/* obj/gen = the thread a Call is waiting on: SaveCaller made it, one Send answers it */	/* the root task's own (static) capability space */
+    CS_ROOTVSPACE,
+    CS_DUMMY };		/* a placeholder capability: it exists so that seL4 code invoking it (an ASID pool) gets an answer */	/* the address space of whoever holds it */	/* obj/gen = the thread a Call is waiting on: SaveCaller made it, one Send answers it */	/* the root task's own (static) capability space */
 
 struct cap_slot {
 	uint8_t		type;

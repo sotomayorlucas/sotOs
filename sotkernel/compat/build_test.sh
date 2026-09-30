@@ -8,6 +8,6 @@ OUT="${1:-/tmp/sotk-api.elf}"
 OBJ=$(mktemp -d); trap 'rm -rf "$OBJ"' EXIT
 CF=(-O2 -ffreestanding -fno-pic -fno-pie -mno-red-zone -mno-sse -mno-mmx -fno-stack-protector -fno-builtin -Wall -Wextra -DNDEBUG $SEL4_INC)
 for f in src/sotk_invoke.c src/sotk_crt.c tests/api_test.c; do gcc "${CF[@]}" -c "$f" -o "$OBJ/$(basename "$f").o"; done
-gcc -c src/sotk_start.S -o "$OBJ/start.o"
+gcc -c tests/test_start.S -o "$OBJ/start.o"
 ld -T tests/test.ld -z max-page-size=4096 -nostdlib -static -o "$OUT" "$OBJ"/*.o
 echo "built $OUT"

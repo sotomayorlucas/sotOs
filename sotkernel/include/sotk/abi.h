@@ -61,6 +61,8 @@
 #define SOT_OBJ_IRQ_SET	36	/* rsi = handler slot, rdx = notification slot (W): bind and unmask */
 #define SOT_OBJ_TCB_FLAGS 37	/* rsi = tcb slot, rdx = flags to clear, r8 = flags to set: rax = the flags now (seL4's values: 2 = Linux ABI, syscalls become faults) */
 #define SOT_OBJ_IRQ_CLEAR 38	/* rsi = handler slot: unbind it from its notification */
+#define SOT_OBJ_DUMMY	39	/* rsi = dest slot: a placeholder capability (invoking it is answered by the runtime) */
+#define SOT_OBJ_TCB_BIND_SELF 40 /* rsi = tcb slot (unstarted): it now names the calling thread */
 #define SOT_OBJ_STAT	12	/* rax = number of live user threads (tests, accounting) */
 #define SOT_OBJ_INFO	10	/* rsi = slot: rax = type | rights << 8, rdx = size in bytes */
 
@@ -181,6 +183,9 @@ struct sot_bootinfo {
 	uint32_t	nregions;
 	uint32_t	pad;
 	struct sot_region regions[SOT_MAX_REGIONS];
+	uint64_t	pool_paddr;	/* the memory the kernel manages as arenas: physical address and pages (the root task's untyped) */
+	uint64_t	pool_pages;
+	uint64_t	root_slots;	/* size of the root task's capability space */
 };
 
 #endif /* SOTK_ABI_H */

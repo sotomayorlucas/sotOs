@@ -157,7 +157,7 @@ wf(int assume)
 		}
 	}
 	cur_grp = G_CAP;
-	REQ(kst.ks_capfree <= MAX_CAPS, "free list head in range");
+	REQ(kst.ks_capfree <= MAX_CAPS && kst.ks_nextcid >= 1, "free list head in range");
 	/* the free list: exactly the slots whose id is 0, each once, ending in 0 */
 	memset(seen, 0, sizeof(seen));
 	if (assume || PART == 0 || PART == G_CAP) {
@@ -185,8 +185,8 @@ wf(int assume)
 
 		if (c->kc_id == 0)
 			continue;
-		REQ((c->kc_id - 1) % MAX_CAPS == i, "a capability id carries its slot index");
-		REQ((c->kc_id - 1) / MAX_CAPS < kst.ks_nextcid, "cap id below the counter");
+		REQ(CAP_IDX(c->kc_id) == i, "a capability id carries its slot index");
+		REQ((c->kc_id >> CAP_BITS) >= 1 && (c->kc_id >> CAP_BITS) < kst.ks_nextcid, "cap id sequence below the counter");
 		REQ(c->kc_rights <= 7, "rights fit in 3 bits");
 		REQ(c->kc_h.h_arena >= 1 && c->kc_h.h_arena <= kst.ks_narena, "cap names an arena (I3: a handle, not a pointer)");
 		if (c->kc_h.h_arena < 1 || c->kc_h.h_arena > kst.ks_narena)

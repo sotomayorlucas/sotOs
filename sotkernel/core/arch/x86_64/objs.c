@@ -44,7 +44,9 @@
 #define MAX_MAP		65536		/* mappings alive at once, kernel-wide */
 #endif
 #define MAP_HASH	(1u << 14)
-#define ROOT_SLOTS	1024
+#ifndef ROOT_SLOTS
+#define ROOT_SLOTS	1024		/* the root task's capability space (a production image builds it with 1 << 17, as the seL4 one was) */
+#endif
 #define SELF		(~0ULL)
 #define DEV_CID		(~0ULL)		/* the 'capability' of a device mapping: none, so the sweep leaves it alone */
 
@@ -380,7 +382,7 @@ slot_copy(struct cap_slot *dst, struct cap_slot *src, uint64_t rights, uint64_t 
 	int64_t n;
 
 	if (src != NULL && free_slot(dst) && (src->type == CS_IOPORT || src->type == CS_DEVMEM || src->type == CS_DEVFRAME ||
-	    src->type == CS_IRQCTL || src->type == CS_UNTYPED || src->type == CS_ARENA || src->type == CS_ROOTCNODE || src->type == CS_ROOTVSPACE)) {
+	    src->type == CS_IRQCTL || src->type == CS_UNTYPED || src->type == CS_ARENA || src->type == CS_ROOTCNODE || src->type == CS_ROOTVSPACE || src->type == CS_DUMMY)) {
 		*dst = *src;				/* authority that is not an arena object: copied as it is (not revocable) */
 		return 0;
 	}
@@ -1176,6 +1178,26 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			as->allow_wx = a2 != 0;
 			r = 0;
 		}
+		break;
+	}
+	case SOT_OBJ_DUMMY:
+		d = slot_at(cur, a1);
+		if (free_slot(d)) {
+			*d = (struct cap_slot){ .type = CS_DUMMY };
+			r = 0;
+		}
+		break;
+	case SOT_OBJ_TCB_BIND_SELF: {			/* the calling thread gets a TCB object: seL4's InitThreadTCB */
+		struct tcbobj *tb = slot_payload(slot_at(cur, a1), T_TCB, 2);
+
+		if (tb == NULL || tb->ref.gen != 0 || cur->cs == NULL || cur->as == NULL)
+			break;
+		tb->cs = *cur->cs;
+		tb->as = cur->as;
+		tb->prio = cur->prio;
+		tb->configured = 1;
+		tb->ref = tref_of(cur);
+		r = 0;
 		break;
 	}
 	case SOT_OBJ_STAT:

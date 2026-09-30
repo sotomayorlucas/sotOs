@@ -289,6 +289,8 @@ for p in "$SCRIPT_DIR"/patches/kernel/*.patch; do
                                    "seL4_TCBFlag_linuxABI" ;;    # ADR-006
         0003-*) apply_kernel_patch "$p" "libsel4/arch_include/x86/sel4/arch/types.h" \
                                    "seL4_X86_ExecuteNever" ;;    # 0003 · NX/W^X
+        0004-*) apply_kernel_patch "$p" "libsel4/sel4_arch_include/x86_64/sel4/sel4_arch/syscalls_syscall.h" \
+                                   "sotk/sel4_syscalls.h" ;;     # 0004 · sotKernel syscall shim (-DSOTK)
         # A new kernel patch with no marker registered here is a hard error,
         # not a silent skip: ADR-005 taught us that a kernel patch with no
         # build-time consumer can vanish without anything noticing.
@@ -306,17 +308,23 @@ log "ADR-005 + ADR-006 + 0003 (NX/W^X) verificados en el árbol del kernel."
 # "userspace-top-available" returned hits only in the patch file itself.
 # Marker-driven for the same reason as the kernel patches above.
 SEL4LIBS_VSPACE="$EXT_DIR/seL4_libs/libsel4utils/src/vspace/bootstrap.c"
+SEL4LIBS_ALLOCMAN="$EXT_DIR/seL4_libs/libsel4allocman/src/bootstrap.c"
 for p in "$SCRIPT_DIR"/patches/seL4_libs/*.patch; do
     [ -e "$p" ] || continue
     base="$(basename "$p")"
-    if grep -q 'Wine M1 (Phase 5j)' "$SEL4LIBS_VSPACE" 2>/dev/null; then
+    case "$base" in
+        0001-*) marker_file="$SEL4LIBS_VSPACE"; marker='Wine M1 (Phase 5j)' ;;
+        0002-*) marker_file="$SEL4LIBS_ALLOCMAN"; marker='allocman/utspace/sotk.h' ;;   # ADR-007 · sotKernel
+        *) die "patches/seL4_libs/$base no tiene marcador registrado en bootstrap.sh." ;;
+    esac
+    if grep -q "$marker" "$marker_file" 2>/dev/null; then
         log "seL4_libs patch $base ya aplicado, omitiendo."
         continue
     fi
     ( cd "$SCRIPT_DIR" && patch -p1 --forward --silent < "$p" ) \
         || die "seL4_libs patch $base falló al aplicar · revisá el pin de seL4_libs en deps.lock."
-    grep -q 'Wine M1 (Phase 5j)' "$SEL4LIBS_VSPACE" \
-        || die "seL4_libs patch $base aplicó pero el marcador no quedó en $SEL4LIBS_VSPACE."
+    grep -q "$marker" "$marker_file" \
+        || die "seL4_libs patch $base aplicó pero el marcador no quedó en $marker_file."
     log "seL4_libs patch $base aplicado."
 done
 
@@ -351,6 +359,7 @@ ln -snf ../external/util_libs                     projects/util_libs
 ln -snf ../external/seL4_libs                     projects/seL4_libs
 ln -snf ../external/sel4runtime                   projects/sel4runtime
 ln -snf ../src                                    projects/sotOs
+ln -snf ../sotkernel/compat                       projects/sotk
 
 # projects/musllibc must be a REAL directory, not a symlink like its siblings.
 #

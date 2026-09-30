@@ -64,11 +64,37 @@ endif()
 # via symlink. Sort order: musllibc, seL4_libs, sotOs, util_libs.
 # CMake resolves target_link_libraries at link time, so projects/util_libs
 # coming after projects/sotOs in the GLOB is fine.
+# SOTK: build the user space for sotKernel (cmake -DSOTK=ON, CFLAGS carrying the compat include dirs first: see
+# sotkernel/compat/README.md).  Every program links the compat layer (libsel4's stubs call into it).
+if(SOTK)
+    # -DSOTK makes libsel4's syscall header include the sotKernel shim (patches/kernel/0004) and allocman use its arena allocator
+    add_compile_definitions(SOTK=1)
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -I${CMAKE_SOURCE_DIR}/sotkernel/compat/include -I${CMAKE_SOURCE_DIR}/sotkernel/include")
+    # (link_libraries() would make the libraries the compat layer itself needs depend on it: a cycle)
+    function(add_executable name)
+        _add_executable(${name} ${ARGN})
+        if(NOT "${ARGN}" MATCHES "IMPORTED|ALIAS" AND CMAKE_CURRENT_SOURCE_DIR MATCHES "/projects/")
+            target_link_libraries(${name} sotk_compat)
+        endif()
+    endfunction()
+endif()
+
 include(tools/cmake-tool/all.cmake)
 
 # Compose the boot image AFTER projects/* have been processed and all
 # executables are defined. DeclareRootserver bundles them into the image.
 include(tools/cmake-tool/helpers/rootserver.cmake)
-DeclareRootserver(sotOs-root)
+if(SOTK)
+    # no seL4 kernel image: the root task is an ELF module for sotKernel, entered at _sotk_start (which builds the seL4-style
+    # bootinfo and continues at _sel4_start)
+    set_property(TARGET sotOs-root APPEND_STRING PROPERTY LINK_FLAGS
+                 " -Wl,-T ${TLS_ROOTSERVER} -Wl,-u_sel4_start -Wl,-u_sotk_start -Wl,-e_sotk_start ")
+    add_custom_target(sotk_root_image ALL
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/images
+        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:sotOs-root> ${CMAKE_BINARY_DIR}/images/sotk-root.elf
+        DEPENDS sotOs-root)
+else()
+    DeclareRootserver(sotOs-root)
+endif()
 
 # Final image lives at build/images/sotOs-image-x86_64-pc99

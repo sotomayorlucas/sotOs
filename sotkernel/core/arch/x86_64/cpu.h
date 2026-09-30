@@ -45,6 +45,7 @@ cpuid(uint32_t leaf, uint32_t sub, uint32_t r[4])
 #define MSR_EFER	0xC0000080
 #define MSR_GS_BASE	0xC0000101
 #define MSR_APIC_BASE	0x1B
+extern int fsgsbase_enabled;		/* CR4.FSGSBASE is on: rdfsbase/wrfsbase work, in the kernel and in ring 3 */
 #define CR4_PGE		(1ULL << 7)
 #define CR4_PCIDE	(1ULL << 17)
 #define CR4_UMIP	(1ULL << 11)

@@ -22,6 +22,8 @@
 #define MSR_X2APIC_TIMER_DIV	0x83E
 
 static struct tcb pool[MAX_THREADS];
+static uint8_t fpu_clean[512] __attribute__((aligned(16)));	/* the state a new thread starts with */
+static int fpu_ready;
 static struct tref runq[SCHED_PRIOS][MAX_THREADS];	/* round-robin ring per priority: (id, gen), so a stale entry is skipped */
 static unsigned n_sleepers;
 static unsigned rq_head[SCHED_PRIOS], rq_len[SCHED_PRIOS];
@@ -33,7 +35,6 @@ static unsigned n_user_alive;
 volatile uint64_t sched_ticks;
 struct tcb *sched_current;
 int sched_active;
-static uint64_t fs_loaded;			/* what IA32_FS_BASE holds now (single CPU scheduler) */
 extern uint64_t tsc_hz;
 void tsc_delay_us(uint64_t);
 
@@ -82,7 +83,11 @@ alloc_tcb(void)
 			pool[i].fault_cid = pool[i].fault_badge = 0;
 			pool[i].ipcbuf = 0;
 			pool[i].fs_base = 0;
+			pool[i].gs_base = 0;
 			pool[i].suspended = 0;
+			if (fpu_ready)
+				for (unsigned k = 0; k < 512; k++)
+					pool[i].fpu[k] = fpu_clean[k];
 			pool[i].send_grant = 0;
 			pool[i].intercept = pool[i].faulted = 0;
 			return &pool[i];
@@ -119,6 +124,8 @@ idle_loop(void)
 void
 sched_init(void)
 {
+	__asm__ volatile("fninit; fxsave %0" : "=m"(fpu_clean));
+	fpu_ready = 1;
 	boot_thread = alloc_tcb();
 	boot_thread->state = TS_RUNNING;
 	boot_thread->kernel = 1;
@@ -186,6 +193,14 @@ sched_switch(struct trapframe *cur)
 	struct tcb *prev = sched_current, *next;
 
 	prev->saved = cur;
+	if (!prev->kernel) {
+		__asm__ volatile("fxsave %0" : "=m"(prev->fpu));
+		if (fsgsbase_enabled)
+			__asm__ volatile("rdfsbase %0" : "=r"(prev->fs_base));	/* the user may have changed it himself */
+		else
+			prev->fs_base = rdmsr(0xC0000100);
+		prev->gs_base = rdmsr(0xC0000102);			/* IA32_KERNEL_GS_BASE holds the user's GS while in the kernel */
+	}
 	if (prev->state == TS_RUNNING) {
 		prev->state = TS_RUNNABLE;
 		rq_push(prev);				/* preempted or yielded: to the back of its priority */
@@ -201,14 +216,17 @@ sched_switch(struct trapframe *cur)
 	if (!next->kernel) {
 		struct percpu *pc = this_cpu();
 
+		__asm__ volatile("fxrstor %0" :: "m"(next->fpu));
+
 		pc->kstack_top = next->kstack_top;	/* the next trap from ring 3 lands on ITS stack */
 		pc->tss.rsp[0] = next->kstack_top;
 		if (!prev || prev->as != next->as)
 			uas_switch(next->as);
-		if (next->fs_base != fs_loaded) {
+		if (fsgsbase_enabled)
+			__asm__ volatile("wrfsbase %0" :: "r"(next->fs_base));
+		else
 			wrmsr(0xC0000100, next->fs_base);	/* IA32_FS_BASE */
-			fs_loaded = next->fs_base;
-		}
+		wrmsr(0xC0000102, next->gs_base);
 	} else if (!prev->kernel) {
 		write_cr3(kernel_cr3);			/* back to the kernel's own tables for kernel threads */
 	}
