@@ -57,20 +57,20 @@ endif()
 #   - find_file(KERNEL_PATH kernel ...) and add_subdirectory(kernel)
 #   - add_subdirectory(elfloader-tool)
 #   - find_package(musllibc REQUIRED) + musllibc_set_environment_flags()
-#   - add_subdirectory(libsel4)
+#   - add_subdirectory(libsotapi)
 #   - file(GLOB projects/*/CMakeLists.txt) and add_subdirectory each
 #
 # Our user code lives in src/, exposed to projects.cmake as projects/sotOs/
-# via symlink. Sort order: musllibc, seL4_libs, sotOs, util_libs.
+# via symlink. Sort order: musllibc, sot_libs, sotOs, util_libs.
 # CMake resolves target_link_libraries at link time, so projects/util_libs
 # coming after projects/sotOs in the GLOB is fine.
 # SOTK is the DEFAULT: sotOs is built for sotKernel.  -DSOTK=OFF is the legacy seL4 build (kept only while the migration is verified;
-# `just build-sel4`).
+# `just build-sotapi`).
 option(SOTK "build sotOs for sotKernel (OFF = legacy seL4 kernel)" ON)
 # SOTK: build the user space for sotKernel (cmake -DSOTK=ON, CFLAGS carrying the compat include dirs first: see
-# sotkernel/compat/README.md).  Every program links the compat layer (libsel4's stubs call into it).
+# sotkernel/compat/README.md).  Every program links the compat layer (libsotapi's stubs call into it).
 if(SOTK)
-    # -DSOTK makes libsel4's syscall header include the sotKernel shim (patches/kernel/0004) and allocman use its arena allocator
+    # -DSOTK makes libsotapi's syscall header include the sotKernel shim (patches/kernel/0004) and allocman use its arena allocator
     add_compile_definitions(SOTK=1)
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -I${CMAKE_SOURCE_DIR}/sotkernel/compat/include -I${CMAKE_SOURCE_DIR}/sotkernel/include")
     # (link_libraries() would make the libraries the compat layer itself needs depend on it: a cycle)
@@ -89,9 +89,9 @@ include(tools/cmake-tool/all.cmake)
 include(tools/cmake-tool/helpers/rootserver.cmake)
 if(SOTK)
     # no seL4 kernel image: the root task is an ELF module for sotKernel, entered at _sotk_start (which builds the seL4-style
-    # bootinfo and continues at _sel4_start)
+    # bootinfo and continues at _sot_start)
     set_property(TARGET sotOs-root APPEND_STRING PROPERTY LINK_FLAGS
-                 " -Wl,-T ${TLS_ROOTSERVER} -Wl,-u_sel4_start -Wl,-u_sotk_start -Wl,-e_sotk_start ")
+                 " -Wl,-T ${TLS_ROOTSERVER} -Wl,-u_sot_start -Wl,-u_sotk_start -Wl,-e_sotk_start ")
     add_custom_target(sotk_root_image ALL
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/images
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:sotOs-root> ${CMAKE_BINARY_DIR}/images/sotk-root.elf

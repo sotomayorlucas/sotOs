@@ -7,29 +7,29 @@
 #include "commands_services.h"
 
 enum { INIT_EP = 31, CRON_EP = 32 };
-static seL4_Word mrs[128];
-static seL4_CPtr expected_ep;
-static seL4_Word expected_op;
+static sot_Word mrs[128];
+static sot_CPtr expected_ep;
+static sot_Word expected_op;
 static const char *expected_name;
 static int32_t reply_result;
 static unsigned calls;
 
-seL4_Word
-seL4_GetMR(int i)
+sot_Word
+sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 128);
 	return mrs[i];
 }
 
 void
-seL4_SetMR(int i, seL4_Word value)
+sot_SetMR(int i, sot_Word value)
 {
 	assert(i >= 0 && i < 128);
 	mrs[i] = value;
 }
 
-seL4_MessageInfo_t
-seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
+sot_MessageInfo_t
+sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
 {
 	assert(ep == expected_ep);
 	assert(info.label == 0 && info.length == 10);
@@ -44,14 +44,14 @@ seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
 	mrs[1] = 7;
 	mrs[2] = UINT64_C(0x100000009);
 	/* These clients read result words, not the reply label. */
-	return seL4_MessageInfo_new(99, 0, 0, 3);
+	return sot_MessageInfo_new(99, 0, 0, 3);
 }
 
 static void
 request(const char *name,
     const char *args,
-    seL4_CPtr ep,
-    seL4_Word op,
+    sot_CPtr ep,
+    sot_Word op,
     const char *unit,
     int result)
 {

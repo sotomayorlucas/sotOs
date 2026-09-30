@@ -121,7 +121,7 @@ static inline syscall_error_t Arch_decodeConfigureSingleStepping(tcb_t *t,
 {
     syscall_error_t ret;
 
-    ret.type = seL4_NoError;
+    ret.type = sot_NoError;
     return ret;
 }
 
@@ -132,20 +132,20 @@ static inline syscall_error_t Arch_decodeSetBreakpoint(tcb_t *t,
                                                        word_t size, word_t rw)
 {
     syscall_error_t ret = {
-        .type = seL4_NoError
+        .type = sot_NoError
     };
 
     if (bp_num >= X86_DEBUG_BP_N_REGS) {
         userError("Debug: invalid bp_num %u.", bp_num);
         ret.rangeErrorMin = 0;
         ret.rangeErrorMax = 3;
-        ret.type = seL4_RangeError;
+        ret.type = sot_RangeError;
         return ret;
     }
     if (size == 8 && !byte8BreakpointsSupported()) {
         userError("Debug: 8-byte breakpoints/watchpoints unsupported on this CPU.");
         ret.invalidArgumentNumber = 3;
-        ret.type = seL4_InvalidArgument;
+        ret.type = sot_InvalidArgument;
         return ret;
     }
     return ret;
@@ -154,14 +154,14 @@ static inline syscall_error_t Arch_decodeSetBreakpoint(tcb_t *t,
 static inline syscall_error_t Arch_decodeGetBreakpoint(tcb_t *t, uint16_t bp_num)
 {
     syscall_error_t ret = {
-        .type = seL4_NoError
+        .type = sot_NoError
     };
 
     if (bp_num >= X86_DEBUG_BP_N_REGS) {
         userError("Debug: invalid bp_num %u.", bp_num);
         ret.rangeErrorMin = 0;
         ret.rangeErrorMax = 3;
-        ret.type = seL4_RangeError;
+        ret.type = sot_RangeError;
     }
     return ret;
 }
@@ -169,14 +169,14 @@ static inline syscall_error_t Arch_decodeGetBreakpoint(tcb_t *t, uint16_t bp_num
 static inline syscall_error_t Arch_decodeUnsetBreakpoint(tcb_t *t, uint16_t bp_num)
 {
     syscall_error_t ret = {
-        .type = seL4_NoError
+        .type = sot_NoError
     };
 
     if (bp_num >= X86_DEBUG_BP_N_REGS) {
         userError("Debug: invalid bp_num %u.", bp_num);
         ret.rangeErrorMin = 0;
         ret.rangeErrorMax = 3;
-        ret.type = seL4_RangeError;
+        ret.type = sot_RangeError;
     }
     return ret;
 }

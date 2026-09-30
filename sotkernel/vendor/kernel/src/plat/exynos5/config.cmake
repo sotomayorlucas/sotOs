@@ -9,7 +9,7 @@
 # want to keep that on one line so the `griddle` tool (or humans) can
 # easily `grep` a list of supported platforms.  As of 2019-08-07, this
 # platform is the only one requiring this workaround.
-set(AArch32OrArchArmHyp "KernelSel4ArchAarch32 OR KernelSel4ArchArmHyp")
+set(AArch32OrArchArmHyp "KernelSotArchAarch32 OR KernelSotArchArmHyp")
 declare_platform(exynos5 KernelPlatExynos5 PLAT_EXYNOS5 ${AArch32OrArchArmHyp})
 unset(${AArch32OrArchArmHyp} CACHE)
 
@@ -21,7 +21,7 @@ foreach(config IN LISTS cmake_configs)
 endforeach()
 unset(KernelPlatExynos54xx CACHE)
 if(KernelPlatExynos5)
-    declare_seL4_arch(aarch32 arm_hyp)
+    declare_sot_arch(aarch32 arm_hyp)
     set(KernelArmCortexA15 ON)
     set(KernelArchArmV7ve ON)
     # v7ve is a superset of v7a, so we enable that as well

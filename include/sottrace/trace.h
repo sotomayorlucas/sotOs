@@ -1,7 +1,7 @@
 /* sotOs · sottrace · native observability plane (v0).
  *
  * Per-sandbox lock-free rings of sotguard_event_t, written by a non-blocking
- * trace_emit (ring store only — NO printf/malloc/lock/seL4_Call/WAL). Single
+ * trace_emit (ring store only — NO printf/malloc/lock/sot_Call/WAL). Single
  * writer = the orch thread, so the SPSC discipline (procd_event_ring_t) is
  * race-free. Consumers: a gated live serial drain + an on-demand snapshot.
  */

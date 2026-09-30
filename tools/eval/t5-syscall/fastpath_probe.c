@@ -2,7 +2,7 @@
  *
  * Calls sched_yield() (sysno 24) in a timed loop using lfence;rdtsc fences.
  * A trapping (un-fast-pathed) syscall costs ~8000-17000 cycles on this host;
- * a fast-pathed sched_yield (no seL4_Yield IPC, no ReadRegisters) lands in
+ * a fast-pathed sched_yield (no sot_Yield IPC, no ReadRegisters) lands in
  * the hundreds.  Gate asserts min < 2000 and ret == 0.
  *
  * Build:
@@ -77,7 +77,7 @@ void _start(void) {
      * getpid is in the SAME lucas_is_trivial_syscall() set as sched_yield and
      * takes the SAME fast path in lucas_handle_one_fault -- identical gating
      * conditions, identical register-frame reconstruction.  The ONLY thing
-     * sched_yield does that getpid does not is the seL4_Yield() its handler
+     * sched_yield does that getpid does not is the sot_Yield() its handler
      * makes when st->n_threads != 0.
      *
      * So timing both in ONE boot is what separates the two explanations the

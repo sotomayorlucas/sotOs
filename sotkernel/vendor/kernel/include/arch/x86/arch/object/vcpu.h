@@ -347,7 +347,7 @@ struct vcpu {
 };
 typedef struct vcpu vcpu_t;
 
-compile_assert(vcpu_size_sane, sizeof(vcpu_t) <= BIT(seL4_X86_VCPUBits))
+compile_assert(vcpu_size_sane, sizeof(vcpu_t) <= BIT(sot_X86_VCPUBits))
 unverified_compile_assert(vcpu_fpu_state_alignment_valid,
                           OFFSETOF(vcpu_t, fpuState) % MIN_FPU_ALIGNMENT == 0)
 

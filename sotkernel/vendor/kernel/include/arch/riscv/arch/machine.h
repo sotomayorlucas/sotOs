@@ -19,7 +19,7 @@
 /* PPTR_BASE must be smaller than KERNEL_ELF_BASE. */
 compile_assert(pptr_base_less_elf_base, PPTR_BASE < KERNEL_ELF_BASE_RAW);
 /* physBase must be aligned to a page for verification to succeed. */
-compile_assert(phys_base_page_aligned, IS_ALIGNED(PHYS_BASE_RAW, seL4_PageBits));
+compile_assert(phys_base_page_aligned, IS_ALIGNED(PHYS_BASE_RAW, sot_PageBits));
 
 /* The following compile time checks are verification artifacts. Not necessarily
    all systems need to satisfy these, but proofs will need to be changed
@@ -28,7 +28,7 @@ compile_assert(phys_base_page_aligned, IS_ALIGNED(PHYS_BASE_RAW, seL4_PageBits))
    checks to have always on. */
 
 /* PPTR_BASE must be at least twice as far away from KERNEL_ELF_BASE as a LargePage. */
-compile_assert(pptr_base_distance, PPTR_BASE + BIT(seL4_LargePageBits + 1) < KERNEL_ELF_BASE_RAW);
+compile_assert(pptr_base_distance, PPTR_BASE + BIT(sot_LargePageBits + 1) < KERNEL_ELF_BASE_RAW);
 /* Kernel ELF window must have at least 64k space */
 compile_assert(kernel_elf_distance, KERNEL_ELF_BASE_RAW + BIT(16) < KDEV_BASE);
 /* End of kernel ELF window must not overflow as a word_t */
@@ -255,7 +255,7 @@ static inline void setVSpaceRoot(paddr_t addr, asid_t asid)
 {
     satp_t satp = satp_new(SATP_MODE,              /* mode */
                            asid,                   /* asid */
-                           addr >> seL4_PageBits); /* PPN */
+                           addr >> sot_PageBits); /* PPN */
 
     write_satp(satp.words[0]);
 

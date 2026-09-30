@@ -150,7 +150,7 @@ The combination of SMP and domain scheduler is not supported. The SMP
 configuration is not expected to satisfy strong intransitive non-interference
 for information flow.
 
-See the [seL4 issue tracker][issues] and the [sel4test issue tracker][sel4test
+See the [seL4 issue tracker][issues] and the [sottest issue tracker][sottest
 issues] for details using the labels `MCS` and `SMP` for finding issues on these
 configurations.
 
@@ -251,7 +251,7 @@ at crossing protection boundaries.
 [l4v]: https://github.com/seL4/l4v
 [RFC]: https://github.com/seL4/rfcs
 [issues]: https://github.com/seL4/seL4/issues/
-[sel4test issues]: https://github.com/seL4/sel4test/issues/
+[sottest issues]: https://github.com/seL4/sottest/issues/
 [ASpec]: https://github.com/seL4/l4v/blob/master/spec/abstract
 
 [Meltdown]: https://meltdownattack.com

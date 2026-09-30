@@ -16,7 +16,7 @@
 #include <arch/machine/registerset.h>
 #include <armv/debug.h>
 #include <mode/machine/debug.h>
-#include <sel4/constants.h> /* seL4_NumExclusiveBreakpoints/Watchpoints */
+#include <sotapi/constants.h> /* sot_NumExclusiveBreakpoints/Watchpoints */
 
 #define DBGDSCR_MDBGEN                (BIT(15))
 #define DBGDSCR_HDBGEN                (BIT(14))
@@ -369,10 +369,10 @@ BOOT_CODE bool_t Arch_initHardwareBreakpoints(void)
      * for all new threads so that their initial saved debug register state
      * is valid when it's first loaded onto the CPU.
      */
-    for (int i = 0; i < seL4_NumExclusiveBreakpoints; i++) {
+    for (int i = 0; i < sot_NumExclusiveBreakpoints; i++) {
         armKSNullBreakpointState.breakpoint[i].cr = readBcrCp(i) & ~DBGBCR_ENABLE;
     }
-    for (int i = 0; i < seL4_NumExclusiveWatchpoints; i++) {
+    for (int i = 0; i < sot_NumExclusiveWatchpoints; i++) {
         armKSNullBreakpointState.watchpoint[i].cr = readWcrCp(i) & ~DBGWCR_ENABLE;
     }
 
@@ -468,7 +468,7 @@ bool_t isDebugFault(word_t hsr_or_fsr)
  * @param fault_vaddr The instruction vaddr which triggered the exception, as
  *                    extracted by the kernel.
  */
-seL4_Fault_t handleUserLevelDebugException(word_t fault_vaddr)
+sot_Fault_t handleUserLevelDebugException(word_t fault_vaddr)
 {
 #ifdef TRACK_KERNEL_ENTRIES
     ksKernelEntry.path = Entry_DebugFault;
@@ -477,12 +477,12 @@ seL4_Fault_t handleUserLevelDebugException(word_t fault_vaddr)
 
     word_t method_of_entry = getMethodOfEntry();
     int active_bp;
-    seL4_Fault_t ret;
+    sot_Fault_t ret;
     word_t bp_reason, bp_vaddr;
 
     switch (method_of_entry) {
     case DEBUG_ENTRY_BREAKPOINT:
-        bp_reason = seL4_InstructionBreakpoint;
+        bp_reason = sot_InstructionBreakpoint;
         bp_vaddr = fault_vaddr;
 
         /* Could have been triggered by:
@@ -504,7 +504,7 @@ seL4_Fault_t handleUserLevelDebugException(word_t fault_vaddr)
 
             bvr = readBvrCp(bp_num);
             if (bvr != context->registers[FaultIP]) {
-                bp_reason = seL4_SingleStep;
+                bp_reason = sot_SingleStep;
                 active_bp = bp_num;
                 /* Update the BVR so it doesn't fault on the same address
                  * again (in the case of stepping through multiple instructions)
@@ -514,7 +514,7 @@ seL4_Fault_t handleUserLevelDebugException(word_t fault_vaddr)
         }
         break;
     case DEBUG_ENTRY_SYNC_WATCHPOINT:
-        bp_reason = seL4_DataBreakpoint;
+        bp_reason = sot_DataBreakpoint;
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
         /* Sync watchpoint sets the BP vaddr in HDFAR. */
         bp_vaddr = getHDFAR();
@@ -524,20 +524,20 @@ seL4_Fault_t handleUserLevelDebugException(word_t fault_vaddr)
         break;
 
     case DEBUG_ENTRY_ASYNC_WATCHPOINT:
-        bp_reason = seL4_DataBreakpoint;
+        bp_reason = sot_DataBreakpoint;
         /* Async WP sets the WP vaddr in DBGWFAR for both hyp and non-hyp. */
         bp_vaddr = getWFAR();
         break;
 
     default: /* EXPLICIT_BKPT: BKPT instruction */
         assert(method_of_entry == DEBUG_ENTRY_EXPLICIT_BKPT);
-        bp_reason = seL4_SoftwareBreakRequest;
+        bp_reason = sot_SoftwareBreakRequest;
         bp_vaddr = fault_vaddr;
         active_bp = 0;
     }
 
     if (method_of_entry != DEBUG_ENTRY_EXPLICIT_BKPT
-        && bp_reason != seL4_SingleStep) {
+        && bp_reason != sot_SingleStep) {
         active_bp = getAndResetActiveBreakpoint(bp_vaddr,
                                                 bp_reason);
         assert(active_bp >= 0);
@@ -546,11 +546,11 @@ seL4_Fault_t handleUserLevelDebugException(word_t fault_vaddr)
     /* There is no hardware register associated with BKPT instruction
      * triggers.
      */
-    if (bp_reason != seL4_SoftwareBreakRequest) {
+    if (bp_reason != sot_SoftwareBreakRequest) {
         /* Convert the hardware BP num back into an API-ID */
         active_bp = getBpNumFromType(active_bp, bp_reason);
     }
-    ret = seL4_Fault_DebugException_new(bp_vaddr, active_bp, bp_reason);
+    ret = sot_Fault_DebugException_new(bp_vaddr, active_bp, bp_reason);
     return ret;
 }
 

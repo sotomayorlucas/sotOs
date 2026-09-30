@@ -7,35 +7,35 @@
 #include "parser.h"
 
 enum { ORCH_EP = 51 };
-static seL4_Word mrs[512];
+static sot_Word mrs[512];
 static const char *expected_line, *source_path, *destination_path;
 static const unsigned char *source_data, *expected_data;
 static size_t source_size, expected_size;
 static int read_error, write_result, dispatch_result;
 static unsigned reads, writes, lists, dispatched;
 
-seL4_Word
-seL4_GetMR(int i)
+sot_Word
+sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 512);
 	return mrs[i];
 }
 
 void
-seL4_SetMR(int i, seL4_Word value)
+sot_SetMR(int i, sot_Word value)
 {
 	assert(i >= 0 && i < 512);
 	mrs[i] = value;
 }
 
-seL4_MessageInfo_t
-seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
+sot_MessageInfo_t
+sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
 {
 	assert(ep == ORCH_EP);
 	if (info.label == ORCH_OP_SOTFS_LS) {
 		orch_sotfs_path_req_t req;
 		memcpy(&req, mrs, sizeof(req));
-		assert(info.length == sizeof(req) / sizeof(seL4_Word));
+		assert(info.length == sizeof(req) / sizeof(sot_Word));
 		assert(!strcmp(req.path, "/tmp"));
 		orch_sotfs_ls_reply_t reply = {0};
 		reply.entry_count = 3;
@@ -44,13 +44,13 @@ seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
 		strcpy(reply.entries[2].name, "other.bin");
 		memcpy(mrs, &reply, sizeof(reply));
 		lists++;
-		return seL4_MessageInfo_new(
-		    0, 0, 0, sizeof(reply) / sizeof(seL4_Word));
+		return sot_MessageInfo_new(
+		    0, 0, 0, sizeof(reply) / sizeof(sot_Word));
 	}
 	if (info.label == ORCH_OP_SOTFS_CAT) {
 		orch_sotfs_path_req_t req;
 		memcpy(&req, mrs, sizeof(req));
-		assert(info.length == sizeof(req) / sizeof(seL4_Word));
+		assert(info.length == sizeof(req) / sizeof(sot_Word));
 		assert(!strcmp(req.path, source_path));
 		orch_sotfs_cat_reply_t reply = {0};
 		reply.rc = read_error;
@@ -60,24 +60,24 @@ seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
 			memcpy(reply.data, source_data, source_size);
 		memcpy(mrs, &reply, sizeof(reply));
 		reads++;
-		return seL4_MessageInfo_new(
-		    0, 0, 0, sizeof(reply) / sizeof(seL4_Word));
+		return sot_MessageInfo_new(
+		    0, 0, 0, sizeof(reply) / sizeof(sot_Word));
 	}
 	assert(info.label == ORCH_OP_SOTFS_INSTALL);
 	orch_sotfs_install_req_t req;
 	memcpy(&req, mrs, sizeof(req));
-	assert(info.length == sizeof(req) / sizeof(seL4_Word));
+	assert(info.length == sizeof(req) / sizeof(sot_Word));
 	assert(!strcmp(req.path, destination_path));
 	assert(req.content_len == expected_size);
 	assert(!memcmp(req.content, expected_data, expected_size));
 	for (size_t i = expected_size; i < sizeof(req.content); i++)
 		assert(req.content[i] == 0);
 	writes++;
-	return seL4_MessageInfo_new(write_result, 0, 0, 0);
+	return sot_MessageInfo_new(write_result, 0, 0, 0);
 }
 
 static int
-dispatch(seL4_CPtr ep, const char *line)
+dispatch(sot_CPtr ep, const char *line)
 {
 	assert(ep == ORCH_EP && expected_line != NULL);
 	assert(!strcmp(line, expected_line));

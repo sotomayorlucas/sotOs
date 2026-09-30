@@ -7,9 +7,9 @@
 #pragma once
 
 #include <config.h>
-#include <sel4/sel4_arch/constants.h>
+#include <sotapi/sot_arch/constants.h>
 
-#define PAGE_BITS seL4_PageBits
+#define PAGE_BITS sot_PageBits
 
 #define PPTR_VECTOR_TABLE 0xffff0000
 
@@ -103,10 +103,10 @@ enum vm_page_size {
 typedef word_t vm_page_size_t;
 
 enum frameSizeConstants {
-    ARMSmallPageBits    = seL4_PageBits,
-    ARMLargePageBits    = seL4_LargePageBits,
-    ARMSectionBits      = seL4_SectionBits,
-    ARMSuperSectionBits = seL4_SuperSectionBits
+    ARMSmallPageBits    = sot_PageBits,
+    ARMLargePageBits    = sot_LargePageBits,
+    ARMSectionBits      = sot_SectionBits,
+    ARMSuperSectionBits = sot_SuperSectionBits
 };
 
 static inline word_t CONST pageBitsForSize(vm_page_size_t pagesize)

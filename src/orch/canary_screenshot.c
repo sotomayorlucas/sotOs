@@ -9,11 +9,11 @@
  * Originals → orch's OWN PML4, read-write (orch memcpy's the baked asset in).
  * RO copies → hostile client vspace, read-only  (the client reads the install).
  *
- * Self-map uses sel4utils_map_page into SEL4UTILS_PD_SLOT (the
+ * Self-map uses sotutils_map_page into SOTUTILS_PD_SLOT (the
  * orch_parent_new_pages idiom in spawn.c:163) — orch's g_parent_vspace
  * implements only new_pages/map_pages/get_cap, so vspace_reserve_range_at /
  * orch_parent_vspace_ptr are NOT usable for orch's own space.  Per-view RO caps
- * are minted per-call (vka_cspace_alloc_path + vka_cnode_copy with seL4_CanRead)
+ * are minted per-call (vka_cspace_alloc_path + vka_cnode_copy with sot_CanRead)
  * because one frame cap maps into at most one vspace — exactly shm_pool.c's
  * cap-copy idiom.
  */
@@ -23,9 +23,9 @@
 #include <vka/vka.h>
 #include <vka/object.h>
 #include <vka/capops.h>          /* vka_cnode_copy / vka_cnode_delete */
-#include <sel4utils/mapping.h>
-#include <sel4utils/vspace.h>
-#include <sel4utils/process.h>   /* SEL4UTILS_PD_SLOT */
+#include <sotutils/mapping.h>
+#include <sotutils/vspace.h>
+#include <sotutils/process.h>   /* SOTUTILS_PD_SLOT */
 
 extern vka_t *orch_vka(void);
 #define PAGE_4K 4096u
@@ -44,19 +44,19 @@ int orch_canary_screenshot_init(const uint8_t *bgra, uint32_t len, uint32_t w, u
     if (nframes > CANARY_SCREENSHOT_MAX_FRAMES) { printf("[canary] %u B too big\n", len); return -1; }
     vka_t *vka = orch_vka();
     for (size_t i = 0; i < nframes; ++i)
-        if (vka_alloc_frame(vka, seL4_PageBits, &g_canary_screenshot.frames[i])) {
+        if (vka_alloc_frame(vka, sot_PageBits, &g_canary_screenshot.frames[i])) {
             printf("[canary] alloc_frame %zu failed\n", i);
             for (size_t j=0;j<i;++j) vka_free_object(vka,&g_canary_screenshot.frames[j]);
             return -1;
         }
-    /* Map ORIGINALS RW into orch's OWN PML4 (SEL4UTILS_PD_SLOT) at a fixed bump
+    /* Map ORIGINALS RW into orch's OWN PML4 (SOTUTILS_PD_SLOT) at a fixed bump
      * vaddr, then memcpy the asset. (orch_parent_new_pages idiom — g_parent_vspace
      * has no reserve/map_at_vaddr.) */
     uintptr_t base = CANARY_SCREENSHOT_ORCH_VIEW_BASE;
     for (size_t i = 0; i < nframes; ++i) {
         vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        if (sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, g_canary_screenshot.frames[i].cptr,
-                               (void *)(base + i*PAGE_4K), seL4_AllRights, 1, paging, &npaging)) {
+        if (sotutils_map_page(vka, SOTUTILS_PD_SLOT, g_canary_screenshot.frames[i].cptr,
+                               (void *)(base + i*PAGE_4K), sot_AllRights, 1, paging, &npaging)) {
             printf("[canary] orch self-map frame %zu @0x%lx failed\n", i, base+i*PAGE_4K);
             for (size_t j=0;j<nframes;++j) vka_free_object(vka,&g_canary_screenshot.frames[j]);
             return -1;
@@ -76,24 +76,24 @@ uintptr_t orch_canary_screenshot_map_view(vspace_t *cv, uintptr_t base, uint32_t
     vka_t *vka = orch_vka();
     /* ·static: orch_main is single-threaded — one map_view completes before the next begins,
      * so a shared static view-buffer is safe and avoids a ~120 KiB stack frame at full-res. */
-    static seL4_CPtr ro[CANARY_SCREENSHOT_MAX_FRAMES]; static cspacepath_t rop[CANARY_SCREENSHOT_MAX_FRAMES]; size_t made = 0;
+    static sot_CPtr ro[CANARY_SCREENSHOT_MAX_FRAMES]; static cspacepath_t rop[CANARY_SCREENSHOT_MAX_FRAMES]; size_t made = 0;
     for (size_t i=0;i<g_canary_screenshot.nframes;++i) {            /* fresh RO copy per view */
         cspacepath_t src; vka_cspace_make_path(vka, g_canary_screenshot.frames[i].cptr, &src);
-        if (vka_cspace_alloc_path(vka,&rop[i]) || vka_cnode_copy(&rop[i],&src,seL4_CanRead)) {
+        if (vka_cspace_alloc_path(vka,&rop[i]) || vka_cnode_copy(&rop[i],&src,sot_CanRead)) {
             printf("[canary] view copy %zu failed\n", i);
             for (size_t j=0;j<made;++j){ vka_cnode_delete(&rop[j]); vka_cspace_free_path(vka,rop[j]); }
             return 0;
         }
         ro[i]=rop[i].capPtr; made++;
     }
-    reservation_t r = vspace_reserve_range_at(cv,(void*)base,g_canary_screenshot.nframes*PAGE_4K,seL4_CanRead,1);
+    reservation_t r = vspace_reserve_range_at(cv,(void*)base,g_canary_screenshot.nframes*PAGE_4K,sot_CanRead,1);
     if (!r.res) { printf("[canary] client reserve @0x%lx failed\n", base);
         for (size_t j=0;j<made;++j){ vka_cnode_delete(&rop[j]); vka_cspace_free_path(vka,rop[j]); } return 0; }
-    if (vspace_map_pages_at_vaddr(cv, ro, NULL, (void*)base, g_canary_screenshot.nframes, seL4_PageBits, r)) {
+    if (vspace_map_pages_at_vaddr(cv, ro, NULL, (void*)base, g_canary_screenshot.nframes, sot_PageBits, r)) {
         printf("[canary] client map @0x%lx failed\n", base);
         /* map_pages_at_vaddr may install some pages before failing — unmap the
          * range so no frames dangle in the client vspace, then free caps+reservation. */
-        vspace_unmap_pages(cv, (void*)base, g_canary_screenshot.nframes, seL4_PageBits, NULL);
+        vspace_unmap_pages(cv, (void*)base, g_canary_screenshot.nframes, sot_PageBits, NULL);
         vspace_free_reservation(cv, r);
         for (size_t j=0;j<made;++j){ vka_cnode_delete(&rop[j]); vka_cspace_free_path(vka,rop[j]); } return 0; }
     if (w)*w=g_canary_screenshot.w;

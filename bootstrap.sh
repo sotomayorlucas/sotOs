@@ -53,7 +53,7 @@ log "Distro: ${PRETTY_NAME:-$ID} · package manager: $PKG"
 
 # --- 2. Dependencies ---
 # Algunas son obligatorias para CMake/Ninja/QEMU; otras son para el build
-# de musllibc y libsel4 (libxml2 para tools, etc).
+# de musllibc y libsotapi (libxml2 para tools, etc).
 if [[ "$PKG" == dnf ]]; then
     DEPS=(
         git make cmake ninja-build
@@ -176,7 +176,7 @@ clone_pinned() {
         || die "$name: no se pudo checkoutear $rev"
 }
 
-# kernel, seL4_libs, util_libs, seL4_tools and sel4runtime are VENDORED in sotkernel/vendor/ (already patched): nothing to fetch for them.
+# kernel, sot_libs, util_libs, sot_tools and sotruntime are VENDORED in sotkernel/vendor/ (already patched): nothing to fetch for them.
 for dep in musllibc lwip; do
     clone_pinned "$dep"
 done
@@ -223,7 +223,7 @@ fi
 # Tracked under patches/kernel/ (external/kernel is gitignored).
 #
 # FAIL-CLOSED.  This loop used to end in `|| true`.  ADR-006 fails loudly if it
-# does not land (seL4_TCBFlag_linuxABI is referenced from three sotOs sources,
+# does not land (sot_TCBFlag_linuxABI is referenced from three sotOs sources,
 # so the build breaks), but ADR-005 defines only x64KS_user_rsp_save, a symbol
 # no sotOs source names — with `|| true` a rejected 0001 produced a build that
 # SUCCEEDED and booted a kernel that never restores the user RSP on a syscall
@@ -240,29 +240,29 @@ fi
 # script kills a perfectly good tree on its second run.  Observed exactly that
 # with 0002 on seL4 @1326364b.  The marker is also what the post-condition needs
 # anyway, so this collapses two checks into one.
-# The kernel/libsel4 patches (patches/kernel, patches/seL4_libs) are already applied in sotkernel/vendor: they are kept as documentation of the
+# The kernel/libsotapi patches (patches/kernel, patches/sot_libs) are already applied in sotkernel/vendor: they are kept as documentation of the
 # changes, not applied here.
 VENDOR="$SCRIPT_DIR/sotkernel/vendor"
-for m in "kernel/libsel4/sel4_arch_include/x86_64/sel4/sel4_arch/syscalls_syscall.h:sotk/sel4_syscalls.h" "kernel/libsel4/include/sel4/constants.h:seL4_TCBFlag_linuxABI" "seL4_libs/libsel4allocman/src/bootstrap.c:allocman/utspace/sotk.h"; do
+for m in "kernel/libsotapi/sot_arch_include/x86_64/sotapi/sot_arch/syscalls_syscall.h:sotk/sot_syscalls.h" "kernel/libsotapi/include/sotapi/constants.h:sot_TCBFlag_linuxABI" "sot_libs/libsotallocman/src/bootstrap.c:allocman/utspace/sotk.h"; do
     grep -q "${m#*:}" "$VENDOR/${m%%:*}" || die "vendor incompleto: falta ${m#*:} en ${m%%:*}"
 done
-log "vendor de seL4 verificado (kernel/libsel4, seL4_libs)."
+log "vendor de seL4 verificado (kernel/libsotapi, sot_libs)."
 
 # --- 5. Python dependencies para el build de seL4 ---
-# `future` no está empaquetado en Fedora 44 como rpm; sel4-deps lo trae
+# `future` no está empaquetado en Fedora 44 como rpm; sotapi-deps lo trae
 # como transitive dep. Si pip mete un PEP 668 break, usamos --break-system-packages
 # explícito porque estamos en --user y no en system site-packages.
 log "Verificando Python deps de seL4..."
 pip3 install --user --upgrade --break-system-packages \
     future \
-    sel4-deps \
+    sotapi-deps \
     camkes-deps \
-    || pip3 install --user --upgrade future sel4-deps camkes-deps \
+    || pip3 install --user --upgrade future sotapi-deps camkes-deps \
     || warn "Algunos pip packages fallaron; el build puede igualmente funcionar."
 
 # --- 6. Sanity ---
 test -f "$SCRIPT_DIR/sotkernel/vendor/kernel/CMakeLists.txt" || die "sotkernel/vendor/kernel ausente."
-test -f "$SCRIPT_DIR/sotkernel/vendor/seL4_libs/CMakeLists.txt" || die "sotkernel/vendor/seL4_libs ausente."
+test -f "$SCRIPT_DIR/sotkernel/vendor/sot_libs/CMakeLists.txt" || die "sotkernel/vendor/sot_libs ausente."
 
 # --- 7. Canonical seL4 layout via symlinks ---
 # The seL4 cmake-tool expects kernel/, tools/cmake-tool/, projects/<lib>/
@@ -273,11 +273,11 @@ log "Materializando layout canónico de seL4 (symlinks)..."
 cd "$SCRIPT_DIR"
 mkdir -p tools projects
 ln -snf sotkernel/vendor/kernel                    kernel
-ln -snf sotkernel/vendor/seL4_tools/cmake-tool/init-build.sh init-build.sh
-ln -snf ../sotkernel/vendor/seL4_tools/cmake-tool tools/cmake-tool
+ln -snf sotkernel/vendor/sot_tools/cmake-tool/init-build.sh init-build.sh
+ln -snf ../sotkernel/vendor/sot_tools/cmake-tool tools/cmake-tool
 ln -snf ../sotkernel/vendor/util_libs             projects/util_libs
-ln -snf ../sotkernel/vendor/seL4_libs             projects/seL4_libs
-ln -snf ../sotkernel/vendor/sel4runtime           projects/sel4runtime
+ln -snf ../sotkernel/vendor/sot_libs             projects/sot_libs
+ln -snf ../sotkernel/vendor/sotruntime           projects/sotruntime
 ln -snf ../src                                    projects/sotOs
 ln -snf ../sotkernel/compat                       projects/sotk
 
@@ -290,7 +290,7 @@ ln -snf ../sotkernel/compat                       projects/sotk
 #     cp: cannot create symbolic link 'src/': No such file or directory
 #
 # so `just build` cannot get past target 4 of 791 on any tree where musllibc is
-# not already populated in .sel4_cache/ — i.e. on every clean checkout.  A tree
+# not already populated in .sot_cache/ — i.e. on every clean checkout.  A tree
 # that has built before hides this completely, because the cache short-circuits
 # the musllibc build entirely.  Every other projects/* entry is consumed as a
 # CMake subdirectory and is fine as a symlink; only this one is copied.
@@ -309,6 +309,9 @@ if [[ -L projects/musllibc || ! -f projects/.musllibc.rev ]] ||
     # needs the source, not the history.
     rm -rf projects/musllibc/.git
     printf '%s' "$musl_rev" > projects/.musllibc.rev
+    # the build glue of musllibc names the vendored libraries by their old brand: apply the same renames (sotkernel/tools/rename_brand.py)
+    python3 sotkernel/tools/rename_brand.py --files projects/musllibc/CMakeLists.txt projects/musllibc/Findmusllibc.cmake \
+        || die "no se pudo renombrar la marca en projects/musllibc"
     log "projects/musllibc materializado como directorio real (${musl_rev:0:12})"
 else
     log "projects/musllibc ya materializado en ${musl_rev:0:12}, omitiendo."

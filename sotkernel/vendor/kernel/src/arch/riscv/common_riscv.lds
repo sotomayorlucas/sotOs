@@ -13,7 +13,7 @@ ENTRY(_start)
 #include <config.h>
 #define __ASSEMBLER__
 #include <hardware.h>
-#include <sel4/plat/api/constants.h>
+#include <sotapi/plat/api/constants.h>
 #include <plat/machine/devices_gen.h>
 
 KERNEL_OFFSET = KERNEL_ELF_BASE_RAW - KERNEL_ELF_PADDR_BASE_RAW;

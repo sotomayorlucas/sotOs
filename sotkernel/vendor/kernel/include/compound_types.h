@@ -26,6 +26,6 @@ typedef struct pte_range pte_range_t;
 typedef cte_t *cte_ptr_t;
 
 struct extra_caps {
-    cte_ptr_t excaprefs[seL4_MsgMaxExtraCaps];
+    cte_ptr_t excaprefs[sot_MsgMaxExtraCaps];
 };
 typedef struct extra_caps extra_caps_t;

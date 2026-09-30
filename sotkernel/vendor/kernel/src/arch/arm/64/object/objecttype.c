@@ -16,11 +16,11 @@
 bool_t Arch_isFrameType(word_t type)
 {
     switch (type) {
-    case seL4_ARM_SmallPageObject:
+    case sot_ARM_SmallPageObject:
         return true;
-    case seL4_ARM_LargePageObject:
+    case sot_ARM_LargePageObject:
         return true;
-    case seL4_ARM_HugePageObject:
+    case sot_ARM_HugePageObject:
         return true;
     default:
         return false;
@@ -38,7 +38,7 @@ deriveCap_ret_t Arch_deriveCap(cte_t *slot, cap_t cap)
             ret.status = EXCEPTION_NONE;
         } else {
             userError("Deriving a VSpace cap without an assigned ASID");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -50,7 +50,7 @@ deriveCap_ret_t Arch_deriveCap(cte_t *slot, cap_t cap)
             ret.status = EXCEPTION_NONE;
         } else {
             userError("Deriving a PT cap without an assigned ASID");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -122,7 +122,7 @@ cap_t CONST Arch_updateCapData(bool_t preserve, word_t data, cap_t cap)
 #endif
 }
 
-cap_t CONST Arch_maskCapRights(seL4_CapRights_t cap_rights_mask, cap_t cap)
+cap_t CONST Arch_maskCapRights(sot_CapRights_t cap_rights_mask, cap_t cap)
 {
     if (cap_get_capType(cap) == cap_frame_cap) {
         vm_rights_t vm_rights;
@@ -345,18 +345,18 @@ bool_t CONST Arch_sameObjectAs(cap_t cap_a, cap_t cap_b)
 word_t Arch_getObjectSize(word_t t)
 {
     switch (t) {
-    case seL4_ARM_SmallPageObject:
+    case sot_ARM_SmallPageObject:
         return ARMSmallPageBits;
-    case seL4_ARM_LargePageObject:
+    case sot_ARM_LargePageObject:
         return ARMLargePageBits;
-    case seL4_ARM_HugePageObject:
+    case sot_ARM_HugePageObject:
         return ARMHugePageBits;
-    case seL4_ARM_PageTableObject:
-        return seL4_PageTableBits;
-    case seL4_ARM_VSpaceObject:
-        return seL4_VSpaceBits;
+    case sot_ARM_PageTableObject:
+        return sot_PageTableBits;
+    case sot_ARM_VSpaceObject:
+        return sot_VSpaceBits;
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
-    case seL4_ARM_VCPUObject:
+    case sot_ARM_VCPUObject:
         return VCPU_SIZE_BITS;
 #endif
     default:
@@ -368,7 +368,7 @@ word_t Arch_getObjectSize(word_t t)
 cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t deviceMemory)
 {
     switch (t) {
-    case seL4_ARM_SmallPageObject:
+    case sot_ARM_SmallPageObject:
         if (deviceMemory) {
             /** AUXUPD: "(True, ptr_retyps 1
                      (Ptr (ptr_val \<acute>regionBase) :: user_data_device_C ptr))" */
@@ -394,7 +394,7 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    !!deviceMemory         /* capFIsDevice */
                );
 
-    case seL4_ARM_LargePageObject:
+    case sot_ARM_LargePageObject:
         if (deviceMemory) {
             /** AUXUPD: "(True, ptr_retyps (2^9)
                      (Ptr (ptr_val \<acute>regionBase) :: user_data_device_C ptr))" */
@@ -420,7 +420,7 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    !!deviceMemory         /* capFIsDevice */
                );
 
-    case seL4_ARM_HugePageObject:
+    case sot_ARM_HugePageObject:
         if (deviceMemory) {
             /** AUXUPD: "(True, ptr_retyps (2^18)
                      (Ptr (ptr_val \<acute>regionBase) :: user_data_device_C ptr))" */
@@ -445,12 +445,12 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    VMReadWrite,           /* capFVMRights */
                    !!deviceMemory         /* capFIsDevice */
                );
-    case seL4_ARM_VSpaceObject:
+    case sot_ARM_VSpaceObject:
         /** AUXUPD: "(True, ptr_retyps 1
               (Ptr (ptr_val \<acute>regionBase) :: (pte_C[vs_array_len]) ptr))" */
         /** GHOSTUPD: "(True, gs_new_pt_t VSRootPT_T (ptr_val \<acute>regionBase))" */
         cleanCacheRange_PoU((word_t)regionBase,
-                            (word_t)regionBase + MASK(seL4_VSpaceBits),
+                            (word_t)regionBase + MASK(sot_VSpaceBits),
                             addrFromPPtr(regionBase));
 #ifdef CONFIG_ARM_SMMU
         return cap_vspace_cap_new(
@@ -466,12 +466,12 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    0                      /* capVSIsMapped   */
                );
 #endif /*!CONFIG_ARM_SMMU*/
-    case seL4_ARM_PageTableObject:
+    case sot_ARM_PageTableObject:
         /** AUXUPD: "(True, ptr_retyps 1
               (Ptr (ptr_val \<acute>regionBase) :: (pte_C[pt_array_len]) ptr))" */
         /** GHOSTUPD: "(True, gs_new_pt_t NormalPT_T (ptr_val \<acute>regionBase))" */
         cleanCacheRange_PoU((word_t)regionBase,
-                            (word_t)regionBase + MASK(seL4_PageTableBits),
+                            (word_t)regionBase + MASK(sot_PageTableBits),
                             addrFromPPtr(regionBase));
         return cap_page_table_cap_new(
                    asidInvalid,           /* capPTMappedASID    */
@@ -481,7 +481,7 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                );
 
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
-    case seL4_ARM_VCPUObject:
+    case sot_ARM_VCPUObject:
         /** AUXUPD: "(True, ptr_retyp
           (Ptr (ptr_val \<acute>regionBase) :: vcpu_C ptr))" */
         vcpu_init(VCPU_PTR(regionBase));

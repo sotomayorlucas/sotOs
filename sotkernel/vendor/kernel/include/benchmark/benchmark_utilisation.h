@@ -8,8 +8,8 @@
 
 #include <config.h>
 #include <arch/benchmark.h>
-#include <sel4/benchmark_utilisation_types.h>
-#include <sel4/arch/constants.h>
+#include <sotapi/benchmark_utilisation_types.h>
+#include <sotapi/arch/constants.h>
 #include <model/statedata.h>
 
 #ifdef CONFIG_BENCHMARK_TRACK_UTILISATION

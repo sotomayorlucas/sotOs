@@ -647,7 +647,7 @@ static procd_reply_t procd_clone_fork_like(const procd_request_t *req) {
     /* CLONE_VFORK · caller suspends until child does exec/exit.  Procd
      * publishes a second PROC_BORN event with the 0xFF000000 high-byte
      * marker so orch (the only TCB-suspending authority) can find this slot and
-     * apply seL4_TCB_Suspend on the parent.  PR 14 scope reduction ·
+     * apply sot_TCB_Suspend on the parent.  PR 14 scope reduction ·
      * we just record the intent; the resume side rides on the
      * existing wait4 / SIGCHLD path that already runs at child
      * exec/exit. */
@@ -947,19 +947,19 @@ procd_reply_t procd_handle_thread_exit(const procd_request_t *req) {
 /* Who may mutate tier / rebind functors. Both are trusted system components;
  * the value of naming them is that a THIRD caller cannot appear by acquiring a
  * badge, and that the log says which one acted. */
-static int principal_may_set_tier(seL4_Word badge)
+static int principal_may_set_tier(sot_Word badge)
 {
     return badge == BADGE_PRINCIPAL_ANOMALY || badge == BADGE_PRINCIPAL_ORCH;
 }
 
-static const char *principal_name(seL4_Word badge)
+static const char *principal_name(sot_Word badge)
 {
     if (badge == BADGE_PRINCIPAL_ANOMALY) return "anomaly";
     if (badge == BADGE_PRINCIPAL_ORCH)    return "orch";
     return "unknown";
 }
 
-procd_reply_t procd_handle_set_tier(seL4_Word badge, const procd_request_t *req,
+procd_reply_t procd_handle_set_tier(sot_Word badge, const procd_request_t *req,
                                       uint32_t new_tier_arg) {
     if (!principal_may_set_tier(badge)) {
         procd_event_ring_t *ring = procd_shm_ring();
@@ -1122,7 +1122,7 @@ procd_reply_t procd_handle_set_robust(const procd_request_t *req) {
  *   - REBIND_FUNCTOR mutates functors only; tier is preserved.
  *
  * On success publishes EV_FUNCTOR_REBOUND only (no EV_TIER_CHANGED). */
-procd_reply_t procd_handle_rebind_functor(seL4_Word badge,
+procd_reply_t procd_handle_rebind_functor(sot_Word badge,
                                             const procd_request_t *req,
                                             uint32_t new_fs,
                                             uint32_t new_net,

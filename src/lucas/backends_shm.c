@@ -4,7 +4,7 @@
  * Mounted at prefix "/dev/shm".  Backs shm_open(name, ...) / shm_unlink(name)
  * by maintaining a pool of named, page-allocated in-memory objects.  Each
  * named object owns a single 4 KiB frame (vka_alloc_frame) and is mapped
- * into the orch's parent vspace (sel4utils_dup_and_map) so read/write ops
+ * into the orch's parent vspace (sotutils_dup_and_map) so read/write ops
  * touch it as a plain byte buffer.
  *
  * -1 scope (this commit):
@@ -32,7 +32,7 @@
 #include "state.h"
 #include <lucas/linux_abi.h>
 
-#include <sel4utils/mapping.h>
+#include <sotutils/mapping.h>
 #include <vka/object.h>
 #include <stdio.h>
 #include <string.h>
@@ -138,8 +138,8 @@ static vspace_t *g_parent_vspace = NULL;
 static void release_object(shm_object_t *obj) {
     if (!obj->in_use) return;
     if (obj->local_map && g_vka && g_parent_vspace) {
-        sel4utils_unmap_dup(g_vka, g_parent_vspace,
-                             obj->local_map, seL4_PageBits);
+        sotutils_unmap_dup(g_vka, g_parent_vspace,
+                             obj->local_map, sot_PageBits);
     }
     obj->local_map = NULL;
     if (obj->frame_obj.cptr != 0 && g_vka) {
@@ -209,7 +209,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         shm_object_t *obj = &g_objects[slot];
         memset(obj, 0, sizeof(*obj));
 
-        int err = vka_alloc_frame(st->vka, seL4_PageBits, &obj->frame_obj);
+        int err = vka_alloc_frame(st->vka, sot_PageBits, &obj->frame_obj);
         if (err) {
             printf("[shm] vka_alloc_frame failed (err=%d) for '%s'\n", err, name);
             memset(obj, 0, sizeof(*obj));
@@ -218,12 +218,12 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
 
         /* Map the frame into the orch's parent vspace so we can memcpy
          * directly via obj->local_map.  This is the pattern used in
-         * lucas_copy_from_client / lucas_copy_to_client (sel4utils_dup_and_map). */
-        obj->local_map = sel4utils_dup_and_map(st->vka, st->parent_vspace,
+         * lucas_copy_from_client / lucas_copy_to_client (sotutils_dup_and_map). */
+        obj->local_map = sotutils_dup_and_map(st->vka, st->parent_vspace,
                                                 obj->frame_obj.cptr,
-                                                seL4_PageBits);
+                                                sot_PageBits);
         if (!obj->local_map) {
-            printf("[shm] sel4utils_dup_and_map failed for '%s'\n", name);
+            printf("[shm] sotutils_dup_and_map failed for '%s'\n", name);
             vka_free_object(st->vka, &obj->frame_obj);
             memset(obj, 0, sizeof(*obj));
             return -12;                        /* -ENOMEM */

@@ -2,9 +2,9 @@
  * sotOs · orchestrator · shared fault EP loop (L3b-T1).
  *
  * orch_fault_loop runs in orch's main thread after all sotBoxes have been
- * initialised.  It calls seL4_NBRecv on the shared fault EP (non-blocking
+ * initialised.  It calls sot_NBRecv on the shared fault EP (non-blocking
  * busy-poll: when no fault is pending it drives sotnet_poll + tcp_timer_tick
- * + seL4_Yield to keep the inbound TCP stack live), reads the badge to
+ * + sot_Yield to keep the inbound TCP stack live), reads the badge to
  * identify the faulting sotBox, and dispatches to lucas_handle_one_fault.
  *
  * Badge encoding (set by client_setup.c via vka_cnode_mint):
@@ -18,7 +18,7 @@
  * deliberately leaves a resident helper behind.  Wine is the case that forced
  * this: `wine hello_crt.exe` spawns the loader AND wineserver, the loader runs
  * the PE and exits, and wineserver — being a daemon — parks in epoll forever.
- * alive_count therefore never reaches 0, the handler's post-loop seL4_Reply
+ * alive_count therefore never reaches 0, the handler's post-loop sot_Reply
  * never runs, and the operator console never gets its prompt back: measured as
  * a dead console for the rest of the boot, with the guest silent except for
  * `[epoll] PARK pid=<wineserver>`.  orch_fault_loop_set_owner_pid() lets such a
@@ -34,14 +34,14 @@
 #include <orch/proto.h>          /* ORCH_OP_SOTCTL · operator shell op labels */
 #include <sotabi/proto.h>        /* SOTABI_OP_SESSIONS · sotctl default view */
 #include <lucas/syscalls.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <vka/capops.h>
 #include <stdio.h>
 #include <sottrace/trace.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 
 /* Defined in lucas/fault_loop.c (part of sotOs-lucas static lib). */
-extern int lucas_handle_one_fault(lucas_state_t *st, seL4_MessageInfo_t info);
+extern int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info);
 
 /* L3b-T2: declared in sotbox.h · forward-declare here for clarity. */
 extern int sotbox_try_wakeup_waiter(int exited_pid, int exit_code);
@@ -92,7 +92,7 @@ extern int  g_bbsh_exit_f12;   /* set when this loop exits because of F12 (vs a 
  * command-window poll of shell_ep is suspended, so an operator `sotctl` would hang.
  * This loop polls shell_ep too and services the truth-plane (ORCH_OP_SOTCTL) so the
  * operator can OBSERVE + set egress policy WHILE the attacker is active. */
-extern seL4_CPtr g_orch_shell_ep;
+extern sot_CPtr g_orch_shell_ep;
 extern int       g_sotctl_op;
 extern uint32_t  g_sotctl_arg;
 extern bool      g_ssh_shell_active;   /* gate: poll shell_ep only during a live SSH session */
@@ -140,7 +140,7 @@ static void fl_note_reap(lucas_state_t *st) {
 /* Tear down every sotBox the finished session left resident, using the SAME
  * teardown the F12 path uses (record_exit → drop reply cap → destroy → free →
  * release fork storage).  That drives alive_count to 0, so the caller's loop
- * ends through its natural condition — the door whose post-loop seL4_Reply
+ * ends through its natural condition — the door whose post-loop sot_Reply
  * actually reaches sotShell.
  *
  * SCOPE · this reaps every live box, not a descendant subtree, because the
@@ -181,7 +181,7 @@ static void fl_reap_session_remnants(void) {
 static uint64_t g_loop_pass, g_loop_idle, g_loop_fault, g_loop_first_ms;
 static int      g_loop_reported;
 
-void orch_fault_loop(seL4_CPtr shared_ep) {
+void orch_fault_loop(sot_CPtr shared_ep) {
     printf("[orch] orch_fault_loop entering · shared_ep=%lu · alive=%d\n",
            (unsigned long)shared_ep, sotbox_alive_count());
 
@@ -254,21 +254,21 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             }
         }
 
-        seL4_Word badge = 0;
+        sot_Word badge = 0;
         sottrace_drain_to_serial();          /* gated: no-op unless g_trace_live */
         /* INSTRUMENTATION · the invalid-capability invocation happens between a
          * thread retiring and the next receive, and six diagnoses reached by
          * reading code have been wrong.  Trace the caps this loop invokes. */
-        if (shared_ep == 0 || shared_ep == (seL4_CPtr)-1)
+        if (shared_ep == 0 || shared_ep == (sot_CPtr)-1)
             printf("[captrace] fault_loop/NBRecv(shared_ep) cap=0x%lx  <<< BAD\n",
                    (unsigned long)shared_ep);
-        seL4_MessageInfo_t info = seL4_NBRecv(shared_ep, &badge);
+        sot_MessageInfo_t info = sot_NBRecv(shared_ep, &badge);
         if (!g_loop_reported) { if (badge == 0) g_loop_idle++; else g_loop_fault++; }
 
         if (badge == 0) {
             /* v1 · no fault pending · operator/input housekeeping only (the inbound TCP
              * pump, reaper and in_p2c drain were hoisted above so a fault storm can't
-             * starve them).  seL4_Yield keeps this a cooperative busy-poll. */
+             * starve them).  sot_Yield keeps this a cooperative busy-poll. */
             kbd_poll();                      /* continuous input: keys flow into the ring */
             mouse_poll();                    /* continuous input: cursor moves even when idle */
             { extern void gpu_flush_if_dirty(void);   /* coalesced present · one full-screen
@@ -303,21 +303,21 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
              * NBRecv stays valid); any other op gets a benign error reply so the
              * operator's Call returns instead of hanging (retry after the session). */
             if (g_orch_shell_ep != 0 && g_ssh_shell_active) {
-                seL4_Word op_badge = 0;
-                if (g_orch_shell_ep == (seL4_CPtr)-1)
+                sot_Word op_badge = 0;
+                if (g_orch_shell_ep == (sot_CPtr)-1)
                     printf("[captrace] fault_loop/NBRecv(shell_ep) cap=0x%lx  <<< BAD\n",
                            (unsigned long)g_orch_shell_ep);
-                seL4_MessageInfo_t op_info = seL4_NBRecv(g_orch_shell_ep, &op_badge);
+                sot_MessageInfo_t op_info = sot_NBRecv(g_orch_shell_ep, &op_badge);
                 if (op_badge != 0) {
-                    seL4_Word op = seL4_MessageInfo_get_label(op_info);
+                    sot_Word op = sot_MessageInfo_get_label(op_info);
                     if (op == ORCH_OP_SOTCTL) {
-                        seL4_Word len = seL4_MessageInfo_get_length(op_info);
-                        g_sotctl_op  = (len >= 2) ? (int)seL4_GetMR(1) : SOTABI_OP_SESSIONS;
-                        g_sotctl_arg = (len >= 3) ? (uint32_t)seL4_GetMR(2) : 0;
+                        sot_Word len = sot_MessageInfo_get_length(op_info);
+                        g_sotctl_op  = (len >= 2) ? (int)sot_GetMR(1) : SOTABI_OP_SESSIONS;
+                        g_sotctl_arg = (len >= 3) ? (uint32_t)sot_GetMR(2) : 0;
                         orch_spawn_sotctl_pool();
-                        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+                        sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
                     } else {
-                        seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));  /* busy · not serviceable mid-attacker */
+                        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));  /* busy · not serviceable mid-attacker */
                     }
                 }
             }
@@ -329,7 +329,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
                  * returns via its NATURAL condition — that is the path whose
                  * reply-to-sotShell works.  A bare `break` returns through a
                  * different door (last op was an empty NBRecv) and the bbsh
-                 * handler's post-loop seL4_Reply never reaches sotShell. */
+                 * handler's post-loop sot_Reply never reaches sotShell. */
                 lucas_state_t *prim = sotbox_get_slot(0);   /* NULL when slot free */
                 if (prim) {
                     int slot = prim->slot_index;
@@ -345,7 +345,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
             lucas_timer_resume_parked();     /* wake a box whose nanosleep is up */
             lucas_futex_timeout_scan();      /* -ETIMEDOUT for expired futex waits */
             orch_ssh_shell_kick_out();       /* wake net-synth to pump busybox stdout */
-            seL4_Yield();
+            sot_Yield();
             continue;
         }
 
@@ -353,7 +353,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
         if (!st) {
             printf("[orch] orch_fault_loop: unknown badge=%lu · ignored\n",
                    (unsigned long)badge);
-            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
             continue;
         }
 
@@ -366,7 +366,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
         if (result == -2) {
             /* L3b-T2: wait4 DEFERRED · sotBox is parked with a saved reply
              * cap.  Do NOT reply (handler already skipped it), do NOT free
-             * the slot.  Just loop back to seL4_Recv.
+             * the slot.  Just loop back to sot_Recv.
              * alive_count() still includes this sotBox so the loop continues. */
             FL_TRACE("[orch] sotbox pid=%d wait4 DEFERRED · loop continues\n",
                      st->synthetic_pid);
@@ -374,7 +374,7 @@ void orch_fault_loop(seL4_CPtr shared_ep) {
         }
         if (result == -3) {
             /* L3b-T3: execve REPLY_RAW · handler reset registers and already
-             * called seL4_Reply.  sotBox is live with a new image; keep looping. */
+             * called sot_Reply.  sotBox is live with a new image; keep looping. */
             FL_TRACE("[orch] sotbox pid=%d execve REPLY_RAW · new image running\n",
                      st->synthetic_pid);
             continue;

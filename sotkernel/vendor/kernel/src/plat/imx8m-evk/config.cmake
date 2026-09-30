@@ -13,7 +13,7 @@ if(KernelPlatformImx8mq-evk
    OR KernelPlatformImx8mm-evk
    OR KernelPlatformImx8mp-evk
 )
-    declare_seL4_arch(aarch64 aarch32)
+    declare_sot_arch(aarch64 aarch32)
     if(KernelPlatformImx8mq-evk)
         config_set(KernelPlatImx8mq PLAT_IMX8MQ ON)
     endif()
@@ -55,7 +55,7 @@ if(KernelPlatformImx8mq-evk
     )
     list(APPEND KernelDTSList "tools/dts/${KernelPlatform}.dts")
     list(APPEND KernelDTSList "src/plat/imx8m-evk/overlay-${KernelPlatform}.dts")
-    if(KernelSel4ArchAarch32)
+    if(KernelSotArchAarch32)
         list(APPEND KernelDTSList "src/plat/imx8m-evk/overlay-imx8m-32bit.dts")
     endif()
     declare_default_headers(

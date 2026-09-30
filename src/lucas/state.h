@@ -19,13 +19,13 @@
 #include <lucas/unveil.h>
 #include <lucas/functor.h>
 #include <lucas/linux_abi.h>   /* struct lx_termios / lx_winsize (per-session tty state) */
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <lucas/vma_table.h>
 #include <vka/vka.h>
 #include <vka/object.h>   /* P2a · vka_object_t (owned-object capture for teardown) */
 #include <vspace/vspace.h>
 #include <simple/simple.h>
-#include <sel4utils/vspace.h>
+#include <sotutils/vspace.h>
 #include <lucas/vfs.h>
 
 /* Forward declaration so lucas_fd_t can hold a pipe pointer without
@@ -135,14 +135,14 @@ typedef enum {
 #define LUCAS_EXEC_ENVP_BYTES  (16u * 1024u)
 /* Defence in depth only — NOT the fix for anything observed.
  *
- * sel4utils marks a reserved-but-unbacked page with RESERVED (UINTPTR_MAX).  I
+ * sotutils marks a reserved-but-unbacked page with RESERVED (UINTPTR_MAX).  I
  * believed vspace_get_cap could return that marker and that invoking it was the
  * source of
  *
  *   seL4 [handleInvocation]: Invocation of invalid cap #18446744073709551615
  *
- * because the number IS UINTPTR_MAX.  It is not: sel4utils_get_cap maps RESERVED
- * to 0 before returning (libsel4utils/src/vspace/vspace.c), so every caller
+ * because the number IS UINTPTR_MAX.  It is not: sotutils_get_cap maps RESERVED
+ * to 0 before returning (libsotutils/src/vspace/vspace.c), so every caller
  * already sees 0 for a reserved page and this predicate can never fire.  The
  * matching value was a coincidence I read as evidence, and the bug it was
  * supposed to explain is still open.
@@ -150,9 +150,9 @@ typedef enum {
  * Kept because it costs nothing and states the invariant explicitly if the
  * library's behaviour ever changes — but it fixes nothing today, and the commit
  * that claimed otherwise is corrected in docs/gvisor-oracle-findings.md. */
-static inline int lucas_is_real_frame(seL4_CPtr cap)
+static inline int lucas_is_real_frame(sot_CPtr cap)
 {
-    return cap != 0 && cap != (seL4_CPtr)UINTPTR_MAX;
+    return cap != 0 && cap != (sot_CPtr)UINTPTR_MAX;
 }
 
 /* LIMITE CONOCIDO · el PATH_MAX de Linux son 4096, este son 256.
@@ -222,7 +222,7 @@ static inline int lucas_is_real_frame(seL4_CPtr cap)
  *
  * Address choice: must be in x86_64 PML4 entry 0-254 (below 0x7f8000000000).
  * seL4Utils pre-marks top-level entry 255+ as RESERVED in every fresh client
- * vspace (common_init_post_bootstrap, KERNEL_RESERVED_START = seL4_UserTop =
+ * vspace (common_init_post_bootstrap, KERNEL_RESERVED_START = sot_UserTop =
  * 0x7ffffffff000 → PML4 entry 255), so any address ≥ 0x7f8000000000 causes
  * vspace_reserve_range_at to fail.  0x7f5000000000 (PML4 entry 254) is far
  * above all user regions and looks like a plausible shared-library address.
@@ -355,7 +355,7 @@ typedef struct lucas_fd {
      * General AF_UNIX stays out of scope; this records only the compositor
      * path and route cap captured by orch bootstrap. */
     uint8_t            wayland_connected;
-    seL4_CPtr          wayland_route_ep;
+    sot_CPtr          wayland_route_ep;
     char               unix_path[108];
     /* WINE-M1 · Phase 4 · general AF_UNIX rendezvous (wineserver IPC).  A
      * socket fd is EITHER a listener (unix_listener_idx1>0 → g_unix_listeners)
@@ -470,7 +470,7 @@ typedef struct lucas_lazy_region {
     uintptr_t        vend;       /* page-aligned span end (exclusive) */
     uint64_t         file_off;   /* file offset mapped at vstart */
     uint64_t         file_len;   /* bytes of real file content (rest = zero) */
-    seL4_CapRights_t rights;     /* rights to map backed pages with */
+    sot_CapRights_t rights;     /* rights to map backed pages with */
     reservation_t    res;        /* the span reservation (for new_pages) */
     const void      *mount;      /* pinned vfs_mount_t* (survives fd close) */
     void            *handle;     /* pinned backend handle */
@@ -529,18 +529,18 @@ typedef struct {
     uint64_t gs_base;     /* su TEB · uno por hilo */
     /* BANDERAS DE TCB QUE SE PONEN ANTES DE REANUDAR.
      *
-     * `seL4_TCBFlag_compat32` (daVE Hito 7) cambia el MODO del procesador, y
-     * ponerlo despues de `seL4_TCB_Resume` seria una carrera que gana el
+     * `sot_TCBFlag_compat32` (daVE Hito 7) cambia el MODO del procesador, y
+     * ponerlo despues de `sot_TCB_Resume` seria una carrera que gana el
      * hilo: correria sus primeras instrucciones decodificadas con el ancho
      * equivocado, y el fallo no pareceria un fallo — pareceria codigo que
      * hace otra cosa.  Por eso viaja con el arranque y no despues. */
     uint32_t tcb_flags;
 } lucas_thread_start_t;
-/* PROTPRES · ranges whose mapping rights are NOT the default seL4_ReadWrite.
+/* PROTPRES · ranges whose mapping rights are NOT the default sot_ReadWrite.
  *
  * fork() copies the parent's pages into a fresh child vspace, and it had no way
  * to know what the guest had asked for: src/orch/fork.c reserved every region
- * with seL4_ReadWrite unconditionally, so a PROT_NONE page came back readable
+ * with sot_ReadWrite unconditionally, so a PROT_NONE page came back readable
  * in the child and a read-only one came back WRITABLE. Any mprotect hardening
  * was bypassable by forking, in two lines from the guest. Measured with
  * src/test/sotOs-protnone: a child that maps its own PROT_NONE page dies
@@ -560,7 +560,7 @@ typedef struct lucas_prot_range {
     bool             in_use;
     uintptr_t        vstart;     /* page-aligned span start */
     uintptr_t        vend;       /* page-aligned span end (exclusive) */
-    seL4_CapRights_t rights;     /* what the guest asked for, as caprights */
+    sot_CapRights_t rights;     /* what the guest asked for, as caprights */
 } lucas_prot_range_t;
 
 typedef struct lucas_state {
@@ -570,13 +570,13 @@ typedef struct lucas_state {
     vspace_t   *parent_vspace;   /* root's vspace · used for copy ops */
 
     /* Client-specific caps and address space (owned by lucas). */
-    seL4_CPtr   client_tcb;
-    seL4_CPtr   client_vspace;
-    seL4_CPtr   client_cnode;
-    seL4_CPtr   fault_ep;
-    seL4_CPtr   client_ipc_buffer_frame;
+    sot_CPtr   client_tcb;
+    sot_CPtr   client_vspace;
+    sot_CPtr   client_cnode;
+    sot_CPtr   fault_ep;
+    sot_CPtr   client_ipc_buffer_frame;
     vspace_t    client_vspace_abs;
-    sel4utils_alloc_data_t client_vspace_data;
+    sotutils_alloc_data_t client_vspace_data;
 
     /* P2a · the untyped arena this sotbox allocates from; revoked wholesale at
      * reap.  NULL for sotboxes not yet arena-backed (fork children · slots>=1). */
@@ -602,7 +602,7 @@ typedef struct lucas_state {
      * esta en un lado es el que nadie quita. */
     uintptr_t   dave_entry_rcx;
     /* Base de GS · en x64 Windows el TEB vive en `gs:0`, no en fs como en
-     * Linux.  seL4 lo expone en seL4_UserContext.gs_base, asi que hay que
+     * Linux.  seL4 lo expone en sot_UserContext.gs_base, asi que hay que
      * escribir el contexto COMPLETO (20 palabras) y no las 18 de siempre. */
     uintptr_t   dave_gs_base;
     /* …y la de FS · el TEB de 32 bits vive ahi.  Son DOS campos y no uno con
@@ -641,7 +641,7 @@ typedef struct lucas_state {
     #define LUCAS_DYN_BRK_BASE     0x180000000UL   /* 6 GiB · dynamic brk */
     /* N3/D3 · lazy file-backed mmap regions (the .so spans · backed on-fault). */
     lucas_lazy_region_t lazy_regions[LUCAS_MAX_LAZY_REGIONS];
-    /* PROTPRES · spans whose rights differ from seL4_ReadWrite · consulted by
+    /* PROTPRES · spans whose rights differ from sot_ReadWrite · consulted by
      * fork so the child inherits the guest's protections instead of RW. */
     lucas_prot_range_t  prot_ranges[LUCAS_MAX_PROT_RANGES];
     unsigned            prot_overflow;   /* spans we could not record (honest) */
@@ -655,8 +655,8 @@ typedef struct lucas_state {
      * non-fixed mmap never lands inside a reserved-but-uncommitted Windows range. */
     /* Ranges the client has explicitly made INACCESSIBLE with mprotect(PROT_NONE).
      *
-     * seL4 maps those pages with seL4_NoRights, which stops the CLIENT — but
-     * orch reaches a frame through its OWN mapping (sel4utils_dup_and_map), so
+     * seL4 maps those pages with sot_NoRights, which stops the CLIENT — but
+     * orch reaches a frame through its OWN mapping (sotutils_dup_and_map), so
      * lucas_copy_to_client wrote straight through a PROT_NONE page as if it were
      * writable.  Linux's copy_to_user would return EFAULT.
      *
@@ -729,7 +729,7 @@ typedef struct lucas_state {
      * achiques aunque no los ejecutara ("shrink not supported"): malloc libera
      * la cola del heap, brk_top baja, la reserva del vspace sigue donde
      * estaba, y el proximo crecimiento intenta reservar un rango QUE YA ES
-     * SUYO.  sel4utils contesta "Range not available" y brk devuelve ENOMEM
+     * SUYO.  sotutils contesta "Range not available" y brk devuelve ENOMEM
      * para siempre — un heap que se murio de exito.
      *
      * Se vio en MMapTest.NoExceedLimitData, que pide UN BYTE con el limite en
@@ -821,20 +821,20 @@ typedef struct lucas_state {
     uint32_t    procd_slot;
 
     /* L3a-T12: set by sotbox_fork() BEFORE the nested child fault loop
-     * so the outer fault loop uses seL4_Send(saved_reply_cap) instead
-     * of seL4_Reply() (the nested Recvs clobber the reply slot). */
+     * so the outer fault loop uses sot_Send(saved_reply_cap) instead
+     * of sot_Reply() (the nested Recvs clobber the reply slot). */
     int         reply_already_sent;
-    seL4_CPtr   saved_reply_cap;    /* slot to seL4_Send the reply to */
+    sot_CPtr   saved_reply_cap;    /* slot to sot_Send the reply to */
 
     /* L3b-T2: blocking wait4 state machine. */
     volatile sotbox_state_t state;          /* RUNNING by default */
-    seL4_CPtr               waiting_reply_cap;    /* 0 when not waiting (shared by wait4 + pipe) */
+    sot_CPtr               waiting_reply_cap;    /* 0 when not waiting (shared by wait4 + pipe) */
     /* The THREAD parked on waiting_reply_cap.  Paired with it, because the
      * pair is what a wake needs and keeping them apart is how a worker's
      * return value ends up in the main thread's registers.  0 falls back to
      * client_tcb, which is correct in a single-threaded box and was the only
      * thing fourteen of the sixteen waking paths ever used. */
-    seL4_CPtr               waiting_parked_tcb;
+    sot_CPtr               waiting_parked_tcb;
     int                     waiting_for_pid;      /* -1 = any; >0 = specific */
     /* Monotonic milliseconds at which a WAITING_FOR_TIMER box becomes runnable. */
     uint64_t                timer_deadline_ms;
@@ -846,7 +846,7 @@ typedef struct lucas_state {
      * console waiter's saved reply cap -- that thread could then never be
      * woken, and the cap was gone rather than leaked. One slot per waiting
      * PRIMITIVE, not one per sotbox. */
-    seL4_CPtr               timer_reply_cslot;
+    sot_CPtr               timer_reply_cslot;
     /* The TCB that called nanosleep.  NOT client_tcb: a multi-threaded box parks
      * DIFFERENT threads on DIFFERENT primitives at once, and resuming
      * client_tcb would write the sleeper's return value and stepped rip into
@@ -855,7 +855,7 @@ typedef struct lucas_state {
      * through clock_nanosleep, so a threaded script is enough to hit it.  The
      * futex path learned this first (see cur_fault_tcb below and the dpkg-deb
      * note further down); this mirrors it. */
-    seL4_CPtr               timer_parked_tcb;
+    sot_CPtr               timer_parked_tcb;
     uint64_t                waiting_status_vaddr; /* client vaddr for wstatus, or 0 */
 
     /* L3b-T4: pipe-blocking fields. */
@@ -873,8 +873,8 @@ typedef struct lucas_state {
      * could no longer match the parked writer and tar deadlocked.  These fields
      * are touched ONLY by pipe.c, so a sibling thread's futex/wait4 can't lose
      * the pipe wait.  pipe_wait_kind: 0=none, 1=read, 2=write. */
-    seL4_CPtr               pipe_reply_cap;    /* SaveCaller cap for the pipe-parked thread */
-    seL4_CPtr               pipe_parked_tcb;   /* the thread parked on pipe_reply_cap */
+    sot_CPtr               pipe_reply_cap;    /* SaveCaller cap for the pipe-parked thread */
+    sot_CPtr               pipe_parked_tcb;   /* the thread parked on pipe_reply_cap */
     uint8_t                 pipe_wait_kind;     /* 0 none · 1 read · 2 write */
 
     /* TEOREMA 1e-1f · la generalizacion de los dos campos de arriba.
@@ -905,8 +905,8 @@ typedef struct lucas_state {
      * slot permanente reusado para siempre (console_reply_cslot), liberarlo
      * seria un error. */
     struct {
-        seL4_CPtr tcb;          /* el HILO que parkeo · 0 = entrada libre */
-        seL4_CPtr reply_cap;    /* su reply cap guardada con SaveCaller */
+        sot_CPtr tcb;          /* el HILO que parkeo · 0 = entrada libre */
+        sot_CPtr reply_cap;    /* su reply cap guardada con SaveCaller */
         uint8_t   kind;         /* LUCAS_PARK_* · 0 = libre */
         uint8_t   owns_cslot;   /* 1 = liberar al despertar · 0 = permanente */
     } parks[LUCAS_PARKS_MAX];
@@ -968,7 +968,7 @@ typedef struct lucas_state {
     struct lx_termios       cur_termios;
     struct lx_winsize       ws;
     uint8_t                 tty_init;
-    seL4_CPtr               console_reply_cslot; /* 0 = unallocated · ONE reusable reply cslot for console read-park.
+    sot_CPtr               console_reply_cslot; /* 0 = unallocated · ONE reusable reply cslot for console read-park.
                                                   * The arena vka's cspace_free is a NO-OP (reclaimed wholesale by
                                                   * revoke), so a fresh cslot per read-park would exhaust the 768-slot
                                                   * arena on an interactive shell (one read per keystroke). Allocate
@@ -1168,7 +1168,7 @@ typedef struct lucas_state {
      * el otro lado. */
     /* Que proteccion tiene cada rango · ver include/lucas/vma_table.h.
      *
-     * Existe porque fork() copiaba cada region al hijo con seL4_ReadWrite
+     * Existe porque fork() copiaba cada region al hijo con sot_ReadWrite
      * INCONDICIONAL (src/orch/fork.c:102 y :176), sin mirar el prot del padre:
      * despues de un fork toda la proteccion de memoria del proceso
      * desaparecia — W^X, paginas de guarda y mapeos de solo lectura volvian a
@@ -1259,7 +1259,7 @@ typedef struct lucas_state {
      *                     procd-side thread_t.clear_tid_ptr · plumbed
      *                     locally for per-thread exit path. */
     struct {
-        seL4_CPtr  tcb;                 /* 0 = empty slot */
+        sot_CPtr  tcb;                 /* 0 = empty slot */
         uint32_t   procd_tid;           /* tid assigned by procd at clone announce · 0 if not announced */
         uint64_t   robust_list_head;    /* per-thread robust list head ptr · 0 = none registered */
         uint64_t   clear_tid_ptr;       /* per-thread clear_child_tid · 0 = none registered */
@@ -1289,11 +1289,11 @@ typedef struct lucas_state {
     uint64_t  clear_child_tid;
     struct {
         uint64_t  addr;             /* userspace address being waited on */
-        seL4_CPtr reply_cap;        /* saved reply for blocked sotbox */
+        sot_CPtr reply_cap;        /* saved reply for blocked sotbox */
         int       owner_slot;       /* sotbox slot of waiter */
         int       in_use;
         uint32_t  bitset;           /* PR 12 · WAIT_BITSET filter (default ~0u) */
-        seL4_CPtr parked_tcb;       /* the THREAD that called FUTEX_WAIT (NOT
+        sot_CPtr parked_tcb;       /* the THREAD that called FUTEX_WAIT (NOT
                                      * necessarily client_tcb in a multi-thread
                                      * box) · the wake fixup restores ITS regs */
         uint64_t  deadline_ms;      /* monotonic ms at which this wait expires ·
@@ -1310,7 +1310,7 @@ typedef struct lucas_state {
      * lucas_handle_one_fault (the SP-matched faulting thread) before
      * lucas_dispatch_call so a parking syscall (FUTEX_WAIT) can record WHICH
      * thread to restore at wake.  In a single-thread box this == client_tcb. */
-    seL4_CPtr cur_fault_tcb;
+    sot_CPtr cur_fault_tcb;
     int       next_tid;             /* monotonic per-state thread id allocator */
 
     /* === U3 · epoll · owned by io-mux worker === */
@@ -1390,14 +1390,14 @@ typedef struct lucas_state {
     uint32_t    pending_sotfs_hint;
 
     /* P2a · zero-leak teardown ownership flags.
-     * seL4_objects_owned == 1 once sotbox_init / sotbox_fork has fully built
+     * sot_objects_owned == 1 once sotbox_init / sotbox_fork has fully built
      * the client's seL4 objects (vspace + TCB + CNode + IPC frame + fault EP)
      * and resumed the child.  sotbox_destroy() is a no-op unless this is set,
      * so spawn-FAILURE paths (which return before the flag is set) and sibling
      * slots stay safe no-ops.  forked == 1 marks a child built by sotbox_fork:
      * its TEXT frames are cap-COPIES of the LIVE parent's frames, so its vspace
      * must be torn down WITHOUT freeing the shared frame objects (B2). */
-    int         seL4_objects_owned;
+    int         sot_objects_owned;
     int         forked;
 
     /* P2b · anti-DoS fork-bomb containment. */
@@ -1432,20 +1432,20 @@ typedef struct lucas_state {
      *   vfork_parent_tcb   : on the PARENT, the faulting TCB to write rax/rip into. */
     int       vfork_parent_slot1;
     int       vfork_child_pid;
-    seL4_CPtr vfork_parent_tcb;
+    sot_CPtr vfork_parent_tcb;
 } lucas_state_t;
 
 /* --- registro de parks POR HILO (src/lucas/parks.c) ----------------------
  * Ver el comentario de parks[] mas arriba y formal/tla/CSpaceLifecycle.tla.
  * `state` y `waiting_reply_cap` siguen existiendo para los caminos que no
  * migraron; estas funciones son la fuente de verdad para los que si. */
-int  lucas_park_record(lucas_state_t *st, seL4_CPtr tcb, seL4_CPtr reply_cap,
+int  lucas_park_record(lucas_state_t *st, sot_CPtr tcb, sot_CPtr reply_cap,
                        int kind, int owns_cslot);
 int  lucas_park_find(lucas_state_t *st, int kind);
 void lucas_park_clear(lucas_state_t *st, int idx);
 int  lucas_park_wake(lucas_state_t *st, int kind);
 void lucas_parks_release_all(lucas_state_t *st);
-void lucas_parks_forget_cap(lucas_state_t *st, seL4_CPtr cap);
+void lucas_parks_forget_cap(lucas_state_t *st, sot_CPtr cap);
 
 /* --- mascara de señales POR HILO (src/lucas/signals.c) -------------------
  * Devuelve la mascara del hilo que esta faultando: la entrada de

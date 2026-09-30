@@ -17,9 +17,9 @@ target_include_directories(sotos-procd-lib PUBLIC
     ${CMAKE_SOURCE_DIR}/include)
 
 target_link_libraries(sotos-procd-lib
-    sel4
+    sotapi
     muslc
-    sel4_autoconf)
+    sot_autoconf)
 
 # PR 5 · handlers_lifecycle.c lives in the procd ELF (not the shared lib)
 # so the procd-unit test ELF doesn't drag in a printf-using object it
@@ -32,8 +32,8 @@ target_include_directories(sotOs-procd PRIVATE
 target_link_libraries(sotOs-procd
     sotos-procd-lib
     sotos-string
-    sel4
+    sotapi
     muslc
-    sel4muslcsys
-    sel4debug
+    sotmuslcsys
+    sotdebug
     utils)

@@ -63,7 +63,7 @@ enum _register {
 typedef word_t register_t;
 
 enum messageSizes {
-    n_msgRegisters = seL4_FastMessageRegisters,
+    n_msgRegisters = sot_FastMessageRegisters,
     n_frameRegisters = 10,
     n_gpRegisters = 2,
     n_exceptionMessage = 3,
@@ -75,39 +75,39 @@ enum messageSizes {
 
 #define SYSCALL_MESSAGE \
 {    \
-    [seL4_UnknownSyscall_EAX] = EAX,\
-    [seL4_UnknownSyscall_EBX] = EBX,\
-    [seL4_UnknownSyscall_ECX] = ECX,\
-    [seL4_UnknownSyscall_EDX] = EDX,\
-    [seL4_UnknownSyscall_ESI] = ESI,\
-    [seL4_UnknownSyscall_EDI] = EDI,\
-    [seL4_UnknownSyscall_EBP] = EBP,\
-    [seL4_UnknownSyscall_FaultIP] = FaultIP,\
-    [seL4_UnknownSyscall_SP] = ESP,\
-    [seL4_UnknownSyscall_FLAGS] = FLAGS\
+    [sot_UnknownSyscall_EAX] = EAX,\
+    [sot_UnknownSyscall_EBX] = EBX,\
+    [sot_UnknownSyscall_ECX] = ECX,\
+    [sot_UnknownSyscall_EDX] = EDX,\
+    [sot_UnknownSyscall_ESI] = ESI,\
+    [sot_UnknownSyscall_EDI] = EDI,\
+    [sot_UnknownSyscall_EBP] = EBP,\
+    [sot_UnknownSyscall_FaultIP] = FaultIP,\
+    [sot_UnknownSyscall_SP] = ESP,\
+    [sot_UnknownSyscall_FLAGS] = FLAGS\
 }
 
 #define EXCEPTION_MESSAGE \
 {    \
-    [seL4_UserException_FaultIP] = FaultIP,\
-    [seL4_UserException_SP] = ESP,\
-    [seL4_UserException_FLAGS] = FLAGS\
+    [sot_UserException_FaultIP] = FaultIP,\
+    [sot_UserException_SP] = ESP,\
+    [sot_UserException_FLAGS] = FLAGS\
 }
 
 #define TIMEOUT_REPLY_MESSAGE \
 {    \
-    [seL4_TimeoutReply_FaultIP] = FaultIP,\
-    [seL4_TimeoutReply_SP] = ESP,\
-    [seL4_TimeoutReply_FLAGS] = FLAGS,\
-    [seL4_TimeoutReply_EAX] = EAX,\
-    [seL4_TimeoutReply_EBX] = EBX,\
-    [seL4_TimeoutReply_ECX] = ECX,\
-    [seL4_TimeoutReply_EDX] = EDX,\
-    [seL4_TimeoutReply_ESI] = ESI,\
-    [seL4_TimeoutReply_EDI] = EDI,\
-    [seL4_TimeoutReply_EBP] = EBP,\
-    [seL4_TimeoutReply_FS_BASE] = FS_BASE,\
-    [seL4_TimeoutReply_GS_BASE] = GS_BASE,\
+    [sot_TimeoutReply_FaultIP] = FaultIP,\
+    [sot_TimeoutReply_SP] = ESP,\
+    [sot_TimeoutReply_FLAGS] = FLAGS,\
+    [sot_TimeoutReply_EAX] = EAX,\
+    [sot_TimeoutReply_EBX] = EBX,\
+    [sot_TimeoutReply_ECX] = ECX,\
+    [sot_TimeoutReply_EDX] = EDX,\
+    [sot_TimeoutReply_ESI] = ESI,\
+    [sot_TimeoutReply_EDI] = EDI,\
+    [sot_TimeoutReply_EBP] = EBP,\
+    [sot_TimeoutReply_FS_BASE] = FS_BASE,\
+    [sot_TimeoutReply_GS_BASE] = GS_BASE,\
 }
 
 extern const register_t msgRegisters[];

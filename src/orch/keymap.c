@@ -6,9 +6,9 @@
 #include <vka/vka.h>
 #include <vka/object.h>
 #include <vka/capops.h>
-#include <sel4utils/mapping.h>
-#include <sel4utils/vspace.h>
-#include <sel4utils/process.h>   /* SEL4UTILS_PD_SLOT */
+#include <sotutils/mapping.h>
+#include <sotutils/vspace.h>
+#include <sotutils/process.h>   /* SOTUTILS_PD_SLOT */
 
 extern vka_t *orch_vka(void);
 #define PAGE_4K 4096u
@@ -27,7 +27,7 @@ int orch_keymap_init(const uint8_t *blob, uint32_t len)
     if (nframes > KEYMAP_MAX_FRAMES) { printf("[keymap] %u B too big\n", len); return -1; }
     vka_t *vka = orch_vka();
     for (size_t i = 0; i < nframes; ++i)
-        if (vka_alloc_frame(vka, seL4_PageBits, &g_km.frames[i])) {
+        if (vka_alloc_frame(vka, sot_PageBits, &g_km.frames[i])) {
             printf("[keymap] alloc_frame %zu failed\n", i);
             for (size_t j=0;j<i;++j) vka_free_object(vka,&g_km.frames[j]);
             return -1;
@@ -35,8 +35,8 @@ int orch_keymap_init(const uint8_t *blob, uint32_t len)
     uintptr_t base = KEYMAP_ORCH_VIEW_BASE;
     for (size_t i = 0; i < nframes; ++i) {
         vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        if (sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, g_km.frames[i].cptr,
-                               (void *)(base + i*PAGE_4K), seL4_AllRights, 1, paging, &npaging)) {
+        if (sotutils_map_page(vka, SOTUTILS_PD_SLOT, g_km.frames[i].cptr,
+                               (void *)(base + i*PAGE_4K), sot_AllRights, 1, paging, &npaging)) {
             printf("[keymap] orch self-map frame %zu failed\n", i);
             for (size_t j=0;j<nframes;++j) vka_free_object(vka,&g_km.frames[j]);
             return -1;
@@ -53,22 +53,22 @@ uintptr_t orch_keymap_map_view(vspace_t *cv, uintptr_t base, uint32_t *size)
 {
     if (!g_km.used || !cv) return 0;
     vka_t *vka = orch_vka();
-    static seL4_CPtr ro[KEYMAP_MAX_FRAMES]; static cspacepath_t rop[KEYMAP_MAX_FRAMES]; size_t made = 0;
+    static sot_CPtr ro[KEYMAP_MAX_FRAMES]; static cspacepath_t rop[KEYMAP_MAX_FRAMES]; size_t made = 0;
     for (size_t i=0;i<g_km.nframes;++i) {
         cspacepath_t src; vka_cspace_make_path(vka, g_km.frames[i].cptr, &src);
-        if (vka_cspace_alloc_path(vka,&rop[i]) || vka_cnode_copy(&rop[i],&src,seL4_CanRead)) {
+        if (vka_cspace_alloc_path(vka,&rop[i]) || vka_cnode_copy(&rop[i],&src,sot_CanRead)) {
             printf("[keymap] view copy %zu failed\n", i);
             for (size_t j=0;j<made;++j){ vka_cnode_delete(&rop[j]); vka_cspace_free_path(vka,rop[j]); }
             return 0;
         }
         ro[i]=rop[i].capPtr; made++;
     }
-    reservation_t r = vspace_reserve_range_at(cv,(void*)base,g_km.nframes*PAGE_4K,seL4_CanRead,1);
+    reservation_t r = vspace_reserve_range_at(cv,(void*)base,g_km.nframes*PAGE_4K,sot_CanRead,1);
     if (!r.res) { printf("[keymap] client reserve @0x%lx failed\n", base);
         for (size_t j=0;j<made;++j){ vka_cnode_delete(&rop[j]); vka_cspace_free_path(vka,rop[j]); } return 0; }
-    if (vspace_map_pages_at_vaddr(cv, ro, NULL, (void*)base, g_km.nframes, seL4_PageBits, r)) {
+    if (vspace_map_pages_at_vaddr(cv, ro, NULL, (void*)base, g_km.nframes, sot_PageBits, r)) {
         printf("[keymap] client map @0x%lx failed\n", base);
-        vspace_unmap_pages(cv, (void*)base, g_km.nframes, seL4_PageBits, NULL);
+        vspace_unmap_pages(cv, (void*)base, g_km.nframes, sot_PageBits, NULL);
         vspace_free_reservation(cv, r);
         for (size_t j=0;j<made;++j){ vka_cnode_delete(&rop[j]); vka_cspace_free_path(vka,rop[j]); } return 0; }
     if (size) *size = g_km.size;

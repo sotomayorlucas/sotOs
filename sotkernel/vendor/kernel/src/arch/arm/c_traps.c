@@ -12,7 +12,7 @@
 #include <machine/fpu.h>
 #include <mode/machine/debug.h>
 
-#include <sel4/benchmark_track_types.h>
+#include <sotapi/benchmark_track_types.h>
 #include <benchmark/benchmark_track.h>
 #include <benchmark/benchmark_utilisation.h>
 #include <arch/machine.h>
@@ -76,12 +76,12 @@ static inline void NORETURN c_handle_vm_fault(vm_fault_type_t type)
 
 void VISIBLE NORETURN c_handle_data_fault(void)
 {
-    c_handle_vm_fault(seL4_DataFault);
+    c_handle_vm_fault(sot_DataFault);
 }
 
 void VISIBLE NORETURN c_handle_instruction_fault(void)
 {
-    c_handle_vm_fault(seL4_InstructionFault);
+    c_handle_vm_fault(sot_InstructionFault);
 }
 
 void VISIBLE NORETURN c_handle_interrupt(void)

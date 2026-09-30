@@ -25,7 +25,7 @@ deriveCap_ret_t Arch_deriveCap(cte_t *slot, cap_t cap)
             ret.status = EXCEPTION_NONE;
         } else {
             userError("Deriving an unmapped PT cap");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -55,7 +55,7 @@ cap_t CONST Arch_updateCapData(bool_t preserve, word_t data, cap_t cap)
     return cap;
 }
 
-cap_t CONST Arch_maskCapRights(seL4_CapRights_t cap_rights_mask, cap_t cap)
+cap_t CONST Arch_maskCapRights(sot_CapRights_t cap_rights_mask, cap_t cap)
 {
     if (cap_get_capType(cap) == cap_frame_cap) {
         vm_rights_t vm_rights;
@@ -172,18 +172,18 @@ bool_t CONST Arch_sameObjectAs(cap_t cap_a, cap_t cap_b)
 word_t Arch_getObjectSize(word_t t)
 {
     switch (t) {
-    case seL4_RISCV_4K_Page:
-    case seL4_RISCV_PageTableObject:
-        return seL4_PageBits;
-    case seL4_RISCV_Mega_Page:
-        return seL4_LargePageBits;
+    case sot_RISCV_4K_Page:
+    case sot_RISCV_PageTableObject:
+        return sot_PageBits;
+    case sot_RISCV_Mega_Page:
+        return sot_LargePageBits;
 #if CONFIG_PT_LEVELS > 2
-    case seL4_RISCV_Giga_Page:
-        return seL4_HugePageBits;
+    case sot_RISCV_Giga_Page:
+        return sot_HugePageBits;
 #endif
 #if CONFIG_PT_LEVELS > 3
-    case seL4_RISCV_Tera_Page:
-        return seL4_TeraPageBits;
+    case sot_RISCV_Tera_Page:
+        return sot_TeraPageBits;
 #endif
     default:
         fail("Invalid object type");
@@ -195,7 +195,7 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t
                         deviceMemory)
 {
     switch (t) {
-    case seL4_RISCV_4K_Page:
+    case sot_RISCV_4K_Page:
         if (deviceMemory) {
             /** AUXUPD: "(True, ptr_retyps 1
                      (Ptr (ptr_val \<acute>regionBase) :: user_data_device_C ptr))" */
@@ -218,7 +218,7 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t
                    0                               /* capFMappedAddress    */
                );
 
-    case seL4_RISCV_Mega_Page: {
+    case sot_RISCV_Mega_Page: {
         if (deviceMemory) {
             /** AUXUPD: "(True, ptr_retyps (2^9)
                      (Ptr (ptr_val \<acute>regionBase) :: user_data_device_C ptr))" */
@@ -243,7 +243,7 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t
     }
 
 #if CONFIG_PT_LEVELS > 2
-    case seL4_RISCV_Giga_Page: {
+    case sot_RISCV_Giga_Page: {
         if (deviceMemory) {
             /** AUXUPD: "(True, ptr_retyps (2^18)
                      (Ptr (ptr_val \<acute>regionBase) :: user_data_device_C ptr))" */
@@ -268,7 +268,7 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t
     }
 #endif
 
-    case seL4_RISCV_PageTableObject:
+    case sot_RISCV_PageTableObject:
         /** AUXUPD: "(True, ptr_retyps 1
               (Ptr (ptr_val \<acute>regionBase) :: (pte_C[512]) ptr))" */
         return cap_page_table_cap_new(
@@ -312,13 +312,13 @@ bool_t Arch_isFrameType(word_t type)
 {
     switch (type) {
 #if CONFIG_PT_LEVELS == 4
-    case seL4_RISCV_Tera_Page:
+    case sot_RISCV_Tera_Page:
 #endif
 #if CONFIG_PT_LEVELS > 2
-    case seL4_RISCV_Giga_Page:
+    case sot_RISCV_Giga_Page:
 #endif
-    case seL4_RISCV_Mega_Page:
-    case seL4_RISCV_4K_Page:
+    case sot_RISCV_Mega_Page:
+    case sot_RISCV_4K_Page:
         return true;
     default:
         return false;

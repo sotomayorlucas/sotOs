@@ -82,13 +82,13 @@ static void obj_frame_print_attrs(paddr_t paddr, word_t page_size)
 
     /* VM size */
     switch (page_size) {
-    case seL4_HugePageBits:
+    case sot_HugePageBits:
         printf("1G");
         break;
-    case seL4_LargePageBits:
+    case sot_LargePageBits:
         printf("2M");
         break;
-    case seL4_PageBits:
+    case sot_PageBits:
         printf("4k");
         break;
     }
@@ -107,7 +107,7 @@ static void x86_64_obj_pt_print_slots(pde_t *pdSlot)
 
         if (pte_ptr_get_present(ptSlot)) {
             paddr = pte_ptr_get_page_base_address(ptSlot);
-            page_size = seL4_PageBits;
+            page_size = sot_PageBits;
             printf("frame_%p_%04lu = frame ", ptSlot, GET_PT_INDEX(i));
             obj_frame_print_attrs(paddr, page_size);
         }
@@ -125,7 +125,7 @@ static void x86_64_obj_pd_print_slots(pdpte_t *pdptSlot)
 
         if ((pde_ptr_get_page_size(pdSlot) == pde_pde_large) && pde_pde_large_ptr_get_present(pdSlot)) {
             paddr = pde_pde_large_ptr_get_page_base_address(pdSlot);
-            page_size = seL4_LargePageBits;
+            page_size = sot_LargePageBits;
 
             printf("frame_%p_%04lu = frame ", pdSlot, GET_PD_INDEX(i));
             obj_frame_print_attrs(paddr, page_size);
@@ -149,7 +149,7 @@ static void x86_64_obj_pdpt_print_slots(pml4e_t *pml4Slot)
         if (pdpte_ptr_get_page_size(pdptSlot) == pdpte_pdpte_1g &&
             pdpte_pdpte_1g_ptr_get_present(pdptSlot)) {
             paddr = pdpte_pdpte_1g_ptr_get_page_base_address(pdptSlot);
-            page_size = seL4_HugePageBits;
+            page_size = sot_HugePageBits;
 
             printf("frame_%p_%04lu = frame ", pdptSlot, GET_PDPT_INDEX(i));
             obj_frame_print_attrs(paddr, page_size);

@@ -4,7 +4,7 @@
  * sotOs · LUCAS · resuming a parked thread.
  *
  * A blocking syscall parks its caller: the reply capability is saved with
- * seL4_CNode_SaveCaller, the handler returns LUCAS_WAIT4_DEFERRED, and the
+ * sot_CNode_SaveCaller, the handler returns LUCAS_WAIT4_DEFERRED, and the
  * fault loop declines to reply.  Later, something wakes it.
  *
  * The waking half is four lines of x86-64 sysret ABI that must be exactly
@@ -21,7 +21,7 @@
  * to clear afterwards.
  */
 #include <stdint.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 
 /* Inject `retval` into `tcb`, step it past the syscall instruction, and reply
  * on `reply_cap` so the thread runs again.
@@ -29,6 +29,6 @@
  * `tcb` must be the thread that PARKED, which in a multi-threaded sotbox is not
  * necessarily `client_tcb` -- see the parked-TCB fields in state.h.  A zero tcb
  * or reply_cap is a no-op rather than an invocation on cptr 0, which faults. */
-void lucas_park_resume(seL4_CPtr tcb, seL4_CPtr reply_cap, int64_t retval);
+void lucas_park_resume(sot_CPtr tcb, sot_CPtr reply_cap, int64_t retval);
 
 #endif /* LUCAS_PARK_H */

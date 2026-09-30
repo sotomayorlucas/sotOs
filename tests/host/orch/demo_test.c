@@ -64,7 +64,7 @@ sotbox_spawn_into(struct lucas_state *state,
     bool trusted)
 {
 	assert(elf == image && size == sizeof(image));
-	assert(!state->seL4_objects_owned);
+	assert(!state->sot_objects_owned);
 	printf("spawn tier=%d pledge=%llu trusted=%d egress=%d\n",
 	    tier,
 	    (unsigned long long)pledge,
@@ -77,7 +77,7 @@ sotbox_spawn_into(struct lucas_state *state,
 	if (fail_spawn == spawn_count)
 		return -2;
 	assert(live_count < 64);
-	state->seL4_objects_owned = true;
+	state->sot_objects_owned = true;
 	state->slot_index = live_count;
 	state->synthetic_pid = next_pid++;
 	state->pledge = 0x123456;
@@ -114,14 +114,14 @@ vfs_set_tier(int tier)
 }
 
 void
-seL4_Reply(seL4_MessageInfo_t info)
+sot_Reply(sot_MessageInfo_t info)
 {
 	printf("reply label=%llu length=%llu\n",
 	    (unsigned long long)info.label,
 	    (unsigned long long)info.length);
 }
 
-seL4_CPtr
+sot_CPtr
 orch_get_fault_ep(void)
 {
 	return 123;
@@ -132,7 +132,7 @@ sotbox_alive_count(void)
 	return live_count;
 }
 void
-orch_fault_loop(seL4_CPtr ep)
+orch_fault_loop(sot_CPtr ep)
 {
 	assert(ep == 123);
 	printf("loop enter live=%d\n", live_count);
@@ -143,9 +143,9 @@ orch_fault_loop(seL4_CPtr ep)
 	}
 	while (live_count) {
 		lucas_state_t *state = live[--live_count];
-		assert(state->seL4_objects_owned);
+		assert(state->sot_objects_owned);
 		printf("reap pid=%d\n", state->synthetic_pid);
-		state->seL4_objects_owned = false;
+		state->sot_objects_owned = false;
 	}
 	puts("loop leave");
 }
@@ -191,24 +191,24 @@ static void
 pool_checks(void)
 {
 	lucas_state_t *a = orch_demo_acquire("one");
-	assert(a && !a->seL4_objects_owned && a->pledge == 0);
-	a->seL4_objects_owned = true;
+	assert(a && !a->sot_objects_owned && a->pledge == 0);
+	a->sot_objects_owned = true;
 	a->pledge = 42;
 	char owner_copy[] = "one";
 	assert(!orch_demo_acquire(owner_copy));
 	assert(a->pledge == 42);
 	lucas_state_t *b = orch_demo_acquire("two");
 	assert(b && b != a);
-	b->seL4_objects_owned = true;
+	b->sot_objects_owned = true;
 	lucas_state_t *c = orch_demo_acquire("three");
 	assert(c && c != a && c != b);
-	c->seL4_objects_owned = true;
+	c->sot_objects_owned = true;
 	assert(!orch_demo_acquire("four"));
-	b->seL4_objects_owned = false;
+	b->sot_objects_owned = false;
 	b->pledge = 99;
 	assert(orch_demo_acquire("four") == b && b->pledge == 0);
-	assert(a->seL4_objects_owned && a->pledge == 42);
-	assert(c->seL4_objects_owned);
+	assert(a->sot_objects_owned && a->pledge == 42);
+	assert(c->sot_objects_owned);
 	/* No resource ownership on failed spawn: the same storage is reusable. */
 	assert(orch_demo_acquire("retry") == b);
 	puts("pool contract PASS");
@@ -239,7 +239,7 @@ main(int argc, char **argv)
 		for (int i = 0; i < 3; ++i) {
 			lucas_state_t *state = orch_demo_acquire(owners[i]);
 			assert(state);
-			state->seL4_objects_owned = true;
+			state->sot_objects_owned = true;
 		}
 	}
 	if (!strcmp(mode, "nested")) {

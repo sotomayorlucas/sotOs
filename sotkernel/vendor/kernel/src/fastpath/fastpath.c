@@ -18,7 +18,7 @@ FORCE_INLINE
 #endif
 void NORETURN fastpath_call(word_t cptr, word_t msgInfo)
 {
-    seL4_MessageInfo_t info;
+    sot_MessageInfo_t info;
     cap_t ep_cap;
     endpoint_t *ep_ptr;
     word_t length;
@@ -32,13 +32,13 @@ void NORETURN fastpath_call(word_t cptr, word_t msgInfo)
 
     /* Get message info, length, and fault type. */
     info = messageInfoFromWord_raw(msgInfo);
-    length = seL4_MessageInfo_get_length(info);
-    fault_type = seL4_Fault_get_seL4_FaultType(NODE_STATE(ksCurThread)->tcbFault);
+    length = sot_MessageInfo_get_length(info);
+    fault_type = sot_Fault_get_sot_FaultType(NODE_STATE(ksCurThread)->tcbFault);
 
     /* Check there's no extra caps, the length is ok and there's no
      * saved fault. */
     if (unlikely(fastpath_mi_check(msgInfo) ||
-                 fault_type != seL4_Fault_NullFault)) {
+                 fault_type != sot_Fault_NullFault)) {
         slowpath(SysCall);
     }
 
@@ -227,7 +227,7 @@ void NORETURN fastpath_call(word_t cptr, word_t msgInfo)
                                    ThreadState_Running);
     switchToThread_fp(dest, cap_pd, stored_hw_asid);
 
-    msgInfo = wordFromMessageInfo(seL4_MessageInfo_set_capsUnwrapped(info, 0));
+    msgInfo = wordFromMessageInfo(sot_MessageInfo_set_capsUnwrapped(info, 0));
 
     fastpath_restore(badge, msgInfo, NODE_STATE(ksCurThread));
 }
@@ -242,7 +242,7 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo, word_t reply)
 void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
 #endif
 {
-    seL4_MessageInfo_t info;
+    sot_MessageInfo_t info;
     cap_t ep_cap;
     endpoint_t *ep_ptr;
     word_t length;
@@ -258,13 +258,13 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
 
     /* Get message info and length */
     info = messageInfoFromWord_raw(msgInfo);
-    length = seL4_MessageInfo_get_length(info);
-    fault_type = seL4_Fault_get_seL4_FaultType(NODE_STATE(ksCurThread)->tcbFault);
+    length = sot_MessageInfo_get_length(info);
+    fault_type = sot_Fault_get_sot_FaultType(NODE_STATE(ksCurThread)->tcbFault);
 
     /* Check there's no extra caps, the length is ok and there's no
      * saved fault. */
     if (unlikely(fastpath_mi_check(msgInfo) ||
-                 fault_type != seL4_Fault_NullFault)) {
+                 fault_type != sot_Fault_NullFault)) {
         slowpath(SysReplyRecv);
     }
 
@@ -336,15 +336,15 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
 
     /* Check that the caller has not faulted, in which case a fault
        reply is generated instead. */
-    fault_type = seL4_Fault_get_seL4_FaultType(caller->tcbFault);
+    fault_type = sot_Fault_get_sot_FaultType(caller->tcbFault);
 
     /* Change this as more types of faults are supported */
 #ifndef CONFIG_EXCEPTION_FASTPATH
-    if (unlikely(fault_type != seL4_Fault_NullFault)) {
+    if (unlikely(fault_type != sot_Fault_NullFault)) {
         slowpath(SysReplyRecv);
     }
 #else
-    if (unlikely(fault_type != seL4_Fault_NullFault && fault_type != seL4_Fault_VMFault)) {
+    if (unlikely(fault_type != sot_Fault_NullFault && fault_type != sot_Fault_VMFault)) {
         slowpath(SysReplyRecv);
     }
 #endif
@@ -506,7 +506,7 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
 #endif
 
 #ifdef CONFIG_EXCEPTION_FASTPATH
-    if (unlikely(fault_type != seL4_Fault_NullFault)) {
+    if (unlikely(fault_type != sot_Fault_NullFault)) {
         /* Note - this works as is for VM faults but will need to be changed when other faults are added. VM faults always
          * restart the faulting thread upon reply but this is not always the case with other types of faults. This can either
          * be handled in the fastpath or redirected to the slowpath, but either way, this code must be changed so we do not
@@ -520,7 +520,7 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
         setNextPC(caller, pc);
 
         /* Clear the tcbFault variable to indicate that it has been handled. */
-        caller->tcbFault = seL4_Fault_NullFault_new();
+        caller->tcbFault = sot_Fault_NullFault_new();
 
         /* Dest thread is set Running, but not queued. */
         thread_state_ptr_set_tsType_np(&caller->tcbState, ThreadState_Running);
@@ -541,7 +541,7 @@ void NORETURN fastpath_reply_recv(word_t cptr, word_t msgInfo)
         thread_state_ptr_set_tsType_np(&caller->tcbState, ThreadState_Running);
         switchToThread_fp(caller, cap_pd, stored_hw_asid);
 
-        msgInfo = wordFromMessageInfo(seL4_MessageInfo_set_capsUnwrapped(info, 0));
+        msgInfo = wordFromMessageInfo(sot_MessageInfo_set_capsUnwrapped(info, 0));
 
         fastpath_restore(badge, msgInfo, NODE_STATE(ksCurThread));
 
@@ -565,11 +565,11 @@ void NORETURN fastpath_signal(word_t cptr, word_t msgInfo)
     tcb_t *dest = NULL;
 
     /* Get fault type. */
-    fault_type = seL4_Fault_get_seL4_FaultType(NODE_STATE(ksCurThread)->tcbFault);
+    fault_type = sot_Fault_get_sot_FaultType(NODE_STATE(ksCurThread)->tcbFault);
 
     /* Check there's no saved fault. Can be removed if the current thread can't
      * have a fault while invoking the fastpath */
-    if (unlikely(fault_type != seL4_Fault_NullFault)) {
+    if (unlikely(fault_type != sot_Fault_NullFault)) {
         slowpath(SysSend);
     }
 
@@ -725,7 +725,7 @@ void NORETURN fastpath_vm_fault(vm_fault_type_t type)
     cap_t newVTable;
     vspace_root_t *cap_pd;
     word_t badge;
-    seL4_MessageInfo_t info;
+    sot_MessageInfo_t info;
     word_t msgInfo;
     pde_t stored_hw_asid;
     dom_t dom;
@@ -887,12 +887,12 @@ void NORETURN fastpath_vm_fault(vm_fault_type_t type)
     fastpath_vm_fault_set_mrs(dest);
 
     /* Generate the msginfo */
-    info = seL4_MessageInfo_new(seL4_Fault_VMFault, 0, 0, seL4_VMFault_Length);
+    info = sot_MessageInfo_new(sot_Fault_VMFault, 0, 0, sot_VMFault_Length);
 
     /* Set the fault handler to running */
     thread_state_ptr_set_tsType_np(&dest->tcbState, ThreadState_Running);
     switchToThread_fp(dest, cap_pd, stored_hw_asid);
-    msgInfo = wordFromMessageInfo(seL4_MessageInfo_set_capsUnwrapped(info, 0));
+    msgInfo = wordFromMessageInfo(sot_MessageInfo_set_capsUnwrapped(info, 0));
 
     fastpath_restore(badge, msgInfo, NODE_STATE(ksCurThread));
 }

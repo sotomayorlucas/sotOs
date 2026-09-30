@@ -18,14 +18,14 @@ typedef struct smc_args_t_ {
   * of this argument shuffling away. */
 static inline smc_args_t doSMC(smc_args_t smc_args)
 {
-    register seL4_Word r0 asm("x0") = smc_args.arg[0];
-    register seL4_Word r1 asm("x1") = smc_args.arg[1];
-    register seL4_Word r2 asm("x2") = smc_args.arg[2];
-    register seL4_Word r3 asm("x3") = smc_args.arg[3];
-    register seL4_Word r4 asm("x4") = smc_args.arg[4];
-    register seL4_Word r5 asm("x5") = smc_args.arg[5];
-    register seL4_Word r6 asm("x6") = smc_args.arg[6];
-    register seL4_Word r7 asm("x7") = smc_args.arg[7];
+    register sot_Word r0 asm("x0") = smc_args.arg[0];
+    register sot_Word r1 asm("x1") = smc_args.arg[1];
+    register sot_Word r2 asm("x2") = smc_args.arg[2];
+    register sot_Word r3 asm("x3") = smc_args.arg[3];
+    register sot_Word r4 asm("x4") = smc_args.arg[4];
+    register sot_Word r5 asm("x5") = smc_args.arg[5];
+    register sot_Word r6 asm("x6") = smc_args.arg[6];
+    register sot_Word r7 asm("x7") = smc_args.arg[7];
 
     asm volatile("smc #0\n"
                  : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3),
@@ -58,7 +58,7 @@ static exception_t invokeSMCCall(smc_args_t smc_args, bool_t call)
 
         word_t length = ipcBuffer ? NUM_SMC_REGS : n_msgRegisters;
         setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                        seL4_MessageInfo_new(0, 0, 0, length)));
+                        sot_MessageInfo_new(0, 0, 0, length)));
     }
     setThreadState(NODE_STATE(ksCurThread), ThreadState_Running);
     return EXCEPTION_NONE;
@@ -68,13 +68,13 @@ exception_t decodeARMSMCInvocation(word_t label, word_t length, cap_t cap, bool_
 {
     if (label != ARMSMCCall) {
         userError("ARMSMCInvocation: Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (length < NUM_SMC_REGS) {
         userError("ARMSMCCall: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -83,7 +83,7 @@ exception_t decodeARMSMCInvocation(word_t label, word_t length, cap_t cap, bool_
 
     if (badge != 0 && badge != smc_func_id) {
         userError("ARMSMCCall: Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 

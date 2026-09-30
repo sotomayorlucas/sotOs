@@ -8,7 +8,7 @@
 #include "acpi.h"
 #include "regions.h"
 
-#ifdef CONFIG_LIB_SEL4_ACPI_DEBUG
+#ifdef CONFIG_LIB_SOT_ACPI_DEBUG
 
 /*
  * interactively browse the ACPI table at the given address

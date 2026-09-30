@@ -1,14 +1,14 @@
 #include "bootstrap.h"
 
-#include <sel4platsupport/bootinfo.h>
+#include <sotplatsupport/bootinfo.h>
 #include <simple-default/simple-default.h>
 #include <allocman/bootstrap.h>
 #include <allocman/vka.h>
 #include <vka/capops.h>
-#include <sel4utils/vspace.h>
-#include <sel4utils/process.h>
-#include <sel4utils/process_config.h>
-#include <sel4/constants.h>
+#include <sotutils/vspace.h>
+#include <sotutils/process.h>
+#include <sotutils/process_config.h>
+#include <sotapi/constants.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,7 +67,7 @@ int sotos_bootstrap(sotos_env_t *env)
 
     allocman_make_vka(&env->vka, env->allocman);
 
-    int err = sel4utils_bootstrap_vspace_with_bootinfo_leaky(
+    int err = sotutils_bootstrap_vspace_with_bootinfo_leaky(
         &env->vspace, &env->vspace_data,
         simple_get_pd(&env->simple),
         &env->vka, env->boot_info);
@@ -80,15 +80,15 @@ int sotos_bootstrap(sotos_env_t *env)
     return 0;
 }
 
-seL4_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
+sot_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
                             const char *child_name,
-                            seL4_CPtr ep, seL4_Word badge)
+                            sot_CPtr ep, sot_Word badge)
 {
     (void)child_name;
 
     /* If caller provided an endpoint, use it (client pattern). Otherwise
      * allocate a new one and return it (server pattern). */
-    seL4_CPtr listen_ep = ep;
+    sot_CPtr listen_ep = ep;
     if (listen_ep == 0) {
         vka_object_t ep_obj;
         int err_ep = vka_alloc_endpoint(&env->vka, &ep_obj);
@@ -100,17 +100,17 @@ seL4_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
         listen_ep = ep_obj.cptr;
     }
 
-    /* Configure the child with priority seL4_MaxPrio (same as root).
+    /* Configure the child with priority sot_MaxPrio (same as root).
      * Round-robin scheduling kicks in for threads of equal priority, so
-     * seL4_Yield() from root effectively cedes to children. Setting
+     * sot_Yield() from root effectively cedes to children. Setting
      * children below root's priority means root preempts them and they
      * never run (we measured this: prio=0 or prio=254 both starve). */
-    sel4utils_process_config_t config = process_config_default_simple(
-        &env->simple, elf_name, seL4_MaxPrio);
-    config = process_config_mcp(config, seL4_MaxPrio);
+    sotutils_process_config_t config = process_config_default_simple(
+        &env->simple, elf_name, sot_MaxPrio);
+    config = process_config_mcp(config, sot_MaxPrio);
 
-    sel4utils_process_t process;
-    int err = sel4utils_configure_process_custom(&process, &env->vka, &env->vspace,
+    sotutils_process_t process;
+    int err = sotutils_configure_process_custom(&process, &env->vka, &env->vspace,
                                                  config);
     if (err) {
         printf("[root] spawn(%s): configure_process_custom failed (err=%d)\n",
@@ -120,9 +120,9 @@ seL4_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
 
     cspacepath_t ep_path;
     vka_cspace_make_path(&env->vka, listen_ep, &ep_path);
-    seL4_CPtr child_slot = sel4utils_mint_cap_to_process(
+    sot_CPtr child_slot = sotutils_mint_cap_to_process(
         &process, ep_path,
-        seL4_AllRights,
+        sot_AllRights,
         badge);
     if (child_slot == 0) {
         printf("[root] spawn(%s): mint_cap_to_process failed\n", elf_name);
@@ -133,7 +133,7 @@ seL4_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
     snprintf(slot_str, sizeof(slot_str), "%lu", (unsigned long)child_slot);
     char *argv[] = { (char *)elf_name, slot_str };
 
-    err = sel4utils_spawn_process_v(&process, &env->vka, &env->vspace,
+    err = sotutils_spawn_process_v(&process, &env->vka, &env->vspace,
                                      2, argv, 1 /* resume */);
     if (err) {
         printf("[root] spawn(%s): spawn_process_v failed (err=%d)\n",
@@ -143,7 +143,7 @@ seL4_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
 
     printf("[root] spawned %s (badge=%lu, child_slot=%lu, prio=%d, ep=%lu)\n",
            elf_name, (unsigned long)badge, (unsigned long)child_slot,
-           seL4_MaxPrio, (unsigned long)listen_ep);
+           sot_MaxPrio, (unsigned long)listen_ep);
     return listen_ep;
 }
 
@@ -160,18 +160,18 @@ seL4_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
  *
  * Passed to orch as argv[2] because orch is a spawned process, not the root
  * task -- it has no bootinfo of its own to read. */
-static uint32_t sotos_tsc_mhz_from_bootinfo(seL4_BootInfo *bi)
+static uint32_t sotos_tsc_mhz_from_bootinfo(sot_BootInfo *bi)
 {
     if (!bi || bi->extraLen == 0) return 0;
-    uintptr_t base = (uintptr_t)bi + (1u << seL4_PageBits);
+    uintptr_t base = (uintptr_t)bi + (1u << sot_PageBits);
     uintptr_t off  = 0;
-    while (off + sizeof(seL4_BootInfoHeader) <= bi->extraLen) {
-        seL4_BootInfoHeader *hdr = (seL4_BootInfoHeader *)(base + off);
-        if (hdr->len < sizeof(seL4_BootInfoHeader)) break;   /* malformed · stop */
-        if (hdr->id == SEL4_BOOTINFO_HEADER_X86_TSC_FREQ &&
-            hdr->len >= sizeof(seL4_BootInfoHeader) + 4 &&
+    while (off + sizeof(sot_BootInfoHeader) <= bi->extraLen) {
+        sot_BootInfoHeader *hdr = (sot_BootInfoHeader *)(base + off);
+        if (hdr->len < sizeof(sot_BootInfoHeader)) break;   /* malformed · stop */
+        if (hdr->id == SOT_BOOTINFO_HEADER_X86_TSC_FREQ &&
+            hdr->len >= sizeof(sot_BootInfoHeader) + 4 &&
             off + hdr->len <= bi->extraLen)
-            return *(uint32_t *)(base + off + sizeof(seL4_BootInfoHeader));
+            return *(uint32_t *)(base + off + sizeof(sot_BootInfoHeader));
         off += hdr->len;
     }
     return 0;
@@ -179,8 +179,8 @@ static uint32_t sotos_tsc_mhz_from_bootinfo(seL4_BootInfo *bi)
 
 int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
                       const char *child_name,
-                      sel4utils_process_t *out_proc,
-                      seL4_CPtr *out_ep, seL4_Word badge)
+                      sotutils_process_t *out_proc,
+                      sot_CPtr *out_ep, sot_Word badge)
 {
     (void)child_name;
 
@@ -204,13 +204,13 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
      * needs a -m 4096 baseline (the -m 2048 headless boot wedges into "orch
      * shell-loop captive").  All three CNode-size sites must agree (this,
      * orch/spawn.c orch_simple_cnode_size, orch/bootstrap.c free_end + allocman). */
-    sel4utils_process_config_t config = process_config_default_simple(
-        &env->simple, elf_name, seL4_MaxPrio);
-    config = process_config_mcp(config, seL4_MaxPrio);
+    sotutils_process_config_t config = process_config_default_simple(
+        &env->simple, elf_name, sot_MaxPrio);
+    config = process_config_mcp(config, sot_MaxPrio);
     config = process_config_create_cnode(config, 18);
 
-    sel4utils_process_t process;
-    int err = sel4utils_configure_process_custom(&process, &env->vka, &env->vspace,
+    sotutils_process_t process;
+    int err = sotutils_configure_process_custom(&process, &env->vka, &env->vspace,
                                                  config);
     if (err) {
         printf("[root] spawn_orch(%s): configure_process_custom failed (err=%d)\n",
@@ -220,9 +220,9 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
 
     cspacepath_t ep_path;
     vka_cspace_make_path(&env->vka, ep_obj.cptr, &ep_path);
-    seL4_CPtr child_slot = sel4utils_mint_cap_to_process(
+    sot_CPtr child_slot = sotutils_mint_cap_to_process(
         &process, ep_path,
-        seL4_AllRights,
+        sot_AllRights,
         badge);
     if (child_slot == 0) {
         printf("[root] spawn_orch(%s): mint_cap_to_process failed\n", elf_name);
@@ -238,7 +238,7 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
     printf("[root] kernel TSC calibration: %u MHz%s\n", (unsigned)tsc_mhz,
            tsc_mhz ? "" : " (absent · orch will fall back to CPUID)");
 
-    err = sel4utils_spawn_process_v(&process, &env->vka, &env->vspace,
+    err = sotutils_spawn_process_v(&process, &env->vka, &env->vspace,
                                      3, argv, 1 /* resume */);
     if (err) {
         printf("[root] spawn_orch(%s): spawn_process_v failed (err=%d)\n",
@@ -248,7 +248,7 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
 
     printf("[root] spawned orch %s (badge=%lu, child_slot=%lu, prio=%d, ep=%lu, cnode_bits=18)\n",
            elf_name, (unsigned long)badge, (unsigned long)child_slot,
-           seL4_MaxPrio, (unsigned long)ep_obj.cptr);
+           sot_MaxPrio, (unsigned long)ep_obj.cptr);
 
     *out_proc = process;
     *out_ep   = ep_obj.cptr;

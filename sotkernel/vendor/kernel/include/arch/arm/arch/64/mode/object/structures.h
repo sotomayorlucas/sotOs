@@ -10,7 +10,7 @@
 #include <assert.h>
 #include <util.h>
 #include <api/types.h>
-#include <sel4/macros.h>
+#include <sotapi/macros.h>
 #include <arch/types.h>
 #include <arch/object/structures_gen.h>
 #include <arch/machine/hardware.h>
@@ -30,12 +30,12 @@ enum vm_rights {
 };
 typedef word_t vm_rights_t;
 
-#define PTE_SIZE_BITS       seL4_PageTableEntryBits
-#define PT_INDEX_BITS       seL4_PageTableIndexBits
+#define PTE_SIZE_BITS       sot_PageTableEntryBits
+#define PT_INDEX_BITS       sot_PageTableIndexBits
 
-#define PT_INDEX_OFFSET     (seL4_PageBits)
+#define PT_INDEX_OFFSET     (sot_PageBits)
 
-#define VCPU_SIZE_BITS      seL4_VCPUBits
+#define VCPU_SIZE_BITS      sot_VCPUBits
 
 #ifdef AARCH64_VSPACE_S2_START_L1
 /* For hyp with 40 bit PA, EL1 and EL0 use a 3 level translation and skips the PGD */
@@ -91,20 +91,20 @@ static inline word_t CONST cap_get_archCapSizeBits(cap_t cap)
         return pageBitsForSize(cap_frame_cap_get_capFSize(cap));
 
     case cap_page_table_cap:
-        return seL4_PageTableBits;
+        return sot_PageTableBits;
 
     case cap_vspace_cap:
-        return seL4_VSpaceBits;
+        return sot_VSpaceBits;
 
     case cap_asid_pool_cap:
-        return seL4_ASIDPoolBits;
+        return sot_ASIDPoolBits;
 
     case cap_asid_control_cap:
         return 0;
 
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
     case cap_vcpu_cap:
-        return seL4_VCPUBits;
+        return sot_VCPUBits;
 #endif
 #ifndef CONFIG_ENABLE_SMP_SUPPORT
     case cap_sgi_signal_cap:

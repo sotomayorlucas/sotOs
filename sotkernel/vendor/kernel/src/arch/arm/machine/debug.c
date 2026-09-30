@@ -16,7 +16,7 @@
 #include <arch/machine/registerset.h>
 #include <armv/debug.h>
 #include <mode/machine/debug.h>
-#include <sel4/constants.h> /* seL4_NumExclusiveBreakpoints/Watchpoints */
+#include <sotapi/constants.h> /* sot_NumExclusiveBreakpoints/Watchpoints */
 
 /* ARMv7 Manuals, c3.3.1:
  *  "Breakpoint debug events are synchronous. That is, the debug event acts
@@ -53,49 +53,49 @@ enum watchpoint_access /* WCR[4:3] */ {
  */
 word_t readBcrContext(tcb_t *t, uint16_t index)
 {
-    assert(index < seL4_NumExclusiveBreakpoints);
+    assert(index < sot_NumExclusiveBreakpoints);
     return t->tcbArch.tcbContext.breakpointState.breakpoint[index].cr;
 }
 
 static word_t readBvrContext(tcb_t *t, uint16_t index)
 {
-    assert(index < seL4_NumExclusiveBreakpoints);
+    assert(index < sot_NumExclusiveBreakpoints);
     return t->tcbArch.tcbContext.breakpointState.breakpoint[index].vr;
 }
 
 static word_t readWcrContext(tcb_t *t, uint16_t index)
 {
-    assert(index < seL4_NumExclusiveWatchpoints);
+    assert(index < sot_NumExclusiveWatchpoints);
     return t->tcbArch.tcbContext.breakpointState.watchpoint[index].cr;
 }
 
 static word_t readWvrContext(tcb_t *t, uint16_t index)
 {
-    assert(index < seL4_NumExclusiveWatchpoints);
+    assert(index < sot_NumExclusiveWatchpoints);
     return t->tcbArch.tcbContext.breakpointState.watchpoint[index].vr;
 }
 
 void writeBcrContext(tcb_t *t, uint16_t index, word_t val)
 {
-    assert(index < seL4_NumExclusiveBreakpoints);
+    assert(index < sot_NumExclusiveBreakpoints);
     t->tcbArch.tcbContext.breakpointState.breakpoint[index].cr = val;
 }
 
 void writeBvrContext(tcb_t *t, uint16_t index, word_t val)
 {
-    assert(index < seL4_NumExclusiveBreakpoints);
+    assert(index < sot_NumExclusiveBreakpoints);
     t->tcbArch.tcbContext.breakpointState.breakpoint[index].vr = val;
 }
 
 static void writeWcrContext(tcb_t *t, uint16_t index, word_t val)
 {
-    assert(index < seL4_NumExclusiveWatchpoints);
+    assert(index < sot_NumExclusiveWatchpoints);
     t->tcbArch.tcbContext.breakpointState.watchpoint[index].cr = val;
 }
 
 static void writeWvrContext(tcb_t *t, uint16_t index, word_t val)
 {
-    assert(index < seL4_NumExclusiveWatchpoints);
+    assert(index < sot_NumExclusiveWatchpoints);
     t->tcbArch.tcbContext.breakpointState.watchpoint[index].vr = val;
 }
 
@@ -182,18 +182,18 @@ static word_t convertArchToSize(word_t archsize)
     }
 }
 
-/** Convert an access perms API value (seL4_BreakOnRead, etc) into the register
+/** Convert an access perms API value (sot_BreakOnRead, etc) into the register
  * encoding that matches it.
  */
 static word_t convertAccessToArch(word_t access)
 {
     switch (access) {
-    case seL4_BreakOnRead:
+    case sot_BreakOnRead:
         return DBGWCR_ACCESS_LOAD;
-    case seL4_BreakOnWrite:
+    case sot_BreakOnWrite:
         return DBGWCR_ACCESS_STORE;
     default:
-        assert(access == seL4_BreakOnReadWrite);
+        assert(access == sot_BreakOnReadWrite);
         return DBGWCR_ACCESS_EITHER;
     }
 }
@@ -205,33 +205,33 @@ static word_t convertArchToAccess(word_t archaccess)
 {
     switch (archaccess) {
     case DBGWCR_ACCESS_LOAD:
-        return seL4_BreakOnRead;
+        return sot_BreakOnRead;
     case DBGWCR_ACCESS_STORE:
-        return seL4_BreakOnWrite;
+        return sot_BreakOnWrite;
     default:
         assert(archaccess == DBGWCR_ACCESS_EITHER);
-        return seL4_BreakOnReadWrite;
+        return sot_BreakOnReadWrite;
     }
 }
 
 uint16_t getBpNumFromType(uint16_t bp_num, word_t type)
 {
-    assert(type == seL4_InstructionBreakpoint || type == seL4_DataBreakpoint
-           || type == seL4_SingleStep);
+    assert(type == sot_InstructionBreakpoint || type == sot_DataBreakpoint
+           || type == sot_SingleStep);
 
     switch (type) {
-    case seL4_InstructionBreakpoint:
-    case seL4_SingleStep:
+    case sot_InstructionBreakpoint:
+    case sot_SingleStep:
         return bp_num;
-    default: /* seL4_DataBreakpoint: */
-        assert(type == seL4_DataBreakpoint);
-        return bp_num + seL4_NumExclusiveBreakpoints;
+    default: /* sot_DataBreakpoint: */
+        assert(type == sot_DataBreakpoint);
+        return bp_num + sot_NumExclusiveBreakpoints;
     }
 }
 
 /** Sets up the requested hardware breakpoint register.
  *
- * Acts as the backend for seL4_TCB_SetBreakpoint. Doesn't actually operate
+ * Acts as the backend for sot_TCB_SetBreakpoint. Doesn't actually operate
  * on the hardware coprocessor, but just modifies the thread's debug register
  * context. The thread will pop off the updated register context when it is
  * popping its context the next time it runs.
@@ -243,7 +243,7 @@ uint16_t getBpNumFromType(uint16_t bp_num, word_t type)
  * @param at arch_tcb_t that points to the register context of the thread we
  *           want to modify.
  * @param bp_num The hardware register we want to set up.
- * @params vaddr, type, size, rw: seL4 API values for seL4_TCB_SetBreakpoint.
+ * @params vaddr, type, size, rw: seL4 API values for sot_TCB_SetBreakpoint.
  *         All documented in the seL4 API Manuals.
  */
 void setBreakpoint(tcb_t *t,
@@ -272,7 +272,7 @@ void setBreakpoint(tcb_t *t,
      * Be aware that the processor checks the MASK before the BAS.
      * You must set BAS to 0b1111 for all context match comparisons.
      */
-    if (type == seL4_InstructionBreakpoint) {
+    if (type == sot_InstructionBreakpoint) {
         dbg_bcr_t bcr;
 
         writeBvrContext(t, bp_num, vaddr);
@@ -325,15 +325,15 @@ getBreakpoint_t getBreakpoint(tcb_t *t, uint16_t bp_num)
     ret.type = getTypeFromBpNum(bp_num);
     bp_num = convertBpNumToArch(bp_num);
 
-    if (ret.type == seL4_InstructionBreakpoint) {
+    if (ret.type == sot_InstructionBreakpoint) {
         dbg_bcr_t bcr;
 
         bcr.words[0] = readBcrContext(t, bp_num);
         if (Arch_breakpointIsSingleStepping(t, bp_num)) {
-            ret.type = seL4_SingleStep;
+            ret.type = sot_SingleStep;
         };
         ret.size = 0;
-        ret.rw = seL4_BreakOnRead;
+        ret.rw = sot_BreakOnRead;
         ret.vaddr = readBvrContext(t, bp_num);
         ret.is_enabled = dbg_bcr_get_enabled(bcr);
     } else {
@@ -360,7 +360,7 @@ void unsetBreakpoint(tcb_t *t, uint16_t bp_num)
     type = getTypeFromBpNum(bp_num);
     bp_num = convertBpNumToArch(bp_num);
 
-    if (type == seL4_InstructionBreakpoint) {
+    if (type == sot_InstructionBreakpoint) {
         dbg_bcr_t bcr;
 
         bcr.words[0] = readBcrContext(t, bp_num);
@@ -383,11 +383,11 @@ BOOT_CODE void disableAllBpsAndWps(void)
 {
     int i;
 
-    for (i = 0; i < seL4_NumExclusiveBreakpoints; i++) {
+    for (i = 0; i < sot_NumExclusiveBreakpoints; i++) {
         writeBvrCp(i, 0);
         writeBcrCp(i, readBcrCp(i) & ~DBGBCR_ENABLE);
     }
-    for (i = 0; i < seL4_NumExclusiveWatchpoints; i++) {
+    for (i = 0; i < sot_NumExclusiveWatchpoints; i++) {
         writeWvrCp(i, 0);
         writeWcrCp(i, readWcrCp(i) & ~DBGWCR_ENABLE);
     }
@@ -421,8 +421,8 @@ int getAndResetActiveBreakpoint(word_t vaddr, word_t reason)
     word_t align_mask;
     int i, ret = -1;
 
-    if (reason == seL4_InstructionBreakpoint) {
-        for (i = 0; i < seL4_NumExclusiveBreakpoints; i++) {
+    if (reason == sot_InstructionBreakpoint) {
+        for (i = 0; i < sot_NumExclusiveBreakpoints; i++) {
             dbg_bcr_t bcr;
             word_t bvr = readBvrCp(i);
 
@@ -443,8 +443,8 @@ int getAndResetActiveBreakpoint(word_t vaddr, word_t reason)
         }
     }
 
-    if (reason == seL4_DataBreakpoint) {
-        for (i = 0; i < seL4_NumExclusiveWatchpoints; i++) {
+    if (reason == sot_DataBreakpoint) {
+        for (i = 0; i < sot_NumExclusiveWatchpoints; i++) {
             dbg_wcr_t wcr;
             word_t wvr = readWvrCp(i);
 
@@ -494,10 +494,10 @@ void loadAllDisabledBreakpointState(void)
      * I suspect that reading from RAM is faster than reading from the
      * coprocessor, but I can't be sure.
      */
-    for (i = 0; i < seL4_NumExclusiveBreakpoints; i++) {
+    for (i = 0; i < sot_NumExclusiveBreakpoints; i++) {
         writeBcrCp(i, readBcrCp(i) & ~DBGBCR_ENABLE);
     }
-    for (i = 0; i < seL4_NumExclusiveWatchpoints; i++) {
+    for (i = 0; i < sot_NumExclusiveWatchpoints; i++) {
         writeWcrCp(i, readWcrCp(i) & ~DBGWCR_ENABLE);
     }
 }
@@ -526,12 +526,12 @@ void saveAllBreakpointState(tcb_t *t)
 
     assert(t != NULL);
 
-    for (i = 0; i < seL4_NumExclusiveBreakpoints; i++) {
+    for (i = 0; i < sot_NumExclusiveBreakpoints; i++) {
         writeBvrContext(t, i, readBvrCp(i));
         writeBcrContext(t, i, readBcrCp(i));
     }
 
-    for (i = 0; i < seL4_NumExclusiveWatchpoints; i++) {
+    for (i = 0; i < sot_NumExclusiveWatchpoints; i++) {
         writeWvrContext(t, i, readWvrCp(i));
         writeWcrContext(t, i, readWcrCp(i));
     }
@@ -541,12 +541,12 @@ void saveAllBreakpointState(tcb_t *t)
 void Arch_debugAssociateVCPUTCB(tcb_t *t)
 {
     /* Don't attempt to shift beyond end of word. */
-    assert(seL4_NumHWBreakpoints < sizeof(word_t) * 8);
+    assert(sot_NumHWBreakpoints < sizeof(word_t) * 8);
 
     /* Set all the bits to 1, so loadBreakpointState() will
      * restore all the debug regs unconditionally.
      */
-    t->tcbArch.tcbContext.breakpointState.used_breakpoints_bf = MASK(seL4_NumHWBreakpoints);
+    t->tcbArch.tcbContext.breakpointState.used_breakpoints_bf = MASK(sot_NumHWBreakpoints);
 }
 
 void Arch_debugDissociateVCPUTCB(tcb_t *t)
@@ -561,7 +561,7 @@ static void loadBreakpointState(tcb_t *t)
 
     assert(t != NULL);
 
-    for (i = 0; i < seL4_NumExclusiveBreakpoints; i++) {
+    for (i = 0; i < sot_NumExclusiveBreakpoints; i++) {
         if (t->tcbArch.tcbContext.breakpointState.used_breakpoints_bf & BIT(i)) {
             writeBvrCp(i, readBvrContext(t, i));
             writeBcrCp(i, readBcrContext(t, i));
@@ -573,9 +573,9 @@ static void loadBreakpointState(tcb_t *t)
         }
     }
 
-    for (i = 0; i < seL4_NumExclusiveWatchpoints; i++) {
+    for (i = 0; i < sot_NumExclusiveWatchpoints; i++) {
         if (t->tcbArch.tcbContext.breakpointState.used_breakpoints_bf &
-            BIT(i + seL4_NumExclusiveBreakpoints)) {
+            BIT(i + sot_NumExclusiveBreakpoints)) {
             writeWvrCp(i, readWvrContext(t, i));
             writeWcrCp(i, readWcrContext(t, i));
         } else {

@@ -14,18 +14,18 @@
 
 #include <sto/protocol.h>
 #include <sto/status.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-static uint64_t do_call(seL4_CPtr ep, uint64_t op,
+static uint64_t do_call(sot_CPtr ep, uint64_t op,
                         uint64_t arg0, uint64_t arg1)
 {
-    seL4_MessageInfo_t info = seL4_MessageInfo_new(op, 0, 0, 2);
-    seL4_SetMR(0, arg0);
-    seL4_SetMR(1, arg1);
-    info = seL4_Call(ep, info);
-    return seL4_GetMR(0);
+    sot_MessageInfo_t info = sot_MessageInfo_new(op, 0, 0, 2);
+    sot_SetMR(0, arg0);
+    sot_SetMR(1, arg1);
+    info = sot_Call(ep, info);
+    return sot_GetMR(0);
 }
 
 int main(int argc, char *argv[])
@@ -35,11 +35,11 @@ int main(int argc, char *argv[])
     if (argc < 3) {
         printf("[sto-isolation] need argv[1]=victim, argv[2]=attacker · "
                "missing · waiting\n");
-        while (1) seL4_Yield();
+        while (1) sot_Yield();
     }
 
-    seL4_CPtr session_a_ep   = (seL4_CPtr)strtoul(argv[1], NULL, 10);
-    seL4_CPtr session_b_ep = (seL4_CPtr)strtoul(argv[2], NULL, 10);
+    sot_CPtr session_a_ep   = (sot_CPtr)strtoul(argv[1], NULL, 10);
+    sot_CPtr session_b_ep = (sot_CPtr)strtoul(argv[2], NULL, 10);
 
     uint64_t tx = do_call(session_a_ep, STO_OP_BEGIN, 0, 0);
     printf("[sto-isolation] victim has tx_id=%lu\n", (unsigned long)tx);
@@ -49,22 +49,22 @@ int main(int argc, char *argv[])
     if (st != STO_INVALID_TX) {
         printf("[sto-isolation] FAIL · attacker should be rejected (got %lu)\n",
                (unsigned long)st);
-        while (1) seL4_Yield();
+        while (1) sot_Yield();
     }
 
     st = do_call(session_b_ep, STO_OP_COMMIT, tx, 0);
     if (st != STO_INVALID_TX) {
         printf("[sto-isolation] FAIL · attacker commit should be rejected\n");
-        while (1) seL4_Yield();
+        while (1) sot_Yield();
     }
 
     /* Victim still works. */
     if (do_call(session_a_ep, STO_OP_COMMIT, tx, 0) != STO_OK) {
         printf("[sto-isolation] FAIL · victim's own commit should succeed\n");
-        while (1) seL4_Yield();
+        while (1) sot_Yield();
     }
 
     printf("[sto-isolation] sto_isolation_test · OK · attacker rebuffed\n");
-    while (1) seL4_Yield();
+    while (1) sot_Yield();
     return 0;
 }

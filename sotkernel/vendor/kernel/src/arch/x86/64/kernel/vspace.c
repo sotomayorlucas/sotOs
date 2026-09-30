@@ -30,8 +30,8 @@
  * when we switch paging on, and are still running at physical addresses,
  * we don't explode. Then we also want the high mappings so we can start
  * running at proper kernel virtual addresses */
-pml4e_t boot_pml4[BIT(PML4_INDEX_BITS)] ALIGN(BIT(seL4_PageBits)) VISIBLE PHYS_BSS;
-pdpte_t boot_pdpt[BIT(PDPT_INDEX_BITS)] ALIGN(BIT(seL4_PageBits)) VISIBLE PHYS_BSS;
+pml4e_t boot_pml4[BIT(PML4_INDEX_BITS)] ALIGN(BIT(sot_PageBits)) VISIBLE PHYS_BSS;
+pdpte_t boot_pdpt[BIT(PDPT_INDEX_BITS)] ALIGN(BIT(sot_PageBits)) VISIBLE PHYS_BSS;
 
 /* 'gdt_idt_ptr' is declared globally because of a C-subset restriction.
  * It is only used in init_drts(), which therefore is non-reentrant.
@@ -59,8 +59,8 @@ BOOT_CODE bool_t map_kernel_window(
     assert(GET_PML4_INDEX(KERNEL_ELF_BASE) == BIT(PML4_INDEX_BITS) - 1);
     assert(GET_PDPT_INDEX(KERNEL_ELF_BASE) == BIT(PML4_INDEX_BITS) - 2);
     assert(GET_PDPT_INDEX(KDEV_BASE) == BIT(PML4_INDEX_BITS) - 1);
-    assert(IS_ALIGNED(KERNEL_ELF_BASE - KERNEL_ELF_PADDR_BASE, seL4_HugePageBits));
-    assert(IS_ALIGNED(KDEV_BASE, seL4_HugePageBits));
+    assert(IS_ALIGNED(KERNEL_ELF_BASE - KERNEL_ELF_PADDR_BASE, sot_HugePageBits));
+    assert(IS_ALIGNED(KDEV_BASE, sot_HugePageBits));
     /* place the PDPT into the PML4 */
     x64KSKernelPML4[GET_PML4_INDEX(PPTR_BASE)] = pml4e_new(
                                                      0, /* xd */
@@ -90,7 +90,7 @@ BOOT_CODE bool_t map_kernel_window(
     paddr = 0;
     vaddr = PPTR_BASE;
     for (paddr = 0; paddr < PADDR_TOP;
-         paddr += BIT(seL4_HugePageBits)) {
+         paddr += BIT(sot_HugePageBits)) {
 
         int pdpte_index = GET_PDPT_INDEX(vaddr);
         x64KSKernelPDPT[pdpte_index] = pdpte_pdpte_1g_new(
@@ -107,7 +107,7 @@ BOOT_CODE bool_t map_kernel_window(
                                            1           /* present          */
                                        );
 
-        vaddr += BIT(seL4_HugePageBits);
+        vaddr += BIT(sot_HugePageBits);
     }
 
     /* put the PD into the PDPT */
@@ -143,8 +143,8 @@ BOOT_CODE bool_t map_kernel_window(
     assert(GET_PML4_INDEX(KERNEL_ELF_BASE) == BIT(PML4_INDEX_BITS) - 1);
     assert(GET_PDPT_INDEX(KERNEL_ELF_BASE) == BIT(PML4_INDEX_BITS) - 2);
     assert(GET_PDPT_INDEX(KDEV_BASE) == BIT(PML4_INDEX_BITS) - 1);
-    assert(IS_ALIGNED(KERNEL_ELF_BASE - KERNEL_ELF_PADDR_BASE, seL4_HugePageBits));
-    assert(IS_ALIGNED(KDEV_BASE, seL4_HugePageBits));
+    assert(IS_ALIGNED(KERNEL_ELF_BASE - KERNEL_ELF_PADDR_BASE, sot_HugePageBits));
+    assert(IS_ALIGNED(KDEV_BASE, sot_HugePageBits));
 
     /* place the PDPT into the PML4 */
     x64KSKernelPML4[GET_PML4_INDEX(PPTR_BASE)] = pml4e_new(
@@ -158,7 +158,7 @@ BOOT_CODE bool_t map_kernel_window(
                                                      1  /* present */
                                                  );
 
-    for (pd_index = 0; pd_index < PADDR_TOP >> seL4_HugePageBits; pd_index++) {
+    for (pd_index = 0; pd_index < PADDR_TOP >> sot_HugePageBits; pd_index++) {
         /* put the 1GB kernel_base mapping into the PDPT */
         x64KSKernelPDPT[GET_PDPT_INDEX(PPTR_BASE) + pd_index] = pdpte_pdpte_pd_new(
                                                                     0, /* xd */
@@ -282,8 +282,8 @@ BOOT_CODE bool_t map_skim_window(vptr_t skim_start, vptr_t skim_end)
                                                          1  /* present */
                                                      );
     /* map the skim portion into the PD. we expect it to be 2M aligned */
-    assert((skim_start % BIT(seL4_LargePageBits)) == 0);
-    assert((skim_end % BIT(seL4_LargePageBits)) == 0);
+    assert((skim_start % BIT(sot_LargePageBits)) == 0);
+    assert((skim_end % BIT(sot_LargePageBits)) == 0);
     uint64_t paddr = kpptr_to_paddr((void *)skim_start);
     for (int i = GET_PD_INDEX(skim_start); i < GET_PD_INDEX(skim_end); i++) {
         x64KSSKIMPD[i] = pde_pde_large_new(
@@ -299,7 +299,7 @@ BOOT_CODE bool_t map_skim_window(vptr_t skim_start, vptr_t skim_end)
                              1, /* read_write */
                              1  /* present */
                          );
-        paddr += BIT(seL4_LargePageBits);
+        paddr += BIT(sot_LargePageBits);
     }
     return true;
 }
@@ -732,8 +732,8 @@ BOOT_CODE cap_t create_it_address_space(cap_t root_cnode_cap, v_region_t it_v_re
 {
     cap_t      vspace_cap;
     vptr_t     vptr;
-    seL4_SlotPos slot_pos_before;
-    seL4_SlotPos slot_pos_after;
+    sot_SlotPos slot_pos_before;
+    sot_SlotPos slot_pos_after;
 
     slot_pos_before = ndks_boot.slot_pos_cur;
     copyGlobalMappings(PML4_PTR(rootserver.vspace));
@@ -744,7 +744,7 @@ BOOT_CODE cap_t create_it_address_space(cap_t root_cnode_cap, v_region_t it_v_re
                  );
 
 
-    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), seL4_CapInitThreadVSpace), vspace_cap);
+    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), sot_CapInitThreadVSpace), vspace_cap);
 
     /* Create any PDPTs needed for the user land image */
     for (vptr = ROUND_DOWN(it_v_reg.start, PML4_INDEX_OFFSET);
@@ -780,7 +780,7 @@ BOOT_CODE cap_t create_it_address_space(cap_t root_cnode_cap, v_region_t it_v_re
     }
 
     slot_pos_after = ndks_boot.slot_pos_cur;
-    ndks_boot.bi_frame->userImagePaging = (seL4_SlotRegion) {
+    ndks_boot.bi_frame->userImagePaging = (sot_SlotRegion) {
         slot_pos_before, slot_pos_after
     };
     return vspace_cap;
@@ -800,7 +800,7 @@ void copyGlobalMappings(vspace_root_t *new_vspace)
     }
 }
 
-static BOOT_CODE cap_t create_it_frame_cap(pptr_t pptr, vptr_t vptr, asid_t asid, bool_t use_large, seL4_Word map_type)
+static BOOT_CODE cap_t create_it_frame_cap(pptr_t pptr, vptr_t vptr, asid_t asid, bool_t use_large, sot_Word map_type)
 {
     vm_page_size_t frame_size;
 
@@ -1194,7 +1194,7 @@ static exception_t decodeX64PageDirectoryInvocation(
 
     if (label == X86PageDirectoryUnmap) {
         if (!isFinalCapability(cte)) {
-            current_syscall_error.type = seL4_RevokeFirst;
+            current_syscall_error.type = sot_RevokeFirst;
             userError("X86PageDirectory: Cannot unmap if more than one cap exist.");
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1205,19 +1205,19 @@ static exception_t decodeX64PageDirectoryInvocation(
 
     if (label != X86PageDirectoryMap) {
         userError("X64Directory: Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (length < 2 || current_extra_caps.excaprefs[0] == NULL) {
         userError("X64PageDirectory: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (cap_page_directory_cap_get_capPDIsMapped(cap)) {
         userError("X64PageDirectory: PD is already mapped to a PML4.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -1228,7 +1228,7 @@ static exception_t decodeX64PageDirectoryInvocation(
     vspaceCap = current_extra_caps.excaprefs[0]->cap;
 
     if (!isValidNativeRoot(vspaceCap)) {
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -1239,7 +1239,7 @@ static exception_t decodeX64PageDirectoryInvocation(
 
     if (vaddr > USER_TOP) {
         userError("X64PageDirectory: Mapping address too high.");
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 0;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -1249,14 +1249,14 @@ static exception_t decodeX64PageDirectoryInvocation(
 
     find_ret = findVSpaceForASID(asid);
     if (find_ret.status != EXCEPTION_NONE) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
 
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (find_ret.vspace_root != vspace) {
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -1264,7 +1264,7 @@ static exception_t decodeX64PageDirectoryInvocation(
 
     pdptSlot = lookupPDPTSlot(vspace, vaddr);
     if (pdptSlot.status != EXCEPTION_NONE) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -1274,7 +1274,7 @@ static exception_t decodeX64PageDirectoryInvocation(
          pdpte_pdpte_pd_ptr_get_present(pdptSlot.pdptSlot)) ||
         (pdpte_ptr_get_page_size(pdptSlot.pdptSlot) == pdpte_pdpte_1g
          && pdpte_pdpte_1g_ptr_get_present(pdptSlot.pdptSlot))) {
-        current_syscall_error.type = seL4_DeleteFirst;
+        current_syscall_error.type = sot_DeleteFirst;
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1357,7 +1357,7 @@ static exception_t decodeX64PDPTInvocation(
 
     if (label == X86PDPTUnmap) {
         if (!isFinalCapability(cte)) {
-            current_syscall_error.type = seL4_RevokeFirst;
+            current_syscall_error.type = sot_RevokeFirst;
             userError("X86PDPT: Cannot unmap if more than one cap exist.");
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1369,19 +1369,19 @@ static exception_t decodeX64PDPTInvocation(
 
     if (label != X86PDPTMap) {
         userError("X86PDPT: Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (length < 2 || current_extra_caps.excaprefs[0] == NULL) {
         userError("X64PDPT: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (cap_pdpt_cap_get_capPDPTIsMapped(cap)) {
         userError("X64PDPT: PDPT is already mapped to a PML4.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -1392,7 +1392,7 @@ static exception_t decodeX64PDPTInvocation(
     vspaceCap = current_extra_caps.excaprefs[0]->cap;
 
     if (!isValidNativeRoot(vspaceCap)) {
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -1403,7 +1403,7 @@ static exception_t decodeX64PDPTInvocation(
 
     if (vaddr > USER_TOP) {
         userError("X64PDPT: Mapping address too high.");
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 0;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -1413,14 +1413,14 @@ static exception_t decodeX64PDPTInvocation(
 
     find_ret = findVSpaceForASID(asid);
     if (find_ret.status != EXCEPTION_NONE) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
 
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (find_ret.vspace_root != vspace) {
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -1429,7 +1429,7 @@ static exception_t decodeX64PDPTInvocation(
     pml4Slot = lookupPML4Slot(vspace, vaddr);
 
     if (pml4e_ptr_get_present(pml4Slot)) {
-        current_syscall_error.type = seL4_DeleteFirst;
+        current_syscall_error.type = sot_DeleteFirst;
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1458,7 +1458,7 @@ exception_t decodeX86ModeMMUInvocation(
     switch (cap_get_capType(cap)) {
 
     case cap_pml4_cap:
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
 
     case cap_pdpt_cap:
@@ -1527,7 +1527,7 @@ static create_mapping_pdpte_return_t createSafeMappingEntries_PDPTE(paddr_t base
 
     lu_ret = lookupPDPTSlot(vspace, vaddr);
     if (lu_ret.status != EXCEPTION_NONE) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
         ret.status = EXCEPTION_SYSCALL_ERROR;
         /* current_lookup_fault will have been set by lookupPDSlot */
@@ -1538,7 +1538,7 @@ static create_mapping_pdpte_return_t createSafeMappingEntries_PDPTE(paddr_t base
     /* check for existing page directory */
     if ((pdpte_ptr_get_page_size(ret.pdptSlot) == pdpte_pdpte_pd) &&
         (pdpte_pdpte_pd_ptr_get_present(ret.pdptSlot))) {
-        current_syscall_error.type = seL4_DeleteFirst;
+        current_syscall_error.type = sot_DeleteFirst;
         ret.status = EXCEPTION_SYSCALL_ERROR;
         return ret;
     }
@@ -1566,7 +1566,7 @@ exception_t decodeX86ModeMapPage(word_t label, vm_page_size_t page_size, cte_t *
             return performX64ModeMap(cap, cte, map_ret.pdpte, map_ret.pdptSlot, vroot);
 
         default:
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
     }
@@ -1596,7 +1596,7 @@ static readWordFromVSpace_ret_t readWordFromVSpace(vspace_root_t *vspace, word_t
         pdpte_pdpte_1g_ptr_get_present(pdptSlot.pdptSlot)) {
 
         paddr = pdpte_pdpte_1g_ptr_get_page_base_address(pdptSlot.pdptSlot);
-        offset = vaddr & MASK(seL4_HugePageBits);
+        offset = vaddr & MASK(sot_HugePageBits);
     } else {
         pdSlot = lookupPDSlot(vspace, vaddr);
         if (pdSlot.status == EXCEPTION_NONE &&
@@ -1604,12 +1604,12 @@ static readWordFromVSpace_ret_t readWordFromVSpace(vspace_root_t *vspace, word_t
              pde_pde_large_ptr_get_present(pdSlot.pdSlot))) {
 
             paddr = pde_pde_large_ptr_get_page_base_address(pdSlot.pdSlot);
-            offset = vaddr & MASK(seL4_LargePageBits);
+            offset = vaddr & MASK(sot_LargePageBits);
         } else {
             ptSlot = lookupPTSlot(vspace, vaddr);
             if (ptSlot.status == EXCEPTION_NONE && pte_ptr_get_present(ptSlot.ptSlot)) {
                 paddr = pte_ptr_get_page_base_address(ptSlot.ptSlot);
-                offset = vaddr & MASK(seL4_PageBits);
+                offset = vaddr & MASK(sot_PageBits);
             } else {
                 ret.status = EXCEPTION_LOOKUP_FAULT;
                 return ret;
@@ -1645,7 +1645,7 @@ void Arch_userStackTrace(tcb_t *tptr)
     sp = getRegister(tptr, RSP);
     /* check for alignment so we don't have to worry about accessing
      * words that might be on two different pages */
-    if (!IS_ALIGNED(sp, seL4_WordSizeBits)) {
+    if (!IS_ALIGNED(sp, sot_WordSizeBits)) {
         printf("RSP not aligned\n");
         return;
     }
@@ -1675,14 +1675,14 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
 
     if (unlikely(lu_ret.status != EXCEPTION_NONE)) {
         userError("Invalid cap #%lu.", frame_cptr);
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (cap_get_capType(lu_ret.cap) != cap_frame_cap) {
         userError("Invalid cap. Log buffer should be of a frame cap");
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1691,7 +1691,7 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
 
     if (frameSize != X86_LargePage) {
         userError("Invalid size for log Buffer. The kernel expects at least 1M log buffer");
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }

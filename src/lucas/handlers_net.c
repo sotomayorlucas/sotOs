@@ -39,18 +39,18 @@
 extern int orch_bytepipe_ready(void);
 /* L12-beta · Wayland route readiness, defined in orch/main.c. */
 extern int orch_wayland_ready(void);
-extern seL4_CPtr orch_wayland_listen_ep(void);
-extern seL4_CPtr orch_wayland_ctl_ep(void);
+extern sot_CPtr orch_wayland_listen_ep(void);
+extern sot_CPtr orch_wayland_ctl_ep(void);
 /* L13-A1 · compositor PD cap (PML4) minted by root, defined in orch/main.c. */
 /* L14a-A1 · shadow compositor listen EP minted by root, defined in orch/main.c. */
-extern seL4_CPtr orch_wayland_canary_ep(void);
+extern sot_CPtr orch_wayland_canary_ep(void);
 /*  · PR 4 · WAL writer for synth redirects.  sotos-sotfs is linked
  * into the orch ELF (via sotOs-lucas) so this is an in-process call ·
  * gated by g_wal_attached from <sotfs/wal_ipc.h>. */
 #include <sotfs/wal.h>
 #include <sotfs/wal_ipc.h>
 
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <vka/vka.h>
 #include <vka/capops.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
@@ -149,7 +149,7 @@ void lucas_wl_scratch_detach(lucas_state_t *st, lucas_fd_t *e)
 static int lucas_net_park_wake_ret(lucas_state_t *st, int kind, int64_t retval)
 {
     int idx = lucas_park_find(st, kind);
-    seL4_CPtr rcap, rtcb;
+    sot_CPtr rcap, rtcb;
     if (idx >= 0) {
         rcap = st->parks[idx].reply_cap;
         rtcb = st->parks[idx].tcb;
@@ -1095,12 +1095,12 @@ void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
         int64_t r = do_unix_recv(w, chan_idx, reader_is_server_end,
                                  w->waiting_unix_buf_vaddr, w->waiting_unix_count);
         if (r == LUCAS_UNIX_EAGAIN) return;   /* spurious · stay parked */
-        seL4_CPtr wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
+        sot_CPtr wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
                                                : w->client_tcb;
-        seL4_UserContext regs;
-        if (seL4_TCB_ReadRegisters(wtcb, false, 0, 18, &regs) == 0) {
+        sot_UserContext regs;
+        if (sot_TCB_ReadRegisters(wtcb, false, 0, 18, &regs) == 0) {
             regs.rax = (uint64_t)r; regs.rip += 2; regs.rcx = regs.rip; regs.r11 = regs.rflags;
-            seL4_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
+            sot_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
         }
         /* WINE-M1 · if this was a recvmsg park, also deliver any SCM_RIGHTS fds
          * into the stashed msghdr before resuming the client. */
@@ -1113,7 +1113,7 @@ void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
          * lucas_park_wake devuelve 0 y cae al camino de siempre. */
         if (!lucas_park_wake(w, LUCAS_PARK_UNIX)) {
             SOTOS_ASSERT_CAP_LIVE(w, w->waiting_reply_cap, "unix/wake reader Send");
-            seL4_Send(w->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+            sot_Send(w->waiting_reply_cap, sot_MessageInfo_new(0, 0, 0, 0));
             sotbox_drop_waiting_reply_cap(w);
         }
         w->waiting_unix_chan1    = 0;
@@ -1174,10 +1174,10 @@ int64_t lucas_unix_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint
     if (st->fds[fd].flags & 0x800)
         return -(int64_t)11;   /* -EAGAIN */
     /* Empty + peer open · park (SaveCaller) until the peer writes/closes. */
-    seL4_CPtr cslot;
+    sot_CPtr cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11;
     cspacepath_t cp; vka_cspace_make_path(st->vka, cslot, &cp);
-    if (seL4_CNode_SaveCaller(cp.root, cp.capPtr, cp.capDepth) != 0) {
+    if (sot_CNode_SaveCaller(cp.root, cp.capPtr, cp.capDepth) != 0) {
         vka_cspace_free(st->vka, cslot); return -(int64_t)11;
     }
     sotos_cap_alloc(st, cslot, "unix/park");
@@ -1243,19 +1243,19 @@ void lucas_unix_accept_wake(int listener_idx) {
      * wakes resume a DIFFERENT sotbox than the one that caused the wake, which
      * is why they read w-> rather than st-> -- and why they were missed when
      * the other waking paths were corrected. */
-    seL4_CPtr wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
+    sot_CPtr wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
                                            : w->client_tcb;
-    seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(wtcb, false, 0, 18, &regs) == 0) {
+    sot_UserContext regs;
+    if (sot_TCB_ReadRegisters(wtcb, false, 0, 18, &regs) == 0) {
         regs.rax = (uint64_t)nf; regs.rip += 2; regs.rcx = regs.rip; regs.r11 = regs.rflags;
-        seL4_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
+        sot_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
     }
     /* La cap sale de la entrada del park · el campo compartido pudo
      * haberlo pisado un hermano.  Si la tabla estaba llena al parkear,
      * lucas_park_wake devuelve 0 y cae al camino de siempre. */
     if (!lucas_park_wake(w, LUCAS_PARK_ACCEPT)) {
         SOTOS_ASSERT_CAP_LIVE(w, w->waiting_reply_cap, "unix/wake acceptor Send");
-        seL4_Send(w->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        sot_Send(w->waiting_reply_cap, sot_MessageInfo_new(0, 0, 0, 0));
         sotbox_drop_waiting_reply_cap(w);
     }
     sotbox_set_state(w, SOTBOX_STATE_RUNNING);
@@ -1680,10 +1680,10 @@ int64_t lucas_sys_accept(lucas_state_t *st,
         int64_t ur = do_unix_accept(st, (int)fd,
                                     (uintptr_t)addr_vaddr, (uintptr_t)addrlen_vaddr);
         if (ur != -(int64_t)11) return ur;   /* got a conn or hard error */
-        seL4_CPtr ucslot;
+        sot_CPtr ucslot;
         if (vka_cspace_alloc(st->vka, &ucslot) != 0) return -(int64_t)11;
         cspacepath_t ucp; vka_cspace_make_path(st->vka, ucslot, &ucp);
-        if (seL4_CNode_SaveCaller(ucp.root, ucp.capPtr, ucp.capDepth) != 0) {
+        if (sot_CNode_SaveCaller(ucp.root, ucp.capPtr, ucp.capDepth) != 0) {
             vka_cspace_free(st->vka, ucslot); return -(int64_t)11;
         }
         sotos_cap_alloc(st, ucslot, "accept/park");
@@ -1711,7 +1711,7 @@ int64_t lucas_sys_accept(lucas_state_t *st,
     /* Accept queue empty · park the sotbox (mirror the recvfrom BG2 park).
      * SaveCaller stashes the reply cap · lucas_accept_wake_waiter Sends to it
      * once a handshake reaches ESTABLISHED. */
-    seL4_CPtr cslot;
+    sot_CPtr cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) {
         printf("[sotnet] pid=%d accept park · vka_cspace_alloc FAILED · -EAGAIN\n",
                st->synthetic_pid);
@@ -1719,7 +1719,7 @@ int64_t lucas_sys_accept(lucas_state_t *st,
     }
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
     if (err) {
         vka_cspace_free(st->vka, cslot);
         printf("[sotnet] pid=%d accept park · SaveCaller FAILED (err=%d) · -EAGAIN\n",
@@ -2087,7 +2087,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
          * CPU — a tight sotnet_poll spin never yields it (demo-ssh-watch).  A paced
          * UART write (VM-exit → serial chardev) is the load-bearing yield; without
          * it the SYN-ACK never arrives and a real egress connect TIMEOUTs. */
-        if (lucas_real_wire(st) && (i & 0x3FF) == 0) seL4_DebugPutChar('.');
+        if (lucas_real_wire(st) && (i & 0x3FF) == 0) sot_DebugPutChar('.');
 
         /* conn struct may be cleared by tcp_conn_free on RST · state
          * field then reads as 0 = TCP_STATE_CLOSED, which is what we
@@ -2200,14 +2200,14 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
      * initial burst (the scan-hack only kicked on delivery → QEMU stayed dry →
      * the response was never delivered).  Wide budget for a real-internet RTT. */
     extern void virtio_net_rx_kick(void);
-    extern seL4_CPtr orch_vnet_irq_ntf(void);
-    extern seL4_CPtr orch_vnet_irq_handler(void);
+    extern sot_CPtr orch_vnet_irq_ntf(void);
+    extern sot_CPtr orch_vnet_irq_handler(void);
     extern uint8_t   virtio_net_ack_isr(void);
-    seL4_CPtr vnet_ntf  = orch_vnet_irq_ntf();
-    seL4_CPtr vnet_irqh = orch_vnet_irq_handler();
+    sot_CPtr vnet_ntf  = orch_vnet_irq_ntf();
+    sot_CPtr vnet_irqh = orch_vnet_irq_handler();
     /* O_NONBLOCK (0x800) · a non-blocking reader (e.g. libfetch/openssl checking
      * for an early response BETWEEN request writes, or a select()-driven relay)
-     * MUST get a prompt EAGAIN — blocking it in seL4_Wait stalls the caller's own
+     * MUST get a prompt EAGAIN — blocking it in sot_Wait stalls the caller's own
      * request send (it can't issue the next write while we hold it in read), which
      * made the peer time out the half-sent request and FIN with no response.  So
      * the IRQ block applies ONLY to genuinely-blocking reads; non-blocking reads
@@ -2216,7 +2216,7 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
     if (conn->rx_len == 0 && vnet_ntf != 0 && !fd_nonblock) {
         /* IRQ-driven RX (the egress-throughput fix) · instead of burning a 200k
          * busy-poll that never yields the host CPU under KVM, BLOCK on the
-         * virtio-net IRQ notification.  seL4_Wait idles the vCPU (HLT) → QEMU's
+         * virtio-net IRQ notification.  sot_Wait idles the vCPU (HLT) → QEMU's
          * iothread gets the host CPU → the inbound frame DMAs into the RX ring →
          * the device raises GSI 11 → the kernel Signals the notification → we wake.
          * Every received frame (data/ACK/FIN) raises the IRQ, so an active transfer
@@ -2229,9 +2229,9 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
                 conn->state != TCP_STATE_CLOSE_WAIT) break;   /* peer done */
             tcp_timer_tick();
             (void)virtio_net_ack_isr();                       /* deassert handled INTx */
-            if (vnet_irqh != 0) seL4_IRQHandler_Ack(vnet_irqh); /* re-arm (unmask) */
-            seL4_Word irqb = 0;
-            seL4_Wait(vnet_ntf, &irqb);                        /* BLOCK → vCPU idles */
+            if (vnet_irqh != 0) sot_IRQHandler_Ack(vnet_irqh); /* re-arm (unmask) */
+            sot_Word irqb = 0;
+            sot_Wait(vnet_ntf, &irqb);                        /* BLOCK → vCPU idles */
         }
         (void)sotnet_poll();   /* drain whatever the wake delivered */
     } else if (conn->rx_len == 0) {
@@ -2325,7 +2325,7 @@ void lucas_socket_close_conn(lucas_state_t *st, uint64_t fd)
 
 /* ------------------------------------------------------------------ */
 /* L12-gamma · Wayland wire transport over the compositor route EP.    */
-/* One 32-bit wire word per message register.  Synchronous seL4_Call;  */
+/* One 32-bit wire word per message register.  Synchronous sot_Call;  */
 /* the compositor parses MR0/MR1 and replies with the event words.     */
 /* ------------------------------------------------------------------ */
 /* L13-B3 · forward a Wayland wire frame to the compositor, optionally appending
@@ -2434,7 +2434,7 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
             (void)pool_sz;
             if (memfd_fd < LUCAS_MAX_FDS && st->fds[memfd_fd].is_memfd
                 && st->fds[memfd_fd].shm_pool_id >= 0) {
-                extern uintptr_t orch_shm_pool_send_to_compositor(int, seL4_CPtr);
+                extern uintptr_t orch_shm_pool_send_to_compositor(int, sot_CPtr);
                 extern size_t    orch_shm_pool_size(int);
                 int pid = st->fds[memfd_fd].shm_pool_id;
                 /* §5f · the compositor maps its own memory now: orch sends the
@@ -2467,7 +2467,7 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                 static int s_scanout_tried = 0;
                 if (!s_scanout_tried) {
                     s_scanout_tried = 1;
-                    extern uintptr_t gpu_send_to_compositor(seL4_CPtr, int *, int *, int *);
+                    extern uintptr_t gpu_send_to_compositor(sot_CPtr, int *, int *, int *);
                     s_scanout_va = gpu_send_to_compositor(orch_wayland_ctl_ep(),
                                                     &s_scanout_w, &s_scanout_h, &s_scanout_stride);
                 }
@@ -2618,13 +2618,13 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
     }
 
     for (size_t i = 0; i < nwords; ++i)
-        seL4_SetMR(i, (seL4_Word)req[i]);
+        sot_SetMR(i, (sot_Word)req[i]);
     for (size_t i = 0; i < n_extra; ++i)
-        seL4_SetMR(nwords + i, (seL4_Word)extra[i]);
+        sot_SetMR(nwords + i, (sot_Word)extra[i]);
 
-    seL4_MessageInfo_t info  = seL4_MessageInfo_new(0, 0, 0, nwords + n_extra);
-    seL4_MessageInfo_t reply = seL4_Call(st->fds[fd].wayland_route_ep, info);
-    seL4_Word status = seL4_MessageInfo_get_label(reply);
+    sot_MessageInfo_t info  = sot_MessageInfo_new(0, 0, 0, nwords + n_extra);
+    sot_MessageInfo_t reply = sot_Call(st->fds[fd].wayland_route_ep, info);
+    sot_Word status = sot_MessageInfo_get_label(reply);
     if (status != 0) {
         printf("[wayland] pid=%d write fd=%lu · compositor status=%lu -> error\n",
                st->synthetic_pid, (unsigned long)fd, (unsigned long)status);
@@ -2642,12 +2642,12 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
         extern void gpu_mark_dirty(void);
         gpu_mark_dirty();
     }
-    size_t rwords = (size_t)seL4_MessageInfo_get_length(reply);
+    size_t rwords = (size_t)sot_MessageInfo_get_length(reply);
     if (rwords * 4 > sizeof(st->fds[fd].wl->rx))
         rwords = sizeof(st->fds[fd].wl->rx) / 4;   /* clamp · never overflow wl->rx */
 
     for (size_t i = 0; i < rwords; ++i) {
-        uint32_t w = (uint32_t)seL4_GetMR(i);
+        uint32_t w = (uint32_t)sot_GetMR(i);
         memcpy(&st->fds[fd].wl->rx[i * 4], &w, 4);
     }
     st->fds[fd].wl->rx_len    = (uint16_t)(rwords * 4);
@@ -2666,7 +2666,7 @@ int64_t lucas_wayland_forward(lucas_state_t *st, uint64_t fd,
 
 /* v2-wl-transport · real libwayland sends a sendmsg byte stream that may pack
  * MULTIPLE Wayland wire messages back-to-back (e.g. get_registry + the
- * roundtrip sync); the compositor parses exactly one message per seL4_Call.
+ * roundtrip sync); the compositor parses exactly one message per sot_Call.
  * Split the stream on wire-header boundaries (size = hdr>>16) and forward each
  * message via forward_ex, ACCUMULATING the per-message replies into `acc` (the
  * caller publishes acc into wl->rx once — forward_ex writes wl->rx[0..] per call,
@@ -2757,7 +2757,7 @@ struct wl_cmsghdr { uint64_t cmsg_len; int32_t cmsg_level; int32_t cmsg_type; };
  * of the wayland fd: when the cursor changes we synthesize REAL wl_pointer wire
  * events into wl->rx (iomux then reports the fd readable → libwayland reads +
  * dispatches them).  Pointer-only — keyboard needs a keymap fd we cannot pass
- * over seL4_Call.  Events are committed at POLL time (lucas_wl_try_stage_input
+ * over sot_Call.  Events are committed at POLL time (lucas_wl_try_stage_input
  * is called from iomux_fd_ready), so a polled-readable fd always has bytes to
  * read — no read()==0 EOF/disconnect race. */
 
@@ -3175,7 +3175,7 @@ int64_t lucas_sys_sendto(lucas_state_t *st,
             uint32_t answer_ip_be = 0;
             /* Quiet table lookup · enqueue the synth reply + print FIRST so the
              * probe's recvfrom is unblocked, THEN emit the audit side effects.
-             * dns_lookup_audit does a synchronous seL4_Call to orch's anomaly EP;
+             * dns_lookup_audit does a synchronous sot_Call to orch's anomaly EP;
              * deferring it until after the enqueue keeps the DNS reply delivery
              * independent of that Call (which otherwise stalled the data path
              * when orch was captive in the demo fault-loop). */
@@ -3296,7 +3296,7 @@ static int64_t recvfrom_deliver(lucas_state_t *st, int fd,
     /* -3--2b · TLS/stream mode: a Tier-2 (shadow) sotbox's recv drains the
      * p2c ring directly — multi-KB, partial reads, no 256-byte queue cap, no
      * one-shot EOF.  When the ring is momentarily empty we SPIN-WITH-YIELD:
-     * seL4_Yield() lets the equal-priority responder run (it processes the
+     * sot_Yield() lets the equal-priority responder run (it processes the
      * client's flight and fills p2c), then we re-drain.  This is required
      * because orch services this recv inside orch_fault_loop (blocking on the
      * fault EP) — it would NOT reach its main loop to drain p2c / wake a parked
@@ -3360,7 +3360,7 @@ static int64_t recvfrom_deliver(lucas_state_t *st, int fd,
              * return 0 (EOF), every subsequent recv() on THIS fd returns 0
              * IMMEDIATELY without re-entering the 1M-yield spin.  Without this
              * the client (e.g. ping's recv loop) calls recv() N times and each
-             * call burns 1M seL4_Yield() rounds — 18 EOFs × 1M yields = 18M
+             * call burns 1M sot_Yield() rounds — 18 EOFs × 1M yields = 18M
              * wasted cycles and a serial console flooded with "p2c idle after
              * spin" lines.
              *
@@ -3379,7 +3379,7 @@ static int64_t recvfrom_deliver(lucas_state_t *st, int fd,
             for (int spin = 0; spin < 1000000; spin++) {
                 got = orch_bytepipe_p2c_pull(sbuf, scap);
                 if (got > 0) break;
-                seL4_Yield();  /* let the responder run + fill p2c */
+                sot_Yield();  /* let the responder run + fill p2c */
             }
             if (got == 0) {
                 if (eof) *eof = 1;
@@ -3601,7 +3601,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
     /* BG2 · blocking recvfrom: park the sotbox.  SaveCaller mirrors the
      * pattern in src/orch/pipe.c (pipe_read parking) · the wake-up path
      * Sends to this cap once a synth response lands. */
-    seL4_CPtr cslot;
+    sot_CPtr cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) {
         printf("[sotnet-] pid=%d recvfrom park · vka_cspace_alloc FAILED · -EAGAIN\n",
                st->synthetic_pid);
@@ -3609,7 +3609,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
     }
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
     if (err) {
         vka_cspace_free(st->vka, cslot);
         printf("[sotnet-] pid=%d recvfrom park · SaveCaller FAILED (err=%d) · -EAGAIN\n",
@@ -3678,22 +3678,22 @@ bool lucas_egress_inflight(void)
  * Returns true if it woke a parked receiver. */
 bool lucas_recv_wake_parked_eintr(lucas_state_t *st)
 {
-    extern int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs);
+    extern int lucas_signals_try_deliver(lucas_state_t *st, sot_UserContext *regs);
     if (!st || lucas_park_find(st, LUCAS_PARK_RECV) < 0) return false;
 
-    seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
+    sot_UserContext regs;
+    if (sot_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
         regs.rax = (uint64_t)(int64_t)(-4);   /* -EINTR */
         regs.rip += 2;                        /* advance past the syscall instruction */
         regs.rcx  = regs.rip;
         regs.r11  = regs.rflags;
         /* this wake path bypasses the fault loop's own post-syscall try_deliver */
         if (st->n_pending > 0) (void)lucas_signals_try_deliver(st, &regs);
-        seL4_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+        sot_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
     }
     if (!lucas_park_wake(st, LUCAS_PARK_RECV)) {
         SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "recv/eintr Send");
-        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        sot_Send(st->waiting_reply_cap, sot_MessageInfo_new(0, 0, 0, 0));
         sotbox_drop_waiting_reply_cap(st);
     }
     st->waiting_recv_fd            = 0;

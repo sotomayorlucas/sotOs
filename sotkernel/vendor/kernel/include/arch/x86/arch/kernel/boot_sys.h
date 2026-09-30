@@ -26,9 +26,9 @@ typedef struct boot_state {
     uint32_t     mem_lower;   /* lower memory size for boot code of APs to run in real mode */
     cpu_id_t     cpus[CONFIG_MAX_NUM_NODES];
     mem_p_regs_t mem_p_regs;  /* physical memory regions */
-    seL4_X86_BootInfo_VBE vbe_info; /* Potential VBE information from multiboot */
-    seL4_X86_BootInfo_mmap_t mb_mmap_info; /* memory map information from multiboot */
-    seL4_X86_BootInfo_fb_t fb_info; /* framebuffer information as set by bootloader */
+    sot_X86_BootInfo_VBE vbe_info; /* Potential VBE information from multiboot */
+    sot_X86_BootInfo_mmap_t mb_mmap_info; /* memory map information from multiboot */
+    sot_X86_BootInfo_fb_t fb_info; /* framebuffer information as set by bootloader */
 } boot_state_t;
 
 extern boot_state_t boot_state;

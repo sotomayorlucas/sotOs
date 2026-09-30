@@ -10,14 +10,14 @@
  * set so they can be reused outside the orch binary).
  */
 
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <sotnet/dns.h>
 #include <orch/proto.h>
 #include <string.h>
 #include <stdint.h>
 
 /* Anomaly EP accessor lives in src/orch/sotbox_table.c. */
-extern seL4_CPtr orch_get_anomaly_ep(void);
+extern sot_CPtr orch_get_anomaly_ep(void);
 
 /* ── sotNet- Phase 2 · DNS canary-hit → anomaly-ext correlation ────── */
 
@@ -35,7 +35,7 @@ extern seL4_CPtr orch_get_anomaly_ep(void);
  * Total = 10 words.  Same weak/strong pattern as sotfs_graph_curvature_anomaly_notify. */
 void sotnet_dns_anomaly_notify(uint32_t pid, const char *domain, uint32_t ip_be)
 {
-    seL4_CPtr ep = orch_get_anomaly_ep();
+    sot_CPtr ep = orch_get_anomaly_ep();
     if (ep == 0) return;
     /* Pack first 56 bytes of domain into MR(3..9) (7 words · 56 bytes). */
     char buf[56];
@@ -44,13 +44,13 @@ void sotnet_dns_anomaly_notify(uint32_t pid, const char *domain, uint32_t ip_be)
         size_t n = strnlen(domain, sizeof(buf) - 1);
         memcpy(buf, domain, n);
     }
-    seL4_SetMR(0, (seL4_Word)pid);
-    seL4_SetMR(1, ANOMALY_EV_DNS_HIT);
-    seL4_SetMR(2, (seL4_Word)ip_be);
+    sot_SetMR(0, (sot_Word)pid);
+    sot_SetMR(1, ANOMALY_EV_DNS_HIT);
+    sot_SetMR(2, (sot_Word)ip_be);
     for (int i = 0; i < 7; ++i) {
-        seL4_Word w = 0;
+        sot_Word w = 0;
         memcpy(&w, buf + i * 8, 8);
-        seL4_SetMR(3 + i, w);
+        sot_SetMR(3 + i, w);
     }
     /* DNS_HIT is audit-only ("auditing only" · best-effort) and is emitted from
      * the data-path UDP:53 interceptor (lucas_sys_sendto).  Use NBSend, NOT Call:
@@ -69,7 +69,7 @@ void sotnet_dns_anomaly_notify(uint32_t pid, const char *domain, uint32_t ip_be)
      *
      * O sea que NO pierde al azar: pierde cuando lo apuran. Dos avisos
      * seguidos son una entrega y una perdida, porque el receptor sigue
-     * procesando el primero y no volvio a su Recv. Un seL4_Yield() entre los
+     * procesando el primero y no volvio a su Recv. Un sot_Yield() entre los
      * dos alcanza (18 de 18 con el).
      *
      * Eso generaliza: cualquier sitio del arbol que mande DOS NBSend seguidos
@@ -89,5 +89,5 @@ void sotnet_dns_anomaly_notify(uint32_t pid, const char *domain, uint32_t ip_be)
      * que importa. Lo que lo justificaria: que la perdida de envios
      * espaciados se sostenga sobre una muestra mas grande, o una caida en el
      * camino de datos. Ninguna de las dos se vio. */
-    seL4_NBSend(ep, seL4_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 10));
+    sot_NBSend(ep, sot_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 10));
 }

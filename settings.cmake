@@ -3,8 +3,8 @@
 
 # Architecture & platform
 set(KernelArch          "x86"   CACHE STRING "")
-set(KernelSel4Arch      "x86_64" CACHE STRING "")
-set(KernelX86Sel4Arch   "x86_64" CACHE STRING "")
+set(KernelSotArch      "x86_64" CACHE STRING "")
+set(KernelX86SotArch   "x86_64" CACHE STRING "")
 set(KernelPlatform      "pc99"  CACHE STRING "")
 # Build the kernel for a GENERIC x86_64 baseline (not a specific microarch).  The
 # honeypot image must boot on varied hosts / QEMU CPU models; with a specific
@@ -33,8 +33,8 @@ set(KernelMaxNumNodes          "1"   CACHE STRING "")
 set(KernelOptimisation         "-O2" CACHE STRING "")
 
 # Userland: enable libc support
-set(LibSel4MuslcSys            ON  CACHE BOOL "")
-set(LibSel4DebugFunctionInstrumentation OFF CACHE BOOL "")
+set(LibSotMuslcSys            ON  CACHE BOOL "")
+set(LibSotDebugFunctionInstrumentation OFF CACHE BOOL "")
 
 # Image generation
 # 13→16 (8K→64K slots) for L11-β-2 CPython embed · root needs ~6500 frame caps for 26 MiB orch.elf

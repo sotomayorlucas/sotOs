@@ -19,7 +19,7 @@
 #include <lucas/linux_abi.h>
 #include <lucas/clock.h>
 
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -234,7 +234,7 @@ int64_t lucas_signals_sigaltstack(lucas_state_t *st,
  * haria que el SIG_SETMASK del handler se perdiera al volver. */
 uint64_t *lucas_thread_sigmask(lucas_state_t *st)
 {
-    seL4_CPtr t = st->cur_fault_tcb;
+    sot_CPtr t = st->cur_fault_tcb;
     if (t) {
         for (int i = 0; i < LUCAS_MAX_THREADS; ++i) {
             if (st->thread_list[i].tcb != t) continue;
@@ -378,7 +378,7 @@ struct lucas_sigframe {
  * handler.  Returns 1 if a signal was delivered (caller should NOT
  * advance RIP / set RAX; we already did), 0 otherwise.
  */
-int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
+int lucas_signals_try_deliver(lucas_state_t *st, sot_UserContext *regs) {
     if (st->in_signal_handler) return 0;     /* nested delivery suppressed */
     if (st->n_pending <= 0)    return 0;
 
@@ -592,7 +592,7 @@ int lucas_signals_try_deliver(lucas_state_t *st, seL4_UserContext *regs) {
  * restore registers from there.  This tolerates small ABI variations
  * (e.g. whether the trampoline does an extra `add` before syscall).
  */
-int64_t lucas_signals_rt_sigreturn(lucas_state_t *st, seL4_UserContext *regs) {
+int64_t lucas_signals_rt_sigreturn(lucas_state_t *st, sot_UserContext *regs) {
     /* Search for the frame within a small window of current RSP. */
     uint64_t scan_base = regs->rsp;
     struct lucas_sigframe frame;

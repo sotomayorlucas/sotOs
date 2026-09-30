@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 #
 
-python_sources=$(find ../tools ../manual/tools ../libsel4/tools -name '*.py')
+python_sources=$(find ../tools ../manual/tools ../libsotapi/tools -name '*.py')
 if [ -z "$python_sources" ]; then
     echo "Unable to find python source files"
     exit 1

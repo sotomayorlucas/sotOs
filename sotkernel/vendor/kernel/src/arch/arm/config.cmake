@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 
-if(KernelSel4ArchAarch32)
+if(KernelSotArchAarch32)
   set_property(TARGET kernel_config_target APPEND PROPERTY TOPLEVELTYPES pde_C)
 endif()
 
@@ -38,7 +38,7 @@ config_set(KernelArmPASizeBits40 ARM_PA_SIZE_BITS_40 "${KernelArmPASizeBits40}")
 config_set(KernelArmPASizeBits44 ARM_PA_SIZE_BITS_44 "${KernelArmPASizeBits44}")
 config_set(KernelArmICacheVIPT ARM_ICACHE_VIPT "${KernelArmICacheVIPT}")
 
-if(KernelSel4ArchAarch32)
+if(KernelSotArchAarch32)
   # Maximum paddr needs to be exclusive. Code is fine when it wraps to 0.
   math(EXPR KernelPaddrUserTop "1 << 32")
 endif()
@@ -67,18 +67,18 @@ config_option(
   DEFAULT OFF
   DEPENDS "KernelArchARM")
 
-if(NOT DEFINED KernelSel4ArchArmHyp)
-  # the current CMake scripts ensure that KernelSel4ArchArmHyp is always set
+if(NOT DEFINED KernelSotArchArmHyp)
+  # the current CMake scripts ensure that KernelSotArchArmHyp is always set
   # to either ON or OFF. If it is not set, something is either broken or the
-  # CMake files are used wrongly. Or support for KernelSel4ArchArmHyp has
+  # CMake files are used wrongly. Or support for KernelSotArchArmHyp has
   # finally been removed - and then this check here should be removed and the
   # KernelArmHypervisorSupport below can be OFF by default.
-  message(FATAL_ERROR "KernelSel4ArchArmHyp must be ON or OFF")
+  message(FATAL_ERROR "KernelSotArchArmHyp must be ON or OFF")
 endif()
 config_option(
   KernelArmHypervisorSupport ARM_HYPERVISOR_SUPPORT
   "Build as Hypervisor. Utilise ARM virtualisation extensions to build the kernel as a hypervisor"
-  DEFAULT ${KernelSel4ArchArmHyp}
+  DEFAULT ${KernelSotArchArmHyp}
   DEPENDS
     "KernelArmCortexA15 OR KernelArmCortexA35 OR KernelArmCortexA57 OR KernelArmCortexA53 OR KernelArmCortexA55 OR KernelArmCortexA72 OR KernelArmCortexA76"
 )
@@ -100,7 +100,7 @@ config_option(
     and trap them instead, and have the VCPUs' accesses to CP14 \
     intercepted and delivered to the VM Monitor as fault messages"
   DEFAULT OFF
-  DEPENDS "KernelSel4ArchArmHyp;NOT KernelVerificationBuild"
+  DEPENDS "KernelSotArchArmHyp;NOT KernelVerificationBuild"
   DEFAULT_DISABLED OFF)
 
 config_option(
@@ -184,7 +184,7 @@ config_option(
         operations in a multithreading environment, instead of relying on \
         software emulation of FPU/VFP from the C library (e.g. mfloat-abi=soft)."
   DEFAULT ON
-  DEPENDS "KernelSel4ArchAarch32"
+  DEPENDS "KernelSotArchAarch32"
   DEFAULT_DISABLED OFF)
 
 config_option(
@@ -194,7 +194,7 @@ config_option(
     instruction or access to CTR_EL0 at EL0 using AArch64. \
     When disabled, these operations will be trapped."
   DEFAULT ON
-  DEPENDS "KernelSel4ArchAarch64")
+  DEPENDS "KernelSotArchAarch64")
 
 config_option(
   KernelAArch64SErrorIgnore
@@ -203,7 +203,7 @@ config_option(
     be caused by e.g. writes to read-only device registers or ECC errors. \
     When this option is enabled SErrors will be ignored."
   DEFAULT OFF
-  DEPENDS "KernelSel4ArchAarch64;NOT KernelVerificationBuild")
+  DEPENDS "KernelSotArchAarch64;NOT KernelVerificationBuild")
 mark_as_advanced(KernelAArch64SErrorIgnore)
 
 config_option(
@@ -215,7 +215,7 @@ config_option(
     secure monitor is a higher privilege level and can make any change in the \
     system, the proofs can no longer be guaranteed."
   DEFAULT OFF
-  DEPENDS "KernelSel4ArchAarch64")
+  DEPENDS "KernelSotArchAarch64")
 
 config_choice(
   KernelArmTLSReg
@@ -231,7 +231,7 @@ if(KernelArmTLSRegTPIDRURO)
   set(KernelSetTLSBaseSelf ON)
 endif()
 
-if(KernelAArch32FPUEnableContextSwitch OR KernelSel4ArchAarch64)
+if(KernelAArch32FPUEnableContextSwitch OR KernelSotArchAarch64)
   set(KernelHaveFPU ON)
 endif()
 

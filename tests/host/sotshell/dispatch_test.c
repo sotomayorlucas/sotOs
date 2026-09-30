@@ -10,24 +10,24 @@
 #include "parser.h"
 #include "sotnano.h"
 
-static seL4_Word mrs[256];
+static sot_Word mrs[256];
 static unsigned calls, yields;
 static int error;
 
-seL4_Word
-seL4_GetMR(int i)
+sot_Word
+sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 256);
 	return mrs[i];
 }
 void
-seL4_SetMR(int i, seL4_Word v)
+sot_SetMR(int i, sot_Word v)
 {
 	assert(i >= 0 && i < 256);
 	mrs[i] = v;
 }
 void
-seL4_Yield(void)
+sot_Yield(void)
 {
 	yields++;
 }
@@ -48,14 +48,14 @@ sotshell_console_getchar(void)
 }
 
 int
-sotnano_run(seL4_CPtr ep, const char *path)
+sotnano_run(sot_CPtr ep, const char *path)
 {
 	printf("@EDITOR ep=%lu path=%s\n", (unsigned long)ep, path);
 	return error;
 }
 
-seL4_MessageInfo_t
-seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
+sot_MessageInfo_t
+sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
 {
 	assert(ep >= 54 && ep <= 56 && info.length <= 120 && ++calls <= 500);
 	printf("@IPC %lu %lu %lu",
@@ -66,7 +66,7 @@ seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
 		printf(" %016lx", (unsigned long)mrs[i]);
 	putchar('\n');
 	memset(mrs, 0, sizeof(mrs));
-	return seL4_MessageInfo_new(error, 0, 0, 0);
+	return sot_MessageInfo_new(error, 0, 0, 0);
 }
 
 int

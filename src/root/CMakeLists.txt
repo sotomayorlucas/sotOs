@@ -1,7 +1,7 @@
 include(${CMAKE_SOURCE_DIR}/tools/cmake-tool/helpers/cpio.cmake)
 
 # Bundle the child binaries into a CPIO archive that the rootserver
-# embeds. sel4utils_configure_process(elf_name) does a lookup against
+# embeds. sotutils_configure_process(elf_name) does a lookup against
 # the _cpio_archive symbol the linker resolves from this .o.
 # L4: sotOs-shell lives in orch's CPIO (orch has its own delegated untypeds).
 # Root's untyped budget covers orch + 2 Linux demos.  sotOs-shell is spawned
@@ -63,16 +63,16 @@ target_include_directories(sotOs-root PRIVATE
 
 target_link_libraries(sotOs-root
     sotos-string
-    sel4
+    sotapi
     muslc
-    sel4muslcsys
-    sel4platsupport
-    sel4simple
-    sel4simple-default
-    sel4allocman
-    sel4vka
-    sel4utils
-    sel4debug
+    sotmuslcsys
+    sotplatsupport
+    sotsimple
+    sotsimple-default
+    sotallocman
+    sotvka
+    sotutils
+    sotdebug
     utils
     sotOs-lucas
 )

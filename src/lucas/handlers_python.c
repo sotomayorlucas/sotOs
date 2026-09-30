@@ -53,8 +53,8 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
      *
      * PR 12 · enqueue gained a bitset parameter, and we now call into
      * three new helpers (wake_bitset / requeue / wake_op). */
-    extern int lucas_futex_enqueue(lucas_state_t *, uint64_t, seL4_CPtr, int,
-                                    uint32_t, seL4_CPtr, uint64_t);
+    extern int lucas_futex_enqueue(lucas_state_t *, uint64_t, sot_CPtr, int,
+                                    uint32_t, sot_CPtr, uint64_t);
     extern int lucas_futex_wake_bitset(lucas_state_t *, uint64_t, int,
                                         uint32_t);
     extern int lucas_futex_requeue(lucas_state_t *, uint64_t, int,
@@ -157,10 +157,10 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
             }
 
             /* Block · SaveCaller + enqueue on the futex waiter queue.
-             * A later FUTEX_WAKE on this addr will seL4_Send to the saved
+             * A later FUTEX_WAKE on this addr will sot_Send to the saved
              * cap; the orch fault loop honours LUCAS_WAIT4_DEFERRED to
              * suppress its own reply. */
-            seL4_CPtr cslot;
+            sot_CPtr cslot;
             int err = vka_cspace_alloc(st->vka, &cslot);
             if (err) {
                 printf("[futex] vka_cspace_alloc failed err=%d · -EAGAIN\n", err);
@@ -168,7 +168,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
             }
             cspacepath_t cpath;
             vka_cspace_make_path(st->vka, cslot, &cpath);
-            err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+            err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
             if (err) {
                 printf("[futex] SaveCaller failed err=%d · -EAGAIN\n", err);
                 vka_cspace_free(st->vka, cslot);
@@ -179,7 +179,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
             /* Record the THREAD that's parking (cur_fault_tcb, set by the fault
              * loop to the SP-matched faulting TCB) so the wake restores ITS
              * registers — in a multi-thread box this is not always client_tcb. */
-            seL4_CPtr parking_tcb = st->cur_fault_tcb ? st->cur_fault_tcb
+            sot_CPtr parking_tcb = st->cur_fault_tcb ? st->cur_fault_tcb
                                                       : st->client_tcb;
             /* INSTRUMENTATION · nine consecutive parks on nine different
              * addresses were observed sharing one cslot, with no successful
@@ -191,7 +191,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
              * duplicate is real and the allocator is the culprit; if not, the
              * log ordering misled me and the fault is elsewhere. */
             {
-                extern int lucas_futex_cap_already_parked(lucas_state_t *, seL4_CPtr);
+                extern int lucas_futex_cap_already_parked(lucas_state_t *, sot_CPtr);
                 if (lucas_futex_cap_already_parked(st, cslot))
                     printf("[futex] BUG · cslot=%lu handed out while STILL PARKED "
                            "(addr=0x%lx, n_threads=%d) · reply caps have collided\n",
@@ -203,7 +203,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 sotos_cap_release(st, cslot, "futex/park enqueue-failed");
                 /* DELETE before free.  Every other vka_cspace_free on this
                  * path is reached either because SaveCaller FAILED (the slot is
-                 * empty, so a bare free is right) or after seL4_Send consumed
+                 * empty, so a bare free is right) or after sot_Send consumed
                  * the reply cap (same).  This one is neither: SaveCaller
                  * succeeded just above, nothing was ever sent, so the slot
                  * still holds a live reply capability and returning it to the
@@ -212,7 +212,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                  * permanent inability to park. */
                 cspacepath_t dead;
                 vka_cspace_make_path(st->vka, cslot, &dead);
-                seL4_CNode_Delete(dead.root, dead.capPtr, dead.capDepth);
+                sot_CNode_Delete(dead.root, dead.capPtr, dead.capDepth);
                 vka_cspace_free(st->vka, cslot);
                 return -(int64_t)11;
             }
@@ -319,7 +319,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                     printf("[futex] WAKE-vacant streak limit (%d) on slot=%d addr=0x%lx · suspending client (Python pthread stuck)\n",
                            MUSL_VACANT_LIMIT, slot,
                            (unsigned long)addr);
-                    seL4_TCB_Suspend(st->client_tcb);
+                    sot_TCB_Suspend(st->client_tcb);
                     st->exited    = 1;
                     st->exit_code = 139;   /* SIGSEGV-ish · matches baseline */
                     /* L7 · also stop any leftover pthread children whose

@@ -20,7 +20,7 @@ endforeach()
 
 if(KernelPlatformZynqmp)
     set(KernelHardwareDebugAPIUnsupported ON CACHE INTERNAL "")
-    declare_seL4_arch(aarch64 aarch32 arm_hyp)
+    declare_sot_arch(aarch64 aarch32 arm_hyp)
     check_platform_and_fallback_to_default(KernelARMPlatform "zcu102")
 
     list(FIND plat_lists ${KernelARMPlatform} index)
@@ -47,7 +47,7 @@ if(KernelPlatformZynqmp)
         message(FATAL_ERROR "unknown platform")
     endif()
 
-    if(KernelSel4ArchAarch32)
+    if(KernelSotArchAarch32)
         list(APPEND KernelDTSList "src/plat/zynqmp/overlay-zynqmp32.dts")
     else()
         list(APPEND KernelDTSList "src/plat/zynqmp/overlay-zynqmp.dts")

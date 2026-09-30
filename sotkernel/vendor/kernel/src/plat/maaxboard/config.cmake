@@ -8,7 +8,7 @@
 declare_platform(maaxboard KernelPlatformMaaxboard PLAT_MAAXBOARD KernelArchARM)
 
 if(KernelPlatformMaaxboard)
-    declare_seL4_arch(aarch64 aarch32)
+    declare_sot_arch(aarch64 aarch32)
     config_set(KernelPlatImx8mq PLAT_IMX8MQ ON)
 
     set(KernelArmCortexA53 ON)
@@ -21,7 +21,7 @@ if(KernelPlatformMaaxboard)
     )
     list(APPEND KernelDTSList "tools/dts/${KernelPlatform}.dts")
     list(APPEND KernelDTSList "src/plat/maaxboard/overlay-${KernelPlatform}.dts")
-    if(KernelSel4ArchAarch32)
+    if(KernelSotArchAarch32)
         list(APPEND KernelDTSList "src/plat/maaxboard/overlay-${KernelPlatform}-32bit.dts")
     endif()
     declare_default_headers(

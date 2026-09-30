@@ -111,8 +111,8 @@ static const char *vect_offset_to_name(word_t vect_offset)
 void VISIBLE c_handle_invalid_vector_entry(word_t vect_offset, word_t pc)
 {
     printf("\n\nKERNEL INVALID VECTOR ENTRY!\n");
-    printf("Vector: 0x%"SEL4_PRIx_word" (%s)\n", vect_offset, vect_offset_to_name(vect_offset));
-    printf("Fault attributed to program counter: 0x%"SEL4_PRIx_word"\n", pc);
-    printf("ESR: 0x%"SEL4_PRIx_word" FAR: 0x%"SEL4_PRIx_word"\n", getESR(), getFAR());
+    printf("Vector: 0x%"SOT_PRIx_word" (%s)\n", vect_offset, vect_offset_to_name(vect_offset));
+    printf("Fault attributed to program counter: 0x%"SOT_PRIx_word"\n", pc);
+    printf("ESR: 0x%"SOT_PRIx_word" FAR: 0x%"SOT_PRIx_word"\n", getESR(), getFAR());
 }
 #endif

@@ -26,7 +26,7 @@ int  sottrace_has_text_sink(void) { return g_trace_text_sink != 0; }
 
 static void sottrace_emit_line(const char *line) {
     if (g_trace_text_sink) g_trace_text_sink(line);
-    else printf("%s\n", line);   /* default · COM1 (orch stdio → seL4_DebugPutChar) */
+    else printf("%s\n", line);   /* default · COM1 (orch stdio → sot_DebugPutChar) */
 }
 
 /* TSC cycle clock. The =A form bootstrap.c uses is 32-bit (EAX:EDX); use the
@@ -136,7 +136,7 @@ static void sottrace_snapshot_insert(sotguard_event_t *out, uint32_t max,
 
 /* SPSC publish (procd_event_publish pattern): RELAXED-load head, write the
  * entry, RELEASE-store head+1 so a reader sees the payload before the bump.
- * NO printf/malloc/lock/seL4_Call/WAL — this is the mid-fault-safe invariant. */
+ * NO printf/malloc/lock/sot_Call/WAL — this is the mid-fault-safe invariant. */
 /* Fold one event into the chain.  Twelve 64-bit words, not 96 bytes: this runs
  * on every trace event including the per-syscall flood, and ring_publish is the
  * mid-fault-safe path -- no printf, no allocation, no lock, and no loop long

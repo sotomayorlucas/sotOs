@@ -2,28 +2,28 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include "commands_fixtures.h"
 
-static seL4_Word mrs[128], reply_label;
+static sot_Word mrs[128], reply_label;
 static unsigned calls, yields;
 
-seL4_Word
-seL4_GetMR(int i)
+sot_Word
+sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 128);
 	return mrs[i];
 }
 
 void
-seL4_SetMR(int i, seL4_Word value)
+sot_SetMR(int i, sot_Word value)
 {
 	assert(i >= 0 && i < 128);
 	mrs[i] = value;
 }
 
-seL4_MessageInfo_t
-seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
+sot_MessageInfo_t
+sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
 {
 	assert(ep == 53 && info.length <= 128);
 	printf("@IPC %lu %lu",
@@ -36,11 +36,11 @@ seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
 	/* Poison the message registers between calls to check every request. */
 	for (size_t i = 0; i < 128; i++)
 		mrs[i] = 0xa5000 + i;
-	return seL4_MessageInfo_new(reply_label, 0, 0, 0);
+	return sot_MessageInfo_new(reply_label, 0, 0, 0);
 }
 
 void
-seL4_Yield(void)
+sot_Yield(void)
 {
 	yields++;
 }

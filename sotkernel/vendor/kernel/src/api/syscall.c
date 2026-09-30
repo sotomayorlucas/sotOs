@@ -121,13 +121,13 @@ exception_t handleUnknownSyscall(word_t w)
     /* sotOs: NEUTERED.  On x86_64 the `syscall` instruction carries the seL4
      * syscall number in RDX (see traps.S), which for an intercepted Linux guest
      * is the Linux syscall's 3rd argument.  glibc/libcurl inside a sotbox
-     * occasionally issues a syscall whose arg3 == (word_t)seL4_SysDebugSnapshot
+     * occasionally issues a syscall whose arg3 == (word_t)sot_SysDebugSnapshot
      * (-13); the kernel then took THIS branch and dumped the whole capDL to the
      * serial (megabytes) instead of forwarding the syscall.  sotOS never invokes
-     * seL4_DebugSnapshot (zero callers in-tree), so we drop the branch: w==-13
+     * sot_DebugSnapshot (zero callers in-tree), so we drop the branch: w==-13
      * now falls through to the UnknownSyscall fault path below and is delivered
      * to lucas, which dispatches on RAX (the real Linux nr) and ignores w.
-     * seL4_DebugPutChar (serial) and seL4_DebugHalt (operator) are untouched. */
+     * sot_DebugPutChar (serial) and sot_DebugHalt (operator) are untouched. */
 #if 0
     if (w == SysDebugSnapshot) {
         tcb_t *UNUSED tptr = NODE_STATE(ksCurThread);
@@ -165,8 +165,8 @@ exception_t handleUnknownSyscall(word_t w)
             halt();
         }
         /* ensure the name isn't too long */
-        len = strnlen(name, seL4_MsgMaxLength * sizeof(word_t));
-        if (len == seL4_MsgMaxLength * sizeof(word_t)) {
+        len = strnlen(name, sot_MsgMaxLength * sizeof(word_t));
+        if (len == sot_MsgMaxLength * sizeof(word_t)) {
             userError("SysDebugNameThread: Name too long, halting");
             halt();
         }
@@ -224,7 +224,7 @@ exception_t handleUnknownSyscall(word_t w)
         } else {
             setMR(NODE_STATE(ksCurThread), NULL, 0, val);
         }
-        setRegister(NODE_STATE(ksCurThread), msgInfoRegister, wordFromMessageInfo(seL4_MessageInfo_new(0, 0, 0, num)));
+        setRegister(NODE_STATE(ksCurThread), msgInfoRegister, wordFromMessageInfo(sot_MessageInfo_new(0, 0, 0, num)));
         return EXCEPTION_NONE;
     }
 #endif
@@ -281,7 +281,7 @@ exception_t handleUnknownSyscall(word_t w)
 #if defined(CONFIG_ARCH_X86_64)
         setRegister(NODE_STATE(ksCurThread), RSP, x64KS_user_rsp_save);
 #endif
-        current_fault = seL4_Fault_UnknownSyscall_new(w);
+        current_fault = sot_Fault_UnknownSyscall_new(w);
         handleFault(NODE_STATE(ksCurThread));
     })
 
@@ -294,7 +294,7 @@ exception_t handleUnknownSyscall(word_t w)
 exception_t handleUserLevelFault(word_t w_a, word_t w_b)
 {
     MCS_DO_IF_BUDGET({
-        current_fault = seL4_Fault_UserException_new(w_a, w_b);
+        current_fault = sot_Fault_UserException_new(w_a, w_b);
         handleFault(NODE_STATE(ksCurThread));
     })
     schedule();
@@ -326,7 +326,7 @@ static exception_t handleInvocation(bool_t isCall, bool_t isBlocking, bool_t can
 static exception_t handleInvocation(bool_t isCall, bool_t isBlocking)
 #endif
 {
-    seL4_MessageInfo_t info;
+    sot_MessageInfo_t info;
     lookupCapAndSlot_ret_t lu_ret;
     word_t *buffer;
     exception_t status;
@@ -345,7 +345,7 @@ static exception_t handleInvocation(bool_t isCall, bool_t isBlocking)
 
     if (unlikely(lu_ret.status != EXCEPTION_NONE)) {
         userError("Invocation of invalid cap #%lu.", cptr);
-        current_fault = seL4_Fault_CapFault_new(cptr, false);
+        current_fault = sot_Fault_CapFault_new(cptr, false);
 
         if (isBlocking) {
             handleFault(thread);
@@ -367,7 +367,7 @@ static exception_t handleInvocation(bool_t isCall, bool_t isBlocking)
     }
 
     /* Syscall error/Preemptible section */
-    length = seL4_MessageInfo_get_length(info);
+    length = sot_MessageInfo_get_length(info);
     if (unlikely(length > n_msgRegisters && !buffer)) {
         /* If no IPC buffer is present the kernel truncates the maximum message length to n_msgRegisters.
          * The kernel truncates rather than returns because not all message transfer points in the kernel
@@ -377,12 +377,12 @@ static exception_t handleInvocation(bool_t isCall, bool_t isBlocking)
         length = n_msgRegisters;
     }
 #ifdef CONFIG_KERNEL_MCS
-    status = decodeInvocation(seL4_MessageInfo_get_label(info), length,
+    status = decodeInvocation(sot_MessageInfo_get_label(info), length,
                               cptr, lu_ret.slot, lu_ret.cap,
                               isBlocking, isCall,
                               canDonate, firstPhase, buffer);
 #else
-    status = decodeInvocation(seL4_MessageInfo_get_label(info), length,
+    status = decodeInvocation(sot_MessageInfo_get_label(info), length,
                               cptr, lu_ret.slot, lu_ret.cap,
                               isBlocking, isCall, buffer);
 #endif
@@ -417,14 +417,14 @@ static inline lookupCap_ret_t lookupReply(void)
     if (unlikely(lu_ret.status != EXCEPTION_NONE)) {
         userError("Reply cap lookup failed");
         /* current_lookup_fault has been set by lookupCap */
-        current_fault = seL4_Fault_CapFault_new(replyCPtr, true);
+        current_fault = sot_Fault_CapFault_new(replyCPtr, true);
         return lu_ret;
     }
 
     if (unlikely(cap_get_capType(lu_ret.cap) != cap_reply_cap)) {
         userError("Cap in reply slot is not a reply cap");
         current_lookup_fault = lookup_fault_missing_capability_new(0);
-        current_fault = seL4_Fault_CapFault_new(replyCPtr, true);
+        current_fault = sot_Fault_CapFault_new(replyCPtr, true);
         lu_ret.status = EXCEPTION_FAULT;
         return lu_ret;
     }
@@ -483,7 +483,7 @@ static void handleRecv(bool_t isBlocking)
 
     if (unlikely(lu_ret.status != EXCEPTION_NONE)) {
         /* current_lookup_fault has been set by lookupCap */
-        current_fault = seL4_Fault_CapFault_new(epCPtr, true);
+        current_fault = sot_Fault_CapFault_new(epCPtr, true);
         handleFault(NODE_STATE(ksCurThread));
         return;
     }
@@ -492,7 +492,7 @@ static void handleRecv(bool_t isBlocking)
     case cap_endpoint_cap:
         if (unlikely(!cap_endpoint_cap_get_capCanReceive(lu_ret.cap))) {
             current_lookup_fault = lookup_fault_missing_capability_new(0);
-            current_fault = seL4_Fault_CapFault_new(epCPtr, true);
+            current_fault = sot_Fault_CapFault_new(epCPtr, true);
             handleFault(NODE_STATE(ksCurThread));
             break;
         }
@@ -525,7 +525,7 @@ static void handleRecv(bool_t isBlocking)
         if (unlikely(!cap_notification_cap_get_capNtfnCanReceive(lu_ret.cap)
                      || (boundTCB && boundTCB != NODE_STATE(ksCurThread)))) {
             current_lookup_fault = lookup_fault_missing_capability_new(0);
-            current_fault = seL4_Fault_CapFault_new(epCPtr, true);
+            current_fault = sot_Fault_CapFault_new(epCPtr, true);
             handleFault(NODE_STATE(ksCurThread));
             break;
         }
@@ -535,7 +535,7 @@ static void handleRecv(bool_t isBlocking)
     }
     default:
         current_lookup_fault = lookup_fault_missing_capability_new(0);
-        current_fault = seL4_Fault_CapFault_new(epCPtr, true);
+        current_fault = sot_Fault_CapFault_new(epCPtr, true);
         handleFault(NODE_STATE(ksCurThread));
         break;
     }

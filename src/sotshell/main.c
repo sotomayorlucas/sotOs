@@ -6,8 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include <sel4/sel4.h>
-#include <sel4utils/process.h> /* SEL4UTILS_TCB_SLOT */
+#include <sotapi/sotapi.h>
+#include <sotutils/process.h> /* SOTUTILS_TCB_SLOT */
 #include <orch/proto.h>
 #include "parser.h"
 
@@ -21,13 +21,13 @@
 #include "commands_deception.h"
 #include "demo.h"
 
-static int cmd_interactive(seL4_CPtr orch_ep);
-static int run_command(seL4_CPtr orch_ep, const char *line);
+static int cmd_interactive(sot_CPtr orch_ep);
+static int run_command(sot_CPtr orch_ep, const char *line);
 
 /* Entered on F12 from the canary shell. Check the console's F12 latch on
  * every input poll so another F12 can return control to the caller. */
 static int
-cmd_console_kbd(seL4_CPtr orch_ep)
+cmd_console_kbd(sot_CPtr orch_ep)
 {
 	sotshell_console_set_keyboard(true);
 	/* Wipe the stale canary-shell frame from the window (console_fb parses ANSI). */
@@ -63,7 +63,7 @@ cmd_console_kbd(seL4_CPtr orch_ep)
 				goto done;
 			}
 			if (c == 0) {
-				seL4_Yield();
+				sot_Yield();
 				continue;
 			}
 			if (c == '\r' || c == '\n') {
@@ -102,7 +102,7 @@ done:
 
 /* Serial operator input loop. */
 static int
-cmd_interactive(seL4_CPtr orch_ep)
+cmd_interactive(sot_CPtr orch_ep)
 {
 	printf("\nsotOs operator console · type 'help' or 'quit'\n");
 	if (!sotshell_console_has_uart_data()) {
@@ -130,7 +130,7 @@ cmd_interactive(seL4_CPtr orch_ep)
 }
 
 static int
-run_command(seL4_CPtr orch_ep, const char *line)
+run_command(sot_CPtr orch_ep, const char *line)
 {
 	return sotshell_execute(orch_ep, line, sotshell_dispatch);
 }
@@ -138,18 +138,18 @@ run_command(seL4_CPtr orch_ep, const char *line)
 int
 main(int argc, char *argv[])
 {
-	seL4_CPtr orch_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
+	sot_CPtr orch_ep = (argc > 1) ? (sot_CPtr)atol(argv[1]) : 0;
 	if (!orch_ep) {
 		printf("[sotshell] FATAL · no orch EP cap provided\n");
 		return 1;
 	}
 
 	/* Root delegates two single-port UART capabilities. */
-	seL4_CPtr data_cap = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
-	seL4_CPtr lsr_cap = (argc > 5) ? (seL4_CPtr)atol(argv[5]) : 0;
+	sot_CPtr data_cap = (argc > 2) ? (sot_CPtr)atol(argv[2]) : 0;
+	sot_CPtr lsr_cap = (argc > 5) ? (sot_CPtr)atol(argv[5]) : 0;
 	/* Missing services keep zero slots; cron retains its operator badge. */
-	seL4_CPtr init_ep = (argc > 3) ? (seL4_CPtr)atol(argv[3]) : 0;
-	seL4_CPtr cron_ep = (argc > 4) ? (seL4_CPtr)atol(argv[4]) : 0;
+	sot_CPtr init_ep = (argc > 3) ? (sot_CPtr)atol(argv[3]) : 0;
+	sot_CPtr cron_ep = (argc > 4) ? (sot_CPtr)atol(argv[4]) : 0;
 	sotshell_services_init(init_ep, cron_ep);
 	sotshell_parser_init(orch_ep);
 	sotshell_console_init(orch_ep, data_cap, lsr_cap);
@@ -163,9 +163,9 @@ main(int argc, char *argv[])
 	 * console. Serial operator mode skips the demo; headless mode runs it. */
 	int imode = 0;
 	{
-		seL4_MessageInfo_t qi = seL4_Call(orch_ep,
-		    seL4_MessageInfo_new(ORCH_OP_QUERY_INTERACTIVE, 0, 0, 0));
-		imode = (int)seL4_MessageInfo_get_label(qi);
+		sot_MessageInfo_t qi = sot_Call(orch_ep,
+		    sot_MessageInfo_new(ORCH_OP_QUERY_INTERACTIVE, 0, 0, 0));
+		imode = (int)sot_MessageInfo_get_label(qi);
 		if (imode == 1) {
 			/* THE ADMINISTRATOR FIRST.  Before any shell the operator sees
 			 * THEIR console: login + deception panel (features, services,
@@ -212,7 +212,7 @@ main(int argc, char *argv[])
 	}
 	if (imode != 0) { /* Interactive boot has already run its console. */
 		sotshell_system_poweroff(orch_ep);
-		seL4_TCB_Suspend(SEL4UTILS_TCB_SLOT);
+		sot_TCB_Suspend(SOTUTILS_TCB_SLOT);
 		return 0;
 	}
 
@@ -307,10 +307,10 @@ main(int argc, char *argv[])
 		}
 		/* Sample the inbound watermark every 65,536 iterations. */
 		if ((iter++ & 0xFFFF) == 0) {
-			seL4_MessageInfo_t ni = seL4_Call(orch_ep,
-			    seL4_MessageInfo_new(ORCH_OP_QUERY_NET, 0, 0, 0));
-			uint32_t net = (seL4_MessageInfo_get_length(ni) >= 1)
-			    ? (uint32_t)seL4_GetMR(0)
+			sot_MessageInfo_t ni = sot_Call(orch_ep,
+			    sot_MessageInfo_new(ORCH_OP_QUERY_NET, 0, 0, 0));
+			uint32_t net = (sot_MessageInfo_get_length(ni) >= 1)
+			    ? (uint32_t)sot_GetMR(0)
 			    : 0;
 			if (net != last_net) {
 				last_net = net;
@@ -319,7 +319,7 @@ main(int argc, char *argv[])
 		}
 		if (--countdown <= 0)
 			break;
-		seL4_Yield();
+		sot_Yield();
 	}
 
 	if (got_input) {
@@ -335,8 +335,8 @@ main(int argc, char *argv[])
 		sotshell_system_poweroff(orch_ep);
 	}
 
-	/* sotShell is a sel4utils child: its TCB is SEL4UTILS_TCB_SLOT.
+	/* sotShell is a sotutils child: its TCB is SOTUTILS_TCB_SLOT.
 	 * The initial-thread capability slot belongs to a different layout. */
-	seL4_TCB_Suspend(SEL4UTILS_TCB_SLOT);
+	sot_TCB_Suspend(SOTUTILS_TCB_SLOT);
 	return 0;
 }

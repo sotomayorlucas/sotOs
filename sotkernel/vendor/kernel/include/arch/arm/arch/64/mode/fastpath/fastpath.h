@@ -65,7 +65,7 @@ static inline void fastpath_set_tcbfault_vm_fault(vm_fault_type_t type)
             addr = GET_PAR_ADDR(addressTranslateS1(addr)) | (addr & MASK(PAGE_BITS));
         }
 #endif
-        NODE_STATE(ksCurThread)->tcbFault = seL4_Fault_VMFault_new(addr, fault, false);
+        NODE_STATE(ksCurThread)->tcbFault = sot_Fault_VMFault_new(addr, fault, false);
         break;
     }
     case ARMPrefetchAbort: {
@@ -79,7 +79,7 @@ static inline void fastpath_set_tcbfault_vm_fault(vm_fault_type_t type)
             pc = GET_PAR_ADDR(addressTranslateS1(pc)) | (pc & MASK(PAGE_BITS));
         }
 #endif
-        NODE_STATE(ksCurThread)->tcbFault = seL4_Fault_VMFault_new(pc, fault, true);
+        NODE_STATE(ksCurThread)->tcbFault = sot_Fault_VMFault_new(pc, fault, true);
         break;
     }
     }
@@ -113,7 +113,7 @@ compile_assert(n_msgRegisters_eq_4, n_msgRegisters == 4)
 static inline int
 fastpath_mi_check(word_t msgInfo)
 {
-    return (msgInfo & MASK(seL4_MsgLengthBits + seL4_MsgExtraCapBits)) > 4;
+    return (msgInfo & MASK(sot_MsgLengthBits + sot_MsgExtraCapBits)) > 4;
 }
 
 static inline void fastpath_copy_mrs(word_t length, tcb_t *src, tcb_t *dest)

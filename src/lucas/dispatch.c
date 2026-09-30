@@ -338,14 +338,14 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                        st->synthetic_pid, (unsigned int)st->pledge_violations);
             }
             {
-                extern seL4_CPtr orch_get_anomaly_ep(void);
-                seL4_CPtr anomaly_ep = orch_get_anomaly_ep();
+                extern sot_CPtr orch_get_anomaly_ep(void);
+                sot_CPtr anomaly_ep = orch_get_anomaly_ep();
                 if (anomaly_ep != 0) {
-                    seL4_SetMR(0, (seL4_Word)st->synthetic_pid);
-                    seL4_SetMR(1, ANOMALY_EV_PLEDGE_VIOLATION);
-                    seL4_SetMR(2, (seL4_Word)sysno);
-                    seL4_Call(anomaly_ep,
-                              seL4_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 3));
+                    sot_SetMR(0, (sot_Word)st->synthetic_pid);
+                    sot_SetMR(1, ANOMALY_EV_PLEDGE_VIOLATION);
+                    sot_SetMR(2, (sot_Word)sysno);
+                    sot_Call(anomaly_ep,
+                              sot_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 3));
                 }
             }
             /* SG-FAULT Phase 2 · also emit into the sotGuard event bus.
@@ -395,7 +395,7 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
     /* Every syscall that comes back an errno, and nothing else.  Errors are
      * rare enough that this costs nothing on the normal path -- the property
      * that matters, because printing per-syscall closes the very race being
-     * hunted (one seL4_DebugPutChar per character was enough to hide it). */
+     * hunted (one sot_DebugPutChar per character was enough to hide it). */
     if (r < 0 && r > -4096)
         printf("[syserr] sysno=%u -> %d (a0=0x%lx a1=0x%lx a2=0x%lx)\n",
                sysno, (int)r, (unsigned long)a0, (unsigned long)a1,

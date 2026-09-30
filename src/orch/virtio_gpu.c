@@ -1,11 +1,11 @@
 #include <orch/virtio_gpu.h>
 #include <sotfs/virtio_modern.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <vka/vka.h>
 #include <vka/object.h>
 #include <vka/capops.h>          /* v2.6 · vka_cnode_copy (export scanout to the compositor) */
-#include <sel4utils/mapping.h>
-#include <sel4utils/process.h>
+#include <sotutils/mapping.h>
+#include <sotutils/process.h>
 #include <string.h>
 #include <stdio.h>
 #include <orch/wl_ctl.h>
@@ -84,16 +84,16 @@ static void *gpu_alloc_page(uintptr_t *pa_out)
 {
     vka_t *vka = orch_vka();
     vka_object_t f;
-    if (vka_alloc_frame(vka, seL4_PageBits, &f)) return NULL;
+    if (vka_alloc_frame(vka, sot_PageBits, &f)) return NULL;
     void *va = (void *)g_gpu_va_bump;
     vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
     int npaging = VSPACE_MAP_PAGING_OBJECTS;
-    if (sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, f.cptr, va,
-                           seL4_AllRights, 1 /* cached */,
+    if (sotutils_map_page(vka, SOTUTILS_PD_SLOT, f.cptr, va,
+                           sot_AllRights, 1 /* cached */,
                            paging, &npaging))
         return NULL;
     g_gpu_va_bump += 0x1000;
-    *pa_out = (uintptr_t)seL4_X86_Page_GetAddress(f.cptr).paddr;
+    *pa_out = (uintptr_t)sot_X86_Page_GetAddress(f.cptr).paddr;
     memset(va, 0, 0x1000);
     return va;
 }
@@ -113,7 +113,7 @@ static int gpu_cmd(uint32_t req_len, uint32_t resp_len)
 static uint8_t  *g_fb;
 static int       g_fb_w, g_fb_h, g_fb_stride;
 static uintptr_t g_fb_pa[GPU_MAX_FB_PAGES];
-static seL4_CPtr g_fb_caps[GPU_MAX_FB_PAGES];   /* v2.6 · frame caps, to map the scanout into the compositor */
+static sot_CPtr g_fb_caps[GPU_MAX_FB_PAGES];   /* v2.6 · frame caps, to map the scanout into the compositor */
 static int       g_fb_pages;
 
 int gpu_init(void)
@@ -169,7 +169,7 @@ int gpu_init(void)
          * como si fuera un rango libre asignado a este driver; era una SEGUNDA
          * asignacion del mismo numero, no coordinada con lwip_egress.c.
          *
-         * La colision no fallaba limpio: `sel4utils_map_page` sobre una VA que otro
+         * La colision no fallaba limpio: `sotutils_map_page` sobre una VA que otro
          * mapeo ya ocupa se cuelga (spin sin salida), no devuelve error — asi que esto
          * nunca aparecia como "fb map fail @0", aparecia como un arranque que no
          * terminaba nunca, y SOLO bajo `-display gtk`/`virtio-gpu-pci` (headless jamas
@@ -183,19 +183,19 @@ int gpu_init(void)
         vka_t *vka = orch_vka();
         for (int i = 0; i < g_fb_pages; ++i) {
             vka_object_t f;
-            if (vka_alloc_frame(vka, seL4_PageBits, &f)) {
+            if (vka_alloc_frame(vka, sot_PageBits, &f)) {
                 printf("[gpu] fb alloc fail @%d\n", i);
                 return -1;
             }
             vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
             int npaging = VSPACE_MAP_PAGING_OBJECTS;
-            if (sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, f.cptr,
+            if (sotutils_map_page(vka, SOTUTILS_PD_SLOT, f.cptr,
                                    (void *)(fb_va + (uintptr_t)i * 0x1000),
-                                   seL4_AllRights, 1, paging, &npaging)) {
+                                   sot_AllRights, 1, paging, &npaging)) {
                 printf("[gpu] fb map fail @%d\n", i);
                 return -1;
             }
-            g_fb_pa[i]   = (uintptr_t)seL4_X86_Page_GetAddress(f.cptr).paddr;
+            g_fb_pa[i]   = (uintptr_t)sot_X86_Page_GetAddress(f.cptr).paddr;
             g_fb_caps[i] = f.cptr;   /* v2.6 · keep the cap so the compositor can map the scanout */
         }
         memset(g_fb, 0, fb_bytes);
@@ -336,7 +336,7 @@ uint8_t *gpu_fb(int *w, int *h, int *stride)
  * virtio_mouse.c draws the cursor into this same buffer and console_fb.c renders
  * into it, so the scanout has two writers and no arbitration, one of them the
  * untrusted side. That is a separate defect (see known-gaps §5f). */
-uintptr_t gpu_send_to_compositor(seL4_CPtr wl_ep, int *w, int *h, int *stride)
+uintptr_t gpu_send_to_compositor(sot_CPtr wl_ep, int *w, int *h, int *stride)
 {
     if (!g_fb || wl_ep == 0) return 0;
     if (g_fb_pages > WL_SCANOUT_SLOTS) {
@@ -349,15 +349,15 @@ uintptr_t gpu_send_to_compositor(seL4_CPtr wl_ep, int *w, int *h, int *stride)
         cspacepath_t src, dst;
         vka_cspace_make_path(vka, g_fb_caps[i], &src);
         if (vka_cspace_alloc_path(vka, &dst)) { printf("[gpu] send cspace_alloc fail @%d\n", i); return 0; }
-        if (vka_cnode_copy(&dst, &src, seL4_AllRights)) { printf("[gpu] send cnode_copy fail @%d\n", i); return 0; }
-        seL4_SetMR(0, WL_CTL_SCANOUT);
-        seL4_SetMR(1, (seL4_Word)i);
-        seL4_SetMR(2, (seL4_Word)g_fb_pages);
-        seL4_SetCap(0, dst.capPtr);
-        seL4_MessageInfo_t r = seL4_Call(wl_ep, seL4_MessageInfo_new(0, 0, 1, 3));
-        seL4_Word st  = seL4_MessageInfo_get_label(r);
-        seL4_Word rw  = seL4_MessageInfo_get_length(r);
-        uintptr_t got = rw >= 1 ? (uintptr_t)seL4_GetMR(0) : 0;
+        if (vka_cnode_copy(&dst, &src, sot_AllRights)) { printf("[gpu] send cnode_copy fail @%d\n", i); return 0; }
+        sot_SetMR(0, WL_CTL_SCANOUT);
+        sot_SetMR(1, (sot_Word)i);
+        sot_SetMR(2, (sot_Word)g_fb_pages);
+        sot_SetCap(0, dst.capPtr);
+        sot_MessageInfo_t r = sot_Call(wl_ep, sot_MessageInfo_new(0, 0, 1, 3));
+        sot_Word st  = sot_MessageInfo_get_label(r);
+        sot_Word rw  = sot_MessageInfo_get_length(r);
+        uintptr_t got = rw >= 1 ? (uintptr_t)sot_GetMR(0) : 0;
         uintptr_t want = WL_SCANOUT_VA + (uintptr_t)i * 0x1000;
         /* Checked, not trusted · see the same guard in orch/shm_pool.c. */
         if (st != 0 || rw != WL_CTL_REPLY_WORDS || got != want) {

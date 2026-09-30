@@ -34,7 +34,7 @@ bool_t sendFaultIPC(tcb_t *tptr, cap_t handlerCap, bool_t can_donate)
         assert(validFaultHandler(handlerCap));
 
         tptr->tcbFault = current_fault;
-        if (seL4_Fault_get_seL4_FaultType(current_fault) == seL4_Fault_CapFault) {
+        if (sot_Fault_get_sot_FaultType(current_fault) == sot_Fault_CapFault) {
             tptr->tcbLookupFailure = current_lookup_fault;
         }
         sendIPC(true, false,
@@ -55,7 +55,7 @@ bool_t sendFaultIPC(tcb_t *tptr, cap_t handlerCap, bool_t can_donate)
 void handleFault(tcb_t *tptr)
 {
     exception_t status;
-    seL4_Fault_t fault = current_fault;
+    sot_Fault_t fault = current_fault;
 
     status = sendFaultIPC(tptr);
     if (status != EXCEPTION_NONE) {
@@ -75,7 +75,7 @@ exception_t sendFaultIPC(tcb_t *tptr)
     handlerCPtr = tptr->tcbFaultHandler;
     lu_ret = lookupCap(tptr, handlerCPtr);
     if (lu_ret.status != EXCEPTION_NONE) {
-        current_fault = seL4_Fault_CapFault_new(handlerCPtr, false);
+        current_fault = sot_Fault_CapFault_new(handlerCPtr, false);
         return EXCEPTION_FAULT;
     }
     handlerCap = lu_ret.cap;
@@ -85,7 +85,7 @@ exception_t sendFaultIPC(tcb_t *tptr)
         (cap_endpoint_cap_get_capCanGrant(handlerCap) ||
          cap_endpoint_cap_get_capCanGrantReply(handlerCap))) {
         tptr->tcbFault = current_fault;
-        if (seL4_Fault_get_seL4_FaultType(current_fault) == seL4_Fault_CapFault) {
+        if (sot_Fault_get_sot_FaultType(current_fault) == sot_Fault_CapFault) {
             tptr->tcbLookupFailure = original_lookup_fault;
         }
         sendIPC(true, true,
@@ -95,7 +95,7 @@ exception_t sendFaultIPC(tcb_t *tptr)
 
         return EXCEPTION_NONE;
     } else {
-        current_fault = seL4_Fault_CapFault_new(handlerCPtr, false);
+        current_fault = sot_Fault_CapFault_new(handlerCPtr, false);
         current_lookup_fault = lookup_fault_missing_capability_new(0);
 
         return EXCEPTION_FAULT;
@@ -104,35 +104,35 @@ exception_t sendFaultIPC(tcb_t *tptr)
 #endif
 
 #ifdef CONFIG_PRINTING
-static void print_fault(seL4_Fault_t f)
+static void print_fault(sot_Fault_t f)
 {
-    switch (seL4_Fault_get_seL4_FaultType(f)) {
-    case seL4_Fault_NullFault:
+    switch (sot_Fault_get_sot_FaultType(f)) {
+    case sot_Fault_NullFault:
         printf("null fault");
         break;
-    case seL4_Fault_CapFault:
+    case sot_Fault_CapFault:
         printf("cap fault in %s phase at address %p",
-               seL4_Fault_CapFault_get_inReceivePhase(f) ? "receive" : "send",
-               (void *)seL4_Fault_CapFault_get_address(f));
+               sot_Fault_CapFault_get_inReceivePhase(f) ? "receive" : "send",
+               (void *)sot_Fault_CapFault_get_address(f));
         break;
-    case seL4_Fault_VMFault:
+    case sot_Fault_VMFault:
         printf("vm fault on %s at address %p with status %p",
-               seL4_Fault_VMFault_get_instructionFault(f) ? "code" : "data",
-               (void *)seL4_Fault_VMFault_get_address(f),
-               (void *)seL4_Fault_VMFault_get_FSR(f));
+               sot_Fault_VMFault_get_instructionFault(f) ? "code" : "data",
+               (void *)sot_Fault_VMFault_get_address(f),
+               (void *)sot_Fault_VMFault_get_FSR(f));
         break;
-    case seL4_Fault_UnknownSyscall:
+    case sot_Fault_UnknownSyscall:
         printf("unknown syscall %p",
-               (void *)seL4_Fault_UnknownSyscall_get_syscallNumber(f));
+               (void *)sot_Fault_UnknownSyscall_get_syscallNumber(f));
         break;
-    case seL4_Fault_UserException:
+    case sot_Fault_UserException:
         printf("user exception %p code %p",
-               (void *)seL4_Fault_UserException_get_number(f),
-               (void *)seL4_Fault_UserException_get_code(f));
+               (void *)sot_Fault_UserException_get_number(f),
+               (void *)sot_Fault_UserException_get_code(f));
         break;
 #ifdef CONFIG_KERNEL_MCS
-    case seL4_Fault_Timeout:
-        printf("Timeout fault for 0x%x\n", (unsigned int) seL4_Fault_Timeout_get_badge(f));
+    case sot_Fault_Timeout:
+        printf("Timeout fault for 0x%x\n", (unsigned int) sot_Fault_Timeout_get_badge(f));
         break;
 #endif
     default:
@@ -146,7 +146,7 @@ static void print_fault(seL4_Fault_t f)
 void handleNoFaultHandler(tcb_t *tptr)
 #else
 /* The second fault, ex2, is stored in the global current_fault */
-void handleDoubleFault(tcb_t *tptr, seL4_Fault_t ex1)
+void handleDoubleFault(tcb_t *tptr, sot_Fault_t ex1)
 #endif
 {
 #ifdef CONFIG_PRINTING
@@ -154,7 +154,7 @@ void handleDoubleFault(tcb_t *tptr, seL4_Fault_t ex1)
     printf("Found thread has no fault handler while trying to handle:\n");
     print_fault(current_fault);
 #else
-    seL4_Fault_t ex2 = current_fault;
+    sot_Fault_t ex2 = current_fault;
     printf("Caught ");
     print_fault(ex2);
     printf("\nwhile trying to handle:\n");

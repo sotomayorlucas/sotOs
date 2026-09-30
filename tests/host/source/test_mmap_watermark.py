@@ -19,9 +19,9 @@ header = r'''
 #define LUCAS_SHM_POOL_BASE 0x200000000UL
 #define LUCAS_MAX_LAZY_REGIONS 2
 #define LUCAS_MAX_RESV_REGIONS 2
-#define seL4_CapNull 0
-typedef struct res { uintptr_t start, end; struct res *next; } sel4utils_res_t;
-typedef struct { sel4utils_res_t *reservation_head; } sel4utils_alloc_data_t;
+#define sot_CapNull 0
+typedef struct res { uintptr_t start, end; struct res *next; } sotutils_res_t;
+typedef struct { sotutils_res_t *reservation_head; } sotutils_alloc_data_t;
 typedef struct { bool in_use; uintptr_t vstart, vend; } lucas_lazy_region_t;
 typedef struct {
     struct { void *data; } client_vspace_abs;
@@ -41,7 +41,7 @@ static unsigned vspace_get_cap(void *v, void *va) {
 tests = r'''
 int main(void) {
     const uintptr_t b=LUCAS_MMAP_BASE, p=4096;
-    sel4utils_alloc_data_t d={0};
+    sotutils_alloc_data_t d={0};
     lucas_state_t s={.client_vspace_abs={&d}, .mmap_high_water=b+100*p};
     lucas_mmap_trim_tail(&s); assert(s.mmap_high_water==b);
     /* A forked child has live mappings whose reservations were already freed. */
@@ -52,7 +52,7 @@ int main(void) {
     lucas_mmap_trim_tail(&s); assert(s.mmap_high_water==b+100*p);
     live[1]=0;
     /* Neither uncommitted reservations nor lazy spans may disappear. */
-    sel4utils_res_t r={b+20*p,b+30*p,0}; d.reservation_head=&r;
+    sotutils_res_t r={b+20*p,b+30*p,0}; d.reservation_head=&r;
     s.mmap_high_water=b+100*p;
     lucas_mmap_trim_tail(&s); assert(s.mmap_high_water==b+31*p);
     d.reservation_head=0;
@@ -68,7 +68,7 @@ int main(void) {
     /* Unrelated image/stack reservations above this allocator do not pin it. */
     memset(s.lazy_regions,0,sizeof(s.lazy_regions));
     memset(s.resv_regions,0,sizeof(s.resv_regions));
-    r=(sel4utils_res_t){b+200*p,b+300*p,0}; d.reservation_head=&r;
+    r=(sotutils_res_t){b+200*p,b+300*p,0}; d.reservation_head=&r;
     s.mmap_high_water=b+100*p;
     lucas_mmap_trim_tail(&s); assert(s.mmap_high_water==b+8*p);
     /* Sparse malicious windows have a fixed lookup budget, and converge. */

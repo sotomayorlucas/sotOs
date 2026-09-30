@@ -65,9 +65,9 @@ PHYS_CODE VISIBLE void init_boot_pd(void)
     word_t i;
 
     /* identity mapping from 0 up to PPTR_BASE (virtual address) */
-    for (i = 0; i < (PPTR_BASE >> seL4_LargePageBits); i++) {
+    for (i = 0; i < (PPTR_BASE >> sot_LargePageBits); i++) {
         *(_boot_pd + i) = pde_pde_large_new_phys(
-                              i << seL4_LargePageBits, /* physical address */
+                              i << sot_LargePageBits, /* physical address */
                               0, /* pat            */
                               0, /* avl            */
                               1, /* global         */
@@ -82,9 +82,9 @@ PHYS_CODE VISIBLE void init_boot_pd(void)
     }
 
     /* mapping of PPTR_BASE (virtual address) to PADDR_BASE up to end of virtual address space */
-    for (i = 0; i < ((-PPTR_BASE) >> seL4_LargePageBits); i++) {
-        *(_boot_pd + i + (PPTR_BASE >> seL4_LargePageBits)) = pde_pde_large_new_phys(
-                                                                  (i << seL4_LargePageBits) + PADDR_BASE, /* physical address */
+    for (i = 0; i < ((-PPTR_BASE) >> sot_LargePageBits); i++) {
+        *(_boot_pd + i + (PPTR_BASE >> sot_LargePageBits)) = pde_pde_large_new_phys(
+                                                                  (i << sot_LargePageBits) + PADDR_BASE, /* physical address */
                                                                   0, /* pat            */
                                                                   0, /* avl            */
                                                                   1, /* global         */
@@ -106,7 +106,7 @@ BOOT_CODE void map_it_pt_cap(cap_t vspace_cap, cap_t pt_cap)
     vptr_t vptr = cap_page_table_cap_get_capPTMappedAddress(pt_cap);
 
     assert(cap_page_table_cap_get_capPTIsMapped(pt_cap));
-    *(pd + (vptr >> seL4_LargePageBits)) = pde_pde_pt_new(
+    *(pd + (vptr >> sot_LargePageBits)) = pde_pde_pt_new(
                                                pptr_to_paddr(pt), /* pt_base_address */
                                                0,                 /* avl             */
                                                0,                 /* accessed        */
@@ -133,9 +133,9 @@ BOOT_CODE void map_it_frame_cap(cap_t pd_cap, cap_t frame_cap)
     vptr_t vptr  = cap_frame_cap_get_capFMappedAddress(frame_cap);
 
     assert(cap_frame_cap_get_capFMappedASID(frame_cap) != 0);
-    pd += (vptr >> seL4_LargePageBits);
+    pd += (vptr >> sot_LargePageBits);
     pt = paddr_to_pptr(pde_pde_pt_ptr_get_pt_base_address(pd));
-    *(pt + ((vptr & MASK(seL4_LargePageBits)) >> seL4_PageBits)) = pte_new(
+    *(pt + ((vptr & MASK(sot_LargePageBits)) >> sot_PageBits)) = pte_new(
                                                                        pptr_to_paddr(frame), /* page_base_address */
                                                                        0,                    /* avl               */
                                                                        0,                    /* global            */
@@ -189,7 +189,7 @@ void copyGlobalMappings(vspace_root_t *new_vspace)
     word_t i;
     pde_t *newPD = (pde_t *)new_vspace;
 
-    for (i = PPTR_BASE >> seL4_LargePageBits; i < BIT(PD_INDEX_BITS); i++) {
+    for (i = PPTR_BASE >> sot_LargePageBits; i < BIT(PD_INDEX_BITS); i++) {
         newPD[i] = ia32KSGlobalPD[i];
     }
 }
@@ -238,7 +238,7 @@ static exception_t performIA32PageDirectoryGetStatusBits(lookupPTSlot_ret_t ptSl
             setMR(NODE_STATE(ksCurThread), buffer, 0, pte_ptr_get_accessed(ptSlot.ptSlot));
             setMR(NODE_STATE(ksCurThread), buffer, 1, pte_ptr_get_dirty(ptSlot.ptSlot));
         }
-        setRegister(thread, msgInfoRegister, wordFromMessageInfo(seL4_MessageInfo_new(0, 0, 0, 2)));
+        setRegister(thread, msgInfoRegister, wordFromMessageInfo(sot_MessageInfo_new(0, 0, 0, 2)));
     }
     setThreadState(NODE_STATE(ksCurThread), ThreadState_Running);
     return EXCEPTION_NONE;
@@ -263,7 +263,7 @@ exception_t decodeIA32PageDirectoryInvocation(
 
         if (length < 1) {
             userError("X86PageDirectoryGetStatusBits: Truncated message");
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -272,7 +272,7 @@ exception_t decodeIA32PageDirectoryInvocation(
 
         if (vaddr > USER_TOP) {
             userError("X86PageDirectoryGetStatusBits: address inside kernel window");
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 0;
 
             return EXCEPTION_SYSCALL_ERROR;
@@ -292,7 +292,7 @@ exception_t decodeIA32PageDirectoryInvocation(
              (!pte_ptr_get_present(ptSlot.ptSlot)))) {
             userError("X86PageDirectoryGetStatusBits: No mapping found");
 
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 1;
 
             return EXCEPTION_SYSCALL_ERROR;
@@ -304,7 +304,7 @@ exception_t decodeIA32PageDirectoryInvocation(
 
     default:
         userError("decodeIA32PageDirectoryInvocation: illegal operation");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -332,12 +332,12 @@ static readWordFromVSpace_ret_t readWordFromVSpace(vspace_root_t *vspace, word_t
          pde_pde_large_ptr_get_present(pdSlot.pdSlot))) {
 
         paddr = pde_pde_large_ptr_get_page_base_address(pdSlot.pdSlot);
-        offset = vaddr & MASK(seL4_LargePageBits);
+        offset = vaddr & MASK(sot_LargePageBits);
     } else {
         ptSlot = lookupPTSlot(vspace, vaddr);
         if (ptSlot.status == EXCEPTION_NONE && pte_ptr_get_present(ptSlot.ptSlot)) {
             paddr = pte_ptr_get_page_base_address(ptSlot.ptSlot);
-            offset = vaddr & MASK(seL4_PageBits);
+            offset = vaddr & MASK(sot_PageBits);
         } else {
             ret.status = EXCEPTION_LOOKUP_FAULT;
             return ret;
@@ -372,7 +372,7 @@ void Arch_userStackTrace(tcb_t *tptr)
     sp = getRegister(tptr, ESP);
     /* check for alignment so we don't have to worry about accessing
      * words that might be on two different pages */
-    if (!IS_ALIGNED(sp, seL4_WordSizeBits)) {
+    if (!IS_ALIGNED(sp, sot_WordSizeBits)) {
         printf("ESP not aligned\n");
         return;
     }

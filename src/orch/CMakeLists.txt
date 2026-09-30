@@ -112,7 +112,7 @@ set(ORCH_CHILD_BINS "${LUCAS_FORK_TEST_BIN}"
     # fast-path arc · Task 9 · sched_yield fast-path gate probe: calls
     # sched_yield (sysno 24) in a timed lfence;rdtsc loop, emits:
     #   [fastpath-probe] sched_yield_cycles=<min> ret=<ret>
-    # Gate asserts min < 2000 (fast-path, no seL4_Yield IPC) and ret==0.
+    # Gate asserts min < 2000 (fast-path, no sot_Yield IPC) and ret==0.
     "${CMAKE_SOURCE_DIR}/tools/eval/t5-syscall/fastpath_probe.bin"
     # qa-gates · resource-leak regression fixtures (raw-syscall, -nostdlib).
     #  · leak_probe.bin (#3): loops a directory-fd MAP_PRIVATE mmap (EISDIR seed
@@ -267,7 +267,7 @@ add_executable(sotOs-lucas-orch
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/virtio_pci_modern.c
     # PR 6 · per-subsystem WAL replay-applies · procd path needs
-    # procd/proc.h (which transitively pulls autoconf via sel4/sel4.h)
+    # procd/proc.h (which transitively pulls autoconf via sotapi/sotapi.h)
     # so it builds inside orch's autoconf-aware translation unit set.
     # replay_anomaly.c + replay_sotnet.c live in sotos-sotfs (no
     # autoconf deps); only replay_procd.c lives here.
@@ -289,7 +289,7 @@ add_executable(sotOs-lucas-orch
     ${CMAKE_SOURCE_DIR}/src/sotnet/route.c)
 # virtio-blk Phase 2b · compile the PCI discovery source at -Os alongside
 # the other sotfs storage files.  It needs seL4 syscall headers which orch
-# already has via target_link_libraries(... sel4 ...).
+# already has via target_link_libraries(... sotapi ...).
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # PR 6 · procd WAL replay-applies · same -Os discipline as the rest of
@@ -391,16 +391,16 @@ target_link_libraries(sotOs-lucas-orch
     sotos-sottrace
     sotos-procd-lib    # PR 4 · procd_event_drain for the procd→orch NTF channel
     sotOs-lucas
-    sel4
+    sotapi
     muslc
-    sel4muslcsys
-    sel4platsupport
-    sel4simple
-    sel4simple-default
-    sel4allocman
-    sel4vka
-    sel4utils
-    sel4debug
+    sotmuslcsys
+    sotplatsupport
+    sotsimple
+    sotsimple-default
+    sotallocman
+    sotvka
+    sotutils
+    sotdebug
     utils
     cpio
     # lwIP egress spike · mature TCP/IP for outbound (apk/apt/pip).  liblwip stack

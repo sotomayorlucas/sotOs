@@ -4,10 +4,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 
-declare_platform(allwinnerA20 KernelPlatformAllwinnerA20 PLAT_ALLWINNERA20 KernelSel4ArchAarch32)
+declare_platform(allwinnerA20 KernelPlatformAllwinnerA20 PLAT_ALLWINNERA20 KernelSotArchAarch32)
 
 if(KernelPlatformAllwinnerA20)
-    declare_seL4_arch(aarch32)
+    declare_sot_arch(aarch32)
     set(KernelArmCortexA7 ON)
     set(KernelArchArmV7a ON)
     config_set(KernelARMPlatform ARM_PLAT allwinnerA20)

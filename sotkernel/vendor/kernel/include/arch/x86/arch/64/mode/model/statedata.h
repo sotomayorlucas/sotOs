@@ -21,11 +21,11 @@ extern pde_t x64KSKernelPDs[BIT(PDPT_INDEX_BITS)][BIT(PD_INDEX_BITS)];
 extern pte_t x64KSKernelPT[BIT(PT_INDEX_BITS)];
 
 #ifdef CONFIG_KERNEL_SKIM_WINDOW
-extern pml4e_t x64KSSKIMPML4[BIT(PML4_INDEX_BITS)] ALIGN(BIT(seL4_PML4Bits));
-extern pdpte_t x64KSSKIMPDPT[BIT(PDPT_INDEX_BITS)] ALIGN(BIT(seL4_PDPTBits));
+extern pml4e_t x64KSSKIMPML4[BIT(PML4_INDEX_BITS)] ALIGN(BIT(sot_PML4Bits));
+extern pdpte_t x64KSSKIMPDPT[BIT(PDPT_INDEX_BITS)] ALIGN(BIT(sot_PDPTBits));
 /* we only need a single PD regardless of huge pages or not as the skim window
    just has a few 2M entries out of the 1gb region of the kernel image */
-extern pde_t x64KSSKIMPD[BIT(PD_INDEX_BITS)] ALIGN(BIT(seL4_PageDirBits));
+extern pde_t x64KSSKIMPD[BIT(PD_INDEX_BITS)] ALIGN(BIT(sot_PageDirBits));
 #endif
 
 NODE_STATE_BEGIN(modeNodeState)

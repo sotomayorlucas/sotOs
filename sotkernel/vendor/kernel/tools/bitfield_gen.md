@@ -20,7 +20,7 @@ block VMFault {
     padding                     7
     field     instructionFault  1
     padding                     15
-    field     seL4_FaultType    4
+    field     sot_FaultType    4
 }
 ```
 
@@ -59,7 +59,7 @@ block VMFault {
     padding                     7
     field     instructionFault  1
     padding                     15
-    field     seL4_FaultType    4
+    field     sot_FaultType    4
 }
 ```
 
@@ -73,7 +73,7 @@ the specification. That is, the left-most 32 bits (i.e. bits 63 to 32) of
 `VMFault` will correspond to the `address` field, the next 5 bits to `FSR`, the
 next 7 bits are inaccessible padding which is set to 0 on creation of the
 bitfield, then one bit for `instructionFault`, 15 bits of padding, and finally 4
-bits (bits 0 to 3 of the entire type) for `seL4_FaultType`.
+bits (bits 0 to 3 of the entire type) for `sot_FaultType`.
 
 The following diagram corresponds to the block specification above.
 
@@ -84,7 +84,7 @@ The following diagram corresponds to the block specification above.
    └─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┴─┘
    63                                                             32
 
-                     instruction fault                  seL4_FaultType
+                     instruction fault                  sot_FaultType
    │-- FSR --│             │-|                             │-------|
    ┌─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┬─┐
 .. │         │             │ │                             │       │
@@ -98,7 +98,7 @@ the value of each field -- for the example above, this is `uint32_t`
 
 ```c
 VMFault_t VMFault(uint32_t address, uint32_t FSR, uint32_t instructionFault,
-                  uint32_t seL4_FaultType);
+                  uint32_t sot_FaultType);
 ```
 
 Values that do not fit in the bit size of the target field will be cut off
@@ -111,7 +111,7 @@ functions:
 uint32_t VMFault_get_address(VMFault_t vm_fault);
 uint32_t VMFault_get_FSR(VMFault_t vm_fault);
 uint32_t VMFault_get_instructionFault(VMFault_t vm_fault);
-uint32_t VMFault_get_seL4_FaultType(VMFault_t vm_fault);
+uint32_t VMFault_get_sot_FaultType(VMFault_t vm_fault);
 ```
 
 For setting one of the fields in an existing value of type `VMFault_t`:
@@ -120,7 +120,7 @@ For setting one of the fields in an existing value of type `VMFault_t`:
 VMFault_t VMFault_set_address(VMFault_t vm_fault, uint32_t address);
 VMFault_t VMFault_set_FSR(VMFault_t vm_fault, uint32_t FSR);
 VMFault_t VMFault_set_instructionFault(VMFault_t vm_fault, uint32_t instructionFault);
-VMFault_t VMFault_set_seL4_FaultType(VMFault_t vm_fault, uint32_t seL4_FaultType);
+VMFault_t VMFault_set_sot_FaultType(VMFault_t vm_fault, uint32_t sot_FaultType);
 ```
 
 All of the above (constructor, getter, setter) are pure functions without side
@@ -136,7 +136,7 @@ generator also produces getter/setter functions with pointer access:
 uint32_t VMFault_ptr_get_address(VMFault_t *vm_fault);
 uint32_t VMFault_ptr_get_FSR(VMFault_t *vm_fault);
 uint32_t VMFault_ptr_get_instructionFault(VMFault_t *vm_fault);
-uint32_t VMFault_ptr_get_seL4_FaultType(VMFault_t *vm_fault);
+uint32_t VMFault_ptr_get_sot_FaultType(VMFault_t *vm_fault);
 ```
 
 These are declared `PURE`, but not `CONST`, since they depend on global state.
@@ -147,7 +147,7 @@ The pointer set functions are:
 void VMFault_set_address(VMFault_t *vm_fault, uint32_t address);
 void VMFault_set_FSR(VMFault_t *vm_fault, uint32_t FSR);
 void VMFault_set_instructionFault(VMFault_t *vm_fault, uint32_t instructionFault);
-void VMFault_set_seL4_FaultType(VMFault_t *vm_fault, uint32_t seL4_FaultType);
+void VMFault_set_sot_FaultType(VMFault_t *vm_fault, uint32_t sot_FaultType);
 ```
 
 These are neither `PURE` nor `CONST`, but still declared as `static inline`.
@@ -178,7 +178,7 @@ block VMFault {
     padding                     7
     field     instructionFault  1
     padding                     word_size - (5 + 7 + 1) - 4
-    field     seL4_FaultType    4
+    field     sot_FaultType    4
 }
 ```
 
@@ -902,9 +902,9 @@ There are the following main files in seL4:
   and capability definitions.
 - some `plat/**` directories contain `hardware.bf` files for hardware structures.
 - `libseL4` contains some bitfield definitions that are shared with the kernel in
-  `libsel4/sel4_arch_include/*/sel4/sel4_arch/types.bf`,
-  `libsel4/arch_include/*/sel4/arch/shared_types.bf`, and
-  `libsel4/mode_include/*32*/sel4/shared_types.bf`.
+  `libsotapi/sot_arch_include/*/sotapi/sot_arch/types.bf`,
+  `libsotapi/arch_include/*/sotapi/arch/shared_types.bf`, and
+  `libsotapi/mode_include/*32*/sotapi/shared_types.bf`.
 
 The generated C code contains a comment which `.bf` include hierarchy the
 definitions are coming from.

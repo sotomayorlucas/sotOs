@@ -51,13 +51,13 @@ static inline void cancelIPC_fp(tcb_t *dest)
 #ifdef CONFIG_EXCEPTION_FASTPATH
 static inline void fastpath_vm_fault_set_mrs(tcb_t *dest)
 {
-    setRegister(dest, msgRegisters[0] + seL4_VMFault_IP, getRestartPC(NODE_STATE(ksCurThread)));
-    setRegister(dest, msgRegisters[0] + seL4_VMFault_Addr,
-                seL4_Fault_VMFault_get_address(NODE_STATE(ksCurThread)->tcbFault));
-    setRegister(dest, msgRegisters[0] + seL4_VMFault_PrefetchFault,
-                seL4_Fault_VMFault_get_instructionFault(NODE_STATE(ksCurThread)->tcbFault));
-    setRegister(dest, msgRegisters[0] + seL4_VMFault_FSR,
-                seL4_Fault_VMFault_get_FSR(NODE_STATE(ksCurThread)->tcbFault));
+    setRegister(dest, msgRegisters[0] + sot_VMFault_IP, getRestartPC(NODE_STATE(ksCurThread)));
+    setRegister(dest, msgRegisters[0] + sot_VMFault_Addr,
+                sot_Fault_VMFault_get_address(NODE_STATE(ksCurThread)->tcbFault));
+    setRegister(dest, msgRegisters[0] + sot_VMFault_PrefetchFault,
+                sot_Fault_VMFault_get_instructionFault(NODE_STATE(ksCurThread)->tcbFault));
+    setRegister(dest, msgRegisters[0] + sot_VMFault_FSR,
+                sot_Fault_VMFault_get_FSR(NODE_STATE(ksCurThread)->tcbFault));
 }
 #endif
 

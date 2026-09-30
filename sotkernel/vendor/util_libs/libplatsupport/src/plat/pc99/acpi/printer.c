@@ -6,7 +6,7 @@
 
 #include "printer.h"
 
-#ifdef CONFIG_LIB_SEL4_ACPI_DEBUG
+#ifdef CONFIG_LIB_SOT_ACPI_DEBUG
 
 /************************
  **** Debug features ****

@@ -26,7 +26,7 @@ memory called the \emph{IPC buffer}.
 The reason for this design is efficiency:
 very short messages need not use the memory.
 The IPC buffer is assigned to the calling thread (see \autoref{sec:threads} and \autoref{api:tcb_setipcbuffer}).
-%FIXME: seL4_TCB_SetIPCBuffer is only mentioned in the API reference!
+%FIXME: sot_TCB_SetIPCBuffer is only mentioned in the API reference!
 
 Every IPC message also has a tag (structure \texttt{seL4\_MessageInfo\_t}).  The
 tag consists of four fields: the label, message length, number of capabilities

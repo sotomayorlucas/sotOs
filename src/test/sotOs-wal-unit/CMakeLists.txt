@@ -12,8 +12,8 @@ target_include_directories(sotOs-wal-unit PRIVATE
 target_link_libraries(sotOs-wal-unit
     sotos-sotfs
     sotos-string
-    sel4
+    sotapi
     muslc
-    sel4muslcsys
-    sel4debug
+    sotmuslcsys
+    sotdebug
     utils)

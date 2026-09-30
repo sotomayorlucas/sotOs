@@ -12,7 +12,7 @@
  */
 
 #include "../bench_common.h"
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <sto/protocol.h>
 #include <sto/status.h>
 #include <stdio.h>
@@ -24,9 +24,9 @@ int main(int argc, char *argv[])
 {
     if (argc < 2) {
         printf("[bench_throughput] no session cap · halting\n");
-        while (1) seL4_Yield();
+        while (1) sot_Yield();
     }
-    seL4_CPtr session_ep = (seL4_CPtr)strtoul(argv[1], NULL, 10);
+    sot_CPtr session_ep = (sot_CPtr)strtoul(argv[1], NULL, 10);
 
     bench_emit_header("throughput_singleclient",
                        "x86_64-pc99-debug;tx=begin+read+stage+commit",
@@ -34,11 +34,11 @@ int main(int argc, char *argv[])
 
     /* Local helper · same op interface as other benches */
     #define CALL(op, a0, a1, n) ({                                      \
-        seL4_MessageInfo_t _info = seL4_MessageInfo_new((op), 0, 0, (n));\
-        if ((n) >= 1) seL4_SetMR(0, (a0));                              \
-        if ((n) >= 2) seL4_SetMR(1, (a1));                              \
-        _info = seL4_Call(session_ep, _info);                           \
-        seL4_GetMR(0);                                                  \
+        sot_MessageInfo_t _info = sot_MessageInfo_new((op), 0, 0, (n));\
+        if ((n) >= 1) sot_SetMR(0, (a0));                              \
+        if ((n) >= 2) sot_SetMR(1, (a1));                              \
+        _info = sot_Call(session_ep, _info);                           \
+        sot_GetMR(0);                                                  \
     })
 
     /* Warmup */
@@ -84,10 +84,10 @@ int main(int argc, char *argv[])
 
     /* Isolation · signal orch on the done EP (argv[2]) · see micro_baseline. */
     if (argc >= 3) {
-        seL4_CPtr done_ep = (seL4_CPtr)strtoul(argv[2], NULL, 10);
-        if (done_ep) seL4_Send(done_ep, seL4_MessageInfo_new(0, 0, 0, 0));
+        sot_CPtr done_ep = (sot_CPtr)strtoul(argv[2], NULL, 10);
+        if (done_ep) sot_Send(done_ep, sot_MessageInfo_new(0, 0, 0, 0));
     }
 
-    while (1) seL4_Yield();
+    while (1) sot_Yield();
     return 0;
 }

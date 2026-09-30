@@ -1,19 +1,19 @@
 /*
- * sotk_crt.c -- process start-up for programs built against libsel4's headers: thread-local storage, the IPC buffer, and the
- * seL4-numbered capability layout that seL4_libs expects at fixed slots (seL4_CapInitThread*).  The kernel hands the root task
+ * sotk_crt.c -- process start-up for programs built against libsotapi's headers: thread-local storage, the IPC buffer, and the
+ * seL4-numbered capability layout that sot_libs expects at fixed slots (sot_CapInitThread*).  The kernel hands the root task
  * its authority in high slots (SOT_ROOT_*); this copies them where seL4 code looks for them.
  */
 #include <autoconf.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <sotk/abi.h>
 
 #define TLS_MAX		(16 * 1024)
 
 extern char __tdata_start[], __tdata_end[], __tbss_end[];	/* provided by the linker script around the PT_TLS segment */
-__thread seL4_IPCBuffer *__sel4_ipc_buffer;
+__thread sot_IPCBuffer *__sot_ipc_buffer;
 
 static char tls_block[TLS_MAX] __attribute__((aligned(64)));
-static seL4_IPCBuffer main_ipcbuf __attribute__((aligned(4096)));
+static sot_IPCBuffer main_ipcbuf __attribute__((aligned(4096)));
 
 extern int main(int argc, char **argv);
 void sotk_start_c(const struct sot_bootinfo *bi);
@@ -60,7 +60,7 @@ setup_tls(void)
     }
     sotk_memcpy(tls_block + tp_off - memsz, __tdata_start, filesz);
     *(char **)tp = tp;							/* fs:0 points at itself (x86-64 TLS ABI) */
-    sotk_obj4(SOT_OBJ_SET_TLS, (seL4_Word)tp, 0, 0, 0);
+    sotk_obj4(SOT_OBJ_SET_TLS, (sot_Word)tp, 0, 0, 0);
 }
 
 void
@@ -68,20 +68,20 @@ sotk_start_c(const struct sot_bootinfo *bi)
 {
     (void)bi;
     setup_tls();
-    sotk_obj4(SOT_OBJ_SET_IPCBUF, (seL4_Word)&main_ipcbuf, 0, 0, 0);
-    __sel4_ipc_buffer = &main_ipcbuf;
+    sotk_obj4(SOT_OBJ_SET_IPCBUF, (sot_Word)&main_ipcbuf, 0, 0, 0);
+    __sot_ipc_buffer = &main_ipcbuf;
     sotk_obj4(SOT_OBJ_VS_ALLOW_WX, SOT_ROOT_VSPACE_SLOT, 1, 0, 0);	/* seL4 lets a space map writable+executable pages */
     /* seL4's fixed slots for the initial thread, from the kernel's */
     {
-        struct sot_cnode_op co = { SOT_CNODE_SELF, seL4_CapInitThreadCNode, SOT_CNODE_SELF, SOT_ROOT_CNODE_SLOT, 15, SOT_KEEP_BADGE };
+        struct sot_cnode_op co = { SOT_CNODE_SELF, sot_CapInitThreadCNode, SOT_CNODE_SELF, SOT_ROOT_CNODE_SLOT, 15, SOT_KEEP_BADGE };
 
-        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (seL4_Word)&co, 0, 0, 0);
-        co = (struct sot_cnode_op){ SOT_CNODE_SELF, seL4_CapInitThreadVSpace, SOT_CNODE_SELF, SOT_ROOT_VSPACE_SLOT, 15, SOT_KEEP_BADGE };
-        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (seL4_Word)&co, 0, 0, 0);
-        co = (struct sot_cnode_op){ SOT_CNODE_SELF, seL4_CapIRQControl, SOT_CNODE_SELF, SOT_ROOT_IRQCTL_SLOT, 15, SOT_KEEP_BADGE };
-        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (seL4_Word)&co, 0, 0, 0);
-        co = (struct sot_cnode_op){ SOT_CNODE_SELF, seL4_CapIOPortControl, SOT_CNODE_SELF, SOT_ROOT_IOPORT_SLOT, 15, SOT_KEEP_BADGE };
-        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (seL4_Word)&co, 0, 0, 0);
+        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (sot_Word)&co, 0, 0, 0);
+        co = (struct sot_cnode_op){ SOT_CNODE_SELF, sot_CapInitThreadVSpace, SOT_CNODE_SELF, SOT_ROOT_VSPACE_SLOT, 15, SOT_KEEP_BADGE };
+        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (sot_Word)&co, 0, 0, 0);
+        co = (struct sot_cnode_op){ SOT_CNODE_SELF, sot_CapIRQControl, SOT_CNODE_SELF, SOT_ROOT_IRQCTL_SLOT, 15, SOT_KEEP_BADGE };
+        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (sot_Word)&co, 0, 0, 0);
+        co = (struct sot_cnode_op){ SOT_CNODE_SELF, sot_CapIOPortControl, SOT_CNODE_SELF, SOT_ROOT_IOPORT_SLOT, 15, SOT_KEEP_BADGE };
+        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (sot_Word)&co, 0, 0, 0);
     }
     {
         char *argv[] = { "root", 0 };

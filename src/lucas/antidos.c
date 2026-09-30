@@ -3,7 +3,7 @@
 #include <lucas/functor.h>       /* lucas_set_tier — declared HERE (functor.h:53), NOT anomaly.h */
 #include <orch/sotbox.h>         /* sotbox_get_slot, SOTBOX_MAX_SLOTS */
 #include <sottrace/trace.h>      /* trace_emit_forkbomb_quarantined */
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <stdio.h>
 
 extern void    lucas_threads_suspend_all(lucas_state_t *st);                 /* threading.c:447 */
@@ -21,7 +21,7 @@ int64_t lucas_antidos_quarantine(lucas_state_t *st)
     /* 2 · QUARANTINE: suspend the offending cell's threads so it stops consuming CPU + can
      *     no longer fork. (The parent is reaped below via exit_group; suspend is belt-
      *     and-suspenders + covers its clone-threads.) */
-    if (st->client_tcb) seL4_TCB_Suspend(st->client_tcb);
+    if (st->client_tcb) sot_TCB_Suspend(st->client_tcb);
     lucas_threads_suspend_all(st);
 
     /* 3 · flag-for-teardown + QUARANTINE the fork subtree (direct children, identified by parent_slot).
@@ -32,7 +32,7 @@ int64_t lucas_antidos_quarantine(lucas_state_t *st)
         lucas_state_t *c = sotbox_get_slot(i);
         if (c && c != st && c->parent_slot == st->slot_index) {
             c->marked_for_teardown = 1;
-            if (c->client_tcb) seL4_TCB_Suspend(c->client_tcb);
+            if (c->client_tcb) sot_TCB_Suspend(c->client_tcb);
             lucas_threads_suspend_all(c);
         }
     }

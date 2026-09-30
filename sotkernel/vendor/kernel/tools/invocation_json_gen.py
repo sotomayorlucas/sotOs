@@ -20,7 +20,7 @@ def parse_args():
                         help='Location of XML file with invocation definitions', required=True)
     parser.add_argument('--arch_invocations', type=argparse.FileType('r'),
                         help='Location of XML file with arch invocation definitions', required=True)
-    parser.add_argument('--sel4_arch_invocations', type=argparse.FileType('r'),
+    parser.add_argument('--sot_arch_invocations', type=argparse.FileType('r'),
                         help='Location of XML file with seL4 arch invocation definitions', required=True)
     parser.add_argument('--dest', type=argparse.FileType('w+'),
                         help='Location of JSON file to store invocations', required=True)
@@ -45,7 +45,7 @@ if __name__ == "__main__":
     try:
         invocations = xml.dom.minidom.parse(args.invocations)
         arch_invocations = xml.dom.minidom.parse(args.arch_invocations)
-        sel4_arch_invocations = xml.dom.minidom.parse(args.sel4_arch_invocations)
+        sot_arch_invocations = xml.dom.minidom.parse(args.sot_arch_invocations)
     except:
         print('Error: invalid XML file provided', file=sys.stderr)
         sys.exit(1)
@@ -59,7 +59,7 @@ if __name__ == "__main__":
     invocations_dict = {}
     counter = 1
     counter = xml_to_json_invocations(invocations, gen_config, counter, invocations_dict)
-    counter = xml_to_json_invocations(sel4_arch_invocations, gen_config, counter, invocations_dict)
+    counter = xml_to_json_invocations(sot_arch_invocations, gen_config, counter, invocations_dict)
     counter = xml_to_json_invocations(arch_invocations, gen_config, counter, invocations_dict)
 
     json.dump(invocations_dict, args.dest)

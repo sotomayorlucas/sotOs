@@ -7,7 +7,7 @@
 declare_platform(bananapi-f3 KernelPlatformBananapiF3 PLAT_BANANAPIF3 KernelArchRiscV)
 
 if(KernelPlatformBananapiF3)
-  declare_seL4_arch(riscv64)
+  declare_sot_arch(riscv64)
   config_set(KernelRiscVPlatform RISCV_PLAT ${KernelPlatform})
   config_set(KernelPlatformFirstHartID FIRST_HART_ID 0)
   config_set(KernelOpenSBIPlatform OPENSBI_PLATFORM "generic")

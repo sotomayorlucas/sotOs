@@ -3,12 +3,12 @@
 #define SOTOS_SOTSHELL_COMMANDS_FIXTURES_H
 
 #include <stdbool.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 
 /* Exact-name lookup. Pointers are non-NULL, borrowed during the call.
  * A match writes the handler result. No match preserves status and does no I/O.
  * Stress commands retain their bounds and stop/continue behavior on failure. */
 bool sotshell_fixtures_dispatch(
-    seL4_CPtr orch_ep, const char *name, int *status);
+    sot_CPtr orch_ep, const char *name, int *status);
 
 #endif

@@ -4,11 +4,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 
-declare_platform(quartz64 KernelPlatformQuartz64 PLAT_QUARTZ64 KernelSel4ArchAarch64)
+declare_platform(quartz64 KernelPlatformQuartz64 PLAT_QUARTZ64 KernelSotArchAarch64)
 
 if(KernelPlatformQuartz64)
 
-    declare_seL4_arch(aarch64)
+    declare_sot_arch(aarch64)
     set(KernelArmCortexA55 ON)
     set(KernelArchArmV8a ON)
     set(KernelArmGicV3 ON)

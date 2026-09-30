@@ -43,7 +43,7 @@ void _assert_fail(
 #endif /* DEBUG */
 
 /* Create an assert that triggers a compile error if the condition fails. We do
- * not include sel4/macros.h that provides SEL4_COMPILE_ASSERT() for two
+ * not include sotapi/macros.h that provides SOT_COMPILE_ASSERT() for two
  * reasons:
  * - The kernel's source internals shall not have any unnecessary dependency on
  *     the user interface headers.

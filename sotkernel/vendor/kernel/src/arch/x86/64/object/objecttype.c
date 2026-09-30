@@ -23,11 +23,11 @@
 bool_t Arch_isFrameType(word_t type)
 {
     switch (type) {
-    case seL4_X86_4K:
+    case sot_X86_4K:
         return true;
-    case seL4_X86_LargePageObject:
+    case sot_X86_LargePageObject:
         return true;
-    case seL4_X64_HugePageObject:
+    case sot_X64_HugePageObject:
         return true;
     default:
         return false;
@@ -45,7 +45,7 @@ deriveCap_ret_t Mode_deriveCap(cte_t *slot, cap_t cap)
             ret.status = EXCEPTION_NONE;
         } else {
             userError("Deriving a PML4 cap without an assigned ASID");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -57,7 +57,7 @@ deriveCap_ret_t Mode_deriveCap(cte_t *slot, cap_t cap)
             ret.status = EXCEPTION_NONE;
         } else {
             userError("Deriving an unmapped PTPD cap");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -165,10 +165,10 @@ bool_t CONST Mode_sameRegionAs(cap_t cap_a, cap_t cap_b)
 word_t Mode_getObjectSize(word_t t)
 {
     switch (t) {
-    case seL4_X64_PML4Object:
-        return seL4_PML4Bits;
+    case sot_X64_PML4Object:
+        return sot_PML4Bits;
 
-    case seL4_X64_HugePageObject:
+    case sot_X64_HugePageObject:
         return pageBitsForSize(X64_HugePage);
 
     default:
@@ -181,7 +181,7 @@ cap_t Mode_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
 {
     switch (t) {
 
-    case seL4_X86_4K:
+    case sot_X86_4K:
         if (deviceMemory) {
             /** AUXUPD: "(True, ptr_retyps 1
                      (Ptr (ptr_val \<acute>regionBase) :: user_data_device_C ptr))" */
@@ -205,7 +205,7 @@ cap_t Mode_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    deviceMemory        /* capFIsDevice             */
                );
 
-    case seL4_X86_LargePageObject:
+    case sot_X86_LargePageObject:
         if (deviceMemory) {
             /** AUXUPD: "(True, ptr_retyps 512
                      (Ptr (ptr_val \<acute>regionBase) :: user_data_device_C ptr))" */
@@ -229,7 +229,7 @@ cap_t Mode_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    deviceMemory        /* capFIsDevice             */
                );
 
-    case seL4_X64_HugePageObject:
+    case sot_X64_HugePageObject:
         if (deviceMemory) {
             /** AUXUPD: "(True, ptr_retyps 262144
                      (Ptr (ptr_val \<acute>regionBase) :: user_data_device_C ptr))" */
@@ -253,7 +253,7 @@ cap_t Mode_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    deviceMemory        /* capFIsDevice             */
                );
 
-    case seL4_X86_PageTableObject:
+    case sot_X86_PageTableObject:
         /** AUXUPD: "(True, ptr_retyps 1
               (Ptr (ptr_val \<acute>regionBase) :: (pte_C[512]) ptr))" */
         return cap_page_table_cap_new(
@@ -263,7 +263,7 @@ cap_t Mode_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    0                       /* capPTMappedAddress */
                );
 
-    case seL4_X86_PageDirectoryObject:
+    case sot_X86_PageDirectoryObject:
         /** AUXUPD: "(True, ptr_retyps 1
               (Ptr (ptr_val \<acute>regionBase) :: (pde_C[512]) ptr))" */
         return cap_page_directory_cap_new(
@@ -273,7 +273,7 @@ cap_t Mode_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    0                           /* capPDMappedAddress   */
                );
 
-    case seL4_X86_PDPTObject:
+    case sot_X86_PDPTObject:
         /** AUXUPD: "(True, ptr_retyps 1
               (Ptr (ptr_val \<acute>regionBase) :: (pdpte_C[512]) ptr))" */
         return cap_pdpt_cap_new(
@@ -283,7 +283,7 @@ cap_t Mode_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    0                           /* capPDPTMappedAddress */
                );
 
-    case seL4_X64_PML4Object:
+    case sot_X64_PML4Object:
         /** AUXUPD: "(True, ptr_retyps 1
               (Ptr (ptr_val \<acute>regionBase) :: (pml4e_C[512]) ptr))" */
         copyGlobalMappings(PML4_PTR(regionBase));
@@ -294,7 +294,7 @@ cap_t Mode_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                );
 
 #ifdef CONFIG_IOMMU
-    case seL4_X86_IOPageTableObject:
+    case sot_X86_IOPageTableObject:
         return cap_io_page_table_cap_new(
                    0,
                    0,
@@ -333,7 +333,7 @@ exception_t Mode_decodeInvocation(
         return decodeX86MMUInvocation(label, length, cptr, slot, cap, call, buffer);
 
     default:
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
         return EXCEPTION_SYSCALL_ERROR;
     }

@@ -9,11 +9,11 @@
 declare_platform(spike KernelPlatformSpike PLAT_SPIKE KernelArchRiscV)
 
 if(KernelPlatformSpike)
-    declare_seL4_arch(riscv64 riscv32)
+    declare_sot_arch(riscv64 riscv32)
     config_set(KernelRiscVPlatform RISCV_PLAT "spike")
     config_set(KernelPlatformFirstHartID FIRST_HART_ID 0)
     config_set(KernelOpenSBIPlatform OPENSBI_PLATFORM "generic")
-    if(KernelSel4ArchRiscV32)
+    if(KernelSotArchRiscV32)
         list(APPEND KernelDTSList "tools/dts/spike32.dts")
     else()
         list(APPEND KernelDTSList "tools/dts/spike.dts")

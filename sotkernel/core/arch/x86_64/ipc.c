@@ -331,7 +331,7 @@ do_recv(struct trapframe *tf, struct tcb *cur, struct endpoint *e, int nb)
 	}
 	if (nb) {
 		tf->rax = 0;
-		tf->rsi = 0;				/* an empty message, badge 0: what seL4_Poll returns */
+		tf->rsi = 0;				/* an empty message, badge 0: what sot_Poll returns */
 		tf->rdi = 0;
 		return tf;
 	}
@@ -397,14 +397,14 @@ ipc_fault(struct trapframe *tf, struct tcb *cur, uint64_t kind, uint64_t a, uint
 			}
 		}
 #endif
-		if (kind == 1) {			/* seL4_Fault_UnknownSyscall: the whole register frame, FaultIP at the syscall instruction */
+		if (kind == 1) {			/* sot_Fault_UnknownSyscall: the whole register frame, FaultIP at the syscall instruction */
 			tf->rip -= 2;
 			w[0] = tf->rax; w[1] = tf->rbx; w[2] = tf->rcx; w[3] = tf->rdx; w[4] = tf->rsi; w[5] = tf->rdi; w[6] = tf->rbp;
 			w[7] = tf->r8; w[8] = tf->r9; w[9] = tf->r10; w[10] = tf->r11; w[11] = tf->r12; w[12] = tf->r13; w[13] = tf->r14;
 			cur->dbg_s[0] = tf->rip; cur->dbg_s[1] = tf->rax; cur->dbg_s[2] = tf->rsp; cur->dbg_s[3] = tf->rdi;
 			w[14] = tf->r15; w[15] = tf->rip; w[16] = tf->rsp; w[17] = tf->rflags; w[18] = tf->rdx;
 			cur->fw[0] = SOT_INFO(2, 19, 0);
-		} else if (tf->vec == 14) {		/* seL4_Fault_VMFault: ip, address, instruction fetch?, error code */
+		} else if (tf->vec == 14) {		/* sot_Fault_VMFault: ip, address, instruction fetch?, error code */
 #ifdef SOTK_TRACE_SYS
 			if (sched_ticks > SOTK_T0)
 			{
@@ -416,7 +416,7 @@ ipc_fault(struct trapframe *tf, struct tcb *cur, uint64_t kind, uint64_t a, uint
 #endif
 			w[0] = tf->rip; w[1] = b; w[2] = (a >> 4) & 1; w[3] = a;
 			cur->fw[0] = SOT_INFO(5, 4, 0);
-		} else {				/* seL4_Fault_UserException: ip, sp, flags, number, code */
+		} else {				/* sot_Fault_UserException: ip, sp, flags, number, code */
 #ifdef SOTK_TRACE_SYS
 			kprintf("exc t%u vec=%lu err=%lx ip=%lx sp=%lx\n", cur->id, (unsigned long)tf->vec, (unsigned long)a, (unsigned long)tf->rip, (unsigned long)tf->rsp);
 #endif

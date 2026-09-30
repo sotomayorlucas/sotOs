@@ -6,7 +6,7 @@
 # such a binary needs: mem/string/parse/format + serial output, NOTHING ELSE.
 #
 #   sotlibc.c         · pure, host-unit-testable (mem/str/strtoul/printf engine)
-#   sotlibc_serial.c  · seL4-only sink (sot_putchar/sot_printf → seL4_DebugPutChar)
+#   sotlibc_serial.c  · seL4-only sink (sot_putchar/sot_printf → sot_DebugPutChar)
 #
 # Under -nostdinc the muslc target supplies the freestanding <stdint.h>/<stddef.h>/
 # <stdarg.h> headers (NO muslc symbols are pulled — sotlibc defines its own).
@@ -21,8 +21,8 @@ target_include_directories(sotlibc PUBLIC
     ${CMAKE_SOURCE_DIR}/include)
 
 target_link_libraries(sotlibc
-    sel4
-    sel4_autoconf
+    sotapi
+    sot_autoconf
     muslc)
 
 # Keep the .a small so the native binary stays lean in the CPIO image.

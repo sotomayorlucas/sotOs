@@ -1,6 +1,6 @@
 /* sotOs · the compositor's cap-transfer contract (§5f).
  *
- * WHY THIS EXISTS. orch holds the compositor's PML4 with seL4_AllRights, which
+ * WHY THIS EXISTS. orch holds the compositor's PML4 with sot_AllRights, which
  * is the power to map anything anywhere in its address space. seL4 x86 offers no
  * narrower form -- X86PageMap takes the vspace ROOT -- so the only fix is to
  * change WHO maps: orch sends a frame CAP over the endpoint it already holds and
@@ -70,7 +70,7 @@
 
 /* Compositor CSpace. The DEFAULT 12 bits = 4096 slots, and that is a measured
  * constraint rather than a preference: raising it to 13 aborted root during the
- * NEXT process spawn with sel4utils' "VSPACE RECURSION ON MALLOC" guard. Root's
+ * NEXT process spawn with sotutils' "VSPACE RECURSION ON MALLOC" guard. Root's
  * allocator sits on a cliff here -- the same one that starved sotOs-shell when
  * untypeds were taken from it for this process -- and 128 KiB more of CNode is
  * enough to go over it. Living inside 4096 slots is cheaper than moving root's

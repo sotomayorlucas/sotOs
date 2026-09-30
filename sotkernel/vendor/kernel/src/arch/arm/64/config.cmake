@@ -5,7 +5,7 @@
 #
 
 add_sources(
-  DEP "KernelSel4ArchAarch64"
+  DEP "KernelSotArchAarch64"
   PREFIX src/arch/arm/64
   CFILES object/objecttype.c
          machine/capdl.c

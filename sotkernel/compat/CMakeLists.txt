@@ -1,4 +1,4 @@
-# sotKernel compatibility layer for programs written against libsel4 / seL4_libs.  Only in a SOTK build
+# sotKernel compatibility layer for programs written against libsotapi / sot_libs.  Only in a SOTK build
 # (cmake -DSOTK=ON, with the compat include directory first in CFLAGS: see sotkernel/compat/README.md).
 if(NOT SOTK)
     return()
@@ -15,12 +15,12 @@ target_include_directories(sotk_compat PUBLIC
     ${CMAKE_CURRENT_LIST_DIR}/../include)
 
 target_link_libraries(sotk_compat PUBLIC
-    sel4
-    sel4_autoconf
-    sel4vka
-    sel4vspace
-    sel4allocman
-    sel4utils
-    sel4simple
+    sotapi
+    sot_autoconf
+    sotvka
+    sotvspace
+    sotallocman
+    sotutils
+    sotsimple
     utils
     muslc)

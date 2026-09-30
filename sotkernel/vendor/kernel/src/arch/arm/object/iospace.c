@@ -89,10 +89,10 @@ static lookupIOPTSlot_ret_t lookupIOPTSlot(iopde_t *iopd, word_t io_address)
     return pt_ret;
 }
 
-BOOT_CODE seL4_SlotRegion create_iospace_caps(cap_t root_cnode_cap)
+BOOT_CODE sot_SlotRegion create_iospace_caps(cap_t root_cnode_cap)
 {
-    seL4_SlotPos start = ndks_boot.slot_pos_cur;
-    seL4_SlotPos end = 0;
+    sot_SlotPos start = ndks_boot.slot_pos_cur;
+    sot_SlotPos end = 0;
     cap_t        io_space_cap;
     int i = 0;
     int num_smmu = plat_smmu_init();
@@ -114,7 +114,7 @@ BOOT_CODE seL4_SlotRegion create_iospace_caps(cap_t root_cnode_cap)
     }
     end = ndks_boot.slot_pos_cur;
     printf("Region [%x to %x) for SMMU caps\n", (unsigned int)start, (unsigned int)end);
-    return (seL4_SlotRegion) {
+    return (sot_SlotRegion) {
         start, end
     };
 }
@@ -165,13 +165,13 @@ exception_t decodeARMIOPTInvocation(
 
     if (current_extra_caps.excaprefs[0] == NULL || length < 1) {
         userError("IOPTInvocation: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (invLabel != ARMIOPageTableMap) {
         userError("IOPTInvocation: Invalid operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -180,14 +180,14 @@ exception_t decodeARMIOPTInvocation(
 
     if (cap_io_page_table_cap_get_capIOPTIsMapped(cap)) {
         userError("IOPTMap: Cap already mapped.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (cap_get_capType(io_space) != cap_io_space_cap) {
         userError("IOPTMap: Invalid IOSpace cap.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -204,7 +204,7 @@ exception_t decodeARMIOPTInvocation(
 
     if (isIOPDEValid(lu_ret.iopdSlot)) {
         userError("IOPTMap: Delete first.");
-        current_syscall_error.type = seL4_DeleteFirst;
+        current_syscall_error.type = sot_DeleteFirst;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -255,25 +255,25 @@ exception_t decodeARMIOMapInvocation(
     iopde_t    *pd;
     iopte_t    iopte;
     vm_rights_t     frame_cap_rights;
-    seL4_CapRights_t    dma_cap_rights_mask;
+    sot_CapRights_t    dma_cap_rights_mask;
     lookupIOPTSlot_ret_t lu_ret;
 
     if (current_extra_caps.excaprefs[0] == NULL || length < 2) {
         userError("IOMap: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (generic_frame_cap_get_capFSize(cap) != ARMSmallPage) {
         userError("IOMap: Invalid cap type.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (cap_small_frame_cap_get_capFMappedASID(cap) != asidInvalid) {
         userError("IOMap: Frame all ready mapped.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -284,7 +284,7 @@ exception_t decodeARMIOMapInvocation(
 
     if (cap_get_capType(io_space) != cap_io_space_cap) {
         userError("IOMap: Invalid IOSpace cap.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -297,20 +297,20 @@ exception_t decodeARMIOMapInvocation(
 
     lu_ret = lookupIOPTSlot(pd, io_address);
     if (lu_ret.status != EXCEPTION_NONE) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (!isIOPTEEmpty(lu_ret.ioptSlot)) {
         userError("IOMap: Delete first.");
-        current_syscall_error.type = seL4_DeleteFirst;
+        current_syscall_error.type = sot_DeleteFirst;
         return EXCEPTION_SYSCALL_ERROR;
     }
     frame_cap_rights = cap_small_frame_cap_get_capFVMRights(cap);
     dma_cap_rights_mask = rightsFromWord(getSyscallArg(0, buffer));
 
-    if ((frame_cap_rights == VMReadOnly) && seL4_CapRights_get_capAllowRead(dma_cap_rights_mask)) {
+    if ((frame_cap_rights == VMReadOnly) && sot_CapRights_get_capAllowRead(dma_cap_rights_mask)) {
         /* read only */
         iopte = iopte_new(
                     1,      /* read         */
@@ -319,8 +319,8 @@ exception_t decodeARMIOMapInvocation(
                     paddr
                 );
     } else if (frame_cap_rights == VMReadWrite) {
-        if (seL4_CapRights_get_capAllowRead(dma_cap_rights_mask) &&
-            !seL4_CapRights_get_capAllowWrite(dma_cap_rights_mask)) {
+        if (sot_CapRights_get_capAllowRead(dma_cap_rights_mask) &&
+            !sot_CapRights_get_capAllowWrite(dma_cap_rights_mask)) {
             /* read only */
             iopte = iopte_new(
                         1,      /* read         */
@@ -328,8 +328,8 @@ exception_t decodeARMIOMapInvocation(
                         1,      /* nonsecure    */
                         paddr
                     );
-        } else if (!seL4_CapRights_get_capAllowRead(dma_cap_rights_mask) &&
-                   seL4_CapRights_get_capAllowWrite(dma_cap_rights_mask)) {
+        } else if (!sot_CapRights_get_capAllowRead(dma_cap_rights_mask) &&
+                   sot_CapRights_get_capAllowWrite(dma_cap_rights_mask)) {
             /* write only */
             iopte = iopte_new(
                         0,      /* read         */
@@ -337,8 +337,8 @@ exception_t decodeARMIOMapInvocation(
                         1,      /* nonsecure    */
                         paddr
                     );
-        } else if (seL4_CapRights_get_capAllowRead(dma_cap_rights_mask) &&
-                   seL4_CapRights_get_capAllowWrite(dma_cap_rights_mask)) {
+        } else if (sot_CapRights_get_capAllowRead(dma_cap_rights_mask) &&
+                   sot_CapRights_get_capAllowWrite(dma_cap_rights_mask)) {
             /* read write */
             iopte = iopte_new(
                         1,      /* read         */
@@ -348,7 +348,7 @@ exception_t decodeARMIOMapInvocation(
                     );
         } else {
             userError("IOMap: Invalid argument.");
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -356,7 +356,7 @@ exception_t decodeARMIOMapInvocation(
     } else {
         /* VMKernelOnly */
         userError("IOMap: Invalid argument.");
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 0;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -470,7 +470,7 @@ exception_t performPageInvocationUnmapIO(
 exception_t decodeARMIOSpaceInvocation(word_t invLabel, cap_t cap)
 {
     userError("IOSpace capability has no invocations");
-    current_syscall_error.type = seL4_IllegalOperation;
+    current_syscall_error.type = sot_IllegalOperation;
     return EXCEPTION_SYSCALL_ERROR;
 }
 #endif /* end of CONFIG_TK1_SMMU */

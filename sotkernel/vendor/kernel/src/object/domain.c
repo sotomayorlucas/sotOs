@@ -28,14 +28,14 @@ static exception_t decodeDomainSetSetInvocation(word_t length, word_t *buffer)
 
     if (unlikely(length == 0)) {
         userError("Domain Configure: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     } else {
         domain = getSyscallArg(0, buffer);
         if (domain >= numDomains) {
             userError("Domain Configure: invalid domain (%lu >= %u).",
                       domain, numDomains);
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -43,14 +43,14 @@ static exception_t decodeDomainSetSetInvocation(word_t length, word_t *buffer)
 
     if (unlikely(current_extra_caps.excaprefs[0] == NULL)) {
         userError("Domain Configure: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     tcap = current_extra_caps.excaprefs[0]->cap;
     if (unlikely(cap_get_capType(tcap) != cap_thread_cap)) {
         userError("Domain Configure: thread cap required.");
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -72,7 +72,7 @@ static exception_t decodeDomainScheduleConfigure(word_t length, word_t *buffer)
 
     if (unlikely(length < 2 + TIME_ARG_SIZE)) {
         userError("Domain Schedule Configure: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
     index = getSyscallArg(0, buffer);
@@ -82,14 +82,14 @@ static exception_t decodeDomainScheduleConfigure(word_t length, word_t *buffer)
     /* Last entry must stay an end marker, hence the -1: */
     if (index >= domScheduleLength - 1) {
         userError("Domain Schedule Configure: Invalid index.");
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = 0;
         current_syscall_error.rangeErrorMax = domScheduleLength - 2;
         return EXCEPTION_SYSCALL_ERROR;
     }
     if (domain >= numDomains) {
         userError("Domain Schedule Configure: Invalid domain.");
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = 0;
         current_syscall_error.rangeErrorMax = numDomains - 1;
         return EXCEPTION_SYSCALL_ERROR;
@@ -97,19 +97,19 @@ static exception_t decodeDomainScheduleConfigure(word_t length, word_t *buffer)
     if (duration > DSCHED_MAX_DURATION) {
         userError("Domain Schedule Configure: Duration must fit in 56 bits.");
         current_syscall_error.invalidArgumentNumber = 2;
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         return EXCEPTION_SYSCALL_ERROR;
     }
     if (duration == 0 && domain != 0) {
         userError("Domain Schedule Configure: Both domain and duration must be zero for end markers.");
         current_syscall_error.invalidArgumentNumber = 1;
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         return EXCEPTION_SYSCALL_ERROR;
     }
     if (index == ksDomScheduleStart && duration == 0) {
         userError("Domain Schedule Configure: Starting schedule's duration must not be zero.");
         current_syscall_error.invalidArgumentNumber = 2;
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         return EXCEPTION_SYSCALL_ERROR;
     }
     setThreadState(NODE_STATE(ksCurThread), ThreadState_Restart);
@@ -133,14 +133,14 @@ static exception_t decodeDomainScheduleSetStart(word_t length, word_t *buffer)
 
     if (unlikely(length < 1)) {
         userError("Domain Schedule Configure: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
     index = getSyscallArg(0, buffer);
 
     if (index >= domScheduleLength) {
         userError("Domain Schedule Set Start: Invalid index.");
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = 0;
         current_syscall_error.rangeErrorMax = domScheduleLength - 1;
         return EXCEPTION_SYSCALL_ERROR;
@@ -148,7 +148,7 @@ static exception_t decodeDomainScheduleSetStart(word_t length, word_t *buffer)
     if (dschedule_is_end_marker(index)) {
         userError("Domain Schedule Set Start: Starting schedule must not be an end marker.");
         current_syscall_error.invalidArgumentNumber = 0;
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         return EXCEPTION_SYSCALL_ERROR;
     }
     setThreadState(NODE_STATE(ksCurThread), ThreadState_Restart);
@@ -166,7 +166,7 @@ exception_t decodeDomainInvocation(word_t invLabel, word_t length, word_t *buffe
     case DomainScheduleSetStart:
         return decodeDomainScheduleSetStart(length, buffer);
     default:
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 }

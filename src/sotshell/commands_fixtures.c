@@ -568,7 +568,7 @@ static const struct fixture_launch launches[] = {
 #define VSPACE_CHURN_N 30
 
 static int
-cmd_churn(seL4_CPtr orch_ep)
+cmd_churn(sot_CPtr orch_ep)
 {
 	static orch_spawn_msg_t ch_msg;
 	for (int i = 1; i <= CHURN_M; i++) {
@@ -584,7 +584,7 @@ cmd_churn(seL4_CPtr orch_ep)
 		ch_msg.pledge = (uint64_t)-1; /* PLEDGE_ALL */
 		size_t l = strlen(ch_argv[0]) + 1;
 		memcpy(ch_msg.argv_pool, ch_argv[0], l);
-		seL4_Word rc = sotshell_spawn(orch_ep, &ch_msg);
+		sot_Word rc = sotshell_spawn(orch_ep, &ch_msg);
 		printf("[churn] iter %d/%d spawn=%s rc=%ld\n",
 		    i,
 		    CHURN_M,
@@ -603,7 +603,7 @@ cmd_churn(seL4_CPtr orch_ep)
 }
 
 static int
-cmd_soak(seL4_CPtr orch_ep)
+cmd_soak(sot_CPtr orch_ep)
 {
 	static orch_spawn_msg_t s_msg;
 	printf(
@@ -637,7 +637,7 @@ cmd_soak(seL4_CPtr orch_ep)
 
 static int
 cmd_spawn_named(
-    seL4_CPtr orch_ep, const char *binname, const char *argv0, const char *tag)
+    sot_CPtr orch_ep, const char *binname, const char *argv0, const char *tag)
 {
 	static orch_spawn_msg_t qp_msg;
 	memset(&qp_msg, 0, sizeof(qp_msg));
@@ -648,13 +648,13 @@ cmd_spawn_named(
 	qp_msg.pledge = (uint64_t)-1; /* PLEDGE_ALL */
 	size_t l = strlen(argv0) + 1;
 	memcpy(qp_msg.argv_pool, argv0, l);
-	seL4_Word rc = sotshell_spawn(orch_ep, &qp_msg);
+	sot_Word rc = sotshell_spawn(orch_ep, &qp_msg);
 	printf("[orch] %s spawn rc=%lu\n", tag, (unsigned long)rc);
 	return rc == 0 ? 0 : -1;
 }
 
 static int
-cmd_vspace_churn(seL4_CPtr orch_ep)
+cmd_vspace_churn(sot_CPtr orch_ep)
 {
 	printf("[vspace-churn] start n=%d\n", VSPACE_CHURN_N);
 	for (int i = 1; i <= VSPACE_CHURN_N; i++)
@@ -667,7 +667,7 @@ cmd_vspace_churn(seL4_CPtr orch_ep)
 }
 
 static int
-cmd_udp_send(seL4_CPtr orch_ep)
+cmd_udp_send(sot_CPtr orch_ep)
 {
 	int rc = cmd_spawn_named(orch_ep,
 	    "udp_send.bin",
@@ -681,7 +681,7 @@ cmd_udp_send(seL4_CPtr orch_ep)
 
 struct fixture_loop {
 	enum sotshell_command_id id;
-	int (*run)(seL4_CPtr);
+	int (*run)(sot_CPtr);
 };
 
 static const struct fixture_loop loops[] = {
@@ -692,7 +692,7 @@ static const struct fixture_loop loops[] = {
 };
 
 bool
-sotshell_fixtures_dispatch(seL4_CPtr orch_ep, const char *name, int *status)
+sotshell_fixtures_dispatch(sot_CPtr orch_ep, const char *name, int *status)
 {
 	enum sotshell_command_id id = sotshell_catalog_find(name);
 
@@ -701,7 +701,7 @@ sotshell_fixtures_dispatch(seL4_CPtr orch_ep, const char *name, int *status)
 		if (id != launch->id)
 			continue;
 		printf("%s", launch->before);
-		seL4_Word result = sotshell_spawn(orch_ep, &launch->request);
+		sot_Word result = sotshell_spawn(orch_ep, &launch->request);
 		if (result == 0) {
 			printf("%s", launch->success);
 			*status = 0;

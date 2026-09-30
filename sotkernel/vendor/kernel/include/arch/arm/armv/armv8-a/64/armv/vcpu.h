@@ -438,53 +438,53 @@ static word_t vcpu_hw_read_reg(word_t reg_index)
 {
     word_t reg = 0;
     switch (reg_index) {
-    case seL4_VCPUReg_SCTLR:
+    case sot_VCPUReg_SCTLR:
         return getSCTLR();
-    case seL4_VCPUReg_TTBR0:
+    case sot_VCPUReg_TTBR0:
         return readTTBR0();
-    case seL4_VCPUReg_TTBR1:
+    case sot_VCPUReg_TTBR1:
         return readTTBR1();
-    case seL4_VCPUReg_TCR:
+    case sot_VCPUReg_TCR:
         return readTCR();
-    case seL4_VCPUReg_MAIR:
+    case sot_VCPUReg_MAIR:
         return readMAIR();
-    case seL4_VCPUReg_AMAIR:
+    case sot_VCPUReg_AMAIR:
         return readAMAIR();
-    case seL4_VCPUReg_CIDR:
+    case sot_VCPUReg_CIDR:
         return readCIDR();
-    case seL4_VCPUReg_ACTLR:
+    case sot_VCPUReg_ACTLR:
         return readACTLR();
-    case seL4_VCPUReg_CPACR:
+    case sot_VCPUReg_CPACR:
         return readCPACR_EL1();
-    case seL4_VCPUReg_PAR:
+    case sot_VCPUReg_PAR:
         return readPAR_EL1();
-    case seL4_VCPUReg_AFSR0:
+    case sot_VCPUReg_AFSR0:
         return readAFSR0();
-    case seL4_VCPUReg_AFSR1:
+    case sot_VCPUReg_AFSR1:
         return readAFSR1();
-    case seL4_VCPUReg_ESR:
+    case sot_VCPUReg_ESR:
         return readESR();
-    case seL4_VCPUReg_FAR:
+    case sot_VCPUReg_FAR:
         return readFAR();
-    case seL4_VCPUReg_VBAR:
+    case sot_VCPUReg_VBAR:
         return readVBAR();
-    case seL4_VCPUReg_TPIDR_EL1:
+    case sot_VCPUReg_TPIDR_EL1:
         return readTPIDR_EL1();
-    case seL4_VCPUReg_SP_EL1:
+    case sot_VCPUReg_SP_EL1:
         return readSP_EL1();
-    case seL4_VCPUReg_ELR_EL1:
+    case sot_VCPUReg_ELR_EL1:
         return readELR_EL1();
-    case seL4_VCPUReg_SPSR_EL1:
+    case sot_VCPUReg_SPSR_EL1:
         return readSPSR_EL1();
-    case seL4_VCPUReg_CNTV_CTL:
+    case sot_VCPUReg_CNTV_CTL:
         return readCNTV_CTL_EL0();
-    case seL4_VCPUReg_CNTV_CVAL:
+    case sot_VCPUReg_CNTV_CVAL:
         return readCNTV_CVAL_EL0();
-    case seL4_VCPUReg_CNTVOFF:
+    case sot_VCPUReg_CNTVOFF:
         return readCNTVOFF_EL2();
-    case seL4_VCPUReg_CNTKCTL_EL1:
+    case sot_VCPUReg_CNTKCTL_EL1:
         return readCNTKCTL_EL1();
-    case seL4_VCPUReg_VMPIDR_EL2:
+    case sot_VCPUReg_VMPIDR_EL2:
         return readVMPIDR_EL2();
     default:
         fail("ARM/HYP: Invalid register index");
@@ -496,76 +496,76 @@ static word_t vcpu_hw_read_reg(word_t reg_index)
 static void vcpu_hw_write_reg(word_t reg_index, word_t reg)
 {
     switch (reg_index) {
-    case seL4_VCPUReg_SCTLR:
+    case sot_VCPUReg_SCTLR:
         setSCTLR(reg);
         break;
-    case seL4_VCPUReg_TTBR0:
+    case sot_VCPUReg_TTBR0:
         writeTTBR0(reg);
         break;
-    case seL4_VCPUReg_TTBR1:
+    case sot_VCPUReg_TTBR1:
         writeTTBR1(reg);
         break;
-    case seL4_VCPUReg_TCR:
+    case sot_VCPUReg_TCR:
         writeTCR(reg);
         break;
-    case seL4_VCPUReg_MAIR:
+    case sot_VCPUReg_MAIR:
         writeMAIR(reg);
         break;
-    case seL4_VCPUReg_AMAIR:
+    case sot_VCPUReg_AMAIR:
         writeAMAIR(reg);
         break;
-    case seL4_VCPUReg_CIDR:
+    case sot_VCPUReg_CIDR:
         writeCIDR(reg);
         break;
-    case seL4_VCPUReg_ACTLR:
+    case sot_VCPUReg_ACTLR:
         writeACTLR(reg);
         break;
-    case seL4_VCPUReg_CPACR:
+    case sot_VCPUReg_CPACR:
         writeCPACR_EL1(reg);
         break;
-    case seL4_VCPUReg_PAR:
+    case sot_VCPUReg_PAR:
         writePAR_EL1(reg);
         break;
-    case seL4_VCPUReg_AFSR0:
+    case sot_VCPUReg_AFSR0:
         writeAFSR0(reg);
         break;
-    case seL4_VCPUReg_AFSR1:
+    case sot_VCPUReg_AFSR1:
         writeAFSR1(reg);
         break;
-    case seL4_VCPUReg_ESR:
+    case sot_VCPUReg_ESR:
         writeESR(reg);
         break;
-    case seL4_VCPUReg_FAR:
+    case sot_VCPUReg_FAR:
         writeFAR(reg);
         break;
-    case seL4_VCPUReg_VBAR:
+    case sot_VCPUReg_VBAR:
         writeVBAR(reg);
         break;
-    case seL4_VCPUReg_TPIDR_EL1:
+    case sot_VCPUReg_TPIDR_EL1:
         writeTPIDR_EL1(reg);
         break;
-    case seL4_VCPUReg_SP_EL1:
+    case sot_VCPUReg_SP_EL1:
         writeSP_EL1(reg);
         break;
-    case seL4_VCPUReg_ELR_EL1:
+    case sot_VCPUReg_ELR_EL1:
         writeELR_EL1(reg);
         break;
-    case seL4_VCPUReg_SPSR_EL1:
+    case sot_VCPUReg_SPSR_EL1:
         writeSPSR_EL1(reg);
         break;
-    case seL4_VCPUReg_CNTV_CTL:
+    case sot_VCPUReg_CNTV_CTL:
         writeCNTV_CTL_EL0(reg);
         break;
-    case seL4_VCPUReg_CNTV_CVAL:
+    case sot_VCPUReg_CNTV_CVAL:
         writeCNTV_CVAL_EL0(reg);
         break;
-    case seL4_VCPUReg_CNTVOFF:
+    case sot_VCPUReg_CNTVOFF:
         writeCNTVOFF_EL2(reg);
         break;
-    case seL4_VCPUReg_CNTKCTL_EL1:
+    case sot_VCPUReg_CNTKCTL_EL1:
         writeCNTKCTL_EL1(reg);
         break;
-    case seL4_VCPUReg_VMPIDR_EL2:
+    case sot_VCPUReg_VMPIDR_EL2:
         writeVMPIDR_EL2(reg);
         break;
     default:
@@ -636,9 +636,9 @@ static inline void armv_vcpu_save(vcpu_t *vcpu, bool_t active)
 {
     /* If we aren't active then this state already got stored when we were disabled */
     if (active) {
-        vcpu_save_reg(vcpu, seL4_VCPUReg_CPACR);
+        vcpu_save_reg(vcpu, sot_VCPUReg_CPACR);
     }
-    vcpu_save_reg_range(vcpu, seL4_VCPURegSaveRange_start, seL4_VCPURegSaveRange_end);
+    vcpu_save_reg_range(vcpu, sot_VCPURegSaveRange_start, sot_VCPURegSaveRange_end);
 
 #ifdef ARM_HYP_CP14_SAVE_AND_RESTORE_VCPU_THREADS
     /* This is done when we are asked to save and restore the CP14 debug context
@@ -650,7 +650,7 @@ static inline void armv_vcpu_save(vcpu_t *vcpu, bool_t active)
 
 static inline void vcpu_enable(vcpu_t *vcpu)
 {
-    vcpu_restore_reg(vcpu, seL4_VCPUReg_SCTLR);
+    vcpu_restore_reg(vcpu, sot_VCPUReg_SCTLR);
     setHCR(HCR_VCPU);
     isb();
 
@@ -662,7 +662,7 @@ static inline void vcpu_enable(vcpu_t *vcpu)
     setHDCRTrapDebugExceptionState(false);
 #endif
 
-    vcpu_restore_reg(vcpu, seL4_VCPUReg_CPACR);
+    vcpu_restore_reg(vcpu, sot_VCPUReg_CPACR);
     /* Restore virtual timer state */
     restore_virt_timer(vcpu);
 }
@@ -675,8 +675,8 @@ static inline void vcpu_disable(vcpu_t *vcpu)
     if (likely(vcpu)) {
         hcr = get_gic_vcpu_ctrl_hcr();
         vcpu->vgic.hcr = hcr;
-        vcpu_save_reg(vcpu, seL4_VCPUReg_SCTLR);
-        vcpu_save_reg(vcpu, seL4_VCPUReg_CPACR);
+        vcpu_save_reg(vcpu, sot_VCPUReg_SCTLR);
+        vcpu_save_reg(vcpu, sot_VCPUReg_CPACR);
         isb();
     }
     /* Turn off the VGIC */
@@ -711,7 +711,7 @@ static inline void vcpu_disable(vcpu_t *vcpu)
 
 static inline void armv_vcpu_init(vcpu_t *vcpu)
 {
-    vcpu_write_reg(vcpu, seL4_VCPUReg_SCTLR, SCTLR_EL1_VM);
+    vcpu_write_reg(vcpu, sot_VCPUReg_SCTLR, SCTLR_EL1_VM);
 }
 
 static inline bool_t armv_handleVCPUFault(word_t hsr)
@@ -734,12 +734,12 @@ static inline bool_t armv_handleVCPUFault(word_t hsr)
 static inline bool_t vcpu_reg_saved_when_disabled(word_t field)
 {
     switch (field) {
-    case seL4_VCPUReg_SCTLR:
-    case seL4_VCPUReg_CNTV_CTL:
-    case seL4_VCPUReg_CNTV_CVAL:
-    case seL4_VCPUReg_CNTVOFF:
-    case seL4_VCPUReg_CNTKCTL_EL1:
-    case seL4_VCPUReg_CPACR:
+    case sot_VCPUReg_SCTLR:
+    case sot_VCPUReg_CNTV_CTL:
+    case sot_VCPUReg_CNTV_CVAL:
+    case sot_VCPUReg_CNTVOFF:
+    case sot_VCPUReg_CNTKCTL_EL1:
+    case sot_VCPUReg_CPACR:
         return true;
     default:
         return false;

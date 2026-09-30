@@ -9,9 +9,9 @@
 #include <stdint.h>
 #include <arch/types.h>
 
-/* arch/types.h is supposed to define word_t and _seL4_word_fmt */
-#ifndef _seL4_word_fmt
-#error "missing _seL4_word_fmt"
+/* arch/types.h is supposed to define word_t and _sot_word_fmt */
+#ifndef _sot_word_fmt
+#error "missing _sot_word_fmt"
 #endif
 
 /* Using multiple macro layers may look strange, but this is required to make
@@ -28,16 +28,16 @@
 #define _macro_str_concat_helper1(x,y)  _macro_str_concat_helper2(x ## y)
 #define _macro_str_concat(x,y)          _macro_str_concat_helper1(x,y)
 
-#define SEL4_PRIu_word  _macro_str_concat(_seL4_word_fmt, u)
-#define SEL4_PRIx_word  _macro_str_concat(_seL4_word_fmt, x)
-#define SEL4_PRI_word   SEL4_PRIu_word
+#define SOT_PRIu_word  _macro_str_concat(_sot_word_fmt, u)
+#define SOT_PRIx_word  _macro_str_concat(_sot_word_fmt, x)
+#define SOT_PRI_word   SOT_PRIu_word
 
 /* The C parser from the verification toolchain requires declaring word_t
  * constants without casting integer values to word_t. Since the printf() format
- * specifiers are aligned with the C integer type suffixes, _seL4_word_fmt can
+ * specifiers are aligned with the C integer type suffixes, _sot_word_fmt can
  * be used there also.
  */
-#define SEL4_WORD_CONST(x)  _macro_concat_helper(x, _seL4_word_fmt, u)
+#define SOT_WORD_CONST(x)  _macro_concat_helper(x, _sot_word_fmt, u)
 
 
 enum _bool {
@@ -77,12 +77,12 @@ typedef struct v_region {
  * any other type (similar to a char pointer) */
 typedef word_t __attribute__((__may_alias__)) word_t_may_alias;
 
-/* for libsel4 headers that the kernel shares */
-typedef uint8_t seL4_Uint8;
-typedef uint16_t seL4_Uint16;
-typedef uint32_t seL4_Uint32;
-typedef word_t seL4_Word;
-typedef cptr_t seL4_CPtr;
-typedef node_id_t seL4_NodeId;
-typedef paddr_t seL4_PAddr;
-typedef dom_t seL4_Domain;
+/* for libsotapi headers that the kernel shares */
+typedef uint8_t sot_Uint8;
+typedef uint16_t sot_Uint16;
+typedef uint32_t sot_Uint32;
+typedef word_t sot_Word;
+typedef cptr_t sot_CPtr;
+typedef node_id_t sot_NodeId;
+typedef paddr_t sot_PAddr;
+typedef dom_t sot_Domain;

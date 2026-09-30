@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 
-declare_platform(am335x KernelPlatformAM335X PLAT_AM335X KernelSel4ArchAarch32)
+declare_platform(am335x KernelPlatformAM335X PLAT_AM335X KernelSotArchAarch32)
 set(c_configs PLAT_AM335X_BONEBLACK PLAT_AM335X_BONEBLUE PLAT_AM335X_BONE)
 set(
     cmake_configs
@@ -18,7 +18,7 @@ foreach(config IN LISTS cmake_configs)
 endforeach()
 
 if(KernelPlatformAM335X)
-    declare_seL4_arch(aarch32)
+    declare_sot_arch(aarch32)
 
     set(KernelHardwareDebugAPIUnsupported ON CACHE INTERNAL "")
 

@@ -84,13 +84,13 @@ static inline void fastpath_copy_mrs(word_t length, tcb_t *src, tcb_t *dest)
 }
 
 /* This is an accelerated check that msgLength, which appears
-   in the bottom of the msgInfo word, is <= seL4_FastMessageRegisters and that msgExtraCaps
-   which appears above it is zero. We are assuming that n_msgRegisters == seL4_FastMessageRegisters
+   in the bottom of the msgInfo word, is <= sot_FastMessageRegisters and that msgExtraCaps
+   which appears above it is zero. We are assuming that n_msgRegisters == sot_FastMessageRegisters
    for this check to be useful.*/
-compile_assert(n_msgRegisters_eq, n_msgRegisters == seL4_FastMessageRegisters)
+compile_assert(n_msgRegisters_eq, n_msgRegisters == sot_FastMessageRegisters)
 static inline int fastpath_mi_check(word_t msgInfo)
 {
-    return (msgInfo & MASK(seL4_MsgLengthBits + seL4_MsgExtraCapBits)) > seL4_FastMessageRegisters;
+    return (msgInfo & MASK(sot_MsgLengthBits + sot_MsgExtraCapBits)) > sot_FastMessageRegisters;
 }
 
 static inline void NORETURN FORCE_INLINE fastpath_restore(word_t badge, word_t msgInfo, tcb_t *cur_thread)

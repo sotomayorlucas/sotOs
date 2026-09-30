@@ -39,7 +39,7 @@ static void vcpu_save(vcpu_t *vcpu, bool_t active)
     /* If we aren't active then this state already got stored when
      * we were disabled */
     if (active) {
-        vcpu_save_reg(vcpu, seL4_VCPUReg_SCTLR);
+        vcpu_save_reg(vcpu, sot_VCPUReg_SCTLR);
         vcpu->vgic.hcr = get_gic_vcpu_ctrl_hcr();
         save_virt_timer(vcpu);
     }
@@ -99,7 +99,7 @@ void vcpu_restore(vcpu_t *vcpu)
     }
 
     /* restore registers */
-    vcpu_restore_reg_range(vcpu, seL4_VCPURegSaveRange_start, seL4_VCPURegSaveRange_end);
+    vcpu_restore_reg_range(vcpu, sot_VCPURegSaveRange_start, sot_VCPURegSaveRange_end);
     vcpu_enable(vcpu);
 }
 
@@ -130,7 +130,7 @@ void VPPIEvent(irq_t irq)
         maskInterrupt(true, irq);
         assert(irqVPPIEventIndex(irq) != VPPIEventIRQ_invalid);
         ARCH_NODE_STATE(armHSCurVCPU)->vppi_masked[irqVPPIEventIndex(irq)] = true;
-        current_fault = seL4_Fault_VPPIEvent_new(IRQT_TO_IRQ(irq));
+        current_fault = sot_Fault_VPPIEvent_new(IRQT_TO_IRQ(irq));
         /* Current VCPU being active should indicate that the current thread
          * is runnable. At present, verification cannot establish this so we
          * perform an extra check. */
@@ -182,7 +182,7 @@ void VGICMaintenance(void)
         /* the hardware should never give us an invalid index, but we don't
          * want to trust it that far */
         if (irq_idx == -1  || irq_idx >= gic_vcpu_num_list_regs) {
-            current_fault = seL4_Fault_VGICMaintenance_new(0, 0);
+            current_fault = sot_Fault_VGICMaintenance_new(0, 0);
         } else {
             virq_t virq = get_gic_vcpu_ctrl_lr(irq_idx);
             switch (virq_get_virqType(virq)) {
@@ -205,12 +205,12 @@ void VGICMaintenance(void)
             } else {
                 /* FIXME This should not happen */
             }
-            current_fault = seL4_Fault_VGICMaintenance_new(irq_idx, 1);
+            current_fault = sot_Fault_VGICMaintenance_new(irq_idx, 1);
         }
 
     } else {
         /* Assume that it was an EOI for a LR that was not present */
-        current_fault = seL4_Fault_VGICMaintenance_new(0, 0);
+        current_fault = sot_Fault_VGICMaintenance_new(0, 0);
     }
 
     /* Current VCPU being active should indicate that the current thread
@@ -339,14 +339,14 @@ exception_t decodeVCPUWriteReg(cap_t cap, word_t length, word_t *buffer)
     word_t value;
     if (length < 2) {
         userError("VCPUWriteReg: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
     field = getSyscallArg(0, buffer);
     value = getSyscallArg(1, buffer);
-    if (field >= seL4_VCPUReg_Num) {
+    if (field >= sot_VCPUReg_Num) {
         userError("VCPUWriteReg: Invalid field 0x%lx.", (long)field);
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -364,7 +364,7 @@ exception_t invokeVCPUReadReg(vcpu_t *vcpu, word_t field, bool_t call)
         setRegister(thread, badgeRegister, 0);
         unsigned int length = setMR(thread, ipcBuffer, 0, value);
         setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                        seL4_MessageInfo_new(0, 0, 0, length)));
+                        sot_MessageInfo_new(0, 0, 0, length)));
     }
     setThreadState(NODE_STATE(ksCurThread), ThreadState_Running);
     return EXCEPTION_NONE;
@@ -375,15 +375,15 @@ exception_t decodeVCPUReadReg(cap_t cap, word_t length, bool_t call, word_t *buf
     word_t field;
     if (length < 1) {
         userError("VCPUReadReg: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     field = getSyscallArg(0, buffer);
 
-    if (field >= seL4_VCPUReg_Num) {
+    if (field >= sot_VCPUReg_Num) {
         userError("VCPUReadReg: Invalid field 0x%lx.", (long)field);
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -419,7 +419,7 @@ exception_t decodeVCPUInjectIRQ(cap_t cap, word_t length, word_t *buffer)
     vcpu = VCPU_PTR(cap_vcpu_cap_get_capVCPUPtr(cap));
 
     if (length < 1) {
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -434,7 +434,7 @@ exception_t decodeVCPUInjectIRQ(cap_t cap, word_t length, word_t *buffer)
     vcpu = VCPU_PTR(cap_vcpu_cap_get_capVCPUPtr(cap));
 
     if (length < 2) {
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -448,42 +448,42 @@ exception_t decodeVCPUInjectIRQ(cap_t cap, word_t length, word_t *buffer)
 
     /* Check IRQ parameters */
     if (vid > (1U << 10) - 1) {
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = 0;
         current_syscall_error.rangeErrorMax = (1U << 10) - 1;
         current_syscall_error.invalidArgumentNumber = 1;
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         return EXCEPTION_SYSCALL_ERROR;
     }
     if (priority > 31) {
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = 0;
         current_syscall_error.rangeErrorMax = 31;
         current_syscall_error.invalidArgumentNumber = 2;
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         return EXCEPTION_SYSCALL_ERROR;
     }
     if (group > 1) {
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = 0;
         current_syscall_error.rangeErrorMax = 1;
         current_syscall_error.invalidArgumentNumber = 3;
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         return EXCEPTION_SYSCALL_ERROR;
     }
     /* LR index out of range */
     if (index >= gic_vcpu_num_list_regs) {
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = 0;
         current_syscall_error.rangeErrorMax = gic_vcpu_num_list_regs - 1;
         current_syscall_error.invalidArgumentNumber = 4;
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         return EXCEPTION_SYSCALL_ERROR;
     }
     /* LR index is in use */
     if (virq_get_virqType(vcpu->vgic.lr[index]) == virq_virq_active) {
         userError("VGIC List register in use.");
-        current_syscall_error.type = seL4_DeleteFirst;
+        current_syscall_error.type = sot_DeleteFirst;
         return EXCEPTION_SYSCALL_ERROR;
     }
     virq_t virq = virq_virq_pending_new(group, priority, 1, vid);
@@ -515,7 +515,7 @@ exception_t decodeARMVCPUInvocation(
         return decodeVCPUAckVPPI(cap, length, buffer);
     default:
         userError("VCPU: Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 }
@@ -525,7 +525,7 @@ exception_t decodeVCPUAckVPPI(cap_t cap, word_t length, word_t *buffer)
     vcpu_t *vcpu = VCPU_PTR(cap_vcpu_cap_get_capVCPUPtr(cap));
 
     if (length < 1) {
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -539,7 +539,7 @@ exception_t decodeVCPUAckVPPI(cap_t cap, word_t length, word_t *buffer)
     VPPIEventIRQ_t vppi = irqVPPIEventIndex(irq);
     if (vppi == VPPIEventIRQ_invalid) {
         userError("VCPUAckVPPI: Invalid irq number.");
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 0;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -559,14 +559,14 @@ exception_t decodeVCPUSetTCB(cap_t cap)
     cap_t tcbCap;
     if (current_extra_caps.excaprefs[0] == NULL) {
         userError("VCPU SetTCB: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
     tcbCap  = current_extra_caps.excaprefs[0]->cap;
 
     if (cap_get_capType(tcbCap) != cap_thread_cap) {
         userError("TCB cap is not a TCB cap.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -589,7 +589,7 @@ void handleVCPUFault(word_t hsr)
         {
             return;
         }
-        current_fault = seL4_Fault_VCPUFault_new(hsr);
+        current_fault = sot_Fault_VCPUFault_new(hsr);
         handleFault(NODE_STATE(ksCurThread));
     })
     schedule();

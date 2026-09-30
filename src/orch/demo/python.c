@@ -20,10 +20,10 @@ orch_handle_egress_install(orch_demo_context_t *demo)
 	if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
 		printf(
 		    "[egress-install] python3.12-static not found · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
-	seL4_Reply(seL4_MessageInfo_new(
+	sot_Reply(sot_MessageInfo_new(
 	    0, 0, 0, 0)); /* unblock sotShell · run below */
 	if (demo->used[0]) {
 		printf("[egress-install] pool slot 0 busy · ABORT\n");
@@ -94,10 +94,10 @@ orch_handle_egress_python(orch_demo_context_t *demo)
 	const char *src = "?";
 	if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
 		printf("[egress-python] python3.12-static not found · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
-	seL4_Reply(seL4_MessageInfo_new(
+	sot_Reply(sot_MessageInfo_new(
 	    0, 0, 0, 0)); /* unblock sotShell · run below */
 	if (demo->used[0]) {
 		printf("[egress-python] pool slot 0 busy · ABORT\n");
@@ -155,10 +155,10 @@ orch_handle_egress_pip(orch_demo_context_t *demo)
 	const char *src = "?";
 	if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
 		printf("[egress-pip] python3.12-static not found · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
-	seL4_Reply(seL4_MessageInfo_new(
+	sot_Reply(sot_MessageInfo_new(
 	    0, 0, 0, 0)); /* unblock sotShell · run below */
 	if (demo->used[0]) {
 		printf("[egress-pip] pool slot 0 busy · ABORT\n");
@@ -217,10 +217,10 @@ orch_handle_py_e2e(orch_demo_context_t *demo)
 	const char *src = "?";
 	if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
 		printf("[py-e2e] python3.12-static not found · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
-	seL4_Reply(seL4_MessageInfo_new(
+	sot_Reply(sot_MessageInfo_new(
 	    0, 0, 0, 0)); /* unblock sotShell · run below */
 	if (demo->used[0]) {
 		printf("[py-e2e] pool slot 0 busy · ABORT\n");
@@ -286,10 +286,10 @@ orch_handle_egress_pipdeps(orch_demo_context_t *demo)
 	if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
 		printf(
 		    "[egress-pipdeps] python3.12-static not found · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
-	seL4_Reply(seL4_MessageInfo_new(
+	sot_Reply(sot_MessageInfo_new(
 	    0, 0, 0, 0)); /* unblock sotShell · run below */
 	if (demo->used[0]) {
 		printf("[egress-pipdeps] pool slot 0 busy · ABORT\n");
@@ -349,10 +349,10 @@ orch_handle_egress_pip_build(orch_demo_context_t *demo)
 	if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
 		printf(
 		    "[egress-pipbuild] python3.12-static not found · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
-	seL4_Reply(seL4_MessageInfo_new(
+	sot_Reply(sot_MessageInfo_new(
 	    0, 0, 0, 0)); /* unblock sotShell · run below */
 	if (demo->used[0]) {
 		printf("[egress-pipbuild] pool slot 0 busy · ABORT\n");

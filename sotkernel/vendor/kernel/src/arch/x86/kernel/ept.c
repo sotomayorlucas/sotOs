@@ -122,7 +122,7 @@ static lookupEPTPDSlot_ret_t lookupEPTPDSlot(ept_pml4e_t *pml4, vptr_t vptr)
 
     lu_ret = lookupEPTPDPTSlot(pml4, vptr);
     if (lu_ret.status != EXCEPTION_NONE) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
         /* current_lookup_fault will have been set by lookupEPTPDPTSlot */
         ret.pdSlot = NULL;
@@ -152,7 +152,7 @@ static lookupEPTPTSlot_ret_t lookupEPTPTSlot(ept_pml4e_t *pml4, vptr_t vptr)
 
     lu_ret = lookupEPTPDSlot(pml4, vptr);
     if (lu_ret.status != EXCEPTION_NONE) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
         /* current_lookup_fault will have been set by lookupEPTPDSlot */
         ret.ptSlot = NULL;
@@ -276,7 +276,7 @@ static exception_t decodeX86EPTPDPTInvocation(
 
     if (invLabel == X86EPTPDPTUnmap) {
         if (!isFinalCapability(cte)) {
-            current_syscall_error.type = seL4_RevokeFirst;
+            current_syscall_error.type = sot_RevokeFirst;
             return EXCEPTION_SYSCALL_ERROR;
         }
         setThreadState(NODE_STATE(ksCurThread), ThreadState_Restart);
@@ -285,19 +285,19 @@ static exception_t decodeX86EPTPDPTInvocation(
 
     if (invLabel != X86EPTPDPTMap) {
         userError("X86EPTPDPT Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (length < 2 || current_extra_caps.excaprefs[0] == NULL) {
         userError("X86EPTPDPTMap: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (cap_ept_pdpt_cap_get_capPDPTIsMapped(cap)) {
         userError("X86EPTPDPTMap: EPT PDPT is already mapped to a PML4.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -312,7 +312,7 @@ static exception_t decodeX86EPTPDPTInvocation(
 
     if (cap_get_capType(pml4Cap) != cap_ept_pml4_cap) {
         userError("X86EPTPDPTMap: Not a valid EPT PML4.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -323,14 +323,14 @@ static exception_t decodeX86EPTPDPTInvocation(
 
     find_ret = findEPTForASID(asid);
     if (find_ret.status != EXCEPTION_NONE) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
 
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (find_ret.ept != pml4) {
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -340,7 +340,7 @@ static exception_t decodeX86EPTPDPTInvocation(
 
     if (ept_pml4e_ptr_get_read(pml4Slot)) {
         userError("X86EPTPDPTMap: PDPT already mapped here.");
-        current_syscall_error.type = seL4_DeleteFirst;
+        current_syscall_error.type = sot_DeleteFirst;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -479,7 +479,7 @@ exception_t decodeX86EPTPDInvocation(
 
     if (invLabel == X86EPTPDUnmap) {
         if (!isFinalCapability(cte)) {
-            current_syscall_error.type = seL4_RevokeFirst;
+            current_syscall_error.type = sot_RevokeFirst;
             return EXCEPTION_SYSCALL_ERROR;
         }
         setThreadState(NODE_STATE(ksCurThread), ThreadState_Restart);
@@ -488,20 +488,20 @@ exception_t decodeX86EPTPDInvocation(
 
     if (invLabel != X86EPTPDMap) {
         userError("X86EPTPD Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (length < 2 || current_extra_caps.excaprefs[0] == NULL) {
         userError("X86EPTPDMap: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (cap_ept_pd_cap_get_capPDIsMapped(cap)) {
         userError("X86EPTPDMap: EPT Page directory is already mapped to a PDPT.");
         current_syscall_error.type =
-            seL4_InvalidCapability;
+            sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -513,7 +513,7 @@ exception_t decodeX86EPTPDInvocation(
 
     if (cap_get_capType(pml4Cap) != cap_ept_pml4_cap) {
         userError("X86EPTPDMap: Not a valid EPT pml4.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -525,7 +525,7 @@ exception_t decodeX86EPTPDInvocation(
     find_ret = findEPTForASID(asid);
     if (find_ret.status != EXCEPTION_NONE) {
         userError("X86EPTPDMap: EPT PML4 is not mapped.");
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -533,7 +533,7 @@ exception_t decodeX86EPTPDInvocation(
 
     if (find_ret.ept != pml4) {
         userError("X86EPTPDMap: EPT PML4 asid is invalid.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -541,14 +541,14 @@ exception_t decodeX86EPTPDInvocation(
 
     lu_ret = lookupEPTPDPTSlot(pml4, vaddr);
     if (lu_ret.status != EXCEPTION_NONE) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (ept_pdpte_ptr_get_read(lu_ret.pdptSlot)) {
         userError("X86EPTPDMap: Page directory already mapped here.");
-        current_syscall_error.type = seL4_DeleteFirst;
+        current_syscall_error.type = sot_DeleteFirst;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -666,7 +666,7 @@ exception_t decodeX86EPTPTInvocation(
 
     if (invLabel == X86EPTPTUnmap) {
         if (!isFinalCapability(cte)) {
-            current_syscall_error.type = seL4_RevokeFirst;
+            current_syscall_error.type = sot_RevokeFirst;
             return EXCEPTION_SYSCALL_ERROR;
         }
         setThreadState(NODE_STATE(ksCurThread), ThreadState_Restart);
@@ -675,20 +675,20 @@ exception_t decodeX86EPTPTInvocation(
 
     if (invLabel != X86EPTPTMap) {
         userError("X86EPTPT Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (length < 2 || current_extra_caps.excaprefs[0] == NULL) {
         userError("X86EPTPT: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (cap_ept_pt_cap_get_capPTIsMapped(cap)) {
         userError("X86EPTPT EPT Page table is already mapped to an EPT page directory.");
         current_syscall_error.type =
-            seL4_InvalidCapability;
+            sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -701,7 +701,7 @@ exception_t decodeX86EPTPTInvocation(
     if (cap_get_capType(pml4Cap) != cap_ept_pml4_cap ||
         !cap_ept_pml4_cap_get_capPML4IsMapped(pml4Cap)) {
         userError("X86EPTPTMap: Not a valid EPT pml4.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -712,14 +712,14 @@ exception_t decodeX86EPTPTInvocation(
 
     find_ret = findEPTForASID(asid);
     if (find_ret.status != EXCEPTION_NONE) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
 
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (find_ret.ept != pml4) {
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -727,7 +727,7 @@ exception_t decodeX86EPTPTInvocation(
 
     lu_ret = lookupEPTPDSlot(pml4, vaddr);
     if (lu_ret.status != EXCEPTION_NONE) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
         /* current_lookup_fault will have been set by lookupPTSlot */
         return EXCEPTION_SYSCALL_ERROR;
@@ -738,7 +738,7 @@ exception_t decodeX86EPTPTInvocation(
         ((ept_pde_ptr_get_page_size(lu_ret.pdSlot) == ept_pde_ept_pde_2m) &&
          ept_pde_ept_pde_2m_ptr_get_read(lu_ret.pdSlot))) {
         userError("X86EPTPTMap: Page table already mapped here");
-        current_syscall_error.type = seL4_DeleteFirst;
+        current_syscall_error.type = sot_DeleteFirst;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -810,7 +810,7 @@ exception_t decodeX86EPTPageMap(
 
     if (cap_frame_cap_get_capFMappedASID(cap) != asidInvalid) {
         userError("X86EPTPageMap: Frame already mapped.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -821,7 +821,7 @@ exception_t decodeX86EPTPageMap(
     if (cap_get_capType(pml4Cap) != cap_ept_pml4_cap ||
         !cap_ept_pml4_cap_get_capPML4IsMapped(pml4Cap)) {
         userError("X86EPTPageMap: Attempting to map frame into invalid ept pml4.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -832,14 +832,14 @@ exception_t decodeX86EPTPageMap(
 
     findEPTForASID_ret_t find_ret = findEPTForASID(asid);
     if (find_ret.status != EXCEPTION_NONE) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
 
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (find_ret.ept != pml4) {
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -849,7 +849,7 @@ exception_t decodeX86EPTPageMap(
     vmRights = maskVMRights(capVMRights, rightsFromWord(w_rightsMask));
 
     if (!checkVPAlignment(frameSize, vaddr)) {
-        current_syscall_error.type = seL4_AlignmentError;
+        current_syscall_error.type = sot_AlignmentError;
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -868,7 +868,7 @@ exception_t decodeX86EPTPageMap(
 
         lu_ret = lookupEPTPTSlot(pml4, vaddr);
         if (lu_ret.status != EXCEPTION_NONE) {
-            current_syscall_error.type = seL4_FailedLookup;
+            current_syscall_error.type = sot_FailedLookup;
             current_syscall_error.failedLookupWasSource = false;
             /* current_lookup_fault will have been set by lookupEPTPTSlot */
             return EXCEPTION_SYSCALL_ERROR;
@@ -876,7 +876,7 @@ exception_t decodeX86EPTPageMap(
 
         if (ept_pte_ptr_get_read(lu_ret.ptSlot)) {
             userError("X86EPTPageMap: Mapping already present.");
-            current_syscall_error.type = seL4_DeleteFirst;
+            current_syscall_error.type = sot_DeleteFirst;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -900,7 +900,7 @@ exception_t decodeX86EPTPageMap(
         lu_ret = lookupEPTPDSlot(pml4, vaddr);
         if (lu_ret.status != EXCEPTION_NONE) {
             userError("X86EPTPageMap: Need a page directory first.");
-            current_syscall_error.type = seL4_FailedLookup;
+            current_syscall_error.type = sot_FailedLookup;
             current_syscall_error.failedLookupWasSource = false;
             /* current_lookup_fault will have been set by lookupEPTPDSlot */
             return EXCEPTION_SYSCALL_ERROR;
@@ -910,20 +910,20 @@ exception_t decodeX86EPTPageMap(
         if ((ept_pde_ptr_get_page_size(lu_ret.pdSlot) == ept_pde_ept_pde_pt) &&
             ept_pde_ept_pde_pt_ptr_get_read(lu_ret.pdSlot)) {
             userError("X86EPTPageMap: Page table already present.");
-            current_syscall_error.type = seL4_DeleteFirst;
+            current_syscall_error.type = sot_DeleteFirst;
             return EXCEPTION_SYSCALL_ERROR;
         }
         if (LARGE_PAGE_BITS != EPT_PD_INDEX_OFFSET &&
             (ept_pde_ptr_get_page_size(lu_ret.pdSlot + 1) == ept_pde_ept_pde_pt) &&
             ept_pde_ept_pde_pt_ptr_get_read(lu_ret.pdSlot + 1)) {
             userError("X86EPTPageMap: Page table already present.");
-            current_syscall_error.type = seL4_DeleteFirst;
+            current_syscall_error.type = sot_DeleteFirst;
             return EXCEPTION_SYSCALL_ERROR;
         }
         if ((ept_pde_ptr_get_page_size(lu_ret.pdSlot) == ept_pde_ept_pde_2m) &&
             ept_pde_ept_pde_2m_ptr_get_read(lu_ret.pdSlot)) {
             userError("X86EPTPageMap: Mapping already present.");
-            current_syscall_error.type = seL4_DeleteFirst;
+            current_syscall_error.type = sot_DeleteFirst;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -953,7 +953,7 @@ exception_t decodeX86EPTPageMap(
         /* When initializing EPT we only checked for support for 4K and 2M
          * pages, so we must disallow attempting to use any other */
         userError("X86EPTPageMap: Attempted to map unsupported page size.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
         return EXCEPTION_SYSCALL_ERROR;
     }

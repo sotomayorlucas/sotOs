@@ -31,13 +31,13 @@
 #include <linker.h>
 
 #include <arch/types.h>
-#include <sel4/sel4_arch/constants.h>
+#include <sotapi/sot_arch/constants.h>
 
 /* The size is for HiFive Unleashed */
 #define L1_CACHE_LINE_SIZE_BITS     6
 #define L1_CACHE_LINE_SIZE          BIT(L1_CACHE_LINE_SIZE_BITS)
 
-#define PAGE_BITS seL4_PageBits
+#define PAGE_BITS sot_PageBits
 
 /* Used to align the big kernel lock to the exclusive reservation granule size.
  * Without this nearby writes can delay atomic operations implemented with looping
@@ -49,7 +49,7 @@
  * extension, the LR/SC reservation set must lie completely within a single base
  * page (i.e., a naturally aligned 4 KiB region).
  */
-#define EXCL_RES_GRANULE_SIZE BIT(seL4_PageBits)
+#define EXCL_RES_GRANULE_SIZE BIT(sot_PageBits)
 
 /* MMU RISC-V related definitions. See RISC-V manual priv-1.10 */
 
@@ -58,7 +58,7 @@
  * 3 on Sv39, or 4 on Sv48)
  */
 #define RISCV_GET_PT_INDEX(addr, n)  (((addr) >> RISCV_GET_LVL_PGSIZE_BITS(n)) & MASK(PT_INDEX_BITS))
-#define RISCV_GET_LVL_PGSIZE_BITS(n) (((PT_INDEX_BITS) * (((CONFIG_PT_LEVELS) - 1) - (n))) + seL4_PageBits)
+#define RISCV_GET_LVL_PGSIZE_BITS(n) (((PT_INDEX_BITS) * (((CONFIG_PT_LEVELS) - 1) - (n))) + sot_PageBits)
 #define RISCV_GET_LVL_PGSIZE(n)      BIT(RISCV_GET_LVL_PGSIZE_BITS((n)))
 /*
  * These values are defined in RISC-V priv-1.10 manual, they represent the
@@ -84,13 +84,13 @@ enum vm_fault_type {
 typedef word_t vm_fault_type_t;
 
 enum frameSizeConstants {
-    RISCVPageBits        = seL4_PageBits,
-    RISCVMegaPageBits    = seL4_LargePageBits,
+    RISCVPageBits        = sot_PageBits,
+    RISCVMegaPageBits    = sot_LargePageBits,
 #if CONFIG_PT_LEVELS > 2
-    RISCVGigaPageBits    = seL4_HugePageBits,
+    RISCVGigaPageBits    = sot_HugePageBits,
 #endif
 #if CONFIG_PT_LEVELS > 3
-    RISCVTeraPageBits    = seL4_TeraPageBits
+    RISCVTeraPageBits    = sot_TeraPageBits
 #endif
 };
 

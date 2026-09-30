@@ -8,20 +8,20 @@
  * responses via response_profile_dispatch().
  *
  * Phase 3-C: after response_profile_dispatch logs, packs the response_profile body
- * into MRs and seL4_Calls orch's callback EP with
+ * into MRs and sot_Calls orch's callback EP with
  * ORCH_OP_SYNTH_RESPONSE so orch can queue it for the originating
  * sotbox's next recvfrom() (Phase 3-D).
  *
  * argv convention (mirroring anomaly):
  *   argv[0] = "sotOs-net-synth"
- *   argv[1] = event EP slot (unbadged · synth seL4_Recvs here)
- *   argv[2] = orch callback EP slot (badged · synth seL4_Calls here)
+ *   argv[1] = event EP slot (unbadged · synth sot_Recvs here)
+ *   argv[2] = orch callback EP slot (badged · synth sot_Calls here)
  *             Optional: 0 or absent → callback disabled (Phase 3-A/B mode).
  */
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <orch/proto.h>
 #include <net-synth/response_profiles.h>
 #include <net-synth/inbound_http.h>
@@ -31,14 +31,14 @@
 #include <sotnet/bytepipe_frame.h>
 #include "tls_selftest.h"
 
-/* SEL4UTILS_INITIAL_EP_SLOT = 1 in the standard sel4utils layout.
+/* SOTUTILS_INITIAL_EP_SLOT = 1 in the standard sotutils layout.
  * The convention: root copies the child's receive EP into slot 1 of
  * the child's CSpace before resuming it. */
-#define SEL4UTILS_INITIAL_EP_SLOT 1
+#define SOTUTILS_INITIAL_EP_SLOT 1
 
 /* Phase 3-C: orch callback EP.  Set from argv[2] at startup.
  * 0 means callback is disabled (Phase 3-A/B compatibility). */
-static seL4_CPtr g_orch_callback_ep = 0;
+static sot_CPtr g_orch_callback_ep = 0;
 
 /* sotNet -3--1 · byte channel.  The responder is the CONSUMER of c2p (it
  * drains the bytes a redirected sendto carried) and the PRODUCER of p2c (it
@@ -369,17 +369,17 @@ static tls13_sess_t *tls13_in_get(uint16_t conn_id) {
 }
 
 int main(int argc, char *argv[]) {
-    seL4_CPtr recv_ep = SEL4UTILS_INITIAL_EP_SLOT;
+    sot_CPtr recv_ep = SOTUTILS_INITIAL_EP_SLOT;
 
     /* argv[1]: override recv EP slot if provided (normally == 1). */
     if (argc > 1 && argv[1]) {
-        seL4_CPtr slot = (seL4_CPtr)atol(argv[1]);
+        sot_CPtr slot = (sot_CPtr)atol(argv[1]);
         if (slot != 0) recv_ep = slot;
     }
 
     /* argv[2]: orch callback EP for Phase 3-C response loop. */
     if (argc > 2 && argv[2]) {
-        seL4_CPtr cb = (seL4_CPtr)atol(argv[2]);
+        sot_CPtr cb = (sot_CPtr)atol(argv[2]);
         if (cb != 0) {
             g_orch_callback_ep = cb;
             printf("[synth-srv] callback EP registered · slot=%lu (Phase 3-C active)\n",
@@ -447,12 +447,12 @@ int main(int argc, char *argv[]) {
         /* NO entropy retry here.  Two earlier attempts put one in this loop and
          * both were wrong, in different ways:
          *
-         *  1. Inside tls_rng_ready(), called AFTER the Recv — the seL4_Call
+         *  1. Inside tls_rng_ready(), called AFTER the Recv — the sot_Call
          *     overwrote the message registers of the message just received and
          *     consumed the reply cap, breaking every inbound op (:80 served 321
          *     bytes before, 0 after).
          *  2. Moved here, before the Recv — correct as to the MRs, but a
-         *     BLOCKING seL4_Call to orch, and orch is frequently not in its IPC
+         *     BLOCKING sot_Call to orch, and orch is frequently not in its IPC
          *     loop (see the comment just below: it sits inside busybox's nested
          *     fault loop).  net-synth wedged permanently on the first iteration
          *     after serving :80: no further output for the rest of the boot,
@@ -474,10 +474,10 @@ int main(int argc, char *argv[]) {
          * SHELL_OUT pump run every iteration. Revert to blocking Recv when no
          * shell is live (the normal idle path). */
         int shell_live = (g_bytepipe3_ready && synth_shell_any_live());
-        seL4_MessageInfo_t info;
-        if (shell_live) { seL4_Word b = 0; info = seL4_NBRecv(recv_ep, &b); }
-        else            { info = seL4_Recv(recv_ep, NULL); }
-        seL4_Word op = seL4_MessageInfo_get_label(info);
+        sot_MessageInfo_t info;
+        if (shell_live) { sot_Word b = 0; info = sot_NBRecv(recv_ep, &b); }
+        else            { info = sot_Recv(recv_ep, NULL); }
+        sot_Word op = sot_MessageInfo_get_label(info);
 
         /* orch pushed seed material.  Reading the words out of a message we
          * just received is safe — no IPC of our own, so no message-register
@@ -485,10 +485,10 @@ int main(int argc, char *argv[]) {
          * seeds the CSPRNG on a cold boot; the startup pull is refused because
          * root spawns us before orch's bootstrap has a pool. */
         if (op == ORCH_OP_ENTROPY_PUSH) {
-            if (seL4_MessageInfo_get_length(info) >= ORCH_ENTROPY_WORDS) {
-                uint8_t seed[ORCH_ENTROPY_WORDS * sizeof(seL4_Word)];
+            if (sot_MessageInfo_get_length(info) >= ORCH_ENTROPY_WORDS) {
+                uint8_t seed[ORCH_ENTROPY_WORDS * sizeof(sot_Word)];
                 for (int i = 0; i < ORCH_ENTROPY_WORDS; ++i) {
-                    seL4_Word w = seL4_GetMR(i);
+                    sot_Word w = sot_GetMR(i);
                     memcpy(seed + (size_t)i * sizeof(w), &w, sizeof(w));
                 }
                 int was_ready = tls_rng_ready();
@@ -499,7 +499,7 @@ int main(int argc, char *argv[]) {
                 memset(seed, 0, sizeof(seed));
             } else {
                 printf("[synth-srv] entropy push too short (%lu words) · ignored\n",
-                       (unsigned long)seL4_MessageInfo_get_length(info));
+                       (unsigned long)sot_MessageInfo_get_length(info));
             }
             continue;   /* no reply expected (NBSend) */
         }
@@ -507,10 +507,10 @@ int main(int argc, char *argv[]) {
         /* Time base for the HTTP `Date`.  Twin of the entropy push above: orch
          * sends, we read the words out of the message, no IPC of our own. */
         if (op == ORCH_OP_TIME_PUSH) {
-            if (seL4_MessageInfo_get_length(info) >= ORCH_TIME_WORDS) {
-                uint64_t wall = (uint64_t)seL4_GetMR(0);
-                uint64_t btsc = (uint64_t)seL4_GetMR(1);
-                uint64_t hz   = (uint64_t)seL4_GetMR(2);
+            if (sot_MessageInfo_get_length(info) >= ORCH_TIME_WORDS) {
+                uint64_t wall = (uint64_t)sot_GetMR(0);
+                uint64_t btsc = (uint64_t)sot_GetMR(1);
+                uint64_t hz   = (uint64_t)sot_GetMR(2);
                 http_clock_set_base(wall, btsc, hz);
                 /* Logged ONCE.  orch retries the push because NBSend drops it
                  * when we are busy, so this handler runs several times per boot
@@ -530,16 +530,16 @@ int main(int argc, char *argv[]) {
                 }
             } else {
                 printf("[synth-srv] time push too short (%lu words) · ignored\n",
-                       (unsigned long)seL4_MessageInfo_get_length(info));
+                       (unsigned long)sot_MessageInfo_get_length(info));
             }
             continue;   /* no reply expected (NBSend) */
         }
 
         if (op == ORCH_OP_SYNTH_REDIRECT) {
-            uint32_t pid        = (uint32_t)seL4_GetMR(0);
-            uint32_t dst_ip_be  = (uint32_t)seL4_GetMR(1);
-            uint16_t dst_port_be = (uint16_t)seL4_GetMR(2);
-            uint32_t len        = (uint32_t)seL4_GetMR(3);
+            uint32_t pid        = (uint32_t)sot_GetMR(0);
+            uint32_t dst_ip_be  = (uint32_t)sot_GetMR(1);
+            uint16_t dst_port_be = (uint16_t)sot_GetMR(2);
+            uint32_t len        = (uint32_t)sot_GetMR(3);
 
             /* -3--1 · drain the exact sent bytes from c2p (the doorbell's
              * `len` is now advisory; the ring cursor is authoritative). */
@@ -576,8 +576,8 @@ int main(int argc, char *argv[]) {
                     uint32_t pushed = bytepipe_push(p2c, c2p_rx, got);
                     printf("[synth-srv] p2c tx · pid=%u pushed=%u bytes (echo · >64 ok) · SOTNET·bytepipe OK\n",
                            pid, pushed);
-                    seL4_NBSend(g_orch_callback_ep,
-                                seL4_MessageInfo_new(ORCH_OP_SYNTH_RESPONSE,
+                    sot_NBSend(g_orch_callback_ep,
+                                sot_MessageInfo_new(ORCH_OP_SYNTH_RESPONSE,
                                                      0, 0, 0));
                 } else if (g_bytepipe_ready && got > 0 && !tls_rng_ready()) {
                     /* Fail closed · the outbound Tier-2 TLS diversion keys a
@@ -671,8 +671,8 @@ int main(int argc, char *argv[]) {
                     if (pushed) {
                         printf("[synth-srv] p2c tx · pid=%u pushed=%u bytes (tls)\n",
                                pid, pushed);
-                        seL4_NBSend(g_orch_callback_ep,
-                                    seL4_MessageInfo_new(ORCH_OP_SYNTH_RESPONSE,
+                        sot_NBSend(g_orch_callback_ep,
+                                    sot_MessageInfo_new(ORCH_OP_SYNTH_RESPONSE,
                                                          0, 0, 0));
                     }
                     unsigned stf = br_ssl_engine_current_state(eng);
@@ -704,26 +704,26 @@ int main(int argc, char *argv[]) {
                                 p2c, (const uint8_t *)body, (uint32_t)body_len);
                             printf("[synth-srv] p2c tx · pid=%u pushed=%u bytes (response_profile)\n",
                                    pid, pushed);
-                            seL4_NBSend(g_orch_callback_ep,
-                                        seL4_MessageInfo_new(ORCH_OP_SYNTH_RESPONSE,
+                            sot_NBSend(g_orch_callback_ep,
+                                        sot_MessageInfo_new(ORCH_OP_SYNTH_RESPONSE,
                                                              0, 0, 0));
                         } else {
                             /* Fallback (channel off): pack <=64 B into MRs. */
                             if (body_len > 64) body_len = 64;
-                            seL4_SetMR(0, (seL4_Word)pid);
-                            seL4_SetMR(1, (seL4_Word)dst_ip_be);
-                            seL4_SetMR(2, (seL4_Word)dst_port_be);
-                            seL4_SetMR(3, (seL4_Word)body_len);
+                            sot_SetMR(0, (sot_Word)pid);
+                            sot_SetMR(1, (sot_Word)dst_ip_be);
+                            sot_SetMR(2, (sot_Word)dst_port_be);
+                            sot_SetMR(3, (sot_Word)body_len);
                             size_t nwords = (body_len + 7) / 8;
                             for (size_t i = 0; i < nwords; ++i) {
-                                seL4_Word w = 0;
+                                sot_Word w = 0;
                                 size_t chunk = (body_len - i * 8 < 8)
                                                ? body_len - i * 8 : 8;
                                 memcpy(&w, body + i * 8, chunk);
-                                seL4_SetMR(4 + i, w);
+                                sot_SetMR(4 + i, w);
                             }
-                            seL4_Call(g_orch_callback_ep,
-                                      seL4_MessageInfo_new(ORCH_OP_SYNTH_RESPONSE,
+                            sot_Call(g_orch_callback_ep,
+                                      sot_MessageInfo_new(ORCH_OP_SYNTH_RESPONSE,
                                                            0, 0, 4 + nwords));
                             printf("[synth-srv] Phase 3-C · response IPC sent to orch · pid=%u body_len=%zu\n",
                                    pid, body_len);
@@ -1105,9 +1105,9 @@ int main(int argc, char *argv[]) {
                 }
             }
         } else if (op == ORCH_OP_SYNTH_INSTALL) {
-            uint32_t dst_ip_be   = (uint32_t)seL4_GetMR(0);
-            uint16_t dst_port_be = (uint16_t)seL4_GetMR(1);
-            response_profile_kind_t kind  = (response_profile_kind_t)seL4_GetMR(2);
+            uint32_t dst_ip_be   = (uint32_t)sot_GetMR(0);
+            uint16_t dst_port_be = (uint16_t)sot_GetMR(1);
+            response_profile_kind_t kind  = (response_profile_kind_t)sot_GetMR(2);
             int rc = response_profile_install(dst_ip_be, dst_port_be, kind);
             printf("[synth-srv] install · dst=%u.%u.%u.%u:%u kind=%d rc=%d\n",
                    dst_ip_be & 0xFF, (dst_ip_be >> 8) & 0xFF,
@@ -1117,7 +1117,7 @@ int main(int argc, char *argv[]) {
         } else {
             printf("[synth-srv] unknown op=%lu\n", (unsigned long)op);
         }
-        /* N2-T · ORCH_OP_SYNTH_INBOUND is delivered by orch via seL4_NBSend
+        /* N2-T · ORCH_OP_SYNTH_INBOUND is delivered by orch via sot_NBSend
          * (no reply cap) and its reply travels back over the in_p2c ring, so it
          * needs no IPC reply.  Replying to its absent reply cap is a wasted
          * syscall on every inbound segment — skip it.  (The other ops also
@@ -1125,10 +1125,10 @@ int main(int argc, char *argv[]) {
          * harmless pattern; only the new inbound op is guarded here to avoid the
          * per-segment waste.) */
         if (op != ORCH_OP_SYNTH_INBOUND && !shell_live)
-            seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
         /* SSH shell busy-poll: cooperative yield so we re-drain in_c2p + pump
          * SHELL_OUT promptly without burning the CPU. (NBRecv above won't block.) */
-        if (shell_live) seL4_Yield();
+        if (shell_live) sot_Yield();
     }
     return 0;
 }

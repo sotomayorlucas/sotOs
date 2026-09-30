@@ -73,7 +73,7 @@ command_help(const char *args)
 
 static int
 console_command(
-    seL4_CPtr orch_ep, enum sotshell_command_id id, const char *args)
+    sot_CPtr orch_ep, enum sotshell_command_id id, const char *args)
 {
 	switch (id) {
 	case SHELL_CMD_CLEAR:
@@ -97,7 +97,7 @@ console_command(
 }
 
 int
-sotshell_dispatch(seL4_CPtr orch_ep, const char *line)
+sotshell_dispatch(sot_CPtr orch_ep, const char *line)
 {
 	/* Preserve the original 31-byte command token and single-space delimiter. */
 	char name[32];

@@ -9,7 +9,7 @@
 #include <config.h>
 #include <assert.h>
 #include <util.h>
-#include <sel4/macros.h>
+#include <sotapi/macros.h>
 #include <api/types.h>
 #include <arch/types.h>
 #include <arch/object/structures_gen.h>
@@ -36,17 +36,17 @@ typedef word_t vm_rights_t;
 
 typedef pde_t vspace_root_t;
 
-#define seL4_PGDEntryBits 3
-#define seL4_PGDIndexBits 2
-#define seL4_PGDBits 5
+#define sot_PGDEntryBits 3
+#define sot_PGDIndexBits 2
+#define sot_PGDBits 5
 
-#define PGDE_SIZE_BITS seL4_PGDEntryBits
-#define PDE_SIZE_BITS  seL4_PageDirEntryBits
-#define PTE_SIZE_BITS  seL4_PageTableEntryBits
-#define PGD_INDEX_BITS seL4_PGDIndexBits
-#define PD_INDEX_BITS seL4_PageDirIndexBits
-#define PT_INDEX_BITS seL4_PageTableIndexBits
-#define VCPU_SIZE_BITS seL4_VCPUBits
+#define PGDE_SIZE_BITS sot_PGDEntryBits
+#define PDE_SIZE_BITS  sot_PageDirEntryBits
+#define PTE_SIZE_BITS  sot_PageTableEntryBits
+#define PGD_INDEX_BITS sot_PGDIndexBits
+#define PD_INDEX_BITS sot_PageDirIndexBits
+#define PT_INDEX_BITS sot_PageTableIndexBits
+#define VCPU_SIZE_BITS sot_VCPUBits
 
 /* Generate a vcpu_t pointer from a vcpu block reference */
 #define VCPU_PTR(r)       ((struct vcpu *)(r))
@@ -75,7 +75,7 @@ typedef word_t pde_type_t;
 #define PT_REF(p) ((unsigned int)p)
 
 /* LPAE */
-#define PGD_SIZE_BITS seL4_PGDBits
+#define PGD_SIZE_BITS sot_PGDBits
 #define LPAE_PGDE_PTR(r) ((lpae_pde_t *)(r))
 #define LPAE_PGDE_REF(p) ((unsigned int)p)
 #define LPAE_PGDE_PTR_PTR(r) ((lpae_pde_t **)r)
@@ -278,13 +278,13 @@ static inline word_t CONST cap_get_archCapSizeBits(cap_t cap)
         return pageBitsForSize(generic_frame_cap_get_capFSize(cap));
 
     case cap_page_table_cap:
-        return seL4_PageTableBits;
+        return sot_PageTableBits;
 
     case cap_page_directory_cap:
-        return seL4_PageDirBits;
+        return sot_PageDirBits;
 
     case cap_asid_pool_cap:
-        return seL4_ASIDPoolBits;
+        return sot_ASIDPoolBits;
 
     case cap_asid_control_cap:
         return 0;
@@ -299,7 +299,7 @@ static inline word_t CONST cap_get_archCapSizeBits(cap_t cap)
 #endif
 #ifdef CONFIG_TK1_SMMU
     case cap_io_page_table_cap:
-        return seL4_IOPageTableBits;
+        return sot_IOPageTableBits;
 #endif
 
     default:

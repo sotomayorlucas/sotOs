@@ -23,9 +23,9 @@
 bool_t Arch_isFrameType(word_t type)
 {
     switch (type) {
-    case seL4_X86_4K:
+    case sot_X86_4K:
         return true;
-    case seL4_X86_LargePageObject:
+    case sot_X86_LargePageObject:
         return true;
     default:
         return false;
@@ -80,10 +80,10 @@ finaliseCap_ret_t Mode_finaliseCap(cap_t cap, bool_t final)
                         ksUserLogBuffer = 0;
 
                         /* Invalidate log page table entries */
-                        clearMemory(ia32KSGlobalLogPT, seL4_PageTableBits);
+                        clearMemory(ia32KSGlobalLogPT, sot_PageTableBits);
 
                         for (int idx = 0; idx < BIT(PT_INDEX_BITS); idx++) {
-                            invalidateTLBEntry(KS_LOG_PPTR + (idx << seL4_PageBits), MASK(ksNumCPUs));
+                            invalidateTLBEntry(KS_LOG_PPTR + (idx << sot_PageBits), MASK(ksNumCPUs));
                         }
 
                         userError("Log buffer frame is invalidated, kernel can't benchmark anymore\n");
@@ -133,7 +133,7 @@ word_t Mode_getObjectSize(word_t t)
 cap_t Mode_createObject(object_t t, void *regionBase, word_t userSize, bool_t deviceMemory)
 {
     switch (t) {
-    case seL4_X86_4K:
+    case sot_X86_4K:
         return cap_frame_cap_new(
                    X86_SmallPage,          /* capFSize             */
                    ASID_LOW(asidInvalid),  /* capFMappedASIDLow    */
@@ -145,7 +145,7 @@ cap_t Mode_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    (word_t)regionBase      /* capFBasePtr          */
                );
 
-    case seL4_X86_LargePageObject:
+    case sot_X86_LargePageObject:
         return cap_frame_cap_new(
                    X86_LargePage,          /* capFSize             */
                    ASID_LOW(asidInvalid),  /* capFMappedASIDLow    */
@@ -157,7 +157,7 @@ cap_t Mode_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    (word_t)regionBase      /* capFBasePtr          */
                );
 
-    case seL4_X86_PageTableObject:
+    case sot_X86_PageTableObject:
         return cap_page_table_cap_new(
                    0,                  /* capPTIsMapped        */
                    asidInvalid,        /* capPTMappedASID      */
@@ -165,7 +165,7 @@ cap_t Mode_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    (word_t)regionBase  /* capPTBasePtr         */
                );
 
-    case seL4_X86_PageDirectoryObject:
+    case sot_X86_PageDirectoryObject:
         copyGlobalMappings(regionBase);
         return cap_page_directory_cap_new(
                    0,                  /* capPDIsMapped      */
@@ -175,7 +175,7 @@ cap_t Mode_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                );
 
 #ifdef CONFIG_IOMMU
-    case seL4_X86_IOPageTableObject:
+    case sot_X86_IOPageTableObject:
         return cap_io_page_table_cap_new(
                    0,  /* capIOPTIsMapped      */
                    0,  /* capIOPTLevel         */
@@ -206,7 +206,7 @@ exception_t Mode_decodeInvocation(
     case cap_frame_cap:
         return decodeX86MMUInvocation(invLabel, length, cptr, slot, cap, call, buffer);
     default:
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
         return EXCEPTION_SYSCALL_ERROR;
     }

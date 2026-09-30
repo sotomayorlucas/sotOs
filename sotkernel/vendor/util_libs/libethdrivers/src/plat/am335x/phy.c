@@ -337,10 +337,10 @@ unsigned int PhyLinkStatusGet(unsigned int mdioBaseAddr,
 }
 
 
-/* The next two functions were copied from 'bb-sel4' project at:
- *    https://github.com/juli1/bb-sel4
+/* The next two functions were copied from 'bb-sotapi' project at:
+ *    https://github.com/juli1/bb-sotapi
  * In particular, they were taken from:
- *    https://github.com/juli1/bb-sel4/blob/701e87f4d4a403d3b0c02326d42e8580a7ff4b7f/bb-eth/components/ConsumerThreadImpl/src/phy.c
+ *    https://github.com/juli1/bb-sotapi/blob/701e87f4d4a403d3b0c02326d42e8580a7ff4b7f/bb-eth/components/ConsumerThreadImpl/src/phy.c
  */
 unsigned int PhyReset(unsigned int mdioBaseAddr, unsigned int phyAddr)
 {

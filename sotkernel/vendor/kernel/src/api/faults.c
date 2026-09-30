@@ -16,14 +16,14 @@
 #include <object/schedcontext.h>
 #endif
 
-/* consistency with libsel4 */
-compile_assert(InvalidRoot, lookup_fault_invalid_root + 1 == seL4_InvalidRoot)
-compile_assert(MissingCapability, lookup_fault_missing_capability + 1 == seL4_MissingCapability)
-compile_assert(DepthMismatch, lookup_fault_depth_mismatch + 1 == seL4_DepthMismatch)
-compile_assert(GuardMismatch, lookup_fault_guard_mismatch + 1 == seL4_GuardMismatch)
-compile_assert(seL4_UnknownSyscall_Syscall, (word_t) n_syscallMessage == seL4_UnknownSyscall_Syscall)
-compile_assert(seL4_UserException_Number, (word_t) n_exceptionMessage == seL4_UserException_Number)
-compile_assert(seL4_UserException_Code, (word_t) n_exceptionMessage + 1 == seL4_UserException_Code)
+/* consistency with libsotapi */
+compile_assert(InvalidRoot, lookup_fault_invalid_root + 1 == sot_InvalidRoot)
+compile_assert(MissingCapability, lookup_fault_missing_capability + 1 == sot_MissingCapability)
+compile_assert(DepthMismatch, lookup_fault_depth_mismatch + 1 == sot_DepthMismatch)
+compile_assert(GuardMismatch, lookup_fault_guard_mismatch + 1 == sot_GuardMismatch)
+compile_assert(sot_UnknownSyscall_Syscall, (word_t) n_syscallMessage == sot_UnknownSyscall_Syscall)
+compile_assert(sot_UserException_Number, (word_t) n_exceptionMessage == sot_UserException_Number)
+compile_assert(sot_UserException_Code, (word_t) n_exceptionMessage + 1 == sot_UserException_Code)
 
 static inline unsigned int
 setMRs_lookup_failure(tcb_t *receiver, word_t *receiveIPCBuffer,
@@ -34,12 +34,12 @@ setMRs_lookup_failure(tcb_t *receiver, word_t *receiveIPCBuffer,
 
     i = setMR(receiver, receiveIPCBuffer, offset, lufType + 1);
 
-    /* check constants match libsel4 */
-    if (offset == seL4_CapFault_LookupFailureType) {
-        assert(offset + 1 == seL4_CapFault_BitsLeft);
-        assert(offset + 2 == seL4_CapFault_DepthMismatch_BitsFound);
-        assert(offset + 2 == seL4_CapFault_GuardMismatch_GuardFound);
-        assert(offset + 3 == seL4_CapFault_GuardMismatch_BitsFound);
+    /* check constants match libsotapi */
+    if (offset == sot_CapFault_LookupFailureType) {
+        assert(offset + 1 == sot_CapFault_BitsLeft);
+        assert(offset + 2 == sot_CapFault_DepthMismatch_BitsFound);
+        assert(offset + 2 == sot_CapFault_GuardMismatch_GuardFound);
+        assert(offset + 3 == sot_CapFault_GuardMismatch_BitsFound);
     } else {
         assert(offset == 1);
     }
@@ -114,33 +114,33 @@ static inline void copyMRsFault(tcb_t *sender, tcb_t *receiver, MessageID_t id,
 bool_t handleFaultReply(tcb_t *receiver, tcb_t *sender)
 {
     /* These lookups are moved inward from doReplyTransfer */
-    seL4_MessageInfo_t tag = messageInfoFromWord(getRegister(sender, msgInfoRegister));
-    word_t label = seL4_MessageInfo_get_label(tag);
-    word_t length = seL4_MessageInfo_get_length(tag);
-    seL4_Fault_t fault = receiver->tcbFault;
+    sot_MessageInfo_t tag = messageInfoFromWord(getRegister(sender, msgInfoRegister));
+    word_t label = sot_MessageInfo_get_label(tag);
+    word_t length = sot_MessageInfo_get_length(tag);
+    sot_Fault_t fault = receiver->tcbFault;
 
-    switch (seL4_Fault_get_seL4_FaultType(fault)) {
-    case seL4_Fault_CapFault:
+    switch (sot_Fault_get_sot_FaultType(fault)) {
+    case sot_Fault_CapFault:
         return true;
 
-    case seL4_Fault_UnknownSyscall:
+    case sot_Fault_UnknownSyscall:
         copyMRsFaultReply(sender, receiver, MessageID_Syscall, MIN(length, n_syscallMessage));
         return (label == 0);
 
-    case seL4_Fault_UserException:
+    case sot_Fault_UserException:
         copyMRsFaultReply(sender, receiver, MessageID_Exception, MIN(length, n_exceptionMessage));
         return (label == 0);
 
 #ifdef CONFIG_KERNEL_MCS
-    case seL4_Fault_Timeout:
+    case sot_Fault_Timeout:
         copyMRsFaultReply(sender, receiver, MessageID_TimeoutReply, MIN(length, n_timeoutMessage));
         return (label == 0);
 #endif
 #ifdef CONFIG_HARDWARE_DEBUG_API
-    case seL4_Fault_DebugException: {
+    case sot_Fault_DebugException: {
         word_t n_instrs;
 
-        if (seL4_Fault_DebugException_get_exceptionReason(fault) != seL4_SingleStep) {
+        if (sot_Fault_DebugException_get_exceptionReason(fault) != sot_SingleStep) {
             /* Only single-step replies are required to set message registers.
              */
             return (label == 0);
@@ -169,7 +169,7 @@ bool_t handleFaultReply(tcb_t *receiver, tcb_t *sender)
         syscall_error_t res;
 
         res = Arch_decodeConfigureSingleStepping(receiver, 0, n_instrs, true);
-        if (res.type != seL4_NoError) {
+        if (res.type != sot_NoError) {
             return false;
         };
 
@@ -184,71 +184,71 @@ bool_t handleFaultReply(tcb_t *receiver, tcb_t *sender)
 #endif
 
     default:
-        return Arch_handleFaultReply(receiver, sender, seL4_Fault_get_seL4_FaultType(fault));
+        return Arch_handleFaultReply(receiver, sender, sot_Fault_get_sot_FaultType(fault));
     }
 }
 
 word_t setMRs_fault(tcb_t *sender, tcb_t *receiver, word_t *receiveIPCBuffer)
 {
-    switch (seL4_Fault_get_seL4_FaultType(sender->tcbFault)) {
-    case seL4_Fault_CapFault:
-        setMR(receiver, receiveIPCBuffer, seL4_CapFault_IP, getRestartPC(sender));
-        setMR(receiver, receiveIPCBuffer, seL4_CapFault_Addr,
-              seL4_Fault_CapFault_get_address(sender->tcbFault));
-        setMR(receiver, receiveIPCBuffer, seL4_CapFault_InRecvPhase,
-              seL4_Fault_CapFault_get_inReceivePhase(sender->tcbFault));
+    switch (sot_Fault_get_sot_FaultType(sender->tcbFault)) {
+    case sot_Fault_CapFault:
+        setMR(receiver, receiveIPCBuffer, sot_CapFault_IP, getRestartPC(sender));
+        setMR(receiver, receiveIPCBuffer, sot_CapFault_Addr,
+              sot_Fault_CapFault_get_address(sender->tcbFault));
+        setMR(receiver, receiveIPCBuffer, sot_CapFault_InRecvPhase,
+              sot_Fault_CapFault_get_inReceivePhase(sender->tcbFault));
         return setMRs_lookup_failure(receiver, receiveIPCBuffer,
-                                     sender->tcbLookupFailure, seL4_CapFault_LookupFailureType);
+                                     sender->tcbLookupFailure, sot_CapFault_LookupFailureType);
 
-    case seL4_Fault_UnknownSyscall: {
+    case sot_Fault_UnknownSyscall: {
         copyMRsFault(sender, receiver, MessageID_Syscall, n_syscallMessage,
                      receiveIPCBuffer);
 
         return setMR(receiver, receiveIPCBuffer, n_syscallMessage,
-                     seL4_Fault_UnknownSyscall_get_syscallNumber(sender->tcbFault));
+                     sot_Fault_UnknownSyscall_get_syscallNumber(sender->tcbFault));
     }
 
-    case seL4_Fault_UserException: {
+    case sot_Fault_UserException: {
         copyMRsFault(sender, receiver, MessageID_Exception,
                      n_exceptionMessage, receiveIPCBuffer);
         setMR(receiver, receiveIPCBuffer, n_exceptionMessage,
-              seL4_Fault_UserException_get_number(sender->tcbFault));
+              sot_Fault_UserException_get_number(sender->tcbFault));
         return setMR(receiver, receiveIPCBuffer, n_exceptionMessage + 1u,
-                     seL4_Fault_UserException_get_code(sender->tcbFault));
+                     sot_Fault_UserException_get_code(sender->tcbFault));
     }
 
 #ifdef CONFIG_KERNEL_MCS
-    case seL4_Fault_Timeout: {
+    case sot_Fault_Timeout: {
         if (sender->tcbSchedContext) {
             word_t len;
             time_t consumed = schedContext_updateConsumed(sender->tcbSchedContext);
-            len = setMR(receiver, receiveIPCBuffer, seL4_Timeout_Data,
-                        seL4_Fault_Timeout_get_badge(sender->tcbFault));
+            len = setMR(receiver, receiveIPCBuffer, sot_Timeout_Data,
+                        sot_Fault_Timeout_get_badge(sender->tcbFault));
             return mode_setTimeArg(len, consumed, receiveIPCBuffer, receiver);
         } else {
-            return setMR(receiver, receiveIPCBuffer, seL4_Timeout_Data,
-                         seL4_Fault_Timeout_get_badge(sender->tcbFault));
+            return setMR(receiver, receiveIPCBuffer, sot_Timeout_Data,
+                         sot_Fault_Timeout_get_badge(sender->tcbFault));
         }
     }
 #endif
 #ifdef CONFIG_HARDWARE_DEBUG_API
-    case seL4_Fault_DebugException: {
-        word_t reason = seL4_Fault_DebugException_get_exceptionReason(sender->tcbFault);
+    case sot_Fault_DebugException: {
+        word_t reason = sot_Fault_DebugException_get_exceptionReason(sender->tcbFault);
 
         setMR(receiver, receiveIPCBuffer,
-              seL4_DebugException_FaultIP, getRestartPC(sender));
+              sot_DebugException_FaultIP, getRestartPC(sender));
         unsigned int ret = setMR(receiver, receiveIPCBuffer,
-                                 seL4_DebugException_ExceptionReason, reason);
+                                 sot_DebugException_ExceptionReason, reason);
 
-        if (reason != seL4_SingleStep && reason != seL4_SoftwareBreakRequest) {
+        if (reason != sot_SingleStep && reason != sot_SoftwareBreakRequest) {
             ret = setMR(receiver, receiveIPCBuffer,
-                        seL4_DebugException_TriggerAddress,
-                        seL4_Fault_DebugException_get_breakpointAddress(sender->tcbFault));
+                        sot_DebugException_TriggerAddress,
+                        sot_Fault_DebugException_get_breakpointAddress(sender->tcbFault));
 
             /* Breakpoint messages also set a "breakpoint number" register. */
             ret = setMR(receiver, receiveIPCBuffer,
-                        seL4_DebugException_BreakpointNumber,
-                        seL4_Fault_DebugException_get_breakpointNumber(sender->tcbFault));
+                        sot_DebugException_BreakpointNumber,
+                        sot_Fault_DebugException_get_breakpointNumber(sender->tcbFault));
         }
         return ret;
     }
@@ -256,6 +256,6 @@ word_t setMRs_fault(tcb_t *sender, tcb_t *receiver, word_t *receiveIPCBuffer)
 
     default:
         return Arch_setMRs_fault(sender, receiver, receiveIPCBuffer,
-                                 seL4_Fault_get_seL4_FaultType(sender->tcbFault));
+                                 sot_Fault_get_sot_FaultType(sender->tcbFault));
     }
 }

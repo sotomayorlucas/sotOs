@@ -9,7 +9,7 @@
 #include <api/failures.h>
 #include <api/invocation.h>
 #include <api/syscall.h>
-#include <sel4/shared_types.h>
+#include <sotapi/shared_types.h>
 #include <machine/io.h>
 #include <object/structures.h>
 #include <object/objecttype.h>
@@ -36,12 +36,12 @@ static exception_t checkPrio(prio_t prio, tcb_t *auth)
     mcp = auth->tcbMCP;
 
     /* system invariant: existing MCPs are bounded */
-    assert(mcp <= seL4_MaxPrio);
+    assert(mcp <= sot_MaxPrio);
 
     /* can't assign a priority greater than our own mcp */
     if (prio > mcp) {
-        current_syscall_error.type = seL4_RangeError;
-        current_syscall_error.rangeErrorMin = seL4_MinPrio;
+        current_syscall_error.type = sot_RangeError;
+        current_syscall_error.rangeErrorMin = sot_MinPrio;
         current_syscall_error.rangeErrorMax = mcp;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -340,13 +340,13 @@ void tcbReleaseEnqueue(tcb_t *tcb)
 
 cptr_t PURE getExtraCPtr(word_t *bufferPtr, word_t i)
 {
-    return (cptr_t)bufferPtr[seL4_MsgMaxLength + 2 + i];
+    return (cptr_t)bufferPtr[sot_MsgMaxLength + 2 + i];
 }
 
 void setExtraBadge(word_t *bufferPtr, word_t badge,
                    word_t i)
 {
-    bufferPtr[seL4_MsgMaxLength + 2 + i] = badge;
+    bufferPtr[sot_MsgMaxLength + 2 + i] = badge;
 }
 
 #ifndef CONFIG_KERNEL_MCS
@@ -383,7 +383,7 @@ void deleteCallerCap(tcb_t *receiver)
 
 extra_caps_t current_extra_caps;
 
-exception_t lookupExtraCaps(tcb_t *thread, word_t *bufferPtr, seL4_MessageInfo_t info)
+exception_t lookupExtraCaps(tcb_t *thread, word_t *bufferPtr, sot_MessageInfo_t info)
 {
     lookupSlot_raw_ret_t lu_ret;
     cptr_t cptr;
@@ -394,20 +394,20 @@ exception_t lookupExtraCaps(tcb_t *thread, word_t *bufferPtr, seL4_MessageInfo_t
         return EXCEPTION_NONE;
     }
 
-    length = seL4_MessageInfo_get_extraCaps(info);
+    length = sot_MessageInfo_get_extraCaps(info);
 
     for (i = 0; i < length; i++) {
         cptr = getExtraCPtr(bufferPtr, i);
 
         lu_ret = lookupSlot(thread, cptr);
         if (lu_ret.status != EXCEPTION_NONE) {
-            current_fault = seL4_Fault_CapFault_new(cptr, false);
+            current_fault = sot_Fault_CapFault_new(cptr, false);
             return lu_ret.status;
         }
 
         current_extra_caps.excaprefs[i] = lu_ret.slot;
     }
-    if (i < seL4_MsgMaxExtraCaps) {
+    if (i < sot_MsgMaxExtraCaps) {
         current_extra_caps.excaprefs[i] = NULL;
     }
 
@@ -501,7 +501,7 @@ static exception_t decodeSetAffinity(cap_t cap, word_t length, word_t *buffer)
 
     if (length < 1) {
         userError("TCB SetAffinity: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -510,7 +510,7 @@ static exception_t decodeSetAffinity(cap_t cap, word_t length, word_t *buffer)
     affinity = getSyscallArg(0, buffer);
     if (affinity >= ksNumCPUs) {
         userError("TCB SetAffinity: Requested CPU does not exist.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -546,7 +546,7 @@ static exception_t invokeConfigureSingleStepping(bool_t call, word_t *buffer, tc
         setRegister(thread, badgeRegister, 0);
         unsigned int length = setMR(thread, buffer, 0, value);
         setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                        seL4_MessageInfo_new(0, 0, 0, length)));
+                        sot_MessageInfo_new(0, 0, 0, length)));
     }
     setThreadState(NODE_STATE(ksCurThread), ThreadState_Running);
     return EXCEPTION_NONE;
@@ -565,7 +565,7 @@ static exception_t decodeConfigureSingleStepping(cap_t cap, bool_t call, word_t 
     n_instrs = getSyscallArg(1, buffer);
 
     syserr = Arch_decodeConfigureSingleStepping(tcb, bp_num, n_instrs, false);
-    if (syserr.type != seL4_NoError) {
+    if (syserr.type != sot_NoError) {
         current_syscall_error = syserr;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -604,67 +604,67 @@ static exception_t decodeSetBreakpoint(cap_t cap, word_t *buffer)
         userError("Debug: Invalid address %lx: bp addresses must be userspace "
                   "addresses.",
                   vaddr);
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
-    if (type != seL4_InstructionBreakpoint && type != seL4_DataBreakpoint) {
+    if (type != sot_InstructionBreakpoint && type != sot_DataBreakpoint) {
         userError("Debug: Unknown breakpoint type %lx.", type);
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 2;
         return EXCEPTION_SYSCALL_ERROR;
-    } else if (type == seL4_InstructionBreakpoint) {
+    } else if (type == sot_InstructionBreakpoint) {
         if (size != 0) {
             userError("Debug: Instruction bps must have size of 0.");
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 3;
             return EXCEPTION_SYSCALL_ERROR;
         }
-        if (rw != seL4_BreakOnRead) {
+        if (rw != sot_BreakOnRead) {
             userError("Debug: Instruction bps must be break-on-read.");
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 4;
             return EXCEPTION_SYSCALL_ERROR;
         }
-        if ((seL4_FirstWatchpoint == -1 || bp_num >= seL4_FirstWatchpoint)
-            && seL4_FirstBreakpoint != seL4_FirstWatchpoint) {
-            userError("Debug: Can't specify a watchpoint ID with type seL4_InstructionBreakpoint.");
-            current_syscall_error.type = seL4_InvalidArgument;
+        if ((sot_FirstWatchpoint == -1 || bp_num >= sot_FirstWatchpoint)
+            && sot_FirstBreakpoint != sot_FirstWatchpoint) {
+            userError("Debug: Can't specify a watchpoint ID with type sot_InstructionBreakpoint.");
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 2;
             return EXCEPTION_SYSCALL_ERROR;
         }
-    } else if (type == seL4_DataBreakpoint) {
+    } else if (type == sot_DataBreakpoint) {
         if (size == 0) {
             userError("Debug: Data bps cannot have size of 0.");
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 3;
             return EXCEPTION_SYSCALL_ERROR;
         }
-        if (seL4_FirstWatchpoint != -1 && bp_num < seL4_FirstWatchpoint) {
+        if (sot_FirstWatchpoint != -1 && bp_num < sot_FirstWatchpoint) {
             userError("Debug: Data watchpoints cannot specify non-data watchpoint ID.");
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 2;
             return EXCEPTION_SYSCALL_ERROR;
         }
-    } else if (type == seL4_SoftwareBreakRequest) {
+    } else if (type == sot_SoftwareBreakRequest) {
         userError("Debug: Use a software breakpoint instruction to trigger a "
                   "software breakpoint.");
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 2;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
-    if (rw != seL4_BreakOnRead && rw != seL4_BreakOnWrite
-        && rw != seL4_BreakOnReadWrite) {
+    if (rw != sot_BreakOnRead && rw != sot_BreakOnWrite
+        && rw != sot_BreakOnReadWrite) {
         userError("Debug: Unknown access-type %lu.", rw);
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 3;
         return EXCEPTION_SYSCALL_ERROR;
     }
     if (size != 0 && size != 1 && size != 2 && size != 4 && size != 8) {
         userError("Debug: Invalid size %lu.", size);
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 3;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -685,12 +685,12 @@ static exception_t decodeSetBreakpoint(cap_t cap, word_t *buffer)
                   "rejected.\n",
                   vaddr, size);
 
-        current_syscall_error.type = seL4_AlignmentError;
+        current_syscall_error.type = sot_AlignmentError;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     error = Arch_decodeSetBreakpoint(tcb, bp_num, vaddr, type, size, rw);
-    if (error.type != seL4_NoError) {
+    if (error.type != sot_NoError) {
         current_syscall_error = error;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -714,7 +714,7 @@ static exception_t invokeGetBreakpoint(bool_t call, word_t *buffer, tcb_t *tcb, 
         setMR(NODE_STATE(ksCurThread), buffer, 3, res.rw);
         setMR(NODE_STATE(ksCurThread), buffer, 4, res.is_enabled);
         setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                        seL4_MessageInfo_new(0, 0, 0, 5)));
+                        sot_MessageInfo_new(0, 0, 0, 5)));
     }
     setThreadState(NODE_STATE(ksCurThread), ThreadState_Running);
     return EXCEPTION_NONE;
@@ -730,7 +730,7 @@ static exception_t decodeGetBreakpoint(cap_t cap, bool_t call, word_t *buffer)
     bp_num = getSyscallArg(0, buffer);
 
     error = Arch_decodeGetBreakpoint(tcb, bp_num);
-    if (error.type != seL4_NoError) {
+    if (error.type != sot_NoError) {
         current_syscall_error = error;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -757,7 +757,7 @@ static exception_t decodeUnsetBreakpoint(cap_t cap, word_t *buffer)
     bp_num = getSyscallArg(0, buffer);
 
     error = Arch_decodeUnsetBreakpoint(tcb, bp_num);
-    if (error.type != seL4_NoError) {
+    if (error.type != sot_NoError) {
         current_syscall_error = error;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -785,7 +785,7 @@ static exception_t decodeSetTLSBase(cap_t cap, word_t length, word_t *buffer)
 
     if (length < 1) {
         userError("TCB SetTLSBase: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -801,11 +801,11 @@ static void invokeSetFlags(tcb_t *thread, word_t clear, word_t set, bool_t call)
     word_t flags = thread->tcbFlags;
 
     flags &= ~clear;
-    flags |= set & seL4_TCBFlag_MASK;
+    flags |= set & sot_TCBFlag_MASK;
     thread->tcbFlags = flags;
 
 #ifdef CONFIG_HAVE_FPU
-    if (flags & seL4_TCBFlag_fpuDisabled) {
+    if (flags & sot_TCBFlag_fpuDisabled) {
         /* Save current FPU state before disabling FPU: */
         fpuRelease(thread);
     } else if (thread == cur_thread) {
@@ -818,7 +818,7 @@ static void invokeSetFlags(tcb_t *thread, word_t clear, word_t set, bool_t call)
         setRegister(cur_thread, badgeRegister, 0);
         unsigned int length = setMR(cur_thread, ipcBuffer, 0, flags);
         setRegister(cur_thread, msgInfoRegister, wordFromMessageInfo(
-                        seL4_MessageInfo_new(0, 0, 0, length)));
+                        sot_MessageInfo_new(0, 0, 0, length)));
     }
     setThreadState(cur_thread, ThreadState_Running);
 }
@@ -829,7 +829,7 @@ static exception_t decodeSetFlags(cap_t cap, word_t length, bool_t call, word_t 
 
     if (length < 2) {
         userError("TCB SetFlags: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -940,7 +940,7 @@ exception_t decodeTCBInvocation(word_t invLabel, word_t length, cap_t cap,
     default:
         /* Haskell: "throw IllegalOperation" */
         userError("TCB: Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 }
@@ -961,7 +961,7 @@ exception_t decodeCopyRegisters(cap_t cap, word_t length, word_t *buffer)
 
     if (length < 1 || current_extra_caps.excaprefs[0] == NULL) {
         userError("TCB CopyRegisters: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -975,7 +975,7 @@ exception_t decodeCopyRegisters(cap_t cap, word_t length, word_t *buffer)
         srcTCB = TCB_PTR(cap_thread_cap_get_capTCBPtr(source_cap));
     } else {
         userError("TCB CopyRegisters: Invalid source TCB.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1003,7 +1003,7 @@ exception_t decodeReadRegisters(cap_t cap, word_t length, bool_t call,
 
     if (length < 2) {
         userError("TCB ReadRegisters: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1013,7 +1013,7 @@ exception_t decodeReadRegisters(cap_t cap, word_t length, bool_t call,
     if (n < 1 || n > n_frameRegisters + n_gpRegisters) {
         userError("TCB ReadRegisters: Attempted to read an invalid number of registers (%d).",
                   (int)n);
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = 1;
         current_syscall_error.rangeErrorMax = n_frameRegisters +
                                               n_gpRegisters;
@@ -1025,7 +1025,7 @@ exception_t decodeReadRegisters(cap_t cap, word_t length, bool_t call,
     thread = TCB_PTR(cap_thread_cap_get_capTCBPtr(cap));
     if (thread == NODE_STATE(ksCurThread)) {
         userError("TCB ReadRegisters: Attempted to read our own registers.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1048,7 +1048,7 @@ exception_t decodeWriteRegisters(cap_t cap, word_t length, word_t *buffer)
 
     if (length < 2) {
         userError("TCB WriteRegisters: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1058,7 +1058,7 @@ exception_t decodeWriteRegisters(cap_t cap, word_t length, word_t *buffer)
     if (length - 2 < w) {
         userError("TCB WriteRegisters: Message too short for requested write size (%d/%d).",
                   (int)(length - 2), (int)w);
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1067,7 +1067,7 @@ exception_t decodeWriteRegisters(cap_t cap, word_t length, word_t *buffer)
     thread = TCB_PTR(cap_thread_cap_get_capTCBPtr(cap));
     if (thread == NODE_STATE(ksCurThread)) {
         userError("TCB WriteRegisters: Attempted to write our own registers.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1110,7 +1110,7 @@ exception_t decodeTCBConfigure(cap_t cap, word_t length, cte_t *slot, word_t *bu
         || current_extra_caps.excaprefs[1] == NULL
         || current_extra_caps.excaprefs[2] == NULL) {
         userError("TCB Configure: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1152,7 +1152,7 @@ exception_t decodeTCBConfigure(cap_t cap, word_t length, cte_t *slot, word_t *bu
         slotCapLongRunningDelete(
             TCB_PTR_CTE_PTR(cap_thread_cap_get_capTCBPtr(cap), tcbVTable))) {
         userError("TCB Configure: CSpace or VSpace currently being deleted.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1168,7 +1168,7 @@ exception_t decodeTCBConfigure(cap_t cap, word_t length, cte_t *slot, word_t *bu
 
     if (cap_get_capType(cRootCap) != cap_cnode_cap) {
         userError("TCB Configure: CSpace cap is invalid.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1184,7 +1184,7 @@ exception_t decodeTCBConfigure(cap_t cap, word_t length, cte_t *slot, word_t *bu
 
     if (!isValidVTableRoot(vRootCap)) {
         userError("TCB Configure: VSpace cap is invalid.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1215,7 +1215,7 @@ exception_t decodeSetPriority(cap_t cap, word_t length, word_t *buffer)
 {
     if (length < 1 || current_extra_caps.excaprefs[0] == NULL) {
         userError("TCB SetPriority: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1224,7 +1224,7 @@ exception_t decodeSetPriority(cap_t cap, word_t length, word_t *buffer)
 
     if (cap_get_capType(authCap) != cap_thread_cap) {
         userError("Set priority: authority cap not a TCB.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1259,7 +1259,7 @@ exception_t decodeSetMCPriority(cap_t cap, word_t length, word_t *buffer)
 {
     if (length < 1 || current_extra_caps.excaprefs[0] == NULL) {
         userError("TCB SetMCPriority: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1268,7 +1268,7 @@ exception_t decodeSetMCPriority(cap_t cap, word_t length, word_t *buffer)
 
     if (cap_get_capType(authCap) != cap_thread_cap) {
         userError("TCB SetMCPriority: authority cap not a TCB.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1304,7 +1304,7 @@ exception_t decodeSetTimeoutEndpoint(cap_t cap, cte_t *slot)
 {
     if (current_extra_caps.excaprefs[0] == NULL) {
         userError("TCB SetTimeoutEndpoint: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1314,7 +1314,7 @@ exception_t decodeSetTimeoutEndpoint(cap_t cap, cte_t *slot)
     /* timeout handler */
     if (!validFaultHandler(thCap)) {
         userError("TCB SetTimeoutEndpoint: timeout endpoint cap invalid.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1343,7 +1343,7 @@ exception_t decodeSetSchedParams(cap_t cap, word_t length, word_t *buffer)
 #endif
        ) {
         userError("TCB SetSchedParams: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1358,7 +1358,7 @@ exception_t decodeSetSchedParams(cap_t cap, word_t length, word_t *buffer)
 
     if (cap_get_capType(authCap) != cap_thread_cap) {
         userError("TCB SetSchedParams: authority cap not a TCB.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1390,31 +1390,31 @@ exception_t decodeSetSchedParams(cap_t cap, word_t length, word_t *buffer)
         if (tcb->tcbSchedContext != sc) {
             if (tcb->tcbSchedContext) {
                 userError("TCB Configure: tcb already has a scheduling context.");
-                current_syscall_error.type = seL4_IllegalOperation;
+                current_syscall_error.type = sot_IllegalOperation;
                 return EXCEPTION_SYSCALL_ERROR;
             }
             if (sc->scTcb) {
                 userError("TCB Configure: sched context already bound.");
-                current_syscall_error.type = seL4_IllegalOperation;
+                current_syscall_error.type = sot_IllegalOperation;
                 return EXCEPTION_SYSCALL_ERROR;
             }
         }
         if (isBlocked(tcb) && !sc_released(sc)) {
             userError("TCB Configure: tcb blocked and scheduling context not schedulable.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
         break;
     case cap_null_cap:
         if (tcb == NODE_STATE(ksCurThread)) {
             userError("TCB SetSchedParams: Cannot change sched_context of current thread");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
         break;
     default:
         userError("TCB Configure: sched context cap invalid.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 2;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1426,7 +1426,7 @@ exception_t decodeSetSchedParams(cap_t cap, word_t length, word_t *buffer)
 
     if (!validFaultHandler(fhCap)) {
         userError("TCB Configure: fault endpoint cap invalid.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 3;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1459,7 +1459,7 @@ exception_t decodeSetIPCBuffer(cap_t cap, word_t length, cte_t *slot, word_t *bu
 
     if (length < 1 || current_extra_caps.excaprefs[0] == NULL) {
         userError("TCB SetIPCBuffer: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1525,7 +1525,7 @@ exception_t decodeSetSpace(cap_t cap, word_t length, cte_t *slot, word_t *buffer
 #endif
        ) {
         userError("TCB SetSpace: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1555,7 +1555,7 @@ exception_t decodeSetSpace(cap_t cap, word_t length, cte_t *slot, word_t *buffer
         slotCapLongRunningDelete(
             TCB_PTR_CTE_PTR(cap_thread_cap_get_capTCBPtr(cap), tcbVTable))) {
         userError("TCB SetSpace: CSpace or VSpace currently being deleted.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1571,7 +1571,7 @@ exception_t decodeSetSpace(cap_t cap, word_t length, cte_t *slot, word_t *buffer
 
     if (cap_get_capType(cRootCap) != cap_cnode_cap) {
         userError("TCB SetSpace: Invalid CNode cap.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1587,7 +1587,7 @@ exception_t decodeSetSpace(cap_t cap, word_t length, cte_t *slot, word_t *buffer
 
     if (!isValidVTableRoot(vRootCap)) {
         userError("TCB SetSpace: Invalid VSpace cap.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1595,7 +1595,7 @@ exception_t decodeSetSpace(cap_t cap, word_t length, cte_t *slot, word_t *buffer
     /* fault handler */
     if (!validFaultHandler(fhCap)) {
         userError("TCB SetSpace: fault endpoint cap invalid.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1629,7 +1629,7 @@ exception_t decodeBindNotification(cap_t cap)
 
     if (current_extra_caps.excaprefs[0] == NULL) {
         userError("TCB BindNotification: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1637,7 +1637,7 @@ exception_t decodeBindNotification(cap_t cap)
 
     if (tcb->tcbBoundNotification) {
         userError("TCB BindNotification: TCB already has a bound notification.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1647,20 +1647,20 @@ exception_t decodeBindNotification(cap_t cap)
         ntfnPtr = NTFN_PTR(cap_notification_cap_get_capNtfnPtr(ntfn_cap));
     } else {
         userError("TCB BindNotification: Notification is invalid.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (!cap_notification_cap_get_capNtfnCanReceive(ntfn_cap)) {
         userError("TCB BindNotification: Insufficient access rights");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if ((tcb_t *)notification_ptr_get_ntfnQueue_head(ntfnPtr)
         || (tcb_t *)notification_ptr_get_ntfnBoundTCB(ntfnPtr)) {
         userError("TCB BindNotification: Notification cannot be bound.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1677,7 +1677,7 @@ exception_t decodeUnbindNotification(cap_t cap)
 
     if (!tcb->tcbBoundNotification) {
         userError("TCB UnbindNotification: TCB already has no bound Notification.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -2000,7 +2000,7 @@ exception_t invokeTCB_ReadRegisters(tcb_t *tcb_src, bool_t suspendSource,
         }
 
         setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                        seL4_MessageInfo_new(0, 0, 0, i + j)));
+                        sot_MessageInfo_new(0, 0, 0, i + j)));
     }
     setThreadState(thread, ThreadState_Running);
 
@@ -2079,37 +2079,37 @@ void setThreadName(tcb_t *tcb, const char *name)
 word_t setMRs_syscall_error(tcb_t *thread, word_t *receiveIPCBuffer)
 {
     switch (current_syscall_error.type) {
-    case seL4_InvalidArgument:
+    case sot_InvalidArgument:
         return setMR(thread, receiveIPCBuffer, 0,
                      current_syscall_error.invalidArgumentNumber);
 
-    case seL4_InvalidCapability:
+    case sot_InvalidCapability:
         return setMR(thread, receiveIPCBuffer, 0,
                      current_syscall_error.invalidCapNumber);
 
-    case seL4_IllegalOperation:
+    case sot_IllegalOperation:
         return 0;
 
-    case seL4_RangeError:
+    case sot_RangeError:
         setMR(thread, receiveIPCBuffer, 0,
               current_syscall_error.rangeErrorMin);
         return setMR(thread, receiveIPCBuffer, 1,
                      current_syscall_error.rangeErrorMax);
 
-    case seL4_AlignmentError:
+    case sot_AlignmentError:
         return 0;
 
-    case seL4_FailedLookup:
+    case sot_FailedLookup:
         setMR(thread, receiveIPCBuffer, 0,
               current_syscall_error.failedLookupWasSource ? 1 : 0);
         return setMRs_lookup_failure(thread, receiveIPCBuffer,
                                      current_lookup_fault, 1);
 
-    case seL4_TruncatedMessage:
-    case seL4_DeleteFirst:
-    case seL4_RevokeFirst:
+    case sot_TruncatedMessage:
+    case sot_DeleteFirst:
+    case sot_RevokeFirst:
         return 0;
-    case seL4_NotEnoughMemory:
+    case sot_NotEnoughMemory:
         return setMR(thread, receiveIPCBuffer, 0,
                      current_syscall_error.memoryLeft);
     default:

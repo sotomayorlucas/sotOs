@@ -5,9 +5,9 @@ target_include_directories(sotOs-wl-compositor PRIVATE
 
 target_link_libraries(sotOs-wl-compositor
     sotos-string
-    sel4
+    sotapi
     muslc
-    sel4muslcsys
-    sel4debug
+    sotmuslcsys
+    sotdebug
     utils)
 

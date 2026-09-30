@@ -12,7 +12,7 @@ if(KernelArchX86)
 endif()
 
 # Add any top level types
-if(KernelSel4ArchX86_64)
+if(KernelSotArchX86_64)
   set_property(TARGET kernel_config_target APPEND PROPERTY TOPLEVELTYPES pdpte_C pml4e_C)
 endif()
 
@@ -93,11 +93,11 @@ config_string(
 config_option(
   KernelHugePage HUGE_PAGE
   "Add support for 1GB huge page. Not all recent processor models support this feature." DEFAULT ON
-  DEPENDS "KernelSel4ArchX86_64" DEFAULT_DISABLED OFF)
+  DEPENDS "KernelSotArchX86_64" DEFAULT_DISABLED OFF)
 config_option(
   KernelSupportPCID SUPPORT_PCID
   "Add support for PCIDs (aka hardware ASIDs). Not all processor models support this feature."
-  DEFAULT ON DEPENDS "KernelSel4ArchX86_64" DEFAULT_DISABLED OFF)
+  DEFAULT ON DEPENDS "KernelSotArchX86_64" DEFAULT_DISABLED OFF)
 
 config_choice(
   KernelSyscall
@@ -105,7 +105,7 @@ config_choice(
   "The kernel only ever supports one method of performing syscalls at a time. This \
     config should be set to the most efficient one that is support by the hardware the \
     system will run on"
-  "syscall;KernelX86SyscallSyscall;SYSCALL;KernelSel4ArchX86_64"
+  "syscall;KernelX86SyscallSyscall;SYSCALL;KernelSotArchX86_64"
   "sysenter;KernelX86SyscallSysenter;SYSENTER;KernelArchX86")
 
 config_choice(
@@ -179,8 +179,8 @@ config_choice(
     IA32_FS/GS_GDT, IA32_FS/GS_BASE_MSR, and fsgsbase instructions. \
     IA32_FS/GS_GDT and IA32_FS/GS_BASE_MSR are available for 32-bit. \
     IA32_FS/GS_BASE_MSR and fsgsbase instructions are available for 64-bit."
-  "inst;KernelFSGSBaseInst;FSGSBASE_INST;KernelSel4ArchX86_64"
-  "gdt;KernelFSGSBaseGDT;FSGSBASE_GDT;KernelSel4ArchIA32"
+  "inst;KernelFSGSBaseInst;FSGSBASE_INST;KernelSotArchX86_64"
+  "gdt;KernelFSGSBaseGDT;FSGSBASE_GDT;KernelSotArchIA32"
   "msr;KernelFSGSBaseMSR;FSGSBASE_MSR;KernelArchX86")
 
 config_choice(
@@ -239,7 +239,7 @@ config_option(
     Image and Micro-state window instead of having all kernel state in the kernel window.
     This only needs to be enabled if deploying to a vulnerable processor"
   DEFAULT ON
-  DEPENDS "KernelSel4ArchX86_64"
+  DEPENDS "KernelSotArchX86_64"
   DEFAULT_DISABLED OFF)
 
 config_option(
@@ -315,13 +315,13 @@ config_option(
   DEFAULT OFF
   DEPENDS "KernelArchX86")
 
-if(KernelSel4ArchIA32)
+if(KernelSotArchIA32)
   set(KernelSetTLSBaseSelf ON)
   math(EXPR KernelPaddrUserTop "0xffff0000")
 else()
   math(EXPR KernelPaddrUserTop "1 << 47")
 endif()
-if(KernelSel4ArchX86_64 AND NOT KernelFSGSBaseInst)
+if(KernelSotArchX86_64 AND NOT KernelFSGSBaseInst)
   set(KernelSetTLSBaseSelf ON)
 endif()
 

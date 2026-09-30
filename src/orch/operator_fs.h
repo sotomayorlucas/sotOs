@@ -2,7 +2,7 @@
 #ifndef ORCH_OPERATOR_FS_H
 #define ORCH_OPERATOR_FS_H
 
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 
 /* The caller has received a request on the operator endpoint and owns its
  * reply capability. Recognized operations consume bounded request words and
@@ -12,6 +12,6 @@
  * This dispatcher does not authenticate callers or grant capabilities. Keep
  * it inside the console command window, not the general orchestrator API.
  */
-int orch_operator_fs_dispatch(seL4_Word op, seL4_Word request_words);
+int orch_operator_fs_dispatch(sot_Word op, sot_Word request_words);
 
 #endif

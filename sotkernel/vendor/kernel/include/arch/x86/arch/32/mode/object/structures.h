@@ -7,7 +7,7 @@
 #pragma once
 
 #include <config.h>
-#include <sel4/macros.h>
+#include <sotapi/macros.h>
 
 #define GDT_NULL    0
 #define GDT_CS_0    1
@@ -19,15 +19,15 @@
 #define GDT_GS      7
 #define GDT_ENTRIES 8
 
-#define PDE_SIZE_BITS seL4_PageDirEntryBits
-#define PD_INDEX_BITS seL4_PageDirIndexBits
-#define PTE_SIZE_BITS seL4_PageTableEntryBits
-#define PT_INDEX_BITS seL4_PageTableIndexBits
+#define PDE_SIZE_BITS sot_PageDirEntryBits
+#define PD_INDEX_BITS sot_PageDirIndexBits
+#define PTE_SIZE_BITS sot_PageTableEntryBits
+#define PT_INDEX_BITS sot_PageTableIndexBits
 #define X86_GLOBAL_VSPACE_ROOT ia32KSGlobalPD
 #define X86_KERNEL_VSPACE_ROOT ia32KSGlobalPD
 typedef pde_t vspace_root_t;
 
-#define GET_VSPACE_ROOT_INDEX(x) ((x) >> (seL4_PageBits + PT_INDEX_BITS))
+#define GET_VSPACE_ROOT_INDEX(x) ((x) >> (sot_PageBits + PT_INDEX_BITS))
 
 #define PDE_PTR(r)     ((pde_t *)(r))
 #define PDE_PTR_PTR(r) ((pde_t **)(r))

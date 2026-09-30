@@ -21,7 +21,7 @@
  *
  * L3a's SaveCaller / reply_already_sent dance is GONE: the parent's fork()
  * handler in lucas_handle_one_fault writes rax=child_pid, advances RIP, and
- * calls seL4_Reply normally.  orch_fault_loop then picks up whoever faults
+ * calls sot_Reply normally.  orch_fault_loop then picks up whoever faults
  * next (parent or child).
  */
 
@@ -43,10 +43,10 @@ static inline uint64_t fork_rdtsc(void) {
 #include <string.h>
 #include <stdlib.h>   /* free() · reservation-node reclaim on teardown */
 #include <stdbool.h>
-#include <sel4/sel4.h>
-#include <sel4utils/vspace.h>
-#include <sel4utils/mapping.h>
-#include <sel4utils/api.h>     /* WINE-M1 · api_make_guard_skip_word for the vfork TCB */
+#include <sotapi/sotapi.h>
+#include <sotutils/vspace.h>
+#include <sotutils/mapping.h>
+#include <sotutils/api.h>     /* WINE-M1 · api_make_guard_skip_word for the vfork TCB */
 #include <vspace/vspace.h>
 #include <vka/object.h>
 #include <vka/capops.h>
@@ -87,13 +87,13 @@ extern int orch_procd_fork(uint32_t parent_slot,
  * que `N pages copied` era el TAMANO DE LA VENTANA y no el trabajo hecho. De
  * ese contador salio el 64->72->82->89->100 que se leyo como "el fork se
  * encarece con la sesion" (known-gaps 9q). */
-static seL4_CapRights_t fork_rights_for(lucas_state_t *parent, uintptr_t va);
-static seL4_X86_VMAttributes fork_vmattrs_for(lucas_state_t *parent, uintptr_t va);
+static sot_CapRights_t fork_rights_for(lucas_state_t *parent, uintptr_t va);
+static sot_X86_VMAttributes fork_vmattrs_for(lucas_state_t *parent, uintptr_t va);
 
 static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
                          uintptr_t page_vaddr, reservation_t *shared_res,
-                         seL4_CapRights_t shared_rights) {
-    seL4_CPtr p_frame = vspace_get_cap(&parent->client_vspace_abs,
+                         sot_CapRights_t shared_rights) {
+    sot_CPtr p_frame = vspace_get_cap(&parent->client_vspace_abs,
                                        (void *)page_vaddr);
     /* RESERVED (UINTPTR_MAX) is a marker, not a frame · copying it into the
      * child would hand the child a capability that is not one. */
@@ -133,7 +133,7 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
             vspace_free_reservation(&child->client_vspace_abs, local_res);
         return -1;
     }
-    seL4_CPtr c_frame = vspace_get_cap(&child->client_vspace_abs,
+    sot_CPtr c_frame = vspace_get_cap(&child->client_vspace_abs,
                                        (void *)page_vaddr);
     if (!c_frame) {
         printf("[fork] child get_cap(0x%lx) NULL after map\n",
@@ -142,27 +142,27 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
     }
 
     /* Map both frames into orch's own vspace via dup_and_map, memcpy, unmap. */
-    void *p_local = sel4utils_dup_and_map(parent->vka, parent->parent_vspace,
-                                          p_frame, seL4_PageBits);
+    void *p_local = sotutils_dup_and_map(parent->vka, parent->parent_vspace,
+                                          p_frame, sot_PageBits);
     if (!p_local) {
         printf("[fork] dup_and_map parent frame 0x%lx failed\n",
                (unsigned long)page_vaddr);
         return -1;
     }
-    void *c_local = sel4utils_dup_and_map(parent->vka, parent->parent_vspace,
-                                          c_frame, seL4_PageBits);
+    void *c_local = sotutils_dup_and_map(parent->vka, parent->parent_vspace,
+                                          c_frame, sot_PageBits);
     if (!c_local) {
         printf("[fork] dup_and_map child frame 0x%lx failed\n",
                (unsigned long)page_vaddr);
-        sel4utils_unmap_dup(parent->vka, parent->parent_vspace,
-                            p_local, seL4_PageBits);
+        sotutils_unmap_dup(parent->vka, parent->parent_vspace,
+                            p_local, sot_PageBits);
         return -1;
     }
     memcpy(c_local, p_local, 4096);
-    sel4utils_unmap_dup(parent->vka, parent->parent_vspace,
-                        c_local, seL4_PageBits);
-    sel4utils_unmap_dup(parent->vka, parent->parent_vspace,
-                        p_local, seL4_PageBits);
+    sotutils_unmap_dup(parent->vka, parent->parent_vspace,
+                        c_local, sot_PageBits);
+    sotutils_unmap_dup(parent->vka, parent->parent_vspace,
+                        p_local, sot_PageBits);
 
     /* LA PROTECCION ES POR PAGINA · LA RESERVA ES POR REGION.
      *
@@ -183,8 +183,8 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
      * NoProtExecDeath, MapDevZeroSegfaultAfterUnmap — los cuatro escriben
      * DESDE UN HIJO y esperan morir.) */
     {
-        seL4_CapRights_t      want  = fork_rights_for(parent, page_vaddr);
-        seL4_X86_VMAttributes attrs = fork_vmattrs_for(parent, page_vaddr);
+        sot_CapRights_t      want  = fork_rights_for(parent, page_vaddr);
+        sot_X86_VMAttributes attrs = fork_vmattrs_for(parent, page_vaddr);
         /* Se re-mapea si difieren los derechos O si la pagina no se ejecuta.
          *
          * Antes la condicion miraba SOLO los derechos, asi que una pagina
@@ -195,9 +195,9 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
          * Vale para los dos caminos (reserva compartida o por pagina): el de
          * por pagina tampoco pasaba atributos. */
         if (want.words[0] != shared_rights.words[0] ||
-            attrs != seL4_X86_Default_VMAttributes) {
-            int rerr = seL4_X86_Page_Map(c_frame, child->client_vspace,
-                                         (seL4_Word)page_vaddr, want, attrs);
+            attrs != sot_X86_Default_VMAttributes) {
+            int rerr = sot_X86_Page_Map(c_frame, child->client_vspace,
+                                         (sot_Word)page_vaddr, want, attrs);
             if (rerr)
                 printf("[fork] re-map 0x%lx con los derechos del padre falló (%d)\n",
                        (unsigned long)page_vaddr, rerr);
@@ -207,18 +207,18 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
      * SUCCESS path never freed it (only the error path did), so every per-page
      * copy leaked one allocman node — and the per-page path is the FALLBACK taken
      * once the heap is already low, accelerating exhaustion.  Freeing the
-     * reservation does NOT unmap the page (sel4utils' own elf.c frees reservations
+     * reservation does NOT unmap the page (sotutils' own elf.c frees reservations
      * post-load · the mapping persists). */
     if (!shared_res)
         vspace_free_reservation(&child->client_vspace_abs, local_res);
 
     /* PROTPRES · give the child the protection the PARENT had on this page.
      *
-     * Everything above maps the copy seL4_ReadWrite, and it has to: the copy
+     * Everything above maps the copy sot_ReadWrite, and it has to: the copy
      * itself goes through orch's own dup_and_map of the frame, but the child's
      * reservation is created once for a whole region and cannot carry per-page
      * rights. So the mapping is narrowed afterwards, which is exactly the idiom
-     * mprotect already uses (seL4_X86_Page_Map over an existing cap · see
+     * mprotect already uses (sot_X86_Page_Map over an existing cap · see
      * lucas_sys_mprotect) and needs no unmap: decodeX86FrameInvocation masks
      * from the frame cap's own capFVMRights, which is still ReadWrite.
      *
@@ -229,15 +229,15 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
      * (C-status=35584 = 139<<8) while a child reading a page fork copied
      * survives (A/B-status=0). On Linux all three die.
      *
-     * A page with no recorded exception returns seL4_ReadWrite and skips the
+     * A page with no recorded exception returns sot_ReadWrite and skips the
      * call, so the common case costs one table scan and no extra invocation. */
     {
-        extern seL4_CapRights_t lucas_prot_lookup(const lucas_state_t *, uintptr_t);
-        seL4_CapRights_t want = lucas_prot_lookup(parent, page_vaddr);
-        if (want.words[0] != seL4_ReadWrite.words[0]) {
-            int perr = seL4_X86_Page_Map(c_frame, child->client_vspace,
-                                         (seL4_Word)page_vaddr, want,
-                                         seL4_X86_Default_VMAttributes);
+        extern sot_CapRights_t lucas_prot_lookup(const lucas_state_t *, uintptr_t);
+        sot_CapRights_t want = lucas_prot_lookup(parent, page_vaddr);
+        if (want.words[0] != sot_ReadWrite.words[0]) {
+            int perr = sot_X86_Page_Map(c_frame, child->client_vspace,
+                                         (sot_Word)page_vaddr, want,
+                                         sot_X86_Default_VMAttributes);
             if (perr) {
                 /* Loud: a child silently running with MORE access than its
                  * parent is the defect this whole path exists to close. */
@@ -253,7 +253,7 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
  * RESERVATION-COALESCED: reserve the WHOLE region once (one allocman bookkeeping
  * node) instead of once-per-page (thousands of nodes per fork).  The per-page
  * reserves exhausted orch's 1 MiB malloc heap under dpkg's concurrent fork tree
- * (dpkg→dpkg-deb→tar) → "sel4utils_reserve_range_at: Malloc failed" → the child
+ * (dpkg→dpkg-deb→tar) → "sotutils_reserve_range_at: Malloc failed" → the child
  * ran with missing pages → VMFault.  Sparse pages map into the one reservation;
  * unmapped gaps cost nothing.  Freed with the child vspace teardown (same as
  * the per-page reservations were).  FALLBACK: if the whole-region reserve can't
@@ -267,19 +267,19 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
  * del PADRE.  Si la pagina no esta registrada, RW — que es el comportamiento
  * de siempre y evita que una VMA no anotada rompa un proceso.  Degradar es
  * preferible a romper; inventarlo en silencio es lo que estaba mal. */
-static seL4_CapRights_t fork_rights_for(lucas_state_t *parent, uintptr_t va)
+static sot_CapRights_t fork_rights_for(lucas_state_t *parent, uintptr_t va)
 {
     int prot = vma_table_prot(&parent->vmas, (uint64_t)va);
-    if (prot == VMA_PROT_DESCONOCIDO) return seL4_ReadWrite;
-    if (prot == 0)                    return seL4_CanRead;  /* PROT_NONE */
-    if (prot & 2 /*PROT_WRITE*/)      return seL4_ReadWrite;
-    return seL4_CanRead;
+    if (prot == VMA_PROT_DESCONOCIDO) return sot_ReadWrite;
+    if (prot == 0)                    return sot_CanRead;  /* PROT_NONE */
+    if (prot & 2 /*PROT_WRITE*/)      return sot_ReadWrite;
+    return sot_CanRead;
 }
 
 /* Los ATRIBUTOS con los que el hijo tiene que recibir `va`.
  *
  * Los DERECHOS (r/w) y el bit NX son dos cosas distintas y viajan por
- * parametros distintos de seL4_X86_Page_Map: los derechos salen de
+ * parametros distintos de sot_X86_Page_Map: los derechos salen de
  * fork_rights_for y esto sale del mismo prot, pero mirando PROT_EXEC.
  *
  * Sin esto, el hijo de un fork recibia TODA pagina ejecutable aunque el padre
@@ -291,20 +291,20 @@ static seL4_CapRights_t fork_rights_for(lucas_state_t *parent, uintptr_t va)
  * Una pagina SIN VMA registrada se deja ejecutable, igual que fork_rights_for
  * la deja RW: degradar a lo de siempre es preferible a romper un proceso por
  * una VMA que alguien no anoto.  (gVisor: MMapTest.NoProtExecDeath.) */
-static seL4_X86_VMAttributes fork_vmattrs_for(lucas_state_t *parent, uintptr_t va)
+static sot_X86_VMAttributes fork_vmattrs_for(lucas_state_t *parent, uintptr_t va)
 {
     int prot = vma_table_prot(&parent->vmas, (uint64_t)va);
-    if (prot == VMA_PROT_DESCONOCIDO) return seL4_X86_Default_VMAttributes;
-    if (prot & 4 /*PROT_EXEC*/)       return seL4_X86_Default_VMAttributes;
-    return (seL4_X86_VMAttributes)(seL4_X86_Default_VMAttributes |
-                                   seL4_X86_ExecuteNever);
+    if (prot == VMA_PROT_DESCONOCIDO) return sot_X86_Default_VMAttributes;
+    if (prot & 4 /*PROT_EXEC*/)       return sot_X86_Default_VMAttributes;
+    return (sot_X86_VMAttributes)(sot_X86_Default_VMAttributes |
+                                   sot_X86_ExecuteNever);
 }
 
 static int copy_region(lucas_state_t *parent, lucas_state_t *child,
                        uintptr_t base, size_t size, const char *what) {
     uintptr_t start = base & ~0xFFFUL;
     uintptr_t end   = (base + size + 0xFFFUL) & ~0xFFFUL;
-    /* Los derechos salen del PADRE, pagina por pagina · no seL4_ReadWrite
+    /* Los derechos salen del PADRE, pagina por pagina · no sot_ReadWrite
      * fijo.  Con el fijo, despues de un fork toda la proteccion de memoria
      * del proceso desaparecia: W^X, paginas de guarda y mapeos de solo
      * lectura volvian a ser RW en el hijo, en silencio.
@@ -313,7 +313,7 @@ static int copy_region(lucas_state_t *parent, lucas_state_t *child,
      * difieran se re-reservan de a una en copy_page_res, que consulta la VMA
      * de esa pagina.  Una region con proteccion uniforme —el caso normal—
      * sigue costando una sola reserva. */
-    const seL4_CapRights_t region_rights = fork_rights_for(parent, start);
+    const sot_CapRights_t region_rights = fork_rights_for(parent, start);
     reservation_t region_res = vspace_reserve_range_at(&child->client_vspace_abs,
                                                        (void *)start, end - start,
                                                        region_rights, 1);
@@ -336,7 +336,7 @@ static int copy_region(lucas_state_t *parent, lucas_state_t *child,
      * STACK/MMAP/...).  Over the recon-churn fork storm this exhausts orch's 1 MiB
      * malloc heap → reserve_at fails → copy_page_res skips a .bss page → the child
      * (busybox `find`) faults on it → honey-shell crash.  Free it now that all pages
-     * are mapped (the mappings persist · see copy_page_res / sel4utils elf.c). */
+     * are mapped (the mappings persist · see copy_page_res / sotutils elf.c). */
     if (region_res.res != NULL)
         vspace_free_reservation(&child->client_vspace_abs, region_res);
     return copied;   /* 9x · paginas vivas copiadas, para la sonda */
@@ -356,19 +356,19 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
     int shared = 0;
 
     for (uintptr_t p = start; p < end; p += 4096) {
-        seL4_CPtr p_frame = vspace_get_cap(&parent->client_vspace_abs,
+        sot_CPtr p_frame = vspace_get_cap(&parent->client_vspace_abs,
                                            (void *)p);
         if (!p_frame) continue;  /* not mapped · skip */
 
         /* Reserve the same vaddr in the child. */
         reservation_t res = vspace_reserve_range_at(&child->client_vspace_abs,
                                                     (void *)p, 4096,
-                                                    seL4_CanRead, 1);
+                                                    sot_CanRead, 1);
         if (res.res == NULL) continue;  /* skip on failure */
 
         /* Cap-copy the parent's frame cap into a fresh cslot so we can
          * pass it to vspace_map_pages_at_vaddr. */
-        seL4_CPtr tmp_cptr;
+        sot_CPtr tmp_cptr;
         if (vka_cspace_alloc(child->vka, &tmp_cptr) != 0) {
             vspace_free_reservation(&child->client_vspace_abs, res);
             continue;
@@ -376,13 +376,13 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
         cspacepath_t src_path, dst_path;
         vka_cspace_make_path(parent->vka, p_frame, &src_path);
         vka_cspace_make_path(child->vka, tmp_cptr, &dst_path);
-        if (vka_cnode_copy(&dst_path, &src_path, seL4_CanRead) != 0) {
+        if (vka_cnode_copy(&dst_path, &src_path, sot_CanRead) != 0) {
             vka_cspace_free(child->vka, tmp_cptr);
             vspace_free_reservation(&child->client_vspace_abs, res);
             continue;
         }
 
-        seL4_CPtr caps[1] = { tmp_cptr };
+        sot_CPtr caps[1] = { tmp_cptr };
         uintptr_t cookies[1] = { 0 };
         int err = vspace_map_pages_at_vaddr(&child->client_vspace_abs,
                                             caps, cookies,
@@ -400,7 +400,7 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
          * ~274 allocman nodes leaked PER FORK — the bulk of what exhausts orch's
          * 1 MiB heap under recon churn → reserve_at fails → a skipped .bss page →
          * the honey-shell crash.  Freeing the reservation keeps the cap-copy mapping
-         * (sel4utils elf.c frees reservations post-load · the page stays mapped). */
+         * (sotutils elf.c frees reservations post-load · the page stays mapped). */
         vspace_free_reservation(&child->client_vspace_abs, res);
         ++shared;
     }
@@ -413,25 +413,25 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
 
 /* Free the malloc'd vspace RESERVATION nodes a sotbox accreted during its life
  * (every brk/mmap routes through vspace_reserve_range_at, handlers_mem.c).  These
- * sel4utils_res_t nodes live in ORCH's morecore heap, NOT in the sotbox arena:
+ * sotutils_res_t nodes live in ORCH's morecore heap, NOT in the sotbox arena:
  * sotbox_arena_revoke reclaims the client vspace's FRAMES and frame-level
  * bookkeeping, but it never touches this reservation linked-list, so each reaped
  * sotbox leaked ~1 node.  Under the recon-churn fork storm that is the RESIDUAL
  * left after the fork-side reservation fixes (copy_region / copy_page_res /
  * share_region_ro) — a slow linear march of orch's heap that a bigger heap would
  * only delay, never cure.  Walk the list and free the malloced nodes (skip the
- * embedded bootstrap reservation · mirror sel4utils' own `malloced` guard), then
+ * embedded bootstrap reservation · mirror sotutils' own `malloced` guard), then
  * NULL the head so nothing walks freed memory before the slot's next spawn
  * re-bootstraps the vspace (sotbox_spawn_into memsets the state first anyway).
  * Frees ONLY metadata — unmaps nothing (the frames are the arena revoke's job). */
 void orch_free_client_reservations(vspace_t *vspace)
 {
     if (!vspace || !vspace->data) return;
-    sel4utils_alloc_data_t *d = (sel4utils_alloc_data_t *)vspace->data;
-    sel4utils_res_t *r = d->reservation_head;
+    sotutils_alloc_data_t *d = (sotutils_alloc_data_t *)vspace->data;
+    sotutils_res_t *r = d->reservation_head;
     int freed = 0;
     while (r) {
-        sel4utils_res_t *next = r->next;
+        sotutils_res_t *next = r->next;
         if (r->malloced) { free(r); ++freed; }
         r = next;
     }
@@ -853,11 +853,11 @@ int64_t sotbox_fork(lucas_state_t *parent) {
          * that worker's stack, far from the main thread's ~0x10100000.  Reading
          * client_tcb here copied the wrong stack window → the child's first push
          * VMFaulted.  Mirrors the sotbox_vfork caller_tcb fix. */
-        seL4_CPtr fork_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
+        sot_CPtr fork_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
                                                    : parent->client_tcb;
-        seL4_UserContext pr;
-        if (seL4_TCB_ReadRegisters(fork_tcb, false, 0,
-                                   sizeof(pr)/sizeof(seL4_Word), &pr) == 0
+        sot_UserContext pr;
+        if (sot_TCB_ReadRegisters(fork_tcb, false, 0,
+                                   sizeof(pr)/sizeof(sot_Word), &pr) == 0
             && pr.rsp != 0) {
             uintptr_t sp_page = pr.rsp & ~0xFFFUL;
             uintptr_t below = 128 * 4096UL, above = 256 * 4096UL;
@@ -938,7 +938,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * RIP by +2, so we must do it ourselves for the child so it resumes
      * AFTER the syscall instruction, matching what the parent will see
      * when orch_fault_loop writes parent's registers back. */
-    seL4_UserContext p_regs;
+    sot_UserContext p_regs;
     /* Read ALL 20 fields (rip..r15 + fs_base + gs_base) so the child
      * inherits the parent's TLS base (fs_base).  Without this the child
      * starts with fs_base=0 and any musl %fs: access segfaults at NULL.
@@ -949,10 +949,10 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * main thread's rip/rsp/fs_base lands it mid-unrelated-code → glibc TLS #GP.
      * The worker's regs are paused exactly at the fork syscall.  Mirrors the
      * sotbox_vfork caller_tcb fix. */
-    seL4_CPtr fork_reg_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
+    sot_CPtr fork_reg_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
                                                    : parent->client_tcb;
-    int rerr = seL4_TCB_ReadRegisters(fork_reg_tcb, false, 0,
-                                      sizeof(p_regs)/sizeof(seL4_Word), &p_regs);
+    int rerr = sot_TCB_ReadRegisters(fork_reg_tcb, false, 0,
+                                      sizeof(p_regs)/sizeof(sot_Word), &p_regs);
     if (rerr) {
         printf("[fork] ReadRegisters(parent) failed err=%d\n", rerr);
         goto fail_child;
@@ -970,8 +970,8 @@ int64_t sotbox_fork(lucas_state_t *parent) {
            (unsigned long)p_regs.rax,
            (unsigned long)p_regs.rip);
 #endif
-    int werr = seL4_TCB_WriteRegisters(child->client_tcb, false, 0,
-                                       sizeof(p_regs)/sizeof(seL4_Word), &p_regs);
+    int werr = sot_TCB_WriteRegisters(child->client_tcb, false, 0,
+                                       sizeof(p_regs)/sizeof(sot_Word), &p_regs);
     if (werr) {
         printf("[fork] WriteRegisters(child) failed err=%d\n", werr);
         goto fail_child;
@@ -982,8 +982,8 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * The child is now a live TCB registered in the slot table with its
      * badge set.  orch_fault_loop will pick up its faults next iteration.
      * The parent's fork() handler returns child_pid here; orch_fault_loop
-     * writes it into parent's rax and sends seL4_Reply normally. */
-    int rerr2 = seL4_TCB_Resume(child->client_tcb);
+     * writes it into parent's rax and sends sot_Reply normally. */
+    int rerr2 = sot_TCB_Resume(child->client_tcb);
     if (rerr2) {
         printf("[fork] TCB_Resume(child) failed err=%d\n", rerr2);
         goto fail_child;
@@ -1027,7 +1027,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * reclaims them.  forked=1: the child's TEXT frames are RO cap-copies of
      * the LIVE parent's frames (share_region_ro above), so sotbox_destroy must
      * tear the child's vspace down WITHOUT freeing the shared frame objects. */
-    child->seL4_objects_owned = 1;
+    child->sot_objects_owned = 1;
     child->forked             = 1;
 
     /* Return child_pid to parent's fault handler.
@@ -1240,20 +1240,20 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
      * private IPC buffer mapped into the SHARED vspace + TCB sharing the
      * parent's PML4 + cnode-root).  Mirrors lucas_client_setup but does NOT
      * create a vspace and maps the IPC buffer at a vfork-private vaddr. */
-    extern seL4_CPtr orch_get_fault_ep(void);
-    seL4_CPtr shared_ep = orch_get_fault_ep();
+    extern sot_CPtr orch_get_fault_ep(void);
+    sot_CPtr shared_ep = orch_get_fault_ep();
     if (!shared_ep) { printf("[vfork] shared fault EP unset\n"); goto fail_child; }
 
     cspacepath_t shared_ep_path;
     vka_cspace_make_path(child->vka, shared_ep, &shared_ep_path);
-    seL4_CPtr badged_slot = 0;
+    sot_CPtr badged_slot = 0;
     if (vka_cspace_alloc(child->vka, &badged_slot) || !badged_slot) {
         printf("[vfork] badged EP cspace_alloc failed\n"); goto fail_child;
     }
     cspacepath_t badged_path;
     vka_cspace_make_path(child->vka, badged_slot, &badged_path);
-    if (vka_cnode_mint(&badged_path, &shared_ep_path, seL4_AllRights,
-                       (seL4_Word)(child->slot_index + 1))) {
+    if (vka_cnode_mint(&badged_path, &shared_ep_path, sot_AllRights,
+                       (sot_Word)(child->slot_index + 1))) {
         printf("[vfork] badged EP mint failed\n"); goto fail_child;
     }
     child->fault_ep = badged_slot;
@@ -1266,9 +1266,9 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     child->client_cnode_obj = cnode_obj;
 
     {
-        seL4_CPtr cnode_cap = simple_get_init_cap(child->simple, seL4_CapInitThreadCNode);
-        if (seL4_CNode_Copy(child->client_cnode, 1 /*FAULT_EP_SLOT*/, 4 /*depth*/,
-                            cnode_cap, badged_slot, seL4_WordBits, seL4_AllRights)) {
+        sot_CPtr cnode_cap = simple_get_init_cap(child->simple, sot_CapInitThreadCNode);
+        if (sot_CNode_Copy(child->client_cnode, 1 /*FAULT_EP_SLOT*/, 4 /*depth*/,
+                            cnode_cap, badged_slot, sot_WordBits, sot_AllRights)) {
             printf("[vfork] badged EP copy into child cnode failed\n"); goto fail_child;
         }
     }
@@ -1281,9 +1281,9 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     child->client_ipc_buffer_obj   = ipc_frame_obj;
 
     uintptr_t ipc_vaddr = VFORK_IPC_BASE + (uintptr_t)child->slot_index * 0x1000UL;
-    if (sel4utils_map_page_leaky(child->vka, child->client_vspace,
+    if (sotutils_map_page_leaky(child->vka, child->client_vspace,
                                  child->client_ipc_buffer_frame,
-                                 (void *)ipc_vaddr, seL4_ReadWrite, 1)) {
+                                 (void *)ipc_vaddr, sot_ReadWrite, 1)) {
         printf("[vfork] IPC buffer map @0x%lx failed\n", (unsigned long)ipc_vaddr);
         goto fail_child;
     }
@@ -1296,17 +1296,17 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     child->client_tcb_obj = tcb_obj;
 
     {
-        seL4_Word cspace_root_data = api_make_guard_skip_word(seL4_WordBits - 4);
-        if (seL4_TCB_Configure(child->client_tcb, 1 /*FAULT_EP_SLOT*/,
+        sot_Word cspace_root_data = api_make_guard_skip_word(sot_WordBits - 4);
+        if (sot_TCB_Configure(child->client_tcb, 1 /*FAULT_EP_SLOT*/,
                                child->client_cnode, cspace_root_data,
                                child->client_vspace /*SHARED — parent's PML4*/,
-                               seL4_NilData, ipc_vaddr,
+                               sot_NilData, ipc_vaddr,
                                child->client_ipc_buffer_frame)) {
             printf("[vfork] TCB_Configure failed\n"); goto fail_child;
         }
-        seL4_TCB_SetPriority(child->client_tcb,
-                             simple_get_init_cap(child->simple, seL4_CapInitThreadTCB),
-                             seL4_MaxPrio);
+        sot_TCB_SetPriority(child->client_tcb,
+                             simple_get_init_cap(child->simple, sot_CapInitThreadTCB),
+                             sot_MaxPrio);
         /* FAIL CLOSED · a vfork child SHARES the parent's PML4, so a child the
          * kernel does not route through handleUnknownSyscall is a thread that
          * can invoke caps while sitting in the parent's address space. This used
@@ -1325,21 +1325,21 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
      * Read the FAULTING thread's regs (cur_fault_tcb; falls back to client_tcb)
      * so a worker-thread vfork still resumes at the caller's __clone tail. */
     {
-        seL4_CPtr caller_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
+        sot_CPtr caller_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
                                                      : parent->client_tcb;
-        seL4_UserContext r;
-        if (seL4_TCB_ReadRegisters(caller_tcb, false, 0,
-                                   sizeof(r)/sizeof(seL4_Word), &r)) {
+        sot_UserContext r;
+        if (sot_TCB_ReadRegisters(caller_tcb, false, 0,
+                                   sizeof(r)/sizeof(sot_Word), &r)) {
             printf("[vfork] ReadRegisters(parent) failed\n"); goto fail_child;
         }
         r.rax = 0;                 /* vfork/clone returns 0 in the child */
         r.rip = r.rip + 2;         /* skip the `syscall` opcode */
         r.rcx = r.rip;
         r.r11 = r.rflags;
-        if (newsp) r.rsp = (seL4_Word)newsp;   /* else share the parent's live stack */
+        if (newsp) r.rsp = (sot_Word)newsp;   /* else share the parent's live stack */
         /* fs_base / gs_base preserved from the parent (shared TLS during borrow). */
-        if (seL4_TCB_WriteRegisters(child->client_tcb, false, 0,
-                                    sizeof(r)/sizeof(seL4_Word), &r)) {
+        if (sot_TCB_WriteRegisters(child->client_tcb, false, 0,
+                                    sizeof(r)/sizeof(sot_Word), &r)) {
             printf("[vfork] WriteRegisters(child) failed\n"); goto fail_child;
         }
     }
@@ -1348,13 +1348,13 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
      * resuming the child, so a SaveCaller failure can cleanly abort without
      * a half-running child racing the parent on the shared stack. */
     {
-        seL4_CPtr cslot;
+        sot_CPtr cslot;
         if (vka_cspace_alloc(parent->vka, &cslot)) {
             printf("[vfork] parent SaveCaller cspace_alloc failed\n"); goto fail_child;
         }
         cspacepath_t cpath;
         vka_cspace_make_path(parent->vka, cslot, &cpath);
-        if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth)) {
+        if (sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth)) {
             printf("[vfork] parent SaveCaller failed\n");
             vka_cspace_free(parent->vka, cslot);
             goto fail_child;
@@ -1381,8 +1381,8 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
         int rc = orch_procd_fork(parent->procd_slot, &pd_child_slot, &pd_child_pid);
         if (rc >= 0) child->procd_slot = pd_child_slot;
     }
-    child->seL4_objects_owned = 1;
-    if (seL4_TCB_Resume(child->client_tcb)) {
+    child->sot_objects_owned = 1;
+    if (sot_TCB_Resume(child->client_tcb)) {
         printf("[vfork] TCB_Resume(child) failed\n");
         /* Undo the parent park so the parent isn't wedged forever. */
         { int pidx = lucas_park_find(parent, LUCAS_PARK_VFORK);
@@ -1433,19 +1433,19 @@ void sotbox_vfork_resume_parent(lucas_state_t *child) {
     if (lucas_park_find(parent, LUCAS_PARK_VFORK) < 0) return;
     if (parent->waiting_reply_cap == 0) return;
 
-    seL4_CPtr ptcb = parent->vfork_parent_tcb ? parent->vfork_parent_tcb
+    sot_CPtr ptcb = parent->vfork_parent_tcb ? parent->vfork_parent_tcb
                                               : parent->client_tcb;
-    seL4_UserContext regs;
-    if (seL4_TCB_ReadRegisters(ptcb, false, 0, 18, &regs) == 0) {
+    sot_UserContext regs;
+    if (sot_TCB_ReadRegisters(ptcb, false, 0, 18, &regs) == 0) {
         regs.rax = (uint64_t)parent->vfork_child_pid;   /* clone() returns child pid */
         regs.rip += 2;
         regs.rcx = regs.rip;
         regs.r11 = regs.rflags;
-        seL4_TCB_WriteRegisters(ptcb, false, 0, 18, &regs);
+        sot_TCB_WriteRegisters(ptcb, false, 0, 18, &regs);
     }
     if (!lucas_park_wake(parent, LUCAS_PARK_VFORK)) {
         SOTOS_ASSERT_CAP_LIVE(parent, parent->waiting_reply_cap, "vfork/wake Send");
-        seL4_Send(parent->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        sot_Send(parent->waiting_reply_cap, sot_MessageInfo_new(0, 0, 0, 0));
         sotbox_drop_waiting_reply_cap(parent);
     }
     sotbox_set_state(parent, SOTBOX_STATE_RUNNING);

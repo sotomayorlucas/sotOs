@@ -1,5 +1,5 @@
 /*
- * sotOs · diagnostico · ¿un seL4_X86_Page_Map con derechos restringidos
+ * sotOs · diagnostico · ¿un sot_X86_Page_Map con derechos restringidos
  * restringe de verdad?
  *
  * POR QUE EXISTE
@@ -14,7 +14,7 @@
  * Tres hipotesis sobre el camino de mmap fueron refutadas por medicion (ver
  * docs/gvisor-oracle-findings.md).  Lo que quedo en pie es una premisa que el
  * arbol da por hecho en DOS comentarios — "the mprotect idiom": que un
- * seL4_X86_Page_Map sobre un frame ya mapeado cambia los derechos del mapeo.
+ * sot_X86_Page_Map sobre un frame ya mapeado cambia los derechos del mapeo.
  * handlers_proc.c (mprotect) y handlers_mem.c (commit_reserved) dependen los
  * dos de eso, y los dos tests que dependen de ellos fallan.
  *
@@ -64,7 +64,7 @@
 
 #ifdef SOTOS_DIAG_PAGE_RIGHTS
 
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <vka/vka.h>
 #include <vka/object.h>
 #include <vka/capops.h>
@@ -81,7 +81,7 @@ void orch_page_rights_diag(void)
     if (!vka || !vs) { printf("[diag-rights] sin vka/vspace · omitido\n"); return; }
 
     vka_object_t frame;
-    if (vka_alloc_frame(vka, seL4_PageBits, &frame)) {
+    if (vka_alloc_frame(vka, sot_PageBits, &frame)) {
         printf("[diag-rights] vka_alloc_frame fallo · omitido\n"); return;
     }
 
@@ -91,18 +91,18 @@ void orch_page_rights_diag(void)
      * ahi: vspace_get_cap devolvio 0 para una pagina recien mapeada en la que
      * la escritura funciono.  Ese es un hallazgo por si solo — y ademas el
      * motivo de no depender de el aca: el diagnostico tiene que medir los
-     * derechos, no la contabilidad de sel4utils.  Usamos frame.cptr, que la
+     * derechos, no la contabilidad de sotutils.  Usamos frame.cptr, que la
      * conocemos porque la asignamos nosotros. */
     /* Que el allocator elija · la primera version fijaba 0x30000000 y la
      * reserva fallo porque ese rango ya estaba ocupado en el vspace de orch. */
     void *res_va = NULL;
-    reservation_t res = vspace_reserve_range(vs, 4096, seL4_ReadWrite, 1, &res_va);
+    reservation_t res = vspace_reserve_range(vs, 4096, sot_ReadWrite, 1, &res_va);
     if (!res.res || !res_va) { printf("[diag-rights] reserve fallo · omitido\n"); return; }
-    const seL4_Word DIAG_VA = (seL4_Word)res_va;
+    const sot_Word DIAG_VA = (sot_Word)res_va;
 
-    seL4_CPtr fr = frame.cptr;
-    int e0 = seL4_X86_Page_Map(fr, vspace_get_root(vs), DIAG_VA,
-                               seL4_ReadWrite, seL4_X86_Default_VMAttributes);
+    sot_CPtr fr = frame.cptr;
+    int e0 = sot_X86_Page_Map(fr, vspace_get_root(vs), DIAG_VA,
+                               sot_ReadWrite, sot_X86_Default_VMAttributes);
     if (e0) { printf("[diag-rights] Page_Map(RW) err=%d · omitido\n", e0); return; }
 
     volatile unsigned *p = (volatile unsigned *)DIAG_VA;
@@ -111,8 +111,8 @@ void orch_page_rights_diag(void)
            (unsigned long)DIAG_VA, *p);
 
     /* 2 · re-mapear SOLO LECTURA, igual que "the mprotect idiom" del arbol */
-    int err = seL4_X86_Page_Map(fr, vspace_get_root(vs), DIAG_VA,
-                                seL4_CanRead, seL4_X86_Default_VMAttributes);
+    int err = sot_X86_Page_Map(fr, vspace_get_root(vs), DIAG_VA,
+                                sot_CanRead, sot_X86_Default_VMAttributes);
     printf("[diag-rights] Page_Map(CanRead) SOBRE MAPEADA · err=%d\n", err);
 
     /* 3 · la prueba · si esto imprime, los derechos no se aplicaron */
@@ -121,16 +121,16 @@ void orch_page_rights_diag(void)
            "· LOS DERECHOS NO SE APLICAN\n", *p);
 
     /* 4 · y ahora la variante correcta segun el idioma de shm_pool.c:
-     *     restringir en la CAP (cnode_copy con seL4_CanRead) y mapear ESA. */
+     *     restringir en la CAP (cnode_copy con sot_CanRead) y mapear ESA. */
     {
         cspacepath_t src, dst;
         vka_cspace_make_path(vka, fr, &src);
         if (vka_cspace_alloc_path(vka, &dst) == 0 &&
-            vka_cnode_copy(&dst, &src, seL4_CanRead) == 0) {
-            (void)seL4_X86_Page_Unmap(fr);
-            int e2 = seL4_X86_Page_Map(dst.capPtr, vspace_get_root(vs),
-                                       DIAG_VA, seL4_CanRead,
-                                       seL4_X86_Default_VMAttributes);
+            vka_cnode_copy(&dst, &src, sot_CanRead) == 0) {
+            (void)sot_X86_Page_Unmap(fr);
+            int e2 = sot_X86_Page_Map(dst.capPtr, vspace_get_root(vs),
+                                       DIAG_VA, sot_CanRead,
+                                       sot_X86_Default_VMAttributes);
             printf("[diag-rights] Page_Map(cap RESTRINGIDA) · err=%d\n", e2);
             *p = 0xBEEF;
             printf("[diag-rights] ESCRITURA PASO con cap restringida · lee 0x%x "

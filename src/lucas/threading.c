@@ -5,7 +5,7 @@
  *
  *   1. Futex waiter queue · enqueue / dequeue by userspace address.
  *      Bounded array (state.futex_waiters[32]).  enqueue saves a reply
- *      cap so a later FUTEX_WAKE can seL4_Send to it.
+ *      cap so a later FUTEX_WAKE can sot_Send to it.
  *
  *      PR 12 widened the queue to 32 slots (was 16 · too tight for
  *      pthread_cond_broadcast with 3+ waiters), added a per-waiter
@@ -30,9 +30,9 @@
 #include <lucas/linux_abi.h>
 #include <lucas/clock.h>
 #include <orch/sotbox.h>
-#include <sel4/sel4.h>
-#include <sel4utils/api.h>
-#include <sel4utils/mapping.h>
+#include <sotapi/sotapi.h>
+#include <sotutils/api.h>
+#include <sotutils/mapping.h>
 #include <vka/object.h>
 #include <vka/capops.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
@@ -62,7 +62,7 @@
  * defined, and that the bounds in this file (literal 8 / 16) match the
  * actual array sizes declared in state.h.
  *
- * PR 13 · thread_list[] is now a struct array (was bare seL4_CPtr[8]) so
+ * PR 13 · thread_list[] is now a struct array (was bare sot_CPtr[8]) so
  * each slot also carries procd_tid / robust_list_head / clear_tid_ptr.
  * The 8-slot bound stays the same so the IPC-buffer stride below (and
  * the n_threads <= 8 fast path) continues to apply.  The "aligned to 8
@@ -107,7 +107,7 @@ _Static_assert((sizeof(((lucas_state_t *)0)->futex_waiters) /
  * in between. */
 #define CAPTRACE(cap, site)                                                    \
     printf("[captrace] %s cap=0x%lx%s\n", (site), (unsigned long)(cap),         \
-           ((cap) == 0 || (cap) == (seL4_CPtr)-1) ? "  <<< BAD" : "")
+           ((cap) == 0 || (cap) == (sot_CPtr)-1) ? "  <<< BAD" : "")
 
 static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc);
 
@@ -125,21 +125,21 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
 static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc) {
     if (!st->futex_waiters[i].in_use) return 0;
 
-    seL4_CPtr cap = st->futex_waiters[i].reply_cap;
+    sot_CPtr cap = st->futex_waiters[i].reply_cap;
 
     /* Look up the waiter's logical sotbox state via slot table.
      *
      * PR 12 · the TCB register fixup below (rax=0, rip+=2) is only
      * applied when the waiter is a SINGLE-THREADED sotbox (n_threads
      * == 0).  In single-thread mode `waiter->client_tcb` IS the
-     * waiter's TCB and the fixup matches the seL4_Send unblock path.
+     * waiter's TCB and the fixup matches the sot_Send unblock path.
      *
      * In multi-thread mode (n_threads > 0, e.g. procd-cond-test or any
      * pthread_cond_broadcast) ALL threads share the same lucas_state ·
      * `waiter->client_tcb` is the PARENT's TCB, NOT the worker's TCB
      * that's actually parked.  The worker's reply cap (saved at
      * FUTEX_WAIT enqueue time) targets the correct TCB, so the
-     * subsequent seL4_Send already handles rip/rax for the receiver.
+     * subsequent sot_Send already handles rip/rax for the receiver.
      * Doing the register fixup on the parent's TCB at this moment
      * corrupts the parent's running state (the main thread that just
      * called WAKE) and prevents post-wake forward progress.
@@ -157,20 +157,20 @@ static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc) {
          * NOT client_tcb (the main thread).
          *
          * This MUST run in multi-thread mode too: the old code skipped it for
-         * n_threads>0 and relied on the bare seL4_Send below to resume the
+         * n_threads>0 and relied on the bare sot_Send below to resume the
          * thread "unchanged" so it re-executes the syscall — but a bare fault
          * reply does NOT restore the GP registers, so the woken thread came
          * back with rsp=0 and faulted on its next `call` (the GTK3 pthread
          * wall: a worker WAKEs the main thread → main resumed rsp=0 → VMFault).
          * Writing the full register set here (as the single-thread path always
          * did) is what makes the resume correct. */
-        seL4_CPtr ptcb = st->futex_waiters[i].parked_tcb;
+        sot_CPtr ptcb = st->futex_waiters[i].parked_tcb;
         if (!ptcb) ptcb = waiter->client_tcb;   /* legacy entries / single-thread */
-        seL4_UserContext regs;
+        sot_UserContext regs;
         CAPTRACE(ptcb, "futex_wake_slot/ReadRegisters(parked_tcb)");
-        int rerr = seL4_TCB_ReadRegisters(ptcb, false, 0, 18, &regs);
+        int rerr = sot_TCB_ReadRegisters(ptcb, false, 0, 18, &regs);
         if (rerr == 0) {
-            regs.rax = (seL4_Word)rc;
+            regs.rax = (sot_Word)rc;
             regs.rip += 2;
             regs.rcx = regs.rip;
             regs.r11 = regs.rflags;
@@ -180,7 +180,7 @@ static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc) {
                    (unsigned long)regs.rax,
                    (unsigned long)regs.rip);
 #endif
-            seL4_TCB_WriteRegisters(ptcb, false, 0, 18, &regs);
+            sot_TCB_WriteRegisters(ptcb, false, 0, 18, &regs);
         }
         /* Restore state machine.
          *
@@ -205,7 +205,7 @@ static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc) {
     CAPTRACE(cap, "futex_wake_slot/Send");
     /* Teorema 1a · el chequeo va pegado al Send, sin nada en el medio. */
     SOTOS_ASSERT_CAP_LIVE(st, cap, "futex_wake_slot/Send");
-    seL4_Send(cap, seL4_MessageInfo_new(0, 0, 0, 0));
+    sot_Send(cap, sot_MessageInfo_new(0, 0, 0, 0));
 
     /* Free the cslot we minted for SaveCaller. */
     sotos_cap_release(st, cap, "futex_wake_slot/free");
@@ -234,7 +234,7 @@ static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc) {
  * Used by the FUTEX_WAIT park to detect the allocator handing out a slot that
  * is still in use — see the call site for why this is checked rather than
  * inferred from log ordering. */
-int lucas_futex_cap_already_parked(lucas_state_t *st, seL4_CPtr cap)
+int lucas_futex_cap_already_parked(lucas_state_t *st, sot_CPtr cap)
 {
     if (!st || cap == 0) return 0;
     for (int i = 0; i < LUCAS_FUTEX_WAITERS_MAX; ++i)
@@ -244,8 +244,8 @@ int lucas_futex_cap_already_parked(lucas_state_t *st, seL4_CPtr cap)
 }
 
 int lucas_futex_enqueue(lucas_state_t *st, uint64_t uaddr,
-                        seL4_CPtr reply_cap, int owner_slot,
-                        uint32_t bitset, seL4_CPtr parked_tcb,
+                        sot_CPtr reply_cap, int owner_slot,
+                        uint32_t bitset, sot_CPtr parked_tcb,
                         uint64_t deadline_ms) {
     if (bitset == 0) bitset = ~(uint32_t)0;
     for (int i = 0; i < LUCAS_FUTEX_WAITERS_MAX; ++i) {
@@ -538,7 +538,7 @@ void lucas_walk_robust_list(lucas_state_t *st, uint64_t head_ptr,
  * write 0 to clear_tid_ptr and wake the joiner blocked on it, suspend, announce
  * to procd, free the slot.  Returns 1 if a thread was retired. */
 
-int lucas_thread_exit_one(lucas_state_t *st, seL4_CPtr tcb) {
+int lucas_thread_exit_one(lucas_state_t *st, sot_CPtr tcb) {
     if (!st || tcb == 0) return 0;
     for (int i = 0; i < LUCAS_MAX_THREADS; ++i) {
         if (st->thread_list[i].tcb != tcb) continue;
@@ -559,11 +559,11 @@ int lucas_thread_exit_one(lucas_state_t *st, seL4_CPtr tcb) {
         }
 
         CAPTRACE(tcb, "exit_one/TCB_Suspend");
-        (void)seL4_TCB_Suspend(tcb);
+        (void)sot_TCB_Suspend(tcb);
 
         if (st->procd_slot != 0 && pd_tid != 0) {
             extern int orch_procd_thread_exit(uint32_t caller_slot, uint32_t tid);
-            CAPTRACE((seL4_CPtr)st->procd_slot, "exit_one/procd_thread_exit(slot)");
+            CAPTRACE((sot_CPtr)st->procd_slot, "exit_one/procd_thread_exit(slot)");
             (void)orch_procd_thread_exit(st->procd_slot, pd_tid);
         }
         st->thread_list[i].tcb              = 0;
@@ -583,7 +583,7 @@ int lucas_thread_exit_one(lucas_state_t *st, seL4_CPtr tcb) {
 
 void lucas_threads_suspend_all(lucas_state_t *st) {
     for (int i = 0; i < LUCAS_MAX_THREADS; ++i) {
-        seL4_CPtr t = st->thread_list[i].tcb;
+        sot_CPtr t = st->thread_list[i].tcb;
         if (t == 0) continue;
 
         /* PR 13 · walk this thread's robust list BEFORE suspending so any
@@ -614,7 +614,7 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
             (void)lucas_futex_wake_bitset(st, ctp, 1, ~0u);
         }
 
-        int err = seL4_TCB_Suspend(t);
+        int err = sot_TCB_Suspend(t);
         if (err) {
             printf("[lucas] threads_suspend_all: TCB_Suspend(cap=%lu) failed err=%d\n",
                    (unsigned long)t, err);
@@ -692,12 +692,12 @@ int64_t lucas_thread_clone(lucas_state_t *st,
         printf("[clone] vka_alloc_tcb failed err=%d · -ENOMEM\n", err);
         return -(int64_t)12;  /* -ENOMEM */
     }
-    seL4_CPtr new_tcb = tcb_obj.cptr;
+    sot_CPtr new_tcb = tcb_obj.cptr;
 
     /* M2-bug-1 · allocate a DEDICATED IPC buffer frame for the new TCB
      * and map it into the shared client vspace at a distinct vaddr.
      * Mirror lucas_client_setup: 4 KiB frame (12-bit size_bits) +
-     * sel4utils_map_page_leaky.
+     * sotutils_map_page_leaky.
      *
      * Previously this path reused the parent's IPC buffer
      * (st->client_ipc_buffer_frame @ 0x7ffff1000000), which is unsafe as
@@ -712,7 +712,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
         vka_free_object(st->vka, &tcb_obj);
         return -(int64_t)12;
     }
-    seL4_CPtr ipc_frame_cap = ipc_frame_obj.cptr;
+    sot_CPtr ipc_frame_cap = ipc_frame_obj.cptr;
 
     /* Index the IPC buffer by the SLOT, never by the thread COUNT.
      *
@@ -734,9 +734,9 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     }
     uintptr_t ipc_vaddr =
         THREAD_IPC_BASE + (uintptr_t)slot_idx * THREAD_IPC_STRIDE;
-    err = sel4utils_map_page_leaky(st->vka, st->client_vspace,
+    err = sotutils_map_page_leaky(st->vka, st->client_vspace,
                                     ipc_frame_cap, (void *)ipc_vaddr,
-                                    seL4_ReadWrite, 1);
+                                    sot_ReadWrite, 1);
     if (err) {
         printf("[clone] IPC buffer map at 0x%lx failed err=%d\n",
                (unsigned long)ipc_vaddr, err);
@@ -748,14 +748,14 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     /* Configure: share parent's CSpace + VSpace, but bind a PRIVATE
      * IPC buffer.  Mirror lucas_client_setup: skip (64 - 4) bits for a
      * 4-bit CNode. */
-    seL4_Word cspace_root_data = api_make_guard_skip_word(seL4_WordBits - 4);
+    sot_Word cspace_root_data = api_make_guard_skip_word(sot_WordBits - 4);
 
-    err = seL4_TCB_Configure(new_tcb,
+    err = sot_TCB_Configure(new_tcb,
                               /* fault_ep slot in client CSpace */ 1,
                               st->client_cnode,
                               cspace_root_data,
                               st->client_vspace,
-                              seL4_NilData,
+                              sot_NilData,
                               ipc_vaddr,
                               ipc_frame_cap);
     if (err) {
@@ -768,9 +768,9 @@ int64_t lucas_thread_clone(lucas_state_t *st,
         return -(int64_t)5;  /* -EIO */
     }
 
-    err = seL4_TCB_SetPriority(new_tcb,
-                                simple_get_init_cap(st->simple, seL4_CapInitThreadTCB),
-                                seL4_MaxPrio);
+    err = sot_TCB_SetPriority(new_tcb,
+                                simple_get_init_cap(st->simple, sot_CapInitThreadTCB),
+                                sot_MaxPrio);
     if (err) {
         printf("[clone] SetPriority failed err=%d · non-fatal\n", err);
     }
@@ -789,10 +789,10 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * dispatch (matched by SP); use it so the child resumes at the caller's
      * actual __clone tail (`pop rdi; call *r9`), exactly like a main-thread
      * clone.  Fall back to client_tcb for the single-thread / unset case. */
-    seL4_CPtr caller_tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
-    seL4_UserContext p_regs;
-    err = seL4_TCB_ReadRegisters(caller_tcb, false, 0,
-                                  sizeof(p_regs)/sizeof(seL4_Word), &p_regs);
+    sot_CPtr caller_tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    sot_UserContext p_regs;
+    err = sot_TCB_ReadRegisters(caller_tcb, false, 0,
+                                  sizeof(p_regs)/sizeof(sot_Word), &p_regs);
     if (err) {
         printf("[clone] ReadRegisters(parent) failed err=%d\n", err);
         vka_free_object(st->vka, &ipc_frame_obj);
@@ -819,11 +819,11 @@ int64_t lucas_thread_clone(lucas_state_t *st,
          * had pushed a return address.  Get this wrong and nothing fails in
          * the prologue: it fails at the first SSE instruction, far away. */
         memset(&p_regs, 0, sizeof(p_regs));
-        p_regs.rip = (seL4_Word)start->entry;
-        p_regs.rcx = (seL4_Word)start->arg;
-        p_regs.rdx = (seL4_Word)start->arg2;
-        p_regs.rsp = (seL4_Word)((start->stack_top & ~(uint64_t)0xF) - 8);
-        p_regs.gs_base = (seL4_Word)start->gs_base;
+        p_regs.rip = (sot_Word)start->entry;
+        p_regs.rcx = (sot_Word)start->arg;
+        p_regs.rdx = (sot_Word)start->arg2;
+        p_regs.rsp = (sot_Word)((start->stack_top & ~(uint64_t)0xF) - 8);
+        p_regs.gs_base = (sot_Word)start->gs_base;
         p_regs.rflags = 0x202;
     } else {
         /* The new thread runs the caller's post-syscall code path with
@@ -832,7 +832,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
         p_regs.rip = p_regs.rip + 2;   /* skip `syscall` */
         p_regs.rcx = p_regs.rip;
         p_regs.r11 = p_regs.rflags;
-        if (newsp) p_regs.rsp = (seL4_Word)newsp;
+        if (newsp) p_regs.rsp = (sot_Word)newsp;
     }
 
 #ifdef LUCAS_TRACE_L2_WR
@@ -841,8 +841,8 @@ int64_t lucas_thread_clone(lucas_state_t *st,
            (unsigned long)p_regs.rax,
            (unsigned long)p_regs.rip);
 #endif
-    err = seL4_TCB_WriteRegisters(new_tcb, false, 0,
-                                   sizeof(p_regs)/sizeof(seL4_Word), &p_regs);
+    err = sot_TCB_WriteRegisters(new_tcb, false, 0,
+                                   sizeof(p_regs)/sizeof(sot_Word), &p_regs);
     if (err) {
         printf("[clone] WriteRegisters(new) failed err=%d\n", err);
         vka_free_object(st->vka, &ipc_frame_obj);
@@ -852,7 +852,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
 
     /* If CLONE_SETTLS, set the new TCB's FS base to `tls`. */
     if (tls) {
-        int terr = seL4_TCB_SetTLSBase(new_tcb, tls);
+        int terr = sot_TCB_SetTLSBase(new_tcb, tls);
         if (terr) {
             printf("[clone] SetTLSBase(tls=0x%lx) failed err=%d · continuing\n",
                    (unsigned long)tls, terr);
@@ -876,8 +876,8 @@ int64_t lucas_thread_clone(lucas_state_t *st,
          * hilo.  Tambien fail-closed: un hilo NT32 sin su modo es peor que
          * ninguno. */
         if (!ferr && start && start->tcb_flags) {
-            seL4_Word f = seL4_TCBFlag_linuxABI | (seL4_Word)start->tcb_flags;
-            ferr = seL4_TCB_SetFlags(new_tcb, 0, f).error;
+            sot_Word f = sot_TCBFlag_linuxABI | (sot_Word)start->tcb_flags;
+            ferr = sot_TCB_SetFlags(new_tcb, 0, f).error;
             if (ferr) printf("[clone] SetFlags(0x%lx) failed err=%d on child tcb\n",
                              (unsigned long)f, ferr);
         }
@@ -890,7 +890,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     }
 
     /* Resume the new TCB. */
-    int rerr = seL4_TCB_Resume(new_tcb);
+    int rerr = sot_TCB_Resume(new_tcb);
     if (rerr) {
         printf("[clone] TCB_Resume failed err=%d\n", rerr);
         vka_free_object(st->vka, &ipc_frame_obj);

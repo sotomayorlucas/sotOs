@@ -6,17 +6,17 @@
 #include <stdio.h>
 #include <string.h>
 
-_Static_assert(sizeof(orch_sotfs_path_req_t) % sizeof(seL4_Word) == 0,
+_Static_assert(sizeof(orch_sotfs_path_req_t) % sizeof(sot_Word) == 0,
     "path requests must occupy whole message words");
-_Static_assert(sizeof(orch_sotfs_install_req_t) % sizeof(seL4_Word) == 0,
+_Static_assert(sizeof(orch_sotfs_install_req_t) % sizeof(sot_Word) == 0,
     "install requests must occupy whole message words");
-_Static_assert(sizeof(orch_sotfs_read_at_req_t) % sizeof(seL4_Word) == 0,
+_Static_assert(sizeof(orch_sotfs_read_at_req_t) % sizeof(sot_Word) == 0,
     "read requests must occupy whole message words");
-_Static_assert(sizeof(orch_sotfs_ls_reply_t) % sizeof(seL4_Word) == 0,
+_Static_assert(sizeof(orch_sotfs_ls_reply_t) % sizeof(sot_Word) == 0,
     "directory replies must occupy whole message words");
-_Static_assert(sizeof(orch_sotfs_cat_reply_t) % sizeof(seL4_Word) == 0,
+_Static_assert(sizeof(orch_sotfs_cat_reply_t) % sizeof(sot_Word) == 0,
     "file replies must occupy whole message words");
-_Static_assert(sizeof(orch_sotfs_read_at_reply_t) % sizeof(seL4_Word) == 0,
+_Static_assert(sizeof(orch_sotfs_read_at_reply_t) % sizeof(sot_Word) == 0,
     "read replies must occupy whole message words");
 
 static int
@@ -114,16 +114,16 @@ graph_path(const char *path)
 }
 
 /* Missing request words remain zero. Copy through words without aliasing the
- * request structure as a seL4_Word array. Every request begins with path[128]. */
+ * request structure as a sot_Word array. Every request begins with path[128]. */
 static void
-decode_request(void *request, size_t size, seL4_Word request_words)
+decode_request(void *request, size_t size, sot_Word request_words)
 {
 	memset(request, 0, size);
-	size_t words = size / sizeof(seL4_Word);
+	size_t words = size / sizeof(sot_Word);
 	if (request_words < words)
 		words = request_words;
 	for (size_t i = 0; i < words; i++) {
-		seL4_Word word = seL4_GetMR(i);
+		sot_Word word = sot_GetMR(i);
 		memcpy((char *)request + i * sizeof(word), &word, sizeof(word));
 	}
 	((char *)request)[ORCH_SOTFS_PATH_MAX - 1] = '\0';
@@ -132,25 +132,25 @@ decode_request(void *request, size_t size, seL4_Word request_words)
 static void
 reply_data(const void *data, size_t size)
 {
-	size_t words = size / sizeof(seL4_Word);
+	size_t words = size / sizeof(sot_Word);
 	for (size_t i = 0; i < words; i++) {
-		seL4_Word word;
+		sot_Word word;
 		memcpy(
 		    &word, (const char *)data + i * sizeof(word), sizeof(word));
-		seL4_SetMR(i, word);
+		sot_SetMR(i, word);
 	}
-	seL4_Reply(seL4_MessageInfo_new(0, 0, 0, words));
+	sot_Reply(sot_MessageInfo_new(0, 0, 0, words));
 }
 
 static void
 reply_status(int rc)
 {
-	seL4_SetMR(0, (seL4_Word)rc);
-	seL4_Reply(seL4_MessageInfo_new(rc != 0 ? 1 : 0, 0, 0, 1));
+	sot_SetMR(0, (sot_Word)rc);
+	sot_Reply(sot_MessageInfo_new(rc != 0 ? 1 : 0, 0, 0, 1));
 }
 
 static void
-handle_list(seL4_Word words)
+handle_list(sot_Word words)
 {
 	orch_sotfs_path_req_t req;
 	decode_request(&req, sizeof(req), words);
@@ -175,7 +175,7 @@ handle_list(seL4_Word words)
 }
 
 static void
-handle_cat(seL4_Word words)
+handle_cat(sot_Word words)
 {
 	orch_sotfs_path_req_t req;
 	decode_request(&req, sizeof(req), words);
@@ -193,7 +193,7 @@ handle_cat(seL4_Word words)
 }
 
 static void
-handle_install(seL4_Word words)
+handle_install(sot_Word words)
 {
 	orch_sotfs_install_req_t req;
 	decode_request(&req, sizeof(req), words);
@@ -211,7 +211,7 @@ handle_install(seL4_Word words)
 }
 
 static void
-handle_write(seL4_Word words)
+handle_write(sot_Word words)
 {
 	orch_sotfs_write_at_req_t req;
 	decode_request(&req, sizeof(req), words);
@@ -219,7 +219,7 @@ handle_write(seL4_Word words)
 	 * protocol forwards this field unchanged; it is not a general VFS API. */
 	int rc = lucas_sotfs_write_at(
 	    req.path, req.offset, req.data, req.len, req.truncate);
-	seL4_Reply(seL4_MessageInfo_new((unsigned)(rc < 0 ? -rc : 0), 0, 0, 0));
+	sot_Reply(sot_MessageInfo_new((unsigned)(rc < 0 ? -rc : 0), 0, 0, 0));
 	printf(
 	    "[orch] sotShell SOTFS_WRITE_AT path=%s off=%u len=%u trunc=%u rc=%d\n",
 	    req.path,
@@ -230,7 +230,7 @@ handle_write(seL4_Word words)
 }
 
 static void
-handle_read(seL4_Word words)
+handle_read(sot_Word words)
 {
 	orch_sotfs_read_at_req_t req;
 	decode_request(&req, sizeof(req), words);
@@ -253,7 +253,7 @@ handle_read(seL4_Word words)
 }
 
 static void
-handle_mkdir(seL4_Word words)
+handle_mkdir(sot_Word words)
 {
 	orch_sotfs_path_req_t req;
 	decode_request(&req, sizeof(req), words);
@@ -263,7 +263,7 @@ handle_mkdir(seL4_Word words)
 }
 
 static void
-handle_unlink(seL4_Word words)
+handle_unlink(sot_Word words)
 {
 	orch_sotfs_path_req_t req;
 	decode_request(&req, sizeof(req), words);
@@ -273,7 +273,7 @@ handle_unlink(seL4_Word words)
 }
 
 int
-orch_operator_fs_dispatch(seL4_Word op, seL4_Word request_words)
+orch_operator_fs_dispatch(sot_Word op, sot_Word request_words)
 {
 	switch (op) {
 	case ORCH_OP_SOTFS_LS:

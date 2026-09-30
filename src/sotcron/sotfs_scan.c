@@ -1,9 +1,9 @@
 /* sotOs · sotcron · F_persistence path-pattern stub registration ·  · PR 9.
  *
  * Mirror of PR 8 sotinit pattern (sotinit/sotfs_scan.c · sotinit_sotfs_scan_now):
- * orch's main listen EP is captive in seL4_Recv(shell_ep) for the entire
+ * orch's main listen EP is captive in sot_Recv(shell_ep) for the entire
  * sotShell-active window · sotShell has no `quit` opcode yet · so a
- * seL4_Call from sotcron→orch's F_PERSIST_STAT dispatcher would block
+ * sot_Call from sotcron→orch's F_PERSIST_STAT dispatcher would block
  * indefinitely.  Live IPC is a  follow-up once sotShell grows a quit
  * path (or a post-shell rescan context exists).
  *
@@ -88,8 +88,8 @@ int sotcron_sotfs_scan_now(void) {
         /* Boot-time audit emit · one per F_persistence timer arming.
          *
          * BLOCKER · we cannot call sotos_audit_emit here.  That helper
-         * does a seL4_Call into orch's audit-receive EP, but orch's main
-         * listen loop is captive in an INNER seL4_Recv(shell_ep) for the
+         * does a sot_Call into orch's audit-receive EP, but orch's main
+         * listen loop is captive in an INNER sot_Recv(shell_ep) for the
          * entire sotShell-active window (sotShell has no `quit` opcode ·
          *  follow-up).  The Call blocks indefinitely, which strands
          * sotcron's boot pass before `polling loop entering` and stops

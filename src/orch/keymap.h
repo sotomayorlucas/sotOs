@@ -4,7 +4,7 @@
 #ifndef ORCH_KEYMAP_H
 #define ORCH_KEYMAP_H
 #include <stdint.h>
-#include <sel4utils/vspace.h>
+#include <sotutils/vspace.h>
 int       orch_keymap_init(const uint8_t *blob, uint32_t len);
 uintptr_t orch_keymap_map_view(vspace_t *cv, uintptr_t base, uint32_t *size);
 uint32_t  orch_keymap_checksum(void);

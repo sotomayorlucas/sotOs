@@ -6,7 +6,7 @@
  * forjable: un cliente solo puede invocar caps que él tiene legítimamente
  * en su CSpace.
  *
- * El opcode de la operación va en seL4_MessageInfo_get_label.
+ * El opcode de la operación va en sot_MessageInfo_get_label.
  * Los argumentos van en message registers (MRs).
  *
  * Mapeo a la spec formal (formal/tla/STO.tla):
@@ -36,7 +36,7 @@ enum sto_op {
     STO_OP_UNWRAP   = 7,
     STO_OP_INVOKE   = 8,
     /* Benchmark ping · the micro_baseline harness sends this to measure pure
-     * seL4_Call→reply IPC roundtrip cost.  The server replies STO_OK
+     * sot_Call→reply IPC roundtrip cost.  The server replies STO_OK
      * immediately and SILENTLY (no per-call print → no serial flood, and the
      * timed path is pure IPC, not IPC+printf).  Value matches the harness's
      * literal BASELINE_INVALID_OP (0xFFFF). */

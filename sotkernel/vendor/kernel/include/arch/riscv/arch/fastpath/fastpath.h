@@ -80,7 +80,7 @@ compile_assert(n_msgRegisters_eq_4, n_msgRegisters == 4)
 static inline int
 fastpath_mi_check(word_t msgInfo)
 {
-    return (msgInfo & MASK(seL4_MsgLengthBits + seL4_MsgExtraCapBits)) > 4;
+    return (msgInfo & MASK(sot_MsgLengthBits + sot_MsgExtraCapBits)) > 4;
 }
 
 static inline void fastpath_copy_mrs(word_t length, tcb_t *src, tcb_t *dest)

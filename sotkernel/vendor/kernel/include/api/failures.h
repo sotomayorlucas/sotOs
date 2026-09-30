@@ -7,8 +7,8 @@
 #pragma once
 
 #include <types.h>
-#include <sel4/errors.h>
-#include <sel4/constants.h>
+#include <sotapi/errors.h>
+#include <sotapi/constants.h>
 /* These datatypes differ markedly from haskell, due to the
  * different implementation of the various fault monads */
 
@@ -45,6 +45,6 @@ typedef struct debug_syscall_error debug_syscall_error_t;
 extern debug_syscall_error_t current_debug_error;
 #endif
 extern lookup_fault_t current_lookup_fault;
-extern seL4_Fault_t current_fault;
+extern sot_Fault_t current_fault;
 extern syscall_error_t current_syscall_error;
 

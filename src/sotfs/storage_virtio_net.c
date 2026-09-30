@@ -35,19 +35,19 @@
  *   Phase B: map ALL frames into orch's address space.
  * -------------------------------------------------------------------------
  */
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sel4utils/mapping.h>      /* sel4utils_map_page */
-#include <sel4utils/process.h>      /* SEL4UTILS_PD_SLOT */
+#include <sotutils/mapping.h>      /* sotutils_map_page */
+#include <sotutils/process.h>      /* SOTUTILS_PD_SLOT */
 #include <vka/vka.h>
 #include <vka/object.h>
 extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-packet spam) */
 
 extern uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev,
                                          uint8_t func, uint8_t off);
-extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
+extern sot_CPtr orch_io_cap_for_port(uint16_t port);
 extern vka_t    *orch_vka(void);
 
 #define VIRTIO_VENDOR_ID    0x1AF4
@@ -157,28 +157,28 @@ static uint16_t g_vn_iobase = 0;
 static uint8_t  g_vn_mac[6] = {0};
 
 static void vn_out8(uint16_t off, uint8_t v) {
-    seL4_X86_IOPort_Out8(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
+    sot_X86_IOPort_Out8(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
 }
 static void vn_out16(uint16_t off, uint16_t v) {
-    seL4_X86_IOPort_Out16(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
+    sot_X86_IOPort_Out16(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
 }
 static void vn_out32(uint16_t off, uint32_t v) {
-    seL4_X86_IOPort_Out32(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
+    sot_X86_IOPort_Out32(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
 }
 static uint8_t vn_in8(uint16_t off) {
-    seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)),
+    sot_X86_IOPort_In8_t r = sot_X86_IOPort_In8(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)),
                                                     (uint16_t)(g_vn_iobase + off));
     return r.error ? 0xFFu : (uint8_t)r.result;
 }
 static uint16_t vn_in16(uint16_t off) {
-    seL4_X86_IOPort_In16_t r = seL4_X86_IOPort_In16(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)),
+    sot_X86_IOPort_In16_t r = sot_X86_IOPort_In16(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)),
                                                       (uint16_t)(g_vn_iobase + off));
     return r.error ? 0xFFFFu : (uint16_t)r.result;
 }
 
 /* IRQ-driven RX · read the legacy ISR status register (BAR0+0x13).  The READ
  * itself deasserts the device's level-triggered INTx line (virtio legacy spec),
- * so the orch IRQ handler MUST call this before seL4_IRQHandler_Ack — otherwise
+ * so the orch IRQ handler MUST call this before sot_IRQHandler_Ack — otherwise
  * the line stays high and the IRQ re-fires immediately (storm).  Returns the ISR
  * bits: 0x1 = used-ring progressed (RX/TX), 0x2 = config changed.  Returns 0 if
  * the device isn't initialised (g_vn_iobase==0) so a stray early call is inert. */
@@ -241,12 +241,12 @@ int virtio_net_init_queues(void)
      * Prevents PT-object allocations from interleaving with frame
      * allocations and breaking contiguity / paddr expectations. */
     for (int i = 0; i < VNET_TOTAL_FRAMES; ++i) {
-        int err = vka_alloc_frame(vka, seL4_PageBits, &g_vnet_objs[i]);
+        int err = vka_alloc_frame(vka, sot_PageBits, &g_vnet_objs[i]);
         if (err) {
             printf("[virtio-net] vka_alloc_frame[%d] failed (err=%d)\n", i, err);
             return -1;
         }
-        seL4_X86_Page_GetAddress_t pa = seL4_X86_Page_GetAddress(g_vnet_objs[i].cptr);
+        sot_X86_Page_GetAddress_t pa = sot_X86_Page_GetAddress(g_vnet_objs[i].cptr);
         if (pa.error) {
             printf("[virtio-net] Page_GetAddress[%d] failed (err=%d)\n", i, pa.error);
             return -1;
@@ -273,11 +273,11 @@ int virtio_net_init_queues(void)
     for (int i = 0; i < VNET_TOTAL_FRAMES; ++i) {
         vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
         int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        int err = sel4utils_map_page(vka,
-                                      SEL4UTILS_PD_SLOT,
+        int err = sotutils_map_page(vka,
+                                      SOTUTILS_PD_SLOT,
                                       g_vnet_objs[i].cptr,
                                       (void *)vaddr,
-                                      seL4_AllRights,
+                                      sot_AllRights,
                                       1 /* cacheable */,
                                       paging, &npaging);
         if (err) {

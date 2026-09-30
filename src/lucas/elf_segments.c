@@ -1,12 +1,12 @@
 /*
  * sotOs · LUCAS L1 · ELF segment mapping into client vspace.
  *
- * Uses sel4utils_elf_load (seL4_libs libsel4utils) which handles page
+ * Uses sotutils_elf_load (sot_libs libsotutils) which handles page
  * reservation, frame allocation, and data copy via the loader vspace.
  *
- * API divergence from plan: plan referenced sel4utils_copy_data_to_vspace
+ * API divergence from plan: plan referenced sotutils_copy_data_to_vspace
  * and vspace_new_pages_at_vaddr(vspace, vaddr, n, bits, rights) – neither
- * exists with those signatures.  Replaced with sel4utils_elf_load which is
+ * exists with those signatures.  Replaced with sotutils_elf_load which is
  * the canonical high-level loader and already handles BSS zeroing.
  */
 
@@ -14,9 +14,9 @@
 #include "state.h"
 #include <lucas/vma_table.h>
 
-#include <sel4utils/elf.h>
-#include <sel4utils/vspace.h>
-#include <sel4utils/mapping.h>
+#include <sotutils/elf.h>
+#include <sotutils/vspace.h>
+#include <sotutils/mapping.h>
 #include <vspace/vspace.h>
 #include <elf/elf.h>
 #include <stdio.h>
@@ -60,20 +60,20 @@ int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes,
         return err;
     }
 
-    int num_regions = sel4utils_elf_num_regions(&elf);
-    printf("[lucas]   sel4utils_elf_load: %d PT_LOAD region(s)\n", num_regions);
+    int num_regions = sotutils_elf_num_regions(&elf);
+    printf("[lucas]   sotutils_elf_load: %d PT_LOAD region(s)\n", num_regions);
 
-    void *entry = sel4utils_elf_load(&st->client_vspace_abs,
+    void *entry = sotutils_elf_load(&st->client_vspace_abs,
                                       st->parent_vspace,
                                       st->vka,
                                       st->vka,
                                       &elf);
     if (entry == NULL) {
-        printf("[lucas]   sel4utils_elf_load failed\n");
+        printf("[lucas]   sotutils_elf_load failed\n");
         return -1;
     }
 
-    printf("[lucas]   sel4utils_elf_load ok · entry=%p\n", entry);
+    printf("[lucas]   sotutils_elf_load ok · entry=%p\n", entry);
 
     /* glibc-compat · record the program-header triple so stack_setup emits a
      * correct AT_PHNUM for STATIC binaries too.  musl-static tolerated AT_PHNUM=0
@@ -198,9 +198,9 @@ int lucas_verify_text_pages(struct lucas_state *st, const void *elf_bytes,
                            rc, c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7]);
                     printf("[doom-dbg]   0x400000 ctl(%d): %02x %02x %02x %02x (expect 7f 45 4c 46)\n",
                            rh, hdr[0],hdr[1],hdr[2],hdr[3]);
-                    seL4_CPtr cb = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
+                    sot_CPtr cb = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
                     uint64_t pab = 0;
-                    if (cb) { seL4_X86_Page_GetAddress_t r = seL4_X86_Page_GetAddress(cb);
+                    if (cb) { sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(cb);
                               if (!r.error) pab = (uint64_t)r.paddr; }
                     printf("[doom-dbg]   iter0 0x54b000 → cap=%lu paddr=0x%lx (end-of-verify prints 376/0x3158000)\n",
                            (unsigned long)cb, (unsigned long)pab);
@@ -213,9 +213,9 @@ int lucas_verify_text_pages(struct lucas_state *st, const void *elf_bytes,
      * the frame is overwritten externally later; different paddr => the
      * client vspace remapped that vaddr to another frame. */
     {
-        seL4_CPtr c = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
+        sot_CPtr c = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
         uint64_t pa = 0;
-        if (c) { seL4_X86_Page_GetAddress_t r = seL4_X86_Page_GetAddress(c);
+        if (c) { sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(c);
                  if (!r.error) pa = (uint64_t)r.paddr; }
         printf("[doom-dbg] %s paddr(0x54b000)=0x%lx cap=%lu\n",
                tag, (unsigned long)pa, (unsigned long)c);
@@ -293,15 +293,15 @@ int lucas_elf_reload_data(lucas_state_t *st,
         uintptr_t seg_end   = (seg_vaddr + memsz + 0xFFFUL) & ~0xFFFUL;
 
         for (uintptr_t pv = page_base; pv < seg_end; pv += 4096) {
-            seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
             if (!lucas_is_real_frame(frame)) {
                 printf("[execve] reload_data: no frame at 0x%lx\n",
                        (unsigned long)pv);
                 return -1;
             }
 
-            void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                                 frame, seL4_PageBits);
+            void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
+                                                 frame, sot_PageBits);
             if (!local) {
                 printf("[execve] reload_data: dup_and_map failed at 0x%lx\n",
                        (unsigned long)pv);
@@ -335,7 +335,7 @@ int lucas_elf_reload_data(lucas_state_t *st,
                     memset((uint8_t *)local + off_in_page, 0, len);
             }
 
-            sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+            sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
 
             /* UN execve REEMPLAZA LA IMAGEN · LOS PERMISOS VIEJOS NO SOBREVIVEN.
              *
@@ -350,9 +350,9 @@ int lucas_elf_reload_data(lucas_state_t *st,
              * y volvia a morir en el mismo lugar para siempre.  En Linux execve
              * entrega un espacio de direcciones nuevo; aca hay que devolverlo a
              * mano.  Un segmento PT_LOAD con PF_W arranca ESCRIBIBLE. */
-            (void)seL4_X86_Page_Map(frame, st->client_vspace, (seL4_Word)pv,
-                                    seL4_ReadWrite,
-                                    seL4_X86_Default_VMAttributes);
+            (void)sot_X86_Page_Map(frame, st->client_vspace, (sot_Word)pv,
+                                    sot_ReadWrite,
+                                    sot_X86_Default_VMAttributes);
         }
         /* Y la tabla de VMAs tambien: el RELRO de la imagen anterior seguia
          * anotado, y de ahi lo copiaba fork al siguiente hijo. */
@@ -373,14 +373,14 @@ int lucas_elf_reload_data(lucas_state_t *st,
  * N3/D1 · lucas_elf_load_at_base — map every PT_LOAD of elf_bytes at
  * (base + p_vaddr) into st->client_vspace_abs.
  *
- * sel4utils_elf_load maps 1-to-1 at the file vaddrs and asserts entry<4GB, so
+ * sotutils_elf_load maps 1-to-1 at the file vaddrs and asserts entry<4GB, so
  * it cannot place a PIE at a chosen base.  This loader reserves each segment's
  * page range at base+vaddr, allocates frames there, then copies file bytes via
- * a temporary loader-side mapping (sel4utils_dup_and_map).  seL4 hands out
+ * a temporary loader-side mapping (sotutils_dup_and_map).  seL4 hands out
  * zero'd frames, so BSS (memsz>filesz) needs no explicit zeroing.
  *
  * Rights: derived from p_flags (PF_W -> ReadWrite, else CanRead). They used to
- * be seL4_AllRights for every segment, which left a dynamic PIE's text
+ * be sot_AllRights for every segment, which left a dynamic PIE's text
  * writable and delegated W^X to the guest's own ld-musl. See the comment at the
  * reservation below for why narrowing is safe here and what it does NOT cover.
  */
@@ -432,9 +432,9 @@ int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
                i, (unsigned long)seg_vaddr, (unsigned long)filesz,
                (unsigned long)memsz, res_size / 4096);
 
-        /* RIGHTS FROM p_flags, not seL4_AllRights · §5g of docs/known-gaps.md.
+        /* RIGHTS FROM p_flags, not sot_AllRights · §5g of docs/known-gaps.md.
          *
-         * Every PT_LOAD used to be reserved seL4_AllRights, so a dynamic PIE's
+         * Every PT_LOAD used to be reserved sot_AllRights, so a dynamic PIE's
          * TEXT was writable and W^X was delegated to the guest's own ld-musl --
          * a guest that simply declines to mprotect keeps RWX text. The static
          * loader never had the hole, so the policy depended on which path the
@@ -447,7 +447,7 @@ int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
          * from one sotbox into the instructions another is executing.
          *
          * Safe to narrow because the child's mapping is NOT how the bytes get
-         * in: the loop below copies through sel4utils_dup_and_map, a separate
+         * in: the loop below copies through sotutils_dup_and_map, a separate
          * loader-side mapping of the same frame in orch's vspace. Nothing writes
          * through the child's view during load.
          *
@@ -455,7 +455,7 @@ int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
          * VMAttribute, not a cap right, so the no-execute half of W^X is a
          * separate change and is NOT claimed by this one. */
         const int seg_w = (ph[i].p_flags & 0x2 /* PF_W */) != 0;
-        seL4_CapRights_t seg_rights = seg_w ? seL4_ReadWrite : seL4_CanRead;
+        sot_CapRights_t seg_rights = seg_w ? sot_ReadWrite : sot_CanRead;
         reservation_t res = vspace_reserve_range_at(
             &st->client_vspace_abs, (void *)page_base, res_size,
             seg_rights, 1 /* cacheable */);
@@ -467,21 +467,21 @@ int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
 
         for (uintptr_t pv = page_base; pv < seg_end; pv += 4096) {
             int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
-                                                (void *)pv, 1, seL4_PageBits, res);
+                                                (void *)pv, 1, sot_PageBits, res);
             if (err) {
                 printf("[lucas] dyn seg %u · new_pages_at_vaddr(0x%lx) err=%d\n",
                        i, (unsigned long)pv, err);
                 return -1;
             }
 
-            seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
             if (!lucas_is_real_frame(frame)) {
                 printf("[lucas] dyn seg %u · no frame at 0x%lx\n",
                        i, (unsigned long)pv);
                 return -1;
             }
-            void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                                frame, seL4_PageBits);
+            void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
+                                                frame, sot_PageBits);
             if (!local) {
                 printf("[lucas] dyn seg %u · dup_and_map(0x%lx) failed\n",
                        i, (unsigned long)pv);
@@ -499,7 +499,7 @@ int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
                 memcpy((uint8_t *)local + off_in_page, src + off_in_file, len);
             }
 
-            sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+            sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
         }
     }
     printf("[lucas] dyn load complete · base=0x%lx\n", (unsigned long)base);

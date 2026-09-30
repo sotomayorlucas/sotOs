@@ -11,21 +11,21 @@
  * client exits.  Multi-sotBox concurrency (T7+) introduces a multi-
  * client fault loop.  For now (L3a-T6) one sotBox at a time is fine.
  *
- * The orchestrator is a child process spawned by sel4utils, NOT the
+ * The orchestrator is a child process spawned by sotutils, NOT the
  * root task.  It does NOT have a bootinfo frame.  Its CSpace is laid
- * out per the sel4utils enum:
- *   SEL4UTILS_CNODE_SLOT      = 1 (root CNode)
- *   SEL4UTILS_ENDPOINT_SLOT   = 2 (listen EP)
- *   SEL4UTILS_PD_SLOT         = 3 (own VSpace root / PML4)
- *   SEL4UTILS_ASID_POOL_SLOT  = 4 (ASID pool delegated from root)
- *   SEL4UTILS_TCB_SLOT        = 5 (own TCB)
- *   SEL4UTILS_FIRST_FREE      = 8 (start of allocman's free range)
+ * out per the sotutils enum:
+ *   SOTUTILS_CNODE_SLOT      = 1 (root CNode)
+ *   SOTUTILS_ENDPOINT_SLOT   = 2 (listen EP)
+ *   SOTUTILS_PD_SLOT         = 3 (own VSpace root / PML4)
+ *   SOTUTILS_ASID_POOL_SLOT  = 4 (ASID pool delegated from root)
+ *   SOTUTILS_TCB_SLOT        = 5 (own TCB)
+ *   SOTUTILS_FIRST_FREE      = 8 (start of allocman's free range)
  *
  * The orch allocman pool is 64 KiB.  We must NOT call
- * sel4utils_bootstrap_vspace_leaky (it creates many paging-structure
+ * sotutils_bootstrap_vspace_leaky (it creates many paging-structure
  * objects and exhausts the metadata pool).  Instead we build a
  * minimal orch_vspace_t whose new_pages directly allocates frames
- * from the VKA and maps them into orch's own PML4 via sel4utils_map_page.
+ * from the VKA and maps them into orch's own PML4 via sotutils_map_page.
  * This consumes just ~10 allocman entries per frame, keeping metadata
  * usage well within 64 KiB for the ~30 frames a typical LUCAS L2 run
  * needs for bookkeeping.
@@ -41,12 +41,12 @@
 #include <sotos/pidrand.h>   /* C2 #10 · deterministic display_pid (ASLR-independent) */
 #include <stdio.h>
 #include <string.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <simple/simple.h>
-#include <sel4utils/vspace.h>
-#include <sel4utils/vspace_internal.h>
-#include <sel4utils/process.h>   /* SEL4UTILS_* slot constants */
-#include <sel4utils/mapping.h>   /* sel4utils_map_page */
+#include <sotutils/vspace.h>
+#include <sotutils/vspace_internal.h>
+#include <sotutils/process.h>   /* SOTUTILS_* slot constants */
+#include <sotutils/mapping.h>   /* sotutils_map_page */
 #include <vka/vka.h>
 #include <vka/object.h>
 #include <vspace/vspace.h>
@@ -65,40 +65,40 @@ static int           g_primary_inited = 0;
 /* ---------------------------------------------------------------------------
  * Minimal simple_t for orch (child process · no bootinfo).
  *
- * The orchestrator's CSpace was built by sel4utils_configure_process_custom
- * with 14 bits.  sel4utils always places caps at the fixed offsets defined
- * in SEL4UTILS_* above.
+ * The orchestrator's CSpace was built by sotutils_configure_process_custom
+ * with 14 bits.  sotutils always places caps at the fixed offsets defined
+ * in SOTUTILS_* above.
  *
  * The only simple callback that lucas_run_l1 actually invokes:
- *   init_cap(seL4_CapInitThreadASIDPool) → SEL4UTILS_ASID_POOL_SLOT = 4
+ *   init_cap(sot_CapInitThreadASIDPool) → SOTUTILS_ASID_POOL_SLOT = 4
  * ---------------------------------------------------------------------------*/
 
-static seL4_CPtr orch_simple_init_cap(void *data, seL4_CPtr cap_pos)
+static sot_CPtr orch_simple_init_cap(void *data, sot_CPtr cap_pos)
 {
     (void)data;
     switch (cap_pos) {
-        case seL4_CapInitThreadASIDPool:  return SEL4UTILS_ASID_POOL_SLOT;
-        case seL4_CapInitThreadVSpace:    return SEL4UTILS_PD_SLOT;
-        case seL4_CapInitThreadCNode:     return SEL4UTILS_CNODE_SLOT;
-        case seL4_CapInitThreadTCB:       return SEL4UTILS_TCB_SLOT;
+        case sot_CapInitThreadASIDPool:  return SOTUTILS_ASID_POOL_SLOT;
+        case sot_CapInitThreadVSpace:    return SOTUTILS_PD_SLOT;
+        case sot_CapInitThreadCNode:     return SOTUTILS_CNODE_SLOT;
+        case sot_CapInitThreadTCB:       return SOTUTILS_TCB_SLOT;
         default:                          return cap_pos;
     }
 }
 
-static seL4_Error orch_simple_asid_assign(void *data, seL4_CPtr vspace)
+static sot_Error orch_simple_asid_assign(void *data, sot_CPtr vspace)
 {
     (void)data;
-    return seL4_X86_ASIDPool_Assign(SEL4UTILS_ASID_POOL_SLOT, vspace);
+    return sot_X86_ASIDPool_Assign(SOTUTILS_ASID_POOL_SLOT, vspace);
 }
 
 static int      orch_simple_cap_count(void *d)    { (void)d; return 0; }
-static seL4_CPtr orch_simple_nth_cap(void *d, int n) { (void)d; (void)n; return seL4_CapNull; }
+static sot_CPtr orch_simple_nth_cap(void *d, int n) { (void)d; (void)n; return sot_CapNull; }
 static uint8_t  orch_simple_cnode_size(void *d)   { (void)d; return 18; /* 17->18 · apt pkgCache cslots · matches root/bootstrap.c */ }
 static int      orch_simple_untyped_count(void *d){ (void)d; return 0; }
-static seL4_CPtr orch_simple_nth_untyped(void *d, int n, size_t *sb, uintptr_t *pa, bool *dev)
-    { (void)d; (void)n; (void)sb; (void)pa; (void)dev; return seL4_CapNull; }
+static sot_CPtr orch_simple_nth_untyped(void *d, int n, size_t *sb, uintptr_t *pa, bool *dev)
+    { (void)d; (void)n; (void)sb; (void)pa; (void)dev; return sot_CapNull; }
 static int      orch_simple_userimage_count(void *d) { (void)d; return 0; }
-static seL4_CPtr orch_simple_nth_userimage(void *d, int n) { (void)d; (void)n; return seL4_CapNull; }
+static sot_CPtr orch_simple_nth_userimage(void *d, int n) { (void)d; (void)n; return sot_CapNull; }
 static int      orch_simple_core_count(void *d)  { (void)d; return 1; }
 static void     orch_simple_print(void *d)        { (void)d; }
 
@@ -124,12 +124,12 @@ static void orch_simple_init(simple_t *s)
  *
  * lucas_run_l1 uses parent_vspace in two ways:
  *
- *   (A) new_pages — called by sel4utils_get_vspace to allocate the bookkeeping
+ *   (A) new_pages — called by sotutils_get_vspace to allocate the bookkeeping
  *       tree for the client vspace.  We bump-allocate frames from orch_vka()
- *       and map them into orch's PML4 (slot SEL4UTILS_PD_SLOT=3).
+ *       and map them into orch's PML4 (slot SOTUTILS_PD_SLOT=3).
  *
- *   (B) map_pages / unmap_pages — called by sel4utils_elf_load (via
- *       load_segment in libsel4utils/src/elf.c) to temporarily map each
+ *   (B) map_pages / unmap_pages — called by sotutils_elf_load (via
+ *       load_segment in libsotutils/src/elf.c) to temporarily map each
  *       client page into the loader (=orch) address space so the ELF data
  *       can be memcpy'd.  The caller already has a valid frame cap in orch's
  *       CSpace; we just need to map it at a temporary vaddr and return that.
@@ -150,7 +150,7 @@ static void orch_simple_init(simple_t *s)
 #define ORCH_PARENT_VSPACE_LIMIT 0x28000000UL   /* 128 MiB range · supports 5+ vspaces */
 
 /* ZERO-LEAK (client-vspace bookkeeping) · per-sotbox PT-aligned windows.
- * The client-vspace bookkeeping (sel4utils data pages, allocated by
+ * The client-vspace bookkeeping (sotutils data pages, allocated by
  * orch_parent_new_pages) used to come from orch_vka + a single global bump and
  * was NEVER freed (arena-revoke only reclaims the sotbox's OWN objects) → a
  * ~7.3 frame/spawn leak. Fix: give each sotbox slot its own 2 MiB (= one x86 PT)
@@ -247,7 +247,7 @@ void orch_vspace_window_release(int slot) {
     int idx = g_fb_head[slot];
     while (idx >= 0) {
         int nxt = g_fb_pool[idx].next;
-        seL4_X86_Page_Unmap(g_fb_pool[idx].frame.cptr);
+        sot_X86_Page_Unmap(g_fb_pool[idx].frame.cptr);
         vka_free_object(orch_vka(), &g_fb_pool[idx].frame);
         g_root_pages_total--;           /* this leaf was counted at alloc (vs != NULL) */
         g_fb_pool[idx].next = g_fb_free;
@@ -261,18 +261,18 @@ void orch_vspace_window_release(int slot) {
 #define LOADER_SLOTS 4
 static struct {
     uintptr_t  vaddr;
-    seL4_CPtr  cap;
+    sot_CPtr  cap;
     bool       active;
 } g_loader_pages[LOADER_SLOTS];
 
 /* ---------------------------------------------------------------------------
  * orch_parent_new_pages — (A) allocate frames owned by orch and map them.
  * ---------------------------------------------------------------------------*/
-static void *orch_parent_new_pages(vspace_t *vs, seL4_CapRights_t rights,
+static void *orch_parent_new_pages(vspace_t *vs, sot_CapRights_t rights,
                                     size_t num_pages, size_t size_bits)
 {
     (void)rights;
-    if (size_bits != seL4_PageBits) {
+    if (size_bits != sot_PageBits) {
         printf("[orch] orch_parent_new_pages: unsupported size_bits=%zu\n", size_bits);
         return NULL;
     }
@@ -318,7 +318,7 @@ static void *orch_parent_new_pages(vspace_t *vs, seL4_CapRights_t rights,
         if (err && frame_vka != orch_vka()) {
             /* CONTAINMENT · the client's arena is exhausted, and this frame is
              * for ORCH's OWN page-table bookkeeping.  Returning NULL here does
-             * not fail gracefully: libsel4utils' perform_reservation ASSERTS on
+             * not fail gracefully: libsotutils' perform_reservation ASSERTS on
              * a failed bookkeeping map and abort()s the root server — so a
              * contained client that merely spends its memory budget takes the
              * supervisor down with it.  Measured with gVisor's
@@ -350,15 +350,15 @@ static void *orch_parent_new_pages(vspace_t *vs, seL4_CapRights_t rights,
          * not, so it persists for reuse). */
         vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
         int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        err = sel4utils_map_page(orch_vka(),
-                                  SEL4UTILS_PD_SLOT,
+        err = sotutils_map_page(orch_vka(),
+                                  SOTUTILS_PD_SLOT,
                                   frame.cptr,
                                   (void *)page_vaddr,
-                                  seL4_AllRights,
+                                  sot_AllRights,
                                   1 /* cacheable */,
                                   paging, &npaging);
         if (err) {
-            printf("[orch] orch_parent_new_pages: sel4utils_map_page @0x%lx failed (err=%d)\n",
+            printf("[orch] orch_parent_new_pages: sotutils_map_page @0x%lx failed (err=%d)\n",
                    page_vaddr, err);
             return NULL;
         }
@@ -403,8 +403,8 @@ void *orch_spawn_stage(size_t bytes)
     }
     if (g_stage_base == NULL) {
         size_t npages = ORCH_STAGE_MAX_BYTES / PAGE_SIZE_4K;
-        g_stage_base = (uint8_t *)orch_parent_new_pages(NULL, seL4_AllRights,
-                                                        npages, seL4_PageBits);
+        g_stage_base = (uint8_t *)orch_parent_new_pages(NULL, sot_AllRights,
+                                                        npages, sot_PageBits);
         if (g_stage_base == NULL) {
             printf("[orch] stage: failed to map %zu pages (%u MiB)\n",
                    npages, ORCH_STAGE_MAX_BYTES / (1024 * 1024));
@@ -419,20 +419,20 @@ void *orch_spawn_stage(size_t bytes)
 /* ---------------------------------------------------------------------------
  * orch_parent_map_pages — (B) map caller-provided caps into orch's address space.
  *
- * Called by load_segment in libsel4utils/src/elf.c:
+ * Called by load_segment in libsotutils/src/elf.c:
  *   vspace_map_pages(loader_vspace, &loader_frame_cap.capPtr, NULL,
- *                    seL4_AllRights, 1, seL4_PageBits, 1);
+ *                    sot_AllRights, 1, sot_PageBits, 1);
  *
  * The caps[] array contains already-valid frame caps in orch's CSpace.
  * We allocate a virtual address from our bump range, map each cap there,
  * record the vaddr→cap pair in g_loader_pages, and return the base vaddr.
  * ---------------------------------------------------------------------------*/
-static void *orch_parent_map_pages(vspace_t *vs, seL4_CPtr caps[],
-                                    uintptr_t cookies[], seL4_CapRights_t rights,
+static void *orch_parent_map_pages(vspace_t *vs, sot_CPtr caps[],
+                                    uintptr_t cookies[], sot_CapRights_t rights,
                                     size_t num_pages, size_t size_bits, int cacheable)
 {
     (void)vs; (void)cookies;
-    if (size_bits != seL4_PageBits) {
+    if (size_bits != sot_PageBits) {
         printf("[orch] orch_parent_map_pages: unsupported size_bits=%zu\n", size_bits);
         return NULL;
     }
@@ -448,24 +448,24 @@ static void *orch_parent_map_pages(vspace_t *vs, seL4_CPtr caps[],
     vka_t *vka = orch_vka();
     for (size_t i = 0; i < num_pages; ++i) {
         uintptr_t page_vaddr = vaddr + i * PAGE_SIZE_4K;
-        seL4_CPtr cap = caps[i];
+        sot_CPtr cap = caps[i];
 
         vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
         int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        int err = sel4utils_map_page(vka,
-                                      SEL4UTILS_PD_SLOT,
+        int err = sotutils_map_page(vka,
+                                      SOTUTILS_PD_SLOT,
                                       cap,
                                       (void *)page_vaddr,
                                       rights,
                                       cacheable,
                                       paging, &npaging);
         if (err) {
-            printf("[orch] orch_parent_map_pages: sel4utils_map_page @0x%lx cap=%lu failed (err=%d)\n",
+            printf("[orch] orch_parent_map_pages: sotutils_map_page @0x%lx cap=%lu failed (err=%d)\n",
                    page_vaddr, (unsigned long)cap, err);
             return NULL;
         }
 
-        /* Record vaddr→cap so unmap_pages can call seL4_X86_Page_Unmap. */
+        /* Record vaddr→cap so unmap_pages can call sot_X86_Page_Unmap. */
         bool recorded = false;
         for (int s = 0; s < LOADER_SLOTS; ++s) {
             if (!g_loader_pages[s].active) {
@@ -488,10 +488,10 @@ static void *orch_parent_map_pages(vspace_t *vs, seL4_CPtr caps[],
 /* ---------------------------------------------------------------------------
  * orch_parent_get_cap — return the cap used to map a given loader vaddr.
  *
- * Called by sel4utils_unmap_dup (via vspace_get_cap) before unmapping
+ * Called by sotutils_unmap_dup (via vspace_get_cap) before unmapping
  * so it can delete the cap copy after the unmap.
  * ---------------------------------------------------------------------------*/
-static seL4_CPtr orch_parent_get_cap(vspace_t *vs, void *vaddr_p)
+static sot_CPtr orch_parent_get_cap(vspace_t *vs, void *vaddr_p)
 {
     (void)vs;
     uintptr_t vaddr = (uintptr_t)vaddr_p;
@@ -500,14 +500,14 @@ static seL4_CPtr orch_parent_get_cap(vspace_t *vs, void *vaddr_p)
             return g_loader_pages[s].cap;
         }
     }
-    return seL4_CapNull;
+    return sot_CapNull;
 }
 
 /* ---------------------------------------------------------------------------
  * orch_parent_unmap_pages — (B) unmap previously-mapped loader pages.
  *
  * Called by load_segment immediately after the memcpy:
- *   vspace_unmap_pages(loader_vspace, loader_vaddr, 1, seL4_PageBits, VSPACE_PRESERVE);
+ *   vspace_unmap_pages(loader_vspace, loader_vaddr, 1, sot_PageBits, VSPACE_PRESERVE);
  *
  * VSPACE_PRESERVE (= NULL vka) means: unmap but do NOT free the frame or cslot.
  * The caller (elf.c) frees the cslot separately with vka_cnode_delete.
@@ -526,7 +526,7 @@ static void orch_parent_unmap_pages(vspace_t *vs, void *vaddr_p,
         uintptr_t page_vaddr = base + i * (1ul << size_bits);
 
         /* Find the cap for this vaddr. */
-        seL4_CPtr cap = seL4_CapNull;
+        sot_CPtr cap = sot_CapNull;
         for (int s = 0; s < LOADER_SLOTS; ++s) {
             if (g_loader_pages[s].active && g_loader_pages[s].vaddr == page_vaddr) {
                 cap = g_loader_pages[s].cap;
@@ -535,8 +535,8 @@ static void orch_parent_unmap_pages(vspace_t *vs, void *vaddr_p,
             }
         }
 
-        if (cap != seL4_CapNull) {
-            seL4_X86_Page_Unmap(cap);
+        if (cap != sot_CapNull) {
+            sot_X86_Page_Unmap(cap);
         } else {
             printf("[orch] orch_parent_unmap_pages: cap not found for vaddr=0x%lx\n", page_vaddr);
         }
@@ -585,7 +585,7 @@ int orch_env_init(void) {
  *
  * vspace_tear_down() does two things: (1) walks the client vspace's own levels
  * and frees every mapped frame + leaf page-table via the client vspace's REAL
- * sel4utils unmap (correct — returns the untyped to the vka), then (2) a FINAL
+ * sotutils unmap (correct — returns the untyped to the vka), then (2) a FINAL
  * vspace_unmap_pages(data->bootstrap, top_level, VSPACE_FREE) to drop the
  * client's bookkeeping, which it routes through the BOOTSTRAP vspace — here that
  * is orch's hand-rolled g_parent_vspace, whose unmap callback
@@ -818,7 +818,7 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
             printf("[orch] sotbox_spawn_into: client_resume failed\n");
             goto fail;
         }
-        st->seL4_objects_owned = 1;
+        st->sot_objects_owned = 1;
         st->forked             = 0;
         orch_set_vspace_owner(NULL);
         printf("[orch] sotbox_spawn_into done · slot=%d · daVE\n", slot);
@@ -967,7 +967,7 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
      * are now fully built and the child is resumed.  Mark this sotbox as the
      * owner so sotbox_destroy() reclaims them at reap.  Failure paths above
      * returned early, so the flag stays 0 and destroy is a no-op for them. */
-    st->seL4_objects_owned = 1;
+    st->sot_objects_owned = 1;
     st->forked             = 0;
 
     orch_set_vspace_owner(NULL);   /* spawn-time bookkeeping done */

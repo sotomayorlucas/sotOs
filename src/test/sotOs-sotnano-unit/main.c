@@ -7,7 +7,7 @@
  */
 #include <stdio.h>
 #include <string.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include "sotnano.h"
 
 static int fails = 0;
@@ -90,5 +90,5 @@ int main(int argc, char *argv[]) {
     if (fails == 0) printf("[sotnano-unit] ALL PASS\n");
     else            printf("[sotnano-unit] %d FAILED\n", fails);
 
-    while (1) seL4_Yield();
+    while (1) sot_Yield();
 }

@@ -31,8 +31,8 @@ additional_commands:
   gen_invocation_header:
     flags:
     - ARCH
-    - SEL4ARCH
-    - LIBSEL4
+    - SOTARCH
+    - LIBSOT
     kwargs:
       OUTPUT: '*'
       XML: '*'

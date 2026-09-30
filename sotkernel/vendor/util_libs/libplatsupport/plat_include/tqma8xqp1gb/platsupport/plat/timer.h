@@ -6,6 +6,6 @@
  */
 /*
  * This is sufficient for ensure libplatsupport can compile and allow
- * for sel4test to run.
+ * for sottest to run.
  */
 #pragma once

@@ -11,9 +11,9 @@
 #include <stdint.h>
 #include <arch/object/structures_gen.h>
 #include <mode/types.h>
-#include <sel4/macros.h>
-#include <sel4/arch/constants.h>
-#include <sel4/sel4_arch/constants.h>
+#include <sotapi/macros.h>
+#include <sotapi/arch/constants.h>
+#include <sotapi/sot_arch/constants.h>
 #include <benchmark/benchmark_utilisation_.h>
 
 enum irq_state {
@@ -28,8 +28,8 @@ enum irq_state {
 typedef word_t irq_state_t;
 
 enum asidSizeConstants {
-    asidHighBits = seL4_NumASIDPoolsBits,
-    asidLowBits = seL4_ASIDPoolIndexBits
+    asidHighBits = sot_NumASIDPoolsBits,
+    asidLowBits = sot_ASIDPoolIndexBits
 };
 
 /* Arch-independent object types */
@@ -75,11 +75,11 @@ typedef word_t notification_state_t;
 // 0     a             b                   c
 // a = tcbCNodeEntries * sizeof(cte_t)
 // b = BIT(TCB_SIZE_BITS)
-// c = BIT(seL4_TCBBits)
+// c = BIT(sot_TCBBits)
 //
-#define TCB_SIZE_BITS (seL4_TCBBits - 1)
+#define TCB_SIZE_BITS (sot_TCBBits - 1)
 
-#define TCB_CNODE_SIZE_BITS (TCB_CNODE_RADIX + seL4_SlotBits)
+#define TCB_CNODE_SIZE_BITS (TCB_CNODE_RADIX + sot_SlotBits)
 #define TCB_CNODE_RADIX     4
 #define TCB_OFFSET          BIT(TCB_SIZE_BITS)
 
@@ -90,7 +90,7 @@ typedef word_t notification_state_t;
 
 /* Generate a cte_t pointer from a tcb_t pointer */
 #define TCB_PTR_CTE_PTR(p,i) \
-    (((cte_t *)((word_t)(p)&~MASK(seL4_TCBBits)))+(i))
+    (((cte_t *)((word_t)(p)&~MASK(sot_TCBBits)))+(i))
 
 #define SC_REF(p) ((word_t) (p))
 #define SC_PTR(r) ((sched_context_t *) (r))
@@ -205,12 +205,12 @@ typedef word_t tcb_cnode_index_t;
 #include <arch/object/structures.h>
 
 struct user_data {
-    word_t words[BIT(seL4_PageBits) / sizeof(word_t)];
+    word_t words[BIT(sot_PageBits) / sizeof(word_t)];
 };
 typedef struct user_data user_data_t;
 
 struct user_data_device {
-    word_t words[BIT(seL4_PageBits) / sizeof(word_t)];
+    word_t words[BIT(sot_PageBits) / sizeof(word_t)];
 };
 typedef struct user_data_device user_data_device_t;
 
@@ -244,8 +244,8 @@ struct tcb {
     /* Thread state, 3 words */
     thread_state_t tcbState;
 
-    /* Currently only used for seL4_TCBFlag_fpuDisabled */
-    word_t tcbFlags; /* seL4_TCBFlag */
+    /* Currently only used for sot_TCBFlag_fpuDisabled */
+    word_t tcbFlags; /* sot_TCBFlag */
 
     /* Notification that this TCB is bound to. If this is set, when this TCB waits on
      * any sync endpoint, it may receive a signal from a Notification object.
@@ -253,7 +253,7 @@ struct tcb {
     notification_t *tcbBoundNotification;
 
     /* Current fault, 2 words */
-    seL4_Fault_t tcbFault;
+    sot_Fault_t tcbFault;
 
     /* Current lookup failure, 2 words */
     lookup_fault_t tcbLookupFailure;
@@ -347,7 +347,7 @@ struct sched_context {
     /* period for this sc -- controls rate at which budget is replenished */
     ticks_t scPeriod;
 
-    /* amount of ticks this sc has been scheduled for since seL4_SchedContext_Consumed
+    /* amount of ticks this sc has been scheduled for since sot_SchedContext_Consumed
      * was last called or a timeout exception fired */
     ticks_t scConsumed;
 
@@ -407,22 +407,22 @@ struct reply {
 #endif
 
 /* Ensure object sizes are sane */
-compile_assert(cte_size_sane, sizeof(cte_t) == BIT(seL4_SlotBits))
+compile_assert(cte_size_sane, sizeof(cte_t) == BIT(sot_SlotBits))
 compile_assert(tcb_cte_size_sane, TCB_CNODE_SIZE_BITS <= TCB_SIZE_BITS)
 compile_assert(tcb_size_sane,
                BIT(TCB_SIZE_BITS) >= sizeof(tcb_t))
 compile_assert(tcb_size_not_excessive,
                BIT(TCB_SIZE_BITS - 1) < sizeof(tcb_t))
-compile_assert(ep_size_sane, sizeof(endpoint_t) == BIT(seL4_EndpointBits))
-compile_assert(notification_size_sane, sizeof(notification_t) == BIT(seL4_NotificationBits))
+compile_assert(ep_size_sane, sizeof(endpoint_t) == BIT(sot_EndpointBits))
+compile_assert(notification_size_sane, sizeof(notification_t) == BIT(sot_NotificationBits))
 
 /* Check the IPC buffer is the right size */
-compile_assert(ipc_buf_size_sane, sizeof(seL4_IPCBuffer) == BIT(seL4_IPCBufferSizeBits))
+compile_assert(ipc_buf_size_sane, sizeof(sot_IPCBuffer) == BIT(sot_IPCBufferSizeBits))
 #ifdef CONFIG_KERNEL_MCS
 compile_assert(sc_core_size_sane, (sizeof(sched_context_t) + MIN_REFILLS *sizeof(refill_t) ==
-                                   seL4_CoreSchedContextBytes))
-compile_assert(reply_size_sane, sizeof(reply_t) == BIT(seL4_ReplyBits))
-compile_assert(refill_size_sane, (sizeof(refill_t) == seL4_RefillSizeBytes))
+                                   sot_CoreSchedContextBytes))
+compile_assert(reply_size_sane, sizeof(reply_t) == BIT(sot_ReplyBits))
+compile_assert(refill_size_sane, (sizeof(refill_t) == sot_RefillSizeBytes))
 #endif
 
 /* helper functions */

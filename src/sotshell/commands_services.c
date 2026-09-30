@@ -9,8 +9,8 @@
 #include "commands_services.h"
 #include "command_catalog.h"
 
-static seL4_CPtr sotinit_endpoint;
-static seL4_CPtr sotcron_endpoint;
+static sot_CPtr sotinit_endpoint;
+static sot_CPtr sotcron_endpoint;
 
 static int
 cmd_systemctl(int argc, char **argv)
@@ -20,7 +20,7 @@ cmd_systemctl(int argc, char **argv)
 		    "[sotshell] usage: systemctl <list|status|start|stop> [name]\n");
 		return -1;
 	}
-	seL4_Word op;
+	sot_Word op;
 	if (strcmp(argv[1], "list") == 0)
 		op = SOTINIT_OP_LIST;
 	else if (strcmp(argv[1], "status") == 0)
@@ -40,24 +40,24 @@ cmd_systemctl(int argc, char **argv)
 	}
 
 	/* Pack request: op + arg32 + 64-byte name (8 words). */
-	seL4_SetMR(0, op);
-	seL4_SetMR(1, 0); /* arg32 unused for the verbs sotShell drives today */
+	sot_SetMR(0, op);
+	sot_SetMR(1, 0); /* arg32 unused for the verbs sotShell drives today */
 	char name[64] = {0};
 	if (argc > 2) {
 		strncpy(name, argv[2], sizeof(name) - 1);
 	}
 	for (int i = 0; i < 8; i++) {
-		seL4_Word w = 0;
+		sot_Word w = 0;
 		memcpy(&w,
 		    name + i * 8,
-		    sizeof(seL4_Word) < 8 ? sizeof(seL4_Word) : 8);
-		seL4_SetMR(2 + i, w);
+		    sizeof(sot_Word) < 8 ? sizeof(sot_Word) : 8);
+		sot_SetMR(2 + i, w);
 	}
 
-	seL4_Call(sotinit_endpoint, seL4_MessageInfo_new(0, 0, 0, 10));
-	int32_t result = (int32_t)seL4_GetMR(0);
-	uint32_t state = (uint32_t)seL4_GetMR(1);
-	uint32_t slot = (uint32_t)seL4_GetMR(2);
+	sot_Call(sotinit_endpoint, sot_MessageInfo_new(0, 0, 0, 10));
+	int32_t result = (int32_t)sot_GetMR(0);
+	uint32_t state = (uint32_t)sot_GetMR(1);
+	uint32_t slot = (uint32_t)sot_GetMR(2);
 	printf("[sotshell] systemctl %s · result=%d state=%u slot=%u\n",
 	    argv[1],
 	    result,
@@ -78,7 +78,7 @@ cmd_cron(int argc, char **argv)
 		    "[sotshell] cron · sotcron EP not available · root did not pre-spawn\n");
 		return -1;
 	}
-	seL4_Word op;
+	sot_Word op;
 	if (strcmp(argv[1], "list") == 0)
 		op = SOTCRON_OP_LIST;
 	else if (strcmp(argv[1], "now") == 0)
@@ -93,24 +93,24 @@ cmd_cron(int argc, char **argv)
 	/* Pack request: op + pad + 64-byte name (8 words).  For LIST we still
 	 * send the full 10-word frame so sotcron's drain has uniform MR layout
 	 * (the name slot is just ignored when op=LIST). */
-	seL4_SetMR(0, op);
-	seL4_SetMR(1, 0);
+	sot_SetMR(0, op);
+	sot_SetMR(1, 0);
 	char name[SOTCRON_NAME_MAX] = {0};
 	if (argc > 2) {
 		strncpy(name, argv[2], sizeof(name) - 1);
 	}
 	for (int i = 0; i < 8; i++) {
-		seL4_Word w = 0;
+		sot_Word w = 0;
 		memcpy(&w,
 		    name + i * 8,
-		    sizeof(seL4_Word) < 8 ? sizeof(seL4_Word) : 8);
-		seL4_SetMR(2 + i, w);
+		    sizeof(sot_Word) < 8 ? sizeof(sot_Word) : 8);
+		sot_SetMR(2 + i, w);
 	}
 
-	seL4_Call(sotcron_endpoint, seL4_MessageInfo_new(0, 0, 0, 10));
-	int32_t result = (int32_t)seL4_GetMR(0);
-	uint32_t count = (uint32_t)seL4_GetMR(1);
-	uint64_t nextfire = seL4_GetMR(2);
+	sot_Call(sotcron_endpoint, sot_MessageInfo_new(0, 0, 0, 10));
+	int32_t result = (int32_t)sot_GetMR(0);
+	uint32_t count = (uint32_t)sot_GetMR(1);
+	uint64_t nextfire = sot_GetMR(2);
 	printf(
 	    "[sotshell] cron %s · result=%d · timer_count=%u · next_fire=%lu\n",
 	    argv[1],
@@ -121,7 +121,7 @@ cmd_cron(int argc, char **argv)
 }
 
 void
-sotshell_services_init(seL4_CPtr init_ep, seL4_CPtr cron_ep)
+sotshell_services_init(sot_CPtr init_ep, sot_CPtr cron_ep)
 {
 	sotinit_endpoint = init_ep;
 	sotcron_endpoint = cron_ep;

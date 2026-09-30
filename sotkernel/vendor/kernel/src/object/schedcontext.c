@@ -30,7 +30,7 @@ static exception_t decodeSchedContext_UnbindObject(sched_context_t *sc)
 {
     if (current_extra_caps.excaprefs[0] == NULL) {
         userError("SchedContext_Unbind: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -39,26 +39,26 @@ static exception_t decodeSchedContext_UnbindObject(sched_context_t *sc)
     case cap_thread_cap:
         if (sc->scTcb != TCB_PTR(cap_thread_cap_get_capTCBPtr(cap))) {
             userError("SchedContext UnbindObject: object not bound");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
         if (sc->scTcb == NODE_STATE(ksCurThread)) {
             userError("SchedContext UnbindObject: cannot unbind sc of current thread");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
         break;
     case cap_notification_cap:
         if (sc->scNotification != NTFN_PTR(cap_notification_cap_get_capNtfnPtr(cap))) {
             userError("SchedContext UnbindObject: object not bound");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
         break;
 
     default:
         userError("SchedContext_Unbind: invalid cap");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
 
@@ -88,7 +88,7 @@ static exception_t decodeSchedContext_Bind(sched_context_t *sc)
 {
     if (current_extra_caps.excaprefs[0] == NULL) {
         userError("SchedContext_Bind: Truncated Message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -98,19 +98,19 @@ static exception_t decodeSchedContext_Bind(sched_context_t *sc)
     case cap_thread_cap:
         if (sc->scTcb != NULL) {
             userError("SchedContext_Bind: sched context already bound.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (TCB_PTR(cap_thread_cap_get_capTCBPtr(cap))->tcbSchedContext != NULL) {
             userError("SchedContext_Bind: tcb already bound.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (isBlocked(TCB_PTR(cap_thread_cap_get_capTCBPtr(cap))) && !sc_released(sc)) {
             userError("SchedContext_Bind: tcb blocked and scheduling context not schedulable.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -118,19 +118,19 @@ static exception_t decodeSchedContext_Bind(sched_context_t *sc)
     case cap_notification_cap:
         if (sc->scNotification != NULL) {
             userError("SchedContext_Bind: sched context already bound.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (notification_ptr_get_ntfnSchedContext(NTFN_PTR(cap_notification_cap_get_capNtfnPtr(cap)))) {
             userError("SchedContext_Bind: notification already bound");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
         break;
     default:
         userError("SchedContext_Bind: invalid cap.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -161,7 +161,7 @@ static inline void replyFromKernel_consumed(tcb_t *thread, time_t consumed)
     word_t *buffer = lookupIPCBuffer(true, thread);
     setRegister(thread, badgeRegister, 0);
     word_t length = mode_setTimeArg(0, consumed, buffer, thread);
-    setRegister(thread, msgInfoRegister, wordFromMessageInfo(seL4_MessageInfo_new(0, 0, 0, length)));
+    setRegister(thread, msgInfoRegister, wordFromMessageInfo(sot_MessageInfo_new(0, 0, 0, length)));
 }
 
 static inline void setConsumed(sched_context_t *sc, tcb_t *thread, bool_t write_msg)
@@ -234,22 +234,22 @@ static exception_t decodeSchedContext_YieldTo(sched_context_t *sc, bool_t call)
 {
     if (sc->scTcb == NULL) {
         userError("SchedContext_YieldTo: cannot yield to an inactive sched context");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     tcb_t *tcb = sc->scTcb;
 
     if (tcb == NODE_STATE(ksCurThread)) {
-        userError("SchedContext_YieldTo: cannot seL4_SchedContext_YieldTo on self");
-        current_syscall_error.type = seL4_IllegalOperation;
+        userError("SchedContext_YieldTo: cannot sot_SchedContext_YieldTo on self");
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (tcb->tcbPriority > NODE_STATE(ksCurThread)->tcbMCP) {
         userError("SchedContext_YieldTo: insufficient mcp (%lu) to yield to a thread with prio (%lu)",
                   NODE_STATE(ksCurThread)->tcbMCP, tcb->tcbPriority);
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -258,8 +258,8 @@ static exception_t decodeSchedContext_YieldTo(sched_context_t *sc, bool_t call)
     // invariant is being left to future work.
     assert(NODE_STATE(ksCurThread)->tcbYieldTo == NULL);
     if (NODE_STATE(ksCurThread)->tcbYieldTo != NULL) {
-        userError("SchedContext_YieldTo: cannot seL4_SchedContext_YieldTo to more than on SC at a time");
-        current_syscall_error.type = seL4_IllegalOperation;
+        userError("SchedContext_YieldTo: cannot sot_SchedContext_YieldTo to more than on SC at a time");
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -284,7 +284,7 @@ exception_t decodeSchedContextInvocation(word_t label, sched_context_t *sc, bool
         /* no decode */
         if (sc->scTcb == NODE_STATE(ksCurThread)) {
             userError("SchedContext UnbindObject: cannot unbind sc of current thread");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
         setThreadState(NODE_STATE(ksCurThread), ThreadState_Restart);
@@ -293,7 +293,7 @@ exception_t decodeSchedContextInvocation(word_t label, sched_context_t *sc, bool
         return decodeSchedContext_YieldTo(sc, call);
     default:
         userError("SchedContext invocation: Illegal operation attempted.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 }
@@ -328,7 +328,7 @@ void schedContext_bindTCB(sched_context_t *sc, tcb_t *tcb)
         rescheduleRequired();
         // TODO -- at some stage we should take this call out of any TCB invocations that
         // alter capabilities, so that we can do a direct switch. The preference here is to
-        // remove seL4_SetSchedParams from using ThreadControl. It's currently out of scope for
+        // remove sot_SetSchedParams from using ThreadControl. It's currently out of scope for
         // verification work, so the work around is to use rescheduleRequired()
         //possibleSwitchTo(tcb);
     }

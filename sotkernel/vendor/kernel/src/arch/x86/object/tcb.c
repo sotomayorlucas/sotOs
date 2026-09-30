@@ -54,7 +54,7 @@ exception_t decodeSetEPTRoot(cap_t cap)
 
     if (rootSlot == NULL) {
         userError("TCB SetEPTRoot: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -62,7 +62,7 @@ exception_t decodeSetEPTRoot(cap_t cap)
 
     if (cap_get_capType(rootCap) != cap_ept_pml4_cap) {
         userError("TCB SetEPTRoot: EPT PDPT is invalid.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -73,7 +73,7 @@ exception_t decodeSetEPTRoot(cap_t cap)
 
     if (!cap_ept_pml4_cap_get_capPML4IsMapped(dc_ret.cap)) {
         userError("decodeSetEPTRoot: Invalid EPT cap.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 

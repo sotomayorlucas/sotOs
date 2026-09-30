@@ -238,7 +238,7 @@ void sto_registry_sweep_wrapped(sto_registry_t *r, sto_transaction_t *tx)
             }
         }
     }
-    /* TODO(lucas): real implementation also calls seL4_CNode_Revoke on
+    /* TODO(lucas): real implementation also calls sot_CNode_Revoke on
      * the kernel cap that backs each wrapped slot. For v1 model the
      * software revoke is sufficient to validate the spec. */
 }

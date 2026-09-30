@@ -15,7 +15,7 @@ void aarch64_restore_user_debug_context(tcb_t *target_thread);
  * This could be handling a single-stepping exception, or a breakpoint or
  * watchpoint.
  */
-seL4_Fault_t handleUserLevelDebugException(word_t esr, word_t fault_vaddr);
+sot_Fault_t handleUserLevelDebugException(word_t esr, word_t fault_vaddr);
 bool_t isDebugFault(word_t esr);
 
 #define MAKE_DBGBVR(num) "DBGBVR" #num "_EL1"

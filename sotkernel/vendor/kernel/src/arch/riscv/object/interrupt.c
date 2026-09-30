@@ -13,7 +13,7 @@
 exception_t Arch_checkIRQ(word_t irq)
 {
     if (irq > maxIRQ || irq == irqInvalid) {
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = 1;
         current_syscall_error.rangeErrorMax = maxIRQ;
         userError("Rejecting request for IRQ %u. IRQ is out of range [1..%u].", (int)irq, maxIRQ);
@@ -35,13 +35,13 @@ exception_t Arch_decodeIRQControlInvocation(word_t invLabel, word_t length,
 {
     if (invLabel == RISCVIRQIssueIRQHandlerTrigger) {
         if (length < 4 || current_extra_caps.excaprefs[0] == NULL) {
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (!config_set(HAVE_SET_TRIGGER)) {
             userError("This platform does not support setting the IRQ trigger");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -59,7 +59,7 @@ exception_t Arch_decodeIRQControlInvocation(word_t invLabel, word_t length,
         }
 
         if (isIRQActive(irq)) {
-            current_syscall_error.type = seL4_RevokeFirst;
+            current_syscall_error.type = sot_RevokeFirst;
             userError("Rejecting request for IRQ %u. Already active.", (int)irq);
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -83,7 +83,7 @@ exception_t Arch_decodeIRQControlInvocation(word_t invLabel, word_t length,
         setThreadState(NODE_STATE(ksCurThread), ThreadState_Restart);
         return Arch_invokeIRQControl(irq, destSlot, srcSlot, trigger);
     } else {
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 }

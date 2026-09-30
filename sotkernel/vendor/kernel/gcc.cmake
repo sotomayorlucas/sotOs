@@ -15,7 +15,7 @@ set(CMAKE_SYSROOT "${CMAKE_BINARY_DIR}")
 
 # When this file is passed to configure_file in cmake, these variables get set to
 # the kernel platform configuration.
-set(sel4_arch @KernelSel4Arch@)
+set(sot_arch @KernelSotArch@)
 set(arch @KernelArch@)
 set(mode @KernelWordSize@)
 set(cross_prefix @cross_prefix@)
@@ -54,14 +54,14 @@ endfunction(FindPrefixedGCC)
 
 if("${CROSS_COMPILER_PREFIX}" STREQUAL "")
     if(("${arch}" STREQUAL "arm") OR ("${arch}" STREQUAL "x86") OR ("${arch}" STREQUAL "riscv"))
-        if(${sel4_arch} STREQUAL "aarch32" OR ${sel4_arch} STREQUAL "arm_hyp")
+        if(${sot_arch} STREQUAL "aarch32" OR ${sot_arch} STREQUAL "arm_hyp")
             FindPrefixedGCC(
                 CROSS_COMPILER_PREFIX
                 "arm-linux-gnueabi-"
                 "arm-linux-gnu-"
                 "arm-none-eabi-"
             )
-        elseif(${sel4_arch} STREQUAL "aarch64")
+        elseif(${sot_arch} STREQUAL "aarch64")
             FindPrefixedGCC(
                 CROSS_COMPILER_PREFIX
                 "aarch64-linux-gnu-"
@@ -129,7 +129,7 @@ if("${CROSS_COMPILER_PREFIX}" STREQUAL "")
         # the appropriate x86 compiler regardless of host architecture. This is as `gcc`
         # usually actually uses clang on macOS, not GCC.
         if("${CMAKE_HOST_SYSTEM_PROCESSOR}" STREQUAL "aarch64" OR CMAKE_HOST_APPLE)
-            if("${sel4_arch}" STREQUAL "ia32")
+            if("${sot_arch}" STREQUAL "ia32")
                 FindPrefixedGCC(CROSS_COMPILER_PREFIX "i686-linux-gnu-" "i686-unknown-linux-gnu-")
             else()
                 FindPrefixedGCC(

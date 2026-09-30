@@ -4,10 +4,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 
-declare_platform(odroidc4 KernelPlatformOdroidc4 PLAT_ODROIDC4 KernelSel4ArchAarch64)
+declare_platform(odroidc4 KernelPlatformOdroidc4 PLAT_ODROIDC4 KernelSotArchAarch64)
 
 if(KernelPlatformOdroidc4)
-    declare_seL4_arch(aarch64)
+    declare_sot_arch(aarch64)
     set(KernelArmCortexA55 ON)
     set(KernelArchArmV8a ON)
     config_set(KernelARMPlatform ARM_PLAT odroidc4)

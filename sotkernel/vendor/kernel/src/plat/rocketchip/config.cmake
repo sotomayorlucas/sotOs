@@ -17,7 +17,7 @@ foreach(config IN LISTS cmake_configs)
 endforeach()
 
 if(KernelPlatformRocketchip)
-    declare_seL4_arch(riscv64)
+    declare_sot_arch(riscv64)
 
     check_platform_and_fallback_to_default(KernelRiscVPlatform "rocketchip-base")
     list(FIND plat_lists ${KernelRiscVPlatform} index)
@@ -33,7 +33,7 @@ if(KernelPlatformRocketchip)
     list(APPEND KernelDTSList "tools/dts/rocketchip.dts")
     # The Rocketchip-ZCU102 is a softcore instantiation that runs on the ZCU102's
     # FPGA fabric. Information on generating and running seL4 on the platform can
-    # be found at https://docs.sel4.systems/Hardware/
+    # be found at https://docs.sotapi.systems/Hardware/
     if(KernelPlatformRocketchipZCU102)
         # The rocket-fpga-zcu104 platform can be found at the following git repo:
         # https://github.com/bao-project/opensbi/tree/bao/rocket

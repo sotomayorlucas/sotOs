@@ -17,18 +17,18 @@ macro(setup_qemu_armv7)
   set(QEMU_ARCH "arm")
   set(KernelArchArmV7a ON)
   if(ARMV7_OPTIONS_ve)
-    declare_seL4_arch(aarch32 arm_hyp)
+    declare_sot_arch(aarch32 arm_hyp)
     set(KernelArchArmV7ve ON)
-    if(KernelSel4ArchArmHyp)
+    if(KernelSotArchArmHyp)
       set(qemu_user_top 0xe0000000)
     endif()
   else()
-    declare_seL4_arch(aarch32)
+    declare_sot_arch(aarch32)
   endif()
 endmacro()
 
 macro(setup_qemu_armv8)
-  declare_seL4_arch(aarch64)
+  declare_sot_arch(aarch64)
   set(QEMU_ARCH "aarch64")
   set(KernelArchArmV8a ON)
 endmacro()
@@ -37,15 +37,15 @@ if(KernelPlatformQEMUArmVirt)
 
   if(NOT ARM_CPU)
     # Our default QEMU configuration is AARCH64/Cortex-a53. If
-    # KernelSel4Arch is set to aarch32/arm_hyp, the default is Cortex-a15.
-    # If both ARM_CPU and KernelSel4Arch are set, conflicting values will be
-    # detected eventually. Note that the KernelSel4Archxxx variables are not
-    # set up here, because declare_seL4_arch() has not been called yet.
-    set(arch_cpu_mapping # element format: "KernelSel4Arch:ARM_CPU"
-        ":cortex-a53" # used if KernelSel4Arch is empty or not set
+    # KernelSotArch is set to aarch32/arm_hyp, the default is Cortex-a15.
+    # If both ARM_CPU and KernelSotArch are set, conflicting values will be
+    # detected eventually. Note that the KernelSotArchxxx variables are not
+    # set up here, because declare_sot_arch() has not been called yet.
+    set(arch_cpu_mapping # element format: "KernelSotArch:ARM_CPU"
+        ":cortex-a53" # used if KernelSotArch is empty or not set
         "aarch64:cortex-a53" "arm_hyp:cortex-a15" "aarch32:cortex-a15")
-    if(NOT ";${arch_cpu_mapping};" MATCHES ";${KernelSel4Arch}:([^;]*);")
-      message(FATAL_ERROR "unsupported KernelSel4Arch: '${KernelSel4Arch}'")
+    if(NOT ";${arch_cpu_mapping};" MATCHES ";${KernelSotArch}:([^;]*);")
+      message(FATAL_ERROR "unsupported KernelSotArch: '${KernelSotArch}'")
     endif()
     set(ARM_CPU "${CMAKE_MATCH_1}")
     message(STATUS "ARM_CPU not set, defaulting to ${ARM_CPU}")
@@ -115,7 +115,7 @@ if(KernelPlatformQEMUArmVirt)
       if(NOT DEFINED QEMU_MACHINE)
         set(QEMU_MACHINE "virt")
         list(APPEND QEMU_MACHINE "secure=off")
-        if(KernelArmHypervisorSupport OR KernelSel4ArchArmHyp)
+        if(KernelArmHypervisorSupport OR KernelSotArchArmHyp)
           list(APPEND QEMU_MACHINE "virtualization=on")
         endif()
         if(Kernel32)
@@ -209,11 +209,11 @@ if(KernelPlatformQEMUArmVirt)
 
   list(APPEND KernelDTSList "${QEMU_DTS}" "${CMAKE_CURRENT_LIST_DIR}/overlay-qemu-arm-virt.dts")
 
-  if(KernelSel4ArchAarch32)
+  if(KernelSotArchAarch32)
     list(APPEND KernelDTSList "${CMAKE_CURRENT_LIST_DIR}/overlay-qemu-arm-virt32.dts")
   endif()
 
-  if(KernelArmHypervisorSupport OR KernelSel4ArchArmHyp)
+  if(KernelArmHypervisorSupport OR KernelSotArchArmHyp)
     list(APPEND KernelDTSList "${CMAKE_CURRENT_LIST_DIR}/overlay-reserve-vm-memory.dts")
   endif()
 
@@ -237,5 +237,5 @@ endif()
 
 add_sources(DEP "KernelPlatformQEMUArmVirt" CFILES ${GicSource} src/arch/arm/machine/l2c_nop.c)
 
-config_string(KernelUserTop USER_TOP "Set seL4_UserTop constant" DEFAULT ${qemu_user_top} UNQUOTE
-              DEPENDS "KernelPlatformQEMUArmVirt;KernelSel4ArchAarch32" UNDEF_DISABLED)
+config_string(KernelUserTop USER_TOP "Set sot_UserTop constant" DEFAULT ${qemu_user_top} UNQUOTE
+              DEPENDS "KernelPlatformQEMUArmVirt;KernelSotArchAarch32" UNDEF_DISABLED)

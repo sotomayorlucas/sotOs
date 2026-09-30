@@ -12,7 +12,7 @@
 #include <machine/debug.h>
 #include <arch/object/vcpu.h>
 #include <api/syscall.h>
-#include <sel4/arch/vmenter.h>
+#include <sotapi/arch/vmenter.h>
 
 #include <benchmark/benchmark_track.h>
 #include <benchmark/benchmark_utilisation.h>
@@ -103,7 +103,7 @@ void NORETURN slowpath(syscall_t syscall)
         if (NODE_STATE(ksCurThread)->tcbBoundNotification
             && notification_ptr_get_state(NODE_STATE(ksCurThread)->tcbBoundNotification) == NtfnState_Active) {
             completeSignal(NODE_STATE(ksCurThread)->tcbBoundNotification, NODE_STATE(ksCurThread));
-            setRegister(NODE_STATE(ksCurThread), msgInfoRegister, SEL4_VMENTER_RESULT_NOTIF);
+            setRegister(NODE_STATE(ksCurThread), msgInfoRegister, SOT_VMENTER_RESULT_NOTIF);
             /* Any guest state that we should return is in the same
              * register position as sent to us, so we can just return
              * and let the user pick up the values they put in */
@@ -171,7 +171,7 @@ void VISIBLE NORETURN c_handle_syscall(word_t cptr, word_t msgInfo, syscall_t sy
      * restores user RSP), bypassing the fastpath + seL4-syscall dispatch. This stops a
      * Linux syscall whose rdx lands in seL4's selector range (poll(timeout=-1) → rdx=-1
      * == SysCall) from being mis-executed as a cap invocation. */
-    if (NODE_STATE(ksCurThread)->tcbFlags & seL4_TCBFlag_linuxABI) {
+    if (NODE_STATE(ksCurThread)->tcbFlags & sot_TCBFlag_linuxABI) {
         handleUnknownSyscall(syscall);
         restore_user_context();
         UNREACHABLE();
@@ -182,7 +182,7 @@ void VISIBLE NORETURN c_handle_syscall(word_t cptr, word_t msgInfo, syscall_t sy
      * restores user RSP), bypassing the fastpath + seL4-syscall dispatch. This stops a
      * Linux syscall whose rdx lands in seL4's selector range (poll(timeout=-1) → rdx=-1
      * == SysCall) from being mis-executed as a cap invocation. */
-    if (NODE_STATE(ksCurThread)->tcbFlags & seL4_TCBFlag_linuxABI) {
+    if (NODE_STATE(ksCurThread)->tcbFlags & sot_TCBFlag_linuxABI) {
         handleUnknownSyscall(syscall);
         restore_user_context();
         UNREACHABLE();

@@ -109,7 +109,7 @@ BOOT_CODE static void init_irqs(cap_t root_cnode_cap)
     setIRQState(IRQIPI, irq_reschedule_ipi);
 #endif
     /* provide the IRQ control cap */
-    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), seL4_CapIRQControl), cap_irq_control_cap_new());
+    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), sot_CapIRQControl), cap_irq_control_cap_new());
 }
 
 /* This and only this function initialises the CPU. It does NOT initialise any kernel state. */
@@ -222,7 +222,7 @@ static BOOT_CODE bool_t try_init_kernel(
 
     ipcbuf_vptr = ui_v_reg.end;
     bi_frame_vptr = ipcbuf_vptr + BIT(PAGE_BITS);
-    extra_bi_frame_vptr = bi_frame_vptr + BIT(seL4_BootInfoFrameBits);
+    extra_bi_frame_vptr = bi_frame_vptr + BIT(sot_BootInfoFrameBits);
 
     map_kernel_window();
 
@@ -249,8 +249,8 @@ static BOOT_CODE bool_t try_init_kernel(
             /* An integer overflow happened in DTB end address calculation, the
              * location or size passed seems invalid.
              */
-            printf("ERROR: DTB location at %"SEL4_PRIx_word
-                   " len %"SEL4_PRIu_word" invalid\n",
+            printf("ERROR: DTB location at %"SOT_PRIx_word
+                   " len %"SOT_PRIu_word" invalid\n",
                    dtb_phys_addr, dtb_size);
             return false;
         }
@@ -258,13 +258,13 @@ static BOOT_CODE bool_t try_init_kernel(
          * kernel window we cannot access it.
          */
         if (dtb_phys_end >= PADDR_TOP) {
-            printf("ERROR: DTB at [%"SEL4_PRIx_word"..%"SEL4_PRIx_word") "
-                   "exceeds PADDR_TOP (%"SEL4_PRIx_word")\n",
+            printf("ERROR: DTB at [%"SOT_PRIx_word"..%"SOT_PRIx_word") "
+                   "exceeds PADDR_TOP (%"SOT_PRIx_word")\n",
                    dtb_phys_addr, dtb_phys_end, PADDR_TOP);
             return false;
         }
         /* DTB seems valid and accessible, pass it on in bootinfo. */
-        extra_bi_size += sizeof(seL4_BootInfoHeader) + dtb_size;
+        extra_bi_size += sizeof(sot_BootInfoHeader) + dtb_size;
         /* Remember the memory region it uses. */
         dtb_p_reg = (p_region_t) {
             .start = dtb_phys_addr,
@@ -283,8 +283,8 @@ static BOOT_CODE bool_t try_init_kernel(
          * to work properly. Unfortunately, the definition of USER_TOP differs
          * between platforms (int, long), so we have to cast here to play safe.
          */
-        printf("ERROR: userland image virt [%"SEL4_PRIx_word"..%"SEL4_PRIx_word")"
-               "exceeds USER_TOP (%"SEL4_PRIx_word")\n",
+        printf("ERROR: userland image virt [%"SOT_PRIx_word"..%"SOT_PRIx_word")"
+               "exceeds USER_TOP (%"SOT_PRIx_word")\n",
                it_v_reg.start, it_v_reg.end, (word_t)USER_TOP);
         return false;
     }
@@ -312,11 +312,11 @@ static BOOT_CODE bool_t try_init_kernel(
     populate_bi_frame(0, CONFIG_MAX_NUM_NODES, ipcbuf_vptr, extra_bi_size);
 
     /* put DTB in the bootinfo block, if present. */
-    seL4_BootInfoHeader header;
+    sot_BootInfoHeader header;
     if (dtb_size > 0) {
-        header.id = SEL4_BOOTINFO_HEADER_FDT;
+        header.id = SOT_BOOTINFO_HEADER_FDT;
         header.len = sizeof(header) + dtb_size;
-        *(seL4_BootInfoHeader *)(rootserver.extra_bi + extra_bi_offset) = header;
+        *(sot_BootInfoHeader *)(rootserver.extra_bi + extra_bi_offset) = header;
         extra_bi_offset += sizeof(header);
         memcpy((void *)(rootserver.extra_bi + extra_bi_offset),
                paddr_to_pptr(dtb_phys_addr),

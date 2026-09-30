@@ -12,7 +12,7 @@
  *   · liberar el frame y despues reservar un rango que ya estaba reservado
  *     (perdio 15 casos del oraculo, y el idiom correcto ya estaba escrito
  *     quince lineas mas arriba en otro handler);
- *   · mapear todo con seL4_AllRights en el cargador · el binario arrancaba
+ *   · mapear todo con sot_AllRights en el cargador · el binario arrancaba
  *     igual, y por eso nadie lo noto: NO HABIA DEP en todo el puerto.
  *
  * Los dos son defectos de SECUENCIA y de DERECHOS, no de calculo, y los dos

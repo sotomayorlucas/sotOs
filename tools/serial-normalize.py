@@ -3,7 +3,7 @@
 
 POR QUE EXISTE.
 
-El serial no tiene arbitraje (docs/known-gaps.md §9g): seL4_DebugPutChar es una
+El serial no tiene arbitraje (docs/known-gaps.md §9g): sot_DebugPutChar es una
 syscall POR CARACTER, sin buffer ni lock, y tres PDs la llaman por su cuenta
 --orch, lucas y sotshell--. Medido, estable en cinco arranques: ~230 lineas
 empalmadas sobre ~85000. Una linea puede salir cortada al medio con OTRA linea

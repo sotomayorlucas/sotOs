@@ -1,6 +1,6 @@
 /*
  * sotOs · SHA-256 · vendored 2026-05-25 from
- *   external/seL4_tools/elfloader-tool/src/utils/crypt_sha256.c
+ *   external/sot_tools/elfloader-tool/src/utils/crypt_sha256.c
  *
  * Original upstream copyright header preserved verbatim below.  The only
  * substantive changes from upstream are:

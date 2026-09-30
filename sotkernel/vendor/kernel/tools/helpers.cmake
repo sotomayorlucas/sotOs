@@ -124,7 +124,7 @@ function(
 endfunction(GenBFTarget)
 
 # Wrapper around GenBFTarget for generating a C header file out of a bitfield specification
-# environment is empty for kernel generation and "libsel4" for generating non kernel headers
+# environment is empty for kernel generation and "libsotapi" for generating non kernel headers
 # prunes is an optional list of files that will be passed as --prune options to the bitfield
 # generator
 function(
@@ -284,7 +284,7 @@ function(config_option optionname configname doc)
     endif()
     # This is a directory scope setting used to allow or prevent config options
     # from appearing in the cmake config GUI
-    if(SEL4_CONFIG_DEFAULT_ADVANCED)
+    if(SOT_CONFIG_DEFAULT_ADVANCED)
       mark_as_advanced(${optionname})
     endif()
   else()
@@ -367,7 +367,7 @@ function(config_string optionname configname doc)
     set(cfg_tag_option ${optionname})
     # This is a directory scope setting used to allow or prevent config options
     # from appearing in the cmake config GUI
-    if(SEL4_CONFIG_DEFAULT_ADVANCED)
+    if(SOT_CONFIG_DEFAULT_ADVANCED)
       mark_as_advanced(${optionname})
     endif()
   else()
@@ -491,7 +491,7 @@ function(config_choice optionname configname doc)
     set(${optionname} "${default}" CACHE STRING "${doc}" ${force_default})
     # This is a directory scope setting used to allow or prevent config options
     # from appearing in the cmake config GUI
-    if(SEL4_CONFIG_DEFAULT_ADVANCED)
+    if(SOT_CONFIG_DEFAULT_ADVANCED)
       mark_as_advanced(${optionname})
     endif()
     set_property(CACHE ${optionname} PROPERTY STRINGS ${strings})

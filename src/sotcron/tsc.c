@@ -1,7 +1,7 @@
 /* sotOs · sotcron · TSC helpers + calibration.
  *
  * x86-64 rdtsc-based monotonic clock + a 1-second self-calibration that
- * spins seL4_Yield() in a tight loop to measure the per-second tick rate.
+ * spins sot_Yield() in a tight loop to measure the per-second tick rate.
  * PR 7 ships the calibration with a hard-coded ~50 ms inner window scaled
  * up by 20×; subsequent PRs may swap to a PIT-driven calibration once
  * sotcron grows an HPET / APIC timer cap (out of scope for PR 7).
@@ -14,7 +14,7 @@
  */
 #include <stdint.h>
 #include <stdio.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 
 uint64_t g_tsc_per_second = 0;
 uint64_t g_boot_tsc       = 0;
@@ -32,7 +32,7 @@ uint64_t sotcron_tsc_now(void) {
 void sotcron_tsc_calibrate(void) {
     g_boot_tsc = sotcron_tsc_now();
     uint64_t t0 = g_boot_tsc;
-    for (int i = 0; i < 50000; i++) seL4_Yield();
+    for (int i = 0; i < 50000; i++) sot_Yield();
     uint64_t t1 = sotcron_tsc_now();
     uint64_t calibrated = (t1 - t0) * 20;  /* 50ms * 20 = 1s */
 

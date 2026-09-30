@@ -7,9 +7,9 @@ target_include_directories(sotOs-sto_hello PRIVATE
 )
 
 target_link_libraries(sotOs-sto_hello
-    sel4
+    sotapi
     muslc
-    sel4muslcsys
-    sel4debug
+    sotmuslcsys
+    sotdebug
     utils
 )

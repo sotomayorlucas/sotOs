@@ -4,10 +4,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 
-declare_platform(apq8064 KernelPlatformAPQ8064 PLAT_APQ8064 KernelSel4ArchAarch32)
+declare_platform(apq8064 KernelPlatformAPQ8064 PLAT_APQ8064 KernelSotArchAarch32)
 
 if(KernelPlatformAPQ8064)
-    declare_seL4_arch(aarch32)
+    declare_sot_arch(aarch32)
 
     # MCS is not supported on apq8064. It requires a timer driver that
     # implements the tickless programming requirements.

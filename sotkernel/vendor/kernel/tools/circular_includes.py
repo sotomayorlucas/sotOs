@@ -6,7 +6,7 @@
 #
 
 """
-Script for reporting circular #includes in pre-processed sel4 source.
+Script for reporting circular #includes in pre-processed sotapi source.
 Exits with a status of 0 if no circular dependencies are found, otherwise
 prints circular dependency and exits with a status of -1.
 """
@@ -18,7 +18,7 @@ import argparse
 
 def main(parse_args):
     """
-    Reads pre-processed sel4 source from standard input.
+    Reads pre-processed sotapi source from standard input.
     If a circular dependency is found, the chain of includes
     resulting in the loop is printed out.
     """
@@ -68,7 +68,7 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument('--ignore', nargs='+',
-                        help="Files to ignore when parsing the sel4 source")
+                        help="Files to ignore when parsing the sotapi source")
     args = parser.parse_args()
 
     sys.exit(main(args))

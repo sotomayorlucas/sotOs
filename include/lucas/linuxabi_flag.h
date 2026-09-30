@@ -2,7 +2,7 @@
 #define LUCAS_LINUXABI_FLAG_H
 
 /*
- * sotOs · the one place that installs seL4_TCBFlag_linuxABI, and the one place
+ * sotOs · the one place that installs sot_TCBFlag_linuxABI, and the one place
  * that decides what happens when it fails.
  *
  * WHY THIS IS CENTRAL AND NOT THREE COPIES. The flag is the whole containment of
@@ -25,7 +25,7 @@
  * is contained, and never lies about it.
  */
 
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <stdio.h>
 
 /* TEST INSTRUMENT · force the Nth call to report failure.
@@ -35,7 +35,7 @@
  * tree carries SotOsWalTearNth and SotOsTcpDropAckNth: a path that cannot be
  * reached cannot be trusted. Compiled out entirely unless the flag is set.
  * Built with: cmake -DSotOsSetFlagsFailNth=N .. */
-static inline int lucas_set_linuxabi(seL4_CPtr tcb, const char *who)
+static inline int lucas_set_linuxabi(sot_CPtr tcb, const char *who)
 {
 #ifdef SOTOS_SETFLAGS_FAIL_NTH
     {
@@ -47,7 +47,7 @@ static inline int lucas_set_linuxabi(seL4_CPtr tcb, const char *who)
         }
     }
 #endif
-    int err = seL4_TCB_SetFlags(tcb, 0, seL4_TCBFlag_linuxABI).error;
+    int err = sot_TCB_SetFlags(tcb, 0, sot_TCBFlag_linuxABI).error;
     if (err) {
         /* One message, one shape, one grep. The caller decides how to unwind;
          * it does NOT decide whether to continue. */

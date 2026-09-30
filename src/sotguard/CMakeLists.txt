@@ -17,10 +17,10 @@ add_library(sotos-sotguard STATIC ${SOTGUARD_SOURCES})
 target_include_directories(sotos-sotguard PUBLIC
     ${CMAKE_SOURCE_DIR}/include)
 
-# Under -nostdinc the muslc target supplies <stdint.h>/<stddef.h>; sel4
+# Under -nostdinc the muslc target supplies <stdint.h>/<stddef.h>; sotapi
 # carries the platform autoconf headers musllibc transitively pulls in.
 target_link_libraries(sotos-sotguard
-    sel4
+    sotapi
     muslc)
 
 # Keep the .a small so future links into orch do not bloat the CPIO image.

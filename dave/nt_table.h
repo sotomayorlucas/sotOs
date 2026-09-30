@@ -27,7 +27,7 @@
  *   · nuestra ntdll.dll (mingw-w64) llama por el ID interno · siempre correcto;
  *   · un binario que hace `syscall` crudo con un numero en rax —tecnica comun
  *     en malware para saltear hooks de userland— llega por
- *     seL4_Fault_UnknownSyscall con el numero de SU build.
+ *     sot_Fault_UnknownSyscall con el numero de SU build.
  *
  * El segundo camino necesita la tabla real.  Rellenarla de memoria haria que
  * daVE despachara la funcion EQUIVOCADA para una muestra que usa syscalls

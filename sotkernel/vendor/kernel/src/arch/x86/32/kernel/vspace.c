@@ -434,13 +434,13 @@ BOOT_CODE cap_t create_it_address_space(cap_t root_cnode_cap, v_region_t it_v_re
 {
     cap_t      vspace_cap;
     vptr_t     vptr;
-    seL4_SlotPos slot_pos_before;
-    seL4_SlotPos slot_pos_after;
+    sot_SlotPos slot_pos_before;
+    sot_SlotPos slot_pos_after;
 
     slot_pos_before = ndks_boot.slot_pos_cur;
     copyGlobalMappings((vspace_root_t *)rootserver.vspace);
     cap_t pd_cap = create_it_page_directory_cap(cap_null_cap_new(), rootserver.vspace, 0, IT_ASID);
-    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), seL4_CapInitThreadVSpace), pd_cap);
+    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), sot_CapInitThreadVSpace), pd_cap);
     vspace_cap = pd_cap;
 
     /* create all PT objs and caps necessary to cover userland image */
@@ -456,7 +456,7 @@ BOOT_CODE cap_t create_it_address_space(cap_t root_cnode_cap, v_region_t it_v_re
     }
 
     slot_pos_after = ndks_boot.slot_pos_cur;
-    ndks_boot.bi_frame->userImagePaging = (seL4_SlotRegion) {
+    ndks_boot.bi_frame->userImagePaging = (sot_SlotRegion) {
         slot_pos_before, slot_pos_after
     };
 
@@ -668,14 +668,14 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
 
     if (unlikely(lu_ret.status != EXCEPTION_NONE)) {
         userError("Invalid cap #%lu.", frame_cptr);
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (cap_get_capType(lu_ret.cap) != cap_frame_cap) {
         userError("Invalid cap. Log buffer should be of a frame cap");
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -684,7 +684,7 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
 
     if (frameSize != X86_LargePage) {
         userError("Invalid size for log Buffer. The kernel expects at least 1M log buffer");
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -695,7 +695,7 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
 
     /* fill global log page table with mappings */
     for (int idx = 0; idx < BIT(PT_INDEX_BITS); idx++) {
-        paddr_t physical_address = ksUserLogBuffer + (idx << seL4_PageBits);
+        paddr_t physical_address = ksUserLogBuffer + (idx << sot_PageBits);
 
         pte_t pte = pte_new(
                         physical_address,   /* page_base_address    */
@@ -712,7 +712,7 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
                     );
 
         ia32KSGlobalLogPT[idx] = pte;
-        invalidateTLBEntry(KS_LOG_PPTR + (idx << seL4_PageBits), MASK(ksNumCPUs));
+        invalidateTLBEntry(KS_LOG_PPTR + (idx << sot_PageBits), MASK(ksNumCPUs));
     }
 
     return EXCEPTION_NONE;

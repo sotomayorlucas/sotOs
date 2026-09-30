@@ -4,10 +4,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 
-declare_platform(polarfire KernelPlatformPolarfire PLAT_POLARFIRE KernelSel4ArchRiscV64)
+declare_platform(polarfire KernelPlatformPolarfire PLAT_POLARFIRE KernelSotArchRiscV64)
 
 if(KernelPlatformPolarfire)
-    declare_seL4_arch(riscv64)
+    declare_sot_arch(riscv64)
     config_set(KernelRiscVPlatform RISCV_PLAT "polarfire")
     config_set(KernelOpenSBIPlatform OPENSBI_PLATFORM "generic")
     config_set(KernelPlatformFirstHartID FIRST_HART_ID 1)

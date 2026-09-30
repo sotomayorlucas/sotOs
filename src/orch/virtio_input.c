@@ -25,11 +25,11 @@ char kbd_translate(uint16_t keycode, int shift){
 
 #ifndef VIRTIO_INPUT_HOST_TEST
 #include <sotfs/virtio_modern.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <vka/vka.h>
 #include <vka/object.h>
-#include <sel4utils/mapping.h>
-#include <sel4utils/process.h>
+#include <sotutils/mapping.h>
+#include <sotutils/process.h>
 #include <stdio.h>
 extern vka_t *orch_vka(void);
 
@@ -65,11 +65,11 @@ int kbd_present(void){ return g_inited; }
 static void *kbd_alloc_page(uintptr_t *pa){
     static uintptr_t va=0x31000000UL;
     vka_t *vka=orch_vka(); vka_object_t f;
-    if (vka_alloc_frame(vka, seL4_PageBits, &f)) return NULL;
+    if (vka_alloc_frame(vka, sot_PageBits, &f)) return NULL;
     void *v=(void*)va;
     vka_object_t pg[VSPACE_MAP_PAGING_OBJECTS]; int np=VSPACE_MAP_PAGING_OBJECTS;
-    if (sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, f.cptr, v, seL4_AllRights, 1, pg, &np)) return NULL;
-    va+=0x1000; *pa=(uintptr_t)seL4_X86_Page_GetAddress(f.cptr).paddr; memset(v,0,0x1000); return v;
+    if (sotutils_map_page(vka, SOTUTILS_PD_SLOT, f.cptr, v, sot_AllRights, 1, pg, &np)) return NULL;
+    va+=0x1000; *pa=(uintptr_t)sot_X86_Page_GetAddress(f.cptr).paddr; memset(v,0,0x1000); return v;
 }
 
 int kbd_init(void){

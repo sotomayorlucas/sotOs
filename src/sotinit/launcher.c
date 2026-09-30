@@ -41,7 +41,7 @@
  */
 #include <stdio.h>
 #include <string.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <procd/proto.h>
 #include <procd/proc.h>
 #include <sotinit/unit.h>
@@ -51,7 +51,7 @@
 /* procd listen EP in sotinit's CSpace · set from argv[2] in main().  0 means
  * root either did not configure procd or the mint failed · activate_service
  * marks the unit FAILED and prints "[sotinit] <name> · procd EP unavailable". */
-extern seL4_CPtr g_procd_listen_ep;
+extern sot_CPtr g_procd_listen_ep;
 
 /* Split "/usr/sbin/sshd -D" into argv tokens (whitespace, no shell metachars).
  * Mutates the input buffer in place · caller passes a private copy of
@@ -93,21 +93,21 @@ int sotinit_procd_spawn(uint32_t caller_slot, uint32_t initial_tier,
     memcpy(&comm_lo, commbuf,     8);
     memcpy(&comm_hi, commbuf + 8, 8);
 
-    seL4_SetMR(0, PROCD_OP_SPAWN);
-    seL4_SetMR(1, (seL4_Word)caller_slot);
-    seL4_SetMR(2, (seL4_Word)initial_tier);
-    seL4_SetMR(3, (seL4_Word)(pledge & 0xFFFFFFFFull));
-    seL4_SetMR(4, (seL4_Word)((pledge >> 32) & 0xFFFFFFFFull));
-    seL4_SetMR(5, (seL4_Word)comm_lo);
-    seL4_SetMR(6, (seL4_Word)comm_hi);
+    sot_SetMR(0, PROCD_OP_SPAWN);
+    sot_SetMR(1, (sot_Word)caller_slot);
+    sot_SetMR(2, (sot_Word)initial_tier);
+    sot_SetMR(3, (sot_Word)(pledge & 0xFFFFFFFFull));
+    sot_SetMR(4, (sot_Word)((pledge >> 32) & 0xFFFFFFFFull));
+    sot_SetMR(5, (sot_Word)comm_lo);
+    sot_SetMR(6, (sot_Word)comm_hi);
 
-    seL4_MessageInfo_t r = seL4_Call(g_procd_listen_ep,
-        seL4_MessageInfo_new(0, 0, 0, 7));
+    sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
+        sot_MessageInfo_new(0, 0, 0, 7));
     (void)r;
 
-    int32_t result = (int32_t)seL4_GetMR(0);
-    if (out_slot)     *out_slot     = (uint32_t)seL4_GetMR(1);
-    if (out_synthetic_pid) *out_synthetic_pid = (uint32_t)seL4_GetMR(2);
+    int32_t result = (int32_t)sot_GetMR(0);
+    if (out_slot)     *out_slot     = (uint32_t)sot_GetMR(1);
+    if (out_synthetic_pid) *out_synthetic_pid = (uint32_t)sot_GetMR(2);
     return result;
 }
 

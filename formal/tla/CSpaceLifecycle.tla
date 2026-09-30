@@ -130,7 +130,7 @@ TypeOK ==
 (* mano en el modelo.                                                      *)
 (***************************************************************************)
 
-(* seL4_Send sobre un cslot.  Si no hay cap viva adentro, el kernel imprime
+(* sot_Send sobre un cslot.  Si no hay cap viva adentro, el kernel imprime
    "[handleInvocation]: Invocation of invalid cap". *)
 SendFault(s) ==
     IF s = NullSlot     THEN "invoke-null-cap"

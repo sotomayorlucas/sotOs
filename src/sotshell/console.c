@@ -10,8 +10,8 @@
 /* Each UART capability covers ONE port, not the interval between them.
  * An interval would also authorize IER/LCR writes, including changing DLAB
  * and turning the DATA port into the baud divisor. */
-static seL4_CPtr uart_data_cap = 0; /* argv[2] · 0x3F8 only · RX data     */
-static seL4_CPtr uart_lsr_cap = 0; /* argv[5] · 0x3FD only · line status */
+static sot_CPtr uart_data_cap = 0; /* argv[2] · 0x3F8 only · RX data     */
+static sot_CPtr uart_lsr_cap = 0; /* argv[5] · 0x3FD only · line status */
 
 /* Negative probes only: seL4 validates the port range before doing I/O.
  * DATA-cap -> LSR distinguishes two single-port grants from a six-port
@@ -26,7 +26,7 @@ io_authority_selftest(void)
 		return;
 	}
 	const struct {
-		seL4_CPtr cap;
+		sot_CPtr cap;
 		uint16_t port;
 		const char *label;
 	} probes[] = {
@@ -39,8 +39,8 @@ io_authority_selftest(void)
 	};
 	unsigned denied = 0, allowed = 0;
 	for (unsigned i = 0; i < sizeof(probes) / sizeof(probes[0]); ++i) {
-		seL4_X86_IOPort_In8_t r =
-		    seL4_X86_IOPort_In8(probes[i].cap, probes[i].port);
+		sot_X86_IOPort_In8_t r =
+		    sot_X86_IOPort_In8(probes[i].cap, probes[i].port);
 		if (r.error) {
 			denied++;
 		} else {
@@ -59,7 +59,7 @@ io_authority_selftest(void)
 
 /* Keyboard polling and framebuffer output are enabled together. Serial-only
  * demos never poll GETKEY. F12 stays latched until the caller switches modes. */
-static seL4_CPtr orch_endpoint = 0;
+static sot_CPtr orch_endpoint = 0;
 static volatile int keyboard_enabled = 0;
 static volatile int f12_pending = 0;
 
@@ -76,22 +76,22 @@ framebuffer_write(const char *p, size_t n)
 	while (n > 0) {
 		size_t chunk = n > 64 ? 64 : n;
 		/* Preserve any IPC-buffer args a command staged before printing. */
-		seL4_Word save[16];
+		sot_Word save[16];
 		for (int i = 0; i < 16; ++i)
-			save[i] = seL4_GetMR(i);
+			save[i] = sot_GetMR(i);
 		char buf[64];
 		memset(buf, 0, sizeof(buf));
 		memcpy(buf, p, chunk);
-		seL4_SetMR(0, (seL4_Word)chunk);
+		sot_SetMR(0, (sot_Word)chunk);
 		for (int i = 0; i < 8; ++i) {
-			seL4_Word w;
+			sot_Word w;
 			memcpy(&w, buf + i * 8, 8);
-			seL4_SetMR(1 + i, w);
+			sot_SetMR(1 + i, w);
 		}
-		seL4_Call(orch_endpoint,
-		    seL4_MessageInfo_new(ORCH_OP_FB_PUTS, 0, 0, 9));
+		sot_Call(orch_endpoint,
+		    sot_MessageInfo_new(ORCH_OP_FB_PUTS, 0, 0, 9));
 		for (int i = 0; i < 16; ++i)
-			seL4_SetMR(i, save[i]);
+			sot_SetMR(i, save[i]);
 		p += chunk;
 		n -= chunk;
 	}
@@ -120,11 +120,11 @@ sotshell_console_getchar(void)
 		/* Line Status Register: bit 0 = data ready.  Each register is now read
 		 * through the cap that covers ONLY that register -- an In8 on the wrong
 		 * cap fails with a kernel error rather than reaching the port. */
-		seL4_X86_IOPort_In8_t lsr =
-		    seL4_X86_IOPort_In8(uart_lsr_cap, 0x3FD);
+		sot_X86_IOPort_In8_t lsr =
+		    sot_X86_IOPort_In8(uart_lsr_cap, 0x3FD);
 		if (!lsr.error && (lsr.result & 0x01)) {
-			seL4_X86_IOPort_In8_t data =
-			    seL4_X86_IOPort_In8(uart_data_cap, 0x3F8);
+			sot_X86_IOPort_In8_t data =
+			    sot_X86_IOPort_In8(uart_data_cap, 0x3F8);
 			if (!data.error)
 				return (int)data.result;
 		}
@@ -132,15 +132,15 @@ sotshell_console_getchar(void)
 	/* F12 toggle · keyboard path · only while the operator console is active.
 	 * Poll orch for a virtio-keyboard byte (or an F12 press → switch shells). */
 	if (keyboard_enabled && orch_endpoint != 0) {
-		seL4_MessageInfo_t r = seL4_Call(orch_endpoint,
-		    seL4_MessageInfo_new(ORCH_OP_GETKEY, 0, 0, 0));
-		seL4_Word lbl = seL4_MessageInfo_get_label(r);
+		sot_MessageInfo_t r = sot_Call(orch_endpoint,
+		    sot_MessageInfo_new(ORCH_OP_GETKEY, 0, 0, 0));
+		sot_Word lbl = sot_MessageInfo_get_label(r);
 		if (lbl == 2) {
 			f12_pending = 1;
 			return 0;
 		} /* F12 → caller returns to canary shell */
 		if (lbl == 1)
-			return (int)seL4_GetMR(0);
+			return (int)sot_GetMR(0);
 	}
 	return 0;
 }
@@ -167,7 +167,7 @@ sotshell_console_read_line(char *buf, size_t buf_size)
 		int c = sotshell_console_getchar();
 		if (c == 0) {
 			/* No input yet · yield so other threads can run. */
-			seL4_Yield();
+			sot_Yield();
 			continue;
 		}
 		if (c == '\r' || c == '\n') {
@@ -192,14 +192,14 @@ sotshell_console_read_line(char *buf, size_t buf_size)
 }
 
 void
-sotshell_console_init(seL4_CPtr orch_ep, seL4_CPtr data_cap, seL4_CPtr lsr_cap)
+sotshell_console_init(sot_CPtr orch_ep, sot_CPtr data_cap, sot_CPtr lsr_cap)
 {
 	uart_data_cap = data_cap;
 	uart_lsr_cap = lsr_cap;
 	io_authority_selftest();
 	sotshell_readline_init(sotshell_console_getchar, orch_ep);
 	orch_endpoint = orch_ep;
-	serial_writer = sel4muslcsys_register_stdio_write_fn(console_write);
+	serial_writer = sotmuslcsys_register_stdio_write_fn(console_write);
 }
 
 void

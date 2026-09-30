@@ -11,14 +11,14 @@
 #include "procd_events.h"
 /* The consumer owns its cursor; procd owns the shared ring and table. */
 static struct {
-	seL4_CPtr notification;
+	sot_CPtr notification;
 	void *shm;
 	procd_event_ring_t *ring;
 	uint64_t tail, signals;
 } channel;
 
 void
-orch_procd_events_bind(seL4_CPtr notification, void *shm)
+orch_procd_events_bind(sot_CPtr notification, void *shm)
 {
 	channel.notification = notification;
 	channel.shm = shm;
@@ -74,12 +74,12 @@ orch_procd_wal_mirror_slot(uint32_t slot, bool wal_ready)
 }
 
 void
-orch_procd_events_poll(seL4_CPtr init_ep, bool wal_ready)
+orch_procd_events_poll(sot_CPtr init_ep, bool wal_ready)
 {
 	if (channel.notification == 0)
 		return;
-	seL4_Word badge = 0;
-	seL4_Poll(channel.notification, &badge);
+	sot_Word badge = 0;
+	sot_Poll(channel.notification, &badge);
 	if (badge == 0)
 		return;
 	channel.signals++;
@@ -155,11 +155,11 @@ orch_procd_events_poll(seL4_CPtr init_ep, bool wal_ready)
 			/* NBSend may drop; an attempted send is not an acknowledgement. */
 			if (init_ep != 0 &&
 			    buf[i].kind == PROCD_EV_PROC_EXITED) {
-				seL4_SetMR(0, SOTINIT_OP_PROC_EXITED);
-				seL4_SetMR(1, (seL4_Word)buf[i].slot);
-				seL4_SetMR(2, (seL4_Word)buf[i].extra32);
-				seL4_NBSend(
-				    init_ep, seL4_MessageInfo_new(0, 0, 0, 3));
+				sot_SetMR(0, SOTINIT_OP_PROC_EXITED);
+				sot_SetMR(1, (sot_Word)buf[i].slot);
+				sot_SetMR(2, (sot_Word)buf[i].extra32);
+				sot_NBSend(
+				    init_ep, sot_MessageInfo_new(0, 0, 0, 3));
 				printf(
 				    "[orch] proc_exited · forwarded slot=%u code=%u to sotinit\n",
 				    (unsigned)buf[i].slot,

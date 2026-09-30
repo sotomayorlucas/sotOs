@@ -16,13 +16,13 @@ In addition to our general [contribution guidelines][1], the kernel has addition
     + unless there is a concrete reason, if so please state that reason in the commit message.
 * Try to keep commits small for ease of reviewing.
 
-[1]: https://sel4.systems/Contribute
+[1]: https://sotapi.systems/Contribute
 
 ## Build/Test
 
 Generally, any contributions should pass the tests in the project
-<https://github.com/seL4/sel4test>. If new features or platforms are added,
-they should add corresponding tests in `sel4test`.
+<https://github.com/seL4/sottest>. If new features or platforms are added,
+they should add corresponding tests in `sottest`.
 
 Contributions to `master` should additionally either be invisible to the proof
 in <https://github.com/seL4/l4v>, such as comments, documentation, style,
@@ -31,14 +31,14 @@ unverified platform, etc, or they should come with proof updates to `l4v`.
 ## Contact
 
 If you have larger changes or additions, it is a good idea to get in contact
-with us as <devel@sel4.systems>, so we can help you get started.
+with us as <devel@sotapi.systems>, so we can help you get started.
 
 The people responsible for the technical direction, procedures, and quality
 control are the [Technical Steering Committee][2] (TSC) of the seL4
 foundation. You can contact them either on the developer mailing list or on
 directly via email available from their profile pages.
 
-[2]: https://sel4.systems/Foundation/TSC
+[2]: https://sotapi.systems/Foundation/TSC
 
 ## Developer Certificate of Origin (DCO)
 

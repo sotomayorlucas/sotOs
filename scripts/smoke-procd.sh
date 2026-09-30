@@ -44,7 +44,7 @@ declare -a CHECKS=(
   "PROCD·xvm:\\[orch\\] procd ring resolved · base="
   # procd-authoritative-GC · proves the WAL writer gate is flipped: orch
   # mirrors procd's proc_t mutations to the WAL in-process from its drain
-  # (no procd→orch seL4_Call · the old blocking/deadlock path stays retired).
+  # (no procd→orch sot_Call · the old blocking/deadlock path stays retired).
   "WAL·procd-mut:\\[wal\\] kind=procd_mut slot="
   "PROCD·reader:\\[LucAs\\] proct self-test · slot="
   # PR 5/7 · OP_SPAWN announce / handler smoke checks.  PR 7 dropped

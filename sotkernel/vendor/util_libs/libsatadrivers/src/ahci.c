@@ -12,7 +12,7 @@
 #include <satadrivers/ahci.h>
 #include <unistd.h>
 #include <string.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <platsupport/delay.h>
 
 #include <satadrivers/ahci_types.h>

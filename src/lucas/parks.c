@@ -22,7 +22,7 @@
  * caja: en una caja multihilo no son el mismo, y despertar al principal fue
  * exactamente uno de los bugs.  Devuelve el indice, o -1 si la tabla esta
  * llena (el llamador sigue por el camino compartido de siempre). */
-int lucas_park_record(lucas_state_t *st, seL4_CPtr tcb, seL4_CPtr reply_cap,
+int lucas_park_record(lucas_state_t *st, sot_CPtr tcb, sot_CPtr reply_cap,
                       int kind, int owns_cslot)
 {
     if (!st || kind == LUCAS_PARK_NONE || reply_cap == 0) return -1;
@@ -60,7 +60,7 @@ void lucas_park_clear(lucas_state_t *st, int idx)
     if (st->parks[idx].owns_cslot && st->parks[idx].reply_cap && st->vka) {
         cspacepath_t p;
         vka_cspace_make_path(st->vka, st->parks[idx].reply_cap, &p);
-        seL4_CNode_Delete(p.root, p.capPtr, p.capDepth);
+        sot_CNode_Delete(p.root, p.capPtr, p.capDepth);
         sotos_cap_release(st, st->parks[idx].reply_cap, "park_clear");
         vka_cspace_free(st->vka, st->parks[idx].reply_cap);
     }
@@ -81,12 +81,12 @@ int lucas_park_wake(lucas_state_t *st, int kind)
 {
     int idx = lucas_park_find(st, kind);
     if (idx < 0) return 0;
-    seL4_CPtr rcap = st->parks[idx].reply_cap;
+    sot_CPtr rcap = st->parks[idx].reply_cap;
     if (!sotos_cap_check_live(st, rcap, "park_wake/Send")) {
         memset(&st->parks[idx], 0, sizeof(st->parks[idx]));
         return 0;
     }
-    seL4_Send(rcap, seL4_MessageInfo_new(0, 0, 0, 0));
+    sot_Send(rcap, sot_MessageInfo_new(0, 0, 0, 0));
     /* El campo compartido deja de nombrarla ANTES de liberar el cslot, para que
      * un sotbox_drop_waiting_reply_cap posterior no la libere de nuevo. */
     if (st->waiting_reply_cap == rcap) st->waiting_reply_cap = 0;
@@ -107,7 +107,7 @@ int lucas_park_wake(lucas_state_t *st, int kind)
  * y es exactamente lo que los invariantes ejecutables existen para atrapar.
  *
  * No libera nada: el que llama ya lo hizo. */
-void lucas_parks_forget_cap(lucas_state_t *st, seL4_CPtr cap)
+void lucas_parks_forget_cap(lucas_state_t *st, sot_CPtr cap)
 {
     if (!st || cap == 0) return;
     for (int i = 0; i < LUCAS_PARKS_MAX; ++i)

@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 
-declare_platform(stm32mp2 KernelPlatformMP2 PLAT_STM32MP2 KernelSel4ArchAarch64)
+declare_platform(stm32mp2 KernelPlatformMP2 PLAT_STM32MP2 KernelSotArchAarch64)
 
 set(c_configs PLAT_STM32MP25_EV1)
 set(cmake_configs KernelPlatformMP25_EV1)
@@ -14,7 +14,7 @@ foreach(config IN LISTS cmake_configs)
 endforeach()
 
 if(KernelPlatformMP2)
-  declare_seL4_arch(aarch64)
+  declare_sot_arch(aarch64)
 
   check_platform_and_fallback_to_default(KernelARMPlatform "stm32mp257f-ev1")
 

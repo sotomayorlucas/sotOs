@@ -98,7 +98,7 @@ block io_port_cap {
 #ifdef CONFIG_IOMMU
 
 -- IO Space Cap
--- See also: seL4_X86_IOSpace_CapData in arch/shared_types.bf
+-- See also: sot_X86_IOSpace_CapData in arch/shared_types.bf
 block io_space_cap {
     field       capDomainID     16
     field       capPCIDevice    16
@@ -240,7 +240,7 @@ block VMFault {
     padding                     7
     field     instructionFault  1
     padding                     15
-    field     seL4_FaultType    4
+    field     sot_FaultType    4
 }
 
 -- VM attributes
@@ -563,4 +563,4 @@ block cr3 {
     padding                         12
 }
 
-#include <sel4/arch/shared_types.bf>
+#include <sotapi/arch/shared_types.bf>

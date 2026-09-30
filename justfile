@@ -25,7 +25,7 @@ set windows-shell := ["wsl.exe", "-e", "bash", "-uc"]
 # /mnt/c/... — an absolute C:\ path would break inside bash.
 BUILD_DIR  := "build"
 # The legacy seL4 tree (-DSOTK=OFF), only for comparison runs while the migration is being verified.
-SEL4_BUILD_DIR := "build-sel4"
+SOT_BUILD_DIR := "build-sotapi"
 
 # Hardware accel when /dev/kvm is usable (Linux host, or WSL2 with nested
 # virtualization); otherwise TCG software emulation so boots still work.
@@ -91,14 +91,14 @@ configure:
     cd {{BUILD_DIR}} && ../init-build.sh {{KERNEL_ACCEL_OPTS}}
 
 # Legacy seL4 build (kept for baseline comparison; sotKernel is the default).
-configure-sel4:
+configure-sotapi:
     @test -d sotkernel/vendor/kernel || (echo "Run 'just bootstrap' first"; exit 1)
-    mkdir -p {{SEL4_BUILD_DIR}}
-    cd {{SEL4_BUILD_DIR}} && ../init-build.sh {{KERNEL_ACCEL_OPTS}} -DSOTK=OFF
+    mkdir -p {{SOT_BUILD_DIR}}
+    cd {{SOT_BUILD_DIR}} && ../init-build.sh {{KERNEL_ACCEL_OPTS}} -DSOTK=OFF
 
-build-sel4 target="all":
-    @test -d {{SEL4_BUILD_DIR}} || just configure-sel4
-    ninja -C {{SEL4_BUILD_DIR}} {{target}}
+build-sotapi target="all":
+    @test -d {{SOT_BUILD_DIR}} || just configure-sotapi
+    ninja -C {{SOT_BUILD_DIR}} {{target}}
 
 # Build everything. Usage: just build [target]
 # Command-local SOTOS_DEMO_SCENARIO selects a headless prefix; see demo-scenarios.
@@ -820,7 +820,7 @@ gate-gtk3-window:
     @bash tools/gtk3-demo-window-gate.sh
 
 # §5 capability-graph gate · ¿llega entero el BOOTSTRAP de root a orch?
-# La struct son 123 palabras y seL4_MsgMaxLength es 120: el desborde no falla,
+# La struct son 123 palabras y sot_MsgMaxLength es 120: el desborde no falla,
 # entrega 120 y el receptor lee ceros. Ver la nota sobre ORCH_OP_BOOTSTRAP_TAIL
 # en include/orch/proto.h por lo que costaron esos tres ceros.
 #   cd build && cmake -DSotOsBootstrapNoTail=ON .. && cd .. && just build
@@ -1407,7 +1407,7 @@ test-dave-frame:
 # daVE · aplicar el plan sobre un backend falso.
 #
 # Los dos defectos reales de lucAs en este terreno no fueron de aritmetica:
-# mapear todo con seL4_AllRights (el binario arranca igual · por eso nadie
+# mapear todo con sot_AllRights (el binario arranca igual · por eso nadie
 # noto que NO HABIA DEP) y liberar antes de reservar un rango ya reservado.
 # Los dos son de SECUENCIA y DERECHOS, y contra un backend que registra lo
 # que le piden se prueban sin arrancar una maquina.
@@ -2427,7 +2427,7 @@ clean:
 # Wipe external/ too. Use with care.
 clean-deps:
     # Wipe EVERYTHING bootstrap.sh creates.  This used to remove 5 of the 9
-    # trees, leaving an already-patched bearssl, plus lwip, sel4runtime and
+    # trees, leaving an already-patched bearssl, plus lwip, sotruntime and
     # python behind — so a "clean" rebuild silently reused them, and re-running
     # bootstrap skipped them because clone_if_missing only checked for .git.
     rm -rf \
@@ -2435,10 +2435,10 @@ clean-deps:
         external/lwip external/bearssl external/python
     # projects/musllibc is a real directory (see bootstrap.sh), not a symlink
     # like its siblings, so it survives an external/ wipe and would otherwise
-    # be reused stale.  .sel4_cache short-circuits the musllibc build entirely,
+    # be reused stale.  .sot_cache short-circuits the musllibc build entirely,
     # which is what let a broken from-clean path go unnoticed — drop it too.
-    rm -rf projects/musllibc projects/.musllibc.rev .sel4_cache
-    @echo "external/ wiped (9 trees) + projects/musllibc + .sel4_cache. Run 'just bootstrap' to repopulate."
+    rm -rf projects/musllibc projects/.musllibc.rev .sot_cache
+    @echo "external/ wiped (9 trees) + projects/musllibc + .sot_cache. Run 'just bootstrap' to repopulate."
 
 # Check host prerequisites. On Windows this runs inside WSL — if it fails to
 # even start, the default WSL distro is wrong (see the header of this file).
@@ -2455,7 +2455,7 @@ doctor:
 status:
     @echo "=== sotOs status ==="
     @test -d sotkernel/vendor/kernel && echo "✓ seL4 kernel cloned" || echo "✗ kernel missing"
-    @test -d sotkernel/vendor/seL4_libs && echo "✓ seL4_libs present"  || echo "✗ seL4_libs missing"
+    @test -d sotkernel/vendor/sot_libs && echo "✓ sot_libs present"  || echo "✗ sot_libs missing"
     @test -d sotkernel/vendor/util_libs && echo "✓ util_libs present"  || echo "✗ util_libs missing"
     @test -d external/musllibc && echo "✓ musllibc present"   || echo "✗ musllibc missing"
     @test -d {{BUILD_DIR}}     && echo "✓ Build dir present"  || echo "✗ Build dir absent"

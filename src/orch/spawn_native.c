@@ -20,10 +20,10 @@
 #include <string.h>
 #include <stdbool.h>
 #include <stdlib.h>
-#include <sel4/sel4.h>
-#include <sel4utils/process.h>
-#include <sel4utils/process_config.h>
-#include <sel4utils/elf.h>   /* A1 · sel4utils_elf_load from a byte buffer */
+#include <sotapi/sotapi.h>
+#include <sotutils/process.h>
+#include <sotutils/process_config.h>
+#include <sotutils/elf.h>   /* A1 · sotutils_elf_load from a byte buffer */
 #include <elf/elf.h>         /* A1 · elf_newFile */
 #include <vka/vka.h>
 #include <vka/object.h>
@@ -39,8 +39,8 @@ extern vspace_t    *orch_parent_vspace_ptr(void);
 extern int          orch_env_init(void);
 /* From sotbox_table.c · the x86 IOPort cap delegated from root */
 /* §5a · the two single-port UART caps root issues FOR A CHILD · sotbox_table.c */
-extern seL4_CPtr    orch_get_uart_data_cap(void);
-extern seL4_CPtr    orch_get_uart_lsr_cap(void);
+extern sot_CPtr    orch_get_uart_data_cap(void);
+extern sot_CPtr    orch_get_uart_lsr_cap(void);
 
 /*
  * orch_spawn_native — spawn a native seL4 binary from orch's CPIO.
@@ -68,15 +68,15 @@ extern seL4_CPtr    orch_get_uart_lsr_cap(void);
  *                       can detect message arrival via the badge register.
  * out_shell_ep   : on success, receives the fresh unbadged EP allocated from
  *                 orch's VKA that the child will use to call back into orch.
- *                 The caller must seL4_Recv on this EP to serve the child.
+ *                 The caller must sot_Recv on this EP to serve the child.
  *
  * Returns 0 on success, -1 on failure.
  */
 int orch_spawn_native(const char *binname, const void *elf_bytes,
-                      unsigned long elf_size, seL4_CPtr listen_ep,
-                      seL4_CPtr extra_cap_in_orch,
-                      seL4_CPtr extra_cap_in_orch_2,
-                      seL4_CPtr *out_shell_ep)
+                      unsigned long elf_size, sot_CPtr listen_ep,
+                      sot_CPtr extra_cap_in_orch,
+                      sot_CPtr extra_cap_in_orch_2,
+                      sot_CPtr *out_shell_ep)
 {
     (void)listen_ep;   /* badged — cannot be re-minted; we use a fresh EP */
 
@@ -96,21 +96,21 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
     }
 
     /* Configure the child process using orch's simple and VKA. */
-    sel4utils_process_config_t config = process_config_default_simple(
-        simp, binname, seL4_MaxPrio);
-    config = process_config_mcp(config, seL4_MaxPrio);
+    sotutils_process_config_t config = process_config_default_simple(
+        simp, binname, sot_MaxPrio);
+    config = process_config_mcp(config, sot_MaxPrio);
 
-    sel4utils_process_t child;
+    sotutils_process_t child;
 
     if (elf_bytes != NULL) {
         /* A1 · load the ELF from the supplied byte buffer (binstore/sotfs)
-         * instead of letting sel4utils auto-load it from the CPIO by name.
+         * instead of letting sotutils auto-load it from the CPIO by name.
          * Disable the config's ELF auto-load so configure_process_custom only
          * sets up CNode/fault-EP/vspace/IPC-buffer, then load the segments
-         * manually with the SAME elf_newFile + sel4utils_elf_load the CPIO
-         * path uses (libsel4utils process.c:548-551). */
+         * manually with the SAME elf_newFile + sotutils_elf_load the CPIO
+         * path uses (libsotutils process.c:548-551). */
         config.is_elf = false;
-        err = sel4utils_configure_process_custom(&child, vka, vs, config);
+        err = sotutils_configure_process_custom(&child, vka, vs, config);
         if (err) {
             printf("[orch] spawn_native(%s): configure_process_custom failed (err=%d)\n",
                    binname, err);
@@ -122,29 +122,29 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
             printf("[orch] spawn_native(%s): elf_newFile failed (err=%d)\n", binname, eerr);
             return -1;
         }
-        void *entry = sel4utils_elf_load(&child.vspace, vs, vka, vka, &elf);
+        void *entry = sotutils_elf_load(&child.vspace, vs, vka, vka, &elf);
         if (entry == NULL) {
-            printf("[orch] spawn_native(%s): sel4utils_elf_load failed\n", binname);
+            printf("[orch] spawn_native(%s): sotutils_elf_load failed\n", binname);
             return -1;
         }
         child.entry_point = entry;
 
         /* A1 · the is_elf auto-load path (process.c:567-590) ALSO records the
          * sysinfo (vsyscall) pointer and the ELF program headers on the
-         * process struct.  sel4utils_spawn_process_v consumes both
+         * process struct.  sotutils_spawn_process_v consumes both
          * (process.c:275-299) to write the phdrs onto the child stack and to
          * build the auxv (AT_PHDR / AT_PHNUM / AT_SYSINFO).  With is_elf=false
          * configure_process_custom leaves these zero/NULL, which yields a
          * broken auxv and a C runtime that loads but never starts.  Mirror the
-         * auto-load bookkeeping here (public sel4utils API · no lib change). */
-        child.sysinfo = sel4utils_elf_get_vsyscall(&elf);
-        child.num_elf_phdrs = sel4utils_elf_num_phdrs(&elf);
+         * auto-load bookkeeping here (public sotutils API · no lib change). */
+        child.sysinfo = sotutils_elf_get_vsyscall(&elf);
+        child.num_elf_phdrs = sotutils_elf_num_phdrs(&elf);
         child.elf_phdrs = calloc(child.num_elf_phdrs, sizeof(Elf_Phdr));
         if (child.elf_phdrs == NULL) {
             printf("[orch] spawn_native(%s): elf_phdrs calloc failed\n", binname);
             return -1;
         }
-        sel4utils_elf_read_phdrs(&elf, child.num_elf_phdrs, child.elf_phdrs);
+        sotutils_elf_read_phdrs(&elf, child.num_elf_phdrs, child.elf_phdrs);
         /* Neutralise PT_PHDR so muslc does not relocate the phdr block (the
          * exact fixup the auto-load path applies · process.c:578-590). */
         for (int i = 0; i < child.num_elf_phdrs; i++) {
@@ -157,7 +157,7 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
                binname, elf_size, entry);
     } else {
         /* Legacy path · ELF auto-loaded from the CPIO by image_name=binname. */
-        err = sel4utils_configure_process_custom(&child, vka, vs, config);
+        err = sotutils_configure_process_custom(&child, vka, vs, config);
         if (err) {
             printf("[orch] spawn_native(%s): configure_process_custom failed (err=%d)\n",
                    binname, err);
@@ -173,8 +173,8 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
      * (e.g. a synth DNS_INSTALL storm) — the same bug the sotcron EP avoids. */
     cspacepath_t ep_path;
     vka_cspace_make_path(vka, shell_ep_obj.cptr, &ep_path);
-    seL4_CPtr child_slot = sel4utils_mint_cap_to_process(
-        &child, ep_path, seL4_AllRights, BADGE_SOTSHELL_OPERATOR);
+    sot_CPtr child_slot = sotutils_mint_cap_to_process(
+        &child, ep_path, sot_AllRights, BADGE_SOTSHELL_OPERATOR);
     if (child_slot == 0) {
         printf("[orch] spawn_native(%s): mint_cap_to_process failed\n", binname);
         return -1;
@@ -206,20 +206,20 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
      * child slot 0, the child sees "0" in its argv and disables interactive
      * serial. Less authority, never more. */
     const bool wants_uart = (binname && strcmp(binname, "sotOs-shell") == 0);
-    seL4_CPtr io_port_child_slot = 0;   /* argv[2] · 0x3F8 data */
-    seL4_CPtr uart_lsr_child_slot = 0;  /* argv[5] · 0x3FD line status */
+    sot_CPtr io_port_child_slot = 0;   /* argv[2] · 0x3F8 data */
+    sot_CPtr uart_lsr_child_slot = 0;  /* argv[5] · 0x3FD line status */
     if (!wants_uart) {
         printf("[orch] spawn_native(%s): no UART caps (not the serial shell)\n", binname);
     } else {
-        const seL4_CPtr data_cap = orch_get_uart_data_cap();
-        const seL4_CPtr lsr_cap  = orch_get_uart_lsr_cap();
+        const sot_CPtr data_cap = orch_get_uart_data_cap();
+        const sot_CPtr lsr_cap  = orch_get_uart_lsr_cap();
         if (data_cap == 0 || lsr_cap == 0) {
             printf("[orch] spawn_native(%s): root issued no single-port UART caps "
                    "(data=%lu lsr=%lu) · serial disabled\n", binname,
                    (unsigned long)data_cap, (unsigned long)lsr_cap);
         } else {
-            io_port_child_slot   = sel4utils_copy_cap_to_process(&child, vka, data_cap);
-            uart_lsr_child_slot  = sel4utils_copy_cap_to_process(&child, vka, lsr_cap);
+            io_port_child_slot   = sotutils_copy_cap_to_process(&child, vka, data_cap);
+            uart_lsr_child_slot  = sotutils_copy_cap_to_process(&child, vka, lsr_cap);
             if (io_port_child_slot == 0 || uart_lsr_child_slot == 0) {
                 /* Half a UART is not a smaller grant, it is a broken one: the
                  * shell would spin on a status register it cannot read. Drop
@@ -262,12 +262,12 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
      * and disables the dependent feature (cmd_systemctl for sotShell).
      * Unbadged because sotinit's PR 5 IPC loop accepts the wire protocol
      * verb (MR(0)) without per-caller authentication. */
-    seL4_CPtr extra_child_slot = 0;
+    sot_CPtr extra_child_slot = 0;
     if (extra_cap_in_orch != 0) {
         cspacepath_t extra_path;
         vka_cspace_make_path(vka, extra_cap_in_orch, &extra_path);
-        extra_child_slot = sel4utils_mint_cap_to_process(
-            &child, extra_path, seL4_AllRights, 0 /* unbadged */);
+        extra_child_slot = sotutils_mint_cap_to_process(
+            &child, extra_path, sot_AllRights, 0 /* unbadged */);
         if (extra_child_slot == 0) {
             printf("[orch] spawn_native(%s): mint extra cap (slot=%lu) failed · feature disabled\n",
                    binname, (unsigned long)extra_cap_in_orch);
@@ -281,18 +281,18 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
      * into the child's CSpace BADGED with BADGE_SOTCRON_OPERATOR so
      * sotcron's non-blocking IPC drain can distinguish "real message
      * arrived" from "no message pending" · the kernel writes the cap
-     * badge into the badge register on a successful seL4_NBRecv and
+     * badge into the badge register on a successful sot_NBRecv and
      * zeroes it via doNBRecvFailedTransfer on a failed one.  Unbadged
      * would collapse both states to badge==0 and the drain would loop
      * forever on stale IPC-buffer contents.  Skips silently when
      * extra_cap_in_orch_2 is 0 · the child sees "0" in argv[4] and
      * disables the dependent feature (cmd_cron for sotShell). */
-    seL4_CPtr extra_child_slot_2 = 0;
+    sot_CPtr extra_child_slot_2 = 0;
     if (extra_cap_in_orch_2 != 0) {
         cspacepath_t extra_path_2;
         vka_cspace_make_path(vka, extra_cap_in_orch_2, &extra_path_2);
-        extra_child_slot_2 = sel4utils_mint_cap_to_process(
-            &child, extra_path_2, seL4_AllRights, BADGE_SOTCRON_OPERATOR);
+        extra_child_slot_2 = sotutils_mint_cap_to_process(
+            &child, extra_path_2, sot_AllRights, BADGE_SOTCRON_OPERATOR);
         if (extra_child_slot_2 == 0) {
             printf("[orch] spawn_native(%s): mint extra cap 2 (slot=%lu) failed · feature disabled\n",
                    binname, (unsigned long)extra_cap_in_orch_2);
@@ -329,7 +329,7 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
     argv[5] = lsr_slot_str;
     argv[6] = NULL;
 
-    err = sel4utils_spawn_process_v(&child, vka, vs,
+    err = sotutils_spawn_process_v(&child, vka, vs,
                                      /* argc=6 · argv[5] is the 0x3FD cap added
                                       * by §5a. This was 5 and the shell never
                                       * saw it: its selftest reported SKIPPED,
@@ -354,10 +354,10 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
  * orch_spawn_bench — spawn a performance-benchmark harness.
  *
  * Mirrors orch_spawn_native's byte-load path (no-ELF config + manual
- * elf_newFile + sel4utils_elf_load + auxv bookkeeping) but, instead of
+ * elf_newFile + sotutils_elf_load + auxv bookkeeping) but, instead of
  * minting a fresh orch callback EP, it COPIES orch's STO endpoint (sto_ep,
  * already badged 0xA003 in orch's CSpace) into the child and passes that slot
- * as argv[1] — the bench's `session_ep` contract (it seL4_Calls the STO
+ * as argv[1] — the bench's `session_ep` contract (it sot_Calls the STO
  * server directly and times the roundtrip). No IO/sotinit/sotcron caps.
  *
  *   binname   : "sotOs-bench_<name>" (resolved to bytes by the caller)
@@ -365,8 +365,8 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
  * Returns 0 on success, -1 on failure.
  */
 int orch_spawn_bench(const char *binname, const void *elf_bytes,
-                     unsigned long elf_size, seL4_CPtr sto_ep, seL4_Word badge,
-                     seL4_CPtr *out_done_ep)
+                     unsigned long elf_size, sot_CPtr sto_ep, sot_Word badge,
+                     sot_CPtr *out_done_ep)
 {
     if (orch_env_init() != 0) return -1;
     vka_t    *vka  = orch_vka();
@@ -383,16 +383,16 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
         return -1;
     }
 
-    sel4utils_process_config_t config = process_config_default_simple(
-        simp, binname, seL4_MaxPrio);
-    config = process_config_mcp(config, seL4_MaxPrio);
+    sotutils_process_config_t config = process_config_default_simple(
+        simp, binname, sot_MaxPrio);
+    config = process_config_mcp(config, sot_MaxPrio);
 
-    sel4utils_process_t child;
+    sotutils_process_t child;
     int err;
 
     if (elf_bytes != NULL) {
         config.is_elf = false;
-        err = sel4utils_configure_process_custom(&child, vka, vs, config);
+        err = sotutils_configure_process_custom(&child, vka, vs, config);
         if (err) {
             printf("[orch] spawn_bench(%s): configure_process_custom failed (err=%d)\n", binname, err);
             return -1;
@@ -402,25 +402,25 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
             printf("[orch] spawn_bench(%s): elf_newFile failed\n", binname);
             return -1;
         }
-        void *entry = sel4utils_elf_load(&child.vspace, vs, vka, vka, &elf);
+        void *entry = sotutils_elf_load(&child.vspace, vs, vka, vka, &elf);
         if (entry == NULL) {
-            printf("[orch] spawn_bench(%s): sel4utils_elf_load failed\n", binname);
+            printf("[orch] spawn_bench(%s): sotutils_elf_load failed\n", binname);
             return -1;
         }
         child.entry_point = entry;
-        child.sysinfo = sel4utils_elf_get_vsyscall(&elf);
-        child.num_elf_phdrs = sel4utils_elf_num_phdrs(&elf);
+        child.sysinfo = sotutils_elf_get_vsyscall(&elf);
+        child.num_elf_phdrs = sotutils_elf_num_phdrs(&elf);
         child.elf_phdrs = calloc(child.num_elf_phdrs, sizeof(Elf_Phdr));
         if (child.elf_phdrs == NULL) {
             printf("[orch] spawn_bench(%s): elf_phdrs calloc failed\n", binname);
             return -1;
         }
-        sel4utils_elf_read_phdrs(&elf, child.num_elf_phdrs, child.elf_phdrs);
+        sotutils_elf_read_phdrs(&elf, child.num_elf_phdrs, child.elf_phdrs);
         for (int i = 0; i < child.num_elf_phdrs; i++)
             if (child.elf_phdrs[i].p_type == PT_PHDR)
                 child.elf_phdrs[i].p_type = PT_NULL;
     } else {
-        err = sel4utils_configure_process_custom(&child, vka, vs, config);
+        err = sotutils_configure_process_custom(&child, vka, vs, config);
         if (err) {
             printf("[orch] spawn_bench(%s): configure_process_custom failed (err=%d)\n", binname, err);
             return -1;
@@ -431,14 +431,14 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
      * badged 0xA003 EP (baseline ping); badge!=0 → mint a fresh per-bench
      * badge from the unbadged listen EP (sto_ep) so the bench has its own
      * STO tx namespace. */
-    seL4_CPtr sto_child_slot;
+    sot_CPtr sto_child_slot;
     if (badge == 0) {
-        sto_child_slot = sel4utils_copy_cap_to_process(&child, vka, sto_ep);
+        sto_child_slot = sotutils_copy_cap_to_process(&child, vka, sto_ep);
     } else {
         cspacepath_t sto_path;
         vka_cspace_make_path(vka, sto_ep, &sto_path);
-        sto_child_slot = sel4utils_mint_cap_to_process(&child, sto_path,
-                                                        seL4_AllRights, badge);
+        sto_child_slot = sotutils_mint_cap_to_process(&child, sto_path,
+                                                        sot_AllRights, badge);
     }
     if (sto_child_slot == 0) {
         printf("[orch] spawn_bench(%s): %s STO cap into child failed\n",
@@ -447,7 +447,7 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
     }
 
     /* Isolation · a fresh orch-owned "done" EP minted into the bench as argv[2].
-     * The bench seL4_Sends on it after emitting its JSON; orch seL4_Recvs on it
+     * The bench sot_Sends on it after emitting its JSON; orch sot_Recvs on it
      * (in the SPAWN_BENCH handler) so the bench runs ALONE — orch and the shell
      * stay blocked until it finishes, giving clean (un-preempted) numbers. */
     vka_object_t done_ep_obj;
@@ -457,8 +457,8 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
     }
     cspacepath_t done_path;
     vka_cspace_make_path(vka, done_ep_obj.cptr, &done_path);
-    seL4_CPtr done_child_slot = sel4utils_mint_cap_to_process(&child, done_path,
-                                                              seL4_AllRights, 0);
+    sot_CPtr done_child_slot = sotutils_mint_cap_to_process(&child, done_path,
+                                                              sot_AllRights, 0);
     if (done_child_slot == 0) {
         printf("[orch] spawn_bench(%s): mint done EP into child failed\n", binname);
         return -1;
@@ -473,7 +473,7 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
     argv[2] = done_str;
     argv[3] = NULL;
 
-    err = sel4utils_spawn_process_v(&child, vka, vs, 3, argv, 1 /* resume */);
+    err = sotutils_spawn_process_v(&child, vka, vs, 3, argv, 1 /* resume */);
     if (err) {
         printf("[orch] spawn_bench(%s): spawn_process_v failed (err=%d)\n", binname, err);
         return -1;

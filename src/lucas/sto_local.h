@@ -8,7 +8,7 @@
  * change still to come.
  *
  * That swap happened.  orch_get_sto_ep() returns a live badged endpoint and
- * sto_local_begin/commit/abort take the seL4_Call path; a headless boot logs
+ * sto_local_begin/commit/abort take the sot_Call path; a headless boot logs
  * 133 transactions, every one of them tagged `(real IPC)`:
  *
  *   [sto] tx=1 BEGIN op=sotfs:install path=/welcome (real IPC)

@@ -10,7 +10,7 @@
 #ifndef SOTOS_LUCAS_L1_H
 #define SOTOS_LUCAS_L1_H
 
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <vka/vka.h>
 #include <vspace/vspace.h>
 #include <simple/simple.h>

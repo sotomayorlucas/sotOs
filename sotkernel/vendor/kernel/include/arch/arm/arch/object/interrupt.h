@@ -57,7 +57,7 @@ static inline void handleReservedIRQ(irq_t irq)
 static inline exception_t Arch_checkIRQ(word_t irq_w)
 {
     if (irq_w > maxIRQ) {
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = 0;
         current_syscall_error.rangeErrorMax = maxIRQ;
         userError("Rejecting request for IRQ %u. IRQ is out of range [0..%u].", (int)irq_w, maxIRQ);

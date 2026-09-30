@@ -4,11 +4,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 
-declare_platform(rockpro64 KernelPlatformRockpro64 PLAT_ROCKPRO64 KernelSel4ArchAarch64)
+declare_platform(rockpro64 KernelPlatformRockpro64 PLAT_ROCKPRO64 KernelSotArchAarch64)
 
 if(KernelPlatformRockpro64)
 
-    declare_seL4_arch(aarch64)
+    declare_sot_arch(aarch64)
     set(KernelArmCortexA53 ON)
     set(KernelArchArmV8a ON)
     set(KernelArmGicV3 ON)

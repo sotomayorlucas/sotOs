@@ -203,7 +203,7 @@ typedef uint32_t dave_access_t;
 typedef struct {
     int             in_use;
     dave_obj_type_t type;
-    uint64_t        cap;         /* seL4_CPtr · opaco aca */
+    uint64_t        cap;         /* sot_CPtr · opaco aca */
     uint64_t        obj_id;      /* id del STO que respalda al objeto */
     dave_access_t   access;      /* ACCESS_MASK ya expandido */
     uint32_t        attrs;       /* DAVE_OBJ_* */

@@ -1,14 +1,14 @@
 #include <sotfs/virtio_modern.h>
 #include <string.h>
 #ifndef VIRTIO_MODERN_HOST_TEST
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <vka/vka.h>
 #include <vka/object.h>
-#include <sel4utils/mapping.h>
-#include <sel4utils/process.h>
+#include <sotutils/mapping.h>
+#include <sotutils/process.h>
 #include <stdio.h>
 extern uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t off);
-extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
+extern sot_CPtr orch_io_cap_for_port(uint16_t port);
 extern vka_t    *orch_vka(void);
 #endif
 
@@ -74,7 +74,7 @@ static volatile uint8_t *map_mmio(uintptr_t pa, uint32_t len) {
     uintptr_t va_base = g_vmm_next;
     for (uint32_t i = 0; i < pages; ++i) {
         vka_object_t frame;
-        int err = vka_alloc_frame_at(vka, seL4_PageBits,
+        int err = vka_alloc_frame_at(vka, sot_PageBits,
                                      pa_base + (uintptr_t)i * 0x1000, &frame);
         if (err) {
             printf("[virtio-modern] map: alloc_frame_at(0x%lx) err=%d\n",
@@ -83,9 +83,9 @@ static volatile uint8_t *map_mmio(uintptr_t pa, uint32_t len) {
         }
         vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
         int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        err = sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, frame.cptr,
+        err = sotutils_map_page(vka, SOTUTILS_PD_SLOT, frame.cptr,
                                  (void *)(va_base + (uintptr_t)i * 0x1000),
-                                 seL4_AllRights,
+                                 sot_AllRights,
                                  0 /* uncached for MMIO */,
                                  paging, &npaging);
         if (err) {
@@ -172,16 +172,16 @@ void virtio_modern_driver_ok(virtio_dev_t *dev) {
 static void *alloc_page(uintptr_t *pa_out) {
     vka_t *vka = orch_vka();
     vka_object_t f;
-    if (vka_alloc_frame(vka, seL4_PageBits, &f)) return NULL;
+    if (vka_alloc_frame(vka, sot_PageBits, &f)) return NULL;
     void *va = (void *)g_vmm_next;
     vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
     int npaging = VSPACE_MAP_PAGING_OBJECTS;
-    if (sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, f.cptr, va,
-                           seL4_AllRights, 1 /* cached */,
+    if (sotutils_map_page(vka, SOTUTILS_PD_SLOT, f.cptr, va,
+                           sot_AllRights, 1 /* cached */,
                            paging, &npaging))
         return NULL;
     g_vmm_next += 0x1000;
-    *pa_out = (uintptr_t)seL4_X86_Page_GetAddress(f.cptr).paddr;
+    *pa_out = (uintptr_t)sot_X86_Page_GetAddress(f.cptr).paddr;
     memset(va, 0, 0x1000);
     return va;
 }

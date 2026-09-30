@@ -75,7 +75,7 @@ enum _register {
 typedef uint32_t register_t;
 
 enum messageSizes {
-    n_msgRegisters = seL4_FastMessageRegisters,
+    n_msgRegisters = sot_FastMessageRegisters,
     n_frameRegisters = 18,
     n_gpRegisters = 2,
     n_exceptionMessage = 3,
@@ -87,54 +87,54 @@ enum messageSizes {
 
 #define SYSCALL_MESSAGE \
 {    \
-    [seL4_UnknownSyscall_RAX] = RAX,\
-    [seL4_UnknownSyscall_RBX] = RBX,\
-    [seL4_UnknownSyscall_RCX] = RCX,\
-    [seL4_UnknownSyscall_RDX] = RDX,\
-    [seL4_UnknownSyscall_RSI] = RSI,\
-    [seL4_UnknownSyscall_RDI] = RDI,\
-    [seL4_UnknownSyscall_RBP] = RBP,\
-    [seL4_UnknownSyscall_R8]  = R8,\
-    [seL4_UnknownSyscall_R9]  = R9,\
-    [seL4_UnknownSyscall_R10] = R10,\
-    [seL4_UnknownSyscall_R11] = R11,\
-    [seL4_UnknownSyscall_R12] = R12,\
-    [seL4_UnknownSyscall_R13] = R13,\
-    [seL4_UnknownSyscall_R14] = R14,\
-    [seL4_UnknownSyscall_R15] = R15,\
-    [seL4_UnknownSyscall_FaultIP] = FaultIP,\
-    [seL4_UnknownSyscall_SP] = RSP,\
-    [seL4_UnknownSyscall_FLAGS] = FLAGS\
+    [sot_UnknownSyscall_RAX] = RAX,\
+    [sot_UnknownSyscall_RBX] = RBX,\
+    [sot_UnknownSyscall_RCX] = RCX,\
+    [sot_UnknownSyscall_RDX] = RDX,\
+    [sot_UnknownSyscall_RSI] = RSI,\
+    [sot_UnknownSyscall_RDI] = RDI,\
+    [sot_UnknownSyscall_RBP] = RBP,\
+    [sot_UnknownSyscall_R8]  = R8,\
+    [sot_UnknownSyscall_R9]  = R9,\
+    [sot_UnknownSyscall_R10] = R10,\
+    [sot_UnknownSyscall_R11] = R11,\
+    [sot_UnknownSyscall_R12] = R12,\
+    [sot_UnknownSyscall_R13] = R13,\
+    [sot_UnknownSyscall_R14] = R14,\
+    [sot_UnknownSyscall_R15] = R15,\
+    [sot_UnknownSyscall_FaultIP] = FaultIP,\
+    [sot_UnknownSyscall_SP] = RSP,\
+    [sot_UnknownSyscall_FLAGS] = FLAGS\
 }
 
 #define EXCEPTION_MESSAGE \
 { \
-    [seL4_UserException_FaultIP] = FaultIP,\
-    [seL4_UserException_SP] = RSP,\
-    [seL4_UserException_FLAGS] = FLAGS\
+    [sot_UserException_FaultIP] = FaultIP,\
+    [sot_UserException_SP] = RSP,\
+    [sot_UserException_FLAGS] = FLAGS\
 }
 
 #define TIMEOUT_REPLY_MESSAGE \
 { \
-    [seL4_TimeoutReply_FaultIP] = FaultIP,\
-    [seL4_TimeoutReply_RSP] = RSP,\
-    [seL4_TimeoutReply_FLAGS] = FLAGS,\
-    [seL4_TimeoutReply_RAX] = RAX,\
-    [seL4_TimeoutReply_RBX] = RBX,\
-    [seL4_TimeoutReply_RCX] = RCX,\
-    [seL4_TimeoutReply_RDX] = RDX,\
-    [seL4_TimeoutReply_RSI] = RSI,\
-    [seL4_TimeoutReply_RDI] = RDI,\
-    [seL4_TimeoutReply_RBP] = RBP,\
-    [seL4_TimeoutReply_R8] = R8,\
-    [seL4_TimeoutReply_R9] = R9,\
-    [seL4_TimeoutReply_R10] = R10,\
-    [seL4_TimeoutReply_R11] = R11,\
-    [seL4_TimeoutReply_R12] = R12,\
-    [seL4_TimeoutReply_R13] = R13,\
-    [seL4_TimeoutReply_R14] = R14,\
-    [seL4_TimeoutReply_R15] = R15,\
-    [seL4_TimeoutReply_TLS_BASE] = TLS_BASE,\
+    [sot_TimeoutReply_FaultIP] = FaultIP,\
+    [sot_TimeoutReply_RSP] = RSP,\
+    [sot_TimeoutReply_FLAGS] = FLAGS,\
+    [sot_TimeoutReply_RAX] = RAX,\
+    [sot_TimeoutReply_RBX] = RBX,\
+    [sot_TimeoutReply_RCX] = RCX,\
+    [sot_TimeoutReply_RDX] = RDX,\
+    [sot_TimeoutReply_RSI] = RSI,\
+    [sot_TimeoutReply_RDI] = RDI,\
+    [sot_TimeoutReply_RBP] = RBP,\
+    [sot_TimeoutReply_R8] = R8,\
+    [sot_TimeoutReply_R9] = R9,\
+    [sot_TimeoutReply_R10] = R10,\
+    [sot_TimeoutReply_R11] = R11,\
+    [sot_TimeoutReply_R12] = R12,\
+    [sot_TimeoutReply_R13] = R13,\
+    [sot_TimeoutReply_R14] = R14,\
+    [sot_TimeoutReply_R15] = R15,\
+    [sot_TimeoutReply_TLS_BASE] = TLS_BASE,\
 }
 
 extern const register_t msgRegisters[];

@@ -7,9 +7,9 @@
 #pragma once
 
 #include <config.h>
-#include <sel4/sel4_arch/constants.h>
+#include <sotapi/sot_arch/constants.h>
 
-#define PAGE_BITS seL4_PageBits
+#define PAGE_BITS sot_PageBits
 
 /* Extract the n-level PT index from a virtual address:
  * - n is page table level counting from the root page table,
@@ -18,9 +18,9 @@
  * - If translating an address in the kernel addrspace NUM_PT_LEVELS = 4 always.
  * - PageTables always have 512 slots (PT_INDEX_BITS = 9) but if there are only
  *   3 total levels then the root level is implemented with 4 concatenated tables
- *   meaning 2048 slots (UPT_LEVELS = 3 => seL4_VSpaceIndexBits = 12)
+ *   meaning 2048 slots (UPT_LEVELS = 3 => sot_VSpaceIndexBits = 12)
  *
- * PT_LEVEL_SHIFT(n) == PT_INDEX_BITS * (NUM_PT_LEVELS - n) + seL4_PageBits
+ * PT_LEVEL_SHIFT(n) == PT_INDEX_BITS * (NUM_PT_LEVELS - n) + sot_PageBits
  * GET_PT_INDEX(addr, n) == (addr >> PT_LEVEL_SHIFT(n)) & MASK(PT_INDEX_BITS)
  */
 #ifdef AARCH64_VSPACE_S2_START_L1
@@ -33,12 +33,12 @@
 #define KPT_LEVELS 4
 #define KLVL_FRM_ARM_PT_LVL(n) (n)
 
-#define KPT_LEVEL_SHIFT(n) (((PT_INDEX_BITS) * (((KPT_LEVELS) - 1) - (n))) + seL4_PageBits)
+#define KPT_LEVEL_SHIFT(n) (((PT_INDEX_BITS) * (((KPT_LEVELS) - 1) - (n))) + sot_PageBits)
 #define GET_KPT_INDEX(addr, n)  (((addr) >> KPT_LEVEL_SHIFT(n)) & MASK(PT_INDEX_BITS))
 #define GET_KLVL_PGSIZE(n)      BIT(KPT_LEVEL_SHIFT((n)))
 
-#define UPT_LEVEL_SHIFT(n) (((PT_INDEX_BITS) * (((UPT_LEVELS) - 1) - (n))) + seL4_PageBits)
-#define UPT_INDEX_MASK(n) (n == 0 ? seL4_VSpaceIndexBits : PT_INDEX_BITS)
+#define UPT_LEVEL_SHIFT(n) (((PT_INDEX_BITS) * (((UPT_LEVELS) - 1) - (n))) + sot_PageBits)
+#define UPT_INDEX_MASK(n) (n == 0 ? sot_VSpaceIndexBits : PT_INDEX_BITS)
 #define GET_UPT_INDEX(addr, n)  (((addr) >> UPT_LEVEL_SHIFT(n)) & MASK(UPT_INDEX_MASK(n)))
 #define GET_ULVL_PGSIZE_BITS(n) UPT_LEVEL_SHIFT((n))
 #define GET_ULVL_PGSIZE(n)      BIT(UPT_LEVEL_SHIFT((n)))
@@ -69,9 +69,9 @@ enum vm_page_size {
 typedef word_t vm_page_size_t;
 
 enum frameSizeConstants {
-    ARMSmallPageBits    = seL4_PageBits,
-    ARMLargePageBits    = seL4_LargePageBits,
-    ARMHugePageBits     = seL4_HugePageBits
+    ARMSmallPageBits    = sot_PageBits,
+    ARMLargePageBits    = sot_LargePageBits,
+    ARMHugePageBits     = sot_HugePageBits
 };
 
 static inline word_t CONST pageBitsForSize(vm_page_size_t pagesize)

@@ -54,11 +54,11 @@ orch_handle_gitdemo(orch_demo_context_t *demo)
 	if (orch_program_load("git", &elf, &sz, &src) != 0) {
 		printf(
 		    "[gitdemo] 'git' not found in binstore/sotfs/CPIO · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 	printf("[gitdemo] git found via %s · %lu bytes\n", src, sz);
-	seL4_Reply(seL4_MessageInfo_new(
+	sot_Reply(sot_MessageInfo_new(
 	    0, 0, 0, 0)); /* unblock sotShell · run the sequence below */
 
 	vfs_set_profile(LUCAS_PROFILE_ALPINE);
@@ -143,11 +143,11 @@ orch_handle_glibc(orch_demo_context_t *demo)
 	if (orch_program_load("glibc-probe", &elf, &sz, &src) != 0) {
 		printf(
 		    "[glibc] 'glibc-probe' not found in binstore/sotfs/CPIO · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 	printf("[glibc] glibc-probe found via %s · %lu bytes\n", src, sz);
-	seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0)); /* unblock sotShell */
+	sot_Reply(sot_MessageInfo_new(0, 0, 0, 0)); /* unblock sotShell */
 
 	vfs_set_profile(LUCAS_PROFILE_ALPINE);
 	vfs_set_tier(0); /* Tier-0 trusted compat workload */
@@ -224,10 +224,10 @@ orch_handle_gnu(orch_demo_context_t *demo)
 	const char *sr = "?";
 	if (orch_program_load("grep", &e, &s, &sr) != 0) {
 		printf("[gnu] GNU tools not staged in binstore · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
-	seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+	sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
 	vfs_set_profile(LUCAS_PROFILE_ALPINE);
 	vfs_set_tier(0);
 	gnu_run(demo,
@@ -308,7 +308,7 @@ orch_handle_toolsfs(orch_demo_context_t *demo)
 	    "HOME=/root",
 	    NULL};
 	printf("[tools-fs] handler START\n");
-	seL4_Reply(seL4_MessageInfo_new(
+	sot_Reply(sot_MessageInfo_new(
 	    0, 0, 0, 0)); /* unblock sotShell · run below */
 	static const char *const BASH_ARGV[] = {"bash",
 	    "-c",
@@ -350,12 +350,12 @@ orch_handle_glibcdyn(orch_demo_context_t *demo)
 	if (orch_program_load("hello-glibc-dyn", &elf, &sz, &src) != 0) {
 		printf(
 		    "[glibcdyn] 'hello-glibc-dyn' not in binstore · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 	printf(
 	    "[glibcdyn] hello-glibc-dyn found via %s · %lu bytes\n", src, sz);
-	seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+	sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
 
 	vfs_set_profile(LUCAS_PROFILE_ALPINE);
 	vfs_set_tier(0);

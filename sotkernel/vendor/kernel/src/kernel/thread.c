@@ -23,14 +23,14 @@
 #include <machine/fpu.h>
 #include <linker.h>
 
-static seL4_MessageInfo_t
-transferCaps(seL4_MessageInfo_t info,
+static sot_MessageInfo_t
+transferCaps(sot_MessageInfo_t info,
              endpoint_t *endpoint, tcb_t *receiver,
              word_t *receiveBuffer);
 
 BOOT_CODE void configureIdleThread(tcb_t *tcb)
 {
-    tcb->tcbFlags = seL4_TCBFlag_fpuDisabled;
+    tcb->tcbFlags = sot_TCBFlag_fpuDisabled;
     Arch_configureIdleThread(tcb);
     setThreadState(tcb, ThreadState_IdleThreadState);
 }
@@ -118,7 +118,7 @@ void doIPCTransfer(tcb_t *sender, endpoint_t *endpoint, word_t badge,
 
     receiveBuffer = lookupIPCBuffer(true, receiver);
 
-    if (likely(seL4_Fault_get_seL4_FaultType(sender->tcbFault) == seL4_Fault_NullFault)) {
+    if (likely(sot_Fault_get_sot_FaultType(sender->tcbFault) == sot_Fault_NullFault)) {
         sendBuffer = lookupIPCBuffer(false, sender);
         doNormalTransfer(sender, sendBuffer, endpoint, badge, grant,
                          receiver, receiveBuffer);
@@ -154,8 +154,8 @@ void doReplyTransfer(tcb_t *sender, tcb_t *receiver, cte_t *slot, bool_t grant)
            ThreadState_BlockedOnReply);
 #endif
 
-    word_t fault_type = seL4_Fault_get_seL4_FaultType(receiver->tcbFault);
-    if (likely(fault_type == seL4_Fault_NullFault)) {
+    word_t fault_type = sot_Fault_get_sot_FaultType(receiver->tcbFault);
+    if (likely(fault_type == sot_Fault_NullFault)) {
         doIPCTransfer(sender, NULL, 0, grant, receiver);
 #ifdef CONFIG_KERNEL_MCS
         setThreadState(receiver, ThreadState_Running);
@@ -171,7 +171,7 @@ void doReplyTransfer(tcb_t *sender, tcb_t *receiver, cte_t *slot, bool_t grant)
         cteDeleteOne(slot);
 #endif
         bool_t restart = handleFaultReply(receiver, sender);
-        receiver->tcbFault = seL4_Fault_NullFault_new();
+        receiver->tcbFault = sot_Fault_NullFault_new();
         if (restart) {
             setThreadState(receiver, ThreadState_Restart);
 #ifndef CONFIG_KERNEL_MCS
@@ -188,8 +188,8 @@ void doReplyTransfer(tcb_t *sender, tcb_t *receiver, cte_t *slot, bool_t grant)
         if ((refill_ready(sc) && refill_sufficient(sc, 0))) {
             possibleSwitchTo(receiver);
         } else {
-            if (validTimeoutHandler(receiver) && fault_type != seL4_Fault_Timeout) {
-                current_fault = seL4_Fault_Timeout_new(sc->scBadge);
+            if (validTimeoutHandler(receiver) && fault_type != sot_Fault_Timeout) {
+                current_fault = sot_Fault_Timeout_new(sc->scBadge);
                 handleTimeout(receiver);
             } else {
                 postpone(sc);
@@ -204,7 +204,7 @@ void doNormalTransfer(tcb_t *sender, word_t *sendBuffer, endpoint_t *endpoint,
                       word_t *receiveBuffer)
 {
     word_t msgTransferred;
-    seL4_MessageInfo_t tag;
+    sot_MessageInfo_t tag;
     exception_t status;
 
     tag = messageInfoFromWord(getRegister(sender, msgInfoRegister));
@@ -219,11 +219,11 @@ void doNormalTransfer(tcb_t *sender, word_t *sendBuffer, endpoint_t *endpoint,
     }
 
     msgTransferred = copyMRs(sender, sendBuffer, receiver, receiveBuffer,
-                             seL4_MessageInfo_get_length(tag));
+                             sot_MessageInfo_get_length(tag));
 
     tag = transferCaps(tag, endpoint, receiver, receiveBuffer);
 
-    tag = seL4_MessageInfo_set_length(tag, msgTransferred);
+    tag = sot_MessageInfo_set_length(tag, msgTransferred);
     setRegister(receiver, msgInfoRegister, wordFromMessageInfo(tag));
     setRegister(receiver, badgeRegister, badge);
 }
@@ -232,25 +232,25 @@ void doFaultTransfer(word_t badge, tcb_t *sender, tcb_t *receiver,
                      word_t *receiverIPCBuffer)
 {
     word_t sent;
-    seL4_MessageInfo_t msgInfo;
+    sot_MessageInfo_t msgInfo;
 
     sent = setMRs_fault(sender, receiver, receiverIPCBuffer);
-    msgInfo = seL4_MessageInfo_new(
-                  seL4_Fault_get_seL4_FaultType(sender->tcbFault), 0, 0, sent);
+    msgInfo = sot_MessageInfo_new(
+                  sot_Fault_get_sot_FaultType(sender->tcbFault), 0, 0, sent);
     setRegister(receiver, msgInfoRegister, wordFromMessageInfo(msgInfo));
     setRegister(receiver, badgeRegister, badge);
 }
 
 /* Like getReceiveSlots, this is specialised for single-cap transfer. */
-static seL4_MessageInfo_t transferCaps(seL4_MessageInfo_t info,
+static sot_MessageInfo_t transferCaps(sot_MessageInfo_t info,
                                        endpoint_t *endpoint, tcb_t *receiver,
                                        word_t *receiveBuffer)
 {
     word_t i;
     cte_t *destSlot;
 
-    info = seL4_MessageInfo_set_extraCaps(info, 0);
-    info = seL4_MessageInfo_set_capsUnwrapped(info, 0);
+    info = sot_MessageInfo_set_extraCaps(info, 0);
+    info = sot_MessageInfo_set_capsUnwrapped(info, 0);
 
     if (likely(!current_extra_caps.excaprefs[0] || !receiveBuffer)) {
         return info;
@@ -258,7 +258,7 @@ static seL4_MessageInfo_t transferCaps(seL4_MessageInfo_t info,
 
     destSlot = getReceiveSlots(receiver, receiveBuffer);
 
-    for (i = 0; i < seL4_MsgMaxExtraCaps && current_extra_caps.excaprefs[i] != NULL; i++) {
+    for (i = 0; i < sot_MsgMaxExtraCaps && current_extra_caps.excaprefs[i] != NULL; i++) {
         cte_t *slot = current_extra_caps.excaprefs[i];
         cap_t cap = slot->cap;
 
@@ -269,8 +269,8 @@ static seL4_MessageInfo_t transferCaps(seL4_MessageInfo_t info,
             setExtraBadge(receiveBuffer,
                           cap_endpoint_cap_get_capEPBadge(cap), i);
 
-            info = seL4_MessageInfo_set_capsUnwrapped(info,
-                                                      seL4_MessageInfo_get_capsUnwrapped(info) | (1 << i));
+            info = sot_MessageInfo_set_capsUnwrapped(info,
+                                                      sot_MessageInfo_get_capsUnwrapped(info) | (1 << i));
 
         } else {
             deriveCap_ret_t dc_ret;
@@ -294,7 +294,7 @@ static seL4_MessageInfo_t transferCaps(seL4_MessageInfo_t info,
         }
     }
 
-    return seL4_MessageInfo_set_extraCaps(info, i);
+    return sot_MessageInfo_set_extraCaps(info, i);
 }
 
 void doNBRecvFailedTransfer(tcb_t *thread)
@@ -660,7 +660,7 @@ void endTimeslice(bool_t can_timeout_fault)
     bool_t valid = validTimeoutHandler(NODE_STATE(ksCurThread));
 
     if (can_timeout_fault && !round_robin && valid) {
-        current_fault = seL4_Fault_Timeout_new(NODE_STATE(ksCurSC)->scBadge);
+        current_fault = sot_Fault_Timeout_new(NODE_STATE(ksCurSC)->scBadge);
         handleTimeout(NODE_STATE(ksCurThread));
     } else if (refill_ready(NODE_STATE(ksCurSC)) && refill_sufficient(NODE_STATE(ksCurSC), 0)) {
         /* apply round robin */

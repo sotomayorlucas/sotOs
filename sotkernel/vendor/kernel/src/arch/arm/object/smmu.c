@@ -40,7 +40,7 @@ exception_t decodeARMSIDControlInvocation(word_t label, word_t length, cptr_t cp
             setMR(thread, ipcBuffer, 1, faultSyndrome_0);
             setMR(thread, ipcBuffer, 2, faultSyndrome_1);
             setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                            seL4_MessageInfo_new(0, 0, 0, 3)));
+                            sot_MessageInfo_new(0, 0, 0, 3)));
         }
         setThreadState(NODE_STATE(ksCurThread), ThreadState_Running);
         return EXCEPTION_NONE;
@@ -54,11 +54,11 @@ exception_t decodeARMSIDControlInvocation(word_t label, word_t length, cptr_t cp
 
     if (label != ARMSIDIssueSIDManager) {
         userError("SIDControl: Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
     if (length < 3 || current_extra_caps.excaprefs[0] == NULL) {
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -68,14 +68,14 @@ exception_t decodeARMSIDControlInvocation(word_t label, word_t length, cptr_t cp
     cnodeCap = current_extra_caps.excaprefs[0]->cap;
 
     if (sid >= SMMU_MAX_SID) {
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = 0;
         current_syscall_error.rangeErrorMax = SMMU_MAX_SID - 1;
         userError("Rejecting request for SID %u. SID is greater than or equal to SMMU_MAX_SID.", (int)sid);
         return EXCEPTION_SYSCALL_ERROR;
     }
     if (smmuStateSIDTable[sid]) {
-        current_syscall_error.type = seL4_RevokeFirst;
+        current_syscall_error.type = sot_RevokeFirst;
         userError("Rejecting request for SID %u. Already active.", (int)sid);
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -112,20 +112,20 @@ exception_t decodeARMSIDInvocation(word_t label, word_t length, cptr_t cptr,
     case ARMSIDBindCB:
         if (unlikely(current_extra_caps.excaprefs[0] == NULL)) {
             userError("ARMSIDBindCB: Invalid CB cap.");
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
             return EXCEPTION_SYSCALL_ERROR;
         }
         cbCapSlot = current_extra_caps.excaprefs[0];
         cbCap = cbCapSlot->cap;
         if (unlikely(cap_get_capType(cbCap) != cap_cb_cap)) {
             userError("ARMSIDBindCB: Invalid CB cap.");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
             return EXCEPTION_SYSCALL_ERROR;
         }
         if (unlikely(checkARMCBVspace(cbCap) != EXCEPTION_NONE)) {
             userError("ARMSIDBindCB: Invalid CB cap.");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -155,7 +155,7 @@ exception_t decodeARMSIDInvocation(word_t label, word_t length, cptr_t cptr,
         cbAssignSlot = smmuStateSIDNode + sid;
         if (unlikely(cap_get_capType(cbAssignSlot->cap) != cap_cb_cap)) {
             userError("ARMSIDUnbindCB: The SID is not assigned with a context bank.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
         status = cteDelete(cbAssignSlot, true);
@@ -167,7 +167,7 @@ exception_t decodeARMSIDInvocation(word_t label, word_t length, cptr_t cptr,
         return EXCEPTION_NONE;
     default:
         userError("ARMSID: Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 }
@@ -203,11 +203,11 @@ exception_t decodeARMCBControlInvocation(word_t label, word_t length, cptr_t cpt
 
     if (label != ARMCBIssueCBManager) {
         userError("ARMCBControl: Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
     if (length < 3 || current_extra_caps.excaprefs[0] == NULL) {
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -217,14 +217,14 @@ exception_t decodeARMCBControlInvocation(word_t label, word_t length, cptr_t cpt
     cnodeCap = current_extra_caps.excaprefs[0]->cap;
 
     if (cb >= SMMU_MAX_CB) {
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = 0;
         current_syscall_error.rangeErrorMax = SMMU_MAX_CB - 1;
         userError("Rejecting request for CB %u. CB is greater than or equal to SMMU_MAX_CB.", (int)cb);
         return EXCEPTION_SYSCALL_ERROR;
     }
     if (smmuStateCBTable[cb]) {
-        current_syscall_error.type = seL4_RevokeFirst;
+        current_syscall_error.type = sot_RevokeFirst;
         userError("Rejecting request for CB %u. Already active.", (int)cb);
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -266,7 +266,7 @@ exception_t decodeARMCBInvocation(word_t label, word_t length, cptr_t cptr,
     case ARMCBTLBInvalidate:
         if (unlikely(checkARMCBVspace(cap) != EXCEPTION_NONE)) {
             userError("ARMCBTLBInvalidate: the CB does not have a vspace root.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
         cb = cap_cb_cap_get_capCB(cap);
@@ -277,7 +277,7 @@ exception_t decodeARMCBInvocation(word_t label, word_t length, cptr_t cptr,
 
     case ARMCBAssignVspace:
         if (unlikely(current_extra_caps.excaprefs[0] == NULL)) {
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -286,7 +286,7 @@ exception_t decodeARMCBInvocation(word_t label, word_t length, cptr_t cptr,
 
         if (unlikely(!isVTableRoot(vspaceCap) || !cap_vspace_cap_get_capVSIsMapped(vspaceCap))) {
             userError("ARMCBAssignVspace: the vspace is invalid");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -315,7 +315,7 @@ exception_t decodeARMCBInvocation(word_t label, word_t length, cptr_t cptr,
     case ARMCBUnassignVspace:
         if (unlikely(checkARMCBVspace(cap) != EXCEPTION_NONE)) {
             userError("ARMCBUnassignVspace: the CB does not have an assigned VSpace.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
         cb = cap_cb_cap_get_capCB(cap);
@@ -337,7 +337,7 @@ exception_t decodeARMCBInvocation(word_t label, word_t length, cptr_t cptr,
             setMR(thread, ipcBuffer, 0, faultStatus);
             setMR(thread, ipcBuffer, 1, faultAddress);
             setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                            seL4_MessageInfo_new(0, 0, 0, 2)));
+                            sot_MessageInfo_new(0, 0, 0, 2)));
         }
         setThreadState(NODE_STATE(ksCurThread), ThreadState_Running);
         return EXCEPTION_NONE;
@@ -349,7 +349,7 @@ exception_t decodeARMCBInvocation(word_t label, word_t length, cptr_t cptr,
 
     default:
         userError("ARMCBInvocation: Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 }

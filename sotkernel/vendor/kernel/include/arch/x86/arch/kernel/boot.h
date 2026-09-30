@@ -10,7 +10,7 @@
 #include <types.h>
 #include <plat/machine/acpi.h>
 #include <kernel/boot.h>
-#include <sel4/arch/bootinfo_types.h>
+#include <sotapi/arch/bootinfo_types.h>
 
 typedef struct mem_p_regs {
     word_t count;
@@ -36,9 +36,9 @@ bool_t init_sys_state(
     paddr_t      *drhu_list,
     acpi_rmrr_list_t *rmrr_list,
     acpi_rsdp_t      *acpi_rsdp,
-    seL4_X86_BootInfo_VBE *vbe,
-    seL4_X86_BootInfo_mmap_t *mb_mmap,
-    seL4_X86_BootInfo_fb_t *fb_info
+    sot_X86_BootInfo_VBE *vbe,
+    sot_X86_BootInfo_mmap_t *mb_mmap,
+    sot_X86_BootInfo_fb_t *fb_info
 );
 
 bool_t init_cpu(

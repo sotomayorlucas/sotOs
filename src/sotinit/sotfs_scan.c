@@ -2,7 +2,7 @@
  *
  * Walks a hardcoded list of paths known to be common persistence-install
  * targets (the simulated_attacker Stage 7 demo installs
- * /etc/systemd/system/backdoor.service + .timer) and seL4_Calls orch's
+ * /etc/systemd/system/backdoor.service + .timer) and sot_Calls orch's
  * ORCH_OP_F_PERSIST_STAT op to ask whether each path's sotfs inode carries
  * functor_persistence=1.  Tagged hits become stub LOADED units in the
  * sotinit registry with UNIT_FLAG_F_PERSISTENCE set · PR 8 wires the
@@ -17,10 +17,10 @@
  *
  * BOOT TIMING GOTCHA ( scope reduction):
  *
- *   Orch enters an INNER `seL4_Recv(shell_ep)` loop inside its
+ *   Orch enters an INNER `sot_Recv(shell_ep)` loop inside its
  *   ORCH_OP_SPAWN_NATIVE handler (sotShell command window) shortly after
  *   sotinit boots.  While that inner loop runs, orch's main listen_ep is
- *   unattended · a seL4_Call from sotinit→orch listen_ep blocks
+ *   unattended · a sot_Call from sotinit→orch listen_ep blocks
  *   indefinitely.  Since the simulated_attacker demo installs the persistence
  *   files at runtime (long AFTER sotinit's boot scan would have looked),
  *   the boot-time scan is observationally a no-op anyway.   ships the
@@ -48,7 +48,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 
 #include <sotinit/unit.h>
 #include <orch/proto.h>
@@ -67,7 +67,7 @@ const char *sotinit_sotfs_paths[] = {
     NULL
 };
 
-/* seL4_Call into orch's F_PERSIST_STAT dispatcher.  Returns:
+/* sot_Call into orch's F_PERSIST_STAT dispatcher.  Returns:
  *   >0  · path resolved + functor_persistence=1 (tag the unit)
  *    0  · path resolved but flag=0, OR path not resolved (no tag)
  *   <0  · IPC unavailable (audit_ep was never set · scan silently skips)
@@ -81,7 +81,7 @@ const char *sotinit_sotfs_paths[] = {
  * from launcher.c without duplicating the marshalling code · same EP, same
  * wire format, just different invocation point. */
 int sotinit_f_persist_stat_ipc(const char *path) {
-    seL4_CPtr ep = (seL4_CPtr)sotos_audit_get_ep();
+    sot_CPtr ep = (sot_CPtr)sotos_audit_get_ep();
     if (ep == 0) return -1;
 
     char buf[ORCH_F_PERSIST_STAT_PATH_BYTES];
@@ -91,21 +91,21 @@ int sotinit_f_persist_stat_ipc(const char *path) {
     for (int i = 0; i < 16; i++) {
         uint64_t w = 0;
         memcpy(&w, &buf[i * 8], sizeof(w));
-        seL4_SetMR(i, w);
+        sot_SetMR(i, w);
     }
 
-    seL4_Call(ep, seL4_MessageInfo_new(ORCH_OP_F_PERSIST_STAT, 0, 0, 16));
+    sot_Call(ep, sot_MessageInfo_new(ORCH_OP_F_PERSIST_STAT, 0, 0, 16));
 
-    int32_t result = (int32_t)(int64_t)seL4_GetMR(0);
+    int32_t result = (int32_t)(int64_t)sot_GetMR(0);
     if (result != 0) return 0;       /* not found · benign · no tag */
-    return (int)seL4_GetMR(1);       /* functor_persistence byte */
+    return (int)sot_GetMR(1);       /* functor_persistence byte */
 }
 
 int sotinit_sotfs_scan(void) {
     /* See file-header BOOT TIMING GOTCHA.  At sotinit boot, orch is
      * either still in BOOTSTRAP (heavy · STO spawn nested inside) or
      * has already entered the inner sotShell command-window loop where
-     * the main listen_ep is unattended.  Either way, a seL4_Call from
+     * the main listen_ep is unattended.  Either way, a sot_Call from
      * sotinit→orch's listen_ep would block indefinitely · breaking
      * sotinit's downstream service activation + listen loop.
      *
@@ -123,12 +123,12 @@ int sotinit_sotfs_scan(void) {
  * activate iteration.
  *
  * DESIGN: this was originally intended to fire the actual ORCH_OP_F_PERSIST_STAT
- * IPC per path (the seL4_Call helper is plumbed in sotinit_f_persist_stat_ipc
+ * IPC per path (the sot_Call helper is plumbed in sotinit_f_persist_stat_ipc
  * above), but empirical PR 8 smoke proved a hard architectural blocker:
  *
- *   orch's main listen_ep is captured by an INNER seL4_Recv(shell_ep) loop
+ *   orch's main listen_ep is captured by an INNER sot_Recv(shell_ep) loop
  *   for the entire sotShell-active window (i.e. the entire smoke / demo run ·
- *   sotShell has no `quit` opcode), so any seL4_Call from sotinit→orch's
+ *   sotShell has no `quit` opcode), so any sot_Call from sotinit→orch's
  *   main listen_ep blocks indefinitely.  This is not a "wait for orch to
  *   leave the inner loop" situation · orch never leaves until the smoke run
  *   ends and the process tears down.

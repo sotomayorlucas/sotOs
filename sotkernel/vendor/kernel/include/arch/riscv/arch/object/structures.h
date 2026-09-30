@@ -58,8 +58,8 @@ typedef pte_t pde_t;
 #define PT_PTR(r) ((pte_t *)(r))
 #define PT_REF(p) ((word_t)(p))
 
-#define PTE_SIZE_BITS   seL4_PageTableEntryBits
-#define PT_INDEX_BITS   seL4_PageTableIndexBits
+#define PTE_SIZE_BITS   sot_PageTableEntryBits
+#define PT_INDEX_BITS   sot_PageTableIndexBits
 
 #define WORD_BITS   (8 * sizeof(word_t))
 #define WORD_PTR(r) ((word_t *)(r))
@@ -107,7 +107,7 @@ static inline word_t CONST cap_get_archCapSizeBits(cap_t cap)
         return 0;
 
     case cap_asid_pool_cap:
-        return seL4_ASIDPoolBits;
+        return sot_ASIDPoolBits;
 
     default:
         assert(!"Unknown cap type");

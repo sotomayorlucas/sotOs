@@ -12,7 +12,7 @@ project(libplatsupport C)
 # HACK: This is a stop-gap measure for now to allow projects that don't
 # use the CMake modules feature of our build system to build properly.
 # Some projects in particular that need to be fixed:
-#   - rumprun-sel4-demoapps
+#   - rumprun-sotapi-demoapps
 if(NOT ${PLATSUPPORT_HELPERS} STREQUAL "")
   include(${PLATSUPPORT_HELPERS})
 endif()
@@ -168,20 +168,20 @@ if(NOT "${LibPlatSupportMach}" STREQUAL "")
 endif()
 
 # special handling for "arm_hyp", it's an add-on-hack over "aarch32"
-set(_inc_folder_KernelSel4Arch "${KernelSel4Arch}")
-if("${KernelSel4Arch}" STREQUAL "arm_hyp")
-  set(_inc_folder_KernelSel4Arch "aarch32")
+set(_inc_folder_KernelSotArch "${KernelSotArch}")
+if("${KernelSotArch}" STREQUAL "arm_hyp")
+  set(_inc_folder_KernelSotArch "aarch32")
 endif()
 
 target_include_directories(
   platsupport PUBLIC include plat_include/${KernelPlatform}
-                     sel4_arch_include/${_inc_folder_KernelSel4Arch} arch_include/${KernelArch})
+                     sot_arch_include/${_inc_folder_KernelSotArch} arch_include/${KernelArch})
 
 target_link_libraries(
   platsupport
   muslc
   utils
   fdt
-  sel4_autoconf
+  sot_autoconf
   platsupport_Config
   ${irqchip_modules})

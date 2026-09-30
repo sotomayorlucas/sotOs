@@ -11,9 +11,9 @@
 UP_STATE_DEFINE(paddr_t, ia32KSCurrentPD VISIBLE);
 
 /* The privileged kernel mapping PD & PT */
-pde_t ia32KSGlobalPD[BIT(PD_INDEX_BITS)] ALIGN(BIT(seL4_PageDirBits));
-pte_t ia32KSGlobalPT[BIT(PT_INDEX_BITS)] ALIGN(BIT(seL4_PageTableBits));
+pde_t ia32KSGlobalPD[BIT(PD_INDEX_BITS)] ALIGN(BIT(sot_PageDirBits));
+pte_t ia32KSGlobalPT[BIT(PT_INDEX_BITS)] ALIGN(BIT(sot_PageTableBits));
 
 #ifdef CONFIG_KERNEL_LOG_BUFFER
-pte_t ia32KSGlobalLogPT[BIT(PT_INDEX_BITS)] ALIGN(BIT(seL4_PageTableBits));
+pte_t ia32KSGlobalLogPT[BIT(PT_INDEX_BITS)] ALIGN(BIT(sot_PageTableBits));
 #endif /* CONFIG_KERNEL_LOG_BUFFER */

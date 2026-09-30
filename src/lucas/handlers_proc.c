@@ -25,9 +25,9 @@
 #include <sotos/pidrand.h>   /* C2 #10 · deterministic display_pid (ASLR-independent) */
 #include <stdbool.h>
 
-#include <sel4/sel4.h>
-#include <sel4utils/vspace.h>
-#include <sel4utils/mapping.h>
+#include <sotapi/sotapi.h>
+#include <sotutils/vspace.h>
+#include <sotutils/mapping.h>
 #include <vspace/vspace.h>
 #include <vka/capops.h>
 #include <stdio.h>
@@ -181,7 +181,7 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
 
     st->exited    = 1;
     st->exit_code = (int)code;
-    seL4_TCB_Suspend(st->client_tcb);
+    sot_TCB_Suspend(st->client_tcb);
 
     /* WINE-M1 · if this is a vfork child exiting WITHOUT having execve()d
      * (e.g. exec failed → glibc spawn helper _exit()s), the parent is still
@@ -230,7 +230,7 @@ int64_t lucas_sys_exit(lucas_state_t *st, uint64_t code,
      * The main thread keeps the old behaviour: a single-threaded program's
      * exit() must still terminate it, and glibc's main thread reaches here only
      * on a real process exit. */
-    extern int lucas_thread_exit_one(lucas_state_t *, seL4_CPtr);
+    extern int lucas_thread_exit_one(lucas_state_t *, sot_CPtr);
     if (st->cur_fault_tcb != 0 && st->cur_fault_tcb != st->client_tcb &&
         lucas_thread_exit_one(st, st->cur_fault_tcb)) {
         /* Thread gone · do NOT reply (its TCB is suspended) and do NOT reap the
@@ -250,11 +250,11 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
      * self-pointer / pointer-guard) as garbage → garbage rbp/rdi → #GP (the GTK
      * render-thread crash).  cur_fault_tcb is the syscalling thread (SP-matched
      * by the fault loop); fall back to client_tcb single-thread. */
-    seL4_CPtr tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    sot_CPtr tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     switch (code) {
         case LX_ARCH_SET_FS: {
-            /* seL4 x86_64 provides seL4_TCB_SetTLSBase to set the FS base. */
-            int err = seL4_TCB_SetTLSBase(tcb, addr);
+            /* seL4 x86_64 provides sot_TCB_SetTLSBase to set the FS base. */
+            int err = sot_TCB_SetTLSBase(tcb, addr);
             if (err) {
                 printf("[lucas] arch_prctl SET_FS: TCB_SetTLSBase failed (%d)\n", err);
                 return -(int64_t)LX_EINVAL;
@@ -265,30 +265,30 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
         case LX_ARCH_SET_GS: {
             /* WINE-M1 · the Windows TEB lives in the %gs base: ntdll reads the
              * TEB self-pointer via `mov %gs:0x30,%rax`.  seL4 has no SetGSBase
-             * (SetTLSBase is FS-only), but seL4_UserContext carries gs_base
+             * (SetTLSBase is FS-only), but sot_UserContext carries gs_base
              * (reg 20).  Read the TCB context, set gs_base, write it back.  The
              * fault-loop syscall return writes only the 18 general regs
              * (rip..r15), NOT fs_base/gs_base, so this value survives the return.
              * Without this, arch_prctl(SET_GS) returned -EINVAL → the spawned
              * wineboot's %gs base was never set → gs:[0x30] read garbage → #GP. */
-            seL4_UserContext ctx;
-            int err = seL4_TCB_ReadRegisters(tcb, false, 0,
-                                              sizeof(ctx)/sizeof(seL4_Word), &ctx);
+            sot_UserContext ctx;
+            int err = sot_TCB_ReadRegisters(tcb, false, 0,
+                                              sizeof(ctx)/sizeof(sot_Word), &ctx);
             if (err) {
                 printf("[lucas] arch_prctl SET_GS: ReadRegisters failed (%d)\n", err);
                 return -(int64_t)LX_EINVAL;
             }
-            ctx.gs_base = (seL4_Word)addr;
-            err = seL4_TCB_WriteRegisters(tcb, false, 0,
-                                          sizeof(ctx)/sizeof(seL4_Word), &ctx);
+            ctx.gs_base = (sot_Word)addr;
+            err = sot_TCB_WriteRegisters(tcb, false, 0,
+                                          sizeof(ctx)/sizeof(sot_Word), &ctx);
             if (err) {
                 printf("[lucas] arch_prctl SET_GS: WriteRegisters failed (%d)\n", err);
                 return -(int64_t)LX_EINVAL;
             }
             {
-                seL4_UserContext rb;
-                if (seL4_TCB_ReadRegisters(tcb, false, 0,
-                                           sizeof(rb)/sizeof(seL4_Word), &rb) == 0)
+                sot_UserContext rb;
+                if (sot_TCB_ReadRegisters(tcb, false, 0,
+                                           sizeof(rb)/sizeof(sot_Word), &rb) == 0)
                     printf("[lucas] arch_prctl SET_GS readback gs_base=0x%lx\n",
                            (unsigned long)rb.gs_base);
             }
@@ -303,10 +303,10 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
               * thread, so a worker asking arch_prctl(GET_FS) was handed the
               * main thread's base -- a different bug from the park ones, same
               * root: assuming one thread per sotbox. */
-            seL4_UserContext ctx;
-            int err = seL4_TCB_ReadRegisters(
+            sot_UserContext ctx;
+            int err = sot_TCB_ReadRegisters(
                 st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
-                false, 0, sizeof(ctx)/sizeof(seL4_Word), &ctx);
+                false, 0, sizeof(ctx)/sizeof(sot_Word), &ctx);
             if (err) return -(int64_t)LX_EINVAL;
             uint64_t base = (code == LX_ARCH_GET_FS) ? (uint64_t)ctx.fs_base
                                                      : (uint64_t)ctx.gs_base;
@@ -405,8 +405,8 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
     /* Copy the struct into the client's vspace at buf_vaddr. Same
      * mechanism handlers_fs.c uses for reading: temporarily map the
      * frame backing buf_vaddr into our vspace and memcpy. T13 used
-     * sel4utils_dup_and_map (via vspace_get_cap) since
-     * sel4utils_copy_data_to_vspace doesn't exist in our seL4_libs.
+     * sotutils_dup_and_map (via vspace_get_cap) since
+     * sotutils_copy_data_to_vspace doesn't exist in our sot_libs.
      *
      * Implement an inline copy following the same pattern as
      * handlers_fs.c. Since utsname is small (< 4KB), it fits in a
@@ -423,22 +423,22 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
         size_t chunk = 0x1000 - offset_in_page;
         if (chunk > (to_copy - copied)) chunk = to_copy - copied;
 
-        seL4_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
         if (!lucas_is_real_frame(frame_cap)) {
             printf("[lucas] uname: no frame at client vaddr 0x%lx\n",
                    (unsigned long)page_base);
             return -(int64_t)LX_EFAULT;
         }
 
-        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                             frame_cap, seL4_PageBits);
+        void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
+                                             frame_cap, sot_PageBits);
         if (!local) {
             printf("[lucas] uname: dup_and_map failed\n");
             return -(int64_t)LX_EFAULT;
         }
 
         memcpy((uint8_t *)local + offset_in_page, src + copied, chunk);
-        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+        sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
 
         copied += chunk;
     }
@@ -584,12 +584,12 @@ int64_t lucas_sys_sched_yield(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
                                uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     /* Fast-path: single-thread sotbox has no peer to yield to — the yield is
-     * semantically a no-op, so skip the seL4_Yield() kernel IPC entirely.
+     * semantically a no-op, so skip the sot_Yield() kernel IPC entirely.
      * This keeps the fast-path latency in the hundreds of cycles (matching
-     * getpid) rather than the thousands that a seL4_Yield() IPC would cost.
+     * getpid) rather than the thousands that a sot_Yield() IPC would cost.
      * Multi-thread boxes still yield cooperatively (n_threads > 0 → else). */
     if (st->n_threads == 0) return 0;
-    seL4_Yield();
+    sot_Yield();
     return 0;
 }
 
@@ -1092,7 +1092,7 @@ int64_t lucas_sys_fork(lucas_state_t *st,
  * (a0..a5) = (rdi, rsi, rdx, r10, r8, r9), so the 4th handler arg is r10
  * (child_tid = ctid) and the 5th is r8 (tls).  These were previously NAMED
  * the other way round (tls, ctid), so CLONE_SETTLS handed the child_tid
- * POINTER to seL4_TCB_SetTLSBase instead of the real TLS base → the child's
+ * POINTER to sot_TCB_SetTLSBase instead of the real TLS base → the child's
  * %fs:0 self-pointer was bogus → the first TLS-relative access (e.g.
  * pthread_setcanceltype reading %fs:0 then [self+0x41]) faulted on a
  * near-NULL address.  Latent until Chocolate Doom: doomgeneric/doomsdl never
@@ -1230,7 +1230,7 @@ int64_t lucas_sys_clone(lucas_state_t *st, uint64_t flags, uint64_t newsp,
  * Slow path:  allocate a fresh cslot, SaveCaller into it, park the
  *             sotBox in WAITING_FOR_CHILD state, return the anomaly
  *             LUCAS_WAIT4_DEFERRED.  orch_fault_loop sees the anomaly
- *             and skips seL4_Reply; when the child exits,
+ *             and skips sot_Reply; when the child exits,
  *             sotbox_try_wakeup_waiter sends to the saved reply cap.
  */
 int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
@@ -1341,7 +1341,7 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
     }
 
     /* Slow path: no zombie but children still alive · SaveCaller + park. */
-    seL4_CPtr cslot;
+    sot_CPtr cslot;
     int err = vka_cspace_alloc(st->vka, &cslot);
     if (err) {
         printf("[lucas] wait4: vka_cspace_alloc failed (err=%d)\n", err);
@@ -1349,7 +1349,7 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
     }
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);
-    err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
     if (err) {
         printf("[lucas] wait4: SaveCaller failed (err=%d)\n", err);
         vka_cspace_free(st->vka, cslot);
@@ -1369,7 +1369,7 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
     printf("[lucas] wait4 PARKED · pid=%d (slot=%d) waiting_for=%d cslot=%lu\n",
            st->synthetic_pid, st->slot_index, (int)(int64_t)pid, (unsigned long)cslot);
 
-    /* Signal orch_fault_loop: do NOT call seL4_Reply. */
+    /* Signal orch_fault_loop: do NOT call sot_Reply. */
     return LUCAS_WAIT4_DEFERRED;
 }
 
@@ -1703,14 +1703,14 @@ static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
      * three console parks share; the Delete below would then have thrown away a
      * console waiter's saved reply cap. */
     if (st->timer_reply_cslot == 0) {
-        seL4_CPtr cslot;
+        sot_CPtr cslot;
         if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)LX_EAGAIN;
         st->timer_reply_cslot = cslot;
     }
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, st->timer_reply_cslot, &cpath);
-    seL4_CNode_Delete(cpath.root, cpath.capPtr, cpath.capDepth);
-    if (seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != seL4_NoError)
+    sot_CNode_Delete(cpath.root, cpath.capPtr, cpath.capDepth);
+    if (sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != sot_NoError)
         return -(int64_t)LX_EAGAIN;
 
     st->waiting_reply_cap = st->timer_reply_cslot;
@@ -1763,16 +1763,16 @@ void lucas_timer_resume_parked(void)
         if ((int64_t)(now_ms - st->timer_deadline_ms) < 0) continue;
 
         /* Resume the thread that slept, not the box's main thread. */
-        seL4_CPtr tcb = st->timer_parked_tcb ? st->timer_parked_tcb : st->client_tcb;
-        seL4_UserContext regs;
-        if (seL4_TCB_ReadRegisters(tcb, false, 0, 18, &regs) == 0) {
+        sot_CPtr tcb = st->timer_parked_tcb ? st->timer_parked_tcb : st->client_tcb;
+        sot_UserContext regs;
+        if (sot_TCB_ReadRegisters(tcb, false, 0, 18, &regs) == 0) {
             regs.rax  = 0;                /* slept the whole interval */
             regs.rip += 2;                /* advance past the syscall instruction */
             regs.rcx  = regs.rip;
             regs.r11  = regs.rflags;
-            seL4_TCB_WriteRegisters(tcb, false, 0, 18, &regs);
+            sot_TCB_WriteRegisters(tcb, false, 0, 18, &regs);
         }
-        seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+        sot_Send(st->waiting_reply_cap, sot_MessageInfo_new(0, 0, 0, 0));
         /* Same as the console park: do NOT free timer_reply_cslot, it is
          * reused for the next sleep and reclaimed wholesale at arena teardown. */
         st->waiting_reply_cap = 0;
@@ -2324,7 +2324,7 @@ void lucas_pool_waiter_release(int slot, int pid, int code)
     if (pid <= 0) return;
     lucas_state_t *w = sotbox_get_slot(slot);
     if (!w || w->synthetic_pid != pid || w->exited) return;
-    seL4_TCB_Suspend(w->client_tcb);
+    sot_TCB_Suspend(w->client_tcb);
     w->exited              = 1;
     w->exit_code           = code;
     w->marked_for_teardown = 1;
@@ -2405,7 +2405,7 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
         case LX_SIGSYS: {
             /* Default action: terminate. Suspend the TCB and mark
              * the sotBox as exited with code 128+signo. */
-            seL4_TCB_Suspend(target->client_tcb);
+            sot_TCB_Suspend(target->client_tcb);
             target->exited    = 1;
             target->exit_code = 128 + (int)signo;
             /* A suspended TCB never faults again, so the orch fault loop's
@@ -2469,9 +2469,9 @@ int64_t lucas_sys_tgkill(lucas_state_t *st, uint64_t tgid, uint64_t tid, uint64_
  *
  * U5 · real seL4 page-protection ops.
  *
- * Translates Linux PROT_{NONE,READ,WRITE,EXEC} bits into seL4_CapRights
+ * Translates Linux PROT_{NONE,READ,WRITE,EXEC} bits into sot_CapRights
  * and remaps every frame in [addr, addr+len) at its current vaddr with
- * the new rights via seL4_X86_Page_Map (re-map = update permissions on
+ * the new rights via sot_X86_Page_Map (re-map = update permissions on
  * x86_64).  Pages that aren't mapped report -EACCES per Linux semantics. */
 int64_t lucas_sys_mprotect(lucas_state_t *st,
                             uint64_t addr, uint64_t len, uint64_t prot,
@@ -2542,14 +2542,14 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
         }
     }
 
-    seL4_CapRights_t rights;
+    sot_CapRights_t rights;
     if (prot == 0) {
         /* PROT_NONE · drop all access. */
-        rights = seL4_NoRights;
+        rights = sot_NoRights;
     } else {
         int can_read  = (prot & (LX_PROT_READ | LX_PROT_EXEC)) ? 1 : 0;
         int can_write = (prot & LX_PROT_WRITE) ? 1 : 0;
-        rights = seL4_CapRights_new(0, 0, can_read, can_write);
+        rights = sot_CapRights_new(0, 0, can_read, can_write);
     }
 
     /* Iterate page-by-page across the requested range.  addr and len are
@@ -2565,10 +2565,10 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
      * afterwards would skip the whole span on any mid-range error and lose the
      * protection for the pages that DID change. */
     extern void lucas_prot_note(lucas_state_t *, uintptr_t, uintptr_t,
-                                seL4_CapRights_t);
+                                sot_CapRights_t);
     lucas_prot_note(st, addr, end, rights);
     for (uintptr_t va = addr; va < end; va += 0x1000UL) {
-        seL4_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs,
+        sot_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs,
                                               (void *)va);
         /* A RESERVED marker is NOT a frame.  Testing only for zero let it fall
          * past the commit branch below and be remapped as though it were one —
@@ -2595,7 +2595,7 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
          *
          * x86 no tiene una codificacion de PTE que diga "presente pero
          * inaccesible": la forma de hacer una pagina inaccesible es sacarle el
-         * bit de presente, o sea NO MAPEARLA.  Mapear con seL4_NoRights deja la
+         * bit de presente, o sea NO MAPEARLA.  Mapear con sot_NoRights deja la
          * pagina legible, que es lo que venia pasando — el mismo error que ya
          * estaba en el camino de mmap y que alli se arreglo igual.
          *
@@ -2607,15 +2607,15 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
          * El frame sigue en la contabilidad del vspace, asi que un mprotect
          * posterior que la vuelva accesible la encuentra y la vuelve a mapear. */
         if (prot == 0) {
-            (void)seL4_X86_Page_Unmap(frame_cap);
+            (void)sot_X86_Page_Unmap(frame_cap);
             continue;
         }
 
-        int err = seL4_X86_Page_Map(frame_cap,
+        int err = sot_X86_Page_Map(frame_cap,
                                     st->client_vspace,
-                                    (seL4_Word)va,
+                                    (sot_Word)va,
                                     rights,
-                                    seL4_X86_Default_VMAttributes);
+                                    sot_X86_Default_VMAttributes);
         if (err) {
             printf("[mprotect] pid=%d Page_Map failed at 0x%lx (err=%d)\n",
                    st->synthetic_pid, (unsigned long)va, err);
@@ -2638,14 +2638,14 @@ int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
                                 uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     extern int64_t lucas_signals_rt_sigreturn(lucas_state_t *st,
-                                               seL4_UserContext *regs);
+                                               sot_UserContext *regs);
     /* rt_sigreturn restores the CALLING thread's context from its own signal
      * frame; on client_tcb it would restore the main thread from a worker's
      * frame. */
-    seL4_CPtr rtcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
-    seL4_UserContext regs;
-    int err = seL4_TCB_ReadRegisters(rtcb, false, 0,
-                                      sizeof(regs)/sizeof(seL4_Word), &regs);
+    sot_CPtr rtcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    sot_UserContext regs;
+    int err = sot_TCB_ReadRegisters(rtcb, false, 0,
+                                      sizeof(regs)/sizeof(sot_Word), &regs);
     if (err) {
         printf("[signals] rt_sigreturn pid=%d · ReadRegisters err=%d\n",
                st->synthetic_pid, err);
@@ -2661,7 +2661,7 @@ int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
            (unsigned long)regs.rax,
            (unsigned long)regs.rip);
 #endif
-    err = seL4_TCB_WriteRegisters(rtcb, false, 0, 18, &regs);
+    err = sot_TCB_WriteRegisters(rtcb, false, 0, 18, &regs);
     if (err) {
         printf("[signals] rt_sigreturn pid=%d · WriteRegisters err=%d\n",
                st->synthetic_pid, err);
@@ -2774,10 +2774,10 @@ static void lucas_egress_poll_pump(lucas_state_t *st, uint64_t budget_ns) {
          * -enable-kvm a tight guest spin never yields the host CPU, so QEMU's
          * iothread never DMAs the SLIRP-received inbound (DNS answer / HTTP body)
          * into the virtio RX ring.  rx_kick / rdtsc spins do NOT help (BQL).  A
-         * paced UART write (seL4_DebugPutChar → VM-exit → serial chardev) is the
+         * paced UART write (sot_DebugPutChar → VM-exit → serial chardev) is the
          * ONLY thing that yields host-CPU so the iothread runs.  Paced so it does
          * not flood; the loop exits the instant the answer lands. */
-        if ((i & 0x3FF) == 0) seL4_DebugPutChar('.');
+        if ((i & 0x3FF) == 0) sot_DebugPutChar('.');
         /* Starvation bound: stop once the wall-clock budget is spent.  Checked
          * on the tcp_timer_tick cadence (every 256 iters) so the overshoot is a
          * few µs — negligible vs the ms-scale budget — while keeping rdtsc out

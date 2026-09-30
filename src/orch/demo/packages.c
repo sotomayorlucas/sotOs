@@ -59,11 +59,11 @@ orch_handle_install(orch_demo_context_t *demo)
 	const char *src = "?";
 	if (orch_program_load("dpkg-deb", &elf, &sz, &src) != 0) {
 		printf("[install] 'dpkg-deb' not in binstore · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 	printf("[install] dpkg-deb found via %s · %lu bytes\n", src, sz);
-	seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+	sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
 
 	vfs_set_profile(LUCAS_PROFILE_ALPINE);
 	vfs_set_tier(0);

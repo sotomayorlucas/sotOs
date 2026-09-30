@@ -26,8 +26,8 @@ typedef struct ndks_boot {
     p_region_t reserved[MAX_NUM_RESV_REG];
     word_t resv_count;
     region_t   freemem[MAX_NUM_FREEMEM_REG];
-    seL4_BootInfo      *bi_frame;
-    seL4_SlotPos slot_pos_cur;
+    sot_BootInfo      *bi_frame;
+    sot_SlotPos slot_pos_cur;
 } ndks_boot_t;
 
 extern ndks_boot_t ndks_boot;
@@ -66,7 +66,7 @@ bool_t init_sched_control(cap_t root_cnode_cap, word_t num_nodes);
 #endif
 
 typedef struct create_frames_of_region_ret {
-    seL4_SlotRegion region;
+    sot_SlotRegion region;
     bool_t success;
 } create_frames_of_region_ret_t;
 
@@ -130,7 +130,7 @@ static inline BOOT_CODE word_t get_n_paging(v_region_t v_reg, word_t bits)
 static inline BOOT_CODE pptr_t it_alloc_paging(void)
 {
     pptr_t allocated = rootserver.paging.start;
-    rootserver.paging.start += BIT(seL4_PageTableBits);
+    rootserver.paging.start += BIT(sot_PageTableBits);
     assert(rootserver.paging.start <= rootserver.paging.end);
     return allocated;
 }

@@ -7,13 +7,13 @@
 # File for helpers that are very specific to the kernel
 
 function(gen_invocation_header)
-  cmake_parse_arguments(PARSE_ARGV 0 "GEN" "LIBSEL4;ARCH;SEL4ARCH" "OUTPUT;XML" "")
+  cmake_parse_arguments(PARSE_ARGV 0 "GEN" "LIBSOT;ARCH;SOTARCH" "OUTPUT;XML" "")
   if(NOT "${GEN_UNPARSED_ARGUMENTS}" STREQUAL "")
     message(FATAL_ERROR "Unknown arguments to gen_invocation_header: ${GEN_UNPARSED_ARGUMENTS}")
   endif()
-  # Ensure only one of arch or sel4arch
-  if(GEN_ARCH AND GEN_SEL4ARCH)
-    message(FATAL_ERROR "Can only specify one of ARCH or SEL4ARCH")
+  # Ensure only one of arch or sotarch
+  if(GEN_ARCH AND GEN_SOTARCH)
+    message(FATAL_ERROR "Can only specify one of ARCH or SOTARCH")
   endif()
   # OUTPUT and XML are required
   if(("${GEN_OUTPUT}" STREQUAL "") OR ("${GEN_XML}" STREQUAL ""))
@@ -22,12 +22,12 @@ function(gen_invocation_header)
   set(arch_setting "")
   if(GEN_ARCH)
     set(arch_setting "--arch")
-  elseif(GEN_SEL4ARCH)
-    set(arch_setting "--sel4_arch")
+  elseif(GEN_SOTARCH)
+    set(arch_setting "--sot_arch")
   endif()
-  set(libsel4_setting "")
-  if(GEN_LIBSEL4)
-    set(libsel4_setting "--libsel4")
+  set(libsot_setting "")
+  if(GEN_LIBSOT)
+    set(libsot_setting "--libsotapi")
   endif()
   # Turn the input xml into an absolute path as we build commands that may be
   # be run with a working directory that is not the current source directory
@@ -35,7 +35,7 @@ function(gen_invocation_header)
   add_custom_command(
     OUTPUT "${GEN_OUTPUT}"
     COMMAND rm -f "${GEN_OUTPUT}"
-    COMMAND "${PYTHON3}" "${INVOCATION_ID_GEN_PATH}" --xml "${xml_absolute}" ${libsel4_setting}
+    COMMAND "${PYTHON3}" "${INVOCATION_ID_GEN_PATH}" --xml "${xml_absolute}" ${libsot_setting}
             ${arch_setting} --dest "${GEN_OUTPUT}"
     DEPENDS "${xml_absolute}" "${INVOCATION_ID_GEN_PATH}"
     COMMENT "Generate invocation header ${GEN_OUTPUT}")

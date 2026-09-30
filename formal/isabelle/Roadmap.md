@@ -45,7 +45,7 @@ Costo estimado: 1-2 semanas con los individual T2_* proved.
 
 ### 3. Set up l4v + obtain seL4 CDT theorems
 
-For T3 we need the verified theorems about `seL4_CNode_Revoke` from
+For T3 we need the verified theorems about `sot_CNode_Revoke` from
 the l4v repository. Steps:
 
 ```bash
@@ -60,7 +60,7 @@ Costo estimado: 2-3 días for setup + version reconciliation.
 ### 4. Probar T3 (composition)
 
   theorem T3_composition:
-    "no_effects_from_aborted (kernel_compose impl_state sel4_state)"
+    "no_effects_from_aborted (kernel_compose impl_state sot_state)"
 
 Done by unfolding kernel_compose, applying T2_refinement, and using
 the seL4 CDT lemmas (specifically `Revoke_correct`).

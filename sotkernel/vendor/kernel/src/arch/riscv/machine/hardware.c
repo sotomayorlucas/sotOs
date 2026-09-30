@@ -41,7 +41,7 @@ BOOT_CODE void map_kernel_devices(void)
         if (!frame->userAvailable) {
             reserve_region((p_region_t) {
                 .start = frame->paddr,
-                .end   = frame->paddr + BIT(seL4_LargePageBits)
+                .end   = frame->paddr + BIT(sot_LargePageBits)
             });
         }
     }
@@ -59,7 +59,7 @@ BOOT_CODE void map_kernel_devices(void)
  * claim is acknowledged. If we mask and unmask the interrupt at the PLIC while
  * a claim is in progress we sometimes experience IRQ sources not being masked
  * and unmasked as expected. Because of this, we don't mask and unmask IRQs that
- * are for user level, and also call plic_complete_claim for seL4_IRQHandler_Ack.
+ * are for user level, and also call plic_complete_claim for sot_IRQHandler_Ack.
  */
 
 static irq_t active_irq[CONFIG_MAX_NUM_NODES];

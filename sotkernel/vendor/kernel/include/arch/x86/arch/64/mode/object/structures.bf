@@ -124,7 +124,7 @@ block io_port_cap {
 #ifdef CONFIG_IOMMU
 
 -- IO Space Cap
--- See also: seL4_X86_IOSpace_CapData in arch/shared_types.bf
+-- See also: sot_X86_IOSpace_CapData in arch/shared_types.bf
 block io_space_cap {
     padding 64
     field       capType         5
@@ -259,7 +259,7 @@ block VMFault {
     padding                     7
     field     instructionFault  1
     padding                     15
-    field     seL4_FaultType         4
+    field     sot_FaultType         4
 }
 
 -- VM attributes
@@ -269,9 +269,9 @@ block VMFault {
 -- x86XDBit · el bit NX (execute-disable) de la PTE.  seL4 en x86_64 lo escribia
 -- como CONSTANTE CERO en makeUserPTE, asi que TODA pagina de usuario era
 -- ejecutable: un W^X que no existia.  El puerto ARM si expone ExecuteNever
--- (seL4_ARM_ExecuteNever), o sea que la carencia es del puerto x86, no del
+-- (sot_ARM_ExecuteNever), o sea que la carencia es del puerto x86, no del
 -- modelo.  Se toma uno de los 61 bits de padding; el valor de usuario es 8, que
--- estaba libre en seL4_X86_VMAttributes.  Default sigue siendo 0 = ejecutable,
+-- estaba libre en sot_X86_VMAttributes.  Default sigue siendo 0 = ejecutable,
 -- asi que ningun mapeo existente cambia de comportamiento.
 block vm_attributes {
     padding         60
@@ -688,4 +688,4 @@ block cr3 {
 }
 
 
-#include <sel4/arch/shared_types.bf>
+#include <sotapi/arch/shared_types.bf>

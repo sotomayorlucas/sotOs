@@ -20,13 +20,13 @@
 bool_t Arch_isFrameType(word_t type)
 {
     switch (type) {
-    case seL4_ARM_SmallPageObject:
+    case sot_ARM_SmallPageObject:
         return true;
-    case seL4_ARM_LargePageObject:
+    case sot_ARM_LargePageObject:
         return true;
-    case seL4_ARM_SectionObject:
+    case sot_ARM_SectionObject:
         return true;
-    case seL4_ARM_SuperSectionObject:
+    case sot_ARM_SuperSectionObject:
         return true;
     default:
         return false;
@@ -44,7 +44,7 @@ deriveCap_ret_t Arch_deriveCap(cte_t *slot, cap_t cap)
             ret.status = EXCEPTION_NONE;
         } else {
             userError("Deriving an unmapped PT cap");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -56,7 +56,7 @@ deriveCap_ret_t Arch_deriveCap(cte_t *slot, cap_t cap)
             ret.status = EXCEPTION_NONE;
         } else {
             userError("Deriving a PD cap without an assigned ASID");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -106,7 +106,7 @@ deriveCap_ret_t Arch_deriveCap(cte_t *slot, cap_t cap)
             ret.status = EXCEPTION_NONE;
         } else {
             userError("Deriving a IOPT cap without an assigned IOASID");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -124,7 +124,7 @@ cap_t CONST Arch_updateCapData(bool_t preserve, word_t data, cap_t cap)
     return cap;
 }
 
-cap_t CONST Arch_maskCapRights(seL4_CapRights_t cap_rights_mask, cap_t cap)
+cap_t CONST Arch_maskCapRights(sot_CapRights_t cap_rights_mask, cap_t cap)
 {
     if (cap_get_capType(cap) == cap_small_frame_cap) {
         vm_rights_t vm_rights;
@@ -202,14 +202,14 @@ finaliseCap_ret_t Arch_finaliseCap(cap_t cap, bool_t final)
                     ksUserLogBuffer = 0;
 
                     /* Invalidate log page table entries */
-                    clearMemory((void *) armKSGlobalLogPT, seL4_PageTableBits);
+                    clearMemory((void *) armKSGlobalLogPT, sot_PageTableBits);
 
                     cleanCacheRange_PoU((pptr_t) &armKSGlobalLogPT[0],
-                                        (pptr_t) &armKSGlobalLogPT[0] + BIT(seL4_PageTableBits),
+                                        (pptr_t) &armKSGlobalLogPT[0] + BIT(sot_PageTableBits),
                                         addrFromKPPtr((void *)&armKSGlobalLogPT[0]));
 
                     for (int idx = 0; idx < BIT(PT_INDEX_BITS); idx++) {
-                        invalidateTranslationSingle(KS_LOG_PPTR + (idx << seL4_PageBits));
+                        invalidateTranslationSingle(KS_LOG_PPTR + (idx << sot_PageBits));
                     }
 
                     userError("Log buffer frame is invalidated, kernel can't benchmark anymore");
@@ -382,24 +382,24 @@ bool_t CONST Arch_sameObjectAs(cap_t cap_a, cap_t cap_b)
 word_t Arch_getObjectSize(word_t t)
 {
     switch (t) {
-    case seL4_ARM_SmallPageObject:
+    case sot_ARM_SmallPageObject:
         return ARMSmallPageBits;
-    case seL4_ARM_LargePageObject:
+    case sot_ARM_LargePageObject:
         return ARMLargePageBits;
-    case seL4_ARM_SectionObject:
+    case sot_ARM_SectionObject:
         return ARMSectionBits;
-    case seL4_ARM_SuperSectionObject:
+    case sot_ARM_SuperSectionObject:
         return ARMSuperSectionBits;
-    case seL4_ARM_PageTableObject:
+    case sot_ARM_PageTableObject:
         return PTE_SIZE_BITS + PT_INDEX_BITS;
-    case seL4_ARM_PageDirectoryObject:
+    case sot_ARM_PageDirectoryObject:
         return PDE_SIZE_BITS + PD_INDEX_BITS;
 #ifdef CONFIG_TK1_SMMU
-    case seL4_ARM_IOPageTableObject:
-        return seL4_IOPageTableBits;
+    case sot_ARM_IOPageTableObject:
+        return sot_IOPageTableBits;
 #endif
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
-    case seL4_ARM_VCPUObject:
+    case sot_ARM_VCPUObject:
         return VCPU_SIZE_BITS;
 #endif /* CONFIG_ARM_HYPERVISOR_SUPPORT */
     default:
@@ -411,7 +411,7 @@ word_t Arch_getObjectSize(word_t t)
 cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t deviceMemory)
 {
     switch (t) {
-    case seL4_ARM_SmallPageObject:
+    case sot_ARM_SmallPageObject:
         if (deviceMemory) {
             /** AUXUPD: "(True, ptr_retyps 1
                      (Ptr (ptr_val \<acute>regionBase) :: user_data_device_C ptr))" */
@@ -437,7 +437,7 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    ASID_HIGH(asidInvalid),
                    (word_t)regionBase);
 
-    case seL4_ARM_LargePageObject:
+    case sot_ARM_LargePageObject:
         if (deviceMemory) {
             /** AUXUPD: "(True, ptr_retyps 16
                      (Ptr (ptr_val \<acute>regionBase) :: user_data_device_C ptr))" */
@@ -459,7 +459,7 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    0, !!deviceMemory, ASID_HIGH(asidInvalid),
                    (word_t)regionBase);
 
-    case seL4_ARM_SectionObject:
+    case sot_ARM_SectionObject:
         if (deviceMemory) {
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
             /** AUXUPD: "(True, ptr_retyps 512
@@ -491,7 +491,7 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    0, !!deviceMemory, ASID_HIGH(asidInvalid),
                    (word_t)regionBase);
 
-    case seL4_ARM_SuperSectionObject:
+    case sot_ARM_SuperSectionObject:
         if (deviceMemory) {
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
             /** AUXUPD: "(True, ptr_retyps 8192
@@ -523,7 +523,7 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
                    0, !!deviceMemory, ASID_HIGH(asidInvalid),
                    (word_t)regionBase);
 
-    case seL4_ARM_PageTableObject:
+    case sot_ARM_PageTableObject:
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
         /** AUXUPD: "(True, ptr_retyps 1
               (Ptr (ptr_val \<acute>regionBase) :: (pte_C[512]) ptr))" */
@@ -532,12 +532,12 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
               (Ptr (ptr_val \<acute>regionBase) :: (pte_C[256]) ptr))" */
 #endif /* CONFIG_ARM_HYPERVISOR_SUPPORT */
         cleanCacheRange_PoU((word_t)regionBase,
-                            (word_t)regionBase + MASK(seL4_PageTableBits),
+                            (word_t)regionBase + MASK(sot_PageTableBits),
                             addrFromPPtr(regionBase));
         return cap_page_table_cap_new(false, asidInvalid, 0,
                                       (word_t)regionBase);
 
-    case seL4_ARM_PageDirectoryObject:
+    case sot_ARM_PageDirectoryObject:
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
         /** AUXUPD: "(True, ptr_retyps 1
               (Ptr (ptr_val \<acute>regionBase) :: (pde_C[2048]) ptr))" */
@@ -548,13 +548,13 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
         copyGlobalMappings((pde_t *)regionBase);
         /* Clean the entire PD to PoU for table walker */
         cleanCacheRange_PoU((word_t)regionBase,
-                            (word_t)regionBase + MASK(seL4_PageDirBits),
+                            (word_t)regionBase + MASK(sot_PageDirBits),
                             addrFromPPtr(regionBase));
 
         return cap_page_directory_cap_new(false, asidInvalid,
                                           (word_t)regionBase);
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
-    case seL4_ARM_VCPUObject:
+    case sot_ARM_VCPUObject:
         /** AUXUPD: "(True, ptr_retyp
           (Ptr (ptr_val \<acute>regionBase) :: vcpu_C ptr))" */
         vcpu_init(VCPU_PTR(regionBase));
@@ -562,9 +562,9 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
 #endif
 
 #ifdef CONFIG_TK1_SMMU
-    case seL4_ARM_IOPageTableObject:
+    case sot_ARM_IOPageTableObject:
         cleanCacheRange_RAM((word_t)regionBase,
-                            (word_t)regionBase + MASK(seL4_IOPageTableBits),
+                            (word_t)regionBase + MASK(sot_IOPageTableBits),
                             addrFromPPtr(regionBase));
         return cap_io_page_table_cap_new(0, asidInvalid, (word_t)regionBase, 0);
 #endif

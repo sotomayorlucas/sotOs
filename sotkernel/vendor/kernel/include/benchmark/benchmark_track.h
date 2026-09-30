@@ -8,8 +8,8 @@
 
 #include <config.h>
 #include <arch/benchmark.h>
-#include <sel4/benchmark_track_types.h>
-#include <sel4/arch/constants.h>
+#include <sotapi/benchmark_track_types.h>
+#include <sotapi/arch/constants.h>
 #include <machine/io.h>
 #include <kernel/cspace.h>
 #include <model/statedata.h>
@@ -24,12 +24,12 @@ extern kernel_entry_t ksKernelEntry;
  *  limited by the log buffer size. This is also the number of ksLog entries.
  *
  */
-#define MAX_LOG_SIZE (seL4_LogBufferSize / \
+#define MAX_LOG_SIZE (sot_LogBufferSize / \
              sizeof(benchmark_track_kernel_entry_t))
 
 extern timestamp_t ksEnter;
-extern seL4_Word ksLogIndex;
-extern seL4_Word ksLogIndexFinalized;
+extern sot_Word ksLogIndex;
+extern sot_Word ksLogIndexFinalized;
 
 /**
  * @brief Fill in logging info for kernel entries
@@ -49,12 +49,12 @@ static inline void benchmark_track_start(void)
 
 static inline void benchmark_debug_syscall_start(word_t cptr, word_t msgInfo, word_t syscall)
 {
-    seL4_MessageInfo_t info = messageInfoFromWord_raw(msgInfo);
+    sot_MessageInfo_t info = messageInfoFromWord_raw(msgInfo);
     lookupCapAndSlot_ret_t lu_ret = lookupCapAndSlot(NODE_STATE(ksCurThread), cptr);
     ksKernelEntry.path = Entry_Syscall;
     ksKernelEntry.syscall_no = -syscall;
     ksKernelEntry.cap_type = cap_get_capType(lu_ret.cap);
-    ksKernelEntry.invocation_tag = seL4_MessageInfo_get_label(info);
+    ksKernelEntry.invocation_tag = sot_MessageInfo_get_label(info);
 }
 #endif
 

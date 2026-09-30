@@ -20,11 +20,11 @@ int mouse_abs_to_screen(uint32_t absval, int screen_dim)
 /* ======================================================================== */
 
 #include <sotfs/virtio_modern.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <vka/vka.h>
 #include <vka/object.h>
-#include <sel4utils/mapping.h>
-#include <sel4utils/process.h>
+#include <sotutils/mapping.h>
+#include <sotutils/process.h>
 #include <orch/virtio_gpu.h>
 #include <stdio.h>
 #include <string.h>
@@ -84,15 +84,15 @@ static void *mouse_alloc_page(uintptr_t *pa)
     static uintptr_t va = 0x32000000UL;
     vka_t *vka = orch_vka();
     vka_object_t f;
-    if (vka_alloc_frame(vka, seL4_PageBits, &f)) return NULL;
+    if (vka_alloc_frame(vka, sot_PageBits, &f)) return NULL;
     void *v = (void *)va;
     vka_object_t pg[VSPACE_MAP_PAGING_OBJECTS];
     int np = VSPACE_MAP_PAGING_OBJECTS;
-    if (sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, f.cptr, v,
-                           seL4_AllRights, 1, pg, &np))
+    if (sotutils_map_page(vka, SOTUTILS_PD_SLOT, f.cptr, v,
+                           sot_AllRights, 1, pg, &np))
         return NULL;
     va += 0x1000;
-    *pa = (uintptr_t)seL4_X86_Page_GetAddress(f.cptr).paddr;
+    *pa = (uintptr_t)sot_X86_Page_GetAddress(f.cptr).paddr;
     memset(v, 0, 0x1000);
     return v;
 }

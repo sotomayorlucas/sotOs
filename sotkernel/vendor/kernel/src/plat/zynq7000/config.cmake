@@ -4,10 +4,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 
-declare_platform(zynq7000 KernelPlatformZynq7000 PLAT_ZYNQ7000 KernelSel4ArchAarch32)
+declare_platform(zynq7000 KernelPlatformZynq7000 PLAT_ZYNQ7000 KernelSotArchAarch32)
 
 if(KernelPlatformZynq7000)
-    declare_seL4_arch(aarch32)
+    declare_sot_arch(aarch32)
     set(KernelArmCortexA9 ON)
     set(KernelArchArmV7a ON)
     config_set(KernelARMPlatform ARM_PLAT zynq7000)

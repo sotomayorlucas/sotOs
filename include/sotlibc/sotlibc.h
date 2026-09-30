@@ -10,7 +10,7 @@
  * deliberately NOTHING ELSE (no fork/exec/pthreads/signals/dlopen/NSS/locale/
  * POSIX-fs/DNS).  Distinct from muslc, which the Linux-ABI guests link.
  *
- * Pairs with sotcrt (the crt0 over sel4runtime) and sotabi (the IPC contract).
+ * Pairs with sotcrt (the crt0 over sotruntime) and sotabi (the IPC contract).
  */
 #include <stddef.h>
 #include <stdarg.h>

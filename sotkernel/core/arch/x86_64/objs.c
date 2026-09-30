@@ -479,7 +479,7 @@ tcb_resume(struct tcbobj *tb, unsigned cpu, uint32_t tcb_aid)
 	t->fault_badge = tb->fault_badge;
 	t->intercept = tb->intercept;
 	t->fmt = (tb->flags & 8) != 0;
-	if (tb->flags & 4) {			/* seL4_TCBFlag_compat32: a 32-bit thread */
+	if (tb->flags & 4) {			/* sot_TCBFlag_compat32: a 32-bit thread */
 		t->compat32 = 1;
 		f->cs = 0x1B;
 		f->ss = 0x4B;
@@ -986,9 +986,9 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			break;
 		}
 		live = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
-		if ((cfg.mask & ~(uint64_t)SOT_CFG_ALL) != 0 || (cfg.flags & ~(uint64_t)(SOT_TCB_INTERCEPT | SOT_TCB_SEL4FAULT)) != 0)
+		if ((cfg.mask & ~(uint64_t)SOT_CFG_ALL) != 0 || (cfg.flags & ~(uint64_t)(SOT_TCB_INTERCEPT | SOT_TCB_SOTFAULT)) != 0)
 			break;
-		if ((cfg.mask & SOT_CFG_SPACE) && live != NULL && (live == cur || !(cfg.flags & SOT_TCB_SEL4FAULT))) {
+		if ((cfg.mask & SOT_CFG_SPACE) && live != NULL && (live == cur || !(cfg.flags & SOT_TCB_SOTFAULT))) {
 			r = -SOT_EEXIST;		/* the spaces of a started thread do not change (seL4 lets its controller re-set them: exec) */
 			break;
 		}
@@ -1025,9 +1025,9 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			tb->vs_cid = vs != NULL ? vs->cid : 0;
 			tb->fault_cid = fs != NULL ? fs->cid : 0;
 			tb->fault_badge = fs != NULL ? fs->badge : 0;
-			if (!(cfg.flags & SOT_TCB_SEL4FAULT))
+			if (!(cfg.flags & SOT_TCB_SOTFAULT))
 				tb->intercept = (cfg.flags & SOT_TCB_INTERCEPT) != 0;	/* seL4's SetSpace leaves the flags alone */
-			if (cfg.flags & SOT_TCB_SEL4FAULT)
+			if (cfg.flags & SOT_TCB_SOTFAULT)
 				tb->flags |= 8;
 			if (live != NULL) {			/* re-set under a stopped thread: it continues in the new spaces */
 				live->as = tb->as;
@@ -1434,7 +1434,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 		break;
 	}
-	case SOT_OBJ_SLOT_TYPE:				/* 0 = empty; otherwise the kind of thing the slot holds (seL4_DebugCapIdentify) */
+	case SOT_OBJ_SLOT_TYPE:				/* 0 = empty; otherwise the kind of thing the slot holds (sot_DebugCapIdentify) */
 		s = slot_at(cur, a1);
 		r = (s == NULL || s->type == CS_NONE) ? 0 : 1 + (int64_t)s->type;
 		break;

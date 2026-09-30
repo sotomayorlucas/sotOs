@@ -10,17 +10,17 @@
 #include <config.h>
 #include <arch/types.h>
 #include <linker.h>
-#include <sel4/sel4_arch/constants.h>
+#include <sotapi/sot_arch/constants.h>
 
-#define PAGE_BITS seL4_PageBits
-#define LARGE_PAGE_BITS seL4_LargePageBits
+#define PAGE_BITS sot_PageBits
+#define LARGE_PAGE_BITS sot_LargePageBits
 #define L1_CACHE_LINE_SIZE_BITS CTZL(CONFIG_CACHE_LN_SZ)
 #define L1_CACHE_LINE_SIZE CONFIG_CACHE_LN_SZ
 #define EXCL_RES_GRANULE_SIZE L1_CACHE_LINE_SIZE
 
 enum vm_fault_type {
-    X86DataFault = seL4_DataFault,
-    X86InstructionFault = seL4_InstructionFault
+    X86DataFault = sot_DataFault,
+    X86InstructionFault = sot_InstructionFault
 };
 
 typedef word_t vm_fault_type_t;
@@ -33,9 +33,9 @@ enum vm_page_size {
 typedef word_t vm_page_size_t;
 
 enum frameSizeConstants {
-    X64SmallPageBits = seL4_PageBits,
-    X64LargePageBits = seL4_LargePageBits,
-    X64HugePageBits  = seL4_HugePageBits
+    X64SmallPageBits = sot_PageBits,
+    X64LargePageBits = sot_LargePageBits,
+    X64HugePageBits  = sot_HugePageBits
 };
 
 enum vm_page_map_type {
@@ -56,13 +56,13 @@ static inline word_t CONST pageBitsForSize(vm_page_size_t pagesize)
 {
     switch (pagesize) {
     case X86_SmallPage:
-        return seL4_PageBits;
+        return sot_PageBits;
 
     case X86_LargePage:
-        return seL4_LargePageBits;
+        return sot_LargePageBits;
 
     case X64_HugePage:
-        return seL4_HugePageBits;
+        return sot_HugePageBits;
 
     default:
         fail("Invalid page size");
@@ -78,13 +78,13 @@ static inline word_t CONST pageBitsForSize_phys(vm_page_size_t pagesize)
 {
     switch (pagesize) {
     case X86_SmallPage:
-        return seL4_PageBits;
+        return sot_PageBits;
 
     case X86_LargePage:
-        return seL4_LargePageBits;
+        return sot_LargePageBits;
 
     case X64_HugePage:
-        return seL4_HugePageBits;
+        return sot_HugePageBits;
 
     default:
         fail("Invalid page size");

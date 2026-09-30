@@ -30,7 +30,7 @@
  * A1-Robust (bootstrap_configure_virtual_pool investigation):
  *   Attaching the virtual pool (bootstrap_configure_virtual_pool) was
  *   investigated but found to break vka_alloc_endpoint with
- *   seL4_FailedLookup (error 6: "Destination cap invalid or read-only")
+ *   sot_FailedLookup (error 6: "Destination cap invalid or read-only")
  *   during subsequent utspace_split retypes.  The failure is reproducible
  *   regardless of whether virtual_pool is attached before or after
  *   allocman_utspace_add_uts.  Root cause appears to be a kernel-level
@@ -56,8 +56,8 @@
 #include <sotnet/dns.h>
 #include <stdio.h>
 #include <string.h>
-#include <sel4/sel4.h>
-#include <sel4utils/process.h>           /* SEL4UTILS_CNODE_SLOT */
+#include <sotapi/sotapi.h>
+#include <sotutils/process.h>           /* SOTUTILS_CNODE_SLOT */
 #include <allocman/allocman.h>
 #include <allocman/bootstrap.h>
 #include <allocman/vka.h>
@@ -94,7 +94,7 @@ unsigned long long orch_ram_total_bytes(void) { return g_ram_total_bytes; }
 
 /* ---- HTTP `Date` time base · pushed to net-synth, with a bounded retry -----
  *
- * seL4_NBSend DISCARDS the message when the receiver is not blocked in Recv,
+ * sot_NBSend DISCARDS the message when the receiver is not blocked in Recv,
  * and that is exactly what happened to the first version of this: orch sent the
  * entropy push and the time push back to back, net-synth was still handling the
  * entropy, and the serial log recorded the whole story in three lines --
@@ -112,7 +112,7 @@ unsigned long long orch_ram_total_bytes(void) { return g_ram_total_bytes; }
  * Bounded, because an unbounded retry would be an NBSend in a hot loop for the
  * life of the boot, and because if fifty attempts spread across the early loop
  * all miss, something is wrong that a fifty-first will not fix. */
-static seL4_CPtr g_time_push_ep    = 0;
+static sot_CPtr g_time_push_ep    = 0;
 static int       g_time_push_left  = 0;
 
 static void orch_synth_time_push_once(const char *why)
@@ -129,11 +129,11 @@ static void orch_synth_time_push_once(const char *why)
         g_time_push_left = 0;                 /* no rate · retrying cannot help */
         return;
     }
-    seL4_SetMR(0, (seL4_Word)wsec);
-    seL4_SetMR(1, (seL4_Word)tsc);
-    seL4_SetMR(2, (seL4_Word)hz);
-    seL4_NBSend(g_time_push_ep,
-                seL4_MessageInfo_new(ORCH_OP_TIME_PUSH, 0, 0, ORCH_TIME_WORDS));
+    sot_SetMR(0, (sot_Word)wsec);
+    sot_SetMR(1, (sot_Word)tsc);
+    sot_SetMR(2, (sot_Word)hz);
+    sot_NBSend(g_time_push_ep,
+                sot_MessageInfo_new(ORCH_OP_TIME_PUSH, 0, 0, ORCH_TIME_WORDS));
     /* Deliberately NOT logged as "pushed": NBSend cannot tell us whether anyone
      * received it, and claiming delivery it cannot observe is what made the
      * first version look healthy while the Date stayed frozen. net-synth logs
@@ -142,7 +142,7 @@ static void orch_synth_time_push_once(const char *why)
            why, (long long)wsec, (unsigned long long)hz, hsrc ? hsrc : "?");
 }
 
-void orch_synth_time_push_arm(seL4_CPtr sep)
+void orch_synth_time_push_arm(sot_CPtr sep)
 {
     if (sep == 0) return;
     g_time_push_ep   = sep;
@@ -192,7 +192,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     printf("[orch] OBSD- · PKRU configured · key 1 = Access-Disable\n");
 #endif
 
-    seL4_CPtr free_start = bs->cnode_slot_first + bs->untyped_count;
+    sot_CPtr free_start = bs->cnode_slot_first + bs->untyped_count;
     /* virtio-blk Phase 2b: root may have placed extra caps (IOPort) into
      * orch's CSpace immediately after the untyped caps.  Advance free_start
      * past any such cap so allocman does not hand out an occupied slot. */
@@ -206,110 +206,110 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
             bs->uart_lsr_port_slot, bs->io_port_hi_slot,
         };
         for (unsigned i = 0; i < sizeof(io_slots)/sizeof(io_slots[0]); ++i) {
-            if (io_slots[i] != 0 && (seL4_CPtr)io_slots[i] >= free_start) {
-                free_start = (seL4_CPtr)io_slots[i] + 1;
+            if (io_slots[i] != 0 && (sot_CPtr)io_slots[i] >= free_start) {
+                free_start = (sot_CPtr)io_slots[i] + 1;
             }
         }
     }
     /* Path D: root may have placed the anomaly event EP into orch's CSpace.
      * Advance free_start past it so allocman does not hand out an occupied slot. */
     if (bs->anomaly_event_ep_slot != 0
-        && (seL4_CPtr)bs->anomaly_event_ep_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->anomaly_event_ep_slot + 1;
+        && (sot_CPtr)bs->anomaly_event_ep_slot >= free_start) {
+        free_start = (sot_CPtr)bs->anomaly_event_ep_slot + 1;
     }
     /* sotNet- Phase 3-A: root may have placed the synth event EP into orch's CSpace.
      * Advance free_start past it so allocman does not hand out an occupied slot. */
     if (bs->synth_event_ep_slot != 0
-        && (seL4_CPtr)bs->synth_event_ep_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->synth_event_ep_slot + 1;
+        && (sot_CPtr)bs->synth_event_ep_slot >= free_start) {
+        free_start = (sot_CPtr)bs->synth_event_ep_slot + 1;
     }
     /* procd PR 4: root may have placed the procd event NTF cap into orch's CSpace.
      * Advance free_start past it so allocman does not hand out an occupied slot. */
     if (bs->procd_event_ntf_slot != 0
-        && (seL4_CPtr)bs->procd_event_ntf_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->procd_event_ntf_slot + 1;
+        && (sot_CPtr)bs->procd_event_ntf_slot >= free_start) {
+        free_start = (sot_CPtr)bs->procd_event_ntf_slot + 1;
     }
     /* procd PR 5: root may have placed the procd listen EP cap into orch's CSpace
      * (used by orch_procd_spawn for OP_SPAWN announce).  Same free_start dance. */
     if (bs->procd_listen_ep_slot != 0
-        && (seL4_CPtr)bs->procd_listen_ep_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->procd_listen_ep_slot + 1;
+        && (sot_CPtr)bs->procd_listen_ep_slot >= free_start) {
+        free_start = (sot_CPtr)bs->procd_listen_ep_slot + 1;
     }
     /* procd PR 10: root may have placed the BADGED procd listen EP into
      * orch's CSpace (used by lucas_set_tier → orch_procd_set_tier for the
      * OP_SET_TIER dual-write).  Same free_start dance. */
     if (bs->procd_set_tier_ep_slot != 0
-        && (seL4_CPtr)bs->procd_set_tier_ep_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->procd_set_tier_ep_slot + 1;
+        && (sot_CPtr)bs->procd_set_tier_ep_slot >= free_start) {
+        free_start = (sot_CPtr)bs->procd_set_tier_ep_slot + 1;
     }
     /*  · PR 5: root may have placed the sotinit listen EP into orch's
      * CSpace (orch forwards it to sotShell so the operator can drive
      * `systemctl <action> <unit>` against sotinit's IPC loop).  Same
      * free_start dance · don't let allocman reuse the slot. */
     if (bs->sotinit_listen_ep_slot != 0
-        && (seL4_CPtr)bs->sotinit_listen_ep_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->sotinit_listen_ep_slot + 1;
+        && (sot_CPtr)bs->sotinit_listen_ep_slot >= free_start) {
+        free_start = (sot_CPtr)bs->sotinit_listen_ep_slot + 1;
     }
     /*  · PR 9: root may have placed the sotcron listen EP into orch's
      * CSpace (orch forwards it to sotShell so the operator can drive
      * `cron list` / `cron now <timer>` against sotcron's non-blocking
      * IPC drain).  Same free_start dance · without this, allocman's
      * first untyped retype lands on the occupied slot and bootstrap
-     * dies with seL4_DeleteFirst (rc=8). */
+     * dies with sot_DeleteFirst (rc=8). */
     if (bs->sotcron_listen_ep_slot != 0
-        && (seL4_CPtr)bs->sotcron_listen_ep_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->sotcron_listen_ep_slot + 1;
+        && (sot_CPtr)bs->sotcron_listen_ep_slot >= free_start) {
+        free_start = (sot_CPtr)bs->sotcron_listen_ep_slot + 1;
     }
     /* L12-alpha: root may have placed the Wayland compositor listen EP into
      * orch's CSpace. Reserve the slot for the future AF_UNIX route. */
     if (bs->wayland_listen_ep_slot != 0
-        && (seL4_CPtr)bs->wayland_listen_ep_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->wayland_listen_ep_slot + 1;
+        && (sot_CPtr)bs->wayland_listen_ep_slot >= free_start) {
+        free_start = (sot_CPtr)bs->wayland_listen_ep_slot + 1;
     }
     /* L13-A1: root may have placed the compositor PD (PML4) cap into orch's
      * CSpace for SHM frame mapping.  Reserve the slot so allocman does not
      * clobber it during untyped retype. */
     if (bs->wayland_pd_slot != 0
-        && (seL4_CPtr)bs->wayland_pd_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->wayland_pd_slot + 1;
+        && (sot_CPtr)bs->wayland_pd_slot >= free_start) {
+        free_start = (sot_CPtr)bs->wayland_pd_slot + 1;
     }
     /* L14a-A1: root may have placed the shadow compositor listen EP into orch's
      * CSpace for hostile-client routing.  Reserve the slot so allocman does not
      * clobber it during untyped retype. */
     if (bs->wayland_canary_ep_slot != 0
-        && (seL4_CPtr)bs->wayland_canary_ep_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->wayland_canary_ep_slot + 1;
+        && (sot_CPtr)bs->wayland_canary_ep_slot >= free_start) {
+        free_start = (sot_CPtr)bs->wayland_canary_ep_slot + 1;
     }
     /* IRQ-driven virtio-net RX: root may have placed the virtio-net IRQ
      * Notification + IRQHandler caps into orch's CSpace.  Reserve both slots so
      * allocman's first untyped retype does not clobber them. */
     if (bs->virtio_net_irq_ntf_slot != 0
-        && (seL4_CPtr)bs->virtio_net_irq_ntf_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->virtio_net_irq_ntf_slot + 1;
+        && (sot_CPtr)bs->virtio_net_irq_ntf_slot >= free_start) {
+        free_start = (sot_CPtr)bs->virtio_net_irq_ntf_slot + 1;
     }
     if (bs->virtio_net_irq_handler_slot != 0
-        && (seL4_CPtr)bs->virtio_net_irq_handler_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->virtio_net_irq_handler_slot + 1;
+        && (sot_CPtr)bs->virtio_net_irq_handler_slot >= free_start) {
+        free_start = (sot_CPtr)bs->virtio_net_irq_handler_slot + 1;
     }
     /* Same for the 2nd (lwIP egress) NIC's IRQ Notification + IRQHandler. */
     if (bs->lwip_net_irq_ntf_slot != 0
-        && (seL4_CPtr)bs->lwip_net_irq_ntf_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->lwip_net_irq_ntf_slot + 1;
+        && (sot_CPtr)bs->lwip_net_irq_ntf_slot >= free_start) {
+        free_start = (sot_CPtr)bs->lwip_net_irq_ntf_slot + 1;
     }
     if (bs->lwip_net_irq_handler_slot != 0
-        && (seL4_CPtr)bs->lwip_net_irq_handler_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->lwip_net_irq_handler_slot + 1;
+        && (sot_CPtr)bs->lwip_net_irq_handler_slot >= free_start) {
+        free_start = (sot_CPtr)bs->lwip_net_irq_handler_slot + 1;
     }
     if (bs->lwip_pit_irq_handler_slot != 0
-        && (seL4_CPtr)bs->lwip_pit_irq_handler_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->lwip_pit_irq_handler_slot + 1;
+        && (sot_CPtr)bs->lwip_pit_irq_handler_slot >= free_start) {
+        free_start = (sot_CPtr)bs->lwip_pit_irq_handler_slot + 1;
     }
     /* §5f · the badged compositor control EP. Same free_start dance: a slot root
      * filled that orch does not step over is a cap the allocman hands out again
      * (§5m is what that costs when it is forgotten). */
     if (bs->wayland_ctl_ep_slot != 0
-        && (seL4_CPtr)bs->wayland_ctl_ep_slot >= free_start) {
-        free_start = (seL4_CPtr)bs->wayland_ctl_ep_slot + 1;
+        && (sot_CPtr)bs->wayland_ctl_ep_slot >= free_start) {
+        free_start = (sot_CPtr)bs->wayland_ctl_ep_slot + 1;
     }
 
     printf("[orch] BOOTWIRE free_start=%lu (cnode_first=%lu +%u untypeds)\n",
@@ -328,7 +328,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * allocman keeps its big blocks for orch's long-lived objects (blocker 4). */
     #define SOTBOX_ARENA_COUNT  SOTBOX_MAX_SLOTS
     bool      is_arena[ORCH_MAX_DELEGATED_UNTYPEDS] = { false };
-    seL4_CPtr arena_uts[SOTBOX_ARENA_COUNT];
+    sot_CPtr arena_uts[SOTBOX_ARENA_COUNT];
     size_t    arena_sb [SOTBOX_ARENA_COUNT];
     int       arena_n = 0;
     /* Log the full delegated size_bits distribution so the window is validatable. */
@@ -348,12 +348,12 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         }
         if (best < 0) break;
         is_arena[best]       = true;
-        arena_uts[arena_n]   = (seL4_CPtr)bs->cnode_slot_first + (uint32_t)best;
+        arena_uts[arena_n]   = (sot_CPtr)bs->cnode_slot_first + (uint32_t)best;
         arena_sb [arena_n]   = best_sb;
         ++arena_n;
     }
-    seL4_CPtr arena_cslot_base = free_start;
-    free_start += (seL4_CPtr)SOTBOX_ARENA_COUNT * SOTBOX_ARENA_CSLOTS;
+    sot_CPtr arena_cslot_base = free_start;
+    free_start += (sot_CPtr)SOTBOX_ARENA_COUNT * SOTBOX_ARENA_CSLOTS;
     printf("[orch] P2a arenas: %d/%d reserved (floor szbits=%d) + cslots [%lu..%lu) · free_start=%lu (CNode 1<<17=%u)\n",
            arena_n, SOTBOX_ARENA_COUNT, SOTBOX_ARENA_MIN_BITS,
            (unsigned long)arena_cslot_base, (unsigned long)free_start,
@@ -362,10 +362,10 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         printf("[orch] WARNING P2a: NO arena untypeds found ≥ szbits %d · teardown disabled (leak)\n",
                SOTBOX_ARENA_MIN_BITS);
 
-    seL4_CPtr free_end   = (seL4_CPtr)1u << 18;   /* T3 created an 18-bit cnode · apt pkgCache cslots */
+    sot_CPtr free_end   = (sot_CPtr)1u << 18;   /* T3 created an 18-bit cnode · apt pkgCache cslots */
 
     g_allocman = bootstrap_use_current_1level(
-        SEL4UTILS_CNODE_SLOT,    /* root_cnode cap is at slot 1 in our cspace */
+        SOTUTILS_CNODE_SLOT,    /* root_cnode cap is at slot 1 in our cspace */
         18,                       /* cnode_size_bits · 17->18 · matches root/bootstrap.c */
         free_start,               /* start_slot · first free slot */
         free_end,                 /* end_slot · one past last */
@@ -388,7 +388,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      *
      *   sizeof(struct utspace_split_node) = cspacepath_t(56) + 6×ptr(48)
      *                                     + uintptr_t(8) = 112 bytes
-     *   sizeof(cspacepath_t)              = 7 × seL4_Word = 56 bytes
+     *   sizeof(cspacepath_t)              = 7 × sot_Word = 56 bytes
      *   64, 128                           · misc rounded allocs
      */
     {
@@ -432,7 +432,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     uint32_t nk = 0, nd = 0;
 
     for (uint32_t i = 0; i < bs->untyped_count; ++i) {
-        seL4_CPtr ut_slot = (seL4_CPtr)bs->cnode_slot_first + i;
+        sot_CPtr ut_slot = (sot_CPtr)bs->cnode_slot_first + i;
         if (bs->ut_is_device[i]) {
             paths_d [nd] = allocman_cspace_make_path(g_allocman, ut_slot);
             sizes_d [nd] = (size_t)bs->ut_size_bits[i];
@@ -470,7 +470,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     /* PROBE EACH ARENA UNTYPED BEFORE TRUSTING IT · see docs/known-gaps.md §5a.
      *
      * A delegated untyped can arrive with CHILDREN and nothing on either side
-     * notices: root copies it while pristine (seL4_CNode_Copy checks
+     * notices: root copies it while pristine (sot_CNode_Copy checks
      * ensureNoChildren at COPY time) and may retype out of it afterwards to grow
      * its own CSpace. Orch's copy is then a cap over memory that is no longer
      * free, and the arena discovers it on its FIRST retype with err=8
@@ -486,8 +486,8 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * which is degraded but honest, and the line says which one and why. */
     int poisoned = 0, dirty = 0;
     for (int a = 0; a < arena_n; ++a) {
-        seL4_CPtr cbase = arena_cslot_base + (seL4_CPtr)a * SOTBOX_ARENA_CSLOTS;
-        /* seL4_DeleteFirst has TWO causes here and this probe used to assert one
+        sot_CPtr cbase = arena_cslot_base + (sot_CPtr)a * SOTBOX_ARENA_CSLOTS;
+        /* sot_DeleteFirst has TWO causes here and this probe used to assert one
          * of them. Measured: the kernel said "Slot #52 in destination window
          * non-empty" and the line under it read "it already has children" -- a
          * healthy 32 MiB block excluded on a diagnosis nothing established. The
@@ -498,16 +498,16 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
          * one of them takes the retype, the untyped is fine and the cslot window
          * is dirty -- a different fault, with a different owner, that must not be
          * reported as a poisoned untyped. */
-        int pe = seL4_NoError; unsigned tries = 0;
+        int pe = sot_NoError; unsigned tries = 0;
         cspacepath_t probe;
         for (; tries < 4; ++tries) {
             vka_cspace_make_path(&g_vka, cbase + tries, &probe);
-            pe = seL4_Untyped_Retype(arena_uts[a], seL4_X86_4K, 12,
+            pe = sot_Untyped_Retype(arena_uts[a], sot_X86_4K, 12,
                                      probe.root, probe.dest, probe.destDepth,
                                      probe.offset, 1);
-            if (pe == seL4_NoError) break;
+            if (pe == sot_NoError) break;
         }
-        if (pe != seL4_NoError) {
+        if (pe != sot_NoError) {
             poisoned++;
             printf("[orch] ARENA UNTYPED POISONED · ut=%lu szbits=%zu err=%d · "
                    "4 distinct cslots all refused · it already has children · "
@@ -515,7 +515,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                    (unsigned long)arena_uts[a], arena_sb[a], pe);
             continue;
         }
-        seL4_CNode_Delete(probe.root, probe.capPtr, probe.capDepth);
+        sot_CNode_Delete(probe.root, probe.capPtr, probe.capDepth);
         if (tries > 0) {
             dirty++;
             printf("[orch] ARENA CSLOT WINDOW DIRTY · ut=%lu is HEALTHY but slot(s) "
@@ -582,8 +582,8 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * In the current deployment, root does NOT spawn sotOs-sto; orch spawns
      * it from its own CPIO after this bootstrap call returns (in main.c). */
     if (bs->sto_ep_slot != 0) {
-        extern void orch_set_sto_ep(seL4_CPtr ep);
-        orch_set_sto_ep((seL4_CPtr)bs->sto_ep_slot);
+        extern void orch_set_sto_ep(sot_CPtr ep);
+        orch_set_sto_ep((sot_CPtr)bs->sto_ep_slot);
         printf("[orch] STO endpoint delegated by root · slot=%lu\n",
                (unsigned long)bs->sto_ep_slot);
     }
@@ -595,14 +595,14 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
          * that covers the port. It does NOT hold a cap that covers everything
          * any more, so a port it was never given is a lookup that returns 0 --
          * an error at the call site rather than a successful access. */
-        extern void orch_set_io_port_caps(seL4_CPtr lo, seL4_CPtr uart_data,
-                                          seL4_CPtr mid, seL4_CPtr uart_lsr,
-                                          seL4_CPtr hi);
-        orch_set_io_port_caps((seL4_CPtr)bs->io_port_lo_slot,
-                              (seL4_CPtr)bs->uart_data_port_slot,
-                              (seL4_CPtr)bs->io_port_mid_slot,
-                              (seL4_CPtr)bs->uart_lsr_port_slot,
-                              (seL4_CPtr)bs->io_port_hi_slot);
+        extern void orch_set_io_port_caps(sot_CPtr lo, sot_CPtr uart_data,
+                                          sot_CPtr mid, sot_CPtr uart_lsr,
+                                          sot_CPtr hi);
+        orch_set_io_port_caps((sot_CPtr)bs->io_port_lo_slot,
+                              (sot_CPtr)bs->uart_data_port_slot,
+                              (sot_CPtr)bs->io_port_mid_slot,
+                              (sot_CPtr)bs->uart_lsr_port_slot,
+                              (sot_CPtr)bs->io_port_hi_slot);
         printf("[orch] IOPort caps from root · lo=%lu data=%lu mid=%lu lsr=%lu hi=%lu\n",
                (unsigned long)bs->io_port_lo_slot,
                (unsigned long)bs->uart_data_port_slot,
@@ -615,12 +615,12 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
          * fragment, which orch holds. And this is where it belongs anyway: the
          * ~100 Hz tick exists for orch's lwIP egress pump, which blocks on it.
          * Channel 0, mode 2 rate generator, divisor 11932 = 1193182/100. */
-        extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
-        seL4_CPtr pit = orch_io_cap_for_port(0x43);
+        extern sot_CPtr orch_io_cap_for_port(uint16_t port);
+        sot_CPtr pit = orch_io_cap_for_port(0x43);
         if (pit != 0) {
-            seL4_X86_IOPort_Out8(pit, 0x43, 0x34);
-            seL4_X86_IOPort_Out8(pit, 0x40, 0x9C);   /* divisor lo */
-            seL4_X86_IOPort_Out8(pit, 0x40, 0x2E);   /* divisor hi */
+            sot_X86_IOPort_Out8(pit, 0x43, 0x34);
+            sot_X86_IOPort_Out8(pit, 0x40, 0x9C);   /* divisor lo */
+            sot_X86_IOPort_Out8(pit, 0x40, 0x2E);   /* divisor hi */
             printf("[orch] PIT ch0 -> ~100 Hz periodic (egress pump tick)\n");
         } else {
             printf("[orch] PIT NOT programmed · no cap covers 0x43 · the egress "
@@ -632,8 +632,8 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * synth_record_redirect() sends ORCH_OP_SYNTH_REDIRECT on this EP
      * to the sotOs-net-synth server process. */
     if (bs->synth_event_ep_slot != 0) {
-        extern void orch_set_synth_event_ep(seL4_CPtr ep);
-        orch_set_synth_event_ep((seL4_CPtr)bs->synth_event_ep_slot);
+        extern void orch_set_synth_event_ep(sot_CPtr ep);
+        orch_set_synth_event_ep((sot_CPtr)bs->synth_event_ep_slot);
         printf("[orch] synth event EP received from root · slot=%lu (Phase 3-A active)\n",
                (unsigned long)bs->synth_event_ep_slot);
 
@@ -649,15 +649,15 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
          * cannot block us, and a dropped push simply leaves TLS/SSH refused,
          * which is the same fail-closed state as no push at all. */
         {
-            uint8_t eseed[ORCH_ENTROPY_WORDS * sizeof(seL4_Word)];
-            seL4_CPtr sep = (seL4_CPtr)bs->synth_event_ep_slot;
+            uint8_t eseed[ORCH_ENTROPY_WORDS * sizeof(sot_Word)];
+            sot_CPtr sep = (sot_CPtr)bs->synth_event_ep_slot;
             if (orch_entropy_fill(eseed, sizeof(eseed)) == 0) {
                 for (int i = 0; i < ORCH_ENTROPY_WORDS; ++i) {
-                    seL4_Word w;
+                    sot_Word w;
                     __builtin_memcpy(&w, eseed + (size_t)i * sizeof(w), sizeof(w));
-                    seL4_SetMR(i, w);
+                    sot_SetMR(i, w);
                 }
-                seL4_NBSend(sep, seL4_MessageInfo_new(ORCH_OP_ENTROPY_PUSH,
+                sot_NBSend(sep, sot_MessageInfo_new(ORCH_OP_ENTROPY_PUSH,
                                                       0, 0, ORCH_ENTROPY_WORDS));
                 printf("[orch] entropy pushed to net-synth · %zu bytes\n",
                        sizeof(eseed));
@@ -682,8 +682,8 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * Orch sends ORCH_OP_ANOMALY_EVENT on this badged EP to the anomaly
      * process whenever lucas_sys_write fires anomaly_on_write(). */
     if (bs->anomaly_event_ep_slot != 0) {
-        extern void orch_set_anomaly_ep(seL4_CPtr ep);
-        orch_set_anomaly_ep((seL4_CPtr)bs->anomaly_event_ep_slot);
+        extern void orch_set_anomaly_ep(sot_CPtr ep);
+        orch_set_anomaly_ep((sot_CPtr)bs->anomaly_event_ep_slot);
         printf("[orch] anomaly event EP received from root · slot=%lu (Path D active)\n",
                (unsigned long)bs->anomaly_event_ep_slot);
 
@@ -909,7 +909,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * silencio, que es exactamente como se apago la vez pasada. */
     /* DOS senuelos, no uno, y la razon es una medicion incomoda.
      *
-     * El aviso a anomaly-ext viaja por seL4_NBSend fire-and-forget
+     * El aviso a anomaly-ext viaja por sot_NBSend fire-and-forget
      * (backends_sotnet.c:62), que entrega SOLO si hay alguien bloqueado en el
      * endpoint en ese instante. Medido sobre doce arranques: 11 entregados,
      * 1 perdido. O sea que el canario DNS pierde alrededor del 8% de sus
@@ -922,7 +922,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      *
      * "Dos chances independientes" era FALSO y lo medi despues: yendo pegados,
      * el segundo se pierde casi siempre, porque el receptor sigue procesando
-     * el primero. Por eso hay un seL4_Yield() en el medio (ver el loop). Con
+     * el primero. Por eso hay un sot_Yield() en el medio (ver el loop). Con
      * el, 18 de 18. Las dos entradas se consultan para ejercitar dos filas de
      * la tabla, no para ganar redundancia. */
     {
@@ -946,7 +946,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                  * volver a su Recv. Es tambien la caracterizacion mas util
                  * que tenemos del transporte: no pierde al azar, pierde
                  * cuando lo apuran. */
-                if (i > 0) seL4_Yield();
+                if (i > 0) sot_Yield();
                 /* DNS-PID-PREWORK · pid=0 (operador / bootstrap · sin sotbox). */
                 if (dns_lookup(0, seeds[i].domain, &test_ip) != 0)
                     printf("[dns] BUG · %s esta en la tabla y dns_lookup lo "
@@ -995,7 +995,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      *            we hash a deterministic kernel-identity blob built from:
      *              - the CPUID brand string (48 bytes)
      *              - the host CPUID family/model/stepping (12 bytes)
-     *              - the seL4 protocol version reported by libsel4 (sizeof)
+     *              - the seL4 protocol version reported by libsotapi (sizeof)
      *              - a fixed tag "sotOs-kernel-v0.23"
      *            A future patch can replace this with the real kernel ELF
      *            bytes once root forwards them via the BOOTSTRAP message

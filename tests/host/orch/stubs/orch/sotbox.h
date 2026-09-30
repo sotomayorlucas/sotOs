@@ -5,11 +5,11 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <orch/proto.h>
 
 typedef struct lucas_state {
-	bool seL4_objects_owned;
+	bool sot_objects_owned;
 	int slot_index;
 	int synthetic_pid;
 	uint32_t procd_slot;
@@ -21,7 +21,7 @@ typedef struct lucas_state {
 #define LUCAS_CONSOLE_SRC_SSH_RING 1
 
 int sotbox_alive_count(void);
-seL4_CPtr orch_get_fault_ep(void);
-void orch_fault_loop(seL4_CPtr ep);
+sot_CPtr orch_get_fault_ep(void);
+void orch_fault_loop(sot_CPtr ep);
 
 #endif

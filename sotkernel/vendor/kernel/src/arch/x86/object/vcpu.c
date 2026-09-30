@@ -19,7 +19,7 @@
 #include <arch/object/vcpu.h>
 #include <arch/object/ioport.h>
 #include <util.h>
-#include <sel4/arch/vmenter.h>
+#include <sotapi/arch/vmenter.h>
 
 #define VMX_EXIT_QUAL_TYPE_MOV_CR 0
 #define VMX_EXIT_QUAL_TYPE_CLTS 2
@@ -52,9 +52,9 @@ static struct PACKED {
     char data[VMXON_REGION_SIZE - sizeof(uint32_t)];
 } vmxon_region ALIGN(VMXON_REGION_SIZE);
 
-static msr_bitmaps_t msr_bitmap_region ALIGN(BIT(seL4_PageBits));
+static msr_bitmaps_t msr_bitmap_region ALIGN(BIT(sot_PageBits));
 
-static char null_ept_space[seL4_PageBits] ALIGN(BIT(seL4_PageBits));
+static char null_ept_space[sot_PageBits] ALIGN(BIT(sot_PageBits));
 
 /* Cached value of the hardware defined vmcs revision */
 static uint32_t vmcs_revision;
@@ -189,7 +189,7 @@ static void print_bits(word_t bits)
 {
     bool_t first = true;
     while (bits) {
-        int index = seL4_WordBits - 1 - clzl(bits);
+        int index = sot_WordBits - 1 - clzl(bits);
         if (first) {
             printf("%d", index);
             first = false;
@@ -586,7 +586,7 @@ static exception_t decodeVCPUWriteRegisters(cap_t cap, word_t length, word_t *bu
     if (length < 7) {
 #endif /* CONFIG_X86_64_VTX_64BIT_GUESTS */
         userError("VCPU WriteRegisters: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
     return invokeVCPUWriteRegisters(VCPU_PTR(cap_vcpu_cap_get_capVCPUPtr(cap)), buffer);
@@ -626,7 +626,7 @@ static exception_t decodeVCPUWriteMSR(cap_t cap, word_t length, word_t *buffer)
 
     if (length < 2) {
         userError("VCPU WriteMSR: Not enough arguments.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -640,7 +640,7 @@ static exception_t decodeVCPUWriteMSR(cap_t cap, word_t length, word_t *buffer)
         break;
     default:
         userError("VCPU WriteMSR: Invalid field %lx.", (long)field);
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
     return invokeWriteMSR(VCPU_PTR(cap_vcpu_cap_get_capVCPUPtr(cap)), buffer, field, value);
@@ -673,7 +673,7 @@ static exception_t invokeReadMSR(vcpu_t *vcpu, word_t field, word_t *buffer)
 
     setMR(thread, buffer, 0, value);
     setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                    seL4_MessageInfo_new(0, 0, 0, 1)));
+                    sot_MessageInfo_new(0, 0, 0, 1)));
     setThreadState(thread, ThreadState_Restart);
     return EXCEPTION_NONE;
 }
@@ -682,7 +682,7 @@ static exception_t decodeVCPUReadMSR(cap_t cap, word_t length, word_t *buffer)
 {
     if (length < 1) {
         userError("VCPU ReadMSR: Not enough arguments.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
     word_t field = getSyscallArg(0, buffer);
@@ -695,7 +695,7 @@ static exception_t decodeVCPUReadMSR(cap_t cap, word_t length, word_t *buffer)
         break;
     default:
         userError("VCPU ReadMSR: Invalid field %lx.", (long)field);
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
     return invokeReadMSR(VCPU_PTR(cap_vcpu_cap_get_capVCPUPtr(cap)), field, buffer);
@@ -726,12 +726,12 @@ static exception_t decodeEnableIOPort(cap_t cap, word_t length, word_t *buffer)
 
     if (length < 2) {
         userError("VCPU EnableIOPort: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
     if (current_extra_caps.excaprefs[0] == NULL) {
         userError("VCPU EnableIOPort: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
     ioSlot = current_extra_caps.excaprefs[0];
@@ -739,7 +739,7 @@ static exception_t decodeEnableIOPort(cap_t cap, word_t length, word_t *buffer)
 
     if (cap_get_capType(ioCap) != cap_io_port_cap) {
         userError("VCPU EnableIOPort: IOPort cap is not a IOPort cap.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -748,7 +748,7 @@ static exception_t decodeEnableIOPort(cap_t cap, word_t length, word_t *buffer)
 
     if (low < cap_io_port_cap_get_capIOPortFirstPort(ioCap) || high > cap_io_port_cap_get_capIOPortLastPort(ioCap)) {
         userError("VCPU EnableIOPort: Requested range not valid for given IOPort cap");
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 0;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -773,7 +773,7 @@ static exception_t decodeDisableIOPort(cap_t cap, word_t length, word_t *buffer)
 
     if (length < 2) {
         userError("VCPU DisableIOPort: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -813,7 +813,7 @@ static exception_t invokeWriteVMCS(vcpu_t *vcpu, bool_t call, word_t *buffer, wo
         setRegister(thread, badgeRegister, 0);
         unsigned int length = setMR(thread, buffer, 0, value);
         setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                        seL4_MessageInfo_new(0, 0, 0, length)));
+                        sot_MessageInfo_new(0, 0, 0, length)));
     }
     setThreadState(NODE_STATE(ksCurThread), ThreadState_Running);
     return EXCEPTION_NONE;
@@ -826,7 +826,7 @@ static exception_t decodeWriteVMCS(cap_t cap, word_t length, bool_t call, word_t
 
     if (length < 2) {
         userError("VCPU WriteVMCS: Not enough arguments.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -921,7 +921,7 @@ static exception_t decodeWriteVMCS(cap_t cap, word_t length, bool_t call, word_t
         break;
     default:
         userError("VCPU WriteVMCS: Invalid field %lx.", (long)field);
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
     return invokeWriteVMCS(VCPU_PTR(cap_vcpu_cap_get_capVCPUPtr(cap)), call, buffer, field, value);
@@ -954,7 +954,7 @@ static exception_t invokeReadVMCS(vcpu_t *vcpu, word_t field, bool_t call, word_
         setRegister(thread, badgeRegister, 0);
         unsigned int length = setMR(thread, buffer, 0, value);
         setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                        seL4_MessageInfo_new(0, 0, 0, length)));
+                        sot_MessageInfo_new(0, 0, 0, length)));
     }
     setThreadState(NODE_STATE(ksCurThread), ThreadState_Running);
     return EXCEPTION_NONE;
@@ -964,7 +964,7 @@ static exception_t decodeReadVMCS(cap_t cap, word_t length, bool_t call, word_t 
 {
     if (length < 1) {
         userError("VCPU ReadVMCS: Not enough arguments.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
     word_t field = getSyscallArg(0, buffer);
@@ -1055,7 +1055,7 @@ static exception_t decodeReadVMCS(cap_t cap, word_t length, bool_t call, word_t 
         break;
     default:
         userError("VCPU ReadVMCS: Invalid field %lx.", (long)field);
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
     return invokeReadVMCS(VCPU_PTR(cap_vcpu_cap_get_capVCPUPtr(cap)), field, call, buffer);
@@ -1074,14 +1074,14 @@ static exception_t decodeSetTCB(cap_t cap, word_t length, word_t *buffer)
     cap_t tcbCap;
     if (current_extra_caps.excaprefs[0] == NULL) {
         userError("VCPU SetTCB: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
     tcbCap  = current_extra_caps.excaprefs[0]->cap;
 
     if (cap_get_capType(tcbCap) != cap_thread_cap) {
         userError("TCB cap is not a TCB cap.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1119,10 +1119,10 @@ void vcpu_sysvmenter_reply_to_user(tcb_t *tcb)
         switchVCPU(vcpu);
     }
 
-    setMR(tcb, buffer, SEL4_VMENTER_CALL_EIP_MR, vmread(VMX_GUEST_RIP));
-    setMR(tcb, buffer, SEL4_VMENTER_CALL_CONTROL_PPC_MR, vmread(VMX_CONTROL_PRIMARY_PROCESSOR_CONTROLS));
+    setMR(tcb, buffer, SOT_VMENTER_CALL_EIP_MR, vmread(VMX_GUEST_RIP));
+    setMR(tcb, buffer, SOT_VMENTER_CALL_CONTROL_PPC_MR, vmread(VMX_CONTROL_PRIMARY_PROCESSOR_CONTROLS));
 
-    setMR(tcb, buffer, SEL4_VMENTER_CALL_INTERRUPT_INFO_MR,
+    setMR(tcb, buffer, SOT_VMENTER_CALL_INTERRUPT_INFO_MR,
           vmread(VMX_CONTROL_ENTRY_INTERRUPTION_INFO));
     setRegister(tcb, msgInfoRegister, 0);
 }
@@ -1158,7 +1158,7 @@ exception_t decodeX86VCPUInvocation(
 #endif /* CONFIG_X86_64_VTX_64BIT_GUESTS */
     default:
         userError("VCPU: Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 }
@@ -1270,22 +1270,22 @@ static void setMRs_vmexit(uint32_t reason, word_t qualification)
 
     buffer = lookupIPCBuffer(true, NODE_STATE(ksCurThread));
 
-    setMR(NODE_STATE(ksCurThread), buffer, SEL4_VMENTER_CALL_EIP_MR, vmread(VMX_GUEST_RIP));
-    setMR(NODE_STATE(ksCurThread), buffer, SEL4_VMENTER_CALL_CONTROL_PPC_MR,
+    setMR(NODE_STATE(ksCurThread), buffer, SOT_VMENTER_CALL_EIP_MR, vmread(VMX_GUEST_RIP));
+    setMR(NODE_STATE(ksCurThread), buffer, SOT_VMENTER_CALL_CONTROL_PPC_MR,
           vmread(VMX_CONTROL_PRIMARY_PROCESSOR_CONTROLS));
-    setMR(NODE_STATE(ksCurThread), buffer, SEL4_VMENTER_CALL_INTERRUPT_INFO_MR,
+    setMR(NODE_STATE(ksCurThread), buffer, SOT_VMENTER_CALL_INTERRUPT_INFO_MR,
           vmread(VMX_CONTROL_ENTRY_INTERRUPTION_INFO));
-    setMR(NODE_STATE(ksCurThread), buffer, SEL4_VMENTER_FAULT_REASON_MR, reason);
-    setMR(NODE_STATE(ksCurThread), buffer, SEL4_VMENTER_FAULT_QUALIFICATION_MR, qualification);
+    setMR(NODE_STATE(ksCurThread), buffer, SOT_VMENTER_FAULT_REASON_MR, reason);
+    setMR(NODE_STATE(ksCurThread), buffer, SOT_VMENTER_FAULT_QUALIFICATION_MR, qualification);
 
-    setMR(NODE_STATE(ksCurThread), buffer, SEL4_VMENTER_FAULT_INSTRUCTION_LEN_MR, vmread(VMX_DATA_EXIT_INSTRUCTION_LENGTH));
-    setMR(NODE_STATE(ksCurThread), buffer, SEL4_VMENTER_FAULT_GUEST_PHYSICAL_MR, vmread(VMX_DATA_GUEST_PHYSICAL));
-    setMR(NODE_STATE(ksCurThread), buffer, SEL4_VMENTER_FAULT_RFLAGS_MR, vmread(VMX_GUEST_RFLAGS));
-    setMR(NODE_STATE(ksCurThread), buffer, SEL4_VMENTER_FAULT_GUEST_INT_MR, vmread(VMX_GUEST_INTERRUPTABILITY));
-    setMR(NODE_STATE(ksCurThread), buffer, SEL4_VMENTER_FAULT_CR3_MR, vmread(VMX_GUEST_CR3));
+    setMR(NODE_STATE(ksCurThread), buffer, SOT_VMENTER_FAULT_INSTRUCTION_LEN_MR, vmread(VMX_DATA_EXIT_INSTRUCTION_LENGTH));
+    setMR(NODE_STATE(ksCurThread), buffer, SOT_VMENTER_FAULT_GUEST_PHYSICAL_MR, vmread(VMX_DATA_GUEST_PHYSICAL));
+    setMR(NODE_STATE(ksCurThread), buffer, SOT_VMENTER_FAULT_RFLAGS_MR, vmread(VMX_GUEST_RFLAGS));
+    setMR(NODE_STATE(ksCurThread), buffer, SOT_VMENTER_FAULT_GUEST_INT_MR, vmread(VMX_GUEST_INTERRUPTABILITY));
+    setMR(NODE_STATE(ksCurThread), buffer, SOT_VMENTER_FAULT_CR3_MR, vmread(VMX_GUEST_CR3));
 
     for (i = 0; i < n_vcpu_gp_register; i++) {
-        setMR(NODE_STATE(ksCurThread), buffer, SEL4_VMENTER_FAULT_EAX + i,
+        setMR(NODE_STATE(ksCurThread), buffer, SOT_VMENTER_FAULT_EAX + i,
               NODE_STATE(ksCurThread)->tcbArch.tcbVCPU->gp_registers[i]);
     }
 }
@@ -1293,7 +1293,7 @@ static void setMRs_vmexit(uint32_t reason, word_t qualification)
 static void handleVmxFault(uint32_t reason, word_t qualification)
 {
     /* Indicate that we are returning the from VMEnter with a fault */
-    setRegister(NODE_STATE(ksCurThread), msgInfoRegister, SEL4_VMENTER_RESULT_FAULT);
+    setRegister(NODE_STATE(ksCurThread), msgInfoRegister, SOT_VMENTER_RESULT_FAULT);
 
     setMRs_vmexit(reason, qualification);
 
@@ -1526,7 +1526,7 @@ static void storeVPID(vcpu_t *vcpu, vpid_t vpid)
     vcpu->vpid = vpid;
 }
 
-/* Normally the seL4_TCBFlag_fpuDisabled TCB flag is used to decide whether to
+/* Normally the sot_TCBFlag_fpuDisabled TCB flag is used to decide whether to
  * enable or disable the FPU. However, with x86 virtualisation there is only
  * one TCB. Use the task flag for the host and always enable FPU for the guest.
  *
@@ -1554,7 +1554,7 @@ void vcpu_fpu_to_guest(tcb_t *tcb, vcpu_t *vcpu)
 
 void vcpu_fpu_to_host(tcb_t *tcb, vcpu_t *vcpu)
 {
-    if (tcb->tcbFlags & seL4_TCBFlag_fpuDisabled) {
+    if (tcb->tcbFlags & sot_TCBFlag_fpuDisabled) {
         /* FPU may have been enabled for the guest, but host isn't allowed to use it */
         disableFpu();
     } else if (nativeThreadUsingFPU(tcb) && vcpu->fpu_active) {

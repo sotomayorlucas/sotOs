@@ -9,7 +9,7 @@
 declare_platform(cheshire KernelPlatformCheshire PLAT_CHESHIRE KernelArchRiscV)
 
 if(KernelPlatformCheshire)
-    declare_seL4_arch(riscv64)
+    declare_sot_arch(riscv64)
     config_set(KernelRiscVPlatform RISCV_PLAT "cheshire")
     config_set(KernelPlatformFirstHartID FIRST_HART_ID 0)
     config_set(KernelOpenSBIPlatform OPENSBI_PLATFORM "fpga/cheshire")

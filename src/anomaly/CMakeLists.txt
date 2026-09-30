@@ -5,8 +5,8 @@ target_include_directories(sotOs-anomaly PRIVATE
 
 target_link_libraries(sotOs-anomaly
     sotos-string
-    sel4
+    sotapi
     muslc
-    sel4muslcsys
-    sel4debug
+    sotmuslcsys
+    sotdebug
     utils)

@@ -108,7 +108,7 @@ int sotinit_scan_units(const char *dir);
 /*  · PR 7 · sotfs scan for F_persistence units.
  *
  * Walks a hardcoded list of paths known to be common persistence-install
- * targets (systemd backdoor.service / backdoor.timer) and seL4_Calls
+ * targets (systemd backdoor.service / backdoor.timer) and sot_Calls
  * orch's ORCH_OP_F_PERSIST_STAT op to ask the in-orch sotfs graph
  * whether each path resolves to an inode with functor_persistence=1.
  * Tagged hits are added to the unit registry as stub LOADED units with
@@ -132,7 +132,7 @@ int sotinit_sotfs_scan(void);
 /*  · PR 8 · activate-time sotfs scan · runs the actual ORCH_OP_F_PERSIST_STAT
  * IPC for each path in sotinit_sotfs_paths[].  Called from main.c at the top
  * of the activate loop · post boot orch has left its inner sotShell command
- * loop so the seL4_Call to the listen_ep succeeds.  Tagged hits become stub
+ * loop so the sot_Call to the listen_ep succeeds.  Tagged hits become stub
  * LOADED units with UNIT_FLAG_F_PERSISTENCE set; the activate guard in
  * launcher.c short-circuits them so they never reach procd.  Returns the
  * count of units successfully loaded into the registry. */
@@ -140,7 +140,7 @@ int sotinit_sotfs_scan_now(void);
 
 /*  · PR 7 · single-path F_persistence query helper.
  *
- * seL4_Call ORCH_OP_F_PERSIST_STAT for `path` and return:
+ * sot_Call ORCH_OP_F_PERSIST_STAT for `path` and return:
  *   >0  · path resolves to a sotfs inode with functor_persistence=1
  *    0  · path does not resolve OR inode has functor_persistence=0
  *   <0  · IPC EP unavailable (audit_ep never set · caller treats as 0)

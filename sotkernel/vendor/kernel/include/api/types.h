@@ -9,15 +9,15 @@
 #include <config.h>
 #include <stdint.h>
 #include <util.h>
-#include <sel4/shared_types_gen.h>
+#include <sotapi/shared_types_gen.h>
 #include <arch/api/types.h>
 #include <arch/types.h>
-#include <sel4/macros.h>
-#include <sel4/constants.h>
-#include <sel4/shared_types.h>
+#include <sotapi/macros.h>
+#include <sotapi/constants.h>
+#include <sotapi/shared_types.h>
 #include <machine/io.h>
 
-/* seL4_CapRights_t defined in mode/api/shared_types.bf */
+/* sot_CapRights_t defined in mode/api/shared_types.bf */
 
 typedef word_t prio_t;
 
@@ -49,17 +49,17 @@ enum ctLimits {
     capTransferDataSize = 3
 };
 
-static inline seL4_CapRights_t CONST rightsFromWord(word_t w)
+static inline sot_CapRights_t CONST rightsFromWord(word_t w)
 {
-    seL4_CapRights_t seL4_CapRights;
+    sot_CapRights_t sot_CapRights;
 
-    seL4_CapRights.words[0] = w;
-    return seL4_CapRights;
+    sot_CapRights.words[0] = w;
+    return sot_CapRights;
 }
 
-static inline word_t CONST wordFromRights(seL4_CapRights_t seL4_CapRights)
+static inline word_t CONST wordFromRights(sot_CapRights_t sot_CapRights)
 {
-    return seL4_CapRights.words[0] & MASK(seL4_CapRightsBits);
+    return sot_CapRights.words[0] & MASK(sot_CapRightsBits);
 }
 
 static inline cap_transfer_t PURE capTransferFromWords(word_t *wptr)
@@ -72,30 +72,30 @@ static inline cap_transfer_t PURE capTransferFromWords(word_t *wptr)
     return transfer;
 }
 
-static inline seL4_MessageInfo_t CONST messageInfoFromWord_raw(word_t w)
+static inline sot_MessageInfo_t CONST messageInfoFromWord_raw(word_t w)
 {
-    seL4_MessageInfo_t mi;
+    sot_MessageInfo_t mi;
 
     mi.words[0] = w;
     return mi;
 }
 
-static inline seL4_MessageInfo_t CONST messageInfoFromWord(word_t w)
+static inline sot_MessageInfo_t CONST messageInfoFromWord(word_t w)
 {
-    seL4_MessageInfo_t mi;
+    sot_MessageInfo_t mi;
     word_t len;
 
     mi.words[0] = w;
 
-    len = seL4_MessageInfo_get_length(mi);
-    if (len > seL4_MsgMaxLength) {
-        mi = seL4_MessageInfo_set_length(mi, seL4_MsgMaxLength);
+    len = sot_MessageInfo_get_length(mi);
+    if (len > sot_MsgMaxLength) {
+        mi = sot_MessageInfo_set_length(mi, sot_MsgMaxLength);
     }
 
     return mi;
 }
 
-static inline word_t CONST wordFromMessageInfo(seL4_MessageInfo_t mi)
+static inline word_t CONST wordFromMessageInfo(sot_MessageInfo_t mi)
 {
     return mi.words[0];
 }
@@ -136,7 +136,7 @@ extern struct debug_syscall_error current_debug_error;
  */
 #define userError(M, ...) \
     do {                                                                       \
-        out_error(ANSI_BOLD "<<" ANSI_GREEN "seL4(CPU %" SEL4_PRIu_word ")"    \
+        out_error(ANSI_BOLD "<<" ANSI_GREEN "seL4(CPU %" SOT_PRIu_word ")"    \
                 ANSI_BOLD " [%s/%d T%p \"%s\" @%lx]: " M ">>" ANSI_RESET "\n", \
                 CURRENT_CPU_INDEX(),                                           \
                 __func__, __LINE__, NODE_STATE(ksCurThread),                   \

@@ -54,7 +54,7 @@
 #include <util.h>
 #include <arch/types.h>
 #include <arch/machine/debug_conf.h>
-#include <sel4/plat/api/constants.h>
+#include <sotapi/plat/api/constants.h>
 
 /* These are the indices of the registers in the
  * saved thread context.  The values are determined
@@ -128,7 +128,7 @@ compile_assert(r8_offset_correct, R8 *sizeof(word_t) == PT_R8)
 typedef word_t register_t;
 
 enum messageSizes {
-    n_msgRegisters = seL4_FastMessageRegisters,
+    n_msgRegisters = sot_FastMessageRegisters,
     n_frameRegisters = 10,
     n_gpRegisters = 9,
     n_exceptionMessage = 3,
@@ -140,46 +140,46 @@ enum messageSizes {
 
 #define EXCEPTION_MESSAGE \
  {\
-    [seL4_UserException_FaultIP] = FaultIP,\
-    [seL4_UserException_SP] = SP,\
-    [seL4_UserException_CPSR] = CPSR\
+    [sot_UserException_FaultIP] = FaultIP,\
+    [sot_UserException_SP] = SP,\
+    [sot_UserException_CPSR] = CPSR\
  }
 
 #define SYSCALL_MESSAGE \
 {\
-    [seL4_UnknownSyscall_R0] = R0,\
-    [seL4_UnknownSyscall_R1] = R1,\
-    [seL4_UnknownSyscall_R2] = R2,\
-    [seL4_UnknownSyscall_R3] = R3,\
-    [seL4_UnknownSyscall_R4] = R4,\
-    [seL4_UnknownSyscall_R5] = R5,\
-    [seL4_UnknownSyscall_R6] = R6,\
-    [seL4_UnknownSyscall_R7] = R7,\
-    [seL4_UnknownSyscall_FaultIP] = FaultIP,\
-    [seL4_UnknownSyscall_SP] = SP,\
-    [seL4_UnknownSyscall_LR] = LR,\
-    [seL4_UnknownSyscall_CPSR] = CPSR\
+    [sot_UnknownSyscall_R0] = R0,\
+    [sot_UnknownSyscall_R1] = R1,\
+    [sot_UnknownSyscall_R2] = R2,\
+    [sot_UnknownSyscall_R3] = R3,\
+    [sot_UnknownSyscall_R4] = R4,\
+    [sot_UnknownSyscall_R5] = R5,\
+    [sot_UnknownSyscall_R6] = R6,\
+    [sot_UnknownSyscall_R7] = R7,\
+    [sot_UnknownSyscall_FaultIP] = FaultIP,\
+    [sot_UnknownSyscall_SP] = SP,\
+    [sot_UnknownSyscall_LR] = LR,\
+    [sot_UnknownSyscall_CPSR] = CPSR\
 }
 
 #define TIMEOUT_REPLY_MESSAGE \
 {\
-    [seL4_TimeoutReply_FaultIP] = FaultIP,\
-    [seL4_TimeoutReply_SP] = SP, \
-    [seL4_TimeoutReply_CPSR] = CPSR,\
-    [seL4_TimeoutReply_R0] = R0,\
-    [seL4_TimeoutReply_R1] = R1,\
-    [seL4_TimeoutReply_R8] = R8,\
-    [seL4_TimeoutReply_R9] = R9,\
-    [seL4_TimeoutReply_R10] = R10,\
-    [seL4_TimeoutReply_R11] = R11,\
-    [seL4_TimeoutReply_R12] = R12,\
-    [seL4_TimeoutReply_R2] = R2,\
-    [seL4_TimeoutReply_R3] = R3,\
-    [seL4_TimeoutReply_R4] = R4,\
-    [seL4_TimeoutReply_R5] = R5,\
-    [seL4_TimeoutReply_R6] = R6,\
-    [seL4_TimeoutReply_R7] = R7,\
-    [seL4_TimeoutReply_R14] = R14,\
+    [sot_TimeoutReply_FaultIP] = FaultIP,\
+    [sot_TimeoutReply_SP] = SP, \
+    [sot_TimeoutReply_CPSR] = CPSR,\
+    [sot_TimeoutReply_R0] = R0,\
+    [sot_TimeoutReply_R1] = R1,\
+    [sot_TimeoutReply_R8] = R8,\
+    [sot_TimeoutReply_R9] = R9,\
+    [sot_TimeoutReply_R10] = R10,\
+    [sot_TimeoutReply_R11] = R11,\
+    [sot_TimeoutReply_R12] = R12,\
+    [sot_TimeoutReply_R2] = R2,\
+    [sot_TimeoutReply_R3] = R3,\
+    [sot_TimeoutReply_R4] = R4,\
+    [sot_TimeoutReply_R5] = R5,\
+    [sot_TimeoutReply_R6] = R6,\
+    [sot_TimeoutReply_R7] = R7,\
+    [sot_TimeoutReply_R14] = R14,\
 }
 
 extern const register_t msgRegisters[];
@@ -198,13 +198,13 @@ typedef struct debug_register_pair {
  */
 #define EXCLUSIVE_WATCHPOINT_PADDING 6
 #define EXCLUSIVE_WATCHPOINT_PADDED \
-    (seL4_NumExclusiveWatchpoints > EXCLUSIVE_WATCHPOINT_PADDING) \
-        ? seL4_NumExclusiveWatchpoints \
+    (sot_NumExclusiveWatchpoints > EXCLUSIVE_WATCHPOINT_PADDING) \
+        ? sot_NumExclusiveWatchpoints \
         : EXCLUSIVE_WATCHPOINT_PADDING
 
 typedef struct user_breakpoint_state {
     /* We don't use context comparisons. */
-    debug_register_pair_t breakpoint[seL4_NumExclusiveBreakpoints],
+    debug_register_pair_t breakpoint[sot_NumExclusiveBreakpoints],
                           watchpoint[EXCLUSIVE_WATCHPOINT_PADDED];
     uint32_t used_breakpoints_bf;
     word_t n_instructions;

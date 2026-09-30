@@ -17,7 +17,7 @@
 #include "fault_loop.h"
 
 #include <lucas/vfs.h>
-#include <sel4utils/vspace.h>
+#include <sotutils/vspace.h>
 #include <vka/object.h>
 #include <stdio.h>
 #include <string.h>
@@ -48,26 +48,26 @@ int create_client_vspace(lucas_state_t *st) {
     st->client_vspace_obj = vspace_root_obj;   /* P2a · capture for teardown (needs .ut) */
 
     /* Assign an ASID to the PML4 so the kernel marks it as valid.
-     * seL4_X86_ASIDPool_Assign sets capPML4IsMapped=1 which is required
+     * sot_X86_ASIDPool_Assign sets capPML4IsMapped=1 which is required
      * by isValidNativeRoot() before any page can be mapped into this vspace.
      * process.c skips this for x86_64 (it configures ASID via TCBSetSpace),
      * but we need it here because we map pages before creating a TCB. */
-    seL4_CPtr asid_pool = simple_get_init_cap(st->simple,
-                                              seL4_CapInitThreadASIDPool);
-    seL4_Error asid_err = seL4_X86_ASIDPool_Assign(asid_pool, st->client_vspace);
-    if (asid_err != seL4_NoError) {
-        printf("[lucas] seL4_X86_ASIDPool_Assign failed (err=%d)\n", (int)asid_err);
+    sot_CPtr asid_pool = simple_get_init_cap(st->simple,
+                                              sot_CapInitThreadASIDPool);
+    sot_Error asid_err = sot_X86_ASIDPool_Assign(asid_pool, st->client_vspace);
+    if (asid_err != sot_NoError) {
+        printf("[lucas] sot_X86_ASIDPool_Assign failed (err=%d)\n", (int)asid_err);
         return (int)asid_err;
     }
 
-    err = sel4utils_get_vspace(st->parent_vspace,
+    err = sotutils_get_vspace(st->parent_vspace,
                                &st->client_vspace_abs,
                                &st->client_vspace_data,
                                st->vka,
                                st->client_vspace,
                                NULL, NULL);
     if (err) {
-        printf("[lucas] sel4utils_get_vspace failed (err=%d)\n", err);
+        printf("[lucas] sotutils_get_vspace failed (err=%d)\n", err);
         return err;
     }
 
@@ -83,7 +83,7 @@ int create_client_vspace(lucas_state_t *st) {
  *
  * Shared by lucas_run_l1 (initial slot-0 boot) and sotbox_init (spawn.c, the
  * fixture-spawn path) so both honour PT_INTERP.  Static path is unchanged
- * (sel4utils_elf_load at fixed vaddrs); dynamic path loads the PIE at
+ * (sotutils_elf_load at fixed vaddrs); dynamic path loads the PIE at
  * LUCAS_DYN_BIN_BASE + ld-musl at LUCAS_DYN_INTERP_BASE and jumps to ld-musl.
  */
 int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
@@ -92,7 +92,7 @@ int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
     st->is_dynamic = lucas_elf_is_dynamic(elf_bytes);
 
     if (!st->is_dynamic) {
-        /* Static ET_EXEC: unchanged path (sel4utils_elf_load, fixed vaddrs). */
+        /* Static ET_EXEC: unchanged path (sotutils_elf_load, fixed vaddrs). */
         st->entry_point = lucas_elf_entry(elf_bytes);
         if (lucas_elf_load_into_client(st, elf_bytes, elf_size) != 0) {
             printf("[lucas] segment mapping failed\n");
@@ -290,7 +290,7 @@ int lucas_run_l1(simple_t *simple,
 
     /* Pre-install stdin/stdout/stderr in the fd table.  Their is_std
      * flag short-circuits the read/write handlers to the stdio path
-     * (write goes straight to seL4_DebugPutChar). */
+     * (write goes straight to sot_DebugPutChar). */
     for (int i = 0; i < 3; ++i) {
         st.fds[i].kind   = LUCAS_FD_STDIO;
         st.fds[i].is_std = true;

@@ -19,7 +19,7 @@ typedef volatile struct bcm2837_gpio_regs {
     uint32_t gpfsel1;        /* +0x04 */
     uint32_t gpfsel2;        /* +0x08 */
     uint32_t gpfsel3;        /* +0x0c */
-    uint32_t gpfsel4;        /* +0x10 */
+    uint32_t gpfsot;        /* +0x10 */
     uint32_t gpfsel5;        /* +0x14 */
     uint32_t unused0;
     uint32_t gpset0;         /* +0x1c */

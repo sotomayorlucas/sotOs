@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <procd/proc.h>
 #include <procd/shm.h>
 #include <procd/events.h>
@@ -100,5 +100,5 @@ int main(int argc, char *argv[]) {
     if (rc) return 1;
 
     printf("[procd-unit] ALL PASS\n");
-    while (1) seL4_Yield();
+    while (1) sot_Yield();
 }

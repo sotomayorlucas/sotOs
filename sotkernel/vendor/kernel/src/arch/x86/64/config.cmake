@@ -5,7 +5,7 @@
 #
 
 add_sources(
-  DEP "KernelSel4ArchX86_64"
+  DEP "KernelSotArchX86_64"
   PREFIX src/arch/x86/64
   CFILES c_traps.c
          object/objecttype.c

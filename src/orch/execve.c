@@ -27,10 +27,10 @@
 #include <string.h>
 #include <stdbool.h>
 #include <stdio.h>
-#include <sel4/sel4.h>
-#include <sel4utils/api.h>
-#include <sel4utils/vspace.h>
-#include <sel4utils/mapping.h>
+#include <sotapi/sotapi.h>
+#include <sotutils/api.h>
+#include <sotutils/vspace.h>
+#include <sotutils/mapping.h>
 #include <vspace/vspace.h>
 #include <cpio/cpio.h>
 #include <sotfs/binstore.h>    /* SP2-migración · binstore_lookup/read for busybox re-exec */
@@ -86,20 +86,20 @@ static int read_client_ptr(lucas_state_t *st, uintptr_t client_vaddr,
         return -1;
     }
 
-    seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+    sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
     if (!frame) {
         printf("[execve] read_client_ptr: no frame at 0x%lx\n",
                (unsigned long)page_base);
         return -1;
     }
-    void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                         frame, seL4_PageBits);
+    void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
+                                         frame, sot_PageBits);
     if (!local) {
         printf("[execve] read_client_ptr: dup_and_map failed\n");
         return -1;
     }
     memcpy(out_ptr, (const uint8_t *)local + off, 8);
-    sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+    sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
     return 0;
 }
 
@@ -1427,7 +1427,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 extern void orch_record_python_waiter(int slot, int pid);
                 orch_record_python_waiter(st->slot_index, st->synthetic_pid);
             }
-            seL4_TCB_Suspend(st->client_tcb);
+            sot_TCB_Suspend(st->client_tcb);
             g_python_request = 1;
             return LUCAS_WAIT4_DEFERRED;
         }
@@ -1478,7 +1478,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                     extern void orch_record_python_waiter(int slot, int pid);
                     orch_record_python_waiter(st->slot_index, st->synthetic_pid);
                 }
-                seL4_TCB_Suspend(st->client_tcb);
+                sot_TCB_Suspend(st->client_tcb);
                 g_python_request = 1;
                 return LUCAS_WAIT4_DEFERRED;
             }
@@ -1556,7 +1556,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 orch_record_apt_waiter(st->slot_index, st->synthetic_pid);
             }
             g_apt_request = 1;
-            seL4_TCB_Suspend(st->client_tcb);
+            sot_TCB_Suspend(st->client_tcb);
             return LUCAS_WAIT4_DEFERRED;
         }
         /* apk arc · the Alpine attacker's apk is the mirror image of apt: it mmaps
@@ -1585,7 +1585,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
              * dropped the request do we exit at once, so a dropped request never hangs. */
             if (orch_enqueue_apk(argv, st->cow_session, st->slot_index, st->synthetic_pid)) {
                 g_apk_request = 1;
-                seL4_TCB_Suspend(st->client_tcb);
+                sot_TCB_Suspend(st->client_tcb);
                 return LUCAS_WAIT4_DEFERRED;
             }
             g_apk_request = 1;
@@ -2070,7 +2070,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
          *    LIVE parent's borrowed PML4, NOT ours — reclaiming it would tear
          *    down the parent's address space.  Never reclaim; just drop it.
          *  - TEXT owner with a live forked sharer: the sharer holds RO cap-
-         *    copies of OUR owned (cookie != 0) TEXT frames.  sel4utils
+         *    copies of OUR owned (cookie != 0) TEXT frames.  sotutils
          *    free_page frees frames with a non-zero cookie via vka_utspace_free
          *    (returning the untyped) and SKIPS cookie==0 pages; so reclaiming
          *    here would dangle the sharer's copy.  Skip while a sharer is live —
@@ -2307,12 +2307,12 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
      * by lucas_client_setup.  This matches CLIENT_FAULT_EP_SLOT in client_setup.c.
      * Must pass 1 (not 0) so seL4 keeps delivering faults to orch's shared EP.
      * Passing 0 would unbind the fault EP and cause "cap fault in send phase". */
-    seL4_Word cspace_root_data = api_make_guard_skip_word(
-        seL4_WordBits - 4);  /* CLIENT_CNODE_BITS = 4 */
-    int err = seL4_TCB_SetSpace(st->client_tcb,
+    sot_Word cspace_root_data = api_make_guard_skip_word(
+        sot_WordBits - 4);  /* CLIENT_CNODE_BITS = 4 */
+    int err = sot_TCB_SetSpace(st->client_tcb,
                                  1 /* CLIENT_FAULT_EP_SLOT */,
                                  st->client_cnode, cspace_root_data,
-                                 st->client_vspace, seL4_NilData);
+                                 st->client_vspace, sot_NilData);
     if (err) {
         printf("[execve] TCB_SetSpace failed (err=%d)\n", err);
         return -(int64_t)5;   /* -EIO */
@@ -2333,12 +2333,12 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
      * directly, not via a syscall return path).
      * rcx = rip mirrors rip for the sysret path (belt-and-suspenders).
      * fs_base = 0: the new image will call arch_prctl to set up its own TLS. */
-    seL4_UserContext regs;
+    sot_UserContext regs;
     memset(&regs, 0, sizeof(regs));
-    regs.rip    = (seL4_Word)st->entry_point;
-    regs.rsp    = (seL4_Word)st->stack_top;
+    regs.rip    = (sot_Word)st->entry_point;
+    regs.rsp    = (sot_Word)st->stack_top;
     regs.rax    = 0;
-    regs.rcx    = (seL4_Word)st->entry_point;
+    regs.rcx    = (sot_Word)st->entry_point;
     regs.rflags = 0x202;   /* IF set, reserved bit 1 */
     /* fs_base = 0 · new musl startup will call arch_prctl SET_FS */
 
@@ -2348,8 +2348,8 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
            (unsigned long)regs.rax,
            (unsigned long)regs.rip);
 #endif
-    err = seL4_TCB_WriteRegisters(st->client_tcb, false, 0,
-                                   sizeof(regs)/sizeof(seL4_Word), &regs);
+    err = sot_TCB_WriteRegisters(st->client_tcb, false, 0,
+                                   sizeof(regs)/sizeof(sot_Word), &regs);
     if (err) {
         printf("[execve] WriteRegisters failed (err=%d)\n", err);
         return -(int64_t)5;
@@ -2386,7 +2386,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
         orch_procd_set_session(st->procd_slot, st->cow_session, ebase);
     }
 
-    /* Return LUCAS_EXEC_REPLY_RAW: the fault loop sends seL4_Reply (unblocking
+    /* Return LUCAS_EXEC_REPLY_RAW: the fault loop sends sot_Reply (unblocking
      * the client's syscall entry) but does NOT overwrite our fresh registers. */
     return LUCAS_EXEC_REPLY_RAW;
 }

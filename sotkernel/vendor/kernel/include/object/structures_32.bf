@@ -274,26 +274,26 @@ tagged_union lookup_fault lufType {
 -- Fault: size = 8 bytes
 block NullFault {
     padding 60
-    field seL4_FaultType 4
+    field sot_FaultType 4
 }
 
 block CapFault {
     field address 32
     field inReceivePhase 1
     padding 27
-    field seL4_FaultType 4
+    field sot_FaultType 4
 }
 
 block UnknownSyscall {
     field syscallNumber 32
     padding 28
-    field seL4_FaultType 4
+    field sot_FaultType 4
 }
 
 block UserException {
     field number 32
     field code 28
-    field seL4_FaultType 4
+    field sot_FaultType 4
 }
 
 #ifdef CONFIG_HARDWARE_DEBUG_API
@@ -307,7 +307,7 @@ block DebugException {
     -- So we just use 4 bits to cater for both.
     field breakpointNumber 4
     field exceptionReason 4
-    field seL4_FaultType 4
+    field sot_FaultType 4
 }
 #endif
 
@@ -315,7 +315,7 @@ block DebugException {
 block Timeout {
     field badge 32
     padding 28
-    field seL4_FaultType 4
+    field sot_FaultType 4
 }
 #endif
 

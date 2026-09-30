@@ -82,10 +82,10 @@ orch_handle_validate(orch_demo_context_t *demo)
 	}
 	if (seeded == 3) {
 		printf("[validate] START 3 families concurrent\n");
-		seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
 	} else {
 		printf("[validate] seeded %d/3 · draining\n", seeded);
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 	}
 
 	orch_fault_loop(
@@ -107,10 +107,10 @@ orch_handle_arena_churn(orch_demo_context_t *demo)
 	const char *src = "?";
 	if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
 		printf("[arena-churn] python3.12-static not found · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
-	seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+	sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
 	if (demo->used[0]) {
 		printf("[arena-churn] pool slot 0 busy · ABORT\n");
 		return;
@@ -158,7 +158,7 @@ orch_handle_mapfixed(orch_demo_context_t *demo)
 	if (orch_program_load("mapfixed.bin", &elf, &sz, &src) != 0) {
 		printf(
 		    "[mapfixed] mapfixed.bin not found in binstore/sotfs/CPIO · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 	printf("[mapfixed] mapfixed.bin found via %s · %lu bytes\n", src, sz);
@@ -166,7 +166,7 @@ orch_handle_mapfixed(orch_demo_context_t *demo)
 	int p = 0;
 	if (demo->used[p]) {
 		printf("[mapfixed] pool slot 0 busy · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 
@@ -184,7 +184,7 @@ orch_handle_mapfixed(orch_demo_context_t *demo)
 	    /*trusted=*/true);
 	if (rc != 0) {
 		printf("[mapfixed] sotbox_spawn_into rc=%d · ABORT\n", rc);
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 	demo->used[p] = true;
@@ -192,7 +192,7 @@ orch_handle_mapfixed(orch_demo_context_t *demo)
 	    demo->states[p].slot_index,
 	    demo->states[p].synthetic_pid);
 
-	seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+	sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
 
 	orch_fault_loop(orch_get_fault_ep());
 	printf("[mapfixed] handler DONE alive=%d\n", sotbox_alive_count());
@@ -210,7 +210,7 @@ orch_handle_protnone(orch_demo_context_t *demo)
 	if (orch_program_load("protnone.bin", &elf, &sz, &src) != 0) {
 		printf(
 		    "[protnone] protnone.bin not found in binstore/sotfs/CPIO · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 	printf("[protnone] protnone.bin found via %s · %lu bytes\n", src, sz);
@@ -218,7 +218,7 @@ orch_handle_protnone(orch_demo_context_t *demo)
 	int p = 1;
 	if (demo->used[p]) {
 		printf("[protnone] pool slot 1 busy · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 
@@ -236,7 +236,7 @@ orch_handle_protnone(orch_demo_context_t *demo)
 	    /*trusted=*/true);
 	if (rc != 0) {
 		printf("[protnone] sotbox_spawn_into rc=%d · ABORT\n", rc);
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 	demo->used[p] = true;
@@ -244,7 +244,7 @@ orch_handle_protnone(orch_demo_context_t *demo)
 	    demo->states[p].slot_index,
 	    demo->states[p].synthetic_pid);
 
-	seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+	sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
 
 	orch_fault_loop(orch_get_fault_ep());
 	printf("[protnone] handler DONE alive=%d\n", sotbox_alive_count());

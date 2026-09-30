@@ -124,7 +124,7 @@ def git_paths(root, *flags):
 
 def documentation_paths(root, exclude_names=()):
     """Current repository Markdown, including drafts but not local run trees."""
-    excluded = {"external", "projects", "build", ".sel4_cache", "evidence", "output", "tmp"}
+    excluded = {"external", "projects", "build", ".sot_cache", "evidence", "output", "tmp"}
     names = git_paths(root) | git_paths(root, "--others", "--exclude-standard")
     for name in sorted(names):
         relative = PurePosixPath(name)

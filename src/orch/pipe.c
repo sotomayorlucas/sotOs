@@ -21,11 +21,11 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <vka/vka.h>
 #include <vka/capops.h>
 #include <vspace/vspace.h>
-#include <sel4utils/mapping.h>
+#include <sotutils/mapping.h>
 
 /* ---- Pool ---------------------------------------------------------------- */
 
@@ -188,20 +188,20 @@ static int pipe_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                 return -1;
             }
         }
-        seL4_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
         if (!frame) {
             printf("[pipe] copy_from_client: no frame at 0x%lx\n",
                    (unsigned long)page_base);
             return -1;
         }
-        void *local = sel4utils_dup_and_map(st->vka, st->parent_vspace,
-                                             frame, seL4_PageBits);
+        void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
+                                             frame, sot_PageBits);
         if (!local) {
             printf("[pipe] copy_from_client: dup_and_map failed\n");
             return -1;
         }
         memcpy(dst + copied, (const uint8_t *)local + off, in_page);
-        sel4utils_unmap_dup(st->vka, st->parent_vspace, local, seL4_PageBits);
+        sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
         copied += in_page;
     }
     return 0;
@@ -307,11 +307,11 @@ int64_t lucas_pipe_read(lucas_state_t *st, struct lucas_pipe *p,
     }
 
     /* Block: park this sotBox until a writer puts data in. */
-    seL4_CPtr cslot;
+    sot_CPtr cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11; /* -ENOMEM */
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
     if (err) {
         vka_cspace_free(st->vka, cslot);
         return -(int64_t)11;
@@ -380,11 +380,11 @@ int64_t lucas_pipe_write(lucas_state_t *st, struct lucas_pipe *p,
     }
 
     /* Buffer full: park this sotBox. */
-    seL4_CPtr cslot;
+    sot_CPtr cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11;
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = seL4_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
     if (err) {
         vka_cspace_free(st->vka, cslot);
         return -(int64_t)11;

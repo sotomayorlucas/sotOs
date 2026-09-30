@@ -18,10 +18,10 @@
 #
 # POR QUÉ NO SE ARREGLA EN ORCH. Un cap de IOPort no se puede estrechar: seL4 no
 # tiene derivación que achique su [first,last], y mint conserva el rango. La
-# única fuente de uno más angosto es seL4_X86_IOPortControl_Issue contra el cap
+# única fuente de uno más angosto es sot_X86_IOPortControl_Issue contra el cap
 # IOPortControl, que vive sólo en root. Y los rangos tienen que ser DISJUNTOS:
 # decodeX86PortControlInvocation llama a isIOPortRangeFree() y devuelve
-# seL4_RevokeFirst si algún puerto del pedido ya está emitido -- medido: emitir
+# sot_RevokeFirst si algún puerto del pedido ya está emitido -- medido: emitir
 # 0x3F8 con el rango completo vivo falló con err=9.
 #
 # QUÉ AFIRMA

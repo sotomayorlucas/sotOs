@@ -11,8 +11,8 @@
 
 #ifndef __ASSEMBLER__
 enum vm_fault_type {
-    ARMDataAbort = seL4_DataFault,
-    ARMPrefetchAbort = seL4_InstructionFault
+    ARMDataAbort = sot_DataFault,
+    ARMPrefetchAbort = sot_InstructionFault
 };
 typedef word_t vm_fault_type_t;
 

@@ -8,24 +8,24 @@
 #include "commands_observe.h"
 #include "console.h"
 
-static seL4_Word mrs[256];
+static sot_Word mrs[256];
 static const char *mode;
 static unsigned calls, reads, yields;
 
-seL4_Word
-seL4_GetMR(int i)
+sot_Word
+sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 256);
 	return mrs[i];
 }
 void
-seL4_SetMR(int i, seL4_Word value)
+sot_SetMR(int i, sot_Word value)
 {
 	assert(i >= 0 && i < 256);
 	mrs[i] = value;
 }
 void
-seL4_Yield(void)
+sot_Yield(void)
 {
 	yields++;
 }
@@ -45,20 +45,20 @@ sotshell_console_getchar(void)
 	return ++reads == 1 ? 0 : 'q';
 }
 
-static seL4_MessageInfo_t
+static sot_MessageInfo_t
 reply(const void *data, size_t size)
 {
 	memset(mrs, 0, sizeof(mrs));
 	if (size)
 		memcpy(mrs, data, size);
-	return seL4_MessageInfo_new(strcmp(mode, "empty") == 0 ? 37 : 0,
+	return sot_MessageInfo_new(strcmp(mode, "empty") == 0 ? 37 : 0,
 	    0,
 	    0,
-	    size / sizeof(seL4_Word));
+	    size / sizeof(sot_Word));
 }
 
-seL4_MessageInfo_t
-seL4_Call(seL4_CPtr ep, seL4_MessageInfo_t info)
+sot_MessageInfo_t
+sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
 {
 	assert(ep == 54 && info.length <= 120 && ++calls < 15);
 	printf("@IPC %lu %lu",

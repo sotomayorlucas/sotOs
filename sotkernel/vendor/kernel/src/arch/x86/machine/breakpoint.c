@@ -12,7 +12,7 @@
 #include <mode/machine/debug.h>
 #include <arch/machine.h>
 #include <machine/registerset.h>
-#include <sel4/plat/api/constants.h> /* seL4_NumHWBReakpoints */
+#include <sotapi/plat/api/constants.h> /* sot_NumHWBReakpoints */
 
 /* Intel manual Vol3, 17.2.4 */
 #define X86_DEBUG_BP_SIZE_1B                (0x0u)
@@ -102,22 +102,22 @@ static void unsetDr7BitsFor(tcb_t *t, uint16_t bp_num)
     bitwiseAndDr7Context(t, mask);
 }
 
-/** Converts an seL4_BreakpointType value into the underlying hardware
+/** Converts an sot_BreakpointType value into the underlying hardware
  * equivalent.
  * @param bp_num Breakpoint number.
- * @param type One of the values of seL4_BreakpointType.
+ * @param type One of the values of sot_BreakpointType.
  * @param rw Access trigger condition (read/write).
  * @return Hardware specific register value representing the inputs.
  */
 PURE static inline word_t convertTypeAndAccessToArch(uint16_t bp_num, word_t type, word_t rw)
 {
     switch (type) {
-    case seL4_InstructionBreakpoint:
+    case sot_InstructionBreakpoint:
         type = X86_DEBUG_BP_TYPE_INSTR;
         break;
-    default: /* seL4_DataBreakpoint */
-        assert(type == seL4_DataBreakpoint);
-        type = (rw == seL4_BreakOnWrite)
+    default: /* sot_DataBreakpoint */
+        assert(type == sot_DataBreakpoint);
+        type = (rw == sot_BreakOnWrite)
                ? X86_DEBUG_BP_TYPE_DATA_WRITE
                : X86_DEBUG_BP_TYPE_DATA_READWRITE;
     }
@@ -171,17 +171,17 @@ PURE static inline convertedTypeAndAccess_t convertArchToTypeAndAccess(word_t dr
 
     switch (dr7) {
     case X86_DEBUG_BP_TYPE_INSTR:
-        ret.type = seL4_InstructionBreakpoint;
-        ret.rw = seL4_BreakOnRead;
+        ret.type = sot_InstructionBreakpoint;
+        ret.rw = sot_BreakOnRead;
         break;
     case X86_DEBUG_BP_TYPE_DATA_WRITE:
-        ret.type = seL4_DataBreakpoint;
-        ret.rw = seL4_BreakOnWrite;
+        ret.type = sot_DataBreakpoint;
+        ret.rw = sot_BreakOnWrite;
         break;
     default: /* Read-write */
         assert(dr7 == X86_DEBUG_BP_TYPE_DATA_READWRITE);
-        ret.type = seL4_DataBreakpoint;
-        ret.rw = seL4_BreakOnReadWrite;
+        ret.type = sot_DataBreakpoint;
+        ret.rw = sot_BreakOnReadWrite;
         break;
     }
     return ret;
@@ -189,13 +189,13 @@ PURE static inline convertedTypeAndAccess_t convertArchToTypeAndAccess(word_t dr
 
 /** Converts an integer size number into an equivalent hardware register value.
  * @param n Breakpoint number.
- * @param type One value from seL4_BreakpointType.
+ * @param type One value from sot_BreakpointType.
  * @param size An integer for the operand size of the breakpoint.
  * @return Converted, hardware-specific value.
  */
 PURE static inline word_t convertSizeToArch(uint16_t bp_num, word_t type, word_t size)
 {
-    if (type == seL4_InstructionBreakpoint) {
+    if (type == sot_InstructionBreakpoint) {
         /* Intel manual vol3 17.2.4:
          * "If the corresponding RWn field in register DR7 is 00 (instruction
          * execution), then the LENn field should also be 00"
@@ -388,13 +388,13 @@ static void setBpVaddrContext(tcb_t *t, uint16_t bp_num, word_t vaddr)
     return;
 }
 
-/** Backend for the seL4_TCB_SetBreakpoint invocation.
+/** Backend for the sot_TCB_SetBreakpoint invocation.
  *
  * @param uds Arch TCB register context structure.
  * @param bp_num Hardware breakpoint ID.
  * @param vaddr USerspace virtual address on which you'd like this breakpoint
  *        to trigger.
- * @param types One of the seL4_BreakpointType values.
+ * @param types One of the sot_BreakpointType values.
  * @param size positive integer indicating the byte-range size that should
  *        trigger the breakpoint. 0 is valid for Instruction breakpoints.
  * @param rw Access type that should trigger the BP (read/write).
@@ -433,7 +433,7 @@ static word_t getBpVaddrContext(tcb_t *t, uint16_t bp_num)
     }
 }
 
-/** Backend for the x86 seL4_TCB_GetBreakpoint invocation.
+/** Backend for the x86 sot_TCB_GetBreakpoint invocation.
  *
  * Returns information about a particular breakpoint ID, including whether or
  * not it's enabled.
@@ -458,7 +458,7 @@ getBreakpoint_t getBreakpoint(tcb_t *t, uint16_t bp_num)
     return ret;
 }
 
-/** Backend for the x86 seL4_TCB_UnsetBreakpoint invocation.
+/** Backend for the x86 sot_TCB_UnsetBreakpoint invocation.
  *
  * Unsets and *clears* a hardware breakpoint.
  * @param uds Arch TCB register context pointer.
@@ -600,13 +600,13 @@ exception_t handleUserLevelDebugException(int int_vector)
 
     /* Software break request (INT3) is detected by the vector number */
     if (int_vector == int_software_break_request) {
-        current_fault = seL4_Fault_DebugException_new(getRestartPC(NODE_STATE(ksCurThread)),
-                                                      0, seL4_SoftwareBreakRequest);
+        current_fault = sot_Fault_DebugException_new(getRestartPC(NODE_STATE(ksCurThread)),
+                                                      0, sot_SoftwareBreakRequest);
     } else {
         /* Hardware breakpoint trigger is detected using DR6 */
         active_bp = getAndResetActiveBreakpoint(ct);
         if (active_bp.bp_num >= 0) {
-            current_fault = seL4_Fault_DebugException_new(active_bp.vaddr,
+            current_fault = sot_Fault_DebugException_new(active_bp.vaddr,
                                                           active_bp.bp_num,
                                                           active_bp.reason);
         } else {
@@ -620,8 +620,8 @@ exception_t handleUserLevelDebugException(int int_vector)
                 if (singleStepFaultCounterReady(ct) == false) {
                     return EXCEPTION_NONE;
                 }
-                current_fault = seL4_Fault_DebugException_new(single_step_info.instr_vaddr,
-                                                              0, seL4_SingleStep);
+                current_fault = sot_Fault_DebugException_new(single_step_info.instr_vaddr,
+                                                              0, sot_SingleStep);
             } else {
                 return EXCEPTION_SYSCALL_ERROR;
             }

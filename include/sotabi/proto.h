@@ -5,7 +5,7 @@
  *
  * sotabi is the seL4-IPC contract a NATIVE sotOs binary uses to reach truth-core
  * — the THIRD world's syscall surface, distinct from the Linux ABI (LUCAS) and
- * Win32 (Wine).  A native program (e.g. sotctl) seL4_Call's its libsot endpoint
+ * Win32 (Wine).  A native program (e.g. sotctl) sot_Call's its libsot endpoint
  * (handed to it in argv[1] at spawn); orch's libsot handler services the op
  * against truth-core and Replies.  No Linux syscalls, no /proc.
  *
@@ -88,7 +88,7 @@
 
 /* Render-stream chunk size: payload words per reply (8 bytes each).  64 words =
  * 512 bytes/chunk; reply length 1(status)+1(nbytes)+64 = 66 stays under
- * seL4_MsgMaxLength (120). */
+ * sot_MsgMaxLength (120). */
 #define SOTABI_CHUNK_WORDS    64
 #define SOTABI_CHUNK_BYTES    (SOTABI_CHUNK_WORDS * 8)
 

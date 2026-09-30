@@ -7,7 +7,7 @@
 declare_platform(pc99 KernelPlatPC99 PLAT_PC99 KernelArchX86)
 
 if(KernelPlatPC99)
-    declare_seL4_arch(x86_64 ia32)
+    declare_sot_arch(x86_64 ia32)
 endif()
 
 add_sources(
@@ -24,13 +24,13 @@ add_sources(
 )
 
 add_bf_source_old(
-    "KernelSel4ArchX86_64"
+    "KernelSotArchX86_64"
     "hardware.bf"
     "include/plat/pc99/plat/64"
     "plat_mode/machine"
 )
 add_bf_source_old(
-    "KernelSel4ArchIA32"
+    "KernelSotArchIA32"
     "hardware.bf"
     "include/plat/pc99/plat/32"
     "plat_mode/machine"

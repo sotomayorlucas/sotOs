@@ -8,7 +8,7 @@
  *
  * What this file provides (the "DMA glue"):
  *   - ps_io_port_ops over orch's full-range x86 IOPort cap (legacy virtio regs).
- *   - ps_dma_man over vka + SEL4UTILS_PD_SLOT mapping: dma_alloc batches 4 KiB
+ *   - ps_dma_man over vka + SOTUTILS_PD_SLOT mapping: dma_alloc batches 4 KiB
  *     frames, verifies they landed physically contiguous (QEMU derives the vring
  *     avail/used offsets from one PFN), maps them contiguously into orch's
  *     vspace, and records virt↔phys so dma_pin returns the device-visible paddr.
@@ -20,13 +20,13 @@
  * NIC).  orch_lwip_egress_test() does a raw-API GET to prove an egress download.
  */
 
-#include <sel4/sel4.h>
-#include <sel4/arch/syscalls.h>
+#include <sotapi/sotapi.h>
+#include <sotapi/arch/syscalls.h>
 #include <vka/vka.h>
 #include <vka/object.h>
-#include <sel4utils/mapping.h>
-#include <sel4utils/process.h>      /* SEL4UTILS_PD_SLOT */
-#include <sel4utils/vspace.h>       /* VSPACE_MAP_PAGING_OBJECTS */
+#include <sotutils/mapping.h>
+#include <sotutils/process.h>      /* SOTUTILS_PD_SLOT */
+#include <sotutils/vspace.h>       /* VSPACE_MAP_PAGING_OBJECTS */
 #include <platsupport/io.h>
 #include <ethdrivers/raw.h>
 #include <ethdrivers/lwip.h>
@@ -42,7 +42,7 @@
 #include <stdint.h>
 
 extern vka_t    *orch_vka(void);
-extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
+extern sot_CPtr orch_io_cap_for_port(uint16_t port);
 extern uint32_t  virtio_net_bar0(void);     /* legacy I/O BAR of the 1st (δ) NIC */
 extern int       virtio_net_present(void);
 extern uint32_t  sotos_pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t off);
@@ -77,15 +77,15 @@ static int oeg_io_in(void *cookie, uint32_t port, int io_size, uint32_t *result)
 {
     (void)cookie;
     /* §5a · the cap that covers THIS port · orch has no all-ports cap now. */
-    seL4_CPtr cap = orch_io_cap_for_port((uint16_t)port);
+    sot_CPtr cap = orch_io_cap_for_port((uint16_t)port);
     switch (io_size) {
-    case 1: { seL4_X86_IOPort_In8_t  r = seL4_X86_IOPort_In8(cap, (uint16_t)port);
+    case 1: { sot_X86_IOPort_In8_t  r = sot_X86_IOPort_In8(cap, (uint16_t)port);
               if (r.error) return -1;
               *result = r.result; return 0; }
-    case 2: { seL4_X86_IOPort_In16_t r = seL4_X86_IOPort_In16(cap, (uint16_t)port);
+    case 2: { sot_X86_IOPort_In16_t r = sot_X86_IOPort_In16(cap, (uint16_t)port);
               if (r.error) return -1;
               *result = r.result; return 0; }
-    case 4: { seL4_X86_IOPort_In32_t r = seL4_X86_IOPort_In32(cap, (uint16_t)port);
+    case 4: { sot_X86_IOPort_In32_t r = sot_X86_IOPort_In32(cap, (uint16_t)port);
               if (r.error) return -1;
               *result = r.result; return 0; }
     default: return -1;
@@ -95,11 +95,11 @@ static int oeg_io_out(void *cookie, uint32_t port, int io_size, uint32_t val)
 {
     (void)cookie;
     /* §5a · the cap that covers THIS port · orch has no all-ports cap now. */
-    seL4_CPtr cap = orch_io_cap_for_port((uint16_t)port);
+    sot_CPtr cap = orch_io_cap_for_port((uint16_t)port);
     switch (io_size) {
-    case 1: seL4_X86_IOPort_Out8 (cap, (uint16_t)port, (uint8_t)val);  return 0;
-    case 2: seL4_X86_IOPort_Out16(cap, (uint16_t)port, (uint16_t)val); return 0;
-    case 4: seL4_X86_IOPort_Out32(cap, (uint16_t)port, val);           return 0;
+    case 1: sot_X86_IOPort_Out8 (cap, (uint16_t)port, (uint8_t)val);  return 0;
+    case 2: sot_X86_IOPort_Out16(cap, (uint16_t)port, (uint16_t)val); return 0;
+    case 4: sot_X86_IOPort_Out32(cap, (uint16_t)port, val);           return 0;
     default: return -1;
     }
 }
@@ -169,16 +169,16 @@ static void *oeg_dma_alloc(void *cookie, size_t size, int align, int cached, ps_
      * not contiguous.  The big lwIP heap does NOT need contiguity. */
     for (size_t i = 0; i < npages; ++i) {
         vka_object_t *fr = &g_oeg_frames[first + i];
-        if (vka_alloc_frame(vka, seL4_PageBits, fr) != 0) { printf("[lwip-dma] alloc_frame fail\n"); return NULL; }
-        seL4_X86_Page_GetAddress_t pa = seL4_X86_Page_GetAddress(fr->cptr);
+        if (vka_alloc_frame(vka, sot_PageBits, fr) != 0) { printf("[lwip-dma] alloc_frame fail\n"); return NULL; }
+        sot_X86_Page_GetAddress_t pa = sot_X86_Page_GetAddress(fr->cptr);
         if (pa.error) { printf("[lwip-dma] GetAddress fail\n"); return NULL; }
         g_oeg_frame_pa[first + i] = (uintptr_t)pa.paddr;
         if (i > 0 && (uintptr_t)pa.paddr != g_oeg_frame_pa[first] + i * 0x1000u) contig = 0;
 
         vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
         int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        int err = sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, fr->cptr,
-                                     (void *)(vbase + i * 0x1000u), seL4_AllRights,
+        int err = sotutils_map_page(vka, SOTUTILS_PD_SLOT, fr->cptr,
+                                     (void *)(vbase + i * 0x1000u), sot_AllRights,
                                      cached ? 1 : 0, paging, &npaging);
         if (err) { printf("[lwip-dma] map_page @0x%lx err=%d\n", (unsigned long)(vbase + i * 0x1000u), err); return NULL; }
     }
@@ -226,18 +226,18 @@ static int oeg_dma_init_contig(void)
 {
     vka_t *vka = orch_vka();
     vka_object_t *fr = &g_oeg_frames[g_oeg_nframes];
-    if (vka_alloc_frame(vka, seL4_LargePageBits, fr) != 0) {   /* 2 MiB physically-contiguous frame */
+    if (vka_alloc_frame(vka, sot_LargePageBits, fr) != 0) {   /* 2 MiB physically-contiguous frame */
         printf("[lwip-dma] 2 MiB frame alloc failed (no large untyped?) · 4 KiB fallback\n");
         return -1;
     }
-    seL4_X86_Page_GetAddress_t pa = seL4_X86_Page_GetAddress(fr->cptr);
+    sot_X86_Page_GetAddress_t pa = sot_X86_Page_GetAddress(fr->cptr);
     if (pa.error) { printf("[lwip-dma] contig GetAddress fail\n"); return -1; }
 
     uintptr_t vbase = (g_oeg_vbump + 0x1FFFFFu) & ~0x1FFFFFUL;   /* 2 MiB-align the vaddr */
     vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
     int npaging = VSPACE_MAP_PAGING_OBJECTS;
-    int err = sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, fr->cptr, (void *)vbase,
-                                 seL4_AllRights, 1 /*cached*/, paging, &npaging);
+    int err = sotutils_map_page(vka, SOTUTILS_PD_SLOT, fr->cptr, (void *)vbase,
+                                 sot_AllRights, 1 /*cached*/, paging, &npaging);
     if (err) { printf("[lwip-dma] 2 MiB map @0x%lx err=%d\n", (unsigned long)vbase, err); return -1; }
 
     g_oeg_nframes += 1;
@@ -280,8 +280,8 @@ int orch_lwip_egress_init(void)
         .dma_pin_fn = oeg_dma_pin, .dma_unpin_fn = oeg_dma_unpin,
         .dma_cache_op_fn = oeg_dma_cache_op };
     /* malloc_ops: liblwip/the eth driver use plain malloc — provide muslc's. */
-    extern int sel4platsupport_new_malloc_ops(ps_malloc_ops_t *ops);
-    if (sel4platsupport_new_malloc_ops(&g_oeg_io_ops.malloc_ops) != 0) {
+    extern int sotplatsupport_new_malloc_ops(ps_malloc_ops_t *ops);
+    if (sotplatsupport_new_malloc_ops(&g_oeg_io_ops.malloc_ops) != 0) {
         printf("[lwip-egress] malloc_ops init failed\n"); return -1;
     }
 
@@ -322,14 +322,14 @@ int orch_lwip_egress_init(void)
      * sys_now() (was a hard-coded 2.5 GHz guess) so lwIP's TCP timers run at the
      * right wall-clock rate. */
     {
-        extern seL4_CPtr orch_lwip_irq_ntf(void);
-        extern seL4_CPtr orch_lwip_pit_handler(void);
-        seL4_CPtr ntf = orch_lwip_irq_ntf(), pit = orch_lwip_pit_handler();
+        extern sot_CPtr orch_lwip_irq_ntf(void);
+        extern sot_CPtr orch_lwip_pit_handler(void);
+        sot_CPtr ntf = orch_lwip_irq_ntf(), pit = orch_lwip_pit_handler();
         if (ntf && pit) {
             uint64_t t0 = __builtin_ia32_rdtsc();
             for (int t = 0; t < 100; ++t) {
-                seL4_Word b = 0;
-                do { seL4_Wait(ntf, &b); seL4_IRQHandler_Ack(pit); } while (!(b & 0x200UL));
+                sot_Word b = 0;
+                do { sot_Wait(ntf, &b); sot_IRQHandler_Ack(pit); } while (!(b & 0x200UL));
             }
             uint64_t per_s = __builtin_ia32_rdtsc() - t0;   /* rdtsc ticks in 1.0 s */
             printf("[lwip-egress] TSC calibrated · %lu Hz (was assumed 2.5e9)\n",
@@ -397,19 +397,19 @@ static void oeg_pump_step(void)
      * ISR (deasserts the level RX INTx) + raw_poll; then Ack both IRQs (RX is level,
      * PIT is edge — both need Ack to re-arm).  Falls back to busy-poll if the timer-
      * bound notification wasn't wired (no PIT). */
-    extern seL4_CPtr orch_lwip_irq_ntf(void);
-    extern seL4_CPtr orch_lwip_irq_handler(void);
-    extern seL4_CPtr orch_lwip_pit_handler(void);
-    seL4_CPtr ntf = orch_lwip_irq_ntf();
-    seL4_CPtr pit = orch_lwip_pit_handler();
+    extern sot_CPtr orch_lwip_irq_ntf(void);
+    extern sot_CPtr orch_lwip_irq_handler(void);
+    extern sot_CPtr orch_lwip_pit_handler(void);
+    sot_CPtr ntf = orch_lwip_irq_ntf();
+    sot_CPtr pit = orch_lwip_pit_handler();
     if (ntf != 0 && pit != 0) {
-        seL4_Word badge = 0;
-        seL4_Wait(ntf, &badge);                   /* wakes on RX IRQ (0x100) OR PIT tick (0x200) */
+        sot_Word badge = 0;
+        sot_Wait(ntf, &badge);                   /* wakes on RX IRQ (0x100) OR PIT tick (0x200) */
         ethif_lwip_handle_irq(g_oeg_iface, 10);   /* ISR ack + complete_tx/rx + refill */
         sys_check_timeouts();
-        seL4_CPtr h = orch_lwip_irq_handler();
-        if (h)   seL4_IRQHandler_Ack(h);          /* re-arm the level RX IRQ */
-        seL4_IRQHandler_Ack(pit);                 /* re-arm the edge PIT tick */
+        sot_CPtr h = orch_lwip_irq_handler();
+        if (h)   sot_IRQHandler_Ack(h);          /* re-arm the level RX IRQ */
+        sot_IRQHandler_Ack(pit);                 /* re-arm the edge PIT tick */
     } else {
         orch_lwip_egress_poll();                  /* no timer wired → busy-poll */
     }

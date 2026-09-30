@@ -125,26 +125,26 @@ static word_t CONST HAPFromVMRights(vm_rights_t vm_rights)
 
 #endif
 
-vm_rights_t CONST maskVMRights(vm_rights_t vm_rights, seL4_CapRights_t cap_rights_mask)
+vm_rights_t CONST maskVMRights(vm_rights_t vm_rights, sot_CapRights_t cap_rights_mask)
 {
     if (vm_rights == VMNoAccess) {
         return VMNoAccess;
     }
     if (vm_rights == VMReadOnly &&
-        seL4_CapRights_get_capAllowRead(cap_rights_mask)) {
+        sot_CapRights_get_capAllowRead(cap_rights_mask)) {
         return VMReadOnly;
     }
     if (vm_rights == VMReadWrite &&
-        seL4_CapRights_get_capAllowRead(cap_rights_mask)) {
-        if (!seL4_CapRights_get_capAllowWrite(cap_rights_mask)) {
+        sot_CapRights_get_capAllowRead(cap_rights_mask)) {
+        if (!sot_CapRights_get_capAllowWrite(cap_rights_mask)) {
             return VMReadOnly;
         } else {
             return VMReadWrite;
         }
     }
     if (vm_rights == VMReadWrite &&
-        !seL4_CapRights_get_capAllowRead(cap_rights_mask) &&
-        seL4_CapRights_get_capAllowWrite(cap_rights_mask)) {
+        !sot_CapRights_get_capAllowRead(cap_rights_mask) &&
+        sot_CapRights_get_capAllowWrite(cap_rights_mask)) {
         userError("Attempted to make unsupported write only mapping");
     }
     return VMKernelOnly;
@@ -254,7 +254,7 @@ BOOT_CODE void map_kernel_window(void)
     assert(phys == PADDR_TOP);
 
 #ifdef CONFIG_KERNEL_LOG_BUFFER
-    /* map log buffer page table. PTEs to be filled by user later by calling seL4_BenchmarkSetLogBuffer() */
+    /* map log buffer page table. PTEs to be filled by user later by calling sot_BenchmarkSetLogBuffer() */
     armKSGlobalPD[idx] =
         pde_pde_coarse_new(
             addrFromKPPtr(armKSGlobalLogPT), /* address */
@@ -262,7 +262,7 @@ BOOT_CODE void map_kernel_window(void)
             0                               /* Domain  */
         );
 
-    memzero(armKSGlobalLogPT, BIT(seL4_PageTableBits));
+    memzero(armKSGlobalLogPT, BIT(sot_PageTableBits));
 
     phys += BIT(pageBitsForSize(ARMSection));
     idx++;
@@ -277,7 +277,7 @@ BOOT_CODE void map_kernel_window(void)
         );
 
     /* now start initialising the page table */
-    memzero(armKSGlobalPT, 1 << seL4_PageTableBits);
+    memzero(armKSGlobalPT, 1 << sot_PageTableBits);
 
     /* map vector table */
     map_kernel_frame(
@@ -341,7 +341,7 @@ BOOT_CODE void map_kernel_window(void)
     armHSGlobalPD[idx] = pde;
 
     /* now start initialising the page table */
-    memzero(armHSGlobalPT, 1 << seL4_PageTableBits);
+    memzero(armHSGlobalPT, 1 << sot_PageTableBits);
     for (idx = 0; idx < 256; idx++) {
         pteS1_t pte;
         pte = pteS1_pteS1_small_new(
@@ -492,12 +492,12 @@ BOOT_CODE word_t arch_get_n_paging(v_region_t it_v_reg)
 BOOT_CODE cap_t create_it_address_space(cap_t root_cnode_cap, v_region_t it_v_reg)
 {
     vptr_t     pt_vptr;
-    seL4_SlotPos slot_pos_before;
-    seL4_SlotPos slot_pos_after;
+    sot_SlotPos slot_pos_before;
+    sot_SlotPos slot_pos_after;
 
     /* create PD cap */
     copyGlobalMappings(PDE_PTR(rootserver.vspace));
-    cleanCacheRange_PoU(rootserver.vspace, rootserver.vspace + (1 << seL4_PageDirBits) - 1,
+    cleanCacheRange_PoU(rootserver.vspace, rootserver.vspace + (1 << sot_PageDirBits) - 1,
                         addrFromPPtr((void *)rootserver.vspace));
     cap_t pd_cap =
         cap_page_directory_cap_new(
@@ -506,7 +506,7 @@ BOOT_CODE cap_t create_it_address_space(cap_t root_cnode_cap, v_region_t it_v_re
             rootserver.vspace  /* capPDBasePtr    */
         );
     slot_pos_before = ndks_boot.slot_pos_cur;
-    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), seL4_CapInitThreadVSpace), pd_cap);
+    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), sot_CapInitThreadVSpace), pd_cap);
 
     /* create all PT caps necessary to cover userland image */
     for (pt_vptr = ROUND_DOWN(it_v_reg.start, PT_INDEX_BITS + PAGE_BITS);
@@ -520,7 +520,7 @@ BOOT_CODE cap_t create_it_address_space(cap_t root_cnode_cap, v_region_t it_v_re
     }
 
     slot_pos_after = ndks_boot.slot_pos_cur;
-    ndks_boot.bi_frame->userImagePaging = (seL4_SlotRegion) {
+    ndks_boot.bi_frame->userImagePaging = (sot_SlotRegion) {
         slot_pos_before, slot_pos_after
     };
 
@@ -662,19 +662,19 @@ exception_t checkValidIPCBuffer(vptr_t vptr, cap_t cap)
     if (unlikely(cap_get_capType(cap) != cap_small_frame_cap &&
                  cap_get_capType(cap) != cap_frame_cap)) {
         userError("Requested IPC Buffer is not a frame cap.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
     if (unlikely(generic_frame_cap_get_capFIsDevice(cap))) {
         userError("Specifying a device frame as an IPC buffer is not permitted.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
-    if (unlikely(vptr & MASK(seL4_IPCBufferSizeBits))) {
+    if (unlikely(vptr & MASK(sot_IPCBufferSizeBits))) {
         userError("Requested IPC Buffer location 0x%x is not aligned.",
                   (int)vptr);
-        current_syscall_error.type = seL4_AlignmentError;
+        current_syscall_error.type = sot_AlignmentError;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1234,7 +1234,7 @@ exception_t handleVMFault(tcb_t *thread, vm_fault_type_t vm_faultType)
             return EXCEPTION_FAULT;
         }
 #endif
-        current_fault = seL4_Fault_VMFault_new(addr, fault, false);
+        current_fault = sot_Fault_VMFault_new(addr, fault, false);
         return EXCEPTION_FAULT;
     }
 
@@ -1255,7 +1255,7 @@ exception_t handleVMFault(tcb_t *thread, vm_fault_type_t vm_faultType)
         if (isDebugFault(fault)) {
             current_fault = handleUserLevelDebugException(pc);
 
-            if (seL4_Fault_DebugException_get_exceptionReason(current_fault) == seL4_SingleStep
+            if (sot_Fault_DebugException_get_exceptionReason(current_fault) == sot_SingleStep
                 && !singleStepFaultCounterReady(thread)) {
                 /* Don't send a fault message to the thread yet if we were asked
                  * to step through N instructions and the counter isn't depleted
@@ -1266,7 +1266,7 @@ exception_t handleVMFault(tcb_t *thread, vm_fault_type_t vm_faultType)
             return EXCEPTION_FAULT;
         }
 #endif
-        current_fault = seL4_Fault_VMFault_new(pc, fault, true);
+        current_fault = sot_Fault_VMFault_new(pc, fault, true);
         return EXCEPTION_FAULT;
     }
 
@@ -1583,7 +1583,7 @@ createSafeMappingEntries_PTE
         lu_ret = lookupPTSlot(pd, vaddr);
         if (unlikely(lu_ret.status != EXCEPTION_NONE)) {
             current_syscall_error.type =
-                seL4_FailedLookup;
+                sot_FailedLookup;
             current_syscall_error.failedLookupWasSource =
                 false;
             ret.status = EXCEPTION_SYSCALL_ERROR;
@@ -1601,7 +1601,7 @@ createSafeMappingEntries_PTE
                      && pte_pte_small_ptr_get_contiguous_hint(ret.pte_entries.base))) {
 #endif
             current_syscall_error.type =
-                seL4_DeleteFirst;
+                sot_DeleteFirst;
 
             ret.status = EXCEPTION_SYSCALL_ERROR;
             return ret;
@@ -1623,7 +1623,7 @@ createSafeMappingEntries_PTE
         lu_ret = lookupPTSlot(pd, vaddr);
         if (unlikely(lu_ret.status != EXCEPTION_NONE)) {
             current_syscall_error.type =
-                seL4_FailedLookup;
+                sot_FailedLookup;
             current_syscall_error.failedLookupWasSource =
                 false;
             ret.status = EXCEPTION_SYSCALL_ERROR;
@@ -1642,7 +1642,7 @@ createSafeMappingEntries_PTE
 #endif
                ) {
                 current_syscall_error.type =
-                    seL4_DeleteFirst;
+                    sot_DeleteFirst;
 
                 ret.status = EXCEPTION_SYSCALL_ERROR;
                 return ret;
@@ -1692,7 +1692,7 @@ createSafeMappingEntries_PDE
                       pde_pde_section_ptr_get_contiguous_hint(ret.pde_entries.base) != 0))) {
 #endif
             current_syscall_error.type =
-                seL4_DeleteFirst;
+                sot_DeleteFirst;
             ret.status = EXCEPTION_SYSCALL_ERROR;
 
             return ret;
@@ -1723,7 +1723,7 @@ createSafeMappingEntries_PDE
                           pde_pde_section_get_contiguous_hint(ret.pde_entries.base[i]) != 1))) {
 #endif
                 current_syscall_error.type =
-                    seL4_DeleteFirst;
+                    sot_DeleteFirst;
                 ret.status = EXCEPTION_SYSCALL_ERROR;
 
                 return ret;
@@ -1960,7 +1960,7 @@ static exception_t performPageGetAddress(void *vbase_ptr, bool_t call)
         setRegister(thread, badgeRegister, 0);
         unsigned int length = setMR(thread, ipcBuffer, 0, capFBasePtr);
         setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                        seL4_MessageInfo_new(0, 0, 0, length)));
+                        sot_MessageInfo_new(0, 0, 0, length)));
     }
     setThreadState(NODE_STATE(ksCurThread), ThreadState_Running);
     return EXCEPTION_NONE;
@@ -2016,7 +2016,7 @@ static exception_t decodeARMPageDirectoryInvocation(word_t invLabel, word_t leng
 
         if (length < 2) {
             userError("PD Flush: Truncated message.");
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -2026,7 +2026,7 @@ static exception_t decodeARMPageDirectoryInvocation(word_t invLabel, word_t leng
         /* Check sanity of arguments */
         if (end <= start) {
             userError("PD Flush: Invalid range");
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 1;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -2034,14 +2034,14 @@ static exception_t decodeARMPageDirectoryInvocation(word_t invLabel, word_t leng
         /* Don't let applications flush kernel regions. */
         if (start >= USER_TOP || end > USER_TOP) {
             userError("PD Flush: Overlaps kernel region.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (unlikely(cap_get_capType(cap) != cap_page_directory_cap ||
                      !cap_page_directory_cap_get_capPDIsMapped(cap))) {
             userError("PD Flush: Invalid cap.");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -2054,14 +2054,14 @@ static exception_t decodeARMPageDirectoryInvocation(word_t invLabel, word_t leng
         find_ret = findPDForASID(asid);
         if (unlikely(find_ret.status != EXCEPTION_NONE)) {
             userError("PD Flush: No PD for ASID");
-            current_syscall_error.type = seL4_FailedLookup;
+            current_syscall_error.type = sot_FailedLookup;
             current_syscall_error.failedLookupWasSource = false;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (unlikely(find_ret.pd != pd)) {
             userError("PD Flush: Invalid PD Cap");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -2082,7 +2082,7 @@ static exception_t decodeARMPageDirectoryInvocation(word_t invLabel, word_t leng
         if (pageBase(start, resolve_ret.frameSize) !=
             pageBase(end - 1, resolve_ret.frameSize)) {
             userError("PD Flush: Range is across page boundary.");
-            current_syscall_error.type = seL4_RangeError;
+            current_syscall_error.type = sot_RangeError;
             current_syscall_error.rangeErrorMin = start;
             current_syscall_error.rangeErrorMax =
                 pageBase(start, resolve_ret.frameSize) +
@@ -2102,7 +2102,7 @@ static exception_t decodeARMPageDirectoryInvocation(word_t invLabel, word_t leng
 
     default:
         userError("PD: Invalid invocation number");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -2125,7 +2125,7 @@ static exception_t decodeARMPageTableInvocation(word_t invLabel, word_t length,
     if (invLabel == ARMPageTableUnmap) {
         if (unlikely(! isFinalCapability(cte))) {
             userError("ARMPageTableUnmap: Cannot unmap if more than one cap exists.");
-            current_syscall_error.type = seL4_RevokeFirst;
+            current_syscall_error.type = sot_RevokeFirst;
             return EXCEPTION_SYSCALL_ERROR;
         }
         setThreadState(NODE_STATE(ksCurThread), ThreadState_Restart);
@@ -2134,20 +2134,20 @@ static exception_t decodeARMPageTableInvocation(word_t invLabel, word_t length,
 
     if (unlikely(invLabel != ARMPageTableMap)) {
         userError("ARMPageTable: Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (unlikely(length < 2 || current_extra_caps.excaprefs[0] == NULL)) {
         userError("ARMPageTableMap: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (unlikely(cap_page_table_cap_get_capPTIsMapped(cap))) {
         userError("ARMPageTableMap: Page table is already mapped to page directory.");
         current_syscall_error.type =
-            seL4_InvalidCapability;
+            sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -2162,7 +2162,7 @@ static exception_t decodeARMPageTableInvocation(word_t invLabel, word_t length,
     if (unlikely(cap_get_capType(pdCap) != cap_page_directory_cap ||
                  !cap_page_directory_cap_get_capPDIsMapped(pdCap))) {
         userError("ARMPageTableMap: Invalid PD cap.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -2174,7 +2174,7 @@ static exception_t decodeARMPageTableInvocation(word_t invLabel, word_t length,
     if (unlikely(vaddr >= USER_TOP)) {
         userError("ARMPageTableMap: Virtual address cannot be in kernel window. vaddr: 0x%08lx, USER_TOP: 0x%08x", vaddr,
                   USER_TOP);
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 0;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -2186,7 +2186,7 @@ static exception_t decodeARMPageTableInvocation(word_t invLabel, word_t length,
         find_ret = findPDForASID(asid);
         if (unlikely(find_ret.status != EXCEPTION_NONE)) {
             userError("ARMPageTableMap: ASID lookup failed.");
-            current_syscall_error.type = seL4_FailedLookup;
+            current_syscall_error.type = sot_FailedLookup;
             current_syscall_error.failedLookupWasSource = false;
 
             return EXCEPTION_SYSCALL_ERROR;
@@ -2195,7 +2195,7 @@ static exception_t decodeARMPageTableInvocation(word_t invLabel, word_t length,
         if (unlikely(find_ret.pd != pd)) {
             userError("ARMPageTableMap: ASID lookup failed.");
             current_syscall_error.type =
-                seL4_InvalidCapability;
+                sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
 
             return EXCEPTION_SYSCALL_ERROR;
@@ -2206,7 +2206,7 @@ static exception_t decodeARMPageTableInvocation(word_t invLabel, word_t length,
     pdSlot = &pd[pdIndex];
     if (unlikely(pde_ptr_get_pdeType(pdSlot) != pde_pde_invalid)) {
         userError("ARMPageTableMap: Page directory already has entry for supplied address.");
-        current_syscall_error.type = seL4_DeleteFirst;
+        current_syscall_error.type = sot_DeleteFirst;
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -2248,7 +2248,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
         if (unlikely(length < 3 || current_extra_caps.excaprefs[0] == NULL)) {
             userError("ARMPageMap: Truncated message.");
             current_syscall_error.type =
-                seL4_TruncatedMessage;
+                sot_TruncatedMessage;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -2265,7 +2265,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
                      !cap_page_directory_cap_get_capPDIsMapped(pdCap))) {
             userError("ARMPageMap: Bad PageDirectory cap.");
             current_syscall_error.type =
-                seL4_InvalidCapability;
+                sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
 
             return EXCEPTION_SYSCALL_ERROR;
@@ -2276,7 +2276,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
 
         if (generic_frame_cap_get_capFIsMapped(cap)) {
             if (generic_frame_cap_get_capFMappedASID(cap) != asid) {
-                current_syscall_error.type = seL4_InvalidCapability;
+                current_syscall_error.type = sot_InvalidCapability;
                 current_syscall_error.invalidCapNumber = 1;
 
                 return EXCEPTION_SYSCALL_ERROR;
@@ -2284,7 +2284,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
 
             if (generic_frame_cap_get_capFMappedAddress(cap) != vaddr) {
                 userError("ARMPageMap: Attempting to map frame into multiple addresses");
-                current_syscall_error.type = seL4_InvalidArgument;
+                current_syscall_error.type = sot_InvalidArgument;
                 current_syscall_error.invalidArgumentNumber = 0;
 
                 return EXCEPTION_SYSCALL_ERROR;
@@ -2295,7 +2295,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
             if (unlikely(vtop >= USER_TOP)) {
                 userError("ARMPageMap: Cannot map frame over kernel window. vaddr: 0x%08lx, USER_TOP: 0x%08x", vaddr, USER_TOP);
                 current_syscall_error.type =
-                    seL4_InvalidArgument;
+                    sot_InvalidArgument;
                 current_syscall_error.invalidArgumentNumber = 0;
 
                 return EXCEPTION_SYSCALL_ERROR;
@@ -2309,7 +2309,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
             if (unlikely(find_ret.status != EXCEPTION_NONE)) {
                 userError("ARMPageMap: No PD for ASID");
                 current_syscall_error.type =
-                    seL4_FailedLookup;
+                    sot_FailedLookup;
                 current_syscall_error.failedLookupWasSource =
                     false;
 
@@ -2319,7 +2319,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
             if (unlikely(find_ret.pd != pd)) {
                 userError("ARMPageMap: ASID lookup failed.");
                 current_syscall_error.type =
-                    seL4_InvalidCapability;
+                    sot_InvalidCapability;
                 current_syscall_error.invalidCapNumber = 1;
 
                 return EXCEPTION_SYSCALL_ERROR;
@@ -2332,7 +2332,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
         if (unlikely(!checkVPAlignment(frameSize, vaddr))) {
             userError("ARMPageMap: Virtual address has incorrect alignment.");
             current_syscall_error.type =
-                seL4_AlignmentError;
+                sot_AlignmentError;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -2349,7 +2349,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
                                                    attr, pd);
             if (unlikely(map_ret.status != EXCEPTION_NONE)) {
 #ifdef CONFIG_PRINTING
-                if (current_syscall_error.type == seL4_DeleteFirst) {
+                if (current_syscall_error.type == sot_DeleteFirst) {
                     userError("ARMPageMap: Page table entry was not free.");
                 }
 #endif
@@ -2367,7 +2367,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
                                                    attr, pd);
             if (unlikely(map_ret.status != EXCEPTION_NONE)) {
 #ifdef CONFIG_PRINTING
-                if (current_syscall_error.type == seL4_DeleteFirst) {
+                if (current_syscall_error.type == sot_DeleteFirst) {
                     userError("ARMPageMap: Page directory entry was not free.");
                 }
 #endif
@@ -2414,7 +2414,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
 
         if (length < 2) {
             userError("Page Flush: Truncated message.");
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -2428,7 +2428,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
 
         if (unlikely(!generic_frame_cap_get_capFIsMapped(cap))) {
             userError("Page Flush: Frame is not mapped.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -2436,7 +2436,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
         if (unlikely(pd.status != EXCEPTION_NONE)) {
             userError("Page Flush: No PD for ASID");
             current_syscall_error.type =
-                seL4_FailedLookup;
+                sot_FailedLookup;
             current_syscall_error.failedLookupWasSource = false;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -2447,7 +2447,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
         /* check that the range is sane */
         if (end <= start) {
             userError("PageFlush: Invalid range");
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 1;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -2465,7 +2465,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
                      resolve_ret.frameSize != generic_frame_cap_get_capFSize(cap) ||
                      resolve_ret.frameBase != page_base)) {
             userError("Page Flush: Attempting to use cap with stale mapping information.");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -2473,7 +2473,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
 
         if (start >= page_size || end > page_size) {
             userError("Page Flush: Requested range not inside page");
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -2487,7 +2487,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
         /* Don't let applications flush outside of the kernel window */
         if (pstart < physBase() || ((end - start) + pstart) > PADDR_TOP) {
             userError("Page Flush: Overlaps kernel region.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
 #endif
@@ -2508,7 +2508,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
 
     default:
         userError("ARMPage: Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -2541,7 +2541,7 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
 
         if (unlikely(invLabel != ARMASIDControlMakePool)) {
             userError("ASIDControl: Illegal operation.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -2549,7 +2549,7 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
         if (unlikely(length < 2 || current_extra_caps.excaprefs[0] == NULL
                      || current_extra_caps.excaprefs[1] == NULL)) {
             userError("ASIDControlMakePool: Truncated message.");
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -2565,7 +2565,7 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
 
         if (unlikely(i == nASIDPools)) {
             userError("ASIDControlMakePool: No unallocated pools found.");
-            current_syscall_error.type = seL4_DeleteFirst;
+            current_syscall_error.type = sot_DeleteFirst;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -2574,9 +2574,9 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
 
         if (unlikely(cap_get_capType(untyped) != cap_untyped_cap ||
                      cap_untyped_cap_get_capBlockSize(untyped) !=
-                     seL4_ASIDPoolBits || cap_untyped_cap_get_capIsDevice(untyped))) {
+                     sot_ASIDPoolBits || cap_untyped_cap_get_capIsDevice(untyped))) {
             userError("ASIDControlMakePool: Invalid untyped cap.");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
 
             return EXCEPTION_SYSCALL_ERROR;
@@ -2617,14 +2617,14 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
 
         if (unlikely(invLabel != ARMASIDPoolAssign)) {
             userError("ASIDPool: Illegal operation.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (unlikely(current_extra_caps.excaprefs[0] == NULL)) {
             userError("ASIDPoolAssign: Truncated message.");
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -2636,7 +2636,7 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
                 cap_get_capType(pdCap) != cap_page_directory_cap ||
                 cap_page_directory_cap_get_capPDIsMapped(pdCap))) {
             userError("ASIDPoolAssign: Invalid page directory cap.");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
 
             return EXCEPTION_SYSCALL_ERROR;
@@ -2645,7 +2645,7 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
         pool = armKSASIDTable[ASID_HIGH(cap_asid_pool_cap_get_capASIDBase(cap))];
         if (unlikely(!pool)) {
             userError("ASIDPoolAssign: Failed to lookup pool.");
-            current_syscall_error.type = seL4_FailedLookup;
+            current_syscall_error.type = sot_FailedLookup;
             current_syscall_error.failedLookupWasSource = false;
             current_lookup_fault = lookup_fault_invalid_root_new();
 
@@ -2654,7 +2654,7 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
 
         if (unlikely(pool != ASID_POOL_PTR(cap_asid_pool_cap_get_capASIDPool(cap)))) {
             userError("ASIDPoolAssign: Failed to lookup pool.");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
 
             return EXCEPTION_SYSCALL_ERROR;
@@ -2666,7 +2666,7 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
 
         if (unlikely(i == 1 << asidLowBits)) {
             userError("ASIDPoolAssign: No free ASID.");
-            current_syscall_error.type = seL4_DeleteFirst;
+            current_syscall_error.type = sot_DeleteFirst;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -2694,14 +2694,14 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
 
     if (unlikely(lu_ret.status != EXCEPTION_NONE)) {
         userError("Invalid cap #%lu.", frame_cptr);
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (cap_get_capType(lu_ret.cap) != cap_frame_cap) {
         userError("Invalid cap. Log buffer should be of a frame cap");
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -2710,7 +2710,7 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
 
     if (frameSize != ARMSection) {
         userError("Invalid frame size. The kernel expects 1M log buffer");
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -2720,7 +2720,7 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
     ksUserLogBuffer = pptr_to_paddr((void *) frame_pptr);
 
     for (int idx = 0; idx < BIT(PT_INDEX_BITS); idx++) {
-        paddr_t physical_address = ksUserLogBuffer + (idx << seL4_PageBits);
+        paddr_t physical_address = ksUserLogBuffer + (idx << sot_PageBits);
 
         armKSGlobalLogPT[idx] =
             pte_pte_small_new(
@@ -2736,7 +2736,7 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
             );
 
         cleanByVA_PoU((vptr_t)&armKSGlobalLogPT[idx], addrFromKPPtr(&armKSGlobalLogPT[idx]));
-        invalidateTranslationSingle(KS_LOG_PPTR + (idx * BIT(seL4_PageBits)));
+        invalidateTranslationSingle(KS_LOG_PPTR + (idx * BIT(sot_PageBits)));
     }
 
     return EXCEPTION_NONE;
@@ -2754,17 +2754,17 @@ void kernelUndefinedInstruction(word_t pc) VISIBLE;
 void kernelPrefetchAbort(word_t pc, word_t lr)
 {
     printf("\n\nKERNEL PREFETCH ABORT!\n");
-    printf("Faulting instruction: 0x%"SEL4_PRIx_word"\n", pc);
-    printf("HSR: 0x%"SEL4_PRIx_word"\n", getHSR());
-    printf("LR: 0x%"SEL4_PRIx_word"\n", lr);
+    printf("Faulting instruction: 0x%"SOT_PRIx_word"\n", pc);
+    printf("HSR: 0x%"SOT_PRIx_word"\n", getHSR());
+    printf("LR: 0x%"SOT_PRIx_word"\n", lr);
     halt();
 }
 
 void kernelDataAbort(word_t pc)
 {
     printf("\n\nKERNEL DATA ABORT!\n");
-    printf("Faulting instruction: 0x%"SEL4_PRIx_word"\n", pc);
-    printf("HDFAR: 0x%"SEL4_PRIx_word" HSR: 0x%"SEL4_PRIx_word"\n",
+    printf("Faulting instruction: 0x%"SOT_PRIx_word"\n", pc);
+    printf("HDFAR: 0x%"SOT_PRIx_word" HSR: 0x%"SOT_PRIx_word"\n",
            getHDFAR(), getHSR());
     halt();
 }
@@ -2772,8 +2772,8 @@ void kernelDataAbort(word_t pc)
 void kernelUndefinedInstruction(word_t pc)
 {
     printf("\n\nKERNEL UNDEFINED INSTRUCTION!\n");
-    printf("Faulting instruction: 0x%"SEL4_PRIx_word"\n", pc);
-    printf("HSR: 0x%"SEL4_PRIx_word"\n", getHSR());
+    printf("Faulting instruction: 0x%"SOT_PRIx_word"\n", pc);
+    printf("HSR: 0x%"SOT_PRIx_word"\n", getHSR());
     halt();
 }
 
@@ -2782,17 +2782,17 @@ void kernelUndefinedInstruction(word_t pc)
 void kernelPrefetchAbort(word_t pc, word_t lr)
 {
     printf("\n\nKERNEL PREFETCH ABORT!\n");
-    printf("Faulting instruction: 0x%"SEL4_PRIx_word"\n", pc);
-    printf("IFSR: 0x%"SEL4_PRIx_word"\n", getIFSR());
-    printf("LR: 0x%"SEL4_PRIx_word"\n", lr);
+    printf("Faulting instruction: 0x%"SOT_PRIx_word"\n", pc);
+    printf("IFSR: 0x%"SOT_PRIx_word"\n", getIFSR());
+    printf("LR: 0x%"SOT_PRIx_word"\n", lr);
     halt();
 }
 
 void kernelDataAbort(word_t pc)
 {
     printf("\n\nKERNEL DATA ABORT!\n");
-    printf("Faulting instruction: 0x%"SEL4_PRIx_word"\n", pc);
-    printf("FAR: 0x%"SEL4_PRIx_word" DFSR: 0x%"SEL4_PRIx_word"\n",
+    printf("Faulting instruction: 0x%"SOT_PRIx_word"\n", pc);
+    printf("FAR: 0x%"SOT_PRIx_word" DFSR: 0x%"SOT_PRIx_word"\n",
            getFAR(), getDFSR());
     halt();
 }
@@ -2872,7 +2872,7 @@ void Arch_userStackTrace(tcb_t *tptr)
     sp = getRegister(tptr, SP);
     /* check for alignment so we don't have to worry about accessing
      * words that might be on two different pages */
-    if (!IS_ALIGNED(sp, seL4_WordSizeBits)) {
+    if (!IS_ALIGNED(sp, sot_WordSizeBits)) {
         printf("SP not aligned\n");
         return;
     }

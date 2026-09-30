@@ -168,23 +168,23 @@ static vm_rights_t CONST vmRightsFromPTE(pte_t pte)
 }
 #endif
 
-vm_rights_t CONST maskVMRights(vm_rights_t vm_rights, seL4_CapRights_t cap_rights_mask)
+vm_rights_t CONST maskVMRights(vm_rights_t vm_rights, sot_CapRights_t cap_rights_mask)
 {
     if (vm_rights == VMReadOnly &&
-        seL4_CapRights_get_capAllowRead(cap_rights_mask)) {
+        sot_CapRights_get_capAllowRead(cap_rights_mask)) {
         return VMReadOnly;
     }
     if (vm_rights == VMReadWrite &&
-        seL4_CapRights_get_capAllowRead(cap_rights_mask)) {
-        if (!seL4_CapRights_get_capAllowWrite(cap_rights_mask)) {
+        sot_CapRights_get_capAllowRead(cap_rights_mask)) {
+        if (!sot_CapRights_get_capAllowWrite(cap_rights_mask)) {
             return VMReadOnly;
         } else {
             return VMReadWrite;
         }
     }
     if (vm_rights == VMReadWrite &&
-        !seL4_CapRights_get_capAllowRead(cap_rights_mask) &&
-        seL4_CapRights_get_capAllowWrite(cap_rights_mask)) {
+        !sot_CapRights_get_capAllowRead(cap_rights_mask) &&
+        sot_CapRights_get_capAllowWrite(cap_rights_mask)) {
         userError("Attempted to make unsupported write only mapping");
     }
     return VMKernelOnly;
@@ -277,8 +277,8 @@ BOOT_CODE void map_kernel_elf_image(pte_t kernel_mapping_pds[])
      *  where the *actual* KERNEL_ELF_BASE is rounded up to the alignment.
      *  This is simpler and memory is cheap.
      **/
-    compile_assert(elf_paddr_aligned, IS_ALIGNED(KERNEL_ELF_PADDR_BASE_RAW, seL4_LargePageBits));
-    compile_assert(elf_base_aligned, IS_ALIGNED(KERNEL_ELF_BASE, seL4_LargePageBits));
+    compile_assert(elf_paddr_aligned, IS_ALIGNED(KERNEL_ELF_PADDR_BASE_RAW, sot_LargePageBits));
+    compile_assert(elf_base_aligned, IS_ALIGNED(KERNEL_ELF_BASE, sot_LargePageBits));
 
     /* Please don't overlap with KDEV_BASE */
     assert(KERNEL_ELF_TOP <= KDEV_BASE);
@@ -309,8 +309,8 @@ BOOT_CODE void map_kernel_elf_image(pte_t kernel_mapping_pds[])
                                      /* AttrIndx */ NORMAL
                                  );
 
-        paddr += BIT(seL4_LargePageBits);
-        vaddr += BIT(seL4_LargePageBits);
+        paddr += BIT(sot_LargePageBits);
+        vaddr += BIT(sot_LargePageBits);
     }
 }
 
@@ -324,8 +324,8 @@ compile_assert(physical_window_pgd_location,
                GET_KPT_INDEX(PPTR_BASE, KLVL_FRM_ARM_PT_LVL(0)) == BIT(PT_INDEX_BITS) - 1);
 #endif
 /* make sure that the PPTR_BASE and PPTR_TOP are huge paged aligned */
-compile_assert(physical_window_base_aligned, IS_ALIGNED(PPTR_BASE, seL4_HugePageBits));
-compile_assert(physical_window_top_aligned, IS_ALIGNED(PPTR_TOP, seL4_HugePageBits));
+compile_assert(physical_window_base_aligned, IS_ALIGNED(PPTR_BASE, sot_HugePageBits));
+compile_assert(physical_window_top_aligned, IS_ALIGNED(PPTR_TOP, sot_HugePageBits));
 
 /* the PPTR_BASE starts from the bottom of the kernel PUD */
 compile_assert(physical_window_bottom_kernel_region,
@@ -353,7 +353,7 @@ BOOT_CODE void map_kernel_physical_window(void)
 
     /* map the kernel window using large pages */
     vaddr = PPTR_BASE;
-    for (paddr = PADDR_BASE; paddr < PADDR_TOP; paddr += BIT(seL4_LargePageBits)) {
+    for (paddr = PADDR_BASE; paddr < PADDR_TOP; paddr += BIT(sot_LargePageBits)) {
         armKSGlobalKernelPDs[GET_KPT_INDEX(vaddr, KLVL_FRM_ARM_PT_LVL(1))][GET_KPT_INDEX(vaddr,
                                                                                          KLVL_FRM_ARM_PT_LVL(2))] = pte_pte_page_new(
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
@@ -368,7 +368,7 @@ BOOT_CODE void map_kernel_physical_window(void)
                                                                                                                         0,                        /* VMKernelOnly */
                                                                                                                         NORMAL
                                                                                                                     );
-        vaddr += BIT(seL4_LargePageBits);
+        vaddr += BIT(sot_LargePageBits);
     }
 }
 
@@ -578,8 +578,8 @@ BOOT_CODE cap_t create_it_address_space(cap_t root_cnode_cap, v_region_t it_v_re
 {
     cap_t      vspace_cap;
     vptr_t     vptr;
-    seL4_SlotPos slot_pos_before;
-    seL4_SlotPos slot_pos_after;
+    sot_SlotPos slot_pos_before;
+    sot_SlotPos slot_pos_after;
 
     /* create the PGD */
     vspace_cap = cap_vspace_cap_new(
@@ -591,7 +591,7 @@ BOOT_CODE cap_t create_it_address_space(cap_t root_cnode_cap, v_region_t it_v_re
 #endif
                  );
     slot_pos_before = ndks_boot.slot_pos_cur;
-    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), seL4_CapInitThreadVSpace), vspace_cap);
+    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), sot_CapInitThreadVSpace), vspace_cap);
 
 #ifndef AARCH64_VSPACE_S2_START_L1
     /* Create any PUDs needed for the user land image */
@@ -622,7 +622,7 @@ BOOT_CODE cap_t create_it_address_space(cap_t root_cnode_cap, v_region_t it_v_re
     }
 
     slot_pos_after = ndks_boot.slot_pos_cur;
-    ndks_boot.bi_frame->userImagePaging = (seL4_SlotRegion) {
+    ndks_boot.bi_frame->userImagePaging = (sot_SlotRegion) {
         slot_pos_before, slot_pos_after
     };
     return vspace_cap;
@@ -739,19 +739,19 @@ exception_t checkValidIPCBuffer(vptr_t vptr, cap_t cap)
 {
     if (cap_get_capType(cap) != cap_frame_cap) {
         userError("IPC Buffer is an invalid cap.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (unlikely(cap_frame_cap_get_capFIsDevice(cap))) {
         userError("Specifying a device frame as an IPC buffer is not permitted.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
-    if (!IS_ALIGNED(vptr, seL4_IPCBufferSizeBits)) {
+    if (!IS_ALIGNED(vptr, sot_IPCBufferSizeBits)) {
         userError("IPC Buffer vaddr 0x%x is not aligned.", (int)vptr);
-        current_syscall_error.type = seL4_AlignmentError;
+        current_syscall_error.type = sot_AlignmentError;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -770,8 +770,8 @@ static lookupPTSlot_ret_t lookupPTSlot(vspace_root_t *vspace, vptr_t vptr)
      * final value of this after the walk is the size of the frame that can be inserted,
      * or already exists, in ret.ptSlot. The following formulation is an invariant of
      * the loop: */
-    ret.ptBitsLeft = PT_INDEX_BITS * level + seL4_PageBits;
-    ret.ptSlot = pt + ((vptr >> ret.ptBitsLeft) & MASK(seL4_VSpaceIndexBits));
+    ret.ptBitsLeft = PT_INDEX_BITS * level + sot_PageBits;
+    ret.ptSlot = pt + ((vptr >> ret.ptBitsLeft) & MASK(sot_VSpaceIndexBits));
 
     while (pte_pte_table_ptr_get_present(ret.ptSlot) && likely(level > 0)) {
         level--;
@@ -826,7 +826,7 @@ exception_t handleVMFault(tcb_t *thread, vm_fault_type_t vm_faultType)
             addr = GET_PAR_ADDR(addressTranslateS1(addr)) | (addr & MASK(PAGE_BITS));
         }
 #endif
-        current_fault = seL4_Fault_VMFault_new(addr, fault, false);
+        current_fault = sot_Fault_VMFault_new(addr, fault, false);
         return EXCEPTION_FAULT;
     }
 
@@ -841,7 +841,7 @@ exception_t handleVMFault(tcb_t *thread, vm_fault_type_t vm_faultType)
             pc = GET_PAR_ADDR(addressTranslateS1(pc)) | (pc & MASK(PAGE_BITS));
         }
 #endif
-        current_fault = seL4_Fault_VMFault_new(pc, fault, true);
+        current_fault = sot_Fault_VMFault_new(pc, fault, true);
         return EXCEPTION_FAULT;
     }
 
@@ -1096,9 +1096,9 @@ static inline void invalidateTLBByASIDVA(asid_t asid, vptr_t vaddr)
         return;
     }
     uint64_t hw_asid = asid_map_asid_map_vspace_get_stored_hw_vmid(asid_map);
-    invalidateTranslationSingle((hw_asid << 48) | vaddr >> seL4_PageBits);
+    invalidateTranslationSingle((hw_asid << 48) | vaddr >> sot_PageBits);
 #else
-    invalidateTranslationSingle((asid << 48) | vaddr >> seL4_PageBits);
+    invalidateTranslationSingle((asid << 48) | vaddr >> sot_PageBits);
 #endif
 }
 
@@ -1372,7 +1372,7 @@ static exception_t performPageGetAddress(pptr_t base_ptr, bool_t call)
         setRegister(thread, badgeRegister, 0);
         unsigned int length = setMR(thread, ipcBuffer, 0, base);
         setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                        seL4_MessageInfo_new(0, 0, 0, length)));
+                        sot_MessageInfo_new(0, 0, 0, length)));
     }
     setThreadState(NODE_STATE(ksCurThread), ThreadState_Running);
     return EXCEPTION_NONE;
@@ -1386,7 +1386,7 @@ static exception_t performASIDControlInvocation(void *frame, cte_t *slot,
     cap_untyped_cap_ptr_set_capFreeIndex(&(parent->cap),
                                          MAX_FREE_INDEX(cap_untyped_cap_get_capBlockSize(parent->cap)));
 
-    memzero(frame, BIT(seL4_ASIDPoolBits));
+    memzero(frame, BIT(sot_ASIDPoolBits));
     /** AUXUPD: "(True, ptr_retyps 1 (Ptr (ptr_val \<acute>frame) :: asid_pool_C ptr))" */
 
     cteInsert(
@@ -1420,7 +1420,7 @@ static exception_t decodeARMVSpaceRootInvocation(word_t invLabel, word_t length,
 
         if (length < 2) {
             userError("VSpaceRoot Flush: Truncated message.");
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -1430,7 +1430,7 @@ static exception_t decodeARMVSpaceRootInvocation(word_t invLabel, word_t length,
         /* Check sanity of arguments */
         if (end <= start) {
             userError("VSpaceRoot Flush: Invalid range.");
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 1;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1438,12 +1438,12 @@ static exception_t decodeARMVSpaceRootInvocation(word_t invLabel, word_t length,
         /* Don't let applications flush kernel regions. */
         if (end > USER_TOP) {
             userError("VSpaceRoot Flush: Exceed the user addressable region.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (unlikely(!isValidNativeRoot(cap))) {
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1455,14 +1455,14 @@ static exception_t decodeARMVSpaceRootInvocation(word_t invLabel, word_t length,
         find_ret = findVSpaceForASID(asid);
         if (unlikely(find_ret.status != EXCEPTION_NONE)) {
             userError("VSpaceRoot Flush: No VSpace for ASID");
-            current_syscall_error.type = seL4_FailedLookup;
+            current_syscall_error.type = sot_FailedLookup;
             current_syscall_error.failedLookupWasSource = false;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (unlikely(find_ret.vspace_root != vspaceRoot)) {
             userError("VSpaceRoot Flush: Invalid VSpace Cap");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1483,7 +1483,7 @@ static exception_t decodeARMVSpaceRootInvocation(word_t invLabel, word_t length,
 
         /* Refuse to cross a page boundary. */
         if (ROUND_DOWN(start, resolve_ret.ptBitsLeft) != ROUND_DOWN(end - 1, resolve_ret.ptBitsLeft)) {
-            current_syscall_error.type = seL4_RangeError;
+            current_syscall_error.type = sot_RangeError;
             current_syscall_error.rangeErrorMin = start;
             current_syscall_error.rangeErrorMax = ROUND_DOWN(start, resolve_ret.ptBitsLeft) +
                                                   MASK(resolve_ret.ptBitsLeft);
@@ -1496,7 +1496,7 @@ static exception_t decodeARMVSpaceRootInvocation(word_t invLabel, word_t length,
         /* When in EL1, the mapping must be write-able for ARMVSpaceInvalidate_Data */
         if (invLabel == ARMVSpaceInvalidate_Data && vmRightsFromPTE(pte) != VMReadWrite) {
             userError("ARMVSpaceInvalidate_Data: Cannot call on mapping without write rights.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
 #endif
@@ -1510,7 +1510,7 @@ static exception_t decodeARMVSpaceRootInvocation(word_t invLabel, word_t length,
         return performVSpaceFlush(invLabel, vspaceRoot, asid, start, end - 1, pstart);
 
     default:
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 }
@@ -1529,7 +1529,7 @@ static exception_t decodeARMPageTableInvocation(word_t invLabel, word_t length,
 
     if (invLabel == ARMPageTableUnmap) {
         if (unlikely(!isFinalCapability(cte))) {
-            current_syscall_error.type = seL4_RevokeFirst;
+            current_syscall_error.type = sot_RevokeFirst;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -1538,17 +1538,17 @@ static exception_t decodeARMPageTableInvocation(word_t invLabel, word_t length,
     }
 
     if (unlikely(invLabel != ARMPageTableMap)) {
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (unlikely(length < 2 || current_extra_caps.excaprefs[0] == NULL)) {
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (unlikely(cap_page_table_cap_get_capPTIsMapped(cap))) {
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1557,7 +1557,7 @@ static exception_t decodeARMPageTableInvocation(word_t invLabel, word_t length,
     vspaceRootCap = current_extra_caps.excaprefs[0]->cap;
 
     if (unlikely(!isValidNativeRoot(vspaceRootCap))) {
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1566,28 +1566,28 @@ static exception_t decodeARMPageTableInvocation(word_t invLabel, word_t length,
     asid = cap_vspace_cap_get_capVSMappedASID(vspaceRootCap);
 
     if (unlikely(vaddr > USER_TOP)) {
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 0;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     find_ret = findVSpaceForASID(asid);
     if (unlikely(find_ret.status != EXCEPTION_NONE)) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (unlikely(find_ret.vspace_root != vspaceRoot)) {
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     ptSlot = lookupPTSlot(vspaceRoot, vaddr);
 
-    if (unlikely(ptSlot.ptBitsLeft == seL4_PageBits || pte_ptr_get_valid(ptSlot.ptSlot))) {
-        current_syscall_error.type = seL4_DeleteFirst;
+    if (unlikely(ptSlot.ptBitsLeft == sot_PageBits || pte_ptr_get_valid(ptSlot.ptSlot))) {
+        current_syscall_error.type = sot_DeleteFirst;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -1622,7 +1622,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
         findVSpaceForASID_ret_t find_ret;
 
         if (unlikely(length < 3 || current_extra_caps.excaprefs[0] == NULL)) {
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -1635,7 +1635,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
                                 rightsFromWord(getSyscallArg(1, buffer)));
 
         if (unlikely(!isValidNativeRoot(vspaceRootCap))) {
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1645,19 +1645,19 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
 
         find_ret = findVSpaceForASID(asid);
         if (unlikely(find_ret.status != EXCEPTION_NONE)) {
-            current_syscall_error.type = seL4_FailedLookup;
+            current_syscall_error.type = sot_FailedLookup;
             current_syscall_error.failedLookupWasSource = false;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (unlikely(find_ret.vspace_root != vspaceRoot)) {
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (unlikely(!checkVPAlignment(frameSize, vaddr))) {
-            current_syscall_error.type = seL4_AlignmentError;
+            current_syscall_error.type = sot_AlignmentError;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -1667,19 +1667,19 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
         if (frame_asid != asidInvalid) {
             if (frame_asid != asid) {
                 userError("ARMPageMap: Attempting to remap a frame that does not belong to the passed address space");
-                current_syscall_error.type = seL4_InvalidCapability;
+                current_syscall_error.type = sot_InvalidCapability;
                 current_syscall_error.invalidCapNumber = 1;
                 return EXCEPTION_SYSCALL_ERROR;
 
             } else if (cap_frame_cap_get_capFMappedAddress(cap) != vaddr) {
                 userError("ARMPageMap: Attempting to map frame into multiple addresses");
-                current_syscall_error.type = seL4_InvalidArgument;
+                current_syscall_error.type = sot_InvalidArgument;
                 current_syscall_error.invalidArgumentNumber = 0;
                 return EXCEPTION_SYSCALL_ERROR;
             }
         } else {
             if (unlikely(vaddr + BIT(pageBitsForSize(frameSize)) - 1 > USER_TOP)) {
-                current_syscall_error.type = seL4_InvalidArgument;
+                current_syscall_error.type = sot_InvalidArgument;
                 current_syscall_error.invalidArgumentNumber = 0;
                 return EXCEPTION_SYSCALL_ERROR;
             }
@@ -1693,7 +1693,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
         lookupPTSlot_ret_t lu_ret = lookupPTSlot(vspaceRoot, vaddr);
         if (unlikely(lu_ret.ptBitsLeft != pageBitsForSize(frameSize))) {
             current_lookup_fault = lookup_fault_missing_capability_new(lu_ret.ptBitsLeft);
-            current_syscall_error.type = seL4_FailedLookup;
+            current_syscall_error.type = sot_FailedLookup;
             current_syscall_error.failedLookupWasSource = false;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1719,13 +1719,13 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
 
         if (length < 2) {
             userError("Page Flush: Truncated message.");
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (unlikely(cap_frame_cap_get_capFMappedASID(cap) == 0)) {
             userError("Page Flush: Frame is not mapped.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -1735,7 +1735,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
         find_ret = findVSpaceForASID(asid);
         if (unlikely(find_ret.status != EXCEPTION_NONE)) {
             userError("Page Flush: No PGD for ASID");
-            current_syscall_error.type = seL4_FailedLookup;
+            current_syscall_error.type = sot_FailedLookup;
             current_syscall_error.failedLookupWasSource = false;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1746,7 +1746,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
         /* check that the range is sane */
         if (end <= start) {
             userError("PageFlush: Invalid range");
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 1;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1755,7 +1755,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
         page_size = BIT(pageBitsForSize(cap_frame_cap_get_capFSize(cap)));
         if (start >= page_size || end > page_size) {
             userError("Page Flush: Requested range not inside page");
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1765,7 +1765,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
         /* Don't let applications flush outside of the kernel window */
         if (pstart < PADDR_BASE || ((end - start) + pstart) > PADDR_TOP) {
             userError("Page Flush: Overlaps kernel region.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
 #else
@@ -1778,7 +1778,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
                      !pte_is_page_type(pte) ||
                      pte_get_page_base_address(pte) != pptr_to_paddr(base_ptr))) {
             userError("Page Flush: Attempting to use cap with stale mapping information.");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1786,7 +1786,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
         /* When in EL1, the mapping must be writeable for DC IVAC */
         if (invLabel == ARMPageInvalidate_Data && vmRightsFromPTE(pte) != VMReadWrite) {
             userError("ARMPageInvalidate_Data: Cannot call on mapping without write rights.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             return EXCEPTION_SYSCALL_ERROR;
         }
 #endif
@@ -1800,7 +1800,7 @@ static exception_t decodeARMFrameInvocation(word_t invLabel, word_t length,
         return performPageGetAddress(cap_frame_cap_get_capFBasePtr(cap), call);
 
     default:
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 }
@@ -1828,7 +1828,7 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
         exception_t status;
 
         if (unlikely(invLabel != ARMASIDControlMakePool)) {
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1836,7 +1836,7 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
         if (unlikely(length < 2 ||
                      current_extra_caps.excaprefs[0] == NULL ||
                      current_extra_caps.excaprefs[1] == NULL)) {
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1852,7 +1852,7 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
 
         if (unlikely(i == nASIDPools)) {
             userError("ASIDControlMakePool: No unallocated pools found.");
-            current_syscall_error.type = seL4_DeleteFirst;
+            current_syscall_error.type = sot_DeleteFirst;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1860,9 +1860,9 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
         asid_base = i << asidLowBits;
 
         if (unlikely(cap_get_capType(untyped) != cap_untyped_cap ||
-                     cap_untyped_cap_get_capBlockSize(untyped) != seL4_ASIDPoolBits ||
+                     cap_untyped_cap_get_capBlockSize(untyped) != sot_ASIDPoolBits ||
                      cap_untyped_cap_get_capIsDevice(untyped))) {
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
 
             return EXCEPTION_SYSCALL_ERROR;
@@ -1898,13 +1898,13 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
         asid_t asid;
 
         if (unlikely(invLabel != ARMASIDPoolAssign)) {
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (unlikely(current_extra_caps.excaprefs[0] == NULL)) {
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1913,7 +1913,7 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
         vspaceCap = vspaceCapSlot->cap;
 
         if (unlikely(!isVTableRoot(vspaceCap) || cap_vspace_cap_get_capVSIsMapped(vspaceCap))) {
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
 
             return EXCEPTION_SYSCALL_ERROR;
@@ -1922,7 +1922,7 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
         pool = armKSASIDTable[ASID_HIGH(cap_asid_pool_cap_get_capASIDBase(cap))];
 
         if (unlikely(!pool)) {
-            current_syscall_error.type = seL4_FailedLookup;
+            current_syscall_error.type = sot_FailedLookup;
             current_syscall_error.failedLookupWasSource = false;
             current_lookup_fault = lookup_fault_invalid_root_new();
 
@@ -1930,7 +1930,7 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
         }
 
         if (unlikely(pool != ASID_POOL_PTR(cap_asid_pool_cap_get_capASIDPool(cap)))) {
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
 
             return EXCEPTION_SYSCALL_ERROR;
@@ -1942,7 +1942,7 @@ exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
                                                || (asid_map_get_type(pool->array[i]) != asid_map_asid_map_none)); i++);
 
         if (unlikely(i == 1 << asidLowBits)) {
-            current_syscall_error.type = seL4_DeleteFirst;
+            current_syscall_error.type = sot_DeleteFirst;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1965,16 +1965,16 @@ void kernelDataAbort(word_t pc) VISIBLE;
 void kernelPrefetchAbort(word_t pc)
 {
     printf("\n\nKERNEL PREFETCH ABORT!\n");
-    printf("Faulting instruction: 0x%"SEL4_PRIx_word"\n", pc);
-    printf("ESR (IFSR): 0x%"SEL4_PRIx_word"\n", getIFSR());
+    printf("Faulting instruction: 0x%"SOT_PRIx_word"\n", pc);
+    printf("ESR (IFSR): 0x%"SOT_PRIx_word"\n", getIFSR());
     halt();
 }
 
 void kernelDataAbort(word_t pc)
 {
     printf("\n\nKERNEL DATA ABORT!\n");
-    printf("Faulting instruction: 0x%"SEL4_PRIx_word"\n", pc);
-    printf("FAR: 0x%"SEL4_PRIx_word" ESR (DFSR): 0x%"SEL4_PRIx_word"\n",
+    printf("Faulting instruction: 0x%"SOT_PRIx_word"\n", pc);
+    printf("FAR: 0x%"SOT_PRIx_word" ESR (DFSR): 0x%"SOT_PRIx_word"\n",
            getFAR(), getDFSR());
     halt();
 }
@@ -2030,7 +2030,7 @@ void Arch_userStackTrace(tcb_t *tptr)
 
     /* check for alignment so we don't have to worry about accessing
      * words that might be on two different pages */
-    if (!IS_ALIGNED(sp, seL4_WordSizeBits)) {
+    if (!IS_ALIGNED(sp, sot_WordSizeBits)) {
         printf("SP not aligned\n");
         return;
     }
@@ -2040,10 +2040,10 @@ void Arch_userStackTrace(tcb_t *tptr)
         readWordFromVSpace_ret_t result = readWordFromVSpace(vspaceRoot,
                                                              address);
         if (result.status == EXCEPTION_NONE) {
-            printf("0x%"SEL4_PRIx_word": 0x%"SEL4_PRIx_word"\n",
+            printf("0x%"SOT_PRIx_word": 0x%"SOT_PRIx_word"\n",
                    address, result.value);
         } else {
-            printf("0x%"SEL4_PRIx_word": INVALID\n", address);
+            printf("0x%"SOT_PRIx_word": INVALID\n", address);
         }
     }
 }
@@ -2061,14 +2061,14 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
 
     if (unlikely(lu_ret.status != EXCEPTION_NONE)) {
         userError("Invalid cap #%lu.", frame_cptr);
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (cap_get_capType(lu_ret.cap) != cap_frame_cap) {
         userError("Invalid cap. Log buffer should be of a frame cap");
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -2077,7 +2077,7 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
 
     if (frameSize != ARMLargePage) {
         userError("Invalid frame size. The kernel expects 2M log buffer");
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }

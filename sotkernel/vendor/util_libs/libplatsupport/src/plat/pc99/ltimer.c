@@ -16,7 +16,7 @@
 
 #include "../../ltimer.h"
 
-/* This is duplicated from constants.h in libsel4 for the moment. Interrupt allocation
+/* This is duplicated from constants.h in libsotapi for the moment. Interrupt allocation
    shouldn't be happening here in this driver, until that is fixed this hack is needed */
 #define IRQ_OFFSET (0x20 + 16)
 

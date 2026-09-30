@@ -3,7 +3,7 @@
  *
  * Split out of pledge.c so it can be compiled and tested on the host.  The
  * syscall handler (lucas_sys_pledge) needs a lucas_state_t, which drags in
- * state.h and therefore <sel4/sel4.h>; the classification does not need any
+ * state.h and therefore <sotapi/sotapi.h>; the classification does not need any
  * of that, and the classification is where the defects were.
  *
  * WHY THAT MATTERED.  pledge_category() is the map from a syscall number to

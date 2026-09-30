@@ -72,7 +72,7 @@ with a live window+pool — all without exhausting the 4 global pools. The orch
 shm pool is now **refcounted and freed**: rc = the wl_shm_pool object (alloc→
 `wl_shm_pool.destroy`) + each wl_buffer (`create_buffer`→`wl_buffer.destroy`);
 at rc==0 the backing is freed (guest `vspace_unmap_pages`+reservation,
-compositor `seL4_X86_Page_Unmap`, `vka_free_object` frames + copy caps). A sotbox
+compositor `sot_X86_Page_Unmap`, `vka_free_object` frames + copy caps). A sotbox
 exit force-frees its still-referenced pools (`orch_shm_pool_free_owner`). The
 memfd close is **not** a ref (immediate, races libwayland's buffered
 `wl_buffer.destroy`); the SDL patch flushes in `DestroyWindowFramebuffer` so the

@@ -96,4 +96,4 @@ Rowhammer, but it is quite fundamental to the proofs.
 
 For more information about what the proofs mean, see the [seL4 FAQ].
 
-[seL4 FAQ]: https://docs.sel4.systems/projects/sel4/frequently-asked-questions.html
+[seL4 FAQ]: https://docs.sotapi.systems/projects/sotapi/frequently-asked-questions.html

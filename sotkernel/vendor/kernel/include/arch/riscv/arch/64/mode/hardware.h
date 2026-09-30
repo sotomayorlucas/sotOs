@@ -75,7 +75,7 @@
  */
 
 /* last accessible virtual address in user space */
-#define USER_TOP seL4_UserTop
+#define USER_TOP sot_UserTop
 
 /* The first physical address to map into the kernel's physical memory
  * window */

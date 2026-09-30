@@ -152,7 +152,7 @@ las ocho fueron erróneas.
 ### Espejo ejecutable
 
 `include/orch/cap_invariants.h` + `src/orch/cap_invariants.c` bajan `SendFault`
-y `NoOrphanSlot` a chequeos en `orch`, cada uno pegado al `seL4_Send` o a la
+y `NoOrphanSlot` a chequeos en `orch`, cada uno pegado al `sot_Send` o a la
 escritura que vigila. Reportan y siguen en vez de abortar: un `assert` en el
 root server se lleva puesto al supervisor, que es el incidente ya registrado en
 `src/test/gvisor-syscalls/SKIP`. El gate exige `sotos_cap_violations() == 0`.

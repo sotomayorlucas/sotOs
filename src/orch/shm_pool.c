@@ -3,7 +3,7 @@
  * A single seL4 Page (frame) capability can be mapped into AT MOST ONE
  * address space.  To share one physical frame between two vspaces (the guest
  * client and the compositor) we allocate a SECOND, read-only capability to the
- * same frame (vka_cspace_alloc_path + vka_cnode_copy with seL4_CanRead) and map
+ * same frame (vka_cspace_alloc_path + vka_cnode_copy with sot_CanRead) and map
  * that copy into the second space.  Both caps back the same physical frame, so
  * the compositor sees the client's pixels with zero copies.
  *
@@ -12,7 +12,7 @@
  *
  * Precedents matched exactly: src/root/procd_shm_map.c (cap-copy + two-PD map),
  * src/orch/fork.c (cap-copy before vspace_map_pages_at_vaddr into a child),
- * src/orch/spawn.c:orch_parent_new_pages (vka_alloc_frame + sel4utils_map_page).
+ * src/orch/spawn.c:orch_parent_new_pages (vka_alloc_frame + sotutils_map_page).
  */
 #include "shm_pool.h"
 #include <stdio.h>
@@ -20,8 +20,8 @@
 #include <vka/vka.h>
 #include <vka/object.h>
 #include <vka/capops.h>          /* vka_cnode_copy */
-#include <sel4utils/mapping.h>
-#include <sel4utils/vspace.h>
+#include <sotutils/mapping.h>
+#include <sotutils/vspace.h>
 #include <orch/wl_ctl.h>
 
 extern vka_t *orch_vka(void);
@@ -44,7 +44,7 @@ struct shm_pool {
     uint32_t     owner;            /* synthetic_pid of the client sotbox */
     size_t       size, nframes;
     vka_object_t frames[ORCH_SHM_MAX_FRAMES];   /* originals (RW → guest) */
-    seL4_CPtr    copies[ORCH_SHM_MAX_FRAMES];    /* RO copies (→ compositor) */
+    sot_CPtr    copies[ORCH_SHM_MAX_FRAMES];    /* RO copies (→ compositor) */
     /* mapping state for clean teardown */
     vspace_t    *gvs; uintptr_t gbase; reservation_t gres; int gmapped;
     uintptr_t    cbase; int cmapped;   /* §5f · the compositor's own mapping */
@@ -91,7 +91,7 @@ int orch_shm_pool_alloc(size_t size, uint32_t owner)
     struct shm_pool *p = &g_pools[id];
     memset(p, 0, sizeof(*p));
     for (size_t i = 0; i < nframes; ++i) {
-        if (vka_alloc_frame(vka, seL4_PageBits, &p->frames[i])) {
+        if (vka_alloc_frame(vka, sot_PageBits, &p->frames[i])) {
             printf("[orch-shm] vka_alloc_frame %zu failed\n", i);
             shm_free_copies(vka, p, i);   /* copies[0..i) made so far */
             for (size_t j = 0; j < i; ++j) vka_free_object(vka, &p->frames[j]);
@@ -105,7 +105,7 @@ int orch_shm_pool_alloc(size_t size, uint32_t owner)
             for (size_t j = 0; j <= i; ++j) vka_free_object(vka, &p->frames[j]);
             return -1;
         }
-        if (vka_cnode_copy(&dst, &src, seL4_CanRead)) {
+        if (vka_cnode_copy(&dst, &src, sot_CanRead)) {
             printf("[orch-shm] cnode_copy %zu failed\n", i);
             vka_cspace_free_path(vka, dst);
             shm_free_copies(vka, p, i);   /* copies[0..i) */
@@ -139,7 +139,7 @@ static void shm_free_range(vka_t *vka, struct shm_pool *p, size_t from, size_t t
 static int shm_alloc_range(vka_t *vka, struct shm_pool *p, size_t from, size_t to)
 {
     for (size_t i = from; i < to; ++i) {
-        if (vka_alloc_frame(vka, seL4_PageBits, &p->frames[i])) {
+        if (vka_alloc_frame(vka, sot_PageBits, &p->frames[i])) {
             shm_free_range(vka, p, from, i); return -1;
         }
         cspacepath_t src, dst;
@@ -147,7 +147,7 @@ static int shm_alloc_range(vka_t *vka, struct shm_pool *p, size_t from, size_t t
         if (vka_cspace_alloc_path(vka, &dst)) {
             vka_free_object(vka, &p->frames[i]); shm_free_range(vka, p, from, i); return -1;
         }
-        if (vka_cnode_copy(&dst, &src, seL4_CanRead)) {
+        if (vka_cnode_copy(&dst, &src, sot_CanRead)) {
             vka_cspace_free_path(vka, dst); vka_free_object(vka, &p->frames[i]);
             shm_free_range(vka, p, from, i); return -1;
         }
@@ -161,7 +161,7 @@ static int shm_alloc_range(vka_t *vka, struct shm_pool *p, size_t from, size_t t
  * (libwayland-cursor grows the shared cursor pool per image; a toolkit may
  * ftruncate its framebuffer larger) → the pool must follow or the guest faults
  * past the mapping.  The guest reservation is sized to the actual frames (so
- * teardown is clean + the slot is reusable); since sel4utils can't grow a
+ * teardown is clean + the slot is reusable); since sotutils can't grow a
  * reservation, an already-mapped pool is RE-reserved at the SAME base and
  * remapped — the base is unchanged (guest pointers stay valid) and the frames'
  * physical memory persists across unmap+remap (the guest is blocked in the
@@ -185,15 +185,15 @@ int orch_shm_pool_grow(int id, size_t new_size)
     }
     /* extend the live GUEST mapping: re-reserve a bigger window at the SAME base. */
     if (p->gmapped && p->gvs) {
-        vspace_unmap_pages(p->gvs, (void *)p->gbase, old, seL4_PageBits, NULL);
+        vspace_unmap_pages(p->gvs, (void *)p->gbase, old, sot_PageBits, NULL);
         vspace_free_reservation(p->gvs, p->gres);
         reservation_t r = vspace_reserve_range_at(p->gvs, (void *)p->gbase, need * PAGE_4K,
-                                                  seL4_AllRights, 1);
+                                                  sot_AllRights, 1);
         if (!r.res) { printf("[orch-shm] grow re-reserve @0x%lx failed\n", p->gbase);
                       shm_free_range(vka, p, old, need); p->gmapped = 0; return -1; }
-        seL4_CPtr caps[ORCH_SHM_MAX_FRAMES];
+        sot_CPtr caps[ORCH_SHM_MAX_FRAMES];
         for (size_t i = 0; i < need; ++i) caps[i] = p->frames[i].cptr;
-        int err = vspace_map_pages_at_vaddr(p->gvs, caps, NULL, (void *)p->gbase, need, seL4_PageBits, r);
+        int err = vspace_map_pages_at_vaddr(p->gvs, caps, NULL, (void *)p->gbase, need, sot_PageBits, r);
         if (err) { printf("[orch-shm] grow remap @0x%lx err=%d\n", p->gbase, err);
                    vspace_free_reservation(p->gvs, r); shm_free_range(vka, p, old, need); p->gmapped = 0; return -1; }
         p->gres = r;
@@ -206,21 +206,21 @@ int orch_shm_pool_grow(int id, size_t new_size)
      * first pointer motion). A grown pool that the compositor cannot see is
      * refused whole rather than left half mapped. */
     if (p->cmapped) {
-        extern seL4_CPtr orch_wayland_ctl_ep(void);
-        seL4_CPtr ctl = orch_wayland_ctl_ep();
+        extern sot_CPtr orch_wayland_ctl_ep(void);
+        sot_CPtr ctl = orch_wayland_ctl_ep();
         for (size_t i = old; i < need; ++i) {
             uintptr_t want = p->cbase + i * PAGE_4K;
-            seL4_Word st = 1, rw = 0; uintptr_t got = 0;
+            sot_Word st = 1, rw = 0; uintptr_t got = 0;
             if (ctl != 0 && i < WL_POOL_SLOTS) {
-                seL4_SetMR(0, WL_CTL_POOL_FRAME);
-                seL4_SetMR(1, (seL4_Word)id);
-                seL4_SetMR(2, (seL4_Word)i);
-                seL4_SetMR(3, (seL4_Word)need);
-                seL4_SetCap(0, p->copies[i]);
-                seL4_MessageInfo_t r = seL4_Call(ctl, seL4_MessageInfo_new(0, 0, 1, 4));
-                st = seL4_MessageInfo_get_label(r);
-                rw = seL4_MessageInfo_get_length(r);
-                got = rw >= 1 ? (uintptr_t)seL4_GetMR(0) : 0;
+                sot_SetMR(0, WL_CTL_POOL_FRAME);
+                sot_SetMR(1, (sot_Word)id);
+                sot_SetMR(2, (sot_Word)i);
+                sot_SetMR(3, (sot_Word)need);
+                sot_SetCap(0, p->copies[i]);
+                sot_MessageInfo_t r = sot_Call(ctl, sot_MessageInfo_new(0, 0, 1, 4));
+                st = sot_MessageInfo_get_label(r);
+                rw = sot_MessageInfo_get_length(r);
+                got = rw >= 1 ? (uintptr_t)sot_GetMR(0) : 0;
             }
             if (st != 0 || rw != WL_CTL_REPLY_WORDS || got != want) {
                 printf("[orch-shm] grow id=%d frame %zu REFUSED st=%lu va=0x%lx "
@@ -256,11 +256,11 @@ uintptr_t orch_shm_pool_map_guest(int id, vspace_t *gv, uintptr_t base, size_t w
      * the strided slot is reusable by a later pool; a grow re-reserves bigger. */
     base += (uintptr_t)id * ORCH_SHM_MAX_FRAMES * PAGE_4K;
     reservation_t r = vspace_reserve_range_at(gv, (void *)base, p->nframes * PAGE_4K,
-                                              seL4_AllRights, 1);
+                                              sot_AllRights, 1);
     if (!r.res) { printf("[orch-shm] guest reserve @0x%lx failed\n", base); return 0; }
-    seL4_CPtr caps[ORCH_SHM_MAX_FRAMES];
+    sot_CPtr caps[ORCH_SHM_MAX_FRAMES];
     for (size_t i = 0; i < p->nframes; ++i) caps[i] = p->frames[i].cptr;
-    int err = vspace_map_pages_at_vaddr(gv, caps, NULL, (void *)base, p->nframes, seL4_PageBits, r);
+    int err = vspace_map_pages_at_vaddr(gv, caps, NULL, (void *)base, p->nframes, sot_PageBits, r);
     if (err) { printf("[orch-shm] guest map @0x%lx err=%d\n", base, err); vspace_free_reservation(gv, r); return 0; }
     p->gvs = gv; p->gbase = base; p->gres = r; p->gmapped = 1;   /* M4 · for clean free */
     return base;
@@ -268,7 +268,7 @@ uintptr_t orch_shm_pool_map_guest(int id, vspace_t *gv, uintptr_t base, size_t w
 
 /* §5f step 2 · SEND the frames instead of mapping them.
  *
- * The old function took the compositor's PML4 and called sel4utils_map_page into
+ * The old function took the compositor's PML4 and called sotutils_map_page into
  * someone else's address space. That cap -- the power to map anything anywhere
  * in the compositor, which seL4 x86 has no narrower form of -- is the whole of
  * §5f. Here orch sends each RO frame cap over the endpoint it already holds and
@@ -288,7 +288,7 @@ uintptr_t orch_shm_pool_map_guest(int id, vspace_t *gv, uintptr_t base, size_t w
  * is that orch no longer knows anything about that address space beyond the
  * contract. Returns 0 on any failure -- the caller then forwards create_pool
  * raw, which the compositor already handles as an unmappable pool. */
-uintptr_t orch_shm_pool_send_to_compositor(int id, seL4_CPtr wl_ep)
+uintptr_t orch_shm_pool_send_to_compositor(int id, sot_CPtr wl_ep)
 {
     if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used || wl_ep == 0) return 0;
     struct shm_pool *p = &g_pools[id];
@@ -298,15 +298,15 @@ uintptr_t orch_shm_pool_send_to_compositor(int id, seL4_CPtr wl_ep)
         return 0;
     }
     for (size_t i = 0; i < p->nframes; ++i) {
-        seL4_SetMR(0, WL_CTL_POOL_FRAME);
-        seL4_SetMR(1, (seL4_Word)id);
-        seL4_SetMR(2, (seL4_Word)i);
-        seL4_SetMR(3, (seL4_Word)p->nframes);
-        seL4_SetCap(0, p->copies[i]);
-        seL4_MessageInfo_t r = seL4_Call(wl_ep, seL4_MessageInfo_new(0, 0, 1, 4));
-        seL4_Word st  = seL4_MessageInfo_get_label(r);
-        seL4_Word rw  = seL4_MessageInfo_get_length(r);
-        uintptr_t got = rw >= 1 ? (uintptr_t)seL4_GetMR(0) : 0;
+        sot_SetMR(0, WL_CTL_POOL_FRAME);
+        sot_SetMR(1, (sot_Word)id);
+        sot_SetMR(2, (sot_Word)i);
+        sot_SetMR(3, (sot_Word)p->nframes);
+        sot_SetCap(0, p->copies[i]);
+        sot_MessageInfo_t r = sot_Call(wl_ep, sot_MessageInfo_new(0, 0, 1, 4));
+        sot_Word st  = sot_MessageInfo_get_label(r);
+        sot_Word rw  = sot_MessageInfo_get_length(r);
+        uintptr_t got = rw >= 1 ? (uintptr_t)sot_GetMR(0) : 0;
         uintptr_t want = WL_POOL_VA(id) + (uintptr_t)i * PAGE_4K;
         /* The label alone is not enough. If the cap fails to transfer the
          * message becomes an ordinary wire frame to the compositor, and MR0=1
@@ -341,7 +341,7 @@ static void orch_shm_pool_free(int id)
     /* 1) guest: unmap the RW originals (NULL vka = unmap only, don't free the
      *    frame objects — we free them below) + drop the reservation. */
     if (p->gmapped && p->gvs) {
-        vspace_unmap_pages(p->gvs, (void *)p->gbase, p->nframes, seL4_PageBits, NULL);
+        vspace_unmap_pages(p->gvs, (void *)p->gbase, p->nframes, sot_PageBits, NULL);
         vspace_free_reservation(p->gvs, p->gres);
     }
     /* 2a) §5f · THE COMPOSITOR HAS TO DELETE ITS OWN CAPS, and this is not a
@@ -357,20 +357,20 @@ static void orch_shm_pool_free(int id)
      *     Synchronous on purpose: the frames must not go back to the allocator
      *     until the compositor says its mappings are gone. orch already Calls
      *     this endpoint on every wire message, so no new liveness dependency. */
-    extern seL4_CPtr orch_wayland_ctl_ep(void);
-    seL4_CPtr ctl = orch_wayland_ctl_ep();
+    extern sot_CPtr orch_wayland_ctl_ep(void);
+    sot_CPtr ctl = orch_wayland_ctl_ep();
     if (p->cmapped && ctl != 0) {
-        seL4_SetMR(0, WL_CTL_POOL_DROP);
-        seL4_SetMR(1, (seL4_Word)id);
-        seL4_SetMR(2, (seL4_Word)p->nframes);
-        seL4_MessageInfo_t r = seL4_Call(ctl, seL4_MessageInfo_new(0, 0, 0, 3));
-        seL4_Word st = seL4_MessageInfo_get_label(r);
-        if (st != 0 || seL4_MessageInfo_get_length(r) != WL_CTL_REPLY_WORDS)
+        sot_SetMR(0, WL_CTL_POOL_DROP);
+        sot_SetMR(1, (sot_Word)id);
+        sot_SetMR(2, (sot_Word)p->nframes);
+        sot_MessageInfo_t r = sot_Call(ctl, sot_MessageInfo_new(0, 0, 0, 3));
+        sot_Word st = sot_MessageInfo_get_label(r);
+        if (st != 0 || sot_MessageInfo_get_length(r) != WL_CTL_REPLY_WORDS)
             printf("[orch-shm] pool id=%d · compositor DROP refused st=%lu · "
                    "its mappings outlive the frames\n", id, (unsigned long)st);
     }
 
-    /* 2) compositor: unmap the RO copies (raw sel4utils_map_page mappings), then
+    /* 2) compositor: unmap the RO copies (raw sotutils_map_page mappings), then
      *    delete the copy caps + free their cslots. */
     for (size_t i = 0; i < p->nframes; ++i) {
         if (!p->copies[i]) continue;

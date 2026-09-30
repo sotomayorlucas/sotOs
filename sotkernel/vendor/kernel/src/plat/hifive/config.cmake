@@ -5,10 +5,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 
-declare_platform(hifive KernelPlatformHifive PLAT_HIFIVE KernelSel4ArchRiscV64)
+declare_platform(hifive KernelPlatformHifive PLAT_HIFIVE KernelSotArchRiscV64)
 
 if(KernelPlatformHifive)
-    declare_seL4_arch(riscv64)
+    declare_sot_arch(riscv64)
     config_set(KernelRiscVPlatform RISCV_PLAT "hifive")
     config_set(KernelPlatformFirstHartID FIRST_HART_ID 1)
     config_set(KernelOpenSBIPlatform OPENSBI_PLATFORM "generic")

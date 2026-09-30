@@ -312,12 +312,12 @@ endif()
 # Los modulos PORTABLES de daVE (sin dependencias de seL4) se compilan aqui
 # ademas de en sus pruebas de host, para que no se separen: un archivo que solo
 # construye el test de host se rompe en el build real sin que nadie lo note.
-# mapper_sel4.c es el unico que toca seL4.
+# mapper_sot.c es el unico que toca seL4.
 set(DAVE_SOURCES
     ${CMAKE_SOURCE_DIR}/dave/pe/pe.c
     ${CMAKE_SOURCE_DIR}/dave/vm/map_plan.c
     ${CMAKE_SOURCE_DIR}/dave/vm/mapper.c
-    ${CMAKE_SOURCE_DIR}/dave/vm/mapper_sel4.c
+    ${CMAKE_SOURCE_DIR}/dave/vm/mapper_sot.c
     ${CMAKE_SOURCE_DIR}/dave/handle/handle_table.c
     ${CMAKE_SOURCE_DIR}/dave/nt_table.c
     ${CMAKE_SOURCE_DIR}/dave/nt_thunks.c
@@ -447,15 +447,15 @@ target_link_libraries(sotOs-lucas
     sotos-sotfs
     sotos-sotguard
     sotos-sottrace
-    sel4
+    sotapi
     muslc
-    sel4muslcsys
-    sel4platsupport
-    sel4simple
-    sel4allocman
-    sel4vka
-    sel4utils
-    sel4debug
+    sotmuslcsys
+    sotplatsupport
+    sotsimple
+    sotallocman
+    sotvka
+    sotutils
+    sotdebug
     utils
     cpio
     sotos-sotguard      # SG-FS Phase 2 · sotGuard event bus producers

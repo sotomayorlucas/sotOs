@@ -189,7 +189,7 @@ block mdb_node {
 --   - IsCall
 --   - IPCBadge
 --   - Fault
---     - seL4_FaultType
+--     - sot_FaultType
 --     * CapFault
 --       - Address
 --       - InReceivePhase
@@ -267,7 +267,7 @@ block NullFault {
     padding               64
 
     padding               60
-    field seL4_FaultType  4
+    field sot_FaultType  4
 }
 
 block CapFault {
@@ -275,14 +275,14 @@ block CapFault {
 
     field inReceivePhase  1
     padding               59
-    field seL4_FaultType  4
+    field sot_FaultType  4
 }
 
 block UnknownSyscall {
     field syscallNumber   64
 
     padding               60
-    field seL4_FaultType  4
+    field sot_FaultType  4
 }
 
 block UserException {
@@ -290,7 +290,7 @@ block UserException {
 
     field number          32
     field code            28
-    field seL4_FaultType  4
+    field sot_FaultType  4
 }
 
 #ifdef CONFIG_HARDWARE_DEBUG_API
@@ -304,7 +304,7 @@ block DebugException {
     -- So we just use 4 bits to cater for both.
     field breakpointNumber   4
     field exceptionReason    4
-    field seL4_FaultType     4
+    field sot_FaultType     4
 }
 #endif
 
@@ -312,7 +312,7 @@ block DebugException {
 block Timeout {
     field badge           64
     padding               60
-    field seL4_FaultType  4
+    field sot_FaultType  4
 }
 #endif
 

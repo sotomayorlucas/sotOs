@@ -133,13 +133,13 @@
 #define LX_SYS_accept4      288
 
 /* L3b-T2: anomaly returned by lucas_sys_wait4 when it parks the caller.
- * orch_fault_loop sees this and skips seL4_Reply (the wakeup path sends
+ * orch_fault_loop sees this and skips sot_Reply (the wakeup path sends
  * to the saved reply cap when the child exits). */
 #define LUCAS_WAIT4_DEFERRED    ((int64_t)INT64_MIN)
 
 /* L3b-T3: anomaly returned by lucas_sys_execve when the handler has already
  * set up fresh registers via TCB_WriteRegisters.  The fault loop must call
- * seL4_Reply (to unblock the client's syscall entry) but must NOT touch the
+ * sot_Reply (to unblock the client's syscall entry) but must NOT touch the
  * registers (rax/rip), because the new image starts at entry directly.
  * Distinct from LUCAS_WAIT4_DEFERRED which suppresses Reply entirely. */
 #define LUCAS_EXEC_REPLY_RAW    ((int64_t)(INT64_MIN + 1))

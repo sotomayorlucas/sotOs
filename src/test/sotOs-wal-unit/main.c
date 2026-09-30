@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <sotfs/wal.h>
 #include <sotfs/crc64.h>
 
@@ -64,5 +64,5 @@ int main(int argc, char *argv[]) {
     if (rc) return 1;
 
     printf("[wal-unit] ALL PASS\n");
-    while (1) seL4_Yield();
+    while (1) sot_Yield();
 }

@@ -33,7 +33,7 @@
 
 #include <stdio.h>
 #include <string.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <sotfs/wal.h>
 #include <sotfs/graph.h>
 #include <orch/proto.h>
@@ -92,14 +92,14 @@ int orch_simreboot_cascade(void)
 
     /* Phase 2 · suspend Path D children.
      *
-     * Scope-reduced: orch cannot seL4_TCB_Suspend its peers · those
+     * Scope-reduced: orch cannot sot_TCB_Suspend its peers · those
      * TCB caps live in root's CSpace.  A full PR 7 would route an IPC
      * to root here.  For now we yield once so any in-flight peer IPC
      * completes (a courteous "drain" before the conceptual teardown). */
     printf("[root] simreboot · phase 2/5 · suspend Path D children\n");
-    seL4_Yield();
+    sot_Yield();
 
-    /* Phase 3 · free seL4 objects (sel4utils_destroy_process per child).
+    /* Phase 3 · free seL4 objects (sotutils_destroy_process per child).
      * Scope-reduced: same root-ownership constraint as Phase 2. */
     printf("[root] simreboot · phase 3/5 · free seL4 objects\n");
 

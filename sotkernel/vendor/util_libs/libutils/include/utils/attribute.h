@@ -85,9 +85,9 @@
 #define RETURNS_NONNULL /* ignored */
 #endif
 
-/* A special case for libsel4 so we can avoid depending on this library.
+/* A special case for libsotapi so we can avoid depending on this library.
  * If any other library is caught doing this it will be immolated. */
-#ifndef __LIBSEL4_MACROS_H
+#ifndef __LIBSOT_MACROS_H
 #define PURE         __attribute__((__pure__))
 #define CONST        __attribute__((__const__))
-#endif /* __LIBSEL4_MACROS_H */
+#endif /* __LIBSOT_MACROS_H */

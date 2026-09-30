@@ -7,7 +7,7 @@
 #include <config.h>
 #include <types.h>
 #include <api/failures.h>
-#include <sel4/constants.h>
+#include <sotapi/constants.h>
 #include <machine/registerset.h>
 #include <object/structures.h>
 #include <arch/machine.h>

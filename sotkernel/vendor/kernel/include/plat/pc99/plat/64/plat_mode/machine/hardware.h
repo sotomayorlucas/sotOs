@@ -105,7 +105,7 @@
  * of the page directory that is only otherwise used for the kernel
  * device page table. */
 #ifdef CONFIG_KERNEL_LOG_BUFFER
-#define KS_LOG_PPTR (KDEV_BASE + BIT(seL4_LargePageBits))
+#define KS_LOG_PPTR (KDEV_BASE + BIT(sot_LargePageBits))
 #endif
 
 #ifndef __ASSEMBLER__

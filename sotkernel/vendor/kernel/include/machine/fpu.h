@@ -29,7 +29,7 @@ static inline bool_t nativeThreadUsingFPU(tcb_t *thread)
 
 static inline void FORCE_INLINE lazyFPURestore(tcb_t *thread)
 {
-    if (thread->tcbFlags & seL4_TCBFlag_fpuDisabled) {
+    if (thread->tcbFlags & sot_TCBFlag_fpuDisabled) {
         disableFpu();
     } else if (nativeThreadUsingFPU(thread)) {
         enableFpu();

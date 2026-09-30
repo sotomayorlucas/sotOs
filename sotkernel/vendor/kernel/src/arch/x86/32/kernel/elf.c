@@ -48,7 +48,7 @@ BOOT_CODE v_region_t elf_getMemoryBounds(Elf32_Header_t *elfFile)
     return elf_reg;
 }
 
-BOOT_CODE void elf_load(Elf32_Header_t *elfFile, seL4_Word offset)
+BOOT_CODE void elf_load(Elf32_Header_t *elfFile, sot_Word offset)
 {
     Elf32_Phdr_t *phdr = (Elf32_Phdr_t *)((paddr_t)elfFile + elfFile->e_phoff);
     paddr_t       src;

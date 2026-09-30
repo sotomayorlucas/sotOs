@@ -38,7 +38,7 @@ set_property(
            user_data_C
            user_data_device_C)
 
-# These options are now set in seL4Config.cmake
+# These options are now set in sotConfig.cmake
 if(DEFINED CALLED_declare_default_headers)
   # calculate the irq cnode size based on MAX_NUM_IRQ
   if("${KernelArch}" STREQUAL "riscv")
@@ -98,7 +98,7 @@ config_string(
   ROOT_CNODE_SIZE_BITS
   "Root CNode Size (2^n slots) \
     The acceptable range is 8-27 and 7-26, for 32-bit and 64-bit respectively. \
-    The root CNode needs at least enough space to contain seL4_NumInitialCaps \
+    The root CNode needs at least enough space to contain sot_NumInitialCaps \
     plus enough room for all the Untyped Caps."
   DEFAULT 12
   UNQUOTE)
@@ -130,7 +130,7 @@ config_string(KernelMaxNumBootinfoUntypedCaps MAX_NUM_BOOTINFO_UNTYPED_CAPS
 config_option(KernelFastpath FASTPATH "Enable IPC fastpath" DEFAULT ON)
 
 config_option(KernelExceptionFastpath EXCEPTION_FASTPATH "Enable exception fastpath" DEFAULT OFF
-              DEPENDS "NOT KernelVerificationBuild; KernelSel4ArchAarch64")
+              DEPENDS "NOT KernelVerificationBuild; KernelSotArchAarch64")
 
 config_string(KernelNumDomains NUM_DOMAINS "The number of scheduler domains in the system" DEFAULT 1
               UNQUOTE)
@@ -141,7 +141,7 @@ config_string(
 
 config_option(
   KernelSignalFastpath SIGNAL_FASTPATH "Enable notification signal fastpath" DEFAULT OFF
-  DEPENDS "KernelIsMCS; KernelFastpath; KernelSel4ArchAarch64; NOT KernelVerificationBuild"
+  DEPENDS "KernelIsMCS; KernelFastpath; KernelSotArchAarch64; NOT KernelVerificationBuild"
   DEFAULT_DISABLED OFF)
 
 config_string(KernelNumPriorities NUM_PRIORITIES
@@ -455,7 +455,7 @@ if(DEFINED KernelDTSList AND (NOT "${KernelDTSList}" STREQUAL ""))
         ${PYTHON3} "${HARDWARE_GEN_PATH}" --dtb "${KernelDTBPath}" --compat-strings
         --compat-strings-out "${compatibility_outfile}" --c-header --header-out "${device_dest}"
         --hardware-config "${config_file}" --hardware-schema "${config_schema}" --yaml --yaml-out
-        "${platform_yaml}" --sel4arch "${KernelSel4Arch}" --addrspace-max "${KernelPaddrUserTop}"
+        "${platform_yaml}" --sotarch "${KernelSotArch}" --addrspace-max "${KernelPaddrUserTop}"
         --json --json-out "${platform_json}" --kernel-config-flags
         "CONFIG_PRINTING=${KernelPrinting}"
         "CONFIG_ARM_HYPERVISOR_SUPPORT=${KernelArmHypervisorSupport}"

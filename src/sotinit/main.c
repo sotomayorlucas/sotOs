@@ -16,7 +16,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <sotinit/proto.h>
 #include <sotinit/unit.h>
 #include <sotos/audit_ipc.h>
@@ -25,7 +25,7 @@
  * Defined here (not in launcher.c) so the launcher TU can be linked into
  * the future sotinit-unit test ELF without dragging the main entry point
  * along.  launcher.c declares it `extern`. */
-seL4_CPtr g_procd_listen_ep = 0;
+sot_CPtr g_procd_listen_ep = 0;
 
 extern int sotinit_activate_service(unit_t *u);
 
@@ -43,7 +43,7 @@ extern sotinit_reply_t sotinit_handle_stop(const sotinit_request_t *req);
  * per-unit 500 ms TSC backoff to bound crash loops. */
 extern void sotinit_on_proc_exited(uint32_t procd_slot, int32_t exit_code);
 
-/* PR 8 · timer-fire dispatch · sotcron seL4_Calls SOTINIT_OP_ACTIVATE with
+/* PR 8 · timer-fire dispatch · sotcron sot_Calls SOTINIT_OP_ACTIVATE with
  * the target unit name packed into MR(2..9).  Handler looks up the unit
  * in the registry and runs sotinit_activate_service · idempotent on
  * ACTIVE.  Defined in queries.c next to the operator-driven START/STOP
@@ -51,13 +51,13 @@ extern void sotinit_on_proc_exited(uint32_t procd_slot, int32_t exit_code);
 extern sotinit_reply_t sotinit_handle_activate(const sotinit_request_t *req);
 
 int main(int argc, char *argv[]) {
-    seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
-    g_procd_listen_ep   = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
+    sot_CPtr listen_ep = (argc > 1) ? (sot_CPtr)atol(argv[1]) : 0;
+    g_procd_listen_ep   = (argc > 2) ? (sot_CPtr)atol(argv[2]) : 0;
     printf("[sotinit] alive · ep=%lu procd_ep=%lu\n",
            (unsigned long)listen_ep, (unsigned long)g_procd_listen_ep);
 
     /*  · F_persistence PR 5 · wire the audit-emit EP captured from argv[3]
-     * into audit_ipc.c.  After this call, sotos_audit_emit seL4_Calls the
+     * into audit_ipc.c.  After this call, sotos_audit_emit sot_Calls the
      * orch dispatcher (ORCH_OP_AUDIT_APPEND) so events land in the same
      * anomaly-log ring sotShell queries.  When argv[3] is 0 (root could
      * not mint), set_ep is still called · sotos_audit_emit detects the
@@ -73,7 +73,7 @@ int main(int argc, char *argv[]) {
 
     /*  · PR 7 · sotfs scan for F_persistence-tagged unit files.  Walks
      * a hardcoded path list (the simulated_attacker Stage 7 demo installs
-     * /etc/systemd/system/backdoor.{service,timer}) and seL4_Calls
+     * /etc/systemd/system/backdoor.{service,timer}) and sot_Calls
      * orch's ORCH_OP_F_PERSIST_STAT op to query each path's inode flag.
      * Tagged hits become stub LOADED units with UNIT_FLAG_F_PERSISTENCE
      * set · PR 8 wires the activate-side skip so they never reach procd.
@@ -139,27 +139,27 @@ int main(int argc, char *argv[]) {
     printf("[sotinit] listen loop entering · ep=%lu\n",
            (unsigned long)listen_ep);
     while (1) {
-        seL4_Word badge = 0;
-        seL4_MessageInfo_t info = seL4_Recv(listen_ep, &badge);
-        seL4_Word op = seL4_GetMR(0);
+        sot_Word badge = 0;
+        sot_MessageInfo_t info = sot_Recv(listen_ep, &badge);
+        sot_Word op = sot_GetMR(0);
         (void)info;
 
         sotinit_request_t req = {0};
         req.op    = (uint32_t)op;
-        req.arg32 = (uint32_t)seL4_GetMR(1);
+        req.arg32 = (uint32_t)sot_GetMR(1);
         /* Read name (64 chars = 8 MRs from MR(2..9)). */
         for (int i = 0; i < 8; i++) {
-            ((uint64_t *)req.name)[i] = (uint64_t)seL4_GetMR(2 + i);
+            ((uint64_t *)req.name)[i] = (uint64_t)sot_GetMR(2 + i);
         }
 
         /* PR 6 · SOTINIT_OP_PROC_EXITED is a one-way NBSend from orch ·
          * orch's procd-event drain forwards each PROCD_EV_PROC_EXITED
-         * with MR(1)=procd slot, MR(2)=exit_code.  We MUST NOT seL4_Reply
-         * here · orch did not seL4_Call so there is no Reply cap waiting.
+         * with MR(1)=procd slot, MR(2)=exit_code.  We MUST NOT sot_Reply
+         * here · orch did not sot_Call so there is no Reply cap waiting.
          * Skip the reply path entirely for this opcode. */
         if (op == SOTINIT_OP_PROC_EXITED) {
-            uint32_t slot      = (uint32_t)seL4_GetMR(1);
-            int32_t  exit_code = (int32_t)seL4_GetMR(2);
+            uint32_t slot      = (uint32_t)sot_GetMR(1);
+            int32_t  exit_code = (int32_t)sot_GetMR(2);
             sotinit_on_proc_exited(slot, exit_code);
             continue;
         }
@@ -174,10 +174,10 @@ int main(int argc, char *argv[]) {
             default:
                 r.result = -38;
         }
-        seL4_SetMR(0, (seL4_Word)r.result);
-        seL4_SetMR(1, (seL4_Word)r.state);
-        seL4_SetMR(2, (seL4_Word)r.procd_slot);
-        seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 3));
+        sot_SetMR(0, (sot_Word)r.result);
+        sot_SetMR(1, (sot_Word)r.state);
+        sot_SetMR(2, (sot_Word)r.procd_slot);
+        sot_Reply(sot_MessageInfo_new(0, 0, 0, 3));
     }
     return 0;
 }

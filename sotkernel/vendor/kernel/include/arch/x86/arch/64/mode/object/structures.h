@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include <sel4/macros.h>
+#include <sotapi/macros.h>
 /* x86-64 specific object types */
 /* sysexitq (64-bit) user code = cs + 32, user data = cs + 40.
  * sysexit user code = cs + 16, user data = cs + 24, so we need to arrange
@@ -58,16 +58,16 @@ compile_assert(uint64_t_size_64,
 
 #define X86_KERNEL_VSPACE_ROOT x64KSKernelPML4
 
-#define PML4E_SIZE_BITS seL4_PML4EntryBits
-#define PML4_INDEX_BITS seL4_PML4IndexBits
-#define PDPTE_SIZE_BITS seL4_PDPTEntryBits
-#define PDPT_INDEX_BITS seL4_PDPTIndexBits
-#define PDE_SIZE_BITS   seL4_PageDirEntryBits
-#define PD_INDEX_BITS   seL4_PageDirIndexBits
-#define PTE_SIZE_BITS   seL4_PageTableEntryBits
-#define PT_INDEX_BITS   seL4_PageTableIndexBits
+#define PML4E_SIZE_BITS sot_PML4EntryBits
+#define PML4_INDEX_BITS sot_PML4IndexBits
+#define PDPTE_SIZE_BITS sot_PDPTEntryBits
+#define PDPT_INDEX_BITS sot_PDPTIndexBits
+#define PDE_SIZE_BITS   sot_PageDirEntryBits
+#define PD_INDEX_BITS   sot_PageDirIndexBits
+#define PTE_SIZE_BITS   sot_PageTableEntryBits
+#define PT_INDEX_BITS   sot_PageTableIndexBits
 
-#define PT_INDEX_OFFSET (seL4_PageBits)
+#define PT_INDEX_OFFSET (sot_PageBits)
 #define PD_INDEX_OFFSET (PT_INDEX_OFFSET + PT_INDEX_BITS)
 #define PDPT_INDEX_OFFSET (PD_INDEX_OFFSET + PD_INDEX_BITS)
 #define PML4_INDEX_OFFSET (PDPT_INDEX_OFFSET + PDPT_INDEX_BITS)
@@ -160,10 +160,10 @@ static inline word_t CONST cap_get_modeCapSizeBits(cap_t cap)
 
     switch (ctag) {
     case cap_pml4_cap:
-        return seL4_PML4Bits;
+        return sot_PML4Bits;
 
     case cap_pdpt_cap:
-        return seL4_PDPTBits;
+        return sot_PDPTBits;
 
     default:
         return 0;

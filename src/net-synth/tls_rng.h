@@ -22,7 +22,7 @@
 #include <stdint.h>
 
 /* Seed the CSPRNG from orch's entropy service.  `orch_ep` is the badged orch
- * callback endpoint (seL4_CPtr, taken as unsigned long so this header stays
+ * callback endpoint (sot_CPtr, taken as unsigned long so this header stays
  * free of the seL4 headers — the two are the same width on x86_64).
  *
  * Returns 0 on success, -1 if orch refused (no hardware-backed pool), the
@@ -30,7 +30,7 @@
 int  tls_rng_seed_from_orch(unsigned long orch_ep);
 
 /* 1 once seeding has succeeded.  PURE — never performs IPC, so it is safe to
- * call from anywhere, including between a seL4_Recv() and the seL4_GetMR()
+ * call from anywhere, including between a sot_Recv() and the sot_GetMR()
  * reads that decode the received message.  Entry points that key a session
  * MUST consult this and refuse service when it returns 0. */
 int  tls_rng_ready(void);

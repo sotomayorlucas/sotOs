@@ -22,7 +22,7 @@
 #include <plat/machine/devices.h>
 #include <plat/machine/pic.h>
 #include <plat/machine/ioapic.h>
-#include <sel4/arch/bootinfo_types.h>
+#include <sotapi/arch/bootinfo_types.h>
 
 /* addresses defined in linker script */
 /* need a fake array to get the pointer from the linker script */
@@ -561,12 +561,12 @@ static BOOT_CODE bool_t try_boot_sys_mbi1(
             return false;
         }
         uint32_t multiboot_mmap_length = mbi->part2.mmap_length;
-        if (multiboot_mmap_length > (SEL4_MULTIBOOT_MAX_MMAP_ENTRIES * sizeof(seL4_X86_mb_mmap_t))) {
+        if (multiboot_mmap_length > (SOT_MULTIBOOT_MAX_MMAP_ENTRIES * sizeof(sot_X86_mb_mmap_t))) {
             printf("Warning: Multiboot has reported more memory map entries, %zd, "
                    "than the max amount that will be passed in the bootinfo, %d. "
                    "These extra regions will still be turned into untyped caps.",
-                   multiboot_mmap_length / sizeof(seL4_X86_mb_mmap_t), SEL4_MULTIBOOT_MAX_MMAP_ENTRIES);
-            multiboot_mmap_length = SEL4_MULTIBOOT_MAX_MMAP_ENTRIES * sizeof(seL4_X86_mb_mmap_t);
+                   multiboot_mmap_length / sizeof(sot_X86_mb_mmap_t), SOT_MULTIBOOT_MAX_MMAP_ENTRIES);
+            multiboot_mmap_length = SOT_MULTIBOOT_MAX_MMAP_ENTRIES * sizeof(sot_X86_mb_mmap_t);
         }
         memcpy(&boot_state.mb_mmap_info.mmap, (void *)(word_t)mbi->part2.mmap_addr, multiboot_mmap_length);
         boot_state.mb_mmap_info.mmap_length = multiboot_mmap_length;
@@ -585,8 +585,8 @@ static BOOT_CODE bool_t try_boot_sys_mbi1(
         boot_state.vbe_info.vbeMode = -1;
         printf("Multiboot gave us no video information\n");
     } else {
-        boot_state.vbe_info.vbeInfoBlock = *(seL4_VBEInfoBlock_t *)(seL4_Word)mbi->part2.vbe_control_info;
-        boot_state.vbe_info.vbeModeInfoBlock = *(seL4_VBEModeInfoBlock_t *)(seL4_Word)mbi->part2.vbe_mode_info;
+        boot_state.vbe_info.vbeInfoBlock = *(sot_VBEInfoBlock_t *)(sot_Word)mbi->part2.vbe_control_info;
+        boot_state.vbe_info.vbeModeInfoBlock = *(sot_VBEModeInfoBlock_t *)(sot_Word)mbi->part2.vbe_mode_info;
         boot_state.vbe_info.vbeMode = mbi->part2.vbe_mode;
         printf("Got VBE info in multiboot. Current video mode is %d\n", mbi->part2.vbe_mode);
         boot_state.vbe_info.vbeInterfaceSeg = mbi->part2.vbe_interface_seg;

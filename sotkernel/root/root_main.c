@@ -667,7 +667,7 @@ sc_server(void)
 }
 
 static void
-seL4_shaped(void)
+sot_shaped(void)
 {
 	struct sot_msg m = { .w = { 99, 99, 99, 99 } };
 
@@ -815,7 +815,7 @@ _start_c(const struct sot_bootinfo *bi)
 	processes();
 	long_ipc();
 	io_tests();
-	seL4_shaped();
+	sot_shaped();
 	tcb_control();
 	sot_puts("root: kernel objects ok, ");
 	sot_puthex(checks);

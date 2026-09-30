@@ -227,7 +227,7 @@ void VISIBLE NORETURN restore_user_context(void)
             :
             : [stack_top] "r"(&(kernel_stack_alloc[CURRENT_CPU_INDEX()][BIT(CONFIG_KERNEL_STACK_BITS)])),
             [syscall] "i"(0), /* syscall is unused for irq path */
-            [irq] "r"((seL4_Word)irq)
+            [irq] "r"((sot_Word)irq)
             : "memory");
         UNREACHABLE();
     }
@@ -274,7 +274,7 @@ void VISIBLE NORETURN restore_user_context(void)
      * El marco de iretq SI lleva CS, y es el unico camino que puede
      * devolverle al hilo el segmento en el que estaba. */
     if (likely(cur_thread->tcbArch.tcbContext.registers[Error] == -1) &&
-        !(cur_thread->tcbFlags & seL4_TCBFlag_compat32) &&
+        !(cur_thread->tcbFlags & sot_TCBFlag_compat32) &&
         (!config_set(CONFIG_SYSENTER) || !config_set(CONFIG_HARDWARE_DEBUG_API)
          || ((cur_thread->tcbArch.tcbContext.registers[FLAGS] & FLAGS_TF) == 0))) {
         if (config_set(CONFIG_KERNEL_SKIM_WINDOW)) {
@@ -420,7 +420,7 @@ void VISIBLE NORETURN restore_user_context(void)
          * BASE SALE DEL DESCRIPTOR, NO DEL MSR.
          *
          * En modo largo, `fs:` usa la base de 64 bits del MSR FSBASE y el
-         * selector no importa — por eso `seL4_TCB_SetTLSBase` alcanza.  En
+         * selector no importa — por eso `sot_TCB_SetTLSBase` alcanza.  En
          * modo COMPATIBILIDAD el procesador vuelve a la regla de siempre: la
          * base sale del descriptor del selector cargado, y con un selector
          * NULO cualquier acceso `fs:` dispara #GP.
@@ -434,7 +434,7 @@ void VISIBLE NORETURN restore_user_context(void)
          * selector cuyo descriptor tiene la base del TEB.  Aqui se reprograma
          * GDT_FS con la base del hilo en cada vuelta a usuario.  Es barato
          * —dos escrituras a memoria— y solo ocurre para los hilos marcados. */
-        if (cur_thread->tcbFlags & seL4_TCBFlag_compat32) {
+        if (cur_thread->tcbFlags & sot_TCBFlag_compat32) {
             uint32_t b32 = (uint32_t)getRegister(cur_thread, FS_BASE);
             gdt_entry_t *gdt = x86KSGlobalState[CURRENT_CPU_INDEX()].x86KSgdt;
             gdt[GDT_FS] = gdt_entry_gdt_data_up_new(
@@ -454,21 +454,21 @@ void VISIBLE NORETURN restore_user_context(void)
         }
         irqstack[1] = getRegister(cur_thread, NextIP);
         /* sotOs · daVE Hito 7 · el CS sale de la BANDERA, no del arreglo de
-         * registros.  `seL4_UserContext` no expone CS —el kernel lo pone— asi
+         * registros.  `sot_UserContext` no expone CS —el kernel lo pone— asi
          * que la unica forma de que un servidor raiz pida modo compatibilidad
          * es una bandera de TCB, igual que ADR-006 hizo con linuxABI.
          *
          * Derivarlo aqui y no guardarlo en `registers[CS]` es a proposito: si
-         * estuviera en los dos sitios, un `seL4_TCB_WriteRegisters` que no
+         * estuviera en los dos sitios, un `sot_TCB_WriteRegisters` que no
          * supiera de esto devolveria el hilo a 64 bits sin decirlo. */
-        irqstack[2] = (cur_thread->tcbFlags & seL4_TCBFlag_compat32)
+        irqstack[2] = (cur_thread->tcbFlags & sot_TCBFlag_compat32)
                       ? SEL_CS_3_32 : getRegister(cur_thread, CS);
         irqstack[3] = getRegister(cur_thread, FLAGS);
         irqstack[4] = getRegister(cur_thread, RSP);
         /* La PILA tambien · `pusha` moria con #SS por la misma razon que el
          * `mov` moria con #GP: el descriptor de datos de 64 bits es
          * expand-down. */
-        irqstack[5] = (cur_thread->tcbFlags & seL4_TCBFlag_compat32)
+        irqstack[5] = (cur_thread->tcbFlags & sot_TCBFlag_compat32)
                       ? SEL_DS_3_32 : getRegister(cur_thread, SS);
         asm volatile(
             /* sotOs · daVE Hito 7 · DS y ES, Y ANTES DE LOS POPS.
@@ -551,7 +551,7 @@ void VISIBLE NORETURN restore_user_context(void)
             : "r"(&cur_thread->tcbArch.tcbContext.registers[RDI])
             /* Para un hilo de compatibilidad, el dato que CRECE HACIA ARRIBA;
              * para los demas, el de siempre (que en modo largo es inerte). */
-            , [uds] "r"((word_t)((cur_thread->tcbFlags & seL4_TCBFlag_compat32)
+            , [uds] "r"((word_t)((cur_thread->tcbFlags & sot_TCBFlag_compat32)
                                  ? SEL_DS_3_32 : SEL_DS_3))
 #if defined(ENABLE_SMP_SUPPORT) && defined(CONFIG_KERNEL_SKIM_WINDOW)
             , "c"(user_cr3)

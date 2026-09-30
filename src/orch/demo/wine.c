@@ -20,7 +20,7 @@ orch_handle_wine(orch_demo_context_t *demo, int baked, int pe_mode)
 	if (orch_program_load("wine", &elf, &sz, &src) != 0) {
 		printf(
 		    "[wine] `wine` loader not found in binstore · run tools/wine-stage.sh + rebuild · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 	printf("[wine] wine loader found via %s · %lu bytes\n", src, sz);
@@ -28,7 +28,7 @@ orch_handle_wine(orch_demo_context_t *demo, int baked, int pe_mode)
 	int p = 0;
 	if (demo->used[p]) {
 		printf("[wine] pool slot 0 busy · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 
@@ -102,7 +102,7 @@ orch_handle_wine(orch_demo_context_t *demo, int baked, int pe_mode)
 	    /*trusted=*/true);
 	if (rc != 0) {
 		printf("[wine] sotbox_spawn_into rc=%d · ABORT\n", rc);
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 	demo->used[p] = true;
@@ -113,7 +113,7 @@ orch_handle_wine(orch_demo_context_t *demo, int baked, int pe_mode)
 	    baked ? "PRE-BAKED (wineboot skipped · Track M1)"
 		  : "fresh (real wineboot path)");
 
-	seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 0));
+	sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
 
 	orch_fault_loop(orch_get_fault_ep());
 	printf("[wine] handler DONE alive=%d\n", sotbox_alive_count());

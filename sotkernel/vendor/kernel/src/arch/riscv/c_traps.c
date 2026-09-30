@@ -110,7 +110,7 @@ void VISIBLE NORETURN c_handle_exception(void)
 #ifdef CONFIG_DEBUG_BUILD
     if (read_sstatus() & SSTATUS_SPP) {
         printf("\n\nKERNEL ABORT (exception within s-mode)!\n");
-        printf("scause: 0x%"SEL4_PRIx_word", stval: 0x%"SEL4_PRIx_word"\n",
+        printf("scause: 0x%"SOT_PRIx_word", stval: 0x%"SOT_PRIx_word"\n",
                read_scause(), read_stval());
         halt();
     }

@@ -22,7 +22,7 @@
 
 /* Simple assertion macro: on failure, spins forever so a debugger can catch
  * it.  We do not have a printf here · we're a static library with no I/O
- * dependency.  Phase 2 can wire in seL4_DebugPutChar if desired. */
+ * dependency.  Phase 2 can wire in sot_DebugPutChar if desired. */
 #define SOTFS_ASSERT(cond)  \
     do {                    \
         if (!(cond)) {      \

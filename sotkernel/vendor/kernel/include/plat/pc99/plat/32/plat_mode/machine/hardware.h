@@ -57,11 +57,11 @@
 
 /* Calculate virtual address space reserved for TLB Bitmap. ROOT_ENTRIES
  * will be zero in the case where the bitmap is unused */
-#define TLBBITMAP_PD_RESERVED (TLBBITMAP_ROOT_ENTRIES * BIT(seL4_LargePageBits))
+#define TLBBITMAP_PD_RESERVED (TLBBITMAP_ROOT_ENTRIES * BIT(sot_LargePageBits))
 
 /* Calculate virtual address space reserved for dynamic log buffer mapping */
 #ifdef CONFIG_KERNEL_LOG_BUFFER
-#define LOGBUFFER_PD_RESERVED BIT(seL4_LargePageBits)
+#define LOGBUFFER_PD_RESERVED BIT(sot_LargePageBits)
 #else
 #define LOGBUFFER_PD_RESERVED UL_CONST(0)
 #endif

@@ -59,17 +59,17 @@
  * utspace_split gives us contiguous paddrs, then map them afterwards.
  * -------------------------------------------------------------------------
  */
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <stddef.h>
-#include <sel4utils/mapping.h>      /* sel4utils_map_page */
-#include <sel4utils/process.h>      /* SEL4UTILS_PD_SLOT */
+#include <sotutils/mapping.h>      /* sotutils_map_page */
+#include <sotutils/process.h>      /* SOTUTILS_PD_SLOT */
 #include <vka/vka.h>
 #include <vka/object.h>
 
-extern seL4_CPtr orch_io_cap_for_port(uint16_t port);
+extern sot_CPtr orch_io_cap_for_port(uint16_t port);
 extern vka_t    *orch_vka(void);
 
 /* Wall-clock reference for the request-completion timeout (see the poll loops).
@@ -102,10 +102,10 @@ uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t
       | ((uint32_t)off  & 0xFCu)
     );
     /* 0xCF8 and 0xCFC both live in the hi fragment · one cap covers the pair. */
-    seL4_CPtr cap = orch_io_cap_for_port(PCI_CONFIG_ADDRESS);
+    sot_CPtr cap = orch_io_cap_for_port(PCI_CONFIG_ADDRESS);
     if (cap == 0) return 0xFFFFFFFFu;
-    seL4_X86_IOPort_Out32(cap, PCI_CONFIG_ADDRESS, addr);
-    seL4_X86_IOPort_In32_t r = seL4_X86_IOPort_In32(cap, PCI_CONFIG_DATA);
+    sot_X86_IOPort_Out32(cap, PCI_CONFIG_ADDRESS, addr);
+    sot_X86_IOPort_In32_t r = sot_X86_IOPort_In32(cap, PCI_CONFIG_DATA);
     if (r.error) return 0xFFFFFFFFu;
     return r.result;
 }
@@ -178,7 +178,7 @@ uint32_t virtio_blk_bar0(void) { return g_virtio_blk.bar0; }
  *      and align(4096+518, 4096) = 0x2000)
  *
  * KEY: All frame vka_alloc_frame calls are done FIRST (in one batch),
- * THEN sel4utils_map_page is called.  This prevents PT-object allocations
+ * THEN sotutils_map_page is called.  This prevents PT-object allocations
  * from interleaving with frame allocations, maximising the chance that
  * utspace_split produces contiguous paddrs.
  * =========================================================================*/
@@ -215,21 +215,21 @@ static int g_virtio_inited = 0;
 static uint16_t g_iobase = 0;   /* BAR0 & ~3 */
 
 static void io_out8(uint16_t off, uint8_t v) {
-    seL4_X86_IOPort_Out8(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
+    sot_X86_IOPort_Out8(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
 }
 static void io_out16(uint16_t off, uint16_t v) {
-    seL4_X86_IOPort_Out16(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
+    sot_X86_IOPort_Out16(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
 }
 static void io_out32(uint16_t off, uint32_t v) {
-    seL4_X86_IOPort_Out32(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
+    sot_X86_IOPort_Out32(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
 }
 static uint8_t __attribute__((unused)) io_in8(uint16_t off) {
-    seL4_X86_IOPort_In8_t r = seL4_X86_IOPort_In8(orch_io_cap_for_port((uint16_t)(g_iobase + off)),
+    sot_X86_IOPort_In8_t r = sot_X86_IOPort_In8(orch_io_cap_for_port((uint16_t)(g_iobase + off)),
                                                     (uint16_t)(g_iobase + off));
     return r.error ? 0xFFu : (uint8_t)r.result;
 }
 static uint16_t io_in16(uint16_t off) {
-    seL4_X86_IOPort_In16_t r = seL4_X86_IOPort_In16(orch_io_cap_for_port((uint16_t)(g_iobase + off)),
+    sot_X86_IOPort_In16_t r = sot_X86_IOPort_In16(orch_io_cap_for_port((uint16_t)(g_iobase + off)),
                                                       (uint16_t)(g_iobase + off));
     return r.error ? 0xFFFFu : (uint16_t)r.result;
 }
@@ -309,13 +309,13 @@ int virtio_blk_init_queue(void)
      * keeping the paddrs contiguous (utspace_split carves from the same UT). */
     vka_t *vka = orch_vka();
     for (int i = 0; i < DMA_TOTAL_FRAMES; ++i) {
-        int err = vka_alloc_frame(vka, seL4_PageBits, &g_dma_objs[i]);
+        int err = vka_alloc_frame(vka, sot_PageBits, &g_dma_objs[i]);
         if (err) {
             printf("[virtio-blk] vka_alloc_frame[%d] failed (err=%d)\n", i, err);
             return -1;
         }
         /* Get physical address immediately (before any other allocs). */
-        seL4_X86_Page_GetAddress_t pa = seL4_X86_Page_GetAddress(g_dma_objs[i].cptr);
+        sot_X86_Page_GetAddress_t pa = sot_X86_Page_GetAddress(g_dma_objs[i].cptr);
         if (pa.error) {
             printf("[virtio-blk] Page_GetAddress[%d] failed (err=%d)\n", i, pa.error);
             return -1;
@@ -347,11 +347,11 @@ int virtio_blk_init_queue(void)
     for (int i = 0; i < DMA_TOTAL_FRAMES; ++i) {
         vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
         int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        int err = sel4utils_map_page(vka,
-                                      SEL4UTILS_PD_SLOT,
+        int err = sotutils_map_page(vka,
+                                      SOTUTILS_PD_SLOT,
                                       g_dma_objs[i].cptr,
                                       (void *)vaddr,
-                                      seL4_AllRights,
+                                      sot_AllRights,
                                       1 /* cacheable */,
                                       paging, &npaging);
         if (err) {

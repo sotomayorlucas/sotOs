@@ -1,15 +1,15 @@
 /* sotOs · sotinit audit_ipc · .  IPC to orch's audit-receive EP. */
 #include <stdint.h>
 #include <stdio.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 
 #include <sotos/audit_ipc.h>
 #include <orch/proto.h>
 
-static seL4_CPtr g_audit_ep = 0;
+static sot_CPtr g_audit_ep = 0;
 
 void sotos_audit_set_ep(uintptr_t ep_slot) {
-    g_audit_ep = (seL4_CPtr)ep_slot;
+    g_audit_ep = (sot_CPtr)ep_slot;
     printf("[sotinit] audit_ep set · slot=%lu\n", (unsigned long)g_audit_ep);
 }
 
@@ -23,10 +23,10 @@ void sotos_audit_emit(uint16_t kind, uint32_t slot, uint64_t arg0) {
                kind, slot, (unsigned long)arg0);
         return;
     }
-    seL4_SetMR(0, ORCH_OP_AUDIT_APPEND);
-    seL4_SetMR(1, ((uint64_t)kind) | (((uint64_t)slot) << 16));
-    seL4_SetMR(2, arg0);
-    seL4_SetMR(3, 0);
+    sot_SetMR(0, ORCH_OP_AUDIT_APPEND);
+    sot_SetMR(1, ((uint64_t)kind) | (((uint64_t)slot) << 16));
+    sot_SetMR(2, arg0);
+    sot_SetMR(3, 0);
     /* THE OP GOES IN THE LABEL, not only in MR0. It was label 0, and orch's
      * dispatcher reads the label -- where 0 means "the NBRecv found nothing".
      * So this Call would have been consumed by the idle branch and never
@@ -35,8 +35,8 @@ void sotos_audit_emit(uint16_t kind, uint32_t slot, uint64_t arg0) {
      * (launcher.c:139) and sotcron's scan path documents that it cannot call
      * here at all. MR0 keeps the op too, because the handler reads its payload
      * from MR1 onward and the wire format is documented that way. */
-    seL4_Call(g_audit_ep,
-              seL4_MessageInfo_new(ORCH_OP_AUDIT_APPEND, 0, 0, 4));
+    sot_Call(g_audit_ep,
+              sot_MessageInfo_new(ORCH_OP_AUDIT_APPEND, 0, 0, 4));
     printf("[sotinit] AUDIT kind=0x%02x slot=%u arg0=0x%lx\n",
            kind, slot, (unsigned long)arg0);
 }

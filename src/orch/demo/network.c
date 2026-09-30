@@ -59,11 +59,11 @@ orch_handle_egress_dns(orch_demo_context_t *demo)
 	    orch_program_load("dnsprobe", &elf, &sz, &src) != 0) {
 		printf(
 		    "[egress-dns] 'dnsprobe' not found in binstore/sotfs/CPIO · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 	printf("[egress-dns] dnsprobe found via %s · %lu bytes\n", src, sz);
-	seL4_Reply(seL4_MessageInfo_new(
+	sot_Reply(sot_MessageInfo_new(
 	    0, 0, 0, 0)); /* unblock sotShell · run the sequence below */
 
 	/* Tier-2 canary DNS is hermetic and completes without Internet access. */
@@ -97,11 +97,11 @@ orch_handle_egress_http(orch_demo_context_t *demo)
 	    orch_program_load("busybox", &e, &s, &sr) != 0) {
 		printf(
 		    "[egress-http] 'busybox' not found in binstore · ABORT\n");
-		seL4_Reply(seL4_MessageInfo_new(1, 0, 0, 0));
+		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
 		return;
 	}
 	printf("[egress-http] busybox found via %s · %lu bytes\n", sr, s);
-	seL4_Reply(seL4_MessageInfo_new(
+	sot_Reply(sot_MessageInfo_new(
 	    0, 0, 0, 0)); /* unblock sotShell · run below */
 	if (demo->used[0]) {
 		printf("[egress-http] pool slot 0 busy · ABORT\n");

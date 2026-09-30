@@ -9,7 +9,7 @@ declare_platform(qemu-riscv-virt KernelPlatformQEMURiscVVirt PLAT_QEMU_RISCV_VIR
 
 if(KernelPlatformQEMURiscVVirt)
 
-    declare_seL4_arch(riscv64 riscv32)
+    declare_sot_arch(riscv64 riscv32)
     config_set(KernelOpenSBIPlatform OPENSBI_PLATFORM "generic")
     config_set(KernelPlatformFirstHartID FIRST_HART_ID 0)
 
@@ -28,7 +28,7 @@ if(KernelPlatformQEMURiscVVirt)
             # Use the system's QEMU if no custom QEMU is provided. Have a sanity
             # check about the version to ensure it can be used.
             if(NOT QEMU_BINARY)
-                set(QEMU_BINARY "qemu-system-${KernelSel4Arch}")
+                set(QEMU_BINARY "qemu-system-${KernelSotArch}")
                 find_program(QEMU_BINARY ${QEMU_BINARY})
                 # RISC-V virtual platform works since QEMU v5.1.0
                 set(MIN_QEMU_VERSION "5.1.0")
@@ -81,7 +81,7 @@ if(KernelPlatformQEMURiscVVirt)
             endif()
 
             if(NOT DEFINED QEMU_MEMORY)
-                if(KernelSel4ArchRiscV32)
+                if(KernelSotArchRiscV32)
                     # The memory starts at 2 GiB (0x80000000), so 2 GiB can be
                     # accessed using 32-bit addresses. While RV32's Sv32 MMU
                     # scheme supports accessing a 34-bit physical address space,
@@ -184,7 +184,7 @@ if(KernelPlatformQEMURiscVVirt)
 
     list(APPEND KernelDTSList "${QEMU_DTS}" "${CMAKE_CURRENT_LIST_DIR}/overlay-qemu-riscv-virt.dts")
 
-    if(KernelSel4ArchRiscV32)
+    if(KernelSotArchRiscV32)
         list(APPEND KernelDTSList "${CMAKE_CURRENT_LIST_DIR}/overlay-qemu-riscv-virt32.dts")
     endif()
 

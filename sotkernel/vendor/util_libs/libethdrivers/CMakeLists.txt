@@ -94,7 +94,7 @@ target_link_libraries(
     ethdrivers_Config
     lwip_Config
     picotcp_Config
-    sel4_autoconf
+    sot_autoconf
 )
 if(LibLwip)
     target_link_libraries(ethdrivers lwip)

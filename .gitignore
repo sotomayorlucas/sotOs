@@ -13,8 +13,8 @@ external/doomgeneric/
 /projects/musllibc
 /projects/.musllibc.rev
 /projects/util_libs
-/projects/seL4_libs
-/projects/sel4runtime
+/projects/sot_libs
+/projects/sotruntime
 /projects/sotOs
 
 # Build artifacts

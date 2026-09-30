@@ -64,8 +64,8 @@ are indexed by 10 bits in the virtual address.
 
 \begin{tabularx}{\textwidth}{Xlll} \toprule
 \emph{Object}          & \emph{Address Bits} & \emph{Level} & \emph{Methods} \\ \midrule
-\texttt{PageDirectory} & 22---31             & 0            & \autoref{group__x86__seL4__X86__PageDirectory} \\
-\texttt{PageTable}     & 12---21             & 1            & \autoref{group__x86__seL4__X86__PageTable} \\
+\texttt{PageDirectory} & 22---31             & 0            & \autoref{group__x86__sot__X86__PageDirectory} \\
+\texttt{PageTable}     & 12---21             & 1            & \autoref{group__x86__sot__X86__PageTable} \\
 \bottomrule
 \end{tabularx}
 
@@ -78,9 +78,9 @@ the virtual address.
 \begin{tabularx}{\textwidth}{Xlll} \toprule
 \emph{Object}          & \emph{Address Bits} & \emph{Level} & \emph{Methods} \\ \midrule
 \texttt{PML4}          & 39---47             & 0            & None \\
-\texttt{PDPT}          & 30---38             & 1            & \autoref{group__x86__64__seL4__X86__PDPT} \\
-\texttt{PageDirectory} & 21---29             & 2            & \autoref{group__x86__seL4__X86__PageDirectory} \\
-\texttt{PageTable}     & 12---20             & 3            & \autoref{group__x86__seL4__X86__PageTable} \\
+\texttt{PDPT}          & 30---38             & 1            & \autoref{group__x86__64__sot__X86__PDPT} \\
+\texttt{PageDirectory} & 21---29             & 2            & \autoref{group__x86__sot__X86__PageDirectory} \\
+\texttt{PageTable}     & 12---20             & 3            & \autoref{group__x86__sot__X86__PageTable} \\
 \bottomrule
 \end{tabularx}
 
@@ -94,15 +94,15 @@ configurations.
 
 \begin{tabularx}{\textwidth}{Xlll} \toprule
 \emph{Object}          & \emph{Address Bits} & \emph{Level} & \emph{Methods} \\ \midrule
-\texttt{PageDirectory} & 20---31             & 0            & \autoref{group__aarch32__seL4__ARM__PageDirectory} \\
-\texttt{PageTable}     & 12---19             & 1            & \autoref{group__arm__seL4__ARM__PageTable} \\
+\texttt{PageDirectory} & 20---31             & 0            & \autoref{group__aarch32__sot__ARM__PageDirectory} \\
+\texttt{PageTable}     & 12---19             & 1            & \autoref{group__arm__sot__ARM__PageTable} \\
 \bottomrule
 \end{tabularx}
 
 \begin{tabularx}{\textwidth}{Xlll} \toprule
   \emph{Object}          & \emph{Address Bits} & \emph{Level} & \emph{Methods} \\ \midrule
-  \texttt{PageDirectory (hyp)} & 21---31     & 0            & \autoref{group__aarch32__seL4__ARM__PageDirectory} \\
-  \texttt{PageTable (hyp)}     & 12---20     & 1            & \autoref{group__arm__seL4__ARM__PageTable} \\
+  \texttt{PageDirectory (hyp)} & 21---31     & 0            & \autoref{group__aarch32__sot__ARM__PageDirectory} \\
+  \texttt{PageTable (hyp)}     & 12---20     & 1            & \autoref{group__arm__sot__ARM__PageTable} \\
   \bottomrule
 \end{tabularx}
 
@@ -118,10 +118,10 @@ under a generic name. The table below shows the four-level configuration.
 \begin{tabularx}{\textwidth}{Xlll} \toprule
 \emph{Object}                    & \emph{Address Bits} & \emph{Level} & \emph{Methods} \\ \midrule
     \texttt{seL4\_ARM\_VSpaceObject}
-                                 & 39---47             & 0            & \autoref{group__aarch64__seL4__ARM__VSpace} \\
-    \texttt{PageTable}           & 30---38             & 1            & \autoref{group__arm__seL4__ARM__PageTable} \\
-    \texttt{PageTable}           & 21---29             & 2            & \autoref{group__arm__seL4__ARM__PageTable} \\
-    \texttt{PageTable}           & 12---20             & 3            & \autoref{group__arm__seL4__ARM__PageTable} \\
+                                 & 39---47             & 0            & \autoref{group__aarch64__sot__ARM__VSpace} \\
+    \texttt{PageTable}           & 30---38             & 1            & \autoref{group__arm__sot__ARM__PageTable} \\
+    \texttt{PageTable}           & 21---29             & 2            & \autoref{group__arm__sot__ARM__PageTable} \\
+    \texttt{PageTable}           & 12---20             & 3            & \autoref{group__arm__sot__ARM__PageTable} \\
 \bottomrule
 \end{tabularx}
 
@@ -133,8 +133,8 @@ On RISC-V, all levels use the same structure. This means VSpace is a \obj{PageTa
 
 \begin{tabularx}{\textwidth}{Xlll} \toprule
 \emph{Object}          & \emph{Address Bits} & \emph{Level} & \emph{Methods} \\ \midrule
-\texttt{PageTable}     & 22---31             & 0            & \autoref{group__riscv__seL4__RISCV__PageTable} \\
-\texttt{PageTable}     & 12---21             & 1            & \autoref{group__riscv__seL4__RISCV__PageTable} \\
+\texttt{PageTable}     & 22---31             & 0            & \autoref{group__riscv__sot__RISCV__PageTable} \\
+\texttt{PageTable}     & 12---21             & 1            & \autoref{group__riscv__sot__RISCV__PageTable} \\
 \bottomrule
 \end{tabularx}
 
@@ -149,9 +149,9 @@ of paging structures.
 
 \begin{tabularx}{\textwidth}{Xlll} \toprule
 \emph{Object}          & \emph{Address Bits} & \emph{Level} & \emph{Methods} \\ \midrule
-\texttt{PageTable}     & 30---38             & 0            & \autoref{group__riscv__seL4__RISCV__PageTable} \\
-\texttt{PageTable}     & 21---29             & 1            & \autoref{group__riscv__seL4__RISCV__PageTable} \\
-\texttt{PageTable}     & 12---20             & 2            & \autoref{group__riscv__seL4__RISCV__PageTable} \\
+\texttt{PageTable}     & 30---38             & 0            & \autoref{group__riscv__sot__RISCV__PageTable} \\
+\texttt{PageTable}     & 21---29             & 1            & \autoref{group__riscv__sot__RISCV__PageTable} \\
+\texttt{PageTable}     & 12---20             & 2            & \autoref{group__riscv__sot__RISCV__PageTable} \\
 \bottomrule
 \end{tabularx}
 
@@ -178,9 +178,9 @@ are indexed per architecture in the table below.
 
 \begin{tabularx}{\textwidth}{Xl} \toprule
 \emph{Architectures} & \emph{Methods} \\ \midrule
-IA32, X64            & \autoref{group__x86__seL4__X86__Page} \\
-AArch32, AArch64     & \autoref{group__arm__seL4__ARM__Page} \\
-    RISC-V           & \autoref{group__riscv__seL4__RISCV__Page} \\
+IA32, X64            & \autoref{group__x86__sot__X86__Page} \\
+AArch32, AArch64     & \autoref{group__arm__sot__ARM__Page} \\
+    RISC-V           & \autoref{group__riscv__sot__RISCV__Page} \\
 \bottomrule
 \end{tabularx}
 
@@ -261,9 +261,9 @@ each architecture, listed in the table below.
 
 \begin{tabularx}{\textwidth}{Xl} \toprule
 \emph{Architectures} & \emph{Methods} \\ \midrule
-IA32, X64            & \autoref{group__x86__seL4__X86__ASIDControl} \\
-AArch32, AArch64     & \autoref{group__arm__seL4__ARM__ASIDControl} \\
-RISC-V               & \autoref{group__riscv__seL4__RISCV__ASIDControl} \\
+IA32, X64            & \autoref{group__x86__sot__X86__ASIDControl} \\
+AArch32, AArch64     & \autoref{group__arm__sot__ARM__ASIDControl} \\
+RISC-V               & \autoref{group__riscv__sot__RISCV__ASIDControl} \\
 \bottomrule
 \end{tabularx}
 
@@ -277,9 +277,9 @@ assigned to at most one VSpace. The \obj{ASID Pool} capability has a single invo
 
 \begin{tabularx}{\textwidth}{Xl} \toprule
 \emph{Architectures} & \emph{Methods} \\ \midrule
-IA32, X64            & \autoref{group__x86__seL4__X86__ASIDPool} \\
-AArch32, AArch64     & \autoref{group__arm__seL4__ARM__ASIDPool} \\
-RISC-V               & \autoref{group__riscv__seL4__RISCV__ASIDPool} \\
+IA32, X64            & \autoref{group__x86__sot__X86__ASIDPool} \\
+AArch32, AArch64     & \autoref{group__arm__sot__ARM__ASIDPool} \\
+RISC-V               & \autoref{group__riscv__sot__RISCV__ASIDPool} \\
 \bottomrule
 \end{tabularx}
 

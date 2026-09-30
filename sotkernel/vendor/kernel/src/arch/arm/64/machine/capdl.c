@@ -195,11 +195,11 @@ static void arm64_cap_pud_print_slots(void *pgdSlot_or_vspace, vptr_t vptr)
 {
 #ifdef AARCH64_VSPACE_S2_START_L1
     pte_t *pud = pgdSlot_or_vspace;
-    word_t index_bits = seL4_VSpaceIndexBits;
+    word_t index_bits = sot_VSpaceIndexBits;
     printf("%p_pd {\n", pgdSlot_or_vspace);
 #else
     pte_t *pud = paddr_to_pptr(pte_pte_table_ptr_get_pt_base_address(pgdSlot_or_vspace));
-    word_t index_bits = seL4_PageTableIndexBits;
+    word_t index_bits = sot_PageTableIndexBits;
     printf("pud_%p_%04lu {\n", pgdSlot_or_vspace, GET_UPT_INDEX(vptr, ULVL_FRM_ARM_PT_LVL(0)));
 #endif
 
@@ -435,9 +435,9 @@ void arm64_obj_pud_print_slots(void *pgdSlot_or_vspace)
 {
     pte_t *pud = paddr_to_pptr(pte_pte_table_ptr_get_pt_base_address(pgdSlot_or_vspace));
 #ifdef AARCH64_VSPACE_S2_START_L1
-    word_t index_bits = seL4_VSpaceIndexBits;
+    word_t index_bits = sot_VSpaceIndexBits;
 #else
-    word_t index_bits = seL4_PageTableIndexBits;
+    word_t index_bits = sot_PageTableIndexBits;
 #endif
     for (word_t i = 0; i < BIT(index_bits); i++) {
         pte_t *pudSlot = pud + i;

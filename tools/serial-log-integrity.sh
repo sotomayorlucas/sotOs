@@ -9,7 +9,7 @@
 #   could produce the first case but never the second.
 #
 #   Nothing is lost, though.  Every component formats straight to the UART one
-#   seL4_DebugPutChar at a time (src/sotcrt/sotcrt.c), so a 60-char line is 60
+#   sot_DebugPutChar at a time (src/sotcrt/sotcrt.c), so a 60-char line is 60
 #   preemption points; another writer's line lands INSIDE it and the first
 #   writer's tail resumes a few lines down.  The missing event was there all
 #   along as `ttempt) arg=175`, three lines under a line holding

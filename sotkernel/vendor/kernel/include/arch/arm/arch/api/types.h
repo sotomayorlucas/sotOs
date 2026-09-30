@@ -6,9 +6,9 @@
 
 #pragma once
 
-#include <sel4/objecttype.h>
-#include <sel4/sel4_arch/objecttype.h>
-#include <sel4/arch/objecttype.h>
+#include <sotapi/objecttype.h>
+#include <sotapi/sot_arch/objecttype.h>
+#include <sotapi/arch/objecttype.h>
 
 enum asidConstants {
     asidInvalid = 0

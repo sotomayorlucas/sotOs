@@ -7,7 +7,7 @@
 /* PicoTCP - Definition file to add support for modules */
 #pragma once
 
-#define SEL4
+#define SOT
 
 #define PICO_SUPPORT_ETH
 #define PICO_SUPPORT_IPV4

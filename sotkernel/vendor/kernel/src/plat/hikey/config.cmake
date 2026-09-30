@@ -8,7 +8,7 @@ declare_platform(hikey KernelPlatformHikey PLAT_HIKEY KernelArchARM)
 
 if(KernelPlatformHikey)
     # For historical reasons, Hikey defaults to aarch32
-    declare_seL4_arch(aarch32 aarch64)
+    declare_sot_arch(aarch32 aarch64)
     set(KernelArmCortexA53 ON)
     set(KernelArchArmV8a ON)
     config_set(KernelARMPlatform ARM_PLAT hikey)

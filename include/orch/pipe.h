@@ -3,7 +3,7 @@
  *
  * A pipe is a 4 KiB ring buffer with reader/writer refcounts.  When all
  * readers close, writes return -EPIPE.  When all writers close, reads
- * return 0 (EOF).  Blocking is implemented via SaveCaller / seL4_Send on
+ * return 0 (EOF).  Blocking is implemented via SaveCaller / sot_Send on
  * the orchestrator's fault-EP reply path (same as wait4).
  */
 

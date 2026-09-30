@@ -32,25 +32,25 @@
 
 word_t getObjectSize(word_t t, word_t userObjSize)
 {
-    if (t >= seL4_NonArchObjectTypeCount) {
+    if (t >= sot_NonArchObjectTypeCount) {
         return Arch_getObjectSize(t);
     } else {
         switch (t) {
-        case seL4_TCBObject:
-            return seL4_TCBBits;
-        case seL4_EndpointObject:
-            return seL4_EndpointBits;
-        case seL4_NotificationObject:
-            return seL4_NotificationBits;
-        case seL4_CapTableObject:
-            return seL4_SlotBits + userObjSize;
-        case seL4_UntypedObject:
+        case sot_TCBObject:
+            return sot_TCBBits;
+        case sot_EndpointObject:
+            return sot_EndpointBits;
+        case sot_NotificationObject:
+            return sot_NotificationBits;
+        case sot_CapTableObject:
+            return sot_SlotBits + userObjSize;
+        case sot_UntypedObject:
             return userObjSize;
 #ifdef CONFIG_KERNEL_MCS
-        case seL4_SchedContextObject:
+        case sot_SchedContextObject:
             return userObjSize;
-        case seL4_ReplyObject:
-            return seL4_ReplyBits;
+        case sot_ReplyObject:
+            return sot_ReplyBits;
 #endif
         default:
             fail("Invalid object type");
@@ -415,16 +415,16 @@ cap_t CONST updateCapData(bool_t preserve, word_t newData, cap_t cap)
 
     case cap_cnode_cap: {
         word_t guard, guardSize;
-        seL4_CNode_CapData_t w = { .words = { newData } };
+        sot_CNode_CapData_t w = { .words = { newData } };
 
-        guardSize = seL4_CNode_CapData_get_guardSize(w);
+        guardSize = sot_CNode_CapData_get_guardSize(w);
 
         if (guardSize + cap_cnode_cap_get_capCNodeRadix(cap) > wordBits) {
             return cap_null_cap_new();
         } else {
             cap_t new_cap;
 
-            guard = seL4_CNode_CapData_get_guard(w) & MASK(guardSize);
+            guard = sot_CNode_CapData_get_guard(w) & MASK(guardSize);
             new_cap = cap_cnode_cap_set_capCNodeGuard(cap, guard);
             new_cap = cap_cnode_cap_set_capCNodeGuardSize(new_cap,
                                                           guardSize);
@@ -438,7 +438,7 @@ cap_t CONST updateCapData(bool_t preserve, word_t newData, cap_t cap)
     }
 }
 
-cap_t CONST maskCapRights(seL4_CapRights_t cap_rights, cap_t cap)
+cap_t CONST maskCapRights(sot_CapRights_t cap_rights, cap_t cap)
 {
     if (isArchCap(cap)) {
         return Arch_maskCapRights(cap_rights, cap);
@@ -464,16 +464,16 @@ cap_t CONST maskCapRights(seL4_CapRights_t cap_rights, cap_t cap)
 
         new_cap = cap_endpoint_cap_set_capCanSend(
                       cap, cap_endpoint_cap_get_capCanSend(cap) &
-                      seL4_CapRights_get_capAllowWrite(cap_rights));
+                      sot_CapRights_get_capAllowWrite(cap_rights));
         new_cap = cap_endpoint_cap_set_capCanReceive(
                       new_cap, cap_endpoint_cap_get_capCanReceive(cap) &
-                      seL4_CapRights_get_capAllowRead(cap_rights));
+                      sot_CapRights_get_capAllowRead(cap_rights));
         new_cap = cap_endpoint_cap_set_capCanGrant(
                       new_cap, cap_endpoint_cap_get_capCanGrant(cap) &
-                      seL4_CapRights_get_capAllowGrant(cap_rights));
+                      sot_CapRights_get_capAllowGrant(cap_rights));
         new_cap = cap_endpoint_cap_set_capCanGrantReply(
                       new_cap, cap_endpoint_cap_get_capCanGrantReply(cap) &
-                      seL4_CapRights_get_capAllowGrantReply(cap_rights));
+                      sot_CapRights_get_capAllowGrantReply(cap_rights));
 
         return new_cap;
     }
@@ -483,10 +483,10 @@ cap_t CONST maskCapRights(seL4_CapRights_t cap_rights, cap_t cap)
 
         new_cap = cap_notification_cap_set_capNtfnCanSend(
                       cap, cap_notification_cap_get_capNtfnCanSend(cap) &
-                      seL4_CapRights_get_capAllowWrite(cap_rights));
+                      sot_CapRights_get_capAllowWrite(cap_rights));
         new_cap = cap_notification_cap_set_capNtfnCanReceive(new_cap,
                                                              cap_notification_cap_get_capNtfnCanReceive(cap) &
-                                                             seL4_CapRights_get_capAllowRead(cap_rights));
+                                                             sot_CapRights_get_capAllowRead(cap_rights));
 
         return new_cap;
     }
@@ -495,7 +495,7 @@ cap_t CONST maskCapRights(seL4_CapRights_t cap_rights, cap_t cap)
 
         new_cap = cap_reply_cap_set_capReplyCanGrant(
                       cap, cap_reply_cap_get_capReplyCanGrant(cap) &
-                      seL4_CapRights_get_capAllowGrant(cap_rights));
+                      sot_CapRights_get_capAllowGrant(cap_rights));
         return new_cap;
     }
 
@@ -508,13 +508,13 @@ cap_t CONST maskCapRights(seL4_CapRights_t cap_rights, cap_t cap)
 cap_t createObject(object_t t, void *regionBase, word_t userSize, bool_t deviceMemory)
 {
     /* Handle architecture-specific objects. */
-    if (t >= (object_t) seL4_NonArchObjectTypeCount) {
+    if (t >= (object_t) sot_NonArchObjectTypeCount) {
         return Arch_createObject(t, regionBase, userSize, deviceMemory);
     }
 
     /* Create objects. */
     switch ((api_object_t)t) {
-    case seL4_TCBObject: {
+    case sot_TCBObject: {
         tcb_t *tcb;
         tcb = TCB_PTR((word_t)regionBase + TCB_OFFSET);
         /** AUXUPD: "(True, ptr_retyps 1
@@ -542,19 +542,19 @@ cap_t createObject(object_t t, void *regionBase, word_t userSize, bool_t deviceM
         return cap_thread_cap_new(TCB_REF(tcb));
     }
 
-    case seL4_EndpointObject:
+    case sot_EndpointObject:
         /** AUXUPD: "(True, ptr_retyp
           (Ptr (ptr_val \<acute>regionBase) :: endpoint_C ptr))" */
         return cap_endpoint_cap_new(0, true, true, true, true,
                                     EP_REF(regionBase));
 
-    case seL4_NotificationObject:
+    case sot_NotificationObject:
         /** AUXUPD: "(True, ptr_retyp
               (Ptr (ptr_val \<acute>regionBase) :: notification_C ptr))" */
         return cap_notification_cap_new(0, true, true,
                                         NTFN_REF(regionBase));
 
-    case seL4_CapTableObject:
+    case sot_CapTableObject:
         /** AUXUPD: "(True, ptr_arr_retyps (2 ^ (unat \<acute>userSize))
           (Ptr (ptr_val \<acute>regionBase) :: cte_C ptr))" */
         /** GHOSTUPD: "(True, gs_new_cnodes (unat \<acute>userSize)
@@ -562,7 +562,7 @@ cap_t createObject(object_t t, void *regionBase, word_t userSize, bool_t deviceM
                                 (4 + unat \<acute>userSize))" */
         return cap_cnode_cap_new(userSize, 0, 0, CTE_REF(regionBase));
 
-    case seL4_UntypedObject:
+    case sot_UntypedObject:
         /*
          * No objects need to be created; instead, just insert caps into
          * the destination slots.
@@ -570,7 +570,7 @@ cap_t createObject(object_t t, void *regionBase, word_t userSize, bool_t deviceM
         return cap_untyped_cap_new(0, !!deviceMemory, userSize, WORD_REF(regionBase));
 
 #ifdef CONFIG_KERNEL_MCS
-    case seL4_SchedContextObject:
+    case sot_SchedContextObject:
         /** AUXUPD:
             "(True,
               ptr_arr_retyps (refills_len (unat \<acute>userSize)
@@ -582,7 +582,7 @@ cap_t createObject(object_t t, void *regionBase, word_t userSize, bool_t deviceM
         /** GHOSTUPD: "(True, gs_new_sc_size (ptr_val \<acute>regionBase) (unat \<acute>userSize))" */
         return cap_sched_context_cap_new(SC_REF(regionBase), userSize);
 
-    case seL4_ReplyObject:
+    case sot_ReplyObject:
         /** AUXUPD: "(True, ptr_retyp (Ptr (ptr_val \<acute>regionBase) :: reply_C ptr))" */
         return cap_reply_cap_new(REPLY_REF(regionBase), true);
 #endif
@@ -641,13 +641,13 @@ exception_t decodeInvocation(word_t invLabel, word_t length,
     switch (cap_get_capType(cap)) {
     case cap_null_cap:
         userError("Attempted to invoke a null cap #%lu.", capIndex);
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
         return EXCEPTION_SYSCALL_ERROR;
 
     case cap_zombie_cap:
         userError("Attempted to invoke a zombie cap #%lu.", capIndex);
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
         return EXCEPTION_SYSCALL_ERROR;
 
@@ -655,7 +655,7 @@ exception_t decodeInvocation(word_t invLabel, word_t length,
         if (unlikely(!cap_endpoint_cap_get_capCanSend(cap))) {
             userError("Attempted to invoke a read-only endpoint cap #%lu.",
                       capIndex);
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -679,7 +679,7 @@ exception_t decodeInvocation(word_t invLabel, word_t length,
         if (unlikely(!cap_notification_cap_get_capNtfnCanSend(cap))) {
             userError("Attempted to invoke a read-only notification cap #%lu.",
                       capIndex);
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -702,7 +702,7 @@ exception_t decodeInvocation(word_t invLabel, word_t length,
         if (unlikely(cap_reply_cap_get_capReplyMaster(cap))) {
             userError("Attempted to invoke an invalid reply cap #%lu.",
                       capIndex);
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -718,7 +718,7 @@ exception_t decodeInvocation(word_t invLabel, word_t length,
 #ifdef CONFIG_KERNEL_MCS
         if (unlikely(firstPhase)) {
             userError("Cannot invoke thread capabilities in the first phase of an invocation");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -729,7 +729,7 @@ exception_t decodeInvocation(word_t invLabel, word_t length,
 #ifdef CONFIG_KERNEL_MCS
         if (unlikely(firstPhase)) {
             userError("Cannot invoke domain capabilities in the first phase of an invocation");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -740,7 +740,7 @@ exception_t decodeInvocation(word_t invLabel, word_t length,
 #ifdef CONFIG_KERNEL_MCS
         if (unlikely(firstPhase)) {
             userError("Cannot invoke cnode capabilities in the first phase of an invocation");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -761,7 +761,7 @@ exception_t decodeInvocation(word_t invLabel, word_t length,
     case cap_sched_control_cap:
         if (unlikely(firstPhase)) {
             userError("Cannot invoke sched control capabilities in the first phase of an invocation");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -770,7 +770,7 @@ exception_t decodeInvocation(word_t invLabel, word_t length,
     case cap_sched_context_cap:
         if (unlikely(firstPhase)) {
             userError("Cannot invoke sched context capabilities in the first phase of an invocation");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -835,23 +835,23 @@ word_t CONST cap_get_capSizeBits(cap_t cap)
         return cap_untyped_cap_get_capBlockSize(cap);
 
     case cap_endpoint_cap:
-        return seL4_EndpointBits;
+        return sot_EndpointBits;
 
     case cap_notification_cap:
-        return seL4_NotificationBits;
+        return sot_NotificationBits;
 
     case cap_cnode_cap:
-        return cap_cnode_cap_get_capCNodeRadix(cap) + seL4_SlotBits;
+        return cap_cnode_cap_get_capCNodeRadix(cap) + sot_SlotBits;
 
     case cap_thread_cap:
-        return seL4_TCBBits;
+        return sot_TCBBits;
 
     case cap_zombie_cap: {
         word_t type = cap_zombie_cap_get_capZombieType(cap);
         if (type == ZombieType_ZombieTCB) {
-            return seL4_TCBBits;
+            return sot_TCBBits;
         }
-        return ZombieType_ZombieCNode(type) + seL4_SlotBits;
+        return ZombieType_ZombieCNode(type) + sot_SlotBits;
     }
 
     case cap_null_cap:
@@ -862,7 +862,7 @@ word_t CONST cap_get_capSizeBits(cap_t cap)
 
     case cap_reply_cap:
 #ifdef CONFIG_KERNEL_MCS
-        return seL4_ReplyBits;
+        return sot_ReplyBits;
 #else
         return 0;
 #endif

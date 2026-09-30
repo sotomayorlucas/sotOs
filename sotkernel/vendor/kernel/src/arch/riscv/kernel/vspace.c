@@ -180,7 +180,7 @@ BOOT_CODE void map_it_pt_cap(cap_t vspace_cap, cap_t pt_cap)
     targetSlot = pt_ret.ptSlot;
 
     *targetSlot = pte_new(
-                      (addrFromPPtr(pt) >> seL4_PageBits),
+                      (addrFromPPtr(pt) >> sot_PageBits),
                       0, /* sw */
                       0, /* dirty (reserved non-leaf) */
                       0, /* accessed (reserved non-leaf) */
@@ -202,12 +202,12 @@ BOOT_CODE void map_it_frame_cap(cap_t vspace_cap, cap_t frame_cap)
 
     /* We deal with a frame as 4KiB */
     lookupPTSlot_ret_t lu_ret = lookupPTSlot(lvl1pt, frame_vptr);
-    assert(lu_ret.ptBitsLeft == seL4_PageBits);
+    assert(lu_ret.ptBitsLeft == sot_PageBits);
 
     pte_t *targetSlot = lu_ret.ptSlot;
 
     *targetSlot = pte_new(
-                      (pptr_to_paddr(frame_pptr) >> seL4_PageBits),
+                      (pptr_to_paddr(frame_pptr) >> sot_PageBits),
                       0, /* sw */
                       1, /* dirty (leaf) */
                       1, /* accessed (leaf) */
@@ -276,8 +276,8 @@ BOOT_CODE cap_t create_it_address_space(cap_t root_cnode_cap, v_region_t it_v_re
             (word_t) rootserver.vspace   /* capPTMappedAddress */
         );
 
-    seL4_SlotPos slot_pos_before = ndks_boot.slot_pos_cur;
-    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), seL4_CapInitThreadVSpace), lvl1pt_cap);
+    sot_SlotPos slot_pos_before = ndks_boot.slot_pos_cur;
+    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), sot_CapInitThreadVSpace), lvl1pt_cap);
 
     /* create all n level PT caps necessary to cover userland image in 4KiB pages */
     for (int i = 0; i < CONFIG_PT_LEVELS - 1; i++) {
@@ -294,8 +294,8 @@ BOOT_CODE cap_t create_it_address_space(cap_t root_cnode_cap, v_region_t it_v_re
 
     }
 
-    seL4_SlotPos slot_pos_after = ndks_boot.slot_pos_cur;
-    ndks_boot.bi_frame->userImagePaging = (seL4_SlotRegion) {
+    sot_SlotPos slot_pos_after = ndks_boot.slot_pos_cur;
+    ndks_boot.bi_frame->userImagePaging = (sot_SlotRegion) {
         slot_pos_before, slot_pos_after
     };
 
@@ -386,7 +386,7 @@ word_t *PURE lookupIPCBuffer(bool_t isReceiver, tcb_t *thread)
 
 static inline pte_t *getPPtrFromHWPTE(pte_t *pte)
 {
-    return PTE_PTR(ptrFromPAddr(pte_ptr_get_ppn(pte) << seL4_PageTableBits));
+    return PTE_PTR(ptrFromPAddr(pte_ptr_get_ppn(pte) << sot_PageTableBits));
 }
 
 lookupPTSlot_ret_t lookupPTSlot(pte_t *lvl1pt, vptr_t vptr)
@@ -401,7 +401,7 @@ lookupPTSlot_ret_t lookupPTSlot(pte_t *lvl1pt, vptr_t vptr)
      * final value of this after the walk is the size of the frame that can be inserted,
      * or already exists, in ret.ptSlot. The following formulation is an invariant of
      * the loop: */
-    ret.ptBitsLeft = PT_INDEX_BITS * level + seL4_PageBits;
+    ret.ptBitsLeft = PT_INDEX_BITS * level + sot_PageBits;
     ret.ptSlot = pt + ((vptr >> ret.ptBitsLeft) & MASK(PT_INDEX_BITS));
 
     while (isPTEPageTable(ret.ptSlot) && likely(0 < level)) {
@@ -423,15 +423,15 @@ exception_t handleVMFault(tcb_t *thread, vm_fault_type_t vm_faultType)
     switch (vm_faultType) {
     case RISCVLoadPageFault:
     case RISCVLoadAccessFault:
-        current_fault = seL4_Fault_VMFault_new(addr, RISCVLoadAccessFault, false);
+        current_fault = sot_Fault_VMFault_new(addr, RISCVLoadAccessFault, false);
         return EXCEPTION_FAULT;
     case RISCVStorePageFault:
     case RISCVStoreAccessFault:
-        current_fault = seL4_Fault_VMFault_new(addr, RISCVStoreAccessFault, false);
+        current_fault = sot_Fault_VMFault_new(addr, RISCVStoreAccessFault, false);
         return EXCEPTION_FAULT;
     case RISCVInstructionPageFault:
     case RISCVInstructionAccessFault:
-        current_fault = seL4_Fault_VMFault_new(addr, RISCVInstructionAccessFault, true);
+        current_fault = sot_Fault_VMFault_new(addr, RISCVInstructionAccessFault, true);
         return EXCEPTION_FAULT;
 
     default:
@@ -567,7 +567,7 @@ void unmapPage(vm_page_size_t page_size, asid_t asid, vptr_t vptr, pptr_t pptr)
         return;
     }
     if (!pte_ptr_get_valid(lu_ret.ptSlot) || isPTEPageTable(lu_ret.ptSlot)
-        || (pte_ptr_get_ppn(lu_ret.ptSlot) << seL4_PageBits) != pptr_to_paddr((void *)pptr)) {
+        || (pte_ptr_get_ppn(lu_ret.ptSlot) << sot_PageBits) != pptr_to_paddr((void *)pptr)) {
         return;
     }
 
@@ -611,41 +611,41 @@ exception_t checkValidIPCBuffer(vptr_t vptr, cap_t cap)
 {
     if (unlikely(cap_get_capType(cap) != cap_frame_cap)) {
         userError("Requested IPC Buffer is not a frame cap.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (unlikely(cap_frame_cap_get_capFIsDevice(cap))) {
         userError("Specifying a device frame as an IPC buffer is not permitted.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
-    if (unlikely(!IS_ALIGNED(vptr, seL4_IPCBufferSizeBits))) {
+    if (unlikely(!IS_ALIGNED(vptr, sot_IPCBufferSizeBits))) {
         userError("Requested IPC Buffer location 0x%x is not aligned.",
                   (int)vptr);
-        current_syscall_error.type = seL4_AlignmentError;
+        current_syscall_error.type = sot_AlignmentError;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     return EXCEPTION_NONE;
 }
 
-vm_rights_t CONST maskVMRights(vm_rights_t vm_rights, seL4_CapRights_t cap_rights_mask)
+vm_rights_t CONST maskVMRights(vm_rights_t vm_rights, sot_CapRights_t cap_rights_mask)
 {
-    if (vm_rights == VMReadOnly && seL4_CapRights_get_capAllowRead(cap_rights_mask)) {
+    if (vm_rights == VMReadOnly && sot_CapRights_get_capAllowRead(cap_rights_mask)) {
         return VMReadOnly;
     }
-    if (vm_rights == VMReadWrite && seL4_CapRights_get_capAllowRead(cap_rights_mask)) {
-        if (!seL4_CapRights_get_capAllowWrite(cap_rights_mask)) {
+    if (vm_rights == VMReadWrite && sot_CapRights_get_capAllowRead(cap_rights_mask)) {
+        if (!sot_CapRights_get_capAllowWrite(cap_rights_mask)) {
             return VMReadOnly;
         } else {
             return VMReadWrite;
         }
     }
     if (vm_rights == VMReadWrite &&
-        !seL4_CapRights_get_capAllowRead(cap_rights_mask) &&
-        seL4_CapRights_get_capAllowWrite(cap_rights_mask)) {
+        !sot_CapRights_get_capAllowRead(cap_rights_mask) &&
+        sot_CapRights_get_capAllowWrite(cap_rights_mask)) {
         userError("Attempted to make unsupported write only mapping");
     }
     return VMKernelOnly;
@@ -661,7 +661,7 @@ static pte_t CONST makeUserPTE(paddr_t paddr, bool_t executable, vm_rights_t vm_
         return pte_pte_invalid_new();
     } else {
         return pte_new(
-                   paddr >> seL4_PageBits,
+                   paddr >> sot_PageBits,
                    0, /* sw */
                    1, /* dirty (leaf) */
                    1, /* accessed (leaf) */
@@ -686,7 +686,7 @@ static exception_t decodeRISCVPageTableInvocation(word_t label, word_t length,
     if (label == RISCVPageTableUnmap) {
         if (unlikely(!isFinalCapability(cte))) {
             userError("RISCVPageTableUnmap: cannot unmap if more than once cap exists");
-            current_syscall_error.type = seL4_RevokeFirst;
+            current_syscall_error.type = sot_RevokeFirst;
             return EXCEPTION_SYSCALL_ERROR;
         }
         /* Ensure that if the page table is mapped, it is not a top level table */
@@ -697,7 +697,7 @@ static exception_t decodeRISCVPageTableInvocation(word_t label, word_t length,
             if (unlikely(find_ret.status == EXCEPTION_NONE &&
                          find_ret.vspace_root == pte)) {
                 userError("RISCVPageTableUnmap: cannot call unmap on top level PageTable");
-                current_syscall_error.type = seL4_RevokeFirst;
+                current_syscall_error.type = sot_RevokeFirst;
                 return EXCEPTION_SYSCALL_ERROR;
             }
         }
@@ -708,18 +708,18 @@ static exception_t decodeRISCVPageTableInvocation(word_t label, word_t length,
 
     if (unlikely((label != RISCVPageTableMap))) {
         userError("RISCVPageTable: Illegal Operation");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (unlikely(length < 2 || current_extra_caps.excaprefs[0] == NULL)) {
         userError("RISCVPageTable: truncated message");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
     if (unlikely(cap_page_table_cap_get_capPTIsMapped(cap))) {
         userError("RISCVPageTable: PageTable is already mapped.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 0;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -730,7 +730,7 @@ static exception_t decodeRISCVPageTableInvocation(word_t label, word_t length,
     if (unlikely(cap_get_capType(lvl1ptCap) != cap_page_table_cap ||
                  cap_page_table_cap_get_capPTIsMapped(lvl1ptCap) == asidInvalid)) {
         userError("RISCVPageTableMap: Invalid top-level PageTable.");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -741,7 +741,7 @@ static exception_t decodeRISCVPageTableInvocation(word_t label, word_t length,
 
     if (unlikely(vaddr >= USER_TOP)) {
         userError("RISCVPageTableMap: Virtual address cannot be in kernel window.");
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 0;
 
         return EXCEPTION_SYSCALL_ERROR;
@@ -750,14 +750,14 @@ static exception_t decodeRISCVPageTableInvocation(word_t label, word_t length,
     findVSpaceForASID_ret_t find_ret = findVSpaceForASID(asid);
     if (unlikely(find_ret.status != EXCEPTION_NONE)) {
         userError("RISCVPageTableMap: ASID lookup failed");
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = false;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (unlikely(find_ret.vspace_root != lvl1pt)) {
         userError("RISCVPageTableMap: ASID lookup failed");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -767,9 +767,9 @@ static exception_t decodeRISCVPageTableInvocation(word_t label, word_t length,
     /* if there is already something mapped (valid is set) or we have traversed far enough
      * that a page table is not valid to map then tell the user that they have to delete
      * something before they can put a PT here */
-    if (lu_ret.ptBitsLeft == seL4_PageBits || pte_ptr_get_valid(lu_ret.ptSlot)) {
+    if (lu_ret.ptBitsLeft == sot_PageBits || pte_ptr_get_valid(lu_ret.ptSlot)) {
         userError("RISCVPageTableMap: All objects mapped at this address");
-        current_syscall_error.type = seL4_DeleteFirst;
+        current_syscall_error.type = sot_DeleteFirst;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -778,7 +778,7 @@ static exception_t decodeRISCVPageTableInvocation(word_t label, word_t length,
 
     paddr_t paddr = addrFromPPtr(
                         PTE_PTR(cap_page_table_cap_get_capPTBasePtr(cap)));
-    pte_t pte = pte_new((paddr >> seL4_PageBits),
+    pte_t pte = pte_new((paddr >> sot_PageBits),
                         0, /* sw */
                         0, /* dirty (reserved non-leaf) */
                         0, /* accessed (reserved non-leaf) */
@@ -805,7 +805,7 @@ static exception_t decodeRISCVFrameInvocation(word_t label, word_t length,
     case RISCVPageMap: {
         if (unlikely(length < 3 || current_extra_caps.excaprefs[0] == NULL)) {
             userError("RISCVPageMap: Truncated message.");
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -820,7 +820,7 @@ static exception_t decodeRISCVFrameInvocation(word_t label, word_t length,
         if (unlikely(cap_get_capType(lvl1ptCap) != cap_page_table_cap ||
                      !cap_page_table_cap_get_capPTIsMapped(lvl1ptCap))) {
             userError("RISCVPageMap: Bad PageTable cap.");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -831,14 +831,14 @@ static exception_t decodeRISCVFrameInvocation(word_t label, word_t length,
         findVSpaceForASID_ret_t find_ret = findVSpaceForASID(asid);
         if (unlikely(find_ret.status != EXCEPTION_NONE)) {
             userError("RISCVPageMap: No PageTable for ASID");
-            current_syscall_error.type = seL4_FailedLookup;
+            current_syscall_error.type = sot_FailedLookup;
             current_syscall_error.failedLookupWasSource = false;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (unlikely(find_ret.vspace_root != lvl1pt)) {
             userError("RISCVPageMap: ASID lookup failed");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -846,12 +846,12 @@ static exception_t decodeRISCVFrameInvocation(word_t label, word_t length,
         /* check the vaddr is valid */
         word_t vtop = vaddr + BIT(pageBitsForSize(frameSize)) - 1;
         if (unlikely(vtop >= USER_TOP)) {
-            current_syscall_error.type = seL4_InvalidArgument;
+            current_syscall_error.type = sot_InvalidArgument;
             current_syscall_error.invalidArgumentNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
         if (unlikely(!checkVPAlignment(frameSize, vaddr))) {
-            current_syscall_error.type = seL4_AlignmentError;
+            current_syscall_error.type = sot_AlignmentError;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -859,7 +859,7 @@ static exception_t decodeRISCVFrameInvocation(word_t label, word_t length,
         lookupPTSlot_ret_t lu_ret = lookupPTSlot(lvl1pt, vaddr);
         if (unlikely(lu_ret.ptBitsLeft != pageBitsForSize(frameSize))) {
             current_lookup_fault = lookup_fault_missing_capability_new(lu_ret.ptBitsLeft);
-            current_syscall_error.type = seL4_FailedLookup;
+            current_syscall_error.type = sot_FailedLookup;
             current_syscall_error.failedLookupWasSource = false;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -869,14 +869,14 @@ static exception_t decodeRISCVFrameInvocation(word_t label, word_t length,
             /* this frame is already mapped */
             if (frame_asid != asid) {
                 userError("RISCVPageMap: Attempting to remap a frame that does not belong to the passed address space");
-                current_syscall_error.type = seL4_InvalidCapability;
+                current_syscall_error.type = sot_InvalidCapability;
                 current_syscall_error.invalidCapNumber = 1;
                 return EXCEPTION_SYSCALL_ERROR;
             }
             word_t mapped_vaddr = cap_frame_cap_get_capFMappedAddress(cap);
             if (unlikely(mapped_vaddr != vaddr)) {
                 userError("RISCVPageMap: attempting to map frame into multiple addresses");
-                current_syscall_error.type = seL4_InvalidArgument;
+                current_syscall_error.type = sot_InvalidArgument;
                 current_syscall_error.invalidArgumentNumber = 0;
                 return EXCEPTION_SYSCALL_ERROR;
             }
@@ -884,14 +884,14 @@ static exception_t decodeRISCVFrameInvocation(word_t label, word_t length,
              * table PTE */
             if (unlikely(isPTEPageTable(lu_ret.ptSlot))) {
                 userError("RISCVPageMap: no mapping to remap.");
-                current_syscall_error.type = seL4_DeleteFirst;
+                current_syscall_error.type = sot_DeleteFirst;
                 return EXCEPTION_SYSCALL_ERROR;
             }
         } else {
             /* check this vaddr isn't already mapped */
             if (unlikely(pte_ptr_get_valid(lu_ret.ptSlot))) {
-                userError("Virtual address (0x%"SEL4_PRIx_word") already mapped", vaddr);
-                current_syscall_error.type = seL4_DeleteFirst;
+                userError("Virtual address (0x%"SOT_PRIx_word") already mapped", vaddr);
+                current_syscall_error.type = sot_DeleteFirst;
                 return EXCEPTION_SYSCALL_ERROR;
             }
         }
@@ -923,7 +923,7 @@ static exception_t decodeRISCVFrameInvocation(word_t label, word_t length,
 
     default:
         userError("RISCVPage: Illegal operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -955,14 +955,14 @@ exception_t decodeRISCVMMUInvocation(word_t label, word_t length, cptr_t cptr,
         exception_t      status;
 
         if (label != RISCVASIDControlMakePool) {
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (length < 2 || current_extra_caps.excaprefs[0] == NULL
             || current_extra_caps.excaprefs[1] == NULL) {
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
             return EXCEPTION_SYSCALL_ERROR;
         }
 
@@ -977,7 +977,7 @@ exception_t decodeRISCVMMUInvocation(word_t label, word_t length, cptr_t cptr,
 
         if (i == nASIDPools) {
             userError("ASIDControlMakePool: No unallocated pools found.");
-            current_syscall_error.type = seL4_DeleteFirst;
+            current_syscall_error.type = sot_DeleteFirst;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -985,9 +985,9 @@ exception_t decodeRISCVMMUInvocation(word_t label, word_t length, cptr_t cptr,
         asid_base = i << asidLowBits;
 
         if (cap_get_capType(untyped) != cap_untyped_cap ||
-            cap_untyped_cap_get_capBlockSize(untyped) != seL4_ASIDPoolBits ||
+            cap_untyped_cap_get_capBlockSize(untyped) != sot_ASIDPoolBits ||
             cap_untyped_cap_get_capIsDevice(untyped)) {
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
 
             return EXCEPTION_SYSCALL_ERROR;
@@ -1023,12 +1023,12 @@ exception_t decodeRISCVMMUInvocation(word_t label, word_t length, cptr_t cptr,
         asid_t       asid;
 
         if (label != RISCVASIDPoolAssign) {
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
         if (current_extra_caps.excaprefs[0] == NULL) {
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1040,7 +1040,7 @@ exception_t decodeRISCVMMUInvocation(word_t label, word_t length, cptr_t cptr,
                 cap_get_capType(vspaceCap) != cap_page_table_cap ||
                 cap_page_table_cap_get_capPTIsMapped(vspaceCap))) {
             userError("RISCVASIDPool: Invalid vspace root.");
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 1;
 
             return EXCEPTION_SYSCALL_ERROR;
@@ -1048,14 +1048,14 @@ exception_t decodeRISCVMMUInvocation(word_t label, word_t length, cptr_t cptr,
 
         pool = riscvKSASIDTable[ASID_HIGH(cap_asid_pool_cap_get_capASIDBase(cap))];
         if (!pool) {
-            current_syscall_error.type = seL4_FailedLookup;
+            current_syscall_error.type = sot_FailedLookup;
             current_syscall_error.failedLookupWasSource = false;
             current_lookup_fault = lookup_fault_invalid_root_new();
             return EXCEPTION_SYSCALL_ERROR;
         }
 
         if (pool != ASID_POOL_PTR(cap_asid_pool_cap_get_capASIDPool(cap))) {
-            current_syscall_error.type = seL4_InvalidCapability;
+            current_syscall_error.type = sot_InvalidCapability;
             current_syscall_error.invalidCapNumber = 0;
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1065,7 +1065,7 @@ exception_t decodeRISCVMMUInvocation(word_t label, word_t length, cptr_t cptr,
         for (i = 0; i < BIT(asidLowBits) && (asid + i == 0 || pool->array[i]); i++);
 
         if (i == BIT(asidLowBits)) {
-            current_syscall_error.type = seL4_DeleteFirst;
+            current_syscall_error.type = sot_DeleteFirst;
 
             return EXCEPTION_SYSCALL_ERROR;
         }
@@ -1099,7 +1099,7 @@ exception_t performPageTableInvocationUnmap(cap_t cap, cte_t *ctSlot)
             cap_page_table_cap_get_capPTMappedAddress(cap),
             pt
         );
-        clearMemory((void *)pt, seL4_PageTableBits);
+        clearMemory((void *)pt, sot_PageTableBits);
     }
     cap_page_table_cap_ptr_set_capPTIsMapped(&(ctSlot->cap), 0);
 
@@ -1119,7 +1119,7 @@ static exception_t performPageGetAddress(void *vbase_ptr, bool_t call)
         setRegister(thread, badgeRegister, 0);
         unsigned int length = setMR(thread, ipcBuffer, 0, capFBasePtr);
         setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                        seL4_MessageInfo_new(0, 0, 0, length)));
+                        sot_MessageInfo_new(0, 0, 0, length)));
     }
     setThreadState(NODE_STATE(ksCurThread), ThreadState_Running);
     return EXCEPTION_NONE;
@@ -1167,7 +1167,7 @@ void Arch_userStackTrace(tcb_t *tptr)
     }
 
     word_t sp = getRegister(tptr, SP);
-    if (!IS_ALIGNED(sp, seL4_WordSizeBits)) {
+    if (!IS_ALIGNED(sp, sot_WordSizeBits)) {
         printf("SP %p not aligned", (void *) sp);
         return;
     }
@@ -1199,14 +1199,14 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
 
     if (unlikely(lu_ret.status != EXCEPTION_NONE)) {
         userError("Invalid cap #%lu.", frame_cptr);
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (cap_get_capType(lu_ret.cap) != cap_frame_cap) {
         userError("Invalid cap. Log buffer should be of a frame cap");
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1215,7 +1215,7 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
 
     if (frameSize != RISCV_Mega_Page) {
         userError("Invalid frame size. The kernel expects large page log buffer");
-        current_fault = seL4_Fault_CapFault_new(frame_cptr, false);
+        current_fault = sot_Fault_CapFault_new(frame_cptr, false);
 
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -1230,7 +1230,7 @@ exception_t benchmark_arch_map_logBuffer(word_t frame_cptr)
         kernel_image_level1_log_buffer_pt[i] = pte_next(physical_address, true);
         physical_address += BIT(PAGE_BITS);
     }
-    assert(physical_address - ksUserLogBuffer == BIT(seL4_LargePageBits));
+    assert(physical_address - ksUserLogBuffer == BIT(sot_LargePageBits));
 #else
     kernel_image_level1_dev_pt[RISCV_GET_PT_INDEX(KS_LOG_PPTR, 1)] = pte_next(ksUserLogBuffer, true);
 #endif

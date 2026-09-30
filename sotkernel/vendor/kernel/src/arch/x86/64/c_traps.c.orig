@@ -222,7 +222,7 @@ void VISIBLE NORETURN restore_user_context(void)
             :
             : [stack_top] "r"(&(kernel_stack_alloc[CURRENT_CPU_INDEX()][BIT(CONFIG_KERNEL_STACK_BITS)])),
             [syscall] "i"(0), /* syscall is unused for irq path */
-            [irq] "r"((seL4_Word)irq)
+            [irq] "r"((sot_Word)irq)
             : "memory");
         UNREACHABLE();
     }

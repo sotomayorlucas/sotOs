@@ -25,7 +25,7 @@ extern asid_pool_t *armKSASIDTable[nASIDPools] VISIBLE;
 
 /* This is the temporary userspace page table in kernel. It is required before running
  * user thread to avoid speculative page table walking with the wrong page table. */
-extern vspace_root_t armKSGlobalUserVSpace[BIT(seL4_VSpaceIndexBits)] VISIBLE;
+extern vspace_root_t armKSGlobalUserVSpace[BIT(sot_VSpaceIndexBits)] VISIBLE;
 extern pte_t armKSGlobalKernelPGD[BIT(PT_INDEX_BITS)] VISIBLE;
 
 extern pte_t armKSGlobalKernelPUD[BIT(PT_INDEX_BITS)] VISIBLE;

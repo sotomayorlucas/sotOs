@@ -125,7 +125,7 @@ void obj_sc_print_attrs(cap_t sc_cap)
     ticks_t period = sc->scPeriod;
     ticks_t budget = sc_get_budget(sc);
     printf("(period: %"PRIu64" us (%"PRIu64" ticks), budget: %"PRIu64 " us "
-           "(%"PRIu64" ticks), %"SEL4_PRIu_word" bits)\n",
+           "(%"PRIu64" ticks), %"SOT_PRIu_word" bits)\n",
            ticksToUs(period), period,
            ticksToUs(budget), budget,
            (word_t)cap_sched_context_cap_get_capSCSizeBits(sc_cap));
@@ -324,7 +324,7 @@ void obj_irq_print_maps(void)
 {
     printf("irq maps {\n");
 
-    for (seL4_Word target = 0; target < CONFIG_MAX_NUM_NODES; target++) {
+    for (sot_Word target = 0; target < CONFIG_MAX_NUM_NODES; target++) {
         for (unsigned i = 0; i <= maxIRQ; i++) {
             irq_t irq = CORE_IRQ_TO_IRQT(target, i);
             if (isIRQActive(irq)) {

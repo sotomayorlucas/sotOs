@@ -7,7 +7,7 @@
 declare_platform(bcm2712 KernelPlatformRpi5 PLAT_BCM2712 KernelArchARM)
 
 if(KernelPlatformRpi5)
-  declare_seL4_arch(aarch64)
+  declare_sot_arch(aarch64)
   set(KernelArmCortexA76 ON)
   set(KernelArchArmV8a ON)
   config_set(KernelARMPlatform ARM_PLAT rpi5)

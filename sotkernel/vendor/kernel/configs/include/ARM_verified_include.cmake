@@ -8,7 +8,7 @@
 include(${CMAKE_CURRENT_LIST_DIR}/../../tools/helpers.cmake)
 cmake_script_build_kernel(../..)
 
-set(KernelSel4Arch "aarch32" CACHE STRING "")
+set(KernelSotArch "aarch32" CACHE STRING "")
 set(KernelAArch32FPUEnableContextSwitch OFF CACHE BOOL "")
 set(KernelVerificationBuild ON CACHE BOOL "")
 set(KernelBinaryVerificationBuild ON CACHE BOOL "")

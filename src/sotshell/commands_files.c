@@ -15,29 +15,29 @@ sotshell_files_cwd(void)
 }
 
 static int
-cmd_ls(seL4_CPtr orch_ep, const char *path)
+cmd_ls(sot_CPtr orch_ep, const char *path)
 {
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path ? path : "/tmp", ORCH_SOTFS_PATH_MAX - 1);
 
-	size_t nwords = sizeof(req) / sizeof(seL4_Word);
-	seL4_Word *src = (seL4_Word *)&req;
+	size_t nwords = sizeof(req) / sizeof(sot_Word);
+	sot_Word *src = (sot_Word *)&req;
 	for (size_t i = 0; i < nwords; ++i)
-		seL4_SetMR(i, src[i]);
-	seL4_MessageInfo_t info =
-	    seL4_MessageInfo_new(ORCH_OP_SOTFS_LS, 0, 0, nwords);
-	info = seL4_Call(orch_ep, info);
+		sot_SetMR(i, src[i]);
+	sot_MessageInfo_t info =
+	    sot_MessageInfo_new(ORCH_OP_SOTFS_LS, 0, 0, nwords);
+	info = sot_Call(orch_ep, info);
 
 	orch_sotfs_ls_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t rlen = seL4_MessageInfo_get_length(info);
-	size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+	size_t rlen = sot_MessageInfo_get_length(info);
+	size_t rnwords = sizeof(reply) / sizeof(sot_Word);
 	if (rlen > rnwords)
 		rlen = rnwords;
-	seL4_Word *dst = (seL4_Word *)&reply;
+	sot_Word *dst = (sot_Word *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
-		dst[i] = seL4_GetMR(i);
+		dst[i] = sot_GetMR(i);
 
 	printf("sotos> ls %s · %u entries\n", req.path, reply.entry_count);
 	for (uint32_t i = 0;
@@ -51,29 +51,29 @@ cmd_ls(seL4_CPtr orch_ep, const char *path)
 }
 
 static int
-cmd_cat(seL4_CPtr orch_ep, const char *path)
+cmd_cat(sot_CPtr orch_ep, const char *path)
 {
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
 
-	size_t nwords = sizeof(req) / sizeof(seL4_Word);
-	seL4_Word *src = (seL4_Word *)&req;
+	size_t nwords = sizeof(req) / sizeof(sot_Word);
+	sot_Word *src = (sot_Word *)&req;
 	for (size_t i = 0; i < nwords; ++i)
-		seL4_SetMR(i, src[i]);
-	seL4_MessageInfo_t info =
-	    seL4_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
-	info = seL4_Call(orch_ep, info);
+		sot_SetMR(i, src[i]);
+	sot_MessageInfo_t info =
+	    sot_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
+	info = sot_Call(orch_ep, info);
 
 	orch_sotfs_cat_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t rlen = seL4_MessageInfo_get_length(info);
-	size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+	size_t rlen = sot_MessageInfo_get_length(info);
+	size_t rnwords = sizeof(reply) / sizeof(sot_Word);
 	if (rlen > rnwords)
 		rlen = rnwords;
-	seL4_Word *dst = (seL4_Word *)&reply;
+	sot_Word *dst = (sot_Word *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
-		dst[i] = seL4_GetMR(i);
+		dst[i] = sot_GetMR(i);
 
 	printf("sotos> cat %s\n", req.path);
 	if (reply.rc < 0) {
@@ -96,21 +96,21 @@ cmd_cat(seL4_CPtr orch_ep, const char *path)
 		strncpy(rreq.path, req.path, ORCH_SOTFS_PATH_MAX - 1);
 		rreq.offset = off;
 		rreq.max = ORCH_SOTFS_READ_AT_CHUNK;
-		size_t nw = sizeof(rreq) / sizeof(seL4_Word);
-		seL4_Word *s2 = (seL4_Word *)&rreq;
+		size_t nw = sizeof(rreq) / sizeof(sot_Word);
+		sot_Word *s2 = (sot_Word *)&rreq;
 		for (size_t i = 0; i < nw; ++i)
-			seL4_SetMR(i, s2[i]);
-		seL4_MessageInfo_t ri = seL4_Call(orch_ep,
-		    seL4_MessageInfo_new(ORCH_OP_SOTFS_READ_AT, 0, 0, nw));
+			sot_SetMR(i, s2[i]);
+		sot_MessageInfo_t ri = sot_Call(orch_ep,
+		    sot_MessageInfo_new(ORCH_OP_SOTFS_READ_AT, 0, 0, nw));
 		orch_sotfs_read_at_reply_t rrep;
 		memset(&rrep, 0, sizeof(rrep));
-		size_t rl = seL4_MessageInfo_get_length(ri);
-		size_t rn = sizeof(rrep) / sizeof(seL4_Word);
+		size_t rl = sot_MessageInfo_get_length(ri);
+		size_t rn = sizeof(rrep) / sizeof(sot_Word);
 		if (rl > rn)
 			rl = rn;
-		seL4_Word *d2 = (seL4_Word *)&rrep;
+		sot_Word *d2 = (sot_Word *)&rrep;
 		for (size_t i = 0; i < rl; ++i)
-			d2[i] = seL4_GetMR(i);
+			d2[i] = sot_GetMR(i);
 		if (rrep.rc < 0 || rrep.len == 0)
 			break;
 		uint32_t got = rrep.len > ORCH_SOTFS_READ_AT_CHUNK
@@ -127,7 +127,7 @@ cmd_cat(seL4_CPtr orch_ep, const char *path)
 }
 
 static int
-cmd_install(seL4_CPtr orch_ep, const char *path, const char *content)
+cmd_install(sot_CPtr orch_ep, const char *path, const char *content)
 {
 	orch_sotfs_install_req_t req;
 	memset(&req, 0, sizeof(req));
@@ -138,15 +138,15 @@ cmd_install(seL4_CPtr orch_ep, const char *path, const char *content)
 	memcpy(req.content, content ? content : "", clen);
 	req.content_len = (uint32_t)clen;
 
-	size_t nwords = sizeof(req) / sizeof(seL4_Word);
-	seL4_Word *src = (seL4_Word *)&req;
+	size_t nwords = sizeof(req) / sizeof(sot_Word);
+	sot_Word *src = (sot_Word *)&req;
 	for (size_t i = 0; i < nwords; ++i)
-		seL4_SetMR(i, src[i]);
-	seL4_MessageInfo_t info =
-	    seL4_MessageInfo_new(ORCH_OP_SOTFS_INSTALL, 0, 0, nwords);
-	info = seL4_Call(orch_ep, info);
+		sot_SetMR(i, src[i]);
+	sot_MessageInfo_t info =
+	    sot_MessageInfo_new(ORCH_OP_SOTFS_INSTALL, 0, 0, nwords);
+	info = sot_Call(orch_ep, info);
 
-	seL4_Word rc = seL4_MessageInfo_get_label(info);
+	sot_Word rc = sot_MessageInfo_get_label(info);
 	if (rc == 0) {
 		printf("sotos> install %s · %zu bytes · OK\n", req.path, clen);
 	} else {
@@ -160,7 +160,7 @@ cmd_install(seL4_CPtr orch_ep, const char *path, const char *content)
 /* Copy a binstore name or absolute sotFS path into the writable binstore.
  * The installed name shadows the read-only entry when a process is spawned. */
 static int
-cmd_bininstall(seL4_CPtr orch_ep, const char *args)
+cmd_bininstall(sot_CPtr orch_ep, const char *args)
 {
 	/* The destination defaults to the source name. */
 	char src[64] = {0};
@@ -196,15 +196,15 @@ cmd_bininstall(seL4_CPtr orch_ep, const char *args)
 	strncpy(req.src, src, sizeof(req.src) - 1);
 	strncpy(req.dest, dest, sizeof(req.dest) - 1);
 
-	size_t nwords = sizeof(req) / sizeof(seL4_Word);
-	seL4_Word *mr = (seL4_Word *)&req;
+	size_t nwords = sizeof(req) / sizeof(sot_Word);
+	sot_Word *mr = (sot_Word *)&req;
 	for (size_t i = 0; i < nwords; ++i)
-		seL4_SetMR(i, mr[i]);
-	seL4_MessageInfo_t info =
-	    seL4_MessageInfo_new(ORCH_OP_RWBIN_INSTALL, 0, 0, nwords);
-	info = seL4_Call(orch_ep, info);
+		sot_SetMR(i, mr[i]);
+	sot_MessageInfo_t info =
+	    sot_MessageInfo_new(ORCH_OP_RWBIN_INSTALL, 0, 0, nwords);
+	info = sot_Call(orch_ep, info);
 
-	seL4_Word rc = seL4_MessageInfo_get_label(info);
+	sot_Word rc = sot_MessageInfo_get_label(info);
 	if (rc == 0) {
 		printf("sotos> bininstall %s -> rwbinstore:%s · OK\n",
 		    req.src,
@@ -219,21 +219,21 @@ cmd_bininstall(seL4_CPtr orch_ep, const char *args)
 }
 
 static int
-cmd_mkdir(seL4_CPtr orch_ep, const char *path)
+cmd_mkdir(sot_CPtr orch_ep, const char *path)
 {
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
 
-	size_t nwords = sizeof(req) / sizeof(seL4_Word);
-	seL4_Word *src = (seL4_Word *)&req;
+	size_t nwords = sizeof(req) / sizeof(sot_Word);
+	sot_Word *src = (sot_Word *)&req;
 	for (size_t i = 0; i < nwords; ++i)
-		seL4_SetMR(i, src[i]);
-	seL4_MessageInfo_t info =
-	    seL4_MessageInfo_new(ORCH_OP_SOTFS_MKDIR, 0, 0, nwords);
-	info = seL4_Call(orch_ep, info);
+		sot_SetMR(i, src[i]);
+	sot_MessageInfo_t info =
+	    sot_MessageInfo_new(ORCH_OP_SOTFS_MKDIR, 0, 0, nwords);
+	info = sot_Call(orch_ep, info);
 
-	seL4_Word rc = seL4_MessageInfo_get_label(info);
+	sot_Word rc = sot_MessageInfo_get_label(info);
 	if (rc == 0) {
 		printf("sotos> mkdir %s · OK\n", req.path);
 	} else {
@@ -245,21 +245,21 @@ cmd_mkdir(seL4_CPtr orch_ep, const char *path)
 }
 
 static int
-cmd_rm(seL4_CPtr orch_ep, const char *path)
+cmd_rm(sot_CPtr orch_ep, const char *path)
 {
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
 
-	size_t nwords = sizeof(req) / sizeof(seL4_Word);
-	seL4_Word *src = (seL4_Word *)&req;
+	size_t nwords = sizeof(req) / sizeof(sot_Word);
+	sot_Word *src = (sot_Word *)&req;
 	for (size_t i = 0; i < nwords; ++i)
-		seL4_SetMR(i, src[i]);
-	seL4_MessageInfo_t info =
-	    seL4_MessageInfo_new(ORCH_OP_SOTFS_RM, 0, 0, nwords);
-	info = seL4_Call(orch_ep, info);
+		sot_SetMR(i, src[i]);
+	sot_MessageInfo_t info =
+	    sot_MessageInfo_new(ORCH_OP_SOTFS_RM, 0, 0, nwords);
+	info = sot_Call(orch_ep, info);
 
-	seL4_Word rc = seL4_MessageInfo_get_label(info);
+	sot_Word rc = sot_MessageInfo_get_label(info);
 	if (rc == 0) {
 		printf("sotos> rm %s · OK\n", req.path);
 	} else {
@@ -271,29 +271,29 @@ cmd_rm(seL4_CPtr orch_ep, const char *path)
 }
 
 static int
-cmd_tail(seL4_CPtr orch_ep, const char *path)
+cmd_tail(sot_CPtr orch_ep, const char *path)
 {
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
 
-	size_t nwords = sizeof(req) / sizeof(seL4_Word);
-	seL4_Word *src = (seL4_Word *)&req;
+	size_t nwords = sizeof(req) / sizeof(sot_Word);
+	sot_Word *src = (sot_Word *)&req;
 	for (size_t i = 0; i < nwords; ++i)
-		seL4_SetMR(i, src[i]);
-	seL4_MessageInfo_t info =
-	    seL4_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
-	info = seL4_Call(orch_ep, info);
+		sot_SetMR(i, src[i]);
+	sot_MessageInfo_t info =
+	    sot_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
+	info = sot_Call(orch_ep, info);
 
 	orch_sotfs_cat_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t rlen = seL4_MessageInfo_get_length(info);
-	size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+	size_t rlen = sot_MessageInfo_get_length(info);
+	size_t rnwords = sizeof(reply) / sizeof(sot_Word);
 	if (rlen > rnwords)
 		rlen = rnwords;
-	seL4_Word *dst = (seL4_Word *)&reply;
+	sot_Word *dst = (sot_Word *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
-		dst[i] = seL4_GetMR(i);
+		dst[i] = sot_GetMR(i);
 
 	printf("sotos> tail %s\n", req.path);
 	if (reply.rc < 0) {
@@ -329,29 +329,29 @@ cmd_tail(seL4_CPtr orch_ep, const char *path)
 }
 
 static int
-cmd_grep(seL4_CPtr orch_ep, const char *pattern, const char *path)
+cmd_grep(sot_CPtr orch_ep, const char *pattern, const char *path)
 {
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
 
-	size_t nwords = sizeof(req) / sizeof(seL4_Word);
-	seL4_Word *src = (seL4_Word *)&req;
+	size_t nwords = sizeof(req) / sizeof(sot_Word);
+	sot_Word *src = (sot_Word *)&req;
 	for (size_t i = 0; i < nwords; ++i)
-		seL4_SetMR(i, src[i]);
-	seL4_MessageInfo_t info =
-	    seL4_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
-	info = seL4_Call(orch_ep, info);
+		sot_SetMR(i, src[i]);
+	sot_MessageInfo_t info =
+	    sot_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
+	info = sot_Call(orch_ep, info);
 
 	orch_sotfs_cat_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t rlen = seL4_MessageInfo_get_length(info);
-	size_t rnwords = sizeof(reply) / sizeof(seL4_Word);
+	size_t rlen = sot_MessageInfo_get_length(info);
+	size_t rnwords = sizeof(reply) / sizeof(sot_Word);
 	if (rlen > rnwords)
 		rlen = rnwords;
-	seL4_Word *dst = (seL4_Word *)&reply;
+	sot_Word *dst = (sot_Word *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
-		dst[i] = seL4_GetMR(i);
+		dst[i] = sot_GetMR(i);
 
 	printf("sotos> grep %s %s\n", pattern ? pattern : "", req.path);
 	if (reply.rc < 0) {
@@ -456,7 +456,7 @@ cmd_cd(const char *arg)
 }
 
 static int
-install_from_args(seL4_CPtr orch_ep, const char *args)
+install_from_args(sot_CPtr orch_ep, const char *args)
 {
 	/* Split the raw tail once; content keeps any remaining spaces. */
 	const char *rest = args;
@@ -476,7 +476,7 @@ install_from_args(seL4_CPtr orch_ep, const char *args)
 }
 
 static int
-grep_from_args(seL4_CPtr orch_ep, const char *args)
+grep_from_args(sot_CPtr orch_ep, const char *args)
 {
 	/* The path is passed through, without cwd normalization. */
 	const char *rest = args;
@@ -497,7 +497,7 @@ grep_from_args(seL4_CPtr orch_ep, const char *args)
 
 bool
 sotshell_files_dispatch(
-    seL4_CPtr orch_ep, const char *name, const char *args, int *status)
+    sot_CPtr orch_ep, const char *name, const char *args, int *status)
 {
 	enum sotshell_command_id id = sotshell_catalog_find(name);
 

@@ -25,9 +25,9 @@ target_include_directories(sotos-sotinit-lib PUBLIC
     ${CMAKE_SOURCE_DIR}/include)
 
 target_link_libraries(sotos-sotinit-lib
-    sel4
+    sotapi
     muslc
-    sel4_autoconf)
+    sot_autoconf)
 
 add_executable(sotOs-sotinit main.c)
 
@@ -37,8 +37,8 @@ target_include_directories(sotOs-sotinit PRIVATE
 target_link_libraries(sotOs-sotinit
     sotos-sotinit-lib
     sotos-string
-    sel4
+    sotapi
     muslc
-    sel4muslcsys
-    sel4debug
+    sotmuslcsys
+    sotdebug
     utils)

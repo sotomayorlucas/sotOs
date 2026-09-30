@@ -9,7 +9,7 @@
 #include <util.h>
 #include <api/types.h>
 #include <arch/machine/debug_conf.h>
-#include <sel4/plat/api/constants.h>
+#include <sotapi/plat/api/constants.h>
 #include <mode/machine/debug.h>
 #include <armv/debug.h>
 
@@ -185,17 +185,17 @@ static inline void unsetBreakpointUsedFlag(tcb_t *t, uint16_t bp_num)
 
 static uint16_t convertBpNumToArch(uint16_t bp_num)
 {
-    if (bp_num >= seL4_NumExclusiveBreakpoints) {
-        bp_num -= seL4_NumExclusiveBreakpoints;
+    if (bp_num >= sot_NumExclusiveBreakpoints) {
+        bp_num -= sot_NumExclusiveBreakpoints;
     }
     return bp_num;
 }
 
 static word_t getTypeFromBpNum(uint16_t bp_num)
 {
-    return (bp_num >= seL4_NumExclusiveBreakpoints)
-           ? seL4_DataBreakpoint
-           : seL4_InstructionBreakpoint;
+    return (bp_num >= sot_NumExclusiveBreakpoints)
+           ? sot_DataBreakpoint
+           : sot_InstructionBreakpoint;
 }
 
 static inline syscall_error_t Arch_decodeConfigureSingleStepping(tcb_t *t,
@@ -207,7 +207,7 @@ static inline syscall_error_t Arch_decodeConfigureSingleStepping(tcb_t *t,
     word_t type;
 #endif
     syscall_error_t ret = {
-        .type = seL4_NoError
+        .type = sot_NoError
     };
 
     if (is_reply) {
@@ -218,7 +218,7 @@ static inline syscall_error_t Arch_decodeConfigureSingleStepping(tcb_t *t,
         if (!t->tcbArch.tcbContext.breakpointState.single_step_enabled) {
             userError("Debug: Single-step reply when single-stepping not "
                       "enabled.");
-            ret.type = seL4_IllegalOperation;
+            ret.type = sot_IllegalOperation;
             return ret;
         }
 
@@ -226,18 +226,18 @@ static inline syscall_error_t Arch_decodeConfigureSingleStepping(tcb_t *t,
             for being used for conguring single stepping. AARCH64 does not need to use breakpoints
             to simulate single stepping, so these checks can be omitted. */
 #ifdef CONFIG_ARCH_AARCH32
-        type = seL4_InstructionBreakpoint;
+        type = sot_InstructionBreakpoint;
         bp_num = t->tcbArch.tcbContext.breakpointState.single_step_hw_bp_num;
     } else {
         type = getTypeFromBpNum(bp_num);
         bp_num = convertBpNumToArch(bp_num);
     }
 
-    if (type != seL4_InstructionBreakpoint || bp_num >= seL4_FirstWatchpoint) {
+    if (type != sot_InstructionBreakpoint || bp_num >= sot_FirstWatchpoint) {
         /* Must use an instruction BP register */
         userError("Debug: Single-stepping can only be used with an instruction "
                   "breakpoint.");
-        ret.type = seL4_InvalidArgument;
+        ret.type = sot_InvalidArgument;
         ret.invalidArgumentNumber = 0;
         return ret;
     }
@@ -246,7 +246,7 @@ static inline syscall_error_t Arch_decodeConfigureSingleStepping(tcb_t *t,
             /* Can't configure more than one register for stepping. */
             userError("Debug: Only one register can be configured for "
                       "single-stepping at a time.");
-            ret.type = seL4_InvalidArgument;
+            ret.type = sot_InvalidArgument;
             ret.invalidArgumentNumber = 0;
             return ret;
         }
@@ -263,39 +263,39 @@ static inline syscall_error_t Arch_decodeSetBreakpoint(tcb_t *t,
                                                        word_t size, word_t rw)
 {
     syscall_error_t ret = {
-        .type = seL4_NoError
+        .type = sot_NoError
     };
 
     bp_num = convertBpNumToArch(bp_num);
 
-    if (type == seL4_DataBreakpoint) {
-        if (bp_num >= seL4_NumExclusiveWatchpoints) {
+    if (type == sot_DataBreakpoint) {
+        if (bp_num >= sot_NumExclusiveWatchpoints) {
             userError("Debug: invalid data-watchpoint number %u.", bp_num);
-            ret.type = seL4_RangeError;
+            ret.type = sot_RangeError;
             ret.rangeErrorMin = 0;
-            ret.rangeErrorMax = seL4_NumExclusiveBreakpoints - 1;
+            ret.rangeErrorMax = sot_NumExclusiveBreakpoints - 1;
             return ret;
         }
-    } else if (type == seL4_InstructionBreakpoint) {
-        if (bp_num >= seL4_NumExclusiveBreakpoints) {
+    } else if (type == sot_InstructionBreakpoint) {
+        if (bp_num >= sot_NumExclusiveBreakpoints) {
             userError("Debug: invalid instruction breakpoint number %u.", bp_num);
-            ret.type = seL4_RangeError;
+            ret.type = sot_RangeError;
             ret.rangeErrorMin = 0;
-            ret.rangeErrorMax = seL4_NumExclusiveWatchpoints - 1;
+            ret.rangeErrorMax = sot_NumExclusiveWatchpoints - 1;
             return ret;
         }
     }
 
     if (size == 8 && !byte8WatchpointsSupported()) {
         userError("Debug: 8-byte watchpoints not supported on this CPU.");
-        ret.type = seL4_InvalidArgument;
+        ret.type = sot_InvalidArgument;
         ret.invalidArgumentNumber = 3;
         return ret;
     }
 
-    if (size == 8 && type != seL4_DataBreakpoint) {
+    if (size == 8 && type != sot_DataBreakpoint) {
         userError("Debug: 8-byte sizes can only be used with watchpoints.");
-        ret.type = seL4_InvalidArgument;
+        ret.type = sot_InvalidArgument;
         ret.invalidArgumentNumber = 3;
         return ret;
     }
@@ -306,12 +306,12 @@ static inline syscall_error_t Arch_decodeSetBreakpoint(tcb_t *t,
 static inline syscall_error_t Arch_decodeGetBreakpoint(tcb_t *t, uint16_t bp_num)
 {
     syscall_error_t ret = {
-        .type = seL4_NoError
+        .type = sot_NoError
     };
 
-    if (bp_num >= seL4_FirstWatchpoint + seL4_NumExclusiveWatchpoints) {
+    if (bp_num >= sot_FirstWatchpoint + sot_NumExclusiveWatchpoints) {
         userError("Arch Debug: Invalid API bp_num %u.", bp_num);
-        ret.type = seL4_NoError;
+        ret.type = sot_NoError;
         return ret;
     }
     return ret;
@@ -320,12 +320,12 @@ static inline syscall_error_t Arch_decodeGetBreakpoint(tcb_t *t, uint16_t bp_num
 static inline syscall_error_t Arch_decodeUnsetBreakpoint(tcb_t *t, uint16_t bp_num)
 {
     syscall_error_t ret = {
-        .type = seL4_NoError
+        .type = sot_NoError
     };
 
-    if (bp_num >= seL4_FirstWatchpoint + seL4_NumExclusiveWatchpoints) {
+    if (bp_num >= sot_FirstWatchpoint + sot_NumExclusiveWatchpoints) {
         userError("Arch Debug: Invalid API bp_num %u.", bp_num);
-        ret.type = seL4_NoError;
+        ret.type = sot_NoError;
         return ret;
     }
 
@@ -334,11 +334,11 @@ static inline syscall_error_t Arch_decodeUnsetBreakpoint(tcb_t *t, uint16_t bp_n
     type = getTypeFromBpNum(bp_num);
     bp_num = convertBpNumToArch(bp_num);
 
-    if (type == seL4_InstructionBreakpoint) {
+    if (type == sot_InstructionBreakpoint) {
         if (Arch_breakpointIsSingleStepping(t, bp_num)) {
             userError("Rejecting call to unsetBreakpoint on breakpoint configured "
                       "for single-stepping (hwid %u).", bp_num);
-            ret.type = seL4_IllegalOperation;
+            ret.type = sot_IllegalOperation;
             return ret;
         }
     }

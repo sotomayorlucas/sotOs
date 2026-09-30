@@ -155,7 +155,7 @@ static void dns_seed_canary(void) {
 /* Pure table lookup · NO anomaly/sotguard/trace side effects.  Returns 0 on a
  * canary HIT (out_ip_be set), -1 otherwise.  Used by the data-path UDP:53
  * interceptor so it can ENQUEUE the synth answer (unblock the probe's recvfrom)
- * BEFORE emitting the audit notify · the notify does a synchronous seL4_Call to
+ * BEFORE emitting the audit notify · the notify does a synchronous sot_Call to
  * orch's anomaly EP, which must not gate delivery of the DNS reply. */
 int dns_lookup_quiet(const char *domain, uint32_t *out_ip_be) {
     dns_seed_canary();

@@ -2,7 +2,7 @@
 #include <orch/sotbox.h>
 #include <vka/capops.h>
 #include <vka/object.h>   /* kobject_get_type · frame-type match for the arena reclaim */
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -15,7 +15,7 @@ static int            g_arena_count = 0;
 
 /* --- the custom vka function table (data = sotbox_arena_t*) --- */
 
-static int arena_cspace_alloc(void *data, seL4_CPtr *res)
+static int arena_cspace_alloc(void *data, sot_CPtr *res)
 {
     sotbox_arena_t *a = data;
     /* Reuse a reclaimed slot first (in-life churn from dup_and_map etc.). */
@@ -33,7 +33,7 @@ static int arena_cspace_alloc(void *data, seL4_CPtr *res)
     return 0;
 }
 
-static void arena_cspace_make_path(void *data, seL4_CPtr slot, cspacepath_t *res)
+static void arena_cspace_make_path(void *data, sot_CPtr slot, cspacepath_t *res)
 {
     (void)data;
     /* cslots live in orch's CNode — delegate path construction to the global vka
@@ -41,7 +41,7 @@ static void arena_cspace_make_path(void *data, seL4_CPtr slot, cspacepath_t *res
     vka_cspace_make_path(orch_vka(), slot, res);
 }
 
-static void arena_cspace_free(void *data, seL4_CPtr slot)
+static void arena_cspace_free(void *data, sot_CPtr slot)
 {
     sotbox_arena_t *a = data;
     /* Ignore slots outside this arena's range (defensive). */
@@ -53,7 +53,7 @@ static void arena_cspace_free(void *data, seL4_CPtr slot)
      * no-op (which leaked the cap until the wholesale revoke). */
     cspacepath_t cp;
     vka_cspace_make_path(orch_vka(), slot, &cp);
-    seL4_CNode_Delete(cp.root, cp.capPtr, cp.capDepth);
+    sot_CNode_Delete(cp.root, cp.capPtr, cp.capDepth);
     /* Reclaim the slot for in-life reuse (LIFO of offsets). */
     if (a->cslot_free_n < a->cslot_n)
         a->cslot_free[a->cslot_free_n++] = (uint16_t)(slot - a->cslot_base);
@@ -64,13 +64,13 @@ static void arena_cspace_free(void *data, seL4_CPtr slot)
  * text-clobber root cause). Reset on acquire; one box loads at a time. */
 #define ARENA_TRACE_MAX 4096
 static uint64_t g_atrace_pa[ARENA_TRACE_MAX];
-static seL4_Word g_atrace_cslot[ARENA_TRACE_MAX];
+static sot_Word g_atrace_cslot[ARENA_TRACE_MAX];
 static int g_atrace_n = 0;
 static int g_atrace_on = 0;
 void sotbox_arena_trace(int on) { g_atrace_on = on; g_atrace_n = 0; }
 
 static int arena_utspace_alloc(void *data, const cspacepath_t *dest,
-                               seL4_Word type, seL4_Word size_bits, seL4_Word *res)
+                               sot_Word type, sot_Word size_bits, sot_Word *res)
 {
     sotbox_arena_t *a = data;
     /* In-life FRAME REUSE: a 4 KiB-frame request reuses a recycled (already-zeroed)
@@ -78,31 +78,31 @@ static int arena_utspace_alloc(void *data, const cspacepath_t *dest,
      * arena reclaim.  Only exact 4 KiB FRAMES (not page-tables, which are also
      * size_bits==12 but a different type) qualify.  Move the recycled cap into the
      * vspace-provided dest slot, free the now-empty source cslot back to the arena. */
-    if (size_bits == seL4_PageBits &&
+    if (size_bits == sot_PageBits &&
         type == kobject_get_type(KOBJECT_FRAME, size_bits))
         a->frame_allocs++;
-    if (size_bits == seL4_PageBits &&
+    if (size_bits == sot_PageBits &&
         type == kobject_get_type(KOBJECT_FRAME, size_bits) &&
         a->frame_free_n > 0) {
-        seL4_CPtr fc = a->frame_free[--a->frame_free_n];
+        sot_CPtr fc = a->frame_free[--a->frame_free_n];
         cspacepath_t src;
         vka_cspace_make_path(orch_vka(), fc, &src);
-        int me = seL4_CNode_Move(dest->root, dest->capPtr, dest->capDepth,
+        int me = sot_CNode_Move(dest->root, dest->capPtr, dest->capDepth,
                                  src.root, src.capPtr, src.capDepth);
-        if (me == seL4_NoError) {
+        if (me == sot_NoError) {
             a->vka.cspace_free(a, fc);            /* fc is now empty · reclaim it */
             a->reused_frames++;                   /* DIAG · watermark NOT advanced */
-            if (res) *res = (seL4_Word)(a->cslot_bump);
+            if (res) *res = (sot_Word)(a->cslot_bump);
             return 0;
         }
         /* Move failed (shouldn't happen) · drop this recycled cap, fall through to
          * a fresh retype so the alloc still succeeds. */
         printf("[arena] frame reuse CNode_Move failed err=%d · retype fresh\n", me);
     }
-    int e = seL4_Untyped_Retype(a->ut, type, size_bits,
+    int e = sot_Untyped_Retype(a->ut, type, size_bits,
                                 dest->root, dest->dest, dest->destDepth,
                                 dest->offset, 1);
-    if (e != seL4_NoError) {
+    if (e != sot_NoError) {
         /* DIAG · the exhaustion point: how much of the arena's untyped was retyped
          * (live watermark = retyped*4 KiB), how big the arena is, and how many
          * frames the free-list reused (would-be churn leak if low). */
@@ -115,14 +115,14 @@ static int arena_utspace_alloc(void *data, const cspacepath_t *dest,
                (unsigned long)a->cslot_bump, (unsigned long)a->cslot_n);
         return -1;
     }
-    if (size_bits == seL4_PageBits &&
+    if (size_bits == sot_PageBits &&
         type == kobject_get_type(KOBJECT_FRAME, size_bits))
         a->retyped_frames++;             /* DIAG · fresh frame · watermark advanced */
     /* cookie: any non-zero token (free is a no-op, so its value is irrelevant). */
-    if (res) *res = (seL4_Word)(a->cslot_bump);
+    if (res) *res = (sot_Word)(a->cslot_bump);
 
     if (g_atrace_on) {
-        seL4_X86_Page_GetAddress_t pa = seL4_X86_Page_GetAddress(dest->capPtr);
+        sot_X86_Page_GetAddress_t pa = sot_X86_Page_GetAddress(dest->capPtr);
         if (!pa.error) {   /* only page/frame caps answer; PT/TCB/etc error out */
             for (int i = 0; i < g_atrace_n; ++i) {
                 if (g_atrace_pa[i] == (uint64_t)pa.paddr) {
@@ -143,30 +143,30 @@ static int arena_utspace_alloc(void *data, const cspacepath_t *dest,
 }
 
 static int arena_utspace_alloc_maybe_device(void *data, const cspacepath_t *dest,
-                                            seL4_Word type, seL4_Word size_bits,
-                                            bool can_use_dev, seL4_Word *res)
+                                            sot_Word type, sot_Word size_bits,
+                                            bool can_use_dev, sot_Word *res)
 {
     (void)can_use_dev;   /* sotboxes never need device untyped */
     return arena_utspace_alloc(data, dest, type, size_bits, res);
 }
 
 static int arena_utspace_alloc_at(void *data, const cspacepath_t *dest,
-                                  seL4_Word type, seL4_Word size_bits,
-                                  uintptr_t paddr, seL4_Word *cookie)
+                                  sot_Word type, sot_Word size_bits,
+                                  uintptr_t paddr, sot_Word *cookie)
 {
     (void)data; (void)dest; (void)type; (void)size_bits; (void)paddr; (void)cookie;
     printf("[arena] utspace_alloc_at unsupported (sotbox needs no fixed paddr)\n");
     return -1;
 }
 
-static void arena_utspace_free(void *data, seL4_Word type, seL4_Word size_bits,
-                               seL4_Word target)
+static void arena_utspace_free(void *data, sot_Word type, sot_Word size_bits,
+                               sot_Word target)
 {
     (void)data; (void)type; (void)size_bits; (void)target;   /* no-op · revoke reclaims */
 }
 
-static uintptr_t arena_utspace_paddr(void *data, seL4_Word target, seL4_Word type,
-                                     seL4_Word size_bits)
+static uintptr_t arena_utspace_paddr(void *data, sot_Word target, sot_Word type,
+                                     sot_Word size_bits)
 {
     (void)data; (void)target; (void)type; (void)size_bits;
     return 0;   /* unsupported · sotbox objects don't query paddr */
@@ -217,7 +217,7 @@ unsigned long long orch_ram_committed_bytes(void)
     return n;
 }
 
-void sotbox_arena_pool_add(seL4_CPtr ut, size_t ut_size_bits, seL4_CPtr cslot_base)
+void sotbox_arena_pool_add(sot_CPtr ut, size_t ut_size_bits, sot_CPtr cslot_base)
 {
     if (g_arena_count >= SOTBOX_ARENA_MAX) return;
     sotbox_arena_t *a = &g_arenas[g_arena_count++];
@@ -279,7 +279,7 @@ sotbox_arena_t *sotbox_arena_acquire(void)
 
 static sotbox_arena_t g_heavy[SOTBOX_HEAVY_POOL];
 static vka_object_t   g_heavy_ut[SOTBOX_HEAVY_POOL];                    /* on-demand 128 MiB untyped per box */
-static seL4_CPtr      g_heavy_alloc[SOTBOX_HEAVY_POOL][SOTBOX_HEAVY_CSLOTS]; /* live borrowed allocman cslots */
+static sot_CPtr      g_heavy_alloc[SOTBOX_HEAVY_POOL][SOTBOX_HEAVY_CSLOTS]; /* live borrowed allocman cslots */
 static int            g_heavy_nalloc[SOTBOX_HEAVY_POOL];
 
 /* Recover the pool index from a heavy arena pointer (vka `data` = &g_heavy[i]). */
@@ -289,7 +289,7 @@ static int heavy_idx(const void *data)
     return (i >= 0 && i < SOTBOX_HEAVY_POOL) ? (int)i : 0;
 }
 
-static int heavy_cspace_alloc(void *data, seL4_CPtr *res)
+static int heavy_cspace_alloc(void *data, sot_CPtr *res)
 {
     int idx = heavy_idx(data);
     int e = vka_cspace_alloc(orch_vka(), res);
@@ -301,12 +301,12 @@ static int heavy_cspace_alloc(void *data, seL4_CPtr *res)
     return 0;
 }
 
-static void heavy_cspace_free(void *data, seL4_CPtr slot)
+static void heavy_cspace_free(void *data, sot_CPtr slot)
 {
     int idx = heavy_idx(data);
     cspacepath_t cp;
     vka_cspace_make_path(orch_vka(), slot, &cp);
-    seL4_CNode_Delete(cp.root, cp.capPtr, cp.capDepth);
+    sot_CNode_Delete(cp.root, cp.capPtr, cp.capDepth);
     vka_cspace_free(orch_vka(), slot);          /* return the borrowed slot to the allocman */
     for (int i = 0; i < g_heavy_nalloc[idx]; ++i) {  /* drop from the live list (swap-with-last) */
         if (g_heavy_alloc[idx][i] == slot) { g_heavy_alloc[idx][i] = g_heavy_alloc[idx][--g_heavy_nalloc[idx]]; break; }
@@ -368,8 +368,8 @@ void sotbox_arena_revoke(sotbox_arena_t *a, int pid)
     if (!a) return;
     cspacepath_t p;
     vka_cspace_make_path(orch_vka(), a->ut, &p);
-    int e = seL4_CNode_Revoke(p.root, p.capPtr, p.capDepth);   /* delete untyped children + reset freeIndex */
-    if (e != seL4_NoError) {
+    int e = sot_CNode_Revoke(p.root, p.capPtr, p.capDepth);   /* delete untyped children + reset freeIndex */
+    if (e != sot_NoError) {
         printf("[arena] FATAL revoke ut=%lu FAILED err=%d · arena NOT returned to pool\n",
                (unsigned long)a->ut, e);
         return;   /* leave in_use=true so the corrupt arena is never re-acquired */
@@ -396,7 +396,7 @@ void sotbox_arena_revoke(sotbox_arena_t *a, int pid)
         for (int i = 0; i < g_heavy_nalloc[idx]; ++i) {
             cspacepath_t cp;
             vka_cspace_make_path(orch_vka(), g_heavy_alloc[idx][i], &cp);
-            seL4_CNode_Delete(cp.root, cp.capPtr, cp.capDepth);
+            sot_CNode_Delete(cp.root, cp.capPtr, cp.capDepth);
             vka_cspace_free(orch_vka(), g_heavy_alloc[idx][i]);
         }
         int freed = g_heavy_nalloc[idx];
@@ -412,13 +412,13 @@ void sotbox_arena_revoke(sotbox_arena_t *a, int pid)
     /* P2b · SWEEP the cslot range: delete any FOREIGN cap left behind — caps that are
      * NOT children of this untyped and so survive the Revoke: the badged-EP mint
      * (client_setup), parked kernel reply caps, and a fork child's shared-TEXT cap-copies
-     * (share_region_ro). seL4_CNode_Delete on an already-empty (revoked) slot is a harmless
+     * (share_region_ro). sot_CNode_Delete on an already-empty (revoked) slot is a harmless
      * no-op. This makes revoke uniformly correct for primary + forked sotboxes. */
-    seL4_Word n = a->cslot_bump;
-    for (seL4_Word i = 0; i < n; ++i) {
+    sot_Word n = a->cslot_bump;
+    for (sot_Word i = 0; i < n; ++i) {
         cspacepath_t cp;
         vka_cspace_make_path(orch_vka(), a->cslot_base + i, &cp);
-        seL4_CNode_Delete(cp.root, cp.capPtr, cp.capDepth);
+        sot_CNode_Delete(cp.root, cp.capPtr, cp.capDepth);
     }
     a->cslot_bump   = 0;
     a->cslot_free_n = 0;   /* drop reclaimed-slot list · whole range is fresh post-revoke */
@@ -466,7 +466,7 @@ static sotbox_arena_t *arena_from_vka(vka_t *vka)
  * 8192-cslot ceiling.  The reclaim's safety is the CALLER's address-range clamp (the
  * private anon window only · handlers_mem.c), NOT the arena class — heavy-gating was a
  * conservative blast-radius choice, never a correctness requirement. */
-int sotbox_arena_recycle_frame(vka_t *vka, seL4_CPtr frame_cap)
+int sotbox_arena_recycle_frame(vka_t *vka, sot_CPtr frame_cap)
 {
     sotbox_arena_t *a = arena_from_vka(vka);
     if (!a) return 0;

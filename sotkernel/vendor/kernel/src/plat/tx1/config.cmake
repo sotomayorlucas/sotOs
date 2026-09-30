@@ -4,10 +4,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 
-declare_platform(tx1 KernelPlatformTx1 PLAT_TX1 KernelSel4ArchAarch64)
+declare_platform(tx1 KernelPlatformTx1 PLAT_TX1 KernelSotArchAarch64)
 
 if(KernelPlatformTx1)
-    declare_seL4_arch(aarch64)
+    declare_sot_arch(aarch64)
     set(KernelArmCortexA57 ON)
     set(KernelArchArmV8a ON)
     config_set(KernelARMPlatform ARM_PLAT tx1)

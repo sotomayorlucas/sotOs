@@ -38,14 +38,14 @@ header = r'''
 #define PROCD_MAX_PROCS 256
 #define SOTBOX_STATE_RUNNING 0
 #define SOTBOX_STATE_WAITING_FOR_CHILD 1
-typedef unsigned long seL4_CPtr;
-typedef struct { uint64_t rax, rip, rcx, r11, rflags; } seL4_UserContext;
+typedef unsigned long sot_CPtr;
+typedef struct { uint64_t rax, rip, rcx, r11, rflags; } sot_UserContext;
 typedef struct {
     int synthetic_pid, state, fork_attempts;
     uint32_t proc_id, procd_slot, parent_proc_id;
     int64_t waiting_for_pid;
     uintptr_t waiting_status_vaddr;
-    seL4_CPtr waiting_parked_tcb, client_tcb, waiting_reply_cap;
+    sot_CPtr waiting_parked_tcb, client_tcb, waiting_reply_cap;
 } lucas_state_t;
 typedef struct { uint32_t synthetic_pid; int valid; } lucas_proc_view_t;
 static lucas_state_t *g_slots[SOTBOX_MAX_SLOTS];
@@ -53,16 +53,16 @@ static uint64_t g_zombie_seq, g_zombies_evicted;
 static struct { uint32_t pid, display; } g_procd_displays[PROCD_MAX_PROCS];
 static int sends, pd_which;
 static uint32_t pd_identity = 7777;
-static seL4_UserContext written;
+static sot_UserContext written;
 static int lucas_copy_to_client(lucas_state_t *st, uintptr_t p, const void *v, size_t n)
 { (void)st; memcpy((void *)p, v, n); return 0; }
-static int seL4_TCB_ReadRegisters(seL4_CPtr t, bool s, int a, int b, seL4_UserContext *r)
-{ (void)t; (void)s; (void)a; (void)b; *r = (seL4_UserContext){.rip=100}; return 0; }
-static void seL4_TCB_WriteRegisters(seL4_CPtr t, bool s, int a, int b, seL4_UserContext *r)
+static int sot_TCB_ReadRegisters(sot_CPtr t, bool s, int a, int b, sot_UserContext *r)
+{ (void)t; (void)s; (void)a; (void)b; *r = (sot_UserContext){.rip=100}; return 0; }
+static void sot_TCB_WriteRegisters(sot_CPtr t, bool s, int a, int b, sot_UserContext *r)
 { (void)t; (void)s; (void)a; (void)b; written = *r; }
-static int seL4_MessageInfo_new(int a, int b, int c, int d)
+static int sot_MessageInfo_new(int a, int b, int c, int d)
 { (void)a; (void)b; (void)c; (void)d; return 0; }
-static void seL4_Send(seL4_CPtr c, int m) { (void)c; (void)m; ++sends; }
+static void sot_Send(sot_CPtr c, int m) { (void)c; (void)m; ++sends; }
 static void sotbox_drop_waiting_reply_cap(lucas_state_t *s) { s->waiting_reply_cap = 0; }
 static void sotbox_set_state(lucas_state_t *s, int state) { s->state = state; }
 static int lucas_proct_load(uint32_t slot, lucas_proc_view_t *v)

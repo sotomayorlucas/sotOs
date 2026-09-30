@@ -6,7 +6,7 @@
 
 #include <types.h>
 #include <string.h>
-#include <sel4/constants.h>
+#include <sotapi/constants.h>
 #include <kernel/thread.h>
 #include <kernel/vspace.h>
 #include <machine/registerset.h>
@@ -92,7 +92,7 @@ void sendIPC(bool_t blocking, bool_t do_call, word_t badge,
         }
 
         if (do_call ||
-            seL4_Fault_ptr_get_seL4_FaultType(&thread->tcbFault) != seL4_Fault_NullFault) {
+            sot_Fault_ptr_get_sot_FaultType(&thread->tcbFault) != sot_Fault_NullFault) {
             if (reply != NULL && (canGrant || canGrantReply)) {
                 reply_push(thread, dest, reply, canDonate);
             } else {
@@ -265,10 +265,10 @@ void receiveIPC(tcb_t *thread, cap_t cap, bool_t isBlocking)
             }
 
             if (do_call ||
-                seL4_Fault_get_seL4_FaultType(sender->tcbFault) != seL4_Fault_NullFault) {
+                sot_Fault_get_sot_FaultType(sender->tcbFault) != sot_Fault_NullFault) {
                 if ((canGrant || canGrantReply) && replyPtr != NULL) {
                     bool_t canDonate = sender->tcbSchedContext != NULL
-                                       && seL4_Fault_get_seL4_FaultType(sender->tcbFault) != seL4_Fault_Timeout;
+                                       && sot_Fault_get_sot_FaultType(sender->tcbFault) != sot_Fault_Timeout;
                     reply_push(sender, thread, replyPtr, canDonate);
                 } else {
                     setThreadState(sender, ThreadState_Inactive);
@@ -314,14 +314,14 @@ void replyFromKernel_error(tcb_t *thread)
 #endif
 
     setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                    seL4_MessageInfo_new(current_syscall_error.type, 0, 0, len)));
+                    sot_MessageInfo_new(current_syscall_error.type, 0, 0, len)));
 }
 
 void replyFromKernel_success_empty(tcb_t *thread)
 {
     setRegister(thread, badgeRegister, 0);
     setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                    seL4_MessageInfo_new(0, 0, 0, 0)));
+                    sot_MessageInfo_new(0, 0, 0, 0)));
 }
 
 void cancelIPC(tcb_t *tptr)
@@ -330,7 +330,7 @@ void cancelIPC(tcb_t *tptr)
 
 #ifdef CONFIG_KERNEL_MCS
     /* cancel ipc cancels all faults */
-    tptr->tcbFault = seL4_Fault_NullFault_new();
+    tptr->tcbFault = sot_Fault_NullFault_new();
 #endif
 
     switch (thread_state_ptr_get_tsType(state)) {
@@ -381,7 +381,7 @@ void cancelIPC(tcb_t *tptr)
 #else
         cte_t *slot, *callerCap;
 
-        tptr->tcbFault = seL4_Fault_NullFault_new();
+        tptr->tcbFault = sot_Fault_NullFault_new();
 
         /* Get the reply cap slot */
         slot = TCB_PTR_CTE_PTR(tptr, tcbReply);
@@ -402,7 +402,7 @@ void cancelIPC(tcb_t *tptr)
 #ifdef CONFIG_KERNEL_MCS
 static inline void restart_thread_if_no_fault(tcb_t *thread)
 {
-    if (seL4_Fault_get_seL4_FaultType(thread->tcbFault) == seL4_Fault_NullFault) {
+    if (sot_Fault_get_sot_FaultType(thread->tcbFault) == sot_Fault_NullFault) {
         setThreadState(thread, ThreadState_Restart);
         if (sc_sporadic(thread->tcbSchedContext)) {
             /* We know that the thread can't have the current SC

@@ -12,8 +12,8 @@
  *        MR(2..9) (64 bytes, 8 chars per word) so sotinit's listen loop can
  *        memcpy the name and run sotinit_activate_service.
  * PR 9 · operator-driven query loop (SOTCRON_OP_LIST / SOTCRON_OP_FIRE_NOW)
- *        layered on top of the polling cadence via seL4_NBRecv.  The
- *        polling loop NEVER blocks · seL4_NBRecv returns immediately when
+ *        layered on top of the polling cadence via sot_NBRecv.  The
+ *        polling loop NEVER blocks · sot_NBRecv returns immediately when
  *        no message is pending so the per-second timer walk keeps running.
  *        Operator queries are reply-and-resume · the same single thread
  *        services both the timer walk and the IPC handlers.  We gate on
@@ -31,7 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 
 #include <sotinit/proto.h>
 #include <sotcron/proto.h>
@@ -65,16 +65,16 @@ extern sotcron_reply_t sotcron_handle_fire_now(const sotcron_request_t *req);
 
 /* sotinit's listen EP in sotcron's CSpace · set from argv[2] in main().
  * 0 means root either did not configure sotinit or the mint failed ·
- * sotcron_process_timers skips the seL4_Call and emits a SKIPPED line so
+ * sotcron_process_timers skips the sot_Call and emits a SKIPPED line so
  * the per-tick walk is still observable. */
-static seL4_CPtr g_sotinit_ep = 0;
+static sot_CPtr g_sotinit_ep = 0;
 
 /* Fire every timer whose next_fire_tsc has elapsed.  For each fire:
  *
  *   1. Pack SOTINIT_OP_ACTIVATE into MR(0), zero MR(1), then memcpy the
  *      target_unit (64 bytes) into MR(2..9).  Total = 10 words · well
  *      under the 120-word MR budget so no SHM scratch is required.
- *   2. seL4_Call sotinit · sotinit's listen loop demuxes ACTIVATE and
+ *   2. sot_Call sotinit · sotinit's listen loop demuxes ACTIVATE and
  *      runs sotinit_activate_service for the named unit.  Reply is the
  *      sotinit_reply_t triple (result / state / procd_slot) which we log
  *      but don't currently store back into the timer (the registry's
@@ -89,18 +89,18 @@ void sotcron_process_timers(uint64_t now_tsc) {
         sotcron_timer_t *t = &g_timers[i];
         if (t->next_fire_tsc > now_tsc) continue;
 
-        seL4_SetMR(0, SOTINIT_OP_ACTIVATE);
-        seL4_SetMR(1, 0);
+        sot_SetMR(0, SOTINIT_OP_ACTIVATE);
+        sot_SetMR(1, 0);
         for (int j = 0; j < 8; j++) {
             uint64_t w = 0;
             memcpy(&w, &t->target_unit[j * 8], 8);
-            seL4_SetMR(2 + j, w);
+            sot_SetMR(2 + j, w);
         }
-        seL4_MessageInfo_t mi = seL4_MessageInfo_new(0, 0, 0, 10);
-        seL4_MessageInfo_t reply;
+        sot_MessageInfo_t mi = sot_MessageInfo_new(0, 0, 0, 10);
+        sot_MessageInfo_t reply;
         if (g_sotinit_ep) {
-            reply = seL4_Call(g_sotinit_ep, mi);
-            int rc = (int)seL4_GetMR(0);
+            reply = sot_Call(g_sotinit_ep, mi);
+            int rc = (int)sot_GetMR(0);
             if (rc == 0) {
                 /* Only log the FIRST fire of each timer.  Interval timers
                  * (e.g. demo-tick every 30s) would otherwise flood the
@@ -145,10 +145,10 @@ void sotcron_process_timers(uint64_t now_tsc) {
 }
 
 /* PR 9 · drain operator-driven IPC requests from the listen EP.  Single
- * non-blocking pass per polling tick · seL4_NBRecv returns immediately
+ * non-blocking pass per polling tick · sot_NBRecv returns immediately
  * when no message is pending so the timer walk keeps cadence.  When a
  * message IS pending we unpack sotcron_request_t (op + 64-byte name),
- * dispatch on op, and seL4_Reply with sotcron_reply_t (3 words).
+ * dispatch on op, and sot_Reply with sotcron_reply_t (3 words).
  *
  * Wire layout (matches include/sotcron/proto.h):
  *   request (in):
@@ -166,23 +166,23 @@ void sotcron_process_timers(uint64_t now_tsc) {
  *
  * Message-arrival gate: the kernel zeroes the badge register via
  * doNBRecvFailedTransfer on a failed non-blocking receive and writes
- * the cap's badge on a successful one.  The libsel4 inline NBRecv
+ * the cap's badge on a successful one.  The libsotapi inline NBRecv
  * unconditionally copies the kernel's mr0..mr3 into the IPC buffer
  * even on failure, so MR(0) by itself can't differentiate stale from
  * fresh.  Operator caps are minted with BADGE_SOTCRON_OPERATOR so
  * badge==0 unambiguously means "queue empty". */
-static void sotcron_drain_ipc(seL4_CPtr listen_ep) {
+static void sotcron_drain_ipc(sot_CPtr listen_ep) {
     if (listen_ep == 0) return;
-    seL4_Word badge = 0;
-    seL4_NBRecv(listen_ep, &badge);
+    sot_Word badge = 0;
+    sot_NBRecv(listen_ep, &badge);
     if (badge == 0) return;   /* no message pending */
 
-    seL4_Word op = seL4_GetMR(0);
+    sot_Word op = sot_GetMR(0);
     sotcron_request_t req = {0};
     req.op = (uint32_t)op;
     /* Unpack name from MR(2..9) · 8 chars per word, 64 bytes total. */
     for (int i = 0; i < 8; i++) {
-        ((uint64_t *)req.name)[i] = (uint64_t)seL4_GetMR(2 + i);
+        ((uint64_t *)req.name)[i] = (uint64_t)sot_GetMR(2 + i);
     }
     req.name[sizeof(req.name) - 1] = '\0';
 
@@ -196,21 +196,21 @@ static void sotcron_drain_ipc(seL4_CPtr listen_ep) {
                    (unsigned long)op, (unsigned long)badge);
             break;
     }
-    seL4_SetMR(0, (seL4_Word)r.result);
-    seL4_SetMR(1, (seL4_Word)r.timer_count);
-    seL4_SetMR(2, (seL4_Word)r.next_fire_tsc);
-    seL4_Reply(seL4_MessageInfo_new(0, 0, 0, 3));
+    sot_SetMR(0, (sot_Word)r.result);
+    sot_SetMR(1, (sot_Word)r.timer_count);
+    sot_SetMR(2, (sot_Word)r.next_fire_tsc);
+    sot_Reply(sot_MessageInfo_new(0, 0, 0, 3));
 }
 
 int main(int argc, char *argv[]) {
     (void)argc; (void)argv;
-    seL4_CPtr listen_ep = (argc > 1) ? (seL4_CPtr)atol(argv[1]) : 0;
-    g_sotinit_ep        = (argc > 2) ? (seL4_CPtr)atol(argv[2]) : 0;
+    sot_CPtr listen_ep = (argc > 1) ? (sot_CPtr)atol(argv[1]) : 0;
+    g_sotinit_ep        = (argc > 2) ? (sot_CPtr)atol(argv[2]) : 0;
     printf("[sotcron] alive · ep=%lu sotinit_ep=%lu\n",
            (unsigned long)listen_ep, (unsigned long)g_sotinit_ep);
 
     /*  · F_persistence PR 5 · wire the audit-emit EP captured from argv[3]
-     * into audit_ipc.c.  After this call, sotos_audit_emit seL4_Calls the
+     * into audit_ipc.c.  After this call, sotos_audit_emit sot_Calls the
      * orch dispatcher (ORCH_OP_AUDIT_APPEND) so events land in the same
      * anomaly-log ring sotShell queries.  When argv[3] is 0 (root could
      * not mint), set_ep is still called · sotos_audit_emit detects the
@@ -252,7 +252,7 @@ int main(int argc, char *argv[]) {
          * (kernel zeroes badge on failed NBRecv) avoids acting on
          * stale IPC-buffer contents. */
         sotcron_drain_ipc(listen_ep);
-        seL4_Yield();
+        sot_Yield();
     }
     return 0;
 }

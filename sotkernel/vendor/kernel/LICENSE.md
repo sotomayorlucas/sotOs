@@ -28,4 +28,4 @@ your own code see also [the seL4 website][3].
 
 [1]: https://spdx.org
 [2]: https://spdx.org/licenses/Linux-syscall-note.html
-[3]: https://sel4.systems/Legal/license.html
+[3]: https://sotapi.systems/Legal/license.html

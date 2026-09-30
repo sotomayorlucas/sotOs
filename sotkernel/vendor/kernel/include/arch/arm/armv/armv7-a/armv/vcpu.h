@@ -412,97 +412,97 @@ static word_t vcpu_hw_read_reg(word_t reg_index)
 {
     word_t reg = 0;
     switch (reg_index) {
-    case seL4_VCPUReg_SCTLR:
+    case sot_VCPUReg_SCTLR:
         return getSCTLR();
-    case seL4_VCPUReg_ACTLR:
+    case sot_VCPUReg_ACTLR:
         return getACTLR();
-    case seL4_VCPUReg_PARhigh:
+    case sot_VCPUReg_PARhigh:
         return readPARhigh();
-    case seL4_VCPUReg_PARlow:
+    case sot_VCPUReg_PARlow:
         return readPARlow();
-    case seL4_VCPUReg_TTBCR:
+    case sot_VCPUReg_TTBCR:
         return readTTBCR();
-    case seL4_VCPUReg_TTBR0:
+    case sot_VCPUReg_TTBR0:
         return readTTBR0();
-    case seL4_VCPUReg_TTBR1:
+    case sot_VCPUReg_TTBR1:
         return readTTBR1();
-    case seL4_VCPUReg_DACR:
+    case sot_VCPUReg_DACR:
         return readDACR();
-    case seL4_VCPUReg_DFSR:
+    case sot_VCPUReg_DFSR:
         return getDFSR();
-    case seL4_VCPUReg_IFSR:
+    case sot_VCPUReg_IFSR:
         return getIFSR();
-    case seL4_VCPUReg_ADFSR:
+    case sot_VCPUReg_ADFSR:
         return getADFSR();
-    case seL4_VCPUReg_AIFSR:
+    case sot_VCPUReg_AIFSR:
         return getAIFSR();
-    case seL4_VCPUReg_DFAR:
+    case sot_VCPUReg_DFAR:
         return getDFAR();
-    case seL4_VCPUReg_IFAR:
+    case sot_VCPUReg_IFAR:
         return getIFAR();
-    case seL4_VCPUReg_PRRR:
+    case sot_VCPUReg_PRRR:
         return getPRRR();
-    case seL4_VCPUReg_NMRR:
+    case sot_VCPUReg_NMRR:
         return getNMRR();
-    case seL4_VCPUReg_CIDR:
+    case sot_VCPUReg_CIDR:
         return getCIDR();
-    case seL4_VCPUReg_TPIDRPRW:
+    case sot_VCPUReg_TPIDRPRW:
         return readTPIDRPRW();
-    case seL4_VCPUReg_FPEXC:
+    case sot_VCPUReg_FPEXC:
         return reg;
-    case seL4_VCPUReg_LRsvc:
+    case sot_VCPUReg_LRsvc:
         return get_lr_svc();
-    case seL4_VCPUReg_SPsvc:
+    case sot_VCPUReg_SPsvc:
         return get_sp_svc();
-    case seL4_VCPUReg_LRabt:
+    case sot_VCPUReg_LRabt:
         return get_lr_abt();
-    case seL4_VCPUReg_SPabt:
+    case sot_VCPUReg_SPabt:
         return get_sp_abt();
-    case seL4_VCPUReg_LRund:
+    case sot_VCPUReg_LRund:
         return get_lr_und();
-    case seL4_VCPUReg_SPund:
+    case sot_VCPUReg_SPund:
         return get_sp_und();
-    case seL4_VCPUReg_LRirq:
+    case sot_VCPUReg_LRirq:
         return get_lr_irq();
-    case seL4_VCPUReg_SPirq:
+    case sot_VCPUReg_SPirq:
         return get_sp_irq();
-    case seL4_VCPUReg_LRfiq:
+    case sot_VCPUReg_LRfiq:
         return get_lr_fiq();
-    case seL4_VCPUReg_SPfiq:
+    case sot_VCPUReg_SPfiq:
         return get_sp_fiq();
-    case seL4_VCPUReg_R8fiq:
+    case sot_VCPUReg_R8fiq:
         return get_r8_fiq();
-    case seL4_VCPUReg_R9fiq:
+    case sot_VCPUReg_R9fiq:
         return get_r9_fiq();
-    case seL4_VCPUReg_R10fiq:
+    case sot_VCPUReg_R10fiq:
         return get_r10_fiq();
-    case seL4_VCPUReg_R11fiq:
+    case sot_VCPUReg_R11fiq:
         return get_r11_fiq();
-    case seL4_VCPUReg_R12fiq:
+    case sot_VCPUReg_R12fiq:
         return get_r12_fiq();
-    case seL4_VCPUReg_SPSRsvc:
+    case sot_VCPUReg_SPSRsvc:
         return get_spsr_svc();
-    case seL4_VCPUReg_SPSRabt:
+    case sot_VCPUReg_SPSRabt:
         return get_spsr_abt();
-    case seL4_VCPUReg_SPSRund:
+    case sot_VCPUReg_SPSRund:
         return get_spsr_und();
-    case seL4_VCPUReg_SPSRirq:
+    case sot_VCPUReg_SPSRirq:
         return get_spsr_irq();
-    case seL4_VCPUReg_SPSRfiq:
+    case sot_VCPUReg_SPSRfiq:
         return get_spsr_fiq();
-    case seL4_VCPUReg_CNTV_CTL:
+    case sot_VCPUReg_CNTV_CTL:
         return get_cntv_ctl();
-    case seL4_VCPUReg_CNTV_CVALhigh:
+    case sot_VCPUReg_CNTV_CVALhigh:
         return get_cntv_cval_high();
-    case seL4_VCPUReg_CNTV_CVALlow:
+    case sot_VCPUReg_CNTV_CVALlow:
         return get_cntv_cval_low();
-    case seL4_VCPUReg_CNTVOFFhigh:
+    case sot_VCPUReg_CNTVOFFhigh:
         return get_cntv_off_high();
-    case seL4_VCPUReg_CNTVOFFlow:
+    case sot_VCPUReg_CNTVOFFlow:
         return get_cntv_off_low();
-    case seL4_VCPUReg_CNTKCTL:
+    case sot_VCPUReg_CNTKCTL:
         return get_cntkctl();
-    case seL4_VCPUReg_VMPIDR:
+    case sot_VCPUReg_VMPIDR:
         return get_vmpidr();
     default:
         fail("ARM/HYP: Invalid register index");
@@ -512,141 +512,141 @@ static word_t vcpu_hw_read_reg(word_t reg_index)
 static void vcpu_hw_write_reg(word_t reg_index, word_t reg)
 {
     switch (reg_index) {
-    case seL4_VCPUReg_SCTLR:
+    case sot_VCPUReg_SCTLR:
         setSCTLR(reg);
         break;
-    case seL4_VCPUReg_ACTLR:
+    case sot_VCPUReg_ACTLR:
         setACTLR(reg);
         break;
-    case seL4_VCPUReg_PARhigh:
+    case sot_VCPUReg_PARhigh:
         writePARhigh(reg);
         break;
-    case seL4_VCPUReg_PARlow:
+    case sot_VCPUReg_PARlow:
         writePARlow(reg);
         break;
-    case seL4_VCPUReg_TTBCR:
+    case sot_VCPUReg_TTBCR:
         writeTTBCR(reg);
         break;
-    case seL4_VCPUReg_TTBR0:
+    case sot_VCPUReg_TTBR0:
         writeTTBR0(reg);
         break;
-    case seL4_VCPUReg_TTBR1:
+    case sot_VCPUReg_TTBR1:
         writeTTBR1(reg);
         break;
-    case seL4_VCPUReg_DACR:
+    case sot_VCPUReg_DACR:
         writeDACR(reg);
         break;
-    case seL4_VCPUReg_DFSR:
+    case sot_VCPUReg_DFSR:
         setDFSR(reg);
         break;
-    case seL4_VCPUReg_IFSR:
+    case sot_VCPUReg_IFSR:
         setIFSR(reg);
         break;
-    case seL4_VCPUReg_ADFSR:
+    case sot_VCPUReg_ADFSR:
         setADFSR(reg);
         break;
-    case seL4_VCPUReg_AIFSR:
+    case sot_VCPUReg_AIFSR:
         setAIFSR(reg);
         break;
-    case seL4_VCPUReg_DFAR:
+    case sot_VCPUReg_DFAR:
         setDFAR(reg);
         break;
-    case seL4_VCPUReg_IFAR:
+    case sot_VCPUReg_IFAR:
         setIFAR(reg);
         break;
-    case seL4_VCPUReg_PRRR:
+    case sot_VCPUReg_PRRR:
         setPRRR(reg);
         break;
-    case seL4_VCPUReg_NMRR:
+    case sot_VCPUReg_NMRR:
         setNMRR(reg);
         break;
-    case seL4_VCPUReg_CIDR:
+    case sot_VCPUReg_CIDR:
         setCIDR(reg);
         break;
-    case seL4_VCPUReg_TPIDRPRW:
+    case sot_VCPUReg_TPIDRPRW:
         writeTPIDRPRW(reg);
         break;
-    case seL4_VCPUReg_FPEXC:
+    case sot_VCPUReg_FPEXC:
         break;
-    case seL4_VCPUReg_LRsvc:
+    case sot_VCPUReg_LRsvc:
         set_lr_svc(reg);
         break;
-    case seL4_VCPUReg_SPsvc:
+    case sot_VCPUReg_SPsvc:
         set_sp_svc(reg);
         break;
-    case seL4_VCPUReg_LRabt:
+    case sot_VCPUReg_LRabt:
         set_lr_abt(reg);
         break;
-    case seL4_VCPUReg_SPabt:
+    case sot_VCPUReg_SPabt:
         set_sp_abt(reg);
         break;
-    case seL4_VCPUReg_LRund:
+    case sot_VCPUReg_LRund:
         set_lr_und(reg);
         break;
-    case seL4_VCPUReg_SPund:
+    case sot_VCPUReg_SPund:
         set_sp_und(reg);
         break;
-    case seL4_VCPUReg_LRirq:
+    case sot_VCPUReg_LRirq:
         set_lr_irq(reg);
         break;
-    case seL4_VCPUReg_SPirq:
+    case sot_VCPUReg_SPirq:
         set_sp_irq(reg);
         break;
-    case seL4_VCPUReg_LRfiq:
+    case sot_VCPUReg_LRfiq:
         set_lr_fiq(reg);
         break;
-    case seL4_VCPUReg_SPfiq:
+    case sot_VCPUReg_SPfiq:
         set_sp_fiq(reg);
         break;
-    case seL4_VCPUReg_R8fiq:
+    case sot_VCPUReg_R8fiq:
         set_r8_fiq(reg);
         break;
-    case seL4_VCPUReg_R9fiq:
+    case sot_VCPUReg_R9fiq:
         set_r9_fiq(reg);
         break;
-    case seL4_VCPUReg_R10fiq:
+    case sot_VCPUReg_R10fiq:
         set_r10_fiq(reg);
         break;
-    case seL4_VCPUReg_R11fiq:
+    case sot_VCPUReg_R11fiq:
         set_r11_fiq(reg);
         break;
-    case seL4_VCPUReg_R12fiq:
+    case sot_VCPUReg_R12fiq:
         set_r12_fiq(reg);
         break;
-    case seL4_VCPUReg_SPSRsvc:
+    case sot_VCPUReg_SPSRsvc:
         set_spsr_svc(reg);
         break;
-    case seL4_VCPUReg_SPSRabt:
+    case sot_VCPUReg_SPSRabt:
         set_spsr_abt(reg);
         break;
-    case seL4_VCPUReg_SPSRund:
+    case sot_VCPUReg_SPSRund:
         set_spsr_und(reg);
         break;
-    case seL4_VCPUReg_SPSRirq:
+    case sot_VCPUReg_SPSRirq:
         set_spsr_irq(reg);
         break;
-    case seL4_VCPUReg_SPSRfiq:
+    case sot_VCPUReg_SPSRfiq:
         set_spsr_fiq(reg);
         break;
-    case seL4_VCPUReg_CNTV_CTL:
+    case sot_VCPUReg_CNTV_CTL:
         set_cntv_ctl(reg);
         break;
-    case seL4_VCPUReg_CNTV_CVALhigh:
+    case sot_VCPUReg_CNTV_CVALhigh:
         set_cntv_cval_high(reg);
         break;
-    case seL4_VCPUReg_CNTV_CVALlow:
+    case sot_VCPUReg_CNTV_CVALlow:
         set_cntv_cval_low(reg);
         break;
-    case seL4_VCPUReg_CNTVOFFhigh:
+    case sot_VCPUReg_CNTVOFFhigh:
         set_cntv_off_high(reg);
         break;
-    case seL4_VCPUReg_CNTVOFFlow:
+    case sot_VCPUReg_CNTVOFFlow:
         set_cntv_off_low(reg);
         break;
-    case seL4_VCPUReg_CNTKCTL:
+    case sot_VCPUReg_CNTKCTL:
         set_cntkctl(reg);
         break;
-    case seL4_VCPUReg_VMPIDR:
+    case sot_VCPUReg_VMPIDR:
         set_vmpidr(reg);
         break;
     default:
@@ -665,11 +665,11 @@ static inline void access_fpexc(vcpu_t *vcpu, bool_t write)
         enableFpuInstInHyp();
     }
     if (write) {
-        VMSR(FPEXC, vcpu_read_reg(vcpu, seL4_VCPUReg_FPEXC));
+        VMSR(FPEXC, vcpu_read_reg(vcpu, sot_VCPUReg_FPEXC));
     } else {
         word_t fpexc;
         VMRS(FPEXC, fpexc);
-        vcpu_write_reg(vcpu, seL4_VCPUReg_FPEXC, fpexc);
+        vcpu_write_reg(vcpu, sot_VCPUReg_FPEXC, fpexc);
     }
     /* restore the status */
     if (!flag) {
@@ -703,7 +703,7 @@ static inline void armv_vcpu_boot_init(void)
 static inline void armv_vcpu_save(vcpu_t *vcpu, bool_t active)
 {
     /* save registers */
-    vcpu_save_reg_range(vcpu, seL4_VCPURegSaveRange_start, seL4_VCPURegSaveRange_end);
+    vcpu_save_reg_range(vcpu, sot_VCPURegSaveRange_start, sot_VCPURegSaveRange_end);
 
 #ifdef ARM_HYP_CP14_SAVE_AND_RESTORE_VCPU_THREADS
     /* This is done when we are asked to save and restore the CP14 debug context
@@ -725,7 +725,7 @@ static inline void armv_vcpu_save(vcpu_t *vcpu, bool_t active)
 
 static inline void vcpu_enable(vcpu_t *vcpu)
 {
-    vcpu_restore_reg(vcpu, seL4_VCPUReg_SCTLR);
+    vcpu_restore_reg(vcpu, sot_VCPUReg_SCTLR);
     setHCR(HCR_VCPU);
     isb();
 
@@ -793,7 +793,7 @@ static inline void vcpu_enable(vcpu_t *vcpu)
      *
      */
 
-    vcpu->vcpuTCB->tcbArch.tcbContext.fpuState.fpexc = vcpu_read_reg(vcpu, seL4_VCPUReg_FPEXC);
+    vcpu->vcpuTCB->tcbArch.tcbContext.fpuState.fpexc = vcpu_read_reg(vcpu, sot_VCPUReg_FPEXC);
     access_fpexc(vcpu, true);
 #endif
     /* Restore virtual timer state */
@@ -808,7 +808,7 @@ static inline void vcpu_disable(vcpu_t *vcpu)
     if (likely(vcpu)) {
         hcr = get_gic_vcpu_ctrl_hcr();
         vcpu->vgic.hcr = hcr;
-        vcpu_save_reg(vcpu, seL4_VCPUReg_SCTLR);
+        vcpu_save_reg(vcpu, sot_VCPUReg_SCTLR);
         isb();
 #ifdef CONFIG_HAVE_FPU
         if (nativeThreadUsingFPU(vcpu->vcpuTCB)) {
@@ -849,8 +849,8 @@ static inline void vcpu_disable(vcpu_t *vcpu)
 
 static inline void armv_vcpu_init(vcpu_t *vcpu)
 {
-    vcpu_write_reg(vcpu, seL4_VCPUReg_SCTLR, SCTLR_DEFAULT);
-    vcpu_write_reg(vcpu, seL4_VCPUReg_ACTLR, ACTLR_DEFAULT);
+    vcpu_write_reg(vcpu, sot_VCPUReg_SCTLR, SCTLR_DEFAULT);
+    vcpu_write_reg(vcpu, sot_VCPUReg_ACTLR, ACTLR_DEFAULT);
 }
 
 #define HSR_FPU_FAULT   (0x1fe0000a)
@@ -864,13 +864,13 @@ static inline bool_t armv_handleVCPUFault(word_t hsr)
 static inline bool_t vcpu_reg_saved_when_disabled(word_t field)
 {
     switch (field) {
-    case seL4_VCPUReg_SCTLR:
-    case seL4_VCPUReg_CNTV_CTL:
-    case seL4_VCPUReg_CNTV_CVALhigh:
-    case seL4_VCPUReg_CNTV_CVALlow:
-    case seL4_VCPUReg_CNTVOFFhigh:
-    case seL4_VCPUReg_CNTVOFFlow:
-    case seL4_VCPUReg_CNTKCTL:
+    case sot_VCPUReg_SCTLR:
+    case sot_VCPUReg_CNTV_CTL:
+    case sot_VCPUReg_CNTV_CVALhigh:
+    case sot_VCPUReg_CNTV_CVALlow:
+    case sot_VCPUReg_CNTVOFFhigh:
+    case sot_VCPUReg_CNTVOFFlow:
+    case sot_VCPUReg_CNTKCTL:
         return true;
     default:
         return false;

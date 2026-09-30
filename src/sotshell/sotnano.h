@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 
 #define SOTNANO_BUF_MAX 8192
 #define SOTNANO_UNDO_DEPTH 8
@@ -43,7 +43,7 @@ typedef struct {
 	int dirty;
 	int paste_mode;
 	char path[128];
-	seL4_CPtr orch_ep;
+	sot_CPtr orch_ep;
 } sotnano_editor_t;
 
 /* getch returns 0 when idle, otherwise a byte. The size query defaults to
@@ -84,6 +84,6 @@ void sotnano_undo_reset(void);
 
 /* Synchronous session with borrowed endpoint/path. File access and save/exit
  * handling live in sotnano_session.c; it creates no endpoint capabilities. */
-int sotnano_run(seL4_CPtr orch_ep, const char *path);
+int sotnano_run(sot_CPtr orch_ep, const char *path);
 
 #endif

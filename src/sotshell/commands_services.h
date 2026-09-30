@@ -3,10 +3,10 @@
 #define SOTOS_SOTSHELL_COMMANDS_SERVICES_H
 
 #include <stdbool.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 
 /* Borrow startup slots; zero means unavailable. The cron cap stays badged. */
-void sotshell_services_init(seL4_CPtr init_ep, seL4_CPtr cron_ep);
+void sotshell_services_init(sot_CPtr init_ep, sot_CPtr cron_ep);
 
 /* Match an exact command name; args points to the unparsed tail (or "").
  * A match returns true and writes the handler's status, including positive

@@ -12,27 +12,27 @@
 
 #include <stdbool.h>
 #include <stddef.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <allocman/properties.h>
 #include <allocman/utspace/utspace.h>
 
 #define SOTK_UT_MAX 64
 
 typedef struct utspace_sotk {
-    seL4_CPtr budget[SOTK_UT_MAX];		/* budgets: can make arenas */
+    sot_CPtr budget[SOTK_UT_MAX];		/* budgets: can make arenas */
     unsigned nbudget;
-    seL4_CPtr arena[SOTK_UT_MAX];		/* arenas: retype from the first with room */
+    sot_CPtr arena[SOTK_UT_MAX];		/* arenas: retype from the first with room */
     unsigned narena;
-    seL4_CPtr devmem;				/* the right to name device memory, 0 = none */
+    sot_CPtr devmem;				/* the right to name device memory, 0 = none */
 } utspace_sotk_t;
 
 void utspace_sotk_create(utspace_sotk_t *ut);
 int _utspace_sotk_add_uts(struct allocman *alloc, void *utspace, size_t num, const cspacepath_t *uts, size_t *size_bits,
                           uintptr_t *paddr, int utType);
-seL4_Word _utspace_sotk_alloc(struct allocman *alloc, void *utspace, size_t size_bits, seL4_Word type,
+sot_Word _utspace_sotk_alloc(struct allocman *alloc, void *utspace, size_t size_bits, sot_Word type,
                               const cspacepath_t *slot, uintptr_t paddr, bool canBeDev, int *error);
-void _utspace_sotk_free(struct allocman *alloc, void *utspace, seL4_Word cookie, size_t size_bits);
-uintptr_t _utspace_sotk_paddr(void *utspace, seL4_Word cookie, size_t size_bits);
+void _utspace_sotk_free(struct allocman *alloc, void *utspace, sot_Word cookie, size_t size_bits);
+uintptr_t _utspace_sotk_paddr(void *utspace, sot_Word cookie, size_t size_bits);
 
 static inline struct utspace_interface utspace_sotk_make_interface(utspace_sotk_t *ut)
 {

@@ -31,7 +31,7 @@ deriveCap_ret_t Arch_deriveCap(cte_t *slot, cap_t cap)
             ret.status = EXCEPTION_NONE;
         } else {
             userError("Deriving an unmapped PT cap");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -43,7 +43,7 @@ deriveCap_ret_t Arch_deriveCap(cte_t *slot, cap_t cap)
             ret.status = EXCEPTION_NONE;
         } else {
             userError("Deriving a PD cap without an assigned ASID");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -73,7 +73,7 @@ deriveCap_ret_t Arch_deriveCap(cte_t *slot, cap_t cap)
             ret.cap = cap;
             ret.status = EXCEPTION_NONE;
         } else {
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -91,7 +91,7 @@ deriveCap_ret_t Arch_deriveCap(cte_t *slot, cap_t cap)
             ret.status = EXCEPTION_NONE;
         } else {
             userError("Deriving a EPT PML4 cap without an assigned ASID.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -102,7 +102,7 @@ deriveCap_ret_t Arch_deriveCap(cte_t *slot, cap_t cap)
             ret.status = EXCEPTION_NONE;
         } else {
             userError("Deriving an unmapped EPT PDPT cap.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -114,7 +114,7 @@ deriveCap_ret_t Arch_deriveCap(cte_t *slot, cap_t cap)
             ret.status = EXCEPTION_NONE;
         } else {
             userError("Deriving an unmapped EPT PD cap.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -126,7 +126,7 @@ deriveCap_ret_t Arch_deriveCap(cte_t *slot, cap_t cap)
             ret.status = EXCEPTION_NONE;
         } else {
             userError("Deriving an unmapped EPT PT cap.");
-            current_syscall_error.type = seL4_IllegalOperation;
+            current_syscall_error.type = sot_IllegalOperation;
             ret.cap = cap_null_cap_new();
             ret.status = EXCEPTION_SYSCALL_ERROR;
         }
@@ -144,13 +144,13 @@ cap_t CONST Arch_updateCapData(bool_t preserve, word_t data, cap_t cap)
 #ifdef CONFIG_IOMMU
     switch (cap_get_capType(cap)) {
     case cap_io_space_cap: {
-        seL4_X86_IOSpace_CapData_t w = { { data } };
+        sot_X86_IOSpace_CapData_t w = { { data } };
         uint16_t PCIDevice = get_dev_id(
-                                 seL4_X86_IOSpace_CapData_get_pciBus(w),
-                                 seL4_X86_IOSpace_CapData_get_pciDev(w),
-                                 seL4_X86_IOSpace_CapData_get_pciFun(w)
+                                 sot_X86_IOSpace_CapData_get_pciBus(w),
+                                 sot_X86_IOSpace_CapData_get_pciDev(w),
+                                 sot_X86_IOSpace_CapData_get_pciFun(w)
                              );
-        uint16_t domainID = seL4_X86_IOSpace_CapData_get_domainID(w);
+        uint16_t domainID = sot_X86_IOSpace_CapData_get_domainID(w);
         if (!preserve && cap_io_space_cap_get_capPCIDevice(cap) == 0 &&
             domainID >= x86KSFirstValidIODomain &&
             domainID != 0                        &&
@@ -168,7 +168,7 @@ cap_t CONST Arch_updateCapData(bool_t preserve, word_t data, cap_t cap)
     return cap;
 }
 
-cap_t CONST Arch_maskCapRights(seL4_CapRights_t cap_rights_mask, cap_t cap)
+cap_t CONST Arch_maskCapRights(sot_CapRights_t cap_rights_mask, cap_t cap)
 {
     if (cap_get_capType(cap) == cap_frame_cap) {
         vm_rights_t vm_rights;
@@ -431,29 +431,29 @@ bool_t CONST Arch_sameObjectAs(cap_t cap_a, cap_t cap_b)
 word_t Arch_getObjectSize(word_t t)
 {
     switch (t) {
-    case seL4_X86_4K:
+    case sot_X86_4K:
         return pageBitsForSize(X86_SmallPage);
-    case seL4_X86_LargePageObject:
+    case sot_X86_LargePageObject:
         return pageBitsForSize(X86_LargePage);
-    case seL4_X86_PageTableObject:
-        return seL4_PageTableBits;
-    case seL4_X86_PageDirectoryObject:
-        return seL4_PageDirBits;
-    case seL4_IA32_PDPTObject:
-        return seL4_PDPTBits;
-    case seL4_X86_IOPageTableObject:
-        return seL4_IOPageTableBits;
+    case sot_X86_PageTableObject:
+        return sot_PageTableBits;
+    case sot_X86_PageDirectoryObject:
+        return sot_PageDirBits;
+    case sot_IA32_PDPTObject:
+        return sot_PDPTBits;
+    case sot_X86_IOPageTableObject:
+        return sot_IOPageTableBits;
 #ifdef CONFIG_VTX
-    case seL4_X86_VCPUObject:
-        return seL4_X86_VCPUBits;
-    case seL4_X86_EPTPML4Object:
-        return seL4_X86_EPTPML4Bits;
-    case seL4_X86_EPTPDPTObject:
-        return seL4_X86_EPTPDPTBits;
-    case seL4_X86_EPTPDObject:
-        return seL4_X86_EPTPDBits;
-    case seL4_X86_EPTPTObject:
-        return seL4_X86_EPTPTBits;
+    case sot_X86_VCPUObject:
+        return sot_X86_VCPUBits;
+    case sot_X86_EPTPML4Object:
+        return sot_X86_EPTPML4Bits;
+    case sot_X86_EPTPDPTObject:
+        return sot_X86_EPTPDPTBits;
+    case sot_X86_EPTPDObject:
+        return sot_X86_EPTPDBits;
+    case sot_X86_EPTPTObject:
+        return sot_X86_EPTPTBits;
 #endif
     default:
         return Mode_getObjectSize(t);
@@ -464,33 +464,33 @@ cap_t Arch_createObject(object_t t, void *regionBase, word_t userSize, bool_t de
 {
 #ifdef CONFIG_VTX
     switch (t) {
-    case seL4_X86_VCPUObject: {
+    case sot_X86_VCPUObject: {
         vcpu_t *vcpu;
         vcpu = VCPU_PTR((word_t)regionBase);
         vcpu_init(vcpu);
         return cap_vcpu_cap_new(VCPU_REF(vcpu));
     }
-    case seL4_X86_EPTPML4Object:
+    case sot_X86_EPTPML4Object:
         return cap_ept_pml4_cap_new(
                    0,                  /* capPML4IsMapped      */
                    VPID_INVALID,       /* capPML4MappedASID    */
                    (word_t)regionBase  /* capPML4BasePtr       */
                );
-    case seL4_X86_EPTPDPTObject:
+    case sot_X86_EPTPDPTObject:
         return cap_ept_pdpt_cap_new(
                    0,                  /* capPDPTMappedAddress */
                    0,                  /* capPDPTIsMapped      */
                    VPID_INVALID,       /* capPDPTMappedASID    */
                    (word_t)regionBase   /* capPDPTBasePtr      */
                );
-    case seL4_X86_EPTPDObject:
+    case sot_X86_EPTPDObject:
         return cap_ept_pd_cap_new(
                    0,                  /* capPDMappedAddress   */
                    0,                  /* capPDIsMapped        */
                    VPID_INVALID,       /* capPDMappedASID      */
                    (word_t)regionBase  /* capPDBasePtr         */
                );
-    case seL4_X86_EPTPTObject:
+    case sot_X86_EPTPTObject:
         return cap_ept_pt_cap_new(
                    0,                  /* capPTMappedAddress   */
                    0,                  /* capPTIsMapped        */

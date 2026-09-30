@@ -88,7 +88,7 @@ struct sot_cnode_op {
 	uint64_t dst_cnode, dst_idx, src_cnode, src_idx, rights, badge;
 };
 
-#define SOT_TCB_SEL4FAULT 2	/* struct sot_tcb_cfg.flags: its faults reach the handler in seL4's layout (UnknownSyscall, VMFault, UserException) */
+#define SOT_TCB_SOTFAULT 2	/* struct sot_tcb_cfg.flags: its faults reach the handler in seL4's layout (UnknownSyscall, VMFault, UserException) */
 #define SOT_TCB_INTERCEPT 1	/* struct sot_tcb_cfg.flags: every syscall of the thread is a fault */
 #define SOT_CFG_SPACE	1	/* cnode, vspace, fault, flags */
 #define SOT_CFG_PRIO	2
@@ -122,7 +122,7 @@ struct sot_tcb_cfg {
 #define SOT_KEEP_BADGE (~0ULL)	/* sot_cnode_op.badge: the copy keeps the source's badge */
 #define SOT_GRANT	8	/* rights bit for COPY on endpoints/notifications: the copy may carry capabilities through IPC */
 
-struct sot_ipcbuf {			/* == seL4_IPCBuffer (x86_64): 1024 bytes */
+struct sot_ipcbuf {			/* == sot_IPCBuffer (x86_64): 1024 bytes */
 	uint64_t tag;
 	uint64_t mr[SOT_MSG_MAX];	/* mr[0..2] travel in registers; only mr[3..] are read and written here */
 	uint64_t user_data;
@@ -148,7 +148,7 @@ struct sot_retype {
 
 struct sot_regs {
 	uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp, r8, r9, r10, r11, r12, r13, r14, r15, rip, rsp, rflags;
-	uint64_t fs_base, gs_base;	/* seL4_UserContext's last two fields */
+	uint64_t fs_base, gs_base;	/* sot_UserContext's last two fields */
 };
 
 #define SOT_R		1

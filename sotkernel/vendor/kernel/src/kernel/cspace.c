@@ -71,7 +71,7 @@ lookupSlot_ret_t lookupSlotForCNodeOp(bool_t isSource, cap_t root, cptr_t capptr
     ret.slot = NULL;
 
     if (unlikely(cap_get_capType(root) != cap_cnode_cap)) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = isSource;
         current_lookup_fault = lookup_fault_invalid_root_new();
         ret.status = EXCEPTION_SYSCALL_ERROR;
@@ -79,7 +79,7 @@ lookupSlot_ret_t lookupSlotForCNodeOp(bool_t isSource, cap_t root, cptr_t capptr
     }
 
     if (unlikely(depth < 1 || depth > wordBits)) {
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = 1;
         current_syscall_error.rangeErrorMax = wordBits;
         ret.status = EXCEPTION_SYSCALL_ERROR;
@@ -87,7 +87,7 @@ lookupSlot_ret_t lookupSlotForCNodeOp(bool_t isSource, cap_t root, cptr_t capptr
     }
     res_ret = resolveAddressBits(root, capptr, depth);
     if (unlikely(res_ret.status != EXCEPTION_NONE)) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = isSource;
         /* current_lookup_fault will have been set by resolveAddressBits */
         ret.status = EXCEPTION_SYSCALL_ERROR;
@@ -95,7 +95,7 @@ lookupSlot_ret_t lookupSlotForCNodeOp(bool_t isSource, cap_t root, cptr_t capptr
     }
 
     if (unlikely(res_ret.bitsRemaining != 0)) {
-        current_syscall_error.type = seL4_FailedLookup;
+        current_syscall_error.type = sot_FailedLookup;
         current_syscall_error.failedLookupWasSource = isSource;
         current_lookup_fault =
             lookup_fault_depth_mismatch_new(0, res_ret.bitsRemaining);

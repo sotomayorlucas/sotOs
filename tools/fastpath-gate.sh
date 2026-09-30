@@ -2,14 +2,14 @@
 # tools/fastpath-gate.sh — fast-path arc Task 9 · sched_yield fast-path gate
 #
 # Builds sotOs, boots headless QEMU, and asserts:
-#   1. [fastpath-probe] sched_yield_cycles=<N>  — N < 12000 (fast-path, no seL4_Yield)
+#   1. [fastpath-probe] sched_yield_cycles=<N>  — N < 12000 (fast-path, no sot_Yield)
 #   2. [fastpath-probe] ... ret=0               — sched_yield returns 0
 #
 # Cycle cost reference (actual KVM/QEMU measurements, tools/eval/t5-syscall/RESULTS.md):
 #   getpid fast-path (trivial, no ReadRegisters):   ~8,900 cycles
 #   clock_gettime full path (non-trivial):          ~17,400 cycles
-#   sched_yield WITH fast-path (skip seL4_Yield):  ~9,000 cycles (matches getpid)
-#   sched_yield WITHOUT fast-path (+ seL4_Yield):  ~17,000+ cycles (full trap)
+#   sched_yield WITH fast-path (skip sot_Yield):  ~9,000 cycles (matches getpid)
+#   sched_yield WITHOUT fast-path (+ sot_Yield):  ~17,000+ cycles (full trap)
 # Threshold 12000 proves fast-path working; safely below the ~17,000 non-fast-path floor.
 # Note: the task spec said < 2000, which assumed bare-metal; in KVM the seL4 fault
 # round-trip + WriteRegisters floor is ~8,900 cycles even on the fast-path.
@@ -123,7 +123,7 @@ else
 
     # ── cycles check (must be < 12000) ─────────────────────────────────────
     # Threshold 12000 is below the ~17,000-cycle non-fast-path floor (which
-    # includes a seL4_Yield IPC + the full trap cost) but above the ~8,900-cycle
+    # includes a sot_Yield IPC + the full trap cost) but above the ~8,900-cycle
     # fast-path floor (seL4 fault round-trip + WriteRegisters, KVM environment).
     #
     # ESE PISO ES DE BARE METAL Y NO SE TRASLADA A UN ANFITRION ANIDADO.
@@ -154,7 +154,7 @@ else
         echo "FAIL · could not extract sched_yield_cycles="
         FAIL=1
     elif [ "$CYC" -lt 12000 ]; then
-        echo "PASS · sched_yield_cycles=${CYC} < 12000 (fast-path — seL4_Yield skipped for n_threads==0)"
+        echo "PASS · sched_yield_cycles=${CYC} < 12000 (fast-path — sot_Yield skipped for n_threads==0)"
     elif [ "$HOST_VIRT" != "none" ]; then
         echo "SKIP · sched_yield_cycles=${CYC} >= 12000, pero el anfitrion esta"
         echo "       virtualizado (${HOST_VIRT}) y el umbral es de BARE METAL."
@@ -166,10 +166,10 @@ else
         SKIPPED=1
     else
         # NO VUELVAS A ESCRIBIR LAS DOS CAUSAS VIEJAS. Este mensaje decia
-        # "fast-path not active or seL4_Yield not skipped" y las dos estan
+        # "fast-path not active or sot_Yield not skipped" y las dos estan
         # MEDIDAS COMO FALSAS (docs/known-gaps.md §9l):
         #   · con -DLUCAS_FASTPATH_DIAG sale TAKEN=1 en el faultip del probe
-        #   · getpid, que nunca llama a seL4_Yield, cuesta lo mismo
+        #   · getpid, que nunca llama a sot_Yield, cuesta lo mismo
         #   · elidiendo lucas_dispatch_call entero no cambia nada (18910/18860)
         # Lo que queda adentro es el round-trip del fault + WriteRegisters +
         # Reply + el emit de sottrace, y NO esta determinado si ~18000 contra
@@ -211,5 +211,5 @@ if [ "$FAIL" -ne 0 ]; then
 fi
 
 echo ""
-echo "[fastpath-gate] PASS — sched_yield fast-pathed (seL4_Yield skipped), cycles < 12000, ret=0"
+echo "[fastpath-gate] PASS — sched_yield fast-pathed (sot_Yield skipped), cycles < 12000, ret=0"
 exit 0

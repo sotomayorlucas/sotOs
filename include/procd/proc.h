@@ -9,7 +9,7 @@
 #define PROCD_PROC_H
 
 #include <stdint.h>
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 
 #define PROCD_MAX_PROCS    256
 #define PROCD_MAX_THREADS  1024
@@ -48,11 +48,11 @@ typedef struct {
     uint64_t      birth_tsc;
 
     /* composición seL4 */
-    seL4_CPtr     tcb_root;
-    seL4_CPtr     cspace_root;
-    seL4_CPtr     vspace_root;
-    seL4_CPtr     fault_ep_badged;
-    seL4_CPtr     ipc_buffer;
+    sot_CPtr     tcb_root;
+    sot_CPtr     cspace_root;
+    sot_CPtr     vspace_root;
+    sot_CPtr     fault_ep_badged;
+    sot_CPtr     ipc_buffer;
 
     /* threads */
     uint32_t      n_threads;
@@ -97,7 +97,7 @@ typedef struct {
 typedef struct {
     uint32_t   tid;
     uint32_t   owner_slot;
-    seL4_CPtr  tcb;
+    sot_CPtr  tcb;
     uintptr_t  tls_base;
     uintptr_t  ipc_buffer_vaddr;
     uintptr_t  clear_tid_ptr;

@@ -195,7 +195,7 @@ block VMFault {
     field FSR                       32
     field instructionFault          1
     padding                         27
-    field seL4_FaultType            4
+    field sot_FaultType            4
 }
 
 #ifdef CONFIG_ARM_HYPERVISOR_SUPPORT
@@ -206,14 +206,14 @@ block VGICMaintenance {
     field idxValid   1
     padding         25
     padding         28
-    field seL4_FaultType  4
+    field sot_FaultType  4
 }
 
 block VCPUFault {
     padding         64
     field hsr       32
     padding         28
-    field seL4_FaultType  4
+    field sot_FaultType  4
 }
 
 block VPPIEvent {
@@ -221,7 +221,7 @@ block VPPIEvent {
     field irq_w      9
     padding         32
     padding         28
-    field seL4_FaultType  4
+    field sot_FaultType  4
 }
 #endif
 
@@ -460,4 +460,4 @@ block dbg_wcr {
 
 #endif /* CONFIG_HARDWARE_DEBUG_API */
 
-#include <sel4/arch/shared_types.bf>
+#include <sotapi/arch/shared_types.bf>

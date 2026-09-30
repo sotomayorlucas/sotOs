@@ -64,7 +64,7 @@ BOOT_CODE static void init_irqs(cap_t root_cnode_cap)
     }
     Arch_irqStateInit();
     /* provide the IRQ control cap */
-    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), seL4_CapIRQControl), cap_irq_control_cap_new());
+    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), sot_CapIRQControl), cap_irq_control_cap_new());
 }
 
 BOOT_CODE static bool_t arch_init_freemem(p_region_t ui_p_reg,
@@ -92,9 +92,9 @@ BOOT_CODE bool_t init_sys_state(
     paddr_t      *drhu_list,
     acpi_rmrr_list_t *rmrr_list,
     acpi_rsdp_t      *acpi_rsdp,
-    seL4_X86_BootInfo_VBE *vbe,
-    seL4_X86_BootInfo_mmap_t *mb_mmap,
-    seL4_X86_BootInfo_fb_t *fb_info
+    sot_X86_BootInfo_VBE *vbe,
+    sot_X86_BootInfo_mmap_t *mb_mmap,
+    sot_X86_BootInfo_fb_t *fb_info
 )
 {
     cap_t         root_cnode_cap;
@@ -121,23 +121,23 @@ BOOT_CODE bool_t init_sys_state(
 
     ipcbuf_vptr = ui_v_reg.end;
     bi_frame_vptr = ipcbuf_vptr + BIT(PAGE_BITS);
-    extra_bi_frame_vptr = bi_frame_vptr + BIT(seL4_BootInfoFrameBits);
+    extra_bi_frame_vptr = bi_frame_vptr + BIT(sot_BootInfoFrameBits);
 
     if (vbe->vbeMode != -1) {
-        extra_bi_size += sizeof(seL4_X86_BootInfo_VBE);
+        extra_bi_size += sizeof(sot_X86_BootInfo_VBE);
     }
     if (acpi_rsdp) {
-        extra_bi_size += sizeof(seL4_BootInfoHeader) + sizeof(*acpi_rsdp);
+        extra_bi_size += sizeof(sot_BootInfoHeader) + sizeof(*acpi_rsdp);
     }
     if (fb_info && fb_info->addr) {
-        extra_bi_size += sizeof(seL4_BootInfoHeader) + sizeof(*fb_info);
+        extra_bi_size += sizeof(sot_BootInfoHeader) + sizeof(*fb_info);
     }
 
-    word_t mb_mmap_size = sizeof(seL4_X86_BootInfo_mmap_t);
+    word_t mb_mmap_size = sizeof(sot_X86_BootInfo_mmap_t);
     extra_bi_size += mb_mmap_size;
 
     // room for tsc frequency
-    extra_bi_size += sizeof(seL4_BootInfoHeader) + 4;
+    extra_bi_size += sizeof(sot_BootInfoHeader) + 4;
     word_t extra_bi_size_bits = calculate_extra_bi_size_bits(extra_bi_size);
 
     /* The region of the initial thread is the user image + ipcbuf and boot info */
@@ -160,7 +160,7 @@ BOOT_CODE bool_t init_sys_state(
 
     /* create the IO port cap */
     write_slot(
-        SLOT_PTR(pptr_of_cap(root_cnode_cap), seL4_CapIOPortControl),
+        SLOT_PTR(pptr_of_cap(root_cnode_cap), sot_CapIOPortControl),
         cap_io_port_control_cap_new()
     );
 
@@ -181,18 +181,18 @@ BOOT_CODE bool_t init_sys_state(
 
     /* populate vbe info block */
     if (vbe->vbeMode != -1) {
-        vbe->header.id = SEL4_BOOTINFO_HEADER_X86_VBE;
-        vbe->header.len = sizeof(seL4_X86_BootInfo_VBE);
-        memcpy((void *)(rootserver.extra_bi + extra_bi_offset), vbe, sizeof(seL4_X86_BootInfo_VBE));
-        extra_bi_offset += sizeof(seL4_X86_BootInfo_VBE);
+        vbe->header.id = SOT_BOOTINFO_HEADER_X86_VBE;
+        vbe->header.len = sizeof(sot_X86_BootInfo_VBE);
+        memcpy((void *)(rootserver.extra_bi + extra_bi_offset), vbe, sizeof(sot_X86_BootInfo_VBE));
+        extra_bi_offset += sizeof(sot_X86_BootInfo_VBE);
     }
 
     /* populate acpi rsdp block */
     if (acpi_rsdp) {
-        seL4_BootInfoHeader header;
-        header.id = SEL4_BOOTINFO_HEADER_X86_ACPI_RSDP;
+        sot_BootInfoHeader header;
+        header.id = SOT_BOOTINFO_HEADER_X86_ACPI_RSDP;
         header.len = sizeof(header) + sizeof(*acpi_rsdp);
-        *(seL4_BootInfoHeader *)(rootserver.extra_bi + extra_bi_offset) = header;
+        *(sot_BootInfoHeader *)(rootserver.extra_bi + extra_bi_offset) = header;
         extra_bi_offset += sizeof(header);
         memcpy((void *)(rootserver.extra_bi + extra_bi_offset), acpi_rsdp, sizeof(*acpi_rsdp));
         extra_bi_offset += sizeof(*acpi_rsdp);
@@ -200,27 +200,27 @@ BOOT_CODE bool_t init_sys_state(
 
     /* populate framebuffer information block */
     if (fb_info && fb_info->addr) {
-        seL4_BootInfoHeader header;
-        header.id = SEL4_BOOTINFO_HEADER_X86_FRAMEBUFFER;
+        sot_BootInfoHeader header;
+        header.id = SOT_BOOTINFO_HEADER_X86_FRAMEBUFFER;
         header.len = sizeof(header) + sizeof(*fb_info);
-        *(seL4_BootInfoHeader *)(rootserver.extra_bi + extra_bi_offset) = header;
+        *(sot_BootInfoHeader *)(rootserver.extra_bi + extra_bi_offset) = header;
         extra_bi_offset += sizeof(header);
         memcpy((void *)(rootserver.extra_bi + extra_bi_offset), fb_info, sizeof(*fb_info));
         extra_bi_offset += sizeof(*fb_info);
     }
 
     /* populate multiboot mmap block */
-    mb_mmap->header.id = SEL4_BOOTINFO_HEADER_X86_MBMMAP;
+    mb_mmap->header.id = SOT_BOOTINFO_HEADER_X86_MBMMAP;
     mb_mmap->header.len = mb_mmap_size;
     memcpy((void *)(rootserver.extra_bi + extra_bi_offset), mb_mmap, mb_mmap_size);
     extra_bi_offset += mb_mmap_size;
 
     /* populate tsc frequency block */
     {
-        seL4_BootInfoHeader header;
-        header.id = SEL4_BOOTINFO_HEADER_X86_TSC_FREQ;
+        sot_BootInfoHeader header;
+        header.id = SOT_BOOTINFO_HEADER_X86_TSC_FREQ;
         header.len = sizeof(header) + 4;
-        *(seL4_BootInfoHeader *)(extra_bi_region.start + extra_bi_offset) = header;
+        *(sot_BootInfoHeader *)(extra_bi_region.start + extra_bi_offset) = header;
         extra_bi_offset += sizeof(header);
         *(uint32_t *)(extra_bi_region.start + extra_bi_offset) = tsc_freq;
         extra_bi_offset += 4;
@@ -321,7 +321,7 @@ BOOT_CODE bool_t init_sys_state(
     ndks_boot.bi_frame->numIOPTLevels = x86KSnumIOPTLevels;
 
     /* write IOSpace master cap */
-    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), seL4_CapIOSpace), master_iospace_cap());
+    write_slot(SLOT_PTR(pptr_of_cap(root_cnode_cap), sot_CapIOSpace), master_iospace_cap());
 #else
     ndks_boot.bi_frame->numIOPTLevels = -1;
 #endif

@@ -55,33 +55,33 @@ def var_name(name, base):
 
 # Headers to include depending on which environment we are generating code for.
 INCLUDES = {
-    'sel4': ['config.h', 'assert.h', 'stdint.h', 'util.h'],
-    'libsel4': ['sel4/config.h', 'sel4/simple_types.h', 'sel4/debug_assert.h'],
+    'sotapi': ['config.h', 'assert.h', 'stdint.h', 'util.h'],
+    'libsotapi': ['sotapi/config.h', 'sotapi/simple_types.h', 'sotapi/debug_assert.h'],
 }
 
 ASSERTS = {
-    'sel4': 'assert',
-    'libsel4': 'seL4_DebugAssert'
+    'sotapi': 'assert',
+    'libsotapi': 'sot_DebugAssert'
 }
 
 INLINE = {
-    'sel4': 'static inline',
-    'libsel4': 'LIBSEL4_INLINE_FUNC'
+    'sotapi': 'static inline',
+    'libsotapi': 'LIBSOT_INLINE_FUNC'
 }
 
 TYPES = {
-    "sel4": {
+    "sotapi": {
         8:  "uint8_t",
         16: "uint16_t",
         32: "uint32_t",
         64: "uint64_t"
     },
 
-    "libsel4": {
-        8:  "seL4_Uint8",
-        16: "seL4_Uint16",
-        32: "seL4_Uint32",
-        64: "seL4_Uint64"
+    "libsotapi": {
+        8:  "sot_Uint8",
+        16: "sot_Uint16",
+        32: "sot_Uint32",
+        64: "sot_Uint64"
     }
 }
 
@@ -2945,7 +2945,7 @@ if __name__ == '__main__':
     out_file = sys.stdout
 
     parser = optparse.OptionParser()
-    parser.add_option('--environment', action='store', default='sel4',
+    parser.add_option('--environment', action='store', default='sotapi',
                       choices=list(INCLUDES.keys()),
                       help="one of %s" % list(INCLUDES.keys()))
     parser.add_option('--hol_defs', action='store_true', default=False,

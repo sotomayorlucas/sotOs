@@ -12,8 +12,8 @@
     include a change item entry here, at the end of the list for the upcoming release, describing the change, and
     evaluate whether the compatibility breakage level must be promoted as a consequence.  As some rules of thumb:
     * If the change affects only the sources of the kernel (`src/`, `/include`), it is a BINARY-COMPATIBLE change.
-    * If the change adds visible C preprocessor or language symbols in `libsel4/`, it is a BINARY-COMPATIBLE change.
-    * If the change alters existing symbol definitions, types, or implementations in `libsel4/`, it is a
+    * If the change adds visible C preprocessor or language symbols in `libsotapi/`, it is a BINARY-COMPATIBLE change.
+    * If the change alters existing symbol definitions, types, or implementations in `libsotapi/`, it is a
       SOURCE-COMPATIBLE change.
     * Otherwise, it is BREAKING.
 -->
@@ -78,20 +78,20 @@ MCS on AArch64 is ongoing. A number of the issues fixed below were discovered in
 
 ### Changes
 
-* Add `seL4_DebugGetThreadAffinity()` syscall to return the current affinity of a thread
+* Add `sot_DebugGetThreadAffinity()` syscall to return the current affinity of a thread
   in SMP configurations.
-* Add new libsel4 constant `seL4_UserVSpaceTop` which is a *inclusive* value representing
+* Add new libsotapi constant `sot_UserVSpaceTop` which is a *inclusive* value representing
   the highest available address available to user level. The existing constant
-  `seL4_UserTop` is a mix of inclusive and exclusive across existing platforms, however,
+  `sot_UserTop` is a mix of inclusive and exclusive across existing platforms, however,
   changing this to be consistent would break userspace and require proof updates.
-* Deprecate the existing `seL4_UserTop` define.
-* Fix libsel4 TCB_Write/ReadRegister to respect `count`. Previously TCB_WriteRegisters/ReadRegisters
-  ignored the count parameter and unconditionally copied the entire seL4_UserContext.
-* Add support for GCC 14. In particular, fix a miscompilation of GCC 14.2 for seL4_Yield on RISC-V.
+* Deprecate the existing `sot_UserTop` define.
+* Fix libsotapi TCB_Write/ReadRegister to respect `count`. Previously TCB_WriteRegisters/ReadRegisters
+  ignored the count parameter and unconditionally copied the entire sot_UserContext.
+* Add support for GCC 14. In particular, fix a miscompilation of GCC 14.2 for sot_Yield on RISC-V.
 * Decrease TCB_SIZE_BITS for configs that MCS + SMP + HYP + benchmarking enabled.
 * Make full physical address space available to Untypeds on 32-bit platforms. Affects Arm and RISC-V.
   This means there should no longer be a cascade of smaller and smaller Untyped caps reaching up to
-  2^32 - 2^seL4_MinUntypedBits.
+  2^32 - 2^sot_MinUntypedBits.
 * Add further checks and debug printing for memory regions provided at boot (Arm and RISC-V).
 * Add debug warning when IPC messages are truncated
 * MCS: fix missing cap fault info in `sendFaultIPC`
@@ -105,7 +105,7 @@ MCS on AArch64 is ongoing. A number of the issues fixed below were discovered in
 
 #### X86
 
-* Expose VMX-preemption timer scale MSR via `seL4_X86_VCPU_ReadMSR`.
+* Expose VMX-preemption timer scale MSR via `sot_X86_VCPU_ReadMSR`.
 * Manual: fix incorrect argument description for X86PageMapEPT.
 * Fix misaligned stack during exception printing in DEBUG configs.
 * Fix potential loss of IRQ notification events in VT-x + SMP configs.
@@ -116,8 +116,8 @@ MCS on AArch64 is ongoing. A number of the issues fixed below were discovered in
   program counter of this thread was corrupted.
 * Add validation for BIOS provided MADT entry size, and ensure aligned access.
 * Remove unused trailing padding block in boot info.
-* libsel4: export `seL4_IOPageTableIndexBits` and `seL4_IOPageTableEntryBits`
-* libsel4: export `seL4_X86_IOSpace_CapData` type
+* libsotapi: export `sot_IOPageTableIndexBits` and `sot_IOPageTableEntryBits`
+* libsotapi: export `sot_X86_IOSpace_CapData` type
 
 #### ARM
 
@@ -131,7 +131,7 @@ MCS on AArch64 is ongoing. A number of the issues fixed below were discovered in
   `ICC_SRE_EL1` was set, but not `ICC_SRE_EL2`. Guest accesses to `ICC_SRE_EL1` now always trap to
   the kernel and are delivered to the VMM as a VCPU fault.
 * Remove read-only `ISR_EL1` from VCPU context. The register cannot be context-switched by the kernel.
-* Fix missing `dsb` in `seL4_ARM_Page_Unify_Instruction`.
+* Fix missing `dsb` in `sot_ARM_Page_Unify_Instruction`.
 * MCS: fix missing queue check in MCS/Arm VCPU interaction
 
 ### Upgrade Notes
@@ -141,7 +141,7 @@ MCS on AArch64 is ongoing. A number of the issues fixed below were discovered in
 * User-level allocation libraries for 32-bit platforms need to be robust for Untyped caps whose physical address range
   reaches the end of the address space. If `base` and `size` are the physical address base of an Untyped cap and its
   size, patterns such as `addr < base + BIT(size)` are not overflow safe. Change these into `addr <= base + MASK(size)`.
-  (`size` will always be < 32, in particular <= `seL4_MaxUntypedBits`).
+  (`size` will always be < 32, in particular <= `sot_MaxUntypedBits`).
 
 ---
 
@@ -150,11 +150,11 @@ MCS on AArch64 is ongoing. A number of the issues fixed below were discovered in
 ### Changes
 
 * Add runtime domain schedule configuration.
-  See [RFC-20](https://sel4.github.io/rfcs/implemented/0200-domain-schedules.html).
-* libsel4: make thread-local IPC buffer optional (see `LibSel4UseThreadLocals`).
+  See [RFC-20](https://sotapi.github.io/rfcs/implemented/0200-domain-schedules.html).
+* libsotapi: make thread-local IPC buffer optional (see `LibSotUseThreadLocals`).
 * The `KernelAllowSMCCalls` option can now be used for verification builds
-* Update documentation on `seL4_X86_EPT_VMAttributes`
-* Update documentation for `seL4_VMEnter()`
+* Update documentation on `sot_X86_EPT_VMAttributes`
+* Update documentation for `sot_VMEnter()`
 * Bitfield generator: support for simple arithmetic expressions and new `field_ptr` keyword for reducing the need for
   `#ifdef` in bitfield definitions
 * Allow threads to enable FPU for their own TCB
@@ -222,8 +222,8 @@ configured in timer ticks instead of microseconds.
   recorded as disabled.
 * Added build system support for Qemu >= 10
 * Change fault based FPU context switching to a TCB flag based approach:
-  New system call `seL4_TCB_SetFlags` and new flag `seL4_TCBFlag_fpuDisabled`.
-  See [RFC-18](https://sel4.github.io/rfcs/implemented/0180-fpu-switching.html).
+  New system call `sot_TCB_SetFlags` and new flag `sot_TCBFlag_fpuDisabled`.
+  See [RFC-18](https://sotapi.github.io/rfcs/implemented/0180-fpu-switching.html).
 * Multiple SMP related bugs fixed.
 * Change point of cache flush from untyped reset to retype. The kernel now flushes the cache only for those object types
   where a flush is necessary, and only when the object is retyped, not when the untyped cap is reset. This reduces
@@ -232,7 +232,7 @@ configured in timer ticks instead of microseconds.
   * return messages with length field set to 0, even though they had content;
   * generate a reply for send-only invocations of the system call;
   * incorrectly indicate success/failure in some circumstances.
-  While these were all incorrect, they would be unlikely to be observed through normal use of libsel4.
+  While these were all incorrect, they would be unlikely to be observed through normal use of libsotapi.
 * Fixed TCB_SetSchedParams to match the API reference. TCB_SetSchedParams previously had more lenient checks.
   Used new checks for simplifying the implementation.
 * Fixed error indication for SetTimeoutEndpoint and improve error message
@@ -263,10 +263,10 @@ configured in timer ticks instead of microseconds.
   notification capability that supports only signal/send. SGIs can be received by IRQ notification objects on the target
   core like other IRQs.
 
-  See also [RFC-17](https://sel4.github.io/rfcs/implemented/0170-multikernel-ipi-api.html)
+  See also [RFC-17](https://sotapi.github.io/rfcs/implemented/0170-multikernel-ipi-api.html)
 
 * Added config option for selecting which thread ID register is used for Kernel TLS syscalls and invocations.
-  KernelArmTLSReg can be used to select either `tpidru` or `tpidruro` as the TLS register used for `seL4_TCB_SetTLSBase` and `seL4_SetTLSBase` operations.
+  KernelArmTLSReg can be used to select either `tpidru` or `tpidruro` as the TLS register used for `sot_TCB_SetTLSBase` and `sot_SetTLSBase` operations.
   This config option's default value is `tpidru` which is what the register that the kernel currently uses for the TLS register for aarch32 and aarch64 platforms.
 
 * Fixed: under some circumstances, writes by a VMM to VCPU timer registers could have been reverted by the kernel to
@@ -279,18 +279,18 @@ configured in timer ticks instead of microseconds.
 
   This was found by Alison Felizzi and independently by Ryan Barry during the integrity proofs for AArch64 hyp mode.
 
-* Fixed: under some circumstances, `seL4_VCPUReg_CPACR` is saved twice to the current VCPU. The value of this
+* Fixed: under some circumstances, `sot_VCPUReg_CPACR` is saved twice to the current VCPU. The value of this
   register may change between saves, causing the latter save to unintentionally grant EL0/1 access to the FPU.
 
   1. A thread with an active current VCPU switches to a thread without a VCPU. The current VCPU is disabled.
-    1.1. `seL4_VCPUReg_CPACR` is saved to the current VCPU.
+    1.1. `sot_VCPUReg_CPACR` is saved to the current VCPU.
     1.2. `enableFpuEL01` updates the register, enabling FPU access in EL0 and EL1.
   2. The thread without a VCPU switches to a thread with a different VCPU to the first
-    2.1. All registers from `seL4_VCPUReg_TTBR0` to `seL4_VCPUReg_SPSR_EL1` are saved. This range includes
-         `seL4_VCPUReg_CPACR`, which overwrites the previously saved value and grants FPU access at EL0 and EL1.
+    2.1. All registers from `sot_VCPUReg_TTBR0` to `sot_VCPUReg_SPSR_EL1` are saved. This range includes
+         `sot_VCPUReg_CPACR`, which overwrites the previously saved value and grants FPU access at EL0 and EL1.
 
 * Fixed: on aarch32 configurations with hypervisor support, `CNTKCTL` was not saved and restored alongside other virtual
-  timer registers. `seL4_VCPUReg_CNTKCTL` has been introduced to mirror `seL4_VCPUReg_CNTKCTL_EL1` from aarch64.
+  timer registers. `sot_VCPUReg_CNTKCTL` has been introduced to mirror `sot_VCPUReg_CNTKCTL_EL1` from aarch64.
 
 * Fixed VGIC and VPPI maintenance handling on MCS, which allowed a thread to simultaneously be blocked and in the
   release queue.
@@ -317,7 +317,7 @@ configured in timer ticks instead of microseconds.
 
 ### Upgrade Notes
 
-Set `seL4_TCBFlag_fpuDisabled` (with the `seL4_TCB_SetFlags` invocation of TCB capabilities) for
+Set `sot_TCBFlag_fpuDisabled` (with the `sot_TCB_SetFlags` invocation of TCB capabilities) for
 tasks not using the FPU to retain the old context switch performance. The `-mgeneral-regs-only`
 option may be needed to stop the compiler from issuing SIMD instructions to speed up integer
 operations.
@@ -343,7 +343,7 @@ operations.
   * Severity: Critical. This crashes the entire system.
 
 * Fixed a kernel-crashing cache maintenance operation on AArch64 (Armv8). On AArch64, when seL4 runs in EL1 the kernel
-  would fault with a data abort in `seL4_ARM_Page_Invalidate_Data` and `seL4_ARM_VSpace_Invalidate_Data` when the user
+  would fault with a data abort in `sot_ARM_Page_Invalidate_Data` and `sot_ARM_VSpace_Invalidate_Data` when the user
   requested a `dc ivac` cache maintenance operation on a page that is not mapped writeable. If you are using seL4 in EL1
   on AArch64, it is strongly recommended to upgrade.
 
@@ -378,18 +378,18 @@ operations.
 * Added support for the TQMa8XQP 1GiB module
 * Remove imx31/kzm platform support. This platform is being removed as it is sufficiently old and unused.
 * Remove ARM1136JF_S and ARMv6 support. This architecture version is being removed as it is sufficiently old and
-  unused. See [RFC-8](https://sel4.github.io/rfcs/implemented/0080-remove-armv6-support.html).
+  unused. See [RFC-8](https://sotapi.github.io/rfcs/implemented/0080-remove-armv6-support.html).
 * Remove ARMv6 specific configs: `KernelGlobalsFrame` and `KernelDangerousCodeInjectionOnUndefInstr`. This removes the
-  constant `seL4_GlobalsFrame` from libsel4 as well as the IPC buffer in GlobalsFrame caveat from CAVEATS.md
+  constant `sot_GlobalsFrame` from libsotapi as well as the IPC buffer in GlobalsFrame caveat from CAVEATS.md
 * rpi3+rpi4: Mark first memory page as reserved
 
 #### Arm
 
-* Enabled access to `seL4_VCPUReg_VMPIDR` and `seL4_VCPUReg_VMPIDR_EL2` for all hypervisor configurations. Previously
+* Enabled access to `sot_VCPUReg_VMPIDR` and `sot_VCPUReg_VMPIDR_EL2` for all hypervisor configurations. Previously
   this register was only accessible for SMP kernel configurations. Non-SMP configurations can still require access when
-  wanting to control the value of `MPIDR` that the guest reads. Note that the initial value for new seL4_ARM_VCPUs for
+  wanting to control the value of `MPIDR` that the guest reads. Note that the initial value for new sot_ARM_VCPUs for
   this register is 0 which isn't a legal value for `MPIDR_EL1` on AArch64. It may be necessary for the register to be
-  explicitly initialized by user level before launching a thread associated with the new seL4_ARM_VCPU.
+  explicitly initialized by user level before launching a thread associated with the new sot_ARM_VCPU.
 * Allow changing the VCPU of active thread: call `vcpu_switch` in `associateVCPUTCB`. This guarantees that the correct
   VCPU will be activated when the kernel finishes execution. Previously, changing the VCPU of the current thread would
   result in no VCPU being active.
@@ -401,7 +401,7 @@ operations.
     edge-triggered interrupts if another edge happens on the IRQ line for the currently active interrupt. This window is
     small enough to ignore, at worst user space will get another notification, which is harmless.
 
-    If unnecessary notifications are unwanted, the pending state should be cleared during `seL4_IRQHandler_Ack()`, as
+    If unnecessary notifications are unwanted, the pending state should be cleared during `sot_IRQHandler_Ack()`, as
     that covers a much bigger window. However, edge-triggered interrupts are not expected to happen often. Making all
     interrupt handling slightly faster and the code simpler is the better trade-off.
 * Make write-only mapping message consistent. There is a warning when creating a write-only mapping on AArch32/AArch64.
@@ -430,22 +430,22 @@ operations.
 ##### AArch64
 
 * Add `AARCH64_verified.cmake` config for functional correctness on AArch64
-* Rename libsel4 config option `AARCH64_VSPACE_S2_START_L1` to `CONFIG_AARCH64_VSPACE_S2_START_L1` to be namespace
+* Rename libsotapi config option `AARCH64_VSPACE_S2_START_L1` to `CONFIG_AARCH64_VSPACE_S2_START_L1` to be namespace
   compliant.
 * Added SMC Capability (`smc_cap`) and SMC forwarding for AArch64 platforms. See
-  [RFC-9](https://sel4.github.io/rfcs/implemented/0090-smc-cap.html).
-* Remove VSpace object types in AArch64: `seL4_ARM_PageDirectory` and `seL4_ARM_PageUpperDirectory`. See also the
-  corresponding [RFC](https://sel4.github.io/rfcs/implemented/0100-refactor-aarch64-vspace.html). The functionality
-  previously provided by these types will be provided by the existing `seL4_ARM_PageTable` object type. This allows for
-  a simpler API and enables a smaller kernel implementation that will be easier to verify. libsel4 provides a source
-  compatibility translation that maps the old libsel4 names and constants the new ones in
-  `<sel4/sel4_arch/deprecated.h>`. There are some exceptional cases where kernel behavior has changed:
+  [RFC-9](https://sotapi.github.io/rfcs/implemented/0090-smc-cap.html).
+* Remove VSpace object types in AArch64: `sot_ARM_PageDirectory` and `sot_ARM_PageUpperDirectory`. See also the
+  corresponding [RFC](https://sotapi.github.io/rfcs/implemented/0100-refactor-aarch64-vspace.html). The functionality
+  previously provided by these types will be provided by the existing `sot_ARM_PageTable` object type. This allows for
+  a simpler API and enables a smaller kernel implementation that will be easier to verify. libsotapi provides a source
+  compatibility translation that maps the old libsotapi names and constants the new ones in
+  `<sotapi/sot_arch/deprecated.h>`. There are some exceptional cases where kernel behavior has changed:
   - A Page directory and page table are now the same kind of object and can be mapped at any page table level.
     If the lookup for the provided address stops at a slot that can map a page directory, it will map the object as a
     page directory. If there already is a page directory mapped, the lookup will proceed to the next level and it will
     map as a page table instead of returning an error.
 * Removed user address space reserved slots restriction on 40bit PA platforms when KernelArmHypervisorSupport is set.
-  This change is reflected in the definition of the seL4_UserTop constant that holds the largest user virtual address.
+  This change is reflected in the definition of the sot_UserTop constant that holds the largest user virtual address.
 * Added support for GICv3 virtualization, tested on iMX8QXP
 * Implemented a signal fastpath on AArch64. Must be enabled explicitly with the `KernelSignalFastpath` config option.
 * Implemented a virtual memory fault fastpath on AArch64. Must be enabled explicitly with the `KernelExceptionFastpath` config option.
@@ -478,9 +478,9 @@ operations.
   The configuration option is not enabled by default as it requires access to the CLINT which depends on the platform
   and whether the M-mode firmware allows S-mode to access the CLINT. For example, newer versions of OpenSBI (1.0 and above)
   do not allow direct access of the CLINT.
-* Rename object interface files `include/interfaces/sel4.xml`, `arch_include/*/interfaces/sel4arch.xml`, and
-  `sel4_arch_include/*/interfaces/sel4arch.xml` to `include/interfaces/object-api.xml`,
-  `arch_include/*/interfaces/object-api-arch.xml`, and `sel4_arch_include/*/interfaces/object-api-sel4-arch.xml`,
+* Rename object interface files `include/interfaces/sotapi.xml`, `arch_include/*/interfaces/sotarch.xml`, and
+  `sot_arch_include/*/interfaces/sotarch.xml` to `include/interfaces/object-api.xml`,
+  `arch_include/*/interfaces/object-api-arch.xml`, and `sot_arch_include/*/interfaces/object-api-sotapi-arch.xml`,
   respectively.
 * Improve PLIC driver API and documentation
 * Fix `getMaxUsToTicks` function tor return time instead of ticks.
@@ -488,7 +488,7 @@ operations.
 
 #### Intel
 
-* libsel4: add enum for EPT attributes.
+* libsotapi: add enum for EPT attributes.
 * VTX: fix EPT cache attribute setting. Previously the only effectively possible value was `EPTWriteBack`.
 * Add kernel support for 64-bit VMs
 * Provide `CONFIG_X86_64_VTX_64BIT_GUESTS` for 64-bit VM support
@@ -498,8 +498,8 @@ operations.
 
 #### MCS
 
-* Rename `seL4_TimeoutMsg` to `seL4_Timeout_Msg` to make it consistent with the naming of other messages.
-* Correct the minimum size of a scheduling context. This changes the value of `seL4_MinSchedContextBits`.
+* Rename `sot_TimeoutMsg` to `sot_Timeout_Msg` to make it consistent with the naming of other messages.
+* Correct the minimum size of a scheduling context. This changes the value of `sot_MinSchedContextBits`.
 * Correct check for message length in `SchedControl_ConfigureFlags`
 * Allow lazy SchedContext rebind. Before, binding a scheduling context to a TCB was not allowed if the SC was bound to a
   notification object. Also, binding an SC to a notification was not allowed if that scheduling context was already
@@ -518,14 +518,14 @@ operations.
 
 #### Other Changes
 
-* boot: Introduce `seL4_BootInfoFrameSize` and `seL4_BootInfoFrameBits` for user land so there is no longer a need to
+* boot: Introduce `sot_BootInfoFrameSize` and `sot_BootInfoFrameBits` for user land so there is no longer a need to
   hard-code a 4 KiByte assumption. Remove `BI_FRAME_SIZE_BITS`.
 * Fix: Don't clobber msgInfo register in `PageGetAddress`, `ASIDControlInvocation`, `ARMCBInvocation`,
   `A32PageDirectoryGetStatusBits`, `X86PortIn`, `WriteVMCS`, `ReadVMCS`, `ConfigureSingleStepping`, and `GetBreakpoint`.
-* `libsel4`: Make `bootinfo` consistent. Some slot positions in the rootnode would depend on configuration. However that
+* `libsotapi`: Make `bootinfo` consistent. Some slot positions in the rootnode would depend on configuration. However that
   makes it difficult to add new root caps, especially if multiple caps only exist based on configuration. Make all caps
   always there, but null if not configured.
-* `libsel4`: Eliminate unnamed enums
+* `libsotapi`: Eliminate unnamed enums
 * Improved consistency and completeness of user manual
 * Added manual for bitfield generator
 * `bitfield_gen`: allow non-contiguous tag fields. A tagged union can now optionally use multiple fields to indicate the
@@ -535,9 +535,9 @@ operations.
 * Overall debug printing improvements
 * Fix invisible chars due to ANSI escape codes. On terminals with black background some debug output was invisible due
   to black foreground colour. Use bold instead.
-* Rename libsel4 config option `ENABLE_SMP_SUPPORT` to `CONFIG_ENABLE_SMP_SUPPORT` to be namespace compliant.
+* Rename libsotapi config option `ENABLE_SMP_SUPPORT` to `CONFIG_ENABLE_SMP_SUPPORT` to be namespace compliant.
 * Removed obsolete define `HAVE_AUTOCONF`
-* Remove userError from `seL4_ReplyRecv` path, because it too often incorrectly warns about legitimate operations
+* Remove userError from `sot_ReplyRecv` path, because it too often incorrectly warns about legitimate operations
 * Update GDB macros
 * Add support for `cmake --install <dir>` for final build and config artefacts
 * `cmake`: support supplying custom device trees overrides
@@ -555,10 +555,10 @@ operations.
 
 ### Upgrade Notes
 
-* The change in `seL4_MinSchedContextBits` can lead to failure where code previously created
-  scheduling contexts with size `seL4_MinSchedContextBits` and expected more than the 2 minimum
+* The change in `sot_MinSchedContextBits` can lead to failure where code previously created
+  scheduling contexts with size `sot_MinSchedContextBits` and expected more than the 2 minimum
   refills to be available for that size. Either use a larger size (the previous value 8 of
-  `seL4_MinSchedContextBits`) in retyping, or request fewer refills.
+  `sot_MinSchedContextBits`) in retyping, or request fewer refills.
 
 ---
 
@@ -566,33 +566,33 @@ operations.
 
 ### Changes
 
-* Moved kernel configuration header to libsel4.
+* Moved kernel configuration header to libsotapi.
 * Improved benchmarking:
   - Made the kernel log buffer to be derived from cmake config.
   - Added x86_64 kernel log buffer.
   - Implemented RISC-V benchmark timestamping.
   - Implemented benchmark log buffer for RISC-V.
 * Moved cap functions out of inline to make changing cap bitfields less noisy.
-* Removed weak definition of the __sel4_ipc_buffer variable which was causing large thread local storages to be
+* Removed weak definition of the __sot_ipc_buffer variable which was causing large thread local storages to be
   required.
 * Prepared the bitfield generator for Isabelle 2021.
 * Made a number of improvements to the CMake build scripts.
 * Added pre-processor 'include guards' for auto-generated files.
 * Added missing CONFIG_PLAT_IMX7 pre-processor '#define's.
 * Added `#pragma once` to the autoconf headers.
-* Removed `HAVE_AUTOCONF` guards in `sel4/config.h`.
+* Removed `HAVE_AUTOCONF` guards in `sotapi/config.h`.
 * Improved the manual:
   - Corrected descriptions of CNode addressing.
   - Documented initial thread's SMMU caps.
-* Improved libsel4:
-  - Removed redundant `HAVE_AUTOCONF` header guards in libsel4.
-  - Added missing `macros.h` #include in libsel4.
-  - Cleaned-up `macros.h` in libsel4.
-  - Added checks to use `_Static_assert()` in libsel4 if it is available.
-  - Unified definitions in `simple_types.h` in libsel4.
-  - Added `printf` format specifier `PRI_sel4_word` for printing word types.
+* Improved libsotapi:
+  - Removed redundant `HAVE_AUTOCONF` header guards in libsotapi.
+  - Added missing `macros.h` #include in libsotapi.
+  - Cleaned-up `macros.h` in libsotapi.
+  - Added checks to use `_Static_assert()` in libsotapi if it is available.
+  - Unified definitions in `simple_types.h` in libsotapi.
+  - Added `printf` format specifier `PRI_sot_word` for printing word types.
   - Unified seL4 type definitions.
-* Added specific `printf` formatting for seL4_Word.
+* Added specific `printf` formatting for sot_Word.
 * Changed some variables to use `BOOT_BSS` instead of `BOOT_DATA` to save space in the ELF file.
 * Replaced the `capDL()` function with a generic `debug_capDL` function that is intended to be implemented by all
   architectures.
@@ -602,8 +602,8 @@ operations.
 * Cleaned up the printing API implementation.
 * Changed code to pass buffer to `printf` output channel.
 * Refactored the kernel console handling.
-* Added support for `PRIu64` and `SEL4_PRIu_word` in the kernel.
-* Changed various `printf` conversion specifiers to use `SEL4_PRIx_word` specifiers.
+* Added support for `PRIu64` and `SOT_PRIu_word` in the kernel.
+* Changed various `printf` conversion specifiers to use `SOT_PRIx_word` specifiers.
 
 #### MCS
 
@@ -613,7 +613,7 @@ operations.
   refills.
 * Prevented the binding of scheduling contexts to blocked TCBs.
 * Fixed conversions of ticks to microseconds on aarch64.
-* Added an additional sporadic flag to `seL4_SchedControl_Configure` which allows the option to create a sporadic
+* Added an additional sporadic flag to `sot_SchedControl_Configure` which allows the option to create a sporadic
   scheduling context.
 * Added explicit checks to not unblock the current scheduling context.
 * Fixed MCS and aarch64 VCPU interrupt interaction.
@@ -630,7 +630,7 @@ operations.
 
 #### x86
 
-* Removed a redundant de-reference for `seL4_X86DangerousRDMSR` in ia32.
+* Removed a redundant de-reference for `sot_X86DangerousRDMSR` in ia32.
 * Added a config option to set the frequency of the TSC.
 * Optimized the boot image size for x86_64.
 * Removed the PT_PHDR segment from the linker script to work around an issue in a variant of syslinux that treats a
@@ -682,7 +682,7 @@ operations.
   - Constant bandwidth observes a continuous constant bandwidth of budget/period.
   - Sporadic server behaves as described by Sprunt et. al.
   - In an overcommitted system, sporadic preserves accumulated time.
-* There are new `PRIx` and `SEL4_PRIx` `printf` conversion specifiers that can now be used inside the kernel.
+* There are new `PRIx` and `SOT_PRIx` `printf` conversion specifiers that can now be used inside the kernel.
 * x86_64 kernel binaries are now smaller and may be structured differently compared to previous kernel binaries.
 * Kernel entry benchmarking can now be done on RISC-V.
 * AUTOCONF_INCLUDED is no longer defined. The seL4 build system has stopped
@@ -708,8 +708,8 @@ operations.
   - More detail on what versions are verified
   - Update comments on real time use of seL4
 * Improve seL4 manual.
-  - Fix aarch64 seL4_ARM_PageDirectory object API docs:
-    seL4_ARM_PageDirectory_Map is passed a vspace cap not an upper page directory cap.
+  - Fix aarch64 sot_ARM_PageDirectory object API docs:
+    sot_ARM_PageDirectory_Map is passed a vspace cap not an upper page directory cap.
   - Increase documentation coverage for Arm object invocations
   - Rework introduction of system calls in Kernel Services and Objects chapter.
   - Improve discussion of Receive and Wait syscall behaviour between MCS and non-MCS systems.
@@ -720,29 +720,29 @@ operations.
   - Fix initial thread's CNode guard size.
   - Update BootInfo struct table.
   - Update padding field in UntypedDesc table
-* Update seL4_DebugSnapshot to provide a CapDL dump of the capability layout of
+* Update sot_DebugSnapshot to provide a CapDL dump of the capability layout of
   a running system for Arm, x86_64 and riscv32 configurations.
 * KernelBenchmarksTrackUtilisation:
   - Add feature support for SMP configurations
   - For each thread also track number of times scheduled, number of kernel entries and amount of cycles spent inside the
     kernel and also add core-wide totals for each.
 * Add 2 new benchmark utilization syscalls
-  - seL4_BenchmarkDumpAllThreadsUtilisation: Prints a JSON formatted record of total and per-thread utilisation
+  - sot_BenchmarkDumpAllThreadsUtilisation: Prints a JSON formatted record of total and per-thread utilisation
     statistics about the system. This currently includes a thread's total cycles scheduled, total number of times
     scheduled, total cycles spent in the kernel and total number of times entering the kernel and then totals of each
     for all threads on the current core.
-  - seL4_BenchmarkResetAllThreadsUtilisation: Resets the current counts of every user thread on the current core.
-* Added seL4_DebugPutString libsel4 function for printing a null-terminated string via calling seL4_DebugPutChar().
+  - sot_BenchmarkResetAllThreadsUtilisation: Resets the current counts of every user thread on the current core.
+* Added sot_DebugPutString libsotapi function for printing a null-terminated string via calling sot_DebugPutChar().
 * Introduced a new config flag, KernelInvocationReportErrorIPC, to enable userError format strings to be written to
   the IPC buffer. Another config bool has been introduced to toggle printing the error out and this can also be set at
-  runtime. LibSel4PrintInvocationErrors is a libsel4 config used to print any kernel error messages reported in the IPC
+  runtime. LibSotPrintInvocationErrors is a libsotapi config used to print any kernel error messages reported in the IPC
   buffer.
 * Repair barriers in clh_lock_acquire (SMP kernel lock). Strengthen the clh_lock_acquire to use release on the
   atomic_exchange that makes the node public. Otherwise, (on ARM & RISCV) the store to the node value which sets its
   state to CLHState_Pending can become visible some time after the node is visible. In that window of time, the next
   thread which attempts to acquire the lock will still see the old state (CLHState_Granted) and enters the critical
   section, leading to a mutual exclusion violation.
-* Replace all #ifdef header guards with #pragma once directives in libsel4 header files
+* Replace all #ifdef header guards with #pragma once directives in libsotapi header files
 * gcc.cmake:
   - Add option for coloured gcc output. Setting GCC_COLORS in the environment will result in -fdiagnostics-color=always
     being provided to gcc. Ordinarily gcc would suppress coloured output when ninja redirects its stderr during normal
@@ -761,7 +761,7 @@ operations.
   end of the user image in the initial thread's vspace. The kernel initialisation code wasn't calculating the
   bootinfo size correctly which could lead to a kernel fault when trying to map the bootinfo in when the parent page
   table object hadn't been allocated.
-* Use autoconf definition for `RetypeMaxObjects` in <sel4/types.h>. This ensures that the definition stays consistent
+* Use autoconf definition for `RetypeMaxObjects` in <sotapi/types.h>. This ensures that the definition stays consistent
   with what the kernel is configured with.
 * Fix up timers and clock frequencies
   - Remove beaglebone kernel timer prescaling. Previously the timer frequency was incorrectly set to to half (12MHz) its
@@ -774,9 +774,9 @@ operations.
     input clock source (PLL1)
   - Zynq7000: Set kernel timer frequency to 320MHz.
   - Qemu-arm-virt: Set kernel timer frequency to 6.25MHz.
-* Do not generate data symbols for enums in libsel4 as they end up as bss symbols and cause linker errors on newer
+* Do not generate data symbols for enums in libsotapi as they end up as bss symbols and cause linker errors on newer
   compiler versions.
-* Update padding field definition in seL4_UntypedDesc to make the struct word aligned. Previously, this struct wasn't
+* Update padding field definition in sot_UntypedDesc to make the struct word aligned. Previously, this struct wasn't
   correctly word aligned on 64-bit platforms. This change removes the padding1 and padding2 fields and replaces them
   with a padding field that is a variable number of bytes depending on the platform.
 * Add GitHub actions scripts. These scripts replicate internal CI checks directly on GitHub
@@ -798,15 +798,15 @@ operations.
 
 #### Arm
 
-* arm: Add seL4_BenchmarkFlushL1Caches syscall to manually flush L1 caches in benchmark configurations.
-* New fault type when running in Arm hypervisor mode: seL4_Fault_VPPIEvent
+* arm: Add sot_BenchmarkFlushL1Caches syscall to manually flush L1 caches in benchmark configurations.
+* New fault type when running in Arm hypervisor mode: sot_Fault_VPPIEvent
   - The kernel can keep track of IRQ state for each VCPU for a reduced set of PPI IRQs and deliver IRQ events as
     VCPU faults for these interrupt numbers.
-  - Additionally a new VCPU invocation is introduced: seL4_ARM_VCPU_AckVPPI.
+  - Additionally a new VCPU invocation is introduced: sot_ARM_VCPU_AckVPPI.
     This is used to acknowledge a virtual PPI that was delivered as a fault.
 * Virtualise Arm Timer and VTimer interrupts to support sharing across VCPUs.
   - A VCPU will now save and restore VTimer registers for the generic timer and also deliver a VTimer IRQ via a
-    seL4_Fault_VPPIEvent fault. This enables multiple VCPUs bound to the same physical core to share this device.
+    sot_Fault_VPPIEvent fault. This enables multiple VCPUs bound to the same physical core to share this device.
 * Build config option for whether WFE/WFI traps on VCPUs when running in Arm hypervisor mode
 * Arm: Add VMPIDR and VMPIDR_EL2 registers to VCPU objects for programming a VCPU's 'Virtualization Multiprocessor
   ID Register' on aarch32 and aarch64.
@@ -822,11 +822,11 @@ operations.
 ##### Aarch32
 
 * Moved TPIDRURO (PL0 Read-Only Thread ID register) to TCB register context from VCPU registers. This means
-  changes to this register from user level have to go via seL4_TCB_Write Registers instead of seL4_ARM_VCPU_WriteRegs.
+  changes to this register from user level have to go via sot_TCB_Write Registers instead of sot_ARM_VCPU_WriteRegs.
 * aarch32: Restrict cache flush operation address range in hyp mode. It's required that cache flushing in hyp mode
   is performed through the kernel window mapping as the kernel is unable to flush addresses outside of this mapping
   without causing an access fault.
-* arm_hyp: Move PGD definitions out of libsel4 as they don't correspond to any public interfaces and are only used
+* arm_hyp: Move PGD definitions out of libsotapi as they don't correspond to any public interfaces and are only used
   internally by the kernel to manage its own address space.
 
 ##### Aarch64
@@ -834,12 +834,12 @@ operations.
 * aarch64: Fix a bug where saving ELR_EL1 when managing a VCPU object was reading from ELR_EL1 instead of writing to it.
 * aarch64: Fix a bug where saving FAR_EL1 when managing a VCPU object was only writing to the low 32 bits of the 64-bit
   FAR_EL1 register.
-* aarch64: Add missing faults to seL4_getArchFault. seL4_getArchFault is a libsel4 helper that constructs fault messages
+* aarch64: Add missing faults to sot_getArchFault. sot_getArchFault is a libsotapi helper that constructs fault messages
   out of the IPC buffer message registers but it wasn't aware of all possible fault types.
 * aarch64,vcpu: Add CNTKCTL_EL1 register to `vcpu_t`. This register tracks timer delegation to EL0 from EL1 and
   needs to be switched for different VCPUs.
 * aarch64: Adds missing vcpu cases for some aarch64-specific functions on capabilities.
-* cortex-a53,hyp: Reduce seL4_UserTop when on a cortex-a53 platform and KernelArmHypervisorSupport is set.
+* cortex-a53,hyp: Reduce sot_UserTop when on a cortex-a53 platform and KernelArmHypervisorSupport is set.
   - This is because the kernel uses the last slot in the top level VSpace object for storing the assigned VMID and so
     any addresses that are addressed by the final slot are not accessible. This would apply to any CPU that have 40bit
     stage 2 translation input address.
@@ -858,7 +858,7 @@ operations.
 #### RISC-V
 
 * Functional correctness of seL4/RISCV now formally verified at the C level.
-* Hifive: Enable seL4_IRQControl_GetTrigger object method. This method allocates an IRQ handler by ID and whether it is
+* Hifive: Enable sot_IRQControl_GetTrigger object method. This method allocates an IRQ handler by ID and whether it is
   level or edge triggered. Note: HiFive PLIC interrupts are all positive-level triggered.
 * Add search for additonal gcc riscv toolchains if the first one cannot be found.
 * Add support for rocketchip soc. Support Rocketchip SoC maps to Xilinx ZC706 board and ZCU102 board
@@ -872,7 +872,7 @@ operations.
     masking with cap rights. This would turn the frame PTE into a page table PTE instead, and allow the user to create
     almost arbitrary mappings, including to kernel data and code. The defect was discovered in the C verification of the
     RISC-V port.
-* Remove seL4_UserException_FLAGS. This field was unused and was never set to anything by the kernel.
+* Remove sot_UserException_FLAGS. This field was unused and was never set to anything by the kernel.
 * Add FPU config options for RISCV
   - Two options, KernelRiscvExtD and KernelRiscvExtF, are added to represent the D and F floating-point extensions.
     KernelHaveFPU is enabled when the floating-point extensions are enabled. The compiler ABI will also be changed to
@@ -885,25 +885,25 @@ operations.
 
 * The project's licensing updates don't change the general licensing availability of the sources.
   More information can be found: <https://github.com/seL4/seL4/blob/master/LICENSE.md>
-* Any references to the padding1 or padding2 fields in seL4_UntypedDesc require updating to
+* Any references to the padding1 or padding2 fields in sot_UntypedDesc require updating to
   the new padding field. It is expected that these fields are unused.
 * Any platforms that have had changed kernel timer frequencies will see different scheduling
   behavior as kernel timer ticks will occur at different times as kernel ticks are configured
   in microseconds but then converted to timer ticks via the timer frequency. Any time-sensitive
   programs may need to be re-calibrated.
-* Any riscv32 programs that were using the constants RISCVGigaPageBits or seL4_HugePageBits will
+* Any riscv32 programs that were using the constants RISCVGigaPageBits or sot_HugePageBits will
   see a compilation error as the constants have been deleted as they aren't supported in the riscv32 spec.
-* Any riscv programs that refer to the seL4_UserException_FLAGS field will need to remove this reference. This field was
+* Any riscv programs that refer to the sot_UserException_FLAGS field will need to remove this reference. This field was
   never initialised by the kernel previously and has now been removed.
 * Any riscv programs using the LR/SC atomics instructions will see reservations invalidated after kernel entries. It is
   expected that this will not require any changes as reservations becoming invalid is normal behavior.
 * On cortex-a53 platforms when KernelArmHypervisorSupport is set have 1 less GiB of virtual memory addresses available
-  or 2GiB less on TX2 with the SMMU feature enabled. This is captured by the change in definition of the seL4_UserTop
+  or 2GiB less on TX2 with the SMMU feature enabled. This is captured by the change in definition of the sot_UserTop
   constant that holds the larges virtual address accessible by user level.
 * On aarch32 the TPIDRURO register(PL0 Read-Only Thread ID register) has been removed from the VCPU object and added to
   the TCB object. A VCPU is typically bound to a TCB so after updating the access, a thread with a VCPU attached will
   still support having a TPIDRURO managed.
-* On Arm hypervisor configurations, PPI virtual timer interrupts are now delivered via seL4_Fault_VPPIEvent faults and
+* On Arm hypervisor configurations, PPI virtual timer interrupts are now delivered via sot_Fault_VPPIEvent faults and
   it is not possible to allocate an interrupt handler for these interrupts using the normal interrupt APIs. A VPPI
   interrupt is received via receiving a fault message on a VCPU fault handler, and acknowledged by an invocation on
   the VCPU object. VPPI interrupts that target a particular VCPU can only be generated while the VCPU thread is
@@ -916,12 +916,12 @@ operations.
 ### Changes
 
 * Add GrantReply access right for endpoint capabilities.
-  - seL4_Call is permitted on endpoints with either the Grant or the GrantReply access rights.
+  - sot_Call is permitted on endpoints with either the Grant or the GrantReply access rights.
   - Capabilities can only be transferred in a reply message if receiver's endpoint capability has the Grant right.
-* `seL4_CapRights_new` now takes 4 parameters
-* seL4_CapRightsBits added to libsel4. seL4_CapRightsBits is the number of bits to encode seL4_CapRights.
-* `seL4_UserTop` added
-  - a new constant in libsel4 that contains the first virtual address unavailable to
+* `sot_CapRights_new` now takes 4 parameters
+* sot_CapRightsBits added to libsotapi. sot_CapRightsBits is the number of bits to encode sot_CapRights.
+* `sot_UserTop` added
+  - a new constant in libsotapi that contains the first virtual address unavailable to
     user level.
 * Add Kernel log buffer to aarch64
 * Support added for Aarch64 hypervisor mode (EL2) for Nvidia TX1 and TX2. This is not verified.
@@ -932,17 +932,17 @@ operations.
   - Pass all non-VM faults as user exceptions.
 * arm-hyp: pass ESR in handleUserLevelFault
 * aarch64: return ESR as part of user level fault
-* Created new seL4_nbASIDPoolsBits constant to keep track of max nb of ASID pools.
+* Created new sot_nbASIDPoolsBits constant to keep track of max nb of ASID pools.
 * Support added for Hardkernel ODROID-C2.
-* Added extended bootinfo header for device tree (SEL4_BOOTINFO_HEADER_FDT).
+* Added extended bootinfo header for device tree (SOT_BOOTINFO_HEADER_FDT).
 * Support added for passing a device tree from the bootloader to the root task on ARM.
-* Add seL4_VSpaceBits, the size of the top level page table.
+* Add sot_VSpaceBits, the size of the top level page table.
 * The root cnode size is now a minimum of 4K.
 * Hifive board support and RISC-V external interrupt support via a PLIC driver.
-* Update seL4_FaultType size to 4bits.
-* Fix seL4_MappingFailedLookupLevel() for EPTs on x86.
-  - add SEL4_MAPING_LOOKUP_NO_[EPTPDPT, EPTPD, EPTPT] which now correspond to
-    the value returned by seL4_MappingFailedLookupLevel on X86 EPT mapping calls.
+* Update sot_FaultType size to 4bits.
+* Fix sot_MappingFailedLookupLevel() for EPTs on x86.
+  - add SOT_MAPING_LOOKUP_NO_[EPTPDPT, EPTPD, EPTPT] which now correspond to
+    the value returned by sot_MappingFailedLookupLevel on X86 EPT mapping calls.
 * BeagleBone Black renamed from am335x to am335x-boneblack.
 * Supported added for BeagleBone Blue (am335x-boneblue).
 * Remove IPC Buffer register in user space on all platforms
@@ -956,12 +956,12 @@ operations.
 * Arm SMP invocation IRQControl_GetTriggerCore added
   - Used to route a specify which core an IRQ should be delivered on.
 * Kernel log buffer: Specify on which core an IRQ was delivered.
-* Add new seL4_DebugSendIPI syscall to send arbitrary SGIs on ARM when SMP and DEBUG_BUILD are activated.
+* Add new sot_DebugSendIPI syscall to send arbitrary SGIs on ARM when SMP and DEBUG_BUILD are activated.
 * Support for aarch64-hyp configurations with 40-bit physical addresses (PA) added.
   - The aarch64 api now refers to VSpaces rather than PageGlobalDirectories,
     as depending on the PA the top level translation structure can change.
-  - all `seL4_ARM_PageGlobalDirectory` invocations are now `seL4_ARM_VSpace` invocations.
-  - new constants 'seL4_ARM_VSpaceObject` and `seL4_VSpaceIndexBits`.
+  - all `sot_ARM_PageGlobalDirectory` invocations are now `sot_ARM_VSpace` invocations.
+  - new constants 'sot_ARM_VSpaceObject` and `sot_VSpaceIndexBits`.
 * Merged MCS kernel feature.
   - this is not verified and is under active verification.
   - The goals of the MCS kernel is to provide strong temporal isolation and a basis for reasoning about time.
@@ -969,7 +969,7 @@ operations.
   - aarch64 kernel window is now placed at 0, meaning the kernel can access memory
     below where the kernel image is mapped.
 * aarch64: Moved TPIDRRO_EL0 (EL0 Read-Only Thread ID register) to TCB register context from VCPU registers. This means
-  changes to this register from user level have to go via seL4_TCB_Write Registers instead of seL4_ARM_VCPU_WriteRegs.
+  changes to this register from user level have to go via sot_TCB_Write Registers instead of sot_ARM_VCPU_WriteRegs.
 * Merge ARCH_Page_Remap functionality into ARCH_Page_Map. Remap was used for updating the mapping attributes of a page
   without changing its virtual address. Now ARCH_Page_Map can be performed on an existing mapping to achieve the same
   result. The ARCH_Page_Remap invocation has been removed from all configurations.
@@ -989,12 +989,12 @@ operations.
 
 ### Upgrade Notes
 
-* Usages of Endpoints can now use seL4_Call without providing Grant rights by downgrading the Grant to GrantReply
+* Usages of Endpoints can now use sot_Call without providing Grant rights by downgrading the Grant to GrantReply
 * The kernel no longer reserves a register for holding the address of a thread's IPC buffer. It is now expected that the
   location of the IPC buffer is stored in a __thread local variable and a thread register is used to refer to each
-  thread's thread local variables. The sel4runtime is an seL4 runtime that provides program entry points that setup
+  thread's thread local variables. The sotruntime is an seL4 runtime that provides program entry points that setup
   the IPC buffer address and serves as a reference for how the IPC buffer is expected to be accessed.
-* All `seL4_ARM_PageGlobalDirectory` invocations need to be replaced with `seL4_ARM_VSpace`.
+* All `sot_ARM_PageGlobalDirectory` invocations need to be replaced with `sot_ARM_VSpace`.
 * Usages of ARCH_Page_Remap can be replaced with ARCH_Page_Map and require the original mapping address to be provided.
 * Device untypeds are provided to user level in different sizes which may require more initial processing to break them
   down for each device they refer to.
@@ -1022,7 +1022,7 @@ operations.
   - some field lengths are tweaked to avoid padding
   - this is a source-compatible change
 * ARM platforms can now set the trigger of an IRQ Handler capability
-  - seL4_IRQControl_GetTrigger allows users to obtain an IRQ Handler capability
+  - sot_IRQControl_GetTrigger allows users to obtain an IRQ Handler capability
     and set the trigger (edge or level) in the interrupt controller.
 * Initial support for NVIDIA Jetson TX2 (ARMv8a, Cortex A57)
 * AARCH64 support added for raspberry pi 3 platform.
@@ -1030,7 +1030,7 @@ operations.
 * AARCH32 HYP support added for running multiple ARM VMs
 * AARCH32 HYP VCPU registers updated.
 * A new invocation for setting TLSBase on all platforms.
-  - seL4_TCB_SetTLSBase
+  - sot_TCB_SetTLSBase
 * Kbuild/Kconfig/Makefile build system removed.
 
 ---
@@ -1040,7 +1040,7 @@ operations.
 * Final version of the kernel  which supports integration with Kbuild based projects
 * Future versions, including this one, provide a CMake based build system
 
-For more information see <https://docs.sel4.systems/Developing/Building>.
+For more information see <https://docs.sotapi.systems/Developing/Building>.
 
 ### Changes
 
@@ -1062,12 +1062,12 @@ For more information see <https://docs.sel4.systems/Developing/Building>.
 
 ### Changes
 
-* On 64-bit architectures, the `label` field of `seL4_MessageInfo` is now 52 bits wide. User-level programs
+* On 64-bit architectures, the `label` field of `sot_MessageInfo` is now 52 bits wide. User-level programs
   which use any of the following functions may break, if the program relies on these functions to mask the
   `label` field to the previous width of 20 bits.
-  - `seL4_MessageInfo_new`
-  - `seL4_MessageInfo_get_label`
-  - `seL4_MessageInfo_set_label`
+  - `sot_MessageInfo_new`
+  - `sot_MessageInfo_get_label`
+  - `sot_MessageInfo_set_label`
 * Initial prototype RISC-V architecture port. This port currently only supports running in 64-bit mode without FPU or
   or multicore support on the Spike simulation platform. There is *no verification* for this platform.
 
@@ -1099,19 +1099,19 @@ For more information see <https://docs.sel4.systems/Developing/Building>.
   - The requested MCP/priority is checked against the MCP of the `auth` capability.
   - Previous behavior checked against the invoked TCB, which could be subject to the confused deputy
    problem.
-* seL4_TCB_Configure no longer takes prio, mcp as an argument. Instead these fields must be set separately
-  with seL4_TCB_SetPriority and seL4_TCB_SetMCPriority.
-* seL4_TCB_SetPriority and seL4_TCB_SetMCPriority now take seL4_Word instead of seL4_Uint8.
-  - seL4_MaxPrio remains at 255.
-* seL4_TCB_SetSchedParams is a new method where MCP and priority can be set in the same sytsem call.
+* sot_TCB_Configure no longer takes prio, mcp as an argument. Instead these fields must be set separately
+  with sot_TCB_SetPriority and sot_TCB_SetMCPriority.
+* sot_TCB_SetPriority and sot_TCB_SetMCPriority now take sot_Word instead of sot_Uint8.
+  - sot_MaxPrio remains at 255.
+* sot_TCB_SetSchedParams is a new method where MCP and priority can be set in the same sytsem call.
 * Size of the TCB object is increased for some build configurations
 
 ### Upgrade notes
 
-* seL4_TCB_Configure calls that set priority should be changed to explicitly call seL4_TCB_SetSchedParams
+* sot_TCB_Configure calls that set priority should be changed to explicitly call sot_TCB_SetSchedParams
   or SetPriority
-* seL4_TCB_Configure calls that set MCP should be changed to explicitly call seL4_TCB_SetSchedParams
-  or seL4_TCB_SetMCPriority
+* sot_TCB_Configure calls that set MCP should be changed to explicitly call sot_TCB_SetSchedParams
+  or sot_TCB_SetMCPriority
 
 ---
 
@@ -1121,7 +1121,7 @@ For more information see <https://docs.sel4.systems/Developing/Building>.
 
 * Support for additional zynq platform Zynq UltraScale+ MPSoC (Xilinx ZCU102, ARMv8a, Cortex A53)
 * Support for multiboot2 bootloaders on x86 (contributed change from Genode Labs)
-* Deprecate seL4_CapData_t type and functions related to it
+* Deprecate sot_CapData_t type and functions related to it
 * A fastpath improvement means that when there are two runnable threads and the target thread is the highest priority in
   the scheduler, the fastpath will be hit. Previously the fastpath would not be used on IPC from a high priority thread
   to a low priority thread.
@@ -1133,9 +1133,9 @@ For more information see <https://docs.sel4.systems/Developing/Building>.
 
 ### Upgrade notes
 
-* seL4_CapData_t should be replaced with just seL4_Word. Construction of badges should just be `x` instead of
-  `seL4_CapData_Badge_new(x)` and guards should be `seL4_CNode_CapData_new(x, y)` instead of
-  `seL4_CapData_Guard_new(x, y)`
+* sot_CapData_t should be replaced with just sot_Word. Construction of badges should just be `x` instead of
+  `sot_CapData_Badge_new(x)` and guards should be `sot_CNode_CapData_new(x, y)` instead of
+  `sot_CapData_Guard_new(x, y)`
 * Code that relied on non-blocking IPC to switch between threads of the same priority may break.
 
 ---
@@ -1149,19 +1149,19 @@ For more information see <https://docs.sel4.systems/Developing/Building>.
 * aarch64: Use tpidrro_el0 for IPC buffer instead of tpidr_el0
 * More seL4 manual documentation added for aarch64 object invocations
 * Default NUM_DOMAINS set to 16 for x86-64 standalone builds
-* libsel4: Return seL4_Error in invocation stubs in 8fb06eecff9 ''' This is a source code level breaking change '''
+* libsotapi: Return sot_Error in invocation stubs in 8fb06eecff9 ''' This is a source code level breaking change '''
 * Add a CMake based build system
 * x86: Increase TCB size for debug builds
-* libsel4: x86: Remove nested struct declarations ''' This is a source code level breaking change '''
+* libsotapi: x86: Remove nested struct declarations ''' This is a source code level breaking change '''
 * Bugfix: x86: Unmap pages when delete non final frame caps
 
 ### Upgrade notes
 
 * This release is not source compatible with previous releases.
-* seL4 invocations that previously returned long now return seL4_Error which is an enum. Our libraries have already been
+* seL4 invocations that previously returned long now return sot_Error which is an enum. Our libraries have already been
   updated to reflect this change, but in other places where seL4 invocations are used directly, the return types will
   need to be updated to reflect this change.
-* On x86 some structs in the Bootinfo have been rearranged. This only affects seL4_VBEModeInfoBlock_t which is used if
+* On x86 some structs in the Bootinfo have been rearranged. This only affects sot_VBEModeInfoBlock_t which is used if
   VESA BIOS Extensions (VBE) information is being used.
 
 ### Known issues
@@ -1171,4 +1171,4 @@ For more information see <https://docs.sel4.systems/Developing/Building>.
   point release once it is fixed.
 
 ---
-For previous releases see <https://docs.sel4.systems/releases/seL4.html>
+For previous releases see <https://docs.sotapi.systems/releases/seL4.html>

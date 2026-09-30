@@ -15,7 +15,7 @@
 #include <arch/model/statedata.h>
 #include <armv/debug.h>
 #include <mode/machine/debug.h>
-#include <sel4/constants.h> /* seL4_NumExclusiveBreakpoints/Watchpoints */
+#include <sotapi/constants.h> /* sot_NumExclusiveBreakpoints/Watchpoints */
 #include <string.h>
 #include <util.h>
 
@@ -43,7 +43,7 @@ exception_t handleDebugFaultEvent(word_t esr)
 {
     MCS_DO_IF_BUDGET({
         current_fault = handleUserLevelDebugException(esr, getRestartPC(NODE_STATE(ksCurThread)));
-        if (seL4_Fault_get_seL4_FaultType(current_fault) != seL4_Fault_NullFault)
+        if (sot_Fault_get_sot_FaultType(current_fault) != sot_Fault_NullFault)
         {
             handleFault(NODE_STATE(ksCurThread));
         }
@@ -120,10 +120,10 @@ BOOT_CODE bool_t Arch_initHardwareBreakpoints(void)
      * for all new threads so that their initial saved debug register state
      * is valid when it's first loaded onto the CPU.
      */
-    for (int i = 0; i < seL4_NumExclusiveBreakpoints; i++) {
+    for (int i = 0; i < sot_NumExclusiveBreakpoints; i++) {
         armKSNullBreakpointState.breakpoint[i].cr = readBcrCp(i) & ~DBGBCR_ENABLE;
     }
-    for (int i = 0; i < seL4_NumExclusiveWatchpoints; i++) {
+    for (int i = 0; i < sot_NumExclusiveWatchpoints; i++) {
         armKSNullBreakpointState.watchpoint[i].cr = readWcrCp(i) & ~DBGWCR_ENABLE;
     }
 
@@ -174,7 +174,7 @@ bool_t isDebugFault(word_t esr)
  * @param fault_vaddr The instruction vaddr which triggered the exception, as
  *                    extracted by the kernel.
  */
-seL4_Fault_t handleUserLevelDebugException(word_t esr, word_t fault_vaddr)
+sot_Fault_t handleUserLevelDebugException(word_t esr, word_t fault_vaddr)
 {
     int active_bp;
     word_t bp_reason, bp_vaddr;
@@ -187,21 +187,21 @@ seL4_Fault_t handleUserLevelDebugException(word_t esr, word_t fault_vaddr)
 
     switch (exception_class) {
     case DEBUG_ENTRY_BREAKPOINT:
-        bp_reason = seL4_InstructionBreakpoint;
+        bp_reason = sot_InstructionBreakpoint;
         bp_vaddr = fault_vaddr;
         break;
     case DEBUG_ENTRY_WATCHPOINT:
-        bp_reason = seL4_DataBreakpoint;
+        bp_reason = sot_DataBreakpoint;
         bp_vaddr = getFAR();
         break;
     case DEBUG_ENTRY_SINGLE_STEP:
-        bp_reason = seL4_SingleStep;
+        bp_reason = sot_SingleStep;
         bp_vaddr = fault_vaddr;
         active_bp = 0;
         break;
     default: /* EXPLICIT_BKPT: BKPT instruction */
         assert(exception_class == DEBUG_ENTRY_EXPLICIT_BKPT);
-        bp_reason = seL4_SoftwareBreakRequest;
+        bp_reason = sot_SoftwareBreakRequest;
         bp_vaddr = fault_vaddr;
         active_bp = 0;
     }
@@ -209,17 +209,17 @@ seL4_Fault_t handleUserLevelDebugException(word_t esr, word_t fault_vaddr)
     /* There is no hardware register associated with BKPT instruction
     * triggers or single stepping.
     */
-    if (bp_reason != seL4_SoftwareBreakRequest && bp_reason != seL4_SingleStep) {
+    if (bp_reason != sot_SoftwareBreakRequest && bp_reason != sot_SingleStep) {
         active_bp = getAndResetActiveBreakpoint(bp_vaddr, bp_reason);
         active_bp = getBpNumFromType(active_bp, bp_reason);
         assert(active_bp >= 0);
     }
 
-    if (bp_reason == seL4_SingleStep && !singleStepFaultCounterReady(NODE_STATE(ksCurThread))) {
-        return seL4_Fault_NullFault_new();
+    if (bp_reason == sot_SingleStep && !singleStepFaultCounterReady(NODE_STATE(ksCurThread))) {
+        return sot_Fault_NullFault_new();
     }
 
-    return seL4_Fault_DebugException_new(bp_vaddr, active_bp, bp_reason);
+    return sot_Fault_DebugException_new(bp_vaddr, active_bp, bp_reason);
 }
 
 #endif /* CONFIG_HARDWARE_DEBUG_API */

@@ -226,11 +226,11 @@ typedef struct orch_bootstrap_info {
      *
      * An IOPort cap cannot be narrowed. seL4 has no derivation that shrinks its
      * [first,last]; mint keeps the range. The only source of a narrower cap is
-     * seL4_X86_IOPortControl_Issue, and IOPortControl lives in root alone -- so
+     * sot_X86_IOPortControl_Issue, and IOPortControl lives in root alone -- so
      * orch could not have handed a child anything smaller even in principle.
      *
      * And the ranges must be DISJOINT: decodeX86PortControlInvocation refuses
-     * with seL4_RevokeFirst when isIOPortRangeFree() says any port in the
+     * with sot_RevokeFirst when isIOPortRangeFree() says any port in the
      * request is already issued. Measured: issuing 0x3F8 while the full range
      * was live failed with err=9. So the two ports a child may hold have to be
      * carved OUT of orch's range, not duplicated from inside it.
@@ -264,7 +264,7 @@ typedef struct orch_bootstrap_info {
      * 0 if sotOs-net-synth was not pre-spawned by root (Phase 3-A disabled). */
     uint64_t  synth_event_ep_slot;
     /* procd PR 4 · notification cap that procd Signals after publishing
-     * to the event ring.  Orch seL4_Polls on this on every main-loop
+     * to the event ring.  Orch sot_Polls on this on every main-loop
      * pass and drains the ring (when SHM cross-mapping lands in PR 5).
      * 0 if procd was not pre-spawned by root or the NTF mint failed. */
     uint64_t  procd_event_ntf_slot;
@@ -278,7 +278,7 @@ typedef struct orch_bootstrap_info {
      * message-register path. */
     uint64_t  bytepipe_ready;
     /* procd PR 5 · CROSSING-OF-RUBICON · listen-EP cap in orch's CSpace
-     * that orch seL4_Calls on to send OP_SPAWN (and PR 6+ OP_FORK / EXIT /
+     * that orch sot_Calls on to send OP_SPAWN (and PR 6+ OP_FORK / EXIT /
      * EXEC / ... ) to procd.  Minted by root from procd_listen_ep_obj
      * after the orch process exists.  0 if procd was not pre-spawned by
      * root or the mint failed · orch_procd_spawn short-circuits in that
@@ -356,7 +356,7 @@ typedef struct orch_bootstrap_info {
      * to claim the IRQ → orch falls back to the legacy busy-poll. */
     uint64_t  virtio_net_irq_ntf_slot;
     /* IRQ-driven virtio-net RX · IRQHandler cap (orch CSpace) · orch calls
-     * seL4_IRQHandler_Ack on it after servicing RX to re-arm the (level) IRQ.
+     * sot_IRQHandler_Ack on it after servicing RX to re-arm the (level) IRQ.
      * 0 = not delegated. */
     uint64_t  virtio_net_irq_handler_slot;
     /* IRQ-driven RX for the SECOND virtio-net (the lwIP egress NIC, GSI 10 / PCI
@@ -382,7 +382,7 @@ typedef struct orch_bootstrap_info {
 /* ---------------------------------------------------------------------------
  * BOOTSTRAP DOES NOT FIT IN ONE MESSAGE, and for a long time nothing said so.
  *
- * The struct is 123 words; seL4_MsgMaxLength is 120. Root filled 123 MRs and the
+ * The struct is 123 words; sot_MsgMaxLength is 120. Root filled 123 MRs and the
  * kernel delivered 120, so the last three fields -- the lwIP egress NIC IRQ pair
  * and the PIT tick handler -- arrived as zero. Nothing failed. orch read three
  * zeros as "root did not delegate these" and fell back to busy-poll, which is
@@ -395,7 +395,7 @@ typedef struct orch_bootstrap_info {
  * free_start stopped at 52 while root had really filled 52, 53 and 54. Measured,
  * orch's first arena retype then targeted slot #52 and the kernel answered
  *   "Untyped Retype: Slot #52 in destination window non-empty."
- * which surfaces as seL4_DeleteFirst -- the same code an untyped with children
+ * which surfaces as sot_DeleteFirst -- the same code an untyped with children
  * returns. The arena probe blamed the untyped and permanently excluded a healthy
  * 32 MiB block from the sotbox pool. One truncated message, three symptoms, and
  * the only honest report of it was a kernel line naming the slot.
@@ -408,8 +408,8 @@ typedef struct orch_bootstrap_info {
  * that overflows a build error instead of three silent zeros. */
 /* MR0 = word offset into orch_bootstrap_info_t, MR1.. = the words from there. */
 #define ORCH_OP_BOOTSTRAP_TAIL 75
-/* The chunk sizes and the guard need seL4_MsgMaxLength, and this header is also
- * included by translation units that never see <sel4/sel4.h> (libsot, the guest
+/* The chunk sizes and the guard need sot_MsgMaxLength, and this header is also
+ * included by translation units that never see <sotapi/sotapi.h> (libsot, the guest
  * shims). They live in <orch/bootstrap_wire.h>, which the two ends include. */
 
 
@@ -562,7 +562,7 @@ typedef struct {
     uint8_t  data[ORCH_SOTFS_WRITE_AT_CHUNK];
 } orch_sotfs_write_at_req_t;
 /* reply: MessageInfo label = rc (0 ok, <0 error) */
-/* CRITICAL: the MR marshalling does nw = sizeof/sizeof(seL4_Word) · if the
+/* CRITICAL: the MR marshalling does nw = sizeof/sizeof(sot_Word) · if the
  * struct is not a whole number of words, the trailing bytes of data[] are
  * never transferred and the receiver reads them as zero → null bytes
  * corrupt every 256-byte save chunk.  Keep sizeof a multiple of 8. */
@@ -641,10 +641,10 @@ _Static_assert(sizeof(orch_sotfs_read_at_reply_t)  <= 120 * sizeof(long),
 
 /* §5e · ROOT IS A PRINCIPAL TOO, and it has to be, for a reason that is not
  * symmetry. orch's dispatcher told "no message" from "a message" by reading the
- * LABEL, and seL4 does not clear the label on an empty seL4_NBRecv: the kernel's
+ * LABEL, and seL4 does not clear the label on an empty sot_NBRecv: the kernel's
  * doNBRecvFailedTransfer sets ONLY the badge register to 0 and leaves the
  * message-info register stale (kernel/src/kernel/thread.c:300). The loop
- * survived on an accident -- seL4_Reply overwrites that register, and most
+ * survived on an accident -- sot_Reply overwrites that register, and most
  * replies carry label 0. A handler that replies with a non-zero label (the
  * refusal below does, and so does every `if (!bootstrapped)` guard) leaves a
  * stale non-zero label behind, and the next empty NBRecv re-dispatches that op
@@ -787,7 +787,7 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
 
 /* IRQ-driven virtio-net RX · badge stamped on the notification the kernel Signals
  * when the virtio-net IOAPIC IRQ (GSI 11) fires.  MUST be non-zero so a
- * seL4_Wait/Poll on it returns a truthy badge (an unbadged cap signals badge 0,
+ * sot_Wait/Poll on it returns a truthy badge (an unbadged cap signals badge 0,
  * indistinguishable from "no event"). */
 #define VIRTIO_NET_IRQ_BADGE 0x56495251UL  /* 'VIRQ' */
 #define LWIP_NET_IRQ_BADGE   0x100UL       /* RX IRQ · distinct bit (badges OR in the shared ntf) */
@@ -975,7 +975,7 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * the attacker-facing one (that stays bbsh/Tier-2 + the pip-deception facade). */
 #define ORCH_OP_BBSH_TRUSTED 66
 /* world-#3 native operator plane · `sotctl [sub]` typed at the trusted sotShell
- * console spawns the NATIVE sotctl seL4 binary (sotcrt+sotlibc+sel4runtime · NOT
+ * console spawns the NATIVE sotctl seL4 binary (sotcrt+sotlibc+sotruntime · NOT
  * a Linux guest) which pulls the operator-chosen truth-plane view over sotabi and
  * prints it.  MR1 carries the SOTABI_OP_* content op (default SESSIONS).  Mirrors
  * the execve launcher trigger (g_sotctl_op/g_sotctl_request) but driveable from
@@ -997,7 +997,7 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
 /* Filter buffer.  A gtest filter naming a handful of suites runs past 90
  * characters easily, and a truncated one drops whole suites without a word —
  * their cases then read as "sotOs never reported them", which looks exactly
- * like a crash.  Sized so that does not happen; seL4_MsgMaxLength is 120. */
+ * like a crash.  Sized so that does not happen; sot_MsgMaxLength is 120. */
 #define SOTOS_SYSCALLTEST_FILTER_WORDS  31
 #define SOTOS_SYSCALLTEST_FILTER_MAX    (SOTOS_SYSCALLTEST_FILTER_WORDS * 8)
 
@@ -1024,7 +1024,7 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  *
  * net-synth lives in its own ELF and vspace and has no device caps, so it
  * cannot reach the TPM itself; orch owns the TIS MMIO frame.  The responder
- * seL4_Calls this once at startup on its badged callback EP and seeds its own
+ * sot_Calls this once at startup on its badged callback EP and seeds its own
  * arc4random pool from the reply.
  *
  * Request:  no MRs.
@@ -1039,12 +1039,12 @@ _Static_assert(sizeof(orch_trace_payload_reply_t) <= 120 * sizeof(long),
  * The pull direction alone cannot work on a cold boot: root spawns net-synth
  * before orch's bootstrap seeds its pool, so net-synth's one startup request
  * is always refused.  Retrying from net-synth's event loop is not an option
- * either — it would be a BLOCKING seL4_Call to an orch that is frequently
+ * either — it would be a BLOCKING sot_Call to an orch that is frequently
  * inside a nested fault loop, which wedges the responder (measured: the
  * responder stopped for the rest of the boot and a :443 ClientHello was ACKed
  * and never processed).
  *
- * So orch pushes instead, with seL4_NBSend, immediately after it has both a
+ * So orch pushes instead, with sot_NBSend, immediately after it has both a
  * hardware-backed pool AND net-synth's event endpoint.  Non-blocking in the
  * direction that must never block, and net-synth reads the words out of a
  * message it received rather than issuing IPC mid-loop.
@@ -1115,7 +1115,7 @@ typedef struct orch_tpm_pcrs_reply {
     uint8_t pcr10[32];
     uint8_t pad_tail[4];        /* word-align struct to 104 bytes = 13 words ·
                                  * avoids stack over-write when the receiver
-                                 * casts &reply to seL4_Word * and writes
+                                 * casts &reply to sot_Word * and writes
                                  * past the 100-byte payload. */
 } orch_tpm_pcrs_reply_t;        /* 4 + 96 + 4 = 104 bytes = 13 words */
 
@@ -1210,7 +1210,7 @@ typedef struct orch_dump_heap_reply {
 
 /*  · F_persistence PR 7 · cross-process sotfs inode stat for F_persistence.
  *
- * sotinit / sotcron (separate ELFs) seL4_Call this op to ask orch's in-vspace
+ * sotinit / sotcron (separate ELFs) sot_Call this op to ask orch's in-vspace
  * sotfs_graph (backends_sotfs_get_graph) whether a path resolves to an inode
  * carrying functor_persistence=1.  Used at boot by sotinit_sotfs_scan / the
  * sotcron sister scan (PR 9) to tag persistence-install unit files (e.g.

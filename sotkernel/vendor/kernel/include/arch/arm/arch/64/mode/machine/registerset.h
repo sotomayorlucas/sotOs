@@ -82,7 +82,7 @@
 #include <assert.h>
 #include <util.h>
 #include <arch/types.h>
-#include <sel4/plat/api/constants.h>
+#include <sotapi/plat/api/constants.h>
 
 /* These are the indices of the registers in the saved thread context.
  * The values are determined by the order in which they're saved in the trap handler. */
@@ -162,7 +162,7 @@ compile_assert(faultinstruction_offset_correct, FaultIP *sizeof(word_t) == PT_Fa
 typedef word_t register_t;
 
 enum messageSizes {
-    n_msgRegisters = seL4_FastMessageRegisters,
+    n_msgRegisters = sot_FastMessageRegisters,
     n_frameRegisters = 17,
     n_gpRegisters = 19,
     n_exceptionMessage = 3,
@@ -174,63 +174,63 @@ enum messageSizes {
 
 #define EXCEPTION_MESSAGE \
  {\
-    [seL4_UserException_FaultIP] = FaultIP,\
-    [seL4_UserException_SP] = SP_EL0,\
-    [seL4_UserException_SPSR] = SPSR_EL1\
+    [sot_UserException_FaultIP] = FaultIP,\
+    [sot_UserException_SP] = SP_EL0,\
+    [sot_UserException_SPSR] = SPSR_EL1\
  }
 
 #define SYSCALL_MESSAGE \
 {\
-    [seL4_UnknownSyscall_X0] = X0,\
-    [seL4_UnknownSyscall_X1] = X1,\
-    [seL4_UnknownSyscall_X2] = X2,\
-    [seL4_UnknownSyscall_X3] = X3,\
-    [seL4_UnknownSyscall_X4] = X4,\
-    [seL4_UnknownSyscall_X5] = X5,\
-    [seL4_UnknownSyscall_X6] = X6,\
-    [seL4_UnknownSyscall_X7] = X7,\
-    [seL4_UnknownSyscall_FaultIP] = FaultIP,\
-    [seL4_UnknownSyscall_SP] = SP_EL0,\
-    [seL4_UnknownSyscall_LR] = ELR_EL1,\
-    [seL4_UnknownSyscall_SPSR] = SPSR_EL1\
+    [sot_UnknownSyscall_X0] = X0,\
+    [sot_UnknownSyscall_X1] = X1,\
+    [sot_UnknownSyscall_X2] = X2,\
+    [sot_UnknownSyscall_X3] = X3,\
+    [sot_UnknownSyscall_X4] = X4,\
+    [sot_UnknownSyscall_X5] = X5,\
+    [sot_UnknownSyscall_X6] = X6,\
+    [sot_UnknownSyscall_X7] = X7,\
+    [sot_UnknownSyscall_FaultIP] = FaultIP,\
+    [sot_UnknownSyscall_SP] = SP_EL0,\
+    [sot_UnknownSyscall_LR] = ELR_EL1,\
+    [sot_UnknownSyscall_SPSR] = SPSR_EL1\
 }
 
 #define TIMEOUT_REPLY_MESSAGE \
 {\
-    [seL4_TimeoutReply_FaultIP] = FaultIP,\
-    [seL4_TimeoutReply_SP] = SP_EL0,\
-    [seL4_TimeoutReply_SPSR_EL1] = SPSR_EL1,\
-    [seL4_TimeoutReply_X0] = X0,\
-    [seL4_TimeoutReply_X1] = X1,\
-    [seL4_TimeoutReply_X2] = X2,\
-    [seL4_TimeoutReply_X3] = X3,\
-    [seL4_TimeoutReply_X4] = X4,\
-    [seL4_TimeoutReply_X5] = X5,\
-    [seL4_TimeoutReply_X6] = X6,\
-    [seL4_TimeoutReply_X7] = X7,\
-    [seL4_TimeoutReply_X8] = X8,\
-    [seL4_TimeoutReply_X16] = X16,\
-    [seL4_TimeoutReply_X17] = X17,\
-    [seL4_TimeoutReply_X18] = X18,\
-    [seL4_TimeoutReply_X29] = X29,\
-    [seL4_TimeoutReply_X30] = X30,\
-    [seL4_TimeoutReply_X9] = X9,\
-    [seL4_TimeoutReply_X10] = X10,\
-    [seL4_TimeoutReply_X11] = X11,\
-    [seL4_TimeoutReply_X12] = X12,\
-    [seL4_TimeoutReply_X13] = X13,\
-    [seL4_TimeoutReply_X14] = X14,\
-    [seL4_TimeoutReply_X15] = X15,\
-    [seL4_TimeoutReply_X19] = X19,\
-    [seL4_TimeoutReply_X20] = X20,\
-    [seL4_TimeoutReply_X21] = X21,\
-    [seL4_TimeoutReply_X22] = X22,\
-    [seL4_TimeoutReply_X23] = X23,\
-    [seL4_TimeoutReply_X24] = X24,\
-    [seL4_TimeoutReply_X25] = X25,\
-    [seL4_TimeoutReply_X26] = X26,\
-    [seL4_TimeoutReply_X27] = X27,\
-    [seL4_TimeoutReply_X28] = X28,\
+    [sot_TimeoutReply_FaultIP] = FaultIP,\
+    [sot_TimeoutReply_SP] = SP_EL0,\
+    [sot_TimeoutReply_SPSR_EL1] = SPSR_EL1,\
+    [sot_TimeoutReply_X0] = X0,\
+    [sot_TimeoutReply_X1] = X1,\
+    [sot_TimeoutReply_X2] = X2,\
+    [sot_TimeoutReply_X3] = X3,\
+    [sot_TimeoutReply_X4] = X4,\
+    [sot_TimeoutReply_X5] = X5,\
+    [sot_TimeoutReply_X6] = X6,\
+    [sot_TimeoutReply_X7] = X7,\
+    [sot_TimeoutReply_X8] = X8,\
+    [sot_TimeoutReply_X16] = X16,\
+    [sot_TimeoutReply_X17] = X17,\
+    [sot_TimeoutReply_X18] = X18,\
+    [sot_TimeoutReply_X29] = X29,\
+    [sot_TimeoutReply_X30] = X30,\
+    [sot_TimeoutReply_X9] = X9,\
+    [sot_TimeoutReply_X10] = X10,\
+    [sot_TimeoutReply_X11] = X11,\
+    [sot_TimeoutReply_X12] = X12,\
+    [sot_TimeoutReply_X13] = X13,\
+    [sot_TimeoutReply_X14] = X14,\
+    [sot_TimeoutReply_X15] = X15,\
+    [sot_TimeoutReply_X19] = X19,\
+    [sot_TimeoutReply_X20] = X20,\
+    [sot_TimeoutReply_X21] = X21,\
+    [sot_TimeoutReply_X22] = X22,\
+    [sot_TimeoutReply_X23] = X23,\
+    [sot_TimeoutReply_X24] = X24,\
+    [sot_TimeoutReply_X25] = X25,\
+    [sot_TimeoutReply_X26] = X26,\
+    [sot_TimeoutReply_X27] = X27,\
+    [sot_TimeoutReply_X28] = X28,\
 }
 
 extern const register_t msgRegisters[];
@@ -244,8 +244,8 @@ typedef struct debug_register_pair {
 
 typedef struct user_breakpoint_state {
     /* We don't use context comparisons */
-    debug_register_pair_t breakpoint[seL4_NumExclusiveBreakpoints],
-                          watchpoint[seL4_NumExclusiveWatchpoints];
+    debug_register_pair_t breakpoint[sot_NumExclusiveBreakpoints],
+                          watchpoint[sot_NumExclusiveWatchpoints];
     uint32_t used_breakpoints_bf;
     word_t n_instructions;
     bool_t single_step_enabled;

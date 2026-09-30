@@ -27,7 +27,7 @@
  */
 
 /* last accessible virtual address in user space */
-#define USER_TOP seL4_UserTop
+#define USER_TOP sot_UserTop
 
 /* The first physical address to map into the kernel's physical memory
  * window */
@@ -35,7 +35,7 @@
 
 /* The base address in virtual memory to use for the 1:1 physical memory
  * mapping */
-#define PPTR_BASE seL4_UserTop
+#define PPTR_BASE sot_UserTop
 
 /* Top of the physical memory window */
 #ifdef CONFIG_KERNEL_LOG_BUFFER

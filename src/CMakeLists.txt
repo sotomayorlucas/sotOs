@@ -27,7 +27,7 @@ add_subdirectory(${CMAKE_SOURCE_DIR}/persona ${CMAKE_BINARY_DIR}/persona)
 #
 # add_compile_options() here scopes to this directory and every
 # add_subdirectory() below it — i.e. exactly src/*, and never the seL4 kernel
-# or seL4_libs (those are added by all.cmake from the top-level CMakeLists).
+# or sot_libs (those are added by all.cmake from the top-level CMakeLists).
 # Target-level options are emitted AFTER directory-level ones, so bearssl's
 # existing -Wno-unused-function/-Wno-sign-compare/-Wno-unused-parameter still
 # win for the vendored tree — its CMakeLists already says it silences those
@@ -55,29 +55,34 @@ add_compile_options(-Wall -Wextra)
 # warned, so they took (void) casts (the idiom already used across handlers_*)
 # rather than a scoped -Wno- or 194 rewrites.
 #
-# seL4_libs reached sotOs translation units through plain -I, so the 9
+# sot_libs reached sotOs translation units through plain -I, so the 9
 # warnings upstream's headers emit under -Wall -Wextra — 2 sign-compare and 4
-# unused-parameter in libsel4utils/include/sel4utils/vspace_internal.h, 3
-# unused-parameter in libsel4allocman/include/allocman/utspace/twinkle.h —
+# unused-parameter in libsotutils/include/sotutils/vspace_internal.h, 3
+# unused-parameter in libsotallocman/include/allocman/utspace/twinkle.h —
 # were attributed to whichever sotOs file included them. They are not sotOs's
 # to fix, and while they counted as sotOs warnings neither -Werror=sign-compare
 # nor SotOsWerror could be turned on at all.
 #
 # Promoting those targets' INTERFACE include dirs to SYSTEM gives consumers
 # -isystem, which is what upstream would have used. It does not modify the
-# seL4_libs tree and does not change how seL4_libs compiles ITSELF — only how
+# sot_libs tree and does not change how sot_libs compiles ITSELF — only how
 # its headers are seen from here. Verified: the 9 warnings go to zero and the
 # build is unchanged otherwise.
-foreach(_sel4lib sel4utils sel4allocman sel4vka sel4platsupport sel4simple
-                 sel4simple-default sel4muslcsys sel4debug utils)
-    if(TARGET ${_sel4lib})
-        get_target_property(_sel4inc ${_sel4lib} INTERFACE_INCLUDE_DIRECTORIES)
-        if(_sel4inc)
-            set_target_properties(${_sel4lib} PROPERTIES
-                INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_sel4inc}")
+# (Deferred to the end of the top-level directory: the order in which projects/* are added is alphabetical, and the libraries' directory
+# name no longer sorts before sotOs.)
+function(sot_promote_system_includes)
+    foreach(_sotlib sotutils sotallocman sotvka sotplatsupport sotsimple
+                     sotsimple-default sotmuslcsys sotdebug utils)
+        if(TARGET ${_sotlib})
+            get_target_property(_sotinc ${_sotlib} INTERFACE_INCLUDE_DIRECTORIES)
+            if(_sotinc)
+                set_target_properties(${_sotlib} PROPERTIES
+                    INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_sotinc}")
+            endif()
         endif()
-    endif()
-endforeach()
+    endforeach()
+endfunction()
+cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL sot_promote_system_includes)
 
 add_compile_options(
     -Werror=sign-compare
@@ -170,7 +175,7 @@ if(SotOsFaultEpRights)
 endif()
 
 #   cmake -DSotOsSetFlagsFailNth=1 ..
-# Makes the Nth seL4_TCB_SetFlags(linuxABI) report failure without touching the
+# Makes the Nth sot_TCB_SetFlags(linuxABI) report failure without touching the
 # kernel. The three call sites used to print and continue to the Resume, i.e.
 # start a thread the kernel would NOT route through handleUnknownSyscall. They
 # now fail closed, and this is what proves it: without an injector the branch is
@@ -219,7 +224,7 @@ add_subdirectory(sottrace)
 add_subdirectory(sotfs)
 add_subdirectory(sto)
 add_subdirectory(sotlibc)  # world-#3 native C runtime (freestanding · NO muslc symbols)
-add_subdirectory(sotcrt)   # world-#3 crt0/bridge (over sel4runtime)
+add_subdirectory(sotcrt)   # world-#3 crt0/bridge (over sotruntime)
 add_subdirectory(sotctl)   # native operator CLI (sotabi · M4/M5)
 add_subdirectory(test)
 add_subdirectory(bench)
@@ -566,7 +571,7 @@ set(SOTFS_SYSROOT_BIN     "${CMAKE_BINARY_DIR}/sysroot-bin")
 set(SOTFS_SYSROOT_SHARE "${CMAKE_BINARY_DIR}/sysroot-share")
 # tcc-libc · musl sysroot packer.  Sources a SEPARATE STANDARD x86_64 musl
 # (raw `syscall` · vendored under src/test/musl-x86_64/lib) — NOT the OS's
-# x86_64_sel4 musl, whose syscalls route through a sel4 `__sysinfo` shim that a
+# x86_64_sot musl, whose syscalls route through a sotapi `__sysinfo` shim that a
 # LUCAS Linux guest has no AT_SYSINFO for (→ SIGSEGV in __init_tp).  The OS
 # musllibc build is left untouched (no OS relink).  libc.a + crt1/crti/crtn.o +
 # the vendored libtcc1.a are assembled into a build-staging lib dir, packed

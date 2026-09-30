@@ -165,7 +165,7 @@ bool_t isDebugFault(word_t hsr_or_fsr);
  * This could be handling a single-stepping exception, or a breakpoint or
  * watchpoint.
  */
-seL4_Fault_t handleUserLevelDebugException(word_t fault_vaddr);
+sot_Fault_t handleUserLevelDebugException(word_t fault_vaddr);
 
 #endif /* CONFIG_HARDWARE_DEBUG_API */
 

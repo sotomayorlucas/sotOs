@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include <platsupport/sel4_arch/util.h>
+#include <platsupport/sot_arch/util.h>
 #include <platsupport/timer.h>
 #include <autoconf.h>
 #include <platsupport/gen_config.h>

@@ -99,7 +99,7 @@ block VMFault {
     padding                     7
     field     instructionFault  1
     padding                     15
-    field     seL4_FaultType    4
+    field     sot_FaultType    4
 }
 
 -- VM attributes
@@ -142,4 +142,4 @@ block satp {
     field ppn           44
 }
 
-#include <sel4/arch/shared_types.bf>
+#include <sotapi/arch/shared_types.bf>

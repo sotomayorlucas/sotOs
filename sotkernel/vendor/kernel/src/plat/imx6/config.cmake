@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 
-declare_platform(imx6 KernelPlatImx6 PLAT_IMX6 KernelSel4ArchAarch32)
+declare_platform(imx6 KernelPlatImx6 PLAT_IMX6 KernelSotArchAarch32)
 
 # disable platform specific settings by default in cache, will be enabled below
 # if active
@@ -44,7 +44,7 @@ if(KernelPlatImx6)
     endif()
 
     config_set(KernelARMPlatform ARM_PLAT ${KernelARMPlatform})
-    declare_seL4_arch(aarch32)
+    declare_sot_arch(aarch32)
     set(KernelArmCortexA9 ON)
     set(KernelArchArmV7a ON)
     set(KernelArmMach "imx" CACHE INTERNAL "")

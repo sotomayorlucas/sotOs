@@ -10,13 +10,13 @@
 #include <config.h>
 #include <util.h>
 #include <api/types.h>
-#include <sel4/macros.h>
+#include <sotapi/macros.h>
 #include <arch/types.h>
 #include <arch/object/structures_gen.h>
 #include <arch/machine/hardware.h>
 #include <arch/machine/registerset.h>
-#include <sel4/arch/constants.h>
-#include <sel4/sel4_arch/constants.h>
+#include <sotapi/arch/constants.h>
+#include <sotapi/sot_arch/constants.h>
 
 enum tcb_arch_cnode_index {
 #ifdef CONFIG_VTX
@@ -60,24 +60,24 @@ typedef struct arch_tcb {
 #define VTD_CT_BITS       8
 #define VTD_CT_SIZE_BITS  (VTD_CT_BITS + VTD_CTE_SIZE_BITS)
 
-#define VTD_PTE_SIZE_BITS seL4_IOPageTableEntryBits
+#define VTD_PTE_SIZE_BITS sot_IOPageTableEntryBits
 #define VTD_PTE_PTR(r)    ((vtd_pte_t*)(r))
-#define VTD_PT_INDEX_BITS seL4_IOPageTableIndexBits
+#define VTD_PT_INDEX_BITS sot_IOPageTableIndexBits
 
-compile_assert(vtd_pt_size_sane, VTD_PT_INDEX_BITS + VTD_PTE_SIZE_BITS == seL4_IOPageTableBits)
+compile_assert(vtd_pt_size_sane, VTD_PT_INDEX_BITS + VTD_PTE_SIZE_BITS == sot_IOPageTableBits)
 
 #ifdef CONFIG_VTX
 
-#define EPT_PML4E_SIZE_BITS seL4_X86_EPTPML4EntryBits
-#define EPT_PML4_INDEX_BITS seL4_X86_EPTPML4IndexBits
-#define EPT_PDPTE_SIZE_BITS seL4_X86_EPTPDPTEntryBits
-#define EPT_PDPT_INDEX_BITS seL4_X86_EPTPDPTIndexBits
-#define EPT_PDE_SIZE_BITS   seL4_X86_EPTPDEntryBits
-#define EPT_PD_INDEX_BITS   seL4_X86_EPTPDIndexBits
-#define EPT_PTE_SIZE_BITS   seL4_X86_EPTPTEntryBits
-#define EPT_PT_INDEX_BITS   seL4_X86_EPTPTIndexBits
+#define EPT_PML4E_SIZE_BITS sot_X86_EPTPML4EntryBits
+#define EPT_PML4_INDEX_BITS sot_X86_EPTPML4IndexBits
+#define EPT_PDPTE_SIZE_BITS sot_X86_EPTPDPTEntryBits
+#define EPT_PDPT_INDEX_BITS sot_X86_EPTPDPTIndexBits
+#define EPT_PDE_SIZE_BITS   sot_X86_EPTPDEntryBits
+#define EPT_PD_INDEX_BITS   sot_X86_EPTPDIndexBits
+#define EPT_PTE_SIZE_BITS   sot_X86_EPTPTEntryBits
+#define EPT_PT_INDEX_BITS   sot_X86_EPTPTIndexBits
 
-#define EPT_PT_INDEX_OFFSET (seL4_PageBits)
+#define EPT_PT_INDEX_OFFSET (sot_PageBits)
 #define EPT_PD_INDEX_OFFSET (EPT_PT_INDEX_OFFSET + EPT_PT_INDEX_BITS)
 #define EPT_PDPT_INDEX_OFFSET (EPT_PD_INDEX_OFFSET + EPT_PD_INDEX_BITS)
 #define EPT_PML4_INDEX_OFFSET (EPT_PDPT_INDEX_OFFSET + EPT_PDPT_INDEX_BITS)
@@ -91,7 +91,7 @@ compile_assert(vtd_pt_size_sane, VTD_PT_INDEX_BITS + VTD_PTE_SIZE_BITS == seL4_I
 #define EPT_PML4E_PTR_PTR(r) ((ept_pml4e_t **)(r))
 #define EPT_PML4E_REF(p)     ((word_t)(p))
 
-#define EPT_PML4_SIZE_BITS seL4_X86_EPTPML4Bits
+#define EPT_PML4_SIZE_BITS sot_X86_EPTPML4Bits
 #define EPT_PML4_PTR(r)    ((ept_pml4e_t *)(r))
 #define EPT_PML4_REF(p)    ((word_t)(p))
 
@@ -99,7 +99,7 @@ compile_assert(vtd_pt_size_sane, VTD_PT_INDEX_BITS + VTD_PTE_SIZE_BITS == seL4_I
 #define EPT_PDPTE_PTR_PTR(r) ((ept_pdpte_t **)(r))
 #define EPT_PDPTE_REF(p)     ((word_t)(p))
 
-#define EPT_PDPT_SIZE_BITS seL4_X86_EPTPDPTBits
+#define EPT_PDPT_SIZE_BITS sot_X86_EPTPDPTBits
 #define EPT_PDPT_PTR(r)    ((ept_pdpte_t *)(r))
 #define EPT_PDPT_REF(p)    ((word_t)(p))
 
@@ -107,14 +107,14 @@ compile_assert(vtd_pt_size_sane, VTD_PT_INDEX_BITS + VTD_PTE_SIZE_BITS == seL4_I
 #define EPT_PDE_PTR_PTR(r) ((ept_pde_t **)(r))
 #define EPT_PDE_REF(p)     ((word_t)(p))
 
-#define EPT_PD_SIZE_BITS seL4_X86_EPTPDBits
+#define EPT_PD_SIZE_BITS sot_X86_EPTPDBits
 #define EPT_PD_PTR(r)    ((ept_pde_t *)(r))
 #define EPT_PD_REF(p)    ((word_t)(p))
 
 #define EPT_PTE_PTR(r)    ((ept_pte_t *)(r))
 #define EPT_PTE_REF(p)    ((word_t)(p))
 
-#define EPT_PT_SIZE_BITS seL4_X86_EPTPTBits
+#define EPT_PT_SIZE_BITS sot_X86_EPTPTBits
 #define EPT_PT_PTR(r)    ((ept_pte_t *)(r))
 #define EPT_PT_REF(p)    ((word_t)(p))
 
@@ -156,10 +156,10 @@ static inline word_t CONST cap_get_archCapSizeBits(cap_t cap)
         return pageBitsForSize(cap_frame_cap_get_capFSize(cap));
 
     case cap_page_table_cap:
-        return seL4_PageTableBits;
+        return sot_PageTableBits;
 
     case cap_page_directory_cap:
-        return seL4_PageDirBits;
+        return sot_PageDirBits;
 
     case cap_io_port_cap:
         return 0;
@@ -168,27 +168,27 @@ static inline word_t CONST cap_get_archCapSizeBits(cap_t cap)
     case cap_io_space_cap:
         return 0;
     case cap_io_page_table_cap:
-        return seL4_IOPageTableBits;
+        return sot_IOPageTableBits;
 #endif
 
     case cap_asid_control_cap:
         return 0;
 
     case cap_asid_pool_cap:
-        return seL4_ASIDPoolBits;
+        return sot_ASIDPoolBits;
 
 #ifdef CONFIG_VTX
     case cap_vcpu_cap:
-        return seL4_X86_VCPUBits;
+        return sot_X86_VCPUBits;
 
     case cap_ept_pml4_cap:
-        return seL4_X86_EPTPML4Bits;
+        return sot_X86_EPTPML4Bits;
     case cap_ept_pdpt_cap:
-        return seL4_X86_EPTPDPTBits;
+        return sot_X86_EPTPDPTBits;
     case cap_ept_pd_cap:
-        return seL4_X86_EPTPDBits;
+        return sot_X86_EPTPDBits;
     case cap_ept_pt_cap:
-        return seL4_X86_EPTPTBits;
+        return sot_X86_EPTPTBits;
 #endif /* CONFIG_VTX */
 
     default:

@@ -12,7 +12,7 @@
  * The wire format lives in ONE shared place (sotabi/{proto,wire}.h) — no
  * hand-rolled IPC.
  */
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sotabi/proto.h>
@@ -26,7 +26,7 @@ static void emit_chunk(const char *chunk, int nbytes, void *ctx)
 
 int main(int argc, char *argv[])
 {
-    seL4_CPtr ep = (argc >= 2) ? (seL4_CPtr)strtoul(argv[1], NULL, 10) : 0;
+    sot_CPtr ep = (argc >= 2) ? (sot_CPtr)strtoul(argv[1], NULL, 10) : 0;
     if (!ep) {
         printf("[sotctl-native] no libsot endpoint · cannot reach truth-core · exiting\n");
         return 1;

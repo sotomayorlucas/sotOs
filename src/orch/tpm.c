@@ -18,9 +18,9 @@
  */
 
 #include <orch/tpm.h>
-#include <sel4/sel4.h>
-#include <sel4utils/mapping.h>
-#include <sel4utils/process.h>
+#include <sotapi/sotapi.h>
+#include <sotutils/mapping.h>
+#include <sotutils/process.h>
 #include <vka/vka.h>
 #include <vka/object.h>
 #include <stdint.h>
@@ -542,8 +542,8 @@ static int tpm_map_mmio(void)
     void *vaddr = (void *)0x3F000000UL;
     vka_object_t paging[8];
     int npaging = 8;
-    err = sel4utils_map_page(vka, SEL4UTILS_PD_SLOT, g_tpm_frame.cptr,
-                              vaddr, seL4_AllRights,
+    err = sotutils_map_page(vka, SOTUTILS_PD_SLOT, g_tpm_frame.cptr,
+                              vaddr, sot_AllRights,
                               0 /* cacheable=0 · MMIO must not cache */,
                               paging, &npaging);
     if (err) {

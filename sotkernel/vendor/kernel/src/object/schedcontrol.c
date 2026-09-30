@@ -72,7 +72,7 @@ static exception_t invokeSchedControl_ConfigureFlags(sched_context_t *target, wo
     }
 
     target->scBadge = badge;
-    target->scSporadic = (flags & seL4_SchedContext_Sporadic) != 0;
+    target->scSporadic = (flags & sot_SchedContext_Sporadic) != 0;
 
     return EXCEPTION_NONE;
 }
@@ -81,13 +81,13 @@ static exception_t decodeSchedControl_ConfigureFlags(word_t length, cap_t cap, w
 {
     if (current_extra_caps.excaprefs[0] == NULL) {
         userError("SchedControl_ConfigureFlags: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (length < (TIME_ARG_SIZE * 2) + 3) {
         userError("SchedControl_configureFlags: truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -95,7 +95,7 @@ static exception_t decodeSchedControl_ConfigureFlags(word_t length, cap_t cap, w
 
     if (budget_us > MAX_PERIOD_US) {
         userError("SchedControl_ConfigureFlags: budget out of range.");
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = MIN_BUDGET_US;
         current_syscall_error.rangeErrorMax = MAX_PERIOD_US;
         return EXCEPTION_SYSCALL_ERROR;
@@ -107,7 +107,7 @@ static exception_t decodeSchedControl_ConfigureFlags(word_t length, cap_t cap, w
 
     if (period_us > MAX_PERIOD_US) {
         userError("SchedControl_ConfigureFlags: period out of range.");
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = MIN_BUDGET_US;
         current_syscall_error.rangeErrorMax = MAX_PERIOD_US;
         return EXCEPTION_SYSCALL_ERROR;
@@ -117,7 +117,7 @@ static exception_t decodeSchedControl_ConfigureFlags(word_t length, cap_t cap, w
 
     if (budget_ticks < MIN_BUDGET) {
         userError("SchedControl_ConfigureFlags: budget out of range.");
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = MIN_BUDGET_US;
         current_syscall_error.rangeErrorMax = MAX_PERIOD_US;
         return EXCEPTION_SYSCALL_ERROR;
@@ -125,7 +125,7 @@ static exception_t decodeSchedControl_ConfigureFlags(word_t length, cap_t cap, w
 
     if (period_ticks < MIN_BUDGET) {
         userError("SchedControl_ConfigureFlags: period out of range.");
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = MIN_BUDGET_US;
         current_syscall_error.rangeErrorMax = MAX_PERIOD_US;
         return EXCEPTION_SYSCALL_ERROR;
@@ -133,7 +133,7 @@ static exception_t decodeSchedControl_ConfigureFlags(word_t length, cap_t cap, w
 
     if (budget_ticks > period_ticks) {
         userError("SchedControl_ConfigureFlags: budget must be <= period");
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = MIN_BUDGET_US;
         current_syscall_error.rangeErrorMax = period_us;
         return EXCEPTION_SYSCALL_ERROR;
@@ -142,7 +142,7 @@ static exception_t decodeSchedControl_ConfigureFlags(word_t length, cap_t cap, w
     cap_t targetCap = current_extra_caps.excaprefs[0]->cap;
     if (unlikely(cap_get_capType(targetCap) != cap_sched_context_cap)) {
         userError("SchedControl_ConfigureFlags: target cap not a scheduling context cap");
-        current_syscall_error.type = seL4_InvalidCapability;
+        current_syscall_error.type = sot_InvalidCapability;
         current_syscall_error.invalidCapNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
@@ -151,7 +151,7 @@ static exception_t decodeSchedControl_ConfigureFlags(word_t length, cap_t cap, w
     word_t max_refills = refill_absolute_max(targetCap);
 
     if (extra_refills > max_refills - MIN_REFILLS) {
-        current_syscall_error.type = seL4_RangeError;
+        current_syscall_error.type = sot_RangeError;
         current_syscall_error.rangeErrorMin = 0;
         current_syscall_error.rangeErrorMax = max_refills - MIN_REFILLS;
         userError("Max refills invalid, got %lu, max %lu",
@@ -180,7 +180,7 @@ exception_t decodeSchedControlInvocation(word_t label, cap_t cap, word_t length,
         return  decodeSchedControl_ConfigureFlags(length, cap, buffer);
     default:
         userError("SchedControl invocation: Illegal operation attempted.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 }

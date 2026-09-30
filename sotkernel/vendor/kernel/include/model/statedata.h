@@ -48,7 +48,7 @@
 #define ARCH_NODE_STATE_ON_CORE(_state, _core) _state
 #define NODE_STATE_ON_CORE(_state, _core)      _state
 
-#define CURRENT_CPU_INDEX() SEL4_WORD_CONST(0)
+#define CURRENT_CPU_INDEX() SOT_WORD_CONST(0)
 
 #endif /* ENABLE_SMP_SUPPORT */
 
@@ -107,10 +107,10 @@ extern dom_t ksCurDomain;
 extern word_t ksDomScheduleStart;
 extern ticks_t ksDomainTime;
 
-extern char ksIdleThreadTCB[CONFIG_MAX_NUM_NODES][BIT(seL4_TCBBits)];
+extern char ksIdleThreadTCB[CONFIG_MAX_NUM_NODES][BIT(sot_TCBBits)];
 
 #ifdef CONFIG_KERNEL_MCS
-extern char ksIdleThreadSC[CONFIG_MAX_NUM_NODES][BIT(seL4_MinSchedContextBits)];
+extern char ksIdleThreadSC[CONFIG_MAX_NUM_NODES][BIT(sot_MinSchedContextBits)];
 #endif
 
 #ifdef CONFIG_KERNEL_LOG_BUFFER

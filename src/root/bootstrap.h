@@ -11,20 +11,20 @@
 #ifndef SOTOS_ROOT_BOOTSTRAP_H
 #define SOTOS_ROOT_BOOTSTRAP_H
 
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <vka/vka.h>
 #include <simple/simple.h>
 #include <allocman/allocman.h>
-#include <sel4utils/process.h>
+#include <sotutils/process.h>
 #include <vspace/vspace.h>
 
 typedef struct sotos_env {
     simple_t              simple;
     vka_t                 vka;
     allocman_t           *allocman;
-    seL4_BootInfo        *boot_info;
+    sot_BootInfo        *boot_info;
     vspace_t              vspace;
-    sel4utils_alloc_data_t vspace_data;
+    sotutils_alloc_data_t vspace_data;
 } sotos_env_t;
 
 /* Initialize the root task environment from bootinfo. */
@@ -44,19 +44,19 @@ int sotos_bootstrap(sotos_env_t *env);
  *   - The child finds the cap in its own CSpace at the slot index passed
  *     via argv[1] (decimal string).
  *   - The badge applied is `badge`; this is what the server's
- *     seL4_Recv(&badge) surfaces — i.e. the kernel-enforced caller ID.
+ *     sot_Recv(&badge) surfaces — i.e. the kernel-enforced caller ID.
  *
  * Returns 0 on failure. */
-seL4_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
+sot_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
                             const char *child_name,
-                            seL4_CPtr ep, seL4_Word badge);
+                            sot_CPtr ep, sot_Word badge);
 
 /* Variant of sotos_spawn_child that bumps the child's CNode size so caps
  * can be delegated into it, and EXPOSES the process_t struct so the
- * caller can copy untypeds via sel4utils_copy_cap_to_process. */
+ * caller can copy untypeds via sotutils_copy_cap_to_process. */
 int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
                       const char *child_name,
-                      sel4utils_process_t *out_proc,
-                      seL4_CPtr *out_ep, seL4_Word badge);
+                      sotutils_process_t *out_proc,
+                      sot_CPtr *out_ep, sot_Word badge);
 
 #endif /* SOTOS_ROOT_BOOTSTRAP_H */

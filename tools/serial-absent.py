@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Decide whether a string is *provably* absent from a torn serial log.
 
-Every component formats straight to the UART one seL4_DebugPutChar at a time
+Every component formats straight to the UART one sot_DebugPutChar at a time
 (src/sotcrt/sotcrt.c: printf -> serial_emit -> one syscall per char), so a
 60-char line is 60 preemption points.  When a writer is preempted mid-line
 another writer's line lands INSIDE it and the first writer's tail resumes a few

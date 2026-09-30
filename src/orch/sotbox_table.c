@@ -23,7 +23,7 @@
 #include <vka/capops.h>
 #include <vka/object.h>      /* P2a · vka_free_object */
 #include <vspace/vspace.h>   /* P2a · vspace_t */
-#include <sel4/sel4.h>
+#include <sotapi/sotapi.h>
 #include <sotnet/synth.h>
 #include <orch/pipe.h>
 #include <sottrace/trace.h>
@@ -269,26 +269,26 @@ int sotbox_key_has_real_tcb(int key) {
 }
 
 /* L3b-T1: shared fault EP for all sotBoxes. */
-static seL4_CPtr g_orch_fault_ep = 0;
+static sot_CPtr g_orch_fault_ep = 0;
 
-void orch_set_fault_ep(seL4_CPtr ep) { g_orch_fault_ep = ep; }
-seL4_CPtr orch_get_fault_ep(void) { return g_orch_fault_ep; }
+void orch_set_fault_ep(sot_CPtr ep) { g_orch_fault_ep = ep; }
+sot_CPtr orch_get_fault_ep(void) { return g_orch_fault_ep; }
 
 /* sotFS--Phase-B · STO server endpoint delegated from root at BOOTSTRAP.
  * 0 = not delegated (falls back to in-process counter in sto_local.c). */
-static seL4_CPtr g_sto_ep = 0;
+static sot_CPtr g_sto_ep = 0;
 
-void orch_set_sto_ep(seL4_CPtr ep) { g_sto_ep = ep; }
-seL4_CPtr orch_get_sto_ep(void) { return g_sto_ep; }
+void orch_set_sto_ep(sot_CPtr ep) { g_sto_ep = ep; }
+sot_CPtr orch_get_sto_ep(void) { return g_sto_ep; }
 
 /* The UNBADGED STO listen endpoint (orch-owned · the cap orch_spawn_native
  * returned before orch minted its own 0xA003-badged copy).  Kept so orch can
  * mint a DISTINCT per-bench session badge from it — seL4 forbids re-badging an
  * already-badged cap, so the benches' sessions must derive from this unbadged
  * source, not from g_sto_ep. 0 = not available. */
-static seL4_CPtr g_sto_listen_ep = 0;
-void orch_set_sto_listen_ep(seL4_CPtr ep) { g_sto_listen_ep = ep; }
-seL4_CPtr orch_get_sto_listen_ep(void) { return g_sto_listen_ep; }
+static sot_CPtr g_sto_listen_ep = 0;
+void orch_set_sto_listen_ep(sot_CPtr ep) { g_sto_listen_ep = ep; }
+sot_CPtr orch_get_sto_listen_ep(void) { return g_sto_listen_ep; }
 
 
 /* §5a · FIVE DISJOINT FRAGMENTS, and a lookup by port.
@@ -297,19 +297,19 @@ seL4_CPtr orch_get_sto_listen_ep(void) { return g_sto_listen_ep; }
  * for 0x0000-0xFFFF and hand copies of it to every natively spawned child; the
  * two ports a child actually reads had to be cut OUT of orch's range, because
  * seL4 refuses to issue a range overlapping a live one (isIOPortRangeFree ->
- * seL4_RevokeFirst) and offers no way to narrow a cap by derivation.
+ * sot_RevokeFirst) and offers no way to narrow a cap by derivation.
  *
  * The consequence worth keeping: a port orch was never given now resolves to 0,
  * so the access fails at the call site instead of succeeding quietly. The old
  * shape could not express "not allowed" at all. */
-static seL4_CPtr g_io_lo   = 0;   /* 0x0000-0x03F7 */
-static seL4_CPtr g_io_data = 0;   /* 0x03F8        · also handed to sotShell */
-static seL4_CPtr g_io_mid  = 0;   /* 0x03F9-0x03FC */
-static seL4_CPtr g_io_lsr  = 0;   /* 0x03FD        · also handed to sotShell */
-static seL4_CPtr g_io_hi   = 0;   /* 0x03FE-0xFFFF */
+static sot_CPtr g_io_lo   = 0;   /* 0x0000-0x03F7 */
+static sot_CPtr g_io_data = 0;   /* 0x03F8        · also handed to sotShell */
+static sot_CPtr g_io_mid  = 0;   /* 0x03F9-0x03FC */
+static sot_CPtr g_io_lsr  = 0;   /* 0x03FD        · also handed to sotShell */
+static sot_CPtr g_io_hi   = 0;   /* 0x03FE-0xFFFF */
 
-void orch_set_io_port_caps(seL4_CPtr lo, seL4_CPtr uart_data,
-                           seL4_CPtr mid, seL4_CPtr uart_lsr, seL4_CPtr hi) {
+void orch_set_io_port_caps(sot_CPtr lo, sot_CPtr uart_data,
+                           sot_CPtr mid, sot_CPtr uart_lsr, sot_CPtr hi) {
     g_io_lo = lo; g_io_data = uart_data; g_io_mid = mid;
     g_io_lsr = uart_lsr; g_io_hi = hi;
 }
@@ -317,7 +317,7 @@ void orch_set_io_port_caps(seL4_CPtr lo, seL4_CPtr uart_data,
 /* The one entry point for an I/O port access in orch. Returns 0 when no cap
  * covers `port`, which callers must treat as "not permitted" -- every seL4
  * IOPort invocation on cap 0 fails, so a missed check is loud, not silent. */
-seL4_CPtr orch_io_cap_for_port(uint16_t port) {
+sot_CPtr orch_io_cap_for_port(uint16_t port) {
     if (port <  0x03F8) return g_io_lo;
     if (port == 0x03F8) return g_io_data;
     if (port <= 0x03FC) return g_io_mid;
@@ -326,23 +326,23 @@ seL4_CPtr orch_io_cap_for_port(uint16_t port) {
 }
 
 /* The two the child may be given · spawn_native copies exactly these. */
-seL4_CPtr orch_get_uart_data_cap(void) { return g_io_data; }
-seL4_CPtr orch_get_uart_lsr_cap(void)  { return g_io_lsr;  }
+sot_CPtr orch_get_uart_data_cap(void) { return g_io_data; }
+sot_CPtr orch_get_uart_lsr_cap(void)  { return g_io_lsr;  }
 
 /* A3-Phase-B · external anomaly process event EP.
  * orch sends ORCH_OP_ANOMALY_EVENT to this EP when anomaly_on_write fires.
  * 0 = anomaly process not yet spawned (in-orch fallback rule still runs). */
-static seL4_CPtr g_anomaly_ep = 0;
+static sot_CPtr g_anomaly_ep = 0;
 
-void orch_set_anomaly_ep(seL4_CPtr ep) { g_anomaly_ep = ep; }
+void orch_set_anomaly_ep(sot_CPtr ep) { g_anomaly_ep = ep; }
 
 /* When a TRUSTED Tier-0e egress handler runs, its network activity happens
  * INSIDE the orch process (the handler drives a nested fault loop on
  * orch_get_fault_ep, NOT the main dispatch).  A synchronous
- * seL4_Call(anomaly_ep) from that context lets anomaly-ext re-enter orch via
- * seL4_Call(orch_ep, ORCH_OP_PROMOTE_TIER) (TCP_OPEN / NET_PRECOMMIT-Rule-D /
+ * sot_Call(anomaly_ep) from that context lets anomaly-ext re-enter orch via
+ * sot_Call(orch_ep, ORCH_OP_PROMOTE_TIER) (TCP_OPEN / NET_PRECOMMIT-Rule-D /
  * CURVATURE auto-promote) — but the nested egress fault loop never services
- * orch_ep, so anomaly-ext blocks off its seL4_Recv and the NEXT net event's
+ * orch_ep, so anomaly-ext blocks off its sot_Recv and the NEXT net event's
  * Call(anomaly_ep) from orch deadlocks.  (Exposed by `pip install`, the first
  * guest to do two DNS resolutions / TCP opens in one egress handler.)  The
  * trusted egress client is OURS, not attacker-controlled, so it is exempt
@@ -350,17 +350,17 @@ void orch_set_anomaly_ep(seL4_CPtr ep) { g_anomaly_ep = ep; }
  * anomaly EP as absent so every emit site (all guard on `ep != 0`) cleanly
  * skips its Call and proceeds with the default COMMIT. */
 int g_egress_trusted_active = 0;
-seL4_CPtr orch_get_anomaly_ep(void) {
+sot_CPtr orch_get_anomaly_ep(void) {
     return g_egress_trusted_active ? 0 : g_anomaly_ep;
 }
 
 /* sotNet- Phase 3-A · sotOs-net-synth process event EP (Path D).
  * synth_record_redirect() sends ORCH_OP_SYNTH_REDIRECT on this EP.
  * 0 = synth server not yet spawned (Phase 3-A disabled). */
-static seL4_CPtr g_synth_event_ep = 0;
+static sot_CPtr g_synth_event_ep = 0;
 
-void orch_set_synth_event_ep(seL4_CPtr ep) { g_synth_event_ep = ep; }
-seL4_CPtr orch_get_synth_event_ep(void) { return g_synth_event_ep; }
+void orch_set_synth_event_ep(sot_CPtr ep) { g_synth_event_ep = ep; }
+sot_CPtr orch_get_synth_event_ep(void) { return g_synth_event_ep; }
 
 int sotbox_alive_count(void) {
     int n = 0;
@@ -371,7 +371,7 @@ int sotbox_alive_count(void) {
 
 /* Bug #8 · true iff some OTHER live sotbox is a forked TEXT sharer that holds
  * RO cap-copies of owner_slot's owned (cookie != 0) TEXT frames.  An execve
- * full-reload must NOT reclaim such a vspace: sel4utils tear_down would
+ * full-reload must NOT reclaim such a vspace: sotutils tear_down would
  * vka_utspace_free the owned TEXT untyped, dangling the sharer's copies (the
  * v1.0.0 freeze UAF).  Mirrors the ordered-teardown sharer scan above. */
 int sotbox_has_live_text_sharer(int owner_slot) {
@@ -379,7 +379,7 @@ int sotbox_has_live_text_sharer(int owner_slot) {
     for (int s = 0; s < SOTBOX_MAX_SLOTS; ++s) {
         if (s == owner_slot) continue;
         lucas_state_t *sh = g_slots[s];
-        if (sh && sh->forked && sh->seL4_objects_owned &&
+        if (sh && sh->forked && sh->sot_objects_owned &&
             sh->text_owner_slot == owner_slot)
             return 1;
     }
@@ -423,7 +423,7 @@ void sotbox_drop_waiting_reply_cap(lucas_state_t *st) {
     if (!st || st->waiting_reply_cap == 0 || !st->vka) return;
     cspacepath_t rp;
     vka_cspace_make_path(st->vka, st->waiting_reply_cap, &rp);
-    seL4_CNode_Delete(rp.root, rp.capPtr, rp.capDepth);
+    sot_CNode_Delete(rp.root, rp.capPtr, rp.capDepth);
     sotos_cap_release(st, st->waiting_reply_cap, "drop_waiting_reply_cap");
     vka_cspace_free(st->vka, st->waiting_reply_cap);
     /* Un park que nombraba ESTA cap tiene que dejar de nombrarla, o su
@@ -494,19 +494,19 @@ __attribute__((weak)) void lucas_free_owned_frames(lucas_state_t *st) { (void)st
  * sotbox_destroy — P2a zero-leak teardown.  Manually reclaims every seL4
  * object the reaped sotbox owns so the allocman pool returns to baseline.
  *
- * CRITICAL · the reaped sotbox is NOT a sel4utils_process_t.  Its objects were
+ * CRITICAL · the reaped sotbox is NOT a sotutils_process_t.  Its objects were
  * vka_alloc_*'d one-by-one in create_client_vspace + lucas_client_setup, and
  * the full vka_object_t (incl. the .ut allocman cookie) was captured on the
  * lucas_state_t at that time.  vka_free_object dereferences .ut to return the
  * untyped, so we MUST free the captured originals — a hand-built {.cptr,.ut=0}
  * would NULL-deref the allocator.  Every free is guarded on cptr != 0 so a
- * spawn-FAILURE state (objects never built · seL4_objects_owned==0) and a
+ * spawn-FAILURE state (objects never built · sot_objects_owned==0) and a
  * partially-built one stay safe.
  */
 void sotbox_destroy(int slot) {
     if (slot < 0 || slot >= SOTBOX_MAX_SLOTS) return;
     lucas_state_t *st = g_slots[slot];
-    if (!st || !st->seL4_objects_owned) return;
+    if (!st || !st->sot_objects_owned) return;
 
     /* El estado de una caja daVE vuelve a su pool AQUI, que es el unico sitio
      * por donde pasa TODA la destruccion.
@@ -639,7 +639,7 @@ void sotbox_destroy(int slot) {
         lucas_release_open_vfs_fds(st);
     }
 
-    if (st->client_tcb) seL4_TCB_Suspend(st->client_tcb);
+    if (st->client_tcb) sot_TCB_Suspend(st->client_tcb);
     {
         extern void lucas_threads_suspend_all(lucas_state_t *st);
         lucas_threads_suspend_all(st);
@@ -648,13 +648,13 @@ void sotbox_destroy(int slot) {
     vka_t *vka = st->vka;
 
     /* The badged fault EP is a MINT/copy of orch's shared fault EP — it is NOT a
-     * child of the arena untyped, so seL4_CNode_Revoke won't delete it.  Delete
+     * child of the arena untyped, so sot_CNode_Revoke won't delete it.  Delete
      * the copy explicitly FIRST (its cslot is in the arena range → the bump
      * reset reclaims the slot).  The shared source EP (orch global cspace) is
      * untouched. */
     if (st->fault_ep) {
         cspacepath_t p; vka_cspace_make_path(vka, st->fault_ep, &p);
-        seL4_CNode_Delete(p.root, p.capPtr, p.capDepth);
+        sot_CNode_Delete(p.root, p.capPtr, p.capDepth);
         st->fault_ep = 0;
     }
 
@@ -679,12 +679,12 @@ void sotbox_destroy(int slot) {
         if (s == slot) continue;
         lucas_state_t *sh = g_slots[s];
         if (!sh || !sh->forked || sh->text_owner_slot != slot) continue;
-        if (!sh->seL4_objects_owned) continue;   /* already torn down */
+        if (!sh->sot_objects_owned) continue;   /* already torn down */
         printf("[p2a] ORDERED-TEARDOWN · owner slot=%d pid=%d revoking → first reaping"
                " TEXT sharer slot=%d pid=%d\n",
                slot, st->synthetic_pid, s, sh->synthetic_pid);
         /* Stop the sharer executing the about-to-vanish TEXT before we free it. */
-        if (sh->client_tcb) seL4_TCB_Suspend(sh->client_tcb);
+        if (sh->client_tcb) sot_TCB_Suspend(sh->client_tcb);
         /* Drop any parked kernel reply cap (mirror the fault-loop exit path). */
         sotbox_drop_waiting_reply_cap(sh);
         int sh_pid = sh->synthetic_pid;
@@ -741,7 +741,7 @@ void sotbox_destroy(int slot) {
      * (reuse its address range + PT next spawn) and drop the net page count. */
     extern void orch_vspace_window_release(int slot);
     orch_vspace_window_release(slot);
-    st->seL4_objects_owned = 0;
+    st->sot_objects_owned = 0;
     /* The cap mirror fields now dangle (objects revoked); zero them so nothing
      * re-uses a stale cptr. */
     st->saved_reply_cap = 0;
@@ -824,7 +824,7 @@ void sotbox_destroy(int slot) {
     }
 }
 
-lucas_state_t *sotbox_lookup_by_badge(seL4_Word badge) {
+lucas_state_t *sotbox_lookup_by_badge(sot_Word badge) {
     /* badge = slot_index + 1; badge==0 means unbadged · ignore. */
     if (badge == 0 || badge > SOTBOX_MAX_SLOTS) return NULL;
     int slot = (int)(badge - 1);
@@ -1177,7 +1177,7 @@ extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
  *   1. Copies wstatus to parent's vspace if waiting_status_vaddr != 0.
  *   2. Re-reads parent's TCB registers, sets rax = exited_pid, rip += 2,
  *      writes back.
- *   3. seL4_Send to the saved reply cap → parent resumes.
+ *   3. sot_Send to the saved reply cap → parent resumes.
  *   4. Frees the cslot, resets state = RUNNING.
  *
  * Returns 1 if a waiter was found and woken, 0 otherwise.
@@ -1257,10 +1257,10 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
         /* Write parent's RAX = exited_pid, RIP += 2 (skip syscall instr).
          * The PARKED thread, not client_tcb: a multi-threaded parent can have
          * a worker in wait4 while the main thread runs on. */
-        seL4_CPtr wtcb = st->waiting_parked_tcb ? st->waiting_parked_tcb
+        sot_CPtr wtcb = st->waiting_parked_tcb ? st->waiting_parked_tcb
                                                 : st->client_tcb;
-        seL4_UserContext regs;
-        int err = seL4_TCB_ReadRegisters(wtcb, false, 0, 18, &regs);
+        sot_UserContext regs;
+        int err = sot_TCB_ReadRegisters(wtcb, false, 0, 18, &regs);
         if (err == 0) {
             /* PIDUNI · rax crosses to the guest, so it carries the DISPLAY pid.
              * This is the parked twin of lucas_sys_wait4's immediate-reap return
@@ -1279,7 +1279,7 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
                    (unsigned long)regs.rax,
                    (unsigned long)regs.rip);
 #endif
-            seL4_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
+            sot_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
         }
 
         /* Unblock via Send to saved reply cap. */
@@ -1287,10 +1287,10 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
         if (!woke_via_park) {
             SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap,
                                   "wait4_wake/Send");
-            seL4_Send(st->waiting_reply_cap, seL4_MessageInfo_new(0, 0, 0, 0));
+            sot_Send(st->waiting_reply_cap, sot_MessageInfo_new(0, 0, 0, 0));
         }
 
-        /* Cleanup · DELETE the cap before freeing the cslot.  seL4_Send through a
+        /* Cleanup · DELETE the cap before freeing the cslot.  sot_Send through a
          * SaveCaller reply cap USUALLY consumes it (slot ends empty), but under a
          * concurrent multi-process teardown (wine: services.exe wait4-reaps a
          * child while the child also faults-exit) the Send can leave the cap in

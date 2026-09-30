@@ -8,7 +8,7 @@ declare_platform(bcm2837 KernelPlatformRpi3 PLAT_BCM2837 KernelArchARM)
 
 if(KernelPlatformRpi3)
     # For historical reasons, RasPi3 defaults to aarch32.
-    declare_seL4_arch(aarch32 aarch64)
+    declare_sot_arch(aarch32 aarch64)
     set(KernelArmCortexA53 ON)
     set(KernelArchArmV8a ON)
     config_set(KernelARMPlatform ARM_PLAT rpi3)

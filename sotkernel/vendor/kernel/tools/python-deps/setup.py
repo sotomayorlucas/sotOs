@@ -25,7 +25,7 @@ twine upload -r pypi dist/*
 from setuptools import setup
 
 # six and future are for python 2 compatibility and will be removed in the future.
-# They are currently kept so current sel4-deps still works with older code bases.
+# They are currently kept so current sotapi-deps still works with older code bases.
 DEPS = [
     'six',
     'future',
@@ -52,7 +52,7 @@ DEPS = [
 ]
 
 setup(
-    name='sel4-deps',
+    name='sotapi-deps',
     version='0.9.0',
     description='Metapackage for downloading build dependencies for the seL4 microkernel',
     long_description="""
@@ -62,7 +62,7 @@ This package is maintained on <https://github.com/seL4/seL4>,
 in directory <https://github.com/seL4/seL4/tree/master/tools/python-deps>
 """,
     long_description_content_type="text/markdown",
-    url="https://sel4.systems",
+    url="https://sotapi.systems",
     licence='BSD2',
     author='TrustworthySystems',
     author_email='pypi@trustworthy.systems',

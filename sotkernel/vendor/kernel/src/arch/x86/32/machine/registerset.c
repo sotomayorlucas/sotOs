@@ -6,7 +6,7 @@
 
 #include <assert.h>
 #include <config.h>
-#include <sel4/arch/constants.h>
+#include <sotapi/arch/constants.h>
 #include <arch/machine/registerset.h>
 #include <machine/fpu.h>
 #include <arch/object/structures.h>
@@ -59,7 +59,7 @@ word_t Mode_sanitiseRegister(register_t reg, word_t v)
 #ifdef CONFIG_KERNEL_MCS
 word_t getNBSendRecvDest(void)
 {
-    seL4_IPCBuffer *buffer = (seL4_IPCBuffer *) lookupIPCBuffer(false, NODE_STATE(ksCurThread));
+    sot_IPCBuffer *buffer = (sot_IPCBuffer *) lookupIPCBuffer(false, NODE_STATE(ksCurThread));
     if (buffer != NULL) {
         return buffer->userData;
     } else {

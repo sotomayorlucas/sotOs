@@ -298,7 +298,7 @@ BOOT_CODE word_t vtd_get_n_paging(acpi_rmrr_list_t *rmrr_list)
     for (word_t i = x86KSnumIOPTLevels - 1; i > 0; i--) {
         /* If we are still looking up bits beyond the 32bit of physical
          * that we support then we select entry 0 in the current PT */
-        if ((VTD_PT_INDEX_BITS * i + seL4_PageBits) >= 32) {
+        if ((VTD_PT_INDEX_BITS * i + sot_PageBits) >= 32) {
             size++;
         } else {
             for (word_t j = 0; j < filtered.num; j++) {
@@ -306,7 +306,7 @@ BOOT_CODE word_t vtd_get_n_paging(acpi_rmrr_list_t *rmrr_list)
                     .start = filtered.entries[j].base,
                     .end = filtered.entries[j].limit
                 };
-                size += get_n_paging(region, 32 - (VTD_PT_INDEX_BITS * i + seL4_PageBits));
+                size += get_n_paging(region, 32 - (VTD_PT_INDEX_BITS * i + sot_PageBits));
             }
         }
     }
@@ -325,7 +325,7 @@ BOOT_CODE static void vtd_map_reserved_page(vtd_cte_t *vtd_context_table, int co
     vtd_cte_t *vtd_context_slot = vtd_context_table + context_index;
     if (!vtd_cte_ptr_get_present(vtd_context_slot)) {
         iopt = (vtd_pte_t *) it_alloc_paging();
-        flushCacheRange(iopt, seL4_IOPageTableBits);
+        flushCacheRange(iopt, sot_IOPageTableBits);
 
         *vtd_context_slot = vtd_cte_new(
                                 x86KSFirstValidIODomain,  /* Domain ID                              */
@@ -344,10 +344,10 @@ BOOT_CODE static void vtd_map_reserved_page(vtd_cte_t *vtd_context_table, int co
         uint32_t iopt_index;
         /* If we are still looking up bits beyond the 32bit of physical
          * that we support then we select entry 0 in the current PT */
-        if (VTD_PT_INDEX_BITS * i + seL4_PageBits >= 32) {
+        if (VTD_PT_INDEX_BITS * i + sot_PageBits >= 32) {
             iopt_index = 0;
         } else {
-            iopt_index = ((addr >> seL4_PageBits) >> (VTD_PT_INDEX_BITS * i)) & MASK(VTD_PT_INDEX_BITS);
+            iopt_index = ((addr >> sot_PageBits) >> (VTD_PT_INDEX_BITS * i)) & MASK(VTD_PT_INDEX_BITS);
         }
         vtd_pte_slot = iopt + iopt_index;
         if (i == 0) {
@@ -357,7 +357,7 @@ BOOT_CODE static void vtd_map_reserved_page(vtd_cte_t *vtd_context_table, int co
         } else {
             if (!vtd_pte_ptr_get_write(vtd_pte_slot)) {
                 iopt = (vtd_pte_t *) it_alloc_paging();
-                flushCacheRange(iopt, seL4_IOPageTableBits);
+                flushCacheRange(iopt, sot_IOPageTableBits);
 
                 *vtd_pte_slot = vtd_pte_new(pptr_to_paddr(iopt), 1, 1);
                 flushCacheRange(vtd_pte_slot, VTD_PTE_SIZE_BITS);
@@ -385,7 +385,7 @@ BOOT_CODE static void vtd_create_context_table(uint8_t bus, acpi_rmrr_list_t *rm
     for (i = 0; i < rmrr_list->num; i++) {
         if (vtd_get_root_index(rmrr_list->entries[i].device) == bus) {
             uint32_t addr;
-            for (addr = rmrr_list->entries[i].base; addr < rmrr_list->entries[i].limit; addr += BIT(seL4_PageBits)) {
+            for (addr = rmrr_list->entries[i].base; addr < rmrr_list->entries[i].limit; addr += BIT(sot_PageBits)) {
                 vtd_map_reserved_page(vtd_context_table, vtd_get_context_index(rmrr_list->entries[i].device), addr);
             }
         }

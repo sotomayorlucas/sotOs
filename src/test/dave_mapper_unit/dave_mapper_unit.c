@@ -4,7 +4,7 @@
  * Los dos defectos reales de lucAs en este mismo terreno no fueron de
  * aritmetica:
  *
- *   · mapear todo con seL4_AllRights en el cargador · el binario arrancaba
+ *   · mapear todo con sot_AllRights en el cargador · el binario arrancaba
  *     igual, y por eso nadie lo noto durante meses: NO HABIA DEP;
  *   · liberar y despues reservar un rango ya reservado · perdio 15 casos del
  *     oraculo, con el idiom correcto ya escrito en otro handler.

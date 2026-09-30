@@ -4,8 +4,8 @@
 # EL DELATOR.  Las dos rutas computaban derechos distintos para la misma
 # petición del invitado:
 #
-#   mmap(PROT_NONE)      -> seL4_CanRead   · la página quedaba LEGIBLE
-#   mprotect(prot=0)     -> seL4_NoRights  · el kernel la vuelve VMKernelOnly,
+#   mmap(PROT_NONE)      -> sot_CanRead   · la página quedaba LEGIBLE
+#   mprotect(prot=0)     -> sot_NoRights  · el kernel la vuelve VMKernelOnly,
 #                                            o sea inaccesible de verdad
 #
 # La justificación escrita en el árbol era "seL4 fuerza al menos CanRead". Es
@@ -174,7 +174,7 @@ if LC_ALL=C grep -qa '\[protnone\] FORK-PRESERVES' "$SLOG"; then
   echo "  FORK    · la protección sobrevive al fork (C termina como A)"
 else
   echo "FAIL · FORK · la protección NO sobrevive al fork: C termina distinto de A."
-  echo "       src/orch/fork.c reserva las regiones del hijo con seL4_ReadWrite"
+  echo "       src/orch/fork.c reserva las regiones del hijo con sot_ReadWrite"
   echo "       incondicional (copy_region / copy_page_res) sin mirar los derechos"
   echo "       por página del padre. Una página PROT_NONE queda legible en el"
   echo "       hijo, y una de sólo lectura queda ESCRIBIBLE -- cualquier"

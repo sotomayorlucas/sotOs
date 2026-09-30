@@ -34,8 +34,8 @@ exception_t handle_SysBenchmarkResetLog(void)
 #ifdef CONFIG_KERNEL_LOG_BUFFER
     if (ksUserLogBuffer == 0) {
         userError("A user-level buffer has to be set before resetting benchmark.\
-                Use seL4_BenchmarkSetLogBuffer\n");
-        setRegister(NODE_STATE(ksCurThread), capRegister, seL4_IllegalOperation);
+                Use sot_BenchmarkSetLogBuffer\n");
+        setRegister(NODE_STATE(ksCurThread), capRegister, sot_IllegalOperation);
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -54,7 +54,7 @@ exception_t handle_SysBenchmarkResetLog(void)
     benchmark_arch_utilisation_reset();
 #endif /* CONFIG_BENCHMARK_TRACK_UTILISATION */
 
-    setRegister(NODE_STATE(ksCurThread), capRegister, seL4_NoError);
+    setRegister(NODE_STATE(ksCurThread), capRegister, sot_NoError);
     return EXCEPTION_NONE;
 }
 
@@ -77,11 +77,11 @@ exception_t handle_SysBenchmarkSetLogBuffer(void)
 {
     word_t cptr_userFrame = getRegister(NODE_STATE(ksCurThread), capRegister);
     if (benchmark_arch_map_logBuffer(cptr_userFrame) != EXCEPTION_NONE) {
-        setRegister(NODE_STATE(ksCurThread), capRegister, seL4_IllegalOperation);
+        setRegister(NODE_STATE(ksCurThread), capRegister, sot_IllegalOperation);
         return EXCEPTION_SYSCALL_ERROR;
     }
 
-    setRegister(NODE_STATE(ksCurThread), capRegister, seL4_NoError);
+    setRegister(NODE_STATE(ksCurThread), capRegister, sot_NoError);
     return EXCEPTION_NONE;
 }
 #endif /* CONFIG_KERNEL_LOG_BUFFER */

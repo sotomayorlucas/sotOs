@@ -14,7 +14,7 @@ config_string(
 
 set(_KernelRiscvExtD ON)
 set(_KernelRiscvExtF ON)
-if(LLVM_TOOLCHAIN AND KernelSel4ArchRiscV32)
+if(LLVM_TOOLCHAIN AND KernelSotArchRiscV32)
   # Versions of clang we support can't compile for D double width floating
   # point. But we've found that having F but not D still leads to errors with
   # code that assumes if any floating point is enabled, both F and D are enabled.
@@ -61,11 +61,11 @@ elseif(KernelWordSize EQUAL 64)
   set(KernelCtz64 ON CACHE BOOL "")
 endif()
 
-if(KernelSel4ArchRiscV32)
+if(KernelSotArchRiscV32)
   set(KernelPTLevels 2 CACHE STRING "" FORCE)
 endif()
 if(KernelPTLevels EQUAL 2)
-  if(KernelSel4ArchRiscV32)
+  if(KernelSotArchRiscV32)
     # Maximum paddr needs to be exclusive. Code is fine when it wraps to 0.
     math(EXPR KernelPaddrUserTop "1 << 32")
   else()

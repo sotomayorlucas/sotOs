@@ -12,11 +12,11 @@
 
 set print pretty on
 
-define sel4
+define sotapi
 end
 
-document sel4
-  This is a set of macros to interpret sel4 data structures. Available commands:
+document sotapi
+  This is a set of macros to interpret sotapi data structures. Available commands:
 
   runqueues
   currthread 
@@ -523,9 +523,9 @@ document irq_handler
 end
 
 define finish_irq
-  set $current_sel4_thread = ksCurThread
+  set $current_sot_thread = ksCurThread
 #set $current = ((struct thread_info *)per_cpu___l4_current_tinfo)->task
-  tbreak *0xf012102a if (ksCurThread==$current_sel4_thread)  
+  tbreak *0xf012102a if (ksCurThread==$current_sot_thread)  
   continue
   stepi
 end

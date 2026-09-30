@@ -165,8 +165,8 @@ static uint64_t clock_calibrate_tsc(const char **src) {
  *
  * The seL4 kernel calibrates the TSC against the PIT at boot -- a real interval
  * against a real 1.193182 MHz reference -- and publishes the result in the extra
- * bootinfo (SEL4_BOOTINFO_HEADER_X86_TSC_FREQ).  Only the root task can read
- * that, and this file must stay free of <sel4/sel4.h>: it is linked into host
+ * bootinfo (SOT_BOOTINFO_HEADER_X86_TSC_FREQ).  Only the root task can read
+ * that, and this file must stay free of <sotapi/sotapi.h>: it is linked into host
  * unit tests, and dragging seL4 headers into a file the tests need is exactly
  * what left eleven TLS 1.3 tests unrun for two releases.  So root reads the
  * chunk and calls in here.

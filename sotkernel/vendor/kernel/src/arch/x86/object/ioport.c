@@ -42,7 +42,7 @@ static exception_t ensurePortOperationAllowed(cap_t cap, uint32_t start_port, ui
         userError("IOPort: Ports %d--%d fall outside permitted range %d--%d.",
                   (int)start_port, (int)end_port,
                   (int)first_allowed, (int)last_allowed);
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -119,13 +119,13 @@ exception_t decodeX86PortControlInvocation(
 
     if (invLabel != X86IOPortControlIssue) {
         userError("IOPortControl: Unknown operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (length < 4 || current_extra_caps.excaprefs[0] == NULL) {
         userError("IOPortControl: Truncated message.");
-        current_syscall_error.type = seL4_TruncatedMessage;
+        current_syscall_error.type = sot_TruncatedMessage;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -138,14 +138,14 @@ exception_t decodeX86PortControlInvocation(
 
     if (last_port < first_port) {
         userError("IOPortControl: Last port must be > first port.");
-        current_syscall_error.type = seL4_InvalidArgument;
+        current_syscall_error.type = sot_InvalidArgument;
         current_syscall_error.invalidArgumentNumber = 1;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
     if (!isIOPortRangeFree(first_port, last_port)) {
         userError("IOPortControl: Some ports in range already in use.");
-        current_syscall_error.type = seL4_RevokeFirst;
+        current_syscall_error.type = sot_RevokeFirst;
         return EXCEPTION_SYSCALL_ERROR;
     }
 
@@ -189,7 +189,7 @@ static exception_t invokeX86PortIn(word_t invLabel, uint16_t port, bool_t call)
         setRegister(thread, badgeRegister, 0);
         unsigned int length = setMR(thread, ipcBuffer, 0, res);
         setRegister(thread, msgInfoRegister, wordFromMessageInfo(
-                        seL4_MessageInfo_new(0, 0, 0, length)));
+                        sot_MessageInfo_new(0, 0, 0, length)));
     }
     setThreadState(NODE_STATE(ksCurThread), ThreadState_Running);
     return EXCEPTION_NONE;
@@ -227,7 +227,7 @@ exception_t decodeX86PortInvocation(
     if (invLabel == X86IOPortIn8 || invLabel == X86IOPortIn16 || invLabel == X86IOPortIn32) {
         if (length < 1) {
             userError("IOPort: Truncated message.");
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
             return EXCEPTION_SYSCALL_ERROR;
         }
         /* Get the port the user is trying to read from. */
@@ -252,12 +252,12 @@ exception_t decodeX86PortInvocation(
         /* Ensure the incoming message is long enough for the write. */
         if (length < 2) {
             userError("IOPort Out: Truncated message.");
-            current_syscall_error.type = seL4_TruncatedMessage;
+            current_syscall_error.type = sot_TruncatedMessage;
             return EXCEPTION_SYSCALL_ERROR;
         }
         /* Get the port the user is trying to write to. */
         uint16_t port = getSyscallArg(0, buffer) & 0xffff;
-        seL4_Word raw_data = getSyscallArg(1, buffer);
+        sot_Word raw_data = getSyscallArg(1, buffer);
         /* We construct the value for data from raw_data based on the actual size of the port
            operation. This ensures that there is no 'random' user data left over in the value
            passed to invokeX86PortOut. Whilst invokeX86PortOut will ignore any extra data and
@@ -286,7 +286,7 @@ exception_t decodeX86PortInvocation(
         return invokeX86PortOut(invLabel, port, data);
     } else {
         userError("IOPort: Unknown operation.");
-        current_syscall_error.type = seL4_IllegalOperation;
+        current_syscall_error.type = sot_IllegalOperation;
         return EXCEPTION_SYSCALL_ERROR;
     }
 }

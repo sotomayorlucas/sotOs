@@ -9,7 +9,7 @@
 #include <config.h>
 #include <util.h>
 #include <arch/machine/hardware.h>
-#include <sel4/plat/api/constants.h>
+#include <sotapi/plat/api/constants.h>
 
 /*
  * For information on the architectural details of the Armv8-A address translation,
@@ -234,7 +234,7 @@
  */
 
 /* last accessible virtual address in user space */
-#define USER_TOP seL4_UserTop
+#define USER_TOP sot_UserTop
 
 /* The first physical address to map into the kernel's physical memory
  * window */

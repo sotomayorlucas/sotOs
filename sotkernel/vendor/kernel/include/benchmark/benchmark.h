@@ -9,9 +9,9 @@
 #include <config.h>
 #include <arch/benchmark.h>
 #include <machine/io.h>
-#include <sel4/arch/constants.h>
+#include <sotapi/arch/constants.h>
 #include <arch/machine/hardware.h>
-#include <sel4/benchmark_tracepoints_types.h>
+#include <sotapi/benchmark_tracepoints_types.h>
 #include <mode/hardware.h>
 
 #ifdef CONFIG_ENABLE_BENCHMARKS
@@ -35,13 +35,13 @@ exception_t handle_SysBenchmarkResetAllThreadsUtilisation(void);
 #define TRACE_POINT_START(x) trace_point_start(x)
 #define TRACE_POINT_STOP(x)   trace_point_stop(x)
 
-#define MAX_LOG_SIZE (seL4_LogBufferSize / sizeof(benchmark_tracepoint_log_entry_t))
+#define MAX_LOG_SIZE (sot_LogBufferSize / sizeof(benchmark_tracepoint_log_entry_t))
 
 extern timestamp_t ksEntries[CONFIG_MAX_NUM_TRACE_POINTS];
 extern bool_t ksStarted[CONFIG_MAX_NUM_TRACE_POINTS];
 extern timestamp_t ksExit;
-extern seL4_Word ksLogIndex;
-extern seL4_Word ksLogIndexFinalized;
+extern sot_Word ksLogIndex;
+extern sot_Word ksLogIndexFinalized;
 extern paddr_t ksUserLogBuffer;
 
 static inline void trace_point_start(word_t id)

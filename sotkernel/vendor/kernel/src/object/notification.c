@@ -125,7 +125,7 @@ void sendSignal(notification_t *ntfnPtr, word_t badge)
                  * would also trigger this path. I.e, a thread
                  * with a bound notification will not be awakened
                  * by signals on that bound notification if it is
-                 * in the middle of an seL4_Call.
+                 * in the middle of an sot_Call.
                  */
                 ntfn_set_active(ntfnPtr, badge);
             }

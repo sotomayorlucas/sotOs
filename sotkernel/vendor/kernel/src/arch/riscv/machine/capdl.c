@@ -52,7 +52,7 @@ static void riscv_cap_pt_print_slots(pte_t *upperPtSlot, word_t ptIndex, int lev
     }
     level -= 1;
 
-    word_t ptBitsLeft = PT_INDEX_BITS * level + seL4_PageBits;
+    word_t ptBitsLeft = PT_INDEX_BITS * level + sot_PageBits;
 
     /* - 1 to avoid overflowing */
     for (word_t i = 0; i < BIT(ptBitsLeft + PT_INDEX_BITS) - 1; i += (1 << (ptBitsLeft))) {
@@ -114,7 +114,7 @@ static void cap_frame_print_attrs_pt(pte_t *ptSlot)
 static void cap_frame_print_attrs_vptr(word_t vptr, pte_t *lvl1pt)
 {
     lookupPTSlot_ret_t lu_ret = lookupPTSlot(lvl1pt, vptr);
-    assert(lu_ret.ptBitsLeft == seL4_PageBits);
+    assert(lu_ret.ptBitsLeft == sot_PageBits);
     word_t slot = ((vptr >> lu_ret.ptBitsLeft) & MASK(PT_INDEX_BITS));
 
     printf("frame_%p_%04lu ", lu_ret.ptSlot, slot);
@@ -129,7 +129,7 @@ void print_cap_arch(cap_t cap)
         findVSpaceForASID_ret_t find_ret = findVSpaceForASID(asid);
         vptr_t vptr = cap_page_table_cap_get_capPTMappedAddress(cap);
 
-        word_t ptBitsLeft = PT_INDEX_BITS * CONFIG_PT_LEVELS + seL4_PageBits;
+        word_t ptBitsLeft = PT_INDEX_BITS * CONFIG_PT_LEVELS + sot_PageBits;
         word_t slot = ((vptr >> ptBitsLeft) & MASK(PT_INDEX_BITS));
         if (asid) {
             printf("pt_%p_%04lu (asid: %lu)\n",
@@ -195,7 +195,7 @@ void print_object_arch(cap_t cap)
 
 static void riscv_obj_pt_print_slots(pte_t *lvl1pt, pte_t *pt, int level)
 {
-    word_t ptBitsLeft = PT_INDEX_BITS * level + seL4_PageBits;
+    word_t ptBitsLeft = PT_INDEX_BITS * level + sot_PageBits;
 
     for (word_t i = 0; i < BIT(ptBitsLeft + PT_INDEX_BITS); i += (1 << (ptBitsLeft))) {
         word_t ptIndex = ((i >> ptBitsLeft) & MASK(PT_INDEX_BITS));

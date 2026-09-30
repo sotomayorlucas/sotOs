@@ -10,7 +10,7 @@
 #include <util.h>
 #ifndef __ASSEMBLER__
 #include <arch/machine/hardware.h>
-#include <sel4/plat/api/constants.h>
+#include <sotapi/plat/api/constants.h>
 #endif
 
 /*
@@ -50,7 +50,7 @@
  */
 
 /* last accessible virtual address in user space */
-#define USER_TOP seL4_UserTop
+#define USER_TOP sot_UserTop
 
 /* The first physical address to map into the kernel's physical memory
  * window */
@@ -58,7 +58,7 @@
 
 /* The base address in virtual memory to use for the 1:1 physical memory
  * mapping */
-#define PPTR_BASE seL4_UserTop
+#define PPTR_BASE sot_UserTop
 
 /* Calculate virtual address space reserved for dynamic log buffer mapping */
 #ifdef CONFIG_KERNEL_LOG_BUFFER
@@ -97,7 +97,7 @@ compile_assert(USER_TOP_top_gb, USER_TOP >= 0xC0000000);
 
 /* For alignment conditions to translate over addrFromPPtr, physBase must be
    aligned to at least the size of a SuperSection. */
-compile_assert(physBase_aligned, IS_ALIGNED(PHYS_BASE_RAW, seL4_SuperSectionBits));
+compile_assert(physBase_aligned, IS_ALIGNED(PHYS_BASE_RAW, sot_SuperSectionBits));
 
 #include <plat/machine/hardware.h>
 #endif

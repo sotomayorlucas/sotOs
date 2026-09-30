@@ -4,10 +4,10 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 
-declare_platform(omap3 KernelPlatformOMAP3 PLAT_OMAP3 KernelSel4ArchAarch32)
+declare_platform(omap3 KernelPlatformOMAP3 PLAT_OMAP3 KernelSotArchAarch32)
 
 if(KernelPlatformOMAP3)
-    declare_seL4_arch(aarch32)
+    declare_sot_arch(aarch32)
     set(KernelArmCortexA8 ON)
     set(KernelArchArmV7a ON)
     set(KernelHardwareDebugAPIUnsupported ON CACHE INTERNAL "")

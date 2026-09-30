@@ -7,7 +7,7 @@
 cmake_minimum_required(VERSION 3.16.0)
 include(CheckCCompilerFlag)
 
-include(${CMAKE_CURRENT_LIST_DIR}/configs/seL4Config.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/configs/sotConfig.cmake)
 project(seL4 C ASM)
 
 # First find our helpers
@@ -54,18 +54,18 @@ if(KernelArchX86)
     string(APPEND common_flags " -march=${KernelX86MicroArch}")
   endif()
 
-  if(KernelSel4ArchX86_64)
+  if(KernelSotArchX86_64)
     string(APPEND common_exe_flags " -Wl,-m,elf_x86_64")
-  elseif(KernelSel4ArchIA32)
+  elseif(KernelSotArchIA32)
     string(APPEND common_exe_flags " -Wl,-m,elf_i386")
   else()
-    message(FATAL_ERROR "unknown x86 KernelSel4Arch '${KernelSel4Arch}'")
+    message(FATAL_ERROR "unknown x86 KernelSotArch '${KernelSotArch}'")
   endif()
 
   string(APPEND c_common_flags " -m${KernelWordSize}")
 
   if(LLVM_TOOLCHAIN)
-    if(KernelSel4ArchIA32)
+    if(KernelSotArchIA32)
       string(APPEND asm_common_flags " -m32")
     endif()
   else() # default is GCC toolchain
@@ -77,13 +77,13 @@ elseif(KernelArchARM)
   string(APPEND c_common_flags " -march=${arm_march}")
   string(APPEND asm_common_flags " -march=${arm_march}")
 
-  if(KernelSel4ArchAarch64)
+  if(KernelSotArchAarch64)
     # nothing special
-  elseif(KernelSel4ArchAarch32)
+  elseif(KernelSotArchAarch32)
     # Explicitly request ARM instead of THUMB for compilation.
     string(APPEND c_common_flags " -marm")
   else()
-    message(FATAL_ERROR "unknown ARM KernelSel4Arch '${KernelSel4Arch}'")
+    message(FATAL_ERROR "unknown ARM KernelSotArch '${KernelSotArch}'")
   endif()
 
 elseif(KernelArchRiscV)
@@ -93,14 +93,14 @@ elseif(KernelArchRiscV)
   # 'mafd_Zicsr_Zifencei'. Underscores are allowed as extension separator and
   # even required between for all Z-extensions.
 
-  if(KernelSel4ArchRiscV32)
+  if(KernelSotArchRiscV32)
     set(_riscv_march "rv32i") # Currently we don't support "rv32e"
     set(_riscv_mabi "ilp32")
-  elseif(KernelSel4ArchRiscV64)
+  elseif(KernelSotArchRiscV64)
     set(_riscv_march "rv64i")
     set(_riscv_mabi "lp64")
   else()
-    message(FATAL_ERROR "unknown RISC-V KernelSel4Arch '${KernelSel4Arch}'")
+    message(FATAL_ERROR "unknown RISC-V KernelSotArch '${KernelSotArch}'")
   endif()
 
   # Currently there are no KernelRiscvExtM or KernelRiscvExtA, thus the
@@ -260,17 +260,17 @@ if(KernelDebugBuild)
 endif()
 
 if(KernelArchX86)
-  if(KernelSel4ArchX86_64)
+  if(KernelSotArchX86_64)
     KernelCommonFlags(-mcmodel=kernel)
-  elseif(KernelSel4ArchIA32)
+  elseif(KernelSotArchIA32)
     # nothing special
   else()
-    message(FATAL_ERROR "unknown x86 KernelSel4Arch '${KernelSel4Arch}'")
+    message(FATAL_ERROR "unknown x86 KernelSotArch '${KernelSotArch}'")
   endif()
   add_compile_options(-mno-mmx -mno-sse -mno-sse2 -mno-3dnow)
 
 elseif(KernelArchARM)
-  if(KernelSel4ArchAarch64)
+  if(KernelSotArchAarch64)
     KernelCommonFlags(-mgeneral-regs-only)
     if(((CMAKE_C_COMPILER_ID STREQUAL "GNU") AND (CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL
                                                   "10.0.0"))
@@ -278,10 +278,10 @@ elseif(KernelArchARM)
                                                        VERSION_GREATER_EQUAL "12.0.0")))
       add_compile_options(-mno-outline-atomics)
     endif()
-  elseif(KernelSel4ArchAarch32)
+  elseif(KernelSotArchAarch32)
     KernelCommonFlags(-mfloat-abi=soft)
   else()
-    message(FATAL_ERROR "unknown ARM KernelSel4Arch '${KernelSel4Arch}'")
+    message(FATAL_ERROR "unknown ARM KernelSotArch '${KernelSotArch}'")
   endif()
 
 elseif(KernelArchRiscV)
@@ -320,13 +320,13 @@ if(KernelArmMach STREQUAL "exynos")
   include_directories("include/plat/exynos_common/")
 endif()
 
-# Add libsel4 include directories. These are explicitly added instead of calling
-# target_link_libraries(${target} sel4) because we don't want to inherit any
-# other build options from libsel4.
+# Add libsotapi include directories. These are explicitly added instead of calling
+# target_link_libraries(${target} sotapi) because we don't want to inherit any
+# other build options from libsotapi.
 include_directories(
-  "libsel4/include" "libsel4/arch_include/${KernelArch}"
-  "libsel4/sel4_arch_include/${KernelSel4Arch}" "libsel4/sel4_plat_include/${KernelPlatform}"
-  "libsel4/mode_include/${KernelWordSize}")
+  "libsotapi/include" "libsotapi/arch_include/${KernelArch}"
+  "libsotapi/sot_arch_include/${KernelSotArch}" "libsotapi/sot_plat_include/${KernelPlatform}"
+  "libsotapi/mode_include/${KernelWordSize}")
 
 #
 # Config generation
@@ -376,33 +376,33 @@ set(xml_headers "")
 set(header_dest "gen_headers/arch/api/invocation.h")
 gen_invocation_header(
   OUTPUT ${header_dest}
-  XML ${CMAKE_CURRENT_SOURCE_DIR}/libsel4/arch_include/${KernelArch}/interfaces/object-api-arch.xml
+  XML ${CMAKE_CURRENT_SOURCE_DIR}/libsotapi/arch_include/${KernelArch}/interfaces/object-api-arch.xml
   ARCH)
 list(APPEND xml_headers "${header_dest}")
 list(APPEND gen_files_list "${header_dest}")
 
-set(header_dest "gen_headers/arch/api/sel4_invocation.h")
+set(header_dest "gen_headers/arch/api/sot_invocation.h")
 gen_invocation_header(
   OUTPUT "${header_dest}"
-  XML "${CMAKE_CURRENT_SOURCE_DIR}/libsel4/sel4_arch_include/${KernelSel4Arch}/interfaces/object-api-sel4-arch.xml"
-  SEL4ARCH)
+  XML "${CMAKE_CURRENT_SOURCE_DIR}/libsotapi/sot_arch_include/${KernelSotArch}/interfaces/object-api-sotapi-arch.xml"
+  SOTARCH)
 list(APPEND xml_headers "${header_dest}")
 list(APPEND gen_files_list "${header_dest}")
 
 set(header_dest "gen_headers/api/invocation.h")
 gen_invocation_header(OUTPUT "${header_dest}"
-                      XML "${CMAKE_CURRENT_SOURCE_DIR}/libsel4/include/interfaces/object-api.xml")
+                      XML "${CMAKE_CURRENT_SOURCE_DIR}/libsotapi/include/interfaces/object-api.xml")
 list(APPEND xml_headers "${header_dest}")
 list(APPEND gen_files_list "${header_dest}")
 
 get_absolute_source_or_binary(
-  invocations_absolute "${CMAKE_CURRENT_SOURCE_DIR}/libsel4/include/interfaces/object-api.xml")
+  invocations_absolute "${CMAKE_CURRENT_SOURCE_DIR}/libsotapi/include/interfaces/object-api.xml")
 get_absolute_source_or_binary(
   arch_invocations_absolute
-  "${CMAKE_CURRENT_SOURCE_DIR}/libsel4/arch_include/${KernelArch}/interfaces/object-api-arch.xml")
+  "${CMAKE_CURRENT_SOURCE_DIR}/libsotapi/arch_include/${KernelArch}/interfaces/object-api-arch.xml")
 get_absolute_source_or_binary(
-  sel4_arch_invocations_absolute
-  "${CMAKE_CURRENT_SOURCE_DIR}/libsel4/sel4_arch_include/${KernelSel4Arch}/interfaces/object-api-sel4-arch.xml"
+  sot_arch_invocations_absolute
+  "${CMAKE_CURRENT_SOURCE_DIR}/libsotapi/sot_arch_include/${KernelSotArch}/interfaces/object-api-sotapi-arch.xml"
 )
 
 add_custom_command(
@@ -412,14 +412,14 @@ add_custom_command(
     "${PYTHON3}" "${INVOCATION_JSON_GEN_PATH}" --gen_config
     ${CMAKE_CURRENT_BINARY_DIR}/gen_config/kernel/gen_config.json --invocations
     "${invocations_absolute}" --arch_invocations "${arch_invocations_absolute}"
-    --sel4_arch_invocations "${sel4_arch_invocations_absolute}" --dest
+    --sot_arch_invocations "${sot_arch_invocations_absolute}" --dest
     ${CMAKE_CURRENT_BINARY_DIR}/generated/invocations_all.json
   DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/gen_config/kernel/gen_config.json"
           "${INVOCATION_JSON_GEN_PATH}" "${invocations_absolute}" "${arch_invocations_absolute}"
-          "${sel4_arch_invocations_absolute}")
+          "${sot_arch_invocations_absolute}")
 list(APPEND gen_files_list "generated/invocations_all.json")
 
-set(syscall_xml_base "${CMAKE_CURRENT_SOURCE_DIR}/libsel4/include/api")
+set(syscall_xml_base "${CMAKE_CURRENT_SOURCE_DIR}/libsotapi/include/api")
 set(syscall_dest "gen_headers/arch/api/syscall.h")
 if(KernelIsMCS)
   set(mcs --mcs)
@@ -590,44 +590,44 @@ add_dependencies(kernel.elf circular_includes)
 #
 # The current installation outputs are:
 # - ${CMAKE_INSTALL_PREFIX}/bin/kernel.elf: Location of kernel.elf binary
-# - ${CMAKE_INSTALL_PREFIX}/libsel4/include: The include root for libsel4
-# - ${CMAKE_INSTALL_PREFIX}/libsel4/src: The c source files for the libsel4 library
+# - ${CMAKE_INSTALL_PREFIX}/libsotapi/include: The include root for libsotapi
+# - ${CMAKE_INSTALL_PREFIX}/libsotapi/src: The c source files for the libsotapi library
 #
 # The install target is only created if this is the top level project.
 # We don't currently support creating install targets if the kernel is
 # imported in another project.
 if("${CMAKE_SOURCE_DIR}" STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}")
 
-  # Import libsel4 to get access to generation targets
-  add_subdirectory(libsel4)
-  # Add a default target that builds kernel.elf and generates all libsel4 headers
-  add_custom_target(single-project ALL DEPENDS sel4_generated kernel.elf)
-  # Disable the libsel4.a target as we don't intend to build the libsel4 sources
-  set_target_properties(sel4 PROPERTIES EXCLUDE_FROM_ALL ON)
+  # Import libsotapi to get access to generation targets
+  add_subdirectory(libsotapi)
+  # Add a default target that builds kernel.elf and generates all libsotapi headers
+  add_custom_target(single-project ALL DEPENDS sot_generated kernel.elf)
+  # Disable the libsotapi.a target as we don't intend to build the libsotapi sources
+  set_target_properties(sotapi PROPERTIES EXCLUDE_FROM_ALL ON)
   # Install kernel.elf to bin/kernel.elf
   install(TARGETS kernel.elf RUNTIME DESTINATION bin)
-  # Install all libsel4 headers to libsel4/include
-  # If building for aarch32,hyp explicitly use aarch32 for sel4arch path
+  # Install all libsotapi headers to libsotapi/include
+  # If building for aarch32,hyp explicitly use aarch32 for sotarch path
   # otherwise the install command tries to install the arm_hyp symlink file
   # instead of its realpath.
-  set(realpath_sel4arch "${KernelSel4Arch}")
-  if(KernelSel4ArchArmHyp)
-    set(realpath_sel4arch "aarch32")
+  set(realpath_sotarch "${KernelSotArch}")
+  if(KernelSotArchArmHyp)
+    set(realpath_sotarch "aarch32")
   endif()
   install(
-    DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/libsel4/include/"
-              "${CMAKE_CURRENT_SOURCE_DIR}/libsel4/arch_include/${KernelArch}/"
-              "${CMAKE_CURRENT_SOURCE_DIR}/libsel4/sel4_arch_include/${realpath_sel4arch}/"
-              "${CMAKE_CURRENT_SOURCE_DIR}/libsel4/sel4_plat_include/${KernelPlatform}/"
-              "${CMAKE_CURRENT_SOURCE_DIR}/libsel4/mode_include/${KernelWordSize}/"
-              "${CMAKE_CURRENT_BINARY_DIR}/libsel4/include/"
-              "${CMAKE_CURRENT_BINARY_DIR}/libsel4/arch_include/${KernelArch}/"
-              "${CMAKE_CURRENT_BINARY_DIR}/libsel4/sel4_arch_include/${realpath_sel4arch}/"
+    DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/libsotapi/include/"
+              "${CMAKE_CURRENT_SOURCE_DIR}/libsotapi/arch_include/${KernelArch}/"
+              "${CMAKE_CURRENT_SOURCE_DIR}/libsotapi/sot_arch_include/${realpath_sotarch}/"
+              "${CMAKE_CURRENT_SOURCE_DIR}/libsotapi/sot_plat_include/${KernelPlatform}/"
+              "${CMAKE_CURRENT_SOURCE_DIR}/libsotapi/mode_include/${KernelWordSize}/"
+              "${CMAKE_CURRENT_BINARY_DIR}/libsotapi/include/"
+              "${CMAKE_CURRENT_BINARY_DIR}/libsotapi/arch_include/${KernelArch}/"
+              "${CMAKE_CURRENT_BINARY_DIR}/libsotapi/sot_arch_include/${realpath_sotarch}/"
               # The following directories install the autoconf headers
               "${CMAKE_CURRENT_BINARY_DIR}/gen_config/"
-              "${CMAKE_CURRENT_BINARY_DIR}/libsel4/gen_config/"
-              "${CMAKE_CURRENT_BINARY_DIR}/libsel4/autoconf/"
-    DESTINATION libsel4/include
+              "${CMAKE_CURRENT_BINARY_DIR}/libsotapi/gen_config/"
+              "${CMAKE_CURRENT_BINARY_DIR}/libsotapi/autoconf/"
+    DESTINATION libsotapi/include
     FILES_MATCHING
     PATTERN "*.h"
     PATTERN "*.pbf"
@@ -635,8 +635,8 @@ if("${CMAKE_SOURCE_DIR}" STREQUAL "${CMAKE_CURRENT_SOURCE_DIR}")
     PATTERN "api/syscall.xsd"
     PATTERN "object-api*.xml"
     PATTERN "gen_config.json")
-  # Install libsel4 sources to libsel4/src
-  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/libsel4/src/" DESTINATION libsel4/src)
+  # Install libsotapi sources to libsotapi/src
+  install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/libsotapi/src/" DESTINATION libsotapi/src)
   # Install additional support files
   if(DEFINED KernelDTBPath)
     install(FILES ${KernelDTBPath} DESTINATION support)

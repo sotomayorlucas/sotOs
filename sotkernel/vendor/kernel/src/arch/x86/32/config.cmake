@@ -5,7 +5,7 @@
 #
 
 add_sources(
-  DEP "KernelSel4ArchIA32"
+  DEP "KernelSotArchIA32"
   PREFIX src/arch/x86/32
   CFILES c_traps.c
          object/objecttype.c

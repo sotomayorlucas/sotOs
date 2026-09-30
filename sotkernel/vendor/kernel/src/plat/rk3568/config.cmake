@@ -7,7 +7,7 @@
 declare_platform(rk3568 KernelPlatformRock3b PLAT_RK3568 KernelArchARM)
 
 if(KernelPlatformRock3b)
-    declare_seL4_arch(aarch64)
+    declare_sot_arch(aarch64)
     set(KernelArmCortexA55 ON)
     set(KernelArchArmV8a ON)
     set(KernelArmGicV3 ON)

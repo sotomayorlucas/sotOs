@@ -38,7 +38,7 @@ bool_t CONST isValidVTableRoot(cap_t cap);
 exception_t checkValidIPCBuffer(vptr_t vptr, cap_t cap);
 
 vm_rights_t CONST maskVMRights(vm_rights_t vm_rights,
-                               seL4_CapRights_t cap_rights_mask);
+                               sot_CapRights_t cap_rights_mask);
 
 exception_t decodeARMMMUInvocation(word_t invLabel, word_t length, cptr_t cptr,
                                    cte_t *cte, cap_t cap, bool_t call, word_t *buffer);
