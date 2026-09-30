@@ -21,6 +21,8 @@
 #define SYS_WAIT	12	/* notification: take the word, block while it is zero */
 #define SYS_KILL	13	/* end the thread a THREAD capability names */
 
+#define IPC_NB		(1ULL << 62)	/* in rdi with the slot: never block (Poll, NBSend, NBRecv) */
+
 #define MAX_EP		16
 #define MAX_NF		16
 #define CS_SLOTS	64		/* the fixed spaces of the scheduler/IPC self-tests */
@@ -31,7 +33,8 @@ enum cap_type { CS_NONE = 0, CS_EP, CS_NF, CS_THREAD, CS_UNTYPED, CS_ARENA, CS_O
     CS_DEVFRAME,	/* cid = physical address, badge = pages */
     CS_IRQCTL,	/* the right to bind interrupt lines */
     CS_IRQ,	/* obj = vector, cid = notification capability id, badge = badge to signal with */
-    CS_ROOTCNODE };	/* the root task's own (static) capability space */
+    CS_ROOTCNODE,
+    CS_REPLY };	/* obj/gen = the thread a Call is waiting on: SaveCaller made it, one Send answers it */	/* the root task's own (static) capability space */
 
 struct cap_slot {
 	uint8_t		type;

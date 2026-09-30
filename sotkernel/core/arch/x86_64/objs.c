@@ -1007,6 +1007,14 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		if (s != NULL && s->type == CS_IRQ && irq_ack(s->obj) == 0)
 			r = 0;
 		break;
+	case SOT_OBJ_SAVE_CALLER:			/* seL4 CNode_SaveCaller: keep the caller's reply for later, serve another meanwhile */
+		d = slot_at(cur, a1);
+		if (!free_slot(d) || cur->reply_to.gen == 0)
+			break;
+		*d = (struct cap_slot){ .type = CS_REPLY, .obj = cur->reply_to.id, .gen = cur->reply_to.gen };
+		cur->reply_to = (struct tref){ 0, 0 };
+		r = 0;
+		break;
 	case SOT_OBJ_STAT:
 		r = sched_user_threads();
 		break;

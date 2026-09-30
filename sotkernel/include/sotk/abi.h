@@ -21,6 +21,7 @@
 #define SOT_SYS_SIGNAL	11
 #define SOT_SYS_WAIT	12
 #define SOT_SYS_KILL	13
+#define SOT_IPC_NB	(1ULL << 62)	/* ORed into the slot in rdi: Send/Recv never block */
 #define SOT_SYS_OBJ	14	/* kernel objects: rdi = SOT_OBJ_* operation, rsi/rdx/r8/r9 = its arguments */
 
 /* ---- SOT_SYS_OBJ operations.  A "slot" is an index into the calling process's capability space. ---- */
@@ -52,6 +53,7 @@
 #define SOT_OBJ_UNMAP_FRAME 28	/* rsi = frame slot: unmap everything that capability mapped (seL4 Page_Unmap) */
 #define SOT_OBJ_UT_SPLIT 29	/* rsi = untyped slot, rdx = pages, r8 = dest slot: a new untyped with that many pages of the source's budget */
 #define SOT_OBJ_UT_INFO	30	/* rsi = untyped slot: rax = pages of budget left */
+#define SOT_OBJ_SAVE_CALLER 31	/* rsi = dest slot: the reply to the last Call received, as a capability (Send on it answers once) */
 #define SOT_OBJ_STAT	12	/* rax = number of live user threads (tests, accounting) */
 #define SOT_OBJ_INFO	10	/* rsi = slot: rax = type | rights << 8, rdx = size in bytes */
 

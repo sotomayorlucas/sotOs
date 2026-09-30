@@ -200,7 +200,7 @@ wq_pop_sender(struct waitq *w, uint64_t obj, int *is_call)
 }
 
 static struct trapframe *
-do_send(struct trapframe *tf, struct tcb *cur, uint64_t badge, unsigned grant, struct endpoint *e, int is_call)
+do_send(struct trapframe *tf, struct tcb *cur, uint64_t badge, unsigned grant, struct endpoint *e, int is_call, int nb)
 {
 	uint64_t eid = (uint64_t)e;
 	struct tcb *rcv = e->recv_side ? wq_pop(&e->w, W_RECV, eid) : NULL;
@@ -226,6 +226,10 @@ do_send(struct trapframe *tf, struct tcb *cur, uint64_t badge, unsigned grant, s
 		sched_wake(rcv);
 		return resume_or_preempt(tf, cur, rcv);
 	}
+	if (nb) {
+		tf->rax = 0;				/* a non-blocking send with nobody listening is dropped */
+		return tf;
+	}
 	if (e->w.len == 0)
 		e->recv_side = 0;			/* the queue is empty (or held only stale receivers): senders now */
 	sched_block(cur, 0);
@@ -239,7 +243,7 @@ do_send(struct trapframe *tf, struct tcb *cur, uint64_t badge, unsigned grant, s
 }
 
 static struct trapframe *
-do_recv(struct trapframe *tf, struct tcb *cur, struct endpoint *e)
+do_recv(struct trapframe *tf, struct tcb *cur, struct endpoint *e, int nb)
 {
 	uint64_t eid = (uint64_t)e;
 	int is_call = 0;
@@ -261,6 +265,12 @@ do_recv(struct trapframe *tf, struct tcb *cur, struct endpoint *e)
 		}
 		sched_wake(snd);
 		return resume_or_preempt(tf, cur, snd);
+	}
+	if (nb) {
+		tf->rax = 0;
+		tf->rsi = 0;				/* an empty message, badge 0: what seL4_Poll returns */
+		tf->rdi = 0;
+		return tf;
 	}
 	if (e->w.len == 0)
 		e->recv_side = 1;			/* nobody to receive from: receivers queue from now on */
@@ -304,101 +314,156 @@ ipc_fault(struct trapframe *tf, struct tcb *cur, uint64_t kind, uint64_t a, uint
 	cur->fw[1] = tf->rip;
 	cur->fw[2] = a;
 	cur->fw[3] = b;
-	return do_send(tf, cur, cur->fault_badge, 0, e, 1);
+	return do_send(tf, cur, cur->fault_badge, 0, e, 1, 0);
 }
 
+static struct trapframe *
+do_reply(struct trapframe *tf, struct tcb *cur, struct tref ref)
+{
+	struct tcb *caller = tref_get(ref);
+
+	if (ref.gen == 0) {
+		tf->rax = (uint64_t)EPERM_;		/* nothing to reply to */
+		return tf;
+	}
+	if (caller == NULL || caller->state != TS_BLOCKED || caller->wait_kind != W_CALL_REPLY) {
+		tf->rax = (uint64_t)EPIPE_;		/* the caller died or was reused meanwhile */
+		return tf;
+	}
+#ifdef MUT_FAULT_REPLY_CLOBBER
+	if (0) {
+#else
+	if (caller->faulted) {
+#endif
+		caller->faulted = 0;			/* a fault reply resumes the thread as the handler left its registers */
+	} else {
+		uint64_t w[4];
+
+		words_of(cur, tf, w);
+		msg_deliver(cur, w, 1, caller, caller->saved);
+		caller->saved->rax = 0;
+	}
+	caller->reply_from = (struct tref){ 0, 0 };
+	sched_wake(caller);
+	tf->rax = 0;
+	return resume_or_preempt(tf, cur, caller);
+}
+
+static struct trapframe *
+do_signal(struct trapframe *tf, struct tcb *cur, const struct cap_slot *c)
+{
+	struct notification *n;
+	struct tcb *w;
+
+	if ((n = nf_of(c, 2)) == NULL) {
+		tf->rax = (uint64_t)EINVAL_;
+		return tf;
+	}
+	n->word |= c->badge;
+	w = wq_pop(&n->w, W_NOTIFY, (uint64_t)n);
+	if (w != NULL) {
+		w->saved->rax = 0;
+		w->saved->rdi = n->word;
+		n->word = 0;
+		sched_wake(w);
+	}
+	tf->rax = 0;
+	return resume_or_preempt(tf, cur, w);
+}
+
+static struct trapframe *
+do_wait(struct trapframe *tf, struct tcb *cur, const struct cap_slot *c, int nb)
+{
+	struct notification *n;
+
+	if ((n = nf_of(c, 1)) == NULL) {
+		tf->rax = (uint64_t)EINVAL_;
+		return tf;
+	}
+	if (n->word != 0) {
+		tf->rax = 0;
+		tf->rsi = 0;
+		tf->rdi = n->word;
+		n->word = 0;
+		return tf;
+	}
+	if (nb) {
+		tf->rax = 0;
+		tf->rsi = 0;
+		tf->rdi = 0;
+		return tf;
+	}
+	sched_block(cur, 0);
+	cur->wait_kind = W_NOTIFY;
+	cur->wait_obj = (uint64_t)n;
+	wq_push(&n->w, cur);
+	return sched_switch(tf);
+}
+
+/*
+ * rdi = slot | NB (bit 62: never block).  Endpoints and notifications answer the same calls, as in seL4: Send/Call on a
+ * notification is a signal, Recv on one is a wait; Send on a reply capability answers the caller it names (once).
+ */
 struct trapframe *
 ipc_syscall(struct trapframe *tf, struct tcb *cur)
 {
 	const struct cap_slot *c;
 	struct endpoint *e;
+	int nb = (tf->rdi & IPC_NB) != 0;
+	uint64_t idx = tf->rdi & 0xFFFFFFFFULL;
 
+	tf->rdi = idx;
 	switch (tf->rax) {
 	case SYS_CALL:
 	case SYS_SEND:
-		if ((c = slot_of(cur, tf->rdi, CS_EP)) == NULL || (e = ep_of(c, 2)) == NULL) {
+		if (cur->cs == NULL || idx >= cur->cs->n) {
 			tf->rax = (uint64_t)EINVAL_;
 			return tf;
 		}
-		return do_send(tf, cur, c->badge, c->gen & 1, e, tf->rax == SYS_CALL);
+		c = &cur->cs->slot[idx];
+		if (c->type == CS_NF)
+			return do_signal(tf, cur, c);
+		if (c->type == CS_REPLY && tf->rax == SYS_SEND) {
+			struct tref ref = { c->obj, c->gen };
+
+			cur->cs->slot[idx] = (struct cap_slot){ 0 };		/* a reply capability is used once */
+			return do_reply(tf, cur, ref);
+		}
+		if (c->type != CS_EP || (e = ep_of(c, 2)) == NULL) {
+			tf->rax = (uint64_t)EINVAL_;
+			return tf;
+		}
+		return do_send(tf, cur, c->badge, c->gen & 1, e, tf->rax == SYS_CALL, nb && tf->rax == SYS_SEND);
 	case SYS_RECV:
-		if ((c = slot_of(cur, tf->rdi, CS_EP)) == NULL || (e = ep_of(c, 1)) == NULL) {
+	case SYS_WAIT:
+		if (cur->cs == NULL || idx >= cur->cs->n) {
 			tf->rax = (uint64_t)EINVAL_;
 			return tf;
 		}
-		return do_recv(tf, cur, e);
+		c = &cur->cs->slot[idx];
+		if (c->type == CS_NF)
+			return do_wait(tf, cur, c, nb);
+		if (c->type != CS_EP || (e = ep_of(c, 1)) == NULL) {
+			tf->rax = (uint64_t)EINVAL_;
+			return tf;
+		}
+		return do_recv(tf, cur, e, nb);
 	case SYS_REPLY: {
-		struct tcb *caller = tref_get(cur->reply_to);
+		struct tref ref = cur->reply_to;
 
-		if (cur->reply_to.gen == 0) {
-			tf->rax = (uint64_t)EPERM_;	/* nothing to reply to */
-			return tf;
-		}
 		cur->reply_to = (struct tref){ 0, 0 };
-		if (caller == NULL || caller->state != TS_BLOCKED || caller->wait_kind != W_CALL_REPLY) {
-			tf->rax = (uint64_t)EPIPE_;	/* the caller died or was reused meanwhile */
-			return tf;
-		}
-#ifdef MUT_FAULT_REPLY_CLOBBER
-		if (0) {
-#else
-		if (caller->faulted) {
-#endif
-			caller->faulted = 0;		/* a fault reply resumes the thread as the handler left its registers */
-		} else {
-			uint64_t w[4];
-
-			words_of(cur, tf, w);
-			msg_deliver(cur, w, 1, caller, caller->saved);
-			caller->saved->rax = 0;
-		}
-		caller->reply_from = (struct tref){ 0, 0 };
-		sched_wake(caller);
-		tf->rax = 0;
-		return resume_or_preempt(tf, cur, caller);
+		return do_reply(tf, cur, ref);
 	}
-	case SYS_SIGNAL: {
-		struct notification *n;
-		struct tcb *w;
-
-		if ((c = slot_of(cur, tf->rdi, CS_NF)) == NULL || (n = nf_of(c, 2)) == NULL) {
+	case SYS_SIGNAL:
+		if ((c = slot_of(cur, idx, CS_NF)) == NULL) {
 			tf->rax = (uint64_t)EINVAL_;
 			return tf;
 		}
-		n->word |= c->badge;
-		w = wq_pop(&n->w, W_NOTIFY, (uint64_t)n);
-		if (w != NULL) {
-			w->saved->rax = 0;
-			w->saved->rdi = n->word;
-			n->word = 0;
-			sched_wake(w);
-		}
-		tf->rax = 0;
-		return resume_or_preempt(tf, cur, w);
-	}
-	case SYS_WAIT: {
-		struct notification *n;
-
-		if ((c = slot_of(cur, tf->rdi, CS_NF)) == NULL || (n = nf_of(c, 1)) == NULL) {
-			tf->rax = (uint64_t)EINVAL_;
-			return tf;
-		}
-		if (n->word != 0) {
-			tf->rax = 0;
-			tf->rdi = n->word;
-			n->word = 0;
-			return tf;
-		}
-		sched_block(cur, 0);
-		cur->wait_kind = W_NOTIFY;
-		cur->wait_obj = (uint64_t)n;
-		wq_push(&n->w, cur);
-		return sched_switch(tf);
-	}
+		return do_signal(tf, cur, c);
 	case SYS_KILL: {
 		struct tcb *t;
 
-		if ((c = slot_of(cur, tf->rdi, CS_THREAD)) == NULL) {
+		if ((c = slot_of(cur, idx, CS_THREAD)) == NULL) {
 			tf->rax = (uint64_t)EINVAL_;
 			return tf;
 		}

@@ -605,6 +605,93 @@ io_tests(void)
 	eq("reap I", sot_obj(SOT_OBJ_REAP, 124, 0, 0, 0), 0);
 }
 
+/* ---- seL4-shaped IPC: one recv/send for endpoints and notifications, non-blocking variants, saved callers ---- */
+static volatile uint64_t sc_r1, sc_r2, sc_saved;
+
+static void
+sc_client1(void)
+{
+	struct sot_msg m = { .w = { SOT_INFO(1, 0, 0) } };
+
+	(void)sot_call(172, &m);
+	sc_r1 = SOT_INFO_LABEL(m.w[0]);
+	sot_exit(0);
+}
+
+static void
+sc_client2(void)
+{
+	struct sot_msg m = { .w = { SOT_INFO(2, 0, 0) } };
+
+	(void)sot_call(172, &m);
+	sc_r2 = SOT_INFO_LABEL(m.w[0]);
+	sot_exit(0);
+}
+
+static void
+sc_server(void)
+{
+	struct sot_msg m = { 0 };
+	uint64_t got1, got2;
+
+	(void)sot_recv(173, &m);
+	got1 = SOT_INFO_LABEL(m.w[0]);
+	if (sot_obj(SOT_OBJ_SAVE_CALLER, 160, 0, 0, 0) != 0)
+		sot_exit(5);
+	(void)sot_recv(173, &m);
+	got2 = SOT_INFO_LABEL(m.w[0]);
+	if (sot_obj(SOT_OBJ_SAVE_CALLER, 161, 0, 0, 0) != 0)
+		sot_exit(6);
+	sc_saved = 1;
+	m.w[0] = SOT_INFO(got2 * 10 + 2, 0, 0);		/* answer the SECOND caller first, through its saved reply */
+	(void)sot_send(161, &m);
+	m.w[0] = SOT_INFO(got1 * 10 + 1, 0, 0);
+	(void)sot_send(160, &m);
+	sot_exit(0);
+}
+
+static void
+seL4_shaped(void)
+{
+	struct sot_msg m = { .w = { 99, 99, 99, 99 } };
+
+	for (unsigned sl = 170; sl < 190; sl++)
+		(void)sot_obj(SOT_OBJ_DELETE, sl, 0, 0, 0);
+	(void)sot_obj(SOT_OBJ_DELETE, 160, 0, 0, 0);
+	(void)sot_obj(SOT_OBJ_DELETE, 161, 0, 0, 0);
+	eq("arena S", arena(170, 12) > 0, 1);
+	eq("endpoint", sot_obj(SOT_OBJ_RETYPE, 170, SOT_T_ENDPOINT, 1, 171), 0);
+	eq("send side", sot_obj(SOT_OBJ_COPY, 171, 172, SOT_W, 0), 0);
+	eq("recv side", sot_obj(SOT_OBJ_COPY, 171, 173, SOT_R, 0), 0);
+	eq("Poll on an empty endpoint returns at once", sot_ipc(SOT_SYS_RECV, 173 | SOT_IPC_NB, &m), 0);
+	eq("...with an empty message and badge 0", (int64_t)(m.w[0] | m.badge), 0);
+	eq("NBSend with nobody listening is dropped", sot_ipc(SOT_SYS_SEND, 172 | SOT_IPC_NB, &m), 0);
+	eq("notification", sot_obj(SOT_OBJ_RETYPE, 170, SOT_T_NOTIFICATION, 1, 174), 0);
+	eq("signal side, badge 5", sot_obj(SOT_OBJ_COPY, 174, 175, SOT_W, 5), 0);
+	eq("wait side", sot_obj(SOT_OBJ_COPY, 174, 176, SOT_R, 0), 0);
+	eq("Poll on a quiet notification", sot_ipc(SOT_SYS_RECV, 176 | SOT_IPC_NB, &m), 0);
+	eq("...badge 0", (int64_t)m.badge, 0);
+	eq("Send on a notification is a signal", sot_send(175, &m), 0);
+	eq("Recv on a notification is a wait", sot_recv(176, &m), 0);
+	eq("...the badge came back", (int64_t)m.badge, 5);
+	eq("a wait-side capability cannot signal", sot_send(176, &m), -SOT_EINVAL);
+	eq("tcb 1", sot_obj(SOT_OBJ_RETYPE, 170, SOT_T_TCB, 1, 177), 0);
+	eq("tcb 2", sot_obj(SOT_OBJ_RETYPE, 170, SOT_T_TCB, 1, 178), 0);
+	eq("tcb 3", sot_obj(SOT_OBJ_RETYPE, 170, SOT_T_TCB, 1, 179), 0);
+	eq("server", sot_obj(SOT_OBJ_TCB_START, 179, (uint64_t)sc_server, STACK(0), 12), 0);
+	eq("client 1", sot_obj(SOT_OBJ_TCB_START, 177, (uint64_t)sc_client1, STACK(1), 10), 0);
+	sot_sleep(2);
+	eq("client 2", sot_obj(SOT_OBJ_TCB_START, 178, (uint64_t)sc_client2, STACK(2), 10), 0);
+	until(&sc_saved, "the server holds two callers at once");
+	for (unsigned i = 0; i < 3000 && (sc_r1 == 0 || sc_r2 == 0); i++)
+		sot_sleep(1);
+	eq("client 1 got ITS answer though it was answered last", (int64_t)sc_r1, 11);
+	eq("client 2 got its own", (int64_t)sc_r2, 22);
+	eq("a saved reply is used once", sot_obj(SOT_OBJ_DELETE, 160, 0, 0, 0), -SOT_EINVAL);
+	eq("kill S", sot_obj(SOT_OBJ_KILL, 170, 0, 0, 0), 0);
+	eq("reap S", sot_obj(SOT_OBJ_REAP, 170, 0, 0, 0), 0);
+}
+
 void
 _start_c(const struct sot_bootinfo *bi)
 {
@@ -630,6 +717,7 @@ _start_c(const struct sot_bootinfo *bi)
 	processes();
 	long_ipc();
 	io_tests();
+	seL4_shaped();
 	sot_puts("root: kernel objects ok, ");
 	sot_puthex(checks);
 	sot_puts(" checks\n");
