@@ -114,7 +114,7 @@ class Model:
 
     # ------------------------------------------------------------- operations
     def arena_create(self, npages):
-        if npages <= 0 or self.next_free + npages > self.mem_pages:
+        if npages <= 0 or npages > self.mem_pages:
             return None
         # reuse a FREE arena of the same size first (the memory is dirty: zero-on-retype's job)
         for a in self.arenas.values():
@@ -123,6 +123,8 @@ class Model:
                 a.cpus, a.acks = frozenset(), frozenset()
                 self._trace("arena_create", {"bkl", "arena"})
                 return a.aid
+        if self.next_free + npages > self.mem_pages:      # only a NEW arena needs fresh memory
+            return None
         aid = len(self.arenas) + 1
         base = self.next_free * PAGE
         self.next_free += npages

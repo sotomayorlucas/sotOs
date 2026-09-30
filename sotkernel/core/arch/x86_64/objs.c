@@ -43,8 +43,21 @@ struct mrec {
 
 static struct mrec mtab[MAX_MAP];
 static uint64_t pool_phys;
+static struct kcap *kcap_find(uint64_t cid);
 static struct cspace root_cs;
 static int booted;
+
+/* ipc.c: the memory of an object of `type` that a capability with at least `rights` still names. */
+void *
+obj_payload(uint64_t cid, unsigned type, unsigned rights)
+{
+	struct kcap *c = kcap_find(cid);
+	struct kobj *o = k_lookup(cid);
+
+	if (c == NULL || o == NULL || o->k_type != type || (rights & ~(unsigned)c->kc_rights) != 0)
+		return NULL;
+	return (void *)(pool_phys + o->k_off);
+}
 
 uint64_t obj_phys(void) { return pool_phys; }
 struct cspace *obj_root_cspace(void) { return &root_cs; }
@@ -93,13 +106,19 @@ arena_of(struct cap_slot *s, uint32_t *aid)
 	return a;
 }
 
+static int
+is_obj_slot(const struct cap_slot *s)
+{
+	return s != NULL && s->cid != 0 && (s->type == CS_OBJ || s->type == CS_EP || s->type == CS_NF);
+}
+
 /* The capability an OBJ slot names, provided it still resolves. */
 static struct kcap *
 obj_cap(struct cap_slot *s)
 {
 	struct kcap *c;
 
-	if (s == NULL || s->type != CS_OBJ || (c = kcap_find(s->cid)) == NULL || k_lookup(s->cid) == NULL)
+	if (!is_obj_slot(s) || (c = kcap_find(s->cid)) == NULL || k_lookup(s->cid) == NULL)
 		return NULL;
 	return c;
 }
@@ -133,7 +152,7 @@ do_delete(struct cap_slot *s)
 {
 	struct kcap *c;
 
-	if (s->type == CS_OBJ) {
+	if (is_obj_slot(s)) {
 		if ((c = kcap_find(s->cid)) != NULL) {
 			for (unsigned i = 0; i < MAX_CAPS; i++)		/* splice: children now hang from our parent */
 #ifdef MUT_OBJ_NO_SPLICE
@@ -188,8 +207,9 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 
 		s = slot_at(cur, a1);
 		d = slot_at(cur, a4);
-		if ((ar = arena_of(s, &aid)) == NULL || !free_slot(d) || a2 != T_FRAME || a3 == 0)
-			break;			/* only frames are backed by real memory so far */
+		if ((ar = arena_of(s, &aid)) == NULL || !free_slot(d) || a3 == 0 ||
+		    (a2 != T_FRAME && a2 != T_ENDPOINT && a2 != T_NOTIFICATION && a2 != T_TCB))
+			break;			/* the types with a payload in the arena's memory */
 		k_enter_kernel(cpu, aid);
 		if ((cid = k_retype(aid, (unsigned)a2, a3)) < 0) {
 			r = -SOT_ENOMEM;
@@ -200,7 +220,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 #ifndef MUT_OBJ_NO_ZERO
 		memset((void *)(pool_phys + c->kc_h.h_off), 0, a3 * PAGE);	/* M2, for real */
 #endif
-		*d = (struct cap_slot){ .type = CS_OBJ, .obj = aid, .cid = (uint64_t)cid };
+		*d = (struct cap_slot){ .type = a2 == T_ENDPOINT ? CS_EP : a2 == T_NOTIFICATION ? CS_NF : CS_OBJ, .obj = aid,
+		    .cid = (uint64_t)cid };
 		r = 0;
 		break;
 	}
@@ -215,7 +236,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			r = -SOT_ENOMEM;
 			break;
 		}
-		*d = (struct cap_slot){ .type = CS_OBJ, .obj = s->obj, .cid = (uint64_t)n };
+		*d = (struct cap_slot){ .type = s->type, .obj = s->obj, .cid = (uint64_t)n, .badge = a4 };
 		r = 0;
 		break;
 	}
@@ -225,7 +246,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		break;
 	case SOT_OBJ_REVOKE:
 		s = slot_at(cur, a1);
-		if (s != NULL && s->type == CS_OBJ && kcap_find(s->cid) != NULL) {
+		if (is_obj_slot(s) && kcap_find(s->cid) != NULL) {
 			k_revoke(s->cid);
 			sweep();
 			r = 0;
@@ -282,15 +303,77 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		if (r != 0)
 			r = -SOT_ENOENT;
 		break;
-	case SOT_OBJ_KILL:
+	case SOT_OBJ_TCB_START: {
+		struct kobj *o;
+		struct tcb *t;
+		struct tref *ref;
+
+		s = slot_at(cur, a1);
+		if ((c = obj_cap(s)) == NULL || (o = k_lookup(s->cid)) == NULL || o->k_type != T_TCB || !(c->kc_rights & 2) ||
+		    cur->as == NULL || a4 == 0 || a4 > 20 || !user_range_ok(a2, 1) || !user_range_ok(a3, 1) || (a3 & 7))
+			break;
+		ref = (struct tref *)(pool_phys + o->k_off);
+		if (ref->gen != 0 && tref_get(*ref) != NULL) {
+			r = -SOT_EEXIST;		/* one thread per TCB object */
+			break;
+		}
+		k_enter_kernel(cpu, s->obj);
+		t = thread_create_user(cur->as, a2, a3, (unsigned)a4);
+		t->cs = cur->cs;
+		*ref = tref_of(t);
+		r = 0;
+		break;
+	}
+	case SOT_OBJ_KILL: {
+		uint64_t lo, hi;
+
 		s = slot_at(cur, a1);
 		if ((ar = arena_of(s, &aid)) == NULL)
 			break;
+		lo = pool_phys + ar->a_base;
+		hi = pool_phys + ar->a_end;
+		for (unsigned i = 0; i < kst.ks_nobj[aid]; i++) {	/* the cell's threads die with it */
+			struct kobj *o = &kst.ks_obj[aid][i];
+			struct tcb *t;
+
+			if (o->k_type != T_TCB)
+				continue;
+			t = tref_get(*(struct tref *)(pool_phys + o->k_off));
+			if (t == cur)
+				r = -SOT_EBUSY;
+		}
+		if (r == -SOT_EBUSY)
+			break;			/* a thread cannot kill the arena it runs in: nothing was touched */
+		for (unsigned i = 0; i < kst.ks_nobj[aid]; i++) {
+			struct kobj *o = &kst.ks_obj[aid][i];
+			struct tcb *t;
+
+			if (o->k_type == T_TCB && (t = tref_get(*(struct tref *)(pool_phys + o->k_off))) != NULL)
+#ifndef MUT_OBJ_NO_TCBKILL
+				thread_kill(t);
+#else
+				(void)t;
+#endif
+		}
+		for (uint32_t id = 0; id < MAX_THREADS; id++) {		/* whoever waits on a dead endpoint learns it */
+			struct tcb *t = sched_tcb(id);
+
+			if (t == NULL || t->state != TS_BLOCKED || t->wait_obj < lo || t->wait_obj >= hi)
+				continue;
+			if (t->wait_kind == W_RECV || t->wait_kind == W_SEND || t->wait_kind == W_NOTIFY ||
+			    (t->wait_kind == W_CALL_REPLY && t->reply_from.gen == 0)) {
+#ifndef MUT_OBJ_NO_WAKE
+				t->saved->rax = (uint64_t)-SOT_EPIPE;
+				sched_wake(t);
+#endif
+			}
+		}
 		k_arena_kill(aid);
 		k_ipi_handler(cpu);		/* this CPU is in the kernel, at a safe point: it acknowledges at once */
 		sweep();			/* M1: the arena's frames disappear from every address space */
 		r = 0;
 		break;
+	}
 	case SOT_OBJ_REAP:
 		s = slot_at(cur, a1);
 		if (s == NULL || s->type != CS_ARENA || s->obj == 0 || s->obj > kst.ks_narena ||
@@ -303,6 +386,9 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 		*s = (struct cap_slot){ 0 };
 		r = 0;
+		break;
+	case SOT_OBJ_STAT:
+		r = sched_user_threads();
 		break;
 	case SOT_OBJ_INFO: {
 		struct kobj *o;

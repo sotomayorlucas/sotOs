@@ -86,5 +86,22 @@ class Mutations(unittest.TestCase):
                             f"mutation {mut!r} was caught by the wrong invariant: {caught}")
 
 
+class ReuseWhenTheWatermarkIsFull(unittest.TestCase):
+    """Regression found by the first user of the object syscalls: with the untyped pool fully carved, a FREE arena of the
+    same size must still be reusable (only a NEW arena needs fresh memory)."""
+
+    def test_full_pool_still_reuses(self):
+        m = Model(ncpu=1, mem_pages=8)
+        a = m.arena_create(4)
+        b = m.arena_create(4)
+        self.assertIsNotNone(b)
+        self.assertIsNone(m.arena_create(4), "the pool is full: a new arena cannot exist")
+        m.arena_kill(a)
+        m.ipi_handler(0)
+        m.arena_reap(a)
+        self.assertEqual(m.arena_create(4), a, "the freed arena is reused although the watermark is at the top")
+        self.assertIsNone(m.arena_create(2), "a different size still needs fresh memory")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

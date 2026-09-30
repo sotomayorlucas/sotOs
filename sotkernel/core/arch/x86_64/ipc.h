@@ -39,6 +39,7 @@ struct cspace {
 	struct cap_slot slot[CS_SLOTS];
 };
 
+void		*obj_payload(uint64_t cid, unsigned type, unsigned rights);	/* objs.c: NULL unless the capability resolves */
 void		ipc_reset(void);				/* forget every endpoint and notification (between scenarios) */
 struct trapframe *ipc_syscall(struct trapframe *, struct tcb *cur);	/* SYS_CALL .. SYS_KILL */
 

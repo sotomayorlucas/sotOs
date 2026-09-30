@@ -41,7 +41,7 @@ struct tcb {
 	uint64_t	ticks_run;		/* time slices this thread has been given */
 	uint32_t	gen;			/* bumped whenever the slot is freed */
 	uint8_t		wait_kind;		/* what a TS_BLOCKED thread is waiting for */
-	uint32_t	wait_obj;		/* endpoint / notification id, for W_RECV, W_SEND, W_NOTIFY */
+	uint64_t	wait_obj;		/* address of the endpoint / notification, for W_RECV, W_SEND, W_NOTIFY */
 	uint64_t	send_badge;		/* a blocked sender: the badge of the capability it sent through */
 	struct tref	reply_to;		/* a receiver: the caller it owes a reply (gen 0 = none) */
 	struct tref	reply_from;		/* a caller blocked for a reply: who owes it */

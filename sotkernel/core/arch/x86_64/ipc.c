@@ -29,6 +29,8 @@ struct notification {
 	struct waitq w;
 };
 
+_Static_assert(sizeof(struct endpoint) <= 4096 && sizeof(struct notification) <= 4096, "an object is at least a page");
+
 static struct endpoint eps[MAX_EP];
 static struct notification nfs[MAX_NF];
 
@@ -50,7 +52,7 @@ wq_push(struct waitq *w, struct tcb *t)
 
 /* Oldest waiter that is still the thread it was when it queued, and still waiting for exactly this. */
 static struct tcb *
-wq_pop(struct waitq *w, uint8_t kind, uint32_t obj)
+wq_pop(struct waitq *w, uint8_t kind, uint64_t obj)
 {
 	while (w->len > 0) {
 		struct tref r = w->q[w->head];
@@ -82,6 +84,24 @@ slot_of(struct tcb *cur, uint64_t idx, uint8_t type)
 	return &cur->cs->slot[idx];
 }
 
+/* The endpoint / notification a slot names: a legacy pool entry (cid == 0) or an object in an arena, which must still
+ * resolve (I5) and carry `need` rights.  NULL = refuse. */
+static struct endpoint *
+ep_of(const struct cap_slot *c, unsigned need)
+{
+	if (c->cid == 0)
+		return &eps[c->obj];
+	return obj_payload(c->cid, 4 /* T_ENDPOINT */, need);
+}
+
+static struct notification *
+nf_of(const struct cap_slot *c, unsigned need)
+{
+	if (c->cid == 0)
+		return &nfs[c->obj];
+	return obj_payload(c->cid, 6 /* T_NOTIFICATION */, need);
+}
+
 /* After waking `t`: a higher-priority thread than the caller must run now, not at the next tick. */
 static struct trapframe *
 resume_or_preempt(struct trapframe *tf, struct tcb *cur, const struct tcb *woken)
@@ -93,7 +113,7 @@ resume_or_preempt(struct trapframe *tf, struct tcb *cur, const struct tcb *woken
 
 /* Oldest queued SENDER that is still valid; *is_call says whether it is waiting for a reply. */
 static struct tcb *
-wq_pop_sender(struct waitq *w, uint32_t obj, int *is_call)
+wq_pop_sender(struct waitq *w, uint64_t obj, int *is_call)
 {
 	while (w->len > 0) {
 		struct tcb *t = tref_get(w->q[w->head]);
@@ -115,10 +135,10 @@ wq_pop_sender(struct waitq *w, uint32_t obj, int *is_call)
 }
 
 static struct trapframe *
-do_send(struct trapframe *tf, struct tcb *cur, const struct cap_slot *c, int is_call)
+do_send(struct trapframe *tf, struct tcb *cur, const struct cap_slot *c, struct endpoint *e, int is_call)
 {
-	struct endpoint *e = &eps[c->obj];
-	struct tcb *rcv = e->recv_side ? wq_pop(&e->w, W_RECV, c->obj) : NULL;
+	uint64_t eid = (uint64_t)e;
+	struct tcb *rcv = e->recv_side ? wq_pop(&e->w, W_RECV, eid) : NULL;
 
 	if (rcv != NULL) {				/* a receiver was waiting: deliver and make it runnable */
 		struct trapframe *rf = rcv->saved;
@@ -142,7 +162,7 @@ do_send(struct trapframe *tf, struct tcb *cur, const struct cap_slot *c, int is_
 		e->recv_side = 0;			/* the queue is empty (or held only stale receivers): senders now */
 	sched_block(cur, 0);
 	cur->wait_kind = is_call ? W_CALL_REPLY : W_SEND;
-	cur->wait_obj = c->obj;
+	cur->wait_obj = eid;
 	cur->send_badge = c->badge;
 	cur->reply_from = (struct tref){ 0, 0 };	/* gen 0: queued, not yet received */
 	wq_push(&e->w, cur);
@@ -150,11 +170,11 @@ do_send(struct trapframe *tf, struct tcb *cur, const struct cap_slot *c, int is_
 }
 
 static struct trapframe *
-do_recv(struct trapframe *tf, struct tcb *cur, const struct cap_slot *c)
+do_recv(struct trapframe *tf, struct tcb *cur, struct endpoint *e)
 {
-	struct endpoint *e = &eps[c->obj];
+	uint64_t eid = (uint64_t)e;
 	int is_call = 0;
-	struct tcb *snd = !e->recv_side ? wq_pop_sender(&e->w, c->obj, &is_call) : NULL;
+	struct tcb *snd = !e->recv_side ? wq_pop_sender(&e->w, eid, &is_call) : NULL;
 
 	if (snd != NULL) {
 		msg_copy(tf, snd->saved);
@@ -172,7 +192,7 @@ do_recv(struct trapframe *tf, struct tcb *cur, const struct cap_slot *c)
 		e->recv_side = 1;			/* nobody to receive from: receivers queue from now on */
 	sched_block(cur, 0);
 	cur->wait_kind = W_RECV;
-	cur->wait_obj = c->obj;
+	cur->wait_obj = eid;
 	wq_push(&e->w, cur);
 	return sched_switch(tf);
 }
@@ -181,21 +201,22 @@ struct trapframe *
 ipc_syscall(struct trapframe *tf, struct tcb *cur)
 {
 	const struct cap_slot *c;
+	struct endpoint *e;
 
 	switch (tf->rax) {
 	case SYS_CALL:
 	case SYS_SEND:
-		if ((c = slot_of(cur, tf->rdi, CS_EP)) == NULL) {
+		if ((c = slot_of(cur, tf->rdi, CS_EP)) == NULL || (e = ep_of(c, 2)) == NULL) {
 			tf->rax = (uint64_t)EINVAL_;
 			return tf;
 		}
-		return do_send(tf, cur, c, tf->rax == SYS_CALL);
+		return do_send(tf, cur, c, e, tf->rax == SYS_CALL);
 	case SYS_RECV:
-		if ((c = slot_of(cur, tf->rdi, CS_EP)) == NULL) {
+		if ((c = slot_of(cur, tf->rdi, CS_EP)) == NULL || (e = ep_of(c, 1)) == NULL) {
 			tf->rax = (uint64_t)EINVAL_;
 			return tf;
 		}
-		return do_recv(tf, cur, c);
+		return do_recv(tf, cur, e);
 	case SYS_REPLY: {
 		struct tcb *caller = tref_get(cur->reply_to);
 
@@ -219,13 +240,12 @@ ipc_syscall(struct trapframe *tf, struct tcb *cur)
 		struct notification *n;
 		struct tcb *w;
 
-		if ((c = slot_of(cur, tf->rdi, CS_NF)) == NULL) {
+		if ((c = slot_of(cur, tf->rdi, CS_NF)) == NULL || (n = nf_of(c, 2)) == NULL) {
 			tf->rax = (uint64_t)EINVAL_;
 			return tf;
 		}
-		n = &nfs[c->obj];
 		n->word |= c->badge;
-		w = wq_pop(&n->w, W_NOTIFY, c->obj);
+		w = wq_pop(&n->w, W_NOTIFY, (uint64_t)n);
 		if (w != NULL) {
 			w->saved->rax = 0;
 			w->saved->rdi = n->word;
@@ -238,11 +258,10 @@ ipc_syscall(struct trapframe *tf, struct tcb *cur)
 	case SYS_WAIT: {
 		struct notification *n;
 
-		if ((c = slot_of(cur, tf->rdi, CS_NF)) == NULL) {
+		if ((c = slot_of(cur, tf->rdi, CS_NF)) == NULL || (n = nf_of(c, 1)) == NULL) {
 			tf->rax = (uint64_t)EINVAL_;
 			return tf;
 		}
-		n = &nfs[c->obj];
 		if (n->word != 0) {
 			tf->rax = 0;
 			tf->rdi = n->word;
@@ -251,7 +270,7 @@ ipc_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 		sched_block(cur, 0);
 		cur->wait_kind = W_NOTIFY;
-		cur->wait_obj = c->obj;
+		cur->wait_obj = (uint64_t)n;
 		wq_push(&n->w, cur);
 		return sched_switch(tf);
 	}

@@ -71,7 +71,7 @@ k_arena_create(uint64_t npages)
 {
 	uint64_t size, end, base;
 
-	if (npages == 0 || npages > MEM_PAGES || kst.ks_nextfree + npages > MEM_PAGES)
+	if (npages == 0 || npages > MEM_PAGES)
 		return -1;
 	if (ck_mul(npages, PAGE, &size))
 		return -1;
@@ -85,7 +85,7 @@ k_arena_create(uint64_t npages)
 			return id;
 		}
 	}
-	if (kst.ks_narena + 1 >= ARENA_MAX)
+	if (kst.ks_narena + 1 >= ARENA_MAX || kst.ks_nextfree + npages > MEM_PAGES)	/* only a NEW arena needs fresh memory */
 		return -1;
 	base = kst.ks_nextfree * PAGE;
 	if (ck_add(base, size, &end) || arena_init(&arena_tab[kst.ks_narena + 1], base, size))

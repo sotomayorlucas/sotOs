@@ -264,3 +264,19 @@ por `k_lookup` en cada uso.
 - Las tablas de páginas siguen saliendo de `boot_alloc` (acotado por `MAX_MAP`=256 mapeos; agotarlo es un panic).
 - Sin BKL en estas llamadas (el scheduler es de una sola CPU); `uas_unmap` no hace shootdown a otras CPU.
 - No hay CNode: el cspace es un arreglo fijo de 64 slots por proceso; sin transferencia de capabilities por IPC.
+
+## C2: endpoints, notificaciones e hilos como objetos de arena
+
+- `RETYPE` acepta `T_ENDPOINT`, `T_NOTIFICATION` y `T_TCB`. La cola de espera de un endpoint vive en la página de su
+  arena (`ipc.c` resuelve el slot por `obj_payload`: la capability debe resolver, I5, y tener los derechos R/W).
+  Quien espera se identifica por la dirección del endpoint; los slots heredados (pool estático) siguen funcionando.
+- `COPY` acuña badges y recorta derechos: un slot sólo-W no puede recibir y uno sólo-R no puede enviar.
+- `TCB_START` crea un hilo en el espacio del que llama, atado al objeto TCB (uno por objeto).
+- `KILL` de una arena: sus hilos terminan, quien esperaba en sus endpoints/notificaciones despierta con `-EPIPE`, sus
+  frames se desmapean. Un hilo no puede matar la arena donde corre (`-EBUSY`, sin efecto parcial).
+- Hallazgo del uso real: `k_arena_create` rechazaba por watermark antes de intentar reusar una arena libre del mismo
+  tamaño; con el pool tallado no se podía reusar nada. Corregido en `kern.c` y la spec (test de regresión),
+  `difftest` C==spec y CBMC de `k_arena_create` re-verificados (L1).
+- Verificación de esta capa: L0 (89 comprobaciones desde ring 3 y 5 mutantes de `objs.c` atrapados).
+- Sigue faltando: transferencia de capabilities y buffer de IPC, fault endpoints, registros de hilos ajenos, E/S,
+  BKL en estas llamadas.
