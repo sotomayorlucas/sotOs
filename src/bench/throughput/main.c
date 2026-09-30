@@ -13,6 +13,7 @@
 
 #include "../bench_common.h"
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <sto/protocol.h>
 #include <sto/status.h>
 #include <stdio.h>
@@ -34,11 +35,13 @@ int main(int argc, char *argv[])
 
     /* Local helper · same op interface as other benches */
     #define CALL(op, a0, a1, n) ({                                      \
-        sot_MessageInfo_t _info = sot_MessageInfo_new((op), 0, 0, (n));\
-        if ((n) >= 1) sot_SetMR(0, (a0));                              \
-        if ((n) >= 2) sot_SetMR(1, (a1));                              \
-        _info = sot_Call(session_ep, _info);                           \
-        sot_GetMR(0);                                                  \
+        sot_msg_t _m;                                                  \
+        sot_msg_init(&_m, (op));                                       \
+        if ((n) >= 1) sot_msg_set(&_m, 0, (a0));                       \
+        if ((n) >= 2) sot_msg_set(&_m, 1, (a1));                       \
+        _m.len = (n);                                                  \
+        sot_msg_call(session_ep, &_m);                                 \
+        sot_msg_get(&_m, 0);                                           \
     })
 
     /* Warmup */
@@ -85,7 +88,7 @@ int main(int argc, char *argv[])
     /* Isolation · signal orch on the done EP (argv[2]) · see micro_baseline. */
     if (argc >= 3) {
         sot_cap_t done_ep = (sot_cap_t)strtoul(argv[2], NULL, 10);
-        if (done_ep) sot_Send(done_ep, sot_MessageInfo_new(0, 0, 0, 0));
+        if (done_ep) { sot_msg_t _d; sot_msg_init(&_d, 0); sot_msg_send(done_ep, &_d); }
     }
 
     while (1) sot_Yield();

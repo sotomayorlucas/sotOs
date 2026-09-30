@@ -83,7 +83,7 @@ def convert(body, counter):
     t = body; mt = mask(t)
     if not re.search(r'\bsot_(SetMR|GetMR|MessageInfo_new|Call|Reply|Send|NBSend|Recv|NBRecv|ReplyRecv|SetCap|GetCap|Poll)\b', mt):
         raise Skip('none')
-    if re.search(r'\bsot_(ReplyRecv|SetCap|GetCap|Poll|SetCapReceivePath|MessageInfo_get_extraCaps)\b', mt): raise Skip('caps/replyrecv/poll')
+    if re.search(r'\bsot_(ReplyRecv|SetCap|GetCap)\b', mt): raise Skip('caps/replyrecv')
     # shared info variables: assigned by more than one Recv statement -> one message var declared at the top
     recv_assigned = re.findall(r'(\w+)\s*=\s*sot_(?:Recv|NBRecv)\s*\(', mt)
     top_decls = ['sot_msg_t _m = {0};']      # ONE message per function, like the one message-register buffer it replaces
@@ -176,7 +176,7 @@ def convert(body, counter):
             continue
         # Recv / NBRecv
         rv = None
-        for opn in ('Recv', 'NBRecv'):
+        for opn in ('Recv', 'NBRecv', 'Poll'):
             cl = find_calls(ms, 'sot_' + opn)
             if cl: rv = (opn, cl[0]); break
         if rv:
@@ -190,7 +190,7 @@ def convert(body, counter):
             name = mh.group(1)
             var = '_m'
             lines = []
-            lines.append(('sot_msg_recv(%s, &%s);' if opn == 'Recv' else 'sot_msg_nbrecv(%s, &%s);') % (ep, var))
+            lines.append({'Recv': 'sot_msg_recv(%s, &%s);', 'NBRecv': 'sot_msg_nbrecv(%s, &%s);', 'Poll': 'sot_msg_poll(%s, &%s);'}[opn] % (ep, var))
             if bp != 'NULL': lines.append('%s = (sot_word_t)%s.badge;' % (bp.lstrip('&').strip(), var))
             lead = re.sub(r'(?:sot_MessageInfo_t\s+)?(?:\w+\s*=\s*)?$', '', t[a:a + cs]).rstrip(' \t')
             emit(lines, lead if lead.strip() else '')
@@ -205,7 +205,11 @@ def convert(body, counter):
             for (cs, op, ce) in reversed(find_calls(ms, 'sot_GetMR')):
                 args = split_args(mt, a + op, a + ce)
                 new = new[:cs] + 'sot_msg_get(&%s, %s)' % (cur, t[args[0][0]:args[0][1]].strip()) + new[ce:]
+            if 'sot_MessageInfo_get_' in new:
+                new = re.sub(r'sot_MessageInfo_get_(label|length)\(\s*(\w+)\s*\)', lambda q: (info_vars[q.group(2)][0 if q.group(1) == 'label' else 1] if q.group(2) in info_vars and q.group(2) in used_info else (_ for _ in ()).throw(Skip('info var %s' % q.group(2)))), new)
             res.append(new); continue
+        if 'sot_MessageInfo_get_extraCaps' in ms:
+            res.append(re.sub(r'sot_MessageInfo_get_extraCaps\(\s*\w+\s*\)', '_m.ncaps', st)); continue
         if 'sot_MessageInfo_get_' in ms:
             def rep(q):
                 v = q.group(2)

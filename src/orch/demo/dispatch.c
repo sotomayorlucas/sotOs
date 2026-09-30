@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 #include "../demo.h"
 #include "internal.h"
 
@@ -64,7 +65,7 @@ orch_demo_dispatch(sot_word_t op, bool ready)
 		if (commands[i].op != op)
 			continue;
 		if (!ready)
-			sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+			{ sot_msg_t m; sot_msg_init(&m, 1); sot_msg_reply(&m); }
 		else
 			commands[i].run(&context);
 		return true;

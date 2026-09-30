@@ -36,6 +36,7 @@
 #include <orch/proto.h>
 #include <sotguard/event.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -399,6 +400,8 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
                     uint16_t src_port_be, const void *data, size_t data_len,
                     uint32_t pid)
 {
+    sot_msg_t _m = {0};
+    uint64_t _len_reply_info = 0;
     /* sotNet- · STS Phase 1 · wrap the send in an STO transaction. */
     sto_local_tx_t tx = sto_local_begin("sotnet:send_udp", "");
 
@@ -457,16 +460,17 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
     int decision = 0;
     int promote_tier = 0;   /* reply MR(1) · reply-driven Tier-2 (NO orch_ep callback) */
     if (anomaly_ep != 0) {
-        sot_SetMR(0, (sot_word_t)pid);
-        sot_SetMR(1, ANOMALY_EV_NET_PRECOMMIT);
-        sot_SetMR(2, (sot_word_t)dst_ip_be);
-        sot_SetMR(3, (sot_word_t)pkt_len);
-        sot_MessageInfo_t reply_info =
-            sot_Call(anomaly_ep,
-                      sot_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 4));
-        sot_word_t rlen = sot_MessageInfo_get_length(reply_info);
-        if (rlen > 0) decision = (int)sot_GetMR(0);
-        if (rlen > 1) promote_tier = (int)sot_GetMR(1);
+        sot_msg_init(&_m, 0);
+        sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)pid));
+        sot_msg_set(&_m, 1, (uint64_t)(ANOMALY_EV_NET_PRECOMMIT));
+        sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)dst_ip_be));
+        sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)pkt_len));
+        _m.label = ORCH_OP_ANOMALY_EVENT;
+        _m.len = 4;
+        sot_msg_call(anomaly_ep, &_m); _len_reply_info = _m.len;
+        sot_word_t rlen = _len_reply_info;
+        if (rlen > 0) decision = (int)sot_msg_get(&_m, 0);
+        if (rlen > 1) promote_tier = (int)sot_msg_get(&_m, 1);
     }
     /* Apply any reply-driven promotion IN-PROCESS (anomaly no longer re-enters
      * orch via sot_Call(orch_ep) · that deadlocks from orch-resident sends). */
@@ -556,6 +560,8 @@ int sotnet_send_udp(uint32_t dst_ip_be, uint16_t dst_port_be,
 int sotnet_send_raw(uint32_t dst_ip_be, uint8_t protocol,
                     const void *data, size_t data_len, uint32_t pid)
 {
+    sot_msg_t _m = {0};
+    uint64_t _len_reply_info = 0;
     sto_local_tx_t tx = sto_local_begin("sotnet:send_raw", "");
 
     if (data_len > 1400) data_len = 1400;
@@ -589,16 +595,17 @@ int sotnet_send_raw(uint32_t dst_ip_be, uint8_t protocol,
     int decision = 0;
     int promote_tier = 0;
     if (anomaly_ep != 0) {
-        sot_SetMR(0, (sot_word_t)pid);
-        sot_SetMR(1, ANOMALY_EV_NET_PRECOMMIT);
-        sot_SetMR(2, (sot_word_t)dst_ip_be);
-        sot_SetMR(3, (sot_word_t)pkt_len);
-        sot_MessageInfo_t reply_info =
-            sot_Call(anomaly_ep,
-                      sot_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 4));
-        sot_word_t rlen = sot_MessageInfo_get_length(reply_info);
-        if (rlen > 0) decision = (int)sot_GetMR(0);
-        if (rlen > 1) promote_tier = (int)sot_GetMR(1);
+        sot_msg_init(&_m, 0);
+        sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)pid));
+        sot_msg_set(&_m, 1, (uint64_t)(ANOMALY_EV_NET_PRECOMMIT));
+        sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)dst_ip_be));
+        sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)pkt_len));
+        _m.label = ORCH_OP_ANOMALY_EVENT;
+        _m.len = 4;
+        sot_msg_call(anomaly_ep, &_m); _len_reply_info = _m.len;
+        sot_word_t rlen = _len_reply_info;
+        if (rlen > 0) decision = (int)sot_msg_get(&_m, 0);
+        if (rlen > 1) promote_tier = (int)sot_msg_get(&_m, 1);
     }
     if (promote_tier > 0) {
         extern void orch_anomaly_apply_promote(uint32_t pid, int tier);

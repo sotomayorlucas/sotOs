@@ -23,6 +23,13 @@ sotbox_synthetic_to_display_pid(uint32_t pid)
 	return pid ? pid + pid_offset : 0;
 }
 
+sot_word_t
+sot_GetMR(int i)
+{
+	(void)i;
+	return 0;
+}
+
 sot_MessageInfo_t
 sot_Poll(sot_cap_t cap, sot_word_t *badge)
 {

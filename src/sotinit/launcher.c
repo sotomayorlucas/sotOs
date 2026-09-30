@@ -42,6 +42,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <procd/proto.h>
 #include <procd/proc.h>
 #include <sotinit/unit.h>
@@ -77,7 +78,8 @@ static int split_exec(char *line, char **argv, int max) {
 int sotinit_procd_spawn(uint32_t caller_slot, uint32_t initial_tier,
                          uint64_t pledge, const char *comm,
                          uint32_t *out_slot, uint32_t *out_synthetic_pid) {
-    if (g_procd_listen_ep == 0) return -1;
+    sot_msg_t _m = {0};
+        if (g_procd_listen_ep == 0) return -1;
 
     /* ABI v2 · pack comm[16] into MR5,MR6 · must match the message-count
      * (7) procd_handle_spawn's dispatcher unpacks, else MR5/MR6 read stale
@@ -93,21 +95,23 @@ int sotinit_procd_spawn(uint32_t caller_slot, uint32_t initial_tier,
     memcpy(&comm_lo, commbuf,     8);
     memcpy(&comm_hi, commbuf + 8, 8);
 
-    sot_SetMR(0, PROCD_OP_SPAWN);
-    sot_SetMR(1, (sot_word_t)caller_slot);
-    sot_SetMR(2, (sot_word_t)initial_tier);
-    sot_SetMR(3, (sot_word_t)(pledge & 0xFFFFFFFFull));
-    sot_SetMR(4, (sot_word_t)((pledge >> 32) & 0xFFFFFFFFull));
-    sot_SetMR(5, (sot_word_t)comm_lo);
-    sot_SetMR(6, (sot_word_t)comm_hi);
+    sot_msg_init(&_m, 0);
 
-    sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
-        sot_MessageInfo_new(0, 0, 0, 7));
-    (void)r;
+    sot_msg_set(&_m, 0, (uint64_t)(PROCD_OP_SPAWN));
+    sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)caller_slot));
+    sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)initial_tier));
+    sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)(pledge & 0xFFFFFFFFull)));
+    sot_msg_set(&_m, 4, (uint64_t)((sot_word_t)((pledge >> 32) & 0xFFFFFFFFull)));
+    sot_msg_set(&_m, 5, (uint64_t)((sot_word_t)comm_lo));
+    sot_msg_set(&_m, 6, (uint64_t)((sot_word_t)comm_hi));
 
-    int32_t result = (int32_t)sot_GetMR(0);
-    if (out_slot)     *out_slot     = (uint32_t)sot_GetMR(1);
-    if (out_synthetic_pid) *out_synthetic_pid = (uint32_t)sot_GetMR(2);
+    _m.label = 0;
+    _m.len = 7;
+    sot_msg_call(g_procd_listen_ep, &_m);
+
+    int32_t result = (int32_t)sot_msg_get(&_m, 0);
+    if (out_slot)     *out_slot     = (uint32_t)sot_msg_get(&_m, 1);
+    if (out_synthetic_pid) *out_synthetic_pid = (uint32_t)sot_msg_get(&_m, 2);
     return result;
 }
 

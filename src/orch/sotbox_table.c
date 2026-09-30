@@ -24,6 +24,7 @@
 #include <vka/object.h>      /* P2a · vka_free_object */
 #include <vspace/vspace.h>   /* P2a · vspace_t */
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <sotnet/synth.h>
 #include <orch/pipe.h>
 #include <sottrace/trace.h>
@@ -1186,6 +1187,7 @@ extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
  * (synthetic) queda para el operador. */
 int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_display,
                                int exit_code, int parent_pid) {
+    sot_msg_t _m = {0};
     /* Wake the waiter that is the genuine parent of the exited box.  A process
      * tree with two concurrent waiters — e.g. the busybox shell blocked in
      * wait4(-1) on its apt-get child, AND apt-get blocked in waitpid(3) on its
@@ -1287,7 +1289,10 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
         if (!woke_via_park) {
             SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap,
                                   "wait4_wake/Send");
-            sot_Send(st->waiting_reply_cap, sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_init(&_m, 0);
+            _m.label = 0;
+            _m.len = 0;
+            sot_msg_send(st->waiting_reply_cap, &_m);
         }
 
         /* Cleanup · DELETE the cap before freeing the cslot.  sot_Send through a

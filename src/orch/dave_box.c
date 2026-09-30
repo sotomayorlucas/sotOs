@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /*
  * daVE · la caja de ABI NT dentro de orch · Hito 1a
  *
@@ -2320,6 +2321,7 @@ static int dave_box_check_exit(dave_box_t *b)
  * se consigue un hilo girando con la pila en cero. */
 static void dave_park_wake(dave_box_t *b, int i, uint32_t status)
 {
+    sot_msg_t _m = {0};
     lucas_state_t *st = b->st;
     sot_UserContext r;
     if (sot_TCB_ReadRegisters(b->park[i].tcb, false, 0, 18, &r) == 0) {
@@ -2329,7 +2331,10 @@ static void dave_park_wake(dave_box_t *b, int i, uint32_t status)
         r.r11 = r.rflags;
         sot_TCB_WriteRegisters(b->park[i].tcb, false, 0, 18, &r);
     }
-    sot_Send(b->park[i].reply_cap, sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_send(b->park[i].reply_cap, &_m);
     vka_cspace_free(st->vka, b->park[i].reply_cap);
     b->park[i].in_use = 0;
     b->park[i].reply_cap = 0;

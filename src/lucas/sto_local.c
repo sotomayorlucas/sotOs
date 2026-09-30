@@ -43,8 +43,7 @@ static uint32_t g_local_tx = 0;
 sto_local_tx_t sto_local_begin(const char *op_label, const char *extra)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
-    sot_cap_t ep = orch_get_sto_ep();
+        sot_cap_t ep = orch_get_sto_ep();
     g_sto_last_ident = sot_burst_ident_str(op_label);
     const int say = g_sto_last_say = sot_burst_ok(SOT_BURST_STO_TX, g_sto_last_ident);
     if (ep != 0) {
@@ -52,7 +51,6 @@ sto_local_tx_t sto_local_begin(const char *op_label, const char *extra)
         _m.label = STO_OP_BEGIN;
         _m.len = 0;
         sot_msg_call(ep, &_m);
-        _lbl_info = _m.label; _len_info = _m.len;
         uint32_t tx = (uint32_t)sot_msg_get(&_m, 0);
         if (tx == 0) {
             /* Server returned 0 = failure · fall back to local counter. */

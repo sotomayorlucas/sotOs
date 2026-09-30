@@ -19,6 +19,8 @@
 typedef struct sot_message {
 	uint64_t	label;
 	uint64_t	len;		/* words in use */
+	uint64_t	ncaps;		/* capabilities travelling with the message (send: caps[0..ncaps-1]) */
+	sot_cap_t	caps[3];
 	uint64_t	badge;		/* recv: the badge of the capability the sender used */
 	uint64_t	w[SOT_MSG_WORDS];
 } sot_msg_t;
@@ -28,7 +30,15 @@ sot_msg_init(sot_msg_t *m, uint64_t label)
 {
 	m->label = label;
 	m->len = 0;
+	m->ncaps = 0;
 	m->badge = 0;
+}
+
+/* a capability travels with the message (the receiver needs a receive path for it) */
+static inline void
+sot_msg_add_cap(sot_msg_t *m, sot_cap_t cap)
+{
+	m->caps[m->ncaps++] = cap;
 }
 
 /* append one word */
@@ -59,7 +69,9 @@ sot__load(const sot_msg_t *m)
 {
 	for (uint64_t i = 0; i < m->len; i++)
 		sot_SetMR((int)i, (sot_word_t)m->w[i]);
-	return sot_MessageInfo_new(m->label, 0, 0, m->len);
+	for (uint64_t i = 0; i < m->ncaps; i++)
+		sot_SetCap((int)i, m->caps[i]);
+	return sot_MessageInfo_new(m->label, 0, m->ncaps, m->len);
 }
 
 static inline void
@@ -69,9 +81,12 @@ sot__store(sot_msg_t *m, sot_MessageInfo_t info, sot_word_t badge)
 
 	m->label = sot_MessageInfo_get_label(info);
 	m->len = n > SOT_MSG_WORDS ? SOT_MSG_WORDS : n;
+	m->ncaps = sot_MessageInfo_get_extraCaps(info);
 	m->badge = badge;
 	for (uint64_t i = 0; i < m->len; i++)
 		m->w[i] = sot_GetMR((int)i);
+	for (uint64_t i = m->len; i < SOT_MSG_WORDS; i++)	/* what the sender did not send reads as 0, not as the words that were here before */
+		m->w[i] = 0;
 }
 
 /* send m to ep and wait for the reply, which replaces m */
@@ -115,6 +130,17 @@ sot_msg_nbrecv(sot_cap_t ep, sot_msg_t *m)
 
 	sot__store(m, info, badge);
 	return badge != 0 || m->len != 0 || m->label != 0;
+}
+
+/* non-blocking wait on a notification: the word it held (0 = nothing pending) lands in m->badge */
+static inline int
+sot_msg_poll(sot_cap_t ntf, sot_msg_t *m)
+{
+	sot_word_t badge = 0;
+	sot_MessageInfo_t info = sot_Poll(ntf, &badge);
+
+	sot__store(m, info, badge);
+	return badge != 0;
 }
 
 /* answer the caller this thread last received from */

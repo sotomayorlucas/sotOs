@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* UART, keyboard and framebuffer transport for the native operator console. */
 #include <stdio.h>
 #include <string.h>
@@ -115,6 +116,8 @@ console_write(void *data, size_t count)
 int
 sotshell_console_getchar(void)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_r = 0;
 	/* UART path · always tried first so the headless serial console is unchanged. */
 	if (uart_data_cap != 0 && uart_lsr_cap != 0) {
 		/* Line Status Register: bit 0 = data ready.  Each register is now read
@@ -132,15 +135,18 @@ sotshell_console_getchar(void)
 	/* F12 toggle · keyboard path · only while the operator console is active.
 	 * Poll orch for a virtio-keyboard byte (or an F12 press → switch shells). */
 	if (keyboard_enabled && orch_endpoint != 0) {
-		sot_MessageInfo_t r = sot_Call(orch_endpoint,
-		    sot_MessageInfo_new(ORCH_OP_GETKEY, 0, 0, 0));
-		sot_word_t lbl = sot_MessageInfo_get_label(r);
+		sot_msg_init(&_m, 0);
+		_m.label = ORCH_OP_GETKEY;
+		_m.len = 0;
+		sot_msg_call(orch_endpoint, &_m);
+		_lbl_r = _m.label;
+		sot_word_t lbl = _lbl_r;
 		if (lbl == 2) {
 			f12_pending = 1;
 			return 0;
 		} /* F12 → caller returns to canary shell */
 		if (lbl == 1)
-			return (int)sot_GetMR(0);
+			return (int)sot_msg_get(&_m, 0);
 	}
 	return 0;
 }

@@ -1,4 +1,5 @@
 /* Deterministic IPC/backend boundary for the production operator dispatcher. */
+#include <sot/ipc.h>
 #include <assert.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -257,7 +258,12 @@ main(int argc, char **argv)
 	memcpy(registers, &req, sizeof(req));
 	sot_word_t before[120];
 	memcpy(before, registers, sizeof(before));
-	int handled = orch_operator_fs_dispatch(op, request_words);
+	sot_msg_t in;
+	sot_msg_init(&in, 0);
+	for (size_t i = 0; i < 120; i++)
+		in.w[i] = registers[i];
+	in.len = request_words;
+	int handled = orch_operator_fs_dispatch(op, request_words, &in);
 	if (!handled) {
 		assert(gets == 0 && sets == 0 && replies == 0 && calls == 0 &&
 		    traces == 0);

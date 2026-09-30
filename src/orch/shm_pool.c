@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* sotOs · orch · Wayland L13 shared-memory pixel pool.
  *
  * A single seL4 Page (frame) capability can be mapped into AT MOST ONE
@@ -212,15 +213,17 @@ int orch_shm_pool_grow(int id, size_t new_size)
             uintptr_t want = p->cbase + i * PAGE_4K;
             sot_word_t st = 1, rw = 0; uintptr_t got = 0;
             if (ctl != 0 && i < WL_POOL_SLOTS) {
-                sot_SetMR(0, WL_CTL_POOL_FRAME);
-                sot_SetMR(1, (sot_word_t)id);
-                sot_SetMR(2, (sot_word_t)i);
-                sot_SetMR(3, (sot_word_t)need);
-                sot_SetCap(0, p->copies[i]);
-                sot_MessageInfo_t r = sot_Call(ctl, sot_MessageInfo_new(0, 0, 1, 4));
-                st = sot_MessageInfo_get_label(r);
-                rw = sot_MessageInfo_get_length(r);
-                got = rw >= 1 ? (uintptr_t)sot_GetMR(0) : 0;
+                sot_msg_t m;
+                sot_msg_init(&m, 0);
+                sot_msg_put(&m, WL_CTL_POOL_FRAME);
+                sot_msg_put(&m, (uint64_t)id);
+                sot_msg_put(&m, (uint64_t)i);
+                sot_msg_put(&m, (uint64_t)need);
+                sot_msg_add_cap(&m, p->copies[i]);
+                sot_msg_call(ctl, &m);
+                st = (sot_word_t)m.label;
+                rw = (sot_word_t)m.len;
+                got = rw >= 1 ? (uintptr_t)sot_msg_get(&m, 0) : 0;
             }
             if (st != 0 || rw != WL_CTL_REPLY_WORDS || got != want) {
                 printf("[orch-shm] grow id=%d frame %zu REFUSED st=%lu va=0x%lx "
@@ -298,15 +301,17 @@ uintptr_t orch_shm_pool_send_to_compositor(int id, sot_cap_t wl_ep)
         return 0;
     }
     for (size_t i = 0; i < p->nframes; ++i) {
-        sot_SetMR(0, WL_CTL_POOL_FRAME);
-        sot_SetMR(1, (sot_word_t)id);
-        sot_SetMR(2, (sot_word_t)i);
-        sot_SetMR(3, (sot_word_t)p->nframes);
-        sot_SetCap(0, p->copies[i]);
-        sot_MessageInfo_t r = sot_Call(wl_ep, sot_MessageInfo_new(0, 0, 1, 4));
-        sot_word_t st  = sot_MessageInfo_get_label(r);
-        sot_word_t rw  = sot_MessageInfo_get_length(r);
-        uintptr_t got = rw >= 1 ? (uintptr_t)sot_GetMR(0) : 0;
+        sot_msg_t m;
+        sot_msg_init(&m, 0);
+        sot_msg_put(&m, WL_CTL_POOL_FRAME);
+        sot_msg_put(&m, (uint64_t)id);
+        sot_msg_put(&m, (uint64_t)i);
+        sot_msg_put(&m, (uint64_t)p->nframes);
+        sot_msg_add_cap(&m, p->copies[i]);
+        sot_msg_call(wl_ep, &m);
+        sot_word_t st  = (sot_word_t)m.label;
+        sot_word_t rw  = (sot_word_t)m.len;
+        uintptr_t got = rw >= 1 ? (uintptr_t)sot_msg_get(&m, 0) : 0;
         uintptr_t want = WL_POOL_VA(id) + (uintptr_t)i * PAGE_4K;
         /* The label alone is not enough. If the cap fails to transfer the
          * message becomes an ordinary wire frame to the compositor, and MR0=1
@@ -335,6 +340,8 @@ size_t orch_shm_pool_nframes(int id){ return (id>=0&&id<ORCH_SHM_MAX_POOLS&&g_po
  * forced at owner teardown).  Idempotent via the `used` guard. */
 static void orch_shm_pool_free(int id)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_r = 0, _len_r = 0;
     if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used) return;
     struct shm_pool *p = &g_pools[id];
     vka_t *vka = orch_vka();
@@ -360,12 +367,16 @@ static void orch_shm_pool_free(int id)
     extern sot_cap_t orch_wayland_ctl_ep(void);
     sot_cap_t ctl = orch_wayland_ctl_ep();
     if (p->cmapped && ctl != 0) {
-        sot_SetMR(0, WL_CTL_POOL_DROP);
-        sot_SetMR(1, (sot_word_t)id);
-        sot_SetMR(2, (sot_word_t)p->nframes);
-        sot_MessageInfo_t r = sot_Call(ctl, sot_MessageInfo_new(0, 0, 0, 3));
-        sot_word_t st = sot_MessageInfo_get_label(r);
-        if (st != 0 || sot_MessageInfo_get_length(r) != WL_CTL_REPLY_WORDS)
+        sot_msg_init(&_m, 0);
+        sot_msg_set(&_m, 0, (uint64_t)(WL_CTL_POOL_DROP));
+        sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)id));
+        sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)p->nframes));
+        _m.label = 0;
+        _m.len = 3;
+        sot_msg_call(ctl, &_m);
+        _lbl_r = _m.label; _len_r = _m.len;
+        sot_word_t st = _lbl_r;
+        if (st != 0 || _len_r != WL_CTL_REPLY_WORDS)
             printf("[orch-shm] pool id=%d · compositor DROP refused st=%lu · "
                    "its mappings outlive the frames\n", id, (unsigned long)st);
     }

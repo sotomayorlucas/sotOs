@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /*
  * sotOs · LUCAS · sotFS VFS backend · DPO graph mounted at /tmp.
  *
@@ -3141,6 +3142,8 @@ vfs_mount_t lucas_sotfs_var_mount(void)
  * / bootstrap commit · no per-sotbox context). */
 void sotfs_graph_curvature_anomaly_notify(uint32_t pid, int rule_kind, int severity)
 {
+    sot_msg_t _m = {0};
+    uint64_t _len_cr = 0;
     extern sot_cap_t orch_get_anomaly_ep(void);
     sot_cap_t ep = orch_get_anomaly_ep();
     if (ep == 0) return;
@@ -3155,15 +3158,19 @@ void sotfs_graph_curvature_anomaly_notify(uint32_t pid, int rule_kind, int sever
         }
     }
 
-    sot_SetMR(0, (sot_word_t)pid);          /* pid · 0 = system, >0 = sotbox synthetic_pid */
-    sot_SetMR(1, ANOMALY_EV_CURVATURE);
-    sot_SetMR(2, (sot_word_t)rule_kind);
-    sot_SetMR(3, (sot_word_t)severity);
+    sot_msg_init(&_m, 0);
+
+    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)pid));          /* pid · 0 = system, >0 = sotbox synthetic_pid */
+    sot_msg_set(&_m, 1, (uint64_t)(ANOMALY_EV_CURVATURE));
+    sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)rule_kind));
+    sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)severity));
     /* REPLY-DRIVEN promote · anomaly returns the tier in MR(0) (no re-entrant
      * sot_Call(orch_ep) · that deadlocks from a captive-orch context). */
-    sot_MessageInfo_t cr = sot_Call(ep, sot_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 4));
+    _m.label = ORCH_OP_ANOMALY_EVENT;
+    _m.len = 4;
+    sot_msg_call(ep, &_m); _len_cr = _m.len;
     {
-        int pt = (sot_MessageInfo_get_length(cr) > 0) ? (int)sot_GetMR(0) : 0;
+        int pt = (_len_cr > 0) ? (int)sot_msg_get(&_m, 0) : 0;
         if (pt > 0 && pid >= 1) {
             extern void orch_anomaly_apply_promote(uint32_t pid, int tier);
             orch_anomaly_apply_promote(pid, pt);

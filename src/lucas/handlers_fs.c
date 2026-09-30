@@ -65,6 +65,7 @@
 #include <sotutils/process.h>   /* SOTUTILS_PD_SLOT · round-10 anomaly raw read */
 #include <vspace/vspace.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 #include <stdio.h>
 #include <string.h>
@@ -1488,6 +1489,7 @@ void lucas_console_resume_parked(void)
  * normal keystroke read-park/resume path is untouched. */
 bool lucas_console_wake_parked_eintr(lucas_state_t *st)
 {
+    sot_msg_t _m = {0};
     extern int lucas_signals_try_deliver(lucas_state_t *st,
                                           sot_UserContext *regs);
     if (!st || lucas_park_find(st, LUCAS_PARK_CONSOLE) < 0) return false;
@@ -1524,7 +1526,10 @@ bool lucas_console_wake_parked_eintr(lucas_state_t *st)
         sot_cap_t rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
                                      : st->waiting_reply_cap;
         SOTOS_ASSERT_CAP_LIVE(st, rcap, "console/eintr Send");
-        sot_Send(rcap, sot_MessageInfo_new(0, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 0;
+        _m.len = 0;
+        sot_msg_send(rcap, &_m);
         if (pidx >= 0) lucas_park_clear(st, pidx);
     }
     /* El cslot lo libera lucas_park_clear (owns = 1) · igual que en el resume. */

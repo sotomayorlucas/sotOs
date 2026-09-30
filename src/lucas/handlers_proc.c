@@ -26,6 +26,7 @@
 #include <stdbool.h>
 
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <sotutils/vspace.h>
 #include <sotutils/mapping.h>
 #include <vspace/vspace.h>
@@ -1750,6 +1751,7 @@ int64_t lucas_sys_clock_nanosleep(lucas_state_t *st,
  * send on the saved reply cap. */
 void lucas_timer_resume_parked(void)
 {
+    sot_msg_t _m = {0};
     int64_t sec = 0, nsec = 0;
     lucas_now_monotonic(&sec, &nsec);
     uint64_t now_ms = (uint64_t)sec * 1000ULL + (uint64_t)(nsec / 1000000LL);
@@ -1772,7 +1774,10 @@ void lucas_timer_resume_parked(void)
             regs.r11  = regs.rflags;
             sot_TCB_WriteRegisters(tcb, false, 0, 18, &regs);
         }
-        sot_Send(st->waiting_reply_cap, sot_MessageInfo_new(0, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 0;
+        _m.len = 0;
+        sot_msg_send(st->waiting_reply_cap, &_m);
         /* Same as the console park: do NOT free timer_reply_cslot, it is
          * reused for the next sleep and reclaimed wholesale at arena teardown. */
         st->waiting_reply_cap = 0;

@@ -296,7 +296,7 @@ static int anomaly_handle_sync(int pid, int kind, sot_word_t mr2,
 
 int main(int argc, char *argv[]) {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _lbl_info = 0;
     sot_cap_t recv_ep    = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
     sot_cap_t orch_ep    = (argc > 2) ? (sot_cap_t)atol(argv[2]) : 0;
     sot_cap_t procd_ep   = (argc > 3) ? (sot_cap_t)atol(argv[3]) : 0;
@@ -342,7 +342,7 @@ int main(int argc, char *argv[]) {
         sot_word_t badge = 0;
         sot_msg_recv(recv_ep, &_m);
         badge = (sot_word_t)_m.badge;
-        _lbl_info = _m.label; _len_info = _m.len;
+        _lbl_info = _m.label;
         sot_word_t op = _lbl_info;
 
         /* §5e · the badge came out of sot_Recv and was thrown away. root

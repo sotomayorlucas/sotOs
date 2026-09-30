@@ -43,7 +43,7 @@ def compile_native(sources, binary):
     compiler = shlex.split(os.environ.get("CC", "cc"))
     run(compiler + ["-std=c11", "-Wall", "-Wextra", "-Werror",
                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                   "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
+                   "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"), "-I" + str(ROOT / "sotkernel" / "include"),
                    "-I" + str(SOURCE)] + list(map(str, sources)) + ["-o", str(binary)])
 
 

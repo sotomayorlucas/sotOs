@@ -117,14 +117,14 @@ graph_path(const char *path)
 /* Missing request words remain zero. Copy through words without aliasing the
  * request structure as a sot_word_t array. Every request begins with path[128]. */
 static void
-decode_request(void *request, size_t size, sot_word_t request_words)
+decode_request(const sot_msg_t *in, void *request, size_t size, sot_word_t request_words)
 {
 	memset(request, 0, size);
 	size_t words = size / sizeof(sot_word_t);
 	if (request_words < words)
 		words = request_words;
 	for (size_t i = 0; i < words; i++) {
-		sot_word_t word = sot_GetMR(i);
+		sot_word_t word = (sot_word_t)sot_msg_get(in, (unsigned)i);
 		memcpy((char *)request + i * sizeof(word), &word, sizeof(word));
 	}
 	((char *)request)[ORCH_SOTFS_PATH_MAX - 1] = '\0';
@@ -159,10 +159,10 @@ reply_status(int rc)
 }
 
 static void
-handle_list(sot_word_t words)
+handle_list(const sot_msg_t *in, sot_word_t words)
 {
 	orch_sotfs_path_req_t req;
-	decode_request(&req, sizeof(req), words);
+	decode_request(in, &req, sizeof(req), words);
 	orch_sotfs_ls_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
 	sotfs_dirent_t entries[ORCH_SOTFS_LS_MAX_ENTRIES];
@@ -184,10 +184,10 @@ handle_list(sot_word_t words)
 }
 
 static void
-handle_cat(sot_word_t words)
+handle_cat(const sot_msg_t *in, sot_word_t words)
 {
 	orch_sotfs_path_req_t req;
-	decode_request(&req, sizeof(req), words);
+	decode_request(in, &req, sizeof(req), words);
 	orch_sotfs_cat_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
 	int count = read_file(req.path, reply.data, ORCH_SOTFS_CAT_MAX_BYTES);
@@ -202,10 +202,10 @@ handle_cat(sot_word_t words)
 }
 
 static void
-handle_install(sot_word_t words)
+handle_install(const sot_msg_t *in, sot_word_t words)
 {
 	orch_sotfs_install_req_t req;
-	decode_request(&req, sizeof(req), words);
+	decode_request(in, &req, sizeof(req), words);
 	if (req.content_len > ORCH_SOTFS_INSTALL_CONTENT_MAX)
 		req.content_len = ORCH_SOTFS_INSTALL_CONTENT_MAX;
 	int rc = lucas_sotfs_install(req.path, req.content, req.content_len);
@@ -220,11 +220,11 @@ handle_install(sot_word_t words)
 }
 
 static void
-handle_write(sot_word_t words)
+handle_write(const sot_msg_t *in, sot_word_t words)
 {
     sot_msg_t _m = {0};
 	orch_sotfs_write_at_req_t req;
-	decode_request(&req, sizeof(req), words);
+	decode_request(in, &req, sizeof(req), words);
 	/* Native console callers bound len to the inline buffer. The existing
 	 * protocol forwards this field unchanged; it is not a general VFS API. */
 	int rc = lucas_sotfs_write_at(
@@ -243,10 +243,10 @@ handle_write(sot_word_t words)
 }
 
 static void
-handle_read(sot_word_t words)
+handle_read(const sot_msg_t *in, sot_word_t words)
 {
 	orch_sotfs_read_at_req_t req;
-	decode_request(&req, sizeof(req), words);
+	decode_request(in, &req, sizeof(req), words);
 	orch_sotfs_read_at_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
 	uint32_t want = req.max > ORCH_SOTFS_READ_AT_CHUNK
@@ -266,49 +266,49 @@ handle_read(sot_word_t words)
 }
 
 static void
-handle_mkdir(sot_word_t words)
+handle_mkdir(const sot_msg_t *in, sot_word_t words)
 {
 	orch_sotfs_path_req_t req;
-	decode_request(&req, sizeof(req), words);
+	decode_request(in, &req, sizeof(req), words);
 	int rc = lucas_sotfs_mkdir(graph_path(req.path), 0755);
 	reply_status(rc);
 	printf("[orch] sotShell SOTFS_MKDIR path=%s rc=%d\n", req.path, rc);
 }
 
 static void
-handle_unlink(sot_word_t words)
+handle_unlink(const sot_msg_t *in, sot_word_t words)
 {
 	orch_sotfs_path_req_t req;
-	decode_request(&req, sizeof(req), words);
+	decode_request(in, &req, sizeof(req), words);
 	int rc = lucas_sotfs_unlink(graph_path(req.path));
 	reply_status(rc);
 	printf("[orch] sotShell SOTFS_RM path=%s rc=%d\n", req.path, rc);
 }
 
 int
-orch_operator_fs_dispatch(sot_word_t op, sot_word_t request_words)
+orch_operator_fs_dispatch(sot_word_t op, sot_word_t request_words, const sot_msg_t *in)
 {
 	switch (op) {
 	case ORCH_OP_SOTFS_LS:
-		handle_list(request_words);
+		handle_list(in, request_words);
 		break;
 	case ORCH_OP_SOTFS_CAT:
-		handle_cat(request_words);
+		handle_cat(in, request_words);
 		break;
 	case ORCH_OP_SOTFS_INSTALL:
-		handle_install(request_words);
+		handle_install(in, request_words);
 		break;
 	case ORCH_OP_SOTFS_WRITE_AT:
-		handle_write(request_words);
+		handle_write(in, request_words);
 		break;
 	case ORCH_OP_SOTFS_READ_AT:
-		handle_read(request_words);
+		handle_read(in, request_words);
 		break;
 	case ORCH_OP_SOTFS_MKDIR:
-		handle_mkdir(request_words);
+		handle_mkdir(in, request_words);
 		break;
 	case ORCH_OP_SOTFS_RM:
-		handle_unlink(request_words);
+		handle_unlink(in, request_words);
 		break;
 	default:
 		return 0;

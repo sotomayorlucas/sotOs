@@ -29,7 +29,7 @@ def compile_test(source, binary, fixture="operator_fs_test.c"):
     run(shlex.split(os.environ.get("CC", "cc")) + [
         "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
         "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-        "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
+        "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"), "-I" + str(ROOT / "sotkernel" / "include"),
         "-I" + str(SOURCE), str(source), str(HERE / fixture),
         "-o", str(binary)])
 
@@ -120,7 +120,7 @@ class DemoCommandsTest(unittest.TestCase):
         run(shlex.split(os.environ.get("CC", "cc")) + [
             "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
+            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"), "-I" + str(ROOT / "sotkernel" / "include"),
             "-I" + str(SOURCE), *map(str, sources),
             str(HERE / "demo_test.c"), "-o", str(cls.binary)])
         cls.baseline = json.loads((HERE / "legacy-demos.json").read_text())
@@ -166,7 +166,7 @@ class DeferredLaunchTest(unittest.TestCase):
         run(shlex.split(os.environ.get("CC", "cc")) + [
             "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
+            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"), "-I" + str(ROOT / "sotkernel" / "include"),
             "-I" + str(SOURCE), *map(str, sources),
             str(HERE / "deferred_launch_test.c"), "-o", str(cls.binary)])
         cls.baseline = json.loads((HERE / "legacy-deferred-launch.json").read_text())
@@ -206,7 +206,7 @@ class ProcessEventsTest(unittest.TestCase):
         run(shlex.split(os.environ.get("CC", "cc")) + [
             "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"),
+            "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"), "-I" + str(ROOT / "sotkernel" / "include"),
             "-I" + str(SOURCE), *map(str, sources),
             str(HERE / "events_test.c"), "-o", str(cls.binary)])
         cls.baseline = json.loads((HERE / "legacy-events.json").read_text())

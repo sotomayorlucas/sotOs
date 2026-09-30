@@ -21,6 +21,7 @@
 #include <string.h>
 #include <sotos/string.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <simple/simple.h>
 #include <sotutils/process.h>
 #include <vka/vka.h>
@@ -72,6 +73,14 @@ extern char _cpio_archive_end[];
 
 int main(void)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_reply = 0;
+    uint64_t _lbl_reply_ap = 0;
+    uint64_t _lbl_reply_n = 0;
+    uint64_t _lbl_reply_pft = 0;
+    uint64_t _lbl_reply_py = 0;
+    uint64_t _lbl_reply_udp = 0;
+    uint64_t _lbl_reply_udp_t2 = 0;
     printf("\n=================================\n");
     printf("  sotOs · root task starting\n");
     printf("=================================\n");
@@ -1647,20 +1656,23 @@ int main(void)
          * existing BOOTSTRAP handler then completes the struct in place. */
         size_t tail_sent = 0;
         if (ORCH_BS_TAIL_WORDS > 0 && !SOTOS_BOOTSTRAP_TAIL_SUPPRESSED) {
-            sot_SetMR(0, (sot_word_t)ORCH_BS_HEAD_WORDS);      /* word offset */
+            sot_msg_init(&_m, 0);
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)ORCH_BS_HEAD_WORDS));      /* word offset */
             for (size_t i = 0; i < ORCH_BS_TAIL_WORDS; ++i)
-                sot_SetMR(1 + i, src[ORCH_BS_HEAD_WORDS + i]);
-            sot_Call(orch_ep_root, sot_MessageInfo_new(ORCH_OP_BOOTSTRAP_TAIL, 0, 0,
-                                                    ORCH_BS_TAIL_WORDS + 1));
+                sot_msg_set(&_m, 1 + i, (uint64_t)(src[ORCH_BS_HEAD_WORDS + i]));
+            _m.label = ORCH_OP_BOOTSTRAP_TAIL;
+            _m.len = ORCH_BS_TAIL_WORDS + 1;
+            sot_msg_call(orch_ep_root, &_m);
             tail_sent = ORCH_BS_TAIL_WORDS;
         }
         size_t head = nwords > ORCH_BS_HEAD_WORDS ? ORCH_BS_HEAD_WORDS : nwords;
         for (size_t i = 0; i < head; ++i) {
-            sot_SetMR(i, src[i]);
+            sot_msg_init(&_m, 0);
+            sot_msg_set(&_m, i, (uint64_t)(src[i]));
         }
-        sot_MessageInfo_t bs_info = sot_MessageInfo_new(ORCH_OP_BOOTSTRAP,
-                                                            0, 0, head);
-        sot_Call(orch_ep_root, bs_info);
+        _m.label = ORCH_OP_BOOTSTRAP;
+        _m.len = head;
+        sot_msg_call(orch_ep_root, &_m);
         printf("[root] BOOTSTRAP delivered (%u untypeds, %zu words)\n",
                bs.untyped_count, nwords);
         /* tail_sent, NOT the constant. The constant says what the struct NEEDS;
@@ -1698,12 +1710,13 @@ int main(void)
 
             size_t nwords_n = sizeof(native_msg) / sizeof(sot_word_t);
             sot_word_t *src_n = (sot_word_t *)&native_msg;
-            for (size_t i = 0; i < nwords_n; ++i) sot_SetMR(i, src_n[i]);
-
-            sot_MessageInfo_t info_n = sot_MessageInfo_new(ORCH_OP_SPAWN_NATIVE,
-                                                               0, 0, nwords_n);
-            sot_MessageInfo_t reply_n = sot_Call(orch_ep_root, info_n);
-            sot_word_t rc_n = sot_MessageInfo_get_label(reply_n);
+            sot_msg_init(&_m, 0);
+            for (size_t i = 0; i < nwords_n; ++i) sot_msg_set(&_m, i, (uint64_t)(src_n[i]));
+            _m.label = ORCH_OP_SPAWN_NATIVE;
+            _m.len = nwords_n;
+            sot_msg_call(orch_ep_root, &_m);
+            _lbl_reply_n = _m.label;
+            sot_word_t rc_n = _lbl_reply_n;
             if (rc_n != 0) {
                 printf("[root] SPAWN_NATIVE sotOs-shell failed (rc=%lu) · demo skipped\n",
                        (unsigned long)rc_n);
@@ -1738,9 +1751,11 @@ int main(void)
             }
             size_t nwords = sizeof(fs_msg) / sizeof(sot_word_t);
             sot_word_t *src = (sot_word_t *)&fs_msg;
-            for (size_t i = 0; i < nwords; ++i) sot_SetMR(i, src[i]);
-            sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            sot_Call(orch_ep_root, info);
+            sot_msg_init(&_m, 0);
+            for (size_t i = 0; i < nwords; ++i) sot_msg_set(&_m, i, (uint64_t)(src[i]));
+            _m.label = ORCH_OP_SPAWN;
+            _m.len = nwords;
+            sot_msg_call(orch_ep_root, &_m);
             printf("[root] sotFS-ε demo (sh -c cat 3 canary files + mirror write) completed\n");
         }
 
@@ -1764,9 +1779,11 @@ int main(void)
             }
             size_t nwords = sizeof(silenced_msg) / sizeof(sot_word_t);
             sot_word_t *src = (sot_word_t *)&silenced_msg;
-            for (size_t i = 0; i < nwords; ++i) sot_SetMR(i, src[i]);
-            sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            sot_Call(orch_ep_root, info);
+            sot_msg_init(&_m, 0);
+            for (size_t i = 0; i < nwords; ++i) sot_msg_set(&_m, i, (uint64_t)(src[i]));
+            _m.label = ORCH_OP_SPAWN;
+            _m.len = nwords;
+            sot_msg_call(orch_ep_root, &_m);
             printf("[root] L6 silenced demo (echo · Tier 1) completed\n");
         }
 
@@ -1791,9 +1808,11 @@ int main(void)
             }
             size_t nwords = sizeof(t2_msg) / sizeof(sot_word_t);
             sot_word_t *src = (sot_word_t *)&t2_msg;
-            for (size_t i = 0; i < nwords; ++i) sot_SetMR(i, src[i]);
-            sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            sot_Call(orch_ep_root, info);
+            sot_msg_init(&_m, 0);
+            for (size_t i = 0; i < nwords; ++i) sot_msg_set(&_m, i, (uint64_t)(src[i]));
+            _m.label = ORCH_OP_SPAWN;
+            _m.len = nwords;
+            sot_msg_call(orch_ep_root, &_m);
             printf("[root] L7 demo (cat /etc/passwd · Tier 2 canary) completed\n");
         }
 
@@ -1821,10 +1840,13 @@ int main(void)
             }
             size_t nwords_udp = sizeof(udp_msg) / sizeof(sot_word_t);
             sot_word_t *src_udp = (sot_word_t *)&udp_msg;
-            for (size_t i = 0; i < nwords_udp; ++i) sot_SetMR(i, src_udp[i]);
-            sot_MessageInfo_t info_udp = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_udp);
-            sot_MessageInfo_t reply_udp = sot_Call(orch_ep_root, info_udp);
-            sot_word_t rc_udp = sot_MessageInfo_get_label(reply_udp);
+            sot_msg_init(&_m, 0);
+            for (size_t i = 0; i < nwords_udp; ++i) sot_msg_set(&_m, i, (uint64_t)(src_udp[i]));
+            _m.label = ORCH_OP_SPAWN;
+            _m.len = nwords_udp;
+            sot_msg_call(orch_ep_root, &_m);
+            _lbl_reply_udp = _m.label;
+            sot_word_t rc_udp = _lbl_reply_udp;
             if (rc_udp != 0) {
                 printf("[root] sotNet--4 udp_send demo · SPAWN failed (rc=%lu)\n",
                        (unsigned long)rc_udp);
@@ -1858,10 +1880,13 @@ int main(void)
             }
             size_t nwords_udp_t2 = sizeof(udp_t2_msg) / sizeof(sot_word_t);
             sot_word_t *src_udp_t2 = (sot_word_t *)&udp_t2_msg;
-            for (size_t i = 0; i < nwords_udp_t2; ++i) sot_SetMR(i, src_udp_t2[i]);
-            sot_MessageInfo_t info_udp_t2 = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_udp_t2);
-            sot_MessageInfo_t reply_udp_t2 = sot_Call(orch_ep_root, info_udp_t2);
-            sot_word_t rc_udp_t2 = sot_MessageInfo_get_label(reply_udp_t2);
+            sot_msg_init(&_m, 0);
+            for (size_t i = 0; i < nwords_udp_t2; ++i) sot_msg_set(&_m, i, (uint64_t)(src_udp_t2[i]));
+            _m.label = ORCH_OP_SPAWN;
+            _m.len = nwords_udp_t2;
+            sot_msg_call(orch_ep_root, &_m);
+            _lbl_reply_udp_t2 = _m.label;
+            sot_word_t rc_udp_t2 = _lbl_reply_udp_t2;
             if (rc_udp_t2 != 0) {
                 printf("[root]  Phase 3-D-1 Tier 2 udp_send · SPAWN failed (rc=%lu)\n",
                        (unsigned long)rc_udp_t2);
@@ -1886,10 +1911,13 @@ int main(void)
             memcpy(pt_msg.argv_pool + off, pt_argv[0], l);
             size_t nw = sizeof(pt_msg) / sizeof(sot_word_t);
             sot_word_t *src = (sot_word_t *)&pt_msg;
-            for (size_t i = 0; i < nw; ++i) sot_SetMR(i, src[i]);
-            sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
-            sot_MessageInfo_t reply = sot_Call(orch_ep_root, info);
-            sot_word_t rc = sot_MessageInfo_get_label(reply);
+            sot_msg_init(&_m, 0);
+            for (size_t i = 0; i < nw; ++i) sot_msg_set(&_m, i, (uint64_t)(src[i]));
+            _m.label = ORCH_OP_SPAWN;
+            _m.len = nw;
+            sot_msg_call(orch_ep_root, &_m);
+            _lbl_reply = _m.label;
+            sot_word_t rc = _lbl_reply;
             printf("[root] MS-M2 · pthread_test.bin spawn rc=%lu\n", (unsigned long)rc);
         }
 
@@ -1919,13 +1947,15 @@ int main(void)
             memcpy(pft_msg.argv_pool + pft_off, pft_argv[0], pft_l);
             size_t nwords_pft = sizeof(pft_msg) / sizeof(sot_word_t);
             sot_word_t *src_pft = (sot_word_t *)&pft_msg;
+            sot_msg_init(&_m, 0);
             for (size_t i = 0; i < nwords_pft; ++i)
-                sot_SetMR(i, src_pft[i]);
-            sot_MessageInfo_t info_pft = sot_MessageInfo_new(
-                ORCH_OP_SPAWN, 0, 0, nwords_pft);
+                sot_msg_set(&_m, i, (uint64_t)(src_pft[i]));
             printf("[root] procd PR 6 · spawning procd_fork_test.bin (fork+wait4 smoke)\n");
-            sot_MessageInfo_t reply_pft = sot_Call(orch_ep_root, info_pft);
-            sot_word_t rc_pft = sot_MessageInfo_get_label(reply_pft);
+            _m.label = ORCH_OP_SPAWN;
+            _m.len = nwords_pft;
+            sot_msg_call(orch_ep_root, &_m);
+            _lbl_reply_pft = _m.label;
+            sot_word_t rc_pft = _lbl_reply_pft;
             printf("[root] procd PR 6 · procd_fork_test.bin spawn rc=%lu\n",
                    (unsigned long)rc_pft);
         }
@@ -1958,11 +1988,14 @@ int main(void)
             memcpy(ap_msg.argv_pool + ap_off, ap_argv[0], ap_l);
             size_t nwords_ap = sizeof(ap_msg) / sizeof(sot_word_t);
             sot_word_t *src_ap = (sot_word_t *)&ap_msg;
-            for (size_t i = 0; i < nwords_ap; ++i) sot_SetMR(i, src_ap[i]);
-            sot_MessageInfo_t info_ap = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_ap);
+            sot_msg_init(&_m, 0);
+            for (size_t i = 0; i < nwords_ap; ++i) sot_msg_set(&_m, i, (uint64_t)(src_ap[i]));
             printf("[root] PY4 · spawning arch_prctl_test.bin (syscall+ret isolator · expect 'AP-PASS')\n");
-            sot_MessageInfo_t reply_ap = sot_Call(orch_ep_root, info_ap);
-            sot_word_t rc_ap = sot_MessageInfo_get_label(reply_ap);
+            _m.label = ORCH_OP_SPAWN;
+            _m.len = nwords_ap;
+            sot_msg_call(orch_ep_root, &_m);
+            _lbl_reply_ap = _m.label;
+            sot_word_t rc_ap = _lbl_reply_ap;
             printf("[root] PY4 · arch_prctl_test.bin spawn rc=%lu\n", (unsigned long)rc_ap);
         }
 
@@ -1989,11 +2022,14 @@ int main(void)
             }
             size_t nwords_py = sizeof(py_msg) / sizeof(sot_word_t);
             sot_word_t *src_py = (sot_word_t *)&py_msg;
-            for (size_t i = 0; i < nwords_py; ++i) sot_SetMR(i, src_py[i]);
-            sot_MessageInfo_t info_py = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_py);
+            sot_msg_init(&_m, 0);
+            for (size_t i = 0; i < nwords_py; ++i) sot_msg_set(&_m, i, (uint64_t)(src_py[i]));
             printf("[root] L11-γ attempt · spawning python3.12-static (24 MiB ELF · expect 'stdlib loaded' banner with γ infra)\n");
-            sot_MessageInfo_t reply_py = sot_Call(orch_ep_root, info_py);
-            sot_word_t rc_py = sot_MessageInfo_get_label(reply_py);
+            _m.label = ORCH_OP_SPAWN;
+            _m.len = nwords_py;
+            sot_msg_call(orch_ep_root, &_m);
+            _lbl_reply_py = _m.label;
+            sot_word_t rc_py = _lbl_reply_py;
             if (rc_py != 0) {
                 printf("[root] L11- · SPAWN failed (rc=%lu) ·  infra incomplete · diagnostic captured\n",
                        (unsigned long)rc_py);
@@ -2026,10 +2062,11 @@ int main(void)
 
             size_t nwords = sizeof(spawn_msg) / sizeof(sot_word_t);
             sot_word_t *src = (sot_word_t *)&spawn_msg;
-            for (size_t i = 0; i < nwords; ++i) sot_SetMR(i, src[i]);
-
-            sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            sot_Call(orch_ep_root, info);
+            sot_msg_init(&_m, 0);
+            for (size_t i = 0; i < nwords; ++i) sot_msg_set(&_m, i, (uint64_t)(src[i]));
+            _m.label = ORCH_OP_SPAWN;
+            _m.len = nwords;
+            sot_msg_call(orch_ep_root, &_m);
             printf("[root] L5 demo (cat /etc/os-release · Ubuntu) completed\n");
         }
 
@@ -2056,10 +2093,11 @@ int main(void)
 
             size_t nwords = sizeof(spawn_msg2) / sizeof(sot_word_t);
             sot_word_t *src = (sot_word_t *)&spawn_msg2;
-            for (size_t i = 0; i < nwords; ++i) sot_SetMR(i, src[i]);
-
-            sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            sot_Call(orch_ep_root, info);
+            sot_msg_init(&_m, 0);
+            for (size_t i = 0; i < nwords; ++i) sot_msg_set(&_m, i, (uint64_t)(src[i]));
+            _m.label = ORCH_OP_SPAWN;
+            _m.len = nwords;
+            sot_msg_call(orch_ep_root, &_m);
             printf("[root] L3c demo (cat /proc/self/maps · Alpine) completed\n");
         }
 
@@ -2106,10 +2144,11 @@ int main(void)
 
             size_t nwords = sizeof(spawn_msg3) / sizeof(sot_word_t);
             sot_word_t *src = (sot_word_t *)&spawn_msg3;
-            for (size_t i = 0; i < nwords; ++i) sot_SetMR(i, src[i]);
-
-            sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
-            sot_Call(orch_ep_root, info);
+            sot_msg_init(&_m, 0);
+            for (size_t i = 0; i < nwords; ++i) sot_msg_set(&_m, i, (uint64_t)(src[i]));
+            _m.label = ORCH_OP_SPAWN;
+            _m.len = nwords;
+            sot_msg_call(orch_ep_root, &_m);
             printf("[root] A3-Z anomaly stress (60 echo writes · Tier 0) completed\n");
         }
 

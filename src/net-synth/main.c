@@ -22,6 +22,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <orch/proto.h>
 #include <net-synth/response_profiles.h>
 #include <net-synth/inbound_http.h>
@@ -474,10 +475,10 @@ int main(int argc, char *argv[]) {
          * SHELL_OUT pump run every iteration. Revert to blocking Recv when no
          * shell is live (the normal idle path). */
         int shell_live = (g_bytepipe3_ready && synth_shell_any_live());
-        sot_MessageInfo_t info;
-        if (shell_live) { sot_word_t b = 0; info = sot_NBRecv(recv_ep, &b); }
-        else            { info = sot_Recv(recv_ep, NULL); }
-        sot_word_t op = sot_MessageInfo_get_label(info);
+        sot_msg_t in = {0};
+        if (shell_live) sot_msg_nbrecv(recv_ep, &in);
+        else            sot_msg_recv(recv_ep, &in);
+        sot_word_t op = (sot_word_t)in.label;
 
         /* orch pushed seed material.  Reading the words out of a message we
          * just received is safe — no IPC of our own, so no message-register
@@ -485,10 +486,10 @@ int main(int argc, char *argv[]) {
          * seeds the CSPRNG on a cold boot; the startup pull is refused because
          * root spawns us before orch's bootstrap has a pool. */
         if (op == ORCH_OP_ENTROPY_PUSH) {
-            if (sot_MessageInfo_get_length(info) >= ORCH_ENTROPY_WORDS) {
+            if (in.len >= ORCH_ENTROPY_WORDS) {
                 uint8_t seed[ORCH_ENTROPY_WORDS * sizeof(sot_word_t)];
                 for (int i = 0; i < ORCH_ENTROPY_WORDS; ++i) {
-                    sot_word_t w = sot_GetMR(i);
+                    sot_word_t w = sot_msg_get(&in, i);
                     memcpy(seed + (size_t)i * sizeof(w), &w, sizeof(w));
                 }
                 int was_ready = tls_rng_ready();
@@ -499,7 +500,7 @@ int main(int argc, char *argv[]) {
                 memset(seed, 0, sizeof(seed));
             } else {
                 printf("[synth-srv] entropy push too short (%lu words) · ignored\n",
-                       (unsigned long)sot_MessageInfo_get_length(info));
+                       (unsigned long)in.len);
             }
             continue;   /* no reply expected (NBSend) */
         }
@@ -507,10 +508,10 @@ int main(int argc, char *argv[]) {
         /* Time base for the HTTP `Date`.  Twin of the entropy push above: orch
          * sends, we read the words out of the message, no IPC of our own. */
         if (op == ORCH_OP_TIME_PUSH) {
-            if (sot_MessageInfo_get_length(info) >= ORCH_TIME_WORDS) {
-                uint64_t wall = (uint64_t)sot_GetMR(0);
-                uint64_t btsc = (uint64_t)sot_GetMR(1);
-                uint64_t hz   = (uint64_t)sot_GetMR(2);
+            if (in.len >= ORCH_TIME_WORDS) {
+                uint64_t wall = (uint64_t)sot_msg_get(&in, 0);
+                uint64_t btsc = (uint64_t)sot_msg_get(&in, 1);
+                uint64_t hz   = (uint64_t)sot_msg_get(&in, 2);
                 http_clock_set_base(wall, btsc, hz);
                 /* Logged ONCE.  orch retries the push because NBSend drops it
                  * when we are busy, so this handler runs several times per boot
@@ -530,16 +531,16 @@ int main(int argc, char *argv[]) {
                 }
             } else {
                 printf("[synth-srv] time push too short (%lu words) · ignored\n",
-                       (unsigned long)sot_MessageInfo_get_length(info));
+                       (unsigned long)in.len);
             }
             continue;   /* no reply expected (NBSend) */
         }
 
         if (op == ORCH_OP_SYNTH_REDIRECT) {
-            uint32_t pid        = (uint32_t)sot_GetMR(0);
-            uint32_t dst_ip_be  = (uint32_t)sot_GetMR(1);
-            uint16_t dst_port_be = (uint16_t)sot_GetMR(2);
-            uint32_t len        = (uint32_t)sot_GetMR(3);
+            uint32_t pid        = (uint32_t)sot_msg_get(&in, 0);
+            uint32_t dst_ip_be  = (uint32_t)sot_msg_get(&in, 1);
+            uint16_t dst_port_be = (uint16_t)sot_msg_get(&in, 2);
+            uint32_t len        = (uint32_t)sot_msg_get(&in, 3);
 
             /* -3--1 · drain the exact sent bytes from c2p (the doorbell's
              * `len` is now advisory; the ring cursor is authoritative). */
@@ -576,9 +577,7 @@ int main(int argc, char *argv[]) {
                     uint32_t pushed = bytepipe_push(p2c, c2p_rx, got);
                     printf("[synth-srv] p2c tx · pid=%u pushed=%u bytes (echo · >64 ok) · SOTNET·bytepipe OK\n",
                            pid, pushed);
-                    sot_NBSend(g_orch_callback_ep,
-                                sot_MessageInfo_new(ORCH_OP_SYNTH_RESPONSE,
-                                                     0, 0, 0));
+                    { sot_msg_t r; sot_msg_init(&r, ORCH_OP_SYNTH_RESPONSE); sot_msg_nbsend(g_orch_callback_ep, &r); }
                 } else if (g_bytepipe_ready && got > 0 && !tls_rng_ready()) {
                     /* Fail closed · the outbound Tier-2 TLS diversion keys a
                      * real session too.  Without hardware-backed entropy we
@@ -671,9 +670,7 @@ int main(int argc, char *argv[]) {
                     if (pushed) {
                         printf("[synth-srv] p2c tx · pid=%u pushed=%u bytes (tls)\n",
                                pid, pushed);
-                        sot_NBSend(g_orch_callback_ep,
-                                    sot_MessageInfo_new(ORCH_OP_SYNTH_RESPONSE,
-                                                         0, 0, 0));
+                        { sot_msg_t r; sot_msg_init(&r, ORCH_OP_SYNTH_RESPONSE); sot_msg_nbsend(g_orch_callback_ep, &r); }
                     }
                     unsigned stf = br_ssl_engine_current_state(eng);
                     if (!s->announced && (stf & BR_SSL_SENDAPP) &&
@@ -704,27 +701,25 @@ int main(int argc, char *argv[]) {
                                 p2c, (const uint8_t *)body, (uint32_t)body_len);
                             printf("[synth-srv] p2c tx · pid=%u pushed=%u bytes (response_profile)\n",
                                    pid, pushed);
-                            sot_NBSend(g_orch_callback_ep,
-                                        sot_MessageInfo_new(ORCH_OP_SYNTH_RESPONSE,
-                                                             0, 0, 0));
+                            { sot_msg_t r; sot_msg_init(&r, ORCH_OP_SYNTH_RESPONSE); sot_msg_nbsend(g_orch_callback_ep, &r); }
                         } else {
                             /* Fallback (channel off): pack <=64 B into MRs. */
                             if (body_len > 64) body_len = 64;
-                            sot_SetMR(0, (sot_word_t)pid);
-                            sot_SetMR(1, (sot_word_t)dst_ip_be);
-                            sot_SetMR(2, (sot_word_t)dst_port_be);
-                            sot_SetMR(3, (sot_word_t)body_len);
+                            sot_msg_t r;
+                            sot_msg_init(&r, ORCH_OP_SYNTH_RESPONSE);
+                            sot_msg_put(&r, (uint64_t)pid);
+                            sot_msg_put(&r, (uint64_t)dst_ip_be);
+                            sot_msg_put(&r, (uint64_t)dst_port_be);
+                            sot_msg_put(&r, (uint64_t)body_len);
                             size_t nwords = (body_len + 7) / 8;
                             for (size_t i = 0; i < nwords; ++i) {
                                 sot_word_t w = 0;
                                 size_t chunk = (body_len - i * 8 < 8)
                                                ? body_len - i * 8 : 8;
                                 memcpy(&w, body + i * 8, chunk);
-                                sot_SetMR(4 + i, w);
+                                sot_msg_put(&r, (uint64_t)w);
                             }
-                            sot_Call(g_orch_callback_ep,
-                                      sot_MessageInfo_new(ORCH_OP_SYNTH_RESPONSE,
-                                                           0, 0, 4 + nwords));
+                            sot_msg_call(g_orch_callback_ep, &r);
                             printf("[synth-srv] Phase 3-C · response IPC sent to orch · pid=%u body_len=%zu\n",
                                    pid, body_len);
                         }
@@ -1105,9 +1100,9 @@ int main(int argc, char *argv[]) {
                 }
             }
         } else if (op == ORCH_OP_SYNTH_INSTALL) {
-            uint32_t dst_ip_be   = (uint32_t)sot_GetMR(0);
-            uint16_t dst_port_be = (uint16_t)sot_GetMR(1);
-            response_profile_kind_t kind  = (response_profile_kind_t)sot_GetMR(2);
+            uint32_t dst_ip_be   = (uint32_t)sot_msg_get(&in, 0);
+            uint16_t dst_port_be = (uint16_t)sot_msg_get(&in, 1);
+            response_profile_kind_t kind  = (response_profile_kind_t)sot_msg_get(&in, 2);
             int rc = response_profile_install(dst_ip_be, dst_port_be, kind);
             printf("[synth-srv] install · dst=%u.%u.%u.%u:%u kind=%d rc=%d\n",
                    dst_ip_be & 0xFF, (dst_ip_be >> 8) & 0xFF,
@@ -1125,7 +1120,7 @@ int main(int argc, char *argv[]) {
          * harmless pattern; only the new inbound op is guarded here to avoid the
          * per-segment waste.) */
         if (op != ORCH_OP_SYNTH_INBOUND && !shell_live)
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            { sot_msg_t r; sot_msg_init(&r, 0); sot_msg_reply(&r); }
         /* SSH shell busy-poll: cooperative yield so we re-drain in_c2p + pump
          * SHELL_OUT promptly without burning the CPU. (NBRecv above won't block.) */
         if (shell_live) sot_Yield();

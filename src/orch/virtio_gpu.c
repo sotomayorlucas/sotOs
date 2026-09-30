@@ -1,6 +1,7 @@
 #include <orch/virtio_gpu.h>
 #include <sotfs/virtio_modern.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <vka/vka.h>
 #include <vka/object.h>
 #include <vka/capops.h>          /* v2.6 · vka_cnode_copy (export scanout to the compositor) */
@@ -350,14 +351,16 @@ uintptr_t gpu_send_to_compositor(sot_cap_t wl_ep, int *w, int *h, int *stride)
         vka_cspace_make_path(vka, g_fb_caps[i], &src);
         if (vka_cspace_alloc_path(vka, &dst)) { printf("[gpu] send cspace_alloc fail @%d\n", i); return 0; }
         if (vka_cnode_copy(&dst, &src, sot_AllRights)) { printf("[gpu] send cnode_copy fail @%d\n", i); return 0; }
-        sot_SetMR(0, WL_CTL_SCANOUT);
-        sot_SetMR(1, (sot_word_t)i);
-        sot_SetMR(2, (sot_word_t)g_fb_pages);
-        sot_SetCap(0, dst.capPtr);
-        sot_MessageInfo_t r = sot_Call(wl_ep, sot_MessageInfo_new(0, 0, 1, 3));
-        sot_word_t st  = sot_MessageInfo_get_label(r);
-        sot_word_t rw  = sot_MessageInfo_get_length(r);
-        uintptr_t got = rw >= 1 ? (uintptr_t)sot_GetMR(0) : 0;
+        sot_msg_t m;
+        sot_msg_init(&m, 0);
+        sot_msg_put(&m, WL_CTL_SCANOUT);
+        sot_msg_put(&m, (uint64_t)i);
+        sot_msg_put(&m, (uint64_t)g_fb_pages);
+        sot_msg_add_cap(&m, dst.capPtr);
+        sot_msg_call(wl_ep, &m);
+        sot_word_t st  = (sot_word_t)m.label;
+        sot_word_t rw  = (sot_word_t)m.len;
+        uintptr_t got = rw >= 1 ? (uintptr_t)sot_msg_get(&m, 0) : 0;
         uintptr_t want = WL_SCANOUT_VA + (uintptr_t)i * 0x1000;
         /* Checked, not trusted · see the same guard in orch/shm_pool.c. */
         if (st != 0 || rw != WL_CTL_REPLY_WORDS || got != want) {

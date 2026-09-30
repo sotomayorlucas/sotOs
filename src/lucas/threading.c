@@ -31,6 +31,7 @@
 #include <lucas/clock.h>
 #include <orch/sotbox.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <sotutils/api.h>
 #include <sotutils/mapping.h>
 #include <vka/object.h>
@@ -123,6 +124,7 @@ static int futex_wake_slot(lucas_state_t *st, int i) {
  * rip/rcx/r11 fixup, the state-machine reset) are exactly the parts that must
  * not be written twice. */
 static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc) {
+    sot_msg_t _m = {0};
     if (!st->futex_waiters[i].in_use) return 0;
 
     sot_cap_t cap = st->futex_waiters[i].reply_cap;
@@ -205,7 +207,10 @@ static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc) {
     CAPTRACE(cap, "futex_wake_slot/Send");
     /* Teorema 1a · el chequeo va pegado al Send, sin nada en el medio. */
     SOTOS_ASSERT_CAP_LIVE(st, cap, "futex_wake_slot/Send");
-    sot_Send(cap, sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_send(cap, &_m);
 
     /* Free the cslot we minted for SaveCaller. */
     sotos_cap_release(st, cap, "futex_wake_slot/free");

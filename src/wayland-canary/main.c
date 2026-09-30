@@ -43,17 +43,17 @@ static struct wl_obj *obj_find(uint32_t id){
 
 /* Emit one wl_registry.global(name, interface, version) event into the reply
  * message registers starting at word index `mr`; return the next free index. */
-static size_t emit_global(size_t mr, uint32_t registry, const struct wl_global *g)
+static size_t emit_global(sot_msg_t *m, size_t mr, uint32_t registry, const struct wl_global *g)
 {
     uint32_t slen   = g->ifacelen;             /* string length incl NUL */
     uint32_t padded = (slen + 3u) & ~3u;
     uint32_t nstr   = padded / 4;
     uint32_t words  = 2 + 1 + 1 + nstr + 1;    /* hdr + name + strlen + string + version */
     uint32_t size   = words * 4;
-    sot_SetMR(mr + 0, (sot_word_t)registry);
-    sot_SetMR(mr + 1, ((sot_word_t)size << 16) | 0);   /* opcode 0 = wl_registry.global */
-    sot_SetMR(mr + 2, (sot_word_t)g->name);
-    sot_SetMR(mr + 3, (sot_word_t)slen);
+    sot_msg_set(m, (unsigned)(mr + 0), (uint64_t)registry);
+    sot_msg_set(m, (unsigned)(mr + 1), ((uint64_t)size << 16) | 0);   /* opcode 0 = wl_registry.global */
+    sot_msg_set(m, (unsigned)(mr + 2), (uint64_t)g->name);
+    sot_msg_set(m, (unsigned)(mr + 3), (uint64_t)slen);
     for (uint32_t w = 0; w < nstr; ++w) {
         uint32_t word = 0;
         for (uint32_t bi = 0; bi < 4; ++bi) {
@@ -61,16 +61,16 @@ static size_t emit_global(size_t mr, uint32_t registry, const struct wl_global *
             uint8_t  c   = (idx < slen) ? (uint8_t)g->iface[idx] : 0;
             word |= (uint32_t)c << (8 * bi);
         }
-        sot_SetMR(mr + 4 + w, (sot_word_t)word);
+        sot_msg_set(m, (unsigned)(mr + 4 + w), (uint64_t)word);
     }
-    sot_SetMR(mr + 4 + nstr, (sot_word_t)g->version);
+    sot_msg_set(m, (unsigned)(mr + 4 + nstr), (uint64_t)g->version);
     return mr + words;
 }
 
 int main(int argc, char *argv[])
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _len_info = 0;
     sot_cap_t listen_ep = SOTUTILS_INITIAL_EP_SLOT;
     if (argc > 1 && argv[1]) {
         sot_cap_t slot = (sot_cap_t)atol(argv[1]);
@@ -83,8 +83,7 @@ int main(int argc, char *argv[])
     uint32_t serial = 0;   /* monotonic · wl_callback.done serial source */
 
     while (1) {
-        sot_msg_recv(listen_ep, &_m);
-        _lbl_info = _m.label; _len_info = _m.len;
+        sot_msg_recv(listen_ep, &_m); _len_info = _m.len;
         sot_word_t len = _len_info;
 
         if (len < 2) {   /* min valid request = object id + header word */
@@ -124,11 +123,11 @@ int main(int argc, char *argv[])
             uint32_t registry = arg2;
             obj_add(registry, WL_REGISTRY);
             size_t mr = 0;
+            sot_msg_init(&_m, 0);
             for (size_t i = 0; i < N_GLOBALS; ++i)
-                mr = emit_global(mr, registry, &GLOBALS[i]);
+                mr = emit_global(&_m, mr, registry, &GLOBALS[i]);
             printf("[wl-canary] get_registry registry=%u · %u globals, %zu words\n",
                    registry, (unsigned)N_GLOBALS, mr);
-            sot_msg_init(&_m, 0);
             _m.label = 0;
             _m.len = mr;
             sot_msg_reply(&_m);

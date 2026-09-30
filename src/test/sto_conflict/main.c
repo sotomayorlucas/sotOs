@@ -23,14 +23,12 @@ static uint64_t do_call(sot_cap_t ep, uint64_t op,
                         uint64_t arg0, uint64_t arg1)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
-    sot_msg_init(&_m, 0);
+        sot_msg_init(&_m, 0);
     sot_msg_set(&_m, 0, (uint64_t)(arg0));
     sot_msg_set(&_m, 1, (uint64_t)(arg1));
     _m.label = op;
     _m.len = 2;
     sot_msg_call(ep, &_m);
-    _lbl_info = _m.label; _len_info = _m.len;
     return sot_msg_get(&_m, 0);
 }
 

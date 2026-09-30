@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* Python HTTPS and package scenarios. Scripts run in one interpreter to
  * avoid subprocess relay limits; their argv and environment are part of the gates. */
 #include <stdio.h>
@@ -11,6 +12,7 @@
 void
 orch_handle_egress_install(orch_demo_context_t *demo)
 {
+    sot_msg_t _m = {0};
 	printf("[egress-install] handler START\n");
 	g_egress_trusted_active =
 	    1; /* trusted egress · suppress anomaly EP (anti-deadlock) */
@@ -20,11 +22,16 @@ orch_handle_egress_install(orch_demo_context_t *demo)
 	if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
 		printf(
 		    "[egress-install] python3.12-static not found · ABORT\n");
-		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
-	sot_Reply(sot_MessageInfo_new(
-	    0, 0, 0, 0)); /* unblock sotShell · run below */
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m); /* unblock sotShell · run below */
 	if (demo->used[0]) {
 		printf("[egress-install] pool slot 0 busy · ABORT\n");
 		return;
@@ -86,6 +93,7 @@ orch_handle_egress_install(orch_demo_context_t *demo)
 void
 orch_handle_egress_python(orch_demo_context_t *demo)
 {
+    sot_msg_t _m = {0};
 	printf("[egress-python] handler START\n");
 	g_egress_trusted_active =
 	    1; /* trusted egress · suppress anomaly EP (anti-deadlock) */
@@ -94,11 +102,16 @@ orch_handle_egress_python(orch_demo_context_t *demo)
 	const char *src = "?";
 	if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
 		printf("[egress-python] python3.12-static not found · ABORT\n");
-		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
-	sot_Reply(sot_MessageInfo_new(
-	    0, 0, 0, 0)); /* unblock sotShell · run below */
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m); /* unblock sotShell · run below */
 	if (demo->used[0]) {
 		printf("[egress-python] pool slot 0 busy · ABORT\n");
 		return;
@@ -147,6 +160,7 @@ orch_handle_egress_python(orch_demo_context_t *demo)
 void
 orch_handle_egress_pip(orch_demo_context_t *demo)
 {
+    sot_msg_t _m = {0};
 	printf("[egress-pip] handler START\n");
 	g_egress_trusted_active =
 	    1; /* trusted egress · suppress anomaly EP (anti-deadlock) */
@@ -155,11 +169,16 @@ orch_handle_egress_pip(orch_demo_context_t *demo)
 	const char *src = "?";
 	if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
 		printf("[egress-pip] python3.12-static not found · ABORT\n");
-		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
-	sot_Reply(sot_MessageInfo_new(
-	    0, 0, 0, 0)); /* unblock sotShell · run below */
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m); /* unblock sotShell · run below */
 	if (demo->used[0]) {
 		printf("[egress-pip] pool slot 0 busy · ABORT\n");
 		return;
@@ -209,6 +228,7 @@ orch_handle_egress_pip(orch_demo_context_t *demo)
 void
 orch_handle_py_e2e(orch_demo_context_t *demo)
 {
+    sot_msg_t _m = {0};
 	printf("[py-e2e] handler START\n");
 	g_egress_trusted_active =
 	    1; /* trusted egress · suppress anomaly EP (anti-deadlock) */
@@ -217,11 +237,16 @@ orch_handle_py_e2e(orch_demo_context_t *demo)
 	const char *src = "?";
 	if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
 		printf("[py-e2e] python3.12-static not found · ABORT\n");
-		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
-	sot_Reply(sot_MessageInfo_new(
-	    0, 0, 0, 0)); /* unblock sotShell · run below */
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m); /* unblock sotShell · run below */
 	if (demo->used[0]) {
 		printf("[py-e2e] pool slot 0 busy · ABORT\n");
 		return;
@@ -277,6 +302,7 @@ orch_handle_py_e2e(orch_demo_context_t *demo)
 void
 orch_handle_egress_pipdeps(orch_demo_context_t *demo)
 {
+    sot_msg_t _m = {0};
 	printf("[egress-pipdeps] handler START\n");
 	g_egress_trusted_active =
 	    1; /* trusted egress · suppress anomaly EP (anti-deadlock) */
@@ -286,11 +312,16 @@ orch_handle_egress_pipdeps(orch_demo_context_t *demo)
 	if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
 		printf(
 		    "[egress-pipdeps] python3.12-static not found · ABORT\n");
-		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
-	sot_Reply(sot_MessageInfo_new(
-	    0, 0, 0, 0)); /* unblock sotShell · run below */
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m); /* unblock sotShell · run below */
 	if (demo->used[0]) {
 		printf("[egress-pipdeps] pool slot 0 busy · ABORT\n");
 		return;
@@ -340,6 +371,7 @@ orch_handle_egress_pipdeps(orch_demo_context_t *demo)
 void
 orch_handle_egress_pip_build(orch_demo_context_t *demo)
 {
+    sot_msg_t _m = {0};
 	printf("[egress-pipbuild] handler START\n");
 	g_egress_trusted_active =
 	    1; /* trusted egress · suppress anomaly EP (anti-deadlock) */
@@ -349,11 +381,16 @@ orch_handle_egress_pip_build(orch_demo_context_t *demo)
 	if (orch_program_load("python3.12-static", &elf, &sz, &src) != 0) {
 		printf(
 		    "[egress-pipbuild] python3.12-static not found · ABORT\n");
-		sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = 1;
+		_m.len = 0;
+		sot_msg_reply(&_m);
 		return;
 	}
-	sot_Reply(sot_MessageInfo_new(
-	    0, 0, 0, 0)); /* unblock sotShell · run below */
+	sot_msg_init(&_m, 0);
+	_m.label = 0;
+	_m.len = 0;
+	sot_msg_reply(&_m); /* unblock sotShell · run below */
 	if (demo->used[0]) {
 		printf("[egress-pipbuild] pool slot 0 busy · ABORT\n");
 		return;

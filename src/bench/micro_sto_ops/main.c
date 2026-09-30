@@ -23,15 +23,13 @@ static uint64_t call_op(uint64_t op, uint64_t a0, uint64_t a1, uint64_t a2,
                          int nargs)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
-    sot_msg_init(&_m, 0);
+        sot_msg_init(&_m, 0);
     if (nargs >= 1) sot_msg_set(&_m, 0, (uint64_t)(a0));
     if (nargs >= 2) sot_msg_set(&_m, 1, (uint64_t)(a1));
     if (nargs >= 3) sot_msg_set(&_m, 2, (uint64_t)(a2));
     _m.label = op;
     _m.len = nargs;
     sot_msg_call(g_session_ep, &_m);
-    _lbl_info = _m.label; _len_info = _m.len;
     return sot_msg_get(&_m, 0);
 }
 
@@ -212,8 +210,7 @@ static void measure_wrap(uint64_t *samples)
 static void measure_invoke(uint64_t *samples)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
-    bench_run_t run;
+        bench_run_t run;
     bench_run_init(&run, "invoke", samples, BENCH_MAX_SAMPLES);
     printf(",");
 
@@ -227,7 +224,6 @@ static void measure_invoke(uint64_t *samples)
     _m.label = STO_OP_WRAP;
     _m.len = 3;
     sot_msg_call(g_session_ep, &_m);
-    _lbl_info = _m.label; _len_info = _m.len;
     uint64_t wid = sot_msg_get(&_m, 1);
 
     for (int i = 0; i < BENCH_WARMUP_ITERATIONS; ++i) {
@@ -273,7 +269,7 @@ int main(int argc, char *argv[])
     /* Isolation · signal orch on the done EP (argv[2]) · see micro_baseline. */
     if (argc >= 3) {
         sot_cap_t done_ep = (sot_cap_t)strtoul(argv[2], NULL, 10);
-        if (done_ep) sot_Send(done_ep, sot_MessageInfo_new(0, 0, 0, 0));
+        if (done_ep) { sot_msg_t _d; sot_msg_init(&_d, 0); sot_msg_send(done_ep, &_d); }
     }
 
     while (1) sot_Yield();

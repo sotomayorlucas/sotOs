@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <sotutils/process.h> /* SOTUTILS_TCB_SLOT */
 #include <orch/proto.h>
 #include "parser.h"
@@ -138,6 +139,9 @@ run_command(sot_cap_t orch_ep, const char *line)
 int
 main(int argc, char *argv[])
 {
+    sot_msg_t _m = {0};
+    uint64_t _len_ni = 0;
+    uint64_t _lbl_qi = 0;
 	sot_cap_t orch_ep = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
 	if (!orch_ep) {
 		printf("[sotshell] FATAL · no orch EP cap provided\n");
@@ -163,9 +167,12 @@ main(int argc, char *argv[])
 	 * console. Serial operator mode skips the demo; headless mode runs it. */
 	int imode = 0;
 	{
-		sot_MessageInfo_t qi = sot_Call(orch_ep,
-		    sot_MessageInfo_new(ORCH_OP_QUERY_INTERACTIVE, 0, 0, 0));
-		imode = (int)sot_MessageInfo_get_label(qi);
+		sot_msg_init(&_m, 0);
+		_m.label = ORCH_OP_QUERY_INTERACTIVE;
+		_m.len = 0;
+		sot_msg_call(orch_ep, &_m);
+		_lbl_qi = _m.label;
+		imode = (int)_lbl_qi;
 		if (imode == 1) {
 			/* THE ADMINISTRATOR FIRST.  Before any shell the operator sees
 			 * THEIR console: login + deception panel (features, services,
@@ -307,10 +314,12 @@ main(int argc, char *argv[])
 		}
 		/* Sample the inbound watermark every 65,536 iterations. */
 		if ((iter++ & 0xFFFF) == 0) {
-			sot_MessageInfo_t ni = sot_Call(orch_ep,
-			    sot_MessageInfo_new(ORCH_OP_QUERY_NET, 0, 0, 0));
-			uint32_t net = (sot_MessageInfo_get_length(ni) >= 1)
-			    ? (uint32_t)sot_GetMR(0)
+			sot_msg_init(&_m, 0);
+			_m.label = ORCH_OP_QUERY_NET;
+			_m.len = 0;
+			sot_msg_call(orch_ep, &_m); _len_ni = _m.len;
+			uint32_t net = (_len_ni >= 1)
+			    ? (uint32_t)sot_msg_get(&_m, 0)
 			    : 0;
 			if (net != last_net) {
 				last_net = net;

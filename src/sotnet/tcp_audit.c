@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <sotnet/tcp_conn.h>
 #include <orch/proto.h>
 #include <sotguard/event.h>
@@ -46,6 +47,8 @@ static uint64_t g_sg_tcp_open_ts = 0;
 
 void tcp_audit_open(struct tcp_conn *conn)
 {
+    sot_msg_t _m = {0};
+    uint64_t _len_reply = 0;
     if (conn == NULL) {
         return;
     }
@@ -69,10 +72,12 @@ void tcp_audit_open(struct tcp_conn *conn)
         uint32_t ports_packed =
             ((uint32_t)rport_be << 16) | (uint32_t)lport_be;
 
-        sot_SetMR(0, (sot_word_t)conn->origin_pid);  /* -2: per-sotbox attribution */
-        sot_SetMR(1, ANOMALY_EV_TCP_OPEN);
-        sot_SetMR(2, (sot_word_t)conn->remote_ip_be);
-        sot_SetMR(3, (sot_word_t)ports_packed);
+        sot_msg_init(&_m, 0);
+
+        sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)conn->origin_pid));  /* -2: per-sotbox attribution */
+        sot_msg_set(&_m, 1, (uint64_t)(ANOMALY_EV_TCP_OPEN));
+        sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)conn->remote_ip_be));
+        sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)ports_packed));
 
         /* Synchronous · matches the graph_curvature / DNS anomaly events.
          * REPLY-DRIVEN promote: anomaly-ext returns the target tier in MR(0)
@@ -80,10 +85,11 @@ void tcp_audit_open(struct tcp_conn *conn)
          * — that re-entrant Call deadlocks when the connect originates inside
          * orch (e.g. a nested egress fault loop).  We apply the promotion here,
          * in the orch address space, with a plain function call. */
-        sot_MessageInfo_t reply = sot_Call(anomaly_ep,
-                  sot_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 4));
-        int promote_tier = (sot_MessageInfo_get_length(reply) > 0)
-                         ? (int)sot_GetMR(0) : 0;
+        _m.label = ORCH_OP_ANOMALY_EVENT;
+        _m.len = 4;
+        sot_msg_call(anomaly_ep, &_m); _len_reply = _m.len;
+        int promote_tier = (_len_reply > 0)
+                         ? (int)sot_msg_get(&_m, 0) : 0;
         if (promote_tier > 0 && conn->origin_pid >= 1) {
             extern void orch_anomaly_apply_promote(uint32_t pid, int tier);
             orch_anomaly_apply_promote((uint32_t)conn->origin_pid, promote_tier);

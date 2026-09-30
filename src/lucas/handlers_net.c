@@ -2626,14 +2626,15 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                                  req[1] & 0xFFFFu, nwords >= 3 ? req[2] : 0);
     }
 
+    sot_msg_t wm;
+    sot_msg_init(&wm, 0);
     for (size_t i = 0; i < nwords; ++i)
-        sot_SetMR(i, (sot_word_t)req[i]);
+        sot_msg_set(&wm, (unsigned)i, (uint64_t)req[i]);
     for (size_t i = 0; i < n_extra; ++i)
-        sot_SetMR(nwords + i, (sot_word_t)extra[i]);
-
-    sot_MessageInfo_t info  = sot_MessageInfo_new(0, 0, 0, nwords + n_extra);
-    sot_MessageInfo_t reply = sot_Call(st->fds[fd].wayland_route_ep, info);
-    sot_word_t status = sot_MessageInfo_get_label(reply);
+        sot_msg_set(&wm, (unsigned)(nwords + i), (uint64_t)extra[i]);
+    wm.len = nwords + n_extra;
+    sot_msg_call(st->fds[fd].wayland_route_ep, &wm);
+    sot_word_t status = (sot_word_t)wm.label;
     if (status != 0) {
         printf("[wayland] pid=%d write fd=%lu · compositor status=%lu -> error\n",
                st->synthetic_pid, (unsigned long)fd, (unsigned long)status);
@@ -2651,12 +2652,12 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
         extern void gpu_mark_dirty(void);
         gpu_mark_dirty();
     }
-    size_t rwords = (size_t)sot_MessageInfo_get_length(reply);
+    size_t rwords = (size_t)wm.len;
     if (rwords * 4 > sizeof(st->fds[fd].wl->rx))
         rwords = sizeof(st->fds[fd].wl->rx) / 4;   /* clamp · never overflow wl->rx */
 
     for (size_t i = 0; i < rwords; ++i) {
-        uint32_t w = (uint32_t)sot_GetMR(i);
+        uint32_t w = (uint32_t)sot_msg_get(&wm, (unsigned)i);
         memcpy(&st->fds[fd].wl->rx[i * 4], &w, 4);
     }
     st->fds[fd].wl->rx_len    = (uint16_t)(rwords * 4);

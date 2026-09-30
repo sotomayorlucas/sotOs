@@ -90,12 +90,11 @@ static int
 cmd_anomaly_log(sot_cap_t orch_ep)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _len_info = 0;
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_QUERY_ANOMALY_LOG;
 	_m.len = 0;
-	sot_msg_call(orch_ep, &_m);
-	_lbl_info = _m.label; _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
 
 	orch_anomaly_log_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
@@ -325,12 +324,11 @@ static int
 cmd_sottrace(sot_cap_t orch_ep)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _len_info = 0;
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_QUERY_TRACE_RING;
 	_m.len = 0;
-	sot_msg_call(orch_ep, &_m);
-	_lbl_info = _m.label; _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
 
 	orch_trace_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
@@ -472,12 +470,11 @@ static int
 cmd_incident(sot_cap_t orch_ep)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _len_info = 0;
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_QUERY_ANOMALY_LOG;
 	_m.len = 0;
-	sot_msg_call(orch_ep, &_m);
-	_lbl_info = _m.label; _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
 
 	orch_anomaly_log_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
@@ -546,7 +543,7 @@ static int
 cmd_dump_heap(sot_cap_t orch_ep, int pid, const char *out_path)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_dinfo = 0, _len_dinfo = 0;
+    uint64_t _len_dinfo = 0;
 	if (pid <= 0 || !out_path || !*out_path) {
 		printf("usage: dump-heap <pid> <out_path>\n");
 		return -1;
@@ -563,8 +560,7 @@ cmd_dump_heap(sot_cap_t orch_ep, int pid, const char *out_path)
 		sot_msg_set(&_m, i, (uint64_t)(dsrc[i]));
 	_m.label = ORCH_OP_DUMP_HEAP;
 	_m.len = dnwords;
-	sot_msg_call(orch_ep, &_m);
-	_lbl_dinfo = _m.label; _len_dinfo = _m.len;
+	sot_msg_call(orch_ep, &_m); _len_dinfo = _m.len;
 
 	orch_dump_heap_reply_t dreply;
 	memset(&dreply, 0, sizeof(dreply));
@@ -597,12 +593,11 @@ static int
 cmd_tpm_pcrs(sot_cap_t orch_ep)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _len_info = 0;
 	sot_msg_init(&_m, 0);
 	_m.label = ORCH_OP_TPM_PCRS;
 	_m.len = 0;
-	sot_msg_call(orch_ep, &_m);
-	_lbl_info = _m.label; _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
 
 	orch_tpm_pcrs_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
@@ -648,7 +643,7 @@ static int
 cmd_tpm_quote(sot_cap_t orch_ep, const char *nonce_hex)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _len_info = 0;
 	/* Default nonce when caller passes NULL or empty string. */
 	if (!nonce_hex || !*nonce_hex) {
 		nonce_hex = "deadbeef";
@@ -696,8 +691,7 @@ cmd_tpm_quote(sot_cap_t orch_ep, const char *nonce_hex)
 	}
 	_m.label = ORCH_OP_TPM_QUOTE;
 	_m.len = 1 + nonce_words;
-	sot_msg_call(orch_ep, &_m);
-	_lbl_info = _m.label; _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
 
 	orch_tpm_quote_reply_t reply;
 	memset(&reply, 0, sizeof(reply));

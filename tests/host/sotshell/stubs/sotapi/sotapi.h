@@ -36,4 +36,15 @@ void sot_SetMR(int index, sot_word_t value);
 sot_MessageInfo_t sot_Call(sot_cap_t ep, sot_MessageInfo_t info);
 sot_X86_IOPort_In8_t sot_X86_IOPort_In8(sot_cap_t cap, uint16_t port);
 void sot_Yield(void);
+
+/* what sot/ipc.h needs (declared only: tests that do not send never reference them) */
+static inline sot_word_t sot_MessageInfo_get_extraCaps(sot_MessageInfo_t info) { (void)info; return 0; }
+static inline void sot_SetCap(int index, sot_cap_t cap) { (void)index; (void)cap; }
+void sot_Send(sot_cap_t endpoint, sot_MessageInfo_t info);
+void sot_NBSend(sot_cap_t endpoint, sot_MessageInfo_t info);
+void sot_Reply(sot_MessageInfo_t info);
+sot_MessageInfo_t sot_Recv(sot_cap_t endpoint, sot_word_t *badge);
+sot_MessageInfo_t sot_NBRecv(sot_cap_t endpoint, sot_word_t *badge);
+sot_MessageInfo_t sot_Poll(sot_cap_t notification, sot_word_t *badge);
+sot_MessageInfo_t sot_ReplyRecv(sot_cap_t endpoint, sot_MessageInfo_t info, sot_word_t *badge);
 #endif

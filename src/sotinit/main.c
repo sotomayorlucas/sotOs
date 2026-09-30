@@ -53,8 +53,7 @@ extern sotinit_reply_t sotinit_handle_activate(const sotinit_request_t *req);
 
 int main(int argc, char *argv[]) {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
-    sot_cap_t listen_ep = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
+        sot_cap_t listen_ep = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
     g_procd_listen_ep   = (argc > 2) ? (sot_cap_t)atol(argv[2]) : 0;
     printf("[sotinit] alive · ep=%lu procd_ep=%lu\n",
            (unsigned long)listen_ep, (unsigned long)g_procd_listen_ep);
@@ -145,7 +144,6 @@ int main(int argc, char *argv[]) {
         sot_word_t badge = 0;
         sot_msg_recv(listen_ep, &_m);
         badge = (sot_word_t)_m.badge;
-        _lbl_info = _m.label; _len_info = _m.len;
         sot_word_t op = sot_msg_get(&_m, 0);
 
         sotinit_request_t req = {0};

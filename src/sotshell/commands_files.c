@@ -19,7 +19,7 @@ static int
 cmd_ls(sot_cap_t orch_ep, const char *path)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _len_info = 0;
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path ? path : "/tmp", ORCH_SOTFS_PATH_MAX - 1);
@@ -31,8 +31,7 @@ cmd_ls(sot_cap_t orch_ep, const char *path)
 		sot_msg_set(&_m, i, (uint64_t)(src[i]));
 	_m.label = ORCH_OP_SOTFS_LS;
 	_m.len = nwords;
-	sot_msg_call(orch_ep, &_m);
-	_lbl_info = _m.label; _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
 
 	orch_sotfs_ls_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
@@ -58,27 +57,31 @@ cmd_ls(sot_cap_t orch_ep, const char *path)
 static int
 cmd_cat(sot_cap_t orch_ep, const char *path)
 {
+    sot_msg_t _m = {0};
+    uint64_t _len_info = 0;
+    uint64_t _len_ri = 0;
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
 
 	size_t nwords = sizeof(req) / sizeof(sot_word_t);
 	sot_word_t *src = (sot_word_t *)&req;
+	sot_msg_init(&_m, 0);
 	for (size_t i = 0; i < nwords; ++i)
-		sot_SetMR(i, src[i]);
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
-	info = sot_Call(orch_ep, info);
+		sot_msg_set(&_m, i, (uint64_t)(src[i]));
+	_m.label = ORCH_OP_SOTFS_CAT;
+	_m.len = nwords;
+	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
 
 	orch_sotfs_cat_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t rlen = sot_MessageInfo_get_length(info);
+	size_t rlen = _len_info;
 	size_t rnwords = sizeof(reply) / sizeof(sot_word_t);
 	if (rlen > rnwords)
 		rlen = rnwords;
 	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
-		dst[i] = sot_GetMR(i);
+		dst[i] = sot_msg_get(&_m, i);
 
 	printf("sotos> cat %s\n", req.path);
 	if (reply.rc < 0) {
@@ -103,19 +106,21 @@ cmd_cat(sot_cap_t orch_ep, const char *path)
 		rreq.max = ORCH_SOTFS_READ_AT_CHUNK;
 		size_t nw = sizeof(rreq) / sizeof(sot_word_t);
 		sot_word_t *s2 = (sot_word_t *)&rreq;
+		sot_msg_init(&_m, 0);
 		for (size_t i = 0; i < nw; ++i)
-			sot_SetMR(i, s2[i]);
-		sot_MessageInfo_t ri = sot_Call(orch_ep,
-		    sot_MessageInfo_new(ORCH_OP_SOTFS_READ_AT, 0, 0, nw));
+			sot_msg_set(&_m, i, (uint64_t)(s2[i]));
+		_m.label = ORCH_OP_SOTFS_READ_AT;
+		_m.len = nw;
+		sot_msg_call(orch_ep, &_m); _len_ri = _m.len;
 		orch_sotfs_read_at_reply_t rrep;
 		memset(&rrep, 0, sizeof(rrep));
-		size_t rl = sot_MessageInfo_get_length(ri);
+		size_t rl = _len_ri;
 		size_t rn = sizeof(rrep) / sizeof(sot_word_t);
 		if (rl > rn)
 			rl = rn;
 		sot_word_t *d2 = (sot_word_t *)&rrep;
 		for (size_t i = 0; i < rl; ++i)
-			d2[i] = sot_GetMR(i);
+			d2[i] = sot_msg_get(&_m, i);
 		if (rrep.rc < 0 || rrep.len == 0)
 			break;
 		uint32_t got = rrep.len > ORCH_SOTFS_READ_AT_CHUNK
@@ -135,7 +140,7 @@ static int
 cmd_install(sot_cap_t orch_ep, const char *path, const char *content)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _lbl_info = 0;
 	orch_sotfs_install_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
@@ -153,7 +158,7 @@ cmd_install(sot_cap_t orch_ep, const char *path, const char *content)
 	_m.label = ORCH_OP_SOTFS_INSTALL;
 	_m.len = nwords;
 	sot_msg_call(orch_ep, &_m);
-	_lbl_info = _m.label; _len_info = _m.len;
+	_lbl_info = _m.label;
 
 	sot_word_t rc = _lbl_info;
 	if (rc == 0) {
@@ -172,7 +177,7 @@ static int
 cmd_bininstall(sot_cap_t orch_ep, const char *args)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _lbl_info = 0;
 	/* The destination defaults to the source name. */
 	char src[64] = {0};
 	char dest[64] = {0};
@@ -215,7 +220,7 @@ cmd_bininstall(sot_cap_t orch_ep, const char *args)
 	_m.label = ORCH_OP_RWBIN_INSTALL;
 	_m.len = nwords;
 	sot_msg_call(orch_ep, &_m);
-	_lbl_info = _m.label; _len_info = _m.len;
+	_lbl_info = _m.label;
 
 	sot_word_t rc = _lbl_info;
 	if (rc == 0) {
@@ -235,7 +240,7 @@ static int
 cmd_mkdir(sot_cap_t orch_ep, const char *path)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _lbl_info = 0;
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
@@ -248,7 +253,7 @@ cmd_mkdir(sot_cap_t orch_ep, const char *path)
 	_m.label = ORCH_OP_SOTFS_MKDIR;
 	_m.len = nwords;
 	sot_msg_call(orch_ep, &_m);
-	_lbl_info = _m.label; _len_info = _m.len;
+	_lbl_info = _m.label;
 
 	sot_word_t rc = _lbl_info;
 	if (rc == 0) {
@@ -265,7 +270,7 @@ static int
 cmd_rm(sot_cap_t orch_ep, const char *path)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _lbl_info = 0;
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
@@ -278,7 +283,7 @@ cmd_rm(sot_cap_t orch_ep, const char *path)
 	_m.label = ORCH_OP_SOTFS_RM;
 	_m.len = nwords;
 	sot_msg_call(orch_ep, &_m);
-	_lbl_info = _m.label; _len_info = _m.len;
+	_lbl_info = _m.label;
 
 	sot_word_t rc = _lbl_info;
 	if (rc == 0) {
@@ -295,7 +300,7 @@ static int
 cmd_tail(sot_cap_t orch_ep, const char *path)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _len_info = 0;
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
@@ -307,8 +312,7 @@ cmd_tail(sot_cap_t orch_ep, const char *path)
 		sot_msg_set(&_m, i, (uint64_t)(src[i]));
 	_m.label = ORCH_OP_SOTFS_CAT;
 	_m.len = nwords;
-	sot_msg_call(orch_ep, &_m);
-	_lbl_info = _m.label; _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
 
 	orch_sotfs_cat_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
@@ -357,7 +361,7 @@ static int
 cmd_grep(sot_cap_t orch_ep, const char *pattern, const char *path)
 {
     sot_msg_t _m = {0};
-    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _len_info = 0;
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path ? path : "", ORCH_SOTFS_PATH_MAX - 1);
@@ -369,8 +373,7 @@ cmd_grep(sot_cap_t orch_ep, const char *pattern, const char *path)
 		sot_msg_set(&_m, i, (uint64_t)(src[i]));
 	_m.label = ORCH_OP_SOTFS_CAT;
 	_m.len = nwords;
-	sot_msg_call(orch_ep, &_m);
-	_lbl_info = _m.label; _len_info = _m.len;
+	sot_msg_call(orch_ep, &_m); _len_info = _m.len;
 
 	orch_sotfs_cat_reply_t reply;
 	memset(&reply, 0, sizeof(reply));

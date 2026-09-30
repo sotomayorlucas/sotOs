@@ -12,6 +12,7 @@
 
 #include "../bench_common.h"
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -31,14 +32,16 @@ int main(int argc, char *argv[])
     bench_run_init(&run, "ipc_roundtrip_invalid", samples, BENCH_MAX_SAMPLES);
 
     for (int i = 0; i < BENCH_WARMUP_ITERATIONS; ++i) {
-        sot_MessageInfo_t info = sot_MessageInfo_new(BASELINE_INVALID_OP, 0, 0, 0);
-        sot_Call(session_ep, info);
+        sot_msg_t m;
+        sot_msg_init(&m, BASELINE_INVALID_OP);
+        sot_msg_call(session_ep, &m);
     }
 
     for (int i = 0; i < BENCH_MEASURE_ITERATIONS; ++i) {
         uint64_t t0 = bench_rdtscp();
-        sot_MessageInfo_t info = sot_MessageInfo_new(BASELINE_INVALID_OP, 0, 0, 0);
-        sot_Call(session_ep, info);
+        sot_msg_t m;
+        sot_msg_init(&m, BASELINE_INVALID_OP);
+        sot_msg_call(session_ep, &m);
         uint64_t t1 = bench_rdtscp();
         bench_run_record(&run, t1 - t0);
     }
@@ -58,7 +61,7 @@ int main(int argc, char *argv[])
      * and the next bench / demo resumes (this bench ran alone). */
     if (argc >= 3) {
         sot_cap_t done_ep = (sot_cap_t)strtoul(argv[2], NULL, 10);
-        if (done_ep) sot_Send(done_ep, sot_MessageInfo_new(0, 0, 0, 0));
+        if (done_ep) { sot_msg_t _d; sot_msg_init(&_d, 0); sot_msg_send(done_ep, &_d); }
     }
 
     while (1) sot_Yield();

@@ -44,6 +44,7 @@ static inline uint64_t fork_rdtsc(void) {
 #include <stdlib.h>   /* free() · reservation-node reclaim on teardown */
 #include <stdbool.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <sotutils/vspace.h>
 #include <sotutils/mapping.h>
 #include <sotutils/api.h>     /* WINE-M1 · api_make_guard_skip_word for the vfork TCB */
@@ -1420,6 +1421,7 @@ fail_child:
  * _exit).  Idempotent + a no-op for non-vfork children (vfork_parent_slot1==0)
  * so it is safe to call unconditionally from execve / exit / reap. */
 void sotbox_vfork_resume_parent(lucas_state_t *child) {
+    sot_msg_t _m = {0};
     if (!child || child->vfork_parent_slot1 == 0) return;
     int pslot = child->vfork_parent_slot1 - 1;
     child->vfork_parent_slot1 = 0;   /* idempotent — never resume twice */
@@ -1445,7 +1447,10 @@ void sotbox_vfork_resume_parent(lucas_state_t *child) {
     }
     if (!lucas_park_wake(parent, LUCAS_PARK_VFORK)) {
         SOTOS_ASSERT_CAP_LIVE(parent, parent->waiting_reply_cap, "vfork/wake Send");
-        sot_Send(parent->waiting_reply_cap, sot_MessageInfo_new(0, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 0;
+        _m.len = 0;
+        sot_msg_send(parent->waiting_reply_cap, &_m);
         sotbox_drop_waiting_reply_cap(parent);
     }
     sotbox_set_state(parent, SOTBOX_STATE_RUNNING);

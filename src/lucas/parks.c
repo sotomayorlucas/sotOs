@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /*
  * sotOs · registro de parks POR HILO.
  *
@@ -79,6 +80,7 @@ void lucas_park_clear(lucas_state_t *st, int idx)
  * la promesa de que esto no deberia pasar. */
 int lucas_park_wake(lucas_state_t *st, int kind)
 {
+    sot_msg_t _m = {0};
     int idx = lucas_park_find(st, kind);
     if (idx < 0) return 0;
     sot_cap_t rcap = st->parks[idx].reply_cap;
@@ -86,7 +88,10 @@ int lucas_park_wake(lucas_state_t *st, int kind)
         memset(&st->parks[idx], 0, sizeof(st->parks[idx]));
         return 0;
     }
-    sot_Send(rcap, sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_send(rcap, &_m);
     /* El campo compartido deja de nombrarla ANTES de liberar el cslot, para que
      * un sotbox_drop_waiting_reply_cap posterior no la libere de nuevo. */
     if (st->waiting_reply_cap == rcap) st->waiting_reply_cap = 0;
