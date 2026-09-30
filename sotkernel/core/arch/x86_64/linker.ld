@@ -1,28 +1,35 @@
-/* One image, identity mapped at 1 MiB.  Every section starts on a page so paging can give each its own
- * permissions (text R+X, rodata R, data and bss R+W, never W+X). */
+/* Two halves.  The boot code, the boot page tables and the boot stack live at 1 MiB and run where they are loaded (paging is
+ * off when they start).  Everything else is linked in the top 2 GiB (KVMA) and loaded right after them, so the CPU jumps up
+ * once the tables exist.  Every high section starts on a page so paging gives each its own permissions (text R+X, rodata R,
+ * data and bss R+W, never W+X). */
 ENTRY(_start32)
-PHDRS { boot PT_LOAD FLAGS(5); text PT_LOAD FLAGS(5); rodata PT_LOAD FLAGS(4); data PT_LOAD FLAGS(6); note PT_NOTE; }
+KVMA = 0xFFFFFFFF80000000;
+PHDRS { boot PT_LOAD FLAGS(7); text PT_LOAD FLAGS(5); rodata PT_LOAD FLAGS(4); data PT_LOAD FLAGS(6); note PT_NOTE; }
 SECTIONS
 {
 	. = 1M;
 	__boot_start = .;
 	.note.Xen : { *(.note.Xen) } :boot :note
 	.boot : { *(.boot) } :boot
+	.boot_data : { *(.boot_data) } :boot
 	. = ALIGN(4096);
+	.boot_bss : { *(.boot_bss) } :boot
+	. = ALIGN(4096);
+	__boot_end = .;
+	. += KVMA;
 	__text_start = .;
-	.text : { *(.text .text.*) } :text
+	.text : AT(ADDR(.text) - KVMA) { *(.text .text.*) } :text
 	. = ALIGN(4096);
 	__text_end = .;
 	__rodata_start = .;
-	.rodata : { *(.rodata .rodata.*) *(.tramp_blob) } :rodata
+	.rodata : AT(ADDR(.rodata) - KVMA) { *(.rodata .rodata.*) *(.tramp_blob) } :rodata
 	. = ALIGN(4096);
 	__rodata_end = .;
 	__data_start = .;
-	.boot_data : { *(.boot_data) } :data
-	.data : { *(.data .data.*) } :data
+	.data : AT(ADDR(.data) - KVMA) { *(.data .data.*) } :data
 	. = ALIGN(4096);
 	__bss_start = .;
-	.bss : { *(.bss .bss.*) *(COMMON) } :data
+	.bss : AT(ADDR(.bss) - KVMA) { *(.bss .bss.*) *(COMMON) } :data
 	. = ALIGN(4096);
 	__data_end = .;
 	__kernel_end = .;

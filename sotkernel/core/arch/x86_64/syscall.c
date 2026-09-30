@@ -9,6 +9,7 @@
 #include <sotk/abi.h>
 
 #include "cpu.h"
+#include "mem.h"
 #include "idt.h"
 #include "ipc.h"
 #include "objs.h"
@@ -52,12 +53,18 @@ console_capture_end(void)
 	return n;
 }
 
+struct uas *
+current_as(void)
+{
+	return (sched_active && sched_current->as != NULL) ? sched_current->as : cur_thread.as;
+}
+
 struct trapframe *
 syscall_dispatch(struct trapframe *tf)
 {
 	tf->err = 0;
 	if (cur_thread.portal != NULL && tf->rax >= PORTAL_MIN_NR &&
-	    (read_cr3() & 0x000FFFFFFFFFF000ULL) == (uint64_t)cur_thread.as->pml4) {
+	    (read_cr3() & 0x000FFFFFFFFFF000ULL) == v2p(cur_thread.as->pml4)) {
 		portal_migrate(tf);			/* the fast path: no lookup, no queue */
 		return tf;				/* rip is the dispatcher's entry: canonical by construction */
 	}

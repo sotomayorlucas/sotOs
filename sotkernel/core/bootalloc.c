@@ -1,4 +1,4 @@
-/* bootalloc.c -- see bootalloc.h.  Physical == virtual while it is used (identity map). */
+/* bootalloc.c -- see bootalloc.h.  Bounds are physical; the pointers it returns add BOOT_VIRT_OFFSET. */
 #include <stdint.h>
 
 #include "bootalloc.h"
@@ -29,7 +29,7 @@ boot_alloc(uint64_t size, uint64_t align)
 	KASSERT(!ck_add(start, size, &stop));
 	KASSERT(stop <= ba_end);
 	ba_cur = stop;
-	p = (uint8_t *)start;
+	p = (uint8_t *)(start + BOOT_VIRT_OFFSET);
 	for (uint64_t i = 0; i < size; i++)
 		p[i] = 0;
 	return p;

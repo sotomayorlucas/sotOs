@@ -55,6 +55,9 @@ static inline seL4_Word sotk_obj4(seL4_Word op, seL4_Word a, seL4_Word b, seL4_W
     return rax;
 }
 
+/* compat/src/sotk_invoke.c: turns a libsel4 invocation message into sotKernel calls; returns the reply's info */
+extern seL4_Word sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *mr0, seL4_Word *mr1, seL4_Word *mr2);
+
 static inline void x64_sys_send(seL4_Word sys, seL4_Word dest, seL4_Word info, seL4_Word msg0, seL4_Word msg1,
                                 seL4_Word msg2, LIBSEL4_UNUSED seL4_Word msg3)
 {
@@ -72,7 +75,7 @@ static inline void x64_sys_send_null(seL4_Word sys, seL4_Word dest, seL4_Word in
 {
     seL4_Word z = 0;
 
-    if (sys == seL4_SysSetTLSBase) {
+    if (sys == (seL4_Word)-30 /* seL4_SysSetTLSBase */) {
         sotk_obj4(32 /* SOT_OBJ_SET_TLS */, dest, 0, 0, 0);
         return;
     }
@@ -111,7 +114,11 @@ static inline void x64_sys_send_recv(seL4_Word sys, seL4_Word dest, seL4_Word *o
         return;
     }
     if (sys == seL4_SysCall) {
-        sotk_ipc(SOTK_SYS_CALL, dest, &info, in_out_mr0, in_out_mr1, in_out_mr2, seL4_Null);
+        seL4_Word rc = sotk_ipc(SOTK_SYS_CALL, dest, &info, in_out_mr0, in_out_mr1, in_out_mr2, seL4_Null);
+
+        if (rc == (seL4_Word) - 253) {		/* not an endpoint: a kernel object -- decode the invocation in user space */
+            info = sotk_invoke(dest, info, in_out_mr0, in_out_mr1, in_out_mr2);
+        }
     } else if (sys == seL4_SysReplyRecv) {
         seL4_Word m0 = *in_out_mr0, m1 = *in_out_mr1, m2 = *in_out_mr2, i2 = info, z = 0;
 

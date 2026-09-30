@@ -138,7 +138,7 @@ ipc_selftest(void)
 		uas_map(&ias, USER_BASE + 0x101000 + i * 0x1000ULL - 0x1000 + 0x1000 - 0x1000, (uint64_t)boot_alloc(4096, 4096),
 		    UP_R | UP_W);
 	for (unsigned i = 0; i < 8; i++)
-		uas_map(&ias, USER_BASE + 0x200000 + i * 0x1000ULL, (uint64_t)bench + i * 4096ULL, UP_R | UP_W);
+		uas_map(&ias, 0x8000200000ULL + i * 0x1000ULL, (uint64_t)bench + i * 4096ULL, UP_R | UP_W);
 
 	sched_init_once();
 	sched_start_timer();

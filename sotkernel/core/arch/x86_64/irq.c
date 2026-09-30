@@ -46,8 +46,7 @@ ioapic_ready(void)
 		return 1;
 	if (acpi_ioapic_addr == 0 || acpi_ioapic_gsi_base != 0 || apic_id() > 254)
 		return 0;			/* no I/O APIC, a second-tier layout, or an APIC id an RTE cannot address */
-	paging_map_mmio(acpi_ioapic_addr);
-	ioapic = (volatile uint32_t *)(uint64_t)acpi_ioapic_addr;
+	ioapic = paging_map_mmio(acpi_ioapic_addr);
 	ioapic_pins = ((io_read(1) >> 16) & 0xFF) + 1;
 	kprintf("irq: I/O APIC at %x with %u pins\n", acpi_ioapic_addr, ioapic_pins);
 	return 1;

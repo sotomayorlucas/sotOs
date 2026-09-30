@@ -19,7 +19,7 @@ prog_hello_end:
 
 	.globl	prog_peek_start, prog_peek_end		/* FAULT: read kernel memory (#PF) */
 prog_peek_start:
-	mov	rax, 0x100000
+	mov	rax, 0xFFFF800008000000		/* kernel memory (the direct map) */
 	mov	rax, [rax]
 	mov	eax, 2
 	xor	edi, edi
@@ -59,7 +59,7 @@ prog_ncrip_end:
 	.globl	prog_badptr_start, prog_badptr_end	/* hands the kernel hostile pointers: each must come back -EFAULT */
 prog_badptr_start:
 	mov	eax, 1				/* write(kernel address, 8) */
-	mov	edi, 0x100000
+	mov	rdi, 0xFFFF800008000000		/* kernel memory (the direct map) */
 	mov	esi, 8
 	syscall
 	mov	r12, rax

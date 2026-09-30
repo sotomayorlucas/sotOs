@@ -315,3 +315,13 @@ por `k_lookup` en cada uso.
   interrupt real del UART por el I/O APIC y la lectura del registro de capacidades del HPET.
 - Huecos: los mapeos de dispositivo sobreviven al borrado de su capability (sólo mueren con `UNMAP` o con el espacio);
   `IOPort`/`DevFrame` no son revocables; sin MSI; un solo I/O APIC; sin BKL en las llamadas de objetos.
+
+## Kernel en la mitad alta (2026-09-30)
+
+Linux linkea sus binarios en 0x400000: con el kernel identity-mapped en la mitad baja eso no cabía. Ahora la imagen está en los
+últimos 2 GiB (`KERNEL_VMA`), toda la RAM en el direct map (`PHYS_MAP`) y **toda la mitad baja es del usuario** (`USER_BASE`
+= 0x10000). El arranque (32→64 bits, tablas de arranque, pila) vive en 1 MiB y salta arriba (`linker.ld`, `entry.S`); la
+memoria del usuario ya no se toca con direcciones del usuario sino caminando sus tablas (`uas_copy`): un puntero mal jamás
+provoca un fallo en ring 0. Un hallazgo del cambio: los programas hostiles que "leían memoria del kernel" en 0x100000 ahora
+leen la mitad alta y fallan con #PF de protección (err=5). Todo el conjunto (300 comprobaciones desde ring 3, SMP, KVM y el
+soak de 10^6 kill/create) sigue verde.

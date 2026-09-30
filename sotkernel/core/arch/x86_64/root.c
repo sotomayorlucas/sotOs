@@ -9,6 +9,7 @@
 #include <sotk/abi.h>
 
 #include "cpu.h"
+#include "mem.h"
 #include "memmap.h"
 #include "objs.h"
 #include "percpu.h"
@@ -124,7 +125,7 @@ root_run(uint64_t ram_top)
 
 	KASSERT(nmodules > 0);
 	uas_init(&root_as);
-	if (elf_load_user((const uint8_t *)modules[0].base, modules[0].size, &root_as, &entry) != 0) {
+	if (elf_load_user(p2v(modules[0].base), modules[0].size, &root_as, &entry) != 0) {
 		kprintf("root: the boot module is not a loadable ELF64 executable: refused\n");
 		return;
 	}

@@ -429,6 +429,10 @@ ipc_syscall(struct trapframe *tf, struct tcb *cur)
 			cur->cs->slot[idx] = (struct cap_slot){ 0 };		/* a reply capability is used once */
 			return do_reply(tf, cur, ref);
 		}
+		if (c->type != CS_EP && c->type != CS_NONE) {
+			tf->rax = (uint64_t)-SOT_ENOTEP;	/* a kernel object: the caller's runtime decodes the invocation */
+			return tf;
+		}
 		if (c->type != CS_EP || (e = ep_of(c, 2)) == NULL) {
 			tf->rax = (uint64_t)EINVAL_;
 			return tf;

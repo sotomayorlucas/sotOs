@@ -56,6 +56,9 @@
 #define SOT_OBJ_SAVE_CALLER 31	/* rsi = dest slot: the reply to the last Call received, as a capability (Send on it answers once) */
 #define SOT_OBJ_SET_TLS	32	/* rsi = TLS base for the calling thread */
 #define SOT_OBJ_TCB_SUSPEND 33	/* rsi = tcb slot: stop the thread; a waiting call is cancelled and retried on resume */
+#define SOT_OBJ_VS_ALLOW_WX 34	/* rsi = VSpace slot, rdx = 0/1: may its mappings be writable and executable at once (a guest's space) */
+#define SOT_OBJ_IRQ_GET	35	/* rsi = IRQCtl slot, rdx = gsi | level << 8 | active_low << 9, r8 = dest slot: an unbound handler */
+#define SOT_OBJ_IRQ_SET	36	/* rsi = handler slot, rdx = notification slot (W): bind and unmask */
 #define SOT_OBJ_STAT	12	/* rax = number of live user threads (tests, accounting) */
 #define SOT_OBJ_INFO	10	/* rsi = slot: rax = type | rights << 8, rdx = size in bytes */
 
@@ -139,6 +142,7 @@ struct sot_regs {
 
 /* ---- errors (returned negated in rax) ---- */
 #define SOT_EPERM	1
+#define SOT_ENOTEP	253	/* Call/Send on a capability that is not an endpoint, notification or reply: a kernel-object invocation */
 #define SOT_ENOENT	2
 #define SOT_ENOMEM	12
 #define SOT_EEXIST	17

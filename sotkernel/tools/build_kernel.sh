@@ -7,11 +7,11 @@ cd "$(dirname "$0")/../core"
 OUT="${1:-/tmp/sotk.elf}"; shift || true
 OBJ=$(mktemp -d); trap 'rm -rf "$OBJ"' EXIT
 CF=(-target x86_64-unknown-none-elf -ffreestanding -fno-pic -fno-pie -mno-red-zone -mno-sse -mno-mmx -mno-avx
-    -mcmodel=kernel -I../include -fno-stack-protector -fno-builtin -Wall -Wextra -Werror -Wvla -Wframe-larger-than=1024 -O2 -I. -DMEM_PAGES=${SOTK_MEM_PAGES:-1024} -DMAX_CAPS=${SOTK_MAX_CAPS:-2048} -DARENA_MAX=${SOTK_ARENA_MAX:-64} -DMAX_SLEEP=16 "$@")
+    -mcmodel=kernel -I../include -fno-stack-protector -fno-builtin -Wall -Wextra -Werror -Wvla -Wframe-larger-than=1024 -O2 -I. -DMEM_PAGES=${SOTK_MEM_PAGES:-1024} -DMAX_CAPS=${SOTK_MAX_CAPS:-2048} -DARENA_MAX=${SOTK_ARENA_MAX:-64} -DMAX_SLEEP=16 -DBOOT_VIRT_OFFSET=0xFFFF800000000000ULL "$@")
 objs=()
 for f in arch/x86_64/entry.S arch/x86_64/isr.S arch/x86_64/main.c arch/x86_64/idt.c arch/x86_64/serial.c \
          arch/x86_64/panic.c string.c arch/x86_64/memmap.c arch/x86_64/paging.c arch/x86_64/tsc.c arch/x86_64/cpu.c arch/x86_64/acpi.c arch/x86_64/apic.c arch/x86_64/smp.c arch/x86_64/bkl.c arch/x86_64/smp_stress.c arch/x86_64/trampoline.S arch/x86_64/uspace.c arch/x86_64/syscall.c arch/x86_64/portal.c arch/x86_64/test_portal.c arch/x86_64/sched.c arch/x86_64/ipc.c arch/x86_64/test_sched.c arch/x86_64/test_ipc.c arch/x86_64/root.c arch/x86_64/objs.c arch/x86_64/irq.c arch/x86_64/user_prog.S arena.c kern.c kprintf.c bootalloc.c; do
     o="$OBJ/$(echo "$f" | tr / _).o"; clang "${CF[@]}" -c "$f" -o "$o"; objs+=("$o")
 done
-ld -T arch/x86_64/linker.ld -z max-page-size=4096 -nostdlib -static -o "$OUT" "${objs[@]}"
+ld --no-warn-rwx-segments -T arch/x86_64/linker.ld -z max-page-size=4096 -nostdlib -static -o "$OUT" "${objs[@]}"
 echo "built $OUT ($(stat -c %s "$OUT") bytes)"

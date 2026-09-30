@@ -343,8 +343,8 @@ __asm__(".text\n.global child_a_start\nchild_a_start:\n"
 	"movabs $0x8040000000,%rbx\n mov (%rbx),%rax\n2: jmp 2b\n.global child_b_end\nchild_b_end:\n");
 extern const uint8_t child_a_start[], child_a_end[], child_b_start[], child_b_end[];
 
-#define CHILD_CODE	0x0000008000100000ULL
-#define CHILD_STACK	0x0000008000200000ULL
+#define CHILD_CODE	0x0000000000400000ULL		/* where a Linux binary is linked: free now that the kernel is in the upper half */
+#define CHILD_STACK	0x00007FFFFFFDE000ULL
 
 /* slots base+0 cnode, +1 vspace, +2 tcb, +3 code frame, +4 stack frame; everything but the resume */
 static int64_t

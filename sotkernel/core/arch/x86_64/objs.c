@@ -23,6 +23,7 @@
 
 #include "cpu.h"
 #include "idt.h"
+#include "mem.h"
 #include "irq.h"
 #include "memmap.h"
 #include "ipc.h"
@@ -63,6 +64,7 @@ struct mrec {
 /* payload of a T_VSPACE object: page 0 is this header, page 1 the PML4, the rest the table pool */
 struct vsobj {
 	struct uas	as;
+	uint8_t		allow_wx;		/* set by the space's owner: mappings may be writable AND executable (seL4 semantics for a guest) */
 };
 
 /* payload of a T_TCB object (one page) */
@@ -81,7 +83,7 @@ _Static_assert(sizeof(struct cap_slot) == 32, "128 slots per page");
 
 static struct mrec mtab[MAX_MAP];
 static uint32_t mfree, hcid[MAP_HASH], hva[MAP_HASH];
-static uint64_t pool_phys;
+static uint64_t pool_virt, pool_paddr;		/* the pool's kernel address (direct map) and its physical address */
 /* Untyped budgets: an untyped capability names a budget, in pages; an arena created from it is charged to it and refunds it when
  * it is reaped.  The root task holds the whole pool; it splits budgets off for the processes it wants to limit. */
 #define MAX_UT		1024
@@ -100,10 +102,10 @@ obj_payload(uint64_t cid, unsigned type, unsigned rights)
 
 	if (c == NULL || o == NULL || o->k_type != type || (rights & ~(unsigned)c->kc_rights) != 0)
 		return NULL;
-	return (void *)(pool_phys + o->k_off);
+	return (void *)(pool_virt + o->k_off);
 }
 
-uint64_t obj_phys(void) { return pool_phys; }
+uint64_t obj_phys(void) { return pool_paddr; }
 struct cspace *obj_root_cspace(void) { return &root_cs; }
 
 void
@@ -111,7 +113,8 @@ obj_boot(void)
 {
 	KASSERT(!booted);
 	k_init(cpus_expected);
-	pool_phys = (uint64_t)boot_alloc((uint64_t)MEM_PAGES * PAGE, 4096);	/* zeroed, and the model starts 'D': conservative */
+	pool_virt = (uint64_t)boot_alloc((uint64_t)MEM_PAGES * PAGE, 4096);	/* zeroed, and the model starts 'D': conservative */
+	pool_paddr = v2p((void *)pool_virt);
 	memset(root_slots, 0, sizeof(root_slots));
 	memset(ut_tab, 0, sizeof(ut_tab));
 	ut_tab[0].used = 1;
@@ -199,6 +202,15 @@ cn_resolve(struct tcb *cur, uint64_t sl, unsigned need, struct cspace *tmp)
 	tmp->slot = pl;
 	tmp->n = (uint32_t)(o->k_size / sizeof(struct cap_slot));
 	return tmp;
+}
+
+static int
+vs_allows_wx(const struct uas *as)
+{
+	for (uint32_t id = 1; id <= kst.ks_narena; id++)		/* only VSpace objects can allow it; the static root space never does */
+		if ((uint64_t)as >= pool_virt + arena_tab[id].a_base && (uint64_t)as < pool_virt + arena_tab[id].a_end)
+			return ((const struct vsobj *)as)->allow_wx;
+	return 0;
 }
 
 /* The address space a slot names (SELF = the caller's own). */
@@ -360,7 +372,7 @@ slot_delete(struct cap_slot *s)
 		k_delete(s->cid);				/* children move to its parent (verified operation) */
 	} else if (s->type == CS_NONE || s->type == CS_UNTYPED) {
 		return -SOT_EINVAL;
-	} else if (s->type == CS_IRQ) {
+	} else if (s->type == CS_IRQ && s->cid != 0) {
 		irq_unbind(s->obj);			/* the line goes quiet with its owner */
 	}
 	*s = (struct cap_slot){ 0 };
@@ -512,12 +524,12 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		c = k_cap((uint64_t)cid);
 		KASSERT(c != NULL);
 #ifndef MUT_OBJ_NO_ZERO
-		memset((void *)(pool_phys + c->kc_h.h_off), 0, a3 * PAGE);	/* M2, for real */
+		memset((void *)(pool_virt + c->kc_h.h_off), 0, a3 * PAGE);	/* M2, for real */
 #endif
 		if (a2 == T_VSPACE) {
-			struct vsobj *v = (struct vsobj *)(pool_phys + c->kc_h.h_off);
+			struct vsobj *v = (struct vsobj *)(pool_virt + c->kc_h.h_off);
 
-			uas_init_pool(&v->as, pool_phys + c->kc_h.h_off + PAGE, a3 - 1);
+			uas_init_pool(&v->as, pool_virt + c->kc_h.h_off + PAGE, a3 - 1);
 		}
 		st = a2 == T_ENDPOINT ? CS_EP : a2 == T_NOTIFICATION ? CS_NF : CS_OBJ;
 		*d = (struct cap_slot){ .type = st, .obj = aid, .cid = (uint64_t)cid, .gen = (st == CS_EP || st == CS_NF) ? 1 : 0 };
@@ -638,12 +650,14 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 		if ((c = obj_cap(s)) == NULL || (o = k_lookup(s->cid)) == NULL || o->k_type != T_FRAME)
 			break;
-		if ((prot & UP_R) == 0 || (prot & ~(uint64_t)c->kc_rights) != 0 || ((prot & UP_W) && (prot & UP_X)))
-			break;			/* M3, and no more than the capability allows */
+		if ((prot & UP_R) == 0 || (prot & ~(uint64_t)c->kc_rights) != 0)
+			break;			/* no more than the capability allows */
 		size = o->k_size;
 		npages = size / PAGE;
 		if ((as = vs_resolve(cur, a4)) == NULL || (a2 & 0xFFF) || !user_range_ok(a2, size))
 			break;
+		if ((prot & UP_W) && (prot & UP_X) && !vs_allows_wx(as))
+			break;			/* M3: W^X, unless the space's owner said this space is a guest that needs RWX */
 		for (np = 0; np < npages; np++)
 			if (uas_pte(as, a2 + np * PAGE) & 1)
 				break;
@@ -655,11 +669,11 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			r = -SOT_ENOMEM;
 			break;
 		}
-		pa = pool_phys + o->k_off;
+		pa = pool_paddr + o->k_off;
 		k_enter_kernel(cpu, s->obj);
 		k_touch(s->cid);
 		for (np = 0; np < npages; np++)
-			if (uas_map(as, a2 + np * PAGE, pa + np * PAGE, (unsigned)prot) != 0)
+			if (uas_map(as, a2 + np * PAGE, pa + np * PAGE, (unsigned)prot | (((prot & UP_W) && (prot & UP_X)) ? UP_WX : 0)) != 0)
 				break;
 		if (np != npages) {		/* out of table pages: undo what was mapped, leave nothing half done */
 			while (np-- > 0)
@@ -829,8 +843,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		s = slot_at(cur, a1);
 		if ((ar = arena_of(s, &aid)) == NULL)
 			break;
-		lo = pool_phys + ar->a_base;
-		hi = pool_phys + ar->a_end;
+		lo = pool_virt + ar->a_base;
+		hi = pool_virt + ar->a_end;
 		/* M5: every thread that runs on something in this arena ends, and a thread cannot end itself this way */
 		for (uint32_t id = 0; id < MAX_THREADS; id++) {
 			struct tcb *t = sched_tcb(id);
@@ -862,7 +876,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 #else
 			if (o->k_type == T_CNODE) {
 #endif
-				struct cap_slot *sl = (struct cap_slot *)(pool_phys + o->k_off);
+				struct cap_slot *sl = (struct cap_slot *)(pool_virt + o->k_off);
 
 				for (uint64_t k = 0; k < o->k_size / sizeof(*sl); k++)
 					if (sl[k].type != CS_NONE && sl[k].type != CS_UNTYPED && sl[k].type != CS_ARENA)
@@ -888,7 +902,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		unmap_arena(aid);		/* M1: the arena's frames disappear from every address space */
 		for (struct kobj *o = k_obj_first(aid); o != NULL; o = k_obj_next(aid, o))
 			if (o->k_type == T_VSPACE)		/* ...and the mappings IN its address spaces are forgotten with them */
-				drop_space(&((struct vsobj *)(pool_phys + o->k_off))->as);
+				drop_space(&((struct vsobj *)(pool_virt + o->k_off))->as);
 		r = 0;
 		break;
 	}
@@ -980,7 +994,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		s = slot_at(cur, a1);
 		if (obj_cap(s) == NULL || (o = k_lookup(s->cid)) == NULL || o->k_type != T_FRAME)
 			break;
-		r = (int64_t)(pool_phys + o->k_off);	/* physical: the kernel is identity-mapped, and this is what a DMA engine needs */
+		r = (int64_t)(pool_paddr + o->k_off);	/* physical: the kernel is identity-mapped, and this is what a DMA engine needs */
 		break;
 	}
 	case SOT_OBJ_SET_IPCBUF:
@@ -1082,13 +1096,41 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 		if (rc != 0)
 			break;
-		*d = (struct cap_slot){ .type = CS_IRQ, .obj = gsi };
+		*d = (struct cap_slot){ .type = CS_IRQ, .obj = gsi, .cid = 1 };
+		r = 0;
+		break;
+	}
+	case SOT_OBJ_IRQ_GET:
+		s = slot_at(cur, a1);
+		d = slot_at(cur, a3);
+		if (s == NULL || s->type != CS_IRQCTL || !free_slot(d) || (a2 & 0xFF) >= IRQ_GSI_MAX)
+			break;
+		*d = (struct cap_slot){ .type = CS_IRQ, .obj = (uint32_t)(a2 & 0xFF), .gen = (uint32_t)((a2 >> 8) & 3), .cid = 0 };
+		r = 0;
+		break;
+	case SOT_OBJ_IRQ_SET: {
+		struct cap_slot *nf;
+		int rc;
+
+		s = slot_at(cur, a1);
+		nf = slot_at(cur, a2);
+		if (s == NULL || s->type != CS_IRQ || s->cid != 0 || nf == NULL || nf->type != CS_NF ||
+		    obj_payload(nf->cid, T_NOTIFICATION, 2) == NULL)
+			break;
+		rc = irq_bind(s->obj, s->gen & 1, (s->gen >> 1) & 1, nf->cid, nf->badge);
+		if (rc == -2) {
+			r = -SOT_EEXIST;
+			break;
+		}
+		if (rc != 0)
+			break;
+		s->cid = 1;
 		r = 0;
 		break;
 	}
 	case SOT_OBJ_IRQ_ACK:
 		s = slot_at(cur, a1);
-		if (s != NULL && s->type == CS_IRQ && irq_ack(s->obj) == 0)
+		if (s != NULL && s->type == CS_IRQ && s->cid != 0 && irq_ack(s->obj) == 0)
 			r = 0;
 		break;
 	case SOT_OBJ_SAVE_CALLER:			/* seL4 CNode_SaveCaller: keep the caller's reply for later, serve another meanwhile */
@@ -1106,6 +1148,15 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			r = 0;
 		}
 		break;
+	case SOT_OBJ_VS_ALLOW_WX: {
+		struct vsobj *v = slot_payload(slot_at(cur, a1), T_VSPACE, 2);
+
+		if (v != NULL) {
+			v->allow_wx = a2 != 0;
+			r = 0;
+		}
+		break;
+	}
 	case SOT_OBJ_STAT:
 		r = sched_user_threads();
 		break;

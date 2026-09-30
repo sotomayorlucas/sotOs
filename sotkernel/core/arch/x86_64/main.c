@@ -8,6 +8,7 @@
 #include "cpu.h"
 #include "apic.h"
 #include "idt.h"
+#include "mem.h"
 #include "percpu.h"
 #include "smp.h"
 #include "syscall.h"
@@ -122,7 +123,7 @@ user_selftest(void)
 void
 kmain(uint64_t start_info)
 {
-	uint64_t ka = ((uint64_t)__kernel_end + 4095) & ~4095ULL, top = 0;
+	uint64_t ka = (v2p(__kernel_end) + 4095) & ~4095ULL, top = 0;
 
 	serial_init();
 	kprintf("sotkernel F1 x86_64\n");

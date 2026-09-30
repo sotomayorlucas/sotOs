@@ -4,12 +4,13 @@
 
 #include <stdint.h>
 
-#define USER_BASE	0x0000008000000000ULL	/* PML4 slot 1: 512 GiB, far from the identity-mapped kernel */
+#define USER_BASE	0x0000000000010000ULL	/* the whole lower half is the user's (a null-pointer guard below this) */
 #define USER_TOP	0x00007FFFFFFFFFFFULL	/* last canonical lower-half address */
 
 #define UP_R	1u
 #define UP_W	2u
 #define UP_X	4u
+#define UP_WX	16u		/* the owner of this space allows writable+executable pages (a guest) */
 #define UP_DEV	8u		/* device memory: uncached (PCD|PWT) */
 
 struct uas {
@@ -29,6 +30,7 @@ void		uas_unmap(struct uas *, uint64_t va);	/* clear the leaf and flush it; the 
 uint64_t	uas_cr3(const struct uas *);		/* the bare PML4 physical address */
 void		uas_switch(struct uas *);		/* load it: with PCID and no flush after the first time */
 int		user_range_ok(uint64_t va, uint64_t len);	/* wholly inside [USER_BASE, USER_TOP], no overflow */
+struct uas	*current_as(void);			/* the space of the thread making the system call (syscall.c) */
 int		copy_from_user(void *dst, uint64_t user_src, uint64_t n);
 int		uas_copy(struct uas *, uint64_t va, void *buf, uint64_t n, int write);	/* another space's memory, through its tables: 0 or -1 */
 int		copy_to_user(uint64_t user_dst, const void *src, uint64_t n);

@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "cpu.h"
+#include "mem.h"
 #include "memmap.h"
 #include "paging.h"
 #include "../../bootalloc.h"
@@ -22,7 +23,6 @@
 #define HUGE_SZ		(2ULL << 20)
 
 extern char __text_start[], __text_end[], __rodata_start[], __rodata_end[], __data_start[], __data_end[];
-extern char __boot_start[];
 
 static uint64_t
 walk_level(const uint64_t *tab, unsigned level, uint64_t eff_w, uint64_t eff_nx, struct wx_report *r)
@@ -42,7 +42,7 @@ walk_level(const uint64_t *tab, unsigned level, uint64_t eff_w, uint64_t eff_nx,
 				bad++;
 			}
 		} else {
-			bad += walk_level((const uint64_t *)(e & ADDR_MASK), level - 1, w, nx, r);
+			bad += walk_level(p2v(e & ADDR_MASK), level - 1, w, nx, r);
 		}
 	}
 	return bad;
@@ -53,7 +53,7 @@ wx_audit(uint64_t cr3, struct wx_report *r)
 {
 	r->leaves = 0;
 	r->writable_exec = 0;
-	(void)walk_level((const uint64_t *)(cr3 & ADDR_MASK), 4, 1, 0, r);
+	(void)walk_level(p2v(cr3 & ADDR_MASK), 4, 1, 0, r);
 }
 
 static uint64_t *
@@ -62,26 +62,27 @@ table_below(uint64_t *tab, unsigned idx)
 	if (!(tab[idx] & P)) {
 		uint64_t *t = boot_alloc(PAGE_SZ, PAGE_SZ);
 
-		tab[idx] = (uint64_t)t | P | W;		/* upper levels grant; the leaf decides */
+		tab[idx] = v2p(t) | P | W;		/* upper levels grant; the leaf decides */
 	}
 	KASSERT(!(tab[idx] & PS));
-	return (uint64_t *)(tab[idx] & ADDR_MASK);
+	return p2v(tab[idx] & ADDR_MASK);
 }
 
+/* Map the page (or 2 MiB page) at virtual address `va` to physical `pa`. */
 static void
-map_page(uint64_t *pml4, uint64_t va, uint64_t flags, uint64_t huge)
+map_page(uint64_t *pml4, uint64_t va, uint64_t pa, uint64_t flags, uint64_t huge)
 {
 	uint64_t *pdpt = table_below(pml4, (va >> 39) & 511);
 	uint64_t *pd = table_below(pdpt, (va >> 30) & 511);
 
 	if (huge) {
 		KASSERT(!(pd[(va >> 21) & 511] & P));
-		pd[(va >> 21) & 511] = va | flags | P | PS;
+		pd[(va >> 21) & 511] = pa | flags | P | PS;
 	} else {
 		uint64_t *pt = table_below(pd, (va >> 21) & 511);
 
 		KASSERT(!(pt[(va >> 12) & 511] & P));
-		pt[(va >> 12) & 511] = va | flags | P;
+		pt[(va >> 12) & 511] = pa | flags | P;
 	}
 }
 
@@ -104,8 +105,14 @@ void
 paging_init(void)
 {
 	uint64_t *pml4 = boot_alloc(PAGE_SZ, PAGE_SZ);
-	uint64_t img_lo = (uint64_t)__boot_start, img_hi = ((uint64_t)__data_end + PAGE_SZ - 1) & ~(PAGE_SZ - 1);
+	uint64_t img_va = (uint64_t)__text_start, img_end = ((uint64_t)__data_end + PAGE_SZ - 1) & ~(PAGE_SZ - 1);
+	uint64_t img_lo = v2p(__text_start), img_hi = img_lo + (img_end - img_va);
 
+	/* the kernel image, at its own addresses, each section with its own permissions */
+	for (uint64_t va = img_va; va < img_end; va += PAGE_SZ)
+		map_page(pml4, va, va - KERNEL_VMA, image_flags(va), 0);
+
+	/* all RAM at PHYS_MAP, writable and never executable -- except the image's own pages, which have exactly one mapping */
 	for (unsigned i = 0; i < memmap_n; i++) {
 		uint64_t lo, hi;
 
@@ -115,32 +122,39 @@ paging_init(void)
 		hi = (memmap[i].base + memmap[i].size) & ~(PAGE_SZ - 1);
 		if (lo < 0x100000)
 			lo = 0x100000;			/* the first MiB stays unmapped: null and real-mode leftovers */
-		for (uint64_t va = lo; va < hi; ) {
-			uint64_t next = va + PAGE_SZ;
-			int in_image = va < img_hi && next > img_lo;
+		for (uint64_t pa = lo; pa < hi; ) {
+			uint64_t next = pa + PAGE_SZ;
+			int in_image = pa < img_hi && next > img_lo;
 
-			if (!in_image && (va & (HUGE_SZ - 1)) == 0 && va + HUGE_SZ <= hi &&
-			    !(va < img_hi && va + HUGE_SZ > img_lo)) {
-				map_page(pml4, va, W | NX, 1);
-				va += HUGE_SZ;
+			if (in_image) {
+				pa = next;
 				continue;
 			}
-			map_page(pml4, va, in_image ? image_flags(va) : (W | NX), 0);
-			va = next;
+			if ((pa & (HUGE_SZ - 1)) == 0 && pa + HUGE_SZ <= hi && !(pa < img_hi && pa + HUGE_SZ > img_lo)) {
+				map_page(pml4, PHYS_MAP + pa, pa, W | NX, 1);
+				pa += HUGE_SZ;
+				continue;
+			}
+			map_page(pml4, PHYS_MAP + pa, pa, W | NX, 0);
+			pa = next;
 		}
 	}
-	write_cr3((uint64_t)pml4);
+	write_cr3(v2p(pml4));
 }
 
-void
+/* One uncached, supervisor, NX page of device memory in the direct map; returns its virtual address.  The tables are shared by
+ * every address space (they share the upper half). */
+void *
 paging_map_mmio(uint64_t phys)
 {
-	uint64_t *pml4 = (uint64_t *)(read_cr3() & ADDR_MASK);
-	uint64_t *pdpt = table_below(pml4, (phys >> 39) & 511);
-	uint64_t *pd = table_below(pdpt, (phys >> 30) & 511);
-	uint64_t *pt = table_below(pd, (phys >> 21) & 511);
+	uint64_t *pml4 = p2v(read_cr3() & ADDR_MASK);
+	uint64_t va = PHYS_MAP + phys;
+	uint64_t *pdpt = table_below(pml4, (va >> 39) & 511);
+	uint64_t *pd = table_below(pdpt, (va >> 30) & 511);
+	uint64_t *pt = table_below(pd, (va >> 21) & 511);
 
 	KASSERT((phys & 0xFFF) == 0 && phys < 0x100000000ULL);
-	if (!(pt[(phys >> 12) & 511] & P))
-		pt[(phys >> 12) & 511] = phys | P | W | NX | (1ULL << 4) | (1ULL << 3);	/* PCD | PWT */
+	if (!(pt[(va >> 12) & 511] & P))
+		pt[(va >> 12) & 511] = phys | P | W | NX | (1ULL << 4) | (1ULL << 3);	/* PCD | PWT */
+	return (void *)va;
 }

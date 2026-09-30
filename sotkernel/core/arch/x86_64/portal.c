@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "cpu.h"
+#include "mem.h"
 #include "portal.h"
 #include "syscall.h"
 #include "../../kassert.h"
@@ -119,7 +120,7 @@ portal_mret(struct trapframe *tf)
 
 	/* only the dispatcher, from inside a migration, may return one */
 	if (t->portal == NULL || t->depth == 0 ||
-	    (read_cr3() & 0x000FFFFFFFFFF000ULL) != (uint64_t)t->portal->p_as->pml4) {
+	    (read_cr3() & 0x000FFFFFFFFFF000ULL) != v2p(t->portal->p_as->pml4)) {
 		tf->rax = (uint64_t)-1;			/* -EPERM */
 		return;
 	}

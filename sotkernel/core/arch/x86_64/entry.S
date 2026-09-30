@@ -25,10 +25,16 @@ _start32:
 	mov	esi, ebx			/* keep hvm_start_info across the switch */
 	mov	esp, offset boot_stack_top
 
-	/* identity map 4 GiB: pml4[0] -> pdpt, pdpt[i] -> pd[i], pd[i][j] = 2 MiB page */
+	/* Boot tables: the first 4 GiB by 2 MiB pages, seen three ways -- identity (this code runs there), at PHYS_MAP (the direct
+	 * map kmain uses from the start), and the first 2 GiB again at KVMA (where the kernel image is linked).
+	 * pml4[0] and pml4[256] -> pdpt; pml4[511] -> pdpt_hi, whose entries 510 and 511 point at pd[0] and pd[1]. */
 	mov	eax, offset pdpt
 	or	eax, 0x3			/* present | writable */
 	mov	[pml4], eax
+	mov	[pml4 + 256 * 8], eax
+	mov	eax, offset pdpt_hi
+	or	eax, 0x3
+	mov	[pml4 + 511 * 8], eax
 	xor	ecx, ecx
 1:	mov	eax, ecx
 	shl	eax, 12				/* pd[i] is 4096 bytes */
@@ -38,6 +44,12 @@ _start32:
 	inc	ecx
 	cmp	ecx, 4
 	jb	1b
+	mov	eax, offset pd
+	or	eax, 0x3
+	mov	[pdpt_hi + 510 * 8], eax
+	mov	eax, offset pd + 4096
+	or	eax, 0x3
+	mov	[pdpt_hi + 511 * 8], eax
 	xor	ecx, ecx			/* ecx = global 2 MiB page index, 0..2047 */
 2:	mov	eax, ecx
 	shl	eax, 21				/* physical address of the page */
@@ -72,15 +84,19 @@ long_entry:
 	xor	eax, eax
 	mov	fs, ax
 	mov	gs, ax
-	mov	rsp, offset boot_stack_top
-	mov	edi, esi			/* System V: arg0 = hvm_start_info (zero-extended) */
+	movabs	rax, offset long_high		/* up to the kernel's own addresses */
+	jmp	rax
+
+	.text
+long_high:
+	movabs	rsp, offset kboot_stack_top
+	mov	edi, esi			/* System V: arg0 = hvm_start_info (physical, zero-extended) */
 	xor	ebp, ebp
 	call	kmain
 3:	cli
 	hlt
 	jmp	3b
 
-	.text
 	.globl	call_on_stack
 /* void call_on_stack(uint64_t stack_top, void (*fn)(uint64_t), uint64_t arg): switch stacks and never return */
 call_on_stack:
@@ -102,12 +118,18 @@ gdt_desc:
 	.word	gdt_end - gdt - 1
 	.long	gdt
 
-	.section .bss
+	.section .boot_bss, "aw", @nobits
 	.balign 4096
 	.globl	pml4
 pml4:	.space	4096
 pdpt:	.space	4096
+pdpt_hi: .space	4096
 pd:	.space	4096 * 4
 	.balign 16
-	.space	16384
+	.space	4096
 boot_stack_top:
+
+	.section .bss
+	.balign 16
+	.space	16384
+kboot_stack_top:

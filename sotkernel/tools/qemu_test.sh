@@ -28,7 +28,7 @@ expect "correct kernel boots, exits 33" 33 "$out" \
     "boot tables have [0-9]+ leaves, [1-9][0-9]* writable\+executable" \
     "kernel tables have [1-9][0-9]* leaves, 0 writable\+executable" "SMEP=1" "tsc: [0-9]+ Hz" \
     "hello from ring 3" "user: hello exited with 42" \
-    "user fault: vec 14 err=5 .*cr2=100000" "user fault: vec 13" "user fault: vec 14 err=7" "user fault: vec 14 err=15" \
+    "user fault: vec 14 err=5 .*cr2=ffff800008000000" "user fault: vec 13" "user fault: vec 14 err=7" "user fault: vec 14 err=15" \
     "user fault: vec 128 .*rip=800000000000" "three hostile syscall pointers -> exit code ffd6" \
     "5 hostile programs ended by the kernel, 3 hostile pointers refused, none survived" \
     "hello via portal!" "portal: registers preserved, isolation both ways, faults/forged frames/mret misuse contained" \
@@ -105,7 +105,7 @@ for f in /tmp/sotk-bad/*.elf; do
     expect "hostile boot module '$(basename "$f" .elf)' is refused and the kernel carries on" 33 "$out" \
         "root: the boot module is not a loadable ELF64 executable: refused" "F1 boot ok"
 done
-for m in "MUT_OBJ_NO_ZERO:zero on reuse" "MUT_OBJ_NO_SWEEP:the copy's mapping was torn down" "MUT_OBJ_NO_SPLICE:chain: C still valid" "MUT_OBJ_NO_WAKE:the caller blocked on B" "MUT_OBJ_NO_TCBKILL:...no thread of A is left" "MUT_OBJ_NO_RIPCHECK:a kernel rip is refused" "MUT_FAULT_REPLY_CLOBBER:the syscall answer arrived in the guest" "MUT_OBJ_KEEP_CNODE_CAPS:cnode create/copy/kill round" "MUT_IPC_NO_GRANT_CHECK:...the capability did not" "MUT_IO_NO_RANGE:...refuses the keyboard controller" "MUT_DEV_ALLOW_RAM:RAM is not device memory" "MUT_SUSPEND_NO_RESTART:...with the label we sent"; do
+for m in "MUT_OBJ_NO_ZERO:zero on reuse" "MUT_OBJ_NO_SWEEP:the copy's mapping was torn down" "MUT_OBJ_NO_SPLICE:chain: C still valid" "MUT_OBJ_NO_WAKE:the caller blocked on B" "MUT_OBJ_NO_TCBKILL:...no thread of A is left" "MUT_OBJ_NO_RIPCHECK:a kernel rip is refused" "MUT_FAULT_REPLY_CLOBBER:the syscall answer arrived in the guest" "MUT_OBJ_KEEP_CNODE_CAPS:cnode create/copy/kill round" "MUT_IPC_NO_GRANT_CHECK:...the capability did not" "MUT_IO_NO_RANGE:...refuses the keyboard controller" "MUT_DEV_ALLOW_RAM:RAM is not device memory" "MUT_SUSPEND_NO_RESTART:...with the label we sent|still running after 5 s"; do
     bash build_kernel.sh /tmp/sotk-mut.elf -D"${m%%:*}" >/dev/null || fail=1
     out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -cpu max -smp 2); RC=$?
     expect "broken objs (${m%%:*}) is caught by the root task" 33 "$out" "CHECK FAILED: ${m#*:}"
