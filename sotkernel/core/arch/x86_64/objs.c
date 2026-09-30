@@ -454,6 +454,11 @@ tcb_resume(struct tcbobj *tb, unsigned cpu, uint32_t tcb_aid)
 	t->fault_badge = tb->fault_badge;
 	t->intercept = tb->intercept;
 	t->fmt = (tb->flags & 8) != 0;
+	if (tb->flags & 4) {			/* seL4_TCBFlag_compat32: a 32-bit thread */
+		t->compat32 = 1;
+		f->cs = 0x1B;
+		f->ss = 0x4B;
+	}
 	t->ipcbuf = tb->ipcbuf;
 	t->fs_base = tb->tls;
 	t->gs_base = tb->regs_valid ? tb->regs.gs_base : 0;
@@ -1133,6 +1138,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 #endif
 		f->rflags = rg.rflags;
+		f->err = 1;				/* written registers come back through iretq: SYSRET would overwrite rcx and r11 (seL4 forces the same) */
 		t->fs_base = rg.fs_base;
 		t->gs_base = rg.gs_base;
 		r = 0;
@@ -1154,6 +1160,9 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		if (live != NULL) {
 			live->intercept = tb->intercept;
 			live->fmt = (tb->flags & 8) != 0;
+			live->compat32 = (tb->flags & 4) != 0;
+			live->saved->cs = live->compat32 ? 0x1B : 0x2B;
+			live->saved->ss = live->compat32 ? 0x4B : 0x23;
 		}
 		r = (int64_t)tb->flags;
 		break;

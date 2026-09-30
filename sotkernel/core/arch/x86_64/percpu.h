@@ -30,7 +30,8 @@ struct percpu {
 	uint32_t	cpu_id;			/* dense index, BSP = 0 */
 	uint32_t	apic_id;
 	/* null, kcode 0x08, kdata 0x10, ucode32 0x18 (SYSRET layout), udata 0x20, ucode64 0x28, tss 0x30 (2 slots) */
-	uint64_t	gdt[8];
+	/* ...then fs 0x40 (a compat32 thread's TLS: base rewritten on every switch to it) and ds/ss 0x48 (flat 32-bit data) */
+	uint64_t	gdt[10];
 	struct tss	tss;
 	volatile uint64_t pend;			/* shootdown mailbox: bit i = arena i must be invalidated (I6: atomic, no lock) */
 	volatile uint32_t running;		/* arena this CPU currently runs "user" code of; 0 = none */

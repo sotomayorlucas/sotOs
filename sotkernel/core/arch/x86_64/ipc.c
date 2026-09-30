@@ -395,6 +395,9 @@ ipc_fault(struct trapframe *tf, struct tcb *cur, uint64_t kind, uint64_t a, uint
 			w[0] = tf->rip; w[1] = b; w[2] = (a >> 4) & 1; w[3] = a;
 			cur->fw[0] = SOT_INFO(5, 4, 0);
 		} else {				/* seL4_Fault_UserException: ip, sp, flags, number, code */
+#ifdef SOTK_TRACE_SYS
+			kprintf("exc t%u vec=%lu err=%lx ip=%lx sp=%lx\n", cur->id, (unsigned long)tf->vec, (unsigned long)a, (unsigned long)tf->rip, (unsigned long)tf->rsp);
+#endif
 			w[0] = tf->rip; w[1] = tf->rsp; w[2] = tf->rflags; w[3] = tf->vec; w[4] = a;
 			cur->fw[0] = SOT_INFO(3, 5, 0);
 		}

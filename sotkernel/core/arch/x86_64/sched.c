@@ -89,7 +89,7 @@ alloc_tcb(void)
 				for (unsigned k = 0; k < 512; k++)
 					pool[i].fpu[k] = fpu_clean[k];
 			pool[i].send_grant = 0;
-			pool[i].intercept = pool[i].faulted = pool[i].fmt = 0;
+			pool[i].intercept = pool[i].faulted = pool[i].fmt = pool[i].compat32 = 0;
 			return &pool[i];
 		}
 	panic("out of threads");
@@ -222,10 +222,16 @@ sched_switch(struct trapframe *cur)
 		pc->tss.rsp[0] = next->kstack_top;
 		if (!prev || prev->as != next->as)
 			uas_switch(next->as);
-		if (fsgsbase_enabled)
+		if (next->compat32) {			/* 32-bit code addresses fs through the GDT: the descriptor carries the thread's base */
+			uint64_t b = next->fs_base & 0xFFFFFFFFULL;
+
+			this_cpu()->gdt[8] = 0x00CFF20000000000ULL | 0xFFFF | ((b & 0xFFFFFF) << 16) | ((b >> 24) << 56);
+			__asm__ volatile("mov %0, %%ds\n\tmov %0, %%es\n\tmov %1, %%fs" :: "r"((uint16_t)0x4B), "r"((uint16_t)0x43));
+		} else if (fsgsbase_enabled) {
 			__asm__ volatile("wrfsbase %0" :: "r"(next->fs_base));
-		else
+		} else {
 			wrmsr(0xC0000100, next->fs_base);	/* IA32_FS_BASE */
+		}
 		wrmsr(0xC0000102, next->gs_base);
 	} else if (!prev->kernel) {
 		write_cr3(kernel_cr3);			/* back to the kernel's own tables for kernel threads */

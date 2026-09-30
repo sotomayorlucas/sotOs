@@ -118,7 +118,7 @@ set_gate(unsigned v, uint64_t handler, unsigned ist)
 	idt[v].off_lo = (uint16_t)handler;
 	idt[v].sel = KCODE;
 	idt[v].ist = (uint8_t)ist;
-	idt[v].attr = 0x8E;			/* present, DPL 0, interrupt gate */
+	idt[v].attr = v == 3 ? 0xEE : 0x8E;	/* present, interrupt gate; DPL 3 for #BP so `int3` from ring 3 is a breakpoint, not a #GP */
 	idt[v].off_mid = (uint16_t)(handler >> 16);
 	idt[v].off_hi = (uint32_t)(handler >> 32);
 	idt[v].zero = 0;
@@ -148,7 +148,9 @@ cpu_tables_init(struct percpu *pc)
 	pc->gdt[6] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40) |
 	    (((limit >> 16) & 0xF) << 48) | (((base >> 24) & 0xFF) << 56);
 	pc->gdt[7] = base >> 32;
-	dt.limit = sizeof(pc->gdt) - 1;			/* 8 entries */
+	pc->gdt[8] = 0x00CFF2000000FFFFULL;	/* 0x40 fs for a compat32 thread (base set per thread), DPL 3 */
+	pc->gdt[9] = 0x00CFF2000000FFFFULL;	/* 0x48 flat 32-bit expand-up data, DPL 3: ds/es/ss of compat32 code */
+	dt.limit = sizeof(pc->gdt) - 1;			/* 10 entries */
 	dt.base = (uint64_t)pc->gdt;
 	__asm__ volatile("lgdt %0" :: "m"(dt));
 	__asm__ volatile(
