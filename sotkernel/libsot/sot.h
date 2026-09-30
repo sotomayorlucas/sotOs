@@ -19,6 +19,24 @@ sot_syscall3(uint64_t nr, uint64_t a, uint64_t b, uint64_t c)
 	return r;
 }
 
+static inline int64_t
+sot_syscall5(uint64_t nr, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e)
+{
+	int64_t r;
+	register uint64_t r8 __asm__("r8") = d;
+	register uint64_t r9 __asm__("r9") = e;
+
+	__asm__ volatile("syscall" : "=a"(r) : "a"(nr), "D"(a), "S"(b), "d"(c), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
+	return r;
+}
+
+/* kernel objects: one call, the operation in the first argument (see SOT_OBJ_* in abi.h) */
+static inline int64_t
+sot_obj(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
+{
+	return sot_syscall5(SOT_SYS_OBJ, op, a, b, c, d);
+}
+
 static inline int64_t sot_write(const void *buf, size_t n) { return sot_syscall3(SOT_SYS_WRITE, (uint64_t)buf, n, 0); }
 static inline void sot_yield(void) { (void)sot_syscall3(SOT_SYS_YIELD, 0, 0, 0); }
 static inline void sot_sleep(uint64_t ticks) { (void)sot_syscall3(SOT_SYS_SLEEP, ticks, 0, 0); }

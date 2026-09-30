@@ -20,6 +20,8 @@ struct uas {
 /* A page is never writable AND executable: uas_map() panics instead of creating one. */
 void		uas_init(struct uas *);
 void		uas_map(struct uas *, uint64_t va, uint64_t pa, unsigned prot);
+uint64_t	uas_pte(const struct uas *, uint64_t va);	/* the leaf entry, 0 if any level is missing (allocates nothing) */
+void		uas_unmap(struct uas *, uint64_t va);	/* clear the leaf and flush it; the tables stay */
 uint64_t	uas_cr3(const struct uas *);		/* the bare PML4 physical address */
 void		uas_switch(struct uas *);		/* load it: with PCID and no flush after the first time */
 int		user_range_ok(uint64_t va, uint64_t len);	/* wholly inside [USER_BASE, USER_TOP], no overflow */

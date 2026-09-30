@@ -6,9 +6,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <sotk/abi.h>
+
 #include "cpu.h"
 #include "idt.h"
 #include "ipc.h"
+#include "objs.h"
 #include "portal.h"
 #include "sched.h"
 #include "smp.h"
@@ -60,6 +63,8 @@ syscall_dispatch(struct trapframe *tf)
 	}
 	if (sched_active && tf->rax >= SYS_CALL && tf->rax <= SYS_KILL)
 		return ipc_syscall(tf, sched_current);
+	if (sched_active && tf->rax == SOT_SYS_OBJ)
+		return obj_syscall(tf, sched_current);
 	switch (tf->rax) {
 	case SYS_WRITE: {
 		char buf[128];

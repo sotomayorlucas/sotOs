@@ -61,6 +61,42 @@ uas_map(struct uas *as, uint64_t va, uint64_t pa, unsigned prot)
 }
 
 uint64_t
+uas_pte(const struct uas *as, uint64_t va)
+{
+	const uint64_t *tab = as->pml4;
+
+	for (int shift = 39; shift >= 21; shift -= 9) {
+		uint64_t e = tab[(va >> shift) & 511];
+
+		if (!(e & P) || (e & (1ULL << 7)))
+			return 0;
+		tab = (const uint64_t *)(e & ADDR);
+	}
+	return tab[(va >> 12) & 511];
+}
+
+void
+uas_unmap(struct uas *as, uint64_t va)
+{
+	uint64_t *tab = as->pml4;
+
+	KASSERT(user_range_ok(va, 4096) && (va & 0xFFF) == 0);
+	for (int shift = 39; shift >= 21; shift -= 9) {
+		uint64_t e = tab[(va >> shift) & 511];
+
+		if (!(e & P))
+			return;
+		tab = (uint64_t *)(e & ADDR);
+	}
+	tab[(va >> 12) & 511] = 0;
+	/* Other PCIDs may cache it too, and this space may not be the one loaded: the next load of it must flush. */
+	as->flushed = 0;
+	__asm__ volatile("invlpg (%0)" :: "r"(va) : "memory");
+	if ((read_cr3() & ADDR) == (uint64_t)as->pml4)
+		uas_switch(as);				/* loaded now: reload with a flush (flushed == 0) */
+}
+
+uint64_t
 uas_cr3(const struct uas *as)
 {
 	return (uint64_t)as->pml4;

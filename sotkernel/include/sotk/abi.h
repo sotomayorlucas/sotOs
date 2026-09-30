@@ -21,10 +21,39 @@
 #define SOT_SYS_SIGNAL	11
 #define SOT_SYS_WAIT	12
 #define SOT_SYS_KILL	13
+#define SOT_SYS_OBJ	14	/* kernel objects: rdi = SOT_OBJ_* operation, rsi/rdx/r8/r9 = its arguments */
+
+/* ---- SOT_SYS_OBJ operations.  A "slot" is an index into the calling process's capability space. ---- */
+#define SOT_OBJ_ARENA	1	/* rsi = untyped slot, rdx = pages, r8 = dest slot: a new arena carved from the untyped */
+#define SOT_OBJ_RETYPE	2	/* rsi = arena slot, rdx = type, r8 = pages, r9 = dest slot: a zeroed object */
+#define SOT_OBJ_COPY	3	/* rsi = src slot, rdx = dest slot, r8 = rights mask: a derived capability */
+#define SOT_OBJ_DELETE	4	/* rsi = slot */
+#define SOT_OBJ_REVOKE	5	/* rsi = slot: delete every capability derived from it */
+#define SOT_OBJ_MAP	6	/* rsi = frame slot, rdx = va, r8 = rights (SOT_R/W/X) */
+#define SOT_OBJ_UNMAP	7	/* rsi = va */
+#define SOT_OBJ_KILL	8	/* rsi = arena slot: every object in it dies; its frames are unmapped everywhere */
+#define SOT_OBJ_REAP	9	/* rsi = arena slot: give the memory back (only after the kill was acknowledged) */
+#define SOT_OBJ_INFO	10	/* rsi = slot: rax = type | rights << 8, rdx = size in bytes */
+
+#define SOT_R		1
+#define SOT_W		2
+#define SOT_X		4
+
+/* object types (same numbers as the kernel's enum obj_type) */
+#define SOT_T_FRAME	1
+#define SOT_T_CNODE	2
+#define SOT_T_TCB	3
+#define SOT_T_ENDPOINT	4
+#define SOT_T_PORTAL	5
+#define SOT_T_NOTIFICATION 6
+
+#define SOT_ROOT_UNTYPED_SLOT 1	/* the root task's capability space starts with the untyped memory in this slot */
 
 /* ---- errors (returned negated in rax) ---- */
 #define SOT_EPERM	1
+#define SOT_ENOENT	2
 #define SOT_ENOMEM	12
+#define SOT_EEXIST	17
 #define SOT_EAGAIN	11
 #define SOT_EFAULT	14
 #define SOT_EINVAL	22

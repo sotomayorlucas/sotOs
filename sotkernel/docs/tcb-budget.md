@@ -243,3 +243,24 @@ los acks, retype sin la cota de `end`, `cap_valid` sin mirar el epoch) **no** se
    64 potencias de dos (`test_align_forms`), pero eso es un test, no una demostración.
 
 **Fuera de alcance:** `kern.c` (solo L1), todo `arch/` (L0), y la concurrencia.
+
+## C1 (primer corte): objetos del kernel sobre memoria real (`objs.c`, ~330 líneas)
+
+`SOT_SYS_OBJ` (14) expone el modelo verificado: `ARENA` (desde el untyped del root), `RETYPE` (sólo frames por ahora),
+`COPY` (`k_derive`), `DELETE`, `REVOKE`, `MAP`/`UNMAP`, `KILL`, `REAP`, `INFO`. El root task los ejercita desde ring 3
+con 46 comprobaciones hostiles (`root/root_main.c`); tres mutantes de `objs.c` (`MUT_OBJ_NO_ZERO`, `_NO_SWEEP`,
+`_NO_SPLICE`) deben ser atrapados por ese mismo programa.
+
+Reglas de la capa (M1..M4 en el encabezado de `objs.c`): un mapeo de usuario existe sólo mientras la capability que lo
+creó resuelve; todo retype entrega páginas realmente en cero; W^X se rechaza con `-EINVAL`; un slot se re-resuelve
+por `k_lookup` en cada uso.
+
+**Nivel de verificación**: L0 (prueba dirigida en QEMU con mutantes). `objs.c` NO está en el modelo L1/L2.
+**`DELETE` no es una operación del modelo verificado**: reparenta a mano a los hijos; falta agregar `k_delete` a
+`kern.c` + spec + CBMC.
+
+**Huecos conocidos de este corte**
+- Sólo `T_FRAME` tiene memoria real; endpoints/notificaciones/TCB siguen en pools estáticos (`ipc.c`, `sched.c`).
+- Las tablas de páginas siguen saliendo de `boot_alloc` (acotado por `MAX_MAP`=256 mapeos; agotarlo es un panic).
+- Sin BKL en estas llamadas (el scheduler es de una sola CPU); `uas_unmap` no hace shootdown a otras CPU.
+- No hay CNode: el cspace es un arreglo fijo de 64 slots por proceso; sin transferencia de capabilities por IPC.

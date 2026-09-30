@@ -10,6 +10,7 @@
 
 #include "cpu.h"
 #include "memmap.h"
+#include "objs.h"
 #include "percpu.h"
 #include "sched.h"
 #include "smp.h"
@@ -153,9 +154,11 @@ root_run(uint64_t ram_top)
 	}
 	uas_map(&root_as, SOT_BOOTINFO_VA, (uint64_t)bi, UP_R);
 
+	obj_boot();
 	sched_init_once();
 	sched_start_timer();
 	t = thread_create_user(&root_as, entry, SOT_ROOT_STACK_TOP - 8, 20);
+	t->cs = obj_root_cspace();
 	t->saved->rdi = SOT_BOOTINFO_VA;			/* argument 0: the boot info */
 	kprintf("root: module %lx (%lu bytes) loaded, entry %lx, starting\n", modules[0].base, modules[0].size, entry);
 	if (!sched_wait_all_user_until(5000))

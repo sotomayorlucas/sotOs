@@ -98,12 +98,17 @@ bash build_root.sh /tmp/sotk-root.elf >/dev/null || { echo "FAIL · build root t
 out=$(boot /tmp/sotk-good.elf -initrd /tmp/sotk-root.elf -cpu max -smp 2); RC=$?
 expect "root task: loaded from the boot module, sees the boot info, exits" 33 "$out" \
     "root: module .* loaded, entry 8000400000, starting" "root: hello from the root task; 0x00000000000000fb MiB" \
-    "0x0000000000000002 CPU\(s\)" "root: exited" "F1 boot ok"
+    "0x0000000000000002 CPU\(s\)" "root: kernel objects ok, 0x[0-9a-f]+ checks" "root: exited" "F1 boot ok"
 python3 make_bad_elfs.py /tmp/sotk-root.elf /tmp/sotk-bad >/dev/null || fail=1
 for f in /tmp/sotk-bad/*.elf; do
     out=$(boot /tmp/sotk-good.elf -initrd "$f" -cpu max); RC=$?
     expect "hostile boot module '$(basename "$f" .elf)' is refused and the kernel carries on" 33 "$out" \
         "root: the boot module is not a loadable ELF64 executable: refused" "F1 boot ok"
+done
+for m in "MUT_OBJ_NO_ZERO:zero on reuse" "MUT_OBJ_NO_SWEEP:the copy's mapping was torn down" "MUT_OBJ_NO_SPLICE:chain: C is gone"; do
+    bash build_kernel.sh /tmp/sotk-mut.elf -D"${m%%:*}" >/dev/null || fail=1
+    out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -cpu max -smp 2); RC=$?
+    expect "broken objs (${m%%:*}) is caught by the root task" 33 "$out" "CHECK FAILED: ${m#*:}"
 done
 bash build_kernel.sh /tmp/sotk-sipi.elf -DSELFTEST_BAD_SIPI >/dev/null || fail=1
 out=$(boot /tmp/sotk-sipi.elf -cpu max -smp 4); RC=$?

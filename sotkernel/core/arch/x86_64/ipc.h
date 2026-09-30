@@ -23,15 +23,16 @@
 
 #define MAX_EP		16
 #define MAX_NF		16
-#define CS_SLOTS	16
+#define CS_SLOTS	64
 
-enum cap_type { CS_NONE = 0, CS_EP, CS_NF, CS_THREAD };
+enum cap_type { CS_NONE = 0, CS_EP, CS_NF, CS_THREAD, CS_UNTYPED, CS_ARENA, CS_OBJ };
 
 struct cap_slot {
 	uint8_t		type;
 	uint32_t	obj;		/* endpoint / notification id, or thread id */
 	uint32_t	gen;		/* THREAD caps: the generation they name */
 	uint64_t	badge;
+	uint64_t	cid;		/* CS_OBJ: the kern.c capability id; CS_ARENA: the epoch the slot was made in */
 };
 
 struct cspace {
