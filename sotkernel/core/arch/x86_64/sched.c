@@ -245,6 +245,43 @@ sched_switch(struct trapframe *cur)
 #ifdef SOTK_TRACE_DUMP
 extern void ipc_dump(void);
 
+/* a statistical profiler: where was the CPU when the timer fired (thread, rip >> 4) */
+struct prof { uint64_t key; uint32_t n; };
+static struct prof profs[512];
+
+static void
+prof_hit(const struct trapframe *tf)
+{
+	uint64_t key = ((uint64_t)(sched_current != NULL ? sched_current->id : 99) << 56) ^ (tf->rip >> 4);
+	unsigned h = (unsigned)((key * 0x9E3779B97F4A7C15ULL) >> 55) & 511;
+
+	for (unsigned i = 0; i < 512; i++) {
+		struct prof *p = &profs[(h + i) & 511];
+
+		if (p->n == 0 || p->key == key) {
+			p->key = key;
+			p->n++;
+			return;
+		}
+	}
+}
+
+static void
+prof_dump(void)
+{
+	for (unsigned k = 0; k < 16; k++) {
+		unsigned best = 0;
+
+		for (unsigned i = 1; i < 512; i++)
+			if (profs[i].n > profs[best].n)
+				best = i;
+		if (profs[best].n == 0)
+			break;
+		kprintf("prof t%u rip=%lx n=%u\n", (unsigned)(profs[best].key >> 56), (unsigned long)((profs[best].key & 0x00FFFFFFFFFFFFFFULL) << 4), profs[best].n);
+		profs[best].n = 0;
+	}
+}
+
 static void
 sched_dump(void)
 {
@@ -278,6 +315,7 @@ sched_dump(void)
 		    (unsigned long)t->saved->rsi, (unsigned long)t->saved->rdi, (unsigned long)t->saved->rbp, (unsigned long)t->saved->rsp,
 		    code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7], (unsigned long)stk[0], (unsigned long)stk[1], (unsigned long)stk[2], (unsigned long)stk[3]);
 	}
+	prof_dump();
 	ipc_dump();
 }
 #endif
@@ -289,6 +327,7 @@ sched_trap(struct trapframe *tf)
 		sched_ticks++;
 		apic_eoi();
 #ifdef SOTK_TRACE_DUMP
+		prof_hit(tf);
 		if (sched_ticks % (SOTK_TRACE_DUMP * TICK_HZ) == 0)
 			sched_dump();
 #endif

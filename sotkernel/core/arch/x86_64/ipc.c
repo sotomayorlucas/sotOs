@@ -380,12 +380,19 @@ ipc_fault(struct trapframe *tf, struct tcb *cur, uint64_t kind, uint64_t a, uint
 		if (kind == 1) {
 			static unsigned nsys;
 
-			if (sched_ticks > SOTK_T0 && nsys++ < 3000)
+			if (sched_ticks > SOTK_T0 && (tf->rax == 7 ? nsys : nsys++) < 40000)
 			{
 				uint32_t pf[2] = { 0, 0 };
 
 				if (tf->rax == 7)
 					(void)uas_copy(cur->as, tf->rdi, pf, 8, 0);
+				if (tf->rax == 20 && tf->rdi == 2) {		/* writev(2, iov, n): show the first iovec's text */
+					uint64_t iov[2] = { 0, 0 };
+					char txt[81] = { 0 };
+
+					if (uas_copy(cur->as, tf->rsi, iov, 16, 0) == 0 && iov[1] > 0 && uas_copy(cur->as, iov[0], txt, iov[1] > 80 ? 80 : iov[1], 0) == 0)
+						kprintf("writev(2): %s\n", txt);
+				}
 				kprintf("sys t%u nr=%lu a=%lx %lx %lx pf=%x %x\n", cur->id, (unsigned long)tf->rax, (unsigned long)tf->rdi, (unsigned long)tf->rsi, (unsigned long)tf->rdx, pf[0], pf[1]);
 			}
 		}

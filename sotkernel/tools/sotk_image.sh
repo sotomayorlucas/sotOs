@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 B="${1:-build-sotk}"
 [ -d "$B/images" ] || { echo "no $B/images: build the SOTK user space first (see sotkernel/compat/README.md)" >&2; exit 1; }
-SOTK_MEM_PAGES="${SOTK_MEM_PAGES:-131072}" SOTK_MAX_CAPS="${SOTK_MAX_CAPS:-262144}" SOTK_ARENA_MAX="${SOTK_ARENA_MAX:-1024}" \
+SOTK_MEM_PAGES="${SOTK_MEM_PAGES:-524288}" SOTK_MAX_CAPS="${SOTK_MAX_CAPS:-262144}" SOTK_ARENA_MAX="${SOTK_ARENA_MAX:-1024}" \
 SOTK_EXTRA="-DROOT_WAIT_FOREVER ${SOTK_EXTRA:-}" SOTK_ROOT_SLOTS="${SOTK_ROOT_SLOTS:-131072}" bash sotkernel/tools/build_kernel.sh "$PWD/$B/images/kernel-x86_64-pc99" >/dev/null
 cp -f "$B/images/sotk-root.elf" "$B/images/sotOs-root-image-x86_64-pc99"
 ls -la "$B/images/"

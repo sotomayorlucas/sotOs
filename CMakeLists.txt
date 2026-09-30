@@ -97,7 +97,7 @@ if(SOTK)
     # ...and the kernel itself, under the name every gate boots (production table sizes: see sotkernel/tools/sotk_image.sh)
     add_custom_target(sotk_kernel_image ALL
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/images
-        COMMAND ${CMAKE_COMMAND} -E env SOTK_MEM_PAGES=131072 SOTK_MAX_CAPS=262144 SOTK_ARENA_MAX=1024 SOTK_ROOT_SLOTS=131072 SOTK_EXTRA=-DROOT_WAIT_FOREVER
+        COMMAND ${CMAKE_COMMAND} -E env SOTK_MEM_PAGES=524288 SOTK_MAX_CAPS=262144 SOTK_ARENA_MAX=1024 SOTK_ROOT_SLOTS=131072 SOTK_EXTRA=-DROOT_WAIT_FOREVER
                 bash ${CMAKE_SOURCE_DIR}/sotkernel/tools/build_kernel.sh ${CMAKE_BINARY_DIR}/images/kernel-x86_64-pc99
         VERBATIM)
 else()
