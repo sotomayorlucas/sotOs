@@ -3,10 +3,13 @@
  * NMI (2), #DF (8) and #MC (18) run on their own IST stacks so they work even when the kernel
  * stack is what went wrong.
  */
+#include <stddef.h>
 #include <stdint.h>
 
 #include "cpu.h"
 #include "idt.h"
+#include "ipc.h"
+#include "sched.h"
 #include "syscall.h"
 #include "percpu.h"
 #include "../../kassert.h"
@@ -78,8 +81,18 @@ trap_dispatch(struct trapframe *tf)
 	}
 	uint64_t cr2 = 0;
 
-	if (tf->cs & 3)
+	if (tf->cs & 3) {
+		struct trapframe *r = NULL;
+
+		if (sched_active && sched_current->fault_cid != 0) {
+			if (tf->vec == 14)
+				__asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+			r = ipc_fault(tf, sched_current, 2, tf->err, tf->vec == 14 ? cr2 : tf->rsp);
+		}
+		if (r != NULL)
+			return r;			/* the thread's own handler decides what a fault means */
 		user_fault(tf);			/* never returns: ring 3 cannot panic the kernel */
+	}
 	if (tf->vec == 14)
 		__asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
 	panic("exception %lu (%s) err=%lx rip=%lx cs=%lx rflags=%lx rsp=%lx cr2=%lx",

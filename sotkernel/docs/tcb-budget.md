@@ -280,3 +280,13 @@ por `k_lookup` en cada uso.
 - Verificación de esta capa: L0 (89 comprobaciones desde ring 3 y 5 mutantes de `objs.c` atrapados).
 - Sigue faltando: transferencia de capabilities y buffer de IPC, fault endpoints, registros de hilos ajenos, E/S,
   BKL en estas llamadas.
+
+## C3: fault endpoints y registros de hilos ajenos (lo que LucAs pide a seL4)
+
+- `TCB_START` acepta un endpoint de fallos y `INTERCEPT`: las excepciones de ring 3 del hilo (y, con `INTERCEPT`, todos
+  sus syscalls) se convierten en un `Call` al handler con (tipo|vector, rip, nº o error, rsp o cr2) y el badge de la
+  capability. El hilo espera; el handler lee/escribe sus registros (`REGS_READ/WRITE`, sólo si está parado en un fallo;
+  rip/rsp deben ser de usuario, rflags se sanea) y hace `Reply` para reanudarlo tal como dejó los registros.
+- Si el endpoint del handler muere, el hilo despierta con `-EPIPE` (syscall) o muere en su próximo fallo; si el handler
+  muere, ídem. Un hilo sin handler sigue muriendo como antes.
+- L0: 127 comprobaciones desde ring 3 en total; 7 mutantes de `objs.c`/`ipc.c` atrapados.

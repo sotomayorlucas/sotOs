@@ -307,19 +307,34 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		struct kobj *o;
 		struct tcb *t;
 		struct tref *ref;
+		struct cap_slot *fs;
 
 		s = slot_at(cur, a1);
 		if ((c = obj_cap(s)) == NULL || (o = k_lookup(s->cid)) == NULL || o->k_type != T_TCB || !(c->kc_rights & 2) ||
-		    cur->as == NULL || a4 == 0 || a4 > 20 || !user_range_ok(a2, 1) || !user_range_ok(a3, 1) || (a3 & 7))
+		    cur->as == NULL || !user_range_ok(a2, 1) || !user_range_ok(a3, 1) || (a3 & 7))
 			break;
 		ref = (struct tref *)(pool_phys + o->k_off);
+		if ((a4 & 0xFF) == 0 || (a4 & 0xFF) > 20 || (a4 >> 17) != 0)
+			break;
+		fs = slot_at(cur, (a4 >> SOT_START_FAULT_SHIFT) & 0xFF);
+		if ((a4 >> SOT_START_FAULT_SHIFT) & 0xFF) {		/* a fault endpoint: a live endpoint we may send to */
+			if (fs == NULL || fs->type != CS_EP || obj_payload(fs->cid, T_ENDPOINT, 2) == NULL)
+				break;
+		} else if (a4 & SOT_START_INTERCEPT) {
+			break;						/* intercepting with nobody to ask */
+		}
 		if (ref->gen != 0 && tref_get(*ref) != NULL) {
-			r = -SOT_EEXIST;		/* one thread per TCB object */
+			r = -SOT_EEXIST;
 			break;
 		}
 		k_enter_kernel(cpu, s->obj);
-		t = thread_create_user(cur->as, a2, a3, (unsigned)a4);
+		t = thread_create_user(cur->as, a2, a3, (unsigned)(a4 & 0xFF));
 		t->cs = cur->cs;
+		if ((a4 >> SOT_START_FAULT_SHIFT) & 0xFF) {
+			t->fault_cid = fs->cid;
+			t->fault_badge = fs->badge;
+			t->intercept = (a4 & SOT_START_INTERCEPT) != 0;
+		}
 		*ref = tref_of(t);
 		r = 0;
 		break;
@@ -363,6 +378,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			if (t->wait_kind == W_RECV || t->wait_kind == W_SEND || t->wait_kind == W_NOTIFY ||
 			    (t->wait_kind == W_CALL_REPLY && t->reply_from.gen == 0)) {
 #ifndef MUT_OBJ_NO_WAKE
+				t->faulted = 0;
 				t->saved->rax = (uint64_t)-SOT_EPIPE;
 				sched_wake(t);
 #endif
@@ -387,6 +403,47 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		*s = (struct cap_slot){ 0 };
 		r = 0;
 		break;
+	case SOT_OBJ_REGS_READ:
+	case SOT_OBJ_REGS_WRITE: {
+		struct kobj *o;
+		struct tcb *t;
+		struct sot_regs rg;
+		struct trapframe *f;
+
+		s = slot_at(cur, a1);
+		if ((c = obj_cap(s)) == NULL || (o = k_lookup(s->cid)) == NULL || o->k_type != T_TCB)
+			break;
+		t = tref_get(*(struct tref *)(pool_phys + o->k_off));
+		if (t == NULL || t == cur || !t->faulted || t->state != TS_BLOCKED) {
+			r = -SOT_EBUSY;			/* only a thread parked on its fault handler has registers to show */
+			break;
+		}
+		f = t->saved;
+		if (op == SOT_OBJ_REGS_READ) {
+			if (!(c->kc_rights & 1))
+				break;
+			rg = (struct sot_regs){ f->rax, f->rbx, f->rcx, f->rdx, f->rsi, f->rdi, f->rbp, f->r8, f->r9, f->r10, f->r11,
+			    f->r12, f->r13, f->r14, f->r15, f->rip, f->rsp, f->rflags };
+			r = copy_to_user(a2, &rg, sizeof(rg)) == 0 ? 0 : -SOT_EFAULT;
+			break;
+		}
+		if (!(c->kc_rights & 2))
+			break;
+		if (copy_from_user(&rg, a2, sizeof(rg)) != 0) {
+			r = -SOT_EFAULT;
+			break;
+		}
+#ifndef MUT_OBJ_NO_RIPCHECK
+		if (!user_range_ok(rg.rip, 1) || !user_range_ok(rg.rsp, 1))
+			break;
+#endif				/* never a kernel or non-canonical address into a user frame */
+		f->rax = rg.rax; f->rbx = rg.rbx; f->rcx = rg.rcx; f->rdx = rg.rdx; f->rsi = rg.rsi; f->rdi = rg.rdi;
+		f->rbp = rg.rbp; f->r8 = rg.r8; f->r9 = rg.r9; f->r10 = rg.r10; f->r11 = rg.r11; f->r12 = rg.r12;
+		f->r13 = rg.r13; f->r14 = rg.r14; f->r15 = rg.r15; f->rip = rg.rip; f->rsp = rg.rsp;
+		f->rflags = (rg.rflags & 0x8D5) | 0x202;
+		r = 0;
+		break;
+	}
 	case SOT_OBJ_STAT:
 		r = sched_user_threads();
 		break;

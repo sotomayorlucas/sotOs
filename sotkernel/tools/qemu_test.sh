@@ -105,7 +105,7 @@ for f in /tmp/sotk-bad/*.elf; do
     expect "hostile boot module '$(basename "$f" .elf)' is refused and the kernel carries on" 33 "$out" \
         "root: the boot module is not a loadable ELF64 executable: refused" "F1 boot ok"
 done
-for m in "MUT_OBJ_NO_ZERO:zero on reuse" "MUT_OBJ_NO_SWEEP:the copy's mapping was torn down" "MUT_OBJ_NO_SPLICE:chain: C is gone" "MUT_OBJ_NO_WAKE:the caller blocked on B" "MUT_OBJ_NO_TCBKILL:...no thread of A is left"; do
+for m in "MUT_OBJ_NO_ZERO:zero on reuse" "MUT_OBJ_NO_SWEEP:the copy's mapping was torn down" "MUT_OBJ_NO_SPLICE:chain: C is gone" "MUT_OBJ_NO_WAKE:the caller blocked on B" "MUT_OBJ_NO_TCBKILL:...no thread of A is left" "MUT_OBJ_NO_RIPCHECK:a kernel rip is refused" "MUT_FAULT_REPLY_CLOBBER:the syscall answer arrived in the guest"; do
     bash build_kernel.sh /tmp/sotk-mut.elf -D"${m%%:*}" >/dev/null || fail=1
     out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -cpu max -smp 2); RC=$?
     expect "broken objs (${m%%:*}) is caught by the root task" 33 "$out" "CHECK FAILED: ${m#*:}"

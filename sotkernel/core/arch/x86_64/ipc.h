@@ -39,6 +39,9 @@ struct cspace {
 	struct cap_slot slot[CS_SLOTS];
 };
 
+/* Fault delivery: kind 1 = syscall of an intercepted thread, 2 = exception.  NULL = the thread has no handler (or it is gone). */
+struct trapframe *ipc_fault(struct trapframe *, struct tcb *cur, uint64_t kind, uint64_t a, uint64_t b);
+
 void		*obj_payload(uint64_t cid, unsigned type, unsigned rights);	/* objs.c: NULL unless the capability resolves */
 void		ipc_reset(void);				/* forget every endpoint and notification (between scenarios) */
 struct trapframe *ipc_syscall(struct trapframe *, struct tcb *cur);	/* SYS_CALL .. SYS_KILL */

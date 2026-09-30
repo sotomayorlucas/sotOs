@@ -78,6 +78,8 @@ alloc_tcb(void)
 			pool[i].reply_to = (struct tref){ 0, 0 };
 			pool[i].reply_from = (struct tref){ 0, 0 };
 			pool[i].cs = NULL;
+			pool[i].fault_cid = pool[i].fault_badge = 0;
+			pool[i].intercept = pool[i].faulted = 0;
 			return &pool[i];
 		}
 	panic("out of threads");
@@ -292,6 +294,7 @@ thread_release(struct tcb *t)
 		    c->reply_from.gen == me.gen) {
 			c->saved->rax = (uint64_t)-32;	/* -EPIPE: the server is gone */
 			c->reply_from = (struct tref){ 0, 0 };
+			c->faulted = 0;
 			sched_wake(c);
 		}
 	}

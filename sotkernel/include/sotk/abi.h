@@ -34,8 +34,23 @@
 #define SOT_OBJ_KILL	8	/* rsi = arena slot: every object in it dies; its frames are unmapped everywhere */
 #define SOT_OBJ_REAP	9	/* rsi = arena slot: give the memory back (only after the kill was acknowledged) */
 #define SOT_OBJ_TCB_START 11	/* rsi = tcb slot, rdx = entry, r8 = stack top, r9 = priority: run a thread in the caller's space */
+#define SOT_OBJ_REGS_READ 13	/* rsi = tcb slot, rdx = struct sot_regs *: registers of a thread waiting for its fault handler */
+#define SOT_OBJ_REGS_WRITE 14	/* same, the other way; rip/rsp must stay in user space, rflags is sanitized */
 #define SOT_OBJ_STAT	12	/* rax = number of live user threads (tests, accounting) */
 #define SOT_OBJ_INFO	10	/* rsi = slot: rax = type | rights << 8, rdx = size in bytes */
+
+/* TCB_START's r9: priority | fault endpoint slot << 8 (0 = none) | SOT_START_INTERCEPT.  A fault (page fault, #GP, ...) or, with
+ * INTERCEPT, every syscall of the thread becomes a Call on that endpoint: label word 0 = kind | vector << 8 (kind 1 = syscall,
+ * 2 = exception), word 1 = rip, word 2 = syscall number or error code, word 3 = user rsp or cr2; the badge is the endpoint
+ * capability's.  The thread waits; the handler reads/writes its registers and Replies to resume it. */
+#define SOT_START_FAULT_SHIFT 8
+#define SOT_START_INTERCEPT (1ULL << 16)
+#define SOT_FAULT_SYSCALL 1
+#define SOT_FAULT_EXCEPTION 2
+
+struct sot_regs {
+	uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp, r8, r9, r10, r11, r12, r13, r14, r15, rip, rsp, rflags;
+};
 
 #define SOT_R		1
 #define SOT_W		2

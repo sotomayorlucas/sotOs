@@ -26,5 +26,6 @@ uint64_t	uas_cr3(const struct uas *);		/* the bare PML4 physical address */
 void		uas_switch(struct uas *);		/* load it: with PCID and no flush after the first time */
 int		user_range_ok(uint64_t va, uint64_t len);	/* wholly inside [USER_BASE, USER_TOP], no overflow */
 int		copy_from_user(void *dst, uint64_t user_src, uint64_t n);
+int		copy_to_user(uint64_t user_dst, const void *src, uint64_t n);
 
 #endif /* SOTK_USPACE_H */

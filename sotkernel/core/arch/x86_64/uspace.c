@@ -151,3 +151,21 @@ copy_from_user(void *dst, uint64_t user_src, uint64_t n)
 		__asm__ volatile(".byte 0x0f, 0x01, 0xca" ::: "memory");	/* clac */
 	return 0;
 }
+
+int
+copy_to_user(uint64_t user_dst, const void *src, uint64_t n)
+{
+	const uint8_t *sp = src;
+	volatile uint8_t *d = (volatile uint8_t *)user_dst;
+	int smap = (read_cr4() & CR4_SMAP) != 0;
+
+	if (!user_range_ok(user_dst, n))
+		return -1;
+	if (smap)
+		__asm__ volatile(".byte 0x0f, 0x01, 0xcb" ::: "memory");	/* stac */
+	for (uint64_t i = 0; i < n; i++)
+		d[i] = sp[i];
+	if (smap)
+		__asm__ volatile(".byte 0x0f, 0x01, 0xca" ::: "memory");	/* clac */
+	return 0;
+}

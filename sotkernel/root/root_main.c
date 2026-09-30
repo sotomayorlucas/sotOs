@@ -248,6 +248,83 @@ ipc_objects(void)
 	eq("reap A", sot_obj(SOT_OBJ_REAP, 20, 0, 0, 0), 0);
 }
 
+/* ---- fault endpoints: a guest whose syscalls and page faults are served by a handler in user space ---- */
+#define UNMAPPED	0x0000008070000000ULL
+static volatile uint64_t guest_ret, guest_recovered;
+
+static void
+recover(void)
+{
+	guest_recovered = 1;
+	(void)sot_syscall3(60, 0, 0, 0);		/* "exit": intercepted too */
+	for (;;)
+		;
+}
+
+static void
+guest(void)
+{
+	guest_ret = (uint64_t)sot_syscall3(39, 7, 8, 9);	/* a Linux getpid: the handler decides what it returns */
+	(void)*(volatile uint64_t *)UNMAPPED;			/* and a wild read the handler repairs */
+	guest_ret = 0xBAD;					/* never reached: the handler moved rip to recover() */
+	for (;;)
+		;
+}
+
+static void
+faults(void)
+{
+	struct sot_msg m = { 0 };
+	struct sot_regs rg;
+	int64_t base = sot_obj(SOT_OBJ_STAT, 0, 0, 0, 0);
+
+	eq("arena G", arena(50, 4) > 0, 1);
+	eq("fault endpoint", sot_obj(SOT_OBJ_RETYPE, 50, SOT_T_ENDPOINT, 1, 51), 0);
+	eq("its send capability, badge 9", sot_obj(SOT_OBJ_COPY, 51, 52, SOT_W, 9), 0);
+	eq("its receive capability", sot_obj(SOT_OBJ_COPY, 51, 53, SOT_R, 0), 0);
+	eq("guest tcb", sot_obj(SOT_OBJ_RETYPE, 50, SOT_T_TCB, 1, 54), 0);
+	eq("intercept without a fault endpoint refused",
+	    sot_obj(SOT_OBJ_TCB_START, 54, (uint64_t)guest, STACK(0), 10 | SOT_START_INTERCEPT), -SOT_EINVAL);
+	eq("a receive-only capability is no fault endpoint",
+	    sot_obj(SOT_OBJ_TCB_START, 54, (uint64_t)guest, STACK(0), 10 | 53 << SOT_START_FAULT_SHIFT), -SOT_EINVAL);
+	eq("start the guest", sot_obj(SOT_OBJ_TCB_START, 54, (uint64_t)guest, STACK(0),
+	    10 | 52 << SOT_START_FAULT_SHIFT | SOT_START_INTERCEPT), 0);
+
+	eq("the guest's syscall reaches the handler", sot_recv(53, &m), 0);
+	eq("...as a syscall fault", (int64_t)(m.w[0] & 0xFF), SOT_FAULT_SYSCALL);
+	eq("...with the number it used", (int64_t)m.w[2], 39);
+	eq("...and the badge of the fault capability", (int64_t)m.badge, 9);
+	eq("read its registers", sot_obj(SOT_OBJ_REGS_READ, 54, (uint64_t)&rg, 0, 0), 0);
+	eq("...rdi is the guest's first argument", (int64_t)rg.rdi, 7);
+	eq("...rsi the second", (int64_t)rg.rsi, 8);
+	eq("...and rip is the one in the message", rg.rip == m.w[1], 1);
+	eq("a kernel rip is refused", (rg.rip = 0xFFFFFFFF80000000ULL, sot_obj(SOT_OBJ_REGS_WRITE, 54, (uint64_t)&rg, 0, 0)), -SOT_EINVAL);
+	eq("a bad buffer is refused", sot_obj(SOT_OBJ_REGS_WRITE, 54, 0x1000, 0, 0), -SOT_EFAULT);
+	(void)sot_obj(SOT_OBJ_REGS_READ, 54, (uint64_t)&rg, 0, 0);
+	rg.rax = 1234;
+	eq("write the answer", sot_obj(SOT_OBJ_REGS_WRITE, 54, (uint64_t)&rg, 0, 0), 0);
+	eq("resume it", sot_reply(&m), 0);
+
+	eq("the guest's wild read reaches the handler", sot_recv(53, &m), 0);
+	eq("...as an exception", (int64_t)(m.w[0] & 0xFF), SOT_FAULT_EXCEPTION);
+	eq("...a page fault", (int64_t)(m.w[0] >> 8), 14);
+	eq("...at the address it touched", (int64_t)m.w[3], (int64_t)UNMAPPED);
+	eq("the syscall answer arrived in the guest", (int64_t)guest_ret, 1234);
+	(void)sot_obj(SOT_OBJ_REGS_READ, 54, (uint64_t)&rg, 0, 0);
+	rg.rip = (uint64_t)recover;
+	eq("repair: continue in recover()", sot_obj(SOT_OBJ_REGS_WRITE, 54, (uint64_t)&rg, 0, 0), 0);
+	eq("resume it again", sot_reply(&m), 0);
+
+	eq("the guest's exit reaches the handler", sot_recv(53, &m), 0);
+	eq("...it did run recover()", (int64_t)guest_recovered, 1);
+	eq("...with the exit number", (int64_t)m.w[2], 60);
+	eq("a thread that is not waiting has no registers to read", sot_obj(SOT_OBJ_REGS_READ, 28, (uint64_t)&rg, 0, 0), -SOT_EINVAL);
+	eq("the handler ends the guest by killing its arena", sot_obj(SOT_OBJ_KILL, 50, 0, 0, 0), 0);
+	sot_sleep(2);
+	eq("...the guest is gone", sot_obj(SOT_OBJ_STAT, 0, 0, 0, 0), base);
+	eq("reap G", sot_obj(SOT_OBJ_REAP, 50, 0, 0, 0), 0);
+}
+
 void
 _start_c(const struct sot_bootinfo *bi)
 {
@@ -269,6 +346,7 @@ _start_c(const struct sot_bootinfo *bi)
 	sot_puts(" CPU(s)\n");
 	objects();
 	ipc_objects();
+	faults();
 	sot_puts("root: kernel objects ok, ");
 	sot_puthex(checks);
 	sot_puts(" checks\n");

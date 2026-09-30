@@ -45,6 +45,11 @@ struct tcb {
 	uint64_t	send_badge;		/* a blocked sender: the badge of the capability it sent through */
 	struct tref	reply_to;		/* a receiver: the caller it owes a reply (gen 0 = none) */
 	struct tref	reply_from;		/* a caller blocked for a reply: who owes it */
+	uint64_t	fault_cid;		/* capability id of the fault endpoint (0 = none): faults become IPC to its handler */
+	uint64_t	fault_badge;
+	uint8_t		intercept;		/* every syscall of this thread is a fault (a guest whose kernel is emulated) */
+	uint8_t		faulted;		/* blocked waiting for its fault handler: the words below are its pending message */
+	uint64_t	fw[4];
 	struct cspace	*cs;			/* capability slots (shared by the threads of a process) */
 	uint8_t		stack[TSTACK_SIZE] __attribute__((aligned(16)));
 };
