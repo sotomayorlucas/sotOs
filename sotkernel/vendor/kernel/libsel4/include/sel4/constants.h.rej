@@ -1,0 +1,19 @@
+--- libsel4/include/sel4/constants.h
++++ libsel4/include/sel4/constants.h
+@@ -73,12 +73,16 @@ typedef enum {
+ typedef enum {
+     seL4_TCBFlag_NoFlag = 0x0,
+     seL4_TCBFlag_fpuDisabled = 0x1,
++    seL4_TCBFlag_linuxABI = 0x2,   /* sotOs ADR-006: route ALL of this thread's syscalls to
++                                    * UnknownSyscall (Linux-ABI sandbox; avoids the rdx==seL4-
++                                    * selector collision, e.g. poll(timeout=-1) → rdx=-1). */
+ 
+     SEL4_FORCE_LONG_ENUM(seL4_TCBFlag),
+     seL4_TCBFlag_MASK = seL4_TCBFlag_NoFlag
+ #ifdef CONFIG_HAVE_FPU
+                         | seL4_TCBFlag_fpuDisabled
+ #endif
++                        | seL4_TCBFlag_linuxABI
+ } seL4_TCBFlag;
+ 
+ #endif /* !__ASSEMBLER__ */

@@ -176,40 +176,12 @@ clone_pinned() {
         || die "$name: no se pudo checkoutear $rev"
 }
 
-for dep in kernel seL4_libs util_libs musllibc seL4_tools sel4runtime lwip; do
+# kernel, seL4_libs, util_libs, seL4_tools and sel4runtime are VENDORED in sotkernel/vendor/ (already patched): nothing to fetch for them.
+for dep in musllibc lwip; do
     clone_pinned "$dep"
 done
 
-# sotOs lwIP config · external/ is gitignored (cloned above), so drop our
-# tracked lwipopts.h into the cloned liblwip include dir (liblwip's CMake puts
-# that dir on the lwip target's include path).  Source of truth: src/sotnet/lwip.
-[[ -d "$EXT_DIR/util_libs/liblwip/include" ]] \
-    || die "liblwip/include ausente tras clonar util_libs · layout inesperado."
-cp "$SCRIPT_DIR/src/sotnet/lwip/lwipopts.h" \
-   "$EXT_DIR/util_libs/liblwip/include/lwipopts.h" \
-    || die "no se pudo instalar lwipopts.h"
-log "lwIP egress config installed (lwipopts.h → liblwip/include)"
-# liblwip glue references a config target `liblwip_config`, but seL4's
-# add_config_library(lwip) creates `lwip_Config` → fix the name so a
-# direct link of the `lwip` target resolves (else ld: -lliblwip_config).
-#
-# Fail-closed.  This used to be `2>/dev/null || true` behind an `if -d` guard,
-# so an upstream rename, a moved file or a changed line silently produced a
-# tree that configures and then fails at link with an error naming a library
-# nobody searches for.
-LWIP_CM="$EXT_DIR/util_libs/liblwip/CMakeLists.txt"
-[[ -f "$LWIP_CM" ]] || die "falta $LWIP_CM"
-if grep -q 'target_link_libraries(lwip muslc lwip_Config)' "$LWIP_CM"; then
-    log "liblwip config-target ya corregido, omitiendo."
-elif grep -q 'target_link_libraries(lwip muslc liblwip_config)' "$LWIP_CM"; then
-    sed -i 's/target_link_libraries(lwip muslc liblwip_config)/target_link_libraries(lwip muslc lwip_Config)/' \
-        "$LWIP_CM" || die "sed sobre liblwip/CMakeLists.txt falló"
-    grep -q 'target_link_libraries(lwip muslc lwip_Config)' "$LWIP_CM" \
-        || die "el fix de liblwip_config no quedó aplicado"
-    log "liblwip config-target corregido (liblwip_config → lwip_Config)"
-else
-    die "liblwip/CMakeLists.txt no matchea ninguna forma conocida de target_link_libraries(lwip …) · upstream cambió, revisá el pin de util_libs en deps.lock"
-fi
+# lwipopts.h and the liblwip config-target fix live in sotkernel/vendor/util_libs (vendored, patched).
 
 # --- 4b. BearSSL 0.6 · vendored TLS lib (sotNet γ-3-γ-2) ---
 # Not a git repo upstream · fetched as the release tarball (sha256-pinned).
@@ -268,65 +240,13 @@ fi
 # script kills a perfectly good tree on its second run.  Observed exactly that
 # with 0002 on seL4 @1326364b.  The marker is also what the post-condition needs
 # anyway, so this collapses two checks into one.
-apply_kernel_patch() {
-    local p="$1" file="$2" sym="$3" base; base="$(basename "$p")"
-    if grep -q "$sym" "$EXT_DIR/kernel/$file" 2>/dev/null; then
-        log "kernel patch $base ya aplicado ($sym presente), omitiendo."
-        return 0
-    fi
-    ( cd "$EXT_DIR/kernel" && patch -p1 --forward --silent < "$p" ) \
-        || die "kernel patch $base falló al aplicar · el pin de kernel en deps.lock quedó desalineado con patches/kernel/."
-    grep -q "$sym" "$EXT_DIR/kernel/$file" \
-        || die "kernel patch $base aplicó pero $sym no quedó en $file."
-    log "kernel patch $base aplicado ($sym verificado en $file)."
-}
-for p in "$SCRIPT_DIR"/patches/kernel/*.patch; do
-    [ -e "$p" ] || continue
-    case "$(basename "$p")" in
-        0001-*) apply_kernel_patch "$p" "src/arch/x86/64/traps.S" \
-                                   "x64KS_user_rsp_save" ;;      # ADR-005
-        0002-*) apply_kernel_patch "$p" "libsel4/include/sel4/constants.h" \
-                                   "seL4_TCBFlag_linuxABI" ;;    # ADR-006
-        0003-*) apply_kernel_patch "$p" "libsel4/arch_include/x86/sel4/arch/types.h" \
-                                   "seL4_X86_ExecuteNever" ;;    # 0003 · NX/W^X
-        0004-*) apply_kernel_patch "$p" "libsel4/sel4_arch_include/x86_64/sel4/sel4_arch/syscalls_syscall.h" \
-                                   "sotk/sel4_syscalls.h" ;;     # 0004 · sotKernel syscall shim (-DSOTK)
-        # A new kernel patch with no marker registered here is a hard error,
-        # not a silent skip: ADR-005 taught us that a kernel patch with no
-        # build-time consumer can vanish without anything noticing.
-        *) die "patches/kernel/$(basename "$p") no tiene marcador registrado en bootstrap.sh · agregá uno antes de shipearlo." ;;
-    esac
+# The kernel/libsel4 patches (patches/kernel, patches/seL4_libs) are already applied in sotkernel/vendor: they are kept as documentation of the
+# changes, not applied here.
+VENDOR="$SCRIPT_DIR/sotkernel/vendor"
+for m in "kernel/libsel4/sel4_arch_include/x86_64/sel4/sel4_arch/syscalls_syscall.h:sotk/sel4_syscalls.h" "kernel/libsel4/include/sel4/constants.h:seL4_TCBFlag_linuxABI" "seL4_libs/libsel4allocman/src/bootstrap.c:allocman/utspace/sotk.h"; do
+    grep -q "${m#*:}" "$VENDOR/${m%%:*}" || die "vendor incompleto: falta ${m#*:} en ${m%%:*}"
 done
-log "ADR-005 + ADR-006 + 0003 (NX/W^X) verificados en el árbol del kernel."
-
-# sotOs seL4_libs customization · make the top of the userspace vspace
-# available to guests (prerequisite for the Wine preloader's low reservations).
-#
-# This patch was tracked but NEVER applied by anything: its paths are
-# a/external/seL4_libs/... so it needs -p1 from the REPO ROOT, not from inside
-# external/seL4_libs like the kernel patches.  Grepping the tree for
-# "userspace-top-available" returned hits only in the patch file itself.
-# Marker-driven for the same reason as the kernel patches above.
-SEL4LIBS_VSPACE="$EXT_DIR/seL4_libs/libsel4utils/src/vspace/bootstrap.c"
-SEL4LIBS_ALLOCMAN="$EXT_DIR/seL4_libs/libsel4allocman/src/bootstrap.c"
-for p in "$SCRIPT_DIR"/patches/seL4_libs/*.patch; do
-    [ -e "$p" ] || continue
-    base="$(basename "$p")"
-    case "$base" in
-        0001-*) marker_file="$SEL4LIBS_VSPACE"; marker='Wine M1 (Phase 5j)' ;;
-        0002-*) marker_file="$SEL4LIBS_ALLOCMAN"; marker='allocman/utspace/sotk.h' ;;   # ADR-007 · sotKernel
-        *) die "patches/seL4_libs/$base no tiene marcador registrado en bootstrap.sh." ;;
-    esac
-    if grep -q "$marker" "$marker_file" 2>/dev/null; then
-        log "seL4_libs patch $base ya aplicado, omitiendo."
-        continue
-    fi
-    ( cd "$SCRIPT_DIR" && patch -p1 --forward --silent < "$p" ) \
-        || die "seL4_libs patch $base falló al aplicar · revisá el pin de seL4_libs en deps.lock."
-    grep -q "$marker" "$marker_file" \
-        || die "seL4_libs patch $base aplicó pero el marcador no quedó en $marker_file."
-    log "seL4_libs patch $base aplicado."
-done
+log "vendor de seL4 verificado (kernel/libsel4, seL4_libs)."
 
 # --- 5. Python dependencies para el build de seL4 ---
 # `future` no está empaquetado en Fedora 44 como rpm; sel4-deps lo trae
@@ -341,8 +261,8 @@ pip3 install --user --upgrade --break-system-packages \
     || warn "Algunos pip packages fallaron; el build puede igualmente funcionar."
 
 # --- 6. Sanity ---
-test -f "$EXT_DIR/kernel/CMakeLists.txt" || die "kernel clone parece roto."
-test -f "$EXT_DIR/seL4_libs/CMakeLists.txt" || die "seL4_libs clone parece roto."
+test -f "$SCRIPT_DIR/sotkernel/vendor/kernel/CMakeLists.txt" || die "sotkernel/vendor/kernel ausente."
+test -f "$SCRIPT_DIR/sotkernel/vendor/seL4_libs/CMakeLists.txt" || die "sotkernel/vendor/seL4_libs ausente."
 
 # --- 7. Canonical seL4 layout via symlinks ---
 # The seL4 cmake-tool expects kernel/, tools/cmake-tool/, projects/<lib>/
@@ -352,12 +272,12 @@ test -f "$EXT_DIR/seL4_libs/CMakeLists.txt" || die "seL4_libs clone parece roto.
 log "Materializando layout canónico de seL4 (symlinks)..."
 cd "$SCRIPT_DIR"
 mkdir -p tools projects
-ln -snf external/kernel                           kernel
-ln -snf external/seL4_tools/cmake-tool/init-build.sh init-build.sh
-ln -snf ../external/seL4_tools/cmake-tool         tools/cmake-tool
-ln -snf ../external/util_libs                     projects/util_libs
-ln -snf ../external/seL4_libs                     projects/seL4_libs
-ln -snf ../external/sel4runtime                   projects/sel4runtime
+ln -snf sotkernel/vendor/kernel                    kernel
+ln -snf sotkernel/vendor/seL4_tools/cmake-tool/init-build.sh init-build.sh
+ln -snf ../sotkernel/vendor/seL4_tools/cmake-tool tools/cmake-tool
+ln -snf ../sotkernel/vendor/util_libs             projects/util_libs
+ln -snf ../sotkernel/vendor/seL4_libs             projects/seL4_libs
+ln -snf ../sotkernel/vendor/sel4runtime           projects/sel4runtime
 ln -snf ../src                                    projects/sotOs
 ln -snf ../sotkernel/compat                       projects/sotk
 

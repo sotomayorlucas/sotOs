@@ -85,14 +85,14 @@ bootstrap:
 # Configure CMake (idempotent) for sotKernel (the default). Uses the seL4 init-build.sh helper which
 # sets the toolchain, generator, and -C settings.cmake correctly.
 configure:
-    @test -d external/kernel || (echo "Run 'just bootstrap' first"; exit 1)
+    @test -d sotkernel/vendor/kernel || (echo "Run 'just bootstrap' first"; exit 1)
     @test -L init-build.sh || (echo "Layout symlinks missing — re-run 'just bootstrap'"; exit 1)
     mkdir -p {{BUILD_DIR}}
     cd {{BUILD_DIR}} && ../init-build.sh {{KERNEL_ACCEL_OPTS}}
 
 # Legacy seL4 build (kept for baseline comparison; sotKernel is the default).
 configure-sel4:
-    @test -d external/kernel || (echo "Run 'just bootstrap' first"; exit 1)
+    @test -d sotkernel/vendor/kernel || (echo "Run 'just bootstrap' first"; exit 1)
     mkdir -p {{SEL4_BUILD_DIR}}
     cd {{SEL4_BUILD_DIR}} && ../init-build.sh {{KERNEL_ACCEL_OPTS}} -DSOTK=OFF
 
@@ -2430,8 +2430,8 @@ clean-deps:
     # trees, leaving an already-patched bearssl, plus lwip, sel4runtime and
     # python behind — so a "clean" rebuild silently reused them, and re-running
     # bootstrap skipped them because clone_if_missing only checked for .git.
-    rm -rf external/kernel external/seL4_libs external/util_libs \
-        external/musllibc external/seL4_tools external/sel4runtime \
+    rm -rf \
+        external/musllibc \
         external/lwip external/bearssl external/python
     # projects/musllibc is a real directory (see bootstrap.sh), not a symlink
     # like its siblings, so it survives an external/ wipe and would otherwise
@@ -2454,9 +2454,9 @@ doctor:
 # Show project status.
 status:
     @echo "=== sotOs status ==="
-    @test -d external/kernel && echo "✓ seL4 kernel cloned" || echo "✗ kernel missing"
-    @test -d external/seL4_libs && echo "✓ seL4_libs present"  || echo "✗ seL4_libs missing"
-    @test -d external/util_libs && echo "✓ util_libs present"  || echo "✗ util_libs missing"
+    @test -d sotkernel/vendor/kernel && echo "✓ seL4 kernel cloned" || echo "✗ kernel missing"
+    @test -d sotkernel/vendor/seL4_libs && echo "✓ seL4_libs present"  || echo "✗ seL4_libs missing"
+    @test -d sotkernel/vendor/util_libs && echo "✓ util_libs present"  || echo "✗ util_libs missing"
     @test -d external/musllibc && echo "✓ musllibc present"   || echo "✗ musllibc missing"
     @test -d {{BUILD_DIR}}     && echo "✓ Build dir present"  || echo "✗ Build dir absent"
     @git status --short
