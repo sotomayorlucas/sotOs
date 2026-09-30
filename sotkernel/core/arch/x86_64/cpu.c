@@ -3,6 +3,8 @@
 
 #include "cpu.h"
 
+int pcid_enabled;
+
 void
 cpu_enable_protections(void)
 {
@@ -18,5 +20,10 @@ cpu_enable_protections(void)
 		cr4 |= CR4_SMAP;
 	if (r7[2] & (1u << 2))
 		cr4 |= CR4_UMIP;
+	cpuid(1, 0, m);
+	if ((m[2] & (1u << 17)) && !(cr4 & CR4_PCIDE)) {
+		cr4 |= CR4_PCIDE;		/* needs CR3[11:0] == 0, true for the kernel's tables */
+		pcid_enabled = 1;
+	}
 	write_cr4(cr4);
 }

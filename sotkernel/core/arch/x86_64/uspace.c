@@ -22,7 +22,12 @@
 void
 uas_init(struct uas *as)
 {
+	static uint16_t next_pcid = 1;			/* 0 is the kernel's */
+
 	as->pml4 = boot_alloc(4096, 4096);
+	as->pcid = next_pcid;
+	next_pcid = (uint16_t)(next_pcid % 4095 + 1);	/* 1..4095: reused with a flush on first load */
+	as->flushed = 0;
 	as->pml4[0] = ((uint64_t *)kernel_cr3)[0];	/* the kernel, supervisor only */
 }
 
@@ -59,6 +64,24 @@ uint64_t
 uas_cr3(const struct uas *as)
 {
 	return (uint64_t)as->pml4;
+}
+
+/*
+ * CR3 with PCID: bits 11:0 = the space's PCID, bit 63 = do NOT flush.  The first load of a PCID must flush,
+ * because entries of an earlier, destroyed space that used the same PCID may still be in the TLB.
+ */
+void
+uas_switch(struct uas *as)
+{
+	uint64_t v = (uint64_t)as->pml4;
+
+	if (pcid_enabled) {
+		v |= as->pcid;
+		if (as->flushed)
+			v |= 1ULL << 63;
+	}
+	as->flushed = 1;
+	write_cr3(v);
 }
 
 int

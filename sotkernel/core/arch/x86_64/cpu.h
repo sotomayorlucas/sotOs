@@ -46,10 +46,12 @@ cpuid(uint32_t leaf, uint32_t sub, uint32_t r[4])
 #define MSR_GS_BASE	0xC0000101
 #define MSR_APIC_BASE	0x1B
 #define CR4_PGE		(1ULL << 7)
+#define CR4_PCIDE	(1ULL << 17)
 #define CR4_UMIP	(1ULL << 11)
 #define CR4_SMEP	(1ULL << 20)
 #define CR4_SMAP	(1ULL << 21)
 
+extern int pcid_enabled;
 void	cpu_enable_protections(void);	/* SMEP/SMAP/UMIP where the CPU has them; every CPU calls this */
 
 #endif /* SOTK_CPU_H */

@@ -3,10 +3,12 @@
  * Every argument that comes from ring 3 is validated: buffers by user_range_ok() (wholly in the user half,
  * no overflow), the return address by canonicality, the returned rflags forced to a safe value.
  */
+#include <stddef.h>
 #include <stdint.h>
 
 #include "cpu.h"
 #include "idt.h"
+#include "portal.h"
 #include "smp.h"
 #include "syscall.h"
 #include "uspace.h"
@@ -29,6 +31,11 @@ void
 syscall_dispatch(struct trapframe *tf)
 {
 	tf->err = 0;
+	if (cur_thread.portal != NULL && tf->rax >= PORTAL_MIN_NR &&
+	    (read_cr3() & 0x000FFFFFFFFFF000ULL) == (uint64_t)cur_thread.as->pml4) {
+		portal_migrate(tf);			/* the fast path: no lookup, no queue */
+		return;					/* rip is the dispatcher's entry: canonical by construction */
+	}
 	switch (tf->rax) {
 	case SYS_WRITE: {
 		char buf[128];
@@ -47,6 +54,9 @@ syscall_dispatch(struct trapframe *tf)
 		user_leave(tf->rdi & 0xFFFF);	/* never returns */
 	case SYS_NOP:
 		tf->rax = 0;
+		break;
+	case SYS_MRET:
+		portal_mret(tf);
 		break;
 	default:
 		tf->rax = (uint64_t)ENOSYS_;
@@ -67,31 +77,71 @@ user_fault(struct trapframe *tf)
 	user_leave(tf->vec == 0x80 ? USER_FAULT(13) : USER_FAULT(tf->vec));
 }
 
-static struct uas cur_as;
+static struct uas cur_as, disp_as;
+static struct portal cur_portal;
 
 uint64_t
-user_run(const uint8_t *code_start, const uint8_t *code_end, uint64_t code_va, uint64_t entry_off)
+user_run_cfg(const struct run_cfg *c)
 {
 	uint8_t *code = boot_alloc(4096, 4096), *stack = boot_alloc(USER_STACK_PAGES * 4096, 4096);
 	struct trapframe tf;
 	uint64_t rc;
 
-	KASSERT(code_end - code_start <= 4096);
-	for (const uint8_t *p = code_start; p < code_end; p++)
-		code[p - code_start] = *p;
+	KASSERT(c->code_end - c->code_start <= 4096);
+	for (const uint8_t *p = c->code_start; p < c->code_end; p++)
+		code[p - c->code_start] = *p;
 	uas_init(&cur_as);
-	uas_map(&cur_as, code_va, (uint64_t)code, UP_R | UP_X);			/* R+X, never W */
+	uas_map(&cur_as, c->code_va, (uint64_t)code, UP_R | UP_X);			/* R+X, never W */
 	uas_map(&cur_as, USER_STACK_VA, (uint64_t)stack, UP_R | UP_W);		/* R+W+NX */
+	if (c->bench_pages) {
+		uint8_t *b = boot_alloc((uint64_t)c->bench_pages * 4096, 4096);
+
+		for (unsigned p = 0; p < c->bench_pages; p++)
+			uas_map(&cur_as, BENCH_VA + p * 4096ULL, (uint64_t)b + p * 4096ULL, UP_R | UP_W);
+		*c->bench = (uint64_t)b;
+	}
+
+	cur_thread.as = &cur_as;
+	cur_thread.portal = NULL;
+	cur_thread.depth = 0;
+	if (c->disp_start != NULL) {
+		uint8_t *dcode = boot_alloc(4096, 4096), *dstack = boot_alloc(4096, 4096);
+		uint8_t *regs = boot_alloc(4096, 4096);
+
+		KASSERT(c->disp_end - c->disp_start <= 4096);
+		for (const uint8_t *p = c->disp_start; p < c->disp_end; p++)
+			dcode[p - c->disp_start] = *p;
+		uas_init(&disp_as);
+		disp_as.pml4[(c->code_va >> 39) & 511] = cur_as.pml4[(c->code_va >> 39) & 511];	/* the guest's memory */
+		uas_map(&disp_as, DISP_BASE, (uint64_t)dcode, UP_R | UP_X);
+		uas_map(&disp_as, DISP_STACK_VA, (uint64_t)dstack, UP_R | UP_W);
+		uas_map(&disp_as, REGS_VA, (uint64_t)regs, UP_R | UP_W);
+		cur_portal.p_entry = DISP_BASE;
+		cur_portal.p_as = &disp_as;
+		cur_thread.portal = &cur_portal;
+		cur_thread.regs = (struct guest_regs *)regs;
+	}
 
 	for (unsigned i = 0; i < sizeof(tf) / 8; i++)
 		((uint64_t *)&tf)[i] = 0;
-	tf.rip = code_va + entry_off;
+	tf.rip = c->code_va + c->entry_off;
 	tf.cs = 0x2B;
 	tf.ss = 0x23;
 	tf.rflags = USER_FLAGS;
 	tf.rsp = USER_STACK_VA + USER_STACK_PAGES * 4096 - 8;
-	write_cr3(uas_cr3(&cur_as));
+	uas_switch(&cur_as);
 	rc = user_enter(&tf);
 	write_cr3(kernel_cr3);
+	cur_thread.portal = NULL;
+	cur_thread.depth = 0;
 	return rc;
+}
+
+uint64_t
+user_run(const uint8_t *code_start, const uint8_t *code_end, uint64_t code_va, uint64_t entry_off)
+{
+	struct run_cfg c = { .code_start = code_start, .code_end = code_end, .code_va = code_va,
+	    .entry_off = entry_off };
+
+	return user_run_cfg(&c);
 }

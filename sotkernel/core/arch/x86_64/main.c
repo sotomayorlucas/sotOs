@@ -89,6 +89,9 @@ extern const uint8_t prog_hello_start[], prog_hello_end[], prog_peek_start[], pr
 
 /* Ring 3.  The first program must run and exit normally; every FAULT program must be ended by the kernel
  * with the right exception and leave the kernel standing (a program that is NOT stopped is the failure). */
+void	portal_selftest(void);
+void	mitigate_init(void);
+
 static void
 user_selftest(void)
 {
@@ -139,7 +142,9 @@ kmain(uint64_t start_info)
 	cpu_features();
 	tsc_init();
 	kernel_cr3 = read_cr3();
+	mitigate_init();
 	user_selftest();
+	portal_selftest();
 	smp_start();
 	KASSERT(cpus_online == cpus_expected);
 

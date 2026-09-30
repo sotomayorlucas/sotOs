@@ -145,3 +145,39 @@ habilitar el APIC (se usa CPUID 0xB); (3) **`arena_reap` no liberaba las capabil
 bucle create/kill se llena la tabla y `retype` falla en silencio, o sea una fuga que rompe el estado estacionario de
 F10. Mi propio test de 10⁷ ciclos lo tapó hasta que exigí que `retype` siempre tenga éxito. Corregido en la spec, en
 el C y en el invariante de CBMC (`FREE` ⇒ ningún cap la referencia).
+
+## F5: modo usuario y fast path por migración de hilos (2026-09-29, QEMU)
+
+**Hecho y probado** (`just test-sotkernel-boot`): ring 3 con `syscall`/`sysret` (GDT de usuario en el orden que exige
+STAR, pila de kernel por CPU, `swapgs`), espacios de usuario con W^X garantizado por la API, y **portales**: un
+`syscall` del invitado *migra* al dispatcher (ring 3, otro espacio de direcciones, PCID sin flush), con los registros
+del invitado en una página que solo ve el dispatcher y **todos los demás registros en cero**; `SYS_MRET` restaura desde
+un marco de migración que es del kernel (nonce). Hostiles que se contienen sin tirar el kernel: leer memoria del kernel,
+`cli`, escribir el propio código, ejecutar la propia pila, `SYSRET` a RIP no canónico, punteros hostiles en `syscall`,
+dispatcher que lee el kernel, que ejecuta `cli`, que devuelve con un marco falsificado, `SYS_MRET` sin migración, un
+`rsp` basura, y 2000 llamadas con los 10 registros distintos en cada una (a los 4 niveles de mitigación).
+
+**Defecto real encontrado:** `user_range_ok()` aceptaba cualquier dirección de la mitad baja y el kernel está mapeado
+por identidad ahí: `write(0x100000, 8)` devolvía 8, o sea una **lectura arbitraria del kernel** que SMAP no frena
+(SMAP protege al kernel de páginas de usuario, no al revés). El rango de usuario empieza en `USER_BASE`.
+
+**Números** (ciclos, neto del timer, 4096 muestras, invitado KVM `-cpu host` sobre un Intel Core Ultra 7 155H híbrido,
+PCID e INVPCID activos; la vCPU no está fijada a un núcleo P o E):
+
+| | p50 | p99 |
+|---|---|---|
+| syscall nulo de sotKernel | 108 | ~160 |
+| syscall nulo de **Linux nativo** en la misma máquina (eIBRS, sin KPTI) | 186 | 202 |
+| portal ida y vuelta, sin mitigaciones | 622 | 666 |
+| + relleno de RSB (nivel 1, el default) | 752 | 798 |
+| + IBPB en cada cruce (nivel 2) | 1694 | 1782 |
+| + VERW (nivel 3) | 1736 | 1848 |
+
+El presupuesto de ~1000 ciclos de D4 se cumple **con relleno de RSB y sin IBPB por cruce**; con IBPB en los dos cruces
+no (cada IBPB cuesta ~470 ciclos). La política (¿IBPB solo invitado→dispatcher? ¿eIBRS/STIBP?) es una decisión de G1.
+
+**Lo que esto NO es:** (1) una sola microarquitectura, y G1 exige ≥ 2; (2) es un invitado KVM, no metal: PCID/INVPCID
+y `mov cr3` sin VM exit dependen de EPT, y la latencia real puede diferir; (3) bajo TCG (sin PCID, emulado) los números
+no significan nada (17 mil ciclos); (4) el portal no se compara 1 a 1 con un syscall de Linux: la comparación honesta
+sería contra un emulador de syscalls en espacio de usuario; (5) el dispatcher es de prueba (no hay una personalidad
+real detrás), y no se midió con muchos hilos ni con la contención del BKL.
