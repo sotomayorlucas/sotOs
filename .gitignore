@@ -125,3 +125,4 @@ docs/operations/arsenal-footage/
 # python bytecode from host gates that import tools/*.py
 *.pyc
 /.sot_cache/
+/tools/.par-*
