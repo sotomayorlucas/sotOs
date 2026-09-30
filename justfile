@@ -24,6 +24,8 @@ set windows-shell := ["wsl.exe", "-e", "bash", "-uc"]
 # Relative on purpose: when invoked from Windows, WSL maps the justfile cwd to
 # /mnt/c/... — an absolute C:\ path would break inside bash.
 BUILD_DIR  := "build"
+# The legacy seL4 tree (-DSOTK=OFF), only for comparison runs while the migration is being verified.
+SEL4_BUILD_DIR := "build-sel4"
 
 # Hardware accel when /dev/kvm is usable (Linux host, or WSL2 with nested
 # virtualization); otherwise TCG software emulation so boots still work.
@@ -80,13 +82,23 @@ demo-scenarios:
 bootstrap:
     ./bootstrap.sh
 
-# Configure CMake (idempotent). Uses the seL4 init-build.sh helper which
+# Configure CMake (idempotent) for sotKernel (the default). Uses the seL4 init-build.sh helper which
 # sets the toolchain, generator, and -C settings.cmake correctly.
 configure:
     @test -d external/kernel || (echo "Run 'just bootstrap' first"; exit 1)
     @test -L init-build.sh || (echo "Layout symlinks missing — re-run 'just bootstrap'"; exit 1)
     mkdir -p {{BUILD_DIR}}
     cd {{BUILD_DIR}} && ../init-build.sh {{KERNEL_ACCEL_OPTS}}
+
+# Legacy seL4 build (kept for baseline comparison; sotKernel is the default).
+configure-sel4:
+    @test -d external/kernel || (echo "Run 'just bootstrap' first"; exit 1)
+    mkdir -p {{SEL4_BUILD_DIR}}
+    cd {{SEL4_BUILD_DIR}} && ../init-build.sh {{KERNEL_ACCEL_OPTS}} -DSOTK=OFF
+
+build-sel4 target="all":
+    @test -d {{SEL4_BUILD_DIR}} || just configure-sel4
+    ninja -C {{SEL4_BUILD_DIR}} {{target}}
 
 # Build everything. Usage: just build [target]
 # Command-local SOTOS_DEMO_SCENARIO selects a headless prefix; see demo-scenarios.

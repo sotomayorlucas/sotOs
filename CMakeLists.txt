@@ -64,6 +64,9 @@ endif()
 # via symlink. Sort order: musllibc, seL4_libs, sotOs, util_libs.
 # CMake resolves target_link_libraries at link time, so projects/util_libs
 # coming after projects/sotOs in the GLOB is fine.
+# SOTK is the DEFAULT: sotOs is built for sotKernel.  -DSOTK=OFF is the legacy seL4 build (kept only while the migration is verified;
+# `just build-sel4`).
+option(SOTK "build sotOs for sotKernel (OFF = legacy seL4 kernel)" ON)
 # SOTK: build the user space for sotKernel (cmake -DSOTK=ON, CFLAGS carrying the compat include dirs first: see
 # sotkernel/compat/README.md).  Every program links the compat layer (libsel4's stubs call into it).
 if(SOTK)

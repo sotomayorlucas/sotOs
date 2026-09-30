@@ -16,10 +16,10 @@ What is here: the layer that lets sotOs's user space (root, orch, LucAs, daVE, .
 
 Build the whole user space for sotKernel (the seL4 build in `build/` is untouched):
 
-    mkdir build-sotk && cd build-sotk && ../init-build.sh -DSOTK=ON && ninja sotk_root_image   # images/sotk-root.elf
+    just build     # (sotKernel is the default; `just build-sel4` is the legacy seL4 tree)   # images/sotk-root.elf
 
 Boot it (the pool, capability and slot tables of the kernel are build parameters; a production image uses the big ones):
 
     SOTK_MEM_PAGES=131072 SOTK_MAX_CAPS=262144 SOTK_ARENA_MAX=1024 SOTK_ROOT_SLOTS=131072 sotkernel/tools/build_kernel.sh /tmp/k.elf
-    qemu-system-x86_64 -kernel /tmp/k.elf -initrd build-sotk/images/sotk-root.elf -m 2048 -cpu max -smp 2 -nographic \
+    qemu-system-x86_64 -kernel /tmp/k.elf -initrd build/images/sotk-root.elf -m 2048 -cpu max -smp 2 -nographic \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04

@@ -8,6 +8,15 @@ milestone roadmap (see `README.md` and `docs/HORIZON.md`) rather than strict
 [SemVer](https://semver.org/) · the `v0.x` line tracks demo readiness, not
 ABI compatibility.
 
+## Unreleased
+
+### Changed
+- **sotKernel is now the default kernel.** `just build` / `just configure` build sotOs for sotKernel (`-DSOTK=ON` is the CMake default) and
+  `build/images/` holds the sotKernel image every gate boots. The legacy seL4 tree is `just build-sel4` (`-DSOTK=OFF`, `build-sel4/`), kept
+  only to compare behaviour while the migration is verified; its last images are in `build-sel4-archive/`.
+- User space still speaks the seL4 API through `sotkernel/compat` (real libsel4/seL4_libs headers); removing that dependency is the next step.
+- `tools/fs-gate.sh` counts faults only up to its persistence marker (what follows is a race with the demos).
+
 Phases referenced below:
 
 - **L<N>** · killer-feature milestones (L1-L10 minimal-viable today;
