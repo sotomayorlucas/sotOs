@@ -24,7 +24,7 @@ k_init(unsigned ncpu)
 }
 
 static struct kcap *
-cap_find(uint32_t cid)
+cap_find(uint64_t cid)
 {
 	if (cid == 0)
 		return NULL;
@@ -53,7 +53,7 @@ cap_alloc(void)
 }
 
 struct kobj *
-k_lookup(uint32_t cid)
+k_lookup(uint64_t cid)
 {
 	struct kcap *c = cap_find(cid);
 	struct arena *a;
@@ -109,7 +109,7 @@ k_retype(uint32_t aid, unsigned type, uint64_t npages)
 	a = &arena_tab[aid];
 	if (a->a_state != A_LIVE || ck_mul(npages, PAGE, &size))
 		return -1;
-	if (kst.ks_nobj[aid] >= MAX_OBJS || (c = cap_alloc()) == NULL)
+	if (kst.ks_nobj[aid] >= MAX_OBJS || kst.ks_nextcid >= INT64_MAX || (c = cap_alloc()) == NULL)
 		return -1;
 	if (arena_retype(a, size, PAGE, &off))
 		return -1;
@@ -135,11 +135,11 @@ k_retype(uint32_t aid, unsigned type, uint64_t npages)
 }
 
 int64_t
-k_derive(uint32_t cid, unsigned rights)
+k_derive(uint64_t cid, unsigned rights)
 {
 	struct kcap *p = cap_find(cid), *n;
 
-	if (p == NULL || k_lookup(cid) == NULL || (n = cap_alloc()) == NULL)
+	if (p == NULL || k_lookup(cid) == NULL || kst.ks_nextcid >= INT64_MAX || (n = cap_alloc()) == NULL)
 		return -1;
 	n->kc_id = kst.ks_nextcid++;
 	n->kc_h = p->kc_h;
@@ -154,7 +154,7 @@ k_derive(uint32_t cid, unsigned rights)
  * parent is `cid` or doomed), then delete.  Iterative, at most MAX_CAPS passes.
  */
 static int
-doomed_parent(const char *doomed, uint32_t pid)
+doomed_parent(const char *doomed, uint64_t pid)
 {
 	for (unsigned i = 0; i < MAX_CAPS; i++)
 		if (kst.ks_cap[i].kc_id == pid)
@@ -163,7 +163,7 @@ doomed_parent(const char *doomed, uint32_t pid)
 }
 
 void
-k_revoke(uint32_t cid)
+k_revoke(uint64_t cid)
 {
 	static char doomed[MAX_CAPS];
 	int again;
@@ -194,7 +194,7 @@ k_revoke(uint32_t cid)
 }
 
 void
-k_touch(uint32_t cid)
+k_touch(uint64_t cid)
 {
 	struct kobj *o = k_lookup(cid);
 
@@ -206,7 +206,7 @@ k_touch(uint32_t cid)
 }
 
 void
-k_sleep_on(uint32_t thread_cid, uint32_t ep_cid)
+k_sleep_on(uint64_t thread_cid, uint64_t ep_cid)
 {
 	struct kobj *t = k_lookup(thread_cid), *e = k_lookup(ep_cid);
 	struct kcap *tc = cap_find(thread_cid), *ec = cap_find(ep_cid);

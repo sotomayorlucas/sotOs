@@ -101,13 +101,13 @@ dump(void)
 	{	/* caps in id order */
 		int first = 1;
 
-		for (uint32_t cid = 1; cid < kst.ks_nextcid; cid++)
+		for (uint64_t cid = 1; cid < kst.ks_nextcid; cid++)
 			for (unsigned i = 0; i < MAX_CAPS; i++)
 				if (kst.ks_cap[i].kc_id == cid) {
-					printf("%sc%u:", first ? "" : " ", cid);
+					printf("%sc%llu:", first ? "" : " ", (unsigned long long)cid);
 					first = 0;
 					put_handle(&kst.ks_cap[i].kc_h);
-					printf(":%u:%u", kst.ks_cap[i].kc_rights, kst.ks_cap[i].kc_parent);
+					printf(":%u:%llu", kst.ks_cap[i].kc_rights, (unsigned long long)kst.ks_cap[i].kc_parent);
 				}
 	}
 	printf(" | ");
@@ -148,15 +148,15 @@ main(void)
 
 			r < 0 ? (void)printf("- | ") : (void)printf("%lld | ", (long long)r);
 		} else if (strcmp(op, "derive") == 0 && sscanf(line, "%*s %lu %lu", &a, &b) == 2) {
-			int64_t r = k_derive((uint32_t)a, (unsigned)b);
+			int64_t r = k_derive((uint64_t)a, (unsigned)b);
 
 			r < 0 ? (void)printf("- | ") : (void)printf("%lld | ", (long long)r);
 		} else if (strcmp(op, "revoke") == 0 && sscanf(line, "%*s %lu", &a) == 1) {
-			k_revoke((uint32_t)a); printf(". | ");
+			k_revoke((uint64_t)a); printf(". | ");
 		} else if (strcmp(op, "touch") == 0 && sscanf(line, "%*s %lu", &a) == 1) {
-			k_touch((uint32_t)a); printf(". | ");
+			k_touch((uint64_t)a); printf(". | ");
 		} else if (strcmp(op, "sleep_on") == 0 && sscanf(line, "%*s %lu %lu", &a, &b) == 2) {
-			k_sleep_on((uint32_t)a, (uint32_t)b); printf(". | ");
+			k_sleep_on((uint64_t)a, (uint64_t)b); printf(". | ");
 		} else if (strcmp(op, "wake_all") == 0 && sscanf(line, "%*s %lu", &a) == 1) {
 			k_wake_all((uint32_t)a); printf(". | ");
 		} else if (strcmp(op, "enter_kernel") == 0 && sscanf(line, "%*s %lu %lu", &a, &b) == 2) {

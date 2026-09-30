@@ -85,5 +85,29 @@ formalmente" sin nivel es una frase que no debe aparecer; siempre L0, L1 o L2, c
 
 ## Estado (2026-09-29)
 
-`core/` tiene 502 líneas (`arena`, `kern`, `overflow`, `kassert`); F2 hosted completo salvo CBMC. El presupuesto se re-mide en cada commit
+`core/` tiene ~510 líneas (`arena`, `kern`, `overflow`, `kassert`); F2 hosted con L1 (CBMC) hecho para `core/kern.c`. El presupuesto se re-mide en cada commit
 con `just sotkernel-loc`; pasar de 10000 hace fallar el recipe.
+
+## Qué está verificado en `core/kern.c` (L1, 2026-09-29)
+
+**Afirmación exacta:** para tablas de tamaño fijo (2 arenas, 2 páginas, 1 objeto por arena, 2 capacidades,
+1 entrada por cola, 2 CPUs), CBMC 6.11 prueba que cada una de las 12 operaciones y `k_init`
+**preservan el invariante `wf()` desde cualquier estado que lo cumpla**, con argumentos totalmente
+simbólicos (válidos e inválidos). Por inducción eso vale a **cualquier profundidad**; lo que está acotado
+es el **tamaño de las tablas**, no el número de pasos. `wf()` contiene I1, I2, I4, I5, I6, Z, la
+consistencia del CDT y el reforzamiento necesario para que sea inductivo. Además se comprueba que el
+código no tiene desbordamientos aritméticos, accesos fuera de límites ni punteros inválidos.
+
+**Qué NO dice:** nada sobre tablas más grandes (el problema SAT crece muy rápido), nada sobre el ensamblador
+ni el arranque, nada sobre concurrencia (el protocolo BKL/IPI está modelado en TLA+, el código no), y **no**
+es una prueba de refinamiento contra la spec (eso es L3). El diferencial Python↔C cubre estados chicos
+por fuzzing, no por demostración.
+
+**Dientes:** cuatro núcleos rotos (`kill` sin subir el epoch, `reap` sin acks, `retype` sin zeroing,
+`revoke` que se salta a un hijo) son rechazados por CBMC. Uno de ellos, `revoke`, **no** era rechazado al
+principio: el invariante no decía que tras revocar nada queda derivado del cap revocado (es una
+postcondición, no una propiedad del estado). Se agregó y ahora sí. `just test-sotkernel-cbmc`.
+
+**Defectos reales que encontró L1:** el contador de ids de capacidades era de 32 bits (a los 2^32 caps
+creados los ids se repetirían: un cap nuevo podía aliasar uno viejo); `k_arena_create` dependía de que el
+slot de una arena nueva estuviera en cero; y, antes, el epoch de 32 bits (el ataque de los 2^32 kills).

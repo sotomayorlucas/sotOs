@@ -49,7 +49,7 @@ panic(const char *fmt, ...)
 #define REQ(cond, msg)	REQG(cur_grp, cond, msg)
 
 static const struct kcap *
-cap_by_id(uint32_t id)
+cap_by_id(uint64_t id)
 {
 	for (unsigned i = 0; i < MAX_CAPS; i++)
 		if (kst.ks_cap[i].kc_id == id)
@@ -196,8 +196,8 @@ int
 main(void)
 {
 	struct handle h;
-	uint32_t a = nondet_u32(), b = nondet_u32();
-	uint64_t n = nondet_u64(), r = nondet_u64();
+	uint32_t aid = nondet_u32();
+	uint64_t a = nondet_u64(), b = nondet_u64(), n = nondet_u64(), r = nondet_u64();
 
 #if OP == 99
 	k_init(nondet_u32() % (MAX_CPU + 1) ? 1 : 2);		/* any legal ncpu */
@@ -209,30 +209,37 @@ main(void)
 #if OP == 0
 	(void)k_arena_create(n);
 #elif OP == 1
-	(void)k_retype(a, (unsigned)r, n);
+	(void)k_retype(aid, (unsigned)r, n);
 #elif OP == 2
 	(void)k_derive(a, (unsigned)r);
 #elif OP == 3
 	k_revoke(a);
+	/* Postcondition, not a state invariant: after revoke(cid) nothing is derived from cid.  wf() makes
+	 * every parent live and older than its child, so if no DIRECT child remains no descendant can. */
+	if (PART == 0 || PART == G_CAP)
+		for (unsigned i = 0; i < MAX_CAPS; i++)
+			__CPROVER_assert((uint64_t)a == 0 /* 0 = "no parent", not a cap */ || kst.ks_cap[i].kc_id == 0 ||
+			    kst.ks_cap[i].kc_parent != (uint64_t)a,
+			    "revoke leaves no cap derived from the revoked one");
 #elif OP == 4
 	k_touch(a);
 #elif OP == 5
 	k_sleep_on(a, b);
 #elif OP == 6
-	k_wake_all(a);
+	k_wake_all(aid);
 #elif OP == 7
-	k_enter_kernel((unsigned)r, a);
+	k_enter_kernel((unsigned)r, aid);
 #elif OP == 8
 	(void)k_schedule(&h);
 #elif OP == 9
-	k_arena_kill(a);
+	k_arena_kill(aid);
 #elif OP == 10
 	k_ipi_handler((unsigned)r);
 #elif OP == 11
-	k_arena_reap(a);
+	k_arena_reap(aid);
 #endif
 	wf(0);
 #endif
-	(void)h; (void)b; (void)n; (void)r; (void)a;
+	(void)h; (void)b; (void)n; (void)r; (void)a; (void)aid;
 	return 0;
 }

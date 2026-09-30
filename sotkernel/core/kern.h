@@ -55,10 +55,11 @@ struct kobj {
 };
 
 struct kcap {
-	uint32_t	kc_id;		/* 0 = slot unused */
+	uint64_t	kc_id;		/* 0 = slot unused.  64 bits: a 32-bit counter wraps after 2^32 caps and a
+				 * new cap would alias an old one's id */
 	struct handle	kc_h;
 	uint8_t		kc_rights;
-	uint32_t	kc_parent;	/* 0 = none */
+	uint64_t	kc_parent;	/* 0 = none */
 };
 
 struct kstate {
@@ -67,7 +68,7 @@ struct kstate {
 	struct handle	ks_sleep[ARENA_MAX][MAX_SLEEP];
 	unsigned	ks_nsleep[ARENA_MAX];
 	struct kcap	ks_cap[MAX_CAPS];
-	uint32_t	ks_nextcid;
+	uint64_t	ks_nextcid;
 	uint32_t	ks_narena;	/* arenas created so far; ids are 1..ks_narena */
 	uint64_t	ks_nextfree;	/* untyped watermark, in pages */
 	char		ks_page[MEM_PAGES];	/* 'D' dirty | 'Z' clean */
@@ -83,16 +84,16 @@ extern struct kstate kst;
 void		k_init(unsigned ncpu);
 int64_t		k_arena_create(uint64_t npages);			/* aid, or -1 */
 int64_t		k_retype(uint32_t aid, unsigned type, uint64_t npages);	/* cid, or -1 */
-int64_t		k_derive(uint32_t cid, unsigned rights);		/* cid, or -1 */
-void		k_revoke(uint32_t cid);
-void		k_touch(uint32_t cid);
-void		k_sleep_on(uint32_t thread_cid, uint32_t ep_cid);
+int64_t		k_derive(uint64_t cid, unsigned rights);		/* cid, or -1 */
+void		k_revoke(uint64_t cid);
+void		k_touch(uint64_t cid);
+void		k_sleep_on(uint64_t thread_cid, uint64_t ep_cid);
 void		k_wake_all(uint32_t aid);
 void		k_enter_kernel(unsigned cpu, uint32_t aid);
 int		k_schedule(struct handle *out);				/* 1 = thread, 0 = none */
 void		k_arena_kill(uint32_t aid);
 void		k_ipi_handler(unsigned cpu);
 void		k_arena_reap(uint32_t aid);
-struct kobj	*k_lookup(uint32_t cid);				/* I5: NULL unless the cap resolves */
+struct kobj	*k_lookup(uint64_t cid);				/* I5: NULL unless the cap resolves */
 
 #endif /* SOTK_KERN_H */
