@@ -153,13 +153,16 @@ main(void)
     CHECK("thread ipc buffer set", sotk_make_tls(child_tls, sizeof(child_tls)) != 0, 1);
     CHECK("configure", seL4_TCB_Configure(TCB, 0, ROOT_CNODE, 0, ROOT_VSPACE, 0, (seL4_Word)&child_ipcbuf, 0), seL4_NoError);
     CHECK("set priority", seL4_TCB_SetPriority(TCB, seL4_CapInitThreadTCB == 1 ? TCB : TCB, 100), seL4_NoError);
-    CHECK("set tls", seL4_TCB_SetTLSBase(TCB, (seL4_Word)sotk_make_tls(child_tls, sizeof(child_tls))), seL4_NoError);
+    seL4_Word tls = (seL4_Word)sotk_make_tls(child_tls, sizeof(child_tls));
+
+    CHECK("set tls", seL4_TCB_SetTLSBase(TCB, tls), seL4_NoError);
     for (unsigned i = 0; i < sizeof(ctx) / sizeof(seL4_Word); i++) {
         ((seL4_Word *)&ctx)[i] = 0;
     }
     ctx.rip = (seL4_Word)child_entry;
     ctx.rsp = (seL4_Word)child_stack + sizeof(child_stack) - 8;
     ctx.rdi = 1234;
+    ctx.fs_base = tls;					/* a full register set (20 words) carries the thread pointer too */
     CHECK("write registers and resume", seL4_TCB_WriteRegisters(TCB, 1, 0, 20, &ctx), seL4_NoError);
 
     /* IPC with words in the buffer and a capability travelling */

@@ -456,6 +456,7 @@ tcb_resume(struct tcbobj *tb, unsigned cpu, uint32_t tcb_aid)
 	t->fmt = (tb->flags & 8) != 0;
 	t->ipcbuf = tb->ipcbuf;
 	t->fs_base = tb->tls;
+	t->gs_base = tb->regs_valid ? tb->regs.gs_base : 0;
 	tb->ref = tref_of(t);
 	return 0;
 }
@@ -853,6 +854,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 		if ((c = obj_cap(s)) == NULL || (o = k_lookup(s->cid)) == NULL || o->k_type != T_FRAME)
 			break;
+		if (a3 & SOT_MAP_REMAP)
+			prot &= (uint64_t)c->kc_rights | UP_X;	/* seL4: the mapping gets the rights both the capability and the request have */
 		if ((prot & UP_R) == 0 || (prot & ~(uint64_t)c->kc_rights) != 0)
 			break;			/* no more than the capability allows */
 		size = o->k_size;
@@ -861,6 +864,11 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			break;
 		if ((prot & UP_W) && (prot & UP_X) && !as->allow_wx)
 			break;			/* M3: W^X, unless the space's owner said this space is a guest that needs RWX */
+		for (uint32_t i = (a3 & SOT_MAP_REMAP) ? hva[hva_of(as, a2)] : 0; i != 0; i = mtab[i].m_hva)	/* seL4 x86: mapping a frame again at the address it is */
+			if (mtab[i].m_as == as && mtab[i].m_va == a2 && mtab[i].m_cid == s->cid) {	/* already at is a remap: new rights */
+				mrec_unmap(i);
+				break;
+			}
 		for (np = 0; np < npages; np++)
 			if (uas_pte(as, a2 + np * PAGE) & 1)
 				break;
@@ -929,8 +937,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		live = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
 		if ((cfg.mask & ~(uint64_t)SOT_CFG_ALL) != 0 || (cfg.flags & ~(uint64_t)(SOT_TCB_INTERCEPT | SOT_TCB_SEL4FAULT)) != 0)
 			break;
-		if ((cfg.mask & SOT_CFG_SPACE) && live != NULL) {
-			r = -SOT_EEXIST;		/* the spaces of a started thread do not change */
+		if ((cfg.mask & SOT_CFG_SPACE) && live != NULL && (live == cur || !(cfg.flags & SOT_TCB_SEL4FAULT))) {
+			r = -SOT_EEXIST;		/* the spaces of a started thread do not change (seL4 lets its controller re-set them: exec) */
 			break;
 		}
 		if ((cfg.mask & SOT_CFG_PRIO) && (cfg.prio == 0 || cfg.prio > 20))
@@ -966,9 +974,17 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			tb->vs_cid = vs != NULL ? vs->cid : 0;
 			tb->fault_cid = fs != NULL ? fs->cid : 0;
 			tb->fault_badge = fs != NULL ? fs->badge : 0;
-			tb->intercept = (cfg.flags & SOT_TCB_INTERCEPT) != 0;
+			if (!(cfg.flags & SOT_TCB_SEL4FAULT))
+				tb->intercept = (cfg.flags & SOT_TCB_INTERCEPT) != 0;	/* seL4's SetSpace leaves the flags alone */
 			if (cfg.flags & SOT_TCB_SEL4FAULT)
 				tb->flags |= 8;
+			if (live != NULL) {			/* re-set under a stopped thread: it continues in the new spaces */
+				live->as = tb->as;
+				live->cs = &tb->cs;
+				live->fault_cid = tb->fault_cid;
+				live->fault_badge = tb->fault_badge;
+				live->fmt = (tb->flags & 8) != 0;
+			}
 		}
 		if (cfg.mask & SOT_CFG_PRIO) {
 			tb->prio = (uint8_t)cfg.prio;
@@ -1077,11 +1093,13 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		if (op == SOT_OBJ_REGS_READ) {
 			if (f != NULL)
 				rg = (struct sot_regs){ f->rax, f->rbx, f->rcx, f->rdx, f->rsi, f->rdi, f->rbp, f->r8, f->r9, f->r10, f->r11,
-				    f->r12, f->r13, f->r14, f->r15, f->rip, f->rsp, f->rflags };
+				    f->r12, f->r13, f->r14, f->r15, f->rip, f->rsp, f->rflags, t->fs_base, t->gs_base };
 			else if (tb->regs_valid)
 				rg = tb->regs;
 			else
 				rg = (struct sot_regs){ .rdi = tb->arg, .rip = tb->entry, .rsp = tb->sp, .rflags = 0x202 };
+			if (f == NULL)
+				rg.fs_base = tb->tls;
 			r = copy_to_user(a2, &rg, sizeof(rg)) == 0 ? 0 : -SOT_EFAULT;
 			break;
 		}
@@ -1094,7 +1112,10 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			break;				/* never a kernel or non-canonical address into a user frame */
 #endif
 		rg.rflags = (rg.rflags & 0x8D5) | 0x202;
+		if (rg.fs_base != 0 && !user_range_ok(rg.fs_base, 1))
+			break;
 		if (f == NULL) {
+			tb->tls = rg.fs_base;
 			tb->regs = rg;			/* not started: these are its initial registers */
 			tb->regs_valid = 1;
 			r = 0;
@@ -1108,10 +1129,12 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			static unsigned nret;
 
 			if (rg.rip < 0x100000000UL && sched_ticks > 25000 && nret++ < 3000)
-				kprintf("ret t%u rax=%lx rip=%lx\n", tref_get(tb->ref)->id, (unsigned long)rg.rax, (unsigned long)rg.rip);
+				kprintf("ret t%u rax=%lx rip=%lx fs=%lx gs=%lx\n", tref_get(tb->ref)->id, (unsigned long)rg.rax, (unsigned long)rg.rip, (unsigned long)rg.fs_base, (unsigned long)rg.gs_base);
 		}
 #endif
 		f->rflags = rg.rflags;
+		t->fs_base = rg.fs_base;
+		t->gs_base = rg.gs_base;
 		r = 0;
 		break;
 	}

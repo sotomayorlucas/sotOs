@@ -275,7 +275,7 @@ sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *pm0, seL4_Word *pm1, seL4
         out[0] = rg.rip; out[1] = rg.rsp; out[2] = rg.rflags; out[3] = rg.rax; out[4] = rg.rbx; out[5] = rg.rcx;
         out[6] = rg.rdx; out[7] = rg.rsi; out[8] = rg.rdi; out[9] = rg.rbp; out[10] = rg.r8; out[11] = rg.r9;
         out[12] = rg.r10; out[13] = rg.r11; out[14] = rg.r12; out[15] = rg.r13; out[16] = rg.r14; out[17] = rg.r15;
-        out[18] = 0; out[19] = 0;					/* fs_base / gs_base: not kept per register set */
+        out[18] = rg.fs_base; out[19] = rg.gs_base;
         *pm0 = out[0];
         *pm1 = out[1];
         *pm2 = out[2];
@@ -316,6 +316,8 @@ sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *pm0, seL4_Word *pm1, seL4
         if (count > 15) { rg.r13 = in[17]; }
         if (count > 16) { rg.r14 = in[18]; }
         if (count > 17) { rg.r15 = in[19]; }
+        if (count > 18) { rg.fs_base = in[20]; }
+        if (count > 19) { rg.gs_base = in[21]; }
         err = err_of(K(SOT_OBJ_REGS_WRITE, dest, &rg, 0, 0));
         if (err == seL4_NoError && (m0 & 1)) {
             err = err_of(K(SOT_OBJ_TCB_RESUME, dest, 0, 0, 0));
@@ -340,7 +342,7 @@ sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *pm0, seL4_Word *pm1, seL4
             prot |= SOT_R;
         }
         {
-            long rc = K(SOT_OBJ_MAP, dest, m0, prot, cap0);
+            long rc = K(SOT_OBJ_MAP, dest, m0, prot | SOT_MAP_REMAP, cap0);
 
             err = err_of(rc);
             if (rc < 0) {

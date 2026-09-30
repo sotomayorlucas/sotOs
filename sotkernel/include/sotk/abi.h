@@ -68,6 +68,7 @@
 #define SOT_OBJ_RETYPE2	43	/* rsi = struct sot_retype *: seL4's Untyped_Retype, from an arena or a budget into any CNode we may write */
 #define SOT_OBJ_UT_RESET 44	/* rsi = untyped slot: destroy every object made from it (seL4's revoke on an untyped) */
 #define SOT_OBJ_ARENA_RESET 45	/* rsi = arena slot: destroy everything in the arena and give the slot a fresh, empty arena of the same size (seL4's revoke on an untyped) */
+#define SOT_MAP_REMAP 0x100	/* SOT_OBJ_MAP rights word: mapping a frame again where it already is replaces that mapping (seL4 x86's remap) */
 #define SOT_SLOT_UNTYPED 5	/* SOT_OBJ_SLOT_TYPE results: 0 = empty */
 #define SOT_SLOT_ARENA	6
 #define SOT_OBJ_STAT	12	/* rax = number of live user threads (tests, accounting) */
@@ -147,6 +148,7 @@ struct sot_retype {
 
 struct sot_regs {
 	uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp, r8, r9, r10, r11, r12, r13, r14, r15, rip, rsp, rflags;
+	uint64_t fs_base, gs_base;	/* seL4_UserContext's last two fields */
 };
 
 #define SOT_R		1
