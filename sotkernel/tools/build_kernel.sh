@@ -6,10 +6,10 @@ cd "$(dirname "$0")/../core"
 OUT="${1:-/tmp/sotk.elf}"; shift || true
 OBJ=$(mktemp -d); trap 'rm -rf "$OBJ"' EXIT
 CF=(-target x86_64-unknown-none-elf -ffreestanding -fno-pic -fno-pie -mno-red-zone -mno-sse -mno-mmx -mno-avx
-    -mcmodel=kernel -fno-stack-protector -fno-builtin -Wall -Wextra -Werror -Wvla -Wframe-larger-than=1024 -O2 -I. "$@")
+    -mcmodel=kernel -I../include -fno-stack-protector -fno-builtin -Wall -Wextra -Werror -Wvla -Wframe-larger-than=1024 -O2 -I. "$@")
 objs=()
 for f in arch/x86_64/entry.S arch/x86_64/isr.S arch/x86_64/main.c arch/x86_64/idt.c arch/x86_64/serial.c \
-         arch/x86_64/panic.c string.c arch/x86_64/memmap.c arch/x86_64/paging.c arch/x86_64/tsc.c arch/x86_64/cpu.c arch/x86_64/acpi.c arch/x86_64/apic.c arch/x86_64/smp.c arch/x86_64/bkl.c arch/x86_64/smp_stress.c arch/x86_64/trampoline.S arch/x86_64/uspace.c arch/x86_64/syscall.c arch/x86_64/portal.c arch/x86_64/test_portal.c arch/x86_64/sched.c arch/x86_64/ipc.c arch/x86_64/test_sched.c arch/x86_64/test_ipc.c arch/x86_64/user_prog.S arena.c kern.c kprintf.c bootalloc.c; do
+         arch/x86_64/panic.c string.c arch/x86_64/memmap.c arch/x86_64/paging.c arch/x86_64/tsc.c arch/x86_64/cpu.c arch/x86_64/acpi.c arch/x86_64/apic.c arch/x86_64/smp.c arch/x86_64/bkl.c arch/x86_64/smp_stress.c arch/x86_64/trampoline.S arch/x86_64/uspace.c arch/x86_64/syscall.c arch/x86_64/portal.c arch/x86_64/test_portal.c arch/x86_64/sched.c arch/x86_64/ipc.c arch/x86_64/test_sched.c arch/x86_64/test_ipc.c arch/x86_64/root.c arch/x86_64/user_prog.S arena.c kern.c kprintf.c bootalloc.c; do
     o="$OBJ/$(echo "$f" | tr / _).o"; clang "${CF[@]}" -c "$f" -o "$o"; objs+=("$o")
 done
 ld -T arch/x86_64/linker.ld -z max-page-size=4096 -nostdlib -static -o "$OUT" "${objs[@]}"

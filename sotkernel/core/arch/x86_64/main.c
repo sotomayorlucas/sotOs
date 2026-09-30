@@ -92,6 +92,7 @@ extern const uint8_t prog_hello_start[], prog_hello_end[], prog_peek_start[], pr
 void	portal_selftest(void);
 void	mitigate_init(void);
 void	sched_selftest(void);
+void	root_run(uint64_t ram_top);
 void	ipc_selftest(void);
 
 static void
@@ -133,6 +134,9 @@ kmain(uint64_t start_info)
 		if (memmap[i].type == MEM_RAM && memmap[i].base <= ka && ka < memmap[i].base + memmap[i].size)
 			top = memmap[i].base + memmap[i].size;
 	KASSERT(top != 0);
+	for (unsigned i = 0; i < nmodules; i++)		/* never hand the module's memory to the allocator */
+		if (modules[i].base > ka && modules[i].base < top)
+			top = modules[i].base & ~4095ULL;
 	bootalloc_init(ka, top);
 
 	percpu[0].cpu_id = 0;
@@ -144,13 +148,15 @@ kmain(uint64_t start_info)
 	cpu_features();
 	tsc_init();
 	kernel_cr3 = read_cr3();
+	smp_start();				/* before anything that reports or uses the CPU count */
+	KASSERT(cpus_online == cpus_expected);
 	mitigate_init();
 	user_selftest();
 	portal_selftest();
 	sched_selftest();
 	ipc_selftest();
-	smp_start();
-	KASSERT(cpus_online == cpus_expected);
+	if (nmodules > 0)
+		root_run(top);
 
 #ifdef SELFTEST_SMP
 	smp_stress_bsp();

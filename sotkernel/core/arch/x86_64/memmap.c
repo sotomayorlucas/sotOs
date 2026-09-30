@@ -26,6 +26,8 @@ struct hvm_memmap_entry {
 
 #define HVM_MAGIC	0x336ec578u
 
+struct boot_module modules[MODULES_MAX];
+unsigned nmodules;
 struct mem_region memmap[MEMMAP_MAX];
 unsigned memmap_n;
 uint64_t rsdp_hint;			/* hvm_start_info.rsdp_paddr, 0 if the loader gave none */
@@ -48,6 +50,12 @@ memmap_parse(uint64_t start_info)
 	}
 	memmap_n = si->memmap_entries;
 	rsdp_hint = si->rsdp_paddr;
+	if (si->nr_modules > 0 && si->modlist_paddr != 0) {
+		const struct { uint64_t paddr, size, cmdline, reserved; } *m = (const void *)si->modlist_paddr;
+
+		for (unsigned i = 0; i < si->nr_modules && nmodules < MODULES_MAX; i++)
+			modules[nmodules++] = (struct boot_module){ m[i].paddr, m[i].size };
+	}
 	return 0;
 }
 

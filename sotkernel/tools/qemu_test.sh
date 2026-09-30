@@ -92,6 +92,19 @@ if [ "${SOAK:-0}" = 1 ]; then
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -m 256 2>&1); RC=$?
     expect "SMP soak under KVM: 10^7 kill/create cycles on 8 CPUs (SOAK=1, ~1 min)" 33 "$out" "smp-stress: 10000000 kills, 10000000 reaps" "smp-stress: ok"
 fi
+
+# ---- the root task: a boot module loaded as an ELF, run in ring 3, handed the boot info
+bash build_root.sh /tmp/sotk-root.elf >/dev/null || { echo "FAIL · build root task"; fail=1; }
+out=$(boot /tmp/sotk-good.elf -initrd /tmp/sotk-root.elf -cpu max -smp 2); RC=$?
+expect "root task: loaded from the boot module, sees the boot info, exits" 33 "$out" \
+    "root: module .* loaded, entry 8000400000, starting" "root: hello from the root task; 0x00000000000000fb MiB" \
+    "0x0000000000000002 CPU\(s\)" "root: exited" "F1 boot ok"
+python3 make_bad_elfs.py /tmp/sotk-root.elf /tmp/sotk-bad >/dev/null || fail=1
+for f in /tmp/sotk-bad/*.elf; do
+    out=$(boot /tmp/sotk-good.elf -initrd "$f" -cpu max); RC=$?
+    expect "hostile boot module '$(basename "$f" .elf)' is refused and the kernel carries on" 33 "$out" \
+        "root: the boot module is not a loadable ELF64 executable: refused" "F1 boot ok"
+done
 bash build_kernel.sh /tmp/sotk-sipi.elf -DSELFTEST_BAD_SIPI >/dev/null || fail=1
 out=$(boot /tmp/sotk-sipi.elf -cpu max -smp 4); RC=$?
 expect "a wrong SIPI vector: the AP never comes up and the kernel says so, exit 35" 35 "$out" "PANIC: kassert failed: cpus_online >= want"

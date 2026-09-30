@@ -17,6 +17,14 @@ extern struct mem_region memmap[MEMMAP_MAX];
 extern unsigned memmap_n;
 extern uint64_t rsdp_hint;
 
+#define MODULES_MAX	4
+struct boot_module {
+	uint64_t base;
+	uint64_t size;
+};
+extern struct boot_module modules[MODULES_MAX];
+extern unsigned nmodules;
+
 int	memmap_parse(uint64_t start_info);	/* 0 = ok; copies the map into kernel memory */
 void	memmap_print(void);
 
