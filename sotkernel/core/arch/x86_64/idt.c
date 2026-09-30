@@ -31,7 +31,8 @@ static struct idt_gate idt[256];
 static int idt_built;
 
 extern const uint64_t isr_table[32];
-extern const uint64_t isr_shootdown;
+extern const uint64_t isr_shootdown, isr_yield, isr_timer;
+struct trapframe *sched_trap(struct trapframe *);	/* sched.c */
 void	shootdown_ipi(void);		/* shootdown.c: runs in IPI context, no BKL, no allocation */
 
 static const char *const exc_name[32] = {
@@ -61,17 +62,19 @@ trap_expect_hits(void)
 	return expect_hits;
 }
 
-void
+struct trapframe *
 trap_dispatch(struct trapframe *tf)
 {
 	if (tf->vec == VEC_SHOOTDOWN) {
 		shootdown_ipi();
-		return;
+		return tf;
 	}
+	if (tf->vec == VEC_YIELD || tf->vec == VEC_TIMER)
+		return sched_trap(tf);			/* may resume another thread */
 	if ((int)tf->vec == expect_vec) {
 		expect_hits++;
 		tf->rip += expect_skip;
-		return;
+		return tf;
 	}
 	uint64_t cr2 = 0;
 
@@ -82,6 +85,7 @@ trap_dispatch(struct trapframe *tf)
 	panic("exception %lu (%s) err=%lx rip=%lx cs=%lx rflags=%lx rsp=%lx cr2=%lx",
 	    tf->vec, tf->vec < 32 ? exc_name[tf->vec] : "?", tf->err, tf->rip, tf->cs, tf->rflags,
 	    tf->rsp, cr2);
+	return tf;
 }
 
 static void
@@ -140,6 +144,8 @@ cpu_tables_init(struct percpu *pc)
 		for (unsigned v = 0; v < 32; v++)
 			set_gate(v, isr_table[v], v == 2 ? 1 : v == 8 ? 2 : v == 18 ? 3 : 0);
 		set_gate(VEC_SHOOTDOWN, isr_shootdown, 0);
+		set_gate(VEC_YIELD, isr_yield, 0);
+		set_gate(VEC_TIMER, isr_timer, 0);
 		idt_built = 1;
 	}
 	dt.limit = sizeof(idt) - 1;

@@ -52,6 +52,8 @@ isr\n:	push	\n
 	ISR_NOERR 31
 
 	ISR_NOERR 240			/* VEC_SHOOTDOWN */
+	ISR_NOERR 129			/* VEC_YIELD: `int $0x81` -- a kernel thread gives up the CPU */
+	ISR_NOERR 239			/* VEC_TIMER: LAPIC timer tick */
 
 isr_common:
 	test	byte ptr [rsp + 24], 3		/* came from ring 3? then gs still holds the user value */
@@ -75,6 +77,7 @@ isr_common:
 	mov	rdi, rsp			/* struct trapframe * */
 	cld
 	call	trap_dispatch
+	mov	rsp, rax			/* the frame to resume: ours, or another thread's */
 	pop	r15
 	pop	r14
 	pop	r13
@@ -98,9 +101,13 @@ isr_common:
 
 	.section .rodata
 	.balign 8
-	.globl	isr_shootdown
+	.globl	isr_shootdown, isr_yield, isr_timer
 isr_shootdown:
 	.quad	isr240
+isr_yield:
+	.quad	isr129
+isr_timer:
+	.quad	isr239
 	.globl	isr_table
 isr_table:
 	.quad isr0, isr1, isr2, isr3, isr4, isr5, isr6, isr7
@@ -146,6 +153,7 @@ syscall_entry:
 	mov	rdi, rsp
 	cld
 	call	syscall_dispatch
+	mov	rsp, rax			/* the frame to resume */
 	pop	r15
 	pop	r14
 	pop	r13
@@ -161,6 +169,8 @@ syscall_entry:
 	pop	rdx
 	pop	rcx
 	pop	rax
+	cmp	qword ptr [rsp], 0x80		/* a frame that did NOT come from SYSCALL has real rcx/r11: iretq */
+	jne	.Liret
 	cmp	qword ptr [rsp + 8], 0
 	jne	.Liret
 	add	rsp, 16				/* vector, err */
@@ -172,8 +182,10 @@ syscall_entry:
 	sysretq
 .Liret:
 	add	rsp, 16
+	test	byte ptr [rsp + 8], 3		/* only a return to ring 3 flips gs: a kernel frame keeps the kernel's */
+	jz	1f
 	swapgs
-	iretq
+1:	iretq
 
 /*
  * uint64_t user_enter(struct trapframe *tf) -- run tf in ring 3.  Saves the callee-saved registers and rsp in

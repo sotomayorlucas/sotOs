@@ -91,6 +91,8 @@ extern const uint8_t prog_hello_start[], prog_hello_end[], prog_peek_start[], pr
  * with the right exception and leave the kernel standing (a program that is NOT stopped is the failure). */
 void	portal_selftest(void);
 void	mitigate_init(void);
+void	sched_selftest(void);
+void	ipc_selftest(void);
 
 static void
 user_selftest(void)
@@ -145,6 +147,8 @@ kmain(uint64_t start_info)
 	mitigate_init();
 	user_selftest();
 	portal_selftest();
+	sched_selftest();
+	ipc_selftest();
 	smp_start();
 	KASSERT(cpus_online == cpus_expected);
 

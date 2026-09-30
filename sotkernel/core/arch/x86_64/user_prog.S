@@ -355,3 +355,255 @@ prog_badrsp_start:
 	xor	edi, edi
 	syscall
 prog_badrsp_end:
+
+/* ------------------------------ F3: four threads of one process (entry points inside one code page) ---------- */
+	.globl	prog_threads_start, prog_threads_end, t_busy, t_yield, t_sleep, t_low
+prog_threads_start:
+t_busy:					/* prio 5: spins ~100M cycles and never yields: only the timer can stop it */
+	rdtsc
+	shl	rdx, 32
+	or	rax, rdx
+	mov	r12, rax
+1:	rdtsc
+	shl	rdx, 32
+	or	rax, rdx
+	sub	rax, r12
+	cmp	rax, 100000000
+	jb	1b
+	mov	eax, 1
+	lea	rdi, [rip + s_a]
+	mov	esi, 2
+	syscall
+	mov	eax, 2
+	xor	edi, edi
+	syscall
+t_yield:				/* prio 5: five lines, giving up the CPU after each */
+	mov	r12d, 5
+1:	mov	eax, 1
+	lea	rdi, [rip + s_b]
+	mov	esi, 2
+	syscall
+	mov	eax, 5			/* SYS_YIELD */
+	syscall
+	dec	r12d
+	jnz	1b
+	mov	eax, 2
+	xor	edi, edi
+	syscall
+t_sleep:				/* prio 10: sleeps 20 ticks, then must preempt whatever is running */
+	mov	eax, 6			/* SYS_SLEEP */
+	mov	edi, 20
+	syscall
+	mov	eax, 1
+	lea	rdi, [rip + s_c]
+	mov	esi, 3
+	syscall
+	mov	eax, 2
+	xor	edi, edi
+	syscall
+t_low:					/* prio 3: may only run when everything above it is blocked or gone */
+	mov	eax, 1
+	lea	rdi, [rip + s_d]
+	mov	esi, 2
+	syscall
+	mov	eax, 2
+	xor	edi, edi
+	syscall
+s_a:	.ascii	"A\n"
+s_b:	.ascii	"B\n"
+s_c:	.ascii	"C!\n"
+s_d:	.ascii	"D\n"
+prog_threads_end:
+
+/* ------------------------------ F3: IPC test threads (one code page, many entry points) ---------------------- */
+.macro WRITE str, len
+	mov	eax, 1
+	lea	rdi, [rip + \str]
+	mov	esi, \len
+	syscall
+.endm
+.macro EXIT
+	mov	eax, 2
+	xor	edi, edi
+	syscall
+.endm
+	.globl	prog_ipc_start, prog_ipc_end, i_server, i_client, i_server_die, i_client_epipe, i_hostile
+	.globl	i_nwait, i_nsignal, i_victim, i_controller, i_recvone, i_bench
+prog_ipc_start:
+i_server:				/* recv; reply(m0 + 1000, badge); until m0 == 0 */
+	mov	eax, 8
+	xor	edi, edi
+	syscall
+	test	rax, rax
+	jnz	9f
+	mov	r12, rdi		/* the badge of the client's capability */
+	test	rsi, rsi
+	jz	2f
+	add	rsi, 1000
+	mov	rdx, r12
+	mov	eax, 9
+	syscall
+	jmp	i_server
+2:	mov	eax, 9
+	syscall
+	EXIT
+9:	WRITE	ip_sbad, 5
+	EXIT
+i_client:				/* 100 calls, each checked; then tells the server to stop */
+	mov	r12d, 1
+1:	mov	eax, 7
+	xor	edi, edi
+	mov	rsi, r12
+	syscall
+	test	rax, rax
+	jnz	9f
+	lea	rbx, [r12 + 1000]
+	cmp	rsi, rbx
+	jne	9f
+	cmp	rdx, 7			/* the server saw badge 7 */
+	jne	9f
+	inc	r12
+	cmp	r12, 100
+	jbe	1b
+	mov	eax, 7
+	xor	edi, edi
+	xor	esi, esi
+	syscall
+	WRITE	ip_ok, 3
+	EXIT
+9:	WRITE	ip_bad, 4
+	EXIT
+i_server_die:			/* receives a call and exits without replying */
+	mov	eax, 8
+	xor	edi, edi
+	syscall
+	EXIT
+i_client_epipe:			/* the server dies with our call unanswered: -EPIPE, not a hang */
+	mov	eax, 7
+	xor	edi, edi
+	mov	esi, 5
+	syscall
+	cmp	rax, -32
+	jne	9f
+	WRITE	ip_epipe, 6
+	EXIT
+9:	WRITE	ip_bad, 4
+	EXIT
+i_hostile:			/* every misuse gets an errno and nothing else */
+	mov	eax, 8
+	mov	edi, 99
+	syscall
+	cmp	rax, -22
+	jne	9f
+	mov	eax, 7
+	mov	edi, 1
+	syscall
+	cmp	rax, -22
+	jne	9f
+	mov	eax, 9
+	syscall
+	cmp	rax, -1
+	jne	9f
+	mov	eax, 11
+	xor	edi, edi
+	syscall
+	cmp	rax, -22
+	jne	9f
+	mov	eax, 13
+	xor	edi, edi
+	syscall
+	cmp	rax, -22
+	jne	9f
+	mov	eax, 999
+	syscall
+	cmp	rax, -38
+	jne	9f
+	WRITE	ip_h, 2
+	EXIT
+9:	WRITE	ip_hbad, 5
+	EXIT
+i_nwait:
+	mov	eax, 12
+	xor	edi, edi
+	syscall
+	cmp	rdi, 5
+	jne	9f
+	WRITE	ip_n5, 3
+	EXIT
+9:	WRITE	ip_bad, 4
+	EXIT
+i_nsignal:
+	mov	eax, 11
+	xor	edi, edi
+	syscall
+	EXIT
+i_victim:			/* blocks in recv for ever: the controller will kill it */
+	mov	eax, 8
+	xor	edi, edi
+	syscall
+	WRITE	ip_vbad, 5		/* must never run: it was killed while waiting */
+	EXIT
+i_controller:			/* kill the victim, then call the endpoint it was waiting on */
+	mov	eax, 13
+	mov	edi, 1			/* slot 1 = THREAD cap of the victim */
+	syscall
+	test	rax, rax
+	jnz	9f
+	mov	eax, 7
+	xor	edi, edi
+	mov	esi, 42
+	syscall
+	test	rax, rax
+	jnz	9f
+	cmp	rsi, 43
+	jne	9f
+	WRITE	ip_c, 2
+	EXIT
+9:	WRITE	ip_bad, 4
+	EXIT
+i_recvone:			/* the LATER receiver: the message must reach it, not the dead victim */
+	mov	eax, 8
+	xor	edi, edi
+	syscall
+	mov	r12, rsi		/* WRITE clobbers rsi: keep the message word */
+	WRITE	ip_r, 2
+	lea	rsi, [r12 + 1]
+	mov	eax, 9
+	syscall
+	EXIT
+i_bench:				/* 4096 timed call/reply round trips against i_server, deltas at BENCH_VA */
+	mov	r13, 0x8000200000
+	xor	r14d, r14d
+1:	lfence
+	rdtsc
+	shl	rdx, 32
+	or	rax, rdx
+	mov	r15, rax
+	mov	eax, 7
+	xor	edi, edi
+	mov	esi, 1
+	syscall
+	rdtscp
+	shl	rdx, 32
+	or	rax, rdx
+	sub	rax, r15
+	mov	[r13 + r14 * 8], rax
+	inc	r14d
+	cmp	r14d, 4096
+	jb	1b
+	mov	eax, 7
+	xor	edi, edi
+	xor	esi, esi
+	syscall
+	EXIT
+ip_sbad:	.ascii	"SBAD\n"
+ip_ok:	.ascii	"OK\n"
+ip_bad:	.ascii	"BAD\n"
+ip_epipe:	.ascii	"EPIPE\n"
+ip_h:	.ascii	"H\n"
+ip_hbad:	.ascii	"HBAD\n"
+ip_n5:	.ascii	"N5\n"
+ip_vbad:	.ascii	"VBAD\n"
+ip_c:	.ascii	"C\n"
+ip_r:	.ascii	"R\n"
+prog_ipc_end:

@@ -1,0 +1,341 @@
+/*
+ * sched.c -- fixed-priority preemptive scheduler for one CPU (the APs are still idle: per-CPU run queues and
+ * the BKL come next).  Thread control blocks live in a static pool for now; placing them in arena memory
+ * through retype is part of wiring F3 to the F2 object model.
+ */
+#include <stddef.h>
+#include <stdint.h>
+
+#include "apic.h"
+#include "cpu.h"
+#include "percpu.h"
+#include "sched.h"
+#include "smp.h"
+#include "sync.h"
+#include "../../kassert.h"
+#include "../../kprintf.h"
+
+#define VEC_TIMER_	239
+#define MSR_X2APIC_LVT_TIMER	0x832
+#define MSR_X2APIC_TIMER_INIT	0x838
+#define MSR_X2APIC_TIMER_CUR	0x839
+#define MSR_X2APIC_TIMER_DIV	0x83E
+
+static struct tcb pool[MAX_THREADS];
+static struct tref runq[SCHED_PRIOS][MAX_THREADS];	/* round-robin ring per priority: (id, gen), so a stale entry is skipped */
+static unsigned n_sleepers;
+static unsigned rq_head[SCHED_PRIOS], rq_len[SCHED_PRIOS];
+static uint32_t prio_bitmap;
+static struct tcb *idle;
+static struct tcb *boot_thread;
+static unsigned n_user_alive;
+
+volatile uint64_t sched_ticks;
+struct tcb *sched_current;
+int sched_active;
+extern uint64_t tsc_hz;
+void tsc_delay_us(uint64_t);
+
+static void
+rq_push(struct tcb *t)
+{
+	KASSERT(rq_len[t->prio] < MAX_THREADS);
+	runq[t->prio][(rq_head[t->prio] + rq_len[t->prio]++) % MAX_THREADS] = (struct tref){ t->id, t->gen };
+	prio_bitmap |= 1u << t->prio;
+}
+
+static struct tcb *
+rq_pop_best(void)
+{
+	for (;;) {
+		unsigned p;
+		struct tref r;
+		struct tcb *t;
+
+		KASSERT(prio_bitmap != 0);			/* the idle thread is always runnable */
+		p = 31 - (unsigned)__builtin_clz(prio_bitmap);
+		r = runq[p][rq_head[p]];
+		rq_head[p] = (rq_head[p] + 1) % MAX_THREADS;
+		if (--rq_len[p] == 0)
+			prio_bitmap &= ~(1u << p);
+		t = &pool[r.id];
+		if (t->gen == r.gen && t->state == TS_RUNNABLE)	/* skip entries of threads killed while queued */
+			return t;
+	}
+}
+
+static struct tcb *
+alloc_tcb(void)
+{
+	for (unsigned i = 0; i < MAX_THREADS; i++)
+		if (pool[i].state == TS_FREE) {
+			uint32_t g = pool[i].gen;
+
+			pool[i].id = i;
+			pool[i].gen = g;
+			pool[i].wait_kind = W_NONE;
+			pool[i].wake_tick = 0;
+			pool[i].reply_to = (struct tref){ 0, 0 };
+			pool[i].reply_from = (struct tref){ 0, 0 };
+			pool[i].cs = NULL;
+			return &pool[i];
+		}
+	panic("out of threads");
+}
+
+/* A fresh frame at the top of the thread's own stack, laid out exactly as an interrupt would have left it. */
+static struct trapframe *
+seed_frame(struct tcb *t, uint64_t rip, uint64_t rsp, int user)
+{
+	struct trapframe *tf;
+
+	t->kstack_top = (uint64_t)&t->stack[TSTACK_SIZE];
+	tf = (struct trapframe *)(t->kstack_top - sizeof(*tf));
+	for (unsigned i = 0; i < sizeof(*tf) / 8; i++)
+		((uint64_t *)tf)[i] = 0;
+	tf->rip = rip;
+	tf->rsp = rsp;
+	tf->rflags = 0x202;
+	tf->cs = user ? 0x2B : 0x08;
+	tf->ss = user ? 0x23 : 0x10;
+	t->saved = tf;
+	return tf;
+}
+
+static void
+idle_loop(void)
+{
+	for (;;)
+		__asm__ volatile("sti; hlt");
+}
+
+void
+sched_init(void)
+{
+	boot_thread = alloc_tcb();
+	boot_thread->state = TS_RUNNING;
+	boot_thread->kernel = 1;
+	boot_thread->prio = SCHED_PRIOS - 1;		/* the boot thread outranks everything until it sleeps */
+	sched_current = boot_thread;
+
+	idle = alloc_tcb();
+	idle->state = TS_RUNNABLE;
+	idle->kernel = 1;
+	idle->prio = 0;
+	(void)seed_frame(idle, (uint64_t)idle_loop, idle->kstack_top ? idle->kstack_top : 0, 0);
+	idle->saved->rsp = idle->kstack_top - 64;	/* somewhere below the seeded frame */
+	rq_push(idle);
+}
+
+struct tcb *
+thread_create_user(struct uas *as, uint64_t entry, uint64_t stack_top, unsigned prio)
+{
+	struct tcb *t = alloc_tcb();
+
+	KASSERT(prio > 0 && prio < SCHED_PRIOS - 1);
+	t->state = TS_RUNNABLE;
+	t->kernel = 0;
+	t->prio = (uint8_t)prio;
+	t->as = as;
+	t->wake_tick = 0;
+	t->ticks_run = 0;
+	(void)seed_frame(t, entry, stack_top, 1);
+	rq_push(t);
+	n_user_alive++;
+	return t;
+}
+
+void
+sched_block(struct tcb *t, uint64_t wake_tick)
+{
+	t->state = TS_BLOCKED;
+	t->wake_tick = wake_tick;
+	if (wake_tick != 0) {
+		t->wait_kind = W_SLEEP;
+		n_sleepers++;
+	}
+}
+
+void
+sched_wake(struct tcb *t)
+{
+	if (t->state == TS_BLOCKED) {
+		if (t->wake_tick != 0)
+			n_sleepers--;
+		t->state = TS_RUNNABLE;
+		t->wake_tick = 0;
+		t->wait_kind = W_NONE;
+		rq_push(t);
+	}
+}
+
+/*
+ * Save `cur` as the frame of the current thread, choose the next thread and hand back ITS frame.  Called
+ * from the timer, from `int $0x81` and from the syscall path, always with interrupts masked.
+ */
+struct trapframe *
+sched_switch(struct trapframe *cur)
+{
+	struct tcb *prev = sched_current, *next;
+
+	prev->saved = cur;
+	if (prev->state == TS_RUNNING) {
+		prev->state = TS_RUNNABLE;
+		rq_push(prev);				/* preempted or yielded: to the back of its priority */
+	}
+	if (n_sleepers != 0)				/* sleepers whose time has come */
+		for (unsigned i = 0; i < MAX_THREADS; i++)
+			if (pool[i].state == TS_BLOCKED && pool[i].wake_tick != 0 && pool[i].wake_tick <= sched_ticks)
+				sched_wake(&pool[i]);
+	next = rq_pop_best();
+	next->state = TS_RUNNING;
+	next->ticks_run++;
+	sched_current = next;
+	if (!next->kernel) {
+		struct percpu *pc = this_cpu();
+
+		pc->kstack_top = next->kstack_top;	/* the next trap from ring 3 lands on ITS stack */
+		pc->tss.rsp[0] = next->kstack_top;
+		if (!prev || prev->as != next->as)
+			uas_switch(next->as);
+	} else if (!prev->kernel) {
+		write_cr3(kernel_cr3);			/* back to the kernel's own tables for kernel threads */
+	}
+	return next->saved;
+}
+
+struct trapframe *
+sched_trap(struct trapframe *tf)
+{
+	if (tf->vec == VEC_TIMER_) {
+		sched_ticks++;
+		apic_eoi();
+		if (!sched_active)
+			return tf;
+	}
+	return sched_switch(tf);
+}
+
+void
+sched_start_timer(void)
+{
+	uint64_t ticks_per_ms;
+
+	KASSERT(x2apic_init() == 0);			/* idempotent: the timer registers are x2APIC MSRs */
+	wrmsr(MSR_X2APIC_TIMER_DIV, 0xB);		/* divide by 1 */
+	wrmsr(MSR_X2APIC_LVT_TIMER, 1u << 16);		/* masked while calibrating */
+	wrmsr(MSR_X2APIC_TIMER_INIT, 0xFFFFFFFFu);
+	tsc_delay_us(1000);
+	ticks_per_ms = 0xFFFFFFFFu - (uint32_t)rdmsr(MSR_X2APIC_TIMER_CUR);
+	KASSERT(ticks_per_ms > 0);
+	wrmsr(MSR_X2APIC_LVT_TIMER, (1u << 17) | VEC_TIMER_);	/* periodic */
+	wrmsr(MSR_X2APIC_TIMER_INIT, ticks_per_ms * 1000 / TICK_HZ);
+	sched_active = 1;
+}
+
+/* The boot thread sleeps until every user thread is gone, then carries on. */
+void
+sched_wait_all_user(void)
+{
+	while (n_user_alive > 0) {
+		sched_block(sched_current, 0);
+		__asm__ volatile("int $0x81" ::: "memory");
+	}
+}
+
+struct tref
+tref_of(const struct tcb *t)
+{
+	return (struct tref){ t->id, t->gen };
+}
+
+struct tcb *
+tref_get(struct tref r)
+{
+	struct tcb *t;
+
+	if (r.id >= MAX_THREADS || r.gen == 0)
+		return NULL;
+	t = &pool[r.id];
+	return (t->gen == r.gen && t->state != TS_FREE && t->state != TS_DEAD) ? t : NULL;
+}
+
+struct tcb *
+sched_tcb(uint32_t id)
+{
+	return id < MAX_THREADS ? &pool[id] : NULL;
+}
+
+/*
+ * Release a thread's slot: the generation moves (every queued name of it goes stale), and any caller that was
+ * blocked waiting for THIS thread's reply is woken with an error instead of hanging for ever.
+ */
+static void
+thread_release(struct tcb *t)
+{
+	struct tref me = tref_of(t);
+
+	KASSERT(!t->kernel);
+	if (t->state == TS_BLOCKED && t->wake_tick != 0)
+		n_sleepers--;
+	t->state = TS_FREE;
+	t->gen++;
+	if (t->gen == 0)
+		t->gen = 1;				/* 0 is "no thread" */
+	KASSERT(n_user_alive > 0);
+	if (--n_user_alive == 0)
+		sched_wake(boot_thread);
+	for (unsigned i = 0; i < MAX_THREADS; i++) {
+		struct tcb *c = &pool[i];
+
+		if (c->state == TS_BLOCKED && c->wait_kind == W_CALL_REPLY && c->reply_from.id == me.id &&
+		    c->reply_from.gen == me.gen) {
+			c->saved->rax = (uint64_t)-32;	/* -EPIPE: the server is gone */
+			c->reply_from = (struct tref){ 0, 0 };
+			sched_wake(c);
+		}
+	}
+}
+
+void
+thread_exit(void)
+{
+	thread_release(sched_current);			/* the caller's frame is never resumed */
+}
+
+void
+thread_kill(struct tcb *t)
+{
+	KASSERT(t != sched_current);			/* killing oneself is thread_exit() */
+	if (tref_get(tref_of(t)) != NULL)
+		thread_release(t);
+}
+
+int
+sched_wait_all_user_until(uint64_t ticks)
+{
+	uint64_t deadline = sched_ticks + ticks;
+
+	while (n_user_alive > 0 && sched_ticks < deadline) {
+		sched_block(sched_current, deadline);		/* wake on the last exit (sched_wake) or at the deadline */
+		__asm__ volatile("int $0x81" ::: "memory");
+	}
+	return n_user_alive == 0;
+}
+
+void
+sched_init_once(void)
+{
+	static int done;
+
+	if (!done) {
+		sched_init();
+		done = 1;
+	}
+}
+
+unsigned
+sched_user_threads(void)
+{
+	return n_user_alive;
+}

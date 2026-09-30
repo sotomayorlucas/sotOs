@@ -13,10 +13,12 @@ struct trapframe {
 	uint64_t rip, cs, rflags, rsp, ss;
 };
 #define VEC_SHOOTDOWN	240
+#define VEC_YIELD	129
+#define VEC_TIMER	239
 
 _Static_assert(sizeof(struct trapframe) == 22 * 8, "struct trapframe layout");
 
-void		trap_dispatch(struct trapframe *);
+struct trapframe *trap_dispatch(struct trapframe *);	/* returns the frame to resume */
 void		trap_expect(int vec, unsigned skip_bytes);	/* self-tests: the next such trap is deliberate */
 unsigned	trap_expect_hits(void);
 

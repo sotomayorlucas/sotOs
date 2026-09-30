@@ -181,3 +181,31 @@ y `mov cr3` sin VM exit dependen de EPT, y la latencia real puede diferir; (3) b
 no significan nada (17 mil ciclos); (4) el portal no se compara 1 a 1 con un syscall de Linux: la comparación honesta
 sería contra un emulador de syscalls en espacio de usuario; (5) el dispatcher es de prueba (no hay una personalidad
 real detrás), y no se midió con muchos hilos ni con la contención del BKL.
+
+## F3: hilos, scheduler e IPC (2026-09-29, QEMU/KVM)
+
+**Hecho y probado** (`just test-sotkernel-boot`): un stack de kernel por hilo, con su contexto como un `trapframe` en
+lo alto de ese stack, de modo que todo cambio de contexto es "retomar otro frame" por la salida ordinaria de
+interrupción/syscall; scheduler de prioridades fijas (32) con round robin dentro de cada una, preemptivo por el timer
+del APIC a 1 kHz; nombres de hilo `(id, generación)` que quedan obsoletos al liberar el slot (la misma idea que el
+epoch de arena); IPC síncrono `call`/`recv`/`reply`/`send`, notificaciones `signal`/`wait` y `kill` por capacidad de hilo.
+Escenarios: eco con receptor esperando y con emisor esperando, servidor que muere con una llamada sin responder (el
+llamador recibe -EPIPE en lugar de colgarse), syscalls hostiles (slot inválido, tipo equivocado, reply sin nada a
+qué responder), notificaciones en ambos órdenes, y un receptor **matado mientras estaba en cola** (el mensaje llega al
+siguiente receptor, no al muerto). Un escenario que se cuelga es un fallo, no un pase silencioso (plazo de 3 s).
+
+**Defecto real encontrado:** la salida por `iretq` de `syscall_entry` hacía `swapgs` siempre; al retomar un frame de
+*kernel* dejaba GS con el valor de usuario y el siguiente `this_cpu()` leía `gs:0` = 0. Ahora solo se hace si el frame
+retomado es de ring 3.
+
+**Latencia de IPC** (ida y vuelta `call`+`reply`, 2 cambios de contexto, una CPU, mismo espacio de direcciones, 4096
+muestras, KVM `-cpu host`, Intel Core Ultra 7 155H): **p50 636, p99 718 ciclos**. Comparación con **seL4 medido en la
+misma máquina** con el `micro_baseline` de este repo (`seL4_Call` → respuesta del servidor, config
+`x86_64-pc99-debug`, 1 CPU): **mediana 6882, p99 7426**, o sea ~11 veces más. **Salvedad:** esa build de seL4 es de
+depuración y sin el camino rápido de un kernel de release; la comparación vale contra lo que sotOs usa hoy, no como
+medida de seL4 en general. Y sotKernel aún no tiene transferencia de capacidades por IPC, ni CSpace real, ni el
+camino rápido: el 636 es el camino lento y correcto, sin optimizar.
+
+**Lo que falta de F3:** vincular hilos y capacidades a las arenas del modelo F2 (los TCB viven hoy en un pool
+estático), la transferencia de capacidades en el mensaje, IPC entre CPUs con el BKL, y el fuzz de "ningún hilo huérfano
+tras `arena_kill`" con hilos reales.

@@ -32,6 +32,9 @@ expect "correct kernel boots, exits 33" 33 "$out" \
     "user fault: vec 128 .*rip=800000000000" "three hostile syscall pointers -> exit code ffd6" \
     "5 hostile programs ended by the kernel, 3 hostile pointers refused, none survived" \
     "hello via portal!" "portal: registers preserved, isolation both ways, faults/forged frames/mret misuse contained" \
+    "sched: preemption, yield, sleep/wake and strict priority order verified" \
+    "ipc: rendezvous both ways, -EPIPE on a dead server, misuse refused, notifications, dead receivers skipped" \
+    "ipc: call\+reply round trip" \
     "MITIGATION LEVEL 0 \(none\)" "MITIGATION LEVEL 2 \(RSB \+ IBPB\)" \
     "allocator frozen" "F1 boot ok"
 for n in 1 4 8; do
@@ -51,6 +54,9 @@ if [ "${QEMU_KVM:-0}" = 1 ]; then
     expect "correct kernel boots under KVM (-cpu host)" 33 "$out" "F1 boot ok" "0 writable\+executable"
     p50=$(echo "$out" | tr -d '\000' | sed -n 's/.*MITIGATION LEVEL 0 (none): portal round trip net p50=\([0-9]*\).*/\1/p')
     RC=33; [ -n "$p50" ] && [ "$p50" -lt 3000 ] || RC=1
+    ip50=$(echo "$out" | tr -d '\000' | sed -n 's/.*ipc: call+reply round trip.*p50=\([0-9]*\) .*/\1/p')
+    RC=33; [ -n "$ip50" ] && [ "$ip50" -lt 5000 ] || RC=1
+    expect "IPC under KVM: call+reply round trip p50 = ${ip50:-?} cycles, guard < 5000" 33 "$out"
     expect "fast path under KVM: portal round trip p50 (no mitigations) = ${p50:-?} cycles, guard < 3000" 33 "$out"
 fi
 bash build_kernel.sh /tmp/sotk-panic.elf -DSELFTEST_PANIC >/dev/null || fail=1

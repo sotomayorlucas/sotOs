@@ -8,7 +8,9 @@
 
 #include "cpu.h"
 #include "idt.h"
+#include "ipc.h"
 #include "portal.h"
+#include "sched.h"
 #include "smp.h"
 #include "syscall.h"
 #include "uspace.h"
@@ -27,15 +29,37 @@ canonical(uint64_t a)
 	return ((int64_t)a >> 47) == 0 || ((int64_t)a >> 47) == -1;
 }
 
+static char *cap_buf;
+static unsigned cap_cap, cap_len;
+
 void
+console_capture_begin(char *buf, unsigned cap)
+{
+	cap_buf = buf;
+	cap_cap = cap;
+	cap_len = 0;
+}
+
+unsigned
+console_capture_end(void)
+{
+	unsigned n = cap_len;
+
+	cap_buf = NULL;
+	return n;
+}
+
+struct trapframe *
 syscall_dispatch(struct trapframe *tf)
 {
 	tf->err = 0;
 	if (cur_thread.portal != NULL && tf->rax >= PORTAL_MIN_NR &&
 	    (read_cr3() & 0x000FFFFFFFFFF000ULL) == (uint64_t)cur_thread.as->pml4) {
 		portal_migrate(tf);			/* the fast path: no lookup, no queue */
-		return;					/* rip is the dispatcher's entry: canonical by construction */
+		return tf;				/* rip is the dispatcher's entry: canonical by construction */
 	}
+	if (sched_active && tf->rax >= SYS_CALL && tf->rax <= SYS_KILL)
+		return ipc_syscall(tf, sched_current);
 	switch (tf->rax) {
 	case SYS_WRITE: {
 		char buf[128];
@@ -45,13 +69,27 @@ syscall_dispatch(struct trapframe *tf)
 			tf->rax = (uint64_t)-14;	/* -EFAULT */
 			break;
 		}
-		for (uint64_t i = 0; i < n; i++)
+		for (uint64_t i = 0; i < n; i++) {
 			console_putc(buf[i]);
+			if (cap_buf != NULL && cap_len < cap_cap)
+				cap_buf[cap_len++] = buf[i];
+		}
 		tf->rax = n;
 		break;
 	}
 	case SYS_EXIT:
+		if (sched_active) {
+			thread_exit();
+			return sched_switch(tf);	/* this thread's frame is dropped */
+		}
 		user_leave(tf->rdi & 0xFFFF);	/* never returns */
+	case SYS_YIELD:
+		tf->rax = 0;
+		return sched_switch(tf);
+	case SYS_SLEEP:
+		sched_block(sched_current, sched_ticks + tf->rdi);
+		tf->rax = 0;
+		return sched_switch(tf);
 	case SYS_NOP:
 		tf->rax = 0;
 		break;
@@ -64,6 +102,7 @@ syscall_dispatch(struct trapframe *tf)
 	tf->rflags = (tf->rflags & 0x8D5) | USER_FLAGS;	/* keep only the arithmetic flags the user may set */
 	if (!canonical(tf->rip))
 		user_fault(tf);			/* SYSRET to a non-canonical address faults in ring 0: never do it */
+	return tf;
 }
 
 void
