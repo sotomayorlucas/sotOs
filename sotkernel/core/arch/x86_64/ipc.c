@@ -373,6 +373,14 @@ ipc_fault(struct trapframe *tf, struct tcb *cur, uint64_t kind, uint64_t a, uint
 	if (cur->fmt) {
 		uint64_t *w = &cur->fw[1];
 
+#ifdef SOTK_TRACE_SYS
+		if (kind == 1) {
+			static unsigned nsys;
+
+			if (tf->rip < 0x100000000UL && sched_ticks > 25000 && nsys++ < 3000)
+				kprintf("sys t%u nr=%lu a=%lx %lx %lx\n", cur->id, (unsigned long)tf->rax, (unsigned long)tf->rdi, (unsigned long)tf->rsi, (unsigned long)tf->rdx);
+		}
+#endif
 		if (kind == 1) {			/* seL4_Fault_UnknownSyscall: the whole register frame, FaultIP at the syscall instruction */
 			tf->rip -= 2;
 			w[0] = tf->rax; w[1] = tf->rbx; w[2] = tf->rcx; w[3] = tf->rdx; w[4] = tf->rsi; w[5] = tf->rdi; w[6] = tf->rbp;
@@ -380,6 +388,10 @@ ipc_fault(struct trapframe *tf, struct tcb *cur, uint64_t kind, uint64_t a, uint
 			w[14] = tf->r15; w[15] = tf->rip; w[16] = tf->rsp; w[17] = tf->rflags; w[18] = tf->rdx;
 			cur->fw[0] = SOT_INFO(2, 19, 0);
 		} else if (tf->vec == 14) {		/* seL4_Fault_VMFault: ip, address, instruction fetch?, error code */
+#ifdef SOTK_TRACE_SYS
+			if (tf->rip < 0x100000000UL && sched_ticks > 25000)
+				kprintf("vmf t%u ip=%lx addr=%lx err=%lx\n", cur->id, (unsigned long)tf->rip, (unsigned long)b, (unsigned long)a);
+#endif
 			w[0] = tf->rip; w[1] = b; w[2] = (a >> 4) & 1; w[3] = a;
 			cur->fw[0] = SOT_INFO(5, 4, 0);
 		} else {				/* seL4_Fault_UserException: ip, sp, flags, number, code */

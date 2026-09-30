@@ -194,12 +194,11 @@ sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *pm0, seL4_Word *pm1, seL4
     case CNodeRevoke: {
         struct sot_cnode_op co = { dest, m0, 0, 0, 0, 0 };
 
-        /* revoke on an untyped destroys everything made from it (seL4 semantics) */
-        if (dest == seL4_CapInitThreadCNode && K(SOT_OBJ_SLOT_TYPE, m0, 0, 0, 0) == SOT_SLOT_UNTYPED) {
-            err = err_of(K(SOT_OBJ_UT_RESET, m0, 0, 0, 0));
-            break;
-        }
+        /* revoke on an untyped (a budget, or an arena made as one) destroys everything made from it: the kernel does that */
         err = err_of(K(SOT_OBJ_CNODE_REVOKE, &co, 0, 0, 0));
+        if (err != seL4_NoError) {
+            dbg3("sotk: CNode_Revoke failed: dest/slot/type", dest, m0, K(SOT_OBJ_SLOT_TYPE, m0, 0, 0, 0));
+        }
         break;
     }
     case CNodeCancelBadgedSends:

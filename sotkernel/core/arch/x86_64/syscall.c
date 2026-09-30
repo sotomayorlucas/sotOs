@@ -68,9 +68,7 @@ syscall_dispatch(struct trapframe *tf)
 		portal_migrate(tf);			/* the fast path: no lookup, no queue */
 		return tf;				/* rip is the dispatcher's entry: canonical by construction */
 	}
-	if (sched_active && tf->rax >= SYS_CALL && tf->rax <= SYS_KILL)
-		return ipc_syscall(tf, sched_current);
-	if (sched_active && sched_current->intercept) {		/* a guest: its kernel is somebody else's job */
+	if (sched_active && sched_current->intercept) {		/* a guest (checked FIRST: a Linux syscall 7..13 is not an IPC call): its kernel is somebody else's job */
 		struct trapframe *r = ipc_fault(tf, sched_current, 1, tf->rax, tf->rsp);
 
 		if (r != NULL)
@@ -78,6 +76,8 @@ syscall_dispatch(struct trapframe *tf)
 		tf->rax = (uint64_t)-32;			/* no handler any more: fail the call, never run it */
 		return tf;
 	}
+	if (sched_active && tf->rax >= SYS_CALL && tf->rax <= SYS_KILL)
+		return ipc_syscall(tf, sched_current);
 	if (sched_active && tf->rax == SOT_SYS_OBJ)
 		return obj_syscall(tf, sched_current);
 	switch (tf->rax) {

@@ -617,6 +617,30 @@ ut_retype(unsigned cpu, unsigned ut, uint64_t type, uint64_t pages, struct cap_s
 	return r;
 }
 
+/* seL4's revoke on an untyped that is really an arena: everything in it dies, and the slot gets a fresh empty arena of the same
+ * size out of the same budget. */
+static int64_t
+arena_reset(struct tcb *cur, unsigned cpu, struct cap_slot *s)
+{
+	uint32_t aid;
+	uint64_t np;
+	int64_t id, r;
+	unsigned ut;
+
+	if (arena_of(s, &aid) == NULL)
+		return -SOT_EINVAL;
+	ut = arena_ut[aid];
+	np = (arena_tab[aid].a_end - arena_tab[aid].a_base) / PAGE;
+	if ((r = do_kill(cur, cpu, aid)) != 0 || (r = do_reap(aid)) != 0)
+		return r;
+	if (ut_tab[ut].left < np || (id = k_arena_create(np)) < 0)
+		return -SOT_ENOMEM;			/* the slot keeps naming the dead arena: everything through it fails */
+	ut_tab[ut].left -= np;
+	arena_ut[id] = (uint16_t)ut;
+	*s = (struct cap_slot){ .type = CS_ARENA, .obj = (uint32_t)id, .cid = arena_tab[id].a_epoch };
+	return 0;
+}
+
 /* seL4's revoke on an untyped: every object made from it goes, and the memory is free again. */
 static void
 ut_reset(struct tcb *cur, unsigned cpu, unsigned ut)
@@ -702,6 +726,9 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			r = 0;
 		}
 		break;
+	case SOT_OBJ_ARENA_RESET:
+		r = arena_reset(cur, cpu, slot_at(cur, a1));
+		break;
 	case SOT_OBJ_UT_SPLIT: {
 		unsigned id;
 
@@ -774,6 +801,11 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		if (op == SOT_OBJ_CNODE_DELETE) {
 			if (s->type != CS_NONE)
 				r = slot_delete(s);
+		} else if (s->type == CS_UNTYPED && s->obj < MAX_UT && ut_tab[s->obj].used) {
+			ut_reset(cur, cpu, s->obj);		/* seL4: revoke on an untyped destroys everything made from it */
+			r = 0;
+		} else if (s->type == CS_ARENA) {
+			r = arena_reset(cur, cpu, s);
 		} else if (is_obj_slot(s) && k_cap(s->cid) != NULL) {
 			unmap_descendants(s->cid);
 			k_revoke(s->cid);
@@ -1071,6 +1103,14 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		f->rax = rg.rax; f->rbx = rg.rbx; f->rcx = rg.rcx; f->rdx = rg.rdx; f->rsi = rg.rsi; f->rdi = rg.rdi;
 		f->rbp = rg.rbp; f->r8 = rg.r8; f->r9 = rg.r9; f->r10 = rg.r10; f->r11 = rg.r11; f->r12 = rg.r12;
 		f->r13 = rg.r13; f->r14 = rg.r14; f->r15 = rg.r15; f->rip = rg.rip; f->rsp = rg.rsp;
+#ifdef SOTK_TRACE_SYS
+		if (tb->ref.gen != 0 && tref_get(tb->ref) != NULL && tref_get(tb->ref)->fmt) {
+			static unsigned nret;
+
+			if (rg.rip < 0x100000000UL && sched_ticks > 25000 && nret++ < 3000)
+				kprintf("ret t%u rax=%lx rip=%lx\n", tref_get(tb->ref)->id, (unsigned long)rg.rax, (unsigned long)rg.rip);
+		}
+#endif
 		f->rflags = rg.rflags;
 		r = 0;
 		break;
