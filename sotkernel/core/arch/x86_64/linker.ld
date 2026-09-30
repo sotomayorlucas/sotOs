@@ -14,7 +14,7 @@ SECTIONS
 	. = ALIGN(4096);
 	__text_end = .;
 	__rodata_start = .;
-	.rodata : { *(.rodata .rodata.*) } :rodata
+	.rodata : { *(.rodata .rodata.*) *(.tramp_blob) } :rodata
 	. = ALIGN(4096);
 	__rodata_end = .;
 	__data_start = .;

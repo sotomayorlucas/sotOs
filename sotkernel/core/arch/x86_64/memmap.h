@@ -15,6 +15,7 @@ struct mem_region {
 
 extern struct mem_region memmap[MEMMAP_MAX];
 extern unsigned memmap_n;
+extern uint64_t rsdp_hint;
 
 int	memmap_parse(uint64_t start_info);	/* 0 = ok; copies the map into kernel memory */
 void	memmap_print(void);

@@ -14,7 +14,6 @@ struct trapframe {
 };
 _Static_assert(sizeof(struct trapframe) == 22 * 8, "struct trapframe layout");
 
-void		cpu_tables_init(void);
 void		trap_dispatch(struct trapframe *);
 void		trap_expect(int vec, unsigned skip_bytes);	/* self-tests: the next such trap is deliberate */
 unsigned	trap_expect_hits(void);

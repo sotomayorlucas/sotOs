@@ -28,6 +28,7 @@ struct hvm_memmap_entry {
 
 struct mem_region memmap[MEMMAP_MAX];
 unsigned memmap_n;
+uint64_t rsdp_hint;			/* hvm_start_info.rsdp_paddr, 0 if the loader gave none */
 
 int
 memmap_parse(uint64_t start_info)
@@ -46,6 +47,7 @@ memmap_parse(uint64_t start_info)
 		memmap[i].type = e[i].type;
 	}
 	memmap_n = si->memmap_entries;
+	rsdp_hint = si->rsdp_paddr;
 	return 0;
 }
 

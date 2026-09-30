@@ -42,3 +42,14 @@ tsc_init(void)
 	tsc_hz = calibrate_pit();
 	kprintf("tsc: %lu Hz (PIT channel 2, 10 ms)\n", tsc_hz);
 }
+
+/* Busy-wait; only meaningful once tsc_hz is known.  Under QEMU/TCG the rate is not real, so delays are
+ * approximate there. */
+void
+tsc_delay_us(uint64_t us)
+{
+	uint64_t end = rdtsc() + tsc_hz / 1000000 * us;
+
+	while (rdtsc() < end)
+		__asm__ volatile("pause");
+}

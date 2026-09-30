@@ -7,6 +7,8 @@
 
 #include "cpu.h"
 #include "idt.h"
+#include "percpu.h"
+#include "smp.h"
 #include "memmap.h"
 #include "paging.h"
 #include "../../bootalloc.h"
@@ -24,8 +26,6 @@ cpu_features(void)
 {
 	uint32_t r[4], r7[4], r80[4], r87[4], max, maxext;
 	char vendor[13];
-	uint64_t cr4 = read_cr4();
-
 	cpuid(0, 0, r);
 	max = r[0];
 	*(uint32_t *)&vendor[0] = r[1];
@@ -44,13 +44,7 @@ cpu_features(void)
 	if (maxext >= 0x80000007u)
 		cpuid(0x80000007u, 0, r87);
 
-	if (r7[1] & (1u << 7))
-		cr4 |= CR4_SMEP;
-	if (r7[1] & (1u << 20))
-		cr4 |= CR4_SMAP;
-	if (r7[2] & (1u << 2))
-		cr4 |= CR4_UMIP;
-	write_cr4(cr4);
+	cpu_enable_protections();
 
 	kprintf("cpu: %s  SMEP=%d SMAP=%d UMIP=%d\n", vendor, (int)((read_cr4() >> 20) & 1),
 	    (int)((read_cr4() >> 21) & 1), (int)((read_cr4() >> 11) & 1));
@@ -96,17 +90,22 @@ kmain(uint64_t start_info)
 	if (memmap_parse(start_info))
 		panic("no usable hvm_start_info memory map (magic/version/entries)");
 	memmap_print();
+	smp_prepare();
 	for (unsigned i = 0; i < memmap_n; i++)
 		if (memmap[i].type == MEM_RAM && memmap[i].base <= ka && ka < memmap[i].base + memmap[i].size)
 			top = memmap[i].base + memmap[i].size;
 	KASSERT(top != 0);
 	bootalloc_init(ka, top);
 
-	cpu_tables_init();
+	percpu[0].cpu_id = 0;
+	cpu_tables_init(&percpu[0]);
 	exception_selftest();
 	paging_selftest();
 	cpu_features();
 	tsc_init();
+	kernel_cr3 = read_cr3();
+	smp_start();
+	KASSERT(cpus_online == cpus_expected);
 
 	boot_handoff();
 	kprintf("boot: allocator frozen at %lx; %lu KiB left for untypeds\n", bootalloc_mark(),

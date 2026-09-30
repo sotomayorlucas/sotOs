@@ -28,6 +28,18 @@ expect "correct kernel boots, exits 33" 33 "$out" \
     "boot tables have [0-9]+ leaves, [1-9][0-9]* writable\+executable" \
     "kernel tables have [1-9][0-9]* leaves, 0 writable\+executable" "SMEP=1" "tsc: [0-9]+ Hz" \
     "allocator frozen" "F1 boot ok"
+for n in 1 4 8; do
+    out=$(boot /tmp/sotk-good.elf -cpu max -smp $n); RC=$?
+    expect "SMP: -smp $n, every CPU comes up" 33 "$out" "ACPI MADT lists $n CPU" "smp: $n of $n CPUs online" "F1 boot ok"
+    if [ "$n" -gt 1 ]; then
+        for c in $(seq 1 $((n - 1))); do echo "$out" | grep -q "cpu $c: online" || { echo "FAIL · -smp $n: cpu $c never printed"; fail=1; }
+        done
+    fi
+done
+if [ "${QEMU_KVM:-0}" = 1 ]; then
+    out=$(boot /tmp/sotk-good.elf -enable-kvm -cpu host -smp 4); RC=$?
+    expect "SMP under KVM (-smp 4, -cpu host)" 33 "$out" "smp: 4 of 4 CPUs online" "F1 boot ok"
+fi
 if [ "${QEMU_KVM:-0}" = 1 ]; then
     out=$(boot /tmp/sotk-good.elf -enable-kvm -cpu host); RC=$?
     expect "correct kernel boots under KVM (-cpu host)" 33 "$out" "F1 boot ok" "0 writable\+executable"
@@ -38,4 +50,7 @@ expect "boot_alloc after handoff is a panic, exit 35" 35 "$out" "PANIC: kassert 
 bash build_kernel.sh /tmp/sotk-wx.elf -DSELFTEST_WX_BUG >/dev/null || fail=1
 out=$(boot /tmp/sotk-wx.elf -cpu max); RC=$?
 expect "a W+X .text is caught by the audit, exit 35" 35 "$out" "PANIC: kassert failed: now.leaves > 0 && now.writable_exec == 0"
+bash build_kernel.sh /tmp/sotk-sipi.elf -DSELFTEST_BAD_SIPI >/dev/null || fail=1
+out=$(boot /tmp/sotk-sipi.elf -cpu max -smp 4); RC=$?
+expect "a wrong SIPI vector: the AP never comes up and the kernel says so, exit 35" 35 "$out" "PANIC: kassert failed: cpus_online >= want"
 exit $fail

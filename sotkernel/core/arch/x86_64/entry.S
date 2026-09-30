@@ -80,6 +80,18 @@ long_entry:
 	hlt
 	jmp	3b
 
+	.text
+	.globl	call_on_stack
+/* void call_on_stack(uint64_t stack_top, void (*fn)(uint64_t), uint64_t arg): switch stacks and never return */
+call_on_stack:
+	mov	rsp, rdi
+	mov	rdi, rdx
+	xor	ebp, ebp
+	call	rsi
+1:	cli
+	hlt
+	jmp	1b
+
 	.section .boot_data, "aw", @progbits
 	.balign 16
 gdt:	.quad	0				/* null */
@@ -92,6 +104,7 @@ gdt_desc:
 
 	.section .bss
 	.balign 4096
+	.globl	pml4
 pml4:	.space	4096
 pdpt:	.space	4096
 pd:	.space	4096 * 4

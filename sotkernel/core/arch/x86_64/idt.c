@@ -7,19 +7,9 @@
 
 #include "cpu.h"
 #include "idt.h"
+#include "percpu.h"
 #include "../../kassert.h"
 #include "../../kprintf.h"
-
-struct tss {
-	uint32_t	reserved0;
-	uint64_t	rsp[3];
-	uint64_t	reserved1;
-	uint64_t	ist[7];
-	uint64_t	reserved2;
-	uint16_t	reserved3;
-	uint16_t	iomap_base;
-} __attribute__((packed));
-_Static_assert(sizeof(struct tss) == 104, "struct tss layout");
 
 struct idt_gate {
 	uint16_t	off_lo;
@@ -32,14 +22,12 @@ struct idt_gate {
 } __attribute__((packed));
 _Static_assert(sizeof(struct idt_gate) == 16, "struct idt_gate layout");
 
-#define IST_STACK	4096
 #define KCODE		0x08
 #define TSS_SEL		0x18
 
-static uint8_t ist_stack[3][IST_STACK] __attribute__((aligned(16)));
-static struct tss tss;
-static uint64_t gdt[5];			/* null, code, data, tss (2 slots) */
+struct percpu percpu[MAX_CPUS];
 static struct idt_gate idt[256];
+static int idt_built;
 
 extern const uint64_t isr_table[32];
 
@@ -100,24 +88,25 @@ set_gate(unsigned v, uint64_t handler, unsigned ist)
 }
 
 void
-cpu_tables_init(void)
+cpu_tables_init(struct percpu *pc)
 {
-	uint64_t base = (uint64_t)&tss;
-	uint64_t limit = sizeof(tss) - 1;
+	uint64_t base = (uint64_t)&pc->tss;
+	uint64_t limit = sizeof(pc->tss) - 1;
 	struct { uint16_t limit; uint64_t base; } __attribute__((packed)) dt;
 
+	pc->self = pc;
 	for (unsigned i = 0; i < 3; i++)
-		tss.ist[i] = (uint64_t)&ist_stack[i][IST_STACK];
-	tss.iomap_base = sizeof(tss);		/* no I/O bitmap: ring 3 gets no ports */
+		pc->tss.ist[i] = (uint64_t)&pc->ist_stack[i][IST_STACK];
+	pc->tss.iomap_base = sizeof(pc->tss);	/* no I/O bitmap: ring 3 gets no ports */
 
-	gdt[0] = 0;
-	gdt[1] = 0x00209A0000000000ULL;		/* 64-bit code, DPL 0 */
-	gdt[2] = 0x0000920000000000ULL;		/* data, DPL 0 */
-	gdt[3] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40) |
+	pc->gdt[0] = 0;
+	pc->gdt[1] = 0x00209A0000000000ULL;	/* 64-bit code, DPL 0 */
+	pc->gdt[2] = 0x0000920000000000ULL;	/* data, DPL 0 */
+	pc->gdt[3] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40) |
 	    (((limit >> 16) & 0xF) << 48) | (((base >> 24) & 0xFF) << 56);
-	gdt[4] = base >> 32;
-	dt.limit = sizeof(gdt) - 1;
-	dt.base = (uint64_t)gdt;
+	pc->gdt[4] = base >> 32;
+	dt.limit = sizeof(pc->gdt) - 1;
+	dt.base = (uint64_t)pc->gdt;
 	__asm__ volatile("lgdt %0" :: "m"(dt));
 	__asm__ volatile(
 	    "pushq $0x08\n\t"
@@ -130,9 +119,13 @@ cpu_tables_init(void)
 	    "xor %%eax, %%eax\n\tmov %%ax, %%fs\n\tmov %%ax, %%gs"
 	    ::: "rax", "memory");
 	__asm__ volatile("ltr %0" :: "r"((uint16_t)TSS_SEL));
+	wrmsr(MSR_GS_BASE, (uint64_t)pc);	/* after the selector reload, which zeroes the base */
 
-	for (unsigned v = 0; v < 32; v++)
-		set_gate(v, isr_table[v], v == 2 ? 1 : v == 8 ? 2 : v == 18 ? 3 : 0);
+	if (!idt_built) {			/* one IDT shared by every CPU, built once by the BSP */
+		for (unsigned v = 0; v < 32; v++)
+			set_gate(v, isr_table[v], v == 2 ? 1 : v == 8 ? 2 : v == 18 ? 3 : 0);
+		idt_built = 1;
+	}
 	dt.limit = sizeof(idt) - 1;
 	dt.base = (uint64_t)idt;
 	__asm__ volatile("lidt %0" :: "m"(dt));
