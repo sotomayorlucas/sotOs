@@ -233,12 +233,33 @@ sched_switch(struct trapframe *cur)
 	return next->saved;
 }
 
+#ifdef SOTK_TRACE_DUMP
+static void
+sched_dump(void)
+{
+	kprintf("--- thread dump @%lu ---\n", (unsigned long)sched_ticks);
+	for (unsigned i = 0; i < MAX_THREADS; i++) {
+		const struct tcb *t = &pool[i];
+
+		if (t->state == TS_FREE || t->state == TS_DEAD || t->kernel)
+			continue;
+		kprintf("t%u st=%u pr=%u wk=%u obj=%lx wake=%lu rip=%lx run=%lu susp=%u flt=%u as=%lx\n", t->id, t->state, t->prio,
+			t->wait_kind, (unsigned long)t->wait_obj, (unsigned long)t->wake_tick, (unsigned long)t->saved->rip,
+			(unsigned long)t->ticks_run, t->suspended, t->faulted, (unsigned long)(uintptr_t)t->as);
+	}
+}
+#endif
+
 struct trapframe *
 sched_trap(struct trapframe *tf)
 {
 	if (tf->vec == VEC_TIMER_) {
 		sched_ticks++;
 		apic_eoi();
+#ifdef SOTK_TRACE_DUMP
+		if (sched_ticks % (SOTK_TRACE_DUMP * TICK_HZ) == 0)
+			sched_dump();
+#endif
 		if (!sched_active)
 			return tf;
 	}

@@ -94,6 +94,9 @@ irq_ack(unsigned gsi)
 	if (gsi >= IRQ_GSI_MAX || !bind[gsi].used)
 		return -1;
 	bind[gsi].masked = 0;
+#ifdef SOTK_TRACE_IRQ
+	kprintf("irq: ack gsi=%u\n", gsi);
+#endif
 	rte_write(gsi, rte_low(gsi, 0));
 	return 0;
 }
@@ -111,6 +114,9 @@ irq_dispatch(struct trapframe *tf)
 		apic_eoi();
 		return tf;
 	}
+#ifdef SOTK_TRACE_IRQ
+	kprintf("irq: fire gsi=%u\n", gsi);
+#endif
 	rte_write(gsi, rte_low(gsi, 1));	/* masked until the owner acknowledges */
 	b->masked = 1;
 	apic_eoi();

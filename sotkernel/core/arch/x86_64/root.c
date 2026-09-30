@@ -166,10 +166,15 @@ root_run(uint64_t ram_top)
 	t->cs = obj_root_cspace();
 	t->saved->rdi = SOT_BOOTINFO_VA;			/* argument 0: the boot info */
 	kprintf("root: module %lx (%lu bytes) loaded, entry %lx, starting\n", modules[0].base, modules[0].size, entry);
+#ifdef ROOT_WAIT_FOREVER		/* production: the root task is the system, the kernel outlives it */
+	sched_wait_all_user();
+	kprintf("root: exited\n");
+#else
 	if (!sched_wait_all_user_until(5000))
 		kprintf("root: still running after 5 s (a long-lived root is fine; this test image exits at once)\n");
 	else
 		kprintf("root: exited\n");
+#endif
 	sched_active = 0;
 	wrmsr(0x832, 1u << 16);
 }
