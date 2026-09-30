@@ -81,16 +81,18 @@ framebuffer_write(const char *p, size_t n)
 		for (int i = 0; i < 16; ++i)
 			save[i] = sot_GetMR(i);
 		char buf[64];
+		sot_msg_t m;
 		memset(buf, 0, sizeof(buf));
 		memcpy(buf, p, chunk);
-		sot_SetMR(0, (sot_word_t)chunk);
+		sot_msg_init(&m, ORCH_OP_FB_PUTS);
+		sot_msg_set(&m, 0, (sot_word_t)chunk);
 		for (int i = 0; i < 8; ++i) {
 			sot_word_t w;
 			memcpy(&w, buf + i * 8, 8);
-			sot_SetMR(1 + i, w);
+			sot_msg_set(&m, 1 + i, w);
 		}
-		sot_Call(orch_endpoint,
-		    sot_MessageInfo_new(ORCH_OP_FB_PUTS, 0, 0, 9));
+		m.len = 9;
+		sot_msg_call(orch_endpoint, &m);
 		for (int i = 0; i < 16; ++i)
 			sot_SetMR(i, save[i]);
 		p += chunk;

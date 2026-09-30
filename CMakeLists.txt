@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.16.0)
 project(sotOs NONE)
 
+# The root task runs on a static stack (crt0 .space); the IPC migration put a
+# sot_msg_t (~1 KiB) in main() and 16 KiB no longer leaves room: the overflow
+# corrupts the neighbouring BSS and spawn_orch fails with no diagnostics.
+set(SotRuntimeRootStack 65536 CACHE STRING "Size of the initial stack for the root task" FORCE)
+
 # Loaded via -C settings.cmake by init-build.sh; reload here so direct cmake
 # invocations also see the kernel/platform selection.
 include(settings.cmake)
