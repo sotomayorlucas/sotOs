@@ -365,6 +365,28 @@ static int64_t
 slot_delete(struct cap_slot *s)
 {
 	if (is_obj_slot(s)) {
+		struct kcap *me = k_cap(s->cid);
+		struct kobj *o = me != NULL ? k_lookup(s->cid) : NULL;
+
+		if (o != NULL && o->k_type == T_TCB) {		/* seL4: deleting the last capability to a TCB destroys the thread */
+			int others = 0;
+			uint32_t k = kst.ks_acap[me->kc_h.h_arena];
+
+			for (unsigned steps = 0; k != 0 && steps < MAX_CAPS; steps++) {
+				const struct kcap *e = &kst.ks_cap[k - 1];
+
+				if (e != me && e->kc_h.h_off == me->kc_h.h_off && e->kc_h.h_epoch == me->kc_h.h_epoch)
+					others = 1;
+				k = e->kc_anext;
+			}
+			if (!others) {
+				struct tcbobj *tb = (struct tcbobj *)(pool_virt + o->k_off);
+				struct tcb *t = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
+
+				if (t != NULL && t != sched_current && !t->kernel)
+					thread_kill(t);
+			}
+		}
 		unmap_cid(s->cid);				/* what this capability mapped goes with it */
 #ifdef MUT_OBJ_NO_SPLICE
 		k_revoke(s->cid);				/* a defect: the children die with their parent */
@@ -493,6 +515,19 @@ do_kill(struct tcb *cur, unsigned cpu, uint32_t aid)
 #else
 			;
 #endif
+	}
+	for (struct kobj *o = k_obj_first(aid); o != NULL; o = k_obj_next(aid, o)) {	/* a TCB object dies with its arena, whatever spaces it runs in (seL4) */
+		if (o->k_type == T_TCB) {
+			struct tcbobj *tb = (struct tcbobj *)(pool_virt + o->k_off);
+			struct tcb *t = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
+
+#ifndef MUT_OBJ_NO_TCBKILL
+			if (t != NULL && t != cur && !t->kernel)
+				thread_kill(t);
+#else
+			(void)t;
+#endif
+		}
 	}
 	for (struct kobj *o = k_obj_first(aid); o != NULL; o = k_obj_next(aid, o)) {	/* a dead CNode's capabilities are given back */
 #ifdef MUT_OBJ_KEEP_CNODE_CAPS

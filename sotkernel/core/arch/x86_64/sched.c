@@ -151,6 +151,9 @@ thread_create_user(struct uas *as, uint64_t entry, uint64_t stack_top, unsigned 
 	t->kernel = 0;
 	t->prio = (uint8_t)prio;
 	t->as = as;
+#ifdef SOTK_TRACE_SYS
+	kprintf("new t%u entry=%lx sp=%lx @%lu\n", t->id, (unsigned long)entry, (unsigned long)stack_top, (unsigned long)sched_ticks);
+#endif
 	t->wake_tick = 0;
 	t->ticks_run = 0;
 	(void)seed_frame(t, entry, stack_top, 1);
@@ -254,6 +257,12 @@ sched_dump(void)
 		kprintf("t%u st=%u pr=%u wk=%u obj=%lx wake=%lu rip=%lx run=%lu susp=%u flt=%u as=%lx\n", t->id, t->state, t->prio,
 			t->wait_kind, (unsigned long)t->wait_obj, (unsigned long)t->wake_tick, (unsigned long)t->saved->rip,
 			(unsigned long)t->ticks_run, t->suspended, t->faulted, (unsigned long)(uintptr_t)t->as);
+	}
+	for (unsigned i = 0; i < MAX_THREADS; i++) {
+		const struct tcb *t = &pool[i];
+
+		if (t->state != TS_FREE && !t->kernel && t->id >= 16)
+			kprintf("t%u fault_cid=%lx badge=%lx cs=%p as=%p ipcbuf=%lx fmt=%u compat=%u\n", t->id, (unsigned long)t->fault_cid, (unsigned long)t->fault_badge, (void *)t->cs, (void *)t->as, (unsigned long)t->ipcbuf, t->fmt, t->compat32);
 	}
 	ipc_dump();
 }
