@@ -290,3 +290,28 @@ por `k_lookup` en cada uso.
 - Si el endpoint del handler muere, el hilo despierta con `-EPIPE` (syscall) o muere en su próximo fallo; si el handler
   muere, ídem. Un hilo sin handler sigue muriendo como antes.
 - L0: 127 comprobaciones desde ring 3 en total; 7 mutantes de `objs.c`/`ipc.c` atrapados.
+
+## C4: CNode, VSpace, TCB configure/resume, mensajes largos y transferencia de capabilities
+
+- `T_CNODE` (páginas de 128 slots), `T_VSPACE` (cabecera + PML4 + pool de tablas **dentro del propio objeto**: mapear sin
+  tablas libres devuelve `-ENOMEM` sin dejar nada a medias; ya no salen de `boot_alloc`), `T_TCB` con payload
+  (`CONFIGURE` {cnode, vspace, fault ep, prio, entry, sp, arg} + `RESUME`). `CNODE_COPY/DELETE/REVOKE` operan entre
+  cspaces distintos (Copy/Mint de seL4). Matar una arena termina todo hilo que corre sobre algo de ella (su TCB, su CNode,
+  su VSpace) y devuelve las capabilities que guardaban sus CNodes (3000 rondas crear/copiar/matar no agotan la tabla).
+- Mensajes: `rsi` = info (label 32 bits | longitud 7 | ncaps 3), `rdx/r8/r9` = palabras 0..2; lo demás por el buffer de IPC
+  (`SET_IPCBUF`), leído/escrito **en el espacio de cada extremo** (`uas_copy` camina las tablas, jamás falla en el
+  kernel). Capabilities sólo por un endpoint con derecho *grant* (se puede conservar o soltar, nunca ganar); el badge
+  viaja intacto.
+- PCID: tras dar la vuelta a los 4095 identificadores (posible ahora que se crean espacios en ejecución) se deja de usar
+  la no-invalidación.
+
+## C5: E/S
+
+- `IOPort` (rango [primero, último], `MINT` sólo estrecha), `DevMem`/`DevFrame` (MMIO uncached, jamás RAM, jamás los
+  APIC, jamás el primer MiB, sin X), `IRQCtl`/`IRQ` (línea del I/O APIC → notificación con badge; la línea queda enmascarada
+  hasta `ACK`; borrar el handler la suelta). `FRAME_ADDR` da la dirección física de un frame para DMA.
+- La descripción de la MADT (I/O APIC) se lee en el arranque, antes de que las tablas de firmware dejen de estar mapeadas.
+- Verificación de C4/C5: L0 (239 comprobaciones desde ring 3; 12 mutantes de `objs.c`/`ipc.c` atrapados), incluido el
+  interrupt real del UART por el I/O APIC y la lectura del registro de capacidades del HPET.
+- Huecos: los mapeos de dispositivo sobreviven al borrado de su capability (sólo mueren con `UNMAP` o con el espacio);
+  `IOPort`/`DevFrame` no son revocables; sin MSI; un solo I/O APIC; sin BKL en las llamadas de objetos.

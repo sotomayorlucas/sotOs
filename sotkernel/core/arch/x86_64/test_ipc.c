@@ -19,6 +19,7 @@ extern const uint8_t prog_ipc_start[], prog_ipc_end[], i_server[], i_client[], i
     i_hostile[], i_nwait[], i_nsignal[], i_victim[], i_controller[], i_recvone[], i_bench[];
 
 static struct uas ias;
+static struct cap_slot store[4][CS_SLOTS];
 static struct cspace cs[4];
 static char out[512];
 static unsigned outn;
@@ -50,9 +51,12 @@ cap(struct cspace *c, unsigned slot, uint8_t type, uint32_t obj, uint64_t badge)
 static void
 begin(void)
 {
-	for (unsigned i = 0; i < 4; i++)
+	for (unsigned i = 0; i < 4; i++) {
+		cs[i].slot = store[i];
+		cs[i].n = CS_SLOTS;
 		for (unsigned s = 0; s < CS_SLOTS; s++)
 			cs[i].slot[s] = (struct cap_slot){ 0 };
+	}
 	ipc_reset();
 	console_capture_begin(out, sizeof(out));
 }

@@ -79,6 +79,8 @@ alloc_tcb(void)
 			pool[i].reply_from = (struct tref){ 0, 0 };
 			pool[i].cs = NULL;
 			pool[i].fault_cid = pool[i].fault_badge = 0;
+			pool[i].ipcbuf = 0;
+			pool[i].send_grant = 0;
 			pool[i].intercept = pool[i].faulted = 0;
 			return &pool[i];
 		}

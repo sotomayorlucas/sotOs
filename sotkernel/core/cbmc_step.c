@@ -16,6 +16,7 @@
 
 #include "kassert.h"
 #include "kern.h"
+#include "kstring.h"
 
 uint8_t nondet_u8(void);
 uint32_t nondet_u32(void);
@@ -48,15 +49,6 @@ panic(const char *fmt, ...)
 	} while (0)
 #define REQ(cond, msg)	REQG(cur_grp, cond, msg)
 
-static const struct kcap *
-cap_by_id(uint64_t id)
-{
-	for (unsigned i = 0; i < MAX_CAPS; i++)
-		if (kst.ks_cap[i].kc_id == id)
-			return &kst.ks_cap[i];
-	return NULL;
-}
-
 static int
 add_ok(uint64_t x, uint64_t y, uint64_t *r)
 {
@@ -64,6 +56,7 @@ add_ok(uint64_t x, uint64_t y, uint64_t *r)
 }
 
 static int cur_grp = G_ARENA;
+static char start[MEM_PAGES], seen[MAX_CAPS];
 
 /* assume != 0: constrain the state to satisfy wf();  assume == 0: assert that it does. */
 static void
@@ -78,6 +71,7 @@ wf(int assume)
 	for (unsigned p = 0; p < MEM_PAGES; p++)
 		REQ(kst.ks_page[p] == 'D' || kst.ks_page[p] == 'Z', "page state is D or Z");
 
+	memset(start, 0, sizeof(start));
 	for (uint32_t id = 1; id <= kst.ks_narena; id++) {
 		const struct arena *a = &arena_tab[id];
 
@@ -89,11 +83,11 @@ wf(int assume)
 		REQ(a->a_epoch >= 1, "epoch starts at 1");
 		REQ(a->a_cpus < (1ULL << kst.ks_ncpu), "cpus within ncpu");
 		REQ((a->a_acks & ~a->a_cpus) == 0, "acks are a subset of the frozen cpus");
-		REQ(kst.ks_nobj[id] <= MAX_OBJS && kst.ks_nsleep[id] <= MAX_SLEEP, "per-arena counters");
+		REQ(kst.ks_nsleep[id] <= MAX_SLEEP, "per-arena counters");
 		if (a->a_state == A_LIVE)
 			REQ(a->a_acks == 0, "LIVE arena has no acks");
 		if (a->a_state == A_FREE) {
-			REQ(kst.ks_nobj[id] == 0 && kst.ks_nsleep[id] == 0, "FREE arena is empty");
+			REQ(kst.ks_nsleep[id] == 0 && kst.ks_acap[id] == 0, "FREE arena is empty");
 			REQ(a->a_mark == a->a_base, "FREE arena watermark reset");
 			REQ(a->a_acks == a->a_cpus, "I6 FREE only when every frozen CPU acked");
 		}
@@ -101,27 +95,37 @@ wf(int assume)
 			REQ(a->a_end <= arena_tab[j].a_base || arena_tab[j].a_end <= a->a_base, "arenas are disjoint");
 
 		cur_grp = G_OBJ;
-		for (unsigned i = 0; (assume || PART == 0 || PART == G_OBJ) && i < kst.ks_nobj[id]; i++) {
-			const struct kobj *o = &kst.ks_obj[id][i];
-			uint64_t oend;
+		/* The objects of an arena are a partition of [base, mark) into runs that each START at a page whose ks_pobj entry
+		 * says so (retype is a bump allocator).  Walk them; remember which pages start one. */
+		if (assume || PART == 0 || PART == G_OBJ) {
+			uint64_t pos = a->a_base;
+			unsigned steps;
 
-			REQ(add_ok(o->k_off, o->k_size, &oend), "object end does not overflow");
-			REQ(o->k_type > T_NONE && o->k_type < T_MAX, "I2 header");
-			REQ(o->k_off % PAGE == 0 && o->k_size > 0 && o->k_size % PAGE == 0, "object page aligned");
-			REQ(a->a_base <= o->k_off && oend <= a->a_mark, "I2 inside [base,mark)");
-			REQ(o->k_fresh <= 1, "fresh is a flag");
-			if (o->k_fresh)
-				for (uint64_t pg = o->k_off / PAGE; pg < oend / PAGE; pg++)
-					REQ(kst.ks_page[pg] == 'Z', "Z fresh object has clean pages");
-			if (o->k_blocked.h_arena != 0)
-				REQ(o->k_type == T_TCB && o->k_blocked.h_arena <= kst.ks_narena, "blocked_on is a tcb's handle");
-			for (unsigned j = i + 1; j < kst.ks_nobj[id]; j++) {
-				const struct kobj *p = &kst.ks_obj[id][j];
-				uint64_t pend;
+			for (steps = 0; steps <= MEM_PAGES && pos < a->a_mark; steps++) {
+				const struct kobj *o;
+				uint64_t oend;
 
-				REQ(add_ok(p->k_off, p->k_size, &pend), "object end does not overflow");
-				REQ(oend <= p->k_off || pend <= o->k_off, "I2 objects do not overlap");
+				REQ(pos / PAGE < MEM_PAGES, "object page in range");
+				if (pos / PAGE >= MEM_PAGES)
+					break;
+				o = &kst.ks_pobj[pos / PAGE];
+				start[pos / PAGE] = 1;
+				REQ(o->k_type > T_NONE && o->k_type < T_MAX, "I2 header: an object starts at every step of the walk");
+				REQ(o->k_off == pos, "the object knows its own offset");
+				REQ(o->k_size > 0 && o->k_size % PAGE == 0, "object page aligned");
+				REQ(add_ok(o->k_off, o->k_size, &oend), "object end does not overflow");
+				REQ(oend <= a->a_mark, "I2 inside [base,mark)");
+				REQ(o->k_fresh <= 1, "fresh is a flag");
+				if (o->k_fresh && oend <= a->a_mark)
+					for (uint64_t pg = o->k_off / PAGE; pg < oend / PAGE && pg < MEM_PAGES; pg++)
+						REQ(kst.ks_page[pg] == 'Z', "Z fresh object has clean pages");
+				if (o->k_blocked.h_arena != 0)
+					REQ(o->k_type == T_TCB && o->k_blocked.h_arena <= kst.ks_narena, "blocked_on is a tcb's handle");
+				if (!(o->k_size > 0 && oend > pos))
+					break;
+				pos = oend;
 			}
+			REQ(pos >= a->a_mark, "I2 the objects cover [base,mark) exactly (no gap, no overlap)");
 		}
 		cur_grp = G_QUEUE;
 		for (unsigned i = 0; (assume || PART == 0 || PART == G_QUEUE) && i < kst.ks_nsleep[id]; i++) {
@@ -131,6 +135,9 @@ wf(int assume)
 			REQ(h->h_epoch <= a->a_epoch, "sleeper epoch <= arena epoch");
 		}
 	}
+	cur_grp = G_OBJ;
+	for (unsigned p = 0; (assume || PART == 0 || PART == G_OBJ) && p < MEM_PAGES; p++)
+		REQ(start[p] || kst.ks_pobj[p].k_type == T_NONE, "no object header outside the walked objects");
 	cur_grp = G_QUEUE;
 	for (unsigned i = 0; (assume || PART == 0 || PART == G_QUEUE) && i < kst.ks_nrunq; i++) {
 		const struct handle *h = &kst.ks_runq[i];
@@ -151,15 +158,40 @@ wf(int assume)
 		}
 	}
 	cur_grp = G_CAP;
+	REQ(kst.ks_capfree <= MAX_CAPS, "free list head in range");
+	/* the free list: exactly the slots whose id is 0, each once, ending in 0 */
+	memset(seen, 0, sizeof(seen));
+	if (assume || PART == 0 || PART == G_CAP) {
+		unsigned steps;
+		uint32_t k = kst.ks_capfree;
+
+		for (steps = 0; steps <= MAX_CAPS && k != 0; steps++) {
+			REQ(k <= MAX_CAPS, "free list link in range");
+			if (k > MAX_CAPS)
+				break;
+			REQ(kst.ks_cap[k - 1].kc_id == 0, "free list holds only free slots");
+			REQ(!seen[k - 1], "free list has no cycle");
+			if (seen[k - 1])
+				break;
+			seen[k - 1] = 1;
+			k = kst.ks_cap[k - 1].kc_next;
+		}
+		REQ(k == 0, "free list ends");
+		for (unsigned i = 0; i < MAX_CAPS; i++)
+			REQ(kst.ks_cap[i].kc_id != 0 || seen[i], "every free slot is on the free list (no slot leaks)");
+	}
 	for (unsigned i = 0; (assume || PART == 0 || PART == G_CAP) && i < MAX_CAPS; i++) {
 		const struct kcap *c = &kst.ks_cap[i];
 		const struct arena *a;
 
 		if (c->kc_id == 0)
 			continue;
-		REQ(c->kc_id < kst.ks_nextcid, "cap id below the counter");
+		REQ((c->kc_id - 1) % MAX_CAPS == i, "a capability id carries its slot index");
+		REQ((c->kc_id - 1) / MAX_CAPS < kst.ks_nextcid, "cap id below the counter");
 		REQ(c->kc_rights <= 7, "rights fit in 3 bits");
 		REQ(c->kc_h.h_arena >= 1 && c->kc_h.h_arena <= kst.ks_narena, "cap names an arena (I3: a handle, not a pointer)");
+		if (c->kc_h.h_arena < 1 || c->kc_h.h_arena > kst.ks_narena)
+			continue;
 		a = &arena_tab[c->kc_h.h_arena];
 		REQ(c->kc_h.h_off % PAGE == 0, "cap offset aligned");
 		REQ(c->kc_h.h_epoch >= 1 && c->kc_h.h_epoch <= a->a_epoch, "cap epoch <= arena epoch");
@@ -167,24 +199,72 @@ wf(int assume)
 			REQ(c->kc_h.h_epoch < a->a_epoch, "I5 a dead arena's epoch is newer than every cap into it");
 		REQ(a->a_state != A_FREE, "zero-leak: no cap slot is held by a FREE arena");
 		if (a->a_state == A_LIVE && c->kc_h.h_epoch == a->a_epoch) {
-			int found = 0;
-
-			for (unsigned k = 0; k < kst.ks_nobj[c->kc_h.h_arena]; k++)
-				found |= kst.ks_obj[c->kc_h.h_arena][k].k_off == c->kc_h.h_off;
-			REQ(found, "a current cap names an existing object");
+			REQ(c->kc_h.h_off / PAGE < MEM_PAGES, "cap offset in range");
+			if (c->kc_h.h_off / PAGE < MEM_PAGES)
+				REQ(kst.ks_pobj[c->kc_h.h_off / PAGE].k_type != T_NONE && kst.ks_pobj[c->kc_h.h_off / PAGE].k_off == c->kc_h.h_off,
+				    "a current cap names an existing object");
 		}
-		for (unsigned j = i + 1; j < MAX_CAPS; j++)
-			REQ(kst.ks_cap[j].kc_id != c->kc_id, "cap ids are unique");
+		/* the arena chain: this capability is on it, and every element agrees */
+		{
+			unsigned steps, hit = 0;
+			uint32_t k = kst.ks_acap[c->kc_h.h_arena], prev = 0;
+
+			for (steps = 0; steps <= MAX_CAPS && k != 0; steps++) {
+				const struct kcap *e;
+
+				REQ(k <= MAX_CAPS, "chain link in range");
+				if (k > MAX_CAPS)
+					break;
+				e = &kst.ks_cap[k - 1];
+				REQ(e->kc_id != 0 && e->kc_h.h_arena == c->kc_h.h_arena, "chain holds live caps of this arena");
+				REQ(e->kc_aprev == prev, "chain is doubly linked");
+				hit |= k == i + 1;
+				prev = k;
+				k = e->kc_anext;
+			}
+			REQ(k == 0, "chain ends");
+			REQ(hit, "every live cap is on its arena's chain");
+		}
 		if (c->kc_parent != 0) {
-			const struct kcap *p = cap_by_id(c->kc_parent);
+			const struct kcap *p = k_cap(c->kc_parent);
 
 			REQ(p != NULL, "cdt no orphan: the parent of a live cap is live");
 			if (p != NULL) {
+				unsigned steps, hit = 0;
+				uint32_t k = p->kc_child;
+
 				REQ(c->kc_parent < c->kc_id, "cdt parents are older");
 				REQ((c->kc_rights & ~p->kc_rights) == 0, "cdt rights <= parent");
 				REQ(p->kc_h.h_arena == c->kc_h.h_arena && p->kc_h.h_off == c->kc_h.h_off &&
 				    p->kc_h.h_epoch == c->kc_h.h_epoch, "a derived cap names its parent's object");
+				for (steps = 0; steps <= MAX_CAPS && k != 0; steps++) {	/* it is on its parent's child list */
+					REQ(k <= MAX_CAPS, "child link in range");
+					if (k > MAX_CAPS)
+						break;
+					hit |= k == i + 1;
+					k = kst.ks_cap[k - 1].kc_next;
+				}
+				REQ(hit, "cdt a live cap is on its parent's child list");
 			}
+		}
+		/* its own child list: live children that name it as their parent, doubly linked, no cycle */
+		{
+			unsigned steps;
+			uint32_t k = c->kc_child, prev = 0;
+
+			for (steps = 0; steps <= MAX_CAPS && k != 0; steps++) {
+				const struct kcap *e;
+
+				REQ(k <= MAX_CAPS, "child link in range");
+				if (k > MAX_CAPS)
+					break;
+				e = &kst.ks_cap[k - 1];
+				REQ(e->kc_id != 0 && e->kc_parent == c->kc_id, "the children of a cap name it as their parent");
+				REQ(e->kc_prev == prev, "child list is doubly linked");
+				prev = k;
+				k = e->kc_next;
+			}
+			REQ(k == 0, "child list ends");
 		}
 		if (!assume && (PART == 0 || PART == G_CAP)) {	/* the spec's I5, stated on the lookup itself */
 			if (a->a_state != A_LIVE)
@@ -238,6 +318,32 @@ main(void)
 	k_ipi_handler((unsigned)r);
 #elif OP == 11
 	k_arena_reap(aid);
+#elif OP == 12
+	{
+		/* Postcondition: the capability is gone, and each of its children is now a child of ITS parent (a root if it had
+		 * none) -- so a later revoke of an ancestor still reaches them.  wf(0) below checks the lists stay well formed. */
+		uint64_t before_parent[MAX_CAPS], before_id[MAX_CAPS], its_parent = 0;
+		const struct kcap *victim = k_cap(a);
+
+		for (unsigned i = 0; i < MAX_CAPS; i++) {
+			before_parent[i] = kst.ks_cap[i].kc_parent;
+			before_id[i] = kst.ks_cap[i].kc_id;
+		}
+		if (victim != NULL)
+			its_parent = victim->kc_parent;
+		k_delete(a);
+		if (PART == 0 || PART == G_CAP) {
+			__CPROVER_assert(k_cap(a) == NULL, "delete removes the capability");
+			for (unsigned i = 0; i < MAX_CAPS; i++) {
+				if (before_id[i] != 0 && before_id[i] != a)
+					__CPROVER_assert(kst.ks_cap[i].kc_id == before_id[i], "delete removes nothing else");
+				if (before_id[i] != 0 && before_id[i] != a && before_parent[i] == a && victim != NULL)
+					__CPROVER_assert(kst.ks_cap[i].kc_parent == its_parent, "delete: the children move to the parent");
+				if (before_id[i] != 0 && before_id[i] != a && before_parent[i] != a)
+					__CPROVER_assert(kst.ks_cap[i].kc_parent == before_parent[i], "delete leaves every other parent alone");
+			}
+		}
+	}
 #endif
 	wf(0);
 #endif

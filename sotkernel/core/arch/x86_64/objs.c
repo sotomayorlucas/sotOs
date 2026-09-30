@@ -1,13 +1,18 @@
 /*
- * objs.c -- SOT_SYS_OBJ: arenas, retype, capability copy/delete/revoke, frame mapping.
+ * objs.c -- SOT_SYS_OBJ: arenas, retype, capability copy/delete/revoke (inside one CNode or between two), frame
+ * mapping into any address space the caller holds, thread configuration and start.
  *
- * Rules kept here (the model does not know about page tables):
+ * Rules kept here (the model does not know about page tables, CNodes or threads):
  *   M1  a user mapping of a frame exists only while the capability that created it still resolves (I5): every
  *       delete, revoke and kill ends with a sweep that unmaps the records whose capability no longer does;
  *   M2  every page a retype hands out is zero (Z), for real, before the capability reaches the caller;
  *   M3  W^X: a mapping asking for both is refused with -EINVAL, never mapped;
  *   M4  a slot names a capability by kern.c's 64-bit id and is re-resolved through k_lookup() on every use, so a
- *       killed arena cannot be reached through a slot that was filled before.
+ *       killed arena cannot be reached through a slot that was filled before;
+ *   M5  killing an arena ends every thread that runs on anything inside it: its own TCB object, its CNode, its
+ *       VSpace; a CNode's capabilities are given back (their kern.c slots are not left to leak);
+ *   M6  registers of another thread are visible/settable only while it waits for its fault handler, and a
+ *       written rip/rsp must be a user address.
  * Delete is NOT part of the L1-verified model yet: it splices the derivation tree by hand (children move to the
  * deleted capability's parent), which is what keeps a later revoke of an ancestor reaching them.  Tested, not proved.
  */
@@ -18,6 +23,8 @@
 
 #include "cpu.h"
 #include "idt.h"
+#include "irq.h"
+#include "memmap.h"
 #include "ipc.h"
 #include "objs.h"
 #include "percpu.h"
@@ -32,26 +39,62 @@
 #include "../../kstring.h"
 #include "../../overflow.h"
 
-#define MAX_MAP		256
+#ifndef MAX_MAP
+#define MAX_MAP		65536		/* mappings alive at once, kernel-wide */
+#endif
+#define MAP_HASH	(1u << 14)
+#define ROOT_SLOTS	1024
+#define SELF		(~0ULL)
+#define DEV_CID		(~0ULL)		/* the 'capability' of a device mapping: none, so the sweep leaves it alone */
 
+/*
+ * One record per mapped frame run.  It is on three chains: by capability id (delete/revoke of that capability finds it in
+ * O(1)), by (space, va) (unmap by address), and by address space (a dead space's records are dropped without touching its
+ * tables).  Slot 0 of the table is never used: 0 means "none" in every link.
+ */
 struct mrec {
-	struct uas	*m_as;			/* NULL = free */
-	uint64_t	m_va;
-	uint64_t	m_cid;
-	uint64_t	m_npages;
+	struct uas	*m_as;			/* NULL = free record (m_hcid then links the free list) */
+	uint64_t	m_va, m_cid;
+	uint32_t	m_npages;
+	uint32_t	m_hcid, m_hva;		/* next in the by-cid / by-(space,va) hash chains */
+	uint32_t	m_vnext, m_vprev;	/* the space's chain */
 };
 
+/* payload of a T_VSPACE object: page 0 is this header, page 1 the PML4, the rest the table pool */
+struct vsobj {
+	struct uas	as;
+};
+
+/* payload of a T_TCB object (one page) */
+struct tcbobj {
+	struct tref	ref;			/* the scheduler thread; gen 0 = none yet */
+	struct cspace	cs;
+	struct uas	*as;
+	uint64_t	cs_cid, vs_cid, fault_cid, fault_badge;
+	uint64_t	entry, sp, arg;
+	uint8_t		prio, intercept, configured;
+};
+_Static_assert(sizeof(struct tcbobj) <= 4096, "a TCB object is one page");
+_Static_assert(sizeof(struct vsobj) <= 4096, "a VSpace header is one page");
+_Static_assert(sizeof(struct cap_slot) == 32, "128 slots per page");
+
 static struct mrec mtab[MAX_MAP];
+static uint32_t mfree, hcid[MAP_HASH], hva[MAP_HASH];
 static uint64_t pool_phys;
-static struct kcap *kcap_find(uint64_t cid);
-static struct cspace root_cs;
+/* Untyped budgets: an untyped capability names a budget, in pages; an arena created from it is charged to it and refunds it when
+ * it is reaped.  The root task holds the whole pool; it splits budgets off for the processes it wants to limit. */
+#define MAX_UT		1024
+static struct { uint64_t left; uint8_t used; } ut_tab[MAX_UT];
+static uint16_t arena_ut[ARENA_MAX];		/* which budget an arena was charged to */
+static struct cap_slot root_slots[ROOT_SLOTS];
+static struct cspace root_cs = { root_slots, ROOT_SLOTS };
 static int booted;
 
 /* ipc.c: the memory of an object of `type` that a capability with at least `rights` still names. */
 void *
 obj_payload(uint64_t cid, unsigned type, unsigned rights)
 {
-	struct kcap *c = kcap_find(cid);
+	struct kcap *c = k_cap(cid);
 	struct kobj *o = k_lookup(cid);
 
 	if (c == NULL || o == NULL || o->k_type != type || (rights & ~(unsigned)c->kc_rights) != 0)
@@ -68,27 +111,58 @@ obj_boot(void)
 	KASSERT(!booted);
 	k_init(cpus_expected);
 	pool_phys = (uint64_t)boot_alloc((uint64_t)MEM_PAGES * PAGE, 4096);	/* zeroed, and the model starts 'D': conservative */
-	memset(&root_cs, 0, sizeof(root_cs));
-	root_cs.slot[SOT_ROOT_UNTYPED_SLOT].type = CS_UNTYPED;
+	memset(root_slots, 0, sizeof(root_slots));
+	memset(ut_tab, 0, sizeof(ut_tab));
+	ut_tab[0].used = 1;
+	ut_tab[0].left = MEM_PAGES;
+	root_slots[SOT_ROOT_UNTYPED_SLOT] = (struct cap_slot){ .type = CS_UNTYPED, .obj = 0 };
+	root_slots[SOT_ROOT_CNODE_SLOT].type = CS_ROOTCNODE;
+	root_slots[SOT_ROOT_IOPORT_SLOT] = (struct cap_slot){ .type = CS_IOPORT, .obj = 0, .gen = 0xFFFF };
+	root_slots[SOT_ROOT_IRQCTL_SLOT].type = CS_IRQCTL;
+	root_slots[SOT_ROOT_DEVMEM_SLOT].type = CS_DEVMEM;
 	memset(mtab, 0, sizeof(mtab));
+	memset(hcid, 0, sizeof(hcid));
+	memset(hva, 0, sizeof(hva));
+	for (uint32_t i = 1; i < MAX_MAP; i++)
+		mtab[i].m_hcid = i + 1 < MAX_MAP ? i + 1 : 0;
+	mfree = 1;
 	booted = 1;
 }
 
-static struct kcap *
-kcap_find(uint64_t cid)
+static struct cap_slot *
+slot_in(struct cspace *cs, uint64_t idx)
 {
-	if (cid == 0)
-		return NULL;
-	for (unsigned i = 0; i < MAX_CAPS; i++)
-		if (kst.ks_cap[i].kc_id == cid)
-			return &kst.ks_cap[i];
-	return NULL;
+	return (cs == NULL || idx >= cs->n) ? NULL : &cs->slot[idx];
 }
 
 static struct cap_slot *
 slot_at(struct tcb *cur, uint64_t idx)
 {
-	return (cur->cs == NULL || idx >= CS_SLOTS) ? NULL : &cur->cs->slot[idx];
+	return slot_in(cur->cs, idx);
+}
+
+static int
+is_obj_slot(const struct cap_slot *s)
+{
+	return s != NULL && s->cid != 0 && (s->type == CS_OBJ || s->type == CS_EP || s->type == CS_NF);
+}
+
+/* The capability an OBJ slot names, provided it still resolves. */
+static struct kcap *
+obj_cap(struct cap_slot *s)
+{
+	struct kcap *c;
+
+	if (!is_obj_slot(s) || (c = k_cap(s->cid)) == NULL || k_lookup(s->cid) == NULL)
+		return NULL;
+	return c;
+}
+
+/* The payload of the object of `type` a slot names, with at least `rights`; NULL otherwise. */
+static void *
+slot_payload(struct cap_slot *s, unsigned type, unsigned rights)
+{
+	return is_obj_slot(s) ? obj_payload(s->cid, type, rights) : NULL;
 }
 
 /* A live arena the slot names, or NULL (M4 for arenas: the epoch the slot was made in must still be current). */
@@ -106,39 +180,165 @@ arena_of(struct cap_slot *s, uint32_t *aid)
 	return a;
 }
 
-static int
-is_obj_slot(const struct cap_slot *s)
+/* The CNode a slot names (SELF = the caller's own space), as a view of its payload. */
+static struct cspace *
+cn_resolve(struct tcb *cur, uint64_t sl, unsigned need, struct cspace *tmp)
 {
-	return s != NULL && s->cid != 0 && (s->type == CS_OBJ || s->type == CS_EP || s->type == CS_NF);
-}
+	struct cap_slot *s;
+	struct kobj *o;
+	void *pl;
 
-/* The capability an OBJ slot names, provided it still resolves. */
-static struct kcap *
-obj_cap(struct cap_slot *s)
-{
-	struct kcap *c;
-
-	if (!is_obj_slot(s) || (c = kcap_find(s->cid)) == NULL || k_lookup(s->cid) == NULL)
+	if (sl == SELF)
+		return cur->cs;
+	s = slot_at(cur, sl);
+	if (s != NULL && s->type == CS_ROOTCNODE)
+		return &root_cs;
+	if ((pl = slot_payload(s, T_CNODE, need)) == NULL || (o = k_lookup(s->cid)) == NULL)
 		return NULL;
-	return c;
+	tmp->slot = pl;
+	tmp->n = (uint32_t)(o->k_size / sizeof(struct cap_slot));
+	return tmp;
 }
 
-/* M1: unmap every record whose capability no longer resolves. */
-static void
-sweep(void)
+/* The address space a slot names (SELF = the caller's own). */
+static struct uas *
+vs_resolve(struct tcb *cur, uint64_t sl)
 {
-	for (unsigned i = 0; i < MAX_MAP; i++) {
-		struct mrec *m = &mtab[i];
+	struct vsobj *v;
 
+	if (sl == SELF)
+		return cur->as;
+	v = slot_payload(slot_at(cur, sl), T_VSPACE, 2);
+	return v == NULL ? NULL : &v->as;
+}
+
+static unsigned
+hcid_of(uint64_t cid)
+{
+	return (unsigned)((cid * 0x9E3779B97F4A7C15ULL) >> 50) % MAP_HASH;
+}
+
+static unsigned
+hva_of(const struct uas *as, uint64_t va)
+{
+	return (unsigned)((((uint64_t)as >> 4) ^ (va >> 12)) * 0x9E3779B97F4A7C15ULL >> 50) % MAP_HASH;
+}
+
+/* Record a mapping of `npages` pages at `va` in `as` made by capability `cid`.  0 = the table is full. */
+static int
+mrec_add(struct uas *as, uint64_t va, uint64_t cid, uint64_t npages)
+{
+	uint32_t i = mfree;
+	struct mrec *m;
+
+	if (i == 0)
+		return -1;
+	m = &mtab[i];
+	mfree = m->m_hcid;
+	*m = (struct mrec){ .m_as = as, .m_va = va, .m_cid = cid, .m_npages = (uint32_t)npages };
+	m->m_hcid = hcid[hcid_of(cid)];
+	hcid[hcid_of(cid)] = i;
+	m->m_hva = hva[hva_of(as, va)];
+	hva[hva_of(as, va)] = i;
+	m->m_vnext = as->mhead;
+	if (as->mhead != 0)
+		mtab[as->mhead].m_vprev = i;
+	as->mhead = i;
+	return 0;
+}
+
+static void
+chain_remove(uint32_t *head, uint32_t idx, size_t off_next)
+{
+	for (uint32_t *pp = head; *pp != 0; pp = (uint32_t *)((char *)&mtab[*pp] + off_next))
+		if (*pp == idx) {
+			*pp = *(uint32_t *)((char *)&mtab[idx] + off_next);
+			return;
+		}
+}
+
+/* Forget a record (its pages are already unmapped, or its space is gone). */
+static void
+mrec_drop(uint32_t i)
+{
+	struct mrec *m = &mtab[i];
+
+	chain_remove(&hcid[hcid_of(m->m_cid)], i, offsetof(struct mrec, m_hcid));
+	chain_remove(&hva[hva_of(m->m_as, m->m_va)], i, offsetof(struct mrec, m_hva));
+	if (m->m_vprev != 0)
+		mtab[m->m_vprev].m_vnext = m->m_vnext;
+	else
+		m->m_as->mhead = m->m_vnext;
+	if (m->m_vnext != 0)
+		mtab[m->m_vnext].m_vprev = m->m_vprev;
+	*m = (struct mrec){ 0 };
+	m->m_hcid = mfree;
+	mfree = i;
+}
+
+static void
+mrec_unmap(uint32_t i)
+{
+	struct mrec *m = &mtab[i];
+
+	for (uint64_t p = 0; p < m->m_npages; p++)
+		uas_unmap(m->m_as, m->m_va + p * PAGE);
+	mrec_drop(i);
+}
+
+/* M1: everything capability `cid` mapped goes away. */
+static void
+unmap_cid(uint64_t cid)
+{
 #ifdef MUT_OBJ_NO_SWEEP
-		continue;
+	return;
 #endif
-		if (m->m_as == NULL || (kcap_find(m->m_cid) != NULL && k_lookup(m->m_cid) != NULL))
-			continue;
-		for (uint64_t p = 0; p < m->m_npages; p++)
-			uas_unmap(m->m_as, m->m_va + p * PAGE);
-		m->m_as = NULL;
+	for (uint32_t i = hcid[hcid_of(cid)], next; i != 0; i = next) {
+		next = mtab[i].m_hcid;
+		if (mtab[i].m_cid == cid)
+			mrec_unmap(i);
 	}
+}
+
+/* M1 for a revoke: every capability derived from `cid` is about to die.  Visit them (pre-order, no stack) without changing
+ * the tree. */
+static void
+unmap_descendants(uint64_t cid)
+{
+	struct kcap *root = k_cap(cid), *n;
+
+	if (root == NULL || root->kc_child == 0)
+		return;
+	n = &kst.ks_cap[root->kc_child - 1];
+	for (unsigned steps = 0; steps < 2 * MAX_CAPS + 2; steps++) {
+		unmap_cid(n->kc_id);
+		if (n->kc_child != 0) {
+			n = &kst.ks_cap[n->kc_child - 1];
+			continue;
+		}
+		while (n->kc_next == 0) {
+			n = k_cap(n->kc_parent);
+			if (n == NULL || n == root)
+				return;
+		}
+		n = &kst.ks_cap[n->kc_next - 1];
+	}
+}
+
+/* M1 for a kill: the arena's objects stop resolving, so what any capability into it mapped goes away. */
+static void
+unmap_arena(uint32_t aid)
+{
+	for (unsigned steps = 0, k = kst.ks_acap[aid]; k != 0 && steps < MAX_CAPS; steps++, k = kst.ks_cap[k - 1].kc_anext)
+		unmap_cid(kst.ks_cap[k - 1].kc_id);
+}
+
+/* Records of an address space that is going away: its tables die with it, nothing to unmap. */
+static void
+drop_space(struct uas *as)
+{
+	while (as->mhead != 0)
+		mrec_drop(as->mhead);
 }
 
 static int
@@ -147,27 +347,84 @@ free_slot(struct cap_slot *s)
 	return s != NULL && s->type == CS_NONE;
 }
 
+/* Remove the capability a slot holds (its kern.c entry too) and empty the slot. */
 static int64_t
-do_delete(struct cap_slot *s)
+slot_delete(struct cap_slot *s)
 {
-	struct kcap *c;
-
 	if (is_obj_slot(s)) {
-		if ((c = kcap_find(s->cid)) != NULL) {
-			for (unsigned i = 0; i < MAX_CAPS; i++)		/* splice: children now hang from our parent */
+		unmap_cid(s->cid);				/* what this capability mapped goes with it */
 #ifdef MUT_OBJ_NO_SPLICE
-				if (0)
-#else
-				if (kst.ks_cap[i].kc_id != 0 && kst.ks_cap[i].kc_parent == c->kc_id)
+		k_revoke(s->cid);				/* a defect: the children die with their parent */
 #endif
-					kst.ks_cap[i].kc_parent = c->kc_parent;
-			c->kc_id = 0;
-		}
-	} else if (s->type != CS_ARENA && s->type != CS_EP && s->type != CS_NF && s->type != CS_THREAD) {
+		k_delete(s->cid);				/* children move to its parent (verified operation) */
+	} else if (s->type == CS_NONE || s->type == CS_UNTYPED) {
 		return -SOT_EINVAL;
+	} else if (s->type == CS_IRQ) {
+		irq_unbind(s->obj);			/* the line goes quiet with its owner */
 	}
 	*s = (struct cap_slot){ 0 };
-	sweep();
+	return 0;
+}
+
+/* Derive a capability from src into dst (which must be empty): the new one is a child of src (revocable by it). */
+static int64_t
+slot_copy(struct cap_slot *dst, struct cap_slot *src, uint64_t rights, uint64_t badge)
+{
+	int64_t n;
+
+	if (src != NULL && free_slot(dst) && (src->type == CS_IOPORT || src->type == CS_DEVMEM || src->type == CS_DEVFRAME ||
+	    src->type == CS_IRQCTL || src->type == CS_UNTYPED || src->type == CS_ARENA || src->type == CS_ROOTCNODE)) {
+		*dst = *src;				/* authority that is not an arena object: copied as it is (not revocable) */
+		return 0;
+	}
+	if (obj_cap(src) == NULL || !free_slot(dst))
+		return -SOT_EINVAL;
+	if ((n = k_derive(src->cid, (unsigned)(rights & 7))) < 0)
+		return -SOT_ENOMEM;
+	*dst = (struct cap_slot){ .type = src->type, .obj = src->obj, .cid = (uint64_t)n,
+	    .badge = (src->type == CS_EP || src->type == CS_NF) ? badge : 0,
+	    .gen = (src->gen & 1) && (rights & SOT_GRANT) ? 1 : 0 };	/* grant can be kept or dropped, never gained */
+	return 0;
+}
+
+int
+obj_xfer(struct tcb *from, uint64_t sidx, struct tcb *to, uint64_t didx)
+{
+	struct cap_slot *src = slot_in(from->cs, sidx), *dst = slot_in(to->cs, didx);
+
+	if (src == NULL || dst == NULL || (src->type != CS_EP && src->type != CS_NF && src->type != CS_OBJ))
+		return -SOT_EINVAL;
+	return (int)slot_copy(dst, src, 7 | (src->gen & 1 ? SOT_GRANT : 0), src->badge);	/* same rights, same badge, same grant */
+}
+
+/* Does a kernel address lie inside [lo, hi)? */
+static int
+within(const void *p, uint64_t lo, uint64_t hi)
+{
+	return (uint64_t)p >= lo && (uint64_t)p < hi;
+}
+
+/* Start the scheduler thread a configured TCB object describes. */
+static int64_t
+tcb_resume(struct tcbobj *tb, unsigned cpu, uint32_t tcb_aid)
+{
+	struct tcb *t;
+
+	if (!tb->configured)
+		return -SOT_EINVAL;
+	if (tb->ref.gen != 0 && tref_get(tb->ref) != NULL)
+		return -SOT_EEXIST;			/* one thread per TCB object */
+	if ((tb->cs_cid != 0 && k_lookup(tb->cs_cid) == NULL) || (tb->vs_cid != 0 && k_lookup(tb->vs_cid) == NULL) ||
+	    (tb->fault_cid != 0 && k_lookup(tb->fault_cid) == NULL))
+		return -SOT_EINVAL;			/* something it was configured with has died since */
+	k_enter_kernel(cpu, tcb_aid);
+	t = thread_create_user(tb->as, tb->entry, tb->sp, tb->prio);
+	t->cs = &tb->cs;
+	t->fault_cid = tb->fault_cid;
+	t->fault_badge = tb->fault_badge;
+	t->intercept = tb->intercept;
+	t->saved->rdi = tb->arg;
+	tb->ref = tref_of(t);
 	return 0;
 }
 
@@ -192,93 +449,190 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 
 		s = slot_at(cur, a1);
 		d = slot_at(cur, a3);
-		if (s == NULL || s->type != CS_UNTYPED || !free_slot(d))
+		if (s == NULL || s->type != CS_UNTYPED || s->obj >= MAX_UT || !ut_tab[s->obj].used || !free_slot(d))
 			break;
-		if ((id = k_arena_create(a2)) < 0) {
+		if (a2 == 0 || ut_tab[s->obj].left < a2 || (id = k_arena_create(a2)) < 0) {
 			r = -SOT_ENOMEM;
 			break;
 		}
+		ut_tab[s->obj].left -= a2;
+		arena_ut[id] = (uint16_t)s->obj;
 		*d = (struct cap_slot){ .type = CS_ARENA, .obj = (uint32_t)id, .cid = arena_tab[id].a_epoch };
 		r = id;
 		break;
 	}
 	case SOT_OBJ_RETYPE: {
 		int64_t cid;
+		uint8_t st;
 
 		s = slot_at(cur, a1);
 		d = slot_at(cur, a4);
-		if ((ar = arena_of(s, &aid)) == NULL || !free_slot(d) || a3 == 0 ||
-		    (a2 != T_FRAME && a2 != T_ENDPOINT && a2 != T_NOTIFICATION && a2 != T_TCB))
-			break;			/* the types with a payload in the arena's memory */
+		if ((ar = arena_of(s, &aid)) == NULL || !free_slot(d) || a3 == 0 || a3 > MEM_PAGES)
+			break;
+		switch (a2) {
+		case T_FRAME:
+		case T_TCB:
+		case T_ENDPOINT:
+		case T_NOTIFICATION:
+		case T_CNODE:
+			break;
+		case T_VSPACE:
+			if (a3 < 2)
+				a3 = 0;			/* header + PML4 at least */
+			break;
+		default:
+			a3 = 0;
+		}
+		if (a3 == 0)
+			break;
 		k_enter_kernel(cpu, aid);
 		if ((cid = k_retype(aid, (unsigned)a2, a3)) < 0) {
 			r = -SOT_ENOMEM;
 			break;
 		}
-		c = kcap_find((uint64_t)cid);
+		c = k_cap((uint64_t)cid);
 		KASSERT(c != NULL);
 #ifndef MUT_OBJ_NO_ZERO
 		memset((void *)(pool_phys + c->kc_h.h_off), 0, a3 * PAGE);	/* M2, for real */
 #endif
-		*d = (struct cap_slot){ .type = a2 == T_ENDPOINT ? CS_EP : a2 == T_NOTIFICATION ? CS_NF : CS_OBJ, .obj = aid,
-		    .cid = (uint64_t)cid };
+		if (a2 == T_VSPACE) {
+			struct vsobj *v = (struct vsobj *)(pool_phys + c->kc_h.h_off);
+
+			uas_init_pool(&v->as, pool_phys + c->kc_h.h_off + PAGE, a3 - 1);
+		}
+		st = a2 == T_ENDPOINT ? CS_EP : a2 == T_NOTIFICATION ? CS_NF : CS_OBJ;
+		*d = (struct cap_slot){ .type = st, .obj = aid, .cid = (uint64_t)cid, .gen = (st == CS_EP || st == CS_NF) ? 1 : 0 };
 		r = 0;
 		break;
 	}
-	case SOT_OBJ_COPY: {
-		int64_t n;
+	case SOT_OBJ_UT_SPLIT: {
+		unsigned id;
 
 		s = slot_at(cur, a1);
-		d = slot_at(cur, a2);
-		if (obj_cap(s) == NULL || !free_slot(d))
+		d = slot_at(cur, a3);
+		if (s == NULL || s->type != CS_UNTYPED || s->obj >= MAX_UT || !ut_tab[s->obj].used || !free_slot(d) || a2 == 0)
 			break;
-		if ((n = k_derive(s->cid, (unsigned)(a3 & 7))) < 0) {
+		if (ut_tab[s->obj].left < a2) {
 			r = -SOT_ENOMEM;
 			break;
 		}
-		*d = (struct cap_slot){ .type = s->type, .obj = s->obj, .cid = (uint64_t)n, .badge = a4 };
+		for (id = 1; id < MAX_UT && ut_tab[id].used; id++)
+			;
+		if (id == MAX_UT) {
+			r = -SOT_ENOMEM;
+			break;
+		}
+		ut_tab[s->obj].left -= a2;
+		ut_tab[id].used = 1;
+		ut_tab[id].left = a2;
+		*d = (struct cap_slot){ .type = CS_UNTYPED, .obj = id };
 		r = 0;
 		break;
 	}
+	case SOT_OBJ_UT_INFO:
+		s = slot_at(cur, a1);
+		if (s != NULL && s->type == CS_UNTYPED && s->obj < MAX_UT && ut_tab[s->obj].used)
+			r = (int64_t)ut_tab[s->obj].left;
+		break;
+	case SOT_OBJ_COPY:
+		r = slot_copy(slot_at(cur, a2), slot_at(cur, a1), a3, a4);
+		break;
 	case SOT_OBJ_DELETE:
 		if ((s = slot_at(cur, a1)) != NULL && s->type != CS_NONE && s->type != CS_UNTYPED)
-			r = do_delete(s);
+			r = slot_delete(s);
 		break;
 	case SOT_OBJ_REVOKE:
 		s = slot_at(cur, a1);
-		if (is_obj_slot(s) && kcap_find(s->cid) != NULL) {
+		if (is_obj_slot(s) && k_cap(s->cid) != NULL) {
+			unmap_descendants(s->cid);
 			k_revoke(s->cid);
-			sweep();
 			r = 0;
 		}
 		break;
+	case SOT_OBJ_CNODE_COPY:
+	case SOT_OBJ_CNODE_DELETE:
+	case SOT_OBJ_CNODE_REVOKE: {
+		struct sot_cnode_op co;
+		struct cspace dtmp, stmp, *dc, *sc;
+
+		if (copy_from_user(&co, a1, sizeof(co)) != 0) {
+			r = -SOT_EFAULT;
+			break;
+		}
+		if (op == SOT_OBJ_CNODE_COPY) {
+			dc = cn_resolve(cur, co.dst_cnode, 2, &dtmp);
+			sc = cn_resolve(cur, co.src_cnode, 1, &stmp);
+			if (dc != NULL && sc != NULL)
+				r = slot_copy(slot_in(dc, co.dst_idx), slot_in(sc, co.src_idx), co.rights, co.badge);
+			break;
+		}
+		dc = cn_resolve(cur, co.dst_cnode, 2, &dtmp);
+		s = slot_in(dc, co.dst_idx);
+		if (s == NULL)
+			break;
+		if (op == SOT_OBJ_CNODE_DELETE) {
+			if (s->type != CS_NONE && s->type != CS_UNTYPED)
+				r = slot_delete(s);
+		} else if (is_obj_slot(s) && k_cap(s->cid) != NULL) {
+			unmap_descendants(s->cid);
+			k_revoke(s->cid);
+			r = 0;
+		}
+		break;
+	}
 	case SOT_OBJ_MAP: {
 		struct kobj *o;
+		struct uas *as;
 		uint64_t size, np, pa, npages, prot = a3 & 7;
-		unsigned slotfree = MAX_MAP;
 
 		s = slot_at(cur, a1);
+		if (s != NULL && s->type == CS_DEVFRAME) {	/* MMIO: read/write, uncached, never executable */
+			struct uas *das = vs_resolve(cur, a4);
+			uint64_t dn;
+
+			if (das == NULL || (prot & ~(uint64_t)(UP_R | UP_W)) != 0 || (prot & UP_R) == 0 || (a2 & 0xFFF) ||
+			    !user_range_ok(a2, s->badge * PAGE))
+				break;
+			for (dn = 0; dn < s->badge; dn++)
+				if (uas_pte(das, a2 + dn * PAGE) & 1)
+					break;
+			if (dn != s->badge) {
+				r = -SOT_EEXIST;
+				break;
+			}
+			if (mfree == 0) {
+				r = -SOT_ENOMEM;
+				break;
+			}
+			for (dn = 0; dn < s->badge; dn++)
+				if (uas_map(das, a2 + dn * PAGE, s->cid + dn * PAGE, (unsigned)prot | UP_DEV) != 0)
+					break;
+			if (dn != s->badge) {
+				while (dn-- > 0)
+					uas_unmap(das, a2 + dn * PAGE);
+				r = -SOT_ENOMEM;
+				break;
+			}
+			(void)mrec_add(das, a2, DEV_CID, s->badge);
+			r = 0;
+			break;
+		}
 		if ((c = obj_cap(s)) == NULL || (o = k_lookup(s->cid)) == NULL || o->k_type != T_FRAME)
 			break;
 		if ((prot & UP_R) == 0 || (prot & ~(uint64_t)c->kc_rights) != 0 || ((prot & UP_W) && (prot & UP_X)))
 			break;			/* M3, and no more than the capability allows */
 		size = o->k_size;
 		npages = size / PAGE;
-		if ((a2 & 0xFFF) || !user_range_ok(a2, size) || cur->as == NULL)
+		if ((as = vs_resolve(cur, a4)) == NULL || (a2 & 0xFFF) || !user_range_ok(a2, size))
 			break;
 		for (np = 0; np < npages; np++)
-			if (uas_pte(cur->as, a2 + np * PAGE) & 1)
+			if (uas_pte(as, a2 + np * PAGE) & 1)
 				break;
 		if (np != npages) {
 			r = -SOT_EEXIST;
 			break;
 		}
-		for (unsigned i = 0; i < MAX_MAP; i++)
-			if (mtab[i].m_as == NULL) {
-				slotfree = i;
-				break;
-			}
-		if (slotfree == MAX_MAP) {
+		if (mfree == 0) {
 			r = -SOT_ENOMEM;
 			break;
 		}
@@ -286,57 +640,132 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		k_enter_kernel(cpu, s->obj);
 		k_touch(s->cid);
 		for (np = 0; np < npages; np++)
-			uas_map(cur->as, a2 + np * PAGE, pa + np * PAGE, (unsigned)prot);
-		mtab[slotfree] = (struct mrec){ cur->as, a2, s->cid, npages };
+			if (uas_map(as, a2 + np * PAGE, pa + np * PAGE, (unsigned)prot) != 0)
+				break;
+		if (np != npages) {		/* out of table pages: undo what was mapped, leave nothing half done */
+			while (np-- > 0)
+				uas_unmap(as, a2 + np * PAGE);
+			r = -SOT_ENOMEM;
+			break;
+		}
+		(void)mrec_add(as, a2, s->cid, npages);
 		r = 0;
 		break;
 	}
-	case SOT_OBJ_UNMAP:
-		for (unsigned i = 0; i < MAX_MAP; i++)
-			if (mtab[i].m_as == cur->as && mtab[i].m_va == a1) {
-				for (uint64_t p = 0; p < mtab[i].m_npages; p++)
-					uas_unmap(cur->as, a1 + p * PAGE);
-				mtab[i].m_as = NULL;
+	case SOT_OBJ_UNMAP: {
+		struct uas *as = vs_resolve(cur, a2);
+
+		if (as == NULL)
+			break;
+		r = -SOT_ENOENT;
+		for (uint32_t i = hva[hva_of(as, a1)]; i != 0; i = mtab[i].m_hva)
+			if (mtab[i].m_as == as && mtab[i].m_va == a1) {
+				mrec_unmap(i);
 				r = 0;
 				break;
 			}
-		if (r != 0)
-			r = -SOT_ENOENT;
 		break;
-	case SOT_OBJ_TCB_START: {
-		struct kobj *o;
-		struct tcb *t;
-		struct tref *ref;
-		struct cap_slot *fs;
+	}
+	case SOT_OBJ_UNMAP_FRAME:			/* seL4's Page_Unmap: everything this frame capability mapped */
+		s = slot_at(cur, a1);
+		if (obj_cap(s) != NULL) {
+			unmap_cid(s->cid);
+			r = 0;
+		}
+		break;
+	case SOT_OBJ_TCB_CONFIGURE: {
+		struct sot_tcb_cfg cfg;
+		struct tcbobj *tb;
+		struct cap_slot *cn = NULL, *vs = NULL, *fs = NULL;
+		struct cspace tmp, *csv;
+		struct uas *as;
 
 		s = slot_at(cur, a1);
-		if ((c = obj_cap(s)) == NULL || (o = k_lookup(s->cid)) == NULL || o->k_type != T_TCB || !(c->kc_rights & 2) ||
-		    cur->as == NULL || !user_range_ok(a2, 1) || !user_range_ok(a3, 1) || (a3 & 7))
+		if ((tb = slot_payload(s, T_TCB, 2)) == NULL)
 			break;
-		ref = (struct tref *)(pool_phys + o->k_off);
-		if ((a4 & 0xFF) == 0 || (a4 & 0xFF) > 20 || (a4 >> 17) != 0)
+		if (copy_from_user(&cfg, a2, sizeof(cfg)) != 0) {
+			r = -SOT_EFAULT;
 			break;
-		fs = slot_at(cur, (a4 >> SOT_START_FAULT_SHIFT) & 0xFF);
-		if ((a4 >> SOT_START_FAULT_SHIFT) & 0xFF) {		/* a fault endpoint: a live endpoint we may send to */
+		}
+		if (cfg.prio == 0 || cfg.prio > 20 || (cfg.flags & ~(uint64_t)SOT_TCB_INTERCEPT) != 0 || !user_range_ok(cfg.entry, 1) ||
+		    !user_range_ok(cfg.sp, 1) || (cfg.sp & 7))
+			break;
+		if ((csv = cn_resolve(cur, cfg.cnode, 3, &tmp)) == NULL || (as = vs_resolve(cur, cfg.vspace)) == NULL)
+			break;
+		if (cfg.cnode != SELF)
+			cn = slot_at(cur, cfg.cnode);
+		if (cfg.vspace != SELF)
+			vs = slot_at(cur, cfg.vspace);
+		if (cfg.fault != 0) {			/* a live endpoint we may send to */
+			fs = slot_at(cur, cfg.fault);
 			if (fs == NULL || fs->type != CS_EP || obj_payload(fs->cid, T_ENDPOINT, 2) == NULL)
 				break;
-		} else if (a4 & SOT_START_INTERCEPT) {
-			break;						/* intercepting with nobody to ask */
+		} else if (cfg.flags & SOT_TCB_INTERCEPT) {
+			break;				/* intercepting with nobody to ask */
 		}
-		if (ref->gen != 0 && tref_get(*ref) != NULL) {
+		if (tb->ref.gen != 0 && tref_get(tb->ref) != NULL) {
 			r = -SOT_EEXIST;
 			break;
 		}
-		k_enter_kernel(cpu, s->obj);
-		t = thread_create_user(cur->as, a2, a3, (unsigned)(a4 & 0xFF));
-		t->cs = cur->cs;
-		if ((a4 >> SOT_START_FAULT_SHIFT) & 0xFF) {
-			t->fault_cid = fs->cid;
-			t->fault_badge = fs->badge;
-			t->intercept = (a4 & SOT_START_INTERCEPT) != 0;
-		}
-		*ref = tref_of(t);
+		tb->cs = *csv;
+		tb->as = as;
+		tb->cs_cid = cn != NULL ? cn->cid : 0;
+		tb->vs_cid = vs != NULL ? vs->cid : 0;
+		tb->fault_cid = fs != NULL ? fs->cid : 0;
+		tb->fault_badge = fs != NULL ? fs->badge : 0;
+		tb->intercept = (cfg.flags & SOT_TCB_INTERCEPT) != 0;
+		tb->prio = (uint8_t)cfg.prio;
+		tb->entry = cfg.entry;
+		tb->sp = cfg.sp;
+		tb->arg = cfg.arg;
+		tb->configured = 1;
 		r = 0;
+		break;
+	}
+	case SOT_OBJ_TCB_RESUME: {
+		struct tcbobj *tb;
+
+		s = slot_at(cur, a1);
+		if ((tb = slot_payload(s, T_TCB, 2)) != NULL)
+			r = tcb_resume(tb, cpu, s->obj);
+		break;
+	}
+	case SOT_OBJ_TCB_START: {
+		/* the short form: run a thread in the caller's own space and cspace.  r9 = prio | fault slot << 8 | INTERCEPT */
+		struct sot_tcb_cfg cfg = { SELF, SELF, (a4 >> SOT_START_FAULT_SHIFT) & 0xFF, a4 & 0xFF,
+		    (a4 & SOT_START_INTERCEPT) ? SOT_TCB_INTERCEPT : 0, a2, a3, 0 };
+		struct tcbobj *tb;
+		struct cap_slot *fs;
+
+		if ((a4 >> 17) != 0 || (tb = slot_payload(slot_at(cur, a1), T_TCB, 2)) == NULL)
+			break;
+		if (cfg.prio == 0 || cfg.prio > 20 || !user_range_ok(a2, 1) || !user_range_ok(a3, 1) || (a3 & 7))
+			break;
+		if (tb->ref.gen != 0 && tref_get(tb->ref) != NULL) {
+			r = -SOT_EEXIST;
+			break;
+		}
+		if (cfg.fault != 0) {
+			fs = slot_at(cur, cfg.fault);
+			if (fs == NULL || fs->type != CS_EP || obj_payload(fs->cid, T_ENDPOINT, 2) == NULL)
+				break;
+			tb->fault_cid = fs->cid;
+			tb->fault_badge = fs->badge;
+		} else if (cfg.flags & SOT_TCB_INTERCEPT) {
+			break;
+		} else {
+			tb->fault_cid = tb->fault_badge = 0;
+		}
+		tb->cs = *cur->cs;
+		tb->as = cur->as;
+		tb->cs_cid = tb->vs_cid = 0;
+		tb->intercept = (cfg.flags & SOT_TCB_INTERCEPT) != 0;
+		tb->prio = (uint8_t)cfg.prio;
+		tb->entry = a2;
+		tb->sp = a3;
+		tb->arg = 0;
+		tb->configured = 1;
+		r = tcb_resume(tb, cpu, slot_at(cur, a1)->obj);
 		break;
 	}
 	case SOT_OBJ_KILL: {
@@ -347,28 +776,43 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			break;
 		lo = pool_phys + ar->a_base;
 		hi = pool_phys + ar->a_end;
-		for (unsigned i = 0; i < kst.ks_nobj[aid]; i++) {	/* the cell's threads die with it */
-			struct kobj *o = &kst.ks_obj[aid][i];
-			struct tcb *t;
+		/* M5: every thread that runs on something in this arena ends, and a thread cannot end itself this way */
+		for (uint32_t id = 0; id < MAX_THREADS; id++) {
+			struct tcb *t = sched_tcb(id);
 
-			if (o->k_type != T_TCB)
+			if (t == NULL || t->state == TS_FREE || t->kernel || t->as == NULL)
 				continue;
-			t = tref_get(*(struct tref *)(pool_phys + o->k_off));
-			if (t == cur)
+			if (t == cur && (within(t->as, lo, hi) || (t->cs != NULL && (within(t->cs, lo, hi) || within(t->cs->slot, lo, hi))))) {
 				r = -SOT_EBUSY;
+				break;
+			}
 		}
 		if (r == -SOT_EBUSY)
-			break;			/* a thread cannot kill the arena it runs in: nothing was touched */
-		for (unsigned i = 0; i < kst.ks_nobj[aid]; i++) {
-			struct kobj *o = &kst.ks_obj[aid][i];
-			struct tcb *t;
+			break;			/* nothing was touched */
+		for (uint32_t id = 0; id < MAX_THREADS; id++) {
+			struct tcb *t = sched_tcb(id);
 
-			if (o->k_type == T_TCB && (t = tref_get(*(struct tref *)(pool_phys + o->k_off))) != NULL)
+			if (t == NULL || t->state == TS_FREE || t->kernel || t == cur || t->as == NULL)
+				continue;
+			if (within(t->as, lo, hi) || (t->cs != NULL && (within(t->cs, lo, hi) || within(t->cs->slot, lo, hi))))
 #ifndef MUT_OBJ_NO_TCBKILL
 				thread_kill(t);
 #else
-				(void)t;
+				;
 #endif
+		}
+		for (struct kobj *o = k_obj_first(aid); o != NULL; o = k_obj_next(aid, o)) {	/* a dead CNode's capabilities are given back */
+#ifdef MUT_OBJ_KEEP_CNODE_CAPS
+			if (0) {
+#else
+			if (o->k_type == T_CNODE) {
+#endif
+				struct cap_slot *sl = (struct cap_slot *)(pool_phys + o->k_off);
+
+				for (uint64_t k = 0; k < o->k_size / sizeof(*sl); k++)
+					if (sl[k].type != CS_NONE && sl[k].type != CS_UNTYPED && sl[k].type != CS_ARENA)
+						(void)slot_delete(&sl[k]);
+			}
 		}
 		for (uint32_t id = 0; id < MAX_THREADS; id++) {		/* whoever waits on a dead endpoint learns it */
 			struct tcb *t = sched_tcb(id);
@@ -386,7 +830,10 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 		k_arena_kill(aid);
 		k_ipi_handler(cpu);		/* this CPU is in the kernel, at a safe point: it acknowledges at once */
-		sweep();			/* M1: the arena's frames disappear from every address space */
+		unmap_arena(aid);		/* M1: the arena's frames disappear from every address space */
+		for (struct kobj *o = k_obj_first(aid); o != NULL; o = k_obj_next(aid, o))
+			if (o->k_type == T_VSPACE)		/* ...and the mappings IN its address spaces are forgotten with them */
+				drop_space(&((struct vsobj *)(pool_phys + o->k_off))->as);
 		r = 0;
 		break;
 	}
@@ -400,34 +847,33 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			r = -SOT_EAGAIN;
 			break;
 		}
+		ut_tab[arena_ut[s->obj]].left += (arena_tab[s->obj].a_end - arena_tab[s->obj].a_base) / PAGE;	/* the budget gets its pages back */
 		*s = (struct cap_slot){ 0 };
 		r = 0;
 		break;
 	case SOT_OBJ_REGS_READ:
 	case SOT_OBJ_REGS_WRITE: {
-		struct kobj *o;
+		struct tcbobj *tb;
 		struct tcb *t;
 		struct sot_regs rg;
 		struct trapframe *f;
 
 		s = slot_at(cur, a1);
-		if ((c = obj_cap(s)) == NULL || (o = k_lookup(s->cid)) == NULL || o->k_type != T_TCB)
+		if ((tb = slot_payload(s, T_TCB, 1)) == NULL)
 			break;
-		t = tref_get(*(struct tref *)(pool_phys + o->k_off));
+		t = tref_get(tb->ref);
 		if (t == NULL || t == cur || !t->faulted || t->state != TS_BLOCKED) {
 			r = -SOT_EBUSY;			/* only a thread parked on its fault handler has registers to show */
 			break;
 		}
 		f = t->saved;
 		if (op == SOT_OBJ_REGS_READ) {
-			if (!(c->kc_rights & 1))
-				break;
 			rg = (struct sot_regs){ f->rax, f->rbx, f->rcx, f->rdx, f->rsi, f->rdi, f->rbp, f->r8, f->r9, f->r10, f->r11,
 			    f->r12, f->r13, f->r14, f->r15, f->rip, f->rsp, f->rflags };
 			r = copy_to_user(a2, &rg, sizeof(rg)) == 0 ? 0 : -SOT_EFAULT;
 			break;
 		}
-		if (!(c->kc_rights & 2))
+		if (slot_payload(s, T_TCB, 2) == NULL)
 			break;
 		if (copy_from_user(&rg, a2, sizeof(rg)) != 0) {
 			r = -SOT_EFAULT;
@@ -435,8 +881,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 #ifndef MUT_OBJ_NO_RIPCHECK
 		if (!user_range_ok(rg.rip, 1) || !user_range_ok(rg.rsp, 1))
-			break;
-#endif				/* never a kernel or non-canonical address into a user frame */
+			break;				/* never a kernel or non-canonical address into a user frame */
+#endif
 		f->rax = rg.rax; f->rbx = rg.rbx; f->rcx = rg.rcx; f->rdx = rg.rdx; f->rsi = rg.rsi; f->rdi = rg.rdi;
 		f->rbp = rg.rbp; f->r8 = rg.r8; f->r9 = rg.r9; f->r10 = rg.r10; f->r11 = rg.r11; f->r12 = rg.r12;
 		f->r13 = rg.r13; f->r14 = rg.r14; f->r15 = rg.r15; f->rip = rg.rip; f->rsp = rg.rsp;
@@ -444,6 +890,123 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		r = 0;
 		break;
 	}
+	case SOT_OBJ_FRAME_ADDR: {
+		struct kobj *o;
+
+		s = slot_at(cur, a1);
+		if (obj_cap(s) == NULL || (o = k_lookup(s->cid)) == NULL || o->k_type != T_FRAME)
+			break;
+		r = (int64_t)(pool_phys + o->k_off);	/* physical: the kernel is identity-mapped, and this is what a DMA engine needs */
+		break;
+	}
+	case SOT_OBJ_SET_IPCBUF:
+		if (user_range_ok(a1, sizeof(struct sot_ipcbuf)) && !(a1 & 7) && (a1 & 0xFFF) + sizeof(struct sot_ipcbuf) <= 4096) {
+			cur->ipcbuf = a1;
+			r = 0;
+		}
+		break;
+	case SOT_OBJ_IOPORT_IN:
+	case SOT_OBJ_IOPORT_OUT: {
+		uint64_t port = a2, size = a3;
+
+		s = slot_at(cur, a1);
+		if (s == NULL || s->type != CS_IOPORT || (size != 1 && size != 2 && size != 4) || port + size - 1 > 0xFFFF ||
+#ifdef MUT_IO_NO_RANGE
+		    0) {
+#else
+		    port < s->obj || port + size - 1 > s->gen) {
+#endif
+			r = -SOT_EPERM;
+			break;
+		}
+		if (op == SOT_OBJ_IOPORT_OUT) {
+			if (size == 1)
+				__asm__ volatile("outb %0, %1" :: "a"((uint8_t)a4), "Nd"((uint16_t)port));
+			else if (size == 2)
+				__asm__ volatile("outw %0, %1" :: "a"((uint16_t)a4), "Nd"((uint16_t)port));
+			else
+				__asm__ volatile("outl %0, %1" :: "a"((uint32_t)a4), "Nd"((uint16_t)port));
+			r = 0;
+		} else if (size == 1) {
+			uint8_t v;
+
+			__asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"((uint16_t)port));
+			r = v;
+		} else if (size == 2) {
+			uint16_t v;
+
+			__asm__ volatile("inw %1, %0" : "=a"(v) : "Nd"((uint16_t)port));
+			r = v;
+		} else {
+			uint32_t v;
+
+			__asm__ volatile("inl %1, %0" : "=a"(v) : "Nd"((uint16_t)port));
+			r = v;
+		}
+		break;
+	}
+	case SOT_OBJ_IOPORT_MINT:
+		s = slot_at(cur, a1);
+		d = slot_at(cur, a2);
+		if (s == NULL || s->type != CS_IOPORT || !free_slot(d) || a3 > a4 || a4 > 0xFFFF || a3 < s->obj || a4 > s->gen)
+			break;
+		*d = (struct cap_slot){ .type = CS_IOPORT, .obj = (uint32_t)a3, .gen = (uint32_t)a4 };
+		r = 0;
+		break;
+	case SOT_OBJ_DEVFRAME: {
+		uint64_t end;
+
+		s = slot_at(cur, a1);
+		d = slot_at(cur, a4);
+		if (s == NULL || s->type != CS_DEVMEM || !free_slot(d) || (a2 & 0xFFF) || a3 == 0 || a3 > 256 || a2 >= (1ULL << 46) ||
+		    ck_add(a2, a3 * PAGE, &end))
+			break;
+		for (unsigned i = 0; i < memmap_n; i++)		/* never RAM: that is what arenas are for */
+#ifdef MUT_DEV_ALLOW_RAM
+			if (0)
+#else
+			if (memmap[i].type == MEM_RAM && a2 < memmap[i].base + memmap[i].size && memmap[i].base < end)
+#endif
+				r = -SOT_EPERM;
+		if (a2 < 0xFEC01000ULL && end > 0xFEC00000ULL)	/* the I/O APIC and the local APIC are the kernel's */
+			r = -SOT_EPERM;
+		if (a2 < 0xFEE01000ULL && end > 0xFEE00000ULL)
+			r = -SOT_EPERM;
+		if (a2 < 0x100000)				/* the legacy hole: BIOS, VGA, option ROMs */
+			r = -SOT_EPERM;
+		if (r == -SOT_EPERM)
+			break;
+		*d = (struct cap_slot){ .type = CS_DEVFRAME, .cid = a2, .badge = a3 };
+		r = 0;
+		break;
+	}
+	case SOT_OBJ_IRQ_BIND: {
+		struct cap_slot *nf;
+		unsigned gsi = (unsigned)(a2 & 0xFF);
+		int rc;
+
+		s = slot_at(cur, a1);
+		nf = slot_at(cur, a3);
+		d = slot_at(cur, a4);
+		if (s == NULL || s->type != CS_IRQCTL || !free_slot(d) || nf == NULL || nf->type != CS_NF ||
+		    obj_payload(nf->cid, T_NOTIFICATION, 2) == NULL)
+			break;
+		rc = irq_bind(gsi, (unsigned)((a2 >> 8) & 1), (unsigned)((a2 >> 9) & 1), nf->cid, nf->badge);
+		if (rc == -2) {
+			r = -SOT_EEXIST;		/* the line already has an owner */
+			break;
+		}
+		if (rc != 0)
+			break;
+		*d = (struct cap_slot){ .type = CS_IRQ, .obj = gsi };
+		r = 0;
+		break;
+	}
+	case SOT_OBJ_IRQ_ACK:
+		s = slot_at(cur, a1);
+		if (s != NULL && s->type == CS_IRQ && irq_ack(s->obj) == 0)
+			r = 0;
+		break;
 	case SOT_OBJ_STAT:
 		r = sched_user_threads();
 		break;
@@ -458,7 +1021,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		break;
 	}
 	}
-	(void)a4;
+	(void)d;
 	tf->rax = (uint64_t)r;
 	return tf;
 }

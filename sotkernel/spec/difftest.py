@@ -13,8 +13,8 @@ import argparse, os, random, subprocess, sys, tempfile
 from arena_spec import Model, OBJ_TYPES, render, _h
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CORE = os.path.join(HERE, "..", "core")
-MUTANTS = ("RETYPE_NO_ZERO", "REVOKE_SKIP", "KILL_NO_EPOCH", "REAP_NO_ACK", "REAP_KEEP_CAPS")
+CORE = os.environ.get("SOTK_CORE") or os.path.join(HERE, "..", "core")
+MUTANTS = ("RETYPE_NO_ZERO", "REVOKE_SKIP", "KILL_NO_EPOCH", "REAP_NO_ACK", "REAP_KEEP_CAPS", "DELETE_ORPHANS")
 
 
 def build(mutant=None, san=True):
@@ -48,6 +48,8 @@ def gen(seed, steps, ncpu=2):
             v = m.derive(c, rt); op = f"derive {c} {rt}"; res = "-" if v is None else str(v)
         elif r < 0.46 and cids:
             c = rng.choice(cids); m.revoke(c); op = f"revoke {c}"
+        elif r < 0.49 and cids:
+            c = rng.choice(cids); m.delete(c); op = f"delete {c}"
         elif r < 0.52 and cids:
             c = rng.choice(cids); m.touch(c); op = f"touch {c}"
         elif r < 0.60 and len(cids) > 1:

@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 
 PAGE = 4096
 A_LIVE, A_DYING, A_FREE = "LIVE", "DYING", "FREE"
-OBJ_TYPES = {"frame": 1, "cnode": 1, "tcb": 1, "endpoint": 1, "portal": 1, "notification": 1}
+OBJ_TYPES = {"frame": 1, "cnode": 1, "tcb": 1, "endpoint": 1, "portal": 1, "notification": 1, "vspace": 1}
 
 MUTATIONS = (
     "kill_no_epoch",        # arena_kill forgets to bump the epoch                     -> I5
@@ -174,6 +174,18 @@ class Model:
             self.revoke(k.cid)
             self.caps.pop(k.cid, None)
         self._trace("revoke", {"bkl", "arena"})
+
+    def delete(self, cid):
+        """Remove ONE cap.  Its children are not revoked: they hang from its parent now (roots if it had none), so a later
+        revoke of an ancestor still reaches them."""
+        c = self.caps.get(cid)
+        if c is None:
+            return
+        for k in self.caps.values():
+            if k.parent == cid:
+                k.parent = c.parent
+        del self.caps[cid]
+        self._trace("delete", {"bkl", "arena"})
 
     def touch(self, cid):
         o = self.lookup(cid)
@@ -375,6 +387,8 @@ def fuzz(seed, steps=400, mutation=None, ncpu=2):
             op = ("derive", rng.choice(cids), rng.randint(0, 7)); m.derive(*op[1:])
         elif r < 0.46 and cids:
             op = ("revoke", rng.choice(cids)); m.revoke(op[1])
+        elif r < 0.49 and cids:
+            op = ("delete", rng.choice(cids)); m.delete(op[1])
         elif r < 0.52 and cids:
             op = ("touch", rng.choice(cids)); m.touch(op[1])
         elif r < 0.60 and len(cids) > 1:

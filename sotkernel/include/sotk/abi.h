@@ -29,13 +29,29 @@
 #define SOT_OBJ_COPY	3	/* rsi = src slot, rdx = dest slot, r8 = rights mask, r9 = badge (endpoints and notifications): a derived capability */
 #define SOT_OBJ_DELETE	4	/* rsi = slot */
 #define SOT_OBJ_REVOKE	5	/* rsi = slot: delete every capability derived from it */
-#define SOT_OBJ_MAP	6	/* rsi = frame slot, rdx = va, r8 = rights (SOT_R/W/X) */
-#define SOT_OBJ_UNMAP	7	/* rsi = va */
+#define SOT_OBJ_MAP	6	/* rsi = frame slot, rdx = va, r8 = rights (SOT_R/W/X), r9 = VSpace slot or SOT_CNODE_SELF */
+#define SOT_OBJ_UNMAP	7	/* rsi = va, rdx = VSpace slot or SOT_CNODE_SELF */
 #define SOT_OBJ_KILL	8	/* rsi = arena slot: every object in it dies; its frames are unmapped everywhere */
 #define SOT_OBJ_REAP	9	/* rsi = arena slot: give the memory back (only after the kill was acknowledged) */
 #define SOT_OBJ_TCB_START 11	/* rsi = tcb slot, rdx = entry, r8 = stack top, r9 = priority: run a thread in the caller's space */
 #define SOT_OBJ_REGS_READ 13	/* rsi = tcb slot, rdx = struct sot_regs *: registers of a thread waiting for its fault handler */
 #define SOT_OBJ_REGS_WRITE 14	/* same, the other way; rip/rsp must stay in user space, rflags is sanitized */
+#define SOT_OBJ_CNODE_COPY 15	/* rsi = struct sot_cnode_op *: derive a capability from one CNode's slot into another's (Copy/Mint) */
+#define SOT_OBJ_CNODE_DELETE 16	/* rsi = struct sot_cnode_op *: only dst_cnode/dst_idx are read */
+#define SOT_OBJ_CNODE_REVOKE 17	/* same */
+#define SOT_OBJ_TCB_CONFIGURE 18 /* rsi = tcb slot, rdx = struct sot_tcb_cfg * */
+#define SOT_OBJ_TCB_RESUME 19	/* rsi = tcb slot: start the thread it describes */
+#define SOT_OBJ_FRAME_ADDR 20	/* rsi = frame slot: rax = its physical address (what a DMA engine needs) */
+#define SOT_OBJ_SET_IPCBUF 21	/* rsi = va of this thread's struct sot_ipcbuf (8-aligned, inside one page, mapped by the caller) */
+#define SOT_OBJ_IOPORT_IN 22	/* rsi = IOPort slot, rdx = port, r8 = size (1, 2, 4): rax = value */
+#define SOT_OBJ_IOPORT_OUT 23	/* rsi = IOPort slot, rdx = port, r8 = size, r9 = value */
+#define SOT_OBJ_IOPORT_MINT 24	/* rsi = IOPort slot, rdx = dest slot, r8 = first, r9 = last: a narrower capability */
+#define SOT_OBJ_DEVFRAME 25	/* rsi = DevMem slot, rdx = physical address (page aligned, not RAM), r8 = pages, r9 = dest slot */
+#define SOT_OBJ_IRQ_BIND 26	/* rsi = IRQCtl slot, rdx = ISA irq 0..15, r8 = notification slot (W), r9 = dest slot for the handler */
+#define SOT_OBJ_IRQ_ACK	27	/* rsi = IRQ handler slot: unmask the line again (it is masked while a signal is pending) */
+#define SOT_OBJ_UNMAP_FRAME 28	/* rsi = frame slot: unmap everything that capability mapped (seL4 Page_Unmap) */
+#define SOT_OBJ_UT_SPLIT 29	/* rsi = untyped slot, rdx = pages, r8 = dest slot: a new untyped with that many pages of the source's budget */
+#define SOT_OBJ_UT_INFO	30	/* rsi = untyped slot: rax = pages of budget left */
 #define SOT_OBJ_STAT	12	/* rax = number of live user threads (tests, accounting) */
 #define SOT_OBJ_INFO	10	/* rsi = slot: rax = type | rights << 8, rdx = size in bytes */
 
@@ -47,6 +63,43 @@
 #define SOT_START_INTERCEPT (1ULL << 16)
 #define SOT_FAULT_SYSCALL 1
 #define SOT_FAULT_EXCEPTION 2
+
+#define SOT_CNODE_SELF (~0ULL)	/* in a CNode operand: the caller's own capability space */
+struct sot_cnode_op {
+	uint64_t dst_cnode, dst_idx, src_cnode, src_idx, rights, badge;
+};
+
+#define SOT_TCB_INTERCEPT 1	/* struct sot_tcb_cfg.flags: every syscall of the thread is a fault */
+struct sot_tcb_cfg {
+	uint64_t cnode;		/* slot of a CNode capability (R+W), or SOT_CNODE_SELF: the thread's capability space */
+	uint64_t vspace;	/* slot of a VSpace capability (W), or SOT_CNODE_SELF: the thread's address space */
+	uint64_t fault;		/* slot of an endpoint capability (W) that receives its faults, 0 = none */
+	uint64_t prio;		/* 1..20 */
+	uint64_t flags;
+	uint64_t entry, sp, arg;	/* rip, rsp and rdi at the first instruction */
+};
+
+/* ---- IPC messages, in seL4's layout so a shim needs no translation.  rsi = info: length in words (bits 0..6, at most
+ * SOT_MSG_MAX), number of capabilities (bits 7..8, at most 3), label (bits 12..63).  rdx, r8, r9 = words 0..2; words 3.. are
+ * read from the sender's IPC buffer and written to the receiver's (each in its own address space).  Capabilities are the
+ * sender's slot indices in caps[] and arrive in the receiver's slots recv_index, recv_index + 1, ... (a slot that is not free
+ * is skipped); the receiver's info says how many arrived.  Capabilities travel only through an endpoint capability that
+ * carries the grant right; a thread without an IPC buffer gets the registers only. ---- */
+#define SOT_MSG_MAX	120
+#define SOT_INFO(label, len, ncaps) ((uint64_t)(label) << 12 | (uint64_t)(ncaps) << 7 | (uint64_t)(len))
+#define SOT_INFO_LABEL(i) ((uint64_t)(i) >> 12)
+#define SOT_INFO_LEN(i)	((uint64_t)(i) & 0x7F)
+#define SOT_INFO_NCAPS(i) (((uint64_t)(i) >> 7) & 3)
+#define SOT_GRANT	8	/* rights bit for COPY on endpoints/notifications: the copy may carry capabilities through IPC */
+
+struct sot_ipcbuf {			/* == seL4_IPCBuffer (x86_64): 1024 bytes */
+	uint64_t tag;
+	uint64_t mr[SOT_MSG_MAX];	/* mr[0..2] travel in registers; only mr[3..] are read and written here */
+	uint64_t user_data;
+	uint64_t caps[3];		/* sender: slots to send */
+	uint64_t recv_cnode, recv_index, recv_depth;	/* receiver: first slot for capabilities that arrive (cnode/depth unused) */
+};
+_Static_assert(sizeof(struct sot_ipcbuf) == 1024, "the IPC buffer is 1 KiB");
 
 struct sot_regs {
 	uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp, r8, r9, r10, r11, r12, r13, r14, r15, rip, rsp, rflags;
@@ -63,8 +116,13 @@ struct sot_regs {
 #define SOT_T_ENDPOINT	4
 #define SOT_T_PORTAL	5
 #define SOT_T_NOTIFICATION 6
+#define SOT_T_VSPACE	7
 
-#define SOT_ROOT_UNTYPED_SLOT 1	/* the root task's capability space starts with the untyped memory in this slot */
+#define SOT_ROOT_UNTYPED_SLOT 1003	/* the whole memory pool */
+#define SOT_ROOT_CNODE_SLOT 1004	/* a capability to the root task's own CNode */
+#define SOT_ROOT_IOPORT_SLOT 1000	/* all 65536 ports */
+#define SOT_ROOT_IRQCTL_SLOT 1001
+#define SOT_ROOT_DEVMEM_SLOT 1002
 
 /* ---- errors (returned negated in rax) ---- */
 #define SOT_EPERM	1

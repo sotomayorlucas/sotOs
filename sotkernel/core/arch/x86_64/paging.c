@@ -131,3 +131,16 @@ paging_init(void)
 	}
 	write_cr3((uint64_t)pml4);
 }
+
+void
+paging_map_mmio(uint64_t phys)
+{
+	uint64_t *pml4 = (uint64_t *)(read_cr3() & ADDR_MASK);
+	uint64_t *pdpt = table_below(pml4, (phys >> 39) & 511);
+	uint64_t *pd = table_below(pdpt, (phys >> 30) & 511);
+	uint64_t *pt = table_below(pd, (phys >> 21) & 511);
+
+	KASSERT((phys & 0xFFF) == 0 && phys < 0x100000000ULL);
+	if (!(pt[(phys >> 12) & 511] & P))
+		pt[(phys >> 12) & 511] = phys | P | W | NX | (1ULL << 4) | (1ULL << 3);	/* PCD | PWT */
+}

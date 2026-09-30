@@ -9,6 +9,7 @@
 #include "cpu.h"
 #include "idt.h"
 #include "ipc.h"
+#include "irq.h"
 #include "sched.h"
 #include "syscall.h"
 #include "percpu.h"
@@ -33,7 +34,7 @@ struct percpu percpu[MAX_CPUS];
 static struct idt_gate idt[256];
 static int idt_built;
 
-extern const uint64_t isr_table[32];
+extern const uint64_t isr_table[32], isr_irq_table[IRQ_GSI_MAX];
 extern const uint64_t isr_shootdown, isr_yield, isr_timer;
 struct trapframe *sched_trap(struct trapframe *);	/* sched.c */
 void	shootdown_ipi(void);		/* shootdown.c: runs in IPI context, no BKL, no allocation */
@@ -72,6 +73,8 @@ trap_dispatch(struct trapframe *tf)
 		shootdown_ipi();
 		return tf;
 	}
+	if (tf->vec >= IRQ_VEC_BASE && tf->vec < IRQ_VEC_BASE + IRQ_GSI_MAX)
+		return irq_dispatch(tf);
 	if (tf->vec == VEC_YIELD || tf->vec == VEC_TIMER)
 		return sched_trap(tf);			/* may resume another thread */
 	if ((int)tf->vec == expect_vec) {
@@ -156,6 +159,8 @@ cpu_tables_init(struct percpu *pc)
 	if (!idt_built) {			/* one IDT shared by every CPU, built once by the BSP */
 		for (unsigned v = 0; v < 32; v++)
 			set_gate(v, isr_table[v], v == 2 ? 1 : v == 8 ? 2 : v == 18 ? 3 : 0);
+		for (unsigned v = 0; v < IRQ_GSI_MAX; v++)
+			set_gate(IRQ_VEC_BASE + v, isr_irq_table[v], 0);
 		set_gate(VEC_SHOOTDOWN, isr_shootdown, 0);
 		set_gate(VEC_YIELD, isr_yield, 0);
 		set_gate(VEC_TIMER, isr_timer, 0);

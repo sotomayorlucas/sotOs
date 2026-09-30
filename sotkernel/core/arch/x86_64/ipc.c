@@ -6,7 +6,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <sotk/abi.h>
+
 #include "ipc.h"
+#include "uspace.h"
 #include "sched.h"
 #include "../../kassert.h"
 
@@ -67,37 +70,81 @@ wq_pop(struct waitq *w, uint8_t kind, uint64_t obj)
 	return NULL;
 }
 
+/* The four words a thread is sending: a fault carries the kernel's, everything else its own registers. */
 static void
-msg_words(struct trapframe *dst, const uint64_t w[4])
+words_of(const struct tcb *t, const struct trapframe *tf, uint64_t w[4])
 {
-	dst->rsi = w[0];
+	if (t->faulted) {
+		for (unsigned i = 0; i < 4; i++)
+			w[i] = t->fw[i];
+	} else {
+		w[0] = tf->rsi;
+		w[1] = tf->rdx;
+		w[2] = tf->r8;
+		w[3] = tf->r9;
+	}
+}
+
+#define IPCBUF_WORD(i)		(offsetof(struct sot_ipcbuf, mr) + (i) * 8)
+#define IPCBUF_CAPS_OFF		offsetof(struct sot_ipcbuf, caps)
+#define IPCBUF_BASE_OFF		offsetof(struct sot_ipcbuf, recv_index)
+
+/*
+ * Move a message from `from` to `to`, whose registers are `dst`.  rsi = info, rdx/r8/r9 = words 0..2 always travel in
+ * registers; words 3.. and capabilities go through the two IPC buffers, each read/written in ITS OWN address space.
+ * Anything that cannot be done (no buffer, unmapped buffer, no grant, occupied slot) truncates the message; the receiver's
+ * info says what arrived.  The kernel never faults on a user buffer.
+ */
+static void
+msg_deliver(struct tcb *from, const uint64_t w[4], unsigned grant, struct tcb *to, struct trapframe *dst)
+{
+	uint64_t info = w[0], len = SOT_INFO_LEN(info), nc = SOT_INFO_NCAPS(info), got = 0, tmp[32];
+
 	dst->rdx = w[1];
 	dst->r8 = w[2];
 	dst->r9 = w[3];
-}
+	if (len <= 3 && nc == 0) {
+		dst->rsi = info;
+		return;
+	}
+	if (from->ipcbuf == 0 || to->ipcbuf == 0 || from->as == NULL || to->as == NULL) {
+		dst->rsi = info;			/* a thread without an IPC buffer speaks in registers: the kernel does not read its word 0 */
+		return;
+	}
+	if (len > SOT_MSG_MAX)
+		len = SOT_MSG_MAX;
+	if (nc > 3)
+		nc = 3;
+	for (uint64_t i = 3; i < len;) {			/* words 3.. through the buffers, 32 at a time */
+		uint64_t n = len - i > 32 ? 32 : len - i;
 
-static void
-msg_copy(struct trapframe *dst, const struct trapframe *src)
-{
-	uint64_t w[4] = { src->rsi, src->rdx, src->r8, src->r9 };
+		if (uas_copy(from->as, from->ipcbuf + IPCBUF_WORD(i), tmp, n * 8, 0) != 0 ||
+		    uas_copy(to->as, to->ipcbuf + IPCBUF_WORD(i), tmp, n * 8, 1) != 0) {
+			len = i;			/* the buffer is not there: the message ends where it stopped */
+			nc = 0;
+			break;
+		}
+		i += n;
+	}
+#ifdef MUT_IPC_NO_GRANT_CHECK
+	grant = 1;
+#endif
+	if (nc > 0 && grant) {
+		uint64_t idx[3], base;
 
-	msg_words(dst, w);
-}
-
-/* The words a blocked sender wants delivered: a fault carries the kernel's, a call its own registers. */
-static void
-msg_from_sender(struct trapframe *dst, const struct tcb *snd)
-{
-	if (snd->faulted)
-		msg_words(dst, snd->fw);
-	else
-		msg_copy(dst, snd->saved);
+		if (uas_copy(from->as, from->ipcbuf + IPCBUF_CAPS_OFF, idx, sizeof(idx), 0) == 0 &&
+		    uas_copy(to->as, to->ipcbuf + IPCBUF_BASE_OFF, &base, 8, 0) == 0)
+			for (uint64_t i = 0; i < nc; i++)
+				if (base + i >= base && obj_xfer(from, idx[i], to, base + i) == 0)
+					got++;
+	}
+	dst->rsi = SOT_INFO(SOT_INFO_LABEL(info), len, got);
 }
 
 static const struct cap_slot *
 slot_of(struct tcb *cur, uint64_t idx, uint8_t type)
 {
-	if (cur->cs == NULL || idx >= CS_SLOTS || cur->cs->slot[idx].type != type)
+	if (cur->cs == NULL || idx >= cur->cs->n || cur->cs->slot[idx].type != type)
 		return NULL;
 	return &cur->cs->slot[idx];
 }
@@ -153,7 +200,7 @@ wq_pop_sender(struct waitq *w, uint64_t obj, int *is_call)
 }
 
 static struct trapframe *
-do_send(struct trapframe *tf, struct tcb *cur, uint64_t badge, struct endpoint *e, int is_call)
+do_send(struct trapframe *tf, struct tcb *cur, uint64_t badge, unsigned grant, struct endpoint *e, int is_call)
 {
 	uint64_t eid = (uint64_t)e;
 	struct tcb *rcv = e->recv_side ? wq_pop(&e->w, W_RECV, eid) : NULL;
@@ -161,10 +208,10 @@ do_send(struct trapframe *tf, struct tcb *cur, uint64_t badge, struct endpoint *
 	if (rcv != NULL) {				/* a receiver was waiting: deliver and make it runnable */
 		struct trapframe *rf = rcv->saved;
 
-		if (cur->faulted)
-			msg_words(rf, cur->fw);
-		else
-			msg_copy(rf, tf);
+		uint64_t w[4];
+
+		words_of(cur, tf, w);
+		msg_deliver(cur, w, grant, rcv, rf);
 		rf->rax = 0;
 		rf->rdi = badge;
 		if (is_call) {
@@ -185,6 +232,7 @@ do_send(struct trapframe *tf, struct tcb *cur, uint64_t badge, struct endpoint *
 	cur->wait_kind = is_call ? W_CALL_REPLY : W_SEND;
 	cur->wait_obj = eid;
 	cur->send_badge = badge;
+	cur->send_grant = (uint8_t)grant;
 	cur->reply_from = (struct tref){ 0, 0 };	/* gen 0: queued, not yet received */
 	wq_push(&e->w, cur);
 	return sched_switch(tf);
@@ -198,7 +246,12 @@ do_recv(struct trapframe *tf, struct tcb *cur, struct endpoint *e)
 	struct tcb *snd = !e->recv_side ? wq_pop_sender(&e->w, eid, &is_call) : NULL;
 
 	if (snd != NULL) {
-		msg_from_sender(tf, snd);
+		{
+			uint64_t w[4];
+
+			words_of(snd, snd->saved, w);
+			msg_deliver(snd, w, snd->send_grant, cur, tf);
+		}
 		tf->rax = 0;
 		tf->rdi = snd->send_badge;
 		if (is_call) {
@@ -219,6 +272,27 @@ do_recv(struct trapframe *tf, struct tcb *cur, struct endpoint *e)
 }
 
 struct trapframe *
+ipc_signal_irq(struct trapframe *tf, uint64_t nf_cid, uint64_t badge)
+{
+	struct notification *n = obj_payload(nf_cid, 6 /* T_NOTIFICATION */, 2);
+	struct tcb *w;
+
+	if (n == NULL)
+		return tf;			/* the notification's arena is gone: the signal is dropped */
+	n->word |= badge;
+	w = wq_pop(&n->w, W_NOTIFY, (uint64_t)n);
+	if (w != NULL) {
+		w->saved->rax = 0;
+		w->saved->rdi = n->word;
+		n->word = 0;
+		sched_wake(w);
+		if (sched_active && sched_current != NULL && w->prio > sched_current->prio)
+			return sched_switch(tf);
+	}
+	return tf;
+}
+
+struct trapframe *
 ipc_fault(struct trapframe *tf, struct tcb *cur, uint64_t kind, uint64_t a, uint64_t b)
 {
 	struct endpoint *e;
@@ -226,11 +300,11 @@ ipc_fault(struct trapframe *tf, struct tcb *cur, uint64_t kind, uint64_t a, uint
 	if (cur->fault_cid == 0 || (e = obj_payload(cur->fault_cid, 4 /* T_ENDPOINT */, 2)) == NULL)
 		return NULL;
 	cur->faulted = 1;
-	cur->fw[0] = kind | (kind == 2 ? tf->vec << 8 : 0);
+	cur->fw[0] = SOT_INFO(kind | (kind == 2 ? tf->vec << 8 : 0), 3, 0);
 	cur->fw[1] = tf->rip;
 	cur->fw[2] = a;
 	cur->fw[3] = b;
-	return do_send(tf, cur, cur->fault_badge, e, 1);
+	return do_send(tf, cur, cur->fault_badge, 0, e, 1);
 }
 
 struct trapframe *
@@ -246,7 +320,7 @@ ipc_syscall(struct trapframe *tf, struct tcb *cur)
 			tf->rax = (uint64_t)EINVAL_;
 			return tf;
 		}
-		return do_send(tf, cur, c->badge, e, tf->rax == SYS_CALL);
+		return do_send(tf, cur, c->badge, c->gen & 1, e, tf->rax == SYS_CALL);
 	case SYS_RECV:
 		if ((c = slot_of(cur, tf->rdi, CS_EP)) == NULL || (e = ep_of(c, 1)) == NULL) {
 			tf->rax = (uint64_t)EINVAL_;
@@ -272,7 +346,10 @@ ipc_syscall(struct trapframe *tf, struct tcb *cur)
 #endif
 			caller->faulted = 0;		/* a fault reply resumes the thread as the handler left its registers */
 		} else {
-			msg_copy(caller->saved, tf);
+			uint64_t w[4];
+
+			words_of(cur, tf, w);
+			msg_deliver(cur, w, 1, caller, caller->saved);
 			caller->saved->rax = 0;
 		}
 		caller->reply_from = (struct tref){ 0, 0 };

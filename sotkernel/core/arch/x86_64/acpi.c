@@ -17,6 +17,8 @@ struct sdt_header {
 	uint32_t	oem_rev, creator, creator_rev;
 } __attribute__((packed));
 
+uint32_t acpi_ioapic_addr, acpi_ioapic_gsi_base;
+
 static int
 sum_ok(const void *p, uint32_t n)
 {
@@ -84,7 +86,10 @@ acpi_find_cpus(uint64_t rsdp_hint, uint32_t *apic_ids, unsigned max)
 	e = (const uint8_t *)madt + sizeof(*madt) + 8;		/* local APIC address + flags */
 	end = (const uint8_t *)madt + madt->length;
 	while (e + 2 <= end && e[1] >= 2 && e + e[1] <= end && n < max) {
-		if (e[0] == 0 && e[1] >= 8) {			/* processor local APIC */
+		if (e[0] == 1 && e[1] >= 12 && acpi_ioapic_addr == 0) {	/* I/O APIC */
+			acpi_ioapic_addr = *(const uint32_t *)(e + 4);
+			acpi_ioapic_gsi_base = *(const uint32_t *)(e + 8);
+		} else if (e[0] == 0 && e[1] >= 8) {			/* processor local APIC */
 			if (e[4] & 1)				/* enabled */
 				apic_ids[n++] = e[3];
 		} else if (e[0] == 9 && e[1] >= 16) {		/* processor local x2APIC */

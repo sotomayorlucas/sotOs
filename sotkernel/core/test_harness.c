@@ -24,7 +24,39 @@ panic(const char *fmt, ...)
 	abort();
 }
 
-static const char *tname[T_MAX] = { "none", "frame", "cnode", "tcb", "endpoint", "portal", "notification" };
+#define KASSERT_H(c) do { if (!(c)) { fprintf(stderr, "harness: too many capabilities\n"); abort(); } } while (0)
+static const char *tname[T_MAX] = { "none", "frame", "cnode", "tcb", "endpoint", "portal", "notification", "vspace" };
+
+/* The kernel's capability ids carry the table index; the spec numbers capabilities 1, 2, 3.. in creation order.  The
+ * harness keeps the translation so the two can be compared line for line. */
+#define MAX_CANON 200000
+static uint64_t real_of[MAX_CANON];
+static uint64_t ncanon;
+
+static uint64_t
+canon_of(uint64_t real)
+{
+	for (uint64_t k = 1; k <= ncanon; k++)
+		if (real_of[k] == real)
+			return k;
+	return 0;
+}
+
+static uint64_t
+real_id(uint64_t canon)
+{
+	return (canon >= 1 && canon <= ncanon) ? real_of[canon] : 0;
+}
+
+static int64_t
+made(int64_t real)
+{
+	if (real < 0)
+		return real;
+	KASSERT_H(ncanon + 1 < MAX_CANON);
+	real_of[++ncanon] = (uint64_t)real;
+	return (int64_t)ncanon;
+}
 static const char *sname[3] = { "LIVE", "DYING", "FREE" };
 
 static unsigned
@@ -70,7 +102,7 @@ dump(void)
 {
 	for (uint32_t id = 1; id <= kst.ks_narena; id++) {
 		const struct arena *a = &arena_tab[id];
-		struct kobj objs[MAX_OBJS];
+		struct kobj objs[MEM_PAGES];
 		struct handle slp[MAX_SLEEP];
 		unsigned n = 0;
 
@@ -80,8 +112,8 @@ dump(void)
 		for (uint64_t p = a->a_base / PAGE; p < a->a_end / PAGE; p++)
 			putchar(kst.ks_page[p]);
 		putchar(':');
-		for (unsigned i = 0; i < kst.ks_nobj[id]; i++)
-			objs[n++] = kst.ks_obj[id][i];
+		for (const struct kobj *o = k_obj_first(id); o != NULL; o = k_obj_next(id, o))
+			objs[n++] = *o;
 		qsort(objs, n, sizeof(objs[0]), cmp_obj);
 		for (unsigned i = 0; i < n; i++) {
 			printf("%s%llu.%s.%llu.%u.", i ? "," : "", (unsigned long long)objs[i].k_off,
@@ -98,17 +130,19 @@ dump(void)
 		}
 	}
 	printf(" | ");
-	{	/* caps in id order */
+	{	/* caps in canonical id order */
 		int first = 1;
 
-		for (uint64_t cid = 1; cid < kst.ks_nextcid; cid++)
-			for (unsigned i = 0; i < MAX_CAPS; i++)
-				if (kst.ks_cap[i].kc_id == cid) {
-					printf("%sc%llu:", first ? "" : " ", (unsigned long long)cid);
-					first = 0;
-					put_handle(&kst.ks_cap[i].kc_h);
-					printf(":%u:%llu", kst.ks_cap[i].kc_rights, (unsigned long long)kst.ks_cap[i].kc_parent);
-				}
+		for (uint64_t k = 1; k <= ncanon; k++) {
+			const struct kcap *c = k_cap(real_of[k]);
+
+			if (c == NULL)
+				continue;
+			printf("%sc%llu:", first ? "" : " ", (unsigned long long)k);
+			first = 0;
+			put_handle(&c->kc_h);
+			printf(":%u:%llu", c->kc_rights, (unsigned long long)(c->kc_parent ? canon_of(c->kc_parent) : 0));
+		}
 	}
 	printf(" | ");
 	for (unsigned c = 0; c < kst.ks_ncpu; c++) {
@@ -135,6 +169,7 @@ main(void)
 	while (fgets(line, sizeof(line), stdin)) {
 		if (sscanf(line, "init %lu", &a) == 1) {
 			k_init((unsigned)a);
+			ncanon = 0;
 			continue;
 		}
 		if (sscanf(line, "%31s", op) != 1)
@@ -144,19 +179,21 @@ main(void)
 
 			r < 0 ? (void)printf("- | ") : (void)printf("%lld | ", (long long)r);
 		} else if (strcmp(op, "retype") == 0 && sscanf(line, "%*s %lu %31s %lu", &a, ty, &b) == 3) {
-			int64_t r = k_retype((uint32_t)a, type_of(ty), b);
+			int64_t r = made(k_retype((uint32_t)a, type_of(ty), b));
 
 			r < 0 ? (void)printf("- | ") : (void)printf("%lld | ", (long long)r);
 		} else if (strcmp(op, "derive") == 0 && sscanf(line, "%*s %lu %lu", &a, &b) == 2) {
-			int64_t r = k_derive((uint64_t)a, (unsigned)b);
+			int64_t r = made(k_derive(real_id(a), (unsigned)b));
 
 			r < 0 ? (void)printf("- | ") : (void)printf("%lld | ", (long long)r);
 		} else if (strcmp(op, "revoke") == 0 && sscanf(line, "%*s %lu", &a) == 1) {
-			k_revoke((uint64_t)a); printf(". | ");
+			k_revoke(real_id(a)); printf(". | ");
+		} else if (strcmp(op, "delete") == 0 && sscanf(line, "%*s %lu", &a) == 1) {
+			k_delete(real_id(a)); printf(". | ");
 		} else if (strcmp(op, "touch") == 0 && sscanf(line, "%*s %lu", &a) == 1) {
-			k_touch((uint64_t)a); printf(". | ");
+			k_touch(real_id(a)); printf(". | ");
 		} else if (strcmp(op, "sleep_on") == 0 && sscanf(line, "%*s %lu %lu", &a, &b) == 2) {
-			k_sleep_on((uint64_t)a, (uint64_t)b); printf(". | ");
+			k_sleep_on(real_id(a), real_id(b)); printf(". | ");
 		} else if (strcmp(op, "wake_all") == 0 && sscanf(line, "%*s %lu", &a) == 1) {
 			k_wake_all((uint32_t)a); printf(". | ");
 		} else if (strcmp(op, "enter_kernel") == 0 && sscanf(line, "%*s %lu %lu", &a, &b) == 2) {

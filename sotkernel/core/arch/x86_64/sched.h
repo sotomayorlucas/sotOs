@@ -45,6 +45,8 @@ struct tcb {
 	uint64_t	send_badge;		/* a blocked sender: the badge of the capability it sent through */
 	struct tref	reply_to;		/* a receiver: the caller it owes a reply (gen 0 = none) */
 	struct tref	reply_from;		/* a caller blocked for a reply: who owes it */
+	uint64_t	ipcbuf;			/* user VA of its struct sot_ipcbuf, 0 = none */
+	uint8_t		send_grant;		/* a blocked sender: may its message carry capabilities? */
 	uint64_t	fault_cid;		/* capability id of the fault endpoint (0 = none): faults become IPC to its handler */
 	uint64_t	fault_badge;
 	uint8_t		intercept;		/* every syscall of this thread is a fault (a guest whose kernel is emulated) */

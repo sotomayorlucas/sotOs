@@ -23,9 +23,15 @@
 
 #define MAX_EP		16
 #define MAX_NF		16
-#define CS_SLOTS	64
+#define CS_SLOTS	64		/* the fixed spaces of the scheduler/IPC self-tests */
 
-enum cap_type { CS_NONE = 0, CS_EP, CS_NF, CS_THREAD, CS_UNTYPED, CS_ARENA, CS_OBJ };
+enum cap_type { CS_NONE = 0, CS_EP, CS_NF, CS_THREAD, CS_UNTYPED, CS_ARENA, CS_OBJ,
+    CS_IOPORT,	/* obj = first port, gen = last port */
+    CS_DEVMEM,	/* the right to name device memory (any physical range that is not RAM) */
+    CS_DEVFRAME,	/* cid = physical address, badge = pages */
+    CS_IRQCTL,	/* the right to bind interrupt lines */
+    CS_IRQ,	/* obj = vector, cid = notification capability id, badge = badge to signal with */
+    CS_ROOTCNODE };	/* the root task's own (static) capability space */
 
 struct cap_slot {
 	uint8_t		type;
@@ -36,12 +42,17 @@ struct cap_slot {
 };
 
 struct cspace {
-	struct cap_slot slot[CS_SLOTS];
+	struct cap_slot	*slot;		/* the slots: static for the root task, the payload of a CNode object otherwise */
+	uint32_t	n;
 };
 
 /* Fault delivery: kind 1 = syscall of an intercepted thread, 2 = exception.  NULL = the thread has no handler (or it is gone). */
 struct trapframe *ipc_fault(struct trapframe *, struct tcb *cur, uint64_t kind, uint64_t a, uint64_t b);
 
+/* A device interrupt signals the notification `nf_cid` names with `badge`; may switch to a higher-priority waiter. */
+struct trapframe *ipc_signal_irq(struct trapframe *, uint64_t nf_cid, uint64_t badge);
+
+int		obj_xfer(struct tcb *from, uint64_t sidx, struct tcb *to, uint64_t didx);	/* IPC capability transfer: 0 or negative */
 void		*obj_payload(uint64_t cid, unsigned type, unsigned rights);	/* objs.c: NULL unless the capability resolves */
 void		ipc_reset(void);				/* forget every endpoint and notification (between scenarios) */
 struct trapframe *ipc_syscall(struct trapframe *, struct tcb *cur);	/* SYS_CALL .. SYS_KILL */

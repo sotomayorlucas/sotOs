@@ -44,7 +44,7 @@ frame(uint64_t arena_slot, uint64_t pages, uint64_t dst)
 static int64_t
 map(uint64_t slot, uint64_t va, uint64_t rights)
 {
-	return sot_obj(SOT_OBJ_MAP, slot, va, rights, 0);
+	return sot_obj(SOT_OBJ_MAP, slot, va, rights, SOT_CNODE_SELF);
 }
 
 static int64_t info(uint64_t slot) { return sot_obj(SOT_OBJ_INFO, slot, 0, 0, 0); }
@@ -102,9 +102,9 @@ objects(void)
 	eq("revoke the parent", sot_obj(SOT_OBJ_REVOKE, 3, 0, 0, 0), 0);
 	eq("the copy no longer resolves", info(5), -SOT_EINVAL);
 	eq("the parent survives revoke", info(3), SOT_T_FRAME | 7 << 8);
-	eq("the copy's mapping was torn down", sot_obj(SOT_OBJ_UNMAP, VA(1), 0, 0, 0), -SOT_ENOENT);
+	eq("the copy's mapping was torn down", sot_obj(SOT_OBJ_UNMAP, VA(1), SOT_CNODE_SELF, 0, 0), -SOT_ENOENT);
 	eq("...so the VA is free again", map(3, VA(1), SOT_R), 0);
-	eq("unmap it", sot_obj(SOT_OBJ_UNMAP, VA(1), 0, 0, 0), 0);
+	eq("unmap it", sot_obj(SOT_OBJ_UNMAP, VA(1), SOT_CNODE_SELF, 0, 0), 0);
 
 	/* delete in the middle of a derivation chain must not orphan the grandchild */
 	eq("chain: B from A", sot_obj(SOT_OBJ_COPY, 3, 6, 7, 0), 0);
@@ -155,7 +155,7 @@ server(void)			/* receives on slot 23, answers w0 + 1 and reports the badge it s
 			continue;
 		}
 		served++;
-		m.w[0] += 1;
+		m.w[0] = SOT_INFO(SOT_INFO_LABEL(m.w[0]) + 1, 0, 0);
 		m.w[1] = m.badge;
 		(void)sot_reply(&m);
 	}
@@ -164,7 +164,7 @@ server(void)			/* receives on slot 23, answers w0 + 1 and reports the badge it s
 static void
 waiter(void)			/* calls an endpoint that will die while it waits */
 {
-	struct sot_msg m = { .w = { 5 } };
+	struct sot_msg m = { .w = { SOT_INFO(5, 0, 0) } };
 
 	flag_a = 1;
 	flag_epipe = (uint64_t)sot_call(33, &m) == (uint64_t)-SOT_EPIPE ? 1 : 2;
@@ -189,7 +189,7 @@ until(volatile uint64_t *f, const char *what)
 static void
 ipc_objects(void)
 {
-	struct sot_msg m = { .w = { 41 } };
+	struct sot_msg m = { .w = { SOT_INFO(41, 0, 0) } };
 	uint64_t word = 0, base = (uint64_t)sot_obj(SOT_OBJ_STAT, 0, 0, 0, 0);
 
 	eq("arena A", arena(20, 8) > 0, 1);
@@ -201,9 +201,9 @@ ipc_objects(void)
 	eq("a tcb object runs one thread", sot_obj(SOT_OBJ_TCB_START, 24, (uint64_t)server, STACK(1), 10), -SOT_EEXIST);
 	eq("priority 0 refused", sot_obj(SOT_OBJ_TCB_START, 24, (uint64_t)server, STACK(1), 0), -SOT_EINVAL);
 	eq("call through the sender capability", sot_call(22, &m), 0);
-	eq("...answer is w0 + 1", (int64_t)m.w[0], 42);
+	eq("...answer is the label + 1", (int64_t)SOT_INFO_LABEL(m.w[0]), 42);
 	eq("...and the server saw the badge the capability carries", (int64_t)m.w[1], 77);
-	m.w[0] = 1;
+	m.w[0] = SOT_INFO(1, 0, 0);
 	eq("a receive-only capability cannot send", sot_call(23, &m), -SOT_EINVAL);
 	eq("a send-only capability cannot receive", sot_recv(22, &m), -SOT_EINVAL);
 	eq("server served exactly one", (int64_t)served, 1);
@@ -240,7 +240,7 @@ ipc_objects(void)
 		eq("B holds no threads to end", sot_obj(SOT_OBJ_STAT, 0, 0, 0, 0) <= alive, 1);
 	}
 	eq("B's endpoint capability is dead", sot_call(33, &m), -SOT_EINVAL);
-	eq("A's endpoint still works", (sot_call(22, &m), (int64_t)m.w[0]), 2);
+	eq("A's endpoint still works", (sot_call(22, &m), (int64_t)SOT_INFO_LABEL(m.w[0])), 2);
 	eq("kill A: the server ends with it", sot_obj(SOT_OBJ_KILL, 20, 0, 0, 0), 0);
 	sot_sleep(2);
 	eq("...no thread of A is left", sot_obj(SOT_OBJ_STAT, 0, 0, 0, 0), base);
@@ -291,7 +291,7 @@ faults(void)
 	    10 | 52 << SOT_START_FAULT_SHIFT | SOT_START_INTERCEPT), 0);
 
 	eq("the guest's syscall reaches the handler", sot_recv(53, &m), 0);
-	eq("...as a syscall fault", (int64_t)(m.w[0] & 0xFF), SOT_FAULT_SYSCALL);
+	eq("...as a syscall fault", (int64_t)(SOT_INFO_LABEL(m.w[0]) & 0xFF), SOT_FAULT_SYSCALL);
 	eq("...with the number it used", (int64_t)m.w[2], 39);
 	eq("...and the badge of the fault capability", (int64_t)m.badge, 9);
 	eq("read its registers", sot_obj(SOT_OBJ_REGS_READ, 54, (uint64_t)&rg, 0, 0), 0);
@@ -306,8 +306,8 @@ faults(void)
 	eq("resume it", sot_reply(&m), 0);
 
 	eq("the guest's wild read reaches the handler", sot_recv(53, &m), 0);
-	eq("...as an exception", (int64_t)(m.w[0] & 0xFF), SOT_FAULT_EXCEPTION);
-	eq("...a page fault", (int64_t)(m.w[0] >> 8), 14);
+	eq("...as an exception", (int64_t)(SOT_INFO_LABEL(m.w[0]) & 0xFF), SOT_FAULT_EXCEPTION);
+	eq("...a page fault", (int64_t)(SOT_INFO_LABEL(m.w[0]) >> 8), 14);
 	eq("...at the address it touched", (int64_t)m.w[3], (int64_t)UNMAPPED);
 	eq("the syscall answer arrived in the guest", (int64_t)guest_ret, 1234);
 	(void)sot_obj(SOT_OBJ_REGS_READ, 54, (uint64_t)&rg, 0, 0);
@@ -323,6 +323,286 @@ faults(void)
 	sot_sleep(2);
 	eq("...the guest is gone", sot_obj(SOT_OBJ_STAT, 0, 0, 0, 0), base);
 	eq("reap G", sot_obj(SOT_OBJ_REAP, 50, 0, 0, 0), 0);
+}
+
+/* ---- processes: their own CNode, VSpace and TCB, configured from outside ---- */
+__asm__(".text\n.global child_a_start\nchild_a_start:\n"
+	"mov $7,%eax\n mov $1,%edi\n mov $409600,%esi\n xor %edx,%edx\n xor %r8d,%r8d\n xor %r9d,%r9d\n syscall\n"
+	"mov $7,%eax\n mov $1,%edi\n syscall\n"		/* second call carries the first reply's word */
+	"mov $2,%eax\n xor %edi,%edi\n syscall\n1: jmp 1b\n.global child_a_end\nchild_a_end:\n"
+	".global child_b_start\nchild_b_start:\n"
+	"movabs $0x8040000000,%rbx\n mov (%rbx),%rax\n2: jmp 2b\n.global child_b_end\nchild_b_end:\n");
+extern const uint8_t child_a_start[], child_a_end[], child_b_start[], child_b_end[];
+
+#define CHILD_CODE	0x0000008000100000ULL
+#define CHILD_STACK	0x0000008000200000ULL
+
+/* slots base+0 cnode, +1 vspace, +2 tcb, +3 code frame, +4 stack frame; everything but the resume */
+static int64_t
+spawn(uint64_t base, uint64_t arena_slot, const uint8_t *cs, const uint8_t *ce, uint64_t fault_slot, uint64_t vs_pages)
+{
+	struct sot_tcb_cfg cfg = { base, base + 1, fault_slot, 10, 0, CHILD_CODE, CHILD_STACK + 4096 - 16, 0 };
+	volatile uint8_t *stage = (volatile uint8_t *)VA(20);
+	int64_t r;
+
+	if ((r = sot_obj(SOT_OBJ_RETYPE, arena_slot, SOT_T_CNODE, 1, base)) != 0 ||
+	    (r = sot_obj(SOT_OBJ_RETYPE, arena_slot, SOT_T_VSPACE, vs_pages, base + 1)) != 0 ||
+	    (r = sot_obj(SOT_OBJ_RETYPE, arena_slot, SOT_T_TCB, 1, base + 2)) != 0 ||
+	    (r = frame(arena_slot, 1, base + 3)) != 0 || (r = frame(arena_slot, 1, base + 4)) != 0)
+		return r;
+	if ((r = map(base + 3, VA(20), SOT_R | SOT_W)) != 0)		/* stage the code through our own space, then take it away */
+		return r;
+	for (const uint8_t *p = cs; p < ce; p++)
+		stage[p - cs] = *p;
+	if ((r = sot_obj(SOT_OBJ_UNMAP, VA(20), SOT_CNODE_SELF, 0, 0)) != 0)
+		return r;
+	if ((r = sot_obj(SOT_OBJ_MAP, base + 3, CHILD_CODE, SOT_R | SOT_X, base + 1)) != 0)
+		return r;
+	if ((r = sot_obj(SOT_OBJ_MAP, base + 4, CHILD_STACK, SOT_R | SOT_W, base + 1)) != 0)
+		return r;
+	return sot_obj(SOT_OBJ_TCB_CONFIGURE, base + 2, (uint64_t)&cfg, 0, 0);
+}
+
+static void
+processes(void)
+{
+	struct sot_cnode_op co = { 60, 1, SOT_CNODE_SELF, 22, SOT_W, 5 };
+	struct sot_msg m = { 0 };
+	struct sot_regs rg;
+	int64_t nthreads = sot_obj(SOT_OBJ_STAT, 0, 0, 0, 0);
+
+	for (unsigned sl = 21; sl < 100; sl++)		/* stale slots from earlier scenarios (their arenas are gone) */
+		if (sl != 22 || 1)
+			(void)sot_obj(SOT_OBJ_DELETE, sl, 0, 0, 0);
+	eq("arena P", arena(60, 40) > 0, 1);
+	/* re-use the endpoint made by ipc_objects: it died with arena A, so make a new one here */
+	eq("arena for the service", arena(9, 4) > 0, 1);
+	eq("service endpoint", sot_obj(SOT_OBJ_RETYPE, 9, SOT_T_ENDPOINT, 1, 21), 0);
+	eq("its send capability", sot_obj(SOT_OBJ_COPY, 21, 22, SOT_W, 77), 0);
+	eq("its receive capability", sot_obj(SOT_OBJ_COPY, 21, 23, SOT_R, 0), 0);
+	co.dst_cnode = 70;
+	eq("spawn a child", spawn(70, 60, child_a_start, child_a_end, 0, 12), 0);
+	eq("a page of the child's space cannot be mapped over", sot_obj(SOT_OBJ_MAP, 74, CHILD_STACK, SOT_R, 71), -SOT_EEXIST);
+	eq("copy the service capability into the child's CNode, minting a badge",
+	    sot_obj(SOT_OBJ_CNODE_COPY, (uint64_t)&co, 0, 0, 0), 0);
+	eq("the copy is really there (nothing in slot 1 before, a send capability now)",
+	    sot_obj(SOT_OBJ_CNODE_COPY, (uint64_t)&co, 0, 0, 0), -SOT_EINVAL);
+	eq("start the child", sot_obj(SOT_OBJ_TCB_RESUME, 72, 0, 0, 0), 0);
+	eq("...a second resume is refused", sot_obj(SOT_OBJ_TCB_RESUME, 72, 0, 0, 0), -SOT_EEXIST);
+	eq("the child calls through the capability we put in ITS cspace", sot_recv(23, &m), 0);
+	eq("...with the badge we minted for it", (int64_t)m.badge, 5);
+	eq("...and its label", (int64_t)SOT_INFO_LABEL(m.w[0]), 100);
+	m.w[0] = SOT_INFO(200, 0, 0);
+	eq("answer", sot_reply(&m), 0);
+	eq("the reply reached the child, which runs in its own space", sot_recv(23, &m), 0);
+	eq("...it sent back what we answered", (int64_t)SOT_INFO_LABEL(m.w[0]), 200);
+	eq("answer again", sot_reply(&m), 0);
+	sot_sleep(3);
+
+	/* isolation: the second child can read nothing of ours, and its page fault goes to ITS handler */
+	eq("fault endpoint for the second child", sot_obj(SOT_OBJ_RETYPE, 9, SOT_T_ENDPOINT, 1, 30), 0);
+	eq("...send", sot_obj(SOT_OBJ_COPY, 30, 31, SOT_W, 3), 0);
+	eq("...receive", sot_obj(SOT_OBJ_COPY, 30, 32, SOT_R, 0), 0);
+	eq("spawn the hostile child", spawn(80, 60, child_b_start, child_b_end, 31, 12), 0);
+	eq("start it", sot_obj(SOT_OBJ_TCB_RESUME, 82, 0, 0, 0), 0);
+	eq("its wild read arrives at the handler", sot_recv(32, &m), 0);
+	eq("...as a page fault", (int64_t)(SOT_INFO_LABEL(m.w[0]) >> 8), 14);
+	eq("...on the address that is ours, not its", (int64_t)m.w[3], (int64_t)VA(0));
+	eq("...with the badge of its fault capability", (int64_t)m.badge, 3);
+	eq("a child of another space has no registers we can touch without a capability", sot_obj(SOT_OBJ_REGS_READ, 5, (uint64_t)&rg, 0, 0), -SOT_EINVAL);
+	eq("its registers are readable now", sot_obj(SOT_OBJ_REGS_READ, 82, (uint64_t)&rg, 0, 0), 0);
+	eq("...rip is inside its own code", rg.rip >= CHILD_CODE && rg.rip < CHILD_CODE + 4096, 1);
+	eq("kill the process by killing its arena", sot_obj(SOT_OBJ_KILL, 60, 0, 0, 0), 0);
+	sot_sleep(2);
+	eq("...and no thread of the process is left", sot_obj(SOT_OBJ_STAT, 0, 0, 0, 0), nthreads);
+	eq("its memory is reaped", sot_obj(SOT_OBJ_REAP, 60, 0, 0, 0), 0);
+
+	/* a VSpace with a tiny table pool refuses a mapping and leaves nothing half-mapped */
+	eq("arena T", arena(60, 12) > 0, 1);
+	eq("small VSpace (header, PML4, two table pages)", sot_obj(SOT_OBJ_RETYPE, 60, SOT_T_VSPACE, 4, 61), 0);
+	eq("a frame", frame(60, 1, 62), 0);
+	eq("three table levels do not fit in two pages", sot_obj(SOT_OBJ_MAP, 62, CHILD_CODE, SOT_R, 61), -SOT_ENOMEM);
+	eq("...and it stays refused, nothing is left mapped", sot_obj(SOT_OBJ_MAP, 62, CHILD_CODE, SOT_R, 61), -SOT_ENOMEM);
+	eq("kill T", sot_obj(SOT_OBJ_KILL, 60, 0, 0, 0), 0);
+	eq("reap T", sot_obj(SOT_OBJ_REAP, 60, 0, 0, 0), 0);
+
+	/* a CNode's capabilities are given back with it: 3000 rounds would exhaust the table of 2048 otherwise */
+	for (unsigned i = 0; i < 3000; i++) {
+		struct sot_cnode_op c2 = { 61, 3, SOT_CNODE_SELF, 22, SOT_W, 1 };
+
+		(void)sot_obj(SOT_OBJ_DELETE, 61, 0, 0, 0);		/* the previous round's stale capability */
+		if (arena(60, 2) <= 0 || sot_obj(SOT_OBJ_RETYPE, 60, SOT_T_CNODE, 1, 61) != 0 ||
+		    sot_obj(SOT_OBJ_CNODE_COPY, (uint64_t)&c2, 0, 0, 0) != 0 || sot_obj(SOT_OBJ_KILL, 60, 0, 0, 0) != 0 ||
+		    sot_obj(SOT_OBJ_REAP, 60, 0, 0, 0) != 0)
+			fail("cnode create/copy/kill round", i);
+	}
+	checks++;
+}
+
+/* ---- long messages and capability transfer ---- */
+static struct sot_ipcbuf cbuf __attribute__((aligned(1024))), srvbuf __attribute__((aligned(1024)));
+static volatile uint64_t srv_info, srv_mr3, srv_mr9, srv_i100, srv_i101, srv_i102, srv_badge, srv_done;
+
+static void
+longsrv(void)
+{
+	struct sot_msg m = { 0 };
+
+	if (sot_obj(SOT_OBJ_SET_IPCBUF, (uint64_t)&srvbuf, 0, 0, 0) != 0)
+		sot_exit(4);
+	srvbuf.recv_index = 100;
+	for (;;) {
+		if (sot_recv(94, &m) != 0) {
+			sot_sleep(1);
+			continue;
+		}
+		srv_info = m.w[0];
+		srv_mr3 = srvbuf.mr[3];
+		srv_mr9 = srvbuf.mr[9];
+		srv_i100 = (uint64_t)sot_obj(SOT_OBJ_INFO, 100, 0, 0, 0);
+		srv_i101 = (uint64_t)sot_obj(SOT_OBJ_INFO, 101, 0, 0, 0);
+		srv_i102 = (uint64_t)sot_obj(SOT_OBJ_INFO, 102, 0, 0, 0);
+		srv_badge = m.badge;
+		if (SOT_INFO_LABEL(m.w[0]) == 0x77)		/* use the notification capability that was transferred to us */
+			(void)sot_signal(100);
+		srvbuf.mr[3] = 7;
+		srvbuf.mr[4] = 8;
+		srvbuf.mr[5] = 9;
+		m.w[0] = SOT_INFO(0x99, 6, 0);
+		m.w[1] = 1;
+		m.w[2] = 2;
+		m.w[3] = 3;
+		srv_done++;
+		(void)sot_reply(&m);
+		(void)sot_obj(SOT_OBJ_DELETE, 100, 0, 0, 0);	/* tidy up for the next round */
+		(void)sot_obj(SOT_OBJ_DELETE, 101, 0, 0, 0);
+		(void)sot_obj(SOT_OBJ_DELETE, 102, 0, 0, 0);
+	}
+}
+
+static void
+long_ipc(void)
+{
+	struct sot_msg m = { 0 };
+	uint64_t word = 0;
+
+	for (unsigned sl = 90; sl < 120; sl++)
+		(void)sot_obj(SOT_OBJ_DELETE, sl, 0, 0, 0);
+	eq("arena L", arena(90, 12) > 0, 1);
+	eq("endpoint", sot_obj(SOT_OBJ_RETYPE, 90, SOT_T_ENDPOINT, 1, 91), 0);
+	eq("sender with grant", sot_obj(SOT_OBJ_COPY, 91, 92, SOT_W | SOT_GRANT, 0), 0);
+	eq("sender without grant", sot_obj(SOT_OBJ_COPY, 91, 93, SOT_W, 0), 0);
+	eq("receiver", sot_obj(SOT_OBJ_COPY, 91, 94, SOT_R, 0), 0);
+	eq("notification", sot_obj(SOT_OBJ_RETYPE, 90, SOT_T_NOTIFICATION, 1, 95), 0);
+	eq("wait side", sot_obj(SOT_OBJ_COPY, 95, 96, SOT_R, 0), 0);
+	eq("signal side, badge 6, may be transferred", sot_obj(SOT_OBJ_COPY, 95, 97, SOT_W | SOT_GRANT, 6), 0);
+	eq("tcb", sot_obj(SOT_OBJ_RETYPE, 90, SOT_T_TCB, 1, 98), 0);
+	eq("buffer must be inside a page", sot_obj(SOT_OBJ_SET_IPCBUF, 0x0000008000000000ULL + 4096 - 8, 0, 0, 0), -SOT_EINVAL);
+	eq("buffer must be a user address", sot_obj(SOT_OBJ_SET_IPCBUF, 0x1000, 0, 0, 0), -SOT_EINVAL);
+	eq("start the server", sot_obj(SOT_OBJ_TCB_START, 98, (uint64_t)longsrv, STACK(0), 10), 0);
+	eq("our own buffer", sot_obj(SOT_OBJ_SET_IPCBUF, (uint64_t)&cbuf, 0, 0, 0), 0);
+
+	for (unsigned i = 3; i < 10; i++)
+		cbuf.mr[i] = 1000 + i;
+	cbuf.caps[0] = 97;			/* the signal capability with badge 6 */
+	cbuf.caps[1] = 91;			/* the endpoint's own full capability */
+	cbuf.recv_index = 110;
+	m = (struct sot_msg){ .w = { SOT_INFO(0x77, 10, 2), 11, 12, 13 } };
+	eq("call with 10 words and 2 capabilities", sot_call(92, &m), 0);
+	eq("server saw label and length", (int64_t)srv_info, (int64_t)SOT_INFO(0x77, 10, 2));
+	eq("...word 3 came through the buffers", (int64_t)srv_mr3, 1003);
+	eq("...and word 9", (int64_t)srv_mr9, 1009);
+	eq("...a notification capability arrived in slot 100", (int64_t)(srv_i100 & 0xFF), SOT_T_NOTIFICATION);
+	eq("...an endpoint capability in slot 101", (int64_t)(srv_i101 & 0xFF), SOT_T_ENDPOINT);
+	eq("...and nothing in slot 102", (int64_t)srv_i102, -SOT_EINVAL);
+	eq("the reply came back long: label", (int64_t)SOT_INFO_LABEL(m.w[0]), 0x99);
+	eq("...length", (int64_t)SOT_INFO_LEN(m.w[0]), 6);
+	eq("...register words", (int64_t)(m.w[1] + m.w[2] * 10 + m.w[3] * 100), 1 + 20 + 300);
+	eq("...and buffer words", (int64_t)(cbuf.mr[3] * 100 + cbuf.mr[4] * 10 + cbuf.mr[5]), 700 + 80 + 9);
+	eq("the transferred signal capability kept its badge: server signalled, we wait", sot_wait(96, &word), 0);
+	eq("...badge 6", (int64_t)word, 6);
+	sot_sleep(2);
+
+	/* without the grant right the capabilities are dropped, the words still arrive */
+	srv_i102 = 0;
+	for (unsigned i = 3; i < 10; i++)
+		cbuf.mr[i] = 1000 + i;
+	m = (struct sot_msg){ .w = { SOT_INFO(0x55, 10, 1), 0, 0, 0 } };
+	cbuf.caps[0] = 91;
+	eq("call through a capability without grant", sot_call(93, &m), 0);
+	eq("...the words arrived", (int64_t)srv_mr3, 1003);
+	eq("...the capability did not", (int64_t)srv_i100, -SOT_EINVAL);
+
+	/* hostile: capabilities that are not ours, lengths past the end, a receiver slot already taken */
+	for (unsigned i = 3; i < 10; i++)
+		cbuf.mr[i] = 1000 + i;
+	cbuf.caps[0] = 5;			/* empty slot */
+	cbuf.caps[1] = UT;			/* the untyped: never transferable */
+	m = (struct sot_msg){ .w = { SOT_INFO(0x56, 127, 2), 0, 0, 0 } };
+	eq("call with junk capability slots and length 127", sot_call(92, &m), 0);
+	eq("...length was clamped to 120 by the kernel", (int64_t)srv_info, (int64_t)SOT_INFO(0x56, 120, 0));
+	eq("...and no junk capability arrived", (int64_t)srv_i100, -SOT_EINVAL);
+
+	eq("kill L", sot_obj(SOT_OBJ_KILL, 90, 0, 0, 0), 0);
+	sot_sleep(2);
+	eq("reap L", sot_obj(SOT_OBJ_REAP, 90, 0, 0, 0), 0);
+}
+
+/* ---- I/O: ports, device memory, interrupts ---- */
+#define IOP	SOT_ROOT_IOPORT_SLOT
+
+static int64_t inb_(uint64_t slot, uint64_t port) { return sot_obj(SOT_OBJ_IOPORT_IN, slot, port, 1, 0); }
+static int64_t outb_(uint64_t slot, uint64_t port, uint64_t v) { return sot_obj(SOT_OBJ_IOPORT_OUT, slot, port, 1, v); }
+
+static void
+io_tests(void)
+{
+	uint64_t word = 0;
+	volatile uint64_t *hpet = (volatile uint64_t *)VA(30);
+
+	for (unsigned sl = 120; sl < 140; sl++)
+		(void)sot_obj(SOT_OBJ_DELETE, sl, 0, 0, 0);
+	eq("read the serial line status through the root's IOPort capability", inb_(IOP, 0x3FD) & 0x60, 0x60);
+	eq("a narrower capability: the serial ports only", sot_obj(SOT_OBJ_IOPORT_MINT, IOP, 120, 0x3F8, 0x3FF), 0);
+	eq("...works inside its range", inb_(120, 0x3FD) & 0x60, 0x60);
+	eq("...refuses the keyboard controller", inb_(120, 0x60), -SOT_EPERM);
+	eq("...refuses a range that straddles its end", sot_obj(SOT_OBJ_IOPORT_IN, 120, 0x3FF, 2, 0), -SOT_EPERM);
+	eq("...cannot be widened", sot_obj(SOT_OBJ_IOPORT_MINT, 120, 121, 0x3F0, 0x3FF), -SOT_EINVAL);
+	eq("...can be narrowed again", sot_obj(SOT_OBJ_IOPORT_MINT, 120, 121, 0x3F8, 0x3F8), 0);
+	eq("...an odd access size is refused", sot_obj(SOT_OBJ_IOPORT_IN, 120, 0x3F8, 3, 0), -SOT_EPERM);
+	for (const char *p = "io: bytes written through an IOPort capability\n"; *p; p++)
+		(void)outb_(121, 0x3F8, (uint8_t)*p);
+	eq("a slot that is not an IOPort is refused", inb_(UT, 0x3FD), -SOT_EPERM);
+
+	eq("device memory: the HPET", sot_obj(SOT_OBJ_DEVFRAME, SOT_ROOT_DEVMEM_SLOT, 0xFED00000ULL, 1, 122), 0);
+	eq("...mapped uncached and read/write", map(122, VA(30), SOT_R | SOT_W), 0);
+	eq("...its capability register carries Intel's vendor id", (int64_t)((*hpet >> 16) & 0xFFFF), 0x8086);
+	eq("...not executable", map(122, VA(31), SOT_R | SOT_X), -SOT_EINVAL);
+	eq("RAM is not device memory", sot_obj(SOT_OBJ_DEVFRAME, SOT_ROOT_DEVMEM_SLOT, 0x2000000ULL, 1, 123), -SOT_EPERM);
+	eq("the local APIC is the kernel's", sot_obj(SOT_OBJ_DEVFRAME, SOT_ROOT_DEVMEM_SLOT, 0xFEE00000ULL, 1, 123), -SOT_EPERM);
+	eq("the I/O APIC is the kernel's", sot_obj(SOT_OBJ_DEVFRAME, SOT_ROOT_DEVMEM_SLOT, 0xFEC00000ULL, 1, 123), -SOT_EPERM);
+	eq("the legacy hole is not for sale", sot_obj(SOT_OBJ_DEVFRAME, SOT_ROOT_DEVMEM_SLOT, 0xB8000, 1, 123), -SOT_EPERM);
+	eq("an unaligned address is refused", sot_obj(SOT_OBJ_DEVFRAME, SOT_ROOT_DEVMEM_SLOT, 0xFED00800ULL, 1, 123), -SOT_EINVAL);
+	eq("unmap it", sot_obj(SOT_OBJ_UNMAP, VA(30), SOT_CNODE_SELF, 0, 0), 0);
+
+	eq("arena I", arena(124, 4) > 0, 1);
+	eq("notification", sot_obj(SOT_OBJ_RETYPE, 124, SOT_T_NOTIFICATION, 1, 125), 0);
+	eq("its signal side, badge 0x10", sot_obj(SOT_OBJ_COPY, 125, 126, SOT_W, 0x10), 0);
+	eq("its wait side", sot_obj(SOT_OBJ_COPY, 125, 127, SOT_R, 0), 0);
+	eq("a wait-only capability cannot be an interrupt's target", sot_obj(SOT_OBJ_IRQ_BIND, SOT_ROOT_IRQCTL_SLOT, 4, 127, 128), -SOT_EINVAL);
+	eq("bind the serial line (GSI 4) to it", sot_obj(SOT_OBJ_IRQ_BIND, SOT_ROOT_IRQCTL_SLOT, 4, 126, 128), 0);
+	eq("a line has one owner", sot_obj(SOT_OBJ_IRQ_BIND, SOT_ROOT_IRQCTL_SLOT, 4, 126, 129), -SOT_EEXIST);
+	eq("a line past the table is refused", sot_obj(SOT_OBJ_IRQ_BIND, SOT_ROOT_IRQCTL_SLOT, 200, 126, 129), -SOT_EINVAL);
+	eq("ask the UART for a transmit-empty interrupt", outb_(120, 0x3F9, 0x02), 0);
+	eq("the device's interrupt arrives as a notification", sot_wait(127, &word), 0);
+	eq("...carrying the badge of the bound capability", (int64_t)word, 0x10);
+	eq("quiet the device", outb_(120, 0x3F9, 0x00), 0);
+	eq("acknowledge (unmask)", sot_obj(SOT_OBJ_IRQ_ACK, 128, 0, 0, 0), 0);
+	eq("deleting the handler releases the line", sot_obj(SOT_OBJ_DELETE, 128, 0, 0, 0), 0);
+	eq("...so it can be bound again", sot_obj(SOT_OBJ_IRQ_BIND, SOT_ROOT_IRQCTL_SLOT, 4, 126, 128), 0);
+	eq("...and released", sot_obj(SOT_OBJ_DELETE, 128, 0, 0, 0), 0);
+	eq("kill I", sot_obj(SOT_OBJ_KILL, 124, 0, 0, 0), 0);
+	eq("reap I", sot_obj(SOT_OBJ_REAP, 124, 0, 0, 0), 0);
 }
 
 void
@@ -347,6 +627,9 @@ _start_c(const struct sot_bootinfo *bi)
 	objects();
 	ipc_objects();
 	faults();
+	processes();
+	long_ipc();
+	io_tests();
 	sot_puts("root: kernel objects ok, ");
 	sot_puthex(checks);
 	sot_puts(" checks\n");

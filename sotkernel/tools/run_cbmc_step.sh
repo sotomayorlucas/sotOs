@@ -16,11 +16,11 @@ set -uo pipefail
 cd "$(dirname "$0")/../core"
 CBMC="${CBMC:-$HOME/.local/opt/cbmc/usr/bin/cbmc}"
 [ -x "$CBMC" ] || CBMC=$(command -v cbmc) || { echo "no cbmc"; exit 2; }
-NAMES=(k_arena_create k_retype k_derive k_revoke k_touch k_sleep_on k_wake_all k_enter_kernel k_schedule k_arena_kill k_ipi_handler k_arena_reap)
-ops=("$@"); [ ${#ops[@]} -gt 0 ] || ops=(99 0 1 2 3 4 5 6 7 8 9 10 11)
+NAMES=(k_arena_create k_retype k_derive k_revoke k_touch k_sleep_on k_wake_all k_enter_kernel k_schedule k_arena_kill k_ipi_handler k_arena_reap k_delete)
+ops=("$@"); [ ${#ops[@]} -gt 0 ] || ops=(99 0 1 2 3 4 5 6 7 8 9 10 11 12)
 LOG=${LOGDIR:-/tmp/cbmc-step}; rm -rf "$LOG"; mkdir -p "$LOG"
 export CBMC LOG CAP_MB="${CAP_MB:-2500}" TIMEOUT="${TIMEOUT:-1500}" RAMP="${RAMP:-12}"
-export ARENA_MAX="${ARENA_MAX:-2}" MEM_PAGES="${MEM_PAGES:-2}" MAX_OBJS="${MAX_OBJS:-1}" MAX_CAPS="${MAX_CAPS:-2}"
+export ARENA_MAX="${ARENA_MAX:-2}" MEM_PAGES="${MEM_PAGES:-2}" MAX_CAPS="${MAX_CAPS:-2}"
 export MAX_SLEEP="${MAX_SLEEP:-1}" MAX_RUNQ="${MAX_RUNQ:-1}" MAX_MBOX="${MAX_MBOX:-1}" UNWIND="${UNWIND:-5}"
 avail_mb() { awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo; }
 export -f avail_mb
@@ -34,7 +34,7 @@ one() {   # op part
     ( echo 1000 > /proc/self/oom_score_adj
       exec systemd-run --user --scope -q -p MemoryMax="${CAP_MB}M" -p MemorySwapMax=0 \
         timeout "$TIMEOUT" "$CBMC" cbmc_step.c kern.c arena.c -DOP="$op" -DPART="$part" \
-        -DARENA_MAX=$ARENA_MAX -DMEM_PAGES=$MEM_PAGES -DMAX_OBJS=$MAX_OBJS -DMAX_CAPS=$MAX_CAPS \
+        -DARENA_MAX=$ARENA_MAX -DMEM_PAGES=$MEM_PAGES -DMAX_CAPS=$MAX_CAPS \
         -DMAX_SLEEP=$MAX_SLEEP -DMAX_RUNQ=$MAX_RUNQ -DMAX_MBOX=$MAX_MBOX -DMAX_CPU=2 ${EXTRA_DEFS:-} \
         --object-bits 12 --unwind "$UNWIND" --unwinding-assertions --bounds-check --pointer-check \
         --signed-overflow-check --unsigned-overflow-check --slice-formula --sat-solver cadical \

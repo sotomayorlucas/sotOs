@@ -10,6 +10,7 @@ struct wx_report {
 };
 
 void	wx_audit(uint64_t cr3, struct wx_report *);
+void	paging_map_mmio(uint64_t phys);	/* one uncached, supervisor, NX page at its own address in the kernel tables (shared by every space) */
 void	paging_init(void);		/* replaces the boot identity map with W^X tables and switches to them */
 
 #endif /* SOTK_PAGING_H */

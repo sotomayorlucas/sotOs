@@ -16,6 +16,19 @@ Este documento fija el camino, lo que el código de sotOs pide hoy y el orden de
 | Cspace | `seL4_CNode_Copy/Mint/Delete/SaveCaller` ~70, `cspacepath_t` 106 | operaciones sobre capabilities |
 | E/S | `seL4_X86_IOPort_Out8` 17, `seL4_X86_Page_GetAddress` 17 (DMA de virtio), `seL4_DebugPutChar` 22 | puertos y direcciones físicas |
 
+## Lo que se aprendió al construir C1..C5 (2026-09-30)
+
+- El **modelo de objetos escala mal** si se deja como estaba (tablas de 2048 caps, 64 objetos por arena, búsquedas lineales):
+  orch usa un CNode de 2^17 slots y ~40 mil frames por `apt`. Se reescribe `kern.c` con ids que llevan el índice, lista de
+  hijos, cadena de caps por arena y tabla de objetos por página (misma spec, `k_delete` incorporado al modelo).
+- **No se reusa seL4_libs**: su `utspace_split` parte untypeds hasta el tamaño exacto del objeto (endpoint = 16 bytes) y espera
+  que el kernel acepte sub-páginas y jerarquía de untypeds con revoke; los objetos de sotKernel son de página. Se reimplementan
+  sobre las syscalls nativas las ~247 APIs de seL4/vka/vspace/sel4utils/simple/allocman que sotOs usa (inventario medido).
+- El **formato de mensaje es el de seL4** (`info` = longitud|caps|label, buffer de IPC de 1 KiB con el mismo layout), así el shim
+  de `seL4_Send/Call/Recv/Reply` no traduce nada.
+- Un proceso = una arena: matar el proceso es matar la arena (hilos, CNode, VSpace, frames, endpoints); `vka_free_object` no
+  devuelve memoria a la arena (bump), solo la libera al morir el proceso o vía reciclaje en el shim.
+
 ## Decisión: capa de compatibilidad, después migración nativa
 
 1. **`libsot`** (nativa): la API de sotKernel, sin semántica de seL4.

@@ -51,6 +51,22 @@ isr\n:	push	\n
 	ISR_ERR   30
 	ISR_NOERR 31
 
+	.altmacro
+.macro ISR_IRQ n
+	.balign 8
+isr_irq\n:	push	0
+	push	\n + 48
+	jmp	isr_common
+.endm
+.macro IRQ_ENT n
+	.quad	isr_irq\n
+.endm
+	.set	irq_i, 0
+	.rept	48
+	ISR_IRQ %irq_i
+	.set	irq_i, irq_i + 1
+	.endr
+
 	ISR_NOERR 240			/* VEC_SHOOTDOWN */
 	ISR_NOERR 129			/* VEC_YIELD: `int $0x81` -- a kernel thread gives up the CPU */
 	ISR_NOERR 239			/* VEC_TIMER: LAPIC timer tick */
@@ -108,6 +124,13 @@ isr_yield:
 	.quad	isr129
 isr_timer:
 	.quad	isr239
+	.globl	isr_irq_table
+isr_irq_table:				/* external interrupts: vectors 48..95 */
+	.set	irq_i, 0
+	.rept	48
+	IRQ_ENT %irq_i
+	.set	irq_i, irq_i + 1
+	.endr
 	.globl	isr_table
 isr_table:
 	.quad isr0, isr1, isr2, isr3, isr4, isr5, isr6, isr7

@@ -4,6 +4,7 @@
  * U bit at every level.  Table pages come from boot_alloc: F5 runs before the allocator freezes; the retype
  * based allocation of page tables belongs to F4.
  */
+#include <stddef.h>
 #include <stdint.h>
 
 #include "cpu.h"
@@ -19,45 +20,90 @@
 #define NX	(1ULL << 63)
 #define ADDR	0x000FFFFFFFFFF000ULL
 
-void
-uas_init(struct uas *as)
+static int pcid_wrapped;				/* once a PCID has been handed out twice, two live spaces may share a tag */
+
+static void
+uas_common(struct uas *as)
 {
 	static uint16_t next_pcid = 1;			/* 0 is the kernel's */
 
-	as->pml4 = boot_alloc(4096, 4096);
 	as->pcid = next_pcid;
-	next_pcid = (uint16_t)(next_pcid % 4095 + 1);	/* 1..4095: reused with a flush on first load */
+	if (next_pcid == 4095)
+		pcid_wrapped = 1;
+	next_pcid = (uint16_t)(next_pcid % 4095 + 1);	/* 1..4095 */
 	as->flushed = 0;
+	as->mhead = 0;
 	as->pml4[0] = ((uint64_t *)kernel_cr3)[0];	/* the kernel, supervisor only */
 }
 
-static uint64_t *
-next_table(uint64_t *tab, unsigned idx)
+void
+uas_init(struct uas *as)
 {
-	if (!(tab[idx] & P))
-		tab[idx] = (uint64_t)boot_alloc(4096, 4096) | P | W | U;	/* upper levels grant; the leaf decides */
+	as->pool_next = as->pool_end = 0;
+	as->pml4 = boot_alloc(4096, 4096);
+	uas_common(as);
+}
+
+void
+uas_init_pool(struct uas *as, uint64_t mem, uint64_t pages)
+{
+	KASSERT(pages >= 1 && (mem & 0xFFF) == 0);
+	as->pml4 = (uint64_t *)mem;
+	as->pool_next = mem + 4096;
+	as->pool_end = mem + pages * 4096;
+	uas_common(as);
+}
+
+static uint64_t *
+table_page(struct uas *as)
+{
+	uint64_t *p;
+
+	if (as->pool_end == 0)
+		return boot_alloc(4096, 4096);
+	if (as->pool_next + 4096 > as->pool_end)
+		return NULL;
+	p = (uint64_t *)as->pool_next;
+	as->pool_next += 4096;
+	return p;
+}
+
+static uint64_t *
+next_table(struct uas *as, uint64_t *tab, unsigned idx)
+{
+	if (!(tab[idx] & P)) {
+		uint64_t *n = table_page(as);
+
+		if (n == NULL)
+			return NULL;
+		tab[idx] = (uint64_t)n | P | W | U;	/* upper levels grant; the leaf decides */
+	}
 	KASSERT(!(tab[idx] & (1ULL << 7)));
 	return (uint64_t *)(tab[idx] & ADDR);
 }
 
-void
+int
 uas_map(struct uas *as, uint64_t va, uint64_t pa, unsigned prot)
 {
 	uint64_t *pdpt, *pd, *pt, e;
 
 	KASSERT(!((prot & UP_W) && (prot & UP_X)));	/* W^X, always */
+	KASSERT(!((prot & UP_DEV) && (prot & UP_X)));
 	KASSERT((prot & UP_R) != 0 && (va & 0xFFF) == 0 && (pa & 0xFFF) == 0);
 	KASSERT(user_range_ok(va, 4096) && ((va >> 39) & 511) != 0);	/* never the kernel's PML4 slot */
-	pdpt = next_table(as->pml4, (va >> 39) & 511);
-	pd = next_table(pdpt, (va >> 30) & 511);
-	pt = next_table(pd, (va >> 21) & 511);
+	if ((pdpt = next_table(as, as->pml4, (va >> 39) & 511)) == NULL ||
+	    (pd = next_table(as, pdpt, (va >> 30) & 511)) == NULL || (pt = next_table(as, pd, (va >> 21) & 511)) == NULL)
+		return -1;
 	e = pa | P | U;
 	if (prot & UP_W)
 		e |= W;
 	if (!(prot & UP_X))
 		e |= NX;
+	if (prot & UP_DEV)
+		e |= (1ULL << 4) | (1ULL << 3);	/* PCD | PWT: strong uncached */
 	KASSERT(!(pt[(va >> 12) & 511] & P));
 	pt[(va >> 12) & 511] = e;
+	return 0;
 }
 
 uint64_t
@@ -113,7 +159,7 @@ uas_switch(struct uas *as)
 
 	if (pcid_enabled) {
 		v |= as->pcid;
-		if (as->flushed)
+		if (as->flushed && !pcid_wrapped)
 			v |= 1ULL << 63;
 	}
 	as->flushed = 1;
@@ -167,5 +213,36 @@ copy_to_user(uint64_t user_dst, const void *src, uint64_t n)
 		d[i] = sp[i];
 	if (smap)
 		__asm__ volatile(".byte 0x0f, 0x01, 0xca" ::: "memory");	/* clac */
+	return 0;
+}
+
+/* Read (write = 0) or write (write = 1) `n` bytes at `va` in another address space, page by page through its tables.
+ * Every page must be present, user-accessible and, for a write, writable: the kernel never copies where the owner could not. */
+int
+uas_copy(struct uas *as, uint64_t va, void *buf, uint64_t n, int write)
+{
+	uint8_t *b = buf;
+
+	if (!user_range_ok(va, n))
+		return -1;
+	while (n > 0) {
+		uint64_t pte = uas_pte(as, va & ~0xFFFULL), off = va & 0xFFF, chunk = 4096 - off;
+		uint8_t *p;
+
+		if (!(pte & P) || !(pte & U) || (write && !(pte & W)))
+			return -1;
+		if (chunk > n)
+			chunk = n;
+		p = (uint8_t *)((pte & ADDR) + off);
+		for (uint64_t i = 0; i < chunk; i++) {
+			if (write)
+				p[i] = b[i];
+			else
+				b[i] = p[i];
+		}
+		b += chunk;
+		va += chunk;
+		n -= chunk;
+	}
 	return 0;
 }
