@@ -47,6 +47,34 @@ ipc_reset(void)
 		nfs[i] = (struct notification){ 0 };
 }
 
+#ifdef SOTK_TRACE_DUMP
+struct ipcev { uint64_t tick; uint32_t tid, peer; uint64_t obj; char op; uint32_t side, len; };
+static struct ipcev evs[128];
+static unsigned nev;
+
+static void
+ipc_ev(char op, const struct tcb *cur, uint64_t obj, const struct tcb *peer)
+{
+	const struct endpoint *e = (const struct endpoint *)obj;
+	int isep = op != 'P';
+
+	evs[nev++ % 128] = (struct ipcev){ sched_ticks, cur->id, peer != NULL ? peer->id : 0, obj, op, isep ? e->recv_side : 0, isep ? e->w.len : 0 };
+}
+
+void
+ipc_dump(void)
+{
+	for (unsigned i = nev > 128 ? nev - 128 : 0; i < nev; i++) {
+		const struct ipcev *e = &evs[i % 128];
+
+		kprintf("ev @%lu t%u %c obj=%lx peer=t%u side=%u len=%u\n", (unsigned long)e->tick, e->tid, e->op, (unsigned long)e->obj, e->peer, e->side, e->len);
+	}
+}
+#define IPC_EV(op, cur, obj, peer) ipc_ev(op, cur, (uint64_t)(obj), peer)
+#else
+#define IPC_EV(op, cur, obj, peer) ((void)0)
+#endif
+
 static void
 wq_push(struct waitq *w, struct tcb *t)
 {
@@ -108,7 +136,7 @@ msg_deliver(struct tcb *from, const uint64_t w[4], unsigned grant, struct tcb *t
 		dst->rsi = info;
 		return;
 	}
-	if (from->ipcbuf == 0 || to->ipcbuf == 0 || from->as == NULL || to->as == NULL) {
+	if (to->ipcbuf == 0 || to->as == NULL || (!from->faulted && (from->ipcbuf == 0 || from->as == NULL))) {
 		dst->rsi = info;			/* a thread without an IPC buffer speaks in registers: the kernel does not read its word 0 */
 		return;
 	}
@@ -119,8 +147,16 @@ msg_deliver(struct tcb *from, const uint64_t w[4], unsigned grant, struct tcb *t
 	for (uint64_t i = 3; i < len;) {			/* words 3.. through the buffers, 32 at a time */
 		uint64_t n = len - i > 32 ? 32 : len - i;
 
-		if (uas_copy(from->as, from->ipcbuf + IPCBUF_WORD(i), tmp, n * 8, 0) != 0 ||
-		    uas_copy(to->as, to->ipcbuf + IPCBUF_WORD(i), tmp, n * 8, 1) != 0) {
+		int bad;
+
+		if (from->faulted) {			/* a fault's words are the kernel's, not the faulting thread's buffer */
+			for (uint64_t k = 0; k < n; k++)
+				tmp[k] = i + k + 1 < sizeof from->fw / 8 ? from->fw[i + k + 1] : 0;
+			bad = 0;
+		} else {
+			bad = uas_copy(from->as, from->ipcbuf + IPCBUF_WORD(i), tmp, n * 8, 0) != 0;
+		}
+		if (bad || uas_copy(to->as, to->ipcbuf + IPCBUF_WORD(i), tmp, n * 8, 1) != 0) {
 			len = i;			/* the buffer is not there: the message ends where it stopped */
 			nc = 0;
 			break;
@@ -212,8 +248,21 @@ static struct trapframe *
 do_send(struct trapframe *tf, struct tcb *cur, uint64_t badge, unsigned grant, struct endpoint *e, int is_call, int nb)
 {
 	uint64_t eid = (uint64_t)e;
+#ifdef SOTK_TRACE_DUMP
+	if (e->recv_side && e->w.len > 0 && sched_ticks > 1000) {
+		struct tref r0 = e->w.q[e->w.head];
+		struct tcb *t0 = tref_get(r0);
+
+		kprintf("dbg send: t%u ep=%lx side=%u len=%u head=%u first=(%u,%u) t=%p", cur->id, (unsigned long)eid, e->recv_side, e->w.len, e->w.head, r0.id, r0.gen, (void *)t0);
+		if (t0 != NULL)
+			kprintf(" st=%u wk=%u obj=%lx", t0->state, t0->wait_kind, (unsigned long)t0->wait_obj);
+		kprintf("\n");
+	}
+#endif
 	struct tcb *rcv = e->recv_side ? wq_pop(&e->w, W_RECV, eid) : NULL;
 
+	if (!nb || rcv != NULL)
+		IPC_EV(is_call ? 'C' : 'S', cur, eid, rcv);
 	if (rcv != NULL) {				/* a receiver was waiting: deliver and make it runnable */
 		struct trapframe *rf = rcv->saved;
 
@@ -258,6 +307,8 @@ do_recv(struct trapframe *tf, struct tcb *cur, struct endpoint *e, int nb)
 	int is_call = 0;
 	struct tcb *snd = !e->recv_side ? wq_pop_sender(&e->w, eid, &is_call) : NULL;
 
+	if (!nb || snd != NULL)
+		IPC_EV(is_call ? 'r' : 'R', cur, eid, snd);
 	if (snd != NULL) {
 		{
 			uint64_t w[4];
@@ -319,10 +370,28 @@ ipc_fault(struct trapframe *tf, struct tcb *cur, uint64_t kind, uint64_t a, uint
 	if (cur->fault_cid == 0 || (e = obj_payload(cur->fault_cid, 4 /* T_ENDPOINT */, 2)) == NULL)
 		return NULL;
 	cur->faulted = 1;
-	cur->fw[0] = SOT_INFO(kind | (kind == 2 ? tf->vec << 8 : 0), 3, 0);
-	cur->fw[1] = tf->rip;
-	cur->fw[2] = a;
-	cur->fw[3] = b;
+	if (cur->fmt) {
+		uint64_t *w = &cur->fw[1];
+
+		if (kind == 1) {			/* seL4_Fault_UnknownSyscall: the whole register frame, FaultIP at the syscall instruction */
+			tf->rip -= 2;
+			w[0] = tf->rax; w[1] = tf->rbx; w[2] = tf->rcx; w[3] = tf->rdx; w[4] = tf->rsi; w[5] = tf->rdi; w[6] = tf->rbp;
+			w[7] = tf->r8; w[8] = tf->r9; w[9] = tf->r10; w[10] = tf->r11; w[11] = tf->r12; w[12] = tf->r13; w[13] = tf->r14;
+			w[14] = tf->r15; w[15] = tf->rip; w[16] = tf->rsp; w[17] = tf->rflags; w[18] = tf->rdx;
+			cur->fw[0] = SOT_INFO(2, 19, 0);
+		} else if (tf->vec == 14) {		/* seL4_Fault_VMFault: ip, address, instruction fetch?, error code */
+			w[0] = tf->rip; w[1] = b; w[2] = (a >> 4) & 1; w[3] = a;
+			cur->fw[0] = SOT_INFO(5, 4, 0);
+		} else {				/* seL4_Fault_UserException: ip, sp, flags, number, code */
+			w[0] = tf->rip; w[1] = tf->rsp; w[2] = tf->rflags; w[3] = tf->vec; w[4] = a;
+			cur->fw[0] = SOT_INFO(3, 5, 0);
+		}
+	} else {
+		cur->fw[0] = SOT_INFO(kind | (kind == 2 ? tf->vec << 8 : 0), 3, 0);
+		cur->fw[1] = tf->rip;
+		cur->fw[2] = a;
+		cur->fw[3] = b;
+	}
 	return do_send(tf, cur, cur->fault_badge, 0, e, 1, 0);
 }
 
@@ -331,6 +400,7 @@ do_reply(struct trapframe *tf, struct tcb *cur, struct tref ref)
 {
 	struct tcb *caller = tref_get(ref);
 
+	IPC_EV('P', cur, 0, caller);
 	if (ref.gen == 0) {
 		tf->rax = (uint64_t)EPERM_;		/* nothing to reply to */
 		return tf;

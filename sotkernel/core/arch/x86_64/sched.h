@@ -54,7 +54,8 @@ struct tcb {
 	uint8_t		intercept;		/* every syscall of this thread is a fault (a guest whose kernel is emulated) */
 	uint8_t		suspended;		/* stopped by its controller: not runnable until resumed (its blocked IPC was cancelled) */
 	uint8_t		faulted;		/* blocked waiting for its fault handler: the words below are its pending message */
-	uint64_t	fw[4];
+	uint8_t		fmt;			/* fault messages in seL4's layout (label = fault type, MRs = the seL4 frame): what libsel4 clients decode */
+	uint64_t	fw[20];			/* [0] = info, [1..] = the message words MR0.. */
 	struct cspace	*cs;			/* capability slots (shared by the threads of a process) */
 	uint8_t		fpu[512] __attribute__((aligned(16)));	/* FXSAVE area: x87/SSE state, saved when the thread is switched away from */
 	uint8_t		stack[TSTACK_SIZE] __attribute__((aligned(16)));

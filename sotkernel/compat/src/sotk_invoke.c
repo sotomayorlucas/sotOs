@@ -212,7 +212,7 @@ sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *pm0, seL4_Word *pm1, seL4
     /* ---- threads ---- */
     case TCBConfigure:
     case TCBSetSpace: {
-        struct sot_tcb_cfg cfg = { .mask = SOT_CFG_SPACE, .cnode = cap0, .vspace = cap1, .fault = m0 };
+        struct sot_tcb_cfg cfg = { .mask = SOT_CFG_SPACE, .cnode = cap0, .vspace = cap1, .fault = m0, .flags = SOT_TCB_SEL4FAULT };
 
         if (label == TCBConfigure) {
             cfg.mask |= SOT_CFG_IPCBUF;
@@ -245,11 +245,11 @@ sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *pm0, seL4_Word *pm1, seL4
         break;
     }
     case TCBSetFlags: {
-        long rc = K(SOT_OBJ_TCB_FLAGS, dest, m0, m1, 0);
+        long rc = K(SOT_OBJ_TCB_FLAGS, dest, m0 & ~8UL, m1 & ~8UL, 0);	/* bit 8 (seL4 fault layout) is ours, not the client's */
 
         err = err_of(rc);
         if (rc >= 0) {
-            *pm0 = (seL4_Word)rc;
+            *pm0 = (seL4_Word)rc & ~8UL;
             len = 1;
         }
         break;

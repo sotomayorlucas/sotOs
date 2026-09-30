@@ -74,7 +74,7 @@ alloc_tcb(void)
 			uint32_t g = pool[i].gen;
 
 			pool[i].id = i;
-			pool[i].gen = g;
+			pool[i].gen = g != 0 ? g : 1;		/* 0 is "no thread": a slot never used before starts at 1 */
 			pool[i].wait_kind = W_NONE;
 			pool[i].wake_tick = 0;
 			pool[i].reply_to = (struct tref){ 0, 0 };
@@ -89,7 +89,7 @@ alloc_tcb(void)
 				for (unsigned k = 0; k < 512; k++)
 					pool[i].fpu[k] = fpu_clean[k];
 			pool[i].send_grant = 0;
-			pool[i].intercept = pool[i].faulted = 0;
+			pool[i].intercept = pool[i].faulted = pool[i].fmt = 0;
 			return &pool[i];
 		}
 	panic("out of threads");
@@ -234,6 +234,8 @@ sched_switch(struct trapframe *cur)
 }
 
 #ifdef SOTK_TRACE_DUMP
+extern void ipc_dump(void);
+
 static void
 sched_dump(void)
 {
@@ -247,6 +249,7 @@ sched_dump(void)
 			t->wait_kind, (unsigned long)t->wait_obj, (unsigned long)t->wake_tick, (unsigned long)t->saved->rip,
 			(unsigned long)t->ticks_run, t->suspended, t->faulted, (unsigned long)(uintptr_t)t->as);
 	}
+	ipc_dump();
 }
 #endif
 
@@ -363,7 +366,7 @@ thread_suspend(struct tcb *t)
 		 * same instruction again, which is seL4's "restart" -- the two bytes of `syscall` go back onto rip */
 		if (t->wait_kind == W_RECV || t->wait_kind == W_SEND || t->wait_kind == W_CALL_REPLY || t->wait_kind == W_NOTIFY) {
 #ifndef MUT_SUSPEND_NO_RESTART
-			if (!t->faulted || (t->fw[0] >> 12 & 0xFF) == 1)
+			if (!t->faulted || (!t->fmt && (t->fw[0] >> 12 & 0xFF) == 1))
 				t->saved->rip -= 2;
 #endif
 		}

@@ -44,10 +44,11 @@ void tls_selftest_run(void) {
     /* Client: validates the server's self-signed cert against the pinned TA.
      * No RTC on this target (BearSSL's time(NULL) returns ~1970, before the
      * cert's 2026 notBefore → spurious BR_ERR_X509_EXPIRED). Pin a fixed
-     * validation time inside the cert window (2026-07-01 · days since year 0).
+     * validation time inside the cert window (2027-01-01 · days since year 0; the identity is generated at
+     * build time, so a date before its notBefore is 'expired' too — that is what 2026-07-01 became).
      * Keep within [notBefore, notAfter] if the cert is regenerated. */
     br_ssl_client_init_full(&cc, &xc, TAS, TAS_LEN);
-    br_x509_minimal_set_time(&xc, 740163u, 0u);
+    br_x509_minimal_set_time(&xc, 740347u, 0u);
     br_ssl_engine_set_buffer(&cc.eng, g_cli_iobuf, sizeof g_cli_iobuf, 1);
     tls_rng_fill(seed, sizeof seed);
     br_ssl_engine_inject_entropy(&cc.eng, seed, sizeof seed);

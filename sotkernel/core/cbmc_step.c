@@ -270,6 +270,25 @@ wf(int assume)
 				__CPROVER_assert(k_lookup(c->kc_id) == NULL, "I5 a cap into a non-LIVE arena does not resolve");
 		}
 	}
+	/* each arena's chain, from its head: live caps of that arena, doubly linked, ending (also covers a chain no live cap reaches) */
+	for (uint32_t id = 1; (assume || PART == 0 || PART == G_CAP) && id <= kst.ks_narena; id++) {
+		unsigned steps;
+		uint32_t k = kst.ks_acap[id], prev = 0;
+
+		for (steps = 0; steps <= MAX_CAPS && k != 0; steps++) {
+			const struct kcap *e;
+
+			REQ(k <= MAX_CAPS, "chain link in range");
+			if (k > MAX_CAPS)
+				break;
+			e = &kst.ks_cap[k - 1];
+			REQ(e->kc_id != 0 && e->kc_h.h_arena == id, "chain holds live caps of this arena");
+			REQ(e->kc_aprev == prev, "chain is doubly linked");
+			prev = k;
+			k = e->kc_anext;
+		}
+		REQ(k == 0, "chain ends");
+	}
 }
 
 int

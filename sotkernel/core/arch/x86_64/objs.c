@@ -453,6 +453,7 @@ tcb_resume(struct tcbobj *tb, unsigned cpu, uint32_t tcb_aid)
 	t->fault_cid = tb->fault_cid;
 	t->fault_badge = tb->fault_badge;
 	t->intercept = tb->intercept;
+	t->fmt = (tb->flags & 8) != 0;
 	t->ipcbuf = tb->ipcbuf;
 	t->fs_base = tb->tls;
 	tb->ref = tref_of(t);
@@ -894,7 +895,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			break;
 		}
 		live = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
-		if ((cfg.mask & ~(uint64_t)SOT_CFG_ALL) != 0 || (cfg.flags & ~(uint64_t)SOT_TCB_INTERCEPT) != 0)
+		if ((cfg.mask & ~(uint64_t)SOT_CFG_ALL) != 0 || (cfg.flags & ~(uint64_t)(SOT_TCB_INTERCEPT | SOT_TCB_SEL4FAULT)) != 0)
 			break;
 		if ((cfg.mask & SOT_CFG_SPACE) && live != NULL) {
 			r = -SOT_EEXIST;		/* the spaces of a started thread do not change */
@@ -934,6 +935,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			tb->fault_cid = fs != NULL ? fs->cid : 0;
 			tb->fault_badge = fs != NULL ? fs->badge : 0;
 			tb->intercept = (cfg.flags & SOT_TCB_INTERCEPT) != 0;
+			if (cfg.flags & SOT_TCB_SEL4FAULT)
+				tb->flags |= 8;
 		}
 		if (cfg.mask & SOT_CFG_PRIO) {
 			tb->prio = (uint8_t)cfg.prio;
@@ -1078,15 +1081,17 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 
 		if ((tb = slot_payload(slot_at(cur, a1), T_TCB, 2)) == NULL)
 			break;
-		if ((a3 = (tb->flags & ~(uint32_t)a2) | (uint32_t)a3) & ~7u)
+		if ((a3 = (tb->flags & ~(uint32_t)a2) | (uint32_t)a3) & ~15u)
 			break;				/* unknown flags */
 		if ((a3 & 2) && tb->fault_cid == 0)
 			break;				/* the Linux ABI needs a fault endpoint to send the syscalls to */
 		tb->flags = (uint32_t)a3;
 		tb->intercept = (tb->flags & 2) != 0;
 		live = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
-		if (live != NULL)
+		if (live != NULL) {
 			live->intercept = tb->intercept;
+			live->fmt = (tb->flags & 8) != 0;
+		}
 		r = (int64_t)tb->flags;
 		break;
 	}

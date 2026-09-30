@@ -86,6 +86,7 @@ struct sot_cnode_op {
 	uint64_t dst_cnode, dst_idx, src_cnode, src_idx, rights, badge;
 };
 
+#define SOT_TCB_SEL4FAULT 2	/* struct sot_tcb_cfg.flags: its faults reach the handler in seL4's layout (UnknownSyscall, VMFault, UserException) */
 #define SOT_TCB_INTERCEPT 1	/* struct sot_tcb_cfg.flags: every syscall of the thread is a fault */
 #define SOT_CFG_SPACE	1	/* cnode, vspace, fault, flags */
 #define SOT_CFG_PRIO	2
