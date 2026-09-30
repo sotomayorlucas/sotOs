@@ -209,3 +209,37 @@ camino rápido: el 636 es el camino lento y correcto, sin optimizar.
 **Lo que falta de F3:** vincular hilos y capacidades a las arenas del modelo F2 (los TCB viven hoy en un pool
 estático), la transferencia de capacidades en el mensaje, IPC entre CPUs con el BKL, y el fuzz de "ningún hilo huérfano
 tras `arena_kill`" con hilos reales.
+
+## L2: `core/arena.c` demostrado con Frama-C/WP (2026-09-29)
+
+**Afirmación exacta:** con Frama-C 33.0 (WP) y Alt-Ergo 2.6.4, las 8 funciones de `core/arena.c` cumplen sus
+contratos ACSL **para todo estado que cumpla la precondición** (no hasta una cota), y el código no tiene
+desbordamientos ni accesos fuera de límites: **262 de 262 objetivos demostrados, sin ningún lema asumido**
+(`just test-sotkernel-l2`). Lo que dicen los contratos: I1 (`base ≤ mark ≤ end`) se conserva en todas las
+operaciones; el epoch **nunca decrece**; `arena_init` exige un slot virgen (`epoch == 0`), y esa precondición es la
+formulación exacta del defecto que tuvo mi primer `arena_init` (reiniciar el epoch resucita las capabilities
+viejas); `arena_reap` libera solo si el conjunto de acks es igual al de CPUs congeladas; `arena_reuse` no toca el
+epoch y nunca revive una arena retirada; `cap_valid` es *exactamente* I5. Cuatro teoremas componen las operaciones
+reales: (1) tras `kill`, ninguna capability de la arena resuelve, ni siquiera una con el epoch vigente; (2) **tras
+`kill`, `reap` y `reuse`, en cualquier orden de éxitos y fallos, una capability de la vida anterior sigue sin
+resolver**; (3) dos `retype` seguidos devuelven rangos disjuntos, el segundo después del primero; (4) no hay `reap`
+sin todos los acks.
+
+**Dientes:** cinco copias rotas de `arena.c` (kill sin avanzar el epoch, reuse que reinicia el epoch, reap sin mirar
+los acks, retype sin la cota de `end`, `cap_valid` sin mirar el epoch) **no** se demuestran (`tools/prove_l2.sh`).
+
+**Base de confianza (lo que la prueba asume y no demuestra):**
+1. Que Frama-C, WP y Alt-Ergo sean correctos, y el compilador.
+2. `ck_add` usa `__builtin_add_overflow` en el kernel; bajo Frama-C se sustituye por su definición aritmética
+   (`a > MAX - b`) con el mismo contrato. Que el builtin cumpla ese contrato es semántica del compilador, probada
+   en el host por `test_overflow`, no en WP.
+3. Los accesos atómicos (`arena_ack`, la lectura en `arena_reap`) se modelan como accesos secuenciales: WP razona
+   sobre código secuencial. **El orden de memoria y la concurrencia no están cubiertos por esta prueba**: los cubren
+   el modelo TLA+ (`BklIpi.tla`) y el estrés SMP, que son pruebas y modelos, no demostración sobre el C.
+4. La precondición `a_epoch == 0` de `arena_init` es una obligación del llamador (`k_arena_create`), descargada por
+   CBMC (L1) y no por WP.
+5. `ck_align_up` se escribió con `/` y `%` (no con máscara) para que el prover no necesite teoría de vectores de
+   bits; el compilador genera una división. La equivalencia con la forma con máscara se prueba en el host para las
+   64 potencias de dos (`test_align_forms`), pero eso es un test, no una demostración.
+
+**Fuera de alcance:** `kern.c` (solo L1), todo `arch/` (L0), y la concurrencia.

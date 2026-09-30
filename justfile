@@ -2571,6 +2571,10 @@ test-sotkernel-diff:
     python3 sotkernel/spec/difftest.py --ncpu 4 --seeds 100
     for m in RETYPE_NO_ZERO REVOKE_SKIP KILL_NO_EPOCH REAP_NO_ACK REAP_KEEP_CAPS; do python3 sotkernel/spec/difftest.py --mutant $m --seeds 100 || exit 1; done
 
+# L2 con Frama-C/WP sobre core/arena.c: 262 objetivos demostrados + 5 variantes rotas que NO deben demostrarse (~3 min).
+test-sotkernel-l2:
+    bash sotkernel/tools/prove_l2.sh
+
 # L1 con CBMC: paso inductivo de las 13 operaciones + 4 nucleos rotos que deben rechazarse (~20 min, opt-in).
 test-sotkernel-cbmc:
     bash sotkernel/tools/check_cbmc.sh

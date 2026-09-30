@@ -47,10 +47,21 @@ _Static_assert(sizeof(struct cap) == 24, "struct cap layout");
 #ifndef ARENA_MAX
 #define ARENA_MAX	64
 #endif
-#define CAP_ARENA(c)	((unsigned)((c)->c_ref >> 48))
-#define CAP_OFF(c)	((c)->c_ref & ((1ULL << 48) - 1))
+/* division and remainder by 2^48: the compiler turns them into the shift and the mask, and the prover can reason
+ * about them without a bit-vector theory */
+#define CAP_SPAN	281474976710656ULL		/* 2^48 */
+#define CAP_ARENA(c)	((unsigned)((c)->c_ref / CAP_SPAN))
+#define CAP_OFF(c)	((c)->c_ref % CAP_SPAN)
+
+/*@ predicate arena_inv(struct arena *a) =
+      a->a_base <= a->a_mark && a->a_mark <= a->a_end && a->a_state <= A_FREE; */
 
 extern struct arena arena_tab[ARENA_MAX];
+
+/*@ predicate cap_ok(struct cap *c) =					// I5: a cap resolves iff ...
+      (integer)(c->c_ref / 281474976710656) < ARENA_MAX					// ... it names an arena that exists,
+      && arena_tab[c->c_ref / 281474976710656].a_state == A_LIVE				// ... which is live,
+      && arena_tab[c->c_ref / 281474976710656].a_epoch == c->c_epoch; */			// ... and is in the epoch the cap has.
 
 /* All return 0 on success or a negative errno-style value; none of them allocates. */
 int	arena_init(struct arena *, uint64_t base, uint64_t size);

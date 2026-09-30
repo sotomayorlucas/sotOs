@@ -41,6 +41,31 @@ test_overflow(void)
 }
 
 static void
+test_align_forms(void)
+{
+	uint64_t x = 88172645463325252ULL;
+
+	/* ck_align_up() is proved with `t - t % al`; the usual spelling is `t & ~(al - 1)`.  For a power of two they
+	 * are the same number: check every power of two against values around the edges and pseudo-random ones. */
+	for (unsigned sh = 0; sh < 64; sh++) {
+		uint64_t al = 1ULL << sh;
+
+		for (unsigned k = 0; k < 4000; k++) {
+			uint64_t t, r;
+
+			x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+			t = k < 8 ? (uint64_t)k : k < 16 ? UINT64_MAX - (k - 8) : x;
+			CHECK(t - t % al == (t & ~(al - 1)));
+			if (t <= UINT64_MAX - (al - 1)) {
+				CHECK(ck_align_up(t, al, &r) == 0);
+				CHECK(r == ((t + al - 1) & ~(al - 1)) && r >= t && r - t < al);
+			} else
+				CHECK(ck_align_up(t, al, &r) == -1);
+		}
+	}
+}
+
+static void
 test_retype(void)
 {
 	struct arena a;
@@ -110,6 +135,7 @@ int
 main(void)
 {
 	test_overflow();
+	test_align_forms();
 	test_epoch_saturation();
 	test_retype();
 	test_kill_reap();

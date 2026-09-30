@@ -7,6 +7,7 @@
 #ifndef SOTK_KASSERT_H
 #define SOTK_KASSERT_H
 
+/*@ assigns \nothing; ensures \false; */
 void	panic(const char *, ...) __attribute__((noreturn, format(printf, 1, 2)));
 
 #define KASSERT(e)							\
