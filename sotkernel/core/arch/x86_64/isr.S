@@ -54,7 +54,10 @@ isr\n:	push	\n
 	ISR_NOERR 240			/* VEC_SHOOTDOWN */
 
 isr_common:
-	push	rax
+	test	byte ptr [rsp + 24], 3		/* came from ring 3? then gs still holds the user value */
+	jz	1f
+	swapgs
+1:	push	rax
 	push	rcx
 	push	rdx
 	push	rbx
@@ -88,7 +91,10 @@ isr_common:
 	pop	rcx
 	pop	rax
 	add	rsp, 16				/* vector + error code */
-	iretq
+	test	byte ptr [rsp + 8], 3		/* returning to ring 3? */
+	jz	2f
+	swapgs
+2:	iretq
 
 	.section .rodata
 	.balign 8
@@ -101,3 +107,115 @@ isr_table:
 	.quad isr8, isr9, isr10, isr11, isr12, isr13, isr14, isr15
 	.quad isr16, isr17, isr18, isr19, isr20, isr21, isr22, isr23
 	.quad isr24, isr25, isr26, isr27, isr28, isr29, isr30, isr31
+
+/*
+ * syscall_entry -- SYSCALL lands here with the user rsp still live, interrupts masked (SFMASK), rcx = user
+ * rip, r11 = user rflags.  We build the SAME frame an interrupt would (so the C side has one struct
+ * trapframe for both) on this CPU's kernel stack and call syscall_dispatch().  It reports in tf->err whether
+ * the return must use iretq: SYSRET with a non-canonical rcx faults in ring 0 on Intel, so that case (and any
+ * case the kernel wants to change cs/ss/flags) goes through iretq.
+ */
+	.text
+	.globl	syscall_entry
+syscall_entry:
+	swapgs
+	mov	gs:16, rsp			/* PERCPU_USERRSP */
+	mov	rsp, gs:8			/* PERCPU_KSTACK */
+	push	0x23				/* ss */
+	push	qword ptr gs:16			/* user rsp */
+	push	r11				/* rflags */
+	push	0x2B				/* cs */
+	push	rcx				/* rip */
+	push	0				/* err: 0 = sysretq, 1 = iretq */
+	push	0x80				/* vector: a syscall */
+	push	rax
+	push	rcx
+	push	rdx
+	push	rbx
+	push	rbp
+	push	rsi
+	push	rdi
+	push	r8
+	push	r9
+	push	r10
+	push	r11
+	push	r12
+	push	r13
+	push	r14
+	push	r15
+	mov	rdi, rsp
+	cld
+	call	syscall_dispatch
+	pop	r15
+	pop	r14
+	pop	r13
+	pop	r12
+	pop	r11
+	pop	r10
+	pop	r9
+	pop	r8
+	pop	rdi
+	pop	rsi
+	pop	rbp
+	pop	rbx
+	pop	rdx
+	pop	rcx
+	pop	rax
+	cmp	qword ptr [rsp + 8], 0
+	jne	.Liret
+	add	rsp, 16				/* vector, err */
+	pop	rcx				/* rip */
+	add	rsp, 8				/* cs */
+	pop	r11				/* rflags */
+	mov	rsp, [rsp]			/* user rsp (ss stays below it, unused) */
+	swapgs
+	sysretq
+.Liret:
+	add	rsp, 16
+	swapgs
+	iretq
+
+/*
+ * uint64_t user_enter(struct trapframe *tf) -- run tf in ring 3.  Saves the callee-saved registers and rsp in
+ * gs:24 and "returns" only when something calls user_leave(code), which resumes here with rax = code.
+ */
+	.globl	user_enter
+user_enter:
+	push	rbx
+	push	rbp
+	push	r12
+	push	r13
+	push	r14
+	push	r15
+	mov	gs:24, rsp			/* PERCPU_KCONT */
+	mov	rsp, rdi
+	pop	r15
+	pop	r14
+	pop	r13
+	pop	r12
+	pop	r11
+	pop	r10
+	pop	r9
+	pop	r8
+	pop	rdi
+	pop	rsi
+	pop	rbp
+	pop	rbx
+	pop	rdx
+	pop	rcx
+	pop	rax
+	add	rsp, 16
+	swapgs
+	iretq
+
+	.globl	user_leave
+user_leave:
+	mov	rsp, gs:24
+	mov	rax, rdi
+	pop	r15
+	pop	r14
+	pop	r13
+	pop	r12
+	pop	rbp
+	pop	rbx
+	ret

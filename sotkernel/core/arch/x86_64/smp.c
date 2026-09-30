@@ -63,6 +63,7 @@ ap_main(uint64_t idx)
 	pc->apic_id = cpu_apic[idx];
 	cpu_tables_init(pc);
 	cpu_enable_protections();
+	syscall_init();
 	KASSERT(x2apic_init() == 0);
 	kprintf("cpu %lu: online (APIC ID %u)\n", idx, pc->apic_id);
 	__atomic_add_fetch(&cpus_online, 1, __ATOMIC_SEQ_CST);

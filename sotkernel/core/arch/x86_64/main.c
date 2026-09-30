@@ -10,6 +10,8 @@
 #include "idt.h"
 #include "percpu.h"
 #include "smp.h"
+#include "syscall.h"
+#include "uspace.h"
 #include "memmap.h"
 #include "paging.h"
 #include "../../bootalloc.h"
@@ -81,6 +83,36 @@ paging_selftest(void)
 	KASSERT(now.leaves > 0 && now.writable_exec == 0);
 }
 
+extern const uint8_t prog_hello_start[], prog_hello_end[], prog_peek_start[], prog_peek_end[], prog_cli_start[],
+    prog_cli_end[], prog_wcode_start[], prog_wcode_end[], prog_xstack_start[], prog_xstack_end[],
+    prog_ncrip_start[], prog_ncrip_end[], prog_badptr_start[], prog_badptr_end[];
+
+/* Ring 3.  The first program must run and exit normally; every FAULT program must be ended by the kernel
+ * with the right exception and leave the kernel standing (a program that is NOT stopped is the failure). */
+static void
+user_selftest(void)
+{
+	uint64_t rc;
+
+	rc = user_run(prog_hello_start, prog_hello_end, USER_BASE, 0);
+	kprintf("user: hello exited with %lu\n", rc);
+	KASSERT(rc == 42);
+	rc = user_run(prog_peek_start, prog_peek_end, USER_BASE, 0);
+	KASSERT(rc == USER_FAULT(14));		/* ring 3 cannot read kernel memory */
+	rc = user_run(prog_cli_start, prog_cli_end, USER_BASE, 0);
+	KASSERT(rc == USER_FAULT(13));		/* ring 3 cannot execute cli */
+	rc = user_run(prog_wcode_start, prog_wcode_end, USER_BASE, 0);
+	KASSERT(rc == USER_FAULT(14));		/* its code page is not writable */
+	rc = user_run(prog_xstack_start, prog_xstack_end, USER_BASE, 0);
+	KASSERT(rc == USER_FAULT(14));		/* its stack is not executable */
+	rc = user_run(prog_ncrip_start, prog_ncrip_end, 0x00007FFFFFFFF000ULL, 0);
+	KASSERT(rc == USER_FAULT(13));		/* SYSRET to a non-canonical RIP is refused, not executed */
+	rc = user_run(prog_badptr_start, prog_badptr_end, USER_BASE, 0);
+	kprintf("user: three hostile syscall pointers -> exit code %lx\n", rc);
+	KASSERT(rc == ((uint64_t)-42 & 0xFFFF));	/* all three answered -EFAULT: the kernel checked them */
+	kprintf("user: 5 hostile programs ended by the kernel, 3 hostile pointers refused, none survived\n");
+}
+
 void
 kmain(uint64_t start_info)
 {
@@ -101,11 +133,13 @@ kmain(uint64_t start_info)
 	percpu[0].cpu_id = 0;
 	cpu_tables_init(&percpu[0]);
 	pic_disable();
+	syscall_init();
 	exception_selftest();
 	paging_selftest();
 	cpu_features();
 	tsc_init();
 	kernel_cr3 = read_cr3();
+	user_selftest();
 	smp_start();
 	KASSERT(cpus_online == cpus_expected);
 

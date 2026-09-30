@@ -27,6 +27,10 @@ expect "correct kernel boots, exits 33" 33 "$out" \
     "long mode|sotkernel F1" "memmap\[[0-9]\] .*RAM" "#BP and #UD delivered and returned" \
     "boot tables have [0-9]+ leaves, [1-9][0-9]* writable\+executable" \
     "kernel tables have [1-9][0-9]* leaves, 0 writable\+executable" "SMEP=1" "tsc: [0-9]+ Hz" \
+    "hello from ring 3" "user: hello exited with 42" \
+    "user fault: vec 14 err=5 .*cr2=100000" "user fault: vec 13" "user fault: vec 14 err=7" "user fault: vec 14 err=15" \
+    "user fault: vec 128 .*rip=800000000000" "three hostile syscall pointers -> exit code ffd6" \
+    "5 hostile programs ended by the kernel, 3 hostile pointers refused, none survived" \
     "allocator frozen" "F1 boot ok"
 for n in 1 4 8; do
     out=$(boot /tmp/sotk-good.elf -cpu max -smp $n); RC=$?

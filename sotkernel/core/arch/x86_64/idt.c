@@ -7,6 +7,7 @@
 
 #include "cpu.h"
 #include "idt.h"
+#include "syscall.h"
 #include "percpu.h"
 #include "../../kassert.h"
 #include "../../kprintf.h"
@@ -23,7 +24,7 @@ struct idt_gate {
 _Static_assert(sizeof(struct idt_gate) == 16, "struct idt_gate layout");
 
 #define KCODE		0x08
-#define TSS_SEL		0x18
+#define TSS_SEL		0x30
 
 struct percpu percpu[MAX_CPUS];
 static struct idt_gate idt[256];
@@ -74,6 +75,8 @@ trap_dispatch(struct trapframe *tf)
 	}
 	uint64_t cr2 = 0;
 
+	if (tf->cs & 3)
+		user_fault(tf);			/* never returns: ring 3 cannot panic the kernel */
 	if (tf->vec == 14)
 		__asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
 	panic("exception %lu (%s) err=%lx rip=%lx cs=%lx rflags=%lx rsp=%lx cr2=%lx",
@@ -105,13 +108,19 @@ cpu_tables_init(struct percpu *pc)
 		pc->tss.ist[i] = (uint64_t)&pc->ist_stack[i][IST_STACK];
 	pc->tss.iomap_base = sizeof(pc->tss);	/* no I/O bitmap: ring 3 gets no ports */
 
+	pc->kstack_top = (uint64_t)&pc->kstack[KSTACK_SIZE];
+	pc->tss.rsp[0] = pc->kstack_top;	/* ring 3 -> 0 on an interrupt or exception */
+
 	pc->gdt[0] = 0;
-	pc->gdt[1] = 0x00209A0000000000ULL;	/* 64-bit code, DPL 0 */
-	pc->gdt[2] = 0x0000920000000000ULL;	/* data, DPL 0 */
-	pc->gdt[3] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40) |
+	pc->gdt[1] = 0x00209A0000000000ULL;	/* 0x08 64-bit code, DPL 0 */
+	pc->gdt[2] = 0x0000920000000000ULL;	/* 0x10 data, DPL 0 */
+	pc->gdt[3] = 0x00CFFA000000FFFFULL;	/* 0x18 32-bit user code: only there so STAR's SYSRET layout works */
+	pc->gdt[4] = 0x0000F20000000000ULL;	/* 0x20 user data, DPL 3 (SYSRET SS = STAR.base + 8) */
+	pc->gdt[5] = 0x0020FA0000000000ULL;	/* 0x28 64-bit user code, DPL 3 (SYSRET CS = STAR.base + 16) */
+	pc->gdt[6] = (limit & 0xFFFF) | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40) |
 	    (((limit >> 16) & 0xF) << 48) | (((base >> 24) & 0xFF) << 56);
-	pc->gdt[4] = base >> 32;
-	dt.limit = sizeof(pc->gdt) - 1;
+	pc->gdt[7] = base >> 32;
+	dt.limit = sizeof(pc->gdt) - 1;			/* 8 entries */
 	dt.base = (uint64_t)pc->gdt;
 	__asm__ volatile("lgdt %0" :: "m"(dt));
 	__asm__ volatile(
@@ -136,4 +145,20 @@ cpu_tables_init(struct percpu *pc)
 	dt.limit = sizeof(idt) - 1;
 	dt.base = (uint64_t)idt;
 	__asm__ volatile("lidt %0" :: "m"(dt));
+}
+
+/*
+ * SYSCALL/SYSRET: STAR[63:48] = 0x18 makes SYSRET load SS = 0x20|3 and CS = 0x28|3; STAR[47:32] = 0x08 makes
+ * SYSCALL load CS = 0x08, SS = 0x10.  SFMASK clears IF (no interrupt until the kernel stack is in use), DF, TF
+ * and AC on entry.
+ */
+extern void syscall_entry(void);
+
+void
+syscall_init(void)
+{
+	wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1);				/* SCE */
+	wrmsr(0xC0000081, (0x18ULL << 48) | (0x08ULL << 32));		/* STAR */
+	wrmsr(0xC0000082, (uint64_t)syscall_entry);			/* LSTAR */
+	wrmsr(0xC0000084, 0x200 | 0x400 | 0x100 | 0x40000);		/* SFMASK: IF, DF, TF, AC */
 }
