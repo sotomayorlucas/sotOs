@@ -17,6 +17,7 @@ struct uas {
 	uint64_t *pml4;
 	uint16_t pcid;			/* tags this space's TLB entries when PCID is on */
 	uint8_t  flushed;		/* has this PCID been flushed since the space was created? */
+	uint8_t  allow_wx;		/* the owner allows writable+executable pages here (a guest that is not ours to police) */
 	uint32_t mhead;			/* objs.c: the mapping records of this space */
 	uint64_t pool_next, pool_end;	/* table pages come from here when pool_end != 0 (a VSpace object), else from boot_alloc */
 };

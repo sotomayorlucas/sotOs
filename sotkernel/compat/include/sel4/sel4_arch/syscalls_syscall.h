@@ -56,17 +56,19 @@ static inline seL4_Word sotk_obj4(seL4_Word op, seL4_Word a, seL4_Word b, seL4_W
 }
 
 /* compat/src/sotk_invoke.c: turns a libsel4 invocation message into sotKernel calls; returns the reply's info */
-extern seL4_Word sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *mr0, seL4_Word *mr1, seL4_Word *mr2);
+extern seL4_Word sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *mr0, seL4_Word *mr1, seL4_Word *mr2, seL4_Word *mr3);
 
 static inline void x64_sys_send(seL4_Word sys, seL4_Word dest, seL4_Word info, seL4_Word msg0, seL4_Word msg1,
-                                seL4_Word msg2, LIBSEL4_UNUSED seL4_Word msg3)
+                                seL4_Word msg2, seL4_Word msg3)
 {
-    sotk_ipc(SOTK_SYS_SEND, dest | (sys == seL4_SysNBSend ? SOTK_IPC_NB : 0), &info, &msg0, &msg1, &msg2, seL4_Null);
+    seL4_SetMR(3, msg3);		/* the kernel reads word 3 and up from the IPC buffer */
+    sotk_ipc(SOTK_SYS_SEND, dest | (sys == (seL4_Word)seL4_SysNBSend ? SOTK_IPC_NB : 0), &info, &msg0, &msg1, &msg2, seL4_Null);
 }
 
 static inline void x64_sys_reply(LIBSEL4_UNUSED seL4_Word sys, seL4_Word info, seL4_Word msg0, seL4_Word msg1,
-                                 seL4_Word msg2, LIBSEL4_UNUSED seL4_Word msg3)
+                                 seL4_Word msg2, seL4_Word msg3)
 {
+    seL4_SetMR(3, msg3);
     sotk_ipc(SOTK_SYS_REPLY, 0, &info, &msg0, &msg1, &msg2, seL4_Null);
 }
 
@@ -79,7 +81,7 @@ static inline void x64_sys_send_null(seL4_Word sys, seL4_Word dest, seL4_Word in
         sotk_obj4(32 /* SOT_OBJ_SET_TLS */, dest, 0, 0, 0);
         return;
     }
-    sotk_ipc(SOTK_SYS_SEND, dest | (sys == seL4_SysNBSend ? SOTK_IPC_NB : 0), &info, &z, &z, &z, seL4_Null);
+    sotk_ipc(SOTK_SYS_SEND, dest | (sys == (seL4_Word)seL4_SysNBSend ? SOTK_IPC_NB : 0), &info, &z, &z, &z, seL4_Null);
 }
 
 static inline void x64_sys_recv(seL4_Word sys, seL4_Word src, seL4_Word *out_badge, seL4_Word *out_info,
@@ -88,7 +90,7 @@ static inline void x64_sys_recv(seL4_Word sys, seL4_Word src, seL4_Word *out_bad
 {
     seL4_Word info = 0, m0 = 0, m1 = 0, m2 = 0;
 
-    sotk_ipc(SOTK_SYS_RECV, src | (sys == seL4_SysNBRecv ? SOTK_IPC_NB : 0), &info, &m0, &m1, &m2, out_badge);
+    sotk_ipc(SOTK_SYS_RECV, src | (sys == (seL4_Word)seL4_SysNBRecv ? SOTK_IPC_NB : 0), &info, &m0, &m1, &m2, out_badge);
     *out_info = info;
     *out_mr0 = m0;
     *out_mr1 = m1;
@@ -103,7 +105,8 @@ static inline void x64_sys_send_recv(seL4_Word sys, seL4_Word dest, seL4_Word *o
 {
     seL4_Word badge = 0;
 
-    if (sys == seL4_SysDebugPutChar) {
+    seL4_SetMR(3, *in_out_mr3);			/* the kernel reads word 3 and up from the IPC buffer */
+    if (sys == (seL4_Word)seL4_SysDebugPutChar) {
         char c = (char)dest;
         register seL4_Word rax asm("rax") = SOTK_SYS_WRITE;
         register seL4_Word rdi asm("rdi") = (seL4_Word)&c;
@@ -113,17 +116,18 @@ static inline void x64_sys_send_recv(seL4_Word sys, seL4_Word dest, seL4_Word *o
         *out_info = 0;
         return;
     }
-    if (sys == seL4_SysCall) {
+    if (sys == (seL4_Word)seL4_SysCall) {
         seL4_Word rc = sotk_ipc(SOTK_SYS_CALL, dest, &info, in_out_mr0, in_out_mr1, in_out_mr2, seL4_Null);
 
         if (rc == (seL4_Word) - 253) {		/* not an endpoint: a kernel object -- decode the invocation in user space */
-            info = sotk_invoke(dest, info, in_out_mr0, in_out_mr1, in_out_mr2);
+            *out_info = sotk_invoke(dest, info, in_out_mr0, in_out_mr1, in_out_mr2, in_out_mr3);
+            *out_dest = 0;
+            return;
         }
-    } else if (sys == seL4_SysReplyRecv) {
-        seL4_Word m0 = *in_out_mr0, m1 = *in_out_mr1, m2 = *in_out_mr2, i2 = info, z = 0;
+    } else if (sys == (seL4_Word)seL4_SysReplyRecv) {
+        seL4_Word m0 = *in_out_mr0, m1 = *in_out_mr1, m2 = *in_out_mr2, i2 = info;
 
         sotk_ipc(SOTK_SYS_REPLY, 0, &i2, &m0, &m1, &m2, seL4_Null);
-        (void)z;
         info = 0;
         m0 = m1 = m2 = 0;
         sotk_ipc(SOTK_SYS_RECV, dest, &info, &m0, &m1, &m2, &badge);
@@ -141,7 +145,7 @@ static inline void x64_sys_send_recv(seL4_Word sys, seL4_Word dest, seL4_Word *o
 
 static inline void x64_sys_null(seL4_Word sys)
 {
-    if (sys == seL4_SysYield) {
+    if (sys == (seL4_Word)seL4_SysYield) {
         seL4_Word rax = SOTK_SYS_YIELD;
 
         asm volatile("syscall" : "+a"(rax) : : "%rcx", "%r11", "%rdx", "%rdi", "%rsi", "memory");

@@ -34,6 +34,7 @@ uas_common(struct uas *as)
 	next_pcid = (uint16_t)(next_pcid % 4095 + 1);	/* 1..4095 */
 	as->flushed = 0;
 	as->mhead = 0;
+	as->allow_wx = 0;
 	for (unsigned i = 256; i < 512; i++)		/* the kernel's half, supervisor only, shared by every space */
 		as->pml4[i] = ((const uint64_t *)p2v(kernel_cr3 & ADDR))[i];
 }

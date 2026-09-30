@@ -64,7 +64,6 @@ struct mrec {
 /* payload of a T_VSPACE object: page 0 is this header, page 1 the PML4, the rest the table pool */
 struct vsobj {
 	struct uas	as;
-	uint8_t		allow_wx;		/* set by the space's owner: mappings may be writable AND executable (seL4 semantics for a guest) */
 };
 
 /* payload of a T_TCB object (one page) */
@@ -75,6 +74,7 @@ struct tcbobj {
 	uint64_t	cs_cid, vs_cid, fault_cid, fault_badge;
 	uint64_t	entry, sp, arg, ipcbuf, tls;
 	uint8_t		prio, intercept, configured, regs_valid;
+	uint32_t	flags;			/* seL4 TCB flags as set: 1 = FPU disabled, 2 = Linux ABI (syscalls become faults), 4 = compat32 */
 	struct sot_regs	regs;			/* the registers a not-yet-started thread will begin with (WriteRegisters before Resume) */
 };
 _Static_assert(sizeof(struct tcbobj) <= 4096, "a TCB object is one page");
@@ -121,6 +121,7 @@ obj_boot(void)
 	ut_tab[0].left = MEM_PAGES;
 	root_slots[SOT_ROOT_UNTYPED_SLOT] = (struct cap_slot){ .type = CS_UNTYPED, .obj = 0 };
 	root_slots[SOT_ROOT_CNODE_SLOT].type = CS_ROOTCNODE;
+	root_slots[SOT_ROOT_VSPACE_SLOT].type = CS_ROOTVSPACE;
 	root_slots[SOT_ROOT_IOPORT_SLOT] = (struct cap_slot){ .type = CS_IOPORT, .obj = 0, .gen = 0xFFFF };
 	root_slots[SOT_ROOT_IRQCTL_SLOT].type = CS_IRQCTL;
 	root_slots[SOT_ROOT_DEVMEM_SLOT].type = CS_DEVMEM;
@@ -204,15 +205,6 @@ cn_resolve(struct tcb *cur, uint64_t sl, unsigned need, struct cspace *tmp)
 	return tmp;
 }
 
-static int
-vs_allows_wx(const struct uas *as)
-{
-	for (uint32_t id = 1; id <= kst.ks_narena; id++)		/* only VSpace objects can allow it; the static root space never does */
-		if ((uint64_t)as >= pool_virt + arena_tab[id].a_base && (uint64_t)as < pool_virt + arena_tab[id].a_end)
-			return ((const struct vsobj *)as)->allow_wx;
-	return 0;
-}
-
 /* The address space a slot names (SELF = the caller's own). */
 static struct uas *
 vs_resolve(struct tcb *cur, uint64_t sl)
@@ -221,6 +213,8 @@ vs_resolve(struct tcb *cur, uint64_t sl)
 
 	if (sl == SELF)
 		return cur->as;
+	if (slot_at(cur, sl) != NULL && slot_at(cur, sl)->type == CS_ROOTVSPACE)
+		return cur->as;			/* a capability for the caller's own space */
 	v = slot_payload(slot_at(cur, sl), T_VSPACE, 2);
 	return v == NULL ? NULL : &v->as;
 }
@@ -386,7 +380,7 @@ slot_copy(struct cap_slot *dst, struct cap_slot *src, uint64_t rights, uint64_t 
 	int64_t n;
 
 	if (src != NULL && free_slot(dst) && (src->type == CS_IOPORT || src->type == CS_DEVMEM || src->type == CS_DEVFRAME ||
-	    src->type == CS_IRQCTL || src->type == CS_UNTYPED || src->type == CS_ARENA || src->type == CS_ROOTCNODE)) {
+	    src->type == CS_IRQCTL || src->type == CS_UNTYPED || src->type == CS_ARENA || src->type == CS_ROOTCNODE || src->type == CS_ROOTVSPACE)) {
 		*dst = *src;				/* authority that is not an arena object: copied as it is (not revocable) */
 		return 0;
 	}
@@ -395,7 +389,7 @@ slot_copy(struct cap_slot *dst, struct cap_slot *src, uint64_t rights, uint64_t 
 	if ((n = k_derive(src->cid, (unsigned)(rights & 7))) < 0)
 		return -SOT_ENOMEM;
 	*dst = (struct cap_slot){ .type = src->type, .obj = src->obj, .cid = (uint64_t)n,
-	    .badge = (src->type == CS_EP || src->type == CS_NF) ? badge : 0,
+	    .badge = (src->type == CS_EP || src->type == CS_NF) ? (badge == SOT_KEEP_BADGE ? src->badge : badge) : 0,
 	    .gen = (src->gen & 1) && (rights & SOT_GRANT) ? 1 : 0 };	/* grant can be kept or dropped, never gained */
 	return 0;
 }
@@ -656,7 +650,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		npages = size / PAGE;
 		if ((as = vs_resolve(cur, a4)) == NULL || (a2 & 0xFFF) || !user_range_ok(a2, size))
 			break;
-		if ((prot & UP_W) && (prot & UP_X) && !vs_allows_wx(as))
+		if ((prot & UP_W) && (prot & UP_X) && !as->allow_wx)
 			break;			/* M3: W^X, unless the space's owner said this space is a guest that needs RWX */
 		for (np = 0; np < npages; np++)
 			if (uas_pte(as, a2 + np * PAGE) & 1)
@@ -972,6 +966,24 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		r = 0;
 		break;
 	}
+	case SOT_OBJ_TCB_FLAGS: {
+		struct tcbobj *tb;
+		struct tcb *live;
+
+		if ((tb = slot_payload(slot_at(cur, a1), T_TCB, 2)) == NULL)
+			break;
+		if ((a3 = (tb->flags & ~(uint32_t)a2) | (uint32_t)a3) & ~7u)
+			break;				/* unknown flags */
+		if ((a3 & 2) && tb->fault_cid == 0)
+			break;				/* the Linux ABI needs a fault endpoint to send the syscalls to */
+		tb->flags = (uint32_t)a3;
+		tb->intercept = (tb->flags & 2) != 0;
+		live = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
+		if (live != NULL)
+			live->intercept = tb->intercept;
+		r = (int64_t)tb->flags;
+		break;
+	}
 	case SOT_OBJ_TCB_SUSPEND: {
 		struct tcbobj *tb;
 		struct tcb *t;
@@ -1128,6 +1140,15 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		r = 0;
 		break;
 	}
+	case SOT_OBJ_IRQ_CLEAR:
+		s = slot_at(cur, a1);
+		if (s != NULL && s->type == CS_IRQ) {
+			if (s->cid != 0)
+				irq_unbind(s->obj);
+			s->cid = 0;			/* still a handler for that line, bound to nothing */
+			r = 0;
+		}
+		break;
 	case SOT_OBJ_IRQ_ACK:
 		s = slot_at(cur, a1);
 		if (s != NULL && s->type == CS_IRQ && s->cid != 0 && irq_ack(s->obj) == 0)
@@ -1149,10 +1170,10 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 		break;
 	case SOT_OBJ_VS_ALLOW_WX: {
-		struct vsobj *v = slot_payload(slot_at(cur, a1), T_VSPACE, 2);
+		struct uas *as = vs_resolve(cur, a1);
 
-		if (v != NULL) {
-			v->allow_wx = a2 != 0;
+		if (as != NULL) {
+			as->allow_wx = a2 != 0;
 			r = 0;
 		}
 		break;

@@ -3,7 +3,7 @@
 #   run_cbmc_step.sh [op ...]     (default: 99 0..11; 99 = k_init establishes wf)
 # Every (op, group) is its own CBMC run (CaDiCaL, formula slicing); JOBS of them at a time.  A run
 # that hits the memory or time cap is reported as ERROR, never as OK.
-#   env: EXTRA_DEFS (e.g. -DMUT_KILL_NO_EPOCH: check that a broken kernel is REJECTED)  JOBS (default 3)  CAP_MB (cap per run for groups 1-3, default 2500)  CAP4_MB (group 4, alone, default 7000)  TIMEOUT (s, default 1500)  PARTS ("1 2 3 4")
+#   env: EXTRA_DEFS (e.g. -DMUT_KILL_NO_EPOCH: check that a broken kernel is REJECTED)  JOBS (default 2)  CAP_MB (cap per run for groups 1-3, default 5000)  CAP4_MB (group 4, alone, default 7000)  TIMEOUT (s, default 1500)  PARTS ("1 2 3 4")
 #
 # MEMORY SAFETY (a previous run with 8 parallel jobs made the kernel OOM-killer take the whole session):
 #   * every run is a systemd user scope with MemoryMax=CAP_MB and no swap: the cgroup kills THAT run only
@@ -19,7 +19,7 @@ CBMC="${CBMC:-$HOME/.local/opt/cbmc/usr/bin/cbmc}"
 NAMES=(k_arena_create k_retype k_derive k_revoke k_touch k_sleep_on k_wake_all k_enter_kernel k_schedule k_arena_kill k_ipi_handler k_arena_reap k_delete)
 ops=("$@"); [ ${#ops[@]} -gt 0 ] || ops=(99 0 1 2 3 4 5 6 7 8 9 10 11 12)
 LOG=${LOGDIR:-/tmp/cbmc-step}; rm -rf "$LOG"; mkdir -p "$LOG"
-export CBMC LOG CAP_MB="${CAP_MB:-2500}" TIMEOUT="${TIMEOUT:-1500}" RAMP="${RAMP:-12}"
+export CBMC LOG CAP_MB="${CAP_MB:-5000}" TIMEOUT="${TIMEOUT:-1500}" RAMP="${RAMP:-12}"
 export ARENA_MAX="${ARENA_MAX:-2}" MEM_PAGES="${MEM_PAGES:-2}" MAX_CAPS="${MAX_CAPS:-2}"
 export MAX_SLEEP="${MAX_SLEEP:-1}" MAX_RUNQ="${MAX_RUNQ:-1}" MAX_MBOX="${MAX_MBOX:-1}" UNWIND="${UNWIND:-5}"
 avail_mb() { awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo; }
@@ -66,7 +66,7 @@ trap 'kill $wd 2>/dev/null' EXIT
 # Two phases so peak memory stays bounded: the small groups (1-3) JOBS at a time under CAP_MB, then the
 # capability group (4, the heavy one) ALONE under CAP4_MB.
 (
-    printf '%s\n' "${jobs[@]}" | awk '$2 != 4' | xargs -r -P "${JOBS:-3}" -L1 bash -c 'one $0 $1'
+    printf '%s\n' "${jobs[@]}" | awk '$2 != 4' | xargs -r -P "${JOBS:-2}" -L1 bash -c 'one $0 $1'
     printf '%s\n' "${jobs[@]}" | awk '$2 == 4' | CAP_MB="${CAP4_MB:-7000}" xargs -r -P 1 -L1 bash -c 'one $0 $1'
 ) &
 xp=$!
@@ -78,7 +78,7 @@ while kill -0 "$xp" 2>/dev/null; do
     # times the jobs left, spread over the running slots; it is an estimate, and says so.
     if [ "$done_n" -gt 0 ]; then
         avg=$(awk '{s+=$4} END {printf "%d", s/NR}' "$LOG/.done"); left=$(( total - done_n ))
-        slots=$(( ${JOBS:-3} < left ? ${JOBS:-3} : (left > 0 ? left : 1) ))
+        slots=$(( ${JOBS:-2} < left ? ${JOBS:-2} : (left > 0 ? left : 1) ))
         eta="~$(fmt $(( avg * left / slots ))) restante (media $(fmt "$avg")/run)"
     else eta="calculando…"; fi
     fails=$(grep -cE ' (FAIL|ERROR) ' "$LOG/.done" || true)

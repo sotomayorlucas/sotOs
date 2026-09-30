@@ -59,6 +59,8 @@
 #define SOT_OBJ_VS_ALLOW_WX 34	/* rsi = VSpace slot, rdx = 0/1: may its mappings be writable and executable at once (a guest's space) */
 #define SOT_OBJ_IRQ_GET	35	/* rsi = IRQCtl slot, rdx = gsi | level << 8 | active_low << 9, r8 = dest slot: an unbound handler */
 #define SOT_OBJ_IRQ_SET	36	/* rsi = handler slot, rdx = notification slot (W): bind and unmask */
+#define SOT_OBJ_TCB_FLAGS 37	/* rsi = tcb slot, rdx = flags to clear, r8 = flags to set: rax = the flags now (seL4's values: 2 = Linux ABI, syscalls become faults) */
+#define SOT_OBJ_IRQ_CLEAR 38	/* rsi = handler slot: unbind it from its notification */
 #define SOT_OBJ_STAT	12	/* rax = number of live user threads (tests, accounting) */
 #define SOT_OBJ_INFO	10	/* rsi = slot: rax = type | rights << 8, rdx = size in bytes */
 
@@ -106,6 +108,7 @@ struct sot_tcb_cfg {
 #define SOT_INFO_LABEL(i) ((uint64_t)(i) >> 12)
 #define SOT_INFO_LEN(i)	((uint64_t)(i) & 0x7F)
 #define SOT_INFO_NCAPS(i) (((uint64_t)(i) >> 7) & 3)
+#define SOT_KEEP_BADGE (~0ULL)	/* sot_cnode_op.badge: the copy keeps the source's badge */
 #define SOT_GRANT	8	/* rights bit for COPY on endpoints/notifications: the copy may carry capabilities through IPC */
 
 struct sot_ipcbuf {			/* == seL4_IPCBuffer (x86_64): 1024 bytes */
@@ -135,6 +138,7 @@ struct sot_regs {
 #define SOT_T_VSPACE	7
 
 #define SOT_ROOT_UNTYPED_SLOT 1003	/* the whole memory pool */
+#define SOT_ROOT_VSPACE_SLOT 1005	/* a capability for the root task's own address space */
 #define SOT_ROOT_CNODE_SLOT 1004	/* a capability to the root task's own CNode */
 #define SOT_ROOT_IOPORT_SLOT 1000	/* all 65536 ports */
 #define SOT_ROOT_IRQCTL_SLOT 1001

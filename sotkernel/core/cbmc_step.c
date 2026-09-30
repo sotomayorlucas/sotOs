@@ -66,7 +66,6 @@ wf(int assume)
 	REQ(kst.ks_ncpu >= 1 && kst.ks_ncpu <= MAX_CPU, "ncpu in range");
 	REQ(kst.ks_narena < ARENA_MAX, "arena count in range");
 	REQ(kst.ks_nextfree <= MEM_PAGES, "untyped watermark in range");
-	REQ(kst.ks_nextcid >= 1, "cap id counter");
 	REQ(kst.ks_nrunq <= MAX_RUNQ, "runq count");
 	for (unsigned p = 0; p < MEM_PAGES; p++)
 		REQ(kst.ks_page[p] == 'D' || kst.ks_page[p] == 'Z', "page state is D or Z");
@@ -83,7 +82,7 @@ wf(int assume)
 		REQ(a->a_epoch >= 1, "epoch starts at 1");
 		REQ(a->a_cpus < (1ULL << kst.ks_ncpu), "cpus within ncpu");
 		REQ((a->a_acks & ~a->a_cpus) == 0, "acks are a subset of the frozen cpus");
-		REQ(kst.ks_nsleep[id] <= MAX_SLEEP, "per-arena counters");
+		REQ(kst.ks_nsleep[id] <= MAX_SLEEP && kst.ks_acap[id] <= MAX_CAPS, "per-arena counters");
 		if (a->a_state == A_LIVE)
 			REQ(a->a_acks == 0, "LIVE arena has no acks");
 		if (a->a_state == A_FREE) {

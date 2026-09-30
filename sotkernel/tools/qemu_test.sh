@@ -110,6 +110,10 @@ for m in "MUT_OBJ_NO_ZERO:zero on reuse" "MUT_OBJ_NO_SWEEP:the copy's mapping wa
     out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -cpu max -smp 2); RC=$?
     expect "broken objs (${m%%:*}) is caught by the root task" 33 "$out" "CHECK FAILED: ${m#*:}"
 done
+# ---- libsel4's own stubs (CNode_Copy, TCB_Configure, Call, ...) decoded in user space onto sotKernel
+bash ../compat/build_test.sh /tmp/sotk-api.elf >/dev/null || { echo "FAIL · build the libsel4 API test"; fail=1; }
+out=$(boot /tmp/sotk-good.elf -initrd /tmp/sotk-api.elf -cpu max -smp 2); RC=$?
+expect "libsel4 stubs on sotKernel: CNode, TCB, pages, IPC with caps, IO ports" 33 "$out" "api: 0x[0-9a-f]+ checks, 0x0000000000000000 failed"
 bash build_kernel.sh /tmp/sotk-sipi.elf -DSELFTEST_BAD_SIPI >/dev/null || fail=1
 out=$(boot /tmp/sotk-sipi.elf -cpu max -smp 4); RC=$?
 expect "a wrong SIPI vector: the AP never comes up and the kernel says so, exit 35" 35 "$out" "PANIC: kassert failed: cpus_online >= want"

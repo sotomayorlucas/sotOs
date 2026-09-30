@@ -94,6 +94,14 @@ trap_dispatch(struct trapframe *tf)
 		}
 		if (r != NULL)
 			return r;			/* the thread's own handler decides what a fault means */
+		if (sched_active && !sched_current->kernel) {
+			if (tf->vec == 14)
+				__asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+			kprintf("user fault: vec %lu err=%lx rip=%lx cr2=%lx -> thread %u ended\n", tf->vec, tf->err, tf->rip, cr2,
+			    sched_current->id);
+			thread_exit();			/* only this thread dies; the kernel goes on */
+			return sched_switch(tf);
+		}
 		user_fault(tf);			/* never returns: ring 3 cannot panic the kernel */
 	}
 	if (tf->vec == 14)
