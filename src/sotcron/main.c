@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 
 #include <sotinit/proto.h>
 #include <sotcron/proto.h>
@@ -89,18 +90,18 @@ void sotcron_process_timers(uint64_t now_tsc) {
         sotcron_timer_t *t = &g_timers[i];
         if (t->next_fire_tsc > now_tsc) continue;
 
-        sot_SetMR(0, SOTINIT_OP_ACTIVATE);
-        sot_SetMR(1, 0);
+        sot_msg_t m;
+        sot_msg_init(&m, 0);
+        sot_msg_put(&m, SOTINIT_OP_ACTIVATE);
+        sot_msg_put(&m, 0);
         for (int j = 0; j < 8; j++) {
             uint64_t w = 0;
             memcpy(&w, &t->target_unit[j * 8], 8);
-            sot_SetMR(2 + j, w);
+            sot_msg_put(&m, w);
         }
-        sot_MessageInfo_t mi = sot_MessageInfo_new(0, 0, 0, 10);
-        sot_MessageInfo_t reply;
         if (g_sotinit_ep) {
-            reply = sot_Call(g_sotinit_ep, mi);
-            int rc = (int)sot_GetMR(0);
+            sot_msg_call(g_sotinit_ep, &m);
+            int rc = (int)sot_msg_get(&m, 0);
             if (rc == 0) {
                 /* Only log the FIRST fire of each timer.  Interval timers
                  * (e.g. demo-tick every 30s) would otherwise flood the
@@ -140,7 +141,6 @@ void sotcron_process_timers(uint64_t now_tsc) {
         } else {
             t->next_fire_tsc = now_tsc + t->interval_tsc;
         }
-        (void)reply;
     }
 }
 
@@ -173,16 +173,17 @@ void sotcron_process_timers(uint64_t now_tsc) {
  * badge==0 unambiguously means "queue empty". */
 static void sotcron_drain_ipc(sot_cap_t listen_ep) {
     if (listen_ep == 0) return;
-    sot_word_t badge = 0;
-    sot_NBRecv(listen_ep, &badge);
-    if (badge == 0) return;   /* no message pending */
+    sot_msg_t m = {0};
+    sot_msg_nbrecv(listen_ep, &m);
+    if (m.badge == 0) return;   /* no message pending */
+    sot_word_t badge = (sot_word_t)m.badge;
 
-    sot_word_t op = sot_GetMR(0);
+    sot_word_t op = (sot_word_t)sot_msg_get(&m, 0);
     sotcron_request_t req = {0};
     req.op = (uint32_t)op;
     /* Unpack name from MR(2..9) · 8 chars per word, 64 bytes total. */
     for (int i = 0; i < 8; i++) {
-        ((uint64_t *)req.name)[i] = (uint64_t)sot_GetMR(2 + i);
+        ((uint64_t *)req.name)[i] = sot_msg_get(&m, 2 + i);
     }
     req.name[sizeof(req.name) - 1] = '\0';
 
@@ -196,10 +197,12 @@ static void sotcron_drain_ipc(sot_cap_t listen_ep) {
                    (unsigned long)op, (unsigned long)badge);
             break;
     }
-    sot_SetMR(0, (sot_word_t)r.result);
-    sot_SetMR(1, (sot_word_t)r.timer_count);
-    sot_SetMR(2, (sot_word_t)r.next_fire_tsc);
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 3));
+    sot_msg_t rep;
+    sot_msg_init(&rep, 0);
+    sot_msg_put(&rep, (uint64_t)r.result);
+    sot_msg_put(&rep, (uint64_t)r.timer_count);
+    sot_msg_put(&rep, (uint64_t)r.next_fire_tsc);
+    sot_msg_reply(&rep);
 }
 
 int main(int argc, char *argv[]) {
