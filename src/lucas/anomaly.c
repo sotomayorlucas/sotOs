@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <orch/proto.h>
 #include <sotguard/event.h>
 
@@ -34,15 +35,19 @@ static uint64_t sg_anomaly_monotonic = 0;
  * FORWARD_LIMIT cap: promotion is reply-driven, so there is no
  * anomaly→orch callback to deadlock against. */
 int anomaly_forward_sync(lucas_state_t *st, int kind, uint64_t magnitude) {
+    sot_msg_t _m = {0};
     sot_cap_t sent_ep = orch_get_anomaly_ep();
     if (sent_ep == 0 || st->synthetic_pid < 1) return -1;
-    sot_SetMR(0, (sot_word_t)st->synthetic_pid);
-    sot_SetMR(1, (sot_word_t)kind);
-    sot_SetMR(2, (sot_word_t)magnitude);
-    sot_SetMR(3, (sot_word_t)st->write_count);
-    sot_SetMR(4, (sot_word_t)st->procd_slot);
-    sot_Call(sent_ep, sot_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 5));
-    return (int)sot_GetMR(0); /* authoritative target tier · 0 = no change */
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)st->synthetic_pid));
+    sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)kind));
+    sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)magnitude));
+    sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)st->write_count));
+    sot_msg_set(&_m, 4, (uint64_t)((sot_word_t)st->procd_slot));
+    _m.label = ORCH_OP_ANOMALY_EVENT;
+    _m.len = 5;
+    sot_msg_call(sent_ep, &_m);
+    return (int)sot_msg_get(&_m, 0); /* authoritative target tier · 0 = no change */
 }
 
 /* Human-readable trust-tier label for the operator-visible transition line. */

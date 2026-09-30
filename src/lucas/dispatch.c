@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 #include "dispatch.h"
 #include "state.h"
 #include "lucas/fault_inject.h"
@@ -280,6 +281,7 @@ static int64_t sys_enosys(lucas_state_t *st,
 int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                              uint64_t a0, uint64_t a1, uint64_t a2,
                              uint64_t a3, uint64_t a4, uint64_t a5) {
+    sot_msg_t _m = {0};
     /* obsd-δ: pledge check + category census.
      *
      * OBSD--2 · use pledge_check_args() instead of plain pledge_category()
@@ -341,11 +343,13 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                 extern sot_cap_t orch_get_anomaly_ep(void);
                 sot_cap_t anomaly_ep = orch_get_anomaly_ep();
                 if (anomaly_ep != 0) {
-                    sot_SetMR(0, (sot_word_t)st->synthetic_pid);
-                    sot_SetMR(1, ANOMALY_EV_PLEDGE_VIOLATION);
-                    sot_SetMR(2, (sot_word_t)sysno);
-                    sot_Call(anomaly_ep,
-                              sot_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 3));
+                    sot_msg_init(&_m, 0);
+                    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)st->synthetic_pid));
+                    sot_msg_set(&_m, 1, (uint64_t)(ANOMALY_EV_PLEDGE_VIOLATION));
+                    sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)sysno));
+                    _m.label = ORCH_OP_ANOMALY_EVENT;
+                    _m.len = 3;
+                    sot_msg_call(anomaly_ep, &_m);
                 }
             }
             /* SG-FAULT Phase 2 · also emit into the sotGuard event bus.

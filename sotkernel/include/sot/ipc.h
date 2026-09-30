@@ -89,6 +89,13 @@ sot_msg_send(sot_cap_t ep, const sot_msg_t *m)
 	sot_Send(ep, sot__load(m));
 }
 
+/* like send but never blocks: dropped when nobody is waiting */
+static inline void
+sot_msg_nbsend(sot_cap_t ep, const sot_msg_t *m)
+{
+	sot_NBSend(ep, sot__load(m));
+}
+
 /* block for a message; it replaces m */
 static inline void
 sot_msg_recv(sot_cap_t ep, sot_msg_t *m)

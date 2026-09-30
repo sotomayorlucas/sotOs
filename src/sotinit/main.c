@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <sotinit/proto.h>
 #include <sotinit/unit.h>
 #include <sotos/audit_ipc.h>
@@ -51,6 +52,8 @@ extern void sotinit_on_proc_exited(uint32_t procd_slot, int32_t exit_code);
 extern sotinit_reply_t sotinit_handle_activate(const sotinit_request_t *req);
 
 int main(int argc, char *argv[]) {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
     sot_cap_t listen_ep = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
     g_procd_listen_ep   = (argc > 2) ? (sot_cap_t)atol(argv[2]) : 0;
     printf("[sotinit] alive · ep=%lu procd_ep=%lu\n",
@@ -140,16 +143,17 @@ int main(int argc, char *argv[]) {
            (unsigned long)listen_ep);
     while (1) {
         sot_word_t badge = 0;
-        sot_MessageInfo_t info = sot_Recv(listen_ep, &badge);
-        sot_word_t op = sot_GetMR(0);
-        (void)info;
+        sot_msg_recv(listen_ep, &_m);
+        badge = (sot_word_t)_m.badge;
+        _lbl_info = _m.label; _len_info = _m.len;
+        sot_word_t op = sot_msg_get(&_m, 0);
 
         sotinit_request_t req = {0};
         req.op    = (uint32_t)op;
-        req.arg32 = (uint32_t)sot_GetMR(1);
+        req.arg32 = (uint32_t)sot_msg_get(&_m, 1);
         /* Read name (64 chars = 8 MRs from MR(2..9)). */
         for (int i = 0; i < 8; i++) {
-            ((uint64_t *)req.name)[i] = (uint64_t)sot_GetMR(2 + i);
+            ((uint64_t *)req.name)[i] = (uint64_t)sot_msg_get(&_m, 2 + i);
         }
 
         /* PR 6 · SOTINIT_OP_PROC_EXITED is a one-way NBSend from orch ·
@@ -158,8 +162,8 @@ int main(int argc, char *argv[]) {
          * here · orch did not sot_Call so there is no Reply cap waiting.
          * Skip the reply path entirely for this opcode. */
         if (op == SOTINIT_OP_PROC_EXITED) {
-            uint32_t slot      = (uint32_t)sot_GetMR(1);
-            int32_t  exit_code = (int32_t)sot_GetMR(2);
+            uint32_t slot      = (uint32_t)sot_msg_get(&_m, 1);
+            int32_t  exit_code = (int32_t)sot_msg_get(&_m, 2);
             sotinit_on_proc_exited(slot, exit_code);
             continue;
         }
@@ -174,10 +178,13 @@ int main(int argc, char *argv[]) {
             default:
                 r.result = -38;
         }
-        sot_SetMR(0, (sot_word_t)r.result);
-        sot_SetMR(1, (sot_word_t)r.state);
-        sot_SetMR(2, (sot_word_t)r.procd_slot);
-        sot_Reply(sot_MessageInfo_new(0, 0, 0, 3));
+        sot_msg_init(&_m, 0);
+        sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)r.result));
+        sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)r.state));
+        sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)r.procd_slot));
+        _m.label = 0;
+        _m.len = 3;
+        sot_msg_reply(&_m);
     }
     return 0;
 }

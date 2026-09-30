@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* systemctl/cron dispatch, argument decoding and direct service IPC.
  * Endpoint slots are borrowed from startup; this module changes no authority. */
 #include <stdio.h>
@@ -15,6 +16,7 @@ static sot_cap_t sotcron_endpoint;
 static int
 cmd_systemctl(int argc, char **argv)
 {
+    sot_msg_t _m = {0};
 	if (argc < 2) {
 		printf(
 		    "[sotshell] usage: systemctl <list|status|start|stop> [name]\n");
@@ -39,9 +41,11 @@ cmd_systemctl(int argc, char **argv)
 		return -1;
 	}
 
+	sot_msg_init(&_m, 0);
+
 	/* Pack request: op + arg32 + 64-byte name (8 words). */
-	sot_SetMR(0, op);
-	sot_SetMR(1, 0); /* arg32 unused for the verbs sotShell drives today */
+	sot_msg_set(&_m, 0, (uint64_t)(op));
+	sot_msg_set(&_m, 1, (uint64_t)(0)); /* arg32 unused for the verbs sotShell drives today */
 	char name[64] = {0};
 	if (argc > 2) {
 		strncpy(name, argv[2], sizeof(name) - 1);
@@ -51,13 +55,15 @@ cmd_systemctl(int argc, char **argv)
 		memcpy(&w,
 		    name + i * 8,
 		    sizeof(sot_word_t) < 8 ? sizeof(sot_word_t) : 8);
-		sot_SetMR(2 + i, w);
+		sot_msg_set(&_m, 2 + i, (uint64_t)(w));
 	}
 
-	sot_Call(sotinit_endpoint, sot_MessageInfo_new(0, 0, 0, 10));
-	int32_t result = (int32_t)sot_GetMR(0);
-	uint32_t state = (uint32_t)sot_GetMR(1);
-	uint32_t slot = (uint32_t)sot_GetMR(2);
+	_m.label = 0;
+	_m.len = 10;
+	sot_msg_call(sotinit_endpoint, &_m);
+	int32_t result = (int32_t)sot_msg_get(&_m, 0);
+	uint32_t state = (uint32_t)sot_msg_get(&_m, 1);
+	uint32_t slot = (uint32_t)sot_msg_get(&_m, 2);
 	printf("[sotshell] systemctl %s · result=%d state=%u slot=%u\n",
 	    argv[1],
 	    result,
@@ -69,6 +75,7 @@ cmd_systemctl(int argc, char **argv)
 static int
 cmd_cron(int argc, char **argv)
 {
+    sot_msg_t _m = {0};
 	if (argc < 2) {
 		printf("[sotshell] usage: cron <list|now> [name]\n");
 		return -1;
@@ -90,11 +97,13 @@ cmd_cron(int argc, char **argv)
 		return -1;
 	}
 
+	sot_msg_init(&_m, 0);
+
 	/* Pack request: op + pad + 64-byte name (8 words).  For LIST we still
 	 * send the full 10-word frame so sotcron's drain has uniform MR layout
 	 * (the name slot is just ignored when op=LIST). */
-	sot_SetMR(0, op);
-	sot_SetMR(1, 0);
+	sot_msg_set(&_m, 0, (uint64_t)(op));
+	sot_msg_set(&_m, 1, (uint64_t)(0));
 	char name[SOTCRON_NAME_MAX] = {0};
 	if (argc > 2) {
 		strncpy(name, argv[2], sizeof(name) - 1);
@@ -104,13 +113,15 @@ cmd_cron(int argc, char **argv)
 		memcpy(&w,
 		    name + i * 8,
 		    sizeof(sot_word_t) < 8 ? sizeof(sot_word_t) : 8);
-		sot_SetMR(2 + i, w);
+		sot_msg_set(&_m, 2 + i, (uint64_t)(w));
 	}
 
-	sot_Call(sotcron_endpoint, sot_MessageInfo_new(0, 0, 0, 10));
-	int32_t result = (int32_t)sot_GetMR(0);
-	uint32_t count = (uint32_t)sot_GetMR(1);
-	uint64_t nextfire = sot_GetMR(2);
+	_m.label = 0;
+	_m.len = 10;
+	sot_msg_call(sotcron_endpoint, &_m);
+	int32_t result = (int32_t)sot_msg_get(&_m, 0);
+	uint32_t count = (uint32_t)sot_msg_get(&_m, 1);
+	uint64_t nextfire = sot_msg_get(&_m, 2);
 	printf(
 	    "[sotshell] cron %s · result=%d · timer_count=%u · next_fire=%lu\n",
 	    argv[1],

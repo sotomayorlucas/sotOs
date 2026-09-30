@@ -23,6 +23,7 @@
 #include <sotfs/op_log.h>
 #include <sto/protocol.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <stdio.h>
 
 /* Provided by src/orch/sotbox_table.c. */
@@ -41,14 +42,18 @@ static uint32_t g_local_tx = 0;
 
 sto_local_tx_t sto_local_begin(const char *op_label, const char *extra)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
     sot_cap_t ep = orch_get_sto_ep();
     g_sto_last_ident = sot_burst_ident_str(op_label);
     const int say = g_sto_last_say = sot_burst_ok(SOT_BURST_STO_TX, g_sto_last_ident);
     if (ep != 0) {
-        /* Real IPC · STO_OP_BEGIN: no args, server returns tx_id in MR(0). */
-        sot_MessageInfo_t info = sot_MessageInfo_new(STO_OP_BEGIN, 0, 0, 0);
-        info = sot_Call(ep, info);
-        uint32_t tx = (uint32_t)sot_GetMR(0);
+        sot_msg_init(&_m, 0);
+        _m.label = STO_OP_BEGIN;
+        _m.len = 0;
+        sot_msg_call(ep, &_m);
+        _lbl_info = _m.label; _len_info = _m.len;
+        uint32_t tx = (uint32_t)sot_msg_get(&_m, 0);
         if (tx == 0) {
             /* Server returned 0 = failure · fall back to local counter. */
             tx = ++g_local_tx;
@@ -84,12 +89,14 @@ sto_local_tx_t sto_local_begin(const char *op_label, const char *extra)
 
 void sto_local_commit(sto_local_tx_t tx)
 {
+    sot_msg_t _m = {0};
     sot_cap_t ep = orch_get_sto_ep();
     if (ep != 0) {
-        /* Real IPC · STO_OP_COMMIT: MR(0)=tx_id, server replies with status. */
-        sot_MessageInfo_t info = sot_MessageInfo_new(STO_OP_COMMIT, 0, 0, 1);
-        sot_SetMR(0, (sot_word_t)tx);
-        sot_Call(ep, info);
+        sot_msg_init(&_m, 0);
+        sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)tx));
+        _m.label = STO_OP_COMMIT;
+        _m.len = 1;
+        sot_msg_call(ep, &_m);
         if (g_sto_last_say) printf("[sto] tx=%u COMMIT (real IPC)\n", (unsigned)tx);
         return;
     }
@@ -98,14 +105,14 @@ void sto_local_commit(sto_local_tx_t tx)
 
 void sto_local_abort(sto_local_tx_t tx)
 {
+    sot_msg_t _m = {0};
     sot_cap_t ep = orch_get_sto_ep();
     if (ep != 0) {
-        /* Real IPC · STO_OP_ROLLBACK: MR(0)=tx_id.
-         * Per protocol (ipc.c handle_rollback): server does NOT sot_Reply.
-         * Must use sot_Send (fire-and-forget), NOT sot_Call (would block). */
-        sot_MessageInfo_t info = sot_MessageInfo_new(STO_OP_ROLLBACK, 0, 0, 1);
-        sot_SetMR(0, (sot_word_t)tx);
-        sot_Send(ep, info);
+        sot_msg_init(&_m, 0);
+        sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)tx));
+        _m.label = STO_OP_ROLLBACK;
+        _m.len = 1;
+        sot_msg_send(ep, &_m);
         if (g_sto_last_say) printf("[sto] tx=%u ABORT (real IPC)\n", (unsigned)tx);
         return;
     }

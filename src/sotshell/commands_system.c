@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* Operator system requests. Orchestrator owns the delegated workloads. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,8 @@ cmd_banner(const char *text)
 static int
 cmd_verify(sot_cap_t orch_ep, const char *args)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
 	char path[ORCH_SOTFS_PATH_MAX] = {0};
 	char want[64] = {0};
 	if (args) {
@@ -53,21 +56,23 @@ cmd_verify(sot_cap_t orch_ep, const char *args)
 	strncpy(req.path, path, ORCH_SOTFS_PATH_MAX - 1);
 	size_t nwords = sizeof(req) / sizeof(sot_word_t);
 	sot_word_t *src = (sot_word_t *)&req;
+	sot_msg_init(&_m, 0);
 	for (size_t i = 0; i < nwords; ++i)
-		sot_SetMR(i, src[i]);
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
-	info = sot_Call(orch_ep, info);
+		sot_msg_set(&_m, i, (uint64_t)(src[i]));
+	_m.label = ORCH_OP_SOTFS_CAT;
+	_m.len = nwords;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
 
 	orch_sotfs_cat_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t rlen = sot_MessageInfo_get_length(info);
+	size_t rlen = _len_info;
 	size_t rnwords = sizeof(reply) / sizeof(sot_word_t);
 	if (rlen > rnwords)
 		rlen = rnwords;
 	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
-		dst[i] = sot_GetMR(i);
+		dst[i] = sot_msg_get(&_m, i);
 
 	if (reply.rc < 0) {
 		printf("[verify] %s · READ FAILED rc=%d\n", path, reply.rc);
@@ -97,6 +102,8 @@ cmd_verify(sot_cap_t orch_ep, const char *args)
 static int
 cmd_bench(sot_cap_t orch_ep, const char *name)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
 	char shortn[20] = {0};
 	if (name) {
 		while (*name == ' ')
@@ -117,13 +124,15 @@ cmd_bench(sot_cap_t orch_ep, const char *name)
 
 	size_t nwords = sizeof(req) / sizeof(sot_word_t);
 	sot_word_t *mr = (sot_word_t *)&req;
+	sot_msg_init(&_m, 0);
 	for (size_t i = 0; i < nwords; ++i)
-		sot_SetMR(i, mr[i]);
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_SPAWN_BENCH, 0, 0, nwords);
-	info = sot_Call(orch_ep, info);
+		sot_msg_set(&_m, i, (uint64_t)(mr[i]));
+	_m.label = ORCH_OP_SPAWN_BENCH;
+	_m.len = nwords;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
 
-	sot_word_t rc = sot_MessageInfo_get_label(info);
+	sot_word_t rc = _lbl_info;
 	if (rc == 0)
 		printf(
 		    "sotos> bench %s · spawned (%s) · see ===BENCH-JSON=== block below\n",
@@ -153,19 +162,23 @@ sotshell_system_simreboot(sot_cap_t orch_ep)
 static int
 cmd_quit(sot_cap_t orch_ep)
 {
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_SHUTDOWN, 0, 0, 0);
-	sot_Call(orch_ep, info);
+    sot_msg_t _m = {0};
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_SHUTDOWN;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m);
 	return SOTSHELL_QUIT_SIGNAL;
 }
 
 int
 sotshell_system_poweroff(sot_cap_t orch_ep)
 {
+    sot_msg_t _m = {0};
 	printf("sotos> poweroff · persisting state + powering off the VM...\n");
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_POWEROFF, 0, 0, 0);
-	sot_Call(orch_ep, info);
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_POWEROFF;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m);
 	/* Reaching here means the VM did not power off (ACPI port unavailable);
 	 * fall through to a normal shell exit. */
 	printf(
@@ -176,6 +189,7 @@ sotshell_system_poweroff(sot_cap_t orch_ep)
 static int
 cmd_sotctl(sot_cap_t orch_ep, const char *sub)
 {
+    sot_msg_t _m = {0};
 	int op = SOTABI_OP_SESSIONS;
 	uint32_t arg = 0; /* Operation-specific argument. */
 	if (sub && *sub) {
@@ -298,11 +312,13 @@ cmd_sotctl(sot_cap_t orch_ep, const char *sub)
 	    "[sotshell] sotctl · spawning the NATIVE sotctl (world-#3 · sotabi op=%d arg=%u)\n",
 	    op,
 	    arg);
-	sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SOTCTL, 0, 0, 3);
-	sot_SetMR(0, 0);
-	sot_SetMR(1, (sot_word_t)op);
-	sot_SetMR(2, (sot_word_t)arg);
-	sot_Call(orch_ep, info);
+	sot_msg_init(&_m, 0);
+	sot_msg_set(&_m, 0, (uint64_t)(0));
+	sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)op));
+	sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)arg));
+	_m.label = ORCH_OP_SOTCTL;
+	_m.len = 3;
+	sot_msg_call(orch_ep, &_m);
 	printf("[sotshell] sotctl · handler returned\n");
 	return 0;
 }
@@ -419,12 +435,16 @@ deception_from_args(sot_cap_t orch_ep, const char *input)
 static int
 cmd_dave(sot_cap_t orch_ep)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
 	printf(
 	    "[sotshell] dave · cargando un PE32+ x64 como caja de ABI NT\n");
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_DAVE, 0, 0, 0);
-	info = sot_Call(orch_ep, info);
-	if (sot_MessageInfo_get_label(info) != 0) {
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_DAVE;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
+	if (_lbl_info != 0) {
 		printf(
 		    "[sotshell] dave · orch rechazo (¿el .exe no esta en el binstore?)\n");
 		return -1;
@@ -437,6 +457,8 @@ cmd_dave(sot_cap_t orch_ep)
 static int
 cmd_dave_run(sot_cap_t orch_ep, const char *name)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
 	char nbuf[64];
 	memset(nbuf, 0, sizeof(nbuf));
 	size_t l = strlen(name);
@@ -446,14 +468,16 @@ cmd_dave_run(sot_cap_t orch_ep, const char *name)
 
 	sot_word_t words[8];
 	memcpy(words, nbuf, sizeof(nbuf));
+	sot_msg_init(&_m, 0);
 	for (int k = 0; k < 8; ++k)
-		sot_SetMR(k, words[k]);
+		sot_msg_set(&_m, k, (uint64_t)(words[k]));
 
 	printf("[sotshell] dave %s · cargando como caja de ABI NT\n", nbuf);
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_DAVE_RUN, 0, 0, 8);
-	info = sot_Call(orch_ep, info);
-	if (sot_MessageInfo_get_label(info) != 0) {
+	_m.label = ORCH_OP_DAVE_RUN;
+	_m.len = 8;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
+	if (_lbl_info != 0) {
 		printf(
 		    "[sotshell] dave %s · NO esta en el binstore (ver `dave list`)\n",
 		    nbuf);
@@ -465,13 +489,16 @@ cmd_dave_run(sot_cap_t orch_ep, const char *name)
 static int
 dave_from_args(sot_cap_t orch_ep, const char *input)
 {
+    sot_msg_t _m = {0};
 	const char *arg = input;
 	while (*arg == ' ')
 		arg++;
 	if (strcmp(arg, "list") == 0) {
 		printf("[sotshell] dave list · inventario .exe/.macho\n");
-		sot_Call(orch_ep,
-		    sot_MessageInfo_new(ORCH_OP_DAVE_LIST, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = ORCH_OP_DAVE_LIST;
+		_m.len = 0;
+		sot_msg_call(orch_ep, &_m);
 		return 0;
 	}
 	if (*arg)
@@ -482,9 +509,13 @@ dave_from_args(sot_cap_t orch_ep, const char *input)
 static int
 linux_bins_from_args(sot_cap_t orch_ep, const char *input)
 {
+    sot_msg_t _m = {0};
 	(void)input;
 	printf("[sotshell] linux-bins · inventario Linux\n");
-	sot_Call(orch_ep, sot_MessageInfo_new(ORCH_OP_LINUX_BINS, 0, 0, 0));
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_LINUX_BINS;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m);
 	return 0;
 }
 
@@ -494,6 +525,8 @@ linux_bins_from_args(sot_cap_t orch_ep, const char *input)
 static int
 syscalltest_from_args(sot_cap_t orch_ep, const char *input)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
 	const char *filter = input;
 	while (*filter == ' ')
 		filter++;
@@ -517,12 +550,14 @@ syscalltest_from_args(sot_cap_t orch_ep, const char *input)
 	for (size_t i = 0; i < SOTOS_SYSCALLTEST_FILTER_WORDS; ++i) {
 		sot_word_t w = 0;
 		memcpy(&w, buf + i * 8, 8);
-		sot_SetMR(i, w);
+		sot_msg_init(&_m, 0);
+		sot_msg_set(&_m, i, (uint64_t)(w));
 	}
-	sot_MessageInfo_t info = sot_MessageInfo_new(
-	    ORCH_OP_SYSCALLTEST, 0, 0, SOTOS_SYSCALLTEST_FILTER_WORDS);
-	info = sot_Call(orch_ep, info);
-	if (sot_MessageInfo_get_label(info) != 0) {
+	_m.label = ORCH_OP_SYSCALLTEST;
+	_m.len = SOTOS_SYSCALLTEST_FILTER_WORDS;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
+	if (_lbl_info != 0) {
 		printf(
 		    "[sotshell] syscalltest · orch refused (oracle not baked in?)\n");
 		return -1;
@@ -679,6 +714,7 @@ bool
 sotshell_system_dispatch(
     sot_cap_t orch_ep, const char *name, const char *args, int *status)
 {
+    sot_msg_t _m = {0};
 	enum sotshell_command_id id = sotshell_catalog_find(name);
 
 	for (size_t i = 0; i < sizeof(delegated) / sizeof(delegated[0]); i++) {
@@ -686,8 +722,10 @@ sotshell_system_dispatch(
 		if (id != command->id)
 			continue;
 		fputs(command->before, stdout);
-		sot_Call(
-		    orch_ep, sot_MessageInfo_new(command->opcode, 0, 0, 0));
+		sot_msg_init(&_m, 0);
+		_m.label = command->opcode;
+		_m.len = 0;
+		sot_msg_call(orch_ep, &_m);
 		fputs(command->after, stdout);
 		*status = 0;
 		return true;

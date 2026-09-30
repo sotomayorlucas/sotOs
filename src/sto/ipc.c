@@ -1,4 +1,5 @@
 #include "ipc.h"
+#include <sot/ipc.h>
 #include "registry.h"
 #include <sto/protocol.h>
 #include <sto/status.h>
@@ -8,25 +9,24 @@
 static sto_registry_t g_registry;
 
 static void reply_status(int status) {
-    sot_MessageInfo_t r = sot_MessageInfo_new(0, 0, 0, 1);
-    sot_SetMR(0, (sot_word_t)status);
-    sot_Reply(r);
+    sot_msg_t r;
+    sot_msg_init(&r, 0);
+    sot_msg_put(&r, (uint64_t)status);
+    sot_msg_reply(&r);
 }
 
-static void handle_begin(sot_word_t badge) {
-    sto_transaction_t *tx = sto_registry_begin(&g_registry, (uint64_t)badge);
-    sot_MessageInfo_t r = sot_MessageInfo_new(0, 0, 0, 1);
-    if (!tx) {
-        sot_SetMR(0, 0);
-    } else {
-        sot_SetMR(0, (sot_word_t)tx->tx_id);
-    }
-    sot_Reply(r);
+static void handle_begin(const sot_msg_t *req) {
+    sto_transaction_t *tx = sto_registry_begin(&g_registry, req->badge);
+    sot_msg_t r;
+    sot_msg_init(&r, 0);
+    sot_msg_put(&r, tx ? (uint64_t)tx->tx_id : 0);
+    sot_msg_reply(&r);
 }
 
-static void handle_read(sot_word_t badge) {
-    sot_word_t tx_id  = sot_GetMR(0);
-    sot_word_t obj_id = sot_GetMR(1);
+static void handle_read(const sot_msg_t *req) {
+    const uint64_t badge = req->badge;
+    sot_word_t tx_id = (sot_word_t)sot_msg_get(req, 0);
+    sot_word_t obj_id = (sot_word_t)sot_msg_get(req, 1);
 
     sto_transaction_t *tx = sto_registry_find(&g_registry,
                                               (uint64_t)tx_id,
@@ -38,9 +38,10 @@ static void handle_read(sot_word_t badge) {
     reply_status(rc);
 }
 
-static void handle_stage(sot_word_t badge) {
-    sot_word_t tx_id  = sot_GetMR(0);
-    sot_word_t obj_id = sot_GetMR(1);
+static void handle_stage(const sot_msg_t *req) {
+    const uint64_t badge = req->badge;
+    sot_word_t tx_id = (sot_word_t)sot_msg_get(req, 0);
+    sot_word_t obj_id = (sot_word_t)sot_msg_get(req, 1);
 
     sto_transaction_t *tx = sto_registry_find(&g_registry,
                                               (uint64_t)tx_id,
@@ -55,8 +56,9 @@ static void handle_stage(sot_word_t badge) {
     reply_status(rc);
 }
 
-static void handle_commit(sot_word_t badge) {
-    sot_word_t tx_id = sot_GetMR(0);
+static void handle_commit(const sot_msg_t *req) {
+    const uint64_t badge = req->badge;
+    sot_word_t tx_id = (sot_word_t)sot_msg_get(req, 0);
 
     sto_transaction_t *tx = sto_registry_find(&g_registry,
                                               (uint64_t)tx_id,
@@ -74,8 +76,9 @@ static void handle_commit(sot_word_t badge) {
     reply_status(rc);
 }
 
-static void handle_rollback(sot_word_t badge) {
-    sot_word_t tx_id = sot_GetMR(0);
+static void handle_rollback(const sot_msg_t *req) {
+    const uint64_t badge = req->badge;
+    sot_word_t tx_id = (sot_word_t)sot_msg_get(req, 0);
 
     sto_transaction_t *tx = sto_registry_find(&g_registry,
                                               (uint64_t)tx_id,
@@ -88,10 +91,11 @@ static void handle_rollback(sot_word_t badge) {
 
 /* === cap_ext handlers (v3) === */
 
-static void handle_wrap(sot_word_t badge) {
-    sot_word_t tx_id  = sot_GetMR(STO_MR_WRAP_TX_ID);
-    sot_word_t obj_id = sot_GetMR(STO_MR_WRAP_OBJ_ID);
-    sot_word_t mode_w = sot_GetMR(STO_MR_WRAP_MODE);
+static void handle_wrap(const sot_msg_t *req) {
+    const uint64_t badge = req->badge;
+    sot_word_t tx_id = (sot_word_t)sot_msg_get(req, STO_MR_WRAP_TX_ID);
+    sot_word_t obj_id = (sot_word_t)sot_msg_get(req, STO_MR_WRAP_OBJ_ID);
+    sot_word_t mode_w = (sot_word_t)sot_msg_get(req, STO_MR_WRAP_MODE);
 
     sto_transaction_t *tx = sto_registry_find(&g_registry,
                                               (uint64_t)tx_id,
@@ -114,16 +118,16 @@ static void handle_wrap(sot_word_t badge) {
      * badged with wid, deliver it via the reply cap slot. For v1 we
      * return only the wrapped_id token; the client uses it as the cap
      * argument to subsequent STO_OP_INVOKE calls over the session ep. */
-    sot_MessageInfo_t r = sot_MessageInfo_new(0, 0, 0, 2);
-    sot_SetMR(STO_MR_WRAP_OUT_STATUS, STO_OK);
-    sot_SetMR(STO_MR_WRAP_OUT_CAP_ID, (sot_word_t)wid);
-    sot_Reply(r);
+    sot_msg_t r;
+    sot_msg_init(&r, 0);
+    sot_msg_set(&r, STO_MR_WRAP_OUT_STATUS, STO_OK);
+    sot_msg_set(&r, STO_MR_WRAP_OUT_CAP_ID, (uint64_t)wid);
+    sot_msg_reply(&r);
 }
 
-static void handle_invoke(sot_word_t badge) {
-    (void)badge;
-    sot_word_t wid = sot_GetMR(STO_MR_INVOKE_CAP_ID);
-    (void)sot_GetMR(STO_MR_INVOKE_PAYLOAD);  /* not used in v1 */
+static void handle_invoke(const sot_msg_t *req) {
+    sot_word_t wid = (sot_word_t)sot_msg_get(req, STO_MR_INVOKE_CAP_ID);
+    (void)sot_msg_get(req, STO_MR_INVOKE_PAYLOAD);  /* not used in v1 */
 
     sto_wrapped_cap_t *wc = sto_registry_wrapped_find(&g_registry,
                                                        (sto_wrapped_id_t)wid);
@@ -145,18 +149,18 @@ void sto_serve(sot_cap_t listen_ep)
     printf("[sto] server v3 listening on EP cap=%lu · OCC + cap_ext\n",
            (unsigned long)listen_ep);
 
-    sot_word_t badge;
-    sot_MessageInfo_t info = sot_Recv(listen_ep, &badge);
+    sot_msg_t req;
+    sot_msg_recv(listen_ep, &req);
 
     while (1) {
-        switch (sot_MessageInfo_get_label(info)) {
-            case STO_OP_BEGIN:    handle_begin(badge);    break;
-            case STO_OP_READ:     handle_read(badge);     break;
-            case STO_OP_STAGE:    handle_stage(badge);    break;
-            case STO_OP_COMMIT:   handle_commit(badge);   break;
-            case STO_OP_ROLLBACK: handle_rollback(badge); break;
-            case STO_OP_WRAP:     handle_wrap(badge);     break;
-            case STO_OP_INVOKE:   handle_invoke(badge);   break;
+        switch (req.label) {
+            case STO_OP_BEGIN:    handle_begin(&req);    break;
+            case STO_OP_READ:     handle_read(&req);     break;
+            case STO_OP_STAGE:    handle_stage(&req);    break;
+            case STO_OP_COMMIT:   handle_commit(&req);   break;
+            case STO_OP_ROLLBACK: handle_rollback(&req); break;
+            case STO_OP_WRAP:     handle_wrap(&req);     break;
+            case STO_OP_INVOKE:   handle_invoke(&req);   break;
             /* STO_OP_UNWRAP is, in v1, equivalent to invoke with COMMIT_ONLY
              * semantics — already covered by handle_invoke. */
             case STO_OP_BENCH_PING:
@@ -166,12 +170,12 @@ void sto_serve(sot_cap_t listen_ep)
                 break;
             default:
                 printf("[sto] unknown opcode %lu (badge=%lu)\n",
-                       (unsigned long)sot_MessageInfo_get_label(info),
-                       (unsigned long)badge);
+                       (unsigned long)req.label,
+                       (unsigned long)req.badge);
                 reply_status(STO_PROTOCOL);
                 break;
         }
 
-        info = sot_Recv(listen_ep, &badge);
+        sot_msg_recv(listen_ep, &req);
     }
 }

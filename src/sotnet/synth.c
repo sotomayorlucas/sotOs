@@ -12,6 +12,7 @@
 #include <sotnet/bytepipe.h>
 #include <orch/proto.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <stdio.h>
 
 /* sotNet -3--1 · byte-channel readiness, defined in orch/main.c. */
@@ -42,6 +43,7 @@ extern sot_cap_t orch_get_synth_event_ep(void);
  * re-arm g_synthetic_fired logic and could re-enter). */
 static void synth_redirect_emit(uint32_t pid, uint32_t dst_ip_be,
                                    uint16_t dst_port_be, uint32_t len) {
+    sot_msg_t _m = {0};
     g_synth_redirects_total++;
     g_synth_bytes_total += len;
     /* STAR Tier-2 · PER-PID-SYNTH-COUNTER · bump per-sotbox counter.
@@ -79,12 +81,14 @@ static void synth_redirect_emit(uint32_t pid, uint32_t dst_ip_be,
      * drop case is essentially never hit. */
     sot_cap_t ep = orch_get_synth_event_ep();
     if (ep != 0) {
-        sot_SetMR(0, pid);
-        sot_SetMR(1, dst_ip_be);
-        sot_SetMR(2, dst_port_be);
-        sot_SetMR(3, len);
-        sot_NBSend(ep,
-                    sot_MessageInfo_new(ORCH_OP_SYNTH_REDIRECT, 0, 0, 4));
+        sot_msg_init(&_m, 0);
+        sot_msg_set(&_m, 0, (uint64_t)(pid));
+        sot_msg_set(&_m, 1, (uint64_t)(dst_ip_be));
+        sot_msg_set(&_m, 2, (uint64_t)(dst_port_be));
+        sot_msg_set(&_m, 3, (uint64_t)(len));
+        _m.label = ORCH_OP_SYNTH_REDIRECT;
+        _m.len = 4;
+        sot_msg_nbsend(ep, &_m);
     }
 }
 
@@ -92,12 +96,16 @@ static void synth_redirect_emit(uint32_t pid, uint32_t dst_ip_be,
  * Fire-and-forget (same pattern as synth_redirect_emit) so the caller
  * (orch's shell-op handler) never blocks / clobbers its reply cap. */
 void synth_install_emit(uint32_t dst_ip_be, uint16_t dst_port_be, uint32_t response_profile_kind) {
+    sot_msg_t _m = {0};
     sot_cap_t ep = orch_get_synth_event_ep();
     if (ep == 0) return;
-    sot_SetMR(0, (sot_word_t)dst_ip_be);
-    sot_SetMR(1, (sot_word_t)dst_port_be);
-    sot_SetMR(2, (sot_word_t)response_profile_kind);
-    sot_NBSend(ep, sot_MessageInfo_new(ORCH_OP_SYNTH_INSTALL, 0, 0, 3));
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)dst_ip_be));
+    sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)dst_port_be));
+    sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)response_profile_kind));
+    _m.label = ORCH_OP_SYNTH_INSTALL;
+    _m.len = 3;
+    sot_msg_nbsend(ep, &_m);
 }
 
 void synth_record_redirect(uint32_t pid, uint32_t dst_ip_be,

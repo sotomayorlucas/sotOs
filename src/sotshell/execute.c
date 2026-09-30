@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* Prepare native command lines and execute the existing redirection subset.
  * Pipes execute only their first command. cat/tail/grep redirection uses CAT
  * then INSTALL, bounded by the IPC payload; it is not a libc stdout capture.
@@ -17,6 +18,9 @@ execute_pipeline(sot_cap_t orch_ep,
     const struct parsed_pipeline *pl,
     sotshell_dispatch_fn dispatch)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
+    uint64_t _lbl_pinfo = 0, _len_pinfo = 0;
 	if (pl->n_cmds == 0)
 		return 0;
 
@@ -54,21 +58,23 @@ execute_pipeline(sot_cap_t orch_ep,
 			strncpy(req.path, src_path, ORCH_SOTFS_PATH_MAX - 1);
 			size_t nwords = sizeof(req) / sizeof(sot_word_t);
 			sot_word_t *src = (sot_word_t *)&req;
+			sot_msg_init(&_m, 0);
 			for (size_t i = 0; i < nwords; ++i)
-				sot_SetMR(i, src[i]);
-			sot_MessageInfo_t info = sot_MessageInfo_new(
-			    ORCH_OP_SOTFS_CAT, 0, 0, nwords);
-			info = sot_Call(orch_ep, info);
+				sot_msg_set(&_m, i, (uint64_t)(src[i]));
+			_m.label = ORCH_OP_SOTFS_CAT;
+			_m.len = nwords;
+			sot_msg_call(orch_ep, &_m);
+			_lbl_info = _m.label; _len_info = _m.len;
 
 			orch_sotfs_cat_reply_t reply;
 			memset(&reply, 0, sizeof(reply));
-			size_t rlen = sot_MessageInfo_get_length(info);
+			size_t rlen = _len_info;
 			size_t rnwords = sizeof(reply) / sizeof(sot_word_t);
 			if (rlen > rnwords)
 				rlen = rnwords;
 			sot_word_t *dst = (sot_word_t *)&reply;
 			for (size_t i = 0; i < rlen; ++i)
-				dst[i] = sot_GetMR(i);
+				dst[i] = sot_msg_get(&_m, i);
 
 			if (reply.rc < 0) {
 				printf(
@@ -125,12 +131,14 @@ execute_pipeline(sot_cap_t orch_ep,
 
 			size_t pnw = sizeof(preq) / sizeof(sot_word_t);
 			sot_word_t *psrc = (sot_word_t *)&preq;
+			sot_msg_init(&_m, 0);
 			for (size_t i = 0; i < pnw; ++i)
-				sot_SetMR(i, psrc[i]);
-			sot_MessageInfo_t pinfo = sot_MessageInfo_new(
-			    ORCH_OP_SOTFS_INSTALL, 0, 0, pnw);
-			pinfo = sot_Call(orch_ep, pinfo);
-			sot_word_t rc = sot_MessageInfo_get_label(pinfo);
+				sot_msg_set(&_m, i, (uint64_t)(psrc[i]));
+			_m.label = ORCH_OP_SOTFS_INSTALL;
+			_m.len = pnw;
+			sot_msg_call(orch_ep, &_m);
+			_lbl_pinfo = _m.label; _len_pinfo = _m.len;
+			sot_word_t rc = _lbl_pinfo;
 			printf("[parser] redir %s → %s · %zu bytes · rc=%lu\n",
 			    src_path,
 			    c->stdout_path,

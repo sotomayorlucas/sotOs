@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* Process inspection, policy changes, and operator-requested launches.
  * Requests use the native orchestrator endpoint; each launch keeps its own
  * tier, trust and pledge settings. Command success need not mean child exit. */
@@ -15,18 +16,22 @@
 static orch_status_reply_t
 query_status(sot_cap_t orch_ep)
 {
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_QUERY_STATUS, 0, 0, 0);
-	info = sot_Call(orch_ep, info);
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_QUERY_STATUS;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
 	orch_status_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t len = sot_MessageInfo_get_length(info);
+	size_t len = _len_info;
 	size_t nwords = sizeof(reply) / sizeof(sot_word_t);
 	if (len > nwords)
 		len = nwords;
 	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < len; ++i)
-		dst[i] = sot_GetMR(i);
+		dst[i] = sot_msg_get(&_m, i);
 	return reply;
 }
 
@@ -175,12 +180,16 @@ cmd_kill(sot_cap_t orch_ep, int pid)
 static int
 cmd_promote(sot_cap_t orch_ep, int pid, int tier)
 {
-	sot_SetMR(0, (sot_word_t)pid);
-	sot_SetMR(1, (sot_word_t)tier);
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2);
-	info = sot_Call(orch_ep, info);
-	sot_word_t rc = sot_MessageInfo_get_label(info);
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
+	sot_msg_init(&_m, 0);
+	sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)pid));
+	sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)tier));
+	_m.label = ORCH_OP_PROMOTE_TIER;
+	_m.len = 2;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
+	sot_word_t rc = _lbl_info;
 	if (rc == 0) {
 		printf("[sotshell] pid=%d promoted to tier %d\n", pid, tier);
 	} else {
@@ -227,6 +236,8 @@ cmd_python(sot_cap_t orch_ep, const char *code, uint64_t pledge_mask)
 static int
 cmd_inject_script(sot_cap_t orch_ep, const char *path)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
 	if (!path || !*path) {
 		printf("usage: inject-script <sotfs-path>\n");
 		return -1;
@@ -246,22 +257,24 @@ cmd_inject_script(sot_cap_t orch_ep, const char *path)
 
 	size_t nwords = sizeof(req) / sizeof(sot_word_t);
 	sot_word_t *src = (sot_word_t *)&req;
+	sot_msg_init(&_m, 0);
 	for (size_t i = 0; i < nwords; ++i)
-		sot_SetMR(i, src[i]);
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_SOTFS_CAT, 0, 0, nwords);
-	info = sot_Call(orch_ep, info);
+		sot_msg_set(&_m, i, (uint64_t)(src[i]));
+	_m.label = ORCH_OP_SOTFS_CAT;
+	_m.len = nwords;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
 
 	static orch_sotfs_cat_reply_t
 	    reply; /* Static storage avoids a large per-call stack frame. */
 	memset(&reply, 0, sizeof(reply));
-	size_t rlen = sot_MessageInfo_get_length(info);
+	size_t rlen = _len_info;
 	size_t rnwords = sizeof(reply) / sizeof(sot_word_t);
 	if (rlen > rnwords)
 		rlen = rnwords;
 	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
-		dst[i] = sot_GetMR(i);
+		dst[i] = sot_msg_get(&_m, i);
 
 	printf("sotos> inject-script %s\n", req.path);
 	if (reply.rc < 0) {
@@ -613,12 +626,13 @@ cmd_shell(sot_cap_t orch_ep, int trusted)
 static int
 cmd_bbsh_auto(sot_cap_t orch_ep)
 {
+    sot_msg_t _m = {0};
 	printf(
 	    "[sotshell] bbsh-auto · if a keyboard is present, dropping into busybox sh -i (else continue)\n");
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_BBSH_AUTO, 0, 0, 0);
-	sot_Call(orch_ep,
-	    info); /* blocks until busybox exits (interactive) or returns at once (headless) */
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_BBSH_AUTO;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m); /* blocks until busybox exits (interactive) or returns at once (headless) */
 	return 0;
 }
 

@@ -11,6 +11,7 @@
 
 #include "../bench_common.h"
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <sto/protocol.h>
 #include <sto/cap_ext.h>
 #include <sto/status.h>
@@ -22,12 +23,17 @@ static sot_cap_t g_session_ep;
 static uint64_t call_op(uint64_t op, uint64_t a0, uint64_t a1, uint64_t a2,
                          int nargs)
 {
-    sot_MessageInfo_t info = sot_MessageInfo_new(op, 0, 0, nargs);
-    if (nargs >= 1) sot_SetMR(0, a0);
-    if (nargs >= 2) sot_SetMR(1, a1);
-    if (nargs >= 3) sot_SetMR(2, a2);
-    info = sot_Call(g_session_ep, info);
-    return sot_GetMR(0);
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
+    sot_msg_init(&_m, 0);
+    if (nargs >= 1) sot_msg_set(&_m, 0, (uint64_t)(a0));
+    if (nargs >= 2) sot_msg_set(&_m, 1, (uint64_t)(a1));
+    if (nargs >= 3) sot_msg_set(&_m, 2, (uint64_t)(a2));
+    _m.label = op;
+    _m.len = nargs;
+    sot_msg_call(g_session_ep, &_m);
+    _lbl_info = _m.label; _len_info = _m.len;
+    return sot_msg_get(&_m, 0);
 }
 
 static const int sweep_sizes[] = {1, 2, 4, 8, 16};

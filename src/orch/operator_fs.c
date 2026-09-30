@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* Filesystem routing and IPC replies for the native operator console. */
 #include "operator_fs.h"
 #include <lucas/operator_fs.h>
@@ -132,21 +133,29 @@ decode_request(void *request, size_t size, sot_word_t request_words)
 static void
 reply_data(const void *data, size_t size)
 {
+    sot_msg_t _m = {0};
 	size_t words = size / sizeof(sot_word_t);
 	for (size_t i = 0; i < words; i++) {
 		sot_word_t word;
 		memcpy(
 		    &word, (const char *)data + i * sizeof(word), sizeof(word));
-		sot_SetMR(i, word);
+		sot_msg_init(&_m, 0);
+		sot_msg_set(&_m, i, (uint64_t)(word));
 	}
-	sot_Reply(sot_MessageInfo_new(0, 0, 0, words));
+	_m.label = 0;
+	_m.len = words;
+	sot_msg_reply(&_m);
 }
 
 static void
 reply_status(int rc)
 {
-	sot_SetMR(0, (sot_word_t)rc);
-	sot_Reply(sot_MessageInfo_new(rc != 0 ? 1 : 0, 0, 0, 1));
+    sot_msg_t _m = {0};
+	sot_msg_init(&_m, 0);
+	sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)rc));
+	_m.label = rc != 0 ? 1 : 0;
+	_m.len = 1;
+	sot_msg_reply(&_m);
 }
 
 static void
@@ -213,13 +222,17 @@ handle_install(sot_word_t words)
 static void
 handle_write(sot_word_t words)
 {
+    sot_msg_t _m = {0};
 	orch_sotfs_write_at_req_t req;
 	decode_request(&req, sizeof(req), words);
 	/* Native console callers bound len to the inline buffer. The existing
 	 * protocol forwards this field unchanged; it is not a general VFS API. */
 	int rc = lucas_sotfs_write_at(
 	    req.path, req.offset, req.data, req.len, req.truncate);
-	sot_Reply(sot_MessageInfo_new((unsigned)(rc < 0 ? -rc : 0), 0, 0, 0));
+	sot_msg_init(&_m, 0);
+	_m.label = (unsigned)(rc < 0 ? -rc : 0);
+	_m.len = 0;
+	sot_msg_reply(&_m);
 	printf(
 	    "[orch] sotShell SOTFS_WRITE_AT path=%s off=%u len=%u trunc=%u rc=%d\n",
 	    req.path,

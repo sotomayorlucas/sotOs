@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <procd/proto.h>
 #include <procd/proc.h>
 #include <procd/shm.h>
@@ -72,15 +73,15 @@ int sotfs_wal_log_procd_mut(const sotfs_wal_payload_procd_mut_t *p) {
     _Static_assert(sizeof(sotfs_wal_payload_procd_mut_t) == 48,
                    "procd_mut must remain 48 B for 6-MR packing");
     const uint64_t *src = (const uint64_t *)p;
-    sot_SetMR(0, (sot_word_t)SOTFS_OP_WAL_LOG);
-    sot_SetMR(1, (sot_word_t)SOTFS_WAL_KIND_PROCD_MUT);
+    sot_msg_t m;
+    sot_msg_init(&m, SOTFS_OP_WAL_LOG);
+    sot_msg_put(&m, (uint64_t)SOTFS_OP_WAL_LOG);
+    sot_msg_put(&m, (uint64_t)SOTFS_WAL_KIND_PROCD_MUT);
     for (int i = 0; i < 6; i++) {
-        sot_SetMR(2 + i, (sot_word_t)src[i]);
+        sot_msg_put(&m, (uint64_t)src[i]);
     }
-    sot_MessageInfo_t info = sot_MessageInfo_new(SOTFS_OP_WAL_LOG,
-                                                    0, 0, 8);
-    (void)sot_Call(g_sotfs_wal_ep, info);
-    return (int)sot_GetMR(0);
+    sot_msg_call(g_sotfs_wal_ep, &m);
+    return (int)sot_msg_get(&m, 0);
 }
 
 extern void *procd_shm_init(void *shm_base);
@@ -203,38 +204,38 @@ int main(int argc, char *argv[]) {
            (unsigned long)listen_ep);
 
     while (1) {
-        sot_word_t badge = 0;
-        sot_MessageInfo_t info = sot_Recv(listen_ep, &badge);
-        (void)info;
-        sot_word_t op = sot_GetMR(0);
+        sot_msg_t in = {0};
+        sot_msg_recv(listen_ep, &in);
+        sot_word_t badge = (sot_word_t)in.badge;
+        sot_word_t op = (sot_word_t)sot_msg_get(&in, 0);
 
         procd_request_t req;
         memset(&req, 0, sizeof(req));
         req.op           = (uint32_t)op;
-        req.caller_slot  = (uint32_t)sot_GetMR(1);
+        req.caller_slot  = (uint32_t)sot_msg_get(&in, 1);
 
         /* MR unpack · per-op layout.  Future ops with bigger payloads
          * use the SHM scratch region (lands once cross-vspace SHM is
          * mapped · PR 7+). */
         if (op == PROCD_OP_SPAWN) {
-            req.spawn.initial_tier   = (uint32_t)sot_GetMR(2);
-            uint64_t pl_lo           = (uint64_t)sot_GetMR(3);
-            uint64_t pl_hi           = (uint64_t)sot_GetMR(4);
+            req.spawn.initial_tier   = (uint32_t)sot_msg_get(&in, 2);
+            uint64_t pl_lo           = (uint64_t)sot_msg_get(&in, 3);
+            uint64_t pl_hi           = (uint64_t)sot_msg_get(&in, 4);
             req.spawn.initial_pledge = (pl_hi << 32) | (pl_lo & 0xFFFFFFFFull);
             /* ABI v2 · comm[16] packed in MR5,MR6.  memcpy out of two words
              * so we don't assume host endianness in the field layout. */
-            uint64_t c_lo            = (uint64_t)sot_GetMR(5);
-            uint64_t c_hi            = (uint64_t)sot_GetMR(6);
+            uint64_t c_lo            = (uint64_t)sot_msg_get(&in, 5);
+            uint64_t c_hi            = (uint64_t)sot_msg_get(&in, 6);
             memcpy(req.spawn.comm,     &c_lo, 8);
             memcpy(req.spawn.comm + 8, &c_hi, 8);
             req.spawn.comm[15] = '\0';
         } else if (op == PROCD_OP_SET_SESSION) {
             /* ABI v2 · post-spawn cow_session + comm update.
              * MR(1) reused as target_slot (caller_slot above already holds it). */
-            req.set_session.target_slot = (uint32_t)sot_GetMR(1);
-            req.set_session.cow_session = (uint32_t)sot_GetMR(2);
-            uint64_t c_lo               = (uint64_t)sot_GetMR(3);
-            uint64_t c_hi               = (uint64_t)sot_GetMR(4);
+            req.set_session.target_slot = (uint32_t)sot_msg_get(&in, 1);
+            req.set_session.cow_session = (uint32_t)sot_msg_get(&in, 2);
+            uint64_t c_lo               = (uint64_t)sot_msg_get(&in, 3);
+            uint64_t c_hi               = (uint64_t)sot_msg_get(&in, 4);
             memcpy(req.set_session.comm,     &c_lo, 8);
             memcpy(req.set_session.comm + 8, &c_hi, 8);
             req.set_session.comm[15] = '\0';
@@ -242,10 +243,10 @@ int main(int argc, char *argv[]) {
         } else if (op == PROCD_OP_FORK) {
             /* No extra payload · MR(1) (caller_slot) is the parent slot. */
         } else if (op == PROCD_OP_EXIT) {
-            req.exit.exit_status = (int32_t)sot_GetMR(2);
+            req.exit.exit_status = (int32_t)sot_msg_get(&in, 2);
         } else if (op == PROCD_OP_WAIT) {
-            req.wait.which   = (int32_t)sot_GetMR(2);
-            req.wait.options = (int32_t)sot_GetMR(3);
+            req.wait.which   = (int32_t)sot_msg_get(&in, 2);
+            req.wait.options = (int32_t)sot_msg_get(&in, 3);
         } else if (op == PROCD_OP_EXEC) {
             /* No extra payload · MR(1) (caller_slot) identifies the
              * sotbox whose image was just replaced.  PR 10+ may add
@@ -256,19 +257,19 @@ int main(int argc, char *argv[]) {
              * tls + child_tid_ptr); the remaining clone fields
              * (child_stack, parent_tid, start_func) are lucas-side
              * mechanics and stay out of the announce wire for now. */
-            req.clone.flags         = (uint64_t)sot_GetMR(2);
-            req.clone.tls           = (uint64_t)sot_GetMR(3);
-            req.clone.child_tid_ptr = (uint64_t)sot_GetMR(4);
+            req.clone.flags         = (uint64_t)sot_msg_get(&in, 2);
+            req.clone.tls           = (uint64_t)sot_msg_get(&in, 3);
+            req.clone.child_tid_ptr = (uint64_t)sot_msg_get(&in, 4);
         } else if (op == PROCD_OP_THREAD_EXIT) {
             /* PR 8 · thread exit · MR(2) is the procd-assigned synthetic_tid
              * from the matching OP_CLONE reply. */
-            req.thread_exit.tid     = (uint32_t)sot_GetMR(2);
+            req.thread_exit.tid     = (uint32_t)sot_msg_get(&in, 2);
         } else if (op == PROCD_OP_SET_ROBUST) {
             /* PR 13 · per-thread robust_list_head registration.
              * MR(2) = procd-assigned tid (0 = main thread anomaly).
              * MR(3) = user vaddr of the robust_list_head struct. */
-            req.set_robust.tid         = (uint32_t)sot_GetMR(2);
-            req.set_robust.robust_head = (uint64_t)sot_GetMR(3);
+            req.set_robust.tid         = (uint32_t)sot_msg_get(&in, 2);
+            req.set_robust.robust_head = (uint64_t)sot_msg_get(&in, 3);
         }
 
         procd_reply_t rep = { .result = -38 /* -ENOSYS */,
@@ -356,13 +357,13 @@ int main(int argc, char *argv[]) {
                  * session-leader transitions. */
                 break;
             case PROCD_OP_SETPGID: {
-                uint32_t target_pid = (uint32_t)sot_GetMR(2);
-                uint32_t new_pgid   = (uint32_t)sot_GetMR(3);
+                uint32_t target_pid = (uint32_t)sot_msg_get(&in, 2);
+                uint32_t new_pgid   = (uint32_t)sot_msg_get(&in, 3);
                 rep = procd_handle_setpgid(&req, target_pid, new_pgid);
                 break;
             }
             case PROCD_OP_GETPGID: {
-                uint32_t target_pid = (uint32_t)sot_GetMR(2);
+                uint32_t target_pid = (uint32_t)sot_msg_get(&in, 2);
                 rep = procd_handle_getpgid(&req, target_pid);
                 break;
             }
@@ -375,7 +376,7 @@ int main(int argc, char *argv[]) {
              * cross-vspace SHM readers (PR 14+) observe the new tier
              * promptly. */
             case PROCD_OP_SET_TIER: {
-                uint32_t new_tier = (uint32_t)sot_GetMR(2);
+                uint32_t new_tier = (uint32_t)sot_msg_get(&in, 2);
                 rep = procd_handle_set_tier(badge, &req, new_tier);
                 if (rep.result >= 0 && ev_ntf) {
                     sot_Signal(ev_ntf);
@@ -386,9 +387,9 @@ int main(int argc, char *argv[]) {
              * mutates functor_fs/functor_net/functor_proc directly without
              * touching the tier number.  Publishes EV_FUNCTOR_REBOUND only. */
             case PROCD_OP_REBIND_FUNCTOR: {
-                uint32_t fs   = (uint32_t)sot_GetMR(2);
-                uint32_t net  = (uint32_t)sot_GetMR(3);
-                uint32_t proc = (uint32_t)sot_GetMR(4);
+                uint32_t fs   = (uint32_t)sot_msg_get(&in, 2);
+                uint32_t net  = (uint32_t)sot_msg_get(&in, 3);
+                uint32_t proc = (uint32_t)sot_msg_get(&in, 4);
                 rep = procd_handle_rebind_functor(badge, &req, fs, net, proc);
                 if (rep.result >= 0 && ev_ntf) {
                     sot_Signal(ev_ntf);
@@ -399,7 +400,7 @@ int main(int argc, char *argv[]) {
              * MR(5) carries comm_present (the dispatcher's MR window is still
              * live · sot_Reply hasn't fired yet). */
             case PROCD_OP_SET_SESSION: {
-                uint32_t comm_present = (uint32_t)sot_GetMR(5);
+                uint32_t comm_present = (uint32_t)sot_msg_get(&in, 5);
                 rep = procd_handle_set_session(&req, comm_present);
                 break;
             }
@@ -409,10 +410,12 @@ int main(int argc, char *argv[]) {
                 break;
         }
 
-        sot_SetMR(0, (sot_word_t)rep.result);
-        sot_SetMR(1, (sot_word_t)rep.out_slot);
-        sot_SetMR(2, (sot_word_t)rep.out_extra);
-        sot_Reply(sot_MessageInfo_new(0, 0, 0, 3));
+        sot_msg_t out;
+        sot_msg_init(&out, 0);
+        sot_msg_put(&out, (uint64_t)rep.result);
+        sot_msg_put(&out, (uint64_t)rep.out_slot);
+        sot_msg_put(&out, (uint64_t)rep.out_extra);
+        sot_msg_reply(&out);
     }
     return 0;
 }

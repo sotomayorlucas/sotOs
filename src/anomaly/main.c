@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <orch/proto.h>
 #include <procd/proto.h>
 /*  · PR 4 · anomaly writer · mirror events to the sotfs WAL over the
@@ -43,17 +44,20 @@ static sot_cap_t g_sotfs_wal_ep = 0;
 
 static void __attribute__((unused))
 anomaly_wal_log_ev(const sotfs_wal_payload_anomaly_ev_t *p) {
+    sot_msg_t _m = {0};
     if (!g_wal_attached || g_sotfs_wal_ep == 0 || p == NULL) return;
     _Static_assert(sizeof(sotfs_wal_payload_anomaly_ev_t) == 24,
                    "anomaly_ev must remain 24 B for 3-MR packing");
     const uint64_t *src = (const uint64_t *)p;
-    sot_SetMR(0, (sot_word_t)SOTFS_OP_WAL_LOG);
-    sot_SetMR(1, (sot_word_t)SOTFS_WAL_KIND_ANOMALY_EV);
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)SOTFS_OP_WAL_LOG));
+    sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)SOTFS_WAL_KIND_ANOMALY_EV));
     for (int i = 0; i < 3; i++) {
-        sot_SetMR(2 + i, (sot_word_t)src[i]);
+        sot_msg_set(&_m, 2 + i, (uint64_t)((sot_word_t)src[i]));
     }
-    (void)sot_Call(g_sotfs_wal_ep,
-                    sot_MessageInfo_new(SOTFS_OP_WAL_LOG, 0, 0, 5));
+    _m.label = SOTFS_OP_WAL_LOG;
+    _m.len = 5;
+    sot_msg_call(g_sotfs_wal_ep, &_m);
 }
 
 /* Spec B · unified weighted suspicion score thresholds.  score[pid]
@@ -193,12 +197,16 @@ static inline void anomaly_fold_async(int pid, int kind) {
 static void anomaly_procd_set_tier(sot_cap_t procd_ep,
                                     uint32_t procd_slot,
                                     uint32_t target_tier) {
+    sot_msg_t _m = {0};
     if (procd_ep == 0 || procd_slot == 0) return;
-    sot_SetMR(0, PROCD_OP_SET_TIER);
-    sot_SetMR(1, procd_slot);     /* caller_slot · sotbox procd slot */
-    sot_SetMR(2, target_tier);
-    sot_Call(procd_ep, sot_MessageInfo_new(0, 0, 0, 3));
-    int32_t result = (int32_t)sot_GetMR(0);
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)(PROCD_OP_SET_TIER));
+    sot_msg_set(&_m, 1, (uint64_t)(procd_slot));     /* caller_slot · sotbox procd slot */
+    sot_msg_set(&_m, 2, (uint64_t)(target_tier));
+    _m.label = 0;
+    _m.len = 3;
+    sot_msg_call(procd_ep, &_m);
+    int32_t result = (int32_t)sot_msg_get(&_m, 0);
     printf("[anomaly-ext] OP_SET_TIER slot=%u new_tier=%u rc=%d\n",
            procd_slot, target_tier, result);
 }
@@ -287,6 +295,8 @@ static int anomaly_handle_sync(int pid, int kind, sot_word_t mr2,
 }
 
 int main(int argc, char *argv[]) {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
     sot_cap_t recv_ep    = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
     sot_cap_t orch_ep    = (argc > 2) ? (sot_cap_t)atol(argv[2]) : 0;
     sot_cap_t procd_ep   = (argc > 3) ? (sot_cap_t)atol(argv[3]) : 0;
@@ -330,8 +340,10 @@ int main(int argc, char *argv[]) {
 
     while (1) {
         sot_word_t badge = 0;
-        sot_MessageInfo_t info = sot_Recv(recv_ep, &badge);
-        sot_word_t op = sot_MessageInfo_get_label(info);
+        sot_msg_recv(recv_ep, &_m);
+        badge = (sot_word_t)_m.badge;
+        _lbl_info = _m.label; _len_info = _m.len;
+        sot_word_t op = _lbl_info;
 
         /* §5e · the badge came out of sot_Recv and was thrown away. root
          * mints this endpoint into orch carrying BADGE_ORCH_ANOMALY_EVENT, so
@@ -340,20 +352,26 @@ int main(int argc, char *argv[]) {
         if (badge != BADGE_ORCH_ANOMALY_EVENT) {
             printf("[anomaly-ext] event badge=0x%lx (expected 0x%x) · refused\n",
                    (unsigned long)badge, BADGE_ORCH_ANOMALY_EVENT);
-            sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+            sot_msg_init(&_m, 0);
+            _m.label = 1;
+            _m.len = 0;
+            sot_msg_reply(&_m);
             continue;
         }
 
         if (op != ORCH_OP_ANOMALY_EVENT) {
             printf("[anomaly-ext] unknown op=%lu · ignoring\n", (unsigned long)op);
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_init(&_m, 0);
+            _m.label = 0;
+            _m.len = 0;
+            sot_msg_reply(&_m);
             continue;
         }
 
         /* Event payload: MR(0) = pid, MR(1) = event_kind, MR(2) = arg */
-        int pid  = (int)sot_GetMR(0);
-        int kind = (int)sot_GetMR(1);
-        sot_word_t arg = sot_GetMR(2);
+        int pid  = (int)sot_msg_get(&_m, 0);
+        int kind = (int)sot_msg_get(&_m, 1);
+        sot_word_t arg = sot_msg_get(&_m, 2);
 
         printf("[anomaly-ext] event pid=%d kind=%d(%s) arg=%lu\n",
                pid, kind, anomaly_kind_name(kind), (unsigned long)arg);
@@ -377,8 +395,8 @@ int main(int argc, char *argv[]) {
          * BEFORE the caller can proceed.  Handle it first, then continue
          * to skip the default fire-and-forget reply below. */
         if (kind == ANOMALY_EV_NET_PRECOMMIT) {
-            uint32_t dst_ip_be = (uint32_t)sot_GetMR(2);
-            uint32_t len       = (uint32_t)sot_GetMR(3);
+            uint32_t dst_ip_be = (uint32_t)sot_msg_get(&_m, 2);
+            uint32_t len       = (uint32_t)sot_msg_get(&_m, 3);
             /* Per-pid byte counter · cumulative per session. */
             static uint32_t pid_bytes_out[16] = {0};
             if (pid >= 0 && pid < 16) {
@@ -443,18 +461,21 @@ int main(int argc, char *argv[]) {
                                  : (decision == 2 ? "SYNTH" : "ABORT"),
                    reason,
                    (pid >= 0 && pid < 16) ? pid_bytes_out[pid] : 0);
+            sot_msg_init(&_m, 0);
             /* Reply · MR(0) = decision, MR(1) = reply-driven promote tier (0 = none). */
-            sot_SetMR(0, (sot_word_t)decision);
-            sot_SetMR(1, (sot_word_t)promote_tier);
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 2));
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)decision));
+            sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)promote_tier));
+            _m.label = 0;
+            _m.len = 2;
+            sot_msg_reply(&_m);
             continue;  /* skip default reply at end of loop */
         }
 
         /* sotFS- · CURVATURE event · audit-log rule firings from graph_curvature.c. */
         if (kind == ANOMALY_EV_CURVATURE) {
             /* MR(2) = rule kind (1=RANSOMWARE, 2=LATERAL), MR(3) = severity */
-            uint32_t rule_kind = (uint32_t)sot_GetMR(2);
-            uint32_t severity  = (uint32_t)sot_GetMR(3);
+            uint32_t rule_kind = (uint32_t)sot_msg_get(&_m, 2);
+            uint32_t severity  = (uint32_t)sot_msg_get(&_m, 3);
             const char *rule_name = (rule_kind == 1) ? "RANSOMWARE"
                                   : (rule_kind == 2) ? "LATERAL"
                                                       : "UNKNOWN";
@@ -479,9 +500,12 @@ int main(int argc, char *argv[]) {
                        pid, rule_name);
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
             }
+            sot_msg_init(&_m, 0);
             /* Reply · MR(0) = reply-driven promote tier (0 = audit-only, no change). */
-            sot_SetMR(0, (sot_word_t)curv_promote);
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 1));
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)curv_promote));
+            _m.label = 0;
+            _m.len = 1;
+            sot_msg_reply(&_m);
             continue;  /* skip default reply at end of loop */
         }
 
@@ -490,11 +514,11 @@ int main(int argc, char *argv[]) {
          * MR(2) = ip_be (synth A record, network byte order)
          * MR(3..9) = domain bytes 0..55, packed 8 bytes per word (null-padded). */
         if (kind == ANOMALY_EV_DNS_HIT) {
-            uint32_t ip_be = (uint32_t)sot_GetMR(2);
+            uint32_t ip_be = (uint32_t)sot_msg_get(&_m, 2);
             char     domain[57];
             memset(domain, 0, sizeof(domain));
             for (int i = 0; i < 7; ++i) {
-                sot_word_t w = sot_GetMR(3 + i);
+                sot_word_t w = sot_msg_get(&_m, 3 + i);
                 memcpy(domain + i * 8, &w, 8);
             }
             domain[56] = '\0';
@@ -528,9 +552,12 @@ int main(int argc, char *argv[]) {
                        pid);
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
             }
+            sot_msg_init(&_m, 0);
             /* Reply · MR(0) = reply-driven promote tier (0 = audit-only, no change). */
-            sot_SetMR(0, (sot_word_t)dns_promote);
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 1));
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)dns_promote));
+            _m.label = 0;
+            _m.len = 1;
+            sot_msg_reply(&_m);
             continue;  /* skip default reply at end of loop */
         }
 
@@ -539,8 +566,8 @@ int main(int argc, char *argv[]) {
          * MR(0) = pid, MR(2) = rip, MR(3) = sysno.  Single-fire per pid
          * via promoted[].  Audit-log when pid is unattributed (0). */
         if (kind == ANOMALY_EV_MSYSCALL) {
-            uint32_t rip   = (uint32_t)sot_GetMR(2);
-            uint32_t sysno = (uint32_t)sot_GetMR(3);
+            uint32_t rip   = (uint32_t)sot_msg_get(&_m, 2);
+            uint32_t sysno = (uint32_t)sot_msg_get(&_m, 3);
             printf("[anomaly-ext] MSYSCALL · pid=%d rip=0x%x sysno=%u\n",
                    pid, rip, sysno);
             int msys_promote = 0;  /* reply MR(0) · reply-driven tier (no orch_ep callback) */
@@ -553,9 +580,12 @@ int main(int argc, char *argv[]) {
                        (unsigned int)pid, rip);
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
             }
+            sot_msg_init(&_m, 0);
             /* Reply · MR(0) = reply-driven promote tier (0 = audit-only, no change). */
-            sot_SetMR(0, (sot_word_t)msys_promote);
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 1));
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)msys_promote));
+            _m.label = 0;
+            _m.len = 1;
+            sot_msg_reply(&_m);
             continue;
         }
 
@@ -575,12 +605,15 @@ int main(int argc, char *argv[]) {
             kind == ANOMALY_EV_CRED_ACCESS || kind == ANOMALY_EV_EXEC ||
             kind == ANOMALY_EV_PRIVOP_ATTEMPT || kind == ANOMALY_EV_CRED_CHANGE ||
             kind == ANOMALY_EV_PERSISTENCE_INSTALL) {
-            uint32_t lucas_count = (uint32_t)sot_GetMR(3);
-            uint32_t pd_slot     = (uint32_t)sot_GetMR(4);
-            int sync_target = anomaly_handle_sync(pid, kind, sot_GetMR(2),
+            uint32_t lucas_count = (uint32_t)sot_msg_get(&_m, 3);
+            uint32_t pd_slot     = (uint32_t)sot_msg_get(&_m, 4);
+            int sync_target = anomaly_handle_sync(pid, kind, sot_msg_get(&_m, 2),
                                                    lucas_count, pd_slot);
-            sot_SetMR(0, (sot_word_t)sync_target);
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 1));
+            sot_msg_init(&_m, 0);
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)sync_target));
+            _m.label = 0;
+            _m.len = 1;
+            sot_msg_reply(&_m);
             continue;
         }
 
@@ -592,8 +625,8 @@ int main(int argc, char *argv[]) {
          * orch, e.g. a nested egress fault loop).  The in-orch tcp_audit emitter
          * applies it via orch_anomaly_apply_promote(). */
         if (kind == ANOMALY_EV_TCP_OPEN) {
-            uint32_t rip_be     = (uint32_t)sot_GetMR(2);
-            uint32_t ports_pack = (uint32_t)sot_GetMR(3);
+            uint32_t rip_be     = (uint32_t)sot_msg_get(&_m, 2);
+            uint32_t ports_pack = (uint32_t)sot_msg_get(&_m, 3);
             uint16_t rport_be   = (uint16_t)((ports_pack >> 16) & 0xFFFF);
             uint16_t lport_be   = (uint16_t)( ports_pack        & 0xFFFF);
             uint16_t rport_h    = (uint16_t)(((rport_be & 0xFF) << 8) | ((rport_be >> 8) & 0xFF));
@@ -615,21 +648,27 @@ int main(int argc, char *argv[]) {
                 anomaly_procd_set_tier(procd_ep, anomaly_procd_slots[pid], 2);
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
             }
+            sot_msg_init(&_m, 0);
             /* Reply · MR(0) = reply-driven promote tier (0 = audit-only, no change). */
-            sot_SetMR(0, (sot_word_t)tcp_promote);
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 1));
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)tcp_promote));
+            _m.label = 0;
+            _m.len = 1;
+            sot_msg_reply(&_m);
             continue;
         }
 
         /* Reply immediately so orch is not blocked (non-precommit events). */
-        sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 0;
+        _m.len = 0;
+        sot_msg_reply(&_m);
 
         if (kind == ANOMALY_EV_OPERATOR_PROMOTE) {
             printf("[anomaly-ext] operator promoted pid=%d to tier=%lu\n",
                    pid, (unsigned long)arg);
         } else if (kind == ANOMALY_EV_PLEDGE_VIOLATION) {
             printf("[anomaly-ext] pid=%d pledge violation · sysno=%lu (tier already promoted by dispatcher)\n",
-                   pid, (unsigned long)sot_GetMR(2));
+                   pid, (unsigned long)sot_msg_get(&_m, 2));
         }
     }
     return 0;

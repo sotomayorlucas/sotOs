@@ -15,6 +15,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <orch/proto.h>
 #include <orch/bootstrap_wire.h>
 #include <orch/sotbox.h>
@@ -294,6 +295,7 @@ static bool          g_validate_used[P4_VALIDATE_MAX];
 
 __attribute__((unused)) static void orch_handle_validate(void)
 {
+    sot_msg_t _m = {0};
     static const struct { const char *name; int tier; bool trusted; } TRIPLE[3] = {
         { "wl_capture_client.bin",     2, false },   /* graphical trojan  (canary capture)  */
         { "tls_probe.bin",   2, false },   /* network infostealer (synth C2)   */
@@ -325,8 +327,14 @@ __attribute__((unused)) static void orch_handle_validate(void)
         printf("[validate] spawn '%s' slot=%d pid=%d\n", TRIPLE[i].name, st->slot_index, st->synthetic_pid);
         seeded++;
     }
-    if (seeded == 3) { printf("[validate] START 3 families concurrent\n"); sot_Reply(sot_MessageInfo_new(0,0,0,0)); }
-    else             { printf("[validate] seeded %d/3 · draining\n", seeded); sot_Reply(sot_MessageInfo_new(1,0,0,0)); }
+    if (seeded == 3) { printf("[validate] START 3 families concurrent\n"); sot_msg_init(&_m, 0);
+ _m.label = 0;
+ _m.len = 0;
+ sot_msg_reply(&_m); }
+    else             { printf("[validate] seeded %d/3 · draining\n", seeded); sot_msg_init(&_m, 0);
+ _m.label = 1;
+ _m.len = 0;
+ sot_msg_reply(&_m); }
 
     orch_fault_loop(orch_get_fault_ep());   /* services ALL seeded sotboxes until alive_count==0 */
     printf("[validate] DONE · all families exited (alive=%d)\n", sotbox_alive_count());
@@ -932,6 +940,7 @@ void orch_spawn_sotctl_pool(void)
  * 200 render ticks.  /doom1.wad is served by the doom-wad VFS backend. */
 __attribute__((unused)) static void orch_handle_doom(void)
 {
+    sot_msg_t _m = {0};
     printf("[doom] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     /* chocodoom.bin (full Chocolate Doom 3.1.1 / real SDL2) FIRST — the marquee
@@ -941,7 +950,10 @@ __attribute__((unused)) static void orch_handle_doom(void)
         spawn_load_elf("doom.bin", &elf, &sz, &src) != 0 &&
         spawn_load_elf("doomsdl.bin", &elf, &sz, &src) != 0) {
         printf("[doom] chocodoom/doom/doomsdl not found in binstore/sotfs/CPIO · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[doom] doom.bin found via %s · %lu bytes\n", src, sz);
@@ -950,7 +962,10 @@ __attribute__((unused)) static void orch_handle_doom(void)
     int p = 0;
     if (g_validate_used[p]) {
         printf("[doom] pool slot 0 busy · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
 
@@ -969,14 +984,20 @@ __attribute__((unused)) static void orch_handle_doom(void)
     if (rc != 0) {
         sotbox_arena_trace(0);
         printf("[doom] sotbox_spawn_into rc=%d · ABORT\n", rc);
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     g_validate_used[p] = true;
     printf("[doom] spawned doom.bin · slot=%d pid=%d\n",
            g_validate_st[p].slot_index, g_validate_st[p].synthetic_pid);
 
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
 
     orch_fault_loop(orch_get_fault_ep());
     sotbox_arena_trace(0);   /* ARENA-DBG off · trace covered spawn + fault loop */
@@ -1030,15 +1051,22 @@ static int gitdemo_run(const char *const argv[], const char *label)
 
 __attribute__((unused)) static void orch_handle_gitdemo(void)
 {
+    sot_msg_t _m = {0};
     printf("[gitdemo] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("git", &elf, &sz, &src) != 0) {
         printf("[gitdemo] 'git' not found in binstore/sotfs/CPIO · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[gitdemo] git found via %s · %lu bytes\n", src, sz);
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));   /* unblock sotShell · run the sequence below */
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);   /* unblock sotShell · run the sequence below */
 
     vfs_set_profile(LUCAS_PROFILE_ALPINE);
     vfs_set_tier(0);   /* Tier-0 · real writes + sysroot libs */
@@ -1108,16 +1136,23 @@ static int egress_dns_run(const char *const argv[], int tier, bool trusted,
 
 static void orch_handle_egress_dns(void)
 {
+    sot_msg_t _m = {0};
     printf("[egress-dns] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("dnsprobe.bin", &elf, &sz, &src) != 0 &&
         spawn_load_elf("dnsprobe",     &elf, &sz, &src) != 0) {
         printf("[egress-dns] 'dnsprobe' not found in binstore/sotfs/CPIO · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[egress-dns] dnsprobe found via %s · %lu bytes\n", src, sz);
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));   /* unblock sotShell · run the sequence below */
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);   /* unblock sotShell · run the sequence below */
 
     /* 1 · non-egress (default Tier-2) · canary domain → hermetic synth answer.
      * Runs FIRST: the DNS-intercept synth enqueues the answer immediately, so
@@ -1162,16 +1197,23 @@ static void orch_handle_egress_dns(void)
 static lucas_state_t s_egress_http_st;
 static void orch_handle_egress_http(void)
 {
+    sot_msg_t _m = {0};
     printf("[egress-http] handler START\n");
     const void *e = NULL; unsigned long s = 0; const char *sr = "?";
     if (spawn_load_elf("busybox-static.bin", &e, &s, &sr) != 0 &&
         spawn_load_elf("busybox",            &e, &s, &sr) != 0) {
         printf("[egress-http] 'busybox' not found in binstore · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[egress-http] busybox found via %s · %lu bytes\n", sr, s);
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));   /* unblock sotShell · run below */
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);   /* unblock sotShell · run below */
     if (g_validate_used[0]) { printf("[egress-http] pool slot 0 busy · ABORT\n"); return; }
     /* Full real TLS WITH certificate verification: the real ca-certificates bundle
      * is served read-only at /etc/ssl/cert.pem (backends_cacert.c), so busybox
@@ -1215,6 +1257,7 @@ static lucas_state_t s_glibc_st;
 static lucas_state_t s_gvisor_st;
 static void orch_handle_syscalltest(const char *filter)
 {
+    sot_msg_t _m = {0};
     printf("[syscalltest] handler START%s%s\n",
            (filter && filter[0]) ? " · filter=" : "",
            (filter && filter[0]) ? filter : "");
@@ -1222,11 +1265,17 @@ static void orch_handle_syscalltest(const char *filter)
     if (spawn_load_elf("gvisor-syscalls.bin", &elf, &sz, &src) != 0) {
         printf("[syscalltest] 'gvisor-syscalls.bin' not in binstore · build it with "
                "`bash src/test/gvisor-syscalls/build.sh` then rebuild · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[syscalltest] gvisor-syscalls.bin found via %s · %lu bytes\n", src, sz);
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));   /* unblock sotShell */
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);   /* unblock sotShell */
 
     vfs_set_profile(LUCAS_PROFILE_ALPINE);
     vfs_set_tier(0);
@@ -1288,15 +1337,22 @@ done:
 
 static void orch_handle_glibc(void)
 {
+    sot_msg_t _m = {0};
     printf("[glibc] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("glibc-probe", &elf, &sz, &src) != 0) {
         printf("[glibc] 'glibc-probe' not found in binstore/sotfs/CPIO · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[glibc] glibc-probe found via %s · %lu bytes\n", src, sz);
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));   /* unblock sotShell */
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);   /* unblock sotShell */
 
     vfs_set_profile(LUCAS_PROFILE_ALPINE);
     vfs_set_tier(0);   /* Tier-0 trusted compat workload */
@@ -1338,14 +1394,21 @@ static int gnu_run(const char *binname, const char *const argv[], const char *la
 }
 static void orch_handle_gnu(void)
 {
+    sot_msg_t _m = {0};
     printf("[gnu] handler START\n");
     const void *e = NULL; unsigned long s = 0; const char *sr = "?";
     if (spawn_load_elf("grep", &e, &s, &sr) != 0) {
         printf("[gnu] GNU tools not staged in binstore · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
     vfs_set_profile(LUCAS_PROFILE_ALPINE);
     vfs_set_tier(0);
     gnu_run("coreutils", (const char *const[]){ "coreutils", "--coreutils-prog=ls", "-la", "/tmp", NULL },
@@ -1395,12 +1458,16 @@ static int glibcdyn_run(const char *binname, const char *const argv[], const cha
  * gzip subprocess+pipe (which deadlocks the single-threaded orch). */
 static void orch_handle_toolsfs(void)
 {
+    sot_msg_t _m = {0};
     extern void sotbox_spawn_set_envp_next(const char *const envp[]);
     static const char *const TOOLSFS_ENVP[] = {
         "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "HOME=/root", NULL };
     printf("[tools-fs] handler START\n");
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));   /* unblock sotShell · run below */
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);   /* unblock sotShell · run below */
     static const char *const BASH_ARGV[] = {
         "bash", "-c",
         "set -e\n"
@@ -1468,14 +1535,21 @@ static void dave_run(const char *what, const void *pe, unsigned long sz,
  * que en el Hito 9. */
 static void orch_handle_dave_run(const char *name)
 {
+    sot_msg_t _m = {0};
     const void *pe = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf(name, &pe, &sz, &src) != 0) {
         printf("[dave] run '%s' · NO esta en el binstore/sotfs/CPIO\n", name);
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[dave] === '%s' · %lu bytes via %s ===\n", name, sz, src);
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
     if (g_validate_used[0]) { printf("[dave] pool slot 0 ocupado · ABORT\n"); return; }
     dave_run(name, pe, sz, 0, "un .exe suelto");
 }
@@ -1502,12 +1576,16 @@ static void op_echo(const char *line)
 
 static void orch_handle_dave_list(void)
 {
+    sot_msg_t _m = {0};
     static char names[SOTFS_BINSTORE_MAX_ENTRIES][SOTFS_BINSTORE_NAME_BYTES];
     long n = binstore_list_names(names, SOTFS_BINSTORE_MAX_ENTRIES);
     if (n < 0) { char err[48];
                  snprintf(err, sizeof(err), "[dave] list · binstore no disponible (rc=%ld)\n", n);
                  op_echo(err);
-                 sot_Reply(sot_MessageInfo_new(1, 0, 0, 0)); return; }
+                 sot_msg_init(&_m, 0);
+                 _m.label = 1;
+                 _m.len = 0;
+                 sot_msg_reply(&_m); return; }
     op_echo("[dave] .exe/.macho disponibles · correr con `dave <nombre>`:\n");
     for (long i = 0; i < n; ++i)
         if (name_has_suffix(names[i], ".exe") || name_has_suffix(names[i], ".macho")) {
@@ -1515,17 +1593,24 @@ static void orch_handle_dave_list(void)
             snprintf(line, sizeof(line), "  %s\n", names[i]);
             op_echo(line);
         }
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
 }
 
 static void orch_handle_linux_bins(void)
 {
+    sot_msg_t _m = {0};
     static char names[SOTFS_BINSTORE_MAX_ENTRIES][SOTFS_BINSTORE_NAME_BYTES];
     long n = binstore_list_names(names, SOTFS_BINSTORE_MAX_ENTRIES);
     if (n < 0) { char err[48];
                  snprintf(err, sizeof(err), "[linux-bins] binstore no disponible (rc=%ld)\n", n);
                  op_echo(err);
-                 sot_Reply(sot_MessageInfo_new(1, 0, 0, 0)); return; }
+                 sot_msg_init(&_m, 0);
+                 _m.label = 1;
+                 _m.len = 0;
+                 sot_msg_reply(&_m); return; }
     op_echo("[linux-bins] binarios Linux del binstore (coreutils por persona con prefijo <distro>-):\n");
     for (long i = 0; i < n; ++i)
         if (!name_has_suffix(names[i], ".exe") && !name_has_suffix(names[i], ".macho")) {
@@ -1533,7 +1618,10 @@ static void orch_handle_linux_bins(void)
             snprintf(line, sizeof(line), "  %s\n", names[i]);
             op_echo(line);
         }
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
 }
 
 /* ── UN .exe CONOCIDO Y REAL · whoami.exe de Windows 11 ───────────────────
@@ -1628,18 +1716,25 @@ static void orch_handle_dave_dotnet(void)
  * binstore byte por byte. */
 static void orch_handle_oci(void)
 {
+    sot_msg_t _m = {0};
     printf("[oci] handler START\n");
     const void *bb = NULL; unsigned long bbsz = 0; const char *bbsrc = "?";
     if (spawn_load_elf("oci-busybox", &bb, &bbsz, &bbsrc) != 0) {
         printf("[oci] 'oci-busybox' no esta en el binstore · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[oci] imagen: docker.io/library/alpine:3.20\n");
     printf("[oci]   config digest sha256:bf8527eb54c3…a731 · Cmd=[\"/bin/sh\"] · 1 capa\n");
     printf("[oci]   /bin/busybox de ESA capa · %lu bytes via %s · PIE musl\n",
            bbsz, bbsrc);
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
 
     vfs_set_profile(LUCAS_PROFILE_ALPINE);
     vfs_set_tier(0);
@@ -1669,15 +1764,22 @@ static void orch_handle_oci(void)
 
 static void orch_handle_dave(void)
 {
+    sot_msg_t _m = {0};
     printf("[dave] handler START\n");
     const void *pe = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("hello_syscall.exe", &pe, &sz, &src) != 0) {
         printf("[dave] 'hello_syscall.exe' no esta en el binstore · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[dave] hello_syscall.exe via %s · %lu bytes\n", src, sz);
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
 
     if (g_validate_used[0]) { printf("[dave] pool slot 0 ocupado · ABORT\n"); return; }
     dave_run("hello_syscall.exe", pe, sz, 0, "Hito 1a · el .exe imprime");
@@ -1983,15 +2085,22 @@ static void orch_handle_dave(void)
 
 static void orch_handle_glibcdyn(void)
 {
+    sot_msg_t _m = {0};
     printf("[glibcdyn] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("hello-glibc-dyn", &elf, &sz, &src) != 0) {
         printf("[glibcdyn] 'hello-glibc-dyn' not in binstore · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[glibcdyn] hello-glibc-dyn found via %s · %lu bytes\n", src, sz);
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
 
     vfs_set_profile(LUCAS_PROFILE_ALPINE);
     vfs_set_tier(0);
@@ -2097,15 +2206,22 @@ static int install_run(const char *binname, const char *const argv[], const char
 }
 static void orch_handle_install(void)
 {
+    sot_msg_t _m = {0};
     printf("[install] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("dpkg-deb", &elf, &sz, &src) != 0) {
         printf("[install] 'dpkg-deb' not in binstore · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[install] dpkg-deb found via %s · %lu bytes\n", src, sz);
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
 
     vfs_set_profile(LUCAS_PROFILE_ALPINE);
     vfs_set_tier(0);
@@ -2274,15 +2390,22 @@ extern void sotbox_spawn_set_envp_next(const char *const envp[]);
 extern const char *const EGRESS_PY_ENVP[];   /* defined just below (SSL_CERT_FILE etc.) */
 static void orch_handle_egress_install(void)
 {
+    sot_msg_t _m = {0};
     printf("[egress-install] handler START\n");
     g_egress_trusted_active = 1;  /* trusted egress · suppress anomaly EP (anti-deadlock) */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[egress-install] python3.12-static not found · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));   /* unblock sotShell · run below */
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);   /* unblock sotShell · run below */
     if (g_validate_used[0]) { printf("[egress-install] pool slot 0 busy · ABORT\n"); return; }
 
     /* The COMPLETE network install, ENTIRELY IN-PROCESS in real CPython — which
@@ -2381,15 +2504,22 @@ const char *const CANARY_PY_ENVP[] = {
 
 static void orch_handle_egress_python(void)
 {
+    sot_msg_t _m = {0};
     printf("[egress-python] handler START\n");
     g_egress_trusted_active = 1;  /* trusted egress · suppress anomaly EP (anti-deadlock) */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[egress-python] python3.12-static not found · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));   /* unblock sotShell · run below */
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);   /* unblock sotShell · run below */
     if (g_validate_used[0]) { printf("[egress-python] pool slot 0 busy · ABORT\n"); return; }
 
     /* python -c : fetch https://example.com in-process via the LOW-LEVEL socket+ssl
@@ -2437,14 +2567,21 @@ static void orch_handle_egress_python(void)
 static lucas_state_t s_churn_st;
 static void orch_handle_arena_churn(void)
 {
+    sot_msg_t _m = {0};
     printf("[arena-churn] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[arena-churn] python3.12-static not found · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
     if (g_validate_used[0]) { printf("[arena-churn] pool slot 0 busy · ABORT\n"); return; }
     static const char *const PYARGV[] = {
         "python3", "-c",
@@ -2489,15 +2626,22 @@ static void orch_handle_arena_churn(void)
 static lucas_state_t s_egress_pip_st;
 static void orch_handle_egress_pip(void)
 {
+    sot_msg_t _m = {0};
     printf("[egress-pip] handler START\n");
     g_egress_trusted_active = 1;  /* trusted egress · suppress anomaly EP (anti-deadlock) */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[egress-pip] python3.12-static not found · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));   /* unblock sotShell · run below */
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);   /* unblock sotShell · run below */
     if (g_validate_used[0]) { printf("[egress-pip] pool slot 0 busy · ABORT\n"); return; }
 
     /* pip's library entry returns an int for `install` but RAISES SystemExit for
@@ -2541,15 +2685,22 @@ static void orch_handle_egress_pip(void)
 static lucas_state_t s_py_e2e_st;
 static void orch_handle_py_e2e(void)
 {
+    sot_msg_t _m = {0};
     printf("[py-e2e] handler START\n");
     g_egress_trusted_active = 1;   /* trusted egress · suppress anomaly EP (anti-deadlock) */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[py-e2e] python3.12-static not found · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));   /* unblock sotShell · run below */
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);   /* unblock sotShell · run below */
     if (g_validate_used[0]) { printf("[py-e2e] pool slot 0 busy · ABORT\n"); return; }
 
     static const char *const PYARGV[] = {
@@ -2602,15 +2753,22 @@ static void orch_handle_py_e2e(void)
 static lucas_state_t s_egress_pipdeps_st;
 static void orch_handle_egress_pipdeps(void)
 {
+    sot_msg_t _m = {0};
     printf("[egress-pipdeps] handler START\n");
     g_egress_trusted_active = 1;   /* trusted egress · suppress anomaly EP (anti-deadlock) */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[egress-pipdeps] python3.12-static not found · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));   /* unblock sotShell · run below */
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);   /* unblock sotShell · run below */
     if (g_validate_used[0]) { printf("[egress-pipdeps] pool slot 0 busy · ABORT\n"); return; }
 
     static const char *const PYARGV[] = {
@@ -2659,15 +2817,22 @@ static void orch_handle_egress_pipdeps(void)
 static lucas_state_t s_egress_pipbuild_st;
 static void orch_handle_egress_pip_build(void)
 {
+    sot_msg_t _m = {0};
     printf("[egress-pipbuild] handler START\n");
     g_egress_trusted_active = 1;   /* trusted egress · suppress anomaly EP (anti-deadlock) */
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("python3.12-static", &elf, &sz, &src) != 0) {
         printf("[egress-pipbuild] python3.12-static not found · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));   /* unblock sotShell · run below */
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);   /* unblock sotShell · run below */
     if (g_validate_used[0]) { printf("[egress-pipbuild] pool slot 0 busy · ABORT\n"); return; }
 
     static const char *const PYARGV[] = {
@@ -2771,11 +2936,15 @@ static void orch_handle_egress_pip_build(void)
  * No /dev/fb0 here — the wl_shm commit IS the present. */
 static void orch_handle_doomwl(void)
 {
+    sot_msg_t _m = {0};
     printf("[doom-wl] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("doomwl.bin", &elf, &sz, &src) != 0) {
         printf("[doom-wl] doomwl.bin not found in binstore/sotfs/CPIO · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[doom-wl] doomwl.bin found via %s · %lu bytes\n", src, sz);
@@ -2783,7 +2952,10 @@ static void orch_handle_doomwl(void)
     int p = 0;                       /* same pool slot as doom (never concurrent) */
     if (g_validate_used[p]) {
         printf("[doom-wl] pool slot 0 busy · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
 
@@ -2797,14 +2969,20 @@ static void orch_handle_doomwl(void)
                                /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) {
         printf("[doom-wl] sotbox_spawn_into rc=%d · ABORT\n", rc);
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     g_validate_used[p] = true;
     printf("[doom-wl] spawned doomwl.bin · slot=%d pid=%d\n",
            g_validate_st[p].slot_index, g_validate_st[p].synthetic_pid);
 
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
 
     orch_fault_loop(orch_get_fault_ep());
     printf("[doom-wl] handler DONE alive=%d\n", sotbox_alive_count());
@@ -2819,11 +2997,15 @@ static void orch_handle_doomwl(void)
  * first wall GTK hits on a desktop-less seL4 host. */
 static void orch_handle_gtkspike(void)
 {
+    sot_msg_t _m = {0};
     printf("[gtk-wl] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("gtkspike.bin", &elf, &sz, &src) != 0) {
         printf("[gtk-wl] gtkspike.bin not found in binstore/sotfs/CPIO · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[gtk-wl] gtkspike.bin found via %s · %lu bytes\n", src, sz);
@@ -2831,7 +3013,10 @@ static void orch_handle_gtkspike(void)
     int p = 0;
     if (g_validate_used[p]) {
         printf("[gtk-wl] pool slot 0 busy · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
 
@@ -2847,14 +3032,20 @@ static void orch_handle_gtkspike(void)
                                /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) {
         printf("[gtk-wl] sotbox_spawn_into rc=%d · ABORT\n", rc);
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     g_validate_used[p] = true;
     printf("[gtk-wl] spawned gtkspike.bin · slot=%d pid=%d\n",
            g_validate_st[p].slot_index, g_validate_st[p].synthetic_pid);
 
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
 
     orch_fault_loop(orch_get_fault_ep());
     printf("[gtk-wl] handler DONE alive=%d\n", sotbox_alive_count());
@@ -2868,11 +3059,15 @@ static void orch_handle_gtkspike(void)
  * supplies the full GTK environment (our fixtures set it in their own main). */
 static void orch_handle_gtk3demo(void)
 {
+    sot_msg_t _m = {0};
     printf("[gtk3-demo] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("gtk3-demo.bin", &elf, &sz, &src) != 0) {
         printf("[gtk3-demo] gtk3-demo.bin not found in binstore/sotfs/CPIO · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[gtk3-demo] gtk3-demo.bin found via %s · %lu bytes\n", src, sz);
@@ -2880,7 +3075,10 @@ static void orch_handle_gtk3demo(void)
     int p = 0;
     if (g_validate_used[p]) {
         printf("[gtk3-demo] pool slot 0 busy · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
 
@@ -2915,14 +3113,20 @@ static void orch_handle_gtk3demo(void)
                                /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) {
         printf("[gtk3-demo] sotbox_spawn_into rc=%d · ABORT\n", rc);
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     g_validate_used[p] = true;
     printf("[gtk3-demo] spawned gtk3-demo.bin · slot=%d pid=%d\n",
            g_validate_st[p].slot_index, g_validate_st[p].synthetic_pid);
 
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
 
     orch_fault_loop(orch_get_fault_ep());
     printf("[gtk3-demo] handler DONE alive=%d\n", sotbox_alive_count());
@@ -2937,11 +3141,15 @@ static void orch_handle_gtk3demo(void)
  * the FULL widget set rasterizes over wl_shm, not just the demo-browser window. */
 static void orch_handle_widgetfactory(void)
 {
+    sot_msg_t _m = {0};
     printf("[widget-factory] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("widget-factory.bin", &elf, &sz, &src) != 0) {
         printf("[widget-factory] widget-factory.bin not found in binstore/sotfs/CPIO · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[widget-factory] widget-factory.bin found via %s · %lu bytes\n", src, sz);
@@ -2949,7 +3157,10 @@ static void orch_handle_widgetfactory(void)
     int p = 0;
     if (g_validate_used[p]) {
         printf("[widget-factory] pool slot 0 busy · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
 
@@ -2984,14 +3195,20 @@ static void orch_handle_widgetfactory(void)
                                /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) {
         printf("[widget-factory] sotbox_spawn_into rc=%d · ABORT\n", rc);
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     g_validate_used[p] = true;
     printf("[widget-factory] spawned widget-factory.bin · slot=%d pid=%d\n",
            g_validate_st[p].slot_index, g_validate_st[p].synthetic_pid);
 
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
 
     /* widget-factory is an UNMODIFIED forever-running GUI app — like gtk3-demo it
      * renders its window then blocks on the wl_display fd.  It is the TERMINAL GUI
@@ -3010,11 +3227,15 @@ static void orch_handle_widgetfactory(void)
  * reservations — the de-risk step before the Wine loader/wineserver swamp. */
 static void orch_handle_mapfixed(void)
 {
+    sot_msg_t _m = {0};
     printf("[mapfixed] handler START\n");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("mapfixed.bin", &elf, &sz, &src) != 0) {
         printf("[mapfixed] mapfixed.bin not found in binstore/sotfs/CPIO · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[mapfixed] mapfixed.bin found via %s · %lu bytes\n", src, sz);
@@ -3022,7 +3243,10 @@ static void orch_handle_mapfixed(void)
     int p = 0;
     if (g_validate_used[p]) {
         printf("[mapfixed] pool slot 0 busy · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
 
@@ -3036,14 +3260,20 @@ static void orch_handle_mapfixed(void)
                                /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) {
         printf("[mapfixed] sotbox_spawn_into rc=%d · ABORT\n", rc);
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     g_validate_used[p] = true;
     printf("[mapfixed] spawned mapfixed.bin · slot=%d pid=%d\n",
            g_validate_st[p].slot_index, g_validate_st[p].synthetic_pid);
 
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
 
     orch_fault_loop(orch_get_fault_ep());
     printf("[mapfixed] handler DONE alive=%d\n", sotbox_alive_count());
@@ -3059,11 +3289,15 @@ static void orch_handle_mapfixed(void)
 int g_wine_pe = 0;   /* Wine PE selector · 0=M1 CRT-less · 1=M2 real-CRT · 2=GUI */
 static void orch_handle_wine(int baked)
 {
+    sot_msg_t _m = {0};
     printf("[wine] handler START%s\n", baked ? " · BAKED PREFIX MODE (Track M1 · PE execution · wineboot SKIPPED)" : "");
     const void *elf = NULL; unsigned long sz = 0; const char *src = "?";
     if (spawn_load_elf("wine", &elf, &sz, &src) != 0) {
         printf("[wine] `wine` loader not found in binstore · run tools/wine-stage.sh + rebuild · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     printf("[wine] wine loader found via %s · %lu bytes\n", src, sz);
@@ -3071,7 +3305,10 @@ static void orch_handle_wine(int baked)
     int p = 0;
     if (g_validate_used[p]) {
         printf("[wine] pool slot 0 busy · ABORT\n");
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
 
@@ -3168,7 +3405,10 @@ static void orch_handle_wine(int baked)
                                /*initial_tier=*/0, /*pledge=*/0, /*trusted=*/true);
     if (rc != 0) {
         printf("[wine] sotbox_spawn_into rc=%d · ABORT\n", rc);
-        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 1;
+        _m.len = 0;
+        sot_msg_reply(&_m);
         return;
     }
     g_validate_used[p] = true;
@@ -3176,7 +3416,10 @@ static void orch_handle_wine(int baked)
            g_validate_st[p].slot_index, g_validate_st[p].synthetic_pid,
            baked ? "PRE-BAKED (wineboot skipped · Track M1)" : "fresh (real wineboot path)");
 
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_init(&_m, 0);
+    _m.label = 0;
+    _m.len = 0;
+    sot_msg_reply(&_m);
 
     /* The wine LOADER owns this session.  It runs the PE and exits; wineserver
      * is a daemon and parks in epoll forever, so alive_count never reaches 0 on

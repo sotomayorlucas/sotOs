@@ -49,6 +49,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 
 #include <sotinit/unit.h>
 #include <orch/proto.h>
@@ -81,6 +82,7 @@ const char *sotinit_sotfs_paths[] = {
  * from launcher.c without duplicating the marshalling code · same EP, same
  * wire format, just different invocation point. */
 int sotinit_f_persist_stat_ipc(const char *path) {
+    sot_msg_t _m = {0};
     sot_cap_t ep = (sot_cap_t)sotos_audit_get_ep();
     if (ep == 0) return -1;
 
@@ -91,14 +93,17 @@ int sotinit_f_persist_stat_ipc(const char *path) {
     for (int i = 0; i < 16; i++) {
         uint64_t w = 0;
         memcpy(&w, &buf[i * 8], sizeof(w));
-        sot_SetMR(i, w);
+        sot_msg_init(&_m, 0);
+        sot_msg_set(&_m, i, (uint64_t)(w));
     }
 
-    sot_Call(ep, sot_MessageInfo_new(ORCH_OP_F_PERSIST_STAT, 0, 0, 16));
+    _m.label = ORCH_OP_F_PERSIST_STAT;
+    _m.len = 16;
+    sot_msg_call(ep, &_m);
 
-    int32_t result = (int32_t)(int64_t)sot_GetMR(0);
+    int32_t result = (int32_t)(int64_t)sot_msg_get(&_m, 0);
     if (result != 0) return 0;       /* not found · benign · no tag */
-    return (int)sot_GetMR(1);       /* functor_persistence byte */
+    return (int)sot_msg_get(&_m, 1);       /* functor_persistence byte */
 }
 
 int sotinit_sotfs_scan(void) {

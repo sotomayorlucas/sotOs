@@ -11,6 +11,7 @@
  */
 
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <sotnet/dns.h>
 #include <orch/proto.h>
 #include <string.h>
@@ -35,6 +36,7 @@ extern sot_cap_t orch_get_anomaly_ep(void);
  * Total = 10 words.  Same weak/strong pattern as sotfs_graph_curvature_anomaly_notify. */
 void sotnet_dns_anomaly_notify(uint32_t pid, const char *domain, uint32_t ip_be)
 {
+    sot_msg_t _m = {0};
     sot_cap_t ep = orch_get_anomaly_ep();
     if (ep == 0) return;
     /* Pack first 56 bytes of domain into MR(3..9) (7 words · 56 bytes). */
@@ -44,13 +46,14 @@ void sotnet_dns_anomaly_notify(uint32_t pid, const char *domain, uint32_t ip_be)
         size_t n = strnlen(domain, sizeof(buf) - 1);
         memcpy(buf, domain, n);
     }
-    sot_SetMR(0, (sot_word_t)pid);
-    sot_SetMR(1, ANOMALY_EV_DNS_HIT);
-    sot_SetMR(2, (sot_word_t)ip_be);
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)pid));
+    sot_msg_set(&_m, 1, (uint64_t)(ANOMALY_EV_DNS_HIT));
+    sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)ip_be));
     for (int i = 0; i < 7; ++i) {
         sot_word_t w = 0;
         memcpy(&w, buf + i * 8, 8);
-        sot_SetMR(3 + i, w);
+        sot_msg_set(&_m, 3 + i, (uint64_t)(w));
     }
     /* DNS_HIT is audit-only ("auditing only" · best-effort) and is emitted from
      * the data-path UDP:53 interceptor (lucas_sys_sendto).  Use NBSend, NOT Call:
@@ -89,5 +92,7 @@ void sotnet_dns_anomaly_notify(uint32_t pid, const char *domain, uint32_t ip_be)
      * que importa. Lo que lo justificaria: que la perdida de envios
      * espaciados se sostenga sobre una muestra mas grande, o una caida en el
      * camino de datos. Ninguna de las dos se vio. */
-    sot_NBSend(ep, sot_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 10));
+    _m.label = ORCH_OP_ANOMALY_EVENT;
+    _m.len = 10;
+    sot_msg_nbsend(ep, &_m);
 }

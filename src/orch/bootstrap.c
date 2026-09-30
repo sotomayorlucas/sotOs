@@ -57,6 +57,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <sotutils/process.h>           /* SOTUTILS_CNODE_SLOT */
 #include <allocman/allocman.h>
 #include <allocman/bootstrap.h>
@@ -117,6 +118,7 @@ static int       g_time_push_left  = 0;
 
 static void orch_synth_time_push_once(const char *why)
 {
+    sot_msg_t _m = {0};
     int64_t  wsec = 0, wnsec = 0;
     uint64_t hz = 0; const char *hsrc = 0;
     lucas_now_realtime(&wsec, &wnsec);
@@ -129,11 +131,13 @@ static void orch_synth_time_push_once(const char *why)
         g_time_push_left = 0;                 /* no rate · retrying cannot help */
         return;
     }
-    sot_SetMR(0, (sot_word_t)wsec);
-    sot_SetMR(1, (sot_word_t)tsc);
-    sot_SetMR(2, (sot_word_t)hz);
-    sot_NBSend(g_time_push_ep,
-                sot_MessageInfo_new(ORCH_OP_TIME_PUSH, 0, 0, ORCH_TIME_WORDS));
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)wsec));
+    sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)tsc));
+    sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)hz));
+    _m.label = ORCH_OP_TIME_PUSH;
+    _m.len = ORCH_TIME_WORDS;
+    sot_msg_nbsend(g_time_push_ep, &_m);
     /* Deliberately NOT logged as "pushed": NBSend cannot tell us whether anyone
      * received it, and claiming delivery it cannot observe is what made the
      * first version look healthy while the Date stayed frozen. net-synth logs
@@ -166,6 +170,7 @@ void orch_synth_time_push_retry(void)
 
 int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
 {
+    sot_msg_t _m = {0};
     /* Los untyped de DISPOSITIVO (MMIO de PCI, TPM) no son RAM: cuentan como
      * espacio de direcciones fisico, no como memoria disponible. */
     g_ram_total_bytes = 0;
@@ -655,10 +660,12 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                 for (int i = 0; i < ORCH_ENTROPY_WORDS; ++i) {
                     sot_word_t w;
                     __builtin_memcpy(&w, eseed + (size_t)i * sizeof(w), sizeof(w));
-                    sot_SetMR(i, w);
+                    sot_msg_init(&_m, 0);
+                    sot_msg_set(&_m, i, (uint64_t)(w));
                 }
-                sot_NBSend(sep, sot_MessageInfo_new(ORCH_OP_ENTROPY_PUSH,
-                                                      0, 0, ORCH_ENTROPY_WORDS));
+                _m.label = ORCH_OP_ENTROPY_PUSH;
+                _m.len = ORCH_ENTROPY_WORDS;
+                sot_msg_nbsend(sep, &_m);
                 printf("[orch] entropy pushed to net-synth · %zu bytes\n",
                        sizeof(eseed));
             } else {

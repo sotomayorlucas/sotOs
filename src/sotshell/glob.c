@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* Wildcard matching and one-directory expansion into caller-owned storage.
  * Only the final path component is matched. Relative patterns scan /tmp. */
 #include "glob.h"
@@ -60,27 +61,31 @@ split_dir_pattern(
 static orch_sotfs_ls_reply_t
 sotfs_ls_dir(sot_cap_t orch_ep, const char *path)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path, ORCH_SOTFS_PATH_MAX - 1);
 
 	size_t nwords = sizeof(req) / sizeof(sot_word_t);
 	sot_word_t *src = (sot_word_t *)&req;
+	sot_msg_init(&_m, 0);
 	for (size_t i = 0; i < nwords; ++i)
-		sot_SetMR(i, src[i]);
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_SOTFS_LS, 0, 0, nwords);
-	info = sot_Call(orch_ep, info);
+		sot_msg_set(&_m, i, (uint64_t)(src[i]));
+	_m.label = ORCH_OP_SOTFS_LS;
+	_m.len = nwords;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
 
 	orch_sotfs_ls_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t rlen = sot_MessageInfo_get_length(info);
+	size_t rlen = _len_info;
 	size_t rnwords = sizeof(reply) / sizeof(sot_word_t);
 	if (rlen > rnwords)
 		rlen = rnwords;
 	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
-		dst[i] = sot_GetMR(i);
+		dst[i] = sot_msg_get(&_m, i);
 	return reply;
 }
 

@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 
 #define SOTUTILS_INITIAL_EP_SLOT 1
 
@@ -68,6 +69,8 @@ static size_t emit_global(size_t mr, uint32_t registry, const struct wl_global *
 
 int main(int argc, char *argv[])
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
     sot_cap_t listen_ep = SOTUTILS_INITIAL_EP_SLOT;
     if (argc > 1 && argv[1]) {
         sot_cap_t slot = (sot_cap_t)atol(argv[1]);
@@ -80,33 +83,40 @@ int main(int argc, char *argv[])
     uint32_t serial = 0;   /* monotonic · wl_callback.done serial source */
 
     while (1) {
-        sot_MessageInfo_t info = sot_Recv(listen_ep, NULL);
-        sot_word_t len = sot_MessageInfo_get_length(info);
+        sot_msg_recv(listen_ep, &_m);
+        _lbl_info = _m.label; _len_info = _m.len;
+        sot_word_t len = _len_info;
 
         if (len < 2) {   /* min valid request = object id + header word */
             printf("[wl-canary] short frame len=%lu · status EPROTO\n",
                    (unsigned long)len);
-            sot_Reply(sot_MessageInfo_new(71, 0, 0, 0));   /* EPROTO */
+            sot_msg_init(&_m, 0);
+            _m.label = 71;
+            _m.len = 0;
+            sot_msg_reply(&_m);   /* EPROTO */
             continue;
         }
 
-        uint32_t obj    = (uint32_t)sot_GetMR(0);
-        uint32_t hdr1   = (uint32_t)sot_GetMR(1);
+        uint32_t obj    = (uint32_t)sot_msg_get(&_m, 0);
+        uint32_t hdr1   = (uint32_t)sot_msg_get(&_m, 1);
         uint16_t opcode = (uint16_t)(hdr1 & 0xFFFF);
         uint16_t size   = (uint16_t)(hdr1 >> 16);
-        uint32_t arg2   = (uint32_t)sot_GetMR(2);   /* sync/get_registry: new_id · bind: name */
+        uint32_t arg2   = (uint32_t)sot_msg_get(&_m, 2);   /* sync/get_registry: new_id · bind: name */
 
         if (obj == 1 && opcode == 0) {        /* wl_display.sync(new_id) */
             uint32_t s = ++serial;
-            sot_SetMR(0, (sot_word_t)arg2);                /* wl_callback.done on new_id */
-            sot_SetMR(1, ((sot_word_t)12 << 16) | 0);
-            sot_SetMR(2, (sot_word_t)s);
-            sot_SetMR(3, (sot_word_t)1);                   /* wl_display.delete_id(new_id) */
-            sot_SetMR(4, ((sot_word_t)12 << 16) | 1);
-            sot_SetMR(5, (sot_word_t)arg2);
+            sot_msg_init(&_m, 0);
+            sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)arg2));                /* wl_callback.done on new_id */
+            sot_msg_set(&_m, 1, (uint64_t)(((sot_word_t)12 << 16) | 0));
+            sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)s));
+            sot_msg_set(&_m, 3, (uint64_t)((sot_word_t)1));                   /* wl_display.delete_id(new_id) */
+            sot_msg_set(&_m, 4, (uint64_t)(((sot_word_t)12 << 16) | 1));
+            sot_msg_set(&_m, 5, (uint64_t)((sot_word_t)arg2));
             printf("[wl-canary] sync obj=%u new_id=%u · done serial=%u + delete_id\n",
                    obj, arg2, s);
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 6));
+            _m.label = 0;
+            _m.len = 6;
+            sot_msg_reply(&_m);
             continue;
         }
 
@@ -118,7 +128,10 @@ int main(int argc, char *argv[])
                 mr = emit_global(mr, registry, &GLOBALS[i]);
             printf("[wl-canary] get_registry registry=%u · %u globals, %zu words\n",
                    registry, (unsigned)N_GLOBALS, mr);
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, mr));
+            sot_msg_init(&_m, 0);
+            _m.label = 0;
+            _m.len = mr;
+            sot_msg_reply(&_m);
             continue;
         }
 
@@ -130,25 +143,34 @@ int main(int argc, char *argv[])
                 if (len < 4) {
                     printf("[wl-canary] bind short frame len=%lu · status EPROTO\n",
                            (unsigned long)len);
-                    sot_Reply(sot_MessageInfo_new(71, 0, 0, 0));
+                    sot_msg_init(&_m, 0);
+                    _m.label = 71;
+                    _m.len = 0;
+                    sot_msg_reply(&_m);
                     continue;
                 }
-                uint32_t slen = (uint32_t)sot_GetMR(3);
+                uint32_t slen = (uint32_t)sot_msg_get(&_m, 3);
                 uint32_t nstr = ((slen + 3u) & ~3u) / 4;
                 if (slen > 64 || len < (sot_word_t)(4 + nstr + 2)) {
                     printf("[wl-canary] bind name=%u bad iface len=%u (frame %lu words) · status EINVAL\n",
                            name, slen, (unsigned long)len);
-                    sot_Reply(sot_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */
+                    sot_msg_init(&_m, 0);
+                    _m.label = 22;
+                    _m.len = 0;
+                    sot_msg_reply(&_m);   /* EINVAL */
                     continue;
                 }
-                uint32_t version = (uint32_t)sot_GetMR(4 + nstr);
-                uint32_t bound   = (uint32_t)sot_GetMR(4 + nstr + 1);
+                uint32_t version = (uint32_t)sot_msg_get(&_m, 4 + nstr);
+                uint32_t bound   = (uint32_t)sot_msg_get(&_m, 4 + nstr + 1);
                 const struct wl_global *g = 0;
                 for (size_t i = 0; i < N_GLOBALS; ++i)
                     if (GLOBALS[i].name == name) g = &GLOBALS[i];
                 if (!g) {
                     printf("[wl-canary] bind name=%u UNKNOWN · status EINVAL\n", name);
-                    sot_Reply(sot_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */
+                    sot_msg_init(&_m, 0);
+                    _m.label = 22;
+                    _m.len = 0;
+                    sot_msg_reply(&_m);   /* EINVAL */
                     continue;
                 }
                 enum wl_otype t = (name==1) ? WL_COMPOSITOR_OBJ
@@ -160,13 +182,19 @@ int main(int argc, char *argv[])
                        name, g->iface, version, bound);
                 /* Capture-request handling for sotos_capture (name=3) is a LATER task.
                  * For now all binds ack with an empty reply. */
-                sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+                sot_msg_init(&_m, 0);
+                _m.label = 0;
+                _m.len = 0;
+                sot_msg_reply(&_m);
                 continue;
             }
         }
 
         printf("[wl-canary] unhandled obj=%u op=%u size=%u · status EPROTO\n",
                obj, opcode, size);
-        sot_Reply(sot_MessageInfo_new(71, 0, 0, 0));   /* EPROTO */
+        sot_msg_init(&_m, 0);
+        _m.label = 71;
+        _m.len = 0;
+        sot_msg_reply(&_m);   /* EPROTO */
     }
 }

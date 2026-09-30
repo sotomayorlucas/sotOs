@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* Native operator observe commands; request/reply contracts stay local. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,19 +89,23 @@ anomaly_kind_label(uint16_t kind)
 static int
 cmd_anomaly_log(sot_cap_t orch_ep)
 {
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_QUERY_ANOMALY_LOG, 0, 0, 0);
-	info = sot_Call(orch_ep, info);
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_QUERY_ANOMALY_LOG;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
 
 	orch_anomaly_log_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t rlen = sot_MessageInfo_get_length(info);
+	size_t rlen = _len_info;
 	size_t rnwords = sizeof(reply) / sizeof(sot_word_t);
 	if (rlen > rnwords)
 		rlen = rnwords;
 	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
-		dst[i] = sot_GetMR(i);
+		dst[i] = sot_msg_get(&_m, i);
 
 	printf("sotos> anomaly-log · %u recent event%s\n",
 	    reply.count,
@@ -141,10 +146,13 @@ static int g_sottrace_json_on;
 static void
 sottrace_push_mask(sot_cap_t orch_ep)
 {
-	sot_SetMR(0,
-	    (sot_word_t)((g_sottrace_live_on ? 1u : 0u) |
-		(g_sottrace_json_on ? TRACE_LIVE_JSON_BIT : 0u)));
-	sot_Call(orch_ep, sot_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
+    sot_msg_t _m = {0};
+	sot_msg_init(&_m, 0);
+	sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)((g_sottrace_live_on ? 1u : 0u) |
+		(g_sottrace_json_on ? TRACE_LIVE_JSON_BIT : 0u))));
+	_m.label = ORCH_OP_TRACE_LIVE;
+	_m.len = 1;
+	sot_msg_call(orch_ep, &_m);
 }
 
 static int
@@ -178,6 +186,8 @@ cmd_sottrace_json(sot_cap_t orch_ep, int on)
 static int
 cmd_watch(sot_cap_t orch_ep)
 {
+    sot_msg_t _m = {0};
+	sot_msg_init(&_m, 0);
 	/* Enable live drain and framebuffer output; leave quiet (bit 2) off.
 	 * Suppressing serial traffic previously stalled inbound SSH under KVM:
 	 * UART writes gave the QEMU I/O thread opportunities to service packets.
@@ -185,10 +195,11 @@ cmd_watch(sot_cap_t orch_ep)
 	/* bit3 keeps a serial operator's live feed on COM1. COM2 presence also
 	 * selects operator boot, including run-demo's null auxiliary UART; using
 	 * its default trace sink here would discard the monitor's live events. */
-	sot_SetMR(0,
-	    (sot_word_t)(3u | (sotshell_console_keyboard_active() ? 0u : 8u) |
-		(g_sottrace_json_on ? TRACE_LIVE_JSON_BIT : 0u)));
-	sot_Call(orch_ep, sot_MessageInfo_new(ORCH_OP_TRACE_LIVE, 0, 0, 1));
+	sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)(3u | (sotshell_console_keyboard_active() ? 0u : 8u) |
+		(g_sottrace_json_on ? TRACE_LIVE_JSON_BIT : 0u))));
+	_m.label = ORCH_OP_TRACE_LIVE;
+	_m.len = 1;
+	sot_msg_call(orch_ep, &_m);
 	printf("\033[2J\033[H");
 	printf(
 	    "================================================================\n");
@@ -221,20 +232,23 @@ static int
 sottrace_payload_stream(
     sot_cap_t orch_ep, uint16_t conn_id, uint32_t dir_bit, const char *label)
 {
+    sot_msg_t _m = {0};
 	uint32_t offset = 0, total = 0, dropped = 0;
 	int found = 0;
 	printf("[payload] %s conn=%u\n", label, conn_id);
 	for (;;) {
-		sot_SetMR(0, conn_id);
-		sot_SetMR(1, offset | dir_bit);
-		sot_Call(orch_ep,
-		    sot_MessageInfo_new(ORCH_OP_QUERY_TRACE_PAYLOAD, 0, 0, 2));
+		sot_msg_init(&_m, 0);
+		sot_msg_set(&_m, 0, (uint64_t)(conn_id));
+		sot_msg_set(&_m, 1, (uint64_t)(offset | dir_bit));
+		_m.label = ORCH_OP_QUERY_TRACE_PAYLOAD;
+		_m.len = 2;
+		sot_msg_call(orch_ep, &_m);
 		orch_trace_payload_reply_t pr;
 		memset(&pr, 0, sizeof(pr));
 		size_t nw = sizeof(pr) / sizeof(sot_word_t);
 		sot_word_t *d = (sot_word_t *)&pr;
 		for (size_t i = 0; i < nw; ++i)
-			d[i] = sot_GetMR(i);
+			d[i] = sot_msg_get(&_m, i);
 		found = pr.found;
 		total = pr.total_len;
 		dropped = pr.dropped;
@@ -277,19 +291,22 @@ cmd_sottrace_payload(sot_cap_t orch_ep, uint16_t conn_id)
 static int
 cmd_sottrace_graph(sot_cap_t orch_ep)
 {
+    sot_msg_t _m = {0};
 	uint32_t offset = 0, total = 0;
 	printf("[graph] BEGIN\n");
 	for (;;) {
-		sot_SetMR(0, 0);
-		sot_SetMR(1, offset);
-		sot_Call(orch_ep,
-		    sot_MessageInfo_new(ORCH_OP_QUERY_TRACE_GRAPH, 0, 0, 2));
+		sot_msg_init(&_m, 0);
+		sot_msg_set(&_m, 0, (uint64_t)(0));
+		sot_msg_set(&_m, 1, (uint64_t)(offset));
+		_m.label = ORCH_OP_QUERY_TRACE_GRAPH;
+		_m.len = 2;
+		sot_msg_call(orch_ep, &_m);
 		orch_trace_payload_reply_t gr;
 		memset(&gr, 0, sizeof(gr));
 		size_t nw = sizeof(gr) / sizeof(sot_word_t);
 		sot_word_t *d = (sot_word_t *)&gr;
 		for (size_t i = 0; i < nw; ++i)
-			d[i] = sot_GetMR(i);
+			d[i] = sot_msg_get(&_m, i);
 		total = gr.total_len;
 		if (gr.page_len == 0)
 			break;
@@ -307,19 +324,23 @@ cmd_sottrace_graph(sot_cap_t orch_ep)
 static int
 cmd_sottrace(sot_cap_t orch_ep)
 {
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_QUERY_TRACE_RING, 0, 0, 0);
-	info = sot_Call(orch_ep, info);
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_QUERY_TRACE_RING;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
 
 	orch_trace_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t rlen = sot_MessageInfo_get_length(info);
+	size_t rlen = _len_info;
 	size_t rnwords = sizeof(reply) / sizeof(sot_word_t);
 	if (rlen > rnwords)
 		rlen = rnwords;
 	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
-		dst[i] = sot_GetMR(i);
+		dst[i] = sot_msg_get(&_m, i);
 
 	uint32_t n = reply.count;
 	if (n > ORCH_TRACE_REPLY_MAX)
@@ -450,19 +471,23 @@ incident_verdict(int sev)
 static int
 cmd_incident(sot_cap_t orch_ep)
 {
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_QUERY_ANOMALY_LOG, 0, 0, 0);
-	info = sot_Call(orch_ep, info);
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_QUERY_ANOMALY_LOG;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
 
 	orch_anomaly_log_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t rlen = sot_MessageInfo_get_length(info);
+	size_t rlen = _len_info;
 	size_t rnwords = sizeof(reply) / sizeof(sot_word_t);
 	if (rlen > rnwords)
 		rlen = rnwords;
 	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
-		dst[i] = sot_GetMR(i);
+		dst[i] = sot_msg_get(&_m, i);
 
 	printf("\n═══ INCIDENT SUMMARY ═══\n");
 	uint32_t n = reply.count;
@@ -520,6 +545,8 @@ cmd_incident(sot_cap_t orch_ep)
 static int
 cmd_dump_heap(sot_cap_t orch_ep, int pid, const char *out_path)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_dinfo = 0, _len_dinfo = 0;
 	if (pid <= 0 || !out_path || !*out_path) {
 		printf("usage: dump-heap <pid> <out_path>\n");
 		return -1;
@@ -531,21 +558,23 @@ cmd_dump_heap(sot_cap_t orch_ep, int pid, const char *out_path)
 
 	size_t dnwords = sizeof(msg) / sizeof(sot_word_t);
 	sot_word_t *dsrc = (sot_word_t *)&msg;
+	sot_msg_init(&_m, 0);
 	for (size_t i = 0; i < dnwords; ++i)
-		sot_SetMR(i, dsrc[i]);
-	sot_MessageInfo_t dinfo =
-	    sot_MessageInfo_new(ORCH_OP_DUMP_HEAP, 0, 0, dnwords);
-	dinfo = sot_Call(orch_ep, dinfo);
+		sot_msg_set(&_m, i, (uint64_t)(dsrc[i]));
+	_m.label = ORCH_OP_DUMP_HEAP;
+	_m.len = dnwords;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_dinfo = _m.label; _len_dinfo = _m.len;
 
 	orch_dump_heap_reply_t dreply;
 	memset(&dreply, 0, sizeof(dreply));
-	size_t drlen = sot_MessageInfo_get_length(dinfo);
+	size_t drlen = _len_dinfo;
 	size_t drnwords = sizeof(dreply) / sizeof(sot_word_t);
 	if (drlen > drnwords)
 		drlen = drnwords;
 	sot_word_t *ddst = (sot_word_t *)&dreply;
 	for (size_t i = 0; i < drlen; ++i)
-		ddst[i] = sot_GetMR(i);
+		ddst[i] = sot_msg_get(&_m, i);
 
 	if (dreply.bytes_dumped < 0) {
 		printf("[dump-heap] FAIL pid=%d rc=%ld (brk=[0x%lx,0x%lx))\n",
@@ -567,19 +596,23 @@ cmd_dump_heap(sot_cap_t orch_ep, int pid, const char *out_path)
 static int
 cmd_tpm_pcrs(sot_cap_t orch_ep)
 {
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_TPM_PCRS, 0, 0, 0);
-	info = sot_Call(orch_ep, info);
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_TPM_PCRS;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
 
 	orch_tpm_pcrs_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t rlen = sot_MessageInfo_get_length(info);
+	size_t rlen = _len_info;
 	size_t rnwords = sizeof(reply) / sizeof(sot_word_t);
 	if (rlen > rnwords)
 		rlen = rnwords;
 	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
-		dst[i] = sot_GetMR(i);
+		dst[i] = sot_msg_get(&_m, i);
 
 	if (!reply.available) {
 		printf(
@@ -614,6 +647,8 @@ hex_nibble(char c)
 static int
 cmd_tpm_quote(sot_cap_t orch_ep, const char *nonce_hex)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
 	/* Default nonce when caller passes NULL or empty string. */
 	if (!nonce_hex || !*nonce_hex) {
 		nonce_hex = "deadbeef";
@@ -648,28 +683,31 @@ cmd_tpm_quote(sot_cap_t orch_ep, const char *nonce_hex)
 		nonce[i] = (uint8_t)((hi << 4) | lo);
 	}
 
+	sot_msg_init(&_m, 0);
+
 	/* Pack nonce_len in MR(0), then nonce bytes 8/word starting at MR(1). */
-	sot_SetMR(0, (sot_word_t)nbytes);
+	sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)nbytes));
 	size_t nonce_words = (nbytes + 7) / 8;
 	for (size_t i = 0; i < nonce_words; ++i) {
 		sot_word_t w = 0;
 		size_t chunk = (nbytes - i * 8 < 8) ? nbytes - i * 8 : 8;
 		memcpy(&w, nonce + i * 8, chunk);
-		sot_SetMR(1 + i, w);
+		sot_msg_set(&_m, 1 + i, (uint64_t)(w));
 	}
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_TPM_QUOTE, 0, 0, 1 + nonce_words);
-	info = sot_Call(orch_ep, info);
+	_m.label = ORCH_OP_TPM_QUOTE;
+	_m.len = 1 + nonce_words;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
 
 	orch_tpm_quote_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t rlen = sot_MessageInfo_get_length(info);
+	size_t rlen = _len_info;
 	size_t rnwords = sizeof(reply) / sizeof(sot_word_t);
 	if (rlen > rnwords)
 		rlen = rnwords;
 	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
-		dst[i] = sot_GetMR(i);
+		dst[i] = sot_msg_get(&_m, i);
 
 	if (!reply.available) {
 		printf(

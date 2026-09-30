@@ -17,35 +17,47 @@
 #include <sto/status.h>
 #include <sto/cap_ext.h>
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 static uint64_t call_op(sot_cap_t ep, uint64_t op,
                          uint64_t a0, uint64_t a1, uint64_t a2)
 {
-    sot_MessageInfo_t info = sot_MessageInfo_new(op, 0, 0, 3);
-    sot_SetMR(0, a0);
-    sot_SetMR(1, a1);
-    sot_SetMR(2, a2);
-    info = sot_Call(ep, info);
-    return sot_GetMR(0);
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)(a0));
+    sot_msg_set(&_m, 1, (uint64_t)(a1));
+    sot_msg_set(&_m, 2, (uint64_t)(a2));
+    _m.label = op;
+    _m.len = 3;
+    sot_msg_call(ep, &_m);
+    _lbl_info = _m.label; _len_info = _m.len;
+    return sot_msg_get(&_m, 0);
 }
 
 static void call_op2(sot_cap_t ep, uint64_t op,
                       uint64_t a0, uint64_t a1, uint64_t a2,
                       uint64_t *out0, uint64_t *out1)
 {
-    sot_MessageInfo_t info = sot_MessageInfo_new(op, 0, 0, 3);
-    sot_SetMR(0, a0);
-    sot_SetMR(1, a1);
-    sot_SetMR(2, a2);
-    info = sot_Call(ep, info);
-    *out0 = sot_GetMR(0);
-    *out1 = sot_GetMR(1);
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)(a0));
+    sot_msg_set(&_m, 1, (uint64_t)(a1));
+    sot_msg_set(&_m, 2, (uint64_t)(a2));
+    _m.label = op;
+    _m.len = 3;
+    sot_msg_call(ep, &_m);
+    _lbl_info = _m.label; _len_info = _m.len;
+    *out0 = sot_msg_get(&_m, 0);
+    *out1 = sot_msg_get(&_m, 1);
 }
 
 int main(int argc, char *argv[])
 {
+    sot_msg_t _m = {0};
     printf("[cap_revoke] starting\n");
 
     if (argc < 2) {
@@ -77,11 +89,11 @@ int main(int argc, char *argv[])
                (unsigned long)inv1);
         while (1) sot_Yield();
     }
-
-    /* Rollback (no reply) */
-    sot_MessageInfo_t info = sot_MessageInfo_new(STO_OP_ROLLBACK, 0, 0, 1);
-    sot_SetMR(0, tx);
-    sot_Send(session_ep, info);
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)(tx));
+    _m.label = STO_OP_ROLLBACK;
+    _m.len = 1;
+    sot_msg_send(session_ep, &_m);
 
     /* Now invoke must fail · cap was swept */
     uint64_t inv2 = call_op(session_ep, STO_OP_INVOKE, wid, 0, 0);

@@ -51,6 +51,7 @@ extern sot_cap_t orch_wayland_canary_ep(void);
 #include <sotfs/wal_ipc.h>
 
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <vka/vka.h>
 #include <vka/capops.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
@@ -1086,6 +1087,7 @@ static int64_t do_unix_recv(lucas_state_t *st, int ci, uint8_t server_end,
 /* Wake a sotbox parked in WAITING_FOR_UNIX on (chan_idx, reader_is_server_end).
  * Re-drains the ring into its stashed buffer and Sends the saved reply cap. */
 void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
+    sot_msg_t _m = {0};
     extern lucas_state_t *sotbox_get_slot(int idx);
     for (int i = 0; i < SOTBOX_MAX_SLOTS; ++i) {
         lucas_state_t *w = sotbox_get_slot(i);
@@ -1113,7 +1115,10 @@ void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
          * lucas_park_wake devuelve 0 y cae al camino de siempre. */
         if (!lucas_park_wake(w, LUCAS_PARK_UNIX)) {
             SOTOS_ASSERT_CAP_LIVE(w, w->waiting_reply_cap, "unix/wake reader Send");
-            sot_Send(w->waiting_reply_cap, sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_init(&_m, 0);
+            _m.label = 0;
+            _m.len = 0;
+            sot_msg_send(w->waiting_reply_cap, &_m);
             sotbox_drop_waiting_reply_cap(w);
         }
         w->waiting_unix_chan1    = 0;
@@ -1228,6 +1233,7 @@ static int64_t do_unix_accept(lucas_state_t *st, int listen_fd,
 
 /* Wake the listener owner if it is parked in accept (called from connect). */
 void lucas_unix_accept_wake(int listener_idx) {
+    sot_msg_t _m = {0};
     extern lucas_state_t *sotbox_get_slot(int idx);
     if (listener_idx < 0 || listener_idx >= LUCAS_UNIX_MAX_LISTENERS) return;
     int owner = g_unix_listeners[listener_idx].owner_slot;
@@ -1255,7 +1261,10 @@ void lucas_unix_accept_wake(int listener_idx) {
      * lucas_park_wake devuelve 0 y cae al camino de siempre. */
     if (!lucas_park_wake(w, LUCAS_PARK_ACCEPT)) {
         SOTOS_ASSERT_CAP_LIVE(w, w->waiting_reply_cap, "unix/wake acceptor Send");
-        sot_Send(w->waiting_reply_cap, sot_MessageInfo_new(0, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 0;
+        _m.len = 0;
+        sot_msg_send(w->waiting_reply_cap, &_m);
         sotbox_drop_waiting_reply_cap(w);
     }
     sotbox_set_state(w, SOTBOX_STATE_RUNNING);
@@ -3678,6 +3687,7 @@ bool lucas_egress_inflight(void)
  * Returns true if it woke a parked receiver. */
 bool lucas_recv_wake_parked_eintr(lucas_state_t *st)
 {
+    sot_msg_t _m = {0};
     extern int lucas_signals_try_deliver(lucas_state_t *st, sot_UserContext *regs);
     if (!st || lucas_park_find(st, LUCAS_PARK_RECV) < 0) return false;
 
@@ -3693,7 +3703,10 @@ bool lucas_recv_wake_parked_eintr(lucas_state_t *st)
     }
     if (!lucas_park_wake(st, LUCAS_PARK_RECV)) {
         SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "recv/eintr Send");
-        sot_Send(st->waiting_reply_cap, sot_MessageInfo_new(0, 0, 0, 0));
+        sot_msg_init(&_m, 0);
+        _m.label = 0;
+        _m.len = 0;
+        sot_msg_send(st->waiting_reply_cap, &_m);
         sotbox_drop_waiting_reply_cap(st);
     }
     st->waiting_recv_fd            = 0;

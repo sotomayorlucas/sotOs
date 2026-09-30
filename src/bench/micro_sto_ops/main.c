@@ -10,6 +10,7 @@
 
 #include "../bench_common.h"
 #include <sotapi/sotapi.h>
+#include <sot/ipc.h>
 #include <sto/protocol.h>
 #include <sto/cap_ext.h>
 #include <sto/status.h>
@@ -21,19 +22,27 @@ static sot_cap_t g_session_ep;
 static uint64_t call_op(uint64_t op, uint64_t a0, uint64_t a1, uint64_t a2,
                          int nargs)
 {
-    sot_MessageInfo_t info = sot_MessageInfo_new(op, 0, 0, nargs);
-    if (nargs >= 1) sot_SetMR(0, a0);
-    if (nargs >= 2) sot_SetMR(1, a1);
-    if (nargs >= 3) sot_SetMR(2, a2);
-    info = sot_Call(g_session_ep, info);
-    return sot_GetMR(0);
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
+    sot_msg_init(&_m, 0);
+    if (nargs >= 1) sot_msg_set(&_m, 0, (uint64_t)(a0));
+    if (nargs >= 2) sot_msg_set(&_m, 1, (uint64_t)(a1));
+    if (nargs >= 3) sot_msg_set(&_m, 2, (uint64_t)(a2));
+    _m.label = op;
+    _m.len = nargs;
+    sot_msg_call(g_session_ep, &_m);
+    _lbl_info = _m.label; _len_info = _m.len;
+    return sot_msg_get(&_m, 0);
 }
 
 static void send_rollback(uint64_t tx)
 {
-    sot_MessageInfo_t info = sot_MessageInfo_new(STO_OP_ROLLBACK, 0, 0, 1);
-    sot_SetMR(0, tx);
-    sot_Send(g_session_ep, info);
+    sot_msg_t _m = {0};
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)(tx));
+    _m.label = STO_OP_ROLLBACK;
+    _m.len = 1;
+    sot_msg_send(g_session_ep, &_m);
 }
 
 static void measure_begin(uint64_t *samples)
@@ -202,6 +211,8 @@ static void measure_wrap(uint64_t *samples)
 
 static void measure_invoke(uint64_t *samples)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
     bench_run_t run;
     bench_run_init(&run, "invoke", samples, BENCH_MAX_SAMPLES);
     printf(",");
@@ -209,12 +220,15 @@ static void measure_invoke(uint64_t *samples)
     /* Setup: begin a tx, wrap one obj, then invoke that cap repeatedly.
      * The cap stays LIVE while tx is ACTIVE under ACTIVE_OK mode. */
     uint64_t tx = call_op(STO_OP_BEGIN, 0, 0, 0, 0);
-    sot_MessageInfo_t info = sot_MessageInfo_new(STO_OP_WRAP, 0, 0, 3);
-    sot_SetMR(0, tx);
-    sot_SetMR(1, 1234);
-    sot_SetMR(2, STO_CAP_ACTIVE_OK);
-    info = sot_Call(g_session_ep, info);
-    uint64_t wid = sot_GetMR(1);
+    sot_msg_init(&_m, 0);
+    sot_msg_set(&_m, 0, (uint64_t)(tx));
+    sot_msg_set(&_m, 1, (uint64_t)(1234));
+    sot_msg_set(&_m, 2, (uint64_t)(STO_CAP_ACTIVE_OK));
+    _m.label = STO_OP_WRAP;
+    _m.len = 3;
+    sot_msg_call(g_session_ep, &_m);
+    _lbl_info = _m.label; _len_info = _m.len;
+    uint64_t wid = sot_msg_get(&_m, 1);
 
     for (int i = 0; i < BENCH_WARMUP_ITERATIONS; ++i) {
         call_op(STO_OP_INVOKE, wid, 0, 0, 2);

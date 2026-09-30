@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 /* Native operator network commands; request/reply contracts stay local. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,18 +12,22 @@
 static int
 cmd_sotnet(sot_cap_t orch_ep)
 {
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_QUERY_NET_FLOWS, 0, 0, 0);
-	info = sot_Call(orch_ep, info);
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_QUERY_NET_FLOWS;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
 	orch_net_flows_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t len = sot_MessageInfo_get_length(info);
+	size_t len = _len_info;
 	size_t nwords = sizeof(reply) / sizeof(sot_word_t);
 	if (len > nwords)
 		len = nwords;
 	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < len; ++i)
-		dst[i] = sot_GetMR(i);
+		dst[i] = sot_msg_get(&_m, i);
 
 	printf("sotos> sotnet · %u active flows\n", reply.flow_count);
 	if (reply.flow_count == 0) {
@@ -57,18 +62,22 @@ cmd_sotnet(sot_cap_t orch_ep)
 static int
 cmd_dns_list(sot_cap_t orch_ep)
 {
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_DNS_LIST, 0, 0, 0);
-	info = sot_Call(orch_ep, info);
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_DNS_LIST;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
 	orch_dns_list_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t len = sot_MessageInfo_get_length(info);
+	size_t len = _len_info;
 	size_t nwords = sizeof(reply) / sizeof(sot_word_t);
 	if (len > nwords)
 		len = nwords;
 	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < len; ++i)
-		dst[i] = sot_GetMR(i);
+		dst[i] = sot_msg_get(&_m, i);
 
 	printf("sotos> dns list · %u canary domains\n", reply.entry_count);
 	for (uint32_t i = 0; i < reply.entry_count && i < ORCH_DNS_MAX_ENTRIES;
@@ -87,6 +96,8 @@ cmd_dns_list(sot_cap_t orch_ep)
 static int
 cmd_dns_install(sot_cap_t orch_ep, const char *domain, const char *ip_str)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
 	uint32_t a, b, c, d;
 	if (sscanf(ip_str, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) {
 		printf(
@@ -102,13 +113,15 @@ cmd_dns_install(sot_cap_t orch_ep, const char *domain, const char *ip_str)
 	for (size_t i = 0; i < 8; ++i) {
 		sot_word_t w = 0;
 		memcpy(&w, buf + i * 8, 8);
-		sot_SetMR(i, w);
+		sot_msg_init(&_m, 0);
+		sot_msg_set(&_m, i, (uint64_t)(w));
 	}
-	sot_SetMR(8, (sot_word_t)ip_be);
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_DNS_INSTALL, 0, 0, 9);
-	info = sot_Call(orch_ep, info);
-	sot_word_t rc = sot_MessageInfo_get_label(info);
+	sot_msg_set(&_m, 8, (uint64_t)((sot_word_t)ip_be));
+	_m.label = ORCH_OP_DNS_INSTALL;
+	_m.len = 9;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
+	sot_word_t rc = _lbl_info;
 	if (rc == 0) {
 		printf("[sotshell] dns install · %s → %u.%u.%u.%u OK\n",
 		    domain,
@@ -126,23 +139,26 @@ cmd_dns_install(sot_cap_t orch_ep, const char *domain, const char *ip_str)
 static int
 cmd_dns_lookup(sot_cap_t orch_ep, const char *domain)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
 	if (!domain || domain[0] == '\0') {
 		printf("usage: dns lookup <domain>\n");
 		return -1;
 	}
-	/* Fetch full canary table via existing DNS_LIST IPC. */
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_DNS_LIST, 0, 0, 0);
-	info = sot_Call(orch_ep, info);
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_DNS_LIST;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
 	orch_dns_list_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
-	size_t len = sot_MessageInfo_get_length(info);
+	size_t len = _len_info;
 	size_t nwords = sizeof(reply) / sizeof(sot_word_t);
 	if (len > nwords)
 		len = nwords;
 	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < len; ++i)
-		dst[i] = sot_GetMR(i);
+		dst[i] = sot_msg_get(&_m, i);
 
 	for (uint32_t i = 0; i < reply.entry_count && i < ORCH_DNS_MAX_ENTRIES;
 	     ++i) {
@@ -173,6 +189,8 @@ cmd_dns_lookup(sot_cap_t orch_ep, const char *domain)
 static int
 cmd_synth_trigger(sot_cap_t orch_ep, const char *ip_str, const char *port_str)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
 	uint32_t a, b, c, d;
 	if (!ip_str || sscanf(ip_str, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) {
 		printf(
@@ -189,12 +207,15 @@ cmd_synth_trigger(sot_cap_t orch_ep, const char *ip_str, const char *port_str)
 	uint16_t port_be =
 	    (uint16_t)(((port & 0xFF) << 8) | ((port >> 8) & 0xFF));
 
-	sot_SetMR(0, (sot_word_t)ip_be);
-	sot_SetMR(1, (sot_word_t)port_be);
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_SYNTH_TRIGGER, 0, 0, 2);
-	info = sot_Call(orch_ep, info);
-	sot_word_t rc = sot_MessageInfo_get_label(info);
+	sot_msg_init(&_m, 0);
+
+	sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)ip_be));
+	sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)port_be));
+	_m.label = ORCH_OP_SYNTH_TRIGGER;
+	_m.len = 2;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
+	sot_word_t rc = _lbl_info;
 	if (rc == 0) {
 		printf(
 		    "[synth-trigger] orch acknowledged · dst=%u.%u.%u.%u:%u\n",
@@ -215,6 +236,8 @@ cmd_synth_install(sot_cap_t orch_ep,
     const char *port_str,
     const char *response_profile_str)
 {
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
 	uint32_t a, b, c, d;
 	if (!ip_str || sscanf(ip_str, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) {
 		printf(
@@ -238,13 +261,16 @@ cmd_synth_install(sot_cap_t orch_ep,
 	uint16_t port_be =
 	    (uint16_t)(((port & 0xFF) << 8) | ((port >> 8) & 0xFF));
 
-	sot_SetMR(0, (sot_word_t)ip_be);
-	sot_SetMR(1, (sot_word_t)port_be);
-	sot_SetMR(2, (sot_word_t)kind);
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_SYNTH_INSTALL, 0, 0, 3);
-	info = sot_Call(orch_ep, info);
-	sot_word_t rc = sot_MessageInfo_get_label(info);
+	sot_msg_init(&_m, 0);
+
+	sot_msg_set(&_m, 0, (uint64_t)((sot_word_t)ip_be));
+	sot_msg_set(&_m, 1, (uint64_t)((sot_word_t)port_be));
+	sot_msg_set(&_m, 2, (uint64_t)((sot_word_t)kind));
+	_m.label = ORCH_OP_SYNTH_INSTALL;
+	_m.len = 3;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
+	sot_word_t rc = _lbl_info;
 	if (rc == 0) {
 		printf(
 		    "[synth-install] installed · dst=%u.%u.%u.%u:%u response_profile=%s\n",
@@ -263,10 +289,14 @@ cmd_synth_install(sot_cap_t orch_ep,
 static int
 cmd_synth_queue(sot_cap_t orch_ep)
 {
-	sot_MessageInfo_t info =
-	    sot_MessageInfo_new(ORCH_OP_SYNTH_QUEUE_DUMP, 0, 0, 0);
-	info = sot_Call(orch_ep, info);
-	sot_word_t rc = sot_MessageInfo_get_label(info);
+    sot_msg_t _m = {0};
+    uint64_t _lbl_info = 0, _len_info = 0;
+	sot_msg_init(&_m, 0);
+	_m.label = ORCH_OP_SYNTH_QUEUE_DUMP;
+	_m.len = 0;
+	sot_msg_call(orch_ep, &_m);
+	_lbl_info = _m.label; _len_info = _m.len;
+	sot_word_t rc = _lbl_info;
 	if (rc == 0) {
 		printf("[synth-queue] orch dumped pending_recv table\n");
 	} else {
