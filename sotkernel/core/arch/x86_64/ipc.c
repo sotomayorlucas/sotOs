@@ -3,6 +3,9 @@
  * one CPU (the BKL wraps it once threads run on several).  The rendezvous copies the message straight into the
  * receiver's SAVED frame, so waking a thread costs no more than making it runnable.
  */
+#ifndef SOTK_T0
+#define SOTK_T0 25000
+#endif
 #include <stddef.h>
 #include <stdint.h>
 
@@ -377,20 +380,32 @@ ipc_fault(struct trapframe *tf, struct tcb *cur, uint64_t kind, uint64_t a, uint
 		if (kind == 1) {
 			static unsigned nsys;
 
-			if (tf->rip < 0x100000000UL && sched_ticks > 25000 && nsys++ < 3000)
-				kprintf("sys t%u nr=%lu a=%lx %lx %lx\n", cur->id, (unsigned long)tf->rax, (unsigned long)tf->rdi, (unsigned long)tf->rsi, (unsigned long)tf->rdx);
+			if (sched_ticks > SOTK_T0 && nsys++ < 3000)
+			{
+				uint32_t pf[2] = { 0, 0 };
+
+				if (tf->rax == 7)
+					(void)uas_copy(cur->as, tf->rdi, pf, 8, 0);
+				kprintf("sys t%u nr=%lu a=%lx %lx %lx pf=%x %x\n", cur->id, (unsigned long)tf->rax, (unsigned long)tf->rdi, (unsigned long)tf->rsi, (unsigned long)tf->rdx, pf[0], pf[1]);
+			}
 		}
 #endif
 		if (kind == 1) {			/* seL4_Fault_UnknownSyscall: the whole register frame, FaultIP at the syscall instruction */
 			tf->rip -= 2;
 			w[0] = tf->rax; w[1] = tf->rbx; w[2] = tf->rcx; w[3] = tf->rdx; w[4] = tf->rsi; w[5] = tf->rdi; w[6] = tf->rbp;
 			w[7] = tf->r8; w[8] = tf->r9; w[9] = tf->r10; w[10] = tf->r11; w[11] = tf->r12; w[12] = tf->r13; w[13] = tf->r14;
+			cur->dbg_s[0] = tf->rip; cur->dbg_s[1] = tf->rax; cur->dbg_s[2] = tf->rsp; cur->dbg_s[3] = tf->rdi;
 			w[14] = tf->r15; w[15] = tf->rip; w[16] = tf->rsp; w[17] = tf->rflags; w[18] = tf->rdx;
 			cur->fw[0] = SOT_INFO(2, 19, 0);
 		} else if (tf->vec == 14) {		/* seL4_Fault_VMFault: ip, address, instruction fetch?, error code */
 #ifdef SOTK_TRACE_SYS
-			if (tf->rip < 0x100000000UL && sched_ticks > 25000)
-				kprintf("vmf t%u ip=%lx addr=%lx err=%lx\n", cur->id, (unsigned long)tf->rip, (unsigned long)b, (unsigned long)a);
+			if (sched_ticks > SOTK_T0)
+			{
+				static unsigned nv;
+
+				if (nv++ < 3)
+					kprintf("vmf t%u ip=%lx addr=%lx err=%lx | lastw rip=%lx rax=%lx rsp=%lx fl=%lx | lasts ip=%lx nr=%lu rsp=%lx rdi=%lx | rsp=%lx\n", cur->id, (unsigned long)tf->rip, (unsigned long)b, (unsigned long)a, (unsigned long)cur->dbg_w[0], (unsigned long)cur->dbg_w[1], (unsigned long)cur->dbg_w[2], (unsigned long)cur->dbg_w[3], (unsigned long)cur->dbg_s[0], (unsigned long)cur->dbg_s[1], (unsigned long)cur->dbg_s[2], (unsigned long)cur->dbg_s[3], (unsigned long)tf->rsp);
+			}
 #endif
 			w[0] = tf->rip; w[1] = b; w[2] = (a >> 4) & 1; w[3] = a;
 			cur->fw[0] = SOT_INFO(5, 4, 0);

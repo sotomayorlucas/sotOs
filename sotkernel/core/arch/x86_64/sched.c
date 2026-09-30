@@ -262,7 +262,21 @@ sched_dump(void)
 		const struct tcb *t = &pool[i];
 
 		if (t->state != TS_FREE && !t->kernel && t->id >= 16)
-			kprintf("t%u fault_cid=%lx badge=%lx cs=%p as=%p ipcbuf=%lx fmt=%u compat=%u\n", t->id, (unsigned long)t->fault_cid, (unsigned long)t->fault_badge, (void *)t->cs, (void *)t->as, (unsigned long)t->ipcbuf, t->fmt, t->compat32);
+			kprintf("t%u badge=%lx fmt=%u lastw rip=%lx rax=%lx rsp=%lx fl=%lx | lasts ip=%lx nr=%lu rsp=%lx rdi=%lx\n", t->id, (unsigned long)t->fault_badge, t->fmt, (unsigned long)t->dbg_w[0], (unsigned long)t->dbg_w[1], (unsigned long)t->dbg_w[2], (unsigned long)t->dbg_w[3], (unsigned long)t->dbg_s[0], (unsigned long)t->dbg_s[1], (unsigned long)t->dbg_s[2], (unsigned long)t->dbg_s[3]);
+	}
+	for (unsigned i = 0; i < MAX_THREADS; i++) {
+		struct tcb *t = &pool[i];
+		uint8_t code[16] = { 0 };
+		uint64_t stk[8] = { 0 };
+
+		if (t->state == TS_FREE || t->kernel || t->id < 16 || t->as == NULL)
+			continue;
+		(void)uas_copy(t->as, t->saved->rip, code, 16, 0);
+		(void)uas_copy(t->as, t->saved->rsp, stk, 64, 0);
+		kprintf("t%u regs rip=%lx rax=%lx rbx=%lx rcx=%lx rdx=%lx rsi=%lx rdi=%lx rbp=%lx rsp=%lx code=%02x%02x%02x%02x%02x%02x%02x%02x stk=%lx %lx %lx %lx\n", t->id,
+		    (unsigned long)t->saved->rip, (unsigned long)t->saved->rax, (unsigned long)t->saved->rbx, (unsigned long)t->saved->rcx, (unsigned long)t->saved->rdx,
+		    (unsigned long)t->saved->rsi, (unsigned long)t->saved->rdi, (unsigned long)t->saved->rbp, (unsigned long)t->saved->rsp,
+		    code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7], (unsigned long)stk[0], (unsigned long)stk[1], (unsigned long)stk[2], (unsigned long)stk[3]);
 	}
 	ipc_dump();
 }

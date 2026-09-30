@@ -55,6 +55,7 @@ struct tcb {
 	uint8_t		suspended;		/* stopped by its controller: not runnable until resumed (its blocked IPC was cancelled) */
 	uint8_t		faulted;		/* blocked waiting for its fault handler: the words below are its pending message */
 	uint8_t		compat32;		/* runs in 32-bit compatibility mode (cs 0x1B, ss/ds/es 0x4B, fs through the GDT) */
+	uint64_t	dbg_w[4], dbg_s[4];	/* SOTK_TRACE_SYS: last REGS_WRITE (rip, rax, rsp, rflags) and last syscall fault (faultip, nr, rsp, rdi) */
 	uint8_t		fmt;			/* fault messages in seL4's layout (label = fault type, MRs = the seL4 frame): what libsel4 clients decode */
 	uint64_t	fw[20];			/* [0] = info, [1..] = the message words MR0.. */
 	struct cspace	*cs;			/* capability slots (shared by the threads of a process) */

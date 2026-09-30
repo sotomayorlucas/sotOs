@@ -16,6 +16,9 @@
  * Delete is NOT part of the L1-verified model yet: it splices the derivation tree by hand (children move to the
  * deleted capability's parent), which is what keeps a later revoke of an ancestor reaching them.  Tested, not proved.
  */
+#ifndef SOTK_T0
+#define SOTK_T0 25000
+#endif
 #include <stddef.h>
 #include <stdint.h>
 
@@ -933,6 +936,14 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			break;
 		}
 		(void)mrec_add(as, a2, s->cid, npages);
+#ifdef SOTK_TRACE_SYS
+		if (sched_ticks > SOTK_T0 && a2 >= 0x40000000UL && a2 < 0x40200000UL) {
+			static unsigned nm;
+
+			if (nm++ < 400)
+				kprintf("map t%u as=%p va=%lx n=%lu prot=%lu\n", cur->id, (void *)as, (unsigned long)a2, (unsigned long)npages, (unsigned long)prot);
+		}
+#endif
 		r = 0;
 		break;
 	}
@@ -1168,11 +1179,12 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		if (tb->ref.gen != 0 && tref_get(tb->ref) != NULL && tref_get(tb->ref)->fmt) {
 			static unsigned nret;
 
-			if (rg.rip < 0x100000000UL && sched_ticks > 25000 && nret++ < 3000)
+			if (sched_ticks > SOTK_T0 && nret++ < 3000)
 				kprintf("ret t%u rax=%lx rip=%lx fs=%lx gs=%lx\n", tref_get(tb->ref)->id, (unsigned long)rg.rax, (unsigned long)rg.rip, (unsigned long)rg.fs_base, (unsigned long)rg.gs_base);
 		}
 #endif
 		f->rflags = rg.rflags;
+		t->dbg_w[0] = rg.rip; t->dbg_w[1] = rg.rax; t->dbg_w[2] = rg.rsp; t->dbg_w[3] = rg.rflags;
 		f->err = 1;				/* written registers come back through iretq: SYSRET would overwrite rcx and r11 (seL4 forces the same) */
 		t->fs_base = rg.fs_base;
 		t->gs_base = rg.gs_base;

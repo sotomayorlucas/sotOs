@@ -206,6 +206,9 @@ sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *pm0, seL4_Word *pm1, seL4
         break;
     case CNodeSaveCaller:
         err = err_of(K(SOT_OBJ_SAVE_CALLER, m0, 0, 0, 0));
+        if (err != seL4_NoError) {
+            dbg3("sotk: SaveCaller failed: slot/slottype/err", m0, K(SOT_OBJ_SLOT_TYPE, m0, 0, 0, 0), err);
+        }
         break;
 
     /* ---- threads ---- */
