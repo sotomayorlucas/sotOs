@@ -15,7 +15,7 @@
    in a range, free is not possible. */
 struct cspace_simple1level_config {
     /* A cptr to the cnode that we are managing slots in */
-    sot_CPtr cnode;
+    sot_cap_t cnode;
     /* Size in bits of the cnode */
     size_t cnode_size_bits;
     /* Guard depth added to this cspace. */
@@ -31,7 +31,7 @@ typedef struct cspace_simple1level {
     size_t current_slot;
 } cspace_simple1level_t;
 
-static inline cspacepath_t _cspace_simple1level_make_path(void *_cspace, sot_CPtr slot)
+static inline cspacepath_t _cspace_simple1level_make_path(void *_cspace, sot_cap_t slot)
 {
     cspace_simple1level_t *cspace = (cspace_simple1level_t*)_cspace;
     return (cspacepath_t) {

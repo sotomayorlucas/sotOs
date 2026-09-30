@@ -43,14 +43,14 @@ enum {
 #define IA32_CPUID_FAMILY_P6 0x6
 typedef union {
     struct {
-        sot_Word stepping  : 4;
-        sot_Word model     : 4;
-        sot_Word family    : 4;
-        sot_Word type      : 2;
-        sot_Word reserved1 : 2;
-        sot_Word ex_model  : 4;
-        sot_Word ex_family : 8;
-        sot_Word reserved2 : 4;
+        sot_word_t stepping  : 4;
+        sot_word_t model     : 4;
+        sot_word_t family    : 4;
+        sot_word_t type      : 2;
+        sot_word_t reserved1 : 2;
+        sot_word_t ex_model  : 4;
+        sot_word_t ex_family : 8;
+        sot_word_t reserved2 : 4;
     };
     uint32_t raw;
 } ia32_cpuid_model_info_t;
@@ -245,56 +245,56 @@ static KERNELFN void sotbench_private_wrmsr(void* arg)
 
 //generic event tables for lookup fn below
 //they use direct event numbers, rather than the constants in events.h, because it's smaller
-static sot_Word SOTBENCH_IA32_WESTMERE_EVENTS[5] = {
+static sot_word_t SOTBENCH_IA32_WESTMERE_EVENTS[5] = {
     0x0280, //CACHE_L1I_MISS
     0x0151, //CACHE_L1D_MISS, must use counter 0 or 1
     0x20C8, //TLB_L1I_MISS
     0x80CB, //TLB_L1D_MISS
     0x5FCB  //SOTBENCH_IA32_WESTMERE_EVENT_CACHE_|{L1D_HIT,L2_HIT,L3P_HIT,L3_HIT,L3_MISS,LFB_HIT}_R
 };
-static sot_Word SOTBENCH_IA32_NEHALEM_EVENTS[5] = {
+static sot_word_t SOTBENCH_IA32_NEHALEM_EVENTS[5] = {
     0x0280, //CACHE_L1I_MISS
     0x0151, //CACHE_L1D_MISS, must use counter 0 or 1
     0x20C8, //TLB_L1I_MISS
     0x80CB, //TLB_L1D_MISS
     0x5FCB  //SOTBENCH_IA32_NEHALEM_EVENT_CACHE_|{L1D_HIT,L2_HIT,L3P_HIT,L3_HIT,L3_MISS,LFB_HIT}_R
 };
-static sot_Word SOTBENCH_IA32_CORE2_EVENTS[5] = {
+static sot_word_t SOTBENCH_IA32_CORE2_EVENTS[5] = {
     0x0081, //CACHE_L1I_MISS
     0x01CB, //CACHE_L1D_MISS, must use counter 0
     0x00C9, //TLB_L1I_MISS
     0x10CB, //TLB_L1D_MISS, must use counter 0
     0x03C0  //SOTBENCH_IA32_CORE2_EVENT_RETIRE_MEMORY_|{READ,WRITE}
 };
-static sot_Word SOTBENCH_IA32_CORE_EVENTS[5] = {
+static sot_word_t SOTBENCH_IA32_CORE_EVENTS[5] = {
     0x0081, //CACHE_L1I_MISS
     0x0000, //CACHE_L1D_MISS, not available on CORE
     0x0085, //TLB_L1I_MISS
     0x0049, //TLB_L1D_MISS
     0x0143  //MEMORY_ACCESS
 };
-static sot_Word SOTBENCH_IA32_P6_EVENTS[5] = {
+static sot_word_t SOTBENCH_IA32_P6_EVENTS[5] = {
     0x0081, //CACHE_L1I_MISS
     0x0045, //CACHE_L1D_MISS
     0x0085, //TLB_L1I_MISS
     0x0000, //TLB_L1D_MISS, not available on P6
     0x0043  //MEMORY_ACCESS
 };
-static sot_Word SOTBENCH_IA32_HASWELL_EVENTS[5] = {
+static sot_word_t SOTBENCH_IA32_HASWELL_EVENTS[5] = {
     0x0280, //CACHE_L1I_MISS
     0x0151, //CACHE_L1D_MISS, must use counter 0 or 1
     0x0085, //TLB_L1I_MISS
     0x0049, //TLB_L1D_MISS
     0x412E  //LLC_MISS
 };
-static sot_Word SOTBENCH_IA32_BROADWELL_EVENTS[5] = {
+static sot_word_t SOTBENCH_IA32_BROADWELL_EVENTS[5] = {
     0x0280, //ICACHE.MISSES
     0x0151, //L1D.REPLACEMENT
     0x2185, //ITLB_MISSES.MISS_CAUSES_A_WALK | ITLB_MISSES.STLB_HIT_4K
     0x0000, //No combined load/store dTLB miss counter available
     0x412E  //LONGEST_LAT_CACHE.MISS
 };
-static sot_Word SOTBENCH_IA32_SKYLAKE_EVENTS[5] = {
+static sot_word_t SOTBENCH_IA32_SKYLAKE_EVENTS[5] = {
     0x0000, //No combined tag/data iCache miss counter available
     0x0151, //L1D.REPLACEMENT
     0x2185, //ITLB_MISSES.MISS_CAUSES_A_WALK | ITLB_MISSES.STLB_HIT
@@ -302,7 +302,7 @@ static sot_Word SOTBENCH_IA32_SKYLAKE_EVENTS[5] = {
     0x412E  //LONGEST_LAT_CACHE.MISS
 };
 
-static FASTFN sot_Word sotbench_private_lookup_event(event_id_t event)
+static FASTFN sot_word_t sotbench_private_lookup_event(event_id_t event)
 {
     if ((SOTBENCH_EVENT_GENERIC_MASK & event) == SOTBENCH_EVENT_GENERIC_MASK) {
         uint32_t dummy = 0;

@@ -10,7 +10,7 @@
 #include <sotapi/sotapi.h>
 #include <stdio.h>
 
-void debug_cap_identify(sot_CPtr cap)
+void debug_cap_identify(sot_cap_t cap)
 {
 #ifdef CONFIG_DEBUG_BUILD
     int type = sot_DebugCapIdentify(cap);

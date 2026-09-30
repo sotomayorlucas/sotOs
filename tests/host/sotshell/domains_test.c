@@ -8,18 +8,18 @@
 #include "commands_observe.h"
 #include "console.h"
 
-static sot_Word mrs[256];
+static sot_word_t mrs[256];
 static const char *mode;
 static unsigned calls, reads, yields;
 
-sot_Word
+sot_word_t
 sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 256);
 	return mrs[i];
 }
 void
-sot_SetMR(int i, sot_Word value)
+sot_SetMR(int i, sot_word_t value)
 {
 	assert(i >= 0 && i < 256);
 	mrs[i] = value;
@@ -54,11 +54,11 @@ reply(const void *data, size_t size)
 	return sot_MessageInfo_new(strcmp(mode, "empty") == 0 ? 37 : 0,
 	    0,
 	    0,
-	    size / sizeof(sot_Word));
+	    size / sizeof(sot_word_t));
 }
 
 sot_MessageInfo_t
-sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
+sot_Call(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(ep == 54 && info.length <= 120 && ++calls < 15);
 	printf("@IPC %lu %lu",

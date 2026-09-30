@@ -15,13 +15,13 @@
 
 #include <vspace/page.h>
 
-sot_Error simple_default_get_irq(void *data, int irq, sot_CNode root, sot_Word index, uint8_t depth)
+sot_err_t simple_default_get_irq(void *data, int irq, sot_CNode root, sot_word_t index, uint8_t depth)
 {
     return sot_IRQControl_Get(sot_CapIRQControl, irq, root, index, depth);
 }
 
-sot_Error simple_default_get_irq_trigger(void *data, int irq, int trigger, UNUSED int core, sot_CNode root,
-                                          sot_Word index, uint8_t depth)
+sot_err_t simple_default_get_irq_trigger(void *data, int irq, int trigger, UNUSED int core, sot_CNode root,
+                                          sot_word_t index, uint8_t depth)
 {
     return sot_IRQControl_GetTrigger(sot_CapIRQControl, irq, trigger, root, index, depth);
 }

@@ -42,7 +42,7 @@ static struct {
      * then set to NULL and the thread local reference should be used.
      */
     sotruntime_uintptr_t initial_thread_tls_base;
-    sot_CPtr initial_thread_tcb;
+    sot_cap_t initial_thread_tcb;
     sot_IPCBuffer *initial_thread_ipc_buffer;
 
     // ELF Headers

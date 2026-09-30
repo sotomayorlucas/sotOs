@@ -26,7 +26,7 @@ int tls_rng_seed_from_orch(unsigned long orch_ep)
     }
 
     sot_MessageInfo_t info =
-        sot_Call((sot_CPtr)orch_ep,
+        sot_Call((sot_cap_t)orch_ep,
                   sot_MessageInfo_new(ORCH_OP_ENTROPY_REQUEST, 0, 0, 0));
 
     if (sot_MessageInfo_get_label(info) != 0) {
@@ -46,9 +46,9 @@ int tls_rng_seed_from_orch(unsigned long orch_ep)
         return -1;
     }
 
-    uint8_t seed[ORCH_ENTROPY_WORDS * sizeof(sot_Word)];   /* 40 bytes */
+    uint8_t seed[ORCH_ENTROPY_WORDS * sizeof(sot_word_t)];   /* 40 bytes */
     for (int i = 0; i < ORCH_ENTROPY_WORDS; ++i) {
-        sot_Word w = sot_GetMR(i);
+        sot_word_t w = sot_GetMR(i);
         memcpy(seed + (size_t)i * sizeof(w), &w, sizeof(w));
     }
 

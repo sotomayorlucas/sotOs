@@ -38,7 +38,7 @@ typedef struct {
      * non-null entries representing currently live CSlots. Note that these may
      * be interspersed with null (dead) entries.
      */
-    sot_CPtr *live_slots;
+    sot_cap_t *live_slots;
     size_t live_slots_sz;
 
     /* Metadata related to currently live objects. The live_objs list contains
@@ -47,9 +47,9 @@ typedef struct {
      * that a caller is freeing an object in the same way they allocated it.
      */
     struct obj {
-        sot_Word type;
-        sot_Word size_bits;
-        sot_Word cookie;
+        sot_word_t type;
+        sot_word_t size_bits;
+        sot_word_t cookie;
     } *live_objs;
     size_t live_objs_sz;
 
@@ -69,7 +69,7 @@ typedef struct {
     } while (0)
 
 /* Track a slot that has just become live. */
-static void track_slot(state_t *state, sot_CPtr slot)
+static void track_slot(state_t *state, sot_cap_t slot)
 {
     assert(state != NULL);
 
@@ -105,7 +105,7 @@ static void track_slot(state_t *state, sot_CPtr slot)
     }
 }
 
-static int cspace_alloc(void *data, sot_CPtr *res)
+static int cspace_alloc(void *data, sot_cap_t *res)
 {
     assert(data != NULL);
 
@@ -119,7 +119,7 @@ static int cspace_alloc(void *data, sot_CPtr *res)
 }
 
 /* Stop tracking a slot that is now dead. */
-static void untrack_slot(state_t *state, sot_CPtr slot)
+static void untrack_slot(state_t *state, sot_cap_t slot)
 {
     assert(state != NULL);
 
@@ -133,7 +133,7 @@ static void untrack_slot(state_t *state, sot_CPtr slot)
     fatal("attempt to free slot %lu that was not live (double free?)", (long)slot);
 }
 
-static void cspace_free(void *data, sot_CPtr slot)
+static void cspace_free(void *data, sot_cap_t slot)
 {
     assert(data != NULL);
 
@@ -153,7 +153,7 @@ static void cspace_free(void *data, sot_CPtr slot)
 /* No instrumentation required for this one. Just invoke the underlying
  * allocator.
  */
-static void cspace_make_path(void *data, sot_CPtr slot, cspacepath_t *res)
+static void cspace_make_path(void *data, sot_cap_t slot, cspacepath_t *res)
 {
     assert(data != NULL);
 
@@ -165,8 +165,8 @@ static void cspace_make_path(void *data, sot_CPtr slot, cspacepath_t *res)
 /* Track an object that has just become live. Logic is essentially the same as
  * track_slot. Refer to the comments in it for explanations.
  */
-static void track_obj(state_t *state, sot_Word type, sot_Word size_bits,
-                      sot_Word cookie)
+static void track_obj(state_t *state, sot_word_t type, sot_word_t size_bits,
+                      sot_word_t cookie)
 {
     assert(state != NULL);
 
@@ -198,8 +198,8 @@ static void track_obj(state_t *state, sot_Word type, sot_Word size_bits,
     }
 }
 
-static int utspace_alloc(void *data, const cspacepath_t *dest, sot_Word type,
-                         sot_Word size_bits, sot_Word *res)
+static int utspace_alloc(void *data, const cspacepath_t *dest, sot_word_t type,
+                         sot_word_t size_bits, sot_word_t *res)
 {
     assert(data != NULL);
 
@@ -219,8 +219,8 @@ static int utspace_alloc(void *data, const cspacepath_t *dest, sot_Word type,
     return result;
 }
 
-static int utspace_alloc_maybe_device(void *data, const cspacepath_t *dest, sot_Word type,
-                                      sot_Word size_bits, bool can_use_dev, sot_Word *res)
+static int utspace_alloc_maybe_device(void *data, const cspacepath_t *dest, sot_word_t type,
+                                      sot_word_t size_bits, bool can_use_dev, sot_word_t *res)
 {
     assert(data != NULL);
 
@@ -234,8 +234,8 @@ static int utspace_alloc_maybe_device(void *data, const cspacepath_t *dest, sot_
     return result;
 }
 
-static int utspace_alloc_at(void *data, const cspacepath_t *dest, sot_Word type,
-                            sot_Word size_bits, uintptr_t paddr, sot_Word *cookie)
+static int utspace_alloc_at(void *data, const cspacepath_t *dest, sot_word_t type,
+                            sot_word_t size_bits, uintptr_t paddr, sot_word_t *cookie)
 {
     assert(data != NULL);
 
@@ -256,8 +256,8 @@ static int utspace_alloc_at(void *data, const cspacepath_t *dest, sot_Word type,
 }
 
 /* Stop tracking an object that is now dead. */
-static void untrack_obj(state_t *state, sot_Word type, sot_Word size_bits,
-                        sot_Word cookie)
+static void untrack_obj(state_t *state, sot_word_t type, sot_word_t size_bits,
+                        sot_word_t cookie)
 {
     assert(state != NULL);
 
@@ -279,8 +279,8 @@ static void untrack_obj(state_t *state, sot_Word type, sot_Word size_bits,
           (long)cookie);
 }
 
-static void utspace_free(void *data, sot_Word type, sot_Word size_bits,
-                         sot_Word target)
+static void utspace_free(void *data, sot_word_t type, sot_word_t size_bits,
+                         sot_word_t target)
 {
     assert(data != NULL);
 
@@ -307,7 +307,7 @@ int vka_init_debugvka(vka_t *vka, vka_t *tracee)
 
     s->live_slots_sz = live_slots_sz;
     if (live_slots_sz > 0) {
-        s->live_slots = (sot_CPtr *)malloc(sizeof(sot_CPtr) * live_slots_sz);
+        s->live_slots = (sot_cap_t *)malloc(sizeof(sot_cap_t) * live_slots_sz);
         if (s->live_slots == NULL) {
             goto fail;
         }

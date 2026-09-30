@@ -12,16 +12,16 @@
 #include <sotapi/types.h>
 
 #ifdef CONFIG_KERNEL_MCS
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Poll(sot_CPtr src, sot_Word *sender)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Poll(sot_cap_t src, sot_word_t *sender)
 {
     return sot_NBWait(src, sender);
 }
 #else /* CONFIG_KERNEL_MCS */
-LIBSOT_INLINE_FUNC void sot_Wait(sot_CPtr src, sot_Word *sender)
+LIBSOT_INLINE_FUNC void sot_Wait(sot_cap_t src, sot_word_t *sender)
 {
     sot_Recv(src, sender);
 }
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Poll(sot_CPtr src, sot_Word *sender)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Poll(sot_cap_t src, sot_word_t *sender)
 {
     return sot_NBRecv(src, sender);
 }

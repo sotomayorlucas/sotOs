@@ -458,7 +458,7 @@ void ipi_send_target(irq_t irq, word_t cpuTargetList)
     isb();
 }
 
-void setIRQTarget(irq_t irq, sot_Word target)
+void setIRQTarget(irq_t irq, sot_word_t target)
 {
     if (IRQ_IS_PPI(irq)) {
         fail("PPI can't have designated target core\n");

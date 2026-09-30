@@ -106,7 +106,7 @@ int lucas_map_vdso(lucas_state_t *st)
                    (unsigned long)vvar_va, err);
             return -1;
         }
-        sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)vvar_va);
+        sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)vvar_va);
         if (!frame) { printf("[vdso] vvar: no frame at 0x%lx\n", (unsigned long)vvar_va); return -1; }
         void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
                                             frame, sot_PageBits);
@@ -126,7 +126,7 @@ int lucas_map_vdso(lucas_state_t *st)
                    (unsigned long)pv, err);
             return -1;
         }
-        sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+        sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
         if (!frame) { printf("[vdso] code: no frame at 0x%lx\n", (unsigned long)pv); return -1; }
         void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
                                             frame, sot_PageBits);

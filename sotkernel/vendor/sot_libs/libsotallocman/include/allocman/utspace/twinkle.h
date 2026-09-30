@@ -30,10 +30,10 @@ typedef struct utspace_twinkle {
 void utspace_twinkle_create(utspace_twinkle_t *twinkle);
 int _utspace_twinkle_add_uts(struct allocman *alloc, void *_twinkle, size_t num, const cspacepath_t *uts, size_t *size_bits, uintptr_t *paddr, int utType);
 
-sot_Word _utspace_twinkle_alloc(struct allocman *alloc, void *_twinkle, size_t size_bits, sot_Word type, const cspacepath_t *slot, uintptr_t paddr, bool canBeDev, int *error);
-void _utspace_twinkle_free(struct allocman *alloc, void *_twinkle, sot_Word cookie, size_t size_bits);
+sot_word_t _utspace_twinkle_alloc(struct allocman *alloc, void *_twinkle, size_t size_bits, sot_word_t type, const cspacepath_t *slot, uintptr_t paddr, bool canBeDev, int *error);
+void _utspace_twinkle_free(struct allocman *alloc, void *_twinkle, sot_word_t cookie, size_t size_bits);
 
-static inline uintptr_t _utspace_twinkle_paddr(void *_twinkle, sot_Word cookie, size_t size_bits) {
+static inline uintptr_t _utspace_twinkle_paddr(void *_twinkle, sot_word_t cookie, size_t size_bits) {
     assert(!"not implemented");
     return ALLOCMAN_NO_PADDR;
 }

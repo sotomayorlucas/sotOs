@@ -9,6 +9,6 @@
 
 /* Main server loop: blocks on the listening endpoint, dispatches ops by
  * MessageInfo.label, sends replies. Returns only on fatal error. */
-void sto_serve(sot_CPtr listen_ep);
+void sto_serve(sot_cap_t listen_ep);
 
 #endif /* SOTOS_STO_IPC_H */

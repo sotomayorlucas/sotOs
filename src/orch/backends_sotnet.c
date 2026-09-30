@@ -17,7 +17,7 @@
 #include <stdint.h>
 
 /* Anomaly EP accessor lives in src/orch/sotbox_table.c. */
-extern sot_CPtr orch_get_anomaly_ep(void);
+extern sot_cap_t orch_get_anomaly_ep(void);
 
 /* ── sotNet- Phase 2 · DNS canary-hit → anomaly-ext correlation ────── */
 
@@ -35,7 +35,7 @@ extern sot_CPtr orch_get_anomaly_ep(void);
  * Total = 10 words.  Same weak/strong pattern as sotfs_graph_curvature_anomaly_notify. */
 void sotnet_dns_anomaly_notify(uint32_t pid, const char *domain, uint32_t ip_be)
 {
-    sot_CPtr ep = orch_get_anomaly_ep();
+    sot_cap_t ep = orch_get_anomaly_ep();
     if (ep == 0) return;
     /* Pack first 56 bytes of domain into MR(3..9) (7 words · 56 bytes). */
     char buf[56];
@@ -44,11 +44,11 @@ void sotnet_dns_anomaly_notify(uint32_t pid, const char *domain, uint32_t ip_be)
         size_t n = strnlen(domain, sizeof(buf) - 1);
         memcpy(buf, domain, n);
     }
-    sot_SetMR(0, (sot_Word)pid);
+    sot_SetMR(0, (sot_word_t)pid);
     sot_SetMR(1, ANOMALY_EV_DNS_HIT);
-    sot_SetMR(2, (sot_Word)ip_be);
+    sot_SetMR(2, (sot_word_t)ip_be);
     for (int i = 0; i < 7; ++i) {
-        sot_Word w = 0;
+        sot_word_t w = 0;
         memcpy(&w, buf + i * 8, 8);
         sot_SetMR(3 + i, w);
     }

@@ -55,7 +55,7 @@ int _utspace_twinkle_add_uts(allocman_t *alloc, void *_twinkle, size_t num, cons
     return 0;
 }
 
-sot_Word _utspace_twinkle_alloc(allocman_t *alloc, void *_twinkle, size_t size_bits, sot_Word type,
+sot_word_t _utspace_twinkle_alloc(allocman_t *alloc, void *_twinkle, size_t size_bits, sot_word_t type,
                                  const cspacepath_t *slot, uintptr_t paddr, bool canBeDev, int *error)
 {
     utspace_twinkle_t *twinkle = (utspace_twinkle_t *)_twinkle;
@@ -109,7 +109,7 @@ sot_Word _utspace_twinkle_alloc(allocman_t *alloc, void *_twinkle, size_t size_b
     return 0;
 }
 
-void _utspace_twinkle_free(allocman_t *alloc, void *_twinkle, sot_Word cookie, size_t size_bits)
+void _utspace_twinkle_free(allocman_t *alloc, void *_twinkle, sot_word_t cookie, size_t size_bits)
 {
     /* Do nothing */
 }

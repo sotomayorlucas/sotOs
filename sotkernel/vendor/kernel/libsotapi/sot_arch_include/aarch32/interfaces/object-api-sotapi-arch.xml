@@ -36,9 +36,9 @@
                 <description>
                     <docref>See <autoref label="ch:vspace"/>.</docref>
                 </description>
-            <param dir="in" name="start" type="sot_Word"
+            <param dir="in" name="start" type="sot_word_t"
             description="Start address"/>
-            <param dir="in" name="end" type="sot_Word"
+            <param dir="in" name="end" type="sot_word_t"
             description="End address"/>
             <error name="sot_FailedLookup">
                 <description>
@@ -75,9 +75,9 @@
              <description>
                  <docref>See <autoref label="ch:vspace"/>.</docref>
              </description>
-            <param dir="in" name="start" type="sot_Word"
+            <param dir="in" name="start" type="sot_word_t"
             description="Start address"/>
-            <param dir="in" name="end" type="sot_Word"
+            <param dir="in" name="end" type="sot_word_t"
             description="End address"/>
             <error name="sot_FailedLookup">
                 <description>
@@ -115,9 +115,9 @@
              <description>
                  <docref>See <autoref label="ch:vspace"/>.</docref>
              </description>
-            <param dir="in" name="start" type="sot_Word"
+            <param dir="in" name="start" type="sot_word_t"
             description="Start address"/>
-            <param dir="in" name="end" type="sot_Word"
+            <param dir="in" name="end" type="sot_word_t"
             description="End address"/>
             <error name="sot_FailedLookup">
                 <description>
@@ -154,9 +154,9 @@
              <description>
                  <docref>See <autoref label="ch:vspace"/>.</docref>
              </description>
-            <param dir="in" name="start" type="sot_Word"
+            <param dir="in" name="start" type="sot_word_t"
             description="Start address"/>
-            <param dir="in" name="end" type="sot_Word"
+            <param dir="in" name="end" type="sot_word_t"
             description="End address"/>
             <error name="sot_FailedLookup">
                 <description>

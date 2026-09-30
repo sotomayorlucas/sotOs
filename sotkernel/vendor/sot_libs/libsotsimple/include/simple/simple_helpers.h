@@ -11,10 +11,10 @@
 #include <simple/simple.h>
 #include <vka/vka.h>
 
-bool simple_is_untyped_cap(simple_t *simple, sot_CPtr pos);
+bool simple_is_untyped_cap(simple_t *simple, sot_cap_t pos);
 
 /* Returns the capability with the largest CPtr. This allows for any potential free slots
  * at the end of cspace to be found */
-sot_CPtr simple_last_valid_cap(simple_t *simple);
+sot_cap_t simple_last_valid_cap(simple_t *simple);
 
 void simple_make_vka(simple_t *simple, vka_t *vka);

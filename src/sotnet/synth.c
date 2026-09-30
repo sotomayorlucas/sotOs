@@ -35,7 +35,7 @@ static uint32_t g_synth_redirects_pid[ORCH_STATUS_MAX_ENTRIES + 1];
  * only fires once per boot. */
 static int g_synthetic_fired = 0;
 
-extern sot_CPtr orch_get_synth_event_ep(void);
+extern sot_cap_t orch_get_synth_event_ep(void);
 
 /* Inner helper: do the actual IPC.  Split out so the synthetic boot trigger
  * can reuse it without recursing into synth_record_redirect (which would
@@ -77,7 +77,7 @@ static void synth_redirect_emit(uint32_t pid, uint32_t dst_ip_be,
      * blocked in sot_Recv on this EP.  At boot, synth-srv spends its
      * entire lifetime in that Recv (it's a single-purpose server), so the
      * drop case is essentially never hit. */
-    sot_CPtr ep = orch_get_synth_event_ep();
+    sot_cap_t ep = orch_get_synth_event_ep();
     if (ep != 0) {
         sot_SetMR(0, pid);
         sot_SetMR(1, dst_ip_be);
@@ -92,11 +92,11 @@ static void synth_redirect_emit(uint32_t pid, uint32_t dst_ip_be,
  * Fire-and-forget (same pattern as synth_redirect_emit) so the caller
  * (orch's shell-op handler) never blocks / clobbers its reply cap. */
 void synth_install_emit(uint32_t dst_ip_be, uint16_t dst_port_be, uint32_t response_profile_kind) {
-    sot_CPtr ep = orch_get_synth_event_ep();
+    sot_cap_t ep = orch_get_synth_event_ep();
     if (ep == 0) return;
-    sot_SetMR(0, (sot_Word)dst_ip_be);
-    sot_SetMR(1, (sot_Word)dst_port_be);
-    sot_SetMR(2, (sot_Word)response_profile_kind);
+    sot_SetMR(0, (sot_word_t)dst_ip_be);
+    sot_SetMR(1, (sot_word_t)dst_port_be);
+    sot_SetMR(2, (sot_word_t)response_profile_kind);
     sot_NBSend(ep, sot_MessageInfo_new(ORCH_OP_SYNTH_INSTALL, 0, 0, 3));
 }
 

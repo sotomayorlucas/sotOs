@@ -8,7 +8,7 @@
 #include <sotdebug/unknown_syscall.h>
 
 void debug_unknown_syscall_message(int (*printfn)(const char *format, ...),
-                                   sot_Word* mrs)
+                                   sot_word_t* mrs)
 {
     /* See section 5.2.2 of the manual. */
     printfn(" EAX = %p\n"

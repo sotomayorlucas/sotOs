@@ -208,7 +208,7 @@ static inline void vspace_free_stack(vspace_t *vspace, void *stack_top)
  * @return vaddr of the mapped in IPC buffer
  *         NULL on failure.
  */
-void *vspace_new_ipc_buffer(vspace_t *vspace, sot_CPtr *page);
+void *vspace_new_ipc_buffer(vspace_t *vspace, sot_cap_t *page);
 
 /**
  * Free an IPC buffer. This will only free virtual resources, not physical resources.
@@ -226,7 +226,7 @@ typedef void *(*vspace_new_pages_fn)(vspace_t *vspace, sot_CapRights_t rights,
                                      size_t num_pages, size_t size_bits);
 
 typedef void *(*vspace_map_pages_fn)(vspace_t *vspace,
-                                     sot_CPtr caps[], uintptr_t cookies[], sot_CapRights_t rights,
+                                     sot_cap_t caps[], uintptr_t cookies[], sot_CapRights_t rights,
                                      size_t num_pages, size_t size_bits, int cacheable);
 
 /**
@@ -256,7 +256,7 @@ typedef int (*vspace_new_pages_at_vaddr_fn)(vspace_t *vspace, void *vaddr, size_
  * This will FAIL if the virtual address is already mapped in.
  *`
  * @param vspace the virtual memory allocator used.
- * @param sot_CPtr caps array of caps to map in
+ * @param sot_cap_t caps array of caps to map in
  * @param uintptr_t cookies array of allocation cookies. Populate this if you want the vspace to
  *                         be able to free the caps for you with a vka. NULL acceptable.
  * @param size_bits size, in bits, of an individual page -- all pages must be the same size.
@@ -265,7 +265,7 @@ typedef int (*vspace_new_pages_at_vaddr_fn)(vspace_t *vspace, void *vaddr, size_
  *
  * @return sot_NoError on success. -1 on failure.
  */
-typedef int (*vspace_map_pages_at_vaddr_fn)(vspace_t *vspace, sot_CPtr caps[], uintptr_t cookies[],
+typedef int (*vspace_map_pages_at_vaddr_fn)(vspace_t *vspace, sot_cap_t caps[], uintptr_t cookies[],
                                             void *vaddr, size_t num_pages,
                                             size_t size_bits, reservation_t reservation);
 
@@ -277,7 +277,7 @@ typedef int (*vspace_map_pages_at_vaddr_fn)(vspace_t *vspace, sot_CPtr caps[], u
  * This will FAIL if the virtual address is already mapped in.
  *`
  * @param vspace the virtual memory allocator used.
- * @param sot_CPtr caps array of caps to map in
+ * @param sot_cap_t caps array of caps to map in
  * @param uintptr_t cookies array of allocation cookies. Populate this if you want the vspace to
  *                         be able to free the caps for you with a vka. NULL acceptable.
  * @param size_bits size, in bits, of an individual page -- all pages must be the same size.
@@ -287,7 +287,7 @@ typedef int (*vspace_map_pages_at_vaddr_fn)(vspace_t *vspace, sot_CPtr caps[], u
  *
  * @return sot_NoError on success. -1 on failure.
  */
-typedef int (*vspace_deferred_rights_map_pages_at_vaddr_fn)(vspace_t *vspace, sot_CPtr caps[], uintptr_t cookies[],
+typedef int (*vspace_deferred_rights_map_pages_at_vaddr_fn)(vspace_t *vspace, sot_cap_t caps[], uintptr_t cookies[],
                                                             void *vaddr, size_t num_pages,
                                                             size_t size_bits, sot_CapRights_t rights, reservation_t reservation);
 
@@ -417,7 +417,7 @@ typedef void (*vspace_free_reservation_by_vaddr_fn)(vspace_t *vspace, void *vadd
  *
  * @return the cap mapped to this virtual address, 0 otherwise.
  */
-typedef sot_CPtr(*vspace_get_cap_fn)(vspace_t *vspace, void *vaddr);
+typedef sot_cap_t(*vspace_get_cap_fn)(vspace_t *vspace, void *vaddr);
 
 /**
  * Get the vka allocation cookie for an the frame mapped at a virtual address.
@@ -444,7 +444,7 @@ typedef void (*vspace_allocated_object_fn)(void *allocated_object_cookie, vka_ob
 
 /* @return the page directory for this vspace
  */
-typedef sot_CPtr(*vspace_get_root_fn)(vspace_t *vspace);
+typedef sot_cap_t(*vspace_get_root_fn)(vspace_t *vspace);
 
 /**
  * Share memory from one vspace to another at a specific address. Pages are expected
@@ -535,7 +535,7 @@ static inline void *vspace_new_pages(vspace_t *vspace, sot_CapRights_t rights,
  * Map in existing page capabilities, using contiguos virtual memory.
  *
  * @param vspace the virtual memory allocator used.
- * @param sot_CPtr caps array of caps to map in
+ * @param sot_cap_t caps array of caps to map in
  * @param uint32_t cookies array of allocation cookies. Populate this if you want the vspace to
  *                         be able to free the caps for you with a vka. NULL acceptable.
  * @param rights the rights to map the pages in with
@@ -546,7 +546,7 @@ static inline void *vspace_new_pages(vspace_t *vspace, sot_CapRights_t rights,
  * @return vaddr at the start of the device mapping
  *         NULL on failure.
  */
-static inline void *vspace_map_pages(vspace_t *vspace, sot_CPtr caps[], uintptr_t cookies[],
+static inline void *vspace_map_pages(vspace_t *vspace, sot_cap_t caps[], uintptr_t cookies[],
                                      sot_CapRights_t rights, size_t num_pages, size_t size_bits,
                                      int cacheable)
 {
@@ -609,7 +609,7 @@ static inline int vspace_new_pages_at_vaddr(vspace_t *vspace, void *vaddr, size_
     return vspace_new_pages_at_vaddr_with_config(vspace, &config, reservation);
 }
 
-static inline int vspace_map_pages_at_vaddr(vspace_t *vspace, sot_CPtr caps[], uintptr_t cookies[], void *vaddr,
+static inline int vspace_map_pages_at_vaddr(vspace_t *vspace, sot_cap_t caps[], uintptr_t cookies[], void *vaddr,
                                             size_t num_pages, size_t size_bits, reservation_t reservation)
 {
     if (vspace == NULL) {
@@ -634,7 +634,7 @@ static inline int vspace_map_pages_at_vaddr(vspace_t *vspace, sot_CPtr caps[], u
     return vspace->map_pages_at_vaddr(vspace, caps, cookies, vaddr, num_pages, size_bits, reservation);
 }
 
-static inline int vspace_deferred_rights_map_pages_at_vaddr(vspace_t *vspace, sot_CPtr caps[], uintptr_t cookies[],
+static inline int vspace_deferred_rights_map_pages_at_vaddr(vspace_t *vspace, sot_cap_t caps[], uintptr_t cookies[],
                                                             void *vaddr, size_t num_pages, size_t size_bits,
                                                             sot_CapRights_t rights, reservation_t reservation)
 {
@@ -804,7 +804,7 @@ static inline void vspace_free_reservation_by_vaddr(vspace_t *vspace, void *vadd
     vspace->free_reservation_by_vaddr(vspace, vaddr);
 }
 
-static inline sot_CPtr vspace_get_cap(vspace_t *vspace, void *vaddr)
+static inline sot_cap_t vspace_get_cap(vspace_t *vspace, void *vaddr)
 {
 
     if (vspace == NULL) {
@@ -857,7 +857,7 @@ static inline void vspace_maybe_call_allocated_object(vspace_t *vspace, vka_obje
     }
 }
 
-static inline sot_CPtr vspace_get_root(vspace_t *vspace)
+static inline sot_cap_t vspace_get_root(vspace_t *vspace)
 {
     if (vspace == NULL) {
         ZF_LOGE("vspace is NULL");

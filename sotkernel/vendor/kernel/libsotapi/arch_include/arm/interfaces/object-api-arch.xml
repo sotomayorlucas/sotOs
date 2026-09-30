@@ -17,10 +17,10 @@
                 reference to the page table in the VSpace at the provided
                 virtual address.
             </description>
-            <param dir="in" name="vspace" type="sot_CPtr"
+            <param dir="in" name="vspace" type="sot_cap_t"
             description="Capability to the VSpace which will contain the mapping.
                 Must be assigned to an ASID pool."/>
-            <param dir="in" name="vaddr" type="sot_Word"
+            <param dir="in" name="vaddr" type="sot_word_t"
             description="Virtual address to map the page into."/>
             <param dir="in" name="attr" type="sot_ARM_VMAttributes">
                 <description>
@@ -92,7 +92,7 @@
                 <docref>See <autoref label="sec:iospace"/></docref>
             </description>
             <param dir="in" name="iospace" type="sot_ARM_IOSpace" description="The IOSpace to map the page table into."/>
-            <param dir="in" name="ioaddr" type="sot_Word" description="Virtual address at which to map the page table."/>
+            <param dir="in" name="ioaddr" type="sot_word_t" description="Virtual address at which to map the page table."/>
             <error name="sot_DeleteFirst">
                 <description>
                     All required page tables are already mapped in <texttt text="iospace"/> at <texttt text="ioaddr"/>.
@@ -144,10 +144,10 @@
                 capability in a different VSpace or at a different address; the page may be mapped
                 in multiple VSpaces by copying the capability.
             </description>
-            <param dir="in" name="vspace" type="sot_CPtr"
+            <param dir="in" name="vspace" type="sot_cap_t"
             description="Capability to the VSpace which will contain the mapping.
                 Must be assigned to an ASID pool."/>
-            <param dir="in" name="vaddr" type="sot_Word"
+            <param dir="in" name="vaddr" type="sot_word_t"
             description="Virtual address to map the page into."/>
             <param dir="in" name="rights" type="sot_CapRights_t">
                 <description>
@@ -226,7 +226,7 @@
                     Rights for the mapping.<docref> Possible values for this type are given in <autoref label="sec:cap_rights"/>  .</docref>
                 </description>
             </param>
-            <param dir="in" name="ioaddr" type="sot_Word" description="Virtual address at which to map page."/>
+            <param dir="in" name="ioaddr" type="sot_word_t" description="Virtual address at which to map page."/>
             <error name="sot_DeleteFirst">
                 <description>
                     A mapping already exists in <texttt text="iospace"/> at <texttt text="ioaddr"/>.
@@ -263,9 +263,9 @@
             <description>
                 <docref>See <autoref label="ch:vspace"/>.</docref>
             </description>
-            <param dir="in" name="start_offset" type="sot_Word"
+            <param dir="in" name="start_offset" type="sot_word_t"
             description="The offset, relative to the start of the page inclusive."/>
-            <param dir="in" name="end_offset" type="sot_Word"
+            <param dir="in" name="end_offset" type="sot_word_t"
             description="The offset, relative to the start of the page exclusive."/>
             <error name="sot_FailedLookup">
                 <description>
@@ -302,9 +302,9 @@
             <description>
                 <docref>See <autoref label="ch:vspace"/>.</docref>
             </description>
-            <param dir="in" name="start_offset" type="sot_Word"
+            <param dir="in" name="start_offset" type="sot_word_t"
             description="The offset, relative to the start of the page inclusive."/>
-            <param dir="in" name="end_offset" type="sot_Word"
+            <param dir="in" name="end_offset" type="sot_word_t"
             description="The offset, relative to the start of the page exclusive."/>
             <error name="sot_FailedLookup">
                 <description>
@@ -340,9 +340,9 @@
             <description>
                 <docref>See <autoref label="ch:vspace"/>.</docref>
             </description>
-            <param dir="in" name="start_offset" type="sot_Word"
+            <param dir="in" name="start_offset" type="sot_word_t"
             description="The offset, relative to the start of the page inclusive."/>
-            <param dir="in" name="end_offset" type="sot_Word"
+            <param dir="in" name="end_offset" type="sot_word_t"
             description="The offset, relative to the start of the page exclusive."/>
             <error name="sot_FailedLookup">
                 <description>
@@ -379,9 +379,9 @@
             <description>
                 <docref>See <autoref label="ch:vspace"/>.</docref>
             </description>
-            <param dir="in" name="start_offset" type="sot_Word"
+            <param dir="in" name="start_offset" type="sot_word_t"
             description="The offset, relative to the start of the page inclusive."/>
-            <param dir="in" name="end_offset" type="sot_Word"
+            <param dir="in" name="end_offset" type="sot_word_t"
             description="The offset, relative to the start of the page exclusive."/>
             <error name="sot_FailedLookup">
                 <description>
@@ -417,11 +417,11 @@
             </description>
             <return>
                 A <texttt text='sot_ARM_Page_GetAddress_t'/> struct that contains a
-                <texttt text='sot_Word paddr'/>, which holds the physical address of the page,
+                <texttt text='sot_word_t paddr'/>, which holds the physical address of the page,
                 and <texttt text='int error'/>.<docref> See <autoref label='sec:errors'/> for a description
                 of the message register and tag contents upon error.</docref>
             </return>
-            <param dir="out" name="paddr" type="sot_Word"/>
+            <param dir="out" name="paddr" type="sot_word_t"/>
             <error name="sot_IllegalOperation">
                 <description>
                     The <texttt text="_service"/> is a CPtr to a capability of the wrong type.
@@ -449,7 +449,7 @@
             description="Capability to an untyped memory object that will become the pool. Must be 4K bytes."/>
             <param dir="in" name="root" type="sot_CNode"
             description="CPtr to the CNode that forms the root of the destination CSpace. Must be at a depth equivalent to the wordsize."/>
-            <param dir="in" name="index" type="sot_Word"
+            <param dir="in" name="index" type="sot_word_t"
             description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
             <param dir="in" name="depth" type="sot_Uint8"
             description="Number of bits of index to resolve to find the destination slot."/>
@@ -500,7 +500,7 @@
             <description>
                 Assigns an ASID to the VSpace passed in as an argument.
             </description>
-            <param dir="in" name="vspace" type="sot_CPtr"
+            <param dir="in" name="vspace" type="sot_cap_t"
             description="The VSpace that is being assigned to an ASID pool. Must not already be assigned to an ASID pool."/>
             <error name="sot_DeleteFirst">
                 <description>
@@ -601,14 +601,14 @@
             </description>
             <return>
                 A <texttt text='sot_ARM_VCPU_ReadRegs_t'/> struct that contains a
-                <texttt text='sot_Word value'/>, which holds the value of the system register,
+                <texttt text='sot_word_t value'/>, which holds the value of the system register,
                 and <texttt text='int error'/>, which will be non-zero when an error occurred.
                 <docref>See <autoref label='sec:errors'/> for a description
                 of the message register and tag contents upon error.</docref>
             </return>
             <param dir="in" name="field" type="sot_VCPUReg"
             description="Register to read from a VCPU"/>
-            <param dir="out" name="value" type="sot_Word"
+            <param dir="out" name="value" type="sot_word_t"
             description="Returned value of the VCPU register"/>
             <error name="sot_IllegalOperation">
                 <description>
@@ -636,7 +636,7 @@
             </description>
             <param dir="in" name="field" type="sot_VCPUReg"
             description="Register ID to write to a VCPU"/>
-            <param dir="in" name="value" type="sot_Word"
+            <param dir="in" name="value" type="sot_word_t"
             description="Value to be written to the VCPU register"/>
             <error name="sot_IllegalOperation">
                 <description>
@@ -663,7 +663,7 @@
                 Acknowledge and unmask the PPI interrupt so that further interrupts can be forwarded
                 through VPPIEvent faults.
             </description>
-            <param dir="in" name="irq" type="sot_Word"
+            <param dir="in" name="irq" type="sot_word_t"
             description="irq to ack."/>
             <error name="sot_IllegalOperation">
                 <description>
@@ -692,11 +692,11 @@
             <description>
                 <docref>See <autoref label="sec:interrupts"/>.</docref>
             </description>
-            <param dir="in" name="irq" type="sot_Word" description="The IRQ that you want this capability to handle."/>
+            <param dir="in" name="irq" type="sot_word_t" description="The IRQ that you want this capability to handle."/>
 
-            <param dir="in" name="trigger" type="sot_Word" description="Indicates whether this IRQ is edge (1) or level (0) triggered."/>
+            <param dir="in" name="trigger" type="sot_word_t" description="Indicates whether this IRQ is edge (1) or level (0) triggered."/>
             <param dir="in" name="root" type="sot_CNode" description="CPtr to the CNode that forms the root of the destination CSpace. Must be at a depth equivalent to the wordsize."/>
-            <param dir="in" name="index" type="sot_Word" description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
+            <param dir="in" name="index" type="sot_word_t" description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
             <param dir="in" name="depth" type="sot_Uint8" description="Number of bits of index to resolve to find the destination slot."/>
             <error name="sot_DeleteFirst">
                 <description>
@@ -742,13 +742,13 @@
             <description>
                 <docref>See <autoref label="sec:interrupts"/>.</docref>
             </description>
-            <param dir="in" name="irq" type="sot_Word" description="The IRQ that you want this capability to handle."/>
+            <param dir="in" name="irq" type="sot_word_t" description="The IRQ that you want this capability to handle."/>
 
-            <param dir="in" name="trigger" type="sot_Word" description="Indicates whether this IRQ is edge (1) or level (0) triggered."/>
+            <param dir="in" name="trigger" type="sot_word_t" description="Indicates whether this IRQ is edge (1) or level (0) triggered."/>
             <param dir="in" name="root" type="sot_CNode" description="CPtr to the CNode that forms the root of the destination CSpace. Must be at a depth equivalent to the wordsize."/>
-            <param dir="in" name="index" type="sot_Word" description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
+            <param dir="in" name="index" type="sot_word_t" description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
             <param dir="in" name="depth" type="sot_Uint8" description="Number of bits of index to resolve to find the destination slot."/>
-            <param dir="in" name="target" type="sot_Word" description="Indicates the target core ID to which this IRQ will be sent."/>
+            <param dir="in" name="target" type="sot_word_t" description="Indicates the target core ID to which this IRQ will be sent."/>
             <error name="sot_DeleteFirst">
                 <description>
                     The destination slot contains a capability.
@@ -809,15 +809,15 @@
                 This means it is the responsibility of the developer to not issue capabilities for
                 targets that do not exist.
             </description>
-            <param dir="in" name="irq" type="sot_Word" description="The SGI INTID (0-15) that can be signalled."/>
-            <param dir="in" name="target" type="sot_Word" description="The node ID that will be targeted.
+            <param dir="in" name="irq" type="sot_word_t" description="The SGI INTID (0-15) that can be signalled."/>
+            <param dir="in" name="target" type="sot_word_t" description="The node ID that will be targeted.
             0-7 for GICv2 and the affinity value for GICv3 (concatenation of Aff3+Aff2+Aff1+Aff0 from MPIDR).
             Targets within that range that are not supported by thde hardware will be not be rejected. For example,
             on a GICv2 board with 4 CPUs, the capability for target 5 can be created. The result of later signalling
             this target depends on the hardware implementation."/>
 
             <param dir="in" name="root" type="sot_CNode" description="CPtr to the CNode that forms the root of the destination CSpace. Must be at a depth equivalent to the wordsize."/>
-            <param dir="in" name="index" type="sot_Word" description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
+            <param dir="in" name="index" type="sot_word_t" description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
             <param dir="in" name="depth" type="sot_Uint8" description="Number of bits of dest_index to resolve to find the destination slot."/>
             <error name="sot_DeleteFirst">
                 <description>
@@ -864,9 +864,9 @@
             <description>
                 <docref>See <autoref label="sec:smmuv2-creating-sotapi-arm-sid-capabilities"/>.</docref>
             </description>
-            <param dir="in" name="sid" type="sot_Word" description="The SID that you want this capability to manage."/>
+            <param dir="in" name="sid" type="sot_word_t" description="The SID that you want this capability to manage."/>
             <param dir="in" name="root" type="sot_CNode" description="CPtr to the CNode that forms the root of the destination CSpace. Must be at a depth equivalent to the wordsize."/>
-            <param dir="in" name="index" type="sot_Word" description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
+            <param dir="in" name="index" type="sot_word_t" description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
             <param dir="in" name="depth" type="sot_Uint8" description="Number of bits of index to resolve to find the destination slot."/>
             <error name="sot_DeleteFirst">
                 <description>
@@ -911,15 +911,15 @@
             </description>
             <return>
                 A <texttt text='sot_ARM_SMMU_GetFault_t'/> struct that contains a
-                <texttt text='sot_Word status'/>, which holds the global fault status of the SMMU,
-                <texttt text='sot_Word syndrome_0'/>, which holds the global fault syndrome 0 of the SMMU,
-                <texttt text='sot_Word syndrome_1'/>, which holds the global fault syndrome 1 of the SMMU,
+                <texttt text='sot_word_t status'/>, which holds the global fault status of the SMMU,
+                <texttt text='sot_word_t syndrome_0'/>, which holds the global fault syndrome 0 of the SMMU,
+                <texttt text='sot_word_t syndrome_1'/>, which holds the global fault syndrome 1 of the SMMU,
                 and <texttt text='int error'/>.<docref> See <autoref label='sec:errors'/> for a description
                 of the message register and tag contents upon error.</docref>
             </return>
-            <param dir="out" name="status" type="sot_Word"/>
-            <param dir="out" name="syndrome_0" type="sot_Word"/>
-            <param dir="out" name="syndrome_1" type="sot_Word"/>
+            <param dir="out" name="status" type="sot_word_t"/>
+            <param dir="out" name="syndrome_0" type="sot_word_t"/>
+            <param dir="out" name="syndrome_1" type="sot_word_t"/>
             <error name="sot_IllegalOperation">
                 <description>
                     The <texttt text="_service"/> is a CPtr to a capability of the wrong type.
@@ -960,7 +960,7 @@
             <description>
                 <docref>See <autoref label="sec:smmuv2-configuring-streams-transactions"/>.</docref>
             </description>
-           <param dir="in" name="cb" type="sot_CPtr"
+           <param dir="in" name="cb" type="sot_cap_t"
             description="The CB that is being binded to a stream ID. Must already has an assigned vspace."/>
             <error name="sot_DeleteFirst">
                 <description>
@@ -1009,9 +1009,9 @@
             <description>
                 <docref>See <autoref label="sec:smmuv2-creating-sotapi-arm-cb-capabilities"/>.</docref>
             </description>
-            <param dir="in" name="cb" type="sot_Word" description="The CB that you want this capability to manage."/>
+            <param dir="in" name="cb" type="sot_word_t" description="The CB that you want this capability to manage."/>
             <param dir="in" name="root" type="sot_CNode" description="CPtr to the CNode that forms the root of the destination CSpace. Must be at a depth equivalent to the wordsize."/>
-            <param dir="in" name="index" type="sot_Word" description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
+            <param dir="in" name="index" type="sot_word_t" description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
             <param dir="in" name="depth" type="sot_Uint8" description="Number of bits of index to resolve to find the destination slot."/>
             <error name="sot_DeleteFirst">
                 <description>
@@ -1076,7 +1076,7 @@
             <description>
                 <docref>See <autoref label="sec:smmuv2-configuring-context-banks"/>.</docref>
             </description>
-           <param dir="in" name="vspace" type="sot_CPtr"
+           <param dir="in" name="vspace" type="sot_cap_t"
             description="The VSpace that is being assigned to a context bank. Must already has an assigned ASID."/>
             <error name="sot_DeleteFirst">
                 <description>
@@ -1146,13 +1146,13 @@
             </description>
             <return>
                 A <texttt text='sot_ARM_SMMU_CB_GetFault_t'/> struct that contains a
-                <texttt text='sot_Word status'/>, which holds the fault status of the context bank,
-                <texttt text='sot_Word address'/>, which holds the faulty address,
+                <texttt text='sot_word_t status'/>, which holds the fault status of the context bank,
+                <texttt text='sot_word_t address'/>, which holds the faulty address,
                 and <texttt text='int error'/>.<docref> See <autoref label='sec:errors'/> for a description
                 of the message register and tag contents upon error.</docref>
             </return>
-            <param dir="out" name="status" type="sot_Word"/>
-            <param dir="out" name="address" type="sot_Word"/>
+            <param dir="out" name="status" type="sot_word_t"/>
+            <param dir="out" name="address" type="sot_word_t"/>
             <error name="sot_IllegalOperation">
                 <description>
                     The <texttt text="_service"/> is a CPtr to a capability of the wrong type.

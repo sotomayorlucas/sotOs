@@ -24,7 +24,7 @@
  * @param[in] msgInfo The messageinfo structure for the IPC.
  */
 LIBSOT_INLINE_FUNC void
-sot_Send(sot_CPtr dest, sot_MessageInfo_t msgInfo);
+sot_Send(sot_cap_t dest, sot_MessageInfo_t msgInfo);
 
 /**
  * @xmlonly <manual name="Recv" label="sot_mcs_recv"/> @endxmlonly
@@ -49,7 +49,7 @@ sot_Send(sot_CPtr dest, sot_MessageInfo_t msgInfo);
  * @endxmlonly
  */
 LIBSOT_INLINE_FUNC sot_MessageInfo_t
-sot_Recv(sot_CPtr src, sot_Word *sender, sot_CPtr reply);
+sot_Recv(sot_cap_t src, sot_word_t *sender, sot_cap_t reply);
 
 /**
  * @xmlonly <manual name="Call" label="sot_mcs_call"/> @endxmlonly
@@ -68,7 +68,7 @@ sot_Recv(sot_CPtr src, sot_Word *sender, sot_CPtr reply);
  * @endxmlonly
  */
 LIBSOT_INLINE_FUNC sot_MessageInfo_t
-sot_Call(sot_CPtr dest, sot_MessageInfo_t msgInfo);
+sot_Call(sot_cap_t dest, sot_MessageInfo_t msgInfo);
 
 
 /**
@@ -83,7 +83,7 @@ sot_Call(sot_CPtr dest, sot_MessageInfo_t msgInfo);
  * @param[in] msgInfo The messageinfo structure for the IPC.
  */
 LIBSOT_INLINE_FUNC void
-sot_NBSend(sot_CPtr dest, sot_MessageInfo_t msgInfo);
+sot_NBSend(sot_cap_t dest, sot_MessageInfo_t msgInfo);
 
 
 /**
@@ -111,7 +111,7 @@ sot_NBSend(sot_CPtr dest, sot_MessageInfo_t msgInfo);
  * @endxmlonly
  */
 LIBSOT_INLINE_FUNC sot_MessageInfo_t
-sot_ReplyRecv(sot_CPtr src, sot_MessageInfo_t msgInfo, sot_Word *sender, sot_CPtr reply);
+sot_ReplyRecv(sot_cap_t src, sot_MessageInfo_t msgInfo, sot_word_t *sender, sot_cap_t reply);
 
 /**
  * @xmlonly <manual name="Non-Blocking Recv" label="sot_mcs_nbrecv"/> @endxmlonly
@@ -137,7 +137,7 @@ sot_ReplyRecv(sot_CPtr src, sot_MessageInfo_t msgInfo, sot_Word *sender, sot_CPt
  * @endxmlonly
  */
 LIBSOT_INLINE_FUNC sot_MessageInfo_t
-sot_NBRecv(sot_CPtr src, sot_Word *sender, sot_CPtr reply);
+sot_NBRecv(sot_cap_t src, sot_word_t *sender, sot_cap_t reply);
 
 /**
  * @xmlonly <manual name="Non-Blocking Send Recv" label="sot_nbsendrecv"/> @endxmlonly
@@ -165,7 +165,7 @@ sot_NBRecv(sot_CPtr src, sot_Word *sender, sot_CPtr reply);
  * @endxmlonly
  */
 LIBSOT_INLINE_FUNC sot_MessageInfo_t
-sot_NBSendRecv(sot_CPtr dest, sot_MessageInfo_t msgInfo, sot_CPtr src, sot_Word *sender, sot_CPtr reply);
+sot_NBSendRecv(sot_cap_t dest, sot_MessageInfo_t msgInfo, sot_cap_t src, sot_word_t *sender, sot_cap_t reply);
 
 /**
  * @xmlonly <manual name="Non-Blocking Send Wait" label="sot_nbsendwait"/> @endxmlonly
@@ -190,7 +190,7 @@ sot_NBSendRecv(sot_CPtr dest, sot_MessageInfo_t msgInfo, sot_CPtr src, sot_Word 
  * @endxmlonly
  */
 LIBSOT_INLINE_FUNC sot_MessageInfo_t
-sot_NBSendWait(sot_CPtr dest, sot_MessageInfo_t msgInfo, sot_CPtr src, sot_Word *sender);
+sot_NBSendWait(sot_cap_t dest, sot_MessageInfo_t msgInfo, sot_cap_t src, sot_word_t *sender);
 
 /**
  * @xmlonly <manual name="Yield" label="sot_mcs_yield"/> @endxmlonly
@@ -230,7 +230,7 @@ sot_Yield(void);
  * @endxmlonly
  */
 LIBSOT_INLINE_FUNC sot_MessageInfo_t
-sot_Wait(sot_CPtr src, sot_Word *sender);
+sot_Wait(sot_cap_t src, sot_word_t *sender);
 
 /**
  * @xmlonly <manual name="Non-Blocking Wait" label="sot_nbwait"/> @endxmlonly
@@ -256,7 +256,7 @@ sot_Wait(sot_CPtr src, sot_Word *sender);
  * @endxmlonly
  */
 LIBSOT_INLINE_FUNC sot_MessageInfo_t
-sot_NBWait(sot_CPtr src, sot_Word *sender);
+sot_NBWait(sot_cap_t src, sot_word_t *sender);
 
 /**
  * @xmlonly <manual name="Poll" label="sot_mcs_poll"/> @endxmlonly
@@ -283,7 +283,7 @@ sot_NBWait(sot_CPtr src, sot_Word *sender);
  * @endxmlonly
  */
 LIBSOT_INLINE_FUNC sot_MessageInfo_t
-sot_Poll(sot_CPtr src, sot_Word *sender);
+sot_Poll(sot_cap_t src, sot_word_t *sender);
 
 /**
  * @xmlonly <manual name="Signal" label="sot_mcs_signal"/> @endxmlonly
@@ -300,7 +300,7 @@ sot_Poll(sot_CPtr src, sot_Word *sender);
  * @param[in] dest The capability to be invoked.
  */
 LIBSOT_INLINE_FUNC void
-sot_Signal(sot_CPtr dest);
+sot_Signal(sot_cap_t dest);
 
 /** @} */
 

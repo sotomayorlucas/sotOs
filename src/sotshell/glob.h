@@ -41,7 +41,7 @@ struct glob_result {
  * available for wildcard queries; the parser skips glob when its endpoint is 0.
  */
 int glob_expand(const char *pattern,
-    sot_CPtr orch_ep,
+    sot_cap_t orch_ep,
     struct glob_result *result,
     char *buf,
     size_t bufsz);

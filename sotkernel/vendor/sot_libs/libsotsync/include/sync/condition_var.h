@@ -26,7 +26,7 @@ typedef struct {
  * @param cv            A condition variable object to be initialised.
  * @param notification  A notification object to use for wake up.
  * @return              0 on success, an error code on failure. */
-static inline int sync_cv_init(sync_cv_t *cv, sot_CPtr notification)
+static inline int sync_cv_init(sync_cv_t *cv, sot_cap_t notification)
 {
     if (cv == NULL) {
         ZF_LOGE("Condition variable passed to sync_cv_init is NULL");

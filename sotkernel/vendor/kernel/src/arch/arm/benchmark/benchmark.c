@@ -11,8 +11,8 @@
 timestamp_t ksEntries[CONFIG_MAX_NUM_TRACE_POINTS];
 bool_t ksStarted[CONFIG_MAX_NUM_TRACE_POINTS];
 timestamp_t ksExit;
-sot_Word ksLogIndex = 0;
-sot_Word ksLogIndexFinalized = 0;
+sot_word_t ksLogIndex = 0;
+sot_word_t ksLogIndexFinalized = 0;
 #endif /* CONFIG_MAX_NUM_TRACE_POINTS > 0 */
 
 #ifdef CONFIG_ARM_ENABLE_PMU_OVERFLOW_INTERRUPT

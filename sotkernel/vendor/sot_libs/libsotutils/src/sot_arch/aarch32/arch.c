@@ -14,8 +14,8 @@
 
 int sotutils_arch_init_context(void *entry_point, void *stack_top, sot_UserContext *context)
 {
-    context->pc = (sot_Word) entry_point;
-    context->sp = (sot_Word) stack_top;
+    context->pc = (sot_word_t) entry_point;
+    context->sp = (sot_word_t) stack_top;
     if (!IS_ALIGNED((uintptr_t)stack_top, STACK_CALL_ALIGNMENT_BITS)) {
         ZF_LOGE("Initial stack pointer must be %d byte aligned", STACK_CALL_ALIGNMENT);
         return -1;
@@ -30,9 +30,9 @@ int sotutils_arch_init_context_with_args(sotutils_thread_entry_fn entry_point,
                                           vka_t *vka, vspace_t *local_vspace, vspace_t *remote_vspace)
 {
 
-    context->r0 = (sot_Word) arg0;
-    context->r1 = (sot_Word) arg1;
-    context->r2 = (sot_Word) arg2;
+    context->r0 = (sot_word_t) arg0;
+    context->r1 = (sot_word_t) arg1;
+    context->r2 = (sot_word_t) arg2;
 
     return sotutils_arch_init_context(entry_point, stack_top, context);
 }

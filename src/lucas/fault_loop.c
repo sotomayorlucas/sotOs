@@ -31,7 +31,7 @@ peek_client_qword(lucas_state_t *st, uintptr_t client_vaddr,
                               uint64_t *out) {
     uintptr_t page_base = client_vaddr & ~0xFFFUL;
     size_t off = (size_t)(client_vaddr - page_base);
-    sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+    sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
     if (!lucas_is_real_frame(frame)) return -1;
     void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
                                          frame, sot_PageBits);
@@ -64,7 +64,7 @@ extern int lucas_copy_from_client(struct lucas_state *st, uintptr_t client_vaddr
  *   MR(3) = fault status register (page-fault error code)
  *   (rest are register dump on some configurations) */
 
-static const char *fault_name(sot_Word label) {
+static const char *fault_name(sot_word_t label) {
     switch (label) {
         case LUCAS_FAULT_NULL:            return "NullFault";
         case LUCAS_FAULT_CAP:             return "CapFault";
@@ -196,7 +196,7 @@ static inline int lucas_is_trivial_syscall(unsigned int sysno) {
 
 int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
     ensure_vm_fault_inited();
-    sot_Word label = sot_MessageInfo_get_label(info);
+    sot_word_t label = sot_MessageInfo_get_label(info);
     int slot = (st->slot_index >= 0 && st->slot_index < MAX_VM_FAULT_SLOTS)
                ? st->slot_index : 0;
 
@@ -207,28 +207,28 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
          * of the orchestrator's IPC buffer — the very slots that hold the
          * Linux syscall args (rdi/rsi/rdx/r10/r8/r9 etc.).  Read them now
          * while they are still the faulting-thread snapshot. */
-        sot_Word mr_rax     = sot_GetMR(sot_UnknownSyscall_RAX);
-        sot_Word mr_rdi     = sot_GetMR(sot_UnknownSyscall_RDI);
-        sot_Word mr_rsi     = sot_GetMR(sot_UnknownSyscall_RSI);
-        sot_Word mr_rdx     = sot_GetMR(sot_UnknownSyscall_RDX);
-        sot_Word mr_r10     = sot_GetMR(sot_UnknownSyscall_R10);
-        sot_Word mr_r8      = sot_GetMR(sot_UnknownSyscall_R8);
-        sot_Word mr_r9      = sot_GetMR(sot_UnknownSyscall_R9);
-        sot_Word mr_faultip = sot_GetMR(sot_UnknownSyscall_FaultIP);
-        sot_Word mr_sp      = sot_GetMR(sot_UnknownSyscall_SP);
+        sot_word_t mr_rax     = sot_GetMR(sot_UnknownSyscall_RAX);
+        sot_word_t mr_rdi     = sot_GetMR(sot_UnknownSyscall_RDI);
+        sot_word_t mr_rsi     = sot_GetMR(sot_UnknownSyscall_RSI);
+        sot_word_t mr_rdx     = sot_GetMR(sot_UnknownSyscall_RDX);
+        sot_word_t mr_r10     = sot_GetMR(sot_UnknownSyscall_R10);
+        sot_word_t mr_r8      = sot_GetMR(sot_UnknownSyscall_R8);
+        sot_word_t mr_r9      = sot_GetMR(sot_UnknownSyscall_R9);
+        sot_word_t mr_faultip = sot_GetMR(sot_UnknownSyscall_FaultIP);
+        sot_word_t mr_sp      = sot_GetMR(sot_UnknownSyscall_SP);
         /* Timing fast-path · the rest of the GP frame, snapshotted NOW (before
          * trace_emit_enter, which does FS IPC that clobbers the IPC MRs) so both the
          * trivial fast-path AND the single-thread normal path can reconstruct a CLEAN
          * 18-register frame WITHOUT sot_TCB_ReadRegisters. */
-        sot_Word mr_rbx     = sot_GetMR(sot_UnknownSyscall_RBX);
-        sot_Word mr_rcx     = sot_GetMR(sot_UnknownSyscall_RCX);
-        sot_Word mr_rbp     = sot_GetMR(sot_UnknownSyscall_RBP);
-        sot_Word mr_r11     = sot_GetMR(sot_UnknownSyscall_R11);
-        sot_Word mr_r12     = sot_GetMR(sot_UnknownSyscall_R12);
-        sot_Word mr_r13     = sot_GetMR(sot_UnknownSyscall_R13);
-        sot_Word mr_r14     = sot_GetMR(sot_UnknownSyscall_R14);
-        sot_Word mr_r15     = sot_GetMR(sot_UnknownSyscall_R15);
-        sot_Word mr_flags   = sot_GetMR(sot_UnknownSyscall_FLAGS);
+        sot_word_t mr_rbx     = sot_GetMR(sot_UnknownSyscall_RBX);
+        sot_word_t mr_rcx     = sot_GetMR(sot_UnknownSyscall_RCX);
+        sot_word_t mr_rbp     = sot_GetMR(sot_UnknownSyscall_RBP);
+        sot_word_t mr_r11     = sot_GetMR(sot_UnknownSyscall_R11);
+        sot_word_t mr_r12     = sot_GetMR(sot_UnknownSyscall_R12);
+        sot_word_t mr_r13     = sot_GetMR(sot_UnknownSyscall_R13);
+        sot_word_t mr_r14     = sot_GetMR(sot_UnknownSyscall_R14);
+        sot_word_t mr_r15     = sot_GetMR(sot_UnknownSyscall_R15);
+        sot_word_t mr_flags   = sot_GetMR(sot_UnknownSyscall_FLAGS);
 
         /* L3-fix · stale-re-delivery guard (zero-FaultIP class).
          * After LUCAS replies to an UnknownSyscall fault the kernel may
@@ -293,16 +293,16 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
             if (st->n_threads > 0) {
                 sot_UserContext pr;
                 if (sot_TCB_ReadRegisters(st->client_tcb, false, 0,
-                                           sizeof(pr)/sizeof(sot_Word), &pr) == 0
-                    && (sot_Word)pr.rsp != mr_sp) {
+                                           sizeof(pr)/sizeof(sot_word_t), &pr) == 0
+                    && (sot_word_t)pr.rsp != mr_sp) {
                     for (int ti = 0; ti < LUCAS_MAX_THREADS; ++ti) {
-                        sot_CPtr tcb = st->thread_list[ti].tcb;
+                        sot_cap_t tcb = st->thread_list[ti].tcb;
                         if (!tcb) continue;
                         sot_UserContext tr;
                         if (sot_TCB_ReadRegisters(tcb, false, 0,
-                                                   sizeof(tr)/sizeof(sot_Word),
+                                                   sizeof(tr)/sizeof(sot_word_t),
                                                    &tr) == 0 &&
-                            (sot_Word)tr.rsp == mr_sp) {
+                            (sot_word_t)tr.rsp == mr_sp) {
                             st->cur_fault_tcb = tcb;
                             break;
                         }
@@ -323,10 +323,10 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
             /* La instruccion `syscall` son DOS bytes · avanzar mas o menos
              * dejaria el RIP en medio de una instruccion, y el sintoma seria
              * una excepcion en un sitio que no tiene nada que ver. */
-            sot_Word nrip = (sot_Word)mr_faultip + 2;
+            sot_word_t nrip = (sot_word_t)mr_faultip + 2;
             sot_UserContext ntr;
             ntr.rip = nrip;              ntr.rsp = mr_sp;    ntr.rflags = mr_flags;
-            ntr.rax = (sot_Word)nt_rax; ntr.rbx = mr_rbx;   ntr.rcx = nrip;
+            ntr.rax = (sot_word_t)nt_rax; ntr.rbx = mr_rbx;   ntr.rcx = nrip;
             ntr.rdx = mr_rdx;            ntr.rsi = mr_rsi;   ntr.rdi = mr_rdi;
             ntr.rbp = mr_rbp;            ntr.r8  = mr_r8;    ntr.r9  = mr_r9;
             ntr.r10 = mr_r10;            ntr.r11 = mr_flags; ntr.r12 = mr_r12;
@@ -348,7 +348,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
              * registros de otro.  El principal queda corrupto y el que llamo
              * sigue con los suyos — el sintoma fue un hilo girando con rsp
              * en cero, que no menciona TCBs por ningun lado. */
-            sot_CPtr nt_tcb = st->cur_fault_tcb ? st->cur_fault_tcb
+            sot_cap_t nt_tcb = st->cur_fault_tcb ? st->cur_fault_tcb
                                                  : st->client_tcb;
             /* DONE==2 ES UN PARK · el hilo pidio esperar y daVE se quedo con
              * su reply cap.  No se le escriben registros ni se le contesta:
@@ -448,7 +448,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
                                                      mr_rdi, mr_rsi, mr_rdx,
                                                      mr_r10, mr_r8, mr_r9);
 #endif
-                sot_Word fp_nrip = (sot_Word)mr_faultip + 2;
+                sot_word_t fp_nrip = (sot_word_t)mr_faultip + 2;
                 lucas_last_enosys_sysno = sysno;
                 /* Reconstruct the GP frame from the clean fault-MR snapshot (so we DON'T
                  * pay sot_TCB_ReadRegisters), patch rax=result, rip=+2, rcx/r11 = the
@@ -461,7 +461,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
                  * fs_base/gs_base are left untouched (TLS owned by arch_prctl). */
                 sot_UserContext fpr;
                 fpr.rip = fp_nrip;           fpr.rsp = mr_sp;       fpr.rflags = mr_flags;
-                fpr.rax = (sot_Word)fp_ret; fpr.rbx = mr_rbx;      fpr.rcx = fp_nrip;
+                fpr.rax = (sot_word_t)fp_ret; fpr.rbx = mr_rbx;      fpr.rcx = fp_nrip;
                 fpr.rdx = mr_rdx;            fpr.rsi = mr_rsi;      fpr.rdi = mr_rdi;
                 fpr.rbp = mr_rbp;            fpr.r8  = mr_r8;       fpr.r9  = mr_r9;
                 fpr.r10 = mr_r10;            fpr.r11 = mr_flags;    fpr.r12 = mr_r12;
@@ -538,7 +538,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
          * have distinct stacks. The common case (single-thread box, or the
          * main thread faulting) matches client_tcb on the first read → no
          * extra ReadRegisters. */
-        sot_CPtr fault_tcb = st->client_tcb;
+        sot_cap_t fault_tcb = st->client_tcb;
         /* NULL-TCB guard · a stale fault that resolves to a reaped/half-rebuilt box
          * (client_tcb==0) must NOT be invoked — sot_TCB_ReadRegisters on cptr 0
          * makes the kernel spam "Attempted to invoke a null cap #0" + returns
@@ -570,15 +570,15 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
              * must ReadRegisters and pick the TCB whose RSP matches the fault's SP (distinct
              * per-thread stacks) before operating on its context. */
             err = sot_TCB_ReadRegisters(fault_tcb, false, 0,
-                                          sizeof(regs)/sizeof(sot_Word), &regs);
-            if (!err && (sot_Word)regs.rsp != mr_sp) {
+                                          sizeof(regs)/sizeof(sot_word_t), &regs);
+            if (!err && (sot_word_t)regs.rsp != mr_sp) {
                 for (int ti = 0; ti < LUCAS_MAX_THREADS; ++ti) {
-                    sot_CPtr tcb = st->thread_list[ti].tcb;
+                    sot_cap_t tcb = st->thread_list[ti].tcb;
                     if (!tcb) continue;
                     sot_UserContext tr;
                     int terr = sot_TCB_ReadRegisters(tcb, false, 0,
-                                                      sizeof(tr)/sizeof(sot_Word), &tr);
-                    if (terr == 0 && (sot_Word)tr.rsp == mr_sp) {
+                                                      sizeof(tr)/sizeof(sot_word_t), &tr);
+                    if (terr == 0 && (sot_word_t)tr.rsp == mr_sp) {
                         fault_tcb = tcb;
                         regs      = tr;   /* operate on the faulting thread's context */
                         break;
@@ -666,13 +666,13 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
                 printf("[msyscall] pid=%d rip=0x%lx sysno=%u OUTSIDE-TEXT\n",
                        st->synthetic_pid, (unsigned long)syscall_site,
                        (unsigned int)sysno);
-                extern sot_CPtr orch_get_anomaly_ep(void);
-                sot_CPtr sep = orch_get_anomaly_ep();
+                extern sot_cap_t orch_get_anomaly_ep(void);
+                sot_cap_t sep = orch_get_anomaly_ep();
                 if (sep != 0) {
-                    sot_SetMR(0, (sot_Word)st->synthetic_pid);
-                    sot_SetMR(1, (sot_Word)ANOMALY_EV_MSYSCALL);
-                    sot_SetMR(2, (sot_Word)syscall_site);
-                    sot_SetMR(3, (sot_Word)sysno);
+                    sot_SetMR(0, (sot_word_t)st->synthetic_pid);
+                    sot_SetMR(1, (sot_word_t)ANOMALY_EV_MSYSCALL);
+                    sot_SetMR(2, (sot_word_t)syscall_site);
+                    sot_SetMR(3, (sot_word_t)sysno);
                     /* REPLY-DRIVEN promote · anomaly returns the tier in MR(0)
                      * (no re-entrant sot_Call(orch_ep) · that deadlocks). */
                     sot_MessageInfo_t mr = sot_Call(sep, sot_MessageInfo_new(
@@ -934,7 +934,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
         if (regs.rip >= 0x00400000UL && regs.rip <= 0x01300000UL) {
             sot_UserContext rb;
             int rerr = sot_TCB_ReadRegisters(st->client_tcb, false, 0,
-                                               sizeof(rb)/sizeof(sot_Word), &rb);
+                                               sizeof(rb)/sizeof(sot_word_t), &rb);
             printf("[l:rax-rb] sysno=%u rip_wrote=0x%lx rip_rb=0x%lx rax_wrote=0x%lx rax_rb=0x%lx (rerr=%d)\n",
                    sysno, (unsigned long)regs.rip, (unsigned long)rb.rip,
                    (unsigned long)regs.rax, (unsigned long)rb.rax, rerr);
@@ -949,10 +949,10 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
 
     /* Non-syscall fault · log details from the IPC message AND a register
      * snapshot.  Do NOT auto-advance RIP · that loops forever. */
-    sot_Word mr0 = sot_GetMR(0);
-    sot_Word mr1 = sot_GetMR(1);
-    sot_Word mr2 = sot_GetMR(2);
-    sot_Word mr3 = sot_GetMR(3);
+    sot_word_t mr0 = sot_GetMR(0);
+    sot_word_t mr1 = sot_GetMR(1);
+    sot_word_t mr2 = sot_GetMR(2);
+    sot_word_t mr3 = sot_GetMR(3);
 
     /* N3/D3 · lazy file-backed mmap backing.  A dynamic box faulting inside a
      * registered lazy .so region gets the page backed on-demand here, then
@@ -1082,18 +1082,18 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
      * ITS registers — else a child fault prints the parent's (idle) registers,
      * which is exactly what made the GTK widget-thread NULL-call undiagnosable
      * (regs showed the main thread parked in futex while the child jumped to 0). */
-    sot_CPtr fault_tcb = st->client_tcb;
+    sot_cap_t fault_tcb = st->client_tcb;
     sot_UserContext regs;
     int err = sot_TCB_ReadRegisters(fault_tcb, false, 0,
-                                      sizeof(regs)/sizeof(sot_Word), &regs);
-    if (!err && (sot_Word)regs.rip != (sot_Word)mr0 && st->n_threads > 0) {
+                                      sizeof(regs)/sizeof(sot_word_t), &regs);
+    if (!err && (sot_word_t)regs.rip != (sot_word_t)mr0 && st->n_threads > 0) {
         for (int ti = 0; ti < LUCAS_MAX_THREADS; ++ti) {
-            sot_CPtr tcb = st->thread_list[ti].tcb;
+            sot_cap_t tcb = st->thread_list[ti].tcb;
             if (!tcb) continue;
             sot_UserContext tr;
             if (sot_TCB_ReadRegisters(tcb, false, 0,
-                                       sizeof(tr)/sizeof(sot_Word), &tr) == 0
-                && (sot_Word)tr.rip == (sot_Word)mr0) {
+                                       sizeof(tr)/sizeof(sot_word_t), &tr) == 0
+                && (sot_word_t)tr.rip == (sot_word_t)mr0) {
                 fault_tcb = tcb; regs = tr; break;
             }
         }
@@ -1333,7 +1333,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
          * physical frame as 0x54b000.  Get the paddr of each page's frame and
          * scan text + data/bss + the early mmap window for a paddr collision. */
         uint64_t target_pa = 0;
-        sot_CPtr fc = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
+        sot_cap_t fc = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
         if (fc) {
             sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(fc);
             if (!r.error) target_pa = (uint64_t)r.paddr;
@@ -1350,7 +1350,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
             for (int g = 0; g < 4 && hits < 12; ++g) {
                 for (uint64_t v = rg[g].lo; v < rg[g].hi && hits < 12; v += 0x1000) {
                     if (v == 0x54b000UL) continue;
-                    sot_CPtr c = vspace_get_cap(&st->client_vspace_abs, (void *)v);
+                    sot_cap_t c = vspace_get_cap(&st->client_vspace_abs, (void *)v);
                     if (!c) continue;
                     sot_X86_Page_GetAddress_t pr = sot_X86_Page_GetAddress(c);
                     if (!pr.error && (uint64_t)pr.paddr == target_pa) {
@@ -1439,7 +1439,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
                                       (uint64_t)mr1);
             if (lucas_signals_try_deliver(st, &regs)) {
                 sot_TCB_WriteRegisters(fault_tcb, false, 0,
-                                        sizeof(regs)/sizeof(sot_Word), &regs);
+                                        sizeof(regs)/sizeof(sot_word_t), &regs);
                 printf("[lucas] pid=%d SIGSEGV 0x%lx · entregado al handler "
                        "(si_code=%d)\n", st->synthetic_pid,
                        (unsigned long)mr1, mapped ? 2 : 1);
@@ -1511,7 +1511,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
 void lucas_fault_loop(lucas_state_t *st) {
     printf("[lucas] fault loop entering (legacy path, slot=%d)\n", st->slot_index);
     while (!st->exited) {
-        sot_Word badge;
+        sot_word_t badge;
         sot_MessageInfo_t info = sot_Recv(st->fault_ep, &badge);
         (void)badge;
         if (lucas_handle_one_fault(st, info)) break;

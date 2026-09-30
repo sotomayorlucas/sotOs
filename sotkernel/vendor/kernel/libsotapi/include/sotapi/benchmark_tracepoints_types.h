@@ -10,7 +10,7 @@
 
 #ifdef CONFIG_BENCHMARK_TRACEPOINTS
 typedef struct benchmark_tracepoint_log_entry {
-    sot_Word  id;
-    sot_Word  duration;
+    sot_word_t  id;
+    sot_word_t  duration;
 } benchmark_tracepoint_log_entry_t;
 #endif /* CONFIG_BENCHMARK_TRACEPOINTS */

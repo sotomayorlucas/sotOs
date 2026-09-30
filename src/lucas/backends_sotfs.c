@@ -3141,8 +3141,8 @@ vfs_mount_t lucas_sotfs_var_mount(void)
  * / bootstrap commit · no per-sotbox context). */
 void sotfs_graph_curvature_anomaly_notify(uint32_t pid, int rule_kind, int severity)
 {
-    extern sot_CPtr orch_get_anomaly_ep(void);
-    sot_CPtr ep = orch_get_anomaly_ep();
+    extern sot_cap_t orch_get_anomaly_ep(void);
+    sot_cap_t ep = orch_get_anomaly_ep();
     if (ep == 0) return;
 
     /* CURVATURE-AUTOPROMOTE · bump the per-sotbox curvature-alert counter when
@@ -3155,10 +3155,10 @@ void sotfs_graph_curvature_anomaly_notify(uint32_t pid, int rule_kind, int sever
         }
     }
 
-    sot_SetMR(0, (sot_Word)pid);          /* pid · 0 = system, >0 = sotbox synthetic_pid */
+    sot_SetMR(0, (sot_word_t)pid);          /* pid · 0 = system, >0 = sotbox synthetic_pid */
     sot_SetMR(1, ANOMALY_EV_CURVATURE);
-    sot_SetMR(2, (sot_Word)rule_kind);
-    sot_SetMR(3, (sot_Word)severity);
+    sot_SetMR(2, (sot_word_t)rule_kind);
+    sot_SetMR(3, (sot_word_t)severity);
     /* REPLY-DRIVEN promote · anomaly returns the tier in MR(0) (no re-entrant
      * sot_Call(orch_ep) · that deadlocks from a captive-orch context). */
     sot_MessageInfo_t cr = sot_Call(ep, sot_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 4));

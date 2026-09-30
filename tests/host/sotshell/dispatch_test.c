@@ -10,18 +10,18 @@
 #include "parser.h"
 #include "sotnano.h"
 
-static sot_Word mrs[256];
+static sot_word_t mrs[256];
 static unsigned calls, yields;
 static int error;
 
-sot_Word
+sot_word_t
 sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 256);
 	return mrs[i];
 }
 void
-sot_SetMR(int i, sot_Word v)
+sot_SetMR(int i, sot_word_t v)
 {
 	assert(i >= 0 && i < 256);
 	mrs[i] = v;
@@ -48,14 +48,14 @@ sotshell_console_getchar(void)
 }
 
 int
-sotnano_run(sot_CPtr ep, const char *path)
+sotnano_run(sot_cap_t ep, const char *path)
 {
 	printf("@EDITOR ep=%lu path=%s\n", (unsigned long)ep, path);
 	return error;
 }
 
 sot_MessageInfo_t
-sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
+sot_Call(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(ep >= 54 && ep <= 56 && info.length <= 120 && ++calls <= 500);
 	printf("@IPC %lu %lu %lu",

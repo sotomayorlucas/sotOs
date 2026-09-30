@@ -11,13 +11,13 @@
 #include <utils/util.h>
 #include <vspace/arch/page.h>
 
-typedef sot_Error(*vspace_map_fn_t)(sot_CPtr cap, sot_CPtr vspace_root, sot_Word vaddr,
-                                     sot_Word attr);
-typedef sot_Error(*vspace_map_page_fn_t)(sot_CPtr cap, sot_CPtr vspace_root, sot_Word vaddr,
-                                          sot_CapRights_t rights, sot_Word attr);
+typedef sot_err_t(*vspace_map_fn_t)(sot_cap_t cap, sot_cap_t vspace_root, sot_word_t vaddr,
+                                     sot_word_t attr);
+typedef sot_err_t(*vspace_map_page_fn_t)(sot_cap_t cap, sot_cap_t vspace_root, sot_word_t vaddr,
+                                          sot_CapRights_t rights, sot_word_t attr);
 
-static inline sot_Error vspace_iospace_map_page(sot_CPtr cap, sot_CPtr root, sot_Word vaddr,
-                                                 sot_CapRights_t rights, UNUSED sot_Word attr)
+static inline sot_err_t vspace_iospace_map_page(sot_cap_t cap, sot_cap_t root, sot_word_t vaddr,
+                                                 sot_CapRights_t rights, UNUSED sot_word_t attr)
 {
 #if defined(CONFIG_IOMMU) || defined(CONFIG_TK1_SMMU)
     return sot_ARCH_Page_MapIO(cap, root, rights, vaddr);
@@ -30,14 +30,14 @@ static inline sot_Error vspace_iospace_map_page(sot_CPtr cap, sot_CPtr root, sot
  * page table */
 typedef struct {
     /* type to pass to untype retype to create this object */
-    sot_Word type;
+    sot_word_t type;
     /* size_bits of this object */
-    sot_Word size_bits;
+    sot_word_t size_bits;
     /* function that can be used to map this object */
     vspace_map_fn_t map_fn;
 } vspace_map_obj_t;
 
-typedef int (*vspace_get_map_obj_fn)(sot_Word failed_bits, vspace_map_obj_t *obj);
+typedef int (*vspace_get_map_obj_fn)(sot_word_t failed_bits, vspace_map_obj_t *obj);
 
 /*
  * Populate a map object for a specific number of failed bits.
@@ -47,14 +47,14 @@ typedef int (*vspace_get_map_obj_fn)(sot_Word failed_bits, vspace_map_obj_t *obj
  * @param obj:         object to populate with details.
  * @return 0 on success, EINVAL if failed_bits is invalid.
  */
-int vspace_get_map_obj(sot_Word failed_bits, vspace_map_obj_t *obj);
+int vspace_get_map_obj(sot_word_t failed_bits, vspace_map_obj_t *obj);
 /* As per vspace_get_map_obj but returns operations and sizes for an iospace (IOMMU). */
-int vspace_get_iospace_map_obj(UNUSED sot_Word failed_bits, vspace_map_obj_t *obj);
+int vspace_get_iospace_map_obj(UNUSED sot_word_t failed_bits, vspace_map_obj_t *obj);
 /* As per vspace_get_map_obj but returns operations and sizes for virtual page tables */
-int vspace_get_ept_map_obj(sot_Word failed_bits, vspace_map_obj_t *obj);
+int vspace_get_ept_map_obj(sot_word_t failed_bits, vspace_map_obj_t *obj);
 
-static inline sot_Error vspace_map_obj(vspace_map_obj_t *obj, sot_CPtr cap,
-                                        sot_CPtr vspace, sot_Word vaddr, sot_Word attr)
+static inline sot_err_t vspace_map_obj(vspace_map_obj_t *obj, sot_cap_t cap,
+                                        sot_cap_t vspace, sot_word_t vaddr, sot_word_t attr)
 {
     ZF_LOGF_IF(obj == NULL, "obj must not be NULL");
     ZF_LOGF_IF(obj->map_fn == NULL, "obj must be populated");

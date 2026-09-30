@@ -16,17 +16,17 @@
 #include <utils/util.h>
 #include <vspace/page.h>
 
-sot_Error
-simple_default_get_ioapic(void *data, sot_CNode root, sot_Word index, uint8_t depth,
-                          sot_Word ioapic, sot_Word pin, sot_Word level, sot_Word polarity,
-                          sot_Word vector)
+sot_err_t
+simple_default_get_ioapic(void *data, sot_CNode root, sot_word_t index, uint8_t depth,
+                          sot_word_t ioapic, sot_word_t pin, sot_word_t level, sot_word_t polarity,
+                          sot_word_t vector)
 {
     return sot_IRQControl_GetIOAPIC(sot_CapIRQControl, root, index, depth, ioapic, pin, level,
                                      polarity, vector);
 }
 
-sot_Error
-simple_default_get_irq(void *data, int irq, sot_CNode root, sot_Word index, uint8_t depth) {
+sot_err_t
+simple_default_get_irq(void *data, int irq, sot_CNode root, sot_word_t index, uint8_t depth) {
 
     if (config_set(CONFIG_IRQ_IOAPIC)) {
         /* we need to try and guess how to map a requested IRQ to an IOAPIC
@@ -57,17 +57,17 @@ simple_default_get_irq(void *data, int irq, sot_CNode root, sot_Word index, uint
     }
 }
 
-sot_Error
-simple_default_get_msi(void *data, sot_CNode root, sot_Word index, uint8_t depth,
-                       sot_Word pci_bus, sot_Word pci_dev, sot_Word pci_func, sot_Word handle,
-                       sot_Word vector)
+sot_err_t
+simple_default_get_msi(void *data, sot_CNode root, sot_word_t index, uint8_t depth,
+                       sot_word_t pci_bus, sot_word_t pci_dev, sot_word_t pci_func, sot_word_t handle,
+                       sot_word_t vector)
 {
     return sot_IRQControl_GetMSI(sot_CapIRQControl, root, index, depth, pci_bus, pci_dev,
                                   pci_func, handle, vector);
 }
 
-sot_Error
-simple_default_get_IOPort_cap(void *data, uint16_t start_port, uint16_t end_port, sot_Word root, sot_Word dest, sot_Word depth) {
+sot_err_t
+simple_default_get_IOPort_cap(void *data, uint16_t start_port, uint16_t end_port, sot_word_t root, sot_word_t dest, sot_word_t depth) {
     return sot_X86_IOPortControl_Issue(sot_CapIOPortControl, start_port, end_port, root, dest, depth);
 }
 

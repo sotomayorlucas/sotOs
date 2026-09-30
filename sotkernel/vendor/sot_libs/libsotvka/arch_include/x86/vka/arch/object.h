@@ -59,7 +59,7 @@ LEAKY(ept_pml4)
 #endif /* CONFIG_VTX */
 
 static inline unsigned long
-vka_arch_get_object_size(sot_Word objectType)
+vka_arch_get_object_size(sot_word_t objectType)
 {
     switch (objectType) {
     case sot_X86_4K:

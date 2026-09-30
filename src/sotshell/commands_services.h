@@ -6,7 +6,7 @@
 #include <sotapi/sotapi.h>
 
 /* Borrow startup slots; zero means unavailable. The cron cap stays badged. */
-void sotshell_services_init(sot_CPtr init_ep, sot_CPtr cron_ep);
+void sotshell_services_init(sot_cap_t init_ep, sot_cap_t cron_ep);
 
 /* Match an exact command name; args points to the unparsed tail (or "").
  * A match returns true and writes the handler's status, including positive

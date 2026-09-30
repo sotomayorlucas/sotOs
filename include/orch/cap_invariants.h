@@ -39,24 +39,24 @@ struct lucas_state;
 
 /* Accion del modelo · un SaveCaller que salio bien dejo una reply cap viva
  * en `slot`.  Idempotente: registrar dos veces el mismo slot no duplica. */
-void sotos_cap_alloc(struct lucas_state *st, sot_CPtr slot, const char *site);
+void sotos_cap_alloc(struct lucas_state *st, sot_cap_t slot, const char *site);
 
 /* Accion del modelo · Release(s): el slot volvio al asignador o se le borro
  * la cap.  Reporta "double-free-cslot" si ya estaba liberado. */
-void sotos_cap_release(struct lucas_state *st, sot_CPtr slot, const char *site);
+void sotos_cap_release(struct lucas_state *st, sot_cap_t slot, const char *site);
 
 /* Teorema 1a · SendFault(s) = "none".  Devuelve 1 si la cap esta viva.
  * Llamar INMEDIATAMENTE antes del sot_Send, sin nada en el medio: el valor
  * de esto es que no haya inferencia entre el chequeo y la invocacion. */
-int  sotos_cap_check_live(struct lucas_state *st, sot_CPtr slot,
+int  sotos_cap_check_live(struct lucas_state *st, sot_cap_t slot,
                           const char *site);
 
 /* Teorema 1f · NoOrphanSlot.  Llamar ANTES de escribir `slot` en un campo
  * de reply cap compartido.  Si el campo ya nombraba otra cap viva, esa cap
  * queda sin dueno: nadie la va a liberar y nadie va a despertar al hilo que
  * la estaba esperando. */
-void sotos_cap_check_publish(struct lucas_state *st, sot_CPtr cur,
-                             sot_CPtr next, const char *site);
+void sotos_cap_check_publish(struct lucas_state *st, sot_cap_t cur,
+                             sot_cap_t next, const char *site);
 
 /* Total de violaciones desde el arranque · lo consulta el gate. */
 uint64_t sotos_cap_violations(void);

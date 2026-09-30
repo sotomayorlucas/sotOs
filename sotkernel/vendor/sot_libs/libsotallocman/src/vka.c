@@ -23,7 +23,7 @@
  * @param res pointer to a cptr to store the allocated slot
  * @return 0 on success
  */
-static int am_vka_cspace_alloc(void *data, sot_CPtr *res)
+static int am_vka_cspace_alloc(void *data, sot_cap_t *res)
 {
     int error;
     cspacepath_t path;
@@ -47,7 +47,7 @@ static int am_vka_cspace_alloc(void *data, sot_CPtr *res)
  * @param slot a cslot allocated by the cspace alloc function
  * @param res pointer to a cspacepath struct to fill out
  */
-static void am_vka_cspace_make_path (void *data, sot_CPtr slot, cspacepath_t *res)
+static void am_vka_cspace_make_path (void *data, sot_cap_t slot, cspacepath_t *res)
 {
     assert(data);
     assert(res);
@@ -61,7 +61,7 @@ static void am_vka_cspace_make_path (void *data, sot_CPtr slot, cspacepath_t *re
  * @param data cookie for the underlying allocator
  * @param slot a cslot allocated by the cspace alloc function
  */
-static void am_vka_cspace_free (void *data, sot_CPtr slot)
+static void am_vka_cspace_free (void *data, sot_cap_t slot)
 {
     cspacepath_t path;
     assert(data);
@@ -82,7 +82,7 @@ static void am_vka_cspace_free (void *data, sot_CPtr slot)
  * @return 0 on success
  */
 static int am_vka_utspace_alloc_maybe_device (void *data, const cspacepath_t *dest,
-                sot_Word type, sot_Word size_bits, bool can_use_dev, sot_Word *res)
+                sot_word_t type, sot_word_t size_bits, bool can_use_dev, sot_word_t *res)
 {
     int error;
 
@@ -109,7 +109,7 @@ static int am_vka_utspace_alloc_maybe_device (void *data, const cspacepath_t *de
  * @param res pointer to a location to store the cookie representing this allocation
  * @return 0 on success
  */
-static int am_vka_utspace_alloc (void *data, const cspacepath_t *dest, sot_Word type, sot_Word size_bits, sot_Word *res)
+static int am_vka_utspace_alloc (void *data, const cspacepath_t *dest, sot_word_t type, sot_word_t size_bits, sot_word_t *res)
 {
     return am_vka_utspace_alloc_maybe_device(data, dest, type, size_bits, false, res);
 }
@@ -125,7 +125,7 @@ static int am_vka_utspace_alloc (void *data, const cspacepath_t *dest, sot_Word 
  * @param res pointer to a location to store the cookie representing this allocation
  * @return 0 on success
  */
-static int am_vka_utspace_alloc_at (void *data, const cspacepath_t *dest, sot_Word type, sot_Word size_bits, uintptr_t paddr, sot_Word *res)
+static int am_vka_utspace_alloc_at (void *data, const cspacepath_t *dest, sot_word_t type, sot_word_t size_bits, uintptr_t paddr, sot_word_t *res)
 {
     int error;
 
@@ -151,7 +151,7 @@ static int am_vka_utspace_alloc_at (void *data, const cspacepath_t *dest, sot_Wo
  * @param size_bits the size of the object that was allocated (as passed to Untyped_Retype)
  * @param target cookie to the allocation as given by the utspace alloc function
  */
-static void am_vka_utspace_free (void *data, sot_Word type, sot_Word size_bits, sot_Word target)
+static void am_vka_utspace_free (void *data, sot_word_t type, sot_word_t size_bits, sot_word_t target)
 {
     assert(data);
 
@@ -162,7 +162,7 @@ static void am_vka_utspace_free (void *data, sot_Word type, sot_Word size_bits, 
     allocman_utspace_free((allocman_t *)data, target, size_bits);
 }
 
-static uintptr_t am_vka_utspace_paddr (void *data, sot_Word target, sot_Word type, sot_Word size_bits)
+static uintptr_t am_vka_utspace_paddr (void *data, sot_word_t target, sot_word_t type, sot_word_t size_bits)
 {
     assert(data);
 

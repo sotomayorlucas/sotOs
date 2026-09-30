@@ -14,6 +14,6 @@ const char *sotshell_files_cwd(void);
  * (or ""); all pointer arguments must be non-NULL. Calls are synchronous and
  * serialized by the shell. No argument or endpoint is retained. */
 bool sotshell_files_dispatch(
-    sot_CPtr orch_ep, const char *name, const char *args, int *status);
+    sot_cap_t orch_ep, const char *name, const char *args, int *status);
 
 #endif

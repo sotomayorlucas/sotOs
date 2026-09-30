@@ -73,7 +73,7 @@ static FASTFN void sotbench_destroy()
 #endif
 }
 
-static FASTFN sot_Word sotbench_get_num_counters()
+static FASTFN sot_word_t sotbench_get_num_counters()
 {
 #ifdef CORTEX_A8
     return 4;

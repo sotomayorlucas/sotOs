@@ -86,7 +86,7 @@ static int read_client_ptr(lucas_state_t *st, uintptr_t client_vaddr,
         return -1;
     }
 
-    sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+    sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
     if (!frame) {
         printf("[execve] read_client_ptr: no frame at 0x%lx\n",
                (unsigned long)page_base);
@@ -2307,7 +2307,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
      * by lucas_client_setup.  This matches CLIENT_FAULT_EP_SLOT in client_setup.c.
      * Must pass 1 (not 0) so seL4 keeps delivering faults to orch's shared EP.
      * Passing 0 would unbind the fault EP and cause "cap fault in send phase". */
-    sot_Word cspace_root_data = api_make_guard_skip_word(
+    sot_word_t cspace_root_data = api_make_guard_skip_word(
         sot_WordBits - 4);  /* CLIENT_CNODE_BITS = 4 */
     int err = sot_TCB_SetSpace(st->client_tcb,
                                  1 /* CLIENT_FAULT_EP_SLOT */,
@@ -2335,10 +2335,10 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
      * fs_base = 0: the new image will call arch_prctl to set up its own TLS. */
     sot_UserContext regs;
     memset(&regs, 0, sizeof(regs));
-    regs.rip    = (sot_Word)st->entry_point;
-    regs.rsp    = (sot_Word)st->stack_top;
+    regs.rip    = (sot_word_t)st->entry_point;
+    regs.rsp    = (sot_word_t)st->stack_top;
     regs.rax    = 0;
-    regs.rcx    = (sot_Word)st->entry_point;
+    regs.rcx    = (sot_word_t)st->entry_point;
     regs.rflags = 0x202;   /* IF set, reserved bit 1 */
     /* fs_base = 0 · new musl startup will call arch_prctl SET_FS */
 
@@ -2349,7 +2349,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
            (unsigned long)regs.rip);
 #endif
     err = sot_TCB_WriteRegisters(st->client_tcb, false, 0,
-                                   sizeof(regs)/sizeof(sot_Word), &regs);
+                                   sizeof(regs)/sizeof(sot_word_t), &regs);
     if (err) {
         printf("[execve] WriteRegisters failed (err=%d)\n", err);
         return -(int64_t)5;

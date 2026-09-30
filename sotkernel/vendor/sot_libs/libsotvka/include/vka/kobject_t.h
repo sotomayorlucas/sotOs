@@ -38,7 +38,7 @@ DEPRECATED("Use KOBJECT_ENDPOINT") static const kobject_t KOBJECT_SYNC_ENDPOINT 
  * Get the size (in bits) of the untyped memory required to
  * create an object of the given size.
  */
-static inline sot_Word kobject_get_size(kobject_t type, sot_Word objectSize)
+static inline sot_word_t kobject_get_size(kobject_t type, sot_word_t objectSize)
 {
     switch (type) {
     /* Generic objects. */
@@ -73,7 +73,7 @@ static inline sot_Word kobject_get_size(kobject_t type, sot_Word objectSize)
     }
 }
 
-static inline sot_Word kobject_get_type(kobject_t type, sot_Word objectSize)
+static inline sot_word_t kobject_get_type(kobject_t type, sot_word_t objectSize)
 {
     switch (type) {
     /* Generic objects. */

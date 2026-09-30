@@ -11,22 +11,22 @@
 
 #define EXCEPT_IPC_SYS_MR_IP EXCEPT_IPC_SYS_MR_EIP
 
-static inline void sotutils_set_instruction_pointer(sot_UserContext *regs, sot_Word value)
+static inline void sotutils_set_instruction_pointer(sot_UserContext *regs, sot_word_t value)
 {
     regs->eip = value;
 }
 
-static inline sot_Word sotutils_get_instruction_pointer(sot_UserContext regs)
+static inline sot_word_t sotutils_get_instruction_pointer(sot_UserContext regs)
 {
     return regs.eip;
 }
 
-static inline sot_Word sotutils_get_sp(sot_UserContext regs)
+static inline sot_word_t sotutils_get_sp(sot_UserContext regs)
 {
     return regs.esp;
 }
 
-static inline void sotutils_set_stack_pointer(sot_UserContext *regs, sot_Word value)
+static inline void sotutils_set_stack_pointer(sot_UserContext *regs, sot_word_t value)
 {
     regs->esp = value;
 }

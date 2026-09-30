@@ -10,7 +10,7 @@
 
 #define PMU_WRITE(cpreg, v)                      \
     do {                                         \
-        sot_Word _v = v;                           \
+        sot_word_t _v = v;                           \
         asm volatile("mcr  " cpreg :: "r" (_v)); \
     }while(0)
 #define PMU_READ(cpreg, v) asm volatile("mrc  " cpreg :  "=r"(v))

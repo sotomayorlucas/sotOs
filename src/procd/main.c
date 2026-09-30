@@ -47,7 +47,7 @@ int g_wal_attached = 0;
  * orch's listen EP (unbadged · op label routes the call).  The IPC
  * stub below sot_Calls this slot with SOTFS_OP_WAL_LOG and packs the
  * 48-byte procd_mut payload into MR(2..7).  0 until argv[3] arrives. */
-sot_CPtr g_sotfs_wal_ep = 0;
+sot_cap_t g_sotfs_wal_ep = 0;
 
 /*  · PR 4 · cross-process WAL writer IPC client.  Sends the procd_mut
  * payload to orch over the WAL EP and returns the orch-side rc.  Payload
@@ -72,10 +72,10 @@ int sotfs_wal_log_procd_mut(const sotfs_wal_payload_procd_mut_t *p) {
     _Static_assert(sizeof(sotfs_wal_payload_procd_mut_t) == 48,
                    "procd_mut must remain 48 B for 6-MR packing");
     const uint64_t *src = (const uint64_t *)p;
-    sot_SetMR(0, (sot_Word)SOTFS_OP_WAL_LOG);
-    sot_SetMR(1, (sot_Word)SOTFS_WAL_KIND_PROCD_MUT);
+    sot_SetMR(0, (sot_word_t)SOTFS_OP_WAL_LOG);
+    sot_SetMR(1, (sot_word_t)SOTFS_WAL_KIND_PROCD_MUT);
     for (int i = 0; i < 6; i++) {
-        sot_SetMR(2 + i, (sot_Word)src[i]);
+        sot_SetMR(2 + i, (sot_word_t)src[i]);
     }
     sot_MessageInfo_t info = sot_MessageInfo_new(SOTFS_OP_WAL_LOG,
                                                     0, 0, 8);
@@ -103,10 +103,10 @@ extern procd_reply_t procd_handle_getpgid    (const procd_request_t *req,
  * the anomaly's badged-EP origin before mutating proc_t under the
  * seqlock.  Any other badge / unbadged caller is rejected with -EPERM
  * and a PROCD_EV_BADGE_REJECT audit event. */
-extern procd_reply_t procd_handle_set_tier   (sot_Word badge,
+extern procd_reply_t procd_handle_set_tier   (sot_word_t badge,
                                                const procd_request_t *req,
                                                uint32_t new_tier_arg);
-extern procd_reply_t procd_handle_rebind_functor(sot_Word badge,
+extern procd_reply_t procd_handle_rebind_functor(sot_word_t badge,
                                                   const procd_request_t *req,
                                                   uint32_t new_fs,
                                                   uint32_t new_net,
@@ -118,8 +118,8 @@ extern procd_reply_t procd_handle_set_session(const procd_request_t *req,
                                                uint32_t comm_present);
 
 int main(int argc, char *argv[]) {
-    sot_CPtr listen_ep = (argc > 1) ? (sot_CPtr)atol(argv[1]) : 0;
-    sot_CPtr ev_ntf    = (argc > 2) ? (sot_CPtr)atol(argv[2]) : 0;
+    sot_cap_t listen_ep = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
+    sot_cap_t ev_ntf    = (argc > 2) ? (sot_cap_t)atol(argv[2]) : 0;
     /*  · PR 4 · WAL EP slot (orch listen, unbadged copy minted by root).
      * The cap is captured for diagnostics only.
      *
@@ -135,7 +135,7 @@ int main(int argc, char *argv[]) {
      * and a per-event continuous mirror in orch_procd_drain).  No procd→orch
      * call, no deadlock.  procd just publishes events to the SHM ring; orch
      * does the durable logging. */
-    sot_CPtr wal_ep    = (argc > 3) ? (sot_CPtr)atol(argv[3]) : 0;
+    sot_cap_t wal_ep    = (argc > 3) ? (sot_cap_t)atol(argv[3]) : 0;
     /* procd-authoritative-GC · argv[4] = RW vaddr of the 1 MiB SHM that root
      * cross-mapped into our vspace (and RO into orch).  NULL/absent → fall
      * back to the private .bss buffer (NTF-only legacy mode). */
@@ -203,10 +203,10 @@ int main(int argc, char *argv[]) {
            (unsigned long)listen_ep);
 
     while (1) {
-        sot_Word badge = 0;
+        sot_word_t badge = 0;
         sot_MessageInfo_t info = sot_Recv(listen_ep, &badge);
         (void)info;
-        sot_Word op = sot_GetMR(0);
+        sot_word_t op = sot_GetMR(0);
 
         procd_request_t req;
         memset(&req, 0, sizeof(req));
@@ -409,9 +409,9 @@ int main(int argc, char *argv[]) {
                 break;
         }
 
-        sot_SetMR(0, (sot_Word)rep.result);
-        sot_SetMR(1, (sot_Word)rep.out_slot);
-        sot_SetMR(2, (sot_Word)rep.out_extra);
+        sot_SetMR(0, (sot_word_t)rep.result);
+        sot_SetMR(1, (sot_word_t)rep.out_slot);
+        sot_SetMR(2, (sot_word_t)rep.out_extra);
         sot_Reply(sot_MessageInfo_new(0, 0, 0, 3));
     }
     return 0;

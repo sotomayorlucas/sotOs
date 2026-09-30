@@ -36,7 +36,7 @@ enum sot_RootCNodeCapSlots {
 #define sot_CapInitThreadPD sot_CapInitThreadVSpace
 
 /* types */
-typedef sot_Word sot_SlotPos;
+typedef sot_word_t sot_SlotPos;
 
 typedef struct sot_SlotRegion {
     sot_SlotPos start; /* first CNode slot position OF region */
@@ -44,21 +44,21 @@ typedef struct sot_SlotRegion {
 } sot_SlotRegion;
 
 typedef struct sot_UntypedDesc {
-    sot_Word  paddr;   /* physical address of untyped cap  */
+    sot_word_t  paddr;   /* physical address of untyped cap  */
     sot_Uint8 sizeBits;/* size (2^n) bytes of each untyped */
     sot_Uint8 isDevice;/* whether the untyped is a device  */
-    sot_Uint8 padding[sizeof(sot_Word) - 2 * sizeof(sot_Uint8)];
+    sot_Uint8 padding[sizeof(sot_word_t) - 2 * sizeof(sot_Uint8)];
 } sot_UntypedDesc;
 
 SOT_COMPILE_ASSERT(
     invalid_sot_UntypedDesc,
-    sizeof(sot_UntypedDesc) == 2 * sizeof(sot_Word));
+    sizeof(sot_UntypedDesc) == 2 * sizeof(sot_word_t));
 
 typedef struct sot_BootInfo {
-    sot_Word         extraLen;        /* length of any additional bootinfo information */
+    sot_word_t         extraLen;        /* length of any additional bootinfo information */
     sot_NodeId       nodeID;          /* ID [0..numNodes-1] of the seL4 node (0 if uniprocessor) */
-    sot_Word         numNodes;        /* number of seL4 nodes (1 if uniprocessor) */
-    sot_Word         numIOPTLevels;   /* number of IOMMU PT levels (0 if no IOMMU support) */
+    sot_word_t         numNodes;        /* number of seL4 nodes (1 if uniprocessor) */
+    sot_word_t         numIOPTLevels;   /* number of IOMMU PT levels (0 if no IOMMU support) */
     sot_IPCBuffer   *ipcBuffer;       /* pointer to initial thread's IPC buffer */
     sot_SlotRegion   empty;           /* empty slots (null caps) */
     sot_SlotRegion   sharedFrames;    /* shared-frame caps (shared between seL4 nodes) */
@@ -66,7 +66,7 @@ typedef struct sot_BootInfo {
     sot_SlotRegion   userImagePaging; /* userland-image paging structure caps */
     sot_SlotRegion   ioSpaceCaps;     /* IOSpace caps for ARM SMMU */
     sot_SlotRegion   extraBIPages;    /* caps for any pages used to back the additional bootinfo information */
-    sot_Word         initThreadCNodeSizeBits; /* initial thread's root CNode size (2^n slots) */
+    sot_word_t         initThreadCNodeSizeBits; /* initial thread's root CNode size (2^n slots) */
     sot_Domain       initThreadDomain; /* Initial thread's domain ID */
 #ifdef CONFIG_KERNEL_MCS
     sot_SlotRegion   schedcontrol; /* Caps to sched_control for each node */
@@ -113,10 +113,10 @@ typedef enum {
 
 /* Common header for all additional bootinfo chunks to describe the chunk. */
 typedef struct sot_BootInfoHeader {
-    sot_Word id;  /* identifier of the following blob */
-    sot_Word len; /* length of the chunk, including this header */
+    sot_word_t id;  /* identifier of the following blob */
+    sot_word_t len; /* length of the chunk, including this header */
 } sot_BootInfoHeader;
 
 SOT_COMPILE_ASSERT(
     invalid_sot_BootInfoHeader,
-    sizeof(sot_BootInfoHeader) == 2 * sizeof(sot_Word));
+    sizeof(sot_BootInfoHeader) == 2 * sizeof(sot_word_t));

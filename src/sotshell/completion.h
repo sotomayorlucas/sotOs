@@ -37,6 +37,6 @@ completion_result_t completion_complete(char *buf,
     size_t buf_size,
     size_t *inout_len,
     size_t *inout_cursor,
-    sot_CPtr orch_ep);
+    sot_cap_t orch_ep);
 
 #endif /* SOTOS_SOTSHELL_COMPLETION_H */

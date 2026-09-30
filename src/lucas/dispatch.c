@@ -338,12 +338,12 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
                        st->synthetic_pid, (unsigned int)st->pledge_violations);
             }
             {
-                extern sot_CPtr orch_get_anomaly_ep(void);
-                sot_CPtr anomaly_ep = orch_get_anomaly_ep();
+                extern sot_cap_t orch_get_anomaly_ep(void);
+                sot_cap_t anomaly_ep = orch_get_anomaly_ep();
                 if (anomaly_ep != 0) {
-                    sot_SetMR(0, (sot_Word)st->synthetic_pid);
+                    sot_SetMR(0, (sot_word_t)st->synthetic_pid);
                     sot_SetMR(1, ANOMALY_EV_PLEDGE_VIOLATION);
-                    sot_SetMR(2, (sot_Word)sysno);
+                    sot_SetMR(2, (sot_word_t)sysno);
                     sot_Call(anomaly_ep,
                               sot_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 3));
                 }

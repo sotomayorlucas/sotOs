@@ -12,7 +12,7 @@
 #include <vka/vka.h>
 
 /* This is a proxy allocator that just passes any allocs/frees to a vka interface */
-static inline cspacepath_t _cspace_vka_make_path(void *_cspace, sot_CPtr slot)
+static inline cspacepath_t _cspace_vka_make_path(void *_cspace, sot_cap_t slot)
 {
     vka_t *vka = (vka_t*)_cspace;
     cspacepath_t path;

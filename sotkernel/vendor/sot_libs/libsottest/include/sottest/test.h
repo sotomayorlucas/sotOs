@@ -29,7 +29,7 @@
 #include <string.h>
 
 /* max test name size */
-#define TEST_NAME_MAX (64 - 4 * sizeof(sot_Word))
+#define TEST_NAME_MAX (64 - 4 * sizeof(sot_word_t))
 
 #define MAX_REGIONS 4
 
@@ -48,26 +48,26 @@ struct env {
     sotrpc_client_t rpc_client;
 
     /* caps for the current process */
-    sot_CPtr cspace_root;
-    sot_CPtr page_directory;
-    sot_CPtr endpoint;
-    sot_CPtr tcb;
-    sot_CPtr timer_untyped;
-    sot_CPtr asid_pool;
-    sot_CPtr asid_ctrl;
-    sot_CPtr sched_ctrl;
+    sot_cap_t cspace_root;
+    sot_cap_t page_directory;
+    sot_cap_t endpoint;
+    sot_cap_t tcb;
+    sot_cap_t timer_untyped;
+    sot_cap_t asid_pool;
+    sot_cap_t asid_ctrl;
+    sot_cap_t sched_ctrl;
 #ifdef CONFIG_ALLOW_SMC_CALLS
-    sot_CPtr smc;
+    sot_cap_t smc;
 #endif /* CONFIG_ALLOW_SMC_CALLS */
 #ifdef CONFIG_IOMMU
-    sot_CPtr io_space;
+    sot_cap_t io_space;
 #endif /* CONFIG_IOMMU */
 #ifdef CONFIG_TK1_SMMU
     sot_SlotRegion io_space_caps;
 #endif
-    sot_Word cores;
-    sot_CPtr domain;
-    sot_CPtr device_frame;
+    sot_word_t cores;
+    sot_cap_t domain;
+    sot_cap_t device_frame;
 
     int priority;
     int cspace_size_bits;
@@ -130,8 +130,8 @@ struct testcase {
     char name[TEST_NAME_MAX];
     const char *description;
     test_fn function;
-    sot_Word test_type;
-    sot_Word enabled;
+    sot_word_t test_type;
+    sot_word_t enabled;
 } PACKED;
 typedef struct testcase ALIGN(sizeof(struct testcase)) testcase_t;
 
@@ -204,7 +204,7 @@ static inline test_result_t _test_abort(const char *condition, const char *file,
     return ABORT;
 }
 
-static inline void print_error_in_ipc(sot_Error e)
+static inline void print_error_in_ipc(sot_err_t e)
 {
 #ifdef CONFIG_KERNEL_INVOCATION_REPORT_ERROR_IPC
     // If it hasnt been printed already

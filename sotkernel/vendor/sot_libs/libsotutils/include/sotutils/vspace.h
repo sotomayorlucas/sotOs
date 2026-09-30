@@ -46,11 +46,11 @@ typedef struct vspace_mid_level {
 } vspace_mid_level_t;
 
 typedef struct vspace_bottom_level {
-    sot_CPtr cap[VSPACE_LEVEL_SIZE];
+    sot_cap_t cap[VSPACE_LEVEL_SIZE];
     uintptr_t cookie[VSPACE_LEVEL_SIZE];
 } vspace_bottom_level_t;
 
-typedef int(*sotutils_map_page_fn)(vspace_t *vspace, sot_CPtr cap, void *vaddr, sot_CapRights_t rights,
+typedef int(*sotutils_map_page_fn)(vspace_t *vspace, sot_cap_t cap, void *vaddr, sot_CapRights_t rights,
                                     int cacheable, size_t size_bits);
 
 struct sotutils_res {
@@ -66,7 +66,7 @@ struct sotutils_res {
 typedef struct sotutils_res sotutils_res_t;
 
 typedef struct sotutils_alloc_data {
-    sot_CPtr vspace_root;
+    sot_cap_t vspace_root;
     vka_t *vka;
     vspace_mid_level_t *top_level;
     uintptr_t next_bootstrap_vaddr;
@@ -102,7 +102,7 @@ static inline sotutils_res_t *reservation_to_res(reservation_t res)
  */
 int
 sotutils_get_vspace_with_map(vspace_t *loader, vspace_t *new_vspace, sotutils_alloc_data_t *data,
-                              vka_t *vka, sot_CPtr vspace_root,
+                              vka_t *vka, sot_cap_t vspace_root,
                               vspace_allocated_object_fn allocated_object_fn, void *allocated_object_cookie, sotutils_map_page_fn map_page);
 /**
  * Allows for an empty vspace to be created with an arbitrary function to invoke for the mapping of pages.
@@ -124,7 +124,7 @@ sotutils_get_vspace_with_map(vspace_t *loader, vspace_t *new_vspace, sotutils_al
  */
 int
 sotutils_get_empty_vspace_with_map(vspace_t *loader, vspace_t *new_vspace, sotutils_alloc_data_t *data,
-                                    vka_t *vka, sot_CPtr vspace_root,
+                                    vka_t *vka, sot_cap_t vspace_root,
                                     vspace_allocated_object_fn allocated_object_fn, void *allocated_object_cookie, sotutils_map_page_fn map_page);
 /**
  * Initialise a vspace allocator for a new address space (not the current one).
@@ -142,7 +142,7 @@ sotutils_get_empty_vspace_with_map(vspace_t *loader, vspace_t *new_vspace, sotut
  * @return 0 on success.
  */
 int sotutils_get_vspace(vspace_t *loader, vspace_t *new_vspace, sotutils_alloc_data_t *data,
-                         vka_t *vka, sot_CPtr vspace_root, vspace_allocated_object_fn allocated_object_fn,
+                         vka_t *vka, sot_cap_t vspace_root, vspace_allocated_object_fn allocated_object_fn,
                          void *allocated_object_cookie);
 
 /**
@@ -163,7 +163,7 @@ int sotutils_get_vspace(vspace_t *loader, vspace_t *new_vspace, sotutils_alloc_d
  * @return 0 on success.
  */
 int sotutils_get_empty_vspace(vspace_t *loader, vspace_t *new_vspace, sotutils_alloc_data_t *data,
-                               vka_t *vka, sot_CPtr vspace_root, vspace_allocated_object_fn allocated_object_fn,
+                               vka_t *vka, sot_cap_t vspace_root, vspace_allocated_object_fn allocated_object_fn,
                                void *allocated_object_cookie);
 
 
@@ -183,7 +183,7 @@ int sotutils_get_empty_vspace(vspace_t *loader, vspace_t *new_vspace, sotutils_a
  * @return 0 on success.
  */
 int sotutils_get_vspace_ept(vspace_t *loader, vspace_t *new_vspace, vka_t *vka,
-                             sot_CPtr ept, vspace_allocated_object_fn allocated_object_fn, void *allocated_object_cookie);
+                             sot_cap_t ept, vspace_allocated_object_fn allocated_object_fn, void *allocated_object_cookie);
 #endif /* CONFIG_VTX */
 
 /**
@@ -206,7 +206,7 @@ int sotutils_get_vspace_ept(vspace_t *loader, vspace_t *new_vspace, vka_t *vka,
  *
  */
 int sotutils_bootstrap_vspace(vspace_t *vspace, sotutils_alloc_data_t *data,
-                               sot_CPtr vspace_root, vka_t *vka,
+                               sot_cap_t vspace_root, vka_t *vka,
                                vspace_allocated_object_fn allocated_object_fn, void *allocated_object_cookie,
                                void *existing_frames[]);
 
@@ -227,7 +227,7 @@ int sotutils_bootstrap_vspace(vspace_t *vspace, sotutils_alloc_data_t *data,
  *
  */
 int sotutils_bootstrap_vspace_with_bootinfo(vspace_t *vspace, sotutils_alloc_data_t *data,
-                                             sot_CPtr vspace_root,
+                                             sot_cap_t vspace_root,
                                              vka_t *vka, sot_BootInfo *info, vspace_allocated_object_fn allocated_object_fn,
                                              void *allocated_object_cookie);
 
@@ -235,7 +235,7 @@ int sotutils_bootstrap_vspace_with_bootinfo(vspace_t *vspace, sotutils_alloc_dat
  * tracked.
  */
 static inline int sotutils_get_vspace_leaky(vspace_t *loader, vspace_t *new_vspace, sotutils_alloc_data_t *data,
-                                             vka_t *vka, sot_CPtr vspace_root)
+                                             vka_t *vka, sot_cap_t vspace_root)
 {
     return sotutils_get_vspace(loader, new_vspace, data, vka, vspace_root,
                                 (vspace_allocated_object_fn) NULL, NULL);
@@ -243,7 +243,7 @@ static inline int sotutils_get_vspace_leaky(vspace_t *loader, vspace_t *new_vspa
 
 #ifdef CONFIG_VTX
 static inline int sotutils_get_vspace_ept_leaky(vspace_t *loader, vspace_t *new_vspace,
-                                                 vka_t *vka, sot_CPtr vspace_root)
+                                                 vka_t *vka, sot_cap_t vspace_root)
 {
     return sotutils_get_vspace_ept(loader, new_vspace, vka, vspace_root,
                                     (vspace_allocated_object_fn) NULL, NULL);
@@ -251,14 +251,14 @@ static inline int sotutils_get_vspace_ept_leaky(vspace_t *loader, vspace_t *new_
 #endif /* CONFIG_VTX */
 
 static inline int sotutils_bootstrap_vspace_with_bootinfo_leaky(vspace_t *vspace, sotutils_alloc_data_t *data,
-                                                                 sot_CPtr vspace_root,
+                                                                 sot_cap_t vspace_root,
                                                                  vka_t *vka, sot_BootInfo *info)
 {
     return sotutils_bootstrap_vspace_with_bootinfo(vspace, data, vspace_root, vka, info, NULL, NULL);
 }
 
 static inline int sotutils_bootstrap_vspace_leaky(vspace_t *vspace, sotutils_alloc_data_t *data,
-                                                   sot_CPtr vspace_root, vka_t *vka,
+                                                   sot_cap_t vspace_root, vka_t *vka,
                                                    void *existing_frames[])
 {
     return sotutils_bootstrap_vspace(vspace, data, vspace_root, vka, NULL, NULL, existing_frames);
@@ -345,5 +345,5 @@ void sotutils_get_image_region(uintptr_t *va_start, uintptr_t *va_end);
  * @return the physical address that vaddr is mapped to.
  *         VKA_NO_PADDR if there is no mapping
  */
-uintptr_t sotutils_get_paddr(vspace_t *vspace, void *vaddr, sot_Word type, sot_Word size_bits);
+uintptr_t sotutils_get_paddr(vspace_t *vspace, void *vaddr, sot_word_t type, sot_word_t size_bits);
 

@@ -13,7 +13,7 @@
 
 struct cspace_two_level_config {
     /* A cptr to the first level cnode that we are managing slots in */
-    sot_CPtr cnode;
+    sot_cap_t cnode;
     /* Size in bits of the cnode */
     size_t cnode_size_bits;
     /* Guard depth added to this cspace. */
@@ -32,8 +32,8 @@ struct cspace_two_level_config {
      * any of the level 2 cnodes */
     size_t start_existing_index;
     size_t end_existing_index;
-    sot_CPtr start_existing_slot;
-    sot_CPtr end_existing_slot;
+    sot_cap_t start_existing_slot;
+    sot_cap_t end_existing_slot;
 };
 
 struct cspace_two_level_node {
@@ -46,7 +46,7 @@ struct cspace_two_level_node {
     /* Cookie representing the untyped object used to create the cnode for this
        second level. This is only valid if we allocated this node, it may have
        been given to us in bootstrapping */
-    sot_Word cookie;
+    sot_word_t cookie;
     int cookie_valid;
 };
 
@@ -64,12 +64,12 @@ typedef struct cspace_two_level {
 int cspace_two_level_create(struct allocman *alloc, cspace_two_level_t *cspace, struct cspace_two_level_config config);
 void cspace_two_level_destroy(struct allocman *alloc, cspace_two_level_t *cspace);
 
-sot_CPtr _cspace_two_level_boot_alloc(struct allocman *alloc, void *_cspace, int *error);
+sot_cap_t _cspace_two_level_boot_alloc(struct allocman *alloc, void *_cspace, int *error);
 int _cspace_two_level_alloc(struct allocman *alloc, void *_cspace, cspacepath_t *slot);
 void _cspace_two_level_free(struct allocman *alloc, void *_cspace, const cspacepath_t *slot);
-int _cspace_two_level_alloc_at(struct allocman *alloc, void *_cspace, sot_CPtr slot);
+int _cspace_two_level_alloc_at(struct allocman *alloc, void *_cspace, sot_cap_t slot);
 
-cspacepath_t _cspace_two_level_make_path(void *_cspace, sot_CPtr slot);
+cspacepath_t _cspace_two_level_make_path(void *_cspace, sot_cap_t slot);
 
 static inline cspace_interface_t cspace_two_level_make_interface(cspace_two_level_t *cspace) {
     return (cspace_interface_t) {

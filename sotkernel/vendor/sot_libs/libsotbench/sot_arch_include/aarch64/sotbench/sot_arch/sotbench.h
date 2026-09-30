@@ -10,7 +10,7 @@
 
 #define PMU_WRITE(reg, v)                      \
     do {                                       \
-        sot_Word _v = v;                         \
+        sot_word_t _v = v;                         \
         asm volatile("msr  " reg ", %0" :: "r" (_v)); \
     }while(0)
 

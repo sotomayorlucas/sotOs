@@ -947,19 +947,19 @@ procd_reply_t procd_handle_thread_exit(const procd_request_t *req) {
 /* Who may mutate tier / rebind functors. Both are trusted system components;
  * the value of naming them is that a THIRD caller cannot appear by acquiring a
  * badge, and that the log says which one acted. */
-static int principal_may_set_tier(sot_Word badge)
+static int principal_may_set_tier(sot_word_t badge)
 {
     return badge == BADGE_PRINCIPAL_ANOMALY || badge == BADGE_PRINCIPAL_ORCH;
 }
 
-static const char *principal_name(sot_Word badge)
+static const char *principal_name(sot_word_t badge)
 {
     if (badge == BADGE_PRINCIPAL_ANOMALY) return "anomaly";
     if (badge == BADGE_PRINCIPAL_ORCH)    return "orch";
     return "unknown";
 }
 
-procd_reply_t procd_handle_set_tier(sot_Word badge, const procd_request_t *req,
+procd_reply_t procd_handle_set_tier(sot_word_t badge, const procd_request_t *req,
                                       uint32_t new_tier_arg) {
     if (!principal_may_set_tier(badge)) {
         procd_event_ring_t *ring = procd_shm_ring();
@@ -1122,7 +1122,7 @@ procd_reply_t procd_handle_set_robust(const procd_request_t *req) {
  *   - REBIND_FUNCTOR mutates functors only; tier is preserved.
  *
  * On success publishes EV_FUNCTOR_REBOUND only (no EV_TIER_CHANGED). */
-procd_reply_t procd_handle_rebind_functor(sot_Word badge,
+procd_reply_t procd_handle_rebind_functor(sot_word_t badge,
                                             const procd_request_t *req,
                                             uint32_t new_fs,
                                             uint32_t new_net,

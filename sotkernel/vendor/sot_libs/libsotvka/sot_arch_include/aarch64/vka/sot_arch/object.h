@@ -37,7 +37,7 @@ static inline int vka_alloc_vspace_root(vka_t *vka, vka_object_t *result)
  * the given size.
  */
 static inline unsigned long
-vka_arm_mode_get_object_size(sot_Word objectType)
+vka_arm_mode_get_object_size(sot_word_t objectType)
 {
     switch (objectType) {
     case sot_ARM_HugePageObject:

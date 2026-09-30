@@ -72,11 +72,11 @@ LIBSOT_INLINE_FUNC sot_Bool sot_isTimeoutFault_tag(sot_MessageInfo_t tag)
     return sot_MessageInfo_get_label(tag) == sot_Fault_Timeout;
 }
 
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_TimeoutReply_new(sot_Bool resume, sot_UserContext regs, sot_Word length)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_TimeoutReply_new(sot_Bool resume, sot_UserContext regs, sot_word_t length)
 {
     sot_MessageInfo_t info = sot_MessageInfo_new(!resume, 0, 0, length);
-    for (sot_Word i = 0; i < length; i++) {
-        sot_SetMR(i, ((sot_Word *) &regs)[i]);
+    for (sot_word_t i = 0; i < length; i++) {
+        sot_SetMR(i, ((sot_word_t *) &regs)[i]);
     }
 
     return info;

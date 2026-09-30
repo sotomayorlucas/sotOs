@@ -18,8 +18,8 @@
  */
 
 #ifdef CONFIG_KERNEL_MCS
-LIBSOT_INLINE sot_Error sot_SchedControl_Configure(sot_SchedControl _service, sot_SchedContext schedcontext,
-                                                      sot_Time budget, sot_Time period, sot_Word extra_refills, sot_Word badge)
+LIBSOT_INLINE sot_err_t sot_SchedControl_Configure(sot_SchedControl _service, sot_SchedContext schedcontext,
+                                                      sot_Time budget, sot_Time period, sot_word_t extra_refills, sot_word_t badge)
 {
     return sot_SchedControl_ConfigureFlags(_service, schedcontext, budget, period, extra_refills, badge,
                                             sot_SchedContext_NoFlag);

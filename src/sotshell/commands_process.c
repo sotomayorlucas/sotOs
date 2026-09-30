@@ -13,7 +13,7 @@
 #include "spawn.h"
 
 static orch_status_reply_t
-query_status(sot_CPtr orch_ep)
+query_status(sot_cap_t orch_ep)
 {
 	sot_MessageInfo_t info =
 	    sot_MessageInfo_new(ORCH_OP_QUERY_STATUS, 0, 0, 0);
@@ -21,17 +21,17 @@ query_status(sot_CPtr orch_ep)
 	orch_status_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
 	size_t len = sot_MessageInfo_get_length(info);
-	size_t nwords = sizeof(reply) / sizeof(sot_Word);
+	size_t nwords = sizeof(reply) / sizeof(sot_word_t);
 	if (len > nwords)
 		len = nwords;
-	sot_Word *dst = (sot_Word *)&reply;
+	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < len; ++i)
 		dst[i] = sot_GetMR(i);
 	return reply;
 }
 
 static int
-cmd_sotinfo(sot_CPtr orch_ep)
+cmd_sotinfo(sot_cap_t orch_ep)
 {
 	orch_status_reply_t reply = query_status(orch_ep);
 
@@ -138,7 +138,7 @@ cmd_sotinfo(sot_CPtr orch_ep)
 }
 
 static int
-cmd_list(sot_CPtr orch_ep)
+cmd_list(sot_cap_t orch_ep)
 {
 	orch_status_reply_t reply = query_status(orch_ep);
 
@@ -162,7 +162,7 @@ cmd_list(sot_CPtr orch_ep)
 }
 
 static int
-cmd_kill(sot_CPtr orch_ep, int pid)
+cmd_kill(sot_cap_t orch_ep, int pid)
 {
 	(void)orch_ep;
 	(void)pid;
@@ -173,14 +173,14 @@ cmd_kill(sot_CPtr orch_ep, int pid)
 }
 
 static int
-cmd_promote(sot_CPtr orch_ep, int pid, int tier)
+cmd_promote(sot_cap_t orch_ep, int pid, int tier)
 {
-	sot_SetMR(0, (sot_Word)pid);
-	sot_SetMR(1, (sot_Word)tier);
+	sot_SetMR(0, (sot_word_t)pid);
+	sot_SetMR(1, (sot_word_t)tier);
 	sot_MessageInfo_t info =
 	    sot_MessageInfo_new(ORCH_OP_PROMOTE_TIER, 0, 0, 2);
 	info = sot_Call(orch_ep, info);
-	sot_Word rc = sot_MessageInfo_get_label(info);
+	sot_word_t rc = sot_MessageInfo_get_label(info);
 	if (rc == 0) {
 		printf("[sotshell] pid=%d promoted to tier %d\n", pid, tier);
 	} else {
@@ -191,7 +191,7 @@ cmd_promote(sot_CPtr orch_ep, int pid, int tier)
 }
 
 static int
-cmd_python(sot_CPtr orch_ep, const char *code, uint64_t pledge_mask)
+cmd_python(sot_cap_t orch_ep, const char *code, uint64_t pledge_mask)
 {
 	if (!code || !*code) {
 		printf("usage: python [--pledge <template>] \"<code>\"\n");
@@ -213,7 +213,7 @@ cmd_python(sot_CPtr orch_ep, const char *code, uint64_t pledge_mask)
 		memcpy(py_msg.argv_pool + off, py_argv[i], l);
 		off += l;
 	}
-	sot_Word rc = sotshell_spawn(orch_ep, &py_msg);
+	sot_word_t rc = sotshell_spawn(orch_ep, &py_msg);
 	if (rc != 0) {
 		printf("[python] spawn failed · rc=%lu\n", (unsigned long)rc);
 	} else {
@@ -225,7 +225,7 @@ cmd_python(sot_CPtr orch_ep, const char *code, uint64_t pledge_mask)
 }
 
 static int
-cmd_inject_script(sot_CPtr orch_ep, const char *path)
+cmd_inject_script(sot_cap_t orch_ep, const char *path)
 {
 	if (!path || !*path) {
 		printf("usage: inject-script <sotfs-path>\n");
@@ -244,8 +244,8 @@ cmd_inject_script(sot_CPtr orch_ep, const char *path)
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, path, ORCH_SOTFS_PATH_MAX - 1);
 
-	size_t nwords = sizeof(req) / sizeof(sot_Word);
-	sot_Word *src = (sot_Word *)&req;
+	size_t nwords = sizeof(req) / sizeof(sot_word_t);
+	sot_word_t *src = (sot_word_t *)&req;
 	for (size_t i = 0; i < nwords; ++i)
 		sot_SetMR(i, src[i]);
 	sot_MessageInfo_t info =
@@ -256,10 +256,10 @@ cmd_inject_script(sot_CPtr orch_ep, const char *path)
 	    reply; /* Static storage avoids a large per-call stack frame. */
 	memset(&reply, 0, sizeof(reply));
 	size_t rlen = sot_MessageInfo_get_length(info);
-	size_t rnwords = sizeof(reply) / sizeof(sot_Word);
+	size_t rnwords = sizeof(reply) / sizeof(sot_word_t);
 	if (rlen > rnwords)
 		rlen = rnwords;
-	sot_Word *dst = (sot_Word *)&reply;
+	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
 		dst[i] = sot_GetMR(i);
 
@@ -310,7 +310,7 @@ cmd_inject_script(sot_CPtr orch_ep, const char *path)
 		printf("[inject-script] WARNING · path truncated\n");
 	}
 
-	sot_Word rc = sotshell_spawn(orch_ep, &py_msg);
+	sot_word_t rc = sotshell_spawn(orch_ep, &py_msg);
 	if (rc != 0) {
 		printf("[inject-script] spawn failed · rc=%lu\n",
 		    (unsigned long)rc);
@@ -324,7 +324,7 @@ cmd_inject_script(sot_CPtr orch_ep, const char *path)
 }
 
 static int
-cmd_tcc(sot_CPtr orch_ep, const char *path)
+cmd_tcc(sot_cap_t orch_ep, const char *path)
 {
 	if (!path || !*path) {
 		printf("usage: tcc <sotfs-path-to-.c>\n");
@@ -405,7 +405,7 @@ cmd_tcc(sot_CPtr orch_ep, const char *path)
 		return -1;
 	}
 
-	sot_Word rc = sotshell_spawn(orch_ep, &tcc_msg);
+	sot_word_t rc = sotshell_spawn(orch_ep, &tcc_msg);
 	if (rc != 0) {
 		printf("[tcc] spawn failed · rc=%lu\n", (unsigned long)rc);
 		return 1;
@@ -415,7 +415,7 @@ cmd_tcc(sot_CPtr orch_ep, const char *path)
 }
 
 static int
-cmd_run(sot_CPtr orch_ep, const char *path)
+cmd_run(sot_cap_t orch_ep, const char *path)
 {
 	while (*path == ' ')
 		++path;
@@ -456,7 +456,7 @@ cmd_run(sot_CPtr orch_ep, const char *path)
 	}
 	memcpy(run_msg.argv_pool + off, base, l);
 
-	sot_Word rc = sotshell_spawn(orch_ep, &run_msg);
+	sot_word_t rc = sotshell_spawn(orch_ep, &run_msg);
 	if (rc != 0) {
 		printf("[run] spawn '%s' failed · rc=%lu\n",
 		    pbuf,
@@ -569,7 +569,7 @@ shell_resolve_pledge(const char *arg, int *ok)
 }
 
 int
-sotshell_process_canary_shell(sot_CPtr orch_ep)
+sotshell_process_canary_shell(sot_cap_t orch_ep)
 {
 	printf(
 	    "[sotshell] bbsh · launching interactive busybox sh -i (Tier-2 canary) · type 'exit' to return · F12 = operator console\n");
@@ -588,7 +588,7 @@ sotshell_process_canary_shell(sot_CPtr orch_ep)
 }
 
 static int
-cmd_shell(sot_CPtr orch_ep, int trusted)
+cmd_shell(sot_cap_t orch_ep, int trusted)
 {
 	if (!trusted)
 		return sotshell_process_canary_shell(orch_ep);
@@ -611,7 +611,7 @@ cmd_shell(sot_CPtr orch_ep, int trusted)
 }
 
 static int
-cmd_bbsh_auto(sot_CPtr orch_ep)
+cmd_bbsh_auto(sot_cap_t orch_ep)
 {
 	printf(
 	    "[sotshell] bbsh-auto · if a keyboard is present, dropping into busybox sh -i (else continue)\n");
@@ -623,7 +623,7 @@ cmd_bbsh_auto(sot_CPtr orch_ep)
 }
 
 int
-sotshell_process_exec(sot_CPtr orch_ep, const char *line)
+sotshell_process_exec(sot_cap_t orch_ep, const char *line)
 {
 	while (*line == ' ')
 		++line;
@@ -661,7 +661,7 @@ sotshell_process_exec(sot_CPtr orch_ep, const char *line)
 	off += l1;
 	memcpy(m.argv_pool + off, composed, l2);
 
-	sot_Word rc = sotshell_spawn(orch_ep, &m);
+	sot_word_t rc = sotshell_spawn(orch_ep, &m);
 	if (rc != 0) {
 		printf(
 		    "[sotshell] exec failed · rc=%lu (is busybox-static.bin staged?)\n",
@@ -672,7 +672,7 @@ sotshell_process_exec(sot_CPtr orch_ep, const char *line)
 }
 
 static int
-python_from_line(sot_CPtr orch_ep, const char *line, size_t i)
+python_from_line(sot_cap_t orch_ep, const char *line, size_t i)
 {
 	const char *rest = (line[i] == ' ') ? line + i + 1 : "";
 	/* Optional --pledge value: a template name or a quoted promise list. */
@@ -748,7 +748,7 @@ python_from_line(sot_CPtr orch_ep, const char *line, size_t i)
 
 bool
 sotshell_process_dispatch(
-    sot_CPtr orch_ep, const char *name, const char *line, int *status)
+    sot_cap_t orch_ep, const char *name, const char *line, int *status)
 {
 	enum sotshell_command_id id = sotshell_catalog_find(name);
 

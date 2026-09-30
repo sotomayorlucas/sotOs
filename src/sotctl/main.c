@@ -26,7 +26,7 @@ static void emit_chunk(const char *chunk, int nbytes, void *ctx)
 
 int main(int argc, char *argv[])
 {
-    sot_CPtr ep = (argc >= 2) ? (sot_CPtr)strtoul(argv[1], NULL, 10) : 0;
+    sot_cap_t ep = (argc >= 2) ? (sot_cap_t)strtoul(argv[1], NULL, 10) : 0;
     if (!ep) {
         printf("[sotctl-native] no libsot endpoint · cannot reach truth-core · exiting\n");
         return 1;

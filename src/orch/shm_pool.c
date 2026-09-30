@@ -44,7 +44,7 @@ struct shm_pool {
     uint32_t     owner;            /* synthetic_pid of the client sotbox */
     size_t       size, nframes;
     vka_object_t frames[ORCH_SHM_MAX_FRAMES];   /* originals (RW → guest) */
-    sot_CPtr    copies[ORCH_SHM_MAX_FRAMES];    /* RO copies (→ compositor) */
+    sot_cap_t    copies[ORCH_SHM_MAX_FRAMES];    /* RO copies (→ compositor) */
     /* mapping state for clean teardown */
     vspace_t    *gvs; uintptr_t gbase; reservation_t gres; int gmapped;
     uintptr_t    cbase; int cmapped;   /* §5f · the compositor's own mapping */
@@ -191,7 +191,7 @@ int orch_shm_pool_grow(int id, size_t new_size)
                                                   sot_AllRights, 1);
         if (!r.res) { printf("[orch-shm] grow re-reserve @0x%lx failed\n", p->gbase);
                       shm_free_range(vka, p, old, need); p->gmapped = 0; return -1; }
-        sot_CPtr caps[ORCH_SHM_MAX_FRAMES];
+        sot_cap_t caps[ORCH_SHM_MAX_FRAMES];
         for (size_t i = 0; i < need; ++i) caps[i] = p->frames[i].cptr;
         int err = vspace_map_pages_at_vaddr(p->gvs, caps, NULL, (void *)p->gbase, need, sot_PageBits, r);
         if (err) { printf("[orch-shm] grow remap @0x%lx err=%d\n", p->gbase, err);
@@ -206,16 +206,16 @@ int orch_shm_pool_grow(int id, size_t new_size)
      * first pointer motion). A grown pool that the compositor cannot see is
      * refused whole rather than left half mapped. */
     if (p->cmapped) {
-        extern sot_CPtr orch_wayland_ctl_ep(void);
-        sot_CPtr ctl = orch_wayland_ctl_ep();
+        extern sot_cap_t orch_wayland_ctl_ep(void);
+        sot_cap_t ctl = orch_wayland_ctl_ep();
         for (size_t i = old; i < need; ++i) {
             uintptr_t want = p->cbase + i * PAGE_4K;
-            sot_Word st = 1, rw = 0; uintptr_t got = 0;
+            sot_word_t st = 1, rw = 0; uintptr_t got = 0;
             if (ctl != 0 && i < WL_POOL_SLOTS) {
                 sot_SetMR(0, WL_CTL_POOL_FRAME);
-                sot_SetMR(1, (sot_Word)id);
-                sot_SetMR(2, (sot_Word)i);
-                sot_SetMR(3, (sot_Word)need);
+                sot_SetMR(1, (sot_word_t)id);
+                sot_SetMR(2, (sot_word_t)i);
+                sot_SetMR(3, (sot_word_t)need);
                 sot_SetCap(0, p->copies[i]);
                 sot_MessageInfo_t r = sot_Call(ctl, sot_MessageInfo_new(0, 0, 1, 4));
                 st = sot_MessageInfo_get_label(r);
@@ -258,7 +258,7 @@ uintptr_t orch_shm_pool_map_guest(int id, vspace_t *gv, uintptr_t base, size_t w
     reservation_t r = vspace_reserve_range_at(gv, (void *)base, p->nframes * PAGE_4K,
                                               sot_AllRights, 1);
     if (!r.res) { printf("[orch-shm] guest reserve @0x%lx failed\n", base); return 0; }
-    sot_CPtr caps[ORCH_SHM_MAX_FRAMES];
+    sot_cap_t caps[ORCH_SHM_MAX_FRAMES];
     for (size_t i = 0; i < p->nframes; ++i) caps[i] = p->frames[i].cptr;
     int err = vspace_map_pages_at_vaddr(gv, caps, NULL, (void *)base, p->nframes, sot_PageBits, r);
     if (err) { printf("[orch-shm] guest map @0x%lx err=%d\n", base, err); vspace_free_reservation(gv, r); return 0; }
@@ -288,7 +288,7 @@ uintptr_t orch_shm_pool_map_guest(int id, vspace_t *gv, uintptr_t base, size_t w
  * is that orch no longer knows anything about that address space beyond the
  * contract. Returns 0 on any failure -- the caller then forwards create_pool
  * raw, which the compositor already handles as an unmappable pool. */
-uintptr_t orch_shm_pool_send_to_compositor(int id, sot_CPtr wl_ep)
+uintptr_t orch_shm_pool_send_to_compositor(int id, sot_cap_t wl_ep)
 {
     if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used || wl_ep == 0) return 0;
     struct shm_pool *p = &g_pools[id];
@@ -299,13 +299,13 @@ uintptr_t orch_shm_pool_send_to_compositor(int id, sot_CPtr wl_ep)
     }
     for (size_t i = 0; i < p->nframes; ++i) {
         sot_SetMR(0, WL_CTL_POOL_FRAME);
-        sot_SetMR(1, (sot_Word)id);
-        sot_SetMR(2, (sot_Word)i);
-        sot_SetMR(3, (sot_Word)p->nframes);
+        sot_SetMR(1, (sot_word_t)id);
+        sot_SetMR(2, (sot_word_t)i);
+        sot_SetMR(3, (sot_word_t)p->nframes);
         sot_SetCap(0, p->copies[i]);
         sot_MessageInfo_t r = sot_Call(wl_ep, sot_MessageInfo_new(0, 0, 1, 4));
-        sot_Word st  = sot_MessageInfo_get_label(r);
-        sot_Word rw  = sot_MessageInfo_get_length(r);
+        sot_word_t st  = sot_MessageInfo_get_label(r);
+        sot_word_t rw  = sot_MessageInfo_get_length(r);
         uintptr_t got = rw >= 1 ? (uintptr_t)sot_GetMR(0) : 0;
         uintptr_t want = WL_POOL_VA(id) + (uintptr_t)i * PAGE_4K;
         /* The label alone is not enough. If the cap fails to transfer the
@@ -357,14 +357,14 @@ static void orch_shm_pool_free(int id)
      *     Synchronous on purpose: the frames must not go back to the allocator
      *     until the compositor says its mappings are gone. orch already Calls
      *     this endpoint on every wire message, so no new liveness dependency. */
-    extern sot_CPtr orch_wayland_ctl_ep(void);
-    sot_CPtr ctl = orch_wayland_ctl_ep();
+    extern sot_cap_t orch_wayland_ctl_ep(void);
+    sot_cap_t ctl = orch_wayland_ctl_ep();
     if (p->cmapped && ctl != 0) {
         sot_SetMR(0, WL_CTL_POOL_DROP);
-        sot_SetMR(1, (sot_Word)id);
-        sot_SetMR(2, (sot_Word)p->nframes);
+        sot_SetMR(1, (sot_word_t)id);
+        sot_SetMR(2, (sot_word_t)p->nframes);
         sot_MessageInfo_t r = sot_Call(ctl, sot_MessageInfo_new(0, 0, 0, 3));
-        sot_Word st = sot_MessageInfo_get_label(r);
+        sot_word_t st = sot_MessageInfo_get_label(r);
         if (st != 0 || sot_MessageInfo_get_length(r) != WL_CTL_REPLY_WORDS)
             printf("[orch-shm] pool id=%d · compositor DROP refused st=%lu · "
                    "its mappings outlive the frames\n", id, (unsigned long)st);

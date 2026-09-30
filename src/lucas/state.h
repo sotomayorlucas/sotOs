@@ -150,9 +150,9 @@ typedef enum {
  * Kept because it costs nothing and states the invariant explicitly if the
  * library's behaviour ever changes — but it fixes nothing today, and the commit
  * that claimed otherwise is corrected in docs/gvisor-oracle-findings.md. */
-static inline int lucas_is_real_frame(sot_CPtr cap)
+static inline int lucas_is_real_frame(sot_cap_t cap)
 {
-    return cap != 0 && cap != (sot_CPtr)UINTPTR_MAX;
+    return cap != 0 && cap != (sot_cap_t)UINTPTR_MAX;
 }
 
 /* LIMITE CONOCIDO · el PATH_MAX de Linux son 4096, este son 256.
@@ -355,7 +355,7 @@ typedef struct lucas_fd {
      * General AF_UNIX stays out of scope; this records only the compositor
      * path and route cap captured by orch bootstrap. */
     uint8_t            wayland_connected;
-    sot_CPtr          wayland_route_ep;
+    sot_cap_t          wayland_route_ep;
     char               unix_path[108];
     /* WINE-M1 · Phase 4 · general AF_UNIX rendezvous (wineserver IPC).  A
      * socket fd is EITHER a listener (unix_listener_idx1>0 → g_unix_listeners)
@@ -570,11 +570,11 @@ typedef struct lucas_state {
     vspace_t   *parent_vspace;   /* root's vspace · used for copy ops */
 
     /* Client-specific caps and address space (owned by lucas). */
-    sot_CPtr   client_tcb;
-    sot_CPtr   client_vspace;
-    sot_CPtr   client_cnode;
-    sot_CPtr   fault_ep;
-    sot_CPtr   client_ipc_buffer_frame;
+    sot_cap_t   client_tcb;
+    sot_cap_t   client_vspace;
+    sot_cap_t   client_cnode;
+    sot_cap_t   fault_ep;
+    sot_cap_t   client_ipc_buffer_frame;
     vspace_t    client_vspace_abs;
     sotutils_alloc_data_t client_vspace_data;
 
@@ -824,17 +824,17 @@ typedef struct lucas_state {
      * so the outer fault loop uses sot_Send(saved_reply_cap) instead
      * of sot_Reply() (the nested Recvs clobber the reply slot). */
     int         reply_already_sent;
-    sot_CPtr   saved_reply_cap;    /* slot to sot_Send the reply to */
+    sot_cap_t   saved_reply_cap;    /* slot to sot_Send the reply to */
 
     /* L3b-T2: blocking wait4 state machine. */
     volatile sotbox_state_t state;          /* RUNNING by default */
-    sot_CPtr               waiting_reply_cap;    /* 0 when not waiting (shared by wait4 + pipe) */
+    sot_cap_t               waiting_reply_cap;    /* 0 when not waiting (shared by wait4 + pipe) */
     /* The THREAD parked on waiting_reply_cap.  Paired with it, because the
      * pair is what a wake needs and keeping them apart is how a worker's
      * return value ends up in the main thread's registers.  0 falls back to
      * client_tcb, which is correct in a single-threaded box and was the only
      * thing fourteen of the sixteen waking paths ever used. */
-    sot_CPtr               waiting_parked_tcb;
+    sot_cap_t               waiting_parked_tcb;
     int                     waiting_for_pid;      /* -1 = any; >0 = specific */
     /* Monotonic milliseconds at which a WAITING_FOR_TIMER box becomes runnable. */
     uint64_t                timer_deadline_ms;
@@ -846,7 +846,7 @@ typedef struct lucas_state {
      * console waiter's saved reply cap -- that thread could then never be
      * woken, and the cap was gone rather than leaked. One slot per waiting
      * PRIMITIVE, not one per sotbox. */
-    sot_CPtr               timer_reply_cslot;
+    sot_cap_t               timer_reply_cslot;
     /* The TCB that called nanosleep.  NOT client_tcb: a multi-threaded box parks
      * DIFFERENT threads on DIFFERENT primitives at once, and resuming
      * client_tcb would write the sleeper's return value and stepped rip into
@@ -855,7 +855,7 @@ typedef struct lucas_state {
      * through clock_nanosleep, so a threaded script is enough to hit it.  The
      * futex path learned this first (see cur_fault_tcb below and the dpkg-deb
      * note further down); this mirrors it. */
-    sot_CPtr               timer_parked_tcb;
+    sot_cap_t               timer_parked_tcb;
     uint64_t                waiting_status_vaddr; /* client vaddr for wstatus, or 0 */
 
     /* L3b-T4: pipe-blocking fields. */
@@ -873,8 +873,8 @@ typedef struct lucas_state {
      * could no longer match the parked writer and tar deadlocked.  These fields
      * are touched ONLY by pipe.c, so a sibling thread's futex/wait4 can't lose
      * the pipe wait.  pipe_wait_kind: 0=none, 1=read, 2=write. */
-    sot_CPtr               pipe_reply_cap;    /* SaveCaller cap for the pipe-parked thread */
-    sot_CPtr               pipe_parked_tcb;   /* the thread parked on pipe_reply_cap */
+    sot_cap_t               pipe_reply_cap;    /* SaveCaller cap for the pipe-parked thread */
+    sot_cap_t               pipe_parked_tcb;   /* the thread parked on pipe_reply_cap */
     uint8_t                 pipe_wait_kind;     /* 0 none · 1 read · 2 write */
 
     /* TEOREMA 1e-1f · la generalizacion de los dos campos de arriba.
@@ -905,8 +905,8 @@ typedef struct lucas_state {
      * slot permanente reusado para siempre (console_reply_cslot), liberarlo
      * seria un error. */
     struct {
-        sot_CPtr tcb;          /* el HILO que parkeo · 0 = entrada libre */
-        sot_CPtr reply_cap;    /* su reply cap guardada con SaveCaller */
+        sot_cap_t tcb;          /* el HILO que parkeo · 0 = entrada libre */
+        sot_cap_t reply_cap;    /* su reply cap guardada con SaveCaller */
         uint8_t   kind;         /* LUCAS_PARK_* · 0 = libre */
         uint8_t   owns_cslot;   /* 1 = liberar al despertar · 0 = permanente */
     } parks[LUCAS_PARKS_MAX];
@@ -968,7 +968,7 @@ typedef struct lucas_state {
     struct lx_termios       cur_termios;
     struct lx_winsize       ws;
     uint8_t                 tty_init;
-    sot_CPtr               console_reply_cslot; /* 0 = unallocated · ONE reusable reply cslot for console read-park.
+    sot_cap_t               console_reply_cslot; /* 0 = unallocated · ONE reusable reply cslot for console read-park.
                                                   * The arena vka's cspace_free is a NO-OP (reclaimed wholesale by
                                                   * revoke), so a fresh cslot per read-park would exhaust the 768-slot
                                                   * arena on an interactive shell (one read per keystroke). Allocate
@@ -1259,7 +1259,7 @@ typedef struct lucas_state {
      *                     procd-side thread_t.clear_tid_ptr · plumbed
      *                     locally for per-thread exit path. */
     struct {
-        sot_CPtr  tcb;                 /* 0 = empty slot */
+        sot_cap_t  tcb;                 /* 0 = empty slot */
         uint32_t   procd_tid;           /* tid assigned by procd at clone announce · 0 if not announced */
         uint64_t   robust_list_head;    /* per-thread robust list head ptr · 0 = none registered */
         uint64_t   clear_tid_ptr;       /* per-thread clear_child_tid · 0 = none registered */
@@ -1289,11 +1289,11 @@ typedef struct lucas_state {
     uint64_t  clear_child_tid;
     struct {
         uint64_t  addr;             /* userspace address being waited on */
-        sot_CPtr reply_cap;        /* saved reply for blocked sotbox */
+        sot_cap_t reply_cap;        /* saved reply for blocked sotbox */
         int       owner_slot;       /* sotbox slot of waiter */
         int       in_use;
         uint32_t  bitset;           /* PR 12 · WAIT_BITSET filter (default ~0u) */
-        sot_CPtr parked_tcb;       /* the THREAD that called FUTEX_WAIT (NOT
+        sot_cap_t parked_tcb;       /* the THREAD that called FUTEX_WAIT (NOT
                                      * necessarily client_tcb in a multi-thread
                                      * box) · the wake fixup restores ITS regs */
         uint64_t  deadline_ms;      /* monotonic ms at which this wait expires ·
@@ -1310,7 +1310,7 @@ typedef struct lucas_state {
      * lucas_handle_one_fault (the SP-matched faulting thread) before
      * lucas_dispatch_call so a parking syscall (FUTEX_WAIT) can record WHICH
      * thread to restore at wake.  In a single-thread box this == client_tcb. */
-    sot_CPtr cur_fault_tcb;
+    sot_cap_t cur_fault_tcb;
     int       next_tid;             /* monotonic per-state thread id allocator */
 
     /* === U3 · epoll · owned by io-mux worker === */
@@ -1432,20 +1432,20 @@ typedef struct lucas_state {
      *   vfork_parent_tcb   : on the PARENT, the faulting TCB to write rax/rip into. */
     int       vfork_parent_slot1;
     int       vfork_child_pid;
-    sot_CPtr vfork_parent_tcb;
+    sot_cap_t vfork_parent_tcb;
 } lucas_state_t;
 
 /* --- registro de parks POR HILO (src/lucas/parks.c) ----------------------
  * Ver el comentario de parks[] mas arriba y formal/tla/CSpaceLifecycle.tla.
  * `state` y `waiting_reply_cap` siguen existiendo para los caminos que no
  * migraron; estas funciones son la fuente de verdad para los que si. */
-int  lucas_park_record(lucas_state_t *st, sot_CPtr tcb, sot_CPtr reply_cap,
+int  lucas_park_record(lucas_state_t *st, sot_cap_t tcb, sot_cap_t reply_cap,
                        int kind, int owns_cslot);
 int  lucas_park_find(lucas_state_t *st, int kind);
 void lucas_park_clear(lucas_state_t *st, int idx);
 int  lucas_park_wake(lucas_state_t *st, int kind);
 void lucas_parks_release_all(lucas_state_t *st);
-void lucas_parks_forget_cap(lucas_state_t *st, sot_CPtr cap);
+void lucas_parks_forget_cap(lucas_state_t *st, sot_cap_t cap);
 
 /* --- mascara de señales POR HILO (src/lucas/signals.c) -------------------
  * Devuelve la mascara del hilo que esta faultando: la entrada de

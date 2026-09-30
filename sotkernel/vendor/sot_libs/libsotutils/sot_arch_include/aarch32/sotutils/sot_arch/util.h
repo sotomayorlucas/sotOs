@@ -15,7 +15,7 @@
 
 static inline int sotutils_is_read_fault(void)
 {
-    sot_Word fsr = sot_GetMR(sot_VMFault_FSR);
+    sot_word_t fsr = sot_GetMR(sot_VMFault_FSR);
 #if defined(CONFIG_ARM_HYPERVISOR_SUPPORT)
     return (fsr & (BIT(6))) == 0;
 #else
@@ -23,27 +23,27 @@ static inline int sotutils_is_read_fault(void)
 #endif
 }
 
-static inline void sotutils_set_instruction_pointer(sot_UserContext *regs, sot_Word value)
+static inline void sotutils_set_instruction_pointer(sot_UserContext *regs, sot_word_t value)
 {
     regs->pc = value;
 }
 
-static inline sot_Word sotutils_get_instruction_pointer(sot_UserContext regs)
+static inline sot_word_t sotutils_get_instruction_pointer(sot_UserContext regs)
 {
     return regs.pc;
 }
 
-static inline void sotutils_set_stack_pointer(sot_UserContext *regs, sot_Word value)
+static inline void sotutils_set_stack_pointer(sot_UserContext *regs, sot_word_t value)
 {
     regs->sp = value;
 }
 
-static inline void sotutils_set_arg0(sot_UserContext *regs, sot_Word value)
+static inline void sotutils_set_arg0(sot_UserContext *regs, sot_word_t value)
 {
     regs->r0 = value;
 }
 
-static inline sot_Word sotutils_get_sp(sot_UserContext regs)
+static inline sot_word_t sotutils_get_sp(sot_UserContext regs)
 {
     return regs.sp;
 }

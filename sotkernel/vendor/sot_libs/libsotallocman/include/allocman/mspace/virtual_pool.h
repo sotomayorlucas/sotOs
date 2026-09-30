@@ -17,14 +17,14 @@
 struct mspace_virtual_pool_config {
     void *vstart;
     size_t size;
-    sot_CPtr pd;
+    sot_cap_t pd;
 };
 
 typedef struct mspace_virtual_pool {
     void *pool_ptr;
     void *pool_top;
     void *pool_limit;
-    sot_CPtr pd;
+    sot_cap_t pd;
     mspace_k_r_malloc_t k_r_malloc;
     struct allocman *morecore_alloc;
 } mspace_virtual_pool_t;

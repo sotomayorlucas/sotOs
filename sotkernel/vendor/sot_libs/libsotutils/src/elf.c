@@ -44,7 +44,7 @@ static int load_segment(vspace_t *loadee_vspace, vspace_t *loader_vspace,
     }
 
     /* create a slot to map a page into the loader address space */
-    sot_CPtr loader_slot;
+    sot_cap_t loader_slot;
     cspacepath_t loader_frame_cap;
 
     error = vka_cspace_alloc(loader_vka, &loader_slot);
@@ -58,7 +58,7 @@ static int load_segment(vspace_t *loadee_vspace, vspace_t *loader_vspace,
     unsigned int pos = 0;
     while (pos < segment_size && error == sot_NoError) {
         void *loader_vaddr = 0;
-        void *loadee_vaddr = (void *)((sot_Word)ROUND_DOWN(dst, PAGE_SIZE_4K));
+        void *loadee_vaddr = (void *)((sot_word_t)ROUND_DOWN(dst, PAGE_SIZE_4K));
 
         /* Find the reservation that this frame belongs to.
          * The reservation may belong to an adjacent region */
@@ -85,7 +85,7 @@ static int load_segment(vspace_t *loadee_vspace, vspace_t *loader_vspace,
 
         /* We need to check if the frame has already been mapped by another region.
          * Currently this check is done on every frame because it is assumed to be cheap. */
-        sot_CPtr cap = vspace_get_cap(loadee_vspace, loadee_vaddr);
+        sot_cap_t cap = vspace_get_cap(loadee_vspace, loadee_vaddr);
         if (cap == sot_CapNull) {
             error = vspace_new_pages_at_vaddr(loadee_vspace, loadee_vaddr, 1, sot_PageBits, reservation);
         }
@@ -449,7 +449,7 @@ static void *entry_point(const elf_t *elf_file)
         return NULL;
     }
     assert(entry_point != 0);
-    return (void *)(sot_Word)entry_point;
+    return (void *)(sot_word_t)entry_point;
 
 }
 

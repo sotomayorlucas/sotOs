@@ -31,7 +31,7 @@
  *
  * @param The path to where to put this cap
  */
-typedef sot_Error(*simple_get_frame_cap_fn)(void *data, void *paddr, int size_bits, cspacepath_t *path);
+typedef sot_err_t(*simple_get_frame_cap_fn)(void *data, void *paddr, int size_bits, cspacepath_t *path);
 
 /**
  * Request mapped address to a region of physical memory.
@@ -65,7 +65,7 @@ typedef void *(*simple_get_frame_mapping_fn)(void *data, void *paddr, int size_b
  * @param (potentially) the offset within the untyped cap that was returned
  * Returns the vritual address to which this physical address is mapped or NULL if frame is unmapped
  */
-typedef void *(*simple_get_frame_info_fn)(void *data, void *paddr, int size_bits, sot_CPtr *cap, sot_Word *ut_offset);
+typedef void *(*simple_get_frame_info_fn)(void *data, void *paddr, int size_bits, sot_cap_t *cap, sot_word_t *ut_offset);
 
 /**
  * Assign the vspace to the current threads ASID pool
@@ -74,7 +74,7 @@ typedef void *(*simple_get_frame_info_fn)(void *data, void *paddr, int size_bits
  *
  * @param vspace to assign
 */
-typedef sot_Error(*simple_ASIDPool_assign_fn)(void *data, sot_CPtr vspace);
+typedef sot_err_t(*simple_ASIDPool_assign_fn)(void *data, sot_cap_t vspace);
 
 /**
  * Get the total number of caps this library can address
@@ -95,7 +95,7 @@ typedef int (*simple_get_cap_count_fn)(void *data);
  *
  * @param the nth starting at 0
 */
-typedef sot_CPtr(*simple_get_nth_cap_fn)(void *data, int n);
+typedef sot_cap_t(*simple_get_nth_cap_fn)(void *data, int n);
 
 /**
  * Get the cap to init caps with numbering based on bootinfo.h
@@ -105,7 +105,7 @@ typedef sot_CPtr(*simple_get_nth_cap_fn)(void *data, int n);
  * @param the value of the enum matching in bootinfo.h
 */
 
-typedef sot_CPtr(*simple_get_init_cap_fn)(void *data, sot_CPtr cap);
+typedef sot_cap_t(*simple_get_init_cap_fn)(void *data, sot_cap_t cap);
 
 /**
  * Get the size of the threads cnode in bits
@@ -135,7 +135,7 @@ typedef int (*simple_get_untyped_count_fn)(void *data);
  * @param the physical address of the returned cap
 */
 
-typedef sot_CPtr(*simple_get_nth_untyped_fn)(void *data, int n, size_t *size_bits, uintptr_t *paddr, bool *device);
+typedef sot_cap_t(*simple_get_nth_untyped_fn)(void *data, int n, size_t *size_bits, uintptr_t *paddr, bool *device);
 
 /**
  * Get the amount of user image caps available
@@ -155,7 +155,7 @@ typedef int (*simple_get_userimage_count_fn)(void *data);
  *
 */
 
-typedef sot_CPtr(*simple_get_nth_userimage_fn)(void *data, int n);
+typedef sot_cap_t(*simple_get_nth_userimage_fn)(void *data, int n);
 
 /**
  * Get number of available cores
@@ -176,14 +176,14 @@ typedef int (*simple_get_core_count_fn)(void *data);
  * @param path Path to where to put this cap
  *
 */
-typedef sot_Error(*simple_get_iospace_fn)(void *data, uint16_t domainID, uint16_t deviceID, cspacepath_t *path);
+typedef sot_err_t(*simple_get_iospace_fn)(void *data, uint16_t domainID, uint16_t deviceID, cspacepath_t *path);
 #endif
 
 /*
  * Get the sched ctrl for the requested core (0 for uniprocessor).
  * @return sot_CapNull if CONFIG_RT is disabled
  */
-typedef sot_CPtr(*simple_get_sched_ctrl_fn)(void *data, int core);
+typedef sot_cap_t(*simple_get_sched_ctrl_fn)(void *data, int core);
 
 
 /**
@@ -202,7 +202,7 @@ typedef void (*simple_print_fn)(void *data);
  *
  * @return Length of the header or -1 if the type could not be found
  */
-typedef ssize_t (*simple_get_extended_bootinfo_len_fn)(void *data, sot_Word type);
+typedef ssize_t (*simple_get_extended_bootinfo_len_fn)(void *data, sot_word_t type);
 
 /**
  *
@@ -216,7 +216,7 @@ typedef ssize_t (*simple_get_extended_bootinfo_len_fn)(void *data, sot_Word type
  *
  * @return Length of the written information or -1 if the type could not be found
  */
-typedef ssize_t (*simple_get_extended_bootinfo_fn)(void *data, sot_Word type, void *dest, ssize_t max_len);
+typedef ssize_t (*simple_get_extended_bootinfo_fn)(void *data, sot_word_t type, void *dest, ssize_t max_len);
 
 typedef struct simple_t {
     void *data;
@@ -240,8 +240,8 @@ typedef struct simple_t {
     arch_simple_t arch_simple;
 } simple_t;
 
-static inline void *simple_get_frame_info(simple_t *simple, void *paddr, int size_bits, sot_CPtr *frame_cap,
-                                          sot_Word *ut_offset)
+static inline void *simple_get_frame_info(simple_t *simple, void *paddr, int size_bits, sot_cap_t *frame_cap,
+                                          sot_word_t *ut_offset)
 {
     if (!simple) {
         ZF_LOGE("Simple is NULL");
@@ -255,7 +255,7 @@ static inline void *simple_get_frame_info(simple_t *simple, void *paddr, int siz
     return simple->frame_info(simple->data, paddr, size_bits, frame_cap, ut_offset);
 }
 
-static inline sot_Error simple_get_frame_cap(simple_t *simple, void *paddr, int size_bits, cspacepath_t *path)
+static inline sot_err_t simple_get_frame_cap(simple_t *simple, void *paddr, int size_bits, cspacepath_t *path)
 {
     if (!simple) {
         ZF_LOGE("Simple is NULL");
@@ -282,7 +282,7 @@ static inline void *simple_get_frame_vaddr(simple_t *simple, void *paddr, int si
     }
 }
 
-static inline sot_Error SOT_DEPRECATED("Use simple_get_IRQ_handler")
+static inline sot_err_t SOT_DEPRECATED("Use simple_get_IRQ_handler")
 simple_get_IRQ_control(simple_t *simple, int irq, cspacepath_t path)
 {
     if (!simple) {
@@ -296,7 +296,7 @@ simple_get_IRQ_control(simple_t *simple, int irq, cspacepath_t path)
     return simple->arch_simple.irq(simple->data, irq, path.root, path.capPtr, path.capDepth);
 }
 
-static inline sot_Error simple_get_IRQ_handler(simple_t *simple, int irq, cspacepath_t path)
+static inline sot_err_t simple_get_IRQ_handler(simple_t *simple, int irq, cspacepath_t path)
 {
     if (!simple) {
         ZF_LOGE("Simple is NULL");
@@ -309,7 +309,7 @@ static inline sot_Error simple_get_IRQ_handler(simple_t *simple, int irq, cspace
     return simple->arch_simple.irq(simple->data, irq, path.root, path.capPtr, path.capDepth);
 }
 
-static inline sot_Error simple_ASIDPool_assign(simple_t *simple, sot_CPtr vspace)
+static inline sot_err_t simple_ASIDPool_assign(simple_t *simple, sot_cap_t vspace)
 {
     if (!simple) {
         ZF_LOGE("Simple is NULL");
@@ -324,8 +324,8 @@ static inline sot_Error simple_ASIDPool_assign(simple_t *simple, sot_CPtr vspace
 }
 
 static inline
-sot_Error simple_get_IOPort_cap(simple_t *simple, uint16_t start_port, uint16_t end_port, sot_Word root,
-                                 sot_Word dest, sot_Word depth)
+sot_err_t simple_get_IOPort_cap(simple_t *simple, uint16_t start_port, uint16_t end_port, sot_word_t root,
+                                 sot_word_t dest, sot_word_t depth)
 {
     if (!simple) {
         ZF_LOGE("Simple is NULL");
@@ -347,7 +347,7 @@ static inline int simple_get_cap_count(simple_t *simple)
     return simple->cap_count(simple->data);
 }
 
-static inline sot_CPtr simple_get_nth_cap(simple_t *simple, int n)
+static inline sot_cap_t simple_get_nth_cap(simple_t *simple, int n)
 {
     if (!simple) {
         ZF_LOGE("Simple is NULL");
@@ -376,7 +376,7 @@ static inline int simple_get_cnode_size_bits(simple_t *simple)
     return simple->cnode_size(simple->data);
 }
 
-static inline sot_CPtr simple_init_cap(simple_t *simple, sot_CPtr cap)
+static inline sot_cap_t simple_init_cap(simple_t *simple, sot_cap_t cap)
 {
     if (!simple) {
         ZF_LOGE("Simple is NULL");
@@ -391,17 +391,17 @@ static inline sot_CPtr simple_init_cap(simple_t *simple, sot_CPtr cap)
     return simple->init_cap(simple->data, cap);
 }
 
-static inline sot_CPtr simple_get_cnode(simple_t *simple)
+static inline sot_cap_t simple_get_cnode(simple_t *simple)
 {
     return simple_init_cap(simple, sot_CapInitThreadCNode);
 }
 
-static inline sot_CPtr simple_get_tcb(simple_t *simple)
+static inline sot_cap_t simple_get_tcb(simple_t *simple)
 {
     return simple_init_cap(simple, sot_CapInitThreadTCB);
 }
 
-static inline sot_CPtr simple_get_sc(UNUSED simple_t *simple)
+static inline sot_cap_t simple_get_sc(UNUSED simple_t *simple)
 {
 #ifdef CONFIG_KERNEL_MCS
     return simple_init_cap(simple, sot_CapInitThreadSC);
@@ -410,17 +410,17 @@ static inline sot_CPtr simple_get_sc(UNUSED simple_t *simple)
 #endif
 }
 
-static inline sot_CPtr simple_get_pd(simple_t *simple)
+static inline sot_cap_t simple_get_pd(simple_t *simple)
 {
     return simple_init_cap(simple, sot_CapInitThreadPD);
 }
 
-static inline sot_CPtr simple_get_irq_ctrl(simple_t *simple)
+static inline sot_cap_t simple_get_irq_ctrl(simple_t *simple)
 {
     return simple_init_cap(simple, sot_CapIRQControl);
 }
 
-static inline sot_CPtr simple_get_init_cap(simple_t *simple, sot_CPtr cap)
+static inline sot_cap_t simple_get_init_cap(simple_t *simple, sot_cap_t cap)
 {
     return simple_init_cap(simple, cap);
 }
@@ -439,7 +439,7 @@ static inline int simple_get_untyped_count(simple_t *simple)
     return simple->untyped_count(simple->data);
 }
 
-static inline sot_CPtr simple_get_nth_untyped(simple_t *simple, int n, size_t *size_bits, uintptr_t *paddr,
+static inline sot_cap_t simple_get_nth_untyped(simple_t *simple, int n, size_t *size_bits, uintptr_t *paddr,
                                                bool *device)
 {
     if (!simple) {
@@ -468,7 +468,7 @@ static inline int simple_get_userimage_count(simple_t *simple)
     return simple->userimage_count(simple->data);
 }
 
-static inline sot_CPtr simple_get_nth_userimage(simple_t *simple, int n)
+static inline sot_cap_t simple_get_nth_userimage(simple_t *simple, int n)
 {
     if (!simple) {
         ZF_LOGE("Simple is NULL");
@@ -496,7 +496,7 @@ static inline int simple_get_core_count(simple_t *simple)
 }
 
 #ifdef CONFIG_IOMMU
-static inline sot_CPtr simple_get_iospace(simple_t *simple, uint16_t domainID, uint16_t deviceID, cspacepath_t *path)
+static inline sot_cap_t simple_get_iospace(simple_t *simple, uint16_t domainID, uint16_t deviceID, cspacepath_t *path)
 {
     if (!simple) {
         ZF_LOGE("Simple is NULL");
@@ -513,7 +513,7 @@ static inline sot_CPtr simple_get_iospace(simple_t *simple, uint16_t domainID, u
 
 
 #ifdef CONFIG_TK1_SMMU
-static inline sot_Error simple_get_iospace_cap_count(simple_t *simple, int *count)
+static inline sot_err_t simple_get_iospace_cap_count(simple_t *simple, int *count)
 {
     if (!simple) {
         ZF_LOGE("Simple is NULL");
@@ -535,7 +535,7 @@ static inline sot_Error simple_get_iospace_cap_count(simple_t *simple, int *coun
     return simple->arch_simple.iospace_cap_count(simple->data, count);
 }
 
-static inline sot_CPtr simple_get_nth_iospace_cap(simple_t *simple, int n)
+static inline sot_cap_t simple_get_nth_iospace_cap(simple_t *simple, int n)
 {
     if (!simple) {
         ZF_LOGE("Simple is NULL");
@@ -555,12 +555,12 @@ static inline sot_CPtr simple_get_nth_iospace_cap(simple_t *simple, int n)
 #endif
 
 #ifdef CONFIG_ARM_SMMU
-static inline sot_CPtr simple_get_sid_ctrl(simple_t *simple)
+static inline sot_cap_t simple_get_sid_ctrl(simple_t *simple)
 {
     return simple_init_cap(simple, sot_CapSMMUSIDControl);
 }
 
-static inline sot_CPtr simple_get_cb_ctrl(simple_t *simple)
+static inline sot_cap_t simple_get_cb_ctrl(simple_t *simple)
 {
     return simple_init_cap(simple, sot_CapSMMUCBControl);
 }
@@ -580,7 +580,7 @@ static inline void simple_print(simple_t *simple)
     simple->print(simple->data);
 }
 
-static inline sot_CPtr simple_get_sched_ctrl(simple_t *simple, int core)
+static inline sot_cap_t simple_get_sched_ctrl(simple_t *simple, int core)
 {
     if (!simple) {
         ZF_LOGE("Simple is NULL");
@@ -598,7 +598,7 @@ static inline sot_CPtr simple_get_sched_ctrl(simple_t *simple, int core)
     return simple->sched_ctrl(simple->data, core);
 }
 
-static inline ssize_t simple_get_extended_bootinfo_length(simple_t *simple, sot_Word type)
+static inline ssize_t simple_get_extended_bootinfo_length(simple_t *simple, sot_word_t type)
 {
     if (!simple) {
         ZF_LOGE("Simple is NULL");
@@ -611,7 +611,7 @@ static inline ssize_t simple_get_extended_bootinfo_length(simple_t *simple, sot_
     return simple->extended_bootinfo_len(simple->data, type);
 }
 
-static inline ssize_t simple_get_extended_bootinfo(simple_t *simple, sot_Word type, void *dest, ssize_t max_len)
+static inline ssize_t simple_get_extended_bootinfo(simple_t *simple, sot_word_t type, void *dest, ssize_t max_len)
 {
     if (!simple) {
         ZF_LOGE("Simple is NULL");

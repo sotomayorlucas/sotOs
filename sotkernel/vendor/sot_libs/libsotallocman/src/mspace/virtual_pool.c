@@ -17,10 +17,10 @@
 /* This allocator deliberately does not use the vspace library to manage mappings to prevent
  * circular dependencies between the vspace library and the allocator */
 
-static int _add_page(allocman_t *alloc, sot_CPtr pd, void *vaddr)
+static int _add_page(allocman_t *alloc, sot_cap_t pd, void *vaddr)
 {
     cspacepath_t frame_path;
-    sot_Word frame_cookie;
+    sot_word_t frame_cookie;
     int error;
     error = allocman_cspace_alloc(alloc, &frame_path);
     if (error) {
@@ -33,7 +33,7 @@ static int _add_page(allocman_t *alloc, sot_CPtr pd, void *vaddr)
         ZF_LOGV("Failed to allocate frame");
         return error;
     }
-    while ((error = sot_ARCH_Page_Map(frame_path.capPtr, pd, (sot_Word) vaddr, sot_AllRights,
+    while ((error = sot_ARCH_Page_Map(frame_path.capPtr, pd, (sot_word_t) vaddr, sot_AllRights,
                     sot_ARCH_Default_VMAttributes)) == sot_FailedLookup) {
         cspacepath_t path;
         error = allocman_cspace_alloc(alloc, &path);
@@ -41,18 +41,18 @@ static int _add_page(allocman_t *alloc, sot_CPtr pd, void *vaddr)
             ZF_LOGV("Failed to allocate slot");
             break;
         }
-        sot_Word failed_bits = sot_MappingFailedLookupLevel();
+        sot_word_t failed_bits = sot_MappingFailedLookupLevel();
         vspace_map_obj_t obj;
         error = vspace_get_map_obj(failed_bits, &obj);
         assert(error == 0);
 
-        sot_Word cookie = allocman_utspace_alloc(alloc, obj.size_bits, obj.type, &path, false, &error);
+        sot_word_t cookie = allocman_utspace_alloc(alloc, obj.size_bits, obj.type, &path, false, &error);
         if (error) {
             allocman_cspace_free(alloc, &path);
             ZF_LOGV("Failed to allocate paging structure");
             break;
         }
-        error = vspace_map_obj(&obj, path.capPtr, pd, (sot_Word) vaddr, sot_ARCH_Default_VMAttributes);
+        error = vspace_map_obj(&obj, path.capPtr, pd, (sot_word_t) vaddr, sot_ARCH_Default_VMAttributes);
         if (error != sot_NoError) {
             allocman_utspace_free(alloc, cookie, sot_PageTableBits);
             allocman_cspace_free(alloc, &path);

@@ -67,9 +67,9 @@ typedef int thread_id_t;
  * @param[in] nirqs             The maximum number of irqs to support
  * @return                      A valid pointer to an irq_server_t instance, otherwise NULL
  */
-irq_server_t *irq_server_new(vspace_t *vspace, vka_t *vka, sot_Word priority,
-                             simple_t *simple, sot_CPtr cspace, sot_CPtr delivery_ep,
-                             sot_Word label, size_t num_irqs, ps_malloc_ops_t *malloc_ops);
+irq_server_t *irq_server_new(vspace_t *vspace, vka_t *vka, sot_word_t priority,
+                             simple_t *simple, sot_cap_t cspace, sot_cap_t delivery_ep,
+                             sot_word_t label, size_t num_irqs, ps_malloc_ops_t *malloc_ops);
 
 /**
  * Creates a new thread to wait on IRQs.
@@ -94,8 +94,8 @@ irq_server_t *irq_server_new(vspace_t *vspace, vka_t *vka, sot_Word priority,
  * @param[in] id_hint           'Hint' to be passed to the IRQ server when assigning an
  *                              ID, >= 0 for a valid hint, -1 otherwise
  */
-thread_id_t irq_server_thread_new(irq_server_t *irq_server, sot_CPtr provided_ntfn,
-                                  sot_Word usable_mask, thread_id_t id_hint);
+thread_id_t irq_server_thread_new(irq_server_t *irq_server, sot_cap_t provided_ntfn,
+                                  sot_word_t usable_mask, thread_id_t id_hint);
 
 /**
  * Enable an IRQ and register a callback function. This functionality is
@@ -146,4 +146,4 @@ void irq_server_handle_irq_ipc(irq_server_t *irq_server, sot_MessageInfo_t msgin
  *                         in does not have an endpoint passed in, an empty
  *                         sot_MessageInfo_t struct will be returned.
  */
-sot_MessageInfo_t irq_server_wait_for_irq(irq_server_t *irq_server, sot_Word *ret_badge);
+sot_MessageInfo_t irq_server_wait_for_irq(irq_server_t *irq_server, sot_word_t *ret_badge);

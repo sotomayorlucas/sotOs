@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <stdbool.h>
 
-void lucas_park_resume(sot_CPtr tcb, sot_CPtr reply_cap, int64_t retval)
+void lucas_park_resume(sot_cap_t tcb, sot_cap_t reply_cap, int64_t retval)
 {
     /* Invoking cptr 0 is a fault, not an error return, so a caller that lost
      * track of its thread or its cap must not reach the kernel.  This is a
@@ -29,7 +29,7 @@ void lucas_park_resume(sot_CPtr tcb, sot_CPtr reply_cap, int64_t retval)
          * return value; rip advances past the two-byte `syscall`; sysret
          * restores rip from rcx and rflags from r11, so both must be reloaded
          * or the thread resumes at whatever those happened to hold. */
-        regs.rax  = (sot_Word)retval;
+        regs.rax  = (sot_word_t)retval;
         regs.rip += 2;
         regs.rcx  = regs.rip;
         regs.r11  = regs.rflags;

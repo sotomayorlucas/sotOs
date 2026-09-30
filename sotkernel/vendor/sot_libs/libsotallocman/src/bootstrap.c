@@ -122,7 +122,7 @@ int bootstrap_set_boot_cspace(bootstrap_info_t *bs, cspace_interface_t cspace, c
     return 0;
 }
 
-static int bootstrap_create_temp_bootinfo_cspace_at(bootstrap_info_t *bs, sot_BootInfo *bi, sot_CPtr root_cnode)
+static int bootstrap_create_temp_bootinfo_cspace_at(bootstrap_info_t *bs, sot_BootInfo *bi, sot_cap_t root_cnode)
 {
     /* create a cspace to represent the bootinfo cspace. */
     cspace_simple1level_create(&bs->maybe_boot_cspace, (struct cspace_simple1level_config) {
@@ -224,7 +224,7 @@ int bootstrap_add_untypeds(bootstrap_info_t *bs, size_t num, const cspacepath_t 
 int bootstrap_add_untypeds_from_bootinfo(bootstrap_info_t *bs, sot_BootInfo *bi)
 {
     int error;
-    sot_CPtr i;
+    sot_cap_t i;
     /* if we do not have a boot cspace, or we have added some uts that aren't in the
      * current space then just bail */
     if (!bs->have_boot_cspace || (bs->uts && !bs->uts_in_current_cspace)) {
@@ -335,7 +335,7 @@ static int _split_ut(bootstrap_info_t *bs, cspacepath_t ut, cspacepath_t p1, csp
     return 0;
 }
 
-static int _retype_cnode(bootstrap_info_t *bs, cspacepath_t ut, cspacepath_t cnode, sot_Word sot_size)
+static int _retype_cnode(bootstrap_info_t *bs, cspacepath_t ut, cspacepath_t cnode, sot_word_t sot_size)
 {
     int error;
     error = sot_Untyped_Retype(ut.capPtr, sot_CapTableObject, sot_size,
@@ -429,7 +429,7 @@ static int bootstrap_use_current_cspace(bootstrap_info_t *bs, cspace_interface_t
     return 0;
 }
 
-static int bootstrap_use_current_1level_cspace(bootstrap_info_t *bs, sot_CPtr cnode, size_t size_bits,
+static int bootstrap_use_current_1level_cspace(bootstrap_info_t *bs, sot_cap_t cnode, size_t size_bits,
                                                size_t start_free_index, size_t end_free_index)
 {
     cspace_single_level_t *cspace;
@@ -468,7 +468,7 @@ static int bootstrap_new_1level_cspace(bootstrap_info_t *bs, int size)
         return error;
     }
     /* put a cap back to ourselves */
-    sot_CPtr new_cnode = SOTUTILS_CNODE_SLOT;
+    sot_cap_t new_cnode = SOTUTILS_CNODE_SLOT;
     error = sot_CNode_Mint(
                 node.capPtr, new_cnode, size,
                 node.root, node.capPtr, node.capDepth,
@@ -477,7 +477,7 @@ static int bootstrap_new_1level_cspace(bootstrap_info_t *bs, int size)
         return 1;
     }
     /* put our old cnode into the final slot in our cnode */
-    sot_CPtr old_cnode_slot = BIT(size) - 1u;
+    sot_cap_t old_cnode_slot = BIT(size) - 1u;
     error = sot_CNode_Copy(
                 node.capPtr, old_cnode_slot, size,
                 bs->boot_cnode.root, bs->boot_cnode.capPtr, bs->boot_cnode.capDepth,
@@ -526,10 +526,10 @@ int bootstrap_transfer_caps_simple(bootstrap_info_t *bs, simple_t *simple, int l
     int error;
     size_t i;
     size_t cap_count = simple_get_cap_count(simple);
-    sot_CPtr cnode = simple_get_cnode(simple);
+    sot_cap_t cnode = simple_get_cnode(simple);
 
     for (i = 0ul; i < cap_count; i++) {
-        sot_CPtr pos = simple_get_nth_cap(simple, i);
+        sot_cap_t pos = simple_get_nth_cap(simple, i);
 
         /* Because we are going to switch root cnodes don't move the old cnode cap
          * The cap to the real root cnode is already there.
@@ -566,16 +566,16 @@ int bootstrap_transfer_caps_simple(bootstrap_info_t *bs, simple_t *simple, int l
     return 0;
 }
 
-static int bootstrap_new_2level_cspace(bootstrap_info_t *bs, size_t l1size, size_t l2size, sot_CPtr cnode,
-                                       sot_CPtr old_cnode, size_t total_caps)
+static int bootstrap_new_2level_cspace(bootstrap_info_t *bs, size_t l1size, size_t l2size, sot_cap_t cnode,
+                                       sot_cap_t old_cnode, size_t total_caps)
 {
     cspacepath_t l1node;
     cspacepath_t l2node;
     cspace_two_level_t *cspace;
     int error;
     size_t i;
-    sot_CPtr l2nodeforbackpointer = 0;
-    sot_CPtr last_cap = MAX(cnode, old_cnode);
+    sot_cap_t l2nodeforbackpointer = 0;
+    sot_cap_t last_cap = MAX(cnode, old_cnode);
     /* create the actual cnodes */
     error = bootstrap_allocate_cnode(bs, l1size, &l1node);
     if (error) {
@@ -783,8 +783,8 @@ static int _cnode_reservation(allocman_t *alloc, size_t cnode_size)
     });
 }
 
-allocman_t *bootstrap_use_current_1level(sot_CPtr root_cnode, size_t cnode_size, sot_CPtr start_slot,
-                                         sot_CPtr end_slot, size_t pool_size, void *pool)
+allocman_t *bootstrap_use_current_1level(sot_cap_t root_cnode, size_t cnode_size, sot_cap_t start_slot,
+                                         sot_cap_t end_slot, size_t pool_size, void *pool)
 {
     allocman_t *alloc;
     int error;
@@ -1305,7 +1305,7 @@ allocman_t *bootstrap_new_2level_simple(simple_t *simple, size_t l1size, size_t 
 
 static int allocman_add_bootinfo_untypeds(allocman_t *alloc, sot_BootInfo *bi)
 {
-    sot_CPtr i;
+    sot_cap_t i;
     int error;
     for (i = bi->untyped.start; i < bi->untyped.end; i++) {
         size_t index = i - bi->untyped.start;
@@ -1346,7 +1346,7 @@ allocman_t *bootstrap_use_bootinfo(sot_BootInfo *bi, size_t pool_size, void *poo
     return alloc;
 }
 
-void bootstrap_configure_virtual_pool(allocman_t *alloc, void *vstart, size_t vsize, sot_CPtr pd)
+void bootstrap_configure_virtual_pool(allocman_t *alloc, void *vstart, size_t vsize, sot_cap_t pd)
 {
     /* configure reservation for the virtual pool */
     /* assume we are using 4k pages. maybe this should be a Kconfig option at some point?

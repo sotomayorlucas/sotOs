@@ -269,26 +269,26 @@ int sotbox_key_has_real_tcb(int key) {
 }
 
 /* L3b-T1: shared fault EP for all sotBoxes. */
-static sot_CPtr g_orch_fault_ep = 0;
+static sot_cap_t g_orch_fault_ep = 0;
 
-void orch_set_fault_ep(sot_CPtr ep) { g_orch_fault_ep = ep; }
-sot_CPtr orch_get_fault_ep(void) { return g_orch_fault_ep; }
+void orch_set_fault_ep(sot_cap_t ep) { g_orch_fault_ep = ep; }
+sot_cap_t orch_get_fault_ep(void) { return g_orch_fault_ep; }
 
 /* sotFS--Phase-B · STO server endpoint delegated from root at BOOTSTRAP.
  * 0 = not delegated (falls back to in-process counter in sto_local.c). */
-static sot_CPtr g_sto_ep = 0;
+static sot_cap_t g_sto_ep = 0;
 
-void orch_set_sto_ep(sot_CPtr ep) { g_sto_ep = ep; }
-sot_CPtr orch_get_sto_ep(void) { return g_sto_ep; }
+void orch_set_sto_ep(sot_cap_t ep) { g_sto_ep = ep; }
+sot_cap_t orch_get_sto_ep(void) { return g_sto_ep; }
 
 /* The UNBADGED STO listen endpoint (orch-owned · the cap orch_spawn_native
  * returned before orch minted its own 0xA003-badged copy).  Kept so orch can
  * mint a DISTINCT per-bench session badge from it — seL4 forbids re-badging an
  * already-badged cap, so the benches' sessions must derive from this unbadged
  * source, not from g_sto_ep. 0 = not available. */
-static sot_CPtr g_sto_listen_ep = 0;
-void orch_set_sto_listen_ep(sot_CPtr ep) { g_sto_listen_ep = ep; }
-sot_CPtr orch_get_sto_listen_ep(void) { return g_sto_listen_ep; }
+static sot_cap_t g_sto_listen_ep = 0;
+void orch_set_sto_listen_ep(sot_cap_t ep) { g_sto_listen_ep = ep; }
+sot_cap_t orch_get_sto_listen_ep(void) { return g_sto_listen_ep; }
 
 
 /* §5a · FIVE DISJOINT FRAGMENTS, and a lookup by port.
@@ -302,14 +302,14 @@ sot_CPtr orch_get_sto_listen_ep(void) { return g_sto_listen_ep; }
  * The consequence worth keeping: a port orch was never given now resolves to 0,
  * so the access fails at the call site instead of succeeding quietly. The old
  * shape could not express "not allowed" at all. */
-static sot_CPtr g_io_lo   = 0;   /* 0x0000-0x03F7 */
-static sot_CPtr g_io_data = 0;   /* 0x03F8        · also handed to sotShell */
-static sot_CPtr g_io_mid  = 0;   /* 0x03F9-0x03FC */
-static sot_CPtr g_io_lsr  = 0;   /* 0x03FD        · also handed to sotShell */
-static sot_CPtr g_io_hi   = 0;   /* 0x03FE-0xFFFF */
+static sot_cap_t g_io_lo   = 0;   /* 0x0000-0x03F7 */
+static sot_cap_t g_io_data = 0;   /* 0x03F8        · also handed to sotShell */
+static sot_cap_t g_io_mid  = 0;   /* 0x03F9-0x03FC */
+static sot_cap_t g_io_lsr  = 0;   /* 0x03FD        · also handed to sotShell */
+static sot_cap_t g_io_hi   = 0;   /* 0x03FE-0xFFFF */
 
-void orch_set_io_port_caps(sot_CPtr lo, sot_CPtr uart_data,
-                           sot_CPtr mid, sot_CPtr uart_lsr, sot_CPtr hi) {
+void orch_set_io_port_caps(sot_cap_t lo, sot_cap_t uart_data,
+                           sot_cap_t mid, sot_cap_t uart_lsr, sot_cap_t hi) {
     g_io_lo = lo; g_io_data = uart_data; g_io_mid = mid;
     g_io_lsr = uart_lsr; g_io_hi = hi;
 }
@@ -317,7 +317,7 @@ void orch_set_io_port_caps(sot_CPtr lo, sot_CPtr uart_data,
 /* The one entry point for an I/O port access in orch. Returns 0 when no cap
  * covers `port`, which callers must treat as "not permitted" -- every seL4
  * IOPort invocation on cap 0 fails, so a missed check is loud, not silent. */
-sot_CPtr orch_io_cap_for_port(uint16_t port) {
+sot_cap_t orch_io_cap_for_port(uint16_t port) {
     if (port <  0x03F8) return g_io_lo;
     if (port == 0x03F8) return g_io_data;
     if (port <= 0x03FC) return g_io_mid;
@@ -326,15 +326,15 @@ sot_CPtr orch_io_cap_for_port(uint16_t port) {
 }
 
 /* The two the child may be given · spawn_native copies exactly these. */
-sot_CPtr orch_get_uart_data_cap(void) { return g_io_data; }
-sot_CPtr orch_get_uart_lsr_cap(void)  { return g_io_lsr;  }
+sot_cap_t orch_get_uart_data_cap(void) { return g_io_data; }
+sot_cap_t orch_get_uart_lsr_cap(void)  { return g_io_lsr;  }
 
 /* A3-Phase-B · external anomaly process event EP.
  * orch sends ORCH_OP_ANOMALY_EVENT to this EP when anomaly_on_write fires.
  * 0 = anomaly process not yet spawned (in-orch fallback rule still runs). */
-static sot_CPtr g_anomaly_ep = 0;
+static sot_cap_t g_anomaly_ep = 0;
 
-void orch_set_anomaly_ep(sot_CPtr ep) { g_anomaly_ep = ep; }
+void orch_set_anomaly_ep(sot_cap_t ep) { g_anomaly_ep = ep; }
 
 /* When a TRUSTED Tier-0e egress handler runs, its network activity happens
  * INSIDE the orch process (the handler drives a nested fault loop on
@@ -350,17 +350,17 @@ void orch_set_anomaly_ep(sot_CPtr ep) { g_anomaly_ep = ep; }
  * anomaly EP as absent so every emit site (all guard on `ep != 0`) cleanly
  * skips its Call and proceeds with the default COMMIT. */
 int g_egress_trusted_active = 0;
-sot_CPtr orch_get_anomaly_ep(void) {
+sot_cap_t orch_get_anomaly_ep(void) {
     return g_egress_trusted_active ? 0 : g_anomaly_ep;
 }
 
 /* sotNet- Phase 3-A · sotOs-net-synth process event EP (Path D).
  * synth_record_redirect() sends ORCH_OP_SYNTH_REDIRECT on this EP.
  * 0 = synth server not yet spawned (Phase 3-A disabled). */
-static sot_CPtr g_synth_event_ep = 0;
+static sot_cap_t g_synth_event_ep = 0;
 
-void orch_set_synth_event_ep(sot_CPtr ep) { g_synth_event_ep = ep; }
-sot_CPtr orch_get_synth_event_ep(void) { return g_synth_event_ep; }
+void orch_set_synth_event_ep(sot_cap_t ep) { g_synth_event_ep = ep; }
+sot_cap_t orch_get_synth_event_ep(void) { return g_synth_event_ep; }
 
 int sotbox_alive_count(void) {
     int n = 0;
@@ -824,7 +824,7 @@ void sotbox_destroy(int slot) {
     }
 }
 
-lucas_state_t *sotbox_lookup_by_badge(sot_Word badge) {
+lucas_state_t *sotbox_lookup_by_badge(sot_word_t badge) {
     /* badge = slot_index + 1; badge==0 means unbadged · ignore. */
     if (badge == 0 || badge > SOTBOX_MAX_SLOTS) return NULL;
     int slot = (int)(badge - 1);
@@ -1257,7 +1257,7 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
         /* Write parent's RAX = exited_pid, RIP += 2 (skip syscall instr).
          * The PARKED thread, not client_tcb: a multi-threaded parent can have
          * a worker in wait4 while the main thread runs on. */
-        sot_CPtr wtcb = st->waiting_parked_tcb ? st->waiting_parked_tcb
+        sot_cap_t wtcb = st->waiting_parked_tcb ? st->waiting_parked_tcb
                                                 : st->client_tcb;
         sot_UserContext regs;
         int err = sot_TCB_ReadRegisters(wtcb, false, 0, 18, &regs);

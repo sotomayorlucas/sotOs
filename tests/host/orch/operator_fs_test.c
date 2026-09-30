@@ -9,7 +9,7 @@
 #include <sottrace/trace.h>
 #include "operator_fs.h"
 
-static sot_Word registers[120];
+static sot_word_t registers[120];
 static unsigned int gets, sets, replies, calls, traces;
 static size_t request_words;
 static int static_result, sotfs_result, sysroot_result;
@@ -22,7 +22,7 @@ hex(const void *data, size_t size)
 		printf("%02x", bytes[i]);
 }
 
-sot_Word
+sot_word_t
 sot_GetMR(int index)
 {
 	assert(index >= 0 && (size_t)index < request_words);
@@ -31,7 +31,7 @@ sot_GetMR(int index)
 }
 
 void
-sot_SetMR(int index, sot_Word value)
+sot_SetMR(int index, sot_word_t value)
 {
 	assert(index >= 0 && index < 120 && replies == 0);
 	assert((unsigned int)index == sets++);
@@ -45,7 +45,7 @@ sot_Reply(sot_MessageInfo_t info)
 	printf("@REPLY label=%" PRIu64 " words=%" PRIu64 " bytes=",
 	    info.label,
 	    info.length);
-	hex(registers, info.length * sizeof(sot_Word));
+	hex(registers, info.length * sizeof(sot_word_t));
 	putchar('\n');
 }
 
@@ -217,7 +217,7 @@ int
 main(int argc, char **argv)
 {
 	assert(argc == 11);
-	sot_Word op = strtoul(argv[1], NULL, 0);
+	sot_word_t op = strtoul(argv[1], NULL, 0);
 	request_words = strtoul(argv[3], NULL, 0);
 	assert(request_words <= 120);
 	static_result = atoi(argv[4]);
@@ -255,7 +255,7 @@ main(int argc, char **argv)
 	}
 	memset(registers, (int)poison, sizeof(registers));
 	memcpy(registers, &req, sizeof(req));
-	sot_Word before[120];
+	sot_word_t before[120];
 	memcpy(before, registers, sizeof(before));
 	int handled = orch_operator_fs_dispatch(op, request_words);
 	if (!handled) {

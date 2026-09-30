@@ -18,13 +18,13 @@
 #include "serial_server.h"
 #include <serial_server/parent.h>
 
-sot_Error
+sot_err_t
 serial_server_parent_spawn_thread(simple_t *parent_simple, vka_t *parent_vka,
                                   vspace_t *parent_vspace,
                                   uint8_t priority)
 {
     const size_t shmem_max_size = SERIAL_SERVER_SHMEM_MAX_SIZE;
-    sot_Error error;
+    sot_err_t error;
     size_t shmem_max_n_pages;
     cspacepath_t parent_cspace_cspath;
     sot_MessageInfo_t tag;
@@ -185,7 +185,7 @@ serial_server_parent_vka_mint_endpoint(vka_t *client_vka,
         return sot_InvalidArgument;
     }
 
-    sot_Word new_badge_value = serial_server_badge_value_alloc();
+    sot_word_t new_badge_value = serial_server_badge_value_alloc();
     if (new_badge_value == SERIAL_SERVER_BADGE_VALUE_EMPTY) {
         return -1;
     }
@@ -215,7 +215,7 @@ serial_server_allocate_client_badged_ep(cspacepath_t dest_slot)
 {
     cspacepath_t server_ep_cspath;
 
-    sot_Word new_badge_value = serial_server_badge_value_alloc();
+    sot_word_t new_badge_value = serial_server_badge_value_alloc();
     if (new_badge_value == SERIAL_SERVER_BADGE_VALUE_EMPTY) {
         return -1;
     }
@@ -225,7 +225,7 @@ serial_server_allocate_client_badged_ep(cspacepath_t dest_slot)
                           new_badge_value);
 }
 
-sot_CPtr
+sot_cap_t
 serial_server_parent_mint_endpoint_to_process(sotutils_process_t *p)
 {
     if (p == NULL) {
@@ -233,7 +233,7 @@ serial_server_parent_mint_endpoint_to_process(sotutils_process_t *p)
     }
 
     cspacepath_t server_ep_cspath;
-    sot_Word new_badge_value = serial_server_badge_value_alloc();
+    sot_word_t new_badge_value = serial_server_badge_value_alloc();
     if (new_badge_value == SERIAL_SERVER_BADGE_VALUE_EMPTY) {
         return -1;
     }

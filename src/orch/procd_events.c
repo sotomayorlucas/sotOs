@@ -11,14 +11,14 @@
 #include "procd_events.h"
 /* The consumer owns its cursor; procd owns the shared ring and table. */
 static struct {
-	sot_CPtr notification;
+	sot_cap_t notification;
 	void *shm;
 	procd_event_ring_t *ring;
 	uint64_t tail, signals;
 } channel;
 
 void
-orch_procd_events_bind(sot_CPtr notification, void *shm)
+orch_procd_events_bind(sot_cap_t notification, void *shm)
 {
 	channel.notification = notification;
 	channel.shm = shm;
@@ -74,11 +74,11 @@ orch_procd_wal_mirror_slot(uint32_t slot, bool wal_ready)
 }
 
 void
-orch_procd_events_poll(sot_CPtr init_ep, bool wal_ready)
+orch_procd_events_poll(sot_cap_t init_ep, bool wal_ready)
 {
 	if (channel.notification == 0)
 		return;
-	sot_Word badge = 0;
+	sot_word_t badge = 0;
 	sot_Poll(channel.notification, &badge);
 	if (badge == 0)
 		return;
@@ -156,8 +156,8 @@ orch_procd_events_poll(sot_CPtr init_ep, bool wal_ready)
 			if (init_ep != 0 &&
 			    buf[i].kind == PROCD_EV_PROC_EXITED) {
 				sot_SetMR(0, SOTINIT_OP_PROC_EXITED);
-				sot_SetMR(1, (sot_Word)buf[i].slot);
-				sot_SetMR(2, (sot_Word)buf[i].extra32);
+				sot_SetMR(1, (sot_word_t)buf[i].slot);
+				sot_SetMR(2, (sot_word_t)buf[i].extra32);
 				sot_NBSend(
 				    init_ep, sot_MessageInfo_new(0, 0, 0, 3));
 				printf(

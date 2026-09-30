@@ -36,8 +36,8 @@ typedef struct sotutils_thread {
     void *stack_top;
     void *initial_stack_pointer;
     size_t stack_size;
-    sot_CPtr ipc_buffer;
-    sot_Word ipc_buffer_addr;
+    sot_cap_t ipc_buffer;
+    sot_word_t ipc_buffer_addr;
     bool own_sc;
     bool own_reply;
     vka_object_t reply;
@@ -70,8 +70,8 @@ typedef void (*sotutils_thread_entry_fn)(void *arg0, void *arg1, void *ipc_buf);
  *
  * @return 0 on success, -1 on failure. Use CONFIG_DEBUG to see error messages.
  */
-int sotutils_configure_thread(vka_t *vka, vspace_t *parent, vspace_t *alloc, sot_CPtr fault_endpoint,
-                               sot_CNode cspace, sot_Word cspace_root_data,
+int sotutils_configure_thread(vka_t *vka, vspace_t *parent, vspace_t *alloc, sot_cap_t fault_endpoint,
+                               sot_CNode cspace, sot_word_t cspace_root_data,
                                sotutils_thread_t *res);
 
 /**
@@ -194,8 +194,8 @@ void sotutils_free_checkpoint(sotutils_checkpoint_t *checkpoint);
  *
  * @return 0 on success.
  */
-int sotutils_start_fault_handler(sot_CPtr fault_endpoint, vka_t *vka, vspace_t *vspace,
-                                  sot_CPtr cspace, sot_Word data, char *name, sotutils_thread_t *res);
+int sotutils_start_fault_handler(sot_cap_t fault_endpoint, vka_t *vka, vspace_t *vspace,
+                                  sot_cap_t cspace, sot_word_t data, char *name, sotutils_thread_t *res);
 
 /**
  * Pretty print a fault message.

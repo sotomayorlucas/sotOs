@@ -68,14 +68,14 @@ typedef struct {
     struct {
         uint64_t   id;                       /* obj_id de la seccion · 0 = libre */
         uint32_t   n_pages;
-        sot_CPtr  frame[DAVE_SEC_MAX_PAGES];
+        sot_cap_t  frame[DAVE_SEC_MAX_PAGES];
     } sec[DAVE_SEC_MAX_SEC];
 
     struct {
         uint64_t      id;                    /* 0 = libre */
         uint64_t      vaddr;
         uint32_t      n_pages;
-        sot_CPtr     copy[DAVE_SEC_MAX_PAGES];   /* los caps COPIADOS */
+        sot_cap_t     copy[DAVE_SEC_MAX_PAGES];   /* los caps COPIADOS */
         reservation_t res;
     } view[DAVE_SEC_MAX_VIEW];
 

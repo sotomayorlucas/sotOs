@@ -51,7 +51,7 @@
 /* procd listen EP in sotinit's CSpace · set from argv[2] in main().  0 means
  * root either did not configure procd or the mint failed · activate_service
  * marks the unit FAILED and prints "[sotinit] <name> · procd EP unavailable". */
-extern sot_CPtr g_procd_listen_ep;
+extern sot_cap_t g_procd_listen_ep;
 
 /* Split "/usr/sbin/sshd -D" into argv tokens (whitespace, no shell metachars).
  * Mutates the input buffer in place · caller passes a private copy of
@@ -94,12 +94,12 @@ int sotinit_procd_spawn(uint32_t caller_slot, uint32_t initial_tier,
     memcpy(&comm_hi, commbuf + 8, 8);
 
     sot_SetMR(0, PROCD_OP_SPAWN);
-    sot_SetMR(1, (sot_Word)caller_slot);
-    sot_SetMR(2, (sot_Word)initial_tier);
-    sot_SetMR(3, (sot_Word)(pledge & 0xFFFFFFFFull));
-    sot_SetMR(4, (sot_Word)((pledge >> 32) & 0xFFFFFFFFull));
-    sot_SetMR(5, (sot_Word)comm_lo);
-    sot_SetMR(6, (sot_Word)comm_hi);
+    sot_SetMR(1, (sot_word_t)caller_slot);
+    sot_SetMR(2, (sot_word_t)initial_tier);
+    sot_SetMR(3, (sot_word_t)(pledge & 0xFFFFFFFFull));
+    sot_SetMR(4, (sot_word_t)((pledge >> 32) & 0xFFFFFFFFull));
+    sot_SetMR(5, (sot_word_t)comm_lo);
+    sot_SetMR(6, (sot_word_t)comm_hi);
 
     sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
         sot_MessageInfo_new(0, 0, 0, 7));

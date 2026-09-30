@@ -62,7 +62,7 @@ SOT_SIZE_SANITY(sot_IOPageTableEntryBits, sot_IOPageTableIndexBits, sot_IOPageTa
  * PAE assuming a legacy environment and leave the old definition */
 #define sot_4MBits           sot_LargePageBits
 
-#define sot_WordBits (sizeof(sot_Word) * 8)
+#define sot_WordBits (sizeof(sot_word_t) * 8)
 
 /* Untyped size limits */
 #define sot_MinUntypedBits 4

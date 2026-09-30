@@ -16,7 +16,7 @@
 
 /* Dynamically expanding array */
 typedef struct log_buffer {
-    sot_Word *buffer;
+    sot_word_t *buffer;
     unsigned int capacity;
     unsigned int length;
 
@@ -31,7 +31,7 @@ typedef struct log_buffer {
 void logging_init_log_buffer(log_buffer_t *log_buffer, unsigned int initial_capacity);
 
 /* Adds a new entry to the log buffer, reallocating memory to expand its buffer if necessary */
-void logging_append_log_buffer(log_buffer_t *log_buffer, sot_Word data);
+void logging_append_log_buffer(log_buffer_t *log_buffer, sot_word_t data);
 
 /* Given an array of log entries and an array of buffers, copies the data field of each array entry
  * into a buffer whose position in the array of buffers corresponds to the log entry's key field.

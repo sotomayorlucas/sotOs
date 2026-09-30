@@ -10,9 +10,9 @@
 
 typedef struct sot_UserContext_ {
     /* frame registers */
-    sot_Word pc, sp, cpsr, r0, r1, r8, r9, r10, r11, r12;
+    sot_word_t pc, sp, cpsr, r0, r1, r8, r9, r10, r11, r12;
     /* other integer registers */
-    sot_Word r2, r3, r4, r5, r6, r7, r14;
+    sot_word_t r2, r3, r4, r5, r6, r7, r14;
     /* Thread ID registers */
-    sot_Word tpidrurw, tpidruro;
+    sot_word_t tpidrurw, tpidruro;
 } sot_UserContext;

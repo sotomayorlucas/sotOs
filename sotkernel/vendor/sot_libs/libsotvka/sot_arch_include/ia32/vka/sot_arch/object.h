@@ -18,7 +18,7 @@ static inline int vka_alloc_pdpt(vka_t *vka, vka_object_t *result)
 LEAKY(pdpt)
 
 static inline unsigned long
-vka_x86_mode_get_object_size(sot_Word objectType)
+vka_x86_mode_get_object_size(sot_word_t objectType)
 {
     switch (objectType) {
     case sot_IA32_PDPTObject:

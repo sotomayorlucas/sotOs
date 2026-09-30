@@ -8,7 +8,7 @@
 #include "readline.h"
 
 enum { DATA_CAP = 11, LSR_CAP = 12, ORCH_EP = 13 };
-static sot_Word mrs[128];
+static sot_word_t mrs[128];
 static unsigned probes, data_reads, lsr_reads, keyboard_reads, fb_calls;
 static int lsr_error, data_error, uart_byte, key_label, key_byte;
 static int readline_result;
@@ -18,14 +18,14 @@ static char frame[256];
 static size_t frame_size, serial_size;
 static int (*input_callback)(void);
 
-sot_Word
+sot_word_t
 sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 128);
 	return mrs[i];
 }
 void
-sot_SetMR(int i, sot_Word v)
+sot_SetMR(int i, sot_word_t v)
 {
 	assert(i >= 0 && i < 128);
 	mrs[i] = v;
@@ -37,7 +37,7 @@ sot_Yield(void)
 }
 
 sot_X86_IOPort_In8_t
-sot_X86_IOPort_In8(sot_CPtr cap, uint16_t port)
+sot_X86_IOPort_In8(sot_cap_t cap, uint16_t port)
 {
 	if (initializing) {
 		static const uint16_t ports[] = {
@@ -60,7 +60,7 @@ sot_X86_IOPort_In8(sot_CPtr cap, uint16_t port)
 }
 
 sot_MessageInfo_t
-sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
+sot_Call(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(ep == ORCH_EP);
 	if (info.label == ORCH_OP_GETKEY) {
@@ -103,7 +103,7 @@ sotmuslcsys_register_stdio_write_fn(write_buf_fn writer)
 }
 
 void
-sotshell_readline_init(sotshell_getchar_fn callback, sot_CPtr ep)
+sotshell_readline_init(sotshell_getchar_fn callback, sot_cap_t ep)
 {
 	assert(ep == ORCH_EP || ep == 0);
 	input_callback = callback;
@@ -165,7 +165,7 @@ main(int argc, char **argv)
 	assert(input_callback() == 0);
 	assert(sotshell_console_f12_pending() == endpoint);
 
-	sot_Word saved[16];
+	sot_word_t saved[16];
 	for (unsigned i = 0; i < 16; i++)
 		saved[i] = mrs[i] = 0xcafe000 + i;
 	assert(tee(output, sizeof(output)) == (no_writer ? 130u : 129u));

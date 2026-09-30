@@ -47,9 +47,9 @@ int sotos_bootstrap(sotos_env_t *env);
  *     sot_Recv(&badge) surfaces — i.e. the kernel-enforced caller ID.
  *
  * Returns 0 on failure. */
-sot_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
+sot_cap_t sotos_spawn_child(sotos_env_t *env, const char *elf_name,
                             const char *child_name,
-                            sot_CPtr ep, sot_Word badge);
+                            sot_cap_t ep, sot_word_t badge);
 
 /* Variant of sotos_spawn_child that bumps the child's CNode size so caps
  * can be delegated into it, and EXPOSES the process_t struct so the
@@ -57,6 +57,6 @@ sot_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
 int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
                       const char *child_name,
                       sotutils_process_t *out_proc,
-                      sot_CPtr *out_ep, sot_Word badge);
+                      sot_cap_t *out_ep, sot_word_t badge);
 
 #endif /* SOTOS_ROOT_BOOTSTRAP_H */

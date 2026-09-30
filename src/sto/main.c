@@ -15,9 +15,9 @@ int main(int argc, char *argv[])
 {
     printf("[sto] server starting\n");
 
-    sot_CPtr listen_ep = 0;
+    sot_cap_t listen_ep = 0;
     if (argc >= 2) {
-        listen_ep = (sot_CPtr)strtoul(argv[1], NULL, 10);
+        listen_ep = (sot_cap_t)strtoul(argv[1], NULL, 10);
     }
 
     if (listen_ep == 0) {

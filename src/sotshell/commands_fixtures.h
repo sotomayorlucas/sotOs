@@ -9,6 +9,6 @@
  * A match writes the handler result. No match preserves status and does no I/O.
  * Stress commands retain their bounds and stop/continue behavior on failure. */
 bool sotshell_fixtures_dispatch(
-    sot_CPtr orch_ep, const char *name, int *status);
+    sot_cap_t orch_ep, const char *name, int *status);
 
 #endif

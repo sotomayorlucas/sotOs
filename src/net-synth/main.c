@@ -38,7 +38,7 @@
 
 /* Phase 3-C: orch callback EP.  Set from argv[2] at startup.
  * 0 means callback is disabled (Phase 3-A/B compatibility). */
-static sot_CPtr g_orch_callback_ep = 0;
+static sot_cap_t g_orch_callback_ep = 0;
 
 /* sotNet -3--1 · byte channel.  The responder is the CONSUMER of c2p (it
  * drains the bytes a redirected sendto carried) and the PRODUCER of p2c (it
@@ -369,17 +369,17 @@ static tls13_sess_t *tls13_in_get(uint16_t conn_id) {
 }
 
 int main(int argc, char *argv[]) {
-    sot_CPtr recv_ep = SOTUTILS_INITIAL_EP_SLOT;
+    sot_cap_t recv_ep = SOTUTILS_INITIAL_EP_SLOT;
 
     /* argv[1]: override recv EP slot if provided (normally == 1). */
     if (argc > 1 && argv[1]) {
-        sot_CPtr slot = (sot_CPtr)atol(argv[1]);
+        sot_cap_t slot = (sot_cap_t)atol(argv[1]);
         if (slot != 0) recv_ep = slot;
     }
 
     /* argv[2]: orch callback EP for Phase 3-C response loop. */
     if (argc > 2 && argv[2]) {
-        sot_CPtr cb = (sot_CPtr)atol(argv[2]);
+        sot_cap_t cb = (sot_cap_t)atol(argv[2]);
         if (cb != 0) {
             g_orch_callback_ep = cb;
             printf("[synth-srv] callback EP registered · slot=%lu (Phase 3-C active)\n",
@@ -475,9 +475,9 @@ int main(int argc, char *argv[]) {
          * shell is live (the normal idle path). */
         int shell_live = (g_bytepipe3_ready && synth_shell_any_live());
         sot_MessageInfo_t info;
-        if (shell_live) { sot_Word b = 0; info = sot_NBRecv(recv_ep, &b); }
+        if (shell_live) { sot_word_t b = 0; info = sot_NBRecv(recv_ep, &b); }
         else            { info = sot_Recv(recv_ep, NULL); }
-        sot_Word op = sot_MessageInfo_get_label(info);
+        sot_word_t op = sot_MessageInfo_get_label(info);
 
         /* orch pushed seed material.  Reading the words out of a message we
          * just received is safe — no IPC of our own, so no message-register
@@ -486,9 +486,9 @@ int main(int argc, char *argv[]) {
          * root spawns us before orch's bootstrap has a pool. */
         if (op == ORCH_OP_ENTROPY_PUSH) {
             if (sot_MessageInfo_get_length(info) >= ORCH_ENTROPY_WORDS) {
-                uint8_t seed[ORCH_ENTROPY_WORDS * sizeof(sot_Word)];
+                uint8_t seed[ORCH_ENTROPY_WORDS * sizeof(sot_word_t)];
                 for (int i = 0; i < ORCH_ENTROPY_WORDS; ++i) {
-                    sot_Word w = sot_GetMR(i);
+                    sot_word_t w = sot_GetMR(i);
                     memcpy(seed + (size_t)i * sizeof(w), &w, sizeof(w));
                 }
                 int was_ready = tls_rng_ready();
@@ -710,13 +710,13 @@ int main(int argc, char *argv[]) {
                         } else {
                             /* Fallback (channel off): pack <=64 B into MRs. */
                             if (body_len > 64) body_len = 64;
-                            sot_SetMR(0, (sot_Word)pid);
-                            sot_SetMR(1, (sot_Word)dst_ip_be);
-                            sot_SetMR(2, (sot_Word)dst_port_be);
-                            sot_SetMR(3, (sot_Word)body_len);
+                            sot_SetMR(0, (sot_word_t)pid);
+                            sot_SetMR(1, (sot_word_t)dst_ip_be);
+                            sot_SetMR(2, (sot_word_t)dst_port_be);
+                            sot_SetMR(3, (sot_word_t)body_len);
                             size_t nwords = (body_len + 7) / 8;
                             for (size_t i = 0; i < nwords; ++i) {
-                                sot_Word w = 0;
+                                sot_word_t w = 0;
                                 size_t chunk = (body_len - i * 8 < 8)
                                                ? body_len - i * 8 : 8;
                                 memcpy(&w, body + i * 8, chunk);

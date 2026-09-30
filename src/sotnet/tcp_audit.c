@@ -35,7 +35,7 @@
 
 /* Anomaly EP accessor lives in src/orch/sotbox_table.c · same pattern as
  * src/sotnet/sotnet.c's pre-commit hook (line 43). */
-extern sot_CPtr orch_get_anomaly_ep(void);
+extern sot_cap_t orch_get_anomaly_ep(void);
 
 /* SG-NET Phase 2 · per-emit monotonic timestamp for sotGuard event bus.
  * sotguard_event_t.timestamp is documented as a monotonic counter, NOT
@@ -60,7 +60,7 @@ void tcp_audit_open(struct tcp_conn *conn)
     printf("[tcp-audit] open · remote=%u.%u.%u.%u:%u local=:%u\n",
            rip[0], rip[1], rip[2], rip[3], rport_h, lport_h);
 
-    sot_CPtr anomaly_ep = orch_get_anomaly_ep();
+    sot_cap_t anomaly_ep = orch_get_anomaly_ep();
     if (anomaly_ep != 0) {
         /* Pack ports as (remote_be << 16) | local_be · upper 16 = remote,
          * lower 16 = local.  Both stay in network byte order;
@@ -69,10 +69,10 @@ void tcp_audit_open(struct tcp_conn *conn)
         uint32_t ports_packed =
             ((uint32_t)rport_be << 16) | (uint32_t)lport_be;
 
-        sot_SetMR(0, (sot_Word)conn->origin_pid);  /* -2: per-sotbox attribution */
+        sot_SetMR(0, (sot_word_t)conn->origin_pid);  /* -2: per-sotbox attribution */
         sot_SetMR(1, ANOMALY_EV_TCP_OPEN);
-        sot_SetMR(2, (sot_Word)conn->remote_ip_be);
-        sot_SetMR(3, (sot_Word)ports_packed);
+        sot_SetMR(2, (sot_word_t)conn->remote_ip_be);
+        sot_SetMR(3, (sot_word_t)ports_packed);
 
         /* Synchronous · matches the graph_curvature / DNS anomaly events.
          * REPLY-DRIVEN promote: anomaly-ext returns the target tier in MR(0)

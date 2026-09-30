@@ -36,9 +36,9 @@
             <description>
                 <docref>See <autoref label="ch:vspace"/></docref>
             </description>
-            <param dir="in" name="vspace" type="sot_CPtr"
+            <param dir="in" name="vspace" type="sot_cap_t"
              description='Capability to the VSpace which will contain the mapping'/>
-            <param dir="in" name="vaddr" type="sot_Word"
+            <param dir="in" name="vaddr" type="sot_word_t"
                 description='Virtual address to map the page into.'/>
             <param dir="in" name="attr" type="sot_X86_VMAttributes">
                 <description>
@@ -109,9 +109,9 @@
                 A <texttt text='sot_X86_PageDirectory_GetStatusBits_t'/> structure.
             </return>
             <cap_param append_description='Capability to the address space to query.'/>
-            <param dir="in" name="vaddr" type="sot_Word" description='Virtual address of the page to query'/>
-            <param dir="out" name="accessed" type="sot_Word"/>
-            <param dir="out" name="dirty" type="sot_Word"/>
+            <param dir="in" name="vaddr" type="sot_word_t" description='Virtual address of the page to query'/>
+            <param dir="out" name="accessed" type="sot_word_t"/>
+            <param dir="out" name="dirty" type="sot_word_t"/>
             <error name="sot_IllegalOperation">
                 <description>
                     The <texttt text="_service"/> is a CPtr to a capability of the wrong type.
@@ -142,9 +142,9 @@
                 and installs a reference to the invoked
                 <texttt text='PageTable'/> in a specified slot in the <texttt text="PageDirectory"/>.
             </description>
-            <param dir="in" name="vspace" type="sot_CPtr"
+            <param dir="in" name="vspace" type="sot_cap_t"
              description='Capability to the VSpace which will contain the mapping'/>
-            <param dir="in" name="vaddr" type="sot_Word"
+            <param dir="in" name="vaddr" type="sot_word_t"
                 description='Virtual address to map the page into.'/>
             <param dir="in" name="attr" type="sot_X86_VMAttributes">
                 <description>
@@ -219,7 +219,7 @@
             </description>
             <param dir="in" name="iospace" type="sot_X86_IOSpace"
                 description='The IOSpace to map the page table into.'/>
-            <param dir="in" name="ioaddr" type="sot_Word"
+            <param dir="in" name="ioaddr" type="sot_word_t"
                 description='The address to map the page table at.'/>
             <error name="sot_DeleteFirst">
                 <description>
@@ -278,9 +278,9 @@
                 corresponding to the given address, or updates the mapping attributes if the page is already mapped at this address. If the required paging structures are not present
                 this operation will fail, returning a sot_FailedLookup error.
             </description>
-            <param dir="in" name="vspace" type="sot_CPtr"
+            <param dir="in" name="vspace" type="sot_cap_t"
                 description='Capability to the VSpace which will contain the mapping'/>
-            <param dir="in" name="vaddr" type="sot_Word"
+            <param dir="in" name="vaddr" type="sot_word_t"
                 description='Virtual address to map the page into.'/>
             <param dir="in" name="rights" type="sot_CapRights_t">
                 <description>
@@ -361,7 +361,7 @@
                     Rights for the mapping. <docref>Possible values for this type are given in <autoref label='sec:cap_rights'/></docref>
                 </description>
             </param>
-            <param dir="in" name="ioaddr" type="sot_Word"
+            <param dir="in" name="ioaddr" type="sot_word_t"
                 description='The address that the frame is being mapped at.'/>
             <error name="sot_DeleteFirst">
                 <description>
@@ -403,11 +403,11 @@
             </description>
             <return>
                 A <texttt text='sot_IA32_Page_GetAddress_t'/> struct that contains a
-                <texttt text='sot_Word paddr'/>, which holds the physical address of the page,
+                <texttt text='sot_word_t paddr'/>, which holds the physical address of the page,
                 and <texttt text='int error'/>. <docref>See <autoref label='sec:errors'/> for a description
                 of the message register and tag contents upon error.</docref>
             </return>
-            <param dir="out" name="paddr" type="sot_Word"/>
+            <param dir="out" name="paddr" type="sot_word_t"/>
             <error name="sot_IllegalOperation">
                 <description>
                     The <texttt text="_service"/> is a CPtr to a capability of the wrong type.
@@ -428,7 +428,7 @@
                 <docref>See <autoref label="ch:vspace"/></docref>
             </description>
             <param dir="in" name="eptpml4" type="sot_X86_EPTPML4" description="Capability to the EPT root which will contain the mapping."/>
-            <param dir="in" name="gpa" type="sot_Word" description="Guest physical address to map the page into."/>
+            <param dir="in" name="gpa" type="sot_word_t" description="Guest physical address to map the page into."/>
             <param dir="in" name="rights" type="sot_CapRights_t">
                 <description>
                     Rights for the mapping. <docref>Possible values for this type are given in <autoref label='sec:cap_rights'/>.</docref>
@@ -487,7 +487,7 @@
                 description='Capability to an untyped memory object that will become the pool. Must be 4K bytes.'/>
             <param dir="in" name="root" type="sot_CNode"
                 description='CPtr to the CNode that forms the root of the destination CSpace. Must be at a depth equivalent to the wordsize.'/>
-            <param dir="in" name="index" type="sot_Word"
+            <param dir="in" name="index" type="sot_word_t"
                 description='CPtr to the destination slot. Resolved from the root of the destination CSpace.'/>
             <param dir="in" name="depth" type="sot_Uint8"
                 description='Number of bits of index to resolve to find the destination slot.'/>
@@ -538,7 +538,7 @@
                 Assigns an ASID to the VSpace associated with the <texttt text="Page Directory"/> passed in as an argument.
             </description>
             <cap_param append_description='The ASID pool which is being assigned to. Must not be full. Each ASID pool can contain 1024 entries.'/>
-            <param dir="in" name="vspace" type="sot_CPtr" description='The page directory that is being assigned to an ASID pool. Must not already be assigned to an ASID pool.'/>
+            <param dir="in" name="vspace" type="sot_cap_t" description='The page directory that is being assigned to an ASID pool. Must not already be assigned to an ASID pool.'/>
             <error name="sot_DeleteFirst">
                 <description>
                     There are no more ASIDs available in <texttt text="_service"/>.
@@ -566,10 +566,10 @@
             <description>
                 <docref>See <autoref label='sec:ioports'/></docref>
                 </description>
-            <param dir="in" name="first_port" type="sot_Word" description="First port of the range of the issued capability."/>
-            <param dir="in" name="last_port" type="sot_Word" description="Last port of the range of the issued capability."/>
+            <param dir="in" name="first_port" type="sot_word_t" description="First port of the range of the issued capability."/>
+            <param dir="in" name="last_port" type="sot_word_t" description="Last port of the range of the issued capability."/>
             <param dir="in" name="root" type="sot_CNode" description="CPtr to the CNode that forms the root of the destination CSpace."/>
-            <param dir="in" name="index" type="sot_Word" description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
+            <param dir="in" name="index" type="sot_word_t" description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
             <param dir="in" name="depth" type="sot_Uint8" description="Number of bits of index to resolve to find the destination slot."/>
             <error name="sot_DeleteFirst">
                 <description>
@@ -690,8 +690,8 @@
             <description>
                 <docref>See <autoref label='sec:ioports'/></docref>
             </description>
-            <param dir="in" name="port" type="sot_Word" description='The port to write to.'/>
-            <param dir="in" name="data" type="sot_Word" description='Data to write to the IO port.'/>
+            <param dir="in" name="port" type="sot_word_t" description='The port to write to.'/>
+            <param dir="in" name="data" type="sot_word_t" description='Data to write to the IO port.'/>
             <error name="sot_IllegalOperation">
                 <description>
                     The <texttt text="_service"/> is a CPtr to a capability of the wrong type.
@@ -711,8 +711,8 @@
             <description>
                 <docref>See <autoref label='sec:ioports'/></docref>
             </description>
-            <param dir="in" name="port" type="sot_Word" description='The port to write to.'/>
-            <param dir="in" name="data" type="sot_Word" description='Data to write to the IO port.'/>
+            <param dir="in" name="port" type="sot_word_t" description='The port to write to.'/>
+            <param dir="in" name="data" type="sot_word_t" description='Data to write to the IO port.'/>
             <error name="sot_IllegalOperation">
                 <description>
                     The <texttt text="_service"/> is a CPtr to a capability of the wrong type.
@@ -732,8 +732,8 @@
             <description>
                 <docref>See <autoref label='sec:ioports'/></docref>
             </description>
-            <param dir="in" name="port" type="sot_Word" description='The port to write to.'/>
-            <param dir="in" name="data" type="sot_Word" description='Data to write to the IO port.'/>
+            <param dir="in" name="port" type="sot_word_t" description='The port to write to.'/>
+            <param dir="in" name="data" type="sot_word_t" description='Data to write to the IO port.'/>
             <error name="sot_IllegalOperation">
                 <description>
                     The <texttt text="_service"/> is a CPtr to a capability of the wrong type.
@@ -758,19 +758,19 @@
             </description>
             <param dir="in" name="root" type="sot_CNode"
                 description='CPtr to the CNode that forms the root of the destination CSpace. Must be at a depth equivalent to the wordsize.'/>
-            <param dir="in" name="index" type="sot_Word"
+            <param dir="in" name="index" type="sot_word_t"
                 description='CPtr to the destination slot. Resolved from the root of the destination CSpace.'/>
             <param dir="in" name="depth" type="sot_Uint8"
                 description='Number of bits of index to resolve to find the destination slot.'/>
 
-            <param dir="in" name="ioapic" type="sot_Word"
+            <param dir="in" name="ioapic" type="sot_word_t"
                 description='Zero based index of IOAPIC to get interrupt from,
                              ordered the same as in ACPI tables'/>
-            <param dir="in" name="pin" type="sot_Word" description='IOAPIC pin that generates the interrupt.'/>
-            <param dir="in" name="level" type="sot_Word" description='Indicates whether the IOAPIC should be programmed to treat this interrupt as level triggered.'/>
-            <param dir="in" name="polarity" type="sot_Word" description='Indicates whether the IOAPIC should be programmed to treat this interrupt as high or
+            <param dir="in" name="pin" type="sot_word_t" description='IOAPIC pin that generates the interrupt.'/>
+            <param dir="in" name="level" type="sot_word_t" description='Indicates whether the IOAPIC should be programmed to treat this interrupt as level triggered.'/>
+            <param dir="in" name="polarity" type="sot_word_t" description='Indicates whether the IOAPIC should be programmed to treat this interrupt as high or
                      low triggered'/>
-            <param dir="in" name="vector" type="sot_Word" description='CPU vector to deliver the interrupt to.'/>
+            <param dir="in" name="vector" type="sot_word_t" description='CPU vector to deliver the interrupt to.'/>
             <error name="sot_DeleteFirst">
                 <description>
                     The destination slot contains a capability.
@@ -815,15 +815,15 @@
             </description>
             <param dir="in" name="root" type="sot_CNode"
                 description='CPtr to the CNode that forms the root of the destination CSpace. Must be at a depth equivalent to the wordsize.'/>
-            <param dir="in" name="index" type="sot_Word"
+            <param dir="in" name="index" type="sot_word_t"
                 description='CPtr to the destination slot. Resolved from the root of the destination CSpace.'/>
             <param dir="in" name="depth" type="sot_Uint8"
                 description='Number of bits of index to resolve to find the destination slot.'/>
-            <param dir="in" name="pci_bus" type="sot_Word" description='PCI bus ID of the device that will generate the interrupt.'/>
-            <param dir="in" name="pci_dev" type="sot_Word" description='PCI device ID of the device that will generate the interrupt.'/>
-            <param dir="in" name="pci_func" type="sot_Word" description='PCI function ID of the device that will generate the interrupt.'/>
-            <param dir="in" name="handle" type="sot_Word" description='Value of the handle programmed into the data portion of the MSI.'/>
-            <param dir="in" name="vector" type="sot_Word" description='CPU vector to deliver the interrupt to.'/>
+            <param dir="in" name="pci_bus" type="sot_word_t" description='PCI bus ID of the device that will generate the interrupt.'/>
+            <param dir="in" name="pci_dev" type="sot_word_t" description='PCI device ID of the device that will generate the interrupt.'/>
+            <param dir="in" name="pci_func" type="sot_word_t" description='PCI function ID of the device that will generate the interrupt.'/>
+            <param dir="in" name="handle" type="sot_word_t" description='Value of the handle programmed into the data portion of the MSI.'/>
+            <param dir="in" name="vector" type="sot_word_t" description='CPU vector to deliver the interrupt to.'/>
             <error name="sot_DeleteFirst">
                 <description>
                     The destination slot contains a capability.
@@ -917,13 +917,13 @@
             </description>
             <return>
                 A <texttt text='sot_X86_VCPU_ReadVMCS_t'/> struct that contains a
-                <texttt text='sot_Word value'/>, which holds the return result of the <texttt text='vmread'/> instruction,
+                <texttt text='sot_word_t value'/>, which holds the return result of the <texttt text='vmread'/> instruction,
                 and <texttt text='int error'/>. <docref>See <autoref label='sec:errors'/> for a description
                 of the message register and tag contents upon error.</docref>
             </return>
-            <param dir="in" name="field" type="sot_Word"
+            <param dir="in" name="field" type="sot_word_t"
                 description='Field to give to `vmread` instruction'/>
-            <param dir="out" name="value" type="sot_Word"
+            <param dir="out" name="value" type="sot_word_t"
                 description='Value returned by `vmread` instruction'/>
             <error name="sot_IllegalOperation">
                 <description>
@@ -954,15 +954,15 @@
             </description>
             <return>
                 A <texttt text='sot_X86_VCPU_WriteVMCS_t'/> struct that contains a
-                <texttt text='sot_Word written'/>, which holds the final value written with the <texttt text='vmwrite'/> instruction,
+                <texttt text='sot_word_t written'/>, which holds the final value written with the <texttt text='vmwrite'/> instruction,
                 and <texttt text='int error'/>. <docref>See <autoref label='sec:errors'/> for a description
                 of the message register and tag contents upon error.</docref>
             </return>
-            <param dir="in" name="field" type="sot_Word"
+            <param dir="in" name="field" type="sot_word_t"
                 description='Field to give to `vmwrite` instruction'/>
-            <param dir="in" name="value" type="sot_Word"
+            <param dir="in" name="value" type="sot_word_t"
                 description='Value to write using `vmwrite` instruction'/>
-            <param dir="out" name="written" type="sot_Word"
+            <param dir="out" name="written" type="sot_word_t"
                 description='Final value written using `vmwrite` after kernel validation'/>
             <error name="sot_IllegalOperation">
                 <description>
@@ -991,9 +991,9 @@
             </description>
             <param dir="in" name="ioPort" type="sot_X86_IOPort"
                 description='I/O port capability whose authority is being delegating'/>
-            <param dir="in" name="low" type="sot_Word"
+            <param dir="in" name="low" type="sot_word_t"
                 description='Start of the I/O port range to enable'/>
-            <param dir="in" name="high" type="sot_Word"
+            <param dir="in" name="high" type="sot_word_t"
                 description='Last I/O port in the range to enable'/>
             <error name="sot_IllegalOperation">
                 <description>
@@ -1020,9 +1020,9 @@
                 Disable a range of I/O ports for direct access by the execution mode in
                 the <texttt text='VCPU'/>.
             </description>
-            <param dir="in" name="low" type="sot_Word"
+            <param dir="in" name="low" type="sot_word_t"
                 description='Start of the I/O port range to disable'/>
-            <param dir="in" name="high" type="sot_Word"
+            <param dir="in" name="high" type="sot_word_t"
                 description='Last I/O port in the range to disable'/>
             <error name="sot_IllegalOperation">
                 <description>
@@ -1069,7 +1069,7 @@
             </description>
             <param dir="in" name="eptpml4" type="sot_X86_EPTPML4"
                 description='Capability to the EPT root which will contain the mapping'/>
-            <param dir="in" name="gpa" type="sot_Word"
+            <param dir="in" name="gpa" type="sot_word_t"
                 description='Guest physical address to map the page into.'/>
             <param dir="in" name="attr" type="sot_X86_EPT_VMAttributes">
                 <description>
@@ -1136,7 +1136,7 @@
             </description>
             <param dir="in" name="eptpml4" type="sot_X86_EPTPML4"
                 description='Capability to the EPT root which will contain the mapping'/>
-            <param dir="in" name="gpa" type="sot_Word"
+            <param dir="in" name="gpa" type="sot_word_t"
                 description='Guest physical address to map the page into.'/>
             <param dir="in" name="attr" type="sot_X86_EPT_VMAttributes">
                 <description>
@@ -1204,7 +1204,7 @@
             </description>
             <param dir="in" name="eptpml4" type="sot_X86_EPTPML4"
                 description='Capability to the EPT root which will contain the mapping'/>
-            <param dir="in" name="gpa" type="sot_Word"
+            <param dir="in" name="gpa" type="sot_word_t"
                 description='Guest physical address to map the page into.'/>
             <param dir="in" name="attr" type="sot_X86_EPT_VMAttributes">
                 <description>

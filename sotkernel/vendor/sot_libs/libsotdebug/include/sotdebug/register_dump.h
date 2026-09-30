@@ -8,5 +8,5 @@
 
 #include <sotdebug/arch/registers.h>
 
-void sotdebug_dump_registers(sot_CPtr tcb);
-void sotdebug_dump_registers_prefix(sot_CPtr tcb, char *prefix);
+void sotdebug_dump_registers(sot_cap_t tcb);
+void sotdebug_dump_registers_prefix(sot_cap_t tcb, char *prefix);

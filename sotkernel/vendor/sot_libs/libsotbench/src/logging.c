@@ -14,7 +14,7 @@ logging_init_log_buffer(log_buffer_t *log_buffer, unsigned int initial_capacity)
 {
     log_buffer->capacity = initial_capacity;
     log_buffer->length = 0;
-    log_buffer->buffer = (sot_Word*)malloc(initial_capacity * sizeof(sot_Word));
+    log_buffer->buffer = (sot_word_t*)malloc(initial_capacity * sizeof(sot_word_t));
     log_buffer->full = 0;
     assert(log_buffer->buffer);
 }
@@ -23,7 +23,7 @@ static void
 expand_log_buffer(log_buffer_t *log_buffer)
 {
     unsigned int new_capacity = log_buffer->capacity * 2;
-    sot_Word* new_buffer = (sot_Word*)realloc(log_buffer->buffer, new_capacity * sizeof(sot_Word));
+    sot_word_t* new_buffer = (sot_word_t*)realloc(log_buffer->buffer, new_capacity * sizeof(sot_word_t));
     if (new_buffer == NULL) {
         log_buffer->full = 1;
     } else {
@@ -34,7 +34,7 @@ expand_log_buffer(log_buffer_t *log_buffer)
 }
 
 void
-logging_append_log_buffer(log_buffer_t *log_buffer, sot_Word data)
+logging_append_log_buffer(log_buffer_t *log_buffer, sot_word_t data)
 {
     if (log_buffer->length == log_buffer->capacity) {
         expand_log_buffer(log_buffer);
@@ -50,8 +50,8 @@ logging_separate_log(kernel_log_entry_t *logs, unsigned int num_logs, log_buffer
 {
     for (int i = 0; i < num_logs; ++i) {
         kernel_log_entry_t *entry = &logs[i];
-        sot_Word key = kernel_logging_entry_get_key(entry);
-        sot_Word data = kernel_logging_entry_get_data(entry);
+        sot_word_t key = kernel_logging_entry_get_key(entry);
+        sot_word_t data = kernel_logging_entry_get_data(entry);
         if (key < num_buffers) {
             logging_append_log_buffer(&buffers[key], data);
         }
@@ -77,7 +77,7 @@ logging_stable_sort_log(kernel_log_entry_t *logs, unsigned int num_logs)
     /* Modify the keys so sorting preserves order within a single key */
     for (int i = 0; i < num_logs; ++i) {
         kernel_log_entry_t *entry = &logs[i];
-        sot_Word key = kernel_logging_entry_get_key(entry);
+        sot_word_t key = kernel_logging_entry_get_key(entry);
         key = key * num_logs + i;
     }
 
@@ -86,7 +86,7 @@ logging_stable_sort_log(kernel_log_entry_t *logs, unsigned int num_logs)
     /* Restore the original key values */
     for (int i = 0; i < num_logs; ++i) {
         kernel_log_entry_t *entry = &logs[i];
-        sot_Word key = kernel_logging_entry_get_key(entry);
+        sot_word_t key = kernel_logging_entry_get_key(entry);
         key = key / num_logs;
     }
 }

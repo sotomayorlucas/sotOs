@@ -81,7 +81,7 @@ typedef struct bootstrap_info bootstrap_info_t;
  * @param pd Page directory to invoke when mapping frames/page tables
  */
 void bootstrap_configure_virtual_pool(allocman_t *alloc, void *vstart, size_t vsize,
-        sot_CPtr pd);
+        sot_cap_t pd);
 
 /**
  * Simplest bootstrapping method that uses all the information in sot_BootInfo
@@ -198,7 +198,7 @@ allocman_t *bootstrap_use_current_simple(simple_t *simple, size_t pool_size, voi
  *
  * @return returns NULL on error
  */
-allocman_t *bootstrap_use_current_1level(sot_CPtr root_cnode, size_t cnode_size, sot_CPtr start_slot, sot_CPtr end_slot, size_t pool_size, void *pool);
+allocman_t *bootstrap_use_current_1level(sot_cap_t root_cnode, size_t cnode_size, sot_cap_t start_slot, sot_cap_t end_slot, size_t pool_size, void *pool);
 
 /**
  * Provides a description of the boot cspace if you are doing a customized

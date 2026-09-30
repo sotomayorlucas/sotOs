@@ -11,8 +11,8 @@
 #ifdef CONFIG_BENCHMARK_TRACK_KERNEL_ENTRIES
 
 timestamp_t ksEnter;
-sot_Word ksLogIndex;
-sot_Word ksLogIndexFinalized;
+sot_word_t ksLogIndex;
+sot_word_t ksLogIndexFinalized;
 
 void benchmark_track_exit(void)
 {

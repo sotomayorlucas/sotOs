@@ -99,7 +99,7 @@ sot_DebugSnapshot(void);
  *
  */
 LIBSOT_INLINE_FUNC sot_Uint32
-sot_DebugCapIdentify(sot_CPtr cap);
+sot_DebugCapIdentify(sot_cap_t cap);
 
 /**
  * @xmlonly <manual name="Name Thread" label="sot_debugnamethread"/> @endxmlonly
@@ -117,7 +117,7 @@ sot_DebugCapIdentify(sot_CPtr cap);
  *
  */
 LIBSOT_INLINE_FUNC void
-sot_DebugNameThread(sot_CPtr tcb, const char *name);
+sot_DebugNameThread(sot_cap_t tcb, const char *name);
 #if defined(CONFIG_ENABLE_SMP_SUPPORT)
 /**
  * @xmlonly <manual name="Get thread affinity" label="sot_debugthreadgetaffinity"/> @endxmlonly
@@ -130,8 +130,8 @@ sot_DebugNameThread(sot_CPtr tcb, const char *name);
  * @param tcb A capability to the tcb object for the thread to query.
  *
  */
-LIBSOT_INLINE_FUNC sot_Word
-sot_DebugGetThreadAffinity(sot_CPtr tcb);
+LIBSOT_INLINE_FUNC sot_word_t
+sot_DebugGetThreadAffinity(sot_cap_t tcb);
 
 #if defined(CONFIG_ARCH_ARM)
 /**
@@ -205,10 +205,10 @@ sot_DebugRun(void (* userfn)(void *), void *userarg);
  *        start time (to the time of invoking this syscall), resets idle
  *        thread utilisation to 0, and starts tracking utilisation.
  *
- * @return A `sot_Error` error if the user-level log buffer has not been set by the user
+ * @return A `sot_err_t` error if the user-level log buffer has not been set by the user
  *                         (`BENCHMARK_TRACEPOINTS`/`BENCHMARK_TRACK_KERNEL_ENTRIES`).
  */
-LIBSOT_INLINE_FUNC sot_Error
+LIBSOT_INLINE_FUNC sot_err_t
 sot_BenchmarkResetLog(void);
 
 /**
@@ -223,7 +223,7 @@ sot_BenchmarkResetLog(void);
  * @return The index of the final entry in the log buffer (if `BENCHMARK_TRACEPOINTS`/`BENCHMARK_TRACK_KERNEL_ENTRIES` are enabled).
  *
  */
-LIBSOT_INLINE_FUNC sot_Word
+LIBSOT_INLINE_FUNC sot_word_t
 sot_BenchmarkFinalizeLog(void);
 
 /**
@@ -237,8 +237,8 @@ sot_BenchmarkFinalizeLog(void);
  * @return A `sot_IllegalOperation` error if `frame_cptr` is not valid and couldn't set the buffer.
  *
  */
-LIBSOT_INLINE_FUNC sot_Error
-sot_BenchmarkSetLogBuffer(sot_Word frame_cptr);
+LIBSOT_INLINE_FUNC sot_err_t
+sot_BenchmarkSetLogBuffer(sot_word_t frame_cptr);
 
 /**
  * @xmlonly <manual name="Null Syscall" label="sot_benchmarknullsyscall"/> @endxmlonly
@@ -270,7 +270,7 @@ sot_BenchmarkFlushCaches(void);
  * @param[in] cache_type L1 Cache Type to be flushed
  */
 LIBSOT_INLINE_FUNC void
-sot_BenchmarkFlushL1Caches(sot_Word cache_type);
+sot_BenchmarkFlushL1Caches(sot_word_t cache_type);
 #endif
 
 #ifdef CONFIG_BENCHMARK_TRACK_UTILISATION
@@ -285,7 +285,7 @@ sot_BenchmarkFlushL1Caches(sot_Word cache_type);
  * @param[in] tcb_cptr TCB cap pointer to a thread to get CPU utilisation for.
  */
 LIBSOT_INLINE_FUNC void
-sot_BenchmarkGetThreadUtilisation(sot_Word tcb_cptr);
+sot_BenchmarkGetThreadUtilisation(sot_word_t tcb_cptr);
 
 /**
  * @xmlonly <manual name="Reset Thread Utilisation" label="sot_benchmarkresetthreadutilisation"/> @endxmlonly
@@ -297,7 +297,7 @@ sot_BenchmarkGetThreadUtilisation(sot_Word tcb_cptr);
  *
  */
 LIBSOT_INLINE_FUNC void
-sot_BenchmarkResetThreadUtilisation(sot_Word tcb_cptr);
+sot_BenchmarkResetThreadUtilisation(sot_word_t tcb_cptr);
 
 #ifdef CONFIG_DEBUG_BUILD
 /**
@@ -379,8 +379,8 @@ sot_BenchmarkResetAllThreadsUtilisation(void);
  * @return `SOT_VMENTER_RESULT_NOTIF` if a notification was received or `SOT_VMENTER_RESULT_FAULT`
  *  if the guest mode execution faulted for any reason
  */
-LIBSOT_INLINE_FUNC sot_Word
-sot_VMEnter(sot_Word *sender);
+LIBSOT_INLINE_FUNC sot_word_t
+sot_VMEnter(sot_word_t *sender);
 #endif
 
 /** @} */
@@ -403,6 +403,6 @@ sot_VMEnter(sot_Word *sender);
  * @param tls_base The new base address to store in the register.
  */
 LIBSOT_INLINE_FUNC void
-sot_SetTLSBase(sot_Word tls_base);
+sot_SetTLSBase(sot_word_t tls_base);
 #endif
 

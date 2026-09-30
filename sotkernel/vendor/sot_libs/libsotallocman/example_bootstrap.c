@@ -50,7 +50,7 @@ allocman_t *test_use_current_cspace_bootinfo() {
 
 void test_use_current_1level_cspace() {
     int error;
-    sot_CPtr i;
+    sot_cap_t i;
     allocman_t *allocman;
     sot_BootInfo *bi = sot_GetBootInfo();
     allocman = bootstrap_use_current_1level(sot_CapInitThreadCNode, bi->initThreadCNodeSizeBits, bi->empty.start, bi->empty.end, sizeof(initial_mem_pool), initial_mem_pool);
@@ -69,7 +69,7 @@ void test_use_current_1level_cspace() {
 
 void test_use_current_cspace() {
     int error;
-    sot_CPtr i;
+    sot_cap_t i;
     allocman_t *allocman;
     cspace_single_level_t *cspace;
     utspace_trickle_t *utspace;
@@ -137,7 +137,7 @@ void test_new_1level_cspace() {
     cspacepath_t new_path;
     cspacepath_t tcb;
     cspacepath_t pd;
-    sot_CPtr i;
+    sot_cap_t i;
     int error;
     bootstrap = bootstrap_create_info(sizeof(initial_mem_pool), initial_mem_pool);
     assert(bootstrap);
@@ -205,7 +205,7 @@ void test_new_2level_cspace() {
     cspacepath_t new_path;
     cspacepath_t tcb;
     cspacepath_t pd;
-    sot_CPtr i;
+    sot_cap_t i;
     int error;
     bootstrap = bootstrap_create_info(sizeof(initial_mem_pool), initial_mem_pool);
     assert(bootstrap);

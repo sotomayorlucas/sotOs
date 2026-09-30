@@ -6,10 +6,10 @@
 #include <stdio.h>
 
 /* Borrowed endpoint for directory queries during glob expansion. */
-static sot_CPtr parser_orch_ep;
+static sot_cap_t parser_orch_ep;
 
 void
-sotshell_parser_init(sot_CPtr orch_ep)
+sotshell_parser_init(sot_cap_t orch_ep)
 {
 	parser_orch_ep = orch_ep;
 }

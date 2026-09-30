@@ -20,7 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static uint64_t call_op(sot_CPtr ep, uint64_t op,
+static uint64_t call_op(sot_cap_t ep, uint64_t op,
                          uint64_t a0, uint64_t a1, uint64_t a2)
 {
     sot_MessageInfo_t info = sot_MessageInfo_new(op, 0, 0, 3);
@@ -31,7 +31,7 @@ static uint64_t call_op(sot_CPtr ep, uint64_t op,
     return sot_GetMR(0);
 }
 
-static void call_op2(sot_CPtr ep, uint64_t op,
+static void call_op2(sot_cap_t ep, uint64_t op,
                       uint64_t a0, uint64_t a1, uint64_t a2,
                       uint64_t *out0, uint64_t *out1)
 {
@@ -52,7 +52,7 @@ int main(int argc, char *argv[])
         printf("[cap_revoke] no session cap in argv[1] · halting\n");
         while (1) sot_Yield();
     }
-    sot_CPtr session_ep = (sot_CPtr)strtoul(argv[1], NULL, 10);
+    sot_cap_t session_ep = (sot_cap_t)strtoul(argv[1], NULL, 10);
 
     uint64_t tx = call_op(session_ep, STO_OP_BEGIN, 0, 0, 0);
     printf("[cap_revoke] tx_id=%lu\n", (unsigned long)tx);

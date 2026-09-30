@@ -23,7 +23,7 @@ typedef int (*sotshell_getchar_fn)(void);
 
 /* Install the borrowed input callback and completion endpoint at startup.
  * The console serializes initialization and reads. No capabilities are created. */
-void sotshell_readline_init(sotshell_getchar_fn getchar_fn, sot_CPtr orch_ep);
+void sotshell_readline_init(sotshell_getchar_fn getchar_fn, sot_cap_t orch_ep);
 
 /* Read into caller-owned buf. Returns the length excluding NUL on Enter or
  * when capacity is reached; remaining input bytes stay pending in the backend.

@@ -77,7 +77,7 @@ comparación contra la corrida anterior) y `just build` sale limpio sin warnings
 
 | Hito | Qué | Tamaño | Riesgo |
 |---|---|---|---|
-| **M1** · tipos | `sot_Word`→`uint64_t`, `sot_CPtr`→`sot_cap_t`, `sot_Error`→`sot_err_t`, rights; cabecera `sot/types.h`; script de sustitución como `rename_namespace.py` | mecánico, ≈1600 refs | bajo |
+| **M1** · tipos | `sot_word_t`→`uint64_t`, `sot_cap_t`→`sot_cap_t`, `sot_err_t`→`sot_err_t`, rights; cabecera `sot/types.h`; script de sustitución como `rename_namespace.py` | mecánico, ≈1600 refs | bajo |
 | **M2** · IPC | `MessageInfo_new`/`SetMR`/`GetMR` → `sot_msg_*` por valor; `Call/Send/Recv/Reply/Yield` → `sot_*` nativas; `sot_reply_recv` en los bucles de servidor. `compat` deja de decodificar IPC | ≈2000 refs, semimecánico (el buffer de MRs implícito se vuelve explícito: hay que tocar cada función que lee MRs tras un `Recv`) | **medio**: es donde se pierden bugs de orden de lectura |
 | **M3** · memoria | `vka_alloc_*`/`vspace_*`/`sotutils_map_page`/`dup_and_map` → `sot_obj_new`/`sot_map` + `libsotos` (VA). **Se borran** `allocman`, `vka`, `vspace`, `utspace_sotk` | 629 refs, rediseño | **alto**: orch usa el asignador en todas partes; aquí se ve el costo de las arenas bump (sin reciclaje por objeto) |
 | **M4** · procesos | `sotutils_configure_process_custom`/`spawn`/`elf_load` → `sot_proc_spawn`; `root` deja de manejar untypeds (recibe presupuestos) | 266 refs + `src/root` casi reescrito | alto |

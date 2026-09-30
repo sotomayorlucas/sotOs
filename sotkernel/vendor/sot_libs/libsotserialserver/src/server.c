@@ -65,7 +65,7 @@ serial_server_context_t *get_serial_server(void)
     return &serial_server;
 }
 
-static inline sot_MessageInfo_t recv(sot_Word *sender_badge)
+static inline sot_MessageInfo_t recv(sot_word_t *sender_badge)
 {
     return api_recv(get_serial_server()->server_ep_obj.cptr, sender_badge, get_serial_server()->server_thread.reply.cptr);
 }
@@ -75,7 +75,7 @@ static inline void reply(sot_MessageInfo_t tag)
     api_reply(get_serial_server()->server_thread.reply.cptr, tag);
 }
 
-serial_server_registry_entry_t *serial_server_registry_get_entry_by_badge(sot_Word badge_value)
+serial_server_registry_entry_t *serial_server_registry_get_entry_by_badge(sot_word_t badge_value)
 {
     if (badge_value == SERIAL_SERVER_BADGE_VALUE_EMPTY
         || get_serial_server()->registry == NULL
@@ -91,7 +91,7 @@ serial_server_registry_entry_t *serial_server_registry_get_entry_by_badge(sot_Wo
     return &get_serial_server()->registry[badge_value - 1];
 }
 
-bool serial_server_badge_is_allocated(sot_Word badge_value)
+bool serial_server_badge_is_allocated(sot_word_t badge_value)
 {
     serial_server_registry_entry_t *tmp;
 
@@ -103,7 +103,7 @@ bool serial_server_badge_is_allocated(sot_Word badge_value)
     return tmp->badge_value != SERIAL_SERVER_BADGE_VALUE_EMPTY;
 }
 
-sot_Word serial_server_badge_value_get_unused(void)
+sot_word_t serial_server_badge_value_get_unused(void)
 {
     if (get_serial_server()->registry == NULL) {
         return SERIAL_SERVER_BADGE_VALUE_EMPTY;
@@ -124,10 +124,10 @@ sot_Word serial_server_badge_value_get_unused(void)
     return SERIAL_SERVER_BADGE_VALUE_EMPTY;
 }
 
-sot_Word serial_server_badge_value_alloc(void)
+sot_word_t serial_server_badge_value_alloc(void)
 {
     serial_server_registry_entry_t *tmp;
-    sot_Word ret;
+    sot_word_t ret;
 
     ret = serial_server_badge_value_get_unused();
     if (ret != SERIAL_SERVER_BADGE_VALUE_EMPTY) {
@@ -155,7 +155,7 @@ sot_Word serial_server_badge_value_alloc(void)
     return serial_server_badge_value_get_unused();
 }
 
-void serial_server_badge_value_free(sot_Word badge_value)
+void serial_server_badge_value_free(sot_word_t badge_value)
 {
     serial_server_registry_entry_t *tmp;
 
@@ -171,8 +171,8 @@ void serial_server_badge_value_free(sot_Word badge_value)
     tmp->badge_value = SERIAL_SERVER_BADGE_VALUE_EMPTY;
 }
 
-static void serial_server_registry_insert(sot_Word badge_value, void *shmem,
-                                          sot_CPtr *shmem_frame_caps,
+static void serial_server_registry_insert(sot_word_t badge_value, void *shmem,
+                                          sot_cap_t *shmem_frame_caps,
                                           size_t shmem_size)
 {
     serial_server_registry_entry_t *tmp;
@@ -191,7 +191,7 @@ static void serial_server_registry_insert(sot_Word badge_value, void *shmem,
     tmp->shmem_frame_caps = shmem_frame_caps;
 }
 
-static void serial_server_registry_remove(sot_Word badge_value)
+static void serial_server_registry_remove(sot_word_t badge_value)
 {
     serial_server_registry_entry_t *tmp;
 
@@ -216,14 +216,14 @@ static void serial_server_set_frame_recv_path(void)
  * map in order to establish shared mem with those clients. In this function,
  * the library maps the client's frames into the server's VSpace.
  */
-sot_Error serial_server_func_connect(sot_MessageInfo_t tag,
-                                      sot_Word client_badge_value,
+sot_err_t serial_server_func_connect(sot_MessageInfo_t tag,
+                                      sot_word_t client_badge_value,
                                       size_t client_shmem_size)
 {
-    sot_Error error;
+    sot_err_t error;
     size_t client_shmem_n_pages;
     void *shmem_tmp = NULL;
-    sot_CPtr *client_frame_caps = NULL;
+    sot_cap_t *client_frame_caps = NULL;
     cspacepath_t client_frame_cspath_tmp;
 
     if (client_shmem_size == 0) {
@@ -257,7 +257,7 @@ sot_Error serial_server_func_connect(sot_MessageInfo_t tag,
                 "%dB.",
                 client_badge_value, client_shmem_size,
                 get_serial_server()->shmem_max_size);
-        return (sot_Error) SERIAL_SERVER_ERROR_SHMEM_TOO_LARGE;
+        return (sot_err_t) SERIAL_SERVER_ERROR_SHMEM_TOO_LARGE;
     }
 
     if (sot_MessageInfo_get_extraCaps(tag) != client_shmem_n_pages) {
@@ -272,7 +272,7 @@ sot_Error serial_server_func_connect(sot_MessageInfo_t tag,
     /* Prepare an array of the client's shmem Frame caps to be mapped into our
      * VSpace.
      */
-    client_frame_caps = calloc((client_shmem_n_pages + 1), sizeof(sot_CPtr));
+    client_frame_caps = calloc((client_shmem_n_pages + 1), sizeof(sot_cap_t));
     if (client_frame_caps == NULL) {
         ZF_LOGE(SERSERVS"connect: Failed to alloc frame cap list for client "
                 "shmem.");
@@ -438,10 +438,10 @@ void serial_server_registry_dump(bool dump_frame_caps)
 void serial_server_main(void)
 {
     sot_MessageInfo_t tag;
-    sot_Word sender_badge;
+    sot_word_t sender_badge;
     enum serial_server_funcs func;
     int keep_going = 1;
-    UNUSED sot_Error error;
+    UNUSED sot_err_t error;
     serial_server_registry_entry_t *client_data = NULL;
     size_t buff_len, bytes_written;
 

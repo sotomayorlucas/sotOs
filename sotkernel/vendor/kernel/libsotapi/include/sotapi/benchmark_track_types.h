@@ -13,7 +13,7 @@
 
 /* the following code can be used at any point in the kernel
  * to determine detail about the kernel entry point.
- * Note that all these values must fit in 3 bits for the `sot_Word path: 3`
+ * Note that all these values must fit in 3 bits for the `sot_word_t path: 3`
  * bitfield below.
  */
 typedef enum {
@@ -39,18 +39,18 @@ typedef enum {
  * Encapsulates useful info about the cause of the kernel entry
  */
 typedef struct SOT_PACKED kernel_entry {
-    sot_Word path: 3;
+    sot_word_t path: 3;
     union {
         struct {
-            sot_Word core: 3;
-            sot_Word word: 26;
+            sot_word_t core: 3;
+            sot_word_t word: 26;
         };
         /* Tracked kernel entry info filled from outside this file */
         struct {
-            sot_Word syscall_no: 4;
-            sot_Word cap_type: 5;
-            sot_Word is_fastpath: 1;
-            sot_Word invocation_tag: 19;
+            sot_word_t syscall_no: 4;
+            sot_word_t cap_type: 5;
+            sot_word_t is_fastpath: 1;
+            sot_word_t invocation_tag: 19;
         };
     };
 } kernel_entry_t;

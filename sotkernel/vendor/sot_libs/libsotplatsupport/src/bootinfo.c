@@ -21,7 +21,7 @@ sot_BootInfo *platsupport_get_bootinfo(void)
     return bootinfo;
 }
 
-sot_CPtr sotps_get_sot_CapInitThreadTCB(void)
+sot_cap_t sotps_get_sot_CapInitThreadTCB(void)
 {
     return sot_CapInitThreadTCB;
 }

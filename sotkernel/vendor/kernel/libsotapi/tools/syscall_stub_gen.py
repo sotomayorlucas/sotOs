@@ -177,7 +177,7 @@ class PointerType(Type):
 
 class CapType(Type):
     """
-    A type that is just a typedef of sot_CPtr.
+    A type that is just a typedef of sot_cap_t.
     """
 
     def __init__(self, name, wordsize):
@@ -240,14 +240,14 @@ def init_data_types(wordsize):
         Type("sot_Uint32", 32, wordsize),
         Type("sot_Uint64", 64, wordsize, double_word=(wordsize == 32)),
         Type("sot_Time", 64, wordsize, double_word=(wordsize == 32)),
-        Type("sot_Word", wordsize, wordsize),
+        Type("sot_word_t", wordsize, wordsize),
         Type("sot_Bool", 1, wordsize, native_size_bits=8),
 
         # seL4 Structures
         BitFieldType("sot_CapRights_t", wordsize, wordsize),
 
         # Object types
-        CapType("sot_CPtr", wordsize),
+        CapType("sot_cap_t", wordsize),
         CapType("sot_CNode", wordsize),
         CapType("sot_IRQHandler", wordsize),
         CapType("sot_IRQControl", wordsize),
@@ -581,7 +581,7 @@ def generate_result_struct(interface_name, method_name, output_params):
     #
     #   struct sot_CNode_Copy {
     #       int error;
-    #       sot_Word foo;
+    #       sot_word_t foo;
     #   };
     #   typedef struct sot_CNode_Copy sot_CNode_Copy_t;
     #
@@ -626,7 +626,7 @@ def generate_stub(arch, wordsize, interface_name, method_name, method_id, input_
         return_type = "%s_%s_t" % (interface_name, method_name)
         returning_struct = True
     else:
-        return_type = "sot_Error"
+        return_type = "sot_err_t"
 
     #
     # Print doxygen comment.
@@ -668,7 +668,7 @@ def generate_stub(arch, wordsize, interface_name, method_name, method_id, input_
                   (method_id, len(cap_expressions), len(input_expressions)))
     result.append("\tsot_MessageInfo_t output_tag;")
     for i in range(num_mrs):
-        result.append("\tsot_Word mr%d;" % i)
+        result.append("\tsot_word_t mr%d;" % i)
     result.append("")
 
     #
@@ -707,8 +707,8 @@ def generate_stub(arch, wordsize, interface_name, method_name, method_id, input_
             # First 2 registers are always passed by mrs, thus initialise buffered
             # parameters only when requesting more than 2 registers
             regs_by_mrs = num_mrs - 2
-            result.append("\tfor (sot_Word i = %d; i < count; i++) {" % regs_by_mrs)
-            result.append("\t\tsot_SetMR(i + 2, ((sot_Word*)&%s)[i - %d]);" %
+            result.append("\tfor (sot_word_t i = %d; i < count; i++) {" % regs_by_mrs)
+            result.append("\t\tsot_SetMR(i + 2, ((sot_word_t*)&%s)[i - %d]);" %
                           (input_expressions[num_mrs], regs_by_mrs))
             result.append("\t}")
             result.append("")
@@ -772,8 +772,8 @@ def generate_stub(arch, wordsize, interface_name, method_name, method_id, input_
                     for i in range(len(source_words)):
                         result.append("\t%s->%s = %s;" %
                                       (param.name, members[i], words[i] % source_words))
-                    result.append("\tfor (sot_Word i = %d; i < count; i++) {" % num_mrs)
-                    result.append("\t\t((sot_Word *) &%s->%s)[i - %d] = sot_GetMR(i);" %
+                    result.append("\tfor (sot_word_t i = %d; i < count; i++) {" % num_mrs)
+                    result.append("\t\t((sot_word_t *) &%s->%s)[i - %d] = sot_GetMR(i);" %
                                   (param.name, members[num_mrs], num_mrs))
                     result.append("\t}")
 

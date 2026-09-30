@@ -28,8 +28,8 @@ extern kernel_entry_t ksKernelEntry;
              sizeof(benchmark_track_kernel_entry_t))
 
 extern timestamp_t ksEnter;
-extern sot_Word ksLogIndex;
-extern sot_Word ksLogIndexFinalized;
+extern sot_word_t ksLogIndex;
+extern sot_word_t ksLogIndexFinalized;
 
 /**
  * @brief Fill in logging info for kernel entries

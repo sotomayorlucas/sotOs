@@ -18,8 +18,8 @@ sotnano_load(sotnano_editor_t *e)
 		strncpy(req.path, e->path, ORCH_SOTFS_PATH_MAX - 1);
 		req.offset = off;
 		req.max = ORCH_SOTFS_READ_AT_CHUNK;
-		size_t nw = sizeof(req) / sizeof(sot_Word);
-		sot_Word *src = (sot_Word *)&req;
+		size_t nw = sizeof(req) / sizeof(sot_word_t);
+		sot_word_t *src = (sot_word_t *)&req;
 		for (size_t i = 0; i < nw; ++i)
 			sot_SetMR(i, src[i]);
 		sot_MessageInfo_t info = sot_Call(e->orch_ep,
@@ -27,10 +27,10 @@ sotnano_load(sotnano_editor_t *e)
 		orch_sotfs_read_at_reply_t rep;
 		memset(&rep, 0, sizeof(rep));
 		size_t rl = sot_MessageInfo_get_length(info);
-		size_t rn = sizeof(rep) / sizeof(sot_Word);
+		size_t rn = sizeof(rep) / sizeof(sot_word_t);
 		if (rl > rn)
 			rl = rn;
-		sot_Word *dst = (sot_Word *)&rep;
+		sot_word_t *dst = (sot_word_t *)&rep;
 		for (size_t i = 0; i < rl; ++i)
 			dst[i] = sot_GetMR(i);
 		if (rep.rc < 0 || rep.len == 0)
@@ -66,8 +66,8 @@ sotnano_save(sotnano_editor_t *e)
 		req.truncate = (uint8_t)truncate;
 		if (n)
 			memcpy(req.data, linear + off, n);
-		size_t nw = sizeof(req) / sizeof(sot_Word);
-		sot_Word *src = (sot_Word *)&req;
+		size_t nw = sizeof(req) / sizeof(sot_word_t);
+		sot_word_t *src = (sot_word_t *)&req;
 		for (size_t i = 0; i < nw; ++i)
 			sot_SetMR(i, src[i]);
 		sot_MessageInfo_t info = sot_Call(e->orch_ep,
@@ -119,7 +119,7 @@ sotnano_save_status(const sotnano_editor_t *e, int rc)
 /* Movement and edit operations are declared by sotnano.h. */
 /* ------------------------------------------------------------------ */
 int
-sotnano_run(sot_CPtr orch_ep, const char *path)
+sotnano_run(sot_cap_t orch_ep, const char *path)
 {
 	static sotnano_editor_t e;
 	memset(&e, 0, sizeof(e));

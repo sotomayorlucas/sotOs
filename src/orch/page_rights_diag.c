@@ -98,9 +98,9 @@ void orch_page_rights_diag(void)
     void *res_va = NULL;
     reservation_t res = vspace_reserve_range(vs, 4096, sot_ReadWrite, 1, &res_va);
     if (!res.res || !res_va) { printf("[diag-rights] reserve fallo · omitido\n"); return; }
-    const sot_Word DIAG_VA = (sot_Word)res_va;
+    const sot_word_t DIAG_VA = (sot_word_t)res_va;
 
-    sot_CPtr fr = frame.cptr;
+    sot_cap_t fr = frame.cptr;
     int e0 = sot_X86_Page_Map(fr, vspace_get_root(vs), DIAG_VA,
                                sot_ReadWrite, sot_X86_Default_VMAttributes);
     if (e0) { printf("[diag-rights] Page_Map(RW) err=%d · omitido\n", e0); return; }

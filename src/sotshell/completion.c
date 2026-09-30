@@ -154,7 +154,7 @@ complete_vfs(char *buf,
     size_t word_begin,
     size_t *inout_len,
     size_t *inout_cursor,
-    sot_CPtr orch_ep)
+    sot_cap_t orch_ep)
 {
 	if (orch_ep == 0)
 		return COMPLETION_NONE;
@@ -190,8 +190,8 @@ complete_vfs(char *buf,
 	orch_sotfs_path_req_t req;
 	memset(&req, 0, sizeof(req));
 	strncpy(req.path, parent, ORCH_SOTFS_PATH_MAX - 1);
-	size_t nwords = sizeof(req) / sizeof(sot_Word);
-	sot_Word *src = (sot_Word *)&req;
+	size_t nwords = sizeof(req) / sizeof(sot_word_t);
+	sot_word_t *src = (sot_word_t *)&req;
 	for (size_t i = 0; i < nwords; ++i)
 		sot_SetMR(i, src[i]);
 	sot_MessageInfo_t info =
@@ -201,10 +201,10 @@ complete_vfs(char *buf,
 	orch_sotfs_ls_reply_t reply;
 	memset(&reply, 0, sizeof(reply));
 	size_t rlen = sot_MessageInfo_get_length(info);
-	size_t rnwords = sizeof(reply) / sizeof(sot_Word);
+	size_t rnwords = sizeof(reply) / sizeof(sot_word_t);
 	if (rlen > rnwords)
 		rlen = rnwords;
-	sot_Word *dst = (sot_Word *)&reply;
+	sot_word_t *dst = (sot_word_t *)&reply;
 	for (size_t i = 0; i < rlen; ++i)
 		dst[i] = sot_GetMR(i);
 
@@ -275,7 +275,7 @@ completion_complete(char *buf,
     size_t buf_size,
     size_t *inout_len,
     size_t *inout_cursor,
-    sot_CPtr orch_ep)
+    sot_cap_t orch_ep)
 {
 	if (!buf || !inout_len || !inout_cursor)
 		return COMPLETION_NONE;

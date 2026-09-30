@@ -69,7 +69,7 @@ static FASTFN void sotbench_destroy()
 #endif
 }
 
-static FASTFN sot_Word sotbench_get_num_counters()
+static FASTFN sot_word_t sotbench_get_num_counters()
 {
     // PMCR is always enabled
     return SOTBENCH_ARMV8A_PMCR_N(sotbench_private_read_pmcr()) + 1;

@@ -35,7 +35,7 @@ LEAKY(io_page_table)
  * the given size.
  */
 static inline unsigned long
-vka_arch_get_object_size(sot_Word objectType)
+vka_arch_get_object_size(sot_word_t objectType)
 {
     switch (objectType) {
     case sot_ARM_SmallPageObject:

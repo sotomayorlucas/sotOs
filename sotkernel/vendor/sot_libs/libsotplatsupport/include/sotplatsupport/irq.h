@@ -85,7 +85,7 @@ int sotplatsupport_new_irq_ops(ps_irq_ops_t *irq_ops, vka_t *vka, simple_t *simp
  * @param usable_mask Mask of bits that can be used for badging
  */
 int sotplatsupport_new_mini_irq_ops(ps_irq_ops_t *irq_ops, vka_t *vka, simple_t *simple,
-                                     ps_malloc_ops_t *malloc_ops, sot_CPtr ntfn, sot_Word usable_mask);
+                                     ps_malloc_ops_t *malloc_ops, sot_cap_t ntfn, sot_word_t usable_mask);
 
 /*
  * The following functions are not intended to be used by drivers.
@@ -105,8 +105,8 @@ int sotplatsupport_new_mini_irq_ops(ps_irq_ops_t *irq_ops, vka_t *vka, simple_t 
  *
  * @return A valid notification ID with a value >= 0, otherwise an error code
  */
-ntfn_id_t sotplatsupport_irq_provide_ntfn(ps_irq_ops_t *irq_ops, sot_CPtr ntfn,
-                                           sot_Word usable_mask);
+ntfn_id_t sotplatsupport_irq_provide_ntfn(ps_irq_ops_t *irq_ops, sot_cap_t ntfn,
+                                           sot_word_t usable_mask);
 
 /*
  * This function is similar to `sotplatsupport_irq_provide_ntfn` except that
@@ -120,8 +120,8 @@ ntfn_id_t sotplatsupport_irq_provide_ntfn(ps_irq_ops_t *irq_ops, sot_CPtr ntfn,
  *
  * @return 0 on success, otherwise an error code
  */
-int sotplatsupport_irq_provide_ntfn_with_id(ps_irq_ops_t *irq_ops, sot_CPtr ntfn,
-                                             sot_Word usable_mask, ntfn_id_t id_hint);
+int sotplatsupport_irq_provide_ntfn_with_id(ps_irq_ops_t *irq_ops, sot_cap_t ntfn,
+                                             sot_word_t usable_mask, ntfn_id_t id_hint);
 
 /*
  * Returns the notification object back to the user. All interrupts that
@@ -135,7 +135,7 @@ int sotplatsupport_irq_provide_ntfn_with_id(ps_irq_ops_t *irq_ops, sot_CPtr ntfn
  * @return 0 on success, otherwise an error code
  */
 int sotplatsupport_irq_return_ntfn(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id,
-                                    sot_CPtr *ret_cptr);
+                                    sot_cap_t *ret_cptr);
 
 /*
  * Pairs a registered interrupt with a registered notification object. Any
@@ -150,7 +150,7 @@ int sotplatsupport_irq_return_ntfn(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id,
  * @return 0 on success, otherwise an error code
  */
 int sotplatsupport_irq_set_ntfn(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id,
-                                 irq_id_t irq_id, sot_Word *ret_badge);
+                                 irq_id_t irq_id, sot_word_t *ret_badge);
 
 /*
  * Unpairs a registered interrupt with its paired notification object. Pending
@@ -177,7 +177,7 @@ int sotplatsupport_irq_unset_ntfn(ps_irq_ops_t *irq_ops, irq_id_t irq_id);
  *
  * @return 0 on success, otherwise an error code
  */
-int sotplatsupport_irq_handle(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id, sot_Word handle_mask);
+int sotplatsupport_irq_handle(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id, sot_word_t handle_mask);
 
 /*
  * Waits on a registered notification.
@@ -193,7 +193,7 @@ int sotplatsupport_irq_handle(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id, sot_Word
  * @return 0 on success, otherwise an error code
  */
 int sotplatsupport_irq_wait(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id,
-                             sot_Word wait_mask, sot_Word *ret_leftover_bits);
+                             sot_word_t wait_mask, sot_word_t *ret_leftover_bits);
 
 /*
  * This function follows the same functionality as `sotplatsupport_irq_wait`
@@ -207,4 +207,4 @@ int sotplatsupport_irq_wait(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id,
  * @returns 0 on success, otherwise an error code
  */
 int sotplatsupport_irq_poll(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id,
-                             sot_Word poll_mask, sot_Word *ret_leftover_bits);
+                             sot_word_t poll_mask, sot_word_t *ret_leftover_bits);

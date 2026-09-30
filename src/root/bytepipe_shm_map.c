@@ -16,32 +16,32 @@
 
 /* Lifetime = system: the rings are never torn down. */
 static vka_object_t g_c2p_frames[BYTEPIPE_REGION_PAGES];
-static sot_CPtr    g_c2p_ro_caps[BYTEPIPE_REGION_PAGES];
+static sot_cap_t    g_c2p_ro_caps[BYTEPIPE_REGION_PAGES];
 static vka_object_t g_p2c_frames[BYTEPIPE_REGION_PAGES];
-static sot_CPtr    g_p2c_ro_caps[BYTEPIPE_REGION_PAGES];
+static sot_cap_t    g_p2c_ro_caps[BYTEPIPE_REGION_PAGES];
 
 /* N2-T · inbound ring pair · same lifetime/discipline as the outbound arrays. */
 static vka_object_t g_in_c2p_frames[BYTEPIPE_REGION_PAGES];
-static sot_CPtr    g_in_c2p_ro_caps[BYTEPIPE_REGION_PAGES];
+static sot_cap_t    g_in_c2p_ro_caps[BYTEPIPE_REGION_PAGES];
 static vka_object_t g_in_p2c_frames[BYTEPIPE_REGION_PAGES];
-static sot_CPtr    g_in_p2c_ro_caps[BYTEPIPE_REGION_PAGES];
+static sot_cap_t    g_in_p2c_ro_caps[BYTEPIPE_REGION_PAGES];
 
 /* SSH canary shell (Phase B) · the decrypted-shell ring pair · same lifetime. */
 static vka_object_t g_shell_in_frames[BYTEPIPE_SHELL_SLOTS][BYTEPIPE_REGION_PAGES];
-static sot_CPtr    g_shell_in_ro_caps[BYTEPIPE_SHELL_SLOTS][BYTEPIPE_REGION_PAGES];
+static sot_cap_t    g_shell_in_ro_caps[BYTEPIPE_SHELL_SLOTS][BYTEPIPE_REGION_PAGES];
 static vka_object_t g_shell_out_frames[BYTEPIPE_SHELL_SLOTS][BYTEPIPE_REGION_PAGES];
-static sot_CPtr    g_shell_out_ro_caps[BYTEPIPE_SHELL_SLOTS][BYTEPIPE_REGION_PAGES];
+static sot_cap_t    g_shell_out_ro_caps[BYTEPIPE_SHELL_SLOTS][BYTEPIPE_REGION_PAGES];
 
 /* Allocate `pages` frames + an RO copy of each.  Returns 0 / negative. */
 static int alloc_ring(sotos_env_t *env, vka_object_t *frames,
-                      sot_CPtr *ro_caps, unsigned pages, const char *tag)
+                      sot_cap_t *ro_caps, unsigned pages, const char *tag)
 {
     for (unsigned i = 0; i < pages; ++i) {
         if (vka_alloc_frame(&env->vka, sot_PageBits, &frames[i]) != 0) {
             printf("[root] bytepipe %s · frame %u alloc failed\n", tag, i);
             return -2;
         }
-        sot_CPtr ro_slot = 0;
+        sot_cap_t ro_slot = 0;
         if (vka_cspace_alloc(&env->vka, &ro_slot) != 0) {
             printf("[root] bytepipe %s · ro cslot %u alloc failed\n", tag, i);
             return -3;
@@ -63,14 +63,14 @@ static int alloc_ring(sotos_env_t *env, vka_object_t *frames,
  * originals via `objs` (RO copies via `caps`); exactly one is non-NULL.
  * 0 / negative. */
 static int map_ring(sotos_env_t *env, sotutils_process_t *proc,
-                    const sot_CPtr *caps, const vka_object_t *objs,
+                    const sot_cap_t *caps, const vka_object_t *objs,
                     uintptr_t base, sot_CapRights_t rights,
                     unsigned pages, const char *tag)
 {
     for (unsigned i = 0; i < pages; ++i) {
         vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
         int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        sot_CPtr cap = objs ? objs[i].cptr : caps[i];
+        sot_cap_t cap = objs ? objs[i].cptr : caps[i];
         void *vaddr = (void *)(base + (uintptr_t)i * 4096u);
         int err = sotutils_map_page(&env->vka, proc->pd.cptr, cap, vaddr,
                                      rights, 1 /* cacheable */, paging, &npaging);

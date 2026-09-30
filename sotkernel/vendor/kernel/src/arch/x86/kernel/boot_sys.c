@@ -585,8 +585,8 @@ static BOOT_CODE bool_t try_boot_sys_mbi1(
         boot_state.vbe_info.vbeMode = -1;
         printf("Multiboot gave us no video information\n");
     } else {
-        boot_state.vbe_info.vbeInfoBlock = *(sot_VBEInfoBlock_t *)(sot_Word)mbi->part2.vbe_control_info;
-        boot_state.vbe_info.vbeModeInfoBlock = *(sot_VBEModeInfoBlock_t *)(sot_Word)mbi->part2.vbe_mode_info;
+        boot_state.vbe_info.vbeInfoBlock = *(sot_VBEInfoBlock_t *)(sot_word_t)mbi->part2.vbe_control_info;
+        boot_state.vbe_info.vbeModeInfoBlock = *(sot_VBEModeInfoBlock_t *)(sot_word_t)mbi->part2.vbe_mode_info;
         boot_state.vbe_info.vbeMode = mbi->part2.vbe_mode;
         printf("Got VBE info in multiboot. Current video mode is %d\n", mbi->part2.vbe_mode);
         boot_state.vbe_info.vbeInterfaceSeg = mbi->part2.vbe_interface_seg;

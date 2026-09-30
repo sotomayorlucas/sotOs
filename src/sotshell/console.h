@@ -8,7 +8,7 @@
 
 /* Call once before input. Checks UART authority and installs readline/stdio. */
 void sotshell_console_init(
-    sot_CPtr orch_ep, sot_CPtr data_cap, sot_CPtr lsr_cap);
+    sot_cap_t orch_ep, sot_cap_t data_cap, sot_cap_t lsr_cap);
 
 /* UART has priority; keyboard is polled only in keyboard mode. Zero means idle. */
 int sotshell_console_getchar(void);

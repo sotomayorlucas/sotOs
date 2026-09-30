@@ -15,11 +15,11 @@
 /* Print out a summary of what has been tracked */
 static inline void sot_BenchmarkTrackDumpSummary(benchmark_track_kernel_entry_t *logBuffer, size_t logSize)
 {
-    sot_Word index = 0;
-    sot_Word syscall_entries = 0;
-    sot_Word interrupt_entries = 0;
-    sot_Word userlevelfault_entries = 0;
-    sot_Word vmfault_entries = 0;
+    sot_word_t index = 0;
+    sot_word_t syscall_entries = 0;
+    sot_word_t interrupt_entries = 0;
+    sot_word_t userlevelfault_entries = 0;
+    sot_word_t vmfault_entries = 0;
 
     /* Default driver to use for output now is serial.
      * Change this to use other drivers than serial, i.e ethernet
@@ -48,7 +48,7 @@ static inline void sot_BenchmarkTrackDumpSummary(benchmark_track_kernel_entry_t 
 /* Print out logged system call invocations */
 static inline void sot_BenchmarkTrackDumpFullSyscallLog(benchmark_track_kernel_entry_t *logBuffer, size_t logSize)
 {
-    sot_Word index = 0;
+    sot_word_t index = 0;
     FILE *fd = stdout;
 
     /* Get details of each system call invocation */
@@ -78,7 +78,7 @@ static inline void sot_BenchmarkTrackDumpFullSyscallLog(benchmark_track_kernel_e
 /* Print out logged interrupt invocations */
 static inline void sot_BenchmarkTrackDumpFullInterruptLog(benchmark_track_kernel_entry_t *logBuffer, size_t logSize)
 {
-    sot_Word index = 0;
+    sot_word_t index = 0;
     FILE *fd = stdout;
 
     /* Get details of each invocation */

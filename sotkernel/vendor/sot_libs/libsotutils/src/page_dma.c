@@ -36,7 +36,7 @@ static void dma_free(void *cookie, void *addr, size_t size)
     int num_pages = BIT(alloc->ut.size_bits) / PAGE_SIZE_4K;
     for (int i = 0; i < num_pages; i++) {
         cspacepath_t path;
-        sot_CPtr frame = vspace_get_cap(&dma->vspace, addr + i * PAGE_SIZE_4K);
+        sot_cap_t frame = vspace_get_cap(&dma->vspace, addr + i * PAGE_SIZE_4K);
         vspace_unmap_pages(&dma->vspace, addr + i * PAGE_SIZE_4K, 1, PAGE_BITS_4K, NULL);
         vka_cspace_make_path(&dma->vka, frame, &path);
         vka_cnode_delete(&path);
@@ -160,7 +160,7 @@ static void dma_unpin(void *cookie, void *addr, size_t size)
 static void dma_cache_op(void *cookie, void *addr, size_t size, dma_cache_op_t op)
 {
     dma_man_t *dma = cookie;
-    sot_CPtr root = vspace_get_root(&dma->vspace);
+    sot_cap_t root = vspace_get_root(&dma->vspace);
     uintptr_t end = (uintptr_t)addr + size;
     uintptr_t cur = (uintptr_t)addr;
     while (cur < end) {
@@ -170,13 +170,13 @@ static void dma_cache_op(void *cookie, void *addr, size_t size, dma_cache_op_t o
         }
         switch (op) {
         case DMA_CACHE_OP_CLEAN:
-            sot_ARCH_PageDirectory_Clean_Data(root, (sot_Word)cur, (sot_Word)top);
+            sot_ARCH_PageDirectory_Clean_Data(root, (sot_word_t)cur, (sot_word_t)top);
             break;
         case DMA_CACHE_OP_INVALIDATE:
-            sot_ARCH_PageDirectory_Invalidate_Data(root, (sot_Word)cur, (sot_Word)top);
+            sot_ARCH_PageDirectory_Invalidate_Data(root, (sot_word_t)cur, (sot_word_t)top);
             break;
         case DMA_CACHE_OP_CLEAN_INVALIDATE:
-            sot_ARCH_PageDirectory_CleanInvalidate_Data(root, (sot_Word)cur, (sot_Word)top);
+            sot_ARCH_PageDirectory_CleanInvalidate_Data(root, (sot_word_t)cur, (sot_word_t)top);
             break;
         }
         cur = top;

@@ -31,7 +31,7 @@
 #define sot_ARM_PageUpperDirectory sot_ARM_VSpace
 
 /* this was previously defined always, so keep that here for consistency */
-#define sot_ARM_PageGlobalDirectory sot_CPtr
+#define sot_ARM_PageGlobalDirectory sot_cap_t
 
 #else
 

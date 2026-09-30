@@ -31,11 +31,11 @@
  */
 
 int
-serial_server_client_connect(sot_CPtr badged_server_ep_cap,
+serial_server_client_connect(sot_cap_t badged_server_ep_cap,
                              vka_t *client_vka, vspace_t *client_vspace,
                              serial_client_context_t *conn)
 {
-    sot_Error error;
+    sot_err_t error;
     int shmem_n_pages;
     uintptr_t shmem_tmp_vaddr;
     sot_MessageInfo_t tag;

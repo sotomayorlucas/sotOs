@@ -27,7 +27,7 @@ typedef struct {
  * @param notification  An endpoint to use for the lock.
  * @param value         An initial value for the semaphore.
  * @return              0 on success, an error code on failure. */
-static inline int sync_sem_init(sync_sem_t *sem, sot_CPtr ep, int value)
+static inline int sync_sem_init(sync_sem_t *sem, sot_cap_t ep, int value)
 {
     if (sem == NULL) {
         ZF_LOGE("Semaphore passed to sync_sem_init was NULL");

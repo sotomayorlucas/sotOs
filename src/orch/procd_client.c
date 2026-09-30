@@ -56,7 +56,7 @@
  * BOOTSTRAP from bs.procd_listen_ep_slot.  0 until then (orch_procd_spawn
  * short-circuits in that case · the announce becomes a no-op and the
  * legacy orch sotbox_init path remains the source of truth). */
-sot_CPtr g_procd_listen_ep = 0;
+sot_cap_t g_procd_listen_ep = 0;
 
 /* procd PR 10 · BADGED procd listen EP in orch's CSpace (badge =
  * BADGE_ANOMALY_OP_SET_TIER, 0xA009).  Captured at BOOTSTRAP from
@@ -65,7 +65,7 @@ sot_CPtr g_procd_listen_ep = 0;
  * the badged mint failed (procd never came up / root error).  procd's
  * dispatcher rejects OP_SET_TIER calls with the unbadged g_procd_listen_ep
  * cap above, so the two caps are NOT interchangeable. */
-sot_CPtr g_procd_set_tier_ep = 0;
+sot_cap_t g_procd_set_tier_ep = 0;
 
 /* Forward decl · definition appears later in this file.  Needed because
  * orch_procd_spawn() calls orch_procd_set_tier() inside the PR 10 smoke
@@ -115,12 +115,12 @@ int orch_procd_spawn(uint64_t elf_offset, uint32_t elf_size,
     /* PR 6 fix · caller_slot now flows from the caller.  Root-driven
      * SPAWN passes 0 (init); sotShell-nested SPAWN passes 0 too until
      * PR 8 plumbs sotShell's procd slot through (TODO). */
-    sot_SetMR(1, (sot_Word)caller_slot);
-    sot_SetMR(2, (sot_Word)initial_tier);
-    sot_SetMR(3, (sot_Word)(pledge & 0xFFFFFFFFull));
-    sot_SetMR(4, (sot_Word)((pledge >> 32) & 0xFFFFFFFFull));
-    sot_SetMR(5, (sot_Word)comm_lo);
-    sot_SetMR(6, (sot_Word)comm_hi);
+    sot_SetMR(1, (sot_word_t)caller_slot);
+    sot_SetMR(2, (sot_word_t)initial_tier);
+    sot_SetMR(3, (sot_word_t)(pledge & 0xFFFFFFFFull));
+    sot_SetMR(4, (sot_word_t)((pledge >> 32) & 0xFFFFFFFFull));
+    sot_SetMR(5, (sot_word_t)comm_lo);
+    sot_SetMR(6, (sot_word_t)comm_hi);
 
     sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
         sot_MessageInfo_new(0, 0, 0, 7));
@@ -162,7 +162,7 @@ int orch_procd_fork(uint32_t parent_slot,
 {
     if (g_procd_listen_ep == 0) return -1;
     sot_SetMR(0, PROCD_OP_FORK);
-    sot_SetMR(1, (sot_Word)parent_slot);
+    sot_SetMR(1, (sot_word_t)parent_slot);
     sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
         sot_MessageInfo_new(0, 0, 0, 2));
     (void)r;
@@ -179,8 +179,8 @@ int orch_procd_exit(uint32_t caller_slot, int32_t exit_status)
 {
     if (g_procd_listen_ep == 0) return -1;
     sot_SetMR(0, PROCD_OP_EXIT);
-    sot_SetMR(1, (sot_Word)caller_slot);
-    sot_SetMR(2, (sot_Word)exit_status);
+    sot_SetMR(1, (sot_word_t)caller_slot);
+    sot_SetMR(2, (sot_word_t)exit_status);
     sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
         sot_MessageInfo_new(0, 0, 0, 3));
     (void)r;
@@ -196,9 +196,9 @@ int orch_procd_wait(uint32_t caller_slot, int32_t which, int32_t options,
 {
     if (g_procd_listen_ep == 0) return -1;
     sot_SetMR(0, PROCD_OP_WAIT);
-    sot_SetMR(1, (sot_Word)caller_slot);
-    sot_SetMR(2, (sot_Word)which);
-    sot_SetMR(3, (sot_Word)options);
+    sot_SetMR(1, (sot_word_t)caller_slot);
+    sot_SetMR(2, (sot_word_t)which);
+    sot_SetMR(3, (sot_word_t)options);
     sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
         sot_MessageInfo_new(0, 0, 0, 4));
     (void)r;
@@ -218,7 +218,7 @@ int orch_procd_exec(uint32_t caller_slot)
 {
     if (g_procd_listen_ep == 0) return -1;
     sot_SetMR(0, PROCD_OP_EXEC);
-    sot_SetMR(1, (sot_Word)caller_slot);
+    sot_SetMR(1, (sot_word_t)caller_slot);
     sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
         sot_MessageInfo_new(0, 0, 0, 2));
     (void)r;
@@ -252,10 +252,10 @@ int orch_procd_clone_thread(uint32_t caller_slot, uint64_t flags,
 {
     if (g_procd_listen_ep == 0) return -1;
     sot_SetMR(0, PROCD_OP_CLONE);
-    sot_SetMR(1, (sot_Word)caller_slot);
-    sot_SetMR(2, (sot_Word)flags);
-    sot_SetMR(3, (sot_Word)tls);
-    sot_SetMR(4, (sot_Word)child_tid_ptr);
+    sot_SetMR(1, (sot_word_t)caller_slot);
+    sot_SetMR(2, (sot_word_t)flags);
+    sot_SetMR(3, (sot_word_t)tls);
+    sot_SetMR(4, (sot_word_t)child_tid_ptr);
     sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
         sot_MessageInfo_new(0, 0, 0, 5));
     (void)r;
@@ -282,7 +282,7 @@ int orch_procd_clone_thread(uint32_t caller_slot, uint64_t flags,
 int orch_procd_setsid(uint32_t caller_slot, uint32_t *out_sid) {
     if (g_procd_listen_ep == 0) return -1;
     sot_SetMR(0, PROCD_OP_SETSID);
-    sot_SetMR(1, (sot_Word)caller_slot);
+    sot_SetMR(1, (sot_word_t)caller_slot);
     sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
         sot_MessageInfo_new(0, 0, 0, 2));
     (void)r;
@@ -303,9 +303,9 @@ int orch_procd_setpgid(uint32_t caller_slot, uint32_t target_pid,
                         uint32_t new_pgid) {
     if (g_procd_listen_ep == 0) return -1;
     sot_SetMR(0, PROCD_OP_SETPGID);
-    sot_SetMR(1, (sot_Word)caller_slot);
-    sot_SetMR(2, (sot_Word)target_pid);
-    sot_SetMR(3, (sot_Word)new_pgid);
+    sot_SetMR(1, (sot_word_t)caller_slot);
+    sot_SetMR(2, (sot_word_t)target_pid);
+    sot_SetMR(3, (sot_word_t)new_pgid);
     sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
         sot_MessageInfo_new(0, 0, 0, 4));
     (void)r;
@@ -325,8 +325,8 @@ int orch_procd_getpgid(uint32_t caller_slot, uint32_t target_pid,
                         uint32_t *out_pgid) {
     if (g_procd_listen_ep == 0) return -1;
     sot_SetMR(0, PROCD_OP_GETPGID);
-    sot_SetMR(1, (sot_Word)caller_slot);
-    sot_SetMR(2, (sot_Word)target_pid);
+    sot_SetMR(1, (sot_word_t)caller_slot);
+    sot_SetMR(2, (sot_word_t)target_pid);
     sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
         sot_MessageInfo_new(0, 0, 0, 3));
     (void)r;
@@ -349,8 +349,8 @@ int orch_procd_thread_exit(uint32_t caller_slot, uint32_t tid)
 {
     if (g_procd_listen_ep == 0) return -1;
     sot_SetMR(0, PROCD_OP_THREAD_EXIT);
-    sot_SetMR(1, (sot_Word)caller_slot);
-    sot_SetMR(2, (sot_Word)tid);
+    sot_SetMR(1, (sot_word_t)caller_slot);
+    sot_SetMR(2, (sot_word_t)tid);
     sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
         sot_MessageInfo_new(0, 0, 0, 3));
     (void)r;
@@ -383,9 +383,9 @@ int orch_procd_set_robust(uint32_t caller_slot, uint32_t tid,
 {
     if (g_procd_listen_ep == 0) return -1;
     sot_SetMR(0, PROCD_OP_SET_ROBUST);
-    sot_SetMR(1, (sot_Word)caller_slot);
-    sot_SetMR(2, (sot_Word)tid);
-    sot_SetMR(3, (sot_Word)robust_head);
+    sot_SetMR(1, (sot_word_t)caller_slot);
+    sot_SetMR(2, (sot_word_t)tid);
+    sot_SetMR(3, (sot_word_t)robust_head);
     sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
         sot_MessageInfo_new(0, 0, 0, 4));
     (void)r;
@@ -417,8 +417,8 @@ int orch_procd_set_tier(uint32_t target_slot, uint32_t new_tier)
 {
     if (g_procd_set_tier_ep == 0 || target_slot == 0) return -1;
     sot_SetMR(0, PROCD_OP_SET_TIER);
-    sot_SetMR(1, (sot_Word)target_slot);  /* caller_slot · sotbox procd slot */
-    sot_SetMR(2, (sot_Word)new_tier);
+    sot_SetMR(1, (sot_word_t)target_slot);  /* caller_slot · sotbox procd slot */
+    sot_SetMR(2, (sot_word_t)new_tier);
     sot_MessageInfo_t r = sot_Call(g_procd_set_tier_ep,
         sot_MessageInfo_new(0, 0, 0, 3));
     (void)r;
@@ -465,11 +465,11 @@ int orch_procd_set_session(uint32_t target_slot, uint32_t cow_session,
     memcpy(&comm_hi, commbuf + 8, 8);
 
     sot_SetMR(0, PROCD_OP_SET_SESSION);
-    sot_SetMR(1, (sot_Word)target_slot);
-    sot_SetMR(2, (sot_Word)cow_session);
-    sot_SetMR(3, (sot_Word)comm_lo);
-    sot_SetMR(4, (sot_Word)comm_hi);
-    sot_SetMR(5, (sot_Word)comm_present);
+    sot_SetMR(1, (sot_word_t)target_slot);
+    sot_SetMR(2, (sot_word_t)cow_session);
+    sot_SetMR(3, (sot_word_t)comm_lo);
+    sot_SetMR(4, (sot_word_t)comm_hi);
+    sot_SetMR(5, (sot_word_t)comm_present);
 
     sot_MessageInfo_t r = sot_Call(g_procd_listen_ep,
         sot_MessageInfo_new(0, 0, 0, 6));

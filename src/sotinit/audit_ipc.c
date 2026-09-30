@@ -6,10 +6,10 @@
 #include <sotos/audit_ipc.h>
 #include <orch/proto.h>
 
-static sot_CPtr g_audit_ep = 0;
+static sot_cap_t g_audit_ep = 0;
 
 void sotos_audit_set_ep(uintptr_t ep_slot) {
-    g_audit_ep = (sot_CPtr)ep_slot;
+    g_audit_ep = (sot_cap_t)ep_slot;
     printf("[sotinit] audit_ep set · slot=%lu\n", (unsigned long)g_audit_ep);
 }
 

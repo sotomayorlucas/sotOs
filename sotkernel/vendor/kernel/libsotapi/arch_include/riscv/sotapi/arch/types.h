@@ -12,52 +12,52 @@
 #include <sotapi/simple_types.h>
 #include <sotapi/sot_arch/types.h>
 
-typedef sot_CPtr sot_RISCV_Page;
-typedef sot_CPtr sot_RISCV_PageTable;
-typedef sot_CPtr sot_RISCV_ASIDControl;
-typedef sot_CPtr sot_RISCV_ASIDPool;
+typedef sot_cap_t sot_RISCV_Page;
+typedef sot_cap_t sot_RISCV_PageTable;
+typedef sot_cap_t sot_RISCV_ASIDControl;
+typedef sot_cap_t sot_RISCV_ASIDPool;
 
 
 #define sot_EndpointBits     4
 /* User context as used by sot_TCB_ReadRegisters / sot_TCB_WriteRegisters */
 
 typedef struct sot_UserContext_ {
-    sot_Word pc;
-    sot_Word ra;
-    sot_Word sp;
-    sot_Word gp;
+    sot_word_t pc;
+    sot_word_t ra;
+    sot_word_t sp;
+    sot_word_t gp;
 
-    sot_Word s0;
-    sot_Word s1;
-    sot_Word s2;
-    sot_Word s3;
-    sot_Word s4;
-    sot_Word s5;
-    sot_Word s6;
-    sot_Word s7;
-    sot_Word s8;
-    sot_Word s9;
-    sot_Word s10;
-    sot_Word s11;
+    sot_word_t s0;
+    sot_word_t s1;
+    sot_word_t s2;
+    sot_word_t s3;
+    sot_word_t s4;
+    sot_word_t s5;
+    sot_word_t s6;
+    sot_word_t s7;
+    sot_word_t s8;
+    sot_word_t s9;
+    sot_word_t s10;
+    sot_word_t s11;
 
-    sot_Word a0;
-    sot_Word a1;
-    sot_Word a2;
-    sot_Word a3;
-    sot_Word a4;
-    sot_Word a5;
-    sot_Word a6;
-    sot_Word a7;
+    sot_word_t a0;
+    sot_word_t a1;
+    sot_word_t a2;
+    sot_word_t a3;
+    sot_word_t a4;
+    sot_word_t a5;
+    sot_word_t a6;
+    sot_word_t a7;
 
-    sot_Word t0;
-    sot_Word t1;
-    sot_Word t2;
-    sot_Word t3;
-    sot_Word t4;
-    sot_Word t5;
-    sot_Word t6;
+    sot_word_t t0;
+    sot_word_t t1;
+    sot_word_t t2;
+    sot_word_t t3;
+    sot_word_t t4;
+    sot_word_t t5;
+    sot_word_t t6;
 
-    sot_Word tp;
+    sot_word_t tp;
 } sot_UserContext;
 
 typedef enum {

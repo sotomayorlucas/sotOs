@@ -14,11 +14,11 @@
 
 int sotutils_arch_init_context(void *entry_point, void *stack_top, sot_UserContext *context)
 {
-    context->rsp = (sot_Word) stack_top;
+    context->rsp = (sot_word_t) stack_top;
     /* set edx to zero in case we are setting this when spawning a process as
      * edx is the atexit parameter, which we currently do not use */
     context->rdx = 0;
-    context->rip = (sot_Word) entry_point;
+    context->rip = (sot_word_t) entry_point;
     return 0;
 }
 
@@ -38,11 +38,11 @@ int sotutils_arch_init_context_with_args(sotutils_thread_entry_fn entry_point,
      * been pushed onto the stack, which is what the compiler assumes */
     uintptr_t stack_top_after_call = (uintptr_t) stack_top - sizeof(uintptr_t);
     sotutils_arch_init_context(entry_point, (void *)stack_top_after_call, context);
-    context->rdi = (sot_Word) arg0;
-    context->rsi = (sot_Word) arg1;
+    context->rdi = (sot_word_t) arg0;
+    context->rsi = (sot_word_t) arg1;
     /* if we are setting args then we must not be spawning a process, therefore
      * even though rdx was set to zero by sotutils_arch_init_context we can
      * safely put the arg in here */
-    context->rdx = (sot_Word) arg2;
+    context->rdx = (sot_word_t) arg2;
     return 0;
 }

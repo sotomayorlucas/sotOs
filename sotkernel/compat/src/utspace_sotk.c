@@ -12,13 +12,13 @@
 #define SOTK_VSPACE_PAGES 512		/* header, PML4 and the pool of page tables of one address space */
 #endif
 
-#define K(op, a, b, c, d) ((long)sotk_obj4((op), (sot_Word)(a), (sot_Word)(b), (sot_Word)(c), (sot_Word)(d)))
+#define K(op, a, b, c, d) ((long)sotk_obj4((op), (sot_word_t)(a), (sot_word_t)(b), (sot_word_t)(c), (sot_word_t)(d)))
 
-static void dbg_hex(const char *what, sot_Word a, sot_Word b, long c)
+static void dbg_hex(const char *what, sot_word_t a, sot_word_t b, long c)
 {
     char buf[128];
     int n = 0;
-    sot_Word vals[3] = { a, b, (sot_Word)c };
+    sot_word_t vals[3] = { a, b, (sot_word_t)c };
 
     while (*what && n < 60) {
         buf[n++] = *what++;
@@ -32,9 +32,9 @@ static void dbg_hex(const char *what, sot_Word a, sot_Word b, long c)
         }
     }
     buf[n++] = '\n';
-    register sot_Word rax asm("rax") = 1;
-    register sot_Word rdi asm("rdi") = (sot_Word)buf;
-    register sot_Word rsi asm("rsi") = (sot_Word)n;
+    register sot_word_t rax asm("rax") = 1;
+    register sot_word_t rdi asm("rdi") = (sot_word_t)buf;
+    register sot_word_t rsi asm("rsi") = (sot_word_t)n;
 
     asm volatile("syscall" : "+r"(rax) : "r"(rdi), "r"(rsi) : "%rcx", "%r11", "%rdx", "memory");
 }
@@ -52,7 +52,7 @@ int _utspace_sotk_add_uts(struct allocman *alloc, void *utspace, size_t num, con
 
     (void)alloc; (void)size_bits; (void)paddr;
     for (size_t i = 0; i < num; i++) {
-        sot_CPtr c = uts[i].capPtr;
+        sot_cap_t c = uts[i].capPtr;
 
         if (utType == ALLOCMAN_UT_DEV || utType == ALLOCMAN_UT_DEV_MEM) {
             ut->devmem = c;
@@ -72,7 +72,7 @@ int _utspace_sotk_add_uts(struct allocman *alloc, void *utspace, size_t num, con
 }
 
 /* sotKernel object type and size in pages for a seL4 object; 0 = unsupported. */
-static int map_type(sot_Word type, size_t size_bits, sot_Word *sot_type, sot_Word *pages)
+static int map_type(sot_word_t type, size_t size_bits, sot_word_t *sot_type, sot_word_t *pages)
 {
     *pages = 1;
     switch (type) {
@@ -81,10 +81,10 @@ static int map_type(sot_Word type, size_t size_bits, sot_Word *sot_type, sot_Wor
     case sot_NotificationObject: *sot_type = SOT_T_NOTIFICATION; return 1;
     case sot_CapTableObject: {
         /* size_bits is the size in memory in seL4 (16-byte slots); a slot here is 32 bytes */
-        sot_Word radix = size_bits - sot_SlotBits;
+        sot_word_t radix = size_bits - sot_SlotBits;
 
         *sot_type = SOT_T_CNODE;
-        *pages = (((sot_Word)1 << radix) * 32 + 4095) / 4096;
+        *pages = (((sot_word_t)1 << radix) * 32 + 4095) / 4096;
         return 1;
     }
     case sot_X86_4K: *sot_type = SOT_T_FRAME; return 1;
@@ -97,16 +97,16 @@ static int map_type(sot_Word type, size_t size_bits, sot_Word *sot_type, sot_Wor
     }
 }
 
-static sot_CPtr grow(struct allocman *alloc, utspace_sotk_t *ut, sot_Word pages)
+static sot_cap_t grow(struct allocman *alloc, utspace_sotk_t *ut, sot_word_t pages)
 {
     cspacepath_t slot;
-    sot_Word want = pages > SOTK_ARENA_PAGES ? pages : SOTK_ARENA_PAGES;
+    sot_word_t want = pages > SOTK_ARENA_PAGES ? pages : SOTK_ARENA_PAGES;
 
     if (ut->narena == SOTK_UT_MAX || allocman_cspace_alloc(alloc, &slot) != 0) {
         return 0;
     }
     for (unsigned b = 0; b < ut->nbudget; b++) {
-        for (sot_Word n = want; n >= pages; n = n > pages ? (n / 2 > pages ? n / 2 : pages) : 0) {
+        for (sot_word_t n = want; n >= pages; n = n > pages ? (n / 2 > pages ? n / 2 : pages) : 0) {
             if (K(SOT_OBJ_ARENA, ut->budget[b], n, slot.capPtr, 0) > 0) {
                 ut->arena[ut->narena++] = slot.capPtr;
                 return slot.capPtr;
@@ -120,11 +120,11 @@ static sot_CPtr grow(struct allocman *alloc, utspace_sotk_t *ut, sot_Word pages)
     return 0;
 }
 
-sot_Word _utspace_sotk_alloc(struct allocman *alloc, void *utspace, size_t size_bits, sot_Word type,
+sot_word_t _utspace_sotk_alloc(struct allocman *alloc, void *utspace, size_t size_bits, sot_word_t type,
                               const cspacepath_t *slot, uintptr_t paddr, bool canBeDev, int *error)
 {
     utspace_sotk_t *ut = utspace;
-    sot_Word sot_type, pages;
+    sot_word_t sot_type, pages;
 
     (void)canBeDev;
     *error = 1;
@@ -136,7 +136,7 @@ sot_Word _utspace_sotk_alloc(struct allocman *alloc, void *utspace, size_t size_
         return slot->capPtr + 1;
     }
     if (type == sot_UntypedObject) {			/* an untyped of 2^size_bits bytes: an arena of that many pages */
-        sot_Word np = size_bits > 12 ? ((sot_Word)1 << (size_bits - 12)) : 1;
+        sot_word_t np = size_bits > 12 ? ((sot_word_t)1 << (size_bits - 12)) : 1;
 
         for (unsigned b = 0; b < ut->nbudget; b++) {
             if (K(SOT_OBJ_ARENA, ut->budget[b], np, slot->capPtr, 0) > 0) {
@@ -162,8 +162,8 @@ sot_Word _utspace_sotk_alloc(struct allocman *alloc, void *utspace, size_t size_
                 return slot->capPtr + 1;
             }
             if (rc != -SOT_ENOMEM) {
-                dbg_hex("utspace_sotk: retype failed: slot/slottype/rc", slot->capPtr, (sot_Word)K(SOT_OBJ_SLOT_TYPE, slot->capPtr, 0, 0, 0), rc);
-                dbg_hex("   arena/arenatype/narena", ut->arena[a], (sot_Word)K(SOT_OBJ_SLOT_TYPE, ut->arena[a], 0, 0, 0), ut->narena);
+                dbg_hex("utspace_sotk: retype failed: slot/slottype/rc", slot->capPtr, (sot_word_t)K(SOT_OBJ_SLOT_TYPE, slot->capPtr, 0, 0, 0), rc);
+                dbg_hex("   arena/arenatype/narena", ut->arena[a], (sot_word_t)K(SOT_OBJ_SLOT_TYPE, ut->arena[a], 0, 0, 0), ut->narena);
                 return 0;
             }
         }
@@ -174,13 +174,13 @@ sot_Word _utspace_sotk_alloc(struct allocman *alloc, void *utspace, size_t size_
     return 0;
 }
 
-void _utspace_sotk_free(struct allocman *alloc, void *utspace, sot_Word cookie, size_t size_bits)
+void _utspace_sotk_free(struct allocman *alloc, void *utspace, sot_word_t cookie, size_t size_bits)
 {
     /* The object's memory stays in its arena until the arena dies (a process's objects go with the process). */
     (void)alloc; (void)utspace; (void)cookie; (void)size_bits;
 }
 
-uintptr_t _utspace_sotk_paddr(void *utspace, sot_Word cookie, size_t size_bits)
+uintptr_t _utspace_sotk_paddr(void *utspace, sot_word_t cookie, size_t size_bits)
 {
     long rc;
 

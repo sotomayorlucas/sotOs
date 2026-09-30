@@ -82,14 +82,14 @@ int sotplatsupport_init_default_timer_caps(vka_t *vka, vspace_t *vspace, simple_
  * @return             0 on success.
  */
 int sotplatsupport_init_default_timer_ops(vka_t *vka, vspace_t *vspace, simple_t *simple, ps_io_ops_t ops,
-                                           sot_CPtr notification, sot_timer_t *timer);
+                                           sot_cap_t notification, sot_timer_t *timer);
 
 /*
  * Wrapper around sotplatsupport_init_default_timer_ops that generates as much of an
  * io_ops interface as it can from the given vka and vspace
  */
 int sotplatsupport_init_default_timer(vka_t *vka, vspace_t *vspace, simple_t *simple,
-                                       sot_CPtr notification, sot_timer_t *timer);
+                                       sot_cap_t notification, sot_timer_t *timer);
 /*
  * Initialise an sot_timer with irqs from provided timer objects. As per sotplatsupport_init_timer,
  * timer_objects are provided and the user is expected to initialise the ltimer after calling this function
@@ -106,7 +106,7 @@ int sotplatsupport_init_default_timer(vka_t *vka, vspace_t *vspace, simple_t *si
  * @param objects      the timer objects that this timer needs to initialise.
  * @return             0 on success.
  */
-int sotplatsupport_init_timer_irqs(vka_t *vka, simple_t *simple, sot_CPtr ntfn,
+int sotplatsupport_init_timer_irqs(vka_t *vka, simple_t *simple, sot_cap_t ntfn,
                                     sot_timer_t *timer, timer_objects_t *objects);
 
 /*
@@ -115,7 +115,7 @@ int sotplatsupport_init_timer_irqs(vka_t *vka, simple_t *simple, sot_CPtr ntfn,
  * @param timer       initialised timer.
  * @param badge       badge recieved on the notification object this timer was initialised with.
  */
-void sotplatsupport_handle_timer_irq(sot_timer_t *timer, sot_Word badge);
+void sotplatsupport_handle_timer_irq(sot_timer_t *timer, sot_word_t badge);
 
 /*
  * Destroy the timer, freeing any resources allocated during initialisation.
@@ -136,4 +136,4 @@ void sotplatsupport_destroy_timer(sot_timer_t *timer, vka_t *vka);
  *
  * @return         IRQ cap on success, otherwise sot_CapNull on failure.
  */
-sot_CPtr sotplatsupport_timer_objs_get_irq_cap(timer_objects_t *to, int id, irq_type_t type);
+sot_cap_t sotplatsupport_timer_objs_get_irq_cap(timer_objects_t *to, int id, irq_type_t type);

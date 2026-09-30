@@ -22,7 +22,7 @@
 #include <stddef.h>
 #include <platsupport/sync/atomic.h>
 
-static inline int sync_sem_bare_wait(sot_CPtr ep, volatile int *value)
+static inline int sync_sem_bare_wait(sot_cap_t ep, volatile int *value)
 {
 #ifdef CONFIG_DEBUG_BUILD
     /* Check the cap actually is an EP. */
@@ -58,7 +58,7 @@ static inline int sync_sem_bare_wait(sot_CPtr ep, volatile int *value)
     return 0;
 }
 
-static inline int sync_sem_bare_trywait(UNUSED sot_CPtr ep, volatile int *value)
+static inline int sync_sem_bare_trywait(UNUSED sot_cap_t ep, volatile int *value)
 {
     int val = *value;
     while (val > 0) {
@@ -73,7 +73,7 @@ static inline int sync_sem_bare_trywait(UNUSED sot_CPtr ep, volatile int *value)
     return -1;
 }
 
-static inline int sync_sem_bare_post(sot_CPtr ep, volatile int *value)
+static inline int sync_sem_bare_post(sot_cap_t ep, volatile int *value)
 {
 #ifdef CONFIG_DEBUG_BUILD
     /* Check the cap actually is an EP. */

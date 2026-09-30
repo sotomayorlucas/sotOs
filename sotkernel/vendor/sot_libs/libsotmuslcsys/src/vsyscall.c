@@ -52,9 +52,9 @@ static long boot_set_thread_area(va_list ap)
 #else
     char *tcb_string = getenv("boot_tcb_cptr");
     if (tcb_string) {
-        sot_CPtr tcb;
+        sot_cap_t tcb;
         if (sscanf(tcb_string, "%p", (void **)&tcb) == 1) {
-            sot_TCB_SetTLSBase(tcb, (sot_Word)tp);
+            sot_TCB_SetTLSBase(tcb, (sot_word_t)tp);
         }
     }
 #endif

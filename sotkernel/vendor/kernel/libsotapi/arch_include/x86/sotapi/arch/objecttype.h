@@ -25,7 +25,7 @@ typedef enum _object {
 #endif
     sot_ObjectTypeCount
 } sot_ArchObjectType;
-typedef sot_Word object_t;
+typedef sot_word_t object_t;
 
 #ifndef CONFIG_IOMMU
 #define sot_X86_IOPageTableObject 0xffffff

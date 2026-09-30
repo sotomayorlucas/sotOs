@@ -46,7 +46,7 @@ BOOT_CODE v_region_t elf_getMemoryBounds(Elf64_Header_t *elf)
     return elf_reg;
 }
 
-BOOT_CODE void elf_load(Elf64_Header_t *elf, sot_Word offset)
+BOOT_CODE void elf_load(Elf64_Header_t *elf, sot_word_t offset)
 {
     paddr_t     src;
     paddr_t     dst;

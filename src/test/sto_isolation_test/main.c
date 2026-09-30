@@ -18,7 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static uint64_t do_call(sot_CPtr ep, uint64_t op,
+static uint64_t do_call(sot_cap_t ep, uint64_t op,
                         uint64_t arg0, uint64_t arg1)
 {
     sot_MessageInfo_t info = sot_MessageInfo_new(op, 0, 0, 2);
@@ -38,8 +38,8 @@ int main(int argc, char *argv[])
         while (1) sot_Yield();
     }
 
-    sot_CPtr session_a_ep   = (sot_CPtr)strtoul(argv[1], NULL, 10);
-    sot_CPtr session_b_ep = (sot_CPtr)strtoul(argv[2], NULL, 10);
+    sot_cap_t session_a_ep   = (sot_cap_t)strtoul(argv[1], NULL, 10);
+    sot_cap_t session_b_ep = (sot_cap_t)strtoul(argv[2], NULL, 10);
 
     uint64_t tx = do_call(session_a_ep, STO_OP_BEGIN, 0, 0);
     printf("[sto-isolation] victim has tx_id=%lu\n", (unsigned long)tx);

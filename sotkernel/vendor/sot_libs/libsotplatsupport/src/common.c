@@ -52,8 +52,8 @@ static simple_t _simple_mem;
 static vka_t _vka_mem;
 
 /* Hacky constants / data structures for a failsafe mapping */
-#define DITE_HEADER_START ((sot_Word)__executable_start - 0x1000)
-static sot_CPtr device_cap = 0;
+#define DITE_HEADER_START ((sot_word_t)__executable_start - 0x1000)
+static sot_cap_t device_cap = 0;
 extern char __executable_start[];
 
 #if !(defined(CONFIG_LIB_SOT_PLAT_SUPPORT_USE_SOT_DEBUG_PUTCHAR) && defined(CONFIG_DEBUG_BUILD))
@@ -71,9 +71,9 @@ static ps_io_ops_t io_ops = {
 
 /* completely hacky way of getting a virtual address. This is used a last ditch attempt to
  * get serial device going so we can print out an error */
-static sot_Word platsupport_alloc_device_vaddr(sot_Word bits)
+static sot_word_t platsupport_alloc_device_vaddr(sot_word_t bits)
 {
-    sot_Word va;
+    sot_word_t va;
 
     va = DITE_HEADER_START - (BIT(bits));
 
@@ -88,7 +88,7 @@ static void *__map_device_page_failsafe(void *cookie UNUSED, uintptr_t paddr, si
 {
     int bits = CTZ(size);
     int error;
-    sot_Word vaddr = 0;
+    sot_word_t vaddr = 0;
     vka_object_t dest;
 
     if (device_cap != 0) {

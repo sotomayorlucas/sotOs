@@ -212,7 +212,7 @@ typedef enum {
 #define sot_VCPUBits       12
 
 /* word size */
-#define sot_WordBits (sizeof(sot_Word) * 8)
+#define sot_WordBits (sizeof(sot_word_t) * 8)
 
 /* Untyped size limits */
 #define sot_MinUntypedBits 4

@@ -146,9 +146,9 @@ static int s4_map_run(void *user, uint64_t vaddr, uint64_t n_pages, int prot)
          * quedaria ejecutable y daVE repetiria el agujero que lucAs tuvo
          * durante todo el puerto. */
         if (!(prot & DAVE_PROT_EXEC)) {
-            sot_CPtr fr = vspace_get_cap(m->client, pv);
+            sot_cap_t fr = vspace_get_cap(m->client, pv);
             if (fr != sot_CapNull)
-                (void)sot_X86_Page_Map(fr, m->client_vroot, (sot_Word)(uintptr_t)pv,
+                (void)sot_X86_Page_Map(fr, m->client_vroot, (sot_word_t)(uintptr_t)pv,
                                         rights_of(prot), attrs_of(prot));
         }
     }
@@ -179,7 +179,7 @@ static int s4_copy_in(void *user, uint64_t vaddr, const void *src, uint64_t n)
         if (take > n - done) take = n - done;
 
         void *pv = (void *)(uintptr_t)(at - off);
-        sot_CPtr fr = vspace_get_cap(m->client, pv);
+        sot_cap_t fr = vspace_get_cap(m->client, pv);
         if (fr == sot_CapNull) {
             printf("[dave] copy_in · sin frame en 0x%lx\n",
                    (unsigned long)(uintptr_t)pv);
@@ -308,10 +308,10 @@ static int s4_sec_map(void *user, uint64_t id, uint64_t off, uint64_t base,
     /* UNA COPIA DEL CAP POR MAPEO · seL4 no deja mapear el mismo frame cap en
      * dos sitios, y por eso mismo la copia es lo que hace que los dos sitios
      * sean el mismo frame. */
-    sot_CPtr caps[DAVE_SEC_MAX_PAGES];
+    sot_cap_t caps[DAVE_SEC_MAX_PAGES];
     uint32_t made = 0;
     for (; made < n_pages; ++made) {
-        sot_CPtr slot = 0;
+        sot_cap_t slot = 0;
         if (vka_cspace_alloc(m->vka, &slot) != 0) break;
         cspacepath_t dst, src;
         vka_cspace_make_path(m->vka, slot, &dst);
@@ -364,7 +364,7 @@ static int s4_sec_map(void *user, uint64_t id, uint64_t off, uint64_t base,
         for (uint64_t i = 0; i < n_pages; ++i) {
             void *pv = (void *)(uintptr_t)(base + i * DAVE_PAGE_SIZE);
             (void)sot_X86_Page_Map(caps[i], m->client_vroot,
-                                    (sot_Word)(uintptr_t)pv,
+                                    (sot_word_t)(uintptr_t)pv,
                                     rights_of(prot), attrs_of(prot));
         }
     }

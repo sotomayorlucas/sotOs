@@ -121,7 +121,7 @@ sot_Reply(sot_MessageInfo_t info)
 	    (unsigned long long)info.length);
 }
 
-sot_CPtr
+sot_cap_t
 orch_get_fault_ep(void)
 {
 	return 123;
@@ -132,7 +132,7 @@ sotbox_alive_count(void)
 	return live_count;
 }
 void
-orch_fault_loop(sot_CPtr ep)
+orch_fault_loop(sot_cap_t ep)
 {
 	assert(ep == 123);
 	printf("loop enter live=%d\n", live_count);

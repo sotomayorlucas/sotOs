@@ -41,8 +41,8 @@
  * @param dest The index within the CNode to put the cap
  * @param depth of index
  */
-typedef sot_Error(*arch_simple_get_IOPort_cap_fn)(void *data, uint16_t start_port, uint16_t end_port, sot_Word root,
-                                                   sot_Word dest, sot_Word depth);
+typedef sot_err_t(*arch_simple_get_IOPort_cap_fn)(void *data, uint16_t start_port, uint16_t end_port, sot_word_t root,
+                                                   sot_word_t dest, sot_word_t depth);
 
 /**
  * Request a cap to a specific MSI IRQ number on the system
@@ -53,15 +53,15 @@ typedef sot_Error(*arch_simple_get_IOPort_cap_fn)(void *data, uint16_t start_por
  * @param the index within the CNode to put cap
  * @param Depth of index
  */
-typedef sot_Error(*arch_simple_get_msi_fn)(void *data, sot_CNode root, sot_Word index,
-                                            uint8_t depth, sot_Word pci_bus, sot_Word pci_dev,
-                                            sot_Word pci_func, sot_Word handle,
-                                            sot_Word vector);
+typedef sot_err_t(*arch_simple_get_msi_fn)(void *data, sot_CNode root, sot_word_t index,
+                                            uint8_t depth, sot_word_t pci_bus, sot_word_t pci_dev,
+                                            sot_word_t pci_func, sot_word_t handle,
+                                            sot_word_t vector);
 
-typedef sot_Error(*arch_simple_get_ioapic_fn)(void *data, sot_CNode root, sot_Word index,
-                                               uint8_t depth, sot_Word ioapic, sot_Word pin,
-                                               sot_Word level, sot_Word polarity,
-                                               sot_Word vector);
+typedef sot_err_t(*arch_simple_get_ioapic_fn)(void *data, sot_CNode root, sot_word_t index,
+                                               uint8_t depth, sot_word_t ioapic, sot_word_t pin,
+                                               sot_word_t level, sot_word_t polarity,
+                                               sot_word_t vector);
 
 /**
  * Request a cap to a specific IRQ number on the system
@@ -72,7 +72,7 @@ typedef sot_Error(*arch_simple_get_ioapic_fn)(void *data, sot_CNode root, sot_Wo
  * @param the index within the CNode to put cap
  * @param Depth of index
  */
-typedef sot_Error(*arch_simple_get_IRQ_handler_fn)(void *data, int irq, sot_CNode cnode, sot_Word index,
+typedef sot_err_t(*arch_simple_get_IRQ_handler_fn)(void *data, int irq, sot_CNode cnode, sot_word_t index,
                                                     uint8_t depth);
 
 #ifdef CONFIG_IOMMU
@@ -85,7 +85,7 @@ typedef sot_Error(*arch_simple_get_IRQ_handler_fn)(void *data, int irq, sot_CNod
  * @param path Path to where to put this cap
  *
 */
-typedef sot_Error(*arch_simple_get_iospace_fn)(void *data, uint16_t domainID, uint16_t deviceID,
+typedef sot_err_t(*arch_simple_get_iospace_fn)(void *data, uint16_t domainID, uint16_t deviceID,
                                                 cspacepath_t *path);
 
 #endif
@@ -101,8 +101,8 @@ typedef struct arch_simple {
     arch_simple_get_ioapic_fn ioapic;
 } arch_simple_t;
 
-static inline sot_Error arch_simple_get_IOPort_cap(arch_simple_t *arch_simple, uint16_t start_port, uint16_t end_port,
-                                                    sot_Word root, sot_Word dest, sot_Word depth)
+static inline sot_err_t arch_simple_get_IOPort_cap(arch_simple_t *arch_simple, uint16_t start_port, uint16_t end_port,
+                                                    sot_word_t root, sot_word_t dest, sot_word_t depth)
 {
     if (!arch_simple) {
         ZF_LOGE("Arch-simple is NULL");
@@ -117,9 +117,9 @@ static inline sot_Error arch_simple_get_IOPort_cap(arch_simple_t *arch_simple, u
     return arch_simple->IOPort_cap(arch_simple->data, start_port, end_port, root, dest, depth);
 }
 
-static inline sot_Error arch_simple_get_msi(arch_simple_t *arch_simple, cspacepath_t path, sot_Word pci_bus,
-                                             sot_Word pci_dev, sot_Word pci_func, sot_Word handle,
-                                             sot_Word vector)
+static inline sot_err_t arch_simple_get_msi(arch_simple_t *arch_simple, cspacepath_t path, sot_word_t pci_bus,
+                                             sot_word_t pci_dev, sot_word_t pci_func, sot_word_t handle,
+                                             sot_word_t vector)
 {
     if (!arch_simple) {
         ZF_LOGE("Arch-simple is NULL");
@@ -134,9 +134,9 @@ static inline sot_Error arch_simple_get_msi(arch_simple_t *arch_simple, cspacepa
                             pci_dev, pci_func, handle, vector);
 }
 
-static inline sot_Error arch_simple_get_ioapic(arch_simple_t *arch_simple, cspacepath_t path, sot_Word ioapic,
-                                                sot_Word pin, sot_Word level, sot_Word polarity,
-                                                sot_Word vector)
+static inline sot_err_t arch_simple_get_ioapic(arch_simple_t *arch_simple, cspacepath_t path, sot_word_t ioapic,
+                                                sot_word_t pin, sot_word_t level, sot_word_t polarity,
+                                                sot_word_t vector)
 {
     if (!arch_simple) {
         ZF_LOGE("Arch-simple is NULL");
@@ -152,7 +152,7 @@ static inline sot_Error arch_simple_get_ioapic(arch_simple_t *arch_simple, cspac
 }
 
 #ifdef CONFIG_IOMMU
-static inline sot_CPtr arch_simple_get_iospace(arch_simple_t *arch_simple, uint16_t domainID, uint16_t deviceID,
+static inline sot_cap_t arch_simple_get_iospace(arch_simple_t *arch_simple, uint16_t domainID, uint16_t deviceID,
                                                 cspacepath_t *path)
 {
     if (!arch_simple) {

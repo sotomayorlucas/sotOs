@@ -20,7 +20,7 @@
 #define IRQ_SERVER_MESSAGE_LENGTH 2
 
 typedef struct irq_server_node {
-    sot_CPtr ntfn;
+    sot_cap_t ntfn;
     size_t max_irqs_bound;
     size_t num_irqs_bound;
 } irq_server_node_t;
@@ -31,8 +31,8 @@ typedef struct irq_server_thread irq_server_thread_t;
 struct irq_server_thread {
     thread_id_t thread_id;
     irq_server_node_t *node;
-    sot_CPtr delivery_ep;
-    sot_Word label;
+    sot_cap_t delivery_ep;
+    sot_word_t label;
     sotutils_thread_t thread;
     /* Linked list chain of threads */
     irq_server_thread_t *next;
@@ -40,16 +40,16 @@ struct irq_server_thread {
 
 /* This is forward-declared in the header file, hence no typedef */
 struct irq_server {
-    sot_CPtr delivery_ep;
-    sot_Word label;
+    sot_cap_t delivery_ep;
+    sot_word_t label;
     vka_object_t reply;
     irq_server_thread_t *server_threads;
     size_t num_irqs;
     size_t max_irqs;
 
     /* New thread parameters */
-    sot_Word priority;
-    sot_CPtr cspace;
+    sot_word_t priority;
+    sot_cap_t cspace;
 
     /* Allocation interfaces */
     vka_t *vka;
@@ -61,7 +61,7 @@ struct irq_server {
 
 /* Executes the registered callback for incoming IRQs */
 static void irq_server_node_handle_irq(irq_server_thread_t *thread_info,
-                                       ps_irq_ops_t *irq_ops, sot_Word badge)
+                                       ps_irq_ops_t *irq_ops, sot_word_t badge)
 {
     ntfn_id_t target_ntfn = thread_info->thread_id;
     int error = sotplatsupport_irq_handle(irq_ops, target_ntfn, badge);
@@ -101,7 +101,7 @@ static irq_id_t irq_server_node_register_irq(irq_server_node_t *node, ps_irq_t i
 }
 
 /* Creates a new IRQ server node */
-static irq_server_node_t *irq_server_node_new(sot_CPtr ntfn, size_t max_irqs_bound,
+static irq_server_node_t *irq_server_node_new(sot_cap_t ntfn, size_t max_irqs_bound,
                                               ps_malloc_ops_t *malloc_ops)
 {
     irq_server_node_t *new_node = NULL;
@@ -118,10 +118,10 @@ static irq_server_node_t *irq_server_node_new(sot_CPtr ntfn, size_t max_irqs_bou
  * registered, call the appropriate handler function directly (must be thread safe) */
 static void _irq_thread_entry(irq_server_thread_t *my_thread_info, ps_irq_ops_t *irq_ops)
 {
-    sot_CPtr ep;
-    sot_CPtr ntfn;
+    sot_cap_t ep;
+    sot_cap_t ntfn;
     uintptr_t thread_info_ptr;
-    sot_Word label;
+    sot_word_t label;
 
     ep = my_thread_info->delivery_ep;
     ntfn = my_thread_info->node->ntfn;
@@ -130,7 +130,7 @@ static void _irq_thread_entry(irq_server_thread_t *my_thread_info, ps_irq_ops_t 
     ZF_LOGD("thread started. Waiting on endpoint %lu\n", ntfn);
 
     while (1) {
-        sot_Word badge = 0;
+        sot_word_t badge = 0;
         sot_Wait(ntfn, &badge);
         if (ep != sot_CapNull) {
             /* Synchronous endpoint registered. Send IPC */
@@ -145,8 +145,8 @@ static void _irq_thread_entry(irq_server_thread_t *my_thread_info, ps_irq_ops_t 
     }
 }
 
-thread_id_t irq_server_thread_new(irq_server_t *irq_server, sot_CPtr provided_ntfn,
-                                  sot_Word usable_mask, thread_id_t id_hint)
+thread_id_t irq_server_thread_new(irq_server_t *irq_server, sot_cap_t provided_ntfn,
+                                  sot_word_t usable_mask, thread_id_t id_hint)
 {
     bool thread_created = false;
     int error;
@@ -156,8 +156,8 @@ thread_id_t irq_server_thread_new(irq_server_t *irq_server, sot_CPtr provided_nt
     irq_server_node_t *new_node = NULL;
 
     /* Check if the user provided a notification, if not, then allocate one */
-    sot_CPtr ntfn_to_use = sot_CapNull;
-    sot_Word mask_to_use = 0;
+    sot_cap_t ntfn_to_use = sot_CapNull;
+    sot_word_t mask_to_use = 0;
     vka_object_t ntfn_obj = {0};
     if (provided_ntfn != sot_CapNull) {
         ntfn_to_use = provided_ntfn;
@@ -273,11 +273,11 @@ fail:
 
 void irq_server_handle_irq_ipc(irq_server_t *irq_server, sot_MessageInfo_t msginfo)
 {
-    sot_Word badge = 0;
+    sot_word_t badge = 0;
     uintptr_t thread_info_ptr = 0;
 
-    sot_Word label = sot_MessageInfo_get_label(msginfo);
-    sot_Word length = sot_MessageInfo_get_length(msginfo);
+    sot_word_t label = sot_MessageInfo_get_label(msginfo);
+    sot_word_t length = sot_MessageInfo_get_length(msginfo);
 
     if (label == irq_server->label && length == IRQ_SERVER_MESSAGE_LENGTH) {
         badge = sot_GetMR(0);
@@ -319,8 +319,8 @@ irq_id_t irq_server_register_irq(irq_server_t *irq_server, ps_irq_t irq,
     return -ENOENT;
 }
 
-irq_server_t *irq_server_new(vspace_t *vspace, vka_t *vka, sot_Word priority,
-                             simple_t *simple, sot_CPtr cspace, sot_CPtr delivery_ep, sot_Word label,
+irq_server_t *irq_server_new(vspace_t *vspace, vka_t *vka, sot_word_t priority,
+                             simple_t *simple, sot_cap_t cspace, sot_cap_t delivery_ep, sot_word_t label,
                              size_t num_irqs, ps_malloc_ops_t *malloc_ops)
 {
     if (num_irqs < 0) {
@@ -374,10 +374,10 @@ irq_server_t *irq_server_new(vspace_t *vspace, vka_t *vka, sot_Word priority,
     return new;
 }
 
-sot_MessageInfo_t irq_server_wait_for_irq(irq_server_t *irq_server, sot_Word *ret_badge)
+sot_MessageInfo_t irq_server_wait_for_irq(irq_server_t *irq_server, sot_word_t *ret_badge)
 {
     sot_MessageInfo_t msginfo = {0};
-    sot_Word badge = 0;
+    sot_word_t badge = 0;
 
     if (irq_server->delivery_ep == sot_CapNull) {
         ZF_LOGE("No endpoint was registered with the IRQ server");

@@ -31,7 +31,7 @@ typedef struct {
     int one_level_cspace_size_bits;
     /* if not by what CPtr can the initial thread of the process
      * invoke its own TCB (optional) */
-    sot_CPtr dest_cspace_tcb_cptr;
+    sot_cap_t dest_cspace_tcb_cptr;
 
     /* otherwise what is the root cnode ?*/
     /* Note if you use a custom cspace then
@@ -56,17 +56,17 @@ typedef struct {
     /* scheduling params */
     sched_params_t sched_params;
 
-    sot_CPtr asid_pool;
+    sot_cap_t asid_pool;
 } sotutils_process_config_t;
 
 static inline sotutils_process_config_t process_config_asid_pool(sotutils_process_config_t config,
-                                                                  sot_CPtr asid_pool)
+                                                                  sot_cap_t asid_pool)
 {
     config.asid_pool = asid_pool;
     return config;
 }
 
-static inline sotutils_process_config_t process_config_auth(sotutils_process_config_t config, sot_CPtr auth)
+static inline sotutils_process_config_t process_config_auth(sotutils_process_config_t config, sot_cap_t auth)
 {
     config.sched_params.auth = auth;
     return config;
@@ -157,14 +157,14 @@ static inline sotutils_process_config_t process_config_fault_endpoint(sotutils_p
 }
 
 static inline sotutils_process_config_t process_config_fault_cptr(sotutils_process_config_t config,
-                                                                   sot_CPtr fault_cptr)
+                                                                   sot_cap_t fault_cptr)
 {
     config.fault_endpoint.cptr = fault_cptr;
     config.create_fault_endpoint = false;
     return config;
 }
 
-static inline sotutils_process_config_t process_config_default(const char *image_name, sot_CPtr asid_pool)
+static inline sotutils_process_config_t process_config_default(const char *image_name, sot_cap_t asid_pool)
 {
     sotutils_process_config_t config = {0};
     config = process_config_asid_pool(config, asid_pool);

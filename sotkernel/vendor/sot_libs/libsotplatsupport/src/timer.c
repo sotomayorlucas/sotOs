@@ -41,7 +41,7 @@ void sotplatsupport_destroy_timer(sot_timer_t *timer, vka_t *vka)
     }
 }
 
-void sotplatsupport_handle_timer_irq(sot_timer_t *timer, sot_Word badge)
+void sotplatsupport_handle_timer_irq(sot_timer_t *timer, sot_word_t badge)
 {
     assert(timer->to.nirqs < MAX_IRQS);
     /* check which bits are set to find which irq to handle */
@@ -61,7 +61,7 @@ void sotplatsupport_handle_timer_irq(sot_timer_t *timer, sot_Word badge)
     }
 }
 
-static int setup_irq(vka_t *vka, sotps_irq_t *irq, sot_Word badge, sot_CPtr ntfn)
+static int setup_irq(vka_t *vka, sotps_irq_t *irq, sot_word_t badge, sot_cap_t ntfn)
 {
     int error = vka_cspace_alloc_path(vka, &irq->badged_ntfn_path);
     cspacepath_t path;
@@ -113,7 +113,7 @@ static inline size_t get_nirqs(ltimer_t *ltimer)
     return nirqs;
 }
 
-static int init_timer_internal(vka_t *vka, simple_t *simple, sot_CPtr ntfn,
+static int init_timer_internal(vka_t *vka, simple_t *simple, sot_cap_t ntfn,
                                sot_timer_t *timer, size_t nirqs)
 {
 
@@ -139,7 +139,7 @@ static int init_timer_internal(vka_t *vka, simple_t *simple, sot_CPtr ntfn,
 }
 
 int sotplatsupport_init_default_timer_ops(vka_t *vka, UNUSED vspace_t *vspace, simple_t *simple,
-                                           ps_io_ops_t ops, sot_CPtr ntfn, sot_timer_t *timer)
+                                           ps_io_ops_t ops, sot_cap_t ntfn, sot_timer_t *timer)
 {
     int error;
     if (timer == NULL) {
@@ -171,7 +171,7 @@ int sotplatsupport_init_default_timer_ops(vka_t *vka, UNUSED vspace_t *vspace, s
 }
 
 int sotplatsupport_init_default_timer(vka_t *vka, vspace_t *vspace, simple_t *simple,
-                                       sot_CPtr ntfn, sot_timer_t *timer)
+                                       sot_cap_t ntfn, sot_timer_t *timer)
 {
     int error;
 
@@ -188,7 +188,7 @@ int sotplatsupport_init_default_timer(vka_t *vka, vspace_t *vspace, simple_t *si
 }
 
 int sotplatsupport_init_timer_irqs(vka_t *vka, simple_t *simple,
-                                    sot_CPtr ntfn, sot_timer_t *timer, timer_objects_t *to)
+                                    sot_cap_t ntfn, sot_timer_t *timer, timer_objects_t *to)
 {
     if (timer == NULL) {
         return EINVAL;
@@ -263,7 +263,7 @@ int sotplatsupport_init_default_timer_caps(vka_t *vka, vspace_t *vspace, simple_
     return error;
 }
 
-sot_CPtr sotplatsupport_timer_objs_get_irq_cap(timer_objects_t *to, int id, irq_type_t type)
+sot_cap_t sotplatsupport_timer_objs_get_irq_cap(timer_objects_t *to, int id, irq_type_t type)
 {
     for (size_t i = 0; i < to->nirqs; i++) {
         if (to->irqs[i].irq.type == type) {

@@ -40,7 +40,7 @@
 
 /* Convert from size of an untyped object in bytes, to the size as acceptable to a call to
  * untyped retype */
-static inline size_t get_sot_object_size(sot_Word type, size_t size_bits) {
+static inline size_t get_sot_object_size(sot_word_t type, size_t size_bits) {
     if (type == sot_CapTableObject) {
         return size_bits - sot_SlotBits;
     } else {
@@ -53,10 +53,10 @@ struct allocman;
 typedef struct utspace_interface {
     /* size_bits is always the size in memory of allocated object. This differs to the untypedretype
        semantics of size_bits when cnodes are involved */
-    sot_Word (*alloc)(struct allocman *alloc, void *utspace, size_t size_bits, sot_Word object_type, const cspacepath_t *slot, uintptr_t paddr, bool canBeDevice, int *error);
-    void (*free)(struct allocman *alloc, void *utspace, sot_Word cookie, size_t size_bits);
+    sot_word_t (*alloc)(struct allocman *alloc, void *utspace, size_t size_bits, sot_word_t object_type, const cspacepath_t *slot, uintptr_t paddr, bool canBeDevice, int *error);
+    void (*free)(struct allocman *alloc, void *utspace, sot_word_t cookie, size_t size_bits);
     int (*add_uts)(struct allocman *alloc, void *utspace, size_t num, const cspacepath_t *uts, size_t *size_bits, uintptr_t *paddr, int utType);
-    uintptr_t (*paddr)(void *utspace, sot_Word cookie, size_t size_bits);
+    uintptr_t (*paddr)(void *utspace, sot_word_t cookie, size_t size_bits);
     struct allocman_properties properties;
     void *utspace;
 }utspace_interface_t;

@@ -592,7 +592,7 @@ operations.
   - Unified definitions in `simple_types.h` in libsotapi.
   - Added `printf` format specifier `PRI_sot_word` for printing word types.
   - Unified seL4 type definitions.
-* Added specific `printf` formatting for sot_Word.
+* Added specific `printf` formatting for sot_word_t.
 * Changed some variables to use `BOOT_BSS` instead of `BOOT_DATA` to save space in the ELF file.
 * Replaced the `capDL()` function with a generic `debug_capDL` function that is intended to be implemented by all
   architectures.
@@ -1101,7 +1101,7 @@ For more information see <https://docs.sotapi.systems/Developing/Building>.
    problem.
 * sot_TCB_Configure no longer takes prio, mcp as an argument. Instead these fields must be set separately
   with sot_TCB_SetPriority and sot_TCB_SetMCPriority.
-* sot_TCB_SetPriority and sot_TCB_SetMCPriority now take sot_Word instead of sot_Uint8.
+* sot_TCB_SetPriority and sot_TCB_SetMCPriority now take sot_word_t instead of sot_Uint8.
   - sot_MaxPrio remains at 255.
 * sot_TCB_SetSchedParams is a new method where MCP and priority can be set in the same sytsem call.
 * Size of the TCB object is increased for some build configurations
@@ -1133,7 +1133,7 @@ For more information see <https://docs.sotapi.systems/Developing/Building>.
 
 ### Upgrade notes
 
-* sot_CapData_t should be replaced with just sot_Word. Construction of badges should just be `x` instead of
+* sot_CapData_t should be replaced with just sot_word_t. Construction of badges should just be `x` instead of
   `sot_CapData_Badge_new(x)` and guards should be `sot_CNode_CapData_new(x, y)` instead of
   `sot_CapData_Guard_new(x, y)`
 * Code that relied on non-blocking IPC to switch between threads of the same priority may break.
@@ -1149,7 +1149,7 @@ For more information see <https://docs.sotapi.systems/Developing/Building>.
 * aarch64: Use tpidrro_el0 for IPC buffer instead of tpidr_el0
 * More seL4 manual documentation added for aarch64 object invocations
 * Default NUM_DOMAINS set to 16 for x86-64 standalone builds
-* libsotapi: Return sot_Error in invocation stubs in 8fb06eecff9 ''' This is a source code level breaking change '''
+* libsotapi: Return sot_err_t in invocation stubs in 8fb06eecff9 ''' This is a source code level breaking change '''
 * Add a CMake based build system
 * x86: Increase TCB size for debug builds
 * libsotapi: x86: Remove nested struct declarations ''' This is a source code level breaking change '''
@@ -1158,7 +1158,7 @@ For more information see <https://docs.sotapi.systems/Developing/Building>.
 ### Upgrade notes
 
 * This release is not source compatible with previous releases.
-* seL4 invocations that previously returned long now return sot_Error which is an enum. Our libraries have already been
+* seL4 invocations that previously returned long now return sot_err_t which is an enum. Our libraries have already been
   updated to reflect this change, but in other places where seL4 invocations are used directly, the return types will
   need to be updated to reflect this change.
 * On x86 some structs in the Bootinfo have been rearranged. This only affects sot_VBEModeInfoBlock_t which is used if

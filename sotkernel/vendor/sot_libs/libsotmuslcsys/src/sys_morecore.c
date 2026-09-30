@@ -273,7 +273,7 @@ static long sys_mremap_dynamic(va_list ap)
 
     /* first find all the old caps */
     int num_pages = old_size >> sot_PageBits;
-    sot_CPtr caps[num_pages];
+    sot_cap_t caps[num_pages];
     uintptr_t cookies[num_pages];
     int i;
     for (i = 0; i < num_pages; i++) {

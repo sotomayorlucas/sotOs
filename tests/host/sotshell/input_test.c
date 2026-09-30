@@ -10,7 +10,7 @@
 #include "readline.h"
 #include "history.h"
 
-static sot_Word mrs[512];
+static sot_word_t mrs[512];
 static unsigned calls, yields, consumed, input_length;
 static unsigned char input[8192];
 static int fixture;
@@ -26,7 +26,7 @@ hex(const char *s)
 		printf("%02x", (unsigned char)*s);
 }
 
-sot_Word
+sot_word_t
 sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 512);
@@ -34,7 +34,7 @@ sot_GetMR(int i)
 }
 
 void
-sot_SetMR(int i, sot_Word v)
+sot_SetMR(int i, sot_word_t v)
 {
 	assert(i >= 0 && i < 512);
 	mrs[i] = v;
@@ -47,12 +47,12 @@ sot_Yield(void)
 }
 
 sot_MessageInfo_t
-sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
+sot_Call(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(ep == 54 || ep == 0);
 	assert(info.label == ORCH_OP_SOTFS_LS);
 	assert(
-	    info.length == sizeof(orch_sotfs_path_req_t) / sizeof(sot_Word));
+	    info.length == sizeof(orch_sotfs_path_req_t) / sizeof(sot_word_t));
 	orch_sotfs_path_req_t req;
 	memcpy(&req, mrs, sizeof(req));
 	assert(memchr(req.path, 0, sizeof(req.path)));
@@ -86,7 +86,7 @@ sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
 	if (fixture == 3)
 		memset(&reply, 0xff, sizeof(reply));
 	memcpy(mrs, &reply, sizeof(reply));
-	size_t words = sizeof(reply) / sizeof(sot_Word);
+	size_t words = sizeof(reply) / sizeof(sot_word_t);
 	return sot_MessageInfo_new(37,
 	    0,
 	    0,

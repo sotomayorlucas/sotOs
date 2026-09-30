@@ -160,7 +160,7 @@ def generate_marshal_expressions(params, num_mrs, structs, wordsize):
             expr = rust_expression(param.type, param.name)
             expr = "(%s & %#x)" % (expr, (1 << num_bits) - 1)
             if target_offset:
-                expr = "(%s as sot_Word).wrapping_shl(%d)" % (expr, target_offset)
+                expr = "(%s as sot_word_t).wrapping_shl(%d)" % (expr, target_offset)
             word_array[target_word].append(expr)
             return
 
@@ -181,7 +181,7 @@ def generate_marshal_expressions(params, num_mrs, structs, wordsize):
         generate_param_code(param, first_bit, num_bits, words, wordsize)
 
     # Return list of expressions.
-    return [" | ".join(map(lambda x: "(" + translate_expr(x) + " as sot_Word)", x))
+    return [" | ".join(map(lambda x: "(" + translate_expr(x) + " as sot_word_t)", x))
             for x in words if len(x) > 0]
 
 
@@ -316,11 +316,11 @@ def generate_stub(arch, wordsize, interface_name, method_name, method_id, input_
     #
     if returning_struct:
         result.append("\tlet mut result: %s = ::core::mem::zeroed();" % return_type)
-    result.append("\tlet tag = sot_MessageInfo::new(InvocationLabel::%s as sot_Word, 0, %d, %d);" % (
+    result.append("\tlet tag = sot_MessageInfo::new(InvocationLabel::%s as sot_word_t, 0, %d, %d);" % (
         method_id, len(cap_expressions), len(input_expressions)))
 
     for i in range(num_mrs):
-        result.append("\tlet mut mr%d: sot_Word = 0;" % i)
+        result.append("\tlet mut mr%d: sot_word_t = 0;" % i)
     result.append("")
 
     #
@@ -339,7 +339,7 @@ def generate_stub(arch, wordsize, interface_name, method_name, method_id, input_
     # Copy in the inputs.
     #
     #   /* Marshal input parameters. */
-    #   mr0 = (start_offset as sot_Word) as sot_Word;
+    #   mr0 = (start_offset as sot_word_t) as sot_word_t;
     #   ...
     #   sot_SetMR(i, v);
     #   ...
@@ -349,9 +349,9 @@ def generate_stub(arch, wordsize, interface_name, method_name, method_id, input_
         # Initialise in-register parameters
         for i in range(num_mrs):
             if i < len(input_expressions):
-                result.append("\tmr%d = %s as sot_Word;" % (i, input_expressions[i]))
+                result.append("\tmr%d = %s as sot_word_t;" % (i, input_expressions[i]))
             else:
-                result.append("\tmr%d = 0 as sot_Word;" % i)
+                result.append("\tmr%d = 0 as sot_word_t;" % i)
         # Initialise buffered parameters
         for i in range(num_mrs, len(input_expressions)):
             expression = translate_expr(input_expressions[i])
@@ -377,12 +377,12 @@ def generate_stub(arch, wordsize, interface_name, method_name, method_id, input_
     if returning_struct:
         result.append("\tresult.error = output_tag.get_label() as _;")
     else:
-        result.append("\tlet error: sot_Error = output_tag.get_label().into();")
+        result.append("\tlet error: sot_err_t = output_tag.get_label().into();")
     result.append("")
 
     if not use_only_ipc_buffer:
         result.append("\t/* Unmarshal registers into IPC buffer on error. */")
-        result.append("\tif error != sot_Error::sot_NoError {")
+        result.append("\tif error != sot_err_t::sot_NoError {")
         for i in range(num_mrs):
             result.append("\t\tsot_SetMR(%d, mr%d);" % (i, i))
         if returning_struct:

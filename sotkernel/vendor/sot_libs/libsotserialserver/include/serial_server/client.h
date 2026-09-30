@@ -55,7 +55,7 @@
  * layout or purpose of its members.
  */
 typedef struct _serial_client_context {
-    sot_Word badge_value;
+    sot_word_t badge_value;
     cspacepath_t badged_server_ep_cspath;
     volatile char *shmem;
     size_t shmem_size;
@@ -83,7 +83,7 @@ typedef struct _serial_client_context {
  *             to the server thread.
  * @return Error value: 0 on success, non-zero on failure.
  */
-int serial_server_client_connect(sot_CPtr server_ep_cap,
+int serial_server_client_connect(sot_cap_t server_ep_cap,
                                  vka_t *client_vka,
                                  vspace_t *client_vspace,
                                  serial_client_context_t *conn);

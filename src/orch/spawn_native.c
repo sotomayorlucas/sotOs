@@ -39,8 +39,8 @@ extern vspace_t    *orch_parent_vspace_ptr(void);
 extern int          orch_env_init(void);
 /* From sotbox_table.c · the x86 IOPort cap delegated from root */
 /* §5a · the two single-port UART caps root issues FOR A CHILD · sotbox_table.c */
-extern sot_CPtr    orch_get_uart_data_cap(void);
-extern sot_CPtr    orch_get_uart_lsr_cap(void);
+extern sot_cap_t    orch_get_uart_data_cap(void);
+extern sot_cap_t    orch_get_uart_lsr_cap(void);
 
 /*
  * orch_spawn_native — spawn a native seL4 binary from orch's CPIO.
@@ -73,10 +73,10 @@ extern sot_CPtr    orch_get_uart_lsr_cap(void);
  * Returns 0 on success, -1 on failure.
  */
 int orch_spawn_native(const char *binname, const void *elf_bytes,
-                      unsigned long elf_size, sot_CPtr listen_ep,
-                      sot_CPtr extra_cap_in_orch,
-                      sot_CPtr extra_cap_in_orch_2,
-                      sot_CPtr *out_shell_ep)
+                      unsigned long elf_size, sot_cap_t listen_ep,
+                      sot_cap_t extra_cap_in_orch,
+                      sot_cap_t extra_cap_in_orch_2,
+                      sot_cap_t *out_shell_ep)
 {
     (void)listen_ep;   /* badged — cannot be re-minted; we use a fresh EP */
 
@@ -173,7 +173,7 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
      * (e.g. a synth DNS_INSTALL storm) — the same bug the sotcron EP avoids. */
     cspacepath_t ep_path;
     vka_cspace_make_path(vka, shell_ep_obj.cptr, &ep_path);
-    sot_CPtr child_slot = sotutils_mint_cap_to_process(
+    sot_cap_t child_slot = sotutils_mint_cap_to_process(
         &child, ep_path, sot_AllRights, BADGE_SOTSHELL_OPERATOR);
     if (child_slot == 0) {
         printf("[orch] spawn_native(%s): mint_cap_to_process failed\n", binname);
@@ -206,13 +206,13 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
      * child slot 0, the child sees "0" in its argv and disables interactive
      * serial. Less authority, never more. */
     const bool wants_uart = (binname && strcmp(binname, "sotOs-shell") == 0);
-    sot_CPtr io_port_child_slot = 0;   /* argv[2] · 0x3F8 data */
-    sot_CPtr uart_lsr_child_slot = 0;  /* argv[5] · 0x3FD line status */
+    sot_cap_t io_port_child_slot = 0;   /* argv[2] · 0x3F8 data */
+    sot_cap_t uart_lsr_child_slot = 0;  /* argv[5] · 0x3FD line status */
     if (!wants_uart) {
         printf("[orch] spawn_native(%s): no UART caps (not the serial shell)\n", binname);
     } else {
-        const sot_CPtr data_cap = orch_get_uart_data_cap();
-        const sot_CPtr lsr_cap  = orch_get_uart_lsr_cap();
+        const sot_cap_t data_cap = orch_get_uart_data_cap();
+        const sot_cap_t lsr_cap  = orch_get_uart_lsr_cap();
         if (data_cap == 0 || lsr_cap == 0) {
             printf("[orch] spawn_native(%s): root issued no single-port UART caps "
                    "(data=%lu lsr=%lu) · serial disabled\n", binname,
@@ -262,7 +262,7 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
      * and disables the dependent feature (cmd_systemctl for sotShell).
      * Unbadged because sotinit's PR 5 IPC loop accepts the wire protocol
      * verb (MR(0)) without per-caller authentication. */
-    sot_CPtr extra_child_slot = 0;
+    sot_cap_t extra_child_slot = 0;
     if (extra_cap_in_orch != 0) {
         cspacepath_t extra_path;
         vka_cspace_make_path(vka, extra_cap_in_orch, &extra_path);
@@ -287,7 +287,7 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
      * forever on stale IPC-buffer contents.  Skips silently when
      * extra_cap_in_orch_2 is 0 · the child sees "0" in argv[4] and
      * disables the dependent feature (cmd_cron for sotShell). */
-    sot_CPtr extra_child_slot_2 = 0;
+    sot_cap_t extra_child_slot_2 = 0;
     if (extra_cap_in_orch_2 != 0) {
         cspacepath_t extra_path_2;
         vka_cspace_make_path(vka, extra_cap_in_orch_2, &extra_path_2);
@@ -365,8 +365,8 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
  * Returns 0 on success, -1 on failure.
  */
 int orch_spawn_bench(const char *binname, const void *elf_bytes,
-                     unsigned long elf_size, sot_CPtr sto_ep, sot_Word badge,
-                     sot_CPtr *out_done_ep)
+                     unsigned long elf_size, sot_cap_t sto_ep, sot_word_t badge,
+                     sot_cap_t *out_done_ep)
 {
     if (orch_env_init() != 0) return -1;
     vka_t    *vka  = orch_vka();
@@ -431,7 +431,7 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
      * badged 0xA003 EP (baseline ping); badge!=0 → mint a fresh per-bench
      * badge from the unbadged listen EP (sto_ep) so the bench has its own
      * STO tx namespace. */
-    sot_CPtr sto_child_slot;
+    sot_cap_t sto_child_slot;
     if (badge == 0) {
         sto_child_slot = sotutils_copy_cap_to_process(&child, vka, sto_ep);
     } else {
@@ -457,7 +457,7 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
     }
     cspacepath_t done_path;
     vka_cspace_make_path(vka, done_ep_obj.cptr, &done_path);
-    sot_CPtr done_child_slot = sotutils_mint_cap_to_process(&child, done_path,
+    sot_cap_t done_child_slot = sotutils_mint_cap_to_process(&child, done_path,
                                                               sot_AllRights, 0);
     if (done_child_slot == 0) {
         printf("[orch] spawn_bench(%s): mint done EP into child failed\n", binname);

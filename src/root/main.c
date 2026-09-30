@@ -91,7 +91,7 @@ int main(void)
     sotutils_process_t anomaly_proc;
     memset(&anomaly_proc, 0, sizeof(anomaly_proc));
     int anomaly_configured = 0;
-    sot_CPtr anomaly_event_slot = 0;   /* event EP slot in anomaly's CSpace */
+    sot_cap_t anomaly_event_slot = 0;   /* event EP slot in anomaly's CSpace */
 
     {
         int ev_err = vka_alloc_endpoint(&env.vka, &anomaly_event_ep_obj);
@@ -134,7 +134,7 @@ int main(void)
     sotutils_process_t synth_proc;
     memset(&synth_proc, 0, sizeof(synth_proc));
     int synth_configured = 0;
-    sot_CPtr synth_event_slot = 0;   /* event EP slot in synth's CSpace */
+    sot_cap_t synth_event_slot = 0;   /* event EP slot in synth's CSpace */
 
     {
         int ph_ev_err = vka_alloc_endpoint(&env.vka, &synth_event_ep_obj);
@@ -188,8 +188,8 @@ int main(void)
     sotutils_process_t procd_proc;
     memset(&procd_proc, 0, sizeof(procd_proc));
     int procd_configured = 0;
-    sot_CPtr procd_listen_slot = 0;
-    sot_CPtr procd_ntf_slot_in_procd = 0;   /* set during Phase 1 */
+    sot_cap_t procd_listen_slot = 0;
+    sot_cap_t procd_ntf_slot_in_procd = 0;   /* set during Phase 1 */
 
     {
         int pd_ev_err = vka_alloc_endpoint(&env.vka, &procd_listen_ep_obj);
@@ -337,7 +337,7 @@ int main(void)
     sotutils_process_t sotinit_proc;
     memset(&sotinit_proc, 0, sizeof(sotinit_proc));
     int sotinit_configured = 0;
-    sot_CPtr sotinit_listen_slot = 0;
+    sot_cap_t sotinit_listen_slot = 0;
 
     {
         int rc = vka_alloc_endpoint(&env.vka, &sotinit_listen_ep_obj);
@@ -384,7 +384,7 @@ int main(void)
     sotutils_process_t sotcron_proc;
     memset(&sotcron_proc, 0, sizeof(sotcron_proc));
     int sotcron_configured = 0;
-    sot_CPtr sotcron_listen_slot = 0;
+    sot_cap_t sotcron_listen_slot = 0;
 
     {
         int rc = vka_alloc_endpoint(&env.vka, &sotcron_listen_ep_obj);
@@ -425,9 +425,9 @@ int main(void)
     memset(&wayland_proc, 0, sizeof(wayland_proc));
     int wayland_configured = 0;
     /* §5f · untypeds delegated to the compositor · argv[2]=first slot, argv[3]=count */
-    sot_CPtr wayland_ut_first = 0;
+    sot_cap_t wayland_ut_first = 0;
     unsigned  wayland_ut_count = 0;
-    sot_CPtr wayland_listen_slot = 0;
+    sot_cap_t wayland_listen_slot = 0;
 
     {
         int rc = vka_alloc_endpoint(&env.vka, &wayland_listen_ep_obj);
@@ -474,7 +474,7 @@ int main(void)
     sotutils_process_t canary_proc;
     memset(&canary_proc, 0, sizeof(canary_proc));
     int canary_configured = 0;
-    sot_CPtr canary_listen_slot = 0;
+    sot_cap_t canary_listen_slot = 0;
 
     {
         int rc = vka_alloc_endpoint(&env.vka, &canary_listen_ep_obj);
@@ -508,7 +508,7 @@ int main(void)
     /* L3a-T3: spawn the lucas-orchestrator with a larger CNode (14 bits)
      * so delegated untyped caps can be copied into its CSpace. */
     sotutils_process_t orch_proc;
-    sot_CPtr orch_ep = 0;
+    sot_cap_t orch_ep = 0;
     int orch_rc = sotos_spawn_orch(&env, "sotOs-lucas-orch", "orch",
                                      &orch_proc, &orch_ep, 0xC0FFEE);
     if (orch_rc != 0 || orch_ep == 0) {
@@ -531,7 +531,7 @@ int main(void)
      * cap that already carries one: orch_ep must stay the unbadged ORIGINAL for
      * the mints into anomaly/synth/procd/sotinit/sotcron below, and root's own
      * calls go through the copy. */
-    sot_CPtr orch_ep_root = orch_ep;
+    sot_cap_t orch_ep_root = orch_ep;
     if (orch_ep != 0) {
         cspacepath_t obr_src, obr_dst;
         vka_cspace_make_path(&env.vka, orch_ep, &obr_src);
@@ -661,10 +661,10 @@ int main(void)
                        io_caps[u].what);
                 break;
             }
-            sot_CPtr slot = (sot_CPtr)orch_proc.cspace_next_free;
-            sot_Error e = (sot_Error)simple_get_IOPort_cap(
+            sot_cap_t slot = (sot_cap_t)orch_proc.cspace_next_free;
+            sot_err_t e = (sot_err_t)simple_get_IOPort_cap(
                 &env.simple, io_caps[u].first, io_caps[u].last,
-                orch_proc.cspace.cptr, slot, (sot_Word)orch_proc.cspace_size);
+                orch_proc.cspace.cptr, slot, (sot_word_t)orch_proc.cspace_size);
             if (e != sot_NoError) {
                 printf("[root] IOPort %s · Issue(0x%04X-0x%04X) into orch failed (err=%d)\n",
                        io_caps[u].what, io_caps[u].first, io_caps[u].last, (int)e);
@@ -721,7 +721,7 @@ int main(void)
                 size_t   size_bits = 0;
                 uintptr_t paddr    = 0;
                 bool     is_device = false;
-                sot_CPtr ut = simple_get_nth_untyped(&env.simple, i,
+                sot_cap_t ut = simple_get_nth_untyped(&env.simple, i,
                                                         &size_bits, &paddr,
                                                         &is_device);
                 if (pass == 0) {
@@ -743,7 +743,7 @@ int main(void)
                  * frames for loading orch's ELF etc.), the copy will fail with
                  * sot_RevokeFirst.  Skip such untypeds; only delegate clear ones
                  * that orch can actually retype from. */
-                sot_CPtr dst_slot = sotutils_copy_cap_to_process(&orch_proc,
+                sot_cap_t dst_slot = sotutils_copy_cap_to_process(&orch_proc,
                                                                      &env.vka,
                                                                      ut);
                 if (dst_slot == 0) {
@@ -783,14 +783,14 @@ int main(void)
          * to the process that decides tier promotions. §5e. */
         cspacepath_t anomaly_ev_path;
         vka_cspace_make_path(&env.vka, anomaly_event_ep_obj.cptr, &anomaly_ev_path);
-        sot_CPtr orch_event_slot = sotutils_mint_cap_to_process(
+        sot_cap_t orch_event_slot = sotutils_mint_cap_to_process(
             &orch_proc, anomaly_ev_path, sot_AllRights, BADGE_ORCH_ANOMALY_EVENT);
 
         /* (b) Mint orch's listen EP into anomaly's CSpace with badge 0xA005.
          * Anomaly sot_Calls this for ORCH_OP_PROMOTE_TIER callbacks. */
         cspacepath_t orch_ep_path;
         vka_cspace_make_path(&env.vka, orch_ep, &orch_ep_path);
-        sot_CPtr anomaly_callback_slot = sotutils_mint_cap_to_process(
+        sot_cap_t anomaly_callback_slot = sotutils_mint_cap_to_process(
             &anomaly_proc, orch_ep_path, sot_AllRights,
             BADGE_ANOMALY_ORCH_CALLBACK);
 
@@ -802,7 +802,7 @@ int main(void)
          * up · anomaly falls back to the legacy ORCH_OP_PROMOTE_TIER
          * path so the dual-write demo invariant still drives the
          * writes_silenced/is_isolated flag flip. */
-        sot_CPtr anomaly_procd_ep_slot = 0;
+        sot_cap_t anomaly_procd_ep_slot = 0;
         if (procd_configured) {
             cspacepath_t procd_listen_path;
             vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr,
@@ -835,7 +835,7 @@ int main(void)
          * Reusing anomaly_callback_slot costs the WAL path nothing (it never
          * looked at the badge) and leaves anomaly with exactly one cap to this
          * endpoint, carrying its own identity. */
-        sot_CPtr anomaly_wal_ep_slot = anomaly_callback_slot;
+        sot_cap_t anomaly_wal_ep_slot = anomaly_callback_slot;
         if (anomaly_wal_ep_slot != 0) {
             printf("[root] anomaly WAL EP (orch listen) minted · anomaly_slot=%lu\n",
                    (unsigned long)anomaly_wal_ep_slot);
@@ -909,7 +909,7 @@ int main(void)
         /* MINT, not Copy · same reason as the anomaly event EP above. */
         cspacepath_t synth_ev_path;
         vka_cspace_make_path(&env.vka, synth_event_ep_obj.cptr, &synth_ev_path);
-        sot_CPtr orch_synth_slot = sotutils_mint_cap_to_process(
+        sot_cap_t orch_synth_slot = sotutils_mint_cap_to_process(
             &orch_proc, synth_ev_path, sot_AllRights, BADGE_ORCH_SYNTH_EVENT);
 
         /* (b) Mint orch's listen EP into synth's CSpace with badge 0xA007.
@@ -917,7 +917,7 @@ int main(void)
          * (closes the  Phase 3-D synth→orch loop). */
         cspacepath_t orch_ep_path_ph;
         vka_cspace_make_path(&env.vka, orch_ep, &orch_ep_path_ph);
-        sot_CPtr synth_callback_slot = sotutils_mint_cap_to_process(
+        sot_cap_t synth_callback_slot = sotutils_mint_cap_to_process(
             &synth_proc, orch_ep_path_ph, sot_AllRights,
             BADGE_SYNTH_RESPONSE_TO_ORCH);
 
@@ -977,7 +977,7 @@ int main(void)
         cspacepath_t pd_ntf_path_for_orch;
         vka_cspace_make_path(&env.vka, procd_event_ntf_obj.cptr,
                              &pd_ntf_path_for_orch);
-        sot_CPtr procd_ntf_slot_in_orch = sotutils_mint_cap_to_process(
+        sot_cap_t procd_ntf_slot_in_orch = sotutils_mint_cap_to_process(
             &orch_proc, pd_ntf_path_for_orch, sot_AllRights, 0 /* unbadged */);
         if (procd_ntf_slot_in_orch != 0) {
             bs.procd_event_ntf_slot = (uint64_t)procd_ntf_slot_in_orch;
@@ -1018,7 +1018,7 @@ int main(void)
          * fields point at that one cap: the normal procd ops never inspected the
          * badge (see the "No badge gate" note in handlers_lifecycle.c), so
          * carrying one costs them nothing. */
-        sot_CPtr procd_slot_in_orch = sotutils_mint_cap_to_process(
+        sot_cap_t procd_slot_in_orch = sotutils_mint_cap_to_process(
             &orch_proc, pd_listen_path_for_orch, sot_AllRights,
             BADGE_PRINCIPAL_ORCH);
         if (procd_slot_in_orch != 0) {
@@ -1044,7 +1044,7 @@ int main(void)
         cspacepath_t sotinit_path_for_orch;
         vka_cspace_make_path(&env.vka, sotinit_listen_ep_obj.cptr,
                              &sotinit_path_for_orch);
-        sot_CPtr sotinit_slot_in_orch = sotutils_mint_cap_to_process(
+        sot_cap_t sotinit_slot_in_orch = sotutils_mint_cap_to_process(
             &orch_proc, sotinit_path_for_orch, sot_AllRights, 0 /* unbadged */);
         if (sotinit_slot_in_orch != 0) {
             bs.sotinit_listen_ep_slot = (uint64_t)sotinit_slot_in_orch;
@@ -1069,7 +1069,7 @@ int main(void)
         cspacepath_t sotcron_path_for_orch;
         vka_cspace_make_path(&env.vka, sotcron_listen_ep_obj.cptr,
                              &sotcron_path_for_orch);
-        sot_CPtr sotcron_slot_in_orch = sotutils_mint_cap_to_process(
+        sot_cap_t sotcron_slot_in_orch = sotutils_mint_cap_to_process(
             &orch_proc, sotcron_path_for_orch, sot_AllRights, 0 /* unbadged */);
         if (sotcron_slot_in_orch != 0) {
             bs.sotcron_listen_ep_slot = (uint64_t)sotcron_slot_in_orch;
@@ -1088,7 +1088,7 @@ int main(void)
         cspacepath_t wayland_path_for_orch;
         vka_cspace_make_path(&env.vka, wayland_listen_ep_obj.cptr,
                              &wayland_path_for_orch);
-        sot_CPtr wayland_slot_in_orch = sotutils_mint_cap_to_process(
+        sot_cap_t wayland_slot_in_orch = sotutils_mint_cap_to_process(
             &orch_proc, wayland_path_for_orch, sot_AllRights, 0 /* unbadged */);
         if (wayland_slot_in_orch != 0) {
             bs.wayland_listen_ep_slot = (uint64_t)wayland_slot_in_orch;
@@ -1107,7 +1107,7 @@ int main(void)
          * principal statement rather than orch labelling its own mail. */
         cspacepath_t wayland_ctl_path;
         vka_cspace_make_path(&env.vka, wayland_listen_ep_obj.cptr, &wayland_ctl_path);
-        sot_CPtr wayland_ctl_in_orch = sotutils_mint_cap_to_process(
+        sot_cap_t wayland_ctl_in_orch = sotutils_mint_cap_to_process(
             &orch_proc, wayland_ctl_path, sot_AllRights, BADGE_WL_ORCH_CTL);
         bs.wayland_ctl_ep_slot = (uint64_t)wayland_ctl_in_orch;
         printf("[root] wayland CTL EP minted into orch · orch_slot=%lu badge=0x%x\n",
@@ -1136,7 +1136,7 @@ int main(void)
         cspacepath_t canary_path_for_orch;
         vka_cspace_make_path(&env.vka, canary_listen_ep_obj.cptr,
                              &canary_path_for_orch);
-        sot_CPtr canary_slot_in_orch = sotutils_mint_cap_to_process(
+        sot_cap_t canary_slot_in_orch = sotutils_mint_cap_to_process(
             &orch_proc, canary_path_for_orch, sot_AllRights, 0 /* unbadged */);
         if (canary_slot_in_orch != 0) {
             bs.wayland_canary_ep_slot = (uint64_t)canary_slot_in_orch;
@@ -1154,7 +1154,7 @@ int main(void)
      * EP is just orch's listen EP with a new op label.  0 if orch was not
      * spawned or the mint failed · procd's g_wal_attached stays 0 and the
      * PROCD_SEQLOCK_END_LOGGED macro degenerates to plain seqlock_end. */
-    sot_CPtr procd_wal_ep_slot = 0;
+    sot_cap_t procd_wal_ep_slot = 0;
     if (procd_configured && orch_ep != 0) {
         cspacepath_t orch_ep_path_for_procd;
         vka_cspace_make_path(&env.vka, orch_ep, &orch_ep_path_for_procd);
@@ -1269,7 +1269,7 @@ int main(void)
          * OP_REBIND_FUNCTOR · PR 10).  Non-fatal if procd was not
          * configured · sotinit's activate_service falls back to marking
          * units FAILED + logging "procd EP unavailable". */
-        sot_CPtr procd_ep_in_sotinit = 0;
+        sot_cap_t procd_ep_in_sotinit = 0;
         if (procd_configured) {
             cspacepath_t pd_path;
             vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr, &pd_path);
@@ -1290,7 +1290,7 @@ int main(void)
          * listen EP · no new allocation (the dispatcher in orch/main.c
          * routes by op label).  Non-fatal if orch_ep == 0 · sotinit's
          * audit_emit falls back to printf-only (NO_EP marker). */
-        sot_CPtr orch_audit_ep_in_sotinit = 0;
+        sot_cap_t orch_audit_ep_in_sotinit = 0;
         if (orch_ep != 0) {
             cspacepath_t orch_path;
             vka_cspace_make_path(&env.vka, orch_ep, &orch_path);
@@ -1352,7 +1352,7 @@ int main(void)
          * scheduler can sot_Call SOTINIT_OP_ACTIVATE for every timer
          * fire.  Same unbadged pattern used for orch -> sotinit and
          * sotinit -> procd above. */
-        sot_CPtr sotinit_ep_in_sotcron = 0;
+        sot_cap_t sotinit_ep_in_sotcron = 0;
         if (sotinit_configured) {
             cspacepath_t si_path;
             vka_cspace_make_path(&env.vka, sotinit_listen_ep_obj.cptr,
@@ -1372,7 +1372,7 @@ int main(void)
          * CSpace · same rationale as the sotinit mint above (audit_ipc.c
          * uses this EP to sot_Call ORCH_OP_AUDIT_APPEND).  Non-fatal if
          * orch_ep == 0. */
-        sot_CPtr orch_audit_ep_in_sotcron = 0;
+        sot_cap_t orch_audit_ep_in_sotcron = 0;
         if (orch_ep != 0) {
             cspacepath_t orch_path_c;
             vka_cspace_make_path(&env.vka, orch_ep, &orch_path_c);
@@ -1446,7 +1446,7 @@ int main(void)
             }
             cspacepath_t up;
             vka_cspace_make_path(&env.vka, wl_ut.cptr, &up);
-            sot_CPtr dst = sotutils_copy_path_to_process(&wayland_proc, up);
+            sot_cap_t dst = sotutils_copy_path_to_process(&wayland_proc, up);
             if (dst == 0) {
                 printf("[root] wayland untyped %u · copy to compositor failed\n", i);
                 break;
@@ -1528,12 +1528,12 @@ int main(void)
          * after draining RX).  orch blocks on this in the RX wait instead of
          * busy-polling → the vCPU idles → QEMU's iothread gets the host CPU → the
          * inbound DMAs land promptly (the egress-throughput fix). */
-        sot_CPtr irq_ctrl = simple_get_irq_ctrl(&env.simple);
+        sot_cap_t irq_ctrl = simple_get_irq_ctrl(&env.simple);
         vka_object_t vnet_ntf_obj;
         cspacepath_t irqh_path;
         if (irq_ctrl != 0 && vka_alloc_notification(&env.vka, &vnet_ntf_obj) == 0
             && vka_cspace_alloc_path(&env.vka, &irqh_path) == 0) {
-            sot_Error ire = sot_IRQControl_GetIOAPIC(
+            sot_err_t ire = sot_IRQControl_GetIOAPIC(
                 irq_ctrl, irqh_path.root, irqh_path.capPtr,
                 (sot_Uint8)irqh_path.capDepth,
                 0 /*ioapic*/, 11 /*pin=GSI*/, 1 /*level*/, 1 /*active-low*/,
@@ -1547,12 +1547,12 @@ int main(void)
                 vka_cspace_make_path(&env.vka, vnet_ntf_obj.cptr, &base_ntf_path);
                 if (vka_cspace_alloc_path(&env.vka, &badged_path) == 0
                     && vka_cnode_mint(&badged_path, &base_ntf_path, sot_AllRights,
-                                      (sot_Word)VIRTIO_NET_IRQ_BADGE) == 0) {
+                                      (sot_word_t)VIRTIO_NET_IRQ_BADGE) == 0) {
                     (void)sot_IRQHandler_SetNotification(irqh_path.capPtr,
                                                           badged_path.capPtr);
-                    sot_CPtr ntf_in_orch = sotutils_mint_cap_to_process(
+                    sot_cap_t ntf_in_orch = sotutils_mint_cap_to_process(
                         &orch_proc, base_ntf_path, sot_AllRights, 0 /*unbadged view*/);
-                    sot_CPtr irqh_in_orch = sotutils_copy_cap_to_process(
+                    sot_cap_t irqh_in_orch = sotutils_copy_cap_to_process(
                         &orch_proc, &env.vka, irqh_path.capPtr);
                     bs.virtio_net_irq_ntf_slot     = (uint64_t)ntf_in_orch;
                     bs.virtio_net_irq_handler_slot = (uint64_t)irqh_in_orch;
@@ -1571,12 +1571,12 @@ int main(void)
      * busy-polls (the throughput bottleneck); with it orch blocks on the badged
      * Notification, the vCPU idles, QEMU's iothread runs, and inbound DMAs land. */
     if (orch_ep != 0) {
-        sot_CPtr irq_ctrl = simple_get_irq_ctrl(&env.simple);
+        sot_cap_t irq_ctrl = simple_get_irq_ctrl(&env.simple);
         vka_object_t lnet_ntf_obj;
         cspacepath_t lirqh_path;
         if (irq_ctrl != 0 && vka_alloc_notification(&env.vka, &lnet_ntf_obj) == 0
             && vka_cspace_alloc_path(&env.vka, &lirqh_path) == 0) {
-            sot_Error ire = sot_IRQControl_GetIOAPIC(
+            sot_err_t ire = sot_IRQControl_GetIOAPIC(
                 irq_ctrl, lirqh_path.root, lirqh_path.capPtr,
                 (sot_Uint8)lirqh_path.capDepth,
                 0 /*ioapic*/, 10 /*pin=GSI*/, 1 /*level*/, 1 /*active-low*/,
@@ -1589,12 +1589,12 @@ int main(void)
                 vka_cspace_make_path(&env.vka, lnet_ntf_obj.cptr, &lbase_ntf_path);
                 if (vka_cspace_alloc_path(&env.vka, &lbadged_path) == 0
                     && vka_cnode_mint(&lbadged_path, &lbase_ntf_path, sot_AllRights,
-                                      (sot_Word)LWIP_NET_IRQ_BADGE) == 0) {
+                                      (sot_word_t)LWIP_NET_IRQ_BADGE) == 0) {
                     (void)sot_IRQHandler_SetNotification(lirqh_path.capPtr,
                                                           lbadged_path.capPtr);
-                    sot_CPtr ntf_in_orch = sotutils_mint_cap_to_process(
+                    sot_cap_t ntf_in_orch = sotutils_mint_cap_to_process(
                         &orch_proc, lbase_ntf_path, sot_AllRights, 0 /*unbadged view*/);
-                    sot_CPtr irqh_in_orch = sotutils_copy_cap_to_process(
+                    sot_cap_t irqh_in_orch = sotutils_copy_cap_to_process(
                         &orch_proc, &env.vka, lirqh_path.capPtr);
                     bs.lwip_net_irq_ntf_slot     = (uint64_t)ntf_in_orch;
                     bs.lwip_net_irq_handler_slot = (uint64_t)irqh_in_orch;
@@ -1610,7 +1610,7 @@ int main(void)
                      * can't deadlock on a full TX ring. */
                     cspacepath_t pirqh_path, pit_badged;
                     if (vka_cspace_alloc_path(&env.vka, &pirqh_path) == 0) {
-                        sot_Error pire = sot_IRQControl_GetIOAPIC(
+                        sot_err_t pire = sot_IRQControl_GetIOAPIC(
                             irq_ctrl, pirqh_path.root, pirqh_path.capPtr,
                             (sot_Uint8)pirqh_path.capDepth,
                             0 /*ioapic*/, 2 /*pin=GSI*/, 0 /*edge*/, 0 /*active-high*/,
@@ -1620,11 +1620,11 @@ int main(void)
                                    (int)pire);
                         } else if (vka_cspace_alloc_path(&env.vka, &pit_badged) == 0
                                    && vka_cnode_mint(&pit_badged, &lbase_ntf_path, sot_AllRights,
-                                                     (sot_Word)LWIP_PIT_IRQ_BADGE) == 0) {
+                                                     (sot_word_t)LWIP_PIT_IRQ_BADGE) == 0) {
                             (void)sot_IRQHandler_SetNotification(pirqh_path.capPtr,
                                                                   pit_badged.capPtr);
                             (void)sot_IRQHandler_Ack(pirqh_path.capPtr);  /* arm the edge IRQ */
-                            sot_CPtr pith_in_orch = sotutils_copy_cap_to_process(
+                            sot_cap_t pith_in_orch = sotutils_copy_cap_to_process(
                                 &orch_proc, &env.vka, pirqh_path.capPtr);
                             bs.lwip_pit_irq_handler_slot = (uint64_t)pith_in_orch;
                             printf("[root] PIT tick IRQ wired (GSI 2) · pith_orch=%lu\n",
@@ -1637,8 +1637,8 @@ int main(void)
     }
 
     if (orch_ep != 0) {
-        size_t nwords = sizeof(orch_bootstrap_info_t) / sizeof(sot_Word);
-        sot_Word *src = (sot_Word *)&bs;
+        size_t nwords = sizeof(orch_bootstrap_info_t) / sizeof(sot_word_t);
+        sot_word_t *src = (sot_word_t *)&bs;
         /* The struct outgrew one message years ago and the overflow was silent:
          * sot_SetMR past sot_MsgMaxLength writes into the IPC buffer's own
          * tail (userData, then caps_or_badges) and the kernel simply delivers
@@ -1647,7 +1647,7 @@ int main(void)
          * existing BOOTSTRAP handler then completes the struct in place. */
         size_t tail_sent = 0;
         if (ORCH_BS_TAIL_WORDS > 0 && !SOTOS_BOOTSTRAP_TAIL_SUPPRESSED) {
-            sot_SetMR(0, (sot_Word)ORCH_BS_HEAD_WORDS);      /* word offset */
+            sot_SetMR(0, (sot_word_t)ORCH_BS_HEAD_WORDS);      /* word offset */
             for (size_t i = 0; i < ORCH_BS_TAIL_WORDS; ++i)
                 sot_SetMR(1 + i, src[ORCH_BS_HEAD_WORDS + i]);
             sot_Call(orch_ep_root, sot_MessageInfo_new(ORCH_OP_BOOTSTRAP_TAIL, 0, 0,
@@ -1696,14 +1696,14 @@ int main(void)
             strlcpy(native_msg.binname, "sotOs-shell", ORCH_SPAWN_BINNAME_BYTES);
             native_msg.argc = 0;
 
-            size_t nwords_n = sizeof(native_msg) / sizeof(sot_Word);
-            sot_Word *src_n = (sot_Word *)&native_msg;
+            size_t nwords_n = sizeof(native_msg) / sizeof(sot_word_t);
+            sot_word_t *src_n = (sot_word_t *)&native_msg;
             for (size_t i = 0; i < nwords_n; ++i) sot_SetMR(i, src_n[i]);
 
             sot_MessageInfo_t info_n = sot_MessageInfo_new(ORCH_OP_SPAWN_NATIVE,
                                                                0, 0, nwords_n);
             sot_MessageInfo_t reply_n = sot_Call(orch_ep_root, info_n);
-            sot_Word rc_n = sot_MessageInfo_get_label(reply_n);
+            sot_word_t rc_n = sot_MessageInfo_get_label(reply_n);
             if (rc_n != 0) {
                 printf("[root] SPAWN_NATIVE sotOs-shell failed (rc=%lu) · demo skipped\n",
                        (unsigned long)rc_n);
@@ -1736,8 +1736,8 @@ int main(void)
                 memcpy(fs_msg.argv_pool + fs_off, fs_argv[i], l);
                 fs_off += l;
             }
-            size_t nwords = sizeof(fs_msg) / sizeof(sot_Word);
-            sot_Word *src = (sot_Word *)&fs_msg;
+            size_t nwords = sizeof(fs_msg) / sizeof(sot_word_t);
+            sot_word_t *src = (sot_word_t *)&fs_msg;
             for (size_t i = 0; i < nwords; ++i) sot_SetMR(i, src[i]);
             sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             sot_Call(orch_ep_root, info);
@@ -1762,8 +1762,8 @@ int main(void)
                 memcpy(silenced_msg.argv_pool + off, silenced_argv[i], l);
                 off += l;
             }
-            size_t nwords = sizeof(silenced_msg) / sizeof(sot_Word);
-            sot_Word *src = (sot_Word *)&silenced_msg;
+            size_t nwords = sizeof(silenced_msg) / sizeof(sot_word_t);
+            sot_word_t *src = (sot_word_t *)&silenced_msg;
             for (size_t i = 0; i < nwords; ++i) sot_SetMR(i, src[i]);
             sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             sot_Call(orch_ep_root, info);
@@ -1789,8 +1789,8 @@ int main(void)
                 memcpy(t2_msg.argv_pool + off, argv[i], l);
                 off += l;
             }
-            size_t nwords = sizeof(t2_msg) / sizeof(sot_Word);
-            sot_Word *src = (sot_Word *)&t2_msg;
+            size_t nwords = sizeof(t2_msg) / sizeof(sot_word_t);
+            sot_word_t *src = (sot_word_t *)&t2_msg;
             for (size_t i = 0; i < nwords; ++i) sot_SetMR(i, src[i]);
             sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
             sot_Call(orch_ep_root, info);
@@ -1819,12 +1819,12 @@ int main(void)
                 memcpy(udp_msg.argv_pool + udp_off, udp_argv[i], l);
                 udp_off += l;
             }
-            size_t nwords_udp = sizeof(udp_msg) / sizeof(sot_Word);
-            sot_Word *src_udp = (sot_Word *)&udp_msg;
+            size_t nwords_udp = sizeof(udp_msg) / sizeof(sot_word_t);
+            sot_word_t *src_udp = (sot_word_t *)&udp_msg;
             for (size_t i = 0; i < nwords_udp; ++i) sot_SetMR(i, src_udp[i]);
             sot_MessageInfo_t info_udp = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_udp);
             sot_MessageInfo_t reply_udp = sot_Call(orch_ep_root, info_udp);
-            sot_Word rc_udp = sot_MessageInfo_get_label(reply_udp);
+            sot_word_t rc_udp = sot_MessageInfo_get_label(reply_udp);
             if (rc_udp != 0) {
                 printf("[root] sotNet--4 udp_send demo · SPAWN failed (rc=%lu)\n",
                        (unsigned long)rc_udp);
@@ -1856,12 +1856,12 @@ int main(void)
                 memcpy(udp_t2_msg.argv_pool + udp_t2_off, udp_t2_argv[i], l);
                 udp_t2_off += l;
             }
-            size_t nwords_udp_t2 = sizeof(udp_t2_msg) / sizeof(sot_Word);
-            sot_Word *src_udp_t2 = (sot_Word *)&udp_t2_msg;
+            size_t nwords_udp_t2 = sizeof(udp_t2_msg) / sizeof(sot_word_t);
+            sot_word_t *src_udp_t2 = (sot_word_t *)&udp_t2_msg;
             for (size_t i = 0; i < nwords_udp_t2; ++i) sot_SetMR(i, src_udp_t2[i]);
             sot_MessageInfo_t info_udp_t2 = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_udp_t2);
             sot_MessageInfo_t reply_udp_t2 = sot_Call(orch_ep_root, info_udp_t2);
-            sot_Word rc_udp_t2 = sot_MessageInfo_get_label(reply_udp_t2);
+            sot_word_t rc_udp_t2 = sot_MessageInfo_get_label(reply_udp_t2);
             if (rc_udp_t2 != 0) {
                 printf("[root]  Phase 3-D-1 Tier 2 udp_send · SPAWN failed (rc=%lu)\n",
                        (unsigned long)rc_udp_t2);
@@ -1884,12 +1884,12 @@ int main(void)
             size_t off = 0;
             size_t l = strlen(pt_argv[0]) + 1;
             memcpy(pt_msg.argv_pool + off, pt_argv[0], l);
-            size_t nw = sizeof(pt_msg) / sizeof(sot_Word);
-            sot_Word *src = (sot_Word *)&pt_msg;
+            size_t nw = sizeof(pt_msg) / sizeof(sot_word_t);
+            sot_word_t *src = (sot_word_t *)&pt_msg;
             for (size_t i = 0; i < nw; ++i) sot_SetMR(i, src[i]);
             sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nw);
             sot_MessageInfo_t reply = sot_Call(orch_ep_root, info);
-            sot_Word rc = sot_MessageInfo_get_label(reply);
+            sot_word_t rc = sot_MessageInfo_get_label(reply);
             printf("[root] MS-M2 · pthread_test.bin spawn rc=%lu\n", (unsigned long)rc);
         }
 
@@ -1917,15 +1917,15 @@ int main(void)
             size_t pft_off = 0;
             size_t pft_l = strlen(pft_argv[0]) + 1;
             memcpy(pft_msg.argv_pool + pft_off, pft_argv[0], pft_l);
-            size_t nwords_pft = sizeof(pft_msg) / sizeof(sot_Word);
-            sot_Word *src_pft = (sot_Word *)&pft_msg;
+            size_t nwords_pft = sizeof(pft_msg) / sizeof(sot_word_t);
+            sot_word_t *src_pft = (sot_word_t *)&pft_msg;
             for (size_t i = 0; i < nwords_pft; ++i)
                 sot_SetMR(i, src_pft[i]);
             sot_MessageInfo_t info_pft = sot_MessageInfo_new(
                 ORCH_OP_SPAWN, 0, 0, nwords_pft);
             printf("[root] procd PR 6 · spawning procd_fork_test.bin (fork+wait4 smoke)\n");
             sot_MessageInfo_t reply_pft = sot_Call(orch_ep_root, info_pft);
-            sot_Word rc_pft = sot_MessageInfo_get_label(reply_pft);
+            sot_word_t rc_pft = sot_MessageInfo_get_label(reply_pft);
             printf("[root] procd PR 6 · procd_fork_test.bin spawn rc=%lu\n",
                    (unsigned long)rc_pft);
         }
@@ -1956,13 +1956,13 @@ int main(void)
             size_t ap_off = 0;
             size_t ap_l = strlen(ap_argv[0]) + 1;
             memcpy(ap_msg.argv_pool + ap_off, ap_argv[0], ap_l);
-            size_t nwords_ap = sizeof(ap_msg) / sizeof(sot_Word);
-            sot_Word *src_ap = (sot_Word *)&ap_msg;
+            size_t nwords_ap = sizeof(ap_msg) / sizeof(sot_word_t);
+            sot_word_t *src_ap = (sot_word_t *)&ap_msg;
             for (size_t i = 0; i < nwords_ap; ++i) sot_SetMR(i, src_ap[i]);
             sot_MessageInfo_t info_ap = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_ap);
             printf("[root] PY4 · spawning arch_prctl_test.bin (syscall+ret isolator · expect 'AP-PASS')\n");
             sot_MessageInfo_t reply_ap = sot_Call(orch_ep_root, info_ap);
-            sot_Word rc_ap = sot_MessageInfo_get_label(reply_ap);
+            sot_word_t rc_ap = sot_MessageInfo_get_label(reply_ap);
             printf("[root] PY4 · arch_prctl_test.bin spawn rc=%lu\n", (unsigned long)rc_ap);
         }
 
@@ -1987,13 +1987,13 @@ int main(void)
                 memcpy(py_msg.argv_pool + py_off, py_argv[i], l);
                 py_off += l;
             }
-            size_t nwords_py = sizeof(py_msg) / sizeof(sot_Word);
-            sot_Word *src_py = (sot_Word *)&py_msg;
+            size_t nwords_py = sizeof(py_msg) / sizeof(sot_word_t);
+            sot_word_t *src_py = (sot_word_t *)&py_msg;
             for (size_t i = 0; i < nwords_py; ++i) sot_SetMR(i, src_py[i]);
             sot_MessageInfo_t info_py = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords_py);
             printf("[root] L11-γ attempt · spawning python3.12-static (24 MiB ELF · expect 'stdlib loaded' banner with γ infra)\n");
             sot_MessageInfo_t reply_py = sot_Call(orch_ep_root, info_py);
-            sot_Word rc_py = sot_MessageInfo_get_label(reply_py);
+            sot_word_t rc_py = sot_MessageInfo_get_label(reply_py);
             if (rc_py != 0) {
                 printf("[root] L11- · SPAWN failed (rc=%lu) ·  infra incomplete · diagnostic captured\n",
                        (unsigned long)rc_py);
@@ -2024,8 +2024,8 @@ int main(void)
                 pool_off += l;
             }
 
-            size_t nwords = sizeof(spawn_msg) / sizeof(sot_Word);
-            sot_Word *src = (sot_Word *)&spawn_msg;
+            size_t nwords = sizeof(spawn_msg) / sizeof(sot_word_t);
+            sot_word_t *src = (sot_word_t *)&spawn_msg;
             for (size_t i = 0; i < nwords; ++i) sot_SetMR(i, src[i]);
 
             sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
@@ -2054,8 +2054,8 @@ int main(void)
                 pool_off += l;
             }
 
-            size_t nwords = sizeof(spawn_msg2) / sizeof(sot_Word);
-            sot_Word *src = (sot_Word *)&spawn_msg2;
+            size_t nwords = sizeof(spawn_msg2) / sizeof(sot_word_t);
+            sot_word_t *src = (sot_word_t *)&spawn_msg2;
             for (size_t i = 0; i < nwords; ++i) sot_SetMR(i, src[i]);
 
             sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);
@@ -2104,8 +2104,8 @@ int main(void)
                 pool_off += l;
             }
 
-            size_t nwords = sizeof(spawn_msg3) / sizeof(sot_Word);
-            sot_Word *src = (sot_Word *)&spawn_msg3;
+            size_t nwords = sizeof(spawn_msg3) / sizeof(sot_word_t);
+            sot_word_t *src = (sot_word_t *)&spawn_msg3;
             for (size_t i = 0; i < nwords; ++i) sot_SetMR(i, src[i]);
 
             sot_MessageInfo_t info = sot_MessageInfo_new(ORCH_OP_SPAWN, 0, 0, nwords);

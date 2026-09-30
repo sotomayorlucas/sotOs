@@ -562,7 +562,7 @@ typedef struct {
     uint8_t  data[ORCH_SOTFS_WRITE_AT_CHUNK];
 } orch_sotfs_write_at_req_t;
 /* reply: MessageInfo label = rc (0 ok, <0 error) */
-/* CRITICAL: the MR marshalling does nw = sizeof/sizeof(sot_Word) · if the
+/* CRITICAL: the MR marshalling does nw = sizeof/sizeof(sot_word_t) · if the
  * struct is not a whole number of words, the trailing bytes of data[] are
  * never transferred and the receiver reads them as zero → null bytes
  * corrupt every 256-byte save chunk.  Keep sizeof a multiple of 8. */
@@ -1115,7 +1115,7 @@ typedef struct orch_tpm_pcrs_reply {
     uint8_t pcr10[32];
     uint8_t pad_tail[4];        /* word-align struct to 104 bytes = 13 words ·
                                  * avoids stack over-write when the receiver
-                                 * casts &reply to sot_Word * and writes
+                                 * casts &reply to sot_word_t * and writes
                                  * past the 100-byte payload. */
 } orch_tpm_pcrs_reply_t;        /* 4 + 96 + 4 = 104 bytes = 13 words */
 

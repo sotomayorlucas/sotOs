@@ -99,7 +99,7 @@ static int deception_read_key(void)
 
 /* Aplica una seleccion CONFIRMADA (stage DONE): registra el mask/PEB, anuncia,
  * y fija la persona por el mismo IPC que `persona set`. */
-static void deception_apply(const dsetup_t *c, sot_CPtr orch_ep)
+static void deception_apply(const dsetup_t *c, sot_cap_t orch_ep)
 {
     uint64_t mask = 0;
     int      pidx = -1;
@@ -167,7 +167,7 @@ static void deception_apply(const dsetup_t *c, sot_CPtr orch_ep)
 
 /* Corre SOLO la etapa de login.  Devuelve 1 si autentico (stage → FEATURES),
  * 0 si se quedo sin intentos o cancelo, -1 si interrumpio (F12). */
-static int deception_login_gate(dsetup_t *c, sot_CPtr orch_ep)
+static int deception_login_gate(dsetup_t *c, sot_cap_t orch_ep)
 {
     (void)orch_ep;
     while (c->stage == DC_STAGE_LOGIN) {
@@ -186,7 +186,7 @@ static int deception_login_gate(dsetup_t *c, sot_CPtr orch_ep)
 
 /* Corre el asistente DESPUES del login (checklist → familia → persona →
  * confirmar).  Devuelve 1 si confirmo (DONE), 0 si cancelo, -1 si interrumpio. */
-static int deception_wizard(dsetup_t *c, sot_CPtr orch_ep)
+static int deception_wizard(dsetup_t *c, sot_cap_t orch_ep)
 {
     (void)orch_ep;
     while (c->stage != DC_STAGE_DONE && c->stage != DC_STAGE_ABORT) {
@@ -207,7 +207,7 @@ static int deception_wizard(dsetup_t *c, sot_CPtr orch_ep)
  * saltea con ESC) y recien ahi aparece el prompt.
  *
  * Devuelve 1 = entrar a la consola · 0 = acceso denegado (no entrar). */
-int sotshell_deception_startup(sot_CPtr orch_ep)
+int sotshell_deception_startup(sot_cap_t orch_ep)
 {
     dsetup_t c;
     dsetup_init(&c);
@@ -232,7 +232,7 @@ int sotshell_deception_startup(sot_CPtr orch_ep)
 /* Comando `deception` · re-armar la sesion DESDE una consola ya abierta.  No
  * re-pide login: la puerta ya se paso al entrar a la consola.  Empieza en el
  * checklist. */
-int sotshell_deception_rearm(sot_CPtr orch_ep)
+int sotshell_deception_rearm(sot_cap_t orch_ep)
 {
     dsetup_t c;
     dsetup_init(&c);

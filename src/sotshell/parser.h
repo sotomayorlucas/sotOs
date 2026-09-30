@@ -37,7 +37,7 @@ struct parsed_pipeline {
 
 /* Borrow the glob endpoint at startup; zero leaves wildcard tokens literal.
  * Initialization and parsing are serialized by the operator console. */
-void sotshell_parser_init(sot_CPtr orch_ep);
+void sotshell_parser_init(sot_cap_t orch_ep);
 
 /*
  * Parse a borrowed NUL-terminated input. Returns 0 on success, -1 on invalid

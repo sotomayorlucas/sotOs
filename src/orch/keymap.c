@@ -53,7 +53,7 @@ uintptr_t orch_keymap_map_view(vspace_t *cv, uintptr_t base, uint32_t *size)
 {
     if (!g_km.used || !cv) return 0;
     vka_t *vka = orch_vka();
-    static sot_CPtr ro[KEYMAP_MAX_FRAMES]; static cspacepath_t rop[KEYMAP_MAX_FRAMES]; size_t made = 0;
+    static sot_cap_t ro[KEYMAP_MAX_FRAMES]; static cspacepath_t rop[KEYMAP_MAX_FRAMES]; size_t made = 0;
     for (size_t i=0;i<g_km.nframes;++i) {
         cspacepath_t src; vka_cspace_make_path(vka, g_km.frames[i].cptr, &src);
         if (vka_cspace_alloc_path(vka,&rop[i]) || vka_cnode_copy(&rop[i],&src,sot_CanRead)) {

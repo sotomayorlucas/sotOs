@@ -51,7 +51,7 @@ static inline int vka_cnode_delete(const cspacepath_t *src)
 }
 
 static inline int vka_cnode_mint(const cspacepath_t *dest, const cspacepath_t *src,
-                                 sot_CapRights_t rights, sot_Word badge)
+                                 sot_CapRights_t rights, sot_word_t badge)
 {
     return sot_CNode_Mint(
                /* _service */      dest->root,
@@ -78,7 +78,7 @@ static inline int vka_cnode_move(const cspacepath_t *dest, const cspacepath_t *s
 }
 
 static inline int vka_cnode_mutate(const cspacepath_t *dest, const cspacepath_t *src,
-                                   sot_Word badge)
+                                   sot_word_t badge)
 {
     return sot_CNode_Mutate(
                /* _service */      dest->root,
@@ -109,8 +109,8 @@ static inline int vka_cnode_revoke(const cspacepath_t *src)
            );
 }
 
-static inline int vka_cnode_rotate(const cspacepath_t *dest, sot_Word dest_badge, const cspacepath_t *pivot,
-                                   sot_Word pivot_badge, const cspacepath_t *src)
+static inline int vka_cnode_rotate(const cspacepath_t *dest, sot_word_t dest_badge, const cspacepath_t *pivot,
+                                   sot_word_t pivot_badge, const cspacepath_t *src)
 {
     return sot_CNode_Rotate(dest->root, dest->capPtr, dest->capDepth, dest_badge,
                              pivot->root, pivot->capPtr, pivot->capDepth, pivot_badge,

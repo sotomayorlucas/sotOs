@@ -26,7 +26,7 @@
 #include <stdio.h>
 
 /* Provided by src/orch/sotbox_table.c. */
-extern sot_CPtr orch_get_sto_ep(void);
+extern sot_cap_t orch_get_sto_ep(void);
 
 /* La identidad de la ultima tx abierta · su COMMIT/ABORT se calla
  * exactamente cuando se callo su BEGIN, nunca por separado. */
@@ -41,7 +41,7 @@ static uint32_t g_local_tx = 0;
 
 sto_local_tx_t sto_local_begin(const char *op_label, const char *extra)
 {
-    sot_CPtr ep = orch_get_sto_ep();
+    sot_cap_t ep = orch_get_sto_ep();
     g_sto_last_ident = sot_burst_ident_str(op_label);
     const int say = g_sto_last_say = sot_burst_ok(SOT_BURST_STO_TX, g_sto_last_ident);
     if (ep != 0) {
@@ -84,11 +84,11 @@ sto_local_tx_t sto_local_begin(const char *op_label, const char *extra)
 
 void sto_local_commit(sto_local_tx_t tx)
 {
-    sot_CPtr ep = orch_get_sto_ep();
+    sot_cap_t ep = orch_get_sto_ep();
     if (ep != 0) {
         /* Real IPC · STO_OP_COMMIT: MR(0)=tx_id, server replies with status. */
         sot_MessageInfo_t info = sot_MessageInfo_new(STO_OP_COMMIT, 0, 0, 1);
-        sot_SetMR(0, (sot_Word)tx);
+        sot_SetMR(0, (sot_word_t)tx);
         sot_Call(ep, info);
         if (g_sto_last_say) printf("[sto] tx=%u COMMIT (real IPC)\n", (unsigned)tx);
         return;
@@ -98,13 +98,13 @@ void sto_local_commit(sto_local_tx_t tx)
 
 void sto_local_abort(sto_local_tx_t tx)
 {
-    sot_CPtr ep = orch_get_sto_ep();
+    sot_cap_t ep = orch_get_sto_ep();
     if (ep != 0) {
         /* Real IPC · STO_OP_ROLLBACK: MR(0)=tx_id.
          * Per protocol (ipc.c handle_rollback): server does NOT sot_Reply.
          * Must use sot_Send (fire-and-forget), NOT sot_Call (would block). */
         sot_MessageInfo_t info = sot_MessageInfo_new(STO_OP_ROLLBACK, 0, 0, 1);
-        sot_SetMR(0, (sot_Word)tx);
+        sot_SetMR(0, (sot_word_t)tx);
         sot_Send(ep, info);
         if (g_sto_last_say) printf("[sto] tx=%u ABORT (real IPC)\n", (unsigned)tx);
         return;

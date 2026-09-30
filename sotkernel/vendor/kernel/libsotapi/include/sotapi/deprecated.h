@@ -38,12 +38,12 @@ typedef sot_CapRights_t sot_CapRights SOT_DEPRECATED("use sot_CapRights_t");
 
 typedef union {
     struct {
-        sot_Word fault_ip;
-        sot_Word fault_addr;
-        sot_Word prefetch_fault;
-        sot_Word fsr;
+        sot_word_t fault_ip;
+        sot_word_t fault_addr;
+        sot_word_t prefetch_fault;
+        sot_word_t fsr;
     } regs;
-    sot_Word raw[4];
+    sot_word_t raw[4];
 } sot_PageFaultIpcRegisters SOT_DEPRECATED("use sot_Fault_VMFault_new()");
 
 typedef sot_Fault_tag_t sot_FaultType SOT_DEPRECATED("use sot_Fault_tag_t");
@@ -66,69 +66,69 @@ sot_SetTag(sot_MessageInfo_t tag)
     sot_GetIPCBuffer()->tag = tag;
 }
 
-static inline SOT_DEPRECATED("use sot_GetMR(sot_VMFault_IP)") sot_Word
+static inline SOT_DEPRECATED("use sot_GetMR(sot_VMFault_IP)") sot_word_t
 sot_PF_FIP(void)
 {
     return sot_GetMR(sot_VMFault_IP);
 }
 
-static inline SOT_DEPRECATED("use sot_GetMR(sot_VMFault_Addr)") sot_Word
+static inline SOT_DEPRECATED("use sot_GetMR(sot_VMFault_Addr)") sot_word_t
 sot_PF_Addr(void)
 {
     return sot_GetMR(sot_VMFault_Addr);
 }
 
-static inline SOT_DEPRECATED("use sot_isVMFault_tag") sot_Word
+static inline SOT_DEPRECATED("use sot_isVMFault_tag") sot_word_t
 sot_isPageFault_MSG(void)
 {
     return sot_isVMFault_tag(sot_GetIPCBuffer()->tag);
 }
 
-static inline SOT_DEPRECATED("use sot_isVMFault_tag") sot_Word
+static inline SOT_DEPRECATED("use sot_isVMFault_tag") sot_word_t
 sot_isPageFault_Tag(sot_MessageInfo_t tag)
 {
     return sot_isVMFault_tag(tag);
 }
 
-static inline SOT_DEPRECATED("use sot_isUnknownSyscall_tag") sot_Word
+static inline SOT_DEPRECATED("use sot_isUnknownSyscall_tag") sot_word_t
 sot_isExceptIPC_Tag(sot_MessageInfo_t tag)
 {
     return sot_isUnknownSyscall_tag(tag);
 }
 
-static inline SOT_DEPRECATED("use sot_GetMR") sot_Word
-sot_ExceptIPC_Get(sot_Word mr)
+static inline SOT_DEPRECATED("use sot_GetMR") sot_word_t
+sot_ExceptIPC_Get(sot_word_t mr)
 {
     return sot_GetMR(mr);
 }
 
 static inline SOT_DEPRECATED("use sot_SetMR") void
-sot_ExceptIPC_Set(sot_Word index, sot_Word val)
+sot_ExceptIPC_Set(sot_word_t index, sot_word_t val)
 {
     sot_SetMR(index, val);
 }
 
-static inline SOT_DEPRECATED("") sot_Word
+static inline SOT_DEPRECATED("") sot_word_t
 sot_IsArchSyscallFrom(sot_MessageInfo_t tag)
 {
     return sot_MessageInfo_get_length(tag) == sot_UnknownSyscall_Length;
 }
 
-static inline SOT_DEPRECATED("") sot_Word
+static inline SOT_DEPRECATED("") sot_word_t
 sot_IsArchExceptionFrom(sot_MessageInfo_t tag)
 {
     return sot_MessageInfo_get_length(tag) == sot_UnknownSyscall_Length;
 }
 
-typedef sot_Word sot_CapData_t SOT_DEPRECATED("Badge and guard data are just sot_Word type");
+typedef sot_word_t sot_CapData_t SOT_DEPRECATED("Badge and guard data are just sot_word_t type");
 
-static inline SOT_DEPRECATED("Badges do not need to be constructed") sot_Word sot_CapData_Badge_new(sot_Word badge)
+static inline SOT_DEPRECATED("Badges do not need to be constructed") sot_word_t sot_CapData_Badge_new(sot_word_t badge)
 {
     return badge;
 }
 
-static inline SOT_DEPRECATED("Use sot_CNode_CapData_new().words[0]") sot_Word sot_CapData_Guard_new(sot_Word guard,
-                                                                                                        sot_Word bits)
+static inline SOT_DEPRECATED("Use sot_CNode_CapData_new().words[0]") sot_word_t sot_CapData_Guard_new(sot_word_t guard,
+                                                                                                        sot_word_t bits)
 {
     return sot_CNode_CapData_new(guard, bits).words[0];
 }

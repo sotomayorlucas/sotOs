@@ -62,7 +62,7 @@ int lucas_client_setup(lucas_state_t *st) {
      * then copy that badged cap into the client's CNode at slot 1.
      * The kernel delivers faults to the shared EP with badge set to the
      * sotBox's slot_index+1, enabling orch_fault_loop to dispatch by badge. */
-    sot_CPtr shared_ep = orch_get_fault_ep();
+    sot_cap_t shared_ep = orch_get_fault_ep();
     if (!shared_ep) {
         printf("[lucas] shared fault EP not set · call orch_bootstrap_init first\n");
         return -1;
@@ -73,7 +73,7 @@ int lucas_client_setup(lucas_state_t *st) {
     vka_cspace_make_path(st->vka, shared_ep, &shared_ep_path);
 
     /* Allocate a fresh slot in orch's CSpace for the badged copy. */
-    sot_CPtr badged_slot = 0;
+    sot_cap_t badged_slot = 0;
     err = vka_cspace_alloc(st->vka, &badged_slot);
     if (err || !badged_slot) {
         printf("[lucas] vka_cspace_alloc for badged EP slot failed (%d)\n", err);
@@ -83,7 +83,7 @@ int lucas_client_setup(lucas_state_t *st) {
     vka_cspace_make_path(st->vka, badged_slot, &badged_path);
 
     /* Mint: badged_path = shared_ep_path with badge = slot_index + 1. */
-    sot_Word badge = (sot_Word)(st->slot_index + 1);
+    sot_word_t badge = (sot_word_t)(st->slot_index + 1);
     err = vka_cnode_mint(&badged_path, &shared_ep_path, LUCAS_FAULT_EP_RIGHTS, badge);
     if (err) {
         printf("[lucas] vka_cnode_mint (badge=%lu) failed (%d)\n",
@@ -123,7 +123,7 @@ int lucas_client_setup(lucas_state_t *st) {
      * Use simple to resolve the CNode cap so this works both in root task
      * (CNode at sot_CapInitThreadCNode=2) and in orch child
      * (CNode at SOTUTILS_CNODE_SLOT=1). */
-    sot_CPtr cnode_cap = simple_get_init_cap(st->simple, sot_CapInitThreadCNode);
+    sot_cap_t cnode_cap = simple_get_init_cap(st->simple, sot_CapInitThreadCNode);
     err = sot_CNode_Copy(
         st->client_cnode,               /* dest CNode */
         CLIENT_FAULT_EP_SLOT,           /* dest slot */
@@ -172,7 +172,7 @@ int lucas_client_setup(lucas_state_t *st) {
      * CSpace with CLIENT_CNODE_BITS bits, the guard must skip
      * (sot_WordBits - CLIENT_CNODE_BITS) bits so that the total resolving
      * depth = 64.  api_make_guard_skip_word sets guard=0 with the given size. */
-    sot_Word cspace_root_data = api_make_guard_skip_word(
+    sot_word_t cspace_root_data = api_make_guard_skip_word(
         sot_WordBits - CLIENT_CNODE_BITS);
 
     /* Configure TCB: bind fault EP (slot in client CSpace), CSpace, VSpace,
@@ -235,13 +235,13 @@ int lucas_client_setup(lucas_state_t *st) {
      * external/kernel/libsotapi/sot_arch_include/x86_64/sotapi/sot_arch/types.h). */
     sot_UserContext ctx;
     memset(&ctx, 0, sizeof(ctx));
-    ctx.rip = (sot_Word)st->entry_point;
-    ctx.rsp = (sot_Word)st->stack_top;
+    ctx.rip = (sot_word_t)st->entry_point;
+    ctx.rsp = (sot_word_t)st->stack_top;
     if (LUCAS_ABI_IS_NT(st->abi)) {
         /* Andamio del Hito 1a · el HANDLE de la consola entra en rcx.  Lo
          * reemplaza NtCreateFile sobre \Device\ConDrv en el Hito 2, y hasta
          * entonces la convencion esta escrita en los dos extremos. */
-        ctx.rcx = (sot_Word)st->dave_entry_rcx;
+        ctx.rcx = (sot_word_t)st->dave_entry_rcx;
     }
 #ifdef LUCAS_TRACE_L2_WR
     printf("[l:wr-client_setup:182] tcb=%lu rax=0x%lx rip=0x%lx (initial)\n",
@@ -257,13 +257,13 @@ int lucas_client_setup(lucas_state_t *st) {
          * Se escribe el contexto ENTERO (incluye fs_base y gs_base); el resto
          * de lucAs escribe 18 palabras y deja las dos bases quietas, que es lo
          * correcto para Linux porque ahi las gobierna arch_prctl. */
-        ctx.gs_base = (sot_Word)st->dave_gs_base;
+        ctx.gs_base = (sot_word_t)st->dave_gs_base;
         /* Y la de FS · el TEB de 32 bits.  En modo compatibilidad `fs:` sigue
          * saliendo del MSR FSBASE, asi que la misma escritura sirve. */
-        ctx.fs_base = (sot_Word)st->dave_fs_base;
+        ctx.fs_base = (sot_word_t)st->dave_fs_base;
     }
     err = sot_TCB_WriteRegisters(st->client_tcb, false, 0,
-                                   sizeof(ctx)/sizeof(sot_Word), &ctx);
+                                   sizeof(ctx)/sizeof(sot_word_t), &ctx);
     if (err) { printf("[lucas] WriteRegisters failed (%d)\n", err); return err; }
 
     printf("[lucas] client TCB configured · badged_ep=%lu (badge=%d) cnode=%lu tcb=%lu\n",

@@ -26,8 +26,8 @@
 #include <utils/stack.h>
 
 
-int sotutils_configure_thread(vka_t *vka, vspace_t *parent, vspace_t *alloc, sot_CPtr fault_endpoint,
-                               sot_CNode cspace, sot_Word cspace_root_data, sotutils_thread_t *res)
+int sotutils_configure_thread(vka_t *vka, vspace_t *parent, vspace_t *alloc, sot_cap_t fault_endpoint,
+                               sot_CNode cspace, sot_word_t cspace_root_data, sotutils_thread_t *res)
 {
 
     sotutils_thread_config_t config = {0};
@@ -50,7 +50,7 @@ int sotutils_configure_thread_config(vka_t *vka, vspace_t *parent, vspace_t *all
     }
 
     if (!config.no_ipc_buffer) {
-        res->ipc_buffer_addr = (sot_Word) vspace_new_ipc_buffer(alloc, &res->ipc_buffer);
+        res->ipc_buffer_addr = (sot_word_t) vspace_new_ipc_buffer(alloc, &res->ipc_buffer);
 
         if (res->ipc_buffer_addr == 0) {
             ZF_LOGE("ipc buffer allocation failed");
@@ -98,7 +98,7 @@ int sotutils_configure_thread_config(vka_t *vka, vspace_t *parent, vspace_t *all
     } else {
         res->sched_context.cptr = config.sched_params.sched_context;
     }
-    sot_Word null_cap_data = sot_NilData;
+    sot_word_t null_cap_data = sot_NilData;
     error = api_tcb_configure(res->tcb.cptr, config.fault_endpoint,
                               sot_CapNull,
                               res->sched_context.cptr,
@@ -158,7 +158,7 @@ int sotutils_start_thread(sotutils_thread_t *thread, sotutils_thread_entry_fn en
                            void *arg0, void *arg1, int resume)
 {
     sot_UserContext context = {0};
-    size_t context_size = sizeof(sot_UserContext) / sizeof(sot_Word);
+    size_t context_size = sizeof(sot_UserContext) / sizeof(sot_word_t);
 
     size_t tls_size = sotruntime_get_tls_size();
     /* make sure we're not going to use too much of the stack */
@@ -204,7 +204,7 @@ void sotutils_clean_up_thread(vka_t *vka, vspace_t *alloc, sotutils_thread_t *th
     }
 
     if (thread->ipc_buffer_addr != 0) {
-        vspace_free_ipc_buffer(alloc, (sot_Word *) thread->ipc_buffer_addr);
+        vspace_free_ipc_buffer(alloc, (sot_word_t *) thread->ipc_buffer_addr);
     }
 
     if (thread->stack_top != 0) {
@@ -283,7 +283,7 @@ void sotutils_print_fault_message(sot_MessageInfo_t tag, const char *thread_name
 }
 
 static int
-fault_handler(char *name, sot_CPtr endpoint)
+fault_handler(char *name, sot_cap_t endpoint)
 {
     sot_MessageInfo_t info;
     while (1) {
@@ -295,8 +295,8 @@ fault_handler(char *name, sot_CPtr endpoint)
 }
 
 int
-sotutils_start_fault_handler(sot_CPtr fault_endpoint, vka_t *vka, vspace_t *vspace,
-                              sot_CPtr cspace, sot_Word cap_data, char *name,
+sotutils_start_fault_handler(sot_cap_t fault_endpoint, vka_t *vka, vspace_t *vspace,
+                              sot_cap_t cspace, sot_word_t cap_data, char *name,
                               sotutils_thread_t *res)
 {
     int error = sotutils_configure_thread(vka, vspace, vspace, 0, cspace,
@@ -316,7 +316,7 @@ sotutils_checkpoint_thread(sotutils_thread_t *thread, sotutils_checkpoint_t *che
 {
     assert(checkpoint != NULL);
 
-    int error = sot_TCB_ReadRegisters(thread->tcb.cptr, suspend, 0, sizeof(sot_UserContext) / sizeof(sot_Word),
+    int error = sot_TCB_ReadRegisters(thread->tcb.cptr, suspend, 0, sizeof(sot_UserContext) / sizeof(sot_word_t),
             &checkpoint->regs);
     if (error) {
         ZF_LOGE("Failed to read registers of tcb while checkpointing\n");
@@ -361,7 +361,7 @@ sotutils_checkpoint_restore(sotutils_checkpoint_t *checkpoint, bool free_memory,
     memcpy((void *) checkpoint->sp, checkpoint->stack, stack_size);
 
     int error = sot_TCB_WriteRegisters(checkpoint->thread->tcb.cptr, resume, 0,
-            sizeof(sot_UserContext) / sizeof (sot_Word),
+            sizeof(sot_UserContext) / sizeof (sot_word_t),
             &checkpoint->regs);
     if (error) {
         ZF_LOGE("Failed to restore registers of tcb while restoring checkpoint\n");

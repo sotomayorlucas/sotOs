@@ -44,10 +44,10 @@ typedef struct utspace_split {
 void utspace_split_create(utspace_split_t *split);
 int _utspace_split_add_uts(struct allocman *alloc, void *_split, size_t num, const cspacepath_t *uts, size_t *size_bits, uintptr_t *paddr, int utType);
 
-sot_Word _utspace_split_alloc(struct allocman *alloc, void *_split, size_t size_bits, sot_Word type, const cspacepath_t *slot, uintptr_t paddr, bool canBeDev, int *error);
-void _utspace_split_free(struct allocman *alloc, void *_split, sot_Word cookie, size_t size_bits);
+sot_word_t _utspace_split_alloc(struct allocman *alloc, void *_split, size_t size_bits, sot_word_t type, const cspacepath_t *slot, uintptr_t paddr, bool canBeDev, int *error);
+void _utspace_split_free(struct allocman *alloc, void *_split, sot_word_t cookie, size_t size_bits);
 
-uintptr_t _utspace_split_paddr(void *_split, sot_Word cookie, size_t size_bits);
+uintptr_t _utspace_split_paddr(void *_split, sot_word_t cookie, size_t size_bits);
 
 static inline struct utspace_interface utspace_split_make_interface(utspace_split_t *split) {
     return (struct utspace_interface) {

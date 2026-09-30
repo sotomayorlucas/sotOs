@@ -10,12 +10,12 @@
 
 typedef struct sot_IPCBuffer_ {
     sot_MessageInfo_t tag;
-    sot_Word msg[sot_MsgMaxLength];
-    sot_Word userData;
-    sot_Word caps_or_badges[sot_MsgMaxExtraCaps];
-    sot_CPtr receiveCNode;
-    sot_CPtr receiveIndex;
-    sot_Word receiveDepth;
+    sot_word_t msg[sot_MsgMaxLength];
+    sot_word_t userData;
+    sot_word_t caps_or_badges[sot_MsgMaxExtraCaps];
+    sot_cap_t receiveCNode;
+    sot_cap_t receiveIndex;
+    sot_word_t receiveDepth;
 } sot_IPCBuffer __attribute__((__aligned__(sizeof(struct sot_IPCBuffer_))));
 
 typedef enum {

@@ -53,8 +53,8 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
      *
      * PR 12 · enqueue gained a bitset parameter, and we now call into
      * three new helpers (wake_bitset / requeue / wake_op). */
-    extern int lucas_futex_enqueue(lucas_state_t *, uint64_t, sot_CPtr, int,
-                                    uint32_t, sot_CPtr, uint64_t);
+    extern int lucas_futex_enqueue(lucas_state_t *, uint64_t, sot_cap_t, int,
+                                    uint32_t, sot_cap_t, uint64_t);
     extern int lucas_futex_wake_bitset(lucas_state_t *, uint64_t, int,
                                         uint32_t);
     extern int lucas_futex_requeue(lucas_state_t *, uint64_t, int,
@@ -160,7 +160,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
              * A later FUTEX_WAKE on this addr will sot_Send to the saved
              * cap; the orch fault loop honours LUCAS_WAIT4_DEFERRED to
              * suppress its own reply. */
-            sot_CPtr cslot;
+            sot_cap_t cslot;
             int err = vka_cspace_alloc(st->vka, &cslot);
             if (err) {
                 printf("[futex] vka_cspace_alloc failed err=%d · -EAGAIN\n", err);
@@ -179,7 +179,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
             /* Record the THREAD that's parking (cur_fault_tcb, set by the fault
              * loop to the SP-matched faulting TCB) so the wake restores ITS
              * registers — in a multi-thread box this is not always client_tcb. */
-            sot_CPtr parking_tcb = st->cur_fault_tcb ? st->cur_fault_tcb
+            sot_cap_t parking_tcb = st->cur_fault_tcb ? st->cur_fault_tcb
                                                       : st->client_tcb;
             /* INSTRUMENTATION · nine consecutive parks on nine different
              * addresses were observed sharing one cslot, with no successful
@@ -191,7 +191,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
              * duplicate is real and the allocator is the culprit; if not, the
              * log ordering misled me and the fault is elsewhere. */
             {
-                extern int lucas_futex_cap_already_parked(lucas_state_t *, sot_CPtr);
+                extern int lucas_futex_cap_already_parked(lucas_state_t *, sot_cap_t);
                 if (lucas_futex_cap_already_parked(st, cslot))
                     printf("[futex] BUG · cslot=%lu handed out while STILL PARKED "
                            "(addr=0x%lx, n_threads=%d) · reply caps have collided\n",

@@ -92,7 +92,7 @@ extern int  g_bbsh_exit_f12;   /* set when this loop exits because of F12 (vs a 
  * command-window poll of shell_ep is suspended, so an operator `sotctl` would hang.
  * This loop polls shell_ep too and services the truth-plane (ORCH_OP_SOTCTL) so the
  * operator can OBSERVE + set egress policy WHILE the attacker is active. */
-extern sot_CPtr g_orch_shell_ep;
+extern sot_cap_t g_orch_shell_ep;
 extern int       g_sotctl_op;
 extern uint32_t  g_sotctl_arg;
 extern bool      g_ssh_shell_active;   /* gate: poll shell_ep only during a live SSH session */
@@ -181,7 +181,7 @@ static void fl_reap_session_remnants(void) {
 static uint64_t g_loop_pass, g_loop_idle, g_loop_fault, g_loop_first_ms;
 static int      g_loop_reported;
 
-void orch_fault_loop(sot_CPtr shared_ep) {
+void orch_fault_loop(sot_cap_t shared_ep) {
     printf("[orch] orch_fault_loop entering · shared_ep=%lu · alive=%d\n",
            (unsigned long)shared_ep, sotbox_alive_count());
 
@@ -254,12 +254,12 @@ void orch_fault_loop(sot_CPtr shared_ep) {
             }
         }
 
-        sot_Word badge = 0;
+        sot_word_t badge = 0;
         sottrace_drain_to_serial();          /* gated: no-op unless g_trace_live */
         /* INSTRUMENTATION · the invalid-capability invocation happens between a
          * thread retiring and the next receive, and six diagnoses reached by
          * reading code have been wrong.  Trace the caps this loop invokes. */
-        if (shared_ep == 0 || shared_ep == (sot_CPtr)-1)
+        if (shared_ep == 0 || shared_ep == (sot_cap_t)-1)
             printf("[captrace] fault_loop/NBRecv(shared_ep) cap=0x%lx  <<< BAD\n",
                    (unsigned long)shared_ep);
         sot_MessageInfo_t info = sot_NBRecv(shared_ep, &badge);
@@ -303,15 +303,15 @@ void orch_fault_loop(sot_CPtr shared_ep) {
              * NBRecv stays valid); any other op gets a benign error reply so the
              * operator's Call returns instead of hanging (retry after the session). */
             if (g_orch_shell_ep != 0 && g_ssh_shell_active) {
-                sot_Word op_badge = 0;
-                if (g_orch_shell_ep == (sot_CPtr)-1)
+                sot_word_t op_badge = 0;
+                if (g_orch_shell_ep == (sot_cap_t)-1)
                     printf("[captrace] fault_loop/NBRecv(shell_ep) cap=0x%lx  <<< BAD\n",
                            (unsigned long)g_orch_shell_ep);
                 sot_MessageInfo_t op_info = sot_NBRecv(g_orch_shell_ep, &op_badge);
                 if (op_badge != 0) {
-                    sot_Word op = sot_MessageInfo_get_label(op_info);
+                    sot_word_t op = sot_MessageInfo_get_label(op_info);
                     if (op == ORCH_OP_SOTCTL) {
-                        sot_Word len = sot_MessageInfo_get_length(op_info);
+                        sot_word_t len = sot_MessageInfo_get_length(op_info);
                         g_sotctl_op  = (len >= 2) ? (int)sot_GetMR(1) : SOTABI_OP_SESSIONS;
                         g_sotctl_arg = (len >= 3) ? (uint32_t)sot_GetMR(2) : 0;
                         orch_spawn_sotctl_pool();

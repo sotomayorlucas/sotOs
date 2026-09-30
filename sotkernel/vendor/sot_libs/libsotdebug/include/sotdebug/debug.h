@@ -19,10 +19,10 @@ debug_safe_printf(const char *format, ...)
 __attribute__((format(printf, 1, 2)))
 __attribute__((no_instrument_function));
 
-void debug_cap_identify(sot_CPtr cap);
+void debug_cap_identify(sot_cap_t cap);
 
 #ifdef CONFIG_DEBUG_BUILD
-static inline int debug_cap_is_valid(sot_CPtr cap)
+static inline int debug_cap_is_valid(sot_cap_t cap)
 {
 #ifdef CONFIG_DEBUG_BUILD
     return (0 != sot_DebugCapIdentify(cap));
@@ -31,7 +31,7 @@ static inline int debug_cap_is_valid(sot_CPtr cap)
 #endif
 }
 
-static inline int debug_cap_is_endpoint(sot_CPtr cap)
+static inline int debug_cap_is_endpoint(sot_cap_t cap)
 {
 #ifdef CONFIG_DEBUG_BUILD
     // there is kernel/generated/arch/object/structures_gen.h that defines
@@ -42,7 +42,7 @@ static inline int debug_cap_is_endpoint(sot_CPtr cap)
 #endif
 }
 
-static inline int debug_cap_is_notification(sot_CPtr cap)
+static inline int debug_cap_is_notification(sot_cap_t cap)
 {
 #ifdef CONFIG_DEBUG_BUILD
     // there is kernel/generated/arch/object/structures_gen.h that defines

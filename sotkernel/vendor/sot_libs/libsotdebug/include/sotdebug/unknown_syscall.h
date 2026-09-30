@@ -9,5 +9,5 @@
 #include <sotapi/sotapi.h>
 
 void debug_unknown_syscall_message(int (*printfn)(const char *format, ...),
-                                   sot_Word* mrs);
+                                   sot_word_t* mrs);
 

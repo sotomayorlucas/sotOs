@@ -16,7 +16,7 @@
 static inline int
 sotutils_is_read_fault(void)
 {
-    sot_Word fsr = sot_GetMR(sot_VMFault_FSR);
+    sot_word_t fsr = sot_GetMR(sot_VMFault_FSR);
     return (fsr & (BIT(1))) == 0;
 }
 

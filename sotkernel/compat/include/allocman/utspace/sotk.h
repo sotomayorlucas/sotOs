@@ -19,20 +19,20 @@
 #define SOTK_UT_MAX 64
 
 typedef struct utspace_sotk {
-    sot_CPtr budget[SOTK_UT_MAX];		/* budgets: can make arenas */
+    sot_cap_t budget[SOTK_UT_MAX];		/* budgets: can make arenas */
     unsigned nbudget;
-    sot_CPtr arena[SOTK_UT_MAX];		/* arenas: retype from the first with room */
+    sot_cap_t arena[SOTK_UT_MAX];		/* arenas: retype from the first with room */
     unsigned narena;
-    sot_CPtr devmem;				/* the right to name device memory, 0 = none */
+    sot_cap_t devmem;				/* the right to name device memory, 0 = none */
 } utspace_sotk_t;
 
 void utspace_sotk_create(utspace_sotk_t *ut);
 int _utspace_sotk_add_uts(struct allocman *alloc, void *utspace, size_t num, const cspacepath_t *uts, size_t *size_bits,
                           uintptr_t *paddr, int utType);
-sot_Word _utspace_sotk_alloc(struct allocman *alloc, void *utspace, size_t size_bits, sot_Word type,
+sot_word_t _utspace_sotk_alloc(struct allocman *alloc, void *utspace, size_t size_bits, sot_word_t type,
                               const cspacepath_t *slot, uintptr_t paddr, bool canBeDev, int *error);
-void _utspace_sotk_free(struct allocman *alloc, void *utspace, sot_Word cookie, size_t size_bits);
-uintptr_t _utspace_sotk_paddr(void *utspace, sot_Word cookie, size_t size_bits);
+void _utspace_sotk_free(struct allocman *alloc, void *utspace, sot_word_t cookie, size_t size_bits);
+uintptr_t _utspace_sotk_paddr(void *utspace, sot_word_t cookie, size_t size_bits);
 
 static inline struct utspace_interface utspace_sotk_make_interface(utspace_sotk_t *ut)
 {

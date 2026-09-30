@@ -16,20 +16,20 @@
 #include <sotapi/types.h>
 
 #ifdef CONFIG_KERNEL_MCS
-#define MCS_REPLY_DECL register sot_Word reply_reg asm("r12") = reply
+#define MCS_REPLY_DECL register sot_word_t reply_reg asm("r12") = reply
 #define MCS_REPLY ,"r"(reply_reg)
 #else
 #define MCS_REPLY_DECL
 #define MCS_REPLY
 #endif
 
-static inline void x64_sys_send(sot_Word sys, sot_Word dest, sot_Word info, sot_Word msg0, sot_Word msg1,
-                                sot_Word msg2, sot_Word msg3)
+static inline void x64_sys_send(sot_word_t sys, sot_word_t dest, sot_word_t info, sot_word_t msg0, sot_word_t msg1,
+                                sot_word_t msg2, sot_word_t msg3)
 {
-    register sot_Word mr0 asm("r10") = msg0;
-    register sot_Word mr1 asm("r8") = msg1;
-    register sot_Word mr2 asm("r9") = msg2;
-    register sot_Word mr3 asm("r15") = msg3;
+    register sot_word_t mr0 asm("r10") = msg0;
+    register sot_word_t mr1 asm("r8") = msg1;
+    register sot_word_t mr2 asm("r9") = msg2;
+    register sot_word_t mr3 asm("r15") = msg3;
 
     asm volatile(
         "movq   %%rsp, %%rbx        \n"
@@ -48,13 +48,13 @@ static inline void x64_sys_send(sot_Word sys, sot_Word dest, sot_Word info, sot_
 }
 
 #ifndef CONFIG_KERNEL_MCS
-static inline void x64_sys_reply(sot_Word sys, sot_Word info, sot_Word msg0, sot_Word msg1, sot_Word msg2,
-                                 sot_Word msg3)
+static inline void x64_sys_reply(sot_word_t sys, sot_word_t info, sot_word_t msg0, sot_word_t msg1, sot_word_t msg2,
+                                 sot_word_t msg3)
 {
-    register sot_Word mr0 asm("r10") = msg0;
-    register sot_Word mr1 asm("r8") = msg1;
-    register sot_Word mr2 asm("r9") = msg2;
-    register sot_Word mr3 asm("r15") = msg3;
+    register sot_word_t mr0 asm("r10") = msg0;
+    register sot_word_t mr1 asm("r8") = msg1;
+    register sot_word_t mr2 asm("r9") = msg2;
+    register sot_word_t mr3 asm("r15") = msg3;
 
     asm volatile(
         "movq   %%rsp, %%rbx        \n"
@@ -72,7 +72,7 @@ static inline void x64_sys_reply(sot_Word sys, sot_Word info, sot_Word msg0, sot
 }
 #endif /* CONFIG_KERNEL_MCS */
 
-static inline void x64_sys_send_null(sot_Word sys, sot_Word dest, sot_Word info)
+static inline void x64_sys_send_null(sot_word_t sys, sot_word_t dest, sot_word_t info)
 {
     asm volatile(
         "movq   %%rsp, %%rbx        \n"
@@ -86,14 +86,14 @@ static inline void x64_sys_send_null(sot_Word sys, sot_Word dest, sot_Word info)
     );
 }
 
-static inline void x64_sys_recv(sot_Word sys, sot_Word src, sot_Word *out_badge, sot_Word *out_info,
-                                sot_Word *out_mr0, sot_Word *out_mr1, sot_Word *out_mr2, sot_Word *out_mr3,
-                                LIBSOT_UNUSED sot_Word reply)
+static inline void x64_sys_recv(sot_word_t sys, sot_word_t src, sot_word_t *out_badge, sot_word_t *out_info,
+                                sot_word_t *out_mr0, sot_word_t *out_mr1, sot_word_t *out_mr2, sot_word_t *out_mr3,
+                                LIBSOT_UNUSED sot_word_t reply)
 {
-    register sot_Word mr0 asm("r10");
-    register sot_Word mr1 asm("r8");
-    register sot_Word mr2 asm("r9");
-    register sot_Word mr3 asm("r15");
+    register sot_word_t mr0 asm("r10");
+    register sot_word_t mr1 asm("r8");
+    register sot_word_t mr2 asm("r9");
+    register sot_word_t mr3 asm("r15");
     MCS_REPLY_DECL;
 
     asm volatile(
@@ -117,14 +117,14 @@ static inline void x64_sys_recv(sot_Word sys, sot_Word src, sot_Word *out_badge,
     *out_mr3 = mr3;
 }
 
-static inline void x64_sys_send_recv(sot_Word sys, sot_Word dest, sot_Word *out_dest, sot_Word info,
-                                     sot_Word *out_info, sot_Word *in_out_mr0, sot_Word *in_out_mr1, sot_Word *in_out_mr2, sot_Word *in_out_mr3,
-                                     LIBSOT_UNUSED sot_Word reply)
+static inline void x64_sys_send_recv(sot_word_t sys, sot_word_t dest, sot_word_t *out_dest, sot_word_t info,
+                                     sot_word_t *out_info, sot_word_t *in_out_mr0, sot_word_t *in_out_mr1, sot_word_t *in_out_mr2, sot_word_t *in_out_mr3,
+                                     LIBSOT_UNUSED sot_word_t reply)
 {
-    register sot_Word mr0 asm("r10") = *in_out_mr0;
-    register sot_Word mr1 asm("r8") = *in_out_mr1;
-    register sot_Word mr2 asm("r9") = *in_out_mr2;
-    register sot_Word mr3 asm("r15") = *in_out_mr3;
+    register sot_word_t mr0 asm("r10") = *in_out_mr0;
+    register sot_word_t mr1 asm("r8") = *in_out_mr1;
+    register sot_word_t mr2 asm("r9") = *in_out_mr2;
+    register sot_word_t mr3 asm("r15") = *in_out_mr3;
     MCS_REPLY_DECL;
 
     asm volatile(
@@ -154,16 +154,16 @@ static inline void x64_sys_send_recv(sot_Word sys, sot_Word dest, sot_Word *out_
 }
 
 #ifdef CONFIG_KERNEL_MCS
-static inline void x64_sys_nbsend_recv(sot_Word sys, sot_Word dest, sot_Word src, sot_Word *out_dest,
-                                       sot_Word info, sot_Word *out_info, sot_Word *in_out_mr0, sot_Word *in_out_mr1, sot_Word *in_out_mr2,
-                                       sot_Word *in_out_mr3, sot_Word reply)
+static inline void x64_sys_nbsend_recv(sot_word_t sys, sot_word_t dest, sot_word_t src, sot_word_t *out_dest,
+                                       sot_word_t info, sot_word_t *out_info, sot_word_t *in_out_mr0, sot_word_t *in_out_mr1, sot_word_t *in_out_mr2,
+                                       sot_word_t *in_out_mr3, sot_word_t reply)
 {
-    register sot_Word mr0 asm("r10") = *in_out_mr0;
-    register sot_Word mr1 asm("r8") = *in_out_mr1;
-    register sot_Word mr2 asm("r9") = *in_out_mr2;
-    register sot_Word mr3 asm("r15") = *in_out_mr3;
-    register sot_Word reply_reg asm("r12") = reply;
-    register sot_Word dest_reg asm("r13") = dest;
+    register sot_word_t mr0 asm("r10") = *in_out_mr0;
+    register sot_word_t mr1 asm("r8") = *in_out_mr1;
+    register sot_word_t mr2 asm("r9") = *in_out_mr2;
+    register sot_word_t mr3 asm("r15") = *in_out_mr3;
+    register sot_word_t reply_reg asm("r12") = reply;
+    register sot_word_t dest_reg asm("r13") = dest;
 
     asm volatile(
         "movq   %%rsp, %%rbx    \n"
@@ -193,7 +193,7 @@ static inline void x64_sys_nbsend_recv(sot_Word sys, sot_Word dest, sot_Word src
 }
 #endif /* CONFIG_KERNEL_MCS */
 
-static inline void x64_sys_null(sot_Word sys)
+static inline void x64_sys_null(sot_word_t sys)
 {
     asm volatile(
         "movq   %%rsp, %%rbx    \n"

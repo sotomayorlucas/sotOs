@@ -36,9 +36,9 @@
  * @param parent_vspace Initialized vspace_t for the parent process that is
  *                      spawning the server thread.
  * @param priority Server thread's priority.
- * @return sot_Error value.
+ * @return sot_err_t value.
  */
-sot_Error serial_server_parent_spawn_thread(simple_t *parent_simple,
+sot_err_t serial_server_parent_spawn_thread(simple_t *parent_simple,
                                              vka_t *parent_vka,
                                              vspace_t *parent_vspace,
                                              uint8_t priority);
@@ -70,4 +70,4 @@ int serial_server_parent_vka_mint_endpoint(vka_t *client_vka,
  * @param new_client_badge_value badge value to assign to the new Endpoint cap.
  * @return The cap-ptr to the slot that the cap was minted into.
  */
-sot_CPtr serial_server_parent_mint_endpoint_to_process(sotutils_process_t *p);
+sot_cap_t serial_server_parent_mint_endpoint_to_process(sotutils_process_t *p);

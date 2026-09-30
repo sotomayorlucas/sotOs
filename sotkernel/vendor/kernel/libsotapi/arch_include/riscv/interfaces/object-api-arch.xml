@@ -53,7 +53,7 @@
             <param dir="in" name="vspace" type="sot_RISCV_PageTable">
                 <description>VSpace to map the lower-level page table into.</description>
             </param>
-            <param dir="in" name="vaddr" type="sot_Word">
+            <param dir="in" name="vaddr" type="sot_word_t">
                 <description>Virtual address at which to map the page table.</description>
             </param>
             <param dir="in" name="attr" type="sot_RISCV_VMAttributes">
@@ -131,7 +131,7 @@
             <param dir="in" name="vspace" type="sot_RISCV_PageTable">
                 <description>VSpace to map the page into.</description>
             </param>
-            <param dir="in" name="vaddr" type="sot_Word">
+            <param dir="in" name="vaddr" type="sot_word_t">
                 <description>Virtual address at which to map the page.</description>
             </param>
             <param dir="in" name="rights" type="sot_CapRights_t">
@@ -208,11 +208,11 @@
             </description>
             <return>
                 A <texttt text='sot_RISCV_Page_GetAddress_t'/> struct that contains a
-                <texttt text='sot_Word paddr'/>, which holds the physical address of the page,
+                <texttt text='sot_word_t paddr'/>, which holds the physical address of the page,
                 and <texttt text='int error'/>. <docref>See <autoref label='sec:errors'/> for a description
                 of the message register and tag contents upon error.</docref>
             </return>
-            <param dir="out" name="paddr" type="sot_Word"/>
+            <param dir="out" name="paddr" type="sot_word_t"/>
             <error name="sot_IllegalOperation">
                 <description>
                     The <texttt text="_service"/> is a CPtr to a capability of the wrong type.
@@ -240,7 +240,7 @@
             description="Capability to an untyped memory object that will become the pool. Must be 4K bytes."/>
             <param dir="in" name="root" type="sot_CNode"
             description="CPtr to the CNode that forms the root of the destination CSpace. Must be at a depth equivalent to the wordsize."/>
-            <param dir="in" name="index" type="sot_Word"
+            <param dir="in" name="index" type="sot_word_t"
             description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
             <param dir="in" name="depth" type="sot_Uint8"
             description="Number of bits of index to resolve to find the destination slot."/>
@@ -290,7 +290,7 @@
             <description>
                 Assigns an ASID to the VSpace passed in as an argument.
             </description>
-            <param dir="in" name="vspace" type="sot_CPtr">
+            <param dir="in" name="vspace" type="sot_cap_t">
             <description>
                 The top-level <texttt text="PageTable" /> that is being assigned to an ASID pool. Must not already be assigned
                     to an ASID pool.
@@ -325,11 +325,11 @@
             <description>
                 <docref>See <autoref label="sec:interrupts"/>.</docref>
             </description>
-            <param dir="in" name="irq" type="sot_Word" description="The IRQ that you want this capability to handle."/>
+            <param dir="in" name="irq" type="sot_word_t" description="The IRQ that you want this capability to handle."/>
 
-            <param dir="in" name="trigger" type="sot_Word" description="Indicates whether this IRQ is edge (1) or level (0) triggered."/>
+            <param dir="in" name="trigger" type="sot_word_t" description="Indicates whether this IRQ is edge (1) or level (0) triggered."/>
             <param dir="in" name="root" type="sot_CNode" description="CPtr to the CNode that forms the root of the destination CSpace. Must be at a depth equivalent to the wordsize."/>
-            <param dir="in" name="index" type="sot_Word" description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
+            <param dir="in" name="index" type="sot_word_t" description="CPtr to the destination slot. Resolved from the root of the destination CSpace."/>
             <param dir="in" name="depth" type="sot_Uint8" description="Number of bits of index to resolve to find the destination slot."/>
             <error name="sot_DeleteFirst">
                 <description>

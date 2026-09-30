@@ -35,7 +35,7 @@
  * tree carries SotOsWalTearNth and SotOsTcpDropAckNth: a path that cannot be
  * reached cannot be trusted. Compiled out entirely unless the flag is set.
  * Built with: cmake -DSotOsSetFlagsFailNth=N .. */
-static inline int lucas_set_linuxabi(sot_CPtr tcb, const char *who)
+static inline int lucas_set_linuxabi(sot_cap_t tcb, const char *who)
 {
 #ifdef SOTOS_SETFLAGS_FAIL_NTH
     {

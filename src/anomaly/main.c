@@ -39,7 +39,7 @@
  * with SOTFS_OP_WAL_LOG and packs the 24 B anomaly_ev payload into
  * 3 MRs (MR(2..4)).  Mirrors the procd writer in src/procd/main.c. */
 int g_wal_attached = 0;
-static sot_CPtr g_sotfs_wal_ep = 0;
+static sot_cap_t g_sotfs_wal_ep = 0;
 
 static void __attribute__((unused))
 anomaly_wal_log_ev(const sotfs_wal_payload_anomaly_ev_t *p) {
@@ -47,10 +47,10 @@ anomaly_wal_log_ev(const sotfs_wal_payload_anomaly_ev_t *p) {
     _Static_assert(sizeof(sotfs_wal_payload_anomaly_ev_t) == 24,
                    "anomaly_ev must remain 24 B for 3-MR packing");
     const uint64_t *src = (const uint64_t *)p;
-    sot_SetMR(0, (sot_Word)SOTFS_OP_WAL_LOG);
-    sot_SetMR(1, (sot_Word)SOTFS_WAL_KIND_ANOMALY_EV);
+    sot_SetMR(0, (sot_word_t)SOTFS_OP_WAL_LOG);
+    sot_SetMR(1, (sot_word_t)SOTFS_WAL_KIND_ANOMALY_EV);
     for (int i = 0; i < 3; i++) {
-        sot_SetMR(2 + i, (sot_Word)src[i]);
+        sot_SetMR(2 + i, (sot_word_t)src[i]);
     }
     (void)sot_Call(g_sotfs_wal_ep,
                     sot_MessageInfo_new(SOTFS_OP_WAL_LOG, 0, 0, 5));
@@ -147,7 +147,7 @@ static uint32_t anomaly_procd_slots[16];
 static bool     anomaly_promoted[16];
 static uint32_t anomaly_unlink_run[16];          /* consecutive-unlink burst counter */
 static uint32_t anomaly_events_since_unlink[16]; /* events since last unlink · burst window */
-static sot_CPtr anomaly_procd_ep = 0;
+static sot_cap_t anomaly_procd_ep = 0;
 
 /* Fold one event into pid's score and return the authoritative target
  * tier (0/1/2).  burst_bonus is the unlink-specific extra weight (0 for
@@ -190,7 +190,7 @@ static inline void anomaly_fold_async(int pid, int kind) {
  *     usually because the sotbox spawned before procd came up).
  * Failure to deliver the procd write is non-fatal · the legacy path has
  * already done the work for the demo. */
-static void anomaly_procd_set_tier(sot_CPtr procd_ep,
+static void anomaly_procd_set_tier(sot_cap_t procd_ep,
                                     uint32_t procd_slot,
                                     uint32_t target_tier) {
     if (procd_ep == 0 || procd_slot == 0) return;
@@ -205,7 +205,7 @@ static void anomaly_procd_set_tier(sot_CPtr procd_ep,
 
 /* Handle a sync-origin event (rides a lucas Call · reply carries tier).
  * Returns the authoritative target tier (0 = no change). */
-static int anomaly_handle_sync(int pid, int kind, sot_Word mr2,
+static int anomaly_handle_sync(int pid, int kind, sot_word_t mr2,
                                 uint32_t lucas_count, uint32_t pd_slot) {
     if (pid < 1 || pid >= 16) return 0;
     /* FRESH-TENANT RESET · dos senales, y hasta 2026-08-26 habia UNA sola.
@@ -287,9 +287,9 @@ static int anomaly_handle_sync(int pid, int kind, sot_Word mr2,
 }
 
 int main(int argc, char *argv[]) {
-    sot_CPtr recv_ep    = (argc > 1) ? (sot_CPtr)atol(argv[1]) : 0;
-    sot_CPtr orch_ep    = (argc > 2) ? (sot_CPtr)atol(argv[2]) : 0;
-    sot_CPtr procd_ep   = (argc > 3) ? (sot_CPtr)atol(argv[3]) : 0;
+    sot_cap_t recv_ep    = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
+    sot_cap_t orch_ep    = (argc > 2) ? (sot_cap_t)atol(argv[2]) : 0;
+    sot_cap_t procd_ep   = (argc > 3) ? (sot_cap_t)atol(argv[3]) : 0;
     /* Spec B · mirror procd_ep to file scope so anomaly_handle_sync can
      * dual-write OP_SET_TIER without threading the cap through the dispatch
      * loop.  The local procd_ep stays in use by the async branches below. */
@@ -297,7 +297,7 @@ int main(int argc, char *argv[]) {
     /*  · PR 4 · WAL EP slot (orch listen, unbadged copy minted by root).
      * 0 = WAL IPC disabled · g_wal_attached stays 0 and the mirror call
      * inside the dispatch loop becomes a no-op. */
-    sot_CPtr wal_ep     = (argc > 4) ? (sot_CPtr)atol(argv[4]) : 0;
+    sot_cap_t wal_ep     = (argc > 4) ? (sot_cap_t)atol(argv[4]) : 0;
 
     if (recv_ep == 0) {
         printf("[anomaly-ext] FATAL · no event EP in argv[1]\n");
@@ -329,9 +329,9 @@ int main(int argc, char *argv[]) {
            (unsigned long)procd_ep, (unsigned long)wal_ep);
 
     while (1) {
-        sot_Word badge = 0;
+        sot_word_t badge = 0;
         sot_MessageInfo_t info = sot_Recv(recv_ep, &badge);
-        sot_Word op = sot_MessageInfo_get_label(info);
+        sot_word_t op = sot_MessageInfo_get_label(info);
 
         /* §5e · the badge came out of sot_Recv and was thrown away. root
          * mints this endpoint into orch carrying BADGE_ORCH_ANOMALY_EVENT, so
@@ -353,7 +353,7 @@ int main(int argc, char *argv[]) {
         /* Event payload: MR(0) = pid, MR(1) = event_kind, MR(2) = arg */
         int pid  = (int)sot_GetMR(0);
         int kind = (int)sot_GetMR(1);
-        sot_Word arg = sot_GetMR(2);
+        sot_word_t arg = sot_GetMR(2);
 
         printf("[anomaly-ext] event pid=%d kind=%d(%s) arg=%lu\n",
                pid, kind, anomaly_kind_name(kind), (unsigned long)arg);
@@ -444,8 +444,8 @@ int main(int argc, char *argv[]) {
                    reason,
                    (pid >= 0 && pid < 16) ? pid_bytes_out[pid] : 0);
             /* Reply · MR(0) = decision, MR(1) = reply-driven promote tier (0 = none). */
-            sot_SetMR(0, (sot_Word)decision);
-            sot_SetMR(1, (sot_Word)promote_tier);
+            sot_SetMR(0, (sot_word_t)decision);
+            sot_SetMR(1, (sot_word_t)promote_tier);
             sot_Reply(sot_MessageInfo_new(0, 0, 0, 2));
             continue;  /* skip default reply at end of loop */
         }
@@ -480,7 +480,7 @@ int main(int argc, char *argv[]) {
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
             }
             /* Reply · MR(0) = reply-driven promote tier (0 = audit-only, no change). */
-            sot_SetMR(0, (sot_Word)curv_promote);
+            sot_SetMR(0, (sot_word_t)curv_promote);
             sot_Reply(sot_MessageInfo_new(0, 0, 0, 1));
             continue;  /* skip default reply at end of loop */
         }
@@ -494,7 +494,7 @@ int main(int argc, char *argv[]) {
             char     domain[57];
             memset(domain, 0, sizeof(domain));
             for (int i = 0; i < 7; ++i) {
-                sot_Word w = sot_GetMR(3 + i);
+                sot_word_t w = sot_GetMR(3 + i);
                 memcpy(domain + i * 8, &w, 8);
             }
             domain[56] = '\0';
@@ -529,7 +529,7 @@ int main(int argc, char *argv[]) {
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
             }
             /* Reply · MR(0) = reply-driven promote tier (0 = audit-only, no change). */
-            sot_SetMR(0, (sot_Word)dns_promote);
+            sot_SetMR(0, (sot_word_t)dns_promote);
             sot_Reply(sot_MessageInfo_new(0, 0, 0, 1));
             continue;  /* skip default reply at end of loop */
         }
@@ -554,7 +554,7 @@ int main(int argc, char *argv[]) {
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
             }
             /* Reply · MR(0) = reply-driven promote tier (0 = audit-only, no change). */
-            sot_SetMR(0, (sot_Word)msys_promote);
+            sot_SetMR(0, (sot_word_t)msys_promote);
             sot_Reply(sot_MessageInfo_new(0, 0, 0, 1));
             continue;
         }
@@ -579,7 +579,7 @@ int main(int argc, char *argv[]) {
             uint32_t pd_slot     = (uint32_t)sot_GetMR(4);
             int sync_target = anomaly_handle_sync(pid, kind, sot_GetMR(2),
                                                    lucas_count, pd_slot);
-            sot_SetMR(0, (sot_Word)sync_target);
+            sot_SetMR(0, (sot_word_t)sync_target);
             sot_Reply(sot_MessageInfo_new(0, 0, 0, 1));
             continue;
         }
@@ -616,7 +616,7 @@ int main(int argc, char *argv[]) {
                 anomaly_fold_async(pid, kind);  /* unified score + burst window */
             }
             /* Reply · MR(0) = reply-driven promote tier (0 = audit-only, no change). */
-            sot_SetMR(0, (sot_Word)tcp_promote);
+            sot_SetMR(0, (sot_word_t)tcp_promote);
             sot_Reply(sot_MessageInfo_new(0, 0, 0, 1));
             continue;
         }

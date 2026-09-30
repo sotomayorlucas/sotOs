@@ -198,7 +198,7 @@ int lucas_verify_text_pages(struct lucas_state *st, const void *elf_bytes,
                            rc, c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7]);
                     printf("[doom-dbg]   0x400000 ctl(%d): %02x %02x %02x %02x (expect 7f 45 4c 46)\n",
                            rh, hdr[0],hdr[1],hdr[2],hdr[3]);
-                    sot_CPtr cb = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
+                    sot_cap_t cb = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
                     uint64_t pab = 0;
                     if (cb) { sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(cb);
                               if (!r.error) pab = (uint64_t)r.paddr; }
@@ -213,7 +213,7 @@ int lucas_verify_text_pages(struct lucas_state *st, const void *elf_bytes,
      * the frame is overwritten externally later; different paddr => the
      * client vspace remapped that vaddr to another frame. */
     {
-        sot_CPtr c = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
+        sot_cap_t c = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
         uint64_t pa = 0;
         if (c) { sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(c);
                  if (!r.error) pa = (uint64_t)r.paddr; }
@@ -293,7 +293,7 @@ int lucas_elf_reload_data(lucas_state_t *st,
         uintptr_t seg_end   = (seg_vaddr + memsz + 0xFFFUL) & ~0xFFFUL;
 
         for (uintptr_t pv = page_base; pv < seg_end; pv += 4096) {
-            sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
             if (!lucas_is_real_frame(frame)) {
                 printf("[execve] reload_data: no frame at 0x%lx\n",
                        (unsigned long)pv);
@@ -350,7 +350,7 @@ int lucas_elf_reload_data(lucas_state_t *st,
              * y volvia a morir en el mismo lugar para siempre.  En Linux execve
              * entrega un espacio de direcciones nuevo; aca hay que devolverlo a
              * mano.  Un segmento PT_LOAD con PF_W arranca ESCRIBIBLE. */
-            (void)sot_X86_Page_Map(frame, st->client_vspace, (sot_Word)pv,
+            (void)sot_X86_Page_Map(frame, st->client_vspace, (sot_word_t)pv,
                                     sot_ReadWrite,
                                     sot_X86_Default_VMAttributes);
         }
@@ -474,7 +474,7 @@ int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
                 return -1;
             }
 
-            sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
             if (!lucas_is_real_frame(frame)) {
                 printf("[lucas] dyn seg %u · no frame at 0x%lx\n",
                        i, (unsigned long)pv);

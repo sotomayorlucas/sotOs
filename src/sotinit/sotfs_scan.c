@@ -81,7 +81,7 @@ const char *sotinit_sotfs_paths[] = {
  * from launcher.c without duplicating the marshalling code · same EP, same
  * wire format, just different invocation point. */
 int sotinit_f_persist_stat_ipc(const char *path) {
-    sot_CPtr ep = (sot_CPtr)sotos_audit_get_ep();
+    sot_cap_t ep = (sot_cap_t)sotos_audit_get_ep();
     if (ep == 0) return -1;
 
     char buf[ORCH_F_PERSIST_STAT_PATH_BYTES];

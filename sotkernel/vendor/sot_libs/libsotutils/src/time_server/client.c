@@ -12,8 +12,8 @@
 #include <utils/util.h>
 
 typedef struct {
-    sot_CPtr ep;
-    sot_Word label;
+    sot_cap_t ep;
+    sot_word_t label;
 } client_ltimer_t;
 
 static int client_get_time(void *data, uint64_t *time)
@@ -37,7 +37,7 @@ static int client_set_timeout(void *data, uint64_t ns, timeout_type_t type)
     return sot_GetMR(0);
 }
 
-int sotutils_rpc_ltimer_init(ltimer_t *ltimer, ps_io_ops_t ops, sot_CPtr ep, sot_Word label)
+int sotutils_rpc_ltimer_init(ltimer_t *ltimer, ps_io_ops_t ops, sot_cap_t ep, sot_word_t label)
 {
     ltimer->get_time = client_get_time;
     ltimer->set_timeout = client_set_timeout;

@@ -25,7 +25,7 @@ wine_gui(orch_demo_context_t *demo)
 }
 
 static const struct {
-	sot_Word op;
+	sot_word_t op;
 	void (*run)(orch_demo_context_t *);
 } commands[] = {
     {ORCH_OP_VALIDATE, orch_handle_validate},
@@ -58,7 +58,7 @@ static const struct {
 };
 
 bool
-orch_demo_dispatch(sot_Word op, bool ready)
+orch_demo_dispatch(sot_word_t op, bool ready)
 {
 	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
 		if (commands[i].op != op)

@@ -25,7 +25,7 @@ typedef enum _object {
     sot_ObjectTypeCount
 } sot_ArchObjectType;
 
-typedef sot_Word object_t;
+typedef sot_word_t object_t;
 
 #ifndef CONFIG_ARM_HYPERVISOR_SUPPORT
 #define sot_ARM_VCPUObject 0xfffe

@@ -6,31 +6,31 @@
 #include "command_catalog.h"
 #include "completion.h"
 
-static sot_Word mrs[256];
+static sot_word_t mrs[256];
 static orch_sotfs_ls_reply_t listing;
 static const char *parent;
 static unsigned calls;
 static size_t reply_words;
 
-sot_Word
+sot_word_t
 sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 256);
 	return mrs[i];
 }
 void
-sot_SetMR(int i, sot_Word v)
+sot_SetMR(int i, sot_word_t v)
 {
 	assert(i >= 0 && i < 256);
 	mrs[i] = v;
 }
 
 sot_MessageInfo_t
-sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
+sot_Call(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(ep == 54 && info.label == ORCH_OP_SOTFS_LS);
 	assert(
-	    info.length == sizeof(orch_sotfs_path_req_t) / sizeof(sot_Word));
+	    info.length == sizeof(orch_sotfs_path_req_t) / sizeof(sot_word_t));
 	orch_sotfs_path_req_t request = {0};
 	strcpy(request.path, parent);
 	assert(memcmp(&request, mrs, sizeof(request)) == 0);
@@ -46,14 +46,14 @@ reset_reply(const char *directory)
 	memset(&listing, 0, sizeof(listing));
 	parent = directory;
 	calls = 0;
-	reply_words = sizeof(listing) / sizeof(sot_Word);
+	reply_words = sizeof(listing) / sizeof(sot_word_t);
 }
 
 static void
 check(const char *input,
     size_t cursor,
     size_t capacity,
-    sot_CPtr ep,
+    sot_cap_t ep,
     completion_result_t result,
     const char *expected,
     size_t next_cursor)
@@ -131,7 +131,7 @@ main(void)
 	check("/tmp/", 5, 64, 54, COMPLETION_MULTIPLE, "/tmp/", 5);
 	reply_words = 0;
 	check("/tmp/al", 7, 64, 54, COMPLETION_NONE, "/tmp/al", 7);
-	reply_words = sizeof(listing) / sizeof(sot_Word) + 1;
+	reply_words = sizeof(listing) / sizeof(sot_word_t) + 1;
 	check("/tmp/al", 7, 64, 54, COMPLETION_UNIQUE, "/tmp/alpha ", 11);
 
 	reset_reply("/");

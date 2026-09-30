@@ -33,7 +33,7 @@ typedef struct {
  * @param mutex         A recursive mutex object to be initialised.
  * @param notification  A notification object to use for the lock.
  * @return              0 on success, an error code on failure. */
-int sync_recursive_mutex_init(sync_recursive_mutex_t *mutex, sot_CPtr notification);
+int sync_recursive_mutex_init(sync_recursive_mutex_t *mutex, sot_cap_t notification);
 
 /* Acquire a recursive mutex
  * @param mutex         An initialised recursive mutex to acquire.

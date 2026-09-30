@@ -21,13 +21,13 @@
 #include "commands_deception.h"
 #include "demo.h"
 
-static int cmd_interactive(sot_CPtr orch_ep);
-static int run_command(sot_CPtr orch_ep, const char *line);
+static int cmd_interactive(sot_cap_t orch_ep);
+static int run_command(sot_cap_t orch_ep, const char *line);
 
 /* Entered on F12 from the canary shell. Check the console's F12 latch on
  * every input poll so another F12 can return control to the caller. */
 static int
-cmd_console_kbd(sot_CPtr orch_ep)
+cmd_console_kbd(sot_cap_t orch_ep)
 {
 	sotshell_console_set_keyboard(true);
 	/* Wipe the stale canary-shell frame from the window (console_fb parses ANSI). */
@@ -102,7 +102,7 @@ done:
 
 /* Serial operator input loop. */
 static int
-cmd_interactive(sot_CPtr orch_ep)
+cmd_interactive(sot_cap_t orch_ep)
 {
 	printf("\nsotOs operator console · type 'help' or 'quit'\n");
 	if (!sotshell_console_has_uart_data()) {
@@ -130,7 +130,7 @@ cmd_interactive(sot_CPtr orch_ep)
 }
 
 static int
-run_command(sot_CPtr orch_ep, const char *line)
+run_command(sot_cap_t orch_ep, const char *line)
 {
 	return sotshell_execute(orch_ep, line, sotshell_dispatch);
 }
@@ -138,18 +138,18 @@ run_command(sot_CPtr orch_ep, const char *line)
 int
 main(int argc, char *argv[])
 {
-	sot_CPtr orch_ep = (argc > 1) ? (sot_CPtr)atol(argv[1]) : 0;
+	sot_cap_t orch_ep = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
 	if (!orch_ep) {
 		printf("[sotshell] FATAL · no orch EP cap provided\n");
 		return 1;
 	}
 
 	/* Root delegates two single-port UART capabilities. */
-	sot_CPtr data_cap = (argc > 2) ? (sot_CPtr)atol(argv[2]) : 0;
-	sot_CPtr lsr_cap = (argc > 5) ? (sot_CPtr)atol(argv[5]) : 0;
+	sot_cap_t data_cap = (argc > 2) ? (sot_cap_t)atol(argv[2]) : 0;
+	sot_cap_t lsr_cap = (argc > 5) ? (sot_cap_t)atol(argv[5]) : 0;
 	/* Missing services keep zero slots; cron retains its operator badge. */
-	sot_CPtr init_ep = (argc > 3) ? (sot_CPtr)atol(argv[3]) : 0;
-	sot_CPtr cron_ep = (argc > 4) ? (sot_CPtr)atol(argv[4]) : 0;
+	sot_cap_t init_ep = (argc > 3) ? (sot_cap_t)atol(argv[3]) : 0;
+	sot_cap_t cron_ep = (argc > 4) ? (sot_cap_t)atol(argv[4]) : 0;
 	sotshell_services_init(init_ep, cron_ep);
 	sotshell_parser_init(orch_ep);
 	sotshell_console_init(orch_ep, data_cap, lsr_cap);

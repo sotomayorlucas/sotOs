@@ -63,7 +63,7 @@ void __sot_start_root(sot_BootInfo *boot_info)
         .p_paddr  = 0,
         .p_filesz = tdata_end - tdata_start,
         .p_memsz  = tbss_end - tdata_start,
-        .p_align = sizeof(sot_Word),
+        .p_align = sizeof(sot_word_t),
     };
 
     struct {

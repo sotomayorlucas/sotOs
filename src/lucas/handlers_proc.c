@@ -230,7 +230,7 @@ int64_t lucas_sys_exit(lucas_state_t *st, uint64_t code,
      * The main thread keeps the old behaviour: a single-threaded program's
      * exit() must still terminate it, and glibc's main thread reaches here only
      * on a real process exit. */
-    extern int lucas_thread_exit_one(lucas_state_t *, sot_CPtr);
+    extern int lucas_thread_exit_one(lucas_state_t *, sot_cap_t);
     if (st->cur_fault_tcb != 0 && st->cur_fault_tcb != st->client_tcb &&
         lucas_thread_exit_one(st, st->cur_fault_tcb)) {
         /* Thread gone · do NOT reply (its TCB is suspended) and do NOT reap the
@@ -250,7 +250,7 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
      * self-pointer / pointer-guard) as garbage → garbage rbp/rdi → #GP (the GTK
      * render-thread crash).  cur_fault_tcb is the syscalling thread (SP-matched
      * by the fault loop); fall back to client_tcb single-thread. */
-    sot_CPtr tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    sot_cap_t tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     switch (code) {
         case LX_ARCH_SET_FS: {
             /* seL4 x86_64 provides sot_TCB_SetTLSBase to set the FS base. */
@@ -273,14 +273,14 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
              * wineboot's %gs base was never set → gs:[0x30] read garbage → #GP. */
             sot_UserContext ctx;
             int err = sot_TCB_ReadRegisters(tcb, false, 0,
-                                              sizeof(ctx)/sizeof(sot_Word), &ctx);
+                                              sizeof(ctx)/sizeof(sot_word_t), &ctx);
             if (err) {
                 printf("[lucas] arch_prctl SET_GS: ReadRegisters failed (%d)\n", err);
                 return -(int64_t)LX_EINVAL;
             }
-            ctx.gs_base = (sot_Word)addr;
+            ctx.gs_base = (sot_word_t)addr;
             err = sot_TCB_WriteRegisters(tcb, false, 0,
-                                          sizeof(ctx)/sizeof(sot_Word), &ctx);
+                                          sizeof(ctx)/sizeof(sot_word_t), &ctx);
             if (err) {
                 printf("[lucas] arch_prctl SET_GS: WriteRegisters failed (%d)\n", err);
                 return -(int64_t)LX_EINVAL;
@@ -288,7 +288,7 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
             {
                 sot_UserContext rb;
                 if (sot_TCB_ReadRegisters(tcb, false, 0,
-                                           sizeof(rb)/sizeof(sot_Word), &rb) == 0)
+                                           sizeof(rb)/sizeof(sot_word_t), &rb) == 0)
                     printf("[lucas] arch_prctl SET_GS readback gs_base=0x%lx\n",
                            (unsigned long)rb.gs_base);
             }
@@ -306,7 +306,7 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
             sot_UserContext ctx;
             int err = sot_TCB_ReadRegisters(
                 st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
-                false, 0, sizeof(ctx)/sizeof(sot_Word), &ctx);
+                false, 0, sizeof(ctx)/sizeof(sot_word_t), &ctx);
             if (err) return -(int64_t)LX_EINVAL;
             uint64_t base = (code == LX_ARCH_GET_FS) ? (uint64_t)ctx.fs_base
                                                      : (uint64_t)ctx.gs_base;
@@ -423,7 +423,7 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
         size_t chunk = 0x1000 - offset_in_page;
         if (chunk > (to_copy - copied)) chunk = to_copy - copied;
 
-        sot_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_cap_t frame_cap = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
         if (!lucas_is_real_frame(frame_cap)) {
             printf("[lucas] uname: no frame at client vaddr 0x%lx\n",
                    (unsigned long)page_base);
@@ -1341,7 +1341,7 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
     }
 
     /* Slow path: no zombie but children still alive · SaveCaller + park. */
-    sot_CPtr cslot;
+    sot_cap_t cslot;
     int err = vka_cspace_alloc(st->vka, &cslot);
     if (err) {
         printf("[lucas] wait4: vka_cspace_alloc failed (err=%d)\n", err);
@@ -1703,7 +1703,7 @@ static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
      * three console parks share; the Delete below would then have thrown away a
      * console waiter's saved reply cap. */
     if (st->timer_reply_cslot == 0) {
-        sot_CPtr cslot;
+        sot_cap_t cslot;
         if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)LX_EAGAIN;
         st->timer_reply_cslot = cslot;
     }
@@ -1763,7 +1763,7 @@ void lucas_timer_resume_parked(void)
         if ((int64_t)(now_ms - st->timer_deadline_ms) < 0) continue;
 
         /* Resume the thread that slept, not the box's main thread. */
-        sot_CPtr tcb = st->timer_parked_tcb ? st->timer_parked_tcb : st->client_tcb;
+        sot_cap_t tcb = st->timer_parked_tcb ? st->timer_parked_tcb : st->client_tcb;
         sot_UserContext regs;
         if (sot_TCB_ReadRegisters(tcb, false, 0, 18, &regs) == 0) {
             regs.rax  = 0;                /* slept the whole interval */
@@ -2568,7 +2568,7 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
                                 sot_CapRights_t);
     lucas_prot_note(st, addr, end, rights);
     for (uintptr_t va = addr; va < end; va += 0x1000UL) {
-        sot_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs,
+        sot_cap_t frame_cap = vspace_get_cap(&st->client_vspace_abs,
                                               (void *)va);
         /* A RESERVED marker is NOT a frame.  Testing only for zero let it fall
          * past the commit branch below and be remapped as though it were one —
@@ -2613,7 +2613,7 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
 
         int err = sot_X86_Page_Map(frame_cap,
                                     st->client_vspace,
-                                    (sot_Word)va,
+                                    (sot_word_t)va,
                                     rights,
                                     sot_X86_Default_VMAttributes);
         if (err) {
@@ -2642,10 +2642,10 @@ int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
     /* rt_sigreturn restores the CALLING thread's context from its own signal
      * frame; on client_tcb it would restore the main thread from a worker's
      * frame. */
-    sot_CPtr rtcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    sot_cap_t rtcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     sot_UserContext regs;
     int err = sot_TCB_ReadRegisters(rtcb, false, 0,
-                                      sizeof(regs)/sizeof(sot_Word), &regs);
+                                      sizeof(regs)/sizeof(sot_word_t), &regs);
     if (err) {
         printf("[signals] rt_sigreturn pid=%d · ReadRegisters err=%d\n",
                st->synthetic_pid, err);

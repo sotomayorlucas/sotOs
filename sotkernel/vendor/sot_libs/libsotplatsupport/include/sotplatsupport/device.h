@@ -22,7 +22,7 @@
  * @param[out] dest returned vka object for frame
  * @return 0 on success
  */
-sot_Error sotplatsupport_alloc_frame_at(vka_t *vka, uintptr_t paddr,
+sot_err_t sotplatsupport_alloc_frame_at(vka_t *vka, uintptr_t paddr,
                                           size_t size_bits, vka_object_t *dest);
 
 /*
@@ -47,7 +47,7 @@ void *sotplatsupport_map_frame_at(vka_t *vka, vspace_t *vspace, uintptr_t paddr,
  * @param[out] dest empty path struct to return path to irq in
  * @return 0 on success
  */
-sot_Error sotplatsupport_copy_irq_cap(vka_t *vka, simple_t *simple, ps_irq_t *irq,
+sot_err_t sotplatsupport_copy_irq_cap(vka_t *vka, simple_t *simple, ps_irq_t *irq,
                                        cspacepath_t *dest);
 
 /*

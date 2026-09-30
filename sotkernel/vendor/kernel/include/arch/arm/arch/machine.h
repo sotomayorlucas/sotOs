@@ -20,7 +20,7 @@ void initL2Cache(void);
 void initIRQController(void);
 void cpu_initLocalIRQController(void);
 #ifdef ENABLE_SMP_SUPPORT
-void setIRQTarget(irq_t irq, sot_Word target);
+void setIRQTarget(irq_t irq, sot_word_t target);
 #endif
 bool_t plat_SGITargetValid(word_t target);
 void plat_sendSGI(word_t irq, word_t target);

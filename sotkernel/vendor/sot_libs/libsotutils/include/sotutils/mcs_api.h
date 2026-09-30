@@ -24,7 +24,7 @@
 #define CONFIG_BOOT_THREAD_TIME_SLICE CONFIG_TIMER_TICK_MS
 #endif
 
-static inline sot_MessageInfo_t api_wait(sot_CPtr ep, sot_Word *badge)
+static inline sot_MessageInfo_t api_wait(sot_cap_t ep, sot_word_t *badge)
 {
 #ifdef CONFIG_KERNEL_MCS
     return sot_Wait(ep, badge);
@@ -33,7 +33,7 @@ static inline sot_MessageInfo_t api_wait(sot_CPtr ep, sot_Word *badge)
 #endif
 }
 
-static inline sot_MessageInfo_t api_recv(sot_CPtr ep, sot_Word *badge, UNUSED sot_CPtr reply)
+static inline sot_MessageInfo_t api_recv(sot_cap_t ep, sot_word_t *badge, UNUSED sot_cap_t reply)
 {
 #ifdef CONFIG_KERNEL_MCS
     return sot_Recv(ep, badge, reply);
@@ -42,7 +42,7 @@ static inline sot_MessageInfo_t api_recv(sot_CPtr ep, sot_Word *badge, UNUSED so
 #endif
 }
 
-static inline sot_MessageInfo_t api_nbrecv(sot_CPtr ep, sot_Word *badge, UNUSED sot_CPtr reply)
+static inline sot_MessageInfo_t api_nbrecv(sot_cap_t ep, sot_word_t *badge, UNUSED sot_cap_t reply)
 {
 #ifdef CONFIG_KERNEL_MCS
     return sot_NBRecv(ep, badge, reply);
@@ -51,7 +51,7 @@ static inline sot_MessageInfo_t api_nbrecv(sot_CPtr ep, sot_Word *badge, UNUSED 
 #endif
 }
 
-static inline void api_reply(UNUSED sot_CPtr reply, sot_MessageInfo_t msg)
+static inline void api_reply(UNUSED sot_cap_t reply, sot_MessageInfo_t msg)
 {
 #ifdef CONFIG_KERNEL_MCS
     sot_Send(reply, msg);
@@ -60,8 +60,8 @@ static inline void api_reply(UNUSED sot_CPtr reply, sot_MessageInfo_t msg)
 #endif
 }
 
-static inline sot_MessageInfo_t api_reply_recv(sot_CPtr ep, sot_MessageInfo_t msg, sot_Word *badge,
-                                                UNUSED sot_CPtr reply)
+static inline sot_MessageInfo_t api_reply_recv(sot_cap_t ep, sot_MessageInfo_t msg, sot_word_t *badge,
+                                                UNUSED sot_cap_t reply)
 {
 #ifdef CONFIG_KERNEL_MCS
     return sot_ReplyRecv(ep, msg, badge, reply);
@@ -70,9 +70,9 @@ static inline sot_MessageInfo_t api_reply_recv(sot_CPtr ep, sot_MessageInfo_t ms
 #endif
 }
 
-static inline sot_MessageInfo_t api_nbsend_recv(UNUSED sot_CPtr send, UNUSED sot_MessageInfo_t info,
-                                                 UNUSED sot_CPtr recv, UNUSED sot_Word *badge,
-                                                 UNUSED sot_CPtr reply)
+static inline sot_MessageInfo_t api_nbsend_recv(UNUSED sot_cap_t send, UNUSED sot_MessageInfo_t info,
+                                                 UNUSED sot_cap_t recv, UNUSED sot_word_t *badge,
+                                                 UNUSED sot_cap_t reply)
 {
     ZF_LOGF_IF(!config_set(CONFIG_KERNEL_MCS), "Not available on non MCS kernel");
 #ifdef CONFIG_KERNEL_MCS
@@ -82,8 +82,8 @@ static inline sot_MessageInfo_t api_nbsend_recv(UNUSED sot_CPtr send, UNUSED sot
 #endif
 }
 
-static inline sot_MessageInfo_t api_nbsend_wait(UNUSED sot_CPtr send, UNUSED sot_MessageInfo_t info,
-                                                 UNUSED sot_CPtr recv, UNUSED sot_Word *badge)
+static inline sot_MessageInfo_t api_nbsend_wait(UNUSED sot_cap_t send, UNUSED sot_MessageInfo_t info,
+                                                 UNUSED sot_cap_t recv, UNUSED sot_word_t *badge)
 {
     ZF_LOGF_IF(!config_set(CONFIG_KERNEL_MCS), "Not available on non MCS kernel");
 #ifdef CONFIG_KERNEL_MCS
@@ -93,13 +93,13 @@ static inline sot_MessageInfo_t api_nbsend_wait(UNUSED sot_CPtr send, UNUSED sot
 #endif
 }
 
-static inline sot_Error api_tcb_configure(sot_CPtr tcb, sot_CPtr ep, UNUSED sot_CPtr timeout_ep,
-                                           UNUSED sot_CPtr sc, sot_CPtr cspace,
-                                           sot_Word cdata, sot_CPtr vspace, sot_Word vdata,
-                                           sot_Word ipc_buffer_addr, sot_CPtr ipc_buffer_cap)
+static inline sot_err_t api_tcb_configure(sot_cap_t tcb, sot_cap_t ep, UNUSED sot_cap_t timeout_ep,
+                                           UNUSED sot_cap_t sc, sot_cap_t cspace,
+                                           sot_word_t cdata, sot_cap_t vspace, sot_word_t vdata,
+                                           sot_word_t ipc_buffer_addr, sot_cap_t ipc_buffer_cap)
 {
 #ifdef CONFIG_KERNEL_MCS
-    sot_Error error = sot_TCB_SetSpace(tcb, ep, cspace, cdata, vspace, vdata);
+    sot_err_t error = sot_TCB_SetSpace(tcb, ep, cspace, cdata, vspace, vdata);
     if (!error) {
         error = sot_TCB_SetIPCBuffer(tcb, ipc_buffer_addr, ipc_buffer_cap);
     }
@@ -116,8 +116,8 @@ static inline sot_Error api_tcb_configure(sot_CPtr tcb, sot_CPtr ep, UNUSED sot_
 #endif
 }
 
-static inline sot_Error api_tcb_set_sched_params(sot_CPtr tcb, sot_CPtr auth, sot_Word prio,
-                                                  sot_Word mcp, UNUSED sot_CPtr sc, UNUSED sot_CPtr ep)
+static inline sot_err_t api_tcb_set_sched_params(sot_cap_t tcb, sot_cap_t auth, sot_word_t prio,
+                                                  sot_word_t mcp, UNUSED sot_cap_t sc, UNUSED sot_cap_t ep)
 {
 #ifdef CONFIG_KERNEL_MCS
     return sot_TCB_SetSchedParams(tcb, auth, mcp, prio, sc, ep);
@@ -127,48 +127,48 @@ static inline sot_Error api_tcb_set_sched_params(sot_CPtr tcb, sot_CPtr auth, so
 
 }
 
-static inline sot_Error api_tcb_set_space(sot_CPtr tcb, sot_CPtr ep,
-                                           sot_CPtr cspace,
-                                           sot_Word cdata, sot_CPtr vspace, sot_Word vdata)
+static inline sot_err_t api_tcb_set_space(sot_cap_t tcb, sot_cap_t ep,
+                                           sot_cap_t cspace,
+                                           sot_word_t cdata, sot_cap_t vspace, sot_word_t vdata)
 {
     return sot_TCB_SetSpace(tcb, ep, cspace, cdata, vspace, vdata);
 }
 
-static inline sot_Error api_sc_bind(UNUSED sot_CPtr sc, UNUSED sot_CPtr tcb)
+static inline sot_err_t api_sc_bind(UNUSED sot_cap_t sc, UNUSED sot_cap_t tcb)
 {
     if (!config_set(CONFIG_KERNEL_MCS)) {
-        return (sot_Error) - ENOSYS;
+        return (sot_err_t) - ENOSYS;
     }
 #ifdef CONFIG_KERNEL_MCS
     return sot_SchedContext_Bind(sc, tcb);
 #endif
 }
 
-static inline sot_Error api_sc_unbind_object(UNUSED sot_CPtr sc, UNUSED sot_CPtr tcb)
+static inline sot_err_t api_sc_unbind_object(UNUSED sot_cap_t sc, UNUSED sot_cap_t tcb)
 {
     if (!config_set(CONFIG_KERNEL_MCS)) {
-        return (sot_Error) - ENOSYS;
+        return (sot_err_t) - ENOSYS;
     }
 #ifdef CONFIG_KERNEL_MCS
     return sot_SchedContext_UnbindObject(sc, tcb);
 #endif
 }
 
-static inline sot_Error api_sc_unbind(UNUSED sot_CPtr sc)
+static inline sot_err_t api_sc_unbind(UNUSED sot_cap_t sc)
 {
     if (!config_set(CONFIG_KERNEL_MCS)) {
-        return (sot_Error) - ENOSYS;
+        return (sot_err_t) - ENOSYS;
     }
 #ifdef CONFIG_KERNEL_MCS
     return sot_SchedContext_Unbind(sc);
 #endif
 }
 
-static inline sot_SchedContext_Consumed_t api_sc_consumed(UNUSED sot_CPtr sc)
+static inline sot_SchedContext_Consumed_t api_sc_consumed(UNUSED sot_cap_t sc)
 {
     if (!config_set(CONFIG_KERNEL_MCS)) {
         return (sot_SchedContext_Consumed_t) {
-            .error = (sot_Error) - ENOSYS
+            .error = (sot_err_t) - ENOSYS
         };
     }
 #ifdef CONFIG_KERNEL_MCS
@@ -176,12 +176,12 @@ static inline sot_SchedContext_Consumed_t api_sc_consumed(UNUSED sot_CPtr sc)
 #endif
 }
 
-static inline sot_Error api_sched_ctrl_configure(UNUSED sot_CPtr sched_ctrl, UNUSED sot_CPtr sc,
+static inline sot_err_t api_sched_ctrl_configure(UNUSED sot_cap_t sched_ctrl, UNUSED sot_cap_t sc,
                                                   UNUSED sot_Time budget, UNUSED sot_Time period,
-                                                  UNUSED sot_Word refills, UNUSED sot_Word badge)
+                                                  UNUSED sot_word_t refills, UNUSED sot_word_t badge)
 {
     if (!config_set(CONFIG_KERNEL_MCS)) {
-        return (sot_Error) - ENOSYS;
+        return (sot_err_t) - ENOSYS;
     }
 #ifdef CONFIG_KERNEL_MCS
     return sot_SchedControl_Configure(sched_ctrl, sc, budget, period, refills, badge);

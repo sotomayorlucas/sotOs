@@ -28,7 +28,7 @@ typedef struct sotbox_table {
 /* L3a-T7: slot allocator + lookup-by-badge (implemented in sotbox_table.c). */
 int             sotbox_alloc_slot(lucas_state_t *st);
 void            sotbox_free_slot(int slot);
-lucas_state_t  *sotbox_lookup_by_badge(sot_Word badge);
+lucas_state_t  *sotbox_lookup_by_badge(sot_word_t badge);
 
 /* P2a · zero-leak teardown.  Manually reclaim all of a reaped sotbox's owned
  * seL4 objects (vspace + TCB + CNode + IPC frame + badged fault-EP cslot) so
@@ -51,15 +51,15 @@ uint64_t        sotbox_zombies_evicted(void);
 void            sotbox_reaper_selftest(void);
 
 /* L3b-T1: shared fault EP singleton (implemented in sotbox_table.c). */
-void            orch_set_fault_ep(sot_CPtr ep);
-sot_CPtr       orch_get_fault_ep(void);
+void            orch_set_fault_ep(sot_cap_t ep);
+sot_cap_t       orch_get_fault_ep(void);
 
 /* L3b-T1: count of live sotBoxes (for orch_fault_loop termination). */
 int             sotbox_alive_count(void);
 
 /* L3b-T1: orchestrator's shared-EP fault loop (implemented in orch/fault_loop.c).
  * Blocks until all sotBoxes have exited. */
-void            orch_fault_loop(sot_CPtr shared_ep);
+void            orch_fault_loop(sot_cap_t shared_ep);
 
 /* SESSION OWNER · arm the NEXT orch_fault_loop to end when `pid` exits, reaping
  * whatever the session left resident, instead of waiting for alive_count==0.

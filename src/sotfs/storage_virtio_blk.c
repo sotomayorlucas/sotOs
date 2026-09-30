@@ -69,7 +69,7 @@
 #include <vka/vka.h>
 #include <vka/object.h>
 
-extern sot_CPtr orch_io_cap_for_port(uint16_t port);
+extern sot_cap_t orch_io_cap_for_port(uint16_t port);
 extern vka_t    *orch_vka(void);
 
 /* Wall-clock reference for the request-completion timeout (see the poll loops).
@@ -102,7 +102,7 @@ uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t
       | ((uint32_t)off  & 0xFCu)
     );
     /* 0xCF8 and 0xCFC both live in the hi fragment · one cap covers the pair. */
-    sot_CPtr cap = orch_io_cap_for_port(PCI_CONFIG_ADDRESS);
+    sot_cap_t cap = orch_io_cap_for_port(PCI_CONFIG_ADDRESS);
     if (cap == 0) return 0xFFFFFFFFu;
     sot_X86_IOPort_Out32(cap, PCI_CONFIG_ADDRESS, addr);
     sot_X86_IOPort_In32_t r = sot_X86_IOPort_In32(cap, PCI_CONFIG_DATA);

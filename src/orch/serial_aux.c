@@ -16,7 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-extern sot_CPtr orch_io_cap_for_port(uint16_t port);   /* src/orch/sotbox_table.c */
+extern sot_cap_t orch_io_cap_for_port(uint16_t port);   /* src/orch/sotbox_table.c */
 
 /* §5a · the cap covering an aux UART's whole 8-register window.
  *
@@ -24,8 +24,8 @@ extern sot_CPtr orch_io_cap_for_port(uint16_t port);   /* src/orch/sotbox_table.
  * straddle FOUR fragments and one lookup would silently address the wrong cap
  * for five of the eight registers. COM2 (0x2F8) and COM3 (0x3E8) sit entirely
  * below the cut; a base that does not is refused rather than half-served. */
-static sot_CPtr aux_uart_cap(uint16_t base) {
-    sot_CPtr c = orch_io_cap_for_port(base);
+static sot_cap_t aux_uart_cap(uint16_t base) {
+    sot_cap_t c = orch_io_cap_for_port(base);
     if (c == 0 || orch_io_cap_for_port((uint16_t)(base + 7)) != c) return 0;
     return c;
 }
@@ -42,7 +42,7 @@ static sot_CPtr aux_uart_cap(uint16_t base) {
 /* 16550 scratch-register probe: write/read-back two patterns.  A real,
  * QEMU-backed UART round-trips them; an absent ISA port reads back 0xFF. */
 static int uart_present(uint16_t base) {
-    sot_CPtr io = aux_uart_cap(base);
+    sot_cap_t io = aux_uart_cap(base);
     if (io == 0) return 0;
     sot_X86_IOPort_Out8(io, base + UART_SCR, 0xAE);
     sot_X86_IOPort_In8_t a = sot_X86_IOPort_In8(io, base + UART_SCR);
@@ -53,7 +53,7 @@ static int uart_present(uint16_t base) {
 }
 
 static void uart_init(uint16_t base) {
-    sot_CPtr io = aux_uart_cap(base);
+    sot_cap_t io = aux_uart_cap(base);
     if (io == 0) return;
     sot_X86_IOPort_Out8(io, base + UART_IER, 0x00);   /* poll-only · no interrupts */
     sot_X86_IOPort_Out8(io, base + UART_LCR, 0x80);   /* DLAB on */
@@ -78,7 +78,7 @@ static void uart_init(uint16_t base) {
  * never drained (the byte is still written, to stay closest to the old
  * behaviour when LSR itself is unreliable — but the caller is told). */
 static int uart_putc(uint16_t base, char c) {
-    sot_CPtr io = aux_uart_cap(base);
+    sot_cap_t io = aux_uart_cap(base);
     if (io == 0) return 0;
     for (int i = 0; i < UART_THRE_SPINS; ++i) {
         sot_X86_IOPort_In8_t lsr = sot_X86_IOPort_In8(io, base + UART_LSR);
@@ -178,17 +178,17 @@ size_t com3_stdio_write(void *data, size_t count) {
 #define FWCFG_NAME_MAX     56
 #define FWCFG_DIR_MAX      512     /* sanity bound on the file count */
 
-static int fwcfg_sel(sot_CPtr io, uint16_t sel) {
+static int fwcfg_sel(sot_cap_t io, uint16_t sel) {
     return sot_X86_IOPort_Out16(io, FWCFG_SEL, sel) == 0 ? 0 : -1;
 }
-static int fwcfg_u8(sot_CPtr io, uint8_t *out) {
+static int fwcfg_u8(sot_cap_t io, uint8_t *out) {
     sot_X86_IOPort_In8_t r = sot_X86_IOPort_In8(io, FWCFG_DATA);
     if (r.error) return -1;
     *out = (uint8_t)r.result;
     return 0;
 }
 /* big-endian, which is how fw_cfg encodes every integer in its directory */
-static int fwcfg_be(sot_CPtr io, int nbytes, uint32_t *out) {
+static int fwcfg_be(sot_cap_t io, int nbytes, uint32_t *out) {
     uint32_t v = 0;
     for (int i = 0; i < nbytes; ++i) {
         uint8_t b;
@@ -204,7 +204,7 @@ static int fwcfg_be(sot_CPtr io, int nbytes, uint32_t *out) {
  *   -1  fw_cfg is not present (the normal case for a plain boot),
  *   -2  fw_cfg is present but has no such file. */
 int fwcfg_read_file(const char *name, char *buf, unsigned long cap) {
-    sot_CPtr io = orch_io_cap_for_port(FWCFG_SEL);
+    sot_cap_t io = orch_io_cap_for_port(FWCFG_SEL);
     if (io == 0 || !name || !buf || cap == 0) return -1;
     buf[0] = '\0';
 

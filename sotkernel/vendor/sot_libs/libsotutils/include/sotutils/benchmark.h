@@ -21,7 +21,7 @@
  */
 static inline void sot_BenchmarkTraceDumpFullLog(benchmark_tracepoint_log_entry_t *logBuffer, size_t logSize)
 {
-    sot_Word index = 0;
+    sot_word_t index = 0;
     FILE *fd = stdout;
 
     while ((index * sizeof(benchmark_tracepoint_log_entry_t)) < logSize) {

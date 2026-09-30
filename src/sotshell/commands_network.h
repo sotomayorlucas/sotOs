@@ -9,6 +9,6 @@
  * endpoint are borrowed during the call. No match preserves status and does
  * no I/O. A match writes the handler's result, which may be positive. */
 bool sotshell_network_dispatch(
-    sot_CPtr orch_ep, const char *name, const char *args, int *status);
+    sot_cap_t orch_ep, const char *name, const char *args, int *status);
 
 #endif

@@ -10,7 +10,7 @@
 #include <sotapi/macros.h>
 
 #ifndef __ASSEMBLER__
-typedef sot_Word sot_ExceptIPCRegister SOT_DEPRECATED("use sot_UnknownSyscall_Msg");
+typedef sot_word_t sot_ExceptIPCRegister SOT_DEPRECATED("use sot_UnknownSyscall_Msg");
 
 #define EXCEPT_IPC_SYS_MR_R0 SOT_DEPRECATE_MACRO(sot_UnknownSyscall_R0)
 #define EXCEPT_IPC_SYS_MR_R1 SOT_DEPRECATE_MACRO(sot_UnknownSyscall_R1)

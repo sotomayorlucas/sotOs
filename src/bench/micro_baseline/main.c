@@ -23,7 +23,7 @@ int main(int argc, char *argv[])
         printf("[bench_baseline] no session cap in argv[1] · halting\n");
         while (1) sot_Yield();
     }
-    sot_CPtr session_ep = (sot_CPtr)strtoul(argv[1], NULL, 10);
+    sot_cap_t session_ep = (sot_cap_t)strtoul(argv[1], NULL, 10);
 
     static uint64_t samples[BENCH_MAX_SAMPLES];
     bench_run_t run;
@@ -57,7 +57,7 @@ int main(int argc, char *argv[])
     /* Isolation · signal orch on the done EP (argv[2]) so it stops blocking
      * and the next bench / demo resumes (this bench ran alone). */
     if (argc >= 3) {
-        sot_CPtr done_ep = (sot_CPtr)strtoul(argv[2], NULL, 10);
+        sot_cap_t done_ep = (sot_cap_t)strtoul(argv[2], NULL, 10);
         if (done_ep) sot_Send(done_ep, sot_MessageInfo_new(0, 0, 0, 0));
     }
 

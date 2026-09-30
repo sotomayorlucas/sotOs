@@ -11,9 +11,9 @@
 
 typedef struct {
     /* number of objects in the slab */
-    sot_CPtr n;
+    sot_cap_t n;
     /* next free object in the slab */
-    sot_CPtr next;
+    sot_cap_t next;
     /* list of objects in the slab */
     vka_object_t *objects;
 } slab_t;
@@ -29,7 +29,7 @@ typedef struct {
 
 typedef struct {
     ssize_t size_bits;
-    sot_Word type;
+    sot_word_t type;
 } object_desc_t;
 
 static int compare_object_descs(const void *a, const void *b)
@@ -40,7 +40,7 @@ static int compare_object_descs(const void *a, const void *b)
     return obj_b->size_bits - obj_a->size_bits;
 }
 
-static int delegate_cspace_alloc(void *data, sot_CPtr *res)
+static int delegate_cspace_alloc(void *data, sot_cap_t *res)
 {
     slab_data_t *sdata = data;
     assert(data != NULL);
@@ -48,20 +48,20 @@ static int delegate_cspace_alloc(void *data, sot_CPtr *res)
     return vka_cspace_alloc(sdata->delegate, res);
 }
 
-static void delegate_cspace_make_path(void *data, sot_CPtr slot, cspacepath_t *res)
+static void delegate_cspace_make_path(void *data, sot_cap_t slot, cspacepath_t *res)
 {
     slab_data_t *sdata = data;
     vka_cspace_make_path(sdata->delegate, slot, res);
 }
 
-static void delegate_cspace_free(void *data, sot_CPtr slot)
+static void delegate_cspace_free(void *data, sot_cap_t slot)
 {
     slab_data_t *sdata = data;
     vka_cspace_free(sdata->delegate, slot);
 }
 
-static int slab_utspace_alloc(void *data, const cspacepath_t *dest, sot_Word type,
-        sot_Word size_bits, sot_Word *res)
+static int slab_utspace_alloc(void *data, const cspacepath_t *dest, sot_word_t type,
+        sot_word_t size_bits, sot_word_t *res)
 {
     slab_data_t *sdata = data;
 
@@ -86,21 +86,21 @@ static int slab_utspace_alloc(void *data, const cspacepath_t *dest, sot_Word typ
     return 0;
 }
 
-static int slab_utspace_alloc_maybe_device(void *data, const cspacepath_t *dest, sot_Word type,
-                                           sot_Word size_bits, bool can_use_dev, sot_Word *res)
+static int slab_utspace_alloc_maybe_device(void *data, const cspacepath_t *dest, sot_word_t type,
+                                           sot_word_t size_bits, bool can_use_dev, sot_word_t *res)
 {
     return slab_utspace_alloc(data, dest, type, size_bits, res);
 }
 
-static int delegate_utspace_alloc_at(void *data, const cspacepath_t *dest, sot_Word type, sot_Word size_bits,
-                                     uintptr_t paddr, sot_Word *res)
+static int delegate_utspace_alloc_at(void *data, const cspacepath_t *dest, sot_word_t type, sot_word_t size_bits,
+                                     uintptr_t paddr, sot_word_t *res)
 {
     slab_data_t *sdata = data;
     return vka_utspace_alloc_at(sdata->delegate, dest, type, size_bits, paddr, res);
 }
 
 static void
-slab_utspace_free(void *data, sot_Word type, sot_Word size_bits, sot_Word target)
+slab_utspace_free(void *data, sot_word_t type, sot_word_t size_bits, sot_word_t target)
 {
     //TODO this should be possible - swap the object in at next, but do we need it?
     ZF_LOGW("slab_utspace_free not implemented");
@@ -126,13 +126,13 @@ static void slab_destroy(vka_t *slab)
     ZF_LOGW("Slab destroy not implemented");
 }
 
-static sot_Error alloc_object(vka_t *delegate, vka_object_t *untyped, size_t size_bits, sot_Word type,
+static sot_err_t alloc_object(vka_t *delegate, vka_object_t *untyped, size_t size_bits, sot_word_t type,
                                vka_object_t *object)
 {
     /* allocate slot for object */
     object->type = type;
     object->size_bits = size_bits;
-    sot_Error error = vka_cspace_alloc(delegate, &object->cptr);
+    sot_err_t error = vka_cspace_alloc(delegate, &object->cptr);
     if (error != sot_NoError) {
         ZF_LOGE("Failed to allocate cslot");
         return error;
@@ -148,7 +148,7 @@ static sot_Error alloc_object(vka_t *delegate, vka_object_t *untyped, size_t siz
 }
 
 static int alloc_object_slab(vka_t *delegate, vka_object_t *untyped, slab_t *slab, size_t n,
-                             size_t size_bits, sot_Word type)
+                             size_t size_bits, sot_word_t type)
 {
     ZF_LOGI("Preallocating %zu objects of %zu size bits, %lu type\n", n, size_bits, (long) type);
 

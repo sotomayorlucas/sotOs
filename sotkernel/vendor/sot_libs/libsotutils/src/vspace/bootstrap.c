@@ -44,7 +44,7 @@
  * natively and retiring this shadow entirely.) */
 #define VSPACE_RESERVE_START (0x10000000000UL)
 
-static int common_init(vspace_t *vspace, vka_t *vka, sot_CPtr vspace_root,
+static int common_init(vspace_t *vspace, vka_t *vka, sot_cap_t vspace_root,
                        vspace_allocated_object_fn allocated_object_fn, void *cookie)
 {
     sotutils_alloc_data_t *data = get_alloc_data(vspace);
@@ -324,7 +324,7 @@ static int get_vspace_bootstrap(vspace_t *loader, vspace_t *new_vspace, sotutils
 
 /* Interface functions */
 int sotutils_get_vspace_with_map(vspace_t *loader, vspace_t *new_vspace, sotutils_alloc_data_t *data,
-                                  vka_t *vka, sot_CPtr vspace_root,
+                                  vka_t *vka, sot_cap_t vspace_root,
                                   vspace_allocated_object_fn allocated_object_fn, void *allocated_object_cookie, sotutils_map_page_fn map_page)
 {
     new_vspace->data = (void *) data;
@@ -337,7 +337,7 @@ int sotutils_get_vspace_with_map(vspace_t *loader, vspace_t *new_vspace, sotutil
 }
 
 int sotutils_get_empty_vspace_with_map(vspace_t *loader, vspace_t *new_vspace, sotutils_alloc_data_t *data,
-                                        vka_t *vka, sot_CPtr vspace_root,
+                                        vka_t *vka, sot_cap_t vspace_root,
                                         vspace_allocated_object_fn allocated_object_fn, void *allocated_object_cookie, sotutils_map_page_fn map_page)
 {
 
@@ -352,7 +352,7 @@ int sotutils_get_empty_vspace_with_map(vspace_t *loader, vspace_t *new_vspace, s
 }
 
 int sotutils_get_vspace(vspace_t *loader, vspace_t *new_vspace, sotutils_alloc_data_t *data,
-                         vka_t *vka, sot_CPtr vspace_root,
+                         vka_t *vka, sot_cap_t vspace_root,
                          vspace_allocated_object_fn allocated_object_fn, void *allocated_object_cookie)
 {
     return sotutils_get_vspace_with_map(loader, new_vspace, data, vka, vspace_root, allocated_object_fn,
@@ -360,7 +360,7 @@ int sotutils_get_vspace(vspace_t *loader, vspace_t *new_vspace, sotutils_alloc_d
 }
 
 int sotutils_get_empty_vspace(vspace_t *loader, vspace_t *new_vspace, sotutils_alloc_data_t *data,
-                               vka_t *vka, sot_CPtr vspace_root,
+                               vka_t *vka, sot_cap_t vspace_root,
                                vspace_allocated_object_fn allocated_object_fn, void *allocated_object_cookie)
 {
     new_vspace->data = (void *) data;
@@ -376,7 +376,7 @@ int sotutils_get_empty_vspace(vspace_t *loader, vspace_t *new_vspace, sotutils_a
 
 #ifdef CONFIG_VTX
 int sotutils_get_vspace_ept(vspace_t *loader, vspace_t *new_vspace, vka_t *vka,
-                             sot_CPtr ept, vspace_allocated_object_fn allocated_object_fn, void *allocated_object_cookie)
+                             sot_cap_t ept, vspace_allocated_object_fn allocated_object_fn, void *allocated_object_cookie)
 {
     sotutils_alloc_data_t *data = malloc(sizeof(*data));
     if (!data) {
@@ -389,7 +389,7 @@ int sotutils_get_vspace_ept(vspace_t *loader, vspace_t *new_vspace, vka_t *vka,
 #endif /* CONFIG_VTX */
 
 int sotutils_bootstrap_vspace(vspace_t *vspace, sotutils_alloc_data_t *data,
-                               sot_CPtr vspace_root, vka_t *vka,
+                               sot_cap_t vspace_root, vka_t *vka,
                                vspace_allocated_object_fn allocated_object_fn, void *cookie, void *existing_frames[])
 {
     vspace->data = (void *) data;
@@ -414,7 +414,7 @@ int sotutils_bootstrap_vspace(vspace_t *vspace, sotutils_alloc_data_t *data,
 }
 
 int sotutils_bootstrap_vspace_with_bootinfo(vspace_t *vspace, sotutils_alloc_data_t *data,
-                                             sot_CPtr vspace_root,
+                                             sot_cap_t vspace_root,
                                              vka_t *vka, sot_BootInfo *info, vspace_allocated_object_fn allocated_object_fn,
                                              void *allocated_object_cookie)
 {
@@ -423,7 +423,7 @@ int sotutils_bootstrap_vspace_with_bootinfo(vspace_t *vspace, sotutils_alloc_dat
     void *existing_frames[extra_pages + 3];
     existing_frames[0] = info;
     /* We assume the IPC buffer is less than a page and fits into one page */
-    existing_frames[1] = (void *)(sot_Word)ROUND_DOWN(((sot_Word)(info->ipcBuffer)), PAGE_SIZE_4K);
+    existing_frames[1] = (void *)(sot_word_t)ROUND_DOWN(((sot_word_t)(info->ipcBuffer)), PAGE_SIZE_4K);
     size_t i;
     for (i = 0; i < extra_pages; i++) {
         existing_frames[i + 2] = (void *)(extra_base + i * PAGE_SIZE_4K);
@@ -437,7 +437,7 @@ int sotutils_bootstrap_vspace_with_bootinfo(vspace_t *vspace, sotutils_alloc_dat
 int sotutils_bootstrap_clone_into_vspace(vspace_t *current, vspace_t *clone, reservation_t image)
 {
     sotutils_res_t *res = reservation_to_res(image);
-    sot_CPtr slot;
+    sot_cap_t slot;
     int error = vka_cspace_alloc(get_alloc_data(current)->vka, &slot);
 
     if (error) {
@@ -460,7 +460,7 @@ int sotutils_bootstrap_clone_into_vspace(vspace_t *current, vspace_t *clone, res
             ZF_LOGE("Error %d while trying to map page at %"PRIuPTR, error, page);
         }
 
-        sot_CPtr cap = vspace_get_cap(clone, (void *) page);
+        sot_cap_t cap = vspace_get_cap(clone, (void *) page);
         /* copy the cap */
         cspacepath_t src;
 

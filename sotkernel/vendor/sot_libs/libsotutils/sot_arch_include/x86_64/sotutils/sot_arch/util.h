@@ -11,23 +11,23 @@
 #define EXCEPT_IPC_SYS_MR_IP EXCEPT_IPC_SYS_MR_RIP
 
 static inline void sotutils_set_instruction_pointer(sot_UserContext *regs,
-                                                     sot_Word value)
+                                                     sot_word_t value)
 {
     regs->rip = value;
 }
 
-static inline sot_Word sotutils_get_instruction_pointer(sot_UserContext regs)
+static inline sot_word_t sotutils_get_instruction_pointer(sot_UserContext regs)
 {
     return regs.rip;
 }
 
-static inline sot_Word sotutils_get_sp(sot_UserContext regs)
+static inline sot_word_t sotutils_get_sp(sot_UserContext regs)
 {
     return regs.rsp;
 }
 
 static inline void sotutils_set_stack_pointer(sot_UserContext *regs,
-                                               sot_Word value)
+                                               sot_word_t value)
 {
     regs->rsp = value;
 }

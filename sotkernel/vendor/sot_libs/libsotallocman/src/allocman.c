@@ -74,7 +74,7 @@ static void allocman_cspace_queue_for_free(allocman_t *alloc, const cspacepath_t
     alloc->num_freed_slots++;
 }
 
-static void allocman_utspace_queue_for_free(allocman_t *alloc, sot_Word cookie, size_t size_bits)
+static void allocman_utspace_queue_for_free(allocman_t *alloc, sot_word_t cookie, size_t size_bits)
 {
     if (alloc->num_freed_utspace_chunks == alloc->desired_freed_utspace_chunks) {
         assert(!"Out of space to store free'd objects. Leaking memory");
@@ -116,7 +116,7 @@ void allocman_mspace_free(allocman_t *alloc, void *ptr, size_t bytes)
     ALLOCMAN_FREE(alloc, mspace, ptr, bytes);
 }
 
-void allocman_utspace_free(allocman_t *alloc, sot_Word cookie, size_t size_bits)
+void allocman_utspace_free(allocman_t *alloc, sot_word_t cookie, size_t size_bits)
 {
     ALLOCMAN_FREE(alloc, utspace, cookie, size_bits);
 }
@@ -148,7 +148,7 @@ static int _try_watermark_cspace(allocman_t *alloc, cspacepath_t *slot)
     return 0;
 }
 
-static sot_Word _try_watermark_utspace(allocman_t *alloc, size_t size_bits, sot_Word type, const cspacepath_t *path,
+static sot_word_t _try_watermark_utspace(allocman_t *alloc, size_t size_bits, sot_word_t type, const cspacepath_t *path,
                                         int *_error)
 {
     size_t i;
@@ -269,12 +269,12 @@ static int _allocman_cspace_alloc(allocman_t *alloc, cspacepath_t *slot, int use
     }
 }
 
-static sot_Word _allocman_utspace_alloc(allocman_t *alloc, size_t size_bits, sot_Word type, const cspacepath_t *path,
+static sot_word_t _allocman_utspace_alloc(allocman_t *alloc, size_t size_bits, sot_word_t type, const cspacepath_t *path,
                                          uintptr_t paddr, bool canBeDev, int *_error, int use_watermark)
 {
     int root_op;
     int error;
-    sot_Word ret;
+    sot_word_t ret;
     /* see if we have an allocator installed yet*/
     if (!alloc->have_utspace) {
         SET_ERROR(_error, 1);
@@ -329,7 +329,7 @@ int allocman_cspace_alloc(allocman_t *alloc, cspacepath_t *slot)
     return _allocman_cspace_alloc(alloc, slot, 1);
 }
 
-sot_Word allocman_utspace_alloc_at(allocman_t *alloc, size_t size_bits, sot_Word type, const cspacepath_t *path,
+sot_word_t allocman_utspace_alloc_at(allocman_t *alloc, size_t size_bits, sot_word_t type, const cspacepath_t *path,
                                     uintptr_t paddr, bool canBeDev, int *_error)
 {
     return _allocman_utspace_alloc(alloc, size_bits, type, path, paddr, canBeDev, _error, 1);
@@ -388,7 +388,7 @@ static int _refill_watermark(allocman_t *alloc)
         for (i = 0; i < alloc->num_utspace_chunks; i++) {
             if (alloc->utspace_chunk_count[i] < alloc->utspace_chunk[i].count) {
                 cspacepath_t slot;
-                sot_Word cookie;
+                sot_word_t cookie;
                 int error;
                 /* First grab a slot */
                 found_empty_pool = 1;

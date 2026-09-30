@@ -39,11 +39,11 @@
 extern int orch_bytepipe_ready(void);
 /* L12-beta · Wayland route readiness, defined in orch/main.c. */
 extern int orch_wayland_ready(void);
-extern sot_CPtr orch_wayland_listen_ep(void);
-extern sot_CPtr orch_wayland_ctl_ep(void);
+extern sot_cap_t orch_wayland_listen_ep(void);
+extern sot_cap_t orch_wayland_ctl_ep(void);
 /* L13-A1 · compositor PD cap (PML4) minted by root, defined in orch/main.c. */
 /* L14a-A1 · shadow compositor listen EP minted by root, defined in orch/main.c. */
-extern sot_CPtr orch_wayland_canary_ep(void);
+extern sot_cap_t orch_wayland_canary_ep(void);
 /*  · PR 4 · WAL writer for synth redirects.  sotos-sotfs is linked
  * into the orch ELF (via sotOs-lucas) so this is an in-process call ·
  * gated by g_wal_attached from <sotfs/wal_ipc.h>. */
@@ -149,7 +149,7 @@ void lucas_wl_scratch_detach(lucas_state_t *st, lucas_fd_t *e)
 static int lucas_net_park_wake_ret(lucas_state_t *st, int kind, int64_t retval)
 {
     int idx = lucas_park_find(st, kind);
-    sot_CPtr rcap, rtcb;
+    sot_cap_t rcap, rtcb;
     if (idx >= 0) {
         rcap = st->parks[idx].reply_cap;
         rtcb = st->parks[idx].tcb;
@@ -1095,7 +1095,7 @@ void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
         int64_t r = do_unix_recv(w, chan_idx, reader_is_server_end,
                                  w->waiting_unix_buf_vaddr, w->waiting_unix_count);
         if (r == LUCAS_UNIX_EAGAIN) return;   /* spurious · stay parked */
-        sot_CPtr wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
+        sot_cap_t wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
                                                : w->client_tcb;
         sot_UserContext regs;
         if (sot_TCB_ReadRegisters(wtcb, false, 0, 18, &regs) == 0) {
@@ -1174,7 +1174,7 @@ int64_t lucas_unix_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint
     if (st->fds[fd].flags & 0x800)
         return -(int64_t)11;   /* -EAGAIN */
     /* Empty + peer open · park (SaveCaller) until the peer writes/closes. */
-    sot_CPtr cslot;
+    sot_cap_t cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11;
     cspacepath_t cp; vka_cspace_make_path(st->vka, cslot, &cp);
     if (sot_CNode_SaveCaller(cp.root, cp.capPtr, cp.capDepth) != 0) {
@@ -1243,7 +1243,7 @@ void lucas_unix_accept_wake(int listener_idx) {
      * wakes resume a DIFFERENT sotbox than the one that caused the wake, which
      * is why they read w-> rather than st-> -- and why they were missed when
      * the other waking paths were corrected. */
-    sot_CPtr wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
+    sot_cap_t wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
                                            : w->client_tcb;
     sot_UserContext regs;
     if (sot_TCB_ReadRegisters(wtcb, false, 0, 18, &regs) == 0) {
@@ -1680,7 +1680,7 @@ int64_t lucas_sys_accept(lucas_state_t *st,
         int64_t ur = do_unix_accept(st, (int)fd,
                                     (uintptr_t)addr_vaddr, (uintptr_t)addrlen_vaddr);
         if (ur != -(int64_t)11) return ur;   /* got a conn or hard error */
-        sot_CPtr ucslot;
+        sot_cap_t ucslot;
         if (vka_cspace_alloc(st->vka, &ucslot) != 0) return -(int64_t)11;
         cspacepath_t ucp; vka_cspace_make_path(st->vka, ucslot, &ucp);
         if (sot_CNode_SaveCaller(ucp.root, ucp.capPtr, ucp.capDepth) != 0) {
@@ -1711,7 +1711,7 @@ int64_t lucas_sys_accept(lucas_state_t *st,
     /* Accept queue empty · park the sotbox (mirror the recvfrom BG2 park).
      * SaveCaller stashes the reply cap · lucas_accept_wake_waiter Sends to it
      * once a handshake reaches ESTABLISHED. */
-    sot_CPtr cslot;
+    sot_cap_t cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) {
         printf("[sotnet] pid=%d accept park · vka_cspace_alloc FAILED · -EAGAIN\n",
                st->synthetic_pid);
@@ -2200,11 +2200,11 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
      * initial burst (the scan-hack only kicked on delivery → QEMU stayed dry →
      * the response was never delivered).  Wide budget for a real-internet RTT. */
     extern void virtio_net_rx_kick(void);
-    extern sot_CPtr orch_vnet_irq_ntf(void);
-    extern sot_CPtr orch_vnet_irq_handler(void);
+    extern sot_cap_t orch_vnet_irq_ntf(void);
+    extern sot_cap_t orch_vnet_irq_handler(void);
     extern uint8_t   virtio_net_ack_isr(void);
-    sot_CPtr vnet_ntf  = orch_vnet_irq_ntf();
-    sot_CPtr vnet_irqh = orch_vnet_irq_handler();
+    sot_cap_t vnet_ntf  = orch_vnet_irq_ntf();
+    sot_cap_t vnet_irqh = orch_vnet_irq_handler();
     /* O_NONBLOCK (0x800) · a non-blocking reader (e.g. libfetch/openssl checking
      * for an early response BETWEEN request writes, or a select()-driven relay)
      * MUST get a prompt EAGAIN — blocking it in sot_Wait stalls the caller's own
@@ -2230,7 +2230,7 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
             tcp_timer_tick();
             (void)virtio_net_ack_isr();                       /* deassert handled INTx */
             if (vnet_irqh != 0) sot_IRQHandler_Ack(vnet_irqh); /* re-arm (unmask) */
-            sot_Word irqb = 0;
+            sot_word_t irqb = 0;
             sot_Wait(vnet_ntf, &irqb);                        /* BLOCK → vCPU idles */
         }
         (void)sotnet_poll();   /* drain whatever the wake delivered */
@@ -2434,7 +2434,7 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
             (void)pool_sz;
             if (memfd_fd < LUCAS_MAX_FDS && st->fds[memfd_fd].is_memfd
                 && st->fds[memfd_fd].shm_pool_id >= 0) {
-                extern uintptr_t orch_shm_pool_send_to_compositor(int, sot_CPtr);
+                extern uintptr_t orch_shm_pool_send_to_compositor(int, sot_cap_t);
                 extern size_t    orch_shm_pool_size(int);
                 int pid = st->fds[memfd_fd].shm_pool_id;
                 /* §5f · the compositor maps its own memory now: orch sends the
@@ -2467,7 +2467,7 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                 static int s_scanout_tried = 0;
                 if (!s_scanout_tried) {
                     s_scanout_tried = 1;
-                    extern uintptr_t gpu_send_to_compositor(sot_CPtr, int *, int *, int *);
+                    extern uintptr_t gpu_send_to_compositor(sot_cap_t, int *, int *, int *);
                     s_scanout_va = gpu_send_to_compositor(orch_wayland_ctl_ep(),
                                                     &s_scanout_w, &s_scanout_h, &s_scanout_stride);
                 }
@@ -2618,13 +2618,13 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
     }
 
     for (size_t i = 0; i < nwords; ++i)
-        sot_SetMR(i, (sot_Word)req[i]);
+        sot_SetMR(i, (sot_word_t)req[i]);
     for (size_t i = 0; i < n_extra; ++i)
-        sot_SetMR(nwords + i, (sot_Word)extra[i]);
+        sot_SetMR(nwords + i, (sot_word_t)extra[i]);
 
     sot_MessageInfo_t info  = sot_MessageInfo_new(0, 0, 0, nwords + n_extra);
     sot_MessageInfo_t reply = sot_Call(st->fds[fd].wayland_route_ep, info);
-    sot_Word status = sot_MessageInfo_get_label(reply);
+    sot_word_t status = sot_MessageInfo_get_label(reply);
     if (status != 0) {
         printf("[wayland] pid=%d write fd=%lu · compositor status=%lu -> error\n",
                st->synthetic_pid, (unsigned long)fd, (unsigned long)status);
@@ -3601,7 +3601,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
     /* BG2 · blocking recvfrom: park the sotbox.  SaveCaller mirrors the
      * pattern in src/orch/pipe.c (pipe_read parking) · the wake-up path
      * Sends to this cap once a synth response lands. */
-    sot_CPtr cslot;
+    sot_cap_t cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) {
         printf("[sotnet-] pid=%d recvfrom park · vka_cspace_alloc FAILED · -EAGAIN\n",
                st->synthetic_pid);

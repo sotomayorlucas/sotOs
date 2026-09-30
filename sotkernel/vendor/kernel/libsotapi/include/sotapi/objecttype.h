@@ -21,5 +21,5 @@ typedef enum api_object {
 __attribute__((deprecated("use sot_NotificationObject"))) static const sot_ObjectType sot_AsyncEndpointObject =
     sot_NotificationObject;
 
-typedef sot_Word api_object_t;
+typedef sot_word_t api_object_t;
 

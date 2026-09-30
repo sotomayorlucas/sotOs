@@ -7,16 +7,16 @@
 
 enum { ORCH_EP = 41, MR_COUNT = 256, MAX_EXCHANGES = 4 };
 struct exchange {
-	sot_Word op, label;
+	sot_word_t op, label;
 	size_t request_size, reply_words;
-	unsigned char request[MR_COUNT * sizeof(sot_Word)];
-	unsigned char reply[MR_COUNT * sizeof(sot_Word)];
+	unsigned char request[MR_COUNT * sizeof(sot_word_t)];
+	unsigned char reply[MR_COUNT * sizeof(sot_word_t)];
 };
 static struct exchange exchanges[MAX_EXCHANGES];
 static size_t queued, consumed;
-static sot_Word mrs[MR_COUNT];
+static sot_word_t mrs[MR_COUNT];
 
-sot_Word
+sot_word_t
 sot_GetMR(int i)
 {
 	assert(i >= 0 && i < MR_COUNT);
@@ -24,34 +24,34 @@ sot_GetMR(int i)
 }
 
 void
-sot_SetMR(int i, sot_Word value)
+sot_SetMR(int i, sot_word_t value)
 {
 	assert(i >= 0 && i < MR_COUNT);
 	mrs[i] = value;
 }
 
 sot_MessageInfo_t
-sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
+sot_Call(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(ep == ORCH_EP && consumed < queued);
 	const struct exchange *e = &exchanges[consumed++];
 	assert(info.label == e->op);
-	assert(info.length * sizeof(sot_Word) == e->request_size);
+	assert(info.length * sizeof(sot_word_t) == e->request_size);
 	assert(memcmp(mrs, e->request, e->request_size) == 0);
 	/* Unreported words remain poisoned, to detect reads past reply length. */
 	memset(mrs, 0xa5, sizeof(mrs));
-	memcpy(mrs, e->reply, e->reply_words * sizeof(sot_Word));
+	memcpy(mrs, e->reply, e->reply_words * sizeof(sot_word_t));
 	return sot_MessageInfo_new(e->label, 0, 0, e->reply_words);
 }
 
 static void
-expect(sot_Word op,
+expect(sot_word_t op,
     const void *request,
     size_t request_size,
     const void *reply,
     size_t reply_size,
     size_t reply_words,
-    sot_Word label)
+    sot_word_t label)
 {
 	assert(queued < MAX_EXCHANGES && request_size <= sizeof(mrs));
 	assert(reply_size <= sizeof(mrs) && reply_words <= MR_COUNT);
@@ -67,12 +67,12 @@ expect(sot_Word op,
 }
 
 static void
-expect_path(sot_Word op,
+expect_path(sot_word_t op,
     const char *path,
     const void *reply,
     size_t reply_size,
     size_t reply_words,
-    sot_Word label)
+    sot_word_t label)
 {
 	orch_sotfs_path_req_t req = {0};
 	assert(strlen(path) < sizeof(req.path));
@@ -101,7 +101,7 @@ cat_reply(const char *path, const char *data, int32_t rc)
 	    path,
 	    &reply,
 	    sizeof(reply),
-	    sizeof(reply) / sizeof(sot_Word),
+	    sizeof(reply) / sizeof(sot_word_t),
 	    99);
 }
 
@@ -162,7 +162,7 @@ test_paths(void)
 	    "/",
 	    &ls,
 	    sizeof(ls),
-	    sizeof(ls) / sizeof(sot_Word) + 2,
+	    sizeof(ls) / sizeof(sot_word_t) + 2,
 	    99);
 	dispatch("ls", "/", 0);
 	puts("-- end listing --");
@@ -184,7 +184,7 @@ read_reply(uint32_t offset, uint32_t length, int32_t rc, char fill)
 	    sizeof(req),
 	    &reply,
 	    sizeof(reply),
-	    sizeof(reply) / sizeof(sot_Word) + 1,
+	    sizeof(reply) / sizeof(sot_word_t) + 1,
 	    99);
 }
 
@@ -208,7 +208,7 @@ test_reads(void)
 	    "/large",
 	    &head,
 	    sizeof(head),
-	    sizeof(head) / sizeof(sot_Word) + 1,
+	    sizeof(head) / sizeof(sot_word_t) + 1,
 	    99);
 	read_reply(512, UINT32_MAX, 0, 'M');
 	read_reply(512 + ORCH_SOTFS_READ_AT_CHUNK, 3, 0, 'Z');
@@ -219,7 +219,7 @@ test_reads(void)
 	    "/large",
 	    &head,
 	    sizeof(head),
-	    sizeof(head) / sizeof(sot_Word),
+	    sizeof(head) / sizeof(sot_word_t),
 	    0);
 	read_reply(512, 123, -5, 'X');
 	dispatch("cat", "/large", 0);
@@ -228,7 +228,7 @@ test_reads(void)
 	    "/large",
 	    &head,
 	    sizeof(head),
-	    sizeof(head) / sizeof(sot_Word),
+	    sizeof(head) / sizeof(sot_word_t),
 	    0);
 	read_reply(512, 0, 0, 'X');
 	dispatch("cat", "/large", 0);
@@ -240,7 +240,7 @@ test_reads(void)
 	    "/large",
 	    &head,
 	    sizeof(head),
-	    sizeof(head) / sizeof(sot_Word),
+	    sizeof(head) / sizeof(sot_word_t),
 	    0);
 	dispatch("tail", "/large", 0);
 	puts("-- grep --");

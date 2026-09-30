@@ -5,10 +5,10 @@
 #include <sotapi/sotapi.h>
 #include "commands_fixtures.h"
 
-static sot_Word mrs[128], reply_label;
+static sot_word_t mrs[128], reply_label;
 static unsigned calls, yields;
 
-sot_Word
+sot_word_t
 sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 128);
@@ -16,14 +16,14 @@ sot_GetMR(int i)
 }
 
 void
-sot_SetMR(int i, sot_Word value)
+sot_SetMR(int i, sot_word_t value)
 {
 	assert(i >= 0 && i < 128);
 	mrs[i] = value;
 }
 
 sot_MessageInfo_t
-sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
+sot_Call(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(ep == 53 && info.length <= 128);
 	printf("@IPC %lu %lu",

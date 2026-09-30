@@ -42,7 +42,7 @@
 #include <stdint.h>
 
 extern vka_t    *orch_vka(void);
-extern sot_CPtr orch_io_cap_for_port(uint16_t port);
+extern sot_cap_t orch_io_cap_for_port(uint16_t port);
 extern uint32_t  virtio_net_bar0(void);     /* legacy I/O BAR of the 1st (δ) NIC */
 extern int       virtio_net_present(void);
 extern uint32_t  sotos_pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t off);
@@ -77,7 +77,7 @@ static int oeg_io_in(void *cookie, uint32_t port, int io_size, uint32_t *result)
 {
     (void)cookie;
     /* §5a · the cap that covers THIS port · orch has no all-ports cap now. */
-    sot_CPtr cap = orch_io_cap_for_port((uint16_t)port);
+    sot_cap_t cap = orch_io_cap_for_port((uint16_t)port);
     switch (io_size) {
     case 1: { sot_X86_IOPort_In8_t  r = sot_X86_IOPort_In8(cap, (uint16_t)port);
               if (r.error) return -1;
@@ -95,7 +95,7 @@ static int oeg_io_out(void *cookie, uint32_t port, int io_size, uint32_t val)
 {
     (void)cookie;
     /* §5a · the cap that covers THIS port · orch has no all-ports cap now. */
-    sot_CPtr cap = orch_io_cap_for_port((uint16_t)port);
+    sot_cap_t cap = orch_io_cap_for_port((uint16_t)port);
     switch (io_size) {
     case 1: sot_X86_IOPort_Out8 (cap, (uint16_t)port, (uint8_t)val);  return 0;
     case 2: sot_X86_IOPort_Out16(cap, (uint16_t)port, (uint16_t)val); return 0;
@@ -322,13 +322,13 @@ int orch_lwip_egress_init(void)
      * sys_now() (was a hard-coded 2.5 GHz guess) so lwIP's TCP timers run at the
      * right wall-clock rate. */
     {
-        extern sot_CPtr orch_lwip_irq_ntf(void);
-        extern sot_CPtr orch_lwip_pit_handler(void);
-        sot_CPtr ntf = orch_lwip_irq_ntf(), pit = orch_lwip_pit_handler();
+        extern sot_cap_t orch_lwip_irq_ntf(void);
+        extern sot_cap_t orch_lwip_pit_handler(void);
+        sot_cap_t ntf = orch_lwip_irq_ntf(), pit = orch_lwip_pit_handler();
         if (ntf && pit) {
             uint64_t t0 = __builtin_ia32_rdtsc();
             for (int t = 0; t < 100; ++t) {
-                sot_Word b = 0;
+                sot_word_t b = 0;
                 do { sot_Wait(ntf, &b); sot_IRQHandler_Ack(pit); } while (!(b & 0x200UL));
             }
             uint64_t per_s = __builtin_ia32_rdtsc() - t0;   /* rdtsc ticks in 1.0 s */
@@ -397,17 +397,17 @@ static void oeg_pump_step(void)
      * ISR (deasserts the level RX INTx) + raw_poll; then Ack both IRQs (RX is level,
      * PIT is edge — both need Ack to re-arm).  Falls back to busy-poll if the timer-
      * bound notification wasn't wired (no PIT). */
-    extern sot_CPtr orch_lwip_irq_ntf(void);
-    extern sot_CPtr orch_lwip_irq_handler(void);
-    extern sot_CPtr orch_lwip_pit_handler(void);
-    sot_CPtr ntf = orch_lwip_irq_ntf();
-    sot_CPtr pit = orch_lwip_pit_handler();
+    extern sot_cap_t orch_lwip_irq_ntf(void);
+    extern sot_cap_t orch_lwip_irq_handler(void);
+    extern sot_cap_t orch_lwip_pit_handler(void);
+    sot_cap_t ntf = orch_lwip_irq_ntf();
+    sot_cap_t pit = orch_lwip_pit_handler();
     if (ntf != 0 && pit != 0) {
-        sot_Word badge = 0;
+        sot_word_t badge = 0;
         sot_Wait(ntf, &badge);                   /* wakes on RX IRQ (0x100) OR PIT tick (0x200) */
         ethif_lwip_handle_irq(g_oeg_iface, 10);   /* ISR ack + complete_tx/rx + refill */
         sys_check_timeouts();
-        sot_CPtr h = orch_lwip_irq_handler();
+        sot_cap_t h = orch_lwip_irq_handler();
         if (h)   sot_IRQHandler_Ack(h);          /* re-arm the level RX IRQ */
         sot_IRQHandler_Ack(pit);                 /* re-arm the edge PIT tick */
     } else {

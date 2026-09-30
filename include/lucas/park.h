@@ -29,6 +29,6 @@
  * `tcb` must be the thread that PARKED, which in a multi-threaded sotbox is not
  * necessarily `client_tcb` -- see the parked-TCB fields in state.h.  A zero tcb
  * or reply_cap is a no-op rather than an invocation on cptr 0, which faults. */
-void lucas_park_resume(sot_CPtr tcb, sot_CPtr reply_cap, int64_t retval);
+void lucas_park_resume(sot_cap_t tcb, sot_cap_t reply_cap, int64_t retval);
 
 #endif /* LUCAS_PARK_H */

@@ -80,7 +80,7 @@ static FASTFN void sotbench_destroy()
     /* Nothing to do */
 }
 
-static FASTFN sot_Word sotbench_get_num_counters()
+static FASTFN sot_word_t sotbench_get_num_counters()
 {
 #ifdef CONFIG_PLAT_HIFIVE
     return 2;

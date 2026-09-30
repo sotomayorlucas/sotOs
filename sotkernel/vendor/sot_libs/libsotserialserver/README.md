@@ -193,7 +193,7 @@ You can use the library from a client like this:
 
     void client_main(void)
     {
-        sot_CPtr my_server_ep_cap;
+        sot_cap_t my_server_ep_cap;
         vka_t *my_vka;
         vspace_t *my_vspace;
         serial_client_context_t my_conn;

@@ -19,30 +19,30 @@
 #include <vspace/page.h>
 #include <vka/kobject_t.h>
 
-void *simple_default_get_frame_info(void *data, void *paddr, int size_bits, sot_CPtr *frame_cap, sot_Word *offset)
+void *simple_default_get_frame_info(void *data, void *paddr, int size_bits, sot_cap_t *frame_cap, sot_word_t *offset)
 {
     unsigned int i;
     sot_BootInfo *bi = (sot_BootInfo *) data;
     assert(bi && paddr && offset && frame_cap);
 
     for (i = 0; i < bi->untyped.end - bi->untyped.start; i++) {
-        if (bi->untypedList[i].paddr <= (sot_Word)paddr &&
-            bi->untypedList[i].paddr + BIT(bi->untypedList[i].sizeBits) >= (sot_Word)paddr + BIT(size_bits)) {
+        if (bi->untypedList[i].paddr <= (sot_word_t)paddr &&
+            bi->untypedList[i].paddr + BIT(bi->untypedList[i].sizeBits) >= (sot_word_t)paddr + BIT(size_bits)) {
             *frame_cap = bi->untyped.start + i;
-            *offset = (sot_Word)paddr - bi->untypedList[i].paddr;
+            *offset = (sot_word_t)paddr - bi->untypedList[i].paddr;
             break;
         }
     }
     return NULL;
 }
-sot_Error simple_default_get_frame_cap(void *data, void *paddr, int size_bits, cspacepath_t *path)
+sot_err_t simple_default_get_frame_cap(void *data, void *paddr, int size_bits, cspacepath_t *path)
 {
     unsigned int i;
     sot_BootInfo *bi = (sot_BootInfo *) data;
     assert(bi && paddr);
 
     for (i = 0; i < bi->untyped.end - bi->untyped.start; i++) {
-        if (bi->untypedList[i].paddr == (sot_Word)paddr &&
+        if (bi->untypedList[i].paddr == (sot_word_t)paddr &&
             bi->untypedList[i].sizeBits >= size_bits) {
             return sot_Untyped_Retype(bi->untyped.start + i, kobject_get_type(KOBJECT_FRAME, size_bits),
                                        size_bits, path->root, path->dest, path->destDepth, path->offset, 1);
@@ -56,7 +56,7 @@ void *simple_default_get_frame_mapping(void *data, void *paddr, int size_bits)
     return NULL;
 }
 
-sot_Error simple_default_set_ASID(void *data, sot_CPtr vspace)
+sot_err_t simple_default_set_ASID(void *data, sot_cap_t vspace)
 {
     return sot_ARCH_ASIDPool_Assign(sot_CapInitThreadASIDPool, vspace);
 }
@@ -74,7 +74,7 @@ int simple_default_cap_count(void *data)
            + SIMPLE_NUM_INIT_CAPS; //Include all the init caps
 }
 
-sot_CPtr simple_default_nth_cap(void *data, int n)
+sot_cap_t simple_default_nth_cap(void *data, int n)
 {
     assert(data);
 
@@ -84,11 +84,11 @@ sot_CPtr simple_default_nth_cap(void *data, int n)
     size_t user_img_paging_range = bi->userImagePaging.end - bi->userImagePaging.start + user_img_frame_range;
     size_t untyped_range = bi->untyped.end - bi->untyped.start + user_img_paging_range;
 
-    sot_CPtr true_return = sot_CapNull;
+    sot_cap_t true_return = sot_CapNull;
 
     if (n < SIMPLE_NUM_INIT_CAPS) {
         /* skip sot_CapNull */
-        true_return = (sot_CPtr) n + 1;
+        true_return = (sot_cap_t) n + 1;
 #if !(defined(CONFIG_ARCH_IA32) || defined(CONFIG_ARCH_X86_64))
         /* skip sot_CapIOPortControl on non-x86 */
         if (true_return >= sot_CapIOPortControl) {
@@ -133,7 +133,7 @@ sot_CPtr simple_default_nth_cap(void *data, int n)
     return true_return;
 }
 
-sot_CPtr simple_default_init_cap(void *data, sot_CPtr cap_pos)
+sot_cap_t simple_default_init_cap(void *data, sot_cap_t cap_pos)
 {
     return cap_pos;
 }
@@ -152,7 +152,7 @@ int simple_default_untyped_count(void *data)
     return ((sot_BootInfo *)data)->untyped.end - ((sot_BootInfo *)data)->untyped.start;
 }
 
-sot_CPtr simple_default_nth_untyped(void *data, int n, size_t *size_bits, uintptr_t *paddr, bool *device)
+sot_cap_t simple_default_nth_untyped(void *data, int n, size_t *size_bits, uintptr_t *paddr, bool *device)
 {
     assert(data);
 
@@ -181,7 +181,7 @@ int simple_default_userimage_count(void *data)
     return ((sot_BootInfo *)data)->userImageFrames.end - ((sot_BootInfo *)data)->userImageFrames.start;
 }
 
-sot_CPtr simple_default_nth_userimage(void *data, int n)
+sot_cap_t simple_default_nth_userimage(void *data, int n)
 {
     assert(data);
 
@@ -210,7 +210,7 @@ void simple_default_print(void *data)
     debug_print_bootinfo(data);
 }
 
-sot_CPtr simple_default_sched_control(void *data, int core)
+sot_cap_t simple_default_sched_control(void *data, int core)
 {
     assert(core < simple_default_core_count(data));
 #if CONFIG_KERNEL_MCS
@@ -221,7 +221,7 @@ sot_CPtr simple_default_sched_control(void *data, int core)
 #endif
 }
 
-ssize_t simple_default_get_extended_bootinfo_size(void *data, sot_Word type)
+ssize_t simple_default_get_extended_bootinfo_size(void *data, sot_word_t type)
 {
     if (data == NULL) {
         ZF_LOGE("Data is null!");
@@ -242,7 +242,7 @@ ssize_t simple_default_get_extended_bootinfo_size(void *data, sot_Word type)
     return -1;
 }
 
-ssize_t simple_default_get_extended_bootinfo(void *data, sot_Word type, void *dest, ssize_t max_len)
+ssize_t simple_default_get_extended_bootinfo(void *data, sot_word_t type, void *dest, ssize_t max_len)
 {
     assert(data);
     sot_BootInfo *bi = data;

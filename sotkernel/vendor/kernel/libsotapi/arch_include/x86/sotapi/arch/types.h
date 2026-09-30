@@ -11,21 +11,21 @@
 #include <sotapi/simple_types.h>
 #include <sotapi/sot_arch/types.h>
 
-typedef sot_CPtr sot_X86_ASIDControl;
-typedef sot_CPtr sot_X86_ASIDPool;
-typedef sot_CPtr sot_X86_IOSpace;
-typedef sot_CPtr sot_X86_IOPort;
-typedef sot_CPtr sot_X86_IOPortControl;
-typedef sot_CPtr sot_X86_Page;
-typedef sot_CPtr sot_X86_PDPT;
-typedef sot_CPtr sot_X86_PageDirectory;
-typedef sot_CPtr sot_X86_PageTable;
-typedef sot_CPtr sot_X86_IOPageTable;
-typedef sot_CPtr sot_X86_EPTPML4;
-typedef sot_CPtr sot_X86_EPTPDPT;
-typedef sot_CPtr sot_X86_EPTPD;
-typedef sot_CPtr sot_X86_EPTPT;
-typedef sot_CPtr sot_X86_VCPU;
+typedef sot_cap_t sot_X86_ASIDControl;
+typedef sot_cap_t sot_X86_ASIDPool;
+typedef sot_cap_t sot_X86_IOSpace;
+typedef sot_cap_t sot_X86_IOPort;
+typedef sot_cap_t sot_X86_IOPortControl;
+typedef sot_cap_t sot_X86_Page;
+typedef sot_cap_t sot_X86_PDPT;
+typedef sot_cap_t sot_X86_PageDirectory;
+typedef sot_cap_t sot_X86_PageTable;
+typedef sot_cap_t sot_X86_IOPageTable;
+typedef sot_cap_t sot_X86_EPTPML4;
+typedef sot_cap_t sot_X86_EPTPDPT;
+typedef sot_cap_t sot_X86_EPTPD;
+typedef sot_cap_t sot_X86_EPTPT;
+typedef sot_cap_t sot_X86_VCPU;
 
 typedef enum {
     sot_X86_Default_VMAttributes = 0,
@@ -56,8 +56,8 @@ typedef enum {
 } sot_X86_EPT_VMAttributes;
 
 typedef struct sot_VCPUContext_ {
-    sot_Word eax, ebx, ecx, edx, esi, edi, ebp;
+    sot_word_t eax, ebx, ecx, edx, esi, edi, ebp;
 #ifdef CONFIG_X86_64_VTX_64BIT_GUESTS
-    sot_Word r8, r9, r10, r11, r12, r13, r14, r15;
+    sot_word_t r8, r9, r10, r11, r12, r13, r14, r15;
 #endif
 } sot_VCPUContext;

@@ -38,8 +38,8 @@ typedef struct {
     void *entry_point;
     uintptr_t sysinfo;
     /* cptr (with respect to the process cnode) of the tcb of the first thread (0 means not supplied) */
-    sot_CPtr dest_tcb_cptr;
-    sot_Word pagesz;
+    sot_cap_t dest_tcb_cptr;
+    sot_word_t pagesz;
     object_node_t *allocated_object_list_head;
     /* ELF headers that describe the sections of the loaded image (at least as they
      * existed at load time). Is different to the elf_regions, which have reservations,
@@ -198,7 +198,7 @@ int sotutils_configure_process_custom(sotutils_process_t *process, vka_t *target
  *
  * @return 0 on failure, otherwise the slot in the processes cspace.
  */
-sot_CPtr sotutils_copy_path_to_process(sotutils_process_t *process, cspacepath_t src);
+sot_cap_t sotutils_copy_path_to_process(sotutils_process_t *process, cspacepath_t src);
 
 /**
  * Copy a cap into a process' cspace.
@@ -212,7 +212,7 @@ sot_CPtr sotutils_copy_path_to_process(sotutils_process_t *process, cspacepath_t
  *
  * @return 0 on failure, otherwise the slot in the processes cspace.
  */
-sot_CPtr sotutils_copy_cap_to_process(sotutils_process_t *process, vka_t *vka, sot_CPtr cap);
+sot_cap_t sotutils_copy_cap_to_process(sotutils_process_t *process, vka_t *vka, sot_cap_t cap);
 
 /**
  * Move a cap into a process' cspace.
@@ -230,7 +230,7 @@ sot_CPtr sotutils_copy_cap_to_process(sotutils_process_t *process, vka_t *vka, s
  *
  * @return 0 on failure, otherwise the slot in the processes cspace.
  */
-sot_CPtr sotutils_move_cap_to_process(sotutils_process_t *process, cspacepath_t src, vka_t *from_vka);
+sot_cap_t sotutils_move_cap_to_process(sotutils_process_t *process, cspacepath_t src, vka_t *from_vka);
 
 /**
  *
@@ -240,8 +240,8 @@ sot_CPtr sotutils_move_cap_to_process(sotutils_process_t *process, cspacepath_t 
  *
  * @return 0 on failure, otherwise the slot in the cspace where the new cap is.
  */
-sot_CPtr sotutils_mint_cap_to_process(sotutils_process_t *process, cspacepath_t src, sot_CapRights_t rights,
-                                        sot_Word data);
+sot_cap_t sotutils_mint_cap_to_process(sotutils_process_t *process, cspacepath_t src, sot_CapRights_t rights,
+                                        sot_word_t data);
 
 /**
  * Destroy a process.
@@ -280,7 +280,7 @@ void sotutils_create_word_args(char strings[][WORD_STRING_SIZE], char *argv[], i
  * @param cap initial cap index from sotapi/bootinfo_types.h
  * @return the corresponding cap in a sotutils launched process.
  */
-sot_CPtr sotutils_process_init_cap(void *data, sot_CPtr cap);
+sot_cap_t sotutils_process_init_cap(void *data, sot_cap_t cap);
 
 /*
  * Helper function for copying timer IRQs and Device untyped caps into another process.

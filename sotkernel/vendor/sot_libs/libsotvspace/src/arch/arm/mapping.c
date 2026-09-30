@@ -8,14 +8,14 @@
 #include <vspace/mapping.h>
 
 #ifdef CONFIG_TK1_SMMU
-static sot_Error vspace_map_io(sot_CPtr cap, sot_CPtr iospace_root,
-                                sot_Word vaddr, UNUSED sot_Word attr)
+static sot_err_t vspace_map_io(sot_cap_t cap, sot_cap_t iospace_root,
+                                sot_word_t vaddr, UNUSED sot_word_t attr)
 {
     return sot_ARM_IOPageTable_Map(cap, iospace_root, vaddr);
 }
 #endif /* CONFIG_TK1_SMMU */
 
-int vspace_get_iospace_map_obj(UNUSED sot_Word failed_bits, vspace_map_obj_t *obj)
+int vspace_get_iospace_map_obj(UNUSED sot_word_t failed_bits, vspace_map_obj_t *obj)
 {
     if (unlikely(obj == NULL) || !config_set(CONFIG_TK1_SMMU)) {
         return EINVAL;

@@ -16,13 +16,13 @@
 
 #include <vspace/page.h>
 
-sot_Error simple_default_get_irq(void *data, int irq, sot_CNode root, sot_Word index, uint8_t depth)
+sot_err_t simple_default_get_irq(void *data, int irq, sot_CNode root, sot_word_t index, uint8_t depth)
 {
     return sot_IRQControl_Get(sot_CapIRQControl, irq, root, index, depth);
 }
 
-sot_Error simple_default_get_irq_trigger(void *data, int irq, int trigger, UNUSED int core, sot_CNode root,
-                                          sot_Word index, uint8_t depth)
+sot_err_t simple_default_get_irq_trigger(void *data, int irq, int trigger, UNUSED int core, sot_CNode root,
+                                          sot_word_t index, uint8_t depth)
 {
 #if CONFIG_MAX_NUM_NODES > 1
     return sot_IRQControl_GetTriggerCore(sot_CapIRQControl, irq, trigger, root, index, depth, core);
@@ -32,7 +32,7 @@ sot_Error simple_default_get_irq_trigger(void *data, int irq, int trigger, UNUSE
 }
 
 #ifdef CONFIG_TK1_SMMU
-sot_Error simple_default_get_iospace_cap_count(void *data, int *count)
+sot_err_t simple_default_get_iospace_cap_count(void *data, int *count)
 {
     sot_BootInfo *bi = data;
     sot_SlotRegion reg;
@@ -55,11 +55,11 @@ sot_Error simple_default_get_iospace_cap_count(void *data, int *count)
     return sot_NoError;
 }
 
-sot_CPtr simple_default_get_iospace_nth_cap(void *data, int n)
+sot_cap_t simple_default_get_iospace_nth_cap(void *data, int n)
 {
     sot_BootInfo *bi = data;
     sot_SlotRegion reg;
-    sot_CPtr cap;
+    sot_cap_t cap;
 
     if (!bi) {
         ZF_LOGE("BootInfo pointer is NULL");

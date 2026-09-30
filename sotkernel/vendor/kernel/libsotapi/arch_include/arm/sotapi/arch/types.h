@@ -10,20 +10,20 @@
 #include <sotapi/simple_types.h>
 #include <sotapi/sot_arch/types.h>
 
-typedef sot_CPtr sot_ARM_Page;
-typedef sot_CPtr sot_ARM_PageTable;
-typedef sot_CPtr sot_ARM_PageDirectory;
-typedef sot_CPtr sot_ARM_ASIDControl;
-typedef sot_CPtr sot_ARM_ASIDPool;
-typedef sot_CPtr sot_ARM_VCPU;
-typedef sot_CPtr sot_ARM_IOSpace;
-typedef sot_CPtr sot_ARM_IOPageTable;
-typedef sot_CPtr sot_ARM_SIDControl;
-typedef sot_CPtr sot_ARM_SID;
-typedef sot_CPtr sot_ARM_CBControl;
-typedef sot_CPtr sot_ARM_CB;
-typedef sot_CPtr sot_ARM_SMC;
-typedef sot_CPtr sot_ARM_SGI_Signal;
+typedef sot_cap_t sot_ARM_Page;
+typedef sot_cap_t sot_ARM_PageTable;
+typedef sot_cap_t sot_ARM_PageDirectory;
+typedef sot_cap_t sot_ARM_ASIDControl;
+typedef sot_cap_t sot_ARM_ASIDPool;
+typedef sot_cap_t sot_ARM_VCPU;
+typedef sot_cap_t sot_ARM_IOSpace;
+typedef sot_cap_t sot_ARM_IOPageTable;
+typedef sot_cap_t sot_ARM_SIDControl;
+typedef sot_cap_t sot_ARM_SID;
+typedef sot_cap_t sot_ARM_CBControl;
+typedef sot_cap_t sot_ARM_CB;
+typedef sot_cap_t sot_ARM_SMC;
+typedef sot_cap_t sot_ARM_SGI_Signal;
 
 typedef enum {
     sot_ARM_PageCacheable = 0x01,

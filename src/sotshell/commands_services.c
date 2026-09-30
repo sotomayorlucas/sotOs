@@ -9,8 +9,8 @@
 #include "commands_services.h"
 #include "command_catalog.h"
 
-static sot_CPtr sotinit_endpoint;
-static sot_CPtr sotcron_endpoint;
+static sot_cap_t sotinit_endpoint;
+static sot_cap_t sotcron_endpoint;
 
 static int
 cmd_systemctl(int argc, char **argv)
@@ -20,7 +20,7 @@ cmd_systemctl(int argc, char **argv)
 		    "[sotshell] usage: systemctl <list|status|start|stop> [name]\n");
 		return -1;
 	}
-	sot_Word op;
+	sot_word_t op;
 	if (strcmp(argv[1], "list") == 0)
 		op = SOTINIT_OP_LIST;
 	else if (strcmp(argv[1], "status") == 0)
@@ -47,10 +47,10 @@ cmd_systemctl(int argc, char **argv)
 		strncpy(name, argv[2], sizeof(name) - 1);
 	}
 	for (int i = 0; i < 8; i++) {
-		sot_Word w = 0;
+		sot_word_t w = 0;
 		memcpy(&w,
 		    name + i * 8,
-		    sizeof(sot_Word) < 8 ? sizeof(sot_Word) : 8);
+		    sizeof(sot_word_t) < 8 ? sizeof(sot_word_t) : 8);
 		sot_SetMR(2 + i, w);
 	}
 
@@ -78,7 +78,7 @@ cmd_cron(int argc, char **argv)
 		    "[sotshell] cron · sotcron EP not available · root did not pre-spawn\n");
 		return -1;
 	}
-	sot_Word op;
+	sot_word_t op;
 	if (strcmp(argv[1], "list") == 0)
 		op = SOTCRON_OP_LIST;
 	else if (strcmp(argv[1], "now") == 0)
@@ -100,10 +100,10 @@ cmd_cron(int argc, char **argv)
 		strncpy(name, argv[2], sizeof(name) - 1);
 	}
 	for (int i = 0; i < 8; i++) {
-		sot_Word w = 0;
+		sot_word_t w = 0;
 		memcpy(&w,
 		    name + i * 8,
-		    sizeof(sot_Word) < 8 ? sizeof(sot_Word) : 8);
+		    sizeof(sot_word_t) < 8 ? sizeof(sot_word_t) : 8);
 		sot_SetMR(2 + i, w);
 	}
 
@@ -121,7 +121,7 @@ cmd_cron(int argc, char **argv)
 }
 
 void
-sotshell_services_init(sot_CPtr init_ep, sot_CPtr cron_ep)
+sotshell_services_init(sot_cap_t init_ep, sot_cap_t cron_ep)
 {
 	sotinit_endpoint = init_ep;
 	sotcron_endpoint = cron_ep;

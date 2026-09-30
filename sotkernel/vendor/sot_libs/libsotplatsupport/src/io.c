@@ -30,9 +30,9 @@ typedef struct io_mapping {
     size_t page_size;
     size_t page_size_bits;
     /* caps for the mappings (s) */
-    sot_CPtr *caps;
+    sot_cap_t *caps;
     /* allocation cookie for allocation(s) */
-    sot_Word *alloc_cookies;
+    sot_word_t *alloc_cookies;
     struct io_mapping *next, *prev;
 } io_mapping_t;
 
@@ -62,13 +62,13 @@ static io_mapping_t *new_node(size_t num_pages)
         return NULL;
     }
 
-    ret->caps = calloc(num_pages, sizeof(sot_CPtr));
+    ret->caps = calloc(num_pages, sizeof(sot_cap_t));
     if (!ret->caps) {
         free_node(ret);
         return NULL;
     }
 
-    ret->alloc_cookies = calloc(num_pages, sizeof(sot_Word));
+    ret->alloc_cookies = calloc(num_pages, sizeof(sot_word_t));
     if (!ret->alloc_cookies) {
         free_node(ret);
         return NULL;
@@ -148,7 +148,7 @@ static void *sotplatsupport_map_paddr_with_page_size(sotplatsupport_io_mapper_co
     }
     mapping->page_size_bits = page_size_bits;
 
-    sot_Word type = kobject_get_type(KOBJECT_FRAME, mapping->page_size_bits);
+    sot_word_t type = kobject_get_type(KOBJECT_FRAME, mapping->page_size_bits);
     /* allocate all of the physical frame caps */
     for (unsigned int i = 0; i < mapping->num_pages; i++) {
         /* allocate a cslot */

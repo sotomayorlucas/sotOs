@@ -36,7 +36,7 @@
 /* IPC values returned in the "label" message header. */
 enum serial_server_errors {
     SERIAL_SERVER_NOERROR = 0,
-    /* No future collisions with sot_Error.*/
+    /* No future collisions with sot_err_t.*/
     SERIAL_SERVER_ERROR_SHMEM_TOO_LARGE = sot_NumErrors,
     SERIAL_SERVER_ERROR_SERIAL_BIND_FAILED,
     SERIAL_SERVER_ERROR_UNKNOWN
@@ -103,9 +103,9 @@ enum serial_server_msgregs {
 
 /* Per-client context maintained by the server. */
 typedef struct _serial_server_registry_entry {
-    sot_Word badge_value;
+    sot_word_t badge_value;
     volatile char *shmem;
-    sot_CPtr *shmem_frame_caps;
+    sot_cap_t *shmem_frame_caps;
     size_t shmem_size;
 } serial_server_registry_entry_t;
 
@@ -113,7 +113,7 @@ typedef struct _serial_server_registry_entry {
 typedef struct _serial_server_context {
     simple_t *server_simple;
     vka_t *server_vka;
-    sot_CPtr server_cspace;
+    sot_cap_t server_cspace;
     cspacepath_t *frame_cap_recv_cspaths;
     vspace_t *server_vspace;
     sotutils_thread_t server_thread;
@@ -123,7 +123,7 @@ typedef struct _serial_server_context {
     int registry_n_entries;
     serial_server_registry_entry_t *registry;
 
-    sot_Word parent_badge_value;
+    sot_word_t parent_badge_value;
     cspacepath_t _badged_server_ep_cspath;
 } serial_server_context_t;
 
@@ -134,14 +134,14 @@ serial_server_context_t *get_serial_server(void);
  */
 void serial_server_main(void);
 
-serial_server_registry_entry_t *serial_server_registry_get_entry_by_badge(sot_Word badge_value);
+serial_server_registry_entry_t *serial_server_registry_get_entry_by_badge(sot_word_t badge_value);
 
 /** Determines whether or not a badge value has been reserved and given out.
  * @param badge_value The badge value in question.
  * @return True only if the badge value has been given out.
  *         False if the badge value is invalid, or hasn't been given out.
  */
-bool serial_server_badge_is_allocated(sot_Word badge_value);
+bool serial_server_badge_is_allocated(sot_word_t badge_value);
 
 /** Returns an unused, unique badge value to the caller, and will NOT attempt
  * to resize the pool of available badge values to fulfill the request.
@@ -152,7 +152,7 @@ bool serial_server_badge_is_allocated(sot_Word badge_value);
  * @return Returns a positive integer GREATER THAN 0 if successful.
  *         Returns 0 if unsuccessful.
  */
-sot_Word serial_server_badge_value_get_unused(void);
+sot_word_t serial_server_badge_value_get_unused(void);
 
 /** Returns a new, unique badge value to the caller, and WILL allocate new
  * badge values to satisfy the request.
@@ -160,9 +160,9 @@ sot_Word serial_server_badge_value_get_unused(void);
  * @return Returns a positive integer GREATER THAN 0 if successful.
  *         Returns 0 if unsuccessful.
  */
-sot_Word serial_server_badge_value_alloc(void);
+sot_word_t serial_server_badge_value_alloc(void);
 
 /** Returns a badge value to the pool of available badge values.
  * @param badge_value The badge value to free.
  */
-void serial_server_badge_value_free(sot_Word badge_value);
+void serial_server_badge_value_free(sot_word_t badge_value);

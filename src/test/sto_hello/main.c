@@ -14,9 +14,9 @@ int main(int argc, char *argv[])
 {
     printf("[hello] sto_hello starting\n");
 
-    sot_CPtr server_ep = 0;
+    sot_cap_t server_ep = 0;
     if (argc >= 2) {
-        server_ep = (sot_CPtr)strtoul(argv[1], NULL, 10);
+        server_ep = (sot_cap_t)strtoul(argv[1], NULL, 10);
     }
     if (server_ep == 0) {
         printf("[hello] no session cap in argv[1] · halting\n");
@@ -27,7 +27,7 @@ int main(int argc, char *argv[])
     sot_MessageInfo_t info = sot_MessageInfo_new(STO_OP_BEGIN, 0, 0, 0);
     info = sot_Call(server_ep, info);
 
-    sot_Word tx_id = sot_GetMR(0);
+    sot_word_t tx_id = sot_GetMR(0);
     printf("[hello] received tx_id=%lu\n", (unsigned long)tx_id);
     printf("[hello] sto_test · OK\n");
 

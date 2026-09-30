@@ -30,11 +30,11 @@
 *
 * @return error sotapi error code or -1 if allocation failed.
 */
-int sotutils_map_page(vka_t *vka, sot_CPtr pd, sot_CPtr frame, void *vaddr,
+int sotutils_map_page(vka_t *vka, sot_cap_t pd, sot_cap_t frame, void *vaddr,
                        sot_CapRights_t rights, int cacheable, vka_object_t *objects, int *num_objects);
 
 /** convenient wrapper this if you don't want to track allocated page tables */
-static inline int sotutils_map_page_leaky(vka_t *vka, sot_CPtr pd, sot_CPtr frame, void *vaddr,
+static inline int sotutils_map_page_leaky(vka_t *vka, sot_cap_t pd, sot_cap_t frame, void *vaddr,
                                            sot_CapRights_t rights, int cacheable)
 {
     vka_object_t objects[3];
@@ -53,7 +53,7 @@ static inline int sotutils_map_page_leaky(vka_t *vka, sot_CPtr pd, sot_CPtr fram
  *
  * @return virtual address of mapping
  */
-void *sotutils_dup_and_map(vka_t *vka, vspace_t *vspace, sot_CPtr page, size_t size_bits);
+void *sotutils_dup_and_map(vka_t *vka, vspace_t *vspace, sot_cap_t page, size_t size_bits);
 
 /* Unmap a duplicated page cap and free any resources. Is the opposite
  * of sotutils_dup_and_map
@@ -68,14 +68,14 @@ void *sotutils_dup_and_map(vka_t *vka, vspace_t *vspace, sot_CPtr page, size_t s
 void sotutils_unmap_dup(vka_t *vka, vspace_t *vspace, void *mapping, size_t size_bits);
 
 #if defined(CONFIG_IOMMU) || defined(CONFIG_ARM_SMMU) || defined(CONFIG_TK1_SMMU)
-int sotutils_map_iospace_page(vka_t *vka, sot_CPtr iospace, sot_CPtr frame, sot_Word vaddr,
-                               sot_CapRights_t rights, int cacheable, sot_Word size_bits,
+int sotutils_map_iospace_page(vka_t *vka, sot_cap_t iospace, sot_cap_t frame, sot_word_t vaddr,
+                               sot_CapRights_t rights, int cacheable, sot_word_t size_bits,
                                vka_object_t *pts, int *num_pts);
 #endif /* defined(CONFIG_IOMMU) || defined(CONFIG_ARM_SMMU) || defined(CONFIG_TK1_SMMU) */
 
 #ifdef CONFIG_VTX
-int sotutils_map_ept_page(vka_t *vka, sot_CPtr pd, sot_CPtr frame, sot_Word vaddr,
-                           sot_CapRights_t rights, int cacheable, sot_Word size_bits, vka_object_t *pagetable, vka_object_t *pagedir,
+int sotutils_map_ept_page(vka_t *vka, sot_cap_t pd, sot_cap_t frame, sot_word_t vaddr,
+                           sot_CapRights_t rights, int cacheable, sot_word_t size_bits, vka_object_t *pagetable, vka_object_t *pagedir,
                            vka_object_t *pdpt);
 
 #endif /* CONFIG_VTX */

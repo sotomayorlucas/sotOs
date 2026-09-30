@@ -16,7 +16,7 @@
 #include <vspace/mapping.h>
 
 static int map_page(vka_t *vka, vspace_map_page_fn_t map_page_fn, vspace_get_map_obj_fn map_obj_fn,
-                    sot_CPtr root, sot_CPtr frame, void *vaddr, sot_CapRights_t rights,
+                    sot_cap_t root, sot_cap_t frame, void *vaddr, sot_CapRights_t rights,
                     int cacheable, vka_object_t *objects, int *num_objects)
 {
     int n;
@@ -45,7 +45,7 @@ static int map_page(vka_t *vka, vspace_map_page_fn_t map_page_fn, vspace_get_map
 #endif
 
     *num_objects = 0;
-    int error = map_page_fn(frame, root, (sot_Word) vaddr, rights, attr);
+    int error = map_page_fn(frame, root, (sot_word_t) vaddr, rights, attr);
     while (error == sot_FailedLookup) {
         vspace_map_obj_t obj = {0};
         error = map_obj_fn(sot_MappingFailedLookupLevel(), &obj);
@@ -63,7 +63,7 @@ static int map_page(vka_t *vka, vspace_map_page_fn_t map_page_fn, vspace_get_map
         }
 
         error = vspace_map_obj(&obj, object.cptr, root,
-                               (sot_Word)vaddr, sot_ARCH_Default_VMAttributes);
+                               (sot_word_t)vaddr, sot_ARCH_Default_VMAttributes);
         if (error == sot_DeleteFirst) {
             /* this is the case where the allocation of the page table needed to map in
              * a page table for the meta data, so delete this one and continue */
@@ -75,7 +75,7 @@ static int map_page(vka_t *vka, vspace_map_page_fn_t map_page_fn, vspace_get_map
                 return error;
             }
         }
-        error = map_page_fn(frame, root, (sot_Word) vaddr, rights, attr);
+        error = map_page_fn(frame, root, (sot_word_t) vaddr, rights, attr);
     }
     if (error != sot_NoError) {
         ZF_LOGE("Failed to map page at address %p with cap %"PRIuPTR", error: %d", vaddr, frame, error);
@@ -83,7 +83,7 @@ static int map_page(vka_t *vka, vspace_map_page_fn_t map_page_fn, vspace_get_map
     return error;
 }
 
-int sotutils_map_page(vka_t *vka, sot_CPtr vspace_root, sot_CPtr frame, void *vaddr,
+int sotutils_map_page(vka_t *vka, sot_cap_t vspace_root, sot_cap_t frame, void *vaddr,
                        sot_CapRights_t rights, int cacheable, vka_object_t *objects, int *num_objects)
 {
     return map_page(vka, sot_ARCH_Page_Map, vspace_get_map_obj, vspace_root, frame, vaddr, rights,
@@ -91,8 +91,8 @@ int sotutils_map_page(vka_t *vka, sot_CPtr vspace_root, sot_CPtr frame, void *va
 }
 
 #if defined(CONFIG_IOMMU) || defined(CONFIG_ARM_SMMU) || defined(CONFIG_TK1_SMMU)
-int sotutils_map_iospace_page(vka_t *vka, sot_CPtr iospace, sot_CPtr frame, sot_Word vaddr,
-                               sot_CapRights_t rights, int cacheable, sot_Word size_bits,
+int sotutils_map_iospace_page(vka_t *vka, sot_cap_t iospace, sot_cap_t frame, sot_word_t vaddr,
+                               sot_CapRights_t rights, int cacheable, sot_word_t size_bits,
                                vka_object_t *pts, int *num_pts)
 {
     return map_page(vka, vspace_iospace_map_page, vspace_get_iospace_map_obj, iospace, frame, (void *) vaddr, rights,
@@ -102,8 +102,8 @@ int sotutils_map_iospace_page(vka_t *vka, sot_CPtr iospace, sot_CPtr frame, sot_
 #ifdef CONFIG_VTX
 
 /*map a frame into guest os's physical address space*/
-int sotutils_map_ept_page(vka_t *vka, sot_CPtr pd, sot_CPtr frame, sot_Word vaddr,
-                           sot_CapRights_t rights, int cacheable, sot_Word size_bits,
+int sotutils_map_ept_page(vka_t *vka, sot_cap_t pd, sot_cap_t frame, sot_word_t vaddr,
+                           sot_CapRights_t rights, int cacheable, sot_word_t size_bits,
                            vka_object_t *pagetable, vka_object_t *pagedir, vka_object_t *pdpt)
 {
     vka_object_t objects[3];
@@ -120,7 +120,7 @@ int sotutils_map_ept_page(vka_t *vka, sot_CPtr pd, sot_CPtr frame, sot_Word vadd
 #endif /* CONFIG_VTX */
 
 /* Some more generic routines for helping with mapping */
-void *sotutils_dup_and_map(vka_t *vka, vspace_t *vspace, sot_CPtr page, size_t size_bits)
+void *sotutils_dup_and_map(vka_t *vka, vspace_t *vspace, sot_cap_t page, size_t size_bits)
 {
     cspacepath_t page_path;
     cspacepath_t copy_path;
@@ -148,7 +148,7 @@ void *sotutils_dup_and_map(vka_t *vka, vspace_t *vspace, sot_CPtr page, size_t s
 void sotutils_unmap_dup(vka_t *vka, vspace_t *vspace, void *mapping, size_t size_bits)
 {
     /* Grab a copy of the cap */
-    sot_CPtr copy = vspace_get_cap(vspace, mapping);
+    sot_cap_t copy = vspace_get_cap(vspace, mapping);
     cspacepath_t copy_path;
     assert(copy);
     /* now free the mapping */

@@ -48,11 +48,11 @@ typedef struct {
     uint64_t      birth_tsc;
 
     /* composición seL4 */
-    sot_CPtr     tcb_root;
-    sot_CPtr     cspace_root;
-    sot_CPtr     vspace_root;
-    sot_CPtr     fault_ep_badged;
-    sot_CPtr     ipc_buffer;
+    sot_cap_t     tcb_root;
+    sot_cap_t     cspace_root;
+    sot_cap_t     vspace_root;
+    sot_cap_t     fault_ep_badged;
+    sot_cap_t     ipc_buffer;
 
     /* threads */
     uint32_t      n_threads;
@@ -97,7 +97,7 @@ typedef struct {
 typedef struct {
     uint32_t   tid;
     uint32_t   owner_slot;
-    sot_CPtr  tcb;
+    sot_cap_t  tcb;
     uintptr_t  tls_base;
     uintptr_t  ipc_buffer_vaddr;
     uintptr_t  clear_tid_ptr;

@@ -8,6 +8,6 @@
 /* Send every word of the initialized request, including padding. The request
  * and endpoint are borrowed for the synchronous call. Return the reply label;
  * it does not encode the child's exit status. */
-sot_Word sotshell_spawn(sot_CPtr endpoint, const orch_spawn_msg_t *request);
+sot_word_t sotshell_spawn(sot_cap_t endpoint, const orch_spawn_msg_t *request);
 
 #endif

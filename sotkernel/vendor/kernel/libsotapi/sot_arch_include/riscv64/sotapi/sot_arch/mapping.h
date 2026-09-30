@@ -12,7 +12,7 @@
 
 #define SOT_MAPPING_LOOKUP_LEVEL 2
 
-LIBSOT_INLINE_FUNC sot_Word sot_MappingFailedLookupLevel()
+LIBSOT_INLINE_FUNC sot_word_t sot_MappingFailedLookupLevel()
 {
     return sot_GetMR(SOT_MAPPING_LOOKUP_LEVEL);
 }

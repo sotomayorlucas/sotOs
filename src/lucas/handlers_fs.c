@@ -108,15 +108,15 @@ static void serial_putc(char c)
  * IO_Port cap.  Returns 0..255, or -1 if none. Mirrors sotshell serial_getchar
  * (LSR 0x3FD bit0 → data 0x3F8). LUCAS handlers run in orch's CSpace, so the
  * cap is directly usable. */
-extern sot_CPtr orch_io_cap_for_port(uint16_t port);   /* src/orch/sotbox_table.c */
+extern sot_cap_t orch_io_cap_for_port(uint16_t port);   /* src/orch/sotbox_table.c */
 static int lucas_console_getbyte(void)
 {
     int kb = kbd_getbyte();
     if (kb >= 0) return kb;
     /* §5a · one cap per register. They are separate caps now precisely so that
      * holding the status register does not imply holding the data register. */
-    sot_CPtr lsr_cap  = orch_io_cap_for_port(0x3FD);
-    sot_CPtr data_cap = orch_io_cap_for_port(0x3F8);
+    sot_cap_t lsr_cap  = orch_io_cap_for_port(0x3FD);
+    sot_cap_t data_cap = orch_io_cap_for_port(0x3F8);
     if (lsr_cap == 0 || data_cap == 0) return -1;
     sot_X86_IOPort_In8_t lsr = sot_X86_IOPort_In8(lsr_cap, 0x3FD);
     if (lsr.error || !(lsr.result & 0x01)) return -1;
@@ -132,7 +132,7 @@ int lucas_console_data_ready(void)
 {
     if (kbd_ready()) return 1;
     mouse_poll();   /* drain tablet events + redraw cursor; does not affect stdin */
-    sot_CPtr lsr_cap = orch_io_cap_for_port(0x3FD);
+    sot_cap_t lsr_cap = orch_io_cap_for_port(0x3FD);
     if (lsr_cap == 0) return 0;
     sot_X86_IOPort_In8_t lsr = sot_X86_IOPort_In8(lsr_cap, 0x3FD);
     return (!lsr.error && (lsr.result & 0x01)) ? 1 : 0;
@@ -155,7 +155,7 @@ int lucas_copy_cstr_from_client(lucas_state_t *st, uintptr_t client_vaddr,
             in_page_remaining = buf_size - 1 - out;
         }
 
-        sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
         if (!frame) {
             printf("[lucas] copy_cstr: no frame at 0x%lx\n",
                    (unsigned long)page_base);
@@ -413,7 +413,7 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
         size_t    remaining  = (size_t)count - total_written;
         size_t    this_chunk = remaining < (page_sz - page_off)
                                ? remaining : (page_sz - page_off);
-        sot_CPtr frame_cap = vspace_get_cap(&st->client_vspace_abs,
+        sot_cap_t frame_cap = vspace_get_cap(&st->client_vspace_abs,
                                               (void *)page_base);
         if (frame_cap == sot_CapNull) {
             ZF_LOGE("[lucas] sys_write: vspace_get_cap failed for vaddr 0x%lx",
@@ -1071,7 +1071,7 @@ static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
      * Con un cslot por park los cuatro primitivos migrados comparten una sola
      * disciplina de propiedad (owns = 1), y la mezcla permanente/de-vka que el
      * campo compartido escondia deja de existir. */
-    sot_CPtr cslot;
+    sot_cap_t cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11 /*EAGAIN*/;
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);
@@ -1110,7 +1110,7 @@ int64_t lucas_console_poll_park(lucas_state_t *st, uint64_t fds_vaddr,
                                 uint32_t nfds)
 {
     /* un cslot por park · ver el comentario en lucas_console_read_or_park */
-    sot_CPtr cslot;
+    sot_cap_t cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) return 0; /* fall back to scan */
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);
@@ -1147,7 +1147,7 @@ int64_t lucas_console_select_park(lucas_state_t *st, uint32_t nfds,
                                   uint64_t rfds, uint64_t wfds, uint64_t efds)
 {
     /* un cslot por park · ver el comentario en lucas_console_read_or_park */
-    sot_CPtr cslot;
+    sot_cap_t cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) return 0;
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);
@@ -1443,11 +1443,11 @@ void lucas_console_resume_parked(void)
 
         {
             int pidx = lucas_park_find(st, LUCAS_PARK_CONSOLE);
-            sot_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+            sot_cap_t rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
                                          : st->waiting_reply_cap;
             /* El HILO que parkeo, no el principal: lucas_park_resume escribe el
              * retorno en SUS registros. */
-            sot_CPtr rtcb = (pidx >= 0) ? st->parks[pidx].tcb
+            sot_cap_t rtcb = (pidx >= 0) ? st->parks[pidx].tcb
                            : (st->waiting_parked_tcb ? st->waiting_parked_tcb
                                                      : st->client_tcb);
             SOTOS_ASSERT_CAP_LIVE(st, rcap, "console/resume Send");
@@ -1501,7 +1501,7 @@ bool lucas_console_wake_parked_eintr(lucas_state_t *st)
      * path cannot use lucas_park_resume because lucas_signals_try_deliver
      * rewrites `regs` in place between the fixup and the write. */
     int epidx = lucas_park_find(st, LUCAS_PARK_CONSOLE);
-    sot_CPtr etcb = (epidx >= 0) ? st->parks[epidx].tcb
+    sot_cap_t etcb = (epidx >= 0) ? st->parks[epidx].tcb
                    : (st->waiting_parked_tcb ? st->waiting_parked_tcb
                                              : st->client_tcb);
     sot_UserContext regs;
@@ -1521,7 +1521,7 @@ bool lucas_console_wake_parked_eintr(lucas_state_t *st)
     }
     {
         int pidx = lucas_park_find(st, LUCAS_PARK_CONSOLE);
-        sot_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+        sot_cap_t rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
                                      : st->waiting_reply_cap;
         SOTOS_ASSERT_CAP_LIVE(st, rcap, "console/eintr Send");
         sot_Send(rcap, sot_MessageInfo_new(0, 0, 0, 0));
@@ -2754,7 +2754,7 @@ uint8_t g_rd_bounce[4096];
 int lucas_reliable_read(lucas_state_t *st, uintptr_t vaddr, void *buf, size_t n) {
     uintptr_t base = vaddr & ~0xFFFUL; size_t off = (size_t)(vaddr - base);
     if (off + n > 4096) n = 4096 - off;
-    sot_CPtr fc = vspace_get_cap(&st->client_vspace_abs, (void *)base);
+    sot_cap_t fc = vspace_get_cap(&st->client_vspace_abs, (void *)base);
     if (!fc) return -1;
     cspacepath_t src, dst;
     vka_cspace_make_path(st->vka, fc, &src);
@@ -2796,7 +2796,7 @@ void lucas_doom_sentinel_probe(const char *tag) {
 
     /* (2) reliable read: copy cap376, map to a dedicated fresh vaddr, read, unmap. */
     uint8_t b[8] = {0}; int rc_b = -1; uint64_t pa = 0;
-    sot_CPtr fc = vspace_get_cap(&g_doom_st->client_vspace_abs, (void *)0x54b000UL);
+    sot_cap_t fc = vspace_get_cap(&g_doom_st->client_vspace_abs, (void *)0x54b000UL);
     if (fc) {
         sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(fc);
         if (!r.error) pa = (uint64_t)r.paddr;
@@ -2841,7 +2841,7 @@ int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr, void *dst_
  * to, so we can tell a real physical change of 0x3158000 from a stale-window
  * read or an abs-view↔real-PTE divergence. */
 static void doom_trip_report(const char *tag, const uint8_t *cur) {
-    sot_CPtr c = vspace_get_cap(&g_doom_st->client_vspace_abs, (void *)0x54b000UL);
+    sot_cap_t c = vspace_get_cap(&g_doom_st->client_vspace_abs, (void *)0x54b000UL);
     uint64_t pa = 0;
     if (c) { sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(c);
              if (!r.error) pa = (uint64_t)r.paddr; }
@@ -2871,7 +2871,7 @@ void lucas_doom_probe_sys(unsigned long sysno, int pid) {
         doom_trip_report(t, cur);
     }
 }
-void lucas_doom_watch_frame(sot_CPtr frame, uintptr_t client_vaddr, const char *tag) {
+void lucas_doom_watch_frame(sot_cap_t frame, uintptr_t client_vaddr, const char *tag) {
     if (!g_doom_wp_on || !frame) return;
     sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(frame);
     if (!r.error && (uint64_t)r.paddr == g_doom_watch_pa)
@@ -2906,7 +2906,7 @@ int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
         size_t off = (size_t)(addr - page_base);
         size_t in_page = 4096 - off;
         if (in_page > size - copied) in_page = size - copied;
-        sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
         if (!frame) return -1;
         void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
                                              frame, sot_PageBits);
@@ -2946,7 +2946,7 @@ int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
         size_t off = (size_t)(addr - page_base);
         size_t in_page = 4096 - off;
         if (in_page > size - copied) in_page = size - copied;
-        sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
         if (!frame) return -1;
         lucas_doom_watch_frame(frame, addr, "copy_to_client");
         void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,

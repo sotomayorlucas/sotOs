@@ -7,14 +7,14 @@
 #include "commands_services.h"
 
 enum { INIT_EP = 31, CRON_EP = 32 };
-static sot_Word mrs[128];
-static sot_CPtr expected_ep;
-static sot_Word expected_op;
+static sot_word_t mrs[128];
+static sot_cap_t expected_ep;
+static sot_word_t expected_op;
 static const char *expected_name;
 static int32_t reply_result;
 static unsigned calls;
 
-sot_Word
+sot_word_t
 sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 128);
@@ -22,14 +22,14 @@ sot_GetMR(int i)
 }
 
 void
-sot_SetMR(int i, sot_Word value)
+sot_SetMR(int i, sot_word_t value)
 {
 	assert(i >= 0 && i < 128);
 	mrs[i] = value;
 }
 
 sot_MessageInfo_t
-sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
+sot_Call(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(ep == expected_ep);
 	assert(info.label == 0 && info.length == 10);
@@ -50,8 +50,8 @@ sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
 static void
 request(const char *name,
     const char *args,
-    sot_CPtr ep,
-    sot_Word op,
+    sot_cap_t ep,
+    sot_word_t op,
     const char *unit,
     int result)
 {

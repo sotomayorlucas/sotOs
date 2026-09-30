@@ -43,43 +43,43 @@ LIBSOT_INLINE_FUNC sot_IPCBuffer *sot_GetIPCBuffer(void)
     return __sot_ipc_buffer;
 }
 
-LIBSOT_INLINE_FUNC sot_Word sot_GetMR(int i)
+LIBSOT_INLINE_FUNC sot_word_t sot_GetMR(int i)
 {
     return sot_GetIPCBuffer()->msg[i];
 }
 
-LIBSOT_INLINE_FUNC void sot_SetMR(int i, sot_Word mr)
+LIBSOT_INLINE_FUNC void sot_SetMR(int i, sot_word_t mr)
 {
     sot_GetIPCBuffer()->msg[i] = mr;
 }
 
-LIBSOT_INLINE_FUNC sot_Word sot_GetUserData(void)
+LIBSOT_INLINE_FUNC sot_word_t sot_GetUserData(void)
 {
     return sot_GetIPCBuffer()->userData;
 }
 
-LIBSOT_INLINE_FUNC void sot_SetUserData(sot_Word data)
+LIBSOT_INLINE_FUNC void sot_SetUserData(sot_word_t data)
 {
     sot_GetIPCBuffer()->userData = data;
 }
 
-LIBSOT_INLINE_FUNC sot_Word sot_GetBadge(int i)
+LIBSOT_INLINE_FUNC sot_word_t sot_GetBadge(int i)
 {
     return sot_GetIPCBuffer()->caps_or_badges[i];
 }
 
-LIBSOT_INLINE_FUNC sot_CPtr sot_GetCap(int i)
+LIBSOT_INLINE_FUNC sot_cap_t sot_GetCap(int i)
 {
-    return (sot_CPtr)sot_GetIPCBuffer()->caps_or_badges[i];
+    return (sot_cap_t)sot_GetIPCBuffer()->caps_or_badges[i];
 }
 
-LIBSOT_INLINE_FUNC void sot_SetCap(int i, sot_CPtr cptr)
+LIBSOT_INLINE_FUNC void sot_SetCap(int i, sot_cap_t cptr)
 {
-    sot_GetIPCBuffer()->caps_or_badges[i] = (sot_Word)cptr;
+    sot_GetIPCBuffer()->caps_or_badges[i] = (sot_word_t)cptr;
 }
 
-LIBSOT_INLINE_FUNC void sot_GetCapReceivePath(sot_CPtr *receiveCNode, sot_CPtr *receiveIndex,
-                                                sot_Word *receiveDepth)
+LIBSOT_INLINE_FUNC void sot_GetCapReceivePath(sot_cap_t *receiveCNode, sot_cap_t *receiveIndex,
+                                                sot_word_t *receiveDepth)
 {
     sot_IPCBuffer *ipcbuffer = sot_GetIPCBuffer();
     if (receiveCNode != (void *)0) {
@@ -95,7 +95,7 @@ LIBSOT_INLINE_FUNC void sot_GetCapReceivePath(sot_CPtr *receiveCNode, sot_CPtr *
     }
 }
 
-LIBSOT_INLINE_FUNC void sot_SetCapReceivePath(sot_CPtr receiveCNode, sot_CPtr receiveIndex, sot_Word receiveDepth)
+LIBSOT_INLINE_FUNC void sot_SetCapReceivePath(sot_cap_t receiveCNode, sot_cap_t receiveIndex, sot_word_t receiveDepth)
 {
     sot_IPCBuffer *ipcbuffer = sot_GetIPCBuffer();
     ipcbuffer->receiveCNode = receiveCNode;

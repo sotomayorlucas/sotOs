@@ -38,7 +38,7 @@
                <docref>See <autoref label="ch:vspace"/></docref>
             </description>
             <param dir="in" name="pml4" type="sot_X64_PML4" description="Capability to the VSpace which will contain the mapping."/>
-            <param dir="in" name="vaddr" type="sot_Word" description="Virtual address at which to map page."/>
+            <param dir="in" name="vaddr" type="sot_word_t" description="Virtual address at which to map page."/>
             <param dir="in" name="attr" type="sot_X86_VMAttributes">
                 <description>
                     VM attributes for the mapping. <docref>Possible values for this type are given in <autoref label='ch:vspace'/>.</docref>
@@ -109,14 +109,14 @@
         </description>
         <return>
           A <texttt text='sot_X86_VCPU_ReadMSR_t'/> struct that contains a
-          <texttt text='sot_Word value'/>, which holds the return result of the
+          <texttt text='sot_word_t value'/>, which holds the return result of the
           <texttt text='rdmsr'/> instruction, and <texttt text='int error'/>.
           <docref>See <autoref label='sec:errors'/> for a description
           of the message register and tag contents upon error.</docref>
         </return>
-        <param dir="in" name="field" type="sot_Word"
+        <param dir="in" name="field" type="sot_word_t"
                description='Field to give to `rdmsr` instruction'/>
-        <param dir="out" name="value" type="sot_Word"
+        <param dir="out" name="value" type="sot_word_t"
                description='Value returned by `rdmsr` instruction'/>
       </method>
       <method id="X86VCPUWriteMSR" name="WriteMSR" manual_name="Write MSR">
@@ -136,15 +136,15 @@
         </description>
         <return>
           A <texttt text='sot_X86_VCPU_WriteMSR_t'/> struct that contains a
-          <texttt text='sot_Word written'/>, which holds the final value written with the <texttt text='wrmsr'/> instruction,
+          <texttt text='sot_word_t written'/>, which holds the final value written with the <texttt text='wrmsr'/> instruction,
           and <texttt text='int error'/>. <docref>See <autoref label='sec:errors'/> for a description
           of the message register and tag contents upon error.</docref>
         </return>
-        <param dir="in" name="field" type="sot_Word"
+        <param dir="in" name="field" type="sot_word_t"
                description='Field to give to `wrsmr` instruction'/>
-        <param dir="in" name="value" type="sot_Word"
+        <param dir="in" name="value" type="sot_word_t"
                description='Value to write using `wrsmr` instruction'/>
-        <param dir="out" name="written" type="sot_Word"
+        <param dir="out" name="written" type="sot_word_t"
                description='Final value written using `wrsmr` after kernel validation'/>
       </method>
     </interface>

@@ -71,16 +71,16 @@ extern int sotbox_init(const void *elf_bytes, unsigned long elf_size,
  * so independent sotboxes can coexist (concurrent multi-spawn). */
 /* P4b · root-vka leak watermark accessor (defined in spawn.c). */
 extern long orch_root_pages_total(void);
-extern void orch_fault_loop(sot_CPtr shared_ep);
-extern sot_CPtr orch_get_fault_ep(void);
+extern void orch_fault_loop(sot_cap_t shared_ep);
+extern sot_cap_t orch_get_fault_ep(void);
 extern void sotbox_reset_primary(void);   /* reset after fault_loop returns */
 extern int orch_spawn_native(const char *binname, const void *elf_bytes,
-                               unsigned long elf_size, sot_CPtr listen_ep,
-                               sot_CPtr extra_cap_in_orch,
-                               sot_CPtr extra_cap_in_orch_2,
-                               sot_CPtr *out_shell_ep);
+                               unsigned long elf_size, sot_cap_t listen_ep,
+                               sot_cap_t extra_cap_in_orch,
+                               sot_cap_t extra_cap_in_orch_2,
+                               sot_cap_t *out_shell_ep);
 /* sotFS--Phase-B · STO endpoint accessor from sotbox_table.c */
-extern void orch_set_sto_ep(sot_CPtr ep);
+extern void orch_set_sto_ep(sot_cap_t ep);
 /* L5: profile selector in the static VFS backend (typed per vfs.h). */
 #include <lucas/vfs.h>
 #include <lucas/clock.h>
@@ -107,7 +107,7 @@ uint32_t g_sotctl_arg     = 0;
  * can also poll it and service `sotctl` — otherwise the operator's Call hangs for
  * the whole attacker session (the sotctl-freeze).  Set when the command window
  * opens; 0 before then so boot/demo loops don't poll it. */
-sot_CPtr g_orch_shell_ep = 0;
+sot_cap_t g_orch_shell_ep = 0;
 /* F12 toggle · set by orch_fault_loop (via kbd_f12_take) when the operator
  * presses F12, so the ORCH_OP_BBSH handler can tell a F12-exit from a guest
  * `exit` and signal sotShell to open the operator console. fault_loop.c externs it. */
@@ -145,7 +145,7 @@ extern vka_t    *orch_vka(void);
 extern simple_t *orch_simple(void);
 extern vspace_t *orch_parent_vspace_ptr(void);
 extern int       orch_env_init(void);
-extern sot_CPtr orch_get_anomaly_ep(void);
+extern sot_cap_t orch_get_anomaly_ep(void);
 
 /* OBSD- · TPM driver hooks (sibling unit T2 provides strong defs in
  * src/orch/tpm.c).  Until T2 lands we keep the orch build green with
@@ -815,7 +815,7 @@ void orch_spawn_heavy_exec_pool(void)
  * stops pulling and exits.  Reply MR0 is always the sotabi status.
  */
 static void __attribute__((unused))
-orch_serve_sotctl_stream(sot_CPtr ep, int content_op, uint32_t arg)
+orch_serve_sotctl_stream(sot_cap_t ep, int content_op, uint32_t arg)
 {
     static char buf[8192];
     int rlen = 0, rendered = 0;
@@ -839,7 +839,7 @@ orch_serve_sotctl_stream(sot_CPtr ep, int content_op, uint32_t arg)
     const long PRE_HELLO_CAP = 400000;
     const long STREAM_CAP    = 3000000;
     for (;;) {
-        sot_Word badge = 0;
+        sot_word_t badge = 0;
         sot_MessageInfo_t mi = sot_NBRecv(ep, &badge);
         if (sot_MessageInfo_get_length(mi) == 0) {   /* no Call pending → pump + retry */
             (void)sotnet_poll();
@@ -854,7 +854,7 @@ orch_serve_sotctl_stream(sot_CPtr ep, int content_op, uint32_t arg)
             continue;
         }
         idle = 0;
-        sot_Word op = sot_GetMR(0);
+        sot_word_t op = sot_GetMR(0);
         if (op == SOTABI_OP_HELLO) handshaked = 1;
 
         if (op == SOTABI_OP_HELLO) {
@@ -869,8 +869,8 @@ orch_serve_sotctl_stream(sot_CPtr ep, int content_op, uint32_t arg)
             int nsess = sot_session_list(ss, SOT_SESSION_MAX);
             int nproc = truth_list_processes(pe, 64);
             sot_SetMR(0, SOTABI_OK);
-            sot_SetMR(1, (sot_Word)(nsess < 0 ? 0 : nsess));
-            sot_SetMR(2, (sot_Word)(nproc < 0 ? 0 : nproc));
+            sot_SetMR(1, (sot_word_t)(nsess < 0 ? 0 : nsess));
+            sot_SetMR(2, (sot_word_t)(nproc < 0 ? 0 : nproc));
             sot_Reply(sot_MessageInfo_new(0, 0, 0, 3));
             continue;
         }
@@ -881,8 +881,8 @@ orch_serve_sotctl_stream(sot_CPtr ep, int content_op, uint32_t arg)
             int nwords = 0;
             int n = sotabi_pack_chunk(buf, rlen, off, words, &nwords);
             sot_SetMR(0, SOTABI_OK);
-            sot_SetMR(1, (sot_Word)n);
-            for (int w = 0; w < nwords; ++w) sot_SetMR(2 + w, (sot_Word)words[w]);
+            sot_SetMR(1, (sot_word_t)n);
+            for (int w = 0; w < nwords; ++w) sot_SetMR(2 + w, (sot_word_t)words[w]);
             sot_Reply(sot_MessageInfo_new(0, 0, 0, 2 + nwords));
             if (n == 0) break;     /* stream exhausted · the native sotctl now exits */
             continue;
@@ -3698,31 +3698,31 @@ void orch_emit_stats(uint32_t iter)
 }
 
 /* IRQ-driven virtio-net RX · caps delegated by root (0 = busy-poll fallback). */
-static sot_CPtr           g_vnet_irq_ntf     = 0;   /* Notification the kernel Signals on RX IRQ */
-static sot_CPtr           g_vnet_irq_handler = 0;   /* IRQHandler · Ack to re-arm the level IRQ */
+static sot_cap_t           g_vnet_irq_ntf     = 0;   /* Notification the kernel Signals on RX IRQ */
+static sot_cap_t           g_vnet_irq_handler = 0;   /* IRQHandler · Ack to re-arm the level IRQ */
 static uint64_t            g_vnet_irq_count   = 0;   /* diagnostics · IRQs observed */
-static sot_CPtr           g_lwip_irq_ntf     = 0;   /* 2nd NIC (lwIP egress) RX Notification */
-static sot_CPtr           g_lwip_irq_handler = 0;   /* 2nd NIC IRQHandler · Ack to re-arm */
-static sot_CPtr           g_lwip_pit_handler = 0;   /* PIT tick IRQHandler · same ntf, periodic wake */
+static sot_cap_t           g_lwip_irq_ntf     = 0;   /* 2nd NIC (lwIP egress) RX Notification */
+static sot_cap_t           g_lwip_irq_handler = 0;   /* 2nd NIC IRQHandler · Ack to re-arm */
+static sot_cap_t           g_lwip_pit_handler = 0;   /* PIT tick IRQHandler · same ntf, periodic wake */
 /* BOOTSTRAP arrives in two messages because the struct is larger than one · the
  * tail lands here first and the head's handler overlays it (proto.h explains
  * what the silent truncation cost before this existed). */
-static sot_Word g_bs_tail[ORCH_BS_TAIL_WORDS + 1];
+static sot_word_t g_bs_tail[ORCH_BS_TAIL_WORDS + 1];
 static size_t    g_bs_tail_off, g_bs_tail_n;
 
 /* IRQ-driven virtio-net RX · expose the IRQ caps to the lucas net handlers
  * (lucas_tcp_recv blocks on the Notification + Acks the IRQHandler instead of
  * busy-polling for inbound).  Return 0 when root didn't wire the IRQ → callers
  * fall back to the legacy busy-poll spin. */
-sot_CPtr orch_vnet_irq_ntf(void)     { return g_vnet_irq_ntf; }
-sot_CPtr orch_vnet_irq_handler(void) { return g_vnet_irq_handler; }
+sot_cap_t orch_vnet_irq_ntf(void)     { return g_vnet_irq_ntf; }
+sot_cap_t orch_vnet_irq_handler(void) { return g_vnet_irq_handler; }
 
 /* 2nd virtio-net (lwIP egress) IRQ caps · the egress pump (lwip_egress.c) blocks
  * on the Notification + Acks the IRQHandler instead of busy-polling.  0 = root
  * didn't wire it → busy-poll fallback. */
-sot_CPtr orch_lwip_irq_ntf(void)     { return g_lwip_irq_ntf; }
-sot_CPtr orch_lwip_irq_handler(void) { return g_lwip_irq_handler; }
-sot_CPtr orch_lwip_pit_handler(void) { return g_lwip_pit_handler; }
+sot_cap_t orch_lwip_irq_ntf(void)     { return g_lwip_irq_ntf; }
+sot_cap_t orch_lwip_irq_handler(void) { return g_lwip_irq_handler; }
+sot_cap_t orch_lwip_pit_handler(void) { return g_lwip_pit_handler; }
 
 /* orch's RO view of procd's 1 MiB SHM · drives the event-ring drain (real
  * procd events → anomaly-log) and the boot-time WAL snapshot of procd's
@@ -3754,11 +3754,11 @@ int orch_bytepipe_ready(void) { return g_bytepipe_ready; }
 
 /* L12-beta · Wayland compositor route.  The cap itself stays in orch's CSpace;
  * LUCAS only needs readiness for connect(AF_UNIX, wayland-0) in this cut. */
-static sot_CPtr g_wayland_listen_ep = 0;
+static sot_cap_t g_wayland_listen_ep = 0;
 int orch_wayland_ready(void) { return g_wayland_listen_ep != 0; }
-sot_CPtr orch_wayland_listen_ep(void) { return g_wayland_listen_ep; }
-static sot_CPtr g_wayland_ctl_ep = 0;
-sot_CPtr orch_wayland_ctl_ep(void) { return g_wayland_ctl_ep; }
+sot_cap_t orch_wayland_listen_ep(void) { return g_wayland_listen_ep; }
+static sot_cap_t g_wayland_ctl_ep = 0;
+sot_cap_t orch_wayland_ctl_ep(void) { return g_wayland_ctl_ep; }
 
 #define BADGE_ANOMALY_ORCH_CALLBACK 0xA005   /* mirrors root/main.c:42 */
 
@@ -3771,7 +3771,7 @@ sot_CPtr orch_wayland_ctl_ep(void) { return g_wayland_ctl_ep; }
  * so constraining it at this endpoint would constrain nothing real. Its badge is
  * 0 because it holds the unbadged ORIGINAL -- and that is now unambiguous, which
  * it was not while three other processes also held unbadged copies. */
-static int orch_principal_may(sot_Word badge, sot_Word op)
+static int orch_principal_may(sot_word_t badge, sot_word_t op)
 {
     switch (badge) {
     case BADGE_PRINCIPAL_ROOT:           /* root · hands out every other cap here */
@@ -3790,7 +3790,7 @@ static int orch_principal_may(sot_Word badge, sot_Word op)
     }
 }
 
-static const char *orch_principal_name(sot_Word badge)
+static const char *orch_principal_name(sot_word_t badge)
 {
     switch (badge) {
     case BADGE_PRINCIPAL_ROOT:         return "root";
@@ -3812,8 +3812,8 @@ static const char *orch_principal_name(sot_Word badge)
 /* L14a-A1 · shadow compositor listen EP minted by root into orch's CSpace.
  * Used by L14a routing logic to forward flagged-hostile clients to the shadow
  * instead of the honest compositor.  0 = absent · L14a deception disabled. */
-static sot_CPtr g_wayland_canary_ep = 0;
-sot_CPtr orch_wayland_canary_ep(void) { return g_wayland_canary_ep; }
+static sot_cap_t g_wayland_canary_ep = 0;
+sot_cap_t orch_wayland_canary_ep(void) { return g_wayland_canary_ep; }
 
 /* sotNet -3--1 · drain any reply bytes the responder pushed into p2c and
  * deliver them to the addressed sotbox's recv queue.  Cursor-driven and
@@ -3872,8 +3872,8 @@ int orch_inbound_push(uint16_t conn_id, uint16_t local_port,
                    in_p2c->r_pub_live == BYTEPIPE_CONSUMER_LIVE ? "on" : "OFF");
     }
 
-    extern sot_CPtr orch_get_synth_event_ep(void);
-    sot_CPtr ep = orch_get_synth_event_ep();
+    extern sot_cap_t orch_get_synth_event_ep(void);
+    sot_cap_t ep = orch_get_synth_event_ep();
     if (ep != 0)
         sot_NBSend(ep, sot_MessageInfo_new(ORCH_OP_SYNTH_INBOUND, 0, 0, 0));
     return 1;
@@ -4155,8 +4155,8 @@ void orch_ssh_shell_kick_out(void)
     uint32_t w = __atomic_load_n(&so->w, __ATOMIC_ACQUIRE);
     if (w == last_w) return;                 /* no new busybox output */
     last_w = w;
-    extern sot_CPtr orch_get_synth_event_ep(void);
-    sot_CPtr ep = orch_get_synth_event_ep();
+    extern sot_cap_t orch_get_synth_event_ep(void);
+    sot_cap_t ep = orch_get_synth_event_ep();
     if (ep != 0)
         sot_NBSend(ep, sot_MessageInfo_new(ORCH_OP_SYNTH_INBOUND, 0, 0, 0));
 }
@@ -4175,14 +4175,14 @@ uint32_t orch_bytepipe_p2c_pull(uint8_t *dst, uint32_t max)
  * handler can forward the same slot to sotShell as argv[3].  0 if root
  * did not pre-spawn sotinit or the mint failed · sotShell's
  * cmd_systemctl short-circuits with "sotinit EP not available". */
-static sot_CPtr           g_sotinit_listen_ep = 0;
+static sot_cap_t           g_sotinit_listen_ep = 0;
 
 /*  · PR 9 · sotcron listen EP cap in orch's CSpace.  Captured from the
  * BOOTSTRAP message (bs.sotcron_listen_ep_slot) so the ORCH_OP_SPAWN_NATIVE
  * handler can forward the same slot to sotShell as argv[4].  0 if root
  * did not pre-spawn sotcron or the mint failed · sotShell's cmd_cron
  * short-circuits with "sotcron EP not available". */
-static sot_CPtr           g_sotcron_listen_ep = 0;
+static sot_cap_t           g_sotcron_listen_ep = 0;
 
 /*  · PR 4 · WAL writer gate for orch-internal callers (lucas/handlers_net.c
  * → sotfs_wal_log_sotnet_synth, sotguard_emit → sotfs_wal_log_anomaly_ev).
@@ -4197,7 +4197,7 @@ int main(int argc, char *argv[]) {
         printf("[orch] FATAL · expected argv[1]=listen_ep · got argc=%d\n", argc);
         return 1;
     }
-    sot_CPtr listen_ep = (sot_CPtr)atol(argv[1]);
+    sot_cap_t listen_ep = (sot_cap_t)atol(argv[1]);
     if (listen_ep == 0) {
         printf("[orch] FATAL · invalid listen EP slot '%s'\n", argv[1]);
         return 1;
@@ -4293,7 +4293,7 @@ int main(int argc, char *argv[]) {
                 orch_ssh_shell_run(cid);   /* enters the dispatcher */
         }
 
-        sot_Word badge;
+        sot_word_t badge;
         /* N2-T · honeypot idle-pump: NON-blocking receive so the inbound TCP
          * stack stays live even when no sotbox is running.  (This used to claim
          * the kernel leaves a "label-0 zero-length MessageInfo" on an empty
@@ -4329,7 +4329,7 @@ int main(int argc, char *argv[]) {
          * hang. Every mint of this endpoint in root/main.c carries a badge, and
          * that is what keeps the case unreachable. */
         sot_MessageInfo_t info = sot_NBRecv(listen_ep, &badge);
-        sot_Word op  = sot_MessageInfo_get_label(info);
+        sot_word_t op  = sot_MessageInfo_get_label(info);
         if (badge == 0) {
             extern int  sotnet_poll(void);
             extern void tcp_timer_tick(void);
@@ -4362,7 +4362,7 @@ int main(int argc, char *argv[]) {
              * was in the main loop (the bulk RX wait now blocks inside
              * lucas_tcp_recv).  Read ISR (deassert level INTx), pump RX, re-arm. */
             if (g_vnet_irq_ntf != 0) {
-                sot_Word irq_badge = 0;
+                sot_word_t irq_badge = 0;
                 sot_Poll(g_vnet_irq_ntf, &irq_badge);
                 if (irq_badge != 0) {
                     extern uint8_t virtio_net_ack_isr(void);
@@ -4390,7 +4390,7 @@ int main(int argc, char *argv[]) {
             sot_Yield();
             continue;
         }
-        sot_Word len = sot_MessageInfo_get_length(info);
+        sot_word_t len = sot_MessageInfo_get_length(info);
 
         /* §5e · OBSERVE WHO SENDS WHAT, before deciding who may.
          *
@@ -4404,7 +4404,7 @@ int main(int argc, char *argv[]) {
          *
          * Each pair is announced once. Cheap, and it self-limits. */
         {
-            static struct { sot_Word b, o; } seen[48];
+            static struct { sot_word_t b, o; } seen[48];
             static unsigned nseen;
             unsigned k = 0;
             for (; k < nseen; ++k) if (seen[k].b == badge && seen[k].o == op) break;
@@ -4475,9 +4475,9 @@ int main(int argc, char *argv[]) {
             case ORCH_OP_BOOTSTRAP: {
                 orch_bootstrap_info_t bs;
                 memset(&bs, 0, sizeof(bs));
-                size_t nwords = sizeof(bs) / sizeof(sot_Word);
+                size_t nwords = sizeof(bs) / sizeof(sot_word_t);
                 if (len > nwords) len = nwords;
-                sot_Word *dst = (sot_Word *)&bs;
+                sot_word_t *dst = (sot_word_t *)&bs;
                 for (size_t i = 0; i < len; ++i) {
                     dst[i] = sot_GetMR(i);
                 }
@@ -4506,14 +4506,14 @@ int main(int argc, char *argv[]) {
                  * lazily in orch_procd_events_poll (procd may not have stamped the
                  * header yet at this instant). */
                 g_procd_shm_ro = (void *)(uintptr_t)bs.procd_shm_base;
-                orch_procd_events_bind((sot_CPtr)bs.procd_event_ntf_slot, g_procd_shm_ro);
+                orch_procd_events_bind((sot_cap_t)bs.procd_event_ntf_slot, g_procd_shm_ro);
                 /* IRQ-driven virtio-net RX · capture the IRQ caps (POC: poll +
                  * log + Ack in the idle loop; step 3 makes the idle Wait block). */
-                g_vnet_irq_ntf     = (sot_CPtr)bs.virtio_net_irq_ntf_slot;
-                g_vnet_irq_handler = (sot_CPtr)bs.virtio_net_irq_handler_slot;
-                g_lwip_irq_ntf     = (sot_CPtr)bs.lwip_net_irq_ntf_slot;
-                g_lwip_irq_handler = (sot_CPtr)bs.lwip_net_irq_handler_slot;
-                g_lwip_pit_handler = (sot_CPtr)bs.lwip_pit_irq_handler_slot;
+                g_vnet_irq_ntf     = (sot_cap_t)bs.virtio_net_irq_ntf_slot;
+                g_vnet_irq_handler = (sot_cap_t)bs.virtio_net_irq_handler_slot;
+                g_lwip_irq_ntf     = (sot_cap_t)bs.lwip_net_irq_ntf_slot;
+                g_lwip_irq_handler = (sot_cap_t)bs.lwip_net_irq_handler_slot;
+                g_lwip_pit_handler = (sot_cap_t)bs.lwip_pit_irq_handler_slot;
                 printf("[orch] lwIP IRQ channel · ntf=%lu handler=%lu pit=%lu (%s)\n",
                        (unsigned long)g_lwip_irq_ntf, (unsigned long)g_lwip_irq_handler,
                        (unsigned long)g_lwip_pit_handler,
@@ -4569,16 +4569,16 @@ int main(int argc, char *argv[]) {
                  * announce becomes a no-op (legacy orch path stays
                  * authoritative). */
                 {
-                    extern sot_CPtr g_procd_listen_ep;
-                    extern sot_CPtr g_procd_set_tier_ep;
-                    g_procd_listen_ep   = (sot_CPtr)bs.procd_listen_ep_slot;
+                    extern sot_cap_t g_procd_listen_ep;
+                    extern sot_cap_t g_procd_set_tier_ep;
+                    g_procd_listen_ep   = (sot_cap_t)bs.procd_listen_ep_slot;
                     /* procd PR 10 · stash the badged procd EP so
                      * lucas_set_tier() can dual-write OP_SET_TIER.  0 if
                      * root failed to mint or procd is not configured;
                      * lucas_set_tier short-circuits the procd call in
                      * that case and the legacy flag flip alone drives
                      * the demo invariant. */
-                    g_procd_set_tier_ep = (sot_CPtr)bs.procd_set_tier_ep_slot;
+                    g_procd_set_tier_ep = (sot_cap_t)bs.procd_set_tier_ep_slot;
                     printf("[orch] procd listen EP slot=%lu (%s)\n",
                            (unsigned long)g_procd_listen_ep,
                            g_procd_listen_ep ? "active" : "absent · announce disabled");
@@ -4592,7 +4592,7 @@ int main(int argc, char *argv[]) {
                  * argv[3] for operator-driven `systemctl` queries.  0 if
                  * sotinit wasn't pre-spawned · sotShell short-circuits
                  * cmd_systemctl with a "not available" line. */
-                g_sotinit_listen_ep = (sot_CPtr)bs.sotinit_listen_ep_slot;
+                g_sotinit_listen_ep = (sot_cap_t)bs.sotinit_listen_ep_slot;
                 printf("[orch] sotinit listen EP slot=%lu (%s)\n",
                        (unsigned long)g_sotinit_listen_ep,
                        g_sotinit_listen_ep ? "active" : "absent · systemctl disabled");
@@ -4602,17 +4602,17 @@ int main(int argc, char *argv[]) {
                  * argv[4] for operator-driven `cron` queries.  0 if
                  * sotcron wasn't pre-spawned · sotShell short-circuits
                  * cmd_cron with a "not available" line. */
-                g_sotcron_listen_ep = (sot_CPtr)bs.sotcron_listen_ep_slot;
+                g_sotcron_listen_ep = (sot_cap_t)bs.sotcron_listen_ep_slot;
                 printf("[orch] sotcron listen EP slot=%lu (%s)\n",
                        (unsigned long)g_sotcron_listen_ep,
                        g_sotcron_listen_ep ? "active" : "absent · cron disabled");
 
-                g_wayland_listen_ep = (sot_CPtr)bs.wayland_listen_ep_slot;
+                g_wayland_listen_ep = (sot_cap_t)bs.wayland_listen_ep_slot;
                 printf("[orch] wayland route slot=%lu (%s)\n",
                        (unsigned long)g_wayland_listen_ep,
                        g_wayland_listen_ep ? "active" : "absent · wayland-0 disabled");
 
-                g_wayland_ctl_ep = (sot_CPtr)bs.wayland_ctl_ep_slot;
+                g_wayland_ctl_ep = (sot_cap_t)bs.wayland_ctl_ep_slot;
                 printf("[orch] wayland CTL slot=%lu (%s)\n",
                        (unsigned long)g_wayland_ctl_ep,
                        g_wayland_ctl_ep ? "cap transfer armed" : "absent · §5f disabled");
@@ -4625,7 +4625,7 @@ int main(int argc, char *argv[]) {
                        bs.wayland_pd_slot ? "HELD · §5f REGRESSED"
                                           : "not held · compositor maps its own");
 
-                g_wayland_canary_ep = (sot_CPtr)bs.wayland_canary_ep_slot;
+                g_wayland_canary_ep = (sot_cap_t)bs.wayland_canary_ep_slot;
                 printf("[orch] wayland shadow EP slot=%lu (%s)\n",
                        (unsigned long)g_wayland_canary_ep,
                        g_wayland_canary_ep ? "active" : "absent · L14a routing disabled");
@@ -5000,7 +5000,7 @@ int main(int argc, char *argv[]) {
                          * IS the cap the STO server listens on (it was minted into
                          * the child in the same slot, so child sot_Recvs there
                          * and orch sot_Calls here — same cap, both ends valid). */
-                        sot_CPtr sto_listen_ep = 0;
+                        sot_cap_t sto_listen_ep = 0;
                         int sto_rc = orch_spawn_native("sotOs-sto", sto_elf,
                                                         sto_elf_size, listen_ep,
                                                         0 /* no extra cap for sotOs-sto */,
@@ -5011,24 +5011,24 @@ int main(int argc, char *argv[]) {
                              * a DISTINCT per-bench session badge from it (the
                              * STO-session benchmarks each need their own badge;
                              * seL4 forbids re-badging the 0xA003 copy below). */
-                            extern void orch_set_sto_listen_ep(sot_CPtr ep);
+                            extern void orch_set_sto_listen_ep(sot_cap_t ep);
                             orch_set_sto_listen_ep(sto_listen_ep);
                             /* Badge the endpoint with BADGE_ORCH_STO=0xA003 so
                              * the STO server can attribute calls from orch.
                              * We copy-with-badge using vka_cspace_alloc + CNode_Mint. */
                             extern vka_t *orch_vka(void);
                             vka_t *vka = orch_vka();
-                            sot_CPtr badged_slot = 0;
+                            sot_cap_t badged_slot = 0;
                             int slot_err = vka_cspace_alloc(vka, &badged_slot);
                             if (slot_err == 0) {
                                 cspacepath_t src_path, dst_path;
                                 vka_cspace_make_path(vka, sto_listen_ep, &src_path);
                                 vka_cspace_make_path(vka, badged_slot, &dst_path);
-                                sot_Error mint_err = sot_CNode_Mint(
+                                sot_err_t mint_err = sot_CNode_Mint(
                                     dst_path.root, dst_path.capPtr, dst_path.capDepth,
                                     src_path.root, src_path.capPtr, src_path.capDepth,
                                     sot_AllRights,
-                                    (sot_Word)0xA003);
+                                    (sot_word_t)0xA003);
                                 if (mint_err == sot_NoError) {
                                     orch_set_sto_ep(badged_slot);
                                     printf("[orch] sotOs-sto spawned · STO EP=%lu (badged=0xA003) · real IPC enabled\n",
@@ -5107,9 +5107,9 @@ int main(int argc, char *argv[]) {
                 orch_spawn_msg_t msg;
                 memset(&msg, 0, sizeof(msg));
                 {
-                    size_t nwords = sizeof(msg) / sizeof(sot_Word);
+                    size_t nwords = sizeof(msg) / sizeof(sot_word_t);
                     if (len > nwords) len = nwords;
-                    sot_Word *dst = (sot_Word *)&msg;
+                    sot_word_t *dst = (sot_word_t *)&msg;
                     for (size_t i = 0; i < len; ++i) dst[i] = sot_GetMR(i);
                 }
                 msg.binname[ORCH_SPAWN_BINNAME_BYTES - 1] = '\0';
@@ -5238,8 +5238,8 @@ int main(int argc, char *argv[]) {
                 orch_status_reply_t reply;
                 sotbox_status_snapshot(&reply);
 
-                size_t nwords = sizeof(reply) / sizeof(sot_Word);
-                sot_Word *src = (sot_Word *)&reply;
+                size_t nwords = sizeof(reply) / sizeof(sot_word_t);
+                sot_word_t *src = (sot_word_t *)&reply;
                 for (size_t i = 0; i < nwords; ++i) sot_SetMR(i, src[i]);
                 sot_Reply(sot_MessageInfo_new(0, 0, 0, nwords));
                 break;
@@ -5301,9 +5301,9 @@ int main(int argc, char *argv[]) {
                 orch_spawn_msg_t msg;
                 memset(&msg, 0, sizeof(msg));
                 {
-                    size_t nwords = sizeof(msg) / sizeof(sot_Word);
+                    size_t nwords = sizeof(msg) / sizeof(sot_word_t);
                     if (len > nwords) len = nwords;
-                    sot_Word *dst = (sot_Word *)&msg;
+                    sot_word_t *dst = (sot_word_t *)&msg;
                     for (size_t i = 0; i < len; ++i) dst[i] = sot_GetMR(i);
                 }
                 msg.binname[ORCH_SPAWN_BINNAME_BYTES - 1] = '\0';
@@ -5319,7 +5319,7 @@ int main(int argc, char *argv[]) {
                 printf("[orch] SPAWN_NATIVE '%s' · %lu bytes\n",
                        msg.binname, elf_size);
 
-                sot_CPtr shell_ep = 0;
+                sot_cap_t shell_ep = 0;
                 /*  · PR 5 · forward the sotinit listen EP to sotShell so the
                  * operator can drive `systemctl <action> <unit>` directly.
                  * g_sotinit_listen_ep is 0 when sotinit wasn't pre-spawned ·
@@ -5365,7 +5365,7 @@ int main(int argc, char *argv[]) {
                                 orch_ssh_shell_run(cid);   /* enters the dispatcher */
                         }
 
-                        sot_Word shell_badge = 0;
+                        sot_word_t shell_badge = 0;
                         /* N2-T · honeypot idle-pump in the operator/demo sub-loop:
                          * NBRecv so the inbound TCP stack stays live while orch waits
                          * between shell commands (otherwise an inbound SYN sits
@@ -5375,7 +5375,7 @@ int main(int argc, char *argv[]) {
                          * pending" → pump sotnet_poll + tcp_timer_tick + sot_Yield
                          * (sotnet/tcp never touch the IPC buffer). */
                         sot_MessageInfo_t shell_info = sot_NBRecv(shell_ep, &shell_badge);
-                        sot_Word shell_op  = sot_MessageInfo_get_label(shell_info);
+                        sot_word_t shell_op  = sot_MessageInfo_get_label(shell_info);
                         if (shell_badge == 0) {
                             /* Empty NBRecv · the kernel zeroes the badge on a failed
                              * (no-message) NBRecv but leaves the MessageInfo/label
@@ -5414,7 +5414,7 @@ int main(int argc, char *argv[]) {
                             sot_Yield();
                             continue;
                         }
-                        sot_Word shell_len = sot_MessageInfo_get_length(shell_info);
+                        sot_word_t shell_len = sot_MessageInfo_get_length(shell_info);
                         /* ORCH_OP_GETKEY / ORCH_OP_FB_PUTS are high-frequency
                          * operator-console poll/render ops (F12 toggle) — do NOT log
                          * them per-call or they flood the serial.  Everything else is
@@ -5450,8 +5450,8 @@ int main(int argc, char *argv[]) {
                             orch_status_reply_t reply;
                             sotbox_status_snapshot(&reply);
 
-                            size_t nwords_r = sizeof(reply) / sizeof(sot_Word);
-                            sot_Word *src_r = (sot_Word *)&reply;
+                            size_t nwords_r = sizeof(reply) / sizeof(sot_word_t);
+                            sot_word_t *src_r = (sot_word_t *)&reply;
                             for (size_t i = 0; i < nwords_r; ++i) sot_SetMR(i, src_r[i]);
                             sot_Reply(sot_MessageInfo_new(0, 0, 0, nwords_r));
                             printf("[orch] sotShell QUERY_STATUS served (%u entries)\n",
@@ -5475,9 +5475,9 @@ int main(int argc, char *argv[]) {
                                     lucas_set_tier(st, pmsg.tier);
                                     /* Anomaly audit trail · Path D */
                                     if (orch_get_anomaly_ep() != 0) {
-                                        sot_SetMR(0, (sot_Word)pmsg.pid);
-                                        sot_SetMR(1, (sot_Word)ANOMALY_EV_OPERATOR_PROMOTE);
-                                        sot_SetMR(2, (sot_Word)pmsg.tier);
+                                        sot_SetMR(0, (sot_word_t)pmsg.pid);
+                                        sot_SetMR(1, (sot_word_t)ANOMALY_EV_OPERATOR_PROMOTE);
+                                        sot_SetMR(2, (sot_word_t)pmsg.tier);
                                         sot_Call(orch_get_anomaly_ep(),
                                                   sot_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 3));
                                     }
@@ -5495,8 +5495,8 @@ int main(int argc, char *argv[]) {
                             memset(&net_reply, 0, sizeof(net_reply));
                             net_reply.flow_count = (uint32_t)sotnet_get_flows(
                                 net_reply.flows, SOTNET_MAX_FLOWS);
-                            size_t nwords_n = sizeof(net_reply) / sizeof(sot_Word);
-                            sot_Word *src_n = (sot_Word *)&net_reply;
+                            size_t nwords_n = sizeof(net_reply) / sizeof(sot_word_t);
+                            sot_word_t *src_n = (sot_word_t *)&net_reply;
                             for (size_t i = 0; i < nwords_n; ++i) sot_SetMR(i, src_n[i]);
                             sot_Reply(sot_MessageInfo_new(0, 0, 0, nwords_n));
                             printf("[orch] sotShell QUERY_NET_FLOWS served (%u flows)\n",
@@ -5510,16 +5510,16 @@ int main(int argc, char *argv[]) {
                             orch_rwbin_install_req_t req;
                             memset(&req, 0, sizeof(req));
                             {
-                                size_t nw = sizeof(req) / sizeof(sot_Word);
+                                size_t nw = sizeof(req) / sizeof(sot_word_t);
                                 if (shell_len < nw) nw = shell_len;
-                                sot_Word *dst = (sot_Word *)&req;
+                                sot_word_t *dst = (sot_word_t *)&req;
                                 for (size_t i = 0; i < nw; ++i) dst[i] = sot_GetMR(i);
                                 req.src[sizeof(req.src) - 1]   = '\0';
                                 req.dest[sizeof(req.dest) - 1] = '\0';
                             }
                             long n;
                             int rc = orch_program_install(req.src, req.dest, &n);
-                            sot_SetMR(0, (sot_Word)rc);
+                            sot_SetMR(0, (sot_word_t)rc);
                             sot_Reply(sot_MessageInfo_new(rc == 0 ? 0 : 1, 0, 0, 1));
                             printf("[orch] sotShell RWBIN_INSTALL src=%s dest=%s · %ld bytes · rc=%d\n",
                                    req.src, req.dest, n, rc);
@@ -5529,9 +5529,9 @@ int main(int argc, char *argv[]) {
                             orch_bench_req_t req;
                             memset(&req, 0, sizeof(req));
                             {
-                                size_t nw = sizeof(req) / sizeof(sot_Word);
+                                size_t nw = sizeof(req) / sizeof(sot_word_t);
                                 if (shell_len < nw) nw = shell_len;
-                                sot_Word *dst = (sot_Word *)&req;
+                                sot_word_t *dst = (sot_word_t *)&req;
                                 for (size_t i = 0; i < nw; ++i) dst[i] = sot_GetMR(i);
                                 req.name[sizeof(req.name) - 1] = '\0';
                             }
@@ -5539,26 +5539,26 @@ int main(int argc, char *argv[]) {
                             const void *bbytes = NULL; unsigned long bsize = 0; const char *bsrc = "?";
                             int lr = orch_program_load(binname, &bbytes, &bsize, &bsrc);
                             int rc = -1;
-                            sot_CPtr bench_done_ep = 0;
+                            sot_cap_t bench_done_ep = 0;
                             if (lr == 0) {
-                                extern sot_CPtr orch_get_sto_ep(void);
-                                extern sot_CPtr orch_get_sto_listen_ep(void);
-                                extern int orch_spawn_bench(const char *, const void *, unsigned long, sot_CPtr, sot_Word, sot_CPtr *);
+                                extern sot_cap_t orch_get_sto_ep(void);
+                                extern sot_cap_t orch_get_sto_listen_ep(void);
+                                extern int orch_spawn_bench(const char *, const void *, unsigned long, sot_cap_t, sot_word_t, sot_cap_t *);
                                 /* baseline only pings (badge irrelevant) → copy the
                                  * 0xA003 EP (badge 0).  The STO-session benches each
                                  * get a DISTINCT badge minted from the unbadged EP. */
-                                sot_Word bench_badge = 0;
+                                sot_word_t bench_badge = 0;
                                 if      (strstr(binname, "sto_ops")    != NULL) bench_badge = 0xB001;
                                 else if (strstr(binname, "throughput") != NULL) bench_badge = 0xB002;
                                 else if (strstr(binname, "sweep_cost") != NULL) bench_badge = 0xB003;
-                                sot_CPtr bep = (bench_badge == 0)
+                                sot_cap_t bep = (bench_badge == 0)
                                               ? orch_get_sto_ep()          /* badged 0xA003 */
                                               : orch_get_sto_listen_ep();  /* unbadged · mint from */
                                 rc = orch_spawn_bench(binname, bbytes, bsize, bep, bench_badge, &bench_done_ep);
                             } else {
                                 printf("[orch] bench '%s' not found (rc=%d)\n", binname, lr);
                             }
-                            sot_SetMR(0, (sot_Word)rc);
+                            sot_SetMR(0, (sot_word_t)rc);
                             sot_Reply(sot_MessageInfo_new(rc == 0 ? 0 : 1, 0, 0, 1));
                             printf("[orch] sotShell SPAWN_BENCH name=%s · rc=%d\n", binname, rc);
                             /* Isolation · block until the bench signals done on its
@@ -5569,7 +5569,7 @@ int main(int argc, char *argv[]) {
                              * JSON; the Reply above already returned to the shell so
                              * there is no reply-cap conflict with this Recv. */
                             if (rc == 0 && bench_done_ep != 0) {
-                                sot_Word done_badge;
+                                sot_word_t done_badge;
                                 sot_Recv(bench_done_ep, &done_badge);
                                 printf("[orch] bench '%s' · isolated run complete\n", binname);
                             }
@@ -5578,8 +5578,8 @@ int main(int argc, char *argv[]) {
                             orch_dns_list_reply_t dns_reply;
                             memset(&dns_reply, 0, sizeof(dns_reply));
                             dns_reply.entry_count = (uint32_t)dns_list(dns_reply.entries, ORCH_DNS_MAX_ENTRIES);
-                            size_t nwords_d = sizeof(dns_reply) / sizeof(sot_Word);
-                            sot_Word *src_d = (sot_Word *)&dns_reply;
+                            size_t nwords_d = sizeof(dns_reply) / sizeof(sot_word_t);
+                            sot_word_t *src_d = (sot_word_t *)&dns_reply;
                             for (size_t i = 0; i < nwords_d; ++i) sot_SetMR(i, src_d[i]);
                             sot_Reply(sot_MessageInfo_new(0, 0, 0, nwords_d));
                             printf("[orch] sotShell DNS_LIST served (%u entries)\n",
@@ -5588,7 +5588,7 @@ int main(int argc, char *argv[]) {
                             char domain[64];
                             memset(domain, 0, sizeof(domain));
                             for (size_t i = 0; i < 8; ++i) {
-                                sot_Word w = sot_GetMR(i);
+                                sot_word_t w = sot_GetMR(i);
                                 memcpy(domain + i * 8, &w, 8);
                             }
                             domain[63] = '\0';
@@ -5611,7 +5611,7 @@ int main(int argc, char *argv[]) {
                             if (pr_body_len > 64) pr_body_len = 64;
                             size_t pr_nwords = (pr_body_len + 7) / 8;
                             for (size_t i = 0; i < pr_nwords; ++i) {
-                                sot_Word w = sot_GetMR(4 + i);
+                                sot_word_t w = sot_GetMR(4 + i);
                                 size_t chunk = (pr_body_len - i * 8 < 8)
                                                ? pr_body_len - i * 8 : 8;
                                 memcpy(pr_body + i * 8, &w, chunk);
@@ -5686,8 +5686,8 @@ int main(int argc, char *argv[]) {
                              * producer side (orch_anomaly_log_append) keeps storing
                              * only synthetic_pid · the load-bearing ring/state index. */
                             orch_anomaly_log_read_reply(&slog_reply);
-                            size_t nwords_s = sizeof(slog_reply) / sizeof(sot_Word);
-                            sot_Word *src_s = (sot_Word *)&slog_reply;
+                            size_t nwords_s = sizeof(slog_reply) / sizeof(sot_word_t);
+                            sot_word_t *src_s = (sot_word_t *)&slog_reply;
                             for (size_t i = 0; i < nwords_s; ++i) sot_SetMR(i, src_s[i]);
                             sot_Reply(sot_MessageInfo_new(0, 0, 0, nwords_s));
                             printf("[orch] sotShell QUERY_ANOMALY_LOG served (%u entries)\n",
@@ -5739,8 +5739,8 @@ int main(int argc, char *argv[]) {
                                     default: break;
                                 }
                             }
-                            size_t nwords_tr = sizeof(tr) / sizeof(sot_Word);
-                            sot_Word *src_tr = (sot_Word *)&tr;
+                            size_t nwords_tr = sizeof(tr) / sizeof(sot_word_t);
+                            sot_word_t *src_tr = (sot_word_t *)&tr;
                             for (size_t i = 0; i < nwords_tr; ++i) sot_SetMR(i, src_tr[i]);
                             sot_Reply(sot_MessageInfo_new(0, 0, 0, nwords_tr));
                             printf("[orch] sotShell QUERY_TRACE_RING served (%u of %u)\n",
@@ -5754,7 +5754,7 @@ int main(int argc, char *argv[]) {
                              * (SIEM / Graph Hunter ingest · see TRACE_LIVE_JSON_BIT
                              * in sotshell/commands_observe.c — it must not share bit
                              * 8 with the serial-watch selector). */
-                            sot_Word m = sot_GetMR(0);
+                            sot_word_t m = sot_GetMR(0);
                             g_trace_live  = (m & 1u) ? 1 : 0;
                             g_trace_to_fb = (m & 2u) ? 1 : 0;
                             g_orch_quiet  = (m & 4u) ? 1 : 0;
@@ -5807,8 +5807,8 @@ int main(int argc, char *argv[]) {
                                     memcpy(pr.page, src_buf + offset, pr.page_len);
                                 }
                             }
-                            size_t nw = sizeof(pr) / sizeof(sot_Word);
-                            sot_Word *src = (sot_Word *)&pr;
+                            size_t nw = sizeof(pr) / sizeof(sot_word_t);
+                            sot_word_t *src = (sot_word_t *)&pr;
                             for (size_t i = 0; i < nw; ++i) sot_SetMR(i, src[i]);
                             sot_Reply(sot_MessageInfo_new(0, 0, 0, nw));
                             printf("[orch] QUERY_TRACE_PAYLOAD conn=%u found=%u total=%u page=%u\n",
@@ -5831,8 +5831,8 @@ int main(int argc, char *argv[]) {
                                 gr.page_len = avail < ORCH_TRACE_PAYLOAD_PAGE ? avail : ORCH_TRACE_PAYLOAD_PAGE;
                                 memcpy(gr.page, g_graph_buf + offset, gr.page_len);
                             }
-                            size_t nwg = sizeof(gr) / sizeof(sot_Word);
-                            sot_Word *srcg = (sot_Word *)&gr;
+                            size_t nwg = sizeof(gr) / sizeof(sot_word_t);
+                            sot_word_t *srcg = (sot_word_t *)&gr;
                             for (size_t i = 0; i < nwg; ++i) sot_SetMR(i, srcg[i]);
                             sot_Reply(sot_MessageInfo_new(0, 0, 0, nwg));
                             printf("[orch] QUERY_TRACE_GRAPH offset=%u total=%u page=%u\n",
@@ -5847,8 +5847,8 @@ int main(int argc, char *argv[]) {
                                 (void)tpm_pcr_read(9,  tpm_reply.pcr9);
                                 (void)tpm_pcr_read(10, tpm_reply.pcr10);
                             }
-                            size_t nwords_t = sizeof(tpm_reply) / sizeof(sot_Word);
-                            sot_Word *src_t = (sot_Word *)&tpm_reply;
+                            size_t nwords_t = sizeof(tpm_reply) / sizeof(sot_word_t);
+                            sot_word_t *src_t = (sot_word_t *)&tpm_reply;
                             for (size_t i = 0; i < nwords_t; ++i) sot_SetMR(i, src_t[i]);
                             sot_Reply(sot_MessageInfo_new(0, 0, 0, nwords_t));
                             printf("[orch] sotShell TPM_PCRS served (available=%u)\n",
@@ -5865,7 +5865,7 @@ int main(int argc, char *argv[]) {
                             memset(nonce_buf, 0, sizeof(nonce_buf));
                             size_t nonce_words = (nonce_len + 7) / 8;
                             for (size_t i = 0; i < nonce_words; ++i) {
-                                sot_Word w = sot_GetMR(1 + i);
+                                sot_word_t w = sot_GetMR(1 + i);
                                 size_t chunk = (nonce_len - i * 8 < 8)
                                                ? nonce_len - i * 8 : 8;
                                 memcpy(nonce_buf + i * 8, &w, chunk);
@@ -5884,8 +5884,8 @@ int main(int argc, char *argv[]) {
                                     qreply.sig_len = (uint32_t)sig_size;
                                 }
                             }
-                            size_t nwords_q = sizeof(qreply) / sizeof(sot_Word);
-                            sot_Word *src_q = (sot_Word *)&qreply;
+                            size_t nwords_q = sizeof(qreply) / sizeof(sot_word_t);
+                            sot_word_t *src_q = (sot_word_t *)&qreply;
                             for (size_t i = 0; i < nwords_q; ++i) sot_SetMR(i, src_q[i]);
                             sot_Reply(sot_MessageInfo_new(0, 0, 0, nwords_q));
                             printf("[orch] sotShell TPM_QUOTE served (available=%u sig_len=%u nonce_len=%u)\n",
@@ -5904,9 +5904,9 @@ int main(int argc, char *argv[]) {
                             orch_dump_heap_msg_t dmsg;
                             memset(&dmsg, 0, sizeof(dmsg));
                             {
-                                size_t nw = sizeof(dmsg) / sizeof(sot_Word);
+                                size_t nw = sizeof(dmsg) / sizeof(sot_word_t);
                                 if (shell_len < nw) nw = shell_len;
-                                sot_Word *dst = (sot_Word *)&dmsg;
+                                sot_word_t *dst = (sot_word_t *)&dmsg;
                                 for (size_t i = 0; i < nw; ++i) dst[i] = sot_GetMR(i);
                                 dmsg.out_path[sizeof(dmsg.out_path) - 1] = '\0';
                             }
@@ -5975,8 +5975,8 @@ int main(int argc, char *argv[]) {
                                 }
                             }
 
-                            size_t nw_dh = sizeof(dreply) / sizeof(sot_Word);
-                            sot_Word *src_dh = (sot_Word *)&dreply;
+                            size_t nw_dh = sizeof(dreply) / sizeof(sot_word_t);
+                            sot_word_t *src_dh = (sot_word_t *)&dreply;
                             for (size_t i = 0; i < nw_dh; ++i) sot_SetMR(i, src_dh[i]);
                             sot_Reply(sot_MessageInfo_new(0, 0, 0, nw_dh));
                         } else if (shell_op == ORCH_OP_SPAWN) {
@@ -5988,9 +5988,9 @@ int main(int argc, char *argv[]) {
                             orch_spawn_msg_t s_msg;
                             memset(&s_msg, 0, sizeof(s_msg));
                             {
-                                size_t snwords = sizeof(s_msg) / sizeof(sot_Word);
+                                size_t snwords = sizeof(s_msg) / sizeof(sot_word_t);
                                 if (shell_len > snwords) shell_len = snwords;
-                                sot_Word *s_dst = (sot_Word *)&s_msg;
+                                sot_word_t *s_dst = (sot_word_t *)&s_msg;
                                 for (size_t i = 0; i < shell_len; ++i)
                                     s_dst[i] = sot_GetMR(i);
                             }
@@ -6119,7 +6119,7 @@ int main(int argc, char *argv[]) {
                              * installed binaries survived (analogue of Phase 5
                              * WAL replay for the writable binary store). */
                             rwbinstore_reinit();
-                            sot_SetMR(0, (sot_Word)sr_rc);
+                            sot_SetMR(0, (sot_word_t)sr_rc);
                             sot_Reply(sot_MessageInfo_new(sr_rc != 0 ? 1 : 0,
                                                             0, 0, 1));
                             printf("[orch] simreboot cascade returned rc=%d\n", sr_rc);
@@ -6132,7 +6132,7 @@ int main(int argc, char *argv[]) {
                              * exits at stream EOF — so this is NOT captive.  MR1 = the
                              * SOTABI_OP_* content op (default SESSIONS).  Unlike doom we
                              * reply HERE (orch_spawn_sotctl_pool does not reply to sotShell). */
-                            sot_Word slen = sot_MessageInfo_get_length(shell_info);
+                            sot_word_t slen = sot_MessageInfo_get_length(shell_info);
                             g_sotctl_op  = (slen >= 2) ? (int)sot_GetMR(1) : SOTABI_OP_SESSIONS;
                             g_sotctl_arg = (slen >= 3) ? (uint32_t)sot_GetMR(2) : 0;
                             orch_spawn_sotctl_pool();
@@ -6149,7 +6149,7 @@ int main(int argc, char *argv[]) {
                         } else if (shell_op == ORCH_OP_DAVE_RUN) {
                             char nm[64];
                             memset(nm, 0, sizeof(nm));
-                            for (int k = 0; k < 8; ++k) { sot_Word w = sot_GetMR(k); memcpy(nm + k * 8, &w, 8); }
+                            for (int k = 0; k < 8; ++k) { sot_word_t w = sot_GetMR(k); memcpy(nm + k * 8, &w, 8); }
                             orch_handle_dave_run(nm);
                         } else if (shell_op == ORCH_OP_DAVE_LIST) {
                             orch_handle_dave_list();
@@ -6231,7 +6231,7 @@ int main(int argc, char *argv[]) {
                             memset(flt, 0, sizeof(flt));
                             if (sot_MessageInfo_get_length(shell_info) >= SOTOS_SYSCALLTEST_FILTER_WORDS) {
                                 for (int w = 0; w < SOTOS_SYSCALLTEST_FILTER_WORDS; ++w) {
-                                    sot_Word word = sot_GetMR(w);
+                                    sot_word_t word = sot_GetMR(w);
                                     memcpy(flt + w * 8, &word, 8);
                                 }
                             }
@@ -6273,20 +6273,20 @@ int main(int argc, char *argv[]) {
                             /* ESTABLISHED conns + any inbound probe (ping/ARP/SYN)
                              * → the host stays alive while actively scanned, not
                              * only while a full TCP session is open (the tap fix). */
-                            sot_SetMR(0, (sot_Word)(tcp_inbound_total()
+                            sot_SetMR(0, (sot_word_t)(tcp_inbound_total()
                                                       + sotnet_inbound_activity()));
                             sot_Reply(sot_MessageInfo_new(0, 0, 0, 1));
                         } else if (shell_op == ORCH_OP_FB_PUTS) {
                             /* F12 toggle · render the operator console's stdout to
                              * the GTK framebuffer (sotShell tees it here). */
-                            sot_Word cnt = sot_GetMR(0);
+                            sot_word_t cnt = sot_GetMR(0);
                             if (cnt > 64) cnt = 64;
                             char fbbuf[64];
                             for (int i = 0; i < 8; ++i) {
-                                sot_Word w = sot_GetMR(1 + i);
+                                sot_word_t w = sot_GetMR(1 + i);
                                 memcpy(fbbuf + i * 8, &w, 8);
                             }
-                            for (sot_Word i = 0; i < cnt; ++i)
+                            for (sot_word_t i = 0; i < cnt; ++i)
                                 console_fb_putc(fbbuf[i]);
                             sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
                         } else if (shell_op == ORCH_OP_GETKEY) {
@@ -6301,7 +6301,7 @@ int main(int argc, char *argv[]) {
                             } else {
                                 int kb = kbd_getbyte();
                                 if (kb >= 0) {
-                                    sot_SetMR(0, (sot_Word)kb);
+                                    sot_SetMR(0, (sot_word_t)kb);
                                     sot_Reply(sot_MessageInfo_new(1, 0, 0, 1));
                                 } else {
                                     sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
@@ -6342,7 +6342,7 @@ int main(int argc, char *argv[]) {
                              * return.  Mirrors the accept/recv SaveCaller park. */
                             extern vka_t *orch_vka(void);
                             vka_t *bb_ov = orch_vka();
-                            sot_CPtr bb_reply_slot = 0;
+                            sot_cap_t bb_reply_slot = 0;
                             if (vka_cspace_alloc(bb_ov, &bb_reply_slot) == 0) {
                                 cspacepath_t bb_rp;
                                 vka_cspace_make_path(bb_ov, bb_reply_slot, &bb_rp);
@@ -6559,9 +6559,9 @@ int main(int argc, char *argv[]) {
                                  * both resolve to the hi fragment · looked up
                                  * per port anyway, because that is now the only
                                  * way to name authority over a port. */
-                                extern sot_CPtr orch_io_cap_for_port(uint16_t);
-                                sot_CPtr c604  = orch_io_cap_for_port(0x604);
-                                sot_CPtr cB004 = orch_io_cap_for_port(0xB004);
+                                extern sot_cap_t orch_io_cap_for_port(uint16_t);
+                                sot_cap_t c604  = orch_io_cap_for_port(0x604);
+                                sot_cap_t cB004 = orch_io_cap_for_port(0xB004);
                                 /* Modern QEMU (PIIX4/Q35, PMBA=0x600):
                                  * PM1a_CNT=0x604 · 0x2000 = SLP_EN|S5 → exit.
                                  * Try the older 0xB004 base as a fallback. */
@@ -6589,7 +6589,7 @@ int main(int argc, char *argv[]) {
                  * hardware-backed, reply label 1 and hand out nothing — the
                  * responder then refuses to serve TLS/SSH instead of keying
                  * sessions from a predictable stream. */
-                uint8_t eseed[ORCH_ENTROPY_WORDS * sizeof(sot_Word)];
+                uint8_t eseed[ORCH_ENTROPY_WORDS * sizeof(sot_word_t)];
                 if (orch_entropy_fill(eseed, sizeof(eseed)) != 0) {
                     printf("[orch] entropy request REFUSED · pool is not "
                            "hardware-backed\n");
@@ -6597,7 +6597,7 @@ int main(int argc, char *argv[]) {
                     break;
                 }
                 for (int i = 0; i < ORCH_ENTROPY_WORDS; ++i) {
-                    sot_Word w;
+                    sot_word_t w;
                     memcpy(&w, eseed + (size_t)i * sizeof(w), sizeof(w));
                     sot_SetMR(i, w);
                 }
@@ -6628,7 +6628,7 @@ int main(int argc, char *argv[]) {
                 if (pr_body_len > 64) pr_body_len = 64;
                 size_t pr_nwords = (pr_body_len + 7) / 8;
                 for (size_t i = 0; i < pr_nwords; ++i) {
-                    sot_Word w = sot_GetMR(4 + i);
+                    sot_word_t w = sot_GetMR(4 + i);
                     size_t chunk = (pr_body_len - i * 8 < 8)
                                    ? pr_body_len - i * 8 : 8;
                     memcpy(pr_body + i * 8, &w, chunk);
@@ -6701,14 +6701,14 @@ int main(int argc, char *argv[]) {
                 sotfs_graph_t *g = backends_sotfs_get_graph();
                 int inode_id = (g != NULL) ? sotfs_resolve_path(g, path) : -1;
                 if (g == NULL || inode_id <= 0) {
-                    sot_SetMR(0, (sot_Word)(int64_t)-1);
+                    sot_SetMR(0, (sot_word_t)(int64_t)-1);
                     sot_SetMR(1, 0);
                     sot_Reply(sot_MessageInfo_new(0, 0, 0, 2));
                     break;
                 }
                 uint8_t flag = g->inodes[inode_id].functor_persistence;
                 sot_SetMR(0, 0);
-                sot_SetMR(1, (sot_Word)flag);
+                sot_SetMR(1, (sot_word_t)flag);
                 sot_Reply(sot_MessageInfo_new(0, 0, 0, 2));
                 break;
             }
@@ -6768,7 +6768,7 @@ int main(int argc, char *argv[]) {
                     printf("[orch] WAL_LOG · unknown kind=0x%x · ignored\n", kind);
                 }
 
-                sot_SetMR(0, (sot_Word)rc);
+                sot_SetMR(0, (sot_word_t)rc);
                 sot_Reply(sot_MessageInfo_new(0, 0, 0, 1));
                 break;
             }

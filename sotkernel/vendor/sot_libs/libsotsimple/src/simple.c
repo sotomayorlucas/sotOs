@@ -6,12 +6,12 @@
 
 #include <simple/simple_helpers.h>
 
-bool simple_is_untyped_cap(simple_t *simple, sot_CPtr pos)
+bool simple_is_untyped_cap(simple_t *simple, sot_cap_t pos)
 {
     int i;
 
     for (i = 0; i < simple_get_untyped_count(simple); i++) {
-        sot_CPtr ut_pos = simple_get_nth_untyped(simple, i, NULL, NULL, NULL);
+        sot_cap_t ut_pos = simple_get_nth_untyped(simple, i, NULL, NULL, NULL);
         if (ut_pos == pos) {
             return true;
         }
@@ -20,7 +20,7 @@ bool simple_is_untyped_cap(simple_t *simple, sot_CPtr pos)
     return false;
 }
 
-int simple_vka_cspace_alloc(void *data, sot_CPtr *slot)
+int simple_vka_cspace_alloc(void *data, sot_cap_t *slot)
 {
     assert(data && slot);
 
@@ -29,7 +29,7 @@ int simple_vka_cspace_alloc(void *data, sot_CPtr *slot)
     int i = 0;
 
     /* Keep trying to find the next free slot by seeing if we can copy something there */
-    sot_Error error = sot_CNode_Copy(cnode, simple_get_cap_count(simple) + i, sot_WordBits, cnode, cnode, sot_WordBits, sot_AllRights);
+    sot_err_t error = sot_CNode_Copy(cnode, simple_get_cap_count(simple) + i, sot_WordBits, cnode, cnode, sot_WordBits, sot_AllRights);
     while (error == sot_DeleteFirst) {
         i++;
         error = sot_CNode_Copy(cnode, simple_get_cap_count(simple) + i, sot_WordBits, cnode, cnode, sot_WordBits, sot_AllRights);
@@ -49,7 +49,7 @@ int simple_vka_cspace_alloc(void *data, sot_CPtr *slot)
     return sot_NoError;
 }
 
-void simple_vka_cspace_make_path(void *data, sot_CPtr slot, cspacepath_t *path)
+void simple_vka_cspace_make_path(void *data, sot_cap_t slot, cspacepath_t *path)
 {
     assert(data && path);
 
@@ -74,12 +74,12 @@ void simple_make_vka(simple_t *simple, vka_t *vka)
     vka->utspace_free = NULL;
 }
 
-sot_CPtr simple_last_valid_cap(simple_t *simple)
+sot_cap_t simple_last_valid_cap(simple_t *simple)
 {
-    sot_CPtr largest = 0;
+    sot_cap_t largest = 0;
     int i;
     for (i = 0; i < simple_get_cap_count(simple); i++) {
-        sot_CPtr cap = simple_get_nth_cap(simple, i);
+        sot_cap_t cap = simple_get_nth_cap(simple, i);
         if (cap > largest) {
             largest = cap;
         }

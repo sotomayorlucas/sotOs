@@ -44,13 +44,13 @@
  * @param the index within the CNode to put cap
  * @param Depth of index
  */
-typedef sot_Error(*simple_get_IRQ_handler_fn)(void *data, int irq, sot_CNode cnode,
-                                               sot_Word index, uint8_t depth);
-typedef sot_Error(*simple_get_IRQ_trigger_fn)(void *data, int irq, int trigger, int core, sot_CNode root,
-                                               sot_Word index, uint8_t depth);
+typedef sot_err_t(*simple_get_IRQ_handler_fn)(void *data, int irq, sot_CNode cnode,
+                                               sot_word_t index, uint8_t depth);
+typedef sot_err_t(*simple_get_IRQ_trigger_fn)(void *data, int irq, int trigger, int core, sot_CNode root,
+                                               sot_word_t index, uint8_t depth);
 
-typedef sot_Error(*simple_get_iospace_cap_count_fn)(void *data, int *count);
-typedef sot_CPtr(*simple_get_nth_iospace_cap_fn)(void *data, int n);
+typedef sot_err_t(*simple_get_iospace_cap_count_fn)(void *data, int *count);
+typedef sot_cap_t(*simple_get_nth_iospace_cap_fn)(void *data, int n);
 
 typedef struct arch_simple {
     simple_get_IRQ_handler_fn irq;
@@ -62,15 +62,15 @@ typedef struct arch_simple {
     void *data;
 } arch_simple_t;
 
-static inline sot_Error arch_simple_get_IOPort_cap(UNUSED arch_simple_t *simple, UNUSED uint16_t start_port,
-                                                    UNUSED uint16_t end_port, UNUSED sot_Word root,
-                                                    UNUSED sot_Word dest, UNUSED sot_Word depth)
+static inline sot_err_t arch_simple_get_IOPort_cap(UNUSED arch_simple_t *simple, UNUSED uint16_t start_port,
+                                                    UNUSED uint16_t end_port, UNUSED sot_word_t root,
+                                                    UNUSED sot_word_t dest, UNUSED sot_word_t depth)
 {
     ZF_LOGF("Calling get_IOPort_cap on arm!");
     return sot_IllegalOperation;
 }
 
-static inline sot_Error arch_simple_get_IRQ_trigger(arch_simple_t *simple, int irq, int trigger,
+static inline sot_err_t arch_simple_get_IRQ_trigger(arch_simple_t *simple, int irq, int trigger,
                                                      cspacepath_t path)
 {
     if (!simple) {
@@ -85,7 +85,7 @@ static inline sot_Error arch_simple_get_IRQ_trigger(arch_simple_t *simple, int i
     return simple->irq_trigger(simple->data, irq, trigger, 0, path.root, path.capPtr, path.capDepth);
 }
 
-static inline sot_Error arch_simple_get_IRQ_trigger_cpu(arch_simple_t *simple, int irq, int trigger, int core,
+static inline sot_err_t arch_simple_get_IRQ_trigger_cpu(arch_simple_t *simple, int irq, int trigger, int core,
                                                          cspacepath_t path)
 {
     if (!simple) {

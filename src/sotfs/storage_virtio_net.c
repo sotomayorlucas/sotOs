@@ -47,7 +47,7 @@ extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-
 
 extern uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev,
                                          uint8_t func, uint8_t off);
-extern sot_CPtr orch_io_cap_for_port(uint16_t port);
+extern sot_cap_t orch_io_cap_for_port(uint16_t port);
 extern vka_t    *orch_vka(void);
 
 #define VIRTIO_VENDOR_ID    0x1AF4

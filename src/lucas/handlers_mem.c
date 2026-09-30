@@ -28,7 +28,7 @@ extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-
 
 /* DOOM-DBG · write-path paddr watch (defined in handlers_fs.c).  Flags any
  * client-frame WRITE whose dest physical frame == the chocodoom text frame. */
-void lucas_doom_watch_frame(sot_CPtr frame, uintptr_t client_vaddr, const char *tag);
+void lucas_doom_watch_frame(sot_cap_t frame, uintptr_t client_vaddr, const char *tag);
 
 #define LUCAS_BRK_BASE  0x10000000UL    /* fixed location for heap */
 
@@ -455,7 +455,7 @@ int lucas_lazy_back_page_ex(lucas_state_t *st, uintptr_t fault_vaddr, int is_wri
              * termine en SIGSEGV como uno real. */
             return -1;
         }
-        sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page);
+        sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)page);
         lucas_doom_watch_frame(frame, page, "lazy-back");
         void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
                                             frame, sot_PageBits);
@@ -553,7 +553,7 @@ int lucas_brk_back_page(lucas_state_t *st, uintptr_t fault_vaddr) {
     }
     /* Zero the fresh page · a heap page the guest believes it already owns
      * must read as zero, not as whatever frame the vka just handed back. */
-    sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page);
+    sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)page);
     void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
                                         frame, sot_PageBits);
     if (local) {
@@ -789,8 +789,8 @@ int lucas_mmap_commit_reserved(lucas_state_t *st, uintptr_t va, uint64_t prot) {
     int can_write = (prot & LX_PROT_WRITE) ? 1 : 0;
     sot_CapRights_t rights = sot_CapRights_new(0, 0, can_read, can_write);
     if (lucas_is_real_frame(vspace_get_cap(&st->client_vspace_abs, (void *)va))) {
-        sot_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)va);
-        (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_Word)va, rights,
+        sot_cap_t fr = vspace_get_cap(&st->client_vspace_abs, (void *)va);
+        (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_word_t)va, rights,
                                 sot_X86_Default_VMAttributes);
         return 1;
     }
@@ -806,8 +806,8 @@ int lucas_mmap_commit_reserved(lucas_state_t *st, uintptr_t va, uint64_t prot) {
         vspace_free_reservation(&st->client_vspace_abs, res);
         return 1;
     }
-    sot_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)va);
-    (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_Word)va, rights,
+    sot_cap_t fr = vspace_get_cap(&st->client_vspace_abs, (void *)va);
+    (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_word_t)va, rights,
                             sot_X86_Default_VMAttributes);
     return 1;
 }
@@ -1067,7 +1067,7 @@ static void fmap_reseed_range(lucas_file_map_t *r, uintptr_t va_start,
          * lucas_fmap_reback_on_fault y la pagina vuelve.
          * (MMapFileTest.{Read,Write}SharedTruncateSIGBUS.) */
         if (foff >= (uint64_t)((fsize + 4095) & ~(int64_t)4095)) {
-            sot_CPtr cap = vspace_get_cap(&own->client_vspace_abs, (void *)va);
+            sot_cap_t cap = vspace_get_cap(&own->client_vspace_abs, (void *)va);
             if (lucas_is_real_frame(cap)) {
                 /* Se DESPRENDE, no se libera · el mismo idioma que mprotect
                  * PROT_NONE (handlers_proc.c): sacarle el bit de presente sin
@@ -1155,7 +1155,7 @@ static void fmap_truncate_range(lucas_file_map_t *r, uint64_t new_size)
         const uint64_t foff = r->file_off + (uint64_t)(va - r->vstart);
         if (foff + 4096u <= eof_pg && foff + 4096u <= new_size) continue;  /* intacta */
 
-        sot_CPtr cap = vspace_get_cap(&own->client_vspace_abs, (void *)va);
+        sot_cap_t cap = vspace_get_cap(&own->client_vspace_abs, (void *)va);
         if (!lucas_is_real_frame(cap)) continue;
 
         if (foff >= eof_pg) {                 /* enteramente detras del fin */
@@ -1222,13 +1222,13 @@ int lucas_fmap_reback_on_fault(lucas_state_t *st, uintptr_t va)
         if (foff >= (uint64_t)((fsize + 4095) & ~(int64_t)4095))
             return 0;                                   /* sigue mas alla del fin · es SIGBUS */
 
-        sot_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
+        sot_cap_t cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
         if (!lucas_is_real_frame(cap)) return 0;        /* no hay frame que devolver */
 
         int can_read  = (r->prot & (LX_PROT_READ | LX_PROT_EXEC)) ? 1 : 0;
         int can_write = (r->prot & LX_PROT_WRITE) ? 1 : 0;
         sot_CapRights_t rights = sot_CapRights_new(0, 0, can_read, can_write);
-        if (sot_X86_Page_Map(cap, st->client_vspace, (sot_Word)va, rights,
+        if (sot_X86_Page_Map(cap, st->client_vspace, (sot_word_t)va, rights,
                               sot_X86_Default_VMAttributes) != 0)
             return 0;
 
@@ -1640,7 +1640,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
     if (overlay) {
         for (size_t i = 0; i < pages; ++i) {
             uintptr_t pv = chosen_vaddr + i * 4096;
-            sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
             if (!frame) {
                 /* UNA PAGINA SIN MARCO EN EL MEDIO NO ES UN ERROR · ES UNA
                  * PAGINA QUE HAY QUE TRAER.
@@ -1717,7 +1717,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                 }
             }
             lucas_doom_watch_frame(frame, pv, "mmap-overlay");
-            int merr = sot_X86_Page_Map(frame, st->client_vspace, (sot_Word)pv,
+            int merr = sot_X86_Page_Map(frame, st->client_vspace, (sot_word_t)pv,
                                          rights, sot_X86_Default_VMAttributes);
             if (merr) {
                 printf("[mmap] file-backed overlay · Page_Map failed at 0x%lx (err=%d)\n",
@@ -1741,8 +1741,8 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                     return -(int64_t)LX_ENOMEM;
                 }
             }
-            sot_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
-            (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_Word)pv, rights,
+            sot_cap_t fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_word_t)pv, rights,
                                     sot_X86_Default_VMAttributes);
         }
     } else {
@@ -1796,7 +1796,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
     size_t total_filled = 0;
     for (size_t i = 0; i < backed_pages; ++i) {
         uintptr_t pv = chosen_vaddr + i * 4096;
-        sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+        sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
         if (!frame) {
             printf("[mmap] file-backed · no frame at 0x%lx after alloc\n",
                    (unsigned long)pv);
@@ -1892,7 +1892,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
     if ((prot & LX_PROT_EXEC) && !(prot & LX_PROT_WRITE)) {
         for (size_t i = 0; i < pages; ++i) {
             uintptr_t pv = chosen_vaddr + i * 4096;
-            sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs,
+            sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs,
                                               (void *)pv);
             if (frame) {
                 (void)sot_X86_Frame_SetProtectionKey(frame, 1);
@@ -2345,13 +2345,13 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
         static const uint8_t zero_pg2[4096];
         for (size_t i = 0; i < pages; ++i) {
             uintptr_t pv = chosen_vaddr + i * 4096;
-            sot_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            sot_cap_t fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
             if (!fr) {   /* a gap inside the overlay (bss beyond the mapped span) */
                 printf("[lucas] sys_mmap: anon fixed-overlay gap at 0x%lx · -ENOMEM\n",
                        (unsigned long)pv);
                 return -(int64_t)LX_ENOMEM;
             }
-            (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_Word)pv, rights,
+            (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_word_t)pv, rights,
                                     sot_X86_Default_VMAttributes);
             (void)lucas_copy_to_client(st, pv, zero_pg2, 4096);   /* anon ≡ zero */
         }
@@ -2371,8 +2371,8 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                     return -(int64_t)LX_ENOMEM;
                 }
             }
-            sot_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
-            (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_Word)pv, rights,
+            sot_cap_t fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_word_t)pv, rights,
                                     sot_X86_Default_VMAttributes);
             /* N3 · anonymous MAP_FIXED ≡ zero-fill.  A FRESH vspace page is
              * already zero, but a page that PRE-EXISTED at this vaddr was seeded
@@ -2426,9 +2426,9 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     if (!(prot & LX_PROT_EXEC)) {
         for (size_t i = 0; i < pages; ++i) {
             uintptr_t pv = chosen_vaddr + i * 4096;
-            sot_CPtr fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            sot_cap_t fr = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
             if (!lucas_is_real_frame(fr)) continue;
-            (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_Word)pv, rights,
+            (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_word_t)pv, rights,
                                     sot_X86_Default_VMAttributes |
                                     sot_X86_ExecuteNever);
         }
@@ -2449,7 +2449,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * Solo para mapeos PROT_READ chicos, que es lo que usa
      * MMapTest.ReadOnlyDeath, para no tocar nada mas. */
     if (prot == LX_PROT_READ && pages == 1) {
-        sot_CPtr c = vspace_get_cap(&st->client_vspace_abs, (void *)chosen_vaddr);
+        sot_cap_t c = vspace_get_cap(&st->client_vspace_abs, (void *)chosen_vaddr);
         int ue = lucas_is_real_frame(c) ? sot_X86_Page_Unmap(c) : -1;
         printf("[diag-cap] va=0x%lx cap=0x%lx unmap_err=%d · si el acceso "
                "siguiente NO faulta, la cap no es la del mapeo\n",
@@ -2476,7 +2476,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     if ((prot & X) && !(prot & W)) {
         for (size_t i = 0; i < pages; ++i) {
             uintptr_t pv = chosen_vaddr + i * 4096;
-            sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs,
+            sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs,
                                               (void *)pv);
             if (frame) {
                 (void)sot_X86_Frame_SetProtectionKey(frame, 1);
@@ -2645,14 +2645,14 @@ int lucas_madvise_dontneed(lucas_state_t *st, uintptr_t addr, size_t len)
     if (st->vfork_parent_slot1 != 0) return -1;
     if ((end - start) >> 12 > LUCAS_MUNMAP_MAX_PAGES) return -1;
 
-    extern int sotbox_arena_recycle_frame(vka_t *vka, sot_CPtr frame_cap);
+    extern int sotbox_arena_recycle_frame(vka_t *vka, sot_cap_t frame_cap);
     extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                                     const void *src_buf, size_t size);
     static const uint8_t zero4k[4096];
     int freed = 0;
     for (uintptr_t va = start; va < end; va += 4096u) {
         if (lucas_va_in_lazy(st, va)) continue;      /* file-backed · not ours to drop */
-        sot_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
+        sot_cap_t cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
         if (!lucas_is_real_frame(cap)) continue;     /* absent, or a RESERVED marker */
         /* Zero while still mapped, so a frame that gets reused elsewhere before
          * this range is touched again carries no residue. */
@@ -2786,7 +2786,7 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * fork child's RO-shared frames alias the parent's, so zeroing + reusing one
      * would corrupt the parent.  Pages outside that window keep the historical no-op
      * (a benign leak reclaimed wholesale at teardown). */
-    extern int sotbox_arena_recycle_frame(vka_t *vka, sot_CPtr frame_cap);
+    extern int sotbox_arena_recycle_frame(vka_t *vka, sot_cap_t frame_cap);
     extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                                     const void *src_buf, size_t size);
     /* UNCONDITIONAL for ALL arenas — heavy AND regular ("light").  This reclaim is
@@ -2881,7 +2881,7 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
 
     if (!has_special) {
         for (uintptr_t va = start; va < end; va += 4096u) {
-            sot_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
+            sot_cap_t cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
             if (!lucas_is_real_frame(cap)) continue;         /* unmapped, or RESERVED */
             /* zero the frame WHILE still mapped here, so the reused frame is clean for
              * the next MAP_ANONYMOUS (POSIX zero-fill · musl calloc-via-mmap relies on
@@ -2926,7 +2926,7 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
              * An UNcommitted reservation page has no cap at all, so the check
              * below already skips it without needing an address test. */
             if (lucas_va_in_lazy(st, va)) continue;
-            sot_CPtr cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
+            sot_cap_t cap = vspace_get_cap(&st->client_vspace_abs, (void *)va);
             if (!lucas_is_real_frame(cap)) continue;
             (void)lucas_copy_to_client(st, va, zero4k, 4096);
             if (sotbox_arena_recycle_frame(st->vka, cap)) recycled++;

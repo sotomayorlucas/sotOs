@@ -26,7 +26,7 @@ int main(int argc, char *argv[])
         printf("[bench_throughput] no session cap · halting\n");
         while (1) sot_Yield();
     }
-    sot_CPtr session_ep = (sot_CPtr)strtoul(argv[1], NULL, 10);
+    sot_cap_t session_ep = (sot_cap_t)strtoul(argv[1], NULL, 10);
 
     bench_emit_header("throughput_singleclient",
                        "x86_64-pc99-debug;tx=begin+read+stage+commit",
@@ -84,7 +84,7 @@ int main(int argc, char *argv[])
 
     /* Isolation · signal orch on the done EP (argv[2]) · see micro_baseline. */
     if (argc >= 3) {
-        sot_CPtr done_ep = (sot_CPtr)strtoul(argv[2], NULL, 10);
+        sot_cap_t done_ep = (sot_cap_t)strtoul(argv[2], NULL, 10);
         if (done_ep) sot_Send(done_ep, sot_MessageInfo_new(0, 0, 0, 0));
     }
 

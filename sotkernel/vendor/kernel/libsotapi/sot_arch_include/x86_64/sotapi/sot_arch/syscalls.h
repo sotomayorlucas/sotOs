@@ -21,13 +21,13 @@
 #error Unknown method for kernel syscalls
 #endif
 
-LIBSOT_INLINE_FUNC void sot_Send(sot_CPtr dest, sot_MessageInfo_t msgInfo)
+LIBSOT_INLINE_FUNC void sot_Send(sot_cap_t dest, sot_MessageInfo_t msgInfo)
 {
     x64_sys_send(sot_SysSend, dest, msgInfo.words[0], sot_GetMR(0), sot_GetMR(1), sot_GetMR(2), sot_GetMR(3));
 }
 
-LIBSOT_INLINE_FUNC void sot_SendWithMRs(sot_CPtr dest, sot_MessageInfo_t msgInfo,
-                                          sot_Word *mr0, sot_Word *mr1, sot_Word *mr2, sot_Word *mr3)
+LIBSOT_INLINE_FUNC void sot_SendWithMRs(sot_cap_t dest, sot_MessageInfo_t msgInfo,
+                                          sot_word_t *mr0, sot_word_t *mr1, sot_word_t *mr2, sot_word_t *mr3)
 {
     x64_sys_send(sot_SysSend, dest, msgInfo.words[0],
                  (mr0 != sot_Null) ? *mr0 : 0,
@@ -37,13 +37,13 @@ LIBSOT_INLINE_FUNC void sot_SendWithMRs(sot_CPtr dest, sot_MessageInfo_t msgInfo
                 );
 }
 
-LIBSOT_INLINE_FUNC void sot_NBSend(sot_CPtr dest, sot_MessageInfo_t msgInfo)
+LIBSOT_INLINE_FUNC void sot_NBSend(sot_cap_t dest, sot_MessageInfo_t msgInfo)
 {
     x64_sys_send(sot_SysNBSend, dest, msgInfo.words[0], sot_GetMR(0), sot_GetMR(1), sot_GetMR(2), sot_GetMR(3));
 }
 
-LIBSOT_INLINE_FUNC void sot_NBSendWithMRs(sot_CPtr dest, sot_MessageInfo_t msgInfo,
-                                            sot_Word *mr0, sot_Word *mr1, sot_Word *mr2, sot_Word *mr3)
+LIBSOT_INLINE_FUNC void sot_NBSendWithMRs(sot_cap_t dest, sot_MessageInfo_t msgInfo,
+                                            sot_word_t *mr0, sot_word_t *mr1, sot_word_t *mr2, sot_word_t *mr3)
 {
     x64_sys_send(sot_SysNBSend, dest, msgInfo.words[0],
                  (mr0 != sot_Null) ? *mr0 : 0,
@@ -60,7 +60,7 @@ LIBSOT_INLINE_FUNC void sot_Reply(sot_MessageInfo_t msgInfo)
 }
 
 LIBSOT_INLINE_FUNC void sot_ReplyWithMRs(sot_MessageInfo_t msgInfo,
-                                           sot_Word *mr0, sot_Word *mr1, sot_Word *mr2, sot_Word *mr3)
+                                           sot_word_t *mr0, sot_word_t *mr1, sot_word_t *mr2, sot_word_t *mr3)
 {
     x64_sys_reply(sot_SysReply, msgInfo.words[0],
                   (mr0 != sot_Null) ? *mr0 : 0,
@@ -71,23 +71,23 @@ LIBSOT_INLINE_FUNC void sot_ReplyWithMRs(sot_MessageInfo_t msgInfo,
 }
 #endif
 
-LIBSOT_INLINE_FUNC void sot_Signal(sot_CPtr dest)
+LIBSOT_INLINE_FUNC void sot_Signal(sot_cap_t dest)
 {
     x64_sys_send_null(sot_SysSend, dest, sot_MessageInfo_new(0, 0, 0, 1).words[0]);
 }
 
 #ifdef CONFIG_KERNEL_MCS
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Recv(sot_CPtr src, sot_Word *sender, sot_CPtr reply)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Recv(sot_cap_t src, sot_word_t *sender, sot_cap_t reply)
 #else
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Recv(sot_CPtr src, sot_Word *sender)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Recv(sot_cap_t src, sot_word_t *sender)
 #endif
 {
     sot_MessageInfo_t info;
-    sot_Word badge;
-    sot_Word mr0;
-    sot_Word mr1;
-    sot_Word mr2;
-    sot_Word mr3;
+    sot_word_t badge;
+    sot_word_t mr0;
+    sot_word_t mr1;
+    sot_word_t mr2;
+    sot_word_t mr3;
 
     x64_sys_recv(sot_SysRecv, src, &badge, &info.words[0], &mr0, &mr1, &mr2, &mr3, LIBSOT_MCS_REPLY);
 
@@ -104,19 +104,19 @@ LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Recv(sot_CPtr src, sot_Word *sender)
 }
 
 #ifdef CONFIG_KERNEL_MCS
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_RecvWithMRs(sot_CPtr src, sot_Word *sender,
-                                                        sot_Word *mr0, sot_Word *mr1, sot_Word *mr2, sot_Word *mr3, sot_CPtr reply)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_RecvWithMRs(sot_cap_t src, sot_word_t *sender,
+                                                        sot_word_t *mr0, sot_word_t *mr1, sot_word_t *mr2, sot_word_t *mr3, sot_cap_t reply)
 #else
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_RecvWithMRs(sot_CPtr src, sot_Word *sender,
-                                                        sot_Word *mr0, sot_Word *mr1, sot_Word *mr2, sot_Word *mr3)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_RecvWithMRs(sot_cap_t src, sot_word_t *sender,
+                                                        sot_word_t *mr0, sot_word_t *mr1, sot_word_t *mr2, sot_word_t *mr3)
 #endif
 {
     sot_MessageInfo_t info;
-    sot_Word badge;
-    sot_Word msg0;
-    sot_Word msg1;
-    sot_Word msg2;
-    sot_Word msg3;
+    sot_word_t badge;
+    sot_word_t msg0;
+    sot_word_t msg1;
+    sot_word_t msg2;
+    sot_word_t msg3;
 
     x64_sys_recv(sot_SysRecv, src, &badge, &info.words[0], &msg0, &msg1, &msg2, &msg3, LIBSOT_MCS_REPLY);
 
@@ -141,17 +141,17 @@ LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_RecvWithMRs(sot_CPtr src, sot_Word *sen
 }
 
 #ifdef CONFIG_KERNEL_MCS
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBRecv(sot_CPtr src, sot_Word *sender, sot_CPtr reply)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBRecv(sot_cap_t src, sot_word_t *sender, sot_cap_t reply)
 #else
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBRecv(sot_CPtr src, sot_Word *sender)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBRecv(sot_cap_t src, sot_word_t *sender)
 #endif
 {
     sot_MessageInfo_t info;
-    sot_Word badge;
-    sot_Word mr0;
-    sot_Word mr1;
-    sot_Word mr2;
-    sot_Word mr3;
+    sot_word_t badge;
+    sot_word_t mr0;
+    sot_word_t mr1;
+    sot_word_t mr2;
+    sot_word_t mr3;
 
     x64_sys_recv(sot_SysNBRecv, src, &badge, &info.words[0], &mr0, &mr1, &mr2, &mr3, LIBSOT_MCS_REPLY);
 
@@ -168,14 +168,14 @@ LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBRecv(sot_CPtr src, sot_Word *sender)
 }
 
 #ifdef CONFIG_KERNEL_MCS
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Wait(sot_CPtr src, sot_Word *sender)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Wait(sot_cap_t src, sot_word_t *sender)
 {
     sot_MessageInfo_t info;
-    sot_Word badge;
-    sot_Word mr0;
-    sot_Word mr1;
-    sot_Word mr2;
-    sot_Word mr3;
+    sot_word_t badge;
+    sot_word_t mr0;
+    sot_word_t mr1;
+    sot_word_t mr2;
+    sot_word_t mr3;
 
     x64_sys_recv(sot_SysWait, src, &badge, &info.words[0], &mr0, &mr1, &mr2, &mr3, 0);
 
@@ -191,15 +191,15 @@ LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Wait(sot_CPtr src, sot_Word *sender)
     return info;
 }
 
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_WaitWithMRs(sot_CPtr src, sot_Word *sender,
-                                                        sot_Word *mr0, sot_Word *mr1, sot_Word *mr2, sot_Word *mr3)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_WaitWithMRs(sot_cap_t src, sot_word_t *sender,
+                                                        sot_word_t *mr0, sot_word_t *mr1, sot_word_t *mr2, sot_word_t *mr3)
 {
     sot_MessageInfo_t info;
-    sot_Word badge;
-    sot_Word msg0;
-    sot_Word msg1;
-    sot_Word msg2;
-    sot_Word msg3;
+    sot_word_t badge;
+    sot_word_t msg0;
+    sot_word_t msg1;
+    sot_word_t msg2;
+    sot_word_t msg3;
 
     x64_sys_recv(sot_SysWait, src, &badge, &info.words[0], &msg0, &msg1, &msg2, &msg3, 0);
 
@@ -223,14 +223,14 @@ LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_WaitWithMRs(sot_CPtr src, sot_Word *sen
     return info;
 }
 
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBWait(sot_CPtr src, sot_Word *sender)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBWait(sot_cap_t src, sot_word_t *sender)
 {
     sot_MessageInfo_t info;
-    sot_Word badge;
-    sot_Word mr0;
-    sot_Word mr1;
-    sot_Word mr2;
-    sot_Word mr3;
+    sot_word_t badge;
+    sot_word_t mr0;
+    sot_word_t mr1;
+    sot_word_t mr2;
+    sot_word_t mr3;
 
     x64_sys_recv(sot_SysNBWait, src, &badge, &info.words[0], &mr0, &mr1, &mr2, &mr3, 0);
 
@@ -247,14 +247,14 @@ LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBWait(sot_CPtr src, sot_Word *sender)
 }
 #endif
 
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Call(sot_CPtr dest, sot_MessageInfo_t msgInfo)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Call(sot_cap_t dest, sot_MessageInfo_t msgInfo)
 {
 
     sot_MessageInfo_t info;
-    sot_Word mr0 = sot_GetMR(0);
-    sot_Word mr1 = sot_GetMR(1);
-    sot_Word mr2 = sot_GetMR(2);
-    sot_Word mr3 = sot_GetMR(3);
+    sot_word_t mr0 = sot_GetMR(0);
+    sot_word_t mr1 = sot_GetMR(1);
+    sot_word_t mr2 = sot_GetMR(2);
+    sot_word_t mr3 = sot_GetMR(3);
 
     x64_sys_send_recv(sot_SysCall, dest, &dest, msgInfo.words[0], &info.words[0], &mr0, &mr1, &mr2, &mr3, 0);
 
@@ -266,14 +266,14 @@ LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_Call(sot_CPtr dest, sot_MessageInfo_t m
     return info;
 }
 
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_CallWithMRs(sot_CPtr dest, sot_MessageInfo_t msgInfo,
-                                                        sot_Word *mr0, sot_Word *mr1, sot_Word *mr2, sot_Word *mr3)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_CallWithMRs(sot_cap_t dest, sot_MessageInfo_t msgInfo,
+                                                        sot_word_t *mr0, sot_word_t *mr1, sot_word_t *mr2, sot_word_t *mr3)
 {
     sot_MessageInfo_t info;
-    sot_Word msg0 = 0;
-    sot_Word msg1 = 0;
-    sot_Word msg2 = 0;
-    sot_Word msg3 = 0;
+    sot_word_t msg0 = 0;
+    sot_word_t msg1 = 0;
+    sot_word_t msg2 = 0;
+    sot_word_t msg3 = 0;
 
     if (mr0 != sot_Null && sot_MessageInfo_get_length(msgInfo) > 0) {
         msg0 = *mr0;
@@ -307,18 +307,18 @@ LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_CallWithMRs(sot_CPtr dest, sot_MessageI
 }
 
 #ifdef CONFIG_KERNEL_MCS
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_ReplyRecv(sot_CPtr dest, sot_MessageInfo_t msgInfo, sot_Word *sender,
-                                                      sot_CPtr reply)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_ReplyRecv(sot_cap_t dest, sot_MessageInfo_t msgInfo, sot_word_t *sender,
+                                                      sot_cap_t reply)
 #else
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_ReplyRecv(sot_CPtr dest, sot_MessageInfo_t msgInfo, sot_Word *sender)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_ReplyRecv(sot_cap_t dest, sot_MessageInfo_t msgInfo, sot_word_t *sender)
 #endif
 {
     sot_MessageInfo_t info;
-    sot_Word badge;
-    sot_Word mr0 = sot_GetMR(0);
-    sot_Word mr1 = sot_GetMR(1);
-    sot_Word mr2 = sot_GetMR(2);
-    sot_Word mr3 = sot_GetMR(3);
+    sot_word_t badge;
+    sot_word_t mr0 = sot_GetMR(0);
+    sot_word_t mr1 = sot_GetMR(1);
+    sot_word_t mr2 = sot_GetMR(2);
+    sot_word_t mr3 = sot_GetMR(3);
 
     x64_sys_send_recv(sot_SysReplyRecv, dest, &badge, msgInfo.words[0], &info.words[0], &mr0, &mr1, &mr2, &mr3,
                       LIBSOT_MCS_REPLY);
@@ -336,21 +336,21 @@ LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_ReplyRecv(sot_CPtr dest, sot_MessageInf
 }
 
 #ifdef CONFIG_KERNEL_MCS
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_ReplyRecvWithMRs(sot_CPtr dest, sot_MessageInfo_t msgInfo,
-                                                             sot_Word *sender,
-                                                             sot_Word *mr0, sot_Word *mr1, sot_Word *mr2, sot_Word *mr3, sot_CPtr reply)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_ReplyRecvWithMRs(sot_cap_t dest, sot_MessageInfo_t msgInfo,
+                                                             sot_word_t *sender,
+                                                             sot_word_t *mr0, sot_word_t *mr1, sot_word_t *mr2, sot_word_t *mr3, sot_cap_t reply)
 #else
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_ReplyRecvWithMRs(sot_CPtr dest, sot_MessageInfo_t msgInfo,
-                                                             sot_Word *sender,
-                                                             sot_Word *mr0, sot_Word *mr1, sot_Word *mr2, sot_Word *mr3)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_ReplyRecvWithMRs(sot_cap_t dest, sot_MessageInfo_t msgInfo,
+                                                             sot_word_t *sender,
+                                                             sot_word_t *mr0, sot_word_t *mr1, sot_word_t *mr2, sot_word_t *mr3)
 #endif
 {
     sot_MessageInfo_t info;
-    sot_Word badge;
-    sot_Word msg0 = 0;
-    sot_Word msg1 = 0;
-    sot_Word msg2 = 0;
-    sot_Word msg3 = 0;
+    sot_word_t badge;
+    sot_word_t msg0 = 0;
+    sot_word_t msg1 = 0;
+    sot_word_t msg2 = 0;
+    sot_word_t msg3 = 0;
 
     if (mr0 != sot_Null && sot_MessageInfo_get_length(msgInfo) > 0) {
         msg0 = *mr0;
@@ -389,15 +389,15 @@ LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_ReplyRecvWithMRs(sot_CPtr dest, sot_Mes
 }
 
 #ifdef CONFIG_KERNEL_MCS
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBSendRecv(sot_CPtr dest, sot_MessageInfo_t msgInfo, sot_CPtr src,
-                                                       sot_Word *sender, sot_CPtr reply)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBSendRecv(sot_cap_t dest, sot_MessageInfo_t msgInfo, sot_cap_t src,
+                                                       sot_word_t *sender, sot_cap_t reply)
 {
     sot_MessageInfo_t info;
-    sot_Word badge;
-    sot_Word mr0 = sot_GetMR(0);
-    sot_Word mr1 = sot_GetMR(1);
-    sot_Word mr2 = sot_GetMR(2);
-    sot_Word mr3 = sot_GetMR(3);
+    sot_word_t badge;
+    sot_word_t mr0 = sot_GetMR(0);
+    sot_word_t mr1 = sot_GetMR(1);
+    sot_word_t mr2 = sot_GetMR(2);
+    sot_word_t mr3 = sot_GetMR(3);
 
     x64_sys_nbsend_recv(sot_SysNBSendRecv, dest, src, &badge, msgInfo.words[0], &info.words[0], &mr0, &mr1, &mr2, &mr3,
                         reply);
@@ -414,16 +414,16 @@ LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBSendRecv(sot_CPtr dest, sot_MessageIn
     return info;
 }
 
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBSendRecvWithMRs(sot_CPtr dest, sot_MessageInfo_t msgInfo, sot_CPtr src,
-                                                              sot_Word *sender,
-                                                              sot_Word *mr0, sot_Word *mr1, sot_Word *mr2, sot_Word *mr3, sot_CPtr reply)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBSendRecvWithMRs(sot_cap_t dest, sot_MessageInfo_t msgInfo, sot_cap_t src,
+                                                              sot_word_t *sender,
+                                                              sot_word_t *mr0, sot_word_t *mr1, sot_word_t *mr2, sot_word_t *mr3, sot_cap_t reply)
 {
     sot_MessageInfo_t info;
-    sot_Word badge;
-    sot_Word msg0 = 0;
-    sot_Word msg1 = 0;
-    sot_Word msg2 = 0;
-    sot_Word msg3 = 0;
+    sot_word_t badge;
+    sot_word_t msg0 = 0;
+    sot_word_t msg1 = 0;
+    sot_word_t msg2 = 0;
+    sot_word_t msg3 = 0;
 
     if (mr0 != sot_Null && sot_MessageInfo_get_length(msgInfo) > 0) {
         msg0 = *mr0;
@@ -461,15 +461,15 @@ LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBSendRecvWithMRs(sot_CPtr dest, sot_Me
     return info;
 }
 
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBSendWait(sot_CPtr dest, sot_MessageInfo_t msgInfo, sot_CPtr src,
-                                                       sot_Word *sender)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBSendWait(sot_cap_t dest, sot_MessageInfo_t msgInfo, sot_cap_t src,
+                                                       sot_word_t *sender)
 {
     sot_MessageInfo_t info;
-    sot_Word badge;
-    sot_Word mr0 = sot_GetMR(0);
-    sot_Word mr1 = sot_GetMR(1);
-    sot_Word mr2 = sot_GetMR(2);
-    sot_Word mr3 = sot_GetMR(3);
+    sot_word_t badge;
+    sot_word_t mr0 = sot_GetMR(0);
+    sot_word_t mr1 = sot_GetMR(1);
+    sot_word_t mr2 = sot_GetMR(2);
+    sot_word_t mr3 = sot_GetMR(3);
 
     /* NBSendWait sends to the supplied reply cap, not to a supplied
      * notification object. So the "dest" argument to x64_sys_nbsend_recv is 0.
@@ -491,16 +491,16 @@ LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBSendWait(sot_CPtr dest, sot_MessageIn
     return info;
 }
 
-LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBSendWaitWithMRs(sot_CPtr dest, sot_MessageInfo_t msgInfo, sot_CPtr src,
-                                                              sot_Word *sender,
-                                                              sot_Word *mr0, sot_Word *mr1, sot_Word *mr2, sot_Word *mr3)
+LIBSOT_INLINE_FUNC sot_MessageInfo_t sot_NBSendWaitWithMRs(sot_cap_t dest, sot_MessageInfo_t msgInfo, sot_cap_t src,
+                                                              sot_word_t *sender,
+                                                              sot_word_t *mr0, sot_word_t *mr1, sot_word_t *mr2, sot_word_t *mr3)
 {
     sot_MessageInfo_t info;
-    sot_Word badge;
-    sot_Word msg0 = 0;
-    sot_Word msg1 = 0;
-    sot_Word msg2 = 0;
-    sot_Word msg3 = 0;
+    sot_word_t badge;
+    sot_word_t msg0 = 0;
+    sot_word_t msg1 = 0;
+    sot_word_t msg2 = 0;
+    sot_word_t msg3 = 0;
 
     /* See handleSyscall, specifically `SysReplyRecv`.
      *
@@ -553,14 +553,14 @@ LIBSOT_INLINE_FUNC void sot_Yield(void)
 }
 
 #ifdef CONFIG_VTX
-LIBSOT_INLINE_FUNC sot_Word sot_VMEnter(sot_Word *sender)
+LIBSOT_INLINE_FUNC sot_word_t sot_VMEnter(sot_word_t *sender)
 {
-    sot_Word fault;
-    sot_Word badge;
-    sot_Word mr0 = sot_GetMR(0);
-    sot_Word mr1 = sot_GetMR(1);
-    sot_Word mr2 = sot_GetMR(2);
-    sot_Word mr3 = sot_GetMR(3);
+    sot_word_t fault;
+    sot_word_t badge;
+    sot_word_t mr0 = sot_GetMR(0);
+    sot_word_t mr1 = sot_GetMR(1);
+    sot_word_t mr2 = sot_GetMR(2);
+    sot_word_t mr3 = sot_GetMR(3);
 
     x64_sys_send_recv(sot_SysVMEnter, 0, &badge, 0, &fault, &mr0, &mr1, &mr2, &mr3, 0);
 
@@ -578,12 +578,12 @@ LIBSOT_INLINE_FUNC sot_Word sot_VMEnter(sot_Word *sender)
 #ifdef CONFIG_PRINTING
 LIBSOT_INLINE_FUNC void sot_DebugPutChar(char c)
 {
-    sot_Word unused0 = 0;
-    sot_Word unused1 = 0;
-    sot_Word unused2 = 0;
-    sot_Word unused3 = 0;
-    sot_Word unused4 = 0;
-    sot_Word unused5 = 0;
+    sot_word_t unused0 = 0;
+    sot_word_t unused1 = 0;
+    sot_word_t unused2 = 0;
+    sot_word_t unused3 = 0;
+    sot_word_t unused4 = 0;
+    sot_word_t unused5 = 0;
 
     x64_sys_send_recv(sot_SysDebugPutChar, c, &unused0, 0, &unused1, &unused2, &unused3, &unused4, &unused5, 0);
 }
@@ -598,12 +598,12 @@ LIBSOT_INLINE_FUNC void sot_DebugPutString(char *str)
 
 LIBSOT_INLINE_FUNC void sot_DebugDumpScheduler(void)
 {
-    sot_Word unused0 = 0;
-    sot_Word unused1 = 0;
-    sot_Word unused2 = 0;
-    sot_Word unused3 = 0;
-    sot_Word unused4 = 0;
-    sot_Word unused5 = 0;
+    sot_word_t unused0 = 0;
+    sot_word_t unused1 = 0;
+    sot_word_t unused2 = 0;
+    sot_word_t unused3 = 0;
+    sot_word_t unused4 = 0;
+    sot_word_t unused5 = 0;
 
     x64_sys_send_recv(sot_SysDebugDumpScheduler, 0, &unused0, 0, &unused1, &unused2, &unused3, &unused4, &unused5, 0);
 }
@@ -624,12 +624,12 @@ LIBSOT_INLINE_FUNC void sot_X86DangerousWRMSR(sot_Uint32 msr, sot_Uint64 value)
 }
 LIBSOT_INLINE_FUNC sot_Uint64 sot_X86DangerousRDMSR(sot_Uint32 msr)
 {
-    sot_Word unused0 = 0;
-    sot_Word unused1 = 0;
-    sot_Word unused2 = 0;
-    sot_Word unused3 = 0;
-    sot_Word unused4 = 0;
-    sot_Word val;
+    sot_word_t unused0 = 0;
+    sot_word_t unused1 = 0;
+    sot_word_t unused2 = 0;
+    sot_word_t unused3 = 0;
+    sot_word_t unused4 = 0;
+    sot_word_t val;
     x64_sys_recv(sot_SysX86DangerousRDMSR, msr, &unused0, &unused1, &val, &unused2, &unused3, &unused4, 0);
     return val;
 }
@@ -644,13 +644,13 @@ LIBSOT_INLINE_FUNC void sot_DebugSnapshot(void)
 #endif
 
 #ifdef CONFIG_DEBUG_BUILD
-LIBSOT_INLINE_FUNC sot_Uint32 sot_DebugCapIdentify(sot_CPtr cap)
+LIBSOT_INLINE_FUNC sot_Uint32 sot_DebugCapIdentify(sot_cap_t cap)
 {
-    sot_Word unused0 = 0;
-    sot_Word unused1 = 0;
-    sot_Word unused2 = 0;
-    sot_Word unused3 = 0;
-    sot_Word unused4 = 0;
+    sot_word_t unused0 = 0;
+    sot_word_t unused1 = 0;
+    sot_word_t unused2 = 0;
+    sot_word_t unused3 = 0;
+    sot_word_t unused4 = 0;
 
     x64_sys_send_recv(sot_SysDebugCapIdentify, cap, &cap, 0, &unused0, &unused1, &unused2, &unused3, &unused4, 0);
     return (sot_Uint32)cap;
@@ -659,31 +659,31 @@ LIBSOT_INLINE_FUNC sot_Uint32 sot_DebugCapIdentify(sot_CPtr cap)
 
 #ifdef CONFIG_DEBUG_BUILD
 char *strcpy(char *, const char *);
-LIBSOT_INLINE_FUNC void sot_DebugNameThread(sot_CPtr tcb, const char *name)
+LIBSOT_INLINE_FUNC void sot_DebugNameThread(sot_cap_t tcb, const char *name)
 {
 
     strcpy((char *)sot_GetIPCBuffer()->msg, name);
 
-    sot_Word unused0 = 0;
-    sot_Word unused1 = 0;
-    sot_Word unused2 = 0;
-    sot_Word unused3 = 0;
-    sot_Word unused4 = 0;
-    sot_Word unused5 = 0;
+    sot_word_t unused0 = 0;
+    sot_word_t unused1 = 0;
+    sot_word_t unused2 = 0;
+    sot_word_t unused3 = 0;
+    sot_word_t unused4 = 0;
+    sot_word_t unused5 = 0;
 
     x64_sys_send_recv(sot_SysDebugNameThread, tcb, &unused0, 0, &unused1, &unused2, &unused3, &unused4, &unused5, 0);
 }
 
 #if CONFIG_ENABLE_SMP_SUPPORT
-LIBSOT_INLINE_FUNC sot_Word sot_DebugGetThreadAffinity(sot_CPtr tcb)
+LIBSOT_INLINE_FUNC sot_word_t sot_DebugGetThreadAffinity(sot_cap_t tcb)
 {
-    sot_Word unused0 = 0;
-    sot_Word unused1 = 0;
-    sot_Word unused2 = 0;
-    sot_Word unused3 = 0;
-    sot_Word unused4 = 0;
+    sot_word_t unused0 = 0;
+    sot_word_t unused1 = 0;
+    sot_word_t unused2 = 0;
+    sot_word_t unused3 = 0;
+    sot_word_t unused4 = 0;
 
-    sot_Word affinity = 0;
+    sot_word_t affinity = 0;
 
     x64_sys_send_recv(sot_SysDebugGetThreadAffinity, tcb, &affinity, 0,
                       &unused0, &unused1, &unused2, &unused3, &unused4, 0);
@@ -695,52 +695,52 @@ LIBSOT_INLINE_FUNC sot_Word sot_DebugGetThreadAffinity(sot_CPtr tcb)
 #if defined(CONFIG_DANGEROUS_CODE_INJECTION)
 LIBSOT_INLINE_FUNC void sot_DebugRun(void (*userfn)(void *), void *userarg)
 {
-    x64_sys_send_null(sot_SysDebugRun, (sot_Word)userfn, (sot_Word)userarg);
+    x64_sys_send_null(sot_SysDebugRun, (sot_word_t)userfn, (sot_word_t)userarg);
     asm volatile("" ::: "memory");
 }
 #endif
 
 #if CONFIG_ENABLE_BENCHMARKS
-LIBSOT_INLINE_FUNC sot_Error sot_BenchmarkResetLog(void)
+LIBSOT_INLINE_FUNC sot_err_t sot_BenchmarkResetLog(void)
 {
-    sot_Word unused0 = 0;
-    sot_Word unused1 = 0;
-    sot_Word unused2 = 0;
-    sot_Word unused3 = 0;
-    sot_Word unused4 = 0;
+    sot_word_t unused0 = 0;
+    sot_word_t unused1 = 0;
+    sot_word_t unused2 = 0;
+    sot_word_t unused3 = 0;
+    sot_word_t unused4 = 0;
 
-    sot_Word ret;
+    sot_word_t ret;
 
     x64_sys_send_recv(sot_SysBenchmarkResetLog, 0, &ret, 0, &unused0, &unused1, &unused2, &unused3, &unused4, 0);
 
-    return (sot_Error)ret;
+    return (sot_err_t)ret;
 }
 
-LIBSOT_INLINE_FUNC sot_Word sot_BenchmarkFinalizeLog(void)
+LIBSOT_INLINE_FUNC sot_word_t sot_BenchmarkFinalizeLog(void)
 {
-    sot_Word unused0 = 0;
-    sot_Word unused1 = 0;
-    sot_Word unused2 = 0;
-    sot_Word unused3 = 0;
-    sot_Word unused4 = 0;
-    sot_Word index_ret;
+    sot_word_t unused0 = 0;
+    sot_word_t unused1 = 0;
+    sot_word_t unused2 = 0;
+    sot_word_t unused3 = 0;
+    sot_word_t unused4 = 0;
+    sot_word_t index_ret;
     x64_sys_send_recv(sot_SysBenchmarkFinalizeLog, 0, &index_ret, 0, &unused0, &unused1, &unused2, &unused3, &unused4, 0);
 
-    return (sot_Word)index_ret;
+    return (sot_word_t)index_ret;
 }
 
-LIBSOT_INLINE_FUNC sot_Error sot_BenchmarkSetLogBuffer(sot_Word frame_cptr)
+LIBSOT_INLINE_FUNC sot_err_t sot_BenchmarkSetLogBuffer(sot_word_t frame_cptr)
 {
-    sot_Word unused0 = 0;
-    sot_Word unused1 = 0;
-    sot_Word unused2 = 0;
-    sot_Word unused3 = 0;
-    sot_Word unused4 = 0;
+    sot_word_t unused0 = 0;
+    sot_word_t unused1 = 0;
+    sot_word_t unused2 = 0;
+    sot_word_t unused3 = 0;
+    sot_word_t unused4 = 0;
 
     x64_sys_send_recv(sot_SysBenchmarkSetLogBuffer, frame_cptr, &frame_cptr, 0, &unused0, &unused1, &unused2, &unused3,
                       &unused4, 0);
 
-    return (sot_Error) frame_cptr;
+    return (sot_err_t) frame_cptr;
 }
 
 LIBSOT_INLINE_FUNC void sot_BenchmarkNullSyscall(void)
@@ -756,27 +756,27 @@ LIBSOT_INLINE_FUNC void sot_BenchmarkFlushCaches(void)
 }
 
 #ifdef CONFIG_BENCHMARK_TRACK_UTILISATION
-LIBSOT_INLINE_FUNC void sot_BenchmarkGetThreadUtilisation(sot_Word tcb_cptr)
+LIBSOT_INLINE_FUNC void sot_BenchmarkGetThreadUtilisation(sot_word_t tcb_cptr)
 {
-    sot_Word unused0 = 0;
-    sot_Word unused1 = 0;
-    sot_Word unused2 = 0;
-    sot_Word unused3 = 0;
-    sot_Word unused4 = 0;
-    sot_Word unused5 = 0;
+    sot_word_t unused0 = 0;
+    sot_word_t unused1 = 0;
+    sot_word_t unused2 = 0;
+    sot_word_t unused3 = 0;
+    sot_word_t unused4 = 0;
+    sot_word_t unused5 = 0;
 
     x64_sys_send_recv(sot_SysBenchmarkGetThreadUtilisation, tcb_cptr, &unused0, 0, &unused1, &unused2, &unused3, &unused4,
                       &unused5, 0);
 }
 
-LIBSOT_INLINE_FUNC void sot_BenchmarkResetThreadUtilisation(sot_Word tcb_cptr)
+LIBSOT_INLINE_FUNC void sot_BenchmarkResetThreadUtilisation(sot_word_t tcb_cptr)
 {
-    sot_Word unused0 = 0;
-    sot_Word unused1 = 0;
-    sot_Word unused2 = 0;
-    sot_Word unused3 = 0;
-    sot_Word unused4 = 0;
-    sot_Word unused5 = 0;
+    sot_word_t unused0 = 0;
+    sot_word_t unused1 = 0;
+    sot_word_t unused2 = 0;
+    sot_word_t unused3 = 0;
+    sot_word_t unused4 = 0;
+    sot_word_t unused5 = 0;
 
     x64_sys_send_recv(sot_SysBenchmarkResetThreadUtilisation, tcb_cptr, &unused0, 0, &unused1, &unused2, &unused3,
                       &unused4, &unused5, 0);
@@ -785,12 +785,12 @@ LIBSOT_INLINE_FUNC void sot_BenchmarkResetThreadUtilisation(sot_Word tcb_cptr)
 #ifdef CONFIG_DEBUG_BUILD
 LIBSOT_INLINE_FUNC void sot_BenchmarkDumpAllThreadsUtilisation(void)
 {
-    sot_Word unused0 = 0;
-    sot_Word unused1 = 0;
-    sot_Word unused2 = 0;
-    sot_Word unused3 = 0;
-    sot_Word unused4 = 0;
-    sot_Word unused5 = 0;
+    sot_word_t unused0 = 0;
+    sot_word_t unused1 = 0;
+    sot_word_t unused2 = 0;
+    sot_word_t unused3 = 0;
+    sot_word_t unused4 = 0;
+    sot_word_t unused5 = 0;
 
     x64_sys_send_recv(sot_SysBenchmarkDumpAllThreadsUtilisation, 0, &unused0, 0, &unused1, &unused2, &unused3, &unused4,
                       &unused5, 0);
@@ -798,12 +798,12 @@ LIBSOT_INLINE_FUNC void sot_BenchmarkDumpAllThreadsUtilisation(void)
 
 LIBSOT_INLINE_FUNC void sot_BenchmarkResetAllThreadsUtilisation(void)
 {
-    sot_Word unused0 = 0;
-    sot_Word unused1 = 0;
-    sot_Word unused2 = 0;
-    sot_Word unused3 = 0;
-    sot_Word unused4 = 0;
-    sot_Word unused5 = 0;
+    sot_word_t unused0 = 0;
+    sot_word_t unused1 = 0;
+    sot_word_t unused2 = 0;
+    sot_word_t unused3 = 0;
+    sot_word_t unused4 = 0;
+    sot_word_t unused5 = 0;
 
     x64_sys_send_recv(sot_SysBenchmarkResetAllThreadsUtilisation, 0, &unused0, 0, &unused1, &unused2, &unused3, &unused4,
                       &unused5, 0);
@@ -814,7 +814,7 @@ LIBSOT_INLINE_FUNC void sot_BenchmarkResetAllThreadsUtilisation(void)
 #endif /* CONFIG_ENABLE_BENCHMARKS */
 
 #ifdef CONFIG_SET_TLS_BASE_SELF
-LIBSOT_INLINE_FUNC void sot_SetTLSBase(sot_Word tls_base)
+LIBSOT_INLINE_FUNC void sot_SetTLSBase(sot_word_t tls_base)
 {
     x64_sys_send_null(sot_SysSetTLSBase, tls_base, 0);
     asm volatile("" ::: "memory");

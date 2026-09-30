@@ -23,29 +23,29 @@ extern void _sot_start(void);
 void sotk_root_entry(const struct sot_bootinfo *kbi);
 
 static void
-copy_slot(sot_Word dst, sot_Word src)
+copy_slot(sot_word_t dst, sot_word_t src)
 {
     struct sot_cnode_op co = { SOT_CNODE_SELF, dst, SOT_CNODE_SELF, src, 15, SOT_KEEP_BADGE };
 
-    (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (sot_Word)&co, 0, 0, 0);
+    (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (sot_word_t)&co, 0, 0, 0);
 }
 
 static void
-drop_slot(sot_Word slot)
+drop_slot(sot_word_t slot)
 {
     struct sot_cnode_op co = { SOT_CNODE_SELF, slot, 0, 0, 0, 0 };
 
-    (void)sotk_obj4(SOT_OBJ_CNODE_DELETE, (sot_Word)&co, 0, 0, 0);
+    (void)sotk_obj4(SOT_OBJ_CNODE_DELETE, (sot_word_t)&co, 0, 0, 0);
 }
 
 static void
-dummy_slot(sot_Word dst)
+dummy_slot(sot_word_t dst)
 {
     (void)sotk_obj4(SOT_OBJ_DUMMY, dst, 0, 0, 0);
 }
 
 static unsigned
-ilog2(sot_Word v)
+ilog2(sot_word_t v)
 {
     unsigned n = 0;
 
@@ -61,10 +61,10 @@ sotk_root_entry(const struct sot_bootinfo *kbi)
 {
     sot_BootInfo *bi = (sot_BootInfo *)bi_pages;
     sot_BootInfoHeader *h = (sot_BootInfoHeader *)(bi_pages + 4096);
-    sot_Word tcb_arena_slot = kbi->root_slots - 1;		/* scratch (the last slot, outside `empty`): an arena for the root's own TCB object */
+    sot_word_t tcb_arena_slot = kbi->root_slots - 1;		/* scratch (the last slot, outside `empty`): an arena for the root's own TCB object */
 
     /* the IPC buffer and this space's policy: seL4 lets a space map writable+executable pages */
-    (void)sotk_obj4(SOT_OBJ_SET_IPCBUF, (sot_Word)&root_ipcbuf, 0, 0, 0);
+    (void)sotk_obj4(SOT_OBJ_SET_IPCBUF, (sot_word_t)&root_ipcbuf, 0, 0, 0);
     (void)sotk_obj4(SOT_OBJ_VS_ALLOW_WX, SOT_ROOT_VSPACE_SLOT, 1, 0, 0);
 
     /* the fixed slots */
@@ -80,10 +80,10 @@ sotk_root_entry(const struct sot_bootinfo *kbi)
     dummy_slot(sot_CapDomain);
     /* split the memory pool into untypeds the way seL4 hands out its own: a few small, the rest large */
     {
-        sot_Word total = kbi->pool_pages, small = total / 16, large = (total - NSMALL * small) / (NRAM - NSMALL);
+        sot_word_t total = kbi->pool_pages, small = total / 16, large = (total - NSMALL * small) / (NRAM - NSMALL);
 
         for (unsigned i = 0; i < NRAM; i++) {
-            sot_Word pages = i < NSMALL ? small : large;
+            sot_word_t pages = i < NSMALL ? small : large;
 
             (void)sotk_obj4(SOT_OBJ_UT_SPLIT, SOT_ROOT_UNTYPED_SLOT, pages, 16 + i, 0);
             bi->untypedList[i].paddr = kbi->pool_paddr;
@@ -93,7 +93,7 @@ sotk_root_entry(const struct sot_bootinfo *kbi)
     }
     copy_slot(16 + NRAM, SOT_ROOT_DEVMEM_SLOT);
     /* the kernel's slots are moved, not shared: a slot left behind would look free to seL4's allocators */
-    for (sot_Word sl = SOT_ROOT_IOPORT_SLOT; sl <= SOT_ROOT_VSPACE_SLOT; sl++) {
+    for (sot_word_t sl = SOT_ROOT_IOPORT_SLOT; sl <= SOT_ROOT_VSPACE_SLOT; sl++) {
         drop_slot(sl);
     }
     /* InitThreadTCB: a TCB object that names this very thread, in a small arena of its own */
@@ -122,7 +122,7 @@ sotk_root_entry(const struct sot_bootinfo *kbi)
     *(sot_Uint32 *)(h + 1) = (sot_Uint32)(kbi->tsc_hz / 1000000);
     h = (sot_BootInfoHeader *)((char *)h + h->len);
     h->id = SOT_BOOTINFO_HEADER_PADDING;
-    h->len = 4096 - (sot_Word)((char *)h - (bi_pages + 4096));
+    h->len = 4096 - (sot_word_t)((char *)h - (bi_pages + 4096));
 
     asm volatile("mov %0, %%rdi\n jmp _sot_start" : : "r"(bi) : "rdi");
     __builtin_unreachable();

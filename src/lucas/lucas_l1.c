@@ -52,9 +52,9 @@ int create_client_vspace(lucas_state_t *st) {
      * by isValidNativeRoot() before any page can be mapped into this vspace.
      * process.c skips this for x86_64 (it configures ASID via TCBSetSpace),
      * but we need it here because we map pages before creating a TCB. */
-    sot_CPtr asid_pool = simple_get_init_cap(st->simple,
+    sot_cap_t asid_pool = simple_get_init_cap(st->simple,
                                               sot_CapInitThreadASIDPool);
-    sot_Error asid_err = sot_X86_ASIDPool_Assign(asid_pool, st->client_vspace);
+    sot_err_t asid_err = sot_X86_ASIDPool_Assign(asid_pool, st->client_vspace);
     if (asid_err != sot_NoError) {
         printf("[lucas] sot_X86_ASIDPool_Assign failed (err=%d)\n", (int)asid_err);
         return (int)asid_err;

@@ -116,7 +116,7 @@ void sotutils_create_word_args(char strings[][WORD_STRING_SIZE], char *argv[], i
     va_start(args, argc);
 
     for (int i = 0; i < argc; i++) {
-        sot_Word arg = va_arg(args, sot_Word);
+        sot_word_t arg = va_arg(args, sot_word_t);
         argv[i] = strings[i];
         snprintf(argv[i], WORD_STRING_SIZE, "%"PRIuPTR"", arg);
 
@@ -125,8 +125,8 @@ void sotutils_create_word_args(char strings[][WORD_STRING_SIZE], char *argv[], i
     va_end(args);
 }
 
-sot_CPtr sotutils_mint_cap_to_process(sotutils_process_t *process, cspacepath_t src, sot_CapRights_t rights,
-                                        sot_Word data)
+sot_cap_t sotutils_mint_cap_to_process(sotutils_process_t *process, cspacepath_t src, sot_CapRights_t rights,
+                                        sot_word_t data)
 {
     cspacepath_t dest = { 0 };
     if (next_free_slot(process, &dest) == -1) {
@@ -144,7 +144,7 @@ sot_CPtr sotutils_mint_cap_to_process(sotutils_process_t *process, cspacepath_t 
     return dest.capPtr;
 }
 
-sot_CPtr sotutils_copy_path_to_process(sotutils_process_t *process, cspacepath_t src)
+sot_cap_t sotutils_copy_path_to_process(sotutils_process_t *process, cspacepath_t src)
 {
     cspacepath_t dest = { 0 };
     if (next_free_slot(process, &dest) == -1) {
@@ -163,14 +163,14 @@ sot_CPtr sotutils_copy_path_to_process(sotutils_process_t *process, cspacepath_t
 }
 
 /* copy a cap to a process, returning the cptr in the process' cspace */
-sot_CPtr sotutils_copy_cap_to_process(sotutils_process_t *process, vka_t *vka, sot_CPtr cap)
+sot_cap_t sotutils_copy_cap_to_process(sotutils_process_t *process, vka_t *vka, sot_cap_t cap)
 {
     cspacepath_t path;
     vka_cspace_make_path(vka, cap, &path);
     return sotutils_copy_path_to_process(process, path);
 }
 
-sot_CPtr sotutils_move_cap_to_process(sotutils_process_t *process, cspacepath_t src, vka_t *from_vka)
+sot_cap_t sotutils_move_cap_to_process(sotutils_process_t *process, cspacepath_t src, vka_t *from_vka)
 {
     cspacepath_t dest = { 0 };
     if (next_free_slot(process, &dest) == -1) {
@@ -204,7 +204,7 @@ int sotutils_stack_write(vspace_t *current_vspace, vspace_t *target_vspace,
         size_t towrite = MIN(PAGE_SIZE_4K - (current_dest % PAGE_SIZE_4K), remaining);
         assert(towrite != 0);
         /* Get the cap */
-        sot_CPtr frame = vspace_get_cap(target_vspace, (void *)PAGE_ALIGN_4K(current_dest));
+        sot_cap_t frame = vspace_get_cap(target_vspace, (void *)PAGE_ALIGN_4K(current_dest));
         if (!frame) {
             return -1;
         }
@@ -249,7 +249,7 @@ static int sotutils_stack_copy_args(vspace_t *current_vspace, vspace_t *target_v
 int sotutils_spawn_process(sotutils_process_t *process, vka_t *vka, vspace_t *vspace, int argc,
                             char *argv[], int resume)
 {
-    uintptr_t initial_stack_pointer = (uintptr_t)process->thread.stack_top - sizeof(sot_Word);
+    uintptr_t initial_stack_pointer = (uintptr_t)process->thread.stack_top - sizeof(sot_word_t);
     uintptr_t new_process_argv = 0;
     int error;
     /* write all the strings into the stack */
@@ -270,10 +270,10 @@ int sotutils_spawn_process(sotutils_process_t *process, vka_t *vka, vspace_t *vs
     /* move the stack pointer down to a place we can write to.
      * to be compatible with as many architectures as possible
      * we need to ensure double word alignment */
-    initial_stack_pointer = ALIGN_DOWN(initial_stack_pointer - sizeof(sot_Word), STACK_CALL_ALIGNMENT);
+    initial_stack_pointer = ALIGN_DOWN(initial_stack_pointer - sizeof(sot_word_t), STACK_CALL_ALIGNMENT);
 
     sot_UserContext context = {0};
-    size_t context_size = sizeof(sot_UserContext) / sizeof(sot_Word);
+    size_t context_size = sizeof(sot_UserContext) / sizeof(sot_word_t);
 
     error = sotutils_arch_init_context_with_args(process->entry_point, (void *)(uintptr_t)argc,
                                                   (void *) new_process_argv,
@@ -292,7 +292,7 @@ int sotutils_spawn_process(sotutils_process_t *process, vka_t *vka, vspace_t *vs
 int sotutils_spawn_process_v(sotutils_process_t *process, vka_t *vka, vspace_t *vspace, int argc,
                               char *argv[], int resume)
 {
-    uintptr_t initial_stack_pointer = (uintptr_t) process->thread.stack_top - sizeof(sot_Word);
+    uintptr_t initial_stack_pointer = (uintptr_t) process->thread.stack_top - sizeof(sot_word_t);
     int error;
 
     /* Copy the elf headers */
@@ -338,7 +338,7 @@ int sotutils_spawn_process_v(sotutils_process_t *process, vka_t *vka, vspace_t *
 
     /* we need to make sure the stack is aligned to a double word boundary after we push on everything else
      * below this point. First, work out how much we are going to push */
-    size_t to_push = 5 * sizeof(sot_Word) + /* constants */
+    size_t to_push = 5 * sizeof(sot_word_t) + /* constants */
                      sizeof(auxv[0]) * auxc + /* aux */
                      sizeof(dest_argv); /* args */
     uintptr_t hypothetical_stack_pointer = initial_stack_pointer - to_push;
@@ -383,7 +383,7 @@ int sotutils_spawn_process_v(sotutils_process_t *process, vka_t *vka, vspace_t *
     }
 
     ZF_LOGD("Starting process at %p, stack %p\n", process->entry_point, (void *) initial_stack_pointer);
-    assert(initial_stack_pointer % (2 * sizeof(sot_Word)) == 0);
+    assert(initial_stack_pointer % (2 * sizeof(sot_word_t)) == 0);
     error = sotutils_arch_init_context(process->entry_point, (void *) initial_stack_pointer, &context);
     if (error) {
         return error;
@@ -392,7 +392,7 @@ int sotutils_spawn_process_v(sotutils_process_t *process, vka_t *vka, vspace_t *
     process->thread.initial_stack_pointer = (void *) initial_stack_pointer;
 
     /* Write the registers */
-    return sot_TCB_WriteRegisters(process->thread.tcb.cptr, resume, 0, sizeof(context) / sizeof(sot_Word),
+    return sot_TCB_WriteRegisters(process->thread.tcb.cptr, resume, 0, sizeof(context) / sizeof(sot_word_t),
                                    &context);
 }
 
@@ -421,7 +421,7 @@ static int create_reservations(vspace_t *vspace, int num, sotutils_elf_region_t 
     return 0;
 }
 
-static sot_CPtr get_asid_pool(sot_CPtr asid_pool)
+static sot_cap_t get_asid_pool(sot_cap_t asid_pool)
 {
     if (asid_pool == 0) {
         ZF_LOGW("This method will fail if run in a thread that is not in the root server cspace\n");
@@ -431,7 +431,7 @@ static sot_CPtr get_asid_pool(sot_CPtr asid_pool)
     return asid_pool;
 }
 
-static sot_CPtr assign_asid_pool(sot_CPtr asid_pool, sot_CPtr pd)
+static sot_cap_t assign_asid_pool(sot_cap_t asid_pool, sot_cap_t pd)
 {
     int error = sot_ARCH_ASIDPool_Assign(get_asid_pool(asid_pool), pd);
     if (error) {
@@ -442,7 +442,7 @@ static sot_CPtr assign_asid_pool(sot_CPtr asid_pool, sot_CPtr pd)
 }
 
 static int create_cspace(vka_t *vka, int size_bits, sotutils_process_t *process,
-                         sot_Word cspace_root_data, sot_CPtr asid_pool)
+                         sot_word_t cspace_root_data, sot_cap_t asid_pool)
 {
     /* create a cspace */
     int error = vka_alloc_cnode_object(vka, size_bits, &process->cspace);
@@ -458,7 +458,7 @@ static int create_cspace(vka_t *vka, int size_bits, sotutils_process_t *process,
     /*  mint the cnode cap into the process cspace */
     cspacepath_t src;
     vka_cspace_make_path(vka, process->cspace.cptr, &src);
-    UNUSED sot_CPtr slot = sotutils_mint_cap_to_process(process, src, sot_AllRights, cspace_root_data);
+    UNUSED sot_cap_t slot = sotutils_mint_cap_to_process(process, src, sot_AllRights, cspace_root_data);
     assert(slot == SOTUTILS_CNODE_SLOT);
 
     /* copy fault endpoint cap into process cspace */
@@ -507,7 +507,7 @@ int sotutils_configure_process_custom(sotutils_process_t *process, vka_t *vka,
     sotutils_alloc_data_t *data = NULL;
     assert(process != NULL);
     memset(process, 0, sizeof(sotutils_process_t));
-    sot_Word cspace_root_data = api_make_guard_skip_word(sot_WordBits - config.one_level_cspace_size_bits);
+    sot_word_t cspace_root_data = api_make_guard_skip_word(sot_WordBits - config.one_level_cspace_size_bits);
 
     /* create a page directory */
     process->own_vspace = config.create_vspace;
@@ -646,7 +646,7 @@ int sotutils_configure_process_custom(sotutils_process_t *process, vka_t *vka,
     if (config.create_cspace) {
         cspacepath_t src;
         vka_cspace_make_path(vka, process->thread.tcb.cptr, &src);
-        UNUSED sot_CPtr slot = sotutils_copy_path_to_process(process, src);
+        UNUSED sot_cap_t slot = sotutils_copy_path_to_process(process, src);
         assert(slot == SOTUTILS_TCB_SLOT);
         process->dest_tcb_cptr = SOTUTILS_TCB_SLOT;
     } else {
@@ -655,7 +655,7 @@ int sotutils_configure_process_custom(sotutils_process_t *process, vka_t *vka,
 
     if (config.create_cspace) {
         if (config_set(CONFIG_KERNEL_MCS)) {
-            sot_CPtr UNUSED slot = sotutils_copy_cap_to_process(process, vka, process->thread.sched_context.cptr);
+            sot_cap_t UNUSED slot = sotutils_copy_cap_to_process(process, vka, process->thread.sched_context.cptr);
             assert(slot == SOTUTILS_SCHED_CONTEXT_SLOT);
             slot = sotutils_copy_cap_to_process(process, vka, process->thread.reply.cptr);
             assert(slot == SOTUTILS_REPLY_SLOT);
@@ -744,7 +744,7 @@ void sotutils_destroy_process(sotutils_process_t *process, vka_t *vka)
     }
 }
 
-sot_CPtr sotutils_process_init_cap(void *data, sot_CPtr cap)
+sot_cap_t sotutils_process_init_cap(void *data, sot_cap_t cap)
 {
     switch (cap) {
     case sot_CapInitThreadTCB:

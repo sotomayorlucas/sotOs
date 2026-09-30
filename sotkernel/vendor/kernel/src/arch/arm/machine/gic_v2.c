@@ -216,7 +216,7 @@ void ipi_send_target(irq_t irq, word_t cpuTargetList)
 /*
  * Set CPU target for the interrupt if it's not a PPI
  */
-void setIRQTarget(irq_t irq, sot_Word target)
+void setIRQTarget(irq_t irq, sot_word_t target)
 {
     uint8_t targetList = 1 << target;
     uint8_t *targets = (void *)(gic_dist->targets);

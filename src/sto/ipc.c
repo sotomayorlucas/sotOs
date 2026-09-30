@@ -9,24 +9,24 @@ static sto_registry_t g_registry;
 
 static void reply_status(int status) {
     sot_MessageInfo_t r = sot_MessageInfo_new(0, 0, 0, 1);
-    sot_SetMR(0, (sot_Word)status);
+    sot_SetMR(0, (sot_word_t)status);
     sot_Reply(r);
 }
 
-static void handle_begin(sot_Word badge) {
+static void handle_begin(sot_word_t badge) {
     sto_transaction_t *tx = sto_registry_begin(&g_registry, (uint64_t)badge);
     sot_MessageInfo_t r = sot_MessageInfo_new(0, 0, 0, 1);
     if (!tx) {
         sot_SetMR(0, 0);
     } else {
-        sot_SetMR(0, (sot_Word)tx->tx_id);
+        sot_SetMR(0, (sot_word_t)tx->tx_id);
     }
     sot_Reply(r);
 }
 
-static void handle_read(sot_Word badge) {
-    sot_Word tx_id  = sot_GetMR(0);
-    sot_Word obj_id = sot_GetMR(1);
+static void handle_read(sot_word_t badge) {
+    sot_word_t tx_id  = sot_GetMR(0);
+    sot_word_t obj_id = sot_GetMR(1);
 
     sto_transaction_t *tx = sto_registry_find(&g_registry,
                                               (uint64_t)tx_id,
@@ -38,9 +38,9 @@ static void handle_read(sot_Word badge) {
     reply_status(rc);
 }
 
-static void handle_stage(sot_Word badge) {
-    sot_Word tx_id  = sot_GetMR(0);
-    sot_Word obj_id = sot_GetMR(1);
+static void handle_stage(sot_word_t badge) {
+    sot_word_t tx_id  = sot_GetMR(0);
+    sot_word_t obj_id = sot_GetMR(1);
 
     sto_transaction_t *tx = sto_registry_find(&g_registry,
                                               (uint64_t)tx_id,
@@ -55,8 +55,8 @@ static void handle_stage(sot_Word badge) {
     reply_status(rc);
 }
 
-static void handle_commit(sot_Word badge) {
-    sot_Word tx_id = sot_GetMR(0);
+static void handle_commit(sot_word_t badge) {
+    sot_word_t tx_id = sot_GetMR(0);
 
     sto_transaction_t *tx = sto_registry_find(&g_registry,
                                               (uint64_t)tx_id,
@@ -74,8 +74,8 @@ static void handle_commit(sot_Word badge) {
     reply_status(rc);
 }
 
-static void handle_rollback(sot_Word badge) {
-    sot_Word tx_id = sot_GetMR(0);
+static void handle_rollback(sot_word_t badge) {
+    sot_word_t tx_id = sot_GetMR(0);
 
     sto_transaction_t *tx = sto_registry_find(&g_registry,
                                               (uint64_t)tx_id,
@@ -88,10 +88,10 @@ static void handle_rollback(sot_Word badge) {
 
 /* === cap_ext handlers (v3) === */
 
-static void handle_wrap(sot_Word badge) {
-    sot_Word tx_id  = sot_GetMR(STO_MR_WRAP_TX_ID);
-    sot_Word obj_id = sot_GetMR(STO_MR_WRAP_OBJ_ID);
-    sot_Word mode_w = sot_GetMR(STO_MR_WRAP_MODE);
+static void handle_wrap(sot_word_t badge) {
+    sot_word_t tx_id  = sot_GetMR(STO_MR_WRAP_TX_ID);
+    sot_word_t obj_id = sot_GetMR(STO_MR_WRAP_OBJ_ID);
+    sot_word_t mode_w = sot_GetMR(STO_MR_WRAP_MODE);
 
     sto_transaction_t *tx = sto_registry_find(&g_registry,
                                               (uint64_t)tx_id,
@@ -116,13 +116,13 @@ static void handle_wrap(sot_Word badge) {
      * argument to subsequent STO_OP_INVOKE calls over the session ep. */
     sot_MessageInfo_t r = sot_MessageInfo_new(0, 0, 0, 2);
     sot_SetMR(STO_MR_WRAP_OUT_STATUS, STO_OK);
-    sot_SetMR(STO_MR_WRAP_OUT_CAP_ID, (sot_Word)wid);
+    sot_SetMR(STO_MR_WRAP_OUT_CAP_ID, (sot_word_t)wid);
     sot_Reply(r);
 }
 
-static void handle_invoke(sot_Word badge) {
+static void handle_invoke(sot_word_t badge) {
     (void)badge;
-    sot_Word wid = sot_GetMR(STO_MR_INVOKE_CAP_ID);
+    sot_word_t wid = sot_GetMR(STO_MR_INVOKE_CAP_ID);
     (void)sot_GetMR(STO_MR_INVOKE_PAYLOAD);  /* not used in v1 */
 
     sto_wrapped_cap_t *wc = sto_registry_wrapped_find(&g_registry,
@@ -139,13 +139,13 @@ static void handle_invoke(sot_Word badge) {
     reply_status(STO_OK);
 }
 
-void sto_serve(sot_CPtr listen_ep)
+void sto_serve(sot_cap_t listen_ep)
 {
     sto_registry_init(&g_registry);
     printf("[sto] server v3 listening on EP cap=%lu · OCC + cap_ext\n",
            (unsigned long)listen_ep);
 
-    sot_Word badge;
+    sot_word_t badge;
     sot_MessageInfo_t info = sot_Recv(listen_ep, &badge);
 
     while (1) {

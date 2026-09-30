@@ -6,21 +6,21 @@
 #include "console.h"
 #include "sotnano.h"
 
-static sot_Word mrs[128];
+static sot_word_t mrs[128];
 static char file_data[SOTNANO_BUF_MAX];
 static size_t file_size, read_offset, write_offset;
 static unsigned reads, writes, truncates;
 static bool missing, fail_save;
 static const char *keys;
 
-sot_Word
+sot_word_t
 sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 128);
 	return mrs[i];
 }
 void
-sot_SetMR(int i, sot_Word v)
+sot_SetMR(int i, sot_word_t v)
 {
 	assert(i >= 0 && i < 128);
 	mrs[i] = v;
@@ -38,13 +38,13 @@ sotshell_console_getchar(void)
 }
 
 sot_MessageInfo_t
-sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
+sot_Call(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(ep == 41);
 	if (info.label == ORCH_OP_SOTFS_READ_AT) {
 		orch_sotfs_read_at_req_t req;
 		memcpy(&req, mrs, sizeof(req));
-		assert(info.length == sizeof(req) / sizeof(sot_Word));
+		assert(info.length == sizeof(req) / sizeof(sot_word_t));
 		assert(!strcmp(req.path, "/tmp/session-test"));
 		assert(req.offset == read_offset &&
 		    req.max == ORCH_SOTFS_READ_AT_CHUNK);
@@ -62,12 +62,12 @@ sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
 		}
 		memcpy(mrs, &reply, sizeof(reply));
 		return sot_MessageInfo_new(
-		    0, 0, 0, sizeof(reply) / sizeof(sot_Word));
+		    0, 0, 0, sizeof(reply) / sizeof(sot_word_t));
 	}
 	assert(info.label == ORCH_OP_SOTFS_WRITE_AT);
 	orch_sotfs_write_at_req_t req;
 	memcpy(&req, mrs, sizeof(req));
-	assert(info.length == sizeof(req) / sizeof(sot_Word));
+	assert(info.length == sizeof(req) / sizeof(sot_word_t));
 	assert(!strcmp(req.path, "/tmp/session-test"));
 	assert(req.len <= ORCH_SOTFS_WRITE_AT_CHUNK);
 	writes++;

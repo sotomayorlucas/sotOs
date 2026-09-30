@@ -60,7 +60,7 @@ setup_tls(void)
     }
     sotk_memcpy(tls_block + tp_off - memsz, __tdata_start, filesz);
     *(char **)tp = tp;							/* fs:0 points at itself (x86-64 TLS ABI) */
-    sotk_obj4(SOT_OBJ_SET_TLS, (sot_Word)tp, 0, 0, 0);
+    sotk_obj4(SOT_OBJ_SET_TLS, (sot_word_t)tp, 0, 0, 0);
 }
 
 void
@@ -68,20 +68,20 @@ sotk_start_c(const struct sot_bootinfo *bi)
 {
     (void)bi;
     setup_tls();
-    sotk_obj4(SOT_OBJ_SET_IPCBUF, (sot_Word)&main_ipcbuf, 0, 0, 0);
+    sotk_obj4(SOT_OBJ_SET_IPCBUF, (sot_word_t)&main_ipcbuf, 0, 0, 0);
     __sot_ipc_buffer = &main_ipcbuf;
     sotk_obj4(SOT_OBJ_VS_ALLOW_WX, SOT_ROOT_VSPACE_SLOT, 1, 0, 0);	/* seL4 lets a space map writable+executable pages */
     /* seL4's fixed slots for the initial thread, from the kernel's */
     {
         struct sot_cnode_op co = { SOT_CNODE_SELF, sot_CapInitThreadCNode, SOT_CNODE_SELF, SOT_ROOT_CNODE_SLOT, 15, SOT_KEEP_BADGE };
 
-        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (sot_Word)&co, 0, 0, 0);
+        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (sot_word_t)&co, 0, 0, 0);
         co = (struct sot_cnode_op){ SOT_CNODE_SELF, sot_CapInitThreadVSpace, SOT_CNODE_SELF, SOT_ROOT_VSPACE_SLOT, 15, SOT_KEEP_BADGE };
-        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (sot_Word)&co, 0, 0, 0);
+        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (sot_word_t)&co, 0, 0, 0);
         co = (struct sot_cnode_op){ SOT_CNODE_SELF, sot_CapIRQControl, SOT_CNODE_SELF, SOT_ROOT_IRQCTL_SLOT, 15, SOT_KEEP_BADGE };
-        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (sot_Word)&co, 0, 0, 0);
+        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (sot_word_t)&co, 0, 0, 0);
         co = (struct sot_cnode_op){ SOT_CNODE_SELF, sot_CapIOPortControl, SOT_CNODE_SELF, SOT_ROOT_IOPORT_SLOT, 15, SOT_KEEP_BADGE };
-        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (sot_Word)&co, 0, 0, 0);
+        (void)sotk_obj4(SOT_OBJ_CNODE_COPY, (sot_word_t)&co, 0, 0, 0);
     }
     {
         char *argv[] = { "root", 0 };

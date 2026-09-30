@@ -398,7 +398,7 @@ typedef struct dave_box {
      * el slot se REUSA cuando su hilo muere, y volver a mapear la misma
      * direccion falla con «range not available» — un error que suena a falta
      * de memoria y en realidad es «ya estaba». */
-    struct { uint64_t tid; sot_CPtr tcb; int teb_mapped;
+    struct { uint64_t tid; sot_cap_t tcb; int teb_mapped;
              /* La pila de ESTE hilo, tal como la ve el TEB: `stack_top` es el
               * tope (StackBase), `stack_limit` el fondo COMPROMETIDO (StackLimit,
               * que BAJA cuando la pila crece) y `dealloc` el fondo de la RESERVA.
@@ -419,7 +419,7 @@ typedef struct dave_box {
     struct {
         int       in_use;
         uint64_t  tid;
-        sot_CPtr tcb, reply_cap;
+        sot_cap_t tcb, reply_cap;
         int       n, wait_all, has_deadline;
         uint64_t  deadline;
         uint64_t  at_syscalls;  /* cuantas llevaba la caja al parkear */
@@ -438,7 +438,7 @@ typedef struct dave_box {
     uint32_t  ww_n;
     /* HITO 7 · la sonda de 32 bits · ver dave_compat32_probe. */
     int       is_pe32;      /* la imagen de ESTA caja es de 32 bits */
-    sot_CPtr c32_tcb;
+    sot_cap_t c32_tcb;
     uint64_t  c32_int3;
     uint64_t  c32_gate;     /* donde el hilo de 32 bits entra a la tabla Nt* */
     uint32_t  c32_con;      /* el handle de consola que le presta el cargador */
@@ -951,11 +951,11 @@ static uint32_t dave_ww_get(void *user, uint64_t *pages, uint32_t max, int reset
     if (reset) {
         for (uint32_t i = 0; i < b->ww_n; ++i) {
             uint64_t page = b->ww_dirty[i];
-            sot_CPtr fr = vspace_get_cap(b->map.client, (void *)(uintptr_t)page);
+            sot_cap_t fr = vspace_get_cap(b->map.client, (void *)(uintptr_t)page);
             if (fr != sot_CapNull) {
                 sot_CapRights_t r = sot_CapRights_new(0, 0, 1, 0); /* solo R */
                 (void)sot_X86_Page_Map(fr, b->map.client_vroot,
-                                        (sot_Word)page, r,
+                                        (sot_word_t)page, r,
                                         sot_X86_Default_VMAttributes |
                                         sot_X86_ExecuteNever);
             }
@@ -2042,7 +2042,7 @@ static void dave_compat32_probe(dave_box_t *b)
  * La regla —y su parte incomoda, los pseudo-handles— esta en frame.h.
  *
  * Devuelve 1 si la atendio. */
-static int dave_compat32_gate(dave_box_t *b, sot_CPtr tcb)
+static int dave_compat32_gate(dave_box_t *b, sot_cap_t tcb)
 {
     /* LA DIRECCION SALE DEL TCB, no del mensaje de fault.
      *
@@ -2056,7 +2056,7 @@ static int dave_compat32_gate(dave_box_t *b, sot_CPtr tcb)
     sot_UserContext r;
     if (!tcb ||
         sot_TCB_ReadRegisters(tcb, false, 0,
-                               sizeof(r) / sizeof(sot_Word), &r) != 0)
+                               sizeof(r) / sizeof(sot_word_t), &r) != 0)
         return 0;
     /* LA PUERTA ES `int 0x2E`, Y SE RECONOCE LEYENDO LOS DOS BYTES.
      *
@@ -2115,7 +2115,7 @@ static int dave_compat32_gate(dave_box_t *b, sot_CPtr tcb)
     r.rax = st;
     r.rip += 2;                 /* pasa el `CD 2E` · es un fault, no un trap */
     sot_TCB_WriteRegisters(tcb, false, 0,
-                            sizeof(r) / sizeof(sot_Word), &r);
+                            sizeof(r) / sizeof(sot_word_t), &r);
     b->c32_called = 1;
 
     /* EL VEREDICTO COMPLETO SE DA AQUI, y no en el aterrizaje del salto.
@@ -2323,7 +2323,7 @@ static void dave_park_wake(dave_box_t *b, int i, uint32_t status)
     lucas_state_t *st = b->st;
     sot_UserContext r;
     if (sot_TCB_ReadRegisters(b->park[i].tcb, false, 0, 18, &r) == 0) {
-        r.rax = (sot_Word)status;
+        r.rax = (sot_word_t)status;
         r.rip += 2;
         r.rcx = r.rip;
         r.r11 = r.rflags;
@@ -2446,14 +2446,14 @@ static void dave_park_poll(dave_box_t *b)
 
 /* Parkear al hilo que acaba de llamar · la caja guarda su reply cap y no le
  * contesta.  Devuelve 0 si pudo. */
-static int dave_park_record(dave_box_t *b, sot_CPtr tcb)
+static int dave_park_record(dave_box_t *b, sot_cap_t tcb)
 {
     lucas_state_t *st = b->st;
     int i = 0, n = (int)(sizeof(b->park)/sizeof(b->park[0]));
     for (; i < n; ++i) if (!b->park[i].in_use) break;
     if (i == n) { printf("[dave] sin sitio para parkear\n"); return -1; }
 
-    sot_CPtr cslot;
+    sot_cap_t cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) {
         printf("[dave] park · no hay cslot\n"); return -1;
     }
@@ -2537,7 +2537,7 @@ int dave_box_syscall(lucas_state_t *st, uint64_t rax, uint64_t r10,
     int parked_now = 0;
     if (b->ctx.park_req.active) {
         b->ctx.park_req.active = 0;
-        sot_CPtr tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+        sot_cap_t tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
         if (dave_park_record(b, tcb) == 0) parked_now = 1;
         else *out_rax = 0xC0000017u;  /* NO_MEMORY · y se dijo por que */
     }
@@ -2566,10 +2566,10 @@ static int dave_box_ww_fault(dave_box_t *b, uint64_t addr, uint64_t errcode)
         return 0;
 
     /* Se vuelve escribible · deja de fallar y la instruccion se reintenta. */
-    sot_CPtr fr = vspace_get_cap(b->map.client, (void *)(uintptr_t)page);
+    sot_cap_t fr = vspace_get_cap(b->map.client, (void *)(uintptr_t)page);
     if (fr != sot_CapNull) {
         sot_CapRights_t r = sot_CapRights_new(0, 0, 1, 1);   /* R + W */
-        (void)sot_X86_Page_Map(fr, b->map.client_vroot, (sot_Word)page, r,
+        (void)sot_X86_Page_Map(fr, b->map.client_vroot, (sot_word_t)page, r,
                                 sot_X86_Default_VMAttributes |
                                 sot_X86_ExecuteNever);
     }
@@ -2684,7 +2684,7 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
      * con su hilo principal.  Son dos casos del mismo hecho —«este hilo corre
      * en modo compatibilidad»— y el que los distingue es el TCB. */
     {
-        sot_CPtr ftcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+        sot_cap_t ftcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
         if (b->is_pe32) {
             if (dave_compat32_gate(b, ftcb)) return 1;
         } else if (b->c32_gate && b->c32_tcb) {
@@ -2702,7 +2702,7 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
         uint64_t rax = 0;
         if (b->c32_tcb &&
             sot_TCB_ReadRegisters(b->c32_tcb, false, 0,
-                                   sizeof(cr) / sizeof(sot_Word), &cr) == 0)
+                                   sizeof(cr) / sizeof(sot_word_t), &cr) == 0)
             rax = cr.rax;
         if (dave_compat32_verdict(b, addr, rax)) return 1;
     }
@@ -2733,10 +2733,10 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
     b->exc.n_veh = nveh > DAVE_VEH_MAX ? DAVE_VEH_MAX : nveh;
 
     /* El TCB QUE FAULTO · ver la nota en fault_loop.c. */
-    sot_CPtr tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
+    sot_cap_t tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     sot_UserContext r;
     if (sot_TCB_ReadRegisters(tcb, false, 0,
-                               sizeof(r) / sizeof(sot_Word), &r) != 0)
+                               sizeof(r) / sizeof(sot_word_t), &r) != 0)
         return 0;
 
     /* El CODIGO de excepcion.  Un VMFault es siempre ACCESS_VIOLATION; un
@@ -2794,7 +2794,7 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
     r.r12 = out.r12; r.r13 = out.r13; r.r14 = out.r14; r.r15 = out.r15;
     r.rip = out.rip; r.rflags = out.eflags;
     if (sot_TCB_WriteRegisters(tcb, false, 0,
-                                sizeof(r) / sizeof(sot_Word), &r) != 0)
+                                sizeof(r) / sizeof(sot_word_t), &r) != 0)
         return 0;
     printf("[dave] EXCEPCION 0x%x en 0x%llx · despachada a %u manejador(es)\n",
            code, (unsigned long long)addr, nveh);
@@ -2829,7 +2829,7 @@ int dave_box_take_continue(lucas_state_t *st, sot_UserContext *out)
         sot_UserContext r;
         if (sot_TCB_ReadRegisters(st->cur_fault_tcb ? st->cur_fault_tcb
                                                      : st->client_tcb, false, 0,
-                                   sizeof(r) / sizeof(sot_Word), &r) != 0)
+                                   sizeof(r) / sizeof(sot_word_t), &r) != 0)
             return 0;
         /* El hilo tiene que volver DESPUES del `syscall` que lo durmio, no
          * encima de el · si no, al volver del APC reentra en la espera. */

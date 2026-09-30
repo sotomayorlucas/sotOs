@@ -11,7 +11,7 @@
 #include <string.h>
 #include <utils/attribute.h>
 
-cspacepath_t _cspace_two_level_make_path(void *_cspace, sot_CPtr slot)
+cspacepath_t _cspace_two_level_make_path(void *_cspace, sot_cap_t slot)
 {
     cspacepath_t l1_path, l2_path;
     size_t l1slot, l2slot;
@@ -115,7 +115,7 @@ int cspace_two_level_create(allocman_t *alloc, cspace_two_level_t *cspace, struc
     }
     cspace->last_second_level = 0;
     for (i = config.start_existing_index; i < config.end_existing_index; i++) {
-        error = _cspace_single_level_alloc_at(alloc, &cspace->first_level, (sot_CPtr) i);
+        error = _cspace_single_level_alloc_at(alloc, &cspace->first_level, (sot_cap_t) i);
         if (error) {
             cspace_two_level_destroy(alloc, cspace);
             return error;
@@ -128,7 +128,7 @@ int cspace_two_level_create(allocman_t *alloc, cspace_two_level_t *cspace, struc
     }
     /* now fill in any slots that may already be allocated */
     for (i = config.start_existing_slot; i < config.end_existing_slot; i++) {
-        error = _cspace_two_level_alloc_at(alloc, cspace, (sot_CPtr) i);
+        error = _cspace_two_level_alloc_at(alloc, cspace, (sot_cap_t) i);
         if (error) {
             cspace_two_level_destroy(alloc, cspace);
             return error;
@@ -137,7 +137,7 @@ int cspace_two_level_create(allocman_t *alloc, cspace_two_level_t *cspace, struc
     return 0;
 }
 
-int _cspace_two_level_alloc_at(allocman_t *alloc, void *_cspace, sot_CPtr slot)
+int _cspace_two_level_alloc_at(allocman_t *alloc, void *_cspace, sot_cap_t slot)
 {
     cspace_two_level_t *cspace = (cspace_two_level_t *)_cspace;
     size_t l1slot;
@@ -157,7 +157,7 @@ int _cspace_two_level_alloc_at(allocman_t *alloc, void *_cspace, sot_CPtr slot)
         }
     }
     /* now try and allocate from the second level */
-    error = _cspace_single_level_alloc_at(alloc, &cspace->second_levels[l1slot]->second_level, (sot_CPtr) l2slot);
+    error = _cspace_single_level_alloc_at(alloc, &cspace->second_levels[l1slot]->second_level, (sot_cap_t) l2slot);
     if (error) {
         return error;
     }
@@ -230,7 +230,7 @@ void _cspace_two_level_free(struct allocman *alloc, void *_cspace, const cspacep
 {
     size_t l1slot;
     size_t l2slot;
-    sot_CPtr cptr = slot->capPtr;
+    sot_cap_t cptr = slot->capPtr;
     cspacepath_t path;
     cspace_two_level_t *cspace = (cspace_two_level_t *)_cspace;
     l1slot = cptr >> cspace->config.level_two_bits;

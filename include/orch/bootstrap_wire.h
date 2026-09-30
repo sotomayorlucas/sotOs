@@ -15,7 +15,7 @@
 #include <sotapi/sotapi.h>
 #include <orch/proto.h>
 
-#define ORCH_BS_WORDS      (sizeof(orch_bootstrap_info_t) / sizeof(sot_Word))
+#define ORCH_BS_WORDS      (sizeof(orch_bootstrap_info_t) / sizeof(sot_word_t))
 #define ORCH_BS_HEAD_WORDS ((size_t)sot_MsgMaxLength)
 #define ORCH_BS_TAIL_WORDS (ORCH_BS_WORDS > ORCH_BS_HEAD_WORDS                             ? ORCH_BS_WORDS - ORCH_BS_HEAD_WORDS : (size_t)0)
 

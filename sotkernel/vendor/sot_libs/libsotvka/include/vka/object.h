@@ -22,16 +22,16 @@
  */
 
 typedef struct vka_object {
-    sot_CPtr cptr;
-    sot_Word ut;
-    sot_Word type;
-    sot_Word size_bits;
+    sot_cap_t cptr;
+    sot_word_t ut;
+    sot_word_t type;
+    sot_word_t size_bits;
 } vka_object_t;
 
 /*
  * Generic object allocator used by functions below, can also be used directly
  */
-static inline int vka_alloc_object_at_maybe_dev(vka_t *vka, sot_Word type, sot_Word size_bits, uintptr_t paddr,
+static inline int vka_alloc_object_at_maybe_dev(vka_t *vka, sot_word_t type, sot_word_t size_bits, uintptr_t paddr,
                                                 bool can_use_dev, vka_object_t *result)
 {
     int error = -1;
@@ -80,20 +80,20 @@ error:
     return error;
 }
 
-static inline int vka_alloc_object_at(vka_t *vka, sot_Word type, sot_Word size_bits, uintptr_t paddr,
+static inline int vka_alloc_object_at(vka_t *vka, sot_word_t type, sot_word_t size_bits, uintptr_t paddr,
                                       vka_object_t *result)
 {
     return vka_alloc_object_at_maybe_dev(vka, type, size_bits, paddr, false, result);
 }
-static inline int vka_alloc_object(vka_t *vka, sot_Word type, sot_Word size_bits, vka_object_t *result)
+static inline int vka_alloc_object(vka_t *vka, sot_word_t type, sot_word_t size_bits, vka_object_t *result)
 {
     return vka_alloc_object_at(vka, type, size_bits, VKA_NO_PADDR, result);
 }
 
 /* convenient wrapper that throws away the vka_object_t and just returns the cptr -
  * note you cannot use this if you intend to free the object */
-static inline sot_CPtr vka_alloc_object_leaky(vka_t *vka, sot_Word type, sot_Word size_bits) WARN_UNUSED_RESULT;
-static inline sot_CPtr vka_alloc_object_leaky(vka_t *vka, sot_Word type, sot_Word size_bits)
+static inline sot_cap_t vka_alloc_object_leaky(vka_t *vka, sot_word_t type, sot_word_t size_bits) WARN_UNUSED_RESULT;
+static inline sot_cap_t vka_alloc_object_leaky(vka_t *vka, sot_word_t type, sot_word_t size_bits)
 {
     vka_object_t result = {.cptr = 0, .ut = 0, .type = 0, .size_bits = 0};
     return vka_alloc_object(vka, type, size_bits, &result) == -1 ? 0 : result.cptr;
@@ -236,7 +236,7 @@ static inline int vka_alloc_kernel_image(vka_t *vka, vka_object_t *result)
 #endif
 
 /* Implement a kobject interface */
-static inline int vka_alloc_kobject(vka_t *vka, kobject_t type, sot_Word size_bits,
+static inline int vka_alloc_kobject(vka_t *vka, kobject_t type, sot_word_t size_bits,
                                     vka_object_t *result)
 {
     return vka_alloc_object(vka, kobject_get_type(type, size_bits), size_bits, result);
@@ -245,8 +245,8 @@ static inline int vka_alloc_kobject(vka_t *vka, kobject_t type, sot_Word size_bi
 /* leaky versions of the object allocation functions - throws away the kobject_t */
 
 #define LEAKY(name) \
-    static inline sot_CPtr vka_alloc_##name##_leaky(vka_t *vka) WARN_UNUSED_RESULT; \
-    static inline sot_CPtr vka_alloc_##name##_leaky(vka_t *vka) \
+    static inline sot_cap_t vka_alloc_##name##_leaky(vka_t *vka) WARN_UNUSED_RESULT; \
+    static inline sot_cap_t vka_alloc_##name##_leaky(vka_t *vka) \
 {\
     vka_object_t object;\
     if (vka_alloc_##name(vka, &object) != 0) {\
@@ -263,15 +263,15 @@ LEAKY(page_table)
 LEAKY(sched_context)
 LEAKY(reply)
 
-static inline DEPRECATED("use vka_alloc_notification_leaky") sot_CPtr
+static inline DEPRECATED("use vka_alloc_notification_leaky") sot_cap_t
 vka_alloc_async_endpoint_leaky(vka_t *vka)
 {
     return vka_alloc_notification_leaky(vka);
 }
 
 #define LEAKY_SIZE_BITS(name) \
-    static inline sot_CPtr vka_alloc_##name##_leaky(vka_t *vka, uint32_t size_bits) WARN_UNUSED_RESULT; \
-    static inline sot_CPtr vka_alloc_##name##_leaky(vka_t *vka, uint32_t size_bits) \
+    static inline sot_cap_t vka_alloc_##name##_leaky(vka_t *vka, uint32_t size_bits) WARN_UNUSED_RESULT; \
+    static inline sot_cap_t vka_alloc_##name##_leaky(vka_t *vka, uint32_t size_bits) \
 {\
     vka_object_t object;\
     if (vka_alloc_##name(vka, size_bits, &object) != 0) {\
@@ -291,7 +291,7 @@ LEAKY_SIZE_BITS(cnode_object)
  * the given size.
  */
 static inline unsigned long
-vka_get_object_size(sot_Word objectType, sot_Word objectSize)
+vka_get_object_size(sot_word_t objectType, sot_word_t objectSize)
 {
     switch (objectType) {
     /* Generic objects. */

@@ -100,7 +100,7 @@ typedef enum {
 #ifndef __ASSEMBLER__
 /* The size of a scheduling context, including the minimum 2 refills, excluding
    any extra refills (= 10 words, 2 tick_t, 2 refills (= 2 tick_t each)) */
-#define sot_CoreSchedContextBytes (10 * sizeof(sot_Word) + (6 * 8))
+#define sot_CoreSchedContextBytes (10 * sizeof(sot_word_t) + (6 * 8))
 /* the size of a single extra refill */
 #define sot_RefillSizeBytes (2 * 8)
 SOT_COMPILE_ASSERT(MinSchedContextBits_min_1, sot_MinSchedContextBits > 1)
@@ -116,7 +116,7 @@ SOT_COMPILE_ASSERT(MinSchedContextBits_necessary,
  * @return the max number of extra refills that can be passed to sot_SchedControl_Configure for
  *         this scheduling context
  */
-static inline sot_Word sot_MaxExtraRefills(sot_Word size)
+static inline sot_word_t sot_MaxExtraRefills(sot_word_t size)
 {
     return (LIBSOT_BIT(size) -  sot_CoreSchedContextBytes) / sot_RefillSizeBytes;
 }

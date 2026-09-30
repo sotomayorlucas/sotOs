@@ -10,7 +10,7 @@
 #include <sotapi/types.h>
 
 #ifdef CONFIG_KERNEL_MCS
-#define MCS_PARAM_DECL(r)    register sot_Word reply_reg asm(r) = reply
+#define MCS_PARAM_DECL(r)    register sot_word_t reply_reg asm(r) = reply
 #define MCS_PARAM    , "r"(reply_reg)
 #else
 #define MCS_PARAM_DECL(r)
@@ -53,20 +53,20 @@
  *      any data (e.g. sot_Yield)
  */
 
-static inline void arm_sys_send(sot_Word sys, sot_Word dest, sot_Word info_arg, sot_Word mr0, sot_Word mr1,
-                                sot_Word mr2, sot_Word mr3)
+static inline void arm_sys_send(sot_word_t sys, sot_word_t dest, sot_word_t info_arg, sot_word_t mr0, sot_word_t mr1,
+                                sot_word_t mr2, sot_word_t mr3)
 {
-    register sot_Word destptr asm("r0") = dest;
-    register sot_Word info asm("r1") = info_arg;
+    register sot_word_t destptr asm("r0") = dest;
+    register sot_word_t info asm("r1") = info_arg;
 
     /* Load beginning of the message into registers. */
-    register sot_Word msg0 asm("r2") = mr0;
-    register sot_Word msg1 asm("r3") = mr1;
-    register sot_Word msg2 asm("r4") = mr2;
-    register sot_Word msg3 asm("r5") = mr3;
+    register sot_word_t msg0 asm("r2") = mr0;
+    register sot_word_t msg1 asm("r3") = mr1;
+    register sot_word_t msg2 asm("r4") = mr2;
+    register sot_word_t msg3 asm("r5") = mr3;
 
     /* Perform the system call. */
-    register sot_Word scno asm("r7") = sys;
+    register sot_word_t scno asm("r7") = sys;
     asm volatile(
         "swi #0"
         : "+r"(destptr), "+r"(msg0), "+r"(msg1), "+r"(msg2),
@@ -76,19 +76,19 @@ static inline void arm_sys_send(sot_Word sys, sot_Word dest, sot_Word info_arg, 
 }
 
 #ifndef CONFIG_KERNEL_MCS
-static inline void arm_sys_reply(sot_Word sys, sot_Word info_arg, sot_Word mr0, sot_Word mr1, sot_Word mr2,
-                                 sot_Word mr3)
+static inline void arm_sys_reply(sot_word_t sys, sot_word_t info_arg, sot_word_t mr0, sot_word_t mr1, sot_word_t mr2,
+                                 sot_word_t mr3)
 {
-    register sot_Word info asm("r1") = info_arg;
+    register sot_word_t info asm("r1") = info_arg;
 
     /* Load beginning of the message into registers. */
-    register sot_Word msg0 asm("r2") = mr0;
-    register sot_Word msg1 asm("r3") = mr1;
-    register sot_Word msg2 asm("r4") = mr2;
-    register sot_Word msg3 asm("r5") = mr3;
+    register sot_word_t msg0 asm("r2") = mr0;
+    register sot_word_t msg1 asm("r3") = mr1;
+    register sot_word_t msg2 asm("r4") = mr2;
+    register sot_word_t msg3 asm("r5") = mr3;
 
     /* Perform the system call. */
-    register sot_Word scno asm("r7") = sys;
+    register sot_word_t scno asm("r7") = sys;
     asm volatile(
         "swi #0"
         : "+r"(msg0), "+r"(msg1), "+r"(msg2), "+r"(msg3),
@@ -98,13 +98,13 @@ static inline void arm_sys_reply(sot_Word sys, sot_Word info_arg, sot_Word mr0, 
 }
 #endif
 
-static inline void arm_sys_send_null(sot_Word sys, sot_Word src, sot_Word info_arg)
+static inline void arm_sys_send_null(sot_word_t sys, sot_word_t src, sot_word_t info_arg)
 {
-    register sot_Word destptr asm("r0") = src;
-    register sot_Word info asm("r1") = info_arg;
+    register sot_word_t destptr asm("r0") = src;
+    register sot_word_t info asm("r1") = info_arg;
 
     /* Perform the system call. */
-    register sot_Word scno asm("r7") = sys;
+    register sot_word_t scno asm("r7") = sys;
     asm volatile(
         "swi #0"
         : "+r"(destptr), "+r"(info)
@@ -112,22 +112,22 @@ static inline void arm_sys_send_null(sot_Word sys, sot_Word src, sot_Word info_a
     );
 }
 
-static inline void arm_sys_recv(sot_Word sys, sot_Word src, sot_Word *out_badge, sot_Word *out_info,
-                                sot_Word *out_mr0, sot_Word *out_mr1, sot_Word *out_mr2, sot_Word *out_mr3, LIBSOT_UNUSED sot_Word reply)
+static inline void arm_sys_recv(sot_word_t sys, sot_word_t src, sot_word_t *out_badge, sot_word_t *out_info,
+                                sot_word_t *out_mr0, sot_word_t *out_mr1, sot_word_t *out_mr2, sot_word_t *out_mr3, LIBSOT_UNUSED sot_word_t reply)
 {
-    register sot_Word src_and_badge asm("r0") = src;
-    register sot_Word info asm("r1");
+    register sot_word_t src_and_badge asm("r0") = src;
+    register sot_word_t info asm("r1");
 
     /* Incoming message registers. */
-    register sot_Word msg0 asm("r2");
-    register sot_Word msg1 asm("r3");
-    register sot_Word msg2 asm("r4");
-    register sot_Word msg3 asm("r5");
+    register sot_word_t msg0 asm("r2");
+    register sot_word_t msg1 asm("r3");
+    register sot_word_t msg2 asm("r4");
+    register sot_word_t msg3 asm("r5");
 
     MCS_PARAM_DECL("r6");
 
     /* Perform the system call. */
-    register sot_Word scno asm("r7") = sys;
+    register sot_word_t scno asm("r7") = sys;
     asm volatile(
         "swi #0"
         : "=r"(msg0), "=r"(msg1), "=r"(msg2), "=r"(msg3),
@@ -143,22 +143,22 @@ static inline void arm_sys_recv(sot_Word sys, sot_Word src, sot_Word *out_badge,
     *out_mr3 = msg3;
 }
 
-static inline void arm_sys_send_recv(sot_Word sys, sot_Word dest, sot_Word *out_badge, sot_Word info_arg,
-                                     sot_Word *out_info, sot_Word *in_out_mr0, sot_Word *in_out_mr1, sot_Word *in_out_mr2, sot_Word *in_out_mr3,
-                                     LIBSOT_UNUSED sot_Word reply)
+static inline void arm_sys_send_recv(sot_word_t sys, sot_word_t dest, sot_word_t *out_badge, sot_word_t info_arg,
+                                     sot_word_t *out_info, sot_word_t *in_out_mr0, sot_word_t *in_out_mr1, sot_word_t *in_out_mr2, sot_word_t *in_out_mr3,
+                                     LIBSOT_UNUSED sot_word_t reply)
 {
-    register sot_Word destptr asm("r0") = dest;
-    register sot_Word info asm("r1") = info_arg;
+    register sot_word_t destptr asm("r0") = dest;
+    register sot_word_t info asm("r1") = info_arg;
 
     /* Load beginning of the message into registers. */
-    register sot_Word msg0 asm("r2") = *in_out_mr0;
-    register sot_Word msg1 asm("r3") = *in_out_mr1;
-    register sot_Word msg2 asm("r4") = *in_out_mr2;
-    register sot_Word msg3 asm("r5") = *in_out_mr3;
+    register sot_word_t msg0 asm("r2") = *in_out_mr0;
+    register sot_word_t msg1 asm("r3") = *in_out_mr1;
+    register sot_word_t msg2 asm("r4") = *in_out_mr2;
+    register sot_word_t msg3 asm("r5") = *in_out_mr3;
 
     /* Perform the system call. */
     MCS_PARAM_DECL("r6");
-    register sot_Word scno asm("r7") = sys;
+    register sot_word_t scno asm("r7") = sys;
     asm volatile(
         "swi #0"
         : "+r"(msg0), "+r"(msg1), "+r"(msg2), "+r"(msg3),
@@ -175,25 +175,25 @@ static inline void arm_sys_send_recv(sot_Word sys, sot_Word dest, sot_Word *out_
 }
 
 #ifdef CONFIG_KERNEL_MCS
-static inline void arm_sys_nbsend_recv(sot_Word sys, sot_Word dest, sot_Word src, sot_Word *out_badge,
-                                       sot_Word info_arg,
-                                       sot_Word *out_info, sot_Word *in_out_mr0, sot_Word *in_out_mr1, sot_Word *in_out_mr2,
-                                       sot_Word *in_out_mr3, sot_Word reply)
+static inline void arm_sys_nbsend_recv(sot_word_t sys, sot_word_t dest, sot_word_t src, sot_word_t *out_badge,
+                                       sot_word_t info_arg,
+                                       sot_word_t *out_info, sot_word_t *in_out_mr0, sot_word_t *in_out_mr1, sot_word_t *in_out_mr2,
+                                       sot_word_t *in_out_mr3, sot_word_t reply)
 {
-    register sot_Word src_and_badge asm("r0") = src;
-    register sot_Word info asm("r1") = info_arg;
+    register sot_word_t src_and_badge asm("r0") = src;
+    register sot_word_t info asm("r1") = info_arg;
 
     /* Load the beginning of the message info registers */
-    register sot_Word msg0 asm("r2") = *in_out_mr0;
-    register sot_Word msg1 asm("r3") = *in_out_mr1;
-    register sot_Word msg2 asm("r4") = *in_out_mr2;
-    register sot_Word msg3 asm("r5") = *in_out_mr3;
+    register sot_word_t msg0 asm("r2") = *in_out_mr0;
+    register sot_word_t msg1 asm("r3") = *in_out_mr1;
+    register sot_word_t msg2 asm("r4") = *in_out_mr2;
+    register sot_word_t msg3 asm("r5") = *in_out_mr3;
 
-    register sot_Word reply_reg asm("r6") = reply;
-    register sot_Word dest_reg asm("r8") = dest;
+    register sot_word_t reply_reg asm("r6") = reply;
+    register sot_word_t dest_reg asm("r8") = dest;
 
     /* Perform the system call. */
-    register sot_Word scno asm("r7") = sys;
+    register sot_word_t scno asm("r7") = sys;
     asm volatile(
         "swi #0"
         : "+r"(msg0), "+r"(msg1), "+r"(msg2), "+r"(msg3),
@@ -211,9 +211,9 @@ static inline void arm_sys_nbsend_recv(sot_Word sys, sot_Word dest, sot_Word src
 }
 #endif
 
-static inline void arm_sys_null(sot_Word sys)
+static inline void arm_sys_null(sot_word_t sys)
 {
-    register sot_Word scno asm("r7") = sys;
+    register sot_word_t scno asm("r7") = sys;
     asm volatile(
         "swi #0"
         : /* no outputs */

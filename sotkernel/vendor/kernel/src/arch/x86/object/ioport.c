@@ -257,7 +257,7 @@ exception_t decodeX86PortInvocation(
         }
         /* Get the port the user is trying to write to. */
         uint16_t port = getSyscallArg(0, buffer) & 0xffff;
-        sot_Word raw_data = getSyscallArg(1, buffer);
+        sot_word_t raw_data = getSyscallArg(1, buffer);
         /* We construct the value for data from raw_data based on the actual size of the port
            operation. This ensures that there is no 'random' user data left over in the value
            passed to invokeX86PortOut. Whilst invokeX86PortOut will ignore any extra data and

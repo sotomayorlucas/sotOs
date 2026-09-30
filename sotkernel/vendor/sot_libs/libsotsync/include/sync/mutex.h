@@ -16,7 +16,7 @@ typedef sync_bin_sem_t sync_mutex_t;
  * @param sem           A mutex object to be initialised.
  * @param notification  A notification object to use for the lock.
  * @return              0 on success, an error code on failure. */
-static inline int sync_mutex_init(sync_mutex_t *mutex, sot_CPtr notification) {
+static inline int sync_mutex_init(sync_mutex_t *mutex, sot_cap_t notification) {
     return sync_bin_sem_init(mutex, notification, 1);
 }
 

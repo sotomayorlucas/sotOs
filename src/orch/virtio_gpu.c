@@ -113,7 +113,7 @@ static int gpu_cmd(uint32_t req_len, uint32_t resp_len)
 static uint8_t  *g_fb;
 static int       g_fb_w, g_fb_h, g_fb_stride;
 static uintptr_t g_fb_pa[GPU_MAX_FB_PAGES];
-static sot_CPtr g_fb_caps[GPU_MAX_FB_PAGES];   /* v2.6 · frame caps, to map the scanout into the compositor */
+static sot_cap_t g_fb_caps[GPU_MAX_FB_PAGES];   /* v2.6 · frame caps, to map the scanout into the compositor */
 static int       g_fb_pages;
 
 int gpu_init(void)
@@ -336,7 +336,7 @@ uint8_t *gpu_fb(int *w, int *h, int *stride)
  * virtio_mouse.c draws the cursor into this same buffer and console_fb.c renders
  * into it, so the scanout has two writers and no arbitration, one of them the
  * untrusted side. That is a separate defect (see known-gaps §5f). */
-uintptr_t gpu_send_to_compositor(sot_CPtr wl_ep, int *w, int *h, int *stride)
+uintptr_t gpu_send_to_compositor(sot_cap_t wl_ep, int *w, int *h, int *stride)
 {
     if (!g_fb || wl_ep == 0) return 0;
     if (g_fb_pages > WL_SCANOUT_SLOTS) {
@@ -351,12 +351,12 @@ uintptr_t gpu_send_to_compositor(sot_CPtr wl_ep, int *w, int *h, int *stride)
         if (vka_cspace_alloc_path(vka, &dst)) { printf("[gpu] send cspace_alloc fail @%d\n", i); return 0; }
         if (vka_cnode_copy(&dst, &src, sot_AllRights)) { printf("[gpu] send cnode_copy fail @%d\n", i); return 0; }
         sot_SetMR(0, WL_CTL_SCANOUT);
-        sot_SetMR(1, (sot_Word)i);
-        sot_SetMR(2, (sot_Word)g_fb_pages);
+        sot_SetMR(1, (sot_word_t)i);
+        sot_SetMR(2, (sot_word_t)g_fb_pages);
         sot_SetCap(0, dst.capPtr);
         sot_MessageInfo_t r = sot_Call(wl_ep, sot_MessageInfo_new(0, 0, 1, 3));
-        sot_Word st  = sot_MessageInfo_get_label(r);
-        sot_Word rw  = sot_MessageInfo_get_length(r);
+        sot_word_t st  = sot_MessageInfo_get_label(r);
+        sot_word_t rw  = sot_MessageInfo_get_length(r);
         uintptr_t got = rw >= 1 ? (uintptr_t)sot_GetMR(0) : 0;
         uintptr_t want = WL_SCANOUT_VA + (uintptr_t)i * 0x1000;
         /* Checked, not trusted · see the same guard in orch/shm_pool.c. */

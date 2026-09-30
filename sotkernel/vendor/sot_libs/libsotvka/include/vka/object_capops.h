@@ -19,7 +19,7 @@
  *
  */
 static inline int
-vka_mint_object_inter_cspace(vka_t *src_vka, vka_object_t *object, vka_t *dest_vka,  cspacepath_t *result, sot_CapRights_t rights, sot_Word badge)
+vka_mint_object_inter_cspace(vka_t *src_vka, vka_object_t *object, vka_t *dest_vka,  cspacepath_t *result, sot_CapRights_t rights, sot_word_t badge)
 {
     int error = vka_cspace_alloc_path(dest_vka, result);
     if (error != sot_NoError) {
@@ -42,7 +42,7 @@ vka_mint_object_inter_cspace(vka_t *src_vka, vka_object_t *object, vka_t *dest_v
  */
 static inline int
 vka_mint_object(vka_t *vka, vka_object_t *object, cspacepath_t *result,
-                sot_CapRights_t rights, sot_Word badge)
+                sot_CapRights_t rights, sot_word_t badge)
 {
     return vka_mint_object_inter_cspace(vka, object, vka, result, rights, badge);
 }

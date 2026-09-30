@@ -234,7 +234,7 @@ int64_t lucas_signals_sigaltstack(lucas_state_t *st,
  * haria que el SIG_SETMASK del handler se perdiera al volver. */
 uint64_t *lucas_thread_sigmask(lucas_state_t *st)
 {
-    sot_CPtr t = st->cur_fault_tcb;
+    sot_cap_t t = st->cur_fault_tcb;
     if (t) {
         for (int i = 0; i < LUCAS_MAX_THREADS; ++i) {
             if (st->thread_list[i].tcb != t) continue;

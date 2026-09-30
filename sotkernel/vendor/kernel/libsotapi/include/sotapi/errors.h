@@ -24,4 +24,4 @@ typedef enum {
      * enum.
      */
     sot_NumErrors
-} sot_Error;
+} sot_err_t;

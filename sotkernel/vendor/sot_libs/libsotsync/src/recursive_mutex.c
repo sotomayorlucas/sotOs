@@ -20,7 +20,7 @@ static void *thread_id(void)
     return (void *)sot_GetIPCBuffer();
 }
 
-int sync_recursive_mutex_init(sync_recursive_mutex_t *mutex, sot_CPtr notification)
+int sync_recursive_mutex_init(sync_recursive_mutex_t *mutex, sot_cap_t notification)
 {
     if (mutex == NULL) {
         ZF_LOGE("Mutex passed to sync_recursive_mutex_init is NULL");

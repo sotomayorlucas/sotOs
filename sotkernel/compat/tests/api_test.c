@@ -18,15 +18,15 @@ say(const char *s)
     while (s[n]) {
         n++;
     }
-    register sot_Word rax asm("rax") = 1;
-    register sot_Word rdi asm("rdi") = (sot_Word)s;
-    register sot_Word rsi asm("rsi") = n;
+    register sot_word_t rax asm("rax") = 1;
+    register sot_word_t rdi asm("rdi") = (sot_word_t)s;
+    register sot_word_t rsi asm("rsi") = n;
 
     asm volatile("syscall" : "+r"(rax) : "r"(rdi), "r"(rsi) : "%rcx", "%r11", "%rdx", "memory");
 }
 
 static void
-hex(sot_Word v)
+hex(sot_word_t v)
 {
     char b[19] = "0x";
     int n = 2;
@@ -38,10 +38,10 @@ hex(sot_Word v)
     say(b);
 }
 
-#define CHECK(what, got, want) check(what, (sot_Word)(got), (sot_Word)(want))
+#define CHECK(what, got, want) check(what, (sot_word_t)(got), (sot_word_t)(want))
 
 static void
-check(const char *what, sot_Word got, sot_Word want)
+check(const char *what, sot_word_t got, sot_word_t want)
 {
     checks++;
     if (got != want) {
@@ -64,17 +64,17 @@ check(const char *what, sot_Word got, sot_Word want)
 static char child_stack[8192] __attribute__((aligned(16)));
 static char child_tls[4096] __attribute__((aligned(64)));
 static sot_IPCBuffer child_ipcbuf __attribute__((aligned(4096)));
-static volatile sot_Word nb_mode;
-static volatile sot_Word child_saw_label, child_saw_len, child_saw_mr3, child_saw_mr4, child_saw_mr5, child_badge, child_slot40;
+static volatile sot_word_t nb_mode;
+static volatile sot_word_t child_saw_label, child_saw_len, child_saw_mr3, child_saw_mr4, child_saw_mr5, child_badge, child_slot40;
 
 #define EP 21
 #define EP_BADGED 22
 #define TCB 23
 
 static void
-child_entry(sot_Word arg)
+child_entry(sot_word_t arg)
 {
-    sot_Word badge;
+    sot_word_t badge;
     sot_MessageInfo_t tag;
 
     (void)arg;
@@ -112,8 +112,8 @@ main(void)
 {
     sot_UserContext ctx;
     sot_MessageInfo_t tag;
-    sot_Word va = 0x10000000;
-    volatile sot_Word *page = (volatile sot_Word *)va;
+    sot_word_t va = 0x10000000;
+    volatile sot_word_t *page = (volatile sot_word_t *)va;
 
     say("api: start\n");
     CHECK("arena", sotk_obj4(SOT_OBJ_ARENA, SOT_ROOT_UNTYPED_SLOT, 128, UT_ARENA, 0) > 0, 1);
@@ -147,20 +147,20 @@ main(void)
     }
     CHECK("unmap", sot_X86_Page_Unmap(25), sot_NoError);
     CHECK("map it elsewhere", sot_X86_Page_Map(25, ROOT_VSPACE, va + 0x10000, sot_ReadWrite, sot_X86_Default_VMAttributes), sot_NoError);
-    CHECK("the contents moved with it", *(volatile sot_Word *)(va + 0x10000), 0xC0FFEE);
+    CHECK("the contents moved with it", *(volatile sot_word_t *)(va + 0x10000), 0xC0FFEE);
 
     /* a thread, configured and started only through libsotapi calls */
     CHECK("thread ipc buffer set", sotk_make_tls(child_tls, sizeof(child_tls)) != 0, 1);
-    CHECK("configure", sot_TCB_Configure(TCB, 0, ROOT_CNODE, 0, ROOT_VSPACE, 0, (sot_Word)&child_ipcbuf, 0), sot_NoError);
+    CHECK("configure", sot_TCB_Configure(TCB, 0, ROOT_CNODE, 0, ROOT_VSPACE, 0, (sot_word_t)&child_ipcbuf, 0), sot_NoError);
     CHECK("set priority", sot_TCB_SetPriority(TCB, sot_CapInitThreadTCB == 1 ? TCB : TCB, 100), sot_NoError);
-    sot_Word tls = (sot_Word)sotk_make_tls(child_tls, sizeof(child_tls));
+    sot_word_t tls = (sot_word_t)sotk_make_tls(child_tls, sizeof(child_tls));
 
     CHECK("set tls", sot_TCB_SetTLSBase(TCB, tls), sot_NoError);
-    for (unsigned i = 0; i < sizeof(ctx) / sizeof(sot_Word); i++) {
-        ((sot_Word *)&ctx)[i] = 0;
+    for (unsigned i = 0; i < sizeof(ctx) / sizeof(sot_word_t); i++) {
+        ((sot_word_t *)&ctx)[i] = 0;
     }
-    ctx.rip = (sot_Word)child_entry;
-    ctx.rsp = (sot_Word)child_stack + sizeof(child_stack) - 8;
+    ctx.rip = (sot_word_t)child_entry;
+    ctx.rsp = (sot_word_t)child_stack + sizeof(child_stack) - 8;
     ctx.rdi = 1234;
     ctx.fs_base = tls;					/* a full register set (20 words) carries the thread pointer too */
     CHECK("write registers and resume", sot_TCB_WriteRegisters(TCB, 1, 0, 20, &ctx), sot_NoError);
@@ -212,7 +212,7 @@ main(void)
     /* the child is stopped, its registers read, then it goes on */
     CHECK("suspend", sot_TCB_Suspend(TCB), sot_NoError);
     CHECK("read its registers", sot_TCB_ReadRegisters(TCB, 0, 0, 20, &ctx), sot_NoError);
-    CHECK("rip is in the child", ctx.rip >= (sot_Word)child_entry && ctx.rip < (sot_Word)child_entry + 512, 1);
+    CHECK("rip is in the child", ctx.rip >= (sot_word_t)child_entry && ctx.rip < (sot_word_t)child_entry + 512, 1);
     CHECK("resume", sot_TCB_Resume(TCB), sot_NoError);
     sot_SetMR(0, 1);
     tag = sot_Call(EP_BADGED, sot_MessageInfo_new(6, 0, 0, 1));

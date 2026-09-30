@@ -67,7 +67,7 @@ extern sotcron_reply_t sotcron_handle_fire_now(const sotcron_request_t *req);
  * 0 means root either did not configure sotinit or the mint failed ·
  * sotcron_process_timers skips the sot_Call and emits a SKIPPED line so
  * the per-tick walk is still observable. */
-static sot_CPtr g_sotinit_ep = 0;
+static sot_cap_t g_sotinit_ep = 0;
 
 /* Fire every timer whose next_fire_tsc has elapsed.  For each fire:
  *
@@ -171,13 +171,13 @@ void sotcron_process_timers(uint64_t now_tsc) {
  * even on failure, so MR(0) by itself can't differentiate stale from
  * fresh.  Operator caps are minted with BADGE_SOTCRON_OPERATOR so
  * badge==0 unambiguously means "queue empty". */
-static void sotcron_drain_ipc(sot_CPtr listen_ep) {
+static void sotcron_drain_ipc(sot_cap_t listen_ep) {
     if (listen_ep == 0) return;
-    sot_Word badge = 0;
+    sot_word_t badge = 0;
     sot_NBRecv(listen_ep, &badge);
     if (badge == 0) return;   /* no message pending */
 
-    sot_Word op = sot_GetMR(0);
+    sot_word_t op = sot_GetMR(0);
     sotcron_request_t req = {0};
     req.op = (uint32_t)op;
     /* Unpack name from MR(2..9) · 8 chars per word, 64 bytes total. */
@@ -196,16 +196,16 @@ static void sotcron_drain_ipc(sot_CPtr listen_ep) {
                    (unsigned long)op, (unsigned long)badge);
             break;
     }
-    sot_SetMR(0, (sot_Word)r.result);
-    sot_SetMR(1, (sot_Word)r.timer_count);
-    sot_SetMR(2, (sot_Word)r.next_fire_tsc);
+    sot_SetMR(0, (sot_word_t)r.result);
+    sot_SetMR(1, (sot_word_t)r.timer_count);
+    sot_SetMR(2, (sot_word_t)r.next_fire_tsc);
     sot_Reply(sot_MessageInfo_new(0, 0, 0, 3));
 }
 
 int main(int argc, char *argv[]) {
     (void)argc; (void)argv;
-    sot_CPtr listen_ep = (argc > 1) ? (sot_CPtr)atol(argv[1]) : 0;
-    g_sotinit_ep        = (argc > 2) ? (sot_CPtr)atol(argv[2]) : 0;
+    sot_cap_t listen_ep = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
+    g_sotinit_ep        = (argc > 2) ? (sot_cap_t)atol(argv[2]) : 0;
     printf("[sotcron] alive · ep=%lu sotinit_ep=%lu\n",
            (unsigned long)listen_ep, (unsigned long)g_sotinit_ep);
 

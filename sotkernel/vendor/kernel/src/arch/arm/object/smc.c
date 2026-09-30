@@ -18,14 +18,14 @@ typedef struct smc_args_t_ {
   * of this argument shuffling away. */
 static inline smc_args_t doSMC(smc_args_t smc_args)
 {
-    register sot_Word r0 asm("x0") = smc_args.arg[0];
-    register sot_Word r1 asm("x1") = smc_args.arg[1];
-    register sot_Word r2 asm("x2") = smc_args.arg[2];
-    register sot_Word r3 asm("x3") = smc_args.arg[3];
-    register sot_Word r4 asm("x4") = smc_args.arg[4];
-    register sot_Word r5 asm("x5") = smc_args.arg[5];
-    register sot_Word r6 asm("x6") = smc_args.arg[6];
-    register sot_Word r7 asm("x7") = smc_args.arg[7];
+    register sot_word_t r0 asm("x0") = smc_args.arg[0];
+    register sot_word_t r1 asm("x1") = smc_args.arg[1];
+    register sot_word_t r2 asm("x2") = smc_args.arg[2];
+    register sot_word_t r3 asm("x3") = smc_args.arg[3];
+    register sot_word_t r4 asm("x4") = smc_args.arg[4];
+    register sot_word_t r5 asm("x5") = smc_args.arg[5];
+    register sot_word_t r6 asm("x6") = smc_args.arg[6];
+    register sot_word_t r7 asm("x7") = smc_args.arg[7];
 
     asm volatile("smc #0\n"
                  : "+r"(r0), "+r"(r1), "+r"(r2), "+r"(r3),

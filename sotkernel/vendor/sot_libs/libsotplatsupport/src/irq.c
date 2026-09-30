@@ -52,11 +52,11 @@ typedef struct {
     cspacepath_t root_ntfn_path;
     size_t num_irqs_bound;
 
-    sot_Word usable_mask;
+    sot_word_t usable_mask;
     /* Bitfield tracking which of the bits in the badge are allocated */
-    sot_Word status_bitfield;
+    sot_word_t status_bitfield;
     /* Bitfield tracking which IRQs have arrived but not served */
-    sot_Word pending_bitfield;
+    sot_word_t pending_bitfield;
 
     irq_id_t bound_irqs[MAX_INTERRUPTS_TO_NOTIFICATIONS];
 } ntfn_entry_t;
@@ -71,8 +71,8 @@ typedef struct {
     size_t num_irq_bitfields;
     size_t num_ntfn_bitfields;
     /* Array of bitfields tracking which IDs have been allocated */
-    sot_Word *allocated_irq_bitfields;
-    sot_Word *allocated_ntfn_bitfields;
+    sot_word_t *allocated_irq_bitfields;
+    sot_word_t *allocated_ntfn_bitfields;
 
     irq_entry_t *irq_table;
     ntfn_entry_t *ntfn_table;
@@ -134,17 +134,17 @@ static inline bool check_irq_id_is_allocated(irq_cookie_t *irq_cookie, irq_id_t 
     return false;
 }
 
-static inline void fill_bit_in_bitfield(sot_Word *bitfield_array, int index)
+static inline void fill_bit_in_bitfield(sot_word_t *bitfield_array, int index)
 {
-    int bitfield_index = index % (sizeof(sot_Word) * CHAR_BIT);
-    int array_index  = index / (sizeof(sot_Word) * CHAR_BIT);
+    int bitfield_index = index % (sizeof(sot_word_t) * CHAR_BIT);
+    int array_index  = index / (sizeof(sot_word_t) * CHAR_BIT);
     bitfield_array[array_index] |= BIT(bitfield_index);
 }
 
-static inline void unfill_bit_in_bitfield(sot_Word *bitfield_array, int index)
+static inline void unfill_bit_in_bitfield(sot_word_t *bitfield_array, int index)
 {
-    int bitfield_index = index % (sizeof(sot_Word) * CHAR_BIT);
-    int array_index  = index / (sizeof(sot_Word) * CHAR_BIT);
+    int bitfield_index = index % (sizeof(sot_word_t) * CHAR_BIT);
+    int array_index  = index / (sizeof(sot_word_t) * CHAR_BIT);
     bitfield_array[array_index] &= ~(BIT(bitfield_index));
 }
 
@@ -154,8 +154,8 @@ static irq_id_t find_free_irq_id(irq_cookie_t *irq_cookie)
         unsigned long unallocated_bitfield = ~(irq_cookie->allocated_irq_bitfields[i]);
         if (i == irq_cookie->num_irq_bitfields - 1) {
             /* Hide the bits that cannot be allocated, i.e. max_irq_ids is
-             * not a multiple of sizeof(sot_Word) */
-            unsigned long num_leftover_bits = irq_cookie->num_irq_bitfields * sizeof(sot_Word) -
+             * not a multiple of sizeof(sot_word_t) */
+            unsigned long num_leftover_bits = irq_cookie->num_irq_bitfields * sizeof(sot_word_t) -
                                               irq_cookie->max_irq_ids;
             unsigned long mask = MASK(num_leftover_bits);
             /* Reverse the mask, (bit 0 is the smallest ID of that bitfield) */
@@ -165,7 +165,7 @@ static irq_id_t find_free_irq_id(irq_cookie_t *irq_cookie)
         }
         /* Check to avoid undefined behaviour of CTZL(0) */
         if (likely(unallocated_bitfield)) {
-            return CTZL(unallocated_bitfield) + (i * sizeof(sot_Word) * CHAR_BIT);
+            return CTZL(unallocated_bitfield) + (i * sizeof(sot_word_t) * CHAR_BIT);
         }
     }
     return -1;
@@ -177,8 +177,8 @@ static ntfn_id_t find_free_ntfn_id(irq_cookie_t *irq_cookie)
         unsigned long unallocated_bitfield = ~(irq_cookie->allocated_ntfn_bitfields[i]);
         if (i == irq_cookie->num_irq_bitfields - 1) {
             /* Hide the bits that cannot be allocated, i.e. max_irq_ids is
-             * not a multiple of sizeof(sot_Word) */
-            unsigned long num_leftover_bits = irq_cookie->num_ntfn_bitfields * sizeof(sot_Word) -
+             * not a multiple of sizeof(sot_word_t) */
+            unsigned long num_leftover_bits = irq_cookie->num_ntfn_bitfields * sizeof(sot_word_t) -
                                               irq_cookie->max_ntfn_ids;
             unsigned long mask = MASK(num_leftover_bits);
             /* Reverse the mask, (bit 0 is the smallest ID of that bitfield) */
@@ -188,7 +188,7 @@ static ntfn_id_t find_free_ntfn_id(irq_cookie_t *irq_cookie)
         }
         /* Check to avoid undefined behaviour of CTZL(0) */
         if (likely(unallocated_bitfield)) {
-            return CTZL(unallocated_bitfield) + (i * sizeof(sot_Word) * CHAR_BIT);
+            return CTZL(unallocated_bitfield) + (i * sizeof(sot_word_t) * CHAR_BIT);
         }
     }
     return -1;
@@ -207,7 +207,7 @@ static int find_free_ntfn_badge_index(ntfn_entry_t *ntfn_entry)
 }
 
 static int irq_set_ntfn_common(irq_cookie_t *irq_cookie, ntfn_id_t ntfn_id, irq_id_t irq_id,
-                               sot_Word *ret_badge)
+                               sot_word_t *ret_badge)
 {
     irq_entry_t *irq_entry = &(irq_cookie->irq_table[irq_id]);
 
@@ -236,7 +236,7 @@ static int irq_set_ntfn_common(irq_cookie_t *irq_cookie, ntfn_id_t ntfn_id, irq_
         return -ENOMEM;
     }
 
-    sot_Word badge = BIT(badge_index);
+    sot_word_t badge = BIT(badge_index);
     error = vka_cnode_mint(&mint_path, &(ntfn_entry->root_ntfn_path), sot_AllRights, badge);
     if (error) {
         vka_cspace_free_path(irq_cookie->vka, mint_path);
@@ -325,7 +325,7 @@ static irq_id_t irq_register_common(irq_cookie_t *irq_cookie, ps_irq_t irq, irq_
     return free_id;
 }
 
-static void provide_ntfn_common(irq_cookie_t *irq_cookie, sot_CPtr ntfn, sot_Word usable_mask,
+static void provide_ntfn_common(irq_cookie_t *irq_cookie, sot_cap_t ntfn, sot_word_t usable_mask,
                                 ntfn_id_t allocated_id)
 {
     cspacepath_t ntfn_path = {0};
@@ -347,9 +347,9 @@ static irq_cookie_t *new_irq_ops_common(vka_t *vka, simple_t *simple, irq_interf
 {
     int err = 0;
     /* Figure out how many bitfields we need to keep track of the allocation status of the IDs */
-    size_t bits_in_sot_Word = sizeof(sot_Word) * CHAR_BIT;
-    size_t num_irq_bitfields = ALIGN_UP(irq_config.max_irq_ids, bits_in_sot_Word) / sizeof(sot_Word);
-    size_t num_ntfn_bitfields = ALIGN_UP(irq_config.max_ntfn_ids, bits_in_sot_Word) / sizeof(sot_Word);
+    size_t bits_in_sot_Word = sizeof(sot_word_t) * CHAR_BIT;
+    size_t num_irq_bitfields = ALIGN_UP(irq_config.max_irq_ids, bits_in_sot_Word) / sizeof(sot_word_t);
+    size_t num_ntfn_bitfields = ALIGN_UP(irq_config.max_ntfn_ids, bits_in_sot_Word) / sizeof(sot_word_t);
 
     irq_cookie_t *cookie = 0;
     err = ps_calloc(malloc_ops, 1, sizeof(irq_cookie_t), (void **) &cookie);
@@ -380,13 +380,13 @@ static irq_cookie_t *new_irq_ops_common(vka_t *vka, simple_t *simple, irq_interf
         memset(cookie->ntfn_table[i].bound_irqs, UNPAIRED_ID, sizeof(irq_id_t) * MAX_INTERRUPTS_TO_NOTIFICATIONS);
     }
 
-    err = ps_calloc(malloc_ops, 1, num_irq_bitfields * sizeof(sot_Word),
+    err = ps_calloc(malloc_ops, 1, num_irq_bitfields * sizeof(sot_word_t),
                     (void **) & (cookie->allocated_irq_bitfields));
     if (err) {
         ZF_LOGE("Failed to allocate the IRQ bitfields");
         goto error;
     }
-    err = ps_calloc(malloc_ops, 1, num_ntfn_bitfields * sizeof(sot_Word),
+    err = ps_calloc(malloc_ops, 1, num_ntfn_bitfields * sizeof(sot_word_t),
                     (void **) & (cookie->allocated_ntfn_bitfields));
     if (err) {
         ZF_LOGE("Failed to allocate the notification bitfields");
@@ -416,7 +416,7 @@ error:
         }
 
         if (cookie->allocated_irq_bitfields) {
-            ps_free(malloc_ops, sizeof(sot_Word) * num_irq_bitfields, cookie->allocated_irq_bitfields);
+            ps_free(malloc_ops, sizeof(sot_word_t) * num_irq_bitfields, cookie->allocated_irq_bitfields);
         }
 
         ps_free(malloc_ops, sizeof(irq_cookie_t), cookie);
@@ -569,7 +569,7 @@ int sotplatsupport_new_irq_ops(ps_irq_ops_t *irq_ops, vka_t *vka, simple_t *simp
 }
 
 int sotplatsupport_new_mini_irq_ops(ps_irq_ops_t *irq_ops, vka_t *vka, simple_t *simple,
-                                     ps_malloc_ops_t *malloc_ops, sot_CPtr ntfn, sot_Word usable_mask)
+                                     ps_malloc_ops_t *malloc_ops, sot_cap_t ntfn, sot_word_t usable_mask)
 {
     if (!irq_ops || !vka || !simple || !malloc_ops || !usable_mask) {
         return -EINVAL;
@@ -602,7 +602,7 @@ int sotplatsupport_new_mini_irq_ops(ps_irq_ops_t *irq_ops, vka_t *vka, simple_t 
     return 0;
 }
 
-ntfn_id_t sotplatsupport_irq_provide_ntfn(ps_irq_ops_t *irq_ops, sot_CPtr ntfn, sot_Word usable_mask)
+ntfn_id_t sotplatsupport_irq_provide_ntfn(ps_irq_ops_t *irq_ops, sot_cap_t ntfn, sot_word_t usable_mask)
 {
     if (!irq_ops || ntfn == sot_CapNull || !usable_mask) {
         return -EINVAL;
@@ -629,8 +629,8 @@ ntfn_id_t sotplatsupport_irq_provide_ntfn(ps_irq_ops_t *irq_ops, sot_CPtr ntfn, 
     return free_id;
 }
 
-int sotplatsupport_irq_provide_ntfn_with_id(ps_irq_ops_t *irq_ops, sot_CPtr ntfn,
-                                             sot_Word usable_mask, ntfn_id_t id_hint)
+int sotplatsupport_irq_provide_ntfn_with_id(ps_irq_ops_t *irq_ops, sot_cap_t ntfn,
+                                             sot_word_t usable_mask, ntfn_id_t id_hint)
 {
     if (!irq_ops || ntfn == sot_CapNull || !usable_mask) {
         return -EINVAL;
@@ -657,7 +657,7 @@ int sotplatsupport_irq_provide_ntfn_with_id(ps_irq_ops_t *irq_ops, sot_CPtr ntfn
 }
 
 int sotplatsupport_irq_return_ntfn(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id,
-                                    sot_CPtr *ret_cptr)
+                                    sot_cap_t *ret_cptr)
 {
     if (!irq_ops) {
         return -EINVAL;
@@ -713,7 +713,7 @@ int sotplatsupport_irq_return_ntfn(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id,
     return 0;
 }
 
-int sotplatsupport_irq_set_ntfn(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id, irq_id_t irq_id, sot_Word *ret_badge)
+int sotplatsupport_irq_set_ntfn(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id, irq_id_t irq_id, sot_word_t *ret_badge)
 {
     if (!irq_ops) {
         return -EINVAL;
@@ -812,7 +812,7 @@ static bool perform_callback(irq_cookie_t *irq_cookie, irq_id_t irq_id, unsigned
     return false;
 }
 
-int sotplatsupport_irq_handle(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id, sot_Word handle_mask)
+int sotplatsupport_irq_handle(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id, sot_word_t handle_mask)
 {
     if (!irq_ops) {
         return -EINVAL;
@@ -845,10 +845,10 @@ int sotplatsupport_irq_handle(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id, sot_Word
     return 0;
 }
 
-static void serve_irq(irq_cookie_t *irq_cookie, ntfn_id_t id, sot_Word mask,
-                      sot_Word badge, sot_Word *ret_leftover_bits)
+static void serve_irq(irq_cookie_t *irq_cookie, ntfn_id_t id, sot_word_t mask,
+                      sot_word_t badge, sot_word_t *ret_leftover_bits)
 {
-    sot_Word served_mask = 0;
+    sot_word_t served_mask = 0;
 
     ntfn_entry_t *ntfn_entry = &(irq_cookie->ntfn_table[id]);
 
@@ -882,8 +882,8 @@ static void serve_irq(irq_cookie_t *irq_cookie, ntfn_id_t id, sot_Word mask,
 }
 
 int sotplatsupport_irq_wait(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id,
-                             sot_Word wait_mask,
-                             sot_Word *ret_leftover_bits)
+                             sot_word_t wait_mask,
+                             sot_word_t *ret_leftover_bits)
 {
     if (!irq_ops) {
         return -EINVAL;
@@ -899,9 +899,9 @@ int sotplatsupport_irq_wait(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id,
         return -EINVAL;
     }
 
-    sot_CPtr ntfn = irq_cookie->ntfn_table[ntfn_id].root_ntfn_path.capPtr;
+    sot_cap_t ntfn = irq_cookie->ntfn_table[ntfn_id].root_ntfn_path.capPtr;
 
-    sot_Word badge = 0;
+    sot_word_t badge = 0;
 
     /* Wait on the notification object */
     sot_Wait(ntfn, &badge);
@@ -913,8 +913,8 @@ int sotplatsupport_irq_wait(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id,
 }
 
 int sotplatsupport_irq_poll(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id,
-                             sot_Word poll_mask,
-                             sot_Word *ret_leftover_bits)
+                             sot_word_t poll_mask,
+                             sot_word_t *ret_leftover_bits)
 {
     if (!irq_ops) {
         return -EINVAL;
@@ -930,9 +930,9 @@ int sotplatsupport_irq_poll(ps_irq_ops_t *irq_ops, ntfn_id_t ntfn_id,
         return -EINVAL;
     }
 
-    sot_CPtr ntfn = irq_cookie->ntfn_table[ntfn_id].root_ntfn_path.capPtr;
+    sot_cap_t ntfn = irq_cookie->ntfn_table[ntfn_id].root_ntfn_path.capPtr;
 
-    sot_Word badge = 0;
+    sot_word_t badge = 0;
 
     /* Poll the notification object */
     sot_Poll(ntfn, &badge);

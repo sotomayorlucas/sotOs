@@ -24,7 +24,7 @@ typedef int kobject_t;
  * Get the size (in bits) of the untyped memory required to
  * create an object of the given size.
  */
-static inline sot_Word x86_mode_kobject_get_size(kobject_t type, sot_Word UNUSED objectSize)
+static inline sot_word_t x86_mode_kobject_get_size(kobject_t type, sot_word_t UNUSED objectSize)
 {
     switch (type) {
     case KOBJECT_PDPT:
@@ -35,7 +35,7 @@ static inline sot_Word x86_mode_kobject_get_size(kobject_t type, sot_Word UNUSED
     }
 }
 
-static inline sot_Word x86_mode_kobject_get_type(kobject_t type, sot_Word UNUSED objectSize)
+static inline sot_word_t x86_mode_kobject_get_type(kobject_t type, sot_word_t UNUSED objectSize)
 {
     switch (type) {
     case KOBJECT_PDPT:

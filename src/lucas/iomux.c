@@ -353,7 +353,7 @@ static int64_t epoll_drain_ready(lucas_state_t *st, int slot,
  * Returns LUCAS_WAIT4_DEFERRED on success · negative errno on cap-alloc fail. */
 static int64_t epoll_park(lucas_state_t *st, int slot,
                           uintptr_t events_vaddr, int maxevents) {
-    sot_CPtr cslot;
+    sot_cap_t cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)LX_ENOMEM;
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);
@@ -391,9 +391,9 @@ static void epoll_resume_sotbox(lucas_state_t *st, int64_t retval) {
      * camino compartido de siempre (waiting_parked_tcb / waiting_reply_cap). */
     {
         int pidx = lucas_park_find(st, LUCAS_PARK_EPOLL);
-        sot_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+        sot_cap_t rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
                                      : st->waiting_reply_cap;
-        sot_CPtr rtcb = (pidx >= 0) ? st->parks[pidx].tcb
+        sot_cap_t rtcb = (pidx >= 0) ? st->parks[pidx].tcb
                        : (st->waiting_parked_tcb ? st->waiting_parked_tcb
                                                  : st->client_tcb);
         SOTOS_ASSERT_CAP_LIVE(st, rcap, "iomux/wake Send");
@@ -463,7 +463,7 @@ int64_t iomux_poll_scan(lucas_state_t *st, uintptr_t fds_vaddr,
  * Returns LUCAS_WAIT4_DEFERRED on success · negative errno on cap-alloc fail. */
 static int64_t poll_park(lucas_state_t *st, uintptr_t fds_vaddr,
                          unsigned int nfds) {
-    sot_CPtr cslot;
+    sot_cap_t cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)LX_ENOMEM;
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);
@@ -509,7 +509,7 @@ static size_t fdset_bytes(int nfds);
 static int64_t select_park(lucas_state_t *st, int nfds, uintptr_t rfds_vaddr,
                            uintptr_t wfds_vaddr, uintptr_t efds_vaddr,
                            const uint64_t *rfds_orig) {
-    sot_CPtr cslot;
+    sot_cap_t cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)LX_ENOMEM;
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);
@@ -553,9 +553,9 @@ static void select_resume_sotbox(lucas_state_t *st, int64_t retval) {
      * camino compartido de siempre (waiting_parked_tcb / waiting_reply_cap). */
     {
         int pidx = lucas_park_find(st, LUCAS_PARK_SELECT);
-        sot_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+        sot_cap_t rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
                                      : st->waiting_reply_cap;
-        sot_CPtr rtcb = (pidx >= 0) ? st->parks[pidx].tcb
+        sot_cap_t rtcb = (pidx >= 0) ? st->parks[pidx].tcb
                        : (st->waiting_parked_tcb ? st->waiting_parked_tcb
                                                  : st->client_tcb);
         SOTOS_ASSERT_CAP_LIVE(st, rcap, "iomux/wake Send");
@@ -661,9 +661,9 @@ static void poll_resume_sotbox(lucas_state_t *st, int64_t retval) {
      * camino compartido de siempre (waiting_parked_tcb / waiting_reply_cap). */
     {
         int pidx = lucas_park_find(st, LUCAS_PARK_POLL);
-        sot_CPtr rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
+        sot_cap_t rcap = (pidx >= 0) ? st->parks[pidx].reply_cap
                                      : st->waiting_reply_cap;
-        sot_CPtr rtcb = (pidx >= 0) ? st->parks[pidx].tcb
+        sot_cap_t rtcb = (pidx >= 0) ? st->parks[pidx].tcb
                        : (st->waiting_parked_tcb ? st->waiting_parked_tcb
                                                  : st->client_tcb);
         SOTOS_ASSERT_CAP_LIVE(st, rcap, "iomux/wake Send");

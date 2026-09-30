@@ -34,5 +34,5 @@ typedef enum rpc_timer_ops {
  * @return 0 on success
  */
 int sotutils_rpc_ltimer_init(ltimer_t *ltimer, ps_io_ops_t ops,
-                              sot_CPtr ep, sot_Word label);
+                              sot_cap_t ep, sot_word_t label);
 

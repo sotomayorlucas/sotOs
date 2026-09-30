@@ -139,7 +139,7 @@ static void perform_reservation(vspace_t *vspace, sotutils_res_t *reservation, u
     insert_reservation(get_alloc_data(vspace), reservation);
 }
 
-int sotutils_map_page_pd(vspace_t *vspace, sot_CPtr cap, void *vaddr, sot_CapRights_t rights,
+int sotutils_map_page_pd(vspace_t *vspace, sot_cap_t cap, void *vaddr, sot_CapRights_t rights,
                           int cacheable, size_t size_bits)
 {
     vka_object_t objects[VSPACE_MAP_PAGING_OBJECTS];
@@ -162,7 +162,7 @@ int sotutils_map_page_pd(vspace_t *vspace, sot_CPtr cap, void *vaddr, sot_CapRig
 }
 
 #ifdef CONFIG_VTX
-int sotutils_map_page_ept(vspace_t *vspace, sot_CPtr cap, void *vaddr, sot_CapRights_t rights,
+int sotutils_map_page_ept(vspace_t *vspace, sot_cap_t cap, void *vaddr, sot_CapRights_t rights,
                            int cacheable, size_t size_bits)
 {
     struct sotutils_alloc_data *data = get_alloc_data(vspace);
@@ -171,7 +171,7 @@ int sotutils_map_page_ept(vspace_t *vspace, sot_CPtr cap, void *vaddr, sot_CapRi
     vka_object_t pdpt = {0};
 
     int error = sotutils_map_ept_page(data->vka, data->vspace_root, cap,
-                                       (sot_Word) vaddr, rights, cacheable, size_bits, &pagetable, &pagedir, &pdpt);
+                                       (sot_word_t) vaddr, rights, cacheable, size_bits, &pagetable, &pagedir, &pdpt);
     if (error) {
         ZF_LOGE("Error mapping pages, bailing\n");
         return -1;
@@ -197,7 +197,7 @@ int sotutils_map_page_ept(vspace_t *vspace, sot_CPtr cap, void *vaddr, sot_CapRi
 #endif /* CONFIG_VTX */
 
 #ifdef CONFIG_IOMMU
-int sotutils_map_page_iommu(vspace_t *vspace, sot_CPtr cap, void *vaddr, sot_CapRights_t rights,
+int sotutils_map_page_iommu(vspace_t *vspace, sot_cap_t cap, void *vaddr, sot_CapRights_t rights,
                              int cacheable, size_t size_bits)
 {
     struct sotutils_alloc_data *data = get_alloc_data(vspace);
@@ -206,7 +206,7 @@ int sotutils_map_page_iommu(vspace_t *vspace, sot_CPtr cap, void *vaddr, sot_Cap
     vka_object_t pts[7];
 
     int error = sotutils_map_iospace_page(data->vka, data->vspace_root, cap,
-                                           (sot_Word) vaddr, rights, cacheable, size_bits, pts, &num_pts);
+                                           (sot_word_t) vaddr, rights, cacheable, size_bits, pts, &num_pts);
     if (error) {
         ZF_LOGE("Error mapping pages, bailing");
         return -1;
@@ -220,7 +220,7 @@ int sotutils_map_page_iommu(vspace_t *vspace, sot_CPtr cap, void *vaddr, sot_Cap
 }
 #endif /* CONFIG_IOMMU */
 
-static int map_page(vspace_t *vspace, sot_CPtr cap, void *vaddr, sot_CapRights_t rights,
+static int map_page(vspace_t *vspace, sot_cap_t cap, void *vaddr, sot_CapRights_t rights,
                     int cacheable, size_t size_bits)
 {
     sotutils_alloc_data_t *data = get_alloc_data(vspace);
@@ -279,7 +279,7 @@ static void *find_range(sotutils_alloc_data_t *data, size_t num_pages, size_t si
     return (void *) start;
 }
 
-static int map_pages_at_vaddr(vspace_t *vspace, sot_CPtr caps[], uintptr_t cookies[],
+static int map_pages_at_vaddr(vspace_t *vspace, sot_cap_t caps[], uintptr_t cookies[],
                               void *vaddr, size_t num_pages,
                               size_t size_bits, sot_CapRights_t rights, int cacheable)
 {
@@ -335,7 +335,7 @@ static int new_pages_at_vaddr(vspace_t *vspace, void *vaddr, size_t num_pages, s
 
 /* VSPACE INTERFACE FUNCTIONS */
 
-int sotutils_map_pages_at_vaddr(vspace_t *vspace, sot_CPtr caps[], uintptr_t cookies[], void *vaddr,
+int sotutils_map_pages_at_vaddr(vspace_t *vspace, sot_cap_t caps[], uintptr_t cookies[], void *vaddr,
                                  size_t num_pages, size_t size_bits, reservation_t reservation)
 {
     sotutils_alloc_data_t *data = get_alloc_data(vspace);
@@ -360,7 +360,7 @@ int sotutils_map_pages_at_vaddr(vspace_t *vspace, sot_CPtr caps[], uintptr_t coo
                               res->rights, res->cacheable);
 }
 
-int sotutils_deferred_rights_map_pages_at_vaddr(vspace_t *vspace, sot_CPtr caps[], uintptr_t cookies[], void *vaddr,
+int sotutils_deferred_rights_map_pages_at_vaddr(vspace_t *vspace, sot_cap_t caps[], uintptr_t cookies[], void *vaddr,
                                                  size_t num_pages, size_t size_bits,
                                                  sot_CapRights_t rights, reservation_t reservation)
 {
@@ -386,7 +386,7 @@ int sotutils_deferred_rights_map_pages_at_vaddr(vspace_t *vspace, sot_CPtr caps[
                               rights, res->cacheable);
 }
 
-void *sotutils_map_pages(vspace_t *vspace, sot_CPtr caps[], uintptr_t cookies[],
+void *sotutils_map_pages(vspace_t *vspace, sot_cap_t caps[], uintptr_t cookies[],
                           sot_CapRights_t rights, size_t num_pages, size_t size_bits,
                           int cacheable)
 {
@@ -415,10 +415,10 @@ void *sotutils_map_pages(vspace_t *vspace, sot_CPtr caps[], uintptr_t cookies[],
     return ret_vaddr;
 }
 
-sot_CPtr sotutils_get_cap(vspace_t *vspace, void *vaddr)
+sot_cap_t sotutils_get_cap(vspace_t *vspace, void *vaddr)
 {
     sotutils_alloc_data_t *data = get_alloc_data(vspace);
-    sot_CPtr cap = get_cap(data->top_level, (uintptr_t) vaddr);
+    sot_cap_t cap = get_cap(data->top_level, (uintptr_t) vaddr);
 
     if (cap == RESERVED) {
         cap = 0;
@@ -448,7 +448,7 @@ void sotutils_unmap_pages(vspace_t *vspace, void *vaddr, size_t num_pages, size_
     }
 
     for (int i = 0; i < num_pages; i++) {
-        sot_CPtr cap = get_cap(data->top_level, v);
+        sot_cap_t cap = get_cap(data->top_level, v);
 
         /* unmap */
         if (cap != 0) {
@@ -715,7 +715,7 @@ int sotutils_move_resize_reservation(vspace_t *vspace, reservation_t reservation
     return 0;
 }
 
-sot_CPtr sotutils_get_root(vspace_t *vspace)
+sot_cap_t sotutils_get_root(vspace_t *vspace)
 {
     sotutils_alloc_data_t *data = get_alloc_data(vspace);
     return data->vspace_root;
@@ -837,7 +837,7 @@ int sotutils_share_mem_at_vaddr(vspace_t *from, vspace_t *to, void *start, int n
         uintptr_t to_vaddr = (uintptr_t) vaddr + (uintptr_t) page * size_bytes;
 
         /* get the frame cap to be copied */
-        sot_CPtr cap = get_cap(from_data->top_level, from_vaddr);
+        sot_cap_t cap = get_cap(from_data->top_level, from_vaddr);
         if (cap == sot_CapNull) {
             ZF_LOGE("Cap not present in from vspace to copy, vaddr %"PRIuPTR, from_vaddr);
             error = -1;
@@ -879,7 +879,7 @@ int sotutils_share_mem_at_vaddr(vspace_t *from, vspace_t *to, void *start, int n
     return error;
 }
 
-uintptr_t sotutils_get_paddr(vspace_t *vspace, void *vaddr, sot_Word type, sot_Word size_bits)
+uintptr_t sotutils_get_paddr(vspace_t *vspace, void *vaddr, sot_word_t type, sot_word_t size_bits)
 {
     vka_t *vka = get_alloc_data(vspace)->vka;
     return vka_utspace_paddr(vka, vspace_get_cookie(vspace, vaddr), type, size_bits);

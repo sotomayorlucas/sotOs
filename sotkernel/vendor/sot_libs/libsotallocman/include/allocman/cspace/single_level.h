@@ -13,7 +13,7 @@
 
 struct cspace_single_level_config {
     /* A cptr to the cnode that we are managing slots in */
-    sot_CPtr cnode;
+    sot_cap_t cnode;
     /* Size in bits of the cnode */
     size_t cnode_size_bits;
     /* Guard depth added to this cspace. */
@@ -37,10 +37,10 @@ int cspace_single_level_create(struct allocman *alloc, cspace_single_level_t *cs
 void cspace_single_level_destroy(struct allocman *alloc, cspace_single_level_t *cspace);
 
 int _cspace_single_level_alloc(struct allocman *alloc, void *_cspace, cspacepath_t *slot);
-int _cspace_single_level_alloc_at(struct allocman *alloc, void *_cspace, sot_CPtr slot);
+int _cspace_single_level_alloc_at(struct allocman *alloc, void *_cspace, sot_cap_t slot);
 void _cspace_single_level_free(struct allocman *alloc, void *_cspace, const cspacepath_t *slot);
 
-static inline cspacepath_t _cspace_single_level_make_path(void *_cspace, sot_CPtr slot)
+static inline cspacepath_t _cspace_single_level_make_path(void *_cspace, sot_cap_t slot)
 {
     cspace_single_level_t *cspace = (cspace_single_level_t*) _cspace;
     return (cspacepath_t) {

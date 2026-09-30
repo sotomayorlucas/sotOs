@@ -17,7 +17,7 @@
 #include <stddef.h>
 #include <platsupport/sync/atomic.h>
 
-static inline int sync_bin_sem_bare_wait(sot_CPtr notification, volatile int *value) {
+static inline int sync_bin_sem_bare_wait(sot_cap_t notification, volatile int *value) {
     int oldval;
     int result = sync_atomic_decrement_safe(value, &oldval, __ATOMIC_ACQUIRE);
     if (result != 0) {
@@ -34,7 +34,7 @@ static inline int sync_bin_sem_bare_wait(sot_CPtr notification, volatile int *va
     return 0;
 }
 
-static inline int sync_bin_sem_bare_post(sot_CPtr notification, volatile int *value) {
+static inline int sync_bin_sem_bare_post(sot_cap_t notification, volatile int *value) {
     /* We can do an "unsafe" increment here because we know we are the only
      * lock holder.
      */

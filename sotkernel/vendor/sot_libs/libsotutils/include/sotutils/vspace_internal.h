@@ -186,7 +186,7 @@ static int clear_entries_mid(vspace_t *vspace, vspace_mid_level_t *level, int le
 }
 
 static int update_entries_bottom(vspace_t *vspace, vspace_bottom_level_t *level, uintptr_t start, uintptr_t end,
-                                 sot_CPtr cap, uintptr_t cookie)
+                                 sot_cap_t cap, uintptr_t cookie)
 {
     while (start < end) {
         int index = INDEX_FOR_LEVEL(start, 0);
@@ -203,7 +203,7 @@ static int update_entries_bottom(vspace_t *vspace, vspace_bottom_level_t *level,
 }
 
 static int update_entries_mid(vspace_t *vspace, vspace_mid_level_t *level, int level_num, uintptr_t start,
-                              uintptr_t end, sot_CPtr cap, uintptr_t cookie)
+                              uintptr_t end, sot_cap_t cap, uintptr_t cookie)
 {
     /* walk entries at this level until we complete this range */
     while (start < end) {
@@ -291,7 +291,7 @@ static bool is_reserved_or_empty_mid(vspace_mid_level_t *level, int level_num, u
 }
 
 /* update entry in page table and handle large pages */
-static inline int update_entries(vspace_t *vspace, uintptr_t vaddr, sot_CPtr cap, size_t size_bits, uintptr_t cookie)
+static inline int update_entries(vspace_t *vspace, uintptr_t vaddr, sot_cap_t cap, size_t size_bits, uintptr_t cookie)
 {
     uintptr_t start = vaddr;
     uintptr_t end = vaddr + BIT(size_bits);
@@ -368,7 +368,7 @@ static inline bool is_reserved(vspace_mid_level_t *top_level, uintptr_t vaddr, s
     return is_reserved_or_empty(top_level, vaddr, size_bits, RESERVED, EMPTY);
 }
 
-static inline sot_CPtr get_cap(vspace_mid_level_t *top, uintptr_t vaddr)
+static inline sot_cap_t get_cap(vspace_mid_level_t *top, uintptr_t vaddr)
 {
     vspace_mid_level_t *level = top;
     for (int i = VSPACE_NUM_LEVELS - 1; i > 1; i--) {
@@ -407,28 +407,28 @@ static inline uintptr_t get_cookie(vspace_mid_level_t *top, uintptr_t vaddr)
 }
 
 /* Internal interface functions */
-int sotutils_map_page_pd(vspace_t *vspace, sot_CPtr cap, void *vaddr, sot_CapRights_t rights, int cacheable,
+int sotutils_map_page_pd(vspace_t *vspace, sot_cap_t cap, void *vaddr, sot_CapRights_t rights, int cacheable,
                           size_t size_bits);
 #ifdef CONFIG_VTX
-int sotutils_map_page_ept(vspace_t *vspace, sot_CPtr cap, void *vaddr, sot_CapRights_t rights, int cacheable,
+int sotutils_map_page_ept(vspace_t *vspace, sot_cap_t cap, void *vaddr, sot_CapRights_t rights, int cacheable,
                            size_t size_bits);
 #endif /* CONFIG_VTX */
 #ifdef CONFIG_IOMMU
-int sotutils_map_page_iommu(vspace_t *vspace, sot_CPtr cap, void *vaddr, sot_CapRights_t rights, int cacheable,
+int sotutils_map_page_iommu(vspace_t *vspace, sot_cap_t cap, void *vaddr, sot_CapRights_t rights, int cacheable,
                              size_t size_bits);
 #endif /* CONFIG_IOMMU */
 
 /* interface functions */
-sot_CPtr sotutils_get_root(vspace_t *vspace);
-sot_CPtr sotutils_get_cap(vspace_t *vspace, void *vaddr);
+sot_cap_t sotutils_get_root(vspace_t *vspace);
+sot_cap_t sotutils_get_cap(vspace_t *vspace, void *vaddr);
 uintptr_t sotutils_get_cookie(vspace_t *vspace, void *vaddr);
 
-void *sotutils_map_pages(vspace_t *vspace, sot_CPtr caps[], uintptr_t cookies[],
+void *sotutils_map_pages(vspace_t *vspace, sot_cap_t caps[], uintptr_t cookies[],
                           sot_CapRights_t rights, size_t num_pages, size_t size_bits,
                           int cacheable);
-int sotutils_map_pages_at_vaddr(vspace_t *vspace, sot_CPtr caps[], uintptr_t cookies[], void *vaddr,
+int sotutils_map_pages_at_vaddr(vspace_t *vspace, sot_cap_t caps[], uintptr_t cookies[], void *vaddr,
                                  size_t num_pages, size_t size_bits, reservation_t reservation);
-int sotutils_deferred_rights_map_pages_at_vaddr(vspace_t *vspace, sot_CPtr caps[], uintptr_t cookies[], void *vaddr,
+int sotutils_deferred_rights_map_pages_at_vaddr(vspace_t *vspace, sot_cap_t caps[], uintptr_t cookies[], void *vaddr,
                                                  size_t num_pages, size_t size_bits, sot_CapRights_t rights,
                                                  reservation_t reservation);
 void sotutils_unmap_pages(vspace_t *vspace, void *vaddr, size_t num_pages, size_t size_bits, vka_t *vka);

@@ -14,11 +14,11 @@
 
 int sotutils_arch_init_context(void *entry_point, void *stack_top, sot_UserContext *context)
 {
-    context->esp = (sot_Word) stack_top;
+    context->esp = (sot_word_t) stack_top;
     /* set edx to zero in case we are setting this when spawning a process as
      * edx is the atexit parameter, which we currently do not use */
     context->edx = 0;
-    context->eip = (sot_Word) entry_point;
+    context->eip = (sot_word_t) entry_point;
 
     return 0;
 }
@@ -34,7 +34,7 @@ int sotutils_arch_init_context_with_args(sotutils_thread_entry_fn entry_point, v
     }
 
     /* arguments as they should appear on the stack */
-    sot_Word stack_args[] = {(sot_Word) arg0, (sot_Word) arg1, (sot_Word) arg2};
+    sot_word_t stack_args[] = {(sot_word_t) arg0, (sot_word_t) arg1, (sot_word_t) arg2};
     if (stack_top) {
         /* if we were to increase the stack pointer such that after the arguments are
          * pushed, the stack pointer would be correctly aligned, we would add this
@@ -49,10 +49,10 @@ int sotutils_arch_init_context_with_args(sotutils_thread_entry_fn entry_point, v
     }
 
     if (local_stack && stack_top) {
-        sot_Word *stack_ptr = (sot_Word *) stack_top;
-        stack_ptr[-3] = (sot_Word) arg0;
-        stack_ptr[-2] = (sot_Word) arg1;
-        stack_ptr[-1] = (sot_Word) arg2;
+        sot_word_t *stack_ptr = (sot_word_t *) stack_top;
+        stack_ptr[-3] = (sot_word_t) arg0;
+        stack_ptr[-2] = (sot_word_t) arg1;
+        stack_ptr[-1] = (sot_word_t) arg2;
         stack_top = (void *)((uintptr_t) stack_top - sizeof(stack_args));
     } else if (local_vspace && remote_vspace && vka) {
         int error = sotutils_stack_write(local_vspace, remote_vspace, vka, stack_args, sizeof(stack_args),

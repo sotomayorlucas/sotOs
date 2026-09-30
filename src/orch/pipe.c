@@ -188,7 +188,7 @@ static int pipe_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                 return -1;
             }
         }
-        sot_CPtr frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
         if (!frame) {
             printf("[pipe] copy_from_client: no frame at 0x%lx\n",
                    (unsigned long)page_base);
@@ -307,7 +307,7 @@ int64_t lucas_pipe_read(lucas_state_t *st, struct lucas_pipe *p,
     }
 
     /* Block: park this sotBox until a writer puts data in. */
-    sot_CPtr cslot;
+    sot_cap_t cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11; /* -ENOMEM */
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);
@@ -380,7 +380,7 @@ int64_t lucas_pipe_write(lucas_state_t *st, struct lucas_pipe *p,
     }
 
     /* Buffer full: park this sotBox. */
-    sot_CPtr cslot;
+    sot_cap_t cslot;
     if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11;
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);

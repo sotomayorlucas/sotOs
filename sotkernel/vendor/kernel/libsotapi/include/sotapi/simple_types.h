@@ -108,32 +108,32 @@ typedef sot_Int8   sot_Bool;
 #define sot_Null   ((void*)0)
 #endif // __cplusplus
 
-/* Define sot_Word */
+/* Define sot_word_t */
 #if defined(SOT_WORD_IS_UINT32)
-typedef sot_Uint32 sot_Word;
+typedef sot_Uint32 sot_word_t;
 #define _sot_word_fmt /* empty */
 #elif defined(SOT_WORD_IS_UINT64)
-typedef sot_Uint64 sot_Word;
+typedef sot_Uint64 sot_word_t;
 #define _sot_word_fmt _sot_int64_fmt
 #else
 #error missing definition for SOT_WORD type
 #endif
-/* printf() format specifiers for sot_Word */
+/* printf() format specifiers for sot_word_t */
 #define SOT_PRId_word  _macro_str_concat(_sot_word_fmt, d)
 #define SOT_PRIi_word  _macro_str_concat(_sot_word_fmt, i)
 #define SOT_PRIu_word  _macro_str_concat(_sot_word_fmt, u)
 #define SOT_PRIx_word  _macro_str_concat(_sot_word_fmt, x)
 #define SOT_PRI_word   SOT_PRIu_word
 
-typedef sot_Word sot_CPtr;
+typedef sot_word_t sot_cap_t;
 
-/* sanity check that the sot_Word matches the definitions of the constants */
+/* sanity check that the sot_word_t matches the definitions of the constants */
 #include <sotapi/sot_arch/constants.h>
 
 SOT_COMPILE_ASSERT(
     sot_WordSizeBits_matches,
-    sizeof(sot_Word) == (1u << sot_WordSizeBits))
+    sizeof(sot_word_t) == (1u << sot_WordSizeBits))
 
 SOT_COMPILE_ASSERT(
     sot_WordBits_matches,
-    8 * sizeof(sot_Word) == sot_WordBits)
+    8 * sizeof(sot_word_t) == sot_WordBits)

@@ -25,7 +25,7 @@
  * Defined here (not in launcher.c) so the launcher TU can be linked into
  * the future sotinit-unit test ELF without dragging the main entry point
  * along.  launcher.c declares it `extern`. */
-sot_CPtr g_procd_listen_ep = 0;
+sot_cap_t g_procd_listen_ep = 0;
 
 extern int sotinit_activate_service(unit_t *u);
 
@@ -51,8 +51,8 @@ extern void sotinit_on_proc_exited(uint32_t procd_slot, int32_t exit_code);
 extern sotinit_reply_t sotinit_handle_activate(const sotinit_request_t *req);
 
 int main(int argc, char *argv[]) {
-    sot_CPtr listen_ep = (argc > 1) ? (sot_CPtr)atol(argv[1]) : 0;
-    g_procd_listen_ep   = (argc > 2) ? (sot_CPtr)atol(argv[2]) : 0;
+    sot_cap_t listen_ep = (argc > 1) ? (sot_cap_t)atol(argv[1]) : 0;
+    g_procd_listen_ep   = (argc > 2) ? (sot_cap_t)atol(argv[2]) : 0;
     printf("[sotinit] alive · ep=%lu procd_ep=%lu\n",
            (unsigned long)listen_ep, (unsigned long)g_procd_listen_ep);
 
@@ -139,9 +139,9 @@ int main(int argc, char *argv[]) {
     printf("[sotinit] listen loop entering · ep=%lu\n",
            (unsigned long)listen_ep);
     while (1) {
-        sot_Word badge = 0;
+        sot_word_t badge = 0;
         sot_MessageInfo_t info = sot_Recv(listen_ep, &badge);
-        sot_Word op = sot_GetMR(0);
+        sot_word_t op = sot_GetMR(0);
         (void)info;
 
         sotinit_request_t req = {0};
@@ -174,9 +174,9 @@ int main(int argc, char *argv[]) {
             default:
                 r.result = -38;
         }
-        sot_SetMR(0, (sot_Word)r.result);
-        sot_SetMR(1, (sot_Word)r.state);
-        sot_SetMR(2, (sot_Word)r.procd_slot);
+        sot_SetMR(0, (sot_word_t)r.result);
+        sot_SetMR(1, (sot_word_t)r.state);
+        sot_SetMR(2, (sot_word_t)r.procd_slot);
         sot_Reply(sot_MessageInfo_new(0, 0, 0, 3));
     }
     return 0;

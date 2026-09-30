@@ -28,18 +28,18 @@
 #  define sot_UntypedRetypeMaxObjects 256
 #endif
 
-typedef sot_Word sot_NodeId;
-typedef sot_Word sot_PAddr;
-typedef sot_Word sot_Domain;
+typedef sot_word_t sot_NodeId;
+typedef sot_word_t sot_PAddr;
+typedef sot_word_t sot_Domain;
 
-typedef sot_CPtr sot_CNode;
-typedef sot_CPtr sot_IRQHandler;
-typedef sot_CPtr sot_IRQControl;
-typedef sot_CPtr sot_TCB;
-typedef sot_CPtr sot_Untyped;
-typedef sot_CPtr sot_DomainSet;
-typedef sot_CPtr sot_SchedContext;
-typedef sot_CPtr sot_SchedControl;
+typedef sot_cap_t sot_CNode;
+typedef sot_cap_t sot_IRQHandler;
+typedef sot_cap_t sot_IRQControl;
+typedef sot_cap_t sot_TCB;
+typedef sot_cap_t sot_Untyped;
+typedef sot_cap_t sot_DomainSet;
+typedef sot_cap_t sot_SchedContext;
+typedef sot_cap_t sot_SchedControl;
 
 typedef sot_Uint64 sot_Time;
 

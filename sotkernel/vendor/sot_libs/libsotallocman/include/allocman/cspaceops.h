@@ -22,7 +22,7 @@ static inline int cspace_move_alloc(allocman_t *alloc, cspacepath_t src, cspacep
     return vka_cnode_move(result, &src) != sot_NoError;
 }
 
-static inline int cspace_move_alloc_cptr(allocman_t *alloc, cspace_interface_t source_cspace, sot_CPtr slot, cspacepath_t *result) {
+static inline int cspace_move_alloc_cptr(allocman_t *alloc, cspace_interface_t source_cspace, sot_cap_t slot, cspacepath_t *result) {
     return cspace_move_alloc(alloc, source_cspace.make_path(source_cspace.cspace, slot), result);
 }
 

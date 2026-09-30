@@ -13,11 +13,11 @@
 #include <sotapi/invocation.h>
 #include <sotk/abi.h>
 
-static void dbg3(const char *what, sot_Word a, sot_Word b, sot_Word c)
+static void dbg3(const char *what, sot_word_t a, sot_word_t b, sot_word_t c)
 {
     char buf[128];
     int n = 0;
-    sot_Word vals[3] = { a, b, c };
+    sot_word_t vals[3] = { a, b, c };
 
     while (*what && n < 60) {
         buf[n++] = *what++;
@@ -31,16 +31,16 @@ static void dbg3(const char *what, sot_Word a, sot_Word b, sot_Word c)
         }
     }
     buf[n++] = '\n';
-    register sot_Word rax asm("rax") = 1;
-    register sot_Word rdi asm("rdi") = (sot_Word)buf;
-    register sot_Word rsi asm("rsi") = (sot_Word)n;
+    register sot_word_t rax asm("rax") = 1;
+    register sot_word_t rdi asm("rdi") = (sot_word_t)buf;
+    register sot_word_t rsi asm("rsi") = (sot_word_t)n;
 
     asm volatile("syscall" : "+r"(rax) : "r"(rdi), "r"(rsi) : "%rcx", "%r11", "%rdx", "memory");
 }
 
-#define K(op, a, b, c, d) ((long)sotk_obj4((op), (sot_Word)(a), (sot_Word)(b), (sot_Word)(c), (sot_Word)(d)))
+#define K(op, a, b, c, d) ((long)sotk_obj4((op), (sot_word_t)(a), (sot_word_t)(b), (sot_word_t)(c), (sot_word_t)(d)))
 
-static sot_Word
+static sot_word_t
 err_of(long rc)
 {
     if (rc >= 0) {
@@ -64,10 +64,10 @@ err_of(long rc)
 
 /* seL4 CapRights (bit 0 write, 1 read, 2 grant, 3 grant-reply) to sotKernel rights (R=1, W=2, X=4, GRANT=8).  Frames may
  * always be executable: seL4 controls that with a mapping attribute, not a right. */
-static sot_Word
-rights_of(sot_Word w)
+static sot_word_t
+rights_of(sot_word_t w)
 {
-    sot_Word r = SOT_X;
+    sot_word_t r = SOT_X;
 
     if (w & 1) {
         r |= SOT_W;
@@ -82,54 +82,54 @@ rights_of(sot_Word w)
 }
 
 /* seL4 priorities are 0..255 (sotOs uses up to 254); sotKernel has 1..20, order preserved. */
-static sot_Word
-prio_of(sot_Word p)
+static sot_word_t
+prio_of(sot_word_t p)
 {
     return 1 + (p > 254 ? 254 : p) * 19 / 254;
 }
 
-static sot_Word
-result(sot_Word err, sot_Word len)
+static sot_word_t
+result(sot_word_t err, sot_word_t len)
 {
     return sot_MessageInfo_new(err, 0, 0, len).words[0];
 }
 
-static sot_Word
-mr(unsigned i, sot_Word m0, sot_Word m1, sot_Word m2)
+static sot_word_t
+mr(unsigned i, sot_word_t m0, sot_word_t m1, sot_word_t m2)
 {
     return i == 0 ? m0 : i == 1 ? m1 : i == 2 ? m2 : sot_GetMR(i);  /* MR3 is the decoder's own m3 (see sotk_invoke) */
 }
 
-static sot_Word
-cnode_copy(sot_Word dst_root, sot_Word dst_idx, sot_Word src_root, sot_Word src_idx, sot_Word rights, sot_Word badge)
+static sot_word_t
+cnode_copy(sot_word_t dst_root, sot_word_t dst_idx, sot_word_t src_root, sot_word_t src_idx, sot_word_t rights, sot_word_t badge)
 {
     struct sot_cnode_op co = { dst_root, dst_idx, src_root, src_idx, rights, badge };
 
     return err_of(K(SOT_OBJ_CNODE_COPY, &co, 0, 0, 0));
 }
 
-static sot_Word
-cnode_delete(sot_Word root, sot_Word idx)
+static sot_word_t
+cnode_delete(sot_word_t root, sot_word_t idx)
 {
     struct sot_cnode_op co = { root, idx, 0, 0, 0, 0 };
 
     return err_of(K(SOT_OBJ_CNODE_DELETE, &co, 0, 0, 0));
 }
 
-static sot_Word
-tcb_cfg(sot_Word tcb, struct sot_tcb_cfg *cfg)
+static sot_word_t
+tcb_cfg(sot_word_t tcb, struct sot_tcb_cfg *cfg)
 {
     return err_of(K(SOT_OBJ_TCB_CONFIGURE, tcb, cfg, 0, 0));
 }
 
-sot_Word
-sotk_invoke(sot_Word dest, sot_Word info, sot_Word *pm0, sot_Word *pm1, sot_Word *pm2, sot_Word *pm3)
+sot_word_t
+sotk_invoke(sot_word_t dest, sot_word_t info, sot_word_t *pm0, sot_word_t *pm1, sot_word_t *pm2, sot_word_t *pm3)
 {
     sot_MessageInfo_t tag = { .words = { info } };
-    sot_Word label = sot_MessageInfo_get_label(tag);
-    sot_Word m0 = *pm0, m1 = *pm1, m2 = *pm2, m3 = *pm3;
-    sot_Word cap0 = sot_GetCap(0), cap1 = sot_GetCap(1), cap2 = sot_GetCap(2);
-    sot_Word err = sot_IllegalOperation, len = 0;
+    sot_word_t label = sot_MessageInfo_get_label(tag);
+    sot_word_t m0 = *pm0, m1 = *pm1, m2 = *pm2, m3 = *pm3;
+    sot_word_t cap0 = sot_GetCap(0), cap1 = sot_GetCap(1), cap2 = sot_GetCap(2);
+    sot_word_t err = sot_IllegalOperation, len = 0;
 
     switch (label) {
     /* ---- memory objects ---- */
@@ -137,8 +137,8 @@ sotk_invoke(sot_Word dest, sot_Word info, sot_Word *pm0, sot_Word *pm1, sot_Word
         /* type m0, size_bits m1, node_index m2, node_depth m3, node_offset MR4, num_objects MR5; the root CNode is cap0.  The
          * destination CNode is the root itself when node_depth is 0, else the CNode capability at node_index.  sotKernel's
          * objects are whole pages, so a small seL4 object costs a page. */
-        sot_Word type = m0, bits = m1, num = sot_GetMR(5), first = sot_GetMR(4);
-        sot_Word sot_type = 0, pages = 1, dcn = (m3 == 0) ? cap0 : m2;
+        sot_word_t type = m0, bits = m1, num = sot_GetMR(5), first = sot_GetMR(4);
+        sot_word_t sot_type = 0, pages = 1, dcn = (m3 == 0) ? cap0 : m2;
 
         switch (type) {
         case sot_TCBObject: sot_type = SOT_T_TCB; break;
@@ -146,7 +146,7 @@ sotk_invoke(sot_Word dest, sot_Word info, sot_Word *pm0, sot_Word *pm1, sot_Word
         case sot_NotificationObject: sot_type = SOT_T_NOTIFICATION; break;
         case sot_CapTableObject:
             sot_type = SOT_T_CNODE;
-            pages = (((sot_Word)1 << bits) * 32 + 4095) / 4096;		/* a slot is 32 bytes here */
+            pages = (((sot_word_t)1 << bits) * 32 + 4095) / 4096;		/* a slot is 32 bytes here */
             break;
         case sot_X86_4K: sot_type = SOT_T_FRAME; break;
         case sot_X86_LargePageObject: sot_type = SOT_T_FRAME; pages = 512; break;
@@ -161,13 +161,13 @@ sotk_invoke(sot_Word dest, sot_Word info, sot_Word *pm0, sot_Word *pm1, sot_Word
         err = sot_IllegalOperation;
         if (sot_type != 0 && num >= 1 && num <= 4096) {
             err = sot_NoError;
-            for (sot_Word i = 0; i < num && err == sot_NoError; i++) {
+            for (sot_word_t i = 0; i < num && err == sot_NoError; i++) {
                 struct sot_retype rt = { dest, sot_type, pages, dcn, first + i };
 
                 err = err_of(K(SOT_OBJ_RETYPE2, &rt, 0, 0, 0));
             }
             if (err == sot_NoError && sot_type == SOT_T_VSPACE) {
-                for (sot_Word i = 0; i < num; i++) {
+                for (sot_word_t i = 0; i < num; i++) {
                     (void)K(SOT_OBJ_VS_ALLOW_WX, first + i, 1, 0, 0);	/* seL4 lets a space map writable+executable pages */
                 }
             }
@@ -251,7 +251,7 @@ sotk_invoke(sot_Word dest, sot_Word info, sot_Word *pm0, sot_Word *pm1, sot_Word
 
         err = err_of(rc);
         if (rc >= 0) {
-            *pm0 = (sot_Word)rc & ~8UL;
+            *pm0 = (sot_word_t)rc & ~8UL;
             len = 1;
         }
         break;
@@ -266,7 +266,7 @@ sotk_invoke(sot_Word dest, sot_Word info, sot_Word *pm0, sot_Word *pm1, sot_Word
         /* MR0: suspend_source | arch flags << 8; MR1: count.  Reply MRs, in order: rip rsp rflags rax rbx rcx rdx rsi rdi rbp
          * r8..r15 fs_base gs_base (sot_UserContext). */
         struct sot_regs rg;
-        sot_Word out[20], count = m1 > 20 ? 20 : m1;
+        sot_word_t out[20], count = m1 > 20 ? 20 : m1;
 
         if (m0 & 1) {
             (void)K(SOT_OBJ_TCB_SUSPEND, dest, 0, 0, 0);
@@ -283,7 +283,7 @@ sotk_invoke(sot_Word dest, sot_Word info, sot_Word *pm0, sot_Word *pm1, sot_Word
         *pm1 = out[1];
         *pm2 = out[2];
         *pm3 = out[3];
-        for (sot_Word i = 4; i < count; i++) {
+        for (sot_word_t i = 4; i < count; i++) {
             sot_SetMR(i, out[i]);
         }
         len = count;
@@ -292,13 +292,13 @@ sotk_invoke(sot_Word dest, sot_Word info, sot_Word *pm0, sot_Word *pm1, sot_Word
     case TCBWriteRegisters: {
         /* MR0: resume | arch flags << 8; MR1: count; MR2 rip; MR3 rsp; MR4.. rflags rax rbx rcx rdx rsi rdi rbp r8..r15 fs gs */
         struct sot_regs rg;
-        sot_Word in[22], count = m1 > 20 ? 20 : m1;
+        sot_word_t in[22], count = m1 > 20 ? 20 : m1;
 
         err = err_of(K(SOT_OBJ_REGS_READ, dest, &rg, 0, 0));	/* registers not supplied stay as they are */
         if (err != sot_NoError) {
             break;
         }
-        for (sot_Word i = 2; i < count + 2 && i < 22; i++) {
+        for (sot_word_t i = 2; i < count + 2 && i < 22; i++) {
             in[i] = i == 3 ? m3 : mr(i, m0, m1, m2);
         }
         if (count > 0) { rg.rip = in[2]; }
@@ -330,7 +330,7 @@ sotk_invoke(sot_Word dest, sot_Word info, sot_Word *pm0, sot_Word *pm1, sot_Word
 
     /* ---- memory ---- */
     case X86PageMap: {
-        sot_Word rw = m1, attr = m2, prot = 0;
+        sot_word_t rw = m1, attr = m2, prot = 0;
 
         if (rw & 2) {
             prot |= SOT_R;
@@ -349,7 +349,7 @@ sotk_invoke(sot_Word dest, sot_Word info, sot_Word *pm0, sot_Word *pm1, sot_Word
 
             err = err_of(rc);
             if (rc < 0) {
-                dbg3("sotk: Page_Map failed: frame/vspace/rc", dest, cap0, (sot_Word)rc);
+                dbg3("sotk: Page_Map failed: frame/vspace/rc", dest, cap0, (sot_word_t)rc);
                 dbg3("      frameslot/vslot/va,prot", K(SOT_OBJ_SLOT_TYPE, dest, 0, 0, 0), K(SOT_OBJ_SLOT_TYPE, cap0, 0, 0, 0), m0 ^ (prot << 56));
             }
         }
@@ -363,7 +363,7 @@ sotk_invoke(sot_Word dest, sot_Word info, sot_Word *pm0, sot_Word *pm1, sot_Word
 
         err = err_of(rc);
         if (rc >= 0) {
-            *pm0 = (sot_Word)rc;
+            *pm0 = (sot_word_t)rc;
             len = 1;
         }
         break;
@@ -383,12 +383,12 @@ sotk_invoke(sot_Word dest, sot_Word info, sot_Word *pm0, sot_Word *pm1, sot_Word
     case X86IOPortIn8:
     case X86IOPortIn16:
     case X86IOPortIn32: {
-        sot_Word size = label == X86IOPortIn8 ? 1 : label == X86IOPortIn16 ? 2 : 4;
+        sot_word_t size = label == X86IOPortIn8 ? 1 : label == X86IOPortIn16 ? 2 : 4;
         long rc = K(SOT_OBJ_IOPORT_IN, dest, m0 & 0xFFFF, size, 0);
 
         err = err_of(rc);
         if (rc >= 0) {
-            *pm0 = (sot_Word)rc;
+            *pm0 = (sot_word_t)rc;
             len = 1;
         }
         break;
@@ -396,7 +396,7 @@ sotk_invoke(sot_Word dest, sot_Word info, sot_Word *pm0, sot_Word *pm1, sot_Word
     case X86IOPortOut8:
     case X86IOPortOut16:
     case X86IOPortOut32: {
-        sot_Word size = label == X86IOPortOut8 ? 1 : label == X86IOPortOut16 ? 2 : 4;
+        sot_word_t size = label == X86IOPortOut8 ? 1 : label == X86IOPortOut16 ? 2 : 4;
 
         err = err_of(K(SOT_OBJ_IOPORT_OUT, dest, m0 & 0xFFFF, size, m1));
         break;
@@ -417,7 +417,7 @@ sotk_invoke(sot_Word dest, sot_Word info, sot_Word *pm0, sot_Word *pm1, sot_Word
     }
     case X86IRQIssueIRQHandlerIOAPIC: {
         /* index m0, depth m1, ioapic m2, pin m3, level MR4, polarity MR5 (1 = active high), vector MR6; destination CNode cap0 */
-        sot_Word pin = m3, level = sot_GetMR(4), high = sot_GetMR(5);
+        sot_word_t pin = m3, level = sot_GetMR(4), high = sot_GetMR(5);
         struct sot_issue is = { SOT_ISSUE_IRQ, dest, cap0, m0, (pin & 0xFF) | (level ? 1u << 8 : 0) | (high ? 0 : 1u << 9), 0 };
 
         err = err_of(K(SOT_OBJ_ISSUE, &is, 0, 0, 0));

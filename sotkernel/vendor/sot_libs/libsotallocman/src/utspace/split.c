@@ -143,7 +143,7 @@ static int _refill_pool(allocman_t *alloc, utspace_split_t *split, struct utspac
         }
     }
     /* ensure we are not the highest pool */
-    if (size_bits >= sizeof(sot_Word) * 8 - 2) {
+    if (size_bits >= sizeof(sot_word_t) * 8 - 2) {
         /* bugger, no untypeds bigger than us */
         ZF_LOGV("Failed to refill pool of size %zu, no larger pools", size_bits);
         return 1;
@@ -235,7 +235,7 @@ static struct utspace_split_node **find_head_for_paddr(struct utspace_split_node
     return NULL;
 }
 
-sot_Word _utspace_split_alloc(allocman_t *alloc, void *_split, size_t size_bits, sot_Word type,
+sot_word_t _utspace_split_alloc(allocman_t *alloc, void *_split, size_t size_bits, sot_word_t type,
                                const cspacepath_t *slot, uintptr_t paddr, bool canBeDev, int *error)
 {
     utspace_split_t *split = (utspace_split_t *)_split;
@@ -315,10 +315,10 @@ sot_Word _utspace_split_alloc(allocman_t *alloc, void *_split, size_t size_bits,
     _remove_node(&head[size_bits], node);
     SET_ERROR(error, 0);
     /* return the node as a cookie */
-    return (sot_Word)node;
+    return (sot_word_t)node;
 }
 
-void _utspace_split_free(allocman_t *alloc, void *_split, sot_Word cookie, size_t size_bits)
+void _utspace_split_free(allocman_t *alloc, void *_split, sot_word_t cookie, size_t size_bits)
 {
     utspace_split_t *split = (utspace_split_t *)_split;
     struct utspace_split_node *node = (struct utspace_split_node *)cookie;
@@ -331,14 +331,14 @@ void _utspace_split_free(allocman_t *alloc, void *_split, sot_Word cookie, size_
         _delete_node(alloc, node->sibling);
         _delete_node(alloc, node);
         /* put the parent back in */
-        _utspace_split_free(alloc, split, (sot_Word) parent, size_bits + 1);
+        _utspace_split_free(alloc, split, (sot_word_t) parent, size_bits + 1);
     } else {
         /* just put ourselves back in */
         _insert_node(node->head, node);
     }
 }
 
-uintptr_t _utspace_split_paddr(void *_split, sot_Word cookie, size_t size_bits)
+uintptr_t _utspace_split_paddr(void *_split, sot_word_t cookie, size_t size_bits)
 {
     struct utspace_split_node *node = (struct utspace_split_node *)cookie;
     return node->paddr;

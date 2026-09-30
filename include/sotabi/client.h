@@ -13,15 +13,15 @@
 
 /* Handshake: read orch's SOTABI_VERSION into *out_version.
  * Returns 0 (SOTABI_OK) on success, or a negative status on mismatch/error. */
-int sotabi_hello(sot_CPtr ep, uint32_t *out_version);
+int sotabi_hello(sot_cap_t ep, uint32_t *out_version);
 
 /* Health: read the live session + process counts from truth-core. Returns 0. */
-int sotabi_stats(sot_CPtr ep, uint32_t *out_sessions, uint32_t *out_procs);
+int sotabi_stats(sot_cap_t ep, uint32_t *out_sessions, uint32_t *out_procs);
 
 /* Pull the full render stream (orch renders the operator-chosen content op) and
  * hand each decoded chunk to `emit` (already NUL-terminated for printf("%s")).
  * Returns the total byte count streamed. */
-int sotabi_render_stream(sot_CPtr ep,
+int sotabi_render_stream(sot_cap_t ep,
                          void (*emit)(const char *chunk, int nbytes, void *ctx),
                          void *ctx);
 

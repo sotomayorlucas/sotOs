@@ -7,17 +7,17 @@
 
 #include <sotapi/sotapi.h>
 
-static inline int sot_ARCH_PageDirectory_Clean_Data(sot_CPtr root, sot_Word start, sot_Word end)
+static inline int sot_ARCH_PageDirectory_Clean_Data(sot_cap_t root, sot_word_t start, sot_word_t end)
 {
     return sot_NoError;
 }
 
-static inline int sot_ARCH_PageDirectory_Invalidate_Data(sot_CPtr root, sot_Word start, sot_Word end)
+static inline int sot_ARCH_PageDirectory_Invalidate_Data(sot_cap_t root, sot_word_t start, sot_word_t end)
 {
     return sot_NoError;
 }
 
-static inline int sot_ARCH_PageDirectory_CleanInvalidate_Data(sot_CPtr root, sot_Word start, sot_Word end)
+static inline int sot_ARCH_PageDirectory_CleanInvalidate_Data(sot_cap_t root, sot_word_t start, sot_word_t end)
 {
     return sot_NoError;
 }

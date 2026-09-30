@@ -16,7 +16,7 @@ static inline int vka_alloc_vspace_root(vka_t *vka, vka_object_t *result)
 
 
 static inline unsigned long
-vka_arch_get_object_size(sot_Word objectType)
+vka_arch_get_object_size(sot_word_t objectType)
 {
     switch (objectType) {
     case sot_RISCV_4K_Page:

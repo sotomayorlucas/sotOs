@@ -71,7 +71,7 @@ int _cspace_single_level_alloc(allocman_t *alloc, void *_cspace, cspacepath_t *s
     return 0;
 }
 
-int _cspace_single_level_alloc_at(allocman_t *alloc, void *_cspace, sot_CPtr slot) {
+int _cspace_single_level_alloc_at(allocman_t *alloc, void *_cspace, sot_cap_t slot) {
     cspace_single_level_t *cspace = (cspace_single_level_t*)_cspace;
     size_t index = slot - cspace->config.first_slot;
     /* make sure index is in range */

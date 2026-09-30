@@ -40,8 +40,8 @@ exception_t handle_SysBenchmarkResetAllThreadsUtilisation(void);
 extern timestamp_t ksEntries[CONFIG_MAX_NUM_TRACE_POINTS];
 extern bool_t ksStarted[CONFIG_MAX_NUM_TRACE_POINTS];
 extern timestamp_t ksExit;
-extern sot_Word ksLogIndex;
-extern sot_Word ksLogIndexFinalized;
+extern sot_word_t ksLogIndex;
+extern sot_word_t ksLogIndexFinalized;
 extern paddr_t ksUserLogBuffer;
 
 static inline void trace_point_start(word_t id)

@@ -22,7 +22,7 @@
 #include <stdint.h>
 
 /* Seed the CSPRNG from orch's entropy service.  `orch_ep` is the badged orch
- * callback endpoint (sot_CPtr, taken as unsigned long so this header stays
+ * callback endpoint (sot_cap_t, taken as unsigned long so this header stays
  * free of the seL4 headers — the two are the same width on x86_64).
  *
  * Returns 0 on success, -1 if orch refused (no hardware-backed pool), the

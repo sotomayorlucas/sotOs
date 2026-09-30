@@ -35,7 +35,7 @@ static void unmap_range(dma_man_t *dma, uintptr_t addr, size_t size)
             assert(cookie);
             (*cookie)--;
             if (*cookie == 0) {
-                sot_CPtr page = vspace_get_cap(dma->iospaces + i, (void *)addr);
+                sot_cap_t page = vspace_get_cap(dma->iospaces + i, (void *)addr);
                 cspacepath_t page_path;
                 assert(page);
                 vspace_unmap_pages(dma->iospaces + i, (void *)addr, 1, sot_PageBits, NULL);
@@ -56,10 +56,10 @@ int sotutils_iommu_dma_alloc_iospace(void *cookie, void *vaddr, size_t size)
     /* for each page duplicate and map it into all the iospaces */
     uintptr_t start = ROUND_DOWN((uintptr_t)vaddr, PAGE_SIZE_4K);
     uintptr_t end = (uintptr_t)vaddr + size;
-    sot_CPtr last_page = 0;
+    sot_cap_t last_page = 0;
     for (uintptr_t addr = start; addr < end; addr += PAGE_SIZE_4K) {
         cspacepath_t page_path;
-        sot_CPtr page = vspace_get_cap(&dma->vspace, (void *)addr);
+        sot_cap_t page = vspace_get_cap(&dma->vspace, (void *)addr);
         if (!page) {
             ZF_LOGE("Failed to retrieve frame cap for malloc region. "
                     "Is your malloc backed by the correct vspace? "
@@ -188,7 +188,7 @@ static void dma_cache_op(void *cookie, void *addr, size_t size, dma_cache_op_t o
 }
 
 int sotutils_make_iommu_dma_alloc(vka_t *vka, vspace_t *vspace, ps_dma_man_t *dma_man, unsigned int num_iospaces,
-                                   sot_CPtr *iospaces)
+                                   sot_cap_t *iospaces)
 {
     dma_man_t *dma = calloc(1, sizeof(*dma));
     if (!dma) {

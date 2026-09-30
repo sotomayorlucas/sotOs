@@ -8,7 +8,7 @@
 #include <sotdebug/user_exception.h>
 
 void debug_user_exception_message(int (*printfn)(const char *format, ...),
-                                  sot_Word* mrs)
+                                  sot_word_t* mrs)
 {
     /* See section 5.2.3 of the manual. */
     printfn(" EIP = %p\n"

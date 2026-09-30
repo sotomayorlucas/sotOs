@@ -15,7 +15,7 @@ struct allocman;
 typedef struct cspace_interface {
     int (*alloc)(struct allocman *alloc, void *cookie, cspacepath_t *path);
     void (*free)(struct allocman *alloc, void *cookie, const cspacepath_t *path);
-    cspacepath_t (*make_path)(void *cookie, sot_CPtr slot);
+    cspacepath_t (*make_path)(void *cookie, sot_cap_t slot);
     struct allocman_properties properties;
     void *cspace;
 } cspace_interface_t;

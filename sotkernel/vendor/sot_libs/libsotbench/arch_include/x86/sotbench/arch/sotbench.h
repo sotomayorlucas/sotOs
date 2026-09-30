@@ -124,7 +124,7 @@ static FASTFN ccnt_t sotbench_get_cycle_count()
     return time;
 }
 
-static FASTFN sot_Word sotbench_get_num_counters()
+static FASTFN sot_word_t sotbench_get_num_counters()
 {
     uint32_t dummy;
 
@@ -200,7 +200,7 @@ static FASTFN void sotbench_start_counters(counter_bitfield_t mask)
      */
     uint32_t dummy;
 
-    sot_Word num_counters = sotbench_get_num_counters();
+    sot_word_t num_counters = sotbench_get_num_counters();
     if (mask == ~(0UL)) {
         mask = ((BIT(num_counters)) - 1);
     } else {
@@ -253,7 +253,7 @@ static FASTFN void sotbench_stop_counters(counter_bitfield_t mask)
      */
     uint32_t dummy;
 
-    sot_Word num_counters = sotbench_get_num_counters();
+    sot_word_t num_counters = sotbench_get_num_counters();
     if (mask == ~(0UL)) {
         mask = ((BIT(num_counters)) - 1);
     } else {

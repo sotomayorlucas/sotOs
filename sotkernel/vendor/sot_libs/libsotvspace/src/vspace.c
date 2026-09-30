@@ -47,7 +47,7 @@ void vspace_free_sized_stack(vspace_t *vspace, void *stack_top, size_t n_pages)
     }
 }
 
-void *vspace_new_ipc_buffer(vspace_t *vspace, sot_CPtr *page)
+void *vspace_new_ipc_buffer(vspace_t *vspace, sot_cap_t *page)
 {
 
     void *vaddr = vspace_new_pages(vspace, sot_AllRights, 1, sot_PageBits);

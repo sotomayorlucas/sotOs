@@ -21,7 +21,7 @@
 #include <orch/proto.h>
 #include <sotguard/event.h>
 
-extern sot_CPtr orch_get_anomaly_ep(void);
+extern sot_cap_t orch_get_anomaly_ep(void);
 
 /* SG-FS Phase 2 · monotonic per-emit counter for sotGuard event timestamps.
  * event.h documents the timestamp field as "monotonic counter · not wall-clock"
@@ -34,13 +34,13 @@ static uint64_t sg_anomaly_monotonic = 0;
  * FORWARD_LIMIT cap: promotion is reply-driven, so there is no
  * anomaly→orch callback to deadlock against. */
 int anomaly_forward_sync(lucas_state_t *st, int kind, uint64_t magnitude) {
-    sot_CPtr sent_ep = orch_get_anomaly_ep();
+    sot_cap_t sent_ep = orch_get_anomaly_ep();
     if (sent_ep == 0 || st->synthetic_pid < 1) return -1;
-    sot_SetMR(0, (sot_Word)st->synthetic_pid);
-    sot_SetMR(1, (sot_Word)kind);
-    sot_SetMR(2, (sot_Word)magnitude);
-    sot_SetMR(3, (sot_Word)st->write_count);
-    sot_SetMR(4, (sot_Word)st->procd_slot);
+    sot_SetMR(0, (sot_word_t)st->synthetic_pid);
+    sot_SetMR(1, (sot_word_t)kind);
+    sot_SetMR(2, (sot_word_t)magnitude);
+    sot_SetMR(3, (sot_word_t)st->write_count);
+    sot_SetMR(4, (sot_word_t)st->procd_slot);
     sot_Call(sent_ep, sot_MessageInfo_new(ORCH_OP_ANOMALY_EVENT, 0, 0, 5));
     return (int)sot_GetMR(0); /* authoritative target tier · 0 = no change */
 }

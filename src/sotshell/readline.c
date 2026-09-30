@@ -11,7 +11,7 @@
 #define SOTSHELL_PROMPT "sotos> "
 
 static sotshell_getchar_fn input_getchar;
-static sot_CPtr completion_ep;
+static sot_cap_t completion_ep;
 
 struct line_state {
 	char *buf;
@@ -23,7 +23,7 @@ struct line_state {
 enum escape_state { INPUT_NORMAL, INPUT_ESCAPE, INPUT_CSI };
 
 void
-sotshell_readline_init(sotshell_getchar_fn getchar_fn, sot_CPtr orch_ep)
+sotshell_readline_init(sotshell_getchar_fn getchar_fn, sot_cap_t orch_ep)
 {
 	input_getchar = getchar_fn;
 	completion_ep = orch_ep;

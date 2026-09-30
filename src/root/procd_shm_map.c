@@ -26,7 +26,7 @@
 /* Lifetime = system: the SHM is never torn down, so the frame objects and
  * the RO copy caps must never be reclaimed.  Static storage in root. */
 static vka_object_t g_shm_frames[PROCD_SHM_PAGES];
-static sot_CPtr    g_shm_ro_caps[PROCD_SHM_PAGES];
+static sot_cap_t    g_shm_ro_caps[PROCD_SHM_PAGES];
 
 int root_map_procd_shm(sotos_env_t *env,
                        sotutils_process_t *procd,
@@ -46,7 +46,7 @@ int root_map_procd_shm(sotos_env_t *env,
             printf("[root] procd SHM · frame %u alloc failed (err=%d)\n", i, err);
             return -2;
         }
-        sot_CPtr ro_slot = 0;
+        sot_cap_t ro_slot = 0;
         if (vka_cspace_alloc(&env->vka, &ro_slot) != 0) {
             printf("[root] procd SHM · ro cslot %u alloc failed\n", i);
             return -3;

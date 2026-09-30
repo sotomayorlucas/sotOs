@@ -76,13 +76,13 @@
  */
 
 typedef struct _cspacepath_t {
-    sot_CPtr   capPtr;
-    sot_Word   capDepth;
+    sot_cap_t   capPtr;
+    sot_word_t   capDepth;
     sot_CNode  root;
-    sot_Word   dest;
-    sot_Word   destDepth;
-    sot_Word   offset;
-    sot_Word   window;
+    sot_word_t   dest;
+    sot_word_t   destDepth;
+    sot_word_t   offset;
+    sot_word_t   window;
 } cspacepath_t;
 
 static inline void

@@ -16,7 +16,7 @@
  * liberar el cslot de otra, asi que la contabilidad es por caja. */
 #define CAPINV_MAX_CAPS 64
 
-static sot_CPtr g_live[SOTBOX_MAX_SLOTS][CAPINV_MAX_CAPS];
+static sot_cap_t g_live[SOTBOX_MAX_SLOTS][CAPINV_MAX_CAPS];
 
 /* Contadores de ACTIVIDAD.  Sin esto, "cero violaciones" es indistinguible de
  * "el instrumento nunca corrio" — que es como un chequeo correcto colgado de
@@ -38,7 +38,7 @@ static int box_of(struct lucas_state *st)
 }
 
 static void violation(const char *inv, const char *site, struct lucas_state *st,
-                      sot_CPtr slot, uint64_t *counter)
+                      sot_cap_t slot, uint64_t *counter)
 {
     ++*counter;
     printf("[capinv] VIOLADO %s · site=%s slot=%lu pid=%d\n",
@@ -49,7 +49,7 @@ static void violation(const char *inv, const char *site, struct lucas_state *st,
 #endif
 }
 
-void sotos_cap_alloc(struct lucas_state *st, sot_CPtr slot, const char *site)
+void sotos_cap_alloc(struct lucas_state *st, sot_cap_t slot, const char *site)
 {
     int b = box_of(st);
     if (b < 0 || slot == 0) return;
@@ -69,7 +69,7 @@ void sotos_cap_alloc(struct lucas_state *st, sot_CPtr slot, const char *site)
     ++g_n_alloc;
 }
 
-void sotos_cap_release(struct lucas_state *st, sot_CPtr slot, const char *site)
+void sotos_cap_release(struct lucas_state *st, sot_cap_t slot, const char *site)
 {
     int b = box_of(st);
     if (b < 0 || slot == 0) return;
@@ -80,7 +80,7 @@ void sotos_cap_release(struct lucas_state *st, sot_CPtr slot, const char *site)
               &g_v_double_free);
 }
 
-int sotos_cap_check_live(struct lucas_state *st, sot_CPtr slot,
+int sotos_cap_check_live(struct lucas_state *st, sot_cap_t slot,
                          const char *site)
 {
     int b = box_of(st);
@@ -98,8 +98,8 @@ int sotos_cap_check_live(struct lucas_state *st, sot_CPtr slot,
     return 0;
 }
 
-void sotos_cap_check_publish(struct lucas_state *st, sot_CPtr cur,
-                             sot_CPtr next, const char *site)
+void sotos_cap_check_publish(struct lucas_state *st, sot_cap_t cur,
+                             sot_cap_t next, const char *site)
 {
     int b = box_of(st);
     if (b < 0) return;

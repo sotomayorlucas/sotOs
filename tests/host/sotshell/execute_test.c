@@ -7,14 +7,14 @@
 #include "parser.h"
 
 enum { ORCH_EP = 51 };
-static sot_Word mrs[512];
+static sot_word_t mrs[512];
 static const char *expected_line, *source_path, *destination_path;
 static const unsigned char *source_data, *expected_data;
 static size_t source_size, expected_size;
 static int read_error, write_result, dispatch_result;
 static unsigned reads, writes, lists, dispatched;
 
-sot_Word
+sot_word_t
 sot_GetMR(int i)
 {
 	assert(i >= 0 && i < 512);
@@ -22,20 +22,20 @@ sot_GetMR(int i)
 }
 
 void
-sot_SetMR(int i, sot_Word value)
+sot_SetMR(int i, sot_word_t value)
 {
 	assert(i >= 0 && i < 512);
 	mrs[i] = value;
 }
 
 sot_MessageInfo_t
-sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
+sot_Call(sot_cap_t ep, sot_MessageInfo_t info)
 {
 	assert(ep == ORCH_EP);
 	if (info.label == ORCH_OP_SOTFS_LS) {
 		orch_sotfs_path_req_t req;
 		memcpy(&req, mrs, sizeof(req));
-		assert(info.length == sizeof(req) / sizeof(sot_Word));
+		assert(info.length == sizeof(req) / sizeof(sot_word_t));
 		assert(!strcmp(req.path, "/tmp"));
 		orch_sotfs_ls_reply_t reply = {0};
 		reply.entry_count = 3;
@@ -45,12 +45,12 @@ sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
 		memcpy(mrs, &reply, sizeof(reply));
 		lists++;
 		return sot_MessageInfo_new(
-		    0, 0, 0, sizeof(reply) / sizeof(sot_Word));
+		    0, 0, 0, sizeof(reply) / sizeof(sot_word_t));
 	}
 	if (info.label == ORCH_OP_SOTFS_CAT) {
 		orch_sotfs_path_req_t req;
 		memcpy(&req, mrs, sizeof(req));
-		assert(info.length == sizeof(req) / sizeof(sot_Word));
+		assert(info.length == sizeof(req) / sizeof(sot_word_t));
 		assert(!strcmp(req.path, source_path));
 		orch_sotfs_cat_reply_t reply = {0};
 		reply.rc = read_error;
@@ -61,12 +61,12 @@ sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
 		memcpy(mrs, &reply, sizeof(reply));
 		reads++;
 		return sot_MessageInfo_new(
-		    0, 0, 0, sizeof(reply) / sizeof(sot_Word));
+		    0, 0, 0, sizeof(reply) / sizeof(sot_word_t));
 	}
 	assert(info.label == ORCH_OP_SOTFS_INSTALL);
 	orch_sotfs_install_req_t req;
 	memcpy(&req, mrs, sizeof(req));
-	assert(info.length == sizeof(req) / sizeof(sot_Word));
+	assert(info.length == sizeof(req) / sizeof(sot_word_t));
 	assert(!strcmp(req.path, destination_path));
 	assert(req.content_len == expected_size);
 	assert(!memcmp(req.content, expected_data, expected_size));
@@ -77,7 +77,7 @@ sot_Call(sot_CPtr ep, sot_MessageInfo_t info)
 }
 
 static int
-dispatch(sot_CPtr ep, const char *line)
+dispatch(sot_cap_t ep, const char *line)
 {
 	assert(ep == ORCH_EP && expected_line != NULL);
 	assert(!strcmp(line, expected_line));

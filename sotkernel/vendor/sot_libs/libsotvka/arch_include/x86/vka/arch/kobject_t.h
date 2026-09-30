@@ -24,7 +24,7 @@ enum _x86_kobject_type {
  * Get the size (in bits) of the untyped memory required to
  * create an object of the given size.
  */
-static inline sot_Word arch_kobject_get_size(kobject_t type, sot_Word objectSize)
+static inline sot_word_t arch_kobject_get_size(kobject_t type, sot_word_t objectSize)
 {
     switch (type) {
     case KOBJECT_IO_PAGETABLE:
@@ -42,7 +42,7 @@ static inline sot_Word arch_kobject_get_size(kobject_t type, sot_Word objectSize
     }
 }
 
-static inline sot_Word arch_kobject_get_type(int type, sot_Word objectSize)
+static inline sot_word_t arch_kobject_get_type(int type, sot_word_t objectSize)
 {
     switch (type) {
     case KOBJECT_PAGE_DIRECTORY:

@@ -9,6 +9,6 @@
  * returns true and owns its reply, including an error when ready is false.
  * Some handlers reply before launching; success acknowledges the request,
  * not guest completion. Nested fault loops may service other processes. */
-bool orch_demo_dispatch(sot_Word op, bool ready);
+bool orch_demo_dispatch(sot_word_t op, bool ready);
 
 #endif

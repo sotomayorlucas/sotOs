@@ -12,9 +12,9 @@
 #include <vka/capops.h>
 #include <utils/util.h>
 
-sot_Error sotplatsupport_copy_irq_cap(vka_t *vka, simple_t *simple, ps_irq_t *irq, cspacepath_t *dest)
+sot_err_t sotplatsupport_copy_irq_cap(vka_t *vka, simple_t *simple, ps_irq_t *irq, cspacepath_t *dest)
 {
-    sot_CPtr cap;
+    sot_cap_t cap;
 
     /* allocate a cslot for the irq cap */
     int error = vka_cspace_alloc(vka, &cap);
@@ -38,7 +38,7 @@ sot_Error sotplatsupport_copy_irq_cap(vka_t *vka, simple_t *simple, ps_irq_t *ir
     return error;
 }
 
-sot_Error sotplatsupport_alloc_frame_at(vka_t *vka, uintptr_t paddr, size_t size_bits, vka_object_t *frame)
+sot_err_t sotplatsupport_alloc_frame_at(vka_t *vka, uintptr_t paddr, size_t size_bits, vka_object_t *frame)
 {
     /* find the physical frame */
     int error = vka_alloc_frame_at(vka, size_bits, paddr, frame);

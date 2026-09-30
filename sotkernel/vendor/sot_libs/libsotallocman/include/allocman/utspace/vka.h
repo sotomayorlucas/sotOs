@@ -18,11 +18,11 @@
  * We also need to do some extra book keeping work */
 
 typedef struct utspace_vka_cookie {
-    sot_Word original_cookie;
-    sot_Word type;
+    sot_word_t original_cookie;
+    sot_word_t type;
 } utspace_vka_cookie_t;
 
-static inline sot_Word _utspace_vka_alloc(struct allocman *alloc, void *_vka, size_t size_bits, sot_Word type, const cspacepath_t *slot, uintptr_t paddr, bool canBeDevice, int *error)
+static inline sot_word_t _utspace_vka_alloc(struct allocman *alloc, void *_vka, size_t size_bits, sot_word_t type, const cspacepath_t *slot, uintptr_t paddr, bool canBeDevice, int *error)
 {
     vka_t *vka = (vka_t *)_vka;
     size_t sot_size_bits = get_sot_object_size(type, size_bits);
@@ -44,17 +44,17 @@ static inline sot_Word _utspace_vka_alloc(struct allocman *alloc, void *_vka, si
         free(cookie);
         cookie = NULL;
     }
-    return (sot_Word)cookie;
+    return (sot_word_t)cookie;
 }
 
-static inline void _utspace_vka_free(struct allocman *alloc, void *_vka, sot_Word _cookie, size_t size_bits)
+static inline void _utspace_vka_free(struct allocman *alloc, void *_vka, sot_word_t _cookie, size_t size_bits)
 {
     vka_t *vka = (vka_t *)_vka;
     utspace_vka_cookie_t *cookie = (utspace_vka_cookie_t*)_cookie;
     vka_utspace_free(vka, cookie->original_cookie, cookie->type, get_sot_object_size(cookie->type, size_bits));
 }
 
-static inline uintptr_t _utspace_vka_paddr(void *_vka, sot_Word _cookie, size_t size_bits)
+static inline uintptr_t _utspace_vka_paddr(void *_vka, sot_word_t _cookie, size_t size_bits)
 {
     vka_t *vka = (vka_t *)_vka;
     utspace_vka_cookie_t *cookie = (utspace_vka_cookie_t*)_cookie;

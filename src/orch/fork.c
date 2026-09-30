@@ -93,7 +93,7 @@ static sot_X86_VMAttributes fork_vmattrs_for(lucas_state_t *parent, uintptr_t va
 static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
                          uintptr_t page_vaddr, reservation_t *shared_res,
                          sot_CapRights_t shared_rights) {
-    sot_CPtr p_frame = vspace_get_cap(&parent->client_vspace_abs,
+    sot_cap_t p_frame = vspace_get_cap(&parent->client_vspace_abs,
                                        (void *)page_vaddr);
     /* RESERVED (UINTPTR_MAX) is a marker, not a frame · copying it into the
      * child would hand the child a capability that is not one. */
@@ -133,7 +133,7 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
             vspace_free_reservation(&child->client_vspace_abs, local_res);
         return -1;
     }
-    sot_CPtr c_frame = vspace_get_cap(&child->client_vspace_abs,
+    sot_cap_t c_frame = vspace_get_cap(&child->client_vspace_abs,
                                        (void *)page_vaddr);
     if (!c_frame) {
         printf("[fork] child get_cap(0x%lx) NULL after map\n",
@@ -197,7 +197,7 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
         if (want.words[0] != shared_rights.words[0] ||
             attrs != sot_X86_Default_VMAttributes) {
             int rerr = sot_X86_Page_Map(c_frame, child->client_vspace,
-                                         (sot_Word)page_vaddr, want, attrs);
+                                         (sot_word_t)page_vaddr, want, attrs);
             if (rerr)
                 printf("[fork] re-map 0x%lx con los derechos del padre falló (%d)\n",
                        (unsigned long)page_vaddr, rerr);
@@ -236,7 +236,7 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
         sot_CapRights_t want = lucas_prot_lookup(parent, page_vaddr);
         if (want.words[0] != sot_ReadWrite.words[0]) {
             int perr = sot_X86_Page_Map(c_frame, child->client_vspace,
-                                         (sot_Word)page_vaddr, want,
+                                         (sot_word_t)page_vaddr, want,
                                          sot_X86_Default_VMAttributes);
             if (perr) {
                 /* Loud: a child silently running with MORE access than its
@@ -356,7 +356,7 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
     int shared = 0;
 
     for (uintptr_t p = start; p < end; p += 4096) {
-        sot_CPtr p_frame = vspace_get_cap(&parent->client_vspace_abs,
+        sot_cap_t p_frame = vspace_get_cap(&parent->client_vspace_abs,
                                            (void *)p);
         if (!p_frame) continue;  /* not mapped · skip */
 
@@ -368,7 +368,7 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
 
         /* Cap-copy the parent's frame cap into a fresh cslot so we can
          * pass it to vspace_map_pages_at_vaddr. */
-        sot_CPtr tmp_cptr;
+        sot_cap_t tmp_cptr;
         if (vka_cspace_alloc(child->vka, &tmp_cptr) != 0) {
             vspace_free_reservation(&child->client_vspace_abs, res);
             continue;
@@ -382,7 +382,7 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
             continue;
         }
 
-        sot_CPtr caps[1] = { tmp_cptr };
+        sot_cap_t caps[1] = { tmp_cptr };
         uintptr_t cookies[1] = { 0 };
         int err = vspace_map_pages_at_vaddr(&child->client_vspace_abs,
                                             caps, cookies,
@@ -853,11 +853,11 @@ int64_t sotbox_fork(lucas_state_t *parent) {
          * that worker's stack, far from the main thread's ~0x10100000.  Reading
          * client_tcb here copied the wrong stack window → the child's first push
          * VMFaulted.  Mirrors the sotbox_vfork caller_tcb fix. */
-        sot_CPtr fork_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
+        sot_cap_t fork_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
                                                    : parent->client_tcb;
         sot_UserContext pr;
         if (sot_TCB_ReadRegisters(fork_tcb, false, 0,
-                                   sizeof(pr)/sizeof(sot_Word), &pr) == 0
+                                   sizeof(pr)/sizeof(sot_word_t), &pr) == 0
             && pr.rsp != 0) {
             uintptr_t sp_page = pr.rsp & ~0xFFFUL;
             uintptr_t below = 128 * 4096UL, above = 256 * 4096UL;
@@ -949,10 +949,10 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * main thread's rip/rsp/fs_base lands it mid-unrelated-code → glibc TLS #GP.
      * The worker's regs are paused exactly at the fork syscall.  Mirrors the
      * sotbox_vfork caller_tcb fix. */
-    sot_CPtr fork_reg_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
+    sot_cap_t fork_reg_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
                                                    : parent->client_tcb;
     int rerr = sot_TCB_ReadRegisters(fork_reg_tcb, false, 0,
-                                      sizeof(p_regs)/sizeof(sot_Word), &p_regs);
+                                      sizeof(p_regs)/sizeof(sot_word_t), &p_regs);
     if (rerr) {
         printf("[fork] ReadRegisters(parent) failed err=%d\n", rerr);
         goto fail_child;
@@ -971,7 +971,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
            (unsigned long)p_regs.rip);
 #endif
     int werr = sot_TCB_WriteRegisters(child->client_tcb, false, 0,
-                                       sizeof(p_regs)/sizeof(sot_Word), &p_regs);
+                                       sizeof(p_regs)/sizeof(sot_word_t), &p_regs);
     if (werr) {
         printf("[fork] WriteRegisters(child) failed err=%d\n", werr);
         goto fail_child;
@@ -1240,20 +1240,20 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
      * private IPC buffer mapped into the SHARED vspace + TCB sharing the
      * parent's PML4 + cnode-root).  Mirrors lucas_client_setup but does NOT
      * create a vspace and maps the IPC buffer at a vfork-private vaddr. */
-    extern sot_CPtr orch_get_fault_ep(void);
-    sot_CPtr shared_ep = orch_get_fault_ep();
+    extern sot_cap_t orch_get_fault_ep(void);
+    sot_cap_t shared_ep = orch_get_fault_ep();
     if (!shared_ep) { printf("[vfork] shared fault EP unset\n"); goto fail_child; }
 
     cspacepath_t shared_ep_path;
     vka_cspace_make_path(child->vka, shared_ep, &shared_ep_path);
-    sot_CPtr badged_slot = 0;
+    sot_cap_t badged_slot = 0;
     if (vka_cspace_alloc(child->vka, &badged_slot) || !badged_slot) {
         printf("[vfork] badged EP cspace_alloc failed\n"); goto fail_child;
     }
     cspacepath_t badged_path;
     vka_cspace_make_path(child->vka, badged_slot, &badged_path);
     if (vka_cnode_mint(&badged_path, &shared_ep_path, sot_AllRights,
-                       (sot_Word)(child->slot_index + 1))) {
+                       (sot_word_t)(child->slot_index + 1))) {
         printf("[vfork] badged EP mint failed\n"); goto fail_child;
     }
     child->fault_ep = badged_slot;
@@ -1266,7 +1266,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     child->client_cnode_obj = cnode_obj;
 
     {
-        sot_CPtr cnode_cap = simple_get_init_cap(child->simple, sot_CapInitThreadCNode);
+        sot_cap_t cnode_cap = simple_get_init_cap(child->simple, sot_CapInitThreadCNode);
         if (sot_CNode_Copy(child->client_cnode, 1 /*FAULT_EP_SLOT*/, 4 /*depth*/,
                             cnode_cap, badged_slot, sot_WordBits, sot_AllRights)) {
             printf("[vfork] badged EP copy into child cnode failed\n"); goto fail_child;
@@ -1296,7 +1296,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     child->client_tcb_obj = tcb_obj;
 
     {
-        sot_Word cspace_root_data = api_make_guard_skip_word(sot_WordBits - 4);
+        sot_word_t cspace_root_data = api_make_guard_skip_word(sot_WordBits - 4);
         if (sot_TCB_Configure(child->client_tcb, 1 /*FAULT_EP_SLOT*/,
                                child->client_cnode, cspace_root_data,
                                child->client_vspace /*SHARED — parent's PML4*/,
@@ -1325,21 +1325,21 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
      * Read the FAULTING thread's regs (cur_fault_tcb; falls back to client_tcb)
      * so a worker-thread vfork still resumes at the caller's __clone tail. */
     {
-        sot_CPtr caller_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
+        sot_cap_t caller_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
                                                      : parent->client_tcb;
         sot_UserContext r;
         if (sot_TCB_ReadRegisters(caller_tcb, false, 0,
-                                   sizeof(r)/sizeof(sot_Word), &r)) {
+                                   sizeof(r)/sizeof(sot_word_t), &r)) {
             printf("[vfork] ReadRegisters(parent) failed\n"); goto fail_child;
         }
         r.rax = 0;                 /* vfork/clone returns 0 in the child */
         r.rip = r.rip + 2;         /* skip the `syscall` opcode */
         r.rcx = r.rip;
         r.r11 = r.rflags;
-        if (newsp) r.rsp = (sot_Word)newsp;   /* else share the parent's live stack */
+        if (newsp) r.rsp = (sot_word_t)newsp;   /* else share the parent's live stack */
         /* fs_base / gs_base preserved from the parent (shared TLS during borrow). */
         if (sot_TCB_WriteRegisters(child->client_tcb, false, 0,
-                                    sizeof(r)/sizeof(sot_Word), &r)) {
+                                    sizeof(r)/sizeof(sot_word_t), &r)) {
             printf("[vfork] WriteRegisters(child) failed\n"); goto fail_child;
         }
     }
@@ -1348,7 +1348,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
      * resuming the child, so a SaveCaller failure can cleanly abort without
      * a half-running child racing the parent on the shared stack. */
     {
-        sot_CPtr cslot;
+        sot_cap_t cslot;
         if (vka_cspace_alloc(parent->vka, &cslot)) {
             printf("[vfork] parent SaveCaller cspace_alloc failed\n"); goto fail_child;
         }
@@ -1433,7 +1433,7 @@ void sotbox_vfork_resume_parent(lucas_state_t *child) {
     if (lucas_park_find(parent, LUCAS_PARK_VFORK) < 0) return;
     if (parent->waiting_reply_cap == 0) return;
 
-    sot_CPtr ptcb = parent->vfork_parent_tcb ? parent->vfork_parent_tcb
+    sot_cap_t ptcb = parent->vfork_parent_tcb ? parent->vfork_parent_tcb
                                               : parent->client_tcb;
     sot_UserContext regs;
     if (sot_TCB_ReadRegisters(ptcb, false, 0, 18, &regs) == 0) {

@@ -16,7 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static sot_CPtr g_session_ep;
+static sot_cap_t g_session_ep;
 
 static uint64_t call_op(uint64_t op, uint64_t a0, uint64_t a1, uint64_t a2,
                          int nargs)
@@ -238,7 +238,7 @@ int main(int argc, char *argv[])
         printf("[bench_sto_ops] no session cap · halting\n");
         while (1) sot_Yield();
     }
-    g_session_ep = (sot_CPtr)strtoul(argv[1], NULL, 10);
+    g_session_ep = (sot_cap_t)strtoul(argv[1], NULL, 10);
 
     static uint64_t samples[BENCH_MAX_SAMPLES];
 
@@ -258,7 +258,7 @@ int main(int argc, char *argv[])
 
     /* Isolation · signal orch on the done EP (argv[2]) · see micro_baseline. */
     if (argc >= 3) {
-        sot_CPtr done_ep = (sot_CPtr)strtoul(argv[2], NULL, 10);
+        sot_cap_t done_ep = (sot_cap_t)strtoul(argv[2], NULL, 10);
         if (done_ep) sot_Send(done_ep, sot_MessageInfo_new(0, 0, 0, 0));
     }
 

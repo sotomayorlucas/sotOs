@@ -8,7 +8,7 @@
 #include <sotutils/process.h>
 #include <stdio.h>
 extern uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t off);
-extern sot_CPtr orch_io_cap_for_port(uint16_t port);
+extern sot_cap_t orch_io_cap_for_port(uint16_t port);
 extern vka_t    *orch_vka(void);
 #endif
 

@@ -10,7 +10,7 @@
 #include <sotabi/proto.h>
 #include <sotabi/wire.h>
 
-int sotabi_hello(sot_CPtr ep, uint32_t *out_version)
+int sotabi_hello(sot_cap_t ep, uint32_t *out_version)
 {
     sot_SetMR(0, SOTABI_OP_HELLO);
     sot_Call(ep, sot_MessageInfo_new(0, 0, 0, 1));
@@ -22,7 +22,7 @@ int sotabi_hello(sot_CPtr ep, uint32_t *out_version)
     return SOTABI_OK;
 }
 
-int sotabi_stats(sot_CPtr ep, uint32_t *out_sessions, uint32_t *out_procs)
+int sotabi_stats(sot_cap_t ep, uint32_t *out_sessions, uint32_t *out_procs)
 {
     sot_SetMR(0, SOTABI_OP_STATS);
     sot_Call(ep, sot_MessageInfo_new(0, 0, 0, 1));
@@ -32,14 +32,14 @@ int sotabi_stats(sot_CPtr ep, uint32_t *out_sessions, uint32_t *out_procs)
     return (status != SOTABI_OK) ? -status : SOTABI_OK;
 }
 
-int sotabi_render_stream(sot_CPtr ep,
+int sotabi_render_stream(sot_cap_t ep,
                          void (*emit)(const char *chunk, int nbytes, void *ctx),
                          void *ctx)
 {
     int off = 0;
     for (;;) {
         sot_SetMR(0, SOTABI_OP_RENDER_PULL);
-        sot_SetMR(1, (sot_Word)off);
+        sot_SetMR(1, (sot_word_t)off);
         sot_Call(ep, sot_MessageInfo_new(0, 0, 0, 2));
         int status = (int)sot_GetMR(0);
         if (status != SOTABI_OK) break;

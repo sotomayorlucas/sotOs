@@ -80,15 +80,15 @@ int sotos_bootstrap(sotos_env_t *env)
     return 0;
 }
 
-sot_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
+sot_cap_t sotos_spawn_child(sotos_env_t *env, const char *elf_name,
                             const char *child_name,
-                            sot_CPtr ep, sot_Word badge)
+                            sot_cap_t ep, sot_word_t badge)
 {
     (void)child_name;
 
     /* If caller provided an endpoint, use it (client pattern). Otherwise
      * allocate a new one and return it (server pattern). */
-    sot_CPtr listen_ep = ep;
+    sot_cap_t listen_ep = ep;
     if (listen_ep == 0) {
         vka_object_t ep_obj;
         int err_ep = vka_alloc_endpoint(&env->vka, &ep_obj);
@@ -120,7 +120,7 @@ sot_CPtr sotos_spawn_child(sotos_env_t *env, const char *elf_name,
 
     cspacepath_t ep_path;
     vka_cspace_make_path(&env->vka, listen_ep, &ep_path);
-    sot_CPtr child_slot = sotutils_mint_cap_to_process(
+    sot_cap_t child_slot = sotutils_mint_cap_to_process(
         &process, ep_path,
         sot_AllRights,
         badge);
@@ -180,7 +180,7 @@ static uint32_t sotos_tsc_mhz_from_bootinfo(sot_BootInfo *bi)
 int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
                       const char *child_name,
                       sotutils_process_t *out_proc,
-                      sot_CPtr *out_ep, sot_Word badge)
+                      sot_cap_t *out_ep, sot_word_t badge)
 {
     (void)child_name;
 
@@ -220,7 +220,7 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
 
     cspacepath_t ep_path;
     vka_cspace_make_path(&env->vka, ep_obj.cptr, &ep_path);
-    sot_CPtr child_slot = sotutils_mint_cap_to_process(
+    sot_cap_t child_slot = sotutils_mint_cap_to_process(
         &process, ep_path,
         sot_AllRights,
         badge);

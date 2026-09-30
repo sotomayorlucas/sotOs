@@ -28,7 +28,7 @@ typedef void *kernel_log_entry_t;
 unsigned int kernel_logging_sync_log(kernel_log_entry_t log[], unsigned int n);
 
 /* Returns the key field of a log entry. */
-static inline sot_Word kernel_logging_entry_get_key(kernel_log_entry_t *entry)
+static inline sot_word_t kernel_logging_entry_get_key(kernel_log_entry_t *entry)
 {
 #if CONFIG_MAX_NUM_TRACE_POINTS > 0
     return entry->id;
@@ -38,7 +38,7 @@ static inline sot_Word kernel_logging_entry_get_key(kernel_log_entry_t *entry)
 }
 
 /* Sets the key field of a log entry to a given value. */
-static inline void kernel_logging_entry_set_key(kernel_log_entry_t *entry, sot_Word key)
+static inline void kernel_logging_entry_set_key(kernel_log_entry_t *entry, sot_word_t key)
 {
 #if CONFIG_MAX_NUM_TRACE_POINTS > 0
     entry->id = key;
@@ -46,7 +46,7 @@ static inline void kernel_logging_entry_set_key(kernel_log_entry_t *entry, sot_W
 }
 
 /* Returns the data field of a log entry. */
-static inline sot_Word kernel_logging_entry_get_data(kernel_log_entry_t *entry)
+static inline sot_word_t kernel_logging_entry_get_data(kernel_log_entry_t *entry)
 {
 #if CONFIG_MAX_NUM_TRACE_POINTS > 0
     return entry->duration;
@@ -56,7 +56,7 @@ static inline sot_Word kernel_logging_entry_get_data(kernel_log_entry_t *entry)
 }
 
 /* Sets the data field of a log entry to a given value. */
-static inline void kernel_logging_entry_set_data(kernel_log_entry_t *entry, sot_Word data)
+static inline void kernel_logging_entry_set_data(kernel_log_entry_t *entry, sot_word_t data)
 {
 #if CONFIG_MAX_NUM_TRACE_POINTS > 0
     entry->duration = data;
@@ -87,7 +87,7 @@ static inline void kernel_logging_finalize_log(void)
  *
  * @logBuffer_cap should be a cap of a large frame size.
  */
-static inline sot_Error kernel_logging_set_log_buffer(sot_CPtr logBuffer_cap)
+static inline sot_err_t kernel_logging_set_log_buffer(sot_cap_t logBuffer_cap)
 {
 #ifdef CONFIG_KERNEL_LOG_BUFFER
     return sot_BenchmarkSetLogBuffer(logBuffer_cap);

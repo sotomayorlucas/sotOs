@@ -8,16 +8,16 @@
 #include "commands_process.h"
 
 enum { ENDPOINT = 52, MR_COUNT = 256 };
-static sot_Word mrs[MR_COUNT];
+static sot_word_t mrs[MR_COUNT];
 struct exchange {
-	sot_Word op, label;
+	sot_word_t op, label;
 	size_t request_bytes, reply_bytes;
 	unsigned char request[sizeof(mrs)], reply[sizeof(mrs)];
 };
 static struct exchange queue[2];
 static unsigned queued, consumed;
 
-sot_Word
+sot_word_t
 sot_GetMR(int i)
 {
 	assert(i >= 0 && i < MR_COUNT);
@@ -25,33 +25,33 @@ sot_GetMR(int i)
 }
 
 void
-sot_SetMR(int i, sot_Word value)
+sot_SetMR(int i, sot_word_t value)
 {
 	assert(i >= 0 && i < MR_COUNT);
 	mrs[i] = value;
 }
 
 sot_MessageInfo_t
-sot_Call(sot_CPtr endpoint, sot_MessageInfo_t info)
+sot_Call(sot_cap_t endpoint, sot_MessageInfo_t info)
 {
 	assert(endpoint == ENDPOINT && consumed < queued);
 	const struct exchange *e = &queue[consumed++];
 	assert(info.label == e->op);
-	assert(info.length * sizeof(sot_Word) == e->request_bytes);
+	assert(info.length * sizeof(sot_word_t) == e->request_bytes);
 	assert(memcmp(mrs, e->request, e->request_bytes) == 0);
 	memset(mrs, 0xa5, sizeof(mrs));
 	memcpy(mrs, e->reply, e->reply_bytes);
 	return sot_MessageInfo_new(
-	    e->label, 0, 0, e->reply_bytes / sizeof(sot_Word));
+	    e->label, 0, 0, e->reply_bytes / sizeof(sot_word_t));
 }
 
 static void
-expect(sot_Word op,
+expect(sot_word_t op,
     const void *request,
     size_t request_bytes,
     const void *reply,
     size_t reply_bytes,
-    sot_Word label)
+    sot_word_t label)
 {
 	assert(queued < 2);
 	struct exchange *e = &queue[queued++];
@@ -126,7 +126,7 @@ test_controls(void)
 	puts("-- controls --");
 	command("kill -7", 0);
 	command("kill", 0);
-	sot_Word policy[] = {(sot_Word)-7, 2};
+	sot_word_t policy[] = {(sot_word_t)-7, 2};
 	expect(ORCH_OP_PROMOTE_TIER, policy, sizeof(policy), NULL, 0, 0);
 	command("promote -7 2", 0);
 	policy[0] = 0;

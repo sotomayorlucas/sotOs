@@ -49,10 +49,10 @@ static size_t emit_global(size_t mr, uint32_t registry, const struct wl_global *
     uint32_t nstr   = padded / 4;
     uint32_t words  = 2 + 1 + 1 + nstr + 1;    /* hdr + name + strlen + string + version */
     uint32_t size   = words * 4;
-    sot_SetMR(mr + 0, (sot_Word)registry);
-    sot_SetMR(mr + 1, ((sot_Word)size << 16) | 0);   /* opcode 0 = wl_registry.global */
-    sot_SetMR(mr + 2, (sot_Word)g->name);
-    sot_SetMR(mr + 3, (sot_Word)slen);
+    sot_SetMR(mr + 0, (sot_word_t)registry);
+    sot_SetMR(mr + 1, ((sot_word_t)size << 16) | 0);   /* opcode 0 = wl_registry.global */
+    sot_SetMR(mr + 2, (sot_word_t)g->name);
+    sot_SetMR(mr + 3, (sot_word_t)slen);
     for (uint32_t w = 0; w < nstr; ++w) {
         uint32_t word = 0;
         for (uint32_t bi = 0; bi < 4; ++bi) {
@@ -60,17 +60,17 @@ static size_t emit_global(size_t mr, uint32_t registry, const struct wl_global *
             uint8_t  c   = (idx < slen) ? (uint8_t)g->iface[idx] : 0;
             word |= (uint32_t)c << (8 * bi);
         }
-        sot_SetMR(mr + 4 + w, (sot_Word)word);
+        sot_SetMR(mr + 4 + w, (sot_word_t)word);
     }
-    sot_SetMR(mr + 4 + nstr, (sot_Word)g->version);
+    sot_SetMR(mr + 4 + nstr, (sot_word_t)g->version);
     return mr + words;
 }
 
 int main(int argc, char *argv[])
 {
-    sot_CPtr listen_ep = SOTUTILS_INITIAL_EP_SLOT;
+    sot_cap_t listen_ep = SOTUTILS_INITIAL_EP_SLOT;
     if (argc > 1 && argv[1]) {
-        sot_CPtr slot = (sot_CPtr)atol(argv[1]);
+        sot_cap_t slot = (sot_cap_t)atol(argv[1]);
         if (slot != 0) listen_ep = slot;
     }
 
@@ -81,7 +81,7 @@ int main(int argc, char *argv[])
 
     while (1) {
         sot_MessageInfo_t info = sot_Recv(listen_ep, NULL);
-        sot_Word len = sot_MessageInfo_get_length(info);
+        sot_word_t len = sot_MessageInfo_get_length(info);
 
         if (len < 2) {   /* min valid request = object id + header word */
             printf("[wl-canary] short frame len=%lu · status EPROTO\n",
@@ -98,12 +98,12 @@ int main(int argc, char *argv[])
 
         if (obj == 1 && opcode == 0) {        /* wl_display.sync(new_id) */
             uint32_t s = ++serial;
-            sot_SetMR(0, (sot_Word)arg2);                /* wl_callback.done on new_id */
-            sot_SetMR(1, ((sot_Word)12 << 16) | 0);
-            sot_SetMR(2, (sot_Word)s);
-            sot_SetMR(3, (sot_Word)1);                   /* wl_display.delete_id(new_id) */
-            sot_SetMR(4, ((sot_Word)12 << 16) | 1);
-            sot_SetMR(5, (sot_Word)arg2);
+            sot_SetMR(0, (sot_word_t)arg2);                /* wl_callback.done on new_id */
+            sot_SetMR(1, ((sot_word_t)12 << 16) | 0);
+            sot_SetMR(2, (sot_word_t)s);
+            sot_SetMR(3, (sot_word_t)1);                   /* wl_display.delete_id(new_id) */
+            sot_SetMR(4, ((sot_word_t)12 << 16) | 1);
+            sot_SetMR(5, (sot_word_t)arg2);
             printf("[wl-canary] sync obj=%u new_id=%u · done serial=%u + delete_id\n",
                    obj, arg2, s);
             sot_Reply(sot_MessageInfo_new(0, 0, 0, 6));
@@ -135,7 +135,7 @@ int main(int argc, char *argv[])
                 }
                 uint32_t slen = (uint32_t)sot_GetMR(3);
                 uint32_t nstr = ((slen + 3u) & ~3u) / 4;
-                if (slen > 64 || len < (sot_Word)(4 + nstr + 2)) {
+                if (slen > 64 || len < (sot_word_t)(4 + nstr + 2)) {
                     printf("[wl-canary] bind name=%u bad iface len=%u (frame %lu words) · status EINVAL\n",
                            name, slen, (unsigned long)len);
                     sot_Reply(sot_MessageInfo_new(22, 0, 0, 0));   /* EINVAL */

@@ -12,7 +12,7 @@
 /* User context as used by sot_TCB_ReadRegisters / sot_TCB_WriteRegisters */
 typedef struct sot_UserContext_ {
     /* frameRegisters */
-    sot_Word eip, esp, eflags, eax, ebx, ecx, edx, esi, edi, ebp;
+    sot_word_t eip, esp, eflags, eax, ebx, ecx, edx, esi, edi, ebp;
     /* gpRegisters */
-    sot_Word fs_base, gs_base;
+    sot_word_t fs_base, gs_base;
 } sot_UserContext;

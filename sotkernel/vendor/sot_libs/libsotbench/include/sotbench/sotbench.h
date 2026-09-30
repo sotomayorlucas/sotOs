@@ -98,13 +98,13 @@ static UNUSED ccnt_t sotbench_get_cycle_count();
  * Query how many performance counters are supported on this CPU, excluding the
  * cycle counter.
  *
- * Note that the return value is of type `sot_Word`; consequently, this library
+ * Note that the return value is of type `sot_word_t`; consequently, this library
  * supports a number of counters less than or equal to the machine word size in
  * bits.
 
  * @return quantity of counters on this CPU
  */
-static UNUSED sot_Word sotbench_get_num_counters();
+static UNUSED sot_word_t sotbench_get_num_counters();
 
 /**
  * Query the description of a counter.
@@ -182,8 +182,8 @@ static UNUSED void sotbench_reset_counters(void);
  *
  * @return number of benchmark loops required
  */
-static inline int sotbench_get_num_counter_chunks(sot_Word n_counters,
-                                                   sot_Word n_events)
+static inline int sotbench_get_num_counter_chunks(sot_word_t n_counters,
+                                                   sot_word_t n_events)
 {
     return DIV_ROUND_UP(n_events, n_counters);
 }
@@ -226,17 +226,17 @@ static inline int sotbench_get_num_counter_chunks(sot_Word n_counters,
  * @return mask usable to manipulate the counters enabled
  */
 static inline
-counter_bitfield_t sotbench_enable_counters(sot_Word n_events,
+counter_bitfield_t sotbench_enable_counters(sot_word_t n_events,
                                              event_id_t *events,
-                                             sot_Word chunk,
-                                             sot_Word n_counters)
+                                             sot_word_t chunk,
+                                             sot_word_t n_counters)
 {
     assert(chunk < sotbench_get_num_counter_chunks(n_counters, n_events));
     assert(n_counters == sotbench_get_num_counters());
     counter_bitfield_t mask = 0;
 
-    for (sot_Word i = 0; i < n_counters; i++) {
-        sot_Word counter = chunk * n_counters + i;
+    for (sot_word_t i = 0; i < n_counters; i++) {
+        sot_word_t counter = chunk * n_counters + i;
         if (counter >= n_events) {
             break;
         }
@@ -264,8 +264,8 @@ counter_bitfield_t sotbench_enable_counters(sot_Word n_events,
  * @param results    array of counter results
  */
 static inline void sotbench_read_and_stop_counters(counter_bitfield_t mask,
-                                                    sot_Word chunk,
-                                                    sot_Word n_counters,
+                                                    sot_word_t chunk,
+                                                    sot_word_t n_counters,
                                                     ccnt_t results[])
 {
     sotbench_get_counters(mask, &results[chunk * n_counters]);
@@ -279,7 +279,7 @@ static inline void sotbench_read_and_stop_counters(counter_bitfield_t mask,
  * See `sotbench_enable_counters()` for parameters and return value.
  */
 static inline counter_bitfield_t sotbench_enable_generic_counters(
-    sot_Word chunk, sot_Word n_counters)
+    sot_word_t chunk, sot_word_t n_counters)
 {
     return sotbench_enable_counters(SOTBENCH_NUM_GENERIC_EVENTS,
                                      GENERIC_EVENTS, chunk, n_counters);
@@ -291,7 +291,7 @@ static inline counter_bitfield_t sotbench_enable_generic_counters(
  *
  * See `sotbench_get_num_counter_chunks()` for parameters and return value.
  */
-static inline int sotbench_get_num_generic_counter_chunks(sot_Word n_counters)
+static inline int sotbench_get_num_generic_counter_chunks(sot_word_t n_counters)
 {
     return sotbench_get_num_counter_chunks(n_counters,
                                             SOTBENCH_NUM_GENERIC_EVENTS);

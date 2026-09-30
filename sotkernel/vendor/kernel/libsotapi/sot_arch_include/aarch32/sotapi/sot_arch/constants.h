@@ -223,7 +223,7 @@ typedef enum {
 #define sot_IOPageTableBits    12
 
 /* bits in a word */
-#define sot_WordBits (sizeof(sot_Word) * 8)
+#define sot_WordBits (sizeof(sot_word_t) * 8)
 /* log 2 bits in a word */
 #define sot_WordSizeBits 2
 

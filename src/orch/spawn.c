@@ -73,7 +73,7 @@ static int           g_primary_inited = 0;
  *   init_cap(sot_CapInitThreadASIDPool) → SOTUTILS_ASID_POOL_SLOT = 4
  * ---------------------------------------------------------------------------*/
 
-static sot_CPtr orch_simple_init_cap(void *data, sot_CPtr cap_pos)
+static sot_cap_t orch_simple_init_cap(void *data, sot_cap_t cap_pos)
 {
     (void)data;
     switch (cap_pos) {
@@ -85,20 +85,20 @@ static sot_CPtr orch_simple_init_cap(void *data, sot_CPtr cap_pos)
     }
 }
 
-static sot_Error orch_simple_asid_assign(void *data, sot_CPtr vspace)
+static sot_err_t orch_simple_asid_assign(void *data, sot_cap_t vspace)
 {
     (void)data;
     return sot_X86_ASIDPool_Assign(SOTUTILS_ASID_POOL_SLOT, vspace);
 }
 
 static int      orch_simple_cap_count(void *d)    { (void)d; return 0; }
-static sot_CPtr orch_simple_nth_cap(void *d, int n) { (void)d; (void)n; return sot_CapNull; }
+static sot_cap_t orch_simple_nth_cap(void *d, int n) { (void)d; (void)n; return sot_CapNull; }
 static uint8_t  orch_simple_cnode_size(void *d)   { (void)d; return 18; /* 17->18 · apt pkgCache cslots · matches root/bootstrap.c */ }
 static int      orch_simple_untyped_count(void *d){ (void)d; return 0; }
-static sot_CPtr orch_simple_nth_untyped(void *d, int n, size_t *sb, uintptr_t *pa, bool *dev)
+static sot_cap_t orch_simple_nth_untyped(void *d, int n, size_t *sb, uintptr_t *pa, bool *dev)
     { (void)d; (void)n; (void)sb; (void)pa; (void)dev; return sot_CapNull; }
 static int      orch_simple_userimage_count(void *d) { (void)d; return 0; }
-static sot_CPtr orch_simple_nth_userimage(void *d, int n) { (void)d; (void)n; return sot_CapNull; }
+static sot_cap_t orch_simple_nth_userimage(void *d, int n) { (void)d; (void)n; return sot_CapNull; }
 static int      orch_simple_core_count(void *d)  { (void)d; return 1; }
 static void     orch_simple_print(void *d)        { (void)d; }
 
@@ -261,7 +261,7 @@ void orch_vspace_window_release(int slot) {
 #define LOADER_SLOTS 4
 static struct {
     uintptr_t  vaddr;
-    sot_CPtr  cap;
+    sot_cap_t  cap;
     bool       active;
 } g_loader_pages[LOADER_SLOTS];
 
@@ -427,7 +427,7 @@ void *orch_spawn_stage(size_t bytes)
  * We allocate a virtual address from our bump range, map each cap there,
  * record the vaddr→cap pair in g_loader_pages, and return the base vaddr.
  * ---------------------------------------------------------------------------*/
-static void *orch_parent_map_pages(vspace_t *vs, sot_CPtr caps[],
+static void *orch_parent_map_pages(vspace_t *vs, sot_cap_t caps[],
                                     uintptr_t cookies[], sot_CapRights_t rights,
                                     size_t num_pages, size_t size_bits, int cacheable)
 {
@@ -448,7 +448,7 @@ static void *orch_parent_map_pages(vspace_t *vs, sot_CPtr caps[],
     vka_t *vka = orch_vka();
     for (size_t i = 0; i < num_pages; ++i) {
         uintptr_t page_vaddr = vaddr + i * PAGE_SIZE_4K;
-        sot_CPtr cap = caps[i];
+        sot_cap_t cap = caps[i];
 
         vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
         int npaging = VSPACE_MAP_PAGING_OBJECTS;
@@ -491,7 +491,7 @@ static void *orch_parent_map_pages(vspace_t *vs, sot_CPtr caps[],
  * Called by sotutils_unmap_dup (via vspace_get_cap) before unmapping
  * so it can delete the cap copy after the unmap.
  * ---------------------------------------------------------------------------*/
-static sot_CPtr orch_parent_get_cap(vspace_t *vs, void *vaddr_p)
+static sot_cap_t orch_parent_get_cap(vspace_t *vs, void *vaddr_p)
 {
     (void)vs;
     uintptr_t vaddr = (uintptr_t)vaddr_p;
@@ -526,7 +526,7 @@ static void orch_parent_unmap_pages(vspace_t *vs, void *vaddr_p,
         uintptr_t page_vaddr = base + i * (1ul << size_bits);
 
         /* Find the cap for this vaddr. */
-        sot_CPtr cap = sot_CapNull;
+        sot_cap_t cap = sot_CapNull;
         for (int s = 0; s < LOADER_SLOTS; ++s) {
             if (g_loader_pages[s].active && g_loader_pages[s].vaddr == page_vaddr) {
                 cap = g_loader_pages[s].cap;

@@ -10,10 +10,10 @@
 #include "parser.h"
 
 static int dispatch_argv(
-    sot_CPtr orch_ep, const struct cmd *c, sotshell_dispatch_fn dispatch);
+    sot_cap_t orch_ep, const struct cmd *c, sotshell_dispatch_fn dispatch);
 
 static int
-execute_pipeline(sot_CPtr orch_ep,
+execute_pipeline(sot_cap_t orch_ep,
     const struct parsed_pipeline *pl,
     sotshell_dispatch_fn dispatch)
 {
@@ -52,8 +52,8 @@ execute_pipeline(sot_CPtr orch_ep,
 			orch_sotfs_path_req_t req;
 			memset(&req, 0, sizeof(req));
 			strncpy(req.path, src_path, ORCH_SOTFS_PATH_MAX - 1);
-			size_t nwords = sizeof(req) / sizeof(sot_Word);
-			sot_Word *src = (sot_Word *)&req;
+			size_t nwords = sizeof(req) / sizeof(sot_word_t);
+			sot_word_t *src = (sot_word_t *)&req;
 			for (size_t i = 0; i < nwords; ++i)
 				sot_SetMR(i, src[i]);
 			sot_MessageInfo_t info = sot_MessageInfo_new(
@@ -63,10 +63,10 @@ execute_pipeline(sot_CPtr orch_ep,
 			orch_sotfs_cat_reply_t reply;
 			memset(&reply, 0, sizeof(reply));
 			size_t rlen = sot_MessageInfo_get_length(info);
-			size_t rnwords = sizeof(reply) / sizeof(sot_Word);
+			size_t rnwords = sizeof(reply) / sizeof(sot_word_t);
 			if (rlen > rnwords)
 				rlen = rnwords;
-			sot_Word *dst = (sot_Word *)&reply;
+			sot_word_t *dst = (sot_word_t *)&reply;
 			for (size_t i = 0; i < rlen; ++i)
 				dst[i] = sot_GetMR(i);
 
@@ -123,14 +123,14 @@ execute_pipeline(sot_CPtr orch_ep,
 			memcpy(preq.content, to_write, wlen);
 			preq.content_len = (uint32_t)wlen;
 
-			size_t pnw = sizeof(preq) / sizeof(sot_Word);
-			sot_Word *psrc = (sot_Word *)&preq;
+			size_t pnw = sizeof(preq) / sizeof(sot_word_t);
+			sot_word_t *psrc = (sot_word_t *)&preq;
 			for (size_t i = 0; i < pnw; ++i)
 				sot_SetMR(i, psrc[i]);
 			sot_MessageInfo_t pinfo = sot_MessageInfo_new(
 			    ORCH_OP_SOTFS_INSTALL, 0, 0, pnw);
 			pinfo = sot_Call(orch_ep, pinfo);
-			sot_Word rc = sot_MessageInfo_get_label(pinfo);
+			sot_word_t rc = sot_MessageInfo_get_label(pinfo);
 			printf("[parser] redir %s → %s · %zu bytes · rc=%lu\n",
 			    src_path,
 			    c->stdout_path,
@@ -152,7 +152,7 @@ execute_pipeline(sot_CPtr orch_ep,
  * command dispatch.  Avoids duplicating dispatch logic. */
 static int
 dispatch_argv(
-    sot_CPtr orch_ep, const struct cmd *c, sotshell_dispatch_fn dispatch)
+    sot_cap_t orch_ep, const struct cmd *c, sotshell_dispatch_fn dispatch)
 {
 	char line[MAX_LINE_LEN];
 	size_t pos = 0;
@@ -185,7 +185,7 @@ dispatch_argv(
  * retains the raw-line fallback; this extraction does not change shell syntax. */
 int
 sotshell_execute(
-    sot_CPtr orch_ep, const char *line, sotshell_dispatch_fn dispatch)
+    sot_cap_t orch_ep, const char *line, sotshell_dispatch_fn dispatch)
 {
 	struct parsed_pipeline pl;
 	/* Suppress recursive parsing only while the parser itself is active. */

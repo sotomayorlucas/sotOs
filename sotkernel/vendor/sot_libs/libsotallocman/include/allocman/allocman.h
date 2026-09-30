@@ -70,7 +70,7 @@ struct allocman_mspace_chunk {
  */
 struct allocman_utspace_chunk {
     size_t size_bits;
-    sot_Word type;
+    sot_word_t type;
     size_t count;
 };
 
@@ -79,7 +79,7 @@ struct allocman_utspace_chunk {
  * the reservation system
  */
 struct allocman_utspace_allocation {
-    sot_Word cookie;
+    sot_word_t cookie;
     cspacepath_t slot;
 };
 
@@ -90,7 +90,7 @@ struct allocman_freed_mspace_chunk {
 
 struct allocman_freed_utspace_chunk {
     size_t size_bits;
-    sot_Word cookie;
+    sot_word_t cookie;
 };
 
 /**
@@ -199,7 +199,7 @@ int allocman_cspace_alloc(allocman_t *alloc, cspacepath_t *slot);
 void allocman_cspace_free(allocman_t *alloc, const cspacepath_t *slot);
 
 /**
- * Converts a sot_CPtr into a cspacepath_t using the cspace attached to the allocman.
+ * Converts a sot_cap_t into a cspacepath_t using the cspace attached to the allocman.
  * If the slot is not valid in that cspace then the return path is completely undefined.
  *
  * @param alloc Allocman to allocate from
@@ -207,7 +207,7 @@ void allocman_cspace_free(allocman_t *alloc, const cspacepath_t *slot);
  *
  * @return cspacepath_t of the given slot
  */
-static inline cspacepath_t allocman_cspace_make_path(allocman_t *alloc, sot_CPtr slot) {
+static inline cspacepath_t allocman_cspace_make_path(allocman_t *alloc, sot_cap_t slot) {
     assert(alloc->have_cspace);
     return alloc->cspace.make_path(alloc->cspace.cspace, slot);
 }
@@ -228,7 +228,7 @@ static inline cspacepath_t allocman_cspace_make_path(allocman_t *alloc, sot_CPtr
  *
  * @return Returns a cookie that can be used in future to free this allocation
  */
-sot_Word allocman_utspace_alloc_at(allocman_t *alloc, size_t size_bits, sot_Word type, const cspacepath_t *path, uintptr_t paddr, bool canBeDev, int *_error);
+sot_word_t allocman_utspace_alloc_at(allocman_t *alloc, size_t size_bits, sot_word_t type, const cspacepath_t *path, uintptr_t paddr, bool canBeDev, int *_error);
 
 /**
  * Allocates a portion of untyped memory, and retypes it into the desired object for you.
@@ -245,7 +245,7 @@ sot_Word allocman_utspace_alloc_at(allocman_t *alloc, size_t size_bits, sot_Word
  * @return Returns a cookie that can be used in future to free this allocation
  */
 static inline
-sot_Word allocman_utspace_alloc(allocman_t *alloc, size_t size_bits, sot_Word type, const cspacepath_t *path, bool canBeDev, int *_error)
+sot_word_t allocman_utspace_alloc(allocman_t *alloc, size_t size_bits, sot_word_t type, const cspacepath_t *path, bool canBeDev, int *_error)
 {
     return allocman_utspace_alloc_at(alloc, size_bits, type, path, ALLOCMAN_NO_PADDR, canBeDev, _error);
 }
@@ -260,7 +260,7 @@ sot_Word allocman_utspace_alloc(allocman_t *alloc, size_t size_bits, sot_Word ty
     This is different to sot_Untyped_Retype for sot_CapTableObjects
  * @param cookie The cookie representing this allocation (as returned by {@link allocman_utspace_alloc}
  */
-void allocman_utspace_free(allocman_t *alloc, sot_Word cookie, size_t size_bits);
+void allocman_utspace_free(allocman_t *alloc, sot_word_t cookie, size_t size_bits);
 
 /**
  * Initialize a new allocman. all it requires is a memory allocator, everything will be boot strapped from it
@@ -401,7 +401,7 @@ static inline int allocman_utspace_add_uts(allocman_t *alloc, size_t num, const 
  *
  * @return Physical address of the object
  */
-static inline uintptr_t allocman_utspace_paddr(allocman_t *alloc, sot_Word cookie, size_t size_bits) {
+static inline uintptr_t allocman_utspace_paddr(allocman_t *alloc, sot_word_t cookie, size_t size_bits) {
     assert(alloc->have_utspace);
     return alloc->utspace.paddr(alloc->utspace.utspace, cookie, size_bits);
 }

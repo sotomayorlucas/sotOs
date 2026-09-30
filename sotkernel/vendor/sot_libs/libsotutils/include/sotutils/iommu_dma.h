@@ -33,7 +33,7 @@
  * @return 0 on success
  */
 int sotutils_make_iommu_dma_alloc(vka_t *vka, vspace_t *vspace, ps_dma_man_t *dma_man, unsigned int num_iospaces,
-                                   sot_CPtr *iospaces);
+                                   sot_cap_t *iospaces);
 
 /**
  * Variant of ps_dma_alloc that allows the caller to allocate memory in their address space for use
