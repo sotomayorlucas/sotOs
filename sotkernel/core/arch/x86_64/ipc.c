@@ -12,6 +12,7 @@
 #include "uspace.h"
 #include "sched.h"
 #include "../../kassert.h"
+#include "../../kprintf.h"
 
 #define EINVAL_		(-22)
 #define EPERM_		(-1)
@@ -128,6 +129,14 @@ msg_deliver(struct tcb *from, const uint64_t w[4], unsigned grant, struct tcb *t
 	}
 #ifdef MUT_IPC_NO_GRANT_CHECK
 	grant = 1;
+#endif
+#ifdef SOTK_TRACE_IPC
+	if (len == 5) {
+		uint64_t last[2];
+
+		if (uas_copy(to->as, to->ipcbuf + IPCBUF_WORD(3), last, 16, 0) == 0)
+			kprintf("ipc len5: label %lx regs %lx %lx %lx  mr3=%lx mr4=%lx\n", (uint64_t)SOT_INFO_LABEL(info), dst->rdx, dst->r8, dst->r9, last[0], last[1]);
+	}
 #endif
 	if (nc > 0 && grant) {
 		uint64_t idx[3], base;

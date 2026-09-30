@@ -14,6 +14,31 @@
 
 #define K(op, a, b, c, d) ((long)sotk_obj4((op), (seL4_Word)(a), (seL4_Word)(b), (seL4_Word)(c), (seL4_Word)(d)))
 
+static void dbg_hex(const char *what, seL4_Word a, seL4_Word b, long c)
+{
+    char buf[128];
+    int n = 0;
+    seL4_Word vals[3] = { a, b, (seL4_Word)c };
+
+    while (*what && n < 60) {
+        buf[n++] = *what++;
+    }
+    for (int v = 0; v < 3; v++) {
+        buf[n++] = ' ';
+        buf[n++] = '0';
+        buf[n++] = 'x';
+        for (int sh = 28; sh >= 0; sh -= 4) {
+            buf[n++] = "0123456789abcdef"[(vals[v] >> sh) & 15];
+        }
+    }
+    buf[n++] = '\n';
+    register seL4_Word rax asm("rax") = 1;
+    register seL4_Word rdi asm("rdi") = (seL4_Word)buf;
+    register seL4_Word rsi asm("rsi") = (seL4_Word)n;
+
+    asm volatile("syscall" : "+r"(rax) : "r"(rdi), "r"(rsi) : "%rcx", "%r11", "%rdx", "memory");
+}
+
 void utspace_sotk_create(utspace_sotk_t *ut)
 {
     ut->nbudget = ut->narena = 0;
@@ -122,6 +147,7 @@ seL4_Word _utspace_sotk_alloc(struct allocman *alloc, void *utspace, size_t size
         return 0;
     }
     if (!map_type(type, size_bits, &sot_type, &pages)) {
+        dbg_hex("utspace_sotk: unsupported object type/size_bits", type, size_bits, 0);
         return 0;
     }
     for (int attempt = 0; attempt < 2; attempt++) {
@@ -129,10 +155,15 @@ seL4_Word _utspace_sotk_alloc(struct allocman *alloc, void *utspace, size_t size
             long rc = K(SOT_OBJ_RETYPE, ut->arena[a], sot_type, pages, slot->capPtr);
 
             if (rc == 0) {
+                if (sot_type == SOT_T_VSPACE) {
+                    K(SOT_OBJ_VS_ALLOW_WX, slot->capPtr, 1, 0, 0);	/* seL4 lets a space map writable+executable pages */
+                }
                 *error = 0;
                 return slot->capPtr + 1;
             }
             if (rc != -SOT_ENOMEM) {
+                dbg_hex("utspace_sotk: retype failed: slot/slottype/rc", slot->capPtr, (seL4_Word)K(SOT_OBJ_SLOT_TYPE, slot->capPtr, 0, 0, 0), rc);
+                dbg_hex("   arena/arenatype/narena", ut->arena[a], (seL4_Word)K(SOT_OBJ_SLOT_TYPE, ut->arena[a], 0, 0, 0), ut->narena);
                 return 0;
             }
         }

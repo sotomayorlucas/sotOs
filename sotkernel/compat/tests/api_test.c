@@ -64,7 +64,8 @@ check(const char *what, seL4_Word got, seL4_Word want)
 static char child_stack[8192] __attribute__((aligned(16)));
 static char child_tls[4096] __attribute__((aligned(64)));
 static seL4_IPCBuffer child_ipcbuf __attribute__((aligned(4096)));
-static volatile seL4_Word child_saw_label, child_saw_len, child_saw_mr4, child_saw_mr5, child_badge, child_slot40;
+static volatile seL4_Word nb_mode;
+static volatile seL4_Word child_saw_label, child_saw_len, child_saw_mr3, child_saw_mr4, child_saw_mr5, child_badge, child_slot40;
 
 #define EP 21
 #define EP_BADGED 22
@@ -80,9 +81,19 @@ child_entry(seL4_Word arg)
     seL4_SetIPCBuffer(&child_ipcbuf);
     seL4_SetCapReceivePath(ROOT_CNODE, 40, 64);
     for (;;) {
-        tag = seL4_Recv(EP, &badge);
+        if (nb_mode) {			/* poll like orch does: NBRecv until a message is there */
+            do {
+                tag = seL4_NBRecv(EP, &badge);
+                if (badge == 0) {
+                    seL4_Yield();
+                }
+            } while (badge == 0);
+        } else {
+            tag = seL4_Recv(EP, &badge);
+        }
         child_saw_label = seL4_MessageInfo_get_label(tag);
         child_saw_len = seL4_MessageInfo_get_length(tag);
+        child_saw_mr3 = seL4_GetMR(3);
         child_saw_mr4 = seL4_GetMR(4);
         child_saw_mr5 = seL4_GetMR(5);
         child_badge = badge;
@@ -167,11 +178,33 @@ main(void)
     CHECK("reply MR4", seL4_GetMR(4), 104);
     CHECK("child saw the label", child_saw_label, 5);
     CHECK("child saw six words", child_saw_len, 6);
+    CHECK("child saw MR3", child_saw_mr3, 13);
     CHECK("child saw MR4", child_saw_mr4, 14);
     CHECK("child saw MR5", child_saw_mr5, 15);
     CHECK("child saw the badge", child_badge, 7);
     CHECK("one capability arrived", child_slot40, 1);
     CHECK("...as a working capability in slot 40", seL4_CNode_Delete(ROOT_CNODE, 40, 64), seL4_NoError);
+
+    /* exactly four words: the last one is MR3 (in the buffer here, in a register in seL4) */
+    seL4_SetMR(0, 70);
+    seL4_SetMR(1, 71);
+    seL4_SetMR(2, 72);
+    seL4_SetMR(3, 73);
+    tag = seL4_Call(EP_BADGED, seL4_MessageInfo_new(4, 0, 0, 4));
+    CHECK("length-4 message: child saw MR3", child_saw_mr3, 73);
+    CHECK("length-4 message: child saw its length", child_saw_len, 4);
+
+    /* the same, received by polling (NBRecv), as orch does */
+    nb_mode = 1;
+    seL4_Yield();
+    seL4_SetMR(0, 80);
+    seL4_SetMR(1, 81);
+    seL4_SetMR(2, 82);
+    seL4_SetMR(3, 83);
+    seL4_SetMR(4, 84);
+    tag = seL4_Call(EP_BADGED, seL4_MessageInfo_new(7, 0, 0, 5));
+    CHECK("NBRecv: child saw MR3", child_saw_mr3, 83);
+    CHECK("NBRecv: child saw MR4", child_saw_mr4, 84);
 
     /* the child is stopped, its registers read, then it goes on */
     CHECK("suspend", seL4_TCB_Suspend(TCB), seL4_NoError);

@@ -63,6 +63,12 @@
 #define SOT_OBJ_IRQ_CLEAR 38	/* rsi = handler slot: unbind it from its notification */
 #define SOT_OBJ_DUMMY	39	/* rsi = dest slot: a placeholder capability (invoking it is answered by the runtime) */
 #define SOT_OBJ_TCB_BIND_SELF 40 /* rsi = tcb slot (unstarted): it now names the calling thread */
+#define SOT_OBJ_SLOT_TYPE 41	/* rsi = slot: rax = 0 if empty, else a non-zero code for what it holds */
+#define SOT_OBJ_ISSUE	42	/* rsi = struct sot_issue *: an IOPort or IRQ-handler capability into a slot of any CNode the caller may write */
+#define SOT_OBJ_RETYPE2	43	/* rsi = struct sot_retype *: seL4's Untyped_Retype, from an arena or a budget into any CNode we may write */
+#define SOT_OBJ_UT_RESET 44	/* rsi = untyped slot: destroy every object made from it (seL4's revoke on an untyped) */
+#define SOT_SLOT_UNTYPED 5	/* SOT_OBJ_SLOT_TYPE results: 0 = empty */
+#define SOT_SLOT_ARENA	6
 #define SOT_OBJ_STAT	12	/* rax = number of live user threads (tests, accounting) */
 #define SOT_OBJ_INFO	10	/* rsi = slot: rax = type | rights << 8, rdx = size in bytes */
 
@@ -91,7 +97,7 @@ struct sot_tcb_cfg {
 	uint64_t mask;		/* which of the fields below apply (SOT_CFG_*); the others are left as they are */
 	uint64_t cnode;		/* slot of a CNode capability (R+W), or SOT_CNODE_SELF: the thread's capability space */
 	uint64_t vspace;	/* slot of a VSpace capability (W), or SOT_CNODE_SELF: the thread's address space */
-	uint64_t fault;		/* slot of an endpoint capability (W) that receives its faults, 0 = none */
+	uint64_t fault;		/* slot, IN THE THREAD'S NEW CNODE (as in seL4), of an endpoint capability (W) that receives its faults; 0 = none */
 	uint64_t prio;		/* 1..20 */
 	uint64_t flags;
 	uint64_t entry, sp, arg;	/* rip, rsp and rdi at the first instruction */
@@ -121,6 +127,21 @@ struct sot_ipcbuf {			/* == seL4_IPCBuffer (x86_64): 1024 bytes */
 	uint64_t recv_cnode, recv_index, recv_depth;	/* receiver: first slot for capabilities that arrive (cnode/depth unused) */
 };
 _Static_assert(sizeof(struct sot_ipcbuf) == 1024, "the IPC buffer is 1 KiB");
+
+#define SOT_ISSUE_IOPORT 1
+#define SOT_ISSUE_IRQ	2
+struct sot_issue {
+	uint64_t kind;
+	uint64_t src;		/* the IOPort / IRQCtl slot it is made from (in the caller's cspace) */
+	uint64_t dst_cnode, dst_idx;	/* where it goes: a CNode slot (or SOT_CNODE_SELF) and an index in it */
+	uint64_t a, b;		/* IOPort: first, last.  IRQ: a = gsi | level << 8 | active_low << 9 */
+};
+
+struct sot_retype {
+	uint64_t src;		/* an arena or an untyped (budget) slot of the caller */
+	uint64_t type, pages;	/* SOT_T_*, and the object's size in pages */
+	uint64_t dst_cnode, dst_idx;	/* where the capability goes */
+};
 
 struct sot_regs {
 	uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp, r8, r9, r10, r11, r12, r13, r14, r15, rip, rsp, rflags;

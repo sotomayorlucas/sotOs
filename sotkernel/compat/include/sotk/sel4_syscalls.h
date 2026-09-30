@@ -105,7 +105,10 @@ static inline void x64_sys_send_recv(seL4_Word sys, seL4_Word dest, seL4_Word *o
 {
     seL4_Word badge = 0;
 
-    seL4_SetMR(3, *in_out_mr3);			/* the kernel reads word 3 and up from the IPC buffer */
+    if (sys == (seL4_Word)seL4_SysCall || sys == (seL4_Word)seL4_SysReplyRecv) {
+        seL4_SetMR(3, *in_out_mr3);		/* the kernel reads word 3 and up from the IPC buffer (only for real messages: the debug console
+                                         * passes zeros, and must not clobber a message being read) */
+    }
     if (sys == (seL4_Word)seL4_SysDebugPutChar) {
         char c = (char)dest;
         register seL4_Word rax asm("rax") = SOTK_SYS_WRITE;
@@ -134,6 +137,10 @@ static inline void x64_sys_send_recv(seL4_Word sys, seL4_Word dest, seL4_Word *o
         *in_out_mr0 = m0;
         *in_out_mr1 = m1;
         *in_out_mr2 = m2;
+    } else if (sys == (seL4_Word)(-12) /* seL4_SysDebugCapIdentify */) {
+        *out_dest = (seL4_Word)sotk_obj4(41 /* SOT_OBJ_SLOT_TYPE */, dest, 0, 0, 0);
+        *out_info = 0;
+        return;
     } else {
         *out_info = 0;			/* every other debug/benchmark call: nothing to do */
         return;

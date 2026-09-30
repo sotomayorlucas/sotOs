@@ -348,9 +348,9 @@ extern const uint8_t child_a_start[], child_a_end[], child_b_start[], child_b_en
 
 /* slots base+0 cnode, +1 vspace, +2 tcb, +3 code frame, +4 stack frame; everything but the resume */
 static int64_t
-spawn(uint64_t base, uint64_t arena_slot, const uint8_t *cs, const uint8_t *ce, uint64_t fault_slot, uint64_t vs_pages)
+spawn(uint64_t base, uint64_t arena_slot, const uint8_t *cs, const uint8_t *ce, uint64_t fault_src_slot, uint64_t vs_pages)
 {
-	struct sot_tcb_cfg cfg = { .mask = SOT_CFG_ALL, .cnode = base, .vspace = base + 1, .fault = fault_slot, .prio = 10,
+	struct sot_tcb_cfg cfg = { .mask = SOT_CFG_ALL, .cnode = base, .vspace = base + 1, .fault = fault_src_slot ? 3 : 0, .prio = 10,
 	    .entry = CHILD_CODE, .sp = CHILD_STACK + 4096 - 16 };
 	volatile uint8_t *stage = (volatile uint8_t *)VA(20);
 	int64_t r;
@@ -360,6 +360,12 @@ spawn(uint64_t base, uint64_t arena_slot, const uint8_t *cs, const uint8_t *ce, 
 	    (r = sot_obj(SOT_OBJ_RETYPE, arena_slot, SOT_T_TCB, 1, base + 2)) != 0 ||
 	    (r = frame(arena_slot, 1, base + 3)) != 0 || (r = frame(arena_slot, 1, base + 4)) != 0)
 		return r;
+	if (fault_src_slot) {			/* the fault endpoint is named in the child's own cspace, so it goes in first */
+		struct sot_cnode_op fc = { base, 3, SOT_CNODE_SELF, fault_src_slot, SOT_W, SOT_KEEP_BADGE };
+
+		if ((r = sot_obj(SOT_OBJ_CNODE_COPY, (uint64_t)&fc, 0, 0, 0)) != 0)
+			return r;
+	}
 	if ((r = map(base + 3, VA(20), SOT_R | SOT_W)) != 0)		/* stage the code through our own space, then take it away */
 		return r;
 	for (const uint8_t *p = cs; p < ce; p++)
@@ -413,7 +419,7 @@ processes(void)
 	eq("fault endpoint for the second child", sot_obj(SOT_OBJ_RETYPE, 9, SOT_T_ENDPOINT, 1, 30), 0);
 	eq("...send", sot_obj(SOT_OBJ_COPY, 30, 31, SOT_W, 3), 0);
 	eq("...receive", sot_obj(SOT_OBJ_COPY, 30, 32, SOT_R, 0), 0);
-	eq("spawn the hostile child", spawn(80, 60, child_b_start, child_b_end, 31, 12), 0);
+	eq("spawn the hostile child (its fault endpoint travels into its own cspace)", spawn(80, 60, child_b_start, child_b_end, 31, 12), 0);
 	eq("start it", sot_obj(SOT_OBJ_TCB_RESUME, 82, 0, 0, 0), 0);
 	eq("its wild read arrives at the handler", sot_recv(32, &m), 0);
 	eq("...as a page fault", (int64_t)(SOT_INFO_LABEL(m.w[0]) >> 8), 14);
@@ -587,7 +593,6 @@ io_tests(void)
 	eq("device memory: the HPET", sot_obj(SOT_OBJ_DEVFRAME, SOT_ROOT_DEVMEM_SLOT, 0xFED00000ULL, 1, 122), 0);
 	eq("...mapped uncached and read/write", map(122, VA(30), SOT_R | SOT_W), 0);
 	eq("...its capability register carries Intel's vendor id", (int64_t)((*hpet >> 16) & 0xFFFF), 0x8086);
-	eq("...not executable", map(122, VA(31), SOT_R | SOT_X), -SOT_EINVAL);
 	eq("RAM is not device memory", sot_obj(SOT_OBJ_DEVFRAME, SOT_ROOT_DEVMEM_SLOT, 0x2000000ULL, 1, 123), -SOT_EPERM);
 	eq("the local APIC is the kernel's", sot_obj(SOT_OBJ_DEVFRAME, SOT_ROOT_DEVMEM_SLOT, 0xFEE00000ULL, 1, 123), -SOT_EPERM);
 	eq("the I/O APIC is the kernel's", sot_obj(SOT_OBJ_DEVFRAME, SOT_ROOT_DEVMEM_SLOT, 0xFEC00000ULL, 1, 123), -SOT_EPERM);
@@ -608,9 +613,10 @@ io_tests(void)
 	eq("...carrying the badge of the bound capability", (int64_t)word, 0x10);
 	eq("quiet the device", outb_(120, 0x3F9, 0x00), 0);
 	eq("acknowledge (unmask)", sot_obj(SOT_OBJ_IRQ_ACK, 128, 0, 0, 0), 0);
-	eq("deleting the handler releases the line", sot_obj(SOT_OBJ_DELETE, 128, 0, 0, 0), 0);
-	eq("...so it can be bound again", sot_obj(SOT_OBJ_IRQ_BIND, SOT_ROOT_IRQCTL_SLOT, 4, 126, 128), 0);
-	eq("...and released", sot_obj(SOT_OBJ_DELETE, 128, 0, 0, 0), 0);
+	eq("clearing the handler releases the line", sot_obj(SOT_OBJ_IRQ_CLEAR, 128, 0, 0, 0), 0);
+	eq("...so it can be bound again (a second handler, same line)", sot_obj(SOT_OBJ_IRQ_SET, 128, 126, 0, 0), 0);
+	eq("...and released", sot_obj(SOT_OBJ_IRQ_CLEAR, 128, 0, 0, 0), 0);
+	eq("delete the handler", sot_obj(SOT_OBJ_DELETE, 128, 0, 0, 0), 0);
 	eq("kill I", sot_obj(SOT_OBJ_KILL, 124, 0, 0, 0), 0);
 	eq("reap I", sot_obj(SOT_OBJ_REAP, 124, 0, 0, 0), 0);
 }

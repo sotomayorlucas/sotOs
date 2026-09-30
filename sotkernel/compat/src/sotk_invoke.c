@@ -13,6 +13,31 @@
 #include <sel4/invocation.h>
 #include <sotk/abi.h>
 
+static void dbg3(const char *what, seL4_Word a, seL4_Word b, seL4_Word c)
+{
+    char buf[128];
+    int n = 0;
+    seL4_Word vals[3] = { a, b, c };
+
+    while (*what && n < 60) {
+        buf[n++] = *what++;
+    }
+    for (int v = 0; v < 3; v++) {
+        buf[n++] = ' ';
+        buf[n++] = '0';
+        buf[n++] = 'x';
+        for (int sh = 36; sh >= 0; sh -= 4) {
+            buf[n++] = "0123456789abcdef"[(vals[v] >> sh) & 15];
+        }
+    }
+    buf[n++] = '\n';
+    register seL4_Word rax asm("rax") = 1;
+    register seL4_Word rdi asm("rdi") = (seL4_Word)buf;
+    register seL4_Word rsi asm("rsi") = (seL4_Word)n;
+
+    asm volatile("syscall" : "+r"(rax) : "r"(rdi), "r"(rsi) : "%rcx", "%r11", "%rdx", "memory");
+}
+
 #define K(op, a, b, c, d) ((long)sotk_obj4((op), (seL4_Word)(a), (seL4_Word)(b), (seL4_Word)(c), (seL4_Word)(d)))
 
 static seL4_Word
@@ -109,9 +134,11 @@ sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *pm0, seL4_Word *pm1, seL4
     switch (label) {
     /* ---- memory objects ---- */
     case UntypedRetype: {
-        /* type m0, size_bits m1, node_index m2, node_depth m3, node_offset MR4, num_objects MR5; the destination CNode is cap0.
-         * sotKernel's objects are whole pages, so a small seL4 object costs a page. */
-        seL4_Word type = m0, bits = m1, first = m2 + seL4_GetMR(4), num = seL4_GetMR(5), sot_type = 0, pages = 1;
+        /* type m0, size_bits m1, node_index m2, node_depth m3, node_offset MR4, num_objects MR5; the root CNode is cap0.  The
+         * destination CNode is the root itself when node_depth is 0, else the CNode capability at node_index.  sotKernel's
+         * objects are whole pages, so a small seL4 object costs a page. */
+        seL4_Word type = m0, bits = m1, num = seL4_GetMR(5), first = seL4_GetMR(4);
+        seL4_Word sot_type = 0, pages = 1, dcn = (m3 == 0) ? cap0 : m2;
 
         switch (type) {
         case seL4_TCBObject: sot_type = SOT_T_TCB; break;
@@ -128,14 +155,21 @@ sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *pm0, seL4_Word *pm1, seL4
         case seL4_X86_PDPTObject:
             sot_type = SOT_T_FRAME;						/* placeholders: the kernel builds the tables itself */
             break;
-        case seL4_X64_PML4Object: sot_type = SOT_T_VSPACE; pages = 64; break;
+        case seL4_X64_PML4Object: sot_type = SOT_T_VSPACE; pages = 512; break;
         default: break;
         }
         err = seL4_IllegalOperation;
-        if (sot_type != 0 && num >= 1 && num <= 256) {
+        if (sot_type != 0 && num >= 1 && num <= 4096) {
             err = seL4_NoError;
             for (seL4_Word i = 0; i < num && err == seL4_NoError; i++) {
-                err = err_of(K(SOT_OBJ_RETYPE, dest, sot_type, pages, first + i));
+                struct sot_retype rt = { dest, sot_type, pages, dcn, first + i };
+
+                err = err_of(K(SOT_OBJ_RETYPE2, &rt, 0, 0, 0));
+            }
+            if (err == seL4_NoError && sot_type == SOT_T_VSPACE) {
+                for (seL4_Word i = 0; i < num; i++) {
+                    (void)K(SOT_OBJ_VS_ALLOW_WX, first + i, 1, 0, 0);	/* seL4 lets a space map writable+executable pages */
+                }
             }
         }
         break;
@@ -160,6 +194,11 @@ sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *pm0, seL4_Word *pm1, seL4
     case CNodeRevoke: {
         struct sot_cnode_op co = { dest, m0, 0, 0, 0, 0 };
 
+        /* revoke on an untyped destroys everything made from it (seL4 semantics) */
+        if (dest == seL4_CapInitThreadCNode && K(SOT_OBJ_SLOT_TYPE, m0, 0, 0, 0) == SOT_SLOT_UNTYPED) {
+            err = err_of(K(SOT_OBJ_UT_RESET, m0, 0, 0, 0));
+            break;
+        }
         err = err_of(K(SOT_OBJ_CNODE_REVOKE, &co, 0, 0, 0));
         break;
     }
@@ -301,7 +340,15 @@ sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *pm0, seL4_Word *pm1, seL4
         if (!(prot & SOT_R)) {
             prot |= SOT_R;
         }
-        err = err_of(K(SOT_OBJ_MAP, dest, m0, prot, cap0));
+        {
+            long rc = K(SOT_OBJ_MAP, dest, m0, prot, cap0);
+
+            err = err_of(rc);
+            if (rc < 0) {
+                dbg3("sotk: Page_Map failed: frame/vspace/rc", dest, cap0, (seL4_Word)rc);
+                dbg3("      frameslot/vslot/va,prot", K(SOT_OBJ_SLOT_TYPE, dest, 0, 0, 0), K(SOT_OBJ_SLOT_TYPE, cap0, 0, 0, 0), m0 ^ (prot << 56));
+            }
+        }
         break;
     }
     case X86PageUnmap:
@@ -350,17 +397,26 @@ sotk_invoke(seL4_Word dest, seL4_Word info, seL4_Word *pm0, seL4_Word *pm1, seL4
         err = err_of(K(SOT_OBJ_IOPORT_OUT, dest, m0 & 0xFFFF, size, m1));
         break;
     }
-    case X86IOPortControlIssue:
-        err = err_of(K(SOT_OBJ_IOPORT_MINT, dest, m2, m0, m1));	/* first m0, last m1, into slot m2 of our own CNode */
-        break;
-    case IRQIssueIRQHandler:
-        err = err_of(K(SOT_OBJ_IRQ_GET, dest, m0 | (0ULL << 8), m1, 0));
-        break;
-    case X86IRQIssueIRQHandlerIOAPIC: {
-        /* index m0, depth m1, ioapic m2, pin m3, level MR4, polarity MR5 (1 = active high), vector MR6 */
-        seL4_Word pin = m3, level = seL4_GetMR(4), high = seL4_GetMR(5);
+    case X86IOPortControlIssue: {
+        /* first m0, last m1, index m2, depth m3; the destination CNode is cap0 */
+        struct sot_issue is = { SOT_ISSUE_IOPORT, dest, cap0, m2, m0, m1 };
 
-        err = err_of(K(SOT_OBJ_IRQ_GET, dest, (pin & 0xFF) | (level ? 1u << 8 : 0) | (high ? 0 : 1u << 9), m0, 0));
+        err = err_of(K(SOT_OBJ_ISSUE, &is, 0, 0, 0));
+        break;
+    }
+    case IRQIssueIRQHandler: {
+        /* irq m0, index m1, depth m2; destination CNode cap0 */
+        struct sot_issue is = { SOT_ISSUE_IRQ, dest, cap0, m1, m0 & 0xFF, 0 };
+
+        err = err_of(K(SOT_OBJ_ISSUE, &is, 0, 0, 0));
+        break;
+    }
+    case X86IRQIssueIRQHandlerIOAPIC: {
+        /* index m0, depth m1, ioapic m2, pin m3, level MR4, polarity MR5 (1 = active high), vector MR6; destination CNode cap0 */
+        seL4_Word pin = m3, level = seL4_GetMR(4), high = seL4_GetMR(5);
+        struct sot_issue is = { SOT_ISSUE_IRQ, dest, cap0, m0, (pin & 0xFF) | (level ? 1u << 8 : 0) | (high ? 0 : 1u << 9), 0 };
+
+        err = err_of(K(SOT_OBJ_ISSUE, &is, 0, 0, 0));
         break;
     }
     case IRQSetIRQHandler:

@@ -89,7 +89,11 @@ static uint64_t pool_virt, pool_paddr;		/* the pool's kernel address (direct map
 /* Untyped budgets: an untyped capability names a budget, in pages; an arena created from it is charged to it and refunds it when
  * it is reaped.  The root task holds the whole pool; it splits budgets off for the processes it wants to limit. */
 #define MAX_UT		1024
-static struct { uint64_t left; uint8_t used; } ut_tab[MAX_UT];
+#define UT_ARENAS	16		/* arenas a budget may own (the objects made with seL4's Untyped_Retype) */
+#ifndef UT_ARENA_PAGES
+#define UT_ARENA_PAGES	8192		/* how big a budget's arena is made when the newest is full: 32 MiB */
+#endif
+static struct { uint64_t left, total; uint8_t used; uint8_t narenas; uint32_t arenas[UT_ARENAS]; } ut_tab[MAX_UT];
 static uint16_t arena_ut[ARENA_MAX];		/* which budget an arena was charged to */
 static struct cap_slot root_slots[ROOT_SLOTS];
 static struct cspace root_cs = { root_slots, ROOT_SLOTS };
@@ -120,7 +124,7 @@ obj_boot(void)
 	memset(root_slots, 0, sizeof(root_slots));
 	memset(ut_tab, 0, sizeof(ut_tab));
 	ut_tab[0].used = 1;
-	ut_tab[0].left = MEM_PAGES;
+	ut_tab[0].left = ut_tab[0].total = MEM_PAGES;
 	root_slots[SOT_ROOT_UNTYPED_SLOT] = (struct cap_slot){ .type = CS_UNTYPED, .obj = 0 };
 	root_slots[SOT_ROOT_CNODE_SLOT].type = CS_ROOTCNODE;
 	root_slots[SOT_ROOT_VSPACE_SLOT].type = CS_ROOTVSPACE;
@@ -366,10 +370,8 @@ slot_delete(struct cap_slot *s)
 		k_revoke(s->cid);				/* a defect: the children die with their parent */
 #endif
 		k_delete(s->cid);				/* children move to its parent (verified operation) */
-	} else if (s->type == CS_NONE || s->type == CS_UNTYPED) {
+	} else if (s->type == CS_NONE) {
 		return -SOT_EINVAL;
-	} else if (s->type == CS_IRQ && s->cid != 0) {
-		irq_unbind(s->obj);			/* the line goes quiet with its owner */
 	}
 	*s = (struct cap_slot){ 0 };
 	return 0;
@@ -381,8 +383,10 @@ slot_copy(struct cap_slot *dst, struct cap_slot *src, uint64_t rights, uint64_t 
 {
 	int64_t n;
 
+	if (src != NULL && src->type == CS_UNTYPED && src->obj < MAX_UT && ut_tab[src->obj].left != ut_tab[src->obj].total)
+		return -SOT_EBUSY;			/* seL4's ensureNoChildren: an untyped that has been used cannot be copied (RevokeFirst) */
 	if (src != NULL && free_slot(dst) && (src->type == CS_IOPORT || src->type == CS_DEVMEM || src->type == CS_DEVFRAME ||
-	    src->type == CS_IRQCTL || src->type == CS_UNTYPED || src->type == CS_ARENA || src->type == CS_ROOTCNODE || src->type == CS_ROOTVSPACE || src->type == CS_DUMMY)) {
+	    src->type == CS_IRQCTL || src->type == CS_UNTYPED || src->type == CS_ARENA || src->type == CS_ROOTCNODE || src->type == CS_ROOTVSPACE || src->type == CS_DUMMY || src->type == CS_IRQ)) {
 		*dst = *src;				/* authority that is not an arena object: copied as it is (not revocable) */
 		return 0;
 	}
@@ -455,13 +459,182 @@ tcb_resume(struct tcbobj *tb, unsigned cpu, uint32_t tcb_aid)
 	return 0;
 }
 
+/* Destroy an arena and everything in it: M5 (its threads, CNodes, VSpaces), the waiters on its endpoints, and M1 (its mappings). */
+static int64_t
+do_kill(struct tcb *cur, unsigned cpu, uint32_t aid)
+{
+	struct arena *ar = &arena_tab[aid];
+	uint64_t lo = pool_virt + ar->a_base, hi = pool_virt + ar->a_end;
+
+	/* a thread cannot end itself this way: nothing is touched then */
+	for (uint32_t id = 0; id < MAX_THREADS; id++) {
+		struct tcb *t = sched_tcb(id);
+
+		if (t == NULL || t->state == TS_FREE || t->kernel || t->as == NULL)
+			continue;
+		if (t == cur && (within(t->as, lo, hi) || (t->cs != NULL && (within(t->cs, lo, hi) || within(t->cs->slot, lo, hi)))))
+			return -SOT_EBUSY;
+	}
+	for (uint32_t id = 0; id < MAX_THREADS; id++) {
+		struct tcb *t = sched_tcb(id);
+
+		if (t == NULL || t->state == TS_FREE || t->kernel || t == cur || t->as == NULL)
+			continue;
+		if (within(t->as, lo, hi) || (t->cs != NULL && (within(t->cs, lo, hi) || within(t->cs->slot, lo, hi))))
+#ifndef MUT_OBJ_NO_TCBKILL
+			thread_kill(t);
+#else
+			;
+#endif
+	}
+	for (struct kobj *o = k_obj_first(aid); o != NULL; o = k_obj_next(aid, o)) {	/* a dead CNode's capabilities are given back */
+#ifdef MUT_OBJ_KEEP_CNODE_CAPS
+		if (0) {
+#else
+		if (o->k_type == T_CNODE) {
+#endif
+			struct cap_slot *sl = (struct cap_slot *)(pool_virt + o->k_off);
+
+			for (uint64_t k = 0; k < o->k_size / sizeof(*sl); k++)
+				if (sl[k].type != CS_NONE && sl[k].type != CS_ARENA)
+					(void)slot_delete(&sl[k]);
+		}
+	}
+	for (uint32_t id = 0; id < MAX_THREADS; id++) {		/* whoever waits on a dead endpoint learns it */
+		struct tcb *t = sched_tcb(id);
+
+		if (t == NULL || t->state != TS_BLOCKED || t->wait_obj < lo || t->wait_obj >= hi)
+			continue;
+		if (t->wait_kind == W_RECV || t->wait_kind == W_SEND || t->wait_kind == W_NOTIFY ||
+		    (t->wait_kind == W_CALL_REPLY && t->reply_from.gen == 0)) {
+#ifndef MUT_OBJ_NO_WAKE
+			t->faulted = 0;
+			t->saved->rax = (uint64_t)-SOT_EPIPE;
+			sched_wake(t);
+#endif
+		}
+	}
+	k_arena_kill(aid);
+	k_ipi_handler(cpu);		/* this CPU is in the kernel, at a safe point: it acknowledges at once */
+	unmap_arena(aid);		/* M1: the arena's frames disappear from every address space */
+	for (struct kobj *o = k_obj_first(aid); o != NULL; o = k_obj_next(aid, o))
+		if (o->k_type == T_VSPACE)		/* ...and the mappings IN its address spaces are forgotten with them */
+			drop_space(&((struct vsobj *)(pool_virt + o->k_off))->as);
+	return 0;
+}
+
+/* Give an arena's memory back: it must have been killed.  Refunds the budget it was charged to. */
+static int64_t
+do_reap(uint32_t aid)
+{
+	if (aid == 0 || aid > kst.ks_narena || arena_tab[aid].a_state != A_DYING)
+		return -SOT_EINVAL;
+	k_arena_reap(aid);
+	if (arena_tab[aid].a_state == A_DYING)
+		return -SOT_EAGAIN;
+	ut_tab[arena_ut[aid]].left += (arena_tab[aid].a_end - arena_tab[aid].a_base) / PAGE;	/* the budget gets its pages back */
+	return 0;
+}
+
+/* One object of `type` and `pages` pages in arena `aid`, its capability into slot d. */
+static int64_t
+do_retype(unsigned cpu, uint32_t aid, uint64_t type, uint64_t pages, struct cap_slot *d)
+{
+	int64_t cid;
+	uint8_t st;
+	struct kcap *c;
+
+	if (!free_slot(d) || pages == 0 || pages > MEM_PAGES)
+		return -SOT_EINVAL;
+	switch (type) {
+	case T_FRAME:
+	case T_TCB:
+	case T_ENDPOINT:
+	case T_NOTIFICATION:
+	case T_CNODE:
+		break;
+	case T_VSPACE:
+		if (pages < 2)
+			return -SOT_EINVAL;		/* header + PML4 at least */
+		break;
+	default:
+		return -SOT_EINVAL;
+	}
+	k_enter_kernel(cpu, aid);
+	if ((cid = k_retype(aid, (unsigned)type, pages)) < 0)
+		return -SOT_ENOMEM;
+	c = k_cap((uint64_t)cid);
+	KASSERT(c != NULL);
+#ifndef MUT_OBJ_NO_ZERO
+	memset((void *)(pool_virt + c->kc_h.h_off), 0, pages * PAGE);	/* M2, for real */
+#endif
+	if (type == T_VSPACE) {
+		struct vsobj *v = (struct vsobj *)(pool_virt + c->kc_h.h_off);
+
+		uas_init_pool(&v->as, pool_virt + c->kc_h.h_off + PAGE, pages - 1);
+	}
+	st = type == T_ENDPOINT ? CS_EP : type == T_NOTIFICATION ? CS_NF : CS_OBJ;
+	*d = (struct cap_slot){ .type = st, .obj = aid, .cid = (uint64_t)cid, .gen = (st == CS_EP || st == CS_NF) ? 1 : 0 };
+	return 0;
+}
+
+/* seL4's untyped: retype out of a budget.  The budget keeps arenas of its own (made on demand); an object goes into the newest
+ * one that has room. */
+static int64_t
+ut_retype(unsigned cpu, unsigned ut, uint64_t type, uint64_t pages, struct cap_slot *d)
+{
+	int64_t r = -SOT_ENOMEM;
+
+	for (unsigned tries = 0; tries < 2; tries++) {
+		if (ut_tab[ut].narenas > 0) {
+			uint32_t aid = ut_tab[ut].arenas[ut_tab[ut].narenas - 1];
+
+			if (arena_tab[aid].a_state == A_LIVE) {
+				r = do_retype(cpu, aid, type, pages, d);
+				if (r != -SOT_ENOMEM)
+					return r;
+			}
+		}
+		if (tries == 0) {			/* the newest arena is full (or there is none): make another */
+			uint64_t want = pages > UT_ARENA_PAGES ? pages : UT_ARENA_PAGES;
+			int64_t id = -1;
+
+			if (ut_tab[ut].narenas == UT_ARENAS)
+				return -SOT_ENOMEM;
+			while (want >= pages) {
+				if (ut_tab[ut].left >= want && (id = k_arena_create(want)) > 0)
+					break;
+				if (want == pages)
+					return -SOT_ENOMEM;
+				want = want / 2 > pages ? want / 2 : pages;
+			}
+			ut_tab[ut].left -= want;
+			arena_ut[id] = (uint16_t)ut;
+			ut_tab[ut].arenas[ut_tab[ut].narenas++] = (uint32_t)id;
+		}
+	}
+	return r;
+}
+
+/* seL4's revoke on an untyped: every object made from it goes, and the memory is free again. */
+static void
+ut_reset(struct tcb *cur, unsigned cpu, unsigned ut)
+{
+	for (unsigned i = 0; i < ut_tab[ut].narenas; i++) {
+		uint32_t aid = ut_tab[ut].arenas[i];
+
+		if (arena_tab[aid].a_state == A_LIVE && do_kill(cur, cpu, aid) == 0)
+			(void)do_reap(aid);
+	}
+	ut_tab[ut].narenas = 0;
+}
+
 struct trapframe *
 obj_syscall(struct trapframe *tf, struct tcb *cur)
 {
 	uint64_t op = tf->rdi, a1 = tf->rsi, a2 = tf->rdx, a3 = tf->r8, a4 = tf->r9;
 	int64_t r = -SOT_EINVAL;
 	struct cap_slot *s, *d;
-	struct arena *ar;
 	struct kcap *c;
 	uint32_t aid;
 	unsigned cpu = this_cpu()->cpu_id;
@@ -488,50 +661,46 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		r = id;
 		break;
 	}
-	case SOT_OBJ_RETYPE: {
-		int64_t cid;
-		uint8_t st;
-
+	case SOT_OBJ_RETYPE:
 		s = slot_at(cur, a1);
 		d = slot_at(cur, a4);
-		if ((ar = arena_of(s, &aid)) == NULL || !free_slot(d) || a3 == 0 || a3 > MEM_PAGES)
-			break;
-		switch (a2) {
-		case T_FRAME:
-		case T_TCB:
-		case T_ENDPOINT:
-		case T_NOTIFICATION:
-		case T_CNODE:
-			break;
-		case T_VSPACE:
-			if (a3 < 2)
-				a3 = 0;			/* header + PML4 at least */
-			break;
-		default:
-			a3 = 0;
-		}
-		if (a3 == 0)
-			break;
-		k_enter_kernel(cpu, aid);
-		if ((cid = k_retype(aid, (unsigned)a2, a3)) < 0) {
-			r = -SOT_ENOMEM;
-			break;
-		}
-		c = k_cap((uint64_t)cid);
-		KASSERT(c != NULL);
-#ifndef MUT_OBJ_NO_ZERO
-		memset((void *)(pool_virt + c->kc_h.h_off), 0, a3 * PAGE);	/* M2, for real */
-#endif
-		if (a2 == T_VSPACE) {
-			struct vsobj *v = (struct vsobj *)(pool_virt + c->kc_h.h_off);
+		if (arena_of(s, &aid) != NULL)
+			r = do_retype(cpu, aid, a2, a3, d);
+		break;
+	case SOT_OBJ_RETYPE2: {
+		/* seL4's Untyped_Retype: from an arena or a budget, into a slot of any CNode we may write */
+		struct sot_retype rt;
+		struct cspace dtmp, *dc;
 
-			uas_init_pool(&v->as, pool_virt + c->kc_h.h_off + PAGE, a3 - 1);
+		if (copy_from_user(&rt, a1, sizeof(rt)) != 0) {
+			r = -SOT_EFAULT;
+			break;
 		}
-		st = a2 == T_ENDPOINT ? CS_EP : a2 == T_NOTIFICATION ? CS_NF : CS_OBJ;
-		*d = (struct cap_slot){ .type = st, .obj = aid, .cid = (uint64_t)cid, .gen = (st == CS_EP || st == CS_NF) ? 1 : 0 };
-		r = 0;
+		s = slot_at(cur, rt.src);
+		if ((dc = cn_resolve(cur, rt.dst_cnode, 2, &dtmp)) == NULL)
+			break;
+		d = slot_in(dc, rt.dst_idx);
+		if (s == NULL || d == NULL)
+			break;
+		if (s->type == CS_ARENA) {
+			if (arena_of(s, &aid) != NULL)
+				r = do_retype(cpu, aid, rt.type, rt.pages, d);
+		} else if (s->type == CS_UNTYPED && s->obj < MAX_UT && ut_tab[s->obj].used) {
+			r = ut_retype(cpu, s->obj, rt.type, rt.pages, d);
+#ifdef SOTK_TRACE_COPY
+			if (r != 0)
+				kprintf("ut_retype ut=%u type=%lu pages=%lu -> %ld (left %lu, arenas %u, dst idx %lu cnode %lx)\n", (unsigned)s->obj, rt.type, rt.pages, r, ut_tab[s->obj].left, ut_tab[s->obj].narenas, rt.dst_idx, rt.dst_cnode);
+#endif
+		}
 		break;
 	}
+	case SOT_OBJ_UT_RESET:
+		s = slot_at(cur, a1);
+		if (s != NULL && s->type == CS_UNTYPED && s->obj < MAX_UT && ut_tab[s->obj].used) {
+			ut_reset(cur, cpu, s->obj);
+			r = 0;
+		}
+		break;
 	case SOT_OBJ_UT_SPLIT: {
 		unsigned id;
 
@@ -551,7 +720,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 		ut_tab[s->obj].left -= a2;
 		ut_tab[id].used = 1;
-		ut_tab[id].left = a2;
+		ut_tab[id].left = ut_tab[id].total = a2;
 		*d = (struct cap_slot){ .type = CS_UNTYPED, .obj = id };
 		r = 0;
 		break;
@@ -565,7 +734,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		r = slot_copy(slot_at(cur, a2), slot_at(cur, a1), a3, a4);
 		break;
 	case SOT_OBJ_DELETE:
-		if ((s = slot_at(cur, a1)) != NULL && s->type != CS_NONE && s->type != CS_UNTYPED)
+		if ((s = slot_at(cur, a1)) != NULL && s->type != CS_NONE)
 			r = slot_delete(s);
 		break;
 	case SOT_OBJ_REVOKE:
@@ -591,6 +760,10 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			sc = cn_resolve(cur, co.src_cnode, 1, &stmp);
 			if (dc != NULL && sc != NULL)
 				r = slot_copy(slot_in(dc, co.dst_idx), slot_in(sc, co.src_idx), co.rights, co.badge);
+#ifdef SOTK_TRACE_COPY
+			if (slot_in(sc, co.src_idx) != NULL && slot_in(sc, co.src_idx)->type == CS_IRQ)
+				kprintf("copy IRQ handler gsi %u -> cnode %lu idx %lu: %ld\n", slot_in(sc, co.src_idx)->obj, co.dst_cnode, co.dst_idx, r);
+#endif
 			break;
 		}
 		dc = cn_resolve(cur, co.dst_cnode, 2, &dtmp);
@@ -598,7 +771,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		if (s == NULL)
 			break;
 		if (op == SOT_OBJ_CNODE_DELETE) {
-			if (s->type != CS_NONE && s->type != CS_UNTYPED)
+			if (s->type != CS_NONE)
 				r = slot_delete(s);
 		} else if (is_obj_slot(s) && k_cap(s->cid) != NULL) {
 			unmap_descendants(s->cid);
@@ -617,7 +790,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			struct uas *das = vs_resolve(cur, a4);
 			uint64_t dn;
 
-			if (das == NULL || (prot & ~(uint64_t)(UP_R | UP_W)) != 0 || (prot & UP_R) == 0 || (a2 & 0xFFF) ||
+			prot &= UP_R | UP_W;			/* device memory is never executable: seL4 callers ask for it by default and get it without X */
+			if (das == NULL || (prot & UP_R) == 0 || (a2 & 0xFFF) ||
 			    !user_range_ok(a2, s->badge * PAGE))
 				break;
 			for (dn = 0; dn < s->badge; dn++)
@@ -744,8 +918,8 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 				cn = slot_at(cur, cfg.cnode);
 			if (cfg.vspace != SELF)
 				vs = slot_at(cur, cfg.vspace);
-			if (cfg.fault != 0) {			/* a live endpoint we may send to */
-				fs = slot_at(cur, cfg.fault);
+			if (cfg.fault != 0) {			/* a live endpoint we may send to: named in the NEW cspace, as in seL4 */
+				fs = slot_in(csv, cfg.fault);
 				if (fs == NULL || fs->type != CS_EP || obj_payload(fs->cid, T_ENDPOINT, 2) == NULL)
 					break;
 			} else if (cfg.flags & SOT_TCB_INTERCEPT) {
@@ -833,88 +1007,18 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		r = tcb_resume(tb, cpu, slot_at(cur, a1)->obj);
 		break;
 	}
-	case SOT_OBJ_KILL: {
-		uint64_t lo, hi;
-
+	case SOT_OBJ_KILL:
 		s = slot_at(cur, a1);
-		if ((ar = arena_of(s, &aid)) == NULL)
-			break;
-		lo = pool_virt + ar->a_base;
-		hi = pool_virt + ar->a_end;
-		/* M5: every thread that runs on something in this arena ends, and a thread cannot end itself this way */
-		for (uint32_t id = 0; id < MAX_THREADS; id++) {
-			struct tcb *t = sched_tcb(id);
-
-			if (t == NULL || t->state == TS_FREE || t->kernel || t->as == NULL)
-				continue;
-			if (t == cur && (within(t->as, lo, hi) || (t->cs != NULL && (within(t->cs, lo, hi) || within(t->cs->slot, lo, hi))))) {
-				r = -SOT_EBUSY;
-				break;
-			}
-		}
-		if (r == -SOT_EBUSY)
-			break;			/* nothing was touched */
-		for (uint32_t id = 0; id < MAX_THREADS; id++) {
-			struct tcb *t = sched_tcb(id);
-
-			if (t == NULL || t->state == TS_FREE || t->kernel || t == cur || t->as == NULL)
-				continue;
-			if (within(t->as, lo, hi) || (t->cs != NULL && (within(t->cs, lo, hi) || within(t->cs->slot, lo, hi))))
-#ifndef MUT_OBJ_NO_TCBKILL
-				thread_kill(t);
-#else
-				;
-#endif
-		}
-		for (struct kobj *o = k_obj_first(aid); o != NULL; o = k_obj_next(aid, o)) {	/* a dead CNode's capabilities are given back */
-#ifdef MUT_OBJ_KEEP_CNODE_CAPS
-			if (0) {
-#else
-			if (o->k_type == T_CNODE) {
-#endif
-				struct cap_slot *sl = (struct cap_slot *)(pool_virt + o->k_off);
-
-				for (uint64_t k = 0; k < o->k_size / sizeof(*sl); k++)
-					if (sl[k].type != CS_NONE && sl[k].type != CS_UNTYPED && sl[k].type != CS_ARENA)
-						(void)slot_delete(&sl[k]);
-			}
-		}
-		for (uint32_t id = 0; id < MAX_THREADS; id++) {		/* whoever waits on a dead endpoint learns it */
-			struct tcb *t = sched_tcb(id);
-
-			if (t == NULL || t->state != TS_BLOCKED || t->wait_obj < lo || t->wait_obj >= hi)
-				continue;
-			if (t->wait_kind == W_RECV || t->wait_kind == W_SEND || t->wait_kind == W_NOTIFY ||
-			    (t->wait_kind == W_CALL_REPLY && t->reply_from.gen == 0)) {
-#ifndef MUT_OBJ_NO_WAKE
-				t->faulted = 0;
-				t->saved->rax = (uint64_t)-SOT_EPIPE;
-				sched_wake(t);
-#endif
-			}
-		}
-		k_arena_kill(aid);
-		k_ipi_handler(cpu);		/* this CPU is in the kernel, at a safe point: it acknowledges at once */
-		unmap_arena(aid);		/* M1: the arena's frames disappear from every address space */
-		for (struct kobj *o = k_obj_first(aid); o != NULL; o = k_obj_next(aid, o))
-			if (o->k_type == T_VSPACE)		/* ...and the mappings IN its address spaces are forgotten with them */
-				drop_space(&((struct vsobj *)(pool_virt + o->k_off))->as);
-		r = 0;
+		if (arena_of(s, &aid) != NULL)
+			r = do_kill(cur, cpu, aid);
 		break;
-	}
 	case SOT_OBJ_REAP:
 		s = slot_at(cur, a1);
-		if (s == NULL || s->type != CS_ARENA || s->obj == 0 || s->obj > kst.ks_narena ||
-		    arena_tab[s->obj].a_state != A_DYING)
-			break;
-		k_arena_reap(s->obj);
-		if (arena_tab[s->obj].a_state == A_DYING) {
-			r = -SOT_EAGAIN;
-			break;
+		if (s != NULL && s->type == CS_ARENA && s->obj != 0 && s->obj <= kst.ks_narena) {
+			r = do_reap(s->obj);
+			if (r == 0)
+				*s = (struct cap_slot){ 0 };
 		}
-		ut_tab[arena_ut[s->obj]].left += (arena_tab[s->obj].a_end - arena_tab[s->obj].a_base) / PAGE;	/* the budget gets its pages back */
-		*s = (struct cap_slot){ 0 };
-		r = 0;
 		break;
 	case SOT_OBJ_REGS_READ:
 	case SOT_OBJ_REGS_WRITE: {
@@ -1057,6 +1161,34 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 		break;
 	}
+	case SOT_OBJ_ISSUE: {
+		/* seL4's IOPortControl_Issue and IRQControl_Get: make the capability and put it in a slot of ANY cspace we can write */
+		struct sot_issue is;
+		struct cspace dtmp, *dc;
+		struct cap_slot *sc, *dslot;
+
+		if (copy_from_user(&is, a1, sizeof(is)) != 0) {
+			r = -SOT_EFAULT;
+			break;
+		}
+		sc = slot_at(cur, is.src);
+		dc = cn_resolve(cur, is.dst_cnode, 2, &dtmp);
+		dslot = slot_in(dc, is.dst_idx);
+		if (sc == NULL || !free_slot(dslot))
+			break;
+		if (is.kind == SOT_ISSUE_IOPORT) {
+			if (sc->type != CS_IOPORT || is.a > is.b || is.b > 0xFFFF || is.a < sc->obj || is.b > sc->gen)
+				break;
+			*dslot = (struct cap_slot){ .type = CS_IOPORT, .obj = (uint32_t)is.a, .gen = (uint32_t)is.b };
+			r = 0;
+		} else if (is.kind == SOT_ISSUE_IRQ) {
+			if (sc->type != CS_IRQCTL || (is.a & 0xFF) >= IRQ_GSI_MAX)
+				break;
+			*dslot = (struct cap_slot){ .type = CS_IRQ, .obj = (uint32_t)(is.a & 0xFF), .gen = (uint32_t)((is.a >> 8) & 3), .cid = 0 };
+			r = 0;
+		}
+		break;
+	}
 	case SOT_OBJ_IOPORT_MINT:
 		s = slot_at(cur, a1);
 		d = slot_at(cur, a2);
@@ -1128,7 +1260,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 
 		s = slot_at(cur, a1);
 		nf = slot_at(cur, a2);
-		if (s == NULL || s->type != CS_IRQ || s->cid != 0 || nf == NULL || nf->type != CS_NF ||
+		if (s == NULL || s->type != CS_IRQ || nf == NULL || nf->type != CS_NF ||
 		    obj_payload(nf->cid, T_NOTIFICATION, 2) == NULL)
 			break;
 		rc = irq_bind(s->obj, s->gen & 1, (s->gen >> 1) & 1, nf->cid, nf->badge);
@@ -1145,15 +1277,13 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 	case SOT_OBJ_IRQ_CLEAR:
 		s = slot_at(cur, a1);
 		if (s != NULL && s->type == CS_IRQ) {
-			if (s->cid != 0)
-				irq_unbind(s->obj);
-			s->cid = 0;			/* still a handler for that line, bound to nothing */
+			irq_unbind(s->obj);		/* the line stays this handler's, bound to nothing */
 			r = 0;
 		}
 		break;
 	case SOT_OBJ_IRQ_ACK:
 		s = slot_at(cur, a1);
-		if (s != NULL && s->type == CS_IRQ && s->cid != 0 && irq_ack(s->obj) == 0)
+		if (s != NULL && s->type == CS_IRQ && irq_ack(s->obj) == 0)
 			r = 0;
 		break;
 	case SOT_OBJ_SAVE_CALLER:			/* seL4 CNode_SaveCaller: keep the caller's reply for later, serve another meanwhile */
@@ -1180,6 +1310,10 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 		break;
 	}
+	case SOT_OBJ_SLOT_TYPE:				/* 0 = empty; otherwise the kind of thing the slot holds (seL4_DebugCapIdentify) */
+		s = slot_at(cur, a1);
+		r = (s == NULL || s->type == CS_NONE) ? 0 : 1 + (int64_t)s->type;
+		break;
 	case SOT_OBJ_DUMMY:
 		d = slot_at(cur, a1);
 		if (free_slot(d)) {
