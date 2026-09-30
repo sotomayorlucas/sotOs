@@ -3,7 +3,7 @@
  * them is wrong and the differential fuzzer says which step.
  */
 #include <stdint.h>
-#include <string.h>
+#include "kstring.h"
 
 #include "arena.h"
 #include "kassert.h"
@@ -314,5 +314,12 @@ k_arena_reap(uint32_t aid)
 	if (arena_reap(a) == 0) {
 		kst.ks_nobj[aid] = 0;
 		kst.ks_nsleep[aid] = 0;
+#ifndef MUT_REAP_KEEP_CAPS
+		/* every cap into the dead arena is stale (the epoch moved) and can never resolve again: give the
+		 * slots back, or a create/kill loop fills the table (found by the SMP stress test) */
+		for (unsigned i = 0; i < MAX_CAPS; i++)
+			if (kst.ks_cap[i].kc_id != 0 && kst.ks_cap[i].kc_h.h_arena == aid)
+				kst.ks_cap[i].kc_id = 0;
+#endif
 	}
 }

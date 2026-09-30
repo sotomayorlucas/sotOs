@@ -66,6 +66,9 @@ ap_main(uint64_t idx)
 	KASSERT(x2apic_init() == 0);
 	kprintf("cpu %lu: online (APIC ID %u)\n", idx, pc->apic_id);
 	__atomic_add_fetch(&cpus_online, 1, __ATOMIC_SEQ_CST);
+#ifdef SELFTEST_SMP
+	smp_stress_ap(pc);
+#endif
 	for (;;)
 		__asm__ volatile("hlt");
 }

@@ -2569,7 +2569,7 @@ test-sotkernel-core:
 test-sotkernel-diff:
     python3 sotkernel/spec/difftest.py --ncpu 2
     python3 sotkernel/spec/difftest.py --ncpu 4 --seeds 100
-    for m in RETYPE_NO_ZERO REVOKE_SKIP KILL_NO_EPOCH REAP_NO_ACK; do python3 sotkernel/spec/difftest.py --mutant $m --seeds 100 || exit 1; done
+    for m in RETYPE_NO_ZERO REVOKE_SKIP KILL_NO_EPOCH REAP_NO_ACK REAP_KEEP_CAPS; do python3 sotkernel/spec/difftest.py --mutant $m --seeds 100 || exit 1; done
 
 # L1 con CBMC: paso inductivo de las 13 operaciones + 4 nucleos rotos que deben rechazarse (~20 min, opt-in).
 test-sotkernel-cbmc:

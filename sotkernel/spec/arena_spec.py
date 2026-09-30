@@ -260,6 +260,10 @@ class Model:
             return                           # missing acks: retry later
         a.state, a.mark = A_FREE, a.base     # zero-on-retype: memory is NOT scrubbed here
         a.objects, a.sleepers = {}, []
+        # every cap into the dead arena is stale (the epoch moved) and can never resolve again: give its
+        # slot back, or a create/kill loop fills the table (found by the SMP stress test)
+        for cid in [i for i, c in self.caps.items() if c.handle.arena == aid]:
+            del self.caps[cid]
         self._trace("arena_reap", {"bkl", "arena"})
 
     # --------------------------------------------------------- canonical dump

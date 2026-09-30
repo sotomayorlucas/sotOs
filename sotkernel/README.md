@@ -2,7 +2,7 @@
 
 Microkernel de ciberengaño y ejecución contenida, en C puro bajo disciplina OpenBSD, que
 reemplazaría a seL4 en sotOs.  Hoja de ruta completa: `docs/roadmap.md` (F0–F10).  Estado:
-**F0 hecho, F2 hosted con L1 (CBMC), F1 en QEMU** (falta metal).
+**F0 hecho, F2 hosted con L1 (CBMC), F1 con SMP en QEMU** (falta metal).
 
 | Dónde | Qué |
 |---|---|

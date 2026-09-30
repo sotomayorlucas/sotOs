@@ -14,7 +14,7 @@ from arena_spec import Model, OBJ_TYPES, render, _h
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.join(HERE, "..", "core")
-MUTANTS = ("RETYPE_NO_ZERO", "REVOKE_SKIP", "KILL_NO_EPOCH", "REAP_NO_ACK")
+MUTANTS = ("RETYPE_NO_ZERO", "REVOKE_SKIP", "KILL_NO_EPOCH", "REAP_NO_ACK", "REAP_KEEP_CAPS")
 
 
 def build(mutant=None, san=True):

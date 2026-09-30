@@ -23,6 +23,10 @@ struct percpu {
 	uint32_t	apic_id;
 	uint64_t	gdt[5];			/* null, code, data, tss (2 slots): the TSS descriptor differs per CPU */
 	struct tss	tss;
+	volatile uint64_t pend;			/* shootdown mailbox: bit i = arena i must be invalidated (I6: atomic, no lock) */
+	volatile uint32_t running;		/* arena this CPU currently runs "user" code of; 0 = none */
+	volatile uint64_t iters;		/* progress counter for the deadlock watchdog */
+	volatile uint64_t shootdowns;		/* IPIs served */
 	uint8_t		ist_stack[3][IST_STACK] __attribute__((aligned(16)));
 };
 

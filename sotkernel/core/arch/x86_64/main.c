@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "cpu.h"
+#include "apic.h"
 #include "idt.h"
 #include "percpu.h"
 #include "smp.h"
@@ -99,6 +100,7 @@ kmain(uint64_t start_info)
 
 	percpu[0].cpu_id = 0;
 	cpu_tables_init(&percpu[0]);
+	pic_disable();
 	exception_selftest();
 	paging_selftest();
 	cpu_features();
@@ -107,6 +109,9 @@ kmain(uint64_t start_info)
 	smp_start();
 	KASSERT(cpus_online == cpus_expected);
 
+#ifdef SELFTEST_SMP
+	smp_stress_bsp();
+#endif
 	boot_handoff();
 	kprintf("boot: allocator frozen at %lx; %lu KiB left for untypeds\n", bootalloc_mark(),
 	    (top - bootalloc_mark()) / 1024);

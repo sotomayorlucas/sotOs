@@ -30,6 +30,8 @@ static struct idt_gate idt[256];
 static int idt_built;
 
 extern const uint64_t isr_table[32];
+extern const uint64_t isr_shootdown;
+void	shootdown_ipi(void);		/* shootdown.c: runs in IPI context, no BKL, no allocation */
 
 static const char *const exc_name[32] = {
 	"divide error", "debug", "NMI", "breakpoint", "overflow", "bound range", "invalid opcode",
@@ -61,6 +63,10 @@ trap_expect_hits(void)
 void
 trap_dispatch(struct trapframe *tf)
 {
+	if (tf->vec == VEC_SHOOTDOWN) {
+		shootdown_ipi();
+		return;
+	}
 	if ((int)tf->vec == expect_vec) {
 		expect_hits++;
 		tf->rip += expect_skip;
@@ -124,6 +130,7 @@ cpu_tables_init(struct percpu *pc)
 	if (!idt_built) {			/* one IDT shared by every CPU, built once by the BSP */
 		for (unsigned v = 0; v < 32; v++)
 			set_gate(v, isr_table[v], v == 2 ? 1 : v == 8 ? 2 : v == 18 ? 3 : 0);
+		set_gate(VEC_SHOOTDOWN, isr_shootdown, 0);
 		idt_built = 1;
 	}
 	dt.limit = sizeof(idt) - 1;

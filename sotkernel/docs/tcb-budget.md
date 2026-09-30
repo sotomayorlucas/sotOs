@@ -85,7 +85,7 @@ formalmente" sin nivel es una frase que no debe aparecer; siempre L0, L1 o L2, c
 
 ## Estado (2026-09-29)
 
-`core/` tiene 1372 líneas de TCB (`arena`, `kern`, `overflow`, `kassert`, `bootalloc`, `kprintf` y `arch/x86_64/`: entrada, GDT/TSS/IDT, paginación W^X, TSC, memoria). F2 hosted con L1 (CBMC) hecho para `core/kern.c`; F1 arranca en QEMU. Del módulo "Arranque y CPU" (tope 1800) van ~870 líneas usadas y faltan SMP, x2APIC y el resto del arranque real. El presupuesto se re-mide en cada commit
+`core/` tiene 2094 líneas de TCB (`arena`, `kern`, `overflow`, `kassert`, `bootalloc`, `kprintf`, `string` y `arch/x86_64/`: entrada, GDT/TSS/IDT, paginación W^X, TSC, memoria, ACPI, x2APIC, SMP, BKL y shootdown). F2 hosted con L1 (CBMC) para `core/kern.c`; F1 arranca en QEMU con SMP. Módulo "Arranque y CPU" (tope 1800): unas 1150 líneas usadas; "Interrupciones, IPI y timers" (tope 600): unas 150. El presupuesto se re-mide en cada commit
 con `just sotkernel-loc`; pasar de 10000 hace fallar el recipe.
 
 ## Qué está verificado en `core/kern.c` (L1, 2026-09-29)
@@ -122,3 +122,26 @@ viera, no probaría nada); un kernel con `.text` mapeado W+X muere en el arranqu
 es un panic con el mensaje correcto. **No probado** (necesita tus máquinas): nada de esto en metal, ni SMP, ni
 x2APIC, ni el baseline de `syscall`/`mov cr3`/`wrfsbase`/`wrpkru` que exige el DoD de F1. QEMU no es fiel en
 tiempo: la frecuencia de TSC que imprime no vale como medición.
+
+## SMP y protocolo de kill (2026-09-29, QEMU)
+
+**Probado con `just test-sotkernel-boot`:** arranque de 1, 4 y 8 CPUs por ACPI/MADT + x2APIC + INIT-SIPI con
+trampolín de modo real, y el protocolo de `arena_kill`/shootdown con concurrencia real (`smp_stress.c`): una CPU
+mata y crea arenas, otras entran y salen del kernel sobre el BKL, el BSP vigila el progreso. **Diseño correcto:**
+kill asíncrono + spin que sondea el mailbox → pasa. **Prohibidos, deben fallar y fallan:** kill que espera los
+acks bajo el BKL con spin ciego → **deadlock** (lo detecta el vigilante a los 3 s), sin validar el epoch al entrar
+→ use-after-free, reap que ignora los acks → use-after-free, reap que conserva las capabilities de la arena muerta
+→ fuga de slots. Coincide con `BklIpi.tla` (solo el kill que espera *con* spin ciego se cuelga). **Escala:** 10⁶
+ciclos kill/create en 6 CPUs (4 s) y 10⁷ en 8 CPUs (56 s) bajo KVM, sin fallos ni fugas.
+
+**Qué NO dice esto:** son CPUs de QEMU/KVM, no hardware físico (el orden de memoria y la latencia real de un IPI
+pueden diferir); "invalidar la TLB/EPT" es hoy un contador, porque todavía no hay mapeos de usuario ni VMX que
+invalidar; el modelo de kill del kernel real es el de `kern.c` (verificado en L1) pero el mailbox atómico por CPU
+que ve el handler es código de `arch/` que **no** está verificado, solo probado por estrés.
+
+**Defectos reales que encontró el estrés:** (1) el PIC 8259 heredado entrega el vector 8 (IRQ0 del PIT) en el primer
+`sti` y la IDT lo lee como doble falta: hay que remapear y enmascarar el PIC; (2) `rdmsr` del ID x2APIC da #GP hasta
+habilitar el APIC (se usa CPUID 0xB); (3) **`arena_reap` no liberaba las capabilities de la arena muerta**: en un
+bucle create/kill se llena la tabla y `retype` falla en silencio, o sea una fuga que rompe el estado estacionario de
+F10. Mi propio test de 10⁷ ciclos lo tapó hasta que exigí que `retype` siempre tenga éxito. Corregido en la spec, en
+el C y en el invariante de CBMC (`FREE` ⇒ ningún cap la referencia).

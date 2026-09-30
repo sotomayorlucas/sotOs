@@ -50,6 +50,33 @@ expect "boot_alloc after handoff is a panic, exit 35" 35 "$out" "PANIC: kassert 
 bash build_kernel.sh /tmp/sotk-wx.elf -DSELFTEST_WX_BUG >/dev/null || fail=1
 out=$(boot /tmp/sotk-wx.elf -cpu max); RC=$?
 expect "a W+X .text is caught by the audit, exit 35" 35 "$out" "PANIC: kassert failed: now.leaves > 0 && now.writable_exec == 0"
+
+# ---- SMP stress (F2's deadlock test, with real concurrency): CPU 0 watchdog, CPU 1 kills/creates arenas, the rest
+# enter and leave the kernel on the BKL.  The correct designs must pass; the forbidden ones must FAIL.
+stress() {  # desc rc-wanted pattern extra-flags...
+    local desc=$1 want=$2 pat=$3; shift 3
+    bash build_kernel.sh /tmp/sotk-st.elf -DSELFTEST_SMP "$@" >/dev/null 2>&1 || { echo "FAIL · build for: $desc"; fail=1; return; }
+    out=$(boot /tmp/sotk-st.elf -cpu max -smp 4); RC=$?
+    expect "$desc" "$want" "$out" "$pat"
+}
+stress "SMP stress: async kill, polling spin (the design)" 33 "smp-stress: ok"
+stress "SMP stress: kill waits for acks but the spin polls (the other fix): passes" 33 "smp-stress: ok" -DSELFTEST_KILL_WAITS
+stress "SMP stress: blind spin with async kill: passes (only the waiting kill deadlocks)" 33 "smp-stress: ok" -DSELFTEST_BLIND_SPIN
+stress "SMP stress: kill waits + BLIND spin DEADLOCKS and the watchdog says so" 35 "PANIC: deadlock: cpu [0-9]+ made no progress" -DSELFTEST_KILL_WAITS -DSELFTEST_BLIND_SPIN
+stress "SMP stress: no epoch check on entry -> use-after-free is caught" 35 "PANIC: use-after-free" -DSELFTEST_NO_EPOCH_CHECK
+stress "SMP stress: reap ignores the acks -> use-after-free is caught" 35 "PANIC: use-after-free" -DMUT_REAP_NO_ACK
+stress "SMP stress: reap keeps the dead arena's caps -> the leak is caught" 35 "kassert failed: k_retype" -DMUT_REAP_KEEP_CAPS
+if [ "${QEMU_KVM:-0}" = 1 ]; then
+    bash build_kernel.sh /tmp/sotk-soak.elf -DSELFTEST_SMP -DSTRESS_ITERS=1000000 >/dev/null || fail=1
+    out=$(boot /tmp/sotk-soak.elf -enable-kvm -cpu host -smp 6); RC=$?
+    expect "SMP soak under KVM: 10^6 kill/create cycles on 6 CPUs" 33 "$out" "smp-stress: 1000000 kills, 1000000 reaps" "smp-stress: ok"
+fi
+if [ "${SOAK:-0}" = 1 ]; then
+    bash build_kernel.sh /tmp/sotk-soak7.elf -DSELFTEST_SMP -DSTRESS_ITERS=10000000 >/dev/null || fail=1
+    out=$(timeout 900 qemu-system-x86_64 -kernel /tmp/sotk-soak7.elf -enable-kvm -cpu host -smp 8 -display none -serial stdio \
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -m 256 2>&1); RC=$?
+    expect "SMP soak under KVM: 10^7 kill/create cycles on 8 CPUs (SOAK=1, ~1 min)" 33 "$out" "smp-stress: 10000000 kills, 10000000 reaps" "smp-stress: ok"
+fi
 bash build_kernel.sh /tmp/sotk-sipi.elf -DSELFTEST_BAD_SIPI >/dev/null || fail=1
 out=$(boot /tmp/sotk-sipi.elf -cpu max -smp 4); RC=$?
 expect "a wrong SIPI vector: the AP never comes up and the kernel says so, exit 35" 35 "$out" "PANIC: kassert failed: cpus_online >= want"

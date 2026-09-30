@@ -165,6 +165,7 @@ wf(int assume)
 		REQ(c->kc_h.h_epoch >= 1 && c->kc_h.h_epoch <= a->a_epoch, "cap epoch <= arena epoch");
 		if (a->a_state != A_LIVE && a->a_epoch != EPOCH_MAX)
 			REQ(c->kc_h.h_epoch < a->a_epoch, "I5 a dead arena's epoch is newer than every cap into it");
+		REQ(a->a_state != A_FREE, "zero-leak: no cap slot is held by a FREE arena");
 		if (a->a_state == A_LIVE && c->kc_h.h_epoch == a->a_epoch) {
 			int found = 0;
 

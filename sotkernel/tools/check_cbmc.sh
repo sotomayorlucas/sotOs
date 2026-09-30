@@ -10,7 +10,7 @@ echo "== 1. el nucleo correcto: las 13 operaciones deben verificar"
 bash ./run_cbmc_step.sh 2>&1 | grep -E "^(OK|FAIL|ERROR) ·|\[avance\] terminado" || fail=1
 bash -c 'exit 0'
 echo "== 2. cuatro nucleos rotos: cada uno DEBE ser rechazado (si pasa, el invariante no tiene dientes)"
-for spec in "KILL_NO_EPOCH 9" "REAP_NO_ACK 11" "RETYPE_NO_ZERO 1" "REVOKE_SKIP 3"; do
+for spec in "KILL_NO_EPOCH 9" "REAP_NO_ACK 11" "RETYPE_NO_ZERO 1" "REVOKE_SKIP 3" "REAP_KEEP_CAPS 11"; do
     set -- $spec
     out=$(EXTRA_DEFS="-DMUT_$1" LOGDIR=/tmp/cbmc-mut-$1 bash ./run_cbmc_step.sh "$2" 2>&1 | grep -E "^(OK|FAIL|ERROR) ·")
     if echo "$out" | grep -q '^FAIL ·'; then echo "OK   · MUT_$1 rechazado: $(echo "$out" | sed 's/.*\] //' | cut -c1-90)"

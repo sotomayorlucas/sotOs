@@ -12,6 +12,8 @@ struct trapframe {
 	uint64_t vec, err;
 	uint64_t rip, cs, rflags, rsp, ss;
 };
+#define VEC_SHOOTDOWN	240
+
 _Static_assert(sizeof(struct trapframe) == 22 * 8, "struct trapframe layout");
 
 void		trap_dispatch(struct trapframe *);

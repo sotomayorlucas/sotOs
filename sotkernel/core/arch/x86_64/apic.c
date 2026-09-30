@@ -42,3 +42,18 @@ apic_eoi(void)
 {
 	wrmsr(MSR_X2APIC_EOI, 0);
 }
+
+/*
+ * The legacy 8259 PICs power up mapped over vectors 8..15 -- on top of the CPU exceptions -- and the PIT
+ * (IRQ0) is already ticking.  With the x2APIC in charge we remap them out of the way (0x20..0x2F) and mask
+ * every line; otherwise the first `sti` delivers "vector 8" and the IDT reads it as a double fault.
+ */
+void
+pic_disable(void)
+{
+	outb(0x20, 0x11); outb(0xA0, 0x11);		/* ICW1: init, ICW4 needed */
+	outb(0x21, 0x20); outb(0xA1, 0x28);		/* ICW2: vector offsets */
+	outb(0x21, 0x04); outb(0xA1, 0x02);		/* ICW3: cascade */
+	outb(0x21, 0x01); outb(0xA1, 0x01);		/* ICW4: 8086 mode */
+	outb(0x21, 0xFF); outb(0xA1, 0xFF);		/* mask everything */
+}

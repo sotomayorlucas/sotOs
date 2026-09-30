@@ -51,6 +51,8 @@ isr\n:	push	\n
 	ISR_ERR   30
 	ISR_NOERR 31
 
+	ISR_NOERR 240			/* VEC_SHOOTDOWN */
+
 isr_common:
 	push	rax
 	push	rcx
@@ -90,6 +92,9 @@ isr_common:
 
 	.section .rodata
 	.balign 8
+	.globl	isr_shootdown
+isr_shootdown:
+	.quad	isr240
 	.globl	isr_table
 isr_table:
 	.quad isr0, isr1, isr2, isr3, isr4, isr5, isr6, isr7
