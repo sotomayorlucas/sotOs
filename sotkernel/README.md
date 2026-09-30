@@ -2,7 +2,7 @@
 
 Microkernel de ciberengaño y ejecución contenida, en C puro bajo disciplina OpenBSD, que
 reemplazaría a seL4 en sotOs.  Hoja de ruta completa: `docs/roadmap.md` (F0–F10).  Estado:
-**F0 — fundamentos**.
+**F0 hecho, F2 hosted con L1 (CBMC), F1 en QEMU** (falta metal).
 
 | Dónde | Qué |
 |---|---|
@@ -13,10 +13,14 @@ reemplazaría a seL4 en sotOs.  Hoja de ruta completa: `docs/roadmap.md` (F0–F
 | `core/` | el kernel (hoy: arenas, capacidades con derivación/revocación, sleepers, run queue, kill/reap con mailboxes); sin malloc ni recursión; compilable hosted |
 | `spec/difftest.py` | fuzzer **diferencial**: la spec y el C deben coincidir en cada paso; 4 variantes rotas del C deben detectarse |
 | `tools/check_core.sh` | sin símbolos libc/malloc, sin VLAs, sin recursión directa (probado contra su propio defecto) |
+| `core/arch/x86_64/` | F1: entrada PVH→modo largo, GDT/TSS/IDT con IST, paginación W^X + auditor, TSC, mapa de memoria |
+| `tools/qemu_test.sh` | arranca el kernel bajo QEMU y exige salida y código correctos; dos kernels rotos deben morir |
 | `tools/loc.py` | cuenta las líneas de TCB con una regla fija |
 
 ```sh
 just test-sotkernel        # spec + TLA+ + núcleo bajo ASan/UBSan + presupuesto
+just test-sotkernel-boot   # F1: arranca en QEMU (TCG y KVM)
+just test-sotkernel-cbmc   # L1 con CBMC (~20 min)
 just sotkernel-loc         # cuántas líneas tiene la TCB hoy
 ```
 

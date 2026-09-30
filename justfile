@@ -2575,6 +2575,11 @@ test-sotkernel-diff:
 test-sotkernel-cbmc:
     bash sotkernel/tools/check_cbmc.sh
 
+# F1 · el kernel arranca en QEMU (TCG, y KVM si QEMU_KVM=1): modo largo, IDT, paginacion W^X auditada, TSC; y dos
+# kernels rotos (allocator tras el handoff, .text W+X) DEBEN morir con codigo 35 y el diagnostico correcto.
+test-sotkernel-boot:
+    QEMU_KVM=1 bash sotkernel/tools/qemu_test.sh
+
 # Cuántas líneas de TCB hay hoy (regla fija en sotkernel/tools/loc.py); falla si pasa de 10000.
 sotkernel-loc:
     python3 sotkernel/tools/loc.py -v --budget 10000

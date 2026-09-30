@@ -85,7 +85,7 @@ formalmente" sin nivel es una frase que no debe aparecer; siempre L0, L1 o L2, c
 
 ## Estado (2026-09-29)
 
-`core/` tiene ~510 líneas (`arena`, `kern`, `overflow`, `kassert`); F2 hosted con L1 (CBMC) hecho para `core/kern.c`. El presupuesto se re-mide en cada commit
+`core/` tiene 1372 líneas de TCB (`arena`, `kern`, `overflow`, `kassert`, `bootalloc`, `kprintf` y `arch/x86_64/`: entrada, GDT/TSS/IDT, paginación W^X, TSC, memoria). F2 hosted con L1 (CBMC) hecho para `core/kern.c`; F1 arranca en QEMU. Del módulo "Arranque y CPU" (tope 1800) van ~870 líneas usadas y faltan SMP, x2APIC y el resto del arranque real. El presupuesto se re-mide en cada commit
 con `just sotkernel-loc`; pasar de 10000 hace fallar el recipe.
 
 ## Qué está verificado en `core/kern.c` (L1, 2026-09-29)
@@ -111,3 +111,14 @@ postcondición, no una propiedad del estado). Se agregó y ahora sí. `just test
 **Defectos reales que encontró L1:** el contador de ids de capacidades era de 32 bits (a los 2^32 caps
 creados los ids se repetirían: un cap nuevo podía aliasar uno viejo); `k_arena_create` dependía de que el
 slot de una arena nueva estuviera en cero; y, antes, el epoch de 32 bits (el ataque de los 2^32 kills).
+
+## Qué se probó de F1 (QEMU, 2026-09-29) y qué no
+
+Probado con `just test-sotkernel-boot` (TCG y KVM `-cpu host`): entrada PVH a modo largo, mapa de memoria,
+GDT/TSS/IDT con IST para NMI, #DF y #MC, excepciones #BP y #UD entregadas y retomadas, tablas de página
+con **0 mapeos escribibles y ejecutables de 862 hojas**, SMEP/SMAP/UMIP activados, TSC calibrado, allocator
+de arranque congelado. **Dientes:** las tablas de arranque tienen 2048 hojas W+X y el auditor las ve (si no las
+viera, no probaría nada); un kernel con `.text` mapeado W+X muere en el arranque; `boot_alloc()` tras el handoff
+es un panic con el mensaje correcto. **No probado** (necesita tus máquinas): nada de esto en metal, ni SMP, ni
+x2APIC, ni el baseline de `syscall`/`mov cr3`/`wrfsbase`/`wrpkru` que exige el DoD de F1. QEMU no es fiel en
+tiempo: la frecuencia de TSC que imprime no vale como medición.

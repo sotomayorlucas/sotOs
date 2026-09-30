@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Build the freestanding kernel image (ELF64 with a PVH note, boots under QEMU -kernel).
+#   build_kernel.sh [out.elf] [extra clang flags...]      e.g. -DSELFTEST_PANIC
+set -euo pipefail
+cd "$(dirname "$0")/../core"
+OUT="${1:-/tmp/sotk.elf}"; shift || true
+OBJ=$(mktemp -d); trap 'rm -rf "$OBJ"' EXIT
+CF=(-target x86_64-unknown-none-elf -ffreestanding -fno-pic -fno-pie -mno-red-zone -mno-sse -mno-mmx -mno-avx
+    -mcmodel=kernel -fno-stack-protector -fno-builtin -Wall -Wextra -Werror -Wvla -Wframe-larger-than=1024 -O2 -I. "$@")
+objs=()
+for f in arch/x86_64/entry.S arch/x86_64/isr.S arch/x86_64/main.c arch/x86_64/idt.c arch/x86_64/serial.c \
+         arch/x86_64/panic.c arch/x86_64/memmap.c arch/x86_64/paging.c arch/x86_64/tsc.c kprintf.c bootalloc.c; do
+    o="$OBJ/$(echo "$f" | tr / _).o"; clang "${CF[@]}" -c "$f" -o "$o"; objs+=("$o")
+done
+ld -T arch/x86_64/linker.ld -z max-page-size=4096 -nostdlib -static -o "$OUT" "${objs[@]}"
+echo "built $OUT ($(stat -c %s "$OUT") bytes)"

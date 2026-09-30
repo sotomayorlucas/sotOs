@@ -1,0 +1,121 @@
+/*
+ * main.c -- kmain(): bring up the BSP.  Order matters and is checked as it goes:
+ *   console -> memory map -> boot allocator -> GDT/IDT/TSS -> exception self-test -> W^X page tables
+ *   (audited before AND after) -> CPU features -> TSC -> boot_handoff() freezes the allocator.
+ */
+#include <stdint.h>
+
+#include "cpu.h"
+#include "idt.h"
+#include "memmap.h"
+#include "paging.h"
+#include "../../bootalloc.h"
+#include "../../kassert.h"
+#include "../../kprintf.h"
+
+extern char __kernel_end[];
+void	serial_init(void);
+void	tsc_init(void);
+
+#define QEMU_EXIT_PORT	0xF4
+
+static void
+cpu_features(void)
+{
+	uint32_t r[4], r7[4], r80[4], r87[4], max, maxext;
+	char vendor[13];
+	uint64_t cr4 = read_cr4();
+
+	cpuid(0, 0, r);
+	max = r[0];
+	*(uint32_t *)&vendor[0] = r[1];
+	*(uint32_t *)&vendor[4] = r[3];
+	*(uint32_t *)&vendor[8] = r[2];
+	vendor[12] = '\0';
+	cpuid(1, 0, r);
+	r7[1] = r7[2] = 0;
+	if (max >= 7)
+		cpuid(7, 0, r7);
+	cpuid(0x80000000u, 0, r80);
+	maxext = r80[0];
+	r80[3] = r87[3] = 0;
+	if (maxext >= 0x80000001u)
+		cpuid(0x80000001u, 0, r80);
+	if (maxext >= 0x80000007u)
+		cpuid(0x80000007u, 0, r87);
+
+	if (r7[1] & (1u << 7))
+		cr4 |= CR4_SMEP;
+	if (r7[1] & (1u << 20))
+		cr4 |= CR4_SMAP;
+	if (r7[2] & (1u << 2))
+		cr4 |= CR4_UMIP;
+	write_cr4(cr4);
+
+	kprintf("cpu: %s  SMEP=%d SMAP=%d UMIP=%d\n", vendor, (int)((read_cr4() >> 20) & 1),
+	    (int)((read_cr4() >> 21) & 1), (int)((read_cr4() >> 11) & 1));
+	kprintf("cpu: PCID=%d INVPCID=%d FSGSBASE=%d PKU=%d VMX=%d x2APIC=%d RDTSCP=%d TSC-invariant=%d\n",
+	    (r[2] >> 17) & 1, (r7[1] >> 10) & 1, r7[1] & 1, (r7[2] >> 3) & 1, (r[2] >> 5) & 1,
+	    (r[2] >> 21) & 1, (r80[3] >> 27) & 1, (r87[3] >> 8) & 1);
+}
+
+static void
+exception_selftest(void)
+{
+	trap_expect(3, 0);			/* int3: a trap, RIP already past it */
+	__asm__ volatile("int3");
+	trap_expect(6, 2);			/* ud2: a fault, skip its two bytes */
+	__asm__ volatile("ud2");
+	trap_expect(-1, 0);
+	KASSERT(trap_expect_hits() == 2);
+	kprintf("idt: #BP and #UD delivered and returned\n");
+}
+
+static void
+paging_selftest(void)
+{
+	struct wx_report boot, now;
+
+	wx_audit(read_cr3(), &boot);
+	kprintf("paging: boot tables have %lu leaves, %lu writable+executable (must be > 0: proves the audit can fail)\n",
+	    boot.leaves, boot.writable_exec);
+	KASSERT(boot.writable_exec > 0);
+	paging_init();
+	wx_audit(read_cr3(), &now);
+	kprintf("paging: kernel tables have %lu leaves, %lu writable+executable\n", now.leaves, now.writable_exec);
+	KASSERT(now.leaves > 0 && now.writable_exec == 0);
+}
+
+void
+kmain(uint64_t start_info)
+{
+	uint64_t ka = ((uint64_t)__kernel_end + 4095) & ~4095ULL, top = 0;
+
+	serial_init();
+	kprintf("sotkernel F1 x86_64\n");
+	if (memmap_parse(start_info))
+		panic("no usable hvm_start_info memory map (magic/version/entries)");
+	memmap_print();
+	for (unsigned i = 0; i < memmap_n; i++)
+		if (memmap[i].type == MEM_RAM && memmap[i].base <= ka && ka < memmap[i].base + memmap[i].size)
+			top = memmap[i].base + memmap[i].size;
+	KASSERT(top != 0);
+	bootalloc_init(ka, top);
+
+	cpu_tables_init();
+	exception_selftest();
+	paging_selftest();
+	cpu_features();
+	tsc_init();
+
+	boot_handoff();
+	kprintf("boot: allocator frozen at %lx; %lu KiB left for untypeds\n", bootalloc_mark(),
+	    (top - bootalloc_mark()) / 1024);
+#ifdef SELFTEST_PANIC
+	(void)boot_alloc(16, 16);		/* after the handoff this must be a KASSERT */
+#endif
+	kprintf("sotkernel: F1 boot ok\n");
+	outb(QEMU_EXIT_PORT, 0x10);		/* QEMU exits with status 33 */
+	for (;;)
+		__asm__ volatile("hlt");
+}

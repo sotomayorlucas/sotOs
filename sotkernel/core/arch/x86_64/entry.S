@@ -1,0 +1,100 @@
+/*
+ * entry.S -- boot entry.  QEMU (and Xen) start a PVH kernel in 32-bit protected mode with paging off
+ * and %ebx pointing to a struct hvm_start_info.  We build an identity map of the first 4 GiB with
+ * 2 MiB pages (kmain() replaces it with W^X mappings), enter long mode and call kmain(start_info).
+ */
+	.intel_syntax noprefix
+
+	.set	PVH_NOTE_TYPE, 18		/* XEN_ELFNOTE_PHYS32_ENTRY */
+
+	.section .note.Xen, "a", @note
+	.balign 4
+	.long	2f - 1f				/* namesz */
+	.long	4f - 3f				/* descsz */
+	.long	PVH_NOTE_TYPE
+1:	.asciz	"Xen"
+2:	.balign 4
+3:	.long	_start32
+4:	.balign 4
+
+	.section .boot, "ax", @progbits
+	.code32
+	.globl	_start32
+_start32:
+	cli
+	mov	esi, ebx			/* keep hvm_start_info across the switch */
+	mov	esp, offset boot_stack_top
+
+	/* identity map 4 GiB: pml4[0] -> pdpt, pdpt[i] -> pd[i], pd[i][j] = 2 MiB page */
+	mov	eax, offset pdpt
+	or	eax, 0x3			/* present | writable */
+	mov	[pml4], eax
+	xor	ecx, ecx
+1:	mov	eax, ecx
+	shl	eax, 12				/* pd[i] is 4096 bytes */
+	add	eax, offset pd
+	or	eax, 0x3
+	mov	[pdpt + ecx * 8], eax
+	inc	ecx
+	cmp	ecx, 4
+	jb	1b
+	xor	ecx, ecx			/* ecx = global 2 MiB page index, 0..2047 */
+2:	mov	eax, ecx
+	shl	eax, 21				/* physical address of the page */
+	or	eax, 0x83			/* present | writable | page size */
+	mov	[pd + ecx * 8], eax
+	mov	dword ptr [pd + ecx * 8 + 4], 0
+	inc	ecx
+	cmp	ecx, 2048
+	jb	2b
+
+	mov	eax, cr4
+	or	eax, 0x20			/* PAE */
+	mov	cr4, eax
+	mov	eax, offset pml4
+	mov	cr3, eax
+	mov	ecx, 0xC0000080			/* IA32_EFER */
+	rdmsr
+	or	eax, 0x900			/* LME | NXE */
+	wrmsr
+	lgdt	[gdt_desc]
+	mov	eax, cr0
+	or	eax, 0x80010001			/* PG | WP | PE */
+	mov	cr0, eax
+	ljmp	0x08, offset long_entry
+
+	.code64
+long_entry:
+	mov	ax, 0x10
+	mov	ds, ax
+	mov	es, ax
+	mov	ss, ax
+	xor	eax, eax
+	mov	fs, ax
+	mov	gs, ax
+	mov	rsp, offset boot_stack_top
+	mov	edi, esi			/* System V: arg0 = hvm_start_info (zero-extended) */
+	xor	ebp, ebp
+	call	kmain
+3:	cli
+	hlt
+	jmp	3b
+
+	.section .boot_data, "aw", @progbits
+	.balign 16
+gdt:	.quad	0				/* null */
+	.quad	0x00209A0000000000		/* 0x08: 64-bit code, DPL 0 */
+	.quad	0x0000920000000000		/* 0x10: data, DPL 0 */
+gdt_end:
+gdt_desc:
+	.word	gdt_end - gdt - 1
+	.long	gdt
+
+	.section .bss
+	.balign 4096
+pml4:	.space	4096
+pdpt:	.space	4096
+pd:	.space	4096 * 4
+	.balign 16
+	.space	16384
+boot_stack_top:

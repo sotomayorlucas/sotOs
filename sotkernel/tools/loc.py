@@ -2,7 +2,7 @@
 """tcb-loc: count the Ring 0 lines the TCB budget is measured in.
 
 Rule (fixed here so the number cannot be argued later): non-blank, non-comment lines of C and
-assembly under core/ (the kernel proper), excluding test_*.c.  Headers count; comments and blank
+assembly under core/ (the kernel proper), excluding test_*.c and cbmc_*.c (verification harnesses, not kernel).  Headers count; comments and blank
 lines do not; a line with code AND a comment counts once.  Usage: loc.py [--budget N] [-v]
 """
 import argparse, pathlib, re, sys
@@ -22,7 +22,7 @@ ap.add_argument("--budget", type=int, default=0)  # the project cap is 10000 (do
 ap.add_argument("-v", action="store_true")
 a = ap.parse_args()
 root = pathlib.Path(__file__).resolve().parent.parent / "core"
-files = sorted(p for p in root.rglob("*") if p.suffix in (".c", ".h", ".S", ".s") and not p.name.startswith("test_"))
+files = sorted(p for p in root.rglob("*") if p.suffix in (".c", ".h", ".S", ".s") and not p.name.startswith(("test_", "cbmc_")))
 rows = [(count(p), p.relative_to(root)) for p in files]
 total = sum(n for n, _ in rows)
 if a.v:
