@@ -34,5 +34,6 @@ Estas specs son el puente entre el **código** (las notas de `03`–`08`) y la *
 - `formal/tla/STO.tla` — el protocolo STO.
 
 > El patrón que TLA+ encontró cinco veces en un día es el mismo que las invariantes de aquí evitan por diseño: **un solo dueño por hecho**, estado *derivado* en vez de *guardado dos veces*.
+- `sotkernel/core/cbmc_delete.c` — L1 dirigido de `k_delete` (cadena de tres capacidades, cualquier víctima); rechaza `MUT_DELETE_ORPHANS`. Detalle en [[03 Nucleo/sotKernel y libsot|sotKernel y libsot]].
 
 Ver [[08 daVE/vm-vad|vm-vad]], [[08 daVE/sync|sync]], [[08 daVE/mapper|mapper]], [[08 daVE/pe-loader|pe-loader]], [[05 sotfs/wal|wal]].

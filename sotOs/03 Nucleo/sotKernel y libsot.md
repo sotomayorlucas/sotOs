@@ -48,10 +48,28 @@ Build propio en `cmake/` (`environment.cmake`, `musl.cmake`, `cpio.cmake`). musl
 | M1 tipos · M2 IPC | hechos |
 | M3 memoria (root, orch, drivers y invitados sobre libsot) | hecho |
 | M4 root (partición de memoria y untypeds por su cuenta) | hecho |
-| M5 fallos | **a medias:** IPC nativo y bucles de fallos con `sot_msg_t`; el marco de fallo sigue en el formato heredado (falta el marco compartido) |
+| M5 fallos | **hecho (con matiz):** IPC nativo y bucles de fallos con `sot_msg_t`, y la respuesta completa la syscall en **una** entrada (`SOT_REPLY_SYSRET`, ver abajo). Sin página de registros compartida: el kernel sigue copiando el marco en el mensaje de la falta |
 | M6 E/S (`sot/io.h`) | hecho |
 | M7 limpieza | hecho: borrados `vendor`, `compat`, `kernel/`, `patches/{kernel,seL4,seL4_libs}` y el cmake-tool; build desde cero |
 
-**Pendiente:** repetir el barrido de 30 gates sobre el último commit; merge a `sotkernel/f0` y `main`; re-fijar `external/musllibc` y `external/lwip` a upstream; limpiar los comentarios y documentos que aún dicen seL4; marco de fallo compartido; CBMC de `MUT_DELETE_ORPHANS`.
+**Verificado en esta rama (`sotkernel/native-api`, publicada en `sotomayorlucas/sotOs`):** barrido de 30 gates con rc=0 sobre el árbol final; `musllibc` (musl v1.2.5) y `lwip` (savannah, mismo SHA) fijados a upstream en `deps.lock`; comentarios de `src/`, `dave/`, build y CI sin seL4 (los ADR, la evidencia y el paper lo conservan como historia).
+
+**No hecho:** página de registros compartida entre kernel y manejador; verificación en bare metal del costo por syscall.
+
+## SOT_REPLY_SYSRET (M5)
+
+Un `Reply` con etiqueta `SOT_REPLY_SYSRET` (0x53) y al menos una palabra, a un hilo que espera una falta de syscall en el formato de marco de falta, hace en el kernel: `rax` = palabra 0, `rip` += 2, `rcx`/`r11` reflejan `rip`/`rflags` como SYSRET, y el resto de registros queda como estaba. Sustituye a `WriteRegisters` + `Reply` en el camino rápido de LucAs (`sot_msg_reply_sysret` en `sot/ipc.h`). Cualquier otra etiqueta reanuda al hilo como lo dejó el manejador.
+
+- **Pruebas (L0):** `sotkernel/root/root_main.c` con dos mutantes que deben fallar: `MUT_SYSRET_NO_ADVANCE` y `MUT_SYSRET_ANY_LABEL`; suite `qemu_test.sh` con 40 OK.
+- **Medición** (`fastpath-gate`, anfitrión virtualizado, no es bare metal): `getpid` 13 240 → 12 292 ciclos (−7 %), `sched_yield` 12 574 → 11 544 (−8 %).
+
+## CBMC de `k_delete` (L1, dirigido)
+
+El paso inductivo no alcanza el defecto `MUT_DELETE_ORPHANS`: necesita tres capacidades (padre, víctima, hijo) y `MAX_CAPS` debe ser potencia de 2, así que 4, que no terminó en 25 min. `sotkernel/core/cbmc_delete.c` construye la cadena A > B > C con las operaciones reales y borra cualquiera de las tres; el kernel correcto verifica y el mutante se rechaza en segundos (`tools/check_cbmc_delete.sh`, integrado en `check_cbmc.sh`). Cota: esa forma de árbol, no una prueba general. CBMC está en `~/.local/opt/cbmc/usr/bin/cbmc`.
+
+## Segunda placa de red (lwIP)
+
+Con `tools/lwip-egress-apk-demux.sh` (dos virtio-net, egress `on` por `fw_cfg`) el guest hace `apk update` por la segunda placa contra un espejo local de Alpine: `OK: 5525 distinct packages`, `RC=0`, el servidor recibió el `GET`. El tráfico no sale a internet. Los gates `apk-net-*` solo arrancan una placa y con egress apagado, así que no ejercitan este driver. `just sensor` tampoco: usa una sola placa.
+
 
 Ver [[root]], [[orch]], [[Modelo de capacidades]], [[Gates]].
