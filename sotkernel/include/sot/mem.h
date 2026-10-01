@@ -1,0 +1,90 @@
+/* sot/mem.h · frames and mappings for libsot (M3). Replaces vka_alloc_frame / vspace_new_pages_at_vaddr / vspace_unmap_pages.
+ * Sits on sot/slots.h and sot/vareserve.h plus two kernel calls (RETYPE2, MAP/UNMAP/DELETE).  SOT_OBJ_FN is the kernel entry
+ * (default sot_obj); the host tests replace it with a model, so the failure paths run without a kernel. */
+#ifndef SOT_MEM_H
+#define SOT_MEM_H
+
+#include <sot/slots.h>
+#include <sot/vareserve.h>
+#include <sotk/abi.h>
+
+#ifndef SOT_OBJ_FN
+#include "../../libsot/sot.h"
+#define SOT_OBJ_FN sot_obj
+#endif
+
+typedef struct {
+	sot_slots_t	slots;		/* free slots of our own CNode */
+	sot_vareserve_t	va;		/* address ranges we have handed out */
+	uint64_t	ut;		/* untyped (or arena) slot frames are made from */
+} sot_mem_t;
+
+/* One zeroed page into a fresh slot of our CNode. 0 and *slot, or -1 (nothing leaked). */
+static inline int
+sot_frame_new(sot_mem_t *m, uint64_t *slot)
+{
+	struct sot_retype rt;
+	uint64_t s;
+
+	if (sot_slots_alloc(&m->slots, &s) != 0)
+		return -1;
+	rt.src = m->ut;
+	rt.type = SOT_T_FRAME;
+	rt.pages = 1;
+	rt.dst_cnode = SOT_CNODE_SELF;
+	rt.dst_idx = s;
+	if (SOT_OBJ_FN(SOT_OBJ_RETYPE2, (uint64_t)&rt, 0, 0, 0) < 0) {
+		(void)sot_slots_free(&m->slots, s);
+		return -1;
+	}
+	*slot = s;
+	return 0;
+}
+
+/* Drop the capability and give the slot back. */
+static inline void
+sot_frame_drop(sot_mem_t *m, uint64_t slot)
+{
+	(void)SOT_OBJ_FN(SOT_OBJ_DELETE, slot, 0, 0, 0);
+	(void)sot_slots_free(&m->slots, slot);
+}
+
+/* `pages` fresh pages at `va` in our own space, all or nothing: on any failure everything made so far is unmapped,
+ * deleted and its slots and the address range are given back. `slots_out` (pages entries) receives the frame slots. */
+static inline int
+sot_map_new(sot_mem_t *m, uint64_t va, uint64_t pages, uint64_t rights, uint64_t *slots_out)
+{
+	uint64_t i;
+
+	if (pages == 0 || sot_vareserve_at(&m->va, va, pages * SOT_VA_PAGE) != 0)
+		return -1;
+	for (i = 0; i < pages; i++) {
+		if (sot_frame_new(m, &slots_out[i]) != 0)
+			goto undo;
+		if (SOT_OBJ_FN(SOT_OBJ_MAP, slots_out[i], va + i * SOT_VA_PAGE, rights, SOT_CNODE_SELF) < 0) {
+			sot_frame_drop(m, slots_out[i]);
+			goto undo;
+		}
+	}
+	return 0;
+undo:
+	while (i-- > 0) {
+		(void)SOT_OBJ_FN(SOT_OBJ_UNMAP, va + i * SOT_VA_PAGE, SOT_CNODE_SELF, 0, 0);
+		sot_frame_drop(m, slots_out[i]);
+	}
+	(void)sot_vareserve_free(&m->va, va);
+	return -1;
+}
+
+/* Undo a successful sot_map_new. */
+static inline void
+sot_unmap_free(sot_mem_t *m, uint64_t va, uint64_t pages, const uint64_t *slots)
+{
+	for (uint64_t i = 0; i < pages; i++) {
+		(void)SOT_OBJ_FN(SOT_OBJ_UNMAP, va + i * SOT_VA_PAGE, SOT_CNODE_SELF, 0, 0);
+		sot_frame_drop(m, slots[i]);
+	}
+	(void)sot_vareserve_free(&m->va, va);
+}
+
+#endif
