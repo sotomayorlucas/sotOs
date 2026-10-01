@@ -6,80 +6,57 @@
 #include "bytepipe_shm_map.h"
 
 #include <stdio.h>
+#include <string.h>
+#include <sot/proc.h>
 #include <sotapi/sotapi.h>
-#include <vka/vka.h>
-#include <vka/object.h>
-#include <vka/capops.h>
-#include <sotutils/mapping.h>
 #include <sotutils/process.h>
 #include <sotnet/bytepipe.h>
 
 /* Lifetime = system: the rings are never torn down. */
-static vka_object_t g_c2p_frames[BYTEPIPE_REGION_PAGES];
-static sot_cap_t    g_c2p_ro_caps[BYTEPIPE_REGION_PAGES];
-static vka_object_t g_p2c_frames[BYTEPIPE_REGION_PAGES];
-static sot_cap_t    g_p2c_ro_caps[BYTEPIPE_REGION_PAGES];
+/* Frames are libsot frame slots; nothing here is ever reclaimed (the rings live as long as the system).  Each mapping into a child
+ * goes through a derived capability carrying only that side's rights (sot/proc.h), so a ring needs no separate "ro copy" step. */
+typedef uint64_t ring_t[BYTEPIPE_REGION_PAGES];
 
-/* N2-T · inbound ring pair · same lifetime/discipline as the outbound arrays. */
-static vka_object_t g_in_c2p_frames[BYTEPIPE_REGION_PAGES];
-static sot_cap_t    g_in_c2p_ro_caps[BYTEPIPE_REGION_PAGES];
-static vka_object_t g_in_p2c_frames[BYTEPIPE_REGION_PAGES];
-static sot_cap_t    g_in_p2c_ro_caps[BYTEPIPE_REGION_PAGES];
+static ring_t g_c2p_frames, g_p2c_frames;
+static ring_t g_in_c2p_frames, g_in_p2c_frames;
+static ring_t g_shell_in_frames[BYTEPIPE_SHELL_SLOTS];
+static ring_t g_shell_out_frames[BYTEPIPE_SHELL_SLOTS];
 
-/* SSH canary shell (Phase B) · the decrypted-shell ring pair · same lifetime. */
-static vka_object_t g_shell_in_frames[BYTEPIPE_SHELL_SLOTS][BYTEPIPE_REGION_PAGES];
-static sot_cap_t    g_shell_in_ro_caps[BYTEPIPE_SHELL_SLOTS][BYTEPIPE_REGION_PAGES];
-static vka_object_t g_shell_out_frames[BYTEPIPE_SHELL_SLOTS][BYTEPIPE_REGION_PAGES];
-static sot_cap_t    g_shell_out_ro_caps[BYTEPIPE_SHELL_SLOTS][BYTEPIPE_REGION_PAGES];
+/* the derived capabilities of every mapping made: 2 (outbound) + 2 (inbound) + 2 x slots (shell), two sides each */
+#define NMAPS (2 * (2 + 2 + 2 * BYTEPIPE_SHELL_SLOTS))
+static ring_t g_derived[NMAPS];
+static unsigned g_nderived;
 
-/* Allocate `pages` frames + an RO copy of each.  Returns 0 / negative. */
-static int alloc_ring(sotos_env_t *env, vka_object_t *frames,
-                      sot_cap_t *ro_caps, unsigned pages, const char *tag)
+static int alloc_ring(sotos_env_t *env, uint64_t *frames, unsigned pages, const char *tag)
 {
     for (unsigned i = 0; i < pages; ++i) {
-        if (vka_alloc_frame(&env->vka, sot_PageBits, &frames[i]) != 0) {
+        if (sot_frame_new(&env->native, &frames[i]) != 0) {
             printf("[root] bytepipe %s · frame %u alloc failed\n", tag, i);
             return -2;
         }
-        sot_cap_t ro_slot = 0;
-        if (vka_cspace_alloc(&env->vka, &ro_slot) != 0) {
-            printf("[root] bytepipe %s · ro cslot %u alloc failed\n", tag, i);
-            return -3;
-        }
-        cspacepath_t src_path, dst_path;
-        vka_cspace_make_path(&env->vka, frames[i].cptr, &src_path);
-        vka_cspace_make_path(&env->vka, ro_slot, &dst_path);
-        if (vka_cnode_copy(&dst_path, &src_path, sot_CanRead) != 0) {
-            printf("[root] bytepipe %s · ro cap copy %u failed\n", tag, i);
-            vka_cspace_free(&env->vka, ro_slot);
-            return -4;
-        }
-        ro_caps[i] = ro_slot;
     }
     return 0;
 }
 
-/* Map `pages` caps into `proc`'s PD at base+i*4096 with `rights`.  Pass the RW
- * originals via `objs` (RO copies via `caps`); exactly one is non-NULL.
- * 0 / negative. */
 static int map_ring(sotos_env_t *env, sotutils_process_t *proc,
-                    const sot_cap_t *caps, const vka_object_t *objs,
-                    uintptr_t base, sot_CapRights_t rights,
+                    const uint64_t *frames, uintptr_t base, uint64_t rights,
                     unsigned pages, const char *tag)
 {
-    for (unsigned i = 0; i < pages; ++i) {
-        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
-        int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        sot_cap_t cap = objs ? objs[i].cptr : caps[i];
-        void *vaddr = (void *)(base + (uintptr_t)i * 4096u);
-        int err = sotutils_map_page(&env->vka, proc->pd.cptr, cap, vaddr,
-                                     rights, 1 /* cacheable */, paging, &npaging);
-        if (err) {
-            printf("[root] bytepipe %s · map[%u] @%p failed (err=%d)\n",
-                   tag, i, vaddr, err);
-            return -5;
-        }
+    sot_va_range_t va[4];
+    sot_proc_t p;
+
+    if (g_nderived >= NMAPS) {
+        printf("[root] bytepipe %s · derived-cap table full\n", tag);
+        return -5;
     }
+    memset(&p, 0, sizeof p);
+    p.vspace = proc->pd.cptr;
+    sot_vareserve_init(&p.va, va, 4);
+    if (sot_proc_map_frames(&env->native, &p, base, frames, pages, rights, g_derived[g_nderived]) != 0) {
+        printf("[root] bytepipe %s · map @0x%lx failed\n", tag, (unsigned long)base);
+        return -5;
+    }
+    g_nderived++;
     return 0;
 }
 
@@ -89,25 +66,23 @@ int root_map_bytepipe_shm(sotos_env_t *env,
 {
     if (!env || !orch || !responder) return -1;
 
-    if (alloc_ring(env, g_c2p_frames, g_c2p_ro_caps,
-                   BYTEPIPE_REGION_PAGES, "c2p") != 0) return -2;
-    if (alloc_ring(env, g_p2c_frames, g_p2c_ro_caps,
-                   BYTEPIPE_REGION_PAGES, "p2c") != 0) return -3;
+    if (alloc_ring(env, g_c2p_frames, BYTEPIPE_REGION_PAGES, "c2p") != 0) return -2;
+    if (alloc_ring(env, g_p2c_frames, BYTEPIPE_REGION_PAGES, "p2c") != 0) return -3;
 
     /* c2p: RW originals -> orch, RO copies -> responder. */
-    if (map_ring(env, orch, NULL, g_c2p_frames, BYTEPIPE_C2P_VADDR,
-                 sot_ReadWrite, BYTEPIPE_REGION_PAGES, "c2p->orch(rw)") != 0)
+    if (map_ring(env, orch, g_c2p_frames, BYTEPIPE_C2P_VADDR,
+                 SOT_R | SOT_W, BYTEPIPE_REGION_PAGES, "c2p->orch(rw)") != 0)
         return -4;
-    if (map_ring(env, responder, g_c2p_ro_caps, NULL, BYTEPIPE_C2P_VADDR,
-                 sot_CanRead, BYTEPIPE_REGION_PAGES, "c2p->resp(ro)") != 0)
+    if (map_ring(env, responder, g_c2p_frames, BYTEPIPE_C2P_VADDR,
+                 SOT_R, BYTEPIPE_REGION_PAGES, "c2p->resp(ro)") != 0)
         return -5;
 
     /* p2c: RW originals -> responder, RO copies -> orch. */
-    if (map_ring(env, responder, NULL, g_p2c_frames, BYTEPIPE_P2C_VADDR,
-                 sot_ReadWrite, BYTEPIPE_REGION_PAGES, "p2c->resp(rw)") != 0)
+    if (map_ring(env, responder, g_p2c_frames, BYTEPIPE_P2C_VADDR,
+                 SOT_R | SOT_W, BYTEPIPE_REGION_PAGES, "p2c->resp(rw)") != 0)
         return -6;
-    if (map_ring(env, orch, g_p2c_ro_caps, NULL, BYTEPIPE_P2C_VADDR,
-                 sot_CanRead, BYTEPIPE_REGION_PAGES, "p2c->orch(ro)") != 0)
+    if (map_ring(env, orch, g_p2c_frames, BYTEPIPE_P2C_VADDR,
+                 SOT_R, BYTEPIPE_REGION_PAGES, "p2c->orch(ro)") != 0)
         return -7;
 
     printf("[root] bytepipe SHM mapped · c2p@0x%lx p2c@0x%lx · %u+%u frames\n",
@@ -125,20 +100,18 @@ int root_map_bytepipe_shm2(sotos_env_t *env,
                            sotutils_process_t *responder)
 {
     if (!env || !orch || !responder) return -1;
-    if (alloc_ring(env, g_in_c2p_frames, g_in_c2p_ro_caps,
-                   BYTEPIPE_REGION_PAGES, "in_c2p") != 0) return -2;
-    if (alloc_ring(env, g_in_p2c_frames, g_in_p2c_ro_caps,
-                   BYTEPIPE_REGION_PAGES, "in_p2c") != 0) return -3;
+    if (alloc_ring(env, g_in_c2p_frames, BYTEPIPE_REGION_PAGES, "in_c2p") != 0) return -2;
+    if (alloc_ring(env, g_in_p2c_frames, BYTEPIPE_REGION_PAGES, "in_p2c") != 0) return -3;
     /* in_c2p: RW -> orch (producer), RO -> responder. */
-    if (map_ring(env, orch, NULL, g_in_c2p_frames, BYTEPIPE_IN_C2P_VADDR,
-                 sot_ReadWrite, BYTEPIPE_REGION_PAGES, "in_c2p->orch(rw)") != 0) return -4;
-    if (map_ring(env, responder, g_in_c2p_ro_caps, NULL, BYTEPIPE_IN_C2P_VADDR,
-                 sot_CanRead, BYTEPIPE_REGION_PAGES, "in_c2p->resp(ro)") != 0) return -5;
+    if (map_ring(env, orch, g_in_c2p_frames, BYTEPIPE_IN_C2P_VADDR,
+                 SOT_R | SOT_W, BYTEPIPE_REGION_PAGES, "in_c2p->orch(rw)") != 0) return -4;
+    if (map_ring(env, responder, g_in_c2p_frames, BYTEPIPE_IN_C2P_VADDR,
+                 SOT_R, BYTEPIPE_REGION_PAGES, "in_c2p->resp(ro)") != 0) return -5;
     /* in_p2c: RW -> responder (producer), RO -> orch. */
-    if (map_ring(env, responder, NULL, g_in_p2c_frames, BYTEPIPE_IN_P2C_VADDR,
-                 sot_ReadWrite, BYTEPIPE_REGION_PAGES, "in_p2c->resp(rw)") != 0) return -6;
-    if (map_ring(env, orch, g_in_p2c_ro_caps, NULL, BYTEPIPE_IN_P2C_VADDR,
-                 sot_CanRead, BYTEPIPE_REGION_PAGES, "in_p2c->orch(ro)") != 0) return -7;
+    if (map_ring(env, responder, g_in_p2c_frames, BYTEPIPE_IN_P2C_VADDR,
+                 SOT_R | SOT_W, BYTEPIPE_REGION_PAGES, "in_p2c->resp(rw)") != 0) return -6;
+    if (map_ring(env, orch, g_in_p2c_frames, BYTEPIPE_IN_P2C_VADDR,
+                 SOT_R, BYTEPIPE_REGION_PAGES, "in_p2c->orch(ro)") != 0) return -7;
     printf("[root] inbound bytepipe SHM mapped · in_c2p@0x%lx in_p2c@0x%lx\n",
            (unsigned long)BYTEPIPE_IN_C2P_VADDR, (unsigned long)BYTEPIPE_IN_P2C_VADDR);
     return 0;
@@ -160,24 +133,18 @@ int root_map_bytepipe_shm3(sotos_env_t *env,
         char n_in[24], n_out[24];
         snprintf(n_in,  sizeof n_in,  "shell_in[%u]",  i);
         snprintf(n_out, sizeof n_out, "shell_out[%u]", i);
-        if (alloc_ring(env, g_shell_in_frames[i], g_shell_in_ro_caps[i],
-                       BYTEPIPE_REGION_PAGES, n_in) != 0) return -2;
-        if (alloc_ring(env, g_shell_out_frames[i], g_shell_out_ro_caps[i],
-                       BYTEPIPE_REGION_PAGES, n_out) != 0) return -3;
+        if (alloc_ring(env, g_shell_in_frames[i], BYTEPIPE_REGION_PAGES, n_in) != 0) return -2;
+        if (alloc_ring(env, g_shell_out_frames[i], BYTEPIPE_REGION_PAGES, n_out) != 0) return -3;
         /* shell_in: RW -> responder (net-synth is the producer), RO -> orch. */
-        if (map_ring(env, responder, NULL, g_shell_in_frames[i],
-                     BYTEPIPE_SHELL_IN_VADDR_N(i),
-                     sot_ReadWrite, BYTEPIPE_REGION_PAGES, n_in) != 0) return -4;
-        if (map_ring(env, orch, g_shell_in_ro_caps[i], NULL,
-                     BYTEPIPE_SHELL_IN_VADDR_N(i),
-                     sot_CanRead, BYTEPIPE_REGION_PAGES, n_in) != 0) return -5;
+        if (map_ring(env, responder, g_shell_in_frames[i], BYTEPIPE_SHELL_IN_VADDR_N(i),
+                     SOT_R | SOT_W, BYTEPIPE_REGION_PAGES, n_in) != 0) return -4;
+        if (map_ring(env, orch, g_shell_in_frames[i], BYTEPIPE_SHELL_IN_VADDR_N(i),
+                     SOT_R, BYTEPIPE_REGION_PAGES, n_in) != 0) return -5;
         /* shell_out: RW -> orch (busybox is the producer), RO -> responder. */
-        if (map_ring(env, orch, NULL, g_shell_out_frames[i],
-                     BYTEPIPE_SHELL_OUT_VADDR_N(i),
-                     sot_ReadWrite, BYTEPIPE_REGION_PAGES, n_out) != 0) return -6;
-        if (map_ring(env, responder, g_shell_out_ro_caps[i], NULL,
-                     BYTEPIPE_SHELL_OUT_VADDR_N(i),
-                     sot_CanRead, BYTEPIPE_REGION_PAGES, n_out) != 0) return -7;
+        if (map_ring(env, orch, g_shell_out_frames[i], BYTEPIPE_SHELL_OUT_VADDR_N(i),
+                     SOT_R | SOT_W, BYTEPIPE_REGION_PAGES, n_out) != 0) return -6;
+        if (map_ring(env, responder, g_shell_out_frames[i], BYTEPIPE_SHELL_OUT_VADDR_N(i),
+                     SOT_R, BYTEPIPE_REGION_PAGES, n_out) != 0) return -7;
         printf("[root] shell bytepipe SHM mapped · slot=%u in@0x%lx out@0x%lx\n",
                i, (unsigned long)BYTEPIPE_SHELL_IN_VADDR_N(i),
                (unsigned long)BYTEPIPE_SHELL_OUT_VADDR_N(i));
