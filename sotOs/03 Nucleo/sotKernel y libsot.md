@@ -71,6 +71,10 @@ El manejador registra un frame escribible con `SOT_OBJ_SET_FAULTFRAME` (orch lo 
 - **Medición con `fastpath-gate`** (ruta completa de LucAs): `sched_yield` 11 544 → ~11 370 ciclos (−1,5 %); `getpid` dentro del ruido.
 - **Medición aislada** (`root/root_bench.c`, tres respuestas en un mismo arranque, KVM sobre bare metal, 12 corridas fijadas a una CPU; governor `powersave`, turbo activo, SMT sin desactivar): A original 1 713 ticks TSC · B `SOT_REPLY_SYSRET` 1 471 (−14,1 %) · C con página compartida 1 398 (−18,4 %); dispersión ≈ 4 %.
 
+## Defectos corregidos al documentar
+
+Al escribir la [[Indice|referencia de código]] aparecieron defectos reales, ya corregidos con una prueba cada uno (estado completo en [[Hallazgos de la documentación]]): la cola de espera de un endpoint que se agotaba con hilos muertos y paraba el kernel, `thread_set_prio` que duplicaba al hilo en dos colas, `SYS_YIELD`/`SYS_SLEEP` sin planificador (falta de página en anillo 0), `ut_reset` que olvidaba arenas, `TCB_START` que usaba registros viejos, un llamador de `Call` que quedaba colgado si el servidor tomaba otra, y varios en `libsot` y `sotrt`. Cada uno tiene un mutante (el kernel roto a propósito) que `qemu_test.sh` exige detectar; la suite da 60 comprobaciones. Quedan sin arreglar dos del modelo verificado con CBMC (buzón de shootdown lleno, `k_wake_all`) y la fuga de slots de pila en `sot_spawn_configure`.
+
 ## Hardware real
 
 El kernel arranca también por **Multiboot2 + UEFI** (GRUB) y escribe en el **framebuffer** de la máquina, sin necesitar puerto serie. `tools/make_baremetal_iso.sh` genera una ISO para un pendrive con el benchmark; los resultados quedan en pantalla. Ensayado en QEMU con OVMF (1 y 4 CPU) leyendo el resultado de una captura de pantalla (`tools/baremetal_boot_test.sh`, parte de `qemu_test.sh`); **no probado en una máquina física**. Procedimiento y límites en [[Hardware real]] (`sotkernel/docs/baremetal.md`).

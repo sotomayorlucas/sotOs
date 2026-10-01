@@ -30,7 +30,7 @@ Los *gates* son los scripts de prueba que aseguran que sotOs no retrocede. El in
 
 ## Las pruebas del kernel
 
-Aparte de los gates de sotOs, `sotkernel/` tiene su propia batería (nivel L0 salvo donde se indica): `sotkernel/tools/qemu_test.sh` (arranca el kernel en QEMU, 46 comprobaciones, con kernels rotos que deben morir y un arranque UEFI que lee el resultado de la pantalla, ver [[Hardware real]]), `check_core.sh`, `spec/difftest.py`, el modelo TLA+ del protocolo BKL/IPI, y CBMC (L1): el paso inductivo (`check_cbmc.sh`) más el harness dirigido de `k_delete` (`check_cbmc_delete.sh`). Detalle en [[sotKernel y libsot]].
+Aparte de los gates de sotOs, `sotkernel/` tiene su propia batería (nivel L0 salvo donde se indica): `sotkernel/tools/qemu_test.sh` (arranca el kernel en QEMU, 60 comprobaciones, con kernels rotos a propósito (mutantes) que deben detectarse —incluidos los que reintroducen un `panic` del kernel—, y arranques UEFI que leen el resultado de la pantalla, también con una CPU sin x2APIC y sin reloj calibrable, ver [[Hardware real]]), `check_core.sh`, `spec/difftest.py`, el modelo TLA+ del protocolo BKL/IPI, y CBMC (L1): el paso inductivo (`check_cbmc.sh`) más el harness dirigido de `k_delete` (`check_cbmc_delete.sh`). Detalle en [[sotKernel y libsot]].
 
 ## El inventario
 
