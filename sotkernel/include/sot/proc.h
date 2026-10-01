@@ -56,4 +56,94 @@ sot_proc_unmap_frames(sot_mem_t *m, sot_proc_t *p, uint64_t va, uint64_t n, cons
 	(void)sot_vareserve_free(&p->va, va);		/* the range was reserved in the CHILD's table, not ours */
 }
 
+
+/* ---- creating the child's kernel objects: a CNode (1 page), a VSpace (`vs_pages` pages of table pool) and a TCB.
+ * All or nothing; the slots come from m->slots and the memory from m->ut. ---- */
+static inline int
+sot_proc__obj(sot_mem_t *m, uint64_t type, uint64_t pages, uint64_t *slot)
+{
+	struct sot_retype rt;
+	uint64_t s;
+
+	if (sot_slots_alloc(&m->slots, &s) != 0)
+		return -1;
+	rt.src = m->ut;
+	rt.type = type;
+	rt.pages = pages;
+	rt.dst_cnode = SOT_CNODE_SELF;
+	rt.dst_idx = s;
+	if (SOT_OBJ_FN(SOT_OBJ_RETYPE2, (uint64_t)&rt, 0, 0, 0) < 0) {
+		(void)sot_slots_free(&m->slots, s);
+		return -1;
+	}
+	*slot = s;
+	return 0;
+}
+
+static inline void
+sot_proc_destroy(sot_mem_t *m, sot_proc_t *p)
+{
+	if (p->tcb)
+		sot_frame_drop(m, p->tcb);
+	if (p->vspace)
+		sot_frame_drop(m, p->vspace);
+	if (p->cnode)
+		sot_frame_drop(m, p->cnode);
+	p->tcb = p->vspace = p->cnode = 0;
+	p->va.n = 0;
+}
+
+static inline int
+sot_proc_create(sot_mem_t *m, sot_proc_t *p, uint64_t vs_pages, sot_va_range_t *va_storage, size_t va_cap)
+{
+	p->cnode = p->vspace = p->tcb = p->fault_ep = 0;
+	sot_vareserve_init(&p->va, va_storage, va_cap);
+	if (sot_proc__obj(m, SOT_T_CNODE, 1, &p->cnode) != 0)
+		goto fail;
+	if (sot_proc__obj(m, SOT_T_VSPACE, vs_pages, &p->vspace) != 0)
+		goto fail;
+	if (sot_proc__obj(m, SOT_T_TCB, 1, &p->tcb) != 0)
+		goto fail;
+	return 0;
+fail:
+	sot_proc_destroy(m, p);
+	return -1;
+}
+
+/* Configure the thread (its CNode, VSpace, entry, stack) and start it.  `fault` is a slot IN THE CHILD'S CNODE (0 = none). */
+static inline int
+sot_proc_start(sot_proc_t *p, uint64_t entry, uint64_t sp, uint64_t prio, uint64_t fault)
+{
+	struct sot_tcb_cfg cfg;
+
+	cfg.mask = SOT_CFG_ALL;
+	cfg.cnode = p->cnode;
+	cfg.vspace = p->vspace;
+	cfg.fault = fault;
+	cfg.prio = prio;
+	cfg.flags = 0;
+	cfg.entry = entry;
+	cfg.sp = sp;
+	cfg.arg = 0;
+	cfg.ipcbuf = 0;
+	cfg.tls = 0;
+	if (SOT_OBJ_FN(SOT_OBJ_TCB_CONFIGURE, p->tcb, (uint64_t)&cfg, 0, 0) < 0)
+		return -1;
+	return SOT_OBJ_FN(SOT_OBJ_TCB_RESUME, p->tcb, 0, 0, 0) < 0 ? -1 : 0;
+}
+
+/* Fresh pages in the CHILD's space (its stack, heap): sot_map_new_in with the child's range table in place of ours. */
+static inline int
+sot_proc_map_new(sot_mem_t *m, sot_proc_t *p, uint64_t va, uint64_t pages, uint64_t rights, uint64_t *slots_out)
+{
+	sot_vareserve_t own = m->va;
+	int rc;
+
+	m->va = p->va;
+	rc = sot_map_new_in(m, p->vspace, va, pages, rights, slots_out);
+	p->va = m->va;
+	m->va = own;
+	return rc;
+}
+
 #endif

@@ -821,6 +821,64 @@ libsot_mem(void)
 	sot_unmap_free(&m, VA(30), 3, sl2);
 }
 
+/* ---- libsot end to end on the real kernel: build an ELF around child A's code, parse it, create a process, load it, give it a
+ * stack and a badged endpoint, start it, and talk to it ---- */
+#include <sot/load.h>
+
+static uint8_t elfimg[512];
+static void w16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void w32(uint8_t *p, uint32_t v) { w16(p, (uint16_t)v); w16(p + 2, (uint16_t)(v >> 16)); }
+static void w64(uint8_t *p, uint64_t v) { w32(p, (uint32_t)v); w32(p + 4, (uint32_t)(v >> 32)); }
+
+static void
+libsot_proc(void)
+{
+	uint64_t fl[64], frames[4], fva[4], nfr, stack_slot[1], ep = 610, send = 611, recv = 612;
+	sot_va_range_t mr[8], pr[8];
+	struct sot_elf_plan plan;
+	struct sot_msg msg = { 0 };
+	sot_mem_t m;
+	sot_proc_t p;
+	uint64_t len = (uint64_t)(child_a_end - child_a_start);
+	struct sot_retype rt = { UT, SOT_T_ENDPOINT, 1, SOT_CNODE_SELF, 610 };
+	struct sot_cnode_op give;
+
+	for (unsigned i = 0; i < sizeof elfimg; i++)
+		elfimg[i] = 0;
+	elfimg[0] = 0x7f; elfimg[1] = 'E'; elfimg[2] = 'L'; elfimg[3] = 'F';
+	elfimg[4] = 2; elfimg[5] = 1; elfimg[6] = 1;
+	w16(elfimg + 16, 2); w16(elfimg + 18, 62); w64(elfimg + 24, CHILD_CODE); w64(elfimg + 32, 64);
+	w16(elfimg + 54, 56); w16(elfimg + 56, 1);
+	w32(elfimg + 64, 1); w32(elfimg + 68, 5); w64(elfimg + 72, 0x80); w64(elfimg + 80, CHILD_CODE); w64(elfimg + 96, len); w64(elfimg + 104, len);
+	for (uint64_t i = 0; i < len; i++)
+		elfimg[0x80 + i] = child_a_start[i];
+
+	sot_slots_init(&m.slots, 620, 700, fl, 64);
+	sot_vareserve_init(&m.va, mr, 8);
+	m.ut = UT;
+	eq("libsot: the ELF built around child A is accepted", sot_elf_parse(elfimg, sizeof elfimg, &plan), 0);
+	eq("libsot: one loadable segment, r-x", (int64_t)(plan.nseg * 100 + plan.seg[0].rights), 105);
+	eq("libsot: create the process objects", sot_proc_create(&m, &p, 12, pr, 8), 0);
+	eq("libsot: load the image into the child", sot_elf_load(&m, &p, elfimg, &plan, VA(22), frames, fva, 4, &nfr), 0);
+	eq("libsot: ...one page", (int64_t)nfr, 1);
+	eq("libsot: a stack for the child", sot_proc_map_new(&m, &p, CHILD_STACK, 1, SOT_R | SOT_W, stack_slot), 0);
+	eq("libsot: the service endpoint", sot_obj(SOT_OBJ_RETYPE2, (uint64_t)&rt, 0, 0, 0), 0);
+	eq("libsot: its send capability", sot_obj(SOT_OBJ_COPY, ep, send, SOT_W, 5), 0);
+	eq("libsot: its receive capability", sot_obj(SOT_OBJ_COPY, ep, recv, SOT_R, 0), 0);
+	give.dst_cnode = p.cnode; give.dst_idx = 1; give.src_cnode = SOT_CNODE_SELF; give.src_idx = send; give.rights = SOT_W; give.badge = SOT_KEEP_BADGE;
+	eq("libsot: put the send capability in the child's CNode", sot_obj(SOT_OBJ_CNODE_COPY, (uint64_t)&give, 0, 0, 0), 0);
+	eq("libsot: start the child", sot_proc_start(&p, CHILD_CODE, CHILD_STACK + 4096 - 16, 10, 0), 0);
+	eq("libsot: the loaded child calls through its capability", sot_recv(recv, &msg), 0);
+	eq("libsot: ...with the badge we minted", (int64_t)msg.badge, 5);
+	eq("libsot: ...and the label its code sends", (int64_t)SOT_INFO_LABEL(msg.w[0]), 100);
+	msg.w[0] = SOT_INFO(200, 0, 0);
+	eq("libsot: answer", sot_reply(&msg), 0);
+	eq("libsot: the child comes back with what we answered", sot_recv(recv, &msg), 0);
+	eq("libsot: ...label 200", (int64_t)SOT_INFO_LABEL(msg.w[0]), 200);
+	eq("libsot: answer again", sot_reply(&msg), 0);
+	sot_sleep(3);
+}
+
 void
 _start_c(const struct sot_bootinfo *bi)
 {
@@ -849,6 +907,7 @@ _start_c(const struct sot_bootinfo *bi)
 	sot_shaped();
 	tcb_control();
 	libsot_mem();
+	libsot_proc();
 	sot_puts("root: kernel objects ok, ");
 	sot_puthex(checks);
 	sot_puts(" checks\n");
