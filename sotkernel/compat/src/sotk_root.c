@@ -14,6 +14,8 @@
 
 #define NSMALL 3				/* the root's own allocator spends these; a used untyped cannot be copied, so orch never gets them */
 #define NRAM (NSMALL + 12)			/* ...and twelve large ones: root spends a few of them too; orch takes eight as arenas and keeps the rest */
+#define NATIVE_PAGES 32768			/* transitional: a share of the pool (128 MiB) and of the CNode kept for libsot (sot/mem.h) while sotOs still */
+#define NATIVE_SLOTS 8192			/* runs on allocman; root finds them as [bi->empty.end, CNode size - 1): the first holds the untyped */
 #define NSLOTS_FIRST_FREE (16 + NRAM + 1)	/* 0..15 initial caps, 16.. the RAM untypeds, then the device-memory right */
 
 static char bi_pages[2 * 4096] __attribute__((aligned(4096)));	/* the bootinfo page and the extra-info page after it */
@@ -78,9 +80,11 @@ sotk_root_entry(const struct sot_bootinfo *kbi)
     dummy_slot(sot_CapBootInfoFrame);
     dummy_slot(sot_CapInitThreadIPCBuffer);
     dummy_slot(sot_CapDomain);
+    /* libsot's share: a copy of the pool capability (taken BEFORE it is split; the copy shares the budget) in the first native slot */
+    copy_slot(kbi->root_slots - 1 - NATIVE_SLOTS, SOT_ROOT_UNTYPED_SLOT);
     /* split the memory pool into untypeds the way seL4 hands out its own: a few small, the rest large */
     {
-        sot_word_t total = kbi->pool_pages, small = total / 16, large = (total - NSMALL * small) / (NRAM - NSMALL);
+        sot_word_t total = kbi->pool_pages - NATIVE_PAGES, small = total / 16, large = (total - NSMALL * small) / (NRAM - NSMALL);
 
         for (unsigned i = 0; i < NRAM; i++) {
             sot_word_t pages = i < NSMALL ? small : large;
@@ -108,7 +112,7 @@ sotk_root_entry(const struct sot_bootinfo *kbi)
     bi->numIOPTLevels = 0;
     bi->ipcBuffer = &root_ipcbuf;
     bi->empty.start = NSLOTS_FIRST_FREE;
-    bi->empty.end = kbi->root_slots - 1;
+    bi->empty.end = kbi->root_slots - 1 - NATIVE_SLOTS;
     bi->initThreadCNodeSizeBits = ilog2(kbi->root_slots);
     bi->untyped.start = 16;
     bi->untyped.end = 16 + NRAM + 1;

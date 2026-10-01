@@ -46,6 +46,26 @@
 #define ALLOCATOR_STATIC_POOL_SIZE (12 << 20)
 static char allocator_mem_pool[ALLOCATOR_STATIC_POOL_SIZE] __attribute__((aligned(4096)));
 
+/* libsot's own bookkeeping: the free list of recycled slots and the table of address ranges it hands out in this space. */
+static uint64_t native_freelist[256];
+static sot_va_range_t native_va[64];
+
+#define NATIVE_SELFTEST_VA 0x700000000000ULL	/* far above anything allocman's vspace hands out */
+
+/* Prove libsot and allocman live side by side: a page from libsot's share, written, read back, returned. */
+static int native_selftest(sotos_env_t *env)
+{
+    uint64_t slot[1];
+    volatile uint64_t *p = (volatile uint64_t *)NATIVE_SELFTEST_VA;
+
+    if (sot_map_new(&env->native, NATIVE_SELFTEST_VA, 1, SOT_R | SOT_W, slot) != 0)
+        return -1;
+    p[0] = 0x5e1f7e57;
+    int ok = p[0] == 0x5e1f7e57 && p[1] == 0;
+    sot_unmap_free(&env->native, NATIVE_SELFTEST_VA, 1, slot);
+    return ok ? 0 : -1;
+}
+
 int sotos_bootstrap(sotos_env_t *env)
 {
     env->boot_info = platsupport_get_bootinfo();
@@ -74,6 +94,18 @@ int sotos_bootstrap(sotos_env_t *env)
     if (err) {
         printf("[root] vspace bootstrap failed (err=%d)\n", err);
         return -1;
+    }
+
+    {   /* libsot: slots [empty.end + 1, CNode size - 1), the pool capability in slot empty.end */
+        uint64_t first = env->boot_info->empty.end;
+        uint64_t last = ((uint64_t)1 << env->boot_info->initThreadCNodeSizeBits) - 1;
+
+        sot_slots_init(&env->native.slots, first + 1, last, native_freelist, 256);
+        sot_vareserve_init(&env->native.va, native_va, 64);
+        env->native.ut = first;
+        printf("[root] libsot share: %lu slots, untyped in slot %lu · selftest %s\n",
+               (unsigned long)(last - first - 1), (unsigned long)first,
+               native_selftest(env) == 0 ? "OK" : "FAILED");
     }
 
     printf("[root] bootstrap OK · root task environment ready\n");

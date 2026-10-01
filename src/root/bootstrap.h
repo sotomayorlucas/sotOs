@@ -17,6 +17,7 @@
 #include <allocman/allocman.h>
 #include <sotutils/process.h>
 #include <vspace/vspace.h>
+#include <sot/mem.h>
 
 typedef struct sotos_env {
     simple_t              simple;
@@ -25,6 +26,7 @@ typedef struct sotos_env {
     sot_BootInfo        *boot_info;
     vspace_t              vspace;
     sotutils_alloc_data_t vspace_data;
+    sot_mem_t             native;   /* libsot's share of the CNode and the pool (see sotk_root.c) */
 } sotos_env_t;
 
 /* Initialize the root task environment from bootinfo. */
