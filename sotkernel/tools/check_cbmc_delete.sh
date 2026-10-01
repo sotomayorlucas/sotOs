@@ -9,6 +9,6 @@ CBMC="${CBMC:-$HOME/.local/opt/cbmc/usr/bin/cbmc}"
 run() { timeout 900 "$CBMC" cbmc_delete.c kern.c arena.c -DARENA_MAX=2 -DMEM_PAGES=2 -DMAX_CAPS=4 -DMAX_SLEEP=1 -DMAX_RUNQ=1 -DMAX_MBOX=1 -DMAX_CPU=2 "$@" \
     --object-bits 12 --unwind 6 --unwinding-assertions --bounds-check --pointer-check --signed-overflow-check --unsigned-overflow-check --sat-solver cadical 2>&1; }
 fail=0
-run | grep -q "VERIFICATION SUCCESSFUL" && echo "OK   · k_delete: the chain is reparented for every victim" || { echo "FAIL · k_delete does not verify"; fail=1; }
-run -DMUT_DELETE_ORPHANS | grep -q "VERIFICATION FAILED" && echo "OK   · MUT_DELETE_ORPHANS rejected" || { echo "FAIL · MUT_DELETE_ORPHANS was NOT rejected"; fail=1; }
+out=$(run); echo "$out" | grep -q "VERIFICATION SUCCESSFUL" && echo "OK   · k_delete: the chain is reparented for every victim" || { echo "FAIL · k_delete does not verify"; fail=1; }
+out=$(run -DMUT_DELETE_ORPHANS); echo "$out" | grep -q "VERIFICATION FAILED" && echo "OK   · MUT_DELETE_ORPHANS rejected" || { echo "FAIL · MUT_DELETE_ORPHANS was NOT rejected"; fail=1; }
 exit $fail
