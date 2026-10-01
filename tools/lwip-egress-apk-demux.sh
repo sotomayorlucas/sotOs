@@ -32,7 +32,7 @@ curl -sS -o /dev/null -w "[harness] local server self-check http=%{http_code}\n"
     "http://127.0.0.1:$HTTP_PORT/alpine/v3.20/main/x86_64/APKINDEX.tar.gz" || echo "[harness] self-check FAILED"
 
 echo "[harness] booting guest ..."
-timeout 360 qemu-system-x86_64 -m 4096 -display none -serial stdio -enable-kvm -cpu host \
+timeout 360 qemu-system-x86_64 -m 4096 -display none -serial stdio -fw_cfg name=opt/sotos/egress,string=on -enable-kvm -cpu host \
     -kernel build/images/kernel-x86_64-pc99 \
     -initrd build/images/sotOs-root-image-x86_64-pc99 \
     -drive file=build/images/sotfs.img,format=raw,if=none,id=sd0 \
