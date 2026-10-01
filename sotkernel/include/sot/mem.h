@@ -49,10 +49,11 @@ sot_frame_drop(sot_mem_t *m, uint64_t slot)
 	(void)sot_slots_free(&m->slots, slot);
 }
 
-/* `pages` fresh pages at `va` in our own space, all or nothing: on any failure everything made so far is unmapped,
- * deleted and its slots and the address range are given back. `slots_out` (pages entries) receives the frame slots. */
+/* `pages` fresh pages at `va` in the space `vs` (a VSpace slot, or SOT_CNODE_SELF for our own), all or nothing: on any failure
+ * everything made so far is unmapped, deleted and its slots and the address range are given back. The address range is
+ * tracked in m->va, so one sot_mem_t describes ONE address space: keep one per target space. `slots_out` receives the frame slots. */
 static inline int
-sot_map_new(sot_mem_t *m, uint64_t va, uint64_t pages, uint64_t rights, uint64_t *slots_out)
+sot_map_new_in(sot_mem_t *m, uint64_t vs, uint64_t va, uint64_t pages, uint64_t rights, uint64_t *slots_out)
 {
 	uint64_t i;
 
@@ -61,7 +62,7 @@ sot_map_new(sot_mem_t *m, uint64_t va, uint64_t pages, uint64_t rights, uint64_t
 	for (i = 0; i < pages; i++) {
 		if (sot_frame_new(m, &slots_out[i]) != 0)
 			goto undo;
-		if (SOT_OBJ_FN(SOT_OBJ_MAP, slots_out[i], va + i * SOT_VA_PAGE, rights, SOT_CNODE_SELF) < 0) {
+		if (SOT_OBJ_FN(SOT_OBJ_MAP, slots_out[i], va + i * SOT_VA_PAGE, rights, vs) < 0) {
 			sot_frame_drop(m, slots_out[i]);
 			goto undo;
 		}
@@ -69,22 +70,34 @@ sot_map_new(sot_mem_t *m, uint64_t va, uint64_t pages, uint64_t rights, uint64_t
 	return 0;
 undo:
 	while (i-- > 0) {
-		(void)SOT_OBJ_FN(SOT_OBJ_UNMAP, va + i * SOT_VA_PAGE, SOT_CNODE_SELF, 0, 0);
+		(void)SOT_OBJ_FN(SOT_OBJ_UNMAP, va + i * SOT_VA_PAGE, vs, 0, 0);
 		sot_frame_drop(m, slots_out[i]);
 	}
 	(void)sot_vareserve_free(&m->va, va);
 	return -1;
 }
 
-/* Undo a successful sot_map_new. */
+static inline int
+sot_map_new(sot_mem_t *m, uint64_t va, uint64_t pages, uint64_t rights, uint64_t *slots_out)
+{
+	return sot_map_new_in(m, SOT_CNODE_SELF, va, pages, rights, slots_out);
+}
+
+/* Undo a successful sot_map_new_in. */
 static inline void
-sot_unmap_free(sot_mem_t *m, uint64_t va, uint64_t pages, const uint64_t *slots)
+sot_unmap_free_in(sot_mem_t *m, uint64_t vs, uint64_t va, uint64_t pages, const uint64_t *slots)
 {
 	for (uint64_t i = 0; i < pages; i++) {
-		(void)SOT_OBJ_FN(SOT_OBJ_UNMAP, va + i * SOT_VA_PAGE, SOT_CNODE_SELF, 0, 0);
+		(void)SOT_OBJ_FN(SOT_OBJ_UNMAP, va + i * SOT_VA_PAGE, vs, 0, 0);
 		sot_frame_drop(m, slots[i]);
 	}
 	(void)sot_vareserve_free(&m->va, va);
+}
+
+static inline void
+sot_unmap_free(sot_mem_t *m, uint64_t va, uint64_t pages, const uint64_t *slots)
+{
+	sot_unmap_free_in(m, SOT_CNODE_SELF, va, pages, slots);
 }
 
 #endif
