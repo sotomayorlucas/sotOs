@@ -5,7 +5,6 @@
 #include <string.h>
 #include <sot/proc.h>
 #include <sotapi/sotapi.h>
-#include <sotutils/process.h>    /* sotutils_process_t.pd */
 #include <procd/shm.h>            /* PROCD_SHM_BYTES */
 
 #define PROCD_SHM_PAGES   (PROCD_SHM_BYTES / 4096u)   /* 256 */
@@ -28,8 +27,8 @@ static uint64_t g_shm_orch_caps[PROCD_SHM_PAGES];
 static sot_va_range_t g_procd_va[4], g_orch_va[4];
 
 int root_map_procd_shm(sotos_env_t *env,
-                       sotutils_process_t *procd,
-                       sotutils_process_t *orch,
+                       sotos_proc_t *procd,
+                       sotos_proc_t *orch,
                        uintptr_t *out_procd_rw,
                        uintptr_t *out_orch_ro)
 {
@@ -40,8 +39,8 @@ int root_map_procd_shm(sotos_env_t *env,
     sot_proc_t procd_p, orch_p;
     memset(&procd_p, 0, sizeof procd_p);
     memset(&orch_p, 0, sizeof orch_p);
-    procd_p.vspace = procd->pd.cptr;
-    orch_p.vspace  = orch->pd.cptr;
+    procd_p.vspace = procd->np->vspace;
+    orch_p.vspace  = orch->np->vspace;
     sot_vareserve_init(&procd_p.va, g_procd_va, 4);
     sot_vareserve_init(&orch_p.va, g_orch_va, 4);
 

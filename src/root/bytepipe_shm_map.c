@@ -9,7 +9,6 @@
 #include <string.h>
 #include <sot/proc.h>
 #include <sotapi/sotapi.h>
-#include <sotutils/process.h>
 #include <sotnet/bytepipe.h>
 
 /* Lifetime = system: the rings are never torn down. */
@@ -38,7 +37,7 @@ static int alloc_ring(sotos_env_t *env, uint64_t *frames, unsigned pages, const 
     return 0;
 }
 
-static int map_ring(sotos_env_t *env, sotutils_process_t *proc,
+static int map_ring(sotos_env_t *env, sotos_proc_t *proc,
                     const uint64_t *frames, uintptr_t base, uint64_t rights,
                     unsigned pages, const char *tag)
 {
@@ -50,7 +49,7 @@ static int map_ring(sotos_env_t *env, sotutils_process_t *proc,
         return -5;
     }
     memset(&p, 0, sizeof p);
-    p.vspace = proc->pd.cptr;
+    p.vspace = proc->np->vspace;
     sot_vareserve_init(&p.va, va, 4);
     if (sot_proc_map_frames(&env->native, &p, base, frames, pages, rights, g_derived[g_nderived]) != 0) {
         printf("[root] bytepipe %s · map @0x%lx failed\n", tag, (unsigned long)base);
@@ -61,8 +60,8 @@ static int map_ring(sotos_env_t *env, sotutils_process_t *proc,
 }
 
 int root_map_bytepipe_shm(sotos_env_t *env,
-                          sotutils_process_t *orch,
-                          sotutils_process_t *responder)
+                          sotos_proc_t *orch,
+                          sotos_proc_t *responder)
 {
     if (!env || !orch || !responder) return -1;
 
@@ -96,8 +95,8 @@ int root_map_bytepipe_shm(sotos_env_t *env,
  *   in_c2p (orch -> synth): RW originals -> orch, RO copies -> responder.
  *   in_p2c (synth -> orch): RW originals -> responder, RO copies -> orch. */
 int root_map_bytepipe_shm2(sotos_env_t *env,
-                           sotutils_process_t *orch,
-                           sotutils_process_t *responder)
+                           sotos_proc_t *orch,
+                           sotos_proc_t *responder)
 {
     if (!env || !orch || !responder) return -1;
     if (alloc_ring(env, g_in_c2p_frames, BYTEPIPE_REGION_PAGES, "in_c2p") != 0) return -2;
@@ -122,8 +121,8 @@ int root_map_bytepipe_shm2(sotos_env_t *env,
  *   shell_in  (net-synth -> orch/busybox): RW originals -> responder, RO -> orch.
  *   shell_out (orch/busybox -> net-synth): RW originals -> orch,      RO -> responder. */
 int root_map_bytepipe_shm3(sotos_env_t *env,
-                           sotutils_process_t *orch,
-                           sotutils_process_t *responder)
+                           sotos_proc_t *orch,
+                           sotos_proc_t *responder)
 {
     if (!env || !orch || !responder) return -1;
     /* One pair PER CONCURRENT SESSION.  The rings carry untagged bytes, so a

@@ -19,13 +19,10 @@
 #include "bytepipe_shm_map.h"
 #include <stdio.h>
 #include <string.h>
+#include <stdbool.h>
 #include <sotos/string.h>
 #include <sotapi/sotapi.h>
 #include <sot/ipc.h>
-#include <simple/simple.h>
-#include <sotutils/process.h>
-#include <vka/vka.h>
-#include <vka/capops.h>
 #include <orch/proto.h>
 #include <orch/bootstrap_wire.h>
 #include <orch/wl_ctl.h>
@@ -95,15 +92,15 @@ int main(void)
      * Orch's 14-bit CNode consumes significant untyped budget; anomaly must
      * be configured first.  Anomaly is spawned after orch's EP is known so
      * the callback slot (argv[2]) can be minted before process resume. */
-    vka_object_t anomaly_event_ep_obj;
+    uint64_t anomaly_event_ep_obj;
     memset(&anomaly_event_ep_obj, 0, sizeof(anomaly_event_ep_obj));
-    sotutils_process_t anomaly_proc;
+    sotos_proc_t anomaly_proc;
     memset(&anomaly_proc, 0, sizeof(anomaly_proc));
     int anomaly_configured = 0;
     sot_cap_t anomaly_event_slot = 0;   /* event EP slot in anomaly's CSpace */
 
     {
-        int ev_err = vka_alloc_endpoint(&env.vka, &anomaly_event_ep_obj);
+        int ev_err = sotos_ep_new(&env, &anomaly_event_ep_obj);
         if (ev_err != 0) {
             printf("[root] anomaly event EP alloc failed (err=%d) · A3-Phase-B disabled\n",
                    ev_err);
@@ -116,14 +113,11 @@ int main(void)
             } else {
                 /* Mint UNBADGED event EP into anomaly's CSpace.
                  * Anomaly sot_Recvs on this slot. */
-                cspacepath_t ev_path;
-                vka_cspace_make_path(&env.vka, anomaly_event_ep_obj.cptr, &ev_path);
-                anomaly_event_slot = sotutils_mint_cap_to_process(
-                    &anomaly_proc, ev_path, sot_AllRights, 0 /* unbadged */);
+                anomaly_event_slot = sotos_give(&anomaly_proc, anomaly_event_ep_obj, 0);
                 if (anomaly_event_slot != 0) {
                     anomaly_configured = 1;
                     printf("[root] anomaly configured · event_ep=%lu anomaly_event_slot=%lu\n",
-                           (unsigned long)anomaly_event_ep_obj.cptr,
+                           (unsigned long)anomaly_event_ep_obj,
                            (unsigned long)anomaly_event_slot);
                 } else {
                     printf("[root] anomaly event EP mint failed · A3-Phase-B disabled\n");
@@ -134,15 +128,15 @@ int main(void)
 
     /* sotNet- Phase 3-A Path D · Phase 1: allocate synth event EP + configure
      * synth process BEFORE spawning orch (same rationale as anomaly above). */
-    vka_object_t synth_event_ep_obj;
+    uint64_t synth_event_ep_obj;
     memset(&synth_event_ep_obj, 0, sizeof(synth_event_ep_obj));
-    sotutils_process_t synth_proc;
+    sotos_proc_t synth_proc;
     memset(&synth_proc, 0, sizeof(synth_proc));
     int synth_configured = 0;
     sot_cap_t synth_event_slot = 0;   /* event EP slot in synth's CSpace */
 
     {
-        int ph_ev_err = vka_alloc_endpoint(&env.vka, &synth_event_ep_obj);
+        int ph_ev_err = sotos_ep_new(&env, &synth_event_ep_obj);
         if (ph_ev_err != 0) {
             printf("[root] synth event EP alloc failed (err=%d) · Phase 3-A disabled\n",
                    ph_ev_err);
@@ -155,14 +149,11 @@ int main(void)
             } else {
                 /* Copy UNBADGED event EP into synth's CSpace (slot 1 = initial EP).
                  * sotOs-net-synth sot_Recvs on this slot. */
-                cspacepath_t ph_ev_path;
-                vka_cspace_make_path(&env.vka, synth_event_ep_obj.cptr, &ph_ev_path);
-                synth_event_slot = sotutils_mint_cap_to_process(
-                    &synth_proc, ph_ev_path, sot_AllRights, 0 /* unbadged */);
+                synth_event_slot = sotos_give(&synth_proc, synth_event_ep_obj, 0);
                 if (synth_event_slot != 0) {
                     synth_configured = 1;
                     printf("[root] synth configured · event_ep=%lu synth_event_slot=%lu\n",
-                           (unsigned long)synth_event_ep_obj.cptr,
+                           (unsigned long)synth_event_ep_obj,
                            (unsigned long)synth_event_slot);
                 } else {
                     printf("[root] synth event EP mint failed · Phase 3-A disabled\n");
@@ -182,18 +173,18 @@ int main(void)
      * orch (Phase 2 below, once spawned) can sot_Poll it on each main
      * loop pass.  Allocating up-front keeps cap layout deterministic.
      */
-    vka_object_t procd_listen_ep_obj;
+    uint64_t procd_listen_ep_obj;
     memset(&procd_listen_ep_obj, 0, sizeof(procd_listen_ep_obj));
-    vka_object_t procd_event_ntf_obj;
+    uint64_t procd_event_ntf_obj;
     memset(&procd_event_ntf_obj, 0, sizeof(procd_event_ntf_obj));
-    sotutils_process_t procd_proc;
+    sotos_proc_t procd_proc;
     memset(&procd_proc, 0, sizeof(procd_proc));
     int procd_configured = 0;
     sot_cap_t procd_listen_slot = 0;
     sot_cap_t procd_ntf_slot_in_procd = 0;   /* set during Phase 1 */
 
     {
-        int pd_ev_err = vka_alloc_endpoint(&env.vka, &procd_listen_ep_obj);
+        int pd_ev_err = sotos_ep_new(&env, &procd_listen_ep_obj);
         if (pd_ev_err != 0) {
             printf("[root] procd listen EP alloc failed (err=%d) · procd disabled\n",
                    pd_ev_err);
@@ -204,14 +195,11 @@ int main(void)
                 printf("[root] procd configure_process_custom failed (err=%d)\n",
                        pd_sp_err);
             } else {
-                cspacepath_t pd_ev_path;
-                vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr, &pd_ev_path);
-                procd_listen_slot = sotutils_mint_cap_to_process(
-                    &procd_proc, pd_ev_path, sot_AllRights, 0 /* unbadged */);
+                procd_listen_slot = sotos_give(&procd_proc, procd_listen_ep_obj, 0);
                 if (procd_listen_slot != 0) {
                     procd_configured = 1;
                     printf("[root] procd configured · listen_ep=%lu procd_listen_slot=%lu\n",
-                           (unsigned long)procd_listen_ep_obj.cptr,
+                           (unsigned long)procd_listen_ep_obj,
                            (unsigned long)procd_listen_slot);
                 } else {
                     printf("[root] procd listen EP mint failed\n");
@@ -225,20 +213,15 @@ int main(void)
                  * orch_proc exists.  Failure here is non-fatal: procd
                  * still boots, just without the event channel. */
                 if (procd_configured) {
-                    int ntf_err = vka_alloc_notification(&env.vka, &procd_event_ntf_obj);
+                    int ntf_err = sotos_ntf_new(&env, &procd_event_ntf_obj);
                     if (ntf_err != 0) {
                         printf("[root] procd NTF alloc failed (err=%d) · event channel disabled\n",
                                ntf_err);
                     } else {
-                        cspacepath_t pd_ntf_path;
-                        vka_cspace_make_path(&env.vka, procd_event_ntf_obj.cptr,
-                                             &pd_ntf_path);
-                        procd_ntf_slot_in_procd = sotutils_mint_cap_to_process(
-                            &procd_proc, pd_ntf_path, sot_AllRights,
-                            BADGE_PROCD_EVENT);
+                        procd_ntf_slot_in_procd = sotos_give(&procd_proc, procd_event_ntf_obj, BADGE_PROCD_EVENT);
                         if (procd_ntf_slot_in_procd != 0) {
                             printf("[root] procd NTF minted · ntf=%lu procd_slot=%lu badge=0x%x\n",
-                                   (unsigned long)procd_event_ntf_obj.cptr,
+                                   (unsigned long)procd_event_ntf_obj,
                                    (unsigned long)procd_ntf_slot_in_procd,
                                    (unsigned)BADGE_PROCD_EVENT);
                         } else {
@@ -257,7 +240,7 @@ int main(void)
      * for the test's static SHM scratch buffer; doing this AFTER orch's
      * delegation eats untypeds reliably failed silently in PR 3 testing.
      */
-    sotutils_process_t procd_unit_proc;
+    sotos_proc_t procd_unit_proc;
     memset(&procd_unit_proc, 0, sizeof(procd_unit_proc));
     int procd_unit_configured = 0;
     {
@@ -277,7 +260,7 @@ int main(void)
      * Same rationale as procd-unit · configure_process_custom after
      * orch's untyped delegation has been failing silently in earlier
      * PRs, so we keep the "configure before delegate" pattern. */
-    sotutils_process_t wal_unit_proc;
+    sotos_proc_t wal_unit_proc;
     memset(&wal_unit_proc, 0, sizeof(wal_unit_proc));
     int wal_unit_configured = 0;
     {
@@ -296,7 +279,7 @@ int main(void)
      * unit fixtures so all tests print PASS/FAIL lines before orch's main
      * demo starts.  Same "configure before delegate" rationale as the
      * procd/wal unit fixtures above. */
-    sotutils_process_t sotnano_unit_proc;
+    sotos_proc_t sotnano_unit_proc;
     memset(&sotnano_unit_proc, 0, sizeof(sotnano_unit_proc));
     int sotnano_unit_configured = 0;
     {
@@ -320,15 +303,15 @@ int main(void)
      *
      * Spec: init-cron-scheduler-design §3.
      */
-    vka_object_t sotinit_listen_ep_obj;
+    uint64_t sotinit_listen_ep_obj;
     memset(&sotinit_listen_ep_obj, 0, sizeof(sotinit_listen_ep_obj));
-    sotutils_process_t sotinit_proc;
+    sotos_proc_t sotinit_proc;
     memset(&sotinit_proc, 0, sizeof(sotinit_proc));
     int sotinit_configured = 0;
     sot_cap_t sotinit_listen_slot = 0;
 
     {
-        int rc = vka_alloc_endpoint(&env.vka, &sotinit_listen_ep_obj);
+        int rc = sotos_ep_new(&env, &sotinit_listen_ep_obj);
         if (rc != 0) {
             printf("[root] sotinit listen EP alloc failed (err=%d) · sotinit disabled\n", rc);
         } else {
@@ -337,14 +320,11 @@ int main(void)
             if (cfg_rc != 0) {
                 printf("[root] sotinit configure_process_custom failed (err=%d)\n", cfg_rc);
             } else {
-                cspacepath_t path;
-                vka_cspace_make_path(&env.vka, sotinit_listen_ep_obj.cptr, &path);
-                sotinit_listen_slot = sotutils_mint_cap_to_process(
-                    &sotinit_proc, path, sot_AllRights, 0 /* unbadged */);
+                sotinit_listen_slot = sotos_give(&sotinit_proc, sotinit_listen_ep_obj, 0);
                 if (sotinit_listen_slot != 0) {
                     sotinit_configured = 1;
                     printf("[root] sotinit configured · listen_ep=%lu slot=%lu\n",
-                           (unsigned long)sotinit_listen_ep_obj.cptr,
+                           (unsigned long)sotinit_listen_ep_obj,
                            (unsigned long)sotinit_listen_slot);
                 } else {
                     printf("[root] sotinit listen EP mint failed\n");
@@ -364,15 +344,15 @@ int main(void)
      *
      * Spec: init-cron-scheduler-design §4.
      */
-    vka_object_t sotcron_listen_ep_obj;
+    uint64_t sotcron_listen_ep_obj;
     memset(&sotcron_listen_ep_obj, 0, sizeof(sotcron_listen_ep_obj));
-    sotutils_process_t sotcron_proc;
+    sotos_proc_t sotcron_proc;
     memset(&sotcron_proc, 0, sizeof(sotcron_proc));
     int sotcron_configured = 0;
     sot_cap_t sotcron_listen_slot = 0;
 
     {
-        int rc = vka_alloc_endpoint(&env.vka, &sotcron_listen_ep_obj);
+        int rc = sotos_ep_new(&env, &sotcron_listen_ep_obj);
         if (rc != 0) {
             printf("[root] sotcron listen EP alloc failed (err=%d) · sotcron disabled\n", rc);
         } else {
@@ -381,14 +361,11 @@ int main(void)
             if (cfg_rc != 0) {
                 printf("[root] sotcron configure_process_custom failed (err=%d)\n", cfg_rc);
             } else {
-                cspacepath_t path;
-                vka_cspace_make_path(&env.vka, sotcron_listen_ep_obj.cptr, &path);
-                sotcron_listen_slot = sotutils_mint_cap_to_process(
-                    &sotcron_proc, path, sot_AllRights, 0 /* unbadged */);
+                sotcron_listen_slot = sotos_give(&sotcron_proc, sotcron_listen_ep_obj, 0);
                 if (sotcron_listen_slot != 0) {
                     sotcron_configured = 1;
                     printf("[root] sotcron configured · listen_ep=%lu slot=%lu\n",
-                           (unsigned long)sotcron_listen_ep_obj.cptr,
+                           (unsigned long)sotcron_listen_ep_obj,
                            (unsigned long)sotcron_listen_slot);
                 } else {
                     printf("[root] sotcron listen EP mint failed\n");
@@ -401,9 +378,9 @@ int main(void)
      * while root's allocman pool is fresh, matching the other Path-D siblings.
      * L12-beta will use the orch-visible listen EP slot to route the narrow
      * /run/user/1000/wayland-0 AF_UNIX special case. */
-    vka_object_t wayland_listen_ep_obj;
+    uint64_t wayland_listen_ep_obj;
     memset(&wayland_listen_ep_obj, 0, sizeof(wayland_listen_ep_obj));
-    sotutils_process_t wayland_proc;
+    sotos_proc_t wayland_proc;
     memset(&wayland_proc, 0, sizeof(wayland_proc));
     int wayland_configured = 0;
     /* §5f · untypeds delegated to the compositor · argv[2]=first slot, argv[3]=count */
@@ -412,7 +389,7 @@ int main(void)
     sot_cap_t wayland_listen_slot = 0;
 
     {
-        int rc = vka_alloc_endpoint(&env.vka, &wayland_listen_ep_obj);
+        int rc = sotos_ep_new(&env, &wayland_listen_ep_obj);
         if (rc != 0) {
             printf("[root] wayland listen EP alloc failed (err=%d) · wayland disabled\n", rc);
         } else {
@@ -426,14 +403,11 @@ int main(void)
             if (cfg_rc != 0) {
                 printf("[root] wayland configure_process_custom failed (err=%d)\n", cfg_rc);
             } else {
-                cspacepath_t path;
-                vka_cspace_make_path(&env.vka, wayland_listen_ep_obj.cptr, &path);
-                wayland_listen_slot = sotutils_mint_cap_to_process(
-                    &wayland_proc, path, sot_AllRights, 0 /* unbadged */);
+                wayland_listen_slot = sotos_give(&wayland_proc, wayland_listen_ep_obj, 0);
                 if (wayland_listen_slot != 0) {
                     wayland_configured = 1;
                     printf("[root] wayland configured · listen_ep=%lu slot=%lu\n",
-                           (unsigned long)wayland_listen_ep_obj.cptr,
+                           (unsigned long)wayland_listen_ep_obj,
                            (unsigned long)wayland_listen_slot);
                 } else {
                     printf("[root] wayland listen EP mint failed\n");
@@ -446,15 +420,15 @@ int main(void)
      * while root's allocman pool is fresh, matching the other Path-D siblings.
      * A later task will route flagged-hostile clients here (away from the honest
      * compositor) by using the orch-visible listen EP slot. */
-    vka_object_t canary_listen_ep_obj;
+    uint64_t canary_listen_ep_obj;
     memset(&canary_listen_ep_obj, 0, sizeof(canary_listen_ep_obj));
-    sotutils_process_t canary_proc;
+    sotos_proc_t canary_proc;
     memset(&canary_proc, 0, sizeof(canary_proc));
     int canary_configured = 0;
     sot_cap_t canary_listen_slot = 0;
 
     {
-        int rc = vka_alloc_endpoint(&env.vka, &canary_listen_ep_obj);
+        int rc = sotos_ep_new(&env, &canary_listen_ep_obj);
         if (rc != 0) {
             printf("[root] shadow listen EP alloc failed (err=%d) · shadow disabled\n", rc);
         } else {
@@ -463,14 +437,11 @@ int main(void)
             if (cfg_rc != 0) {
                 printf("[root] shadow configure_process_custom failed (err=%d)\n", cfg_rc);
             } else {
-                cspacepath_t path;
-                vka_cspace_make_path(&env.vka, canary_listen_ep_obj.cptr, &path);
-                canary_listen_slot = sotutils_mint_cap_to_process(
-                    &canary_proc, path, sot_AllRights, 0 /* unbadged */);
+                canary_listen_slot = sotos_give(&canary_proc, canary_listen_ep_obj, 0);
                 if (canary_listen_slot != 0) {
                     canary_configured = 1;
                     printf("[root] shadow configured · listen_ep=%lu slot=%lu\n",
-                           (unsigned long)canary_listen_ep_obj.cptr,
+                           (unsigned long)canary_listen_ep_obj,
                            (unsigned long)canary_listen_slot);
                 } else {
                     printf("[root] shadow listen EP mint failed\n");
@@ -481,7 +452,7 @@ int main(void)
 
     /* L3a-T3: spawn the lucas-orchestrator with a larger CNode (14 bits)
      * so delegated untyped caps can be copied into its CSpace. */
-    sotutils_process_t orch_proc;
+    sotos_proc_t orch_proc;
     sot_cap_t orch_ep = 0;
     int orch_rc = sotos_spawn_orch(&env, "sotOs-lucas-orch", "orch",
                                      &orch_proc, &orch_ep, 0xC0FFEE);
@@ -507,12 +478,9 @@ int main(void)
      * calls go through the copy. */
     sot_cap_t orch_ep_root = orch_ep;
     if (orch_ep != 0) {
-        cspacepath_t obr_src, obr_dst;
-        vka_cspace_make_path(&env.vka, orch_ep, &obr_src);
-        if (vka_cspace_alloc_path(&env.vka, &obr_dst) == 0 &&
-            vka_cnode_mint(&obr_dst, &obr_src, sot_AllRights,
-                           BADGE_PRINCIPAL_ROOT) == 0) {
-            orch_ep_root = obr_dst.capPtr;
+        uint64_t obr_slot;
+        if (sotos_cap_mint(&env, orch_ep, BADGE_PRINCIPAL_ROOT, &obr_slot) == 0) {
+            orch_ep_root = (sot_cap_t)obr_slot;
             printf("[root] orch EP badged for root's own calls · slot=%lu badge=0x%x\n",
                    (unsigned long)orch_ep_root, BADGE_PRINCIPAL_ROOT);
         } else {
@@ -630,21 +598,20 @@ int main(void)
             { 0x03FE, 0xFFFF, "hi",        &bs.io_port_hi_slot     },
         };
         for (unsigned u = 0; u < sizeof(io_caps)/sizeof(io_caps[0]); ++u) {
-            if (orch_proc.cspace_next_free >= (1u << orch_proc.cspace_size)) {
+            if (orch_proc.np->next_slot >= orch_proc.np->cs_slots) {
                 printf("[root] IOPort %s · orch CSpace full · not issued\n",
                        io_caps[u].what);
                 break;
             }
-            sot_cap_t slot = (sot_cap_t)orch_proc.cspace_next_free;
-            sot_err_t e = (sot_err_t)simple_get_IOPort_cap(
-                &env.simple, io_caps[u].first, io_caps[u].last,
-                orch_proc.cspace.cptr, slot, (sot_word_t)orch_proc.cspace_size);
-            if (e != sot_NoError) {
-                printf("[root] IOPort %s · Issue(0x%04X-0x%04X) into orch failed (err=%d)\n",
-                       io_caps[u].what, io_caps[u].first, io_caps[u].last, (int)e);
+            sot_cap_t slot = (sot_cap_t)orch_proc.np->next_slot;
+            struct sot_issue is = { SOT_ISSUE_IOPORT, sot_CapIOPortControl, orch_proc.np->cnode, slot,
+                                    io_caps[u].first, io_caps[u].last };
+            if (sot_obj(SOT_OBJ_ISSUE, (uint64_t)&is, 0, 0, 0) < 0) {
+                printf("[root] IOPort %s · Issue(0x%04X-0x%04X) into orch failed\n",
+                       io_caps[u].what, io_caps[u].first, io_caps[u].last);
                 continue;   /* slot untouched · next range reuses it */
             }
-            orch_proc.cspace_next_free++;
+            orch_proc.np->next_slot++;
             *io_caps[u].dst = (uint64_t)slot;
             printf("[root] IOPort %s · 0x%04X-0x%04X · orch slot=%lu\n",
                    io_caps[u].what, io_caps[u].first, io_caps[u].last,
@@ -653,7 +620,8 @@ int main(void)
     }
 
     if (orch_ep != 0) {
-        int ut_total = simple_get_untyped_count(&env.simple);
+        const sot_BootInfo *rbi = env.boot_info;
+        int ut_total = (int)(rbi->untyped.end - rbi->untyped.start);
         const size_t MIN_BITS = 18;   /* take untypeds >= 256 KiB so orch
                                           can carve several frames + TCBs */
         /* OBSD- · also delegate the device untyped covering TPM MMIO
@@ -692,12 +660,10 @@ int main(void)
          * still land in consecutive orch CSpace slots from cnode_slot_first. */
         for (int pass = 0; pass < 2 && taken < ORCH_MAX_DELEGATED_UNTYPEDS; ++pass) {
             for (int i = 0; i < ut_total && taken < ORCH_MAX_DELEGATED_UNTYPEDS; ++i) {
-                size_t   size_bits = 0;
-                uintptr_t paddr    = 0;
-                bool     is_device = false;
-                sot_cap_t ut = simple_get_nth_untyped(&env.simple, i,
-                                                        &size_bits, &paddr,
-                                                        &is_device);
+                size_t   size_bits = (size_t)rbi->untypedList[i].sizeBits;
+                uintptr_t paddr    = (uintptr_t)rbi->untypedList[i].paddr;
+                bool     is_device = rbi->untypedList[i].isDevice != 0;
+                sot_cap_t ut = (sot_cap_t)(rbi->untyped.start + (unsigned)i);
                 if (pass == 0) {
                     /* RAM untypeds (essential: orch's allocman + arena pool). */
                     if (is_device) continue;
@@ -717,9 +683,7 @@ int main(void)
                  * frames for loading orch's ELF etc.), the copy will fail with
                  * sot_RevokeFirst.  Skip such untypeds; only delegate clear ones
                  * that orch can actually retype from. */
-                sot_cap_t dst_slot = sotutils_copy_cap_to_process(&orch_proc,
-                                                                     &env.vka,
-                                                                     ut);
+                sot_cap_t dst_slot = sotos_give(&orch_proc, ut, SOT_KEEP_BADGE);
                 if (dst_slot == 0) {
                     /* already retyped (or CSpace full) — skip silently */
                     continue;
@@ -755,18 +719,11 @@ int main(void)
          * its sot_Recv and had nothing to compare it against, so an event from
          * orch and one from any other holder of that endpoint looked identical
          * to the process that decides tier promotions. §5e. */
-        cspacepath_t anomaly_ev_path;
-        vka_cspace_make_path(&env.vka, anomaly_event_ep_obj.cptr, &anomaly_ev_path);
-        sot_cap_t orch_event_slot = sotutils_mint_cap_to_process(
-            &orch_proc, anomaly_ev_path, sot_AllRights, BADGE_ORCH_ANOMALY_EVENT);
+        sot_cap_t orch_event_slot = sotos_give(&orch_proc, anomaly_event_ep_obj, BADGE_ORCH_ANOMALY_EVENT);
 
         /* (b) Mint orch's listen EP into anomaly's CSpace with badge 0xA005.
          * Anomaly sot_Calls this for ORCH_OP_PROMOTE_TIER callbacks. */
-        cspacepath_t orch_ep_path;
-        vka_cspace_make_path(&env.vka, orch_ep, &orch_ep_path);
-        sot_cap_t anomaly_callback_slot = sotutils_mint_cap_to_process(
-            &anomaly_proc, orch_ep_path, sot_AllRights,
-            BADGE_ANOMALY_ORCH_CALLBACK);
+        sot_cap_t anomaly_callback_slot = sotos_give(&anomaly_proc, orch_ep, BADGE_ANOMALY_ORCH_CALLBACK);
 
         /* (b') procd PR 10 · mint procd's listen EP into anomaly's CSpace
          * badged with BADGE_PRINCIPAL_ANOMALY (0xA009).  Anomaly
@@ -778,12 +735,7 @@ int main(void)
          * writes_silenced/is_isolated flag flip. */
         sot_cap_t anomaly_procd_ep_slot = 0;
         if (procd_configured) {
-            cspacepath_t procd_listen_path;
-            vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr,
-                                 &procd_listen_path);
-            anomaly_procd_ep_slot = sotutils_mint_cap_to_process(
-                &anomaly_proc, procd_listen_path, sot_AllRights,
-                BADGE_PRINCIPAL_ANOMALY);
+            anomaly_procd_ep_slot = sotos_give(&anomaly_proc, procd_listen_ep_obj, BADGE_PRINCIPAL_ANOMALY);
             if (anomaly_procd_ep_slot != 0) {
                 printf("[root] procd EP minted into anomaly (badged 0x%x) · slot=%lu\n",
                        (unsigned)BADGE_PRINCIPAL_ANOMALY,
@@ -879,19 +831,12 @@ int main(void)
     if (orch_ep != 0 && synth_configured) {
         /* (a) Copy event EP into orch's CSpace (unbadged). */
         /* MINT, not Copy · same reason as the anomaly event EP above. */
-        cspacepath_t synth_ev_path;
-        vka_cspace_make_path(&env.vka, synth_event_ep_obj.cptr, &synth_ev_path);
-        sot_cap_t orch_synth_slot = sotutils_mint_cap_to_process(
-            &orch_proc, synth_ev_path, sot_AllRights, BADGE_ORCH_SYNTH_EVENT);
+        sot_cap_t orch_synth_slot = sotos_give(&orch_proc, synth_event_ep_obj, BADGE_ORCH_SYNTH_EVENT);
 
         /* (b) Mint orch's listen EP into synth's CSpace with badge 0xA007.
          * Synth sot_Calls this for ORCH_OP_SYNTH_RESPONSE callbacks
          * (closes the  Phase 3-D synth→orch loop). */
-        cspacepath_t orch_ep_path_ph;
-        vka_cspace_make_path(&env.vka, orch_ep, &orch_ep_path_ph);
-        sot_cap_t synth_callback_slot = sotutils_mint_cap_to_process(
-            &synth_proc, orch_ep_path_ph, sot_AllRights,
-            BADGE_SYNTH_RESPONSE_TO_ORCH);
+        sot_cap_t synth_callback_slot = sotos_give(&synth_proc, orch_ep, BADGE_SYNTH_RESPONSE_TO_ORCH);
 
         if (orch_synth_slot != 0 && synth_callback_slot != 0) {
             bs.synth_event_ep_slot = (uint64_t)orch_synth_slot;
@@ -944,11 +889,7 @@ int main(void)
      * OP_SPAWN migration; until then orch operates in NTF-only mode and
      * just prints '[orch] procd signaled' when the NTF fires. */
     if (procd_configured && procd_ntf_slot_in_procd != 0 && orch_ep != 0) {
-        cspacepath_t pd_ntf_path_for_orch;
-        vka_cspace_make_path(&env.vka, procd_event_ntf_obj.cptr,
-                             &pd_ntf_path_for_orch);
-        sot_cap_t procd_ntf_slot_in_orch = sotutils_mint_cap_to_process(
-            &orch_proc, pd_ntf_path_for_orch, sot_AllRights, 0 /* unbadged */);
+        sot_cap_t procd_ntf_slot_in_orch = sotos_give(&orch_proc, procd_event_ntf_obj, 0);
         if (procd_ntf_slot_in_orch != 0) {
             bs.procd_event_ntf_slot = (uint64_t)procd_ntf_slot_in_orch;
             /* procd-authoritative-GC · hand orch the RO view of the
@@ -964,9 +905,6 @@ int main(void)
         /* procd PR 5 · CROSSING-OF-RUBICON · also mint the procd LISTEN
          * EP into orch's CSpace so orch_procd_spawn can sot_Call procd
          * with OP_SPAWN payloads. Badged as ORCH · see below. */
-        cspacepath_t pd_listen_path_for_orch;
-        vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr,
-                             &pd_listen_path_for_orch);
         /* §5e · ONE CAP, ONE BADGE, ONE PRINCIPAL.
          *
          * orch used to hold TWO caps to this endpoint: an unbadged one
@@ -988,9 +926,7 @@ int main(void)
          * fields point at that one cap: the normal procd ops never inspected the
          * badge (see the "No badge gate" note in handlers_lifecycle.c), so
          * carrying one costs them nothing. */
-        sot_cap_t procd_slot_in_orch = sotutils_mint_cap_to_process(
-            &orch_proc, pd_listen_path_for_orch, sot_AllRights,
-            BADGE_PRINCIPAL_ORCH);
+        sot_cap_t procd_slot_in_orch = sotos_give(&orch_proc, procd_listen_ep_obj, BADGE_PRINCIPAL_ORCH);
         if (procd_slot_in_orch != 0) {
             bs.procd_listen_ep_slot   = (uint64_t)procd_slot_in_orch;
             bs.procd_set_tier_ep_slot = (uint64_t)procd_slot_in_orch;
@@ -1011,11 +947,7 @@ int main(void)
      * pre-spawned · the bootstrap field stays 0 and sotShell's
      * cmd_systemctl prints "sotinit EP not available". */
     if (sotinit_configured && orch_ep != 0) {
-        cspacepath_t sotinit_path_for_orch;
-        vka_cspace_make_path(&env.vka, sotinit_listen_ep_obj.cptr,
-                             &sotinit_path_for_orch);
-        sot_cap_t sotinit_slot_in_orch = sotutils_mint_cap_to_process(
-            &orch_proc, sotinit_path_for_orch, sot_AllRights, 0 /* unbadged */);
+        sot_cap_t sotinit_slot_in_orch = sotos_give(&orch_proc, sotinit_listen_ep_obj, 0);
         if (sotinit_slot_in_orch != 0) {
             bs.sotinit_listen_ep_slot = (uint64_t)sotinit_slot_in_orch;
             printf("[root] sotinit listen EP minted into orch · orch_slot=%lu\n",
@@ -1036,11 +968,7 @@ int main(void)
      * to sotShell so sotcron's NBRecv drain can detect the empty-queue
      * vs message-arrived distinction via the badge register. */
     if (sotcron_configured && orch_ep != 0) {
-        cspacepath_t sotcron_path_for_orch;
-        vka_cspace_make_path(&env.vka, sotcron_listen_ep_obj.cptr,
-                             &sotcron_path_for_orch);
-        sot_cap_t sotcron_slot_in_orch = sotutils_mint_cap_to_process(
-            &orch_proc, sotcron_path_for_orch, sot_AllRights, 0 /* unbadged */);
+        sot_cap_t sotcron_slot_in_orch = sotos_give(&orch_proc, sotcron_listen_ep_obj, 0);
         if (sotcron_slot_in_orch != 0) {
             bs.sotcron_listen_ep_slot = (uint64_t)sotcron_slot_in_orch;
             printf("[root] sotcron listen EP minted into orch · orch_slot=%lu\n",
@@ -1055,11 +983,7 @@ int main(void)
      * route the narrow wayland-0 AF_UNIX connect path without another root
      * bootstrap change. */
     if (wayland_configured && orch_ep != 0) {
-        cspacepath_t wayland_path_for_orch;
-        vka_cspace_make_path(&env.vka, wayland_listen_ep_obj.cptr,
-                             &wayland_path_for_orch);
-        sot_cap_t wayland_slot_in_orch = sotutils_mint_cap_to_process(
-            &orch_proc, wayland_path_for_orch, sot_AllRights, 0 /* unbadged */);
+        sot_cap_t wayland_slot_in_orch = sotos_give(&orch_proc, wayland_listen_ep_obj, 0);
         if (wayland_slot_in_orch != 0) {
             bs.wayland_listen_ep_slot = (uint64_t)wayland_slot_in_orch;
             printf("[root] wayland listen EP minted into orch · orch_slot=%lu\n",
@@ -1075,10 +999,7 @@ int main(void)
          * messages that hand over frame capabilities and tear pools down. The
          * badge is what separates them, and root minting it is what makes it a
          * principal statement rather than orch labelling its own mail. */
-        cspacepath_t wayland_ctl_path;
-        vka_cspace_make_path(&env.vka, wayland_listen_ep_obj.cptr, &wayland_ctl_path);
-        sot_cap_t wayland_ctl_in_orch = sotutils_mint_cap_to_process(
-            &orch_proc, wayland_ctl_path, sot_AllRights, BADGE_WL_ORCH_CTL);
+        sot_cap_t wayland_ctl_in_orch = sotos_give(&orch_proc, wayland_listen_ep_obj, BADGE_WL_ORCH_CTL);
         bs.wayland_ctl_ep_slot = (uint64_t)wayland_ctl_in_orch;
         {   /* libsot's share in orch (proto.h): an untyped split off root's own share, at the first of the CNode's top ORCH_NATIVE_SLOTS */
             uint64_t nfirst = ((uint64_t)1 << 18) - ORCH_NATIVE_SLOTS;
@@ -1113,11 +1034,7 @@ int main(void)
      * task can route flagged-hostile clients to the shadow.  Mirrors the
      * compositor listen-EP-to-orch mint (L12-alpha) exactly. */
     if (canary_configured && orch_ep != 0) {
-        cspacepath_t canary_path_for_orch;
-        vka_cspace_make_path(&env.vka, canary_listen_ep_obj.cptr,
-                             &canary_path_for_orch);
-        sot_cap_t canary_slot_in_orch = sotutils_mint_cap_to_process(
-            &orch_proc, canary_path_for_orch, sot_AllRights, 0 /* unbadged */);
+        sot_cap_t canary_slot_in_orch = sotos_give(&orch_proc, canary_listen_ep_obj, 0);
         if (canary_slot_in_orch != 0) {
             bs.wayland_canary_ep_slot = (uint64_t)canary_slot_in_orch;
             printf("[root] wayland shadow EP minted to orch · slot=%lu\n",
@@ -1136,11 +1053,7 @@ int main(void)
      * PROCD_SEQLOCK_END_LOGGED macro degenerates to plain seqlock_end. */
     sot_cap_t procd_wal_ep_slot = 0;
     if (procd_configured && orch_ep != 0) {
-        cspacepath_t orch_ep_path_for_procd;
-        vka_cspace_make_path(&env.vka, orch_ep, &orch_ep_path_for_procd);
-        procd_wal_ep_slot = sotutils_mint_cap_to_process(
-            &procd_proc, orch_ep_path_for_procd, sot_AllRights,
-            BADGE_PRINCIPAL_PROCD);   /* §5e · was unbadged = indistinguishable from root */
+        procd_wal_ep_slot = sotos_give(&procd_proc, orch_ep, BADGE_PRINCIPAL_PROCD);   /* §5e · was unbadged = indistinguishable from root */
         if (procd_wal_ep_slot != 0) {
             printf("[root] procd WAL EP (orch listen) minted · procd_slot=%lu\n",
                    (unsigned long)procd_wal_ep_slot);
@@ -1172,7 +1085,7 @@ int main(void)
             printf("[root] procd spawn failed (rc=%d)\n", pd_run_rc);
         } else {
             printf("[root] procd spawned · pid=%lu ntf_slot=%lu wal_ep_slot=%lu\n",
-                   (unsigned long)procd_proc.thread.tcb.cptr,
+                   (unsigned long)procd_proc.np->tcb,
                    (unsigned long)procd_ntf_slot_in_procd,
                    (unsigned long)procd_wal_ep_slot);
         }
@@ -1244,10 +1157,7 @@ int main(void)
          * units FAILED + logging "procd EP unavailable". */
         sot_cap_t procd_ep_in_sotinit = 0;
         if (procd_configured) {
-            cspacepath_t pd_path;
-            vka_cspace_make_path(&env.vka, procd_listen_ep_obj.cptr, &pd_path);
-            procd_ep_in_sotinit = sotutils_mint_cap_to_process(
-                &sotinit_proc, pd_path, sot_AllRights, 0 /* unbadged */);
+            procd_ep_in_sotinit = sotos_give(&sotinit_proc, procd_listen_ep_obj, 0);
             if (procd_ep_in_sotinit != 0) {
                 printf("[root] procd EP minted into sotinit · slot=%lu\n",
                        (unsigned long)procd_ep_in_sotinit);
@@ -1265,11 +1175,7 @@ int main(void)
          * audit_emit falls back to printf-only (NO_EP marker). */
         sot_cap_t orch_audit_ep_in_sotinit = 0;
         if (orch_ep != 0) {
-            cspacepath_t orch_path;
-            vka_cspace_make_path(&env.vka, orch_ep, &orch_path);
-            orch_audit_ep_in_sotinit = sotutils_mint_cap_to_process(
-                &sotinit_proc, orch_path, sot_AllRights,
-                BADGE_PRINCIPAL_SOTINIT);   /* §5e · was unbadged = root */
+            orch_audit_ep_in_sotinit = sotos_give(&sotinit_proc, orch_ep, BADGE_PRINCIPAL_SOTINIT);   /* §5e · was unbadged = root */
             if (orch_audit_ep_in_sotinit != 0) {
                 printf("[root] orch audit EP minted into sotinit · slot=%lu\n",
                        (unsigned long)orch_audit_ep_in_sotinit);
@@ -1295,7 +1201,7 @@ int main(void)
         int rc = sotos_proc_launch(&env, &sotinit_proc, 4, sotinit_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] sotinit spawned · pid=%lu\n",
-                   (unsigned long)sotinit_proc.thread.tcb.cptr);
+                   (unsigned long)sotinit_proc.np->tcb);
         } else {
             printf("[root] sotinit spawn failed rc=%d\n", rc);
         }
@@ -1325,11 +1231,7 @@ int main(void)
          * sotinit -> procd above. */
         sot_cap_t sotinit_ep_in_sotcron = 0;
         if (sotinit_configured) {
-            cspacepath_t si_path;
-            vka_cspace_make_path(&env.vka, sotinit_listen_ep_obj.cptr,
-                                 &si_path);
-            sotinit_ep_in_sotcron = sotutils_mint_cap_to_process(
-                &sotcron_proc, si_path, sot_AllRights, 0 /* unbadged */);
+            sotinit_ep_in_sotcron = sotos_give(&sotcron_proc, sotinit_listen_ep_obj, 0);
             if (sotinit_ep_in_sotcron != 0) {
                 printf("[root] sotinit EP minted into sotcron · slot=%lu\n",
                        (unsigned long)sotinit_ep_in_sotcron);
@@ -1345,11 +1247,7 @@ int main(void)
          * orch_ep == 0. */
         sot_cap_t orch_audit_ep_in_sotcron = 0;
         if (orch_ep != 0) {
-            cspacepath_t orch_path_c;
-            vka_cspace_make_path(&env.vka, orch_ep, &orch_path_c);
-            orch_audit_ep_in_sotcron = sotutils_mint_cap_to_process(
-                &sotcron_proc, orch_path_c, sot_AllRights,
-                BADGE_PRINCIPAL_SOTCRON);   /* §5e · was unbadged = root */
+            orch_audit_ep_in_sotcron = sotos_give(&sotcron_proc, orch_ep, BADGE_PRINCIPAL_SOTCRON);   /* §5e · was unbadged = root */
             if (orch_audit_ep_in_sotcron != 0) {
                 printf("[root] orch audit EP minted into sotcron · slot=%lu\n",
                        (unsigned long)orch_audit_ep_in_sotcron);
@@ -1375,7 +1273,7 @@ int main(void)
         int rc = sotos_proc_launch(&env, &sotcron_proc, 4, sotcron_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] sotcron spawned · pid=%lu\n",
-                   (unsigned long)sotcron_proc.thread.tcb.cptr);
+                   (unsigned long)sotcron_proc.np->tcb);
         } else {
             printf("[root] sotcron spawn failed rc=%d\n", rc);
         }
@@ -1405,17 +1303,15 @@ int main(void)
      * 64 KiB is ~15 page tables -- plenty for a few mapping windows and nowhere
      * near a heap. The compositor faces hostile clients and should not have one. */
     if (wayland_configured) {
-        vka_object_t wl_ut;
+        uint64_t wl_ut;
         unsigned taken = 0;
         for (unsigned i = 0; i < WL_UT_COUNT; ++i) {
-            if (vka_alloc_untyped(&env.vka, WL_UT_BITS, &wl_ut) != 0) {
-                printf("[root] wayland untyped %u · alloc(%d bits) failed\n",
-                       i, WL_UT_BITS);
+            if (sot_slots_alloc(&env.native.slots, &wl_ut) != 0 ||
+                sot_obj(SOT_OBJ_UT_SPLIT, env.native.ut, (uint64_t)1 << (WL_UT_BITS - 12), wl_ut, 0) < 0) {
+                printf("[root] wayland untyped %u · split(%d bits) failed\n", i, WL_UT_BITS);
                 break;
             }
-            cspacepath_t up;
-            vka_cspace_make_path(&env.vka, wl_ut.cptr, &up);
-            sot_cap_t dst = sotutils_copy_path_to_process(&wayland_proc, up);
+            sot_cap_t dst = sotos_give(&wayland_proc, wl_ut, SOT_KEEP_BADGE);
             if (dst == 0) {
                 printf("[root] wayland untyped %u · copy to compositor failed\n", i);
                 break;
@@ -1450,7 +1346,7 @@ int main(void)
         int rc = sotos_proc_launch(&env, &wayland_proc, 4, wayland_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] wayland spawned · pid=%lu\n",
-                   (unsigned long)wayland_proc.thread.tcb.cptr);
+                   (unsigned long)wayland_proc.np->tcb);
         } else {
             printf("[root] wayland spawn failed rc=%d\n", rc);
         }
@@ -1468,7 +1364,7 @@ int main(void)
         int rc = sotos_proc_launch(&env, &canary_proc, 2, canary_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] shadow spawned · pid=%lu\n",
-                   (unsigned long)canary_proc.thread.tcb.cptr);
+                   (unsigned long)canary_proc.np->tcb);
         } else {
             printf("[root] shadow spawn failed rc=%d\n", rc);
         }
@@ -1493,32 +1389,21 @@ int main(void)
          * after draining RX).  orch blocks on this in the RX wait instead of
          * busy-polling → the vCPU idles → QEMU's iothread gets the host CPU → the
          * inbound DMAs land promptly (the egress-throughput fix). */
-        sot_cap_t irq_ctrl = simple_get_irq_ctrl(&env.simple);
-        vka_object_t vnet_ntf_obj;
-        cspacepath_t irqh_path;
-        if (irq_ctrl != 0 && vka_alloc_notification(&env.vka, &vnet_ntf_obj) == 0
-            && vka_cspace_alloc_path(&env.vka, &irqh_path) == 0) {
-            sot_err_t ire = sot_IRQControl_GetIOAPIC(
-                irq_ctrl, irqh_path.root, irqh_path.capPtr,
-                (sot_Uint8)irqh_path.capDepth,
-                0 /*ioapic*/, 11 /*pin=GSI*/, 1 /*level*/, 1 /*active-low*/,
-                11 /*user-irq index*/);
-            if (ire != sot_NoError) {
-                printf("[root] virtio-net GetIOAPIC(GSI 11) failed err=%d · busy-poll fallback\n",
-                       (int)ire);
+        sot_cap_t irq_ctrl = sot_CapIRQControl;
+        uint64_t vnet_ntf_obj;
+        uint64_t irqh_slot;
+        if (sotos_ntf_new(&env, &vnet_ntf_obj) == 0
+            && sot_slots_alloc(&env.native.slots, &irqh_slot) == 0) {
+            int ire = sot_irq_get(irq_ctrl, 11 /*GSI*/, 1 /*level*/, 0 /*active high, as the legacy call asked*/, irqh_slot);
+            if (ire != 0) {
+                printf("[root] virtio-net IRQ get (GSI 11) failed · busy-poll fallback\n");
             } else {
                 /* badged copy of the notification (badge=VIRTIO_NET_IRQ_BADGE) */
-                cspacepath_t base_ntf_path, badged_path;
-                vka_cspace_make_path(&env.vka, vnet_ntf_obj.cptr, &base_ntf_path);
-                if (vka_cspace_alloc_path(&env.vka, &badged_path) == 0
-                    && vka_cnode_mint(&badged_path, &base_ntf_path, sot_AllRights,
-                                      (sot_word_t)VIRTIO_NET_IRQ_BADGE) == 0) {
-                    (void)sot_IRQHandler_SetNotification(irqh_path.capPtr,
-                                                          badged_path.capPtr);
-                    sot_cap_t ntf_in_orch = sotutils_mint_cap_to_process(
-                        &orch_proc, base_ntf_path, sot_AllRights, 0 /*unbadged view*/);
-                    sot_cap_t irqh_in_orch = sotutils_copy_cap_to_process(
-                        &orch_proc, &env.vka, irqh_path.capPtr);
+                uint64_t badged_slot;
+                if (sotos_cap_mint(&env, vnet_ntf_obj, (sot_word_t)VIRTIO_NET_IRQ_BADGE, &badged_slot) == 0) {
+                    (void)sot_irq_set(irqh_slot, badged_slot);
+                    sot_cap_t ntf_in_orch = sotos_give(&orch_proc, vnet_ntf_obj, 0);
+                    sot_cap_t irqh_in_orch = sotos_give(&orch_proc, irqh_slot, SOT_KEEP_BADGE);
                     bs.virtio_net_irq_ntf_slot     = (uint64_t)ntf_in_orch;
                     bs.virtio_net_irq_handler_slot = (uint64_t)irqh_in_orch;
                     printf("[root] virtio-net IRQ wired (GSI 11) · ntf_orch=%lu irqh_orch=%lu\n",
@@ -1536,31 +1421,20 @@ int main(void)
      * busy-polls (the throughput bottleneck); with it orch blocks on the badged
      * Notification, the vCPU idles, QEMU's iothread runs, and inbound DMAs land. */
     if (orch_ep != 0) {
-        sot_cap_t irq_ctrl = simple_get_irq_ctrl(&env.simple);
-        vka_object_t lnet_ntf_obj;
-        cspacepath_t lirqh_path;
-        if (irq_ctrl != 0 && vka_alloc_notification(&env.vka, &lnet_ntf_obj) == 0
-            && vka_cspace_alloc_path(&env.vka, &lirqh_path) == 0) {
-            sot_err_t ire = sot_IRQControl_GetIOAPIC(
-                irq_ctrl, lirqh_path.root, lirqh_path.capPtr,
-                (sot_Uint8)lirqh_path.capDepth,
-                0 /*ioapic*/, 10 /*pin=GSI*/, 1 /*level*/, 1 /*active-low*/,
-                10 /*user-irq index*/);
-            if (ire != sot_NoError) {
-                printf("[root] lwIP-net GetIOAPIC(GSI 10) failed err=%d · busy-poll fallback\n",
-                       (int)ire);
+        sot_cap_t irq_ctrl = sot_CapIRQControl;
+        uint64_t lnet_ntf_obj;
+        uint64_t lirqh_slot;
+        if (sotos_ntf_new(&env, &lnet_ntf_obj) == 0
+            && sot_slots_alloc(&env.native.slots, &lirqh_slot) == 0) {
+            int ire = sot_irq_get(irq_ctrl, 10 /*GSI*/, 1 /*level*/, 0 /*active high, as the legacy call asked*/, lirqh_slot);
+            if (ire != 0) {
+                printf("[root] lwIP-net IRQ get (GSI 10) failed · busy-poll fallback\n");
             } else {
-                cspacepath_t lbase_ntf_path, lbadged_path;
-                vka_cspace_make_path(&env.vka, lnet_ntf_obj.cptr, &lbase_ntf_path);
-                if (vka_cspace_alloc_path(&env.vka, &lbadged_path) == 0
-                    && vka_cnode_mint(&lbadged_path, &lbase_ntf_path, sot_AllRights,
-                                      (sot_word_t)LWIP_NET_IRQ_BADGE) == 0) {
-                    (void)sot_IRQHandler_SetNotification(lirqh_path.capPtr,
-                                                          lbadged_path.capPtr);
-                    sot_cap_t ntf_in_orch = sotutils_mint_cap_to_process(
-                        &orch_proc, lbase_ntf_path, sot_AllRights, 0 /*unbadged view*/);
-                    sot_cap_t irqh_in_orch = sotutils_copy_cap_to_process(
-                        &orch_proc, &env.vka, lirqh_path.capPtr);
+                uint64_t lbadged_slot;
+                if (sotos_cap_mint(&env, lnet_ntf_obj, (sot_word_t)LWIP_NET_IRQ_BADGE, &lbadged_slot) == 0) {
+                    (void)sot_irq_set(lirqh_slot, lbadged_slot);
+                    sot_cap_t ntf_in_orch = sotos_give(&orch_proc, lnet_ntf_obj, 0);
+                    sot_cap_t irqh_in_orch = sotos_give(&orch_proc, lirqh_slot, SOT_KEEP_BADGE);
                     bs.lwip_net_irq_ntf_slot     = (uint64_t)ntf_in_orch;
                     bs.lwip_net_irq_handler_slot = (uint64_t)irqh_in_orch;
                     printf("[root] lwIP-net IRQ wired (GSI 10) · ntf_orch=%lu irqh_orch=%lu\n",
@@ -1573,24 +1447,16 @@ int main(void)
                      * lnet_ntf_obj makes orch's Wait wake on the RX IRQ OR this tick,
                      * so raw_poll/complete_tx runs regularly and the egress pump
                      * can't deadlock on a full TX ring. */
-                    cspacepath_t pirqh_path, pit_badged;
-                    if (vka_cspace_alloc_path(&env.vka, &pirqh_path) == 0) {
-                        sot_err_t pire = sot_IRQControl_GetIOAPIC(
-                            irq_ctrl, pirqh_path.root, pirqh_path.capPtr,
-                            (sot_Uint8)pirqh_path.capDepth,
-                            0 /*ioapic*/, 2 /*pin=GSI*/, 0 /*edge*/, 0 /*active-high*/,
-                            2 /*user-irq index*/);
-                        if (pire != sot_NoError) {
-                            printf("[root] PIT GetIOAPIC(GSI 2) failed err=%d · pump stays busy-poll\n",
-                                   (int)pire);
-                        } else if (vka_cspace_alloc_path(&env.vka, &pit_badged) == 0
-                                   && vka_cnode_mint(&pit_badged, &lbase_ntf_path, sot_AllRights,
-                                                     (sot_word_t)LWIP_PIT_IRQ_BADGE) == 0) {
-                            (void)sot_IRQHandler_SetNotification(pirqh_path.capPtr,
-                                                                  pit_badged.capPtr);
-                            (void)sot_IRQHandler_Ack(pirqh_path.capPtr);  /* arm the edge IRQ */
-                            sot_cap_t pith_in_orch = sotutils_copy_cap_to_process(
-                                &orch_proc, &env.vka, pirqh_path.capPtr);
+                    uint64_t pirqh_slot;
+                    if (sot_slots_alloc(&env.native.slots, &pirqh_slot) == 0) {
+                        int pire = sot_irq_get(irq_ctrl, 2 /*GSI*/, 0 /*edge*/, 1 /*the legacy call asked polarity 0*/, pirqh_slot);
+                        uint64_t pit_badged_slot;
+                        if (pire != 0) {
+                            printf("[root] PIT IRQ get (GSI 2) failed · pump stays busy-poll\n");
+                        } else if (sotos_cap_mint(&env, lnet_ntf_obj, (sot_word_t)LWIP_PIT_IRQ_BADGE, &pit_badged_slot) == 0) {
+                            (void)sot_irq_set(pirqh_slot, pit_badged_slot);
+                            (void)sot_irq_ack(pirqh_slot);  /* arm the edge IRQ */
+                            sot_cap_t pith_in_orch = sotos_give(&orch_proc, pirqh_slot, SOT_KEEP_BADGE);
                             bs.lwip_pit_irq_handler_slot = (uint64_t)pith_in_orch;
                             printf("[root] PIT tick IRQ wired (GSI 2) · pith_orch=%lu\n",
                                    (unsigned long)pith_in_orch);

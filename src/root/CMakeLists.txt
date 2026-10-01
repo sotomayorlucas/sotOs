@@ -67,11 +67,6 @@ target_link_libraries(sotOs-root
     muslc
     sotmuslcsys
     sotplatsupport
-    sotsimple
-    sotsimple-default
-    sotallocman
-    sotvka
-    sotutils
     sotdebug
     utils
     sotOs-lucas
