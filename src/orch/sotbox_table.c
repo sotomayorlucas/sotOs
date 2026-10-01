@@ -14,6 +14,7 @@
  * L3b-T2: sotbox_try_wakeup_waiter for blocking wait4.
  */
 
+#include <lucas/gm.h>
 #include <orch/sotbox.h>
 #include <orch/proto.h>
 #include <sotos/pidrand.h>   /* PIDUNI · synthetic_pid -> display_pid is this map */
@@ -426,7 +427,7 @@ void sotbox_drop_waiting_reply_cap(lucas_state_t *st) {
     vka_cspace_make_path(st->vka, st->waiting_reply_cap, &rp);
     sot_CNode_Delete(rp.root, rp.capPtr, rp.capDepth);
     sotos_cap_release(st, st->waiting_reply_cap, "drop_waiting_reply_cap");
-    vka_cspace_free(st->vka, st->waiting_reply_cap);
+    gm_slot_free(st, st->waiting_reply_cap);
     /* Un park que nombraba ESTA cap tiene que dejar de nombrarla, o su
      * lucas_park_clear la libera de nuevo · ver lucas_parks_forget_cap. */
     lucas_parks_forget_cap(st, st->waiting_reply_cap);

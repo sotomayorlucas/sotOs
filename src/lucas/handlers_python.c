@@ -17,6 +17,7 @@
  * L11- will replace these with real implementations.  Phase L11- needs
  * real futex for threading; epoll/eventfd for asyncio.
  */
+#include <lucas/gm.h>
 #include <lucas/clock.h>
 #include "state.h"
 #include <lucas/syscalls.h>
@@ -161,7 +162,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
              * cap; the orch fault loop honours LUCAS_WAIT4_DEFERRED to
              * suppress its own reply. */
             sot_cap_t cslot;
-            int err = vka_cspace_alloc(st->vka, &cslot);
+            int err = gm_slot_alloc(st, &cslot);
             if (err) {
                 printf("[futex] vka_cspace_alloc failed err=%d · -EAGAIN\n", err);
                 return -(int64_t)11;
@@ -171,7 +172,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
             err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
             if (err) {
                 printf("[futex] SaveCaller failed err=%d · -EAGAIN\n", err);
-                vka_cspace_free(st->vka, cslot);
+                gm_slot_free(st, cslot);
                 return -(int64_t)11;
             }
             /* modelo · pool[s]="alloc" /\ live[s]=TRUE */
@@ -213,7 +214,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 cspacepath_t dead;
                 vka_cspace_make_path(st->vka, cslot, &dead);
                 sot_CNode_Delete(dead.root, dead.capPtr, dead.capDepth);
-                vka_cspace_free(st->vka, cslot);
+                gm_slot_free(st, cslot);
                 return -(int64_t)11;
             }
             sotbox_set_state(st, SOTBOX_STATE_WAITING_FOR_FUTEX);

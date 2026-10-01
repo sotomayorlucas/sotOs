@@ -18,6 +18,7 @@
  *   LUCAS routes socket ops via badged IPC to net-stack.
  */
 
+#include <lucas/gm.h>
 #include <lucas/park.h>
 #include "handlers.h"
 #include <lucas/truth.h>   /* lucas_net_identity */
@@ -1180,10 +1181,10 @@ int64_t lucas_unix_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint
         return -(int64_t)11;   /* -EAGAIN */
     /* Empty + peer open · park (SaveCaller) until the peer writes/closes. */
     sot_cap_t cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11;
+    if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)11;
     cspacepath_t cp; vka_cspace_make_path(st->vka, cslot, &cp);
     if (sot_CNode_SaveCaller(cp.root, cp.capPtr, cp.capDepth) != 0) {
-        vka_cspace_free(st->vka, cslot); return -(int64_t)11;
+        gm_slot_free(st, cslot); return -(int64_t)11;
     }
     sotos_cap_alloc(st, cslot, "unix/park");
     SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, cslot, "unix/park publish");
@@ -1690,10 +1691,10 @@ int64_t lucas_sys_accept(lucas_state_t *st,
                                     (uintptr_t)addr_vaddr, (uintptr_t)addrlen_vaddr);
         if (ur != -(int64_t)11) return ur;   /* got a conn or hard error */
         sot_cap_t ucslot;
-        if (vka_cspace_alloc(st->vka, &ucslot) != 0) return -(int64_t)11;
+        if (gm_slot_alloc(st, &ucslot) != 0) return -(int64_t)11;
         cspacepath_t ucp; vka_cspace_make_path(st->vka, ucslot, &ucp);
         if (sot_CNode_SaveCaller(ucp.root, ucp.capPtr, ucp.capDepth) != 0) {
-            vka_cspace_free(st->vka, ucslot); return -(int64_t)11;
+            gm_slot_free(st, ucslot); return -(int64_t)11;
         }
         sotos_cap_alloc(st, ucslot, "accept/park");
         SOTOS_ASSERT_SHARED_FREE(st, st->waiting_reply_cap, ucslot, "accept/park publish");
@@ -1721,7 +1722,7 @@ int64_t lucas_sys_accept(lucas_state_t *st,
      * SaveCaller stashes the reply cap · lucas_accept_wake_waiter Sends to it
      * once a handshake reaches ESTABLISHED. */
     sot_cap_t cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) {
+    if (gm_slot_alloc(st, &cslot) != 0) {
         printf("[sotnet] pid=%d accept park · vka_cspace_alloc FAILED · -EAGAIN\n",
                st->synthetic_pid);
         return -(int64_t)11;  /* EAGAIN · best-effort fall back */
@@ -1730,7 +1731,7 @@ int64_t lucas_sys_accept(lucas_state_t *st,
     vka_cspace_make_path(st->vka, cslot, &cpath);
     int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
     if (err) {
-        vka_cspace_free(st->vka, cslot);
+        gm_slot_free(st, cslot);
         printf("[sotnet] pid=%d accept park · SaveCaller FAILED (err=%d) · -EAGAIN\n",
                st->synthetic_pid, err);
         return -(int64_t)11;
@@ -3612,7 +3613,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
      * pattern in src/orch/pipe.c (pipe_read parking) · the wake-up path
      * Sends to this cap once a synth response lands. */
     sot_cap_t cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) {
+    if (gm_slot_alloc(st, &cslot) != 0) {
         printf("[sotnet-] pid=%d recvfrom park · vka_cspace_alloc FAILED · -EAGAIN\n",
                st->synthetic_pid);
         return -(int64_t)11;  /* EAGAIN · best-effort fall back */
@@ -3621,7 +3622,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
     vka_cspace_make_path(st->vka, cslot, &cpath);
     int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
     if (err) {
-        vka_cspace_free(st->vka, cslot);
+        gm_slot_free(st, cslot);
         printf("[sotnet-] pid=%d recvfrom park · SaveCaller FAILED (err=%d) · -EAGAIN\n",
                st->synthetic_pid, err);
         return -(int64_t)11;

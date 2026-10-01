@@ -217,7 +217,7 @@ static void pipe_resume_sotbox(lucas_state_t *st, int64_t retval) {
      * thread entirely (see state.h pipe_reply_cap / pipe_parked_tcb). */
     lucas_park_resume(st->pipe_parked_tcb ? st->pipe_parked_tcb : st->client_tcb,
                       st->pipe_reply_cap, retval);
-    vka_cspace_free(st->vka, st->pipe_reply_cap);
+    gm_slot_free(st, st->pipe_reply_cap);
     st->pipe_reply_cap     = 0;
     st->pipe_parked_tcb    = 0;
     st->waiting_pipe       = NULL;
@@ -308,12 +308,12 @@ int64_t lucas_pipe_read(lucas_state_t *st, struct lucas_pipe *p,
 
     /* Block: park this sotBox until a writer puts data in. */
     sot_cap_t cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11; /* -ENOMEM */
+    if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)11; /* -ENOMEM */
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);
     int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
     if (err) {
-        vka_cspace_free(st->vka, cslot);
+        gm_slot_free(st, cslot);
         return -(int64_t)11;
     }
     st->pipe_reply_cap     = cslot;   /* dedicated · futex/wait4 won't clobber it */
@@ -381,12 +381,12 @@ int64_t lucas_pipe_write(lucas_state_t *st, struct lucas_pipe *p,
 
     /* Buffer full: park this sotBox. */
     sot_cap_t cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11;
+    if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)11;
     cspacepath_t cpath;
     vka_cspace_make_path(st->vka, cslot, &cpath);
     int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
     if (err) {
-        vka_cspace_free(st->vka, cslot);
+        gm_slot_free(st, cslot);
         return -(int64_t)11;
     }
     st->pipe_reply_cap     = cslot;   /* dedicated · futex/wait4 won't clobber it */

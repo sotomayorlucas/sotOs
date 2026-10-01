@@ -1,3 +1,4 @@
+#include <lucas/gm.h>
 #include <lucas/linuxabi_flag.h>
 #include "client_setup.h"
 #include "state.h"
@@ -74,7 +75,7 @@ int lucas_client_setup(lucas_state_t *st) {
 
     /* Allocate a fresh slot in orch's CSpace for the badged copy. */
     sot_cap_t badged_slot = 0;
-    err = vka_cspace_alloc(st->vka, &badged_slot);
+    err = gm_slot_alloc(st, &badged_slot);
     if (err || !badged_slot) {
         printf("[lucas] vka_cspace_alloc for badged EP slot failed (%d)\n", err);
         return err ? err : -1;
@@ -88,7 +89,7 @@ int lucas_client_setup(lucas_state_t *st) {
     if (err) {
         printf("[lucas] vka_cnode_mint (badge=%lu) failed (%d)\n",
                (unsigned long)badge, err);
-        vka_cspace_free(st->vka, badged_slot);
+        gm_slot_free(st, badged_slot);
         return err;
     }
 
@@ -148,21 +149,20 @@ int lucas_client_setup(lucas_state_t *st) {
      *                           rights, cacheable, objects, &num_objects);
      * The leaky wrapper passes a temporary 3-element objects array. */
     vka_object_t ipc_frame_obj;
-    err = vka_alloc_frame(st->vka, 12, &ipc_frame_obj);
+    err = gm_alloc_frame(st, &ipc_frame_obj);
     if (err) { printf("[lucas] IPC frame alloc failed (%d)\n", err); return err; }
     st->client_ipc_buffer_frame = ipc_frame_obj.cptr;
     st->client_ipc_buffer_obj = ipc_frame_obj;   /* P2a · capture for teardown (.ut cookie) */
 
     uintptr_t ipc_vaddr = 0x7ffff1000000UL;
-    err = sotutils_map_page_leaky(st->vka, st->client_vspace,
-                                    st->client_ipc_buffer_frame,
+    err = gm_map_raw(st, st->client_ipc_buffer_frame,
                                     (void *)ipc_vaddr,
                                     sot_ReadWrite, 1);
     if (err) { printf("[lucas] map IPC buffer failed (%d)\n", err); return err; }
 
     /* Allocate TCB. */
     vka_object_t tcb_obj;
-    err = vka_alloc_tcb(st->vka, &tcb_obj);
+    err = gm_alloc_tcb(st, &tcb_obj);
     if (err) { printf("[lucas] TCB alloc failed (%d)\n", err); return err; }
     st->client_tcb = tcb_obj.cptr;
     st->client_tcb_obj = tcb_obj;   /* P2a · capture for teardown (.ut cookie) */

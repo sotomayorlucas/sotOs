@@ -1,3 +1,4 @@
+#include <lucas/gm.h>
 #include <sot/ipc.h>
 /*
  * sotOs · registro de parks POR HILO.
@@ -63,7 +64,7 @@ void lucas_park_clear(lucas_state_t *st, int idx)
         vka_cspace_make_path(st->vka, st->parks[idx].reply_cap, &p);
         sot_CNode_Delete(p.root, p.capPtr, p.capDepth);
         sotos_cap_release(st, st->parks[idx].reply_cap, "park_clear");
-        vka_cspace_free(st->vka, st->parks[idx].reply_cap);
+        gm_slot_free(st, st->parks[idx].reply_cap);
     }
     /* OBSD- · junk on free · la entrada entera, no solo kind. */
     memset(&st->parks[idx], 0, sizeof(st->parks[idx]));

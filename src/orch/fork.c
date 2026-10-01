@@ -355,7 +355,7 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
         /* Cap-copy the parent's frame cap into a fresh cslot so we can
          * pass it to vspace_map_pages_at_vaddr. */
         sot_cap_t tmp_cptr;
-        if (vka_cspace_alloc(child->vka, &tmp_cptr) != 0) {
+        if (gm_slot_alloc(child, &tmp_cptr) != 0) {
             gm_unreserve(child, res);
             continue;
         }
@@ -363,7 +363,7 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
         vka_cspace_make_path(parent->vka, p_frame, &src_path);
         vka_cspace_make_path(child->vka, tmp_cptr, &dst_path);
         if (vka_cnode_copy(&dst_path, &src_path, sot_CanRead) != 0) {
-            vka_cspace_free(child->vka, tmp_cptr);
+            gm_slot_free(child, tmp_cptr);
             gm_unreserve(child, res);
             continue;
         }
@@ -375,7 +375,7 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
                                             (void *)p, 1, 12, res);
         if (err != 0) {
             vka_cnode_delete(&dst_path);
-            vka_cspace_free(child->vka, tmp_cptr);   /* tmp_cptr was alloc'd from child->vka */
+            gm_slot_free(child, tmp_cptr);   /* tmp_cptr was alloc'd from child->vka */
             gm_unreserve(child, res);
             continue;
         }
@@ -1233,7 +1233,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     cspacepath_t shared_ep_path;
     vka_cspace_make_path(child->vka, shared_ep, &shared_ep_path);
     sot_cap_t badged_slot = 0;
-    if (vka_cspace_alloc(child->vka, &badged_slot) || !badged_slot) {
+    if (gm_slot_alloc(child, &badged_slot) || !badged_slot) {
         printf("[vfork] badged EP cspace_alloc failed\n"); goto fail_child;
     }
     cspacepath_t badged_path;
@@ -1260,22 +1260,21 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     }
 
     vka_object_t ipc_frame_obj;
-    if (vka_alloc_frame(child->vka, 12, &ipc_frame_obj)) {
+    if (gm_alloc_frame(child, &ipc_frame_obj)) {
         printf("[vfork] IPC frame alloc failed\n"); goto fail_child;
     }
     child->client_ipc_buffer_frame = ipc_frame_obj.cptr;
     child->client_ipc_buffer_obj   = ipc_frame_obj;
 
     uintptr_t ipc_vaddr = VFORK_IPC_BASE + (uintptr_t)child->slot_index * 0x1000UL;
-    if (sotutils_map_page_leaky(child->vka, child->client_vspace,
-                                 child->client_ipc_buffer_frame,
+    if (gm_map_raw(child, child->client_ipc_buffer_frame,
                                  (void *)ipc_vaddr, sot_ReadWrite, 1)) {
         printf("[vfork] IPC buffer map @0x%lx failed\n", (unsigned long)ipc_vaddr);
         goto fail_child;
     }
 
     vka_object_t tcb_obj;
-    if (vka_alloc_tcb(child->vka, &tcb_obj)) {
+    if (gm_alloc_tcb(child, &tcb_obj)) {
         printf("[vfork] TCB alloc failed\n"); goto fail_child;
     }
     child->client_tcb     = tcb_obj.cptr;
@@ -1335,14 +1334,14 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
      * a half-running child racing the parent on the shared stack. */
     {
         sot_cap_t cslot;
-        if (vka_cspace_alloc(parent->vka, &cslot)) {
+        if (gm_slot_alloc(parent, &cslot)) {
             printf("[vfork] parent SaveCaller cspace_alloc failed\n"); goto fail_child;
         }
         cspacepath_t cpath;
         vka_cspace_make_path(parent->vka, cslot, &cpath);
         if (sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth)) {
             printf("[vfork] parent SaveCaller failed\n");
-            vka_cspace_free(parent->vka, cslot);
+            gm_slot_free(parent, cslot);
             goto fail_child;
         }
         sotos_cap_alloc(parent, cslot, "vfork/park");

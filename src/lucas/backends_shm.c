@@ -210,7 +210,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         shm_object_t *obj = &g_objects[slot];
         memset(obj, 0, sizeof(*obj));
 
-        int err = vka_alloc_frame(st->vka, sot_PageBits, &obj->frame_obj);
+        int err = gm_alloc_frame(st, &obj->frame_obj);
         if (err) {
             printf("[shm] vka_alloc_frame failed (err=%d) for '%s'\n", err, name);
             memset(obj, 0, sizeof(*obj));
@@ -223,7 +223,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         obj->local_map = gm_peek(st, obj->frame_obj.cptr);
         if (!obj->local_map) {
             printf("[shm] sotutils_dup_and_map failed for '%s'\n", name);
-            vka_free_object(st->vka, &obj->frame_obj);
+            gm_free_obj(st, &obj->frame_obj);
             memset(obj, 0, sizeof(*obj));
             return -12;                        /* -ENOMEM */
         }

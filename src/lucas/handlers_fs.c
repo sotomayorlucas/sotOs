@@ -1070,11 +1070,9 @@ static int64_t lucas_console_read_or_park(lucas_state_t *st, uint64_t buf_vaddr,
      * disciplina de propiedad (owns = 1), y la mezcla permanente/de-vka que el
      * campo compartido escondia deja de existir. */
     sot_cap_t cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)11 /*EAGAIN*/;
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    if (sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != sot_NoError) {
-        vka_cspace_free(st->vka, cslot);
+    if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)11 /*EAGAIN*/;
+    if (gm_save_caller(st, cslot) != 0) {
+        gm_slot_free(st, cslot);
         return -(int64_t)11;
     }
     sotos_cap_alloc(st, cslot, "console/park");
@@ -1109,11 +1107,9 @@ int64_t lucas_console_poll_park(lucas_state_t *st, uint64_t fds_vaddr,
 {
     /* un cslot por park · ver el comentario en lucas_console_read_or_park */
     sot_cap_t cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return 0; /* fall back to scan */
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    if (sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != sot_NoError) {
-        vka_cspace_free(st->vka, cslot);
+    if (gm_slot_alloc(st, &cslot) != 0) return 0; /* fall back to scan */
+    if (gm_save_caller(st, cslot) != 0) {
+        gm_slot_free(st, cslot);
         return 0;   /* fall back to immediate scan */
     }
     sotos_cap_alloc(st, cslot, "console/park");
@@ -1146,11 +1142,9 @@ int64_t lucas_console_select_park(lucas_state_t *st, uint32_t nfds,
 {
     /* un cslot por park · ver el comentario en lucas_console_read_or_park */
     sot_cap_t cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) return 0;
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    if (sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != sot_NoError) {
-        vka_cspace_free(st->vka, cslot);
+    if (gm_slot_alloc(st, &cslot) != 0) return 0;
+    if (gm_save_caller(st, cslot) != 0) {
+        gm_slot_free(st, cslot);
         return 0;
     }
     sotos_cap_alloc(st, cslot, "console/park");
@@ -2775,7 +2769,7 @@ int lucas_reliable_read(lucas_state_t *st, uintptr_t vaddr, void *buf, size_t n)
         }
         sot_CNode_Delete(dst.root, dst.capPtr, dst.capDepth);
     }
-    vka_cspace_free(st->vka, dst.capPtr);
+    gm_slot_free(st, dst.capPtr);
     return rc;
 }
 
@@ -2819,7 +2813,7 @@ void lucas_doom_sentinel_probe(const char *tag) {
                 }
                 sot_CNode_Delete(dst.root, dst.capPtr, dst.capDepth);
             }
-            vka_cspace_free(g_doom_st->vka, dst.capPtr);
+            gm_slot_free(g_doom_st, dst.capPtr);
         }
     }
     int hit_a = (rc_a==0 && memcmp(a, SENT, 8)==0);

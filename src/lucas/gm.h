@@ -11,7 +11,8 @@
 #include <sotutils/mapping.h>
 #include <sotutils/helpers.h>
 
-typedef reservation_t gm_res_t;				/* `.res == NULL` means "no reservation" (a failed gm_reserve) */
+typedef reservation_t gm_res_t;
+typedef vka_object_t   gm_obj_t;			/* .cptr is the capability's slot */				/* `.res == NULL` means "no reservation" (a failed gm_reserve) */
 
 /* The frame capability mapped at va in the guest, or sot_CapNull. */
 static inline sot_cap_t gm_frame(lucas_state_t *st, uintptr_t va)
@@ -63,6 +64,39 @@ static inline void gm_unpeek(lucas_state_t *st, void *local)
 static inline int gm_stack_write(lucas_state_t *st, void *buf, size_t len, uintptr_t *sp)
 {
     return sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs, st->vka, buf, len, sp);
+}
+
+/* A free slot of the guest's arena (where the capabilities orch makes for this sotbox live), and its return. */
+static inline int gm_slot_alloc(lucas_state_t *st, sot_cap_t *slot)
+{
+    return vka_cspace_alloc(st->vka, slot);
+}
+
+static inline void gm_slot_free(lucas_state_t *st, sot_cap_t slot)
+{
+    vka_cspace_free(st->vka, slot);
+}
+
+/* Park the reply capability of the call being served in `slot` (so it can be answered later, from another thread). 0 or an error. */
+static inline int gm_save_caller(lucas_state_t *st, sot_cap_t slot)
+{
+    cspacepath_t p;
+
+    vka_cspace_make_path(st->vka, slot, &p);
+    return sot_CNode_SaveCaller(p.root, p.capPtr, p.capDepth) == sot_NoError ? 0 : -1;
+}
+
+/* Kernel objects of the guest, from its arena. 0 or an error. */
+static inline int gm_alloc_frame(lucas_state_t *st, gm_obj_t *o) { return vka_alloc_frame(st->vka, sot_PageBits, o); }
+static inline int gm_alloc_tcb(lucas_state_t *st, gm_obj_t *o)   { return vka_alloc_tcb(st->vka, o); }
+static inline int gm_alloc_ep(lucas_state_t *st, gm_obj_t *o)    { return vka_alloc_endpoint(st->vka, o); }
+static inline int gm_alloc_ntf(lucas_state_t *st, gm_obj_t *o)   { return vka_alloc_notification(st->vka, o); }
+static inline void gm_free_obj(lucas_state_t *st, gm_obj_t *o)   { vka_free_object(st->vka, o); }
+
+/* Map a frame we own into the guest's address space, outside the page records (its IPC buffer, a TLS page...). 0 or an error. */
+static inline int gm_map_raw(lucas_state_t *st, sot_cap_t frame, void *va, sot_CapRights_t rights, int cacheable)
+{
+    return sotutils_map_page_leaky(st->vka, st->client_vspace, frame, va, rights, cacheable);
 }
 
 #endif

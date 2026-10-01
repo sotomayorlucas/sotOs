@@ -1343,7 +1343,7 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
 
     /* Slow path: no zombie but children still alive · SaveCaller + park. */
     sot_cap_t cslot;
-    int err = vka_cspace_alloc(st->vka, &cslot);
+    int err = gm_slot_alloc(st, &cslot);
     if (err) {
         printf("[lucas] wait4: vka_cspace_alloc failed (err=%d)\n", err);
         return -(int64_t)11;  /* -EAGAIN */
@@ -1353,7 +1353,7 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
     err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
     if (err) {
         printf("[lucas] wait4: SaveCaller failed (err=%d)\n", err);
-        vka_cspace_free(st->vka, cslot);
+        gm_slot_free(st, cslot);
         return -(int64_t)11;
     }
 
@@ -1705,7 +1705,7 @@ static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
      * console waiter's saved reply cap. */
     if (st->timer_reply_cslot == 0) {
         sot_cap_t cslot;
-        if (vka_cspace_alloc(st->vka, &cslot) != 0) return -(int64_t)LX_EAGAIN;
+        if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)LX_EAGAIN;
         st->timer_reply_cslot = cslot;
     }
     cspacepath_t cpath;

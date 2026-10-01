@@ -24,6 +24,7 @@
  * stay free of file-scope additions, so we expose entry points here.
  */
 
+#include <lucas/gm.h>
 #include <lucas/linuxabi_flag.h>
 #include "state.h"
 #include <lucas/syscalls.h>
@@ -214,7 +215,7 @@ static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc) {
 
     /* Free the cslot we minted for SaveCaller. */
     sotos_cap_release(st, cap, "futex_wake_slot/free");
-    vka_cspace_free(st->vka, cap);
+    gm_slot_free(st, cap);
 
     st->futex_waiters[i].in_use     = 0;
     st->futex_waiters[i].addr       = 0;
@@ -692,7 +693,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
 
     /* Allocate a fresh TCB. */
     vka_object_t tcb_obj;
-    int err = vka_alloc_tcb(st->vka, &tcb_obj);
+    int err = gm_alloc_tcb(st, &tcb_obj);
     if (err) {
         printf("[clone] vka_alloc_tcb failed err=%d · -ENOMEM\n", err);
         return -(int64_t)12;  /* -ENOMEM */
@@ -711,10 +712,10 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * docs/M2-pthread-verification.md §4·A as the prime suspect for
      * the pthread fixture's parent rax=-9 corruption. */
     vka_object_t ipc_frame_obj;
-    err = vka_alloc_frame(st->vka, 12, &ipc_frame_obj);
+    err = gm_alloc_frame(st, &ipc_frame_obj);
     if (err) {
         printf("[clone] IPC frame alloc failed err=%d · -ENOMEM\n", err);
-        vka_free_object(st->vka, &tcb_obj);
+        gm_free_obj(st, &tcb_obj);
         return -(int64_t)12;
     }
     sot_cap_t ipc_frame_cap = ipc_frame_obj.cptr;
@@ -733,20 +734,19 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     }
     if (slot_idx < 0) {
         printf("[clone] thread_list full · -EAGAIN\n");
-        vka_free_object(st->vka, &ipc_frame_obj);
-        vka_free_object(st->vka, &tcb_obj);
+        gm_free_obj(st, &ipc_frame_obj);
+        gm_free_obj(st, &tcb_obj);
         return -(int64_t)11;
     }
     uintptr_t ipc_vaddr =
         THREAD_IPC_BASE + (uintptr_t)slot_idx * THREAD_IPC_STRIDE;
-    err = sotutils_map_page_leaky(st->vka, st->client_vspace,
-                                    ipc_frame_cap, (void *)ipc_vaddr,
+    err = gm_map_raw(st, ipc_frame_cap, (void *)ipc_vaddr,
                                     sot_ReadWrite, 1);
     if (err) {
         printf("[clone] IPC buffer map at 0x%lx failed err=%d\n",
                (unsigned long)ipc_vaddr, err);
-        vka_free_object(st->vka, &ipc_frame_obj);
-        vka_free_object(st->vka, &tcb_obj);
+        gm_free_obj(st, &ipc_frame_obj);
+        gm_free_obj(st, &tcb_obj);
         return -(int64_t)5;  /* -EIO */
     }
 
@@ -768,8 +768,8 @@ int64_t lucas_thread_clone(lucas_state_t *st,
         /* Frame is leaky-mapped · we cannot cleanly unmap without a
          * reservation.  Free the frame cap regardless; the orphaned PTE
          * will be cleared at sotbox teardown. */
-        vka_free_object(st->vka, &ipc_frame_obj);
-        vka_free_object(st->vka, &tcb_obj);
+        gm_free_obj(st, &ipc_frame_obj);
+        gm_free_obj(st, &tcb_obj);
         return -(int64_t)5;  /* -EIO */
     }
 
@@ -800,8 +800,8 @@ int64_t lucas_thread_clone(lucas_state_t *st,
                                   sizeof(p_regs)/sizeof(sot_word_t), &p_regs);
     if (err) {
         printf("[clone] ReadRegisters(parent) failed err=%d\n", err);
-        vka_free_object(st->vka, &ipc_frame_obj);
-        vka_free_object(st->vka, &tcb_obj);
+        gm_free_obj(st, &ipc_frame_obj);
+        gm_free_obj(st, &tcb_obj);
         return -(int64_t)5;
     }
 
@@ -850,8 +850,8 @@ int64_t lucas_thread_clone(lucas_state_t *st,
                                    sizeof(p_regs)/sizeof(sot_word_t), &p_regs);
     if (err) {
         printf("[clone] WriteRegisters(new) failed err=%d\n", err);
-        vka_free_object(st->vka, &ipc_frame_obj);
-        vka_free_object(st->vka, &tcb_obj);
+        gm_free_obj(st, &ipc_frame_obj);
+        gm_free_obj(st, &tcb_obj);
         return -(int64_t)5;
     }
 
@@ -888,8 +888,8 @@ int64_t lucas_thread_clone(lucas_state_t *st,
         }
         if (ferr) {
             printf("[clone] REFUSING to resume the child uncontained\n");
-            vka_free_object(st->vka, &ipc_frame_obj);
-            vka_free_object(st->vka, &tcb_obj);
+            gm_free_obj(st, &ipc_frame_obj);
+            gm_free_obj(st, &tcb_obj);
             return -(int64_t)5;
         }
     }
@@ -898,8 +898,8 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     int rerr = sot_TCB_Resume(new_tcb);
     if (rerr) {
         printf("[clone] TCB_Resume failed err=%d\n", rerr);
-        vka_free_object(st->vka, &ipc_frame_obj);
-        vka_free_object(st->vka, &tcb_obj);
+        gm_free_obj(st, &ipc_frame_obj);
+        gm_free_obj(st, &tcb_obj);
         return -(int64_t)5;
     }
 

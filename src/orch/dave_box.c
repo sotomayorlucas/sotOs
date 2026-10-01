@@ -1,3 +1,4 @@
+#include <lucas/gm.h>
 #include <sot/ipc.h>
 /*
  * daVE · la caja de ABI NT dentro de orch · Hito 1a
@@ -2335,7 +2336,7 @@ static void dave_park_wake(dave_box_t *b, int i, uint32_t status)
     _m.label = 0;
     _m.len = 0;
     sot_msg_send(b->park[i].reply_cap, &_m);
-    vka_cspace_free(st->vka, b->park[i].reply_cap);
+    gm_slot_free(st, b->park[i].reply_cap);
     b->park[i].in_use = 0;
     b->park[i].reply_cap = 0;
     b->n_park_wakes++;
@@ -2459,14 +2460,14 @@ static int dave_park_record(dave_box_t *b, sot_cap_t tcb)
     if (i == n) { printf("[dave] sin sitio para parkear\n"); return -1; }
 
     sot_cap_t cslot;
-    if (vka_cspace_alloc(st->vka, &cslot) != 0) {
+    if (gm_slot_alloc(st, &cslot) != 0) {
         printf("[dave] park · no hay cslot\n"); return -1;
     }
     cspacepath_t cp;
     vka_cspace_make_path(st->vka, cslot, &cp);
     if (sot_CNode_SaveCaller(cp.root, cp.capPtr, cp.capDepth) != 0) {
         printf("[dave] park · SaveCaller fallo\n");
-        vka_cspace_free(st->vka, cslot);
+        gm_slot_free(st, cslot);
         return -1;
     }
     b->park[i].in_use = 1;
