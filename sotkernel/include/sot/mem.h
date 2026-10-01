@@ -117,4 +117,26 @@ sot_devframe_new(sot_mem_t *m, uint64_t devmem, uint64_t paddr, uint64_t *slot)
 	return 0;
 }
 
+/* One kernel object of `type` (SOT_T_*, `pages` pages) from the arena/untyped m->ut, into a fresh slot of our CNode. 0 and *slot, or -1. */
+static inline int
+sot_obj_new(sot_mem_t *m, uint64_t type, uint64_t pages, uint64_t *slot)
+{
+	struct sot_retype rt;
+	uint64_t s;
+
+	if (sot_slots_alloc(&m->slots, &s) != 0)
+		return -1;
+	rt.src = m->ut;
+	rt.type = type;
+	rt.pages = pages;
+	rt.dst_cnode = SOT_CNODE_SELF;
+	rt.dst_idx = s;
+	if (SOT_OBJ_FN(SOT_OBJ_RETYPE2, (uint64_t)&rt, 0, 0, 0) < 0) {
+		(void)sot_slots_free(&m->slots, s);
+		return -1;
+	}
+	*slot = s;
+	return 0;
+}
+
 #endif

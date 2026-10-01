@@ -22,6 +22,8 @@
 #include <stdlib.h>
 #include <sotapi/sotapi.h>
 #include <sotutils/process.h>
+#include <cpio/cpio.h>
+#include <sot/spawn.h>
 #include <sotutils/process_config.h>
 #include <sotutils/elf.h>   /* A1 · sotutils_elf_load from a byte buffer */
 #include <elf/elf.h>         /* A1 · elf_newFile */
@@ -37,6 +39,82 @@ extern vka_t       *orch_vka(void);
 extern simple_t    *orch_simple(void);
 extern vspace_t    *orch_parent_vspace_ptr(void);
 extern int          orch_env_init(void);
+#define SOTUTILS_CSPACE_BITS_NATIVE 12        /* the default child CNode: 4096 slots */
+#define NPROC_SCRATCH_VA 0x6e0000000000ULL    /* a free page of orch's space for staging */
+
+/* ---- native (non-Linux) children, started with libsot (sot/spawn.h) ----
+ * nproc_configure replaces process_config_* + sotutils_configure_process_custom + the ELF load; nproc_launch replaces
+ * sotutils_spawn_process_v.  The sotutils_process_t the callers keep is a BRIDGE for the mint/copy helpers that still use it. */
+extern sot_mem_t *orch_native(void);
+extern char _cpio_archive[];
+extern char _cpio_archive_end[];
+
+#define NPROC_MAX        32
+#define NPROC_MAX_PAGES  8192
+static sot_proc_t     g_nproc[NPROC_MAX];
+static sot_va_range_t g_nproc_va[NPROC_MAX][32];
+static unsigned       g_nnproc;
+static uint64_t       g_nproc_frames[NPROC_MAX_PAGES], g_nproc_fva[NPROC_MAX_PAGES];   /* configure-time scratch, shared */
+
+static sot_proc_t *nproc_of(const sotutils_process_t *child)
+{
+    for (unsigned i = 0; i < g_nnproc; i++)
+        if (g_nproc[i].vspace == child->pd.cptr)
+            return &g_nproc[i];
+    return NULL;
+}
+
+static int nproc_configure(sotutils_process_t *child, const char *binname, const void *elf_bytes, unsigned long elf_size)
+{
+    sot_mem_t *nm = orch_native();
+    const uint8_t *img = elf_bytes;
+    unsigned long len = elf_size;
+    uint64_t fault_ep;
+
+    memset(child, 0, sizeof *child);
+    if (!nm) { printf("[orch] spawn_native(%s): no libsot share\n", binname); return -1; }
+    if (g_nnproc >= NPROC_MAX) { printf("[orch] spawn_native(%s): native process table full\n", binname); return -1; }
+    if (!img) {                                    /* by name from orch's own CPIO */
+        img = (const uint8_t *)cpio_get_file(_cpio_archive, (unsigned long)(_cpio_archive_end - _cpio_archive), binname, &len);
+        if (!img) { printf("[orch] spawn_native(%s): not in the CPIO archive\n", binname); return -1; }
+    }
+    if (sot_obj_new(nm, SOT_T_ENDPOINT, 1, &fault_ep) != 0) {      /* a fault endpoint nobody listens on, as before */
+        printf("[orch] spawn_native(%s): fault endpoint alloc failed\n", binname);
+        return -1;
+    }
+    sot_proc_t *np = &g_nproc[g_nnproc];
+    struct sot_spawn_cfg cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.cs_slots = (uint64_t)1 << SOTUTILS_CSPACE_BITS_NATIVE;
+    cfg.stack_pages = 16;
+    cfg.prio = 20;                                 /* sot_MaxPrio on the kernel's 1..20 scale */
+    cfg.fault_src = fault_ep;
+    cfg.elf_flags = SOT_ELF_ALLOW_WX;
+    cfg.scratch_va = NPROC_SCRATCH_VA;
+    cfg.frames = g_nproc_frames;
+    cfg.fva = g_nproc_fva;
+    cfg.frames_cap = NPROC_MAX_PAGES;
+    if (sot_spawn_configure(nm, np, g_nproc_va[g_nnproc], 32, img, len, &cfg) != 0) {
+        printf("[orch] spawn_native(%s): sot_spawn_configure failed (image %lu bytes)\n", binname, len);
+        return -1;
+    }
+    g_nnproc++;
+    child->cspace.cptr = np->cnode;
+    child->cspace_size = SOTUTILS_CSPACE_BITS_NATIVE;
+    child->cspace_next_free = np->next_slot;
+    child->pd.cptr = np->vspace;
+    child->thread.tcb.cptr = np->tcb;
+    child->dest_tcb_cptr = SOT_CS_TCB;
+    return 0;
+}
+
+static int nproc_launch(sotutils_process_t *child, int argc, char **argv)
+{
+    sot_proc_t *np = nproc_of(child);
+    if (!np) return -1;
+    return sot_spawn_launch(orch_native(), np, NPROC_SCRATCH_VA, 20, argc, (const char *const *)argv, 0, NULL, 1 /* resume */);
+}
+
 /* From sotbox_table.c · the x86 IOPort cap delegated from root */
 /* §5a · the two single-port UART caps root issues FOR A CHILD · sotbox_table.c */
 extern sot_cap_t    orch_get_uart_data_cap(void);
@@ -81,89 +159,23 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
     (void)listen_ep;   /* badged — cannot be re-minted; we use a fresh EP */
 
     if (orch_env_init() != 0) return -1;
-    vka_t   *vka    = orch_vka();
-    simple_t *simp  = orch_simple();
-    vspace_t *vs    = orch_parent_vspace_ptr();
+    vka_t   *vka    = orch_vka();          /* the mint/copy helpers below still build their source paths with it */
+    sot_mem_t *nm   = orch_native();
 
-    /* Allocate a fresh unbadged EP from orch's VKA.  This EP is fully owned
-     * by orch so we can freely mint it into the child's CSpace. */
-    vka_object_t shell_ep_obj;
-    int err = vka_alloc_endpoint(vka, &shell_ep_obj);
-    if (err) {
-        printf("[orch] spawn_native(%s): vka_alloc_endpoint failed (err=%d)\n",
-               binname, err);
+    /* A fresh unbadged EP, fully owned by orch, so we can freely mint it into the child's CSpace. */
+    uint64_t shell_ep_slot = 0;
+    if (!nm || sot_obj_new(nm, SOT_T_ENDPOINT, 1, &shell_ep_slot)) {
+        printf("[orch] spawn_native(%s): endpoint alloc failed\n", binname);
         return -1;
     }
 
-    /* Configure the child process using orch's simple and VKA. */
-    sotutils_process_config_t config = process_config_default_simple(
-        simp, binname, sot_MaxPrio);
-    config = process_config_mcp(config, sot_MaxPrio);
-
+    /* The child: its objects, its image (from the supplied bytes, e.g. binstore/sotfs, or by name from the CPIO), IPC buffer, stack and
+     * CSpace slots 1..7 (sot_spawn_configure). */
     sotutils_process_t child;
-
-    if (elf_bytes != NULL) {
-        /* A1 · load the ELF from the supplied byte buffer (binstore/sotfs)
-         * instead of letting sotutils auto-load it from the CPIO by name.
-         * Disable the config's ELF auto-load so configure_process_custom only
-         * sets up CNode/fault-EP/vspace/IPC-buffer, then load the segments
-         * manually with the SAME elf_newFile + sotutils_elf_load the CPIO
-         * path uses (libsotutils process.c:548-551). */
-        config.is_elf = false;
-        err = sotutils_configure_process_custom(&child, vka, vs, config);
-        if (err) {
-            printf("[orch] spawn_native(%s): configure_process_custom failed (err=%d)\n",
-                   binname, err);
-            return -1;
-        }
-        elf_t elf;
-        int eerr = elf_newFile(elf_bytes, (size_t)elf_size, &elf);
-        if (eerr) {
-            printf("[orch] spawn_native(%s): elf_newFile failed (err=%d)\n", binname, eerr);
-            return -1;
-        }
-        void *entry = sotutils_elf_load(&child.vspace, vs, vka, vka, &elf);
-        if (entry == NULL) {
-            printf("[orch] spawn_native(%s): sotutils_elf_load failed\n", binname);
-            return -1;
-        }
-        child.entry_point = entry;
-
-        /* A1 · the is_elf auto-load path (process.c:567-590) ALSO records the
-         * sysinfo (vsyscall) pointer and the ELF program headers on the
-         * process struct.  sotutils_spawn_process_v consumes both
-         * (process.c:275-299) to write the phdrs onto the child stack and to
-         * build the auxv (AT_PHDR / AT_PHNUM / AT_SYSINFO).  With is_elf=false
-         * configure_process_custom leaves these zero/NULL, which yields a
-         * broken auxv and a C runtime that loads but never starts.  Mirror the
-         * auto-load bookkeeping here (public sotutils API · no lib change). */
-        child.sysinfo = sotutils_elf_get_vsyscall(&elf);
-        child.num_elf_phdrs = sotutils_elf_num_phdrs(&elf);
-        child.elf_phdrs = calloc(child.num_elf_phdrs, sizeof(Elf_Phdr));
-        if (child.elf_phdrs == NULL) {
-            printf("[orch] spawn_native(%s): elf_phdrs calloc failed\n", binname);
-            return -1;
-        }
-        sotutils_elf_read_phdrs(&elf, child.num_elf_phdrs, child.elf_phdrs);
-        /* Neutralise PT_PHDR so muslc does not relocate the phdr block (the
-         * exact fixup the auto-load path applies · process.c:578-590). */
-        for (int i = 0; i < child.num_elf_phdrs; i++) {
-            if (child.elf_phdrs[i].p_type == PT_PHDR) {
-                child.elf_phdrs[i].p_type = PT_NULL;
-            }
-        }
-
-        printf("[spawn-native] '%s' from bytes · %lu bytes · entry=%p\n",
-               binname, elf_size, entry);
-    } else {
-        /* Legacy path · ELF auto-loaded from the CPIO by image_name=binname. */
-        err = sotutils_configure_process_custom(&child, vka, vs, config);
-        if (err) {
-            printf("[orch] spawn_native(%s): configure_process_custom failed (err=%d)\n",
-                   binname, err);
-            return -1;
-        }
-    }
+    int err;
+    if (nproc_configure(&child, binname, elf_bytes, elf_size)) return -1;
+    if (elf_bytes != NULL)
+        printf("[spawn-native] '%s' from bytes · %lu bytes\n", binname, elf_size);
 
     /* Mint the fresh EP into child's CSpace BADGED with BADGE_SOTSHELL_OPERATOR.
      * orch's shell-window NBRecv loop relies on the badge to tell "real op
@@ -172,7 +184,7 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
      * both states to badge==0 and the loop busy-floods the stale label's handler
      * (e.g. a synth DNS_INSTALL storm) — the same bug the sotcron EP avoids. */
     cspacepath_t ep_path;
-    vka_cspace_make_path(vka, shell_ep_obj.cptr, &ep_path);
+    vka_cspace_make_path(vka, (sot_cap_t)shell_ep_slot, &ep_path);
     sot_cap_t child_slot = sotutils_mint_cap_to_process(
         &child, ep_path, sot_AllRights, BADGE_SOTSHELL_OPERATOR);
     if (child_slot == 0) {
@@ -329,24 +341,21 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
     argv[5] = lsr_slot_str;
     argv[6] = NULL;
 
-    err = sotutils_spawn_process_v(&child, vka, vs,
-                                     /* argc=6 · argv[5] is the 0x3FD cap added
-                                      * by §5a. This was 5 and the shell never
-                                      * saw it: its selftest reported SKIPPED,
-                                      * which is exactly what that probe is for. */
-                                     6, argv, 1 /* resume */);
+    /* argc=6 · argv[5] is the 0x3FD cap added by §5a. This was 5 and the shell never saw it: its selftest reported SKIPPED, which is
+     * exactly what that probe is for. */
+    err = nproc_launch(&child, 6, argv);
     if (err) {
-        printf("[orch] spawn_native(%s): spawn_process_v failed (err=%d)\n",
+        printf("[orch] spawn_native(%s): launch failed (err=%d)\n",
                binname, err);
         return -1;
     }
 
     printf("[orch] spawn_native(%s) OK · shell_ep=%lu child_slot=%lu extra_slot=%lu extra_slot_2=%lu\n",
-           binname, (unsigned long)shell_ep_obj.cptr,
+           binname, (unsigned long)(sot_cap_t)shell_ep_slot,
            (unsigned long)child_slot, (unsigned long)extra_child_slot,
            (unsigned long)extra_child_slot_2);
 
-    if (out_shell_ep) *out_shell_ep = shell_ep_obj.cptr;
+    if (out_shell_ep) *out_shell_ep = (sot_cap_t)shell_ep_slot;
     return 0;
 }
 
@@ -369,9 +378,8 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
                      sot_cap_t *out_done_ep)
 {
     if (orch_env_init() != 0) return -1;
-    vka_t    *vka  = orch_vka();
-    simple_t *simp = orch_simple();
-    vspace_t *vs   = orch_parent_vspace_ptr();
+    vka_t    *vka  = orch_vka();         /* the mint/copy helpers below still build their source paths with it */
+    sot_mem_t *nm  = orch_native();
 
     /* badge == 0 → copy orch's badged (0xA003) STO EP as-is (micro_baseline ·
      *              only needs a replying endpoint for the invalid-op ping).
@@ -383,49 +391,9 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
         return -1;
     }
 
-    sotutils_process_config_t config = process_config_default_simple(
-        simp, binname, sot_MaxPrio);
-    config = process_config_mcp(config, sot_MaxPrio);
-
     sotutils_process_t child;
     int err;
-
-    if (elf_bytes != NULL) {
-        config.is_elf = false;
-        err = sotutils_configure_process_custom(&child, vka, vs, config);
-        if (err) {
-            printf("[orch] spawn_bench(%s): configure_process_custom failed (err=%d)\n", binname, err);
-            return -1;
-        }
-        elf_t elf;
-        if (elf_newFile(elf_bytes, (size_t)elf_size, &elf)) {
-            printf("[orch] spawn_bench(%s): elf_newFile failed\n", binname);
-            return -1;
-        }
-        void *entry = sotutils_elf_load(&child.vspace, vs, vka, vka, &elf);
-        if (entry == NULL) {
-            printf("[orch] spawn_bench(%s): sotutils_elf_load failed\n", binname);
-            return -1;
-        }
-        child.entry_point = entry;
-        child.sysinfo = sotutils_elf_get_vsyscall(&elf);
-        child.num_elf_phdrs = sotutils_elf_num_phdrs(&elf);
-        child.elf_phdrs = calloc(child.num_elf_phdrs, sizeof(Elf_Phdr));
-        if (child.elf_phdrs == NULL) {
-            printf("[orch] spawn_bench(%s): elf_phdrs calloc failed\n", binname);
-            return -1;
-        }
-        sotutils_elf_read_phdrs(&elf, child.num_elf_phdrs, child.elf_phdrs);
-        for (int i = 0; i < child.num_elf_phdrs; i++)
-            if (child.elf_phdrs[i].p_type == PT_PHDR)
-                child.elf_phdrs[i].p_type = PT_NULL;
-    } else {
-        err = sotutils_configure_process_custom(&child, vka, vs, config);
-        if (err) {
-            printf("[orch] spawn_bench(%s): configure_process_custom failed (err=%d)\n", binname, err);
-            return -1;
-        }
-    }
+    if (nproc_configure(&child, binname, elf_bytes, elf_size)) return -1;
 
     /* Give the bench its argv[1] STO session cap.  badge==0 → copy orch's
      * badged 0xA003 EP (baseline ping); badge!=0 → mint a fresh per-bench
@@ -450,13 +418,13 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
      * The bench sot_Sends on it after emitting its JSON; orch sot_Recvs on it
      * (in the SPAWN_BENCH handler) so the bench runs ALONE — orch and the shell
      * stay blocked until it finishes, giving clean (un-preempted) numbers. */
-    vka_object_t done_ep_obj;
-    if (vka_alloc_endpoint(vka, &done_ep_obj) != 0) {
-        printf("[orch] spawn_bench(%s): vka_alloc_endpoint(done) failed\n", binname);
+    uint64_t done_ep_slot = 0;
+    if (!nm || sot_obj_new(nm, SOT_T_ENDPOINT, 1, &done_ep_slot) != 0) {
+        printf("[orch] spawn_bench(%s): done endpoint alloc failed\n", binname);
         return -1;
     }
     cspacepath_t done_path;
-    vka_cspace_make_path(vka, done_ep_obj.cptr, &done_path);
+    vka_cspace_make_path(vka, (sot_cap_t)done_ep_slot, &done_path);
     sot_cap_t done_child_slot = sotutils_mint_cap_to_process(&child, done_path,
                                                               sot_AllRights, 0);
     if (done_child_slot == 0) {
@@ -473,15 +441,15 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
     argv[2] = done_str;
     argv[3] = NULL;
 
-    err = sotutils_spawn_process_v(&child, vka, vs, 3, argv, 1 /* resume */);
+    err = nproc_launch(&child, 3, argv);
     if (err) {
         printf("[orch] spawn_bench(%s): spawn_process_v failed (err=%d)\n", binname, err);
         return -1;
     }
 
-    if (out_done_ep) *out_done_ep = done_ep_obj.cptr;
+    if (out_done_ep) *out_done_ep = (sot_cap_t)done_ep_slot;
     printf("[orch] spawn_bench(%s) OK · sto_session_slot=%lu · badge=0x%lx · done_ep=%lu\n",
            binname, (unsigned long)sto_child_slot, (unsigned long)badge,
-           (unsigned long)done_ep_obj.cptr);
+           (unsigned long)done_ep_slot);
     return 0;
 }

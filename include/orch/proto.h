@@ -388,7 +388,7 @@ typedef struct orch_bootstrap_info {
 } orch_bootstrap_info_t;
 
 #define ORCH_NATIVE_SLOTS 32768u
-#define ORCH_NATIVE_PAGES 8192u
+#define ORCH_NATIVE_PAGES 24576u
 
 /* ---------------------------------------------------------------------------
  * BOOTSTRAP DOES NOT FIT IN ONE MESSAGE, and for a long time nothing said so.
