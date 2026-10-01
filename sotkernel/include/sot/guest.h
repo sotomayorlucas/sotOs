@@ -10,6 +10,7 @@
 #define SOT_GUEST_H
 
 #include <sot/space.h>
+#include <sot/elf.h>
 
 #ifndef SOT_FRAME_PTR
 #define SOT_FRAME_PTR(va) ((uint8_t *)(uintptr_t)(va))
@@ -157,6 +158,98 @@ sot_guest_unmap_pages(sot_guest_t *g, uint64_t va, uint64_t pages, uint64_t scra
 		if (sot_guest_unmap(g, va + i * 4096, scratch_va) != 0)
 			rc = -1;
 	return rc;
+}
+
+/* ---- copying bytes in and out of a guest ---- */
+
+/* Copy `len` bytes from orch's `buf` to the guest's `va` (all pages of the range must be mapped in the guest), through a window of orch's
+ * own space at `scratch_va` (one free page). 0, or -1 (some pages may already have been written). */
+static inline int
+sot_guest_write(sot_guest_t *g, uint64_t va, const void *buf, size_t len, uint64_t scratch_va)
+{
+	const uint8_t *src = buf;
+
+	while (len > 0) {
+		uint64_t page = va & ~4095ULL, off = va - page, n = 4096 - off, tmp;
+		struct sot_pg *pg = sot_space_find(&g->space, page);
+		uint8_t *dst;
+
+		if (n > len)
+			n = len;
+		if (!pg || sot_peek_frame(&g->mem, pg->frame, scratch_va, &tmp) != 0)
+			return -1;
+		dst = SOT_FRAME_PTR(scratch_va) + off;
+		for (uint64_t i = 0; i < n; i++)
+			dst[i] = src[i];
+		sot_unpeek_frame(&g->mem, scratch_va, tmp);
+		src += n;
+		va += n;
+		len -= n;
+	}
+	return 0;
+}
+
+/* The same, the other way: the guest's bytes into orch's `buf`. */
+static inline int
+sot_guest_read(sot_guest_t *g, uint64_t va, void *buf, size_t len, uint64_t scratch_va)
+{
+	uint8_t *dst = buf;
+
+	while (len > 0) {
+		uint64_t page = va & ~4095ULL, off = va - page, n = 4096 - off, tmp;
+		struct sot_pg *pg = sot_space_find(&g->space, page);
+		const uint8_t *src;
+
+		if (n > len)
+			n = len;
+		if (!pg || sot_peek_frame(&g->mem, pg->frame, scratch_va, &tmp) != 0)
+			return -1;
+		src = SOT_FRAME_PTR(scratch_va) + off;
+		for (uint64_t i = 0; i < n; i++)
+			dst[i] = src[i];
+		sot_unpeek_frame(&g->mem, scratch_va, tmp);
+		dst += n;
+		va += n;
+		len -= n;
+	}
+	return 0;
+}
+
+/* Load a parsed ELF into the guest: each segment's range is reserved with its rights, its pages are made (zeroed) and mapped with those
+ * rights, and the file bytes are copied in through the window at scratch_va.  All or nothing. */
+static inline int
+sot_guest_elf_load(sot_guest_t *g, const uint8_t *img, const struct sot_elf_plan *pl, uint64_t scratch_va)
+{
+	unsigned s, mapped = 0, reserved = 0;
+	uint64_t k = 0;
+
+	for (s = 0; s < pl->nseg; s++) {
+		if (sot_vareserve_at_r(&g->space.va, pl->seg[s].va, pl->seg[s].pages * 4096, pl->seg[s].rights) != 0)
+			goto undo;
+		reserved++;
+	}
+	for (s = 0; s < pl->nseg; s++) {
+		const struct sot_elf_seg *e = &pl->seg[s];
+
+		for (k = 0; k < e->pages; k++)
+			if (sot_guest_page(g, e->va + k * 4096, e->rights) != 0)
+				goto undo_pages;
+		mapped++;
+		if (e->filesz && sot_guest_write(g, e->dst, img + e->off, e->filesz, scratch_va) != 0)
+			goto undo_pages;
+	}
+	return 0;
+undo_pages:
+	/* segment `mapped` is partly mapped (pages 0..k-1); the segments before it are whole */
+	for (uint64_t j = 0; j < k; j++)
+		(void)sot_guest_unmap(g, pl->seg[mapped].va + j * 4096, 0);
+	while (mapped-- > 0)
+		for (uint64_t j = 0; j < pl->seg[mapped].pages; j++)
+			(void)sot_guest_unmap(g, pl->seg[mapped].va + j * 4096, 0);
+undo:
+	while (reserved-- > 0)
+		(void)sot_vareserve_free(&g->space.va, pl->seg[reserved].va);
+	return -1;
 }
 
 #endif

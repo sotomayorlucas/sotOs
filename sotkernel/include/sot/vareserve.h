@@ -8,7 +8,7 @@
 
 #define SOT_VA_PAGE 4096ULL
 
-typedef struct { uint64_t start, end; } sot_va_range_t;
+typedef struct { uint64_t start, end; uint32_t rights; } sot_va_range_t;	/* rights: what the reserver intends to map there (0 = unspecified) */
 
 typedef struct {
 	sot_va_range_t	*r;		/* sorted by start, disjoint */
@@ -25,7 +25,7 @@ sot_vareserve_init(sot_vareserve_t *v, sot_va_range_t *storage, size_t cap)
 
 /* Reserve [va, va + bytes). 0 on success; -1 if unaligned, empty, wrapping, overlapping or the table is full. */
 static inline int
-sot_vareserve_at(sot_vareserve_t *v, uint64_t va, uint64_t bytes)
+sot_vareserve_at_r(sot_vareserve_t *v, uint64_t va, uint64_t bytes, uint32_t rights)
 {
 	uint64_t end = va + bytes;
 	size_t i, j;
@@ -40,7 +40,24 @@ sot_vareserve_at(sot_vareserve_t *v, uint64_t va, uint64_t bytes)
 		v->r[j] = v->r[j - 1];
 	v->r[i].start = va;
 	v->r[i].end = end;
+	v->r[i].rights = rights;
 	v->n++;
+	return 0;
+}
+
+static inline int
+sot_vareserve_at(sot_vareserve_t *v, uint64_t va, uint64_t bytes)
+{
+	return sot_vareserve_at_r(v, va, bytes, 0);
+}
+
+/* The reservation that covers `va`, or NULL. */
+static inline const sot_va_range_t *
+sot_vareserve_find(const sot_vareserve_t *v, uint64_t va)
+{
+	for (size_t i = 0; i < v->n; i++)
+		if (va >= v->r[i].start && va < v->r[i].end)
+			return &v->r[i];
 	return 0;
 }
 

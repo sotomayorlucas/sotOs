@@ -123,6 +123,42 @@ int main(void)
 			assert(g.space.n == 5);
 		}
 	}
+	/* write/read across a page boundary, and an ELF loaded into the guest */
+	setup(&g);
+	assert(sot_guest_pages(&g, 0x400000, 3, SOT_R | SOT_W) == 0);
+	{
+		uint8_t out[6000], back[6000];
+		for (int i = 0; i < 6000; i++) out[i] = (uint8_t)(i * 7 + 1);
+		assert(sot_guest_write(&g, 0x400f00, out, sizeof out, 0x7000000) == 0);
+		assert(sot_guest_read(&g, 0x400f00, back, sizeof back, 0x7000000) == 0 && memcmp(out, back, sizeof out) == 0);
+		assert(*guest_ptr(77, 0x400f00) == out[0] && *guest_ptr(77, 0x401000) == out[0x100]);
+		assert(sot_guest_write(&g, 0x402f00, out, 400, 0x7000000) == -1);		/* runs past the last mapped page */
+		for (int i = 0; i < MAXS; i++) assert(!(mapped[i] && vs_of[i] == SOT_CNODE_SELF));	/* no window left, even after the failure */
+	}
+	{
+		static uint8_t img[1024];
+		struct sot_elf_plan pl;
+		setup(&g);
+		memcpy(img, "\x7f" "ELF", 4);
+		img[4] = 2; img[5] = 1; img[6] = 1; img[16] = 2; img[18] = 62; img[24] = 0x10; img[25] = 0x10; img[26] = 0x40; img[32] = 64; img[54] = 56; img[56] = 2;
+		img[64] = 1; img[68] = 5; img[72] = 0x00; img[73] = 0x01; img[80] = 0x00; img[81] = 0x10; img[82] = 0x40; img[96] = 0x20; img[104] = 0x20;
+		img[120] = 1; img[124] = 6; img[128] = 0x40; img[129] = 0x01; img[136] = 0x00; img[137] = 0x20; img[138] = 0x40; img[152] = 0x10; img[160] = 0x00; img[161] = 0x20;
+		for (int i = 0; i < 0x20; i++) img[0x100 + i] = 0xC0 + i;
+		for (int i = 0; i < 0x10; i++) img[0x140 + i] = 0x50 + i;
+		assert(sot_elf_parse(img, sizeof img, &pl) == 0);
+		assert(sot_guest_elf_load(&g, img, &pl, 0x7000000) == 0);
+		assert(g.space.n == 3 && *guest_ptr(77, 0x401000) == 0xC0 && *guest_ptr(77, 0x40101f) == 0xDF && *guest_ptr(77, 0x401020) == 0);
+		assert(*guest_ptr(77, 0x402000) == 0x50 && *guest_ptr(77, 0x40200f) == 0x5f && *guest_ptr(77, 0x402010) == 0);
+		assert(sot_vareserve_find(&g.space.va, 0x401800)->rights == (SOT_R | SOT_X) && sot_vareserve_find(&g.space.va, 0x402000)->rights == (SOT_R | SOT_W));
+		/* failure at every kernel call of a fresh load: nothing may remain */
+		for (int f = 1; f <= 24; f++) {
+			setup(&g);
+			fail_at = f;
+			int rc = sot_guest_elf_load(&g, img, &pl, 0x7000000);
+			fail_at = 0;
+			if (rc != 0) assert(g.space.n == 0 && g.space.va.n == 0 && count(mapped) == 0);
+		}
+	}
 	printf("guest_test: ok\n");
 	return 0;
 }
