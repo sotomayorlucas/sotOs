@@ -393,11 +393,6 @@ target_link_libraries(sotOs-lucas-orch
     muslc
     sotmuslcsys
     sotplatsupport
-    sotsimple
-    sotsimple-default
-    sotallocman
-    sotvka
-    sotutils
     sotdebug
     utils
     cpio
