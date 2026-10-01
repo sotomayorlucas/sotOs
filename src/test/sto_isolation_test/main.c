@@ -39,7 +39,7 @@ int main(int argc, char *argv[])
     if (argc < 3) {
         printf("[sto-isolation] need argv[1]=victim, argv[2]=attacker · "
                "missing · waiting\n");
-        while (1) sot_Yield();
+        while (1) sot_yield();
     }
 
     sot_cap_t session_a_ep   = (sot_cap_t)strtoul(argv[1], NULL, 10);
@@ -53,22 +53,22 @@ int main(int argc, char *argv[])
     if (st != STO_INVALID_TX) {
         printf("[sto-isolation] FAIL · attacker should be rejected (got %lu)\n",
                (unsigned long)st);
-        while (1) sot_Yield();
+        while (1) sot_yield();
     }
 
     st = do_call(session_b_ep, STO_OP_COMMIT, tx, 0);
     if (st != STO_INVALID_TX) {
         printf("[sto-isolation] FAIL · attacker commit should be rejected\n");
-        while (1) sot_Yield();
+        while (1) sot_yield();
     }
 
     /* Victim still works. */
     if (do_call(session_a_ep, STO_OP_COMMIT, tx, 0) != STO_OK) {
         printf("[sto-isolation] FAIL · victim's own commit should succeed\n");
-        while (1) sot_Yield();
+        while (1) sot_yield();
     }
 
     printf("[sto-isolation] sto_isolation_test · OK · attacker rebuffed\n");
-    while (1) sot_Yield();
+    while (1) sot_yield();
     return 0;
 }

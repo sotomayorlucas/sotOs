@@ -2237,7 +2237,7 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
             (void)virtio_net_ack_isr();                       /* deassert handled INTx */
             if (vnet_irqh != 0) sot_irq_ack(vnet_irqh); /* re-arm (unmask) */
             sot_word_t irqb = 0;
-            sot_Wait(vnet_ntf, &irqb);                        /* BLOCK → vCPU idles */
+            sot_wait(vnet_ntf, &irqb);                        /* BLOCK → vCPU idles */
         }
         (void)sotnet_poll();   /* drain whatever the wake delivered */
     } else if (conn->rx_len == 0) {
@@ -3303,7 +3303,7 @@ static int64_t recvfrom_deliver(lucas_state_t *st, int fd,
     /* -3--2b · TLS/stream mode: a Tier-2 (shadow) sotbox's recv drains the
      * p2c ring directly — multi-KB, partial reads, no 256-byte queue cap, no
      * one-shot EOF.  When the ring is momentarily empty we SPIN-WITH-YIELD:
-     * sot_Yield() lets the equal-priority responder run (it processes the
+     * sot_yield() lets the equal-priority responder run (it processes the
      * client's flight and fills p2c), then we re-drain.  This is required
      * because orch services this recv inside orch_fault_loop (blocking on the
      * fault EP) — it would NOT reach its main loop to drain p2c / wake a parked
@@ -3367,7 +3367,7 @@ static int64_t recvfrom_deliver(lucas_state_t *st, int fd,
              * return 0 (EOF), every subsequent recv() on THIS fd returns 0
              * IMMEDIATELY without re-entering the 1M-yield spin.  Without this
              * the client (e.g. ping's recv loop) calls recv() N times and each
-             * call burns 1M sot_Yield() rounds — 18 EOFs × 1M yields = 18M
+             * call burns 1M sot_yield() rounds — 18 EOFs × 1M yields = 18M
              * wasted cycles and a serial console flooded with "p2c idle after
              * spin" lines.
              *
@@ -3386,7 +3386,7 @@ static int64_t recvfrom_deliver(lucas_state_t *st, int fd,
             for (int spin = 0; spin < 1000000; spin++) {
                 got = orch_bytepipe_p2c_pull(sbuf, scap);
                 if (got > 0) break;
-                sot_Yield();  /* let the responder run + fill p2c */
+                sot_yield();  /* let the responder run + fill p2c */
             }
             if (got == 0) {
                 if (eof) *eof = 1;

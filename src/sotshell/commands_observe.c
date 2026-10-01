@@ -217,7 +217,7 @@ cmd_watch(sot_cap_t orch_ep)
 			break;
 		if (c != 0)
 			break; /* Any input stops the monitor. */
-		sot_Yield(); /* Allow the orchestrator to drain live events. */
+		sot_yield(); /* Allow the orchestrator to drain live events. */
 	}
 	/* Restore whatever the operator had set before `watch` (live/json)
 	 * rather than hard-zeroing and dropping a structured export. */

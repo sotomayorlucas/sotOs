@@ -5,6 +5,7 @@
  * greps from the QEMU serial log.  Compiles the freestanding gap-buffer
  * and editor modules from src/sotshell directly, without console IPC.
  */
+#include <sot/ipc.h>
 #include <stdio.h>
 #include <string.h>
 #include <sotapi/sotapi.h>
@@ -90,5 +91,5 @@ int main(int argc, char *argv[]) {
     if (fails == 0) printf("[sotnano-unit] ALL PASS\n");
     else            printf("[sotnano-unit] %d FAILED\n", fails);
 
-    while (1) sot_Yield();
+    while (1) sot_yield();
 }

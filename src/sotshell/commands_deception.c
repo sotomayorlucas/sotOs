@@ -4,6 +4,7 @@
  * only the glue: raw serial/keyboard -> normalised keys, text -> printf (which
  * orch forwards to the operator framebuffer), and applying a confirmed
  * selection.  Local operator console only, never reachable over SSH. */
+#include <sot/ipc.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -57,7 +58,7 @@ static int deception_getch_block(void)
         int c = sotshell_console_getchar();
         if (sotshell_console_f12_pending()) return -1;
         if (c != 0) return c;
-        sot_Yield();
+        sot_yield();
     }
 }
 
@@ -68,7 +69,7 @@ static int deception_getch_poll(int spins)
     for (int i = 0; i < spins; ++i) {
         int c = sotshell_console_getchar();
         if (c != 0) return c;
-        sot_Yield();
+        sot_yield();
     }
     return 0;
 }

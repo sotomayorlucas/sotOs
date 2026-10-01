@@ -1981,7 +1981,7 @@ int main(void)
 
     printf("[root] entering wait loop\n");
     while (1) {
-        sot_Yield();
+        sot_yield();
     }
     return 0;
 }

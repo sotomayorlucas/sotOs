@@ -1,6 +1,7 @@
 #ifndef SOTOS_LUCAS_FAULT_LOOP_H
 #define SOTOS_LUCAS_FAULT_LOOP_H
 
+#include <sot/ipc.h>
 #include <sotapi/sotapi.h>
 
 struct lucas_state;
@@ -13,7 +14,7 @@ void lucas_fault_loop(struct lucas_state *st);
  * Called by orch_fault_loop after sot_Recv identifies the sotBox by badge.
  * Returns 1 if the client exited (orch_fault_loop should stop tracking it),
  * 0 on a normal handled fault (loop should continue). */
-int lucas_handle_one_fault(struct lucas_state *st, sot_MessageInfo_t info);
+int lucas_handle_one_fault(struct lucas_state *st, const sot_msg_t *fault);
 
 /* v0.10-fix: reset the non-syscall fault budget for `slot` to its full
  * initial credit.  Called by sotbox_init on each new spawn so that prior

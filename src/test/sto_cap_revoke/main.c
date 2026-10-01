@@ -58,7 +58,7 @@ int main(int argc, char *argv[])
 
     if (argc < 2) {
         printf("[cap_revoke] no session cap in argv[1] · halting\n");
-        while (1) sot_Yield();
+        while (1) sot_yield();
     }
     sot_cap_t session_ep = (sot_cap_t)strtoul(argv[1], NULL, 10);
 
@@ -66,7 +66,7 @@ int main(int argc, char *argv[])
     printf("[cap_revoke] tx_id=%lu\n", (unsigned long)tx);
     if (tx == 0) {
         printf("[cap_revoke] FAIL · begin returned 0\n");
-        while (1) sot_Yield();
+        while (1) sot_yield();
     }
 
     uint64_t status, wid;
@@ -74,7 +74,7 @@ int main(int argc, char *argv[])
     if (status != STO_OK) {
         printf("[cap_revoke] FAIL · wrap returned %lu\n",
                (unsigned long)status);
-        while (1) sot_Yield();
+        while (1) sot_yield();
     }
     printf("[cap_revoke] wrapped_id=%lu\n", (unsigned long)wid);
 
@@ -83,7 +83,7 @@ int main(int argc, char *argv[])
     if (inv1 != STO_OK) {
         printf("[cap_revoke] FAIL · invoke during ACTIVE returned %lu\n",
                (unsigned long)inv1);
-        while (1) sot_Yield();
+        while (1) sot_yield();
     }
     sot_msg_init(&_m, 0);
     sot_msg_set(&_m, 0, (uint64_t)(tx));
@@ -97,10 +97,10 @@ int main(int argc, char *argv[])
         printf("[cap_revoke] FAIL · invoke post-rollback returned %lu "
                "(expected INVALID_STATE or INVALID_TX)\n",
                (unsigned long)inv2);
-        while (1) sot_Yield();
+        while (1) sot_yield();
     }
 
     printf("[cap_revoke] sto_cap_revoke · OK · cap revoked on abort\n");
-    while (1) sot_Yield();
+    while (1) sot_yield();
     return 0;
 }

@@ -22,7 +22,7 @@ int main(int argc, char *argv[])
     }
     if (server_ep == 0) {
         printf("[hello] no session cap in argv[1] · halting\n");
-        while (1) sot_Yield();
+        while (1) sot_yield();
         return -1;
     }
     sot_msg_init(&_m, 0);
@@ -34,6 +34,6 @@ int main(int argc, char *argv[])
     printf("[hello] received tx_id=%lu\n", (unsigned long)tx_id);
     printf("[hello] sto_test · OK\n");
 
-    while (1) sot_Yield();
+    while (1) sot_yield();
     return 0;
 }

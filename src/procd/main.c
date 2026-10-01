@@ -182,7 +182,7 @@ int main(int argc, char *argv[]) {
         procd_event_publish(ring, PROCD_EV_PROC_BORN, 0, 0xC0FFEE);
         printf("[procd] event channel marker published · kind=0x10 slot=0 extra=0xC0FFEE\n");
         if (ev_ntf) {
-            sot_Signal(ev_ntf);
+            sot_signal(ev_ntf);
             printf("[procd] signaled subscriber NTF · slot=%lu\n",
                    (unsigned long)ev_ntf);
         }
@@ -197,7 +197,7 @@ int main(int argc, char *argv[]) {
      * through BOOTSTRAP. */
     if (listen_ep == 0) {
         printf("[procd] no listen EP · idling\n");
-        while (1) sot_Yield();
+        while (1) sot_yield();
     }
 
     printf("[procd] dispatcher entering · listen_ep=%lu\n",
@@ -285,7 +285,7 @@ int main(int argc, char *argv[]) {
                  * is enough · PR 5 leaves the SHM-drain branch dormant
                  * since SHM is not yet cross-mapped, see plan). */
                 if (rep.result >= 0 && ev_ntf) {
-                    sot_Signal(ev_ntf);
+                    sot_signal(ev_ntf);
                 }
                 break;
             case PROCD_OP_FORK:
@@ -293,28 +293,28 @@ int main(int argc, char *argv[]) {
                 /* Same NTF-wake invariant as SPAWN · a fork publishes
                  * PROC_BORN so subscribers want to drain the ring. */
                 if (rep.result >= 0 && ev_ntf) {
-                    sot_Signal(ev_ntf);
+                    sot_signal(ev_ntf);
                 }
                 break;
             case PROCD_OP_EXIT:
                 rep = procd_handle_exit(&req);
                 /* Exit publishes PROC_EXITED + SIGCHLD; both want wake. */
                 if (rep.result >= 0 && ev_ntf) {
-                    sot_Signal(ev_ntf);
+                    sot_signal(ev_ntf);
                 }
                 break;
             case PROCD_OP_WAIT:
                 rep = procd_handle_wait(&req);
                 /* PROC_REAPED is published when a zombie was found. */
                 if (rep.result > 0 && ev_ntf) {
-                    sot_Signal(ev_ntf);
+                    sot_signal(ev_ntf);
                 }
                 break;
             case PROCD_OP_EXEC:
                 rep = procd_handle_exec(&req);
                 /* Publishes PROCD_EV_EXEC_OK · wake subscribers. */
                 if (rep.result >= 0 && ev_ntf) {
-                    sot_Signal(ev_ntf);
+                    sot_signal(ev_ntf);
                 }
                 break;
             case PROCD_OP_CLONE:
@@ -324,7 +324,7 @@ int main(int argc, char *argv[]) {
                  * both want a wake so observers see the event without
                  * waiting for the next op. */
                 if (ev_ntf) {
-                    sot_Signal(ev_ntf);
+                    sot_signal(ev_ntf);
                 }
                 break;
             case PROCD_OP_THREAD_EXIT:
@@ -332,7 +332,7 @@ int main(int argc, char *argv[]) {
                 /* Publishes PROCD_EV_THREAD_EXITED on success · wake
                  * subscribers so the audit cursor advances quickly. */
                 if (rep.result >= 0 && ev_ntf) {
-                    sot_Signal(ev_ntf);
+                    sot_signal(ev_ntf);
                 }
                 break;
             /* PR 13 · OP_SET_ROBUST · per-thread robust_list_head
@@ -379,7 +379,7 @@ int main(int argc, char *argv[]) {
                 uint32_t new_tier = (uint32_t)sot_msg_get(&in, 2);
                 rep = procd_handle_set_tier(badge, &req, new_tier);
                 if (rep.result >= 0 && ev_ntf) {
-                    sot_Signal(ev_ntf);
+                    sot_signal(ev_ntf);
                 }
                 break;
             }
@@ -392,7 +392,7 @@ int main(int argc, char *argv[]) {
                 uint32_t proc = (uint32_t)sot_msg_get(&in, 4);
                 rep = procd_handle_rebind_functor(badge, &req, fs, net, proc);
                 if (rep.result >= 0 && ev_ntf) {
-                    sot_Signal(ev_ntf);
+                    sot_signal(ev_ntf);
                 }
                 break;
             }

@@ -312,7 +312,7 @@ int main(int argc, char *argv[]) {
     if (recv_ep == 0) {
         printf("[anomaly-ext] FATAL · no event EP in argv[1]\n");
         /* Suspend rather than return so the process stays alive. */
-        while (1) sot_Yield();
+        while (1) sot_yield();
         return 1;
     }
 

@@ -3,6 +3,7 @@
  * Standalone ELF spawned by root for the procd-unit smoke check.
  * Prints PASS/FAIL lines that smoke-procd.sh greps.
  */
+#include <sot/ipc.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -100,5 +101,5 @@ int main(int argc, char *argv[]) {
     if (rc) return 1;
 
     printf("[procd-unit] ALL PASS\n");
-    while (1) sot_Yield();
+    while (1) sot_yield();
 }

@@ -1123,7 +1123,7 @@ int main(int argc, char *argv[]) {
             { sot_msg_t r; sot_msg_init(&r, 0); sot_msg_reply(&r); }
         /* SSH shell busy-poll: cooperative yield so we re-drain in_c2p + pump
          * SHELL_OUT promptly without burning the CPU. (NBRecv above won't block.) */
-        if (shell_live) sot_Yield();
+        if (shell_live) sot_yield();
     }
     return 0;
 }

@@ -578,12 +578,12 @@ int64_t lucas_sys_sched_yield(lucas_state_t *st, uint64_t _a0, uint64_t _a1,
                                uint64_t _a2, uint64_t _a3, uint64_t _a4, uint64_t _a5) {
     (void)_a0; (void)_a1; (void)_a2; (void)_a3; (void)_a4; (void)_a5;
     /* Fast-path: single-thread sotbox has no peer to yield to — the yield is
-     * semantically a no-op, so skip the sot_Yield() kernel IPC entirely.
+     * semantically a no-op, so skip the sot_yield() kernel IPC entirely.
      * This keeps the fast-path latency in the hundreds of cycles (matching
-     * getpid) rather than the thousands that a sot_Yield() IPC would cost.
+     * getpid) rather than the thousands that a sot_yield() IPC would cost.
      * Multi-thread boxes still yield cooperatively (n_threads > 0 → else). */
     if (st->n_threads == 0) return 0;
-    sot_Yield();
+    sot_yield();
     return 0;
 }
 

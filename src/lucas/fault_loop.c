@@ -1,3 +1,4 @@
+#include <sot/ipc.h>
 #include <lucas/gt.h>
 #include <lucas/gm.h>
 #include "fault_loop.h"
@@ -178,7 +179,7 @@ static inline int lucas_is_trivial_syscall(unsigned int sysno) {
     case 108:   /* getegid */
     case 186:   /* gettid  */
     case 24:    /* sched_yield — no-op on single-thread sotbox; returns 0 always.
-                 * The handler skips sot_Yield() when n_threads==0 (see
+                 * The handler skips sot_yield() when n_threads==0 (see
                  * lucas_sys_sched_yield in handlers_proc.c), so there is no
                  * kernel IPC in the fast-path and cycles stay in the hundreds.
                  * set_tid_address (218) is NOT in this set: it stores
@@ -191,9 +192,9 @@ static inline int lucas_is_trivial_syscall(unsigned int sysno) {
     }
 }
 
-int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
+int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
     ensure_vm_fault_inited();
-    sot_word_t label = sot_MessageInfo_get_label(info);
+    sot_word_t label = (sot_word_t)fault->label;
     int slot = (st->slot_index >= 0 && st->slot_index < MAX_VM_FAULT_SLOTS)
                ? st->slot_index : 0;
 
@@ -204,28 +205,28 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
          * of the orchestrator's IPC buffer — the very slots that hold the
          * Linux syscall args (rdi/rsi/rdx/r10/r8/r9 etc.).  Read them now
          * while they are still the faulting-thread snapshot. */
-        sot_word_t mr_rax     = sot_GetMR(sot_UnknownSyscall_RAX);
-        sot_word_t mr_rdi     = sot_GetMR(sot_UnknownSyscall_RDI);
-        sot_word_t mr_rsi     = sot_GetMR(sot_UnknownSyscall_RSI);
-        sot_word_t mr_rdx     = sot_GetMR(sot_UnknownSyscall_RDX);
-        sot_word_t mr_r10     = sot_GetMR(sot_UnknownSyscall_R10);
-        sot_word_t mr_r8      = sot_GetMR(sot_UnknownSyscall_R8);
-        sot_word_t mr_r9      = sot_GetMR(sot_UnknownSyscall_R9);
-        sot_word_t mr_faultip = sot_GetMR(sot_UnknownSyscall_FaultIP);
-        sot_word_t mr_sp      = sot_GetMR(sot_UnknownSyscall_SP);
+        sot_word_t mr_rax     = fault->w[sot_UnknownSyscall_RAX];
+        sot_word_t mr_rdi     = fault->w[sot_UnknownSyscall_RDI];
+        sot_word_t mr_rsi     = fault->w[sot_UnknownSyscall_RSI];
+        sot_word_t mr_rdx     = fault->w[sot_UnknownSyscall_RDX];
+        sot_word_t mr_r10     = fault->w[sot_UnknownSyscall_R10];
+        sot_word_t mr_r8      = fault->w[sot_UnknownSyscall_R8];
+        sot_word_t mr_r9      = fault->w[sot_UnknownSyscall_R9];
+        sot_word_t mr_faultip = fault->w[sot_UnknownSyscall_FaultIP];
+        sot_word_t mr_sp      = fault->w[sot_UnknownSyscall_SP];
         /* Timing fast-path · the rest of the GP frame, snapshotted NOW (before
          * trace_emit_enter, which does FS IPC that clobbers the IPC MRs) so both the
          * trivial fast-path AND the single-thread normal path can reconstruct a CLEAN
          * 18-register frame WITHOUT sot_TCB_ReadRegisters. */
-        sot_word_t mr_rbx     = sot_GetMR(sot_UnknownSyscall_RBX);
-        sot_word_t mr_rcx     = sot_GetMR(sot_UnknownSyscall_RCX);
-        sot_word_t mr_rbp     = sot_GetMR(sot_UnknownSyscall_RBP);
-        sot_word_t mr_r11     = sot_GetMR(sot_UnknownSyscall_R11);
-        sot_word_t mr_r12     = sot_GetMR(sot_UnknownSyscall_R12);
-        sot_word_t mr_r13     = sot_GetMR(sot_UnknownSyscall_R13);
-        sot_word_t mr_r14     = sot_GetMR(sot_UnknownSyscall_R14);
-        sot_word_t mr_r15     = sot_GetMR(sot_UnknownSyscall_R15);
-        sot_word_t mr_flags   = sot_GetMR(sot_UnknownSyscall_FLAGS);
+        sot_word_t mr_rbx     = fault->w[sot_UnknownSyscall_RBX];
+        sot_word_t mr_rcx     = fault->w[sot_UnknownSyscall_RCX];
+        sot_word_t mr_rbp     = fault->w[sot_UnknownSyscall_RBP];
+        sot_word_t mr_r11     = fault->w[sot_UnknownSyscall_R11];
+        sot_word_t mr_r12     = fault->w[sot_UnknownSyscall_R12];
+        sot_word_t mr_r13     = fault->w[sot_UnknownSyscall_R13];
+        sot_word_t mr_r14     = fault->w[sot_UnknownSyscall_R14];
+        sot_word_t mr_r15     = fault->w[sot_UnknownSyscall_R15];
+        sot_word_t mr_flags   = fault->w[sot_UnknownSyscall_FLAGS];
 
         /* L3-fix · stale-re-delivery guard (zero-FaultIP class).
          * After LUCAS replies to an UnknownSyscall fault the kernel may
@@ -234,7 +235,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
          * the IPC MRs (no valid user RIP).  Skip dispatch entirely on these
          * zero-FaultIP re-deliveries — just Reply to unblock the kernel. */
         if (mr_faultip == 0) {
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_reply_label(0);
             return 0;
         }
 
@@ -261,7 +262,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
          * el numero ni la guarda.  Una guarda que DESCARTA tiene que saber
          * para que ABI la escribieron. */
         if (sysno > 1024U && !LUCAS_ABI_IS_NT(st->abi)) {
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_reply_label(0);
             return 0;
         }
 
@@ -352,7 +353,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
             if (done == 2) return 0;
             int nterr = gt_write_regs(nt_tcb, 18, &ntr);
             if (nterr) printf("[dave] WriteRegisters fallo (err=%d)\n", nterr);
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_reply_label(0);
 
             if (done) {
                 /* Se contesta la llamada IGUAL antes de reapear · dejar al
@@ -481,13 +482,13 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
                  * trace_emit_exit omitted; trace correctness is irrelevant under elision. */
                 int fperr1 = gt_write_regs(st->client_tcb, 1, &fpr);
                 if (fperr1) printf("[lucas] T5-elide-wr: WriteRegisters(1) failed (%d)\n", fperr1);
-                sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+                sot_msg_reply_label(0);
 #else
                 int fperr = gt_write_regs(st->client_tcb, 18, &fpr);
                 if (fperr) printf("[lucas] fast-path WriteRegisters failed (err=%d)\n", fperr);
                 trace_emit_exit(st->slot_index, (uint32_t)st->synthetic_pid,
                                 sysno, fp_ret, (uint64_t)fp_nrip);
-                sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+                sot_msg_reply_label(0);
 #endif
                 if (st->exited) return 1;
                 return 0;
@@ -538,7 +539,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
          * makes the kernel spam "Attempted to invoke a null cap #0" + returns
          * InvalidCapability.  Drop it cleanly as a fatal (reap, no kernel noise). */
         if (fault_tcb == 0) {
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_reply_label(0);
             st->exited = 1; st->exit_code = 1;
             return 1;
         }
@@ -580,7 +581,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
         }
         if (err) {
             printf("[lucas] ReadRegisters failed (err=%d)\n", err);
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_reply_label(0);
             /* Treat as fatal: stop servicing this client.
              * (sottrace: ENTER was already emitted; no EXIT follows — same benign
              *  ENTER-only asymmetry as the deferred/execve paths; slot reuse resets the ring.) */
@@ -661,16 +662,16 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
                 extern sot_cap_t orch_get_anomaly_ep(void);
                 sot_cap_t sep = orch_get_anomaly_ep();
                 if (sep != 0) {
-                    sot_SetMR(0, (sot_word_t)st->synthetic_pid);
-                    sot_SetMR(1, (sot_word_t)ANOMALY_EV_MSYSCALL);
-                    sot_SetMR(2, (sot_word_t)syscall_site);
-                    sot_SetMR(3, (sot_word_t)sysno);
-                    /* REPLY-DRIVEN promote · anomaly returns the tier in MR(0)
-                     * (no re-entrant sot_Call(orch_ep) · that deadlocks). */
-                    sot_MessageInfo_t mr = sot_Call(sep, sot_MessageInfo_new(
-                              ORCH_OP_ANOMALY_EVENT, 0, 0, 4));
-                    int pt = (sot_MessageInfo_get_length(mr) > 0)
-                           ? (int)sot_GetMR(0) : 0;
+                    sot_msg_t am;
+                    sot_msg_init(&am, ORCH_OP_ANOMALY_EVENT);
+                    sot_msg_set(&am, 0, (sot_word_t)st->synthetic_pid);
+                    sot_msg_set(&am, 1, (sot_word_t)ANOMALY_EV_MSYSCALL);
+                    sot_msg_set(&am, 2, (sot_word_t)syscall_site);
+                    sot_msg_set(&am, 3, (sot_word_t)sysno);
+                    /* REPLY-DRIVEN promote · anomaly returns the tier in word 0
+                     * (no re-entrant call to orch's endpoint · that deadlocks). */
+                    sot_msg_call(sep, &am);
+                    int pt = (am.len > 0) ? (int)am.w[0] : 0;
                     if (pt > 0) {
                         extern void orch_anomaly_apply_promote(uint32_t pid, int tier);
                         orch_anomaly_apply_promote((uint32_t)st->synthetic_pid, pt);
@@ -738,7 +739,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
          * rax/rip with the return value.  Return -3 to signal
          * orch_fault_loop: reply was sent, not exited. */
         if (ret == LUCAS_EXEC_REPLY_RAW) {
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_reply_label(0);
             return -3;
         }
 
@@ -931,7 +932,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
         }
 #endif
 
-        sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+        sot_msg_reply_label(0);
 
         if (st->exited) return 1;
         return 0;
@@ -939,10 +940,10 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
 
     /* Non-syscall fault · log details from the IPC message AND a register
      * snapshot.  Do NOT auto-advance RIP · that loops forever. */
-    sot_word_t mr0 = sot_GetMR(0);
-    sot_word_t mr1 = sot_GetMR(1);
-    sot_word_t mr2 = sot_GetMR(2);
-    sot_word_t mr3 = sot_GetMR(3);
+    sot_word_t mr0 = fault->w[0];
+    sot_word_t mr1 = fault->w[1];
+    sot_word_t mr2 = fault->w[2];
+    sot_word_t mr3 = fault->w[3];
 
     /* N3/D3 · lazy file-backed mmap backing.  A dynamic box faulting inside a
      * registered lazy .so region gets the page backed on-demand here, then
@@ -975,7 +976,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
              * `syscall`, un PE32 que llamaba a NtTerminateProcess se quedaba
              * girando y el sintoma era el timeout de QEMU. */
             if (dave_box_exit_requested(st)) return 1;
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_reply_label(0);
             return 0;
         }
     }
@@ -985,7 +986,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
         /* x86-64 VMFault MR3 = page-fault error code; bit1 = write access. */
         int is_write = (int)((mr3 >> 1) & 1u);
         if (lucas_lazy_back_page_ex(st, (uintptr_t)mr1, is_write) == 0) {
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_reply_label(0);
             return 0;
         }
     }
@@ -1000,7 +1001,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
     if (label == LUCAS_FAULT_VM) {
         extern int lucas_brk_back_page(lucas_state_t *st, uintptr_t fault_vaddr);
         if (lucas_brk_back_page(st, (uintptr_t)mr1) == 0) {
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_reply_label(0);
             return 0;
         }
     }
@@ -1039,7 +1040,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
             st->exit_code   = 135;   /* 128+SIGBUS */
             st->exit_signal = 7;     /* SIGBUS · lo que lee wait4 */
             { extern void sotbox_set_exit_signal(int); sotbox_set_exit_signal(7); }
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_reply_label(0);
             return 1;
         }
         /* Dentro del archivo, pero sin frame: la pagina la desmapeo un truncado
@@ -1051,7 +1052,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
         {
             extern int lucas_fmap_reback_on_fault(lucas_state_t *, uintptr_t);
             if (lucas_fmap_reback_on_fault(st, (uintptr_t)mr1)) {
-                sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+                sot_msg_reply_label(0);
                 return 0;
             }
         }
@@ -1060,7 +1061,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
          * PROT_NONE quedaba accesible al primer toque. */
         extern int lucas_mmap_commit_on_fault(lucas_state_t *, uintptr_t);
         if (lucas_mmap_commit_on_fault(st, (uintptr_t)mr1)) {
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_reply_label(0);
             return 0;
         }
     }
@@ -1263,7 +1264,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
             st->exit_code   = 137;   /* 128+SIGKILL */
             st->exit_signal = 9;     /* SIGKILL */
             { extern void sotbox_set_exit_signal(int); sotbox_set_exit_signal(9); }
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_reply_label(0);
             return 1;
         }
     }
@@ -1383,7 +1384,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
         }
         printf("[lucas] worker-thread fault (slot=%d) · thread suspended, box stays alive "
                "(main continues)\n", st->slot_index);
-        sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+        sot_msg_reply_label(0);
         return 0;
     }
 
@@ -1430,7 +1431,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
                 printf("[lucas] pid=%d SIGSEGV 0x%lx · entregado al handler "
                        "(si_code=%d)\n", st->synthetic_pid,
                        (unsigned long)mr1, mapped ? 2 : 1);
-                sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+                sot_msg_reply_label(0);
                 return 0;
             }
             /* No se pudo entregar (mascarada, ya en un handler, stack
@@ -1462,7 +1463,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
             }
             st->exited    = 1;
             st->exit_code = 139;   /* SIGSEGV, igual que el cap generico */
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_reply_label(0);
             return 1;
         }
     }
@@ -1482,11 +1483,11 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
         st->exit_code   = 139;   /* 128+SIGSEGV, por convenio */
         st->exit_signal = 11;    /* SIGSEGV · y esto es lo que lee wait4 */
         { extern void sotbox_set_exit_signal(int); sotbox_set_exit_signal(11); }
-        sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+        sot_msg_reply_label(0);
         return 1;
     }
     /* Reply without changes · keep state coherent for next iteration. */
-    sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+    sot_msg_reply_label(0);
     return 0;
 }
 
@@ -1498,10 +1499,9 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
 void lucas_fault_loop(lucas_state_t *st) {
     printf("[lucas] fault loop entering (legacy path, slot=%d)\n", st->slot_index);
     while (!st->exited) {
-        sot_word_t badge;
-        sot_MessageInfo_t info = sot_Recv(st->fault_ep, &badge);
-        (void)badge;
-        if (lucas_handle_one_fault(st, info)) break;
+        sot_msg_t fault;
+        sot_msg_recv(st->fault_ep, &fault);
+        if (lucas_handle_one_fault(st, &fault)) break;
     }
     printf("[lucas] fault loop exited · client_exit_code=%d\n", st->exit_code);
 }

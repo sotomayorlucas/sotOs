@@ -408,7 +408,7 @@ int main(int argc, char *argv[])
          * message carrying a cap with no path set has the cap DROPPED silently
          * -- the mapping would then fail far from here, on a frame that never
          * arrived. */
-        sot_SetCapReceivePath(WL_CNODE, g_recv_slot, WL_CNODE_D);
+        sot_msg_recv_slot(WL_CNODE, g_recv_slot, WL_CNODE_D);
         sot_word_t badge = 0;
         sot_msg_recv(listen_ep, &_m);
         badge = (sot_word_t)_m.badge; _len_info = _m.len;

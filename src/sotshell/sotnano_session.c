@@ -147,19 +147,19 @@ sotnano_run(sot_cap_t orch_ep, const char *path)
 	while (running) {
 		int c = sotshell_console_getchar();
 		if (c == 0) {
-			sot_Yield();
+			sot_yield();
 			continue;
 		}
 
 		if (c == 0x1B) { /* ESC · arrows/Home/End/Pg/paste */
 			int b1 = 0;
 			while ((b1 = sotshell_console_getchar()) == 0)
-				sot_Yield();
+				sot_yield();
 			if (b1 != '[')
 				continue;
 			int b2 = 0;
 			while ((b2 = sotshell_console_getchar()) == 0)
-				sot_Yield();
+				sot_yield();
 			/* CSI parser.  If b2 is a digit, accumulate the
 			 * full number and read the final byte; numeric-CSI ends in '~'
 			 * (5~/6~ PgUp/PgDn · 200~/201~ bracketed-paste markers).  A
@@ -172,14 +172,14 @@ sotnano_run(sot_cap_t orch_ep, const char *path)
 				got_num = 1;
 				int d;
 				while ((d = sotshell_console_getchar()) == 0)
-					sot_Yield();
+					sot_yield();
 				while (d >= '0' && d <= '9') {
 					num =
 					    sotnano_decimal_digit(num, d - '0');
 					while (
 					    (d = sotshell_console_getchar()) ==
 					    0)
-						sot_Yield();
+						sot_yield();
 				}
 				fb = d; /* final byte after the digits */
 			}
@@ -255,7 +255,7 @@ sotnano_run(sot_cap_t orch_ep, const char *path)
 				fflush(stdout);
 				int k = 0;
 				while ((k = sotshell_console_getchar()) == 0)
-					sot_Yield();
+					sot_yield();
 				if (k == 'y' || k == 'Y') {
 					int rc = sotnano_save(&e);
 					/* On failure stay open so the buffer isn't lost silently. */

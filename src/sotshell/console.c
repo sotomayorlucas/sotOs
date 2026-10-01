@@ -77,10 +77,6 @@ framebuffer_write(const char *p, size_t n)
 		return;
 	while (n > 0) {
 		size_t chunk = n > 64 ? 64 : n;
-		/* Preserve any IPC-buffer args a command staged before printing. */
-		sot_word_t save[16];
-		for (int i = 0; i < 16; ++i)
-			save[i] = sot_GetMR(i);
 		char buf[64];
 		sot_msg_t m;
 		memset(buf, 0, sizeof(buf));
@@ -94,8 +90,6 @@ framebuffer_write(const char *p, size_t n)
 		}
 		m.len = 9;
 		sot_msg_call(orch_endpoint, &m);
-		for (int i = 0; i < 16; ++i)
-			sot_SetMR(i, save[i]);
 		p += chunk;
 		n -= chunk;
 	}
@@ -176,7 +170,7 @@ sotshell_console_read_line(char *buf, size_t buf_size)
 		int c = sotshell_console_getchar();
 		if (c == 0) {
 			/* No input yet · yield so other threads can run. */
-			sot_Yield();
+			sot_yield();
 			continue;
 		}
 		if (c == '\r' || c == '\n') {

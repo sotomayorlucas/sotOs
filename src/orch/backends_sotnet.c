@@ -72,7 +72,7 @@ void sotnet_dns_anomaly_notify(uint32_t pid, const char *domain, uint32_t ip_be)
      *
      * O sea que NO pierde al azar: pierde cuando lo apuran. Dos avisos
      * seguidos son una entrega y una perdida, porque el receptor sigue
-     * procesando el primero y no volvio a su Recv. Un sot_Yield() entre los
+     * procesando el primero y no volvio a su Recv. Un sot_yield() entre los
      * dos alcanza (18 de 18 con el).
      *
      * Eso generaliza: cualquier sitio del arbol que mande DOS NBSend seguidos

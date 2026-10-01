@@ -255,7 +255,7 @@ int main(int argc, char *argv[]) {
          * (kernel zeroes badge on failed NBRecv) avoids acting on
          * stale IPC-buffer contents. */
         sotcron_drain_ipc(listen_ep);
-        sot_Yield();
+        sot_yield();
     }
     return 0;
 }

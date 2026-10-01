@@ -1,5 +1,6 @@
 /* Polling line editor for the operator console. State belongs to one call;
  * the input callback and completion endpoint are borrowed at startup. */
+#include <sot/ipc.h>
 #include "readline.h"
 #include "history.h"
 #include "completion.h"
@@ -172,7 +173,7 @@ sotshell_readline(char *buf, size_t buf_size)
 	while (line.length < line.capacity - 1) {
 		int c = input_getchar();
 		if (c == 0) {
-			sot_Yield();
+			sot_yield();
 			continue;
 		}
 		if (state == INPUT_ESCAPE) {

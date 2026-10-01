@@ -850,7 +850,7 @@ orch_serve_sotctl_stream(sot_cap_t ep, int content_op, uint32_t arg)
         if (_len_mi == 0) {   /* no Call pending → pump + retry */
             (void)sotnet_poll();
             if ((idle & 0x3FF) == 0) tcp_timer_tick();
-            sot_Yield();
+            sot_yield();
             if (++idle > (handshaked ? STREAM_CAP : PRE_HELLO_CAP)) {
                 printf("[sotctl] native box %s · returning console (no VM freeze)\n",
                        handshaked ? "stalled mid-stream"
@@ -4652,7 +4652,7 @@ int main(int argc, char *argv[]) {
                 if ((++idle_y & 0x7) == 0 && lucas_egress_inflight())
                     sot_putc('.');
             }
-            sot_Yield();
+            sot_yield();
             continue;
         }
         sot_word_t len = _len_info;
@@ -5704,7 +5704,7 @@ int main(int argc, char *argv[]) {
                              * the shell command window (self-gates on
                              * g_trace_live). */
                             sottrace_drain_to_serial();
-                            sot_Yield();
+                            sot_yield();
                             continue;
                         }
                         sot_word_t shell_len = _len_shell_info;
@@ -6961,7 +6961,7 @@ int main(int argc, char *argv[]) {
                              * we don't busy-spin · QEMU's timeout then reaps it. */
                             printf("[orch] POWEROFF · ACPI write returned · halting CPU\n");
                             sot_DebugHalt();
-                            for (;;) sot_Yield();
+                            for (;;) sot_yield();
                         } else {
                             printf("[orch] sotShell sent unexpected op=%lu · NAK\n",
                                    (unsigned long)shell_op);

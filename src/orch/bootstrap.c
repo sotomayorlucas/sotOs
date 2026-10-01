@@ -816,7 +816,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      *
      * "Dos chances independientes" era FALSO y lo medi despues: yendo pegados,
      * el segundo se pierde casi siempre, porque el receptor sigue procesando
-     * el primero. Por eso hay un sot_Yield() en el medio (ver el loop). Con
+     * el primero. Por eso hay un sot_yield() en el medio (ver el loop). Con
      * el, 18 de 18. Las dos entradas se consultan para ejercitar dos filas de
      * la tabla, no para ganar redundancia. */
     {
@@ -840,7 +840,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                  * volver a su Recv. Es tambien la caracterizacion mas util
                  * que tenemos del transporte: no pierde al azar, pierde
                  * cuando lo apuran. */
-                if (i > 0) sot_Yield();
+                if (i > 0) sot_yield();
                 /* DNS-PID-PREWORK · pid=0 (operador / bootstrap · sin sotbox). */
                 if (dns_lookup(0, seeds[i].domain, &test_ip) != 0)
                     printf("[dns] BUG · %s esta en la tabla y dns_lookup lo "

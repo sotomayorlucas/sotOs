@@ -20,6 +20,7 @@
  * NIC).  orch_lwip_egress_test() does a raw-API GET to prove an egress download.
  */
 
+#include <sot/ipc.h>
 #include <sot/io.h>
 #include <lucas/gm.h>
 #include <sotapi/sotapi.h>
@@ -320,7 +321,7 @@ int orch_lwip_egress_init(void)
             uint64_t t0 = __builtin_ia32_rdtsc();
             for (int t = 0; t < 100; ++t) {
                 sot_word_t b = 0;
-                do { sot_Wait(ntf, &b); sot_irq_ack(pit); } while (!(b & 0x200UL));
+                do { sot_wait(ntf, &b); sot_irq_ack(pit); } while (!(b & 0x200UL));
             }
             uint64_t per_s = __builtin_ia32_rdtsc() - t0;   /* rdtsc ticks in 1.0 s */
             printf("[lwip-egress] TSC calibrated · %lu Hz (was assumed 2.5e9)\n",
@@ -395,7 +396,7 @@ static void oeg_pump_step(void)
     sot_cap_t pit = orch_lwip_pit_handler();
     if (ntf != 0 && pit != 0) {
         sot_word_t badge = 0;
-        sot_Wait(ntf, &badge);                   /* wakes on RX IRQ (0x100) OR PIT tick (0x200) */
+        sot_wait(ntf, &badge);                   /* wakes on RX IRQ (0x100) OR PIT tick (0x200) */
         ethif_lwip_handle_irq(g_oeg_iface, 10);   /* ISR ack + complete_tx/rx + refill */
         sys_check_timeouts();
         sot_cap_t h = orch_lwip_irq_handler();

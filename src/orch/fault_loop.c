@@ -28,6 +28,7 @@
  * on the way out, so every other caller keeps the old behaviour.
  */
 
+#include <sot/ipc.h>
 #include "deferred_launch.h"
 #include <lucas/clock.h>
 #include <orch/sotbox.h>
@@ -40,7 +41,7 @@
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 
 /* Defined in lucas/fault_loop.c (part of sotOs-lucas static lib). */
-extern int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info);
+extern int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault);
 
 /* L3b-T2: declared in sotbox.h · forward-declare here for clarity. */
 extern int sotbox_try_wakeup_waiter(int exited_pid, int exit_code);
@@ -261,7 +262,9 @@ void orch_fault_loop(sot_cap_t shared_ep) {
         if (shared_ep == 0 || shared_ep == (sot_cap_t)-1)
             printf("[captrace] fault_loop/NBRecv(shared_ep) cap=0x%lx  <<< BAD\n",
                    (unsigned long)shared_ep);
-        sot_MessageInfo_t info = sot_NBRecv(shared_ep, &badge);
+        sot_msg_t fault;
+        (void)sot_msg_nbrecv(shared_ep, &fault);
+        badge = (sot_word_t)fault.badge;
         if (!g_loop_reported) { if (badge == 0) g_loop_idle++; else g_loop_fault++; }
 
         if (badge == 0) {
@@ -306,17 +309,19 @@ void orch_fault_loop(sot_cap_t shared_ep) {
                 if (g_orch_shell_ep == (sot_cap_t)-1)
                     printf("[captrace] fault_loop/NBRecv(shell_ep) cap=0x%lx  <<< BAD\n",
                            (unsigned long)g_orch_shell_ep);
-                sot_MessageInfo_t op_info = sot_NBRecv(g_orch_shell_ep, &op_badge);
+                sot_msg_t opm;
+                (void)sot_msg_nbrecv(g_orch_shell_ep, &opm);
+                op_badge = (sot_word_t)opm.badge;
                 if (op_badge != 0) {
-                    sot_word_t op = sot_MessageInfo_get_label(op_info);
+                    sot_word_t op = (sot_word_t)opm.label;
                     if (op == ORCH_OP_SOTCTL) {
-                        sot_word_t len = sot_MessageInfo_get_length(op_info);
-                        g_sotctl_op  = (len >= 2) ? (int)sot_GetMR(1) : SOTABI_OP_SESSIONS;
-                        g_sotctl_arg = (len >= 3) ? (uint32_t)sot_GetMR(2) : 0;
+                        sot_word_t len = (sot_word_t)opm.len;
+                        g_sotctl_op  = (len >= 2) ? (int)opm.w[1] : SOTABI_OP_SESSIONS;
+                        g_sotctl_arg = (len >= 3) ? (uint32_t)opm.w[2] : 0;
                         orch_spawn_sotctl_pool();
-                        sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+                        sot_msg_reply_label(0);
                     } else {
-                        sot_Reply(sot_MessageInfo_new(1, 0, 0, 0));  /* busy · not serviceable mid-attacker */
+                        sot_msg_reply_label(1);  /* busy · not serviceable mid-attacker */
                     }
                 }
             }
@@ -344,7 +349,7 @@ void orch_fault_loop(sot_cap_t shared_ep) {
             lucas_timer_resume_parked();     /* wake a box whose nanosleep is up */
             lucas_futex_timeout_scan();      /* -ETIMEDOUT for expired futex waits */
             orch_ssh_shell_kick_out();       /* wake net-synth to pump busybox stdout */
-            sot_Yield();
+            sot_yield();
             continue;
         }
 
@@ -352,13 +357,13 @@ void orch_fault_loop(sot_cap_t shared_ep) {
         if (!st) {
             printf("[orch] orch_fault_loop: unknown badge=%lu · ignored\n",
                    (unsigned long)badge);
-            sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
+            sot_msg_reply_label(0);
             continue;
         }
 
         /* zero-leak · charge any client-vspace bookkeeping grown while serving
          * this fault (lazy mmap/brk/execve) to the faulting box's window+arena. */
-        int result = lucas_handle_one_fault(st, info);
+        int result = lucas_handle_one_fault(st, &fault);
         if (result == -2) {
             /* L3b-T2: wait4 DEFERRED · sotBox is parked with a saved reply
              * cap.  Do NOT reply (handler already skipped it), do NOT free

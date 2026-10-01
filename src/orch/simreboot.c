@@ -31,6 +31,7 @@
  * The function returns 0 on full success, negative on Phase 1 failure.
  */
 
+#include <sot/ipc.h>
 #include <stdio.h>
 #include <string.h>
 #include <sotapi/sotapi.h>
@@ -97,7 +98,7 @@ int orch_simreboot_cascade(void)
      * to root here.  For now we yield once so any in-flight peer IPC
      * completes (a courteous "drain" before the conceptual teardown). */
     printf("[root] simreboot · phase 2/5 · suspend Path D children\n");
-    sot_Yield();
+    sot_yield();
 
     /* Phase 3 · free seL4 objects (sotutils_destroy_process per child).
      * Scope-reduced: same root-ownership constraint as Phase 2. */

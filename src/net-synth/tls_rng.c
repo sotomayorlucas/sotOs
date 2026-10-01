@@ -108,7 +108,7 @@ void tls_rng_fill(uint8_t *buf, size_t len)
          * is a visible, diagnosable fault; a predictable X25519 scalar is not. */
         printf("[tls-rng] FATAL · key material requested before seeding · "
                "refusing to emit a predictable stream\n");
-        for (;;) sot_Yield();
+        for (;;) sot_yield();
     }
 
     sotos_arc4random_buf(buf, len);

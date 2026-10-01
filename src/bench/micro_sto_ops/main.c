@@ -246,7 +246,7 @@ int main(int argc, char *argv[])
 {
     if (argc < 2) {
         printf("[bench_sto_ops] no session cap · halting\n");
-        while (1) sot_Yield();
+        while (1) sot_yield();
     }
     g_session_ep = (sot_cap_t)strtoul(argv[1], NULL, 10);
 
@@ -272,6 +272,6 @@ int main(int argc, char *argv[])
         if (done_ep) { sot_msg_t _d; sot_msg_init(&_d, 0); sot_msg_send(done_ep, &_d); }
     }
 
-    while (1) sot_Yield();
+    while (1) sot_yield();
     return 0;
 }

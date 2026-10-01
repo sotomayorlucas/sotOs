@@ -64,7 +64,7 @@ cmd_console_kbd(sot_cap_t orch_ep)
 				goto done;
 			}
 			if (c == 0) {
-				sot_Yield();
+				sot_yield();
 				continue;
 			}
 			if (c == '\r' || c == '\n') {
@@ -328,7 +328,7 @@ main(int argc, char *argv[])
 		}
 		if (--countdown <= 0)
 			break;
-		sot_Yield();
+		sot_yield();
 	}
 
 	if (got_input) {

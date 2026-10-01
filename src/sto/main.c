@@ -6,6 +6,7 @@
  * endpoint cap. See src/root/bootstrap.{h,c}.
  */
 
+#include <sot/ipc.h>
 #include "ipc.h"
 #include <sotapi/sotapi.h>
 #include <stdio.h>
@@ -22,7 +23,7 @@ int main(int argc, char *argv[])
 
     if (listen_ep == 0) {
         printf("[sto] no endpoint cap in argv[1] · halting\n");
-        while (1) sot_Yield();
+        while (1) sot_yield();
         return -1;
     }
 

@@ -39,7 +39,7 @@ int main(int argc, char *argv[])
     if (argc < 3) {
         printf("[conflict] need argv[1]=session_a, argv[2]=session_b · "
                "missing · waiting\n");
-        while (1) sot_Yield();
+        while (1) sot_yield();
     }
 
     sot_cap_t session_a_ep = (sot_cap_t)strtoul(argv[1], NULL, 10);
@@ -59,17 +59,17 @@ int main(int argc, char *argv[])
     if (st_a != STO_OK) {
         printf("[conflict] FAIL · first commit should succeed (got %lu)\n",
                (unsigned long)st_a);
-        while (1) sot_Yield();
+        while (1) sot_yield();
     }
 
     uint64_t st_b = do_call(session_b_ep, STO_OP_COMMIT, txb, 0);
     if (st_b != STO_CONFLICT) {
         printf("[conflict] FAIL · second should conflict (got %lu)\n",
                (unsigned long)st_b);
-        while (1) sot_Yield();
+        while (1) sot_yield();
     }
 
     printf("[conflict] sto_conflict · OK\n");
-    while (1) sot_Yield();
+    while (1) sot_yield();
     return 0;
 }

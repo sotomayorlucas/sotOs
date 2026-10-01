@@ -6,6 +6,7 @@
  * storage backend) · they exercise the public ABI surface that PR 2
  * (CRC64) and PR 1 (v2 payload structs) introduced.
  */
+#include <sot/ipc.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -64,5 +65,5 @@ int main(int argc, char *argv[]) {
     if (rc) return 1;
 
     printf("[wal-unit] ALL PASS\n");
-    while (1) sot_Yield();
+    while (1) sot_yield();
 }
