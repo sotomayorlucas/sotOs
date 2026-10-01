@@ -6,7 +6,16 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 RUNS=${1:-20}; CPU=${2:-3}
 SYS=/sys/devices/system/cpu
-SIB=$(cut -d, -f1- "$SYS/cpu$CPU/topology/thread_siblings_list" | tr ',' '\n' | grep -vx "$CPU" | head -1)
+# thread_siblings_list is a range list ("3-4" or "3,19"): expand it and take the first CPU that is not ours
+SIB=$(python3 - "$CPU" "$SYS/cpu$CPU/topology/thread_siblings_list" <<'P'
+import sys
+me = int(sys.argv[1]); cpus = []
+for part in open(sys.argv[2]).read().strip().split(","):
+    a, _, b = part.partition("-")
+    cpus += range(int(a), int(b or a) + 1)
+print(next((c for c in cpus if c != me), ""))
+P
+)
 GOV=$(cat "$SYS/cpu$CPU/cpufreq/scaling_governor"); NT=$(cat "$SYS/intel_pstate/no_turbo" 2>/dev/null || echo "")
 set_val() { echo "$2" | sudo tee "$1" >/dev/null; }
 restore() {
