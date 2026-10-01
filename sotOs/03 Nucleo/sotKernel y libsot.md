@@ -2,7 +2,7 @@
 tipo: componente
 area: nucleo
 tags: [componente, nucleo, sotkernel, libsot, migracion]
-estado: en-curso
+estado: completo
 ---
 
 # sotKernel y libsot
@@ -73,7 +73,7 @@ El manejador registra un frame escribible con `SOT_OBJ_SET_FAULTFRAME` (orch lo 
 
 ## Hardware real
 
-El kernel arranca también por **Multiboot2 + UEFI** (GRUB) y escribe en el **framebuffer** de la máquina, sin necesitar puerto serie. `tools/make_baremetal_iso.sh` genera una ISO para un pendrive con el benchmark; los resultados quedan en pantalla. Ensayado en QEMU con OVMF (1 y 4 CPU) leyendo el resultado de una captura de pantalla (`tools/baremetal_boot_test.sh`, parte de `qemu_test.sh`); **no probado en una máquina física**. Procedimiento y límites en `sotkernel/docs/baremetal.md`.
+El kernel arranca también por **Multiboot2 + UEFI** (GRUB) y escribe en el **framebuffer** de la máquina, sin necesitar puerto serie. `tools/make_baremetal_iso.sh` genera una ISO para un pendrive con el benchmark; los resultados quedan en pantalla. Ensayado en QEMU con OVMF (1 y 4 CPU) leyendo el resultado de una captura de pantalla (`tools/baremetal_boot_test.sh`, parte de `qemu_test.sh`); **no probado en una máquina física**. Procedimiento y límites en [[Hardware real]] (`sotkernel/docs/baremetal.md`).
 
 ## CBMC de `k_delete` (L1, dirigido)
 
