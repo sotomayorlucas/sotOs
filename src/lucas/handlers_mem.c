@@ -1920,9 +1920,9 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     if (fd < LUCAS_MAX_FDS && st->fds[fd].is_memfd && (flags & LX_MAP_SHARED)) {
         int pid = st->fds[fd].shm_pool_id;
         if (pid < 0) return -22;                  /* -EINVAL: ftruncate must precede mmap */
-        extern uintptr_t orch_shm_pool_map_guest(int, vspace_t *, uintptr_t, size_t);
+        extern uintptr_t orch_shm_pool_map_guest(int, lucas_state_t *, uintptr_t, size_t);
         /* pass the mmap length so the pool grows to cover what the guest maps. */
-        uintptr_t va = orch_shm_pool_map_guest(pid, &st->client_vspace_abs,
+        uintptr_t va = orch_shm_pool_map_guest(pid, st,
                                                LUCAS_SHM_POOL_BASE, (size_t)length);
         if (!va) return -12;                       /* -ENOMEM */
         st->fds[fd].shm_guest_vaddr = va;

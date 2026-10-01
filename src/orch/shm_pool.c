@@ -18,14 +18,11 @@
 #include "shm_pool.h"
 #include <stdio.h>
 #include <string.h>
-#include <vka/vka.h>
-#include <vka/object.h>
-#include <vka/capops.h>          /* vka_cnode_copy */
-#include <sotutils/mapping.h>
-#include <sotutils/vspace.h>
+#include <sot/mem.h>
+#include <lucas/gm.h>
 #include <orch/wl_ctl.h>
 
-extern vka_t *orch_vka(void);
+extern sot_mem_t *orch_native(void);
 #define PAGE_4K 4096u
 #define SHM_BUF_WIRE_MAX 8   /* live wl_buffers tracked per pool (M4 refcount) */
 
@@ -44,10 +41,10 @@ struct shm_pool {
     int          refcount;
     uint32_t     owner;            /* synthetic_pid of the client sotbox */
     size_t       size, nframes;
-    vka_object_t frames[ORCH_SHM_MAX_FRAMES];   /* originals (RW → guest) */
+    uint64_t     frames[ORCH_SHM_MAX_FRAMES];   /* originals: libsot frame slots (a derived RW capability of each goes to the guest) */
     sot_cap_t    copies[ORCH_SHM_MAX_FRAMES];    /* RO copies (→ compositor) */
     /* mapping state for clean teardown */
-    vspace_t    *gvs; uintptr_t gbase; reservation_t gres; int gmapped;
+    lucas_state_t *gst; uintptr_t gbase; int gmapped;   /* the guest the pool is mapped into */
     uintptr_t    cbase; int cmapped;   /* §5f · the compositor's own mapping */
     /* wl wire-object ids for refcount events.  Wire ids are per-CONNECTION, so a
      * sotbox with >1 wayland fd would collide on (owner) alone → events keyed on
@@ -61,19 +58,26 @@ static struct shm_pool g_pools[ORCH_SHM_MAX_POOLS];
 
 static void orch_shm_pool_free(int id);   /* fwd */
 
-/* Delete + free the first `n` RO copy caps made so far (alloc error paths).
- * At alloc time the copies exist but are NOT yet mapped (map_compositor runs
- * later), so a plain cnode_delete + cspace_free reclaims them — no unmap. */
-static void shm_free_copies(vka_t *vka, struct shm_pool *p, size_t n)
+/* One pool page: a frame of orch's own and a read-only derived capability of it for the compositor.  0, or -1 with nothing left. */
+static int shm_alloc_page(sot_mem_t *nm, uint64_t *frame, sot_cap_t *copy)
 {
-    for (size_t j = 0; j < n; ++j) {
-        if (!p->copies[j]) continue;
-        cspacepath_t cp;
-        vka_cspace_make_path(vka, p->copies[j], &cp);
-        vka_cnode_delete(&cp);
-        vka_cspace_free_path(vka, cp);
-        p->copies[j] = 0;
+    uint64_t f, c;
+    if (sot_frame_new(nm, &f) != 0) return -1;
+    if (sot_slots_alloc(&nm->slots, &c) != 0) { sot_frame_drop(nm, f); return -1; }
+    if (SOT_OBJ_FN(SOT_OBJ_COPY, f, c, SOT_R, 0) < 0) {
+        (void)sot_slots_free(&nm->slots, c);
+        sot_frame_drop(nm, f);
+        return -1;
     }
+    *frame = f;
+    *copy = (sot_cap_t)c;
+    return 0;
+}
+
+static void shm_drop_page(sot_mem_t *nm, struct shm_pool *p, size_t i)
+{
+    if (p->copies[i]) { sot_frame_drop(nm, p->copies[i]); p->copies[i] = 0; }
+    if (p->frames[i]) { sot_frame_drop(nm, p->frames[i]); p->frames[i] = 0; }
 }
 
 int orch_shm_pool_alloc(size_t size, uint32_t owner)
@@ -88,32 +92,16 @@ int orch_shm_pool_alloc(size_t size, uint32_t owner)
     for (int i = 0; i < ORCH_SHM_MAX_POOLS; ++i) if (!g_pools[i].used) { id = i; break; }
     if (id < 0) { printf("[orch-shm] no free pool slot\n"); return -1; }
 
-    vka_t *vka = orch_vka();
+    sot_mem_t *nm = orch_native();
+    if (!nm) { printf("[orch-shm] no libsot share\n"); return -1; }
     struct shm_pool *p = &g_pools[id];
     memset(p, 0, sizeof(*p));
     for (size_t i = 0; i < nframes; ++i) {
-        if (vka_alloc_frame(vka, sot_PageBits, &p->frames[i])) {
-            printf("[orch-shm] vka_alloc_frame %zu failed\n", i);
-            shm_free_copies(vka, p, i);   /* copies[0..i) made so far */
-            for (size_t j = 0; j < i; ++j) vka_free_object(vka, &p->frames[j]);
+        if (shm_alloc_page(nm, &p->frames[i], &p->copies[i])) {
+            printf("[orch-shm] page %zu alloc failed\n", i);
+            for (size_t j = 0; j < i; ++j) shm_drop_page(nm, p, j);
             return -1;
         }
-        cspacepath_t src, dst;
-        vka_cspace_make_path(vka, p->frames[i].cptr, &src);
-        if (vka_cspace_alloc_path(vka, &dst)) {
-            printf("[orch-shm] cspace_alloc %zu failed\n", i);
-            shm_free_copies(vka, p, i);   /* copies[0..i) */
-            for (size_t j = 0; j <= i; ++j) vka_free_object(vka, &p->frames[j]);
-            return -1;
-        }
-        if (vka_cnode_copy(&dst, &src, sot_CanRead)) {
-            printf("[orch-shm] cnode_copy %zu failed\n", i);
-            vka_cspace_free_path(vka, dst);
-            shm_free_copies(vka, p, i);   /* copies[0..i) */
-            for (size_t j = 0; j <= i; ++j) vka_free_object(vka, &p->frames[j]);
-            return -1;
-        }
-        p->copies[i] = dst.capPtr;
     }
     p->used = 1; p->size = size; p->nframes = nframes;
     p->refcount = 1;          /* the pending pool object (released by pool.destroy) */
@@ -124,35 +112,19 @@ int orch_shm_pool_alloc(size_t size, uint32_t owner)
 }
 
 /* Free frames + RO copies for indices [from,to) (a failed/partial grow range). */
-static void shm_free_range(vka_t *vka, struct shm_pool *p, size_t from, size_t to)
+static void shm_free_range(sot_mem_t *nm, struct shm_pool *p, size_t from, size_t to)
 {
-    for (size_t i = from; i < to; ++i) {
-        if (p->copies[i]) {
-            cspacepath_t cp; vka_cspace_make_path(vka, p->copies[i], &cp);
-            vka_cnode_delete(&cp); vka_cspace_free_path(vka, cp); p->copies[i] = 0;
-        }
-        vka_free_object(vka, &p->frames[i]);
-    }
+    for (size_t i = from; i < to; ++i) shm_drop_page(nm, p, i);
 }
 
-/* Alloc frame + RO copy for each index in [from,to).  On any failure, frees the
- * range it allocated and returns -1 (mirrors the orch_shm_pool_alloc loop). */
-static int shm_alloc_range(vka_t *vka, struct shm_pool *p, size_t from, size_t to)
+/* Alloc frame + RO copy for each index in [from,to).  On any failure, frees the range it allocated and returns -1. */
+static int shm_alloc_range(sot_mem_t *nm, struct shm_pool *p, size_t from, size_t to)
 {
     for (size_t i = from; i < to; ++i) {
-        if (vka_alloc_frame(vka, sot_PageBits, &p->frames[i])) {
-            shm_free_range(vka, p, from, i); return -1;
+        if (shm_alloc_page(nm, &p->frames[i], &p->copies[i])) {
+            shm_free_range(nm, p, from, i);
+            return -1;
         }
-        cspacepath_t src, dst;
-        vka_cspace_make_path(vka, p->frames[i].cptr, &src);
-        if (vka_cspace_alloc_path(vka, &dst)) {
-            vka_free_object(vka, &p->frames[i]); shm_free_range(vka, p, from, i); return -1;
-        }
-        if (vka_cnode_copy(&dst, &src, sot_CanRead)) {
-            vka_cspace_free_path(vka, dst); vka_free_object(vka, &p->frames[i]);
-            shm_free_range(vka, p, from, i); return -1;
-        }
-        p->copies[i] = dst.capPtr;
     }
     return 0;
 }
@@ -178,26 +150,19 @@ int orch_shm_pool_grow(int id, size_t new_size)
         printf("[orch-shm] grow id=%d %zu B (%zu frames) > cap %u\n", id, new_size, need, ORCH_SHM_MAX_FRAMES);
         return -1;
     }
-    vka_t *vka = orch_vka();
+    sot_mem_t *nm = orch_native();
     size_t old = p->nframes;
-    if (shm_alloc_range(vka, p, old, need)) {
+    if (!nm || shm_alloc_range(nm, p, old, need)) {
         printf("[orch-shm] grow id=%d alloc %zu->%zu failed\n", id, old, need);
         return -1;
     }
-    /* extend the live GUEST mapping: re-reserve a bigger window at the SAME base. */
-    if (p->gmapped && p->gvs) {
-        vspace_unmap_pages(p->gvs, (void *)p->gbase, old, sot_PageBits, NULL);
-        vspace_free_reservation(p->gvs, p->gres);
-        reservation_t r = vspace_reserve_range_at(p->gvs, (void *)p->gbase, need * PAGE_4K,
-                                                  sot_AllRights, 1);
-        if (!r.res) { printf("[orch-shm] grow re-reserve @0x%lx failed\n", p->gbase);
-                      shm_free_range(vka, p, old, need); p->gmapped = 0; return -1; }
-        sot_cap_t caps[ORCH_SHM_MAX_FRAMES];
-        for (size_t i = 0; i < need; ++i) caps[i] = p->frames[i].cptr;
-        int err = vspace_map_pages_at_vaddr(p->gvs, caps, NULL, (void *)p->gbase, need, sot_PageBits, r);
-        if (err) { printf("[orch-shm] grow remap @0x%lx err=%d\n", p->gbase, err);
-                   vspace_free_reservation(p->gvs, r); shm_free_range(vka, p, old, need); p->gmapped = 0; return -1; }
-        p->gres = r;
+    /* extend the live GUEST mapping: unmap the old window and map the bigger one at the SAME base. */
+    if (p->gmapped && p->gst) {
+        gm_unmap_shared(p->gst, p->gbase, old);
+        if (gm_map_shared(p->gst, p->frames, need, p->gbase, sot_AllRights)) {
+            printf("[orch-shm] grow remap @0x%lx failed\n", p->gbase);
+            shm_free_range(nm, p, old, need); p->gmapped = 0; return -1;
+        }
     }
     /* §5f · extend the COMPOSITOR's mapping by SENDING the new frames. The old
      * ones stay mapped, so only [old, need) travels. This path is easy to
@@ -240,9 +205,9 @@ int orch_shm_pool_grow(int id, size_t new_size)
     return 0;
 }
 
-uintptr_t orch_shm_pool_map_guest(int id, vspace_t *gv, uintptr_t base, size_t want_size)
+uintptr_t orch_shm_pool_map_guest(int id, lucas_state_t *gst, uintptr_t base, size_t want_size)
 {
-    if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used || !gv) return 0;
+    if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used || !gst) return 0;
     struct shm_pool *p = &g_pools[id];
     /* The guest's mmap length is the source of truth: grow the pool to cover it
      * (libwayland-cursor mmaps the cursor pool larger than its first fallocate). */
@@ -252,20 +217,17 @@ uintptr_t orch_shm_pool_map_guest(int id, vspace_t *gv, uintptr_t base, size_t w
      * a no-op so the mapping stays live).  grow() above already extended it, so
      * return the existing window instead of re-reserving an occupied vaddr (which
      * floods "guest reserve failed" and makes cursor images fail to load). */
-    if (p->gmapped && p->gvs == gv) return p->gbase;
+    if (p->gmapped && p->gst == gst) return p->gbase;
     /* Stride each pool to its own guest window (mirrors map_compositor) so a
      * client with >1 live pool never re-reserves an occupied guest vaddr.  The
      * reservation is sized to the actual frames so teardown frees it cleanly and
      * the strided slot is reusable by a later pool; a grow re-reserves bigger. */
     base += (uintptr_t)id * ORCH_SHM_MAX_FRAMES * PAGE_4K;
-    reservation_t r = vspace_reserve_range_at(gv, (void *)base, p->nframes * PAGE_4K,
-                                              sot_AllRights, 1);
-    if (!r.res) { printf("[orch-shm] guest reserve @0x%lx failed\n", base); return 0; }
-    sot_cap_t caps[ORCH_SHM_MAX_FRAMES];
-    for (size_t i = 0; i < p->nframes; ++i) caps[i] = p->frames[i].cptr;
-    int err = vspace_map_pages_at_vaddr(gv, caps, NULL, (void *)base, p->nframes, sot_PageBits, r);
-    if (err) { printf("[orch-shm] guest map @0x%lx err=%d\n", base, err); vspace_free_reservation(gv, r); return 0; }
-    p->gvs = gv; p->gbase = base; p->gres = r; p->gmapped = 1;   /* M4 · for clean free */
+    if (gm_map_shared(gst, p->frames, p->nframes, base, sot_AllRights)) {
+        printf("[orch-shm] guest map @0x%lx failed\n", base);
+        return 0;
+    }
+    p->gst = gst; p->gbase = base; p->gmapped = 1;   /* M4 · for clean free */
     return base;
 }
 
@@ -344,13 +306,11 @@ static void orch_shm_pool_free(int id)
     uint64_t _lbl_r = 0, _len_r = 0;
     if (id < 0 || id >= ORCH_SHM_MAX_POOLS || !g_pools[id].used) return;
     struct shm_pool *p = &g_pools[id];
-    vka_t *vka = orch_vka();
+    sot_mem_t *nm = orch_native();
     /* 1) guest: unmap the RW originals (NULL vka = unmap only, don't free the
      *    frame objects — we free them below) + drop the reservation. */
-    if (p->gmapped && p->gvs) {
-        vspace_unmap_pages(p->gvs, (void *)p->gbase, p->nframes, sot_PageBits, NULL);
-        vspace_free_reservation(p->gvs, p->gres);
-    }
+    if (p->gmapped && p->gst)
+        gm_unmap_shared(p->gst, p->gbase, p->nframes);
     /* 2a) §5f · THE COMPOSITOR HAS TO DELETE ITS OWN CAPS, and this is not a
      *     nicety. An IPC cap transfer creates a sibling, not a child, so nothing
      *     orch can revoke reaches the caps it handed over. Measured with this
@@ -383,24 +343,8 @@ static void orch_shm_pool_free(int id)
 
     /* 2) compositor: unmap the RO copies (raw sotutils_map_page mappings), then
      *    delete the copy caps + free their cslots. */
-    for (size_t i = 0; i < p->nframes; ++i) {
-        if (!p->copies[i]) continue;
-        cspacepath_t cp;
-        vka_cspace_make_path(vka, p->copies[i], &cp);
-        /* REVOKE, not just unmap+delete. Since §5f the compositor holds its own
-         * cap to this frame, derived from ours by the IPC transfer, and it is
-         * that cap -- not p->copies[i] -- that carries the compositor's mapping.
-         * Revoke deletes the children, and deleting a mapped frame cap unmaps
-         * it, so the compositor's window is torn down by the kernel without
-         * asking a component holding a client's buffer to cooperate. cpd != 0
-         * marks a pool that went out the OLD way (the send failed and the PD
-         * path ran), which still needs its own unmap. */
-        vka_cnode_delete(&cp);
-        vka_cspace_free_path(vka, cp);
-        p->copies[i] = 0;
-    }
-    /* 3) free the original frame objects (already unmapped from the guest). */
-    for (size_t i = 0; i < p->nframes; ++i) vka_free_object(vka, &p->frames[i]);
+    for (size_t i = 0; i < p->nframes; ++i)
+        if (nm) shm_drop_page(nm, p, i);   /* the RO copy first (its children, the compositor's capabilities, were dropped above), then the frame */
     printf("[orch-shm] pool id=%d freed (owner=%u nframes=%zu)\n",
            id, p->owner, p->nframes);
     memset(p, 0, sizeof(*p));   /* used = 0 */

@@ -356,4 +356,17 @@ undo:
     return -1;
 }
 
+/* Take down a view made by gm_map_shared: unmap the `n` pages at va and delete the derived capabilities (the frames themselves are orch's and
+ * stay). Pages that are not mapped are skipped. */
+static inline void gm_unmap_shared(lucas_state_t *st, uintptr_t va, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        sot_cap_t cap = gm_frame(st, va + i * 4096);
+        if (!lucas_is_real_frame(cap)) continue;
+        gm_unmap_pages(st, va + i * 4096, 1, 0);
+        gm_cap_delete(st, cap);
+        gm_slot_free(st, cap);
+    }
+}
+
 #endif
