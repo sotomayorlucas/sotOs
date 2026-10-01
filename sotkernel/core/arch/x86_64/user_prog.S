@@ -17,6 +17,26 @@ prog_hello_start:
 1:	.ascii	"hello from ring 3\n"
 prog_hello_end:
 
+	.globl	prog_nosched_start, prog_nosched_end	/* Yield and Sleep with no scheduler running: Yield answers 0, Sleep -ENOSYS; exit code = both, checked by user_selftest */
+prog_nosched_start:
+	mov	eax, 5				/* SYS_YIELD */
+	syscall
+	mov	r12, rax			/* 0 */
+	mov	eax, 6				/* SYS_SLEEP */
+	mov	edi, 3
+	syscall
+	cmp	r12, 0
+	jne	1f
+	cmp	rax, -38			/* ENOSYS */
+	jne	1f
+	mov	eax, 2
+	mov	edi, 77				/* both answers as expected */
+	syscall
+1:	mov	eax, 2
+	mov	edi, 66
+	syscall
+prog_nosched_end:
+
 	.globl	prog_peek_start, prog_peek_end		/* FAULT: read kernel memory (#PF) */
 prog_peek_start:
 	mov	rax, 0xFFFF800008000000		/* kernel memory (the direct map) */

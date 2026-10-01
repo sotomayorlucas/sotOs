@@ -105,11 +105,20 @@ for f in /tmp/sotk-bad/*.elf; do
     expect "hostile boot module '$(basename "$f" .elf)' is refused and the kernel carries on" 33 "$out" \
         "root: the boot module is not a loadable ELF64 executable: refused" "F1 boot ok"
 done
-for m in "MUT_OBJ_NO_ZERO:zero on reuse" "MUT_OBJ_NO_SWEEP:the copy's mapping was torn down" "MUT_OBJ_NO_SPLICE:chain: C still valid" "MUT_OBJ_NO_WAKE:the caller blocked on B" "MUT_OBJ_NO_TCBKILL:...no thread of A is left" "MUT_OBJ_NO_RIPCHECK:a kernel rip is refused" "MUT_FAULT_REPLY_CLOBBER:...number 41 in rax" "MUT_SYSRET_NO_ADVANCE:...number 41 in rax" "MUT_SYSRET_ANY_LABEL:the long-way answer arrived untouched" "MUT_FF_NO_WRITE_CHECK:a read-only frame is no fault frame" "MUT_FF_STALE_USE:...its frame is gone" "MUT_OBJ_KEEP_CNODE_CAPS:cnode create/copy/kill round" "MUT_IPC_NO_GRANT_CHECK:...the capability did not" "MUT_IO_NO_RANGE:...refuses the keyboard controller" "MUT_DEV_ALLOW_RAM:RAM is not device memory" "MUT_SUSPEND_NO_RESTART:...with the label we sent|still running after 5 s"; do
+for m in "MUT_OBJ_NO_ZERO:zero on reuse" "MUT_OBJ_NO_SWEEP:the copy's mapping was torn down" "MUT_OBJ_NO_SPLICE:chain: C still valid" "MUT_OBJ_NO_WAKE:the caller blocked on B" "MUT_OBJ_NO_TCBKILL:...no thread of A is left" "MUT_OBJ_NO_RIPCHECK:a kernel rip is refused" "MUT_FAULT_REPLY_CLOBBER:...number 41 in rax" "MUT_SYSRET_NO_ADVANCE:...number 41 in rax" "MUT_UT_RESET_FORGETS:...and was told the budget could not be emptied" "MUT_TCB_START_KEEPS_REGS:...at the entry TCB_START gave" "MUT_RECV_KEEPS_REPLY:caller A was told its call failed" "MUT_SYSRET_ANY_LABEL:the long-way answer arrived untouched" "MUT_FF_NO_WRITE_CHECK:a read-only frame is no fault frame" "MUT_FF_STALE_USE:...its frame is gone" "MUT_OBJ_KEEP_CNODE_CAPS:cnode create/copy/kill round" "MUT_IPC_NO_GRANT_CHECK:...the capability did not" "MUT_IO_NO_RANGE:...refuses the keyboard controller" "MUT_DEV_ALLOW_RAM:RAM is not device memory" "MUT_SUSPEND_NO_RESTART:...with the label we sent|still running after 5 s"; do
     bash build_kernel.sh /tmp/sotk-mut.elf -D"${m%%:*}" >/dev/null || fail=1
     out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -cpu max -smp 2); RC=$?
     expect "broken objs (${m%%:*}) is caught by the root task" 33 "$out" "CHECK FAILED: ${m#*:}"
 done
+# ---- defects that used to stop the kernel (a panic, not a failed check): the root task must not reach them, and the broken kernels must
+for m in "MUT_WQ_NO_COMPACT:PANIC: kassert failed: w->len < MAX_THREADS" "MUT_SETPRIO_STALE:PANIC: kassert failed: rq_len\\[t->prio\\] < MAX_THREADS"; do
+    bash build_kernel.sh /tmp/sotk-mut.elf -D"${m%%:*}" >/dev/null || fail=1
+    out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -cpu max -smp 2); RC=$?
+    expect "broken kernel (${m%%:*}) stops with the old panic" 35 "$out" "${m#*:}"
+done
+bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_NOSCHED_YIELD >/dev/null || fail=1
+out=$(boot /tmp/sotk-mut.elf -cpu max -smp 1); RC=$?
+expect "Yield with no scheduler (MUT_NOSCHED_YIELD) is a page fault in ring 0, as it was" 35 "$out" "PANIC: exception 14 \\(page fault\\)"
 bash build_kernel.sh /tmp/sotk-sipi.elf -DSELFTEST_BAD_SIPI >/dev/null || fail=1
 out=$(boot /tmp/sotk-sipi.elf -cpu max -smp 4); RC=$?
 expect "a wrong SIPI vector: the AP never comes up and the kernel says so, exit 35" 35 "$out" "PANIC: kassert failed: cpus_online >= want"

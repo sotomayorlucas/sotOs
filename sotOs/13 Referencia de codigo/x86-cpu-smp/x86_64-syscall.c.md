@@ -19,32 +19,32 @@ estado: completo
 ## Funciones
 
 ### `canonical`
-`static int canonical(uint64_t a)`  ·  `syscall.c:30`
+`static int canonical(uint64_t a)`  ·  `syscall.c:31`
 
 **Qué hace:** devuelve verdadero si los bits 63:47 de `a` son todos 0 o todos 1 (`(int64_t)a >> 47` es 0 o -1), es decir si `a` es canónica en 48 bits.
 **Estado que toca:** ninguno. **La usan:** `syscall_dispatch`.
 
 ### `console_capture_begin`
-`void console_capture_begin(char *buf, unsigned cap)`  ·  `syscall.c:39`
+`void console_capture_begin(char *buf, unsigned cap)`  ·  `syscall.c:40`
 
 **Qué hace:** fija `cap_buf = buf`, `cap_cap = cap`, `cap_len = 0`: desde ahora `SYS_WRITE` copia lo que imprime al buffer (hasta `cap` bytes).
 **Parámetros:** `buf` — buffer del llamador, no se pone terminador · `cap` — capacidad.
 **La usan:** `test_ipc.c`, `test_sched.c`.
 
 ### `console_capture_end`
-`unsigned console_capture_end(void)`  ·  `syscall.c:47`
+`unsigned console_capture_end(void)`  ·  `syscall.c:48`
 
 **Qué hace:** guarda `cap_len`, pone `cap_buf = NULL` (deja de capturar) y devuelve los bytes capturados.
 **Devuelve:** número de bytes en el buffer. **La usan:** `test_ipc.c`, `test_sched.c`.
 
 ### `current_as`
-`struct uas *current_as(void)`  ·  `syscall.c:56`
+`struct uas *current_as(void)`  ·  `syscall.c:57`
 
 **Qué hace:** si el planificador está activo (`sched_active`) y `sched_current->as != NULL`, devuelve ese espacio; en otro caso `cur_thread.as` (el modo de `user_run`).
 **Devuelve:** el espacio de quien hizo la syscall. **La usan:** `copy_from_user`, `copy_to_user` ([[x86_64-uspace.c]]).
 
 ### `syscall_dispatch`
-`struct trapframe *syscall_dispatch(struct trapframe *tf)`  ·  `syscall.c:62`
+`struct trapframe *syscall_dispatch(struct trapframe *tf)`  ·  `syscall.c:63`
 
 **Qué hace:** pone `tf->err = 0` y evalúa en este orden:
 1. Camino rápido de portal: si `cur_thread.portal != NULL`, `rax >= PORTAL_MIN_NR` (0x10) y el CR3 actual (sin PCID) es el PML4 de `cur_thread.as` (es decir, quien llama es el guest, no el dispatcher): `portal_migrate(tf)` y devuelve `tf` (el rip es la entrada del dispatcher, canónico por construcción).
@@ -63,9 +63,9 @@ Argumentos: `rdi` = puntero de usuario, `rsi` = longitud. Usa un `buf[128]` en l
 #### SYS_EXIT (2)
 Argumento: `rdi` = código. Con planificador activo: `thread_exit()` y `return sched_switch(tf)` (el marco del hilo se descarta). Sin planificador: `user_leave(rdi & 0xFFFF)` (no vuelve; `user_enter` retorna ese código a `user_run_cfg`).
 #### SYS_YIELD (5)
-`rax = 0` y `return sched_switch(tf)` (cede el slice). No comprueba `sched_active`: verificado que sin planificador (modo `user_run`, p. ej. el autotest de `main.c`) `sched_current` es NULL hasta que `sched_init` lo fija (`sched.c:137`), así que un programa de `user_run` que haga `SYS_YIELD` (o `SYS_SLEEP`) haría que `sched_switch` desreferencie NULL en anillo 0 (defecto latente; los programas de prueba actuales no lo usan).
+`rax = 0`; si `!sched_active` (modo `user_run`, p. ej. el autotest de `main.c`: ahí `sched_current` aún no es un hilo) hace `break` hacia el final común y no hace nada más; si hay planificador, `return sched_switch(tf)` (cede el slice). Corregido: antes no comprobaba `sched_active` y `sched_switch` desreferenciaba un hilo inexistente en anillo 0. Mutante `MUT_NOSCHED_YIELD`: omite la comprobación `!sched_active` y restaura ese defecto (falta de página en anillo 0 al ceder sin planificador).
 #### SYS_SLEEP (6)
-Argumento: `rdi` = ticks. `sched_block(sched_current, sched_ticks + rdi)`, `rax = 0`, `return sched_switch(tf)`.
+Argumento: `rdi` = ticks. Si `!sched_active`: `rax = ENOSYS_` (-38) y `break` al final común (no hay hilo que dormir; corregido: antes desreferenciaba `sched_current` inexistente, falta de página en anillo 0). Si no: `sched_block(sched_current, sched_ticks + rdi)`, `rax = 0`, `return sched_switch(tf)`.
 #### SYS_NOP (3)
 `rax = 0`. Sigue al final común (saneo de rflags, canonicalidad).
 #### SYS_MRET (4)
@@ -74,7 +74,7 @@ Argumento: `rdi` = ticks. `sched_block(sched_current, sched_ticks + rdi)`, `rax 
 Cualquier otro número: `rax = ENOSYS_` (-38).
 
 ### `user_fault`
-`void user_fault(struct trapframe *tf)`  ·  `syscall.c:128`
+`void user_fault(struct trapframe *tf)`  ·  `syscall.c:137`
 
 **Qué hace:** si `tf->vec == 14` lee CR2; imprime `"user fault: vec ... err=... rip=... cr2=... -> program ended"` y llama `user_leave(USER_FAULT(vec))`, con el caso especial `vec == 0x80` (la syscall desde `syscall_dispatch`, rip no canónico) convertido a `USER_FAULT(13)`. No vuelve.
 **Parámetros:** `tf` — marco del anillo 3.
@@ -83,7 +83,7 @@ Cualquier otro número: `rax = ENOSYS_` (-38).
 **Usa:** `kprintf`, `user_leave` · **La usan:** `syscall_dispatch`, `idt.c:105`, `portal.c:130`.
 
 ### `user_run_cfg`
-`uint64_t user_run_cfg(const struct run_cfg *c)`  ·  `syscall.c:142`
+`uint64_t user_run_cfg(const struct run_cfg *c)`  ·  `syscall.c:151`
 
 **Qué hace:** reserva con `boot_alloc` una página de código y otra de pila; `KASSERT(code_end - code_start <= 4096)` y copia el código byte a byte. `uas_init(&cur_as)`; mapea `code_va` R+X (nunca W) y `USER_STACK_VA` R+W (NX). Si `bench_pages`, reserva esas páginas, las mapea R+W en `BENCH_VA + p*4096` y devuelve su puntero del kernel en `*c->bench`. Fija `cur_thread.as = &cur_as`, `portal = NULL`, `depth = 0`. Si hay dispatcher (`disp_start != NULL`): copia el código a una página, reserva pila y página de registros, `uas_init(&disp_as)`, copia en `disp_as` la entrada PML4 que cubre `code_va` (la memoria del guest queda alias en el dispatcher), mapea código R+X en `DISP_BASE`, pila R+W en `DISP_STACK_VA` y regs R+W en `REGS_VA`, y arma `cur_portal` (`p_entry = DISP_BASE`, `p_as = &disp_as`) con `cur_thread.portal = &cur_portal` y `cur_thread.regs = regs`. Construye un `trapframe` en cero con `rip = code_va + entry_off`, `cs = 0x2B`, `ss = 0x23`, `rflags = USER_FLAGS`, `rsp = USER_STACK_VA + 4096 - 8`; `uas_switch(&cur_as)`; `rc = user_enter(&tf)`; al volver, `write_cr3(kernel_cr3)`, anula `portal` y `depth` y devuelve `rc`.
 **Parámetros:** `c` — configuración (ver [[x86_64-syscall.h]]).
@@ -93,7 +93,7 @@ Cualquier otro número: `rax = ENOSYS_` (-38).
 **Usa:** `boot_alloc`, `uas_init`, `uas_map`, `uas_switch`, `user_enter`, `write_cr3` · **La usan:** `user_run`, `test_portal.c`.
 
 ### `user_run`
-`uint64_t user_run(const uint8_t *code_start, const uint8_t *code_end, uint64_t code_va, uint64_t entry_off)`  ·  `syscall.c:199`
+`uint64_t user_run(const uint8_t *code_start, const uint8_t *code_end, uint64_t code_va, uint64_t entry_off)`  ·  `syscall.c:208`
 
 **Qué hace:** arma un `run_cfg` solo con los cuatro campos del guest (sin dispatcher ni bench) y llama `user_run_cfg`.
 **Devuelve:** lo mismo que `user_run_cfg`. **Usa:** `user_run_cfg` · **La usa:** `user_selftest` en `main.c:105`.

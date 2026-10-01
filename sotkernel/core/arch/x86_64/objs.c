@@ -11,8 +11,10 @@
  *       killed arena cannot be reached through a slot that was filled before;
  *   M5  killing an arena ends every thread that runs on anything inside it: its own TCB object, its CNode, its
  *       VSpace; a CNode's capabilities are given back (their kern.c slots are not left to leak);
- *   M6  registers of another thread are visible/settable only while it waits for its fault handler, and a
- *       written rip/rsp must be a user address.
+ *   M6  the registers of ANOTHER thread (never the caller's own) are visible/settable: of a thread that has not started, or whose saved
+ *       frame is valid because it is not running -- stopped, waiting for IPC or for its fault handler, or preempted and queued.  That
+ *       holds while the scheduler runs on one CPU; with threads on several CPUs this must be restricted to threads that are not running.
+ *       A written rip/rsp must be a user address.
  * Delete is NOT part of the L1-verified model yet: it splices the derivation tree by hand (children move to the
  * deleted capability's parent), which is what keeps a later revoke of an ancestor reaching them.  Tested, not proved.
  */
@@ -686,16 +688,35 @@ arena_reset(struct tcb *cur, unsigned cpu, struct cap_slot *s)
 }
 
 /* Revoke on an untyped: every object made from it goes, and the memory is free again. */
-static void
+static int64_t
 ut_reset(struct tcb *cur, unsigned cpu, unsigned ut)
 {
+	unsigned keep = 0;
+	int busy = 0;
+
 	for (unsigned i = 0; i < ut_tab[ut].narenas; i++) {
 		uint32_t aid = ut_tab[ut].arenas[i];
 
+#ifdef MUT_UT_RESET_FORGETS
 		if (arena_tab[aid].a_state == A_LIVE && do_kill(cur, cpu, aid) == 0)
 			(void)do_reap(aid);
+		continue;
+#endif
+		if (arena_tab[aid].a_state == A_LIVE && do_kill(cur, cpu, aid) == 0)
+			(void)do_reap(aid);
+		else if (arena_tab[aid].a_state == A_DYING)
+			(void)do_reap(aid);
+		if (arena_tab[aid].a_state != A_FREE) {		/* could not be ended (the caller runs in it) or not yet acknowledged: still this budget's, keep it */
+			ut_tab[ut].arenas[keep++] = aid;
+			busy = 1;
+		}
 	}
-	ut_tab[ut].narenas = 0;
+#ifdef MUT_UT_RESET_FORGETS
+	keep = 0;
+	busy = 0;
+#endif
+	ut_tab[ut].narenas = (uint8_t)keep;
+	return busy ? -SOT_EBUSY : 0;
 }
 
 struct trapframe *
@@ -766,8 +787,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 	case SOT_OBJ_UT_RESET:
 		s = slot_at(cur, a1);
 		if (s != NULL && s->type == CS_UNTYPED && s->obj < MAX_UT && ut_tab[s->obj].used) {
-			ut_reset(cur, cpu, s->obj);
-			r = 0;
+			r = ut_reset(cur, cpu, s->obj);
 		}
 		break;
 	case SOT_OBJ_ARENA_RESET:
@@ -846,8 +866,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			if (s->type != CS_NONE)
 				r = slot_delete(s);
 		} else if (s->type == CS_UNTYPED && s->obj < MAX_UT && ut_tab[s->obj].used) {
-			ut_reset(cur, cpu, s->obj);		/* revoke on an untyped destroys everything made from it */
-			r = 0;
+			r = ut_reset(cur, cpu, s->obj);		/* revoke on an untyped destroys everything made from it */
 		} else if (s->type == CS_ARENA) {
 			r = arena_reset(cur, cpu, s);
 		} else if (is_obj_slot(s) && k_cap(s->cid) != NULL) {
@@ -1105,6 +1124,9 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		tb->arg = 0;
 		tb->ipcbuf = 0;
 		tb->tls = 0;
+#ifndef MUT_TCB_START_KEEPS_REGS
+		tb->regs_valid = 0;			/* the short form names an entry and a stack: registers written earlier by REGS_WRITE are not what it runs with */
+#endif
 		tb->configured = 1;
 		r = tcb_resume(tb, cpu, slot_at(cur, a1)->obj);
 		break;
@@ -1116,7 +1138,11 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		break;
 	case SOT_OBJ_REAP:
 		s = slot_at(cur, a1);
-		if (s != NULL && s->type == CS_ARENA && s->obj != 0 && s->obj <= kst.ks_narena) {
+		/* The slot must be the one that named this life of the arena: KILL moved the epoch on by exactly one (or the arena is retired
+		 * at EPOCH_MAX).  Without it a stale slot could finish the reap of a later owner's arena of the same id.  (No way to hold such a slot
+		 * exists with the current operations -- arena capabilities cannot be copied -- so this is a guard, not a tested fix.) */
+		if (s != NULL && s->type == CS_ARENA && s->obj != 0 && s->obj <= kst.ks_narena &&
+		    (arena_tab[s->obj].a_epoch == s->cid + 1 || (arena_tab[s->obj].a_epoch == EPOCH_MAX && s->cid >= EPOCH_MAX - 1))) {
 			r = do_reap(s->obj);
 			if (r == 0)
 				*s = (struct cap_slot){ 0 };
@@ -1392,7 +1418,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 		if (rc != 0)
 			break;
-		*d = (struct cap_slot){ .type = CS_IRQ, .obj = gsi, .cid = 1 };
+		*d = (struct cap_slot){ .type = CS_IRQ, .obj = gsi, .gen = (uint32_t)((a2 >> 8) & 3), .cid = 1 };	/* gen keeps level | active_low << 1, as IRQ_GET does: a later IRQ_CLEAR + IRQ_SET rebinds the line the same way */
 		r = 0;
 		break;
 	}
@@ -1427,7 +1453,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 	case SOT_OBJ_IRQ_CLEAR:
 		s = slot_at(cur, a1);
 		if (s != NULL && s->type == CS_IRQ) {
-			irq_unbind(s->obj);		/* the line stays this handler's, bound to nothing */
+			irq_unbind(s->obj);		/* the line is unbound and free (another IRQ_BIND may take it; this handler's IRQ_SET then gets EEXIST) */
 			r = 0;
 		}
 		break;

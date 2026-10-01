@@ -7,31 +7,33 @@ estado: completo
 
 # Hallazgos de la documentación
 
-Qué apareció al documentar cada función y al revisarla contra el código (ocho agentes escribieron las notas y cuatro revisaron una muestra amplia de ellas; ver [[Indice]]). **Todo esto sale de leer el código: nada de lo de abajo se reprodujo con un test**, salvo donde se dice. Los marcados «código» son defectos del programa; los demás son comentarios o scripts que no dicen lo que hacen. Ninguno se corrigió salvo lo listado en «Ya corregido».
+Qué apareció al documentar cada función y al revisarla contra el código (ocho agentes escribieron las notas y cuatro revisaron una muestra amplia de ellas; ver [[Indice]]). Los defectos salieron de leer el código; luego se corrigieron los que eran reales, cada uno con una prueba (ver el estado en la tabla). Los demás son comentarios o scripts que no dicen lo que hacen.
 
-## Defectos del código (por leer, sin reproducir)
+## Defectos del código: estado
 
-| # | Dónde | Qué pasa |
-|---|---|---|
-| 1 | `ipc.c:85-103` (`wq_push`/`wq_pop`) | el `KASSERT(w->len < MAX_THREADS)` puede dispararse con nombres obsoletos o duplicados en la cola de un endpoint: matar un hilo bloqueado en `Recv` y reusar su slot 64 veces, o suspender/reanudar un hilo bloqueado en `Recv` (se vuelve a encolar con la entrada anterior vigente, `sched.c:443-447`). Es un `panic` del kernel alcanzable por quien controla hilos |
-| 2 | `sched.c:473-475` (`thread_set_prio`) | el comentario «the entry in the old queue goes stale» es falso: `rq_pop_best` valida generación y estado, no prioridad. El hilo queda duplicado en dos colas y puede correr una vez más desde la prioridad vieja; con `SOT_CFG_PRIO` repetido, `rq_push` puede llegar a `KASSERT(rq_len < MAX_THREADS)` |
-| 3 | `syscall.c:148-154` (`SYS_YIELD`, y `SYS_SLEEP`) | sin planificador (modo `user_run`) `sched_current` es NULL: un programa de `user_run` que haga `SYS_YIELD` produce una falta de página en anillo 0. Latente (los programas de prueba no lo hacen) pero rompe «ring 3 no puede hacer entrar en pánico al kernel» |
-| 4 | `objs.c:690-699` (`ut_reset`) | pone `narenas = 0` aunque `do_kill` devolviera `-EBUSY` o `do_reap` `-EAGAIN`: esas arenas quedan vivas o muriendo, fuera del presupuesto y sin reembolso, y `SOT_OBJ_UT_RESET`/`CNODE_REVOKE` devuelven 0 igual |
-| 5 | `objs.c:1117-1124` (`SOT_OBJ_REAP`) | no comprueba la época del slot (`arena_of` sí lo hace en `KILL`); como `k_arena_create` reutiliza arenas libres del mismo tamaño con el mismo id, un slot viejo puede completar el `REAP` de una arena en `DYING` de otro dueño |
-| 6 | `objs.c:1125-1190` (`REGS_READ`/`REGS_WRITE`) | el encabezado (regla M6) dice que los registros de otro hilo solo se ven mientras espera a su manejador de faltas; el código solo rechaza `t == cur` y no mira el estado del hilo |
-| 7 | `objs.c:466-473` (`TCB_START`/`tcb_resume`) | `TCB_START` no reinicia `regs_valid`: tras un `REGS_WRITE` previo, `tcb_resume` arranca con `tb->regs` en vez de `entry`/`sp` |
-| 8 | `objs.c` (`SOT_OBJ_MAP` con `SOT_MAP_REMAP`) | desmapea el mapeo viejo antes de validar el resto: un `-EEXIST`/`-ENOMEM` posterior deja el frame sin ningún mapeo |
-| 9 | `objs.c` (`SOT_OBJ_IRQ_BIND`/`IRQ_SET`) | `IRQ_BIND` deja `gen = 0` en el slot del handler: nivel y polaridad no se guardan y un `IRQ_SET` posterior usa nivel 0 y polaridad 0 |
-| 10 | `ipc.c:339` (`do_recv`) | al recibir un `Call` pisa `cur->reply_to` sin mirar si había un llamador pendiente: el anterior queda bloqueado en `W_CALL_REPLY` sin quien le responda |
-| 11 | `kern.c:410` (`k_arena_kill`) | si el buzón de la CPU está lleno (`ks_nmbox[c] >= MAX_MBOX`) la publicación se pierde sin avisar y `k_arena_reap` esperaría un ack que nunca llega |
-| 12 | `kern.c` (`k_wake_all`, `k_sleep_on`) | `k_wake_all` descarta a los dormidos que no caben en la cola de ejecución; `k_sleep_on` no devuelve nada, así que un fallo es indistinguible de un éxito |
-| 13 | `guest.h:251-255` (`sot_guest_elf_load`, rutas de `undo_pages`) | tras un fallo tardío entrega páginas **sin poner a cero** a la lista de reciclado (el contenido del ELF queda ahí y `sot_guest_page` las entrega como «a cero»: puede filtrar contenido a un `mmap` anónimo); y si falla una escritura tras `mapped++`, el primer bucle recorre `seg[mapped]`, que puede ser `seg[nseg]` sin inicializar |
-| 14 | `cpio.h:184-211` (`cpio_get_file`) | el chequeo de límites omite el redondeo de `data` a múltiplo de 4 y devuelve por coincidencia de nombre antes de comprobar `next > len`: el puntero puede quedar hasta 3 bytes más allá de `len` |
-| 15 | `spawn.h:60-62` (`sot_spawn_configure`) | solo `win[0..1]` se registran; `ipc_slot[0]` y los slots de las páginas de pila quedan en variables locales y el padre no puede liberarlos (ocupan slots de `m->slots`) |
-| 16 | `rt/src/start.c:78`, `rt/src/sys.c:189-191` | si el TLS no cabe en los 16 KiB estáticos, `init_static_tls` vuelve sin avisar: el programa sigue sin `%fs` ni `sot__ipcbuf`. Además `exit()` de musl corre los destructores dos veces (`__libc_exit_fini` y luego `sotrt_exit`) |
-| 17 | `memmap.c:80` (Multiboot2, framebuffer) | la guarda `size >= 8+21` leía el byte `+29` (fuera de la etiqueta mínima). **Corregido** a `8+22`; con GRUB no se manifestaba (la etiqueta mide 32) |
-| 18 | `main.c` (`cmdline_uint`) | `cmdline_uint("cpus")` coincide con cualquier clave que termine en `cpus` (p. ej. `xcpus=3`) y no detecta desbordamiento |
-| 19 | `fbcon.c` (`fbcon_putc`) | un `\\n` en la última fila limpia la pantalla en ese momento: si es el último carácter impreso, la pantalla queda en blanco |
+Los hallazgos salieron de leer el código. Los marcados «arreglado» se corrigieron después, cada uno con una prueba que falla si se reintroduce el defecto (un **mutante**: el kernel roto a propósito con `-DMUT_*`, que `sotkernel/tools/qemu_test.sh` exige detectar) o una prueba de host.
+
+| # | Dónde | Qué pasaba | Estado |
+|---|---|---|---|
+| 1 | `ipc.c` (`wq_push`) | la cola de espera de un endpoint se llenaba de nombres de hilos muertos o duplicados y el `KASSERT` paraba el kernel (reproducido: 80 receptores encolados y matados) | **arreglado**: se encola una sola vez y una cola llena descarta los nombres no vivos. Mutante `MUT_WQ_NO_COMPACT` (termina en `PANIC`) |
+| 2 | `sched.c` (`thread_set_prio`) | dejaba al hilo duplicado en dos colas de prioridad; `TCB_CONFIGURE` repetido llenaba la cola y paraba el kernel (reproducido) | **arreglado**: mueve su única entrada. Mutante `MUT_SETPRIO_STALE` (`PANIC`) |
+| 3 | `syscall.c` (`SYS_YIELD`/`SYS_SLEEP`) | sin planificador, falta de página en anillo 0 (reproducido) | **arreglado**: `Yield` devuelve 0 y `Sleep` `-ENOSYS`. Programa de anillo 3 `prog_nosched`, mutante `MUT_NOSCHED_YIELD` (`PANIC`) |
+| 4 | `objs.c` (`ut_reset`) | olvidaba arenas que no pudo terminar y devolvía 0 (reproducido: presupuesto perdido) | **arreglado**: las conserva y devuelve `-EBUSY`; también reapea las en `DYING`. Mutante `MUT_UT_RESET_FORGETS` |
+| 5 | `objs.c` (`SOT_OBJ_REAP`) | no comprobaba la época del slot | **guarda agregada, sin prueba**: con las operaciones actuales no se puede construir un slot viejo (las capacidades de arena no se copian), así que no es alcanzable |
+| 6 | `objs.c` (`REGS_READ`/`REGS_WRITE`) | el comentario decía «solo si espera a su manejador de faltas»; el código acepta cualquier hilo que no sea el llamador | **comentario corregido**: es seguro mientras el planificador corra en una CPU; con varias CPU hay que restringirlo |
+| 7 | `objs.c` (`TCB_START`) | no reiniciaba `regs_valid`: arrancaba en los registros escritos antes (reproducido) | **arreglado**. Mutante `MUT_TCB_START_KEEPS_REGS` |
+| 8 | `objs.c` (`MAP` + `REMAP`) | «desmapea antes de validar» | **no alcanzable**: tras desmapear el mapeo viejo las validaciones siguientes no pueden fallar (mismas páginas, tablas ya creadas) |
+| 9 | `objs.c` (`IRQ_BIND`) | no guardaba nivel/polaridad en el slot | **arreglado, sin prueba**: no se puede observar desde anillo 3. El comentario de `IRQ_CLEAR` también estaba mal (la línea queda libre) |
+| 10 | `ipc.c` (`do_recv`) | al tomar una Call nueva sin haber respondido la anterior, el llamador previo quedaba bloqueado para siempre (reproducido) | **arreglado**: recibe `-EPIPE`. Mutante `MUT_RECV_KEEPS_REPLY` |
+| 11 | `kern.c` (`k_arena_kill`) | si el buzón de la CPU está lleno, la publicación se pierde | **no arreglado**: es del modelo verificado con CBMC (cota `MAX_MBOX`); cambiarlo exige repetir la verificación |
+| 12 | `kern.c` (`k_wake_all`, `k_sleep_on`) | descartan sin avisar si no caben | **no arreglado**: ídem |
+| 13 | `guest.h` (`sot_guest_elf_load`) | tras un fallo tardío entregaba páginas sin poner a cero a la lista de reciclado, y contaba un segmento antes de escribirlo | **arreglado**. Prueba de host `guest_test` (falla en el código viejo) |
+| 14 | `cpio.h` (`cpio_get_file`) | el puntero devuelto podía pasar hasta 3 bytes del final del archivo | **arreglado**. Prueba de host `cpio_test` (falla en el código viejo) |
+| 15 | `spawn.h` (`sot_spawn_configure`) | los slots de las páginas de pila y del IPC buffer no se registran: el padre no puede liberarlos | **no arreglado**: sin efecto práctico hoy (orch nunca destruye ni recrea procesos nativos); exige guardar los slots en `sot_proc_t` |
+| 16 | `rt/src/start.c` | TLS que no cabe: arranque silencioso sin `%fs`; destructores corridos dos veces | **arreglado**: termina con un mensaje (127); los destructores corren una vez. Sin prueba dedicada |
+| 17 | `memmap.c` (framebuffer) | guarda `size >= 8+21` leía un byte de más | **arreglado** |
+| 18 | `main.c` (`cmdline_uint`) | `xcpus=3` coincidía con `cpus` | **arreglado** (la clave empieza una palabra; valor acotado). Sin prueba dedicada |
+| 19 | `fbcon.c` | un `\n` en la última fila limpiaba la pantalla en el acto | **arreglado** (limpia cuando el siguiente carácter necesita fila). Sin prueba dedicada |
 
 ## Comentarios y scripts que no dicen lo que hacen
 

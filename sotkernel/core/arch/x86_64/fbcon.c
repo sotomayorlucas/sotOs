@@ -62,8 +62,7 @@ fbcon_putc(char c)
 	}
 	if (c == '\n') {
 		cx = 0;
-		if (++cy >= rows)
-			fb_clear();
+		cy++;					/* may be == rows: the page is cleared when the NEXT character needs a row, so a final newline leaves the text */
 		return;
 	}
 	if (c == '\t') {
@@ -74,9 +73,10 @@ fbcon_putc(char c)
 	}
 	if (cx >= cols) {
 		cx = 0;
-		if (++cy >= rows)
-			fb_clear();
+		cy++;
 	}
+	if (cy >= rows)
+		fb_clear();
 	fb_glyph(cx++, cy, c);
 }
 

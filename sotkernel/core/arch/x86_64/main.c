@@ -88,7 +88,7 @@ paging_selftest(void)
 
 extern const uint8_t prog_hello_start[], prog_hello_end[], prog_peek_start[], prog_peek_end[], prog_cli_start[],
     prog_cli_end[], prog_wcode_start[], prog_wcode_end[], prog_xstack_start[], prog_xstack_end[],
-    prog_ncrip_start[], prog_ncrip_end[], prog_badptr_start[], prog_badptr_end[];
+    prog_ncrip_start[], prog_ncrip_end[], prog_badptr_start[], prog_badptr_end[], prog_nosched_start[], prog_nosched_end[];
 
 /* Ring 3.  The first program must run and exit normally; every FAULT program must be ended by the kernel
  * with the right exception and leave the kernel standing (a program that is NOT stopped is the failure). */
@@ -119,6 +119,9 @@ user_selftest(void)
 	rc = user_run(prog_badptr_start, prog_badptr_end, USER_BASE, 0);
 	kprintf("user: three hostile syscall pointers -> exit code %lx\n", rc);
 	KASSERT(rc == ((uint64_t)-42 & 0xFFFF));	/* all three answered -EFAULT: the kernel checked them */
+	rc = user_run(prog_nosched_start, prog_nosched_end, USER_BASE, 0);
+	KASSERT(rc == 77);			/* Yield with no scheduler is a no-op, Sleep is refused: neither takes the kernel down */
+	kprintf("user: Yield and Sleep before the scheduler exists are answered, not fatal\n");
 	kprintf("user: 5 hostile programs ended by the kernel, 3 hostile pointers refused, none survived\n");
 }
 
@@ -131,12 +134,14 @@ cmdline_uint(const char *key, unsigned dflt)
 	for (const char *p = boot_cmdline; *p; p++) {
 		const char *k = key, *q = p;
 
+		if (p != boot_cmdline && p[-1] != ' ')	/* a key starts a word: "xcpus=3" is not "cpus=3" */
+			continue;
 		while (*k && *q == *k)
 			k++, q++;
 		if (*k == 0 && *q == '=') {
 			unsigned v = 0;
 
-			for (q++; *q >= '0' && *q <= '9'; q++)
+			for (q++; *q >= '0' && *q <= '9' && v < 100000; q++)	/* bounded: a long digit string cannot wrap around */
 				v = v * 10 + (unsigned)(*q - '0');
 			return v;
 		}

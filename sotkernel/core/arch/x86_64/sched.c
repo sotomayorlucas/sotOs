@@ -49,6 +49,34 @@ rq_push(struct tcb *t)
 	prio_bitmap |= 1u << t->prio;
 }
 
+#ifndef MUT_SETPRIO_STALE
+/* Take `t`'s entry out of its priority queue.  1 if it was there.  Keeps the invariant that a runnable thread has at most one entry. */
+static int
+rq_remove(const struct tcb *t)
+{
+	unsigned p = t->prio, n = 0, found = 0;
+	struct tref keep[MAX_THREADS];
+
+	for (unsigned i = 0; i < rq_len[p]; i++) {
+		struct tref r = runq[p][(rq_head[p] + i) % MAX_THREADS];
+
+		if (r.id == t->id && r.gen == t->gen)
+			found = 1;
+		else
+			keep[n++] = r;
+	}
+	if (!found)
+		return 0;
+	for (unsigned i = 0; i < n; i++)
+		runq[p][i] = keep[i];
+	rq_head[p] = 0;
+	rq_len[p] = n;
+	if (n == 0)
+		prio_bitmap &= ~(1u << p);
+	return 1;
+}
+#endif
+
 static struct tcb *
 rq_pop_best(void)
 {
@@ -469,9 +497,16 @@ void
 thread_set_prio(struct tcb *t, unsigned prio)
 {
 	KASSERT(prio > 0 && prio < SCHED_PRIOS - 1);
+#ifdef MUT_SETPRIO_STALE
 	t->prio = (uint8_t)prio;
 	if (t->state == TS_RUNNABLE)
-		rq_push(t);			/* the entry in the old queue goes stale */
+		rq_push(t);			/* the old defect: the entry in the old queue is NOT stale (rq_pop_best checks generation and state only) */
+#else
+	if (t->state == TS_RUNNABLE && rq_remove(t))
+		t->prio = (uint8_t)prio, rq_push(t);	/* it was queued: move its single entry to the new priority's queue */
+	else
+		t->prio = (uint8_t)prio;		/* not queued (running, blocked, ...): it is queued, if at all, by whoever makes it runnable, at this priority */
+#endif
 }
 
 void

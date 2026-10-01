@@ -43,12 +43,12 @@ estado: completo
 ### `paging_selftest`
 `static void paging_selftest(void)`  ·  `main.c:74`
 
-**Qué hace:** audita W^X antes y después de instalar las tablas del kernel. `wx_audit(read_cr3(), &boot)` sobre las tablas de arranque e imprime hojas y cuántas son escribibles+ejecutables; `KASSERT(boot.writable_exec > 0)` (las tablas de arranque violan W^X a propósito: prueba que el auditor es capaz de fallar). Llama a `paging_init()`; vuelve a auditar `now` y `KASSERT(now.leaves > 0 && now.writable_exec == 0)`.
+**Qué hace:** audita W^X antes y después de instalar las tablas del kernel. `wx_audit(read_cr3(), &boot)` sobre las tablas de arranque e imprime hojas y cuántas son escribibles+ejecutables; `KASSERT(boot.writable_exec > 0)` (las tablas de arranque violan W^X a propósito: prueba que el auditor es capaz de fallar). Llama a `paging_init()` y justo después a `fbcon_init()` (el mapeo de arranque ya no existe: la consola de framebuffer debe pasar a su propio mapeo antes del siguiente `kprintf`); vuelve a auditar `now` y `KASSERT(now.leaves > 0 && now.writable_exec == 0)`.
 **Escenario/defecto que detecta:** un auditor ciego (que siempre diga 0) o tablas del kernel con alguna página W+X. Con `SELFTEST_WX_BUG` (`image_flags` devuelve `W` para `.text`) el segundo `KASSERT` debe fallar.
-**Usa:** `wx_audit`, `paging_init`, `read_cr3` · **La usa:** `kmain`.
+**Usa:** `wx_audit`, `paging_init`, `fbcon_init`, `read_cr3` · **La usa:** `kmain`.
 
 ### `user_selftest`
-`static void user_selftest(void)`  ·  `main.c:101`
+`static void user_selftest(void)`  ·  `main.c:102`
 
 **Qué hace:** corre programas de anillo 3 con `user_run(start, end, base, 0)` y verifica lo que el kernel hizo con cada uno. Primero `hello`: debe terminar con código 42 (salida normal). Luego, cada programa hostil debe ser terminado por el kernel con la excepción correcta y dejar el kernel en pie: `peek` (lee memoria del kernel) -> `USER_FAULT(14)` (#PF); `cli` -> `USER_FAULT(13)` (#GP, instrucción privilegiada); `wcode` (escribe en su página de código R+X) -> #PF; `xstack` (ejecuta su pila) -> #PF; `ncrip` cargado en `0x00007FFFFFFFF000` (su `syscall` queda al final de la página, `rcx` no canónico) -> `USER_FAULT(13)`: SYSRET a un RIP no canónico se rechaza, no se ejecuta; `badptr` (tres `write` con punteros hostiles: dirección del kernel, puntero cuyo final desborda 2^64, longitud absurda) -> código de salida `(uint64_t)-42 & 0xFFFF`, es decir tres `-EFAULT` (-14 x 3).
 **Imprime:** «user: hello exited with ..», «user: three hostile syscall pointers -> exit code ..», «user: 5 hostile programs ended by the kernel, 3 hostile pointers refused, none survived».
@@ -56,28 +56,28 @@ estado: completo
 **Usa:** `user_run`, `KASSERT` · **La usa:** `kmain`.
 
 ### `cmdline_uint`
-`static unsigned cmdline_uint(const char *key, unsigned dflt)`  ·  `main.c:127`
+`static unsigned cmdline_uint(const char *key, unsigned dflt)`  ·  `main.c:132`
 
-**Qué hace:** busca en `boot_cmdline` una aparición de `key=N` y devuelve N. Recorre cada posición `p` de la cadena; compara `key` carácter a carácter desde `p`; si `key` se agotó y el siguiente carácter es `=`, lee dígitos decimales (`v = v*10 + d`, sin tope ni detección de desbordamiento) y devuelve `v`. Si no hay coincidencia, `dflt`.
+**Qué hace:** busca en `boot_cmdline` una palabra `key=N` y devuelve N. Recorre cada posición `p` de la cadena; si `p` no es el comienzo de la cadena y el carácter anterior no es un espacio, la salta (la clave debe empezar una palabra: `xcpus=3` no coincide con `cpus`). Compara `key` carácter a carácter desde `p`; si `key` se agotó y el siguiente carácter es `=`, lee dígitos decimales (`v = v*10 + d`) mientras `v < 100000` (el valor queda acotado: una cadena larga de dígitos no puede dar la vuelta) y devuelve `v`. Si no hay coincidencia, `dflt`.
 **Parámetros:** `key` — nombre sin `=` (ej. `"cpus"`) · `dflt` — valor por omisión.
-**Devuelve:** el valor numérico; 0 si tras `=` no hay dígitos.
+**Devuelve:** el valor numérico (acotado como arriba); 0 si tras `=` no hay dígitos.
 **Estado que toca:** ninguno (lee `boot_cmdline`).
-**Notas:** coincide también con sufijos de otro nombre (la búsqueda no exige que `key` empiece en una frontera de palabra: `xcpus=3` coincidiría con `cpus`). `boot_cmdline` solo se llena con Multiboot2 (ver [[x86_64-memmap.c]]); en PVH queda vacía y siempre se devuelve `dflt`.
+**Notas:** el valor devuelto puede superar 99999 solo por el último dígito (el tope se comprueba antes de cada dígito: máximo 999999). `boot_cmdline` solo se llena con Multiboot2 (ver [[x86_64-memmap.c]]); en PVH queda vacía y siempre se devuelve `dflt`.
 **La usa:** `kmain` (`cpus`).
 
 ### `kmain`
-`void kmain(uint64_t start_info)`  ·  `main.c:149`
+`void kmain(uint64_t start_info)`  ·  `main.c:155`
 
 **Qué hace:** arranque del BSP. Pasos:
 1. `ka` = `v2p(__kernel_end)` redondeado a 4096 (fin físico de la imagen); `proto = boot_proto`.
 2. `serial_init()`; imprime «sotkernel F1 x86_64».
 3. `memmap_parse(start_info, proto)`; si devuelve distinto de 0: `panic("no usable boot memory map ...")`.
 4. `boot_max_cpus = cmdline_uint("cpus", MAX_CPUS)`; si es 0 o mayor que `MAX_CPUS`, vuelve a `MAX_CPUS`.
-5. Imprime el protocolo (`multiboot2` o `pvh`) y la línea de comandos; `memmap_print()`; `freemap_build(ka)`; lista módulos y rangos libres (marca `(heap)` el elegido). `KASSERT(freemap_heap < freemap_n)`.
+5. Imprime el protocolo (`multiboot2` o `pvh`) y la línea de comandos; `fbcon_early()` (consola de framebuffer temprana, antes de las tablas propias, si el framebuffer está bajo 4 GiB); `memmap_print()`; `freemap_build(ka)`; lista módulos y rangos libres (marca `(heap)` el elegido). `KASSERT(freemap_heap < freemap_n)`.
 6. `top` = fin del rango del heap; `bootalloc_init(base, top)`.
 7. Módulos por debajo de 1 MiB (GRUB puede dejarlos en memoria convencional): el kernel nunca mapea ese rango y el trampolín de AP vive allí; se copian al heap con `boot_alloc` (redondeado a página, alineado a 4096) byte a byte bajo el mapeo identidad de arranque, y se actualiza `modules[i].base` con la dirección física nueva (`any2p`).
 8. `smp_prepare()` (después de mover los módulos: coloca el trampolín en `0x8000`).
-9. `percpu[0].cpu_id = 0`; `cpu_tables_init(&percpu[0])`; `pic_disable()`; `syscall_init()`; `exception_selftest()`; `paging_selftest()` (que llama `paging_init`); `fbcon_init()` (necesita las tablas del kernel para mapear el framebuffer); `cpu_features()`; `tsc_init()`; `kernel_cr3 = read_cr3()`; `smp_start()` y `KASSERT(cpus_online == cpus_expected)`; `mitigate_init()`; `user_selftest()`; `portal_selftest()`; `sched_selftest()`; `ipc_selftest()`.
+9. `percpu[0].cpu_id = 0`; `cpu_tables_init(&percpu[0])`; `pic_disable()`; `syscall_init()`; `exception_selftest()`; `paging_selftest()` (que llama `paging_init` y, justo después, `fbcon_init()`, que reubica la consola de framebuffer al mapeo sin caché); `cpu_features()`; `tsc_init()`; `kernel_cr3 = read_cr3()`; `smp_start()` y `KASSERT(cpus_online == cpus_expected)`; `mitigate_init()`; `user_selftest()`; `portal_selftest()`; `sched_selftest()`; `ipc_selftest()`.
 10. Si `nmodules > 0`, `root_run(top)` (arranca la tarea raíz con el resto de memoria).
 11. `smp_stress_bsp()` si `SELFTEST_SMP`; `boot_handoff()`: el asignador queda congelado (I: el anillo 0 no asigna nada después; todo objeto posterior sale de un retype sobre un untyped); imprime lo que resta para untypeds; con `SELFTEST_PANIC`, un `boot_alloc(16, 16)` posterior debe fallar con `KASSERT`.
 12. Imprime «sotkernel: F1 boot ok». Si `proto != 2` (PVH/QEMU): `outb(0xF4, 0x10)` (QEMU sale con estado 33); en Multiboot2 (hardware real) no hay puerto de salida, así que la pantalla queda como está. Termina en bucle `hlt`.
@@ -86,4 +86,4 @@ estado: completo
 **Estado que toca:** `boot_max_cpus`, `percpu[0]`, `modules[]`, `kernel_cr3`, el asignador de arranque, tablas de página, MSR, consola.
 **Precondiciones e invariantes:** corre en un solo BSP, con IF = 0 hasta que la planificación lo habilite; tras `boot_handoff()` no se reserva memoria en anillo 0.
 **Usa:** todo lo anterior · **La usa:** `long_high` ([[x86_64-entry.S]]).
-**Notas:** el texto «sotkernel F1 x86_64» aparece antes de cualquier cosa: con framebuffer, se acumula en `console_early` y se reproduce en `fbcon_init`. `SELFTEST_*` no son mutantes `MUT_*` sino configuraciones de prueba.
+**Notas:** el texto «sotkernel F1 x86_64» aparece antes de cualquier cosa: con framebuffer, se acumula en `console_early` y se reproduce en `fbcon_early` (o en `fbcon_init` si el framebuffer está sobre 4 GiB). `SELFTEST_*` no son mutantes `MUT_*` sino configuraciones de prueba.

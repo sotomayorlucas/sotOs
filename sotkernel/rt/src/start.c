@@ -75,8 +75,15 @@ init_static_tls(void)
 	uintptr_t base;
 	unsigned char *tls;
 
-	if (env.tls.region_size > sizeof(static_tls))
-		return;
+	if (env.tls.region_size > sizeof(static_tls)) {
+		/* a program with more TLS than the static block would run with no %fs and no IPC buffer pointer, and fault somewhere far from here */
+		static const char msg[] = "sotrt: this program needs more thread-local storage than the runtime's static block (SOTRT_STATIC_TLS); not started\n";
+
+		(void)sot_syscall3(SOT_SYS_WRITE, (uint64_t)msg, sizeof msg - 1 > 128 ? 128 : sizeof msg - 1, 0);
+		(void)sot_syscall3(SOT_SYS_EXIT, 127, 0, 0);
+		for (;;)
+			__asm__ volatile("ud2");
+	}
 	base = tls_base_of(region);
 	tls = (unsigned char *)(base - env.tls.memory_size);
 	copy_bytes(tls, env.tls.image, env.tls.image_size);
@@ -139,6 +146,11 @@ run_constructors(void)
 static void
 run_destructors(void)
 {
+	static int done;
+
+	if (done)			/* musl's exit() runs them and then _Exit() ends up in sotrt_exit: the destructors run once */
+		return;
+	done = 1;
 	for (routine *f = __fini_array_end; f > __fini_array_start;)
 		(*--f)();
 	_fini();

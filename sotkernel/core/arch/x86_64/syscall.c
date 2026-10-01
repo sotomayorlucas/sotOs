@@ -105,8 +105,16 @@ syscall_dispatch(struct trapframe *tf)
 		user_leave(tf->rdi & 0xFFFF);	/* never returns */
 	case SYS_YIELD:
 		tf->rax = 0;
+#ifndef MUT_NOSCHED_YIELD
+		if (!sched_active)			/* the boot-time programs (user_run) have no scheduler: sched_current is not a thread yet */
+			break;
+#endif
 		return sched_switch(tf);
 	case SYS_SLEEP:
+		if (!sched_active) {			/* nothing to sleep on: refuse instead of dereferencing a thread that does not exist */
+			tf->rax = (uint64_t)ENOSYS_;
+			break;
+		}
 		sched_block(sched_current, sched_ticks + tf->rdi);
 		tf->rax = 0;
 		return sched_switch(tf);

@@ -241,18 +241,19 @@ sot_guest_elf_load(sot_guest_t *g, const uint8_t *img, const struct sot_elf_plan
 		for (k = 0; k < e->pages; k++)
 			if (sot_guest_page(g, e->va + k * 4096, e->rights) != 0)
 				goto undo_pages;
-		mapped++;
 		if (e->filesz && sot_guest_write(g, e->dst, img + e->off, e->filesz, scratch_va) != 0)
 			goto undo_pages;
+		mapped++;				/* only a segment that is entirely mapped AND written counts as done */
 	}
 	return 0;
 undo_pages:
-	/* segment `mapped` is partly mapped (pages 0..k-1); the segments before it are whole */
+	/* segment `mapped` is mapped up to page k-1 (and may be partly written); the segments before it are whole and written.  Their pages
+	 * hold file bytes, so they are zeroed on the way out (scratch_va): the recycle list promises zeroed frames. */
 	for (uint64_t j = 0; j < k; j++)
-		(void)sot_guest_unmap(g, pl->seg[mapped].va + j * 4096, 0);
+		(void)sot_guest_unmap(g, pl->seg[mapped].va + j * 4096, scratch_va);
 	while (mapped-- > 0)
 		for (uint64_t j = 0; j < pl->seg[mapped].pages; j++)
-			(void)sot_guest_unmap(g, pl->seg[mapped].va + j * 4096, 0);
+			(void)sot_guest_unmap(g, pl->seg[mapped].va + j * 4096, scratch_va);
 undo:
 	while (reserved-- > 0)
 		(void)sot_vareserve_free(&g->space->va, pl->seg[reserved].va);

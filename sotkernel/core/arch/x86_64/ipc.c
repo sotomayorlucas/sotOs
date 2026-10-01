@@ -78,9 +78,57 @@ ipc_dump(void)
 #define IPC_EV(op, cur, obj, peer) ((void)0)
 #endif
 
-static void
-wq_push(struct waitq *w, struct tcb *t)
+static void reply_abandon(struct tcb *srv);
+
+#ifndef MUT_WQ_NO_COMPACT
+/* A queued name still stands for a thread that is blocked on this very object. */
+static int
+wq_live(struct tref r, uint64_t obj)
 {
+	struct tcb *t = tref_get(r);
+
+	return t != NULL && t->state == TS_BLOCKED && t->wait_obj == obj &&
+	    (t->wait_kind == W_RECV || t->wait_kind == W_SEND || t->wait_kind == W_CALL_REPLY || t->wait_kind == W_NOTIFY);
+}
+#endif
+
+/*
+ * Queue `t`, which has just blocked on `obj`.  Names of threads that died, were reused or were woken elsewhere stay in the queue until
+ * a pop reaches them, and a Suspend/Resume of a blocked thread re-executes its Recv and queues it again; with nobody popping (a
+ * receiver queue on an endpoint nobody sends to) they would fill it and the KASSERT would stop the kernel.  So a thread is queued once, and
+ * a full queue first drops every name that is no longer live.  At most MAX_THREADS threads exist, `t` is not in the queue yet, so
+ * after that there is room.
+ */
+static void
+wq_push(struct waitq *w, struct tcb *t, uint64_t obj)
+{
+#ifndef MUT_WQ_NO_COMPACT
+	struct tref me = tref_of(t);
+
+	for (unsigned i = 0; i < w->len; i++) {
+		struct tref r = w->q[(w->head + i) % MAX_THREADS];
+
+		if (r.id == me.id && r.gen == me.gen)
+			return;				/* already queued (a resumed Recv): keep its place */
+	}
+	if (w->len >= MAX_THREADS) {
+		struct tref keep[MAX_THREADS];
+		unsigned n = 0;
+
+		for (unsigned i = 0; i < w->len; i++) {
+			struct tref r = w->q[(w->head + i) % MAX_THREADS];
+
+			if (wq_live(r, obj))
+				keep[n++] = r;
+		}
+		for (unsigned i = 0; i < n; i++)
+			w->q[i] = keep[i];
+		w->head = 0;
+		w->len = n;
+	}
+#else
+	(void)obj;
+#endif
 	KASSERT(w->len < MAX_THREADS);
 	w->q[(w->head + w->len++) % MAX_THREADS] = tref_of(t);
 }
@@ -290,6 +338,7 @@ do_send(struct trapframe *tf, struct tcb *cur, uint64_t badge, unsigned grant, s
 		rf->rax = 0;
 		rf->rdi = badge;
 		if (is_call) {
+			reply_abandon(rcv);
 			rcv->reply_to = tref_of(cur);
 			sched_block(cur, 0);
 			cur->wait_kind = W_CALL_REPLY;
@@ -313,8 +362,32 @@ do_send(struct trapframe *tf, struct tcb *cur, uint64_t badge, unsigned grant, s
 	cur->send_badge = badge;
 	cur->send_grant = (uint8_t)grant;
 	cur->reply_from = (struct tref){ 0, 0 };	/* gen 0: queued, not yet received */
-	wq_push(&e->w, cur);
+	wq_push(&e->w, cur, eid);
 	return sched_switch(tf);
+}
+
+/*
+ * A server takes a new Call while it still owes the answer to the previous one: that caller would wait for ever, because the reference
+ * to it is about to be overwritten.  Tell it the call failed (-EPIPE, as for a dead server) and drop the reference.  A server that
+ * wants to answer later keeps the reference first (SOT_OBJ_SAVE_CALLER clears reply_to).
+ */
+static void
+reply_abandon(struct tcb *srv)
+{
+#ifndef MUT_RECV_KEEPS_REPLY
+	struct tcb *old = tref_get(srv->reply_to);
+	struct tref me = tref_of(srv);
+
+	srv->reply_to = (struct tref){ 0, 0 };
+	if (old != NULL && old->state == TS_BLOCKED && old->wait_kind == W_CALL_REPLY && old->reply_from.id == me.id && old->reply_from.gen == me.gen) {
+		old->faulted = 0;
+		old->saved->rax = (uint64_t)EPIPE_;
+		old->reply_from = (struct tref){ 0, 0 };
+		sched_wake(old);
+	}
+#else
+	(void)srv;
+#endif
 }
 
 static struct trapframe *
@@ -336,6 +409,7 @@ do_recv(struct trapframe *tf, struct tcb *cur, struct endpoint *e, int nb)
 		tf->rax = 0;
 		tf->rdi = snd->send_badge;
 		if (is_call) {
+			reply_abandon(cur);
 			cur->reply_to = tref_of(snd);
 			snd->reply_from = tref_of(cur);	/* it now waits for OUR reply */
 			return tf;
@@ -354,7 +428,7 @@ do_recv(struct trapframe *tf, struct tcb *cur, struct endpoint *e, int nb)
 	sched_block(cur, 0);
 	cur->wait_kind = W_RECV;
 	cur->wait_obj = eid;
-	wq_push(&e->w, cur);
+	wq_push(&e->w, cur, eid);
 	return sched_switch(tf);
 }
 
@@ -547,7 +621,7 @@ do_wait(struct trapframe *tf, struct tcb *cur, const struct cap_slot *c, int nb)
 	sched_block(cur, 0);
 	cur->wait_kind = W_NOTIFY;
 	cur->wait_obj = (uint64_t)n;
-	wq_push(&n->w, cur);
+	wq_push(&n->w, cur, (uint64_t)n);
 	return sched_switch(tf);
 }
 

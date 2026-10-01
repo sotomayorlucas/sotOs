@@ -44,6 +44,8 @@ cpio_get_file(const void *archive, unsigned long len, const char *name, unsigned
 				return NULL;
 		}
 		data = (off + 110 + namesize + 3) & ~3UL;
+		if (data > len || filesize > len - data)	/* the name's padding is part of the layout: the data must lie inside the archive */
+			return NULL;
 		next = (data + filesize + 3) & ~3UL;
 		{
 			const char *a = fname, *b = name;

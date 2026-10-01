@@ -158,6 +158,10 @@ int main(void)
 			int rc = sot_guest_elf_load(&g, img, &pl, 0x7000000);
 			fail_at = 0;
 			if (rc != 0) assert(g.space->n == 0 && g.space->va.n == 0 && count(mapped) == 0);
+			if (rc != 0)					/* a frame parked on the recycle list is handed out as "zeroed": it must be, whatever the load had written */
+				for (int i = 0; i < g.nrecycle; i++)
+					for (int k = 0; k < 4096; k++)
+						assert(pg[pgi[g.recycle[i]]][k] == 0);
 		}
 	}
 	printf("guest_test: ok\n");

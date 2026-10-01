@@ -188,6 +188,14 @@ suicidal(void)			/* asks to kill the arena it runs in */
 }
 
 static void
+until_set(volatile int64_t *f, const char *what)	/* until a handler stores a result other than the initial 1 */
+{
+	for (unsigned i = 0; i < 3000 && *f == 1; i++)
+		sot_sleep(1);
+	eq(what, *f != 1, 1);
+}
+
+static void
 until(volatile uint64_t *f, const char *what)
 {
 	for (unsigned i = 0; i < 3000 && *f == 0; i++)
@@ -255,6 +263,194 @@ ipc_objects(void)
 	eq("...no thread of A is left", sot_obj(SOT_OBJ_STAT, 0, 0, 0, 0), base);
 	eq("A's endpoint is dead too", sot_call(22, &m), -SOT_EINVAL);
 	eq("reap A", sot_obj(SOT_OBJ_REAP, 20, 0, 0, 0), 0);
+}
+
+/* ---- stale names in a wait queue must not stop the kernel ---- */
+static void
+rx_forever(void)		/* blocks in Recv on slot 61 (an endpoint nobody sends to) until its arena is killed */
+{
+	struct sot_msg m = { 0 };
+
+	(void)sot_recv(61, &m);
+	sot_exit(0);
+}
+
+static void
+wq_stale(void)
+{
+	struct sot_msg m = { 0 };
+	int64_t alive = sot_obj(SOT_OBJ_STAT, 0, 0, 0, 0);
+
+	eq("arena for the endpoint", arena(60, 2) > 0, 1);
+	eq("an endpoint nobody will send to", sot_obj(SOT_OBJ_RETYPE, 60, SOT_T_ENDPOINT, 1, 62), 0);
+	eq("its receive capability", sot_obj(SOT_OBJ_COPY, 62, 61, SOT_R, 0), 0);
+	eq("its send capability", sot_obj(SOT_OBJ_COPY, 62, 63, SOT_W, 0), 0);
+	/* 80 receivers queue on it and are killed while queued: their names stay in the queue (nothing pops a receiver queue here). With
+	 * room for 64 names, the 65th push used to hit a KASSERT and stop the kernel. */
+	for (unsigned i = 0; i < 80; i++) {
+		eq("arena for a receiver", arena(64, 2) > 0, 1);
+		eq("its tcb", sot_obj(SOT_OBJ_RETYPE, 64, SOT_T_TCB, 1, 65), 0);
+		eq("start it", sot_obj(SOT_OBJ_TCB_START, 65, (uint64_t)rx_forever, STACK(3), 10), 0);
+		sot_sleep(1);					/* let it block in Recv */
+		eq("kill the arena: the receiver ends while queued", sot_obj(SOT_OBJ_KILL, 64, 0, 0, 0), 0);
+		sot_sleep(1);
+		eq("reap it", sot_obj(SOT_OBJ_REAP, 64, 0, 0, 0), 0);
+		(void)sot_obj(SOT_OBJ_DELETE, 65, 0, 0, 0);	/* the dead tcb's slot */
+	}
+	eq("no receiver is left alive", sot_obj(SOT_OBJ_STAT, 0, 0, 0, 0) <= alive, 1);
+	eq("a live receiver can still queue and be served", sot_obj(SOT_OBJ_RETYPE, 60, SOT_T_TCB, 1, 66), 0);
+	eq("start it", sot_obj(SOT_OBJ_TCB_START, 66, (uint64_t)rx_forever, STACK(3), 10), 0);
+	sot_sleep(2);
+	m.w[0] = SOT_INFO(3, 0, 0);
+	eq("a send reaches the live one (not a stale name)", sot_send(63, &m), 0);
+	sot_sleep(2);
+	eq("...and it ended", sot_obj(SOT_OBJ_STAT, 0, 0, 0, 0) <= alive, 1);
+	eq("kill the endpoint's arena", sot_obj(SOT_OBJ_KILL, 60, 0, 0, 0), 0);
+	eq("reap it", sot_obj(SOT_OBJ_REAP, 60, 0, 0, 0), 0);
+}
+
+/* ---- resetting an untyped must not forget the arenas it could not end ---- */
+static volatile int64_t reset_rc = 1;
+
+static void
+resetter(void)			/* runs inside an arena of the untyped it resets: that arena cannot be ended from here */
+{
+	reset_rc = sot_obj(SOT_OBJ_UT_RESET, 80, 0, 0, 0);
+	sot_exit(0);
+}
+
+static void
+ut_reset_busy(void)
+{
+	struct sot_retype rt = { .src = 80, .type = SOT_T_TCB, .pages = 1, .dst_cnode = SOT_CNODE_SELF, .dst_idx = 81 };
+
+	eq("a budget of 16 pages", sot_obj(SOT_OBJ_UT_SPLIT, SOT_ROOT_UNTYPED_SLOT, 16, 80, 0), 0);
+	eq("...all of it free", sot_obj(SOT_OBJ_UT_INFO, 80, 0, 0, 0), 16);
+	eq("a tcb made from the budget", sot_obj(SOT_OBJ_RETYPE2, (uint64_t)&rt, 0, 0, 0), 0);
+	eq("...the budget is used", sot_obj(SOT_OBJ_UT_INFO, 80, 0, 0, 0) < 16, 1);
+	eq("start it", sot_obj(SOT_OBJ_TCB_START, 81, (uint64_t)resetter, STACK(3), 10), 0);
+	until_set(&reset_rc, "the thread tried to reset its own budget");
+	eq("...and was told the budget could not be emptied (its own arena is in it)", reset_rc, -SOT_EBUSY);
+	sot_sleep(2);
+	eq("the arena was NOT forgotten: the budget is still short", sot_obj(SOT_OBJ_UT_INFO, 80, 0, 0, 0) < 16, 1);
+	eq("from outside it works", sot_obj(SOT_OBJ_UT_RESET, 80, 0, 0, 0), 0);
+	eq("...and every page is back", sot_obj(SOT_OBJ_UT_INFO, 80, 0, 0, 0), 16);
+}
+
+/* ---- TCB_START runs the entry it is given, not registers an earlier REGS_WRITE left on the object ---- */
+static volatile uint64_t entry_seen;
+
+static void right_entry(void) { entry_seen = 1; sot_exit(0); }
+static void wrong_entry(void) { entry_seen = 2; sot_exit(0); }
+
+static void
+start_regs(void)
+{
+	struct sot_regs rg = { 0 };
+
+	eq("arena for the thread", arena(90, 2) > 0, 1);
+	eq("its tcb", sot_obj(SOT_OBJ_RETYPE, 90, SOT_T_TCB, 1, 91), 0);
+	rg.rip = (uint64_t)wrong_entry;
+	rg.rsp = STACK(3);
+	eq("write registers into the unstarted tcb", sot_obj(SOT_OBJ_REGS_WRITE, 91, (uint64_t)&rg, 0, 0), 0);
+	eq("start it with an explicit entry", sot_obj(SOT_OBJ_TCB_START, 91, (uint64_t)right_entry, STACK(3), 10), 0);
+	for (unsigned i = 0; i < 3000 && entry_seen == 0; i++)
+		sot_sleep(1);
+	eq("...at the entry TCB_START gave, not at the registers written before", (int64_t)entry_seen, 1);
+	eq("kill its arena", sot_obj(SOT_OBJ_KILL, 90, 0, 0, 0), 0);
+	sot_sleep(2);
+	eq("reap it", sot_obj(SOT_OBJ_REAP, 90, 0, 0, 0), 0);
+}
+
+/* ---- a server that takes a second Call without answering the first must not leave the first caller waiting for ever ---- */
+static volatile uint64_t abandon_a, abandon_b, abandon_got;
+
+static void
+abandon_server(void)
+{
+	struct sot_msg m = { 0 };
+
+	(void)sot_recv(102, &m);			/* caller A: never answered */
+	abandon_got = 1;
+	(void)sot_recv(102, &m);			/* caller B */
+	abandon_got = 2;
+	m.w[0] = SOT_INFO(9, 0, 0);
+	(void)sot_reply(&m);
+	for (;;)
+		sot_sleep(1);
+}
+
+static void
+abandon_caller_a(void)
+{
+	struct sot_msg m = { .w = { SOT_INFO(1, 0, 0) } };
+
+	abandon_a = (uint64_t)sot_call(101, &m) == (uint64_t)-SOT_EPIPE ? 1 : 2;
+	sot_exit(0);
+}
+
+static void
+abandon_caller_b(void)
+{
+	struct sot_msg m = { .w = { SOT_INFO(2, 0, 0) } };
+	int64_t rc = sot_call(101, &m);
+
+	abandon_b = rc == 0 && SOT_INFO_LABEL(m.w[0]) == 9 ? 1 : 2;
+	sot_exit(0);
+}
+
+static void
+reply_abandoned(void)
+{
+	eq("arena for the server and two callers", arena(100, 8) > 0, 1);
+	eq("endpoint", sot_obj(SOT_OBJ_RETYPE, 100, SOT_T_ENDPOINT, 1, 103), 0);
+	eq("send capability", sot_obj(SOT_OBJ_COPY, 103, 101, SOT_W, 0), 0);
+	eq("receive capability", sot_obj(SOT_OBJ_COPY, 103, 102, SOT_R, 0), 0);
+	eq("tcb: server", sot_obj(SOT_OBJ_RETYPE, 100, SOT_T_TCB, 1, 104), 0);
+	eq("tcb: caller A", sot_obj(SOT_OBJ_RETYPE, 100, SOT_T_TCB, 1, 105), 0);
+	eq("tcb: caller B", sot_obj(SOT_OBJ_RETYPE, 100, SOT_T_TCB, 1, 106), 0);
+	eq("start the server", sot_obj(SOT_OBJ_TCB_START, 104, (uint64_t)abandon_server, STACK(0), 10), 0);
+	eq("start caller A", sot_obj(SOT_OBJ_TCB_START, 105, (uint64_t)abandon_caller_a, STACK(1), 10), 0);
+	for (unsigned i = 0; i < 3000 && abandon_got < 1; i++)
+		sot_sleep(1);
+	eq("the server took A's call and did not answer it", (int64_t)abandon_got, 1);
+	eq("start caller B", sot_obj(SOT_OBJ_TCB_START, 106, (uint64_t)abandon_caller_b, STACK(2), 10), 0);
+	until(&abandon_b, "caller B was answered");
+	until(&abandon_a, "caller A was told its call failed (-EPIPE), not left waiting for ever");
+	eq("kill the arena", sot_obj(SOT_OBJ_KILL, 100, 0, 0, 0), 0);
+	sot_sleep(2);
+	eq("reap it", sot_obj(SOT_OBJ_REAP, 100, 0, 0, 0), 0);
+}
+
+/* ---- changing the priority of a queued thread must not leave a second entry behind ---- */
+static void
+spinner(void)			/* never blocks: it stays runnable, and below the root task it is never picked while the root runs */
+{
+	for (;;)
+		;
+}
+
+static void
+setprio(void)
+{
+	struct sot_tcb_cfg cfg = { .mask = SOT_CFG_PRIO };
+	int64_t alive = sot_obj(SOT_OBJ_STAT, 0, 0, 0, 0);
+
+	eq("arena for the spinner", arena(70, 2) > 0, 1);
+	eq("its tcb", sot_obj(SOT_OBJ_RETYPE, 70, SOT_T_TCB, 1, 71), 0);
+	eq("start it at priority 5 (the root runs at 20)", sot_obj(SOT_OBJ_TCB_START, 71, (uint64_t)spinner, STACK(3), 5), 0);
+	/* each call used to queue the thread again and leave the old entry valid: after 64 the run queue was full and the kernel stopped */
+	for (unsigned i = 0; i < 200; i++) {
+		cfg.prio = i % 2 ? 6 : 5;
+		eq("change its priority while it is queued", sot_obj(SOT_OBJ_TCB_CONFIGURE, 71, (uint64_t)&cfg, 0, 0), 0);
+	}
+	eq("priority 0 is refused", (cfg.prio = 0, sot_obj(SOT_OBJ_TCB_CONFIGURE, 71, (uint64_t)&cfg, 0, 0)), -SOT_EINVAL);
+	eq("priority 21 is refused", (cfg.prio = 21, sot_obj(SOT_OBJ_TCB_CONFIGURE, 71, (uint64_t)&cfg, 0, 0)), -SOT_EINVAL);
+	sot_sleep(2);					/* let it run */
+	eq("it is one thread: killing its arena ends it", sot_obj(SOT_OBJ_KILL, 70, 0, 0, 0), 0);
+	sot_sleep(2);
+	eq("...nothing of it is left", sot_obj(SOT_OBJ_STAT, 0, 0, 0, 0) <= alive, 1);
+	eq("reap it", sot_obj(SOT_OBJ_REAP, 70, 0, 0, 0), 0);
 }
 
 /* ---- fault endpoints: a guest whose syscalls and page faults are served by a handler in user space ---- */
@@ -1016,6 +1212,11 @@ _start_c(const struct sot_bootinfo *bi)
 	sot_puts(" CPU(s)\n");
 	objects();
 	ipc_objects();
+	wq_stale();
+	ut_reset_busy();
+	setprio();
+	start_regs();
+	reply_abandoned();
 	faults();
 	processes();
 	long_ipc();

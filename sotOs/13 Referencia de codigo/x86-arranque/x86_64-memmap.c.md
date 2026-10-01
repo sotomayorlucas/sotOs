@@ -28,14 +28,14 @@ estado: completo
 - **3 (módulo)**, si `size >= 16` y `nmodules < MODULES_MAX`: `lo` = `mod_start` (`+8`), `hi` = `mod_end` (`+12`); guarda `{lo, hi - lo}` (aritmética de 32 bits).
 - **1 (línea de comandos)**: copia la cadena en `+8` a `boot_cmdline` hasta 127 caracteres, el NUL o el fin de la etiqueta (`n + 8 < size`), y la termina con 0.
 - **14 o 15 (RSDP vieja/nueva)**, si `size >= 28`: copia hasta 36 bytes del cuerpo a `rsdp_copy` y fija `rsdp_hint = (uint64_t)rsdp_copy` (dirección virtual del kernel, no física; sirve porque las tablas de arranque mapean la imagen y `acpi_find_cpus` se llama antes de `paging_init`. Verificado con grep: el único consumidor de `rsdp_hint` es `smp_prepare` -> `acpi_find_cpus` (`smp.c:38`), que corre antes de `paging_init` (`main.c:181` frente a `main.c:188`); nadie más la dereferencia).
-- **8 (framebuffer)**, si `size >= 29`: `fbinfo.addr` (u64 `+8`), `pitch` (u32 `+16`), `width` (`+20`), `height` (`+24`), `bpp` (u8 `+28`); `valid` = (tipo `p[off+29] == 1` (RGB directo), `bpp == 32`, `width` y `height` no nulos, `pitch >= width * 4`).
+- **8 (framebuffer)**, si `size >= 8 + 22` (30: incluye el byte de tipo en `+29`): `fbinfo.addr` (u64 `+8`), `pitch` (u32 `+16`), `width` (`+20`), `height` (`+24`), `bpp` (u8 `+28`); `valid` = (tipo `p[off+29] == 1` (RGB directo), `bpp == 32`, `width` y `height` no nulos, `pitch >= width * 4`).
 Avanza `off += (size + 7) & ~7`.
 **Parámetros:** `info` — dirección física del bloque de información.
 **Devuelve:** -1 si no se obtuvo ninguna región de memoria (`memmap_n == 0`), 0 si no.
 **Estado que toca:** `memmap`, `memmap_n`, `modules`, `nmodules`, `boot_cmdline`, `rsdp_copy`, `rsdp_hint`, `fbinfo`.
 **Precondiciones:** `info` apunta a memoria legible por el mapeo identidad; no valida que `total` sea razonable.
 **Usa:** nada fuera del archivo · **La usa:** `memmap_parse`.
-**Notas:** (a) si `esz == 0` el contador usa 24 pero el puntero `e` no avanza (`e += esz`), de modo que se copiaría la misma entrada varias veces: caso patológico que el cargador no produce (posible defecto). (b) Defecto menor verificado: la etiqueta de framebuffer se acepta con `size >= 29` (`8 + 21`), pero el código lee también el byte en `+29` (el campo `type`), que con `size == 29` queda fuera de la etiqueta; la guarda correcta sería `>= 30` (una etiqueta real mide 32 bytes, así que no se manifiesta con GRUB). (c) No impone `MODULES_MAX` en la rama de cmdline ni en RSDP; solo en módulos. (d) Valida solo cantidad de regiones, no su contenido.
+**Notas:** (a) si `esz == 0` el contador usa 24 pero el puntero `e` no avanza (`e += esz`), de modo que se copiaría la misma entrada varias veces: caso patológico que el cargador no produce (posible defecto). (b) La guarda de la etiqueta de framebuffer es `size >= 8 + 22` (30), de modo que el byte de tipo en `+29` queda dentro de la etiqueta (antes era `>= 29`: arreglado). (c) No impone `MODULES_MAX` en la rama de cmdline ni en RSDP; solo en módulos. (d) Valida solo cantidad de regiones, no su contenido.
 
 ### `memmap_parse`
 `int memmap_parse(uint64_t start_info, uint32_t proto)`  ·  `memmap.c:94`
