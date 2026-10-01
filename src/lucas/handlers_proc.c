@@ -2607,15 +2607,11 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
          * El frame sigue en la contabilidad del vspace, asi que un mprotect
          * posterior que la vuelva accesible la encuentra y la vuelve a mapear. */
         if (prot == 0) {
-            (void)sot_X86_Page_Unmap(frame_cap);
+            (void)gm_unmap_frame(frame_cap);
             continue;
         }
 
-        int err = sot_X86_Page_Map(frame_cap,
-                                    st->client_vspace,
-                                    (sot_word_t)va,
-                                    rights,
-                                    sot_X86_Default_VMAttributes);
+        int err = gm_map_frame(st, frame_cap, (uintptr_t)(va), rights, sot_X86_Default_VMAttributes);
         if (err) {
             printf("[mprotect] pid=%d Page_Map failed at 0x%lx (err=%d)\n",
                    st->synthetic_pid, (unsigned long)va, err);

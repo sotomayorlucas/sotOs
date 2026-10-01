@@ -1327,7 +1327,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
         uint64_t target_pa = 0;
         sot_cap_t fc = gm_frame(st, (uintptr_t)((void *)0x54b000UL));
         if (fc) {
-            sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(fc);
+            gm_paddr_t r = gm_paddr(fc);
             if (!r.error) target_pa = (uint64_t)r.paddr;
         }
         printf("[doom-dbg] FAULT paddr(0x54b000)=0x%lx cap=%lu · scanning for alias…\n",
@@ -1344,7 +1344,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
                     if (v == 0x54b000UL) continue;
                     sot_cap_t c = gm_frame(st, (uintptr_t)((void *)v));
                     if (!c) continue;
-                    sot_X86_Page_GetAddress_t pr = sot_X86_Page_GetAddress(c);
+                    gm_paddr_t pr = gm_paddr(c);
                     if (!pr.error && (uint64_t)pr.paddr == target_pa) {
                         printf("[doom-dbg] ALIAS! vaddr=0x%lx shares paddr=0x%lx with 0x54b000\n",
                                (unsigned long)v, (unsigned long)target_pa);

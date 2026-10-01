@@ -1572,8 +1572,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
      * funcion, y el codigo generado usa `movaps` sobre locales confiando en
      * eso.  Una pila desalineada no falla en el prologo: falla en la primera
      * instruccion SSE, lejos. */
-    void *stack_top = vspace_new_sized_stack(&st->client_vspace_abs,
-                                             DAVE_STACK_PAGES);
+    void *stack_top = gm_new_stack(st, DAVE_STACK_PAGES);
     if (!stack_top) {
         printf("[dave] no se pudo reservar la pila\n");
         dave_box_release(b);

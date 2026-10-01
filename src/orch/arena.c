@@ -1,3 +1,4 @@
+#include <lucas/gm.h>
 #include <orch/arena.h>
 #include <orch/sotbox.h>
 #include <vka/capops.h>
@@ -122,7 +123,7 @@ static int arena_utspace_alloc(void *data, const cspacepath_t *dest,
     if (res) *res = (sot_word_t)(a->cslot_bump);
 
     if (g_atrace_on) {
-        sot_X86_Page_GetAddress_t pa = sot_X86_Page_GetAddress(dest->capPtr);
+        gm_paddr_t pa = gm_paddr(dest->capPtr);
         if (!pa.error) {   /* only page/frame caps answer; PT/TCB/etc error out */
             for (int i = 0; i < g_atrace_n; ++i) {
                 if (g_atrace_pa[i] == (uint64_t)pa.paddr) {

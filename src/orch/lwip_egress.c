@@ -20,6 +20,7 @@
  * NIC).  orch_lwip_egress_test() does a raw-API GET to prove an egress download.
  */
 
+#include <lucas/gm.h>
 #include <sotapi/sotapi.h>
 #include <sotapi/arch/syscalls.h>
 #include <vka/vka.h>
@@ -170,7 +171,7 @@ static void *oeg_dma_alloc(void *cookie, size_t size, int align, int cached, ps_
     for (size_t i = 0; i < npages; ++i) {
         vka_object_t *fr = &g_oeg_frames[first + i];
         if (vka_alloc_frame(vka, sot_PageBits, fr) != 0) { printf("[lwip-dma] alloc_frame fail\n"); return NULL; }
-        sot_X86_Page_GetAddress_t pa = sot_X86_Page_GetAddress(fr->cptr);
+        gm_paddr_t pa = gm_paddr(fr->cptr);
         if (pa.error) { printf("[lwip-dma] GetAddress fail\n"); return NULL; }
         g_oeg_frame_pa[first + i] = (uintptr_t)pa.paddr;
         if (i > 0 && (uintptr_t)pa.paddr != g_oeg_frame_pa[first] + i * 0x1000u) contig = 0;
@@ -230,7 +231,7 @@ static int oeg_dma_init_contig(void)
         printf("[lwip-dma] 2 MiB frame alloc failed (no large untyped?) · 4 KiB fallback\n");
         return -1;
     }
-    sot_X86_Page_GetAddress_t pa = sot_X86_Page_GetAddress(fr->cptr);
+    gm_paddr_t pa = gm_paddr(fr->cptr);
     if (pa.error) { printf("[lwip-dma] contig GetAddress fail\n"); return -1; }
 
     uintptr_t vbase = (g_oeg_vbump + 0x1FFFFFu) & ~0x1FFFFFUL;   /* 2 MiB-align the vaddr */

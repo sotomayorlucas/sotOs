@@ -1,3 +1,4 @@
+#include <lucas/gm.h>
 #include <orch/virtio_input.h>
 #include <stdint.h>
 #include <string.h>
@@ -69,7 +70,7 @@ static void *kbd_alloc_page(uintptr_t *pa){
     void *v=(void*)va;
     vka_object_t pg[VSPACE_MAP_PAGING_OBJECTS]; int np=VSPACE_MAP_PAGING_OBJECTS;
     if (sotutils_map_page(vka, SOTUTILS_PD_SLOT, f.cptr, v, sot_AllRights, 1, pg, &np)) return NULL;
-    va+=0x1000; *pa=(uintptr_t)sot_X86_Page_GetAddress(f.cptr).paddr; memset(v,0,0x1000); return v;
+    va+=0x1000; *pa=(uintptr_t)gm_paddr(f.cptr).paddr; memset(v,0,0x1000); return v;
 }
 
 int kbd_init(void){

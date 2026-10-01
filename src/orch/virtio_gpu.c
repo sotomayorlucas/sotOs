@@ -1,3 +1,4 @@
+#include <lucas/gm.h>
 #include <orch/virtio_gpu.h>
 #include <sotfs/virtio_modern.h>
 #include <sotapi/sotapi.h>
@@ -94,7 +95,7 @@ static void *gpu_alloc_page(uintptr_t *pa_out)
                            paging, &npaging))
         return NULL;
     g_gpu_va_bump += 0x1000;
-    *pa_out = (uintptr_t)sot_X86_Page_GetAddress(f.cptr).paddr;
+    *pa_out = (uintptr_t)gm_paddr(f.cptr).paddr;
     memset(va, 0, 0x1000);
     return va;
 }
@@ -196,7 +197,7 @@ int gpu_init(void)
                 printf("[gpu] fb map fail @%d\n", i);
                 return -1;
             }
-            g_fb_pa[i]   = (uintptr_t)sot_X86_Page_GetAddress(f.cptr).paddr;
+            g_fb_pa[i]   = (uintptr_t)gm_paddr(f.cptr).paddr;
             g_fb_caps[i] = f.cptr;   /* v2.6 · keep the cap so the compositor can map the scanout */
         }
         memset(g_fb, 0, fb_bytes);

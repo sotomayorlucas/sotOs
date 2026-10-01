@@ -1,3 +1,4 @@
+#include <lucas/gm.h>
 #include <orch/virtio_mouse.h>
 #include <stdint.h>
 
@@ -92,7 +93,7 @@ static void *mouse_alloc_page(uintptr_t *pa)
                            sot_AllRights, 1, pg, &np))
         return NULL;
     va += 0x1000;
-    *pa = (uintptr_t)sot_X86_Page_GetAddress(f.cptr).paddr;
+    *pa = (uintptr_t)gm_paddr(f.cptr).paddr;
     memset(v, 0, 0x1000);
     return v;
 }

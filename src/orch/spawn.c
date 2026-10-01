@@ -31,6 +31,7 @@
  * needs for bookkeeping.
  */
 
+#include <lucas/gm.h>
 #include "../../dave/mach/macho.h"   /* maCH · Hito 9 · reconocer Mach-O */
 #include <orch/sotbox.h>
 #include <orch/proto.h>
@@ -247,7 +248,7 @@ void orch_vspace_window_release(int slot) {
     int idx = g_fb_head[slot];
     while (idx >= 0) {
         int nxt = g_fb_pool[idx].next;
-        sot_X86_Page_Unmap(g_fb_pool[idx].frame.cptr);
+        gm_unmap_frame(g_fb_pool[idx].frame.cptr);
         vka_free_object(orch_vka(), &g_fb_pool[idx].frame);
         g_root_pages_total--;           /* this leaf was counted at alloc (vs != NULL) */
         g_fb_pool[idx].next = g_fb_free;
@@ -536,7 +537,7 @@ static void orch_parent_unmap_pages(vspace_t *vs, void *vaddr_p,
         }
 
         if (cap != sot_CapNull) {
-            sot_X86_Page_Unmap(cap);
+            gm_unmap_frame(cap);
         } else {
             printf("[orch] orch_parent_unmap_pages: cap not found for vaddr=0x%lx\n", page_vaddr);
         }

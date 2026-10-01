@@ -64,6 +64,7 @@
 
 #ifdef SOTOS_DIAG_PAGE_RIGHTS
 
+#include <lucas/gm.h>
 #include <sotapi/sotapi.h>
 #include <vka/vka.h>
 #include <vka/object.h>
@@ -127,7 +128,7 @@ void orch_page_rights_diag(void)
         vka_cspace_make_path(vka, fr, &src);
         if (vka_cspace_alloc_path(vka, &dst) == 0 &&
             vka_cnode_copy(&dst, &src, sot_CanRead) == 0) {
-            (void)sot_X86_Page_Unmap(fr);
+            (void)gm_unmap_frame(fr);
             int e2 = sot_X86_Page_Map(dst.capPtr, vspace_get_root(vs),
                                        DIAG_VA, sot_CanRead,
                                        sot_X86_Default_VMAttributes);

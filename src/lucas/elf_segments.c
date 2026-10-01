@@ -64,11 +64,7 @@ int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes,
     int num_regions = sotutils_elf_num_regions(&elf);
     printf("[lucas]   sotutils_elf_load: %d PT_LOAD region(s)\n", num_regions);
 
-    void *entry = sotutils_elf_load(&st->client_vspace_abs,
-                                      st->parent_vspace,
-                                      st->vka,
-                                      st->vka,
-                                      &elf);
+    void *entry = gm_elf_load(st, &elf);
     if (entry == NULL) {
         printf("[lucas]   sotutils_elf_load failed\n");
         return -1;
@@ -201,7 +197,7 @@ int lucas_verify_text_pages(struct lucas_state *st, const void *elf_bytes,
                            rh, hdr[0],hdr[1],hdr[2],hdr[3]);
                     sot_cap_t cb = gm_frame(st, (uintptr_t)((void *)0x54b000UL));
                     uint64_t pab = 0;
-                    if (cb) { sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(cb);
+                    if (cb) { gm_paddr_t r = gm_paddr(cb);
                               if (!r.error) pab = (uint64_t)r.paddr; }
                     printf("[doom-dbg]   iter0 0x54b000 → cap=%lu paddr=0x%lx (end-of-verify prints 376/0x3158000)\n",
                            (unsigned long)cb, (unsigned long)pab);
@@ -216,7 +212,7 @@ int lucas_verify_text_pages(struct lucas_state *st, const void *elf_bytes,
     {
         sot_cap_t c = gm_frame(st, (uintptr_t)((void *)0x54b000UL));
         uint64_t pa = 0;
-        if (c) { sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(c);
+        if (c) { gm_paddr_t r = gm_paddr(c);
                  if (!r.error) pa = (uint64_t)r.paddr; }
         printf("[doom-dbg] %s paddr(0x54b000)=0x%lx cap=%lu\n",
                tag, (unsigned long)pa, (unsigned long)c);
@@ -350,9 +346,7 @@ int lucas_elf_reload_data(lucas_state_t *st,
              * y volvia a morir en el mismo lugar para siempre.  En Linux execve
              * entrega un espacio de direcciones nuevo; aca hay que devolverlo a
              * mano.  Un segmento PT_LOAD con PF_W arranca ESCRIBIBLE. */
-            (void)sot_X86_Page_Map(frame, st->client_vspace, (sot_word_t)pv,
-                                    sot_ReadWrite,
-                                    sot_X86_Default_VMAttributes);
+            (void)gm_map_frame(st, frame, (uintptr_t)(pv), sot_ReadWrite, sot_X86_Default_VMAttributes);
         }
         /* Y la tabla de VMAs tambien: el RELRO de la imagen anterior seguia
          * anotado, y de ahi lo copiaba fork al siguiente hijo. */

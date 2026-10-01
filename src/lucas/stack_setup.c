@@ -93,7 +93,7 @@ int lucas_stack_setup(struct lucas_state *st,
                (unsigned long)sp);
     } else {
         /* Fresh vspace: allocate a new stack. */
-        void *stack_top_vaddr = vspace_new_sized_stack(&st->client_vspace_abs, STACK_PAGES);
+        void *stack_top_vaddr = gm_new_stack(st, STACK_PAGES);
         if (!stack_top_vaddr) {
             printf("[lucas] stack: vspace_new_sized_stack failed\n");
             return -1;

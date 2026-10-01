@@ -10,6 +10,8 @@
 #include <sotutils/vspace.h>
 #include <sotutils/mapping.h>
 #include <sotutils/helpers.h>
+#include <elf/elf.h>
+#include <sotutils/elf.h>
 #include <vka/capops.h>
 #include <sotutils/api.h>
 #include <simple/simple.h>
@@ -279,5 +281,31 @@ static inline int gm_thread_create(lucas_state_t *st, uintptr_t ipc_vaddr, gm_ob
     *ipc_out = ipc;
     return 0;
 }
+
+/* Load an ELF image's PT_LOAD segments into the guest at their file addresses; returns the entry point or NULL. */
+static inline void *gm_elf_load(lucas_state_t *st, elf_t *elf)
+{
+    return sotutils_elf_load(&st->client_vspace_abs, st->parent_vspace, st->vka, st->vka, elf);
+}
+
+/* A fresh stack of `pages` pages in the guest; returns its top (the address just above the last byte), or NULL. */
+static inline void *gm_new_stack(lucas_state_t *st, size_t pages)
+{
+    return vspace_new_sized_stack(&st->client_vspace_abs, pages);
+}
+
+/* Map the frame `frame` (one we own) at va in the guest with these rights, over whatever it had: mprotect, and the re-arming of
+ * a recycled image's writable segments.  0 or an error. */
+static inline int gm_map_frame(lucas_state_t *st, sot_cap_t frame, uintptr_t va, sot_CapRights_t rights, sot_X86_VMAttributes attrs)
+{
+    return sot_X86_Page_Map(frame, st->client_vspace, (sot_word_t)va, rights, attrs);
+}
+
+/* Unmap `frame` from wherever it is mapped. */
+static inline int gm_unmap_frame(sot_cap_t frame) { return sot_X86_Page_Unmap(frame); }
+
+/* The physical address of a frame (what a DMA engine needs; also diagnostics). .error != 0 if it is not a frame. */
+typedef sot_X86_Page_GetAddress_t gm_paddr_t;
+static inline gm_paddr_t gm_paddr(sot_cap_t frame) { return sot_X86_Page_GetAddress(frame); }
 
 #endif

@@ -2766,7 +2766,7 @@ int lucas_reliable_read(lucas_state_t *st, uintptr_t vaddr, void *buf, size_t n)
         if (sotutils_map_page(st->vka, SOTUTILS_PD_SLOT, dst.capPtr, va,
                                sot_AllRights, 1, paging, &np) == 0) {
             memcpy(buf, (uint8_t *)va + off, n); rc = 0;
-            sot_X86_Page_Unmap(dst.capPtr);
+            gm_unmap_frame(dst.capPtr);
         }
         sot_CNode_Delete(dst.root, dst.capPtr, dst.capDepth);
     }
@@ -2795,7 +2795,7 @@ void lucas_doom_sentinel_probe(const char *tag) {
     uint8_t b[8] = {0}; int rc_b = -1; uint64_t pa = 0;
     sot_cap_t fc = gm_frame(g_doom_st, (uintptr_t)((void *)0x54b000UL));
     if (fc) {
-        sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(fc);
+        gm_paddr_t r = gm_paddr(fc);
         if (!r.error) pa = (uint64_t)r.paddr;
         cspacepath_t src, dst;
         vka_cspace_make_path(g_doom_st->vka, fc, &src);
@@ -2810,7 +2810,7 @@ void lucas_doom_sentinel_probe(const char *tag) {
                 if (sotutils_map_page(g_doom_st->vka, SOTUTILS_PD_SLOT, dst.capPtr, va,
                                        sot_AllRights, 1, paging, &np) == 0) {
                     memcpy(b, va, 8); rc_b = 0;
-                    sot_X86_Page_Unmap(dst.capPtr);   /* flush this mapping */
+                    gm_unmap_frame(dst.capPtr);   /* flush this mapping */
                 }
                 sot_CNode_Delete(dst.root, dst.capPtr, dst.capDepth);
             }
@@ -2840,7 +2840,7 @@ int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr, void *dst_
 static void doom_trip_report(const char *tag, const uint8_t *cur) {
     sot_cap_t c = gm_frame(g_doom_st, (uintptr_t)((void *)0x54b000UL));
     uint64_t pa = 0;
-    if (c) { sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(c);
+    if (c) { gm_paddr_t r = gm_paddr(c);
              if (!r.error) pa = (uint64_t)r.paddr; }
     printf("[doom-dbg] PROBE-TRIP tag=%s · abs-view 0x54b000 → cap=%lu paddr=0x%lx · bytes %02x %02x %02x %02x %02x %02x %02x %02x\n",
            tag, (unsigned long)c, (unsigned long)pa,
@@ -2870,7 +2870,7 @@ void lucas_doom_probe_sys(unsigned long sysno, int pid) {
 }
 void lucas_doom_watch_frame(sot_cap_t frame, uintptr_t client_vaddr, const char *tag) {
     if (!g_doom_wp_on || !frame) return;
-    sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(frame);
+    gm_paddr_t r = gm_paddr(frame);
     if (!r.error && (uint64_t)r.paddr == g_doom_watch_pa)
         printf("[doom-dbg] CLOBBER %s WRITE client_vaddr=0x%lx paddr=0x%lx (==text) frame=%lu\n",
                tag, (unsigned long)client_vaddr, (unsigned long)r.paddr,

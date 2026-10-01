@@ -780,8 +780,7 @@ int lucas_mmap_commit_reserved(lucas_state_t *st, uintptr_t va, uint64_t prot) {
     sot_CapRights_t rights = sot_CapRights_new(0, 0, can_read, can_write);
     if (lucas_is_real_frame(gm_frame(st, (uintptr_t)((void *)va)))) {
         sot_cap_t fr = gm_frame(st, (uintptr_t)((void *)va));
-        (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_word_t)va, rights,
-                                sot_X86_Default_VMAttributes);
+        (void)gm_map_frame(st, fr, (uintptr_t)(va), rights, sot_X86_Default_VMAttributes);
         return 1;
     }
     reservation_t res = gm_reserve(st, (uintptr_t)((void *)va), 4096, rights, 1);
@@ -796,8 +795,7 @@ int lucas_mmap_commit_reserved(lucas_state_t *st, uintptr_t va, uint64_t prot) {
         return 1;
     }
     sot_cap_t fr = gm_frame(st, (uintptr_t)((void *)va));
-    (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_word_t)va, rights,
-                            sot_X86_Default_VMAttributes);
+    (void)gm_map_frame(st, fr, (uintptr_t)(va), rights, sot_X86_Default_VMAttributes);
     return 1;
 }
 
@@ -1066,7 +1064,7 @@ static void fmap_reseed_range(lucas_file_map_t *r, uintptr_t va_start,
                  * reserva del mmap original sigue viva y reservarlo de nuevo da
                  * "Range not available" — el mismo defecto que se acaba de
                  * arreglar en brk. */
-                (void)sot_X86_Page_Unmap(cap);
+                (void)gm_unmap_frame(cap);
                 if (foff < r->detached_from) r->detached_from = foff;
             }
             continue;
@@ -1148,7 +1146,7 @@ static void fmap_truncate_range(lucas_file_map_t *r, uint64_t new_size)
         if (!lucas_is_real_frame(cap)) continue;
 
         if (foff >= eof_pg) {                 /* enteramente detras del fin */
-            (void)sot_X86_Page_Unmap(cap);
+            (void)gm_unmap_frame(cap);
             if (foff < r->detached_from) r->detached_from = foff;
             continue;
         }
@@ -1217,8 +1215,7 @@ int lucas_fmap_reback_on_fault(lucas_state_t *st, uintptr_t va)
         int can_read  = (r->prot & (LX_PROT_READ | LX_PROT_EXEC)) ? 1 : 0;
         int can_write = (r->prot & LX_PROT_WRITE) ? 1 : 0;
         sot_CapRights_t rights = sot_CapRights_new(0, 0, can_read, can_write);
-        if (sot_X86_Page_Map(cap, st->client_vspace, (sot_word_t)va, rights,
-                              sot_X86_Default_VMAttributes) != 0)
+        if (gm_map_frame(st, cap, (uintptr_t)(va), rights, sot_X86_Default_VMAttributes) != 0)
             return 0;
 
         fmap_reseed_range(r, va, va + 4096);
@@ -1700,8 +1697,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                 }
             }
             lucas_doom_watch_frame(frame, pv, "mmap-overlay");
-            int merr = sot_X86_Page_Map(frame, st->client_vspace, (sot_word_t)pv,
-                                         rights, sot_X86_Default_VMAttributes);
+            int merr = gm_map_frame(st, frame, (uintptr_t)(pv), rights, sot_X86_Default_VMAttributes);
             if (merr) {
                 printf("[mmap] file-backed overlay · Page_Map failed at 0x%lx (err=%d)\n",
                        (unsigned long)pv, merr);
@@ -1724,8 +1720,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                 }
             }
             sot_cap_t fr = gm_frame(st, (uintptr_t)((void *)pv));
-            (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_word_t)pv, rights,
-                                    sot_X86_Default_VMAttributes);
+            (void)gm_map_frame(st, fr, (uintptr_t)(pv), rights, sot_X86_Default_VMAttributes);
         }
     } else {
         /* Reserve + allocate fresh frames at chosen_vaddr. */
@@ -2325,8 +2320,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                        (unsigned long)pv);
                 return -(int64_t)LX_ENOMEM;
             }
-            (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_word_t)pv, rights,
-                                    sot_X86_Default_VMAttributes);
+            (void)gm_map_frame(st, fr, (uintptr_t)(pv), rights, sot_X86_Default_VMAttributes);
             (void)lucas_copy_to_client(st, pv, zero_pg2, 4096);   /* anon ≡ zero */
         }
     } else if (anon_lazy_hit) {
@@ -2345,8 +2339,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
                 }
             }
             sot_cap_t fr = gm_frame(st, (uintptr_t)((void *)pv));
-            (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_word_t)pv, rights,
-                                    sot_X86_Default_VMAttributes);
+            (void)gm_map_frame(st, fr, (uintptr_t)(pv), rights, sot_X86_Default_VMAttributes);
             /* N3 · anonymous MAP_FIXED ≡ zero-fill.  A FRESH vspace page is
              * already zero, but a page that PRE-EXISTED at this vaddr was seeded
              * by musl's whole-segment file-backed over-map (map_library maps
@@ -2396,9 +2389,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
             uintptr_t pv = chosen_vaddr + i * 4096;
             sot_cap_t fr = gm_frame(st, (uintptr_t)((void *)pv));
             if (!lucas_is_real_frame(fr)) continue;
-            (void)sot_X86_Page_Map(fr, st->client_vspace, (sot_word_t)pv, rights,
-                                    sot_X86_Default_VMAttributes |
-                                    sot_X86_ExecuteNever);
+            (void)gm_map_frame(st, fr, (uintptr_t)(pv), rights, sot_X86_Default_VMAttributes | sot_X86_ExecuteNever);
         }
     }
 #ifdef SOTOS_DIAG_PAGE_RIGHTS
@@ -2418,7 +2409,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * MMapTest.ReadOnlyDeath, para no tocar nada mas. */
     if (prot == LX_PROT_READ && pages == 1) {
         sot_cap_t c = gm_frame(st, (uintptr_t)((void *)chosen_vaddr));
-        int ue = lucas_is_real_frame(c) ? sot_X86_Page_Unmap(c) : -1;
+        int ue = lucas_is_real_frame(c) ? gm_unmap_frame(c) : -1;
         printf("[diag-cap] va=0x%lx cap=0x%lx unmap_err=%d · si el acceso "
                "siguiente NO faulta, la cap no es la del mapeo\n",
                (unsigned long)chosen_vaddr, (unsigned long)c, ue);
