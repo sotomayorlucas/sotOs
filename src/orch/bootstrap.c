@@ -55,18 +55,12 @@
 #include <lucas/mpk.h>
 #include <sotnet/dns.h>
 #include <stdio.h>
+#include <orch/oframe.h>
 #include <string.h>
 #include <sotapi/sotapi.h>
 #include <sot/ipc.h>
 #include <sotutils/process.h>           /* SOTUTILS_CNODE_SLOT */
-#include <allocman/allocman.h>
-#include <allocman/bootstrap.h>
-#include <allocman/vka.h>
-#include <allocman/utspace/utspace.h>    /* ALLOCMAN_UT_KERNEL */
-#include <allocman/utspace/split.h>      /* struct utspace_split_node */
-#include <vka/object.h>
 #include <sot/mem.h>
-#include <vka/capops.h>
 
 /* A1-Robust: 512 KiB static pool is the floor for orch's allocman.
  * Mspace watermark chunks (see A1-Robust comment above) are pre-reserved
@@ -79,13 +73,10 @@
  * tracking-pool size. */
 #define ORCH_ALLOCMAN_POOL_BYTES   (16u << 20)  /* 16 MiB */
 
-static char allocman_pool[ORCH_ALLOCMAN_POOL_BYTES] __attribute__((aligned(4096)));
 
 static void orch_native_init(const orch_bootstrap_info_t *bs);
 
 /* Singletons accessed via orch_vka() / orch_allocman(). */
-static allocman_t *g_allocman = NULL;
-static vka_t       g_vka;
 
 /* La RAM FISICA que seL4 delego, contada de su propio bootinfo.
  *
@@ -372,109 +363,21 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
 
     sot_cap_t free_end   = ((sot_cap_t)1u << 18) - ORCH_NATIVE_SLOTS;   /* 18-bit cnode · the top ORCH_NATIVE_SLOTS are libsot's (see proto.h) */
 
-    g_allocman = bootstrap_use_current_1level(
-        SOTUTILS_CNODE_SLOT,    /* root_cnode cap is at slot 1 in our cspace */
-        18,                       /* cnode_size_bits · 17->18 · matches root/bootstrap.c */
-        free_start,               /* start_slot · first free slot */
-        free_end,                 /* end_slot · one past last */
-        sizeof(allocman_pool),
-        allocman_pool);
-
-    if (!g_allocman) {
-        printf("[orch] bootstrap_use_current_1level returned NULL\n");
-        return -1;
-    }
+    (void)free_end;
     orch_native_init(bs);
 
-    /* A1-Robust · pre-reserve mspace watermark chunks BEFORE adding untypeds.
-     * These chunks are drawn from the static pool now, while no re-entrancy
-     * guard is active, and held in the watermark reservoir.  If/when the
-     * virtual pool (_add_page path) needs mspace_alloc from inside a
-     * mspace_alloc context, _try_watermark_mspace serves the request.
-     *
-     * Chunk sizes cover the allocation sizes seen during the recursive path:
-     *   _add_page → _utspace_split_alloc → allocman_mspace_alloc:
-     *
-     *   sizeof(struct utspace_split_node) = cspacepath_t(56) + 6×ptr(48)
-     *                                     + uintptr_t(8) = 112 bytes
-     *   sizeof(cspacepath_t)              = 7 × sot_word_t = 56 bytes
-     *   64, 128                           · misc rounded allocs
-     */
+    /* The delegated untypeds that are neither an arena's nor a device's back the heavy arenas (sotbox_heavy_ut_add): each is used whole and
+     * reset when its arena is revoked. */
     {
-        struct allocman_mspace_chunk mspace_reserves[] = {
-            { .size = sizeof(struct utspace_split_node), .count = 32 },
-            { .size = sizeof(cspacepath_t),              .count = 8  },
-            { .size = 64,                                .count = 16 },
-            { .size = 128,                               .count = 8  },
-        };
-        for (size_t ri = 0;
-             ri < sizeof(mspace_reserves) / sizeof(mspace_reserves[0]);
-             ++ri) {
-            int rc = allocman_configure_mspace_reserve(g_allocman,
-                                                       mspace_reserves[ri]);
-            if (rc != 0) {
-                printf("[orch] mspace_reserve[%zu] size=%zu count=%zu FAILED rc=%d\n",
-                       ri,
-                       mspace_reserves[ri].size,
-                       mspace_reserves[ri].count,
-                       rc);
-            } else {
-                printf("[orch] mspace reserved · size=%zu count=%zu\n",
-                       mspace_reserves[ri].size,
-                       mspace_reserves[ri].count);
-            }
+        extern void sotbox_heavy_ut_add(sot_cap_t cap, size_t bits);
+        uint32_t nheavy = 0;
+        for (uint32_t i = 0; i < bs->untyped_count; ++i) {
+            if (bs->ut_is_device[i] || is_arena[i]) continue;
+            sotbox_heavy_ut_add((sot_cap_t)bs->cnode_slot_first + i, (size_t)bs->ut_size_bits[i]);
+            ++nheavy;
         }
+        printf("[orch] %u untyped(s) set aside for heavy arenas\n", nheavy);
     }
-
-    /* Build the parallel arrays for add_uts.  We split the batch into two
-     * passes so we can tag device untypeds (ALLOCMAN_UT_DEV) separately from
-     * RAM untypeds (ALLOCMAN_UT_KERNEL).  Device untypeds will only be used
-     * by allocman when the caller explicitly requests a specific paddr — this
-     * is exactly the access pattern of the OBSD- TPM driver
-     * (vka_alloc_frame_at(0xFED40000)). */
-    cspacepath_t paths_k [ORCH_MAX_DELEGATED_UNTYPEDS];
-    size_t       sizes_k [ORCH_MAX_DELEGATED_UNTYPEDS];
-    uintptr_t    paddrs_k[ORCH_MAX_DELEGATED_UNTYPEDS];
-    cspacepath_t paths_d [ORCH_MAX_DELEGATED_UNTYPEDS];
-    size_t       sizes_d [ORCH_MAX_DELEGATED_UNTYPEDS];
-    uintptr_t    paddrs_d[ORCH_MAX_DELEGATED_UNTYPEDS];
-    uint32_t nk = 0, nd = 0;
-
-    for (uint32_t i = 0; i < bs->untyped_count; ++i) {
-        sot_cap_t ut_slot = (sot_cap_t)bs->cnode_slot_first + i;
-        if (bs->ut_is_device[i]) {
-            paths_d [nd] = allocman_cspace_make_path(g_allocman, ut_slot);
-            sizes_d [nd] = (size_t)bs->ut_size_bits[i];
-            paddrs_d[nd] = (uintptr_t)bs->ut_paddr[i];
-            ++nd;
-        } else if (!is_arena[i]) {
-            paths_k [nk] = allocman_cspace_make_path(g_allocman, ut_slot);
-            sizes_k [nk] = (size_t)bs->ut_size_bits[i];
-            paddrs_k[nk] = (uintptr_t)bs->ut_paddr[i];
-            ++nk;
-        }
-    }
-
-    int err = allocman_utspace_add_uts(g_allocman, (size_t)nk,
-                                         paths_k, sizes_k, paddrs_k,
-                                         ALLOCMAN_UT_KERNEL);
-    if (err) {
-        printf("[orch] allocman_utspace_add_uts (kernel) failed (err=%d)\n", err);
-        return -1;
-    }
-    if (nd > 0) {
-        err = allocman_utspace_add_uts(g_allocman, (size_t)nd,
-                                         paths_d, sizes_d, paddrs_d,
-                                         ALLOCMAN_UT_DEV);
-        if (err) {
-            printf("[orch] allocman_utspace_add_uts (device) failed (err=%d)\n", err);
-            /* Non-fatal · TPM driver will degrade gracefully. */
-        } else {
-            printf("[orch] %u device untyped(s) delegated for MMIO\n", nd);
-        }
-    }
-
-    allocman_make_vka(&g_vka, g_allocman);
 
     /* PROBE EACH ARENA UNTYPED BEFORE TRUSTING IT · see docs/known-gaps.md §5a.
      *
@@ -507,16 +410,13 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
          * one of them takes the retype, the untyped is fine and the cslot window
          * is dirty -- a different fault, with a different owner, that must not be
          * reported as a poisoned untyped. */
-        int pe = sot_NoError; unsigned tries = 0;
-        cspacepath_t probe;
+        int pe = 0; unsigned tries = 0;
         for (; tries < 4; ++tries) {
-            vka_cspace_make_path(&g_vka, cbase + tries, &probe);
-            pe = sot_Untyped_Retype(arena_uts[a], sot_X86_4K, 12,
-                                     probe.root, probe.dest, probe.destDepth,
-                                     probe.offset, 1);
-            if (pe == sot_NoError) break;
+            struct sot_retype rt = { .src = arena_uts[a], .type = SOT_T_FRAME, .pages = 1, .dst_cnode = SOT_CNODE_SELF, .dst_idx = cbase + tries };
+            pe = SOT_OBJ_FN(SOT_OBJ_RETYPE2, (uint64_t)&rt, 0, 0, 0) < 0 ? -1 : 0;
+            if (pe == 0) break;
         }
-        if (pe != sot_NoError) {
+        if (pe != 0) {
             poisoned++;
             printf("[orch] ARENA UNTYPED POISONED · ut=%lu szbits=%zu err=%d · "
                    "4 distinct cslots all refused · it already has children · "
@@ -524,7 +424,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
                    (unsigned long)arena_uts[a], arena_sb[a], pe);
             continue;
         }
-        sot_CNode_Delete(probe.root, probe.capPtr, probe.capDepth);
+        (void)SOT_OBJ_FN(SOT_OBJ_DELETE, cbase + tries, 0, 0, 0);
         if (tries > 0) {
             dirty++;
             printf("[orch] ARENA CSLOT WINDOW DIRTY · ut=%lu is HEALTHY but slot(s) "
@@ -558,33 +458,16 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      * x86-64 yields only EAX and silently clobbers EDX.  See orch/entropy.c. */
     (void)orch_entropy_init(bs->ut_paddr, bs->untyped_count);
 
-    /* Sanity check: allocate one endpoint via the vka.  Proves we can
-     * carve from the delegated untypeds. */
-    vka_object_t ep_obj;
-    err = vka_alloc_endpoint(&g_vka, &ep_obj);
-    if (err) {
-        printf("[orch] sanity vka_alloc_endpoint failed (err=%d)\n", err);
-        return err;
-    }
-#ifdef SOTOS_DIAG_PAGE_RIGHTS
-    /* Diagnostico de una corrida · ver src/orch/page_rights_diag.c.
-     * Puede MATAR a orch, y esa es una de las dos respuestas posibles. */
-    { extern void orch_page_rights_diag(void); orch_page_rights_diag(); }
-#endif
-    printf("[orch] vka ready · sanity EP cap=%lu (from delegated untypeds)\n",
-           (unsigned long)ep_obj.cptr);
-
     /* L3b-T1: allocate the shared fault EP (one EP services ALL sotBoxes,
      * dispatched by badge = slot_index + 1). */
-    vka_object_t fault_ep_obj;
-    err = vka_alloc_endpoint(&g_vka, &fault_ep_obj);
-    if (err) {
-        printf("[orch] shared fault EP alloc failed (err=%d)\n", err);
-        return err;
+    uint64_t fault_ep_slot = 0;
+    if (!orch_native() || sot_obj_new(orch_native(), SOT_T_ENDPOINT, 1, &fault_ep_slot) != 0) {
+        printf("[orch] shared fault EP alloc failed\n");
+        return -1;
     }
-    orch_set_fault_ep(fault_ep_obj.cptr);
+    orch_set_fault_ep((sot_cap_t)fault_ep_slot);
     printf("[orch] shared fault EP cap=%lu\n",
-           (unsigned long)fault_ep_obj.cptr);
+           (unsigned long)fault_ep_slot);
 
     /* sotFS--Phase-B · if root delegated a pre-existing STO endpoint (future
      * path where root spawns sotOs-sto before orch), capture it now.
@@ -1184,7 +1067,6 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
     return 0;
 }
 
-vka_t       *orch_vka(void)       { return &g_vka; }
 
 /* libsot's share of this process (sot/mem.h): slots and an untyped root delegated at the top of the CNode, next to allocman. */
 static sot_mem_t g_native;
@@ -1222,4 +1104,3 @@ static void orch_native_init(const orch_bootstrap_info_t *bs)
            (unsigned long)(bs->native_slot_end - bs->native_slot_first), (unsigned long)bs->native_slot_first,
            (unsigned long)bs->native_slot_end, (unsigned long)bs->native_ut_slot, ok ? "OK" : "FAILED");
 }
-allocman_t  *orch_allocman(void)  { return g_allocman; }

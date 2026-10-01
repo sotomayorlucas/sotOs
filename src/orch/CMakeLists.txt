@@ -210,8 +210,7 @@ add_custom_command(
     COMMENT "Embed vdso.so into orch (vdso_blob.o · .incbin)"
 )
 
-# Diagnostico de una corrida · -DSOTOS_DIAG=ON activa page_rights_diag.c, que
-# puede matar a orch a proposito.  Apagado por defecto.
+# Diagnostico de una corrida · -DSOTOS_DIAG=ON activa el bloque SOTOS_DIAG_PAGE_RIGHTS de handlers_mem.c.  Apagado por defecto.
 option(SOTOS_DIAG "diagnosticos de una corrida (pueden tumbar orch)" OFF)
 
 add_executable(sotOs-lucas-orch
@@ -234,7 +233,6 @@ add_executable(sotOs-lucas-orch
     bootstrap.c
     arena.c
     cap_invariants.c
-    page_rights_diag.c
     spawn.c
     spawn_native.c
     sotbox_table.c

@@ -47,12 +47,6 @@ static inline uint64_t fork_rdtsc(void) {
 #include <stdbool.h>
 #include <sotapi/sotapi.h>
 #include <sot/ipc.h>
-#include <sotutils/vspace.h>
-#include <sotutils/mapping.h>
-#include <sotutils/api.h>     /* WINE-M1 · api_make_guard_skip_word for the vfork TCB */
-#include <vspace/vspace.h>
-#include <vka/object.h>
-#include <vka/capops.h>
 #include <simple/simple.h>     /* WINE-M1 · simple_get_init_cap for the shared-vspace setup */
 #include <lucas/syscalls.h>    /* WINE-M1 · LUCAS_WAIT4_DEFERRED sentinel */
 extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-fork region spam) */

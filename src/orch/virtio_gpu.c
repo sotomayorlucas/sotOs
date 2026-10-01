@@ -150,7 +150,7 @@ int gpu_init(void)
      * contiguous virtual buffer to draw into); capture each paddr for backing. */
     {
         /* NO 0x30000000 · lwip_egress.c YA es dueño de esa direccion (OEG_DMA_VBASE,
-         * su pool DMA de 2 MiB) desde antes de que este driver arranque — page_rights_diag.c
+         * su pool DMA de 2 MiB) desde antes de que este driver arranque —
          * ya dejo escrito, para OTRO intento, "v2 fijo la direccion en 0x30000000 ·
          * ya estaba ocupada". El comentario de virtio_mouse.c decia "gpu's 0x30000000"
          * como si fuera un rango libre asignado a este driver; era una SEGUNDA

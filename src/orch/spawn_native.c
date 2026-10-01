@@ -21,15 +21,9 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <sotapi/sotapi.h>
-#include <sotutils/process.h>
 #include <cpio/cpio.h>
 #include <sot/spawn.h>
-#include <sotutils/process_config.h>
-#include <sotutils/elf.h>   /* A1 · sotutils_elf_load from a byte buffer */
 #include <elf/elf.h>         /* A1 · elf_newFile */
-#include <vka/vka.h>
-#include <vka/object.h>
-#include <vka/capops.h>
 #include <orch/sotbox.h>
 #include <orch/proto.h>      /* BADGE_SOTSHELL_OPERATOR */
 #include <sotcron/proto.h>   /*  · PR 9 · BADGE_SOTCRON_OPERATOR */
@@ -43,27 +37,21 @@ extern int          orch_env_init(void);
 
 /* ---- native (non-Linux) children, started with libsot (sot/spawn.h) ----
  * nproc_configure replaces process_config_* + sotutils_configure_process_custom + the ELF load; nproc_launch replaces
- * sotutils_spawn_process_v.  The sotutils_process_t the callers keep is a BRIDGE for the mint/copy helpers that still use it. */
+ * sotutils_spawn_process_v.  The nproc_t the callers keep is the handle to that child. */
 extern sot_mem_t *orch_native(void);
 extern char _cpio_archive[];
 extern char _cpio_archive_end[];
 
 #define NPROC_MAX        32
 #define NPROC_MAX_PAGES  8192
+typedef struct { sot_proc_t *np; } nproc_t;      /* the native child a caller is building */
 static sot_proc_t     g_nproc[NPROC_MAX];
 static sot_va_range_t g_nproc_va[NPROC_MAX][32];
 static unsigned       g_nnproc;
 static uint64_t       g_nproc_frames[NPROC_MAX_PAGES], g_nproc_fva[NPROC_MAX_PAGES];   /* configure-time scratch, shared */
 
-static sot_proc_t *nproc_of(const sotutils_process_t *child)
-{
-    for (unsigned i = 0; i < g_nnproc; i++)
-        if (g_nproc[i].vspace == child->pd.cptr)
-            return &g_nproc[i];
-    return NULL;
-}
 
-static int nproc_configure(sotutils_process_t *child, const char *binname, const void *elf_bytes, unsigned long elf_size)
+static int nproc_configure(nproc_t *child, const char *binname, const void *elf_bytes, unsigned long elf_size)
 {
     sot_mem_t *nm = orch_native();
     const uint8_t *img = elf_bytes;
@@ -98,30 +86,21 @@ static int nproc_configure(sotutils_process_t *child, const char *binname, const
         return -1;
     }
     g_nnproc++;
-    child->cspace.cptr = np->cnode;
-    child->cspace_size = SOTUTILS_CSPACE_BITS_NATIVE;
-    child->cspace_next_free = np->next_slot;
-    child->pd.cptr = np->vspace;
-    child->thread.tcb.cptr = np->tcb;
-    child->dest_tcb_cptr = SOT_CS_TCB;
+    child->np = np;
     return 0;
 }
 
 /* Give the child capability `src` (a slot in orch's CNode); its slot in the child's CNode, or 0. */
-static sot_cap_t nproc_give(sotutils_process_t *child, uint64_t src, uint64_t badge)
+static sot_cap_t nproc_give(nproc_t *child, uint64_t src, uint64_t badge)
 {
-    sot_proc_t *np = nproc_of(child);
-    if (!np) return 0;
-    uint64_t slot = sot_cs_give(np, src, SOT_R | SOT_W | SOT_X | SOT_GRANT, badge);
-    child->cspace_next_free = np->next_slot;
-    return (sot_cap_t)slot;
+    if (!child->np) return 0;
+    return (sot_cap_t)sot_cs_give(child->np, src, SOT_R | SOT_W | SOT_X | SOT_GRANT, badge);
 }
 
-static int nproc_launch(sotutils_process_t *child, int argc, char **argv)
+static int nproc_launch(nproc_t *child, int argc, char **argv)
 {
-    sot_proc_t *np = nproc_of(child);
-    if (!np) return -1;
-    return sot_spawn_launch(orch_native(), np, NPROC_SCRATCH_VA, 20, argc, (const char *const *)argv, 0, NULL, 1 /* resume */);
+    if (!child->np) return -1;
+    return sot_spawn_launch(orch_native(), child->np, NPROC_SCRATCH_VA, 20, argc, (const char *const *)argv, 0, NULL, 1 /* resume */);
 }
 
 /* From sotbox_table.c · the x86 IOPort cap delegated from root */
@@ -179,7 +158,7 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
 
     /* The child: its objects, its image (from the supplied bytes, e.g. binstore/sotfs, or by name from the CPIO), IPC buffer, stack and
      * CSpace slots 1..7 (sot_spawn_configure). */
-    sotutils_process_t child;
+    nproc_t child;
     int err;
     if (nproc_configure(&child, binname, elf_bytes, elf_size)) return -1;
     if (elf_bytes != NULL)
@@ -389,7 +368,7 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
         return -1;
     }
 
-    sotutils_process_t child;
+    nproc_t child;
     int err;
     if (nproc_configure(&child, binname, elf_bytes, elf_size)) return -1;
 

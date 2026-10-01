@@ -22,9 +22,6 @@
 #include <lucas/procd_view.h>
 #include <procd/proc.h>
 #include <orch/arena.h>
-#include <vka/capops.h>
-#include <vka/object.h>      /* P2a · vka_free_object */
-#include <vspace/vspace.h>   /* P2a · vspace_t */
 #include <sotapi/sotapi.h>
 #include <sot/ipc.h>
 #include <sotnet/synth.h>

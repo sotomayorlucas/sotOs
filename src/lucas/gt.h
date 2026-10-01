@@ -79,6 +79,21 @@ static inline int gt_set_tls(sot_cap_t tcb, sot_word_t base)
     return SOT_OBJ_FN(SOT_OBJ_TCB_CONFIGURE, tcb, (uint64_t)&cfg, 0, 0) < 0 ? -1 : 0;
 }
 
+/* Bind the thread to a CNode and VSpace (slots in OUR CNode), with its fault endpoint at slot `fault` of that CNode; its faults reach the
+ * handler in the fault-frame layout. Also for a thread that was already started (its controller re-sets the spaces: exec). 0 or -1. */
+static inline int gt_set_space(sot_cap_t tcb, sot_cap_t cnode, sot_cap_t vspace, sot_word_t fault)
+{
+    struct sot_tcb_cfg cfg;
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.mask = SOT_CFG_SPACE;
+    cfg.cnode = cnode;
+    cfg.vspace = vspace;
+    cfg.fault = fault;
+    cfg.flags = SOT_TCB_SOTFAULT;
+    return SOT_OBJ_FN(SOT_OBJ_TCB_CONFIGURE, tcb, (uint64_t)&cfg, 0, 0) < 0 ? -1 : 0;
+}
+
 /* Set (never clear) thread flags: sot_TCBFlag_linuxABI routes every syscall to the fault handler.  Bit 8 is the kernel's own
  * fault-layout flag, not the client's to set.  0 or an error. */
 static inline int gt_set_flags(sot_cap_t tcb, sot_word_t set)

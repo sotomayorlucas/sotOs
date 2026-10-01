@@ -23,10 +23,6 @@
 #include <stdbool.h>
 
 #include <sotapi/sotapi.h>
-#include <vka/vka.h>
-#include <vka/capops.h>
-#include <vspace/vspace.h>
-#include <sotutils/mapping.h>
 
 /* ---- Pool ---------------------------------------------------------------- */
 

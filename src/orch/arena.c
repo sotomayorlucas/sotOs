@@ -9,13 +9,10 @@
 #include <orch/sotbox.h>
 #include "oblob.h"
 #include <sot/mem.h>
-#include <vka/vka.h>
-#include <vka/object.h>
 #include <sotapi/sotapi.h>
 #include <stdio.h>
 #include <string.h>
 
-extern vka_t *orch_vka(void);          /* the allocator that still owns orch's big untypeds: a heavy arena's untyped comes from it for now */
 
 #define SOTBOX_ARENA_MAX  SOTBOX_MAX_SLOTS
 
@@ -121,7 +118,21 @@ int sotbox_arena_is_heavy(const sotbox_arena_t *a) { return (a && a->is_heavy) ?
 #define SOTBOX_HEAVY_POOL 4
 
 static sotbox_arena_t g_heavy[SOTBOX_HEAVY_POOL];
-static vka_object_t   g_heavy_ut[SOTBOX_HEAVY_POOL];         /* the untyped each entry took from the allocator */
+/* The untypeds a heavy arena is made from: the delegated ones that are neither an arena's nor a device's (sotbox_heavy_ut_add), each used whole
+ * and handed back (reset) at revoke.  An entry is one untyped; an arena in the pool holds one entry. */
+#define HEAVY_UT_MAX 16
+static struct { sot_cap_t cap; uint8_t bits; bool taken; } g_heavy_uts[HEAVY_UT_MAX];
+static int            g_heavy_ut_n;
+static int            g_heavy_ut_of[SOTBOX_HEAVY_POOL];             /* the entry each pool entry holds */
+
+void sotbox_heavy_ut_add(sot_cap_t cap, size_t bits)
+{
+    if (g_heavy_ut_n >= HEAVY_UT_MAX || bits < 26 || bits > SOTBOX_HEAVY_MIN_BITS) return;   /* below 64 MiB there is no win; above 256 MiB the slot region cannot hold it */
+    g_heavy_uts[g_heavy_ut_n].cap = cap;
+    g_heavy_uts[g_heavy_ut_n].bits = (uint8_t)bits;
+    g_heavy_uts[g_heavy_ut_n].taken = false;
+    g_heavy_ut_n++;
+}
 /* A heavy arena's page records, reservations and slot freelist are big (3.6 MiB): they live in frames of orch's own, taken when the arena is
  * acquired and given back when it is revoked, so a heavy pool that is idle costs nothing. */
 #define HEAVY_META_BYTES (HEAVY_PG_CAP * sizeof(struct sot_pg) + HEAVY_VA_CAP * sizeof(sot_va_range_t) + SOTBOX_HEAVY_CSLOTS * sizeof(uint64_t))
@@ -165,23 +176,24 @@ sotbox_arena_t *sotbox_heavy_acquire(void)
          * that there is no win over a regular arena. */
         uint8_t bits = 0;
         uint64_t first = 0, n = 0;
-        int e = -1;
-        for (uint8_t b = SOTBOX_HEAVY_MIN_BITS; b >= 26; --b) {
-            n = (1ULL << b) / 4096;                           /* one slot per frame */
-            first = heavy_slots_get(n);
-            if (!first) continue;
-            e = vka_alloc_untyped(orch_vka(), b, &g_heavy_ut[i]);
-            if (!e) { bits = b; break; }
-            heavy_slots_put(first);
-            first = 0;
+        int u = -1;
+        for (int k = 0; k < g_heavy_ut_n; ++k) {                  /* the biggest free untyped that has a slot range */
+            if (g_heavy_uts[k].taken || (u >= 0 && g_heavy_uts[k].bits <= g_heavy_uts[u].bits)) continue;
+            uint64_t want = (1ULL << g_heavy_uts[k].bits) / 4096;   /* one slot per frame */
+            uint64_t f = heavy_slots_get(want);
+            if (!f) continue;
+            if (u >= 0) heavy_slots_put(first);
+            u = k; first = f; n = want; bits = g_heavy_uts[k].bits;
         }
-        if (e || !first) {
+        if (u < 0) {
             printf("[arena] heavy acquire FAILED · no untyped or no slot range for 256..64 MiB (pool entry %d)\n", i);
             return NULL;
         }
+        g_heavy_uts[u].taken = true;
+        g_heavy_ut_of[i] = u;
         sotbox_arena_t *a = &g_heavy[i];
         memset(a, 0, sizeof(*a));
-        a->ut = g_heavy_ut[i].cptr;
+        a->ut = g_heavy_uts[u].cap;
         a->ut_size_bits = bits;
         a->in_use = true;
         a->is_heavy = true;
@@ -190,7 +202,7 @@ sotbox_arena_t *sotbox_heavy_acquire(void)
         if (oblob_init(&g_heavy_meta[i], g_heavy_meta_frames[i], (HEAVY_META_BYTES + 4095) / 4096, HEAVY_META_VA(i), HEAVY_META_BYTES) != 0) {
             printf("[arena] heavy acquire FAILED · no frames for the page records (pool entry %d)\n", i);
             heavy_slots_put(first);
-            vka_free_object(orch_vka(), &g_heavy_ut[i]);
+            g_heavy_uts[u].taken = false;
             return NULL;
         }
         {
@@ -229,7 +241,7 @@ void sotbox_arena_revoke(sotbox_arena_t *a, int pid)
     if (a->is_heavy) {
         heavy_slots_put(a->slot_first);
         oblob_free(&g_heavy_meta[a - g_heavy]);
-        vka_free_object(orch_vka(), &g_heavy_ut[a - g_heavy]);   /* return the memory to the allocator */
+        g_heavy_uts[g_heavy_ut_of[a - g_heavy]].taken = false;     /* the (reset) untyped is free again */
     }
     a->in_use = false;
     /* pid IN THIS LINE: it is what makes it attributable without depending on another line landing beside it in an interleaved serial. */

@@ -27,9 +27,6 @@
 #include "vdso/sotos_vvar.h"
 
 #include <sotapi/sotapi.h>
-#include <sotutils/vspace.h>
-#include <sotutils/mapping.h>
-#include <vspace/vspace.h>
 #include <string.h>
 #include <stdio.h>
 

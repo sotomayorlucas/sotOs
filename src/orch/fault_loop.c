@@ -35,7 +35,6 @@
 #include <sotabi/proto.h>        /* SOTABI_OP_SESSIONS · sotctl default view */
 #include <lucas/syscalls.h>
 #include <sotapi/sotapi.h>
-#include <vka/capops.h>
 #include <stdio.h>
 #include <sottrace/trace.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */

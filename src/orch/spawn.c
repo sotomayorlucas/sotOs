@@ -14,11 +14,11 @@
  * The orchestrator is a child process spawned by sotutils, NOT the
  * root task.  It does NOT have a bootinfo frame.  Its CSpace is laid
  * out per the sotutils enum:
- *   SOTUTILS_CNODE_SLOT      = 1 (root CNode)
+ *   SOT_CS_CNODE      = 1 (root CNode)
  *   SOTUTILS_ENDPOINT_SLOT   = 2 (listen EP)
- *   SOTUTILS_PD_SLOT         = 3 (own VSpace root / PML4)
- *   SOTUTILS_ASID_POOL_SLOT  = 4 (ASID pool delegated from root)
- *   SOTUTILS_TCB_SLOT        = 5 (own TCB)
+ *   SOT_CS_VSPACE         = 3 (own VSpace root / PML4)
+ *   SOT_CS_ASID  = 4 (ASID pool delegated from root)
+ *   SOT_CS_TCB        = 5 (own TCB)
  *   SOTUTILS_FIRST_FREE      = 8 (start of allocman's free range)
  *
  * The orch allocman pool is 64 KiB.  We must NOT call
@@ -42,15 +42,9 @@
 #include <sotos/pidrand.h>   /* C2 #10 · deterministic display_pid (ASLR-independent) */
 #include <stdio.h>
 #include <string.h>
+#include <sot/cspace.h>
 #include <sotapi/sotapi.h>
 #include <simple/simple.h>
-#include <sotutils/vspace.h>
-#include <sotutils/vspace_internal.h>
-#include <sotutils/process.h>   /* SOTUTILS_* slot constants */
-#include <sotutils/mapping.h>   /* sotutils_map_page */
-#include <vka/vka.h>
-#include <vka/object.h>
-#include <vspace/vspace.h>
 #include "oblob.h"
 #include <lucas_l1.h>   /* from sotOs-lucas PUBLIC include dir (src/lucas/) */
 
@@ -72,17 +66,17 @@ static int           g_primary_inited = 0;
  * in SOTUTILS_* above.
  *
  * The only simple callback that lucas_run_l1 actually invokes:
- *   init_cap(sot_CapInitThreadASIDPool) → SOTUTILS_ASID_POOL_SLOT = 4
+ *   init_cap(sot_CapInitThreadASIDPool) → SOT_CS_ASID = 4
  * ---------------------------------------------------------------------------*/
 
 static sot_cap_t orch_simple_init_cap(void *data, sot_cap_t cap_pos)
 {
     (void)data;
     switch (cap_pos) {
-        case sot_CapInitThreadASIDPool:  return SOTUTILS_ASID_POOL_SLOT;
-        case sot_CapInitThreadVSpace:    return SOTUTILS_PD_SLOT;
-        case sot_CapInitThreadCNode:     return SOTUTILS_CNODE_SLOT;
-        case sot_CapInitThreadTCB:       return SOTUTILS_TCB_SLOT;
+        case sot_CapInitThreadASIDPool:  return SOT_CS_ASID;
+        case sot_CapInitThreadVSpace:    return SOT_CS_VSPACE;
+        case sot_CapInitThreadCNode:     return SOT_CS_CNODE;
+        case sot_CapInitThreadTCB:       return SOT_CS_TCB;
         default:                          return cap_pos;
     }
 }
@@ -90,7 +84,7 @@ static sot_cap_t orch_simple_init_cap(void *data, sot_cap_t cap_pos)
 static sot_err_t orch_simple_asid_assign(void *data, sot_cap_t vspace)
 {
     (void)data;
-    return sot_X86_ASIDPool_Assign(SOTUTILS_ASID_POOL_SLOT, vspace);
+    return sot_X86_ASIDPool_Assign(SOT_CS_ASID, vspace);
 }
 
 static int      orch_simple_cap_count(void *d)    { (void)d; return 0; }
@@ -128,7 +122,7 @@ static void orch_simple_init(simple_t *s)
  *
  *   (A) new_pages — called by sotutils_get_vspace to allocate the bookkeeping
  *       tree for the client vspace.  We bump-allocate frames from orch_vka()
- *       and map them into orch's PML4 (slot SOTUTILS_PD_SLOT=3).
+ *       and map them into orch's PML4 (slot SOT_CS_VSPACE=3).
  *
  *   (B) map_pages / unmap_pages — called by sotutils_elf_load (via
  *       load_segment in libsotutils/src/elf.c) to temporarily map each

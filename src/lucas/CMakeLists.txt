@@ -461,7 +461,7 @@ target_link_libraries(sotOs-lucas
     sotos-sotguard      # SG-FS Phase 2 · sotGuard event bus producers
  sotos-persona)
 
-# Diagnostico de una corrida · ver src/orch/page_rights_diag.c y el bloque
+# Diagnostico de una corrida · ver el bloque
 # SOTOS_DIAG_PAGE_RIGHTS en handlers_mem.c.  Apagado por defecto.
 if(SOTOS_DIAG)
     target_compile_definitions(sotOs-lucas PRIVATE SOTOS_DIAG_PAGE_RIGHTS)

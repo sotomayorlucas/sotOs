@@ -30,10 +30,6 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <sotapi/sotapi.h>
-#include <sotutils/api.h>
-#include <sotutils/vspace.h>
-#include <sotutils/mapping.h>
-#include <vspace/vspace.h>
 #include <cpio/cpio.h>
 #include <sotfs/binstore.h>    /* SP2-migración · binstore_lookup/read for busybox re-exec */
 /* GENERADO desde src/test/personas/*.manifest en tiempo de compilacion ·
@@ -2305,12 +2301,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
      * by lucas_client_setup.  This matches CLIENT_FAULT_EP_SLOT in client_setup.c.
      * Must pass 1 (not 0) so seL4 keeps delivering faults to orch's shared EP.
      * Passing 0 would unbind the fault EP and cause "cap fault in send phase". */
-    sot_word_t cspace_root_data = api_make_guard_skip_word(
-        sot_WordBits - 4);  /* CLIENT_CNODE_BITS = 4 */
-    int err = sot_TCB_SetSpace(st->client_tcb,
-                                 1 /* CLIENT_FAULT_EP_SLOT */,
-                                 st->client_cnode, cspace_root_data,
-                                 st->client_vspace, sot_NilData);
+    int err = gt_set_space(st->client_tcb, st->client_cnode, st->client_vspace, 1 /* CLIENT_FAULT_EP_SLOT */);
     if (err) {
         printf("[execve] TCB_SetSpace failed (err=%d)\n", err);
         return -(int64_t)5;   /* -EIO */
