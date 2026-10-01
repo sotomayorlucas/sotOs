@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-for t in slots_test vareserve_test vareserve_fuzz mem_test proc_test elf_test; do
+for t in slots_test vareserve_test vareserve_fuzz mem_test proc_test elf_test load_test; do
 	gcc -fsanitize=address,undefined -Wall -Wextra -Werror -Isotkernel/include -Isotkernel "tests/host/libsot/$t.c" -o "$T/$t"
 	"$T/$t"
 done
