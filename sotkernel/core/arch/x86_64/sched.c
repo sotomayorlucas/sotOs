@@ -14,6 +14,9 @@
 #include "sync.h"
 #include "../../kassert.h"
 #include "../../kprintf.h"
+#ifdef SOTK_TRACE_POOL
+#include "../../kern.h"
+#endif
 
 #define VEC_TIMER_	239
 #define MSR_X2APIC_LVT_TIMER	0x832
@@ -326,6 +329,10 @@ sched_trap(struct trapframe *tf)
 	if (tf->vec == VEC_TIMER_) {
 		sched_ticks++;
 		apic_eoi();
+#ifdef SOTK_TRACE_POOL
+		if (sched_ticks % (SOTK_TRACE_POOL * TICK_HZ) == 0)
+			kprintf("pool @%lu: nextfree=%lu pages (%lu MiB) arenas=%lu\n", (unsigned long)sched_ticks, (unsigned long)kst.ks_nextfree, (unsigned long)(kst.ks_nextfree >> 8), (unsigned long)kst.ks_narena);
+#endif
 #ifdef SOTK_TRACE_DUMP
 		prof_hit(tf);
 		if (sched_ticks % (SOTK_TRACE_DUMP * TICK_HZ) == 0)

@@ -120,3 +120,9 @@ Orden y dependencias: M1 → M2 → (M3 ∥ M6) → M4 → M5 → M7. M1 y M2 se
 - No da verificación formal de user space; el alcance sigue siendo el de `tcb-budget.md` (L0/L1/L2 por módulo del kernel).
 - No elimina la dependencia de **musl, lwIP, BearSSL, Python**: son terceros y se quedan en `external/`.
 - Las cifras de rendimiento objetivo (2.2) son metas de diseño, no medidas; se verifican en M2 y M5.
+
+## Medición para M3 (pool de objetos)
+
+Traza `-DSOTK_TRACE_POOL=N` (cada N s: marca de agua `ks_nextfree` y arenas). Boot completo con el demo por defecto hasta
+`POWEROFF` (~20 s): **440 MiB de 2048 MiB usados, 56 arenas**, sin reciclaje por objeto. Para una sesión de demo el consumo cabe
+con holgura; lo que falta medir es una sesión larga (apt/pip) para decidir si el kernel necesita liberar objetos sueltos.
