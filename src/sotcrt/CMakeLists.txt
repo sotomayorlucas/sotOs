@@ -12,8 +12,7 @@ target_include_directories(sotcrt PUBLIC
     ${CMAKE_SOURCE_DIR}/include)
 
 target_link_libraries(sotcrt
-    
-    sot_autoconf
+
     sotlibc
     muslc)
 

@@ -7,7 +7,7 @@ target_link_libraries(sotos-sotfs  muslc sotos-string)
 # existing orch/lucas code (hard constraint from Phase 2 spec §12.6).
 # PR 6 · replay_anomaly.c + replay_sotnet.c are light (no autoconf
 # deps) so they live in sotos-sotfs alongside wal_replay.c.  replay_procd.c
-# needs procd/proc.h which pulls in <sotapi/sotapi.h>'s autoconf · it's
+# needs procd/proc.h which includes the kernel type headers · it's
 # compiled as part of the orch executable directly in src/orch/CMakeLists.txt
 # (same pattern as storage_virtio_blk.c).
 set_source_files_properties(graph.c rewrite.c io.c graph_curvature.c wal.c wal_replay.c op_log.c

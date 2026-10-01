@@ -53,7 +53,7 @@ log "Distro: ${PRETTY_NAME:-$ID} · package manager: $PKG"
 
 # --- 2. Dependencies ---
 # Algunas son obligatorias para CMake/Ninja/QEMU; otras son para el build
-# de musllibc y libsotapi (libxml2 para tools, etc).
+# de musllibc (libxml2 para tools, etc).
 if [[ "$PKG" == dnf ]]; then
     DEPS=(
         git make cmake ninja-build
@@ -134,7 +134,7 @@ fi
 # --- 3. Carpeta external/ ---
 mkdir -p "$EXT_DIR"
 
-# --- 4. Clonar los repos seL4, FIJADOS a los SHAs de deps.lock ---
+# --- 4. Clonar musl y lwIP, FIJADOS a los SHAs de deps.lock ---
 #
 # The old clone_if_missing() took only (url, path) and ran `git clone --depth 1`
 # with no ref, so it tracked whatever the default branch pointed at that day and
@@ -176,16 +176,15 @@ clone_pinned() {
         || die "$name: no se pudo checkoutear $rev"
 }
 
-# kernel, sot_libs, util_libs, sot_tools and sotruntime are VENDORED in sotkernel/vendor/ (already patched): nothing to fetch for them.
 for dep in musllibc lwip; do
     clone_pinned "$dep"
 done
 
-# lwipopts.h and the liblwip config-target fix live in sotkernel/vendor/util_libs (vendored, patched).
+# lwIP's configuration (lwipopts.h) is src/lwip/include/lwipopts.h.
 
 # --- 4b. BearSSL 0.6 · vendored TLS lib (sotNet γ-3-γ-2) ---
 # Not a git repo upstream · fetched as the release tarball (sha256-pinned).
-# The seL4/musl build glue is tracked at src/bearssl/CMakeLists.txt, which
+# The musl build glue is tracked at src/bearssl/CMakeLists.txt, which
 # globs external/bearssl/src — so only the upstream source is fetched here.
 BEARSSL_VER="0.6"
 BEARSSL_URL="$(dep_url sha256 bearssl)"
@@ -218,104 +217,8 @@ else
     done
 fi
 
-# sotOs kernel customizations (ADR-005 RSP-save, ADR-006 Linux-ABI syscall route,
-# 0003 = NX/W^X · ver docs/gvisor-oracle-findings.md).
-# Tracked under patches/kernel/ (external/kernel is gitignored).
-#
-# FAIL-CLOSED.  This loop used to end in `|| true`.  ADR-006 fails loudly if it
-# does not land (sot_TCBFlag_linuxABI is referenced from three sotOs sources,
-# so the build breaks), but ADR-005 defines only x64KS_user_rsp_save, a symbol
-# no sotOs source names — with `|| true` a rejected 0001 produced a build that
-# SUCCEEDED and booted a kernel that never restores the user RSP on a syscall
-# trap.  That is the single worst failure mode in this script: a silently
-# wrong kernel under a green build.
-#
-# --forward keeps it idempotent (an already-applied patch is skipped, and
-# `patch` exits non-zero for that case, which --dry-run below distinguishes).
-# Idempotency is decided by a MARKER SYMBOL, not by `patch -R --dry-run`.
-# Reverse-dry-run looks like the obvious "is it already applied?" test and it is
-# wrong: `patch` applies hunks with an offset when upstream context has shifted,
-# and afterwards the pristine patch no longer reverses cleanly either — so a
-# fully-applied patch reports "neither applies nor is applied" and a fail-closed
-# script kills a perfectly good tree on its second run.  Observed exactly that
-# with 0002 on seL4 @1326364b.  The marker is also what the post-condition needs
-# anyway, so this collapses two checks into one.
-# The kernel/libsotapi patches (patches/kernel, patches/sot_libs) are already applied in sotkernel/vendor: they are kept as documentation of the
-# changes, not applied here.
-VENDOR="$SCRIPT_DIR/sotkernel/vendor"
-for m in "kernel/libsotapi/sot_arch_include/x86_64/sotapi/sot_arch/syscalls_syscall.h:sotk/sot_syscalls.h" "kernel/libsotapi/include/sotapi/constants.h:sot_TCBFlag_linuxABI" "sot_libs/libsotallocman/src/bootstrap.c:allocman/utspace/sotk.h"; do
-    grep -q "${m#*:}" "$VENDOR/${m%%:*}" || die "vendor incompleto: falta ${m#*:} en ${m%%:*}"
-done
-log "vendor de seL4 verificado (kernel/libsotapi, sot_libs)."
-
-# --- 5. Python dependencies para el build de seL4 ---
-# `future` no está empaquetado en Fedora 44 como rpm; sotapi-deps lo trae
-# como transitive dep. Si pip mete un PEP 668 break, usamos --break-system-packages
-# explícito porque estamos en --user y no en system site-packages.
-log "Verificando Python deps de seL4..."
-pip3 install --user --upgrade --break-system-packages \
-    future \
-    sotapi-deps \
-    camkes-deps \
-    || pip3 install --user --upgrade future sotapi-deps camkes-deps \
-    || warn "Algunos pip packages fallaron; el build puede igualmente funcionar."
-
-# --- 6. Sanity ---
-test -f "$SCRIPT_DIR/sotkernel/vendor/kernel/CMakeLists.txt" || die "sotkernel/vendor/kernel ausente."
-test -f "$SCRIPT_DIR/sotkernel/vendor/sot_libs/CMakeLists.txt" || die "sotkernel/vendor/sot_libs ausente."
-
-# --- 7. Canonical seL4 layout via symlinks ---
-# The seL4 cmake-tool expects kernel/, tools/cmake-tool/, projects/<lib>/
-# and projects/<app>/ as path-literal subdirs of the source root. We keep
-# the upstream clones isolated in external/ and surface them under the
-# canonical names via relative symlinks. Idempotent.
-log "Materializando layout canónico de seL4 (symlinks)..."
-cd "$SCRIPT_DIR"
-mkdir -p tools projects
-ln -snf sotkernel/vendor/kernel                    kernel
-ln -snf sotkernel/vendor/sot_tools/cmake-tool/init-build.sh init-build.sh
-ln -snf ../sotkernel/vendor/sot_tools/cmake-tool tools/cmake-tool
-ln -snf ../sotkernel/vendor/util_libs             projects/util_libs
-ln -snf ../sotkernel/vendor/sot_libs             projects/sot_libs
-ln -snf ../sotkernel/rt                          projects/sotrt
-ln -snf ../src                                    projects/sotOs
-ln -snf ../sotkernel/compat                       projects/sotk
-
-# projects/musllibc must be a REAL directory, not a symlink like its siblings.
-#
-# seL4's musllibc build glue runs `cp -a ${MUSLLIBC_PATH} src/`, and `cp -a`
-# implies -d (preserve links).  With MUSLLIBC_PATH pointing at a symlink, cp
-# tries to RECREATE the symlink under the name `src/` and dies with
-#
-#     cp: cannot create symbolic link 'src/': No such file or directory
-#
-# so `just build` cannot get past target 4 of 791 on any tree where musllibc is
-# not already populated in .sot_cache/ — i.e. on every clean checkout.  A tree
-# that has built before hides this completely, because the cache short-circuits
-# the musllibc build entirely.  Every other projects/* entry is consumed as a
-# CMake subdirectory and is fine as a symlink; only this one is copied.
-#
-# 15 MB, re-copied only when the pin moves.
-musl_rev="$(git -C "$EXT_DIR/musllibc" rev-parse HEAD)"
-if [[ -L projects/musllibc || ! -f projects/.musllibc.rev ]] ||
-   [[ "$(cat projects/.musllibc.rev 2>/dev/null)" != "$musl_rev" ]]; then
-    rm -rf projects/musllibc
-    cp -a "$EXT_DIR/musllibc" projects/musllibc \
-        || die "no se pudo materializar projects/musllibc"
-    # Drop .git as well.  The same glue then runs `rm -f src/.git`, which
-    # assumes .git is a FILE — true under Google's `repo` tool (where it is a
-    # pointer into .repo/) and false for an ordinary clone, where it is a
-    # directory and `rm -f` fails with "Is a directory".  The musllibc build
-    # needs the source, not the history.
-    rm -rf projects/musllibc/.git
-    printf '%s' "$musl_rev" > projects/.musllibc.rev
-    # the build glue of musllibc names the vendored libraries by their old brand: apply the same renames (sotkernel/tools/rename_brand.py)
-    python3 sotkernel/tools/rename_brand.py --files projects/musllibc/CMakeLists.txt projects/musllibc/Findmusllibc.cmake \
-        || die "no se pudo renombrar la marca en projects/musllibc"
-    log "projects/musllibc materializado como directorio real (${musl_rev:0:12})"
-else
-    log "projects/musllibc ya materializado en ${musl_rev:0:12}, omitiendo."
-fi
+# musl is built by cmake/musl.cmake straight from external/musllibc; the one change sotOs makes to it (the system-call hook) is
+# sotkernel/rt/musl/syscall_arch.h, tracked in this repository.
 
 # --- 8. Static CPython 3.12 para el binstore ---
 # El runtime intercepta `python` y spawnea python3.12-static desde el binstore

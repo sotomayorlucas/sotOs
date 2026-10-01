@@ -1,4 +1,3 @@
-include(${CMAKE_SOURCE_DIR}/tools/cmake-tool/helpers/cpio.cmake)
 
 # Bundle child binaries into orch's own CPIO archive so sotbox_spawn
 # can locate them via cpio_get_file at runtime.
@@ -265,7 +264,7 @@ add_executable(sotOs-lucas-orch
     ${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_net.c
     ${CMAKE_SOURCE_DIR}/src/sotfs/virtio_pci_modern.c
     # PR 6 · per-subsystem WAL replay-applies · procd path needs
-    # procd/proc.h (which transitively pulls autoconf via sotapi/sotapi.h)
+    # procd/proc.h
     # so it builds inside orch's autoconf-aware translation unit set.
     # replay_anomaly.c + replay_sotnet.c live in sotos-sotfs (no
     # autoconf deps); only replay_procd.c lives here.

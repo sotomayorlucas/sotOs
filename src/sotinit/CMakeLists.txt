@@ -27,8 +27,7 @@ target_include_directories(sotos-sotinit-lib PUBLIC
 target_link_libraries(sotos-sotinit-lib
     
     muslc
-    sot_autoconf)
-
+)
 add_executable(sotOs-sotinit main.c)
 
 target_include_directories(sotOs-sotinit PRIVATE

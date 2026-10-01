@@ -21,8 +21,7 @@ target_include_directories(sotlibc PUBLIC
     ${CMAKE_SOURCE_DIR}/include)
 
 target_link_libraries(sotlibc
-    
-    sot_autoconf
+
     muslc)
 
 # Keep the .a small so the native binary stays lean in the CPIO image.

@@ -24,8 +24,7 @@ target_include_directories(sotos-sotcron-lib PUBLIC
 target_link_libraries(sotos-sotcron-lib
     
     muslc
-    sot_autoconf)
-
+)
 add_executable(sotOs-sotcron main.c)
 
 target_include_directories(sotOs-sotcron PRIVATE

@@ -1,4 +1,3 @@
-include(${CMAKE_SOURCE_DIR}/tools/cmake-tool/helpers/cpio.cmake)
 
 # Bundle the child binaries into a CPIO archive that the rootserver
 # embeds. sotutils_configure_process(elf_name) does a lookup against

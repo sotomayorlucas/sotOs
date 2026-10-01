@@ -24,8 +24,6 @@ set windows-shell := ["wsl.exe", "-e", "bash", "-uc"]
 # Relative on purpose: when invoked from Windows, WSL maps the justfile cwd to
 # /mnt/c/... — an absolute C:\ path would break inside bash.
 BUILD_DIR  := "build"
-# The legacy seL4 tree (-DSOTK=OFF), only for comparison runs while the migration is being verified.
-SOT_BUILD_DIR := "build-sotapi"
 
 # Hardware accel when /dev/kvm is usable (Linux host, or WSL2 with nested
 # virtualization); otherwise TCG software emulation so boots still work.
@@ -38,7 +36,7 @@ KVM_FLAGS  := `test -w /dev/kvm 2>/dev/null && echo "-enable-kvm -cpu host" || e
 # with -enable-kvm -cpu host (the WSL2 /proc/cpuinfo shows pcid, the nested seL4
 # vCPU does not). In both cases compile PCID out (slightly more TLB flushing,
 # boots anywhere). Only native Linux + real KVM keeps PCID on.
-KERNEL_ACCEL_OPTS := `if test -w /dev/kvm 2>/dev/null && ! grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then echo ""; else echo "-DKernelSupportPCID=OFF"; fi`
+KERNEL_ACCEL_OPTS := ""
 
 default:
     @just --list
@@ -78,27 +76,14 @@ test-gate-runtime:
 demo-scenarios:
     python3 tools/build/demo_scenario.py list
 
-# Full bootstrap: install deps, clone seL4 stack, prepare external/
+# Full bootstrap: install deps, clone musl and lwIP, prepare external/
 bootstrap:
     ./bootstrap.sh
 
-# Configure CMake (idempotent) for sotKernel (the default). Uses the seL4 init-build.sh helper which
-# sets the toolchain, generator, and -C settings.cmake correctly.
+# Configure CMake (idempotent).
 configure:
-    @test -d sotkernel/vendor/kernel || (echo "Run 'just bootstrap' first"; exit 1)
-    @test -L init-build.sh || (echo "Layout symlinks missing — re-run 'just bootstrap'"; exit 1)
-    mkdir -p {{BUILD_DIR}}
-    cd {{BUILD_DIR}} && ../init-build.sh {{KERNEL_ACCEL_OPTS}}
-
-# Legacy seL4 build (kept for baseline comparison; sotKernel is the default).
-configure-sotapi:
-    @test -d sotkernel/vendor/kernel || (echo "Run 'just bootstrap' first"; exit 1)
-    mkdir -p {{SOT_BUILD_DIR}}
-    cd {{SOT_BUILD_DIR}} && ../init-build.sh {{KERNEL_ACCEL_OPTS}} -DSOTK=OFF
-
-build-sotapi target="all":
-    @test -d {{SOT_BUILD_DIR}} || just configure-sotapi
-    ninja -C {{SOT_BUILD_DIR}} {{target}}
+    @test -d external/musllibc || (echo "Run 'just bootstrap' first"; exit 1)
+    cmake -G Ninja -S . -B {{BUILD_DIR}} {{KERNEL_ACCEL_OPTS}}
 
 # Build everything. Usage: just build [target]
 # Command-local SOTOS_DEMO_SCENARIO selects a headless prefix; see demo-scenarios.
@@ -786,7 +771,7 @@ run-gtk-window mem="4096":
 build-tcg:
     @echo "Configuring + building a PCID-off (TCG) image in build-tcg/ …"
     rm -rf build-tcg && mkdir -p build-tcg
-    cd build-tcg && ../init-build.sh -DKernelSupportPCID=OFF
+    cmake -G Ninja -S . -B build-tcg
     ninja -C build-tcg
 
 # INTERACTIVE graphical boot under TCG software emulation (NOT KVM).  Why: with
