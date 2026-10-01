@@ -12,6 +12,7 @@
 #ifndef SOTOS_ORCH_PROTO_H
 #define SOTOS_ORCH_PROTO_H
 
+#include <sot/io.h>
 #include <stdint.h>
 #include <sotnet/sotnet.h>
 
@@ -356,7 +357,7 @@ typedef struct orch_bootstrap_info {
      * to claim the IRQ → orch falls back to the legacy busy-poll. */
     uint64_t  virtio_net_irq_ntf_slot;
     /* IRQ-driven virtio-net RX · IRQHandler cap (orch CSpace) · orch calls
-     * sot_IRQHandler_Ack on it after servicing RX to re-arm the (level) IRQ.
+     * sot_irq_ack on it after servicing RX to re-arm the (level) IRQ.
      * 0 = not delegated. */
     uint64_t  virtio_net_irq_handler_slot;
     /* IRQ-driven RX for the SECOND virtio-net (the lwIP egress NIC, GSI 10 / PCI

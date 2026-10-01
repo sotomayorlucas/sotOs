@@ -15,6 +15,7 @@
  * [buf_vaddr, buf_vaddr + count).
  */
 
+#include <sot/io.h>
 #include <lucas/gt.h>
 #include <lucas/gm.h>
 #include <stddef.h>   /* offsetof · the dirent64 header size the transcoder walks */
@@ -92,11 +93,11 @@ int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                           const void *src_buf, size_t size);
 
 /* Output one byte to the serial console. seL4 debug build provides
- * sot_DebugPutChar. */
+ * sot_putc. */
 static void serial_putc(char c)
 {
 #ifdef CONFIG_PRINTING
-    sot_DebugPutChar(c);
+    sot_putc(c);
 #else
     (void)c;
 #endif
@@ -117,9 +118,9 @@ static int lucas_console_getbyte(void)
     sot_cap_t lsr_cap  = orch_io_cap_for_port(0x3FD);
     sot_cap_t data_cap = orch_io_cap_for_port(0x3F8);
     if (lsr_cap == 0 || data_cap == 0) return -1;
-    sot_X86_IOPort_In8_t lsr = sot_X86_IOPort_In8(lsr_cap, 0x3FD);
+    sot_io_in_t lsr = sot_io_in8(lsr_cap, 0x3FD);
     if (lsr.error || !(lsr.result & 0x01)) return -1;
-    sot_X86_IOPort_In8_t data = sot_X86_IOPort_In8(data_cap, 0x3F8);
+    sot_io_in_t data = sot_io_in8(data_cap, 0x3F8);
     return data.error ? -1 : (int)data.result;
 }
 
@@ -133,7 +134,7 @@ int lucas_console_data_ready(void)
     mouse_poll();   /* drain tablet events + redraw cursor; does not affect stdin */
     sot_cap_t lsr_cap = orch_io_cap_for_port(0x3FD);
     if (lsr_cap == 0) return 0;
-    sot_X86_IOPort_In8_t lsr = sot_X86_IOPort_In8(lsr_cap, 0x3FD);
+    sot_io_in_t lsr = sot_io_in8(lsr_cap, 0x3FD);
     return (!lsr.error && (lsr.result & 0x01)) ? 1 : 0;
 }
 
@@ -178,7 +179,7 @@ int lucas_copy_cstr_from_client(lucas_state_t *st, uintptr_t client_vaddr,
 }
 
 /* Emit a NUL-terminated string DIRECTLY to the console (byte-by-byte via
- * serial_putc · sot_DebugPutChar). */
+ * serial_putc · sot_putc). */
 static void serial_puts(const char *s) { while (*s) { serial_putc(*s); ++s; } }
 
 /* C2 #3 (v2) · flush one complete guest stdout/stderr line with a per-sotbox

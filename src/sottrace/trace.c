@@ -1,4 +1,5 @@
 /* sotOs · sottrace · ring + non-blocking emit + consumers. seL4-free. */
+#include <sot/io.h>
 #include <sottrace/trace.h>
 #include <stdint.h>
 #include <string.h>
@@ -26,7 +27,7 @@ int  sottrace_has_text_sink(void) { return g_trace_text_sink != 0; }
 
 static void sottrace_emit_line(const char *line) {
     if (g_trace_text_sink) g_trace_text_sink(line);
-    else printf("%s\n", line);   /* default · COM1 (orch stdio → sot_DebugPutChar) */
+    else printf("%s\n", line);   /* default · COM1 (orch stdio → sot_putc) */
 }
 
 /* TSC cycle clock. The =A form bootstrap.c uses is 32-bit (EAX:EDX); use the

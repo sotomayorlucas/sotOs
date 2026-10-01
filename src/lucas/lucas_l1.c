@@ -8,6 +8,7 @@
  * Phase 5: enter fault loop until client exits (Tasks 11-21).
  */
 
+#include <sot/io.h>
 #include "lucas_l1.h"
 #include <lucas/persona_session.h>
 #include "state.h"
@@ -266,7 +267,7 @@ int lucas_run_l1(const void *elf_bytes,
 
     /* Pre-install stdin/stdout/stderr in the fd table.  Their is_std
      * flag short-circuits the read/write handlers to the stdio path
-     * (write goes straight to sot_DebugPutChar). */
+     * (write goes straight to sot_putc). */
     for (int i = 0; i < 3; ++i) {
         st.fds[i].kind   = LUCAS_FD_STDIO;
         st.fds[i].is_std = true;

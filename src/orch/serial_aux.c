@@ -12,6 +12,7 @@
  *
  * Each putc is port I/O (a VM-exit), so the KVM host-CPU yield that COM1 writes
  * gave the inbound-DMA path is preserved on these channels too. */
+#include <sot/io.h>
 #include <sotapi/sotapi.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -44,24 +45,24 @@ static sot_cap_t aux_uart_cap(uint16_t base) {
 static int uart_present(uint16_t base) {
     sot_cap_t io = aux_uart_cap(base);
     if (io == 0) return 0;
-    sot_X86_IOPort_Out8(io, base + UART_SCR, 0xAE);
-    sot_X86_IOPort_In8_t a = sot_X86_IOPort_In8(io, base + UART_SCR);
+    sot_io_out8(io, base + UART_SCR, 0xAE);
+    sot_io_in_t a = sot_io_in8(io, base + UART_SCR);
     if (a.error || a.result != 0xAE) return 0;
-    sot_X86_IOPort_Out8(io, base + UART_SCR, 0x55);
-    sot_X86_IOPort_In8_t b = sot_X86_IOPort_In8(io, base + UART_SCR);
+    sot_io_out8(io, base + UART_SCR, 0x55);
+    sot_io_in_t b = sot_io_in8(io, base + UART_SCR);
     return (!b.error && b.result == 0x55);
 }
 
 static void uart_init(uint16_t base) {
     sot_cap_t io = aux_uart_cap(base);
     if (io == 0) return;
-    sot_X86_IOPort_Out8(io, base + UART_IER, 0x00);   /* poll-only · no interrupts */
-    sot_X86_IOPort_Out8(io, base + UART_LCR, 0x80);   /* DLAB on */
-    sot_X86_IOPort_Out8(io, base + UART_DLL, 0x01);   /* divisor = 1 (QEMU ignores rate) */
-    sot_X86_IOPort_Out8(io, base + UART_IER, 0x00);   /* divisor latch high */
-    sot_X86_IOPort_Out8(io, base + UART_LCR, 0x03);   /* 8N1, DLAB off */
-    sot_X86_IOPort_Out8(io, base + UART_FCR, 0xC7);   /* FIFO enable + clear, 14-byte trigger */
-    sot_X86_IOPort_Out8(io, base + UART_MCR, 0x0B);   /* DTR | RTS | OUT2 */
+    sot_io_out8(io, base + UART_IER, 0x00);   /* poll-only · no interrupts */
+    sot_io_out8(io, base + UART_LCR, 0x80);   /* DLAB on */
+    sot_io_out8(io, base + UART_DLL, 0x01);   /* divisor = 1 (QEMU ignores rate) */
+    sot_io_out8(io, base + UART_IER, 0x00);   /* divisor latch high */
+    sot_io_out8(io, base + UART_LCR, 0x03);   /* 8N1, DLAB off */
+    sot_io_out8(io, base + UART_FCR, 0xC7);   /* FIFO enable + clear, 14-byte trigger */
+    sot_io_out8(io, base + UART_MCR, 0x0B);   /* DTR | RTS | OUT2 */
 }
 
 /* At the divisor we program (115200 8N1) a 16550 empties THR in ~87us, so a few
@@ -81,14 +82,14 @@ static int uart_putc(uint16_t base, char c) {
     sot_cap_t io = aux_uart_cap(base);
     if (io == 0) return 0;
     for (int i = 0; i < UART_THRE_SPINS; ++i) {
-        sot_X86_IOPort_In8_t lsr = sot_X86_IOPort_In8(io, base + UART_LSR);
+        sot_io_in_t lsr = sot_io_in8(io, base + UART_LSR);
         if (lsr.error) return 0;
         if (lsr.result & LSR_THRE) {
-            sot_X86_IOPort_Out8(io, base, (uint8_t)c);
+            sot_io_out8(io, base, (uint8_t)c);
             return 1;
         }
     }
-    sot_X86_IOPort_Out8(io, base, (uint8_t)c);
+    sot_io_out8(io, base, (uint8_t)c);
     return 0;
 }
 
@@ -179,10 +180,10 @@ size_t com3_stdio_write(void *data, size_t count) {
 #define FWCFG_DIR_MAX      512     /* sanity bound on the file count */
 
 static int fwcfg_sel(sot_cap_t io, uint16_t sel) {
-    return sot_X86_IOPort_Out16(io, FWCFG_SEL, sel) == 0 ? 0 : -1;
+    return sot_io_out16(io, FWCFG_SEL, sel) == 0 ? 0 : -1;
 }
 static int fwcfg_u8(sot_cap_t io, uint8_t *out) {
-    sot_X86_IOPort_In8_t r = sot_X86_IOPort_In8(io, FWCFG_DATA);
+    sot_io_in_t r = sot_io_in8(io, FWCFG_DATA);
     if (r.error) return -1;
     *out = (uint8_t)r.result;
     return 0;

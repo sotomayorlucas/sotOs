@@ -1,3 +1,4 @@
+#include <sot/io.h>
 #include <sot/ipc.h>
 #include "dispatch.h"
 #include "state.h"
@@ -399,7 +400,7 @@ int64_t lucas_dispatch_call(lucas_state_t *st, unsigned int sysno,
     /* Every syscall that comes back an errno, and nothing else.  Errors are
      * rare enough that this costs nothing on the normal path -- the property
      * that matters, because printing per-syscall closes the very race being
-     * hunted (one sot_DebugPutChar per character was enough to hide it). */
+     * hunted (one sot_putc per character was enough to hide it). */
     if (r < 0 && r > -4096)
         printf("[syserr] sysno=%u -> %d (a0=0x%lx a1=0x%lx a2=0x%lx)\n",
                sysno, (int)r, (unsigned long)a0, (unsigned long)a1,

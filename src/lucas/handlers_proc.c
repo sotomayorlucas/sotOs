@@ -5,6 +5,7 @@
  * L1 scope. Other procs go into L2+.
  */
 
+#include <sot/io.h>
 #include <lucas/gt.h>
 #include <lucas/gm.h>
 #include "handlers.h"
@@ -2761,10 +2762,10 @@ static void lucas_egress_poll_pump(lucas_state_t *st, uint64_t budget_ns) {
          * -enable-kvm a tight guest spin never yields the host CPU, so QEMU's
          * iothread never DMAs the SLIRP-received inbound (DNS answer / HTTP body)
          * into the virtio RX ring.  rx_kick / rdtsc spins do NOT help (BQL).  A
-         * paced UART write (sot_DebugPutChar → VM-exit → serial chardev) is the
+         * paced UART write (sot_putc → VM-exit → serial chardev) is the
          * ONLY thing that yields host-CPU so the iothread runs.  Paced so it does
          * not flood; the loop exits the instant the answer lands. */
-        if ((i & 0x3FF) == 0) sot_DebugPutChar('.');
+        if ((i & 0x3FF) == 0) sot_putc('.');
         /* Starvation bound: stop once the wall-clock budget is spent.  Checked
          * on the tcp_timer_tick cadence (every 256 iters) so the overshoot is a
          * few µs — negligible vs the ms-scale budget — while keeping rdtsc out

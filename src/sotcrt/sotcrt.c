@@ -9,13 +9,14 @@
  * Linux libc the LUCAS guests use).  Add a bridge here only when the link reports
  * the symbol undefined (sotruntime already provides its own memcpy/memset/etc.).
  */
+#include <sot/io.h>
 #include "sotlibc/sotlibc.h"
 #include <sotapi/sotapi.h>
 #include <stdarg.h>
 #include <stddef.h>
 
 /* the native binary's stdout is the seL4 debug serial. */
-static void serial_emit(char c, void *ctx) { (void)ctx; sot_DebugPutChar(c); }
+static void serial_emit(char c, void *ctx) { (void)ctx; sot_putc(c); }
 
 /* the standard-name libc symbols sotctl (and the seL4 support libs) reference,
  * bridged to sotlibc's sot_* implementations. */
@@ -28,10 +29,10 @@ int printf(const char *fmt, ...) {
 int vprintf(const char *fmt, va_list ap) {
     return sot_vformat(serial_emit, (void *)0, fmt, ap);
 }
-int putchar(int c) { sot_DebugPutChar((char)c); return c; }
+int putchar(int c) { sot_putc((char)c); return c; }
 int puts(const char *s) {
-    while (*s) sot_DebugPutChar(*s++);
-    sot_DebugPutChar('\n');
+    while (*s) sot_putc(*s++);
+    sot_putc('\n');
     return 0;
 }
 int snprintf(char *buf, size_t cap, const char *fmt, ...) {

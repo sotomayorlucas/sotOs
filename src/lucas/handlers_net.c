@@ -18,6 +18,7 @@
  *   LUCAS routes socket ops via badged IPC to net-stack.
  */
 
+#include <sot/io.h>
 #include <lucas/gt.h>
 #include <lucas/gm.h>
 #include <lucas/park.h>
@@ -2092,7 +2093,7 @@ int64_t lucas_sys_connect(lucas_state_t *st,
          * CPU — a tight sotnet_poll spin never yields it (demo-ssh-watch).  A paced
          * UART write (VM-exit → serial chardev) is the load-bearing yield; without
          * it the SYN-ACK never arrives and a real egress connect TIMEOUTs. */
-        if (lucas_real_wire(st) && (i & 0x3FF) == 0) sot_DebugPutChar('.');
+        if (lucas_real_wire(st) && (i & 0x3FF) == 0) sot_putc('.');
 
         /* conn struct may be cleared by tcp_conn_free on RST · state
          * field then reads as 0 = TCP_STATE_CLOSED, which is what we
@@ -2234,7 +2235,7 @@ int64_t lucas_tcp_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint6
                 conn->state != TCP_STATE_CLOSE_WAIT) break;   /* peer done */
             tcp_timer_tick();
             (void)virtio_net_ack_isr();                       /* deassert handled INTx */
-            if (vnet_irqh != 0) sot_IRQHandler_Ack(vnet_irqh); /* re-arm (unmask) */
+            if (vnet_irqh != 0) sot_irq_ack(vnet_irqh); /* re-arm (unmask) */
             sot_word_t irqb = 0;
             sot_Wait(vnet_ntf, &irqb);                        /* BLOCK → vCPU idles */
         }

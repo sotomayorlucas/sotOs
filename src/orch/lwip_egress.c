@@ -20,6 +20,7 @@
  * NIC).  orch_lwip_egress_test() does a raw-API GET to prove an egress download.
  */
 
+#include <sot/io.h>
 #include <lucas/gm.h>
 #include <sotapi/sotapi.h>
 #include <sotapi/arch/syscalls.h>
@@ -75,13 +76,13 @@ static int oeg_io_in(void *cookie, uint32_t port, int io_size, uint32_t *result)
     /* §5a · the cap that covers THIS port · orch has no all-ports cap now. */
     sot_cap_t cap = orch_io_cap_for_port((uint16_t)port);
     switch (io_size) {
-    case 1: { sot_X86_IOPort_In8_t  r = sot_X86_IOPort_In8(cap, (uint16_t)port);
+    case 1: { sot_io_in_t  r = sot_io_in8(cap, (uint16_t)port);
               if (r.error) return -1;
               *result = r.result; return 0; }
-    case 2: { sot_X86_IOPort_In16_t r = sot_X86_IOPort_In16(cap, (uint16_t)port);
+    case 2: { sot_io_in_t r = sot_io_in16(cap, (uint16_t)port);
               if (r.error) return -1;
               *result = r.result; return 0; }
-    case 4: { sot_X86_IOPort_In32_t r = sot_X86_IOPort_In32(cap, (uint16_t)port);
+    case 4: { sot_io_in_t r = sot_io_in32(cap, (uint16_t)port);
               if (r.error) return -1;
               *result = r.result; return 0; }
     default: return -1;
@@ -93,9 +94,9 @@ static int oeg_io_out(void *cookie, uint32_t port, int io_size, uint32_t val)
     /* §5a · the cap that covers THIS port · orch has no all-ports cap now. */
     sot_cap_t cap = orch_io_cap_for_port((uint16_t)port);
     switch (io_size) {
-    case 1: sot_X86_IOPort_Out8 (cap, (uint16_t)port, (uint8_t)val);  return 0;
-    case 2: sot_X86_IOPort_Out16(cap, (uint16_t)port, (uint16_t)val); return 0;
-    case 4: sot_X86_IOPort_Out32(cap, (uint16_t)port, val);           return 0;
+    case 1: sot_io_out8 (cap, (uint16_t)port, (uint8_t)val);  return 0;
+    case 2: sot_io_out16(cap, (uint16_t)port, (uint16_t)val); return 0;
+    case 4: sot_io_out32(cap, (uint16_t)port, val);           return 0;
     default: return -1;
     }
 }
@@ -319,7 +320,7 @@ int orch_lwip_egress_init(void)
             uint64_t t0 = __builtin_ia32_rdtsc();
             for (int t = 0; t < 100; ++t) {
                 sot_word_t b = 0;
-                do { sot_Wait(ntf, &b); sot_IRQHandler_Ack(pit); } while (!(b & 0x200UL));
+                do { sot_Wait(ntf, &b); sot_irq_ack(pit); } while (!(b & 0x200UL));
             }
             uint64_t per_s = __builtin_ia32_rdtsc() - t0;   /* rdtsc ticks in 1.0 s */
             printf("[lwip-egress] TSC calibrated · %lu Hz (was assumed 2.5e9)\n",
@@ -398,8 +399,8 @@ static void oeg_pump_step(void)
         ethif_lwip_handle_irq(g_oeg_iface, 10);   /* ISR ack + complete_tx/rx + refill */
         sys_check_timeouts();
         sot_cap_t h = orch_lwip_irq_handler();
-        if (h)   sot_IRQHandler_Ack(h);          /* re-arm the level RX IRQ */
-        sot_IRQHandler_Ack(pit);                 /* re-arm the edge PIT tick */
+        if (h)   sot_irq_ack(h);          /* re-arm the level RX IRQ */
+        sot_irq_ack(pit);                 /* re-arm the edge PIT tick */
     } else {
         orch_lwip_egress_poll();                  /* no timer wired → busy-poll */
     }

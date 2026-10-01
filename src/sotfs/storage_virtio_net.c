@@ -35,6 +35,7 @@
  *   Phase B: map ALL frames into orch's address space.
  * -------------------------------------------------------------------------
  */
+#include <sot/io.h>
 #include <sotapi/sotapi.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -154,28 +155,28 @@ static uint16_t g_vn_iobase = 0;
 static uint8_t  g_vn_mac[6] = {0};
 
 static void vn_out8(uint16_t off, uint8_t v) {
-    sot_X86_IOPort_Out8(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
+    sot_io_out8(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
 }
 static void vn_out16(uint16_t off, uint16_t v) {
-    sot_X86_IOPort_Out16(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
+    sot_io_out16(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
 }
 static void vn_out32(uint16_t off, uint32_t v) {
-    sot_X86_IOPort_Out32(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
+    sot_io_out32(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)), (uint16_t)(g_vn_iobase + off), v);
 }
 static uint8_t vn_in8(uint16_t off) {
-    sot_X86_IOPort_In8_t r = sot_X86_IOPort_In8(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)),
+    sot_io_in_t r = sot_io_in8(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)),
                                                     (uint16_t)(g_vn_iobase + off));
     return r.error ? 0xFFu : (uint8_t)r.result;
 }
 static uint16_t vn_in16(uint16_t off) {
-    sot_X86_IOPort_In16_t r = sot_X86_IOPort_In16(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)),
+    sot_io_in_t r = sot_io_in16(orch_io_cap_for_port((uint16_t)(g_vn_iobase + off)),
                                                       (uint16_t)(g_vn_iobase + off));
     return r.error ? 0xFFFFu : (uint16_t)r.result;
 }
 
 /* IRQ-driven RX · read the legacy ISR status register (BAR0+0x13).  The READ
  * itself deasserts the device's level-triggered INTx line (virtio legacy spec),
- * so the orch IRQ handler MUST call this before sot_IRQHandler_Ack — otherwise
+ * so the orch IRQ handler MUST call this before sot_irq_ack — otherwise
  * the line stays high and the IRQ re-fires immediately (storm).  Returns the ISR
  * bits: 0x1 = used-ring progressed (RX/TX), 0x2 = config changed.  Returns 0 if
  * the device isn't initialised (g_vn_iobase==0) so a stray early call is inert. */

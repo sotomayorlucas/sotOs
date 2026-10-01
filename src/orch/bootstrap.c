@@ -43,6 +43,7 @@
  *   when this is revisited.
  */
 
+#include <sot/io.h>
 #include <orch/proto.h>
 #include <orch/sotbox.h>
 #include <orch/arena.h>
@@ -509,9 +510,9 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         extern sot_cap_t orch_io_cap_for_port(uint16_t port);
         sot_cap_t pit = orch_io_cap_for_port(0x43);
         if (pit != 0) {
-            sot_X86_IOPort_Out8(pit, 0x43, 0x34);
-            sot_X86_IOPort_Out8(pit, 0x40, 0x9C);   /* divisor lo */
-            sot_X86_IOPort_Out8(pit, 0x40, 0x2E);   /* divisor hi */
+            sot_io_out8(pit, 0x43, 0x34);
+            sot_io_out8(pit, 0x40, 0x9C);   /* divisor lo */
+            sot_io_out8(pit, 0x40, 0x2E);   /* divisor hi */
             printf("[orch] PIT ch0 -> ~100 Hz periodic (egress pump tick)\n");
         } else {
             printf("[orch] PIT NOT programmed · no cap covers 0x43 · the egress "

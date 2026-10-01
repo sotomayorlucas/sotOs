@@ -1,3 +1,4 @@
+#include <sot/io.h>
 #include <sot/ipc.h>
 /* UART, keyboard and framebuffer transport for the native operator console. */
 #include <stdio.h>
@@ -40,8 +41,8 @@ io_authority_selftest(void)
 	};
 	unsigned denied = 0, allowed = 0;
 	for (unsigned i = 0; i < sizeof(probes) / sizeof(probes[0]); ++i) {
-		sot_X86_IOPort_In8_t r =
-		    sot_X86_IOPort_In8(probes[i].cap, probes[i].port);
+		sot_io_in_t r =
+		    sot_io_in8(probes[i].cap, probes[i].port);
 		if (r.error) {
 			denied++;
 		} else {
@@ -125,11 +126,11 @@ sotshell_console_getchar(void)
 		/* Line Status Register: bit 0 = data ready.  Each register is now read
 		 * through the cap that covers ONLY that register -- an In8 on the wrong
 		 * cap fails with a kernel error rather than reaching the port. */
-		sot_X86_IOPort_In8_t lsr =
-		    sot_X86_IOPort_In8(uart_lsr_cap, 0x3FD);
+		sot_io_in_t lsr =
+		    sot_io_in8(uart_lsr_cap, 0x3FD);
 		if (!lsr.error && (lsr.result & 0x01)) {
-			sot_X86_IOPort_In8_t data =
-			    sot_X86_IOPort_In8(uart_data_cap, 0x3F8);
+			sot_io_in_t data =
+			    sot_io_in8(uart_data_cap, 0x3F8);
 			if (!data.error)
 				return (int)data.result;
 		}

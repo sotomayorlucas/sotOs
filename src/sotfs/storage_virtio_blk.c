@@ -59,6 +59,7 @@
  * utspace_split gives us contiguous paddrs, then map them afterwards.
  * -------------------------------------------------------------------------
  */
+#include <sot/io.h>
 #include <sotapi/sotapi.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -101,8 +102,8 @@ uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t
     /* 0xCF8 and 0xCFC both live in the hi fragment · one cap covers the pair. */
     sot_cap_t cap = orch_io_cap_for_port(PCI_CONFIG_ADDRESS);
     if (cap == 0) return 0xFFFFFFFFu;
-    sot_X86_IOPort_Out32(cap, PCI_CONFIG_ADDRESS, addr);
-    sot_X86_IOPort_In32_t r = sot_X86_IOPort_In32(cap, PCI_CONFIG_DATA);
+    sot_io_out32(cap, PCI_CONFIG_ADDRESS, addr);
+    sot_io_in_t r = sot_io_in32(cap, PCI_CONFIG_DATA);
     if (r.error) return 0xFFFFFFFFu;
     return r.result;
 }
@@ -212,21 +213,21 @@ static int g_virtio_inited = 0;
 static uint16_t g_iobase = 0;   /* BAR0 & ~3 */
 
 static void io_out8(uint16_t off, uint8_t v) {
-    sot_X86_IOPort_Out8(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
+    sot_io_out8(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
 }
 static void io_out16(uint16_t off, uint16_t v) {
-    sot_X86_IOPort_Out16(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
+    sot_io_out16(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
 }
 static void io_out32(uint16_t off, uint32_t v) {
-    sot_X86_IOPort_Out32(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
+    sot_io_out32(orch_io_cap_for_port((uint16_t)(g_iobase + off)), (uint16_t)(g_iobase + off), v);
 }
 static uint8_t __attribute__((unused)) io_in8(uint16_t off) {
-    sot_X86_IOPort_In8_t r = sot_X86_IOPort_In8(orch_io_cap_for_port((uint16_t)(g_iobase + off)),
+    sot_io_in_t r = sot_io_in8(orch_io_cap_for_port((uint16_t)(g_iobase + off)),
                                                     (uint16_t)(g_iobase + off));
     return r.error ? 0xFFu : (uint8_t)r.result;
 }
 static uint16_t io_in16(uint16_t off) {
-    sot_X86_IOPort_In16_t r = sot_X86_IOPort_In16(orch_io_cap_for_port((uint16_t)(g_iobase + off)),
+    sot_io_in_t r = sot_io_in16(orch_io_cap_for_port((uint16_t)(g_iobase + off)),
                                                       (uint16_t)(g_iobase + off));
     return r.error ? 0xFFFFu : (uint16_t)r.result;
 }

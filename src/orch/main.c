@@ -8,6 +8,7 @@
  * capability installed by sotos_spawn_child.
  */
 
+#include <sot/io.h>
 #include <lucas/gt.h>
 #include <stdio.h>
 #include <persona/persona.h>        /* los hechos declarativos */
@@ -917,7 +918,7 @@ void orch_spawn_sotctl_pool(void)
 {
     /* Render the operator-chosen truth-plane view DIRECTLY (libsot sot_render reads
      * truth-core · the SAME pure path the boot self-tests use) and write it to the
-     * OPERATOR console (COM1) via sot_DebugPutChar — which goes straight to the
+     * OPERATOR console (COM1) via sot_putc — which goes straight to the
      * kernel debug port, BYPASSING the COM3 firehose stdio redirect, so the table
      * lands in the operator's pane (not the diagnostics pane).
      *
@@ -933,12 +934,12 @@ void orch_spawn_sotctl_pool(void)
     int n = sot_render(g_sotctl_op, g_sotctl_arg, buf, (int)sizeof(buf));
     if (n <= 0) {
         const char *m = "[sotctl] (no data for this view)\r\n";
-        for (const char *p = m; *p; ++p) sot_DebugPutChar(*p);
+        for (const char *p = m; *p; ++p) sot_putc(*p);
         return;
     }
     for (int i = 0; i < n; ++i) {
-        if (buf[i] == '\n') sot_DebugPutChar('\r');   /* ONLCR · operator terminal alignment */
-        sot_DebugPutChar((unsigned char)buf[i]);
+        if (buf[i] == '\n') sot_putc('\r');   /* ONLCR · operator terminal alignment */
+        sot_putc((unsigned char)buf[i]);
     }
 }
 
@@ -4633,7 +4634,7 @@ int main(int argc, char *argv[]) {
                     (void)virtio_net_ack_isr();
                     (void)sotnet_poll();
                     ++g_vnet_irq_count;
-                    if (g_vnet_irq_handler != 0) sot_IRQHandler_Ack(g_vnet_irq_handler);
+                    if (g_vnet_irq_handler != 0) sot_irq_ack(g_vnet_irq_handler);
                 }
             }
             /* P3 · BLOCKER-2 · stream inbound OS events even with no sotbox
@@ -4649,7 +4650,7 @@ int main(int argc, char *argv[]) {
             {
                 static unsigned idle_y = 0;
                 if ((++idle_y & 0x7) == 0 && lucas_egress_inflight())
-                    sot_DebugPutChar('.');
+                    sot_putc('.');
             }
             sot_Yield();
             continue;
@@ -6953,8 +6954,8 @@ int main(int argc, char *argv[]) {
                                 /* Modern QEMU (PIIX4/Q35, PMBA=0x600):
                                  * PM1a_CNT=0x604 · 0x2000 = SLP_EN|S5 → exit.
                                  * Try the older 0xB004 base as a fallback. */
-                                if (c604  != 0) sot_X86_IOPort_Out16(c604,  0x604,  0x2000);
-                                if (cB004 != 0) sot_X86_IOPort_Out16(cB004, 0xB004, 0x2000);
+                                if (c604  != 0) sot_io_out16(c604,  0x604,  0x2000);
+                                if (cB004 != 0) sot_io_out16(cB004, 0xB004, 0x2000);
                             }
                             /* If still alive (port unavailable) halt the CPU so
                              * we don't busy-spin · QEMU's timeout then reaps it. */

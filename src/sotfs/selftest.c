@@ -14,6 +14,7 @@
  * Phase 2 will wire it in when sotFS is mounted as a LUCAS VFS backend.
  */
 
+#include <sot/io.h>
 #include <sotfs/graph.h>
 #include <sotfs/rewrite.h>
 #include <sotfs/selftest.h>
@@ -22,7 +23,7 @@
 
 /* Simple assertion macro: on failure, spins forever so a debugger can catch
  * it.  We do not have a printf here · we're a static library with no I/O
- * dependency.  Phase 2 can wire in sot_DebugPutChar if desired. */
+ * dependency.  Phase 2 can wire in sot_putc if desired. */
 #define SOTFS_ASSERT(cond)  \
     do {                    \
         if (!(cond)) {      \
