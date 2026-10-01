@@ -11,6 +11,8 @@ typedef struct {
 	uint64_t	cnode;		/* slot of the child's CNode capability */
 	uint64_t	tcb;		/* slot of the child's TCB */
 	uint64_t	fault_ep;	/* slot of the endpoint its faults arrive on */
+	uint64_t	next_slot;	/* next free slot of the CHILD's CNode (sot/cspace.h) */
+	uint64_t	cs_slots;	/* how many slots that CNode has */
 	sot_vareserve_t	va;		/* ranges handed out in the CHILD's space */
 } sot_proc_t;
 
