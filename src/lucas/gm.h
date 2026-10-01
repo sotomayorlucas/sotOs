@@ -10,6 +10,9 @@
 #include <sotutils/vspace.h>
 #include <sotutils/mapping.h>
 #include <sotutils/helpers.h>
+#include <vka/capops.h>
+#include <string.h>
+#include <stdio.h>
 
 typedef reservation_t gm_res_t;
 typedef vka_object_t   gm_obj_t;			/* .cptr is the capability's slot */				/* `.res == NULL` means "no reservation" (a failed gm_reserve) */
@@ -97,6 +100,90 @@ static inline void gm_free_obj(lucas_state_t *st, gm_obj_t *o)   { vka_free_obje
 static inline int gm_map_raw(lucas_state_t *st, sot_cap_t frame, void *va, sot_CapRights_t rights, int cacheable)
 {
     return sotutils_map_page_leaky(st->vka, st->client_vspace, frame, va, rights, cacheable);
+}
+
+/* ---- fork: moving a parent's pages into a child ---- */
+
+/* Copy the page at va from `parent` to `child` (a fresh page in the child, contents copied). Returns 0 copied, 1 skipped (nothing
+ * mapped in the parent, or the child already has it), -1 error. The child's page is mapped read-write: narrow it afterwards with
+ * gm_remap when the parent's protection was tighter. */
+static inline int gm_fork_page(lucas_state_t *parent, lucas_state_t *child, uintptr_t va)
+{
+    sot_cap_t p_frame = gm_frame(parent, va);
+    if (!lucas_is_real_frame(p_frame)) return 1;
+    if (lucas_is_real_frame(gm_frame(child, va))) return 1;
+    gm_res_t res = gm_reserve(child, va, 4096, sot_ReadWrite, 1);
+    if (res.res == NULL) {
+        printf("[fork] reserve_at(0x%lx) failed\n", (unsigned long)va);
+        return -1;
+    }
+    int err = gm_new_pages(child, va, 1, res);
+    if (err) {
+        printf("[fork] new_pages_at(0x%lx) failed err=%d\n", (unsigned long)va, err);
+        gm_unreserve(child, res);
+        return -1;
+    }
+    sot_cap_t c_frame = gm_frame(child, va);
+    if (!c_frame) {
+        printf("[fork] child get_cap(0x%lx) NULL after map\n", (unsigned long)va);
+        return -1;
+    }
+    void *p_local = gm_peek(parent, p_frame);
+    if (!p_local) {
+        printf("[fork] dup_and_map parent frame 0x%lx failed\n", (unsigned long)va);
+        return -1;
+    }
+    void *c_local = gm_peek(parent, c_frame);
+    if (!c_local) {
+        printf("[fork] dup_and_map child frame 0x%lx failed\n", (unsigned long)va);
+        gm_unpeek(parent, p_local);
+        return -1;
+    }
+    memcpy(c_local, p_local, 4096);
+    gm_unpeek(parent, c_local);
+    gm_unpeek(parent, p_local);
+    gm_unreserve(child, res);          /* the mapping persists; only the bookkeeping node goes */
+    return 0;
+}
+
+/* Change what the page at va in `st` allows (the mprotect idiom: the same frame mapped again over itself). 0 or an error. */
+static inline int gm_remap(lucas_state_t *st, uintptr_t va, sot_CapRights_t rights, sot_X86_VMAttributes attrs)
+{
+    sot_cap_t frame = gm_frame(st, va);
+    if (!frame) return -1;
+    return sot_X86_Page_Map(frame, st->client_vspace, (sot_word_t)va, rights, attrs);
+}
+
+/* Share the parent's page at va read-only with the child, without a new frame. 0 shared, 1 skipped. */
+static inline int gm_share_page_ro(lucas_state_t *parent, lucas_state_t *child, uintptr_t va)
+{
+    sot_cap_t p_frame = gm_frame(parent, va);
+    if (!p_frame) return 1;
+    gm_res_t res = gm_reserve(child, va, 4096, sot_CanRead, 1);
+    if (res.res == NULL) return 1;
+    sot_cap_t tmp_cptr;
+    if (gm_slot_alloc(child, &tmp_cptr) != 0) {
+        gm_unreserve(child, res);
+        return 1;
+    }
+    cspacepath_t src_path, dst_path;
+    vka_cspace_make_path(parent->vka, p_frame, &src_path);
+    vka_cspace_make_path(child->vka, tmp_cptr, &dst_path);
+    if (vka_cnode_copy(&dst_path, &src_path, sot_CanRead) != 0) {
+        gm_slot_free(child, tmp_cptr);
+        gm_unreserve(child, res);
+        return 1;
+    }
+    sot_cap_t caps[1] = { tmp_cptr };
+    int err = gm_map_pages(child, caps, va, 1, res);
+    if (err != 0) {
+        vka_cnode_delete(&dst_path);
+        gm_slot_free(child, tmp_cptr);
+        gm_unreserve(child, res);
+        return 1;
+    }
+    gm_unreserve(child, res);          /* the cap-copy mapping stays; the cslot is reclaimed with the child */
+    return 0;
 }
 
 #endif

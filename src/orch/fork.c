@@ -79,181 +79,16 @@ extern int orch_procd_fork(uint32_t parent_slot,
                             uint32_t *out_slot,
                             uint32_t *out_synthetic_pid);
 
-/* Eager copy of a single page from parent vspace to child vspace.
- * Both vaddrs are the SAME (POSIX fork).  If `shared_res` is non-NULL the page
- * maps into that pre-placed region reservation (no per-page reserve); else it
- * reserves a fresh 4 KiB range for this page.
+/* Fork's page copy, in terms of gm: a page is copied (gm_fork_page), then the child's mapping is narrowed to what the PARENT had on it,
+ * because the copy itself needs a read-write mapping.
  *
- * 9x · devuelve 0 = copiada, 1 = SALTADA, -1 = error. Antes una pagina
- * saltada devolvia 0 igual que una copiada, y copy_region contaba `== 0`, asi
- * que `N pages copied` era el TAMANO DE LA VENTANA y no el trabajo hecho. De
- * ese contador salio el 64->72->82->89->100 que se leyo como "el fork se
- * encarece con la sesion" (known-gaps 9q). */
-static sot_CapRights_t fork_rights_for(lucas_state_t *parent, uintptr_t va);
-static sot_X86_VMAttributes fork_vmattrs_for(lucas_state_t *parent, uintptr_t va);
-
-static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
-                         uintptr_t page_vaddr, reservation_t *shared_res,
-                         sot_CapRights_t shared_rights) {
-    sot_cap_t p_frame = gm_frame(parent, (uintptr_t)((void *)page_vaddr));
-    /* RESERVED (UINTPTR_MAX) is a marker, not a frame · copying it into the
-     * child would hand the child a capability that is not one. */
-    if (!lucas_is_real_frame(p_frame)) return 1;  /* not mapped · skip silently (9x: skipped, not copied) */
-
-    /* Already present in the child?  An earlier overlapping region copied it
-     * (e.g. STACK ⊂ LIVE-STACK for a static-ELF fork whose live rsp sits near
-     * stack_top).  Skip silently — re-reserving would fail noisily via the
-     * library's ZF_LOGE("Range not available") AND our own log. */
-    if (lucas_is_real_frame(gm_frame(child, (uintptr_t)((void *)page_vaddr))))
-        return 1;   /* 9x · saltada, no copiada */
-
-    /* Allocate + map a fresh frame in the child at the same vaddr.  Reuse the
-     * caller's whole-region reservation when given (coalesced · the per-page
-     * reserve mallocs a bookkeeping node, and thousands of them per fork × the
-     * concurrent dpkg fork tree exhausted orch's 1 MiB heap → reserve_at
-     * "Malloc failed"). */
-    reservation_t local_res = { 0 };
-    reservation_t *res = shared_res;
-    if (!res) {
-        local_res = gm_reserve(child, (uintptr_t)((void *)page_vaddr), 4096, fork_rights_for(parent, page_vaddr), 1);
-        if (local_res.res == NULL) {
-            printf("[fork] reserve_at(0x%lx) failed\n", (unsigned long)page_vaddr);
-            return -1;
-        }
-        res = &local_res;
-    }
-    int err = gm_new_pages(child, (uintptr_t)((void *)page_vaddr), 1, *res);
-    if (err) {
-        printf("[fork] new_pages_at(0x%lx) failed err=%d\n",
-               (unsigned long)page_vaddr, err);
-        if (!shared_res)
-            gm_unreserve(child, local_res);
-        return -1;
-    }
-    sot_cap_t c_frame = gm_frame(child, (uintptr_t)((void *)page_vaddr));
-    if (!c_frame) {
-        printf("[fork] child get_cap(0x%lx) NULL after map\n",
-               (unsigned long)page_vaddr);
-        return -1;
-    }
-
-    /* Map both frames into orch's own vspace via dup_and_map, memcpy, unmap. */
-    void *p_local = gm_peek(parent, p_frame);
-    if (!p_local) {
-        printf("[fork] dup_and_map parent frame 0x%lx failed\n",
-               (unsigned long)page_vaddr);
-        return -1;
-    }
-    void *c_local = gm_peek(parent, c_frame);
-    if (!c_local) {
-        printf("[fork] dup_and_map child frame 0x%lx failed\n",
-               (unsigned long)page_vaddr);
-        gm_unpeek(parent, p_local);
-        return -1;
-    }
-    memcpy(c_local, p_local, 4096);
-    gm_unpeek(parent, c_local);
-    gm_unpeek(parent, p_local);
-
-    /* LA PROTECCION ES POR PAGINA · LA RESERVA ES POR REGION.
-     *
-     * El comentario de copy_region decia que "las paginas que difieran se
-     * re-reservan de a una en copy_page_res, que consulta la VMA de esa
-     * pagina".  No era cierto: si venia una reserva compartida se usaba tal
-     * cual, y la reserva lleva los derechos de la PRIMERA pagina de la region.
-     * Con eso, una pagina de solo lectura en el medio de la region MMAP
-     * llegaba al hijo ESCRIBIBLE.
-     *
-     * No alcanza con re-reservar: la reserva de la region ya cubre este rango
-     * y una reserva de 4 KiB adentro falla.  Lo que corresponde es lo mismo
-     * que hace mprotect — volver a mapear el frame con los derechos que van.
-     *
-     * Esto no es solo un tema de tests: forkear y escribir donde el padre no
-     * puede es una fuga de contencion, y ademas es trivial de probar desde el
-     * guest.  (gVisor: MMapTest.ReadOnlyDeath, MprotectReadOnlyDeath,
-     * NoProtExecDeath, MapDevZeroSegfaultAfterUnmap — los cuatro escriben
-     * DESDE UN HIJO y esperan morir.) */
-    {
-        sot_CapRights_t      want  = fork_rights_for(parent, page_vaddr);
-        sot_X86_VMAttributes attrs = fork_vmattrs_for(parent, page_vaddr);
-        /* Se re-mapea si difieren los derechos O si la pagina no se ejecuta.
-         *
-         * Antes la condicion miraba SOLO los derechos, asi que una pagina
-         * PROT_READ|PROT_WRITE —cuyos derechos YA coinciden— no se re-mapeaba
-         * nunca y se quedaba con los atributos por defecto, o sea ejecutable.
-         * El NX del padre no llegaba al hijo justamente en el caso mas comun.
-         *
-         * Vale para los dos caminos (reserva compartida o por pagina): el de
-         * por pagina tampoco pasaba atributos. */
-        if (want.words[0] != shared_rights.words[0] ||
-            attrs != sot_X86_Default_VMAttributes) {
-            int rerr = sot_X86_Page_Map(c_frame, child->client_vspace,
-                                         (sot_word_t)page_vaddr, want, attrs);
-            if (rerr)
-                printf("[fork] re-map 0x%lx con los derechos del padre falló (%d)\n",
-                       (unsigned long)page_vaddr, rerr);
-        }
-    }
-    /* LEAK FIX · the per-page path mallocs a reservation bookkeeping node; the
-     * SUCCESS path never freed it (only the error path did), so every per-page
-     * copy leaked one allocman node — and the per-page path is the FALLBACK taken
-     * once the heap is already low, accelerating exhaustion.  Freeing the
-     * reservation does NOT unmap the page (sotutils' own elf.c frees reservations
-     * post-load · the mapping persists). */
-    if (!shared_res)
-        gm_unreserve(child, local_res);
-
-    /* PROTPRES · give the child the protection the PARENT had on this page.
-     *
-     * Everything above maps the copy sot_ReadWrite, and it has to: the copy
-     * itself goes through orch's own dup_and_map of the frame, but the child's
-     * reservation is created once for a whole region and cannot carry per-page
-     * rights. So the mapping is narrowed afterwards, which is exactly the idiom
-     * mprotect already uses (sot_X86_Page_Map over an existing cap · see
-     * lucas_sys_mprotect) and needs no unmap: decodeX86FrameInvocation masks
-     * from the frame cap's own capFVMRights, which is still ReadWrite.
-     *
-     * Without this, fork was a protection laundry. A PROT_NONE page came back
-     * readable in the child and a read-only page came back WRITABLE, so any
-     * mprotect hardening was bypassable by forking -- measured with
-     * src/test/sotOs-protnone: a child mapping its OWN PROT_NONE page dies
-     * (C-status=35584 = 139<<8) while a child reading a page fork copied
-     * survives (A/B-status=0). On Linux all three die.
-     *
-     * A page with no recorded exception returns sot_ReadWrite and skips the
-     * call, so the common case costs one table scan and no extra invocation. */
-    {
-        extern sot_CapRights_t lucas_prot_lookup(const lucas_state_t *, uintptr_t);
-        sot_CapRights_t want = lucas_prot_lookup(parent, page_vaddr);
-        if (want.words[0] != sot_ReadWrite.words[0]) {
-            int perr = sot_X86_Page_Map(c_frame, child->client_vspace,
-                                         (sot_word_t)page_vaddr, want,
-                                         sot_X86_Default_VMAttributes);
-            if (perr) {
-                /* Loud: a child silently running with MORE access than its
-                 * parent is the defect this whole path exists to close. */
-                printf("[fork] PROTPRES remap(0x%lx) failed err=%d · child keeps RW\n",
-                       (unsigned long)page_vaddr, perr);
-            }
-        }
-    }
-    return 0;
-}
-
-/* Walk a region [base..base+size) page-by-page, copying any mapped pages.
- * RESERVATION-COALESCED: reserve the WHOLE region once (one allocman bookkeeping
- * node) instead of once-per-page (thousands of nodes per fork).  The per-page
- * reserves exhausted orch's 1 MiB malloc heap under dpkg's concurrent fork tree
- * (dpkg→dpkg-deb→tar) → "sotutils_reserve_range_at: Malloc failed" → the child
- * ran with missing pages → VMFault.  Sparse pages map into the one reservation;
- * unmapped gaps cost nothing.  Freed with the child vspace teardown (same as
- * the per-page reservations were).  FALLBACK: if the whole-region reserve can't
- * be placed (the range overlaps an already-copied region, e.g. STACK ⊂
- * LIVE-STACK), copy_page_res(...,NULL,...) reserves per-page y salta las
- * paginas ya presentes — identico al comportamiento anterior en ese caso.
+ * PROTECTION IS PER PAGE.  A page the parent had read-only, PROT_NONE or non-executable must not come back read-write/executable in the
+ * child: forking would launder the protection (gVisor: MMapTest.ReadOnlyDeath, MprotectReadOnlyDeath, NoProtExecDeath all write or
+ * execute FROM A CHILD and expect to die).  Two narrowings, in this order: the VMA's rights and NX, then the explicit mprotect
+ * record (PROTPRES), which wins when it is tighter than read-write.  A page with no record stays read-write and executable:
+ * degrading to the old behaviour is better than breaking a process over a VMA nobody noted.
  *
- * Los DERECHOS no salen de la reserva: la reserva lleva los de la primera
- * pagina y copy_page_res vuelve a mapear la que difiera · ver ahi. */
+ * Returns 0 copied, 1 skipped, -1 error (so copy_region can count the three apart). */
 /* Los derechos con los que el hijo tiene que recibir `va`, sacados de la VMA
  * del PADRE.  Si la pagina no esta registrada, RW — que es el comportamiento
  * de siempre y evita que una VMA no anotada rompa un proceso.  Degradar es
@@ -291,106 +126,60 @@ static sot_X86_VMAttributes fork_vmattrs_for(lucas_state_t *parent, uintptr_t va
                                    sot_X86_ExecuteNever);
 }
 
+
+static int copy_page(lucas_state_t *parent, lucas_state_t *child, uintptr_t page_vaddr)
+{
+    int r = gm_fork_page(parent, child, page_vaddr);
+    if (r != 0)
+        return r;
+    sot_CapRights_t      want  = fork_rights_for(parent, page_vaddr);
+    sot_X86_VMAttributes attrs = fork_vmattrs_for(parent, page_vaddr);
+    if (want.words[0] != sot_ReadWrite.words[0] || attrs != sot_X86_Default_VMAttributes) {
+        int rerr = gm_remap(child, page_vaddr, want, attrs);
+        if (rerr)
+            printf("[fork] re-map 0x%lx con los derechos del padre falló (%d)\n", (unsigned long)page_vaddr, rerr);
+    }
+    {
+        extern sot_CapRights_t lucas_prot_lookup(const lucas_state_t *, uintptr_t);
+        sot_CapRights_t pres = lucas_prot_lookup(parent, page_vaddr);
+        if (pres.words[0] != sot_ReadWrite.words[0]) {
+            int perr = gm_remap(child, page_vaddr, pres, sot_X86_Default_VMAttributes);
+            if (perr)    /* loud: a child silently running with MORE access than its parent is the defect this exists to close */
+                printf("[fork] PROTPRES remap(0x%lx) failed err=%d · child keeps RW\n", (unsigned long)page_vaddr, perr);
+        }
+    }
+    return 0;
+}
+
 static int copy_region(lucas_state_t *parent, lucas_state_t *child,
                        uintptr_t base, size_t size, const char *what) {
     uintptr_t start = base & ~0xFFFUL;
     uintptr_t end   = (base + size + 0xFFFUL) & ~0xFFFUL;
-    /* Los derechos salen del PADRE, pagina por pagina · no sot_ReadWrite
-     * fijo.  Con el fijo, despues de un fork toda la proteccion de memoria
-     * del proceso desaparecia: W^X, paginas de guarda y mapeos de solo
-     * lectura volvian a ser RW en el hijo, en silencio.
-     *
-     * La reserva de la region toma los derechos de su PRIMERA pagina; las que
-     * difieran se re-reservan de a una en copy_page_res, que consulta la VMA
-     * de esa pagina.  Una region con proteccion uniforme —el caso normal—
-     * sigue costando una sola reserva. */
-    const sot_CapRights_t region_rights = fork_rights_for(parent, start);
-    reservation_t region_res = gm_reserve(child, (uintptr_t)((void *)start), end - start, region_rights, 1);
-    reservation_t *res = (region_res.res != NULL) ? &region_res : NULL;
     int copied = 0, skipped = 0;
     for (uintptr_t p = start; p < end; p += 4096) {
-        int r = copy_page_res(parent, child, p, res, region_rights);
+        int r = copy_page(parent, child, p);
         if (r == 0) ++copied; else if (r == 1) ++skipped;
     }
     if (!g_orch_quiet)
-    /* 9x · se conserva el texto "pages copied" (hay greps colgados de el) y se
-     * agrega lo que faltaba: cuantas se saltaron y de que ventana. */
-    printf("[fork]   region %s: 0x%lx..0x%lx · %d pages copied, %d saltadas"
-           " (ventana %d pag)%s\n",
+    /* 9x · se conserva el texto "pages copied" (hay greps colgados de el) y se agrega cuantas se saltaron y de que ventana. */
+    printf("[fork]   region %s: 0x%lx..0x%lx · %d pages copied, %d saltadas (ventana %d pag)%s\n",
            what, (unsigned long)start, (unsigned long)end, copied, skipped,
-           (int)((end - start) / 4096),
-           res ? " (coalesced)" : " (per-page)");
-    /* LEAK FIX (THE primary one) · the coalesced whole-region reservation was never
-     * freed — one leaked allocman node PER REGION PER FORK (DATA/BRK/STACK/LIVE-
-     * STACK/MMAP/...).  Over the recon-churn fork storm this exhausts orch's 1 MiB
-     * malloc heap → reserve_at fails → copy_page_res skips a .bss page → the child
-     * (busybox `find`) faults on it → honey-shell crash.  Free it now that all pages
-     * are mapped (the mappings persist · see copy_page_res / sotutils elf.c). */
-    if (region_res.res != NULL)
-        gm_unreserve(child, region_res);
+           (int)((end - start) / 4096), " (coalesced)");
     return copied;   /* 9x · paginas vivas copiadas, para la sonda */
 }
 
-/* Share a read-only region from parent into child WITHOUT allocating new
- * frame objects.  Uses cap copies of the parent's existing frames.
- * This saves one frame allocation per page — crucial for TEXT which is
- * identical across all busybox instances and never written.
- * Returns 0 (skips non-mapped pages silently). */
-/* Returns the number of pages shared (RO cap-copies) so the caller can record
- * the TEXT-owner lifetime dependency only when sharing actually happened. */
+/* Share a read-only region from parent into child WITHOUT allocating new frame objects: cap copies of the parent's frames. This
+ * saves one frame per page, crucial for TEXT, which is identical across all busybox instances and never written. Returns the
+ * number of pages shared so the caller can record the TEXT-owner lifetime dependency only when sharing actually happened. */
 static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
                             uintptr_t base, size_t size, const char *what) {
     uintptr_t start = base & ~0xFFFUL;
     uintptr_t end   = (base + size + 0xFFFUL) & ~0xFFFUL;
     int shared = 0;
 
-    for (uintptr_t p = start; p < end; p += 4096) {
-        sot_cap_t p_frame = gm_frame(parent, (uintptr_t)((void *)p));
-        if (!p_frame) continue;  /* not mapped · skip */
-
-        /* Reserve the same vaddr in the child. */
-        reservation_t res = gm_reserve(child, (uintptr_t)((void *)p), 4096, sot_CanRead, 1);
-        if (res.res == NULL) continue;  /* skip on failure */
-
-        /* Cap-copy the parent's frame cap into a fresh cslot so we can
-         * pass it to vspace_map_pages_at_vaddr. */
-        sot_cap_t tmp_cptr;
-        if (gm_slot_alloc(child, &tmp_cptr) != 0) {
-            gm_unreserve(child, res);
-            continue;
-        }
-        cspacepath_t src_path, dst_path;
-        vka_cspace_make_path(parent->vka, p_frame, &src_path);
-        vka_cspace_make_path(child->vka, tmp_cptr, &dst_path);
-        if (vka_cnode_copy(&dst_path, &src_path, sot_CanRead) != 0) {
-            gm_slot_free(child, tmp_cptr);
-            gm_unreserve(child, res);
-            continue;
-        }
-
-        sot_cap_t caps[1] = { tmp_cptr };
-        uintptr_t cookies[1] = { 0 };
-        int err = vspace_map_pages_at_vaddr(&child->client_vspace_abs,
-                                            caps, cookies,
-                                            (void *)p, 1, 12, res);
-        if (err != 0) {
-            vka_cnode_delete(&dst_path);
-            gm_slot_free(child, tmp_cptr);   /* tmp_cptr was alloc'd from child->vka */
-            gm_unreserve(child, res);
-            continue;
-        }
-        /* Don't free tmp_cptr here — the vspace now holds the mapping.
-         * cslot is leaked intentionally (child exit cleanup handles this). */
-        /* LEAK FIX (THE dominant one) · this PER-PAGE loop shares ~274 TEXT pages
-         * per fork; the success path never freed the per-page reservation node, so
-         * ~274 allocman nodes leaked PER FORK — the bulk of what exhausts orch's
-         * 1 MiB heap under recon churn → reserve_at fails → a skipped .bss page →
-         * the honey-shell crash.  Freeing the reservation keeps the cap-copy mapping
-         * (sotutils elf.c frees reservations post-load · the page stays mapped). */
-        gm_unreserve(child, res);
-        ++shared;
-    }
-
+    for (uintptr_t p = start; p < end; p += 4096)
+        if (gm_share_page_ro(parent, child, p) == 0)
+            ++shared;
     if (!g_orch_quiet)
     printf("[fork]   region %s: 0x%lx..0x%lx · %d pages shared (RO)\n",
            what, (unsigned long)start, (unsigned long)end, shared);
