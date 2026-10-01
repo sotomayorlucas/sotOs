@@ -195,7 +195,7 @@ static int pipe_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                    (unsigned long)page_base);
             return -1;
         }
-        void *local = gm_peek(st, frame);
+        void *local = gm_peek_ro(st, frame);
         if (!local) {
             printf("[pipe] copy_from_client: dup_and_map failed\n");
             return -1;

@@ -27,9 +27,7 @@ int lucas_client_setup(lucas_state_t *st) {
     err = gm_thread_create(st, ipc_vaddr, &tcb_obj, &ipc_frame_obj);
     if (err) { printf("[lucas] client thread creation failed (stage %d)\n", err); return err; }
     st->client_ipc_buffer_frame = ipc_frame_obj.cptr;
-    st->client_ipc_buffer_obj = ipc_frame_obj;   /* P2a · capture for teardown (.ut cookie) */
     st->client_tcb = tcb_obj.cptr;
-    st->client_tcb_obj = tcb_obj;                /* P2a · capture for teardown (.ut cookie) */
 
     /* ADR-006 · mark this as a Linux-ABI thread so the kernel routes ALL its
      * syscalls to UnknownSyscall (LUCAS dispatches; avoids the seL4 syscall-selector

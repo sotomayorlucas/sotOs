@@ -26,6 +26,7 @@
  */
 
 #include <sotapi/sotapi.h>
+#include <lucas/gt.h>
 #include <stdio.h>
 
 /* TEST INSTRUMENT · force the Nth call to report failure.
@@ -47,7 +48,7 @@ static inline int lucas_set_linuxabi(sot_cap_t tcb, const char *who)
         }
     }
 #endif
-    int err = sot_TCB_SetFlags(tcb, 0, sot_TCBFlag_linuxABI).error;
+    int err = gt_set_flags(tcb, sot_TCBFlag_linuxABI);
     if (err) {
         /* One message, one shape, one grep. The caller decides how to unwind;
          * it does NOT decide whether to continue. */

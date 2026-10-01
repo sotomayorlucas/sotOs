@@ -29,6 +29,7 @@
  */
 
 #include <lucas/gm.h>
+#include <sot/mem.h>
 #include <lucas/vfs.h>
 #include "state.h"
 #include <lucas/linux_abi.h>
@@ -59,10 +60,10 @@ typedef struct {
     char        name[LUCAS_SHM_NAME_MAX + 1];
 
     /* Page-allocated backing storage.  obj_cptr is the frame cap (so we can
-     * vka_free_object() on last close).  local_map is the orch-side mapping
+     * freed on last close).  local_map is the orch-side mapping
      * pointer (zeroed page, ready for memcpy on read/write). */
-    vka_object_t frame_obj;
-    void        *local_map;
+    uint64_t     frame_slot;     /* the frame (a libsot frame of orch's own: shm objects outlive any one sotbox) */
+    void        *local_map;      /* where orch has it mapped, read-write, at SHM_OBJ_VA(slot) */
 } shm_object_t;
 
 /* Per-open-fd handle.  The lucas_fd_t carries a pointer to this. */
@@ -122,31 +123,26 @@ static int alloc_handle_slot(void) {
  * would be silently skipped (st==NULL) and the 4 KiB frame + orch-side
  * mapping would leak.
  *
- * The vka and parent_vspace are root-task-owned and have process lifetime
- * (state.h header comment: "borrowed from the root task ... NOT freed by
- * lucas"), so caching them at mount time is safe: every sotbox shares the
- * same root vka/vspace by design. */
-static vka_t    *g_vka = NULL;
-static vspace_t *g_parent_vspace = NULL;
+ * Shm objects are not mapped into any guest (they are read and written through file operations), so their frames are orch's own and have
+ * system lifetime: a libsot frame of orch, mapped permanently at a fixed address of orch's space. */
+#define SHM_OBJ_BASE 0x6c0000000000ULL
+#define SHM_OBJ_VA(slot) (SHM_OBJ_BASE + (uint64_t)(slot) * 4096)
 
-/* Release backing storage for an unused object slot.  Caller MUST have
- * decremented open_count to 0 before calling.
- *
- * Uses the cached g_vka / g_parent_vspace (captured at mount time) rather
- * than a per-call lucas_state_t pointer, because op_close can fire from
- * lucas_close_all_fds / close_fd_entry where lucas_get_current_caller()
- * is NULL. */
+extern sot_mem_t *orch_native(void);
+
+/* Release backing storage for an unused object slot.  Caller MUST have decremented open_count to 0 before calling.  op_close can fire from
+ * lucas_close_all_fds / close_fd_entry where lucas_get_current_caller() is NULL, so this threads no sotbox state. */
 static void release_object(shm_object_t *obj) {
+    sot_mem_t *nm = orch_native();
     if (!obj->in_use) return;
-    if (obj->local_map && g_vka && g_parent_vspace) {
-        sotutils_unmap_dup(g_vka, g_parent_vspace,
-                             obj->local_map, sot_PageBits);
+    if (obj->local_map && nm) {
+        (void)sot_obj(SOT_OBJ_UNMAP, (uint64_t)(uintptr_t)obj->local_map, SOT_CNODE_SELF, 0, 0);
+        (void)sot_vareserve_free(&nm->va, (uint64_t)(uintptr_t)obj->local_map);
     }
     obj->local_map = NULL;
-    if (obj->frame_obj.cptr != 0 && g_vka) {
-        vka_free_object(g_vka, &obj->frame_obj);
-    }
-    memset(&obj->frame_obj, 0, sizeof(obj->frame_obj));
+    if (obj->frame_slot != 0 && nm)
+        sot_frame_drop(nm, obj->frame_slot);
+    obj->frame_slot = 0;
     obj->in_use    = false;
     obj->unlinked  = false;
     obj->open_count = 0;
@@ -183,12 +179,6 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
     struct lucas_state *st = lucas_get_current_caller();
     if (!st) return -5;                        /* -EIO · should not happen */
 
-    /* Latch vka / parent_vspace on first reach so release_object can free
-     * frames from close paths that don't thread st (see g_vka comment). */
-    if (g_vka == NULL) {
-        g_vka = st->vka;
-        g_parent_vspace = st->parent_vspace;
-    }
 
     int slot = find_object_by_name(name);
 
@@ -210,30 +200,30 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         shm_object_t *obj = &g_objects[slot];
         memset(obj, 0, sizeof(*obj));
 
-        int err = gm_alloc_frame(st, &obj->frame_obj);
-        if (err) {
-            printf("[shm] vka_alloc_frame failed (err=%d) for '%s'\n", err, name);
+        sot_mem_t *nm = orch_native();
+        uint64_t va = SHM_OBJ_VA(slot);
+        if (!nm || sot_frame_new(nm, &obj->frame_slot) != 0) {
+            printf("[shm] frame alloc failed for '%s'\n", name);
             memset(obj, 0, sizeof(*obj));
             return -12;                        /* -ENOMEM */
         }
-
-        /* Map the frame into the orch's parent vspace so we can memcpy
-         * directly via obj->local_map.  This is the pattern used in
-         * lucas_copy_from_client / lucas_copy_to_client (sotutils_dup_and_map). */
-        obj->local_map = gm_peek(st, obj->frame_obj.cptr);
-        if (!obj->local_map) {
-            printf("[shm] sotutils_dup_and_map failed for '%s'\n", name);
-            gm_free_obj(st, &obj->frame_obj);
+        /* Map the frame read-write into orch at the object's fixed address so reads and writes are plain memcpy through obj->local_map. */
+        if (sot_vareserve_at(&nm->va, va, 4096) != 0 ||
+            sot_obj(SOT_OBJ_MAP, obj->frame_slot, va, SOT_R | SOT_W, SOT_CNODE_SELF) < 0) {
+            printf("[shm] mapping the frame failed for '%s'\n", name);
+            (void)sot_vareserve_free(&nm->va, va);
+            sot_frame_drop(nm, obj->frame_slot);
             memset(obj, 0, sizeof(*obj));
             return -12;                        /* -ENOMEM */
         }
+        obj->local_map = (void *)(uintptr_t)va;
         /* Zero the page · POSIX shm_open returns a zero-initialised object. */
         memset(obj->local_map, 0, LUCAS_SHM_PAGE_BYTES);
         obj->in_use = true;
         strncpy(obj->name, name, LUCAS_SHM_NAME_MAX);
         obj->name[LUCAS_SHM_NAME_MAX] = '\0';
         printf("[shm] created '%s' · slot=%d frame_cap=0x%lx\n",
-               obj->name, slot, (unsigned long)obj->frame_obj.cptr);
+               obj->name, slot, (unsigned long)obj->frame_slot);
     }
 
     /* Allocate handle slot and bump refcount. */
@@ -290,7 +280,7 @@ static int op_close(void *backend, void *handle) {
 
     if (obj->open_count > 0) obj->open_count--;
     /* If the object was unlinked and no handles remain, drop the storage.
-     * release_object uses g_vka / g_parent_vspace (latched at first open)
+     * release_object needs no sotbox state
      * rather than lucas_get_current_caller() because this op fires from
      * close_fd_entry / lucas_close_all_fds where current_caller is NULL. */
     if (obj->open_count == 0 && obj->unlinked) {

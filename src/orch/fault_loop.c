@@ -359,10 +359,7 @@ void orch_fault_loop(sot_cap_t shared_ep) {
 
         /* zero-leak · charge any client-vspace bookkeeping grown while serving
          * this fault (lazy mmap/brk/execve) to the faulting box's window+arena. */
-        extern void orch_set_vspace_owner(lucas_state_t *st);
-        orch_set_vspace_owner(st);
         int result = lucas_handle_one_fault(st, info);
-        orch_set_vspace_owner(NULL);
         if (result == -2) {
             /* L3b-T2: wait4 DEFERRED · sotBox is parked with a saved reply
              * cap.  Do NOT reply (handler already skipped it), do NOT free

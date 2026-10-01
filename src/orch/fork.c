@@ -187,33 +187,6 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
     return shared;
 }
 
-/* Free the malloc'd vspace RESERVATION nodes a sotbox accreted during its life
- * (every brk/mmap routes through vspace_reserve_range_at, handlers_mem.c).  These
- * sotutils_res_t nodes live in ORCH's morecore heap, NOT in the sotbox arena:
- * sotbox_arena_revoke reclaims the client vspace's FRAMES and frame-level
- * bookkeeping, but it never touches this reservation linked-list, so each reaped
- * sotbox leaked ~1 node.  Under the recon-churn fork storm that is the RESIDUAL
- * left after the fork-side reservation fixes (copy_region / copy_page_res /
- * share_region_ro) — a slow linear march of orch's heap that a bigger heap would
- * only delay, never cure.  Walk the list and free the malloced nodes (skip the
- * embedded bootstrap reservation · mirror sotutils' own `malloced` guard), then
- * NULL the head so nothing walks freed memory before the slot's next spawn
- * re-bootstraps the vspace (sotbox_spawn_into memsets the state first anyway).
- * Frees ONLY metadata — unmaps nothing (the frames are the arena revoke's job). */
-void orch_free_client_reservations(vspace_t *vspace)
-{
-    if (!vspace || !vspace->data) return;
-    sotutils_alloc_data_t *d = (sotutils_alloc_data_t *)vspace->data;
-    sotutils_res_t *r = d->reservation_head;
-    int freed = 0;
-    while (r) {
-        sotutils_res_t *next = r->next;
-        if (r->malloced) { free(r); ++freed; }
-        r = next;
-    }
-    d->reservation_head = NULL;
-    (void)freed;
-}
 
 /* Storage for child sotBoxes.  We support at most SOTBOX_MAX_SLOTS-1 children
  * (slot 0 always belongs to the first parent from lucas_run_l1). */
@@ -368,8 +341,6 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     /* Borrowed env (simple, vka, parent_vspace) intentionally kept. */
     child->client_tcb               = 0;
     child->client_vspace            = 0;
-    memset(&child->client_vspace_abs,  0, sizeof(child->client_vspace_abs));
-    memset(&child->client_vspace_data, 0, sizeof(child->client_vspace_data));
     child->fault_ep                 = 0;
     child->client_cnode             = 0;
     child->client_ipc_buffer_frame  = 0;
@@ -485,9 +456,8 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * heavy arena too so the method's closure fits.  Gate on parent-is-heavy
      * (robust · no path string), mirroring the wine clause above. */
     {
-        extern int sotbox_arena_vka_is_heavy(vka_t *vka);
-        if (!child->arena && parent->vka &&
-            sotbox_arena_vka_is_heavy(parent->vka)) {
+        if (!child->arena && parent->arena &&
+            sotbox_arena_is_heavy(parent->arena)) {
             child->arena = sotbox_heavy_acquire();
             if (!child->arena)
                 printf("[fork] apt-method · heavy pool busy · regular fallback "
@@ -502,9 +472,6 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         child_storage_used[local_idx] = false;
         return -(int64_t)11;  /* -EAGAIN */
     }
-    child->vka = &child->arena->vka;   /* overrides the inherited parent vka */
-    extern void orch_set_vspace_owner(lucas_state_t *st);
-    orch_set_vspace_owner(child);      /* zero-leak · charge child bookkeeping to its window+arena */
 
     /* --- Step 3: create child vspace (fresh PML4 + ASID) --- */
     if (create_client_vspace(child) != 0) {
@@ -686,7 +653,6 @@ int64_t sotbox_fork(lucas_state_t *parent) {
          * per fault.  (0x800000000000 = 2^47 = top of the canonical lower half.) */
         copy_region(parent, child, 0x7ffffc000000UL, 0x4000000UL, "WIN-THREAD-HIGH");
     }
-    orch_set_vspace_owner(NULL);   /* child bookkeeping done */
 
     /* Las copias ya estan hechas · recien AHORA se puede desprender en el hijo
      * lo que quedo mas alla del fin de un archivo mapeado.  Antes de este punto
@@ -834,8 +800,6 @@ fail_child:
      * release the slot + child_storage index. */
     sotbox_set_state(child, SOTBOX_STATE_FAILED);
     if (child->arena) { sotbox_arena_revoke(child->arena, child->synthetic_pid); child->arena = NULL; }
-    extern void orch_vspace_window_release(int slot);
-    orch_vspace_window_release(slot);
     sotbox_free_slot(slot);
     child_storage_used[local_idx] = false;
     return -(int64_t)12;  /* -ENOMEM */
@@ -913,13 +877,9 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
      * those stay = parent's, shared.  client_vspace_obj IS zeroed so teardown can
      * never individually free the parent's PML4 — arena-revoke handles our own). */
     child->client_tcb               = 0;
-    memset(&child->client_tcb_obj,  0, sizeof(child->client_tcb_obj));
-    memset(&child->client_vspace_obj, 0, sizeof(child->client_vspace_obj));
     child->fault_ep                 = 0;
     child->client_cnode             = 0;
-    memset(&child->client_cnode_obj, 0, sizeof(child->client_cnode_obj));
     child->client_ipc_buffer_frame  = 0;
-    memset(&child->client_ipc_buffer_obj, 0, sizeof(child->client_ipc_buffer_obj));
     child->exited                   = 0;
     child->waiter_woken             = 0;
     child->exit_code                = 0;
@@ -1005,14 +965,12 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
         child_storage_used[local_idx] = false;
         return -(int64_t)11;
     }
-    child->vka = &child->arena->vka;
-    extern void orch_set_vspace_owner(lucas_state_t *st);
-    orch_set_vspace_owner(child);   /* charge the child's IPC-buffer page-tables to its arena */
 
     /* --- Step 3: shared-vspace client setup (badged EP + private cnode +
      * private IPC buffer mapped into the SHARED vspace + TCB sharing the
      * parent's PML4 + cnode-root).  Mirrors lucas_client_setup but does NOT
      * create a vspace and maps the IPC buffer at a vfork-private vaddr. */
+    child->arena->guest.space = parent->arena->guest.space;     /* the child runs in the parent's address space: one table for both */
     if (gm_client_cnode_new(child, "vfork")) goto fail_child;
 
     /* The child's thread: a private IPC buffer at a vfork-private vaddr INSIDE the shared vspace, a TCB sharing the parent's PML4. */
@@ -1025,9 +983,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
             goto fail_child;
         }
         child->client_ipc_buffer_frame = ipc_frame_obj.cptr;
-        child->client_ipc_buffer_obj   = ipc_frame_obj;
         child->client_tcb     = tcb_obj.cptr;
-        child->client_tcb_obj = tcb_obj;
         /* FAIL CLOSED · a vfork child SHARES the parent's PML4, so a child the kernel does not route through handleUnknownSyscall is a
          * thread that can invoke caps while sitting in the parent's address space.  fail_child clears the vspace owner first, so
          * jumping from inside this block is safe. */
@@ -1037,7 +993,6 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
             goto fail_child;
         }
     }
-    orch_set_vspace_owner(NULL);
 
     /* --- Step 4: child registers — clone the caller's post-syscall context.
      * Read the FAULTING thread's regs (cur_fault_tcb; falls back to client_tcb)
@@ -1119,11 +1074,8 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
     return LUCAS_WAIT4_DEFERRED;
 
 fail_child:
-    orch_set_vspace_owner(NULL);
     sotbox_set_state(child, SOTBOX_STATE_FAILED);
     if (child->arena) { sotbox_arena_revoke(child->arena, child->synthetic_pid); child->arena = NULL; }
-    extern void orch_vspace_window_release(int slot);
-    orch_vspace_window_release(slot);
     sotbox_free_slot(slot);
     child_storage_used[local_idx] = false;
     return -(int64_t)12;  /* -ENOMEM */

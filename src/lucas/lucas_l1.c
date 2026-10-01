@@ -17,6 +17,8 @@
 #include "fault_loop.h"
 
 #include <lucas/vfs.h>
+#include <lucas/gm.h>
+#include <orch/arena.h>
 #include <sotutils/vspace.h>
 #include <vka/object.h>
 #include <stdio.h>
@@ -36,43 +38,20 @@ extern void *orch_spawn_stage(size_t bytes);
 extern long  binstore_lookup(const char *name, uint64_t *offset_out);
 extern long  binstore_read(const char *name, void *buf, size_t cap);
 
+/* The sotbox's VSpace object, from its arena.  Page tables live inside it (a pool of GM_VSPACE_PAGES pages), and what is mapped where is the
+ * arena guest's table (lucas/gm.h): there is nothing else to bootstrap. */
+#define GM_VSPACE_PAGES 512
+
 int create_client_vspace(lucas_state_t *st) {
-    /* Allocate VSpace root (PML4 on x86_64). */
-    vka_object_t vspace_root_obj;
-    int err = vka_alloc_vspace_root(st->vka, &vspace_root_obj);
-    if (err) {
-        printf("[lucas] vka_alloc_vspace_root failed (err=%d)\n", err);
-        return err;
+    if (!st->arena) {
+        printf("[lucas] create_client_vspace: no arena\n");
+        return -1;
     }
-    st->client_vspace = vspace_root_obj.cptr;
-    st->client_vspace_obj = vspace_root_obj;   /* P2a · capture for teardown (needs .ut) */
-
-    /* Assign an ASID to the PML4 so the kernel marks it as valid.
-     * sot_X86_ASIDPool_Assign sets capPML4IsMapped=1 which is required
-     * by isValidNativeRoot() before any page can be mapped into this vspace.
-     * process.c skips this for x86_64 (it configures ASID via TCBSetSpace),
-     * but we need it here because we map pages before creating a TCB. */
-    sot_cap_t asid_pool = simple_get_init_cap(st->simple,
-                                              sot_CapInitThreadASIDPool);
-    sot_err_t asid_err = sot_X86_ASIDPool_Assign(asid_pool, st->client_vspace);
-    if (asid_err != sot_NoError) {
-        printf("[lucas] sot_X86_ASIDPool_Assign failed (err=%d)\n", (int)asid_err);
-        return (int)asid_err;
+    if (st->client_vspace == 0 && gm_vspace_new(st, GM_VSPACE_PAGES)) {
+        printf("[lucas] VSpace alloc failed\n");
+        return -1;
     }
-
-    err = sotutils_get_vspace(st->parent_vspace,
-                               &st->client_vspace_abs,
-                               &st->client_vspace_data,
-                               st->vka,
-                               st->client_vspace,
-                               NULL, NULL);
-    if (err) {
-        printf("[lucas] sotutils_get_vspace failed (err=%d)\n", err);
-        return err;
-    }
-
-    printf("[lucas] client vspace ready (cptr=%lu)\n",
-           (unsigned long)st->client_vspace);
+    printf("[lucas] client vspace ready (cptr=%lu)\n", (unsigned long)st->client_vspace);
     return 0;
 }
 
@@ -229,8 +208,6 @@ int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
 }
 
 int lucas_run_l1(simple_t *simple,
-                 vka_t *vka,
-                 vspace_t *parent_vspace,
                  const void *elf_bytes,
                  unsigned long elf_size,
                  const char *const argv[])
@@ -238,8 +215,11 @@ int lucas_run_l1(simple_t *simple,
     lucas_state_t st;
     memset(&st, 0, sizeof(st));
     st.simple        = simple;
-    st.vka           = vka;
-    st.parent_vspace = parent_vspace;
+    st.arena         = sotbox_arena_acquire();
+    if (!st.arena) {
+        printf("[lucas] no free arena for the first sotbox\n");
+        return -1;
+    }
 
     int slot = sotbox_alloc_slot(&st);
     if (slot < 0) {

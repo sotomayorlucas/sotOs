@@ -31,22 +31,28 @@ typedef struct {
 
 /* Map the frame in slot `frame` into OUR space at `scratch_va` through a derived capability (*tmp). 0, or -1 (nothing left behind). */
 static inline int
-sot_peek_frame(sot_mem_t *m, uint64_t frame, uint64_t scratch_va, uint64_t *tmp)
+sot_peek_frame_r(sot_mem_t *m, uint64_t frame, uint64_t scratch_va, uint64_t *tmp, uint64_t rights)
 {
 	uint64_t t;
 
 	if (sot_slots_alloc(&m->slots, &t) != 0)
 		return -1;
-	if (SOT_OBJ_FN(SOT_OBJ_COPY, frame, t, SOT_R | SOT_W, 0) < 0) {
+	if (SOT_OBJ_FN(SOT_OBJ_COPY, frame, t, rights, 0) < 0) {
 		(void)sot_slots_free(&m->slots, t);
 		return -1;
 	}
-	if (SOT_OBJ_FN(SOT_OBJ_MAP, t, scratch_va, SOT_R | SOT_W, SOT_CNODE_SELF) < 0) {
+	if (SOT_OBJ_FN(SOT_OBJ_MAP, t, scratch_va, rights, SOT_CNODE_SELF) < 0) {
 		sot_frame_drop(m, t);
 		return -1;
 	}
 	*tmp = t;
 	return 0;
+}
+
+static inline int
+sot_peek_frame(sot_mem_t *m, uint64_t frame, uint64_t scratch_va, uint64_t *tmp)
+{
+	return sot_peek_frame_r(m, frame, scratch_va, tmp, SOT_R | SOT_W);
 }
 
 static inline void

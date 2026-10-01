@@ -59,7 +59,7 @@ int lucas_park_find(lucas_state_t *st, int kind)
 void lucas_park_clear(lucas_state_t *st, int idx)
 {
     if (!st || idx < 0 || idx >= LUCAS_PARKS_MAX) return;
-    if (st->parks[idx].owns_cslot && st->parks[idx].reply_cap && st->vka) {
+    if (st->parks[idx].owns_cslot && st->parks[idx].reply_cap && st->arena) {
         gm_cap_delete(st, st->parks[idx].reply_cap);
         sotos_cap_release(st, st->parks[idx].reply_cap, "park_clear");
         gm_slot_free(st, st->parks[idx].reply_cap);

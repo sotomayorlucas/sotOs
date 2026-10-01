@@ -35,6 +35,7 @@
 #include <stdio.h>
 
 #include "mapper_sot.h"
+#include <lucas/gm.h>
 
 static sot_CapRights_t rights_of(int prot)
 {
@@ -76,7 +77,7 @@ static int s4_map_run(void *user, uint64_t vaddr, uint64_t n_pages, int prot)
     int all_mapped = 1;
     for (uint64_t i = 0; i < n_pages; ++i) {
         void *pv = (void *)(uintptr_t)(vaddr + i * DAVE_PAGE_SIZE);
-        if (vspace_get_cap(m->client, pv) == sot_CapNull) { all_mapped = 0; break; }
+        if (gm_frame(m->st, (uintptr_t)(pv)) == 0) { all_mapped = 0; break; }
     }
     if (all_mapped) return 0;
 
@@ -92,7 +93,7 @@ static int s4_map_run(void *user, uint64_t vaddr, uint64_t n_pages, int prot)
      * INSUFFICIENT_RESOURCES por una direccion que el modelo daba por buena
      * (virtual.c:2250).  Si ya hay una reserva que lo cubre entero, se usa esa
      * y no se vuelve a registrar. */
-    reservation_t res;
+    gm_res_t res;
     int reused = 0;
     for (int i = 0; i < m->n_res; ++i) {
         uint64_t rb = m->res[i].vaddr;
@@ -102,8 +103,7 @@ static int s4_map_run(void *user, uint64_t vaddr, uint64_t n_pages, int prot)
         }
     }
     if (!reused) {
-        res = vspace_reserve_range_at(m->client, (void *)(uintptr_t)vaddr,
-                                      bytes, r, 1 /* cacheable */);
+        res = gm_reserve(m->st, (uintptr_t)vaddr, bytes, r, 1 /* cacheable */);
         if (res.res == NULL) {
             printf("[dave] map_run · reserve(0x%lx,%zu) fallo\n",
                    (unsigned long)vaddr, bytes);
@@ -113,7 +113,7 @@ static int s4_map_run(void *user, uint64_t vaddr, uint64_t n_pages, int prot)
 
     for (uint64_t i = 0; i < n_pages; ++i) {
         void *pv = (void *)(uintptr_t)(vaddr + i * DAVE_PAGE_SIZE);
-        if (vspace_new_pages_at_vaddr(m->client, pv, 1, sot_PageBits, res) != 0) {
+        if (gm_new_pages(m->st, (uintptr_t)pv, 1, res) != 0) {
             printf("[dave] map_run · new_pages(0x%lx) fallo en la pagina "
                    "%llu de %llu · se devuelven las %llu ya puestas\n",
                    (unsigned long)(uintptr_t)pv,
@@ -135,9 +135,8 @@ static int s4_map_run(void *user, uint64_t vaddr, uint64_t n_pages, int prot)
              * ReturnLength.  Ese unico intento vaciaba el arena entero antes
              * de rendirse, y lo que moria despues no era la caja: era el
              * servidor raiz, en una asercion dentro de vspace.c. */
-            if (i) vspace_unmap_pages(m->client, (void *)(uintptr_t)vaddr,
-                                      (size_t)i, sot_PageBits, m->vka);
-            if (!reused) vspace_free_reservation(m->client, res);
+            if (i) gm_unmap_pages(m->st, (uintptr_t)vaddr, (size_t)i, 1);
+            if (!reused) gm_unreserve(m->st, res);
             return -1;
         }
 
@@ -146,10 +145,9 @@ static int s4_map_run(void *user, uint64_t vaddr, uint64_t n_pages, int prot)
          * quedaria ejecutable y daVE repetiria el agujero que lucAs tuvo
          * durante todo el puerto. */
         if (!(prot & DAVE_PROT_EXEC)) {
-            sot_cap_t fr = vspace_get_cap(m->client, pv);
+            sot_cap_t fr = gm_frame(m->st, (uintptr_t)(pv));
             if (fr != sot_CapNull)
-                (void)sot_X86_Page_Map(fr, m->client_vroot, (sot_word_t)(uintptr_t)pv,
-                                        rights_of(prot), attrs_of(prot));
+                (void)gm_map_frame(m->st, fr, (uintptr_t)pv, rights_of(prot), attrs_of(prot));
         }
     }
 
@@ -179,20 +177,20 @@ static int s4_copy_in(void *user, uint64_t vaddr, const void *src, uint64_t n)
         if (take > n - done) take = n - done;
 
         void *pv = (void *)(uintptr_t)(at - off);
-        sot_cap_t fr = vspace_get_cap(m->client, pv);
+        sot_cap_t fr = gm_frame(m->st, (uintptr_t)(pv));
         if (fr == sot_CapNull) {
             printf("[dave] copy_in · sin frame en 0x%lx\n",
                    (unsigned long)(uintptr_t)pv);
             return -1;
         }
-        void *local = sotutils_dup_and_map(m->vka, m->loader, fr, sot_PageBits);
+        void *local = gm_peek(m->st, fr);
         if (!local) {
             printf("[dave] copy_in · dup_and_map(0x%lx) fallo\n",
                    (unsigned long)(uintptr_t)pv);
             return -1;
         }
         memcpy((uint8_t *)local + off, s + done, (size_t)take);
-        sotutils_unmap_dup(m->vka, m->loader, local, sot_PageBits);
+        gm_unpeek(m->st, local);
         done += take;
     }
     return 0;
@@ -221,11 +219,11 @@ static void s4_unmap_run(void *user, uint64_t vaddr, uint64_t n_pages)
      * la cuenta de por donde iba). */
     for (uint64_t i = 0; i < n_pages; ++i) {
         void *pv = (void *)(uintptr_t)(vaddr + i * DAVE_PAGE_SIZE);
-        if (vspace_get_cap(m->client, pv) == sot_CapNull) continue;
+        if (gm_frame(m->st, (uintptr_t)(pv)) == 0) continue;
         /* Con `m->vka`: es lo que DEVUELVE el frame y su cslot.  Sin el, la
          * pagina desaparece del vspace y el cap se queda — que es como se
          * agota un cspace sin que ninguna llamada falle. */
-        vspace_unmap_pages(m->client, pv, 1, sot_PageBits, m->vka);
+        gm_unmap_pages(m->st, (uintptr_t)pv, 1, 1);
     }
 
     /* Y ahora las reservas que el rango cubre ENTERAS.  Una reserva cubierta
@@ -238,7 +236,7 @@ static void s4_unmap_run(void *user, uint64_t vaddr, uint64_t n_pages)
         uint64_t rb = m->res[i].vaddr;
         uint64_t re = rb + m->res[i].n_pages * DAVE_PAGE_SIZE;
         if (rb >= vaddr && re <= end) {
-            vspace_free_reservation(m->client, m->res[i].res);
+            gm_unreserve(m->st, m->res[i].res);
             /* Se saca del registro · dejarla dentro haria que un segundo
              * desenrollado la liberara dos veces, y un doble free de caps es
              * justo lo que el libro de caps de lucAs esta para impedir. */
@@ -276,8 +274,8 @@ static int s4_sec_grow(dave_sot_map_t *m, int k, uint32_t need)
 {
     if (need > DAVE_SEC_MAX_PAGES) return -1;
     while (m->sec[k].n_pages < need) {
-        vka_object_t fr;
-        if (vka_alloc_frame(m->vka, sot_PageBits, &fr) != 0) {
+        gm_obj_t fr;
+        if (gm_alloc_frame(m->st, &fr) != 0) {
             printf("[dave] sec_grow · sin frames en la pagina %u de %u\n",
                    m->sec[k].n_pages, need);
             return -1;
@@ -305,75 +303,24 @@ static int s4_sec_map(void *user, uint64_t id, uint64_t off, uint64_t base,
     for (int i = 0; i < DAVE_SEC_MAX_VIEW; ++i) if (!m->view[i].id) { vi = i; break; }
     if (vi < 0) { m->n_sec_refused++; return -1; }
 
-    /* UNA COPIA DEL CAP POR MAPEO · seL4 no deja mapear el mismo frame cap en
-     * dos sitios, y por eso mismo la copia es lo que hace que los dos sitios
-     * sean el mismo frame. */
-    sot_cap_t caps[DAVE_SEC_MAX_PAGES];
-    uint32_t made = 0;
-    for (; made < n_pages; ++made) {
-        sot_cap_t slot = 0;
-        if (vka_cspace_alloc(m->vka, &slot) != 0) break;
-        cspacepath_t dst, src;
-        vka_cspace_make_path(m->vka, slot, &dst);
-        vka_cspace_make_path(m->vka, m->sec[k].frame[first + made], &src);
-        if (vka_cnode_copy(&dst, &src, sot_AllRights) != sot_NoError) {
-            vka_cspace_free(m->vka, slot);
-            break;
-        }
-        caps[made] = slot;
-    }
-    if (made != n_pages) {
-        /* A MEDIAS NO SIRVE · se devuelven las copias hechas.  Dejarlas seria
-         * la misma fuga de cslots que costo la suite entera (O11), solo que
-         * por un camino nuevo. */
-        for (uint32_t i = 0; i < made; ++i) {
-            cspacepath_t p; vka_cspace_make_path(m->vka, caps[i], &p);
-            vka_cnode_delete(&p);
-            vka_cspace_free(m->vka, caps[i]);
-        }
-        m->n_sec_refused++;
-        return -1;
-    }
-
+    /* UNA COPIA DEL CAP POR MAPEO · un frame cap solo puede estar mapeado en un sitio, y por eso mismo la copia es lo que hace que los
+     * dos sitios sean el mismo frame.  gm_map_shared hace las copias en el arena de la caja, las mapea y, si algo falla, no deja nada. */
+    uint32_t mask = SOT_R | ((prot & DAVE_PROT_WRITE) ? SOT_W : 0) | ((prot & DAVE_PROT_EXEC) ? SOT_X : 0);
     size_t bytes = (size_t)(n_pages * DAVE_PAGE_SIZE);
-    reservation_t res = vspace_reserve_range_at(m->client, (void *)(uintptr_t)base,
-                                                bytes, rights_of(prot), 1);
-    if (res.res == NULL) {
-        for (uint64_t i = 0; i < n_pages; ++i) {
-            cspacepath_t p; vka_cspace_make_path(m->vka, caps[i], &p);
-            vka_cnode_delete(&p); vka_cspace_free(m->vka, caps[i]);
-        }
+    gm_res_t res = gm_reserve(m->st, (uintptr_t)base, bytes, rights_of(prot), 1);
+    if (res.res == NULL) { m->n_sec_refused++; return -1; }
+    uint64_t frames[DAVE_SEC_MAX_PAGES];
+    for (uint64_t i = 0; i < n_pages; ++i) frames[i] = m->sec[k].frame[first + i];
+    if (gm_map_shared(m->st, frames, (size_t)n_pages, (uintptr_t)base, mask) != 0) {
+        gm_unreserve(m->st, res);
         m->n_sec_refused++;
         return -1;
-    }
-
-    if (vspace_map_pages_at_vaddr(m->client, caps, NULL, (void *)(uintptr_t)base,
-                                  (size_t)n_pages, sot_PageBits, res) != 0) {
-        vspace_free_reservation(m->client, res);
-        for (uint64_t i = 0; i < n_pages; ++i) {
-            cspacepath_t p; vka_cspace_make_path(m->vka, caps[i], &p);
-            vka_cnode_delete(&p); vka_cspace_free(m->vka, caps[i]);
-        }
-        m->n_sec_refused++;
-        return -1;
-    }
-
-    /* Y AHORA LOS ATRIBUTOS · igual que en s4_map_run, por el mismo motivo:
-     * map_pages_at_vaddr usa los por defecto, que no llevan ExecuteNever. */
-    if (!(prot & DAVE_PROT_EXEC)) {
-        for (uint64_t i = 0; i < n_pages; ++i) {
-            void *pv = (void *)(uintptr_t)(base + i * DAVE_PAGE_SIZE);
-            (void)sot_X86_Page_Map(caps[i], m->client_vroot,
-                                    (sot_word_t)(uintptr_t)pv,
-                                    rights_of(prot), attrs_of(prot));
-        }
     }
 
     m->view[vi].id = id;
     m->view[vi].vaddr = base;
     m->view[vi].n_pages = (uint32_t)n_pages;
     m->view[vi].res = res;
-    for (uint64_t i = 0; i < n_pages; ++i) m->view[vi].copy[i] = caps[i];
     return 0;
 }
 
@@ -384,21 +331,10 @@ static int s4_sec_unmap(void *user, uint64_t id, uint64_t base, uint64_t n_pages
     for (int i = 0; i < DAVE_SEC_MAX_VIEW; ++i) {
         if (m->view[i].id != id || m->view[i].vaddr != base) continue;
 
-        /* SIN vka · las paginas son de la SECCION y tienen que seguir vivas
-         * para las otras vistas.  Pasar m->vka aqui liberaria los frames
-         * compartidos y las demas vistas leerian memoria reciclada — un
-         * defecto que no falla, sino que devuelve bytes de otro. */
-        vspace_unmap_pages(m->client, (void *)(uintptr_t)base,
-                           (size_t)m->view[i].n_pages, sot_PageBits,
-                           VSPACE_PRESERVE);
-        vspace_free_reservation(m->client, m->view[i].res);
-
-        /* Las COPIAS si son de la vista · se borran y se devuelve el cslot. */
-        for (uint32_t p = 0; p < m->view[i].n_pages; ++p) {
-            cspacepath_t cp; vka_cspace_make_path(m->vka, m->view[i].copy[p], &cp);
-            vka_cnode_delete(&cp);
-            vka_cspace_free(m->vka, m->view[i].copy[p]);
-        }
+        /* Las paginas son de la SECCION y tienen que seguir vivas para las otras vistas: se desmapea y se borran las COPIAS de la vista, no los
+         * frames (liberarlos dejaria a las demas vistas leyendo memoria reciclada: un defecto que no falla, sino que devuelve bytes de otro). */
+        gm_unmap_shared(m->st, (uintptr_t)base, (size_t)m->view[i].n_pages);
+        gm_unreserve(m->st, m->view[i].res);
         memset(&m->view[i], 0, sizeof(m->view[i]));
         return 0;
     }
@@ -416,10 +352,9 @@ static int s4_sec_free(void *user, uint64_t id)
     int k = s4_sec_find(m, id, 0);
     if (k < 0) return 0;
     for (uint32_t p = 0; p < m->sec[k].n_pages; ++p) {
-        vka_object_t o;
+        gm_obj_t o;
         o.cptr = m->sec[k].frame[p];
-        o.ut = 0; o.size_bits = sot_PageBits; o.type = sot_X86_4K;
-        vka_free_object(m->vka, &o);
+        gm_free_obj(m->st, &o);
     }
     memset(&m->sec[k], 0, sizeof(m->sec[k]));
     return 0;

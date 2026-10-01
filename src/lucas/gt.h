@@ -1,36 +1,89 @@
-/* lucas/gt.h · guest threads: how orch controls the threads of a sotbox (M4/M5).
+/* lucas/gt.h · guest threads: how orch controls the threads of a sotbox, natively (M4/M5).
  *
- * The register file is `gt_regs_t`; word counts follow the register order of the original context structure: a count of 18 covers rip, rsp, rflags and
- * the 15 general registers and leaves fs_base/gs_base ALONE (Linux TLS lives there and is governed by arch_prctl, so a partial
- * write must not zero it); a count of 20 or more writes everything.  Step 1: these are thin wrappers on the existing calls.  Step 2
- * puts the kernel's own REGS_READ/WRITE, TCB_FLAGS, TCB_RESUME and SUSPEND behind the same names. */
+ * The register file is `gt_regs_t`.  Word counts follow the register order orch grew up with: a count of 18 covers rip, rsp, rflags and the
+ * 15 general registers and leaves fs_base/gs_base ALONE (Linux TLS lives there and is governed by arch_prctl, so a partial write must not
+ * zero it); a count of 20 or more writes everything.  The kernel's own REGS_READ / REGS_WRITE / TCB_FLAGS / TCB_RESUME / TCB_SUSPEND are
+ * behind these names. */
 #ifndef LUCAS_GT_H
 #define LUCAS_GT_H
 
 #include <stddef.h>
+#include <string.h>
 #include <stdbool.h>
 #include <sotapi/sotapi.h>
+#include <sotk/abi.h>
+#include <sot/mem.h>
+
+#ifndef SOT_OBJ_FN
+#define SOT_OBJ_FN sot_obj
+#endif
 
 typedef sot_UserContext gt_regs_t;
 
+static inline void gt__from_kernel(gt_regs_t *c, const struct sot_regs *k)
+{
+    c->rip = k->rip; c->rsp = k->rsp; c->rflags = k->rflags;
+    c->rax = k->rax; c->rbx = k->rbx; c->rcx = k->rcx; c->rdx = k->rdx; c->rsi = k->rsi; c->rdi = k->rdi; c->rbp = k->rbp;
+    c->r8 = k->r8; c->r9 = k->r9; c->r10 = k->r10; c->r11 = k->r11; c->r12 = k->r12; c->r13 = k->r13; c->r14 = k->r14; c->r15 = k->r15;
+    c->fs_base = k->fs_base; c->gs_base = k->gs_base;
+}
+
+static inline void gt__to_kernel(struct sot_regs *k, const gt_regs_t *c)
+{
+    k->rip = c->rip; k->rsp = c->rsp; k->rflags = c->rflags;
+    k->rax = c->rax; k->rbx = c->rbx; k->rcx = c->rcx; k->rdx = c->rdx; k->rsi = c->rsi; k->rdi = c->rdi; k->rbp = c->rbp;
+    k->r8 = c->r8; k->r9 = c->r9; k->r10 = c->r10; k->r11 = c->r11; k->r12 = c->r12; k->r13 = c->r13; k->r14 = c->r14; k->r15 = c->r15;
+    k->fs_base = c->fs_base; k->gs_base = c->gs_base;
+}
+
+/* The registers of a thread that is waiting for its fault handler.  Fills the whole context whatever `nwords` is (callers read the fields
+ * they need).  0 or an error. */
 static inline int gt_read_regs(sot_cap_t tcb, size_t nwords, gt_regs_t *r)
 {
-    return sot_TCB_ReadRegisters(tcb, false, 0, nwords, r);
+    struct sot_regs k;
+    int64_t rc = SOT_OBJ_FN(SOT_OBJ_REGS_READ, tcb, (uint64_t)&k, 0, 0);
+
+    (void)nwords;
+    if (rc < 0)
+        return (int)rc;
+    gt__from_kernel(r, &k);
+    return 0;
 }
 
 static inline int gt_write_regs(sot_cap_t tcb, size_t nwords, gt_regs_t *r)
 {
-    return sot_TCB_WriteRegisters(tcb, false, 0, nwords, r);
+    struct sot_regs k;
+
+    gt__to_kernel(&k, r);
+    if (nwords < 20) {                    /* a partial write keeps the bases the thread has now */
+        struct sot_regs cur;
+
+        if (SOT_OBJ_FN(SOT_OBJ_REGS_READ, tcb, (uint64_t)&cur, 0, 0) < 0)
+            return -1;
+        k.fs_base = cur.fs_base;
+        k.gs_base = cur.gs_base;
+    }
+    return SOT_OBJ_FN(SOT_OBJ_REGS_WRITE, tcb, (uint64_t)&k, 0, 0) < 0 ? -1 : 0;
 }
 
-static inline int gt_suspend(sot_cap_t tcb)  { return sot_TCB_Suspend(tcb); }
-static inline int gt_resume(sot_cap_t tcb)   { return sot_TCB_Resume(tcb); }
-static inline int gt_set_tls(sot_cap_t tcb, sot_word_t base) { return sot_TCB_SetTLSBase(tcb, base); }
+static inline int gt_suspend(sot_cap_t tcb) { return SOT_OBJ_FN(SOT_OBJ_TCB_SUSPEND, tcb, 0, 0, 0) < 0 ? -1 : 0; }
+static inline int gt_resume(sot_cap_t tcb)  { return SOT_OBJ_FN(SOT_OBJ_TCB_RESUME, tcb, 0, 0, 0) < 0 ? -1 : 0; }
 
-/* Set (never clear) thread flags: sot_TCBFlag_linuxABI routes every syscall to the fault handler. 0 or an error. */
+static inline int gt_set_tls(sot_cap_t tcb, sot_word_t base)
+{
+    struct sot_tcb_cfg cfg;
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.mask = SOT_CFG_TLS;
+    cfg.tls = base;
+    return SOT_OBJ_FN(SOT_OBJ_TCB_CONFIGURE, tcb, (uint64_t)&cfg, 0, 0) < 0 ? -1 : 0;
+}
+
+/* Set (never clear) thread flags: sot_TCBFlag_linuxABI routes every syscall to the fault handler.  Bit 8 is the kernel's own
+ * fault-layout flag, not the client's to set.  0 or an error. */
 static inline int gt_set_flags(sot_cap_t tcb, sot_word_t set)
 {
-    return sot_TCB_SetFlags(tcb, 0, set).error;
+    return SOT_OBJ_FN(SOT_OBJ_TCB_FLAGS, tcb, 0, set & ~8UL, 0) < 0 ? -1 : 0;
 }
 
 #endif

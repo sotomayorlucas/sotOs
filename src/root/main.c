@@ -1085,7 +1085,7 @@ int main(void)
             if (sotos_give_native_untyped(&env, &orch_proc, nfirst, ORCH_NATIVE_PAGES) == 0) {
                 bs.native_ut_slot = nfirst;
                 bs.native_slot_first = nfirst + 1;
-                bs.native_slot_end = ((uint64_t)1 << 18) - 1;
+                bs.native_slot_end = nfirst + ORCH_NATIVE_MISC_SLOTS;
             } else {
                 printf("[root] libsot share for orch: could not be delegated\n");
             }

@@ -159,7 +159,7 @@ int orch_shm_pool_grow(int id, size_t new_size)
     /* extend the live GUEST mapping: unmap the old window and map the bigger one at the SAME base. */
     if (p->gmapped && p->gst) {
         gm_unmap_shared(p->gst, p->gbase, old);
-        if (gm_map_shared(p->gst, p->frames, need, p->gbase, sot_AllRights)) {
+        if (gm_map_shared(p->gst, p->frames, need, p->gbase, SOT_R | SOT_W)) {
             printf("[orch-shm] grow remap @0x%lx failed\n", p->gbase);
             shm_free_range(nm, p, old, need); p->gmapped = 0; return -1;
         }
@@ -223,7 +223,7 @@ uintptr_t orch_shm_pool_map_guest(int id, lucas_state_t *gst, uintptr_t base, si
      * reservation is sized to the actual frames so teardown frees it cleanly and
      * the strided slot is reusable by a later pool; a grow re-reserves bigger. */
     base += (uintptr_t)id * ORCH_SHM_MAX_FRAMES * PAGE_4K;
-    if (gm_map_shared(gst, p->frames, p->nframes, base, sot_AllRights)) {
+    if (gm_map_shared(gst, p->frames, p->nframes, base, SOT_R | SOT_W)) {
         printf("[orch-shm] guest map @0x%lx failed\n", base);
         return 0;
     }

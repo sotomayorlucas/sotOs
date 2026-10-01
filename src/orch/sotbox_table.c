@@ -35,8 +35,6 @@
 #include <stdbool.h>
 #include <string.h>
 
-/* P2a · safe client-vspace reclaim (spawn.c — needs orch's g_parent_vspace). */
-extern void orch_reclaim_client_vspace(vspace_t *client_abs);
 
 static lucas_state_t *g_slots[SOTBOX_MAX_SLOTS];
 
@@ -423,7 +421,7 @@ void sotbox_free_slot(int slot) {
 }
 
 void sotbox_drop_waiting_reply_cap(lucas_state_t *st) {
-    if (!st || st->waiting_reply_cap == 0 || !st->vka) return;
+    if (!st || st->waiting_reply_cap == 0 || !st->arena) return;
     gm_cap_delete(st, st->waiting_reply_cap);
     sotos_cap_release(st, st->waiting_reply_cap, "drop_waiting_reply_cap");
     gm_slot_free(st, st->waiting_reply_cap);
@@ -646,7 +644,6 @@ void sotbox_destroy(int slot) {
         lucas_threads_suspend_all(st);
     }
 
-    vka_t *vka = st->vka;
 
     /* The badged fault EP is a MINT/copy of orch's shared fault EP — it is NOT a
      * child of the arena untyped, so sot_CNode_Revoke won't delete it.  Delete
@@ -654,8 +651,7 @@ void sotbox_destroy(int slot) {
      * reset reclaims the slot).  The shared source EP (orch global cspace) is
      * untouched. */
     if (st->fault_ep) {
-        cspacepath_t p; vka_cspace_make_path(vka, st->fault_ep, &p);
-        sot_CNode_Delete(p.root, p.capPtr, p.capDepth);
+        gm_cap_delete(st, st->fault_ep);
         st->fault_ep = 0;
     }
 
@@ -700,48 +696,12 @@ void sotbox_destroy(int slot) {
         sotbox_fork_release_storage(sh);    /* LAST touch of sh (frees its storage idx) */
     }
 
-    /* zero-leak (residual) · free the malloc'd vspace RESERVATION nodes this
-     * sotbox accreted during its life (brk/mmap → vspace_reserve_range_at).  They
-     * are orch-heap malloc nodes, NOT arena-backed, so the arena revoke below
-     * reclaims their frames but never the reservation list itself — each reaped
-     * sotbox leaked ~1 node, the slow residual that survived the fork-side
-     * reservation fixes.  Do it BEFORE the revoke while the vspace is still valid;
-     * it frees metadata only (unmaps nothing).
-     *
-     * known-gaps §5d · but only free the list we actually OWN.  A vfork child
-     * borrows its parent's address space and fork.c deliberately leaves
-     * client_vspace_abs pointing at the parent (fork.c:890-900); the binding is
-     * made once, on the parent, at lucas_l1.c:64.  Freeing through that alias
-     * here frees the LIVE parent's reservation nodes and NULLs its
-     * reservation_head — and by this point vfork has already resumed the parent,
-     * so it is running against a freed list.  Reachable from an unmodified
-     * guest: posix_spawn with a bad path is vfork + _exit, no execve (the
-     * fault-loop comment names the case).  The execve path is already safe
-     * because it memsets client_vspace_abs at execve.c:1248 before any teardown;
-     * the _exit path has no such reset, so the ownership test lives here. */
-    if (st->client_vspace_abs.data == (void *)&st->client_vspace_data) {
-        extern void orch_free_client_reservations(vspace_t *vspace);
-        orch_free_client_reservations(&st->client_vspace_abs);
-    } else if (st->client_vspace_abs.data != NULL) {
-        /* Expected exactly for a vfork child reaped without execve.  Logged
-         * rather than silent: if this ever fires for a box that is NOT a vfork
-         * borrower, the reservation nodes leak and we want to see it. */
-        printf("[sotbox] destroy slot=%d pid=%d · reservation list is borrowed"
-               " (vfork, parent_slot1=%d) · not freeing\n",
-               slot, st->synthetic_pid, st->vfork_parent_slot1);
-    }
-
     /* Revoke the arena untyped → TCB, client CNode (+ its EP copy), vspace/PML4,
      * IPC frame, ELF/stack frames, page-table intermediates, client-vspace
      * bookkeeping all gone at once; untyped freeIndex resets; cslot bump resets;
      * arena returns to the free-list. */
     sotbox_arena_revoke(st->arena, st->synthetic_pid);
     st->arena = NULL;
-    /* zero-leak · the revoke just freed + unmapped this slot's arena-backed
-     * client-vspace bookkeeping leaf frames; reset the slot's bookkeeping window
-     * (reuse its address range + PT next spawn) and drop the net page count. */
-    extern void orch_vspace_window_release(int slot);
-    orch_vspace_window_release(slot);
     st->sot_objects_owned = 0;
     /* The cap mirror fields now dangle (objects revoked); zero them so nothing
      * re-uses a stale cptr. */

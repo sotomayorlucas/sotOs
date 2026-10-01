@@ -1556,7 +1556,7 @@ static int64_t op_getdents(void *backend, void *handle, void *dirp,
             struct truth_proc_entry pe[32];
             int npe = truth_list_processes(pe, 32);
             printf("[truth] live processes = %d", npe);
-            for (int i = 0; i < npe && i < 8; ++i)
+            for (int i = 0; i < npe; ++i)
                 printf(" · pid=%d ppid=%d t%u comm=%s sess=%u",
                        pe[i].pid, pe[i].ppid, pe[i].tier,
                        pe[i].comm[0] ? pe[i].comm : "?", pe[i].cow_session);

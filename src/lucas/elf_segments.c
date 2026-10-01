@@ -450,7 +450,7 @@ int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
          * separate change and is NOT claimed by this one. */
         const int seg_w = (ph[i].p_flags & 0x2 /* PF_W */) != 0;
         sot_CapRights_t seg_rights = seg_w ? sot_ReadWrite : sot_CanRead;
-        reservation_t res = gm_reserve(st, (uintptr_t)((void *)page_base), res_size, seg_rights, 1 /* cacheable */);
+        gm_res_t res = gm_reserve(st, (uintptr_t)((void *)page_base), res_size, seg_rights, 1 /* cacheable */);
         if (res.res == NULL) {
             printf("[lucas] dyn seg %u · reserve_range_at(0x%lx,%zu) failed\n",
                    i, (unsigned long)page_base, res_size);

@@ -164,7 +164,7 @@ int lucas_copy_cstr_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                    (unsigned long)page_base);
             return -1;
         }
-        void *local = gm_peek(st, frame);
+        void *local = gm_peek_ro(st, frame);
         if (!local) return -1;
         const char *src = (const char *)local + off_in_page;
         for (size_t i = 0; i < in_page_remaining; ++i) {
@@ -420,7 +420,7 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
                     (unsigned long)page_base);
             return -(int64_t)LX_EFAULT;
         }
-        void *mapped = gm_peek(st, frame_cap);
+        void *mapped = gm_peek_ro(st, frame_cap);
         if (mapped == NULL) {
             ZF_LOGE("[lucas] sys_write: sotutils_dup_and_map failed");
             return -(int64_t)LX_EFAULT;
@@ -2753,25 +2753,11 @@ int lucas_reliable_read(lucas_state_t *st, uintptr_t vaddr, void *buf, size_t n)
     if (off + n > 4096) n = 4096 - off;
     sot_cap_t fc = gm_frame(st, (uintptr_t)((void *)base));
     if (!fc) return -1;
-    cspacepath_t src, dst;
-    vka_cspace_make_path(st->vka, fc, &src);
-    if (vka_cspace_alloc_path(st->vka, &dst) != 0) return -1;
-    int rc = -1;
-    if (sot_CNode_Copy(dst.root, dst.capPtr, dst.capDepth,
-                        src.root, src.capPtr, src.capDepth, sot_AllRights) == sot_NoError) {
-        static uintptr_t va_bump = 0x2E000000UL;
-        if (va_bump > 0x2FE00000UL) va_bump = 0x2E000000UL;   /* bounded window */
-        void *va = (void *)va_bump; va_bump += 0x10000;
-        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int np = VSPACE_MAP_PAGING_OBJECTS;
-        if (sotutils_map_page(st->vka, SOTUTILS_PD_SLOT, dst.capPtr, va,
-                               sot_AllRights, 1, paging, &np) == 0) {
-            memcpy(buf, (uint8_t *)va + off, n); rc = 0;
-            gm_unmap_frame(dst.capPtr);
-        }
-        sot_CNode_Delete(dst.root, dst.capPtr, dst.capDepth);
-    }
-    gm_slot_free(st, dst.capPtr);
-    return rc;
+    void *p = gm_peek_ro(st, fc);              /* the frame, mapped into orch for the duration of the read */
+    if (!p) return -1;
+    memcpy(buf, (uint8_t *)p + off, n);
+    gm_unpeek(st, p);
+    return 0;
 }
 
 /* ROUND 10 · ANOMALY TEST. Write a unique marker into the orch staging buffer
@@ -2797,24 +2783,10 @@ void lucas_doom_sentinel_probe(const char *tag) {
     if (fc) {
         gm_paddr_t r = gm_paddr(fc);
         if (!r.error) pa = (uint64_t)r.paddr;
-        cspacepath_t src, dst;
-        vka_cspace_make_path(g_doom_st->vka, fc, &src);
-        if (vka_cspace_alloc_path(g_doom_st->vka, &dst) == 0) {
-            if (sot_CNode_Copy(dst.root, dst.capPtr, dst.capDepth,
-                                src.root, src.capPtr, src.capDepth, sot_AllRights) == sot_NoError) {
-                /* fresh vaddr per call (avoids PT-reuse conflict); sotutils_map_page
-                 * allocates the intermediate page tables, then explicit unmap flushes. */
-                static uintptr_t va_bump = 0x2E000000UL;
-                void *va = (void *)va_bump; va_bump += 0x10000;
-                vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS]; int np = VSPACE_MAP_PAGING_OBJECTS;
-                if (sotutils_map_page(g_doom_st->vka, SOTUTILS_PD_SLOT, dst.capPtr, va,
-                                       sot_AllRights, 1, paging, &np) == 0) {
-                    memcpy(b, va, 8); rc_b = 0;
-                    gm_unmap_frame(dst.capPtr);   /* flush this mapping */
-                }
-                sot_CNode_Delete(dst.root, dst.capPtr, dst.capDepth);
-            }
-            gm_slot_free(g_doom_st, dst.capPtr);
+        void *pv = gm_peek(g_doom_st, fc);
+        if (pv) {
+            memcpy(b, pv, 8); rc_b = 0;
+            gm_unpeek(g_doom_st, pv);
         }
     }
     int hit_a = (rc_a==0 && memcmp(a, SENT, 8)==0);
@@ -2905,7 +2877,7 @@ int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
         if (in_page > size - copied) in_page = size - copied;
         sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)page_base));
         if (!frame) return -1;
-        void *local = gm_peek(st, frame);
+        void *local = gm_peek_ro(st, frame);
         if (!local) return -1;
         memcpy(dst + copied, (const uint8_t *)local + off, in_page);
         gm_unpeek(st, local);

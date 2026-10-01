@@ -954,13 +954,11 @@ static uint32_t dave_ww_get(void *user, uint64_t *pages, uint32_t max, int reset
     if (reset) {
         for (uint32_t i = 0; i < b->ww_n; ++i) {
             uint64_t page = b->ww_dirty[i];
-            sot_cap_t fr = vspace_get_cap(b->map.client, (void *)(uintptr_t)page);
+            sot_cap_t fr = gm_frame(b->map.st, (uintptr_t)page);
             if (fr != sot_CapNull) {
                 sot_CapRights_t r = sot_CapRights_new(0, 0, 1, 0); /* solo R */
-                (void)sot_X86_Page_Map(fr, b->map.client_vroot,
-                                        (sot_word_t)page, r,
-                                        sot_X86_Default_VMAttributes |
-                                        sot_X86_ExecuteNever);
+                (void)gm_map_frame(b->map.st, fr, (uintptr_t)page, r,
+                                   sot_X86_Default_VMAttributes | sot_X86_ExecuteNever);
             }
         }
         b->ww_n = 0;
@@ -1290,10 +1288,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
            b->plan.n_wx, b->plan.n_gap_runs);
 
     b->ntdll_base = 0;
-    b->map.client      = &st->client_vspace_abs;
-    b->map.loader      = st->parent_vspace;
-    b->map.client_vroot = st->client_vspace;
-    b->map.vka         = st->vka;
+    b->map.st          = st;
     dave_mapper_sot_bind(&b->be, &b->map);
 
     int unwound = 0;
@@ -2568,12 +2563,11 @@ static int dave_box_ww_fault(dave_box_t *b, uint64_t addr, uint64_t errcode)
         return 0;
 
     /* Se vuelve escribible · deja de fallar y la instruccion se reintenta. */
-    sot_cap_t fr = vspace_get_cap(b->map.client, (void *)(uintptr_t)page);
+    sot_cap_t fr = gm_frame(b->map.st, (uintptr_t)page);
     if (fr != sot_CapNull) {
         sot_CapRights_t r = sot_CapRights_new(0, 0, 1, 1);   /* R + W */
-        (void)sot_X86_Page_Map(fr, b->map.client_vroot, (sot_word_t)page, r,
-                                sot_X86_Default_VMAttributes |
-                                sot_X86_ExecuteNever);
+        (void)gm_map_frame(b->map.st, fr, (uintptr_t)page, r,
+                           sot_X86_Default_VMAttributes | sot_X86_ExecuteNever);
     }
     /* Y se anota como sucia, sin duplicar. */
     for (uint32_t i = 0; i < b->ww_n; ++i)

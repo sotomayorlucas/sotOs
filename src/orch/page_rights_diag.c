@@ -97,7 +97,7 @@ void orch_page_rights_diag(void)
     /* Que el allocator elija · la primera version fijaba 0x30000000 y la
      * reserva fallo porque ese rango ya estaba ocupado en el vspace de orch. */
     void *res_va = NULL;
-    reservation_t res = vspace_reserve_range(vs, 4096, sot_ReadWrite, 1, &res_va);
+    gm_res_t res = vspace_reserve_range(vs, 4096, sot_ReadWrite, 1, &res_va);
     if (!res.res || !res_va) { printf("[diag-rights] reserve fallo · omitido\n"); return; }
     const sot_word_t DIAG_VA = (sot_word_t)res_va;
 

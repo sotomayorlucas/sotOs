@@ -32,7 +32,7 @@ int orch_keymap_init(const uint8_t *blob, uint32_t len)
 uintptr_t orch_keymap_map_view(lucas_state_t *st, uintptr_t base, uint32_t *size)
 {
     if (!g_km.used || !st) return 0;
-    if (gm_map_shared(st, g_km.blob.frames, g_km.blob.n, base, sot_CanRead)) {
+    if (gm_map_shared(st, g_km.blob.frames, g_km.blob.n, base, SOT_R)) {
         printf("[keymap] client view @0x%lx failed\n", base);
         return 0;
     }

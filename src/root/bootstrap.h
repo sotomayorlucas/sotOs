@@ -19,7 +19,7 @@
 #include <vspace/vspace.h>
 #include <sot/mem.h>
 
-#define SOTOS_SPAWN_MAX_PAGES 24576
+#define SOTOS_SPAWN_MAX_PAGES 32768
 #define SOTOS_SPAWN_SCRATCH_VA 0x700000010000ULL
 
 typedef struct sotos_env {

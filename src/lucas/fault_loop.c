@@ -35,7 +35,7 @@ peek_client_qword(lucas_state_t *st, uintptr_t client_vaddr,
     size_t off = (size_t)(client_vaddr - page_base);
     sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)page_base));
     if (!lucas_is_real_frame(frame)) return -1;
-    void *local = gm_peek(st, frame);
+    void *local = gm_peek_ro(st, frame);
     if (!local) return -1;
     *out = *(uint64_t *)((uint8_t *)local + off);
     gm_unpeek(st, local);

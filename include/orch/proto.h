@@ -387,8 +387,12 @@ typedef struct orch_bootstrap_info {
     uint64_t  native_slot_end;
 } orch_bootstrap_info_t;
 
-#define ORCH_NATIVE_SLOTS 32768u
+#define ORCH_NATIVE_SLOTS 163840u        /* what allocman gives up at the top of orch's 2^18-slot CNode (so it ends at 98304) */
+#define ORCH_NATIVE_MISC_SLOTS 32768u    /* the first part: libsot's own objects (blobs, shm pools, native children, ...); the untyped is its first slot */
 #define ORCH_NATIVE_PAGES 24576u
+/* The rest is the HEAVY region: slot ranges for the heavy arenas (CPython, wine, apt), handed out first-fit in 4096-slot units. */
+#define ORCH_HEAVY_SLOT_FIRST ((1u << 18) - ORCH_NATIVE_SLOTS + ORCH_NATIVE_MISC_SLOTS)
+#define ORCH_HEAVY_SLOTS 126976u
 
 /* ---------------------------------------------------------------------------
  * BOOTSTRAP DOES NOT FIT IN ONE MESSAGE, and for a long time nothing said so.

@@ -145,7 +145,6 @@ extern int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
 /* From spawn.c / bootstrap.c */
 extern vka_t    *orch_vka(void);
 extern simple_t *orch_simple(void);
-extern vspace_t *orch_parent_vspace_ptr(void);
 extern int       orch_env_init(void);
 extern sot_cap_t orch_get_anomaly_ep(void);
 

@@ -46,4 +46,20 @@ undo:
     return -1;
 }
 
+/* Give a blob back: unmap its pages from orch, delete its frames, release its address range. */
+static inline void oblob_free(oblob_t *b)
+{
+    sot_mem_t *nm = orch_native();
+
+    if (!nm || !b->frames)
+        return;
+    for (size_t i = 0; i < b->n; i++) {
+        (void)SOT_OBJ_FN(SOT_OBJ_UNMAP, b->va + i * 4096, SOT_CNODE_SELF, 0, 0);
+        sot_frame_drop(nm, b->frames[i]);
+    }
+    (void)sot_vareserve_free(&nm->va, b->va);
+    b->frames = 0;
+    b->n = 0;
+}
+
 #endif

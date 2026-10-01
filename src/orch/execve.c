@@ -94,7 +94,7 @@ static int read_client_ptr(lucas_state_t *st, uintptr_t client_vaddr,
                (unsigned long)page_base);
         return -1;
     }
-    void *local = gm_peek(st, frame);
+    void *local = gm_peek_ro(st, frame);
     if (!local) {
         printf("[execve] read_client_ptr: dup_and_map failed\n");
         return -1;
@@ -2082,7 +2082,6 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
          * OWN DATA/heap/stack (cookie != 0) are freed back to its arena. */
         if (st->client_vspace != 0 && st->vfork_parent_slot1 == 0 &&
             !sotbox_has_live_text_sharer(st->slot_index)) {
-            extern void orch_reclaim_client_vspace(vspace_t *client_abs);
             printf("[execve] pid=%d reclaiming old vspace before full reload\n",
                    st->synthetic_pid);
 
@@ -2113,12 +2112,10 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 extern void lucas_release_lazy_regions_unreferenced(lucas_state_t *st);
                 lucas_release_lazy_regions_unreferenced(st);
             }
-            orch_reclaim_client_vspace(&st->client_vspace_abs);
+            gm_space_reset(st, 1);          /* the pages are reclaimed; the VSpace object is kept for the new image */
+        } else {
+            gm_space_reset(st, 0);          /* not ours to reclaim: forget the records; a new VSpace follows */
         }
-
-        st->client_vspace = 0;
-        memset(&st->client_vspace_abs,  0, sizeof(st->client_vspace_abs));
-        memset(&st->client_vspace_data, 0, sizeof(st->client_vspace_data));
         st->brk_base          = 0;
         st->brk_top           = 0;
         /* HASTA DONDE LLEGA LA MEMORIA DEL HEAP TAMBIEN SE REINICIA.

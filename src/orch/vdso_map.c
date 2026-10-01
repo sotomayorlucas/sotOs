@@ -89,7 +89,7 @@ int lucas_map_vdso(lucas_state_t *st)
      * below) which vka_cnode_copy's the frame with sot_AllRights and maps the
      * copy RW into the orch's own vspace — wholly independent of this read-only
      * client reservation, so the fill is unaffected. */
-    reservation_t res = gm_reserve(st, (uintptr_t)((void *)vvar_va), res_size, sot_CanRead, 1 /* cacheable */);
+    gm_res_t res = gm_reserve(st, (uintptr_t)((void *)vvar_va), res_size, sot_CanRead, 1 /* cacheable */);
     if (res.res == NULL) {
         printf("[vdso] reserve_range_at(0x%lx,%zu) failed\n",
                (unsigned long)vvar_va, res_size);

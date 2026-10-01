@@ -29,8 +29,6 @@
  * returns when exit_group is called.
  */
 int lucas_run_l1(simple_t *simple,
-                 vka_t *vka,
-                 vspace_t *parent_vspace,
                  const void *elf_bytes,
                  unsigned long elf_size,
                  const char *const argv[]);

@@ -21,6 +21,7 @@
 #include <lucas/linux_abi.h>   /* struct lx_termios / lx_winsize (per-session tty state) */
 #include <sotapi/sotapi.h>
 #include <lucas/vma_table.h>
+#include <lucas/gmtypes.h>
 #include <vka/vka.h>
 #include <vka/object.h>   /* P2a · vka_object_t (owned-object capture for teardown) */
 #include <vspace/vspace.h>
@@ -471,7 +472,7 @@ typedef struct lucas_lazy_region {
     uint64_t         file_off;   /* file offset mapped at vstart */
     uint64_t         file_len;   /* bytes of real file content (rest = zero) */
     sot_CapRights_t rights;     /* rights to map backed pages with */
-    reservation_t    res;        /* the span reservation (for new_pages) */
+    gm_res_t    res;        /* the span reservation (for new_pages) */
     const void      *mount;      /* pinned vfs_mount_t* (survives fd close) */
     void            *handle;     /* pinned backend handle */
     /* QUIEN CREO LA REGION · un `fork` copia esta tabla entera, asi que el hijo
@@ -566,8 +567,6 @@ typedef struct lucas_prot_range {
 typedef struct lucas_state {
     /* Borrowed from root's environment · NOT freed by lucas. */
     simple_t   *simple;
-    vka_t      *vka;
-    vspace_t   *parent_vspace;   /* root's vspace · used for copy ops */
 
     /* Client-specific caps and address space (owned by lucas). */
     sot_cap_t   client_tcb;
@@ -575,23 +574,10 @@ typedef struct lucas_state {
     sot_cap_t   client_cnode;
     sot_cap_t   fault_ep;
     sot_cap_t   client_ipc_buffer_frame;
-    vspace_t    client_vspace_abs;
-    sotutils_alloc_data_t client_vspace_data;
 
     /* P2a · the untyped arena this sotbox allocates from; revoked wholesale at
      * reap.  NULL for sotboxes not yet arena-backed (fork children · slots>=1). */
     struct sotbox_arena *arena;
-
-    /* P2a · zero-leak teardown.  The full vka_object_t captured at the moment
-     * each owned object is vka_alloc_*'d.  vka_free_object NEEDS the .ut cookie
-     * (allocman casts it back to a utspace node and dereferences it) — a
-     * hand-built {.cptr,.size_bits,.ut=0} would NULL-deref the allocator, so we
-     * keep the originals here and free THESE at reap (sotbox_destroy).  cptr==0
-     * (memset-zeroed state) means "not allocated / already freed". */
-    vka_object_t client_tcb_obj;
-    vka_object_t client_cnode_obj;
-    vka_object_t client_vspace_obj;       /* PML4 / vspace root */
-    vka_object_t client_ipc_buffer_obj;
 
     /* ── daVE ──────────────────────────────────────────────────────────── */
     int         abi;                /* LUCAS_ABI_LINUX | _NT | _NT32 */

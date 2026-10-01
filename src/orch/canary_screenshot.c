@@ -45,7 +45,7 @@ int orch_canary_screenshot_init(const uint8_t *bgra, uint32_t len, uint32_t w, u
 uintptr_t orch_canary_screenshot_map_view(lucas_state_t *st, uintptr_t base, uint32_t *w, uint32_t *h, uint32_t *stride)
 {
     if (!g_canary_screenshot.used || !st) return 0;
-    if (gm_map_shared(st, g_canary_screenshot.blob.frames, g_canary_screenshot.blob.n, base, sot_CanRead)) {
+    if (gm_map_shared(st, g_canary_screenshot.blob.frames, g_canary_screenshot.blob.n, base, SOT_R)) {
         printf("[canary] client view @0x%lx failed\n", base);
         return 0;
     }

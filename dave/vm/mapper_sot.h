@@ -10,8 +10,9 @@
 
 #include "mapper.h"
 #include <sotapi/sotapi.h>
-#include <vspace/vspace.h>
-#include <vka/vka.h>
+#include <lucas/gmtypes.h>
+
+struct lucas_state;
 
 /* Ver el comentario en `res[]`.  512 entradas · ~12 KiB por caja, que el
  * presupuesto estatico del servidor raiz aguanta. */
@@ -25,10 +26,7 @@
 #define DAVE_SEC_MAX_VIEW    6
 
 typedef struct {
-    vspace_t *client;        /* el vspace de la caja */
-    vspace_t *loader;        /* el de orch · por donde se copia */
-    sot_CNode client_vroot; /* la raiz de paginacion · para re-mapear con NX */
-    vka_t    *vka;
+    struct lucas_state *st;  /* la caja · su memoria es su arena (lucas/gm.h) */
 
     /* Reservas vivas · hay que guardarlas para poder deshacerlas.  Se buscan
      * por direccion porque el desenrollado solo conoce (vaddr, n_pages).
@@ -46,7 +44,7 @@ typedef struct {
     struct {
         uint64_t      vaddr;
         uint64_t      n_pages;
-        reservation_t res;
+        gm_res_t res;
     } res[DAVE_SOT_MAX_RES];
     int n_res;
 
@@ -75,8 +73,7 @@ typedef struct {
         uint64_t      id;                    /* 0 = libre */
         uint64_t      vaddr;
         uint32_t      n_pages;
-        sot_cap_t     copy[DAVE_SEC_MAX_PAGES];   /* los caps COPIADOS */
-        reservation_t res;
+        gm_res_t      res;                   /* los caps copiados los lleva el espacio de la caja (gm_map_shared) */
     } view[DAVE_SEC_MAX_VIEW];
 
     uint32_t n_sec_refused;
