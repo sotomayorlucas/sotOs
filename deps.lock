@@ -1,7 +1,7 @@
 # sotOs · pinned external dependencies.
 #
 # Single source of truth for bootstrap.sh AND .github/workflows/smoke.yml.
-# Before this file existed, each cloned https://github.com/seL4/<repo> with
+# Before this file existed, each cloned a repo with
 # `git clone --depth 1` and no ref, and CI re-implemented the whole sequence
 # by hand — so two builds of the same sotOs commit made on different days could
 # incorporate different kernel, library and tool revisions, and nothing
@@ -23,14 +23,14 @@
 #   git   <dir-under-external>  <url>                              <commit-sha>
 #   sha256 <label>              <url>                              <hex-digest>
 
-# ---- seL4 stack ------------------------------------------------------------
-git musllibc    https://github.com/seL4/musllibc     b0005f86fecbd6d0257b15363a5b013446914265
+# ---- C library and TCP/IP stack (upstream, no forks) -----------------------
+# musl v1.2.5 upstream.  The tree the previous pin pointed at (a fork) differed from this tag only by files we never
+# used (its CMakeLists.txt, Findmusllibc.cmake and patches/); verified by diff 0784374d..b0005f86.
+git musllibc    https://git.musl-libc.org/git/musl   0784374d561435f7c787a555aeab8ede699ed298
 
-# lwIP upstream source · util_libs/liblwip is only the seL4 CMake glue; the
-# real stack (src/core/tcp.c, src/api sockets) lives here.  Omitting this clone
-# is what made every CI run since 2026-06-16 die at `just configure` with
-# "No SOURCES given to target: lwip".
-git lwip        https://github.com/seL4/lwip         4599f551dead9eac233b91c0b9ee5879f5d0620a
+# lwIP upstream source (STABLE-2_2_1_RELEASE-16); the stack (src/core/tcp.c, src/api sockets) lives here, its glue is src/lwip.
+# Same commit as the previous pin, now taken from the project's own repository.
+git lwip        https://git.savannah.nongnu.org/git/lwip.git 4599f551dead9eac233b91c0b9ee5879f5d0620a
 
 # ---- tarballs --------------------------------------------------------------
 # BearSSL 0.6 · already fatally verified before this file existed; recorded
