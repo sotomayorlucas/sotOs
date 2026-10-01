@@ -11,6 +11,8 @@
 #include <sotutils/mapping.h>
 #include <sotutils/helpers.h>
 #include <vka/capops.h>
+#include <sotutils/api.h>
+#include <simple/simple.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -183,6 +185,98 @@ static inline int gm_share_page_ro(lucas_state_t *parent, lucas_state_t *child, 
         return 1;
     }
     gm_unreserve(child, res);          /* the cap-copy mapping stays; the cslot is reclaimed with the child */
+    return 0;
+}
+
+/* THE ONE CAP A SOTBOX HOLDS, narrowed to the least the kernel accepts: Write + GrantReply (Write so it can send its faults, GrantReply so
+ * the handler can reply and resume it).  It is NOT Read (a holder could dequeue another sotbox's faults: the endpoint serves every box)
+ * and NOT Grant (it could transfer caps across it).  Argument order is sot_CapRights_new(grantReply, grant, read, write). */
+#ifdef SOTOS_FAULT_EP_WRITE_ONLY
+/* TEST MUTANT · Write-only: every sotbox MUST die on its first syscall; a gate green against this build is not looking at fault delivery. */
+#define LUCAS_FAULT_EP_RIGHTS sot_CapRights_new(0, 0, 0, 1)
+#else
+#define LUCAS_FAULT_EP_RIGHTS sot_CapRights_new(1, 0, 0, 1)
+#endif
+
+/* The client CNode: 4 bits = 16 slots; slot 0 is null, slot 1 holds the badged fault endpoint. */
+#define GM_CNODE_BITS     4
+#define GM_FAULT_EP_SLOT  1
+
+extern sot_cap_t orch_get_fault_ep(void);
+
+/* A new sotbox's CNode with its badged fault endpoint (badge = slot_index + 1, so the fault loop knows whose fault it is).
+ * Fills st->fault_ep (the badged copy in orch's CSpace), st->client_cnode and st->client_cnode_obj.  0, or an error. */
+static inline int gm_client_cnode_new(lucas_state_t *st, const char *tag)
+{
+    int err;
+    sot_cap_t shared_ep = orch_get_fault_ep();
+    if (!shared_ep) {
+        printf("[%s] shared fault EP not set · call orch_bootstrap_init first\n", tag);
+        return -1;
+    }
+    cspacepath_t shared_ep_path;
+    vka_cspace_make_path(st->vka, shared_ep, &shared_ep_path);
+
+    sot_cap_t badged_slot = 0;
+    err = gm_slot_alloc(st, &badged_slot);
+    if (err || !badged_slot) {
+        printf("[%s] cspace_alloc for the badged EP slot failed (%d)\n", tag, err);
+        return err ? err : -1;
+    }
+    cspacepath_t badged_path;
+    vka_cspace_make_path(st->vka, badged_slot, &badged_path);
+    err = vka_cnode_mint(&badged_path, &shared_ep_path, LUCAS_FAULT_EP_RIGHTS, (sot_word_t)(st->slot_index + 1));
+    if (err) {
+        printf("[%s] badged EP mint (badge=%lu) failed (%d)\n", tag, (unsigned long)(st->slot_index + 1), err);
+        gm_slot_free(st, badged_slot);
+        return err;
+    }
+    st->fault_ep = badged_slot;
+
+    vka_object_t cnode_obj;
+    err = vka_alloc_cnode_object(st->vka, GM_CNODE_BITS, &cnode_obj);
+    if (err) { printf("[%s] cnode alloc failed (%d)\n", tag, err); return err; }
+    st->client_cnode = cnode_obj.cptr;
+    st->client_cnode_obj = cnode_obj;           /* P2a · captured for teardown */
+
+    /* resolve orch's own CNode through simple: root task and orch child keep it at different slots */
+    sot_cap_t cnode_cap = simple_get_init_cap(st->simple, sot_CapInitThreadCNode);
+    err = sot_CNode_Copy(st->client_cnode, GM_FAULT_EP_SLOT, GM_CNODE_BITS, cnode_cap, badged_slot, sot_WordBits, LUCAS_FAULT_EP_RIGHTS);
+    if (err) { printf("[%s] badged EP copy into the client CNode failed (%d)\n", tag, err); return err; }
+    return 0;
+}
+
+/* A thread for the sotbox `st`, in ITS CNode and address space: a private IPC buffer frame mapped at ipc_vaddr, a TCB configured to
+ * deliver its faults to the badged endpoint in slot 1, at orch's own priority (so Yield rotates).  The thread is NOT started and NOT yet
+ * flagged Linux-ABI: the caller sets registers and flags first (and must refuse to resume it if the flag fails: that flag IS the
+ * containment).  0 and the two objects, or a negative stage code with nothing leaked:
+ *   -1 IPC frame alloc, -2 IPC buffer map, -3 TCB alloc, -4 TCB configure. */
+static inline int gm_thread_create(lucas_state_t *st, uintptr_t ipc_vaddr, gm_obj_t *tcb_out, gm_obj_t *ipc_out)
+{
+    gm_obj_t ipc, tcb;
+    if (gm_alloc_frame(st, &ipc)) return -1;
+    if (gm_map_raw(st, ipc.cptr, (void *)ipc_vaddr, sot_ReadWrite, 1)) {
+        gm_free_obj(st, &ipc);
+        return -2;
+    }
+    if (gm_alloc_tcb(st, &tcb)) {
+        gm_free_obj(st, &ipc);
+        return -3;
+    }
+    sot_word_t cspace_root_data = api_make_guard_skip_word(sot_WordBits - GM_CNODE_BITS);
+    int err = sot_TCB_Configure(tcb.cptr, GM_FAULT_EP_SLOT, st->client_cnode, cspace_root_data,
+                                st->client_vspace, sot_NilData, ipc_vaddr, ipc.cptr);
+    if (err) {
+        printf("[gm] TCB_Configure failed (%d)\n", err);
+        gm_free_obj(st, &ipc);
+        gm_free_obj(st, &tcb);
+        return -4;
+    }
+    err = sot_TCB_SetPriority(tcb.cptr, simple_get_init_cap(st->simple, sot_CapInitThreadTCB), sot_MaxPrio);
+    if (err)
+        printf("[gm] SetPriority failed (%d) · non-fatal, continuing\n", err);
+    *tcb_out = tcb;
+    *ipc_out = ipc;
     return 0;
 }
 

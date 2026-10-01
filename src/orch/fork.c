@@ -1013,81 +1013,27 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
      * private IPC buffer mapped into the SHARED vspace + TCB sharing the
      * parent's PML4 + cnode-root).  Mirrors lucas_client_setup but does NOT
      * create a vspace and maps the IPC buffer at a vfork-private vaddr. */
-    extern sot_cap_t orch_get_fault_ep(void);
-    sot_cap_t shared_ep = orch_get_fault_ep();
-    if (!shared_ep) { printf("[vfork] shared fault EP unset\n"); goto fail_child; }
+    if (gm_client_cnode_new(child, "vfork")) goto fail_child;
 
-    cspacepath_t shared_ep_path;
-    vka_cspace_make_path(child->vka, shared_ep, &shared_ep_path);
-    sot_cap_t badged_slot = 0;
-    if (gm_slot_alloc(child, &badged_slot) || !badged_slot) {
-        printf("[vfork] badged EP cspace_alloc failed\n"); goto fail_child;
-    }
-    cspacepath_t badged_path;
-    vka_cspace_make_path(child->vka, badged_slot, &badged_path);
-    if (vka_cnode_mint(&badged_path, &shared_ep_path, sot_AllRights,
-                       (sot_word_t)(child->slot_index + 1))) {
-        printf("[vfork] badged EP mint failed\n"); goto fail_child;
-    }
-    child->fault_ep = badged_slot;
-
-    vka_object_t cnode_obj;
-    if (vka_alloc_cnode_object(child->vka, 4 /*CLIENT_CNODE_BITS*/, &cnode_obj)) {
-        printf("[vfork] cnode alloc failed\n"); goto fail_child;
-    }
-    child->client_cnode     = cnode_obj.cptr;
-    child->client_cnode_obj = cnode_obj;
-
-    {
-        sot_cap_t cnode_cap = simple_get_init_cap(child->simple, sot_CapInitThreadCNode);
-        if (sot_CNode_Copy(child->client_cnode, 1 /*FAULT_EP_SLOT*/, 4 /*depth*/,
-                            cnode_cap, badged_slot, sot_WordBits, sot_AllRights)) {
-            printf("[vfork] badged EP copy into child cnode failed\n"); goto fail_child;
-        }
-    }
-
-    vka_object_t ipc_frame_obj;
-    if (gm_alloc_frame(child, &ipc_frame_obj)) {
-        printf("[vfork] IPC frame alloc failed\n"); goto fail_child;
-    }
-    child->client_ipc_buffer_frame = ipc_frame_obj.cptr;
-    child->client_ipc_buffer_obj   = ipc_frame_obj;
-
+    /* The child's thread: a private IPC buffer at a vfork-private vaddr INSIDE the shared vspace, a TCB sharing the parent's PML4. */
     uintptr_t ipc_vaddr = VFORK_IPC_BASE + (uintptr_t)child->slot_index * 0x1000UL;
-    if (gm_map_raw(child, child->client_ipc_buffer_frame,
-                                 (void *)ipc_vaddr, sot_ReadWrite, 1)) {
-        printf("[vfork] IPC buffer map @0x%lx failed\n", (unsigned long)ipc_vaddr);
-        goto fail_child;
-    }
-
-    vka_object_t tcb_obj;
-    if (gm_alloc_tcb(child, &tcb_obj)) {
-        printf("[vfork] TCB alloc failed\n"); goto fail_child;
-    }
-    child->client_tcb     = tcb_obj.cptr;
-    child->client_tcb_obj = tcb_obj;
-
     {
-        sot_word_t cspace_root_data = api_make_guard_skip_word(sot_WordBits - 4);
-        if (sot_TCB_Configure(child->client_tcb, 1 /*FAULT_EP_SLOT*/,
-                               child->client_cnode, cspace_root_data,
-                               child->client_vspace /*SHARED — parent's PML4*/,
-                               sot_NilData, ipc_vaddr,
-                               child->client_ipc_buffer_frame)) {
-            printf("[vfork] TCB_Configure failed\n"); goto fail_child;
+        gm_obj_t tcb_obj, ipc_frame_obj;
+        int terr = gm_thread_create(child, ipc_vaddr, &tcb_obj, &ipc_frame_obj);
+        if (terr) {
+            printf("[vfork] child thread creation failed (stage %d) · IPC buffer @0x%lx\n", terr, (unsigned long)ipc_vaddr);
+            goto fail_child;
         }
-        sot_TCB_SetPriority(child->client_tcb,
-                             simple_get_init_cap(child->simple, sot_CapInitThreadTCB),
-                             sot_MaxPrio);
-        /* FAIL CLOSED · a vfork child SHARES the parent's PML4, so a child the
-         * kernel does not route through handleUnknownSyscall is a thread that
-         * can invoke caps while sitting in the parent's address space. This used
-         * to print and continue. fail_child clears the vspace owner first, so
+        child->client_ipc_buffer_frame = ipc_frame_obj.cptr;
+        child->client_ipc_buffer_obj   = ipc_frame_obj;
+        child->client_tcb     = tcb_obj.cptr;
+        child->client_tcb_obj = tcb_obj;
+        /* FAIL CLOSED · a vfork child SHARES the parent's PML4, so a child the kernel does not route through handleUnknownSyscall is a
+         * thread that can invoke caps while sitting in the parent's address space.  fail_child clears the vspace owner first, so
          * jumping from inside this block is safe. */
         int ferr = lucas_set_linuxabi(child->client_tcb, "vfork child tcb");
         if (ferr) {
-            printf("[vfork] REFUSING to start an uncontained child in the "
-                   "parent's vspace\n");
+            printf("[vfork] REFUSING to start an uncontained child in the parent's vspace\n");
             goto fail_child;
         }
     }

@@ -692,94 +692,31 @@ int64_t lucas_thread_clone(lucas_state_t *st,
         return -(int64_t)11;  /* -EAGAIN */
     }
 
-    /* Allocate a fresh TCB. */
-    vka_object_t tcb_obj;
-    int err = gm_alloc_tcb(st, &tcb_obj);
-    if (err) {
-        printf("[clone] vka_alloc_tcb failed err=%d · -ENOMEM\n", err);
-        return -(int64_t)12;  /* -ENOMEM */
-    }
-    sot_cap_t new_tcb = tcb_obj.cptr;
-
-    /* M2-bug-1 · allocate a DEDICATED IPC buffer frame for the new TCB
-     * and map it into the shared client vspace at a distinct vaddr.
-     * Mirror lucas_client_setup: 4 KiB frame (12-bit size_bits) +
-     * sotutils_map_page_leaky.
-     *
-     * Previously this path reused the parent's IPC buffer
-     * (st->client_ipc_buffer_frame @ 0x7ffff1000000), which is unsafe as
-     * soon as either thread issues an IPC (the kernel writes message
-     * registers / extra caps into the buffer).  Documented in
-     * docs/M2-pthread-verification.md §4·A as the prime suspect for
-     * the pthread fixture's parent rax=-9 corruption. */
-    vka_object_t ipc_frame_obj;
-    err = gm_alloc_frame(st, &ipc_frame_obj);
-    if (err) {
-        printf("[clone] IPC frame alloc failed err=%d · -ENOMEM\n", err);
-        gm_free_obj(st, &tcb_obj);
-        return -(int64_t)12;
-    }
-    sot_cap_t ipc_frame_cap = ipc_frame_obj.cptr;
-
     /* Index the IPC buffer by the SLOT, never by the thread COUNT.
      *
-     * These agree only while threads are created and never retired.  Once one
-     * exits, n_threads drops and the next clone lands on the same address as a
-     * LIVE thread's buffer — two threads sharing one page of message registers
-     * and extra caps, corrupting each other mid-IPC.  The slot index was already
-     * changed to a free-slot search for exactly this reason; the buffer address
-     * was left behind on the old assumption. */
+     * These agree only while threads are created and never retired.  Once one exits, n_threads drops and the next clone lands on the
+     * same address as a LIVE thread's buffer: two threads sharing one page of message registers and extra caps, corrupting each other
+     * mid-IPC.  The slot index is a free-slot search for exactly this reason. */
     int slot_idx = -1;
     for (int i = 0; i < LUCAS_MAX_THREADS; ++i) {
         if (st->thread_list[i].tcb == 0) { slot_idx = i; break; }
     }
     if (slot_idx < 0) {
         printf("[clone] thread_list full · -EAGAIN\n");
-        gm_free_obj(st, &ipc_frame_obj);
-        gm_free_obj(st, &tcb_obj);
         return -(int64_t)11;
     }
-    uintptr_t ipc_vaddr =
-        THREAD_IPC_BASE + (uintptr_t)slot_idx * THREAD_IPC_STRIDE;
-    err = gm_map_raw(st, ipc_frame_cap, (void *)ipc_vaddr,
-                                    sot_ReadWrite, 1);
-    if (err) {
-        printf("[clone] IPC buffer map at 0x%lx failed err=%d\n",
-               (unsigned long)ipc_vaddr, err);
-        gm_free_obj(st, &ipc_frame_obj);
-        gm_free_obj(st, &tcb_obj);
-        return -(int64_t)5;  /* -EIO */
-    }
+    uintptr_t ipc_vaddr = THREAD_IPC_BASE + (uintptr_t)slot_idx * THREAD_IPC_STRIDE;
 
-    /* Configure: share parent's CSpace + VSpace, but bind a PRIVATE
-     * IPC buffer.  Mirror lucas_client_setup: skip (64 - 4) bits for a
-     * 4-bit CNode. */
-    sot_word_t cspace_root_data = api_make_guard_skip_word(sot_WordBits - 4);
-
-    err = sot_TCB_Configure(new_tcb,
-                              /* fault_ep slot in client CSpace */ 1,
-                              st->client_cnode,
-                              cspace_root_data,
-                              st->client_vspace,
-                              sot_NilData,
-                              ipc_vaddr,
-                              ipc_frame_cap);
-    if (err) {
-        printf("[clone] TCB_Configure failed err=%d\n", err);
-        /* Frame is leaky-mapped · we cannot cleanly unmap without a
-         * reservation.  Free the frame cap regardless; the orphaned PTE
-         * will be cleared at sotbox teardown. */
-        gm_free_obj(st, &ipc_frame_obj);
-        gm_free_obj(st, &tcb_obj);
-        return -(int64_t)5;  /* -EIO */
+    /* M2-bug-1 · a DEDICATED IPC buffer for the new TCB, mapped into the shared client vspace at a distinct vaddr, never the parent's
+     * (the kernel writes message registers / extra caps into the buffer, so sharing one corrupts both threads).  The thread shares the
+     * parent's CSpace and VSpace and gets a private IPC buffer. */
+    gm_obj_t tcb_obj, ipc_frame_obj;
+    int terr = gm_thread_create(st, ipc_vaddr, &tcb_obj, &ipc_frame_obj);
+    if (terr) {
+        printf("[clone] thread creation failed (stage %d) · IPC buffer @0x%lx\n", terr, (unsigned long)ipc_vaddr);
+        return (terr == -2 || terr == -4) ? -(int64_t)5 /* -EIO */ : -(int64_t)12 /* -ENOMEM */;
     }
-
-    err = sot_TCB_SetPriority(new_tcb,
-                                simple_get_init_cap(st->simple, sot_CapInitThreadTCB),
-                                sot_MaxPrio);
-    if (err) {
-        printf("[clone] SetPriority failed err=%d · non-fatal\n", err);
-    }
+    sot_cap_t new_tcb = tcb_obj.cptr;
 
     /* Read the CALLING thread's registers to clone the post-syscall PC.
      *
@@ -797,7 +734,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * clone.  Fall back to client_tcb for the single-thread / unset case. */
     sot_cap_t caller_tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     sot_UserContext p_regs;
-    err = gt_read_regs(caller_tcb, sizeof(p_regs)/sizeof(sot_word_t), &p_regs);
+    int err = gt_read_regs(caller_tcb, sizeof(p_regs)/sizeof(sot_word_t), &p_regs);
     if (err) {
         printf("[clone] ReadRegisters(parent) failed err=%d\n", err);
         gm_free_obj(st, &ipc_frame_obj);

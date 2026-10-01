@@ -14,201 +14,22 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Client CNode size: 4 bits = 16 slots.
- * Slot layout:
- *   0 = seL4 null slot (cannot be used)
- *   1 = fault endpoint copy (used by sot_TCB_Configure fault_ep)
- */
-#define CLIENT_CNODE_BITS   4
-#define CLIENT_FAULT_EP_SLOT 1
-
-/* THE ONE CAP A SOTBOX HOLDS · narrowed to the least the kernel accepts.
- *
- * It was minted and copied with sot_AllRights = Write|Read|Grant|GrantReply,
- * on an endpoint that services EVERY sotbox. Read on that EP means a holder
- * could dequeue another sotbox's fault IPC; Grant means it could transfer caps
- * across it. Neither is needed, and both are exactly the confinement the
- * capability argument rests on.
- *
- * WRITE ALONE IS NOT ENOUGH, and the obvious narrowing would have bricked every
- * sotbox. This build is non-MCS (CONFIG_KERNEL_MCS disabled), so the fault path
- * is faulthandler.c's `#else` branch, which demands:
- *
- *     capCanSend(cap) && (capCanGrant(cap) || capCanGrantReply(cap))
- *
- * and on the else falls to EXCEPTION_FAULT -> handleDoubleFault, i.e. the thread
- * dies. A sotbox runs ENTIRELY through faults -- sot_TCBFlag_linuxABI routes
- * every syscall to handleUnknownSyscall -- so a Write-only fault EP would kill
- * each box on its first syscall.
- *
- * GrantReply is what the handler needs to reply and resume the faulter; Grant is
- * what would let caps travel, and dropping it also clears the canGrant the
- * kernel forwards into the fault IPC itself (faulthandler.c passes
- * capCanGrant(handlerCap) straight through to sendIPC).
- *
- * Argument order is sot_CapRights_new(grantReply, grant, read, write). */
-#ifdef SOTOS_FAULT_EP_WRITE_ONLY
-/* TEST MUTANT · Write-only. Every sotbox MUST die on its first syscall; a gate
- * that stays green against this build is not looking at fault delivery at all.
- * Built with: cmake -DSotOsFaultEpRights=write .. */
-#define LUCAS_FAULT_EP_RIGHTS sot_CapRights_new(0, 0, 0, 1)
-#else
-#define LUCAS_FAULT_EP_RIGHTS sot_CapRights_new(1, 0, 0, 1)
-#endif
-
 int lucas_client_setup(lucas_state_t *st) {
     int err;
 
-    /* L3b-T1: use the shared fault EP (allocated by bootstrap.c).
-     * Mint a badged copy into orch's own CSpace (badge = slot_index + 1),
-     * then copy that badged cap into the client's CNode at slot 1.
-     * The kernel delivers faults to the shared EP with badge set to the
-     * sotBox's slot_index+1, enabling orch_fault_loop to dispatch by badge. */
-    sot_cap_t shared_ep = orch_get_fault_ep();
-    if (!shared_ep) {
-        printf("[lucas] shared fault EP not set · call orch_bootstrap_init first\n");
-        return -1;
-    }
+    /* The sotbox's CNode, with the badged fault endpoint in slot 1 (see gm_client_cnode_new) */
+    err = gm_client_cnode_new(st, "lucas");
+    if (err) return err;
 
-    /* Build a cspacepath_t for the shared EP in orch's CSpace. */
-    cspacepath_t shared_ep_path;
-    vka_cspace_make_path(st->vka, shared_ep, &shared_ep_path);
-
-    /* Allocate a fresh slot in orch's CSpace for the badged copy. */
-    sot_cap_t badged_slot = 0;
-    err = gm_slot_alloc(st, &badged_slot);
-    if (err || !badged_slot) {
-        printf("[lucas] vka_cspace_alloc for badged EP slot failed (%d)\n", err);
-        return err ? err : -1;
-    }
-    cspacepath_t badged_path;
-    vka_cspace_make_path(st->vka, badged_slot, &badged_path);
-
-    /* Mint: badged_path = shared_ep_path with badge = slot_index + 1. */
-    sot_word_t badge = (sot_word_t)(st->slot_index + 1);
-    err = vka_cnode_mint(&badged_path, &shared_ep_path, LUCAS_FAULT_EP_RIGHTS, badge);
-    if (err) {
-        printf("[lucas] vka_cnode_mint (badge=%lu) failed (%d)\n",
-               (unsigned long)badge, err);
-        gm_slot_free(st, badged_slot);
-        return err;
-    }
-
-    /* Store the badged EP slot in st->fault_ep (orch CSpace CPtr of the
-     * badged copy; used only for diagnostics / future cleanup). */
-    st->fault_ep = badged_slot;
-
-    /* Allocate the client's CNode.  4 bits = 16 slots; slot 0 is the seL4
-     * null slot, slot 1 will hold a copy of the badged fault endpoint. */
-    vka_object_t cnode_obj;
-    err = vka_alloc_cnode_object(st->vka, CLIENT_CNODE_BITS, &cnode_obj);
-    if (err) { printf("[lucas] cnode alloc failed (%d)\n", err); return err; }
-    st->client_cnode = cnode_obj.cptr;
-    st->client_cnode_obj = cnode_obj;   /* P2a · capture for teardown (size_bits + .ut cookie) */
-
-    /* Copy the BADGED endpoint cap into the client's CNode slot 1.
-     *
-     * sot_TCB_Configure's fault_ep param is "CPtr in the CSpace of the
-     * thread being configured".  When a fault fires, the kernel sends to
-     * this cap with badge = slot_index+1 · orch_fault_loop reads the badge
-     * to look up the correct sotbox_t.
-     *
-     * sot_CNode_Copy args:
-     *   _service   = destination CNode (client_cnode, in orch CSpace)
-     *   dest_index = slot within dest CNode = CLIENT_FAULT_EP_SLOT
-     *   dest_depth = CLIENT_CNODE_BITS (4)
-     *   src_root   = orch's CNode cap (via simple)
-     *   src_index  = badged_slot  (slot of badged copy in orch CSpace)
-     *   src_depth  = sot_WordBits (64)
-     *   rights     = LUCAS_FAULT_EP_RIGHTS (Write|GrantReply · see above)
-     *
-     * Use simple to resolve the CNode cap so this works both in root task
-     * (CNode at sot_CapInitThreadCNode=2) and in orch child
-     * (CNode at SOTUTILS_CNODE_SLOT=1). */
-    sot_cap_t cnode_cap = simple_get_init_cap(st->simple, sot_CapInitThreadCNode);
-    err = sot_CNode_Copy(
-        st->client_cnode,               /* dest CNode */
-        CLIENT_FAULT_EP_SLOT,           /* dest slot */
-        CLIENT_CNODE_BITS,              /* dest depth */
-        cnode_cap,                      /* src CNode (orch's own CNode) */
-        badged_slot,                    /* src slot (badged copy) */
-        sot_WordBits,                  /* src depth */
-        LUCAS_FAULT_EP_RIGHTS
-    );
-    if (err) {
-        printf("[lucas] badged EP copy to client CNode failed (%d)\n", err);
-        return err;
-    }
-
-    /* Allocate IPC buffer frame (4 KiB) and map it into client vspace.
-     * sotutils_map_page_leaky allocates page-table intermediates and does
-     * not track them for later free (sufficient for L1).
-     *
-     * Actual sotutils_map_page signature (confirmed in
-     * external/sot_libs/libsotutils/include/sotutils/mapping.h):
-     *   int sotutils_map_page(vka, vspace_root, frame, vaddr,
-     *                           rights, cacheable, objects, &num_objects);
-     * The leaky wrapper passes a temporary 3-element objects array. */
-    vka_object_t ipc_frame_obj;
-    err = gm_alloc_frame(st, &ipc_frame_obj);
-    if (err) { printf("[lucas] IPC frame alloc failed (%d)\n", err); return err; }
+    /* Its first thread: IPC buffer mapped at ipc_vaddr, TCB configured to fault to slot 1, at our priority. */
+    gm_obj_t ipc_frame_obj, tcb_obj;
+    uintptr_t ipc_vaddr = 0x7ffff1000000UL;
+    err = gm_thread_create(st, ipc_vaddr, &tcb_obj, &ipc_frame_obj);
+    if (err) { printf("[lucas] client thread creation failed (stage %d)\n", err); return err; }
     st->client_ipc_buffer_frame = ipc_frame_obj.cptr;
     st->client_ipc_buffer_obj = ipc_frame_obj;   /* P2a · capture for teardown (.ut cookie) */
-
-    uintptr_t ipc_vaddr = 0x7ffff1000000UL;
-    err = gm_map_raw(st, st->client_ipc_buffer_frame,
-                                    (void *)ipc_vaddr,
-                                    sot_ReadWrite, 1);
-    if (err) { printf("[lucas] map IPC buffer failed (%d)\n", err); return err; }
-
-    /* Allocate TCB. */
-    vka_object_t tcb_obj;
-    err = gm_alloc_tcb(st, &tcb_obj);
-    if (err) { printf("[lucas] TCB alloc failed (%d)\n", err); return err; }
     st->client_tcb = tcb_obj.cptr;
-    st->client_tcb_obj = tcb_obj;   /* P2a · capture for teardown (.ut cookie) */
-
-    /* cspace_root_data: the kernel uses this to set the guard on the root
-     * CNode when resolving caps in the client's CSpace.  For a single-level
-     * CSpace with CLIENT_CNODE_BITS bits, the guard must skip
-     * (sot_WordBits - CLIENT_CNODE_BITS) bits so that the total resolving
-     * depth = 64.  api_make_guard_skip_word sets guard=0 with the given size. */
-    sot_word_t cspace_root_data = api_make_guard_skip_word(
-        sot_WordBits - CLIENT_CNODE_BITS);
-
-    /* Configure TCB: bind fault EP (slot in client CSpace), CSpace, VSpace,
-     * IPC buffer.
-     *
-     * Non-MCS signature (CONFIG_KERNEL_MCS is disabled in this build,
-     * confirmed in build/libsotapi/include/interfaces/sot_client.h):
-     *   sot_TCB_Configure(tcb, fault_ep_slot, cspace_root, cspace_root_data,
-     *                       vspace_root, vspace_root_data, buffer, bufferFrame)
-     *
-     * fault_ep = CLIENT_FAULT_EP_SLOT: the kernel resolves this in the
-     *   client's CSpace (via client_cnode + cspace_root_data guard) when a
-     *   fault fires.
-     * cspace_root, vspace_root, bufferFrame are passed as caps in root
-     *   CSpace via sot_SetCap (the kernel looks them up directly from the
-     *   IPC transfer caps, not via the client CSpace). */
-    err = sot_TCB_Configure(st->client_tcb,
-                              CLIENT_FAULT_EP_SLOT,
-                              st->client_cnode,
-                              cspace_root_data,
-                              st->client_vspace,
-                              sot_NilData,
-                              ipc_vaddr,
-                              st->client_ipc_buffer_frame);
-    if (err) { printf("[lucas] TCB_Configure failed (%d)\n", err); return err; }
-
-    /* Set priority (same as ourselves so Yield rotates).
-     * The 'authority' parameter is our own TCB cap, obtainable via simple. */
-    err = sot_TCB_SetPriority(st->client_tcb,
-                                simple_get_init_cap(st->simple, sot_CapInitThreadTCB),
-                                sot_MaxPrio);
-    if (err) {
-        printf("[lucas] SetPriority failed (%d) · non-fatal, continuing\n", err);
-        /* non-fatal */
-    }
+    st->client_tcb_obj = tcb_obj;                /* P2a · capture for teardown (.ut cookie) */
 
     /* ADR-006 · mark this as a Linux-ABI thread so the kernel routes ALL its
      * syscalls to UnknownSyscall (LUCAS dispatches; avoids the seL4 syscall-selector
