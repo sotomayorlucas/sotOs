@@ -12,7 +12,7 @@ bash tools/build_bench.sh /tmp/sotk-bb.elf >/dev/null || exit 2
 out=$(mktemp)
 for i in $(seq 1 "$RUNS"); do
     taskset -c "$CPU" timeout 120 qemu-system-x86_64 -kernel /tmp/sotk-bk.elf -initrd /tmp/sotk-bb.elf "${ACCEL[@]}" -smp 1 -display none -serial stdio \
-        -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -m 256 2>&1 | grep -a -E "^[ABC] " | sed "s/^/run$i /" >> "$out"
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 -no-reboot -m 256 </dev/null 2>&1 | grep -a -E "^[ABC] " | sed "s/^/run$i /" >> "$out"
 done
 echo "governor=$(cat /sys/devices/system/cpu/cpu$CPU/cpufreq/scaling_governor 2>/dev/null) no_turbo=$(cat /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null) cpu=$CPU runs=$RUNS accel=${ACCEL[*]}"
 python3 - "$out" <<'P'
