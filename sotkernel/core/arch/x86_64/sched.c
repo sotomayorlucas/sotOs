@@ -85,6 +85,7 @@ alloc_tcb(void)
 			pool[i].cs = NULL;
 			pool[i].fault_cid = pool[i].fault_badge = 0;
 			pool[i].ipcbuf = 0;
+			pool[i].ffcid = 0;
 			pool[i].fs_base = 0;
 			pool[i].gs_base = 0;
 			pool[i].suspended = 0;

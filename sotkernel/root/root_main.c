@@ -259,7 +259,8 @@ ipc_objects(void)
 
 /* ---- fault endpoints: a guest whose syscalls and page faults are served by a handler in user space ---- */
 #define UNMAPPED	0x0000008070000000ULL
-static volatile uint64_t guest_ret, guest_ret2, guest_ret3, guest_keep, guest_recovered;
+#define FFVA		0x0000008060000000ULL
+static volatile uint64_t guest_ret, guest_ret2, guest_ret3, guest_ret4, guest_ret5, guest_keep, guest_recovered;
 
 static void
 recover(void)
@@ -281,6 +282,8 @@ guest(void)
 		__asm__ volatile("" : "+r"(keep));
 		guest_keep = keep;
 		guest_ret3 = (uint64_t)sot_syscall3(41, 1, 2, 3);
+		guest_ret4 = (uint64_t)sot_syscall3(42, 1, 2, 3);
+		guest_ret5 = (uint64_t)sot_syscall3(43, 1, 2, 3);
 	}
 	(void)*(volatile uint64_t *)UNMAPPED;			/* and a wild read the handler repairs */
 	guest_ret = 0xBAD;					/* never reached: the handler moved rip to recover() */
@@ -335,14 +338,45 @@ faults(void)
 	rg.rax = 777;
 	rg.rip += 2;						/* in this layout rip is AT the syscall instruction */
 	eq("answer it the long way (REGS_WRITE) ...", sot_obj(SOT_OBJ_REGS_WRITE, 54, (uint64_t)&rg, 0, 0), 0);
-	eq("back to the legacy layout for the rest", sot_obj(SOT_OBJ_TCB_FLAGS, 54, 8, 0, 0) & 8, 0);
 	m = (struct sot_msg){ .w = { SOT_INFO(0, 1, 0), 4242 } };	/* ... and a plain reply: its word must NOT become rax */
 	eq("...then resume with a plain reply", sot_reply(&m), 0);
+
+	/* the fault frame: the handler offers a page and the kernel writes the saved registers there */
+	{
+		volatile uint64_t *ff = (volatile uint64_t *)FFVA;
+
+		eq("arena F for the fault frame", arena(55, 4) > 0, 1);
+		eq("fault frame: a writable frame", frame(55, 1, 56), 0);
+		eq("...mapped in the handler", map(56, FFVA, SOT_R | SOT_W), 0);
+		eq("...and a read-only copy of it", sot_obj(SOT_OBJ_COPY, 56, 57, SOT_R, 0), 0);
+		eq("a read-only frame is no fault frame", sot_obj(SOT_OBJ_SET_FAULTFRAME, 57, 0, 0, 0), -SOT_EINVAL);
+		eq("an endpoint is no fault frame", sot_obj(SOT_OBJ_SET_FAULTFRAME, 51, 0, 0, 0), -SOT_EINVAL);
+		eq("a writable frame is", sot_obj(SOT_OBJ_SET_FAULTFRAME, 56, 0, 0, 0), 0);
+
+		eq("its fourth syscall reaches the handler", sot_recv(53, &m), 0);
+		eq("...through the fault frame: label flag set", (int64_t)SOT_INFO_LABEL(m.w[0]), 2 | SOT_FAULT_FRAME);
+		eq("...three words in registers, none in the IPC buffer", (int64_t)SOT_INFO_LEN(m.w[0]), 3);
+		eq("...rax = the number, in the frame", (int64_t)ff[0], 42);
+		eq("...rdx, rsi, rdi = the arguments, in the frame", (int64_t)(ff[3] * 100 + ff[4] * 10 + ff[5]), 3 * 100 + 2 * 10 + 1);
+		eq("the frame's arena dies while the guest waits", sot_obj(SOT_OBJ_KILL, 55, 0, 0, 0), 0);
+		m = (struct sot_msg){ .w = { SOT_INFO(SOT_REPLY_SYSRET, 1, 0), 6666 } };
+		eq("answer it", sot_reply(&m), 0);
+
+		eq("its fifth syscall reaches the handler", sot_recv(53, &m), 0);
+		eq("...its frame is gone: the message comes the old way, no flag", (int64_t)SOT_INFO_LABEL(m.w[0]), 2);
+		eq("...with all 19 words", (int64_t)SOT_INFO_LEN(m.w[0]), 19);
+		eq("...rax = the number", (int64_t)m.w[1], 43);
+		eq("back to the legacy layout for the rest", sot_obj(SOT_OBJ_TCB_FLAGS, 54, 8, 0, 0) & 8, 0);
+		m = (struct sot_msg){ .w = { SOT_INFO(SOT_REPLY_SYSRET, 1, 0), 7777 } };
+		eq("answer it", sot_reply(&m), 0);
+	}
 
 	eq("the guest's wild read reaches the handler", sot_recv(53, &m), 0);
 	eq("the one-reply answer arrived in rax", (int64_t)guest_ret2, 5555);
 	eq("...rip moved past the syscall and a callee-saved register survived", (int64_t)guest_keep, 0x1234ABCD);
 	eq("the long-way answer arrived untouched by a plain reply", (int64_t)guest_ret3, 777);
+	eq("the frame-delivered syscall was answered", (int64_t)guest_ret4, 6666);
+	eq("...and so was the one after its frame died", (int64_t)guest_ret5, 7777);
 	eq("...as an exception", (int64_t)(SOT_INFO_LABEL(m.w[0]) & 0xFF), SOT_FAULT_EXCEPTION);
 	eq("...a page fault", (int64_t)(SOT_INFO_LABEL(m.w[0]) >> 8), 14);
 	eq("...at the address it touched", (int64_t)m.w[3], (int64_t)UNMAPPED);

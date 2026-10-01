@@ -68,6 +68,14 @@
 #define SOT_OBJ_RETYPE2	43	/* rsi = struct sot_retype *: retype from an arena or a budget into any CNode we may write */
 #define SOT_OBJ_UT_RESET 44	/* rsi = untyped slot: destroy every object made from it (revoke on an untyped) */
 #define SOT_OBJ_ARENA_RESET 45	/* rsi = arena slot: destroy everything in the arena and give the slot a fresh, empty arena of the same size (revoke on an untyped) */
+#define SOT_OBJ_SET_FAULTFRAME 46 /* rsi = frame slot (a writable Frame capability of the CALLING thread's choosing), or ~0 to clear: the calling thread, as a
+				 * fault handler, gets the saved register frame of an UnknownSyscall fault WRITTEN INTO THAT FRAME instead of copied into its IPC buffer */
+/* A fault message delivered through the frame carries this bit in its label (above the fault kind and vector), length 3 (the first
+ * three words still travel in registers), and the 19 words of the frame (struct sot_faultframe, the same order as the IPC
+ * message words MR0..MR18) are at the start of the registered frame.  If the frame is gone (its arena was killed) or none was
+ * registered, the message arrives as before, length 19, through the IPC buffer: a handler must read both. */
+#define SOT_FAULT_FRAME (1ULL << 16)
+#define SOT_FAULTFRAME_WORDS 19
 #define SOT_MAP_REMAP 0x100	/* SOT_OBJ_MAP rights word: mapping a frame again where it already is replaces that mapping (remap) */
 #define SOT_SLOT_UNTYPED 5	/* SOT_OBJ_SLOT_TYPE results: 0 = empty */
 #define SOT_SLOT_ARENA	6

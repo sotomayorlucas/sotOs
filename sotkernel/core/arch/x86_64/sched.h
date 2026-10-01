@@ -48,6 +48,10 @@ struct tcb {
 	uint64_t	gs_base;			/* its user GS base (kept in IA32_KERNEL_GS_BASE while it runs in the kernel) */
 	uint64_t	fs_base;		/* the thread's TLS pointer: loaded into IA32_FS_BASE whenever it runs */
 	uint64_t	ipcbuf;			/* user VA of its struct sot_ipcbuf, 0 = none */
+#ifdef MUT_FF_STALE_USE
+	uint64_t	ffva;			/* mutant: the kernel address cached at registration, used without resolving the epoch */
+#endif
+	uint64_t	ffcid;			/* capability id of the frame its fault frames are written into (0 = none); resolved, with the epoch, on every use */
 	uint8_t		send_grant;		/* a blocked sender: may its message carry capabilities? */
 	uint64_t	fault_cid;		/* capability id of the fault endpoint (0 = none): faults become IPC to its handler */
 	uint64_t	fault_badge;

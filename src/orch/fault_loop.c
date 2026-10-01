@@ -36,6 +36,7 @@
 #include <sotabi/proto.h>        /* SOTABI_OP_SESSIONS · sotctl default view */
 #include <lucas/syscalls.h>
 #include <sot/types.h>
+#include <sot/mem.h>
 #include <stdio.h>
 #include <sottrace/trace.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
@@ -181,7 +182,32 @@ static void fl_reap_session_remnants(void) {
 static uint64_t g_loop_pass, g_loop_idle, g_loop_fault, g_loop_first_ms;
 static int      g_loop_reported;
 
+extern sot_mem_t *orch_native(void);
+
+/* M5 · the register frame of a guest's syscall fault goes straight into a page of ours (SOT_OBJ_SET_FAULTFRAME) instead of through the
+ * IPC buffer; sot__xfer hands it to the loop as the same message.  Best effort: without the page everything works as before. */
+#define FAULTFRAME_VA_LO 0x6e0000000000ULL
+#define FAULTFRAME_VA_HI 0x6f0000000000ULL
+static void fl_enable_faultframe(void) {
+    sot_mem_t *nm = orch_native();
+    uint64_t va, slot;
+    if (nm == NULL || sot__faultframe != NULL) return;
+    if (sot_vareserve_any(&nm->va, FAULTFRAME_VA_LO, FAULTFRAME_VA_HI, SOT_VA_PAGE, &va) != 0) return;
+    if (sot_frame_new(nm, &slot) != 0) { (void)sot_vareserve_free(&nm->va, va); return; }
+    if (sot_obj(SOT_OBJ_MAP, slot, va, SOT_R | SOT_W, SOT_CNODE_SELF) < 0 ||
+        sot_obj(SOT_OBJ_SET_FAULTFRAME, slot, 0, 0, 0) < 0) {
+        (void)sot_obj(SOT_OBJ_UNMAP, va, SOT_CNODE_SELF, 0, 0);
+        sot_frame_drop(nm, slot);
+        (void)sot_vareserve_free(&nm->va, va);
+        printf("[orch] fault frame: not available · faults come through the IPC buffer\n");
+        return;
+    }
+    sot__faultframe = (volatile uint64_t *)va;
+    printf("[orch] fault frame @%lx · syscall faults arrive in a shared page\n", (unsigned long)va);
+}
+
 void orch_fault_loop(sot_cap_t shared_ep) {
+    fl_enable_faultframe();
     printf("[orch] orch_fault_loop entering · shared_ep=%lu · alive=%d\n",
            (unsigned long)shared_ep, sotbox_alive_count());
 

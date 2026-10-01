@@ -70,6 +70,9 @@ sot_msg_get(const sot_msg_t *m, unsigned i)
 #else
 /* the calling thread's IPC buffer (registered with the kernel at thread creation) */
 extern __thread struct sot_ipcbuf *sot__ipcbuf;	/* sotrt: set at the thread's start */
+/* the frame this thread registered with SOT_OBJ_SET_FAULTFRAME (NULL = none): fault messages flagged SOT_FAULT_FRAME carry their
+ * words there instead of in the IPC buffer, and sot__xfer puts them back into the message, so callers see the same message either way */
+extern __thread volatile uint64_t *sot__faultframe;
 
 static inline struct sot_ipcbuf *
 sot__ib(void)
@@ -116,6 +119,12 @@ sot__xfer(uint64_t nr, uint64_t slot, const sot_msg_t *in, sot_msg_t *out)
 			out->w[i] = 0;
 		for (uint64_t i = out->len; i < 3; i++)
 			out->w[i] = 0;
+		if ((out->label & SOT_FAULT_FRAME) != 0 && sot__faultframe != NULL) {
+			out->label &= ~SOT_FAULT_FRAME;
+			out->len = SOT_FAULTFRAME_WORDS;
+			for (uint64_t i = 0; i < SOT_FAULTFRAME_WORDS; i++)
+				out->w[i] = sot__faultframe[i];
+		}
 	}
 	return rc;
 }

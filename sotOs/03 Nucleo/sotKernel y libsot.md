@@ -48,13 +48,13 @@ Build propio en `cmake/` (`environment.cmake`, `musl.cmake`, `cpio.cmake`). musl
 | M1 tipos · M2 IPC | hechos |
 | M3 memoria (root, orch, drivers y invitados sobre libsot) | hecho |
 | M4 root (partición de memoria y untypeds por su cuenta) | hecho |
-| M5 fallos | **hecho (con matiz):** IPC nativo y bucles de fallos con `sot_msg_t`, y la respuesta completa la syscall en **una** entrada (`SOT_REPLY_SYSRET`, ver abajo). Sin página de registros compartida: el kernel sigue copiando el marco en el mensaje de la falta |
+| M5 fallos | **hecho:** IPC nativo y bucles de fallos con `sot_msg_t`; la respuesta completa la syscall en **una** entrada (`SOT_REPLY_SYSRET`) y el marco de registros llega en una **página compartida** (`SOT_OBJ_SET_FAULTFRAME`), ver abajo |
 | M6 E/S (`sot/io.h`) | hecho |
 | M7 limpieza | hecho: borrados `vendor`, `compat`, `kernel/`, `patches/{kernel,seL4,seL4_libs}` y el cmake-tool; build desde cero |
 
 **Verificado en esta rama (`sotkernel/native-api`, publicada en `sotomayorlucas/sotOs`):** barrido de 30 gates con rc=0 sobre el árbol final; `musllibc` (musl v1.2.5) y `lwip` (savannah, mismo SHA) fijados a upstream en `deps.lock`; comentarios de `src/`, `dave/`, build y CI sin seL4 (los ADR, la evidencia y el paper lo conservan como historia).
 
-**No hecho:** página de registros compartida entre kernel y manejador; verificación en bare metal del costo por syscall.
+**No hecho:** verificación en bare metal del costo por syscall (las cifras de abajo son de un anfitrión virtualizado).
 
 ## SOT_REPLY_SYSRET (M5)
 
@@ -62,6 +62,13 @@ Un `Reply` con etiqueta `SOT_REPLY_SYSRET` (0x53) y al menos una palabra, a un h
 
 - **Pruebas (L0):** `sotkernel/root/root_main.c` con dos mutantes que deben fallar: `MUT_SYSRET_NO_ADVANCE` y `MUT_SYSRET_ANY_LABEL`; suite `qemu_test.sh` con 40 OK.
 - **Medición** (`fastpath-gate`, anfitrión virtualizado, no es bare metal): `getpid` 13 240 → 12 292 ciclos (−7 %), `sched_yield` 12 574 → 11 544 (−8 %).
+
+## Página compartida del marco de falta (M5)
+
+El manejador registra un frame escribible con `SOT_OBJ_SET_FAULTFRAME` (orch lo hace al entrar a `orch_fault_loop`, en `0x6e0000000000`). Cuando le llega una falta de syscall, el kernel escribe las 19 palabras del marco en ese frame (sin copia a espacio de usuario ni buffer IPC) y entrega un mensaje con la etiqueta marcada `SOT_FAULT_FRAME` y longitud 3; `sot__xfer` lo reconstruye como el mensaje de siempre. El kernel guarda solo el id de la capability y la resuelve con su época en cada uso (I5): si la arena del frame muere, o se borra la capability, o pierde el derecho de escritura, el mensaje llega por el buffer IPC. Registrar exige un frame con derecho de escritura.
+
+- **Pruebas (L0):** `root_main.c` (rechazo de frame de solo lectura y de un endpoint, entrega por el frame, muerte de la arena del frame con el guest en espera) con `MUT_FF_NO_WRITE_CHECK` y `MUT_FF_STALE_USE`; suite `qemu_test.sh` con 42 OK; 30 gates en rc=0.
+- **Medición** (virtualizado): `sched_yield` 11 544 → ~11 370 ciclos (−1,5 %); `getpid` dentro del ruido. La ganancia es pequeña, como se estimó.
 
 ## CBMC de `k_delete` (L1, dirigido)
 

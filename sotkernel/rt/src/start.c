@@ -13,6 +13,7 @@
 #define AT_NULL 0
 
 __thread struct sot_ipcbuf *sot__ipcbuf;
+__thread volatile uint64_t *sot__faultframe;
 
 /* static TLS for the first thread */
 static char static_tls[SOTRT_STATIC_TLS] __attribute__((aligned(MIN_ALIGN)));

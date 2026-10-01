@@ -1239,6 +1239,32 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		r = (int64_t)(pool_paddr + o->k_off);	/* physical: the kernel is identity-mapped, and this is what a DMA engine needs */
 		break;
 	}
+	case SOT_OBJ_SET_FAULTFRAME: {
+		struct kobj *o;
+
+		if (a1 == ~0ULL) {			/* clear */
+			cur->ffcid = 0;
+			r = 0;
+			break;
+		}
+		s = slot_at(cur, a1);
+		if ((c = obj_cap(s)) == NULL || (o = k_lookup(s->cid)) == NULL || o->k_type != T_FRAME)
+			break;
+#ifndef MUT_FF_NO_WRITE_CHECK
+		if ((c->kc_rights & UP_W) == 0)
+			break;				/* the kernel writes into it on the handler's behalf: it must be a frame the handler could write */
+#endif
+		if (o->k_size < SOT_FAULTFRAME_WORDS * 8)
+			break;
+		k_enter_kernel(cpu, s->obj);
+		k_touch(s->cid);			/* the kernel writes it from now on: not 'fresh' any more (Z) */
+		cur->ffcid = s->cid;
+#ifdef MUT_FF_STALE_USE
+		cur->ffva = pool_virt + o->k_off;
+#endif
+		r = 0;
+		break;
+	}
 	case SOT_OBJ_SET_IPCBUF:
 		if (user_range_ok(a1, sizeof(struct sot_ipcbuf)) && !(a1 & 7) && (a1 & 0xFFF) + sizeof(struct sot_ipcbuf) <= 4096) {
 			cur->ipcbuf = a1;

@@ -139,6 +139,20 @@ msg_deliver(struct tcb *from, const uint64_t w[4], unsigned grant, struct tcb *t
 		dst->rsi = info;
 		return;
 	}
+	if (from->faulted && from->fsys && to->ffcid != 0 && len == SOT_FAULTFRAME_WORDS) {
+		/* a handler with a fault frame: write the saved registers straight into it (no user-space copy, no IPC buffer) */
+		uint64_t *ff = obj_payload(to->ffcid, 1 /* T_FRAME */, 2);		/* resolves the epoch: a frame whose arena died is NULL */
+#ifdef MUT_FF_STALE_USE
+		ff = (uint64_t *)to->ffva;
+#endif
+
+		if (ff != NULL) {
+			for (unsigned k = 0; k < SOT_FAULTFRAME_WORDS; k++)
+				ff[k] = from->fw[k + 1];
+			dst->rsi = SOT_INFO(SOT_INFO_LABEL(info) | SOT_FAULT_FRAME, 3, 0);
+			return;
+		}
+	}
 	if (to->ipcbuf == 0 || to->as == NULL || (!from->faulted && (from->ipcbuf == 0 || from->as == NULL))) {
 		dst->rsi = info;			/* a thread without an IPC buffer speaks in registers: the kernel does not read its word 0 */
 		return;
