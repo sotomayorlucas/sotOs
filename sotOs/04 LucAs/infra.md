@@ -35,7 +35,7 @@ El resto de módulos de soporte de LucAs, agrupados por función.
 - **`truth_core.c`** — la *fuente única de verdad* que alimenta a ambos renderers (procfs atacante, sotctl operador).
 - **`unveil.c`** — restricción de paths (como `unveil(2)` de OpenBSD).
 - **`threading.c`** — futex/clone threads.
-- **`fault_loop.c`** — el loop que atrapa faults y despacha syscalls.
+- **`fault_loop.c`** — el loop que atrapa faults y despacha syscalls. Las triviales (getpid, sched_yield…) se contestan con una sola respuesta `SOT_REPLY_SYSRET`; el marco de registros llega en una página compartida. Ver [[sotKernel y libsot]].
 - **`vma_table.c`** — la tabla de VMA del proceso.
 - **`vvar_fill.c`** — rellena la página `vvar` del vDSO.
 - **`tty_session.c`** + **`backends_pty.c`** — PTY/TTY.

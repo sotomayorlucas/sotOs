@@ -46,4 +46,6 @@ estado: completo
 
 `orch_fault_loop` recibe faults de **todos** los sotBoxes por el fault EP badgeado; `badge = slot_index + 1` identifica cuál falló. `orch_fault_loop_set_owner_pid` — la sesión termina al salir su "owner pid".
 
+**Camino de una syscall de guest.** Al entrar, `orch_fault_loop` registra una página compartida (`SOT_OBJ_SET_FAULTFRAME`, en `0x6e0000000000`): el kernel escribe ahí el marco de registros de la falta y `sot__xfer` lo devuelve como el mensaje de siempre. Las syscalls triviales de un guest de un solo hilo se contestan con una única respuesta `SOT_REPLY_SYSRET` (resultado en `rax`, `rip` adelantado), sin `ReadRegisters` ni `WriteRegisters`. El resto de syscalls sigue por el camino completo. Detalle y mediciones en [[sotKernel y libsot]].
+
 Ver [[root]], [[procd]], [[04 LucAs/LucAs|LucAs]], [[09 Validacion/TLA+ e Isabelle|TLA+]].
