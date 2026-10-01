@@ -68,6 +68,8 @@ Y `libsotos` (user space, sobre las anteriores): asignador de VA, `sot_proc`, re
   `sot_reply` con el valor de retorno en un campo: **una** entrada por syscall. Toca `src/lucas/fault_loop.c` (y `dave`).
 - **Bucle de servidor con `sot_reply_recv`.** Las 308 `Reply` + 40 `Recv` de los servidores pasan a una sola llamada.
 
+**Estado de M5 (hecho, medido L0).** El marco de registros ya llega al manejador en los mensajes de la falta (el camino rápido no pasa por `ReadRegisters`), y la respuesta completa la syscall en **una** entrada: un `Reply` con etiqueta `SOT_REPLY_SYSRET` y la palabra 0 como resultado pone `rax`, adelanta `rip`, refleja `rcx`/`r11` y deja el resto (`sot_msg_reply_sysret`). Sustituye a `WriteRegisters` + `Reply` en el camino rápido de LucAs. Prueba en `sotkernel/root/root_main.c` con dos mutantes (`MUT_SYSRET_NO_ADVANCE`, `MUT_SYSRET_ANY_LABEL`). Medido en este anfitrión virtualizado con `fastpath-gate`: `getpid` 13 240 → 12 292 ciclos (−7 %), `sched_yield` 12 574 → 11 544 (−8 %); no es bare metal y no se compara con la meta de <2000. Lo que no se hizo: una página compartida con el marco (el kernel sigue copiando el marco en el mensaje de la falta).
+
 Ambas son medibles con `micro_baseline`/`fastpath-gate` (en seL4 el gate de fastpath midió ≈15 900 ciclos para un `sched_yield` de guest; en sotKernel aún no está medido; meta de diseño <2000).
 
 ## 3. Orden de migración (cada hito termina en gates verdes)

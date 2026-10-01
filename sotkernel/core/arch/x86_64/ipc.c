@@ -373,6 +373,7 @@ ipc_fault(struct trapframe *tf, struct tcb *cur, uint64_t kind, uint64_t a, uint
 	if (cur->fault_cid == 0 || (e = obj_payload(cur->fault_cid, 4 /* T_ENDPOINT */, 2)) == NULL)
 		return NULL;
 	cur->faulted = 1;
+	cur->fsys = 0;
 	if (cur->fmt) {
 		uint64_t *w = &cur->fw[1];
 
@@ -398,6 +399,7 @@ ipc_fault(struct trapframe *tf, struct tcb *cur, uint64_t kind, uint64_t a, uint
 		}
 #endif
 		if (kind == 1) {			/* sot_Fault_UnknownSyscall: the whole register frame, FaultIP at the syscall instruction */
+			cur->fsys = 1;
 			tf->rip -= 2;
 			w[0] = tf->rax; w[1] = tf->rbx; w[2] = tf->rcx; w[3] = tf->rdx; w[4] = tf->rsi; w[5] = tf->rdi; w[6] = tf->rbp;
 			w[7] = tf->r8; w[8] = tf->r9; w[9] = tf->r10; w[10] = tf->r11; w[11] = tf->r12; w[12] = tf->r13; w[13] = tf->r14;
@@ -451,7 +453,26 @@ do_reply(struct trapframe *tf, struct tcb *cur, struct tref ref)
 #else
 	if (caller->faulted) {
 #endif
+		uint64_t rw[4];
+
+		words_of(cur, tf, rw);
+#ifndef MUT_SYSRET_ANY_LABEL
+		if (caller->fsys && SOT_INFO_LABEL(rw[0]) == SOT_REPLY_SYSRET && SOT_INFO_LEN(rw[0]) >= 1) {
+#else
+		if (caller->fsys) {
+#endif
+			struct trapframe *f = caller->saved;
+
+			f->rax = rw[1];			/* the syscall's result */
+#ifndef MUT_SYSRET_NO_ADVANCE
+			f->rip += 2;			/* past the syscall instruction (ipc_fault pointed it at it) */
+#endif
+			f->rcx = f->rip;		/* what SYSRET leaves behind */
+			f->r11 = f->rflags;
+			f->err = 1;			/* come back through iretq, as REGS_WRITE does, so rcx and r11 survive */
+		}
 		caller->faulted = 0;			/* a fault reply resumes the thread as the handler left its registers */
+		caller->fsys = 0;
 	} else {
 		uint64_t w[4];
 

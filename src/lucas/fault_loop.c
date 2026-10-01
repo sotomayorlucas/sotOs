@@ -454,41 +454,14 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
                  * message, scrambling the callee-saved regs.)  Net: one kernel round-trip
                  * (the ReadRegisters) removed per trivial syscall. count=18 = rip..r15, so
                  * fs_base/gs_base are left untouched (TLS owned by arch_prctl). */
-                sot_UserContext fpr;
-                fpr.rip = fp_nrip;           fpr.rsp = mr_sp;       fpr.rflags = mr_flags;
-                fpr.rax = (sot_word_t)fp_ret; fpr.rbx = mr_rbx;      fpr.rcx = fp_nrip;
-                fpr.rdx = mr_rdx;            fpr.rsi = mr_rsi;      fpr.rdi = mr_rdi;
-                fpr.rbp = mr_rbp;            fpr.r8  = mr_r8;       fpr.r9  = mr_r9;
-                fpr.r10 = mr_r10;            fpr.r11 = mr_flags;    fpr.r12 = mr_r12;
-                fpr.r13 = mr_r13;            fpr.r14 = mr_r14;      fpr.r15 = mr_r15;
+                /* One kernel entry: the reply itself carries the result.  The kernel puts it in rax, steps rip past the
+                 * syscall (fp_nrip) and leaves the other registers, including the rcx/r11 mirror, as SYSRET would. */
 #ifdef T5_ELIDE_WRITEREGS
-                /* ── T5 MEASUREMENT TOGGLE · DEFAULT OFF ────────────────────────────────────
-                 * Skip the full sot_TCB_WriteRegisters(count=18).  Instead write only
-                 * FaultIP with WriteRegisters(count=1).  This is the minimum needed because:
-                 *   (a) count=1 writes frameRegisters[0]=FaultIP → advances the guest's RIP
-                 *       past the syscall instruction (fp_nrip).
-                 *   (b) invokeTCB_WriteRegisters always calls Mode_postModifyRegisters which
-                 *       sets registers[Error]=0 for non-current threads.  Error=0 forces the
-                 *       kernel to use the IRETQ return path (which correctly restores RSP
-                 *       from registers[RSP] via the IRQ stack) instead of SYSRETQ (which
-                 *       explicitly zeroes RSP before the sysretq instruction).
-                 *   (c) registers[RSP] already holds the correct user RSP from
-                 *       handleUnknownSyscall (ADR-005 / x64KS_user_rsp_save) — no need to
-                 *       re-set it.
-                 * RAX stays as the raw syscall number (garbage return value for getpid) but
-                 * the bench discards sys1()'s return, so only the cycle delta counts.
-                 * Delta (baseline(18) − this(1)) ≈ cost of the 17 extra WriteRegisters
-                 * fields; the kernel IPC round-trip remains in both variants.
-                 * trace_emit_exit omitted; trace correctness is irrelevant under elision. */
-                int fperr1 = gt_write_regs(st->client_tcb, 1, &fpr);
-                if (fperr1) printf("[lucas] T5-elide-wr: WriteRegisters(1) failed (%d)\n", fperr1);
                 sot_msg_reply_label(0);
 #else
-                int fperr = gt_write_regs(st->client_tcb, 18, &fpr);
-                if (fperr) printf("[lucas] fast-path WriteRegisters failed (err=%d)\n", fperr);
                 trace_emit_exit(st->slot_index, (uint32_t)st->synthetic_pid,
                                 sysno, fp_ret, (uint64_t)fp_nrip);
-                sot_msg_reply_label(0);
+                sot_msg_reply_sysret((uint64_t)fp_ret);
 #endif
                 if (st->exited) return 1;
                 return 0;

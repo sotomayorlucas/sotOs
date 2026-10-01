@@ -259,7 +259,7 @@ ipc_objects(void)
 
 /* ---- fault endpoints: a guest whose syscalls and page faults are served by a handler in user space ---- */
 #define UNMAPPED	0x0000008070000000ULL
-static volatile uint64_t guest_ret, guest_recovered;
+static volatile uint64_t guest_ret, guest_ret2, guest_ret3, guest_keep, guest_recovered;
 
 static void
 recover(void)
@@ -274,6 +274,14 @@ static void
 guest(void)
 {
 	guest_ret = (uint64_t)sot_syscall3(39, 7, 8, 9);	/* a Linux getpid: the handler decides what it returns */
+	{
+		register uint64_t keep asm("r12") = 0x1234ABCD;	/* callee-saved: must survive a SOT_REPLY_SYSRET answer */
+
+		guest_ret2 = (uint64_t)sot_syscall3(40, 1, 2, 3);
+		__asm__ volatile("" : "+r"(keep));
+		guest_keep = keep;
+		guest_ret3 = (uint64_t)sot_syscall3(41, 1, 2, 3);
+	}
 	(void)*(volatile uint64_t *)UNMAPPED;			/* and a wild read the handler repairs */
 	guest_ret = 0xBAD;					/* never reached: the handler moved rip to recover() */
 	for (;;)
@@ -312,9 +320,29 @@ faults(void)
 	(void)sot_obj(SOT_OBJ_REGS_READ, 54, (uint64_t)&rg, 0, 0);
 	rg.rax = 1234;
 	eq("write the answer", sot_obj(SOT_OBJ_REGS_WRITE, 54, (uint64_t)&rg, 0, 0), 0);
+	eq("the thread now faults in the fault-frame layout (what LucAs uses)", sot_obj(SOT_OBJ_TCB_FLAGS, 54, 0, 10, 0) & 8, 8);
 	eq("resume it", sot_reply(&m), 0);
 
+	eq("its second syscall reaches the handler", sot_recv(53, &m), 0);
+	eq("...as a syscall fault in that layout", (int64_t)SOT_INFO_LABEL(m.w[0]), 2);
+	eq("...number 40 in rax", (int64_t)m.w[1], 40);
+	m = (struct sot_msg){ .w = { SOT_INFO(SOT_REPLY_SYSRET, 1, 0), 5555 } };
+	eq("answer and resume in one reply (SOT_REPLY_SYSRET)", sot_reply(&m), 0);
+
+	eq("its third syscall reaches the handler", sot_recv(53, &m), 0);
+	eq("...number 41 in rax", (int64_t)m.w[1], 41);
+	(void)sot_obj(SOT_OBJ_REGS_READ, 54, (uint64_t)&rg, 0, 0);
+	rg.rax = 777;
+	rg.rip += 2;						/* in this layout rip is AT the syscall instruction */
+	eq("answer it the long way (REGS_WRITE) ...", sot_obj(SOT_OBJ_REGS_WRITE, 54, (uint64_t)&rg, 0, 0), 0);
+	eq("back to the legacy layout for the rest", sot_obj(SOT_OBJ_TCB_FLAGS, 54, 8, 0, 0) & 8, 0);
+	m = (struct sot_msg){ .w = { SOT_INFO(0, 1, 0), 4242 } };	/* ... and a plain reply: its word must NOT become rax */
+	eq("...then resume with a plain reply", sot_reply(&m), 0);
+
 	eq("the guest's wild read reaches the handler", sot_recv(53, &m), 0);
+	eq("the one-reply answer arrived in rax", (int64_t)guest_ret2, 5555);
+	eq("...rip moved past the syscall and a callee-saved register survived", (int64_t)guest_keep, 0x1234ABCD);
+	eq("the long-way answer arrived untouched by a plain reply", (int64_t)guest_ret3, 777);
 	eq("...as an exception", (int64_t)(SOT_INFO_LABEL(m.w[0]) & 0xFF), SOT_FAULT_EXCEPTION);
 	eq("...a page fault", (int64_t)(SOT_INFO_LABEL(m.w[0]) >> 8), 14);
 	eq("...at the address it touched", (int64_t)m.w[3], (int64_t)UNMAPPED);

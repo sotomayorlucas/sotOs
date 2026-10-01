@@ -193,6 +193,18 @@ sot_msg_reply_label(uint64_t label)
 	sot_msg_reply(&m);
 }
 
+/* complete the syscall a thread is waiting on (a fault in the fault-frame layout) with result `ret`, in one entry: the kernel puts
+ * `ret` in rax, steps rip past the syscall instruction and leaves every other register as it was (SOT_REPLY_SYSRET) */
+static inline void
+sot_msg_reply_sysret(uint64_t ret)
+{
+	sot_msg_t m;
+
+	sot_msg_init(&m, SOT_REPLY_SYSRET);
+	sot_msg_put(&m, ret);
+	sot_msg_reply(&m);
+}
+
 /* answer the last caller and block for the next message in one step: the server loop */
 static inline void
 sot_msg_reply_recv(sot_cap_t ep, const sot_msg_t *reply, sot_msg_t *next)

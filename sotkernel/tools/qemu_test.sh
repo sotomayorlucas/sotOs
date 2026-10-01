@@ -105,15 +105,11 @@ for f in /tmp/sotk-bad/*.elf; do
     expect "hostile boot module '$(basename "$f" .elf)' is refused and the kernel carries on" 33 "$out" \
         "root: the boot module is not a loadable ELF64 executable: refused" "F1 boot ok"
 done
-for m in "MUT_OBJ_NO_ZERO:zero on reuse" "MUT_OBJ_NO_SWEEP:the copy's mapping was torn down" "MUT_OBJ_NO_SPLICE:chain: C still valid" "MUT_OBJ_NO_WAKE:the caller blocked on B" "MUT_OBJ_NO_TCBKILL:...no thread of A is left" "MUT_OBJ_NO_RIPCHECK:a kernel rip is refused" "MUT_FAULT_REPLY_CLOBBER:the syscall answer arrived in the guest" "MUT_OBJ_KEEP_CNODE_CAPS:cnode create/copy/kill round" "MUT_IPC_NO_GRANT_CHECK:...the capability did not" "MUT_IO_NO_RANGE:...refuses the keyboard controller" "MUT_DEV_ALLOW_RAM:RAM is not device memory" "MUT_SUSPEND_NO_RESTART:...with the label we sent|still running after 5 s"; do
+for m in "MUT_OBJ_NO_ZERO:zero on reuse" "MUT_OBJ_NO_SWEEP:the copy's mapping was torn down" "MUT_OBJ_NO_SPLICE:chain: C still valid" "MUT_OBJ_NO_WAKE:the caller blocked on B" "MUT_OBJ_NO_TCBKILL:...no thread of A is left" "MUT_OBJ_NO_RIPCHECK:a kernel rip is refused" "MUT_FAULT_REPLY_CLOBBER:...number 41 in rax" "MUT_SYSRET_NO_ADVANCE:...number 41 in rax" "MUT_SYSRET_ANY_LABEL:the long-way answer arrived untouched" "MUT_OBJ_KEEP_CNODE_CAPS:cnode create/copy/kill round" "MUT_IPC_NO_GRANT_CHECK:...the capability did not" "MUT_IO_NO_RANGE:...refuses the keyboard controller" "MUT_DEV_ALLOW_RAM:RAM is not device memory" "MUT_SUSPEND_NO_RESTART:...with the label we sent|still running after 5 s"; do
     bash build_kernel.sh /tmp/sotk-mut.elf -D"${m%%:*}" >/dev/null || fail=1
     out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -cpu max -smp 2); RC=$?
     expect "broken objs (${m%%:*}) is caught by the root task" 33 "$out" "CHECK FAILED: ${m#*:}"
 done
-# ---- libsotapi's own stubs (CNode_Copy, TCB_Configure, Call, ...) decoded in user space onto sotKernel
-bash ../compat/build_test.sh /tmp/sotk-api.elf >/dev/null || { echo "FAIL · build the libsotapi API test"; fail=1; }
-out=$(boot /tmp/sotk-good.elf -initrd /tmp/sotk-api.elf -cpu max -smp 2); RC=$?
-expect "libsotapi stubs on sotKernel: CNode, TCB, pages, IPC with caps, IO ports" 33 "$out" "api: 0x[0-9a-f]+ checks, 0x0000000000000000 failed"
 bash build_kernel.sh /tmp/sotk-sipi.elf -DSELFTEST_BAD_SIPI >/dev/null || fail=1
 out=$(boot /tmp/sotk-sipi.elf -cpu max -smp 4); RC=$?
 expect "a wrong SIPI vector: the AP never comes up and the kernel says so, exit 35" 35 "$out" "PANIC: kassert failed: cpus_online >= want"

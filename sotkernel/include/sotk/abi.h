@@ -82,6 +82,10 @@
 #define SOT_START_INTERCEPT (1ULL << 16)
 #define SOT_FAULT_SYSCALL 1
 #define SOT_FAULT_EXCEPTION 2
+/* A Reply to a thread waiting on an UnknownSyscall fault with this label and at least one word completes the syscall in the same
+ * entry: rax = word 0, rip moves past the syscall instruction, rcx/r11 mirror rip/rflags as SYSRET would, every other register is
+ * left as the thread had it.  Any other label resumes it as the handler left its registers (REGS_WRITE). */
+#define SOT_REPLY_SYSRET 0x53
 
 #define SOT_CNODE_SELF (~0ULL)	/* in a CNode operand: the caller's own capability space */
 struct sot_cnode_op {
