@@ -14,7 +14,7 @@
 
 #define NSMALL 3				/* the root's own allocator spends these; a used untyped cannot be copied, so orch never gets them */
 #define NRAM (NSMALL + 12)			/* ...and twelve large ones: root spends a few of them too; orch takes eight as arenas and keeps the rest */
-#define NATIVE_PAGES 49152			/* transitional: a share of the pool (192 MiB) and of the CNode kept for libsot (sot/mem.h) while sotOs still */
+#define NATIVE_PAGES 57344			/* transitional: a share of the pool (224 MiB) and of the CNode kept for libsot (sot/mem.h) while sotOs still */
 #define NATIVE_SLOTS 32768			/* runs on allocman; root finds them as [bi->empty.end, CNode size - 1): the first holds the untyped */
 #define NSLOTS_FIRST_FREE (16 + NRAM + 1)	/* 0..15 initial caps, 16.. the RAM untypeds, then the device-memory right */
 

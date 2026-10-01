@@ -190,6 +190,30 @@ int sotos_proc_configure(sotos_env_t *env, sotutils_process_t *out, const char *
     return 0;
 }
 
+/* Split `pages` pages off root's libsot untyped and put the new untyped into the child's CNode at slot `dst_idx`. 0 or -1. */
+int sotos_give_native_untyped(sotos_env_t *env, sotutils_process_t *proc, uint64_t dst_idx, uint64_t pages)
+{
+    sot_proc_t *np = np_of(proc);
+    uint64_t tmp;
+    struct sot_cnode_op op;
+
+    if (!np || sot_slots_alloc(&env->native.slots, &tmp) != 0)
+        return -1;
+    if (sot_obj(SOT_OBJ_UT_SPLIT, env->native.ut, pages, tmp, 0) < 0) {
+        (void)sot_slots_free(&env->native.slots, tmp);
+        return -1;
+    }
+    op.dst_cnode = np->cnode;
+    op.dst_idx = dst_idx;
+    op.src_cnode = SOT_CNODE_SELF;
+    op.src_idx = tmp;
+    op.rights = SOT_R | SOT_W | SOT_X | SOT_GRANT;
+    op.badge = SOT_KEEP_BADGE;
+    if (sot_obj(SOT_OBJ_CNODE_COPY, (uint64_t)&op, 0, 0, 0) < 0)
+        return -1;
+    return 0;
+}
+
 int sotos_proc_launch(sotos_env_t *env, sotutils_process_t *proc, int argc, char **argv, int resume)
 {
     sot_proc_t *np = np_of(proc);

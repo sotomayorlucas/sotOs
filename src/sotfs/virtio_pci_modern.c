@@ -2,14 +2,12 @@
 #include <string.h>
 #ifndef VIRTIO_MODERN_HOST_TEST
 #include <sotapi/sotapi.h>
-#include <vka/vka.h>
-#include <vka/object.h>
-#include <sotutils/mapping.h>
-#include <sotutils/process.h>
+#include <sot/mem.h>
 #include <stdio.h>
 extern uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t off);
 extern sot_cap_t orch_io_cap_for_port(uint16_t port);
-extern vka_t    *orch_vka(void);
+extern sot_mem_t *orch_native(void);
+extern uint64_t   orch_native_devmem(void);
 #endif
 
 /* Resolve a (possibly 64-bit) memory BAR's base paddr from config space. */
@@ -67,29 +65,27 @@ static uint32_t cfg_rd(void *ctx, uint8_t off) {
 /* Map [pa, pa+len) (page-granular) uncached into orch; return vaddr of the
  * first byte (accounting for sub-page offset), or NULL. */
 static volatile uint8_t *map_mmio(uintptr_t pa, uint32_t len) {
-    vka_t *vka = orch_vka();
+    sot_mem_t *nm = orch_native();
+    uint64_t devmem = orch_native_devmem();
     uintptr_t pa_base = pa & ~0xFFFUL;
     uint32_t  span = (uint32_t)((pa - pa_base) + len);
     uint32_t  pages = (span + 0xFFF) / 0x1000;
     uintptr_t va_base = g_vmm_next;
+    if (!nm || !devmem) {
+        printf("[virtio-modern] map: no libsot share / DevMem capability\n");
+        return NULL;
+    }
     for (uint32_t i = 0; i < pages; ++i) {
-        vka_object_t frame;
-        int err = vka_alloc_frame_at(vka, sot_PageBits,
-                                     pa_base + (uintptr_t)i * 0x1000, &frame);
-        if (err) {
-            printf("[virtio-modern] map: alloc_frame_at(0x%lx) err=%d\n",
-                   (unsigned long)(pa_base + (uintptr_t)i * 0x1000), err);
+        uint64_t frame;
+        if (sot_devframe_new(nm, devmem, pa_base + (uintptr_t)i * 0x1000, &frame) != 0) {
+            printf("[virtio-modern] map: devframe(0x%lx) failed\n",
+                   (unsigned long)(pa_base + (uintptr_t)i * 0x1000));
             return NULL;
         }
-        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
-        int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        err = sotutils_map_page(vka, SOTUTILS_PD_SLOT, frame.cptr,
-                                 (void *)(va_base + (uintptr_t)i * 0x1000),
-                                 sot_AllRights,
-                                 0 /* uncached for MMIO */,
-                                 paging, &npaging);
-        if (err) {
-            printf("[virtio-modern] map: map_page err=%d\n", err);
+        /* the kernel does not distinguish cached from uncached mappings (the compat dropped the attribute too) */
+        if (SOT_OBJ_FN(SOT_OBJ_MAP, frame, va_base + (uintptr_t)i * 0x1000, SOT_R | SOT_W, SOT_CNODE_SELF) < 0) {
+            printf("[virtio-modern] map: MAP failed\n");
+            sot_frame_drop(nm, frame);
             return NULL;
         }
         g_vmm_next += 0x1000;
@@ -170,18 +166,18 @@ void virtio_modern_driver_ok(virtio_dev_t *dev) {
 /* Alloc one zeroed 4K frame (cached, for DMA), map it into orch, return
  * vaddr + paddr via pa_out.  Returns NULL on failure. */
 static void *alloc_page(uintptr_t *pa_out) {
-    vka_t *vka = orch_vka();
-    vka_object_t f;
-    if (vka_alloc_frame(vka, sot_PageBits, &f)) return NULL;
+    sot_mem_t *nm = orch_native();
+    uint64_t f;
+    if (!nm || sot_frame_new(nm, &f)) return NULL;
     void *va = (void *)g_vmm_next;
-    vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
-    int npaging = VSPACE_MAP_PAGING_OBJECTS;
-    if (sotutils_map_page(vka, SOTUTILS_PD_SLOT, f.cptr, va,
-                           sot_AllRights, 1 /* cached */,
-                           paging, &npaging))
+    if (SOT_OBJ_FN(SOT_OBJ_MAP, f, (uint64_t)g_vmm_next, SOT_R | SOT_W, SOT_CNODE_SELF) < 0) {
+        sot_frame_drop(nm, f);
         return NULL;
+    }
+    int64_t pa = SOT_OBJ_FN(SOT_OBJ_FRAME_ADDR, f, 0, 0, 0);
+    if (pa < 0) return NULL;
     g_vmm_next += 0x1000;
-    *pa_out = (uintptr_t)sot_X86_Page_GetAddress(f.cptr).paddr;
+    *pa_out = (uintptr_t)pa;
     memset(va, 0, 0x1000);
     return va;
 }

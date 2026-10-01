@@ -65,6 +65,7 @@
 #include <allocman/utspace/utspace.h>    /* ALLOCMAN_UT_KERNEL */
 #include <allocman/utspace/split.h>      /* struct utspace_split_node */
 #include <vka/object.h>
+#include <sot/mem.h>
 #include <vka/capops.h>
 
 /* A1-Robust: 512 KiB static pool is the floor for orch's allocman.
@@ -79,6 +80,8 @@
 #define ORCH_ALLOCMAN_POOL_BYTES   (16u << 20)  /* 16 MiB */
 
 static char allocman_pool[ORCH_ALLOCMAN_POOL_BYTES] __attribute__((aligned(4096)));
+
+static void orch_native_init(const orch_bootstrap_info_t *bs);
 
 /* Singletons accessed via orch_vka() / orch_allocman(). */
 static allocman_t *g_allocman = NULL;
@@ -367,7 +370,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         printf("[orch] WARNING P2a: NO arena untypeds found ≥ szbits %d · teardown disabled (leak)\n",
                SOTBOX_ARENA_MIN_BITS);
 
-    sot_cap_t free_end   = (sot_cap_t)1u << 18;   /* T3 created an 18-bit cnode · apt pkgCache cslots */
+    sot_cap_t free_end   = ((sot_cap_t)1u << 18) - ORCH_NATIVE_SLOTS;   /* 18-bit cnode · the top ORCH_NATIVE_SLOTS are libsot's (see proto.h) */
 
     g_allocman = bootstrap_use_current_1level(
         SOTUTILS_CNODE_SLOT,    /* root_cnode cap is at slot 1 in our cspace */
@@ -381,6 +384,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         printf("[orch] bootstrap_use_current_1level returned NULL\n");
         return -1;
     }
+    orch_native_init(bs);
 
     /* A1-Robust · pre-reserve mspace watermark chunks BEFORE adding untypeds.
      * These chunks are drawn from the static pool now, while no re-entrancy
@@ -1181,4 +1185,41 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
 }
 
 vka_t       *orch_vka(void)       { return &g_vka; }
+
+/* libsot's share of this process (sot/mem.h): slots and an untyped root delegated at the top of the CNode, next to allocman. */
+static sot_mem_t g_native;
+static uint64_t  g_native_freelist[256];
+static sot_va_range_t g_native_va[64];
+static int g_native_ready;
+static uint64_t g_native_devmem;   /* the DevMem capability (device memory by physical address), 0 = none */
+
+sot_mem_t *orch_native(void) { return g_native_ready ? &g_native : NULL; }
+uint64_t orch_native_devmem(void) { return g_native_devmem; }
+
+static void orch_native_init(const orch_bootstrap_info_t *bs)
+{
+    if (!bs->native_ut_slot || bs->native_slot_end <= bs->native_slot_first) {
+        printf("[orch] libsot share: not delegated · allocman only\n");
+        return;
+    }
+    sot_slots_init(&g_native.slots, bs->native_slot_first, bs->native_slot_end, g_native_freelist, 256);
+    sot_vareserve_init(&g_native.va, g_native_va, 64);
+    g_native.ut = bs->native_ut_slot;
+    g_native_ready = 1;
+    for (uint32_t i = 0; i < bs->untyped_count && i < ORCH_MAX_DELEGATED_UNTYPEDS; ++i)
+        if (bs->ut_is_device[i])
+            g_native_devmem = bs->cnode_slot_first + i;      /* delegated untypeds sit at consecutive slots from cnode_slot_first */
+    /* a page from libsot's share, written, read back, returned */
+    uint64_t slot[1];
+    volatile uint64_t *p = (volatile uint64_t *)0x6f0000000000ULL;
+    int ok = 0;
+    if (sot_map_new(&g_native, 0x6f0000000000ULL, 1, SOT_R | SOT_W, slot) == 0) {
+        p[0] = 0x0c0ffee0;
+        ok = p[0] == 0x0c0ffee0 && p[1] == 0;
+        sot_unmap_free(&g_native, 0x6f0000000000ULL, 1, slot);
+    }
+    printf("[orch] libsot share: %lu slots [%lu..%lu), untyped in slot %lu · selftest %s\n",
+           (unsigned long)(bs->native_slot_end - bs->native_slot_first), (unsigned long)bs->native_slot_first,
+           (unsigned long)bs->native_slot_end, (unsigned long)bs->native_ut_slot, ok ? "OK" : "FAILED");
+}
 allocman_t  *orch_allocman(void)  { return g_allocman; }

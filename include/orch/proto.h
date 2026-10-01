@@ -377,7 +377,18 @@ typedef struct orch_bootstrap_info {
      * last, like every field before it. Note this field only fits because §5m
      * fixed the truncation: it is word 123, three past what one message carries. */
     uint64_t  wayland_ctl_ep_slot;
+    /* libsot's share of orch's resources (M3), appended last like every field before it.  Orch's CNode is 2^18 slots; the TOP
+     * ORCH_NATIVE_SLOTS of them belong to libsot, not to allocman (orch/bootstrap.c ends allocman's range below them, so there is no
+     * free_start dance for these).  native_ut_slot (the first of that range) holds an untyped of ORCH_NATIVE_PAGES pages that root
+     * split off its own share; native_slot_first..native_slot_end is the range libsot may hand out (first = ut slot + 1).
+     * 0 = not delegated: orch runs on allocman alone. */
+    uint64_t  native_ut_slot;
+    uint64_t  native_slot_first;
+    uint64_t  native_slot_end;
 } orch_bootstrap_info_t;
+
+#define ORCH_NATIVE_SLOTS 32768u
+#define ORCH_NATIVE_PAGES 8192u
 
 /* ---------------------------------------------------------------------------
  * BOOTSTRAP DOES NOT FIT IN ONE MESSAGE, and for a long time nothing said so.

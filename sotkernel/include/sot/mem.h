@@ -100,4 +100,21 @@ sot_unmap_free(sot_mem_t *m, uint64_t va, uint64_t pages, const uint64_t *slots)
 	sot_unmap_free_in(m, SOT_CNODE_SELF, va, pages, slots);
 }
 
+/* One page of DEVICE memory at physical address `paddr` (page aligned, not RAM), through the DevMem capability `devmem`.
+ * 0 and *slot, or -1 (nothing leaked). Map it with SOT_OBJ_MAP like any frame. */
+static inline int
+sot_devframe_new(sot_mem_t *m, uint64_t devmem, uint64_t paddr, uint64_t *slot)
+{
+	uint64_t s;
+
+	if (sot_slots_alloc(&m->slots, &s) != 0)
+		return -1;
+	if (SOT_OBJ_FN(SOT_OBJ_DEVFRAME, devmem, paddr, 1, s) < 0) {
+		(void)sot_slots_free(&m->slots, s);
+		return -1;
+	}
+	*slot = s;
+	return 0;
+}
+
 #endif

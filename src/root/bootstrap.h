@@ -35,6 +35,8 @@ typedef struct sotos_env {
 /* libsot process spawning (replaces process_config_* + sotutils_configure_process_custom / sotutils_spawn_process_v).  `out` is a bridge
  * for the sotutils_* mint/copy helpers; cs_bits is the child's CNode size (12 = the old default). */
 int sotos_proc_configure(sotos_env_t *env, sotutils_process_t *out, const char *elf_name, unsigned cs_bits);
+/* Split `pages` off root's libsot untyped into the child's CNode at slot dst_idx (orch's libsot share, orch/proto.h). */
+int sotos_give_native_untyped(sotos_env_t *env, sotutils_process_t *proc, uint64_t dst_idx, uint64_t pages);
 int sotos_proc_launch(sotos_env_t *env, sotutils_process_t *proc, int argc, char **argv, int resume);
 
 /* Initialize the root task environment from bootinfo. */

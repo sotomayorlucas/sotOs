@@ -64,13 +64,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <stddef.h>
-#include <sotutils/mapping.h>      /* sotutils_map_page */
-#include <sotutils/process.h>      /* SOTUTILS_PD_SLOT */
-#include <vka/vka.h>
-#include <vka/object.h>
+#include <sot/mem.h>              /* libsot: frames and mappings (M3) */
 
 extern sot_cap_t orch_io_cap_for_port(uint16_t port);
-extern vka_t    *orch_vka(void);
+extern sot_mem_t *orch_native(void);
 
 /* Wall-clock reference for the request-completion timeout (see the poll loops).
  * An iteration-count timeout is host-speed-dependent; rdtsc gives a real-time
@@ -177,8 +174,8 @@ uint32_t virtio_blk_bar0(void) { return g_virtio_blk.bar0; }
  *     (the used ring starts at paddr+0x2000 because legacy QUEUE_ALIGN=4096,
  *      and align(4096+518, 4096) = 0x2000)
  *
- * KEY: All frame vka_alloc_frame calls are done FIRST (in one batch),
- * THEN sotutils_map_page is called.  This prevents PT-object allocations
+ * KEY: All sot_frame_new calls are done FIRST (in one batch),
+ * THEN the frames are mapped.  This prevents PT-object allocations
  * from interleaving with frame allocations, maximising the chance that
  * utspace_split produces contiguous paddrs.
  * =========================================================================*/
@@ -193,7 +190,7 @@ uint32_t virtio_blk_bar0(void) { return g_virtio_blk.bar0; }
 #define QUEUE_FRAMES      3   /* pages 0..2 */
 #define REQ_FRAME_IDX     3   /* page  3    */
 
-static vka_object_t  g_dma_objs[DMA_TOTAL_FRAMES];
+static uint64_t      g_dma_slots[DMA_TOTAL_FRAMES];     /* libsot frame slots */
 static uintptr_t     g_dma_paddrs[DMA_TOTAL_FRAMES];
 static void         *g_dma_vaddrs[DMA_TOTAL_FRAMES];   /* set after mapping */
 
@@ -307,20 +304,23 @@ int virtio_blk_init_queue(void)
     /* Phase A: Allocate all DMA frames in one batch before ANY mapping.
      * This avoids PT-object allocations interleaving with frame allocations,
      * keeping the paddrs contiguous (utspace_split carves from the same UT). */
-    vka_t *vka = orch_vka();
+    sot_mem_t *nm = orch_native();
+    if (!nm) {
+        printf("[virtio-blk] no libsot share in this process · cannot allocate DMA frames\n");
+        return -1;
+    }
     for (int i = 0; i < DMA_TOTAL_FRAMES; ++i) {
-        int err = vka_alloc_frame(vka, sot_PageBits, &g_dma_objs[i]);
-        if (err) {
-            printf("[virtio-blk] vka_alloc_frame[%d] failed (err=%d)\n", i, err);
+        if (sot_frame_new(nm, &g_dma_slots[i]) != 0) {
+            printf("[virtio-blk] sot_frame_new[%d] failed\n", i);
             return -1;
         }
         /* Get physical address immediately (before any other allocs). */
-        sot_X86_Page_GetAddress_t pa = sot_X86_Page_GetAddress(g_dma_objs[i].cptr);
-        if (pa.error) {
-            printf("[virtio-blk] Page_GetAddress[%d] failed (err=%d)\n", i, pa.error);
+        int64_t pa = SOT_OBJ_FN(SOT_OBJ_FRAME_ADDR, g_dma_slots[i], 0, 0, 0);
+        if (pa < 0) {
+            printf("[virtio-blk] FRAME_ADDR[%d] failed (err=%ld)\n", i, (long)pa);
             return -1;
         }
-        g_dma_paddrs[i] = (uintptr_t)pa.paddr;
+        g_dma_paddrs[i] = (uintptr_t)pa;
     }
 
     /* Verify queue frames 0..2 are physically contiguous. */
@@ -344,19 +344,14 @@ int virtio_blk_init_queue(void)
     /* Phase B: Map all frames into orch's virtual address space.
      * We use a sequential bump range starting at VIRTIO_DMA_BASE. */
     uintptr_t vaddr = VIRTIO_DMA_BASE;
+    if (sot_vareserve_at(&nm->va, VIRTIO_DMA_BASE, (uint64_t)DMA_TOTAL_FRAMES * 4096) != 0) {
+        printf("[virtio-blk] DMA range @0x%lx already taken\n", (unsigned long)VIRTIO_DMA_BASE);
+        return -1;
+    }
     for (int i = 0; i < DMA_TOTAL_FRAMES; ++i) {
-        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
-        int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        int err = sotutils_map_page(vka,
-                                      SOTUTILS_PD_SLOT,
-                                      g_dma_objs[i].cptr,
-                                      (void *)vaddr,
-                                      sot_AllRights,
-                                      1 /* cacheable */,
-                                      paging, &npaging);
-        if (err) {
-            printf("[virtio-blk] map_page[%d] @0x%lx failed (err=%d)\n",
-                   i, vaddr, err);
+        int64_t err = SOT_OBJ_FN(SOT_OBJ_MAP, g_dma_slots[i], vaddr, SOT_R | SOT_W, SOT_CNODE_SELF);
+        if (err < 0) {
+            printf("[virtio-blk] map[%d] @0x%lx failed (err=%ld)\n", i, vaddr, (long)err);
             return -1;
         }
         g_dma_vaddrs[i] = (void *)vaddr;

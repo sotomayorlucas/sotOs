@@ -25,6 +25,10 @@ model(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
 		live_cap[rt->dst_idx] = 1;
 		return 0;
 	}
+	case SOT_OBJ_DEVFRAME:
+		assert(a == 4242 && b % 4096 == 0 && c == 1 && d < MAXS && !live_cap[d]);
+		live_cap[d] = 1;
+		return 0;
 	case SOT_OBJ_MAP:
 		assert(a < MAXS && live_cap[a] && !mapped[a]);
 		mapped[a] = 1;
@@ -77,6 +81,16 @@ int main(void)
 		}
 		assert(count(live_cap) == 0 && count(mapped) == 0);	/* nothing leaked, in both outcomes */
 		assert(m.va.n == 0 && sot_slots_live(&m.slots) == 0);
+	}
+	{								/* a device page: slot taken, paddr passed through, refusal leaks nothing */
+		uint64_t fl[MAXS], slot;
+		sot_va_range_t vr[2];
+		sot_mem_t m;
+		memset(live_cap, 0, sizeof live_cap);
+		fail_at = 0;
+		sot_slots_init(&m.slots, 8, 12, fl, MAXS);
+		sot_vareserve_init(&m.va, vr, 2);
+		assert(sot_devframe_new(&m, 4242, 0xFEE00000, &slot) == 0 && slot == 8 && live_cap[8] && sot_slots_live(&m.slots) == 1);
 	}
 	printf("mem_test: ok\n");
 	return 0;
