@@ -77,7 +77,7 @@ memmap_parse_mb2(uint64_t info)
 			for (unsigned i = 0; i < n; i++)
 				rsdp_copy[i] = p[off + 8 + i];
 			rsdp_hint = (uint64_t)rsdp_copy;
-		} else if (t->type == 8 && t->size >= 8 + 21) {		/* framebuffer: addr, pitch, width, height, bpp, type */
+		} else if (t->type == 8 && t->size >= 8 + 22) {		/* framebuffer: addr, pitch, width, height, bpp, type */
 			fbinfo.addr = *(const uint64_t *)(p + off + 8);
 			fbinfo.pitch = *(const uint32_t *)(p + off + 16);
 			fbinfo.width = *(const uint32_t *)(p + off + 20);

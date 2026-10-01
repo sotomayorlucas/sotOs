@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the root task (the first user program) as a static ELF64.  Usage: build_root.sh [out.elf]
+# Build the guest-syscall benchmark root task as a static ELF64.  Usage: build_bench.sh [out.elf]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT="${1:-/tmp/sotk-bench.elf}"

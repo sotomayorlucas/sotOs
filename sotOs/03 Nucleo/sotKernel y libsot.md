@@ -13,7 +13,7 @@ estado: completo
 
 ## El modelo
 
-- **Capacidades, arenas y BKL.** Las operaciones van por una sola entrada (`SOT_SYS_OBJ`): `RETYPE2`, `COPY` (con badge), `CNODE_COPY`, `MAP`/`UNMAP`, `DEVFRAME`, `UT_SPLIT`/`UT_RESET`, `TCB_CONFIGURE`/`RESUME`/`SUSPEND`/`FLAGS`, `REGS_READ`/`WRITE`, `SAVE_CALLER`, `ISSUE` (puertos e IRQ).
+- **Capacidades, arenas y BKL.** Los planificadores y el IPC corren hoy en **una sola CPU** (las demás CPU se levantan, atienden IPI y se detienen en `hlt`); el BKL y su protocolo de IPI/ack existen y se prueban con el estrés SMP (`smp_stress.c`) y el modelo TLA+, pero **todavía no envuelven las rutas reales del kernel** (ver `sotkernel/docs/tcb-budget.md`). Las operaciones van por una sola entrada (`SOT_SYS_OBJ`): `RETYPE2`, `COPY` (con badge), `CNODE_COPY`, `MAP`/`UNMAP`, `DEVFRAME`, `UT_SPLIT`/`UT_RESET`, `TCB_CONFIGURE`/`RESUME`/`SUSPEND`/`FLAGS`, `REGS_READ`/`WRITE`, `SAVE_CALLER`, `ISSUE` (puertos e IRQ).
 - **Presupuestos que no vuelven.** `UT_SPLIT` es permanente; lo que se libera es lo construido (`UT_RESET`).
 - **IPC nativo.** Un mensaje es un valor (`sot_msg_t`): palabras 0-2 por registros, el resto y las capacidades por el buffer IPC de cada hilo. Una entrada al kernel por llamada.
 
@@ -83,5 +83,7 @@ El paso inductivo no alcanza el defecto `MUT_DELETE_ORPHANS`: necesita tres capa
 
 Con `tools/lwip-egress-apk-demux.sh` (dos virtio-net, egress `on` por `fw_cfg`) el guest hace `apk update` por la segunda placa contra un espejo local de Alpine: `OK: 5525 distinct packages`, `RC=0`, el servidor recibió el `GET`. El tráfico no sale a internet. Los gates `apk-net-*` solo arrancan una placa y con egress apagado, así que no ejercitan este driver. `just sensor` tampoco: usa una sola placa.
 
+
+Para el detalle función por función de todo `sotkernel/` ver la [[Indice|referencia de código]] (y [[Hallazgos de la documentación]]).
 
 Ver [[root]], [[orch]], [[Modelo de capacidades]], [[Gates]].

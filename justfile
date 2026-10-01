@@ -2566,7 +2566,7 @@ test-sotkernel-core:
 test-sotkernel-diff:
     python3 sotkernel/spec/difftest.py --ncpu 2
     python3 sotkernel/spec/difftest.py --ncpu 4 --seeds 100
-    for m in RETYPE_NO_ZERO REVOKE_SKIP KILL_NO_EPOCH REAP_NO_ACK REAP_KEEP_CAPS; do python3 sotkernel/spec/difftest.py --mutant $m --seeds 100 || exit 1; done
+    for m in RETYPE_NO_ZERO REVOKE_SKIP KILL_NO_EPOCH REAP_NO_ACK REAP_KEEP_CAPS DELETE_ORPHANS; do python3 sotkernel/spec/difftest.py --mutant $m --seeds 100 || exit 1; done
 
 # L2 con Frama-C/WP sobre core/arena.c: 262 objetivos demostrados + 5 variantes rotas que NO deben demostrarse (~3 min).
 test-sotkernel-l2:

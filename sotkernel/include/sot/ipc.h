@@ -214,7 +214,7 @@ sot_msg_reply_sysret(uint64_t ret)
 	sot_msg_reply(&m);
 }
 
-/* answer the last caller and block for the next message in one step: the server loop */
+/* answer the last caller and then block for the next message: the server loop (two kernel entries: Reply, then Recv) */
 static inline void
 sot_msg_reply_recv(sot_cap_t ep, const sot_msg_t *reply, sot_msg_t *next)
 {
