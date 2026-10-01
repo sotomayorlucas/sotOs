@@ -15,6 +15,7 @@
 #include "uspace.h"
 #include "memmap.h"
 #include "paging.h"
+#include "fbcon.h"
 #include "../../bootalloc.h"
 #include "../../kassert.h"
 #include "../../kprintf.h"
@@ -120,25 +121,64 @@ user_selftest(void)
 	kprintf("user: 5 hostile programs ended by the kernel, 3 hostile pointers refused, none survived\n");
 }
 
+extern volatile uint32_t boot_proto;	/* set by entry.S before paging is replaced: 1 = PVH, 2 = Multiboot2 */
+
+/* "key=N" on the kernel command line, or `dflt` */
+static unsigned
+cmdline_uint(const char *key, unsigned dflt)
+{
+	for (const char *p = boot_cmdline; *p; p++) {
+		const char *k = key, *q = p;
+
+		while (*k && *q == *k)
+			k++, q++;
+		if (*k == 0 && *q == '=') {
+			unsigned v = 0;
+
+			for (q++; *q >= '0' && *q <= '9'; q++)
+				v = v * 10 + (unsigned)(*q - '0');
+			return v;
+		}
+	}
+	return dflt;
+}
+
+unsigned boot_max_cpus = MAX_CPUS;		/* cpus=N on the command line */
+
 void
 kmain(uint64_t start_info)
 {
 	uint64_t ka = (v2p(__kernel_end) + 4095) & ~4095ULL, top = 0;
+	uint32_t proto = boot_proto;
 
 	serial_init();
 	kprintf("sotkernel F1 x86_64\n");
-	if (memmap_parse(start_info))
-		panic("no usable hvm_start_info memory map (magic/version/entries)");
+	if (memmap_parse(start_info, proto))
+		panic("no usable boot memory map (PVH hvm_start_info or Multiboot2)");
+	boot_max_cpus = cmdline_uint("cpus", MAX_CPUS);
+	if (boot_max_cpus == 0 || boot_max_cpus > MAX_CPUS)
+		boot_max_cpus = MAX_CPUS;
+	kprintf("boot: %s%s%s\n", proto == 2 ? "multiboot2" : "pvh", boot_cmdline[0] ? " cmdline: " : "", boot_cmdline);
 	memmap_print();
-	smp_prepare();
-	for (unsigned i = 0; i < memmap_n; i++)
-		if (memmap[i].type == MEM_RAM && memmap[i].base <= ka && ka < memmap[i].base + memmap[i].size)
-			top = memmap[i].base + memmap[i].size;
-	KASSERT(top != 0);
-	for (unsigned i = 0; i < nmodules; i++)		/* never hand the module's memory to the allocator */
-		if (modules[i].base > ka && modules[i].base < top)
-			top = modules[i].base & ~4095ULL;
-	bootalloc_init(ka, top);
+	freemap_build(ka);
+	for (unsigned i = 0; i < nmodules; i++)
+		kprintf("boot: module %u at %lx..%lx\n", i, modules[i].base, modules[i].base + modules[i].size);
+	for (unsigned i = 0; i < freemap_n; i++)
+		kprintf("  free[%u] %lx..%lx%s\n", i, freemap[i].base, freemap[i].base + freemap[i].size, i == freemap_heap ? " (heap)" : "");
+	KASSERT(freemap_heap < freemap_n);
+	top = freemap[freemap_heap].base + freemap[freemap_heap].size;
+	bootalloc_init(freemap[freemap_heap].base, top);
+	for (unsigned i = 0; i < nmodules; i++)		/* GRUB may leave a module in conventional memory (below 1 MiB): the kernel never maps that range, and the */
+		if (modules[i].base < 0x100000) {	/* AP trampoline lives there.  The boot identity map still covers it: copy the module into the heap now. */
+			const uint8_t *src = (const uint8_t *)modules[i].base;
+			uint8_t *dst = boot_alloc((modules[i].size + 4095) & ~4095ULL, 4096);
+
+			for (uint64_t k = 0; k < modules[i].size; k++)
+				dst[k] = src[k];
+			kprintf("boot: module %u moved from %lx to %lx\n", i, modules[i].base, any2p((uint64_t)dst));
+			modules[i].base = any2p((uint64_t)dst);
+		}
+	smp_prepare();				/* after the modules left low memory: it puts the AP trampoline at 0x8000 */
 
 	percpu[0].cpu_id = 0;
 	cpu_tables_init(&percpu[0]);
@@ -146,6 +186,7 @@ kmain(uint64_t start_info)
 	syscall_init();
 	exception_selftest();
 	paging_selftest();
+	fbcon_init();				/* the kernel's tables exist now: the framebuffer (if the loader gave one) can be mapped */
 	cpu_features();
 	tsc_init();
 	kernel_cr3 = read_cr3();
@@ -169,7 +210,8 @@ kmain(uint64_t start_info)
 	(void)boot_alloc(16, 16);		/* after the handoff this must be a KASSERT */
 #endif
 	kprintf("sotkernel: F1 boot ok\n");
-	outb(QEMU_EXIT_PORT, 0x10);		/* QEMU exits with status 33 */
+	if (proto != 2)
+		outb(QEMU_EXIT_PORT, 0x10);	/* QEMU exits with status 33; real hardware (Multiboot2) halts with its screen as it is */
 	for (;;)
 		__asm__ volatile("hlt");
 }

@@ -73,7 +73,7 @@ acpi_find_cpus(uint64_t rsdp_hint, uint32_t *apic_ids, unsigned max)
 	int wide;
 
 	if (rsdp_hint != 0)
-		rsdp = scan_rsdp(rsdp_hint & ~15ULL, (rsdp_hint & ~15ULL) + 16);
+		rsdp = scan_rsdp(rsdp_hint & ~15ULL, (rsdp_hint & ~15ULL) + 32);	/* the loop needs 20 bytes at each step: 16 never ran it */
 	if (rsdp == NULL)
 		rsdp = scan_rsdp(0xE0000, 0x100000);		/* the BIOS area */
 	if (rsdp == NULL)

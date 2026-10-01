@@ -39,18 +39,35 @@ smp_prepare(void)
 	uint8_t *dst = (uint8_t *)TRAMP_PHYS;
 	uint64_t len = (uint64_t)(ap_tramp_end - ap_tramp_start);
 
-	cpus_expected = n ? n : 1;
+	extern unsigned boot_max_cpus;
+
 	kprintf("smp: ACPI MADT lists %u CPU(s)\n", n);
+	if (n > boot_max_cpus) {		/* cpus=N: keep the CPU we are running on (it must stay in the list) and N-1 others */
+		uint32_t r[4], self;
+
+		cpuid(0x0B, 0, r);
+		self = r[3];			/* x2APIC id */
+		for (unsigned i = 0; i < n; i++)
+			if (ids[i] == self) {
+				ids[i] = ids[0];
+				ids[0] = self;
+			}
+		n = boot_max_cpus;
+		kprintf("smp: cpus=%u on the command line: using %u\n", n, n);
+	}
+	cpus_expected = n ? n : 1;
 	for (unsigned i = 0; i < n; i++)
 		cpu_apic[i] = ids[i];
 	KASSERT(len <= 4096);
-	for (uint64_t i = 0; i < len; i++)		/* the low page is only writable now, under the boot map */
-		dst[i] = ap_tramp_start[i];
-	*(uint64_t *)(dst + (tramp_cr3 - ap_tramp_start)) = (uint64_t)pml4;
-	*(uint64_t *)(dst + (tramp_stack - ap_tramp_start)) = (uint64_t)&ap_boot_stack[AP_STACK];
-	{
-		extern void ap_entry(void);
-		*(uint64_t *)(dst + (tramp_entry - ap_tramp_start)) = (uint64_t)ap_entry;
+	if (cpus_expected > 1) {			/* a single CPU never needs the real-mode trampoline: leave low memory alone */
+		for (uint64_t i = 0; i < len; i++)	/* the low page is only writable now, under the boot map */
+			dst[i] = ap_tramp_start[i];
+		*(uint64_t *)(dst + (tramp_cr3 - ap_tramp_start)) = (uint64_t)pml4;
+		*(uint64_t *)(dst + (tramp_stack - ap_tramp_start)) = (uint64_t)&ap_boot_stack[AP_STACK];
+		{
+			extern void ap_entry(void);
+			*(uint64_t *)(dst + (tramp_entry - ap_tramp_start)) = (uint64_t)ap_entry;
+		}
 	}
 }
 

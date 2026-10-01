@@ -7,6 +7,32 @@
 
 	.set	PVH_NOTE_TYPE, 18		/* XEN_ELFNOTE_PHYS32_ENTRY */
 
+	/* Multiboot2 header (GRUB, on UEFI or BIOS machines): the same 32-bit protected-mode entry as PVH, with eax = 0x36d76289 and
+	 * ebx = the boot information.  It asks for a 32-bit framebuffer (optional) because real machines may have no serial port. */
+	.set	MB2_MAGIC, 0xE85250D6
+	.section .mb2hdr, "a", @progbits
+	.balign 8
+mb2_start:
+	.long	MB2_MAGIC
+	.long	0				/* i386 */
+	.long	mb2_end - mb2_start
+	.long	-(MB2_MAGIC + 0 + (mb2_end - mb2_start))
+	.balign 8
+	.short	3, 0				/* entry address */
+	.long	12
+	.long	_start_mb2
+	.balign 8
+	.short	6, 0				/* modules page aligned */
+	.long	8
+	.balign 8
+	.short	5, 1				/* framebuffer, optional */
+	.long	20
+	.long	1024, 768, 32
+	.balign 8
+	.short	0, 0				/* end */
+	.long	8
+mb2_end:
+
 	.section .note.Xen, "a", @note
 	.balign 4
 	.long	2f - 1f				/* namesz */
@@ -22,7 +48,13 @@
 	.globl	_start32
 _start32:
 	cli
-	mov	esi, ebx			/* keep hvm_start_info across the switch */
+	mov	dword ptr [boot_proto], 1	/* PVH: ebx = struct hvm_start_info */
+	jmp	1f
+	.globl	_start_mb2
+_start_mb2:
+	cli
+	mov	dword ptr [boot_proto], 2	/* Multiboot2: ebx = boot information */
+1:	mov	esi, ebx			/* keep the boot information pointer across the switch */
 	mov	esp, offset boot_stack_top
 
 	/* Boot tables: the first 4 GiB by 2 MiB pages, seen three ways -- identity (this code runs there), at PHYS_MAP (the direct
@@ -133,3 +165,9 @@ boot_stack_top:
 	.balign 16
 	.space	16384
 kboot_stack_top:
+
+	.section .boot_data, "aw", @progbits
+	.balign 4
+	.globl	boot_proto
+boot_proto:
+	.long	0

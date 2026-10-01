@@ -10,6 +10,7 @@ struct wx_report {
 };
 
 void	wx_audit(uint64_t cr3, struct wx_report *);
+void	*paging_map_mmio_range(uint64_t phys, uint64_t bytes);	/* a framebuffer-sized range of device memory, uncached; the virtual address of phys */
 void	*paging_map_mmio(uint64_t phys);	/* one uncached, supervisor, NX page of device memory in the direct map; its virtual address */
 void	paging_init(void);		/* replaces the boot identity map with W^X tables and switches to them */
 

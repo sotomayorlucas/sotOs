@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-#define MEMMAP_MAX	32
+#define MEMMAP_MAX	128
 #define MEM_RAM		1
 
 struct mem_region {
@@ -25,7 +25,23 @@ struct boot_module {
 extern struct boot_module modules[MODULES_MAX];
 extern unsigned nmodules;
 
-int	memmap_parse(uint64_t start_info);	/* 0 = ok; copies the map into kernel memory */
+/* What the loader told us besides memory: the kernel command line and, on machines without a serial port, a framebuffer. */
+struct fb_info {
+	uint64_t	addr;
+	uint32_t	pitch, width, height, bpp;
+	int		valid;
+};
+/* RAM that is neither the kernel image nor a boot module, as ranges: the boot allocator takes its heap from one of them and the root task is
+ * given the rest.  (On a PC the loader may put the modules right after the kernel, so "the end of the region" is not the heap's end.) */
+#define FREEMAP_MAX	(MEMMAP_MAX * 3)
+extern struct mem_region freemap[FREEMAP_MAX];
+extern unsigned freemap_n, freemap_heap;
+void	freemap_build(uint64_t kernel_end);
+extern struct fb_info fbinfo;
+extern char boot_cmdline[128];
+extern uint32_t boot_proto_kernel;	/* 1 = PVH (QEMU, Xen), 2 = Multiboot2 (GRUB on real hardware) */
+
+int	memmap_parse(uint64_t start_info, uint32_t proto);	/* 0 = ok; copies everything it needs into kernel memory */
 void	memmap_print(void);
 
 #endif /* SOTK_MEMMAP_H */

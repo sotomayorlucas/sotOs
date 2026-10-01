@@ -9,6 +9,7 @@ SECTIONS
 {
 	. = 1M;
 	__boot_start = .;
+	.mb2hdr : { *(.mb2hdr) } :boot
 	.note.Xen : { *(.note.Xen) } :boot :note
 	.boot : { *(.boot) } :boot
 	.boot_data : { *(.boot_data) } :boot

@@ -142,6 +142,26 @@ paging_init(void)
 	write_cr3(v2p(pml4));
 }
 
+/* A range of device memory (a framebuffer, maybe above 4 GiB) in the direct map, uncached; returns the virtual address of `phys`. */
+void *
+paging_map_mmio_range(uint64_t phys, uint64_t bytes)
+{
+	uint64_t *pml4 = p2v(read_cr3() & ADDR_MASK);
+	uint64_t lo = phys & ~(PAGE_SZ - 1), hi = (phys + bytes + PAGE_SZ - 1) & ~(PAGE_SZ - 1);
+
+	KASSERT(hi > lo && hi < (1ULL << 46));
+	for (uint64_t pa = lo; pa < hi; pa += PAGE_SZ) {
+		uint64_t va = PHYS_MAP + pa;
+		uint64_t *pdpt = table_below(pml4, (va >> 39) & 511);
+		uint64_t *pd = table_below(pdpt, (va >> 30) & 511);
+		uint64_t *pt = table_below(pd, (va >> 21) & 511);
+
+		if (!(pt[(va >> 12) & 511] & P))
+			pt[(va >> 12) & 511] = pa | P | W | NX | (1ULL << 4) | (1ULL << 3);	/* PCD | PWT */
+	}
+	return (void *)(PHYS_MAP + phys);
+}
+
 /* One uncached, supervisor, NX page of device memory in the direct map; returns its virtual address.  The tables are shared by
  * every address space (they share the upper half). */
 void *

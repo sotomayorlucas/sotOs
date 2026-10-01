@@ -122,7 +122,7 @@ _start_c(const struct sot_bootinfo *bi)
 	struct sot_regs rg;
 	volatile struct sot_ipcbuf *ib = (volatile struct sot_ipcbuf *)VA(0);
 	volatile uint64_t *ff = (volatile uint64_t *)VA(1);
-	uint64_t ep, mode = 0;
+	uint64_t ep, mode = 0, p50[NMODE] = { 0 };
 	(void)bi;
 
 	setup(&ep);
@@ -188,6 +188,7 @@ _start_c(const struct sot_bootinfo *bi)
 		}
 	}
 
+	sot_puts("\f");					/* a fresh page on a framebuffer console: the results stay on screen */
 	sot_puts("bench: guest syscall round trip, TSC ticks (fault + recv + answer + resume), N=");
 	putdec(N);
 	sot_puts("\n");
@@ -198,7 +199,13 @@ _start_c(const struct sot_bootinfo *bi)
 			tmp[i] = res[k][i];
 		sort(tmp, N);
 		report(k == 0 ? "A original (REGS_WRITE + Reply)   " : k == 1 ? "B SOT_REPLY_SYSRET               " : "C SYSRET + shared fault frame     ", tmp, N);
+		p50[k] = tmp[N / 2];
 	}
+	sot_puts("p50 vs A: B ");
+	putdec(p50[0] > p50[1] ? (p50[0] - p50[1]) * 1000 / p50[0] : 0);
+	sot_puts(" per mille faster, C ");
+	putdec(p50[0] > p50[2] ? (p50[0] - p50[2]) * 1000 / p50[0] : 0);
+	sot_puts(" per mille faster\n");
 	sot_puts("bench: done\n");
 	sot_exit(0);
 }

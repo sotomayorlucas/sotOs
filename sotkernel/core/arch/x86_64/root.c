@@ -144,17 +144,13 @@ root_run(uint64_t ram_top)
 	bi->pool_paddr = obj_phys();
 	bi->pool_pages = MEM_PAGES;
 	bi->root_slots = obj_root_cspace()->n;
-	for (unsigned i = 0; i < memmap_n && bi->nregions < SOT_MAX_REGIONS; i++) {
-		uint64_t base = memmap[i].base, end = base + memmap[i].size;
+	for (unsigned i = 0; i < freemap_n && bi->nregions < SOT_MAX_REGIONS; i++) {
+		uint64_t base = freemap[i].base, end = base + freemap[i].size;
 
-		if (memmap[i].type != MEM_RAM)
-			continue;
-		if (base < 0x100000)
-			base = 0x100000;
-		if (base <= bootalloc_mark() && bootalloc_mark() < end)
+		if (i == freemap_heap && base <= bootalloc_mark() && bootalloc_mark() < end)
 			base = bootalloc_mark();		/* what the kernel already used is not the root task's */
-		if (end > ram_top && base < ram_top)
-			end = ram_top;				/* ...nor is the boot module's memory */
+		if (i == freemap_heap)
+			end = ram_top;				/* nor is the end of the heap range */
 		if (end > base)
 			bi->regions[bi->nregions++] = (struct sot_region){ base, end - base, 1, 0 };
 	}

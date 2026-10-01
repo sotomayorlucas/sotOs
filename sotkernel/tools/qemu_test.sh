@@ -113,4 +113,6 @@ done
 bash build_kernel.sh /tmp/sotk-sipi.elf -DSELFTEST_BAD_SIPI >/dev/null || fail=1
 out=$(boot /tmp/sotk-sipi.elf -cpu max -smp 4); RC=$?
 expect "a wrong SIPI vector: the AP never comes up and the kernel says so, exit 35" 35 "$out" "PANIC: kassert failed: cpus_online >= want"
+# ---- the real-hardware boot path rehearsed under UEFI: GRUB -> Multiboot2 -> framebuffer console, result read off the screen
+bash ./baremetal_boot_test.sh 2 || fail=1
 exit $fail

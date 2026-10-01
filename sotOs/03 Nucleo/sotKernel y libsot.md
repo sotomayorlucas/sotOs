@@ -54,21 +54,26 @@ Build propio en `cmake/` (`environment.cmake`, `musl.cmake`, `cpio.cmake`). musl
 
 **Verificado en esta rama (`sotkernel/native-api`, publicada en `sotomayorlucas/sotOs`):** barrido de 30 gates con rc=0 sobre el árbol final; `musllibc` (musl v1.2.5) y `lwip` (savannah, mismo SHA) fijados a upstream en `deps.lock`; comentarios de `src/`, `dave/`, build y CI sin seL4 (los ADR, la evidencia y el paper lo conservan como historia).
 
-**No hecho:** verificación en bare metal del costo por syscall (las cifras de abajo son de un anfitrión virtualizado).
+**No hecho:** ninguna medición en una máquina física (las cifras de abajo son de un invitado KVM sobre un Linux real; el camino de arranque en metal está listo y ensayado en QEMU/UEFI, ver «Hardware real»).
 
 ## SOT_REPLY_SYSRET (M5)
 
 Un `Reply` con etiqueta `SOT_REPLY_SYSRET` (0x53) y al menos una palabra, a un hilo que espera una falta de syscall en el formato de marco de falta, hace en el kernel: `rax` = palabra 0, `rip` += 2, `rcx`/`r11` reflejan `rip`/`rflags` como SYSRET, y el resto de registros queda como estaba. Sustituye a `WriteRegisters` + `Reply` en el camino rápido de LucAs (`sot_msg_reply_sysret` en `sot/ipc.h`). Cualquier otra etiqueta reanuda al hilo como lo dejó el manejador.
 
 - **Pruebas (L0):** `sotkernel/root/root_main.c` con dos mutantes que deben fallar: `MUT_SYSRET_NO_ADVANCE` y `MUT_SYSRET_ANY_LABEL`; suite `qemu_test.sh` con 40 OK.
-- **Medición** (`fastpath-gate`, anfitrión virtualizado, no es bare metal): `getpid` 13 240 → 12 292 ciclos (−7 %), `sched_yield` 12 574 → 11 544 (−8 %).
+- **Medición** (`fastpath-gate`, invitado KVM sobre un Linux real): `getpid` 13 240 → 12 292 ciclos (−7 %), `sched_yield` 12 574 → 11 544 (−8 %).
 
 ## Página compartida del marco de falta (M5)
 
 El manejador registra un frame escribible con `SOT_OBJ_SET_FAULTFRAME` (orch lo hace al entrar a `orch_fault_loop`, en `0x6e0000000000`). Cuando le llega una falta de syscall, el kernel escribe las 19 palabras del marco en ese frame (sin copia a espacio de usuario ni buffer IPC) y entrega un mensaje con la etiqueta marcada `SOT_FAULT_FRAME` y longitud 3; `sot__xfer` lo reconstruye como el mensaje de siempre. El kernel guarda solo el id de la capability y la resuelve con su época en cada uso (I5): si la arena del frame muere, o se borra la capability, o pierde el derecho de escritura, el mensaje llega por el buffer IPC. Registrar exige un frame con derecho de escritura.
 
 - **Pruebas (L0):** `root_main.c` (rechazo de frame de solo lectura y de un endpoint, entrega por el frame, muerte de la arena del frame con el guest en espera) con `MUT_FF_NO_WRITE_CHECK` y `MUT_FF_STALE_USE`; suite `qemu_test.sh` con 42 OK; 30 gates en rc=0.
-- **Medición** (virtualizado): `sched_yield` 11 544 → ~11 370 ciclos (−1,5 %); `getpid` dentro del ruido. La ganancia es pequeña, como se estimó.
+- **Medición con `fastpath-gate`** (ruta completa de LucAs): `sched_yield` 11 544 → ~11 370 ciclos (−1,5 %); `getpid` dentro del ruido.
+- **Medición aislada** (`root/root_bench.c`, tres respuestas en un mismo arranque, KVM sobre bare metal, 12 corridas fijadas a una CPU; governor `powersave`, turbo activo, SMT sin desactivar): A original 1 713 ticks TSC · B `SOT_REPLY_SYSRET` 1 471 (−14,1 %) · C con página compartida 1 398 (−18,4 %); dispersión ≈ 4 %.
+
+## Hardware real
+
+El kernel arranca también por **Multiboot2 + UEFI** (GRUB) y escribe en el **framebuffer** de la máquina, sin necesitar puerto serie. `tools/make_baremetal_iso.sh` genera una ISO para un pendrive con el benchmark; los resultados quedan en pantalla. Ensayado en QEMU con OVMF (1 y 4 CPU) leyendo el resultado de una captura de pantalla (`tools/baremetal_boot_test.sh`, parte de `qemu_test.sh`); **no probado en una máquina física**. Procedimiento y límites en `sotkernel/docs/baremetal.md`.
 
 ## CBMC de `k_delete` (L1, dirigido)
 
