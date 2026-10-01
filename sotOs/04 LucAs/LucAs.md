@@ -7,11 +7,11 @@ estado: completo
 
 # LucAs · el supervisor Linux
 
-**LucAs** (`src/lucas/`, *Linux Unified Compatibility Abstraction Subsystem*) es el supervisor **por sotBox** que hace que seL4 parezca **Linux** al invitado, desde el lado ABI.
+**LucAs** (`src/lucas/`, *Linux Unified Compatibility Abstraction Subsystem*) es el supervisor **por sotBox** que hace que el sistema parezca **Linux** al invitado, desde el lado ABI.
 
 ## La idea
 
-Un sotBox no ve seL4: ve una fachada Linux creíble. Cada syscall Linux del invitado llega como un **fault** al fault loop de orch, se traduce, y se responde con coherencia. LucAs es esa fachada.
+Un sotBox no ve el kernel real: ve una fachada Linux creíble. Cada syscall Linux del invitado llega como un **fault** al fault loop de orch, se traduce, y se responde con coherencia. LucAs es esa fachada.
 
 ## El flujo de una syscall
 
@@ -42,10 +42,10 @@ sequenceDiagram
 
 ## Principios transversales
 
-- **Sintético vs. real** — nunca se filtra el mecanismo (frames seL4, grafo sotfs): `/proc/self/maps` se sintetiza, no expone frames.
+- **Sintético vs. real** — nunca se filtra el mecanismo (frames del kernel, grafo sotfs): `/proc/self/maps` se sintetiza, no expone frames.
 - **Decepción por coherencia (no por ausencia)** — un Linux real casi nunca devuelve `ENOSYS`; los handlers devuelven éxito/`EPERM`/`EEXIST` creíbles.
 - **Contención por aislamiento de escritura** — en Tier-2 la base nunca muta; las escrituras van al COW overlay / sotfs-upper / rutas por sesión.
-- **Freestanding, pools estáticos** — cada módulo de estado es un pool acotado, host-testable sin deps seL4.
+- **Freestanding, pools estáticos** — cada módulo de estado es un pool acotado, host-testable sin dependencias del kernel.
 - **Aritmética separada de ejecución** — la lógica que falla en silencio vive en módulos puros testables (`fmap_invalidate`, `backends_union`, `fasync_table`, `reclock_table`).
 - **Current-caller thread-local** — `lucas_set_current_caller` fija el *caller real* alrededor de cada syscall, para que `/proc/self` refleje al abridor y el gate de ownership funcione.
 

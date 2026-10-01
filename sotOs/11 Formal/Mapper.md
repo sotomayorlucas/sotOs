@@ -7,11 +7,11 @@ estado: completo
 
 # Mapper · especificación formal
 
-El contrato de `dave/vm/mapper_sel4.c` ([[08 daVE/mapper|mapper]]). El mapper es el **respaldo** del VAD: pone frames reales detrás de lo que el modelo dice.
+El contrato de `dave/vm/mapper_sot.c` ([[08 daVE/mapper|mapper]]). El mapper es el **respaldo** del VAD: pone frames reales detrás de lo que el modelo dice.
 
 ## El invariante de estructura `I_map`
 
-Sea `m` un `dave_sel4_map_t`:
+Sea `m` un `dave_sot_map_t`:
 
 ```
 I_map(m) ≜
@@ -20,7 +20,7 @@ I_map(m) ≜
     (2) ∀ página p en res: vspace_get_cap(client, p) ≠ CapNull ⇔ está mapeada
     (3) sec[].frame[k] son los caps MASTER de la sección (sin mapear)
     (4) view[].copy[k] son los caps COPIADOS de una vista · un cap por mapeo
-    (5) n_res ≤ DAVE_SEL4_MAX_RES ∧ n_sec ≤ DAVE_SEC_MAX_SEC
+    (5) n_res ≤ DAVE_SOT_MAX_RES ∧ n_sec ≤ DAVE_SEC_MAX_SEC
 ```
 
 > [!important] Los límites son chicos **a propósito**
@@ -105,6 +105,6 @@ I_sec ≜  dos vistas de la misma sección apuntan a los MISMOS frames
          (escribir por una se ve por la otra)
 ```
 
-> seL4 exige un cap por mapeo. Mapear una vista **copia** el cap del frame maestro; no crea páginas. Un backend que pidiera páginas nuevas por vista contestaría «éxito» a todo y no compartiría nada — que es justo la forma de la inyección por mapeo compartido.
+> El kernel exige un cap por mapeo. Mapear una vista **copia** el cap del frame maestro; no crea páginas. Un backend que pidiera páginas nuevas por vista contestaría «éxito» a todo y no compartiría nada — que es justo la forma de la inyección por mapeo compartido.
 
 Ver [[08 daVE/mapper|mapper]], [[08 daVE/vm-vad|vm-vad]], [[08 daVE/section|section]].

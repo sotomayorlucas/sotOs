@@ -34,10 +34,10 @@ just verify-threadfacts        # 33 estados · falla en 3 con el campo compartid
 
 ## Espejo ejecutable
 
-`include/orch/cap_invariants.h` — los mismos invariantes como chequeos en orch (`sotos_cap_alloc/release/check`), pegados al `seL4_Send` que vigilan.
+`include/orch/cap_invariants.h` — los mismos invariantes como chequeos en orch (`sotos_cap_alloc/release/check`), pegados al `sot_msg_send` que vigilan.
 
 ## Isabelle/HOL
 
-Pendiente. Extiende los proofs de seL4 (ADR-0004/0007). Ver `formal/README.md`.
+Pendiente: definir sobre sotKernel (ADR-0004/0007 eran de la etapa seL4). Ver `formal/README.md`.
 
 Ver [[09 Validacion/Gates|Gates]], [[09 Validacion/ADRs|ADRs]].

@@ -23,7 +23,7 @@ Estas specs son el puente entre el **código** (las notas de `03`–`08`) y la *
 |---|---|
 | [[11 Formal/VAD|VAD]] | el asignador/liberador de memoria + la máquina de estados de placeholders |
 | [[11 Formal/Wait|Wait]] | el wait de dos fases (atomicidad de WaitAll) |
-| [[11 Formal/Mapper|Mapper]] | el respaldo seL4 (reservas y páginas) |
+| [[11 Formal/Mapper|Mapper]] | el respaldo del kernel (reservas y páginas) |
 | [[11 Formal/Exportaciones PE|Exportaciones PE]] | la búsqueda binaria de exportaciones + la tabla ordenada |
 | [[11 Formal/WAL|WAL]] | el write-ahead log (integridad de frames) |
 

@@ -1,13 +1,13 @@
 ---
 tipo: concepto
 area: arquitectura
-tags: [concepto, arquitectura, sel4]
+tags: [concepto, arquitectura, sotkernel]
 estado: completo
 ---
 
 # Modelo de capacidades
 
-sotOs hereda de seL4 el modelo de **capacidades** (caps): tokens de kernel **infalsificables** para acceder a recursos. *Sin token no hay acceso.*
+sotKernel usa un modelo de **capacidades** (caps): tokens de kernel **infalsificables** para acceder a recursos. *Sin token no hay acceso.*
 
 ## Los conceptos
 
@@ -35,7 +35,7 @@ Cada sotBox tiene su **CSpace** propio: un CNode (16 slots) + el mint del *fault
 El patrón para compartir memoria entre procesos (procd↔orch, compositor↔guest, fork) sin copia:
 
 1. Alocar un **frame** físico.
-2. Hacer una **cap-copy de solo lectura** (`vka_cnode_copy` con `seL4_CanRead`).
-3. Mapear en el segundo vspace (`sel4utils_map_page`).
+2. Hacer una **cap-copy de solo lectura** (`COPY` con `SOT_R`).
+3. Mapear en el segundo vspace (`MAP`).
 
 Ver [[03 Nucleo/root|root]] (minting de EPs), [[03 Nucleo/procd|procd]] (SHM), [[10 Referencias/Layout de IPC|Layout de IPC]], y la doc `docs/architecture/03-cap-extensions.md`.

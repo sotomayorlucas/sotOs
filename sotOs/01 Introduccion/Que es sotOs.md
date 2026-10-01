@@ -7,7 +7,7 @@ estado: completo
 
 # Qué es sotOs
 
-**sotOs** (*State Of Truth OS*) es un **sistema operativo de engaño** construido sobre el microkernel formalmente verificado **seL4**. Ejecuta binarios **Linux sin modificar** dentro de sandboxes aisladas (**sotBox**), con la capacidad de **revertir silenciosamente todas las escrituras del atacante** o **fabricar todas sus lecturas**, de forma instantánea e invisible, y con una identidad de red TLS/SSH *byte-exacta* indistinguible del Linux de producción.
+**sotOs** (*State Of Truth OS*) es un **sistema operativo de engaño** construido sobre **sotKernel**, un kernel propio con verificación por módulo y por niveles. Ejecuta binarios **Linux sin modificar** dentro de sandboxes aisladas (**sotBox**), con la capacidad de **revertir silenciosamente todas las escrituras del atacante** o **fabricar todas sus lecturas**, de forma instantánea e invisible, y con una identidad de red TLS/SSH *byte-exacta* indistinguible del Linux de producción.
 
 La frase que resume el proyecto:
 
@@ -19,8 +19,8 @@ El **operador** ve la **verdad** (todos los sotBox, sus tiers, su estado); el **
 
 ## Stack técnico
 
-- **Kernel:** seL4 (verificado formalmente)
-- **Lenguaje:** C11 puro sobre `libsel4`
+- **Kernel:** sotKernel (verificación por módulo, con nivel declarado)
+- **Lenguaje:** C11 puro sobre libsot
 - **Build:** `just` + CMake + Ninja (no cargo)
 - **Plataforma:** x86_64
 
@@ -29,7 +29,7 @@ El **operador** ve la **verdad** (todos los sotBox, sus tiers, su estado); el **
 | Pieza | Qué hace |
 |---|---|
 | **sotBox** | sandbox aislada que contiene un proceso invitado |
-| **LucAs** | supervisor por sotBox que hace que seL4 parezca Linux al invitado |
+| **LucAs** | supervisor por sotBox que hace que el sistema parezca Linux al invitado |
 | **STAR** | el motor que voltea un sotBox entre tiers, instantánea e invisiblemente |
 
 Ver [[Arquitectura general]], [[Modelo de amenaza]], [[Tiers y STAR (funtores)]].

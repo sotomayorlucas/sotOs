@@ -28,7 +28,7 @@ estado: completo
 | Mach-O | [[08 daVE/mach\|mach]] |
 | telemetría | [[08 daVE/telemetry\|telemetry]] |
 | deception | [[08 daVE/deception-policy\|deception-policy]] |
-| mapper seL4 | [[08 daVE/mapper\|mapper]] |
+| mapper (respaldo del kernel) | [[08 daVE/mapper\|mapper]] |
 | despacho Linux | [[04 LucAs/dispatch\|dispatch]] |
 | loader ELF | [[04 LucAs/elf_loader\|elf_loader]] |
 | VFS | [[04 LucAs/VFS y backends\|VFS y backends]] |

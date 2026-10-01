@@ -19,6 +19,6 @@ int sotabi_render_stream(...);  /* render-stream del contenido elegido (pull por
 
 ## El porqué
 
-> `sotctl` es un binario seL4 que alcanza el *núcleo de verdad* (`truth_core`), a diferencia de un sotBox Linux que ve la persona curada. Es el canal del operador que **no** pasa por la fachada — la misma asimetría, desde el lado del operador.
+> `sotctl` es un binario nativo que alcanza el *núcleo de verdad* (`truth_core`), a diferencia de un sotBox Linux que ve la persona curada. Es el canal del operador que **no** pasa por la fachada — la misma asimetría, desde el lado del operador.
 
 Ver [[03 Nucleo/sotcrt + sotabi|sotabi]], [[sotshell]], [[04 LucAs/infra|truth_core]].

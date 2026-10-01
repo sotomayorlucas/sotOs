@@ -32,15 +32,15 @@ flowchart TD
     SOTSHELL[🖥️ sotshell · consola del operador] --> ORCH
     SOTCTL[🛠️ sotctl] --> ORCH
 
-    seL4 --- ROOT
-    ORCH --- seL4
+    sotKernel --- ROOT
+    ORCH --- sotKernel
 
     classDef kernel fill:#1b1b1b,stroke:#555,color:#fff
     classDef proc fill:#123,stroke:#4af,color:#cdf
     classDef orch fill:#122,stroke:#4af,color:#cdf
     classDef attacker fill:#300,stroke:#f66,color:#fcc
     classDef operator fill:#032,stroke:#6f6,color:#cfc
-    class seL4 kernel
+    class sotKernel kernel
     class ROOT,PROCD,SOTINIT,SOTCRON,ANOMALY,STO proc
     class ORCH,SOTFS,SOTNET,FAULT orch
     class SOTBOX,DAVE,NETSYNTH attacker

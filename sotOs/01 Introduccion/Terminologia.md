@@ -15,7 +15,7 @@ Glosario de los nombres *de runtime* del proyecto. (El documento completo del re
 |---|---|
 | **sotBox** | sandbox aislada que contiene un programa invitado |
 | **tier** | qué tan real es la vista del invitado: 0 = real · 1 = escrituras silenciadas · 2 = lecturas falsificadas |
-| **LucAs** | supervisor por sotBox que hace que seL4 parezca Linux al invitado |
+| **LucAs** | supervisor por sotBox que hace que el sistema parezca Linux al invitado |
 | **STAR** | motor que voltea un sotBox entre tiers instantánea e invisiblemente |
 | **capacidad (cap)** | token de kernel infalsificable para acceder a un recurso — sin token no hay acceso |
 | **functor** | comportamiento categórico `F_0`/`F_1`/`F_2`/`F_0e` que se intercambia por puntero |
@@ -47,6 +47,6 @@ El proyecto pasó por un *rename* de metáforas a nombres técnicos (sin cambio 
 - **`LucAs`** y `src/lucas/` — el supervisor L1, por elección del mantenedor.
 - **`sotos-phantom`** — el CN del cert TLS horneado (renombrarlo rompe el handshake y los gates de fingerprint JA3S/JA4S).
 - **Tells atacante-visibles** (contenido honeypot intencional): rutas `/honey-aws-creds`, `/honey-readme.txt`, salts `$6$honeyroot$`, artefactos `backdoor.service`/`backdoor.timer`.
-- **Nombres reales:** musl, seL4, BearSSL, SDL2, Wayland, TLS/SSH/DNS/JA3, ELF, DOOM.
+- **Nombres reales:** musl, sotKernel, BearSSL, SDL2, Wayland, TLS/SSH/DNS/JA3, ELF, DOOM.
 
 Ver [[02 Arquitectura/Tiers y STAR (funtores)|Tiers y STAR]] y [[02 Arquitectura/Personas|Personas]].

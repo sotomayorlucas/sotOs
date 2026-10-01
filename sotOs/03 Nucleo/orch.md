@@ -40,7 +40,7 @@ estado: completo
 
 ## La división orch/procd
 
-> orch hace la **mecánica** seL4 (spawn, fork, mapeo, faults); procd hace el **accounting** (slot, pid, tier, functor, pledge). Un hecho, un dueño.
+> orch hace la **mecánica** del kernel (spawn, fork, mapeo, faults); procd hace el **accounting** (slot, pid, tier, functor, pledge). Un hecho, un dueño.
 
 ## El fault loop
 

@@ -52,7 +52,7 @@ typedef struct {
 
 ## El union (`backends_union` + `backends_union_ops`)
 
-- **`backends_union.c`** — el **núcleo de decisión puro** (host-testable, sin deps seL4):
+- **`backends_union.c`** — el **núcleo de decisión puro** (host-testable, sin dependencias del kernel):
 
 ```c
 int union_resolve_layer(uint8_t upper_has, uint8_t upper_whiteout, uint8_t base_has);
@@ -81,6 +81,6 @@ int fmap_invalidations(...);
 int fmap_invalidations_truncate(...);
 ```
 
-Aritmética pura (host-testable) que decide qué páginas invalidar cuando cambia/trunca un inodo mapeado (MAP_SHARED). La decisión (aritmética) separada de la ejecución seL4 (en `handlers_mem.c`).
+Aritmética pura (host-testable) que decide qué páginas invalidar cuando cambia/trunca un inodo mapeado (MAP_SHARED). La decisión (aritmética) separada de la ejecución del kernel (en `handlers_mem.c`).
 
 Ver [[backends_static]], [[backends_sysroot]], [[backends_sotfs]], [[backends_proc]].

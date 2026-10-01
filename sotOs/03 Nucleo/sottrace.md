@@ -7,7 +7,7 @@ estado: completo
 
 # sottrace · trazado y auditoría
 
-**sottrace** (`src/sottrace/`) es la instrumentación de auditoría *live* de orch. Es puro (sin seL4), con sinks configurables.
+**sottrace** (`src/sottrace/`) es la instrumentación de auditoría *live* de orch. Es puro (sin dependencias del kernel), con sinks configurables.
 
 ## Archivos clave
 

@@ -11,7 +11,7 @@ estado: completo
 
 ## Responsabilidad
 
-- **Walk de timers** (1 s) + handlers de consulta en el mismo loop `seL4_NBRecv`.
+- **Walk de timers** (1 s) + handlers de consulta en el mismo loop `sot_msg_nbrecv`.
 - **Parsear** `OnCalendar=*-*-* HH:MM:SS` y `OnUnitActiveSec=<N>(s|min|h|d)`.
 - **Disparar** a sotinit vía `SOTINIT_OP_ACTIVATE`.
 
@@ -19,7 +19,7 @@ estado: completo
 
 | Archivo | Qué hace |
 |---|---|
-| `main.c` | entry + poll loop (`seL4_NBRecv` con badge gating) |
+| `main.c` | entry + poll loop (`sot_msg_nbrecv` con badge gating) |
 | `calendar.c` | `sotcron_parse_on_calendar`, `sotcron_compute_next_calendar` |
 | `scan.c` | timers embebidos (`demo-tick.timer` → 30 s) |
 | `queries.c` | `SOTCRON_OP_LIST` / `FIRE_NOW` |
@@ -35,7 +35,7 @@ estado: completo
 
 ## El porqué del poll no bloqueante
 
-> El loop **nunca** bloquea: combina el walk de timers con los handlers de consulta. Un `seL4_Recv` bloqueante dejaría los timers sin disparar mientras espera un mensaje que no llega.
+> El loop **nunca** bloquea: combina el walk de timers con los handlers de consulta. Un `sot_msg_recv` bloqueante dejaría los timers sin disparar mientras espera un mensaje que no llega.
 
 ## La persistencia "never-fire"
 

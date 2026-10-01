@@ -52,7 +52,7 @@ estado: completo
 
 - `SEC_IMAGE` → la vista lleva código → RWX (divergencia con filo, contada en `n_sec_image`). Un programa que mapea su propio ntdll, le aplica relocaciones y llama `NtClose` en la copia (`virtual.c:2145`) necesita páginas ejecutables.
 - El respaldo (`sec_map`/`sec_unmap`) — las páginas son de la sección; si se niega, el modelo **no se queda la vista** (`n_vm_backend_refused`).
-- **El hijo (who==2)** — mapea en su VAD + buffer, sin tocar el respaldo de seL4.
+- **El hijo (who==2)** — mapea en su VAD + buffer, sin tocar el respaldo del kernel.
 
 ## Dos vistas vivas = inyección
 

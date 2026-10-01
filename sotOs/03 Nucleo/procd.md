@@ -11,7 +11,7 @@ estado: completo
 
 ## Responsabilidad
 
-- **Accounting** de procesos: slot, `synthetic_pid`, tier, functor, pledge. La mecánica seL4 queda en orch.
+- **Accounting** de procesos: slot, `synthetic_pid`, tier, functor, pledge. La mecánica del kernel queda en orch.
 - **Event ring**: anillo SPSC en SHM que publica `PROC_BORN/EXITED/SIGCHLD/REAPED` a los lectores (orch, lucas, anomaly).
 - **WAL mirror**: espeja las mutaciones de procesos al WAL de sotfs (`procd_mut` es *audit trail forward-only*, no fuente de restauración).
 
@@ -19,7 +19,7 @@ estado: completo
 
 | Archivo | Qué hace |
 |---|---|
-| `main.c` | dispatcher IPC (`seL4_Recv`) |
+| `main.c` | dispatcher IPC (`sot_msg_recv`) |
 | `handlers_lifecycle.c` | `OP_SPAWN/FORK/EXIT/WAIT/EXEC` |
 | `event_ring.c` | anillo de eventos (`head_seq` atómico, `OVERFLOW` > N/2) |
 | `table.c` | slot allocator de procs/threads (slot 0 = "no parent", pid monotónico) |
