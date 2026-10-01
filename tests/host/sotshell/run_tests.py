@@ -33,7 +33,7 @@ def compile_test(source, test, binary, full=False, scenario="default"):
     header, _ = demo_scenario.render(demo_scenario.load_scenarios(), scenario, "FULL" if full else "LEAN")
     demo_scenario.write_if_changed(binary.parent / "demo-prefix.inc", header)
     compiler = shlex.split(os.environ.get("CC", "cc"))
-    run(compiler + ["-std=c11", "-Wall", "-Wextra", "-Werror",
+    run(compiler + ["-std=c11", "-DSOT_HOST_IPC=1", "-DSOT_HOST_HAS_IOPORT=1", "-Wall", "-Wextra", "-Werror",
                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                    "-I" + str(SOURCE), "-I" + str(binary.parent)] + (["-DSOTOS_DEMO_FULL=1"] if full else [])
         + [str(source), str(test), "-o", str(binary)])
@@ -41,7 +41,7 @@ def compile_test(source, test, binary, full=False, scenario="default"):
 
 def compile_native(sources, binary):
     compiler = shlex.split(os.environ.get("CC", "cc"))
-    run(compiler + ["-std=c11", "-Wall", "-Wextra", "-Werror",
+    run(compiler + ["-std=c11", "-DSOT_HOST_IPC=1", "-DSOT_HOST_HAS_IOPORT=1", "-Wall", "-Wextra", "-Werror",
                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                    "-I" + str(HERE / "stubs"), "-I" + str(ROOT / "include"), "-I" + str(ROOT / "sotkernel" / "include"),
                    "-I" + str(SOURCE)] + list(map(str, sources)) + ["-o", str(binary)])
@@ -347,7 +347,7 @@ class ShellModulesTest(unittest.TestCase):
                 'static const char *s[] = {\n#include "prefix.inc"\n};\n'
                 'int main(void) { fwrite(s[0], 1, strlen(s[0]), stdout); return 0; }\n')
             binary = directory / "escape"
-            run(shlex.split(os.environ.get("CC", "cc")) + ["-std=c11", "-Wall", "-Wextra", "-Werror",
+            run(shlex.split(os.environ.get("CC", "cc")) + ["-std=c11", "-DSOT_HOST_IPC=1", "-DSOT_HOST_HAS_IOPORT=1", "-Wall", "-Wextra", "-Werror",
                 str(directory / "main.c"), "-o", str(binary)])
             self.assertEqual(run([str(binary)]), text.encode())
             path = directory / "scenarios.json"

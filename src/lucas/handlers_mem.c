@@ -1851,21 +1851,6 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
         gm_unpeek(st, local);
     }
 
-#ifdef CONFIG_X86_MPK
-    /* OBSD- · attach protection key 1 to execute-only mappings.
-     * Combined with the orch-startup PKRU config that sets key 1 = AD,
-     * this gives pure execute-only: malware can jump to .text but
-     * cannot read its bytes back (defeats ROP gadget scouting). */
-    if ((prot & LX_PROT_EXEC) && !(prot & LX_PROT_WRITE)) {
-        for (size_t i = 0; i < pages; ++i) {
-            uintptr_t pv = chosen_vaddr + i * 4096;
-            sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)pv));
-            if (frame) {
-                (void)sot_X86_Frame_SetProtectionKey(frame, 1);
-            }
-        }
-    }
-#endif
 
     /* C1 · one line per successful file-backed mmap (entry+ok coalesced) ·
      * Python/busybox startup maps many files, so a single summary line per
@@ -2418,26 +2403,6 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     lucas_prot_note(st, chosen_vaddr, chosen_vaddr + pages * 4096, rights);
     }
 
-#ifdef CONFIG_X86_MPK
-    /* OBSD- · attach protection key 1 to execute-only mappings.
-     * Combined with the orch-startup PKRU config that sets key 1 = AD,
-     * this gives pure execute-only: malware can jump to .text but
-     * cannot read its bytes back (defeats ROP gadget scouting).
-     *
-     * Iterate frames in the new mapping and set key 1 on each.  The
-     * X86_Frame_SetProtectionKey invocation comes from sibling Unit M1
-     * (KernelLucasMPK cmake flag → CONFIG_X86_MPK).  Block is dead code
-     * when the kernel patch isn't applied. */
-    if ((prot & X) && !(prot & W)) {
-        for (size_t i = 0; i < pages; ++i) {
-            uintptr_t pv = chosen_vaddr + i * 4096;
-            sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)pv));
-            if (frame) {
-                (void)sot_X86_Frame_SetProtectionKey(frame, 1);
-            }
-        }
-    }
-#endif
 
     /* obsd-: log every successful anonymous mmap for visibility.
      * guard@ is the first byte of the unmapped guard page past the

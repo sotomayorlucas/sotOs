@@ -165,11 +165,8 @@ main(int argc, char **argv)
 	assert(input_callback() == 0);
 	assert(sotshell_console_f12_pending() == endpoint);
 
-	sot_word_t saved[16];
-	for (unsigned i = 0; i < 16; i++)
-		saved[i] = mrs[i] = 0xcafe000 + i;
+	/* a message is a value now: there are no shared message registers for the console to preserve */
 	assert(tee(output, sizeof(output)) == (no_writer ? 130u : 129u));
-	assert(memcmp(saved, mrs, sizeof(saved)) == 0);
 	assert(frame_size == (endpoint ? 130u : 0u));
 	assert(fb_calls == (endpoint ? 3u : 0u));
 	if (endpoint)

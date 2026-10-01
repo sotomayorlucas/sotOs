@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <sotapi/sotapi.h>
 #include <sot/ipc.h>
-#include <sotutils/process.h> /* SOTUTILS_TCB_SLOT */
+#include <sot/cspace.h>       /* SOT_CS_TCB */
 #include <orch/proto.h>
 #include "parser.h"
 
@@ -219,7 +219,7 @@ main(int argc, char *argv[])
 	}
 	if (imode != 0) { /* Interactive boot has already run its console. */
 		sotshell_system_poweroff(orch_ep);
-		sot_TCB_Suspend(SOTUTILS_TCB_SLOT);
+		(void)sot_obj(SOT_OBJ_TCB_SUSPEND, SOT_CS_TCB, 0, 0, 0);
 		return 0;
 	}
 
@@ -344,8 +344,8 @@ main(int argc, char *argv[])
 		sotshell_system_poweroff(orch_ep);
 	}
 
-	/* sotShell is a sotutils child: its TCB is SOTUTILS_TCB_SLOT.
+	/* sotShell is a spawned child: its TCB is SOT_CS_TCB.
 	 * The initial-thread capability slot belongs to a different layout. */
-	sot_TCB_Suspend(SOTUTILS_TCB_SLOT);
+	(void)sot_obj(SOT_OBJ_TCB_SUSPEND, SOT_CS_TCB, 0, 0, 0);
 	return 0;
 }

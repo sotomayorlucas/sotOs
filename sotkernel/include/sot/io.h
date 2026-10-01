@@ -11,6 +11,22 @@
 #define SOT_OBJ_FN sot_obj
 #endif
 
+#ifdef SOT_HOST_IPC
+#include <sotapi/sotapi.h>	/* the test's stubs */
+/* the host tests model ports at the legacy level (the stubs under tests/host) */
+typedef struct { int error; uint32_t result; } sot_io_in_t;
+#ifdef SOT_HOST_HAS_IOPORT
+sot_X86_IOPort_In8_t sot_X86_IOPort_In8(sot_cap_t cap, uint16_t port);
+static inline sot_io_in_t
+sot_io_in8(uint64_t cap, uint16_t port)
+{
+	sot_X86_IOPort_In8_t r = sot_X86_IOPort_In8(cap, port);
+	sot_io_in_t o = { r.error, r.result };
+
+	return o;
+}
+#endif
+#else
 /* The result of reading a port: error != 0 when the capability does not cover the port. */
 typedef struct { int error; uint32_t result; } sot_io_in_t;
 
@@ -56,5 +72,7 @@ sot_putc(char c)
 {
 	(void)sot_syscall3(SOT_SYS_WRITE, (uint64_t)&c, 1, 0);
 }
+
+#endif /* SOT_HOST_IPC */
 
 #endif

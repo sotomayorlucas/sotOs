@@ -188,22 +188,19 @@ static sot_cap_t wl_slot_alloc(void)
     return g_slot_next++;
 }
 
-/* Retype one object out of the current untyped, advancing to the next when one
- * is exhausted. Returns the slot, or 0. */
-static sot_cap_t wl_retype(sot_word_t type, sot_word_t size_bits)
+/* Retype one frame out of the current untyped, advancing to the next when one is exhausted. Returns the slot, or 0. */
+static sot_cap_t wl_retype_frame(void)
 {
     while (g_ut_cur < g_ut_n) {
         sot_cap_t slot = wl_slot_alloc();
         if (slot == 0) return 0;
-        int e = sot_Untyped_Retype(g_ut[g_ut_cur], type, size_bits,
-                                    WL_CNODE, 0, 0, slot, 1);
-        if (e == sot_NoError) return slot;
-        /* sot_NotEnoughMemory (10) means this block is spent · move on. Any
-         * other error is a real fault and retrying elsewhere would only hide
-         * it, so it is reported once and given up on. */
-        if (e != sot_NotEnoughMemory) {
-            printf("[wl-compositor] retype type=%lu err=%d · giving up\n",
-                   (unsigned long)type, e);
+        struct sot_retype rt = { .src = g_ut[g_ut_cur], .type = SOT_T_FRAME, .pages = 1, .dst_cnode = SOT_CNODE_SELF, .dst_idx = slot };
+        int64_t e = sot_obj(SOT_OBJ_RETYPE2, (uint64_t)&rt, 0, 0, 0);
+        if (e >= 0) return slot;
+        /* ENOMEM means this block is spent · move on. Any other error is a real fault and retrying elsewhere would only hide it, so it
+         * is reported once and given up on. */
+        if (e != -SOT_ENOMEM) {
+            printf("[wl-compositor] retype err=%ld · giving up\n", (long)e);
             return 0;
         }
         g_ut_cur++;
@@ -212,39 +209,16 @@ static sot_cap_t wl_retype(sot_word_t type, sot_word_t size_bits)
     return 0;
 }
 
-/* Map `frame` at `vaddr`, building whatever paging structures are missing.
- *
- * seL4 reports a missing level as sot_FailedLookup, and does not say WHICH
- * level, so the recovery tries them outermost-first: a PDPT, then a PD, then a
- * PT, retrying the map after each. That converges in at most three rounds
- * because each success fills exactly one level. Returns 0 on success. */
-static int wl_map_frame(sot_cap_t frame, uintptr_t vaddr, sot_CapRights_t rights)
+/* Map `frame` at `vaddr` with `rights` (SOT_R / SOT_W): the kernel builds the paging levels it needs itself. Returns 0 on success. */
+static int wl_map_frame(sot_cap_t frame, uintptr_t vaddr, uint64_t rights)
 {
-    for (int round = 0; round < 4; ++round) {
-        int e = sot_X86_Page_Map(frame, SOTUTILS_PD_SLOT, vaddr, rights,
-                                  sot_X86_Default_VMAttributes);
-        if (e == sot_NoError) return 0;
-        if (e != sot_FailedLookup) {
-            printf("[wl-compositor] map @0x%lx err=%d\n", (unsigned long)vaddr, e);
-            return e;
-        }
-        sot_cap_t pdpt = wl_retype(sot_X86_PDPTObject, 0);
-        if (pdpt && sot_X86_PDPT_Map(pdpt, SOTUTILS_PD_SLOT, vaddr,
-                                      sot_X86_Default_VMAttributes) == sot_NoError)
-            continue;
-        sot_cap_t pd = wl_retype(sot_X86_PageDirectoryObject, 0);
-        if (pd && sot_X86_PageDirectory_Map(pd, SOTUTILS_PD_SLOT, vaddr,
-                                             sot_X86_Default_VMAttributes) == sot_NoError)
-            continue;
-        sot_cap_t pt = wl_retype(sot_X86_PageTableObject, 0);
-        if (pt && sot_X86_PageTable_Map(pt, SOTUTILS_PD_SLOT, vaddr,
-                                         sot_X86_Default_VMAttributes) == sot_NoError)
-            continue;
-        printf("[wl-compositor] map @0x%lx · could not build paging levels\n",
-               (unsigned long)vaddr);
-        return -1;
+    int64_t e = sot_obj(SOT_OBJ_MAP, frame, vaddr, rights, SOT_CNODE_SELF);
+
+    if (e < 0) {
+        printf("[wl-compositor] map @0x%lx err=%ld\n", (unsigned long)vaddr, (long)e);
+        return (int)-e;
     }
-    return -1;
+    return 0;
 }
 
 /* Prove the machinery before anything depends on it: allocate a frame, map it,
@@ -261,9 +235,9 @@ static void wl_selfmap_selftest(void)
                "cannot map its own memory\n");
         return;
     }
-    sot_cap_t f = wl_retype(sot_X86_4K, 12);
+    sot_cap_t f = wl_retype_frame();
     if (f == 0) { printf("[wl-compositor] self-map · frame retype failed\n"); return; }
-    if (wl_map_frame(f, WL_SELFTEST_VA, sot_ReadWrite) != 0) {
+    if (wl_map_frame(f, WL_SELFTEST_VA, SOT_R | SOT_W) != 0) {
         printf("[wl-compositor] self-map · FAILED to map\n"); return;
     }
     volatile uint32_t *p = (volatile uint32_t *)WL_SELFTEST_VA;
@@ -305,8 +279,8 @@ static sot_word_t wl_ctl(const sot_msg_t *in, sot_word_t op, sot_word_t len, uns
         if (ncaps != 0 || id >= WL_MAX_POOLS || n > WL_POOL_SLOTS) return 22;
         for (sot_word_t i = 0; i < n; ++i) {
             sot_cap_t slot = (sot_cap_t)WL_POOL_SLOT(id, i);
-            sot_X86_Page_Unmap(slot);
-            sot_CNode_Delete(WL_CNODE, slot, WL_CNODE_D);
+            (void)sot_obj(SOT_OBJ_UNMAP_FRAME, slot, 0, 0, 0);
+            (void)sot_obj(SOT_OBJ_DELETE, slot, 0, 0, 0);
         }
         g_ctl_pool_frames -= (g_ctl_pool_frames < n) ? g_ctl_pool_frames : (unsigned)n;
         printf("[wl-compositor] ctl drop pool=%lu · %lu frame(s) unmapped + deleted\n",
@@ -320,7 +294,7 @@ static sot_word_t wl_ctl(const sot_msg_t *in, sot_word_t op, sot_word_t len, uns
                (unsigned long)op, ncaps);
         return 22;   /* EINVAL */
     }
-    sot_cap_t dst; uintptr_t va; sot_CapRights_t rights;
+    sot_cap_t dst; uintptr_t va; uint64_t rights;
 
     if (op == WL_CTL_POOL_FRAME && len >= 4) {
         sot_word_t id = sot_msg_get(in, 1), idx = sot_msg_get(in, 2);
@@ -331,7 +305,7 @@ static sot_word_t wl_ctl(const sot_msg_t *in, sot_word_t op, sot_word_t len, uns
         }
         dst    = (sot_cap_t)WL_POOL_SLOT(id, idx);
         va     = WL_POOL_VA(id) + (uintptr_t)idx * 4096;
-        rights = sot_CanRead;          /* the client draws · we only read */
+        rights = SOT_R;          /* the client draws · we only read */
         g_ctl_pool_frames++;
     } else if (op == WL_CTL_SCANOUT && len >= 3) {
         sot_word_t idx = sot_msg_get(in, 1);
@@ -341,7 +315,7 @@ static sot_word_t wl_ctl(const sot_msg_t *in, sot_word_t op, sot_word_t len, uns
         }
         dst    = (sot_cap_t)(WL_SCANOUT_SLOT_BASE + idx);
         va     = WL_SCANOUT_VA + (uintptr_t)idx * 4096;
-        rights = sot_ReadWrite;        /* we composite INTO the scanout */
+        rights = SOT_R | SOT_W;        /* we composite INTO the scanout */
         g_ctl_scanout_frames++;
     } else {
         printf("[wl-compositor] ctl unknown op=%lu len=%lu\n",
@@ -349,18 +323,18 @@ static sot_word_t wl_ctl(const sot_msg_t *in, sot_word_t op, sot_word_t len, uns
         return 22;
     }
 
-    sot_CNode_Delete(WL_CNODE, dst, WL_CNODE_D);
-    int e = sot_CNode_Move(WL_CNODE, dst, WL_CNODE_D,
-                            WL_CNODE, g_recv_slot, WL_CNODE_D);
-    if (e != sot_NoError) {
-        printf("[wl-compositor] ctl move -> slot %lu err=%d\n", (unsigned long)dst, e);
-        sot_CNode_Delete(WL_CNODE, g_recv_slot, WL_CNODE_D);
+    (void)sot_obj(SOT_OBJ_DELETE, dst, 0, 0, 0);
+    struct sot_cnode_op mv = { SOT_CNODE_SELF, dst, SOT_CNODE_SELF, g_recv_slot, SOT_R | SOT_W | SOT_X | SOT_GRANT, SOT_KEEP_BADGE };
+    int e = sot_obj(SOT_OBJ_CNODE_COPY, (uint64_t)&mv, 0, 0, 0) < 0 ? -1 : 0;
+    (void)sot_obj(SOT_OBJ_DELETE, g_recv_slot, 0, 0, 0);      /* a move: the landing slot is empty again */
+    if (e != 0) {
+        printf("[wl-compositor] ctl move -> slot %lu failed\n", (unsigned long)dst);
         return 5;    /* EIO */
     }
     e = wl_map_frame(dst, va, rights);
     if (e != 0) {
         printf("[wl-compositor] ctl map @0x%lx err=%d\n", (unsigned long)va, e);
-        sot_CNode_Delete(WL_CNODE, dst, WL_CNODE_D);
+        (void)sot_obj(SOT_OBJ_DELETE, dst, 0, 0, 0);
         return 5;
     }
     *out_va = va;

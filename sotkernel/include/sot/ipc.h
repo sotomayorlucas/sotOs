@@ -65,22 +65,14 @@ sot_msg_get(const sot_msg_t *m, unsigned i)
 	return i < SOT_MSG_WORDS ? m->w[i] : 0;
 }
 
+#ifdef SOT_HOST_IPC
+#include <sot/host_ipc.h>
+#else
 /* the calling thread's IPC buffer (registered with the kernel at thread creation) */
 static inline struct sot_ipcbuf *
 sot__ib(void)
 {
 	return (struct sot_ipcbuf *)sot_GetIPCBuffer();
-}
-
-/* where capabilities that arrive with the next receive go: slot `index` of CNode `cnode` (consumed by one transfer: arm it before every recv) */
-static inline void
-sot_msg_recv_slot(sot_cap_t cnode, uint64_t index, uint64_t depth)
-{
-	struct sot_ipcbuf *ib = sot__ib();
-
-	ib->recv_cnode = cnode;
-	ib->recv_index = index;
-	ib->recv_depth = depth;
 }
 
 #define SOT__NB (1ULL << 62)	/* in the slot: never block */
@@ -124,6 +116,19 @@ sot__xfer(uint64_t nr, uint64_t slot, const sot_msg_t *in, sot_msg_t *out)
 			out->w[i] = 0;
 	}
 	return rc;
+}
+
+#endif
+
+/* where capabilities that arrive with the next receive go: slot `index` of CNode `cnode` (consumed by one transfer: arm it before every recv) */
+static inline void
+sot_msg_recv_slot(sot_cap_t cnode, uint64_t index, uint64_t depth)
+{
+	struct sot_ipcbuf *ib = sot__ib();
+
+	ib->recv_cnode = cnode;
+	ib->recv_index = index;
+	ib->recv_depth = depth;
 }
 
 /* send m to ep and wait for the reply, which replaces m */
