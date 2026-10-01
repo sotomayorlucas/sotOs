@@ -19,16 +19,14 @@
 
 #include <orch/tpm.h>
 #include <sotapi/sotapi.h>
-#include <sotutils/mapping.h>
-#include <sotutils/process.h>
-#include <vka/vka.h>
-#include <vka/object.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <sot/mem.h>
+#include <orch/oframe.h>
 
-extern vka_t *orch_vka(void);
+extern uint64_t orch_native_devmem(void);
 
 /* =========================================================================
  * TIS register map · all offsets relative to TPM_TIS_BASE + locality*0x1000.
@@ -83,7 +81,7 @@ extern vka_t *orch_vka(void);
  * ========================================================================= */
 static int           g_tpm_ready    = 0;
 static volatile uint8_t *g_tpm_mmio = NULL;
-static vka_object_t  g_tpm_frame;
+static uint64_t      g_tpm_frame;
 static uint8_t       g_tpm_cmdbuf[1024] __attribute__((aligned(8)));
 
 /* Generous polling bounds.  The TPM TIS bus is synchronous; under
@@ -529,27 +527,22 @@ int tpm_quote(const uint8_t *nonce, size_t nonce_len,
  * ========================================================================= */
 static int tpm_map_mmio(void)
 {
-    vka_t *vka = orch_vka();
-    int err = vka_alloc_frame_at(vka, TPM_TIS_FRAME_BITS,
-                                  (uintptr_t)TPM_TIS_BASE, &g_tpm_frame);
-    if (err) {
+    sot_mem_t *nm = orch_native();
+    uint64_t devmem = orch_native_devmem();
+    if (!nm || !devmem)
         return -1;
-    }
+    if (sot_devframe_new(nm, devmem, (uint64_t)TPM_TIS_BASE, &g_tpm_frame) != 0)
+        return -1;
 
     /* Pick a vaddr in a region that does not collide with bump-mapped DMA
      * buffers from virtio.  The virtio-blk driver uses 0x20000000-0x28000000
      * (see storage_virtio_blk.c); 0x3F000000 sits clear of that. */
-    void *vaddr = (void *)0x3F000000UL;
-    vka_object_t paging[8];
-    int npaging = 8;
-    err = sotutils_map_page(vka, SOTUTILS_PD_SLOT, g_tpm_frame.cptr,
-                              vaddr, sot_AllRights,
-                              0 /* cacheable=0 · MMIO must not cache */,
-                              paging, &npaging);
-    if (err) {
+    uint64_t vaddr = 0x3F000000UL;
+    if (SOT_OBJ_FN(SOT_OBJ_MAP, g_tpm_frame, vaddr, SOT_R | SOT_W, SOT_CNODE_SELF) < 0) {
+        sot_frame_drop(nm, g_tpm_frame);
         return -1;
     }
-    g_tpm_mmio = (volatile uint8_t *)vaddr;
+    g_tpm_mmio = (volatile uint8_t *)(uintptr_t)vaddr;
     return 0;
 }
 

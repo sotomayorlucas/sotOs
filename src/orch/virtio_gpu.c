@@ -1,17 +1,12 @@
 #include <lucas/gm.h>
+#include <orch/oframe.h>
 #include <orch/virtio_gpu.h>
 #include <sotfs/virtio_modern.h>
 #include <sotapi/sotapi.h>
 #include <sot/ipc.h>
-#include <vka/vka.h>
-#include <vka/object.h>
-#include <vka/capops.h>          /* v2.6 · vka_cnode_copy (export scanout to the compositor) */
-#include <sotutils/mapping.h>
-#include <sotutils/process.h>
 #include <string.h>
 #include <stdio.h>
 #include <orch/wl_ctl.h>
-extern vka_t *orch_vka(void);
 
 #define VIRTIO_GPU_DEVID                  0x1050
 #define VIRTIO_GPU_CMD_GET_DISPLAY_INFO   0x0100
@@ -84,19 +79,9 @@ static uintptr_t g_gpu_va_bump = 0x2D000000UL;
 
 static void *gpu_alloc_page(uintptr_t *pa_out)
 {
-    vka_t *vka = orch_vka();
-    vka_object_t f;
-    if (vka_alloc_frame(vka, sot_PageBits, &f)) return NULL;
-    void *va = (void *)g_gpu_va_bump;
-    vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
-    int npaging = VSPACE_MAP_PAGING_OBJECTS;
-    if (sotutils_map_page(vka, SOTUTILS_PD_SLOT, f.cptr, va,
-                           sot_AllRights, 1 /* cached */,
-                           paging, &npaging))
-        return NULL;
+    void *va = orch_page_at(g_gpu_va_bump, pa_out);
+    if (!va) return NULL;
     g_gpu_va_bump += 0x1000;
-    *pa_out = (uintptr_t)gm_paddr(f.cptr).paddr;
-    memset(va, 0, 0x1000);
     return va;
 }
 
@@ -182,23 +167,13 @@ int gpu_init(void)
          * lwip_egress.c (0x30000000+2MiB=0x30200000). */
         static uintptr_t fb_va = 0x33000000UL;
         g_fb = (uint8_t *)fb_va;
-        vka_t *vka = orch_vka();
         for (int i = 0; i < g_fb_pages; ++i) {
-            vka_object_t f;
-            if (vka_alloc_frame(vka, sot_PageBits, &f)) {
+            uint64_t slot;
+            if (!orch_pages_at(fb_va + (uintptr_t)i * 0x1000, 1, &slot, &g_fb_pa[i])) {
                 printf("[gpu] fb alloc fail @%d\n", i);
                 return -1;
             }
-            vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
-            int npaging = VSPACE_MAP_PAGING_OBJECTS;
-            if (sotutils_map_page(vka, SOTUTILS_PD_SLOT, f.cptr,
-                                   (void *)(fb_va + (uintptr_t)i * 0x1000),
-                                   sot_AllRights, 1, paging, &npaging)) {
-                printf("[gpu] fb map fail @%d\n", i);
-                return -1;
-            }
-            g_fb_pa[i]   = (uintptr_t)gm_paddr(f.cptr).paddr;
-            g_fb_caps[i] = f.cptr;   /* v2.6 · keep the cap so the compositor can map the scanout */
+            g_fb_caps[i] = slot;   /* v2.6 · keep the cap so the compositor can map the scanout */
         }
         memset(g_fb, 0, fb_bytes);
     }
@@ -346,18 +321,15 @@ uintptr_t gpu_send_to_compositor(sot_cap_t wl_ep, int *w, int *h, int *stride)
                g_fb_pages, WL_SCANOUT_SLOTS);
         return 0;
     }
-    vka_t *vka = orch_vka();
     for (int i = 0; i < g_fb_pages; ++i) {
-        cspacepath_t src, dst;
-        vka_cspace_make_path(vka, g_fb_caps[i], &src);
-        if (vka_cspace_alloc_path(vka, &dst)) { printf("[gpu] send cspace_alloc fail @%d\n", i); return 0; }
-        if (vka_cnode_copy(&dst, &src, sot_AllRights)) { printf("[gpu] send cnode_copy fail @%d\n", i); return 0; }
+        uint64_t dst;
+        if (orch_cap_copy(g_fb_caps[i], SOT_R | SOT_W, &dst)) { printf("[gpu] send cap copy fail @%d\n", i); return 0; }
         sot_msg_t m;
         sot_msg_init(&m, 0);
         sot_msg_put(&m, WL_CTL_SCANOUT);
         sot_msg_put(&m, (uint64_t)i);
         sot_msg_put(&m, (uint64_t)g_fb_pages);
-        sot_msg_add_cap(&m, dst.capPtr);
+        sot_msg_add_cap(&m, dst);
         sot_msg_call(wl_ep, &m);
         sot_word_t st  = (sot_word_t)m.label;
         sot_word_t rw  = (sot_word_t)m.len;

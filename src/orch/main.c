@@ -14,6 +14,7 @@
 #include <lucas/persona_blobs.h>     /* GENERADO · persona/*.toml embebidas */
 #include <stdlib.h>
 #include <string.h>
+#include <orch/oframe.h>
 #include <stdbool.h>
 #include <sotapi/sotapi.h>
 #include <sot/ipc.h>
@@ -5292,30 +5293,14 @@ int main(int argc, char *argv[]) {
                             /* Badge the endpoint with BADGE_ORCH_STO=0xA003 so
                              * the STO server can attribute calls from orch.
                              * We copy-with-badge using vka_cspace_alloc + CNode_Mint. */
-                            extern vka_t *orch_vka(void);
-                            vka_t *vka = orch_vka();
+                            uint64_t badged_u = 0;
                             sot_cap_t badged_slot = 0;
-                            int slot_err = vka_cspace_alloc(vka, &badged_slot);
+                            int slot_err = orch_cap_mint(sto_listen_ep, SOT_R | SOT_W | SOT_GRANT, 0xA003, &badged_u);
+                            badged_slot = (sot_cap_t)badged_u;
                             if (slot_err == 0) {
-                                cspacepath_t src_path, dst_path;
-                                vka_cspace_make_path(vka, sto_listen_ep, &src_path);
-                                vka_cspace_make_path(vka, badged_slot, &dst_path);
-                                sot_err_t mint_err = sot_CNode_Mint(
-                                    dst_path.root, dst_path.capPtr, dst_path.capDepth,
-                                    src_path.root, src_path.capPtr, src_path.capDepth,
-                                    sot_AllRights,
-                                    (sot_word_t)0xA003);
-                                if (mint_err == sot_NoError) {
-                                    orch_set_sto_ep(badged_slot);
-                                    printf("[orch] sotOs-sto spawned · STO EP=%lu (badged=0xA003) · real IPC enabled\n",
-                                           (unsigned long)badged_slot);
-                                } else {
-                                    /* Badge failed; use unbadged cap (server won't distinguish) */
-                                    vka_cspace_free(vka, badged_slot);
-                                    orch_set_sto_ep(sto_listen_ep);
-                                    printf("[orch] sotOs-sto spawned · STO EP=%lu (unbadged) · real IPC enabled\n",
-                                           (unsigned long)sto_listen_ep);
-                                }
+                                orch_set_sto_ep(badged_slot);
+                                printf("[orch] sotOs-sto spawned · STO EP=%lu (badged=0xA003) · real IPC enabled\n",
+                                       (unsigned long)badged_slot);
                             } else {
                                 /* No slot for badge copy; use unbadged */
                                 orch_set_sto_ep(sto_listen_ep);
@@ -6751,18 +6736,9 @@ int main(int argc, char *argv[]) {
                              * hung forever → the "perpetual terminal" never respawned
                              * on `exit` and the F12 operator-console toggle could not
                              * return.  Mirrors the accept/recv SaveCaller park. */
-                            extern vka_t *orch_vka(void);
-                            vka_t *bb_ov = orch_vka();
                             sot_cap_t bb_reply_slot = 0;
-                            if (vka_cspace_alloc(bb_ov, &bb_reply_slot) == 0) {
-                                cspacepath_t bb_rp;
-                                vka_cspace_make_path(bb_ov, bb_reply_slot, &bb_rp);
-                                if (sot_CNode_SaveCaller(bb_rp.root, bb_rp.capPtr,
-                                                          bb_rp.capDepth) != 0) {
-                                    vka_cspace_free(bb_ov, bb_reply_slot);
-                                    bb_reply_slot = 0;
-                                }
-                            }
+                            { uint64_t bb_rs = 0;
+                              if (orch_save_caller(&bb_rs) == 0) bb_reply_slot = (sot_cap_t)bb_rs; }
                             static const char *const bb_argv_bbash[] = { "busybox", "sh", "-i", NULL };
                             static const char *const bb_argv_bash[]  = { "bash", "-i", NULL };
                             const char *const *bb_argv = bb_argv_bbash;
@@ -6926,10 +6902,7 @@ int main(int argc, char *argv[]) {
                                 _m.label = bb_label;
                                 _m.len = 0;
                                 sot_msg_send(bb_reply_slot, &_m);
-                                cspacepath_t bb_rp;
-                                vka_cspace_make_path(bb_ov, bb_reply_slot, &bb_rp);
-                                sot_CNode_Delete(bb_rp.root, bb_rp.capPtr, bb_rp.capDepth);
-                                vka_cspace_free(bb_ov, bb_reply_slot);
+                                orch_slot_drop((uint64_t)bb_reply_slot);
                             } else {
                                 sot_msg_init(&_m, 0);
                                 _m.label = bb_label;

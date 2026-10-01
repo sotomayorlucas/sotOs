@@ -107,6 +107,16 @@ static int nproc_configure(sotutils_process_t *child, const char *binname, const
     return 0;
 }
 
+/* Give the child capability `src` (a slot in orch's CNode); its slot in the child's CNode, or 0. */
+static sot_cap_t nproc_give(sotutils_process_t *child, uint64_t src, uint64_t badge)
+{
+    sot_proc_t *np = nproc_of(child);
+    if (!np) return 0;
+    uint64_t slot = sot_cs_give(np, src, SOT_R | SOT_W | SOT_X | SOT_GRANT, badge);
+    child->cspace_next_free = np->next_slot;
+    return (sot_cap_t)slot;
+}
+
 static int nproc_launch(sotutils_process_t *child, int argc, char **argv)
 {
     sot_proc_t *np = nproc_of(child);
@@ -158,7 +168,6 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
     (void)listen_ep;   /* badged — cannot be re-minted; we use a fresh EP */
 
     if (orch_env_init() != 0) return -1;
-    vka_t   *vka    = orch_vka();          /* the mint/copy helpers below still build their source paths with it */
     sot_mem_t *nm   = orch_native();
 
     /* A fresh unbadged EP, fully owned by orch, so we can freely mint it into the child's CSpace. */
@@ -182,10 +191,7 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
      * failed NBRecv but leaves the MessageInfo/label STALE).  Unbadged collapses
      * both states to badge==0 and the loop busy-floods the stale label's handler
      * (e.g. a synth DNS_INSTALL storm) — the same bug the sotcron EP avoids. */
-    cspacepath_t ep_path;
-    vka_cspace_make_path(vka, (sot_cap_t)shell_ep_slot, &ep_path);
-    sot_cap_t child_slot = sotutils_mint_cap_to_process(
-        &child, ep_path, sot_AllRights, BADGE_SOTSHELL_OPERATOR);
+    sot_cap_t child_slot = nproc_give(&child, shell_ep_slot, BADGE_SOTSHELL_OPERATOR);
     if (child_slot == 0) {
         printf("[orch] spawn_native(%s): mint_cap_to_process failed\n", binname);
         return -1;
@@ -229,8 +235,8 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
                    "(data=%lu lsr=%lu) · serial disabled\n", binname,
                    (unsigned long)data_cap, (unsigned long)lsr_cap);
         } else {
-            io_port_child_slot   = sotutils_copy_cap_to_process(&child, vka, data_cap);
-            uart_lsr_child_slot  = sotutils_copy_cap_to_process(&child, vka, lsr_cap);
+            io_port_child_slot   = nproc_give(&child, data_cap, SOT_KEEP_BADGE);
+            uart_lsr_child_slot  = nproc_give(&child, lsr_cap, SOT_KEEP_BADGE);
             if (io_port_child_slot == 0 || uart_lsr_child_slot == 0) {
                 /* Half a UART is not a smaller grant, it is a broken one: the
                  * shell would spin on a status register it cannot read. Drop
@@ -275,10 +281,7 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
      * verb (MR(0)) without per-caller authentication. */
     sot_cap_t extra_child_slot = 0;
     if (extra_cap_in_orch != 0) {
-        cspacepath_t extra_path;
-        vka_cspace_make_path(vka, extra_cap_in_orch, &extra_path);
-        extra_child_slot = sotutils_mint_cap_to_process(
-            &child, extra_path, sot_AllRights, 0 /* unbadged */);
+        extra_child_slot = nproc_give(&child, extra_cap_in_orch, 0 /* unbadged */);
         if (extra_child_slot == 0) {
             printf("[orch] spawn_native(%s): mint extra cap (slot=%lu) failed · feature disabled\n",
                    binname, (unsigned long)extra_cap_in_orch);
@@ -300,10 +303,7 @@ int orch_spawn_native(const char *binname, const void *elf_bytes,
      * disables the dependent feature (cmd_cron for sotShell). */
     sot_cap_t extra_child_slot_2 = 0;
     if (extra_cap_in_orch_2 != 0) {
-        cspacepath_t extra_path_2;
-        vka_cspace_make_path(vka, extra_cap_in_orch_2, &extra_path_2);
-        extra_child_slot_2 = sotutils_mint_cap_to_process(
-            &child, extra_path_2, sot_AllRights, BADGE_SOTCRON_OPERATOR);
+        extra_child_slot_2 = nproc_give(&child, extra_cap_in_orch_2, BADGE_SOTCRON_OPERATOR);
         if (extra_child_slot_2 == 0) {
             printf("[orch] spawn_native(%s): mint extra cap 2 (slot=%lu) failed · feature disabled\n",
                    binname, (unsigned long)extra_cap_in_orch_2);
@@ -377,7 +377,6 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
                      sot_cap_t *out_done_ep)
 {
     if (orch_env_init() != 0) return -1;
-    vka_t    *vka  = orch_vka();         /* the mint/copy helpers below still build their source paths with it */
     sot_mem_t *nm  = orch_native();
 
     /* badge == 0 → copy orch's badged (0xA003) STO EP as-is (micro_baseline ·
@@ -400,12 +399,9 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
      * STO tx namespace. */
     sot_cap_t sto_child_slot;
     if (badge == 0) {
-        sto_child_slot = sotutils_copy_cap_to_process(&child, vka, sto_ep);
+        sto_child_slot = nproc_give(&child, sto_ep, SOT_KEEP_BADGE);
     } else {
-        cspacepath_t sto_path;
-        vka_cspace_make_path(vka, sto_ep, &sto_path);
-        sto_child_slot = sotutils_mint_cap_to_process(&child, sto_path,
-                                                        sot_AllRights, badge);
+        sto_child_slot = nproc_give(&child, sto_ep, badge);
     }
     if (sto_child_slot == 0) {
         printf("[orch] spawn_bench(%s): %s STO cap into child failed\n",
@@ -422,10 +418,7 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
         printf("[orch] spawn_bench(%s): done endpoint alloc failed\n", binname);
         return -1;
     }
-    cspacepath_t done_path;
-    vka_cspace_make_path(vka, (sot_cap_t)done_ep_slot, &done_path);
-    sot_cap_t done_child_slot = sotutils_mint_cap_to_process(&child, done_path,
-                                                              sot_AllRights, 0);
+    sot_cap_t done_child_slot = nproc_give(&child, done_ep_slot, 0);
     if (done_child_slot == 0) {
         printf("[orch] spawn_bench(%s): mint done EP into child failed\n", binname);
         return -1;

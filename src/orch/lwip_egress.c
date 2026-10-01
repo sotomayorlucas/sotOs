@@ -23,11 +23,6 @@
 #include <lucas/gm.h>
 #include <sotapi/sotapi.h>
 #include <sotapi/arch/syscalls.h>
-#include <vka/vka.h>
-#include <vka/object.h>
-#include <sotutils/mapping.h>
-#include <sotutils/process.h>      /* SOTUTILS_PD_SLOT */
-#include <sotutils/vspace.h>       /* VSPACE_MAP_PAGING_OBJECTS */
 #include <platsupport/io.h>
 #include <ethdrivers/raw.h>
 #include <ethdrivers/lwip.h>
@@ -40,9 +35,9 @@
 #include <netif/etharp.h>
 #include <stdio.h>
 #include <string.h>
+#include <orch/oframe.h>
 #include <stdint.h>
 
-extern vka_t    *orch_vka(void);
 extern sot_cap_t orch_io_cap_for_port(uint16_t port);
 extern uint32_t  virtio_net_bar0(void);     /* legacy I/O BAR of the 1st (δ) NIC */
 extern int       virtio_net_present(void);
@@ -118,7 +113,7 @@ unsigned char *oeg_lwip_heap = NULL;
 
 typedef struct { uintptr_t vaddr; size_t first_frame; size_t npages; int contig; int in_use; } oeg_dma_region_t;
 static oeg_dma_region_t g_oeg_regions[OEG_DMA_MAX_REGIONS];
-static vka_object_t      g_oeg_frames[OEG_DMA_MAX_FRAMES];
+static uint64_t          g_oeg_frames[OEG_DMA_MAX_FRAMES];     /* frame slots in orch's CNode */
 static uintptr_t         g_oeg_frame_pa[OEG_DMA_MAX_FRAMES];   /* per-page paddr (heap need not be contiguous) */
 static int               g_oeg_nframes = 0;
 static uintptr_t         g_oeg_vbump   = OEG_DMA_VBASE;
@@ -146,8 +141,9 @@ static void *oeg_dma_alloc(void *cookie, size_t size, int align, int cached, ps_
         memset((void *)v, 0, need);
         return (void *)v;
     }
-    vka_t *vka = orch_vka();
+    sot_mem_t *nm = orch_native();
     size_t npages = (size + 0xFFFu) / 0x1000u;
+    if (!nm) return NULL;
     if (npages == 0) npages = 1;
     if (align > 0x1000) {           /* page-aligned base already covers ≤4K align (virtio vring align) */
         printf("[lwip-dma] align %d > 4K unsupported\n", align);
@@ -168,24 +164,19 @@ static void *oeg_dma_alloc(void *cookie, size_t size, int align, int cached, ps_
      * always land contiguous from a fresh untyped — required for the device, which
      * derives the avail/used rings from one PFN; we warn if a vring-sized alloc is
      * not contiguous.  The big lwIP heap does NOT need contiguity. */
+    if (sot_vareserve_at(&nm->va, vbase, npages * 0x1000u) != 0) { printf("[lwip-dma] va window 0x%lx taken\n", (unsigned long)vbase); return NULL; }
     for (size_t i = 0; i < npages; ++i) {
-        vka_object_t *fr = &g_oeg_frames[first + i];
-        if (vka_alloc_frame(vka, sot_PageBits, fr) != 0) { printf("[lwip-dma] alloc_frame fail\n"); return NULL; }
-        gm_paddr_t pa = gm_paddr(fr->cptr);
-        if (pa.error) { printf("[lwip-dma] GetAddress fail\n"); return NULL; }
-        g_oeg_frame_pa[first + i] = (uintptr_t)pa.paddr;
-        if (i > 0 && (uintptr_t)pa.paddr != g_oeg_frame_pa[first] + i * 0x1000u) contig = 0;
-
-        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
-        int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        int err = sotutils_map_page(vka, SOTUTILS_PD_SLOT, fr->cptr,
-                                     (void *)(vbase + i * 0x1000u), sot_AllRights,
-                                     cached ? 1 : 0, paging, &npaging);
-        if (err) { printf("[lwip-dma] map_page @0x%lx err=%d\n", (unsigned long)(vbase + i * 0x1000u), err); return NULL; }
+        uint64_t *fr = &g_oeg_frames[first + i];
+        if (sot_frame_new(nm, fr) != 0) { printf("[lwip-dma] alloc_frame fail\n"); return NULL; }
+        uintptr_t pa = orch_frame_paddr(*fr);
+        if (pa == 0) { printf("[lwip-dma] GetAddress fail\n"); return NULL; }
+        g_oeg_frame_pa[first + i] = pa;
+        if (i > 0 && pa != g_oeg_frame_pa[first] + i * 0x1000u) contig = 0;
+        if (SOT_OBJ_FN(SOT_OBJ_MAP, *fr, vbase + i * 0x1000u, SOT_R | SOT_W, SOT_CNODE_SELF) < 0) {
+            printf("[lwip-dma] map_page @0x%lx failed\n", (unsigned long)(vbase + i * 0x1000u)); return NULL; }
     }
     if (!contig && npages <= 4)   /* vring-sized + non-contiguous → device may misread */
         printf("[lwip-dma] WARN: %zu-page DMA region not physically contiguous\n", npages);
-    memset((void *)vbase, 0, npages * 0x1000u);
     g_oeg_regions[reg] = (oeg_dma_region_t){ .vaddr = vbase, .first_frame = (size_t)first,
                                              .npages = npages, .contig = contig, .in_use = 1 };
     g_oeg_nframes += (int)npages;
@@ -225,27 +216,25 @@ static void oeg_dma_cache_op(void *cookie, void *addr, size_t size, dma_cache_op
  * heap size).  A 2 MiB page is one contiguous frame, so nothing straddles. */
 static int oeg_dma_init_contig(void)
 {
-    vka_t *vka = orch_vka();
-    vka_object_t *fr = &g_oeg_frames[g_oeg_nframes];
-    if (vka_alloc_frame(vka, sot_LargePageBits, fr) != 0) {   /* 2 MiB physically-contiguous frame */
+    sot_mem_t *nm = orch_native();
+    uint64_t *fr = &g_oeg_frames[g_oeg_nframes];
+    if (!nm || sot_obj_new(nm, SOT_T_FRAME, 512, fr) != 0) {   /* 2 MiB physically-contiguous frame */
         printf("[lwip-dma] 2 MiB frame alloc failed (no large untyped?) · 4 KiB fallback\n");
         return -1;
     }
-    gm_paddr_t pa = gm_paddr(fr->cptr);
-    if (pa.error) { printf("[lwip-dma] contig GetAddress fail\n"); return -1; }
+    uintptr_t pa = orch_frame_paddr(*fr);
+    if (pa == 0) { printf("[lwip-dma] contig GetAddress fail\n"); return -1; }
 
     uintptr_t vbase = (g_oeg_vbump + 0x1FFFFFu) & ~0x1FFFFFUL;   /* 2 MiB-align the vaddr */
-    vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
-    int npaging = VSPACE_MAP_PAGING_OBJECTS;
-    int err = sotutils_map_page(vka, SOTUTILS_PD_SLOT, fr->cptr, (void *)vbase,
-                                 sot_AllRights, 1 /*cached*/, paging, &npaging);
-    if (err) { printf("[lwip-dma] 2 MiB map @0x%lx err=%d\n", (unsigned long)vbase, err); return -1; }
+    if (sot_vareserve_at(&nm->va, vbase, 0x200000u) != 0) { printf("[lwip-dma] 2 MiB window @0x%lx taken\n", (unsigned long)vbase); return -1; }
+    if (SOT_OBJ_FN(SOT_OBJ_MAP, *fr, vbase, SOT_R | SOT_W, SOT_CNODE_SELF) < 0) {
+        printf("[lwip-dma] 2 MiB map @0x%lx failed\n", (unsigned long)vbase); return -1; }
 
     g_oeg_nframes += 1;
     g_oeg_vbump   = vbase + 0x200000u;
-    g_oeg_cbase = vbase; g_oeg_cpa = (uintptr_t)pa.paddr; g_oeg_coff = 0; g_oeg_cend = vbase + 0x200000u;
+    g_oeg_cbase = vbase; g_oeg_cpa = pa; g_oeg_coff = 0; g_oeg_cend = vbase + 0x200000u;
     printf("[lwip-dma] contiguous 2 MiB DMA pool @0x%lx pa=0x%lx (heap + vrings)\n",
-           (unsigned long)vbase, (unsigned long)pa.paddr);
+           (unsigned long)vbase, (unsigned long)pa);
     return 0;
 }
 

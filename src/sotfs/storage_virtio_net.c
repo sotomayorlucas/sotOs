@@ -39,16 +39,13 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sotutils/mapping.h>      /* sotutils_map_page */
-#include <sotutils/process.h>      /* SOTUTILS_PD_SLOT */
-#include <vka/vka.h>
-#include <vka/object.h>
+#include <sot/mem.h>
 extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-packet spam) */
 
 extern uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev,
                                          uint8_t func, uint8_t off);
 extern sot_cap_t orch_io_cap_for_port(uint16_t port);
-extern vka_t    *orch_vka(void);
+extern sot_mem_t *orch_native(void);
 
 #define VIRTIO_VENDOR_ID    0x1AF4
 #define VIRTIO_NET_LEGACY   0x1000
@@ -137,7 +134,7 @@ uint8_t virtio_net_irq_pin(void)  { return g_virtio_net.irq_pin; }
 #define VNET_FRAME_RX_BUF0    7
 #define VNET_TOTAL_FRAMES     (2 * VNET_QUEUE_PAGES + 1 + VNET_NUM_RX_BUFS)   /* = 11 */
 
-static vka_object_t  g_vnet_objs[VNET_TOTAL_FRAMES];
+static uint64_t      g_vnet_objs[VNET_TOTAL_FRAMES];   /* frame slots in orch's CNode */
 static uintptr_t     g_vnet_paddrs[VNET_TOTAL_FRAMES];
 static void         *g_vnet_vaddrs[VNET_TOTAL_FRAMES];
 
@@ -235,23 +232,22 @@ int virtio_net_init_queues(void)
            g_vn_mac[0], g_vn_mac[1], g_vn_mac[2],
            g_vn_mac[3], g_vn_mac[4], g_vn_mac[5]);
 
-    vka_t *vka = orch_vka();
+    sot_mem_t *nm = orch_native();
+    if (!nm) { printf("[virtio-net] no libsot share\n"); return -1; }
 
-    /* Phase A: Allocate ALL frames in one batch before ANY mapping.
-     * Prevents PT-object allocations from interleaving with frame
-     * allocations and breaking contiguity / paddr expectations. */
+    /* Phase A: Allocate ALL frames in one batch before ANY mapping, so the
+     * paddr contiguity expectations below hold. */
     for (int i = 0; i < VNET_TOTAL_FRAMES; ++i) {
-        int err = vka_alloc_frame(vka, sot_PageBits, &g_vnet_objs[i]);
-        if (err) {
-            printf("[virtio-net] vka_alloc_frame[%d] failed (err=%d)\n", i, err);
+        if (sot_frame_new(nm, &g_vnet_objs[i]) != 0) {
+            printf("[virtio-net] sot_frame_new[%d] failed\n", i);
             return -1;
         }
-        sot_X86_Page_GetAddress_t pa = sot_X86_Page_GetAddress(g_vnet_objs[i].cptr);
-        if (pa.error) {
-            printf("[virtio-net] Page_GetAddress[%d] failed (err=%d)\n", i, pa.error);
+        int64_t pa = SOT_OBJ_FN(SOT_OBJ_FRAME_ADDR, g_vnet_objs[i], 0, 0, 0);
+        if (pa < 0) {
+            printf("[virtio-net] FRAME_ADDR[%d] failed (err=%ld)\n", i, (long)pa);
             return -1;
         }
-        g_vnet_paddrs[i] = (uintptr_t)pa.paddr;
+        g_vnet_paddrs[i] = (uintptr_t)pa;
     }
 
     /* The two queue regions (RX frames 0..2, TX frames 3..5) must each be
@@ -270,23 +266,16 @@ int virtio_net_init_queues(void)
 
     /* Phase B: Map ALL frames into orch's address space. */
     uintptr_t vaddr = VNET_DMA_BASE;
+    if (sot_vareserve_at(&nm->va, VNET_DMA_BASE, (uint64_t)VNET_TOTAL_FRAMES * 4096) != 0) {
+        printf("[virtio-net] DMA window 0x%lx is taken\n", (unsigned long)VNET_DMA_BASE);
+        return -1;
+    }
     for (int i = 0; i < VNET_TOTAL_FRAMES; ++i) {
-        vka_object_t paging[VSPACE_MAP_PAGING_OBJECTS];
-        int npaging = VSPACE_MAP_PAGING_OBJECTS;
-        int err = sotutils_map_page(vka,
-                                      SOTUTILS_PD_SLOT,
-                                      g_vnet_objs[i].cptr,
-                                      (void *)vaddr,
-                                      sot_AllRights,
-                                      1 /* cacheable */,
-                                      paging, &npaging);
-        if (err) {
-            printf("[virtio-net] map_page[%d] @0x%lx failed (err=%d)\n",
-                   i, (unsigned long)vaddr, err);
+        if (SOT_OBJ_FN(SOT_OBJ_MAP, g_vnet_objs[i], vaddr, SOT_R | SOT_W, SOT_CNODE_SELF) < 0) {
+            printf("[virtio-net] map_page[%d] @0x%lx failed\n", i, (unsigned long)vaddr);
             return -1;
         }
         g_vnet_vaddrs[i] = (void *)vaddr;
-        memset((void *)vaddr, 0, 4096);
         vaddr += 4096;
     }
 
