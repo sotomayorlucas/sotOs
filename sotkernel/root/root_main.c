@@ -790,6 +790,37 @@ tcb_control(void)
 	eq("reap R", sot_obj(SOT_OBJ_REAP, 190, 0, 0, 0), 0);
 }
 
+/* libsot's memory layer (sot/mem.h) against the real kernel: map, touch, unmap, recycle, and the all-or-nothing failure paths. */
+#include <sot/mem.h>
+
+static void
+libsot_mem(void)
+{
+	uint64_t fl[32], sl[4], sl2[4];
+	sot_va_range_t vr[8];
+	sot_mem_t m;
+	volatile uint64_t *p = (volatile uint64_t *)VA(30);
+
+	sot_slots_init(&m.slots, 500, 503, fl, 32);	/* only THREE slots: a 4-page map must fail whole */
+	sot_vareserve_init(&m.va, vr, 8);
+	m.ut = UT;
+	eq("libsot: 4 pages with 3 slots fails", sot_map_new(&m, VA(30), 4, SOT_R | SOT_W, sl), -1);
+	eq("libsot: ...and leaks no slot", (int64_t)sot_slots_live(&m.slots), 0);
+	eq("libsot: ...nor an address range", (int64_t)m.va.n, 0);
+	eq("libsot: 3 pages fit", sot_map_new(&m, VA(30), 3, SOT_R | SOT_W, sl), 0);
+	p[0] = 0x1122334455667788ULL;
+	p[2 * 512] = 0xAABBCCDDEEFF0011ULL;		/* third page */
+	eq("libsot: the first page holds what we wrote", (int64_t)p[0], 0x1122334455667788LL);
+	eq("libsot: the third page holds what we wrote", (int64_t)p[2 * 512], (int64_t)0xAABBCCDDEEFF0011ULL);
+	eq("libsot: the same range cannot be taken twice", sot_map_new(&m, VA(30), 1, SOT_R, sl2), -1);
+	sot_unmap_free(&m, VA(30), 3, sl);
+	eq("libsot: unmap_free returns every slot", (int64_t)sot_slots_live(&m.slots), 0);
+	eq("libsot: ...and the range", (int64_t)m.va.n, 0);
+	eq("libsot: the slots are recycled and the memory is zeroed again", sot_map_new(&m, VA(30), 3, SOT_R | SOT_W, sl2), 0);
+	eq("libsot: a recycled page is zero", (int64_t)p[0], 0);
+	sot_unmap_free(&m, VA(30), 3, sl2);
+}
+
 void
 _start_c(const struct sot_bootinfo *bi)
 {
@@ -817,6 +848,7 @@ _start_c(const struct sot_bootinfo *bi)
 	io_tests();
 	sot_shaped();
 	tcb_control();
+	libsot_mem();
 	sot_puts("root: kernel objects ok, ");
 	sot_puthex(checks);
 	sot_puts(" checks\n");
