@@ -469,10 +469,10 @@ int main(void)
      * holder whose messages arrived with badge 0, which made badge 0 mean two
      * different things at the receiver -- "root is asking" and "nothing arrived"
      * -- so orch's idle detector had to fall back on the message LABEL, which
-     * seL4 does not clear on an empty NBRecv. With root badged, badge 0 means
+     * sotKernel does not clear on an empty NBRecv. With root badged, badge 0 means
      * exactly one thing.
      *
-     * The mint goes this way round because seL4 refuses to re-badge an endpoint
+     * The mint goes this way round because sotKernel refuses to re-badge an endpoint
      * cap that already carries one: orch_ep must stay the unbadged ORIGINAL for
      * the mints into anomaly/synth/procd/sotinit/sotcron below, and root's own
      * calls go through the copy. */
@@ -574,7 +574,7 @@ int main(void)
      * all. sotutils keeps next_free_slot() private but the three fields it
      * reads are public, so the path is built the same way it would.
      *
-     * The ranges are DISJOINT because seL4 refuses to issue one overlapping a
+     * The ranges are DISJOINT because sotKernel refuses to issue one overlapping a
      * live cap (isIOPortRangeFree -> sot_RevokeFirst; measured err=9 issuing
      * 0x3F8 while a full-range cap existed). And an IOPort cap cannot be
      * narrowed by derivation -- mint keeps [first,last] -- so every narrow cap
@@ -640,7 +640,7 @@ int main(void)
         /* High 64-bit PCI MMIO hole.  Modern QEMU (10.x i440fx) assigns the
          * virtio-gpu / virtio-keyboard / virtio-tablet 64-bit prefetchable BAR4
          * up in the high PCI hole — observed at ~0xe0000008000 (~15 TiB) — far
-         * above PCI_MMIO_HI.  seL4 covers that whole zone with ONE large device
+         * above PCI_MMIO_HI.  sotKernel covers that whole zone with ONE large device
          * untyped ([0x8000000000, 0x408000000000) · 64 TiB on this host), so a
          * single extra delegation lets orch vka_alloc_frame_at the high BARs.
          * Without it the virtio-gpu is invisible and the graphical console comes
@@ -1018,7 +1018,7 @@ int main(void)
          * root used to hand orch the compositor's vspace ROOT with AllRights so
          * orch could sotutils_map_page shared frames into it. That cap is the
          * power to map anything, anywhere, in that address space, permanently,
-         * with nothing the compositor holds to constrain it -- and seL4 x86
+         * with nothing the compositor holds to constrain it -- and sotKernel x86
          * offers no narrower form, because X86PageMap takes the root. No amount
          * of rights-tightening changes it; only changing WHO maps does.
          *
@@ -1281,7 +1281,7 @@ int main(void)
     /* §5f · GIVE THE COMPOSITOR MEMORY OF ITS OWN.
      *
      * The end state is that orch stops holding this process's PML4 -- the power
-     * to map anywhere in its address space, which seL4 x86 offers no narrower
+     * to map anywhere in its address space, which sotKernel x86 offers no narrower
      * form of, because X86PageMap takes the vspace root. The only fix is to
      * invert: orch hands over a FRAME and the compositor maps it. For that the
      * compositor has to be able to build page tables, which needs untyped. It
@@ -1373,7 +1373,7 @@ int main(void)
      * IRQHandler + Notification so it can block-and-wake on RX instead of
      * busy-polling (the throughput bottleneck on this uniprocessor build).
      * GSI 11 / PCI INTA / level-triggered active-low on QEMU i440fx (confirmed by
-     * the driver's PCI 0x3C read).  seL4 GetIOAPIC: arg `pin`=GSI (programmed into
+     * the driver's PCI 0x3C read).  sotKernel GetIOAPIC: arg `pin`=GSI (programmed into
      * the IOAPIC redirection entry), arg `vector`=a logical user-irq index in
      * [0,107] (kernel maps it to irq=idx+16, IDT vector=irq+32); we reuse 11 for
      * both.  level=1, polarity=1 (PCI), NOT the simple_get_irq <16⇒ISA heuristic. */
@@ -1513,7 +1513,7 @@ int main(void)
      *
      * L4: sotShell (ORCH_OP_SPAWN_NATIVE) runs BEFORE the Linux demos so that
      * orch's 256 KiB allocman pool is still fresh when configure_process_custom
-     * is called for sotOs-shell.  sotShell runs concurrently (seL4 round-robin),
+     * is called for sotOs-shell.  sotShell runs concurrently (sotKernel round-robin),
      * calls ORCH_OP_QUERY_STATUS, and prints the sotinfo table.  Because it
      * fires before any Linux demo, the sotBox table is empty at query time —
      * which is valid L4 output and correctly demonstrates the asymmetry. */

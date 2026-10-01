@@ -12,7 +12,7 @@
  *      exista la caja que lo contiene.  Un offset mal acotado aca no es un bug
  *      de compatibilidad, es lectura fuera de buffer en el supervisor.
  *
- * Sin QEMU y sin seL4.  `just test-dave-pe`.
+ * Sin QEMU y sin sotKernel.  `just test-dave-pe`.
  */
 #include "../../../dave/pe/pe.h"
 #include <stdio.h>

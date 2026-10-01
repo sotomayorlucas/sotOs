@@ -1,4 +1,4 @@
-/* Host unit test for the pure DNS helpers (no seL4, no net). cc -I include. */
+/* Host unit test for the pure DNS helpers (no sotKernel, no net). cc -I include. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

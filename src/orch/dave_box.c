@@ -348,7 +348,7 @@ const char *dave_box_policy_name(int which)
 #define DAVE_BOX_POOL 2
 
 /* El respaldo del vspace del HIJO.  El hijo nunca corre —solo se mapea y se
- * lee— asi que su memoria no va al vspace de seL4: va a este buffer.  16 MiB
+ * lee— asi que su memoria no va al vspace de sotKernel: va a este buffer.  16 MiB
  * cubren de sobra las vistas de seccion que el oraculo mapea en el hijo (el
  * bump del hijo arranca en 0x10000, igual que el del padre). */
 #define DAVE_CHILD_MEM_SIZE (16u * 1024u * 1024u)
@@ -876,7 +876,7 @@ static int dave_vm_commit(void *user, uint64_t base, uint64_t n_pages, int prot)
     /* prot 0 (PAGE_NOACCESS) no se puede mapear como "nada" · se mapea legible
      * y el modelo sigue diciendo NOACCESS.  Es una divergencia ANOTADA: un
      * acceso a una pagina NOACCESS no fallara hasta que el mapeador sepa
-     * pedirle a seL4 una pagina sin derechos.
+     * pedirle a sotKernel una pagina sin derechos.
      *
      * LA ESCRITURA VIGILADA se emula con una pagina SOLO-LECTURA: el primer
      * fault de escritura la marca sucia y la vuelve escribible.  El modelo
@@ -1837,7 +1837,7 @@ int dave_box_load(lucas_state_t *st, const void *pe_bytes, size_t pe_size)
 
 /* ── HITO 7 · EL SUSTRATO · ¿corre codigo de 32 bits esta maquina? ────────
  *
- * El Hito 7 (WoW64) estaba bloqueado, y no en daVE: este seL4 tenia UN solo
+ * El Hito 7 (WoW64) estaba bloqueado, y no en daVE: este sotKernel tenia UN solo
  * segmento de codigo de usuario, el de 64 bits.  Sin un CS de compatibilidad
  * no hay donde ejecutar un PE32 — no es que faltara la capa de thunks, es que
  * faltaba el modo.
@@ -2044,7 +2044,7 @@ static int dave_compat32_gate(dave_box_t *b, sot_cap_t tcb)
      * Para un `UserException` el MR1 que el bucle pasa como «addr» es el
      * STACK POINTER, no el IP — para un `VMFault` si es la direccion.  El
      * mismo parametro con dos significados segun el label, que es el defecto
-     * de siempre disfrazado de protocolo de seL4.
+     * de siempre disfrazado de protocolo de sotKernel.
      *
      * Costó una vuelta: la puerta se disparo (rax=8, la pila con sus nueve
      * dwords) y la comparacion fallo porque comparaba contra un RSP. */
@@ -2061,7 +2061,7 @@ static int dave_compat32_gate(dave_box_t *b, sot_cap_t tcb)
      * VERDAD, compilado por cualquiera, entra por aqui sin que daVE tenga que
      * prepararle nada.
      *
-     * La IDT de seL4 no tiene una puerta con DPL 3 en el vector 0x2E, asi que
+     * La IDT de sotKernel no tiene una puerta con DPL 3 en el vector 0x2E, asi que
      * el procesador contesta #GP en vez de entrar — y el EIP guardado apunta
      * a la INSTRUCCION, no a la siguiente, porque un #GP es un fault y no un
      * trap (el hallazgo O26, ahora por el otro lado).  Por eso hay que
@@ -2732,7 +2732,7 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
         return 0;
 
     /* El CODIGO de excepcion.  Un VMFault es siempre ACCESS_VIOLATION; un
-     * UserException puede ser varias cosas y seL4 no las distingue del todo,
+     * UserException puede ser varias cosas y sotKernel no las distingue del todo,
      * asi que se mira el numero de vector que trae — 3 es int3.
      *
      * Mapear todo a ACCESS_VIOLATION seria mas simple y estaria MAL: un

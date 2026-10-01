@@ -271,7 +271,7 @@ static void wal_tear_point(uint64_t seq)
          *
          * An orderly exit would flush, and the torn state would never reach the
          * disk -- which is the whole point. `cli; hlt` is privileged and would
-         * fault out of a seL4 userspace task, killing the box for a different
+         * fault out of a sotKernel userspace task, killing the box for a different
          * reason than the one under test. Spinning stops all further writes and
          * lets the gate kill QEMU on the marker above, which is the state a real
          * power cut leaves. */

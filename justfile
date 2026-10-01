@@ -29,11 +29,11 @@ BUILD_DIR  := "build"
 # virtualization); otherwise TCG software emulation so boots still work.
 KVM_FLAGS  := `test -w /dev/kvm 2>/dev/null && echo "-enable-kvm -cpu host" || echo "-accel tcg -cpu max"`
 
-# PCID needs the vCPU to expose CPUID.1:ECX.PCID; seL4's head.S pcid_check HANGS
+# PCID needs the vCPU to expose CPUID.1:ECX.PCID; sotKernel's head.S pcid_check HANGS
 # the boot ("PCIDs not supported by the processor") when it's absent. Two hosts
 # lack it: (a) TCG software emulation (no /dev/kvm), and (b) WSL2 — Hyper-V
 # nested virtualization does NOT pass PCID/INVPCID through to the L2 guest even
-# with -enable-kvm -cpu host (the WSL2 /proc/cpuinfo shows pcid, the nested seL4
+# with -enable-kvm -cpu host (the WSL2 /proc/cpuinfo shows pcid, the nested sotKernel
 # vCPU does not). In both cases compile PCID out (slightly more TLB flushing,
 # boots anywhere). Only native Linux + real KVM keeps PCID on.
 KERNEL_ACCEL_OPTS := ""
@@ -1319,7 +1319,7 @@ test-dave-policy:
 #
 # El operador entra por la puerta (login), arma el checklist modular de la
 # deception y elige la persona (linux/windows) de la sesion.  Toda esa maquina
-# de estados corre en el host sin UART ni seL4: el fixture empuja teclas y mira
+# de estados corre en el host sin UART ni sotKernel: el fixture empuja teclas y mira
 # el estado.  Ataca la exclusion por grupo (ocultar XOR mostrar depurador), el
 # filtro de familia, y que compilar CERO features siga siendo la identidad F_0.
 test-dave-console:
@@ -1383,7 +1383,7 @@ check-dave-argc:
 # rellenar con ceros lo que no se pudo leer de la pila convierte una escritura
 # de 4 KiB en un exito vacio.
 #
-# El grupo 8 es el camino entero menos seL4: un `syscall` con rax=8 imprime
+# El grupo 8 es el camino entero menos sotKernel: un `syscall` con rax=8 imprime
 # por la consola, por la MISMA implementacion que alcanzaria ntdll.
 test-dave-frame:
     cc -O1 -Wall -o /tmp/dave_frame_unit src/test/dave_frame_unit/dave_frame_unit.c dave/nt/frame.c dave/nt/io.c dave/vm/vad.c dave/nt/file.c dave/nt/sync.c dave/nt/kuser.c dave/nt/except.c dave/nt/object.c dave/reg/store.c dave/nt/om.c dave/fs/store.c dave/nt_table.c dave/nt_thunks.c dave/nt_syscalls.c dave/nt_syscalls_26100.c dave/nt_syscalls_win32k.c dave/handle/handle_table.c dave/telemetry/prov.c
@@ -1410,7 +1410,7 @@ dave-pe:
     @python3 tools/dave-make-wow32-pe.py src/test/dave-pe/wow32.exe
     @python3 tools/dave-make-wow32-imp-pe.py src/test/dave-pe/wow32i.exe
 
-# daVE · HITO 1a · la prueba de aceptacion del hito, menos la capa de seL4.
+# daVE · HITO 1a · la prueba de aceptacion del hito, menos la capa de sotKernel.
 #
 # PE real -> parse -> materializar -> plan -> mapear -> el frame que el propio
 # codigo del PE deja en la pila -> despacho por numero de syscall -> el texto
@@ -1778,7 +1778,7 @@ test-sysroot-lnk-unit:
     cc -I include src/test/sysroot_lnk_unit/sysroot_lnk_unit.c src/lucas/backends_sysroot.c src/lucas/clock.c persona/persona.c persona/invariants.c persona/catalog.c -o /tmp/srlnk
     /tmp/srlnk
 
-# host unit · lucas_clock TSC->walltime conversion (no seL4)
+# host unit · lucas_clock TSC->walltime conversion (no sotKernel)
 test-clock-unit:
     cc -I include src/test/clock_unit/clock_unit.c src/lucas/clock.c persona/persona.c persona/invariants.c persona/catalog.c -o /tmp/clock_unit && /tmp/clock_unit
 
@@ -2017,11 +2017,11 @@ test-t3-recon-artifact:
 test-sntrup761-unit:
     cc -O2 -DUSE_SNTRUP761X25519 -DSNTRUP_HOST_KAT -I src/net-synth/sntrup761 src/net-synth/sntrup761/sntrup761.c src/test/sntrup761_unit/sntrup761_unit.c -lcrypto -o /tmp/sntrup && /tmp/sntrup
 
-# host unit · sotfs_blkdev bitmap allocator + LRU buffer cache (no seL4)
+# host unit · sotfs_blkdev bitmap allocator + LRU buffer cache (no sotKernel)
 test-blkdev-unit:
     cc -I include src/test/blkdev_unit/blkdev_unit.c src/sotfs/blkdev.c -o /tmp/blkdev_unit && /tmp/blkdev_unit
 
-# host unit · pure /usr union resolution + whiteout + getdents-merge (no seL4)
+# host unit · pure /usr union resolution + whiteout + getdents-merge (no sotKernel)
 test-union-unit:
     cc -I include src/test/union_unit/union_unit.c src/lucas/backends_union.c -o /tmp/uu && /tmp/uu
 

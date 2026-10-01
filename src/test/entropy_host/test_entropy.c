@@ -12,7 +12,7 @@
  *      src/test/entropy_host/test_entropy.c -o test_entropy && ./test_entropy
  *
  * The TPM and arc4random dependencies are stubbed here (this runs on the host,
- * with no TIS device and no seL4), which also lets the suite drive the
+ * with no TIS device and no sotKernel), which also lets the suite drive the
  * TPM-absent and TPM-failing branches that a booted system would not show.
  *
  * SCOPE LIMIT, stated rather than glossed: the fully-degraded path (no TPM AND

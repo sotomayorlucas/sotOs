@@ -23,7 +23,7 @@
 
 /* Seed the CSPRNG from orch's entropy service.  `orch_ep` is the badged orch
  * callback endpoint (sot_cap_t, taken as unsigned long so this header stays
- * free of the seL4 headers — the two are the same width on x86_64).
+ * free of the sotKernel headers — the two are the same width on x86_64).
  *
  * Returns 0 on success, -1 if orch refused (no hardware-backed pool), the
  * endpoint is absent, or the reply was malformed.  Idempotent. */

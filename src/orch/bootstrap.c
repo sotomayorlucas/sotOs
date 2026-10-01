@@ -78,7 +78,7 @@ static void orch_native_init(const orch_bootstrap_info_t *bs);
 
 /* Singletons accessed via orch_vka() / orch_allocman(). */
 
-/* La RAM FISICA que seL4 delego, contada de su propio bootinfo.
+/* La RAM FISICA que sotKernel delego, contada de su propio bootinfo.
  *
  * Es el unico numero real de memoria total que existe en el sistema.  Antes
  * nadie lo miraba: sysinfo(2) decia 2 GiB clavados y /proc/meminfo decia
@@ -883,13 +883,13 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
      *            this point, no integrity signal).
      *
      *   PCR 9  · kernel image identity
-     *            Direct hashing of the seL4 kernel image is NOT possible
+     *            Direct hashing of the sotKernel kernel image is NOT possible
      *            from inside orch: the kernel was loaded by elfloader and
      *            sits in memory the userland orch cannot map.  As a fallback
      *            we hash a deterministic kernel-identity blob built from:
      *              - the CPUID brand string (48 bytes)
      *              - the host CPUID family/model/stepping (12 bytes)
-     *              - the seL4 protocol version reported by libsotapi (sizeof)
+     *              - the sotKernel protocol version reported by libsotapi (sizeof)
      *              - a fixed tag "sotOs-kernel-v0.23"
      *            A future patch can replace this with the real kernel ELF
      *            bytes once root forwards them via the BOOTSTRAP message
@@ -914,7 +914,7 @@ int orch_bootstrap_init(const orch_bootstrap_info_t *bs)
         int tpm_ok = (tpm_init() == 0);
 
         /* Linker-provided + CPIO bounds for the orch image.  We sweep the
-         * entire range [__executable_start, _cpio_archive_end) — the seL4
+         * entire range [__executable_start, _cpio_archive_end) — the sotKernel
          * elfloader maps that span as three contiguous PT_LOAD segments
          * (R+X .text, R .rodata, RW .data + ._archive_cpio).  Pages between
          * segment ends and the next page boundary are zero-filled by the

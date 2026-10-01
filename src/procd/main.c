@@ -56,7 +56,7 @@ sot_cap_t g_sotfs_wal_ep = 0;
  *
  * On the wire:
  *   call info · label = SOTFS_OP_WAL_LOG, length = 8 words
- *   MR(0) = op label echo (some seL4 configs put label in MR(0) too · safe to set)
+ *   MR(0) = op label echo (some sotKernel configs put label in MR(0) too · safe to set)
  *   MR(1) = kind = SOTFS_WAL_KIND_PROCD_MUT
  *   MR(2..7) = 48 B payload packed as 6 uint64_t MRs
  *
@@ -343,7 +343,7 @@ int main(int argc, char *argv[]) {
                 rep = procd_handle_set_robust(&req);
                 break;
             /* PR 9 · OP_SETSID / OP_SETPGID / OP_GETPGID · pure proc_t
-             * accounting (no seL4 mechanics).  Necessary precondition for
+             * accounting (no sotKernel mechanics).  Necessary precondition for
              * shell job control and Wine basics.  MR(2)/MR(3) reads happen
              * inside the case bodies so the per-op unpack above doesn't
              * have to learn about these payloads · the dispatcher's MR

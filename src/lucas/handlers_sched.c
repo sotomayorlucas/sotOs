@@ -46,7 +46,7 @@ int64_t lucas_sys_sched_getaffinity(lucas_state_t *st,
     /* LA MASCARA SALE DE LA CAJA, NO DE UNA CONSTANTE.
      *
      * Era 0x01 cableado aqui.  El valor de hoy sigue siendo 1 CPU —y es la
-     * VERDAD, seL4 corre sin SMP— pero el numero ahora vive en truth-core junto
+     * VERDAD, sotKernel corre sin SMP— pero el numero ahora vive en truth-core junto
      * a /proc/cpuinfo, que decia "processor: 0" por su cuenta.  Dos constantes
      * para el mismo hecho es exactamente como empezo el problema de statm.
      *

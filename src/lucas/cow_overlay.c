@@ -7,8 +7,8 @@
  * read-back is coherent within the session, while the base stays pristine; the
  * VFS layer reaps the session's entries when the SSH session ends.
  *
- * The orch is a freestanding seL4 process: NO host malloc.  This module is a
- * fixed static pool (16 * 64 KiB = 1 MiB BSS), pure C string/mem ops, no seL4
+ * The orch is a freestanding sotKernel process: NO host malloc.  This module is a
+ * fixed static pool (16 * 64 KiB = 1 MiB BSS), pure C string/mem ops, no sotKernel
  * deps — so it compiles standalone with `cc` for the host unit test.
  *
  * An attacker controls both `path` and `content`, so EVERY copy is bounded.

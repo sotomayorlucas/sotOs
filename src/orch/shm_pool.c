@@ -1,7 +1,7 @@
 #include <sot/ipc.h>
 /* sotOs · orch · Wayland L13 shared-memory pixel pool.
  *
- * A single seL4 Page (frame) capability can be mapped into AT MOST ONE
+ * A single sotKernel Page (frame) capability can be mapped into AT MOST ONE
  * address space.  To share one physical frame between two vspaces (the guest
  * client and the compositor) we allocate a SECOND, read-only capability to the
  * same frame (vka_cspace_alloc_path + vka_cnode_copy with sot_CanRead) and map
@@ -235,7 +235,7 @@ uintptr_t orch_shm_pool_map_guest(int id, lucas_state_t *gst, uintptr_t base, si
  *
  * The old function took the compositor's PML4 and called sotutils_map_page into
  * someone else's address space. That cap -- the power to map anything anywhere
- * in the compositor, which seL4 x86 has no narrower form of -- is the whole of
+ * in the compositor, which sotKernel x86 has no narrower form of -- is the whole of
  * §5f. Here orch sends each RO frame cap over the endpoint it already holds and
  * the compositor maps it itself.
  *

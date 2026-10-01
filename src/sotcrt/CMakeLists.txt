@@ -1,8 +1,8 @@
 # sotcrt · the crt0 / C-runtime bridge for world-#3 NATIVE sotOs binaries.
 #
-# The seL4 process startup (_start → TLS + IPC-buffer + auxv → main) is provided
-# by sotruntime (load-bearing · the seL4 ABI).  sotcrt is the THIN layer on top
-# bridging the few STANDARD C-runtime symbols a native binary (and the seL4
+# The sotKernel process startup (_start → TLS + IPC-buffer + auxv → main) is provided
+# by sotruntime (load-bearing · the sotKernel ABI).  sotcrt is the THIN layer on top
+# bridging the few STANDARD C-runtime symbols a native binary (and the sotKernel
 # support libs) reference to sotlibc's sot_* implementations — so a world-#3
 # binary links sotcrt + sotlibc +  + sotruntime and needs NO sotsys sotrt
 # (the Linux-syscall stdio backend the LUCAS guests use).

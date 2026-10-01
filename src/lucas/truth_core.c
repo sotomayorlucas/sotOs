@@ -91,7 +91,7 @@ int truth_proc_fd_target(const struct lucas_state *st, int fd, char *out, size_t
     if (!truth_proc_fd_open(st, fd) || !out || cap == 0) return -1;
     const lucas_fd_t *e = &st->fds[fd];
     /* A stable-ish synthetic inode per fd (real /proc shows socket:[N]/pipe:[N]
-     * with the kernel inode; we don't expose seL4 identity, so derive it). */
+     * with the kernel inode; we don't expose sotKernel identity, so derive it). */
     unsigned long ino = 30000UL + (unsigned long)fd;
     int n;
     switch (e->kind) {
@@ -300,7 +300,7 @@ unsigned long long orch_ram_committed_bytes(void);
 extern void lucas_now_realtime(int64_t *sec, int64_t *nsec);
 extern uint64_t lucas_clock_now_tsc(void);
 
-/* CPUs visibles.  Hoy es 1 y es la VERDAD, no una huella: seL4 corre aqui sin
+/* CPUs visibles.  Hoy es 1 y es la VERDAD, no una huella: sotKernel corre aqui sin
  * SMP y no hay planificador multi-core detras.  Vive en truth-core igual, con
  * nombre, para que el dia que la caja tenga vCPUs de verdad haya UN lugar que
  * cambiar — y no cinco constantes repartidas como paso con la RAM.

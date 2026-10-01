@@ -350,7 +350,7 @@ int lucas_elf_reload_data(lucas_state_t *st,
  * sotutils_elf_load maps 1-to-1 at the file vaddrs and asserts entry<4GB, so
  * it cannot place a PIE at a chosen base.  This loader reserves each segment's
  * page range at base+vaddr, allocates frames there, then copies file bytes via
- * a temporary loader-side mapping (sotutils_dup_and_map).  seL4 hands out
+ * a temporary loader-side mapping (sotutils_dup_and_map).  sotKernel hands out
  * zero'd frames, so BSS (memsz>filesz) needs no explicit zeroing.
  *
  * Rights: derived from p_flags (PF_W -> ReadWrite, else CanRead). They used to

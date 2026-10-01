@@ -41,7 +41,7 @@ endif()
 # build if you need the residual fault-round-trip directly.
 #
 #   cmake -DT5ElideWriteRegs=ON ..   → T5_ELIDE_WRITEREGS: skip WriteRegisters; use
-#                                        the seL4 fault-reply IPC path instead.
+#                                        the sotKernel fault-reply IPC path instead.
 #                                        Delta (baseline − this) ≈ WriteRegisters cost.
 #   cmake -DT5ElideDispatch=ON ..    → T5_ELIDE_DISPATCH: skip lucas_dispatch_call;
 #                                        stub fp_ret=1.

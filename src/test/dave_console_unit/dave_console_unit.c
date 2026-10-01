@@ -2,7 +2,7 @@
  * daVE · prueba de host de la consola de armado de sesion + la credencial.
  *
  * El flujo entero —login, checklist modular, familia, persona, confirmar—
- * corre aca sin UART y sin seL4: se empujan teclas y se mira el estado.
+ * corre aca sin UART y sin sotKernel: se empujan teclas y se mira el estado.
  *
  * Lo que se ataca:
  *   - la puerta descuenta intentos y aborta al tercero;

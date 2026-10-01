@@ -1,4 +1,4 @@
-/* Compile the real catalog in both profiles; no seL4 test double is needed. */
+/* Compile the real catalog in both profiles; no sotKernel test double is needed. */
 #include "demo.h"
 
 #include <assert.h>

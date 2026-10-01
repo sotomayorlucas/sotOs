@@ -45,7 +45,7 @@
  * CLONE_VM|CLONE_THREAD gets its own page at
  *   THREAD_IPC_BASE + n_threads * THREAD_IPC_STRIDE
  * mapped into the same (shared) client vspace, so parent + children
- * can ride the seL4 IPC fastpath concurrently without trashing each
+ * can ride the sotKernel IPC fastpath concurrently without trashing each
  * other's message registers / extra caps.
  *
  * LUCAS_MAX_THREADS slots reserved, one page each · the mapped range is
@@ -95,7 +95,7 @@ _Static_assert((sizeof(((lucas_state_t *)0)->futex_waiters) /
  * others to a different uaddr).  Returns 1 if a waiter was woken, 0
  * otherwise (slot already free). */
 /* INSTRUMENTATION · five diagnoses of the invalid-capability invocation have
- * been wrong, every one of them reasoned from reading code.  seL4 reports the
+ * been wrong, every one of them reasoned from reading code.  sotKernel reports the
  * faulting instruction pointer but that resolves to the shared syscall stub, so
  * it names the KIND of operation (an invocation) and not the site.
  *
@@ -801,7 +801,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     {
         /* FAIL CLOSED · this used to print and fall through to the Resume just
          * below, which starts a thread the kernel will NOT route through
-         * handleUnknownSyscall -- i.e. one whose syscalls reach the seL4 syscall
+         * handleUnknownSyscall -- i.e. one whose syscalls reach the sotKernel syscall
          * dispatch and can invoke caps. The cleanup mirrors the Resume failure
          * path immediately below, which is the same situation: a TCB that was
          * built and must not run. */
@@ -865,7 +865,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
 
     /* PR 8 · shadow-announce the new thread to procd so it can allocate
      * the thread_t entry, bump owner.n_threads under the seqlock, and
-     * publish PROCD_EV_THREAD_BORN.  The seL4 mechanics above are the
+     * publish PROCD_EV_THREAD_BORN.  The sotKernel mechanics above are the
      * source of truth for the thread's actual execution · the announce
      * is informational for procd accounting + audit subscribers.
      *

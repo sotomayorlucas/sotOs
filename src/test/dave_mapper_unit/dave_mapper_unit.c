@@ -11,7 +11,7 @@
  *
  * Los dos son de SECUENCIA y de DERECHOS, y los dos se prueban contra un
  * backend falso que registra lo que le pidieron.  Eso es lo que este test
- * hace: no comprueba que seL4 funcione, comprueba que daVE le pida lo
+ * hace: no comprueba que sotKernel funcione, comprueba que daVE le pida lo
  * correcto y en el orden correcto.
  */
 #include "../../../dave/vm/mapper.h"

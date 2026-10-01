@@ -563,7 +563,7 @@ int lucas_signals_try_deliver(lucas_state_t *st, sot_UserContext *regs) {
      * mcontext entero; el siginfo si se puede dar exacto y es lo que los
      * handlers SA_SIGINFO leen. */
     regs->rdx = 0;
-    /* Mirror RIP into RCX in case seL4 returns via sysret. */
+    /* Mirror RIP into RCX in case sotKernel returns via sysret. */
     regs->rcx = regs->rip;
     regs->r11 = regs->rflags;
 

@@ -2,7 +2,7 @@
  * sotOs · LUCAS L1 state.
  *
  * One instance per Linux client. Holds caps to the client (TCB / vspace /
- * fault EP) and Linux process state. For L1, the seL4 environment (vka,
+ * fault EP) and Linux process state. For L1, the sotKernel environment (vka,
  * vspace, simple) is borrowed from the root task; the L3 refactor that
  * extracts LUCAS into its own process will let it own its environment.
  *
@@ -217,7 +217,7 @@ static inline int lucas_is_real_frame(sot_cap_t cap)
  *   - dynamic brk/heap       0x180000000+ (6 GiB, grows UP)
  *
  * Address choice: must be in x86_64 PML4 entry 0-254 (below 0x7f8000000000).
- * seL4Utils pre-marks top-level entry 255+ as RESERVED in every fresh client
+ * sotutils pre-marks top-level entry 255+ as RESERVED in every fresh client
  * vspace (common_init_post_bootstrap, KERNEL_RESERVED_START = sot_UserTop =
  * 0x7ffffffff000 → PML4 entry 255), so any address ≥ 0x7f8000000000 causes
  * vspace_reserve_range_at to fail.  0x7f5000000000 (PML4 entry 254) is far
@@ -582,7 +582,7 @@ typedef struct lucas_state {
      * esta en un lado es el que nadie quita. */
     uintptr_t   dave_entry_rcx;
     /* Base de GS · en x64 Windows el TEB vive en `gs:0`, no en fs como en
-     * Linux.  seL4 lo expone en sot_UserContext.gs_base, asi que hay que
+     * Linux.  sotKernel lo expone en sot_UserContext.gs_base, asi que hay que
      * escribir el contexto COMPLETO (20 palabras) y no las 18 de siempre. */
     uintptr_t   dave_gs_base;
     /* …y la de FS · el TEB de 32 bits vive ahi.  Son DOS campos y no uno con
@@ -635,7 +635,7 @@ typedef struct lucas_state {
      * non-fixed mmap never lands inside a reserved-but-uncommitted Windows range. */
     /* Ranges the client has explicitly made INACCESSIBLE with mprotect(PROT_NONE).
      *
-     * seL4 maps those pages with sot_NoRights, which stops the CLIENT — but
+     * sotKernel maps those pages with sot_NoRights, which stops the CLIENT — but
      * orch reaches a frame through its OWN mapping (sotutils_dup_and_map), so
      * lucas_copy_to_client wrote straight through a PROT_NONE page as if it were
      * writable.  Linux's copy_to_user would return EFAULT.
@@ -1226,7 +1226,7 @@ typedef struct lucas_state {
      *
      * PR 13 promoted thread_list[] from a bare cap array to a struct array
      * so each cloned thread carries:
-     *   - tcb           · the seL4 TCB cap (was the only field pre-PR-13)
+     *   - tcb           · the sotKernel TCB cap (was the only field pre-PR-13)
      *   - procd_tid     · procd-assigned synthetic_tid from the OP_CLONE reply ·
      *                     needed by OP_THREAD_EXIT + OP_SET_ROBUST so the
      *                     announce addresses the same thread_t entry that
@@ -1371,7 +1371,7 @@ typedef struct lucas_state {
 
     /* P2a · zero-leak teardown ownership flags.
      * sot_objects_owned == 1 once sotbox_init / sotbox_fork has fully built
-     * the client's seL4 objects (vspace + TCB + CNode + IPC frame + fault EP)
+     * the client's sotKernel objects (vspace + TCB + CNode + IPC frame + fault EP)
      * and resumed the child.  sotbox_destroy() is a no-op unless this is set,
      * so spawn-FAILURE paths (which return before the flag is set) and sibling
      * slots stay safe no-ops.  forked == 1 marks a child built by sotbox_fork:

@@ -27,7 +27,7 @@ extern int sotfs_mount_make_root(const char *name);
 
 static int g_root = 0;
 static int route_root(void) {
-    /* orch is single-threaded (guest syscalls serialize through the seL4 fault
+    /* orch is single-threaded (guest syscalls serialize through the sotKernel fault
      * loop), so this check-then-set lazy init needs no mutex. */
     if (g_root <= 0) g_root = sotfs_mount_make_root("tier2_routes");
     return g_root;

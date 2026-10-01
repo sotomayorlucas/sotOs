@@ -1325,7 +1325,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
          * in a honey session (a real Alpine has no `sotctl`).  Slice 3: this is now
          * an isolated LAUNCHER (like doom/python) — it selects the op from the
          * subcommand, flags g_sotctl_request, and exits THIS child.  The orch fault
-         * loop then spawns the NATIVE sotctl binary (a real seL4 sotbox) which pulls
+         * loop then spawns the NATIVE sotctl binary (a real sotKernel sotbox) which pulls
          * the rendered truth-plane back over sotabi IPC and prints it.  No more
          * in-orch formatting: the operator-facing process is the native binary. */
         if (strcmp(base, "sotctl") == 0 && st->trusted) {
@@ -2299,7 +2299,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
      *
      * fault_ep_slot = 1: the badged fault EP was copied into client_cnode[1]
      * by lucas_client_setup.  This matches CLIENT_FAULT_EP_SLOT in client_setup.c.
-     * Must pass 1 (not 0) so seL4 keeps delivering faults to orch's shared EP.
+     * Must pass 1 (not 0) so sotKernel keeps delivering faults to orch's shared EP.
      * Passing 0 would unbind the fault EP and cause "cap fault in send phase". */
     int err = gt_set_space(st->client_tcb, st->client_cnode, st->client_vspace, 1 /* CLIENT_FAULT_EP_SLOT */);
     if (err) {
@@ -2351,7 +2351,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
     /* PR 7 · shadow-announce the image replacement to procd so its proc_t
      * view flips to RUNNING and EV_EXEC_OK lands on the ring.  Procd
      * keeps the same slot · POSIX-correct identity is preserved across
-     * the image swap.  Orch retains the seL4 mechanics above (vspace,
+     * the image swap.  Orch retains the sotKernel mechanics above (vspace,
      * ELF map, register reset); the announce is informational for
      * procd's accounting + subscribers.
      *

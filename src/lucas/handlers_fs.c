@@ -1441,7 +1441,7 @@ void lucas_console_resume_parked(void)
             if (pidx >= 0) lucas_park_clear(st, pidx);
         }
         /* El cslot lo libera lucas_park_clear (owns = 1), DESPUES del Send:
-         * seL4 consume la reply cap al enviar, asi que liberar antes seria
+         * sotKernel consume la reply cap al enviar, asi que liberar antes seria
          * invocar una cap muerta.  Aca solo se baja el marcador compartido. */
         st->waiting_reply_cap      = 0;
         st->waiting_parked_tcb     = 0;

@@ -539,7 +539,7 @@ int main(void)
             "que si aun cuando por debajo no quedaba nada libre");
 
         /* R3 · un DECOMMIT parcial devuelve solo su parte.  El backend de
-         * seL4 buscaba una reserva con base EXACTA y, si no coincidia, se iba
+         * sotKernel buscaba una reserva con base EXACTA y, si no coincidia, se iba
          * sin hacer nada y sin decirlo — asi que este es el caso que en la
          * maquina de verdad no devolvia un solo frame. */
         reset(); vb_reset();

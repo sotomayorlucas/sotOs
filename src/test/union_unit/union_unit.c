@@ -1,4 +1,4 @@
-/* Host unit · pure union resolution + whiteout + getdents-merge.  No seL4. */
+/* Host unit · pure union resolution + whiteout + getdents-merge.  No sotKernel. */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>

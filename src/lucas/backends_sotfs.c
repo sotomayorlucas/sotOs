@@ -40,7 +40,7 @@
 #include <orch/proto.h>
 #include "lucas/cow_overlay.h"   /* Phase C · per-session COW-lite read-merge */
 #include "lucas/sotfs_session.h" /* apk-fs · per-session sotfs-upper ownership + reap */
-/* apk-fs · the per-session owner map (sotfs_session.h, kept seL4-dep-free for the
+/* apk-fs · the per-session owner map (sotfs_session.h, kept sotKernel-dep-free for the
  * host unit test) hand-mirrors SOTFS_MAX_INODES; assert they stay in lockstep so a
  * future graph bump can't silently leave high inodes untaggable (ownership leak). */
 _Static_assert(LUCAS_SOTFS_SESS_MAX_INODES == SOTFS_MAX_INODES,
@@ -3134,8 +3134,8 @@ vfs_mount_t lucas_sotfs_var_mount(void)
 /* Strong override of the weak stub in graph_curvature.c.
  * Called when a RANSOMWARE (rule_kind=1) or LATERAL (rule_kind=2) rule fires.
  * Sends ANOMALY_EV_CURVATURE to anomaly-ext for audit + correlation.
- * This function lives here (not in graph_curvature.c) so it can use seL4 IPC headers
- * without polluting sotos-sotfs with autoconf/seL4 include requirements.
+ * This function lives here (not in graph_curvature.c) so it can use sotKernel IPC headers
+ * without polluting sotos-sotfs with autoconf/sotKernel include requirements.
  *
  * CURVATURE-AUTOPROMOTE · pid attributes the alert to the calling sotbox so
  * anomaly-ext can auto-promote it to Tier-2.  pid=0 = "system" (operator

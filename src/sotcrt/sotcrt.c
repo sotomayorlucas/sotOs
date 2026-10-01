@@ -1,9 +1,9 @@
 /*
  * sotcrt · the crt0 / C-runtime bridge for world-#3 NATIVE sotOs binaries.
  *
- * The seL4 process startup (_start → TLS + IPC-buffer + auxv → main) is provided
- * by sotruntime (load-bearing · the seL4 ABI).  sotcrt is the THIN layer on top
- * that bridges the few STANDARD C-runtime symbols a native binary (and the seL4
+ * The sotKernel process startup (_start → TLS + IPC-buffer + auxv → main) is provided
+ * by sotruntime (load-bearing · the sotKernel ABI).  sotcrt is the THIN layer on top
+ * that bridges the few STANDARD C-runtime symbols a native binary (and the sotKernel
  * support libs) reference to sotlibc's sot_* implementations — so a world-#3
  * binary links sotcrt + sotlibc + sotapi + sotruntime and needs NO muslc (the
  * Linux libc the LUCAS guests use).  Add a bridge here only when the link reports
@@ -15,10 +15,10 @@
 #include <stdarg.h>
 #include <stddef.h>
 
-/* the native binary's stdout is the seL4 debug serial. */
+/* the native binary's stdout is the sotKernel debug serial. */
 static void serial_emit(char c, void *ctx) { (void)ctx; sot_putc(c); }
 
-/* the standard-name libc symbols sotctl (and the seL4 support libs) reference,
+/* the standard-name libc symbols sotctl (and the sotKernel support libs) reference,
  * bridged to sotlibc's sot_* implementations. */
 int printf(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);

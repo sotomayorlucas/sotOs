@@ -30,8 +30,8 @@
 #include <stdint.h>
 
 /* sotFS- · anomaly notify hook · implemented in lucas/backends_sotfs.c
- * (which has full seL4 includes).  Declared here as a weak symbol so
- * sotos-sotfs compiles without autoconf/seL4 headers.
+ * (which has full sotKernel includes).  Declared here as a weak symbol so
+ * sotos-sotfs compiles without autoconf/sotKernel headers.
  *
  * CURVATURE-AUTOPROMOTE · pid is the calling sotbox synthetic_pid (0 = system). */
 void sotfs_graph_curvature_anomaly_notify(uint32_t pid, int rule_kind, int severity) __attribute__((weak));
@@ -243,7 +243,7 @@ void sotfs_graph_curvature_aggregates(const sotfs_graph_t *g,
 
 /* sotFS-θ · Regla 1 · ver el comentario largo en graph_curvature.h. Pura a
  * proposito: el estado entra por puntero y el grafo no entra · asi la regla se
- * ejercita entera en host sin seL4 y sin arrancar la maquina. */
+ * ejercita entera en host sin sotKernel y sin arrancar la maquina. */
 void sotfs_drain_observe(sotfs_drain_state_t *st, uint32_t pid, int exempt,
                          long edges, long sumdeg2, sotfs_drain_obs_t *out)
 {

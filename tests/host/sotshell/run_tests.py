@@ -298,7 +298,7 @@ class ShellModulesTest(unittest.TestCase):
         for generator in ("Ninja", "Unix Makefiles"):
             with self.subTest(generator=generator), tempfile.TemporaryDirectory(prefix="sotos-demo-build-") as temp:
                 build = Path(temp)
-                # seL4 includes this module through projects/sotOs -> src.
+                # sotKernel includes this module through projects/sotOs -> src.
                 # Relative generator paths must resolve from the real source.
                 alias = build / "layout/projects/sotOs"
                 alias.parent.mkdir(parents=True)

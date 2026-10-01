@@ -1716,7 +1716,7 @@ static void orch_handle_dave_dotnet(void)
  *                           construccion; no hay nada que «desconectar»
  *   linux.resources      →  la arena de la caja (su tope de memoria ES el
  *                           cgroup)
- *   process.capabilities →  las capabilities de seL4 que se le dan, que es
+ *   process.capabilities →  las capabilities de sotKernel que se le dan, que es
  *                           el modelo de verdad y no una lista de excepciones
  *   mounts               →  las vistas de sotfs
  *
@@ -2080,7 +2080,7 @@ static void orch_handle_dave(void)
         printf("[dave] 'recon_dave.exe' no esta en el binstore · se salta recon\n");
     }
 
-    /* ── EL ORACULO SOBRE seL4 ────────────────────────────────────────────
+    /* ── EL ORACULO SOBRE sotKernel ────────────────────────────────────────────
      *
      * sync.c de la suite ntdll de Wine · 308 aserciones escritas por gente que
      * lleva 25 años desarmando NT, corriendo sobre daVE.  El binario importa
@@ -3004,7 +3004,7 @@ static void orch_handle_doomwl(void)
  * orch_handle_doomwl — spawns gtkspike.bin (a real GTK3 app; its 57-lib closure
  * + runtime data live in the sysroot /usr/lib + /usr/share).  Tier-0 trusted,
  * one fault loop until it exits.  This is exploratory (a spike): it surfaces the
- * first wall GTK hits on a desktop-less seL4 host. */
+ * first wall GTK hits on a desktop-less sotKernel host. */
 static void orch_handle_gtkspike(void)
 {
     sot_msg_t _m = {0};
@@ -4497,7 +4497,7 @@ int main(int argc, char *argv[]) {
     /* Anchor the live rdtsc clock once, before any guest can call a clock
      * syscall (kills the 1970 epoch tell · clock+fs-fidelity Phase 1a). */
     if (argc >= 3) {
-        /* argv[2] · the seL4 kernel's PIT-measured TSC rate in MHz, read from
+        /* argv[2] · the sotKernel kernel's PIT-measured TSC rate in MHz, read from
          * extra bootinfo by root (orch has no bootinfo of its own).  Zero means
          * the chunk was absent; lucas_clock_init then tries CPUID. */
         unsigned long tsc_mhz = strtoul(argv[2], 0, 10);
@@ -4568,7 +4568,7 @@ int main(int argc, char *argv[]) {
          * MRs (they only run before the `continue`). */
         /* §5e · TELLING "NOTHING ARRIVED" FROM "A MESSAGE ARRIVED".
          *
-         * This read the LABEL and called 0 idle. seL4 does not clear the label
+         * This read the LABEL and called 0 idle. sotKernel does not clear the label
          * on an empty NBRecv -- doNBRecvFailedTransfer sets ONLY the badge
          * register (kernel/src/kernel/thread.c:300) -- so the label is whatever
          * the last sot_Reply left there. The loop worked by accident: most
@@ -5281,7 +5281,7 @@ int main(int argc, char *argv[]) {
                             /* Keep the UNBADGED listen EP so orch can later mint
                              * a DISTINCT per-bench session badge from it (the
                              * STO-session benchmarks each need their own badge;
-                             * seL4 forbids re-badging the 0xA003 copy below). */
+                             * sotKernel forbids re-badging the 0xA003 copy below). */
                             extern void orch_set_sto_listen_ep(sot_cap_t ep);
                             orch_set_sto_listen_ep(sto_listen_ep);
                             /* Badge the endpoint with BADGE_ORCH_STO=0xA003 so
@@ -5433,7 +5433,7 @@ int main(int argc, char *argv[]) {
                 /* PR 5/6/7 · shadow-announce every new sotbox to procd
                  * so it owns the proc_t/tier/functor accounting.  PR 7
                  * dropped the PROCD_TAKEOVER_SPAWN gate · the announce
-                 * is now unconditional.  Orch still owns the seL4
+                 * is now unconditional.  Orch still owns the sotKernel
                  * mechanics (TCB/CSpace/VSpace creation) · cross-process
                  * untyped delegation lands in a future PR.  rc-from-procd
                  * is informational only · we don't unwind the sotbox on
@@ -5571,12 +5571,12 @@ int main(int argc, char *argv[]) {
                 break;
             }
             case ORCH_OP_SPAWN_NATIVE: {
-                /* L4-T3: spawn a native seL4 binary from orch's CPIO.
+                /* L4-T3: spawn a native sotKernel binary from orch's CPIO.
                  * Payload: orch_spawn_msg_t; only binname is used for L4.
                  *
                  * ENDPOINT DESIGN:
                  *   Root's listen EP arrived in orch as a badged cap (badge=0xC0FFEE).
-                 *   seL4 forbids re-minting a badged cap, so orch_spawn_native allocates
+                 *   sotKernel forbids re-minting a badged cap, so orch_spawn_native allocates
                  *   a fresh unbadged EP from orch's VKA, mints it into sotShell, and
                  *   returns it via out_shell_ep.  Orch then opens a short IPC window on
                  *   that EP to serve sotShell's ORCH_OP_QUERY_STATUS request.  After

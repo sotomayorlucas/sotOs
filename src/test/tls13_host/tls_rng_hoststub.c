@@ -18,7 +18,7 @@
  * into a build that serves anything.
  *
  * The real file stays as it is.  Splitting it the way pledge_classify.c was
- * split would mean carving the seL4 IPC out of a file whose whole job is that
+ * split would mean carving the sotKernel IPC out of a file whose whole job is that
  * IPC; there is no pure half to keep.
  */
 #include "tls_rng.h"

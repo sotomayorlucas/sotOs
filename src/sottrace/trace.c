@@ -1,4 +1,4 @@
-/* sotOs · sottrace · ring + non-blocking emit + consumers. seL4-free. */
+/* sotOs · sottrace · ring + non-blocking emit + consumers. sotKernel-free. */
 #include <sot/io.h>
 #include <sottrace/trace.h>
 #include <stdint.h>
@@ -10,7 +10,7 @@ int g_trace_live = 0;
 int g_trace_to_fb = 0;   /* live drain also renders the clean dashboard to the framebuffer */
 int g_orch_quiet = 0;    /* v2.9 · suppress the per-packet/syscall/mmap debug firehose (operator `watch`) */
 
-/* Optional framebuffer sink for the dashboard feed.  trace.c stays seL4-/orch-free
+/* Optional framebuffer sink for the dashboard feed.  trace.c stays sotKernel-/orch-free
  * (so the host unit test links): orch registers a sink that paints the line to the
  * framebuffer console.  NULL → no fb render (host test, or before registration). */
 static void (*g_trace_fb_sink)(const char *line) = 0;

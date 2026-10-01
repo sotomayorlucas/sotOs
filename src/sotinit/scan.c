@@ -8,7 +8,7 @@
  * SCOPE-REDUCTION NOTE (PR 2 · "Scope reductions allowed" path #2):
  *
  *   The  spec (§3.3, §5.1) expects sotinit to walk a real sotfs directory
- *   via IPC.  sotinit runs in its own seL4 process; the sotfs graph lives
+ *   via IPC.  sotinit runs in its own sotKernel process; the sotfs graph lives
  *   inside orch and is not addressable from sotinit's CSpace until an
  *   `sotfs_query_ep` IPC channel is plumbed in PR 3 / PR 5.  Rather than
  *   block PR 2 on that IPC work, we ship the two -mandated demo units

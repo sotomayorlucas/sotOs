@@ -20,7 +20,7 @@ target_link_libraries(bearssl muslc)
 
 # Force the portable constant-time C implementations: disable the x86 (AES-NI,
 # SSE2, RDRAND) and POWER8 hardware-crypto paths. These macros are #ifndef-
-# guarded in inner.h, so a -D here wins. Rationale: (1) an seL4 userspace
+# guarded in inner.h, so a -D here wins. Rationale: (1) an sotKernel userspace
 # process should not depend on the kernel preserving XMM/AVX state across
 # context switches; (2) the QEMU target may not advertise AES-NI. The portable
 # paths (aes_ct/ct64, ghash_ctmul, chacha20_ct, poly1305_ctmul) are sufficient

@@ -309,10 +309,10 @@ else()
 endif()
 
 # ── daVE ───────────────────────────────────────────────────────────────────
-# Los modulos PORTABLES de daVE (sin dependencias de seL4) se compilan aqui
+# Los modulos PORTABLES de daVE (sin dependencias de sotKernel) se compilan aqui
 # ademas de en sus pruebas de host, para que no se separen: un archivo que solo
 # construye el test de host se rompe en el build real sin que nadie lo note.
-# mapper_sot.c es el unico que toca seL4.
+# mapper_sot.c es el unico que toca sotKernel.
 set(DAVE_SOURCES
     ${CMAKE_SOURCE_DIR}/dave/pe/pe.c
     ${CMAKE_SOURCE_DIR}/dave/vm/map_plan.c

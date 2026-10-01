@@ -1,4 +1,4 @@
-/* sotOs · sottrace · per-line typing cadence. seL4-free (host-testable). */
+/* sotOs · sottrace · per-line typing cadence. sotKernel-free (host-testable). */
 #include <sottrace/cadence.h>
 #include <sottrace/trace.h>
 #include <sotguard/event.h>

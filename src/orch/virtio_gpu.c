@@ -301,7 +301,7 @@ uint8_t *gpu_fb(int *w, int *h, int *stride)
  * The compositor composites into the scanout and orch owns the virtqueue flush,
  * so the direction is right and always was; what was wrong is that installing it
  * required orch to hold the compositor's PML4 -- the power to map anything
- * anywhere in that address space, which is the whole of §5f and which seL4 x86
+ * anywhere in that address space, which is the whole of §5f and which sotKernel x86
  * gives no narrower form of. Now each page's cap travels over the endpoint and
  * the compositor maps it.
  *

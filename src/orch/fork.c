@@ -215,9 +215,9 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     int      fork_mmap_live = 0;
     /* PR 11 · synth fork policy gate.
      *
-     * If the parent is Tier 2 (shadow / synth), skip the seL4 mechanics
+     * If the parent is Tier 2 (shadow / synth), skip the sotKernel mechanics
      * entirely · no eager-vspace-copy, no TCB allocation.  Procd allocates
-     * a "silence" slot whose state stays NASCENT forever and whose seL4 caps
+     * a "silence" slot whose state stays NASCENT forever and whose sotKernel caps
      * stay 0; the malware sees a valid positive synthetic_pid (the synth
      * child's identity) and can attempt to "communicate" with it through
      * the F_proc functor · the operator sees EV_SYNTH_FORK and no new
@@ -725,7 +725,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
     /* PR 6/7 · shadow-announce the new child to procd so procd owns the
      * proc_t accounting (ppid, pgid, sid, tier, functor binding,
      * pledge) for the freshly forked sotbox.  Orch keeps the eager
-     * vspace-copy seL4 mechanics that just executed above · this is
+     * vspace-copy sotKernel mechanics that just executed above · this is
      * announce-only.  PR 7 dropped the PROCD_TAKEOVER_SPAWN gate · the
      * announce is now unconditional.
      *
@@ -753,7 +753,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         }
     }
 
-    /* P2a · the child's own seL4 objects (fresh vspace/TCB/CNode/IPC frame/
+    /* P2a · the child's own sotKernel objects (fresh vspace/TCB/CNode/IPC frame/
      * fault EP) are built and the child is resumed.  Mark it owned so reap
      * reclaims them.  forked=1: the child's TEXT frames are RO cap-copies of
      * the LIVE parent's frames (share_region_ro above), so sotbox_destroy must

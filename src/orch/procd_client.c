@@ -4,13 +4,13 @@
  *
  * PR 5 shipped the OP_SPAWN announce path · orch tells procd about every
  * new sotbox so procd can own the proc_t slot/tier/functor accounting.
- * The seL4 mechanics (TCB/CSpace/VSpace) stay in orch for PR 5+ (see
+ * The sotKernel mechanics (TCB/CSpace/VSpace) stay in orch for PR 5+ (see
  * src/procd/handlers_lifecycle.c for the scope-reduction rationale).
  *
  * PR 6 adds three more shadow-announce helpers · OP_FORK (parent slot →
  * child slot/synthetic_pid), OP_EXIT (caller exits with a status), and
  * OP_WAIT (poll for a zombie child).  All three keep the same "orch
- * keeps the seL4 mechanics, procd keeps the accounting" split.
+ * keeps the sotKernel mechanics, procd keeps the accounting" split.
  *
  * Payload encoding (MR-only path):
  *   OP_SPAWN
@@ -88,7 +88,7 @@ int orch_procd_spawn(uint64_t elf_offset, uint32_t elf_size,
 {
     sot_msg_t _m = {0};
         /* PR 5 doesn't actually use the ELF / argv payload yet · procd owns
-     * accounting only, not the seL4 mechanics.  We accept them in the
+     * accounting only, not the sotKernel mechanics.  We accept them in the
      * signature so PR 6/7 can wire them through without churning every
      * call site.  Tag the casts as intentional. */
     (void)elf_offset;
@@ -221,7 +221,7 @@ int orch_procd_wait(uint32_t caller_slot, int32_t which, int32_t options,
 /* PR 7 · OP_EXEC · announce that caller_slot has replaced its image.
  * Procd keeps the same slot, flips state to RUNNING, publishes the
  * PROCD_EV_EXEC_OK marker.  Returns 0 on success or -errno.  The real
- * seL4 mechanics (vspace + register reset) already ran in orch's
+ * sotKernel mechanics (vspace + register reset) already ran in orch's
  * sotbox-side image swap before this call · the announce is purely
  * informational for procd accounting + ring subscribers. */
 int orch_procd_exec(uint32_t caller_slot)

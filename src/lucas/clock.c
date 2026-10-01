@@ -163,15 +163,15 @@ static uint64_t clock_calibrate_tsc(const char **src) {
 
 /* Install a rate measured by someone with better instruments than CPUID.
  *
- * The seL4 kernel calibrates the TSC against the PIT at boot -- a real interval
+ * The sotKernel kernel calibrates the TSC against the PIT at boot -- a real interval
  * against a real 1.193182 MHz reference -- and publishes the result in the extra
  * bootinfo (SOT_BOOTINFO_HEADER_X86_TSC_FREQ).  Only the root task can read
  * that, and this file must stay free of <sotapi/sotapi.h>: it is linked into host
- * unit tests, and dragging seL4 headers into a file the tests need is exactly
+ * unit tests, and dragging sotKernel headers into a file the tests need is exactly
  * what left eleven TLS 1.3 tests unrun for two releases.  So root reads the
  * chunk and calls in here.
  *
- * The band check is not paranoia about seL4.  It is that a rate of 0 makes
+ * The band check is not paranoia about sotKernel.  It is that a rate of 0 makes
  * lucas_clock_walltime report a stopped clock, and this is the one function
  * that can install one. */
 void lucas_clock_set_tsc_hz(uint64_t hz, const char *source)

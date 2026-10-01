@@ -150,7 +150,7 @@ static size_t emit_str(sot_msg_t *m, size_t mr, const char *s, uint32_t slen)
  *
  * Today orch holds this process's PML4 with sot_AllRights and installs frames
  * into it. That is the power to map anywhere in this address space, permanently,
- * and this process holds no cap that constrains it. seL4 x86 offers no narrower
+ * and this process holds no cap that constrains it. sotKernel x86 offers no narrower
  * form -- X86PageMap takes the vspace root -- so the only fix is to invert:
  * orch hands over a FRAME and this process maps it.
  *

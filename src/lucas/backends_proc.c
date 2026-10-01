@@ -6,7 +6,7 @@
  * directory listing. More entries arrive in L3 with the orchestrator.
  *
  * IMPORTANT (per spec Section 7.5): /proc/self/maps will be synthesized
- * to look like a credible Linux process map · NOT exposing seL4 frames.
+ * to look like a credible Linux process map · NOT exposing sotKernel frames.
  * That's L3 work; L2 returns ENOENT for /proc/self/maps so we don't
  * fingerprint sotOs accidentally.
  */
@@ -571,7 +571,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         }
     }
     /* /self/maps · synthesize a credible Linux-format /proc/self/maps.
-     * Per spec Section 7.5: never expose seL4 frame addresses. */
+     * Per spec Section 7.5: never expose sotKernel frame addresses. */
     if (strcmp(path, "/self/maps") == 0) {
         int rc = alloc_handle(4 /* kind=maps */, &h);
         if (rc) return rc;
@@ -741,7 +741,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
      * ni siquiera coincidian entre si—, y /proc/uptime decia 184273 segundos
      * (mas de dos dias) en una maquina recien arrancada, contradiciendo el
      * btime de /proc/stat.  Ahora los tres salen de truth-core, que es el unico
-     * que mira el asignador de marcos de seL4 y el reloj.
+     * que mira el asignador de marcos de sotKernel y el reloj.
      *
      * Es la leccion de /proc/self/statm aplicada antes de que cueste otra
      * corrida: la deuda de emulacion siempre toma la forma de DOS VERDADES

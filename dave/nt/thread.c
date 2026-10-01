@@ -28,7 +28,7 @@
  * Aqui vive la semantica NT: el objeto, el tid, la pila, la suspension, la
  * muerte y sus consecuencias.  Poner un hilo A CORRER es del respaldo
  * (`c->thrback`), igual que las paginas lo son de `vmback`.  Asi la semantica
- * se prueba en el host y seL4 es la traduccion — que es como este arbol tiene
+ * se prueba en el host y sotKernel es la traduccion — que es como este arbol tiene
  * probado todo lo demas.
  */
 #include "io.h"

@@ -3,9 +3,9 @@
  *   cc -I include src/test/sotlibc_unit/sotlibc_unit.c src/sotlibc/sotlibc.c \
  *      -o /tmp/sotlibc_unit && /tmp/sotlibc_unit
  *
- * sotlibc.c is platform-free (no seL4, no muslc, no host libc): it is exactly
+ * sotlibc.c is platform-free (no sotKernel, no muslc, no host libc): it is exactly
  * the code that runs in the native binary, so passing here proves the engine.
- * The serial sink (sotlibc_serial.c) is seL4-only and not exercised here.
+ * The serial sink (sotlibc_serial.c) is sotKernel-only and not exercised here.
  */
 #include <sotlibc/sotlibc.h>
 #include <stdio.h>

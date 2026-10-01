@@ -1,5 +1,5 @@
 /*
- * daVE · el backend de seL4 para el aplicador del plan de mapeo.
+ * daVE · el backend de sotKernel para el aplicador del plan de mapeo.
  *
  * Traduce las tres operaciones de dave_map_backend_t a las llamadas reales.
  * La SECUENCIA y los DERECHOS —que es donde estuvieron los defectos— viven en

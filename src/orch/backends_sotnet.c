@@ -5,7 +5,7 @@
  * the src/sotnet .c files · same pattern as src/lucas/backends_sotfs.c overrides
  * src/sotfs/graph_curvature.c's sotfs_graph_curvature_anomaly_notify.
  *
- * Lives in src/orch/ so it can directly use seL4 IPC headers without
+ * Lives in src/orch/ so it can directly use sotKernel IPC headers without
  * polluting the sotnet sources (which compile against a minimal header
  * set so they can be reused outside the orch binary).
  */

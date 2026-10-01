@@ -93,7 +93,7 @@ void     sotnet_inbound_activity_bump(void) { g_inbound_activity++; }
 static sotnet_flow_entry_t g_flows[SOTNET_MAX_FLOWS];
 
 /* -------------------------------------------------------------------------
- * Byte-swap helpers (no <arpa/inet.h> available in seL4 muslc env).
+ * Byte-swap helpers (no <arpa/inet.h> available in sotKernel muslc env).
  * -------------------------------------------------------------------------*/
 static inline uint16_t htons_(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
 static inline uint16_t ntohs_(uint16_t v) { return (uint16_t)((v << 8) | (v >> 8)); }
@@ -337,7 +337,7 @@ static void handle_icmp(const uint8_t *frame, size_t len)
     /* Total reply frame size equals incoming frame size. */
     if (len > 1500) return;   /* sanity: virtio_net_tx won't accept > 1500 */
 
-    /* Build reply in a static buffer (avoids large stack alloc in seL4). */
+    /* Build reply in a static buffer (avoids large stack alloc in sotKernel). */
     static uint8_t reply[1514];
     memcpy(reply, frame, len);
 

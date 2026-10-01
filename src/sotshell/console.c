@@ -15,7 +15,7 @@
 static sot_cap_t uart_data_cap = 0; /* argv[2] · 0x3F8 only · RX data     */
 static sot_cap_t uart_lsr_cap = 0; /* argv[5] · 0x3FD only · line status */
 
-/* Negative probes only: seL4 validates the port range before doing I/O.
+/* Negative probes only: sotKernel validates the port range before doing I/O.
  * DATA-cap -> LSR distinguishes two single-port grants from a six-port
  * interval. Do not probe authorized DATA: that would consume pending input.
  * Reference: external/kernel/src/arch/x86/object/ioport.c. */

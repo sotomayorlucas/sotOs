@@ -25,7 +25,7 @@ int lucas_client_setup(lucas_state_t *st) {
     st->client_tcb = tcb_obj.cptr;
 
     /* ADR-006 · mark this as a Linux-ABI thread so the kernel routes ALL its
-     * syscalls to UnknownSyscall (LUCAS dispatches; avoids the seL4 syscall-selector
+     * syscalls to UnknownSyscall (LUCAS dispatches; avoids the sotKernel syscall-selector
      * collision on e.g. poll(timeout=-1)). clear=0, set=linuxABI. */
     /* FAIL CLOSED · this flag is the whole containment, not a nicety.
      *

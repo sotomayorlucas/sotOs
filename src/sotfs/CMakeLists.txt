@@ -15,7 +15,7 @@ set_source_files_properties(graph.c rewrite.c io.c graph_curvature.c wal.c wal_r
     crc64.c storage_ram.c blkdev.c
     PROPERTIES COMPILE_FLAGS "-Os")
 
-# virtio-blk Phase 2b: storage_virtio_blk.c requires seL4 syscall headers
+# virtio-blk Phase 2b: storage_virtio_blk.c requires sotKernel syscall headers
 # (autoconf.h path) so it is compiled as part of the sotOs-lucas-orch executable
 # directly in src/orch/CMakeLists.txt.  It lives in src/sotfs/ for source
 # locality with other storage backends (Phase 2c/2d will use the same file).

@@ -20,7 +20,7 @@
  * went: net-synth has no RTC, and inventing a clock from an UNCALIBRATED rdtsc
  * trades a certain tell for one that drifts visibly against the client's own.
  * The missing piece was never the counter, it was the rate. So orch — which has
- * the seL4 kernel's PIT calibration — pushes a base (wall seconds, the TSC at
+ * the sotKernel kernel's PIT calibration — pushes a base (wall seconds, the TSC at
  * that instant, and the calibrated rate) with the same fire-and-forget NBSend
  * it already uses for entropy, and this file interpolates from it. The rdtsc
  * objection stands; that is exactly why the rate comes from orch rather than
@@ -34,7 +34,7 @@
  */
 
 #include <net-synth/inbound_http.h>
-#include <lucas/clock.h>          /* LUCAS_CLOCK_EPOCH_SEC (a constant, no seL4) */
+#include <lucas/clock.h>          /* LUCAS_CLOCK_EPOCH_SEC (a constant, no sotKernel) */
 #include <string.h>
 #include <stdio.h>
 #include <stdint.h>

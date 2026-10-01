@@ -285,7 +285,7 @@ add_executable(sotOs-lucas-orch
     ${CMAKE_SOURCE_DIR}/src/sotnet/arp.c
     ${CMAKE_SOURCE_DIR}/src/sotnet/route.c)
 # virtio-blk Phase 2b · compile the PCI discovery source at -Os alongside
-# the other sotfs storage files.  It needs seL4 syscall headers which orch
+# the other sotfs storage files.  It needs sotKernel syscall headers which orch
 # already has via target_link_libraries(...  ...).
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     PROPERTIES COMPILE_FLAGS "-Os")

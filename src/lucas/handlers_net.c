@@ -57,7 +57,7 @@ extern sot_cap_t orch_wayland_canary_ep(void);
 #include <sot/ipc.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 
-/* Byte-swap helpers (no <arpa/inet.h> in seL4 muslc env). */
+/* Byte-swap helpers (no <arpa/inet.h> in sotKernel muslc env). */
 static inline uint16_t net_htons(uint16_t v) {
     return (uint16_t)((v << 8) | (v >> 8));
 }

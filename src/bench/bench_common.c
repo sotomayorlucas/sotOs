@@ -1,7 +1,7 @@
 #include "bench_common.h"
 #include <stdio.h>
 
-/* Newton's method sqrt · seL4 musllibc port does not ship libm. */
+/* Newton's method sqrt · sotKernel musllibc port does not ship libm. */
 static double bench_sqrt(double x)
 {
     if (x <= 0.0) return 0.0;

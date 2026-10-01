@@ -30,7 +30,7 @@
  *   · indirección a una entrada compartida, que es lo que NtDuplicateObject
  *     necesita para que dos handles nombren el mismo objeto.
  *
- * Sin dependencias de seL4: la cap es un entero opaco.  Se compila igual
+ * Sin dependencias de sotKernel: la cap es un entero opaco.  Se compila igual
  * dentro de daVE y en el test de host.
  */
 #ifndef DAVE_HANDLE_TABLE_H

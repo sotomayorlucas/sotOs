@@ -16,7 +16,7 @@
  * sin producir ninguna senal. La carnada puesta y el anzuelo sin atar.
  *
  * Este archivo es puro C sobre un modulo que solo incluye <string.h>, asi que
- * corre en host sin seL4 y sin QEMU:
+ * corre en host sin sotKernel y sin QEMU:
  *
  *   cc -std=c11 -Wall -Wextra -I include \
  *      src/lucas/path_matcher.c src/test/path_matcher_host/test_path_matcher.c \

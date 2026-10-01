@@ -11,7 +11,7 @@
  * de solo lectura, reusar un handle cerrado, y una busqueda exhaustiva sobre
  * mascaras al azar.
  *
- * Sin QEMU y sin seL4.  `just test-dave-handle`.
+ * Sin QEMU y sin sotKernel.  `just test-dave-handle`.
  */
 #include "../../../dave/handle/handle_table.h"
 #include <stdio.h>

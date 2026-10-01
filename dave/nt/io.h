@@ -24,7 +24,7 @@
  *
  * LA MEMORIA DE LA CAJA SE TOCA POR UN SOLO CAMINO
  *
- * `dave_nt_mem_t` es la unica via.  En el host es un memcpy y en seL4 apunta a
+ * `dave_nt_mem_t` es la unica via.  En el host es un memcpy y en sotKernel apunta a
  * `lucas_copy_{to,from}_client`, que ya honran `lucas_client_page_denied`.
  * No hay —ni va a haber— una copia propia de daVE: en lucAs existian DOS
  * implementaciones de copy_from_client y la segunda dejaba que el kernel
@@ -284,7 +284,7 @@ typedef struct {
      *
      * El hijo tiene ahora su VAD propio (arranca BAJO, como en Windows) y un
      * respaldo propio.  Como el hijo NUNCA corre —es el relaunch «sleep» de la
-     * suite— el respaldo es un BUFFER, no el vspace de seL4: solo se mapea y se
+     * suite— el respaldo es un BUFFER, no el vspace de sotKernel: solo se mapea y se
      * lee, y `NtReadVirtualMemory` contesta desde el.  `0` = sin hijo. */
     struct dave_vm *child_vm;
     /* read/write del hijo · traducen direccion logica → child_mem_base. */
@@ -297,7 +297,7 @@ typedef struct {
      * El modelo de VADs dice quien reservo que y con que proteccion; estas
      * funciones son las que ponen frames de verdad detras.  Estan inyectadas
      * por la misma razon que el backend del mapeador: en el host se prueban
-     * contra un doble, y en seL4 apuntan al vspace de la caja.
+     * contra un doble, y en sotKernel apuntan al vspace de la caja.
      *
      * Sin ellas, NtAllocateVirtualMemory devuelve una direccion PERFECTAMENTE
      * valida en el modelo y el primer acceso se lleva un VMFault — que fue

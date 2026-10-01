@@ -467,7 +467,7 @@ static uint32_t nt_map_view_impl(void *ctx, const uint64_t *args, uint64_t *out,
         return st;
     }
 
-    /* El respaldo de seL4 solo toca al padre · el hijo es un buffer, no el
+    /* El respaldo de sotKernel solo toca al padre · el hijo es un buffer, no el
      * vspace, asi que su «respaldo» es el `mem.write` de abajo. */
     if (!is_child && c->vmback.sec_map) {
         if (c->vmback.sec_map(c->vmback.user, o->obj_id, off, base,

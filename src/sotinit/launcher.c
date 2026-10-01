@@ -21,12 +21,12 @@
  *
  * Scope reductions (PR 3 · "Scope reductions allowed" path #2):
  *   - procd_handle_spawn is announce-only in the current procd build
- *     (PR 5/6 of procd's series · the seL4 mechanics still live in orch).
+ *     (PR 5/6 of procd's series · the sotKernel mechanics still live in orch).
  *     sotinit's announce is sufficient to demonstrate the activation
  *     pipeline end-to-end: procd allocates the slot, publishes
  *     PROC_BORN, and prints the [procd] spawn line.  The actual ELF
  *     loader integration arrives when procd takes ownership of the
- *     seL4 mechanics (post-Stage-7 procd PR 16+).
+ *     sotKernel mechanics (post-Stage-7 procd PR 16+).
  *   - ExecStart= is tokenised on whitespace and the argv array is built,
  *     but argv isn't currently shipped to procd (no SHM scratch for
  *     argv blobs yet · PR 7+ adds SHM cross-mapping).  The tokenisation
@@ -34,7 +34,7 @@
  *     surfaces in the log.
  *   - CPIO ELF resolution is deliberately skipped because sotinit does
  *     not bundle a CPIO archive (only orch does · sotinit is a small ELF
- *     by design).  When procd starts owning the seL4 mechanics it will
+ *     by design).  When procd starts owning the sotKernel mechanics it will
  *     read the ELF from the sotfs storage backend (PR 16+).
  *
  * Spec: init-cron-scheduler-design §3, §5.

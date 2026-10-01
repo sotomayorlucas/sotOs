@@ -47,7 +47,7 @@ unsigned int lucas_last_enosys_sysno = 0;
 extern int lucas_copy_from_client(struct lucas_state *st, uintptr_t client_vaddr,
                                    void *out_buf, size_t len);
 
-/* seL4 fault label values (per sotapi/fault.h on x86_64). */
+/* sotKernel fault label values (per sotapi/fault.h on x86_64). */
 #define LUCAS_FAULT_NULL              0
 #define LUCAS_FAULT_CAP               1
 #define LUCAS_FAULT_UNKNOWN_SYSCALL   2
@@ -382,7 +382,7 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
          * calls (sot_TCB_ReadRegisters + WriteRegisters).  The UnknownSyscall fault already
          * delivered the FULL 18-register GP frame in the IPC MRs (sot_UnknownSyscall_Msg),
          * so we dispatch and REPLY with that frame echoed — patching rax (result), rip (+2),
-         * and rcx/r11 (the sysret RIP/FLAGS mirror).  seL4 restores the 18 regs from the
+         * and rcx/r11 (the sysret RIP/FLAGS mirror).  sotKernel restores the 18 regs from the
          * reply and resumes.  This removes the dominant cost of the fault→IPC→lucAs→return
          * path for the cheapest syscalls (T5 microbench).  Anything outside this exact shape
          * — multi-thread, wine, a pending signal, an out-of-text site — falls through to the
@@ -772,7 +772,7 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
         trace_emit_exit(st->slot_index, (uint32_t)st->synthetic_pid,
                         sysno, ret, (uint64_t)regs.rip);
         /* PY6 · generalize PY2 manual-ret simulation.
-         * Some CPU/seL4 combos botch the post-syscall `ret`: instead of
+         * Some CPU/sotKernel combos botch the post-syscall `ret`: instead of
          * popping RSP into RIP, the thread resumes with RIP just +2 above
          * the syscall (rax also corrupted).  PY2 worked around this for
          * sysno 158 (arch_prctl).  Investigation in
@@ -893,7 +893,7 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
             (void)lucas_signals_try_deliver(st, &regs);
         }
         /* On x86_64 the `syscall` instruction sets RCX = next RIP and
-         * R11 = RFLAGS (for sysret-based return).  If seL4 resumes the
+         * R11 = RFLAGS (for sysret-based return).  If sotKernel resumes the
          * thread via sysret rather than iretq, RIP comes from RCX, so
          * we must mirror our updated RIP into RCX (and refresh R11 with
          * the current RFLAGS so sysret doesn't clobber flags weirdly). */
@@ -1244,7 +1244,7 @@ int lucas_handle_one_fault(lucas_state_t *st, const sot_msg_t *fault) {
      * The ordered-teardown in sotbox_destroy normally reaps sharers BEFORE the
      * owner's revoke, so this is a belt-and-suspenders guard for any sharer that
      * faults in the window before its suspend lands (or a slot reused after a
-     * stale owner). owner-gone = the owner slot is empty OR no longer owns seL4
+     * stale owner). owner-gone = the owner slot is empty OR no longer owns sotKernel
      * objects (its arena was revoked). */
     if (label == LUCAS_FAULT_VM && mr2 /* ifetch */ &&
         st->forked && st->text_owner_slot >= 0) {

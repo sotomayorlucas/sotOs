@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16.0)
 
-# Project-level CMakeLists exposed to the seL4 build via the symlink
-# projects/sotOs -> ../src. The seL4 cmake-tool's projects.cmake GLOBs
+# Project-level CMakeLists exposed to the sotKernel build via the symlink
+# projects/sotOs -> ../src. The sotKernel cmake-tool's projects.cmake GLOBs
 # projects/*/CMakeLists.txt and add_subdirectory()s each.
 #
 # Order matters: root/ bundles sto and test ELFs into a CPIO archive via
@@ -26,7 +26,7 @@ add_subdirectory(${CMAKE_SOURCE_DIR}/persona ${CMAKE_BINARY_DIR}/persona)
 # Warning + hardening flags for sotOs's OWN code.
 #
 # add_compile_options() here scopes to this directory and every
-# add_subdirectory() below it — i.e. exactly src/*, and never the seL4 kernel
+# add_subdirectory() below it — i.e. exactly src/*, and never the sotKernel kernel
 # or sot_libs (those are added by all.cmake from the top-level CMakeLists).
 # Target-level options are emitted AFTER directory-level ones, so bearssl's
 # existing -Wno-unused-function/-Wno-sign-compare/-Wno-unused-parameter still
@@ -398,7 +398,7 @@ set(SOTFS_DAVE_ANTIVM "${CMAKE_SOURCE_DIR}/src/test/dave-pe/antivm.exe")
 # daVE · el criterio global · la muestra que cifra.  Hace el ciclo de un
 # cifrador de mercado por `syscall` crudo sobre los documentos que daVE siembra.
 set(SOTFS_DAVE_RANSOM "${CMAKE_SOURCE_DIR}/src/test/dave-pe/ransom.exe")
-# daVE · EL ORACULO sobre seL4 · sync.c de la suite ntdll de Wine, compilado
+# daVE · EL ORACULO sobre sotKernel · sync.c de la suite ntdll de Wine, compilado
 # freestanding (la CRT y kernel32 van DENTRO del binario, apoyados en Nt*), asi
 # que el .exe importa SOLO ntdll.dll — la superficie que daVE presenta.
 set(SOTFS_DAVE_NTDLL_SYNC "${CMAKE_SOURCE_DIR}/src/test/dave-pe/ntdll_sync.exe")

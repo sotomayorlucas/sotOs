@@ -4,7 +4,7 @@
  *
  *   Phase 1: checkpoint WAL · sotfs writes CHECKPOINT record + flush
  *   Phase 2: suspend Path D children · banner (see scope note below)
- *   Phase 3: free seL4 objects · banner (see scope note below)
+ *   Phase 3: free sotKernel objects · banner (see scope note below)
  *   Phase 4: respawn Path D children · banner (see scope note below)
  *   Phase 5: replay-apply WAL · re-run sotfs_wal_replay_apply()
  *
@@ -100,7 +100,7 @@ int orch_simreboot_cascade(void)
     printf("[root] simreboot · phase 2/5 · suspend Path D children\n");
     sot_yield();
 
-    /* Phase 3 · free seL4 objects (sotutils_destroy_process per child).
+    /* Phase 3 · free sotKernel objects (sotutils_destroy_process per child).
      * Scope-reduced: same root-ownership constraint as Phase 2. */
     printf("[root] simreboot · phase 3/5 · free seL4 objects\n");
 

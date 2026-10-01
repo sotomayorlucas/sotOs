@@ -1,9 +1,9 @@
 /*
- * daVE · backend de seL4 del aplicador de planes · tipos.
+ * daVE · backend de sotKernel del aplicador de planes · tipos.
  *
- * Solo lo incluye el build de seL4.  Las pruebas de host usan el backend falso
+ * Solo lo incluye el build de sotKernel.  Las pruebas de host usan el backend falso
  * de src/test/dave_mapper_unit, que es el punto de que mapper.c no dependa de
- * seL4: la secuencia y los derechos se prueban sin arrancar una maquina.
+ * sotKernel: la secuencia y los derechos se prueban sin arrancar una maquina.
  */
 #ifndef DAVE_MAPPER_SOT_H
 #define DAVE_MAPPER_SOT_H
@@ -52,7 +52,7 @@ typedef struct {
      *
      * Una seccion ES su conjunto de frames.  Mapear una vista no crea
      * paginas: COPIA el cap de cada frame en una ranura nueva y mapea la
-     * copia.  seL4 exige un cap por mapeo —un frame cap solo puede estar
+     * copia.  sotKernel exige un cap por mapeo —un frame cap solo puede estar
      * mapeado en un sitio— asi que la copia no es un rodeo: es el mecanismo.
      *
      * De ahi sale gratis lo unico que importa de verdad: dos vistas de la

@@ -72,12 +72,12 @@ int lucas_map_vdso(lucas_state_t *st)
      * sot_CanRead = capAllowRead only → the kernel masks the frame to
      * VMReadOnly (maskVMRights, src/arch/x86/kernel/vspace.c) so the PTE's
      * read_write bit is 0.  Execution of the code page is preserved because on
-     * x86_64 seL4 the PTE execute-disable bit is HARDCODED to 0
+     * x86_64 sotKernel the PTE execute-disable bit is HARDCODED to 0
      * (makeUserPTE, src/arch/x86/64/kernel/vspace.c — `xd = 0`); execute is NOT
      * gated by the rights cap, so CanRead pages remain executable.  This is why
      * we do NOT (and cannot) set sot_X86_ExecuteNever: that VMAttribute does
-     * not exist on x86_64 (it is ARM/RISC-V only), and x86_64 seL4 cannot map a
-     * page NX at all.  So vvar is read-only but, like every x86_64 seL4 user
+     * not exist on x86_64 (it is ARM/RISC-V only), and x86_64 sotKernel cannot map a
+     * page NX at all.  So vvar is read-only but, like every x86_64 sotKernel user
      * page, technically executable; the only achievable W^X property here is the
      * write removal, which is the security-relevant one (the write-succeeds
      * tell).  /proc/self/maps still presents vvar r--p / vdso r-xp.

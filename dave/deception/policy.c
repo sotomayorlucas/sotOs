@@ -1,6 +1,6 @@
 /*
  * daVE · cadena de deception · el porque y el contrato estan en policy.h.
- * Sin dependencias de seL4: se compila igual dentro de daVE y en el host.
+ * Sin dependencias de sotKernel: se compila igual dentro de daVE y en el host.
  */
 #include "policy.h"
 #include "../nt/io.h"

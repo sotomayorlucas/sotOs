@@ -281,7 +281,7 @@ sot_cap_t orch_get_sto_ep(void) { return g_sto_ep; }
 
 /* The UNBADGED STO listen endpoint (orch-owned · the cap orch_spawn_native
  * returned before orch minted its own 0xA003-badged copy).  Kept so orch can
- * mint a DISTINCT per-bench session badge from it — seL4 forbids re-badging an
+ * mint a DISTINCT per-bench session badge from it — sotKernel forbids re-badging an
  * already-badged cap, so the benches' sessions must derive from this unbadged
  * source, not from g_sto_ep. 0 = not available. */
 static sot_cap_t g_sto_listen_ep = 0;
@@ -294,7 +294,7 @@ sot_cap_t orch_get_sto_listen_ep(void) { return g_sto_listen_ep; }
  * There is deliberately no "the IOPort cap" any more. orch used to hold one cap
  * for 0x0000-0xFFFF and hand copies of it to every natively spawned child; the
  * two ports a child actually reads had to be cut OUT of orch's range, because
- * seL4 refuses to issue a range overlapping a live one (isIOPortRangeFree ->
+ * sotKernel refuses to issue a range overlapping a live one (isIOPortRangeFree ->
  * sot_RevokeFirst) and offers no way to narrow a cap by derivation.
  *
  * The consequence worth keeping: a port orch was never given now resolves to 0,
@@ -313,7 +313,7 @@ void orch_set_io_port_caps(sot_cap_t lo, sot_cap_t uart_data,
 }
 
 /* The one entry point for an I/O port access in orch. Returns 0 when no cap
- * covers `port`, which callers must treat as "not permitted" -- every seL4
+ * covers `port`, which callers must treat as "not permitted" -- every sotKernel
  * IOPort invocation on cap 0 fails, so a missed check is loud, not silent. */
 sot_cap_t orch_io_cap_for_port(uint16_t port) {
     if (port <  0x03F8) return g_io_lo;
@@ -487,7 +487,7 @@ uint16_t sotbox_resource_critical_residuals(const sotbox_resource_counts_t *reso
 __attribute__((weak)) void lucas_free_owned_frames(lucas_state_t *st) { (void)st; }
 
 /*
- * sotbox_destroy — P2a zero-leak teardown.  Manually reclaims every seL4
+ * sotbox_destroy — P2a zero-leak teardown.  Manually reclaims every sotKernel
  * object the reaped sotbox owns so the allocman pool returns to baseline.
  *
  * CRITICAL · the reaped sotbox is NOT a sotutils_process_t.  Its objects were
@@ -726,7 +726,7 @@ void sotbox_destroy(int slot) {
      * many survived the 128-entry window; chain is the rolling fold over ALL of
      * them, including the overwritten ones.  A reader that has the drained
      * events can recompute the fold and compare -- that is the difference
-     * between a log nobody can pause (which seL4 already gives) and one that
+     * between a log nobody can pause (which sotKernel already gives) and one that
      * can be shown not to have been edited.
      *
      * emitted > retained is the ring being a ring.  It is printed rather than

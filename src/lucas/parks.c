@@ -51,7 +51,7 @@ int lucas_park_find(lucas_state_t *st, int kind)
 }
 
 /* Saca la entrada y devuelve su reply cap, liberando el cslot si la entrada
- * era dueña.  El Send lo hace el llamador ANTES de esto: seL4 consume la
+ * era dueña.  El Send lo hace el llamador ANTES de esto: sotKernel consume la
  * reply cap al enviar, asi que liberar primero seria invocar una cap muerta
  * — el Teorema 1a del modelo. */
 void lucas_park_clear(lucas_state_t *st, int idx)

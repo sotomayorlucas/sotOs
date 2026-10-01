@@ -1,7 +1,7 @@
 /*
  * sotOs · sotctl — the NATIVE operator control CLI (sotabi · M4/M5).
  *
- * A native seL4 binary — NOT a Linux guest, NOT Wine.  Runs as its OWN sotbox
+ * A native sotKernel binary — NOT a Linux guest, NOT Wine.  Runs as its OWN sotbox
  * and reaches truth-core over the formal sotabi ABI (the libsot endpoint passed
  * in argv[1]), never /proc.  A Linux program sees the persona-curated /proc;
  * this native program sees the operative truth.

@@ -46,7 +46,7 @@ static uint32_t tb_starts, tb_stops, tb_refuse;
  *
  * El respaldo falso era indulgente —las ignoraba— y eso enmascaraba un
  * defecto: sin el guardia de «ya murio», NtTerminateThread llamaba a `stop`
- * dos veces y el test no lo notaba.  Lo dijo la prueba de mutacion.  En seL4
+ * dos veces y el test no lo notaba.  Lo dijo la prueba de mutacion.  En sotKernel
  * esa segunda parada es tocar un TCB que ya no existe, asi que aqui se cuenta
  * como lo que es. */
 static uint32_t tb_bad_stops;
@@ -228,7 +228,7 @@ int main(void)
               "que crece y cuyo sintoma llega mucho despues"); }
 
         /* Matarlo DOS VECES no vuelve a avisar · un `stop` sobre un hilo que
-         * ya paro es una mentira al respaldo, y en seL4 significa tocar un
+         * ya paro es una mentira al respaldo, y en sotKernel significa tocar un
          * TCB que ya no existe. */
         uint32_t s0 = tb_stops, m0 = C.n_mutant_abandoned;
         chk(ntN("NtTerminateThread", a) == S_OK, "matarlo otra vez no falla");

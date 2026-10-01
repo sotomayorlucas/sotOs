@@ -1,7 +1,7 @@
 /*
- * sotlibc · the serial sink (seL4-only · NOT host-testable).
+ * sotlibc · the serial sink (sotKernel-only · NOT host-testable).
  *
- * A world-#3 native binary's stdout is the seL4 debug serial (sot_putc),
+ * A world-#3 native binary's stdout is the sotKernel debug serial (sot_putc),
  * NOT a Linux write(2)/fd.  sot_printf drives the host-free sot_vformat engine
  * (sotlibc.c) through this putchar.
  */

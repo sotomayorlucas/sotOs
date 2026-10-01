@@ -398,7 +398,7 @@ int dave_nt_process_self(dave_io_ctx_t *c, uint64_t h)
 /* ── EL RESPALDO DEL HIJO · un buffer, no el vspace ────────────────────────
  *
  * El hijo NUNCA corre (es el relaunch «sleep» de la suite), asi que su memoria
- * no vive en el vspace de seL4: vive en un BUFFER.  La direccion logica del
+ * no vive en el vspace de sotKernel: vive en un BUFFER.  La direccion logica del
  * hijo (desde `child_vm->lo`) se traduce a `child_mem_base` + offset.  Fuera
  * del rango es un fallo, no un truncado silencioso: leer de mas es como un
  * AV en memoria real. */

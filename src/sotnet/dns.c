@@ -22,8 +22,8 @@
 static uint64_t g_sg_dns_ts = 0;
 
 /* sotNet- Phase 2 · anomaly notify hook · implemented in orch/backends_sotnet.c
- * (which has full seL4 includes).  Declared here as a weak symbol so dns.c
- * compiles without seL4 headers · same pattern as sotfs_graph_curvature_anomaly_notify.
+ * (which has full sotKernel includes).  Declared here as a weak symbol so dns.c
+ * compiles without sotKernel headers · same pattern as sotfs_graph_curvature_anomaly_notify.
  * DNS-PID-PREWORK · pid threaded so a future sotbox-side interceptor can pass
  * st->synthetic_pid; today all callers pass 0 (operator / bootstrap). */
 void sotnet_dns_anomaly_notify(uint32_t pid, const char *domain, uint32_t ip_be) __attribute__((weak));

@@ -97,7 +97,7 @@ _start:
     /* === main: give workers time to park (spin a bit) =======
      * We don't have nanosleep wired in this no-libc fixture · spin
      * a fixed-iteration loop instead.  Each iteration is ~1 cycle
-     * on a host but on QEMU+seL4 the IPC fastpath turns this into a
+     * on a host but on QEMU+sotKernel the IPC fastpath turns this into a
      * busy-wait that lasts long enough for all 3 workers to issue
      * their FUTEX_WAIT_BITSET and SaveCaller-park.  The actual
      * synchronization is the spin-on-done_counter at the end · we
@@ -130,7 +130,7 @@ _start:
      * Each worker increments done_counter from its post-wake path.
      * We spin until it hits 3 or our budget runs out.  Budget is set
      * high enough (a few hundred million iterations) to cover a slow
-     * QEMU + seL4 IPC round-trip per worker, but bounded so a
+     * QEMU + sotKernel IPC round-trip per worker, but bounded so a
      * regression doesn't deadlock the smoke run.
      *
      * If the loop times out we fall into .Lfail (exit 1).  The PASS

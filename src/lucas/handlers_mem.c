@@ -1485,7 +1485,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
     }
 
     /* OBSD- XONLY / W⊕X enforcement.  Reject contradictory combos
-     * outright; downgrade EXEC-only to read-only (closest seL4 has
+     * outright; downgrade EXEC-only to read-only (closest sotKernel has
      * to pure execute-only on x86_64).  Mirror of OpenBSD mprotect
      * semantics adapted for capability-based MMU.  File-backed seeding
      * via sotutils_dup_and_map(parent_vspace, frame, ...) is independent
@@ -1524,7 +1524,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
             /* Pure read-only */
             rights = sot_CanRead;
         } else {
-            /* PROT_NONE · map but make unreadable.  seL4 forces at least
+            /* PROT_NONE · map but make unreadable.  sotKernel forces at least
              * CanRead; fault-on-access is the userland-visible effect via
              * a guard-page handler.  Use sot_CanRead and document. */
             rights = sot_CanRead;
@@ -1647,7 +1647,7 @@ static int64_t lucas_mmap_file_backed(lucas_state_t *st, uint64_t addr,
                  * `lazy_hit` exige que el rango ENTERO este dentro de una
                  * region perezosa; un segmento que la desborda por una pagina
                  * —lo normal cuando memsz > filesz, o sea cualquier .bss— no
-                 * calza y quedaba sin reserva.  Y sin reserva, seL4 contesta
+                 * calza y quedaba sin reserva.  Y sin reserva, sotKernel contesta
                  * «reservation is required» y la caja se queda colgada. */
                 gm_res_t pres = { NULL };
                 for (int k = 0; k < LUCAS_MAX_LAZY_REGIONS; ++k) {
@@ -2038,11 +2038,11 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * eager de abajo".  Ese camino las mapea con sot_CanRead — LEGIBLES —
      * justificandolo con
      *
-     *     PROT_NONE · map but make unreadable.  seL4 forces at least
+     *     PROT_NONE · map but make unreadable.  sotKernel forces at least
      *     CanRead; fault-on-access is the userland-visible effect via
      *     a guard-page handler.
      *
-     * y eso es falso en las dos mitades: seL4 no fuerza nada (la forma de
+     * y eso es falso en las dos mitades: sotKernel no fuerza nada (la forma de
      * hacer una pagina inaccesible es NO MAPEARLA, que es lo que hace este
      * bloque) y no hay ningun guard-page handler que convierta el acceso en
      * fault, porque la pagina esta mapeada y el acceso simplemente funciona.
@@ -2179,7 +2179,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     }
 
     /* OBSD- XONLY / W⊕X enforcement.  Reject contradictory combos
-     * outright; downgrade EXEC-only to read-only (closest seL4 has
+     * outright; downgrade EXEC-only to read-only (closest sotKernel has
      * to pure execute-only on x86_64).  Mirror of OpenBSD mprotect
      * semantics adapted for capability-based MMU. */
     sot_CapRights_t rights;
@@ -2216,7 +2216,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     } else {
         /* PROT_NONE · genuinely inaccessible.
          *
-         * This used to be sot_CanRead, justified by "seL4 forces at least
+         * This used to be sot_CanRead, justified by "sotKernel forces at least
          * CanRead". That is not true, and the tree refutes it twice over.
          *
          * The kernel, first. maskVMRights(VMReadWrite, sot_NoRights) --
@@ -2268,7 +2268,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * musl maps the zero-fill bss as a separate MAP_ANONYMOUS|MAP_FIXED region
      * at the end of the data segment, INSIDE the lazily-reserved span).  Those
      * vaddrs are owned by the lazy reservation, so reserve_range_at would fail.
-     * Alloc the pages into the lazy region's reservation (seL4 zero-fills) +
+     * Alloc the pages into the lazy region's reservation (sotKernel zero-fills) +
      * map with the rights · no seeding (anonymous = zero). */
     lucas_lazy_region_t *anon_lazy_hit = NULL;
     bool anon_fixed_premapped = false;
@@ -2348,7 +2348,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
 
     /* W^X · sin PROT_EXEC, la pagina NO se ejecuta.
      *
-     * seL4 en x86_64 escribia el bit NX de la PTE como constante cero (ver el
+     * sotKernel en x86_64 escribia el bit NX de la PTE como constante cero (ver el
      * PARCHE sotOs en external/kernel/.../vspace.c makeUserPTE), asi que TODA
      * pagina de usuario era ejecutable sin importar el prot que el programa
      * pidio.  Eso no es un caso de test: es DEP apagado.  Un buffer de datos
@@ -2379,7 +2379,7 @@ int64_t lucas_sys_mmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * Cinco hipotesis sobre por que mprotect(PROT_READ) no restringe fueron
      * refutadas por medicion.  La unica que queda: esa cap no es con la que la
      * pagina esta mapeada de verdad, asi que Unmap/Map sobre ella son
-     * operaciones validas sobre OTRA cosa — y seL4 devuelve 0 con razon
+     * operaciones validas sobre OTRA cosa — y sotKernel devuelve 0 con razon
      * mientras la PTE del guest no se toca.
      *
      * La prueba mas simple es desmapear y NO volver a mapear.  Si la cap es la
@@ -2678,7 +2678,7 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
     lucas_prot_note(st, addr, addr + length, sot_ReadWrite);
 
     /* ARENA IN-LIFE RECLAIM.  Historically munmap was a NO-OP that LEAKED the pages
-     * (seL4's untyped watermark can't roll back, so a freed frame's memory is lost
+     * (sotKernel's untyped watermark can't roll back, so a freed frame's memory is lost
      * until the wholesale arena revoke).  For a CHURNING heavy guest (python import
      * / pip: mmap→munmap→mmap a moving heap) that exhausts the 128 MiB arena even
      * with a tiny live set.  Reclaim by REUSE: unmap each page keeping its cap

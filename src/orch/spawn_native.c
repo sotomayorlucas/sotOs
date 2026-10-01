@@ -1,12 +1,12 @@
 /*
  * sotOs · orchestrator · native (non-Linux) process spawner.
  *
- * L4-T3: orch_spawn_native spawns a seL4-native binary from orch's CPIO
+ * L4-T3: orch_spawn_native spawns a sotKernel-native binary from orch's CPIO
  * using orch's own VKA (delegated untypeds).  This avoids draining root's
  * allocman budget which is tight after loading the heavy orch ELF.
  *
  * DESIGN — endpoint delegation:
- *   Root minted a badged EP into orch's CSpace (badge=0xC0FFEE).  seL4 does
+ *   Root minted a badged EP into orch's CSpace (badge=0xC0FFEE).  sotKernel does
  *   not allow re-minting an already-badged cap (error: "Mutated cap would be
  *   invalid").  Therefore orch_spawn_native allocates a fresh unbadged EP from
  *   its own VKA, mints that into the child's CSpace, and returns the new EP via
@@ -106,7 +106,7 @@ extern sot_cap_t    orch_get_uart_data_cap(void);
 extern sot_cap_t    orch_get_uart_lsr_cap(void);
 
 /*
- * orch_spawn_native — spawn a native seL4 binary from orch's CPIO.
+ * orch_spawn_native — spawn a native sotKernel binary from orch's CPIO.
  *
  * binname        : CPIO filename (e.g. "sotOs-shell")
  * elf_bytes      : ELF data (already located in CPIO by caller)

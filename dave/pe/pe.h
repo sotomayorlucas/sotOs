@@ -3,7 +3,7 @@
  *
  * Analiza un PE32+ x64 y produce un PLAN de carga: que secciones van a que
  * RVA con que proteccion, que relocations hay que aplicar y que importaciones
- * hay que resolver.  No mapea nada: eso lo hace el cargador, que necesita seL4.
+ * hay que resolver.  No mapea nada: eso lo hace el cargador, que necesita sotKernel.
  *
  * POR QUE ESTA PARTIDO ASI
  *
@@ -33,7 +33,7 @@
 #include <stddef.h>
 
 /* ── proteccion de una seccion ─────────────────────────────────────────────
- * Bits propios, traducidos por el cargador a derechos de seL4.  Se mantienen
+ * Bits propios, traducidos por el cargador a derechos de sotKernel.  Se mantienen
  * separados de LX_PROT_* a proposito: son el mismo concepto en dos ABIs, y
  * fundirlos seria el defecto que este repo viene pagando — un hecho con dos
  * significados en un campo. */
@@ -231,7 +231,7 @@ size_t dave_pe_rva_to_off(const dave_pe_image_t *img, uint32_t rva, uint32_t nee
  *
  * Trabaja sobre un buffer plano de `image_len` bytes (>= SizeOfImage).  Eso es
  * a proposito: TODO el cargador menos el mapeo final es aritmetica, y en un
- * buffer se prueba en el host contra PEs reales.  Lo unico que necesita seL4
+ * buffer se prueba en el host contra PEs reales.  Lo unico que necesita sotKernel
  * despues es reservar el span, copiar este buffer y poner las protecciones.
  *
  * `resolve(user, dll, name, ordinal)` devuelve la direccion con la que se

@@ -4,7 +4,7 @@
  * For L3a, sotbox_spawn is a thin wrapper around the existing
  * lucas_run_l1 from the sotOs-lucas static library.  It accepts the
  * ELF bytes (already located in orch's CPIO by the caller) and an
- * argv array, builds the seL4 environment from orch_vka()/etc., and
+ * argv array, builds the sotKernel environment from orch_vka()/etc., and
  * calls lucas_run_l1.
  *
  * lucas_run_l1 blocks the calling thread in the fault loop until the
@@ -453,7 +453,7 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
         lucas_doom_probe("spawn:post-resume(handoff)");
     }
 
-    /* P2a · the client's seL4 objects (vspace/TCB/CNode/IPC frame/fault EP)
+    /* P2a · the client's sotKernel objects (vspace/TCB/CNode/IPC frame/fault EP)
      * are now fully built and the child is resumed.  Mark this sotbox as the
      * owner so sotbox_destroy() reclaims them at reap.  Failure paths above
      * returned early, so the flag stays 0 and destroy is a no-op for them. */

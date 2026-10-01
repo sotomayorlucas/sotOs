@@ -2,13 +2,13 @@
  *                  OP_WAIT, OP_EXEC).
  *
  * PR 5 scope reduction (carried forward into PR 6 unchanged):
- *   The plan called for procd to take over the seL4 mechanics of sotbox
+ *   The plan called for procd to take over the sotKernel mechanics of sotbox
  *   creation (TCB + CSpace + VSpace + retypes from delegated untypeds).
  *   That requires root to delegate a separate untyped budget into
  *   procd's CSpace, mirroring how it delegates to orch via BOOTSTRAP.
  *   Cross-process untyped delegation is intricate enough to deserve
  *   its own PR; PR 5 stopped at procd owning the *proc_t accounting*
- *   (slot, synthetic_pid, tier, functor binding, pledge_mask).  The seL4
+ *   (slot, synthetic_pid, tier, functor binding, pledge_mask).  The sotKernel
  *   mechanics stay in orch's existing sotbox_init for PR 5+.
  *
  * PR 6 adds the same shadow-announce treatment for fork/exit/wait:
@@ -19,7 +19,7 @@
  *     · inherits ppid (parent->synthetic_pid) + pgid + sid + tier + functors
  *       + pledge from the parent,
  *     · publishes PROCD_EV_PROC_BORN.
- *     The real seL4 vspace copy + TCB resume stays in orch/fork.c.
+ *     The real sotKernel vspace copy + TCB resume stays in orch/fork.c.
  *
  *   procd_handle_exit
  *     · flips the slot to PROC_STATE_ZOMBIE and records exit_code,
@@ -79,7 +79,7 @@ procd_reply_t procd_handle_spawn(const procd_request_t *req) {
     if (!p) return fail;
 
     /* PR 5 scope reduction: procd owns the *accounting* (tier / functor
-     * binding / pledge / parent linkage); orch still owns the seL4
+     * binding / pledge / parent linkage); orch still owns the sotKernel
      * mechanics (TCB / CSpace / VSpace).  cap fields stay zero · orch
      * fills them via a follow-up OP_BIND in PR 6/7. */
     procd_seqlock_begin(p);
@@ -155,7 +155,7 @@ procd_reply_t procd_handle_spawn(const procd_request_t *req) {
  *
  * Tier 0 / Tier 1 · do_fork_real: same as PR 6.  Procd allocates a
  *   fresh slot, inherits the "Linux process composition" fields from
- *   the parent, publishes PROCD_EV_PROC_BORN.  The seL4 caps stay zero
+ *   the parent, publishes PROCD_EV_PROC_BORN.  The sotKernel caps stay zero
  *   · orch/fork.c continues to do the eager-vspace-copy + TCB setup.
  *
  * Tier 2 · do_fork_synth: procd allocates a slot in NASCENT state but
@@ -220,7 +220,7 @@ static procd_reply_t do_fork_real(proc_t *parent, const procd_request_t *req) {
 }
 
 /* PR 11 · do_fork_synth · allocate a silenced slot that the malware can
- * see (positive synthetic_pid return) but which has no real TCB / seL4 caps
+ * see (positive synthetic_pid return) but which has no real TCB / sotKernel caps
  * behind it.  Subsequent syscalls on the synth child route through
  * F_proc · FPROC_SYNTH_FORK and return shaped lies.  The operator
  * sees EV_SYNTH_FORK and no new sotbox shows up in `sotinfo`. */
@@ -260,7 +260,7 @@ static procd_reply_t do_fork_synth(proc_t *parent,
     strncpy(child->comm, parent->comm, sizeof(child->comm) - 1);
     child->comm[sizeof(child->comm) - 1] = '\0';
     child->cow_session   = parent->cow_session;
-    /* seL4 caps stay 0 · this is a silenced in the table only.  No TCB,
+    /* sotKernel caps stay 0 · this is a silenced in the table only.  No TCB,
      * no CSpace, no VSpace will ever be allocated for this slot. */
     PROCD_SEQLOCK_END_LOGGED(child);
 
@@ -440,7 +440,7 @@ procd_reply_t procd_handle_wait(const procd_request_t *req) {
  * inherits the existing sotbox identity (Tier 1 stays Tier 1, etc.).
  * Future PR 10+ may add a flag for anomaly-driven functor re-binding.
  *
- * The real seL4 mechanics (vspace tear-down + new ELF mapping + reg
+ * The real sotKernel mechanics (vspace tear-down + new ELF mapping + reg
  * reset) stay in orch's sotbox_execve · procd is announce-only here. */
 procd_reply_t procd_handle_exec(const procd_request_t *req) {
     proc_t *p = procd_table_get(req->caller_slot);
@@ -745,7 +745,7 @@ procd_reply_t procd_handle_clone(const procd_request_t *req) {
 }
 
 /* PR 9 · OP_SETSID / OP_SETPGID / OP_GETPGID · process group + session
- * bookkeeping.  Pure proc_t accounting · no seL4 mechanics involved.
+ * bookkeeping.  Pure proc_t accounting · no sotKernel mechanics involved.
  *
  * Linux semantics (relevant subset):
  *   setsid() · caller becomes the leader of a new session AND a new

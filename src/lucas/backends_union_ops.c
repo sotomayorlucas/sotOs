@@ -1,4 +1,4 @@
-/* /usr overlay backend · the seL4 vfs_ops (P1.2).
+/* /usr overlay backend · the sotKernel vfs_ops (P1.2).
  *
  * Composes two layers as a single mount:
  *   UPPER = a writable subtree of the disk-backed sotfs graph (root = the inode
@@ -13,7 +13,7 @@
  *     ".wh.*" markers are filtered out).
  *
  * The PURE decision core (union_resolve_layer) lives in backends_union.c (host-
- * tested).  This TU holds the seL4-side ops + the per-open handle wrapper.
+ * tested).  This TU holds the sotKernel-side ops + the per-open handle wrapper.
  *
  * Documented deferrals (the first install slice — `hello` — needs none of these):
  *   - copy-up: modifying a BASE-only file WITHOUT O_CREAT is not yet supported

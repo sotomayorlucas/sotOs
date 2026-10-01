@@ -68,7 +68,7 @@
 #define DAVE_CONTEXT_FULL      0x0010000Bu
 
 /* El orden de los 16 enteros TAL COMO estan en el CONTEXT, desde +0x78.
- * NO es el orden de los registros de x86 ni el de seL4: es el de Microsoft, y
+ * NO es el orden de los registros de x86 ni el de sotKernel: es el de Microsoft, y
  * confundirlo pone rsp donde va rbx — que no falla, corrompe. */
 typedef struct {
     uint64_t rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi;

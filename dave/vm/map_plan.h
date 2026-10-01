@@ -6,7 +6,7 @@
  * paginas, con que derechos, y cuales llevan bytes.  Eso es este modulo, y es
  * aritmetica pura: se prueba en el host contra PEs reales.
  *
- * El mapeador de seL4 que viene despues queda reducido a un bucle sobre
+ * El mapeador de sotKernel que viene despues queda reducido a un bucle sobre
  * `runs[]` — reservar, pedir frames, copiar `copy_len` bytes, fijar derechos —
  * que es exactamente la forma de lucas_elf_load_at_base (elf_segments.c) y por
  * lo tanto hereda sus trampas ya pagadas.
@@ -63,7 +63,7 @@
  * una resta que alguien puede hacer distinta.
  *
  * `copy_len` puede ser menor que el tamaño de la corrida —o cero— y el resto
- * queda en cero: es la misma division filesz/memsz de un PT_LOAD, y seL4
+ * queda en cero: es la misma division filesz/memsz de un PT_LOAD, y sotKernel
  * entrega los frames ya cerados. */
 typedef struct {
     uint64_t    vaddr;      /* base de pagina · alineada */

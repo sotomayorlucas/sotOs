@@ -155,7 +155,7 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
      * the whole struct on spawn, but a future change that reuses a slot
      * without re-bootstrapping would otherwise expose residual state.
      * Each block targets a distinct sotbox-local tracking table; we do
-     * NOT touch the slot's seL4 caps or the exit bookkeeping below. */
+     * NOT touch the slot's sotKernel caps or the exit bookkeeping below. */
     memset(st->signal_handlers,  0, sizeof(st->signal_handlers));
     memset(st->signal_flags,     0, sizeof(st->signal_flags));
     memset(st->signal_restorers, 0, sizeof(st->signal_restorers));
@@ -253,7 +253,7 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
     sot_cap_t tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     switch (code) {
         case LX_ARCH_SET_FS: {
-            /* seL4 x86_64 provides sot_TCB_SetTLSBase to set the FS base. */
+            /* sotKernel x86_64 provides sot_TCB_SetTLSBase to set the FS base. */
             int err = gt_set_tls(tcb, addr);
             if (err) {
                 printf("[lucas] arch_prctl SET_FS: TCB_SetTLSBase failed (%d)\n", err);
@@ -264,7 +264,7 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
         }
         case LX_ARCH_SET_GS: {
             /* WINE-M1 · the Windows TEB lives in the %gs base: ntdll reads the
-             * TEB self-pointer via `mov %gs:0x30,%rax`.  seL4 has no SetGSBase
+             * TEB self-pointer via `mov %gs:0x30,%rax`.  sotKernel has no SetGSBase
              * (SetTLSBase is FS-only), but sot_UserContext carries gs_base
              * (reg 20).  Read the TCB context, set gs_base, write it back.  The
              * fault-loop syscall return writes only the 18 general regs
@@ -2461,7 +2461,7 @@ int64_t lucas_sys_tgkill(lucas_state_t *st, uint64_t tgid, uint64_t tid, uint64_
 
 /* mprotect: musl calls this to mark stack guard + program segments.
  *
- * U5 · real seL4 page-protection ops.
+ * U5 · real sotKernel page-protection ops.
  *
  * Translates Linux PROT_{NONE,READ,WRITE,EXEC} bits into sot_CapRights
  * and remaps every frame in [addr, addr+len) at its current vaddr with
@@ -2503,9 +2503,9 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
         len = rounded;
     }
 
-    /* Build seL4 rights from Linux PROT_* bits.
+    /* Build sotKernel rights from Linux PROT_* bits.
      * Linux: PROT_NONE=0 PROT_READ=1 PROT_WRITE=2 PROT_EXEC=4.
-     * seL4 on x86_64 has no separate execute bit; PROT_EXEC implies
+     * sotKernel on x86_64 has no separate execute bit; PROT_EXEC implies
      * read.  PROT_WRITE without PROT_READ is unusual but mappable.
      *
      * SP1 PR 4 · note on W^X: unlike the mmap rights blocks in
@@ -2640,7 +2640,7 @@ int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
         return 0;
     }
     (void)lucas_signals_rt_sigreturn(st, &regs);
-    /* Mirror RIP into RCX in case seL4 returns via sysret. */
+    /* Mirror RIP into RCX in case sotKernel returns via sysret. */
     regs.rcx = regs.rip;
     regs.r11 = regs.rflags;
 #ifdef LUCAS_TRACE_L2_WR

@@ -1,4 +1,4 @@
-/* Headless demo catalog; independent of seL4 and command execution. */
+/* Headless demo catalog; independent of sotKernel and command execution. */
 #ifndef SOTOS_SOTSHELL_DEMO_H
 #define SOTOS_SOTSHELL_DEMO_H
 

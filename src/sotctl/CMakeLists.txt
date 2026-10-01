@@ -1,9 +1,9 @@
-# sotctl · the native operator control CLI (sotabi · M4/M5).  A native seL4
+# sotctl · the native operator control CLI (sotabi · M4/M5).  A native sotKernel
 # executable (NOT a Linux guest, NOT Wine).  Staged into the binstore and
 # spawned via orch_spawn_native with a libsot endpoint cap.
 #
 # World-#3 RUNTIME: sotctl links the sotOs-native C runtime — sotcrt (the crt0
-# bridge over sotrt) + sotlibc (freestanding mem/str/printf→seL4-serial) —
+# bridge over sotrt) + sotlibc (freestanding mem/str/printf→sotKernel-serial) —
 # instead of the LUCAS guests' Linux-syscall stdio backend (sotsys sotrt).  Its
 # printf/strtoul/snprintf resolve to sotcrt (ahead of muslc on the link line),
 # so stdout is sot_DebugPutChar, NOT a Linux write(2).  muslc remains ONLY as

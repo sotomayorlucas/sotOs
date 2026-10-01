@@ -115,7 +115,7 @@ void tls_rng_fill(uint8_t *buf, size_t len)
 }
 
 /* sotOs · net-synth · musl libc's random()/getrandom() open /dev/urandom on
- * first call.  On seL4 the muslcsys open() only resolves CPIO-backed files,
+ * first call.  On sotKernel the muslcsys open() only resolves CPIO-backed files,
  * so the open fails with -ENOENT and logs "Failed to open file /dev/urandom".
  * Override the three entry points so musl never reaches open().
  *

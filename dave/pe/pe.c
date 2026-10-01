@@ -1,7 +1,7 @@
 /*
  * daVE · lector de imagen PE32+ · el porque y el contrato estan en pe.h.
  *
- * Sin dependencias de sotOs ni de seL4: se compila igual dentro de daVE y en
+ * Sin dependencias de sotOs ni de sotKernel: se compila igual dentro de daVE y en
  * el test de host (src/test/dave_pe_unit/).
  */
 #include "pe.h"
@@ -440,7 +440,7 @@ int dave_pe_imports_foreach(const uint8_t *buf, size_t len,
 
 /* ── materializar la imagen ─────────────────────────────────────────────────
  * El contrato esta en pe.h.  Todo lo de aca es aritmetica sobre dos buffers:
- * se prueba en el host, y lo unico que queda para seL4 es reservar el span,
+ * se prueba en el host, y lo unico que queda para sotKernel es reservar el span,
  * copiar y poner protecciones.
  */
 
