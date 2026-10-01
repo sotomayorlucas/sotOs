@@ -92,15 +92,10 @@ lucas_state_t *lucas_get_current_caller(void)    { return g_current_caller_st; }
 int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                           const void *src_buf, size_t size);
 
-/* Output one byte to the serial console. seL4 debug build provides
- * sot_putc. */
+/* Output one byte to the serial console. */
 static void serial_putc(char c)
 {
-#ifdef CONFIG_PRINTING
     sot_putc(c);
-#else
-    (void)c;
-#endif
     console_fb_putc(c);      /* mirror to the on-screen console (no-op if headless) */
 }
 
