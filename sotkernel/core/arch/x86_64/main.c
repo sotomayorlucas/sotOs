@@ -125,6 +125,8 @@ user_selftest(void)
 	kprintf("user: 5 hostile programs ended by the kernel, 3 hostile pointers refused, none survived\n");
 }
 
+void	console_replay_bench(void);
+void	console_bench_freeze(void);
 extern volatile uint32_t boot_proto;	/* set by entry.S before paging is replaced: 1 = PVH, 2 = Multiboot2 */
 
 /* "key=N" on the kernel command line, or `dflt` */
@@ -203,6 +205,7 @@ kmain(uint64_t start_info)
 	portal_selftest();
 	sched_selftest();
 	ipc_selftest();
+	console_bench_freeze();
 	if (nmodules > 0)
 		root_run(top);
 
@@ -215,6 +218,7 @@ kmain(uint64_t start_info)
 #ifdef SELFTEST_PANIC
 	(void)boot_alloc(16, 16);		/* after the handoff this must be a KASSERT */
 #endif
+	console_replay_bench();			/* on a machine with no serial port the early measurements are long gone from the screen */
 	kprintf("sotkernel: F1 boot ok\n");
 	if (proto != 2)
 		outb(QEMU_EXIT_PORT, 0x10);	/* QEMU exits with status 33; real hardware (Multiboot2) halts with its screen as it is */
