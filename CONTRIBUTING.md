@@ -1,8 +1,8 @@
 # Contribuir a sotOs
 
-El sistema está escrito principalmente en C y usa seL4, CMake/Ninja y `just`.
+El sistema está escrito principalmente en C y usa sotKernel (su API nativa, libsot), CMake/Ninja y `just`.
 Las dependencias externas están fijadas en `deps.lock`; bootstrap prepara sus
-fuentes, parches y el layout requerido por seL4.
+fuentes de musl y lwIP y las demás dependencias.
 
 ## Preparar y comprobar el entorno
 
