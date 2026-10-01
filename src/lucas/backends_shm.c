@@ -28,6 +28,7 @@
  * the pattern used by backends_pty.c.
  */
 
+#include <lucas/gm.h>
 #include <lucas/vfs.h>
 #include "state.h"
 #include <lucas/linux_abi.h>
@@ -219,9 +220,7 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
         /* Map the frame into the orch's parent vspace so we can memcpy
          * directly via obj->local_map.  This is the pattern used in
          * lucas_copy_from_client / lucas_copy_to_client (sotutils_dup_and_map). */
-        obj->local_map = sotutils_dup_and_map(st->vka, st->parent_vspace,
-                                                obj->frame_obj.cptr,
-                                                sot_PageBits);
+        obj->local_map = gm_peek(st, obj->frame_obj.cptr);
         if (!obj->local_map) {
             printf("[shm] sotutils_dup_and_map failed for '%s'\n", name);
             vka_free_object(st->vka, &obj->frame_obj);

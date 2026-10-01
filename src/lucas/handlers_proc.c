@@ -5,6 +5,7 @@
  * L1 scope. Other procs go into L2+.
  */
 
+#include <lucas/gm.h>
 #include "handlers.h"
 #include "state.h"
 #include <lucas/truth.h>
@@ -424,22 +425,21 @@ int64_t lucas_sys_uname(lucas_state_t *st, uint64_t buf_vaddr,
         size_t chunk = 0x1000 - offset_in_page;
         if (chunk > (to_copy - copied)) chunk = to_copy - copied;
 
-        sot_cap_t frame_cap = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_cap_t frame_cap = gm_frame(st, (uintptr_t)((void *)page_base));
         if (!lucas_is_real_frame(frame_cap)) {
             printf("[lucas] uname: no frame at client vaddr 0x%lx\n",
                    (unsigned long)page_base);
             return -(int64_t)LX_EFAULT;
         }
 
-        void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
-                                             frame_cap, sot_PageBits);
+        void *local = gm_peek(st, frame_cap);
         if (!local) {
             printf("[lucas] uname: dup_and_map failed\n");
             return -(int64_t)LX_EFAULT;
         }
 
         memcpy((uint8_t *)local + offset_in_page, src + copied, chunk);
-        sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
+        gm_unpeek(st, local);
 
         copied += chunk;
     }
@@ -2573,8 +2573,7 @@ int64_t lucas_sys_mprotect(lucas_state_t *st,
                                 sot_CapRights_t);
     lucas_prot_note(st, addr, end, rights);
     for (uintptr_t va = addr; va < end; va += 0x1000UL) {
-        sot_cap_t frame_cap = vspace_get_cap(&st->client_vspace_abs,
-                                              (void *)va);
+        sot_cap_t frame_cap = gm_frame(st, (uintptr_t)((void *)va));
         /* A RESERVED marker is NOT a frame.  Testing only for zero let it fall
          * past the commit branch below and be remapped as though it were one —
          * which is how mprotect on a thread-stack reservation ended up invoking

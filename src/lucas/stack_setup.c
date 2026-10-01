@@ -25,6 +25,7 @@
  * Uses vspace_new_sized_stack to allocate the stack in the client vspace.
  */
 
+#include <lucas/gm.h>
 #include "stack_setup.h"
 #include "state.h"
 #include "elf_loader.h"   /* lucas_elf64_phdr_t · for AT_PHENT default */
@@ -127,12 +128,7 @@ int lucas_stack_setup(struct lucas_state *st,
      * ------------------------------------------------------------------ */
     uint8_t random_bytes[16];
     sotos_arc4random_buf(random_bytes, sizeof(random_bytes));
-    int err = sotutils_stack_write(st->parent_vspace,
-                                    &st->client_vspace_abs,
-                                    st->vka,
-                                    (void *)random_bytes,
-                                    sizeof(random_bytes),
-                                    &sp);
+    int err = gm_stack_write(st, (void *)random_bytes, sizeof(random_bytes), &sp);
     if (err) {
         printf("[lucas] stack: write AT_RANDOM bytes failed (%d)\n", err);
         return err;
@@ -144,12 +140,7 @@ int lucas_stack_setup(struct lucas_state *st,
      * AT_PLATFORM is consulted by glibc/musl for CPU dispatch decisions. *
      * ------------------------------------------------------------------ */
     static const char platform_str[] = "x86_64";
-    err = sotutils_stack_write(st->parent_vspace,
-                                &st->client_vspace_abs,
-                                st->vka,
-                                (void *)platform_str,
-                                sizeof(platform_str),
-                                &sp);
+    err = gm_stack_write(st, (void *)platform_str, sizeof(platform_str), &sp);
     if (err) {
         printf("[lucas] stack: write AT_PLATFORM string failed (%d)\n", err);
         return err;
@@ -177,8 +168,7 @@ int lucas_stack_setup(struct lucas_state *st,
     /* Write envp strings (we write last-to-first so we record pointers in order). */
     for (int i = envc - 1; i >= 0; --i) {
         size_t l = strlen(envp[i]) + 1;
-        err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                    st->vka, (void *)envp[i], l, &sp);
+        err = gm_stack_write(st, (void *)envp[i], l, &sp);
         if (err) {
             printf("[lucas] stack: write envp[%d] failed (%d)\n", i, err);
             return err;
@@ -189,8 +179,7 @@ int lucas_stack_setup(struct lucas_state *st,
     /* Write argv strings. */
     for (int i = argc - 1; i >= 0; --i) {
         size_t l = strlen(argv[i]) + 1;
-        err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                    st->vka, (void *)argv[i], l, &sp);
+        err = gm_stack_write(st, (void *)argv[i], l, &sp);
         if (err) {
             printf("[lucas] stack: write argv[%d] failed (%d)\n", i, err);
             return err;
@@ -254,8 +243,7 @@ int lucas_stack_setup(struct lucas_state *st,
     if (final_sp & 0xf) {
         /* Pad by 8 to fix alignment. */
         uint64_t pad = 0;
-        err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                    st->vka, &pad, 8, &sp);
+        err = gm_stack_write(st, &pad, 8, &sp);
         if (err) {
             printf("[lucas] stack: alignment pad write failed (%d)\n", err);
             return err;
@@ -281,12 +269,10 @@ int lucas_stack_setup(struct lucas_state *st,
 
     /* auxv AT_NULL terminator pair (written first = lives highest). */
     val = 0;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
     val = LX_AT_NULL;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
 
     /* vDSO arc · Task 4 · auxv AT_SYSINFO_EHDR pair · the vDSO ELF header
@@ -299,12 +285,10 @@ int lucas_stack_setup(struct lucas_state *st,
      * dereferencing the address would fault. */
     if (st->vdso_base != 0) {
         val = (uint64_t)st->vdso_base;
-        err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                    st->vka, &val, 8, &sp);
+        err = gm_stack_write(st, &val, 8, &sp);
         if (err) return err;
         val = LX_AT_SYSINFO_EHDR;
-        err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                    st->vka, &val, 8, &sp);
+        err = gm_stack_write(st, &val, 8, &sp);
         if (err) return err;
     }
 
@@ -331,52 +315,42 @@ int lucas_stack_setup(struct lucas_state *st,
 
     /* auxv AT_ENTRY pair. */
     val = entry_vaddr;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
     val = LX_AT_ENTRY;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
 
     /* auxv AT_BASE pair · 0 for static binaries. */
     val = base_vaddr;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
     val = LX_AT_BASE;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
 
     /* auxv AT_PHDR pair · client vaddr of the program header array. */
     val = phdr_vaddr;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
     val = LX_AT_PHDR;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
 
     /* auxv AT_PHNUM pair (number of program headers). */
     val = phnum_val;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
     val = LX_AT_PHNUM;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
 
     /* auxv AT_PHENT pair (size of one program header). */
     val = phent_val;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
     val = LX_AT_PHENT;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
 
     printf("[lucas] auxv: AT_BASE=0x%lx AT_PHDR=0x%lx AT_ENTRY=0x%lx phnum=%lu\n",
@@ -385,43 +359,35 @@ int lucas_stack_setup(struct lucas_state *st,
 
     /* auxv AT_PAGESZ pair · MUST be 4096 for Linux x86_64. */
     val = 4096;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
     val = LX_AT_PAGESZ;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
 
     /* auxv AT_CLKTCK pair · MUST be 100 (Linux USER_HZ); divergent
      * values are sandbox-detection markers per the spec's section 7.5. */
     val = 100;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
     val = LX_AT_CLKTCK;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
 
     /* auxv AT_PLATFORM pair · points to "x86_64\0" string on the stack. */
     val = (uint64_t)platform_vaddr;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
     val = LX_AT_PLATFORM;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
 
     /* auxv AT_RANDOM pair. */
     val = (uint64_t)random_vaddr;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
     val = LX_AT_RANDOM;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
 
     /* ── AT_SECURE · AT_UID/EUID/GID/EGID · AT_HWCAP/HWCAP2 ─────────────
@@ -443,48 +409,41 @@ int lucas_stack_setup(struct lucas_state *st,
         };
         for (unsigned k = 0; k < sizeof(pares) / sizeof(pares[0]); ++k) {
             val = pares[k][1];
-            err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                        st->vka, &val, 8, &sp);
+            err = gm_stack_write(st, &val, 8, &sp);
             if (err) return err;
             val = pares[k][0];
-            err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                        st->vka, &val, 8, &sp);
+            err = gm_stack_write(st, &val, 8, &sp);
             if (err) return err;
         }
     }
 
     /* NULL envp terminator. */
     val = 0;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
 
     /* envp pointers (last to first so envp[0] ends up at lowest addr). */
     for (int i = envc - 1; i >= 0; --i) {
         val = (uint64_t)envp_ptrs[i];
-        err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                    st->vka, &val, 8, &sp);
+        err = gm_stack_write(st, &val, 8, &sp);
         if (err) return err;
     }
 
     /* NULL argv terminator. */
     val = 0;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
 
     /* argv pointers (last to first so argv[0] ends up at lowest addr). */
     for (int i = argc - 1; i >= 0; --i) {
         val = (uint64_t)argv_ptrs[i];
-        err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                    st->vka, &val, 8, &sp);
+        err = gm_stack_write(st, &val, 8, &sp);
         if (err) return err;
     }
 
     /* argc (written last = lives at the lowest address = RSP). */
     val = (uint64_t)argc;
-    err = sotutils_stack_write(st->parent_vspace, &st->client_vspace_abs,
-                                st->vka, &val, 8, &sp);
+    err = gm_stack_write(st, &val, 8, &sp);
     if (err) return err;
 
     /* Final RSP must be 16-byte aligned per SysV x86_64 ABI. */

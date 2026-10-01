@@ -12,6 +12,7 @@
  * Other paths return -ENOENT.
  */
 
+#include <lucas/gm.h>
 #include "deferred_launch.h"
 #include <orch/sotbox.h>
 #include <orch/pipe.h>
@@ -86,20 +87,19 @@ static int read_client_ptr(lucas_state_t *st, uintptr_t client_vaddr,
         return -1;
     }
 
-    sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+    sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)page_base));
     if (!frame) {
         printf("[execve] read_client_ptr: no frame at 0x%lx\n",
                (unsigned long)page_base);
         return -1;
     }
-    void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
-                                         frame, sot_PageBits);
+    void *local = gm_peek(st, frame);
     if (!local) {
         printf("[execve] read_client_ptr: dup_and_map failed\n");
         return -1;
     }
     memcpy(out_ptr, (const uint8_t *)local + off, 8);
-    sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
+    gm_unpeek(st, local);
     return 0;
 }
 

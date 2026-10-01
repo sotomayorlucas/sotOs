@@ -25,6 +25,7 @@
  * next (parent or child).
  */
 
+#include <lucas/gm.h>
 #include <lucas/linuxabi_flag.h>
 #include <orch/sotbox.h>
 #include <orch/arena.h>
@@ -94,8 +95,7 @@ static sot_X86_VMAttributes fork_vmattrs_for(lucas_state_t *parent, uintptr_t va
 static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
                          uintptr_t page_vaddr, reservation_t *shared_res,
                          sot_CapRights_t shared_rights) {
-    sot_cap_t p_frame = vspace_get_cap(&parent->client_vspace_abs,
-                                       (void *)page_vaddr);
+    sot_cap_t p_frame = gm_frame(parent, (uintptr_t)((void *)page_vaddr));
     /* RESERVED (UINTPTR_MAX) is a marker, not a frame · copying it into the
      * child would hand the child a capability that is not one. */
     if (!lucas_is_real_frame(p_frame)) return 1;  /* not mapped · skip silently (9x: skipped, not copied) */
@@ -104,8 +104,7 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
      * (e.g. STACK ⊂ LIVE-STACK for a static-ELF fork whose live rsp sits near
      * stack_top).  Skip silently — re-reserving would fail noisily via the
      * library's ZF_LOGE("Range not available") AND our own log. */
-    if (lucas_is_real_frame(vspace_get_cap(&child->client_vspace_abs,
-                                           (void *)page_vaddr)))
+    if (lucas_is_real_frame(gm_frame(child, (uintptr_t)((void *)page_vaddr))))
         return 1;   /* 9x · saltada, no copiada */
 
     /* Allocate + map a fresh frame in the child at the same vaddr.  Reuse the
@@ -116,26 +115,22 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
     reservation_t local_res = { 0 };
     reservation_t *res = shared_res;
     if (!res) {
-        local_res = vspace_reserve_range_at(&child->client_vspace_abs,
-                                            (void *)page_vaddr, 4096,
-                                            fork_rights_for(parent, page_vaddr), 1);
+        local_res = gm_reserve(child, (uintptr_t)((void *)page_vaddr), 4096, fork_rights_for(parent, page_vaddr), 1);
         if (local_res.res == NULL) {
             printf("[fork] reserve_at(0x%lx) failed\n", (unsigned long)page_vaddr);
             return -1;
         }
         res = &local_res;
     }
-    int err = vspace_new_pages_at_vaddr(&child->client_vspace_abs,
-                                        (void *)page_vaddr, 1, 12, *res);
+    int err = gm_new_pages(child, (uintptr_t)((void *)page_vaddr), 1, *res);
     if (err) {
         printf("[fork] new_pages_at(0x%lx) failed err=%d\n",
                (unsigned long)page_vaddr, err);
         if (!shared_res)
-            vspace_free_reservation(&child->client_vspace_abs, local_res);
+            gm_unreserve(child, local_res);
         return -1;
     }
-    sot_cap_t c_frame = vspace_get_cap(&child->client_vspace_abs,
-                                       (void *)page_vaddr);
+    sot_cap_t c_frame = gm_frame(child, (uintptr_t)((void *)page_vaddr));
     if (!c_frame) {
         printf("[fork] child get_cap(0x%lx) NULL after map\n",
                (unsigned long)page_vaddr);
@@ -143,27 +138,22 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
     }
 
     /* Map both frames into orch's own vspace via dup_and_map, memcpy, unmap. */
-    void *p_local = sotutils_dup_and_map(parent->vka, parent->parent_vspace,
-                                          p_frame, sot_PageBits);
+    void *p_local = gm_peek(parent, p_frame);
     if (!p_local) {
         printf("[fork] dup_and_map parent frame 0x%lx failed\n",
                (unsigned long)page_vaddr);
         return -1;
     }
-    void *c_local = sotutils_dup_and_map(parent->vka, parent->parent_vspace,
-                                          c_frame, sot_PageBits);
+    void *c_local = gm_peek(parent, c_frame);
     if (!c_local) {
         printf("[fork] dup_and_map child frame 0x%lx failed\n",
                (unsigned long)page_vaddr);
-        sotutils_unmap_dup(parent->vka, parent->parent_vspace,
-                            p_local, sot_PageBits);
+        gm_unpeek(parent, p_local);
         return -1;
     }
     memcpy(c_local, p_local, 4096);
-    sotutils_unmap_dup(parent->vka, parent->parent_vspace,
-                        c_local, sot_PageBits);
-    sotutils_unmap_dup(parent->vka, parent->parent_vspace,
-                        p_local, sot_PageBits);
+    gm_unpeek(parent, c_local);
+    gm_unpeek(parent, p_local);
 
     /* LA PROTECCION ES POR PAGINA · LA RESERVA ES POR REGION.
      *
@@ -211,7 +201,7 @@ static int copy_page_res(lucas_state_t *parent, lucas_state_t *child,
      * reservation does NOT unmap the page (sotutils' own elf.c frees reservations
      * post-load · the mapping persists). */
     if (!shared_res)
-        vspace_free_reservation(&child->client_vspace_abs, local_res);
+        gm_unreserve(child, local_res);
 
     /* PROTPRES · give the child the protection the PARENT had on this page.
      *
@@ -315,9 +305,7 @@ static int copy_region(lucas_state_t *parent, lucas_state_t *child,
      * de esa pagina.  Una region con proteccion uniforme —el caso normal—
      * sigue costando una sola reserva. */
     const sot_CapRights_t region_rights = fork_rights_for(parent, start);
-    reservation_t region_res = vspace_reserve_range_at(&child->client_vspace_abs,
-                                                       (void *)start, end - start,
-                                                       region_rights, 1);
+    reservation_t region_res = gm_reserve(child, (uintptr_t)((void *)start), end - start, region_rights, 1);
     reservation_t *res = (region_res.res != NULL) ? &region_res : NULL;
     int copied = 0, skipped = 0;
     for (uintptr_t p = start; p < end; p += 4096) {
@@ -339,7 +327,7 @@ static int copy_region(lucas_state_t *parent, lucas_state_t *child,
      * (busybox `find`) faults on it → honey-shell crash.  Free it now that all pages
      * are mapped (the mappings persist · see copy_page_res / sotutils elf.c). */
     if (region_res.res != NULL)
-        vspace_free_reservation(&child->client_vspace_abs, region_res);
+        gm_unreserve(child, region_res);
     return copied;   /* 9x · paginas vivas copiadas, para la sonda */
 }
 
@@ -357,21 +345,18 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
     int shared = 0;
 
     for (uintptr_t p = start; p < end; p += 4096) {
-        sot_cap_t p_frame = vspace_get_cap(&parent->client_vspace_abs,
-                                           (void *)p);
+        sot_cap_t p_frame = gm_frame(parent, (uintptr_t)((void *)p));
         if (!p_frame) continue;  /* not mapped · skip */
 
         /* Reserve the same vaddr in the child. */
-        reservation_t res = vspace_reserve_range_at(&child->client_vspace_abs,
-                                                    (void *)p, 4096,
-                                                    sot_CanRead, 1);
+        reservation_t res = gm_reserve(child, (uintptr_t)((void *)p), 4096, sot_CanRead, 1);
         if (res.res == NULL) continue;  /* skip on failure */
 
         /* Cap-copy the parent's frame cap into a fresh cslot so we can
          * pass it to vspace_map_pages_at_vaddr. */
         sot_cap_t tmp_cptr;
         if (vka_cspace_alloc(child->vka, &tmp_cptr) != 0) {
-            vspace_free_reservation(&child->client_vspace_abs, res);
+            gm_unreserve(child, res);
             continue;
         }
         cspacepath_t src_path, dst_path;
@@ -379,7 +364,7 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
         vka_cspace_make_path(child->vka, tmp_cptr, &dst_path);
         if (vka_cnode_copy(&dst_path, &src_path, sot_CanRead) != 0) {
             vka_cspace_free(child->vka, tmp_cptr);
-            vspace_free_reservation(&child->client_vspace_abs, res);
+            gm_unreserve(child, res);
             continue;
         }
 
@@ -391,7 +376,7 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
         if (err != 0) {
             vka_cnode_delete(&dst_path);
             vka_cspace_free(child->vka, tmp_cptr);   /* tmp_cptr was alloc'd from child->vka */
-            vspace_free_reservation(&child->client_vspace_abs, res);
+            gm_unreserve(child, res);
             continue;
         }
         /* Don't free tmp_cptr here — the vspace now holds the mapping.
@@ -402,7 +387,7 @@ static int share_region_ro(lucas_state_t *parent, lucas_state_t *child,
          * 1 MiB heap under recon churn → reserve_at fails → a skipped .bss page →
          * the honey-shell crash.  Freeing the reservation keeps the cap-copy mapping
          * (sotutils elf.c frees reservations post-load · the page stays mapped). */
-        vspace_free_reservation(&child->client_vspace_abs, res);
+        gm_unreserve(child, res);
         ++shared;
     }
 

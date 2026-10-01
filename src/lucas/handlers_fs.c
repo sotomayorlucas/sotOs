@@ -6,7 +6,7 @@
  *
  * NOTE: sotutils_copy_from_vspace does not exist in this version of
  * sot_libs. We use the manual fallback (Option B):
- *   1. vspace_get_cap(&st->client_vspace_abs, page_vaddr) → frame cap
+ *   1. gm_frame(st, (uintptr_t)(page_vaddr)) → frame cap
  *   2. sotutils_dup_and_map(vka, parent_vspace, cap, sot_PageBits) → local ptr
  *   3. memcpy the relevant bytes
  *   4. sotutils_unmap_dup to release the temporary mapping
@@ -15,6 +15,7 @@
  * [buf_vaddr, buf_vaddr + count).
  */
 
+#include <lucas/gm.h>
 #include <stddef.h>   /* offsetof · the dirent64 header size the transcoder walks */
 #include <persona/sentinel.h>
 #include <persona/persona.h>
@@ -156,26 +157,24 @@ int lucas_copy_cstr_from_client(lucas_state_t *st, uintptr_t client_vaddr,
             in_page_remaining = buf_size - 1 - out;
         }
 
-        sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)page_base));
         if (!frame) {
             printf("[lucas] copy_cstr: no frame at 0x%lx\n",
                    (unsigned long)page_base);
             return -1;
         }
-        void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
-                                             frame, sot_PageBits);
+        void *local = gm_peek(st, frame);
         if (!local) return -1;
         const char *src = (const char *)local + off_in_page;
         for (size_t i = 0; i < in_page_remaining; ++i) {
             char c = src[i];
             buf[out++] = c;
             if (c == '\0') {
-                sotutils_unmap_dup(st->vka, st->parent_vspace,
-                                    local, sot_PageBits);
+                gm_unpeek(st, local);
                 return (int)(out - 1);
             }
         }
-        sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
+        gm_unpeek(st, local);
     }
     buf[buf_size - 1] = '\0';
     return (int)(buf_size - 1);
@@ -414,15 +413,13 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
         size_t    remaining  = (size_t)count - total_written;
         size_t    this_chunk = remaining < (page_sz - page_off)
                                ? remaining : (page_sz - page_off);
-        sot_cap_t frame_cap = vspace_get_cap(&st->client_vspace_abs,
-                                              (void *)page_base);
+        sot_cap_t frame_cap = gm_frame(st, (uintptr_t)((void *)page_base));
         if (frame_cap == sot_CapNull) {
             ZF_LOGE("[lucas] sys_write: vspace_get_cap failed for vaddr 0x%lx",
                     (unsigned long)page_base);
             return -(int64_t)LX_EFAULT;
         }
-        void *mapped = sotutils_dup_and_map(st->vka, st->parent_vspace,
-                                              frame_cap, sot_PageBits);
+        void *mapped = gm_peek(st, frame_cap);
         if (mapped == NULL) {
             ZF_LOGE("[lucas] sys_write: sotutils_dup_and_map failed");
             return -(int64_t)LX_EFAULT;
@@ -457,7 +454,7 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
         } else {
             for (size_t i = 0; i < this_chunk; ++i) lucas_stdio_emit_byte(st, src[i]);
         }
-        sotutils_unmap_dup(st->vka, st->parent_vspace, mapped, sot_PageBits);
+        gm_unpeek(st, mapped);
         total_written += this_chunk;
     }
     return (int64_t)total_written;
@@ -2759,7 +2756,7 @@ uint8_t g_rd_bounce[4096];
 int lucas_reliable_read(lucas_state_t *st, uintptr_t vaddr, void *buf, size_t n) {
     uintptr_t base = vaddr & ~0xFFFUL; size_t off = (size_t)(vaddr - base);
     if (off + n > 4096) n = 4096 - off;
-    sot_cap_t fc = vspace_get_cap(&st->client_vspace_abs, (void *)base);
+    sot_cap_t fc = gm_frame(st, (uintptr_t)((void *)base));
     if (!fc) return -1;
     cspacepath_t src, dst;
     vka_cspace_make_path(st->vka, fc, &src);
@@ -2801,7 +2798,7 @@ void lucas_doom_sentinel_probe(const char *tag) {
 
     /* (2) reliable read: copy cap376, map to a dedicated fresh vaddr, read, unmap. */
     uint8_t b[8] = {0}; int rc_b = -1; uint64_t pa = 0;
-    sot_cap_t fc = vspace_get_cap(&g_doom_st->client_vspace_abs, (void *)0x54b000UL);
+    sot_cap_t fc = gm_frame(g_doom_st, (uintptr_t)((void *)0x54b000UL));
     if (fc) {
         sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(fc);
         if (!r.error) pa = (uint64_t)r.paddr;
@@ -2846,7 +2843,7 @@ int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr, void *dst_
  * to, so we can tell a real physical change of 0x3158000 from a stale-window
  * read or an abs-view↔real-PTE divergence. */
 static void doom_trip_report(const char *tag, const uint8_t *cur) {
-    sot_cap_t c = vspace_get_cap(&g_doom_st->client_vspace_abs, (void *)0x54b000UL);
+    sot_cap_t c = gm_frame(g_doom_st, (uintptr_t)((void *)0x54b000UL));
     uint64_t pa = 0;
     if (c) { sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(c);
              if (!r.error) pa = (uint64_t)r.paddr; }
@@ -2911,13 +2908,12 @@ int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
         size_t off = (size_t)(addr - page_base);
         size_t in_page = 4096 - off;
         if (in_page > size - copied) in_page = size - copied;
-        sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)page_base));
         if (!frame) return -1;
-        void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
-                                             frame, sot_PageBits);
+        void *local = gm_peek(st, frame);
         if (!local) return -1;
         memcpy(dst + copied, (const uint8_t *)local + off, in_page);
-        sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
+        gm_unpeek(st, local);
         copied += in_page;
     }
     return 0;
@@ -2951,14 +2947,13 @@ int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
         size_t off = (size_t)(addr - page_base);
         size_t in_page = 4096 - off;
         if (in_page > size - copied) in_page = size - copied;
-        sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+        sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)page_base));
         if (!frame) return -1;
         lucas_doom_watch_frame(frame, addr, "copy_to_client");
-        void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
-                                             frame, sot_PageBits);
+        void *local = gm_peek(st, frame);
         if (!local) return -1;
         memcpy((uint8_t *)local + off, src + copied, in_page);
-        sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
+        gm_unpeek(st, local);
         copied += in_page;
     }
     return 0;

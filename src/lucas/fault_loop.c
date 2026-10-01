@@ -1,3 +1,4 @@
+#include <lucas/gm.h>
 #include "fault_loop.h"
 #include "state.h"
 #include "dispatch.h"
@@ -31,13 +32,12 @@ peek_client_qword(lucas_state_t *st, uintptr_t client_vaddr,
                               uint64_t *out) {
     uintptr_t page_base = client_vaddr & ~0xFFFUL;
     size_t off = (size_t)(client_vaddr - page_base);
-    sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)page_base);
+    sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)page_base));
     if (!lucas_is_real_frame(frame)) return -1;
-    void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
-                                         frame, sot_PageBits);
+    void *local = gm_peek(st, frame);
     if (!local) return -1;
     *out = *(uint64_t *)((uint8_t *)local + off);
-    sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
+    gm_unpeek(st, local);
     return 0;
 }
 
@@ -1333,7 +1333,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
          * physical frame as 0x54b000.  Get the paddr of each page's frame and
          * scan text + data/bss + the early mmap window for a paddr collision. */
         uint64_t target_pa = 0;
-        sot_cap_t fc = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
+        sot_cap_t fc = gm_frame(st, (uintptr_t)((void *)0x54b000UL));
         if (fc) {
             sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(fc);
             if (!r.error) target_pa = (uint64_t)r.paddr;
@@ -1350,7 +1350,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
             for (int g = 0; g < 4 && hits < 12; ++g) {
                 for (uint64_t v = rg[g].lo; v < rg[g].hi && hits < 12; v += 0x1000) {
                     if (v == 0x54b000UL) continue;
-                    sot_cap_t c = vspace_get_cap(&st->client_vspace_abs, (void *)v);
+                    sot_cap_t c = gm_frame(st, (uintptr_t)((void *)v));
                     if (!c) continue;
                     sot_X86_Page_GetAddress_t pr = sot_X86_Page_GetAddress(c);
                     if (!pr.error && (uint64_t)pr.paddr == target_pa) {

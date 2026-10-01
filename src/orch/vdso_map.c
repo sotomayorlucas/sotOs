@@ -22,6 +22,7 @@
  * canonical way to place frames with content at a fixed guest vaddr.
  */
 
+#include <lucas/gm.h>
 #include "state.h"
 #include "vdso/sotos_vvar.h"
 
@@ -88,9 +89,7 @@ int lucas_map_vdso(lucas_state_t *st)
      * below) which vka_cnode_copy's the frame with sot_AllRights and maps the
      * copy RW into the orch's own vspace — wholly independent of this read-only
      * client reservation, so the fill is unaffected. */
-    reservation_t res = vspace_reserve_range_at(
-        &st->client_vspace_abs, (void *)vvar_va, res_size,
-        sot_CanRead, 1 /* cacheable */);
+    reservation_t res = gm_reserve(st, (uintptr_t)((void *)vvar_va), res_size, sot_CanRead, 1 /* cacheable */);
     if (res.res == NULL) {
         printf("[vdso] reserve_range_at(0x%lx,%zu) failed\n",
                (unsigned long)vvar_va, res_size);
@@ -99,44 +98,40 @@ int lucas_map_vdso(lucas_state_t *st)
 
     /* Page 0 · vvar (shared sotos_vvar clock params). */
     {
-        int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
-                                            (void *)vvar_va, 1, sot_PageBits, res);
+        int err = gm_new_pages(st, (uintptr_t)((void *)vvar_va), 1, res);
         if (err) {
             printf("[vdso] vvar new_pages_at_vaddr(0x%lx) err=%d\n",
                    (unsigned long)vvar_va, err);
             return -1;
         }
-        sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)vvar_va);
+        sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)vvar_va));
         if (!frame) { printf("[vdso] vvar: no frame at 0x%lx\n", (unsigned long)vvar_va); return -1; }
-        void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
-                                            frame, sot_PageBits);
+        void *local = gm_peek(st, frame);
         if (!local) { printf("[vdso] vvar dup_and_map failed\n"); return -1; }
         memset(local, 0, 0x1000);
         lucas_vvar_fill((struct sotos_vvar *)local);
-        sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
+        gm_unpeek(st, local);
     }
 
     /* Pages 1..code_pages · the vdso.so ELF image, copied from the blob. */
     for (size_t i = 0; i < code_pages; ++i) {
         uintptr_t pv = vdso_va + (uintptr_t)i * 0x1000UL;
-        int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
-                                            (void *)pv, 1, sot_PageBits, res);
+        int err = gm_new_pages(st, (uintptr_t)((void *)pv), 1, res);
         if (err) {
             printf("[vdso] code new_pages_at_vaddr(0x%lx) err=%d\n",
                    (unsigned long)pv, err);
             return -1;
         }
-        sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+        sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)pv));
         if (!frame) { printf("[vdso] code: no frame at 0x%lx\n", (unsigned long)pv); return -1; }
-        void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
-                                            frame, sot_PageBits);
+        void *local = gm_peek(st, frame);
         if (!local) { printf("[vdso] code dup_and_map(0x%lx) failed\n", (unsigned long)pv); return -1; }
 
         size_t off = i * 0x1000UL;
         size_t n   = (blob_size - off < 0x1000UL) ? (blob_size - off) : 0x1000UL;
         memset(local, 0, 0x1000);                       /* zero the tail page slack */
         memcpy(local, _sotos_vdso_blob_start + off, n);
-        sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
+        gm_unpeek(st, local);
     }
 
     st->vvar_base       = vvar_va;

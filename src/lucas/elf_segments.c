@@ -10,6 +10,7 @@
  * the canonical high-level loader and already handles BSS zeroing.
  */
 
+#include <lucas/gm.h>
 #include "elf_loader.h"
 #include "state.h"
 #include <lucas/vma_table.h>
@@ -198,7 +199,7 @@ int lucas_verify_text_pages(struct lucas_state *st, const void *elf_bytes,
                            rc, c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7]);
                     printf("[doom-dbg]   0x400000 ctl(%d): %02x %02x %02x %02x (expect 7f 45 4c 46)\n",
                            rh, hdr[0],hdr[1],hdr[2],hdr[3]);
-                    sot_cap_t cb = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
+                    sot_cap_t cb = gm_frame(st, (uintptr_t)((void *)0x54b000UL));
                     uint64_t pab = 0;
                     if (cb) { sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(cb);
                               if (!r.error) pab = (uint64_t)r.paddr; }
@@ -213,7 +214,7 @@ int lucas_verify_text_pages(struct lucas_state *st, const void *elf_bytes,
      * the frame is overwritten externally later; different paddr => the
      * client vspace remapped that vaddr to another frame. */
     {
-        sot_cap_t c = vspace_get_cap(&st->client_vspace_abs, (void *)0x54b000UL);
+        sot_cap_t c = gm_frame(st, (uintptr_t)((void *)0x54b000UL));
         uint64_t pa = 0;
         if (c) { sot_X86_Page_GetAddress_t r = sot_X86_Page_GetAddress(c);
                  if (!r.error) pa = (uint64_t)r.paddr; }
@@ -293,15 +294,14 @@ int lucas_elf_reload_data(lucas_state_t *st,
         uintptr_t seg_end   = (seg_vaddr + memsz + 0xFFFUL) & ~0xFFFUL;
 
         for (uintptr_t pv = page_base; pv < seg_end; pv += 4096) {
-            sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)pv));
             if (!lucas_is_real_frame(frame)) {
                 printf("[execve] reload_data: no frame at 0x%lx\n",
                        (unsigned long)pv);
                 return -1;
             }
 
-            void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
-                                                 frame, sot_PageBits);
+            void *local = gm_peek(st, frame);
             if (!local) {
                 printf("[execve] reload_data: dup_and_map failed at 0x%lx\n",
                        (unsigned long)pv);
@@ -335,7 +335,7 @@ int lucas_elf_reload_data(lucas_state_t *st,
                     memset((uint8_t *)local + off_in_page, 0, len);
             }
 
-            sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
+            gm_unpeek(st, local);
 
             /* UN execve REEMPLAZA LA IMAGEN · LOS PERMISOS VIEJOS NO SOBREVIVEN.
              *
@@ -456,9 +456,7 @@ int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
          * separate change and is NOT claimed by this one. */
         const int seg_w = (ph[i].p_flags & 0x2 /* PF_W */) != 0;
         sot_CapRights_t seg_rights = seg_w ? sot_ReadWrite : sot_CanRead;
-        reservation_t res = vspace_reserve_range_at(
-            &st->client_vspace_abs, (void *)page_base, res_size,
-            seg_rights, 1 /* cacheable */);
+        reservation_t res = gm_reserve(st, (uintptr_t)((void *)page_base), res_size, seg_rights, 1 /* cacheable */);
         if (res.res == NULL) {
             printf("[lucas] dyn seg %u · reserve_range_at(0x%lx,%zu) failed\n",
                    i, (unsigned long)page_base, res_size);
@@ -466,22 +464,20 @@ int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
         }
 
         for (uintptr_t pv = page_base; pv < seg_end; pv += 4096) {
-            int err = vspace_new_pages_at_vaddr(&st->client_vspace_abs,
-                                                (void *)pv, 1, sot_PageBits, res);
+            int err = gm_new_pages(st, (uintptr_t)((void *)pv), 1, res);
             if (err) {
                 printf("[lucas] dyn seg %u · new_pages_at_vaddr(0x%lx) err=%d\n",
                        i, (unsigned long)pv, err);
                 return -1;
             }
 
-            sot_cap_t frame = vspace_get_cap(&st->client_vspace_abs, (void *)pv);
+            sot_cap_t frame = gm_frame(st, (uintptr_t)((void *)pv));
             if (!lucas_is_real_frame(frame)) {
                 printf("[lucas] dyn seg %u · no frame at 0x%lx\n",
                        i, (unsigned long)pv);
                 return -1;
             }
-            void *local = sotutils_dup_and_map(st->vka, st->parent_vspace,
-                                                frame, sot_PageBits);
+            void *local = gm_peek(st, frame);
             if (!local) {
                 printf("[lucas] dyn seg %u · dup_and_map(0x%lx) failed\n",
                        i, (unsigned long)pv);
@@ -499,7 +495,7 @@ int lucas_elf_load_at_base(struct lucas_state *st, const void *elf_bytes,
                 memcpy((uint8_t *)local + off_in_page, src + off_in_file, len);
             }
 
-            sotutils_unmap_dup(st->vka, st->parent_vspace, local, sot_PageBits);
+            gm_unpeek(st, local);
         }
     }
     printf("[lucas] dyn load complete · base=0x%lx\n", (unsigned long)base);
