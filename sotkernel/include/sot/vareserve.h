@@ -13,6 +13,7 @@ typedef struct { uint64_t start, end; uint32_t rights; } sot_va_range_t;	/* righ
 typedef struct {
 	sot_va_range_t	*r;		/* sorted by start, disjoint */
 	size_t		n, cap;
+	uint64_t	cursor;		/* where sot_vareserve_bump starts looking: just past the last range it handed out */
 } sot_vareserve_t;
 
 static inline void
@@ -21,6 +22,7 @@ sot_vareserve_init(sot_vareserve_t *v, sot_va_range_t *storage, size_t cap)
 	v->r = storage;
 	v->n = 0;
 	v->cap = cap;
+	v->cursor = 0;
 }
 
 /* Reserve [va, va + bytes). 0 on success; -1 if unaligned, empty, wrapping, overlapping or the table is full. */
@@ -99,6 +101,22 @@ sot_vareserve_any(sot_vareserve_t *v, uint64_t lo, uint64_t hi, uint64_t bytes, 
 			cand = v->r[i].end;
 	}
 	return -1;
+}
+
+/* First fit from the cursor upward, below `hi`: reserve `bytes` and move the cursor past it.  The allocation order a mmap-style allocator
+ * wants (new ranges come after the last one, holes below are reused only after the cursor is set back). 0 and *out, or -1. */
+static inline int
+sot_vareserve_bump(sot_vareserve_t *v, uint64_t hi, uint64_t bytes, uint32_t rights, uint64_t *out)
+{
+	uint64_t at;
+
+	if (sot_vareserve_any(v, v->cursor, hi, bytes, &at) != 0)		/* any() reserves the range it finds */
+		return -1;
+	for (size_t i = 0; i < v->n; i++)
+		if (v->r[i].start == at) { v->r[i].rights = rights; break; }
+	v->cursor = at + bytes;
+	*out = at;
+	return 0;
 }
 
 #endif

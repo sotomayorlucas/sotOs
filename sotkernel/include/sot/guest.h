@@ -20,7 +20,8 @@
 
 typedef struct {
 	sot_mem_t	mem;
-	sot_space_t	space;
+	sot_space_t	own;		/* this guest's own address space (storage) */
+	sot_space_t	*space;		/* the one its page operations use: &own, or a parent's when the address space is borrowed (vfork) */
 	uint64_t	recycle[SOT_GUEST_RECYCLE];
 	int		nrecycle;
 	uint32_t	fresh, reused;		/* frames retyped from the untyped / taken from the recycle list */
@@ -63,7 +64,7 @@ sot_guest_peek(sot_guest_t *g, uint64_t va, uint64_t len, uint64_t scratch_va, u
 	uint64_t first = va & ~4095ULL, last = (va + len + 4095) & ~4095ULL, n = 0;
 
 	for (uint64_t p = first; p < last; p += 4096, n++) {
-		struct sot_pg *pg = sot_space_find(&g->space, p);
+		struct sot_pg *pg = sot_space_find(g->space, p);
 
 		if (!pg || sot_peek_frame(&g->mem, pg->frame, scratch_va + n * 4096, &tmp[n]) != 0) {
 			while (n-- > 0)
@@ -92,13 +93,13 @@ sot_guest_page(sot_guest_t *g, uint64_t va, uint32_t rights)
 	if (g->nrecycle > 0) {
 		uint64_t f = g->recycle[g->nrecycle - 1];
 
-		if (sot_space_map_frame(&g->space, f, va, rights) != 0)
+		if (sot_space_map_frame(g->space, f, va, rights) != 0)
 			return -1;
 		g->nrecycle--;
 		g->reused++;
 		return 0;
 	}
-	if (sot_space_new_page(&g->space, &g->mem, va, rights, 0) != 0)
+	if (sot_space_new_page(g->space, &g->mem, va, rights, 0) != 0)
 		return -1;
 	g->fresh++;
 	return 0;
@@ -112,7 +113,7 @@ sot_guest_unmap(sot_guest_t *g, uint64_t va, uint64_t scratch_va)
 	uint64_t f, tmp;
 	int clean = 0;
 
-	if (sot_space_unmap_page(&g->space, va, &f) != 0)
+	if (sot_space_unmap_page(g->space, va, &f) != 0)
 		return -1;
 	if (g->nrecycle < SOT_GUEST_RECYCLE) {
 		if (scratch_va == 0) {
@@ -171,7 +172,7 @@ sot_guest_write(sot_guest_t *g, uint64_t va, const void *buf, size_t len, uint64
 
 	while (len > 0) {
 		uint64_t page = va & ~4095ULL, off = va - page, n = 4096 - off, tmp;
-		struct sot_pg *pg = sot_space_find(&g->space, page);
+		struct sot_pg *pg = sot_space_find(g->space, page);
 		uint8_t *dst;
 
 		if (n > len)
@@ -197,7 +198,7 @@ sot_guest_read(sot_guest_t *g, uint64_t va, void *buf, size_t len, uint64_t scra
 
 	while (len > 0) {
 		uint64_t page = va & ~4095ULL, off = va - page, n = 4096 - off, tmp;
-		struct sot_pg *pg = sot_space_find(&g->space, page);
+		struct sot_pg *pg = sot_space_find(g->space, page);
 		const uint8_t *src;
 
 		if (n > len)
@@ -224,7 +225,7 @@ sot_guest_elf_load(sot_guest_t *g, const uint8_t *img, const struct sot_elf_plan
 	uint64_t k = 0;
 
 	for (s = 0; s < pl->nseg; s++) {
-		if (sot_vareserve_at_r(&g->space.va, pl->seg[s].va, pl->seg[s].pages * 4096, pl->seg[s].rights) != 0)
+		if (sot_vareserve_at_r(&g->space->va, pl->seg[s].va, pl->seg[s].pages * 4096, pl->seg[s].rights) != 0)
 			goto undo;
 		reserved++;
 	}
@@ -248,7 +249,7 @@ undo_pages:
 			(void)sot_guest_unmap(g, pl->seg[mapped].va + j * 4096, 0);
 undo:
 	while (reserved-- > 0)
-		(void)sot_vareserve_free(&g->space.va, pl->seg[reserved].va);
+		(void)sot_vareserve_free(&g->space->va, pl->seg[reserved].va);
 	return -1;
 }
 

@@ -82,7 +82,8 @@ static void setup(sot_guest_t *g)
 	memset(live, 0, sizeof live); memset(mapped, 0, sizeof mapped);
 	npg = 0; calls = 0; fail_at = 0;
 	g->nrecycle = 0; g->fresh = g->reused = 0;
-	sot_space_init(&g->space, 77, tab, 128, vr, 4);
+	sot_space_init(&g->own, 77, tab, 128, vr, 4);
+	g->space = &g->own;
 	sot_slots_init(&g->mem.slots, 10, 10 + 1500, fl, MAXS);
 	sot_vareserve_init(&g->mem.va, mvr, 4);
 	g->mem.ut = 3;
@@ -95,7 +96,7 @@ int main(void)
 	uint8_t *p;
 
 	setup(&g);
-	assert(sot_guest_pages(&g, 0x400000, 3, SOT_R | SOT_W) == 0 && g.fresh == 3 && g.space.n == 3);
+	assert(sot_guest_pages(&g, 0x400000, 3, SOT_R | SOT_W) == 0 && g.fresh == 3 && g.space->n == 3);
 	assert(*guest_ptr(77, 0x400000) == 0);			/* zero pages */
 	/* peek: write through orch's window, the guest sees it across the page boundary */
 	assert(sot_guest_peek(&g, 0x400ff0, 0x30, 0x7000000, tmp, &np, &p) == 0 && np == 2);
@@ -117,10 +118,10 @@ int main(void)
 		int rc = sot_guest_pages(&g, 0x800000, 5, SOT_R | SOT_W);
 		fail_at = 0;
 		if (rc == -1) {
-			assert(g.space.n == 0 && count(mapped) == 0 && sot_slots_live(&g.mem.slots) == (uint64_t)g.nrecycle);
+			assert(g.space->n == 0 && count(mapped) == 0 && sot_slots_live(&g.mem.slots) == (uint64_t)g.nrecycle);
 			assert(count(live) == g.nrecycle);			/* only frames parked on the recycle list remain */
 		} else {
-			assert(g.space.n == 5);
+			assert(g.space->n == 5);
 		}
 	}
 	/* write/read across a page boundary, and an ELF loaded into the guest */
@@ -147,16 +148,16 @@ int main(void)
 		for (int i = 0; i < 0x10; i++) img[0x140 + i] = 0x50 + i;
 		assert(sot_elf_parse(img, sizeof img, &pl) == 0);
 		assert(sot_guest_elf_load(&g, img, &pl, 0x7000000) == 0);
-		assert(g.space.n == 3 && *guest_ptr(77, 0x401000) == 0xC0 && *guest_ptr(77, 0x40101f) == 0xDF && *guest_ptr(77, 0x401020) == 0);
+		assert(g.space->n == 3 && *guest_ptr(77, 0x401000) == 0xC0 && *guest_ptr(77, 0x40101f) == 0xDF && *guest_ptr(77, 0x401020) == 0);
 		assert(*guest_ptr(77, 0x402000) == 0x50 && *guest_ptr(77, 0x40200f) == 0x5f && *guest_ptr(77, 0x402010) == 0);
-		assert(sot_vareserve_find(&g.space.va, 0x401800)->rights == (SOT_R | SOT_X) && sot_vareserve_find(&g.space.va, 0x402000)->rights == (SOT_R | SOT_W));
+		assert(sot_vareserve_find(&g.space->va, 0x401800)->rights == (SOT_R | SOT_X) && sot_vareserve_find(&g.space->va, 0x402000)->rights == (SOT_R | SOT_W));
 		/* failure at every kernel call of a fresh load: nothing may remain */
 		for (int f = 1; f <= 24; f++) {
 			setup(&g);
 			fail_at = f;
 			int rc = sot_guest_elf_load(&g, img, &pl, 0x7000000);
 			fail_at = 0;
-			if (rc != 0) assert(g.space.n == 0 && g.space.va.n == 0 && count(mapped) == 0);
+			if (rc != 0) assert(g.space->n == 0 && g.space->va.n == 0 && count(mapped) == 0);
 		}
 	}
 	printf("guest_test: ok\n");
