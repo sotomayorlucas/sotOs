@@ -24,6 +24,10 @@ estado: completo
 | Parada | `main.c`, `panic.c` | sin el puerto de salida de QEMU (0xF4): se detiene con la pantalla como quedó |
 | ACPI | `acpi.c` | el RSDP que da el cargador nunca se escaneaba (corregido) |
 
+## Si falla en la máquina
+
+El kernel intenta decir qué pasó en pantalla (consola de framebuffer **temprana**, antes de las tablas propias, si el framebuffer está bajo 4 GiB): CPU sin x2APIC, PIT que no responde (calibración con tope y alternativas, anunciada como `ASSUMED` o `UNCALIBRATED`). Cada caso tiene su modo en `tools/baremetal_boot_test.sh`. La última línea visible dice hasta dónde llegó el arranque. Tabla completa en `sotkernel/docs/baremetal.md`.
+
 ## Cómo medir
 
 1. `bash sotkernel/tools/make_baremetal_iso.sh <ruta absoluta>.iso` (una CPU, el benchmark `root_bench`). Hay una ya hecha en `build/sotk-bench.iso`.

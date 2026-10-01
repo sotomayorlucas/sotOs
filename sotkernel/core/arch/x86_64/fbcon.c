@@ -11,6 +11,7 @@
 #include "paging.h"
 #include "font8x16.h"
 #include "../../kassert.h"
+#include "../../kprintf.h"
 
 int fbcon_ready;
 static volatile uint8_t *fb;
@@ -83,6 +84,35 @@ fbcon_putc(char c)
 extern char console_early[];
 extern unsigned console_early_n;
 
+static void
+fb_setup(volatile uint8_t *base)
+{
+	fb = base;
+	scale = fbinfo.width / 800 > 0 ? fbinfo.width / 800 : 1;
+	if (scale > 4)
+		scale = 4;
+	cols = fbinfo.width / (8 * scale);
+	rows = fbinfo.height / (16 * scale);
+}
+
+/* Before the kernel's own page tables: if the framebuffer is in the first 4 GiB the boot identity map reaches it, so the first messages (and
+ * a panic in the early boot) are visible.  It is mapped write-back there, which is only right if the firmware's MTRRs say otherwise: if the
+ * screen shows nothing until fbcon_init, that is why.  Above 4 GiB nothing can be shown this early. */
+void
+fbcon_early(void)
+{
+#ifdef MUT_FBCON_OFF
+	return;
+#endif
+	if (!fbinfo.valid || fbinfo.addr + (uint64_t)fbinfo.pitch * fbinfo.height > 0x100000000ULL)
+		return;
+	fb_setup((volatile uint8_t *)fbinfo.addr);
+	fb_clear();
+	fbcon_ready = 1;
+	for (unsigned i = 0; i < console_early_n; i++)
+		fbcon_putc(console_early[i]);
+}
+
 void
 fbcon_init(void)
 {
@@ -91,14 +121,15 @@ fbcon_init(void)
 #endif
 	if (!fbinfo.valid)
 		return;
-	fb = paging_map_mmio_range(fbinfo.addr, (uint64_t)fbinfo.pitch * fbinfo.height);
-	scale = fbinfo.width / 800 > 0 ? fbinfo.width / 800 : 1;
-	if (scale > 4)
-		scale = 4;
-	cols = fbinfo.width / (8 * scale);
-	rows = fbinfo.height / (16 * scale);
+	if (fbcon_ready) {			/* already showing text through the boot map: move to the uncached mapping, keep what is on screen */
+		fb = paging_map_mmio_range(fbinfo.addr, (uint64_t)fbinfo.pitch * fbinfo.height);
+		kprintf("fbcon: %ux%u at %lx, text scale %u, %u x %u; early output worked, now through the uncached mapping\n", fbinfo.width, fbinfo.height, fbinfo.addr, scale, cols, rows);
+		return;
+	}
+	fb_setup(paging_map_mmio_range(fbinfo.addr, (uint64_t)fbinfo.pitch * fbinfo.height));
 	fb_clear();
 	fbcon_ready = 1;
 	for (unsigned i = 0; i < console_early_n; i++)
 		fbcon_putc(console_early[i]);
+	kprintf("fbcon: %ux%u at %lx, text scale %u, %u x %u (no early output: framebuffer above 4 GiB or none before paging)\n", fbinfo.width, fbinfo.height, fbinfo.addr, scale, cols, rows);
 }

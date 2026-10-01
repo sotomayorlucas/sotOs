@@ -15,6 +15,20 @@ Estado: el camino de arranque de hardware real está implementado y **ensayado e
 | Parada en hardware | `main.c`, `panic.c` | sin `isa-debug-exit` (puerto 0xF4): al terminar, el kernel se detiene con la pantalla como quedó |
 | Corrección de ACPI | `acpi.c` | el RSDP que da el cargador nunca se escaneaba (el bucle pedía 20 bytes en un rango de 16): con PVH no se notaba porque QEMU lo encuentra por el área del BIOS |
 
+## Para que una falla en la máquina real dé información
+
+La primera prueba física no se puede repetir barato, así que el kernel intenta **decir qué falló en la pantalla** en vez de quedarse en negro. Cada caso está ensayado con `tools/baremetal_boot_test.sh` (parte de `qemu_test.sh`):
+
+| Situación en la máquina | Qué hace el kernel | Modo de prueba |
+|---|---|---|
+| framebuffer por debajo de 4 GiB | empieza a escribir en pantalla **justo después de leer la información de arranque**, antes de las tablas propias; un `panic` o una detención temprana se ven | `normal` |
+| framebuffer por encima de 4 GiB | no se puede mostrar nada antes de `paging_init`; el mensaje `fbcon:` lo dice | (por lectura) |
+| CPU sin x2APIC | imprime `apic: this CPU has no x2APIC ...` y se detiene | `nox2apic` |
+| APIC desactivado por el firmware | lo activa en dos pasos (el SDM no deja pasar de «desactivado» a x2APIC de golpe) | (por lectura) |
+| el PIT no responde | la calibración tiene tope; cae a la frecuencia base de CPUID 0x16, y si tampoco existe usa 2,5 GHz y lo anuncia como `UNCALIBRATED` | `pitdead`, `notsc` |
+
+Cómo leer una foto: la última línea que se ve dice hasta dónde llegó. El mensaje `fbcon: ... early output worked` confirma que el texto temprano funciona; si falta, el framebuffer estaba por encima de 4 GiB o su mapeo temprano (write-back) no llegó a la pantalla.
+
 ## Cómo medir en una máquina real
 
 1. `bash sotkernel/tools/make_baremetal_iso.sh /tmp/sotk-bench.iso` (por defecto 1 CPU, el benchmark `root/root_bench.c`).

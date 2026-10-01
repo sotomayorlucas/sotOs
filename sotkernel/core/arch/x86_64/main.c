@@ -80,6 +80,7 @@ paging_selftest(void)
 	    boot.leaves, boot.writable_exec);
 	KASSERT(boot.writable_exec > 0);
 	paging_init();
+	fbcon_init();				/* the boot identity map is gone: the framebuffer console must move to its own mapping BEFORE the next print */
 	wx_audit(read_cr3(), &now);
 	kprintf("paging: kernel tables have %lu leaves, %lu writable+executable\n", now.leaves, now.writable_exec);
 	KASSERT(now.leaves > 0 && now.writable_exec == 0);
@@ -159,6 +160,7 @@ kmain(uint64_t start_info)
 	if (boot_max_cpus == 0 || boot_max_cpus > MAX_CPUS)
 		boot_max_cpus = MAX_CPUS;
 	kprintf("boot: %s%s%s\n", proto == 2 ? "multiboot2" : "pvh", boot_cmdline[0] ? " cmdline: " : "", boot_cmdline);
+	fbcon_early();				/* from here on a panic or a hang is visible on a machine with no serial port (if the framebuffer is reachable) */
 	memmap_print();
 	freemap_build(ka);
 	for (unsigned i = 0; i < nmodules; i++)
@@ -186,7 +188,6 @@ kmain(uint64_t start_info)
 	syscall_init();
 	exception_selftest();
 	paging_selftest();
-	fbcon_init();				/* the kernel's tables exist now: the framebuffer (if the loader gave one) can be mapped */
 	cpu_features();
 	tsc_init();
 	kernel_cr3 = read_cr3();

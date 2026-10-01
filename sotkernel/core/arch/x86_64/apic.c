@@ -2,6 +2,7 @@
 
 #include "apic.h"
 #include "cpu.h"
+#include "../../kprintf.h"
 
 #define MSR_X2APIC_EOI	0x80B
 #define MSR_X2APIC_SVR	0x80F
@@ -12,9 +13,16 @@ x2apic_init(void)
 {
 	uint32_t r[4];
 
+	uint64_t base;
+
 	cpuid(1, 0, r);
-	if (!(r[2] & (1u << 21)))
+	if (!(r[2] & (1u << 21))) {
+		kprintf("apic: this CPU has no x2APIC (CPUID.1:ECX[21] = 0): the kernel needs it, stopping\n");
 		return -1;
+	}
+	base = rdmsr(MSR_APIC_BASE);
+	if (!(base & (1ULL << 11)))		/* the SDM does not allow going from "APIC disabled" straight to x2APIC mode: enable first */
+		wrmsr(MSR_APIC_BASE, base | (1ULL << 11));
 	wrmsr(MSR_APIC_BASE, rdmsr(MSR_APIC_BASE) | (1ULL << 11) | (1ULL << 10));	/* enable + x2APIC mode */
 	wrmsr(MSR_X2APIC_SVR, 0x1FF);		/* software enable, spurious vector 0xFF */
 	return 0;
