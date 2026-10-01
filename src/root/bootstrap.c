@@ -55,12 +55,10 @@ static char allocator_mem_pool[ALLOCATOR_STATIC_POOL_SIZE] __attribute__((aligne
 static uint64_t native_freelist[256];
 static sot_va_range_t native_va[64];
 
-/* Spawning through libsot (see sotos_spawn_orch).  Room for the image's frames and a staging address of ours. */
+/* Spawning through libsot (sotos_proc_configure).  Room for the image's frames and a staging address of ours. */
 #ifndef SOTOS_NATIVE_SPAWN
 #define SOTOS_NATIVE_SPAWN 1
 #endif
-#define SOTOS_SPAWN_MAX_PAGES 24576
-#define SOTOS_SPAWN_SCRATCH_VA 0x700000010000ULL
 
 #define NATIVE_SELFTEST_VA 0x700000000000ULL	/* far above anything allocman's vspace hands out */
 
@@ -122,6 +120,82 @@ int sotos_bootstrap(sotos_env_t *env)
 
     printf("[root] bootstrap OK · root task environment ready\n");
     return 0;
+}
+
+/* ---- libsot process spawning for the rest of root (anomaly, synth, procd, units, sotinit, sotcron, wayland, canary, orch) ----
+ * sotos_proc_configure replaces process_config_default_simple + process_config_mcp [+ create_cnode] + sotutils_configure_process_custom;
+ * sotos_proc_launch replaces sotutils_spawn_process_v.  The sotutils_process_t the callers keep is a BRIDGE: the fields the rest of
+ * root reads (the child's CNode and VSpace slots, its next free CSpace slot, its TCB) are filled from the libsot descriptor, so
+ * sotutils_mint_cap_to_process and friends keep working until those callers move too. */
+#define SOTOS_MAX_NATIVE_PROCS 16
+static sot_proc_t g_np[SOTOS_MAX_NATIVE_PROCS];
+static sot_va_range_t g_np_va[SOTOS_MAX_NATIVE_PROCS][32];
+static unsigned g_np_cs_bits[SOTOS_MAX_NATIVE_PROCS];
+static unsigned g_nnp;
+static uint64_t g_spawn_frames[SOTOS_SPAWN_MAX_PAGES], g_spawn_fva[SOTOS_SPAWN_MAX_PAGES];	/* configure-time scratch, shared */
+
+static sot_proc_t *np_of(const sotutils_process_t *proc)
+{
+    for (unsigned i = 0; i < g_nnp; i++)
+        if (g_np[i].vspace == proc->pd.cptr)
+            return &g_np[i];
+    return NULL;
+}
+
+int sotos_proc_configure(sotos_env_t *env, sotutils_process_t *out, const char *elf_name, unsigned cs_bits)
+{
+    unsigned long cpio_len = _cpio_archive_end - _cpio_archive;
+    unsigned long img_len = 0;
+    const char *img = cpio_get_file(_cpio_archive, cpio_len, elf_name, &img_len);
+    memset(out, 0, sizeof *out);
+    if (!img) {
+        printf("[root] spawn(%s): not in the CPIO archive\n", elf_name);
+        return -1;
+    }
+    if (g_nnp >= SOTOS_MAX_NATIVE_PROCS) {
+        printf("[root] spawn(%s): native process table full\n", elf_name);
+        return -1;
+    }
+    vka_object_t fault_obj;
+    if (vka_alloc_endpoint(&env->vka, &fault_obj) != 0) {	/* a fault endpoint nobody listens on, as sotutils created */
+        printf("[root] spawn(%s): fault endpoint alloc failed\n", elf_name);
+        return -1;
+    }
+    sot_proc_t *np = &g_np[g_nnp];
+    struct sot_spawn_cfg cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.cs_slots = (uint64_t)1 << cs_bits;
+    cfg.stack_pages = 16;
+    cfg.prio = 20;						/* sot_MaxPrio through the compat's 1..20 scale */
+    cfg.fault_src = fault_obj.cptr;
+    cfg.asid_src = sot_CapInitThreadASIDPool;
+    cfg.elf_flags = SOT_ELF_ALLOW_WX;
+    cfg.scratch_va = SOTOS_SPAWN_SCRATCH_VA;
+    cfg.frames = g_spawn_frames;
+    cfg.fva = g_spawn_fva;
+    cfg.frames_cap = SOTOS_SPAWN_MAX_PAGES;
+    int err = sot_spawn_configure(&env->native, np, g_np_va[g_nnp], 32, (const uint8_t *)img, img_len, &cfg);
+    if (err) {
+        printf("[root] spawn(%s): sot_spawn_configure failed (image %lu bytes)\n", elf_name, img_len);
+        return err;
+    }
+    g_np_cs_bits[g_nnp] = cs_bits;
+    g_nnp++;
+    out->cspace.cptr = np->cnode;
+    out->cspace_size = cs_bits;
+    out->cspace_next_free = np->next_slot;
+    out->pd.cptr = np->vspace;
+    out->thread.tcb.cptr = np->tcb;
+    out->dest_tcb_cptr = SOT_CS_TCB;
+    return 0;
+}
+
+int sotos_proc_launch(sotos_env_t *env, sotutils_process_t *proc, int argc, char **argv, int resume)
+{
+    sot_proc_t *np = np_of(proc);
+    if (!np)
+        return -1;
+    return sot_spawn_launch(&env->native, np, SOTOS_SPAWN_SCRATCH_VA, 20, argc, (const char *const *)argv, 0, NULL, resume);
 }
 
 sot_cap_t sotos_spawn_child(sotos_env_t *env, const char *elf_name,
@@ -249,76 +323,36 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
      * shell-loop captive").  All three CNode-size sites must agree (this,
      * orch/spawn.c orch_simple_cnode_size, orch/bootstrap.c free_end + allocman). */
 #if SOTOS_NATIVE_SPAWN
-    /* libsot (sot/spawn.h): the same two phases as sotutils, on kernel calls.  The child's CNode is 2^18 slots as above; its
-     * priority is sot_MaxPrio mapped into the kernel's 1..20 (the compat's prio_of(254) = 20); W+X mappings are allowed in
-     * its space as they were under the compat; a fault endpoint nobody listens on is created for it, as sotutils did. */
-    unsigned long cpio_len = _cpio_archive_end - _cpio_archive;
-    unsigned long img_len = 0;
-    const char *img = cpio_get_file(_cpio_archive, cpio_len, elf_name, &img_len);
-    if (!img) {
-        printf("[root] spawn_orch(%s): not in the CPIO archive\n", elf_name);
-        return -1;
-    }
-    vka_object_t fault_obj;
-    if (vka_alloc_endpoint(&env->vka, &fault_obj) != 0) {
-        printf("[root] spawn_orch(%s): fault endpoint alloc failed\n", elf_name);
-        return -1;
-    }
-
-    static uint64_t frames[SOTOS_SPAWN_MAX_PAGES], fva[SOTOS_SPAWN_MAX_PAGES];
-    static sot_va_range_t proc_va[32];
-    static sot_proc_t np;
-    struct sot_spawn_cfg cfg;
-    memset(&cfg, 0, sizeof cfg);
-    cfg.cs_slots = (uint64_t)1 << 18;
-    cfg.stack_pages = 16;
-    cfg.prio = 20;
-    cfg.fault_src = fault_obj.cptr;
-    cfg.asid_src = sot_CapInitThreadASIDPool;   /* orch builds its guests' address spaces with it */
-    cfg.elf_flags = SOT_ELF_ALLOW_WX;
-    cfg.scratch_va = SOTOS_SPAWN_SCRATCH_VA;
-    cfg.frames = frames;
-    cfg.fva = fva;
-    cfg.frames_cap = SOTOS_SPAWN_MAX_PAGES;
-    int err = sot_spawn_configure(&env->native, &np, proc_va, 32, (const uint8_t *)img, img_len, &cfg);
+    int err = sotos_proc_configure(env, out_proc, elf_name, 18);
     if (err) {
-        printf("[root] spawn_orch(%s): sot_spawn_configure failed (image %lu bytes, room for %u pages)\n",
-               elf_name, img_len, (unsigned)SOTOS_SPAWN_MAX_PAGES);
+        printf("[root] spawn_orch(%s): sotos_proc_configure failed\n", elf_name);
         return err;
     }
-    sot_cap_t child_slot = (sot_cap_t)sot_cs_give(&np, ep_obj.cptr, SOT_R | SOT_W | SOT_X | SOT_GRANT, badge);
+    sot_cap_t child_slot = (sot_cap_t)sot_cs_give(np_of(out_proc), ep_obj.cptr, SOT_R | SOT_W | SOT_X | SOT_GRANT, badge);
     if (child_slot == 0) {
         printf("[root] spawn_orch(%s): giving the endpoint failed\n", elf_name);
         return -1;
     }
+    out_proc->cspace_next_free = np_of(out_proc)->next_slot;
 
     char slot_str[32];
     snprintf(slot_str, sizeof(slot_str), "%lu", (unsigned long)child_slot);
     char tsc_str[32];
     uint32_t tsc_mhz = sotos_tsc_mhz_from_bootinfo(env->boot_info);
     snprintf(tsc_str, sizeof(tsc_str), "%u", (unsigned)tsc_mhz);
-    const char *argv[] = { elf_name, slot_str, tsc_str };
+    char *argv[] = { (char *)elf_name, slot_str, tsc_str };
     printf("[root] kernel TSC calibration: %u MHz%s\n", (unsigned)tsc_mhz,
            tsc_mhz ? "" : " (absent · orch will fall back to CPUID)");
 
-    err = sot_spawn_launch(&env->native, &np, SOTOS_SPAWN_SCRATCH_VA, cfg.prio, 3, argv, 0, NULL, 1 /* resume */);
+    err = sotos_proc_launch(env, out_proc, 3, argv, 1 /* resume */);
     if (err) {
-        printf("[root] spawn_orch(%s): sot_spawn_launch failed\n", elf_name);
+        printf("[root] spawn_orch(%s): launch failed\n", elf_name);
         return err;
     }
 
-    printf("[root] spawned orch %s (badge=%lu, child_slot=%lu, prio=%d, ep=%lu, cnode_bits=18, libsot, %lu image pages)\n",
+    printf("[root] spawned orch %s (badge=%lu, child_slot=%lu, prio=%d, ep=%lu, cnode_bits=18, libsot)\n",
            elf_name, (unsigned long)badge, (unsigned long)child_slot,
-           sot_MaxPrio, (unsigned long)ep_obj.cptr, (unsigned long)cfg.nframes);
-
-    /* The rest of root still drives the child through sotutils_process_t (mint, copy, map): fill what those use. */
-    memset(out_proc, 0, sizeof *out_proc);
-    out_proc->cspace.cptr = np.cnode;
-    out_proc->cspace_size = 18;
-    out_proc->cspace_next_free = np.next_slot;
-    out_proc->pd.cptr = np.vspace;
-    out_proc->thread.tcb.cptr = np.tcb;
-    out_proc->dest_tcb_cptr = SOT_CS_TCB;
+           sot_MaxPrio, (unsigned long)ep_obj.cptr);
     *out_ep = ep_obj.cptr;
     return 0;
 #else

@@ -108,12 +108,8 @@ int main(void)
             printf("[root] anomaly event EP alloc failed (err=%d) · A3-Phase-B disabled\n",
                    ev_err);
         } else {
-            sotutils_process_config_t anomaly_config = process_config_default_simple(
-                &env.simple, "sotOs-anomaly", sot_MaxPrio);
-            anomaly_config = process_config_mcp(anomaly_config, sot_MaxPrio);
 
-            int sp_err = sotutils_configure_process_custom(
-                &anomaly_proc, &env.vka, &env.vspace, anomaly_config);
+            int sp_err = sotos_proc_configure(&env, &anomaly_proc, "sotOs-anomaly", 12);
             if (sp_err != 0) {
                 printf("[root] anomaly configure_process_custom failed (err=%d) · A3-Phase-B disabled\n",
                        sp_err);
@@ -151,12 +147,8 @@ int main(void)
             printf("[root] synth event EP alloc failed (err=%d) · Phase 3-A disabled\n",
                    ph_ev_err);
         } else {
-            sotutils_process_config_t synth_config = process_config_default_simple(
-                &env.simple, "sotOs-net-synth", sot_MaxPrio);
-            synth_config = process_config_mcp(synth_config, sot_MaxPrio);
 
-            int ph_sp_err = sotutils_configure_process_custom(
-                &synth_proc, &env.vka, &env.vspace, synth_config);
+            int ph_sp_err = sotos_proc_configure(&env, &synth_proc, "sotOs-net-synth", 12);
             if (ph_sp_err != 0) {
                 printf("[root] synth configure_process_custom failed (err=%d) · Phase 3-A disabled\n",
                        ph_sp_err);
@@ -206,12 +198,8 @@ int main(void)
             printf("[root] procd listen EP alloc failed (err=%d) · procd disabled\n",
                    pd_ev_err);
         } else {
-            sotutils_process_config_t procd_config = process_config_default_simple(
-                &env.simple, "sotOs-procd", sot_MaxPrio);
-            procd_config = process_config_mcp(procd_config, sot_MaxPrio);
 
-            int pd_sp_err = sotutils_configure_process_custom(
-                &procd_proc, &env.vka, &env.vspace, procd_config);
+            int pd_sp_err = sotos_proc_configure(&env, &procd_proc, "sotOs-procd", 12);
             if (pd_sp_err != 0) {
                 printf("[root] procd configure_process_custom failed (err=%d)\n",
                        pd_sp_err);
@@ -273,11 +261,8 @@ int main(void)
     memset(&procd_unit_proc, 0, sizeof(procd_unit_proc));
     int procd_unit_configured = 0;
     {
-        sotutils_process_config_t unit_cfg = process_config_default_simple(
-            &env.simple, "sotOs-procd-unit", sot_MaxPrio);
-        unit_cfg = process_config_mcp(unit_cfg, sot_MaxPrio);
-        int unit_cfg_rc = sotutils_configure_process_custom(
-            &procd_unit_proc, &env.vka, &env.vspace, unit_cfg);
+
+        int unit_cfg_rc = sotos_proc_configure(&env, &procd_unit_proc, "sotOs-procd-unit", 12);
         if (unit_cfg_rc != 0) {
             printf("[root] procd-unit configure failed (rc=%d)\n", unit_cfg_rc);
         } else {
@@ -296,11 +281,8 @@ int main(void)
     memset(&wal_unit_proc, 0, sizeof(wal_unit_proc));
     int wal_unit_configured = 0;
     {
-        sotutils_process_config_t wal_cfg = process_config_default_simple(
-            &env.simple, "sotOs-wal-unit", sot_MaxPrio);
-        wal_cfg = process_config_mcp(wal_cfg, sot_MaxPrio);
-        int wal_cfg_rc = sotutils_configure_process_custom(
-            &wal_unit_proc, &env.vka, &env.vspace, wal_cfg);
+
+        int wal_cfg_rc = sotos_proc_configure(&env, &wal_unit_proc, "sotOs-wal-unit", 12);
         if (wal_cfg_rc != 0) {
             printf("[root] wal-unit configure failed (rc=%d)\n", wal_cfg_rc);
         } else {
@@ -318,11 +300,8 @@ int main(void)
     memset(&sotnano_unit_proc, 0, sizeof(sotnano_unit_proc));
     int sotnano_unit_configured = 0;
     {
-        sotutils_process_config_t sn_cfg = process_config_default_simple(
-            &env.simple, "sotOs-sotnano-unit", sot_MaxPrio);
-        sn_cfg = process_config_mcp(sn_cfg, sot_MaxPrio);
-        int sn_cfg_rc = sotutils_configure_process_custom(
-            &sotnano_unit_proc, &env.vka, &env.vspace, sn_cfg);
+
+        int sn_cfg_rc = sotos_proc_configure(&env, &sotnano_unit_proc, "sotOs-sotnano-unit", 12);
         if (sn_cfg_rc != 0) {
             printf("[root] sotnano-unit configure failed (rc=%d)\n", sn_cfg_rc);
         } else {
@@ -353,11 +332,8 @@ int main(void)
         if (rc != 0) {
             printf("[root] sotinit listen EP alloc failed (err=%d) · sotinit disabled\n", rc);
         } else {
-            sotutils_process_config_t cfg = process_config_default_simple(
-                &env.simple, "sotOs-sotinit", sot_MaxPrio);
-            cfg = process_config_mcp(cfg, sot_MaxPrio);
-            int cfg_rc = sotutils_configure_process_custom(
-                &sotinit_proc, &env.vka, &env.vspace, cfg);
+
+            int cfg_rc = sotos_proc_configure(&env, &sotinit_proc, "sotOs-sotinit", 12);
             if (cfg_rc != 0) {
                 printf("[root] sotinit configure_process_custom failed (err=%d)\n", cfg_rc);
             } else {
@@ -400,11 +376,8 @@ int main(void)
         if (rc != 0) {
             printf("[root] sotcron listen EP alloc failed (err=%d) · sotcron disabled\n", rc);
         } else {
-            sotutils_process_config_t cfg = process_config_default_simple(
-                &env.simple, "sotOs-sotcron", sot_MaxPrio);
-            cfg = process_config_mcp(cfg, sot_MaxPrio);
-            int cfg_rc = sotutils_configure_process_custom(
-                &sotcron_proc, &env.vka, &env.vspace, cfg);
+
+            int cfg_rc = sotos_proc_configure(&env, &sotcron_proc, "sotOs-sotcron", 12);
             if (cfg_rc != 0) {
                 printf("[root] sotcron configure_process_custom failed (err=%d)\n", cfg_rc);
             } else {
@@ -443,18 +416,13 @@ int main(void)
         if (rc != 0) {
             printf("[root] wayland listen EP alloc failed (err=%d) · wayland disabled\n", rc);
         } else {
-            sotutils_process_config_t cfg = process_config_default_simple(
-                &env.simple, "sotOs-wl-compositor", sot_MaxPrio);
-            cfg = process_config_mcp(cfg, sot_MaxPrio);
             /* §5f · a bigger CSpace than the 12-bit default, because since the
              * inversion this process RECEIVES a cap per shared frame: four pool
              * windows of ORCH_SHM_MAX_FRAMES plus the scanout do not fit in
              * 4096 slots. The map is static (include/orch/wl_ctl.h) precisely so
              * that a client cannot drive it -- pool id N always lands in pool
              * N's slots, so there is nothing to leak and nothing to exhaust. */
-            cfg = process_config_create_cnode(cfg, WL_CNODE_BITS);
-            int cfg_rc = sotutils_configure_process_custom(
-                &wayland_proc, &env.vka, &env.vspace, cfg);
+            int cfg_rc = sotos_proc_configure(&env, &wayland_proc, "sotOs-wl-compositor", WL_CNODE_BITS);
             if (cfg_rc != 0) {
                 printf("[root] wayland configure_process_custom failed (err=%d)\n", cfg_rc);
             } else {
@@ -490,11 +458,8 @@ int main(void)
         if (rc != 0) {
             printf("[root] shadow listen EP alloc failed (err=%d) · shadow disabled\n", rc);
         } else {
-            sotutils_process_config_t cfg = process_config_default_simple(
-                &env.simple, "sotOs-wl-canary", sot_MaxPrio);
-            cfg = process_config_mcp(cfg, sot_MaxPrio);
-            int cfg_rc = sotutils_configure_process_custom(
-                &canary_proc, &env.vka, &env.vspace, cfg);
+
+            int cfg_rc = sotos_proc_configure(&env, &canary_proc, "sotOs-wl-canary", 12);
             if (cfg_rc != 0) {
                 printf("[root] shadow configure_process_custom failed (err=%d)\n", cfg_rc);
             } else {
@@ -882,9 +847,7 @@ int main(void)
                 wal_slot_str,
                 NULL
             };
-            int launch_err = sotutils_spawn_process_v(
-                &anomaly_proc, &env.vka, &env.vspace,
-                5, anomaly_argv, 1 /* resume */);
+            int launch_err = sotos_proc_launch(&env, &anomaly_proc, 5, anomaly_argv, 1 /* resume */);
             if (launch_err != 0) {
                 printf("[root] anomaly spawn_process_v failed (err=%d) · A3-Phase-B disabled\n",
                        launch_err);
@@ -953,9 +916,7 @@ int main(void)
                 ph_bp3_str,
                 NULL
             };
-            int ph_launch_err = sotutils_spawn_process_v(
-                &synth_proc, &env.vka, &env.vspace,
-                6, synth_argv, 1 /* resume */);
+            int ph_launch_err = sotos_proc_launch(&env, &synth_proc, 6, synth_argv, 1 /* resume */);
             if (ph_launch_err != 0) {
                 printf("[root] synth spawn_process_v failed (err=%d) · Phase 3-A disabled\n",
                        ph_launch_err);
@@ -1196,8 +1157,7 @@ int main(void)
         char *procd_argv_ptrs[5] = { procd_argv0, procd_argv1, procd_argv2,
                                      procd_argv3, procd_argv4 };
 
-        int pd_run_rc = sotutils_spawn_process_v(
-            &procd_proc, &env.vka, &env.vspace, 5, procd_argv_ptrs, 1 /* resume */);
+        int pd_run_rc = sotos_proc_launch(&env, &procd_proc, 5, procd_argv_ptrs, 1 /* resume */);
         if (pd_run_rc != 0) {
             printf("[root] procd spawn failed (rc=%d)\n", pd_run_rc);
         } else {
@@ -1216,9 +1176,7 @@ int main(void)
      * just resume it here. */
     if (procd_unit_configured) {
         char *unit_argv[1] = { "sotOs-procd-unit" };
-        int unit_run_rc = sotutils_spawn_process_v(
-            &procd_unit_proc, &env.vka, &env.vspace,
-            1, unit_argv, 1 /* resume */);
+        int unit_run_rc = sotos_proc_launch(&env, &procd_unit_proc, 1, unit_argv, 1 /* resume */);
         if (unit_run_rc == 0) {
             printf("[root] procd-unit spawned\n");
         } else {
@@ -1232,9 +1190,7 @@ int main(void)
      * sot_Yield · that's fine, root has moved on. */
     if (wal_unit_configured) {
         char *wal_unit_argv[1] = { "sotOs-wal-unit" };
-        int wal_run_rc = sotutils_spawn_process_v(
-            &wal_unit_proc, &env.vka, &env.vspace,
-            1, wal_unit_argv, 1 /* resume */);
+        int wal_run_rc = sotos_proc_launch(&env, &wal_unit_proc, 1, wal_unit_argv, 1 /* resume */);
         if (wal_run_rc == 0) {
             printf("[root] wal-unit spawned\n");
         } else {
@@ -1248,9 +1204,7 @@ int main(void)
      * after via sot_Yield · that's fine, root has moved on. */
     if (sotnano_unit_configured) {
         char *sotnano_unit_argv[1] = { "sotOs-sotnano-unit" };
-        int sn_run_rc = sotutils_spawn_process_v(
-            &sotnano_unit_proc, &env.vka, &env.vspace,
-            1, sotnano_unit_argv, 1 /* resume */);
+        int sn_run_rc = sotos_proc_launch(&env, &sotnano_unit_proc, 1, sotnano_unit_argv, 1 /* resume */);
         if (sn_run_rc == 0) {
             printf("[root] sotnano-unit spawned\n");
         } else {
@@ -1328,9 +1282,7 @@ int main(void)
                  (unsigned long)orch_audit_ep_in_sotinit);
         char *sotinit_argv_ptrs[4] = { sotinit_argv0, sotinit_argv1,
                                        sotinit_argv2, sotinit_argv3 };
-        int rc = sotutils_spawn_process_v(&sotinit_proc, &env.vka,
-                                            &env.vspace, 4,
-                                            sotinit_argv_ptrs, 1 /* resume */);
+        int rc = sotos_proc_launch(&env, &sotinit_proc, 4, sotinit_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] sotinit spawned · pid=%lu\n",
                    (unsigned long)sotinit_proc.thread.tcb.cptr);
@@ -1410,9 +1362,7 @@ int main(void)
                  (unsigned long)orch_audit_ep_in_sotcron);
         char *sotcron_argv_ptrs[4] = { sotcron_argv0, sotcron_argv1,
                                        sotcron_argv2, sotcron_argv3 };
-        int rc = sotutils_spawn_process_v(&sotcron_proc, &env.vka,
-                                            &env.vspace, 4,
-                                            sotcron_argv_ptrs, 1 /* resume */);
+        int rc = sotos_proc_launch(&env, &sotcron_proc, 4, sotcron_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] sotcron spawned · pid=%lu\n",
                    (unsigned long)sotcron_proc.thread.tcb.cptr);
@@ -1487,9 +1437,7 @@ int main(void)
         snprintf(wayland_argv3, sizeof(wayland_argv3), "%u", wayland_ut_count);
         char *wayland_argv_ptrs[4] = { wayland_argv0, wayland_argv1,
                                         wayland_argv2, wayland_argv3 };
-        int rc = sotutils_spawn_process_v(&wayland_proc, &env.vka,
-                                           &env.vspace, 4,
-                                           wayland_argv_ptrs, 1 /* resume */);
+        int rc = sotos_proc_launch(&env, &wayland_proc, 4, wayland_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] wayland spawned · pid=%lu\n",
                    (unsigned long)wayland_proc.thread.tcb.cptr);
@@ -1507,9 +1455,7 @@ int main(void)
         snprintf(canary_argv1, sizeof(canary_argv1), "%lu",
                  (unsigned long)canary_listen_slot);
         char *canary_argv_ptrs[2] = { canary_argv0, canary_argv1 };
-        int rc = sotutils_spawn_process_v(&canary_proc, &env.vka,
-                                           &env.vspace, 2,
-                                           canary_argv_ptrs, 1 /* resume */);
+        int rc = sotos_proc_launch(&env, &canary_proc, 2, canary_argv_ptrs, 1 /* resume */);
         if (rc == 0) {
             printf("[root] shadow spawned · pid=%lu\n",
                    (unsigned long)canary_proc.thread.tcb.cptr);

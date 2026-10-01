@@ -19,6 +19,9 @@
 #include <vspace/vspace.h>
 #include <sot/mem.h>
 
+#define SOTOS_SPAWN_MAX_PAGES 24576
+#define SOTOS_SPAWN_SCRATCH_VA 0x700000010000ULL
+
 typedef struct sotos_env {
     simple_t              simple;
     vka_t                 vka;
@@ -28,6 +31,11 @@ typedef struct sotos_env {
     sotutils_alloc_data_t vspace_data;
     sot_mem_t             native;   /* libsot's share of the CNode and the pool (see sotk_root.c) */
 } sotos_env_t;
+
+/* libsot process spawning (replaces process_config_* + sotutils_configure_process_custom / sotutils_spawn_process_v).  `out` is a bridge
+ * for the sotutils_* mint/copy helpers; cs_bits is the child's CNode size (12 = the old default). */
+int sotos_proc_configure(sotos_env_t *env, sotutils_process_t *out, const char *elf_name, unsigned cs_bits);
+int sotos_proc_launch(sotos_env_t *env, sotutils_process_t *proc, int argc, char **argv, int resume);
 
 /* Initialize the root task environment from bootinfo. */
 int sotos_bootstrap(sotos_env_t *env);
