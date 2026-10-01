@@ -1,9 +1,9 @@
 #ifndef SOTOS_ROOT_START_H
 #define SOTOS_ROOT_START_H
 
-#include <sotapi/sotapi.h>
+#include <sotk/abi.h>
 
-/* The boot information the kernel's entry glue built for the root task. */
-sot_BootInfo *root_bootinfo(void);
+/* The boot information the kernel hands the root task at entry. */
+const struct sot_bootinfo *root_kbi(void);
 
 #endif

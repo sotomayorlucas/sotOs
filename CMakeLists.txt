@@ -73,13 +73,6 @@ if(SOTK)
     # -DSOTK makes libsotapi's syscall header include the sotKernel shim (patches/kernel/0004) and allocman use its arena allocator
     add_compile_definitions(SOTK=1)
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -I${CMAKE_SOURCE_DIR}/sotkernel/compat/include -I${CMAKE_SOURCE_DIR}/sotkernel/include")
-    # (link_libraries() would make the libraries the compat layer itself needs depend on it: a cycle)
-    function(add_executable name)
-        _add_executable(${name} ${ARGN})
-        if("${name}" STREQUAL "sotOs-root")
-            target_link_libraries(${name} sotk_compat)
-        endif()
-    endfunction()
 endif()
 
 include(tools/cmake-tool/all.cmake)
@@ -91,7 +84,7 @@ if(SOTK)
     # no seL4 kernel image: the root task is an ELF module for sotKernel, entered at _sotk_start (which builds the seL4-style
     # bootinfo and continues at _sot_start)
     set_property(TARGET sotOs-root APPEND_STRING PROPERTY LINK_FLAGS
-                 " -Wl,-T ${TLS_ROOTSERVER} -Wl,-u_sot_start -Wl,-u_sotk_start -Wl,-e_sotk_start ")
+                 " -Wl,-T ${TLS_ROOTSERVER} -Wl,-e_sot_start ")
     add_custom_target(sotk_root_image ALL
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/images
         COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:sotOs-root> ${CMAKE_BINARY_DIR}/images/sotk-root.elf

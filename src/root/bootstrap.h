@@ -9,6 +9,8 @@
 #ifndef SOTOS_ROOT_BOOTSTRAP_H
 #define SOTOS_ROOT_BOOTSTRAP_H
 
+#include <stdbool.h>
+#include <stdint.h>
 #include <sotapi/sotapi.h>
 #include <sot/mem.h>
 #include <sot/spawn.h>
@@ -17,9 +19,20 @@
 #define SOTOS_SPAWN_MAX_PAGES 32768
 #define SOTOS_SPAWN_SCRATCH_VA 0x700000010000ULL
 
+/* A block of memory (or the right to name device memory) root holds and delegates to orch. */
+typedef struct {
+    uint64_t slot;              /* in root's CNode */
+    uint64_t paddr;
+    uint8_t  bits;              /* log2 of its size in bytes */
+    bool     device;
+} root_ut_t;
+#define ROOT_MAX_UT 32
+
 typedef struct sotos_env {
-    sot_BootInfo *boot_info;    /* what the kernel's entry glue publishes: the untypeds root was given, its free slots, the TSC frequency */
-    sot_mem_t     native;       /* root's share of its CNode and of the memory pool */
+    uint32_t  tsc_mhz;          /* the kernel's TSC calibration, 0 if absent */
+    unsigned  nuts;
+    root_ut_t uts[ROOT_MAX_UT]; /* what root hands out: RAM untypeds, then the right to name device memory */
+    sot_mem_t native;           /* root's share of its CNode and of the memory pool */
 } sotos_env_t;
 
 /* A process root is building: configured, not yet launched. `np` is its libsot descriptor (its CNode, VSpace, TCB, next free slot). */

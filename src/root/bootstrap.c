@@ -1,9 +1,8 @@
 #include "bootstrap.h"
 
 #include "start.h"
-#include <sotapi/constants.h>
 #include <stdio.h>
-#include <cpio/cpio.h>
+#include <sot/cpio.h>
 #include <sot/spawn.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,24 +30,72 @@ static int native_selftest(sotos_env_t *env)
     return ok ? 0 : -1;
 }
 
+/* How the memory pool is split (transitional sizes, as orch was built around them): root keeps NATIVE_PAGES of it for its own objects (the
+ * images and CNodes of the children it spawns), and hands orch NRAM untypeds -- a few small ones, the rest large; orch takes eight of
+ * them as arenas and keeps the rest for the heavy ones. */
+#define NSMALL 3
+#define NRAM 15
+#define NATIVE_PAGES 81920
+#define SOTOS_FIRST_FREE_SLOT 1006		/* above the kernel's SOT_ROOT_* slots (1000..1005) */
+
+static unsigned ilog2(uint64_t v)
+{
+    unsigned n = 0;
+
+    while (v > 1) {
+        v >>= 1;
+        n++;
+    }
+    return n;
+}
+
 int sotos_bootstrap(sotos_env_t *env)
 {
-    env->boot_info = root_bootinfo();
-    if (!env->boot_info) {
-        printf("[root] platsupport_get_bootinfo failed\n");
+    const struct sot_bootinfo *kbi = root_kbi();
+    uint64_t pool_copy;
+
+    if (!kbi || kbi->magic != SOT_BOOTINFO_MAGIC) {
+        printf("[root] no boot information from the kernel\n");
         return -1;
     }
+    memset(env, 0, sizeof *env);
+    env->tsc_mhz = (uint32_t)(kbi->tsc_hz / 1000000);
 
-    {   /* slots [empty.end + 1, CNode size - 1), the pool capability in slot empty.end */
-        uint64_t first = env->boot_info->empty.end;
-        uint64_t last = ((uint64_t)1 << env->boot_info->initThreadCNodeSizeBits) - 1;
+    /* mappings in this space may be writable and executable at once (the images root builds for its children go through it) */
+    (void)sot_obj(SOT_OBJ_VS_ALLOW_WX, SOT_ROOT_VSPACE_SLOT, 1, 0, 0);
 
-        sot_slots_init(&env->native.slots, first + 1, last, native_freelist, 256);
-        sot_vareserve_init(&env->native.va, native_va, 64);
-        env->native.ut = first;
-        printf("[root] libsot share: %lu slots, untyped in slot %lu · selftest %s\n",
-               (unsigned long)(last - first - 1), (unsigned long)first,
-               native_selftest(env) == 0 ? "OK" : "FAILED");
+    sot_slots_init(&env->native.slots, SOTOS_FIRST_FREE_SLOT, kbi->root_slots - 1, native_freelist, 256);
+    sot_vareserve_init(&env->native.va, native_va, 64);
+
+    /* libsot's share: a copy of the pool capability, taken BEFORE it is split (the copy shares the budget) */
+    if (sot_slots_alloc(&env->native.slots, &pool_copy) != 0)
+        return -1;
+    {
+        struct sot_cnode_op co = { SOT_CNODE_SELF, pool_copy, SOT_CNODE_SELF, SOT_ROOT_UNTYPED_SLOT, 15, SOT_KEEP_BADGE };
+
+        if (sot_obj(SOT_OBJ_CNODE_COPY, (uint64_t)&co, 0, 0, 0) < 0)
+            return -1;
+    }
+    env->native.ut = pool_copy;
+    printf("[root] libsot share: %lu slots, untyped in slot %lu · selftest %s\n",
+           (unsigned long)(kbi->root_slots - 1 - SOTOS_FIRST_FREE_SLOT - 1), (unsigned long)pool_copy,
+           native_selftest(env) == 0 ? "OK" : "FAILED");
+
+    /* what orch gets: the rest of the pool in NRAM untypeds, then the right to name device memory */
+    {
+        uint64_t total = kbi->pool_pages - NATIVE_PAGES, small = total / 16;
+        uint64_t large = (total - NSMALL * small) / (NRAM - NSMALL);
+
+        for (unsigned i = 0; i < NRAM; i++) {
+            uint64_t pages = i < NSMALL ? small : large, slot;
+
+            if (sot_slots_alloc(&env->native.slots, &slot) != 0 || sot_obj(SOT_OBJ_UT_SPLIT, SOT_ROOT_UNTYPED_SLOT, pages, slot, 0) < 0) {
+                printf("[root] pool split %u failed\n", i);
+                return -1;
+            }
+            env->uts[env->nuts++] = (root_ut_t){ .slot = slot, .paddr = kbi->pool_paddr, .bits = (uint8_t)(ilog2(pages) + 12), .device = false };
+        }
+        env->uts[env->nuts++] = (root_ut_t){ .slot = SOT_ROOT_DEVMEM_SLOT, .paddr = 0, .bits = 47, .device = true };
     }
 
     printf("[root] bootstrap OK · root task environment ready\n");
@@ -112,7 +159,6 @@ int sotos_proc_configure(sotos_env_t *env, sotos_proc_t *out, const char *elf_na
     cfg.stack_pages = 16;
     cfg.prio = 20;
     cfg.fault_src = fault_ep;
-    cfg.asid_src = sot_CapInitThreadASIDPool;
     cfg.elf_flags = SOT_ELF_ALLOW_WX;
     cfg.scratch_va = SOTOS_SPAWN_SCRATCH_VA;
     cfg.frames = g_spawn_frames;
@@ -200,30 +246,6 @@ sot_cap_t sotos_spawn_child(sotos_env_t *env, const char *elf_name, const char *
     return listen_ep;
 }
 
-/* The kernel's own TSC calibration, in MHz, or 0 if the chunk is absent.
- *
- * The kernel measures the TSC against a PIT wraparound at boot and publishes the answer in the extra bootinfo region, mapped
- * immediately after the bootinfo frame. The alternatives do not work here: CPUID leaves 0x15 and 0x16 return zeros under Hyper-V (what
- * QEMU runs inside on the development host) and QEMU does not extend the KVM leaf range as far as 0x40000010.
- *
- * Passed to orch as argv[2] because orch is a spawned process: it has no bootinfo of its own to read. */
-static uint32_t sotos_tsc_mhz_from_bootinfo(sot_BootInfo *bi)
-{
-    if (!bi || bi->extraLen == 0) return 0;
-    uintptr_t base = (uintptr_t)bi + (1u << sot_PageBits);
-    uintptr_t off  = 0;
-    while (off + sizeof(sot_BootInfoHeader) <= bi->extraLen) {
-        sot_BootInfoHeader *hdr = (sot_BootInfoHeader *)(base + off);
-        if (hdr->len < sizeof(sot_BootInfoHeader)) break;   /* malformed · stop */
-        if (hdr->id == SOT_BOOTINFO_HEADER_X86_TSC_FREQ &&
-            hdr->len >= sizeof(sot_BootInfoHeader) + 4 &&
-            off + hdr->len <= bi->extraLen)
-            return *(uint32_t *)(base + off + sizeof(sot_BootInfoHeader));
-        off += hdr->len;
-    }
-    return 0;
-}
-
 int sotos_spawn_orch(sotos_env_t *env, const char *elf_name, const char *child_name, sotos_proc_t *out_proc, sot_cap_t *out_ep, sot_word_t badge)
 {
     (void)child_name;
@@ -252,7 +274,7 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name, const char *child_n
     char slot_str[32];
     snprintf(slot_str, sizeof(slot_str), "%lu", (unsigned long)child_slot);
     char tsc_str[32];
-    uint32_t tsc_mhz = sotos_tsc_mhz_from_bootinfo(env->boot_info);
+    uint32_t tsc_mhz = env->tsc_mhz;
     snprintf(tsc_str, sizeof(tsc_str), "%u", (unsigned)tsc_mhz);
     char *argv[] = { (char *)elf_name, slot_str, tsc_str };
     printf("[root] kernel TSC calibration: %u MHz%s\n", (unsigned)tsc_mhz,

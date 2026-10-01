@@ -30,7 +30,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <sotapi/sotapi.h>
-#include <cpio/cpio.h>
+#include <sot/cpio.h>
 #include <sotfs/binstore.h>    /* SP2-migración · binstore_lookup/read for busybox re-exec */
 /* GENERADO desde src/test/personas/*.manifest en tiempo de compilacion ·
  * ver scripts/gen-persona-packages.sh y src/lucas/CMakeLists.txt. */

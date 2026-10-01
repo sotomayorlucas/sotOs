@@ -21,7 +21,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <sotapi/sotapi.h>
-#include <cpio/cpio.h>
+#include <sot/cpio.h>
 #include <sot/spawn.h>
 #include <orch/sotbox.h>
 #include <orch/proto.h>      /* BADGE_SOTSHELL_OPERATOR */

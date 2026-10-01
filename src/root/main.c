@@ -604,7 +604,7 @@ int main(void)
                 break;
             }
             sot_cap_t slot = (sot_cap_t)orch_proc.np->next_slot;
-            struct sot_issue is = { SOT_ISSUE_IOPORT, sot_CapIOPortControl, orch_proc.np->cnode, slot,
+            struct sot_issue is = { SOT_ISSUE_IOPORT, SOT_ROOT_IOPORT_SLOT, orch_proc.np->cnode, slot,
                                     io_caps[u].first, io_caps[u].last };
             if (sot_obj(SOT_OBJ_ISSUE, (uint64_t)&is, 0, 0, 0) < 0) {
                 printf("[root] IOPort %s · Issue(0x%04X-0x%04X) into orch failed\n",
@@ -620,8 +620,7 @@ int main(void)
     }
 
     if (orch_ep != 0) {
-        const sot_BootInfo *rbi = env.boot_info;
-        int ut_total = (int)(rbi->untyped.end - rbi->untyped.start);
+        int ut_total = (int)env.nuts;
         const size_t MIN_BITS = 18;   /* take untypeds >= 256 KiB so orch
                                           can carve several frames + TCBs */
         /* OBSD- · also delegate the device untyped covering TPM MMIO
@@ -660,10 +659,10 @@ int main(void)
          * still land in consecutive orch CSpace slots from cnode_slot_first. */
         for (int pass = 0; pass < 2 && taken < ORCH_MAX_DELEGATED_UNTYPEDS; ++pass) {
             for (int i = 0; i < ut_total && taken < ORCH_MAX_DELEGATED_UNTYPEDS; ++i) {
-                size_t   size_bits = (size_t)rbi->untypedList[i].sizeBits;
-                uintptr_t paddr    = (uintptr_t)rbi->untypedList[i].paddr;
-                bool     is_device = rbi->untypedList[i].isDevice != 0;
-                sot_cap_t ut = (sot_cap_t)(rbi->untyped.start + (unsigned)i);
+                size_t   size_bits = (size_t)env.uts[i].bits;
+                uintptr_t paddr    = (uintptr_t)env.uts[i].paddr;
+                bool     is_device = env.uts[i].device;
+                sot_cap_t ut = (sot_cap_t)env.uts[i].slot;
                 if (pass == 0) {
                     /* RAM untypeds (essential: orch's allocman + arena pool). */
                     if (is_device) continue;
@@ -1389,7 +1388,7 @@ int main(void)
          * after draining RX).  orch blocks on this in the RX wait instead of
          * busy-polling → the vCPU idles → QEMU's iothread gets the host CPU → the
          * inbound DMAs land promptly (the egress-throughput fix). */
-        sot_cap_t irq_ctrl = sot_CapIRQControl;
+        sot_cap_t irq_ctrl = SOT_ROOT_IRQCTL_SLOT;
         uint64_t vnet_ntf_obj;
         uint64_t irqh_slot;
         if (sotos_ntf_new(&env, &vnet_ntf_obj) == 0
@@ -1421,7 +1420,7 @@ int main(void)
      * busy-polls (the throughput bottleneck); with it orch blocks on the badged
      * Notification, the vCPU idles, QEMU's iothread runs, and inbound DMAs land. */
     if (orch_ep != 0) {
-        sot_cap_t irq_ctrl = sot_CapIRQControl;
+        sot_cap_t irq_ctrl = SOT_ROOT_IRQCTL_SLOT;
         uint64_t lnet_ntf_obj;
         uint64_t lirqh_slot;
         if (sotos_ntf_new(&env, &lnet_ntf_obj) == 0

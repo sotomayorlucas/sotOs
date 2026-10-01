@@ -24,7 +24,7 @@
 #include <orch/sotbox.h>
 #include <orch/entropy.h>   /* orch_entropy_fill · ORCH_OP_ENTROPY_REQUEST */
 #include <sottrace/trace.h>
-#include <cpio/cpio.h>
+#include <sot/cpio.h>
 #include <lucas/functor.h>
 #include <lucas/operator_fs.h>
 #include "operator_fs.h"
