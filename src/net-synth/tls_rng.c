@@ -9,7 +9,7 @@
 #include <orch/proto.h>
 #include <sotos/random.h>
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <stdio.h>
 #include <string.h>

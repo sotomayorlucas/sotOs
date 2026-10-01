@@ -1,6 +1,6 @@
 #ifndef SOTOS_ORCH_SHM_POOL_H
 #define SOTOS_ORCH_SHM_POOL_H
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 struct lucas_state;
 #include <stdint.h>
 #include <stddef.h>

@@ -3,7 +3,7 @@
 #define SOTOS_SOTSHELL_COMMANDS_FIXTURES_H
 
 #include <stdbool.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Exact-name lookup. Pointers are non-NULL, borrowed during the call.
  * A match writes the handler result. No match preserves status and does no I/O.

@@ -35,7 +35,7 @@
 #include <sto_local.h>
 #include <orch/proto.h>
 #include <sotguard/event.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <string.h>
 #include <stdio.h>

@@ -53,7 +53,7 @@ extern sot_cap_t orch_wayland_canary_ep(void);
 #include <sotfs/wal.h>
 #include <sotfs/wal_ipc.h>
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 

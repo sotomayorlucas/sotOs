@@ -16,7 +16,7 @@ target_include_directories(sotOs-sotnano-unit PRIVATE
 
 target_link_libraries(sotOs-sotnano-unit
     sotos-string
-    sotapi
+    
     muslc
     sotsys sotrt
 

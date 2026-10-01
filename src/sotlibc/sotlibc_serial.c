@@ -7,7 +7,7 @@
  */
 #include <sot/io.h>
 #include "sotlibc/sotlibc.h"
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 void sot_putchar(char c) { sot_putc(c); }
 

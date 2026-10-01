@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <procd/proc.h>
 #include <procd/shm.h>
 #include <procd/events.h>

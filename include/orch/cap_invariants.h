@@ -33,7 +33,7 @@
 #define SOTOS_ORCH_CAP_INVARIANTS_H
 
 #include <stdint.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 struct lucas_state;
 

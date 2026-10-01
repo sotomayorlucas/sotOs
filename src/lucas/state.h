@@ -19,7 +19,7 @@
 #include <lucas/unveil.h>
 #include <lucas/functor.h>
 #include <lucas/linux_abi.h>   /* struct lx_termios / lx_winsize (per-session tty state) */
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <lucas/vma_table.h>
 #include <lucas/gmtypes.h>
 #include <lucas/vfs.h>

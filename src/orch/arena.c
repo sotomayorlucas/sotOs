@@ -9,7 +9,7 @@
 #include <orch/sotbox.h>
 #include "oblob.h"
 #include <sot/mem.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <stdio.h>
 #include <string.h>
 

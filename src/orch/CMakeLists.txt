@@ -287,7 +287,7 @@ add_executable(sotOs-lucas-orch
     ${CMAKE_SOURCE_DIR}/src/sotnet/route.c)
 # virtio-blk Phase 2b · compile the PCI discovery source at -Os alongside
 # the other sotfs storage files.  It needs seL4 syscall headers which orch
-# already has via target_link_libraries(... sotapi ...).
+# already has via target_link_libraries(...  ...).
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/sotfs/storage_virtio_blk.c
     PROPERTIES COMPILE_FLAGS "-Os")
 # PR 6 · procd WAL replay-applies · same -Os discipline as the rest of
@@ -389,12 +389,10 @@ target_link_libraries(sotOs-lucas-orch
     sotos-sottrace
     sotos-procd-lib    # PR 4 · procd_event_drain for the procd→orch NTF channel
     sotOs-lucas
-    sotapi
+    
     muslc
     sotsys sotrt
 
-    cpio
-    # lwIP egress · mature TCP/IP for outbound (apk/apt/pip); the NIC driver is src/orch/lwip_egress.c
     sotlwip
     sotos-sotguard)      # SG-NET Phase 2 · sotGuard event-bus producers
 

@@ -26,7 +26,7 @@
 #include "state.h"
 #include "vdso/sotos_vvar.h"
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <string.h>
 #include <stdio.h>
 

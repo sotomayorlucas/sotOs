@@ -10,7 +10,7 @@
 #include <lucas/gt.h>
 #include <orch/arena.h>
 #include <sot/guest.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <string.h>
 #include <stdio.h>
 

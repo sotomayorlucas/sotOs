@@ -6,7 +6,7 @@
 #include "completion.h"
 #include <stdio.h>
 #include <string.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Redraw keeps the historical prompt, distinct from main's cwd prompt. */
 #define SOTSHELL_PROMPT "sotos> "

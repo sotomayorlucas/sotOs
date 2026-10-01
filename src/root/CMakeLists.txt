@@ -67,7 +67,7 @@ target_compile_definitions(sotOs-root PRIVATE SOTOS_ROOT_STACK=65536)
 
 target_link_libraries(sotOs-root
     sotos-string
-    sotapi
+    
     muslc
     sotsys sotrt
 

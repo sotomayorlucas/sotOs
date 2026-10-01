@@ -4,7 +4,7 @@
 #include <lucas/functor.h>       /* lucas_set_tier — declared HERE (functor.h:53), NOT anomaly.h */
 #include <orch/sotbox.h>         /* sotbox_get_slot, SOTBOX_MAX_SLOTS */
 #include <sottrace/trace.h>      /* trace_emit_forkbomb_quarantined */
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <stdio.h>
 
 extern void    lucas_threads_suspend_all(lucas_state_t *st);                 /* threading.c:447 */

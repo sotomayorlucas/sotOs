@@ -4,7 +4,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Call once before input. Checks UART authority and installs readline/stdio. */
 void sotshell_console_init(

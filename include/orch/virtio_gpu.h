@@ -1,7 +1,7 @@
 #ifndef ORCH_VIRTIO_GPU_H
 #define ORCH_VIRTIO_GPU_H
 #include <stdint.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 /* Probe + set up scanout 0 backed by an internal framebuffer.
  * Returns 0 on success (interactive display available), -1 if no device
  * (headless boot — caller skips the whole interactive path). */

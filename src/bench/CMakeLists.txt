@@ -1,6 +1,6 @@
 add_library(sotOs-bench-common STATIC bench_common.c)
 target_include_directories(sotOs-bench-common PUBLIC .)
-target_link_libraries(sotOs-bench-common sotapi muslc)
+target_link_libraries(sotOs-bench-common  muslc)
 
 add_subdirectory(micro_baseline)
 add_subdirectory(micro_sto_ops)

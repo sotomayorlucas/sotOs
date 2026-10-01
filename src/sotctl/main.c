@@ -12,7 +12,7 @@
  * The wire format lives in ONE shared place (sotabi/{proto,wire}.h) — no
  * hand-rolled IPC.
  */
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sotabi/proto.h>

@@ -27,7 +27,7 @@ char kbd_translate(uint16_t keycode, int shift){
 
 #ifndef VIRTIO_INPUT_HOST_TEST
 #include <sotfs/virtio_modern.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <stdio.h>
 
 #define VIRTIO_INPUT_DEVID 0x1052

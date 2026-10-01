@@ -4,6 +4,8 @@
 #ifndef SOT_HOST_IPC_H
 #define SOT_HOST_IPC_H
 
+#include <sotapi/sotapi.h>	/* the test's stub of the legacy message API it models the kernel with */
+
 /* a test links only the stubs it needs: the rest stay unresolved (weak) and are never called */
 #pragma weak sot_Call
 #pragma weak sot_Send

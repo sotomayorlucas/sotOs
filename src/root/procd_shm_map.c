@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sot/proc.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <procd/shm.h>            /* PROCD_SHM_BYTES */
 
 #define PROCD_SHM_PAGES   (PROCD_SHM_BYTES / 4096u)   /* 256 */

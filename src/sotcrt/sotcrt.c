@@ -11,7 +11,7 @@
  */
 #include <sot/io.h>
 #include "sotlibc/sotlibc.h"
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <stdarg.h>
 #include <stddef.h>
 

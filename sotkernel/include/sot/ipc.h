@@ -12,7 +12,7 @@
 #define SOT_IPC_H
 
 #include <stdint.h>
-#include <sotapi/sotapi.h>		/* sot_cap_t (until sot/types.h replaces the legacy headers) */
+#include <sot/types.h>
 #include <sotk/abi.h>
 #include "../../libsot/sot.h"
 

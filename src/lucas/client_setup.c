@@ -4,7 +4,7 @@
 #include "client_setup.h"
 #include "state.h"
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <orch/sotbox.h>   /* orch_get_fault_ep */
 #include <stdio.h>
 #include <string.h>

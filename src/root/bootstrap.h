@@ -11,7 +11,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/mem.h>
 #include <sot/spawn.h>
 #include <sot/cspace.h>

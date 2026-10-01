@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sot/proc.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sotnet/bytepipe.h>
 
 /* Lifetime = system: the rings are never torn down. */

@@ -16,7 +16,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <sotinit/proto.h>
 #include <sotinit/unit.h>

@@ -3,7 +3,7 @@
 #define SOTOS_SOTSHELL_COMMANDS_PROCESS_H
 
 #include <stdbool.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* name is the first token of line, truncated at 31 bytes by the dispatcher.
  * All pointers are non-NULL and borrowed for this synchronous call. A match

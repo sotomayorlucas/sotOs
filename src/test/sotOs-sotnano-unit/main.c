@@ -8,7 +8,7 @@
 #include <sot/ipc.h>
 #include <stdio.h>
 #include <string.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include "sotnano.h"
 
 static int fails = 0;

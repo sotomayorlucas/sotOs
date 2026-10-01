@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <lucas/persona_session.h>
 #include "../../dave/deception/console.h"  /* `deception` · armado de sesion (TUI) */
 #include "../../dave/deception/opcred.h"   /* la puerta · verificador endurecido   */

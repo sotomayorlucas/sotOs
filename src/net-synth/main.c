@@ -21,7 +21,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <orch/proto.h>
 #include <net-synth/response_profiles.h>

@@ -16,7 +16,7 @@
 #include <sot/ipc.h>
 #include <sot/io.h>
 #include <lucas/gm.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <lwip/init.h>
 #include <lwip/pbuf.h>
 #include <lwip/netif.h>

@@ -3,7 +3,7 @@
 #define SOTOS_SOTSHELL_COMMANDS_FILES_H
 
 #include <stdbool.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Borrowed, read-only view of the process-wide cwd, initially "/".
  * A later cd changes its contents; callers must not retain a stable value. */

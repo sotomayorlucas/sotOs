@@ -45,7 +45,7 @@ static inline uint64_t fork_rdtsc(void) {
 #include <string.h>
 #include <stdlib.h>   /* free() · reservation-node reclaim on teardown */
 #include <stdbool.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <lucas/syscalls.h>    /* WINE-M1 · LUCAS_WAIT4_DEFERRED sentinel */
 extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-fork region spam) */
@@ -127,7 +127,7 @@ static int copy_page(lucas_state_t *parent, lucas_state_t *child, uintptr_t page
         return r;
     sot_CapRights_t      want  = fork_rights_for(parent, page_vaddr);
     sot_X86_VMAttributes attrs = fork_vmattrs_for(parent, page_vaddr);
-    if (want.words[0] != sot_ReadWrite.words[0] || attrs != sot_X86_Default_VMAttributes) {
+    if (want != sot_ReadWrite || attrs != sot_X86_Default_VMAttributes) {
         int rerr = gm_remap(child, page_vaddr, want, attrs);
         if (rerr)
             printf("[fork] re-map 0x%lx con los derechos del padre falló (%d)\n", (unsigned long)page_vaddr, rerr);
@@ -135,7 +135,7 @@ static int copy_page(lucas_state_t *parent, lucas_state_t *child, uintptr_t page
     {
         extern sot_CapRights_t lucas_prot_lookup(const lucas_state_t *, uintptr_t);
         sot_CapRights_t pres = lucas_prot_lookup(parent, page_vaddr);
-        if (pres.words[0] != sot_ReadWrite.words[0]) {
+        if (pres != sot_ReadWrite) {
             int perr = gm_remap(child, page_vaddr, pres, sot_X86_Default_VMAttributes);
             if (perr)    /* loud: a child silently running with MORE access than its parent is the defect this exists to close */
                 printf("[fork] PROTPRES remap(0x%lx) failed err=%d · child keeps RW\n", (unsigned long)page_vaddr, perr);

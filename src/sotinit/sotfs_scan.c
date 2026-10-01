@@ -48,7 +48,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 
 #include <sotinit/unit.h>

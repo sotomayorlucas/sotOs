@@ -22,7 +22,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* ---- Pool ---------------------------------------------------------------- */
 

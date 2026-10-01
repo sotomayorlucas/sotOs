@@ -10,7 +10,7 @@
 #ifndef SOTOS_LUCAS_L1_H
 #define SOTOS_LUCAS_L1_H
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Run one Linux ELF to completion under LUCAS.
  *

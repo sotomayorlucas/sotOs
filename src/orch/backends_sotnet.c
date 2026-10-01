@@ -10,7 +10,7 @@
  * set so they can be reused outside the orch binary).
  */
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <sotnet/dns.h>
 #include <orch/proto.h>

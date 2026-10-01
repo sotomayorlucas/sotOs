@@ -15,7 +15,7 @@
 #define SOTOS_SOTSHELL_READLINE_H
 
 #include <stddef.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Type of the serial-poll callback.  Returns 0 if no byte is available,
  * otherwise the byte (0x01-0xFF).  Matches sotshell_console_getchar(). */

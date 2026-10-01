@@ -9,7 +9,7 @@
 #define PROCD_PROC_H
 
 #include <stdint.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 #define PROCD_MAX_PROCS    256
 #define PROCD_MAX_THREADS  1024

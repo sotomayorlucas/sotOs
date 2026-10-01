@@ -16,7 +16,7 @@
 #define SOTOS_SOTSHELL_COMPLETION_H
 
 #include <stddef.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Result codes for diagnostics · readline uses the return value only to
  * decide whether the line needs a redraw. */

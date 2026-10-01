@@ -21,7 +21,7 @@ target_include_directories(sotlibc PUBLIC
     ${CMAKE_SOURCE_DIR}/include)
 
 target_link_libraries(sotlibc
-    sotapi
+    
     sot_autoconf
     muslc)
 

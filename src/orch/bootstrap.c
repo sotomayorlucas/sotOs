@@ -58,7 +58,7 @@
 #include <stdio.h>
 #include <orch/oframe.h>
 #include <string.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <sot/mem.h>
 

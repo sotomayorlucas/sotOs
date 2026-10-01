@@ -2,7 +2,7 @@
 #define ORCH_DEMO_H
 
 #include <stdbool.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Dispatch an already authorized request from either command endpoint.
  * Unknown operations return false without effects. A recognized operation

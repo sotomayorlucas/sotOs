@@ -1,7 +1,7 @@
 #ifndef SOTOS_ORCH_ARENA_H
 #define SOTOS_ORCH_ARENA_H
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/guest.h>
 #include <stdbool.h>
 #include <stddef.h>

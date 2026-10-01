@@ -12,7 +12,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include "../../src/lucas/state.h"   /* gets lucas_state_t */
 #include <orch/proto.h>              /* gets orch_status_entry_t for L4 */
 

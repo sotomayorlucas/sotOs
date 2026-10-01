@@ -12,7 +12,7 @@
 #endif
 
 #ifdef SOT_HOST_IPC
-#include <sotapi/sotapi.h>	/* the test's stubs */
+#include <sot/types.h>
 /* the host tests model ports at the legacy level (the stubs under tests/host) */
 typedef struct { int error; uint32_t result; } sot_io_in_t;
 #ifdef SOT_HOST_HAS_IOPORT

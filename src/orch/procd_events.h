@@ -2,7 +2,7 @@
 #define ORCH_PROCD_EVENTS_H
 
 #include <stdbool.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Bind root-delegated notification and read-only SHM at bootstrap. Zero/NULL
  * retains notification-only fallback. Borrows the mapping for orch's lifetime;

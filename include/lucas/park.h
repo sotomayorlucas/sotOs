@@ -21,7 +21,7 @@
  * to clear afterwards.
  */
 #include <stdint.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Inject `retval` into `tcb`, step it past the syscall instruction, and reply
  * on `reply_cap` so the thread runs again.

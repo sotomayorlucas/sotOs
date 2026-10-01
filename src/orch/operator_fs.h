@@ -3,7 +3,7 @@
 #define ORCH_OPERATOR_FS_H
 
 #include <sot/ipc.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* The caller has received a request on the operator endpoint and owns its
  * reply capability. Recognized operations consume bounded request words and

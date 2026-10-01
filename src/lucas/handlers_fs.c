@@ -63,7 +63,7 @@
 #define LUCAS_O_ACCMODE  0x3
 #define LUCAS_EACCES_VAL 13
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 #include <stdio.h>

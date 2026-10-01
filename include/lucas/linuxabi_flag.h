@@ -25,7 +25,7 @@
  * is contained, and never lies about it.
  */
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <lucas/gt.h>
 #include <stdio.h>
 

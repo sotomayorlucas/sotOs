@@ -184,7 +184,7 @@ static int lucas_pick_32bit(lucas_state_t *st, size_t length, uintptr_t *out)
  *     pages are.
  */
 static inline int prot_is_rw(sot_CapRights_t r) {
-    return r.words[0] == sot_ReadWrite.words[0];
+    return r == sot_ReadWrite;
 }
 
 /* Remove [vs,ve) from every recorded span · trimming, splitting or freeing as
@@ -423,10 +423,10 @@ int lucas_lazy_back_page_ex(lucas_state_t *st, uintptr_t fault_vaddr, int is_wri
          * (e.g. a relocation into a GOT/.data.rel.ro slot on an R|X-mapped page)
          * would silently fail to land → NULL function pointer.  Surface it (this
          * fires only on the bug; verified silent on the GTK/dynamic path). */
-        if (is_write && r->rights.words[0] != sot_ReadWrite.words[0])
+        if (is_write && r->rights != sot_ReadWrite)
             printf("[lazy] WARN WRITE-fault to RO lazy region · vaddr=0x%lx page=0x%lx rights=0x%lx\n",
                    (unsigned long)fault_vaddr, (unsigned long)page,
-                   (unsigned long)r->rights.words[0]);
+                   (unsigned long)r->rights);
 
         /* Already backed? (second fault on the same page) → just succeed. */
         if (gm_frame(st, (uintptr_t)((void *)page)) != sot_CapNull)

@@ -22,7 +22,7 @@ int mouse_abs_to_screen(uint32_t absval, int screen_dim)
 /* ======================================================================== */
 
 #include <sotfs/virtio_modern.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <orch/virtio_gpu.h>
 #include <stdio.h>
 #include <string.h>

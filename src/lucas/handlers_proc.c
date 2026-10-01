@@ -28,7 +28,7 @@
 #include <sotos/pidrand.h>   /* C2 #10 · deterministic display_pid (ASLR-independent) */
 #include <stdbool.h>
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <stdio.h>
 #include <string.h>

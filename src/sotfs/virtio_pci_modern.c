@@ -1,7 +1,7 @@
 #include <sotfs/virtio_modern.h>
 #include <string.h>
 #ifndef VIRTIO_MODERN_HOST_TEST
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/mem.h>
 #include <stdio.h>
 extern uint32_t sotos_pci_config_read32(uint8_t bus, uint8_t dev, uint8_t func, uint8_t off);

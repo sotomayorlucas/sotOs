@@ -2,7 +2,7 @@ add_library(sotos-sotfs STATIC graph.c rewrite.c io.c graph_curvature.c wal.c wa
     replay_anomaly.c replay_sotnet.c
     crc64.c storage_ram.c blkdev.c)
 target_include_directories(sotos-sotfs PUBLIC ${CMAKE_SOURCE_DIR}/include)
-target_link_libraries(sotos-sotfs sotapi muslc sotos-string)
+target_link_libraries(sotos-sotfs  muslc sotos-string)
 # Use -Os ONLY on sotfs files · keeps the .a small.  Does NOT affect any
 # existing orch/lucas code (hard constraint from Phase 2 spec §12.6).
 # PR 6 · replay_anomaly.c + replay_sotnet.c are light (no autoconf
@@ -27,5 +27,5 @@ set_source_files_properties(graph.c rewrite.c io.c graph_curvature.c wal.c wal_r
 # LUCAS links sotos-sotfs.
 add_library(sotos-sotfs-test STATIC selftest.c)
 target_include_directories(sotos-sotfs-test PUBLIC ${CMAKE_SOURCE_DIR}/include)
-target_link_libraries(sotos-sotfs-test sotos-sotfs sotapi muslc sotos-string)
+target_link_libraries(sotos-sotfs-test sotos-sotfs  muslc sotos-string)
 set_source_files_properties(selftest.c PROPERTIES COMPILE_FLAGS "-Os")

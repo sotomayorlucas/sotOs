@@ -1,7 +1,7 @@
 /* sotOs · sotinit audit_ipc · .  IPC to orch's audit-receive EP. */
 #include <stdint.h>
 #include <stdio.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 
 #include <sotos/audit_ipc.h>

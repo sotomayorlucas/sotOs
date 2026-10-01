@@ -17,7 +17,7 @@ target_include_directories(sotos-procd-lib PUBLIC
     ${CMAKE_SOURCE_DIR}/include)
 
 target_link_libraries(sotos-procd-lib
-    sotapi
+    
     muslc
     sot_autoconf)
 
@@ -32,7 +32,7 @@ target_include_directories(sotOs-procd PRIVATE
 target_link_libraries(sotOs-procd
     sotos-procd-lib
     sotos-string
-    sotapi
+    
     muslc
     sotsys sotrt
 

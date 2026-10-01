@@ -3,7 +3,7 @@
 #define SOTOS_SOTSHELL_COMMANDS_SERVICES_H
 
 #include <stdbool.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Borrow startup slots; zero means unavailable. The cron cap stays badged. */
 void sotshell_services_init(sot_cap_t init_ep, sot_cap_t cron_ep);

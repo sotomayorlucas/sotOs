@@ -19,7 +19,7 @@ target_include_directories(sotctl PRIVATE
 )
 
 target_link_libraries(sotctl
-    sotapi
+    
     sotcrt          # world-#3 crt0/bridge — provides printf/strtoul/snprintf (seL4 serial)
     sotlibc         # world-#3 freestanding C runtime core
     sotrt     # _start → main (SysV stack/auxv from sotutils_spawn_process_v)

@@ -23,7 +23,7 @@ target_include_directories(sotOs-net-synth PRIVATE
 
 target_link_libraries(sotOs-net-synth
     sotos-string
-    sotapi
+    
     muslc
     sotsys sotrt
 

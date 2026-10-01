@@ -13,7 +13,7 @@
  * Each putc is port I/O (a VM-exit), so the KVM host-CPU yield that COM1 writes
  * gave the inbound-DMA path is preserved on these channels too. */
 #include <sot/io.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <stddef.h>
 #include <stdint.h>
 

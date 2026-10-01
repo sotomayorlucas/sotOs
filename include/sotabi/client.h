@@ -8,7 +8,7 @@
  * native runtime (sotcrt/sotlibc) reaches truth-core over IPC.  All calls take
  * the libsot endpoint cap handed to the binary at spawn (argv[1]).
  */
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <stdint.h>
 
 /* Handshake: read orch's SOTABI_VERSION into *out_version.

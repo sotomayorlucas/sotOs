@@ -18,7 +18,7 @@
  */
 
 #include <orch/tpm.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>

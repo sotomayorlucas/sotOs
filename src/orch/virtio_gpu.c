@@ -2,7 +2,7 @@
 #include <orch/oframe.h>
 #include <orch/virtio_gpu.h>
 #include <sotfs/virtio_modern.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <string.h>
 #include <stdio.h>

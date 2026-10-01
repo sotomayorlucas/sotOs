@@ -12,7 +12,7 @@ target_include_directories(sotOs-procd-unit PRIVATE
 target_link_libraries(sotOs-procd-unit
     sotos-procd-lib
     sotos-string
-    sotapi
+    
     muslc
     sotsys sotrt
 

@@ -9,7 +9,7 @@
 #define SOTSHELL_GLOB_H
 
 #include <stddef.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 #define MAX_GLOB_EXPANSIONS 32
 #define MAX_GLOB_PATH_LEN 128

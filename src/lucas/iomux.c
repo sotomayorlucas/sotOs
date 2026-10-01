@@ -25,7 +25,7 @@
 #include <orch/sotbox.h>
 #include <sotnet/bytepipe.h>
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 #include <stdint.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */

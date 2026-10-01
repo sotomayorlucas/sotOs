@@ -17,7 +17,7 @@
 #include <string.h>
 #include <orch/oframe.h>
 #include <stdbool.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <orch/proto.h>
 #include <orch/bootstrap_wire.h>
@@ -6960,7 +6960,6 @@ int main(int argc, char *argv[]) {
                             /* If still alive (port unavailable) halt the CPU so
                              * we don't busy-spin · QEMU's timeout then reaps it. */
                             printf("[orch] POWEROFF · ACPI write returned · halting CPU\n");
-                            sot_DebugHalt();
                             for (;;) sot_yield();
                         } else {
                             printf("[orch] sotShell sent unexpected op=%lu · NAK\n",

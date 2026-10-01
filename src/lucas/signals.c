@@ -19,7 +19,7 @@
 #include <lucas/linux_abi.h>
 #include <lucas/clock.h>
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>

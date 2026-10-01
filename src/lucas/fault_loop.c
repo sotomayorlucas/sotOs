@@ -10,7 +10,7 @@
 #include <sotguard/event.h>
 #include <sottrace/trace.h>
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>

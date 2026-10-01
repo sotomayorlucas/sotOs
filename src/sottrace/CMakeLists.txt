@@ -12,7 +12,7 @@ target_include_directories(sotos-sottrace PUBLIC
     ${CMAKE_SOURCE_DIR}/include)
 
 target_link_libraries(sotos-sottrace
-    sotapi
+    
     muslc)
 
 set_source_files_properties(${SOTTRACE_SOURCES}

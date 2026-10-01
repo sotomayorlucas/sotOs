@@ -8,7 +8,7 @@
 
 #include <sot/ipc.h>
 #include "ipc.h"
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <stdio.h>
 #include <stdlib.h>
 

@@ -572,7 +572,7 @@ set(SOTFS_SYSROOT_BIN     "${CMAKE_BINARY_DIR}/sysroot-bin")
 set(SOTFS_SYSROOT_SHARE "${CMAKE_BINARY_DIR}/sysroot-share")
 # tcc-libc · musl sysroot packer.  Sources a SEPARATE STANDARD x86_64 musl
 # (raw `syscall` · vendored under src/test/musl-x86_64/lib) — NOT the OS's
-# x86_64_sot musl, whose syscalls route through a sotapi `__sysinfo` shim that a
+# x86_64_sot musl, whose syscalls route through a  `__sysinfo` shim that a
 # LUCAS Linux guest has no AT_SYSINFO for (→ SIGSEGV in __init_tp).  The OS
 # musllibc build is left untouched (no OS relink).  libc.a + crt1/crti/crtn.o +
 # the vendored libtcc1.a are assembled into a build-staging lib dir, packed

@@ -22,7 +22,7 @@ target_include_directories(sotos-sotcron-lib PUBLIC
     ${CMAKE_SOURCE_DIR}/include)
 
 target_link_libraries(sotos-sotcron-lib
-    sotapi
+    
     muslc
     sot_autoconf)
 
@@ -34,7 +34,7 @@ target_include_directories(sotOs-sotcron PRIVATE
 target_link_libraries(sotOs-sotcron
     sotos-sotcron-lib
     sotos-string
-    sotapi
+    
     muslc
     sotsys sotrt
 

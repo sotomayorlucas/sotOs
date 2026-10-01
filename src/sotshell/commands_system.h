@@ -3,7 +3,7 @@
 #define SOTOS_SOTSHELL_COMMANDS_SYSTEM_H
 
 #include <stdbool.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Ordinary negative command errors must not terminate the console/demo. */
 #define SOTSHELL_QUIT_SIGNAL (-255)

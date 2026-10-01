@@ -12,7 +12,7 @@
 #ifndef SOTOS_ORCH_BOOTSTRAP_WIRE_H
 #define SOTOS_ORCH_BOOTSTRAP_WIRE_H
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <orch/proto.h>
 
 #define ORCH_BS_WORDS      (sizeof(orch_bootstrap_info_t) / sizeof(sot_word_t))

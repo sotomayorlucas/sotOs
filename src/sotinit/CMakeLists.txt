@@ -25,7 +25,7 @@ target_include_directories(sotos-sotinit-lib PUBLIC
     ${CMAKE_SOURCE_DIR}/include)
 
 target_link_libraries(sotos-sotinit-lib
-    sotapi
+    
     muslc
     sot_autoconf)
 
@@ -37,7 +37,7 @@ target_include_directories(sotOs-sotinit PRIVATE
 target_link_libraries(sotOs-sotinit
     sotos-sotinit-lib
     sotos-string
-    sotapi
+    
     muslc
     sotsys sotrt
 

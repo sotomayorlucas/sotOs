@@ -22,7 +22,7 @@
 #include <lucas/procd_view.h>
 #include <procd/proc.h>
 #include <orch/arena.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <sotnet/synth.h>
 #include <orch/pipe.h>

@@ -21,7 +21,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include <sotos/string.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <orch/proto.h>
 #include <orch/bootstrap_wire.h>

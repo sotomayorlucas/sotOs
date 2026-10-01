@@ -3,7 +3,7 @@
 #define SOTOS_SOTSHELL_SPAWN_H
 
 #include <orch/proto.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Send every word of the initialized request, including padding. The request
  * and endpoint are borrowed for the synchronous call. Return the reply label;

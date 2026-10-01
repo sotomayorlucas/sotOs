@@ -60,7 +60,7 @@
  * -------------------------------------------------------------------------
  */
 #include <sot/io.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>

@@ -12,7 +12,7 @@ target_include_directories(sotOs-wal-unit PRIVATE
 target_link_libraries(sotOs-wal-unit
     sotos-sotfs
     sotos-string
-    sotapi
+    
     muslc
     sotsys sotrt
 

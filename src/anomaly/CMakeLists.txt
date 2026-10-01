@@ -5,7 +5,7 @@ target_include_directories(sotOs-anomaly PRIVATE
 
 target_link_libraries(sotOs-anomaly
     sotos-string
-    sotapi
+    
     muslc
     sotsys sotrt
 

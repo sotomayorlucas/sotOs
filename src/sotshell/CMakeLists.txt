@@ -57,7 +57,7 @@ include(demo-config.cmake)
 
 target_link_libraries(sotOs-shell
     sotos-string
-    sotapi
+    
     muslc
     sotsys sotrt
 

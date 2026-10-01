@@ -20,7 +20,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include <stdlib.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/cpio.h>
 #include <sot/spawn.h>
 #include <orch/sotbox.h>

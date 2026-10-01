@@ -24,7 +24,7 @@ add_library(sotrt STATIC src/start.c)
 add_dependencies(sotrt sotrt_crt)
 target_include_directories(sotrt PUBLIC include ${CMAKE_SOURCE_DIR}/sotkernel/include)
 target_compile_definitions(sotrt PRIVATE SOTRT_STATIC_TLS=${SotRtStaticTLS} _XOPEN_SOURCE=700)
-target_link_libraries(sotrt PUBLIC muslc sotapi sot_autoconf)
+target_link_libraries(sotrt PUBLIC muslc)
 
 # the C library's system-call layer (a program that does not use the C library does not link it)
 add_library(sotsys STATIC src/sys.c)

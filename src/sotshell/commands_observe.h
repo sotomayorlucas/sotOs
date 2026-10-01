@@ -3,7 +3,7 @@
 #define SOTOS_SOTSHELL_COMMANDS_OBSERVE_H
 
 #include <stdbool.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Exact-name dispatch; args is the raw tail or "". Non-NULL pointers and the
  * endpoint are borrowed during the call. No match preserves status and does

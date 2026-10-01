@@ -2,7 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include <arch_stdio.h>
+#include <sot/rt.h>
 #include <orch/proto.h>
 #include "console.h"
 #include "readline.h"
@@ -95,7 +95,7 @@ serial_write(void *data, size_t count)
 }
 
 write_buf_fn
-sotmuslcsys_register_stdio_write_fn(write_buf_fn writer)
+sotrt_stdio_hook(write_buf_fn writer)
 {
 	assert(tee == NULL); /* Initialization is once per process. */
 	tee = writer;

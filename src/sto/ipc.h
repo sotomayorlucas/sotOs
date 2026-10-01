@@ -5,7 +5,7 @@
 #ifndef SOTOS_STO_IPC_H
 #define SOTOS_STO_IPC_H
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Main server loop: blocks on the listening endpoint, dispatches ops by
  * MessageInfo.label, sends replies. Returns only on fatal error. */

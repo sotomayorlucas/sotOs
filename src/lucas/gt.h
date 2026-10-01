@@ -10,7 +10,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <stdbool.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sotk/abi.h>
 #include <sot/mem.h>
 

@@ -7,7 +7,7 @@ target_include_directories(sotOs-sto_hello PRIVATE
 )
 
 target_link_libraries(sotOs-sto_hello
-    sotapi
+    
     muslc
     sotsys sotrt
 

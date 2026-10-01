@@ -2,7 +2,7 @@
 #define SOTOS_LUCAS_FAULT_LOOP_H
 
 #include <sot/ipc.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 struct lucas_state;
 

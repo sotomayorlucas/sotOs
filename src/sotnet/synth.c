@@ -11,7 +11,7 @@
 #include <sotnet/synth.h>
 #include <sotnet/bytepipe.h>
 #include <orch/proto.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <stdio.h>
 

@@ -3,7 +3,7 @@
 #ifndef SOTOS_SOTSHELL_COMMANDS_DECEPTION_H
 #define SOTOS_SOTSHELL_COMMANDS_DECEPTION_H
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Login gate, then the wizard, then apply.  Blocks on console input.
  * Returns 1 = the operator authenticated and may enter the console,

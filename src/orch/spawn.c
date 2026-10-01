@@ -43,7 +43,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sot/cspace.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include "oblob.h"
 #include <lucas_l1.h>   /* from sotOs-lucas PUBLIC include dir (src/lucas/) */
 

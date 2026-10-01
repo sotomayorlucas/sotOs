@@ -5,7 +5,7 @@
 #define SOTSHELL_PARSER_H
 
 #include <stddef.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 #define MAX_PIPELINE_COMMANDS 4
 #define MAX_ARGV 16

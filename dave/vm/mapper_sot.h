@@ -9,7 +9,7 @@
 #define DAVE_MAPPER_SOT_H
 
 #include "mapper.h"
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <lucas/gmtypes.h>
 
 struct lucas_state;

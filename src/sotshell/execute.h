@@ -2,7 +2,7 @@
 #ifndef SOTOS_SOTSHELL_EXECUTE_H
 #define SOTOS_SOTSHELL_EXECUTE_H
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* The line is borrowed for this call only. Return the command's status intact. */
 typedef int (*sotshell_dispatch_fn)(sot_cap_t orch_ep, const char *line);

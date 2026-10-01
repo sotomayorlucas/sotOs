@@ -15,7 +15,7 @@
 #include <sot/ipc.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 uint64_t g_tsc_per_second = 0;
 uint64_t g_boot_tsc       = 0;

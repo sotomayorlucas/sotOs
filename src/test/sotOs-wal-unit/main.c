@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sotfs/wal.h>
 #include <sotfs/crc64.h>
 

@@ -1,6 +1,6 @@
 #ifndef SOTOS_ORCH_CANARY_SCREENSHOT_H
 #define SOTOS_ORCH_CANARY_SCREENSHOT_H
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 struct lucas_state;
 #include <stdint.h>
 int orch_canary_screenshot_init(const uint8_t *bgra, uint32_t len, uint32_t w, uint32_t h);

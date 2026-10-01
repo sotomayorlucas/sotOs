@@ -25,7 +25,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdbool.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <orch/proto.h>
 #include <procd/proto.h>

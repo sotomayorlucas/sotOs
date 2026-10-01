@@ -32,7 +32,7 @@
 #include <lucas/linux_abi.h>
 #include <lucas/clock.h>
 #include <orch/sotbox.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 #include <stdio.h>

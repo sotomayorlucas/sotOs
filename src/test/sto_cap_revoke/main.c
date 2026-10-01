@@ -16,7 +16,7 @@
 #include <sto/protocol.h>
 #include <sto/status.h>
 #include <sto/cap_ext.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <stdio.h>
 #include <stdlib.h>

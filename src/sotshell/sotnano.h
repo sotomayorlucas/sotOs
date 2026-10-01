@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 #define SOTNANO_BUF_MAX 8192
 #define SOTNANO_UNDO_DEPTH 8

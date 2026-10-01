@@ -22,7 +22,7 @@
 #include "sto_local.h"
 #include <sotfs/op_log.h>
 #include <sto/protocol.h>
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <stdio.h>
 

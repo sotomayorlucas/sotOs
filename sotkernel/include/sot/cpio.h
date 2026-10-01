@@ -4,6 +4,10 @@
 
 #include <stddef.h>
 
+#ifdef SOT_HOST_IPC
+/* the host tests replace the archive with a fixture */
+const void *cpio_get_file(const void *archive, unsigned long len, const char *name, unsigned long *size);
+#else
 /* The file called `name` in the archive of `len` bytes at `archive`: its data, and its size in *size (may be NULL). NULL if there is
  * no such file or the archive is malformed. */
 static inline const void *
@@ -60,5 +64,7 @@ cpio_get_file(const void *archive, unsigned long len, const char *name, unsigned
 	}
 	return NULL;
 }
+
+#endif /* SOT_HOST_IPC */
 
 #endif

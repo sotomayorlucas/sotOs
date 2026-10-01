@@ -9,7 +9,7 @@
  */
 
 #include "../bench_common.h"
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 #include <sot/ipc.h>
 #include <sto/protocol.h>
 #include <sto/cap_ext.h>

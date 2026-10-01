@@ -2,7 +2,7 @@
 #ifndef SOTOS_SOTSHELL_DISPATCH_H
 #define SOTOS_SOTSHELL_DISPATCH_H
 
-#include <sotapi/sotapi.h>
+#include <sot/types.h>
 
 /* Non-NULL line is borrowed until the synchronous handler returns. The caller
  * serializes command execution. The return value belongs to the handler;
