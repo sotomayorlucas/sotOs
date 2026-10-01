@@ -1,9 +1,9 @@
 /*
- * sotk_invoke.c -- seL4 kernel-object invocations, decoded in user space.
+ * sotk_invoke.c -- legacy kernel-object invocations, decoded in user space.
  *
  * libsotapi's generated stubs (sot_CNode_Copy, sot_TCB_Configure, sot_X86_Page_Map, ...) marshal their arguments into MRs and
  * capabilities in the IPC buffer and `Call` the object's capability.  sotKernel answers such a Call on anything but an endpoint
- * with -ENOTEP (see syscalls_syscall.h); the runtime then lands here, reads the message exactly as seL4's kernel would, does
+ * with -ENOTEP (see syscalls_syscall.h); the runtime then lands here, reads the message exactly as the legacy kernel would, does
  * the equivalent with sotKernel's native SOT_SYS_OBJ operations, and writes the reply (label = error, MRs = results).
  *
  * Nothing here is authority: every native operation checks the capabilities the caller really holds.
@@ -62,8 +62,8 @@ err_of(long rc)
     }
 }
 
-/* seL4 CapRights (bit 0 write, 1 read, 2 grant, 3 grant-reply) to sotKernel rights (R=1, W=2, X=4, GRANT=8).  Frames may
- * always be executable: seL4 controls that with a mapping attribute, not a right. */
+/* Legacy CapRights (bit 0 write, 1 read, 2 grant, 3 grant-reply) to sotKernel rights (R=1, W=2, X=4, GRANT=8).  Frames may
+ * always be executable: the legacy API controls that with a mapping attribute, not a right. */
 static sot_word_t
 rights_of(sot_word_t w)
 {
@@ -81,7 +81,7 @@ rights_of(sot_word_t w)
     return r;
 }
 
-/* seL4 priorities are 0..255 (sotOs uses up to 254); sotKernel has 1..20, order preserved. */
+/* Legacy priorities are 0..255 (sotOs uses up to 254); sotKernel has 1..20, order preserved. */
 static sot_word_t
 prio_of(sot_word_t p)
 {
@@ -136,7 +136,7 @@ sotk_invoke(sot_word_t dest, sot_word_t info, sot_word_t *pm0, sot_word_t *pm1, 
     case UntypedRetype: {
         /* type m0, size_bits m1, node_index m2, node_depth m3, node_offset MR4, num_objects MR5; the root CNode is cap0.  The
          * destination CNode is the root itself when node_depth is 0, else the CNode capability at node_index.  sotKernel's
-         * objects are whole pages, so a small seL4 object costs a page. */
+         * objects are whole pages, so a small legacy object costs a page. */
         sot_word_t type = m0, bits = m1, num = sot_GetMR(5), first = sot_GetMR(4);
         sot_word_t sot_type = 0, pages = 1, dcn = (m3 == 0) ? cap0 : m2;
 
@@ -168,7 +168,7 @@ sotk_invoke(sot_word_t dest, sot_word_t info, sot_word_t *pm0, sot_word_t *pm1, 
             }
             if (err == sot_NoError && sot_type == SOT_T_VSPACE) {
                 for (sot_word_t i = 0; i < num; i++) {
-                    (void)K(SOT_OBJ_VS_ALLOW_WX, first + i, 1, 0, 0);	/* seL4 lets a space map writable+executable pages */
+                    (void)K(SOT_OBJ_VS_ALLOW_WX, first + i, 1, 0, 0);	/* legacy code maps writable+executable pages */
                 }
             }
         }
@@ -247,7 +247,7 @@ sotk_invoke(sot_word_t dest, sot_word_t info, sot_word_t *pm0, sot_word_t *pm1, 
         break;
     }
     case TCBSetFlags: {
-        long rc = K(SOT_OBJ_TCB_FLAGS, dest, m0 & ~8UL, m1 & ~8UL, 0);	/* bit 8 (seL4 fault layout) is ours, not the client's */
+        long rc = K(SOT_OBJ_TCB_FLAGS, dest, m0 & ~8UL, m1 & ~8UL, 0);	/* bit 8 (the fault-layout flag) is ours, not the client's */
 
         err = err_of(rc);
         if (rc >= 0) {

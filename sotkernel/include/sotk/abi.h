@@ -50,7 +50,7 @@
 #define SOT_OBJ_DEVFRAME 25	/* rsi = DevMem slot, rdx = physical address (page aligned, not RAM), r8 = pages, r9 = dest slot */
 #define SOT_OBJ_IRQ_BIND 26	/* rsi = IRQCtl slot, rdx = ISA irq 0..15, r8 = notification slot (W), r9 = dest slot for the handler */
 #define SOT_OBJ_IRQ_ACK	27	/* rsi = IRQ handler slot: unmask the line again (it is masked while a signal is pending) */
-#define SOT_OBJ_UNMAP_FRAME 28	/* rsi = frame slot: unmap everything that capability mapped (seL4 Page_Unmap) */
+#define SOT_OBJ_UNMAP_FRAME 28	/* rsi = frame slot: unmap everything that capability mapped (page unmap) */
 #define SOT_OBJ_UT_SPLIT 29	/* rsi = untyped slot, rdx = pages, r8 = dest slot: a new untyped with that many pages of the source's budget */
 #define SOT_OBJ_UT_INFO	30	/* rsi = untyped slot: rax = pages of budget left */
 #define SOT_OBJ_SAVE_CALLER 31	/* rsi = dest slot: the reply to the last Call received, as a capability (Send on it answers once) */
@@ -59,16 +59,16 @@
 #define SOT_OBJ_VS_ALLOW_WX 34	/* rsi = VSpace slot, rdx = 0/1: may its mappings be writable and executable at once (a guest's space) */
 #define SOT_OBJ_IRQ_GET	35	/* rsi = IRQCtl slot, rdx = gsi | level << 8 | active_low << 9, r8 = dest slot: an unbound handler */
 #define SOT_OBJ_IRQ_SET	36	/* rsi = handler slot, rdx = notification slot (W): bind and unmask */
-#define SOT_OBJ_TCB_FLAGS 37	/* rsi = tcb slot, rdx = flags to clear, r8 = flags to set: rax = the flags now (seL4's values: 2 = Linux ABI, syscalls become faults) */
+#define SOT_OBJ_TCB_FLAGS 37	/* rsi = tcb slot, rdx = flags to clear, r8 = flags to set: rax = the flags now (2 = Linux ABI, syscalls become faults) */
 #define SOT_OBJ_IRQ_CLEAR 38	/* rsi = handler slot: unbind it from its notification */
 #define SOT_OBJ_DUMMY	39	/* rsi = dest slot: a placeholder capability (invoking it is answered by the runtime) */
 #define SOT_OBJ_TCB_BIND_SELF 40 /* rsi = tcb slot (unstarted): it now names the calling thread */
 #define SOT_OBJ_SLOT_TYPE 41	/* rsi = slot: rax = 0 if empty, else a non-zero code for what it holds */
 #define SOT_OBJ_ISSUE	42	/* rsi = struct sot_issue *: an IOPort or IRQ-handler capability into a slot of any CNode the caller may write */
-#define SOT_OBJ_RETYPE2	43	/* rsi = struct sot_retype *: seL4's Untyped_Retype, from an arena or a budget into any CNode we may write */
-#define SOT_OBJ_UT_RESET 44	/* rsi = untyped slot: destroy every object made from it (seL4's revoke on an untyped) */
-#define SOT_OBJ_ARENA_RESET 45	/* rsi = arena slot: destroy everything in the arena and give the slot a fresh, empty arena of the same size (seL4's revoke on an untyped) */
-#define SOT_MAP_REMAP 0x100	/* SOT_OBJ_MAP rights word: mapping a frame again where it already is replaces that mapping (seL4 x86's remap) */
+#define SOT_OBJ_RETYPE2	43	/* rsi = struct sot_retype *: retype from an arena or a budget into any CNode we may write */
+#define SOT_OBJ_UT_RESET 44	/* rsi = untyped slot: destroy every object made from it (revoke on an untyped) */
+#define SOT_OBJ_ARENA_RESET 45	/* rsi = arena slot: destroy everything in the arena and give the slot a fresh, empty arena of the same size (revoke on an untyped) */
+#define SOT_MAP_REMAP 0x100	/* SOT_OBJ_MAP rights word: mapping a frame again where it already is replaces that mapping (remap) */
 #define SOT_SLOT_UNTYPED 5	/* SOT_OBJ_SLOT_TYPE results: 0 = empty */
 #define SOT_SLOT_ARENA	6
 #define SOT_OBJ_STAT	12	/* rax = number of live user threads (tests, accounting) */
@@ -88,7 +88,7 @@ struct sot_cnode_op {
 	uint64_t dst_cnode, dst_idx, src_cnode, src_idx, rights, badge;
 };
 
-#define SOT_TCB_SOTFAULT 2	/* struct sot_tcb_cfg.flags: its faults reach the handler in seL4's layout (UnknownSyscall, VMFault, UserException) */
+#define SOT_TCB_SOTFAULT 2	/* struct sot_tcb_cfg.flags: its faults reach the handler in the fault-frame layout (UnknownSyscall, VMFault, UserException) */
 #define SOT_TCB_INTERCEPT 1	/* struct sot_tcb_cfg.flags: every syscall of the thread is a fault */
 #define SOT_CFG_SPACE	1	/* cnode, vspace, fault, flags */
 #define SOT_CFG_PRIO	2
@@ -100,7 +100,7 @@ struct sot_tcb_cfg {
 	uint64_t mask;		/* which of the fields below apply (SOT_CFG_*); the others are left as they are */
 	uint64_t cnode;		/* slot of a CNode capability (R+W), or SOT_CNODE_SELF: the thread's capability space */
 	uint64_t vspace;	/* slot of a VSpace capability (W), or SOT_CNODE_SELF: the thread's address space */
-	uint64_t fault;		/* slot, IN THE THREAD'S NEW CNODE (as in seL4), of an endpoint capability (W) that receives its faults; 0 = none */
+	uint64_t fault;		/* slot, IN THE THREAD'S NEW CNODE (by index), of an endpoint capability (W) that receives its faults; 0 = none */
 	uint64_t prio;		/* 1..20 */
 	uint64_t flags;
 	uint64_t entry, sp, arg;	/* rip, rsp and rdi at the first instruction */
@@ -108,7 +108,7 @@ struct sot_tcb_cfg {
 	uint64_t tls;		/* its TLS base (IA32_FS_BASE) */
 };
 
-/* ---- IPC messages, in seL4's layout so a shim needs no translation.  rsi = info: length in words (bits 0..6, at most
+/* ---- IPC messages, in the layout the legacy shim expects, so it needs no translation.  rsi = info: length in words (bits 0..6, at most
  * SOT_MSG_MAX), number of capabilities (bits 7..8, at most 3), label (bits 12..63).  rdx, r8, r9 = words 0..2; words 3.. are
  * read from the sender's IPC buffer and written to the receiver's (each in its own address space).  Capabilities are the
  * sender's slot indices in caps[] and arrive in the receiver's slots recv_index, recv_index + 1, ... (a slot that is not free

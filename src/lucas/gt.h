@@ -1,6 +1,6 @@
 /* lucas/gt.h · guest threads: how orch controls the threads of a sotbox (M4/M5).
  *
- * The register file is `gt_regs_t`; word counts follow the seL4 layout orch grew up with: a count of 18 covers rip, rsp, rflags and
+ * The register file is `gt_regs_t`; word counts follow the register order of the original context structure: a count of 18 covers rip, rsp, rflags and
  * the 15 general registers and leaves fs_base/gs_base ALONE (Linux TLS lives there and is governed by arch_prctl, so a partial
  * write must not zero it); a count of 20 or more writes everything.  Step 1: these are thin wrappers on the existing calls.  Step 2
  * puts the kernel's own REGS_READ/WRITE, TCB_FLAGS, TCB_RESUME and SUSPEND behind the same names. */

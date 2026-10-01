@@ -2,7 +2,7 @@
  * sot/ipc.h -- the native IPC vocabulary of sotOs (M2 of sotkernel/docs/native-api-design.md).
  *
  * A message is a VALUE on the caller's stack: label, length and up to SOT_MSG_WORDS words.  There are no implicit "message registers" shared
- * between calls (the seL4 model: sot_SetMR / sot_GetMR on a per-thread buffer), so a function that sends or receives says exactly which
+ * between calls (the old model: sot_SetMR / sot_GetMR on a per-thread buffer), so a function that sends or receives says exactly which
  * message it is working on.
  *
  * Phase A (this file): implemented on top of the legacy calls, so call sites can migrate one function at a time with no change in behaviour
@@ -14,7 +14,7 @@
 #include <stdint.h>
 #include <sotapi/sotapi.h>
 
-#define SOT_MSG_WORDS 120		/* what the IPC buffer holds (seL4's seL4_MsgMaxLength) */
+#define SOT_MSG_WORDS 120		/* what the IPC buffer holds (the legacy message-length limit) */
 
 typedef struct sot_message {
 	uint64_t	label;

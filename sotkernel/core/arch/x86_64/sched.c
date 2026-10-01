@@ -438,7 +438,7 @@ thread_suspend(struct tcb *t)
 			t->wake_tick = 0;
 		}
 		/* a system call that was waiting (or a fault waiting for its handler) is cancelled: on resume the thread executes the
-		 * same instruction again, which is seL4's "restart" -- the two bytes of `syscall` go back onto rip */
+		 * same instruction again, which is a "restart": the two bytes of `syscall` go back onto rip */
 		if (t->wait_kind == W_RECV || t->wait_kind == W_SEND || t->wait_kind == W_CALL_REPLY || t->wait_kind == W_NOTIFY) {
 #ifndef MUT_SUSPEND_NO_RESTART
 			if (!t->faulted || (!t->fmt && (t->fw[0] >> 12 & 0xFF) == 1))

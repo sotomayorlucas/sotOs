@@ -56,7 +56,7 @@ struct tcb {
 	uint8_t		faulted;		/* blocked waiting for its fault handler: the words below are its pending message */
 	uint8_t		compat32;		/* runs in 32-bit compatibility mode (cs 0x1B, ss/ds/es 0x4B, fs through the GDT) */
 	uint64_t	dbg_w[4], dbg_s[4];	/* SOTK_TRACE_SYS: last REGS_WRITE (rip, rax, rsp, rflags) and last syscall fault (faultip, nr, rsp, rdi) */
-	uint8_t		fmt;			/* fault messages in seL4's layout (label = fault type, MRs = the seL4 frame): what libsotapi clients decode */
+	uint8_t		fmt;			/* fault messages in the fault-frame layout (label = fault type, MRs = the saved frame): what libsotapi clients decode */
 	uint64_t	fw[20];			/* [0] = info, [1..] = the message words MR0.. */
 	struct cspace	*cs;			/* capability slots (shared by the threads of a process) */
 	uint8_t		fpu[512] __attribute__((aligned(16)));	/* FXSAVE area: x87/SSE state, saved when the thread is switched away from */
@@ -77,7 +77,7 @@ void		sched_wait_all_user(void);			/* boot thread: sleep until every user thread
 int		sched_wait_all_user_until(uint64_t ticks);	/* same, but gives up after `ticks`; 1 = all exited, 0 = timed out */
 void		sched_init_once(void);
 void		thread_exit(void);
-void		thread_suspend(struct tcb *);		/* seL4 TCB_Suspend: cancel what it waits for (it will retry on resume) and stop it */
+void		thread_suspend(struct tcb *);		/* cancel what it waits for (it will retry on resume) and stop it */
 void		thread_resume(struct tcb *);
 void		thread_set_prio(struct tcb *, unsigned prio);
 void		thread_kill(struct tcb *);			/* end another thread: frees it, fails whoever awaited a reply */

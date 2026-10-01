@@ -1,7 +1,7 @@
 /*
  * sotk_crt.c -- process start-up for programs built against libsotapi's headers: thread-local storage, the IPC buffer, and the
- * seL4-numbered capability layout that sot_libs expects at fixed slots (sot_CapInitThread*).  The kernel hands the root task
- * its authority in high slots (SOT_ROOT_*); this copies them where seL4 code looks for them.
+ * legacy-numbered capability layout that sot_libs expects at fixed slots (sot_CapInitThread*).  The kernel hands the root task
+ * its authority in high slots (SOT_ROOT_*); this copies them where legacy code looks for them.
  */
 #include <autoconf.h>
 #include <sotapi/sotapi.h>
@@ -70,8 +70,8 @@ sotk_start_c(const struct sot_bootinfo *bi)
     setup_tls();
     sotk_obj4(SOT_OBJ_SET_IPCBUF, (sot_word_t)&main_ipcbuf, 0, 0, 0);
     __sot_ipc_buffer = &main_ipcbuf;
-    sotk_obj4(SOT_OBJ_VS_ALLOW_WX, SOT_ROOT_VSPACE_SLOT, 1, 0, 0);	/* seL4 lets a space map writable+executable pages */
-    /* seL4's fixed slots for the initial thread, from the kernel's */
+    sotk_obj4(SOT_OBJ_VS_ALLOW_WX, SOT_ROOT_VSPACE_SLOT, 1, 0, 0);	/* legacy code maps writable+executable pages */
+    /* the legacy fixed slots for the initial thread, from the kernel's */
     {
         struct sot_cnode_op co = { SOT_CNODE_SELF, sot_CapInitThreadCNode, SOT_CNODE_SELF, SOT_ROOT_CNODE_SLOT, 15, SOT_KEEP_BADGE };
 

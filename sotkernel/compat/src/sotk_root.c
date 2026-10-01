@@ -1,9 +1,9 @@
 /*
  * sotk_root.c -- the root task's entry on sotKernel.
  *
- * The kernel enters the root task with rdi = struct sot_bootinfo and its authority in SOT_ROOT_* slots.  seL4 programs expect a
- * sot_BootInfo and capabilities at fixed slots (sot_CapInitThread*).  This builds both, then jumps to the real seL4 entry
- * (_sot_start -> __sot_start_root -> main), which sets up TLS, the C library and the allocators exactly as on seL4.
+ * The kernel enters the root task with rdi = struct sot_bootinfo and its authority in SOT_ROOT_* slots.  legacy programs expect a
+ * sot_BootInfo and capabilities at fixed slots (sot_CapInitThread*).  This builds both, then jumps to the real legacy entry
+ * (_sot_start -> __sot_start_root -> main), which sets up TLS, the C library and the allocators exactly as the legacy runtime expects.
  *
  * Untypeds: one RAM "untyped" (a budget over the kernel's memory pool) and no device untypeds -- device memory is asked for by
  * physical address, and the kernel decides what may be named.
@@ -65,7 +65,7 @@ sotk_root_entry(const struct sot_bootinfo *kbi)
     sot_BootInfoHeader *h = (sot_BootInfoHeader *)(bi_pages + 4096);
     sot_word_t tcb_arena_slot = kbi->root_slots - 1;		/* scratch (the last slot, outside `empty`): an arena for the root's own TCB object */
 
-    /* the IPC buffer and this space's policy: seL4 lets a space map writable+executable pages */
+    /* the IPC buffer and this space's policy: legacy code maps writable+executable pages */
     (void)sotk_obj4(SOT_OBJ_SET_IPCBUF, (sot_word_t)&root_ipcbuf, 0, 0, 0);
     (void)sotk_obj4(SOT_OBJ_VS_ALLOW_WX, SOT_ROOT_VSPACE_SLOT, 1, 0, 0);
 
@@ -82,7 +82,7 @@ sotk_root_entry(const struct sot_bootinfo *kbi)
     dummy_slot(sot_CapDomain);
     /* libsot's share: a copy of the pool capability (taken BEFORE it is split; the copy shares the budget) in the first native slot */
     copy_slot(kbi->root_slots - 1 - NATIVE_SLOTS, SOT_ROOT_UNTYPED_SLOT);
-    /* split the memory pool into untypeds the way seL4 hands out its own: a few small, the rest large */
+    /* split the memory pool into untypeds the way the legacy allocators expect: a few small, the rest large */
     {
         sot_word_t total = kbi->pool_pages - NATIVE_PAGES, small = total / 16, large = (total - NSMALL * small) / (NRAM - NSMALL);
 
@@ -96,7 +96,7 @@ sotk_root_entry(const struct sot_bootinfo *kbi)
         }
     }
     copy_slot(16 + NRAM, SOT_ROOT_DEVMEM_SLOT);
-    /* the kernel's slots are moved, not shared: a slot left behind would look free to seL4's allocators */
+    /* the kernel's slots are moved, not shared: a slot left behind would look free to the legacy allocators */
     for (sot_word_t sl = SOT_ROOT_IOPORT_SLOT; sl <= SOT_ROOT_VSPACE_SLOT; sl++) {
         drop_slot(sl);
     }
@@ -120,7 +120,7 @@ sotk_root_entry(const struct sot_bootinfo *kbi)
     bi->untypedList[NRAM].sizeBits = 47;
     bi->untypedList[NRAM].isDevice = 1;
 
-    /* extra bootinfo: the TSC frequency in MHz, as seL4 publishes it (orch reads it from here) */
+    /* extra bootinfo: the TSC frequency in MHz, as the legacy boot info publishes it (orch reads it from here) */
     h->id = SOT_BOOTINFO_HEADER_X86_TSC_FREQ;
     h->len = sizeof(*h) + 8;
     *(sot_Uint32 *)(h + 1) = (sot_Uint32)(kbi->tsc_hz / 1000000);

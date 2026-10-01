@@ -1,7 +1,7 @@
 /*
  * sotk.h -- allocman's untyped-memory allocator for sotKernel.
  *
- * seL4's utspace_split splits an untyped down to the exact size of the object (16 bytes for an endpoint) and expects the kernel to
+ * The legacy utspace_split splits an untyped down to the exact size of the object (16 bytes for an endpoint) and expects the kernel to
  * carve objects out of untypeds at that grain.  sotKernel's objects are whole pages placed by a bump allocator inside an ARENA
  * (an untyped with a watermark, freed as a unit), so this allocator keeps a list of arenas: a request is retyped from the first
  * arena that has room, and a new arena is made from the budget when none does.  An "untyped" handed to allocman is either a

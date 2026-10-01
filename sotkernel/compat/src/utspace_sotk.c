@@ -71,7 +71,7 @@ int _utspace_sotk_add_uts(struct allocman *alloc, void *utspace, size_t num, con
     return 0;
 }
 
-/* sotKernel object type and size in pages for a seL4 object; 0 = unsupported. */
+/* sotKernel object type and size in pages for a legacy object; 0 = unsupported. */
 static int map_type(sot_word_t type, size_t size_bits, sot_word_t *sot_type, sot_word_t *pages)
 {
     *pages = 1;
@@ -80,7 +80,7 @@ static int map_type(sot_word_t type, size_t size_bits, sot_word_t *sot_type, sot
     case sot_EndpointObject: *sot_type = SOT_T_ENDPOINT; return 1;
     case sot_NotificationObject: *sot_type = SOT_T_NOTIFICATION; return 1;
     case sot_CapTableObject: {
-        /* size_bits is the size in memory in seL4 (16-byte slots); a slot here is 32 bytes */
+        /* size_bits is the size in memory in the legacy layout (16-byte slots); a slot here is 32 bytes */
         sot_word_t radix = size_bits - sot_SlotBits;
 
         *sot_type = SOT_T_CNODE;
@@ -156,7 +156,7 @@ sot_word_t _utspace_sotk_alloc(struct allocman *alloc, void *utspace, size_t siz
 
             if (rc == 0) {
                 if (sot_type == SOT_T_VSPACE) {
-                    K(SOT_OBJ_VS_ALLOW_WX, slot->capPtr, 1, 0, 0);	/* seL4 lets a space map writable+executable pages */
+                    K(SOT_OBJ_VS_ALLOW_WX, slot->capPtr, 1, 0, 0);	/* legacy code maps writable+executable pages */
                 }
                 *error = 0;
                 return slot->capPtr + 1;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Assemble the sotKernel boot image next to the user space built with -DSOTK=ON, under the file names the seL4 image uses, so every
+# Assemble the sotKernel boot image next to the user space built with -DSOTK=ON, under the file names the image tooling expects, so every
 # gate that takes BUILD_DIR (or SOTOS_IMAGES) runs on sotKernel unchanged:
 #   sotkernel/tools/sotk_image.sh [build-dir]       (default build)
 #     kernel-x86_64-pc99, sotOs-root-image-x86_64-pc99, sotfs.img, vdso.so  -> <build-dir>/images/

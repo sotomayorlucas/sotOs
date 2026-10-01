@@ -48,7 +48,7 @@
 #endif
 #define MAP_HASH	(1u << 14)
 #ifndef ROOT_SLOTS
-#define ROOT_SLOTS	1024		/* the root task's capability space (a production image builds it with 1 << 17, as the seL4 one was) */
+#define ROOT_SLOTS	1024		/* the root task's capability space (a production image builds it with 1 << 17) */
 #endif
 #define SELF		(~0ULL)
 #define DEV_CID		(~0ULL)		/* the 'capability' of a device mapping: none, so the sweep leaves it alone */
@@ -79,7 +79,7 @@ struct tcbobj {
 	uint64_t	cs_cid, vs_cid, fault_cid, fault_badge;
 	uint64_t	entry, sp, arg, ipcbuf, tls;
 	uint8_t		prio, intercept, configured, regs_valid;
-	uint32_t	flags;			/* seL4 TCB flags as set: 1 = FPU disabled, 2 = Linux ABI (syscalls become faults), 4 = compat32 */
+	uint32_t	flags;			/* TCB flags as set: 1 = FPU disabled, 2 = Linux ABI (syscalls become faults), 4 = compat32 */
 	struct sot_regs	regs;			/* the registers a not-yet-started thread will begin with (WriteRegisters before Resume) */
 };
 _Static_assert(sizeof(struct tcbobj) <= 4096, "a TCB object is one page");
@@ -92,7 +92,7 @@ static uint64_t pool_virt, pool_paddr;		/* the pool's kernel address (direct map
 /* Untyped budgets: an untyped capability names a budget, in pages; an arena created from it is charged to it and refunds it when
  * it is reaped.  The root task holds the whole pool; it splits budgets off for the processes it wants to limit. */
 #define MAX_UT		1024
-#define UT_ARENAS	16		/* arenas a budget may own (the objects made with seL4's Untyped_Retype) */
+#define UT_ARENAS	16		/* arenas a budget may own (the objects made by retyping a budget) */
 #ifndef UT_ARENA_PAGES
 #define UT_ARENA_PAGES	8192		/* how big a budget's arena is made when the newest is full: 32 MiB */
 #endif
@@ -371,7 +371,7 @@ slot_delete(struct cap_slot *s)
 		struct kcap *me = k_cap(s->cid);
 		struct kobj *o = me != NULL ? k_lookup(s->cid) : NULL;
 
-		if (o != NULL && o->k_type == T_TCB) {		/* seL4: deleting the last capability to a TCB destroys the thread */
+		if (o != NULL && o->k_type == T_TCB) {		/* deleting the last capability to a TCB destroys the thread */
 			int others = 0;
 			uint32_t k = kst.ks_acap[me->kc_h.h_arena];
 
@@ -409,7 +409,7 @@ slot_copy(struct cap_slot *dst, struct cap_slot *src, uint64_t rights, uint64_t 
 	int64_t n;
 
 	if (src != NULL && src->type == CS_UNTYPED && src->obj < MAX_UT && ut_tab[src->obj].left != ut_tab[src->obj].total)
-		return -SOT_EBUSY;			/* seL4's ensureNoChildren: an untyped that has been used cannot be copied (RevokeFirst) */
+		return -SOT_EBUSY;			/* an untyped that has been used cannot be copied (revoke first) */
 	if (src != NULL && free_slot(dst) && (src->type == CS_IOPORT || src->type == CS_DEVMEM || src->type == CS_DEVFRAME ||
 	    src->type == CS_IRQCTL || src->type == CS_UNTYPED || src->type == CS_ARENA || src->type == CS_ROOTCNODE || src->type == CS_ROOTVSPACE || src->type == CS_DUMMY || src->type == CS_IRQ)) {
 		*dst = *src;				/* authority that is not an arena object: copied as it is (not revocable) */
@@ -519,7 +519,7 @@ do_kill(struct tcb *cur, unsigned cpu, uint32_t aid)
 			;
 #endif
 	}
-	for (struct kobj *o = k_obj_first(aid); o != NULL; o = k_obj_next(aid, o)) {	/* a TCB object dies with its arena, whatever spaces it runs in (seL4) */
+	for (struct kobj *o = k_obj_first(aid); o != NULL; o = k_obj_next(aid, o)) {	/* a TCB object dies with its arena, whatever spaces it runs in */
 		if (o->k_type == T_TCB) {
 			struct tcbobj *tb = (struct tcbobj *)(pool_virt + o->k_off);
 			struct tcb *t = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
@@ -623,7 +623,7 @@ do_retype(unsigned cpu, uint32_t aid, uint64_t type, uint64_t pages, struct cap_
 	return 0;
 }
 
-/* seL4's untyped: retype out of a budget.  The budget keeps arenas of its own (made on demand); an object goes into the newest
+/* A budget: retype out of it.  The budget keeps arenas of its own (made on demand); an object goes into the newest
  * one that has room. */
 static int64_t
 ut_retype(unsigned cpu, unsigned ut, uint64_t type, uint64_t pages, struct cap_slot *d)
@@ -661,7 +661,7 @@ ut_retype(unsigned cpu, unsigned ut, uint64_t type, uint64_t pages, struct cap_s
 	return r;
 }
 
-/* seL4's revoke on an untyped that is really an arena: everything in it dies, and the slot gets a fresh empty arena of the same
+/* Revoke on an untyped that is really an arena: everything in it dies, and the slot gets a fresh empty arena of the same
  * size out of the same budget. */
 static int64_t
 arena_reset(struct tcb *cur, unsigned cpu, struct cap_slot *s)
@@ -685,7 +685,7 @@ arena_reset(struct tcb *cur, unsigned cpu, struct cap_slot *s)
 	return 0;
 }
 
-/* seL4's revoke on an untyped: every object made from it goes, and the memory is free again. */
+/* Revoke on an untyped: every object made from it goes, and the memory is free again. */
 static void
 ut_reset(struct tcb *cur, unsigned cpu, unsigned ut)
 {
@@ -737,7 +737,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			r = do_retype(cpu, aid, a2, a3, d);
 		break;
 	case SOT_OBJ_RETYPE2: {
-		/* seL4's Untyped_Retype: from an arena or a budget, into a slot of any CNode we may write */
+		/* Retype: from an arena or a budget, into a slot of any CNode we may write */
 		struct sot_retype rt;
 		struct cspace dtmp, *dc;
 
@@ -846,7 +846,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			if (s->type != CS_NONE)
 				r = slot_delete(s);
 		} else if (s->type == CS_UNTYPED && s->obj < MAX_UT && ut_tab[s->obj].used) {
-			ut_reset(cur, cpu, s->obj);		/* seL4: revoke on an untyped destroys everything made from it */
+			ut_reset(cur, cpu, s->obj);		/* revoke on an untyped destroys everything made from it */
 			r = 0;
 		} else if (s->type == CS_ARENA) {
 			r = arena_reset(cur, cpu, s);
@@ -867,7 +867,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			struct uas *das = vs_resolve(cur, a4);
 			uint64_t dn;
 
-			prot &= UP_R | UP_W;			/* device memory is never executable: seL4 callers ask for it by default and get it without X */
+			prot &= UP_R | UP_W;			/* device memory is never executable: callers ask for it by default and get it without X */
 			if (das == NULL || (prot & UP_R) == 0 || (a2 & 0xFFF) ||
 			    !user_range_ok(a2, s->badge * PAGE))
 				break;
@@ -898,7 +898,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		if ((c = obj_cap(s)) == NULL || (o = k_lookup(s->cid)) == NULL || o->k_type != T_FRAME)
 			break;
 		if (a3 & SOT_MAP_REMAP)
-			prot &= (uint64_t)c->kc_rights | UP_X;	/* seL4: the mapping gets the rights both the capability and the request have */
+			prot &= (uint64_t)c->kc_rights | UP_X;	/* the mapping gets the rights both the capability and the request have */
 		if ((prot & UP_R) == 0 || (prot & ~(uint64_t)c->kc_rights) != 0)
 			break;			/* no more than the capability allows */
 		size = o->k_size;
@@ -907,7 +907,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			break;
 		if ((prot & UP_W) && (prot & UP_X) && !as->allow_wx)
 			break;			/* M3: W^X, unless the space's owner said this space is a guest that needs RWX */
-		for (uint32_t i = (a3 & SOT_MAP_REMAP) ? hva[hva_of(as, a2)] : 0; i != 0; i = mtab[i].m_hva)	/* seL4 x86: mapping a frame again at the address it is */
+		for (uint32_t i = (a3 & SOT_MAP_REMAP) ? hva[hva_of(as, a2)] : 0; i != 0; i = mtab[i].m_hva)	/* mapping a frame again at the address it is */
 			if (mtab[i].m_as == as && mtab[i].m_va == a2 && mtab[i].m_cid == s->cid) {	/* already at is a remap: new rights */
 				mrec_unmap(i);
 				break;
@@ -961,7 +961,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			}
 		break;
 	}
-	case SOT_OBJ_UNMAP_FRAME:			/* seL4's Page_Unmap: everything this frame capability mapped */
+	case SOT_OBJ_UNMAP_FRAME:			/* everything this frame capability mapped */
 		s = slot_at(cur, a1);
 		if (obj_cap(s) != NULL) {
 			unmap_cid(s->cid);
@@ -969,7 +969,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		}
 		break;
 	case SOT_OBJ_TCB_CONFIGURE: {
-		/* Only the fields named in cfg.mask change (seL4 configures a TCB in pieces).  Nothing changes unless all of
+		/* Only the fields named in cfg.mask change (a TCB is configured in pieces).  Nothing changes unless all of
 		 * them are valid. */
 		struct sot_tcb_cfg cfg;
 		struct tcbobj *tb;
@@ -989,7 +989,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		if ((cfg.mask & ~(uint64_t)SOT_CFG_ALL) != 0 || (cfg.flags & ~(uint64_t)(SOT_TCB_INTERCEPT | SOT_TCB_SOTFAULT)) != 0)
 			break;
 		if ((cfg.mask & SOT_CFG_SPACE) && live != NULL && (live == cur || !(cfg.flags & SOT_TCB_SOTFAULT))) {
-			r = -SOT_EEXIST;		/* the spaces of a started thread do not change (seL4 lets its controller re-set them: exec) */
+			r = -SOT_EEXIST;		/* the spaces of a started thread do not change (its controller may re-set them: exec) */
 			break;
 		}
 		if ((cfg.mask & SOT_CFG_PRIO) && (cfg.prio == 0 || cfg.prio > 20))
@@ -1010,7 +1010,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 				cn = slot_at(cur, cfg.cnode);
 			if (cfg.vspace != SELF)
 				vs = slot_at(cur, cfg.vspace);
-			if (cfg.fault != 0) {			/* a live endpoint we may send to: named in the NEW cspace, as in seL4 */
+			if (cfg.fault != 0) {			/* a live endpoint we may send to: named in the NEW cspace */
 				fs = slot_in(csv, cfg.fault);
 				if (fs == NULL || fs->type != CS_EP || obj_payload(fs->cid, T_ENDPOINT, 2) == NULL)
 					break;
@@ -1026,7 +1026,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			tb->fault_cid = fs != NULL ? fs->cid : 0;
 			tb->fault_badge = fs != NULL ? fs->badge : 0;
 			if (!(cfg.flags & SOT_TCB_SOTFAULT))
-				tb->intercept = (cfg.flags & SOT_TCB_INTERCEPT) != 0;	/* seL4's SetSpace leaves the flags alone */
+				tb->intercept = (cfg.flags & SOT_TCB_INTERCEPT) != 0;	/* setting the space leaves the flags alone */
 			if (cfg.flags & SOT_TCB_SOTFAULT)
 				tb->flags |= 8;
 			if (live != NULL) {			/* re-set under a stopped thread: it continues in the new spaces */
@@ -1185,7 +1185,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 #endif
 		f->rflags = rg.rflags;
 		t->dbg_w[0] = rg.rip; t->dbg_w[1] = rg.rax; t->dbg_w[2] = rg.rsp; t->dbg_w[3] = rg.rflags;
-		f->err = 1;				/* written registers come back through iretq: SYSRET would overwrite rcx and r11 (seL4 forces the same) */
+		f->err = 1;				/* written registers come back through iretq: SYSRET would overwrite rcx and r11 (the same is forced here) */
 		t->fs_base = rg.fs_base;
 		t->gs_base = rg.gs_base;
 		r = 0;
@@ -1286,7 +1286,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		break;
 	}
 	case SOT_OBJ_ISSUE: {
-		/* seL4's IOPortControl_Issue and IRQControl_Get: make the capability and put it in a slot of ANY cspace we can write */
+		/* Issue an IO-port or IRQ capability: make it and put it in a slot of ANY cspace we can write */
 		struct sot_issue is;
 		struct cspace dtmp, *dc;
 		struct cap_slot *sc, *dslot;
@@ -1410,7 +1410,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		if (s != NULL && s->type == CS_IRQ && irq_ack(s->obj) == 0)
 			r = 0;
 		break;
-	case SOT_OBJ_SAVE_CALLER:			/* seL4 CNode_SaveCaller: keep the caller's reply for later, serve another meanwhile */
+	case SOT_OBJ_SAVE_CALLER:			/* keep the caller's reply for later, serve another meanwhile */
 		d = slot_at(cur, a1);
 		if (!free_slot(d) || cur->reply_to.gen == 0)
 			break;
@@ -1445,7 +1445,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			r = 0;
 		}
 		break;
-	case SOT_OBJ_TCB_BIND_SELF: {			/* the calling thread gets a TCB object: seL4's InitThreadTCB */
+	case SOT_OBJ_TCB_BIND_SELF: {			/* the calling thread gets a TCB object: the initial thread's */
 		struct tcbobj *tb = slot_payload(slot_at(cur, a1), T_TCB, 2);
 
 		if (tb == NULL || tb->ref.gen != 0 || cur->cs == NULL || cur->as == NULL)

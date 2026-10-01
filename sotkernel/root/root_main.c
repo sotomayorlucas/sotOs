@@ -621,7 +621,7 @@ io_tests(void)
 	eq("reap I", sot_obj(SOT_OBJ_REAP, 124, 0, 0, 0), 0);
 }
 
-/* ---- seL4-shaped IPC: one recv/send for endpoints and notifications, non-blocking variants, saved callers ---- */
+/* ---- IPC: one recv/send for endpoints and notifications, non-blocking variants, saved callers ---- */
 static volatile uint64_t sc_r1, sc_r2, sc_saved;
 
 static void

@@ -2,9 +2,9 @@
  * syscalls_syscall.h -- sotKernel's replacement for libsotapi's x86_64 syscall helpers.
  *
  * libsotapi's send/call/recv wrappers (sot_Send, sot_Call, sot_Recv, ...) are inline functions over a handful of
- * `x64_sys_*` primitives that load the message registers and execute `syscall` with a seL4 syscall number in rdx.
+ * `x64_sys_*` primitives that load the message registers and execute `syscall` with a legacy syscall number in rdx.
  * Everything above them (MessageInfo, MRs in the IPC buffer, the WithMRs variants) stays exactly as libsotapi has it;
- * only these primitives change: they translate the seL4 syscall number into sotKernel's and load rsi = info,
+ * only these primitives change: they translate the legacy syscall number into sotKernel's and load rsi = info,
  * rdx/r8/r9 = MR0..MR2.  MR3 and above travel through the IPC buffer, which the kernel reads and writes itself
  * (a thread registers its buffer with TCB_Configure / SOT_OBJ_SET_IPCBUF).
  */

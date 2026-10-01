@@ -6,7 +6,7 @@
 #   run_gates_parallel.sh [-j N] [-o outdir] [gate.sh ...]      (default: every tools/*-gate.sh, N=3, /tmp/sotk-par)
 set -u
 root="$(cd "$(dirname "$0")/../.." && pwd)"; cd "$root"
-J=3; OUT=/tmp/sotk-par; BUILD=${BUILD:-build}   # image tree to test; BUILD=build-sotapi-archive runs the same gates on the legacy seL4 images (baseline)
+J=3; OUT=/tmp/sotk-par; BUILD=${BUILD:-build}   # image tree to test; BUILD=build-sotapi-archive runs the same gates on the legacy images (baseline)
 while getopts j:o: o; do case $o in j) J=$OPTARG;; o) OUT=$OPTARG;; esac; done; shift $((OPTIND-1))
 gates=("$@"); [ ${#gates[@]} -gt 0 ] || gates=(tools/*-gate.sh)
 mkdir -p "$OUT"; SLOTS="$HOME/.cache/sotk-slots"; mkdir -p "$SLOTS"

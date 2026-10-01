@@ -188,7 +188,7 @@ main(void)
     CHECK("one capability arrived", child_slot40, 1);
     CHECK("...as a working capability in slot 40", sot_CNode_Delete(ROOT_CNODE, 40, 64), sot_NoError);
 
-    /* exactly four words: the last one is MR3 (in the buffer here, in a register in seL4) */
+    /* exactly four words: the last one is MR3 (in the buffer here, in a register in the legacy API) */
     sot_SetMR(0, 70);
     sot_SetMR(1, 71);
     sot_SetMR(2, 72);

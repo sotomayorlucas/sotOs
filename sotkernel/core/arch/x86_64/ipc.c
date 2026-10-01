@@ -517,7 +517,7 @@ do_wait(struct trapframe *tf, struct tcb *cur, const struct cap_slot *c, int nb)
 }
 
 /*
- * rdi = slot | NB (bit 62: never block).  Endpoints and notifications answer the same calls, as in seL4: Send/Call on a
+ * rdi = slot | NB (bit 62: never block).  Endpoints and notifications answer the same calls: Send/Call on a
  * notification is a signal, Recv on one is a wait; Send on a reply capability answers the caller it names (once).
  */
 struct trapframe *

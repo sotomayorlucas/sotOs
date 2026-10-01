@@ -496,7 +496,7 @@ i_hostile:			/* every misuse gets an errno and nothing else */
 	cmp	rax, -22
 	jne	9f
 	mov	eax, 7
-	mov	edi, 2			/* an empty slot (a Call on a notification is a signal now, as in seL4) */
+	mov	edi, 2			/* an empty slot (a Call on a notification is a signal) */
 	syscall
 	cmp	rax, -22
 	jne	9f
