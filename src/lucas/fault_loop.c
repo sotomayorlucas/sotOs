@@ -10,10 +10,6 @@
 #include <sottrace/trace.h>
 
 #include <sotapi/sotapi.h>
-#include <sotutils/vspace.h>
-#include <sotutils/mapping.h>
-#include <vspace/vspace.h>
-#include <vka/vka.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>

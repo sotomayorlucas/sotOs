@@ -48,8 +48,6 @@
 #include "../../dave/deception/policy.h"
 #include "../../dave/nt_table.h"
 
-#include <sotutils/vspace.h>
-#include <vspace/vspace.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

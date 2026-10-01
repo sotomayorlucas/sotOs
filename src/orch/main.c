@@ -46,11 +46,6 @@
  * in-orch sotfs_graph (via backends_sotfs_get_graph) for an inode's
  * functor_persistence byte · keeps the graph singleton local to orch. */
 #include <sotfs/graph.h>
-#include <vka/vka.h>
-#include <vka/object.h>
-#include <vka/capops.h>
-#include <sotutils/process.h>
-#include <sotutils/process_config.h>
 #include <procd/proc.h>
 #include <sotabi/proto.h>      /* sotctl-native arc · the formal native ABI (M4) */
 #include <sotabi/wire.h>       /* sotabi · the render-stream chunk codec (M4) */
@@ -144,8 +139,6 @@ extern int lucas_copy_from_client(lucas_state_t *st, uintptr_t client_vaddr,
                                     void *dst_buf, size_t size);
 
 /* From spawn.c / bootstrap.c */
-extern vka_t    *orch_vka(void);
-extern simple_t *orch_simple(void);
 extern int       orch_env_init(void);
 extern sot_cap_t orch_get_anomaly_ep(void);
 

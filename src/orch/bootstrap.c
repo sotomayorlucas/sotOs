@@ -59,7 +59,6 @@
 #include <string.h>
 #include <sotapi/sotapi.h>
 #include <sot/ipc.h>
-#include <sotutils/process.h>           /* SOTUTILS_CNODE_SLOT */
 #include <sot/mem.h>
 
 /* A1-Robust: 512 KiB static pool is the floor for orch's allocman.

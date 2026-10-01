@@ -29,10 +29,6 @@
 
 #include <sotapi/sotapi.h>
 #include <sot/ipc.h>
-#include <sotutils/vspace.h>
-#include <sotutils/mapping.h>
-#include <vspace/vspace.h>
-#include <vka/capops.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>

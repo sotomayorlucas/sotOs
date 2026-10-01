@@ -15,8 +15,6 @@
 
 #include "state.h"
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
-#include <vka/vka.h>
-#include <vka/capops.h>
 #include <stdio.h>
 #include <string.h>
 

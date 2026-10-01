@@ -26,8 +26,6 @@
 #include <sotnet/bytepipe.h>
 
 #include <sotapi/sotapi.h>
-#include <vka/vka.h>
-#include <vka/capops.h>
 
 #include <stdint.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */

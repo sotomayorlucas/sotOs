@@ -19,8 +19,6 @@
 #include <lucas/vfs.h>
 #include <lucas/gm.h>
 #include <orch/arena.h>
-#include <sotutils/vspace.h>
-#include <vka/object.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -207,14 +205,12 @@ int lucas_elf_load_program(lucas_state_t *st, const void *elf_bytes,
     return 0;
 }
 
-int lucas_run_l1(simple_t *simple,
-                 const void *elf_bytes,
+int lucas_run_l1(const void *elf_bytes,
                  unsigned long elf_size,
                  const char *const argv[])
 {
     lucas_state_t st;
     memset(&st, 0, sizeof(st));
-    st.simple        = simple;
     st.arena         = sotbox_arena_acquire();
     if (!st.arena) {
         printf("[lucas] no free arena for the first sotbox\n");

@@ -22,11 +22,6 @@
 #include <sotapi/sotapi.h>
 #include <lucas/vma_table.h>
 #include <lucas/gmtypes.h>
-#include <vka/vka.h>
-#include <vka/object.h>   /* P2a · vka_object_t (owned-object capture for teardown) */
-#include <vspace/vspace.h>
-#include <simple/simple.h>
-#include <sotutils/vspace.h>
 #include <lucas/vfs.h>
 
 /* Forward declaration so lucas_fd_t can hold a pipe pointer without
@@ -566,7 +561,6 @@ typedef struct lucas_prot_range {
 
 typedef struct lucas_state {
     /* Borrowed from root's environment · NOT freed by lucas. */
-    simple_t   *simple;
 
     /* Client-specific caps and address space (owned by lucas). */
     sot_cap_t   client_tcb;

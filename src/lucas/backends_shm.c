@@ -34,8 +34,6 @@
 #include "state.h"
 #include <lucas/linux_abi.h>
 
-#include <sotutils/mapping.h>
-#include <vka/object.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>

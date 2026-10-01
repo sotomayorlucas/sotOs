@@ -54,8 +54,6 @@ extern sot_cap_t orch_wayland_canary_ep(void);
 
 #include <sotapi/sotapi.h>
 #include <sot/ipc.h>
-#include <vka/vka.h>
-#include <vka/capops.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 
 /* Byte-swap helpers (no <arpa/inet.h> in seL4 muslc env). */

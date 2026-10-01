@@ -4,12 +4,7 @@
 #include "client_setup.h"
 #include "state.h"
 
-#include <sotutils/mapping.h>
-#include <sotutils/api.h>
-#include <vka/object.h>
-#include <vka/capops.h>
 #include <sotapi/sotapi.h>
-#include <simple/simple.h>
 #include <orch/sotbox.h>   /* orch_get_fault_ep */
 #include <stdio.h>
 #include <string.h>

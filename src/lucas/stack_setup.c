@@ -30,8 +30,6 @@
 #include "state.h"
 #include "elf_loader.h"   /* lucas_elf64_phdr_t · for AT_PHENT default */
 
-#include <sotutils/helpers.h>
-#include <vspace/vspace.h>
 #include <sotos/random.h>
 #include <string.h>
 #include <stdio.h>

@@ -62,10 +62,6 @@
 #define LUCAS_O_ACCMODE  0x3
 #define LUCAS_EACCES_VAL 13
 
-#include <sotutils/vspace.h>
-#include <sotutils/mapping.h>
-#include <sotutils/process.h>   /* SOTUTILS_PD_SLOT · round-10 anomaly raw read */
-#include <vspace/vspace.h>
 #include <sotapi/sotapi.h>
 #include <sot/ipc.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
@@ -416,13 +412,13 @@ static int64_t write_serial(lucas_state_t *st, uint64_t buf_vaddr, uint64_t coun
                                ? remaining : (page_sz - page_off);
         sot_cap_t frame_cap = gm_frame(st, (uintptr_t)((void *)page_base));
         if (frame_cap == sot_CapNull) {
-            ZF_LOGE("[lucas] sys_write: vspace_get_cap failed for vaddr 0x%lx",
+            printf("[lucas] sys_write: no frame for vaddr 0x%lx\n",
                     (unsigned long)page_base);
             return -(int64_t)LX_EFAULT;
         }
         void *mapped = gm_peek_ro(st, frame_cap);
         if (mapped == NULL) {
-            ZF_LOGE("[lucas] sys_write: sotutils_dup_and_map failed");
+            printf("[lucas] sys_write: peek of the page failed\n");
             return -(int64_t)LX_EFAULT;
         }
         const char *src = (const char *)mapped + page_off;

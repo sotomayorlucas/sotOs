@@ -34,12 +34,7 @@
 #include <orch/sotbox.h>
 #include <sotapi/sotapi.h>
 #include <sot/ipc.h>
-#include <sotutils/api.h>
-#include <sotutils/mapping.h>
-#include <vka/object.h>
-#include <vka/capops.h>
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
-#include <simple/simple.h>
 #include <stdio.h>
 #include <string.h>
 

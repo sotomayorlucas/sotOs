@@ -19,10 +19,6 @@
 
 
 
-#include <sotutils/mapping.h>
-#include <sotutils/vspace.h>
-#include <vspace/vspace.h>
-#include <vka/object.h>
 #include <stdio.h>
 #include <string.h>
 extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-mmap spam) */
@@ -2729,7 +2725,6 @@ int64_t lucas_sys_munmap(lucas_state_t *st, uint64_t addr, uint64_t length,
      * fork child's RO-shared frames alias the parent's, so zeroing + reusing one
      * would corrupt the parent.  Pages outside that window keep the historical no-op
      * (a benign leak reclaimed wholesale at teardown). */
-    extern int sotbox_arena_recycle_frame(vka_t *vka, sot_cap_t frame_cap);
     extern int lucas_copy_to_client(lucas_state_t *st, uintptr_t client_vaddr,
                                     const void *src_buf, size_t size);
     /* UNCONDITIONAL for ALL arenas — heavy AND regular ("light").  This reclaim is

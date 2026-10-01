@@ -44,12 +44,10 @@
 #include <string.h>
 #include <sot/cspace.h>
 #include <sotapi/sotapi.h>
-#include <simple/simple.h>
 #include "oblob.h"
 #include <lucas_l1.h>   /* from sotOs-lucas PUBLIC include dir (src/lucas/) */
 
 /* From bootstrap.c. */
-extern vka_t *orch_vka(void);
 
 /* Storage for the "primary" (first-spawned) sotBox.
  * L3b: lucas_run_l1 allocates its state on the stack, so we need a place
@@ -57,63 +55,6 @@ extern vka_t *orch_vka(void);
  * here; a future multi-spawn extension would use a table. */
 static lucas_state_t g_primary_st;
 static int           g_primary_inited = 0;
-
-/* ---------------------------------------------------------------------------
- * Minimal simple_t for orch (child process · no bootinfo).
- *
- * The orchestrator's CSpace was built by sotutils_configure_process_custom
- * with 14 bits.  sotutils always places caps at the fixed offsets defined
- * in SOTUTILS_* above.
- *
- * The only simple callback that lucas_run_l1 actually invokes:
- *   init_cap(sot_CapInitThreadASIDPool) → SOT_CS_ASID = 4
- * ---------------------------------------------------------------------------*/
-
-static sot_cap_t orch_simple_init_cap(void *data, sot_cap_t cap_pos)
-{
-    (void)data;
-    switch (cap_pos) {
-        case sot_CapInitThreadASIDPool:  return SOT_CS_ASID;
-        case sot_CapInitThreadVSpace:    return SOT_CS_VSPACE;
-        case sot_CapInitThreadCNode:     return SOT_CS_CNODE;
-        case sot_CapInitThreadTCB:       return SOT_CS_TCB;
-        default:                          return cap_pos;
-    }
-}
-
-static sot_err_t orch_simple_asid_assign(void *data, sot_cap_t vspace)
-{
-    (void)data;
-    return sot_X86_ASIDPool_Assign(SOT_CS_ASID, vspace);
-}
-
-static int      orch_simple_cap_count(void *d)    { (void)d; return 0; }
-static sot_cap_t orch_simple_nth_cap(void *d, int n) { (void)d; (void)n; return sot_CapNull; }
-static uint8_t  orch_simple_cnode_size(void *d)   { (void)d; return 18; /* 17->18 · apt pkgCache cslots · matches root/bootstrap.c */ }
-static int      orch_simple_untyped_count(void *d){ (void)d; return 0; }
-static sot_cap_t orch_simple_nth_untyped(void *d, int n, size_t *sb, uintptr_t *pa, bool *dev)
-    { (void)d; (void)n; (void)sb; (void)pa; (void)dev; return sot_CapNull; }
-static int      orch_simple_userimage_count(void *d) { (void)d; return 0; }
-static sot_cap_t orch_simple_nth_userimage(void *d, int n) { (void)d; (void)n; return sot_CapNull; }
-static int      orch_simple_core_count(void *d)  { (void)d; return 1; }
-static void     orch_simple_print(void *d)        { (void)d; }
-
-static void orch_simple_init(simple_t *s)
-{
-    memset(s, 0, sizeof(*s));
-    s->data            = NULL;
-    s->init_cap        = orch_simple_init_cap;
-    s->ASID_assign     = orch_simple_asid_assign;
-    s->cap_count       = orch_simple_cap_count;
-    s->nth_cap         = orch_simple_nth_cap;
-    s->cnode_size      = orch_simple_cnode_size;
-    s->untyped_count   = orch_simple_untyped_count;
-    s->nth_untyped     = orch_simple_nth_untyped;
-    s->userimage_count = orch_simple_userimage_count;
-    s->nth_userimage   = orch_simple_nth_userimage;
-    s->core_count      = orch_simple_core_count;
-    s->print           = orch_simple_print;
-}
 
 /* ---------------------------------------------------------------------------
  * Minimal vspace_t for orch (parent_vspace passed to lucas_run_l1).
@@ -171,16 +112,12 @@ void *orch_spawn_stage(size_t bytes)
     return g_stage_base;
 }
 
-static simple_t   g_simple;
 static int        g_env_initialised = 0;
 
 int orch_env_init(void) {
     if (g_env_initialised) return 0;
 
-    orch_simple_init(&g_simple);
-
     g_env_initialised = 1;
-    printf("[orch] env_init: simple ready\n");
     return 0;
 }
 
@@ -259,7 +196,6 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
     if (orch_env_init() != 0) return -1;
 
     memset(st, 0, sizeof(*st));
-    st->simple        = &g_simple;
     st->tier          = initial_tier;       /* L6: Tier 1 = Silenced Mode */
     st->trusted       = trusted;             /* SP1: operator-trusted · tier-pinned by lucas_set_tier */
     st->functor       = lucas_functor_for_tier(initial_tier); /* sotFS-: silent init */
@@ -574,15 +510,9 @@ void sotbox_reset_primary(void)
 int sotbox_spawn(const void *elf_bytes, unsigned long elf_size,
                   const char *const argv[]) {
     if (orch_env_init() != 0) return -1;
-    return lucas_run_l1(&g_simple,
-                         elf_bytes, elf_size, argv);
+    return lucas_run_l1(elf_bytes, elf_size, argv);
 }
 
 /* ---------------------------------------------------------------------------
  * L4-T3: accessors for orch's env singletons, used by spawn_native.c.
  * ---------------------------------------------------------------------------*/
-simple_t  *orch_simple(void) {
-    orch_env_init();
-    return &g_simple;
-}
-

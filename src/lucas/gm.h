@@ -11,7 +11,6 @@
 #include <orch/arena.h>
 #include <sot/guest.h>
 #include <sotapi/sotapi.h>
-#include <elf/elf.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -240,11 +239,11 @@ static inline int gm_map_raw(lucas_state_t *st, sot_cap_t frame, void *va, sot_C
 /* ---- images and stacks ---- */
 
 /* Load an ELF image's PT_LOAD segments into the guest at their file addresses; returns the entry point or NULL. */
-static inline void *gm_elf_load(lucas_state_t *st, elf_t *elf)
+static inline void *gm_elf_load(lucas_state_t *st, const void *elf_bytes, size_t elf_size)
 {
     struct sot_elf_plan plan;
-    const uint8_t *img = (const uint8_t *)elf->elfFile;
-    if (sot_elf_parse_flags(img, elf->elfSize, &plan, SOT_ELF_ALLOW_WX) != 0) return NULL;
+    const uint8_t *img = (const uint8_t *)elf_bytes;
+    if (sot_elf_parse_flags(img, elf_size, &plan, SOT_ELF_ALLOW_WX) != 0) return NULL;
     if (sot_guest_elf_load(gm_g(st), img, &plan, GM_SCRATCH_VA) != 0) return NULL;
     return (void *)(uintptr_t)plan.entry;
 }

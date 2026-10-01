@@ -1,13 +1,8 @@
 /*
  * sotOs · LUCAS L1 · ELF segment mapping into client vspace.
  *
- * Uses sotutils_elf_load (sot_libs libsotutils) which handles page
- * reservation, frame allocation, and data copy via the loader vspace.
- *
- * API divergence from plan: plan referenced sotutils_copy_data_to_vspace
- * and vspace_new_pages_at_vaddr(vspace, vaddr, n, bits, rights) – neither
- * exists with those signatures.  Replaced with sotutils_elf_load which is
- * the canonical high-level loader and already handles BSS zeroing.
+ * Loads through libsot (sot_elf_parse + sot_guest_elf_load): page reservation,
+ * frame allocation and the data copy, BSS zeroed.
  */
 
 #include <lucas/gm.h>
@@ -15,11 +10,6 @@
 #include "state.h"
 #include <lucas/vma_table.h>
 
-#include <sotutils/elf.h>
-#include <sotutils/vspace.h>
-#include <sotutils/mapping.h>
-#include <vspace/vspace.h>
-#include <elf/elf.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -54,23 +44,13 @@ uintptr_t lucas_elf_image_end(const void *elf_bytes, size_t elf_size)
 int lucas_elf_load_into_client(struct lucas_state *st, const void *elf_bytes,
                                 size_t elf_size)
 {
-    elf_t elf;
-    int err = elf_newFile(elf_bytes, elf_size, &elf);
-    if (err) {
-        printf("[lucas]   elf_newFile failed (err=%d)\n", err);
-        return err;
-    }
-
-    int num_regions = sotutils_elf_num_regions(&elf);
-    printf("[lucas]   sotutils_elf_load: %d PT_LOAD region(s)\n", num_regions);
-
-    void *entry = gm_elf_load(st, &elf);
+    void *entry = gm_elf_load(st, elf_bytes, elf_size);
     if (entry == NULL) {
-        printf("[lucas]   sotutils_elf_load failed\n");
+        printf("[lucas]   elf load failed\n");
         return -1;
     }
 
-    printf("[lucas]   sotutils_elf_load ok · entry=%p\n", entry);
+    printf("[lucas]   elf load ok · entry=%p\n", entry);
 
     /* glibc-compat · record the program-header triple so stack_setup emits a
      * correct AT_PHNUM for STATIC binaries too.  musl-static tolerated AT_PHNUM=0

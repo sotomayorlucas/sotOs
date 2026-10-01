@@ -47,7 +47,6 @@ static inline uint64_t fork_rdtsc(void) {
 #include <stdbool.h>
 #include <sotapi/sotapi.h>
 #include <sot/ipc.h>
-#include <simple/simple.h>     /* WINE-M1 · simple_get_init_cap for the shared-vspace setup */
 #include <lucas/syscalls.h>    /* WINE-M1 · LUCAS_WAIT4_DEFERRED sentinel */
 extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-fork region spam) */
 
@@ -56,7 +55,6 @@ extern int g_orch_quiet;   /* v2.9 · operator `watch` quiet mode (suppress per-
 #include <orch/cap_invariants.h>   /* espejo de formal/tla/CSpaceLifecycle.tla */
 
 /* These are defined in the lucas static library which orch links against. */
-extern vka_t *orch_vka(void);
 extern int  sotbox_alloc_slot(lucas_state_t *st);
 extern void sotbox_free_slot(int slot);
 extern int  create_client_vspace(lucas_state_t *st);

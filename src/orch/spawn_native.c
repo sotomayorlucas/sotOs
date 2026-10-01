@@ -23,14 +23,11 @@
 #include <sotapi/sotapi.h>
 #include <cpio/cpio.h>
 #include <sot/spawn.h>
-#include <elf/elf.h>         /* A1 · elf_newFile */
 #include <orch/sotbox.h>
 #include <orch/proto.h>      /* BADGE_SOTSHELL_OPERATOR */
 #include <sotcron/proto.h>   /*  · PR 9 · BADGE_SOTCRON_OPERATOR */
 
 /* From spawn.c / bootstrap.c */
-extern vka_t       *orch_vka(void);
-extern simple_t    *orch_simple(void);
 extern int          orch_env_init(void);
 #define SOTUTILS_CSPACE_BITS_NATIVE 12        /* the default child CNode: 4096 slots */
 #define NPROC_SCRATCH_VA 0x6e0000000000ULL    /* a free page of orch's space for staging */
