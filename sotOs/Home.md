@@ -5,11 +5,11 @@ tags: [mapa, indice]
 
 # 🏠 sotOs · State Of Truth OS
 
-> *Un sistema operativo de engaño sobre el microkernel formalmente verificado **seL4** que ejecuta binarios Linux sin modificar dentro de sandboxes aisladas — **el operador ve la verdad; el intruso nunca sabe que está en un laberinto.***
+> *Un sistema operativo de engaño sobre **sotKernel**, un kernel propio con verificación por módulo y por niveles, que ejecuta binarios Linux sin modificar dentro de sandboxes aisladas — **el operador ve la verdad; el intruso nunca sabe que está en un laberinto.***
 
 ```mermaid
 flowchart TD
-    subgraph seL4["seL4 · microkernel formalmente verificado"]
+    subgraph sotKernel["sotKernel · kernel propio"]
     end
 
     subgraph PathD["Procesos de servicio (Path D)"]

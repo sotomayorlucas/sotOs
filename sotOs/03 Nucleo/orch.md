@@ -11,7 +11,7 @@ estado: completo
 
 ## Responsabilidad
 
-- Hospedar la maquinaria de **sotBoxes**: construye `allocman`/`vka` desde los untypeds delegados, lanza ELF (Linux) o PE (daVE), y atiende sus syscalls vía el fault EP badgeado.
+- Hospedar la maquinaria de **sotBoxes**: recibe de root sus untypeds y una parte nativa de memoria (libsot), reparte arenas a las sotBoxes, lanza ELF (Linux) o PE (daVE), y atiende sus syscalls vía el fault EP badgeado.
 - Ser el **dispatcher** de la API del orquestador: `BOOTSTRAP`, `SPAWN`, `SHUTDOWN` + opcodes de WAL, persistencia, audit, anomaly, sotabi.
 - Albergar **sotfs** (VFS transaccional) y **sotnet** (red).
 
@@ -19,11 +19,11 @@ estado: completo
 
 | Archivo | Qué hace | Detalle |
 |---|---|---|
-| `main.c` | bucle de despacho sobre el EP escuchado | `seL4_Recv`, desempaqueta `MR(0)` → handler |
-| `bootstrap.c` | allocman/vka desde untypeds delegados | pool estático de 512 KiB, "watermark chunks" |
+| `main.c` | bucle de despacho sobre el EP escuchado | `sot_msg_recv`, desempaqueta la etiqueta → handler |
+| `bootstrap.c` | recibe el BOOTSTRAP de root, arma el pool de arenas y el pool de arenas pesadas | las untypeds sobrantes alimentan las arenas pesadas (se reutilizan con `UT_RESET`) |
 | `dave_box.c` | caja ABI NT (daVE) | misma ranura de sotbox; `ms_abi`, despacho `Nt*` |
 | `execve.c` | `execve()` | reemplaza imagen, mismo TCB/CSpace/pid |
-| `fault_loop.c` | loop compartido | `seL4_NBRecv` + badge → `lucas_handle_one_fault` |
+| `fault_loop.c` | loop compartido | `sot_msg_nbrecv` + badge → `lucas_handle_one_fault` |
 | `spawn.c` / `fork.c` | lanzar / clonar sotBox | fork copia vspace eager |
 | `sotbox_table.c` | `g_slots[]` (badge → `lucas_state_t`) | badge = slot_index + 1 |
 | `arena.c` | vka por sotBox | slots de CNode, LIFO |
