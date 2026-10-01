@@ -1344,9 +1344,7 @@ int64_t lucas_sys_wait4(lucas_state_t *st, uint64_t pid, uint64_t status_vaddr,
         printf("[lucas] wait4: vka_cspace_alloc failed (err=%d)\n", err);
         return -(int64_t)11;  /* -EAGAIN */
     }
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    err = gm_save_caller(st, cslot);
     if (err) {
         printf("[lucas] wait4: SaveCaller failed (err=%d)\n", err);
         gm_slot_free(st, cslot);
@@ -1704,10 +1702,8 @@ static int64_t nanosleep_park(lucas_state_t *st, uint64_t req_vaddr,
         if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)LX_EAGAIN;
         st->timer_reply_cslot = cslot;
     }
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, st->timer_reply_cslot, &cpath);
-    sot_CNode_Delete(cpath.root, cpath.capPtr, cpath.capDepth);
-    if (sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth) != sot_NoError)
+    gm_cap_delete(st, st->timer_reply_cslot);
+    if (gm_save_caller(st, st->timer_reply_cslot) != sot_NoError)
         return -(int64_t)LX_EAGAIN;
 
     st->waiting_reply_cap = st->timer_reply_cslot;

@@ -424,9 +424,7 @@ void sotbox_free_slot(int slot) {
 
 void sotbox_drop_waiting_reply_cap(lucas_state_t *st) {
     if (!st || st->waiting_reply_cap == 0 || !st->vka) return;
-    cspacepath_t rp;
-    vka_cspace_make_path(st->vka, st->waiting_reply_cap, &rp);
-    sot_CNode_Delete(rp.root, rp.capPtr, rp.capDepth);
+    gm_cap_delete(st, st->waiting_reply_cap);
     sotos_cap_release(st, st->waiting_reply_cap, "drop_waiting_reply_cap");
     gm_slot_free(st, st->waiting_reply_cap);
     /* Un park que nombraba ESTA cap tiene que dejar de nombrarla, o su

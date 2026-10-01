@@ -356,9 +356,7 @@ static int64_t epoll_park(lucas_state_t *st, int slot,
                           uintptr_t events_vaddr, int maxevents) {
     sot_cap_t cslot;
     if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)LX_ENOMEM;
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    int err = gm_save_caller(st, cslot);
     if (err) {
         gm_slot_free(st, cslot);
         return -(int64_t)LX_ENOMEM;
@@ -466,9 +464,7 @@ static int64_t poll_park(lucas_state_t *st, uintptr_t fds_vaddr,
                          unsigned int nfds) {
     sot_cap_t cslot;
     if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)LX_ENOMEM;
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    int err = gm_save_caller(st, cslot);
     if (err) {
         gm_slot_free(st, cslot);
         return -(int64_t)LX_ENOMEM;
@@ -512,9 +508,7 @@ static int64_t select_park(lucas_state_t *st, int nfds, uintptr_t rfds_vaddr,
                            const uint64_t *rfds_orig) {
     sot_cap_t cslot;
     if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)LX_ENOMEM;
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    int err = gm_save_caller(st, cslot);
     if (err) {
         gm_slot_free(st, cslot);
         return -(int64_t)LX_ENOMEM;

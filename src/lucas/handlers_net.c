@@ -1183,8 +1183,7 @@ int64_t lucas_unix_recv(lucas_state_t *st, uint64_t fd, uint64_t buf_vaddr, uint
     /* Empty + peer open · park (SaveCaller) until the peer writes/closes. */
     sot_cap_t cslot;
     if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)11;
-    cspacepath_t cp; vka_cspace_make_path(st->vka, cslot, &cp);
-    if (sot_CNode_SaveCaller(cp.root, cp.capPtr, cp.capDepth) != 0) {
+    if (gm_save_caller(st, cslot) != 0) {
         gm_slot_free(st, cslot); return -(int64_t)11;
     }
     sotos_cap_alloc(st, cslot, "unix/park");
@@ -1693,8 +1692,7 @@ int64_t lucas_sys_accept(lucas_state_t *st,
         if (ur != -(int64_t)11) return ur;   /* got a conn or hard error */
         sot_cap_t ucslot;
         if (gm_slot_alloc(st, &ucslot) != 0) return -(int64_t)11;
-        cspacepath_t ucp; vka_cspace_make_path(st->vka, ucslot, &ucp);
-        if (sot_CNode_SaveCaller(ucp.root, ucp.capPtr, ucp.capDepth) != 0) {
+        if (gm_save_caller(st, ucslot) != 0) {
             gm_slot_free(st, ucslot); return -(int64_t)11;
         }
         sotos_cap_alloc(st, ucslot, "accept/park");
@@ -1728,9 +1726,7 @@ int64_t lucas_sys_accept(lucas_state_t *st,
                st->synthetic_pid);
         return -(int64_t)11;  /* EAGAIN · best-effort fall back */
     }
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    int err = gm_save_caller(st, cslot);
     if (err) {
         gm_slot_free(st, cslot);
         printf("[sotnet] pid=%d accept park · SaveCaller FAILED (err=%d) · -EAGAIN\n",
@@ -3619,9 +3615,7 @@ int64_t lucas_sys_recvfrom(lucas_state_t *st,
                st->synthetic_pid);
         return -(int64_t)11;  /* EAGAIN · best-effort fall back */
     }
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    int err = gm_save_caller(st, cslot);
     if (err) {
         gm_slot_free(st, cslot);
         printf("[sotnet-] pid=%d recvfrom park · SaveCaller FAILED (err=%d) · -EAGAIN\n",

@@ -309,9 +309,7 @@ int64_t lucas_pipe_read(lucas_state_t *st, struct lucas_pipe *p,
     /* Block: park this sotBox until a writer puts data in. */
     sot_cap_t cslot;
     if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)11; /* -ENOMEM */
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    int err = gm_save_caller(st, cslot);
     if (err) {
         gm_slot_free(st, cslot);
         return -(int64_t)11;
@@ -382,9 +380,7 @@ int64_t lucas_pipe_write(lucas_state_t *st, struct lucas_pipe *p,
     /* Buffer full: park this sotBox. */
     sot_cap_t cslot;
     if (gm_slot_alloc(st, &cslot) != 0) return -(int64_t)11;
-    cspacepath_t cpath;
-    vka_cspace_make_path(st->vka, cslot, &cpath);
-    int err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+    int err = gm_save_caller(st, cslot);
     if (err) {
         gm_slot_free(st, cslot);
         return -(int64_t)11;

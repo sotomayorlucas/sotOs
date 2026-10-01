@@ -168,9 +168,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                 printf("[futex] vka_cspace_alloc failed err=%d · -EAGAIN\n", err);
                 return -(int64_t)11;
             }
-            cspacepath_t cpath;
-            vka_cspace_make_path(st->vka, cslot, &cpath);
-            err = sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth);
+            err = gm_save_caller(st, cslot);
             if (err) {
                 printf("[futex] SaveCaller failed err=%d · -EAGAIN\n", err);
                 gm_slot_free(st, cslot);
@@ -212,9 +210,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                  * allocator hands the next caller a dirty slot -- on which
                  * SaveCaller then fails, turning one full queue into a
                  * permanent inability to park. */
-                cspacepath_t dead;
-                vka_cspace_make_path(st->vka, cslot, &dead);
-                sot_CNode_Delete(dead.root, dead.capPtr, dead.capDepth);
+                gm_cap_delete(st, cslot);
                 gm_slot_free(st, cslot);
                 return -(int64_t)11;
             }

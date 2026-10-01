@@ -2461,9 +2461,7 @@ static int dave_park_record(dave_box_t *b, sot_cap_t tcb)
     if (gm_slot_alloc(st, &cslot) != 0) {
         printf("[dave] park · no hay cslot\n"); return -1;
     }
-    cspacepath_t cp;
-    vka_cspace_make_path(st->vka, cslot, &cp);
-    if (sot_CNode_SaveCaller(cp.root, cp.capPtr, cp.capDepth) != 0) {
+    if (gm_save_caller(st, cslot) != 0) {
         printf("[dave] park · SaveCaller fallo\n");
         gm_slot_free(st, cslot);
         return -1;

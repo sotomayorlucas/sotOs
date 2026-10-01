@@ -84,13 +84,22 @@ static inline void gm_slot_free(lucas_state_t *st, sot_cap_t slot)
     vka_cspace_free(st->vka, slot);
 }
 
-/* Park the reply capability of the call being served in `slot` (so it can be answered later, from another thread). 0 or an error. */
+/* Park the reply capability of the call being served in `slot` (so it can be answered later, from another thread). 0 or the error. */
 static inline int gm_save_caller(lucas_state_t *st, sot_cap_t slot)
 {
     cspacepath_t p;
 
     vka_cspace_make_path(st->vka, slot, &p);
-    return sot_CNode_SaveCaller(p.root, p.capPtr, p.capDepth) == sot_NoError ? 0 : -1;
+    return sot_CNode_SaveCaller(p.root, p.capPtr, p.capDepth);
+}
+
+/* Delete whatever capability is in `slot` (an empty slot is a harmless no-op). */
+static inline void gm_cap_delete(lucas_state_t *st, sot_cap_t slot)
+{
+    cspacepath_t p;
+
+    vka_cspace_make_path(st->vka, slot, &p);
+    sot_CNode_Delete(p.root, p.capPtr, p.capDepth);
 }
 
 /* Kernel objects of the guest, from its arena. 0 or an error. */

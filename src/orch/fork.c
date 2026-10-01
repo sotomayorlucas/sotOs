@@ -1068,9 +1068,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
         if (gm_slot_alloc(parent, &cslot)) {
             printf("[vfork] parent SaveCaller cspace_alloc failed\n"); goto fail_child;
         }
-        cspacepath_t cpath;
-        vka_cspace_make_path(parent->vka, cslot, &cpath);
-        if (sot_CNode_SaveCaller(cpath.root, cpath.capPtr, cpath.capDepth)) {
+        if (gm_save_caller(parent, cslot)) {
             printf("[vfork] parent SaveCaller failed\n");
             gm_slot_free(parent, cslot);
             goto fail_child;
