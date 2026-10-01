@@ -1,35 +1,24 @@
 /*
- * sotOs · lwIP egress glue (spike).
+ * sotOs · lwIP egress glue.
  *
- * Bridges the vendored mature TCP/IP stack (liblwip + libethdrivers virtio_pci)
- * to orch's seL4 primitives, so OUTBOUND connections (apk/apt/pip) ride a
- * battle-tested stack instead of the hand-rolled  busy-poll path.  The  stack
- * stays for inbound deception (its crafted Linux SYN-ACK / JA3S fingerprint).
+ * Binds the lwIP TCP/IP stack to a second virtio-net NIC, so OUTBOUND connections (apk/apt/pip) ride a mature stack instead of the
+ * hand-rolled busy-poll path. The first NIC and its stack stay for inbound deception (its crafted Linux SYN-ACK / JA3S fingerprint).
  *
- * What this file provides (the "DMA glue"):
- *   - ps_io_port_ops over orch's full-range x86 IOPort cap (legacy virtio regs).
- *   - ps_dma_man over vka + SOTUTILS_PD_SLOT mapping: dma_alloc batches 4 KiB
- *     frames, verifies they landed physically contiguous (QEMU derives the vring
- *     avail/used offsets from one PFN), maps them contiguously into orch's
- *     vspace, and records virt↔phys so dma_pin returns the device-visible paddr.
- *     Mirrors the proven contiguity pattern in src/sotfs/storage_virtio_net.c.
- *   - sys_now() (TSC→ms, approximate) for lwIP's TCP timers (NO_SYS + LWIP_TIMERS).
+ * What this file provides:
+ *   - the capability-checked port access the NIC needs (orch holds the ranges it was given, not every port);
+ *   - one physically contiguous 2 MiB DMA frame that backs the lwIP heap, the vrings and the packet buffers;
+ *   - a legacy virtio-net driver (queues, receive and transmit by copying to and from pbufs) and the lwIP netif over it;
+ *   - sys_now() (TSC to milliseconds) for lwIP's TCP timers (NO_SYS + LWIP_TIMERS).
  *
- * NOT auto-run: orch_lwip_egress_init() must be called explicitly (a later task
- * wires it + a dedicated 2nd virtio-net so it doesn't fight the  stack on one
- * NIC).  orch_lwip_egress_test() does a raw-API GET to prove an egress download.
+ * NOT auto-run: orch_lwip_egress_init() must be called explicitly. orch_lwip_egress_test() does a raw-API GET to prove a download.
  */
 
 #include <sot/ipc.h>
 #include <sot/io.h>
 #include <lucas/gm.h>
 #include <sotapi/sotapi.h>
-#include <sotapi/arch/syscalls.h>
-#include <platsupport/io.h>
-#include <ethdrivers/raw.h>
-#include <ethdrivers/lwip.h>
-#include <ethdrivers/virtio_pci.h>
 #include <lwip/init.h>
+#include <lwip/pbuf.h>
 #include <lwip/netif.h>
 #include <lwip/tcp.h>
 #include <lwip/timeouts.h>
@@ -69,175 +58,231 @@ static uint16_t oeg_second_virtio_net_iobase(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* ps_io_port_ops · over orch's full-range (0x0000-0xFFFF) IOPort cap. */
+/* Ports of the 2nd NIC: the capability that covers each one            */
 /* ------------------------------------------------------------------ */
-static int oeg_io_in(void *cookie, uint32_t port, int io_size, uint32_t *result)
+static uint32_t oeg_in(uint16_t port, int size)
 {
-    (void)cookie;
-    /* §5a · the cap that covers THIS port · orch has no all-ports cap now. */
-    sot_cap_t cap = orch_io_cap_for_port((uint16_t)port);
-    switch (io_size) {
-    case 1: { sot_io_in_t  r = sot_io_in8(cap, (uint16_t)port);
-              if (r.error) return -1;
-              *result = r.result; return 0; }
-    case 2: { sot_io_in_t r = sot_io_in16(cap, (uint16_t)port);
-              if (r.error) return -1;
-              *result = r.result; return 0; }
-    case 4: { sot_io_in_t r = sot_io_in32(cap, (uint16_t)port);
-              if (r.error) return -1;
-              *result = r.result; return 0; }
-    default: return -1;
-    }
+    sot_cap_t cap = orch_io_cap_for_port(port);
+    sot_io_in_t r = size == 1 ? sot_io_in8(cap, port) : size == 2 ? sot_io_in16(cap, port) : sot_io_in32(cap, port);
+
+    return r.error ? 0 : r.result;
 }
-static int oeg_io_out(void *cookie, uint32_t port, int io_size, uint32_t val)
+static void oeg_out(uint16_t port, int size, uint32_t v)
 {
-    (void)cookie;
-    /* §5a · the cap that covers THIS port · orch has no all-ports cap now. */
-    sot_cap_t cap = orch_io_cap_for_port((uint16_t)port);
-    switch (io_size) {
-    case 1: sot_io_out8 (cap, (uint16_t)port, (uint8_t)val);  return 0;
-    case 2: sot_io_out16(cap, (uint16_t)port, (uint16_t)val); return 0;
-    case 4: sot_io_out32(cap, (uint16_t)port, val);           return 0;
-    default: return -1;
-    }
+    sot_cap_t cap = orch_io_cap_for_port(port);
+
+    if (size == 1) sot_io_out8(cap, port, (uint8_t)v);
+    else if (size == 2) sot_io_out16(cap, port, (uint16_t)v);
+    else sot_io_out32(cap, port, v);
 }
 
 /* ------------------------------------------------------------------ */
-/* ps_dma_man · vka frames + PD-slot mapping, contiguity-verified.     */
+/* DMA memory: ONE physically contiguous 2 MiB frame                    */
 /* ------------------------------------------------------------------ */
-#define OEG_DMA_VBASE       0x30000000UL   /* free orch vaddr window (above the  virtio 0x29M-0x2DM) */
-#define OEG_DMA_MAX_REGIONS 16
-#define OEG_DMA_MAX_FRAMES  224            /* ≥ 512 KiB lwIP heap (128 pg) + vrings + margin */
+#define OEG_DMA_VBASE 0x30000000UL   /* free orch vaddr window (above the  virtio 0x29M-0x2DM) */
 
-/* lwIP's RAM heap, placed in DMA-pinnable memory (see lwipopts.h
- * LWIP_RAM_HEAP_POINTER + MEMP_MEM_MALLOC).  Set before lwip_init. */
+/* lwIP's RAM heap (lwipopts.h LWIP_RAM_HEAP_POINTER + MEMP_MEM_MALLOC). Set before lwip_init. */
 unsigned char *oeg_lwip_heap = NULL;
 
-typedef struct { uintptr_t vaddr; size_t first_frame; size_t npages; int contig; int in_use; } oeg_dma_region_t;
-static oeg_dma_region_t g_oeg_regions[OEG_DMA_MAX_REGIONS];
-static uint64_t          g_oeg_frames[OEG_DMA_MAX_FRAMES];     /* frame slots in orch's CNode */
-static uintptr_t         g_oeg_frame_pa[OEG_DMA_MAX_FRAMES];   /* per-page paddr (heap need not be contiguous) */
-static int               g_oeg_nframes = 0;
-static uintptr_t         g_oeg_vbump   = OEG_DMA_VBASE;
-
-/* ONE physically-contiguous 2 MiB page that backs EVERYTHING (lwIP heap + the
- * driver's vrings) via a bump allocator.  Contiguity is mandatory for both: the
- * vring (device derives avail/used from one PFN) AND the RX pbufs in the heap (a
- * straddling pbuf would DMA across a non-contiguous boundary).  A single large
- * page makes all of it contiguous; dma_pin is then a trivial linear map. */
+/* The frame backs EVERYTHING the NIC and the stack need (lwIP heap, the vrings, the packet buffers) through a bump allocator: the
+ * device derives a vring's avail and used rings from one page frame number, so a queue must be physically contiguous, and one large
+ * frame makes all of it contiguous, with a linear virtual-to-physical map. */
 static uintptr_t g_oeg_cbase = 0, g_oeg_cpa = 0, g_oeg_coff = 0, g_oeg_cend = 0;
 
-static void *oeg_dma_alloc(void *cookie, size_t size, int align, int cached, ps_mem_flags_t flags)
-{
-    (void)cookie; (void)flags;
-    /* Preferred path · bump from the single contiguous 2 MiB page (set up by
-     * oeg_dma_init_contig).  Page-align every alloc (the vring needs 4 KiB / PFN
-     * alignment regardless of the `align` arg) → all DMA is physically contiguous. */
-    if (g_oeg_cbase) {
-        uintptr_t off = (g_oeg_coff + 0xFFFu) & ~0xFFFUL;        /* 4 KiB align */
-        uintptr_t need = (size + 0xFFFu) & ~0xFFFUL;
-        if (g_oeg_cbase + off + need > g_oeg_cend) { printf("[lwip-dma] contig pool full (off=0x%lx need=0x%lx)\n",
-                                                            (unsigned long)off, (unsigned long)need); return NULL; }
-        uintptr_t v = g_oeg_cbase + off;
-        g_oeg_coff = off + need;
-        memset((void *)v, 0, need);
-        return (void *)v;
-    }
-    sot_mem_t *nm = orch_native();
-    size_t npages = (size + 0xFFFu) / 0x1000u;
-    if (!nm) return NULL;
-    if (npages == 0) npages = 1;
-    if (align > 0x1000) {           /* page-aligned base already covers ≤4K align (virtio vring align) */
-        printf("[lwip-dma] align %d > 4K unsupported\n", align);
-        return NULL;
-    }
-    if (g_oeg_nframes + (int)npages > OEG_DMA_MAX_FRAMES) { printf("[lwip-dma] out of frame budget\n"); return NULL; }
-
-    int reg = -1;
-    for (int i = 0; i < OEG_DMA_MAX_REGIONS; ++i) if (!g_oeg_regions[i].in_use) { reg = i; break; }
-    if (reg < 0) { printf("[lwip-dma] out of regions\n"); return NULL; }
-
-    int first = g_oeg_nframes;
-    int contig = 1;
-    uintptr_t vbase = g_oeg_vbump;
-    /* Batch-allocate frames, capture each paddr, map each at consecutive vaddrs.
-     * The region is contiguous in VIRTUAL always; physical contiguity is tracked
-     * (dma_pin is per-page-correct either way).  Small allocs (the vring) almost
-     * always land contiguous from a fresh untyped — required for the device, which
-     * derives the avail/used rings from one PFN; we warn if a vring-sized alloc is
-     * not contiguous.  The big lwIP heap does NOT need contiguity. */
-    if (sot_vareserve_at(&nm->va, vbase, npages * 0x1000u) != 0) { printf("[lwip-dma] va window 0x%lx taken\n", (unsigned long)vbase); return NULL; }
-    for (size_t i = 0; i < npages; ++i) {
-        uint64_t *fr = &g_oeg_frames[first + i];
-        if (sot_frame_new(nm, fr) != 0) { printf("[lwip-dma] alloc_frame fail\n"); return NULL; }
-        uintptr_t pa = orch_frame_paddr(*fr);
-        if (pa == 0) { printf("[lwip-dma] GetAddress fail\n"); return NULL; }
-        g_oeg_frame_pa[first + i] = pa;
-        if (i > 0 && pa != g_oeg_frame_pa[first] + i * 0x1000u) contig = 0;
-        if (SOT_OBJ_FN(SOT_OBJ_MAP, *fr, vbase + i * 0x1000u, SOT_R | SOT_W, SOT_CNODE_SELF) < 0) {
-            printf("[lwip-dma] map_page @0x%lx failed\n", (unsigned long)(vbase + i * 0x1000u)); return NULL; }
-    }
-    if (!contig && npages <= 4)   /* vring-sized + non-contiguous → device may misread */
-        printf("[lwip-dma] WARN: %zu-page DMA region not physically contiguous\n", npages);
-    g_oeg_regions[reg] = (oeg_dma_region_t){ .vaddr = vbase, .first_frame = (size_t)first,
-                                             .npages = npages, .contig = contig, .in_use = 1 };
-    g_oeg_nframes += (int)npages;
-    g_oeg_vbump   += npages * 0x1000u;
-    return (void *)vbase;
-}
-
-static uintptr_t oeg_dma_pin(void *cookie, void *addr, size_t size)
-{
-    (void)cookie; (void)size;
-    uintptr_t v = (uintptr_t)addr;
-    if (g_oeg_cbase && v >= g_oeg_cbase && v < g_oeg_cend)   /* contiguous 2 MiB pool · linear */
-        return g_oeg_cpa + (v - g_oeg_cbase);
-    for (int i = 0; i < OEG_DMA_MAX_REGIONS; ++i) {
-        oeg_dma_region_t *r = &g_oeg_regions[i];
-        if (r->in_use && v >= r->vaddr && v < r->vaddr + r->npages * 0x1000u) {
-            if (r->contig)   /* physically contiguous (e.g. the 2 MiB heap) → linear */
-                return g_oeg_frame_pa[r->first_frame] + (v - r->vaddr);
-            size_t page = (v - r->vaddr) >> 12;                  /* else per-page paddr lookup */
-            return g_oeg_frame_pa[r->first_frame + page] + (v & 0xFFFu);
-        }
-    }
-    return 0;   /* not found → pin fails */
-}
-static void oeg_dma_unpin(void *cookie, void *addr, size_t size) { (void)cookie; (void)addr; (void)size; }
-static void oeg_dma_free(void *cookie, void *addr, size_t size)  { (void)cookie; (void)addr; (void)size; /* spike: leak (egress is long-lived) */ }
-static void oeg_dma_cache_op(void *cookie, void *addr, size_t size, dma_cache_op_t op)
-{ (void)cookie; (void)addr; (void)size; (void)op; /* x86: cache-coherent DMA, no-op */ }
-
-/* Allocate a PHYSICALLY-CONTIGUOUS DMA region as a single 2 MiB large page.  The
- * lwIP heap MUST be contiguous: with MEMP_MEM_MALLOC the RX ring buffers are
- * PBUF_RAM from this heap and a ~1500 B pbuf can straddle a 4 KiB boundary; the
- * device DMAs `len` bytes linearly from the one dma_pin'd phys, so if the heap is
- * built from non-contiguous 4 KiB frames the part past the boundary lands in the
- * wrong physical page → silent RX corruption → bad TCP checksum → stall (the
- * intermittent ~270-415 KB stall — it tracked the run-to-run physical layout, not
- * heap size).  A 2 MiB page is one contiguous frame, so nothing straddles. */
 static int oeg_dma_init_contig(void)
 {
     sot_mem_t *nm = orch_native();
-    uint64_t *fr = &g_oeg_frames[g_oeg_nframes];
-    if (!nm || sot_obj_new(nm, SOT_T_FRAME, 512, fr) != 0) {   /* 2 MiB physically-contiguous frame */
-        printf("[lwip-dma] 2 MiB frame alloc failed (no large untyped?) · 4 KiB fallback\n");
+    uint64_t fr;
+
+    if (!nm || sot_obj_new(nm, SOT_T_FRAME, 512, &fr) != 0) {   /* 2 MiB physically-contiguous frame */
+        printf("[lwip-dma] 2 MiB frame alloc failed (no large untyped?)\n");
         return -1;
     }
-    uintptr_t pa = orch_frame_paddr(*fr);
+    uintptr_t pa = orch_frame_paddr(fr);
     if (pa == 0) { printf("[lwip-dma] contig GetAddress fail\n"); return -1; }
-
-    uintptr_t vbase = (g_oeg_vbump + 0x1FFFFFu) & ~0x1FFFFFUL;   /* 2 MiB-align the vaddr */
+    uintptr_t vbase = OEG_DMA_VBASE;
     if (sot_vareserve_at(&nm->va, vbase, 0x200000u) != 0) { printf("[lwip-dma] 2 MiB window @0x%lx taken\n", (unsigned long)vbase); return -1; }
-    if (SOT_OBJ_FN(SOT_OBJ_MAP, *fr, vbase, SOT_R | SOT_W, SOT_CNODE_SELF) < 0) {
+    if (SOT_OBJ_FN(SOT_OBJ_MAP, fr, vbase, SOT_R | SOT_W, SOT_CNODE_SELF) < 0) {
         printf("[lwip-dma] 2 MiB map @0x%lx failed\n", (unsigned long)vbase); return -1; }
-
-    g_oeg_nframes += 1;
-    g_oeg_vbump   = vbase + 0x200000u;
     g_oeg_cbase = vbase; g_oeg_cpa = pa; g_oeg_coff = 0; g_oeg_cend = vbase + 0x200000u;
-    printf("[lwip-dma] contiguous 2 MiB DMA pool @0x%lx pa=0x%lx (heap + vrings)\n",
+    printf("[lwip-dma] contiguous 2 MiB DMA pool @0x%lx pa=0x%lx (heap + vrings + packet buffers)\n",
            (unsigned long)vbase, (unsigned long)pa);
     return 0;
+}
+
+/* `size` zeroed bytes from the pool, `align`-aligned (a power of two), or NULL. */
+static void *oeg_dma_alloc(size_t size, size_t align)
+{
+    uintptr_t off = (g_oeg_coff + align - 1) & ~(uintptr_t)(align - 1);
+
+    if (!g_oeg_cbase || g_oeg_cbase + off + size > g_oeg_cend) {
+        printf("[lwip-dma] pool full (off=0x%lx need=0x%lx)\n", (unsigned long)off, (unsigned long)size);
+        return NULL;
+    }
+    g_oeg_coff = off + size;
+    return (void *)(g_oeg_cbase + off);
+}
+static uintptr_t oeg_dma_pa(const void *p) { return g_oeg_cpa + ((uintptr_t)p - g_oeg_cbase); }
+
+/* ------------------------------------------------------------------ */
+/* The 2nd NIC: a legacy virtio-net over I/O ports, polled or woken by  */
+/* its interrupt. Receive and transmit copy between the packet buffers  */
+/* and lwIP's pbufs.                                                    */
+/* ------------------------------------------------------------------ */
+#define VIO_HOST_FEATURES 0x00
+#define VIO_GUEST_FEATURES 0x04
+#define VIO_QUEUE_PFN     0x08
+#define VIO_QUEUE_SIZE    0x0C
+#define VIO_QUEUE_SEL     0x0E
+#define VIO_QUEUE_NOTIFY  0x10
+#define VIO_STATUS        0x12
+#define VIO_ISR           0x13
+#define VIO_MAC           0x14
+#define VIO_F_MAC         (1u << 5)
+#define VIO_S_ACK 1
+#define VIO_S_DRIVER 2
+#define VIO_S_DRIVER_OK 4
+#define OEG_NET_HDR 10
+#define OEG_BUF 2048
+#define OEG_RX_BUFS 64
+#define OEG_TX_BUFS 64
+
+struct vring_desc { uint64_t addr; uint32_t len; uint16_t flags, next; };
+#define VRING_DESC_F_WRITE 2
+
+typedef struct {
+    uint16_t io_base, qsz;
+    volatile struct vring_desc *desc[2];
+    volatile uint16_t *avail[2];       /* flags, idx, ring[] */
+    volatile uint16_t *used[2];        /* flags, idx, then {id, len} pairs of u32 */
+    uint16_t avail_idx[2], used_seen[2];
+    uint8_t *rxbuf, *txbuf;
+    uint8_t tx_busy[OEG_TX_BUFS];
+    uint8_t mac[6];
+    struct netif *netif;
+} oeg_nic_t;
+static oeg_nic_t g_oeg_nic;
+
+static void oeg_nic_notify(oeg_nic_t *n, int q) { oeg_out((uint16_t)(n->io_base + VIO_QUEUE_NOTIFY), 2, (uint32_t)q); }
+
+static int oeg_nic_queue(oeg_nic_t *n, int q)
+{
+    oeg_out((uint16_t)(n->io_base + VIO_QUEUE_SEL), 2, (uint32_t)q);
+    uint32_t qsz = oeg_in((uint16_t)(n->io_base + VIO_QUEUE_SIZE), 2);
+    if (qsz == 0) return -1;
+    n->qsz = (uint16_t)qsz;
+    size_t desc_bytes = 16u * qsz, avail_bytes = 6u + 2u * qsz;
+    size_t used_off = (desc_bytes + avail_bytes + 4095u) & ~(size_t)4095u;
+    uint8_t *mem = oeg_dma_alloc(used_off + 6u + 8u * qsz, 4096);
+    if (!mem) return -1;
+    n->desc[q] = (volatile struct vring_desc *)mem;
+    n->avail[q] = (volatile uint16_t *)(mem + desc_bytes);
+    n->used[q] = (volatile uint16_t *)(mem + used_off);
+    oeg_out((uint16_t)(n->io_base + VIO_QUEUE_PFN), 4, (uint32_t)(oeg_dma_pa(mem) >> 12));
+    return 0;
+}
+
+static void oeg_nic_post_rx(oeg_nic_t *n, uint16_t id)
+{
+    n->desc[0][id].addr = oeg_dma_pa(n->rxbuf + (size_t)id * OEG_BUF);
+    n->desc[0][id].len = OEG_BUF;
+    n->desc[0][id].flags = VRING_DESC_F_WRITE;
+    n->avail[0][2 + (n->avail_idx[0] % n->qsz)] = id;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    n->avail_idx[0]++;
+    __atomic_store_n(&n->avail[0][1], n->avail_idx[0], __ATOMIC_RELEASE);
+}
+
+static int oeg_nic_init(oeg_nic_t *n, uint16_t io_base)
+{
+    memset(n, 0, sizeof *n);
+    n->io_base = io_base;
+    oeg_out((uint16_t)(io_base + VIO_STATUS), 1, 0);                       /* reset */
+    oeg_out((uint16_t)(io_base + VIO_STATUS), 1, VIO_S_ACK);
+    oeg_out((uint16_t)(io_base + VIO_STATUS), 1, VIO_S_ACK | VIO_S_DRIVER);
+    uint32_t feat = oeg_in((uint16_t)(io_base + VIO_HOST_FEATURES), 4);
+    oeg_out((uint16_t)(io_base + VIO_GUEST_FEATURES), 4, feat & VIO_F_MAC);   /* only the MAC: no offloads, no mergeable buffers */
+    for (int q = 0; q < 2; ++q)
+        if (oeg_nic_queue(n, q) != 0) { printf("[lwip-egress] virtio queue %d setup failed\n", q); return -1; }
+    n->rxbuf = oeg_dma_alloc((size_t)OEG_RX_BUFS * OEG_BUF, 4096);
+    n->txbuf = oeg_dma_alloc((size_t)OEG_TX_BUFS * OEG_BUF, 4096);
+    if (!n->rxbuf || !n->txbuf) return -1;
+    for (int i = 0; i < 6; ++i) n->mac[i] = (uint8_t)oeg_in((uint16_t)(io_base + VIO_MAC + i), 1);
+    for (uint16_t i = 0; i < OEG_RX_BUFS; ++i) oeg_nic_post_rx(n, i);
+    oeg_out((uint16_t)(io_base + VIO_STATUS), 1, VIO_S_ACK | VIO_S_DRIVER | VIO_S_DRIVER_OK);
+    oeg_nic_notify(n, 0);
+    return 0;
+}
+
+/* frames from the wire into lwIP, and the transmit buffers the device is done with back to the free list */
+static void oeg_nic_poll(oeg_nic_t *n)
+{
+    int reposted = 0;
+
+    for (;;) {
+        uint16_t idx = __atomic_load_n(&n->used[0][1], __ATOMIC_ACQUIRE);
+        if (idx == n->used_seen[0]) break;
+        volatile uint32_t *e = (volatile uint32_t *)&n->used[0][2] + 2u * (n->used_seen[0] % n->qsz);
+        uint32_t id = e[0], len = e[1];
+        n->used_seen[0]++;
+        if (id < OEG_RX_BUFS && len > OEG_NET_HDR && len <= OEG_BUF) {
+            uint16_t flen = (uint16_t)(len - OEG_NET_HDR);
+            struct pbuf *p = pbuf_alloc(PBUF_RAW, flen, PBUF_POOL);
+            if (p) {
+                pbuf_take(p, n->rxbuf + (size_t)id * OEG_BUF + OEG_NET_HDR, flen);
+                if (n->netif->input(p, n->netif) != ERR_OK) pbuf_free(p);
+            }
+        }
+        if (id < OEG_RX_BUFS) { oeg_nic_post_rx(n, (uint16_t)id); reposted = 1; }
+    }
+    if (reposted) oeg_nic_notify(n, 0);
+    for (;;) {
+        uint16_t idx = __atomic_load_n(&n->used[1][1], __ATOMIC_ACQUIRE);
+        if (idx == n->used_seen[1]) break;
+        volatile uint32_t *e = (volatile uint32_t *)&n->used[1][2] + 2u * (n->used_seen[1] % n->qsz);
+        if (e[0] < OEG_TX_BUFS) n->tx_busy[e[0]] = 0;
+        n->used_seen[1]++;
+    }
+}
+
+static err_t oeg_linkoutput(struct netif *netif, struct pbuf *p)
+{
+    oeg_nic_t *n = (oeg_nic_t *)netif->state;
+    int id = -1;
+
+    oeg_nic_poll(n);                                     /* reclaim finished transmits first */
+    for (int i = 0; i < OEG_TX_BUFS; ++i)
+        if (!n->tx_busy[i]) { id = i; break; }
+    if (id < 0 || p->tot_len + OEG_NET_HDR > OEG_BUF) return ERR_MEM;
+    uint8_t *buf = n->txbuf + (size_t)id * OEG_BUF;
+    memset(buf, 0, OEG_NET_HDR);
+    pbuf_copy_partial(p, buf + OEG_NET_HDR, p->tot_len, 0);
+    n->tx_busy[id] = 1;
+    n->desc[1][id].addr = oeg_dma_pa(buf);
+    n->desc[1][id].len = (uint32_t)(OEG_NET_HDR + p->tot_len);
+    n->desc[1][id].flags = 0;
+    n->avail[1][2 + (n->avail_idx[1] % n->qsz)] = (uint16_t)id;
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    n->avail_idx[1]++;
+    __atomic_store_n(&n->avail[1][1], n->avail_idx[1], __ATOMIC_RELEASE);
+    oeg_nic_notify(n, 1);
+    return ERR_OK;
+}
+
+static err_t oeg_netif_init(struct netif *netif)
+{
+    oeg_nic_t *n = (oeg_nic_t *)netif->state;
+
+    netif->name[0] = 'e';
+    netif->name[1] = '0';
+    netif->hwaddr_len = 6;
+    memcpy(netif->hwaddr, n->mac, 6);
+    netif->mtu = 1500;
+    netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_LINK_UP;
+    netif->output = etharp_output;
+    netif->linkoutput = oeg_linkoutput;
+    n->netif = netif;
+    return ERR_OK;
 }
 
 /* ------------------------------------------------------------------ */
@@ -254,8 +299,6 @@ uint32_t sys_now(void)
 /* Init + assembly.                                                    */
 /* ------------------------------------------------------------------ */
 static struct netif  g_oeg_netif;
-static lwip_iface_t *g_oeg_iface = NULL;
-static ps_io_ops_t   g_oeg_io_ops;
 static int           g_oeg_up = 0;
 
 int orch_lwip_egress_init(void)
@@ -264,49 +307,25 @@ int orch_lwip_egress_init(void)
     uint16_t io_base = oeg_second_virtio_net_iobase();
     if (io_base == 0) { printf("[lwip-egress] no 2nd virtio-net · egress self-test skipped\n"); return -1; }
 
-    memset(&g_oeg_io_ops, 0, sizeof(g_oeg_io_ops));
-    g_oeg_io_ops.io_port_ops = (ps_io_port_ops_t){ .cookie = NULL,
-        .io_port_in_fn = oeg_io_in, .io_port_out_fn = oeg_io_out };
-    g_oeg_io_ops.dma_manager = (ps_dma_man_t){ .cookie = NULL,
-        .dma_alloc_fn = oeg_dma_alloc, .dma_free_fn = oeg_dma_free,
-        .dma_pin_fn = oeg_dma_pin, .dma_unpin_fn = oeg_dma_unpin,
-        .dma_cache_op_fn = oeg_dma_cache_op };
-    /* malloc_ops: liblwip/the eth driver use plain malloc — provide muslc's. */
-    extern int sotplatsupport_new_malloc_ops(ps_malloc_ops_t *ops);
-    if (sotplatsupport_new_malloc_ops(&g_oeg_io_ops.malloc_ops) != 0) {
-        printf("[lwip-egress] malloc_ops init failed\n"); return -1;
-    }
-
-    /* Place lwIP's RAM heap in DMA-pinnable memory BEFORE lwip_init (mem_init
-     * reads LWIP_RAM_HEAP_POINTER == oeg_lwip_heap).  MEM_SIZE=128 KiB + slack for
-     * the heap bookkeeping/alignment.  Contiguous (oeg_dma_alloc verifies). */
-    (void)oeg_dma_init_contig();   /* set up the contiguous 2 MiB DMA pool (heap + vrings bump from it) */
-    oeg_lwip_heap = (unsigned char *)oeg_dma_alloc(NULL, 0x84000, 0x1000, 1, 0);   /* 512 KiB heap + slack */
+    /* lwIP's RAM heap goes in the DMA pool (nothing requires it, but the pool is the one big contiguous allocation orch makes for the NIC). */
+    (void)oeg_dma_init_contig();
+    oeg_lwip_heap = (unsigned char *)oeg_dma_alloc(0x84000, 0x1000);   /* 512 KiB heap + slack */
     if (!oeg_lwip_heap) { printf("[lwip-egress] lwIP heap alloc failed\n"); return -1; }
-    if (!oeg_lwip_heap) { printf("[lwip-egress] lwIP heap dma_alloc failed (contiguity?)\n"); return -1; }
 
     lwip_init();
-
-    ethif_virtio_pci_config_t cfg = {
-        .io_base   = io_base,    /* the 2nd NIC's legacy I/O BAR (the  stack owns the 1st) */
-        .mmio_base = NULL,       /* legacy: I/O ports, no MMIO */
-    };
-    g_oeg_iface = ethif_new_lwip_driver(g_oeg_io_ops, &g_oeg_io_ops.dma_manager,
-                                        ethif_virtio_pci_init, &cfg);
-    if (!g_oeg_iface) { printf("[lwip-egress] ethif_new_lwip_driver failed\n"); return -1; }
+    if (oeg_nic_init(&g_oeg_nic, io_base) != 0) { printf("[lwip-egress] NIC init failed\n"); return -1; }
 
     ip4_addr_t ip, mask, gw;
     IP4_ADDR(&ip,   10, 0, 2, 15);
     IP4_ADDR(&mask, 255, 255, 255, 0);
     IP4_ADDR(&gw,   10, 0, 2, 2);
-    if (!netif_add(&g_oeg_netif, &ip, &mask, &gw, g_oeg_iface,
-                   g_oeg_iface->ethif_init, ethernet_input)) {
+    if (!netif_add(&g_oeg_netif, &ip, &mask, &gw, &g_oeg_nic, oeg_netif_init, ethernet_input)) {
         printf("[lwip-egress] netif_add failed\n"); return -1;
     }
     netif_set_default(&g_oeg_netif);
     netif_set_up(&g_oeg_netif);
     g_oeg_up = 1;
-    printf("[lwip-egress] netif up · ip=10.0.2.15 · io_base=0x%x\n", cfg.io_base);
+    printf("[lwip-egress] netif up · ip=10.0.2.15 · io_base=0x%x\n", io_base);
 
     /* TSC self-calibration · tight Wait-loop on the PIT (true 100 Hz / QEMU real
      * time): consume 100 ticks = 1.000 s wall-clock, rdtsc delta = real TSC freq.
@@ -334,12 +353,11 @@ int orch_lwip_egress_init(void)
 }
 
 /* Pump: drain RX into lwIP + run TCP timers.  Call from orch's loop while egress
- * is live.  ethif_lwip_poll() runs the eth driver's raw_poll → feeds frames to
- * netif->input; the IRQ variant (ethif_lwip_handle_irq) hooks the virtio-net IRQ. */
+ * is live.  The receive path feeds frames to netif->input; the interrupt variant (oeg_pump_step) reads the device's ISR first. */
 void orch_lwip_egress_poll(void)
 {
-    if (!g_oeg_up || !g_oeg_iface) return;
-    ethif_lwip_poll(g_oeg_iface);
+    if (!g_oeg_up) return;
+    oeg_nic_poll(&g_oeg_nic);
     sys_check_timeouts();
 }
 
@@ -397,7 +415,8 @@ static void oeg_pump_step(void)
     if (ntf != 0 && pit != 0) {
         sot_word_t badge = 0;
         sot_wait(ntf, &badge);                   /* wakes on RX IRQ (0x100) OR PIT tick (0x200) */
-        ethif_lwip_handle_irq(g_oeg_iface, 10);   /* ISR ack + complete_tx/rx + refill */
+        (void)oeg_in((uint16_t)(g_oeg_nic.io_base + VIO_ISR), 1);   /* reading the ISR deasserts the level interrupt */
+        oeg_nic_poll(&g_oeg_nic);
         sys_check_timeouts();
         sot_cap_t h = orch_lwip_irq_handler();
         if (h)   sot_irq_ack(h);          /* re-arm the level RX IRQ */

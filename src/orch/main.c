@@ -4929,7 +4929,7 @@ int main(int argc, char *argv[]) {
                     extern void com3_init(void); extern int com3_present(void);
                     extern size_t com3_stdio_write(void *data, size_t count);
                     /* returns the previous write_buf_fn (size_t(*)(void*,size_t)) · ignored */
-                    extern size_t (*sotmuslcsys_register_stdio_write_fn(
+                    extern size_t (*sotrt_stdio_hook(
                         size_t (*fn)(void *, size_t)))(void *, size_t);
                     com2_init();
                     if (com2_present()) {
@@ -5000,7 +5000,7 @@ int main(int argc, char *argv[]) {
                          * is the LAST thing, after which orch stdout goes to COM3 and
                          * the operator console (COM1) is clean. */
                         printf("[orch] orch debug firehose → COM3 (operator console now clean)\n");
-                        sotmuslcsys_register_stdio_write_fn(com3_stdio_write);
+                        sotrt_stdio_hook(com3_stdio_write);
                     }
 
                     /* sotctl-native arc · Slice 3 boot proof: spawn the NATIVE

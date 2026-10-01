@@ -7,6 +7,6 @@ target_link_libraries(sotOs-anomaly
     sotos-string
     sotapi
     muslc
-    sotmuslcsys
-    sotdebug
-    utils)
+    sotsys sotrt
+
+    )

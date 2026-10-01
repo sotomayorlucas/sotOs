@@ -36,6 +36,6 @@ target_link_libraries(sotOs-sotcron
     sotos-string
     sotapi
     muslc
-    sotmuslcsys
-    sotdebug
-    utils)
+    sotsys sotrt
+
+    )

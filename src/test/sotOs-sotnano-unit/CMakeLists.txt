@@ -18,6 +18,6 @@ target_link_libraries(sotOs-sotnano-unit
     sotos-string
     sotapi
     muslc
-    sotmuslcsys
-    sotdebug
-    utils)
+    sotsys sotrt
+
+    )

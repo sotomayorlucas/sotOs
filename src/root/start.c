@@ -1,0 +1,53 @@
+/* The root task's start: it is not started by a parent, so there is no start-up stack: build the argv, envp and auxiliary vector a
+ * program would have found there (thread-local storage comes from the linker's symbols) and run the common start. */
+#include <elf.h>
+#include <stddef.h>
+#include <sotapi/sotapi.h>
+#include <sot/rt.h>
+#include <sot/stack.h>
+#include "start.h"
+
+extern unsigned int _tdata_start[], _tdata_end[], _tbss_start[], _tbss_end[];
+extern int main(void);
+
+static sot_BootInfo *g_bootinfo;
+
+sot_BootInfo *
+root_bootinfo(void)
+{
+	return g_bootinfo;
+}
+
+void
+root_start_c(sot_BootInfo *bootinfo)
+{
+	uintptr_t tdata_start = (uintptr_t)&_tdata_start[0];
+	uintptr_t tdata_end = (uintptr_t)&_tdata_end[0];
+	uintptr_t tbss_start = (uintptr_t)&_tbss_start[0];
+	uintptr_t tbss_end = (uintptr_t)&_tbss_end[0];
+	Elf64_Phdr tls_header;
+	static char const *const argv[2] = { "rootserver", NULL };
+	static char const *const envp[2] = { "sotos=1", NULL };
+	struct sot_auxv auxv[5];
+
+	g_bootinfo = bootinfo;
+	if (tdata_start == 0) {		/* an empty .tdata: the linker gives its symbols the address 0 */
+		tdata_start = tbss_start;
+		tdata_end = tbss_start;
+	}
+	tls_header = (Elf64_Phdr){
+		.p_type = PT_TLS,
+		.p_vaddr = tdata_start,
+		.p_filesz = tdata_end - tdata_start,
+		.p_memsz = tbss_end - tdata_start,
+		.p_align = sizeof(uintptr_t),
+	};
+	auxv[0] = (struct sot_auxv){ SOT_AT_PHENT, sizeof(Elf64_Phdr) };
+	auxv[1] = (struct sot_auxv){ SOT_AT_PHNUM, 1 };
+	auxv[2] = (struct sot_auxv){ SOT_AT_PHDR, (uint64_t)&tls_header };
+	auxv[3] = (struct sot_auxv){ SOT_AT_IPC_BUFFER_PTR, (uint64_t)bootinfo->ipcBuffer };
+	auxv[4] = (struct sot_auxv){ 0, 0 };
+	sotrt_start_main((int (*)(int, char **, char **))main, 1, argv, envp, auxv);
+	for (;;)
+		;
+}

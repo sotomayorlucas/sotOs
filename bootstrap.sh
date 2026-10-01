@@ -277,7 +277,7 @@ ln -snf sotkernel/vendor/sot_tools/cmake-tool/init-build.sh init-build.sh
 ln -snf ../sotkernel/vendor/sot_tools/cmake-tool tools/cmake-tool
 ln -snf ../sotkernel/vendor/util_libs             projects/util_libs
 ln -snf ../sotkernel/vendor/sot_libs             projects/sot_libs
-ln -snf ../sotkernel/vendor/sotruntime           projects/sotruntime
+ln -snf ../sotkernel/rt                          projects/sotrt
 ln -snf ../src                                    projects/sotOs
 ln -snf ../sotkernel/compat                       projects/sotk
 

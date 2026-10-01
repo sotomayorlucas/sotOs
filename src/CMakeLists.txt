@@ -71,8 +71,8 @@ add_compile_options(-Wall -Wextra)
 # (Deferred to the end of the top-level directory: the order in which projects/* are added is alphabetical, and the libraries' directory
 # name no longer sorts before sotOs.)
 function(sot_promote_system_includes)
-    foreach(_sotlib sotutils sotallocman sotvka sotplatsupport sotsimple
-                     sotsimple-default sotmuslcsys sotdebug utils)
+    foreach(_sotlib sotutils sotallocman sotvka  sotsimple
+                     sotsimple-default sotsys sotrt  )
         if(TARGET ${_sotlib})
             get_target_property(_sotinc ${_sotlib} INTERFACE_INCLUDE_DIRECTORIES)
             if(_sotinc)
@@ -223,8 +223,9 @@ add_subdirectory(sotguard)
 add_subdirectory(sottrace)
 add_subdirectory(sotfs)
 add_subdirectory(sto)
+add_subdirectory(lwip)     # lwIP for orch's outbound connections
 add_subdirectory(sotlibc)  # world-#3 native C runtime (freestanding · NO muslc symbols)
-add_subdirectory(sotcrt)   # world-#3 crt0/bridge (over sotruntime)
+add_subdirectory(sotcrt)   # world-#3 C-runtime bridge (over sotrt)
 add_subdirectory(sotctl)   # native operator CLI (sotabi · M4/M5)
 add_subdirectory(test)
 add_subdirectory(bench)

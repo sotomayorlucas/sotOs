@@ -14,6 +14,6 @@ target_link_libraries(sotOs-wal-unit
     sotos-string
     sotapi
     muslc
-    sotmuslcsys
-    sotdebug
-    utils)
+    sotsys sotrt
+
+    )

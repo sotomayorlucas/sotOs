@@ -449,10 +449,8 @@ target_link_libraries(sotOs-lucas
     sotos-sottrace
     sotapi
     muslc
-    sotmuslcsys
-    sotplatsupport
-    sotdebug
-    utils
+    sotsys sotrt
+
     cpio
     sotos-sotguard      # SG-FS Phase 2 · sotGuard event bus producers
  sotos-persona)

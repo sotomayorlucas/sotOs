@@ -391,16 +391,11 @@ target_link_libraries(sotOs-lucas-orch
     sotOs-lucas
     sotapi
     muslc
-    sotmuslcsys
-    sotplatsupport
-    sotdebug
-    utils
+    sotsys sotrt
+
     cpio
-    # lwIP egress spike · mature TCP/IP for outbound (apk/apt/pip).  liblwip stack
-    # + libethdrivers virtio_pci driver + the lwIP netif glue + util_libs platsupport.
-    lwip
-    ethdrivers
-    platsupport
+    # lwIP egress · mature TCP/IP for outbound (apk/apt/pip); the NIC driver is src/orch/lwip_egress.c
+    sotlwip
     sotos-sotguard)      # SG-NET Phase 2 · sotGuard event-bus producers
 
 if(SOTOS_DIAG)

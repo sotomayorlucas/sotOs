@@ -12,7 +12,7 @@
 #define SOT_IPC_H
 
 #include <stdint.h>
-#include <sotapi/sotapi.h>		/* sot_cap_t, and the thread's IPC buffer until the native runtime owns it */
+#include <sotapi/sotapi.h>		/* sot_cap_t (until sot/types.h replaces the legacy headers) */
 #include <sotk/abi.h>
 #include "../../libsot/sot.h"
 
@@ -69,10 +69,12 @@ sot_msg_get(const sot_msg_t *m, unsigned i)
 #include <sot/host_ipc.h>
 #else
 /* the calling thread's IPC buffer (registered with the kernel at thread creation) */
+extern __thread struct sot_ipcbuf *sot__ipcbuf;	/* sotrt: set at the thread's start */
+
 static inline struct sot_ipcbuf *
 sot__ib(void)
 {
-	return (struct sot_ipcbuf *)sot_GetIPCBuffer();
+	return sot__ipcbuf;
 }
 
 #define SOT__NB (1ULL << 62)	/* in the slot: never block */

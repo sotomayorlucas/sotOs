@@ -7,7 +7,7 @@ target_link_libraries(sotOs-wl-compositor
     sotos-string
     sotapi
     muslc
-    sotmuslcsys
-    sotdebug
-    utils)
+    sotsys sotrt
+
+    )
 

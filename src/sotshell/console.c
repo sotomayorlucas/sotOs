@@ -3,7 +3,7 @@
 /* UART, keyboard and framebuffer transport for the native operator console. */
 #include <stdio.h>
 #include <string.h>
-#include <arch_stdio.h>
+#include <sot/rt.h>
 #include <orch/proto.h>
 
 #include "console.h"
@@ -202,7 +202,7 @@ sotshell_console_init(sot_cap_t orch_ep, sot_cap_t data_cap, sot_cap_t lsr_cap)
 	io_authority_selftest();
 	sotshell_readline_init(sotshell_console_getchar, orch_ep);
 	orch_endpoint = orch_ep;
-	serial_writer = sotmuslcsys_register_stdio_write_fn(console_write);
+	serial_writer = sotrt_stdio_hook(console_write);
 }
 
 void

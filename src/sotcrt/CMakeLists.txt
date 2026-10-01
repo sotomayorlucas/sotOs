@@ -4,7 +4,7 @@
 # by sotruntime (load-bearing · the seL4 ABI).  sotcrt is the THIN layer on top
 # bridging the few STANDARD C-runtime symbols a native binary (and the seL4
 # support libs) reference to sotlibc's sot_* implementations — so a world-#3
-# binary links sotcrt + sotlibc + sotapi + sotruntime and needs NO sotmuslcsys
+# binary links sotcrt + sotlibc + sotapi + sotruntime and needs NO sotsys sotrt
 # (the Linux-syscall stdio backend the LUCAS guests use).
 add_library(sotcrt STATIC sotcrt.c)
 

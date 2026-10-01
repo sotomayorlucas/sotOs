@@ -1,6 +1,6 @@
 #include "bootstrap.h"
 
-#include <sotplatsupport/bootinfo.h>
+#include "start.h"
 #include <sotapi/constants.h>
 #include <stdio.h>
 #include <cpio/cpio.h>
@@ -33,7 +33,7 @@ static int native_selftest(sotos_env_t *env)
 
 int sotos_bootstrap(sotos_env_t *env)
 {
-    env->boot_info = platsupport_get_bootinfo();
+    env->boot_info = root_bootinfo();
     if (!env->boot_info) {
         printf("[root] platsupport_get_bootinfo failed\n");
         return -1;

@@ -7,6 +7,6 @@ target_link_libraries(sotOs-wl-canary
     sotos-string
     sotapi
     muslc
-    sotmuslcsys
-    sotdebug
-    utils)
+    sotsys sotrt
+
+    )

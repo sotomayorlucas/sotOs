@@ -49,6 +49,8 @@ MakeCPIO(children_archive.o "${CHILD_BINS}"
             "${LUCAS_ARCH_PRCTL_BIN}")
 
 add_executable(sotOs-root
+    start.c
+    start.S
     main.c
     bootstrap.c
     procd_shm_map.c
@@ -61,13 +63,13 @@ target_include_directories(sotOs-root PRIVATE
     .
 )
 
+target_compile_definitions(sotOs-root PRIVATE SOTOS_ROOT_STACK=65536)
+
 target_link_libraries(sotOs-root
     sotos-string
     sotapi
     muslc
-    sotmuslcsys
-    sotplatsupport
-    sotdebug
-    utils
+    sotsys sotrt
+
     sotOs-lucas
 )

@@ -4,11 +4,10 @@ if(NOT SOTK)
     return()
 endif()
 
+# The root task's entry glue: builds the boot information the root task reads (src/root) from the kernel's, and enters it.
 add_library(sotk_compat STATIC
     src/sotk_start.S
-    src/sotk_invoke.c
-    src/sotk_root.c
-    src/utspace_sotk.c)
+    src/sotk_root.c)
 
 target_include_directories(sotk_compat PUBLIC
     ${CMAKE_CURRENT_LIST_DIR}/include
@@ -17,10 +16,4 @@ target_include_directories(sotk_compat PUBLIC
 target_link_libraries(sotk_compat PUBLIC
     sotapi
     sot_autoconf
-    sotvka
-    sotvspace
-    sotallocman
-    sotutils
-    sotsimple
-    utils
     muslc)

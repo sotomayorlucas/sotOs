@@ -25,9 +25,8 @@ target_link_libraries(sotOs-net-synth
     sotos-string
     sotapi
     muslc
-    sotmuslcsys
-    sotdebug
-    utils
+    sotsys sotrt
+
     bearssl)
 
 # Per-installation SSH credentials (scripts/gen-ssh-creds.sh).  CONFIGURE_DEPENDS

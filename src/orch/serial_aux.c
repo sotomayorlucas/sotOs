@@ -135,7 +135,7 @@ void com3_init(void)    { if ((g_com3 = uart_present(COM3_BASE))) uart_init(COM3
 int  com3_present(void) { return g_com3; }
 
 /* muslc stdio write_buf_fn: orch's printf/writev → COM3, byte for byte, when COM3
- * is present.  Registered via sotmuslcsys_register_stdio_write_fn so the whole
+ * is present.  Registered via sotrt_stdio_hook so the whole
  * orch debug firehose leaves COM1, freeing the operator console.  Returns count
  * so writev reports every byte consumed (the bytes still go out a UART → the
  * VM-exit yield the firehose provided for inbound DMA is preserved). */
