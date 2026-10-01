@@ -155,7 +155,7 @@ int main(void)
 		sot_vareserve_init(&m.va, mr, 8);
 		m.ut = 3;
 		memset(&c, 0, sizeof c);
-		c.cs_slots = 1024; c.stack_pages = 4; c.prio = 10; c.fault_src = 55; c.scratch_va = 0x7000000;
+		c.cs_slots = 1024; c.stack_pages = 4; c.prio = 10; c.fault_src = 55; c.asid_src = 66; c.scratch_va = 0x7000000;
 		c.frames = frames; c.fva = fva; c.frames_cap = 8;
 		rc = sot_spawn_configure(&m, &p, pr, 16, img, sizeof img, &c);
 		if (rc != 0) {					/* every failure point: nothing may survive */
@@ -174,7 +174,7 @@ int main(void)
 		/* IPC buffer right after the image, a guard page, then the stack */
 		assert(p.ipcbuf_va == 0x404000 && child_byte(p.vspace, p.ipcbuf_va) && !child_byte(p.vspace, p.ipcbuf_va + 4096));
 		assert(p.stack_top == 0x404000 + 2 * 4096 + 4 * 4096 && child_byte(p.vspace, p.stack_top - 1) && !child_byte(p.vspace, p.stack_top));
-		assert(cs_live[SOT_CS_CNODE] && cs_live[SOT_CS_FAULT_EP] && cs_live[SOT_CS_VSPACE] && cs_live[SOT_CS_TCB] && !cs_live[SOT_CS_ASID]);
+		assert(cs_live[SOT_CS_CNODE] && cs_live[SOT_CS_FAULT_EP] && cs_live[SOT_CS_VSPACE] && cs_live[SOT_CS_TCB] && cs_live[SOT_CS_ASID] && cs_src[SOT_CS_ASID] == 66);
 		/* parent gives it two capabilities: they land at 8 and 9, the numbers argv will carry */
 		assert(sot_cs_give(&p, 70, SOT_W, 7) == 8 && sot_cs_give(&p, 71, SOT_R, SOT_KEEP_BADGE) == 9);
 		assert(!resumed);

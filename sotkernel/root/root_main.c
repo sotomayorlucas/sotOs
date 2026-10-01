@@ -915,7 +915,7 @@ libsot_spawn(void)
 	sot_slots_init(&m.slots, 720, 800, fl, 64);
 	sot_vareserve_init(&m.va, mr, 8);
 	m.ut = UT;
-	cfg.vs_pages = 24; cfg.cs_slots = 64; cfg.stack_pages = 4; cfg.prio = 10; cfg.fault_src = 0; cfg.elf_flags = 0;
+	cfg.asid_src = 0; cfg.vs_pages = 24; cfg.cs_slots = 64; cfg.stack_pages = 4; cfg.prio = 10; cfg.fault_src = 0; cfg.elf_flags = 0;
 	cfg.scratch_va = VA(23); cfg.frames = frames; cfg.fva = fva; cfg.frames_cap = 4; cfg.nframes = 0;
 	eq("libsot spawn: configure (CNode 64 slots, VSpace, image, IPC buffer, stack)", sot_spawn_configure(&m, &p, pr, 16, elfimg, sizeof elfimg, &cfg), 0);
 	eq("libsot spawn: the service endpoint", sot_obj(SOT_OBJ_RETYPE2, (uint64_t)&rt, 0, 0, 0), 0);

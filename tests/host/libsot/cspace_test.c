@@ -32,12 +32,13 @@ int main(void)
 
 	memset(&p, 0, sizeof p);
 	p.cnode = 900; p.vspace = 901; p.tcb = 902;
-	assert(sot_cs_init(&p, NS, 55) == 0);
+	assert(sot_cs_init(&p, NS, 55, 66) == 0);
 	assert(live[SOT_CS_CNODE] && src_of[SOT_CS_CNODE] == 900);
 	assert(live[SOT_CS_FAULT_EP] && src_of[SOT_CS_FAULT_EP] == 55 && rights_of[SOT_CS_FAULT_EP] == SOT_W);	/* it can only SEND its faults */
 	assert(live[SOT_CS_VSPACE] && src_of[SOT_CS_VSPACE] == 901);
 	assert(live[SOT_CS_TCB] && src_of[SOT_CS_TCB] == 902);
-	assert(!live[SOT_CS_NULL] && !live[SOT_CS_ASID] && !live[SOT_CS_SC] && !live[SOT_CS_REPLY]);
+	assert(!live[SOT_CS_NULL] && !live[SOT_CS_SC] && !live[SOT_CS_REPLY]);
+	assert(live[SOT_CS_ASID] && src_of[SOT_CS_ASID] == 66);			/* the transitional ASID capability */
 	assert(sot_cs_give(&p, 70, SOT_R, 9) == SOT_CS_FIRST_FREE);		/* the first gift is slot 8: children rely on it */
 	assert(sot_cs_give(&p, 71, SOT_W, SOT_KEEP_BADGE) == SOT_CS_FIRST_FREE + 1);
 	assert(badge_of[8] == 9 && rights_of[8] == SOT_R && src_of[9] == 71 && badge_of[9] == SOT_KEEP_BADGE);
@@ -50,7 +51,7 @@ int main(void)
 
 	memset(live, 0, sizeof live); memset(&p, 0, sizeof p);
 	p.cnode = 900; p.vspace = 901; p.tcb = 902;
-	assert(sot_cs_init(&p, NS, 0) == 0 && !live[SOT_CS_FAULT_EP]);		/* no fault endpoint: slot 2 stays empty */
+	assert(sot_cs_init(&p, NS, 0, 0) == 0 && !live[SOT_CS_FAULT_EP] && !live[SOT_CS_ASID]);		/* no fault endpoint: slot 2 stays empty */
 	printf("cspace_test: ok\n");
 	return 0;
 }

@@ -21,6 +21,7 @@ struct sot_spawn_cfg {
 	uint64_t	cs_slots;		/* slots in the child's CNode (a power of two, >= SOT_CS_FIRST_FREE) */
 	uint64_t	stack_pages;		/* SOT_SPAWN_WINDOW .. 64 */
 	uint64_t	prio;
+	uint64_t	asid_src;		/* our slot copied into the child's slot 4 (transitional: the ASID pool capability orch uses), 0 = none */
 	uint64_t	fault_src;		/* our slot of the endpoint its faults go to, 0 = none */
 	unsigned	elf_flags;		/* SOT_ELF_* */
 	uint64_t	scratch_va;		/* a page-aligned address of ours that is free, for staging pages */
@@ -60,7 +61,7 @@ sot_spawn_configure(sot_mem_t *m, sot_proc_t *p, sot_va_range_t *va_storage, siz
 		goto fail_elf;
 	if (sot_proc_map_new(m, p, stack_lo, c->stack_pages, SOT_R | SOT_W, stack_slots) != 0)
 		goto fail_ipc;
-	if (sot_cs_init(p, c->cs_slots, c->fault_src) != 0)
+	if (sot_cs_init(p, c->cs_slots, c->fault_src, c->asid_src) != 0)
 		goto fail_stack;
 	p->entry = plan.entry;
 	p->ipcbuf_va = ipc_va;

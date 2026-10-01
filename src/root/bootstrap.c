@@ -10,6 +10,8 @@
 #include <sotutils/process_config.h>
 #include <sotapi/constants.h>
 #include <stdio.h>
+#include <cpio/cpio.h>
+#include <sot/spawn.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -44,11 +46,21 @@
  * Ese es el numero que hay que volver a medir el dia que esto se vuelva a
  * ajustar. */
 #define ALLOCATOR_STATIC_POOL_SIZE (12 << 20)
+extern char _cpio_archive[];
+extern char _cpio_archive_end[];
+
 static char allocator_mem_pool[ALLOCATOR_STATIC_POOL_SIZE] __attribute__((aligned(4096)));
 
 /* libsot's own bookkeeping: the free list of recycled slots and the table of address ranges it hands out in this space. */
 static uint64_t native_freelist[256];
 static sot_va_range_t native_va[64];
+
+/* Spawning through libsot (see sotos_spawn_orch).  Room for the image's frames and a staging address of ours. */
+#ifndef SOTOS_NATIVE_SPAWN
+#define SOTOS_NATIVE_SPAWN 1
+#endif
+#define SOTOS_SPAWN_MAX_PAGES 24576
+#define SOTOS_SPAWN_SCRATCH_VA 0x700000010000ULL
 
 #define NATIVE_SELFTEST_VA 0x700000000000ULL	/* far above anything allocman's vspace hands out */
 
@@ -236,6 +248,80 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
      * needs a -m 4096 baseline (the -m 2048 headless boot wedges into "orch
      * shell-loop captive").  All three CNode-size sites must agree (this,
      * orch/spawn.c orch_simple_cnode_size, orch/bootstrap.c free_end + allocman). */
+#if SOTOS_NATIVE_SPAWN
+    /* libsot (sot/spawn.h): the same two phases as sotutils, on kernel calls.  The child's CNode is 2^18 slots as above; its
+     * priority is sot_MaxPrio mapped into the kernel's 1..20 (the compat's prio_of(254) = 20); W+X mappings are allowed in
+     * its space as they were under the compat; a fault endpoint nobody listens on is created for it, as sotutils did. */
+    unsigned long cpio_len = _cpio_archive_end - _cpio_archive;
+    unsigned long img_len = 0;
+    const char *img = cpio_get_file(_cpio_archive, cpio_len, elf_name, &img_len);
+    if (!img) {
+        printf("[root] spawn_orch(%s): not in the CPIO archive\n", elf_name);
+        return -1;
+    }
+    vka_object_t fault_obj;
+    if (vka_alloc_endpoint(&env->vka, &fault_obj) != 0) {
+        printf("[root] spawn_orch(%s): fault endpoint alloc failed\n", elf_name);
+        return -1;
+    }
+
+    static uint64_t frames[SOTOS_SPAWN_MAX_PAGES], fva[SOTOS_SPAWN_MAX_PAGES];
+    static sot_va_range_t proc_va[32];
+    static sot_proc_t np;
+    struct sot_spawn_cfg cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.cs_slots = (uint64_t)1 << 18;
+    cfg.stack_pages = 16;
+    cfg.prio = 20;
+    cfg.fault_src = fault_obj.cptr;
+    cfg.asid_src = sot_CapInitThreadASIDPool;   /* orch builds its guests' address spaces with it */
+    cfg.elf_flags = SOT_ELF_ALLOW_WX;
+    cfg.scratch_va = SOTOS_SPAWN_SCRATCH_VA;
+    cfg.frames = frames;
+    cfg.fva = fva;
+    cfg.frames_cap = SOTOS_SPAWN_MAX_PAGES;
+    int err = sot_spawn_configure(&env->native, &np, proc_va, 32, (const uint8_t *)img, img_len, &cfg);
+    if (err) {
+        printf("[root] spawn_orch(%s): sot_spawn_configure failed (image %lu bytes, room for %u pages)\n",
+               elf_name, img_len, (unsigned)SOTOS_SPAWN_MAX_PAGES);
+        return err;
+    }
+    sot_cap_t child_slot = (sot_cap_t)sot_cs_give(&np, ep_obj.cptr, SOT_R | SOT_W | SOT_X | SOT_GRANT, badge);
+    if (child_slot == 0) {
+        printf("[root] spawn_orch(%s): giving the endpoint failed\n", elf_name);
+        return -1;
+    }
+
+    char slot_str[32];
+    snprintf(slot_str, sizeof(slot_str), "%lu", (unsigned long)child_slot);
+    char tsc_str[32];
+    uint32_t tsc_mhz = sotos_tsc_mhz_from_bootinfo(env->boot_info);
+    snprintf(tsc_str, sizeof(tsc_str), "%u", (unsigned)tsc_mhz);
+    const char *argv[] = { elf_name, slot_str, tsc_str };
+    printf("[root] kernel TSC calibration: %u MHz%s\n", (unsigned)tsc_mhz,
+           tsc_mhz ? "" : " (absent · orch will fall back to CPUID)");
+
+    err = sot_spawn_launch(&env->native, &np, SOTOS_SPAWN_SCRATCH_VA, cfg.prio, 3, argv, 0, NULL, 1 /* resume */);
+    if (err) {
+        printf("[root] spawn_orch(%s): sot_spawn_launch failed\n", elf_name);
+        return err;
+    }
+
+    printf("[root] spawned orch %s (badge=%lu, child_slot=%lu, prio=%d, ep=%lu, cnode_bits=18, libsot, %lu image pages)\n",
+           elf_name, (unsigned long)badge, (unsigned long)child_slot,
+           sot_MaxPrio, (unsigned long)ep_obj.cptr, (unsigned long)cfg.nframes);
+
+    /* The rest of root still drives the child through sotutils_process_t (mint, copy, map): fill what those use. */
+    memset(out_proc, 0, sizeof *out_proc);
+    out_proc->cspace.cptr = np.cnode;
+    out_proc->cspace_size = 18;
+    out_proc->cspace_next_free = np.next_slot;
+    out_proc->pd.cptr = np.vspace;
+    out_proc->thread.tcb.cptr = np.tcb;
+    out_proc->dest_tcb_cptr = SOT_CS_TCB;
+    *out_ep = ep_obj.cptr;
+    return 0;
+#else
     sotutils_process_config_t config = process_config_default_simple(
         &env->simple, elf_name, sot_MaxPrio);
     config = process_config_mcp(config, sot_MaxPrio);
@@ -285,4 +371,5 @@ int sotos_spawn_orch(sotos_env_t *env, const char *elf_name,
     *out_proc = process;
     *out_ep   = ep_obj.cptr;
     return 0;
+#endif
 }

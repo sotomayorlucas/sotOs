@@ -32,14 +32,17 @@ sot_cs__copy(sot_proc_t *p, uint64_t dst, uint64_t src, uint64_t rights, uint64_
 }
 
 /* Fill slots 1..7 of a freshly created child. `fault_src` is a slot of OURS holding the endpoint its faults go to (0 = none).
- * `cs_slots` is the number of slots its CNode has. 0 or -1 (and then the caller destroys the process). */
+ * `asid_src` (0 = none) is a slot of OURS copied into slot 4: a transitional capability orch needs to build its guests' address spaces,
+ * gone with the compat layer. `cs_slots` is the number of slots its CNode has. 0 or -1 (and then the caller destroys the process). */
 static inline int
-sot_cs_init(sot_proc_t *p, uint64_t cs_slots, uint64_t fault_src)
+sot_cs_init(sot_proc_t *p, uint64_t cs_slots, uint64_t fault_src, uint64_t asid_src)
 {
 	p->cs_slots = cs_slots;
 	if (sot_cs__copy(p, SOT_CS_CNODE, p->cnode, SOT_R | SOT_W | SOT_X | SOT_GRANT, SOT_KEEP_BADGE) != 0)
 		return -1;
 	if (fault_src && sot_cs__copy(p, SOT_CS_FAULT_EP, fault_src, SOT_W, SOT_KEEP_BADGE) != 0)
+		return -1;
+	if (asid_src && sot_cs__copy(p, SOT_CS_ASID, asid_src, SOT_R | SOT_W | SOT_X | SOT_GRANT, SOT_KEEP_BADGE) != 0)
 		return -1;
 	if (sot_cs__copy(p, SOT_CS_VSPACE, p->vspace, SOT_R | SOT_W | SOT_X, SOT_KEEP_BADGE) != 0)
 		return -1;
