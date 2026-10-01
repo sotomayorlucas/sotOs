@@ -317,4 +317,43 @@ static inline int gm_unmap_frame(sot_cap_t frame) { return sot_X86_Page_Unmap(fr
 typedef sot_X86_Page_GetAddress_t gm_paddr_t;
 static inline gm_paddr_t gm_paddr(sot_cap_t frame) { return sot_X86_Page_GetAddress(frame); }
 
+/* Give the guest a view of frames orch owns (frames[i] are slots in orch's CNode): `n` pages at va, each through a derived capability that
+ * carries only `rights` (one capability maps in one place, so every view needs its own).  The derived caps live in the guest's arena and go
+ * with it.  All or nothing.  0 or -1. */
+#define GM_SHARED_MAX 2048
+static inline int gm_map_shared(lucas_state_t *st, const uint64_t *frames, size_t n, uintptr_t va, sot_CapRights_t rights)
+{
+    static sot_cap_t copies[GM_SHARED_MAX];            /* orch's main thread is single: one view is made at a time */
+    size_t made = 0;
+
+    if (n == 0 || n > GM_SHARED_MAX) return -1;
+    for (size_t i = 0; i < n; i++) {
+        sot_cap_t slot;
+        cspacepath_t src, dst;
+        if (gm_slot_alloc(st, &slot) != 0) goto undo;
+        vka_cspace_make_path(st->vka, frames[i], &src);
+        vka_cspace_make_path(st->vka, slot, &dst);
+        if (vka_cnode_copy(&dst, &src, rights) != 0) { gm_slot_free(st, slot); goto undo; }
+        copies[i] = slot;
+        made++;
+    }
+    {
+        gm_res_t res = gm_reserve(st, va, n * 4096, rights, 1);
+        if (res.res == NULL) goto undo;
+        if (gm_map_pages(st, copies, va, n, res) != 0) {
+            gm_unmap_pages(st, va, n, 0);              /* some pages may have been installed before the failure */
+            gm_unreserve(st, res);
+            goto undo;
+        }
+        gm_unreserve(st, res);                         /* the mapping persists; only the bookkeeping node goes */
+    }
+    return 0;
+undo:
+    for (size_t j = 0; j < made; j++) {
+        gm_cap_delete(st, copies[j]);
+        gm_slot_free(st, copies[j]);
+    }
+    return -1;
+}
+
 #endif

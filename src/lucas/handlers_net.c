@@ -2374,10 +2374,10 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
         uint32_t obj    = req[0];
         uint32_t opcode = req[1] & 0xFFFFu;
         /* L14a-C1 · canary screenshot map (RO view into the Tier-2 client). */
-        extern uintptr_t orch_canary_screenshot_map_view(vspace_t*, uintptr_t, uint32_t*, uint32_t*, uint32_t*);
+        extern uintptr_t orch_canary_screenshot_map_view(lucas_state_t*, uintptr_t, uint32_t*, uint32_t*, uint32_t*);
         extern int orch_canary_screenshot_ready(void);
         /* L14b · orch xkb keymap pool (mirrors the canary externs above). */
-        extern uintptr_t orch_keymap_map_view(vspace_t*, uintptr_t, uint32_t*);
+        extern uintptr_t orch_keymap_map_view(lucas_state_t*, uintptr_t, uint32_t*);
         extern int orch_keymap_ready(void);
         extern void trace_emit_input_inject(int, uint16_t, uint32_t);
 
@@ -2533,7 +2533,7 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                  && obj == st->fds[fd].wl_capture_obj_id
                  && opcode == 0 && orch_canary_screenshot_ready()) {
             uint32_t cw=0, ch=0, cstride=0;
-            uintptr_t va = orch_canary_screenshot_map_view(&st->client_vspace_abs, LUCAS_CANARY_SCREENSHOT_VIEW_BASE, &cw, &ch, &cstride);
+            uintptr_t va = orch_canary_screenshot_map_view(st, LUCAS_CANARY_SCREENSHOT_VIEW_BASE, &cw, &ch, &cstride);
             if (va) {
                 /* va is >32-bit (0x210000000) → send BOTH halves. 5 words = 20 bytes. */
                 uint32_t reply[5] = { (uint32_t)va, (uint32_t)(va >> 32), cw, ch, cstride };
@@ -2603,7 +2603,7 @@ static int64_t lucas_wayland_forward_ex(lucas_state_t *st, uint64_t fd,
                  && obj == st->fds[fd].wl_seat_obj_id
                  && opcode == 2 && orch_keymap_ready()) {
             uint32_t ksize = 0;
-            uintptr_t kva = orch_keymap_map_view(&st->client_vspace_abs, LUCAS_KEYMAP_VIEW_BASE, &ksize);
+            uintptr_t kva = orch_keymap_map_view(st, LUCAS_KEYMAP_VIEW_BASE, &ksize);
             if (kva) {
                 uint32_t reply[4] = { (uint32_t)kva, (uint32_t)(kva >> 32), ksize, 1 /* XKB_V1 */ };
                 memcpy(st->fds[fd].wl->rx, reply, sizeof reply);
