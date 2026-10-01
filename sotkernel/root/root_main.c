@@ -879,6 +879,60 @@ libsot_proc(void)
 	sot_sleep(3);
 }
 
+/* ---- sot/spawn.h on the real kernel: configure, give a capability (it must land in slot 8), launch with argv, and the child reads
+ * its own initial stack the way a C runtime does and reports what it found through that capability ---- */
+#include <sot/spawn.h>
+
+__asm__(".text\n.global child_c_start\nchild_c_start:\n"
+	"mov (%rsp),%r12\n mov 16(%rsp),%rbx\n movzbl (%rbx),%edx\n shl $12,%r12\n mov %r12,%rsi\n"
+	"mov $7,%eax\n mov $8,%edi\n xor %r8d,%r8d\n xor %r9d,%r9d\n syscall\n"
+	"mov $2,%eax\n xor %edi,%edi\n syscall\n1: jmp 1b\n.global child_c_end\nchild_c_end:\n");
+extern const uint8_t child_c_start[], child_c_end[];
+
+static void
+libsot_spawn(void)
+{
+	uint64_t fl[64], frames[4], fva[4], ep = 640, send = 641, recv = 642, slot8;
+	sot_va_range_t mr[8], pr[16];
+	struct sot_msg msg = { 0 };
+	struct sot_spawn_cfg cfg;
+	struct sot_retype rt = { UT, SOT_T_ENDPOINT, 1, SOT_CNODE_SELF, 640 };
+	const char *argv[3] = { "prog", "Z", "w" };
+	uint64_t len = (uint64_t)(child_c_end - child_c_start);
+	sot_mem_t m;
+	sot_proc_t p;
+
+	for (unsigned i = 0; i < sizeof elfimg; i++)
+		elfimg[i] = 0;
+	elfimg[0] = 0x7f; elfimg[1] = 'E'; elfimg[2] = 'L'; elfimg[3] = 'F';
+	elfimg[4] = 2; elfimg[5] = 1; elfimg[6] = 1;
+	w16(elfimg + 16, 2); w16(elfimg + 18, 62); w64(elfimg + 24, CHILD_CODE); w64(elfimg + 32, 64);
+	w16(elfimg + 54, 56); w16(elfimg + 56, 1);
+	w32(elfimg + 64, 1); w32(elfimg + 68, 5); w64(elfimg + 72, 0x80); w64(elfimg + 80, CHILD_CODE); w64(elfimg + 96, len); w64(elfimg + 104, len);
+	for (uint64_t i = 0; i < len; i++)
+		elfimg[0x80 + i] = child_c_start[i];
+
+	sot_slots_init(&m.slots, 720, 800, fl, 64);
+	sot_vareserve_init(&m.va, mr, 8);
+	m.ut = UT;
+	cfg.vs_pages = 24; cfg.cs_slots = 64; cfg.stack_pages = 4; cfg.prio = 10; cfg.fault_src = 0; cfg.elf_flags = 0;
+	cfg.scratch_va = VA(23); cfg.frames = frames; cfg.fva = fva; cfg.frames_cap = 4; cfg.nframes = 0;
+	eq("libsot spawn: configure (CNode 64 slots, VSpace, image, IPC buffer, stack)", sot_spawn_configure(&m, &p, pr, 16, elfimg, sizeof elfimg, &cfg), 0);
+	eq("libsot spawn: the service endpoint", sot_obj(SOT_OBJ_RETYPE2, (uint64_t)&rt, 0, 0, 0), 0);
+	eq("libsot spawn: its send capability", sot_obj(SOT_OBJ_COPY, ep, send, SOT_W, 9), 0);
+	eq("libsot spawn: its receive capability", sot_obj(SOT_OBJ_COPY, ep, recv, SOT_R, 0), 0);
+	slot8 = sot_cs_give(&p, send, SOT_W, SOT_KEEP_BADGE);
+	eq("libsot spawn: the first capability given lands in slot 8", (int64_t)slot8, 8);
+	eq("libsot spawn: launch with argv", sot_spawn_launch(&m, &p, VA(23), 10, 3, argv, 0, 0, 1), 0);
+	eq("libsot spawn: the child reports through the capability", sot_recv(recv, &msg), 0);
+	eq("libsot spawn: ...with the badge we gave it", (int64_t)msg.badge, 9);
+	eq("libsot spawn: ...it saw argc = 3 on its stack", (int64_t)SOT_INFO_LABEL(msg.w[0]), 3);
+	eq("libsot spawn: ...and argv[1][0] = 'Z'", (int64_t)msg.w[1], 'Z');
+	msg.w[0] = SOT_INFO(1, 0, 0);
+	eq("libsot spawn: answer, and the child exits", sot_reply(&msg), 0);
+	sot_sleep(3);
+}
+
 void
 _start_c(const struct sot_bootinfo *bi)
 {
@@ -908,6 +962,7 @@ _start_c(const struct sot_bootinfo *bi)
 	tcb_control();
 	libsot_mem();
 	libsot_proc();
+	libsot_spawn();
 	sot_puts("root: kernel objects ok, ");
 	sot_puthex(checks);
 	sot_puts(" checks\n");

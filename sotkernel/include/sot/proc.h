@@ -13,6 +13,11 @@ typedef struct {
 	uint64_t	fault_ep;	/* slot of the endpoint its faults arrive on */
 	uint64_t	next_slot;	/* next free slot of the CHILD's CNode (sot/cspace.h) */
 	uint64_t	cs_slots;	/* how many slots that CNode has */
+	uint64_t	entry, ipcbuf_va, stack_top, stack_pages;	/* filled by sot_spawn_configure (sot/spawn.h) */
+	const uint8_t	*img;		/* the ELF image it was loaded from (program headers are copied from it at launch) */
+	size_t		img_len;
+	uint64_t	fault_src;	/* our slot of its fault endpoint, 0 = none */
+	uint64_t	win[2];		/* our slots of the two top stack frames, where launch writes argv/env/auxv */
 	sot_vareserve_t	va;		/* ranges handed out in the CHILD's space */
 } sot_proc_t;
 
@@ -59,6 +64,15 @@ sot_proc_unmap_frames(sot_mem_t *m, sot_proc_t *p, uint64_t va, uint64_t n, cons
 }
 
 
+static inline void
+sot_proc__zero(sot_proc_t *p)
+{
+	unsigned char *b = (unsigned char *)p;
+
+	for (size_t i = 0; i < sizeof(*p); i++)
+		b[i] = 0;
+}
+
 /* ---- creating the child's kernel objects: a CNode (1 page), a VSpace (`vs_pages` pages of table pool) and a TCB.
  * All or nothing; the slots come from m->slots and the memory from m->ut. ---- */
 static inline int
@@ -96,11 +110,11 @@ sot_proc_destroy(sot_mem_t *m, sot_proc_t *p)
 }
 
 static inline int
-sot_proc_create(sot_mem_t *m, sot_proc_t *p, uint64_t vs_pages, sot_va_range_t *va_storage, size_t va_cap)
+sot_proc_create_sized(sot_mem_t *m, sot_proc_t *p, uint64_t cnode_pages, uint64_t vs_pages, sot_va_range_t *va_storage, size_t va_cap)
 {
-	p->cnode = p->vspace = p->tcb = p->fault_ep = 0;
+	sot_proc__zero(p);
 	sot_vareserve_init(&p->va, va_storage, va_cap);
-	if (sot_proc__obj(m, SOT_T_CNODE, 1, &p->cnode) != 0)
+	if (sot_proc__obj(m, SOT_T_CNODE, cnode_pages, &p->cnode) != 0)
 		goto fail;
 	if (sot_proc__obj(m, SOT_T_VSPACE, vs_pages, &p->vspace) != 0)
 		goto fail;
@@ -112,9 +126,15 @@ fail:
 	return -1;
 }
 
+static inline int
+sot_proc_create(sot_mem_t *m, sot_proc_t *p, uint64_t vs_pages, sot_va_range_t *va_storage, size_t va_cap)
+{
+	return sot_proc_create_sized(m, p, 1, vs_pages, va_storage, va_cap);
+}
+
 /* Configure the thread (its CNode, VSpace, entry, stack) and start it.  `fault` is a slot IN THE CHILD'S CNODE (0 = none). */
 static inline int
-sot_proc_start(sot_proc_t *p, uint64_t entry, uint64_t sp, uint64_t prio, uint64_t fault)
+sot_proc_start2(sot_proc_t *p, uint64_t entry, uint64_t sp, uint64_t prio, uint64_t fault, uint64_t ipcbuf, int resume)
 {
 	struct sot_tcb_cfg cfg;
 
@@ -127,11 +147,19 @@ sot_proc_start(sot_proc_t *p, uint64_t entry, uint64_t sp, uint64_t prio, uint64
 	cfg.entry = entry;
 	cfg.sp = sp;
 	cfg.arg = 0;
-	cfg.ipcbuf = 0;
+	cfg.ipcbuf = ipcbuf;
 	cfg.tls = 0;
 	if (SOT_OBJ_FN(SOT_OBJ_TCB_CONFIGURE, p->tcb, (uint64_t)&cfg, 0, 0) < 0)
 		return -1;
+	if (!resume)
+		return 0;
 	return SOT_OBJ_FN(SOT_OBJ_TCB_RESUME, p->tcb, 0, 0, 0) < 0 ? -1 : 0;
+}
+
+static inline int
+sot_proc_start(sot_proc_t *p, uint64_t entry, uint64_t sp, uint64_t prio, uint64_t fault)
+{
+	return sot_proc_start2(p, entry, sp, prio, fault, 0, 1);
 }
 
 /* Fresh pages in the CHILD's space (its stack, heap): sot_map_new_in with the child's range table in place of ours. */

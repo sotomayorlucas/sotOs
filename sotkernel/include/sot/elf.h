@@ -30,9 +30,11 @@ static inline uint16_t sot_elf_u16(const uint8_t *p) { return (uint16_t)(p[0] | 
 static inline uint32_t sot_elf_u32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static inline uint64_t sot_elf_u64(const uint8_t *p) { return (uint64_t)sot_elf_u32(p) | (uint64_t)sot_elf_u32(p + 4) << 32; }
 
+#define SOT_ELF_ALLOW_WX 1	/* sot_elf_parse_flags: accept a segment that is writable AND executable (images that were linked that way) */
+
 /* 0 and *plan on success, -1 on anything wrong. */
 static inline int
-sot_elf_parse(const uint8_t *buf, size_t len, struct sot_elf_plan *plan)
+sot_elf_parse_flags(const uint8_t *buf, size_t len, struct sot_elf_plan *plan, unsigned flags_)
 {
 	uint64_t phoff, entry;
 	unsigned phnum, i;
@@ -73,7 +75,7 @@ sot_elf_parse(const uint8_t *buf, size_t len, struct sot_elf_plan *plan)
 			return -1;
 		if (va >= SOT_ELF_USER_TOP || memsz > SOT_ELF_USER_TOP - va)
 			return -1;
-		if ((flags & 2) && (flags & 1))				/* writable and executable */
+		if ((flags & 2) && (flags & 1) && !(flags_ & SOT_ELF_ALLOW_WX))	/* writable and executable */
 			return -1;
 		if (plan->nseg >= SOT_ELF_MAXSEG)
 			return -1;
@@ -99,6 +101,12 @@ sot_elf_parse(const uint8_t *buf, size_t len, struct sot_elf_plan *plan)
 		return -1;
 	plan->entry = entry;
 	return 0;
+}
+
+static inline int
+sot_elf_parse(const uint8_t *buf, size_t len, struct sot_elf_plan *plan)
+{
+	return sot_elf_parse_flags(buf, len, plan, 0);
 }
 
 #endif
