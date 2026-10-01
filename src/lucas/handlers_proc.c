@@ -5,6 +5,7 @@
  * L1 scope. Other procs go into L2+.
  */
 
+#include <lucas/gt.h>
 #include <lucas/gm.h>
 #include "handlers.h"
 #include "state.h"
@@ -183,7 +184,7 @@ int64_t lucas_sys_exit_group(lucas_state_t *st, uint64_t code,
 
     st->exited    = 1;
     st->exit_code = (int)code;
-    sot_TCB_Suspend(st->client_tcb);
+    gt_suspend(st->client_tcb);
 
     /* WINE-M1 · if this is a vfork child exiting WITHOUT having execve()d
      * (e.g. exec failed → glibc spawn helper _exit()s), the parent is still
@@ -256,7 +257,7 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
     switch (code) {
         case LX_ARCH_SET_FS: {
             /* seL4 x86_64 provides sot_TCB_SetTLSBase to set the FS base. */
-            int err = sot_TCB_SetTLSBase(tcb, addr);
+            int err = gt_set_tls(tcb, addr);
             if (err) {
                 printf("[lucas] arch_prctl SET_FS: TCB_SetTLSBase failed (%d)\n", err);
                 return -(int64_t)LX_EINVAL;
@@ -274,23 +275,20 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
              * Without this, arch_prctl(SET_GS) returned -EINVAL → the spawned
              * wineboot's %gs base was never set → gs:[0x30] read garbage → #GP. */
             sot_UserContext ctx;
-            int err = sot_TCB_ReadRegisters(tcb, false, 0,
-                                              sizeof(ctx)/sizeof(sot_word_t), &ctx);
+            int err = gt_read_regs(tcb, sizeof(ctx)/sizeof(sot_word_t), &ctx);
             if (err) {
                 printf("[lucas] arch_prctl SET_GS: ReadRegisters failed (%d)\n", err);
                 return -(int64_t)LX_EINVAL;
             }
             ctx.gs_base = (sot_word_t)addr;
-            err = sot_TCB_WriteRegisters(tcb, false, 0,
-                                          sizeof(ctx)/sizeof(sot_word_t), &ctx);
+            err = gt_write_regs(tcb, sizeof(ctx)/sizeof(sot_word_t), &ctx);
             if (err) {
                 printf("[lucas] arch_prctl SET_GS: WriteRegisters failed (%d)\n", err);
                 return -(int64_t)LX_EINVAL;
             }
             {
                 sot_UserContext rb;
-                if (sot_TCB_ReadRegisters(tcb, false, 0,
-                                           sizeof(rb)/sizeof(sot_word_t), &rb) == 0)
+                if (gt_read_regs(tcb, sizeof(rb)/sizeof(sot_word_t), &rb) == 0)
                     printf("[lucas] arch_prctl SET_GS readback gs_base=0x%lx\n",
                            (unsigned long)rb.gs_base);
             }
@@ -306,9 +304,7 @@ int64_t lucas_sys_arch_prctl(lucas_state_t *st, uint64_t code, uint64_t addr,
               * main thread's base -- a different bug from the park ones, same
               * root: assuming one thread per sotbox. */
             sot_UserContext ctx;
-            int err = sot_TCB_ReadRegisters(
-                st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb,
-                false, 0, sizeof(ctx)/sizeof(sot_word_t), &ctx);
+            int err = gt_read_regs(st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb, sizeof(ctx)/sizeof(sot_word_t), &ctx);
             if (err) return -(int64_t)LX_EINVAL;
             uint64_t base = (code == LX_ARCH_GET_FS) ? (uint64_t)ctx.fs_base
                                                      : (uint64_t)ctx.gs_base;
@@ -1767,12 +1763,12 @@ void lucas_timer_resume_parked(void)
         /* Resume the thread that slept, not the box's main thread. */
         sot_cap_t tcb = st->timer_parked_tcb ? st->timer_parked_tcb : st->client_tcb;
         sot_UserContext regs;
-        if (sot_TCB_ReadRegisters(tcb, false, 0, 18, &regs) == 0) {
+        if (gt_read_regs(tcb, 18, &regs) == 0) {
             regs.rax  = 0;                /* slept the whole interval */
             regs.rip += 2;                /* advance past the syscall instruction */
             regs.rcx  = regs.rip;
             regs.r11  = regs.rflags;
-            sot_TCB_WriteRegisters(tcb, false, 0, 18, &regs);
+            gt_write_regs(tcb, 18, &regs);
         }
         sot_msg_init(&_m, 0);
         _m.label = 0;
@@ -2329,7 +2325,7 @@ void lucas_pool_waiter_release(int slot, int pid, int code)
     if (pid <= 0) return;
     lucas_state_t *w = sotbox_get_slot(slot);
     if (!w || w->synthetic_pid != pid || w->exited) return;
-    sot_TCB_Suspend(w->client_tcb);
+    gt_suspend(w->client_tcb);
     w->exited              = 1;
     w->exit_code           = code;
     w->marked_for_teardown = 1;
@@ -2410,7 +2406,7 @@ int64_t lucas_sys_kill(lucas_state_t *st, uint64_t pid, uint64_t signo,
         case LX_SIGSYS: {
             /* Default action: terminate. Suspend the TCB and mark
              * the sotBox as exited with code 128+signo. */
-            sot_TCB_Suspend(target->client_tcb);
+            gt_suspend(target->client_tcb);
             target->exited    = 1;
             target->exit_code = 128 + (int)signo;
             /* A suspended TCB never faults again, so the orch fault loop's
@@ -2648,8 +2644,7 @@ int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
      * frame. */
     sot_cap_t rtcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     sot_UserContext regs;
-    int err = sot_TCB_ReadRegisters(rtcb, false, 0,
-                                      sizeof(regs)/sizeof(sot_word_t), &regs);
+    int err = gt_read_regs(rtcb, sizeof(regs)/sizeof(sot_word_t), &regs);
     if (err) {
         printf("[signals] rt_sigreturn pid=%d · ReadRegisters err=%d\n",
                st->synthetic_pid, err);
@@ -2665,7 +2660,7 @@ int64_t lucas_sys_rt_sigreturn(lucas_state_t *st,
            (unsigned long)regs.rax,
            (unsigned long)regs.rip);
 #endif
-    err = sot_TCB_WriteRegisters(rtcb, false, 0, 18, &regs);
+    err = gt_write_regs(rtcb, 18, &regs);
     if (err) {
         printf("[signals] rt_sigreturn pid=%d · WriteRegisters err=%d\n",
                st->synthetic_pid, err);

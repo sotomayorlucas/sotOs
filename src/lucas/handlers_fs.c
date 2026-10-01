@@ -15,6 +15,7 @@
  * [buf_vaddr, buf_vaddr + count).
  */
 
+#include <lucas/gt.h>
 #include <lucas/gm.h>
 #include <stddef.h>   /* offsetof · the dirent64 header size the transcoder walks */
 #include <persona/sentinel.h>
@@ -1498,7 +1499,7 @@ bool lucas_console_wake_parked_eintr(lucas_state_t *st)
                    : (st->waiting_parked_tcb ? st->waiting_parked_tcb
                                              : st->client_tcb);
     sot_UserContext regs;
-    if (sot_TCB_ReadRegisters(etcb, false, 0, 18, &regs) == 0) {
+    if (gt_read_regs(etcb, 18, &regs) == 0) {
         regs.rax = (uint64_t)(int64_t)(-4);  /* -EINTR · the interrupted read */
         regs.rip += 2;                       /* advance past the syscall instruction */
         regs.rcx  = regs.rip;
@@ -1510,7 +1511,7 @@ bool lucas_console_wake_parked_eintr(lucas_state_t *st)
         if (st->n_pending > 0) {
             (void)lucas_signals_try_deliver(st, &regs);
         }
-        sot_TCB_WriteRegisters(etcb, false, 0, 18, &regs);
+        gt_write_regs(etcb, 18, &regs);
     }
     {
         int pidx = lucas_park_find(st, LUCAS_PARK_CONSOLE);

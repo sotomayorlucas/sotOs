@@ -1,3 +1,4 @@
+#include <lucas/gt.h>
 #include "antidos.h"
 #include "state.h"
 #include <lucas/functor.h>       /* lucas_set_tier — declared HERE (functor.h:53), NOT anomaly.h */
@@ -21,7 +22,7 @@ int64_t lucas_antidos_quarantine(lucas_state_t *st)
     /* 2 · QUARANTINE: suspend the offending cell's threads so it stops consuming CPU + can
      *     no longer fork. (The parent is reaped below via exit_group; suspend is belt-
      *     and-suspenders + covers its clone-threads.) */
-    if (st->client_tcb) sot_TCB_Suspend(st->client_tcb);
+    if (st->client_tcb) gt_suspend(st->client_tcb);
     lucas_threads_suspend_all(st);
 
     /* 3 · flag-for-teardown + QUARANTINE the fork subtree (direct children, identified by parent_slot).
@@ -32,7 +33,7 @@ int64_t lucas_antidos_quarantine(lucas_state_t *st)
         lucas_state_t *c = sotbox_get_slot(i);
         if (c && c != st && c->parent_slot == st->slot_index) {
             c->marked_for_teardown = 1;
-            if (c->client_tcb) sot_TCB_Suspend(c->client_tcb);
+            if (c->client_tcb) gt_suspend(c->client_tcb);
             lucas_threads_suspend_all(c);
         }
     }

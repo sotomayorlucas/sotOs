@@ -1,3 +1,4 @@
+#include <lucas/gt.h>
 #include <lucas/gm.h>
 #include <lucas/linuxabi_flag.h>
 #include "client_setup.h"
@@ -262,8 +263,7 @@ int lucas_client_setup(lucas_state_t *st) {
          * saliendo del MSR FSBASE, asi que la misma escritura sirve. */
         ctx.fs_base = (sot_word_t)st->dave_fs_base;
     }
-    err = sot_TCB_WriteRegisters(st->client_tcb, false, 0,
-                                   sizeof(ctx)/sizeof(sot_word_t), &ctx);
+    err = gt_write_regs(st->client_tcb, sizeof(ctx)/sizeof(sot_word_t), &ctx);
     if (err) { printf("[lucas] WriteRegisters failed (%d)\n", err); return err; }
 
     printf("[lucas] client TCB configured · badged_ep=%lu (badge=%d) cnode=%lu tcb=%lu\n",
@@ -281,15 +281,13 @@ int lucas_client_resume(lucas_state_t *st) {
      * gana el hilo, y lo que perderia son sus primeras instrucciones
      * decodificadas con el ancho equivocado. */
     if (st->abi == LUCAS_ABI_NT32) {
-        int ferr = sot_TCB_SetFlags(st->client_tcb, 0,
-                                     sot_TCBFlag_linuxABI |
-                                     sot_TCBFlag_compat32).error;
+        int ferr = gt_set_flags(st->client_tcb, sot_TCBFlag_linuxABI | sot_TCBFlag_compat32);
         if (ferr)
             printf("[lucas] SetFlags(compat32) fallo (%d) · el PE32 correria "
                    "en 64 bits y se decodificaria mal\n", ferr);
     }
     lucas_doom_probe("client_resume:PRE-TCB_Resume");
-    int err = sot_TCB_Resume(st->client_tcb);
+    int err = gt_resume(st->client_tcb);
     lucas_doom_probe("client_resume:POST-TCB_Resume");
     if (err) printf("[lucas] TCB_Resume failed (%d)\n", err);
     else      printf("[lucas] client resumed · executing %s\n",

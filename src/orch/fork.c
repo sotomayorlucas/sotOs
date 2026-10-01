@@ -25,6 +25,7 @@
  * next (parent or child).
  */
 
+#include <lucas/gt.h>
 #include <lucas/gm.h>
 #include <lucas/linuxabi_flag.h>
 #include <orch/sotbox.h>
@@ -631,8 +632,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
         sot_cap_t fork_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
                                                    : parent->client_tcb;
         sot_UserContext pr;
-        if (sot_TCB_ReadRegisters(fork_tcb, false, 0,
-                                   sizeof(pr)/sizeof(sot_word_t), &pr) == 0
+        if (gt_read_regs(fork_tcb, sizeof(pr)/sizeof(sot_word_t), &pr) == 0
             && pr.rsp != 0) {
             uintptr_t sp_page = pr.rsp & ~0xFFFUL;
             uintptr_t below = 128 * 4096UL, above = 256 * 4096UL;
@@ -726,8 +726,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * sotbox_vfork caller_tcb fix. */
     sot_cap_t fork_reg_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
                                                    : parent->client_tcb;
-    int rerr = sot_TCB_ReadRegisters(fork_reg_tcb, false, 0,
-                                      sizeof(p_regs)/sizeof(sot_word_t), &p_regs);
+    int rerr = gt_read_regs(fork_reg_tcb, sizeof(p_regs)/sizeof(sot_word_t), &p_regs);
     if (rerr) {
         printf("[fork] ReadRegisters(parent) failed err=%d\n", rerr);
         goto fail_child;
@@ -745,8 +744,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
            (unsigned long)p_regs.rax,
            (unsigned long)p_regs.rip);
 #endif
-    int werr = sot_TCB_WriteRegisters(child->client_tcb, false, 0,
-                                       sizeof(p_regs)/sizeof(sot_word_t), &p_regs);
+    int werr = gt_write_regs(child->client_tcb, sizeof(p_regs)/sizeof(sot_word_t), &p_regs);
     if (werr) {
         printf("[fork] WriteRegisters(child) failed err=%d\n", werr);
         goto fail_child;
@@ -758,7 +756,7 @@ int64_t sotbox_fork(lucas_state_t *parent) {
      * badge set.  orch_fault_loop will pick up its faults next iteration.
      * The parent's fork() handler returns child_pid here; orch_fault_loop
      * writes it into parent's rax and sends sot_Reply normally. */
-    int rerr2 = sot_TCB_Resume(child->client_tcb);
+    int rerr2 = gt_resume(child->client_tcb);
     if (rerr2) {
         printf("[fork] TCB_Resume(child) failed err=%d\n", rerr2);
         goto fail_child;
@@ -1102,8 +1100,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
         sot_cap_t caller_tcb = parent->cur_fault_tcb ? parent->cur_fault_tcb
                                                      : parent->client_tcb;
         sot_UserContext r;
-        if (sot_TCB_ReadRegisters(caller_tcb, false, 0,
-                                   sizeof(r)/sizeof(sot_word_t), &r)) {
+        if (gt_read_regs(caller_tcb, sizeof(r)/sizeof(sot_word_t), &r)) {
             printf("[vfork] ReadRegisters(parent) failed\n"); goto fail_child;
         }
         r.rax = 0;                 /* vfork/clone returns 0 in the child */
@@ -1112,8 +1109,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
         r.r11 = r.rflags;
         if (newsp) r.rsp = (sot_word_t)newsp;   /* else share the parent's live stack */
         /* fs_base / gs_base preserved from the parent (shared TLS during borrow). */
-        if (sot_TCB_WriteRegisters(child->client_tcb, false, 0,
-                                    sizeof(r)/sizeof(sot_word_t), &r)) {
+        if (gt_write_regs(child->client_tcb, sizeof(r)/sizeof(sot_word_t), &r)) {
             printf("[vfork] WriteRegisters(child) failed\n"); goto fail_child;
         }
     }
@@ -1156,7 +1152,7 @@ int64_t sotbox_vfork(lucas_state_t *parent, uint64_t newsp) {
         if (rc >= 0) child->procd_slot = pd_child_slot;
     }
     child->sot_objects_owned = 1;
-    if (sot_TCB_Resume(child->client_tcb)) {
+    if (gt_resume(child->client_tcb)) {
         printf("[vfork] TCB_Resume(child) failed\n");
         /* Undo the parent park so the parent isn't wedged forever. */
         { int pidx = lucas_park_find(parent, LUCAS_PARK_VFORK);
@@ -1211,12 +1207,12 @@ void sotbox_vfork_resume_parent(lucas_state_t *child) {
     sot_cap_t ptcb = parent->vfork_parent_tcb ? parent->vfork_parent_tcb
                                               : parent->client_tcb;
     sot_UserContext regs;
-    if (sot_TCB_ReadRegisters(ptcb, false, 0, 18, &regs) == 0) {
+    if (gt_read_regs(ptcb, 18, &regs) == 0) {
         regs.rax = (uint64_t)parent->vfork_child_pid;   /* clone() returns child pid */
         regs.rip += 2;
         regs.rcx = regs.rip;
         regs.r11 = regs.rflags;
-        sot_TCB_WriteRegisters(ptcb, false, 0, 18, &regs);
+        gt_write_regs(ptcb, 18, &regs);
     }
     if (!lucas_park_wake(parent, LUCAS_PARK_VFORK)) {
         SOTOS_ASSERT_CAP_LIVE(parent, parent->waiting_reply_cap, "vfork/wake Send");

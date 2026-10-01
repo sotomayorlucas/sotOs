@@ -12,6 +12,7 @@
  * Other paths return -ENOENT.
  */
 
+#include <lucas/gt.h>
 #include <lucas/gm.h>
 #include "deferred_launch.h"
 #include <orch/sotbox.h>
@@ -1427,7 +1428,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 extern void orch_record_python_waiter(int slot, int pid);
                 orch_record_python_waiter(st->slot_index, st->synthetic_pid);
             }
-            sot_TCB_Suspend(st->client_tcb);
+            gt_suspend(st->client_tcb);
             g_python_request = 1;
             return LUCAS_WAIT4_DEFERRED;
         }
@@ -1478,7 +1479,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                     extern void orch_record_python_waiter(int slot, int pid);
                     orch_record_python_waiter(st->slot_index, st->synthetic_pid);
                 }
-                sot_TCB_Suspend(st->client_tcb);
+                gt_suspend(st->client_tcb);
                 g_python_request = 1;
                 return LUCAS_WAIT4_DEFERRED;
             }
@@ -1556,7 +1557,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
                 orch_record_apt_waiter(st->slot_index, st->synthetic_pid);
             }
             g_apt_request = 1;
-            sot_TCB_Suspend(st->client_tcb);
+            gt_suspend(st->client_tcb);
             return LUCAS_WAIT4_DEFERRED;
         }
         /* apk arc · the Alpine attacker's apk is the mirror image of apt: it mmaps
@@ -1585,7 +1586,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
              * dropped the request do we exit at once, so a dropped request never hangs. */
             if (orch_enqueue_apk(argv, st->cow_session, st->slot_index, st->synthetic_pid)) {
                 g_apk_request = 1;
-                sot_TCB_Suspend(st->client_tcb);
+                gt_suspend(st->client_tcb);
                 return LUCAS_WAIT4_DEFERRED;
             }
             g_apk_request = 1;
@@ -2348,8 +2349,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
            (unsigned long)regs.rax,
            (unsigned long)regs.rip);
 #endif
-    err = sot_TCB_WriteRegisters(st->client_tcb, false, 0,
-                                   sizeof(regs)/sizeof(sot_word_t), &regs);
+    err = gt_write_regs(st->client_tcb, sizeof(regs)/sizeof(sot_word_t), &regs);
     if (err) {
         printf("[execve] WriteRegisters failed (err=%d)\n", err);
         return -(int64_t)5;

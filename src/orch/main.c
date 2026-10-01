@@ -8,6 +8,7 @@
  * capability installed by sotos_spawn_child.
  */
 
+#include <lucas/gt.h>
 #include <stdio.h>
 #include <persona/persona.h>        /* los hechos declarativos */
 #include <lucas/persona_blobs.h>     /* GENERADO · persona/*.toml embebidas */
@@ -3921,7 +3922,7 @@ static void orch_ssh_shell_kill(uint16_t conn_id)
     lucas_state_t *st = &g_ssh_shell_st[sl];
     printf("[orch] ssh-shell: SHELL_KILL · reaping (conn=%u session-slot=%d box-slot=%d)\n",
            conn_id, sl, st->slot_index);
-    if (st->client_tcb != 0) sot_TCB_Suspend(st->client_tcb);
+    if (st->client_tcb != 0) gt_suspend(st->client_tcb);
     sotbox_drop_waiting_reply_cap(st);
     int slot = st->slot_index;
     /* Same teardown the clean-exit path takes, so abrupt kill and normal exit

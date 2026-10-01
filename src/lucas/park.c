@@ -1,3 +1,4 @@
+#include <lucas/gt.h>
 #include <sot/ipc.h>
 /*
  * sotOs · LUCAS · the one implementation of "resume a parked thread".
@@ -26,7 +27,7 @@ void lucas_park_resume(sot_cap_t tcb, sot_cap_t reply_cap, int64_t retval)
     if (reply_cap == 0) return;
 
     sot_UserContext regs;
-    if (sot_TCB_ReadRegisters(tcb, false, 0, 18, &regs) == 0) {
+    if (gt_read_regs(tcb, 18, &regs) == 0) {
         /* The x86-64 sysret contract, in full.  rax carries the syscall's
          * return value; rip advances past the two-byte `syscall`; sysret
          * restores rip from rcx and rflags from r11, so both must be reloaded
@@ -40,7 +41,7 @@ void lucas_park_resume(sot_cap_t tcb, sot_cap_t reply_cap, int64_t retval)
                (unsigned long)tcb, (unsigned long)regs.rax,
                (unsigned long)regs.rip);
 #endif
-        sot_TCB_WriteRegisters(tcb, false, 0, 18, &regs);
+        gt_write_regs(tcb, 18, &regs);
     }
     sot_msg_init(&_m, 0);
     _m.label = 0;

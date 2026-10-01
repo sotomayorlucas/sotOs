@@ -24,6 +24,7 @@
  * stay free of file-scope additions, so we expose entry points here.
  */
 
+#include <lucas/gt.h>
 #include <lucas/gm.h>
 #include <lucas/linuxabi_flag.h>
 #include "state.h"
@@ -171,7 +172,7 @@ static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc) {
         if (!ptcb) ptcb = waiter->client_tcb;   /* legacy entries / single-thread */
         sot_UserContext regs;
         CAPTRACE(ptcb, "futex_wake_slot/ReadRegisters(parked_tcb)");
-        int rerr = sot_TCB_ReadRegisters(ptcb, false, 0, 18, &regs);
+        int rerr = gt_read_regs(ptcb, 18, &regs);
         if (rerr == 0) {
             regs.rax = (sot_word_t)rc;
             regs.rip += 2;
@@ -183,7 +184,7 @@ static int futex_wake_slot_rc(lucas_state_t *st, int i, int64_t rc) {
                    (unsigned long)regs.rax,
                    (unsigned long)regs.rip);
 #endif
-            sot_TCB_WriteRegisters(ptcb, false, 0, 18, &regs);
+            gt_write_regs(ptcb, 18, &regs);
         }
         /* Restore state machine.
          *
@@ -565,7 +566,7 @@ int lucas_thread_exit_one(lucas_state_t *st, sot_cap_t tcb) {
         }
 
         CAPTRACE(tcb, "exit_one/TCB_Suspend");
-        (void)sot_TCB_Suspend(tcb);
+        (void)gt_suspend(tcb);
 
         if (st->procd_slot != 0 && pd_tid != 0) {
             extern int orch_procd_thread_exit(uint32_t caller_slot, uint32_t tid);
@@ -620,7 +621,7 @@ void lucas_threads_suspend_all(lucas_state_t *st) {
             (void)lucas_futex_wake_bitset(st, ctp, 1, ~0u);
         }
 
-        int err = sot_TCB_Suspend(t);
+        int err = gt_suspend(t);
         if (err) {
             printf("[lucas] threads_suspend_all: TCB_Suspend(cap=%lu) failed err=%d\n",
                    (unsigned long)t, err);
@@ -796,8 +797,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
      * clone.  Fall back to client_tcb for the single-thread / unset case. */
     sot_cap_t caller_tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     sot_UserContext p_regs;
-    err = sot_TCB_ReadRegisters(caller_tcb, false, 0,
-                                  sizeof(p_regs)/sizeof(sot_word_t), &p_regs);
+    err = gt_read_regs(caller_tcb, sizeof(p_regs)/sizeof(sot_word_t), &p_regs);
     if (err) {
         printf("[clone] ReadRegisters(parent) failed err=%d\n", err);
         gm_free_obj(st, &ipc_frame_obj);
@@ -846,8 +846,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
            (unsigned long)p_regs.rax,
            (unsigned long)p_regs.rip);
 #endif
-    err = sot_TCB_WriteRegisters(new_tcb, false, 0,
-                                   sizeof(p_regs)/sizeof(sot_word_t), &p_regs);
+    err = gt_write_regs(new_tcb, sizeof(p_regs)/sizeof(sot_word_t), &p_regs);
     if (err) {
         printf("[clone] WriteRegisters(new) failed err=%d\n", err);
         gm_free_obj(st, &ipc_frame_obj);
@@ -857,7 +856,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
 
     /* If CLONE_SETTLS, set the new TCB's FS base to `tls`. */
     if (tls) {
-        int terr = sot_TCB_SetTLSBase(new_tcb, tls);
+        int terr = gt_set_tls(new_tcb, tls);
         if (terr) {
             printf("[clone] SetTLSBase(tls=0x%lx) failed err=%d · continuing\n",
                    (unsigned long)tls, terr);
@@ -882,7 +881,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
          * ninguno. */
         if (!ferr && start && start->tcb_flags) {
             sot_word_t f = sot_TCBFlag_linuxABI | (sot_word_t)start->tcb_flags;
-            ferr = sot_TCB_SetFlags(new_tcb, 0, f).error;
+            ferr = gt_set_flags(new_tcb, f);
             if (ferr) printf("[clone] SetFlags(0x%lx) failed err=%d on child tcb\n",
                              (unsigned long)f, ferr);
         }
@@ -895,7 +894,7 @@ int64_t lucas_thread_clone(lucas_state_t *st,
     }
 
     /* Resume the new TCB. */
-    int rerr = sot_TCB_Resume(new_tcb);
+    int rerr = gt_resume(new_tcb);
     if (rerr) {
         printf("[clone] TCB_Resume failed err=%d\n", rerr);
         gm_free_obj(st, &ipc_frame_obj);

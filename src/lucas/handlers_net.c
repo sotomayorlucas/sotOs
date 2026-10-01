@@ -18,6 +18,7 @@
  *   LUCAS routes socket ops via badged IPC to net-stack.
  */
 
+#include <lucas/gt.h>
 #include <lucas/gm.h>
 #include <lucas/park.h>
 #include "handlers.h"
@@ -1101,9 +1102,9 @@ void lucas_unix_wake_reader(int chan_idx, uint8_t reader_is_server_end) {
         sot_cap_t wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
                                                : w->client_tcb;
         sot_UserContext regs;
-        if (sot_TCB_ReadRegisters(wtcb, false, 0, 18, &regs) == 0) {
+        if (gt_read_regs(wtcb, 18, &regs) == 0) {
             regs.rax = (uint64_t)r; regs.rip += 2; regs.rcx = regs.rip; regs.r11 = regs.rflags;
-            sot_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
+            gt_write_regs(wtcb, 18, &regs);
         }
         /* WINE-M1 · if this was a recvmsg park, also deliver any SCM_RIGHTS fds
          * into the stashed msghdr before resuming the client. */
@@ -1253,9 +1254,9 @@ void lucas_unix_accept_wake(int listener_idx) {
     sot_cap_t wtcb = w->waiting_parked_tcb ? w->waiting_parked_tcb
                                            : w->client_tcb;
     sot_UserContext regs;
-    if (sot_TCB_ReadRegisters(wtcb, false, 0, 18, &regs) == 0) {
+    if (gt_read_regs(wtcb, 18, &regs) == 0) {
         regs.rax = (uint64_t)nf; regs.rip += 2; regs.rcx = regs.rip; regs.r11 = regs.rflags;
-        sot_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
+        gt_write_regs(wtcb, 18, &regs);
     }
     /* La cap sale de la entrada del park · el campo compartido pudo
      * haberlo pisado un hermano.  Si la tabla estaba llena al parkear,
@@ -3694,14 +3695,14 @@ bool lucas_recv_wake_parked_eintr(lucas_state_t *st)
     if (!st || lucas_park_find(st, LUCAS_PARK_RECV) < 0) return false;
 
     sot_UserContext regs;
-    if (sot_TCB_ReadRegisters(st->client_tcb, false, 0, 18, &regs) == 0) {
+    if (gt_read_regs(st->client_tcb, 18, &regs) == 0) {
         regs.rax = (uint64_t)(int64_t)(-4);   /* -EINTR */
         regs.rip += 2;                        /* advance past the syscall instruction */
         regs.rcx  = regs.rip;
         regs.r11  = regs.rflags;
         /* this wake path bypasses the fault loop's own post-syscall try_deliver */
         if (st->n_pending > 0) (void)lucas_signals_try_deliver(st, &regs);
-        sot_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &regs);
+        gt_write_regs(st->client_tcb, 18, &regs);
     }
     if (!lucas_park_wake(st, LUCAS_PARK_RECV)) {
         SOTOS_ASSERT_CAP_LIVE(st, st->waiting_reply_cap, "recv/eintr Send");

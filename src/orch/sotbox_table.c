@@ -14,6 +14,7 @@
  * L3b-T2: sotbox_try_wakeup_waiter for blocking wait4.
  */
 
+#include <lucas/gt.h>
 #include <lucas/gm.h>
 #include <orch/sotbox.h>
 #include <orch/proto.h>
@@ -641,7 +642,7 @@ void sotbox_destroy(int slot) {
         lucas_release_open_vfs_fds(st);
     }
 
-    if (st->client_tcb) sot_TCB_Suspend(st->client_tcb);
+    if (st->client_tcb) gt_suspend(st->client_tcb);
     {
         extern void lucas_threads_suspend_all(lucas_state_t *st);
         lucas_threads_suspend_all(st);
@@ -686,7 +687,7 @@ void sotbox_destroy(int slot) {
                " TEXT sharer slot=%d pid=%d\n",
                slot, st->synthetic_pid, s, sh->synthetic_pid);
         /* Stop the sharer executing the about-to-vanish TEXT before we free it. */
-        if (sh->client_tcb) sot_TCB_Suspend(sh->client_tcb);
+        if (sh->client_tcb) gt_suspend(sh->client_tcb);
         /* Drop any parked kernel reply cap (mirror the fault-loop exit path). */
         sotbox_drop_waiting_reply_cap(sh);
         int sh_pid = sh->synthetic_pid;
@@ -1263,7 +1264,7 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
         sot_cap_t wtcb = st->waiting_parked_tcb ? st->waiting_parked_tcb
                                                 : st->client_tcb;
         sot_UserContext regs;
-        int err = sot_TCB_ReadRegisters(wtcb, false, 0, 18, &regs);
+        int err = gt_read_regs(wtcb, 18, &regs);
         if (err == 0) {
             /* PIDUNI · rax crosses to the guest, so it carries the DISPLAY pid.
              * This is the parked twin of lucas_sys_wait4's immediate-reap return
@@ -1282,7 +1283,7 @@ int sotbox_try_wakeup_waiter_x(int exited_pid, int exited_key, uint32_t exited_d
                    (unsigned long)regs.rax,
                    (unsigned long)regs.rip);
 #endif
-            sot_TCB_WriteRegisters(wtcb, false, 0, 18, &regs);
+            gt_write_regs(wtcb, 18, &regs);
         }
 
         /* Unblock via Send to saved reply cap. */

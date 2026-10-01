@@ -1,3 +1,4 @@
+#include <lucas/gt.h>
 #include <lucas/gm.h>
 #include "fault_loop.h"
 #include "state.h"
@@ -292,16 +293,13 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
             st->cur_fault_tcb = st->client_tcb;
             if (st->n_threads > 0) {
                 sot_UserContext pr;
-                if (sot_TCB_ReadRegisters(st->client_tcb, false, 0,
-                                           sizeof(pr)/sizeof(sot_word_t), &pr) == 0
+                if (gt_read_regs(st->client_tcb, sizeof(pr)/sizeof(sot_word_t), &pr) == 0
                     && (sot_word_t)pr.rsp != mr_sp) {
                     for (int ti = 0; ti < LUCAS_MAX_THREADS; ++ti) {
                         sot_cap_t tcb = st->thread_list[ti].tcb;
                         if (!tcb) continue;
                         sot_UserContext tr;
-                        if (sot_TCB_ReadRegisters(tcb, false, 0,
-                                                   sizeof(tr)/sizeof(sot_word_t),
-                                                   &tr) == 0 &&
+                        if (gt_read_regs(tcb, sizeof(tr)/sizeof(sot_word_t), &tr) == 0 &&
                             (sot_word_t)tr.rsp == mr_sp) {
                             st->cur_fault_tcb = tcb;
                             break;
@@ -356,7 +354,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
              * implicita ya no es suya —esta guardada— asi que un `Reply` aqui
              * iria a parar a cualquier lado. */
             if (done == 2) return 0;
-            int nterr = sot_TCB_WriteRegisters(nt_tcb, false, 0, 18, &ntr);
+            int nterr = gt_write_regs(nt_tcb, 18, &ntr);
             if (nterr) printf("[dave] WriteRegisters fallo (err=%d)\n", nterr);
             sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
 
@@ -485,11 +483,11 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
                  * Delta (baseline(18) − this(1)) ≈ cost of the 17 extra WriteRegisters
                  * fields; the kernel IPC round-trip remains in both variants.
                  * trace_emit_exit omitted; trace correctness is irrelevant under elision. */
-                int fperr1 = sot_TCB_WriteRegisters(st->client_tcb, false, 0, 1, &fpr);
+                int fperr1 = gt_write_regs(st->client_tcb, 1, &fpr);
                 if (fperr1) printf("[lucas] T5-elide-wr: WriteRegisters(1) failed (%d)\n", fperr1);
                 sot_Reply(sot_MessageInfo_new(0, 0, 0, 0));
 #else
-                int fperr = sot_TCB_WriteRegisters(st->client_tcb, false, 0, 18, &fpr);
+                int fperr = gt_write_regs(st->client_tcb, 18, &fpr);
                 if (fperr) printf("[lucas] fast-path WriteRegisters failed (err=%d)\n", fperr);
                 trace_emit_exit(st->slot_index, (uint32_t)st->synthetic_pid,
                                 sysno, fp_ret, (uint64_t)fp_nrip);
@@ -569,15 +567,13 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
             /* Multi-thread box · a child's syscall arrives keyed by the parent's badge, so we
              * must ReadRegisters and pick the TCB whose RSP matches the fault's SP (distinct
              * per-thread stacks) before operating on its context. */
-            err = sot_TCB_ReadRegisters(fault_tcb, false, 0,
-                                          sizeof(regs)/sizeof(sot_word_t), &regs);
+            err = gt_read_regs(fault_tcb, sizeof(regs)/sizeof(sot_word_t), &regs);
             if (!err && (sot_word_t)regs.rsp != mr_sp) {
                 for (int ti = 0; ti < LUCAS_MAX_THREADS; ++ti) {
                     sot_cap_t tcb = st->thread_list[ti].tcb;
                     if (!tcb) continue;
                     sot_UserContext tr;
-                    int terr = sot_TCB_ReadRegisters(tcb, false, 0,
-                                                      sizeof(tr)/sizeof(sot_word_t), &tr);
+                    int terr = gt_read_regs(tcb, sizeof(tr)/sizeof(sot_word_t), &tr);
                     if (terr == 0 && (sot_word_t)tr.rsp == mr_sp) {
                         fault_tcb = tcb;
                         regs      = tr;   /* operate on the faulting thread's context */
@@ -924,8 +920,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
                    sysno);
         }
 #endif
-        err = sot_TCB_WriteRegisters(fault_tcb, false, 0,
-                                       18, &regs);
+        err = gt_write_regs(fault_tcb, 18, &regs);
         if (err) printf("[lucas] WriteRegisters failed (err=%d)\n", err);
 
 #ifdef LUCAS_TRACE_RAX_READBACK
@@ -933,8 +928,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
          * verify rax landed.  Gated on rip range to limit noise. */
         if (regs.rip >= 0x00400000UL && regs.rip <= 0x01300000UL) {
             sot_UserContext rb;
-            int rerr = sot_TCB_ReadRegisters(st->client_tcb, false, 0,
-                                               sizeof(rb)/sizeof(sot_word_t), &rb);
+            int rerr = gt_read_regs(st->client_tcb, sizeof(rb)/sizeof(sot_word_t), &rb);
             printf("[l:rax-rb] sysno=%u rip_wrote=0x%lx rip_rb=0x%lx rax_wrote=0x%lx rax_rb=0x%lx (rerr=%d)\n",
                    sysno, (unsigned long)regs.rip, (unsigned long)rb.rip,
                    (unsigned long)regs.rax, (unsigned long)rb.rax, rerr);
@@ -1042,7 +1036,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
         if (lucas_fmap_is_beyond_eof(st, (uintptr_t)mr1)) {
             printf("[lucas] pid=%d SIGBUS 0x%lx\n",
                    st->synthetic_pid, (unsigned long)mr1);
-            sot_TCB_Suspend(st->client_tcb);
+            gt_suspend(st->client_tcb);
             { extern void lucas_threads_suspend_all(lucas_state_t *);
               lucas_threads_suspend_all(st); }
             st->exited      = 1;
@@ -1084,15 +1078,13 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
      * (regs showed the main thread parked in futex while the child jumped to 0). */
     sot_cap_t fault_tcb = st->client_tcb;
     sot_UserContext regs;
-    int err = sot_TCB_ReadRegisters(fault_tcb, false, 0,
-                                      sizeof(regs)/sizeof(sot_word_t), &regs);
+    int err = gt_read_regs(fault_tcb, sizeof(regs)/sizeof(sot_word_t), &regs);
     if (!err && (sot_word_t)regs.rip != (sot_word_t)mr0 && st->n_threads > 0) {
         for (int ti = 0; ti < LUCAS_MAX_THREADS; ++ti) {
             sot_cap_t tcb = st->thread_list[ti].tcb;
             if (!tcb) continue;
             sot_UserContext tr;
-            if (sot_TCB_ReadRegisters(tcb, false, 0,
-                                       sizeof(tr)/sizeof(sot_word_t), &tr) == 0
+            if (gt_read_regs(tcb, sizeof(tr)/sizeof(sot_word_t), &tr) == 0
                 && (sot_word_t)tr.rip == (sot_word_t)mr0) {
                 fault_tcb = tcb; regs = tr; break;
             }
@@ -1266,7 +1258,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
                    "TEXT-owner slot=%d is gone · reaping (stale, not code=139)\n",
                    st->slot_index, st->synthetic_pid, (unsigned long)mr0,
                    st->text_owner_slot);
-            sot_TCB_Suspend(st->client_tcb);
+            gt_suspend(st->client_tcb);
             {
                 extern void lucas_threads_suspend_all(lucas_state_t *);
                 lucas_threads_suspend_all(st);
@@ -1385,7 +1377,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
      * worker it could block — but a crashing detached logger is the case here,
      * and Linux would have killed the whole process anyway.) */
     if (label == LUCAS_FAULT_VM && fault_tcb != st->client_tcb && !st->exited) {
-        sot_TCB_Suspend(fault_tcb);
+        gt_suspend(fault_tcb);
         for (int ti = 0; ti < LUCAS_MAX_THREADS; ++ti) {
             if (st->thread_list[ti].tcb == fault_tcb) {
                 st->thread_list[ti].tcb = 0;
@@ -1438,8 +1430,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
                                              : 1 /*SEGV_MAPERR*/,
                                       (uint64_t)mr1);
             if (lucas_signals_try_deliver(st, &regs)) {
-                sot_TCB_WriteRegisters(fault_tcb, false, 0,
-                                        sizeof(regs)/sizeof(sot_word_t), &regs);
+                gt_write_regs(fault_tcb, sizeof(regs)/sizeof(sot_word_t), &regs);
                 printf("[lucas] pid=%d SIGSEGV 0x%lx · entregado al handler "
                        "(si_code=%d)\n", st->synthetic_pid,
                        (unsigned long)mr1, mapped ? 2 : 1);
@@ -1468,7 +1459,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
                    "suspendiendo\n",
                    st->slot_index, st->synthetic_pid, g_vm_fault_same[slot],
                    (unsigned long)mr0, (unsigned long)mr1);
-            sot_TCB_Suspend(st->client_tcb);
+            gt_suspend(st->client_tcb);
             {
                 extern void lucas_threads_suspend_all(lucas_state_t *);
                 lucas_threads_suspend_all(st);
@@ -1483,7 +1474,7 @@ int lucas_handle_one_fault(lucas_state_t *st, sot_MessageInfo_t info) {
     if (--g_vm_fault_cap[slot] <= 0) {
         printf("[lucas] non-syscall fault cap reached (slot=%d) · suspending client\n",
                st->slot_index);
-        sot_TCB_Suspend(st->client_tcb);
+        gt_suspend(st->client_tcb);
         /* M2-bug-5 · same cleanup as the orderly exit_group path: also
          * suspend any pthread child TCBs so they don't outlive the
          * parent and contaminate the next sotBox to take this slot. */

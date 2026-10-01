@@ -17,6 +17,7 @@
  * L11- will replace these with real implementations.  Phase L11- needs
  * real futex for threading; epoll/eventfd for asyncio.
  */
+#include <lucas/gt.h>
 #include <lucas/gm.h>
 #include <lucas/clock.h>
 #include "state.h"
@@ -320,7 +321,7 @@ int64_t lucas_sys_futex(lucas_state_t *st, uint64_t addr, uint64_t op,
                     printf("[futex] WAKE-vacant streak limit (%d) on slot=%d addr=0x%lx · suspending client (Python pthread stuck)\n",
                            MUSL_VACANT_LIMIT, slot,
                            (unsigned long)addr);
-                    sot_TCB_Suspend(st->client_tcb);
+                    gt_suspend(st->client_tcb);
                     st->exited    = 1;
                     st->exit_code = 139;   /* SIGSEGV-ish · matches baseline */
                     /* L7 · also stop any leftover pthread children whose

@@ -1,3 +1,4 @@
+#include <lucas/gt.h>
 #include <lucas/gm.h>
 #include <sot/ipc.h>
 /*
@@ -827,7 +828,7 @@ static void dave_thr_stop(void *user, uint64_t tid)
          * que es el unico sitio por donde pasa toda la destruccion.  Borrarlo
          * aqui dejaria a lucas_state con un thread_list apuntando a un cap
          * que ya no existe. */
-        int err = sot_TCB_Suspend(b->thr[i].tcb);
+        int err = gt_suspend(b->thr[i].tcb);
         if (err)
             printf("[dave] hilo %llu · TCB_Suspend fallo (%d)\n",
                    (unsigned long long)tid, err);
@@ -2057,8 +2058,7 @@ static int dave_compat32_gate(dave_box_t *b, sot_cap_t tcb)
      * dwords) y la comparacion fallo porque comparaba contra un RSP. */
     sot_UserContext r;
     if (!tcb ||
-        sot_TCB_ReadRegisters(tcb, false, 0,
-                               sizeof(r) / sizeof(sot_word_t), &r) != 0)
+        gt_read_regs(tcb, sizeof(r) / sizeof(sot_word_t), &r) != 0)
         return 0;
     /* LA PUERTA ES `int 0x2E`, Y SE RECONOCE LEYENDO LOS DOS BYTES.
      *
@@ -2116,8 +2116,7 @@ static int dave_compat32_gate(dave_box_t *b, sot_cap_t tcb)
      * lo haria fallar otra vez, para siempre. */
     r.rax = st;
     r.rip += 2;                 /* pasa el `CD 2E` · es un fault, no un trap */
-    sot_TCB_WriteRegisters(tcb, false, 0,
-                            sizeof(r) / sizeof(sot_word_t), &r);
+    gt_write_regs(tcb, sizeof(r) / sizeof(sot_word_t), &r);
     b->c32_called = 1;
 
     /* EL VEREDICTO COMPLETO SE DA AQUI, y no en el aterrizaje del salto.
@@ -2165,7 +2164,7 @@ int dave_compat32_verdict(dave_box_t *b, uint64_t fault_ip, uint64_t rax)
 {
     if (!b || !b->c32_armed || fault_ip != b->c32_int3) return 0;
     b->c32_armed = 0;
-    if (b->c32_tcb) sot_TCB_Suspend(b->c32_tcb);
+    if (b->c32_tcb) gt_suspend(b->c32_tcb);
     /* LOS DOS TESTIGOS · la direccion del fault (ya comprobada arriba) y el
      * registro.  Uno solo se podria explicar de otra forma. */
     /* LOS TRES TESTIGOS, y se exigen los tres · cada uno prueba una pieza
@@ -2325,12 +2324,12 @@ static void dave_park_wake(dave_box_t *b, int i, uint32_t status)
     sot_msg_t _m = {0};
     lucas_state_t *st = b->st;
     sot_UserContext r;
-    if (sot_TCB_ReadRegisters(b->park[i].tcb, false, 0, 18, &r) == 0) {
+    if (gt_read_regs(b->park[i].tcb, 18, &r) == 0) {
         r.rax = (sot_word_t)status;
         r.rip += 2;
         r.rcx = r.rip;
         r.r11 = r.rflags;
-        sot_TCB_WriteRegisters(b->park[i].tcb, false, 0, 18, &r);
+        gt_write_regs(b->park[i].tcb, 18, &r);
     }
     sot_msg_init(&_m, 0);
     _m.label = 0;
@@ -2707,8 +2706,7 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
         sot_UserContext cr;
         uint64_t rax = 0;
         if (b->c32_tcb &&
-            sot_TCB_ReadRegisters(b->c32_tcb, false, 0,
-                                   sizeof(cr) / sizeof(sot_word_t), &cr) == 0)
+            gt_read_regs(b->c32_tcb, sizeof(cr) / sizeof(sot_word_t), &cr) == 0)
             rax = cr.rax;
         if (dave_compat32_verdict(b, addr, rax)) return 1;
     }
@@ -2741,8 +2739,7 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
     /* El TCB QUE FAULTO · ver la nota en fault_loop.c. */
     sot_cap_t tcb = st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb;
     sot_UserContext r;
-    if (sot_TCB_ReadRegisters(tcb, false, 0,
-                               sizeof(r) / sizeof(sot_word_t), &r) != 0)
+    if (gt_read_regs(tcb, sizeof(r) / sizeof(sot_word_t), &r) != 0)
         return 0;
 
     /* El CODIGO de excepcion.  Un VMFault es siempre ACCESS_VIOLATION; un
@@ -2799,8 +2796,7 @@ int dave_box_exception(lucas_state_t *st, int label, uint64_t addr,
     r.r8 = out.r8; r.r9 = out.r9; r.r10 = out.r10; r.r11 = out.r11;
     r.r12 = out.r12; r.r13 = out.r13; r.r14 = out.r14; r.r15 = out.r15;
     r.rip = out.rip; r.rflags = out.eflags;
-    if (sot_TCB_WriteRegisters(tcb, false, 0,
-                                sizeof(r) / sizeof(sot_word_t), &r) != 0)
+    if (gt_write_regs(tcb, sizeof(r) / sizeof(sot_word_t), &r) != 0)
         return 0;
     printf("[dave] EXCEPCION 0x%x en 0x%llx · despachada a %u manejador(es)\n",
            code, (unsigned long long)addr, nveh);
@@ -2833,9 +2829,7 @@ int dave_box_take_continue(lucas_state_t *st, sot_UserContext *out)
     if (b->ctx.apc_pending && b->ctx.apc_dispatcher_rva) {
         b->ctx.apc_pending = 0;
         sot_UserContext r;
-        if (sot_TCB_ReadRegisters(st->cur_fault_tcb ? st->cur_fault_tcb
-                                                     : st->client_tcb, false, 0,
-                                   sizeof(r) / sizeof(sot_word_t), &r) != 0)
+        if (gt_read_regs(st->cur_fault_tcb ? st->cur_fault_tcb : st->client_tcb, sizeof(r) / sizeof(sot_word_t), &r) != 0)
             return 0;
         /* El hilo tiene que volver DESPUES del `syscall` que lo durmio, no
          * encima de el · si no, al volver del APC reentra en la espera. */
