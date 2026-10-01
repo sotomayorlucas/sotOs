@@ -144,7 +144,9 @@ else
     # de referencia relativa entre corridas en la MISMA maquina.
     HOST_VIRT="none"
     if command -v systemd-detect-virt >/dev/null 2>&1; then
-        HOST_VIRT="$(systemd-detect-virt 2>/dev/null || echo none)"
+        # systemd-detect-virt prints "none" AND exits 1 on bare metal: `|| echo none` made it "none\nnone" and every bare-metal host looked virtualized
+        HOST_VIRT="$(systemd-detect-virt 2>/dev/null | head -n1)"
+        [ -n "$HOST_VIRT" ] || HOST_VIRT="none"
     elif grep -qa hypervisor /proc/cpuinfo 2>/dev/null; then
         HOST_VIRT="unknown-hypervisor"
     fi
