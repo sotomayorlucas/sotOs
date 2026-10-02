@@ -17,7 +17,7 @@
 /* Memoria simulada de la caja · los funtores escriben AHI, que es donde la
  * Nt* dejo su respuesta y donde el binario la lee. */
 #define GBASE 0x50000u
-#define GSIZE 512u
+#define GSIZE 2048u
 #define BUF   ((uint64_t)GBASE + 0x40)
 static uint8_t gm[GSIZE];
 static int gw(void *u, uint64_t a, const void *s, size_t n)
@@ -304,6 +304,47 @@ int main(void)
         st = dave_policy_apply(&H, &c, DAVE_NT_STATUS_SUCCESS, &out);
         chk(st == DAVE_NT_STATUS_SUCCESS,
             "la honey la MUESTRA · un analista real la tiene");
+    }
+
+    grp("10b · REGISTRY · los VALORES de VM tambien (SystemBiosVersion, Identifier)");
+    {
+        dave_policy_t C, H;
+        dave_policy_clean_sandbox(&C);
+        dave_policy_honey(&H);
+        const dave_nt_entry_t *q = dave_nt_by_name("NtQueryValueKey");
+        chk(q && q->hook == DAVE_HOOK_REGISTRY, "NtQueryValueKey es REGISTRY");
+        uint64_t us = GBASE + 0x140, nm = GBASE + 0x160, buf = GBASE + 0x200, retlen = GBASE + 0x1f0;
+        /* ValueName = "Identifier" (UNICODE_STRING: Len(2) Max(2) pad(4) Buffer(8)) */
+        { const char *v = "Identifier"; uint16_t ulen = 20, umax = 22;
+          memcpy(gm + (us - GBASE), &ulen, 2); memcpy(gm + (us + 2 - GBASE), &umax, 2); memcpy(gm + (us + 8 - GBASE), &nm, 8);
+          for (int i = 0; v[i]; ++i) { uint16_t w = (uint8_t)v[i]; memcpy(gm + (nm - GBASE) + i * 2, &w, 2); } }
+        /* KeyValuePartialInformation con el dato verdadero «QEMU» en un campo de 36 bytes (el relleno de la semilla) */
+        uint32_t partial[3] = { 0, 1 /* REG_SZ */, 36 };
+        memset(gm + (buf - GBASE), 0, 12 + 36);
+        memcpy(gm + (buf - GBASE), partial, 12);
+        { const char *v = "QEMU"; for (int i = 0; v[i]; ++i) gm[(buf - GBASE) + 12 + i * 2] = (uint8_t)v[i]; }
+        uint64_t args[6] = { 0, us, 2 /* Partial */, buf, 12 + 36, retlen };
+        uint64_t out = 0;
+        dave_deception_ctx_t c = { DAVE_HOOK_REGISTRY, q->id, q->name, args, q->argc, &BOX };
+        uint32_t st = dave_policy_apply(&H, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        chk(st == DAVE_NT_STATUS_SUCCESS && gm[(buf - GBASE) + 12] == 'Q', "la honey deja ver «QEMU» · un analista real lo tiene");
+        st = dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        chk(st == DAVE_NT_STATUS_SUCCESS, "la limpia no cambia el estado");
+        chk(memcmp(gm + (buf - GBASE) + 12, "A\0T\0/\0A\0T\0", 10) == 0, "la limpia reescribe el valor: «AT/AT COMPATIBLE»");
+        { uint32_t dl; memcpy(&dl, gm + (buf - GBASE) + 8, 4); chk(dl == 36, "y NO cambia DataLength (el protocolo de dos llamadas sigue valiendo)"); }
+        /* un valor que no es de VM no se toca: otro nombre */
+        { const char *v = "Other"; uint16_t ulen = 10; memcpy(gm + (us - GBASE), &ulen, 2);
+          memset(gm + (nm - GBASE), 0, 32); for (int i = 0; v[i]; ++i) { uint16_t w = (uint8_t)v[i]; memcpy(gm + (nm - GBASE) + i * 2, &w, 2); } }
+        memset(gm + (buf - GBASE) + 12, 0, 36); { const char *v = "QEMU"; for (int i = 0; v[i]; ++i) gm[(buf - GBASE) + 12 + i * 2] = (uint8_t)v[i]; }
+        (void)dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        chk(gm[(buf - GBASE) + 12] == 'Q', "un valor con otro nombre no se toca");
+        /* un campo demasiado corto para la persona: no se toca (no se escribe fuera del dato) */
+        { const char *v = "Identifier"; uint16_t ulen = 20; memcpy(gm + (us - GBASE), &ulen, 2);
+          for (int i = 0; v[i]; ++i) { uint16_t w = (uint8_t)v[i]; memcpy(gm + (nm - GBASE) + i * 2, &w, 2); } }
+        uint32_t shortp[3] = { 0, 1, 10 }; memcpy(gm + (buf - GBASE), shortp, 12);
+        memset(gm + (buf - GBASE) + 12, 0, 36); { const char *v = "QEMU"; for (int i = 0; v[i]; ++i) gm[(buf - GBASE) + 12 + i * 2] = (uint8_t)v[i]; }
+        (void)dave_policy_apply(&C, &c, DAVE_NT_STATUS_SUCCESS, &out);
+        chk(gm[(buf - GBASE) + 12] == 'Q' && gm[(buf - GBASE) + 12 + 12] == 0, "un dato demasiado corto no se toca ni se escribe fuera de el");
     }
 
     grp("11 · FILESYSTEM · los drivers de VM desaparecen");

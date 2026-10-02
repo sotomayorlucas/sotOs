@@ -204,11 +204,14 @@ static void dave_reg_seed(void)
     if (sys) {
         /* UTF-16 a mano · el almacen guarda bytes y el cliente los lee tal
          * cual, asi que aqui van como los veria un programa de verdad. */
-        static const uint8_t BIOS[] = {
+        /* Con relleno de ceros hasta 40 bytes: la politica «sandbox limpio» reescribe este valor EN SITIO (dave/deception/policy.c,
+         * scrub_vm_value) y no puede cambiar su largo sin romper el protocolo de dos llamadas.  Para quien lee la VERDAD es la misma
+         * cadena: «QEMU 0.0» seguida de cadenas vacias. */
+        static const uint8_t BIOS[40] = {
             'Q',0,'E',0,'M',0,'U',0,' ',0,'0',0,'.',0,'0',0,0,0 };
         dave_reg_value_set(&g_reg, sys, "SystemBiosVersion",
                            DAVE_REG_MULTI_SZ, BIOS, sizeof(BIOS));
-        static const uint8_t IDENT[] = {
+        static const uint8_t IDENT[36] = {
             'Q',0,'E',0,'M',0,'U',0,0,0 };
         dave_reg_value_set(&g_reg, sys, "Identifier",
                            DAVE_REG_SZ, IDENT, sizeof(IDENT));

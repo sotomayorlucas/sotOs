@@ -1884,6 +1884,20 @@ static void orch_handle_dave(void)
             printf("[dave] 'cpuevade.exe' no esta en el binstore · se salta\n");
         }
     }
+    /* ── hwident.exe · los valores de registro del firmware ──────────────
+     * SystemBiosVersion e Identifier de HARDWARE\DESCRIPTION\System: sin politica dicen la verdad («QEMU»); la politica LIMPIA los
+     * reescribe como los de una maquina comun; la honey los deja (un analista real los tiene). */
+    {
+        const void *hw = NULL; unsigned long hwsz = 0; const char *hwsrc = "?";
+        if (spawn_load_elf("hwident.exe", &hw, &hwsz, &hwsrc) == 0) {
+            printf("[dave] hwident.exe via %s · %lu bytes\n", hwsrc, hwsz);
+            dave_run("hwident.exe", hw, hwsz, 0, "hwident.exe · sin politica · la VERDAD");
+            dave_run("hwident.exe", hw, hwsz, 1, "hwident.exe · politica LIMPIA");
+            dave_run("hwident.exe", hw, hwsz, 2, "hwident.exe · politica HONEY");
+        } else {
+            printf("[dave] 'hwident.exe' no esta en el binstore · se salta\n");
+        }
+    }
     /* ── EL CRITERIO GLOBAL · ransomware sobre el almacen ─────────────────
      *
      * ransom.exe hace el ciclo de un cifrador de mercado —abrir, leer,

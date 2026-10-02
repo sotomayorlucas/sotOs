@@ -28,6 +28,7 @@ one for touched runtime code.
 | --- | --- | --- |
 | Linux ABI shell | `bash tools/abi-gate.sh` | zero-ENOSYS and shell ABI regression path |
 | VM tells (Linux persona) | `bash tools/fidelity-vm-gate.sh` (needs KVM) | no QEMU/OVMF/52:54:00/zero-UUID anywhere the guest reads; DMI, MAC, link-local, disk layout, boot log and cpuinfo agree; the identity lives in `src/lucas/hw_identity.h` |
+| Evasion samples (firmware values, Windows) | `bash tools/dave-hwident-gate.sh` (needs KVM) | a real mingw PE reads `SystemBiosVersion`/`Identifier`: the truth with no policy, an ordinary PC under the clean policy (in place, same length), the truth under honey |
 | Evasion samples (CPU) | `bash tools/dave-cpuevade-gate.sh` (needs KVM) | a real mingw PE sees BARE METAL by default (CPUID faulting + virtual TSC) and VM DETECTED with `cpuid_raw=1 vtsc_raw=1` |
 | containment | `bash tools/escape-deny-gate.sh`, `bash tools/ls-churn-oom-gate.sh` | escape denial and arena churn/OOM regression |
 | filesystem/install | `just gate-fs`, `just gate-apk-install`, `just gate-install` | sotfs, apk, and dpkg extraction paths |
