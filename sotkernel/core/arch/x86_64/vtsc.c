@@ -55,7 +55,6 @@ vtsc_switch(int on)
 {
 	struct percpu *pc = this_cpu();
 
-	cpuid_switch(on);			/* the same profile bit decides whether CPUID shows the hypervisor */
 	on = on && vtsc_enabled;
 	if (pc->tsd == (uint8_t)on)
 		return;

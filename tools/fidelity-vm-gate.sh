@@ -103,6 +103,9 @@ CMD=$(sec BOOT | grep -a '^BOOT_IMAGE' | head -1)
 sec BOOT | grep -aqF "DMI: $VENDOR $PRODUCT, BIOS" && ok "dmesg's DMI line names the same machine as /sys/class/dmi/id" || no "dmesg's DMI line differs from /sys/class/dmi/id"
 sec BOOT | grep -aqF "Hypervisor detected: KVM" && ok "dmesg says KVM" || no "dmesg does not mention the hypervisor"
 sec CPU | grep -aq '^[1-9]' && ok "cpuinfo says hypervisor (a VM: coherent with dmesg)" || no "cpuinfo has no hypervisor flag"
+# The MODEL, which this gate collected and never checked.  It has to be the one the identity declares (HWID_CPU_MODEL), because the
+# SMBIOS table and the CPUID brand string now answer with that same name: three surfaces, one processor.
+sec CPU | grep -aq 'Intel(R) Xeon(R) Gold 6248 CPU @ 2.50GHz' && ok "...and the processor it names is the identity's, not the host's" || no "cpuinfo names another processor: $(sec CPU | grep -a 'model name' | head -1)"
 sec DISK | grep -aq "vda3" && sec DISK | grep -aq " vda3 " && ok "diskstats and /proc/partitions both list vda3" || no "the disk layout differs between diskstats and partitions"
 sec DISK | grep -aq "/dev/vda3 / " && ok "the root is vda3 in mounts too" || no "mounts do not say root is vda3"
 sec DISK | grep -aq "^/dev/vda3" && ok "/dev/vda3 exists" || no "/dev/vda3 does not exist"

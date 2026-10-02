@@ -61,6 +61,13 @@ struct tcb {
 	uint8_t		compat32;		/* runs in 32-bit compatibility mode (cs 0x1B, ss/ds/es 0x4B, fs through the GDT) */
 	uint64_t	dbg_w[4], dbg_s[4];	/* SOTK_TRACE_SYS: last REGS_WRITE (rip, rax, rsp, rflags) and last syscall fault (faultip, nr, rsp, rdi) */
 	uint8_t		vtsc;			/* RDTSC/RDTSCP trap (CR4.TSD while it runs) and are answered with the virtual clock, see vtsc.c */
+	/* El PERFIL DE CPU · que procesador ve este hilo cuando ejecuta CPUID (struct sot_cpu_profile, puesto por SOT_CFG_CPUPROF).
+	 * Los campos van planos y no como la estructura del ABI para no arrastrar sotk/abi.h hasta aqui.  `cpuprof` manda: con 0,
+	 * CPUID no falla para el hilo y ve el procesador del anfitrion (y no cuesta nada). */
+	uint8_t		cpuprof;		/* tiene perfil: el CPUID de anillo 3 falla y lo contesta cpuid_emulate desde los campos de abajo */
+	uint8_t		cpu_hide_hv;		/* ...y ese perfil es de una maquina SIN hipervisor (hoja 1 ECX bit 31 en 0, hojas 0x4xxxxxxx tapadas) */
+	uint32_t	cpu_sig;		/* CPUID.1:EAX del perfil, 0 = el del anfitrion */
+	char		cpu_brand[48];		/* la marca de las hojas 0x80000002..4, vacia = la del anfitrion */
 	uint8_t		fsys;			/* the pending fault is an UnknownSyscall (a SOT_REPLY_SYSRET answer is valid) */
 	uint8_t		fmt;			/* fault messages in the fault-frame layout (label = fault type, MRs = the saved frame): what libsotapi clients decode */
 	uint64_t	fw[20];			/* [0] = info, [1..] = the message words MR0.. */

@@ -86,7 +86,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 ## Funciones
 
 ### `obj_payload`
-`void *obj_payload(uint64_t cid, unsigned type, unsigned rights)`  ·  `objs.c:109`
+`void *obj_payload(uint64_t cid, unsigned type, unsigned rights)`  ·  `objs.c:114`
 
 **Qué hace:** devuelve la dirección del kernel (`pool_virt + o->k_off`) de la memoria del objeto de tipo `type` que la capability `cid` aún nombra con al menos `rights`. Resuelve `k_cap(cid)` y `k_lookup(cid)` (esta última aplica I5: la época del arena debe seguir vigente). Devuelve `NULL` si cualquiera es NULL, si `o->k_type != type` o si `rights & ~c->kc_rights != 0`.
 **Parámetros:** `cid` — id de capability de `kern.c` · `type` — `enum obj_type` esperado (`T_FRAME`=1, `T_CNODE`=2, `T_TCB`=3, `T_ENDPOINT`=4, `T_NOTIFICATION`=6, `T_VSPACE`=7) · `rights` — máscara de derechos que la capability debe incluir (1=R, 2=W, 4=X).
@@ -97,7 +97,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Notas:** es la única función no `static` de este archivo que exporta el acceso a la memoria de objetos hacia `ipc.c`.
 
 ### `obj_phys`
-`uint64_t obj_phys(void)`  ·  `objs.c:119`
+`uint64_t obj_phys(void)`  ·  `objs.c:124`
 
 **Qué hace:** devuelve `pool_paddr`, la dirección física del pool de objetos.
 **Parámetros:** ninguno.
@@ -107,7 +107,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Notas:** el comentario del encabezado dice "tests only", pero el arranque de la raíz también la usa.
 
 ### `obj_root_cspace`
-`struct cspace *obj_root_cspace(void)`  ·  `objs.c:120`
+`struct cspace *obj_root_cspace(void)`  ·  `objs.c:125`
 
 **Qué hace:** devuelve `&root_cs`, el CSpace estático de la tarea raíz (`ROOT_SLOTS` slots).
 **Devuelve:** puntero al `struct cspace` raíz (nunca NULL).
@@ -115,7 +115,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** — · **La usan:** `root.c:146` (`bi->root_slots = n`), `root.c:162` (`t->cs`), y `cn_resolve` (a través de `&root_cs` directo).
 
 ### `obj_boot`
-`void obj_boot(void)`  ·  `objs.c:123`
+`void obj_boot(void)`  ·  `objs.c:128`
 
 **Qué hace:** inicializa la capa. `KASSERT(!booted)`; `k_init(cpus_expected)` arranca el modelo; reserva el pool con `boot_alloc(MEM_PAGES * PAGE, 4096)` (viene en cero, y el modelo parte en "D", conservador) y guarda `pool_virt`/`pool_paddr = v2p(pool_virt)`. Pone en cero `root_slots` y `ut_tab`; deja `ut_tab[0]` como usado con `left = total = MEM_PAGES`. Llena los slots fijos de la raíz: `SOT_ROOT_UNTYPED_SLOT` = `CS_UNTYPED` obj 0 (todo el pool), `SOT_ROOT_CNODE_SLOT` = `CS_ROOTCNODE`, `SOT_ROOT_VSPACE_SLOT` = `CS_ROOTVSPACE`, `SOT_ROOT_IOPORT_SLOT` = `CS_IOPORT` obj 0 gen `0xFFFF` (todos los puertos), `SOT_ROOT_IRQCTL_SLOT` = `CS_IRQCTL`, `SOT_ROOT_DEVMEM_SLOT` = `CS_DEVMEM`. Pone en cero `mtab`, `hcid`, `hva`, y arma la lista de libres: `mtab[i].m_hcid = i+1` (último 0) para i=1..MAX_MAP-1, `mfree = 1`. Marca `booted = 1`.
 **Parámetros:** ninguno.
@@ -125,7 +125,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `k_init`, `boot_alloc`, `v2p`, `memset`, `KASSERT` · **La usan:** `root.c:128`.
 
 ### `slot_in`
-`static struct cap_slot *slot_in(struct cspace *cs, uint64_t idx)`  ·  `objs.c:149`
+`static struct cap_slot *slot_in(struct cspace *cs, uint64_t idx)`  ·  `objs.c:154`
 
 **Qué hace:** devuelve `&cs->slot[idx]`, o `NULL` si `cs == NULL` o `idx >= cs->n`.
 **Parámetros:** `cs` — espacio (puede ser NULL) · `idx` — índice de slot.
@@ -135,7 +135,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **La usan:** `slot_at`, `obj_xfer`, `SOT_OBJ_RETYPE2`, `SOT_OBJ_CNODE_*`, `SOT_OBJ_TCB_CONFIGURE`, `SOT_OBJ_ISSUE`.
 
 ### `slot_at`
-`static struct cap_slot *slot_at(struct tcb *cur, uint64_t idx)`  ·  `objs.c:155`
+`static struct cap_slot *slot_at(struct tcb *cur, uint64_t idx)`  ·  `objs.c:160`
 
 **Qué hace:** `slot_in(cur->cs, idx)`: el slot `idx` del CSpace del hilo llamador.
 **Devuelve:** puntero al slot o `NULL` (fuera de cotas).
@@ -143,7 +143,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `slot_in` · **La usan:** casi todas las operaciones de `obj_syscall`, `vs_resolve`, `cn_resolve`.
 
 ### `is_obj_slot`
-`static int is_obj_slot(const struct cap_slot *s)`  ·  `objs.c:161`
+`static int is_obj_slot(const struct cap_slot *s)`  ·  `objs.c:166`
 
 **Qué hace:** verdadero si `s != NULL`, `s->cid != 0` y `s->type` es `CS_OBJ`, `CS_EP` o `CS_NF` (los tipos cuyo `cid` es una capability de `kern.c`).
 **Devuelve:** 1/0.
@@ -152,7 +152,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **La usan:** `obj_cap`, `slot_payload`, `slot_delete`, `SOT_OBJ_REVOKE`, `SOT_OBJ_CNODE_REVOKE`.
 
 ### `obj_cap`
-`static struct kcap *obj_cap(struct cap_slot *s)`  ·  `objs.c:168`
+`static struct kcap *obj_cap(struct cap_slot *s)`  ·  `objs.c:173`
 
 **Qué hace:** devuelve el `struct kcap` que nombra un slot OBJ/EP/NF, siempre que aún resuelva: exige `is_obj_slot(s)`, `k_cap(s->cid) != NULL` y `k_lookup(s->cid) != NULL`; si no, `NULL`.
 **Devuelve:** el `kcap` (para leer `kc_rights`, `kc_h`) o `NULL`.
@@ -161,7 +161,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `is_obj_slot`, `k_cap`, `k_lookup` · **La usan:** `slot_copy`, `SOT_OBJ_MAP`, `SOT_OBJ_UNMAP_FRAME`, `SOT_OBJ_FRAME_ADDR`, `SOT_OBJ_SET_FAULTFRAME`, `SOT_OBJ_INFO`.
 
 ### `slot_payload`
-`static void *slot_payload(struct cap_slot *s, unsigned type, unsigned rights)`  ·  `objs.c:179`
+`static void *slot_payload(struct cap_slot *s, unsigned type, unsigned rights)`  ·  `objs.c:184`
 
 **Qué hace:** payload del objeto de tipo `type` con al menos `rights` que nombra el slot; `obj_payload(s->cid, type, rights)` si `is_obj_slot(s)`, `NULL` si no.
 **Devuelve:** puntero al payload o `NULL`.
@@ -169,7 +169,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `is_obj_slot`, `obj_payload` · **La usan:** `cn_resolve`, `vs_resolve`, `SOT_OBJ_TCB_*`, `SOT_OBJ_REGS_*`, `SOT_OBJ_TCB_FLAGS`, `SOT_OBJ_TCB_SUSPEND`, `SOT_OBJ_TCB_BIND_SELF`.
 
 ### `arena_of`
-`static struct arena *arena_of(struct cap_slot *s, uint32_t *aid)`  ·  `objs.c:186`
+`static struct arena *arena_of(struct cap_slot *s, uint32_t *aid)`  ·  `objs.c:191`
 
 **Qué hace:** devuelve el arena vivo que nombra un slot. Falla (NULL) si `s == NULL`, `s->type != CS_ARENA`, `s->obj == 0`, `s->obj > kst.ks_narena`, el arena no está en `A_LIVE` o `a_epoch != s->cid`. Si resuelve, escribe `*aid = s->obj` y devuelve `&arena_tab[s->obj]`.
 **Parámetros:** `s` — slot · `aid` — salida (el id), no se toca si falla.
@@ -179,7 +179,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **La usan:** `arena_reset`, `SOT_OBJ_RETYPE`, `SOT_OBJ_RETYPE2`, `SOT_OBJ_KILL`.
 
 ### `cn_resolve`
-`static struct cspace *cn_resolve(struct tcb *cur, uint64_t sl, unsigned need, struct cspace *tmp)`  ·  `objs.c:201`
+`static struct cspace *cn_resolve(struct tcb *cur, uint64_t sl, unsigned need, struct cspace *tmp)`  ·  `objs.c:206`
 
 **Qué hace:** resuelve un operando de CNode. Si `sl == SELF` devuelve `cur->cs`. Si el slot `sl` del llamador es `CS_ROOTCNODE` devuelve `&root_cs` (sin comprobar `need`). Si no, exige que el slot nombre un objeto `T_CNODE` con derechos `need` (`slot_payload`) y que `k_lookup` resuelva; entonces llena `tmp->slot` con el payload y `tmp->n = k_size / sizeof(struct cap_slot)` y devuelve `tmp`. En cualquier otro caso `NULL`.
 **Parámetros:** `cur` — hilo llamador · `sl` — slot del CNode o `SELF` · `need` — derechos requeridos (1=R para fuente, 2=W para destino, 3=R+W en configure) · `tmp` — espacio temporal de la vista del llamador (el resultado puede apuntar a él: vive sólo mientras viva el marco de `obj_syscall`).
@@ -189,7 +189,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `slot_at`, `slot_payload`, `k_lookup` · **La usan:** `SOT_OBJ_RETYPE2`, `SOT_OBJ_CNODE_*`, `SOT_OBJ_TCB_CONFIGURE`, `SOT_OBJ_ISSUE`.
 
 ### `vs_resolve`
-`static struct uas *vs_resolve(struct tcb *cur, uint64_t sl)`  ·  `objs.c:221`
+`static struct uas *vs_resolve(struct tcb *cur, uint64_t sl)`  ·  `objs.c:226`
 
 **Qué hace:** resuelve un operando de VSpace. `SELF` -> `cur->as`. Slot `CS_ROOTVSPACE` -> `cur->as` (una capability al espacio propio del llamador, no necesariamente el de la raíz). Si no, exige un objeto `T_VSPACE` con derecho W (2) y devuelve `&v->as`. `NULL` si no resuelve.
 **Parámetros:** `cur` — hilo llamador · `sl` — slot o `SELF`.
@@ -198,21 +198,21 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `slot_at`, `slot_payload` · **La usan:** `SOT_OBJ_MAP`, `SOT_OBJ_UNMAP`, `SOT_OBJ_TCB_CONFIGURE`, `SOT_OBJ_VS_ALLOW_WX`.
 
 ### `hcid_of`
-`static unsigned hcid_of(uint64_t cid)`  ·  `objs.c:234`
+`static unsigned hcid_of(uint64_t cid)`  ·  `objs.c:239`
 
 **Qué hace:** hash por id de capability: `((cid * 0x9E3779B97F4A7C15) >> 50) % MAP_HASH` (hash multiplicativo de Fibonacci; los 14 bits altos).
 **Devuelve:** índice 0..`MAP_HASH`-1 en `hcid[]`.
 **Estado que toca:** ninguno. **La usan:** `mrec_add`, `mrec_drop`, `unmap_cid`.
 
 ### `hva_of`
-`static unsigned hva_of(const struct uas *as, uint64_t va)`  ·  `objs.c:240`
+`static unsigned hva_of(const struct uas *as, uint64_t va)`  ·  `objs.c:245`
 
 **Qué hace:** hash por (espacio, va): `((((uint64_t)as >> 4) ^ (va >> 12)) * 0x9E3779B97F4A7C15 >> 50) % MAP_HASH`.
 **Devuelve:** índice en `hva[]`.
 **Estado que toca:** ninguno. **La usan:** `mrec_add`, `mrec_drop`, `SOT_OBJ_MAP` (búsqueda de remap), `SOT_OBJ_UNMAP`.
 
 ### `mrec_add`
-`static int mrec_add(struct uas *as, uint64_t va, uint64_t cid, uint64_t npages)`  ·  `objs.c:247`
+`static int mrec_add(struct uas *as, uint64_t va, uint64_t cid, uint64_t npages)`  ·  `objs.c:252`
 
 **Qué hace:** toma un registro de la lista de libres (`mfree`; si es 0 devuelve -1), lo inicializa con `(as, va, cid, npages)` y lo inserta al frente de las tres cadenas: la de `hcid[hcid_of(cid)]`, la de `hva[hva_of(as, va)]` y la lista del espacio (`as->mhead`, ajustando `m_vprev` de la cabeza anterior).
 **Parámetros:** `as` — espacio mapeado · `va` — inicio · `cid` — capability autorizante o `DEV_CID` · `npages` — páginas (se guarda en 32 bits).
@@ -222,7 +222,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `hcid_of`, `hva_of` · **La usa:** `SOT_OBJ_MAP` (frames y dispositivos).
 
 ### `chain_remove`
-`static void chain_remove(uint32_t *head, uint32_t idx, size_t off_next)`  ·  `objs.c:269`
+`static void chain_remove(uint32_t *head, uint32_t idx, size_t off_next)`  ·  `objs.c:274`
 
 **Qué hace:** quita el registro `idx` de una cadena simple de `mtab`. Recorre desde `head` siguiendo el campo situado en el offset `off_next` de cada `struct mrec`; al encontrar `*pp == idx` lo reemplaza por el siguiente (`*pp = mtab[idx].<campo>`) y vuelve. Si no está, no hace nada.
 **Parámetros:** `head` — puntero a la cabeza de la cadena (bucket de `hcid`/`hva`) · `idx` — registro a quitar · `off_next` — `offsetof(struct mrec, m_hcid)` o `m_hva`.
@@ -230,7 +230,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **La usa:** `mrec_drop`.
 
 ### `mrec_drop`
-`static void mrec_drop(uint32_t i)`  ·  `objs.c:280`
+`static void mrec_drop(uint32_t i)`  ·  `objs.c:285`
 
 **Qué hace:** olvida el registro `i` (sus páginas ya están desmapeadas, o su espacio desapareció): lo quita de `hcid` y `hva` (`chain_remove`), lo desenlaza de la lista del espacio (si `m_vprev != 0` ajusta su `m_vnext`, si no `m_as->mhead = m_vnext`; ajusta `m_vprev` del siguiente), lo pone en cero y lo devuelve a la lista de libres (`m_hcid = mfree; mfree = i`).
 **Estado que toca:** `mtab`, `hcid`, `hva`, `mfree`, `m_as->mhead`.
@@ -238,21 +238,21 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `chain_remove`, `hcid_of`, `hva_of` · **La usan:** `mrec_unmap`, `drop_space`.
 
 ### `mrec_unmap`
-`static void mrec_unmap(uint32_t i)`  ·  `objs.c:298`
+`static void mrec_unmap(uint32_t i)`  ·  `objs.c:303`
 
 **Qué hace:** desmapea las `m_npages` páginas del registro (`uas_unmap(m_as, m_va + p*PAGE)`, que limpia la hoja y hace flush) y luego `mrec_drop(i)`.
 **Estado que toca:** tablas de páginas del espacio, y las de `mrec_drop`.
 **Usa:** `uas_unmap`, `mrec_drop` · **La usan:** `unmap_cid`, `SOT_OBJ_MAP` (remap), `SOT_OBJ_UNMAP`.
 
 ### `unmap_cid`
-`static void unmap_cid(uint64_t cid)`  ·  `objs.c:309`
+`static void unmap_cid(uint64_t cid)`  ·  `objs.c:314`
 
 **Qué hace:** M1: desmapea todo lo que mapeó la capability `cid`. Recorre la cadena `hcid[hcid_of(cid)]` (guardando `next` antes de borrar) y llama `mrec_unmap` en cada registro cuyo `m_cid == cid` (la cadena puede mezclar cids que colisionan). **Mutante `MUT_OBJ_NO_SWEEP`:** retorna de inmediato, sin barrer (defecto: queda un mapeo de usuario sin capability, viola M1/I5).
 **Estado que toca:** `mtab`, tablas de páginas.
 **Usa:** `hcid_of`, `mrec_unmap` · **La usan:** `unmap_descendants`, `unmap_arena`, `slot_delete`, `SOT_OBJ_UNMAP_FRAME`.
 
 ### `unmap_descendants`
-`static void unmap_descendants(uint64_t cid)`  ·  `objs.c:324`
+`static void unmap_descendants(uint64_t cid)`  ·  `objs.c:329`
 
 **Qué hace:** M1 para un revoke: antes de que `k_revoke(cid)` mate las capabilities derivadas de `cid`, las visita en preorden sin pila (`kc_child`, `kc_next`, `kc_parent` de `kst.ks_cap`, sin modificar el árbol) y llama `unmap_cid(n->kc_id)` en cada una; `cid` mismo NO se desmapea. Si `k_cap(cid)` es NULL o no tiene hijos, vuelve. Acotado a `2*MAX_CAPS+2` pasos para no ciclar.
 **Estado que toca:** sólo mapeos (vía `unmap_cid`); el árbol queda intacto.
@@ -260,27 +260,27 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `k_cap`, `unmap_cid` · **La usan:** `SOT_OBJ_REVOKE`, `SOT_OBJ_CNODE_REVOKE`.
 
 ### `unmap_arena`
-`static void unmap_arena(uint32_t aid)`  ·  `objs.c:348`
+`static void unmap_arena(uint32_t aid)`  ·  `objs.c:353`
 
 **Qué hace:** M1 para un kill: recorre la lista de capabilities del arena (`kst.ks_acap[aid]`, enlazadas por `kc_anext`, tope `MAX_CAPS`) y llama `unmap_cid(kc_id)` para cada una.
 **Estado que toca:** mapeos.
 **Usa:** `unmap_cid` · **La usa:** `do_kill`.
 
 ### `drop_space`
-`static void drop_space(struct uas *as)`  ·  `objs.c:356`
+`static void drop_space(struct uas *as)`  ·  `objs.c:361`
 
 **Qué hace:** mientras `as->mhead != 0`, `mrec_drop(as->mhead)`: descarta los registros de un espacio que desaparece (sus tablas mueren con él, no hay nada que desmapear).
 **Estado que toca:** `mtab`, `as->mhead`.
 **Usa:** `mrec_drop` · **La usa:** `do_kill` (para cada `T_VSPACE` del arena muerto).
 
 ### `free_slot`
-`static int free_slot(struct cap_slot *s)`  ·  `objs.c:363`
+`static int free_slot(struct cap_slot *s)`  ·  `objs.c:368`
 
 **Qué hace:** verdadero si `s != NULL` y `s->type == CS_NONE`. Un slot NULL (fuera de cotas) cuenta como NO libre.
 **La usan:** `slot_copy`, `do_retype`, la mayoría de operaciones con slot destino.
 
 ### `slot_delete`
-`static int64_t slot_delete(struct cap_slot *s)`  ·  `objs.c:370`
+`static int64_t slot_delete(struct cap_slot *s)`  ·  `objs.c:375`
 
 **Qué hace:** quita la capability de un slot (y su entrada en `kern.c`) y vacía el slot. Si es un slot OBJ/EP/NF: si el objeto es `T_TCB` y no queda ninguna otra capability al mismo objeto (recorre `kst.ks_acap[arena]` buscando otra con mismo `h_off` y `h_epoch`), y el hilo existe, no es `sched_current` ni de kernel, lo mata con `thread_kill` ("borrar la última capability a un TCB destruye el hilo"). Luego `unmap_cid(s->cid)` (lo que esta capability mapeó se va con ella) y `k_delete(s->cid)` (los hijos pasan al padre: operación verificada). Si el slot es `CS_NONE` devuelve `-SOT_EINVAL`. Para cualquier otro tipo no-OBJ (untyped, arena, ioport, irq...) sólo vacía el slot. Termina con `*s = {0}`. **Mutante `MUT_OBJ_NO_SPLICE`:** llama `k_revoke(s->cid)` antes de `k_delete`, de modo que los hijos mueren con su padre (defecto: rompe el empalme del árbol).
 **Parámetros:** `s` — slot (no NULL en la práctica; el llamador lo verifica).
@@ -290,7 +290,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `is_obj_slot`, `k_cap`, `k_lookup`, `tref_get`, `thread_kill`, `unmap_cid`, `k_revoke` (mutante), `k_delete` · **La usan:** `do_kill` (contenido de CNodes), `SOT_OBJ_DELETE`, `SOT_OBJ_CNODE_DELETE`.
 
 ### `slot_copy`
-`static int64_t slot_copy(struct cap_slot *dst, struct cap_slot *src, uint64_t rights, uint64_t badge)`  ·  `objs.c:409`
+`static int64_t slot_copy(struct cap_slot *dst, struct cap_slot *src, uint64_t rights, uint64_t badge)`  ·  `objs.c:414`
 
 **Qué hace:** deriva una capability de `src` en `dst` (que debe estar vacío): la nueva es hija de `src` (revocable por ella). Orden de evaluación:
 1. Si `src` es `CS_UNTYPED` con `obj < MAX_UT` y su presupuesto ya se usó (`left != total`) -> `-SOT_EBUSY` ("un untyped usado no se copia; hacer revoke antes").
@@ -306,7 +306,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Notas:** la copia de una capability `CS_ARENA` comparte `cid` (la época), por lo que el kill/reset del arena afecta a ambas copias por igual.
 
 ### `obj_xfer`
-`int obj_xfer(struct tcb *from, uint64_t sidx, struct tcb *to, uint64_t didx)`  ·  `objs.c:431`
+`int obj_xfer(struct tcb *from, uint64_t sidx, struct tcb *to, uint64_t didx)`  ·  `objs.c:436`
 
 **Qué hace:** transferencia de una capability por IPC: toma el slot `sidx` del CSpace de `from` y el `didx` del de `to` (`slot_in`); si alguno es NULL o el tipo de origen no es `CS_EP`, `CS_NF` o `CS_OBJ` devuelve `-SOT_EINVAL`. Si no, `slot_copy(dst, src, 7 | (src->gen & 1 ? SOT_GRANT : 0), src->badge)`: mismos derechos (7 = RWX, acotados por `k_derive` a los del origen), mismo badge, y el grant se conserva si el origen lo tenía. El origen no se vacía (es una copia derivada, no un movimiento).
 **Parámetros:** `from`/`to` — hilos emisor y receptor · `sidx`/`didx` — índices de slot en sus CSpaces.
@@ -315,13 +315,13 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `slot_in`, `slot_copy` · **La usa:** `ipc.c:200` (entrega de capabilities en el mensaje).
 
 ### `within`
-`static int within(const void *p, uint64_t lo, uint64_t hi)`  ·  `objs.c:442`
+`static int within(const void *p, uint64_t lo, uint64_t hi)`  ·  `objs.c:447`
 
 **Qué hace:** verdadero si la dirección `p` está en `[lo, hi)`.
 **Estado que toca:** ninguno. **La usa:** `do_kill` (para decidir si un hilo usa memoria del arena).
 
 ### `tcb_resume`
-`static int64_t tcb_resume(struct tcbobj *tb, unsigned cpu, uint32_t tcb_aid)`  ·  `objs.c:449`
+`static int64_t tcb_resume(struct tcbobj *tb, unsigned cpu, uint32_t tcb_aid)`  ·  `objs.c:454`
 
 **Qué hace:** arranca el hilo del scheduler que describe un TCB configurado, o despierta uno suspendido.
 1. Si `tb->ref.gen != 0` y `tref_get(tb->ref)` da un hilo `t`: si `!t->suspended` -> `-SOT_EEXIST`; si no, `thread_resume(t)` y 0.
@@ -338,7 +338,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Notas:** el bit 1 de `flags` (FPU deshabilitada) no se aplica aquí.
 
 ### `do_kill`
-`static int64_t do_kill(struct tcb *cur, unsigned cpu, uint32_t aid)`  ·  `objs.c:499`
+`static int64_t do_kill(struct tcb *cur, unsigned cpu, uint32_t aid)`  ·  `objs.c:509`
 
 **Qué hace:** destruye un arena y todo lo que contiene. Pasos:
 1. Calcula el rango del kernel del arena `[pool_virt + a_base, pool_virt + a_end)`.
@@ -356,7 +356,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Notas:** `slot_delete` desde aquí puede matar hilos (si es la última capability a un TCB) y llama `unmap_cid`; los slots `CS_ARENA` se saltean para no tocar otros arenas.
 
 ### `do_reap`
-`static int64_t do_reap(uint32_t aid)`  ·  `objs.c:576`
+`static int64_t do_reap(uint32_t aid)`  ·  `objs.c:586`
 
 **Qué hace:** devuelve la memoria de un arena que ya fue matado. Si `aid == 0`, `aid > kst.ks_narena` o el arena no está en `A_DYING` -> `-SOT_EINVAL`. `k_arena_reap(aid)`; si sigue en `A_DYING` (el modelo todavía espera acuses de las CPUs) -> `-SOT_EAGAIN` y no reembolsa. Si no, `ut_tab[arena_ut[aid]].left += (a_end - a_base) / PAGE`: el presupuesto recupera sus páginas.
 **Devuelve:** 0; `-SOT_EINVAL`; `-SOT_EAGAIN` (reintentar).
@@ -365,7 +365,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `k_arena_reap` · **La usan:** `arena_reset`, `ut_reset`, `SOT_OBJ_REAP`.
 
 ### `do_retype`
-`static int64_t do_retype(unsigned cpu, uint32_t aid, uint64_t type, uint64_t pages, struct cap_slot *d)`  ·  `objs.c:589`
+`static int64_t do_retype(unsigned cpu, uint32_t aid, uint64_t type, uint64_t pages, struct cap_slot *d)`  ·  `objs.c:599`
 
 **Qué hace:** crea un objeto de tipo `type` y `pages` páginas en el arena `aid` y pone su capability en el slot `d`. Valida: `d` libre, `pages != 0`, `pages <= MEM_PAGES` (si no -> `-SOT_EINVAL`); `type` en {`T_FRAME`, `T_TCB`, `T_ENDPOINT`, `T_NOTIFICATION`, `T_CNODE`} o `T_VSPACE` con `pages >= 2` (cabecera + PML4); otros tipos -> `-SOT_EINVAL`. `k_enter_kernel(cpu, aid)`; `k_retype(aid, type, pages)`; si devuelve negativo -> `-SOT_ENOMEM`. Pone en cero las `pages` páginas del objeto (M2/Z; **mutante `MUT_OBJ_NO_ZERO`:** omite el `memset`, entrega memoria sucia). Si es `T_VSPACE`, `uas_init_pool(&v->as, base + PAGE, pages - 1)`: PML4 y pool de tablas a partir de la página 1. Llena `*d`: `type` = `CS_EP` (para endpoint), `CS_NF` (notificación) o `CS_OBJ`; `obj = aid`; `cid` = la nueva capability; `gen = 1` (grant) sólo para EP/NF.
 **Parámetros:** `cpu` · `aid` — arena vivo · `type` — `T_*` · `pages` — tamaño · `d` — slot destino (puede ser NULL: cuenta como no libre).
@@ -375,7 +375,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `free_slot`, `k_enter_kernel`, `k_retype`, `k_cap`, `memset`, `uas_init_pool` · **La usan:** `ut_retype`, `SOT_OBJ_RETYPE`, `SOT_OBJ_RETYPE2`.
 
 ### `ut_retype`
-`static int64_t ut_retype(unsigned cpu, unsigned ut, uint64_t type, uint64_t pages, struct cap_slot *d)`  ·  `objs.c:632`
+`static int64_t ut_retype(unsigned cpu, unsigned ut, uint64_t type, uint64_t pages, struct cap_slot *d)`  ·  `objs.c:642`
 
 **Qué hace:** retype desde un presupuesto (untyped). Hasta 2 intentos. En cada uno: si el presupuesto tiene arenas (`narenas > 0`) toma el más nuevo (`arenas[narenas-1]`), y si está `A_LIVE` hace `do_retype`; si el resultado no es `-SOT_ENOMEM` lo devuelve. En el primer intento fallido por falta de lugar (o sin arenas) crea otro arena: si `narenas == UT_ARENAS` -> `-SOT_ENOMEM`; `want = max(pages, UT_ARENA_PAGES)`; mientras `want >= pages`: si `left >= want` y `k_arena_create(want) > 0`, listo; si `want == pages` -> `-SOT_ENOMEM`; si no `want = max(want/2, pages)`. Después `left -= want`, `arena_ut[id] = ut`, y agrega el id a `arenas[]`. El segundo intento reintenta `do_retype` en el nuevo arena. Si ese también da -ENOMEM, devuelve ese -ENOMEM.
 **Parámetros:** `cpu` · `ut` — índice en `ut_tab` · `type`, `pages`, `d` — como `do_retype`.
@@ -385,7 +385,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `do_retype`, `k_arena_create` · **La usa:** `SOT_OBJ_RETYPE2`.
 
 ### `arena_reset`
-`static int64_t arena_reset(struct tcb *cur, unsigned cpu, struct cap_slot *s)`  ·  `objs.c:670`
+`static int64_t arena_reset(struct tcb *cur, unsigned cpu, struct cap_slot *s)`  ·  `objs.c:680`
 
 **Qué hace:** revoke sobre un "untyped" que en realidad es un arena: todo lo que contiene muere y el slot recibe un arena nuevo vacío del mismo tamaño, del mismo presupuesto. Exige `arena_of(s, &aid)` (si no -> `-SOT_EINVAL`); guarda `ut = arena_ut[aid]` y `np = (a_end - a_base)/PAGE`; `do_kill` y `do_reap` (si alguno devuelve distinto de 0, devuelve ese error: `-SOT_EBUSY` o `-SOT_EAGAIN`). Luego, si `ut_tab[ut].left < np` o `k_arena_create(np) < 0` -> `-SOT_ENOMEM` (el slot sigue nombrando el arena muerto: todo lo que pase por él fallará). Si no, `left -= np`, `arena_ut[id] = ut`, `*s = {CS_ARENA, obj=id, cid=a_epoch}`.
 **Devuelve:** 0, `-SOT_EINVAL`, `-SOT_EBUSY`, `-SOT_EAGAIN`, `-SOT_ENOMEM`.
@@ -393,7 +393,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `arena_of`, `do_kill`, `do_reap`, `k_arena_create` · **La usan:** `SOT_OBJ_ARENA_RESET`, `SOT_OBJ_CNODE_REVOKE`.
 
 ### `ut_reset`
-`static int64_t ut_reset(struct tcb *cur, unsigned cpu, unsigned ut)`  ·  `objs.c:693`
+`static int64_t ut_reset(struct tcb *cur, unsigned cpu, unsigned ut)`  ·  `objs.c:703`
 
 **Qué hace:** revoke sobre un untyped. Para cada arena `aid` de `ut_tab[ut].arenas[]`: si está `A_LIVE` y `do_kill == 0`, hace `do_reap`; si en cambio estaba `A_DYING` (muerta pero no reapada) también hace `do_reap`. Después, si el arena sigue en un estado distinto de `A_FREE` (no se pudo terminar: el llamador corre dentro de ella, o el modelo aún no reconoció su muerte), la conserva: la copia hacia adelante en `arenas[]` (`keep++`) y marca `busy`. Al final `narenas = keep` y devuelve `-SOT_EBUSY` si `busy`, si no 0. La memoria vuelve al presupuesto a medida que se reapan las arenas.
 **Parámetros:** `cur` hilo llamador · `cpu` su CPU · `ut` índice en `ut_tab`.
@@ -403,7 +403,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `do_kill`, `do_reap` · **La usan:** `SOT_OBJ_UT_RESET`, `SOT_OBJ_CNODE_REVOKE`.
 
 ### `obj_syscall`
-`struct trapframe *obj_syscall(struct trapframe *tf, struct tcb *cur)`  ·  `objs.c:724`
+`struct trapframe *obj_syscall(struct trapframe *tf, struct tcb *cur)`  ·  `objs.c:734`
 
 **Qué hace:** despachador de `SOT_SYS_OBJ`. Lee `op = tf->rdi`, `a1 = rsi`, `a2 = rdx`, `a3 = r8`, `a4 = r9`; `r = -SOT_EINVAL` por defecto; `cpu = this_cpu()->cpu_id`. Si `!booted`, `cur == NULL` o `cur->cs == NULL` escribe `-SOT_EINVAL` en `tf->rax` y vuelve. Si no, `switch (op)` sobre los 46 casos `SOT_OBJ_*` (subsecciones siguientes); un `op` desconocido deja `r = -SOT_EINVAL`. Al final `tf->rax = r` y devuelve el mismo `tf` (nunca cambia de hilo). La mayoría de las validaciones fallidas hacen `break` sin tocar `r`, de modo que el error es `-SOT_EINVAL`.
 **Parámetros:** `tf` — marco de la syscall (entrada y salida) · `cur` — hilo llamador (`sched_current`).

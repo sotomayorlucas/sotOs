@@ -70,6 +70,23 @@ void cpuevade(void) {
     }
     timing_vm = best_cpuid > 1000;
 
+    /* The brand string: leaves 0x80000002..4, 48 bytes, in register order.  It is the "model name" a program prints -- and it has
+     * to be the processor this box CLAIMS, not the one the demo machine happens to have: a Core Ultra here and an i7-9700K in the
+     * SMBIOS table is a lab machine in one comparison. */
+    {
+        char brand[49];
+        for (int l = 0; l < 3; l++) {
+            u32 r[4];
+            cpuid(0x80000002u + l, &r[0], &r[1], &r[2], &r[3]);
+            for (int i = 0; i < 4; i++)
+                for (int k = 0; k < 4; k++)
+                    brand[l * 16 + i * 4 + k] = (char)(r[i] >> (k * 8));
+        }
+        brand[48] = 0;
+        for (int i = 0; i < 48; i++)
+            if (brand[i] != 0 && (brand[i] < 32 || brand[i] > 126)) brand[i] = '?';
+        puts_("daVE/cpuevade: CPUID brand string = \""); puts_(brand); puts_("\"\r\n");
+    }
     puts_("daVE/cpuevade: CPUID.1:ECX[31] hypervisor present = "); putdec((u64)hv); puts_("\r\n");
     puts_("daVE/cpuevade: CPUID.40000000 vendor string = ");
     if (namedvm) { puts_("\""); puts_(sig); puts_("\""); } else puts_("(none)");

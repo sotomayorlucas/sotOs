@@ -390,6 +390,55 @@ void tells_main(void)
         else pass_("camino-truncado");
     }
 
+    /* ── EL PROCESADOR · CPUID contra /proc/cpuinfo ──────────────────────
+     *
+     * La marca que devuelve CPUID (hojas 0x80000002..4) es EXACTAMENTE lo que
+     * Linux copia en la linea `model name` de /proc/cpuinfo: son el mismo
+     * hecho leido por dos puertas.  Si no coinciden, el archivo esta
+     * inventado y el hardware es otro — que es lo que pasaba cuando el
+     * kernel ocultaba el hipervisor pero dejaba pasar el modelo del
+     * ANFITRION: cpuinfo decia un Xeon Gold y CPUID, el procesador de la
+     * maquina de la demo.  Una comparacion y se cae el relato.
+     *
+     * Es la clase de incoherencia que este binario existe para ver y el
+     * oraculo de compatibilidad no puede: los dos lados pasan por separado. */
+    {
+        char brand[49];
+        for (int l = 0; l < 3; l++) {
+            u32 a = 0x80000002u + (u32)l, b, c = 0, d;
+            __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+            u32 r[4] = { a, b, c, d };
+            for (int i = 0; i < 4; i++)
+                for (int k = 0; k < 4; k++)
+                    brand[l * 16 + i * 4 + k] = (char)(r[i] >> (k * 8));
+        }
+        brand[48] = 0;
+        /* La marca viene con relleno de espacios en algunos modelos; se recorta por los dos lados antes de comparar. */
+        char *bp = brand;
+        while (*bp == ' ') bp++;
+        { int n = 0; while (bp[n]) n++; while (n > 0 && bp[n - 1] == ' ') bp[--n] = 0; }
+
+        if (slurp("/proc/cpuinfo", buf, sizeof(buf)) <= 0) {
+            tell_("cpu-modelo", "/proc/cpuinfo no se puede leer");
+        } else {
+            char *m = 0;
+            for (char *q = buf; *q; ++q)
+                if (q[0] == 'm' && q[1] == 'o' && q[2] == 'd' && q[3] == 'e' && q[4] == 'l' &&
+                    q[5] == ' ' && q[6] == 'n' && q[7] == 'a' && q[8] == 'm' && q[9] == 'e') { m = q + 10; break; }
+            while (m && (*m == '\t' || *m == ' ' || *m == ':')) m++;
+            if (!m) {
+                tell_("cpu-modelo", "/proc/cpuinfo no trae una linea `model name`");
+            } else {
+                int i = 0;
+                while (bp[i] && m[i] == bp[i]) i++;
+                if (bp[i] == 0 && (m[i] == '\n' || m[i] == 0))
+                    pass_("cpu-modelo");
+                else
+                    tell_("cpu-modelo", "CPUID y /proc/cpuinfo dicen procesadores DISTINTOS");
+            }
+        }
+    }
+
     out("\n");
     /* Sin borde derecho, a proposito: el ancho de la linea depende del
      * numero de tells y del de comprobaciones, asi que un borde a la derecha

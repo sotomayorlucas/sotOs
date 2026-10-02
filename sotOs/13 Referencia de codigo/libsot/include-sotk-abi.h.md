@@ -67,7 +67,7 @@ Layout que espera el shim heredado: `rsi` = info: longitud en palabras (bits 0..
 ## Funciones
 
 ### `SOT_INFO`
-`#define SOT_INFO(label, len, ncaps) ((uint64_t)(label) << 12 | (uint64_t)(ncaps) << 7 | (uint64_t)(len))`  ·  `abi.h:131`
+`#define SOT_INFO(label, len, ncaps) ((uint64_t)(label) << 12 | (uint64_t)(ncaps) << 7 | (uint64_t)(len))`  ·  `abi.h:149`
 
 **Qué hace:** empaqueta la palabra de info de un mensaje IPC: etiqueta en los bits 12..63, cantidad de capacidades en 7..8, longitud en 0..6.
 **Parámetros:** `label`, `ncaps`, `len` — no se enmascaran: un `len > 127` o `ncaps > 3` corrompería los campos vecinos.
@@ -76,19 +76,19 @@ Layout que espera el shim heredado: `rsi` = info: longitud en palabras (bits 0..
 **La usa:** `sot__xfer`.
 
 ### `SOT_INFO_LABEL`
-`#define SOT_INFO_LABEL(i) ((uint64_t)(i) >> 12)`  ·  `abi.h:132`
+`#define SOT_INFO_LABEL(i) ((uint64_t)(i) >> 12)`  ·  `abi.h:150`
 
 **Qué hace:** extrae la etiqueta de una palabra de info (bits 12..63).
 **La usa:** `sot__xfer`.
 
 ### `SOT_INFO_LEN`
-`#define SOT_INFO_LEN(i) ((uint64_t)(i) & 0x7F)`  ·  `abi.h:133`
+`#define SOT_INFO_LEN(i) ((uint64_t)(i) & 0x7F)`  ·  `abi.h:151`
 
 **Qué hace:** extrae la longitud en palabras (bits 0..6, 0..127).
 **La usa:** `sot__xfer` (que luego la recorta a 120).
 
 ### `SOT_INFO_NCAPS`
-`#define SOT_INFO_NCAPS(i) (((uint64_t)(i) >> 7) & 3)`  ·  `abi.h:134`
+`#define SOT_INFO_NCAPS(i) (((uint64_t)(i) >> 7) & 3)`  ·  `abi.h:152`
 
 **Qué hace:** extrae la cantidad de capacidades (bits 7..8, 0..3).
 **La usa:** `sot__xfer`.

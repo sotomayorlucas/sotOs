@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <sot/types.h>
 #include <sotk/abi.h>
+#include <lucas/cpu_profile.h>
 #include <sot/mem.h>
 
 #ifndef SOT_OBJ_FN
@@ -86,11 +87,12 @@ static inline int gt_set_space(sot_cap_t tcb, sot_cap_t cnode, sot_cap_t vspace,
     struct sot_tcb_cfg cfg;
 
     memset(&cfg, 0, sizeof cfg);
-    cfg.mask = SOT_CFG_SPACE;
+    cfg.mask = SOT_CFG_SPACE | SOT_CFG_CPUPROF;
     cfg.cnode = cnode;
     cfg.vspace = vspace;
     cfg.fault = fault;
-    cfg.flags = SOT_TCB_SOTFAULT | (hide_vm ? SOT_TCB_VTSC : 0);     /* hide_vm: the box shows no hypervisor (virtual TSC + hidden CPUID), see lucas_state_t.hide_vm */
+    cfg.flags = SOT_TCB_SOTFAULT | (hide_vm ? SOT_TCB_VTSC : 0);     /* hide_vm: the box shows no hypervisor (virtual TSC), see lucas_state_t.hide_vm */
+    cfg.cpu_profile = (uint64_t)(uintptr_t)lucas_cpu_profile(hide_vm);   /* ...and either way, the processor its persona declares (lucas/cpu_profile.h) */
     return SOT_OBJ_FN(SOT_OBJ_TCB_CONFIGURE, tcb, (uint64_t)&cfg, 0, 0) < 0 ? -1 : 0;
 }
 

@@ -6,6 +6,7 @@
 #define LUCAS_GM_H
 
 #include <lucas/state.h>
+#include <lucas/cpu_profile.h>
 #include <lucas/gmtypes.h>
 #include <lucas/gt.h>
 #include <orch/arena.h>
@@ -425,11 +426,12 @@ static inline int gm_thread_create(lucas_state_t *st, uintptr_t ipc_vaddr, gm_ob
         return -3;
     }
     memset(&cfg, 0, sizeof cfg);
-    cfg.mask = SOT_CFG_SPACE | SOT_CFG_PRIO | SOT_CFG_IPCBUF;
+    cfg.mask = SOT_CFG_SPACE | SOT_CFG_PRIO | SOT_CFG_IPCBUF | SOT_CFG_CPUPROF;
     cfg.cnode = st->client_cnode;
     cfg.vspace = st->client_vspace;
     cfg.fault = GM_FAULT_EP_SLOT;
-    cfg.flags = SOT_TCB_SOTFAULT | (st->hide_vm ? SOT_TCB_VTSC : 0);   /* its faults reach the handler in the fault-frame layout; a box with no hypervisor to show gets the virtual clock + hidden CPUID */
+    cfg.flags = SOT_TCB_SOTFAULT | (st->hide_vm ? SOT_TCB_VTSC : 0);   /* its faults reach the handler in the fault-frame layout; a box with no hypervisor to show gets the virtual clock */
+    cfg.cpu_profile = (uint64_t)(uintptr_t)lucas_cpu_profile(st->hide_vm);   /* ...and EVERY box gets the processor its own persona declares (lucas/cpu_profile.h) */
     cfg.prio = 20;                                /* orch's own priority, so Yield rotates */
     cfg.ipcbuf = ipc_vaddr;
     if (SOT_OBJ_FN(SOT_OBJ_TCB_CONFIGURE, tcb.cptr, (uint64_t)&cfg, 0, 0) < 0) {

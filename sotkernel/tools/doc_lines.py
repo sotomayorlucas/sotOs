@@ -25,6 +25,11 @@ def candidates(lines, name, is_asm, is_py=False):
             [(1, rf"^{n}\s*\("),                               # a definition in this tree's style: the name at column 0
              (2, rf"^\s*#\s*define\s+{n}\s*\("),               # a function-like macro
              (3, rf"^(static\s+|inline\s+|const\s+|void\s+|int\s+|unsigned\s+|uint\d+_t\s+|int\d+_t\s+|size_t\s+|struct\s+\w+\s*\*?\s*|char\s+|long\s+|_Bool\s+).*\b{n}\s*\([^;]*$"),
+             # Una definicion de UNA LINEA: `uint64_t obj_phys(void) { return pool_paddr; }`.  Ninguno de los de arriba la ve —
+             # el 3 exige que la linea no tenga `;` y el 4 que termine en `)` — y por eso siete nombres quedaban SIN RESOLVER en
+             # cuanto una edicion les corria el numero: hasta entonces pasaban solo porque el numero guardado seguia valiendo,
+             # o sea que la herramienta no los comprobaba, los ignoraba.
+             (3, rf"^[\w][\w\s\*]*\b{n}\s*\([^;]*\)\s*\{{"),
              (4, rf"\b{n}\s*\([^;]*\)\s*$")])
     out = []
     for rank, pat in pats:

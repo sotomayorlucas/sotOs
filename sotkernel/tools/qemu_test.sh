@@ -57,6 +57,25 @@ if [ "${QEMU_KVM:-0}" = 1 ]; then      # CPUID faulting is a KVM feature: ring 3
     expect "broken kernel (MUT_CPUID_NOHIDE) shows the hypervisor: caught" 35 "$out" "PANIC: kassert failed: rc == 77"
     out=$(boot /tmp/sotk-good.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
     expect "the CPU profile is per thread: the machine as it is shows the hypervisor, the virtual profile does not (KVM)" 33 "$out" "CPUID hypervisor bit: the machine as it is 0x0000000000000001, a thread with the virtual profile 0x0000000000000000"
+    # ...and the profile carries the MODEL, not just the hypervisor bit: a thread with a profile reports ITS processor and one
+    # without a profile reports the host's.  "sotKernel Test CPU" cannot come from any hardware, so reading it proves where it
+    # came from; the host's own brand is whatever this machine is, so what is checked is that the two DIFFER.
+    expect "the CPU profile carries the processor MODEL: the thread with a profile reports its own, not the host's (KVM)" 33 "$out" \
+        'cpuid: the thread with the test profile sees "sotKernel Test CPU @ 1.00GHz"'
+    echo "$out" | grep -qE 'cpuid: this thread \(no profile\) sees "sotKernel Test CPU' \
+        && { echo "FAIL · a thread WITHOUT a profile is given the profile's model anyway"; fail=1; } \
+        || echo "OK   · a thread without a profile still sees the real processor"
+    bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_CPUID_HOST_MODEL >/dev/null || fail=1
+    out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
+    # El mutante contesta con el modelo del ANFITRION, que depende de la maquina: lo que se comprueba es que YA NO aparece la
+    # marca del perfil, no cual aparece en su lugar -- una asercion sobre «Intel» fallaria en un anfitrion AMD.
+    if echo "$out" | grep -qE 'the thread with the test profile sees "sotKernel Test CPU'; then
+        echo "FAIL · broken kernel (MUT_CPUID_HOST_MODEL) still answers with the profile's model: not caught"; fail=1
+    elif [ "$RC" != 33 ]; then
+        echo "FAIL · broken kernel (MUT_CPUID_HOST_MODEL): exit $RC, wanted 33"; fail=1
+    else
+        echo "OK   · broken kernel (MUT_CPUID_HOST_MODEL) ignores the profile and answers with the host's model: caught"
+    fi
     bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_CPUID_ALWAYS_HIDE >/dev/null || fail=1
     out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
     expect "broken kernel (MUT_CPUID_ALWAYS_HIDE) hides the hypervisor from every thread: caught" 33 "$out" "the machine as it is 0x0000000000000000"

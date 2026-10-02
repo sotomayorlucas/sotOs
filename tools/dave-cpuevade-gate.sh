@@ -36,11 +36,21 @@ run "" normal
 grep -a "daVE/cpuevade:" "$LOG" | tr -d '\r' | sed 's/^/    /'
 grep -aq "cpu profile · slot .* · no hypervisor" "$LOG" && ok "la caja NT recibio el perfil 'sin hipervisor'" || no "la caja NT no recibio el perfil 'sin hipervisor'"
 grep -aq "daVE/cpuevade: BARE METAL" "$LOG" && ok "la muestra evasiva dice BARE METAL (el kernel oculta el hipervisor y el reloj)" || no "la muestra evasiva ve una VM"
+# El MODELO, no solo el bit · el procesador que ve CPUID tiene que ser el que declara la persona de esta caja (dave/deception/hw_persona.h,
+# DHW_CPU_VERSION), el mismo que su tabla SMBIOS.  Sin esto la muestra veia el procesador del ANFITRION, que contradice a la tabla.
+grep -aq 'CPUID brand string = "Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz"' "$LOG" \
+    && ok "...y el procesador que ve es el de la persona (i7-9700K), el mismo que dice la tabla SMBIOS" \
+    || no "el procesador que ve CPUID no es el de la persona: $(LC_ALL=C grep -ao 'CPUID brand string = .*' "$LOG" | head -1 | tr -d '\r')"
 
 echo "── arranque con cpuid_raw=1 vtsc_raw=1 (sin ocultar) ──"
 run "cpuid_raw=1 vtsc_raw=1" raw
 grep -a "daVE/cpuevade:" "$LOG" | tr -d '\r' | sed 's/^/    /'
 grep -aq "daVE/cpuevade: VM DETECTED" "$LOG" && ok "sin el ocultamiento la MISMA muestra dice VM DETECTED (el gate tiene dientes)" || no "sin ocultar tambien dice BARE METAL: el gate no prueba nada"
+# `cpuid_raw=1` apaga el CPUID faulting entero, asi que tampoco queda el modelo: la marca vuelve a ser la del anfitrion.  Que
+# cambie es la prueba de que lo de arriba sale del perfil y no del hardware.
+grep -aq 'CPUID brand string = "Intel(R) Core(TM) i7-9700K' "$LOG" \
+    && no "sin ocultar tambien aparece el procesador de la persona: la marca no sale del perfil" \
+    || ok "...y el procesador vuelve a ser el del anfitrion: la marca sale del perfil, no del hardware"
 
 rm -f /tmp/sotos-cpuevade-*.log
 exit $fail

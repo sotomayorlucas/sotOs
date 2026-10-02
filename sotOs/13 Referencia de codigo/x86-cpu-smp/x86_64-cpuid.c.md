@@ -22,7 +22,7 @@ estado: completo
 ## Funciones
 
 ### `cpuid_hide_init`
-`void cpuid_hide_init(int enable)`  ·  `cpuid.c:36`
+`void cpuid_hide_init(int enable)`  ·  `cpuid.c:44`
 
 **Qué hace:** sondea `MSR_PLATFORM_INFO` sin confiar en que exista. Guarda `before = trap_expect_hits()`, declara `trap_expect(13, 2)` (espera un #GP de 2 bytes: el `rdmsr` en sí) y ejecuta `rdmsr`; desarma con `trap_expect(-1, 0)`. Si `trap_expect_hits()` cambió (hubo #GP: el MSR no existe) o el bit 31 de `lo` no está puesto, imprime que esta CPU/hipervisor no tiene CPUID faulting y vuelve (el anillo 3 ve el CPUID real, hipervisor incluido). Si el bit está, fija `cpuid_fault_ok = 1`; si `enable` es falso, imprime que quedó apagado por la línea de comandos y vuelve. Si no, fija `cpuid_hide_on = 1`, llama `cpuid_hide_cpu()` (activa el faulting en esta misma CPU, la de arranque) e imprime que el anillo 3 ya no ve el hipervisor.
 **Parámetros:** `enable` — si se quiere activar el ocultamiento cuando el hardware lo permite; `kmain` le pasa `cmdline_uint("cpuid_raw", 0) == 0` (por omisión, ocultar; `cpuid_raw=1` lo desactiva).
@@ -41,7 +41,7 @@ estado: completo
 **Usa:** `rdmsr`, `wrmsr`, `this_cpu` · **La usan:** `cpuid_hide_init` (en la propia CPU de arranque) y `ap_main` ([[x86_64-smp.c]], `smp.c:83`: cada CPU aplicada, una vez, después de que la de arranque ya decidió).
 
 ### `cpuid_switch`
-`void cpuid_switch(int hide)`  ·  `cpuid.c:71`
+`void cpuid_switch(int hide)`  ·  `cpuid.c:80`
 
 **Qué hace:** aplica el perfil del hilo que va a correr a CPUID faulting en ESTA CPU. `pc = this_cpu()`; si `!cpuid_hide_on` (el hardware no lo soporta o `cpuid_raw=1`) o `pc->cpuidf == (uint8_t)hide` (ya está como se quiere) vuelve sin tocar nada; si no, anota `pc->cpuidf = (uint8_t)hide` y escribe `MSR_MISC_FEATURES` con el bit 0 puesto (`hide`) o limpio (`!hide`), preservando los demás bits (`rdmsr(...) | 1` / `rdmsr(...) & ~1ULL`). Una sola escritura de MSR, y solo cuando el estado cambia.
 **Parámetros:** `hide` — el hilo que va a correr oculta (1) o no oculta (0) el hipervisor. Es el mismo bit de perfil que decide el reloj virtual: `vtsc_switch(next->vtsc)` se lo pasa tal cual, antes de aplicarle `vtsc_enabled`.
@@ -51,7 +51,7 @@ estado: completo
 **Usa:** `this_cpu`, `rdmsr`, `wrmsr` · **La usa:** `vtsc_switch` ([[x86_64-vtsc.c]], `vtsc.c:58`, como primera línea), que a su vez la llama `sched_switch` ([[x86_64-sched.c]], `sched.c:256`) solo para hilos que no son de kernel.
 
 ### `cpuid_emulate`
-`int cpuid_emulate(struct trapframe *tf)`  ·  `cpuid.c:86`
+`int cpuid_emulate(struct trapframe *tf)`  ·  `cpuid.c:96`
 
 **Qué hace:** se llama para cada #GP; decide si es un `CPUID` de anillo 3 y, si lo es, lo responde él mismo. Si `!cpuid_hide_on`, o `tf->vec != 13`, o el CS no tiene RPL 3 (`!(tf->cs & 3)`), devuelve 0 de inmediato (no es asunto suyo). Lee los 2 bytes en `tf->rip` con `copy_from_user`; si falla o no son `0x0F 0xA2` (la codificación de `CPUID`), devuelve 0. Si no, toma `leaf = tf->rax`, `sub = tf->rcx`. **Primera rama (`cpuid.c:101-108`, salvo con `MUT_CPUID_ALWAYS_HIDE`):** si `sched_active && !vtsc_active()` — ya hay planificador y el hilo que corre NO tiene perfil virtual —, ejecuta `cpuid(leaf, sub, r)` tal cual, copia `r[0..3]` a `rax/rbx/rcx/rdx`, avanza `tf->rip += 2` y devuelve 1 SIN tocar nada: ese hilo pidió ver la máquina como es (un huésped de KVM) y la ve, hipervisor incluido, aunque la trampa siguiera armada (puede quedarlo un instante después de un cambio de contexto). Nótese que en esta rama no se llama a `vtsc_cpuid`: el hilo no tiene reloj virtual, no hay nada que compensar. Si el planificador todavía no está activo (los autotests de anillo 3 del arranque) o el hilo sí tiene perfil virtual, sigue al camino de ocultamiento. Salvo que se compile con `MUT_CPUID_NOHIDE`: si `leaf` cae en `0x40000000..0x4FFFFFFF` (por encima de la hoja básica más alta, el rango que un Intel sin hipervisor contesta con los datos de su hoja básica más alta), reemplaza `leaf` por esa hoja básica más alta (`cpuid(0,0,top); leaf = top[0]`) — así «KVMKVMKVM» nunca aparece. Ejecuta `cpuid(leaf, sub, r)` con la hoja (ya corregida); salvo con `MUT_CPUID_NOHIDE`, si la hoja pedida originalmente era 1, limpia el bit 31 de `r[2]` (ECX): oculta «hay hipervisor». Cualquier otra hoja (fabricante, familia/modelo, flags, caché) sale tal cual la CPU real la responde — el perfil es el del anfitrión, no de una celda, nota el comentario del archivo como un paso posterior. Copia `r[0..3]` a `rax/rbx/rcx/rdx` del marco, avanza `tf->rip += 2` (el tamaño de la instrucción `CPUID`), llama `vtsc_cpuid(t0)` ([[x86_64-vtsc.c]]; `cpuid.c:125`) y devuelve 1. `t0 = rdtsc()` se toma al ENTRAR a la función (antes de decodificar nada, `cpuid.c:89`); `vtsc_cpuid` solo hace algo si el hilo actual tiene reloj virtual (`SOT_TCB_VTSC`): hace avanzar el reloj virtual `N_CPUID` y oculta lo que costó esta emulación (y, bajo un hipervisor, el VM exit), para que `RDTSC`/`CPUID`/`RDTSC` no delate nada.
 **Parámetros:** `tf` — el marco de la excepción (su `rax`/`rcx` de entrada son el leaf/subleaf pedidos; su `cs` da el anillo).

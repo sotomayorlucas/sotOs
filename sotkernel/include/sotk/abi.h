@@ -108,7 +108,24 @@ struct sot_cnode_op {
 #define SOT_CFG_CTX	4	/* entry, sp, arg */
 #define SOT_CFG_IPCBUF	8
 #define SOT_CFG_TLS	16
-#define SOT_CFG_ALL	31
+#define SOT_CFG_CPUPROF	32	/* cpu_profile */
+#define SOT_CFG_ALL	63
+
+/* ---- EL PERFIL DE CPU de un hilo · que procesador ve cuando ejecuta CPUID.
+ *
+ * Los datos vienen de ARRIBA, no de una tabla del kernel: el procesador que declara una persona vive en UN archivo de su propio
+ * lado (src/lucas/hw_identity.h para las personas Linux, dave/deception/hw_persona.h para daVE) y lo leen tambien su
+ * /proc/cpuinfo y su tabla SMBIOS.  Copiarlo aqui seria el mismo hecho en dos sitios: en cuanto uno cambie, el programa que
+ * compare CPUID con /proc/cpuinfo ve dos procesadores, que es exactamente el delator que esto viene a cerrar.
+ *
+ * `hide_hv` y el modelo son EJES DISTINTOS.  Una caja NT se presenta como una maquina sin hipervisor (hide_hv = 1) y una caja
+ * Linux como el invitado KVM que es (hide_hv = 0), pero las dos necesitan que el modelo sea el que declara su propio cpuinfo:
+ * sin perfil, las dos mostraban el procesador del ANFITRION.  Un hilo sin perfil no paga nada — CPUID no falla para el. ---- */
+struct sot_cpu_profile {
+	uint32_t sig;		/* CPUID.1:EAX · familia, modelo, stepping; 0 = el del anfitrion */
+	uint32_t hide_hv;	/* 1 = hoja 1 ECX bit 31 en 0 y las hojas 0x4xxxxxxx tapadas: una maquina sin hipervisor */
+	char	 brand[48];	/* la marca de las hojas 0x80000002..4 (48 bytes, con NUL); vacia = la del anfitrion */
+};
 struct sot_tcb_cfg {
 	uint64_t mask;		/* which of the fields below apply (SOT_CFG_*); the others are left as they are */
 	uint64_t cnode;		/* slot of a CNode capability (R+W), or SOT_CNODE_SELF: the thread's capability space */
@@ -119,6 +136,7 @@ struct sot_tcb_cfg {
 	uint64_t entry, sp, arg;	/* rip, rsp and rdi at the first instruction */
 	uint64_t ipcbuf;	/* user va of its IPC buffer, 0 = none */
 	uint64_t tls;		/* its TLS base (IA32_FS_BASE) */
+	uint64_t cpu_profile;	/* user va of a struct sot_cpu_profile, 0 = none (the thread sees the host's processor and CPUID does not fault for it) */
 };
 
 /* ---- IPC messages, in the layout the legacy shim expects, so it needs no translation.  rsi = info: length in words (bits 0..6, at most

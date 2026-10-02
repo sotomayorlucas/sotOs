@@ -82,6 +82,11 @@ struct tcbobj {
 	uint64_t	entry, sp, arg, ipcbuf, tls;
 	uint8_t		prio, intercept, configured, regs_valid;
 	uint32_t	flags;			/* TCB flags as set: 1 = FPU disabled, 2 = Linux ABI (syscalls become faults), 4 = compat32, 8 = fault-frame layout, 16 = virtual TSC */
+	/* El PERFIL DE CPU como quedo puesto · se copia al hilo al arrancarlo y al reconfigurarlo (ver cpuid.c).  Vive aqui y no solo
+	 * en el hilo porque un TCB se configura ANTES de tener hilo, igual que el resto de esta estructura. */
+	uint8_t		cpuprof, cpu_hide_hv;
+	uint32_t	cpu_sig;
+	char		cpu_brand[48];
 	struct sot_regs	regs;			/* the registers a not-yet-started thread will begin with (WriteRegisters before Resume) */
 };
 _Static_assert(sizeof(struct tcbobj) <= 4096, "a TCB object is one page");
@@ -482,6 +487,11 @@ tcb_resume(struct tcbobj *tb, unsigned cpu, uint32_t tcb_aid)
 	t->intercept = tb->intercept;
 	t->fmt = (tb->flags & 8) != 0;
 	t->vtsc = (tb->flags & 16) != 0;
+	t->cpuprof = tb->cpuprof;		/* el perfil de CPU · que procesador ve su CPUID (cpuid.c) */
+	t->cpu_hide_hv = tb->cpu_hide_hv;
+	t->cpu_sig = tb->cpu_sig;
+	for (int i = 0; i < 48; ++i)
+		t->cpu_brand[i] = tb->cpu_brand[i];
 	if (tb->flags & 4) {			/* sot_TCBFlag_compat32: a 32-bit thread */
 		t->compat32 = 1;
 		f->cs = 0x1B;
@@ -1079,6 +1089,35 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			tb->tls = cfg.tls;
 			if (live != NULL)
 				live->fs_base = cfg.tls;
+		}
+		if (cfg.mask & SOT_CFG_CPUPROF) {
+			/* El PERFIL DE CPU · con 0 se quita, y el hilo vuelve a ver el procesador del anfitrion sin que CPUID le falle.
+			 * `brand` se copia con el NUL al final puesto a mano: una marca sin terminar se leeria hasta donde haya ceros. */
+			struct sot_cpu_profile cp;
+
+			tb->cpuprof = 0;
+			tb->cpu_hide_hv = 0;
+			tb->cpu_sig = 0;
+			for (int i = 0; i < 48; ++i)
+				tb->cpu_brand[i] = 0;
+			if (cfg.cpu_profile != 0) {
+				if (copy_from_user(&cp, cfg.cpu_profile, sizeof(cp)) != 0) {
+					r = -SOT_EFAULT;
+					break;
+				}
+				tb->cpuprof = 1;
+				tb->cpu_hide_hv = cp.hide_hv != 0;
+				tb->cpu_sig = cp.sig;
+				for (int i = 0; i < 47; ++i)
+					tb->cpu_brand[i] = cp.brand[i];
+			}
+			if (live != NULL) {
+				live->cpuprof = tb->cpuprof;
+				live->cpu_hide_hv = tb->cpu_hide_hv;
+				live->cpu_sig = tb->cpu_sig;
+				for (int i = 0; i < 48; ++i)
+					live->cpu_brand[i] = tb->cpu_brand[i];
+			}
 		}
 		tb->configured = 1;
 		r = 0;

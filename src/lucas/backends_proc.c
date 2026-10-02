@@ -831,8 +831,10 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
     }
 
     /* Tier-4 · static /proc files · consistent Ubuntu 20.04 / 5.15 response_profile.
-     * (cpuinfo/version/loadavg/mounts/net/tcp are served by the
-     * static canary backend; we add only the paths recon tools also expect.) */
+     * (version/loadavg/net/tcp are served by the static canary backend; we add only the paths recon tools also expect.)
+     * `cpuinfo` y `mounts` NO: los sirve este backend (ver `cpuinfo_bloque` y el caso de `/mounts`), y el comentario que decia
+     * que los servia el estatico estaba viejo — las copias estaticas quedan TAPADAS, y por eso una de ellas declaraba otro
+     * procesador durante un tiempo sin que nada lo notara. */
     {
         static const struct { const char *p; const char *c; } T[] = {
             /* Recon paths an attacker reads FIRST · served here so the GUEST

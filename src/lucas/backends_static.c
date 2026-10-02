@@ -66,13 +66,16 @@ static const char etc_resolv_conf[] =
 
 static const char proc_version[] = LUCAS_ALPINE_BANNER;
 
+/* El MISMO procesador que declara la identidad de hardware · esta copia esta TAPADA en la configuracion normal (el /proc montado la
+ * sombrea y lo que lee el invitado sale de backends_proc.c, cpuinfo_bloque), pero una persona sin procfs la sirve, y decia otro
+ * procesador (un E5-2680 v3 con 30720 KB de cache) que contradecia a dmesg y al DMI.  Un hecho, un sitio: hw_identity.h. */
 static const char proc_cpuinfo[] =
     "processor\t: 0\n"
     "vendor_id\t: GenuineIntel\n"
-    "model name\t: Intel(R) Xeon(R) CPU E5-2680 v3 @ 2.50GHz\n"
+    "model name\t: " HWID_CPU_MODEL "\n"
     "cpu family\t: 6\n"
     "cpu MHz\t\t: 2500.000\n"
-    "cache size\t: 30720 KB\n"
+    "cache size\t: " HWID_CPU_CACHE_KB "\n"
     "siblings\t: 1\n"
     "cpu cores\t: 1\n"
     "\n";
@@ -739,10 +742,10 @@ static const char debian_motd[] =
     "the exact distribution terms for each program are described in the\n"
     "individual files in /usr/share/doc/*/copyright.\n\n";
 
-static const char debian_proc_cpuinfo[] =
+static const char debian_proc_cpuinfo[] =       /* el mismo procesador que el resto · ver proc_cpuinfo de arriba */
     "processor\t: 0\n"
     "vendor_id\t: GenuineIntel\n"
-    "model name\t: Intel Xeon\n"
+    "model name\t: " HWID_CPU_MODEL "\n"
     "cpu cores\t: 1\n"
     "\n";
 
@@ -2217,7 +2220,9 @@ static const static_entry_t canary_entries[] = {
                apk_key_alpine_3_20,
                LX_S_IFREG | 0644, LX_DT_REG),
     ENTRY("/proc/version",       LUCAS_ALPINE_BANNER, LX_S_IFREG | 0444, LX_DT_REG),
-    ENTRY("/proc/cpuinfo",       "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Intel Xeon Gold 6248\n\n", LX_S_IFREG | 0444, LX_DT_REG),
+    /* El nombre COMPLETO del procesador · «Intel Xeon Gold 6248» a secas no es lo que escribe Linux, que copia la marca tal cual la
+     * da el CPUID (con «(R)» y la frecuencia); quien compare esta linea con otra superficie veria dos modelos. */
+    ENTRY("/proc/cpuinfo",       "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: " HWID_CPU_MODEL "\n\n", LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/proc/1/cmdline",     "/sbin/init",       LX_S_IFREG | 0444, LX_DT_REG),  /* fidelity · init cmdline */
     ENTRY("/proc/meminfo",       "MemTotal:       16777216 kB\nMemFree:        14680064 kB\n", LX_S_IFREG | 0444, LX_DT_REG),
     /* /proc/mounts lo sirve backends_proc.c · ver arriba */

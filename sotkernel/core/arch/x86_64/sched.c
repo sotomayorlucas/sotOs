@@ -254,6 +254,7 @@ sched_switch(struct trapframe *cur)
 		__asm__ volatile("fxrstor %0" :: "m"(next->fpu));
 
 		vtsc_switch(next->vtsc);		/* CR4.TSD on for a thread with a virtual clock, off for the rest */
+		cpuid_switch(next);			/* ...and CPUID faulting on for a thread with a CPU profile: two axes, not one */
 		pc->kstack_top = next->kstack_top;	/* the next trap from ring 3 lands on ITS stack */
 		pc->tss.rsp[0] = next->kstack_top;
 		if (!prev || prev->as != next->as)

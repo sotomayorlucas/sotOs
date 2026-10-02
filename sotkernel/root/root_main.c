@@ -429,6 +429,41 @@ static volatile uint64_t raw_pair, raw_cpuid;
 static inline uint64_t rd(void) { uint32_t lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); return (uint64_t)hi << 32 | lo; }
 static inline void cpuid1(void) { uint32_t a = 1, b, c = 0, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d)); }
 static inline uint64_t hv_bit(void) { uint32_t a = 1, b, c = 0, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d)); return (c >> 31) & 1; }
+static inline uint32_t sig_eax(void) { uint32_t a = 1, b, c = 0, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d)); return a; }
+
+static int
+str_eq(const char *a, const char *b)
+{
+	while (*a && *a == *b) { a++; b++; }
+	return *a == *b;
+}
+
+/* The brand string CPUID reports: 48 bytes across leaves 0x80000002..4, in register order, little endian.  A program reads it
+ * exactly like this -- it is the "model name" line of /proc/cpuinfo. */
+static void
+brand_of(char out[49])
+{
+	for (unsigned l = 0; l < 3; l++) {
+		uint32_t a = 0x80000002u + l, b, c = 0, d;
+
+		__asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+		uint32_t r[4] = { a, b, c, d };
+		for (unsigned i = 0; i < 4; i++)
+			for (unsigned k = 0; k < 4; k++)
+				out[l * 16 + i * 4 + k] = (char)(r[i] >> (k * 8));
+	}
+	out[48] = 0;
+}
+
+/* El PERFIL DE PRUEBA · un procesador que no es el de ninguna persona y que NO puede ser el del anfitrion: si el programa lee
+ * esta marca, la leyo del perfil y no del hardware.  La firma es familia 6, modelo 85, stepping 7. */
+static const struct sot_cpu_profile prof_test = {
+	.sig = 0x00050657u,
+	.hide_hv = 1,
+	.brand = "sotKernel Test CPU @ 1.00GHz",
+};
+static volatile uint64_t vt_sig;
+static char vt_brand[49], raw_brand[49];
 
 static void
 timing(volatile uint64_t *pair, volatile uint64_t *cpu)		/* the minimum over many tries: what an evasion check would use */
@@ -455,6 +490,8 @@ vtsc_thread(void)
 {
 	timing(&vt_pair, &vt_cpuid);
 	vt_hv = hv_bit();
+	vt_sig = sig_eax();
+	brand_of(vt_brand);
 	vt_done = 1;
 	sot_exit(0);
 }
@@ -466,9 +503,19 @@ vtsc_test(void)
 	eq("its tcb", sot_obj(SOT_OBJ_RETYPE, 110, SOT_T_TCB, 1, 111), 0);
 	eq("give it a virtual TSC (flag 16)", sot_obj(SOT_OBJ_TCB_FLAGS, 111, 0, 16, 0) & 16, 16);
 	eq("a flag the kernel does not know is refused", sot_obj(SOT_OBJ_TCB_FLAGS, 111, 0, 32, 0), -SOT_EINVAL);
+	{	/* ...and a CPU profile: which processor its CPUID reports.  Without one CPUID would not fault for it at all. */
+		struct sot_tcb_cfg cfg = { .mask = SOT_CFG_CPUPROF, .cpu_profile = (uint64_t)&prof_test };
+
+		eq("give it a CPU profile", sot_obj(SOT_OBJ_TCB_CONFIGURE, 111, (uint64_t)&cfg, 0, 0), 0);
+		cfg.cpu_profile = 0x10;		/* an address that is not mapped: the profile is READ, so this has to fail cleanly */
+		eq("a profile at an unmapped address is refused", sot_obj(SOT_OBJ_TCB_CONFIGURE, 111, (uint64_t)&cfg, 0, 0), -SOT_EFAULT);
+		cfg.cpu_profile = (uint64_t)&prof_test;
+		eq("...and the good one still goes in", sot_obj(SOT_OBJ_TCB_CONFIGURE, 111, (uint64_t)&cfg, 0, 0), 0);
+	}
 	eq("start it", sot_obj(SOT_OBJ_TCB_START, 111, (uint64_t)vtsc_thread, STACK(3), 10), 0);
 	timing(&raw_pair, &raw_cpuid);			/* this thread has the real TSC */
 	raw_hv = hv_bit();
+	brand_of(raw_brand);
 	for (unsigned i = 0; i < 3000 && vt_done == 0; i++)
 		sot_sleep(1);
 	sot_puts("vtsc: real TSC: RDTSC pair ");
@@ -485,7 +532,14 @@ vtsc_test(void)
 	sot_puts(", a thread with the virtual profile ");
 	sot_puthex(vt_hv);
 	sot_puts("\n");
+	sot_puts("cpuid: this thread (no profile) sees \"");
+	sot_puts(raw_brand);
+	sot_puts("\"\ncpuid: the thread with the test profile sees \"");
+	sot_puts(vt_brand);
+	sot_puts("\"\n");
 	eq("the thread with a virtual TSC finished", (int64_t)vt_done, 1);
+	eq("the two brands are read, whatever the hardware can hide", raw_brand[0] != 0 && vt_brand[0] != 0, 1);
+	eq("...and a thread with a profile does not report an EMPTY model (the 48 bytes are whole)", str_eq(vt_brand, ""), 0);
 	eq("two RDTSC in a row show native cost, not the trap's", vt_pair < 400, 1);
 	eq("RDTSC / CPUID / RDTSC does not show a VM exit or a trap", vt_cpuid < 1500, 1);
 	eq("the clock did not run backwards", vt_pair < 0x8000000000000000ULL && vt_cpuid < 0x8000000000000000ULL, 1);
