@@ -52,6 +52,7 @@ if mode == "normal":
     check(("smp: %s of %s CPUs online" % (cpus, cpus)) in log, "%s CPU(s) online (ACPI MADT from the boot information)" % cpus)
     check("bench: done" in log and "\nC SYSRET" in log, "the benchmark ran to the end")
     check("the kernel's own measurements" in log and "portal round trip" in log.split("the kernel's own measurements")[-1], "the kernel early measurements are repeated at the end, under the result")
+    check("core clock (before the root task)" in log and "core clock (after the benchmark)" in log, "the core clock is reported before and after the benchmark (or says it cannot be read)")
     check("fbcon:" in log and "early output worked" in log, "the framebuffer console came up EARLY (through the boot map), not only after paging")
 elif mode == "nox2apic":
     check("this CPU has no x2APIC" in log and "PANIC" in log, "a CPU without x2APIC is reported (and the kernel stops), not a silent hang")

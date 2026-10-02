@@ -127,6 +127,7 @@ user_selftest(void)
 
 void	console_replay_bench(void);
 void	console_bench_freeze(void);
+void	cpu_clock_report(const char *when);
 extern volatile uint32_t boot_proto;	/* set by entry.S before paging is replaced: 1 = PVH, 2 = Multiboot2 */
 
 /* "key=N" on the kernel command line, or `dflt` */
@@ -205,6 +206,7 @@ kmain(uint64_t start_info)
 	portal_selftest();
 	sched_selftest();
 	ipc_selftest();
+	cpu_clock_report("before the root task");
 	console_bench_freeze();
 	if (nmodules > 0)
 		root_run(top);
@@ -219,6 +221,7 @@ kmain(uint64_t start_info)
 	(void)boot_alloc(16, 16);		/* after the handoff this must be a KASSERT */
 #endif
 	console_replay_bench();			/* on a machine with no serial port the early measurements are long gone from the screen */
+	cpu_clock_report("after the benchmark");	/* the clock the root task's run ended at: compare with the one before it */
 	kprintf("sotkernel: F1 boot ok\n");
 	if (proto != 2)
 		outb(QEMU_EXIT_PORT, 0x10);	/* QEMU exits with status 33; real hardware (Multiboot2) halts with its screen as it is */

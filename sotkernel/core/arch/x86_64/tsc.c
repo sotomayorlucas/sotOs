@@ -85,3 +85,54 @@ tsc_delay_us(uint64_t us)
 	while (rdtsc() < end)
 		__asm__ volatile("pause");
 }
+
+/*
+ * The clock the core actually runs at, not the TSC rate: IA32_APERF counts core cycles and IA32_MPERF counts at the TSC rate, both only
+ * while the core is in C0, so over a busy window  core clock = tsc_hz * dAPERF / dMPERF.  Every "cycles" figure the benchmarks print is in
+ * TSC ticks; this line says how many core cycles a tick is worth on THIS machine (turbo, power limits and firmware P-states move it).
+ * Present only if CPUID.06H:ECX[0] says so (a hypervisor usually hides it: then nothing is printed, rather than faulting on the MSR).
+ * Printed as a "bench:" line so the framebuffer replay shows it.
+ */
+#define MSR_MPERF	0xE7
+#define MSR_APERF	0xE8
+#define MSR_PLATFORM_INFO 0xCE
+
+void
+cpu_clock_report(const char *when)
+{
+	uint32_t r[4];
+	uint64_t a0, m0, a1, m1, end;
+
+	cpuid(0, 0, r);
+	if (r[0] < 6)
+		return;
+	cpuid(6, 0, r);
+	if (!(r[2] & 1)) {
+		kprintf("bench: core clock (%s): this CPU does not report APERF/MPERF (or a hypervisor hides them)\n", when);
+		return;
+	}
+	m0 = rdmsr(MSR_MPERF);
+	a0 = rdmsr(MSR_APERF);
+	end = rdtsc() + tsc_hz / 10;			/* a 100 ms busy window: the core is in C0 the whole time */
+	while (rdtsc() < end)
+		__asm__ volatile("pause");
+	m1 = rdmsr(MSR_MPERF);
+	a1 = rdmsr(MSR_APERF);
+	if (m1 == m0) {
+		kprintf("bench: core clock (%s): MPERF did not advance\n", when);
+		return;
+	}
+	kprintf("bench: core clock (%s): %lu MHz effective (APERF/MPERF over 100 ms; TSC %lu MHz)\n", when,
+	    (unsigned long)(tsc_hz / 1000000 * (a1 - a0) / (m1 - m0)), (unsigned long)(tsc_hz / 1000000));
+	cpuid(1, 0, r);
+	if (!(r[2] & (1u << 31))) {			/* not under a hypervisor: the platform info MSR is there on Intel */
+		uint32_t v[4];
+
+		cpuid(0, 0, v);
+		if (v[1] == 0x756E6547 && v[3] == 0x49656E69 && v[2] == 0x6C65746E) {	/* "GenuineIntel" */
+			uint64_t pi = rdmsr(MSR_PLATFORM_INFO);
+
+			kprintf("bench: core clock (%s): firmware's highest non-turbo ratio %lu x 100 MHz\n", when, (unsigned long)((pi >> 8) & 0xFF));
+		}
+	}
+}
