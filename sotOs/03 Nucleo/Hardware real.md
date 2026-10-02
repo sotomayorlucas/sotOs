@@ -7,7 +7,7 @@ estado: completo
 
 # Hardware real
 
-> **Sobre "verificado":** esto está **ensayado en QEMU con firmware UEFI (OVMF)**, nivel L0. **No se ha probado en una máquina física.** Quien lo pruebe en una debería mandar la foto de la pantalla aunque no llegue a arrancar: dice en qué punto falla.
+> **Sobre "verificado":** esto está **ensayado en QEMU con firmware UEFI (OVMF)**, nivel L0. **Probado una vez en una máquina física** (Core Ultra 7 155H): arrancó por UEFI + Multiboot2 y el benchmark corrió hasta el final. Syscall de guest, mediana en ticks de TSC: A 3 822 · B 3 236 (−15,3 %) · C 3 042 (−20,4 %); una sola corrida. Si en otra máquina no arranca, la foto de la pantalla dice en qué punto falla.
 
 [[sotKernel y libsot|sotKernel]] arranca en una PC por **GRUB (UEFI) + Multiboot2**, además del arranque PVH de QEMU, y escribe en el **framebuffer** porque una laptop moderna no tiene puerto serie. Documento de referencia: `sotkernel/docs/baremetal.md`.
 

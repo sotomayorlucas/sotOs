@@ -1,6 +1,8 @@
 # sotKernel en hardware real
 
-Estado: el camino de arranque de hardware real está implementado y **ensayado en QEMU con firmware UEFI (OVMF)**: GRUB → Multiboot2 → sotKernel → benchmark, y el resultado se lee de la pantalla (framebuffer), no del puerto serie. **No se ha probado en una máquina física** (L0, ensayo en emulador): ver «Qué no está cubierto».
+**Resultado en una máquina física** (2026-10-01, Core Ultra 7 155H, UEFI, ISO de `make_baremetal_iso.sh`): arrancó y corrió el benchmark completo. Syscall de guest, mediana en ticks de TSC: A 3 822 · B 3 236 (−15,3 %) · C 3 042 (−20,4 %). Una sola corrida; comparación con KVM en `native-api-design.md`.
+
+Estado: el camino de arranque de hardware real está implementado y **ensayado en QEMU con firmware UEFI (OVMF)**: GRUB → Multiboot2 → sotKernel → benchmark, y el resultado se lee de la pantalla (framebuffer), no del puerto serie. **Probado una vez en una máquina física** (el benchmark corrió; nada más se ha medido ahí): ver «Qué no está cubierto».
 
 ## Qué se agregó para poder arrancar en metal
 
@@ -48,7 +50,7 @@ La máquina queda detenida mostrando eso: sacá una foto. Los valores son ticks 
 
 ## Qué no está cubierto
 
-- **Ninguna máquina física probada.** Lo que el ensayo UEFI no puede decir: GOP del GPU real (dirección, mapeo), mapa de memoria real (si GRUB no logra cargar el kernel en 1 MiB), `x2apic_init` en el firmware de esa máquina, calibración de TSC (CPUID 0x15 o PIT: si ninguna de las dos responde, el kernel se queda), el temporizador del APIC y los núcleos híbridos (P/E). Si la pantalla queda en negro o en el menú de GRUB, esa es la información que falta.
+- **Una sola máquina física probada** (Core Ultra 7 155H): funcionó el arranque, el mapa de memoria, el framebuffer, ACPI y el benchmark. Lo que el ensayo UEFI y esa única máquina no pueden decir de las demás: GOP del GPU real (dirección, mapeo), mapa de memoria real (si GRUB no logra cargar el kernel en 1 MiB), `x2apic_init` en el firmware de esa máquina, calibración de TSC (CPUID 0x15 o PIT: si ninguna de las dos responde, el kernel se queda), el temporizador del APIC y los núcleos híbridos (P/E). Si la pantalla queda en negro o en el menú de GRUB, esa es la información que falta.
 - Sin salida por serie si la máquina no la tiene: ante un fallo antes de `fbcon_init` (mapear el framebuffer) no se ve nada.
 - La consola de framebuffer es sin caché (UC) y lenta: no es para volumen de texto.
 - Arranque en BIOS heredado: la ISO es solo UEFI (`grub-mkrescue` con `x86_64-efi`).

@@ -54,7 +54,7 @@ Build propio en `cmake/` (`environment.cmake`, `musl.cmake`, `cpio.cmake`). musl
 
 **Verificado en esta rama (`sotkernel/native-api`, publicada en `sotomayorlucas/sotOs`):** barrido de 30 gates con rc=0 sobre el árbol final; `musllibc` (musl v1.2.5) y `lwip` (savannah, mismo SHA) fijados a upstream en `deps.lock`; comentarios de `src/`, `dave/`, build y CI sin seL4 (los ADR, la evidencia y el paper lo conservan como historia).
 
-**No hecho:** ninguna medición en una máquina física (las cifras de abajo son de un invitado KVM sobre un Linux real; el camino de arranque en metal está listo y ensayado en QEMU/UEFI, ver «Hardware real»).
+**Medido en una máquina física una vez** (Core Ultra 7 155H, ver tabla abajo y [[Hardware real]]); falta repetirlo con las líneas de calibración a la vista para separar el efecto de la frecuencia.
 
 ## SOT_REPLY_SYSRET (M5)
 
@@ -69,7 +69,15 @@ El manejador registra un frame escribible con `SOT_OBJ_SET_FAULTFRAME` (orch lo 
 
 - **Pruebas (L0):** `root_main.c` (rechazo de frame de solo lectura y de un endpoint, entrega por el frame, muerte de la arena del frame con el guest en espera) con `MUT_FF_NO_WRITE_CHECK` y `MUT_FF_STALE_USE`; suite `qemu_test.sh` con 42 OK; 30 gates en rc=0.
 - **Medición con `fastpath-gate`** (ruta completa de LucAs): `sched_yield` 11 544 → ~11 370 ciclos (−1,5 %); `getpid` dentro del ruido.
-- **Medición aislada** (`root/root_bench.c`, tres respuestas en un mismo arranque, KVM sobre bare metal, 12 corridas fijadas a una CPU; governor `powersave`, turbo activo, SMT sin desactivar): A original 1 713 ticks TSC · B `SOT_REPLY_SYSRET` 1 471 (−14,1 %) · C con página compartida 1 398 (−18,4 %); dispersión ≈ 4 %.
+- **Medición aislada** (`root/root_bench.c`, tres respuestas en un mismo arranque):
+
+| Respuesta | KVM sin aislar | KVM aislado | Laptop física (UEFI) |
+|---|---|---|---|
+| A. original (`REGS_WRITE` + `Reply`) | 1 713 | 4 110 | 3 822 |
+| B. `SOT_REPLY_SYSRET` | 1 471 (−14,1 %) | 3 527 (−14,2 %) | 3 236 (−15,3 %) |
+| C. + página compartida | 1 398 (−18,4 %) | 3 365 (−18,1 %) | 3 042 (−20,4 %) |
+
+Mediana de ticks de TSC por syscall de guest (falta + `Recv` + respuesta + reanudación), `root/root_bench.c`. «KVM sin aislar»: 12 corridas fijadas a una CPU, governor `powersave`, turbo activo. «KVM aislado» (`tools/bench_isolated.sh`): 20 corridas, governor `performance`, turbo apagado, rango de medianas entre corridas 4 096..4 254 (≈4 %). «Laptop física»: Core Ultra 7 155H arrancada desde un pendrive (`build/sotk-bench.iso`), una sola corrida, foto de la pantalla. **La mejora relativa es estable en las tres (−14 a −15 % para B, −18 a −20 % para C); las cifras absolutas dependen de la frecuencia del núcleo** (TSC a frecuencia fija: el turbo apagado o un arranque sin gestor de frecuencia cuestan más ticks). Que la física (3 822) quede cerca de la aislada (4 110) es coherente con que arranque sin turbo, pero no está comprobado: faltan las líneas `timer overhead` y `null syscall` de esa máquina.
 
 ## Defectos corregidos al documentar
 
@@ -77,7 +85,7 @@ Al escribir la [[Indice|referencia de código]] aparecieron defectos reales, ya 
 
 ## Hardware real
 
-El kernel arranca también por **Multiboot2 + UEFI** (GRUB) y escribe en el **framebuffer** de la máquina, sin necesitar puerto serie. `tools/make_baremetal_iso.sh` genera una ISO para un pendrive con el benchmark; los resultados quedan en pantalla. Ensayado en QEMU con OVMF (1 y 4 CPU) leyendo el resultado de una captura de pantalla (`tools/baremetal_boot_test.sh`, parte de `qemu_test.sh`); **no probado en una máquina física**. Procedimiento y límites en [[Hardware real]] (`sotkernel/docs/baremetal.md`).
+El kernel arranca también por **Multiboot2 + UEFI** (GRUB) y escribe en el **framebuffer** de la máquina, sin necesitar puerto serie. `tools/make_baremetal_iso.sh` genera una ISO para un pendrive con el benchmark; los resultados quedan en pantalla. Ensayado en QEMU con OVMF (1 y 4 CPU) leyendo el resultado de una captura de pantalla (`tools/baremetal_boot_test.sh`, parte de `qemu_test.sh`); **probado en una sola máquina física (el benchmark corrió); no en otras**. Procedimiento y límites en [[Hardware real]] (`sotkernel/docs/baremetal.md`).
 
 ## CBMC de `k_delete` (L1, dirigido)
 
