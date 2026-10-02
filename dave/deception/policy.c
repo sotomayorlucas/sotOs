@@ -345,11 +345,20 @@ static void read_oa_name(const dave_deception_ctx_t *ctx, uint64_t oa,
 typedef struct { const char *name; const char *persona; const char *when; } vm_value_t;
 static const vm_value_t g_vm_values[] = {
     { "Identifier",        DHW_DISK_PERSONA,      "harddisk" },
+    { "DriverDesc",        DHW_NIC_PERSONA,       NULL },
+    { "Description",       DHW_NIC_PERSONA,       NULL },
+    { "ProviderName",      DHW_NIC_PROVIDER_PERSONA, NULL },
+    { "ComponentId",       DHW_NIC_COMPONENT_PERSONA, NULL },
+    { "NetworkAddress",    DHW_NIC_MAC_PERSONA,   NULL },
     { "SystemBiosVersion", DHW_REG_BIOS_VERSION,  NULL },  /* de hw_persona.h · la MISMA maquina que describe la tabla SMBIOS (dave/nt/info.c) */
     { "Identifier",        DHW_REG_IDENTIFIER,    NULL },
     { NULL, NULL, NULL },
 };
-static const char *g_vm_data_markers[] = { "qemu", "vbox", "vmware", "xen", "bochs", "virtual", "hyper-v", NULL };
+/* `ven_1af4` es el fabricante PCI de virtio (Red Hat) y `525400` es el OUI de QEMU en la MAC: el `ComponentId` y el
+ * `NetworkAddress` no nombran a ningun hipervisor en letras, lo nombran en numeros, y sin estos marcadores los dos valores
+ * pasarian el filtro diciendo la verdad. */
+static const char *g_vm_data_markers[] = { "qemu", "vbox", "vmware", "xen", "bochs", "virtual", "hyper-v", "virtio",
+                                           "red hat", "ven_1af4", "525400", NULL };
 
 static void read_us_name(const dave_deception_ctx_t *ctx, uint64_t us, char *out, size_t cap)
 {

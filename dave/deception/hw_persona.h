@@ -41,4 +41,26 @@
 #define DHW_DISK_TRUTH		"QEMU     QEMU HARDDISK   2.5+"
 #define DHW_DISK_PERSONA	"Samsung SSD 860 EVO 500GB"
 
+/* La placa de red · en Windows SIEMPRE hay un adaptador en el registro (`Control\Class\{4d36e972-…}` y `NetworkCards`), y su
+ * descripcion es de lo primero que mira una muestra: «Red Hat VirtIO Ethernet Adapter» o «VMware Accelerated AMD PCNet» dicen VM
+ * en una linea.  La persona es la placa integrada que trae la placa madre de arriba. */
+#define DHW_NIC_TRUTH		"Red Hat VirtIO Ethernet Adapter"
+#define DHW_NIC_PERSONA		"Intel(R) Ethernet Connection (2) I219-V"
+#define DHW_NIC_PROVIDER_TRUTH	"Red Hat, Inc."
+#define DHW_NIC_PROVIDER_PERSONA "Intel"
+/* El `ComponentId` es el ID de dispositivo PCI, y dice lo mismo que la descripcion en otro idioma: 1af4:1000 es virtio-net.
+ * 8086:15bc es la I219-V de la persona — el par VEN/DEV de la placa que dice `DHW_NIC_PERSONA`, no uno cualquiera. */
+#define DHW_NIC_COMPONENT_TRUTH	"PCI\\VEN_1AF4&DEV_1000"
+#define DHW_NIC_COMPONENT_PERSONA "PCI\\VEN_8086&DEV_15BC"
+#define DHW_NIC_GUID		"{A8C1F3D2-5E47-4B09-9C6A-2F8D1E0B7A34}"
+/* La MAC · `NetworkAddress` es el UNICO sitio del registro donde aparece: Windows lo lee como la direccion puesta a mano y la usa
+ * en lugar de la que trae la placa.  Los tres primeros bytes nombran al fabricante, y 52:54:00 es el de QEMU — un veredicto, no
+ * un indicio.  La persona es una direccion de administracion local (bit 1 del primer byte en 1, unicast), la misma decision que
+ * la persona Linux (src/lucas/hw_identity.h): NO dice «Intel», dice «la puso alguien», que es comun en una maquina de empresa.
+ *
+ * DIVERGENCIA ANOTADA: quien traduzca el OUI a fabricante y lo compare con `DriverDesc` vera «administracion local» donde espera
+ * Intel.  Para cerrar eso hace falta un OUI de Intel de verdad, y aqui no se inventa uno: se cambia esta linea sola. */
+#define DHW_NIC_MAC_TRUTH	"525400123456"
+#define DHW_NIC_MAC_PERSONA	"7A5C14E0399B"
+
 #endif

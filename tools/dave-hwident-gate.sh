@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# daVE · los valores de registro del firmware.  hwident.exe (mingw-w64, sin CRT) lee SystemBiosVersion e Identifier de
-# HKLM\HARDWARE\DESCRIPTION\System bajo las tres politicas, en un solo arranque:
+# daVE · los valores de registro de la identidad de hardware.  hwident.exe (mingw-w64, sin CRT) lee el firmware
+# (HKLM\HARDWARE\DESCRIPTION\System y la tabla 'RSMB'), el disco y la PLACA DE RED (Control\Class\{4d36e972-…} y
+# NetworkCards) bajo las tres politicas, en un solo arranque:
 #
 #   sin politica  -> la VERDAD ("QEMU": es lo que la caja tiene sembrado)
 #   LIMPIA        -> lo que dice una maquina comun ("ALASKA - 1072009", "AT/AT COMPATIBLE"), sin tocar el largo del dato
@@ -28,7 +29,7 @@ echo "$T" | sed 's/^/    /'
 fail=0; ok() { echo "PASS · $1"; }; no() { echo "FAIL · $1"; fail=1; }
 # una linea por politica y por dato, en el orden en que corren: sin politica, LIMPIA, HONEY
 nth() { echo "$T" | grep -a "$1" | sed -n "$2p"; }
-for d in System.BiosVersion System.Identifier Disk.Identifier RSMB; do
+for d in System.BiosVersion System.Identifier Disk.Identifier NIC.DriverDesc NIC.ComponentId NIC.MAC Card.Description RSMB; do
     [ "$(echo "$T" | grep -ac "$d")" -ge 3 ] || no "$d no aparece en las tres corridas"
 done
 nth System.Identifier 1 | grep -aq 'QEMU'            && ok "sin politica: la maquina dice la VERDAD (QEMU)"                  || no "sin politica la maquina no dice QEMU"
@@ -38,8 +39,19 @@ nth System.Identifier 3 | grep -aq 'QEMU'            && ok "politica HONEY: la v
 nth Disk.Identifier 1 | grep -aq 'QEMU'              && ok "sin politica: el disco dice la VERDAD (un disco de QEMU)"         || no "sin politica el disco no dice QEMU"
 nth Disk.Identifier 2 | grep -aq 'Samsung SSD'       && ok "politica LIMPIA: el disco es un SSD comun"                        || no "la limpia no reescribio el identificador del disco"
 nth Disk.Identifier 3 | grep -aq 'QEMU'              && ok "politica HONEY: el disco virtual se ve"                           || no "la honey oculta el disco virtual"
+nth NIC.DriverDesc 1 | grep -aq 'Red Hat VirtIO'     && ok "sin politica: la placa de red dice la VERDAD (virtio)"              || no "sin politica la placa no dice virtio"
+nth NIC.DriverDesc 2 | grep -aq 'I219-V'             && ok "politica LIMPIA: la placa es la integrada de la placa madre"        || no "la limpia no reescribio la descripcion de la placa"
+nth NIC.DriverDesc 3 | grep -aq 'Red Hat VirtIO'     && ok "politica HONEY: la placa virtual se ve"                             || no "la honey oculta la placa virtual"
+nth NIC.ComponentId 1 | grep -aq 'VEN_1AF4'          && ok "sin politica: el ID de dispositivo PCI es el de virtio"             || no "sin politica el ID PCI no es el de virtio"
+nth NIC.ComponentId 2 | grep -aq 'VEN_8086&DEV_15BC' && ok "politica LIMPIA: el ID PCI es el de LA MISMA placa que nombra"      || no "la limpia no reescribio el ID PCI, o no con el par de la I219-V"
+nth NIC.MAC 1 | grep -aq '525400'                    && ok "sin politica: la MAC lleva el OUI de QEMU (52:54:00)"               || no "sin politica la MAC no es la de QEMU"
+nth NIC.MAC 2 | grep -aq '7A5C14'                    && ok "politica LIMPIA: la MAC es la de administracion local de la persona" || no "la limpia no reescribio la MAC con la de la persona"
+nth NIC.MAC 3 | grep -aq '525400'                    && ok "politica HONEY: la MAC de QEMU se ve"                              || no "la honey oculta la MAC de QEMU"
+nth Card.Description 2 | grep -aq 'I219-V'           && ok "politica LIMPIA: el inventario NetworkCards cuenta lo mismo"        || no "NetworkCards y Control\\Class no coinciden bajo la limpia"
 nth RSMB 1 | grep -aq 'ASUS System Product Name'     && ok "la tabla SMBIOS ('RSMB') describe una maquina comun, no una VM"   || no "la tabla SMBIOS no llego o no es la esperada"
 [ "$(echo "$T" | grep -a RSMB | sort -u | wc -l)" -eq 1 ] && ok "...y es la MISMA bajo las tres politicas (es el firmware de la caja, no una mentira por politica)" || no "la tabla SMBIOS cambia segun la politica"
 echo "$T" | grep -a RSMB | grep -aqi 'qemu\|bochs\|vmware\|virtualbox' && no "la tabla SMBIOS nombra un hipervisor" || ok "la tabla SMBIOS no nombra ningun hipervisor"
-{ nth System.BiosVersion 2; nth System.Identifier 2; nth Disk.Identifier 2; } | grep -aqi 'qemu' && no "la politica LIMPIA deja ver QEMU en alguna parte" || ok "la limpia no deja ver QEMU en ningun valor"
+{ nth System.BiosVersion 2; nth System.Identifier 2; nth Disk.Identifier 2
+  nth NIC.DriverDesc 2; nth NIC.ComponentId 2; nth NIC.MAC 2; nth Card.Description 2
+} | grep -aqi 'qemu\|virtio\|red hat\|1af4\|525400' && no "la politica LIMPIA deja ver la VM en alguna parte" || ok "la limpia no deja ver la VM en ningun valor"
 rm -f "$LOG"; exit $fail

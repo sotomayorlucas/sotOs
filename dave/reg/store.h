@@ -38,7 +38,11 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define DAVE_REG_MAX_KEYS    48
+/* El tope de claves tiene que dejar sitio para las que CREA el programa, no solo para las sembradas · con 48 y las 41 que siembra
+ * `dave_reg_seed` (dave/nt/reg.c cuenta la ultima: el adaptador de red) quedaban 7 libres, y el oraculo de Wine (reg.c) se queda
+ * sin ranuras a mitad de corrida: 1015 aserciones ejecutadas de 1091 y 208 fallos en vez de 185 — un retroceso que NO es del
+ * registro sino de su tamaño.  Es el mismo riesgo que ya avisa store.c:216.  64 devuelve 23 libres, mas de las 14 que habia. */
+#define DAVE_REG_MAX_KEYS    64
 #define DAVE_REG_MAX_VALUES  8      /* por clave */
 #define DAVE_REG_PATH_MAX    128
 #define DAVE_REG_NAME_MAX    48

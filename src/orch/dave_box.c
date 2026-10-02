@@ -120,6 +120,19 @@ static int        g_reg_inited;
  * Los valores son LA VERDAD de esta caja.  Que digan «QEMU» no es un descuido:
  * es lo que la politica de deception esta para transformar, igual que el
  * numero de nucleos. */
+/* Un valor REG_SZ en UTF-16 con relleno de ceros hasta `cap` · UTF-16 a mano, porque el almacen guarda bytes y el cliente los lee
+ * tal cual.  El relleno no es decoracion: la politica «sandbox limpio» reescribe estos valores EN SITIO y sin cambiar
+ * `DataLength` (dave/deception/policy.c, scrub_vm_value), asi que `cap` tiene que dar para la cadena mas larga de las dos.
+ * Para quien lee la verdad es la misma cadena seguida de ceros. */
+static void dave_seed_sz16(dave_reg_key_t *k, const char *name, const char *s, unsigned cap)
+{
+    uint8_t buf[128];
+    if (!k || cap < 2 || cap > sizeof(buf)) return;
+    for (unsigned i = 0; i < cap; ++i) buf[i] = 0;
+    for (unsigned i = 0; s[i] && i * 2 + 2 < cap; ++i) buf[i * 2] = (uint8_t)s[i];
+    dave_reg_value_set(&g_reg, k, name, DAVE_REG_SZ, buf, cap);
+}
+
 static void dave_reg_seed(void)
 {
     if (g_reg_inited) return;
@@ -183,6 +196,13 @@ static void dave_reg_seed(void)
         "\\registry\\machine\\software\\microsoft\\windows",
         "\\registry\\machine\\software\\microsoft\\windows\\currentversion",
         "\\registry\\machine\\software\\microsoft\\windows\\currentversion\\run",
+        /* La PLACA DE RED · `NetworkCards` es el inventario de adaptadores que lee `GetAdaptersInfo` y, antes que eso, cualquier
+         * muestra que quiera saber en que maquina esta: la descripcion dice el fabricante en una linea.  La rama `Windows NT`
+         * no estaba sembrada — es OTRA que la de `Windows`, y sin ella `NtCreateKey` sobre la hija falla. */
+        "\\registry\\machine\\software\\microsoft\\windows nt",
+        "\\registry\\machine\\software\\microsoft\\windows nt\\currentversion",
+        "\\registry\\machine\\software\\microsoft\\windows nt\\currentversion\\networkcards",
+        "\\registry\\machine\\software\\microsoft\\windows nt\\currentversion\\networkcards\\1",
         "\\registry\\machine\\hardware",
         "\\registry\\machine\\hardware\\description",
         "\\registry\\machine\\hardware\\description\\system",
@@ -198,6 +218,13 @@ static void dave_reg_seed(void)
         "\\registry\\machine\\system\\currentcontrolset",
         "\\registry\\machine\\system\\currentcontrolset\\services",
         "\\registry\\machine\\system\\currentcontrolset\\control",
+        /* La otra mitad del adaptador · `Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}` es la clase «Net», la misma GUID
+         * en toda instalacion de Windows, y `\0000` es el primer adaptador.  Ahi viven `DriverDesc` y `ComponentId`. */
+        "\\registry\\machine\\system\\currentcontrolset\\control\\class",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\class"
+            "\\{4d36e972-e325-11ce-bfc1-08002be10318}",
+        "\\registry\\machine\\system\\currentcontrolset\\control\\class"
+            "\\{4d36e972-e325-11ce-bfc1-08002be10318}\\0000",
         /* Donde daVE guarda los valores de LICENCIA · ver `nt_query_license`
          * en dave/nt/reg.c.  En Windows moderno salen de decodificar el blob
          * `ProductPolicy`; aqui son valores normales, y esta dicho. */
@@ -235,6 +262,26 @@ static void dave_reg_seed(void)
             for (unsigned i = 0; i + 1 < sizeof(TRUTH); ++i) DISK[i * 2] = (uint8_t)TRUTH[i];
             dave_reg_value_set(&g_reg, dsk, "Identifier", DAVE_REG_SZ, DISK, sizeof(DISK));
         }
+    }
+    /* El ADAPTADOR DE RED · la verdad de esta caja, en los dos sitios donde Windows la guarda.  `cap` es el largo del valor CON
+     * relleno, y tiene que dar para la cadena de la PERSONA, que es mas larga que la verdad: la politica reescribe en sitio y si no
+     * cabe no toca nada — un relleno corto no da un error, da un adaptador que sigue diciendo «Red Hat». */
+    {
+        dave_reg_key_t *nic = dave_reg_open(&g_reg,
+            "\\registry\\machine\\system\\currentcontrolset\\control\\class"
+            "\\{4d36e972-e325-11ce-bfc1-08002be10318}\\0000");
+        dave_seed_sz16(nic, "DriverDesc",       DHW_NIC_TRUTH,           96);
+        dave_seed_sz16(nic, "ProviderName",     DHW_NIC_PROVIDER_TRUTH,  32);
+        dave_seed_sz16(nic, "ComponentId",      DHW_NIC_COMPONENT_TRUTH, 48);
+        /* La MAC · Windows la guarda aqui como 12 digitos hex sin separadores.  Es la de la caja: la misma que lleva el
+         * `-netdev ...,mac=52:54:00:...` del lanzador, para que el registro no contradiga a la placa. */
+        dave_seed_sz16(nic, "NetworkAddress",   DHW_NIC_MAC_TRUTH,       32);
+        /* El `NetCfgInstanceId` NO se transforma: es un GUID, no nombra fabricante y es el que ata las dos claves entre si. */
+        dave_seed_sz16(nic, "NetCfgInstanceId", DHW_NIC_GUID,            80);
+        dave_reg_key_t *card = dave_reg_open(&g_reg,
+            "\\registry\\machine\\software\\microsoft\\windows nt\\currentversion\\networkcards\\1");
+        dave_seed_sz16(card, "Description", DHW_NIC_TRUTH, 96);
+        dave_seed_sz16(card, "ServiceName", DHW_NIC_GUID,  80);
     }
 
     /* Los valores de LICENCIA · `Kernel-MUI-Language-Allowed` es el que el

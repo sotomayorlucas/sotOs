@@ -1,7 +1,7 @@
 /*
  * hwident.exe -- the registry values a sample reads to learn what firmware it runs on: HKLM\HARDWARE\DESCRIPTION\System\SystemBiosVersion
  * and \Identifier, and the SMBIOS table behind GetSystemFirmwareTable('RSMB') -- where WMI's Win32_BIOS and Win32_ComputerSystem come
- * from.  A real mingw-w64 PE32+ (no CRT, ntdll only), run by daVE under each deception policy: the registry truth says "QEMU", the
+ * from -- plus the network adapter under Control\Class\{4d36e972-...} and NetworkCards, which names the NIC's maker.  A real mingw-w64 PE32+ (no CRT, ntdll only), run by daVE under each deception policy: the registry truth says "QEMU", the
  * "clean sandbox" policy says what an ordinary PC says, and the firmware table describes that same ordinary PC.
  */
 typedef long NTSTATUS;
@@ -112,6 +112,19 @@ void hwident(void) {
       oa.ObjectName = &kn;
       if (NtOpenKey(&dk, 0x20019, &oa) != 0) puts_("daVE/hwident: Disk = (no key)\r\n");
       else show(dk, "Identifier", "Disk.Identifier"); }
+    /* the network adapter: the class key is where a sample reads the NIC's maker, and NetworkCards is the inventory
+     * GetAdaptersInfo walks.  "Red Hat VirtIO Ethernet Adapter" is a VM in one line. */
+    { void *nk = 0;
+      ustr(&kn, kb, "\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\0000");
+      oa.ObjectName = &kn;
+      if (NtOpenKey(&nk, 0x20019, &oa) != 0) puts_("daVE/hwident: NIC.DriverDesc = (no key)\r\n");
+      else { show(nk, "DriverDesc", "NIC.DriverDesc"); show(nk, "ComponentId", "NIC.ComponentId");
+             show(nk, "NetworkAddress", "NIC.MAC"); } }
+    { void *ck = 0;
+      ustr(&kn, kb, "\\Registry\\Machine\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\NetworkCards\\1");
+      oa.ObjectName = &kn;
+      if (NtOpenKey(&ck, 0x20019, &oa) != 0) puts_("daVE/hwident: Card.Description = (no key)\r\n");
+      else show(ck, "Description", "Card.Description"); }
     firmware();
     NtTerminateProcess((void *)-1, 0);
     for (;;) { }
