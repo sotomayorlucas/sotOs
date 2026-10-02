@@ -11,6 +11,7 @@
  * fingerprint sotOs accidentally.
  */
 
+#include <lucas/hw_identity.h>
 #include <lucas/vfs.h>
 #include <lucas/clock.h>
 #include <lucas/distro_identity.h>  /* el kernel se DERIVA, no se transcribe */
@@ -922,7 +923,14 @@ static int op_open(void *backend, const char *path, int flags, uint32_t mode,
               "/swap.img\t\t\t\tfile\t\t2097148\t\t0\t\t-2\n" },
             { "/diskstats",
               " 254       0 vda 128934 0 8472310 41203 88210 0 6418240 28471 0 38271 69674 0 0 0 0 0 0\n"
-              " 254       1 vda1 128400 0 8460120 40980 88100 0 6418240 28400 0 38100 69380 0 0 0 0 0 0\n" },
+              " 254       1 vda1 1202 0 24310 640 36 0 410 12 0 520 652 0 0 0 0 0 0\n"
+              " 254       3 vda3 127190 0 8441168 40290 88150 0 6417830 28440 0 37700 68730 0 0 0 0 0 0\n" },
+            /* the same three devices as diskstats, /sys/block and mountinfo; sizes in 1 KiB blocks (sectors / 2) */
+            { "/partitions",
+              "major minor  #blocks  name\n\n"
+              " 254        0   20971520 vda\n"
+              " 254        1     524288 vda1\n"
+              " 254        3   20445184 vda3\n" },
             { "/net/dev",
               "Inter-|   Receive                                                |  Transmit\n"
               " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
@@ -1267,11 +1275,11 @@ static int cpuinfo_bloque(char *out, size_t cap, int i)
         "vendor_id\t: GenuineIntel\n"
         "cpu family\t: 6\n"
         "model\t\t: 85\n"
-        "model name\t: Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz\n"
+        "model name\t: " HWID_CPU_MODEL "\n"
         "stepping\t: 7\n"
         "microcode\t: 0x1\n"
         "cpu MHz\t\t: 2500.000\n"
-        "cache size\t: 36608 KB\n"
+        "cache size\t: " HWID_CPU_CACHE_KB "\n"
         "physical id\t: 0\n"
         "siblings\t: %d\n"
         "core id\t\t: %d\n"

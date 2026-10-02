@@ -32,7 +32,7 @@ contrastar con el SDM o medir en HW.
 | Hilo contador en memoria | **no mitigable** | **declarado** |
 | RDPMC, APERF/MPERF, UMWAIT/TPAUSE | bloquear o virtualizar donde se pueda | **declarado** |
 | Timing de TLB/caché con EPT (walk 2D) | no mitigable por completo | **declarado** |
-| Artefactos de entorno (registro, WMI, procesos, MAC) | fuera del kernel: daVE y `synth-srv` | coherencia con el perfil de CPU |
+| Artefactos de entorno (registro, WMI, procesos, MAC) | fuera del kernel: daVE y `synth-srv`. **Persona Linux, hecho:** la identidad de hardware vive en `src/lucas/hw_identity.h` (DMI, MAC, CPU, UUID) y ya no dice QEMU/OVMF/`52:54:00`; las superficies (DMI↔dmesg, MAC↔sysfs↔IPv6, disco↔diskstats↔partitions↔mounts, cmdline↔dmesg) coinciden, comprobado por `tools/fidelity-vm-gate.sh`. Persona Windows (registro, SMBIOS): sin revisar | la MAC en el cable es la del lanzador; coherencia con el perfil de CPU |
 | Fuentes de tiempo externas (NTP) | `synth-srv` coherente con `vtsc` | — |
 
 ## Amenazas al kernel (no solo a la fidelidad)

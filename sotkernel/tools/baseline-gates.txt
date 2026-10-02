@@ -29,3 +29,4 @@ tools/unattended-gate.sh
 tools/vdso-elf-gate.sh
 tools/wal-torn-gate.sh
 tools/dave-cpuevade-gate.sh
+tools/fidelity-vm-gate.sh
