@@ -191,6 +191,32 @@ main(int argc, char **argv)
 		assert(sotshell_console_read_line(line, sizeof(line)) == 0 &&
 		    line[0] == 0);
 	}
+	/* UN BYTE DEVUELTO · quien lee un byte solo para detectar actividad no es su
+	 * dueño, y devolverlo tiene que hacer que el siguiente lector lo reciba ANTES
+	 * de mirar el hardware.  Era el defecto: el loop de idle se comia la primera
+	 * letra de la contraseña del operador. */
+	{
+		unsigned reads_before = data_reads;
+
+		uart_byte = 0;
+		sotshell_console_ungetchar('s');
+		assert(sotshell_console_getchar() == 's');
+		assert(data_reads == reads_before);   /* salio del canal, no del puerto */
+		/* y se consume: no se entrega dos veces */
+		assert(sotshell_console_getchar() == 0);
+		/* un 0 no es un byte: devolverlo no deja nada pendiente */
+		sotshell_console_ungetchar(0);
+		assert(sotshell_console_getchar() == 0);
+		/* el byte devuelto va PRIMERO, aunque el hardware ya tenga otro listo */
+		if (data && lsr) {
+			sotshell_console_ungetchar('o');
+			uart_byte = 'X';
+			assert(sotshell_console_getchar() == 'o');
+			assert(sotshell_console_getchar() == 'X');
+		}
+		uart_byte = 0;
+	}
+
 	puts("console transport: PASS");
 	return 0;
 }

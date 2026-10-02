@@ -77,7 +77,12 @@ for i in $(seq 1 240); do
     kill -0 "$Q" 2>/dev/null || break
     sleep 1
 done
-# El primer byte lo consume serial_getchar para entrar a la consola.
+# Un '\n' para DESPERTAR el bucle de idle antes de que se agote su presupuesto · ya NO es un byte de
+# sacrificio: desde que el bucle devuelve al canal el byte con que detecta actividad
+# (sotshell_console_ungetchar), este '\n' LLEGA, y llega al login del operador como un envio vacio que
+# gasta uno de los tres intentos.  Da igual para lo que mide este gate: las lineas 'IOPort ...' las
+# imprime el self-test de autoridad al arrancar, no la consola, asi que la espera de 'operator console'
+# de abajo es solo para dejar asentar la corrida.
 printf '\n' >&3
 for i in $(seq 1 240); do
     LC_ALL=C grep -qa 'operator console' "$L" 2>/dev/null && break

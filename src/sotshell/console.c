@@ -64,6 +64,9 @@ io_authority_selftest(void)
 static sot_cap_t orch_endpoint = 0;
 static volatile int keyboard_enabled = 0;
 static volatile int f12_pending = 0;
+/* Un byte devuelto al canal, 0 = ninguno · `getchar` ya usa 0 para «no hay nada»,
+ * asi que 0 no es un byte valido aqui y no hace falta un centinela aparte. */
+static int pushback = 0;
 
 /* F12 toggle · framebuffer tee · while the operator console is active, sotShell's
  * stdout is forwarded to orch (ORCH_OP_FB_PUTS) so it renders in the GTK window
@@ -115,6 +118,12 @@ sotshell_console_getchar(void)
 {
     sot_msg_t _m = {0};
     uint64_t _lbl_r = 0;
+	/* Un byte devuelto va antes que el hardware · ver sotshell_console_ungetchar. */
+	if (pushback != 0) {
+		int c = pushback;
+		pushback = 0;
+		return c;
+	}
 	/* UART path · always tried first so the headless serial console is unchanged. */
 	if (uart_data_cap != 0 && uart_lsr_cap != 0) {
 		/* Line Status Register: bit 0 = data ready.  Each register is now read
@@ -146,6 +155,16 @@ sotshell_console_getchar(void)
 			return (int)sot_msg_get(&_m, 0);
 	}
 	return 0;
+}
+
+/* Devuelve un byte al canal · lo entrega el proximo `getchar`, antes del hardware.
+ * Quien detecta actividad leyendo un byte no es el dueño de ese byte: devolverlo
+ * es lo que hace que la deteccion no se coma el primer caracter de lo que sigue. */
+void
+sotshell_console_ungetchar(int c)
+{
+	if (c > 0)
+		pushback = c;
 }
 
 /*
