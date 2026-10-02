@@ -38,3 +38,6 @@ estado: completo
 **Estado que toca:** `buf` y la variable local `w` de `sot_stack_build`; usa `base` de ese ámbito.
 **Precondiciones e invariantes:** `w` dentro de la ventana (lo garantiza la comprobación de tamaño previa).
 **La usa:** solo `sot_stack_build`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

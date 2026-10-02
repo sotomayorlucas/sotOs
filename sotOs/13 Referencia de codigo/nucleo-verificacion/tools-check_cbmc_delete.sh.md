@@ -22,3 +22,6 @@ estado: completo
 
 **Qué hace:** ejecuta CBMC con los parámetros fijos de arriba más los argumentos extra (`"$@"`, p. ej. `-DMUT_DELETE_ORPHANS`), capturando stdout y stderr (`2>&1`).
 **Devuelve:** la salida de CBMC (el llamador busca `VERIFICATION SUCCESSFUL/FAILED` con `grep`).
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

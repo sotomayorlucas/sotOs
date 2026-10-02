@@ -44,3 +44,6 @@ Sin estructuras. Sin ancho ni precisión: cualquier otro carácter tras `%` se i
 **Qué hace:** `va_start`, `kvprintf(fmt, ap)`, `va_end`.
 **Estado que toca:** salida por consola. **Usa:** `kvprintf`.
 **Notas:** el atributo `format(printf, 1, 2)` hace que el compilador valide los argumentos.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Modelo de capacidades]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

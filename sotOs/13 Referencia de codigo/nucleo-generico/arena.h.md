@@ -37,3 +37,6 @@ estado: completo
 
 ### Declaraciones (sin cuerpo en este archivo)
 `arena_init`, `arena_retype`, `arena_kill`, `arena_ack`, `arena_enter`, `arena_reap` (0 = liberada, -1 = faltan acks), `arena_reuse` (FREE→LIVE conservando la época; -1 si retirada) y `cap_valid` (I5) se documentan en [[arena.c]].
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Modelo de capacidades]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

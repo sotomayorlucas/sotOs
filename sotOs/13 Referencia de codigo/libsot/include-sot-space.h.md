@@ -100,3 +100,6 @@ estado: completo
 **Devuelve:** 0, o -1 (y nada cambia).
 **Estado que toca:** mapeo en el VSpace y `p->rights`.
 **Usa:** `sot_space_find`, `SOT_OBJ_MAP` · **La usan:** `src/lucas/gm.h:219,226` (mprotect/remapeo del guest) y `tests/host/libsot/space_test.c`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

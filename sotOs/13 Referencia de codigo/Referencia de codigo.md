@@ -12,7 +12,10 @@ Una nota por archivo fuente de `sotkernel/`, con **una sección por función** (
 
 > **Sobre la fiabilidad:** describe lo que el código hace, no lo que debería hacer. Lo que no se pudo confirmar leyendo está marcado «(no verificado)». Las rarezas halladas al documentar están en [[Hallazgos de la documentación]].
 
-Para el panorama conceptual, ver [[sotKernel y libsot]] y [[Hardware real]].
+Esta sección es el **nivel de detalle** de lo que las secciones 01–12 cuentan en prosa: cada archivo de `sotkernel/`, función por función.
+Para el panorama conceptual, entrá por [[sotKernel y libsot]] (el kernel y su biblioteca), [[Hardware real]] (el arranque en una máquina),
+[[Modelo de capacidades]] (arenas y capacidades), [[Gates]] (cómo se prueba) y [[11 Formal/Indice|Formal]] (qué está verificado y en qué nivel).
+Vuelta al mapa: [[Home]] · [[10 Referencias/Indice de codigo|Índice de código del vault]].
 
 ## Núcleo genérico: capacidades, arenas, asignador de arranque, impresión, aritmética con overflow
 

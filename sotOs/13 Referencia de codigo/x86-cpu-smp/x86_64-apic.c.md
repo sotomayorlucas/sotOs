@@ -58,3 +58,6 @@ estado: completo
 **Estado que toca:** puertos `0x20/0x21/0xA0/0xA1`.
 **Precondiciones e invariantes:** llamar una sola vez, antes de cualquier `sti`.
 **Usa:** `outb` · **La usan:** `main.c` (arranque).
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

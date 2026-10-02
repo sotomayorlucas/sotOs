@@ -122,3 +122,6 @@ estado: completo
 **Precondiciones e invariantes:** corre después de `init_vsyscall` y con el TLS ya listo. `argv[0]` es `NULL` si `argc == 0`.
 **Usa:** `__init_libc`, `sotrt_envp`, `sotrt_argv` · **La usan:** `run_constructors`.
 **Notas:** el guardar y restaurar protege el puntero al buffer IPC de que `__init_libc` pise el TLS (motivo inferido; el código no lo comenta).
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/root|root]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

@@ -299,3 +299,6 @@ estado: completo
 **Qué hace:** devuelve `n_user_alive`.
 **Estado que toca:** ninguno.
 **La usan:** `objs.c:1519` (SOT_OBJ_STAT), tests (`panic` de `finish`, `KASSERT(== 4)` en `sched_selftest`).
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/orch|orch]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

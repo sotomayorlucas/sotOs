@@ -86,3 +86,6 @@ Imprime "portal: registers preserved, isolation both ways, faults/forged frames/
 **Precondiciones e invariantes:** corre una vez en el arranque tras `mitigate_init`; sin planificador activo.
 **Usa:** `run`, `bench`, `RUN`, `RUN_NODISP`, `kprintf` · **La usa:** `main.c:197`.
 **Notas:** los resultados numéricos son medición, no aserción (excepto `rc == 0` en `bench`). No hay ramas `MUT_*` en este archivo.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/orch|orch]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

@@ -35,3 +35,5 @@ frame físico → copia derivada de solo lectura (`COPY` con `SOT_R`) → `MAP` 
 > `anomaly` se spawna **primero** por presupuesto de untyped: es el proceso que recibe los eventos de sospecha, y tiene que existir antes de que nadie los emita. Un orden distinto deja una ventana donde los eventos se pierden.
 
 Ver [[orch]], [[procd]], [[Modelo de capacidades]], [[sotKernel y libsot]].
+
+**El código:** la tarea raíz de pruebas del kernel, escenario por escenario, en [[root-root_main.c]]; lo que el kernel le entrega al arrancarla, en [[x86_64-root.c]] · [[Referencia de codigo|referencia de código]].

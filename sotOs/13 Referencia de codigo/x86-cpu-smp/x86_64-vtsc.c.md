@@ -87,3 +87,6 @@ estado: completo
 **Estado que toca:** `tf->rax`, `tf->rdx`, `tf->rip` (y `tf->rcx` con `RDTSCP`); `exit_v`, `exit_real`, `prev_kind`, `gapmin`.
 **Precondiciones e invariantes:** `RDTSC` y `RDTSCP` comparten el tipo `K_RDTSC` (y por tanto la misma tabla de brechas). La lectura de 3 bytes exige que las páginas de `rip` y `rip+2` estén presentes y sean de usuario; un `RDTSC` de 2 bytes al final de una página cuya siguiente no esté mapeada haría fallar la lectura y devolver 0 (deducido del código de `uas_copy`; no probado).
 **Usa:** `vtsc_active`, `rdtsc`, `copy_from_user`, `vtsc_enter`, `rdmsr`, `vtsc_leave` · **La usa:** `trap_dispatch` ([[x86_64-idt.c]], `idt.c:87`).
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

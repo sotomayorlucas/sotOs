@@ -18,3 +18,6 @@ estado: completo
 - `sotrt_stdio_hook(write_buf_fn fn)`: cambia el destino de stdout/stderr y devuelve el anterior (`sys.c`).
 - `sotrt_start_main(main_fn, argc, argv, envp, auxv)`: arranque común; la declaración dice que lo usan la entrada genérica y la tarea raíz, "que no tiene pila de arranque propia" (la usa el root de producción, `src/root/start.c:53`; el `root/root_main.c` de pruebas del kernel no la llama, tiene su propio `_start_c`: ver [[root-root_main.c]]).
 - `sotrt_exit(int code)`: corre destructores y termina; `noreturn`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/root|root]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

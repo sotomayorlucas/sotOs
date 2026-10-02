@@ -91,3 +91,6 @@ estado: completo
 **Devuelve:** la dirección virtual.
 **Estado que toca:** tablas de la CR3 actual. Comentario del código: las tablas se comparten entre todos los espacios de direcciones (comparten la mitad alta).
 **La usa:** `irq.c:49` (I/O APIC).
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

@@ -40,3 +40,6 @@ estado: completo
 ## Funciones
 
 Ninguna se define en este archivo. Declaraciones (todas documentadas en [[x86_64-sched.c]]): `sched_init`, `thread_create_user`, `sched_start_timer`, `sched_block`, `sched_wake`, `sched_switch`, `sched_wait_all_user`, `sched_wait_all_user_until`, `sched_init_once`, `thread_exit`, `thread_suspend`, `thread_resume`, `thread_set_prio`, `thread_kill`, `sched_tcb`, `tref_of`, `tref_get`, `sched_user_threads`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/orch|orch]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

@@ -39,3 +39,6 @@ Ninguna.
 **Estado que toca:** `*r`. **Usa:** `ck_add`.
 **La usan:** `arena_retype`, `boot_alloc` y `root.c:71` (redondeo del fin de un segmento ELF).
 **Notas:** el camino «hot» no usa esta división; la cuenta sólo ocurre en retype y arranque.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Modelo de capacidades]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

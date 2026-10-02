@@ -18,3 +18,6 @@ estado: completo
 **Qué defecto detecta:** un `malloc` o dependencia de libc, un VLA, un marco de pila excesivo o recursión directa en el núcleo.
 **Notas:** la comprobación de recursión también recorre `cbmc_*.c`; solo detecta recursión directa, no mutua; las llamadas en comentarios o cadenas dentro del cuerpo contarían (no verificado si ocurre).
 **Funciones:** ninguna (el Python embebido no define funciones).
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

@@ -55,3 +55,6 @@ estado: completo
 **Estado que toca:** ninguno.
 **Precondiciones e invariantes:** ninguna.
 **Usa:** nada · **La usan:** código de usuario heredado.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

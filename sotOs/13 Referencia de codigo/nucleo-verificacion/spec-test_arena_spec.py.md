@@ -71,3 +71,6 @@ estado: completo
 `if __name__ == "__main__"`  ·  `test_arena_spec.py:106`
 
 **Qué hace:** `unittest.main(verbosity=2)`.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

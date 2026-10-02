@@ -17,3 +17,6 @@ estado: completo
 
 ## Funciones
 Sin cuerpos. Declara `uas_init`, `uas_map` (0, o -1 si un espacio con pool no tiene páginas de tabla), `uas_init_pool`, `uas_pte` (hoja o 0; no asigna), `uas_unmap` (limpia la hoja y la invalida, las tablas quedan), `uas_cr3` (dirección física del PML4), `uas_switch` (con PCID y sin flush tras la primera vez), `user_range_ok`, `current_as`, `copy_from_user`, `uas_copy` y `copy_to_user`, todas documentadas en [[x86_64-uspace.c]] y [[x86_64-syscall.c]]. Regla del encabezado: una página nunca es W y X a la vez; `uas_map` entra en pánico en vez de crearla.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

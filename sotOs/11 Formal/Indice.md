@@ -37,3 +37,5 @@ Estas specs son el puente entre el **código** (las notas de `03`–`08`) y la *
 - `sotkernel/core/cbmc_delete.c` — L1 dirigido de `k_delete` (cadena de tres capacidades, cualquier víctima); rechaza `MUT_DELETE_ORPHANS`. Detalle en [[03 Nucleo/sotKernel y libsot|sotKernel y libsot]].
 
 Ver [[08 daVE/vm-vad|vm-vad]], [[08 daVE/sync|sync]], [[08 daVE/mapper|mapper]], [[08 daVE/pe-loader|pe-loader]], [[05 sotfs/wal|wal]].
+
+**El código verificado y sus arneses:** el modelo que CBMC recorre está en [[kern.c]] y [[arena.c]]; los arneses, en [[cbmc_step.c]] (paso inductivo) y [[cbmc_delete.c]] (dirigido); la especificación ejecutable y su fuzz diferencial, en [[spec-arena_spec.py]] y [[spec-difftest.py]] · [[Referencia de codigo|referencia de código]].

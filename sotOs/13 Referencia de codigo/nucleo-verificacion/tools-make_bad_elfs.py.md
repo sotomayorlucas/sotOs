@@ -34,3 +34,6 @@ Variantes escritas (11): `wx_segment` (flags del primer segmento = 7, R+W+X); `e
 **Qué hace:** copia `good` a un `bytearray`, hace `struct.pack_into(fmt, b, off, val)` y devuelve los bytes (no modifica `good`).
 **Parámetros:** `fmt` — formato `struct` (`<I`, `<Q`, `<H`); `off` — offset; `val` — valor.
 **Notas:** las variantes con `ph(1)` suponen que la imagen tiene al menos dos cabeceras de programa (no verificado qué pasa si no).
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

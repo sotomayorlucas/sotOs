@@ -56,3 +56,6 @@ Y una que debe PASAR: `-DSELFTEST_KILL_WAITS` sola (la otra solución de BklIpi.
 **Precondiciones e invariantes:** se llama en la BSP tras `smp_start`. Los `SELFTEST_KILL_WAITS`+`SELFTEST_BLIND_SPIN` detienen el progreso de la CPU 1 y disparan el panic de deadlock.
 **Usa:** `k_init`, `tsc_delay_us`, `rdtsc`, `panic`, `kprintf` · **La usan:** `main.c:204`.
 **Notas:** no se verifican acá `cpus_online` ni la afinidad de CPU.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

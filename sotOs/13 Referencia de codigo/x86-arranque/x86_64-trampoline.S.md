@@ -78,3 +78,6 @@ Constantes `.set` (desplazamientos desde el comienzo del blob, o sea desde `0x80
 `.globl ap_tramp_end`  ·  `trampoline.S:89`
 
 **Qué hace:** etiqueta tras el último byte del blob; `smp_prepare` calcula la longitud copiada como `ap_tramp_end - ap_tramp_start` y comprueba con `KASSERT(len <= 4096)` que cabe en una página.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

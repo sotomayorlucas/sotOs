@@ -187,3 +187,6 @@ Invariantes (apéndice A de la hoja de ruta): I1 `a_base <= a_mark <= a_end`; I2
 `if __name__ == "__main__"`  ·  `arena_spec.py:419`
 
 **Qué hace:** corre `fuzz(s)` para `s` en `range(200)`, imprime `seed N: VIOLATION ...` por cada semilla que viole y un resumen; sale con 1 si alguna violó. Código de salida 0 = el modelo correcto no viola nada.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

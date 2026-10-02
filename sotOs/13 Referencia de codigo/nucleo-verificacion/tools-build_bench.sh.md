@@ -15,3 +15,6 @@ estado: completo
 **Notas:** el comentario de la segunda línea del script dice "Build the root task... Usage: build_root.sh" (copiado de `build_root.sh`); el uso real es `build_bench.sh`.
 **Usada por:** [[tools-bench_guest_syscall.sh]], [[tools-make_baremetal_iso.sh]], [[tools-baremetal_boot_test.sh]].
 **Funciones:** ninguna.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

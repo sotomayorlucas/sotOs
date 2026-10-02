@@ -49,3 +49,5 @@ estado: completo
 **Camino de una syscall de guest.** Al entrar, `orch_fault_loop` registra una página compartida (`SOT_OBJ_SET_FAULTFRAME`, en `0x6e0000000000`): el kernel escribe ahí el marco de registros de la falta y `sot__xfer` lo devuelve como el mensaje de siempre. Las syscalls triviales de un guest de un solo hilo se contestan con una única respuesta `SOT_REPLY_SYSRET` (resultado en `rax`, `rip` adelantado), sin `ReadRegisters` ni `WriteRegisters`. El resto de syscalls sigue por el camino completo. Detalle y mediciones en [[sotKernel y libsot]].
 
 Ver [[root]], [[procd]], [[04 LucAs/LucAs|LucAs]], [[09 Validacion/TLA+ e Isabelle|TLA+]].
+
+**El código del lado del kernel:** las faltas que este bucle recibe se construyen en [[x86_64-ipc.c]] (`ipc_fault`, `do_reply`, `SOT_REPLY_SYSRET`) y el hilo que las produce se conmuta en [[x86_64-sched.c]] · [[Referencia de codigo|referencia de código]].

@@ -50,3 +50,6 @@ Predicado ACSL `names_arena(c, i)`: `c->c_ref / 2^48 == i` (la cap nombra la are
 **Qué hace:** TEOREMA 4. Llama `arena_reap(a)` ignorando el resultado. Pre: arena `A_DYING` con `arena_inv`. Post: si `a_state == A_FREE`, entonces `\old(a_acks) == a_cpus` (reap sólo con todos los acks, I6).
 **Estado que toca:** `a_mark`, `a_state`. **Usa:** `arena_reap`.
 **Notas:** reformula el contrato de `arena_reap` tal como lo ve un llamador; detectaría `reap_ignores_acks`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Modelo de capacidades]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

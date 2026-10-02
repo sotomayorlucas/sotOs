@@ -16,3 +16,6 @@ estado: completo
 
 ## Funciones
 Sin cuerpos de función. Declara `x2apic_init` (0 = habilitado, -1 = sin x2APIC), `apic_id`, `apic_ipi`, `apic_eoi` y `pic_disable` (remapea y enmascara los 8259, una vez, antes de `sti`), todas documentadas en [[x86_64-apic.c]].
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

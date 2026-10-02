@@ -14,3 +14,6 @@ estado: completo
 **Qué hace:** calcula la raíz del repo (dos niveles sobre el script), toma el primer argumento como gate, hace `cd` a la raíz y `exec bash <gate> <args>`; el código de salida es el del gate.
 **Qué comprueba:** nada propio.
 **Funciones:** ninguna.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

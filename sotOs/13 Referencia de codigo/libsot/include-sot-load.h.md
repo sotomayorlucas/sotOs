@@ -54,3 +54,6 @@ estado: completo
 **Devuelve:** nada.
 **Precondiciones e invariantes:** el hijo debe estar muerto, o se le arrancan las páginas bajo los pies.
 **Usa:** `sot_load__undo` · **La usan:** `sot_spawn_configure` (fallo) y `tests/host/libsot/load_test.c:117`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

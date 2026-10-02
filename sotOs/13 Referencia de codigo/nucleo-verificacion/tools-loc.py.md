@@ -24,3 +24,6 @@ estado: completo
 **Devuelve:** número de líneas de código.
 **Notas:** en los `.S`, todo lo que sigue a `#` se descarta, así que las directivas `#include`/`#define` del preprocesador no se cuentan; el recorte de `//` también tocaría un `//` dentro de una cadena C (no verificado si ocurre en `core/`).
 **La usa:** el cuerpo del script (nivel de módulo).
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

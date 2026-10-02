@@ -14,3 +14,6 @@ estado: completo
 **Qué hace:** `cd core/`; compila con `clang -target x86_64-unknown-none-elf -ffreestanding -fno-pic -fno-pie -mno-red-zone -mno-sse -mno-mmx -mno-avx -mcmodel=kernel -fno-stack-protector -fno-builtin -Wall -Wextra -Werror -Wvla -Wframe-larger-than=1024 -O2` cada uno de los fuentes de una lista fija (`arch/x86_64/*.S|c`, `string.c`, `arena.c`, `kern.c`, `kprintf.c`, `bootalloc.c`) a objetos en un directorio temporal (se borra al salir) y enlaza con `ld -T arch/x86_64/linker.ld -z max-page-size=4096 -nostdlib -static`. Imprime `built <out> (<bytes> bytes)`.
 **Qué comprueba / defecto que detecta:** que el kernel compile sin advertencias (`-Werror`), sin VLAs (`-Wvla`) y con frames de pila < 1024 bytes (`-Wframe-larger-than`). Códigos: `set -euo pipefail`, cualquier fallo de compilación o enlace aborta.
 **Funciones:** ninguna.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

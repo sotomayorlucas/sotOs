@@ -36,3 +36,6 @@ Ninguna.
 **Qué hace:** si `d < s` copia hacia adelante; si no, hacia atrás (`p[n] = q[n]` con `n` decreciente), así que tolera solapamiento en ambos sentidos.
 **Devuelve:** `d`. **Estado que toca:** destino. **La usan:** `k_schedule` (desplaza la cola de ejecución).
 **Notas:** la comparación de punteros `p < q` entre objetos distintos es técnicamente no definida en C, pero es lo estándar en implementaciones de kernel.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Modelo de capacidades]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

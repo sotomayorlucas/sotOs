@@ -17,3 +17,6 @@ estado: completo
 - `.text` (`*(.text .text.*)`) en el segmento `text`; `. = ALIGN(4096)`; `.rodata` en `rodata`; `. = ALIGN(4096)`; `.data` seguido de `.bss` (`*(.bss .bss.*) *(COMMON)`) en `data`. Cada segmento empieza en página propia. La parte `.bss` se extiende en memoria más allá del tamaño en archivo.
 - `/DISCARD/`: `.comment`, `.eh_frame` y `.note.*` se descartan.
 - Como `start.o` se enlaza primero, `_start` queda al inicio de `.text`, en la base (dato visto en la prueba, no forzado por el script).
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/root|root]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

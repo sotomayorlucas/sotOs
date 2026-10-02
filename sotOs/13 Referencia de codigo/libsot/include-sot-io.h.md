@@ -95,3 +95,6 @@ Dos definiciones según la compilación. (a) Host con `SOT_HOST_HAS_IOPORT`: `st
 
 **Qué hace:** `sot_syscall3(SOT_SYS_WRITE, &c, 1, 0)`: un byte a la consola de depuración (COM1). Resultado ignorado. Solo en la variante no-host.
 **Parámetros:** `c` — byte.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

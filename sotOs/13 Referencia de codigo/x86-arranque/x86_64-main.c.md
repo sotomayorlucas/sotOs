@@ -88,3 +88,6 @@ estado: completo
 **Precondiciones e invariantes:** corre en un solo BSP, con IF = 0 hasta que la planificación lo habilite; tras `boot_handoff()` no se reserva memoria en anillo 0.
 **Usa:** todo lo anterior, incluido `cpuid_hide_init`, `cpu_clock_report`, `console_bench_freeze`, `console_replay_bench` · **La usa:** `long_high` ([[x86_64-entry.S]]).
 **Notas:** el texto «sotkernel F1 x86_64» aparece antes de cualquier cosa: con framebuffer, se acumula en `console_early` y se reproduce en `fbcon_early` (o en `fbcon_init` si el framebuffer está sobre 4 GiB). `SELFTEST_*` no son mutantes `MUT_*` sino configuraciones de prueba.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

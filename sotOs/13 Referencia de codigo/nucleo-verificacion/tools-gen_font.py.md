@@ -14,3 +14,6 @@ estado: completo
 **Qué hace/comprueba:** descomprime con `gzip`; `assert` de que el archivo es PSF1 de 16 filas (`d[0]==0x36`, `d[1]==0x04`, `d[3]==16`); toma los 256*16 bytes de glifos y emite `static const unsigned char font8x16[95][16]` con los ASCII 32..126, un byte por fila (MSB = píxel de más a la izquierda), con un comentario por glifo (`backslash`, y `star`/`slash` en lugar de `*`/`/` para no cerrar/abrir comentarios C).
 **Qué defecto detecta:** solo que la fuente no sea PSF1 de 16 filas. No es una verificación del kernel: produce un archivo generado ("do not edit").
 **Funciones:** ninguna.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

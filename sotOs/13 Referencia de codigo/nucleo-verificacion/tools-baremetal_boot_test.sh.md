@@ -24,3 +24,6 @@ estado: completo
 **Qué hace:** imprime `OK   · <msg>` o `FAIL · <msg>` y acumula `ok = ok and c` en una global.
 **Parámetros:** `c` — condición; `msg` — descripción.
 **La usa:** las comprobaciones del bloque Python (comunes y por modo).
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

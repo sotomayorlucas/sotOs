@@ -10,7 +10,7 @@ estado: completo
 
 **Propósito del archivo:** la tarea raíz de pruebas del kernel, el primer programa de usuario (anillo 3). Prueba que el camino de arranque funciona (ELF con segmentos W^X, información de arranque, paso a anillo 3) y luego ejercita las operaciones de objetos del kernel con intención hostil: cero al reusar memoria, capacidades viejas, W^X, revocación que debe también deshacer mapeos, cadenas de derivación huérfanas, faltas y `SOT_REPLY_SYSRET`, página de marco de falta compartida, capacidades transferidas por IPC, puertos y dispositivos, etc. Cualquier comprobación fallida termina la tarea con código 1 (`fail`). Se construye con `tools/build_root.sh` junto a [[root-start.S]] y [[root-root.ld]] (sin libc: define su propio `memset`), y la corre `tools/qemu_test.sh`. No usa `sotrt_start_main` (tiene su propio `_start_c`).
 
-**Mutantes (`-DMUT_*`).** `tools/qemu_test.sh` (bucle `for m in "MUT_...:texto"`, ~l.108; bloque de pánicos ~l.114) recompila el kernel con un defecto intencional y exige que la salida contenga `CHECK FAILED: <texto>`. El defecto lo detecta la primera comprobación que falla (la tarea sale ahí), así que cada mutante se asocia a un texto concreto. Los mutantes que aparecen en este archivo: `MUT_OBJ_NO_ZERO` ("zero on reuse"), `MUT_OBJ_NO_SWEEP` ("the copy's mapping was torn down"), `MUT_OBJ_NO_SPLICE` ("chain: C still valid"), `MUT_OBJ_NO_WAKE` ("the caller blocked on B"), `MUT_OBJ_NO_TCBKILL` ("...no thread of A is left"), `MUT_OBJ_NO_RIPCHECK` ("a kernel rip is refused"), `MUT_FAULT_REPLY_CLOBBER` y `MUT_SYSRET_NO_ADVANCE` ("...number 41 in rax"), `MUT_UT_RESET_FORGETS` ("...and was told the budget could not be emptied"), `MUT_TCB_START_KEEPS_REGS` ("...at the entry TCB_START gave"), `MUT_RECV_KEEPS_REPLY` ("caller A was told its call failed"), `MUT_SYSRET_ANY_LABEL` ("the long-way answer arrived untouched"), `MUT_FF_NO_WRITE_CHECK` ("a read-only frame is no fault frame"), `MUT_FF_STALE_USE` ("...its frame is gone"), `MUT_OBJ_KEEP_CNODE_CAPS` ("cnode create/copy/kill round"), `MUT_IPC_NO_GRANT_CHECK` ("...the capability did not"), `MUT_IO_NO_RANGE` ("...refuses the keyboard controller"), `MUT_DEV_ALLOW_RAM` ("RAM is not device memory"), `MUT_SUSPEND_NO_RESTART` ("...with the label we sent", o la prueba se cuelga: "still running after 5 s"), `MUT_VTSC_NO_COMPENSATE` ("two RDTSC in a row show native cost", lo detecta `vtsc_test`; en `qemu_test.sh` va entre `MUT_SYSRET_NO_ADVANCE` y `MUT_UT_RESET_FORGETS`). Hay además dos mutantes que NO terminan en `CHECK FAILED` sino en un pánico del kernel: `MUT_WQ_NO_COMPACT` (`PANIC: kassert failed: w->len < MAX_THREADS`, lo provoca `wq_stale`) y `MUT_SETPRIO_STALE` (`PANIC: kassert failed: rq_len[t->prio] < MAX_THREADS`, lo provoca `setprio`); `qemu_test.sh` los compila en un bloque aparte y exige el pánico (código de salida 35) porque la raíz nunca llega a comprobar nada: ese pánico es lo que el kernel sin arreglar hacía antes. Los demás escenarios no tienen mutante dedicado en `qemu_test.sh` (se indica en cada uno). Los mutantes `MUT_REAP_*` de `qemu_test.sh` se prueban con otra prueba (SMP stress), no con este archivo.
+**Mutantes (`-DMUT_*`).** `tools/qemu_test.sh` (bucle `for m in "MUT_...:texto"`, `qemu_test.sh:120`; bloque de pánicos `qemu_test.sh:126`) recompila el kernel con un defecto intencional y exige que la salida contenga `CHECK FAILED: <texto>`. El defecto lo detecta la primera comprobación que falla (la tarea sale ahí), así que cada mutante se asocia a un texto concreto. Los mutantes que aparecen en este archivo: `MUT_OBJ_NO_ZERO` ("zero on reuse"), `MUT_OBJ_NO_SWEEP` ("the copy's mapping was torn down"), `MUT_OBJ_NO_SPLICE` ("chain: C still valid"), `MUT_OBJ_NO_WAKE` ("the caller blocked on B"), `MUT_OBJ_NO_TCBKILL` ("...no thread of A is left"), `MUT_OBJ_NO_RIPCHECK` ("a kernel rip is refused"), `MUT_FAULT_REPLY_CLOBBER` y `MUT_SYSRET_NO_ADVANCE` ("...number 41 in rax"), `MUT_UT_RESET_FORGETS` ("...and was told the budget could not be emptied"), `MUT_TCB_START_KEEPS_REGS` ("...at the entry TCB_START gave"), `MUT_RECV_KEEPS_REPLY` ("caller A was told its call failed"), `MUT_SYSRET_ANY_LABEL` ("the long-way answer arrived untouched"), `MUT_FF_NO_WRITE_CHECK` ("a read-only frame is no fault frame"), `MUT_FF_STALE_USE` ("...its frame is gone"), `MUT_OBJ_KEEP_CNODE_CAPS` ("cnode create/copy/kill round"), `MUT_IPC_NO_GRANT_CHECK` ("...the capability did not"), `MUT_IO_NO_RANGE` ("...refuses the keyboard controller"), `MUT_DEV_ALLOW_RAM` ("RAM is not device memory"), `MUT_SUSPEND_NO_RESTART` ("...with the label we sent", o la prueba se cuelga: "still running after 5 s"), `MUT_VTSC_NO_COMPENSATE` ("two RDTSC in a row show native cost", lo detecta `vtsc_test`; en `qemu_test.sh` va entre `MUT_SYSRET_NO_ADVANCE` y `MUT_UT_RESET_FORGETS`). Hay además dos mutantes que NO terminan en `CHECK FAILED` sino en un pánico del kernel: `MUT_WQ_NO_COMPACT` (`PANIC: kassert failed: w->len < MAX_THREADS`, lo provoca `wq_stale`) y `MUT_SETPRIO_STALE` (`PANIC: kassert failed: rq_len[t->prio] < MAX_THREADS`, lo provoca `setprio`); `qemu_test.sh` los compila en un bloque aparte y exige el pánico (código de salida 35) porque la raíz nunca llega a comprobar nada: ese pánico es lo que el kernel sin arreglar hacía antes. Y hay un tercero que no entra en ninguno de los dos grupos: `MUT_CPUID_ALWAYS_HIDE` lo detecta `vtsc_test` SIN fallar ningún `eq` (sale 33 y sin pánico): el defecto se ve en una línea impresa, `the machine as it is 0x0000000000000000`, que `qemu_test.sh` grepea en su bloque KVM (`qemu_test.sh:60-62`, con la raíz cargada por `-initrd`). Los demás escenarios no tienen mutante dedicado en `qemu_test.sh` (se indica en cada uno). Los mutantes `MUT_REAP_*` de `qemu_test.sh` se prueban con otra prueba (SMP stress), no con este archivo.
 
 ## Estructuras y constantes
 - `VA(n)`: macro, `0x0000008040000000 + n * 0x100000` (separadas de 1 MiB). Direcciones de trabajo de la raíz: `VA(0)`/`VA(1)` en `objects`, `VA(20)` como zona de montaje de código en `spawn`, `VA(22)`/`VA(23)` zona temporal para libsot, `VA(30)` para el HPET y `libsot_mem`.
@@ -177,12 +177,12 @@ estado: completo
 **Usa:** `resetter`, `until_set`, `sot_obj` (`UT_SPLIT`, `UT_INFO`, `RETYPE2`, `TCB_START`, `UT_RESET`), `eq` · **La usa:** `_start_c`.
 
 ### `right_entry`
-`static void right_entry(void)`  ·  `root/root_main.c:345`
+`static void right_entry(void)`  ·  `root/root_main.c:343`
 
 **Qué hace:** `entry_seen = 1` y `sot_exit(0)`. Es la entrada que `start_regs` pasa a `TCB_START`. **La usa:** `start_regs`.
 
 ### `wrong_entry`
-`static void wrong_entry(void)`  ·  `root/root_main.c:346`
+`static void wrong_entry(void)`  ·  `root/root_main.c:344`
 
 **Qué hace:** `entry_seen = 2` y `sot_exit(0)`. Es el `rip` que `start_regs` escribe antes con `REGS_WRITE` y que `TCB_START` debe ignorar. **La usa:** `start_regs`.
 
@@ -258,19 +258,21 @@ estado: completo
 ### `vtsc_test`
 `static void vtsc_test(void)`  ·  `root/root_main.c:463`
 
-**Qué hace / prepara:** arena (110, 2 págs), TCB (111) con `SOT_OBJ_RETYPE` (`SOT_T_TCB`, 1, slot 111). `SOT_OBJ_TCB_FLAGS` con `a3 = 16` y resultado `& 16 == 16`: le da el reloj virtual. `TCB_FLAGS` con 32 -> `-SOT_EINVAL` (un flag que el kernel no conoce se rechaza). `TCB_START` en `vtsc_thread` con `STACK(3)` y prioridad 10. La raíz corre `timing(&raw_pair, &raw_cpuid)` ella misma (TSC real) y espera hasta 3000 `sot_sleep(1)` a que `vt_done` sea 1; imprime una línea `vtsc: real TSC: RDTSC pair ..., RDTSC/CPUID/RDTSC ...  |  virtual TSC: pair ..., with CPUID ...`.
+**Qué hace / prepara:** arena (110, 2 págs), TCB (111) con `SOT_OBJ_RETYPE` (`SOT_T_TCB`, 1, slot 111). `SOT_OBJ_TCB_FLAGS` con `a3 = 16` y resultado `& 16 == 16`: le da el reloj virtual. `TCB_FLAGS` con 32 -> `-SOT_EINVAL` (un flag que el kernel no conoce se rechaza). `TCB_START` en `vtsc_thread` con `STACK(3)` y prioridad 10. La raíz corre `timing(&raw_pair, &raw_cpuid)` ella misma (TSC real) y `raw_hv = hv_bit()` (`root_main.c:471`), y espera hasta 3000 `sot_sleep(1)` a que `vt_done` sea 1; imprime una línea `vtsc: real TSC: RDTSC pair ..., RDTSC/CPUID/RDTSC ...  |  virtual TSC: pair ..., with CPUID ...` y una segunda línea `vtsc: CPUID hypervisor bit: the machine as it is 0x...<raw_hv>, a thread with the virtual profile 0x...<vt_hv>` (`root_main.c:483-487`).
 **Qué comprueba (11 `eq`):** arena y TCB creados; el flag 16 quedó puesto; un flag desconocido (32) se rechaza; el hilo arrancó; `vt_done == 1`; `vt_pair < 400` («two RDTSC in a row show native cost, not the trap's»); `vt_cpuid < 1500` («RDTSC / CPUID / RDTSC does not show a VM exit or a trap»); ambos `< 2^63` (el reloj no corrió hacia atrás: una resta negativa saldría enorme); `KILL` y `REAP` de la arena 110 (con `sot_sleep(2)` en medio).
+**El bit de hipervisor NO es un `eq`:** `raw_hv` y `vt_hv` solo se imprimen. La comparación la hace `tools/qemu_test.sh` ([[tools-qemu_test.sh]]) bajo `QEMU_KVM=1`, exigiendo literalmente `CPUID hypervisor bit: the machine as it is 0x0000000000000001, a thread with the virtual profile 0x0000000000000000`: el hilo sin el flag ve el hipervisor del huésped KVM, el hilo con perfil virtual no. Bajo TCG no hay CPUID faulting y los dos valores salen iguales, por eso la comprobación vive solo en el bloque KVM del script y no como `eq` en la raíz.
 **Detectado por `MUT_VTSC_NO_COMPENSATE`:** `vtsc_enter` ([[x86_64-vtsc.c]]) devuelve el TSC real con todo el costo de la trampa: `vt_pair` supera 400 y falla «two RDTSC in a row show native cost». El bucle de `qemu_test.sh` lo corre bajo TCG (`-cpu max -smp 2`); la prueba en sí corre en cada arranque de la raíz, también bajo KVM.
-**Estado que toca:** slots 110..111, `vt_pair`, `vt_cpuid`, `vt_done`, `raw_pair`, `raw_cpuid`; consola.
-**Usa:** `arena`, `sot_obj` (`RETYPE`, `TCB_FLAGS`, `TCB_START`, `KILL`, `REAP`), `timing`, `vtsc_thread`, `eq`, `sot_sleep`, `sot_puts`, `sot_puthex` · **La usa:** `_start_c`.
+**Detectado por `MUT_CPUID_ALWAYS_HIDE`:** el ocultamiento vuelve a ser de la máquina y no del hilo (`cpuid_switch` fuerza `hide = 1` y `cpuid_emulate` pierde su primera rama, [[x86_64-cpuid.c]]), así que `raw_hv` sale 0: la línea impresa dice `the machine as it is 0x0000000000000000`, que es exactamente lo que `qemu_test.sh` exige del kernel roto (con la raíz cargada, bajo KVM, salida 33 — la raíz no falla ningún `eq`, el defecto se ve en la línea impresa).
+**Estado que toca:** slots 110..111, `vt_pair`, `vt_cpuid`, `vt_done`, `vt_hv`, `raw_pair`, `raw_cpuid`, `raw_hv`; consola.
+**Usa:** `arena`, `sot_obj` (`RETYPE`, `TCB_FLAGS`, `TCB_START`, `KILL`, `REAP`), `timing`, `hv_bit`, `vtsc_thread`, `eq`, `sot_sleep`, `sot_puts`, `sot_puthex` · **La usa:** `_start_c`.
 
 ### `spinner`
-`static void spinner(void)`  ·  `root/root_main.c:491`
+`static void spinner(void)`  ·  `root/root_main.c:499`
 
 **Qué hace:** bucle infinito sin bloquearse: queda siempre ejecutable y, con prioridad menor que la raíz, nunca es elegido mientras la raíz corre. **La usa:** `setprio`.
 
 ### `setprio`
-`static void setprio(void)`  ·  `root/root_main.c:498`
+`static void setprio(void)`  ·  `root/root_main.c:506`
 
 **Qué hace / prepara:** guarda `alive = STAT`; arena (70, 2 págs), TCB (71) arrancado en `spinner` con prioridad 5 (la raíz corre a 20).
 **Qué comprueba:** 200 veces `TCB_CONFIGURE` con `mask = SOT_CFG_PRIO` alternando prioridad 5 y 6 sobre el hilo encolado: cada una devuelve 0. Antes de la corrección cada llamada volvía a encolar el hilo y dejaba válida la entrada vieja; tras 64 la cola de ejecución se llenaba y el kernel se detenía. Prioridad 0 y prioridad 21 devuelven `-SOT_EINVAL`. Tras dormir, `KILL` de la arena 70 termina al hilo (`STAT <= alive`: es un solo hilo) y `REAP`.
@@ -279,18 +281,18 @@ estado: completo
 **Usa:** `spinner`, `arena`, `sot_obj` (`RETYPE`, `TCB_START`, `TCB_CONFIGURE`, `KILL`, `REAP`, `STAT`), `eq` · **La usa:** `_start_c`.
 
 ### `recover`
-`static void recover(void)`  ·  `root/root_main.c:526`
+`static void recover(void)`  ·  `root/root_main.c:534`
 
 **Qué hace:** código al que el manejador redirige al invitado tras el fallo de página: `guest_recovered = 1`, hace la syscall 60 ("exit", interceptada también) y gira. **La usa:** `faults`.
 
 ### `guest`
-`static void guest(void)`  ·  `root/root_main.c:535`
+`static void guest(void)`  ·  `root/root_main.c:543`
 
 **Qué hace:** el invitado de `faults`. Hace cinco syscalls "Linux" interceptadas (39 con argumentos 7, 8, 9 — `guest_ret`; 40, 41, 42 y 43 — `guest_ret2..5`); antes de la 40 fija `r12 = 0x1234ABCD` (registro callee-saved) y justo tras la respuesta a la 40 copia su valor a `guest_keep` (el registro sigue vivo hasta la 43). Luego lee `UNMAPPED` (falla de página) y, si el manejador no lo reencamina, pone `guest_ret = 0xBAD` (inalcanzable) y gira.
 **La usa:** `faults` (se lanza con `TCB_START` y la bandera de intercepción).
 
 ### `faults`
-`static void faults(void)`  ·  `root/root_main.c:555`
+`static void faults(void)`  ·  `root/root_main.c:563`
 
 **Qué hace / prepara:** manejadores de faltas en espacio de usuario. Arena G (50), endpoint (51), capacidad de envío con badge 9 (52, la "de faltas") y de recepción (53), TCB (54). La raíz hace de manejador.
 **Qué comprueba:**
@@ -305,7 +307,7 @@ estado: completo
 **Usa:** `guest`, `recover`, `arena`, `frame`, `map`, `sot_obj`, `sot_recv`, `sot_reply` · **La usa:** `_start_c`.
 
 ### `spawn`
-`static int64_t spawn(uint64_t base, uint64_t arena_slot, const uint8_t *cs, const uint8_t *ce, uint64_t fault_src_slot, uint64_t vs_pages)`  ·  `root/root_main.c:673`
+`static int64_t spawn(uint64_t base, uint64_t arena_slot, const uint8_t *cs, const uint8_t *ce, uint64_t fault_src_slot, uint64_t vs_pages)`  ·  `root/root_main.c:681`
 
 **Qué hace:** arma un proceso hijo completo "desde fuera", sin reanudarlo. Slots: `base+0` CNode, `+1` VSpace (con `vs_pages` páginas de tablas), `+2` TCB, `+3` frame de código, `+4` frame de pila (todos del `arena_slot`). Si `fault_src_slot != 0`, copia esa capacidad (con derecho W y badge conservado) al slot 3 del CNode del hijo con `CNODE_COPY` (el endpoint de faltas se nombra en el cspace del hijo, por eso va primero). Mapea el frame de código en `VA(20)` de la raíz, copia el programa `[cs, ce)`, lo desmapea, mapea el código en `CHILD_CODE` (R+X) y la pila en `CHILD_STACK` (R+W) en el VSpace del hijo, y llama `TCB_CONFIGURE` con `SOT_CFG_ALL`, `cnode = base`, `vspace = base+1`, `fault = 3` (o 0), `prio = 10`, `entry = CHILD_CODE`, `sp = CHILD_STACK + 4096 - 16`.
 **Devuelve:** 0 o el primer error negativo de cualquier paso. No hace `TCB_RESUME`.
@@ -313,7 +315,7 @@ estado: completo
 **Usa:** `frame`, `map`, `sot_obj` · **La usa:** `processes`.
 
 ### `processes`
-`static void processes(void)`  ·  `root/root_main.c:705`
+`static void processes(void)`  ·  `root/root_main.c:713`
 
 **Qué hace / prepara:** procesos con CNode, VSpace y TCB propios. Primero borra los slots 21..99 (el `if (sl != 22 || 1)` es siempre verdadero: borra todos). Crea arena P (60, 40 págs), arena de servicio (9) con un endpoint (21), envío (22, badge 77) y recepción (23).
 **Qué comprueba:**
@@ -326,13 +328,13 @@ estado: completo
 **Usa:** `spawn` y bloques `child_a_*`/`child_b_*` · **La usa:** `_start_c`.
 
 ### `longsrv`
-`static void longsrv(void)`  ·  `root/root_main.c:785`
+`static void longsrv(void)`  ·  `root/root_main.c:793`
 
 **Qué hace:** servidor de mensajes largos de `long_ipc`. Registra `srvbuf` como su buffer IPC (`SET_IPCBUF`; si falla `sot_exit(4)`), pone `srvbuf.recv_index = 100` (donde caerán las capacidades recibidas). Bucle: `recv(94)`; guarda en `srv_*` la palabra de info completa (etiqueta, longitud y ncaps; `srv_info`), `mr[3]`, `mr[9]`, el `INFO` de los slots 100, 101 y 102, y el badge; si la etiqueta es `0x77` usa la notificación recibida (`sot_signal(100)`); prepara la respuesta (`mr[3..5] = 7, 8, 9`, `w = {INFO(0x99, 6, 0), 1, 2, 3}`), cuenta `srv_done` y `reply`; luego borra los slots 100..102 para la ronda siguiente.
 **La usa:** `long_ipc`.
 
 ### `long_ipc`
-`static void long_ipc(void)`  ·  `root/root_main.c:822`
+`static void long_ipc(void)`  ·  `root/root_main.c:830`
 
 **Qué hace / prepara:** mensajes largos y transferencia de capacidades. Borra los slots 90..119, arena L (90), endpoint (91), envío con derecho `GRANT` (92), envío sin grant (93), recepción (94), notificación (95) con espera (96) y señal con badge 6 y `GRANT` (97), TCB (98).
 **Qué comprueba:**
@@ -345,17 +347,17 @@ estado: completo
 **Usa:** `longsrv`, `sot_call`, `sot_wait` · **La usa:** `_start_c`.
 
 ### `inb_`
-`static int64_t inb_(uint64_t slot, uint64_t port)`  ·  `root/root_main.c:696`
+`static int64_t inb_(uint64_t slot, uint64_t port)`  ·  `root/root_main.c:900`
 
 **Qué hace:** `SOT_OBJ_IOPORT_IN` de 1 byte por la capacidad `slot`. **Devuelve:** el valor o `-SOT_EPERM`.
 
 ### `outb_`
-`static int64_t outb_(uint64_t slot, uint64_t port, uint64_t v)`  ·  `root/root_main.c:697`
+`static int64_t outb_(uint64_t slot, uint64_t port, uint64_t v)`  ·  `root/root_main.c:901`
 
 **Qué hace:** `SOT_OBJ_IOPORT_OUT` de 1 byte con valor `v`. **Devuelve:** 0 o `-SOT_EPERM`.
 
 ### `io_tests`
-`static void io_tests(void)`  ·  `root/root_main.c:896`
+`static void io_tests(void)`  ·  `root/root_main.c:904`
 
 **Qué hace / prepara:** E/S: puertos, memoria de dispositivo, interrupciones. Borra slots 120..139.
 **Qué comprueba:**
@@ -367,22 +369,22 @@ estado: completo
 **Usa:** `inb_`, `outb_`, `map` · **La usa:** `_start_c`.
 
 ### `sc_client1`
-`static void sc_client1(void)`  ·  `root/root_main.c:950`
+`static void sc_client1(void)`  ·  `root/root_main.c:958`
 
 **Qué hace:** cliente de `sot_shaped`: `call` por el slot 172 con etiqueta 1; guarda en `sc_r1` la etiqueta de la respuesta y sale.
 
 ### `sc_client2`
-`static void sc_client2(void)`  ·  `root/root_main.c:960`
+`static void sc_client2(void)`  ·  `root/root_main.c:968`
 
 **Qué hace:** idéntico con etiqueta 2; guarda en `sc_r2`.
 
 ### `sc_server`
-`static void sc_server(void)`  ·  `root/root_main.c:970`
+`static void sc_server(void)`  ·  `root/root_main.c:978`
 
 **Qué hace:** servidor de `sot_shaped` que mantiene dos llamadores a la vez: `recv(173)` (etiqueta → `got1`), `SAVE_CALLER` en el slot 160; `recv(173)` (→ `got2`), `SAVE_CALLER` en el 161 (si alguno falla sale con 5 o 6); pone `sc_saved = 1`; responde primero al segundo llamador con `send(161)` (etiqueta `got2*10+2`) y luego al primero con `send(160)` (`got1*10+1`); sale.
 
 ### `sot_shaped`
-`static void sot_shaped(void)`  ·  `root/root_main.c:992`
+`static void sot_shaped(void)`  ·  `root/root_main.c:1000`
 
 **Qué hace / prepara:** IPC con un solo `recv`/`send` para endpoints y notificaciones, variantes no bloqueantes y llamadores guardados. Borra slots 170..189, 160 y 161. Arena S (170), endpoint (171), envío (172), recepción (173).
 **Qué comprueba:**
@@ -394,17 +396,17 @@ estado: completo
 **Usa:** `sc_server`, `sc_client1`, `sc_client2`, `until` · **La usa:** `_start_c`. No hay mutante dedicado en `qemu_test.sh`.
 
 ### `tc_worker`
-`static void tc_worker(uint64_t arg)`  ·  `root/root_main.c:1037`
+`static void tc_worker(uint64_t arg)`  ·  `root/root_main.c:1045`
 
 **Qué hace:** guarda `arg` en `tc_arg` y luego incrementa `tc_count` para siempre. Se usa para comprobar que arrancó con `rdi = 77` (registros iniciales) y que un hilo suspendido no avanza.
 
 ### `tc_receiver`
-`static void tc_receiver(void)`  ·  `root/root_main.c:1045`
+`static void tc_receiver(void)`  ·  `root/root_main.c:1053`
 
 **Qué hace:** `recv(193)`; guarda en `tc_got` la etiqueta recibida; sale.
 
 ### `tcb_control`
-`static void tcb_control(void)`  ·  `root/root_main.c:1055`
+`static void tcb_control(void)`  ·  `root/root_main.c:1063`
 
 **Qué hace / prepara:** control de TCB: registros antes de arrancar, suspender/reanudar, IPC cancelada y reintentada, prioridad. Arena T (190), TCB (191); `TCB_CONFIGURE` sólo de espacios y prioridad (`SOT_CFG_SPACE | SOT_CFG_PRIO`, ambos `SOT_CNODE_SELF`).
 **Qué comprueba:**
@@ -417,29 +419,29 @@ estado: completo
 **Usa:** `tc_worker`, `tc_receiver` · **La usa:** `_start_c`.
 
 ### `libsot_mem`
-`static void libsot_mem(void)`  ·  `root/root_main.c:1119`
+`static void libsot_mem(void)`  ·  `root/root_main.c:1127`
 
 **Qué hace / prepara:** la capa de memoria de libsot (`sot/mem.h`) contra el kernel real. Crea un `sot_mem_t` con sólo 3 slots (500..503) y un registro de rangos de 8 entradas, `ut = UT`.
 **Qué comprueba:** `sot_map_new` de 4 páginas con 3 slots falla (-1), no filtra slots (`sot_slots_live == 0`) ni rangos de direcciones (`m.va.n == 0`) (todo-o-nada); 3 páginas caben; se leen y escriben la primera y la tercera; el mismo rango no puede tomarse dos veces; `sot_unmap_free` devuelve slots y rango; un nuevo mapeo reusa slots y la memoria vuelve a cero.
 **Estado que toca:** slots 500..503, `VA(30)`. **Usa:** `sot_slots_init`, `sot_vareserve_init`, `sot_map_new`, `sot_unmap_free` · **La usa:** `_start_c`. Sin mutante dedicado.
 
 ### `w16`
-`static void w16(uint8_t *p, uint16_t v)`  ·  `root/root_main.c:955`
+`static void w16(uint8_t *p, uint16_t v)`  ·  `root/root_main.c:1159`
 
 **Qué hace:** escribe `v` en `p[0..1]` en little-endian.
 
 ### `w32`
-`static void w32(uint8_t *p, uint32_t v)`  ·  `root/root_main.c:956`
+`static void w32(uint8_t *p, uint32_t v)`  ·  `root/root_main.c:1160`
 
 **Qué hace:** escribe `v` en `p[0..3]` en little-endian (dos `w16`).
 
 ### `w64`
-`static void w64(uint8_t *p, uint64_t v)`  ·  `root/root_main.c:957`
+`static void w64(uint8_t *p, uint64_t v)`  ·  `root/root_main.c:1161`
 
 **Qué hace:** escribe `v` en `p[0..7]` en little-endian (dos `w32`). Las tres sirven para fabricar el ELF de prueba en `elfimg`.
 
 ### `libsot_proc`
-`static void libsot_proc(void)`  ·  `root/root_main.c:1156`
+`static void libsot_proc(void)`  ·  `root/root_main.c:1164`
 
 **Qué hace / prepara:** libsot de punta a punta. Fabrica en `elfimg` un ELF64 mínimo (ET_EXEC x86-64, entrada `CHILD_CODE`, un `PT_LOAD` R+X con el código de `child_a`) y lo procesa: `sot_elf_parse` lo acepta (un segmento, derechos 5), `sot_proc_create` crea los objetos, `sot_elf_load` carga la imagen (una página), `sot_proc_map_new` da una pila, se crea un endpoint con `RETYPE2` (610; envío badge 5 en 611, recepción en 612), se pone la capacidad de envío en el slot 1 del CNode del hijo con `CNODE_COPY` y se arranca con `sot_proc_start`.
 **Qué comprueba:** el hijo cargado hace su Call con badge 5 y etiqueta 100; se responde 200; vuelve con 200.
@@ -447,7 +449,7 @@ estado: completo
 **Usa:** `w16`, `w32`, `w64`, funciones de `sot/load.h` y `sot/proc.h` · **La usa:** `_start_c`. Sin mutante dedicado.
 
 ### `libsot_spawn`
-`static void libsot_spawn(void)`  ·  `root/root_main.c:1215`
+`static void libsot_spawn(void)`  ·  `root/root_main.c:1223`
 
 **Qué hace / prepara:** `sot/spawn.h` en el kernel real. ELF con el código de `child_c`; `sot_spawn_configure` (CNode de 64 slots, VSpace de 24 páginas, imagen, buffer IPC y pila de 4 páginas); endpoint 640 (envío badge 9 en 641, recepción en 642); `sot_cs_give` da la capacidad de envío al hijo; `sot_spawn_launch` lo lanza con `argv = {"prog", "Z", "w"}`.
 **Qué comprueba:** la primera capacidad entregada cae en el slot 8; el hijo lee su pila inicial como un runtime C y reporta por esa capacidad: badge 9, `argc = 3` en la etiqueta y `argv[1][0] = 'Z'` en `w[1]`; la raíz responde y el hijo sale.
@@ -455,9 +457,12 @@ estado: completo
 **Usa:** `sot_spawn_configure`, `sot_cs_give`, `sot_spawn_launch` · **La usa:** `_start_c`. Sin mutante dedicado.
 
 ### `_start_c`
-`void _start_c(const struct sot_bootinfo *bi)`  ·  `root/root_main.c:1259`
+`void _start_c(const struct sot_bootinfo *bi)`  ·  `root/root_main.c:1267`
 
 **Qué hace:** si `bi->magic`/`bi->version` no son `SOT_BOOTINFO_MAGIC`/`VERSION` imprime `root: BAD BOOTINFO` y sale con 1. Suma el tamaño de las regiones de tipo 1 (RAM), imprime `root: hello from the root task; <MiB> MiB of RAM handed over in <n> region(s), <ncpu> CPU(s)`, y ejecuta los escenarios en este orden: `objects`, `ipc_objects`, `wq_stale`, `ut_reset_busy`, `setprio`, `start_regs`, `reply_abandoned`, `vtsc_test`, `faults`, `processes`, `long_ipc`, `io_tests`, `sot_shaped`, `tcb_control`, `libsot_mem`, `libsot_proc`, `libsot_spawn`. Imprime `root: kernel objects ok, 0x<checks> checks` y `sot_exit(0)`.
 **Parámetros:** `bi` — información de arranque entregada en `rdi` por [[root-start.S]].
 **Devuelve:** no retorna. **Estado que toca:** todo lo anterior; consola. Esas líneas las busca `qemu_test.sh` (`root: hello from the root task; ...`, `0x0000000000000002 CPU(s)`, `root: kernel objects ok`).
 **Notas:** los escenarios comparten slots y arenas; por eso cada uno limpia (`DELETE` de rangos de slots) lo que dejaron los anteriores. El orden importa.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/root|root]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

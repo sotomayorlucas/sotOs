@@ -490,3 +490,6 @@ estado: completo
 **Qué hace:** Hilo B, prioridad 5. Cinco veces: escribe `"B\n"` y llama `SYS_YIELD` (5). Después `SYS_EXIT(0)`.
 **Qué prueba / resultado esperado:** `test_sched` cuenta exactamente 5 líneas `B\n`.
 **Defecto que detectaría:** Un `SYS_YIELD` que pierda al hilo reduciría las líneas.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

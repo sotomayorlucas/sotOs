@@ -39,3 +39,6 @@ estado: completo
 **Estado que toca:** `root_as` (static), pool de objetos, `boot_alloc`, planificador, MSR `0x832`.
 **Precondiciones e invariantes:** corre en la BSP tras `smp_start` (usa `cpus_online`); `modules[0]` es la raíz.
 **Usa:** `obj_boot`, `uas_init`, `elf_load_user`, `boot_alloc`, `uas_map`, `sched_*`, `thread_create_user`, `obj_phys`, `obj_root_cspace` · **La usan:** `main.c:201`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

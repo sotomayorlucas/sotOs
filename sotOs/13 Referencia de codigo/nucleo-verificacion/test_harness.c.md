@@ -108,3 +108,6 @@ Una línea vacía o sin token se ignora; una operación desconocida o con argume
 **Estado que toca:** `kst`, `arena_tab` (por las operaciones), `real_of`, `ncanon`.
 **Usa:** `k_init`, todas las `k_*`, `made`, `real_id`, `type_of`, `put_handle`, `dump` · **La usa:** `difftest.compare` (subproceso).
 **Notas:** los argumentos se leen como `unsigned long` y se convierten (`uint32_t`/`unsigned`): un valor mayor del rango se trunca silenciosamente (verificado: `difftest.gen` sólo produce valores pequeños: tamaños 1..8, tipo por nombre, derechos 0..7, CPU `< ncpu`, ids canónicas y de arena chicas). `(void)c;` evita una variable sin usar. `sscanf("init %lu")` se prueba primero en cada línea.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

@@ -36,3 +36,6 @@ estado: completo
 
 ### Declaraciones (sin cuerpo en este archivo)
 Los prototipos `k_init`, `k_arena_create`, `k_retype`, `k_derive`, `k_revoke`, `k_delete`, `k_touch`, `k_sleep_on`, `k_wake_all`, `k_enter_kernel`, `k_schedule`, `k_arena_kill`, `k_ipi_handler`, `k_arena_reap`, `k_lookup`, `k_cap`, `k_obj_first` y `k_obj_next` están documentados con su cuerpo en [[kern.c]]. `extern struct kstate kst;` es el único estado global (definido en `kern.c:17`).
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Modelo de capacidades]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

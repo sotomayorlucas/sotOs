@@ -42,3 +42,6 @@ estado: completo
 **La usan:** `bkl_lock`, `bkl_unlock`, `shootdown_ipi`, `shootdown_post`, `sched.c` (`sched_switch`), `objs.c:710`, `vtsc_switch` ([[x86_64-vtsc.c]]) y `cpuid_hide_cpu`/`cpuid_switch` ([[x86_64-cpuid.c]]).
 
 Declaradas pero definidas en otro archivo (`idt.c`): `cpu_tables_init(struct percpu *)` (GDT+TSS+IDT y base de GS) y `syscall_init(void)` (EFER.SCE, STAR, LSTAR, SFMASK).
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

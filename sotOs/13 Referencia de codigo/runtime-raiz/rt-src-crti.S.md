@@ -24,3 +24,6 @@ estado: completo
 
 **Qué hace:** igual que `_init` pero en `.fini`: `pushq %rbp; movq %rsp, %rbp`. El epílogo está en `crtn.S`.
 **Contrato / pila / salto:** como `_init`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/root|root]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

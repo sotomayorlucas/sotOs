@@ -34,3 +34,6 @@ estado: completo
 **Estado que toca:** el modelo de mensajes del test (registros de mensaje heredados), no un kernel.
 **Precondiciones e invariantes:** las capacidades (`in->caps`) NO se transfieren; solo se informa su cantidad en la info. No emula el marco de faltas (`SOT_FAULT_FRAME`) ni el IPC buffer.
 **Usa:** `sot_SetMR`, `sot_GetMR`, `sot_MessageInfo_*`, `sot_Call`, `sot_Send`, `sot_NBSend`, `sot_Recv`, `sot_NBRecv`, `sot_Poll`, `sot_Reply` · **La usan:** todas las `sot_msg_*` en los tests de host.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

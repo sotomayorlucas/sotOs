@@ -124,3 +124,6 @@ estado: completo
 **Estado que toca:** memoria física de las páginas de `as` o `buf`.
 **Precondiciones e invariantes:** el kernel nunca copia donde el dueño no podría; no hay falta en anillo 0 ni se desactiva SMAP, porque se accede por la dirección física/directa, no por la dirección de usuario.
 **Usa:** `user_range_ok`, `uas_pte`, `p2v` · **La usan:** `copy_from_user`, `copy_to_user`, `sched.c`, `ipc.c`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

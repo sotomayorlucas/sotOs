@@ -16,3 +16,6 @@ estado: completo
 ## Declaraciones (sin cuerpo aquí)
 - `void sotrt_exit(int code) __attribute__((noreturn))`: definida en `start.c`.
 - `long sot_vsyscall(long sysnum, ...)`: definida en `sys.c`; es el destino de `__sysinfo`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/root|root]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

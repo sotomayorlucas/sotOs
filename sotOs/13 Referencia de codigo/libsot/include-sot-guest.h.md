@@ -133,3 +133,6 @@ estado: completo
 **Precondiciones e invariantes:** las páginas nacen en cero (reciclados o frescos), así que el BSS no necesita escribirse. Al volver con -1 las páginas que recibieron bytes del ELF vuelven a `recycle` puestas a cero (invariante de `recycle` preservada).
 **Usa:** `sot_vareserve_at_r`, `sot_guest_page`, `sot_guest_write`, `sot_guest_unmap`, `sot_vareserve_free` · **La usan:** `src/lucas/gm.h:247` (`gm_elf_load`, llamada desde `src/lucas/elf_segments.c:47`) y `tests/host/libsot/guest_test.c`.
 **Notas:** los dos defectos que tenía esta rutina están corregidos. Antes se contaba el segmento (`mapped++`) antes de escribirlo, de modo que si `sot_guest_write` fallaba `undo_pages` recorría `pl->seg[mapped]` (el SIGUIENTE segmento, o uno sin inicializar / fuera de `seg[]`); y los deshacer pasaban `scratch_va = 0` a `sot_guest_unmap`, que mete la página en `recycle` sin ponerla a cero, rompiendo la invariante «todo frame de `recycle` está en cero». Ahora, si `sot_guest_write` falla, `k == e->pages` y `mapped` sigue apuntando al segmento fallido, que se desmapea entero.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

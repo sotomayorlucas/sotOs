@@ -49,3 +49,6 @@ Uso: `difftest.py` (200 semillas x 400 pasos, 2 CPUs) · `difftest.py --mutant X
 **Qué hace:** parsea `--mutant` (uno de `MUTANTS`), `--seeds` (200), `--steps` (400), `--ncpu` (2); compila con `build(a.mutant)` y compara. Modo mutante: si no hubo divergencia imprime `FAIL · mutant X was NOT detected` y devuelve 1; si la hubo, `OK · mutant X detected: seed S step I (op)` y devuelve 0. Modo normal: si hubo divergencia imprime `DIVERGENCE seed .. step .. op ..` con las dos líneas (`spec:` y `C   :`) y devuelve 1; si no, `OK · C core == spec on ...` y 0.
 **Devuelve:** código de salida (`sys.exit(main())`).
 **Defecto que detecta:** cualquier diferencia observable entre `kern.c` y la spec; con los mutantes, que el test tiene dientes para cada `MUT_*`.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

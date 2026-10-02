@@ -64,3 +64,6 @@ estado: completo
 
 **Qué hace:** ver «Salida y código» arriba. Por archivo usa `asm_functions` o `c_functions`, deduplica y ordena, localiza la nota, calcula los nombres sin sección y acumula totales. Con `--list` imprime y no calcula faltantes.
 **Estado que toca:** solo lectura de archivos; imprime por `stdout`; `sys.exit(1)` si hay faltantes.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

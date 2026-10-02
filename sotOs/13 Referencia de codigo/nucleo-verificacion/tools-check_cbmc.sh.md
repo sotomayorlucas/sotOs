@@ -19,3 +19,6 @@ estado: completo
 **Qué defecto detecta:** que el invariante no sea inductivo, o que sea demasiado débil para ver un defecto concreto.
 **Observaciones sobre el propio script (leídas del código, no ejecutadas):** (a) el encabezado y el título de la sección 2 dicen «cuatro núcleos rotos» pero el bucle recorre cinco; (b) el `|| fail=1` del paso 1 se evalúa sobre la tubería `run_cbmc_step.sh | grep`, y como el script usa `set -o pipefail` el código 1 de `run_cbmc_step.sh` (algún `FAIL`/`ERROR`) sí se propaga; (c) la línea `bash -c 'exit 0'` no hace nada.
 **Funciones:** ninguna.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

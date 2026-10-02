@@ -29,3 +29,6 @@ estado: completo
 
 **Qué hace:** copia `arena.c`, `arena.h`, `arena_proofs.c`, `overflow.h` y `kassert.h` a un directorio temporal; ejecuta Python sobre `arena.c` con el cuerpo `$2` (que edita `s`), con `assert s != o` ("mutation did not apply"); corre `prove` sobre la copia; imprime `OK · broken arena.c (<name>) NOT proved: mp / mt` si `mp != mt`, o `FAIL ...` si se demostró o no hubo número; borra el directorio.
 **Parámetros:** `$1` — nombre; `$2` — código Python de la mutación.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

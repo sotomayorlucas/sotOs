@@ -51,3 +51,5 @@ estado: completo
 | WAL (integridad) | [[11 Formal/WAL\|WAL]] |
 
 Ver [[12 Desarrollo/Guia para desarrolladores|Guía para desarrolladores]] para cómo extender estas APIs.
+
+**La API nativa, función por función:** [[include-sot-ipc.h]] (mensajes), [[include-sot-mem.h]] (memoria), [[include-sot-proc.h]] y [[include-sot-spawn.h]] (procesos), [[include-sot-io.h]] (E/S), [[include-sotk-abi.h]] (el ABI) · [[Referencia de codigo|referencia de código]].

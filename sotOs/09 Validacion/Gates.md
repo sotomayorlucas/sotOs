@@ -37,3 +37,5 @@ Aparte de los gates de sotOs, `sotkernel/` tiene su propia batería (nivel L0 sa
 Para la lista completa de gates, fixtures y binarios del oráculo: `docs/gate-inventory.md`.
 
 Ver [[09 Validacion/TLA+ e Isabelle|TLA+]], [[09 Validacion/ADRs|ADRs]], [[09 Validacion/Certificados de validacion|Certificados]].
+
+**El código de las pruebas del kernel:** [[tools-qemu_test.sh]] (la batería y sus mutantes), [[tools-check_cbmc.sh]] y [[tools-check_cbmc_delete.sh]] (L1), [[tools-baremetal_boot_test.sh]] (el arranque UEFI leído de la pantalla), [[spec-difftest.py]] (el fuzz diferencial) · [[Referencia de codigo|referencia de código]].

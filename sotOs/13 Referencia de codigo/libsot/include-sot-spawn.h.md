@@ -42,3 +42,6 @@ Layout de direcciones del hijo, por encima de su imagen: página del IPC buffer,
 **Precondiciones e invariantes:** `sot_spawn_configure` exitoso; `sot_cs_give` ya hecho. Ocupa ~12 KiB de pila del llamador (`win` + `ph`). En fallo a mitad no deshace: el hijo queda configurado pero sin arrancar, y quizá con la primera ventana ya escrita; el llamador debe destruirlo.
 **Usa:** `sot_elf_u64/u16/u32`, `sot_stack_build`, `sot_slots_alloc`, `SOT_OBJ_COPY/MAP/UNMAP/DELETE`, `SOT_FRAME_PTR`, `sot_frame_drop`, `sot_proc_start2` · **La usan:** `src/root/bootstrap.c:206`, `src/orch/spawn_native.c:100`, `root/root_main.c:1052` y `tests/host/libsot/spawn_test.c:181`.
 **Notas:** la ventana asume que `win[0]` es la penúltima página de la pila y `win[1]` la última; cubre `[stack_top - 8192, stack_top)`. Si `COPY` falla, el `SOT_OBJ_DELETE` del slot vacío es inofensivo.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

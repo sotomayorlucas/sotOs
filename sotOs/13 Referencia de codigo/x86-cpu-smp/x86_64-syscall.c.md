@@ -97,3 +97,6 @@ Cualquier otro número: `rax = ENOSYS_` (-38).
 
 **Qué hace:** arma un `run_cfg` solo con los cuatro campos del guest (sin dispatcher ni bench) y llama `user_run_cfg`.
 **Devuelve:** lo mismo que `user_run_cfg`. **Usa:** `user_run_cfg` · **La usa:** `user_selftest` en `main.c:105`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

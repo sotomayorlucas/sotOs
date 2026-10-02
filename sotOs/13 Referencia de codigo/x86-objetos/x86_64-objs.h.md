@@ -22,3 +22,6 @@ Las cuatro declaraciones no tienen cuerpo en el encabezado (no son `static inlin
 - `uint64_t obj_phys(void)` — ver `obj_phys`. Usada en `root.c:144` (`bi->pool_paddr`); el comentario dice "tests only" pero también la usa el arranque del root.
 
 **Notas:** `obj_xfer` y `obj_payload` no están en este encabezado sino en `ipc.h` (líneas 60 y 61); se definen en `objs.c`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Modelo de capacidades]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

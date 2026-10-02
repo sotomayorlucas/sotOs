@@ -144,3 +144,6 @@ Continuación de ambas entradas (no es una etiqueta global):
 `.globl boot_proto`  ·  `entry.S:172`
 
 **Qué hace:** variable de 32 bits en `.boot_data`, inicial 0. Se escribe en `_start32`/`_start_mb2` por dirección absoluta (antes de paginación; `.boot_data` está enlazada a partir de 1 MiB, dentro del mapeo identidad) con 1 (PVH) o 2 (Multiboot2). `kmain` la lee y la pasa a `memmap_parse`, que la copia a `boot_proto_kernel`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

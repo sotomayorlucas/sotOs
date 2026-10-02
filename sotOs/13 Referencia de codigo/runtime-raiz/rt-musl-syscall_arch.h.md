@@ -67,3 +67,6 @@ estado: completo
 `static inline long __syscall6(long n, long a1, long a2, long a3, long a4, long a5, long a6)`  ·  `rt/musl/syscall_arch.h:38`
 
 **Qué hace:** `CALL_SYSINFO(n, a1..a6)`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/root|root]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

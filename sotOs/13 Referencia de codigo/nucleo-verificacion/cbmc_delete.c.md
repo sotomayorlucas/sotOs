@@ -35,3 +35,6 @@ Ninguna propia. `nondet_u8` está declarada sin cuerpo (entrada no determinista 
 **Precondiciones e invariantes:** ejercita el reparentado de `k_delete` (los hijos pasan al padre de la víctima, raíz si no tiene) y que esa reubicación mantiene alcanzables a los descendientes para un `k_revoke` posterior (invariante cdt).
 **Usa:** `k_init`, `k_arena_create`, `k_retype`, `k_derive`, `k_delete`, `k_revoke`, `k_cap` · **La usan:** CBMC vía [[tools-check_cbmc_delete.sh]].
 **Mutante detectado:** `MUT_DELETE_ORPHANS` (`kern.c`: `p = NULL` en `k_delete`; los hijos quedan raíces en vez de colgar del padre). Con `pick == 1` la aserción "C becomes A's child" falla (C queda con `kc_parent == 0`) y el `k_revoke(a)` posterior no alcanzaría a C. [[tools-check_cbmc_delete.sh]] exige que ese mutante dé "VERIFICATION FAILED".
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

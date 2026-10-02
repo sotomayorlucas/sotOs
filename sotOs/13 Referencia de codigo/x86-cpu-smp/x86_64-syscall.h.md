@@ -25,3 +25,6 @@ estado: completo
 **Usa:** nada · **La usan:** `user_fault` ([[x86_64-syscall.c]]), `main.c`, `test_portal.c`.
 
 Declaraciones sin cuerpo documentadas en otro archivo: `syscall_dispatch`, `user_fault`, `user_run_cfg`, `user_run`, `console_capture_begin/end` ([[x86_64-syscall.c]]); `user_enter(struct trapframe *)` (`isr.S`: corre `tf` en anillo 3 hasta `user_leave`) y `user_leave(uint64_t code)` (`noreturn`, retoma en `user_enter` con rax = code).
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

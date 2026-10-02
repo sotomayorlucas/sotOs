@@ -84,3 +84,6 @@ estado: completo
 **Precondiciones e invariantes:** sólo el despachador, dentro de una migración, puede retornarla; el invitado no puede forjar `rip/rsp/rflags` (kernel-owned). Un `SYS_MRET` fuera de migración o desde el espacio del invitado da `-EPERM` (probado: `prog_mretdirect` -> 0xFFFF).
 **Usa:** `read_cr3`, `v2p`, `user_fault`, `mitigate_cross`, `uas_switch` · **La usa:** `syscall.c:117` (SYS_MRET).
 **Notas:** `depth` se decrementa antes del chequeo del nonce; con nonce erróneo el programa termina de todos modos. `user_leave` es `noreturn`, así que no se ejecuta la copia posterior.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/orch|orch]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

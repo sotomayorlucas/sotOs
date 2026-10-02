@@ -64,4 +64,4 @@ Los hallazgos salieron de leer el código. Los marcados «arreglado» se corrigi
 - `tools/build_bench.sh`: la cabecera decía `build_root.sh`.
 - `acpi.c`: el RSDP que da el cargador nunca se escaneaba (corregido antes, ver [[Hardware real]]).
 
-Volver al [[Indice]].
+Volver a la [[Referencia de codigo|referencia de código]] · [[sotKernel y libsot]] · [[Home]].

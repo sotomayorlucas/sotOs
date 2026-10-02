@@ -78,3 +78,6 @@ estado: completo
 **Qué hace:** ejecuta en orden `test_overflow`, `test_align_forms`, `test_epoch_saturation`, `test_retype`, `test_kill_reap`; imprime `sotkernel core: FAIL` si `fails != 0` y `sotkernel core: OK` si no.
 **Devuelve:** `fails != 0` (0 = éxito, 1 = hubo fallos). Un `KASSERT` roto aborta antes con `abort()`.
 **Notas:** el orden importa solo porque `test_epoch_saturation` y `test_kill_reap` usan slots distintos de `arena_tab` (4 y 3); no comparten estado.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

@@ -92,3 +92,6 @@ Cada muestra incluye falta + `Recv` del manejador + respuesta + reanudación. La
 **Precondiciones e invariantes:** necesita al menos una arena en `SOT_ROOT_UNTYPED_SLOT`. Los valores de `rip`/rax por layout dependen del kernel (invariantes de `SOT_REPLY_SYSRET` descritos en `abi.h`).
 **Usa:** `setup`, `tsc`, `sort`, `report`, `putdec`, `sot_*` · **La usa:** [[root-start.S]].
 **Notas:** no hay mutante `-DMUT_*` para este archivo: es medición, no prueba de corrección; el resultado se interpreta con `tools/bench_guest_syscall.sh`. El manejador de `_start_c` imprime lo mismo en todas las corridas y no revisa que `rax` devuelto al invitado sea el esperado (el invitado no verifica el valor).
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/root|root]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

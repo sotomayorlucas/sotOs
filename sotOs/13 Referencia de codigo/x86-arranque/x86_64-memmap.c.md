@@ -72,3 +72,6 @@ Avanza `off += (size + 7) & ~7`.
 **Precondiciones e invariantes:** requiere `memmap_parse` ya hecha. El primer MiB nunca entra al mapa libre (null y restos de modo real; el trampolín de AP vive en `0x8000`).
 **Usa:** `freemap_cut` · **La usa:** `kmain`.
 **Notas:** en una PC el cargador puede poner los módulos justo después del kernel, así que «el fin de la región» no es el fin del heap; por eso el heap se elige por rango y no por región entera. El resto de rangos se entrega a la tarea raíz.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

@@ -25,3 +25,6 @@ Formato newc usado por el lector: cada entrada = cabecera de 110 bytes ASCII que
 **Estado que toca:** ninguno (solo lectura).
 **Precondiciones e invariantes:** no lee fuera de `[archive, archive+len)` en la cabecera, en el nombre ni en los datos devueltos: el relleno de 4 bytes tras el nombre cuenta en el diseño, y `data > len || filesize > len - data` devuelve NULL (antes la comprobación usaba `110+namesize+filesize` sin ese relleno y los datos podían terminar hasta 3 bytes más allá de `len`: arreglado). Un último miembro sin el relleno final sigue siendo aceptado si sus datos caben (la comprobación `next > len` solo corre si el nombre no coincide).
 **Usa:** nada · **La usan:** `src/root/bootstrap.c:140`, `src/orch/spawn_native.c:62`, `src/orch/program_image.c:104`, `src/orch/execve.c:556` (buscar el ELF a lanzar, p. ej. para `sot_spawn_configure`).
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

@@ -25,3 +25,6 @@ estado: completo
 ## Funciones
 
 Ninguna se define en este archivo. Declaraciones: `mitigate_cross`, `mitigate_init`, `portal_migrate`, `portal_mret` — todas documentadas en [[x86_64-portal.c]].
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/orch|orch]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

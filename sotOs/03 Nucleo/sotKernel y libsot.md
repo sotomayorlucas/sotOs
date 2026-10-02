@@ -81,7 +81,7 @@ Mediana de ticks de TSC por syscall de guest (falta + `Recv` + respuesta + reanu
 
 ## Defectos corregidos al documentar
 
-Al escribir la [[Indice|referencia de código]] aparecieron defectos reales, ya corregidos con una prueba cada uno (estado completo en [[Hallazgos de la documentación]]): la cola de espera de un endpoint que se agotaba con hilos muertos y paraba el kernel, `thread_set_prio` que duplicaba al hilo en dos colas, `SYS_YIELD`/`SYS_SLEEP` sin planificador (falta de página en anillo 0), `ut_reset` que olvidaba arenas, `TCB_START` que usaba registros viejos, un llamador de `Call` que quedaba colgado si el servidor tomaba otra, y varios en `libsot` y `sotrt`. Cada uno tiene un mutante (el kernel roto a propósito) que `qemu_test.sh` exige detectar; la suite da 60 comprobaciones. Quedan sin arreglar dos del modelo verificado con CBMC (buzón de shootdown lleno, `k_wake_all`) y la fuga de slots de pila en `sot_spawn_configure`.
+Al escribir la [[Referencia de codigo|referencia de código]] aparecieron defectos reales, ya corregidos con una prueba cada uno (estado completo en [[Hallazgos de la documentación]]): la cola de espera de un endpoint que se agotaba con hilos muertos y paraba el kernel, `thread_set_prio` que duplicaba al hilo en dos colas, `SYS_YIELD`/`SYS_SLEEP` sin planificador (falta de página en anillo 0), `ut_reset` que olvidaba arenas, `TCB_START` que usaba registros viejos, un llamador de `Call` que quedaba colgado si el servidor tomaba otra, y varios en `libsot` y `sotrt`. Cada uno tiene un mutante (el kernel roto a propósito) que `qemu_test.sh` exige detectar; la suite da 60 comprobaciones. Quedan sin arreglar dos del modelo verificado con CBMC (buzón de shootdown lleno, `k_wake_all`) y la fuga de slots de pila en `sot_spawn_configure`.
 
 ## Fidelidad: lo que ve un programa
 
@@ -106,6 +106,6 @@ El paso inductivo no alcanza el defecto `MUT_DELETE_ORPHANS`: necesita tres capa
 Con `tools/lwip-egress-apk-demux.sh` (dos virtio-net, egress `on` por `fw_cfg`) el guest hace `apk update` por la segunda placa contra un espejo local de Alpine: `OK: 5525 distinct packages`, `RC=0`, el servidor recibió el `GET`. El tráfico no sale a internet. Los gates `apk-net-*` solo arrancan una placa y con egress apagado, así que no ejercitan este driver. `just sensor` tampoco: usa una sola placa.
 
 
-Para el detalle función por función de todo `sotkernel/` ver la [[Indice|referencia de código]] (y [[Hallazgos de la documentación]]).
+Para el detalle función por función de todo `sotkernel/` ver la [[Referencia de codigo|referencia de código]] (y [[Hallazgos de la documentación]]).
 
 Ver [[root]], [[orch]], [[Modelo de capacidades]], [[Gates]].

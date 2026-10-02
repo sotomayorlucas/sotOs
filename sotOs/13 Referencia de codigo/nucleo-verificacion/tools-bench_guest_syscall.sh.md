@@ -16,3 +16,6 @@ estado: completo
 **Qué defecto detecta:** una regresión de rendimiento de las rutas de respuesta (comparando B y C contra A).
 **Notas:** el análisis Python está embebido; las líneas se interpretan con la regex `^run\d+ ([ABC]) .*?min (\d+)\s+p50 (\d+)\s+p90 (\d+)\s+p99 (\d+)`. Una clave sin datos imprime `<modo> no data`.
 **Funciones:** ninguna (shell); el bloque Python no define funciones.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

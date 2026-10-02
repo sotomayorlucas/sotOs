@@ -25,3 +25,6 @@ estado: completo
 **Estado que toca:** IF (se deshabilita en esta CPU), consola, puerto `0xF4`.
 **Precondiciones e invariantes:** no toma cerrojos ni asigna memoria; solo detiene la CPU que entra (las demás siguen: no se envía IPI de parada).
 **Usa:** `kprintf`, `kvprintf`, `outb` · **La usan:** `KASSERT` (`kassert.h`), `trap_dispatch`, `kmain`, y los demás sitios de pánico.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

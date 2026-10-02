@@ -114,3 +114,6 @@ estado: completo
 **Estado que toca:** `p->va`, `m->slots`, el untyped; `m->va` queda como estaba.
 **Precondiciones e invariantes:** copia estructuras por valor, comparten el arreglo de rangos subyacente; no es reentrante respecto de `m->va`.
 **Usa:** `sot_map_new_in` · **La usan:** `sot_spawn_configure`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

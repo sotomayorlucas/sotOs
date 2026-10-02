@@ -14,3 +14,6 @@ estado: completo
 **Qué hace:** desde la raíz del repo exige que exista `<build-dir>/images` (si no, `no <dir>/images: build the SOTK user space first` y sale 1); llama a [[tools-build_kernel.sh]] con los tamaños de producción para producir `<build-dir>/images/kernel-x86_64-pc99`; copia `sotk-root.elf` a `sotOs-root-image-x86_64-pc99` y lista el directorio.
 **Qué comprueba:** nada más que la compilación; el resto de archivos (`sotfs.img`, `vdso.so`) deben venir ya del build del espacio de usuario.
 **Funciones:** ninguna.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

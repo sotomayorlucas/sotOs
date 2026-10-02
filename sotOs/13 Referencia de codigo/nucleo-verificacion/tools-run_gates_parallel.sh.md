@@ -30,3 +30,6 @@ estado: completo
 **Qué hace:** prepara `$SLOTS/<slot>/{images,tmp}` (borrándolo antes), copia las imágenes del `BUILD` con `cp --reflink=auto --sparse=always`, copia el gate a `tools/.par-<slot>-<nombre>.sh` y lo ejecuta con `timeout 1200 bwrap --dev-bind / / --proc /proc --unshare-net --unshare-pid --die-with-parent` con `/tmp` y `build/images` reemplazados por los del slot y `/etc/ssh/ssh_config.d` vacío; guarda log, `rc` y la línea de resumen; borra las imágenes y la copia del gate.
 **Parámetros:** `$1` — número de slot; `$2` — gate.
 **Estado que toca:** escribe en `$OUT`, `$SLOTS` y crea/borra el archivo temporal bajo `tools/`.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

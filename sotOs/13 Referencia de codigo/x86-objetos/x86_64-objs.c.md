@@ -671,3 +671,6 @@ Sólo cambian los campos nombrados en `cfg.mask`; no cambia nada a menos que TOD
 `objs.c:1521` · op 10. **Argumentos:** `a1` slot.
 **Validaciones:** `obj_cap` resoluble y `k_lookup` no NULL; si no `-SOT_EINVAL`.
 **Efectos:** escribe `tf->rdx = k_size` (bytes). **Devuelve:** `k_type | kc_rights << 8`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Modelo de capacidades]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

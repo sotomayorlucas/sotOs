@@ -70,3 +70,6 @@ estado: completo
 **Precondiciones e invariantes:** posterior a `paging_init`: debe llamarse justo después, ANTES del siguiente `kprintf`, porque el mapeo de arranque ya no existe y `fb` apuntaría a memoria sin mapear (`paging_selftest` lo hace). Antes de `boot_handoff` (el mapeo puede reservar tablas). Lo impreso mientras no hay consola solo se acumula hasta 8192 bytes y lo demás se pierde.
 **Usa:** `paging_map_mmio_range`, `fb_setup`, `fb_clear`, `fbcon_putc` · **La usa:** `paging_selftest` ([[x86_64-main.c]]).
 **Notas:** con 1024x768 la escala es 1 (128x48 caracteres). La reproducción llama a `fbcon_putc` directamente, no a `console_putc`, así que no se duplica en el puerto serie.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

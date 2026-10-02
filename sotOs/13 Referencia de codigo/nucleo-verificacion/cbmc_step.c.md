@@ -89,3 +89,6 @@ Postcondiciones adicionales (no son invariantes de estado) solo si `PART` es 0 o
 **Precondiciones e invariantes:** el resultado de CBMC es "VERIFICATION SUCCESSFUL" solo si ninguna aserción de `wf(0)` ni de postcondición ni ningún `panic` es alcanzable.
 **Usa:** `wf`, `k_*` de `kern.c`, `__CPROVER_havoc_object` · **La usan:** CBMC; la lanza [[tools-run_cbmc_step.sh]].
 **Notas / mutantes:** los defectos `MUT_*` viven en `kern.c`, no aquí. [[tools-check_cbmc.sh]] exige que `MUT_KILL_NO_EPOCH` (OP 9), `MUT_REAP_NO_ACK` (11), `MUT_RETYPE_NO_ZERO` (1), `MUT_REVOKE_SKIP` (3) y `MUT_REAP_KEEP_CAPS` (11) sean rechazados. `MUT_DELETE_ORPHANS` no lo ve este harness (necesita tres capacidades y el paso simbólico con `MAX_CAPS=4` no terminó en 25 minutos): lo cubre [[cbmc_delete.c]]. La línea final `(void)h; (void)b; ...` silencia variables no usadas según el `OP`.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

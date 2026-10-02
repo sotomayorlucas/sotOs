@@ -92,3 +92,6 @@ Layout que espera el shim heredado: `rsi` = info: longitud en palabras (bits 0..
 
 **Qué hace:** extrae la cantidad de capacidades (bits 7..8, 0..3).
 **La usa:** `sot__xfer`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

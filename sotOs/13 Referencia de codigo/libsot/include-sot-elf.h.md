@@ -66,3 +66,6 @@ estado: completo
 **Qué hace:** `sot_elf_parse_flags(buf, len, plan, 0)` (rechaza W+X).
 **Devuelve:** 0 o -1.
 **Usa:** `sot_elf_parse_flags` · **La usan:** `root/root_main.c:985` y las pruebas de host `tests/host/libsot/{elf,load,guest}_test.c`; el código de producción (`src/lucas/gm.h:246`) llama directamente a `sot_elf_parse_flags` con `SOT_ELF_ALLOW_WX`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

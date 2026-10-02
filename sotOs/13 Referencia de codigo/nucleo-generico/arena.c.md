@@ -99,3 +99,6 @@ Ver [[arena.h]] (`struct arena`, `enum arena_state`, `EPOCH_MAX`, `ARENA_MAX`). 
 **Devuelve:** 1 si la cap resuelve, 0 si no. Equivale exactamente a `cap_ok` (I5).
 **Estado que toca:** ninguno (lee `arena_tab`). **La usan:** `test_arena.c`.
 **Notas:** no mira `a_base/a_end` ni el offset de la cap.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Modelo de capacidades]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

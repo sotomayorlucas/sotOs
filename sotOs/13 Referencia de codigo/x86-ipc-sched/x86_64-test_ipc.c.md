@@ -91,3 +91,6 @@ Al final deja `sched_active = 0` y enmascara el temporizador (`wrmsr(0x832, 1u<<
 **Estado que toca:** `ias`, `store`, `cs`, `out`, pools de IPC, temporizador, `sched_active`, `bench` (memoria de arranque).
 **Precondiciones e invariantes:** corre una vez en el arranque (llama `boot_alloc`, `uas_init`), después de `portal_selftest` según `main.c`; termina con el planificador desactivado.
 **Usa:** `mk`, `cap`, `begin`, `finish`, `has`, `before`, `shell_sort`, `sched_init_once`, `sched_start_timer`, `uas_map` · **La usa:** `main.c:199`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/orch|orch]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

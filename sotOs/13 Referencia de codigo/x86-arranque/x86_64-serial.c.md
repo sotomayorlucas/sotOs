@@ -63,3 +63,6 @@ estado: completo
 **Precondiciones e invariantes:** sin cerrojo: la salida concurrente de varias CPU se puede mezclar. La espera es un bucle activo sin límite: si el UART no respondiera podría colgarse (en hardware sin UART la lectura del puerto suele devolver `0xFF`, que tiene el bit en 1; no verificado en esta base).
 **Usa:** `bench_capture`, `inb`, `outb`, `fbcon_putc` · **La usan:** `kprintf`/`kvprintf` (`kprintf.c`), `console_replay_bench`.
 **Notas:** el `'\r'` también se guarda en `console_early` (y luego `fbcon_putc` lo ignora); `bench_capture` ignora `'\r'` explícitamente, así que no rompe la línea acumulada.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

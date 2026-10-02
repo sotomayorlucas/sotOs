@@ -15,3 +15,6 @@ estado: completo
 **Qué comprueba:** que el root task compile sin advertencias.
 **Usada por:** [[tools-qemu_test.sh]] (para los casos de root task y los ELF hostiles) y las pruebas de arranque.
 **Funciones:** ninguna.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

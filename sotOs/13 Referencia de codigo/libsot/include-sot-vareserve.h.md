@@ -84,3 +84,6 @@ estado: completo
 **Precondiciones e invariantes:** los huecos por debajo del cursor no se reutilizan salvo que el llamador retroceda `cursor`.
 **Usa:** `sot_vareserve_any` · **La usan:** `src/lucas/gm.h:257` (`gm_new_stack`: pila del guest con una página de guarda, `hi = 0x7ffffffff000`, cursor inicial fijado a 0x10000000) y `tests/host/libsot/vareserve_test.c`.
 **Notas:** con `cursor` inicial 0 la primera reserva puede caer en la página 0 si el llamador no lo fija antes.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

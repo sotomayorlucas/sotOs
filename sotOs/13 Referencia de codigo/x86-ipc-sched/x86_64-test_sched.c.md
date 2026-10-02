@@ -48,3 +48,6 @@ Al final imprime "sched: preemption, yield, sleep/wake and strict priority order
 **Estado que toca:** `sched_ticks`, el LAPIC (arranca y vuelve a enmascarar el temporizador), `sched_active`, la consola capturada.
 **Precondiciones e invariantes:** corre una vez en el arranque con el hilo de arranque como único hilo de kernel; deja `sched_active = 0`.
 **Usa:** `thread_create_user`, `sched_start_timer`, `sched_wait_all_user`, `find_from`, `va_of`, `console_capture_*` · **La usa:** `main.c:198`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/orch|orch]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

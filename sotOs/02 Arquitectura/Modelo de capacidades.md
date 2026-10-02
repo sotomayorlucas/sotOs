@@ -39,3 +39,5 @@ El patrón para compartir memoria entre procesos (procd↔orch, compositor↔gue
 3. Mapear en el segundo vspace (`MAP`).
 
 Ver [[03 Nucleo/root|root]] (minting de EPs), [[03 Nucleo/procd|procd]] (SHM), [[10 Referencias/Layout de IPC|Layout de IPC]], y la doc `docs/architecture/03-cap-extensions.md`.
+
+**El código:** las operaciones sobre objetos y capacidades están en [[x86_64-objs.c]] (una subsección por cada `SOT_OBJ_*`), el modelo de arenas, épocas y derivación en [[kern.c]] y [[arena.c]], y el ABI que lo nombra en [[include-sotk-abi.h]] · [[Referencia de codigo|referencia de código]].

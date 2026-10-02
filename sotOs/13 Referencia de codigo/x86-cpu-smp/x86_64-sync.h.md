@@ -31,3 +31,6 @@ Ninguna.
 **Qué hace:** `cli` con clobber `"memory"`. **La usan:** `bkl_lock`.
 
 Declaradas aquí y documentadas en [[x86_64-bkl.c]]: `bkl_lock`, `bkl_unlock`, `shootdown_serve(struct percpu *)` ("cuerpo del manejador: estado per-CPU y un ack atómico, nada más") y `shootdown_post(void)` (bajo el BKL, tras `k_arena_kill()`, publica a cada CPU congelada).
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

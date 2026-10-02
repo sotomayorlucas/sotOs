@@ -91,3 +91,6 @@ estado: completo
 **Estado que toca:** `m->slots`, el presupuesto del untyped.
 **Usa:** `sot_slots_alloc`, `SOT_OBJ_RETYPE2`, `sot_slots_free`.
 **Notas:** `sot_proc__obj` de [[include-sot-proc.h]] es una copia idéntica.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

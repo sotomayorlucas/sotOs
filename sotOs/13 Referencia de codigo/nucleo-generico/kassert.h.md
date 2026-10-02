@@ -30,3 +30,6 @@ Ninguna.
 **Estado que toca:** ninguno si `e` es verdadera; si no, no retorna.
 **Notas:** al ser macro, `e` no debe tener efectos que importen si se asumiera compilada fuera; acá nunca se compila fuera.
 **La usan:** `k_init`, `k_revoke`, `arena_retype`, `arena_enter`, `arena_kill`, `arena_ack`, `arena_reap`, `arena_reuse`, `bootalloc_init`, `boot_alloc`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Modelo de capacidades]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

@@ -15,3 +15,6 @@ estado: completo
 **Para usarla:** `dd if=out.iso of=/dev/sdX bs=4M conv=fsync` (verificar el dispositivo con `lsblk`) y arrancar en modo UEFI con Secure Boot DESACTIVADO (el GRUB de la ISO no está firmado).
 **Qué comprueba:** nada por sí sola; la ensaya [[tools-baremetal_boot_test.sh]].
 **Funciones:** ninguna.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

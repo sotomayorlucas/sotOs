@@ -15,3 +15,6 @@ estado: completo
 - En `.fini`: `leave; ret`, igual para `_fini` (llamada por `run_destructors`).
 
 Modo de CPU: 64 bits, anillo 3; no toca otros registros que `rsp`/`rbp`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/root|root]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

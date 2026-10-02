@@ -61,3 +61,6 @@ estado: completo
 **Precondiciones e invariantes:** mapa de identidad de arranque vivo. Si el llamador la invoca dos veces, el I/O APIC no se reescribe (guarda `== 0`).
 **Usa:** `scan_rsdp`, `find_table` · **La usan:** `smp_prepare` ([[x86_64-smp.c]]).
 **Notas:** el orden de `apic_ids` es el de la MADT; no garantiza que la BSP esté en el índice 0 (lo arregla `smp_prepare`/`smp_start`). Entradas locales-APIC con ID 0xFF (reservado) no se filtran (no verificado que importe).
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

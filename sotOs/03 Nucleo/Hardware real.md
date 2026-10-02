@@ -44,3 +44,5 @@ El GPU real (dirección y mapeo del framebuffer), el mapa de memoria real, `x2ap
 `tools/baremetal_boot_test.sh` (parte de `qemu_test.sh`): ISO con OVMF, comprueba Multiboot2, las CPU esperadas, que el benchmark termina y que **el resultado está en la pantalla** (captura del framebuffer). Con el mutante `MUT_FBCON_OFF` falla.
 
 Ver [[sotKernel y libsot]], [[Gates]].
+
+**El código:** la entrada y las tablas de arranque en [[x86_64-entry.S]], la lectura de la información del cargador en [[x86_64-memmap.c]], la consola de framebuffer en [[x86_64-fbcon.c]] y el reloj en [[x86_64-tsc.c]] · [[Referencia de codigo|referencia de código]].

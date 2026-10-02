@@ -41,3 +41,6 @@ estado: completo
 
 **Qué hace:** formatea segundos como `MmSSs`.
 **La usa:** el bucle de progreso.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

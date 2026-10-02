@@ -14,3 +14,6 @@ estado: completo
 **Qué hace:** busca `java` en el PATH o en `$HOME/.local/opt/jre-*/bin/java`; si falta java o el jar, imprime `sin java o tla2tools.jar` por stderr y sale 1; se mueve a `spec/` y ejecuta (`exec`) `java -XX:+UseParallelGC -Xmx2g -jar <jar> -nowarning -workers 4 -config <cfg> <spec>`.
 **Qué comprueba:** lo que diga el modelo; el código de salida es el de TLC. Lo usa [[tools-check_tla.sh]].
 **Funciones:** ninguna.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

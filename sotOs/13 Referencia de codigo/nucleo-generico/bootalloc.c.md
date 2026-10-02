@@ -52,3 +52,6 @@ Estado estático del archivo: `ba_cur` (cursor: próximo byte físico libre), `b
 **Qué hace:** devuelve `ba_cur`: primer byte físico NO entregado.
 **Estado que toca:** ninguno. **La usan:** `arch/x86_64/main.c`, `arch/x86_64/root.c`.
 **Notas:** quien reparte memoria después (untyped) arranca desde esa marca.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Modelo de capacidades]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

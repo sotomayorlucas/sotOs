@@ -15,3 +15,6 @@ estado: completo
 **Salida y código:** `ok   <archivo>` o `FAIL <archivo>` más hasta 1500 caracteres de las líneas de `stderr` que contienen `error`; sale con 1 si alguno falló.
 **Qué defecto detecta:** errores de compilación (sintaxis, tipos, `-Werror`) en archivos del árbol real sin generar objetos.
 **Funciones:** ninguna.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

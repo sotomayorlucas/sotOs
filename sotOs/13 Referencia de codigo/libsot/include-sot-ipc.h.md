@@ -141,3 +141,6 @@ estado: completo
 **Qué hace:** el lazo del servidor: `sot__xfer(SOT_SYS_REPLY, 0, reply, NULL)` y luego `sot__xfer(SOT_SYS_RECV, ep, NULL, next)`.
 **Parámetros:** `ep` — endpoint del que recibir · `reply` — respuesta · `next` — siguiente mensaje.
 **Notas:** no es una syscall fusionada: son dos entradas al kernel (Reply y luego Recv), como dice el comentario del código.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

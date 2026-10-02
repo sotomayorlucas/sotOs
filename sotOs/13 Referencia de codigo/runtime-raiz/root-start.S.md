@@ -20,3 +20,6 @@ estado: completo
 **Modo de CPU / pila:** 64 bits, anillo 3; pila de la raíz (`SOT_ROOT_STACK_TOP`, 16 páginas, según `abi.h`).
 **Salta a:** `_start_c` de `root_main.c` o `root_bench.c`.
 **Notas:** el `call` deja `rsp % 16 == 8` en la entrada de `_start_c` (ABI SysV). Es el símbolo `ENTRY(_start)` de [[root-root.ld]].
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/root|root]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

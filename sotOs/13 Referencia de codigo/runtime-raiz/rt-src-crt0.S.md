@@ -20,3 +20,6 @@ estado: completo
 **Modo de CPU / pila:** 64 bits, anillo 3, usa la pila del hilo (la misma de arranque: los datos de arranque quedan por encima de `rsp` alineado, así que `rdi` sigue apuntándolos).
 **Salta a:** `sotrt_start_c` (nunca vuelve; la salida real es `SOT_SYS_EXIT` en `sotrt_exit`).
 **Notas:** el `call` empuja la dirección de retorno, de modo que en la entrada de `sotrt_start_c` `rsp % 16 == 8` como pide la ABI SysV. La tarea raíz usa otra entrada: [[root-start.S]].
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/root|root]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

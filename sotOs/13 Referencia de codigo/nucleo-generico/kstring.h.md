@@ -15,3 +15,6 @@ Ninguna.
 
 ## Funciones
 Sólo prototipos (sin cuerpo): `void *memset(void *, int, size_t)`, `void *memcpy(void *, const void *, size_t)`, `void *memmove(void *, const void *, size_t)`. Semántica en [[string.c]]. Incluye `<stddef.h>`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Modelo de capacidades]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

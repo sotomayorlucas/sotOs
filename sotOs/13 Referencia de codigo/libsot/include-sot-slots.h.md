@@ -61,3 +61,6 @@ estado: completo
 **Estado que toca:** ninguno (lee).
 **Precondiciones e invariantes:** válido si no hubo dobles liberaciones (si las hubo, puede subdimensionar o dar un valor negativo envuelto).
 **Usa:** nada · **La usan:** `root/root_main.c:934,943` (comprobar que no hay fuga de slots) y las pruebas de host `tests/host/libsot/*`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

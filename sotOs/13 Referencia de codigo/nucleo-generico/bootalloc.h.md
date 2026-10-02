@@ -15,3 +15,6 @@ estado: completo
 
 ## Funciones
 Archivo sin cuerpos: sólo prototipos de `bootalloc_init(base, end)` (límites FÍSICOS), `boot_alloc(size, align)` (devuelve memoria en cero; panic al agotarse o tras el handoff), `boot_handoff()` (congela para siempre), `boot_frozen()` y `bootalloc_mark()` (primer byte físico no entregado). Cada una está documentada en [[bootalloc.c]].
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Modelo de capacidades]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

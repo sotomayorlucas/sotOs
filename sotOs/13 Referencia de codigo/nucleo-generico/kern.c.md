@@ -229,3 +229,6 @@ Ver [[kern.h]] (`struct kcap`, `struct kobj`, `struct handle`, `struct kstate`).
 **Invariantes:** I6 (no hay reap sin todos los acks); las caps al arena muerta son inalcanzables (época movida) y se devuelven a la lista libre para que un bucle crear/matar no llene la tabla. Un árbol de derivación vive entero en una arena, así que no queda enlace colgando. No limpia `ks_page` (la memoria queda sucia; Z se restablece al retype).
 **Usa:** `arena_reap`, `cap_free`, `memset` · **La usan:** `test_harness.c`, `smp_stress.c`, `cbmc_step.c`, `arch/x86_64/objs.c`.
 **Notas:** `MUT_REAP_NO_ACK` fuerza `a_acks = a_cpus` antes del reap (defecto contra I6). `MUT_REAP_KEEP_CAPS` omite la liberación de caps (fuga detectada por el test de estrés SMP).
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Modelo de capacidades]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

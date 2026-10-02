@@ -178,3 +178,6 @@ estado: completo
 **Estado que toca:** sólo lectura de la pila.
 **Precondiciones e invariantes:** la pila tiene el formato de `sot_stack_build` (argc, argv, 0, envp, 0, auxv, (0,0)).
 **Usa:** `sotrt_start_main`, `main` (símbolo externo) · **La usan:** `_start` en [[rt-src-crt0.S]].
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[03 Nucleo/root|root]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

@@ -22,3 +22,6 @@ estado: completo
 
 **Qué hace:** ejecuta `bash ./tlc.sh <cfg> BklIpi.tla` capturando la salida; si coincide con la regex esperada (`grep -Eq`) imprime `OK   · <cfg> · <desc>`, si no `FAIL ...` y pone `fail=1`.
 **Parámetros:** `$1` — cfg; `$2` — regex esperada; `$3` — descripción.
+
+---
+Dónde encaja esto: [[Gates]] · [[11 Formal/Indice|Formal]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

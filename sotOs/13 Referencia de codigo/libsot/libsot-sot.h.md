@@ -130,3 +130,6 @@ estado: completo
 
 **Qué hace:** devuelve `(const struct sot_bootinfo *)SOT_BOOTINFO_VA`: la página de información de arranque que el kernel mapea de solo lectura en el espacio del root task.
 **Devuelve:** puntero fijo; solo válido en el root task.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

@@ -52,3 +52,6 @@ Slots fijos en el CNode del hijo:
 **Estado que toca:** `p->next_slot`, CNode del hijo.
 **Precondiciones e invariantes:** `sot_cs_init` ya corrió. Los slots entregados son consecutivos desde 8; el hijo los conoce por convención.
 **Usa:** `sot_cs__copy` · **La usan:** `src/root/bootstrap.c:126`, `src/orch/spawn_native.c:94`, `root/root_main.c:1050` y `tests/host/libsot/{cspace,spawn}_test.c`; es el paso que va entre `sot_spawn_configure` y `sot_spawn_launch`.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[12 Desarrollo/Referencia de APIs|Referencia de APIs]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]

@@ -15,3 +15,6 @@ estado: completo
 - `void fbcon_init(void)`: se llama después de `paging_init`; mapea el framebuffer y reproduce lo impreso antes.
 - `void fbcon_putc(char c)`: dibuja un carácter (interpreta `\n`, `\r`, `\t`, `\f`).
 - `extern int fbcon_ready`: 1 si la consola está activa.
+
+---
+Dónde encaja esto: [[sotKernel y libsot]] · [[Hardware real]] · índice de la sección: [[Referencia de codigo|referencia de código]] · rarezas halladas: [[Hallazgos de la documentación]]
