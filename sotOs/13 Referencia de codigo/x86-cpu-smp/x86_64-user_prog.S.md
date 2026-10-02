@@ -280,6 +280,19 @@ estado: completo
 **Qué prueba / resultado esperado:** Espera `USER_FAULT(13)` (#GP): anillo 3 no puede tocar IF; IOPL = 0 (`USER_FLAGS`).
 **Defecto que detectaría:** Un rflags sin forzar IOPL 0 dejaría pasar `cli`.
 
+### `prog_cpuid_end`
+`etiqueta ensamblador`  ·  `user_prog.S:58`
+
+**Qué hace:** Etiqueta de fin del programa `prog_cpuid_start`: `prog_cpuid_end - prog_cpuid_start` es el tamaño que el llamador copia a una página de usuario. No es código ejecutable.
+
+### `prog_cpuid_start`
+`etiqueta ensamblador`  ·  `user_prog.S:41`
+
+**Qué hace:** ejecuta `CPUID` hoja 1 (`eax=1`, `ecx=0`) y mira el bit 31 de ECX (`bt ecx, 31`): si está puesto (hay hipervisor visible), salta a `1f` y sale con `SYS_EXIT(66)`. Si no, ejecuta `CPUID` hoja `0x40000000` y compara EBX con `0x4b4d564b` («KVMK», los primeros 4 bytes de la cadena «KVMKVMKVM»): si coincide, también salta a `1f` y sale con 66. Si ni el bit de hipervisor ni la firma «KVMK» aparecieron, sale con `SYS_EXIT(77)`.
+**Modo y entorno:** Anillo 3, 64 bits, pila de usuario del llamador; sin entrada de registros definida; el programa usa `syscall` (rax = número, rdi = argumento; la instrucción destruye rcx y r11).
+**Qué prueba / resultado esperado:** `user_selftest` ([[x86_64-main.c]]) lo corre siempre. Con `cpuid_hide_on` ([[x86_64-cpuid.c]]) puesto, espera `rc == 77`: el `CPUID` que este programa ejecuta en anillo 3 pasa por `cpuid_emulate` (vía el #GP de CPUID faulting) y sale limpio de hipervisor. Con `cpuid_hide_on` apagado (hardware sin CPUID faulting, o `cpuid_raw=1`), no hay aserción: bajo KVM sin ocultamiento, `rc == 66` (ve el hipervisor real); sin hipervisor de por medio, `rc == 77` igual, pero porque nunca hubo nada que ocultar.
+**Defecto que detectaría:** con `cpuid_hide_on` puesto, cualquier falla en `cpuid_emulate` que deje pasar el bit de hipervisor o la firma «KVMK» hace que el programa salga con 66 en vez de 77, y el `KASSERT(rc == 77)` de `user_selftest` entra en pánico — exactamente lo que ejercita el mutante `MUT_CPUID_NOHIDE` bajo `QEMU_KVM=1` en `tools/qemu_test.sh`.
+
 ### `prog_hello_end`
 `etiqueta ensamblador`  ·  `user_prog.S:18`
 

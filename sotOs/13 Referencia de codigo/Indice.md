@@ -6,7 +6,7 @@ estado: completo
 ---
 
 # Referencia de código · sotKernel
-**120 notas** en total.
+**121 notas** en total.
 
 Una nota por archivo fuente de `sotkernel/`, con **una sección por función** (qué hace, parámetros, retorno, estado que toca, precondiciones, quién la usa). Generadas leyendo el código y verificadas con `sotkernel/tools/doc_coverage.py` (cada función definida debe tener su sección); una revisión independiente comparó una muestra de secciones contra el código.
 
@@ -63,7 +63,7 @@ Para el panorama conceptual, ver [[sotKernel y libsot]] y [[Hardware real]].
 - [[x86_64-paging.c]] — `sotkernel/core/arch/x86_64/paging.c` · 8 secciones
 - [[x86_64-paging.h]] — `sotkernel/core/arch/x86_64/paging.h` · 0 secciones
 - [[x86_64-panic.c]] — `sotkernel/core/arch/x86_64/panic.c` · 1 secciones
-- [[x86_64-serial.c]] — `sotkernel/core/arch/x86_64/serial.c` · 2 secciones
+- [[x86_64-serial.c]] — `sotkernel/core/arch/x86_64/serial.c` · 5 secciones
 - [[x86_64-trampoline.S]] — `sotkernel/core/arch/x86_64/trampoline.S` · 8 secciones
 
 ## CPU: ACPI, APIC, TSC, SMP, BKL, IRQ, espacios de usuario, syscall de entrada, programas de prueba
@@ -75,6 +75,7 @@ Para el panorama conceptual, ver [[sotKernel y libsot]] y [[Hardware real]].
 - [[x86_64-bkl.c]] — `sotkernel/core/arch/x86_64/bkl.c` · 5 secciones
 - [[x86_64-cpu.c]] — `sotkernel/core/arch/x86_64/cpu.c` · 1 secciones
 - [[x86_64-cpu.h]] — `sotkernel/core/arch/x86_64/cpu.h` · 11 secciones
+- [[x86_64-cpuid.c]] — `sotkernel/core/arch/x86_64/cpuid.c` · 3 secciones
 - [[x86_64-irq.c]] — `sotkernel/core/arch/x86_64/irq.c` · 9 secciones
 - [[x86_64-irq.h]] — `sotkernel/core/arch/x86_64/irq.h` · 0 secciones
 - [[x86_64-percpu.h]] — `sotkernel/core/arch/x86_64/percpu.h` · 1 secciones
@@ -85,8 +86,8 @@ Para el panorama conceptual, ver [[sotKernel y libsot]] y [[Hardware real]].
 - [[x86_64-sync.h]] — `sotkernel/core/arch/x86_64/sync.h` · 3 secciones
 - [[x86_64-syscall.c]] — `sotkernel/core/arch/x86_64/syscall.c` · 8 secciones
 - [[x86_64-syscall.h]] — `sotkernel/core/arch/x86_64/syscall.h` · 1 secciones
-- [[x86_64-tsc.c]] — `sotkernel/core/arch/x86_64/tsc.c` · 3 secciones
-- [[x86_64-user_prog.S]] — `sotkernel/core/arch/x86_64/user_prog.S` · 72 secciones
+- [[x86_64-tsc.c]] — `sotkernel/core/arch/x86_64/tsc.c` · 4 secciones
+- [[x86_64-user_prog.S]] — `sotkernel/core/arch/x86_64/user_prog.S` · 76 secciones
 - [[x86_64-uspace.c]] — `sotkernel/core/arch/x86_64/uspace.c` · 14 secciones
 - [[x86_64-uspace.h]] — `sotkernel/core/arch/x86_64/uspace.h` · 0 secciones
 

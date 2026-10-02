@@ -49,6 +49,13 @@ if [ "${QEMU_KVM:-0}" = 1 ]; then
     out=$(boot /tmp/sotk-good.elf -enable-kvm -cpu host -smp 4); RC=$?
     expect "SMP under KVM (-smp 4, -cpu host)" 33 "$out" "smp: 4 of 4 CPUs online" "F1 boot ok"
 fi
+if [ "${QEMU_KVM:-0}" = 1 ]; then      # CPUID faulting is a KVM feature: ring 3 must see no hypervisor, on every CPU; the broken kernel must be caught
+    out=$(boot /tmp/sotk-good.elf -enable-kvm -cpu host -smp 2); RC=$?
+    expect "ring 3's CPUID shows no hypervisor under KVM (-smp 2)" 33 "$out" "cpuid: ring 3 no longer sees the hypervisor" "user: CPUID from ring 3 shows no hypervisor" "F1 boot ok"
+    bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_CPUID_NOHIDE >/dev/null || fail=1
+    out=$(boot /tmp/sotk-mut.elf -enable-kvm -cpu host -smp 2); RC=$?
+    expect "broken kernel (MUT_CPUID_NOHIDE) shows the hypervisor: caught" 35 "$out" "PANIC: kassert failed: rc == 77"
+fi
 if [ "${QEMU_KVM:-0}" = 1 ]; then
     out=$(boot /tmp/sotk-good.elf -enable-kvm -cpu host); RC=$?
     expect "correct kernel boots under KVM (-cpu host)" 33 "$out" "F1 boot ok" "0 writable\+executable"

@@ -37,6 +37,26 @@ prog_nosched_start:
 	syscall
 prog_nosched_end:
 
+	.globl	prog_cpuid_start, prog_cpuid_end	/* what ring 3 sees: no hypervisor bit, no "KVMK" in leaf 0x40000000; exit 77 if so, 66 if not */
+prog_cpuid_start:
+	mov	eax, 1
+	xor	ecx, ecx
+	cpuid
+	bt	ecx, 31				/* hypervisor present? */
+	jc	1f
+	mov	eax, 0x40000000
+	xor	ecx, ecx
+	cpuid
+	cmp	ebx, 0x4b4d564b			/* "KVMK" */
+	je	1f
+	mov	eax, 2
+	mov	edi, 77
+	syscall
+1:	mov	eax, 2
+	mov	edi, 66
+	syscall
+prog_cpuid_end:
+
 	.globl	prog_peek_start, prog_peek_end		/* FAULT: read kernel memory (#PF) */
 prog_peek_start:
 	mov	rax, 0xFFFF800008000000		/* kernel memory (the direct map) */

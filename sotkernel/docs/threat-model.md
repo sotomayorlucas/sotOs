@@ -21,7 +21,7 @@ contrastar con el SDM o medir en HW.
 |---|---|---|
 | RDTSC / RDTSCP | Modo V: offset + compensación por exit. Modo N: `CR4.TSD`, emulación sobre reloj virtual | jitter de entrada/salida de HW; en N cada lectura es un trap |
 | Timing de CPUID | tabla `t_nativo` calibrada en metal por hoja | jitter |
-| Contenido de CPUID | perfil por celda, **subconjunto** del host, coherente con `synth-srv` | consistencia con otras fuentes |
+| Contenido de CPUID | **hecho (Modo N, bajo KVM):** CPUID faulting; ring 3 no ve el bit de hipervisor (hoja 1, ECX 31) ni «KVMKVMKVM» (hoja 0x40000000, responde como una CPU Intel sin hipervisor: los datos de la última hoja básica). Falta: perfil **por celda**, subconjunto del host, coherente con `synth-srv`. Sin CPUID faulting (emulador TCG, CPU vieja) no se puede ocultar y el kernel lo dice al arrancar. `cpuid_raw=1` lo apaga | modelo, flags y caché siguen siendo los del host; consistencia con otras fuentes |
 | Probes de MSR | `#GP(0)` como HW real; `IA32_VMX_*` dan `#GP` | — |
 | `INVD` / `WBINVD` | `INVD` = NOP (como KVM/Xen); `WBINVD` = NOP mientras no haya dispositivos no coherentes | INVD solo lo ejecuta ring 0: favorece V-split |
 | TSC-deadline | no se pasa el MSR: se intercepta y se emula con offset y multiplicador (aritmética de 128 bits) | jitter del timer emulado |

@@ -4,6 +4,8 @@
 
 #include <stdint.h>
 
+struct trapframe;
+
 static inline void outb(uint16_t p, uint8_t v) { __asm__ volatile("outb %0, %1" :: "a"(v), "Nd"(p)); }
 static inline uint8_t inb(uint16_t p) { uint8_t v; __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(p)); return v; }
 
@@ -53,6 +55,10 @@ extern int fsgsbase_enabled;		/* CR4.FSGSBASE is on: rdfsbase/wrfsbase work, in 
 #define CR4_SMAP	(1ULL << 21)
 
 extern int pcid_enabled;
+void	cpuid_hide_init(int enable);	/* boot CPU: probe CPUID faulting and, if wanted, hide the hypervisor from ring 3 */
+void	cpuid_hide_cpu(void);		/* every CPU: switch CPUID faulting on there */
+int	cpuid_emulate(struct trapframe *tf);	/* #GP from ring 3: was it a CPUID?  1 = answered */
+extern int cpuid_hide_on;
 void	cpu_enable_protections(void);	/* SMEP/SMAP/UMIP where the CPU has them; every CPU calls this */
 
 #endif /* SOTK_CPU_H */

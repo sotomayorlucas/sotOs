@@ -88,7 +88,7 @@ paging_selftest(void)
 
 extern const uint8_t prog_hello_start[], prog_hello_end[], prog_peek_start[], prog_peek_end[], prog_cli_start[],
     prog_cli_end[], prog_wcode_start[], prog_wcode_end[], prog_xstack_start[], prog_xstack_end[],
-    prog_ncrip_start[], prog_ncrip_end[], prog_badptr_start[], prog_badptr_end[], prog_nosched_start[], prog_nosched_end[];
+    prog_ncrip_start[], prog_ncrip_end[], prog_badptr_start[], prog_badptr_end[], prog_nosched_start[], prog_nosched_end[], prog_cpuid_start[], prog_cpuid_end[];
 
 /* Ring 3.  The first program must run and exit normally; every FAULT program must be ended by the kernel
  * with the right exception and leave the kernel standing (a program that is NOT stopped is the failure). */
@@ -122,6 +122,13 @@ user_selftest(void)
 	rc = user_run(prog_nosched_start, prog_nosched_end, USER_BASE, 0);
 	KASSERT(rc == 77);			/* Yield with no scheduler is a no-op, Sleep is refused: neither takes the kernel down */
 	kprintf("user: Yield and Sleep before the scheduler exists are answered, not fatal\n");
+	rc = user_run(prog_cpuid_start, prog_cpuid_end, USER_BASE, 0);
+	if (cpuid_hide_on) {
+		KASSERT(rc == 77);			/* ring 3's CPUID shows no hypervisor */
+		kprintf("user: CPUID from ring 3 shows no hypervisor\n");
+	} else {
+		kprintf("user: CPUID from ring 3 is the real one (%s)\n", rc == 77 ? "no hypervisor to hide" : "the hypervisor is visible: nothing could hide it here");
+	}
 	kprintf("user: 5 hostile programs ended by the kernel, 3 hostile pointers refused, none survived\n");
 }
 
@@ -198,6 +205,7 @@ kmain(uint64_t start_info)
 	paging_selftest();
 	cpu_features();
 	tsc_init();
+	cpuid_hide_init(cmdline_uint("cpuid_raw", 0) == 0);	/* before the other CPUs start: they follow this decision */
 	kernel_cr3 = read_cr3();
 	smp_start();				/* before anything that reports or uses the CPU count */
 	KASSERT(cpus_online == cpus_expected);
