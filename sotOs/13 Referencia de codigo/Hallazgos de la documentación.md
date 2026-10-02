@@ -37,7 +37,7 @@ Los hallazgos salieron de leer el código. Los marcados «arreglado» se corrigi
 
 ## Comentarios y scripts que no dicen lo que hacen
 
-- `abi.h:204` dice «sotboot»; la constante `0x746F6F62736F74` lee «tosboot» (little-endian).
+- `abi.h:205` dice «sotboot»; la constante `0x746F6F62736F74` lee «tosboot» (little-endian).
 - `types.h:50`: `sot_UserContext` dice seguir el orden de `struct sot_regs`; `rip/rsp/rflags` van primero en una y al final en la otra (la conversión la hace `src/lucas/gt.h`, campo por campo).
 - `stack.h:223` menciona `phdr_fill`, que no existe. `ipc.h` (comentario de `CS_IRQ`) describe campos que el código no usa así (`obj = gsi`, `cid = 1|0`, `gen` con nivel y polaridad).
 - `uspace.c:2`, `uspace.h:1`, `uspace.c:180-182`, `user_prog.S:129,348` hablan de «PML4[0] del kernel» y de identidad bajo `USER_BASE`; el código copia `[256..511]` y ya no mapea nada bajo `USER_BASE`. `idt.c:40` dice «shootdown.c» (la función está en `bkl.c`).

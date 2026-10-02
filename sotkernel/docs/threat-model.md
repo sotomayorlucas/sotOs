@@ -19,7 +19,7 @@ contrastar con el SDM o medir en HW.
 
 | Vector | Respuesta del kernel | Residual |
 |---|---|---|
-| RDTSC / RDTSCP | Modo V: offset + compensación por exit. Modo N: `CR4.TSD`, emulación sobre reloj virtual | jitter de entrada/salida de HW; en N cada lectura es un trap |
+| RDTSC / RDTSCP | **hecho (Modo N), solo para los hilos con `SOT_TCB_VTSC`** (los guests de LucAs): `CR4.TSD` por hilo y emulación sobre un reloj virtual que no avanza mientras trabaja el kernel; dos `RDTSC` seguidos dan ~24 ticks y `RDTSC`/`CPUID`/`RDTSC` ~180 bajo KVM, donde el real da ~10 000. Modo V: sin implementar | cada lectura es un trap; un bucle que solo lee `RDTSC` hace correr el reloj virtual más lento que el real; hay un único reloj para la máquina |
 | Timing de CPUID | tabla `t_nativo` calibrada en metal por hoja | jitter |
 | Contenido de CPUID | **hecho (Modo N, bajo KVM):** CPUID faulting; ring 3 no ve el bit de hipervisor (hoja 1, ECX 31) ni «KVMKVMKVM» (hoja 0x40000000, responde como una CPU Intel sin hipervisor: los datos de la última hoja básica). Falta: perfil **por celda**, subconjunto del host, coherente con `synth-srv`. Sin CPUID faulting (emulador TCG, CPU vieja) no se puede ocultar y el kernel lo dice al arrancar. `cpuid_raw=1` lo apaga | modelo, flags y caché siguen siendo los del host; consistencia con otras fuentes |
 | Probes de MSR | `#GP(0)` como HW real; `IA32_VMX_*` dan `#GP` | — |

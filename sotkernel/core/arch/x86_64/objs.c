@@ -81,7 +81,7 @@ struct tcbobj {
 	uint64_t	cs_cid, vs_cid, fault_cid, fault_badge;
 	uint64_t	entry, sp, arg, ipcbuf, tls;
 	uint8_t		prio, intercept, configured, regs_valid;
-	uint32_t	flags;			/* TCB flags as set: 1 = FPU disabled, 2 = Linux ABI (syscalls become faults), 4 = compat32 */
+	uint32_t	flags;			/* TCB flags as set: 1 = FPU disabled, 2 = Linux ABI (syscalls become faults), 4 = compat32, 8 = fault-frame layout, 16 = virtual TSC */
 	struct sot_regs	regs;			/* the registers a not-yet-started thread will begin with (WriteRegisters before Resume) */
 };
 _Static_assert(sizeof(struct tcbobj) <= 4096, "a TCB object is one page");
@@ -481,6 +481,7 @@ tcb_resume(struct tcbobj *tb, unsigned cpu, uint32_t tcb_aid)
 	t->fault_badge = tb->fault_badge;
 	t->intercept = tb->intercept;
 	t->fmt = (tb->flags & 8) != 0;
+	t->vtsc = (tb->flags & 16) != 0;
 	if (tb->flags & 4) {			/* sot_TCBFlag_compat32: a 32-bit thread */
 		t->compat32 = 1;
 		f->cs = 0x1B;
@@ -1005,7 +1006,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 			break;
 		}
 		live = tb->ref.gen != 0 ? tref_get(tb->ref) : NULL;
-		if ((cfg.mask & ~(uint64_t)SOT_CFG_ALL) != 0 || (cfg.flags & ~(uint64_t)(SOT_TCB_INTERCEPT | SOT_TCB_SOTFAULT)) != 0)
+		if ((cfg.mask & ~(uint64_t)SOT_CFG_ALL) != 0 || (cfg.flags & ~(uint64_t)(SOT_TCB_INTERCEPT | SOT_TCB_SOTFAULT | SOT_TCB_VTSC)) != 0)
 			break;
 		if ((cfg.mask & SOT_CFG_SPACE) && live != NULL && (live == cur || !(cfg.flags & SOT_TCB_SOTFAULT))) {
 			r = -SOT_EEXIST;		/* the spaces of a started thread do not change (its controller may re-set them: exec) */
@@ -1048,12 +1049,15 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 				tb->intercept = (cfg.flags & SOT_TCB_INTERCEPT) != 0;	/* setting the space leaves the flags alone */
 			if (cfg.flags & SOT_TCB_SOTFAULT)
 				tb->flags |= 8;
+			if (cfg.flags & SOT_TCB_VTSC)
+				tb->flags |= 16;
 			if (live != NULL) {			/* re-set under a stopped thread: it continues in the new spaces */
 				live->as = tb->as;
 				live->cs = &tb->cs;
 				live->fault_cid = tb->fault_cid;
 				live->fault_badge = tb->fault_badge;
 				live->fmt = (tb->flags & 8) != 0;
+				live->vtsc = (tb->flags & 16) != 0;
 			}
 		}
 		if (cfg.mask & SOT_CFG_PRIO) {
@@ -1223,7 +1227,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 
 		if ((tb = slot_payload(slot_at(cur, a1), T_TCB, 2)) == NULL)
 			break;
-		if ((a3 = (tb->flags & ~(uint32_t)a2) | (uint32_t)a3) & ~15u)
+		if ((a3 = (tb->flags & ~(uint32_t)a2) | (uint32_t)a3) & ~31u)
 			break;				/* unknown flags */
 		if ((a3 & 2) && tb->fault_cid == 0)
 			break;				/* the Linux ABI needs a fault endpoint to send the syscalls to */
@@ -1233,6 +1237,7 @@ obj_syscall(struct trapframe *tf, struct tcb *cur)
 		if (live != NULL) {
 			live->intercept = tb->intercept;
 			live->fmt = (tb->flags & 8) != 0;
+			live->vtsc = (tb->flags & 16) != 0;
 			live->compat32 = (tb->flags & 4) != 0;
 			live->saved->cs = live->compat32 ? 0x1B : 0x2B;
 			live->saved->ss = live->compat32 ? 0x4B : 0x23;

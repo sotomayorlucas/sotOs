@@ -28,3 +28,4 @@ tools/tls13-gate.sh
 tools/unattended-gate.sh
 tools/vdso-elf-gate.sh
 tools/wal-torn-gate.sh
+tools/dave-cpuevade-gate.sh

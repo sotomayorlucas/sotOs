@@ -37,7 +37,7 @@ estado: completo
 
 **Qué hace:** `KASSERT(pages >= 1 && (mem & 0xFFF) == 0)`; `as->pml4 = (uint64_t *)mem` (dirección virtual del kernel), `pool_next = mem + 4096`, `pool_end = mem + pages*4096` y `uas_common`.
 **Parámetros:** `mem` — memoria virtual del kernel alineada y puesta a cero, primera página = PML4, el resto es el pool de tablas · `pages` — páginas totales.
-**Estado que toca:** `*as`. **Usa:** `uas_common` · **La usan:** `objs.c:619` (objeto VSpace).
+**Estado que toca:** `*as`. **Usa:** `uas_common` · **La usan:** `objs.c:620` (objeto VSpace).
 
 ### `table_page`
 `static uint64_t *table_page(struct uas *as)`  ·  `uspace.c:60`

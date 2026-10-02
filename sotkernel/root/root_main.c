@@ -422,6 +422,70 @@ reply_abandoned(void)
 	eq("reap it", sot_obj(SOT_OBJ_REAP, 100, 0, 0, 0), 0);
 }
 
+/* ---- a thread with a virtual TSC cannot time the emulation ---- */
+static volatile uint64_t vt_pair, vt_cpuid, vt_done;
+static volatile uint64_t raw_pair, raw_cpuid;
+
+static inline uint64_t rd(void) { uint32_t lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); return (uint64_t)hi << 32 | lo; }
+static inline void cpuid1(void) { uint32_t a = 1, b, c = 0, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d)); }
+
+static void
+timing(volatile uint64_t *pair, volatile uint64_t *cpu)		/* the minimum over many tries: what an evasion check would use */
+{
+	uint64_t bp = ~0ULL, bc = ~0ULL;
+
+	for (unsigned i = 0; i < 60; i++) {
+		uint64_t a = rd(), b = rd(), c, d;
+
+		if (b - a < bp)
+			bp = b - a;
+		c = rd();
+		cpuid1();
+		d = rd();
+		if (d - c < bc)
+			bc = d - c;
+	}
+	*pair = bp;
+	*cpu = bc;
+}
+
+static void
+vtsc_thread(void)
+{
+	timing(&vt_pair, &vt_cpuid);
+	vt_done = 1;
+	sot_exit(0);
+}
+
+static void
+vtsc_test(void)
+{
+	eq("arena for the timing thread", arena(110, 2) > 0, 1);
+	eq("its tcb", sot_obj(SOT_OBJ_RETYPE, 110, SOT_T_TCB, 1, 111), 0);
+	eq("give it a virtual TSC (flag 16)", sot_obj(SOT_OBJ_TCB_FLAGS, 111, 0, 16, 0) & 16, 16);
+	eq("a flag the kernel does not know is refused", sot_obj(SOT_OBJ_TCB_FLAGS, 111, 0, 32, 0), -SOT_EINVAL);
+	eq("start it", sot_obj(SOT_OBJ_TCB_START, 111, (uint64_t)vtsc_thread, STACK(3), 10), 0);
+	timing(&raw_pair, &raw_cpuid);			/* this thread has the real TSC */
+	for (unsigned i = 0; i < 3000 && vt_done == 0; i++)
+		sot_sleep(1);
+	sot_puts("vtsc: real TSC: RDTSC pair ");
+	sot_puthex(raw_pair);
+	sot_puts(", RDTSC/CPUID/RDTSC ");
+	sot_puthex(raw_cpuid);
+	sot_puts("  |  virtual TSC: pair ");
+	sot_puthex(vt_pair);
+	sot_puts(", with CPUID ");
+	sot_puthex(vt_cpuid);
+	sot_puts("\n");
+	eq("the thread with a virtual TSC finished", (int64_t)vt_done, 1);
+	eq("two RDTSC in a row show native cost, not the trap's", vt_pair < 400, 1);
+	eq("RDTSC / CPUID / RDTSC does not show a VM exit or a trap", vt_cpuid < 1500, 1);
+	eq("the clock did not run backwards", vt_pair < 0x8000000000000000ULL && vt_cpuid < 0x8000000000000000ULL, 1);
+	eq("kill its arena", sot_obj(SOT_OBJ_KILL, 110, 0, 0, 0), 0);
+	sot_sleep(2);
+	eq("reap it", sot_obj(SOT_OBJ_REAP, 110, 0, 0, 0), 0);
+}
+
 /* ---- changing the priority of a queued thread must not leave a second entry behind ---- */
 static void
 spinner(void)			/* never blocks: it stays runnable, and below the root task it is never picked while the root runs */
@@ -1217,6 +1281,7 @@ _start_c(const struct sot_bootinfo *bi)
 	setprio();
 	start_regs();
 	reply_abandoned();
+	vtsc_test();
 	faults();
 	processes();
 	long_ipc();

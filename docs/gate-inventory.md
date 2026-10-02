@@ -27,6 +27,7 @@ one for touched runtime code.
 | Area | Command | Notes |
 | --- | --- | --- |
 | Linux ABI shell | `bash tools/abi-gate.sh` | zero-ENOSYS and shell ABI regression path |
+| Evasion samples (CPU) | `bash tools/dave-cpuevade-gate.sh` (needs KVM) | a real mingw PE sees BARE METAL by default (CPUID faulting + virtual TSC) and VM DETECTED with `cpuid_raw=1 vtsc_raw=1` |
 | containment | `bash tools/escape-deny-gate.sh`, `bash tools/ls-churn-oom-gate.sh` | escape denial and arena churn/OOM regression |
 | filesystem/install | `just gate-fs`, `just gate-apk-install`, `just gate-install` | sotfs, apk, and dpkg extraction paths |
 | glibc/GNU/git | `just gate-glibc`, `just gate-glibcdyn`, `just gate-gnu`, `just gate-git` | compatibility workloads |

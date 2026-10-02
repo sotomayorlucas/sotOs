@@ -90,7 +90,7 @@ static inline int gt_set_space(sot_cap_t tcb, sot_cap_t cnode, sot_cap_t vspace,
     cfg.cnode = cnode;
     cfg.vspace = vspace;
     cfg.fault = fault;
-    cfg.flags = SOT_TCB_SOTFAULT;
+    cfg.flags = SOT_TCB_SOTFAULT | SOT_TCB_VTSC;     /* + a virtual TSC: RDTSC/CPUID in the guest cannot time the emulation */
     return SOT_OBJ_FN(SOT_OBJ_TCB_CONFIGURE, tcb, (uint64_t)&cfg, 0, 0) < 0 ? -1 : 0;
 }
 

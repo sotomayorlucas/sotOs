@@ -6,7 +6,7 @@ estado: completo
 ---
 
 # Referencia de código · sotKernel
-**121 notas** en total.
+**122 notas** en total.
 
 Una nota por archivo fuente de `sotkernel/`, con **una sección por función** (qué hace, parámetros, retorno, estado que toca, precondiciones, quién la usa). Generadas leyendo el código y verificadas con `sotkernel/tools/doc_coverage.py` (cada función definida debe tener su sección); una revisión independiente comparó una muestra de secciones contra el código.
 
@@ -37,11 +37,11 @@ Para el panorama conceptual, ver [[sotKernel y libsot]] y [[Hardware real]].
 
 ## IPC, notificaciones, faltas como IPC, portales y planificador
 
-- [[x86_64-ipc.c]] — `sotkernel/core/arch/x86_64/ipc.c` · 22 secciones
+- [[x86_64-ipc.c]] — `sotkernel/core/arch/x86_64/ipc.c` · 24 secciones
 - [[x86_64-ipc.h]] — `sotkernel/core/arch/x86_64/ipc.h` · 0 secciones
 - [[x86_64-portal.c]] — `sotkernel/core/arch/x86_64/portal.c` · 6 secciones
 - [[x86_64-portal.h]] — `sotkernel/core/arch/x86_64/portal.h` · 0 secciones
-- [[x86_64-sched.c]] — `sotkernel/core/arch/x86_64/sched.c` · 28 secciones
+- [[x86_64-sched.c]] — `sotkernel/core/arch/x86_64/sched.c` · 29 secciones
 - [[x86_64-sched.h]] — `sotkernel/core/arch/x86_64/sched.h` · 0 secciones
 - [[x86_64-test_ipc.c]] — `sotkernel/core/arch/x86_64/test_ipc.c` · 9 secciones
 - [[x86_64-test_portal.c]] — `sotkernel/core/arch/x86_64/test_portal.c` · 7 secciones
@@ -50,7 +50,7 @@ Para el panorama conceptual, ver [[sotKernel y libsot]] y [[Hardware real]].
 ## Arranque (PVH y Multiboot2), tablas, paginación, mapa de memoria, consola de framebuffer y serie
 
 - [[x86_64-entry.S]] — `sotkernel/core/arch/x86_64/entry.S` · 17 secciones
-- [[x86_64-fbcon.c]] — `sotkernel/core/arch/x86_64/fbcon.c` · 4 secciones
+- [[x86_64-fbcon.c]] — `sotkernel/core/arch/x86_64/fbcon.c` · 6 secciones
 - [[x86_64-fbcon.h]] — `sotkernel/core/arch/x86_64/fbcon.h` · 0 secciones
 - [[x86_64-font8x16.h]] — `sotkernel/core/arch/x86_64/font8x16.h` · 0 secciones
 - [[x86_64-idt.c]] — `sotkernel/core/arch/x86_64/idt.c` · 6 secciones
@@ -90,6 +90,7 @@ Para el panorama conceptual, ver [[sotKernel y libsot]] y [[Hardware real]].
 - [[x86_64-user_prog.S]] — `sotkernel/core/arch/x86_64/user_prog.S` · 76 secciones
 - [[x86_64-uspace.c]] — `sotkernel/core/arch/x86_64/uspace.c` · 14 secciones
 - [[x86_64-uspace.h]] — `sotkernel/core/arch/x86_64/uspace.h` · 0 secciones
+- [[x86_64-vtsc.c]] — `sotkernel/core/arch/x86_64/vtsc.c` · 6 secciones
 
 ## Biblioteca de usuario (`libsot`, solo cabeceras) y el ABI (`abi.h`)
 
@@ -116,7 +117,7 @@ Para el panorama conceptual, ver [[sotKernel y libsot]] y [[Hardware real]].
 
 - [[root-root.ld]] — `sotkernel/root/root.ld` · 0 secciones
 - [[root-root_bench.c]] — `sotkernel/root/root_bench.c` · 9 secciones
-- [[root-root_main.c]] — `sotkernel/root/root_main.c` · 41 secciones
+- [[root-root_main.c]] — `sotkernel/root/root_main.c` · 60 secciones
 - [[root-start.S]] — `sotkernel/root/start.S` · 1 secciones
 - [[rt-include-sot-rt.h]] — `sotkernel/rt/include/sot/rt.h` · 0 secciones
 - [[rt-musl-syscall_arch.h]] — `sotkernel/rt/musl/syscall_arch.h` · 10 secciones

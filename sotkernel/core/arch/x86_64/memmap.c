@@ -112,6 +112,14 @@ memmap_parse(uint64_t start_info, uint32_t proto)
 	}
 	memmap_n = si->memmap_entries;
 	rsdp_hint = si->rsdp_paddr;
+	if (si->cmdline_paddr != 0 && si->cmdline_paddr < 0x100000000ULL) {	/* QEMU -append: the boot identity map reaches it */
+		const char *c = (const char *)si->cmdline_paddr;
+		unsigned n = 0;
+
+		for (; n < sizeof boot_cmdline - 1 && c[n] != 0; n++)
+			boot_cmdline[n] = c[n];
+		boot_cmdline[n] = 0;
+	}
 	if (si->nr_modules > 0 && si->modlist_paddr != 0) {
 		const struct { uint64_t paddr, size, cmdline, reserved; } *m = (const void *)si->modlist_paddr;
 

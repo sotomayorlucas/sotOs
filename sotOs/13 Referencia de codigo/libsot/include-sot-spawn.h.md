@@ -29,7 +29,7 @@ Layout de direcciones del hijo, por encima de su imagen: página del IPC buffer,
 **Devuelve:** 0; -1 sin filtraciones.
 **Estado que toca:** `*p`, `*c` (`nframes`), `m->slots`, untyped, CNode/VSpace/TCB del hijo, nuestro `scratch_va` (temporal).
 **Precondiciones e invariantes:** `stack_slots[64]` y `ipc_slot[1]` son locales: de los frames de la pila solo `win[0..1]` quedan registrados en `*p`; el slot del frame del IPC buffer (`ipc_slot[0]`) y los de las demás páginas de pila no se guardan en ningún lado, así que el padre no puede hacerles `sot_frame_drop` luego (siguen ocupando slots de `m->slots` hasta que se destruya la arena/untyped de donde salen). Los frames de la imagen sí quedan en `c->frames`.
-**Usa:** `sot_elf_parse_flags`, `sot_proc_create_sized`, `sot_elf_load`, `sot_proc_map_new`, `sot_cs_init`, `sot_proc_unmap_frames`, `sot_elf_unload`, `sot_proc_destroy` · **La usan:** `src/root/bootstrap.c:167` (root), `src/orch/spawn_native.c:81` (orch), el escenario `root/root_main.c:982` y `tests/host/libsot/spawn_test.c`.
+**Usa:** `sot_elf_parse_flags`, `sot_proc_create_sized`, `sot_elf_load`, `sot_proc_map_new`, `sot_cs_init`, `sot_proc_unmap_frames`, `sot_elf_unload`, `sot_proc_destroy` · **La usan:** `src/root/bootstrap.c:167` (root), `src/orch/spawn_native.c:81` (orch), el escenario `root/root_main.c:1046` y `tests/host/libsot/spawn_test.c`.
 **Notas:** la página del IPC buffer se mapea, pero registrarla en el TCB ocurre en `sot_spawn_launch` (`sot_proc_start2`).
 
 ### `sot_spawn_launch`
@@ -40,5 +40,5 @@ Layout de direcciones del hijo, por encima de su imagen: página del IPC buffer,
 **Devuelve:** 0; -1 si los headers son inválidos, no cabe la pila, falla un slot/COPY/MAP, o falla `sot_proc_start2`.
 **Estado que toca:** frames superiores de la pila del hijo, `m->slots`, el TCB (configura y reanuda).
 **Precondiciones e invariantes:** `sot_spawn_configure` exitoso; `sot_cs_give` ya hecho. Ocupa ~12 KiB de pila del llamador (`win` + `ph`). En fallo a mitad no deshace: el hijo queda configurado pero sin arrancar, y quizá con la primera ventana ya escrita; el llamador debe destruirlo.
-**Usa:** `sot_elf_u64/u16/u32`, `sot_stack_build`, `sot_slots_alloc`, `SOT_OBJ_COPY/MAP/UNMAP/DELETE`, `SOT_FRAME_PTR`, `sot_frame_drop`, `sot_proc_start2` · **La usan:** `src/root/bootstrap.c:206`, `src/orch/spawn_native.c:100`, `root/root_main.c:988` y `tests/host/libsot/spawn_test.c:181`.
+**Usa:** `sot_elf_u64/u16/u32`, `sot_stack_build`, `sot_slots_alloc`, `SOT_OBJ_COPY/MAP/UNMAP/DELETE`, `SOT_FRAME_PTR`, `sot_frame_drop`, `sot_proc_start2` · **La usan:** `src/root/bootstrap.c:206`, `src/orch/spawn_native.c:100`, `root/root_main.c:1052` y `tests/host/libsot/spawn_test.c:181`.
 **Notas:** la ventana asume que `win[0]` es la penúltima página de la pila y `win[1]` la última; cubre `[stack_top - 8192, stack_top)`. Si `COPY` falla, el `SOT_OBJ_DELETE` del slot vacío es inofensivo.

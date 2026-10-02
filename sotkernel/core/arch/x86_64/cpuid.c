@@ -66,6 +66,7 @@ int
 cpuid_emulate(struct trapframe *tf)
 {
 	uint8_t op[2];
+	uint64_t t0 = rdtsc();
 	uint32_t leaf, sub, r[4];
 #ifndef MUT_CPUID_NOHIDE
 	uint32_t top[4];
@@ -93,5 +94,6 @@ cpuid_emulate(struct trapframe *tf)
 	tf->rcx = r[2];
 	tf->rdx = r[3];
 	tf->rip += 2;
+	vtsc_cpuid(t0);				/* a thread with a virtual clock must not see what this emulation (and, under a hypervisor, the VM exit) cost */
 	return 1;
 }

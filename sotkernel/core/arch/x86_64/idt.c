@@ -84,7 +84,7 @@ trap_dispatch(struct trapframe *tf)
 	}
 	uint64_t cr2 = 0;
 
-	if (tf->vec == 13 && cpuid_emulate(tf))
+	if (tf->vec == 13 && (vtsc_emulate(tf) || cpuid_emulate(tf)))
 		return tf;			/* a CPUID from ring 3: answered with the hypervisor hidden */
 
 	if (tf->cs & 3) {

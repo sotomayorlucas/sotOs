@@ -205,6 +205,7 @@ kmain(uint64_t start_info)
 	paging_selftest();
 	cpu_features();
 	tsc_init();
+	vtsc_enabled = cmdline_uint("vtsc_raw", 0) == 0;
 	cpuid_hide_init(cmdline_uint("cpuid_raw", 0) == 0);	/* before the other CPUs start: they follow this decision */
 	kernel_cr3 = read_cr3();
 	smp_start();				/* before anything that reports or uses the CPU count */

@@ -59,7 +59,7 @@ estado: completo
 ### `alloc_tcb`
 `static struct tcb *alloc_tcb(void)`  ·  `sched.c:101`
 
-**Qué hace:** busca el primer slot con `state == TS_FREE`; fija `id = i`; `gen = g != 0 ? g : 1` (0 es "ningún hilo": un slot nunca usado arranca en 1); reinicia `wait_kind = W_NONE`, `wake_tick = 0`, `reply_to`/`reply_from` = {0,0}, `cs = NULL`, `fault_cid`, `fault_badge`, `ipcbuf`, `ffcid`, `fs_base`, `gs_base`, `suspended` = 0, `send_grant = 0`, `intercept`, `faulted`, `fmt`, `compat32` = 0; si `fpu_ready` copia `fpu_clean` a `fpu`. Si no hay slot libre: `panic("out of threads")`.
+**Qué hace:** busca el primer slot con `state == TS_FREE`; fija `id = i`; `gen = g != 0 ? g : 1` (0 es "ningún hilo": un slot nunca usado arranca en 1); reinicia `wait_kind = W_NONE`, `wake_tick = 0`, `reply_to`/`reply_from` = {0,0}, `cs = NULL`, `fault_cid`, `fault_badge`, `ipcbuf`, `ffcid`, `fs_base`, `gs_base`, `suspended` = 0, `send_grant = 0`, `intercept`, `faulted`, `fmt`, `compat32`, `vtsc` = 0 (un hilo nuevo no tiene reloj virtual; `tcb_resume` lo pone después según el flag); si `fpu_ready` copia `fpu_clean` a `fpu`. Si no hay slot libre: `panic("out of threads")`.
 **Parámetros:** ninguno.
 **Devuelve:** el TCB inicializado (aún `TS_FREE`; el llamador fija `state`).
 **Estado que toca:** `pool[i]`.
@@ -132,18 +132,18 @@ estado: completo
 3. Si `prev->state == TS_RUNNING`: pasa a `TS_RUNNABLE` y `rq_push(prev)` (al final de su prioridad: expropiado o cedió). Si está bloqueado o libre no se reencola.
 4. Si `n_sleepers != 0`: recorre el pool y `sched_wake` de cada `TS_BLOCKED` con `wake_tick != 0 && wake_tick <= sched_ticks`.
 5. `next = rq_pop_best()`; `TS_RUNNING`; `ticks_run++`; `sched_current = next`.
-6. Si `!next->kernel`: `fxrstor` de `next->fpu`; `pc->kstack_top` y `tss.rsp[0]` = `next->kstack_top` (la próxima trampa desde anillo 3 aterriza en SU pila); `uas_switch(next->as)` si `!prev || prev->as != next->as`; si `next->compat32`: escribe en `gdt[8]` un descriptor de datos con base = `fs_base` (32 bits) y carga `ds`/`es` = 0x4B, `fs` = 0x43; si no, `wrfsbase`/`wrmsr(0xC0000100)` con `next->fs_base`; finalmente `wrmsr(0xC0000102, next->gs_base)`.
+6. Si `!next->kernel`: `fxrstor` de `next->fpu`; `vtsc_switch(next->vtsc)` ([[x86_64-vtsc.c]], `sched.c:256`: `CR4.TSD` puesto si el hilo tiene reloj virtual, limpio si no, solo en esta CPU); `pc->kstack_top` y `tss.rsp[0]` = `next->kstack_top` (la próxima trampa desde anillo 3 aterriza en SU pila); `uas_switch(next->as)` si `!prev || prev->as != next->as`; si `next->compat32`: escribe en `gdt[8]` un descriptor de datos con base = `fs_base` (32 bits) y carga `ds`/`es` = 0x4B, `fs` = 0x43; si no, `wrfsbase`/`wrmsr(0xC0000100)` con `next->fs_base`; finalmente `wrmsr(0xC0000102, next->gs_base)`.
 7. Si `next` es de kernel y `prev` no: `write_cr3(kernel_cr3)` (tablas propias del kernel).
 8. Devuelve `next->saved`.
 **Parámetros:** `cur` marco vivo del hilo que sale (el que `isr` empujó).
 **Devuelve:** el marco a reanudar (puede ser `cur` mismo si es el mismo hilo).
-**Estado que toca:** `sched_current`, estados y colas, FPU, MSR FS/GS base, CR3 (vía `uas_switch`/`write_cr3`), `percpu.kstack_top`, `tss.rsp[0]`, `gdt[8]`.
+**Estado que toca:** `sched_current`, estados y colas, FPU, MSR FS/GS base, CR3 (vía `uas_switch`/`write_cr3`), `percpu.kstack_top`, `tss.rsp[0]`, `gdt[8]`, `percpu.tsd` y CR4 (vía `vtsc_switch`).
 **Precondiciones e invariantes:** llamada con interrupciones enmascaradas; no soporta varias CPUs. Si `prev` acaba de liberarse (`thread_exit`), igual se guarda `fxsave` en su TCB (ya libre), no se reencola, y su marco se descarta.
 **Usa:** `rq_push`, `sched_wake`, `rq_pop_best`, `uas_switch`, `rdmsr/wrmsr`, `this_cpu` · **La usan:** `sched_trap`, `resume_or_preempt`/`do_*` de `ipc.c`, `syscall.c` (YIELD, SLEEP, EXIT), `idt.c:103`.
 **Notas:** `prev` nunca es NULL (el `!prev` del paso 6 es defensivo). Con `prev == next` (único ejecutable) no se re-mapea el espacio pero sí se recargan FS/GS/FPU.
 
 ### `prof_hit`
-`static void prof_hit(const struct trapframe *tf)`  ·  `sched.c:285` (sólo `SOTK_TRACE_DUMP`)
+`static void prof_hit(const struct trapframe *tf)`  ·  `sched.c:286` (sólo `SOTK_TRACE_DUMP`)
 
 **Qué hace:** cuenta una muestra en `profs[]`: `key = (id del hilo actual, o 99 si no hay) << 56 ^ (tf->rip >> 4)`; hash `(key * 0x9E37...) >> 55 & 511`; sondeo lineal de hasta 512 entradas hasta encontrar una vacía (`n == 0`) o la misma clave; fija `key` e incrementa `n`.
 **Parámetros:** `tf` marco interrumpido por el temporizador.
@@ -151,21 +151,21 @@ estado: completo
 **La usa:** `sched_trap` en cada tick.
 
 ### `prof_dump`
-`static void prof_dump(void)`  ·  `sched.c:302` (sólo `SOTK_TRACE_DUMP`)
+`static void prof_dump(void)`  ·  `sched.c:303` (sólo `SOTK_TRACE_DUMP`)
 
 **Qué hace:** hasta 16 veces, busca el `profs[]` con más muestras, y si `n == 0` corta; imprime `prof tN rip=.. n=..` (rip reconstruido `(key & 0x00FF...) << 4`) y pone esa `n` en 0 (para no repetirla).
 **Estado que toca:** `profs`, consola.
 **La usa:** `sched_dump`.
 
 ### `sched_dump`
-`static void sched_dump(void)`  ·  `sched.c:318` (sólo `SOTK_TRACE_DUMP`)
+`static void sched_dump(void)`  ·  `sched.c:319` (sólo `SOTK_TRACE_DUMP`)
 
 **Qué hace:** imprime el estado de los hilos: (1) uno por línea para los no libres/no muertos/no kernel: id, estado, prio, wait_kind, wait_obj, wake_tick, rip guardado, `ticks_run`, `suspended`, `faulted`, `as`; (2) para los de id >= 16 no libres: `fault_badge`, `fmt`, `dbg_w`, `dbg_s`; (3) para los de id >= 16 con `as`: registros guardados, 8 bytes de código en `rip` y 4 palabras de la pila (leídos con `uas_copy`); luego `prof_dump()` e `ipc_dump()`.
 **Estado que toca:** consola; lee `pool`.
 **Usa:** `uas_copy`, `prof_dump`, `ipc_dump`, `kprintf` · **La usa:** `sched_trap` cada `SOTK_TRACE_DUMP * TICK_HZ` ticks.
 
 ### `sched_trap`
-`struct trapframe *sched_trap(struct trapframe *tf)`  ·  `sched.c:356`
+`struct trapframe *sched_trap(struct trapframe *tf)`  ·  `sched.c:357`
 
 **Qué hace:** punto de entrada del planificador desde `trap_dispatch` (`idt.c:79`). Si `tf->vec == VEC_TIMER_` (239): `sched_ticks++`, `apic_eoi()`, (trazas: `SOTK_TRACE_POOL` imprime cada `SOTK_TRACE_POOL*TICK_HZ` ticks; `SOTK_TRACE_DUMP` hace `prof_hit` y `sched_dump` cada `SOTK_TRACE_DUMP*TICK_HZ`); si `!sched_active` devuelve `tf` sin cambiar de hilo. Para cualquier otro vector que llegue acá (p. ej. `int $0x81`, `VEC_YIELD`) y para el tick con el planificador activo: `return sched_switch(tf)`.
 **Parámetros:** `tf` marco interrumpido.
@@ -175,7 +175,7 @@ estado: completo
 **Notas:** el EOI se envía antes de cambiar de hilo.
 
 ### `sched_start_timer`
-`void sched_start_timer(void)`  ·  `sched.c:377`
+`void sched_start_timer(void)`  ·  `sched.c:378`
 
 **Qué hace:** `KASSERT(x2apic_init() == 0)` (idempotente: los registros del temporizador son MSR x2APIC; `KASSERT` nunca se compila fuera, así que la inicialización siempre corre); divisor 1 (`wrmsr(0x83E, 0xB)`); enmascara el LVT (`1<<16`); carga `0xFFFFFFFF` en el contador inicial; espera 1 ms con `tsc_delay_us(1000)`; `ticks_per_ms = 0xFFFFFFFF - CUR` (`KASSERT > 0`); programa el LVT periódico (`1<<17 | VEC_TIMER_`) y el contador inicial `ticks_per_ms * 1000 / TICK_HZ`; `sched_active = 1`.
 **Parámetros/Devuelve:** ninguno.
@@ -185,7 +185,7 @@ estado: completo
 **Notas:** los autotests (`test_ipc.c:220`, `test_sched.c:67`) y `root.c:174` apagan el temporizador con `sched_active = 0` y `wrmsr(0x832, 1u << 16)` al terminar.
 
 ### `sched_wait_all_user`
-`void sched_wait_all_user(void)`  ·  `sched.c:395`
+`void sched_wait_all_user(void)`  ·  `sched.c:396`
 
 **Qué hace:** mientras `n_user_alive > 0`: `sched_block(sched_current, 0)` y `int $0x81` (cede la CPU; el hilo de arranque queda `TS_BLOCKED` sin plazo hasta que `thread_release` lo despierte con el último hilo de usuario).
 **Parámetros/Devuelve:** ninguno.
@@ -194,14 +194,14 @@ estado: completo
 **Usa:** `sched_block` · **La usan:** `root.c:166` (sólo con `ROOT_WAIT_FOREVER`; si no, `root.c` usa `sched_wait_all_user_until(5000)`), `sched_selftest`.
 
 ### `tref_of`
-`struct tref tref_of(const struct tcb *t)`  ·  `sched.c:404`
+`struct tref tref_of(const struct tcb *t)`  ·  `sched.c:405`
 
 **Qué hace:** devuelve `{t->id, t->gen}`.
 **Parámetros:** `t` hilo. **Devuelve:** su nombre estable. **Estado que toca:** ninguno.
 **La usan:** `ipc.c` (colas y `reply_to`/`reply_from`), `thread_release`, `thread_kill`.
 
 ### `tref_get`
-`struct tcb *tref_get(struct tref r)`  ·  `sched.c:410`
+`struct tcb *tref_get(struct tref r)`  ·  `sched.c:411`
 
 **Qué hace:** NULL si `r.id >= MAX_THREADS` o `r.gen == 0`; si no `t = &pool[r.id]` y lo devuelve sólo si `t->gen == r.gen` y `state` no es `TS_FREE` ni `TS_DEAD`.
 **Parámetros:** `r` nombre. **Devuelve:** el hilo vivo o NULL (liberado o reutilizado).
@@ -210,14 +210,14 @@ estado: completo
 **La usan:** `wq_pop`, `wq_pop_sender`, `do_reply`, `SYS_KILL`, `thread_kill`.
 
 ### `sched_tcb`
-`struct tcb *sched_tcb(uint32_t id)`  ·  `sched.c:421`
+`struct tcb *sched_tcb(uint32_t id)`  ·  `sched.c:422`
 
 **Qué hace:** `&pool[id]` si `id < MAX_THREADS`, si no NULL. No verifica estado ni generación.
 **Parámetros:** `id`. **Devuelve:** TCB o NULL. **Estado que toca:** ninguno.
 **La usa:** `objs.c` (operaciones sobre capabilities THREAD).
 
 ### `thread_release`
-`static void thread_release(struct tcb *t)`  ·  `sched.c:431`
+`static void thread_release(struct tcb *t)`  ·  `sched.c:432`
 
 **Qué hace:** libera el slot de `t`. `KASSERT(!t->kernel)`; si estaba `TS_BLOCKED` con `wake_tick != 0`: `n_sleepers--`; `state = TS_FREE`; `gen++` (si da 0, pasa a 1: todo nombre en cola queda obsoleto); `KASSERT(n_user_alive > 0)`; `--n_user_alive`, y si llegó a 0 `sched_wake(boot_thread)`. Luego recorre el pool: todo hilo `TS_BLOCKED` con `wait_kind == W_CALL_REPLY` y `reply_from == {id, gen}` del liberado recibe `saved->rax = -32` (`-EPIPE`: el servidor murió), `reply_from = {0,0}`, `faulted = 0` y `sched_wake`.
 **Parámetros:** `t` hilo de usuario a liberar.
@@ -227,18 +227,18 @@ estado: completo
 **Usa:** `tref_of`, `sched_wake` · **La usan:** `thread_exit`, `thread_kill`.
 
 ### `thread_suspend`
-`void thread_suspend(struct tcb *t)`  ·  `sched.c:459`
+`void thread_suspend(struct tcb *t)`  ·  `sched.c:460`
 
 **Qué hace:** detiene `t` (controlador de hilos de SOT_OBJ). `KASSERT(t != sched_current && !t->kernel)`; si `t->suspended` o `t->state == TS_FREE` vuelve. Si `t` estaba `TS_BLOCKED`: si dormía con plazo, `n_sleepers--` y `wake_tick = 0`; si esperaba por IPC (`W_RECV`, `W_SEND`, `W_CALL_REPLY`, `W_NOTIFY`), cancela la espera "reiniciable": `saved->rip -= 2` (las dos bytes de `syscall` vuelven al `rip`, así al reanudar ejecuta la misma instrucción) salvo en una falta pendiente cuyo `rip` ya está bien (formato `fmt`, o formato legado que no es de syscall); precisamente: `if (!t->faulted || (!t->fmt && (t->fw[0] >> 12 & 0xFF) == 1)) rip -= 2`. Luego `faulted = 0`, `reply_from = {0,0}`. En todos los casos: `state = TS_BLOCKED`, `wait_kind = W_SUSPEND`, `suspended = 1`.
 **Parámetros:** `t` hilo a suspender (no el actual, no de kernel).
 **Devuelve:** nada.
 **Estado que toca:** estado, `wait_kind`, `suspended`, `wake_tick`, `n_sleepers`, `saved->rip`, `faulted`, `reply_from`.
 **Precondiciones e invariantes:** un hilo suspendido mientras esperaba una respuesta ya no cumple `W_CALL_REPLY`, de modo que el `do_reply` del servidor devuelve `-EPIPE` en lugar de entregar. Un hilo suspendido estando `TS_RUNNABLE` queda `TS_BLOCKED`; su entrada de cola queda obsoleta por el chequeo de estado. Para hilos con `W_SLEEP` no se rebobina `rip` (no hay syscall a repetir; el `rax` ya está en 0).
-**Usa:** — · **La usa:** `objs.c:1255`.
+**Usa:** — · **La usa:** `objs.c:1260`.
 **Notas:** mutante `MUT_SUSPEND_NO_RESTART`: omite el `rip -= 2`, de modo que al reanudar el hilo continuaría tras la syscall con la espera cancelada (pierde el reintento): defecto intencional para los tests de suspensión.
 
 ### `thread_resume`
-`void thread_resume(struct tcb *t)`  ·  `sched.c:486`
+`void thread_resume(struct tcb *t)`  ·  `sched.c:487`
 
 **Qué hace:** si `t->suspended`: `suspended = 0`, `wait_kind = W_NONE`, `state = TS_RUNNABLE`, `rq_push(t)`. Si no estaba suspendido, no hace nada.
 **Parámetros:** `t` hilo. **Devuelve:** nada.
@@ -247,18 +247,18 @@ estado: completo
 **Usa:** `rq_push` · **La usa:** `objs.c:457`.
 
 ### `thread_set_prio`
-`void thread_set_prio(struct tcb *t, unsigned prio)`  ·  `sched.c:497`
+`void thread_set_prio(struct tcb *t, unsigned prio)`  ·  `sched.c:498`
 
 **Qué hace:** `KASSERT(prio > 0 && prio < SCHED_PRIOS - 1)`. Sin `MUT_SETPRIO_STALE`: si `t->state == TS_RUNNABLE && rq_remove(t)` (estaba encolado en su prioridad vieja) hace `t->prio = prio` y `rq_push(t)`, moviendo su única entrada a la cola de la prioridad nueva (al final); si no estaba encolado (`TS_RUNNING`, bloqueado, etc.) sólo asigna `t->prio = prio`: quien lo vuelva ejecutable lo encolará con esa prioridad.
 **Parámetros:** `t` hilo · `prio` 1..30.
 **Devuelve:** nada.
 **Estado que toca:** `t->prio`, colas (`runq`, `rq_head`, `rq_len`, `prio_bitmap`).
 **Precondiciones e invariantes:** conserva que un hilo ejecutable tiene a lo sumo una entrada en las colas.
-**Usa:** `rq_remove`, `rq_push` · **La usa:** `objs.c:1062`.
+**Usa:** `rq_remove`, `rq_push` · **La usa:** `objs.c:1066`.
 **Notas (defecto corregido):** antes la función hacía `t->prio = prio` y, si el hilo era `TS_RUNNABLE`, `rq_push(t)` suponiendo que la entrada vieja «quedaba obsoleta». Era falso: `rq_pop_best` descarta por generación y estado, no por prioridad, así que la entrada vieja seguía siendo válida y el hilo quedaba duplicado en dos colas (podía salir elegido desde la cola vieja, y la capacidad de 64 por cola podía agotarse por el `KASSERT` de `rq_push`). Mutante `MUT_SETPRIO_STALE`: restaura ese cuerpo (`rq_remove` no se compila) para probar que los tests detectan la duplicación.
 
 ### `thread_exit`
-`void thread_exit(void)`  ·  `sched.c:513`
+`void thread_exit(void)`  ·  `sched.c:514`
 
 **Qué hace:** `thread_release(sched_current)`. El llamador debe luego `sched_switch` (el marco del hilo actual no se reanuda nunca).
 **Parámetros/Devuelve:** ninguno.
@@ -266,17 +266,17 @@ estado: completo
 **Usa:** `thread_release` · **La usan:** `syscall.c:102` (SYS_EXIT con planificador activo), `idt.c:102` (una falta no manejada termina sólo a ese hilo).
 
 ### `thread_kill`
-`void thread_kill(struct tcb *t)`  ·  `sched.c:519`
+`void thread_kill(struct tcb *t)`  ·  `sched.c:520`
 
 **Qué hace:** `KASSERT(t != sched_current)`; si `tref_get(tref_of(t)) != NULL` (está vivo) llama `thread_release(t)`; si no, no hace nada (idempotente).
 **Parámetros:** `t` hilo a terminar (otro distinto del actual).
 **Devuelve:** nada.
 **Estado que toca:** lo de `thread_release`.
-**Usa:** `tref_get`, `tref_of`, `thread_release` · **La usan:** `SYS_KILL` (`ipc.c:704`), `objs.c:392,519,531`.
+**Usa:** `tref_get`, `tref_of`, `thread_release` · **La usan:** `SYS_KILL` (`ipc.c:704`), `objs.c:392,520,532`.
 **Notas:** un hilo `TS_RUNNABLE` matado queda con una entrada obsoleta en `runq` (se descarta por generación).
 
 ### `sched_wait_all_user_until`
-`int sched_wait_all_user_until(uint64_t ticks)`  ·  `sched.c:527`
+`int sched_wait_all_user_until(uint64_t ticks)`  ·  `sched.c:528`
 
 **Qué hace:** `deadline = sched_ticks + ticks`; mientras `n_user_alive > 0 && sched_ticks < deadline`: `sched_block(sched_current, deadline)` (despierta con el último `thread_release` o al llegar el plazo, por el barrido de sleepers) y `int $0x81`. Devuelve `n_user_alive == 0`.
 **Parámetros:** `ticks` plazo en ticks (1 tick = 1 ms con `TICK_HZ` = 1000).
@@ -286,7 +286,7 @@ estado: completo
 **Notas:** un fallo del plazo se trata como colgado (el test hace `panic`).
 
 ### `sched_init_once`
-`void sched_init_once(void)`  ·  `sched.c:539`
+`void sched_init_once(void)`  ·  `sched.c:540`
 
 **Qué hace:** llama `sched_init()` la primera vez (variable estática `done`) y no hace nada después.
 **Parámetros/Devuelve:** ninguno.
@@ -294,8 +294,8 @@ estado: completo
 **Usa:** `sched_init` · **La usan:** `root.c:159`, `ipc_selftest`, `sched_selftest`.
 
 ### `sched_user_threads`
-`unsigned sched_user_threads(void)`  ·  `sched.c:550`
+`unsigned sched_user_threads(void)`  ·  `sched.c:551`
 
 **Qué hace:** devuelve `n_user_alive`.
 **Estado que toca:** ninguno.
-**La usan:** `objs.c:1514` (SOT_OBJ_STAT), tests (`panic` de `finish`, `KASSERT(== 4)` en `sched_selftest`).
+**La usan:** `objs.c:1519` (SOT_OBJ_STAT), tests (`panic` de `finish`, `KASSERT(== 4)` en `sched_selftest`).

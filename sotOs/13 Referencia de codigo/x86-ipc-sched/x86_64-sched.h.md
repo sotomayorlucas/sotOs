@@ -13,7 +13,7 @@ estado: completo
 ## Estructuras y constantes
 
 - `SCHED_PRIOS` 32 (prioridades 0..31), `MAX_THREADS` 64 (tamaño del pool de TCBs y de las colas), `TSTACK_SIZE` 8192 (bytes de pila de kernel por hilo), `TICK_HZ` 1000 (frecuencia del temporizador; un tick = 1 ms).
-- `enum tstate`: `TS_FREE`=0 (slot libre), `TS_RUNNABLE` (en una cola de ejecución), `TS_RUNNING` (es `sched_current`), `TS_BLOCKED` (esperando; ver `wait_kind`), `TS_DEAD` (definido; nada en el kernel lo asigna: sólo se compara en `sched.c:296` (`sched_dump`) y `sched.c:389` (`tref_get`); `thread_release` libera con `TS_FREE`; verificado con grep en todo `sotkernel/`).
+- `enum tstate`: `TS_FREE`=0 (slot libre), `TS_RUNNABLE` (en una cola de ejecución), `TS_RUNNING` (es `sched_current`), `TS_BLOCKED` (esperando; ver `wait_kind`), `TS_DEAD` (definido; nada en el kernel lo asigna: sólo se compara en `sched.c:297` (`sched_dump`) y `sched.c:390` (`tref_get`); `thread_release` libera con `TS_FREE`; verificado con grep en todo `sotkernel/`).
 - `struct tref`: nombre de un hilo, `id` (índice en el pool) y `gen` (generación: se mueve cuando el slot se libera, así un nombre viejo nunca llega a un hilo nuevo que reusa el slot; misma idea que la época del arena). `gen == 0` significa "ningún hilo".
 - `enum wait_kind`: `W_NONE`, `W_SLEEP` (dormido hasta `wake_tick`), `W_RECV` (bloqueado en Recv de un endpoint), `W_SEND` (Send encolado), `W_CALL_REPLY` (Call; esperando que lo reciban y luego la respuesta), `W_NOTIFY` (Wait de una notificación), `W_SUSPEND` (detenido por su controlador).
 - `struct tcb`, campo por campo:
@@ -30,6 +30,7 @@ estado: completo
   - `fault_cid`: id de capability del endpoint de faltas (0 = ninguno): las faltas se vuelven IPC a su manejador. `fault_badge`: badge con el que se entregan.
   - `intercept`: toda syscall de este hilo es una falta (un invitado cuyo kernel está emulado). `suspended`: detenido por su controlador, no ejecutable hasta reanudarlo (su IPC bloqueado fue cancelado). `faulted`: bloqueado esperando a su manejador de faltas; `fw` es su mensaje pendiente. `compat32`: corre en modo de compatibilidad de 32 bits (cs 0x1B, ss/ds/es 0x4B, fs vía la GDT).
   - `dbg_w[4]`, `dbg_s[4]`: depuración con `SOTK_TRACE_SYS`: última `REGS_WRITE` (rip, rax, rsp, rflags) y última falta de syscall (faultip, nr, rsp, rdi).
+  - `vtsc`: el hilo tiene reloj virtual (`SOT_TCB_VTSC`): `sched_switch` le pone `CR4.TSD` al correrlo, su `RDTSC`/`RDTSCP` trampean y se contestan con el reloj virtual de [[x86_64-vtsc.c]] (`sched.h:63`). Lo pone `tcb_resume` desde el bit 16 de `tcbobj.flags`; `alloc_tcb` lo deja en 0.
   - `fsys`: la falta pendiente es una `UnknownSyscall` (una respuesta `SOT_REPLY_SYSRET` es válida). `fmt`: los mensajes de falta van en la disposición de marco de falta (label = tipo de falta, MRs = marco guardado), la que decodifican los clientes libsotapi.
   - `fw[20]`: `[0]` = info; `[1..]` = las palabras del mensaje MR0.. (el mensaje de falta del kernel).
   - `cs`: espacio de capabilities (compartido por los hilos de un proceso), `struct cspace *`.

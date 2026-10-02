@@ -1872,6 +1872,18 @@ static void orch_handle_dave(void)
     } else {
         printf("[dave] 'antivm.exe' no esta en el binstore · se salta el Hito 5\n");
     }
+    /* ── cpuevade.exe · lo que una muestra evasiva le pregunta a la CPU ────
+     * El bit de hipervisor de CPUID, su nombre, y los tiempos de RDTSC y de RDTSC;CPUID;RDTSC.  Es lo que mira casi toda muestra antes de
+     * decidir: bajo QEMU/KVM, sin que sotKernel lo oculte, imprime VM DETECTED.  La respuesta no depende de la politica de daVE: la da la CPU. */
+    {
+        const void *ce = NULL; unsigned long cesz = 0; const char *cesrc = "?";
+        if (spawn_load_elf("cpuevade.exe", &ce, &cesz, &cesrc) == 0) {
+            printf("[dave] cpuevade.exe via %s · %lu bytes\n", cesrc, cesz);
+            dave_run("cpuevade.exe", ce, cesz, 0, "cpuevade.exe · ¿hipervisor? ¿VM exit?");
+        } else {
+            printf("[dave] 'cpuevade.exe' no esta en el binstore · se salta\n");
+        }
+    }
     /* ── EL CRITERIO GLOBAL · ransomware sobre el almacen ─────────────────
      *
      * ransom.exe hace el ciclo de un cifrador de mercado —abrir, leer,

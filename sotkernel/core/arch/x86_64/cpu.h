@@ -48,6 +48,7 @@ cpuid(uint32_t leaf, uint32_t sub, uint32_t r[4])
 #define MSR_GS_BASE	0xC0000101
 #define MSR_APIC_BASE	0x1B
 extern int fsgsbase_enabled;		/* CR4.FSGSBASE is on: rdfsbase/wrfsbase work, in the kernel and in ring 3 */
+#define CR4_TSD		(1ULL << 2)
 #define CR4_PGE		(1ULL << 7)
 #define CR4_PCIDE	(1ULL << 17)
 #define CR4_UMIP	(1ULL << 11)
@@ -59,6 +60,13 @@ void	cpuid_hide_init(int enable);	/* boot CPU: probe CPUID faulting and, if want
 void	cpuid_hide_cpu(void);		/* every CPU: switch CPUID faulting on there */
 int	cpuid_emulate(struct trapframe *tf);	/* #GP from ring 3: was it a CPUID?  1 = answered */
 extern int cpuid_hide_on;
+extern int vtsc_enabled;
+int	vtsc_emulate(struct trapframe *tf);	/* #GP from ring 3: was it RDTSC/RDTSCP of a thread with a virtual clock?  1 = answered */
+void	vtsc_switch(int on);		/* the thread about to run (not) has a virtual TSC: set CR4.TSD accordingly, on this CPU */
+uint64_t	vtsc_enter(uint64_t t1, unsigned kind);	/* the virtual TSC for an emulated instruction (0 RDTSC, 1 CPUID) whose handler began at real TSC t1 */
+void	vtsc_leave(uint64_t v, uint64_t native, unsigned kind);
+void	vtsc_cpuid(uint64_t t0);	/* CPUID emulation keeps the virtual clock too */
+int	vtsc_active(void);		/* the running thread has a virtual clock */
 void	cpu_enable_protections(void);	/* SMEP/SMAP/UMIP where the CPU has them; every CPU calls this */
 
 #endif /* SOTK_CPU_H */

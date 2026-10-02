@@ -101,6 +101,7 @@ struct sot_cnode_op {
 };
 
 #define SOT_TCB_SOTFAULT 2	/* struct sot_tcb_cfg.flags: its faults reach the handler in the fault-frame layout (UnknownSyscall, VMFault, UserException) */
+#define SOT_TCB_VTSC 4		/* struct sot_tcb_cfg.flags: its RDTSC/RDTSCP (and CPUID) show a virtual clock: the kernel's emulation cost is hidden; TCB_FLAGS bit 16 */
 #define SOT_TCB_INTERCEPT 1	/* struct sot_tcb_cfg.flags: every syscall of the thread is a fault */
 #define SOT_CFG_SPACE	1	/* cnode, vspace, fault, flags */
 #define SOT_CFG_PRIO	2

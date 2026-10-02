@@ -21,7 +21,7 @@ Ninguna.
 **Qué hace:** suma sin signo. Normal: `__builtin_add_overflow(a, b, &t)`; si desborda -1, si no `*r = t`. Frama-C: `a > UINT64_MAX - b` → -1, si no `*r = a + b`.
 **Parámetros:** `a`, `b` — sumandos; `r` — salida (no `NULL`).
 **Devuelve:** 0 o -1. En -1 `*r` no se toca.
-**Estado que toca:** `*r`. **La usan:** `arena_init`, `arena_retype`, `k_arena_create`, `k_obj_next`, `boot_alloc`, `ck_align_up`, y fuera del núcleo genérico `uspace.c:178`, `root.c` (carga ELF) y `objs.c:1356` (`SOT_OBJ_DEVFRAME`).
+**Estado que toca:** `*r`. **La usan:** `arena_init`, `arena_retype`, `k_arena_create`, `k_obj_next`, `boot_alloc`, `ck_align_up`, y fuera del núcleo genérico `uspace.c:178`, `root.c` (carga ELF) y `objs.c:1361` (`SOT_OBJ_DEVFRAME`).
 
 ### `ck_mul`
 `static inline int ck_mul(uint64_t a, uint64_t b, uint64_t *r)`  ·  `overflow.h:44`

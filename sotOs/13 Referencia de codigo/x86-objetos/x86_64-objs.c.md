@@ -60,7 +60,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 - `entry`, `sp`, `arg` — `rip`, `rsp` y `rdi` en la primera instrucción.
 - `ipcbuf` — va usuario de su `struct sot_ipcbuf` (0 = ninguno). `tls` — base TLS (`IA32_FS_BASE`).
 - `prio` — prioridad 1..20 (0 = no configurada). `intercept` — todas las syscalls del hilo son fallas. `configured` — alguien llamó a configure/start/bind. `regs_valid` — `regs` contiene registros iniciales válidos.
-- `flags` — bit 1 = FPU deshabilitada, bit 2 = ABI Linux (syscalls se vuelven fallas; refleja `intercept`), bit 4 = compat32, bit 8 = formato de falla SOT (`t->fmt`, lo pone `SOT_TCB_SOTFAULT`; el comentario del campo no lo menciona pero el código lo usa).
+- `flags` — bit 1 = FPU deshabilitada, bit 2 = ABI Linux (syscalls se vuelven fallas; refleja `intercept`), bit 4 = compat32, bit 8 = formato de falla SOT (`t->fmt`, lo pone `SOT_TCB_SOTFAULT`), bit 16 = reloj virtual (`t->vtsc`, lo pone `SOT_TCB_VTSC`; ver [[x86_64-vtsc.c]]). El comentario del campo en el código ya los lista todos.
 - `regs` (`struct sot_regs`) — registros con los que arrancará un hilo no iniciado (escritos con `SOT_OBJ_REGS_WRITE` antes de `RESUME`).
 `_Static_assert`: `sizeof(struct tcbobj) <= 4096`.
 
@@ -329,7 +329,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 3. Verifica que `cs_cid`, `vs_cid`, `fault_cid` (los distintos de 0) aún resuelvan con `k_lookup`; si alguno murió -> `-SOT_EINVAL`.
 4. `k_enter_kernel(cpu, tcb_aid)` y `thread_create_user(as, entry, sp, prio)`; toma `f = t->saved`.
 5. Si `regs_valid`: carga en el trapframe rax..r15, rip, rsp y `rflags = (regs.rflags & 0x8D5) | 0x202` (sólo flags de usuario; IF puesto). Si no, sólo `f->rdi = tb->arg`.
-6. `t->cs = &tb->cs`, `fault_cid`, `fault_badge`, `intercept`, `fmt = (flags & 8) != 0`. Si `flags & 4` (compat32): `t->compat32 = 1`, `f->cs = 0x1B`, `f->ss = 0x4B`. `t->ipcbuf`, `t->fs_base = tb->tls`, `t->gs_base = regs.gs_base` (0 si no hay regs). `tb->ref = tref_of(t)`.
+6. `t->cs = &tb->cs`, `fault_cid`, `fault_badge`, `intercept`, `fmt = (flags & 8) != 0`, `vtsc = (flags & 16) != 0` (`objs.c:484`). Si `flags & 4` (compat32): `t->compat32 = 1`, `f->cs = 0x1B`, `f->ss = 0x4B`. `t->ipcbuf`, `t->fs_base = tb->tls`, `t->gs_base = regs.gs_base` (0 si no hay regs). `tb->ref = tref_of(t)`.
 **Parámetros:** `tb` — payload del TCB · `cpu` — CPU que ejecuta (para el modelo) · `tcb_aid` — arena que contiene el TCB.
 **Devuelve:** 0; `-SOT_EEXIST` (ya corre); `-SOT_EINVAL` (no configurado / algo murió).
 **Estado que toca:** `tb->ref`, el nuevo hilo (`t`, su trapframe), el modelo (`k_enter_kernel`).
@@ -338,7 +338,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Notas:** el bit 1 de `flags` (FPU deshabilitada) no se aplica aquí.
 
 ### `do_kill`
-`static int64_t do_kill(struct tcb *cur, unsigned cpu, uint32_t aid)`  ·  `objs.c:498`
+`static int64_t do_kill(struct tcb *cur, unsigned cpu, uint32_t aid)`  ·  `objs.c:499`
 
 **Qué hace:** destruye un arena y todo lo que contiene. Pasos:
 1. Calcula el rango del kernel del arena `[pool_virt + a_base, pool_virt + a_end)`.
@@ -356,7 +356,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Notas:** `slot_delete` desde aquí puede matar hilos (si es la última capability a un TCB) y llama `unmap_cid`; los slots `CS_ARENA` se saltean para no tocar otros arenas.
 
 ### `do_reap`
-`static int64_t do_reap(uint32_t aid)`  ·  `objs.c:575`
+`static int64_t do_reap(uint32_t aid)`  ·  `objs.c:576`
 
 **Qué hace:** devuelve la memoria de un arena que ya fue matado. Si `aid == 0`, `aid > kst.ks_narena` o el arena no está en `A_DYING` -> `-SOT_EINVAL`. `k_arena_reap(aid)`; si sigue en `A_DYING` (el modelo todavía espera acuses de las CPUs) -> `-SOT_EAGAIN` y no reembolsa. Si no, `ut_tab[arena_ut[aid]].left += (a_end - a_base) / PAGE`: el presupuesto recupera sus páginas.
 **Devuelve:** 0; `-SOT_EINVAL`; `-SOT_EAGAIN` (reintentar).
@@ -365,7 +365,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `k_arena_reap` · **La usan:** `arena_reset`, `ut_reset`, `SOT_OBJ_REAP`.
 
 ### `do_retype`
-`static int64_t do_retype(unsigned cpu, uint32_t aid, uint64_t type, uint64_t pages, struct cap_slot *d)`  ·  `objs.c:588`
+`static int64_t do_retype(unsigned cpu, uint32_t aid, uint64_t type, uint64_t pages, struct cap_slot *d)`  ·  `objs.c:589`
 
 **Qué hace:** crea un objeto de tipo `type` y `pages` páginas en el arena `aid` y pone su capability en el slot `d`. Valida: `d` libre, `pages != 0`, `pages <= MEM_PAGES` (si no -> `-SOT_EINVAL`); `type` en {`T_FRAME`, `T_TCB`, `T_ENDPOINT`, `T_NOTIFICATION`, `T_CNODE`} o `T_VSPACE` con `pages >= 2` (cabecera + PML4); otros tipos -> `-SOT_EINVAL`. `k_enter_kernel(cpu, aid)`; `k_retype(aid, type, pages)`; si devuelve negativo -> `-SOT_ENOMEM`. Pone en cero las `pages` páginas del objeto (M2/Z; **mutante `MUT_OBJ_NO_ZERO`:** omite el `memset`, entrega memoria sucia). Si es `T_VSPACE`, `uas_init_pool(&v->as, base + PAGE, pages - 1)`: PML4 y pool de tablas a partir de la página 1. Llena `*d`: `type` = `CS_EP` (para endpoint), `CS_NF` (notificación) o `CS_OBJ`; `obj = aid`; `cid` = la nueva capability; `gen = 1` (grant) sólo para EP/NF.
 **Parámetros:** `cpu` · `aid` — arena vivo · `type` — `T_*` · `pages` — tamaño · `d` — slot destino (puede ser NULL: cuenta como no libre).
@@ -375,7 +375,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `free_slot`, `k_enter_kernel`, `k_retype`, `k_cap`, `memset`, `uas_init_pool` · **La usan:** `ut_retype`, `SOT_OBJ_RETYPE`, `SOT_OBJ_RETYPE2`.
 
 ### `ut_retype`
-`static int64_t ut_retype(unsigned cpu, unsigned ut, uint64_t type, uint64_t pages, struct cap_slot *d)`  ·  `objs.c:631`
+`static int64_t ut_retype(unsigned cpu, unsigned ut, uint64_t type, uint64_t pages, struct cap_slot *d)`  ·  `objs.c:632`
 
 **Qué hace:** retype desde un presupuesto (untyped). Hasta 2 intentos. En cada uno: si el presupuesto tiene arenas (`narenas > 0`) toma el más nuevo (`arenas[narenas-1]`), y si está `A_LIVE` hace `do_retype`; si el resultado no es `-SOT_ENOMEM` lo devuelve. En el primer intento fallido por falta de lugar (o sin arenas) crea otro arena: si `narenas == UT_ARENAS` -> `-SOT_ENOMEM`; `want = max(pages, UT_ARENA_PAGES)`; mientras `want >= pages`: si `left >= want` y `k_arena_create(want) > 0`, listo; si `want == pages` -> `-SOT_ENOMEM`; si no `want = max(want/2, pages)`. Después `left -= want`, `arena_ut[id] = ut`, y agrega el id a `arenas[]`. El segundo intento reintenta `do_retype` en el nuevo arena. Si ese también da -ENOMEM, devuelve ese -ENOMEM.
 **Parámetros:** `cpu` · `ut` — índice en `ut_tab` · `type`, `pages`, `d` — como `do_retype`.
@@ -385,7 +385,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `do_retype`, `k_arena_create` · **La usa:** `SOT_OBJ_RETYPE2`.
 
 ### `arena_reset`
-`static int64_t arena_reset(struct tcb *cur, unsigned cpu, struct cap_slot *s)`  ·  `objs.c:669`
+`static int64_t arena_reset(struct tcb *cur, unsigned cpu, struct cap_slot *s)`  ·  `objs.c:670`
 
 **Qué hace:** revoke sobre un "untyped" que en realidad es un arena: todo lo que contiene muere y el slot recibe un arena nuevo vacío del mismo tamaño, del mismo presupuesto. Exige `arena_of(s, &aid)` (si no -> `-SOT_EINVAL`); guarda `ut = arena_ut[aid]` y `np = (a_end - a_base)/PAGE`; `do_kill` y `do_reap` (si alguno devuelve distinto de 0, devuelve ese error: `-SOT_EBUSY` o `-SOT_EAGAIN`). Luego, si `ut_tab[ut].left < np` o `k_arena_create(np) < 0` -> `-SOT_ENOMEM` (el slot sigue nombrando el arena muerto: todo lo que pase por él fallará). Si no, `left -= np`, `arena_ut[id] = ut`, `*s = {CS_ARENA, obj=id, cid=a_epoch}`.
 **Devuelve:** 0, `-SOT_EINVAL`, `-SOT_EBUSY`, `-SOT_EAGAIN`, `-SOT_ENOMEM`.
@@ -393,7 +393,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `arena_of`, `do_kill`, `do_reap`, `k_arena_create` · **La usan:** `SOT_OBJ_ARENA_RESET`, `SOT_OBJ_CNODE_REVOKE`.
 
 ### `ut_reset`
-`static int64_t ut_reset(struct tcb *cur, unsigned cpu, unsigned ut)`  ·  `objs.c:692`
+`static int64_t ut_reset(struct tcb *cur, unsigned cpu, unsigned ut)`  ·  `objs.c:693`
 
 **Qué hace:** revoke sobre un untyped. Para cada arena `aid` de `ut_tab[ut].arenas[]`: si está `A_LIVE` y `do_kill == 0`, hace `do_reap`; si en cambio estaba `A_DYING` (muerta pero no reapada) también hace `do_reap`. Después, si el arena sigue en un estado distinto de `A_FREE` (no se pudo terminar: el llamador corre dentro de ella, o el modelo aún no reconoció su muerte), la conserva: la copia hacia adelante en `arenas[]` (`keep++`) y marca `busy`. Al final `narenas = keep` y devuelve `-SOT_EBUSY` si `busy`, si no 0. La memoria vuelve al presupuesto a medida que se reapan las arenas.
 **Parámetros:** `cur` hilo llamador · `cpu` su CPU · `ut` índice en `ut_tab`.
@@ -403,7 +403,7 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 **Usa:** `do_kill`, `do_reap` · **La usan:** `SOT_OBJ_UT_RESET`, `SOT_OBJ_CNODE_REVOKE`.
 
 ### `obj_syscall`
-`struct trapframe *obj_syscall(struct trapframe *tf, struct tcb *cur)`  ·  `objs.c:723`
+`struct trapframe *obj_syscall(struct trapframe *tf, struct tcb *cur)`  ·  `objs.c:724`
 
 **Qué hace:** despachador de `SOT_SYS_OBJ`. Lee `op = tf->rdi`, `a1 = rsi`, `a2 = rdx`, `a3 = r8`, `a4 = r9`; `r = -SOT_EINVAL` por defecto; `cpu = this_cpu()->cpu_id`. Si `!booted`, `cur == NULL` o `cur->cs == NULL` escribe `-SOT_EINVAL` en `tf->rax` y vuelve. Si no, `switch (op)` sobre los 46 casos `SOT_OBJ_*` (subsecciones siguientes); un `op` desconocido deja `r = -SOT_EINVAL`. Al final `tf->rax = r` y devuelve el mismo `tf` (nunca cambia de hilo). La mayoría de las validaciones fallidas hacen `break` sin tocar `r`, de modo que el error es `-SOT_EINVAL`.
 **Parámetros:** `tf` — marco de la syscall (entrada y salida) · `cur` — hilo llamador (`sched_current`).
@@ -415,76 +415,76 @@ Payload de un objeto `T_TCB` (una página). Describe un hilo que puede no haber 
 Cada operación se detalla a continuación. Convención: "slot" = índice en el CSpace del llamador (`slot_at(cur, ...)`), salvo donde se dice otro CNode.
 
 #### SOT_OBJ_ARENA
-`objs.c:737` · op 1. **Argumentos:** `a1` slot de un untyped, `a2` páginas, `a3` slot destino.
+`objs.c:738` · op 1. **Argumentos:** `a1` slot de un untyped, `a2` páginas, `a3` slot destino.
 **Validaciones:** `a1` es `CS_UNTYPED` con `obj < MAX_UT` y `ut_tab[obj].used`; `a3` es un slot libre (si no, `-SOT_EINVAL`). `a2 == 0`, `ut_tab[obj].left < a2` o `k_arena_create(a2)` fallido -> `-SOT_ENOMEM`.
 **Efectos:** `ut_tab[obj].left -= a2`, `arena_ut[id] = obj`, `*a3 = {CS_ARENA, obj=id, cid=a_epoch}`.
 **Devuelve:** el id del arena (> 0, no 0) en éxito. Este es el único `r` positivo de las creaciones.
 **Invariantes:** el presupuesto se carga por adelantado: la suma de arenas vivas no puede superar `total`.
 
 #### SOT_OBJ_RETYPE
-`objs.c:754` · op 2. **Argumentos:** `a1` slot de arena, `a2` tipo (`T_*`), `a3` páginas, `a4` slot destino.
+`objs.c:755` · op 2. **Argumentos:** `a1` slot de arena, `a2` tipo (`T_*`), `a3` páginas, `a4` slot destino.
 **Validaciones:** `arena_of(s)` (slot `CS_ARENA` con época vigente y arena `A_LIVE`) y las de `do_retype` (destino libre, tipo permitido, páginas). Si el slot no es un arena válido, `-SOT_EINVAL`.
 **Efectos:** un objeto en cero (M2) y su capability en el destino.
 **Devuelve:** 0; `-SOT_EINVAL`; `-SOT_ENOMEM` (arena lleno).
 
 #### SOT_OBJ_RETYPE2
-`objs.c:760` · op 43. **Argumentos:** `a1` puntero de usuario a `struct sot_retype {src, type, pages, dst_cnode, dst_idx}`.
+`objs.c:761` · op 43. **Argumentos:** `a1` puntero de usuario a `struct sot_retype {src, type, pages, dst_cnode, dst_idx}`.
 **Validaciones:** `copy_from_user` falla -> `-SOT_EFAULT`. `rt.dst_cnode` se resuelve con `cn_resolve(..., need=2)`; `rt.dst_idx` dentro de cotas; `rt.src` es slot propio. Si `src` es `CS_ARENA`: debe pasar `arena_of`; `do_retype`. Si es `CS_UNTYPED` con `obj < MAX_UT` usado: `ut_retype` (crea arenas a demanda). Cualquier otro tipo de `src` -> `-SOT_EINVAL`.
 **Efectos:** igual a RETYPE pero el destino puede estar en cualquier CNode con derecho W. Con `SOTK_TRACE_COPY` imprime las fallas de `ut_retype`.
 **Devuelve:** 0; `-SOT_EFAULT`; `-SOT_EINVAL`; `-SOT_ENOMEM`.
 
 #### SOT_OBJ_UT_RESET
-`objs.c:787` · op 44. **Argumentos:** `a1` slot de un untyped.
+`objs.c:788` · op 44. **Argumentos:** `a1` slot de un untyped.
 **Validaciones:** `CS_UNTYPED`, `obj < MAX_UT`, `used`; si no, `-SOT_EINVAL`.
 **Efectos:** `ut_reset`: mata y reapa todos los arenas del presupuesto (también las que estaban `A_DYING`); las que no pueden terminarse siguen contadas en `narenas`.
 **Devuelve:** el resultado de `ut_reset`: 0, o `-SOT_EBUSY` si alguna arena quedó sin terminar (corregido: antes devolvía 0 siempre). `-SOT_EINVAL` si no valida.
 
 #### SOT_OBJ_ARENA_RESET
-`objs.c:793` · op 45. **Argumentos:** `a1` slot de un arena.
+`objs.c:794` · op 45. **Argumentos:** `a1` slot de un arena.
 **Validaciones/efectos/devuelve:** todo lo hace `arena_reset(cur, cpu, slot_at(cur, a1))`: kill + reap + arena nuevo del mismo tamaño en el mismo slot. Errores `-SOT_EINVAL` (no es arena vivo), `-SOT_EBUSY`, `-SOT_EAGAIN`, `-SOT_ENOMEM`.
 
 #### SOT_OBJ_UT_SPLIT
-`objs.c:796` · op 29. **Argumentos:** `a1` slot de un untyped, `a2` páginas, `a3` slot destino.
+`objs.c:797` · op 29. **Argumentos:** `a1` slot de un untyped, `a2` páginas, `a3` slot destino.
 **Validaciones:** untyped válido y usado, destino libre, `a2 != 0` (si no, `-SOT_EINVAL`); `left >= a2` si no `-SOT_ENOMEM`; debe haber una entrada libre en `ut_tab` (busca desde 1 la primera con `used == 0`); si no, `-SOT_ENOMEM`.
 **Efectos:** `ut_tab[src].left -= a2`; la entrada nueva `used = 1`, `left = total = a2`; destino = `CS_UNTYPED` con `obj = id` nuevo.
 **Devuelve:** 0.
 **Notas:** el hijo parte "sin usar" (`left == total`), así que se puede copiar con `SOT_OBJ_COPY`; las páginas no vuelven al padre si el hijo se borra (no hay refund en este archivo).
 
 #### SOT_OBJ_UT_INFO
-`objs.c:820` · op 30. **Argumentos:** `a1` slot de un untyped.
+`objs.c:821` · op 30. **Argumentos:** `a1` slot de un untyped.
 **Validaciones:** untyped válido y usado; si no, `-SOT_EINVAL`.
 **Devuelve:** `ut_tab[obj].left` (páginas de presupuesto restantes). Sin efectos.
 
 #### SOT_OBJ_COPY
-`objs.c:825` · op 3. **Argumentos:** `a1` slot fuente, `a2` slot destino, `a3` máscara de derechos (bits R/W/X y `SOT_GRANT`), `a4` badge (o `SOT_KEEP_BADGE`).
+`objs.c:826` · op 3. **Argumentos:** `a1` slot fuente, `a2` slot destino, `a3` máscara de derechos (bits R/W/X y `SOT_GRANT`), `a4` badge (o `SOT_KEEP_BADGE`).
 **Validaciones y efectos:** todo en `slot_copy` (ver arriba): `-SOT_EBUSY` si es un untyped usado; copia directa de la autoridad que no es objeto de arena; derivación `k_derive` en los demás (`-SOT_EINVAL` si la fuente no resuelve o el destino no está libre; `-SOT_ENOMEM` si el modelo no tiene lugar).
 **Devuelve:** 0 o error. Ambos slots dentro del CSpace del llamador (slot NULL -> `-SOT_EINVAL`).
 
 #### SOT_OBJ_DELETE
-`objs.c:828` · op 4. **Argumentos:** `a1` slot.
+`objs.c:829` · op 4. **Argumentos:** `a1` slot.
 **Validaciones:** slot dentro de cotas y no `CS_NONE`; si no, `-SOT_EINVAL`.
 **Efectos:** `slot_delete`: puede matar el hilo de un TCB (última capability), desmapea lo que mapeó, `k_delete` (empalma los hijos al padre) y vacía el slot.
 **Devuelve:** 0.
 
 #### SOT_OBJ_REVOKE
-`objs.c:832` · op 5. **Argumentos:** `a1` slot.
+`objs.c:833` · op 5. **Argumentos:** `a1` slot.
 **Validaciones:** `is_obj_slot` (OBJ/EP/NF) y `k_cap(cid) != NULL`; si no, `-SOT_EINVAL` (un untyped o arena aquí NO se revoca: eso se hace con `UT_RESET`/`ARENA_RESET` o `CNODE_REVOKE`).
 **Efectos:** `unmap_descendants(cid)` y luego `k_revoke(cid)`: mueren todas las capabilities derivadas, no la propia.
 **Devuelve:** 0.
 **Invariantes:** M1 (se desmapea antes de revocar).
 
 #### SOT_OBJ_CNODE_COPY
-`objs.c:840` (rama `op == SOT_OBJ_CNODE_COPY`) · op 15. **Argumentos:** `a1` puntero a `struct sot_cnode_op {dst_cnode, dst_idx, src_cnode, src_idx, rights, badge}`.
+`objs.c:841` (rama `op == SOT_OBJ_CNODE_COPY`) · op 15. **Argumentos:** `a1` puntero a `struct sot_cnode_op {dst_cnode, dst_idx, src_cnode, src_idx, rights, badge}`.
 **Validaciones:** `copy_from_user` -> `-SOT_EFAULT`; `dst_cnode` con `cn_resolve(need=2)` y `src_cnode` con `need=1` (`SELF` o slot de CNode/`CS_ROOTCNODE`); si alguno es NULL -> `-SOT_EINVAL`. Luego `slot_copy(slot_in(dc, dst_idx), slot_in(sc, src_idx), rights, badge)`.
 **Efectos / devuelve:** igual que `SOT_OBJ_COPY` pero entre CNodes. Con `SOTK_TRACE_COPY` traza la copia de un `CS_IRQ`.
 
 #### SOT_OBJ_CNODE_DELETE
-`objs.c:841` · op 16. **Argumentos:** `a1` puntero a `struct sot_cnode_op`; sólo se leen `dst_cnode` y `dst_idx`.
+`objs.c:842` · op 16. **Argumentos:** `a1` puntero a `struct sot_cnode_op`; sólo se leen `dst_cnode` y `dst_idx`.
 **Validaciones:** `-SOT_EFAULT`; `cn_resolve(dst_cnode, need=2)` y `slot_in` (NULL -> `-SOT_EINVAL`); el slot no vacío (si está vacío r queda `-SOT_EINVAL`).
 **Efectos:** `slot_delete` del slot. **Devuelve:** 0.
 
 #### SOT_OBJ_CNODE_REVOKE
-`objs.c:842` · op 17. **Argumentos:** como DELETE (`dst_cnode`, `dst_idx`).
+`objs.c:843` · op 17. **Argumentos:** como DELETE (`dst_cnode`, `dst_idx`).
 **Validaciones:** `-SOT_EFAULT`; resolución del destino; el slot se despacha por tipo:
 - `CS_UNTYPED` usado: `r = ut_reset(...)` (0 o `-SOT_EBUSY`, propagado; antes devolvía 0 siempre).
 - `CS_ARENA`: `arena_reset` (errores propios).
@@ -493,7 +493,7 @@ Cada operación se detalla a continuación. Convención: "slot" = índice en el 
 **Efectos:** el revoke "universal" por CNode, incluye los untyped y arenas.
 
 #### SOT_OBJ_MAP
-`objs.c:879` · op 6. **Argumentos:** `a1` slot de un frame (`T_FRAME`) o de un `CS_DEVFRAME`, `a2` va destino (alineada a 4 KiB), `a3` derechos (bits 0..2 = R/W/X; bit 8 = `SOT_MAP_REMAP`), `a4` slot de VSpace o `SOT_CNODE_SELF`.
+`objs.c:880` · op 6. **Argumentos:** `a1` slot de un frame (`T_FRAME`) o de un `CS_DEVFRAME`, `a2` va destino (alineada a 4 KiB), `a3` derechos (bits 0..2 = R/W/X; bit 8 = `SOT_MAP_REMAP`), `a4` slot de VSpace o `SOT_CNODE_SELF`.
 **Rama dispositivo (`CS_DEVFRAME`):** `prot = a3 & 7` se reduce a R|W (nunca X: se pide por defecto y se concede sin X). Exige espacio resoluble (`vs_resolve`), `UP_R` presente, `a2` alineada y `user_range_ok(a2, badge*PAGE)`; si no `-SOT_EINVAL`. Si alguna de las páginas ya está mapeada (`uas_pte & 1`) -> `-SOT_EEXIST`; si `mfree == 0` -> `-SOT_ENOMEM`. Mapea cada página con `uas_map(das, va, cid + n*PAGE, prot | UP_DEV)` (`cid` es la dirección física; UP_DEV = sin caché); si falta una página de tabla, deshace lo mapeado y `-SOT_ENOMEM`. Registra con `mrec_add(das, a2, DEV_CID, npages)`: sin capability real, el barrido nunca lo toca; sólo `SOT_OBJ_UNMAP` o la muerte del espacio lo quita.
 **Rama frame:** exige `obj_cap(s)` resoluble y `T_FRAME`. Con `SOT_MAP_REMAP`, `prot &= kc_rights | UP_X` (la W que la capability no tenga se descarta en silencio; la X que no tenga se conserva y la comprobación siguiente la rechaza). Exige `prot & UP_R` y `prot & ~kc_rights == 0` (no más de lo que la capability permite) -> si no `-SOT_EINVAL`. Calcula `size = k_size`, `npages`; `vs_resolve` válido, `a2` alineada, `user_range_ok(a2, size)`. **M3:** `W` y `X` a la vez sin `as->allow_wx` -> `-SOT_EINVAL`. Con REMAP busca en la cadena `hva` un registro del mismo `(as, va, cid)` y lo desmapea (`mrec_unmap`). Luego exige que ninguna de las páginas esté mapeada (`-SOT_EEXIST`) y `mfree != 0` (`-SOT_ENOMEM`). `k_enter_kernel(cpu, s->obj)`, `k_touch(s->cid)` (el frame ya no es "fresco": Z), mapea cada página `pa = pool_paddr + k_off` con `prot` (más `UP_WX` si W+X); en falta de páginas de tabla deshace y `-SOT_ENOMEM`. `mrec_add(as, a2, s->cid, npages)`.
 **Devuelve:** 0 o el error indicado.
@@ -501,173 +501,173 @@ Cada operación se detalla a continuación. Convención: "slot" = índice en el 
 **Notas:** el remap no es atómico: el mapeo viejo se desmapea antes de validar el resto, de modo que un `-SOT_EEXIST`/`-SOT_ENOMEM` posterior deja el frame sin el mapeo previo. El mapeo se hace con cualquier VSpace con derecho W al que el llamador acceda, no sólo el propio.
 
 #### SOT_OBJ_UNMAP
-`objs.c:969` · op 7. **Argumentos:** `a1` va, `a2` slot de VSpace o `SELF`.
+`objs.c:970` · op 7. **Argumentos:** `a1` va, `a2` slot de VSpace o `SELF`.
 **Validaciones:** `vs_resolve` NULL -> `-SOT_EINVAL`. Busca en la cadena `hva[hva_of(as, a1)]` un registro con `m_as == as` y `m_va == a1` EXACTO (el inicio del tramo, no una página interior); si no hay -> `-SOT_ENOENT`.
 **Efectos:** `mrec_unmap`: desmapea todo el tramo (todas sus páginas) y libera el registro. Sirve también para mapeos de dispositivo.
 **Devuelve:** 0, `-SOT_EINVAL`, `-SOT_ENOENT`.
 
 #### SOT_OBJ_UNMAP_FRAME
-`objs.c:983` · op 28. **Argumentos:** `a1` slot de frame.
+`objs.c:984` · op 28. **Argumentos:** `a1` slot de frame.
 **Validaciones:** `obj_cap(s)` resoluble; si no `-SOT_EINVAL`.
 **Efectos:** `unmap_cid(s->cid)`: desmapea todo lo que esa capability mapeó, en todos los espacios. **Devuelve:** 0.
 
 #### SOT_OBJ_TCB_CONFIGURE
-`objs.c:990` · op 18. **Argumentos:** `a1` slot de un TCB (derecho W), `a2` puntero a `struct sot_tcb_cfg {mask, cnode, vspace, fault, prio, flags, entry, sp, arg, ipcbuf, tls}`.
+`objs.c:991` · op 18. **Argumentos:** `a1` slot de un TCB (derecho W), `a2` puntero a `struct sot_tcb_cfg {mask, cnode, vspace, fault, prio, flags, entry, sp, arg, ipcbuf, tls}`.
 Sólo cambian los campos nombrados en `cfg.mask`; no cambia nada a menos que TODAS las validaciones pasen.
-**Validaciones (en orden):** TCB resoluble con derecho 2 (si no `-SOT_EINVAL`); `copy_from_user` (`-SOT_EFAULT`); `mask & ~SOT_CFG_ALL` o `flags & ~(INTERCEPT|SOTFAULT)` -> `-SOT_EINVAL`. Con `SOT_CFG_SPACE` y hilo ya iniciado (`live`): `-SOT_EEXIST` si `live == cur` o no viene `SOT_TCB_SOTFAULT` (sólo el controlador, con ese flag, puede re-fijar los espacios: exec). `SOT_CFG_PRIO`: 1..20. `SOT_CFG_CTX`: `entry` y `sp` en rango de usuario, `sp` alineado a 8. `SOT_CFG_IPCBUF`: si no es 0, rango de usuario por `sizeof(struct sot_ipcbuf)`, alineado a 8 y dentro de una página. `SOT_CFG_TLS`: si no es 0, rango de usuario. `SOT_CFG_SPACE`: `cn_resolve(cnode, need=3)` (R+W) y `vs_resolve(vspace)` no NULL; si `cnode != SELF` guarda su slot (`cn`), idem `vs`; si `fault != 0`, ese índice se busca en el CSpace NUEVO (`csv`), debe ser `CS_EP` con endpoint resoluble y derecho W; si `fault == 0` y se pidió `INTERCEPT` -> `-SOT_EINVAL` (interceptar sin a quién preguntar).
-**Efectos:** SPACE: `tb->cs = *csv`, `tb->as`, `cs_cid`/`vs_cid`/`fault_cid` (0 si es SELF/ninguno), `fault_badge`; `intercept` se fija desde `flags & INTERCEPT` sólo si no viene `SOTFAULT` (que, en cambio, enciende el bit 8 de `tb->flags`); si hay hilo vivo se actualizan `live->as`, `cs`, `fault_cid`, `fault_badge`, `fmt` (no `intercept`). PRIO: `tb->prio` y `thread_set_prio` en el vivo. CTX: `entry`, `sp`, `arg` (no afecta a un hilo vivo). IPCBUF/TLS: en `tb` y en el hilo vivo (`ipcbuf`, `fs_base`). Al final `configured = 1`.
+**Validaciones (en orden):** TCB resoluble con derecho 2 (si no `-SOT_EINVAL`); `copy_from_user` (`-SOT_EFAULT`); `mask & ~SOT_CFG_ALL` o `flags & ~(INTERCEPT|SOTFAULT|VTSC)` -> `-SOT_EINVAL` (`SOT_TCB_VTSC` = 4 es nuevo). Con `SOT_CFG_SPACE` y hilo ya iniciado (`live`): `-SOT_EEXIST` si `live == cur` o no viene `SOT_TCB_SOTFAULT` (sólo el controlador, con ese flag, puede re-fijar los espacios: exec). `SOT_CFG_PRIO`: 1..20. `SOT_CFG_CTX`: `entry` y `sp` en rango de usuario, `sp` alineado a 8. `SOT_CFG_IPCBUF`: si no es 0, rango de usuario por `sizeof(struct sot_ipcbuf)`, alineado a 8 y dentro de una página. `SOT_CFG_TLS`: si no es 0, rango de usuario. `SOT_CFG_SPACE`: `cn_resolve(cnode, need=3)` (R+W) y `vs_resolve(vspace)` no NULL; si `cnode != SELF` guarda su slot (`cn`), idem `vs`; si `fault != 0`, ese índice se busca en el CSpace NUEVO (`csv`), debe ser `CS_EP` con endpoint resoluble y derecho W; si `fault == 0` y se pidió `INTERCEPT` -> `-SOT_EINVAL` (interceptar sin a quién preguntar).
+**Efectos:** SPACE: `tb->cs = *csv`, `tb->as`, `cs_cid`/`vs_cid`/`fault_cid` (0 si es SELF/ninguno), `fault_badge`; `intercept` se fija desde `flags & INTERCEPT` sólo si no viene `SOTFAULT` (que, en cambio, enciende el bit 8 de `tb->flags`); `SOT_TCB_VTSC` en `flags` enciende el bit 16 de `tb->flags` (`objs.c:1052`; nunca lo apaga); si hay hilo vivo se actualizan `live->as`, `cs`, `fault_cid`, `fault_badge`, `fmt` y `vtsc` (no `intercept`). PRIO: `tb->prio` y `thread_set_prio` en el vivo. CTX: `entry`, `sp`, `arg` (no afecta a un hilo vivo). IPCBUF/TLS: en `tb` y en el hilo vivo (`ipcbuf`, `fs_base`). Al final `configured = 1`.
 **Devuelve:** 0; `-SOT_EFAULT`; `-SOT_EEXIST`; `-SOT_EINVAL`. Una máscara 0 es válida y sólo marca `configured`.
 
 #### SOT_OBJ_TCB_RESUME
-`objs.c:1083` · op 19. **Argumentos:** `a1` slot de un TCB (derecho W).
+`objs.c:1087` · op 19. **Argumentos:** `a1` slot de un TCB (derecho W).
 **Validaciones/efectos:** `slot_payload(T_TCB, 2)` (si no `-SOT_EINVAL`) y todo lo de `tcb_resume`: arranca el hilo configurado, o despierta uno suspendido. **Devuelve:** 0, `-SOT_EEXIST` (ya corre), `-SOT_EINVAL`.
 
 #### SOT_OBJ_TCB_START
-`objs.c:1091` · op 11. Forma corta: corre un hilo en el espacio y CSpace del propio llamador. **Argumentos:** `a1` slot de TCB, `a2` entry, `a3` tope de pila, `a4` = prio (bits 0..7) | slot de fault << 8 (`SOT_START_FAULT_SHIFT`) | `SOT_START_INTERCEPT` (bit 16).
+`objs.c:1095` · op 11. Forma corta: corre un hilo en el espacio y CSpace del propio llamador. **Argumentos:** `a1` slot de TCB, `a2` entry, `a3` tope de pila, `a4` = prio (bits 0..7) | slot de fault << 8 (`SOT_START_FAULT_SHIFT`) | `SOT_START_INTERCEPT` (bit 16).
 **Validaciones:** `(a4 >> 17) != 0` o TCB irresoluble (derecho 2) -> `-SOT_EINVAL`; prio 1..20; `entry` y `sp` en rango de usuario y `sp & 7 == 0`; si el TCB ya tiene un hilo vivo -> `-SOT_EEXIST`; si `fault != 0`: el slot (en el CSpace del llamador) debe ser `CS_EP` con endpoint resoluble y W, y se guardan `fault_cid`/`fault_badge`; si `fault == 0` e `INTERCEPT` -> `-SOT_EINVAL`; sin ninguno se ponen en 0.
 **Efectos:** rellena el `tcbobj` con `cs = *cur->cs`, `as = cur->as`, `cs_cid = vs_cid = 0`, `intercept`, `prio`, `entry`, `sp`, `arg = ipcbuf = tls = 0`, `regs_valid = 0`, `configured = 1`, y llama `tcb_resume`.
 **Devuelve:** el resultado de `tcb_resume` (0, `-SOT_EEXIST`, `-SOT_EINVAL`).
 **Notas:** los campos del tcbobj ya se modificaron aunque `tcb_resume` falle. Corregido: `regs_valid = 0` (la forma corta nombra entry y pila, y los registros escritos antes con `REGS_WRITE` no son con los que corre). Antes no se reiniciaba y `tcb_resume` arrancaba con `tb->regs` en lugar de `entry`/`sp`. Mutante `MUT_TCB_START_KEEPS_REGS`: omite el `regs_valid = 0` y restaura ese defecto.
 
 #### SOT_OBJ_KILL
-`objs.c:1134` · op 8. **Argumentos:** `a1` slot de un arena.
+`objs.c:1138` · op 8. **Argumentos:** `a1` slot de un arena.
 **Validaciones:** `arena_of` (arena vivo con época vigente); si no, `-SOT_EINVAL`.
 **Efectos:** `do_kill`. **Devuelve:** 0 o `-SOT_EBUSY` (el llamador vive dentro). El arena queda `A_DYING`; el slot sigue ahí hasta `REAP`.
 
 #### SOT_OBJ_REAP
-`objs.c:1139` · op 9. **Argumentos:** `a1` slot de un arena.
+`objs.c:1143` · op 9. **Argumentos:** `a1` slot de un arena.
 **Validaciones:** el slot es `CS_ARENA` con `1 <= obj <= ks_narena` y corresponde a ESTA vida del arena: `arena_tab[obj].a_epoch == s->cid + 1` (el KILL movió la época exactamente una vez) o bien el arena está retirado en `EPOCH_MAX` (`a_epoch == EPOCH_MAX && s->cid >= EPOCH_MAX - 1`); si no, `-SOT_EINVAL`. Sin esa guarda un slot viejo podría terminar el reap de un dueño posterior del mismo id de arena. Es una guarda sin prueba: con las operaciones actuales no hay forma de construir un slot viejo (las capabilities de arena no se copian). Luego `do_reap` (`-SOT_EINVAL` si no está `A_DYING`; `-SOT_EAGAIN` si el modelo aún no terminó).
 **Efectos:** devuelve las páginas al presupuesto y, si `r == 0`, vacía el slot. **Devuelve:** 0, `-SOT_EINVAL`, `-SOT_EAGAIN`.
 
 #### SOT_OBJ_REGS_READ
-`objs.c:1151` (compartido con `REGS_WRITE`, rama `op == SOT_OBJ_REGS_READ`) · op 13. **Argumentos:** `a1` slot de TCB (derecho R=1), `a2` puntero a `struct sot_regs` destino.
+`objs.c:1155` (compartido con `REGS_WRITE`, rama `op == SOT_OBJ_REGS_READ`) · op 13. **Argumentos:** `a1` slot de TCB (derecho R=1), `a2` puntero a `struct sot_regs` destino.
 **Validaciones:** TCB resoluble; si el hilo asociado es `cur` -> `-SOT_EBUSY`.
 **Efectos:** si el hilo existe lee su trapframe `t->saved` (rax..r15, rip, rsp, rflags, `fs_base`, `gs_base`); si no ha arrancado, usa `tb->regs` si `regs_valid`, o los valores iniciales (`rdi = arg`, `rip = entry`, `rsp = sp`, `rflags = 0x202`); en el caso no iniciado `fs_base = tb->tls`. `copy_to_user`.
 **Devuelve:** 0, `-SOT_EFAULT`, `-SOT_EBUSY`, `-SOT_EINVAL`.
 **Notas (M6):** el código sólo rechaza al propio llamador (`t == cur`); no comprueba el estado (`t->state`, `faulted`) del hilo destino (las únicas guardas son `slot_payload` + `tref_get` + `t == cur`). Eso es lo que el comentario de la regla M6 dice ahora: vale para cualquier hilo que no sea el llamador mientras el planificador corre en una CPU (el marco guardado es válido porque el hilo no está corriendo); con hilos en varias CPUs, `t->saved` de un hilo en ejecución no sería su estado vigente y habría que restringirlo. (El comentario anterior, que hablaba sólo de hilos esperando a su manejador de fallas, estaba desactualizado y se corrigió.)
 
 #### SOT_OBJ_REGS_WRITE
-`objs.c:1152` (rama de escritura) · op 14. **Argumentos:** `a1` slot de TCB (derecho W=2), `a2` puntero a `struct sot_regs` fuente.
+`objs.c:1156` (rama de escritura) · op 14. **Argumentos:** `a1` slot de TCB (derecho W=2), `a2` puntero a `struct sot_regs` fuente.
 **Validaciones:** TCB resoluble; hilo `!= cur` (`-SOT_EBUSY`); `copy_from_user` (`-SOT_EFAULT`); `user_range_ok(rip, 1)` y `user_range_ok(rsp, 1)` (si no `-SOT_EINVAL`; **mutante `MUT_OBJ_NO_RIPCHECK`:** omite este control y permitiría un rip de kernel o no canónico); `fs_base` no nulo debe estar en rango de usuario. `rflags` se sanea a `(rflags & 0x8D5) | 0x202`. `gs_base` no se valida.
 **Efectos:** si no ha arrancado: `tb->tls = fs_base`, `tb->regs = rg`, `regs_valid = 1`. Si hay hilo: copia los 15 registros generales, rip, rsp, rflags al trapframe; guarda `dbg_w[0..3]` (rip, rax, rsp, rflags); fija `f->err = 1` (los registros escritos vuelven por `iretq`, porque SYSRET pisaría `rcx` y `r11`); `fs_base`, `gs_base` del hilo.
 **Devuelve:** 0, `-SOT_EFAULT`, `-SOT_EBUSY`, `-SOT_EINVAL`.
 **Invariantes:** nunca una dirección de kernel ni no canónica en `rip`/`rsp` (salvo el mutante).
 
 #### SOT_OBJ_TCB_FLAGS
-`objs.c:1220` · op 37. **Argumentos:** `a1` slot de TCB (W), `a2` bits a limpiar, `a3` bits a poner.
-**Validaciones:** TCB resoluble; el valor nuevo `(flags & ~a2) | a3` (con truncado a 32 bits) no puede tener bits fuera de `0xF` (si no `-SOT_EINVAL`); el bit 2 (ABI Linux) exige `fault_cid != 0`.
-**Efectos:** `tb->flags` = el nuevo; `tb->intercept = flags & 2`; si hay hilo vivo: `intercept`, `fmt` (bit 8), `compat32` (bit 4) y `saved->cs`/`ss` (`0x1B`/`0x4B` compat32, `0x2B`/`0x23` normal).
+`objs.c:1224` · op 37. **Argumentos:** `a1` slot de TCB (W), `a2` bits a limpiar, `a3` bits a poner.
+**Validaciones:** TCB resoluble; el valor nuevo `(flags & ~a2) | a3` (con truncado a 32 bits) no puede tener bits fuera de `0x1F` (máscara `~31u`, antes `~15u`; si no `-SOT_EINVAL`); el bit 2 (ABI Linux) exige `fault_cid != 0`.
+**Efectos:** `tb->flags` = el nuevo; `tb->intercept = flags & 2`; si hay hilo vivo: `intercept`, `fmt` (bit 8), `vtsc` (bit 16, `objs.c:1240`), `compat32` (bit 4) y `saved->cs`/`ss` (`0x1B`/`0x4B` compat32, `0x2B`/`0x23` normal).
 **Devuelve:** los flags resultantes (>= 0).
 
 #### SOT_OBJ_TCB_SUSPEND
-`objs.c:1243` · op 33. **Argumentos:** `a1` slot de TCB (W).
+`objs.c:1248` · op 33. **Argumentos:** `a1` slot de TCB (W).
 **Validaciones:** TCB resoluble; sin hilo (no iniciado) -> `-SOT_EINVAL`; hilo `== cur` -> `-SOT_EBUSY`.
 **Efectos:** `thread_suspend(t)`. **Devuelve:** 0.
 
 #### SOT_OBJ_FRAME_ADDR
-`objs.c:1259` · op 20. **Argumentos:** `a1` slot de un frame.
+`objs.c:1264` · op 20. **Argumentos:** `a1` slot de un frame.
 **Validaciones:** `obj_cap` resoluble y `T_FRAME`; si no `-SOT_EINVAL`. No comprueba derechos.
 **Devuelve:** la dirección FÍSICA (`pool_paddr + k_off`), sirve para DMA. No hace `k_touch` (el modelo no se entera de que el frame puede ser escrito por un dispositivo; no verificado el impacto sobre Z).
 
 #### SOT_OBJ_SET_FAULTFRAME
-`objs.c:1268` · op 46. **Argumentos:** `a1` slot de un frame propio con derecho de escritura, o `~0` para limpiar.
+`objs.c:1273` · op 46. **Argumentos:** `a1` slot de un frame propio con derecho de escritura, o `~0` para limpiar.
 **Validaciones:** `a1 == ~0` limpia (`cur->ffcid = 0`, 0). Si no: `obj_cap` resoluble y `T_FRAME`; `kc_rights & UP_W` (**mutante `MUT_FF_NO_WRITE_CHECK`:** omite este control: el kernel escribiría en un frame que el manejador no puede escribir); `k_size >= SOT_FAULTFRAME_WORDS * 8` (19 palabras); todos los fallos `-SOT_EINVAL`.
 **Efectos:** `k_enter_kernel`, `k_touch(s->cid)` (el kernel lo escribirá: deja de ser "fresco", Z), `cur->ffcid = s->cid`. **Mutante `MUT_FF_STALE_USE`:** además cachea `cur->ffva` (dirección de kernel); un uso por dirección cacheada escribiría en un frame muerto.
 **Devuelve:** 0.
 
 #### SOT_OBJ_SET_IPCBUF
-`objs.c:1294` · op 21. **Argumentos:** `a1` va del `struct sot_ipcbuf` del hilo llamador.
+`objs.c:1299` · op 21. **Argumentos:** `a1` va del `struct sot_ipcbuf` del hilo llamador.
 **Validaciones:** `user_range_ok(a1, sizeof(struct sot_ipcbuf))`, alineada a 8, y `(a1 & 0xFFF) + 1024 <= 4096` (dentro de una página); si no, `-SOT_EINVAL`.
 **Efectos:** `cur->ipcbuf = a1`. **Devuelve:** 0.
 
 #### SOT_OBJ_IOPORT_IN
-`objs.c:1300` (compartido con OUT) · op 22. **Argumentos:** `a1` slot `CS_IOPORT`, `a2` puerto, `a3` tamaño (1, 2 o 4).
+`objs.c:1305` (compartido con OUT) · op 22. **Argumentos:** `a1` slot `CS_IOPORT`, `a2` puerto, `a3` tamaño (1, 2 o 4).
 **Validaciones:** slot `CS_IOPORT`; tamaño en {1,2,4}; `port + size - 1 <= 0xFFFF`; `port >= s->obj` y `port + size - 1 <= s->gen` (rango inclusivo del slot; **mutante `MUT_IO_NO_RANGE`:** quita el chequeo de rango del slot). Cualquier fallo -> `-SOT_EPERM` (aquí no `-SOT_EINVAL`).
 **Efectos:** ejecuta `inb`/`inw`/`inl`. **Devuelve:** el valor leído, sin signo.
 
 #### SOT_OBJ_IOPORT_OUT
-`objs.c:1301` · op 23. **Argumentos:** `a1` slot `CS_IOPORT`, `a2` puerto, `a3` tamaño, `a4` valor.
+`objs.c:1306` · op 23. **Argumentos:** `a1` slot `CS_IOPORT`, `a2` puerto, `a3` tamaño, `a4` valor.
 **Validaciones:** las mismas que IN (`-SOT_EPERM`).
 **Efectos:** `outb`/`outw`/`outl` con `a4` truncado al tamaño. **Devuelve:** 0.
 
 #### SOT_OBJ_ISSUE
-`objs.c:1340` · op 42. **Argumentos:** `a1` puntero a `struct sot_issue {kind, src, dst_cnode, dst_idx, a, b}`.
+`objs.c:1345` · op 42. **Argumentos:** `a1` puntero a `struct sot_issue {kind, src, dst_cnode, dst_idx, a, b}`.
 **Validaciones:** `-SOT_EFAULT`; `src` slot propio no NULL; destino `cn_resolve(dst_cnode, need=2)` + `slot_in` y libre (si no `-SOT_EINVAL`). `kind == SOT_ISSUE_IOPORT`: `src` es `CS_IOPORT` y `a <= b <= 0xFFFF`, `a >= src->obj`, `b <= src->gen`. `kind == SOT_ISSUE_IRQ`: `src` es `CS_IRQCTL` y `(a & 0xFF) < IRQ_GSI_MAX` (48). Otro `kind` -> `-SOT_EINVAL`.
 **Efectos:** IOPORT: destino `{CS_IOPORT, obj=a, gen=b}`. IRQ: destino `{CS_IRQ, obj=gsi, gen=(a>>8)&3, cid=0}` (no ligado; bit 0 = nivel, bit 1 = activo en bajo).
 **Devuelve:** 0.
 
 #### SOT_OBJ_IOPORT_MINT
-`objs.c:1368` · op 24. **Argumentos:** `a1` slot `CS_IOPORT`, `a2` slot destino, `a3` primer puerto, `a4` último puerto.
+`objs.c:1373` · op 24. **Argumentos:** `a1` slot `CS_IOPORT`, `a2` slot destino, `a3` primer puerto, `a4` último puerto.
 **Validaciones:** `CS_IOPORT`; destino libre; `a3 <= a4 <= 0xFFFF`; `a3 >= s->obj`, `a4 <= s->gen`; si no, `-SOT_EINVAL`.
 **Efectos:** destino `{CS_IOPORT, obj=a3, gen=a4}` (más angosta; no se registra como derivada en `kern.c`). **Devuelve:** 0.
 
 #### SOT_OBJ_DEVFRAME
-`objs.c:1376` · op 25. **Argumentos:** `a1` slot `CS_DEVMEM`, `a2` dirección física (alineada a 4 KiB), `a3` páginas (1..256), `a4` slot destino.
+`objs.c:1381` · op 25. **Argumentos:** `a1` slot `CS_DEVMEM`, `a2` dirección física (alineada a 4 KiB), `a3` páginas (1..256), `a4` slot destino.
 **Validaciones:** `CS_DEVMEM`, destino libre, `a2` alineada, `a3` en 1..256, `a2 < 2^46`, `a2 + a3*PAGE` sin overflow (`ck_add`) -> si no `-SOT_EINVAL`. Luego `-SOT_EPERM` si el rango se solapa con RAM del `memmap` (**mutante `MUT_DEV_ALLOW_RAM`:** desactiva esa prohibición), con la página del I/O APIC (`0xFEC00000..0xFEC01000`), con la del local APIC (`0xFEE00000..0xFEE01000`) o si `a2 < 0x100000` (el agujero legacy: BIOS, VGA, option ROMs).
 **Efectos:** destino `{CS_DEVFRAME, cid = a2 (física), badge = a3 (páginas)}`.
 **Devuelve:** 0.
 **Invariantes:** la RAM sólo se obtiene por arenas, nunca por frames de dispositivo.
 
 #### SOT_OBJ_IRQ_BIND
-`objs.c:1403` · op 26. **Argumentos:** `a1` slot `CS_IRQCTL`, `a2` = gsi (bits 0..7) | nivel << 8 | activo-en-bajo << 9, `a3` slot de una notificación (derecho W), `a4` slot destino del handler.
+`objs.c:1408` · op 26. **Argumentos:** `a1` slot `CS_IRQCTL`, `a2` = gsi (bits 0..7) | nivel << 8 | activo-en-bajo << 9, `a3` slot de una notificación (derecho W), `a4` slot destino del handler.
 **Validaciones:** `CS_IRQCTL`; destino libre; `a3` es `CS_NF` y su payload resoluble con derecho 2 (si no `-SOT_EINVAL`); `irq_bind` devuelve -2 -> `-SOT_EEXIST` (la línea ya tiene dueño); otro valor distinto de 0 -> `-SOT_EINVAL`.
 **Efectos:** liga la línea a la notificación (con su `cid` y `badge`) y deja `{CS_IRQ, obj=gsi, gen=(a2>>8)&3, cid=1}` en el destino: `gen` guarda nivel | activo-en-bajo << 1, igual que `IRQ_GET`, de modo que un `IRQ_CLEAR` seguido de `IRQ_SET` religa la línea con el mismo nivel y polaridad (corregido: antes `gen = 0`). Sin prueba: no se puede observar desde anillo 3.
 **Devuelve:** 0.
 
 #### SOT_OBJ_IRQ_GET
-`objs.c:1425` · op 35. **Argumentos:** `a1` slot `CS_IRQCTL`, `a2` gsi | nivel << 8 | activo-en-bajo << 9, `a3` slot destino.
+`objs.c:1430` · op 35. **Argumentos:** `a1` slot `CS_IRQCTL`, `a2` gsi | nivel << 8 | activo-en-bajo << 9, `a3` slot destino.
 **Validaciones:** `CS_IRQCTL`, destino libre, `(a2 & 0xFF) < IRQ_GSI_MAX`; si no `-SOT_EINVAL`.
 **Efectos:** destino `{CS_IRQ, obj=gsi, gen=(a2>>8)&3, cid=0}`: un handler sin ligar. **Devuelve:** 0.
 
 #### SOT_OBJ_IRQ_SET
-`objs.c:1433` · op 36. **Argumentos:** `a1` slot `CS_IRQ`, `a2` slot de notificación (W).
+`objs.c:1438` · op 36. **Argumentos:** `a1` slot `CS_IRQ`, `a2` slot de notificación (W).
 **Validaciones:** `CS_IRQ`; `a2` `CS_NF` con payload resoluble y derecho 2; `irq_bind(s->obj, s->gen & 1, (s->gen >> 1) & 1, nf->cid, nf->badge)`: -2 -> `-SOT_EEXIST`, otro error -> `-SOT_EINVAL`.
 **Efectos:** liga y desenmascara; `s->cid = 1`. **Devuelve:** 0.
 
 #### SOT_OBJ_IRQ_CLEAR
-`objs.c:1453` · op 38. **Argumentos:** `a1` slot `CS_IRQ`.
+`objs.c:1458` · op 38. **Argumentos:** `a1` slot `CS_IRQ`.
 **Validaciones:** `CS_IRQ`, si no `-SOT_EINVAL`.
 **Efectos:** `irq_unbind(s->obj)`: desliga la línea: `irq_unbind` (`irq.c:83`) enmascara la entrada del I/O APIC y deja `bind[gsi] = {0}` (`used = 0`), es decir la línea queda LIBRE en `irq.c` (el comentario del código lo dice así ahora; antes decía «the line stays this handler's, bound to nothing»): otro `IRQ_BIND`/`IRQ_SET` puede tomarla y entonces el `IRQ_SET` de este handler devolverá `-SOT_EEXIST`. Si la línea no estaba ligada (`used == 0`) no hace nada y igual devuelve 0. El `cid` del slot no se modifica (sigue valiendo 1 si estaba ligado). **Devuelve:** 0.
 
 #### SOT_OBJ_IRQ_ACK
-`objs.c:1460` · op 27. **Argumentos:** `a1` slot `CS_IRQ`.
+`objs.c:1465` · op 27. **Argumentos:** `a1` slot `CS_IRQ`.
 **Validaciones:** `CS_IRQ` y `irq_ack(s->obj) == 0`; si no `-SOT_EINVAL`.
 **Efectos:** desenmascara la línea de nuevo (se enmascara mientras hay una señal pendiente). **Devuelve:** 0.
 
 #### SOT_OBJ_SAVE_CALLER
-`objs.c:1465` · op 31. **Argumentos:** `a1` slot destino.
+`objs.c:1470` · op 31. **Argumentos:** `a1` slot destino.
 **Validaciones:** destino libre y `cur->reply_to.gen != 0` (hay un Call sin responder); si no `-SOT_EINVAL`.
 **Efectos:** destino `{CS_REPLY, obj = reply_to.id, gen = reply_to.gen}` y `cur->reply_to = {0,0}`: la respuesta se guarda para después y el servidor puede atender a otro. Un `Send` sobre ese slot responde una vez. **Devuelve:** 0.
 
 #### SOT_OBJ_SET_TLS
-`objs.c:1473` · op 32. **Argumentos:** `a1` base TLS.
+`objs.c:1478` · op 32. **Argumentos:** `a1` base TLS.
 **Validaciones:** `a1 == 0` o `user_range_ok(a1, 1)`; si no `-SOT_EINVAL`.
 **Efectos:** `cur->fs_base = a1` y `wrmsr(0xC0000100, a1)` (`IA32_FS_BASE`). **Devuelve:** 0.
 
 #### SOT_OBJ_VS_ALLOW_WX
-`objs.c:1480` · op 34. **Argumentos:** `a1` slot de VSpace (o `SELF`), `a2` 0/1.
+`objs.c:1485` · op 34. **Argumentos:** `a1` slot de VSpace (o `SELF`), `a2` 0/1.
 **Validaciones:** `vs_resolve` no NULL; si no `-SOT_EINVAL`.
 **Efectos:** `as->allow_wx = (a2 != 0)`: ese espacio puede tener páginas W+X a la vez (un invitado cuyo espacio no es del kernel vigilar). Afecta a `SOT_OBJ_MAP` (M3). **Devuelve:** 0.
 **Notas:** con `SELF` o un slot `CS_ROOTVSPACE` cambia el espacio del propio llamador.
 
 #### SOT_OBJ_SLOT_TYPE
-`objs.c:1489` · op 41. **Argumentos:** `a1` slot.
+`objs.c:1494` · op 41. **Argumentos:** `a1` slot.
 **Efectos:** ninguno. **Devuelve:** 0 si el slot es vacío o está fuera de cotas; si no, `1 + s->type` (el valor de `enum cap_type` más 1).
 
 #### SOT_OBJ_DUMMY
-`objs.c:1493` · op 39. **Argumentos:** `a1` slot destino.
+`objs.c:1498` · op 39. **Argumentos:** `a1` slot destino.
 **Validaciones:** destino libre; si no `-SOT_EINVAL`.
 **Efectos:** destino `{CS_DUMMY}`: capability de relleno (el runtime responde cuando se la invoca). **Devuelve:** 0.
 
 #### SOT_OBJ_TCB_BIND_SELF
-`objs.c:1500` · op 40. **Argumentos:** `a1` slot de un TCB sin iniciar (derecho W).
+`objs.c:1505` · op 40. **Argumentos:** `a1` slot de un TCB sin iniciar (derecho W).
 **Validaciones:** TCB resoluble, `tb->ref.gen == 0`, `cur->cs` y `cur->as` no NULL; si no `-SOT_EINVAL`.
 **Efectos:** `tb->cs = *cur->cs`, `tb->as = cur->as`, `tb->prio = cur->prio`, `configured = 1`, `tb->ref = tref_of(cur)`: el objeto TCB pasa a nombrar al hilo llamador (el hilo inicial). **Devuelve:** 0.
 
 #### SOT_OBJ_STAT
-`objs.c:1513` · op 12. Sin argumentos. **Devuelve:** `sched_user_threads()` (cantidad de hilos de usuario vivos; para tests y contabilidad).
+`objs.c:1518` · op 12. Sin argumentos. **Devuelve:** `sched_user_threads()` (cantidad de hilos de usuario vivos; para tests y contabilidad).
 
 #### SOT_OBJ_INFO
-`objs.c:1516` · op 10. **Argumentos:** `a1` slot.
+`objs.c:1521` · op 10. **Argumentos:** `a1` slot.
 **Validaciones:** `obj_cap` resoluble y `k_lookup` no NULL; si no `-SOT_EINVAL`.
 **Efectos:** escribe `tf->rdx = k_size` (bytes). **Devuelve:** `k_type | kc_rights << 8`.

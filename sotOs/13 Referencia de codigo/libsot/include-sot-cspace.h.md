@@ -51,4 +51,4 @@ Slots fijos en el CNode del hijo:
 **Devuelve:** el slot en el CNode del hijo, o 0 en fallo (0 nunca es un resultado válido). En fallo `next_slot` no avanza.
 **Estado que toca:** `p->next_slot`, CNode del hijo.
 **Precondiciones e invariantes:** `sot_cs_init` ya corrió. Los slots entregados son consecutivos desde 8; el hijo los conoce por convención.
-**Usa:** `sot_cs__copy` · **La usan:** `src/root/bootstrap.c:126`, `src/orch/spawn_native.c:94`, `root/root_main.c:986` y `tests/host/libsot/{cspace,spawn}_test.c`; es el paso que va entre `sot_spawn_configure` y `sot_spawn_launch`.
+**Usa:** `sot_cs__copy` · **La usan:** `src/root/bootstrap.c:126`, `src/orch/spawn_native.c:94`, `root/root_main.c:1050` y `tests/host/libsot/{cspace,spawn}_test.c`; es el paso que va entre `sot_spawn_configure` y `sot_spawn_launch`.

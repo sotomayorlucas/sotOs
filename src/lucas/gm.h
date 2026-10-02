@@ -429,7 +429,7 @@ static inline int gm_thread_create(lucas_state_t *st, uintptr_t ipc_vaddr, gm_ob
     cfg.cnode = st->client_cnode;
     cfg.vspace = st->client_vspace;
     cfg.fault = GM_FAULT_EP_SLOT;
-    cfg.flags = SOT_TCB_SOTFAULT;                 /* its faults reach the handler in the fault-frame layout */
+    cfg.flags = SOT_TCB_SOTFAULT | SOT_TCB_VTSC; /* its faults reach the handler in the fault-frame layout; RDTSC/CPUID show a virtual clock */
     cfg.prio = 20;                                /* orch's own priority, so Yield rotates */
     cfg.ipcbuf = ipc_vaddr;
     if (SOT_OBJ_FN(SOT_OBJ_TCB_CONFIGURE, tcb.cptr, (uint64_t)&cfg, 0, 0) < 0) {

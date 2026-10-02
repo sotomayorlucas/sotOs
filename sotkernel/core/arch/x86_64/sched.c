@@ -121,7 +121,7 @@ alloc_tcb(void)
 				for (unsigned k = 0; k < 512; k++)
 					pool[i].fpu[k] = fpu_clean[k];
 			pool[i].send_grant = 0;
-			pool[i].intercept = pool[i].faulted = pool[i].fmt = pool[i].compat32 = 0;
+			pool[i].intercept = pool[i].faulted = pool[i].fmt = pool[i].compat32 = pool[i].vtsc = 0;
 			return &pool[i];
 		}
 	panic("out of threads");
@@ -253,6 +253,7 @@ sched_switch(struct trapframe *cur)
 
 		__asm__ volatile("fxrstor %0" :: "m"(next->fpu));
 
+		vtsc_switch(next->vtsc);		/* CR4.TSD on for a thread with a virtual clock, off for the rest */
 		pc->kstack_top = next->kstack_top;	/* the next trap from ring 3 lands on ITS stack */
 		pc->tss.rsp[0] = next->kstack_top;
 		if (!prev || prev->as != next->as)
