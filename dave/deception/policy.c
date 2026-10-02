@@ -5,6 +5,7 @@
 #include "policy.h"
 #include "../nt/io.h"
 #include <string.h>
+#include "hw_persona.h"
 
 /* Escribe `n` bytes en la memoria de la caja que hizo la llamada.
  *
@@ -338,11 +339,15 @@ static void read_oa_name(const dave_deception_ctx_t *ctx, uint64_t oa,
  * lo que contesta una maquina fisica comun.  En sitio y sin cambiar `DataLength` a proposito: el llamador ya dimensiono su buffer
  * con el largo verdadero (por eso la semilla trae relleno de ceros: ver dave_reg_seed), y cambiarlo rompe el protocolo de
  * dos llamadas (primero el tamaño, luego el dato).  Si lo que va a escribir no cabe, no toca nada. */
-typedef struct { const char *name; const char *persona; } vm_value_t;
+/* `when` (opcional, en minusculas) desempata cuando DOS claves distintas usan el MISMO nombre de valor: `Identifier` es el de la
+ * maquina en HARDWARE\DESCRIPTION\System y el del DISCO en HARDWARE\DEVICEMAP\Scsi\...  El funtor ve el nombre del valor, no la ruta
+ * de la clave, asi que se mira el DATO: el del disco dice «harddisk».  Las entradas con `when` van primero. */
+typedef struct { const char *name; const char *persona; const char *when; } vm_value_t;
 static const vm_value_t g_vm_values[] = {
-    { "SystemBiosVersion", "ALASKA - 1072009" },   /* American Megatrends, el mas comun en equipos de escritorio */
-    { "Identifier",        "AT/AT COMPATIBLE" },   /* lo que dice HARDWARE\DESCRIPTION\System en x86, fisico o no */
-    { NULL, NULL },
+    { "Identifier",        DHW_DISK_PERSONA,      "harddisk" },
+    { "SystemBiosVersion", DHW_REG_BIOS_VERSION,  NULL },  /* de hw_persona.h · la MISMA maquina que describe la tabla SMBIOS (dave/nt/info.c) */
+    { "Identifier",        DHW_REG_IDENTIFIER,    NULL },
+    { NULL, NULL, NULL },
 };
 static const char *g_vm_data_markers[] = { "qemu", "vbox", "vmware", "xen", "bochs", "virtual", "hyper-v", NULL };
 
@@ -363,6 +368,24 @@ static void read_us_name(const dave_deception_ctx_t *ctx, uint64_t us, char *out
         out[i] = w < 0x80 ? (char)w : '?';
     }
     out[n] = 0;
+}
+
+/* ¿El dato (UTF-16LE con relleno) contiene `needle` (en minusculas)? */
+static int data_contains(const uint8_t *d, size_t n, const char *needle)
+{
+    char low[96]; size_t m = 0;
+    for (size_t i = 0; i + 1 < n && m < sizeof(low) - 1; i += 2) {
+        char ch = d[i + 1] == 0 ? (char)d[i] : '?';
+        if (ch >= 'A' && ch <= 'Z') ch += 32;
+        low[m++] = ch;
+    }
+    low[m] = 0;
+    size_t l = 0; while (needle[l]) l++;
+    for (size_t i = 0; i + l <= m; ++i) {
+        size_t j = 0; while (j < l && low[i + j] == needle[j]) j++;
+        if (j == l) return 1;
+    }
+    return 0;
 }
 
 static int data_names_a_vm(const uint8_t *d, size_t n)
@@ -393,10 +416,6 @@ static uint32_t scrub_vm_value(const dave_deception_ctx_t *ctx, uint32_t st)
     dave_io_ctx_t *c = ctx->box;
     char name[64];
     read_us_name(ctx, ctx->args[1], name, sizeof(name));
-    const char *persona = NULL;
-    for (int i = 0; g_vm_values[i].name; ++i)
-        if (str_ieq_prefix(name, g_vm_values[i].name) && name[strlen(g_vm_values[i].name)] == 0) persona = g_vm_values[i].persona;
-    if (!persona) return st;
     uint64_t cls = ctx->args[2], buf = ctx->args[3];
     uint32_t hdr[5] = {0};
     uint64_t data_at; uint32_t dlen;
@@ -409,11 +428,19 @@ static uint32_t scrub_vm_value(const dave_deception_ctx_t *ctx, uint32_t st)
     } else {
         return st;
     }
-    size_t pl = strlen(persona);
-    if (dlen < (pl + 1) * 2 || dlen > 256) return st;                    /* no cabe: no se toca */
+    if (dlen == 0 || dlen > 256) return st;
     uint8_t d[256];
     if (c->mem.read(c->mem.user, data_at, d, dlen) != 0) return st;
     if (!data_names_a_vm(d, dlen)) return st;
+    const char *persona = NULL;
+    for (int i = 0; g_vm_values[i].name && !persona; ++i) {
+        if (!(str_ieq_prefix(name, g_vm_values[i].name) && name[strlen(g_vm_values[i].name)] == 0)) continue;
+        if (g_vm_values[i].when && !data_contains(d, dlen, g_vm_values[i].when)) continue;
+        persona = g_vm_values[i].persona;
+    }
+    if (!persona) return st;
+    size_t pl = strlen(persona);
+    if (dlen < (pl + 1) * 2) return st;                                  /* no cabe: no se toca */
     memset(d, 0, dlen);
     for (size_t i = 0; i < pl; ++i) d[i * 2] = (uint8_t)persona[i];
     (void)box_write(ctx, data_at, d, dlen);

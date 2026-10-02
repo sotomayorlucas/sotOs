@@ -23,6 +23,7 @@ int lucas_client_setup(lucas_state_t *st) {
     if (err) { printf("[lucas] client thread creation failed (stage %d)\n", err); return err; }
     st->client_ipc_buffer_frame = ipc_frame_obj.cptr;
     st->client_tcb = tcb_obj.cptr;
+    printf("[lucas] cpu profile · slot %d · %s\n", st->slot_index, st->hide_vm ? "no hypervisor (CPUID hidden, virtual TSC)" : "the machine as it is (a KVM guest under KVM)");
 
     /* ADR-006 · mark this as a Linux-ABI thread so the kernel routes ALL its
      * syscalls to UnknownSyscall (LUCAS dispatches; avoids the sotKernel syscall-selector

@@ -987,6 +987,12 @@ typedef struct lucas_state {
      * this sotbox (observability) but it stays pinned at Tier 0.  Set at
      * spawn from orch_spawn_msg_t.trusted; never visible to the client. */
     bool        trusted;
+    /* The CPU a program in this box sees.  0: the machine as it is -- under KVM, a KVM guest (CPUID says hypervisor and "KVMKVMKVM",
+     * RDTSC is the real clock): what the Linux personas claim to be (cpuinfo "hypervisor", dmesg "Hypervisor detected: KVM", a virtio
+     * disk).  1: a machine with no hypervisor (CPUID hides it, RDTSC/CPUID show a virtual clock that does not pay for the emulation):
+     * what the daVE boxes present.  One flag per box, applied to every thread of it (gm_thread_create, gt_set_space): the surfaces of a
+     * persona must tell ONE story, and CPUID is one of them.  Inherited by fork; the first step of the per-box CPU profile. */
+    uint8_t     hide_vm;
     /* apt arc · euid-elevation for a `sudo …` subtree in an untrusted Tier-2
      * honey session.  The honey shell is a compromised NON-root user (uid 1000,
      * sudo group); `sudo apt install` must run dpkg as root (geteuid()==0 or dpkg

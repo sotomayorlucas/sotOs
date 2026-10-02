@@ -27,8 +27,8 @@ one for touched runtime code.
 | Area | Command | Notes |
 | --- | --- | --- |
 | Linux ABI shell | `bash tools/abi-gate.sh` | zero-ENOSYS and shell ABI regression path |
-| VM tells (Linux persona) | `bash tools/fidelity-vm-gate.sh` (needs KVM) | no QEMU/OVMF/52:54:00/zero-UUID anywhere the guest reads; DMI, MAC, link-local, disk layout, boot log and cpuinfo agree; the identity lives in `src/lucas/hw_identity.h` |
-| Evasion samples (firmware values, Windows) | `bash tools/dave-hwident-gate.sh` (needs KVM) | a real mingw PE reads `SystemBiosVersion`/`Identifier`: the truth with no policy, an ordinary PC under the clean policy (in place, same length), the truth under honey |
+| VM tells (Linux persona) | `bash tools/fidelity-vm-gate.sh` (needs KVM) | no QEMU/OVMF/52:54:00/zero-UUID anywhere the guest reads; DMI, MAC, link-local, disk layout, boot log, cpuinfo, the PCI and virtio buses and the CPU profile agree; the host's real `dmidecode` parses the guest's own SMBIOS bytes; the identity lives in `src/lucas/hw_identity.h` |
+| Hardware identity (Windows) | `bash tools/dave-hwident-gate.sh` (needs KVM) | a real mingw PE reads the registry (machine, BIOS, disk) and the SMBIOS table behind `GetSystemFirmwareTable('RSMB')`: the truth with no policy, an ordinary PC under the clean policy (rewritten in place, same length), the truth under honey |
 | Evasion samples (CPU) | `bash tools/dave-cpuevade-gate.sh` (needs KVM) | a real mingw PE sees BARE METAL by default (CPUID faulting + virtual TSC) and VM DETECTED with `cpuid_raw=1 vtsc_raw=1` |
 | containment | `bash tools/escape-deny-gate.sh`, `bash tools/ls-churn-oom-gate.sh` | escape denial and arena churn/OOM regression |
 | filesystem/install | `just gate-fs`, `just gate-apk-install`, `just gate-install` | sotfs, apk, and dpkg extraction paths |

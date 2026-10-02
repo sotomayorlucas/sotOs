@@ -1,7 +1,8 @@
 /*
  * hwident.exe -- the registry values a sample reads to learn what firmware it runs on: HKLM\HARDWARE\DESCRIPTION\System\SystemBiosVersion
- * and \Identifier.  A real mingw-w64 PE32+ (no CRT, ntdll only), run by daVE under each deception policy: the truth says "QEMU", the
- * "clean sandbox" policy says what an ordinary PC says.
+ * and \Identifier, and the SMBIOS table behind GetSystemFirmwareTable('RSMB') -- where WMI's Win32_BIOS and Win32_ComputerSystem come
+ * from.  A real mingw-w64 PE32+ (no CRT, ntdll only), run by daVE under each deception policy: the registry truth says "QEMU", the
+ * "clean sandbox" policy says what an ordinary PC says, and the firmware table describes that same ordinary PC.
  */
 typedef long NTSTATUS;
 typedef unsigned long ULONG;
@@ -16,6 +17,7 @@ extern NTSTATUS NtWriteFile(void *, void *, void *, void *, IO_STATUS_BLOCK *, c
 extern NTSTATUS NtTerminateProcess(void *, NTSTATUS);
 extern NTSTATUS NtOpenKey(void **, ULONG, OBJECT_ATTRIBUTES *);
 extern NTSTATUS NtQueryValueKey(void *, UNICODE_STRING *, int, void *, ULONG, ULONG *);
+extern NTSTATUS NtQuerySystemInformation(int, void *, ULONG, ULONG *);
 
 static void *stdout_handle(void) {
     unsigned char *teb;
@@ -36,13 +38,13 @@ static void ustr(UNICODE_STRING *u, WCHAR *buf, const char *s) {
     u->Length = (USHORT)(n * 2); u->MaximumLength = (USHORT)(n * 2 + 2); u->Buffer = buf;
 }
 
-static void show(void *key, const char *name) {
+static void show(void *key, const char *name, const char *label) {
     UNICODE_STRING vn; WCHAR nb[64];
     static KEY_VALUE_PARTIAL kv;
     ULONG rl = 0; char out[130]; unsigned m = 0;
     ustr(&vn, nb, name);
     NTSTATUS st = NtQueryValueKey(key, &vn, 2 /* KeyValuePartialInformation */, &kv, sizeof(kv), &rl);
-    puts_("daVE/hwident: "); puts_(name); puts_(" = ");
+    puts_("daVE/hwident: "); puts_(label); puts_(" = ");
     if (st != 0) { puts_("(not found)\r\n"); return; }
     for (unsigned i = 0; i + 1 < kv.DataLength && m < 120; i += 2) {      /* UTF-16 -> ASCII; a multi-sz's empty tail prints nothing */
         if (kv.Data[i] == 0 && kv.Data[i + 1] == 0) break;
@@ -52,13 +54,65 @@ static void show(void *key, const char *name) {
     puts_("\""); puts_(out); puts_("\"\r\n");
 }
 
+/* SYSTEM_FIRMWARE_TABLE_INFORMATION: ProviderSignature(4) Action(4) TableID(4) TableBufferLength(4) TableBuffer[] ;
+ * for 'RSMB' the buffer is a RawSMBIOSData: Used20(1) Major(1) Minor(1) DmiRevision(1) Length(4) then the structure table. */
+static void firmware(void) {
+    static unsigned char q[16 + 8 + 1024];
+    ULONG rl = 0;
+    unsigned i;
+
+    for (i = 0; i < sizeof q; i++) q[i] = 0;
+    { ULONG rsmb = 0x52534D42u;                   /* 'RSMB' as the C multi-character constant Windows uses */
+      q[0] = (unsigned char)rsmb; q[1] = (unsigned char)(rsmb >> 8); q[2] = (unsigned char)(rsmb >> 16); q[3] = (unsigned char)(rsmb >> 24); }
+    q[4] = 1;                                     /* Action: get */
+    NTSTATUS st = NtQuerySystemInformation(76 /* SystemFirmwareTableInformation */, q, sizeof q, &rl);
+    puts_("daVE/hwident: RSMB = ");
+    if (st != 0) { puts_("(not available)\r\n"); return; }
+    {
+        unsigned char *raw = q + 16;              /* RawSMBIOSData */
+        unsigned len = (unsigned)raw[4] | ((unsigned)raw[5] << 8);
+        unsigned char *t = raw + 8, *end = t + len;
+        char out[200]; unsigned m = 0;
+        /* walk to the type 1 (System Information) structure and print manufacturer + product (its strings 1 and 2) */
+        while (t + 4 <= end) {
+            unsigned char type = t[0], hl = t[1];
+            unsigned char *str = t + hl;
+            if (type == 1) {
+                unsigned char want1 = t[4], want2 = t[5], n = 1;
+                char *s1 = 0, *s2 = 0;
+                while (str < end && *str) {
+                    if (n == want1) s1 = (char *)str;
+                    if (n == want2) s2 = (char *)str;
+                    while (str < end && *str) str++;
+                    str++; n++;
+                }
+                for (unsigned k = 0; s1 && s1[k] && m < 90; k++) out[m++] = s1[k];
+                out[m++] = ' ';
+                for (unsigned k = 0; s2 && s2[k] && m < 180; k++) out[m++] = s2[k];
+                out[m] = 0;
+                puts_("\""); puts_(out); puts_("\"\r\n");
+                return;
+            }
+            while (str + 1 < end && !(str[0] == 0 && str[1] == 0)) str++;
+            t = str + 2;
+        }
+        puts_("(no system structure)\r\n");
+    }
+}
+
 void hwident(void) {
     UNICODE_STRING kn; WCHAR kb[128]; OBJECT_ATTRIBUTES oa; void *key = 0;
     con = stdout_handle();
     ustr(&kn, kb, "\\Registry\\Machine\\HARDWARE\\DESCRIPTION\\System");
     oa.Length = sizeof oa; oa.RootDirectory = 0; oa.ObjectName = &kn; oa.Attributes = 0x40; oa.SecurityDescriptor = 0; oa.SecurityQualityOfService = 0;
     if (NtOpenKey(&key, 0x20019 /* KEY_READ */, &oa) != 0) puts_("daVE/hwident: cannot open HARDWARE\\DESCRIPTION\\System\r\n");
-    else { show(key, "SystemBiosVersion"); show(key, "Identifier"); }
+    else { show(key, "SystemBiosVersion", "System.BiosVersion"); show(key, "Identifier", "System.Identifier"); }
+    { void *dk = 0;
+      ustr(&kn, kb, "\\Registry\\Machine\\HARDWARE\\DEVICEMAP\\Scsi\\Scsi Port 0\\Scsi Bus 0\\Target Id 0\\Logical Unit Id 0");
+      oa.ObjectName = &kn;
+      if (NtOpenKey(&dk, 0x20019, &oa) != 0) puts_("daVE/hwident: Disk = (no key)\r\n");
+      else show(dk, "Identifier", "Disk.Identifier"); }
+    firmware();
     NtTerminateProcess((void *)-1, 0);
     for (;;) { }
 }

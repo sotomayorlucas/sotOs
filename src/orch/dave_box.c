@@ -1,3 +1,4 @@
+#include "../../dave/deception/hw_persona.h"
 #include <lucas/gt.h>
 #include <lucas/gm.h>
 #include <sot/ipc.h>
@@ -185,6 +186,14 @@ static void dave_reg_seed(void)
         "\\registry\\machine\\hardware",
         "\\registry\\machine\\hardware\\description",
         "\\registry\\machine\\hardware\\description\\system",
+        /* El DISCO · `HARDWARE\DEVICEMAP\Scsi\…\Identifier` es de los primeros valores que lee una muestra evasiva, y en una VM
+         * dice el modelo del disco virtual.  Se siembra la VERDAD de esta caja; la politica limpia la transforma (policy.c). */
+        "\\registry\\machine\\hardware\\devicemap",
+        "\\registry\\machine\\hardware\\devicemap\\scsi",
+        "\\registry\\machine\\hardware\\devicemap\\scsi\\scsi port 0",
+        "\\registry\\machine\\hardware\\devicemap\\scsi\\scsi port 0\\scsi bus 0",
+        "\\registry\\machine\\hardware\\devicemap\\scsi\\scsi port 0\\scsi bus 0\\target id 0",
+        "\\registry\\machine\\hardware\\devicemap\\scsi\\scsi port 0\\scsi bus 0\\target id 0\\logical unit id 0",
         "\\registry\\machine\\system",
         "\\registry\\machine\\system\\currentcontrolset",
         "\\registry\\machine\\system\\currentcontrolset\\services",
@@ -216,6 +225,18 @@ static void dave_reg_seed(void)
         dave_reg_value_set(&g_reg, sys, "Identifier",
                            DAVE_REG_SZ, IDENT, sizeof(IDENT));
     }
+    /* El identificador del disco · UTF-16 con relleno, por el mismo motivo que los de arriba: la politica lo reescribe EN SITIO. */
+    {
+        dave_reg_key_t *dsk = dave_reg_open(&g_reg,
+            "\\registry\\machine\\hardware\\devicemap\\scsi\\scsi port 0\\scsi bus 0\\target id 0\\logical unit id 0");
+        if (dsk) {
+            static const char TRUTH[] = DHW_DISK_TRUTH;
+            static uint8_t DISK[80];
+            for (unsigned i = 0; i + 1 < sizeof(TRUTH); ++i) DISK[i * 2] = (uint8_t)TRUTH[i];
+            dave_reg_value_set(&g_reg, dsk, "Identifier", DAVE_REG_SZ, DISK, sizeof(DISK));
+        }
+    }
+
     /* Los valores de LICENCIA · `Kernel-MUI-Language-Allowed` es el que el
      * oraculo pide por nombre, y su valor en una maquina real es la cadena
      * "EMPTY" (reg.c:865).  Sembrarlo con OTRO valor haria que la unica

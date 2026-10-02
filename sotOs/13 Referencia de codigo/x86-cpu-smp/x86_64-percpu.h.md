@@ -26,18 +26,19 @@ estado: completo
   - `running` (volatile u32): arena que esta CPU ejecuta como "usuario"; 0 = ninguna.
   - `iters` (volatile u64): contador de progreso para el watchdog de deadlock. `shootdowns`: IPIs servidas.
   - `tsd` (`uint8_t`, `percpu.h:40`): `CR4.TSD` está puesto ahora en esta CPU (el hilo que corre tiene reloj virtual); lo mantiene `vtsc_switch` ([[x86_64-vtsc.c]]) para no reescribir CR4 sin necesidad.
+  - `cpuidf` (`uint8_t`, `percpu.h:41`): el CPUID faulting está encendido ahora en esta CPU (el hilo que corre oculta el hipervisor); el hermano de `tsd` para el otro mecanismo. Lo ponen en 1 `cpuid_hide_cpu` al armar la trampa en el arranque y lo mantiene `cpuid_switch` en cada cambio de hilo ([[x86_64-cpuid.c]]), para no reescribir `IA32_MISC_FEATURES_ENABLES` sin necesidad.
   - `ist_stack[3][IST_STACK]`, `kstack[KSTACK_SIZE]`: pilas alineadas a 16.
 - `percpu[MAX_CPUS]` (extern): una por CPU.
 
 ## Funciones
 
 ### `this_cpu`
-`static inline struct percpu *this_cpu(void)`  ·  `percpu.h:50`
+`static inline struct percpu *this_cpu(void)`  ·  `percpu.h:51`
 
 **Qué hace:** lee `%gs:0` (el campo `self`) y lo devuelve.
 **Devuelve:** la `struct percpu` de la CPU actual.
 **Estado que toca:** ninguno (lectura).
 **Precondiciones e invariantes:** `cpu_tables_init` ya debe haber fijado la base de GS de esta CPU; antes de eso lee basura. En ring 0 con `swapgs` pendiente (en la entrada de syscall) apuntaría a otra base (no verificado en este archivo).
-**La usan:** `bkl_lock`, `bkl_unlock`, `shootdown_ipi`, `shootdown_post`, `sched.c` (`sched_switch`), `objs.c:710`.
+**La usan:** `bkl_lock`, `bkl_unlock`, `shootdown_ipi`, `shootdown_post`, `sched.c` (`sched_switch`), `objs.c:710`, `vtsc_switch` ([[x86_64-vtsc.c]]) y `cpuid_hide_cpu`/`cpuid_switch` ([[x86_64-cpuid.c]]).
 
 Declaradas pero definidas en otro archivo (`idt.c`): `cpu_tables_init(struct percpu *)` (GDT+TSS+IDT y base de GS) y `syscall_init(void)` (EFER.SCE, STAR, LSTAR, SFMASK).

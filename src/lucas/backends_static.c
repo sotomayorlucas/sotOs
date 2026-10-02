@@ -11,6 +11,7 @@
  */
 
 #include <lucas/hw_identity.h>
+#include "../../dave/deception/smbios.h"
 #include <lucas/persona_identity.h>   /* SOTOS_PERSONA_HOSTNAME · per-installation decoy name */
 #include <lucas/vfs.h>
 #include "../../persona/persona.h"
@@ -1978,10 +1979,10 @@ static const char canary_boot_dmesg[] =
     "[    0.000000] Hypervisor detected: KVM\n"
     "[    0.012000] Memory: 2017364K/2097152K available\n"
     "[    0.214000] smpboot: Allowing 2 CPUs, 0 hotplug CPUs\n"
-    "[    0.530000] virtio_blk virtio2: [vda] 41943040 512-byte logical blocks (21.5 GB/20.0 GiB)\n"
+    "[    0.530000] virtio_blk virtio1: [vda] 41943040 512-byte logical blocks (21.5 GB/20.0 GiB)\n"
     "[    0.612000]  vda: vda1 vda3\n"
     "[    0.740000] EXT4-fs (vda3): mounted filesystem with ordered data mode\n"
-    "[    1.020000] virtio_net virtio1 eth0: renamed from eth0\n"
+    "[    1.020000] virtio_net virtio0 eth0: renamed from eth0\n"
     "[    1.340000] IPv6: ADDRCONF(NETDEV_CHANGE): eth0: link becomes ready\n"
     "[    2.118000] EXT4-fs (vda3): re-mounted. Quota mode: none.\n";
 
@@ -2268,6 +2269,82 @@ static const static_entry_t canary_entries[] = {
     ENTRY("/sys/class/dmi/id/bios_date",       HWID_BIOS_DATE "\n",       LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/sys/class/dmi/id/chassis_vendor",  HWID_CHASSIS_VENDOR "\n",  LX_S_IFREG | 0444, LX_DT_REG),
     ENTRY("/sys/class/dmi/id/chassis_type",    "1\n",                      LX_S_IFREG | 0444, LX_DT_REG),
+    /* ── EL BUS PCI ─────────────────────────────────────────────────────
+     *
+     * Todo Linux expone /sys/bus/pci/devices, y que NO exista mientras /proc/modules declara `virtio_net` y `virtio_blk` cargados es una
+     * contradiccion entre superficies: el modulo de un bus que no existe.  Los dispositivos son los de un invitado KVM —que es lo que esta
+     * persona dice ser en cpuinfo y en dmesg—, con los identificadores numericos reales: 1af4 es el fabricante de virtio. */
+    ENTRY("/sys/bus",                          "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci",                      "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices",              "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0",                 "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0/vendor",             "0x8086\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0/device",             "0x1237\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0/class",              "0x060000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0/subsystem_vendor",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0/subsystem_device",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0/revision",           "0x00\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:00.0/irq",                "0\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0",                 "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0/vendor",             "0x8086\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0/device",             "0x7000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0/class",              "0x060100\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0/subsystem_vendor",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0/subsystem_device",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0/revision",           "0x00\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.0/irq",                "0\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1",                 "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1/vendor",             "0x8086\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1/device",             "0x7010\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1/class",              "0x010180\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1/subsystem_vendor",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1/subsystem_device",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1/revision",           "0x00\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:01.1/irq",                "0\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0",                 "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0/vendor",             "0x1234\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0/device",             "0x1111\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0/class",              "0x030000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0/subsystem_vendor",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0/subsystem_device",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0/revision",           "0x00\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:02.0/irq",                "0\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0",                 "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0/vendor",             "0x1af4\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0/device",             "0x1000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0/class",              "0x020000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0/subsystem_vendor",   "0x1af4\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0/subsystem_device",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0/revision",           "0x00\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:03.0/irq",                "11\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0",                 "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0/vendor",             "0x1af4\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0/device",             "0x1001\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0/class",              "0x010000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0/subsystem_vendor",   "0x1af4\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0/subsystem_device",   "0x0000\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0/revision",           "0x00\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/pci/devices/0000:00:04.0/irq",                "10\n", LX_S_IFREG | 0444, LX_DT_REG),
+    /* ── EL BUS VIRTIO ──────────────────────────────────────────────────
+     *
+     * Los numeros coinciden con los de dmesg (virtio0 la red, virtio1 el disco) y con los dispositivos PCI de arriba.  `device` es el tipo
+     * virtio (1 red, 2 bloque), no el identificador PCI; `status` 0xf es «driver listo». */
+    ENTRY("/sys/bus/virtio",                   "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/virtio/devices",           "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/virtio/devices/virtio0",   "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/virtio/devices/virtio0/device",  "0x0001\n",    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/virtio/devices/virtio0/vendor",  "0x00001af4\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/virtio/devices/virtio0/status",  "0x0000000f\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/virtio/devices/virtio1",   "",                  LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/bus/virtio/devices/virtio1/device",  "0x0002\n",    LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/virtio/devices/virtio1/vendor",  "0x00001af4\n", LX_S_IFREG | 0444, LX_DT_REG),
+    ENTRY("/sys/bus/virtio/devices/virtio1/status",  "0x0000000f\n", LX_S_IFREG | 0444, LX_DT_REG),
+    /* what a real `dmidecode` reads: the entry point and the structure table (rendered on open, see static_render_dyn) */
+    ENTRY("/sys/firmware",                     "",                         LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/firmware/dmi",                 "",                         LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/firmware/dmi/tables",          "",                         LX_S_IFDIR | 0555, LX_DT_DIR),
+    ENTRY("/sys/firmware/dmi/tables/smbios_entry_point", "x",              LX_S_IFREG | 0400, LX_DT_REG),
+    ENTRY("/sys/firmware/dmi/tables/DMI",      "x",                        LX_S_IFREG | 0400, LX_DT_REG),
     /* the NIC: a real Linux has /sys/class/net/<if>/address, and it must agree with `ip link` */
     ENTRY("/sys/class/net",                    "",                         LX_S_IFDIR | 0555, LX_DT_DIR),
     ENTRY("/sys/class/net/lo",                 "",                         LX_S_IFDIR | 0555, LX_DT_DIR),
@@ -2805,7 +2882,7 @@ typedef struct {
      * LITERAL de la tabla sin decir nada: la consola seguia mostrando 16 GiB
      * mientras uptime —que entra en 14 bytes— si se renderizaba.  Un buffer
      * corto de mas convierte un arreglo en un no-op silencioso. */
-    char                  dyn[320];
+    char                  dyn[512];
     size_t                dyn_len;
 } static_handle_t;
 
@@ -3013,6 +3090,35 @@ static size_t static_render_dyn(const static_entry_t *e, char *out, size_t cap)
         int nc = (tm.cpus > 0 && tm.cpus < 64) ? tm.cpus : 1;
         n = (nc == 1) ? snprintf(out, cap, "0\n")
                       : snprintf(out, cap, "0-%d\n", nc - 1);
+    } else if (strcmp(ep, "/sys/firmware/dmi/tables/DMI") == 0 || strcmp(ep, "/sys/firmware/dmi/tables/smbios_entry_point") == 0) {
+        /* ── LA TABLA QUE LEE `dmidecode` ───────────────────────────────────
+         *
+         * El MISMO constructor y la MISMA identidad (hw_identity.h) que sirven /sys/class/dmi/id y la tabla RSMB de daVE: lo que un
+         * `dmidecode` imprime coincide con lo que dicen los archivos sueltos.  Binario (con NULs): se copia, no se formatea. */
+        struct smbios_id id;
+        static uint8_t tbl[512];
+        memset(&id, 0, sizeof id);
+        id.bios_vendor = HWID_BIOS_VENDOR; id.bios_version = HWID_BIOS_VERSION; id.bios_date = HWID_BIOS_DATE;
+        id.sys_manufacturer = HWID_SYS_VENDOR; id.sys_product = HWID_PRODUCT_NAME; id.sys_version = HWID_PRODUCT_VERSION;
+        id.sys_serial = HWID_PRODUCT_SERIAL;
+        (void)smbios_uuid_parse(HWID_PRODUCT_UUID, id.sys_uuid);
+        id.board_manufacturer = HWID_BOARD_VENDOR; id.board_product = HWID_BOARD_NAME; id.board_version = HWID_PRODUCT_VERSION;
+        id.board_serial = HWID_PRODUCT_SERIAL;
+        id.chassis_manufacturer = HWID_CHASSIS_VENDOR; id.chassis_type = HWID_CHASSIS_TYPE;
+        id.cpu_version = HWID_CPU_MODEL; id.cpu_mhz = HWID_CPU_MHZ;
+        id.cpu_signature = HWID_CPU_SIGNATURE; id.cpu_features = HWID_CPU_FEATURES;
+        truth_get_machine(lucas_get_current_caller(), &tm);
+        id.cpu_cores = id.cpu_threads = (uint8_t)((tm.cpus > 0 && tm.cpus < 64) ? tm.cpus : 1);
+        size_t tl = smbios_build_table(&id, tbl, sizeof tbl);
+        if (tl == 0) return 0;
+        if (strcmp(ep, "/sys/firmware/dmi/tables/DMI") == 0) {
+            if (tl >= cap) return 0;
+            memcpy(out, tbl, tl);
+            return tl;
+        }
+        if (cap < 24) return 0;
+        smbios_build_entry3((uint8_t *)out, (uint32_t)tl, 0);
+        return 24;
     } else if (strcmp(ep, "/sys/fs/cgroup/memory.max") == 0) {
         truth_get_machine(lucas_get_current_caller(), &tm);
         /* "max" es lo que Linux escribe SIN cuota · un numero inventado haria
@@ -3347,6 +3453,14 @@ static int64_t op_read(void *backend, void *handle, void *buf,
  * -la / stat showing "0" on every /bin entry is a glaring tell — report a believable
  * busybox-applet size (and bash's own size for /bin/bash). */
 static size_t facade_size(const static_entry_t *e) {
+    /* Una entrada que se RENDERIZA al abrir (static_render_dyn) mide lo que rinde, no lo que dice su marcador de tabla.  Sin esto,
+     * `ls -l` y `stat` informan el tamaño del literal («x» para las tablas DMI) mientras un `read` entrega cientos de bytes: un
+     * programa que dimensiona su buffer con st_size lee de menos, y la incoherencia entre stat y read es en si misma un tell. */
+    {
+        char probe[512];
+        size_t dn = static_render_dyn(e, probe, sizeof(probe));
+        if (dn > 0) return dn;
+    }
     if (e->size > 0 || e->content != bin_busybox_stub) return e->size;
     if (strcmp(e->path, "/bin/bash") == 0)      return 1265648;  /* GNU bash 5.2 */
     if (strcmp(e->path, "/usr/bin/curl") == 0)  return 256216;   /* curl 8.x */
@@ -3483,7 +3597,7 @@ int lucas_static_read_file(const char *path, void *buf, size_t max) {
      * nivel mas abajo: dos caminos para el mismo hecho y solo uno corregido.
      * Por eso el render vive en UNA funcion y no duplicado en cada lector. */
     {
-        char dyn[320];
+        char dyn[512];
         size_t dn = static_render_dyn(e, dyn, sizeof(dyn));
         if (dn > 0) {
             size_t n = dn < max ? dn : max;

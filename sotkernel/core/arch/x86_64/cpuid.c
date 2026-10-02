@@ -19,6 +19,8 @@
 
 #include "cpu.h"
 #include "idt.h"
+#include "percpu.h"
+#include "sched.h"
 #include "uspace.h"
 #include "../../kprintf.h"
 
@@ -53,12 +55,30 @@ cpuid_hide_init(int enable)
 	kprintf("cpuid: ring 3 no longer sees the hypervisor (CPUID faulting on, leaf 1 bit 31 and leaf 0x40000000.. hidden)\n");
 }
 
-/* Every CPU, once, after the boot CPU decided. */
+/* Every CPU, once, after the boot CPU decided: faulting is on until the scheduler starts choosing per thread (the boot-time ring-3 programs
+ * see the hidden CPUID). */
 void
 cpuid_hide_cpu(void)
 {
-	if (cpuid_hide_on)
+	if (cpuid_hide_on) {
 		wrmsr(MSR_MISC_FEATURES, rdmsr(MSR_MISC_FEATURES) | 1);
+		this_cpu()->cpuidf = 1;
+	}
+}
+
+/* The thread about to run (does not) hide the hypervisor: CPUID faulting on this CPU follows.  One MSR write, only when it changes. */
+void
+cpuid_switch(int hide)
+{
+	struct percpu *pc = this_cpu();
+
+#ifdef MUT_CPUID_ALWAYS_HIDE
+	hide = 1;				/* the old defect: every thread of the machine gets the hidden CPUID, whatever its profile */
+#endif
+	if (!cpuid_hide_on || pc->cpuidf == (uint8_t)hide)
+		return;
+	pc->cpuidf = (uint8_t)hide;
+	wrmsr(MSR_MISC_FEATURES, hide ? rdmsr(MSR_MISC_FEATURES) | 1 : rdmsr(MSR_MISC_FEATURES) & ~1ULL);
 }
 
 /* Called for every #GP from ring 3.  1 = it was a CPUID, done (registers set, rip past it); 0 = not ours, carry on as before. */
@@ -78,6 +98,14 @@ cpuid_emulate(struct trapframe *tf)
 		return 0;
 	leaf = (uint32_t)tf->rax;
 	sub = (uint32_t)tf->rcx;
+#ifndef MUT_CPUID_ALWAYS_HIDE
+	if (sched_active && !vtsc_active()) {	/* a thread that shows the machine as it is (a KVM guest) faulted anyway, e.g. right after a switch: answer truthfully */
+		cpuid(leaf, sub, r);
+		tf->rax = r[0]; tf->rbx = r[1]; tf->rcx = r[2]; tf->rdx = r[3];
+		tf->rip += 2;
+		return 1;
+	}
+#endif
 #ifndef MUT_CPUID_NOHIDE
 	if (leaf >= 0x40000000u && leaf <= 0x4FFFFFFFu) {
 		cpuid(0, 0, top);

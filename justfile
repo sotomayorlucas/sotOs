@@ -2586,3 +2586,8 @@ sotkernel-loc:
     python3 sotkernel/tools/loc.py -v --budget 10000
 
 test-sotkernel: test-sotkernel-spec test-sotkernel-tla test-sotkernel-core test-sotkernel-diff sotkernel-loc
+
+# daVE · el constructor de SMBIOS (la tabla DMI que sirven las personas Linux y daVE) · host, sin QEMU.
+test-dave-smbios:
+    cc -O1 -Wall -Werror -o /tmp/dave_smbios_unit src/test/dave_smbios_unit/dave_smbios_unit.c dave/deception/smbios.c
+    /tmp/dave_smbios_unit

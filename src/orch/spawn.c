@@ -296,6 +296,7 @@ int sotbox_spawn_into(lucas_state_t *st, const void *elf_bytes, unsigned long el
                       && ((const unsigned char *)elf_bytes)[1] == 'Z') {
         extern int dave_box_load(lucas_state_t *, const void *, size_t);
         printf("[orch] sotbox_spawn_into: firma MZ · caja daVE (ABI NT)\n");
+        st->hide_vm = 1;       /* an NT box presents a machine with no hypervisor (CPUID hidden, virtual TSC): see lucas_state_t.hide_vm */
         if (create_client_vspace(st) != 0) {
             printf("[orch] sotbox_spawn_into: create_client_vspace failed\n");
             goto fail;

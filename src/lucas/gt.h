@@ -80,8 +80,8 @@ static inline int gt_set_tls(sot_cap_t tcb, sot_word_t base)
 }
 
 /* Bind the thread to a CNode and VSpace (slots in OUR CNode), with its fault endpoint at slot `fault` of that CNode; its faults reach the
- * handler in the fault-frame layout. Also for a thread that was already started (its controller re-sets the spaces: exec). 0 or -1. */
-static inline int gt_set_space(sot_cap_t tcb, sot_cap_t cnode, sot_cap_t vspace, sot_word_t fault)
+ * handler in the fault-frame layout; `hide_vm` gives it the virtual TSC and hidden CPUID. Also for a thread that was already started (its controller re-sets the spaces: exec). 0 or -1. */
+static inline int gt_set_space(sot_cap_t tcb, sot_cap_t cnode, sot_cap_t vspace, sot_word_t fault, int hide_vm)
 {
     struct sot_tcb_cfg cfg;
 
@@ -90,7 +90,7 @@ static inline int gt_set_space(sot_cap_t tcb, sot_cap_t cnode, sot_cap_t vspace,
     cfg.cnode = cnode;
     cfg.vspace = vspace;
     cfg.fault = fault;
-    cfg.flags = SOT_TCB_SOTFAULT | SOT_TCB_VTSC;     /* + a virtual TSC: RDTSC/CPUID in the guest cannot time the emulation */
+    cfg.flags = SOT_TCB_SOTFAULT | (hide_vm ? SOT_TCB_VTSC : 0);     /* hide_vm: the box shows no hypervisor (virtual TSC + hidden CPUID), see lucas_state_t.hide_vm */
     return SOT_OBJ_FN(SOT_OBJ_TCB_CONFIGURE, tcb, (uint64_t)&cfg, 0, 0) < 0 ? -1 : 0;
 }
 

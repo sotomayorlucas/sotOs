@@ -423,11 +423,12 @@ reply_abandoned(void)
 }
 
 /* ---- a thread with a virtual TSC cannot time the emulation ---- */
-static volatile uint64_t vt_pair, vt_cpuid, vt_done;
+static volatile uint64_t vt_pair, vt_cpuid, vt_done, vt_hv, raw_hv;
 static volatile uint64_t raw_pair, raw_cpuid;
 
 static inline uint64_t rd(void) { uint32_t lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); return (uint64_t)hi << 32 | lo; }
 static inline void cpuid1(void) { uint32_t a = 1, b, c = 0, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d)); }
+static inline uint64_t hv_bit(void) { uint32_t a = 1, b, c = 0, d; __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d)); return (c >> 31) & 1; }
 
 static void
 timing(volatile uint64_t *pair, volatile uint64_t *cpu)		/* the minimum over many tries: what an evasion check would use */
@@ -453,6 +454,7 @@ static void
 vtsc_thread(void)
 {
 	timing(&vt_pair, &vt_cpuid);
+	vt_hv = hv_bit();
 	vt_done = 1;
 	sot_exit(0);
 }
@@ -466,6 +468,7 @@ vtsc_test(void)
 	eq("a flag the kernel does not know is refused", sot_obj(SOT_OBJ_TCB_FLAGS, 111, 0, 32, 0), -SOT_EINVAL);
 	eq("start it", sot_obj(SOT_OBJ_TCB_START, 111, (uint64_t)vtsc_thread, STACK(3), 10), 0);
 	timing(&raw_pair, &raw_cpuid);			/* this thread has the real TSC */
+	raw_hv = hv_bit();
 	for (unsigned i = 0; i < 3000 && vt_done == 0; i++)
 		sot_sleep(1);
 	sot_puts("vtsc: real TSC: RDTSC pair ");
@@ -476,6 +479,11 @@ vtsc_test(void)
 	sot_puthex(vt_pair);
 	sot_puts(", with CPUID ");
 	sot_puthex(vt_cpuid);
+	sot_puts("\n");
+	sot_puts("vtsc: CPUID hypervisor bit: the machine as it is ");
+	sot_puthex(raw_hv);
+	sot_puts(", a thread with the virtual profile ");
+	sot_puthex(vt_hv);
 	sot_puts("\n");
 	eq("the thread with a virtual TSC finished", (int64_t)vt_done, 1);
 	eq("two RDTSC in a row show native cost, not the trap's", vt_pair < 400, 1);

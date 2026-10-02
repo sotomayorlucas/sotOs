@@ -18,7 +18,7 @@ estado: completo
 - `checks`: contador de comprobaciones superadas (se imprime al final: `root: kernel objects ok, 0x... checks`).
 - `STACK(n)`: macro, tope (menos 16) de `stacks[n]`: pila de 4096 bytes alineada a 16 para los hilos de prueba. Se usan `STACK(0..3)` (`wq_stale`, `setprio` y `start_regs` usan `STACK(3)`; `reply_abandoned` usa `STACK(0..2)`); se reutilizan entre escenarios porque los hilos mueren con su arena antes del siguiente.
 - Banderas volátiles de sincronía entre hilos: `flag_epipe`, `flag_busy`, `flag_a`, `served` (ipc_objects); `guest_ret`..`guest_ret5`, `guest_keep`, `guest_recovered` (faults); `srv_*` (long_ipc); `sc_r1`, `sc_r2`, `sc_saved` (sot_shaped); `tc_arg`, `tc_count`, `tc_got` (tcb_control).
-- Banderas de `vtsc_test` (`root_main.c:426-427`): `vt_pair`, `vt_cpuid`, `vt_done` (lo medido por el hilo con reloj virtual y su señal de fin) y `raw_pair`, `raw_cpuid` (lo medido por el hilo de la raíz con el TSC real), todas `static volatile uint64_t`.
+- Banderas de `vtsc_test` (`root_main.c:426-427`): `vt_pair`, `vt_cpuid`, `vt_done`, `vt_hv` (lo medido por el hilo con perfil virtual, su señal de fin y el bit de hipervisor que ese hilo vio) y `raw_pair`, `raw_cpuid`, `raw_hv` (lo mismo medido por el hilo de la raíz, que no tiene el flag: TSC real y CPUID real), todas `static volatile uint64_t`.
 - Banderas de los escenarios nuevos: `reset_rc` (`int64_t`, inicial 1: resultado de `UT_RESET` hecho por `resetter`; `until_set` espera a que deje de ser 1), `entry_seen` (`right_entry`/`wrong_entry`), `abandon_a`, `abandon_b`, `abandon_got` (`reply_abandoned`).
 - `UNMAPPED` (`0x8070000000`): dirección que el invitado toca sin mapeo; `FFVA` (`0x8060000000`): dónde se mapea el marco de falta. `CHILD_CODE` (`0x400000`) y `CHILD_STACK` (`0x7FFFFFFDE000`): dónde se mapean código y pila de los procesos hijo. `cbuf`/`srvbuf`: buffers IPC (`struct sot_ipcbuf`, alineados a 1024) de la raíz y del servidor de `long_ipc`.
 - `elfimg[512]`: ELF mínimo construido a mano por `libsot_proc` y `libsot_spawn`.
@@ -233,8 +233,16 @@ estado: completo
 **Qué hace:** ejecuta `cpuid` con `eax = 1`, `ecx = 0` y descarta el resultado (solo importa lo que cuesta).
 **Estado que toca:** ninguno (registros). **Usa:** — · **La usa:** `timing`. Bajo KVM con CPUID faulting la instrucción trampea y la emula `cpuid_emulate` ([[x86_64-cpuid.c]]).
 
+### `hv_bit`
+`static inline uint64_t hv_bit(void)`  ·  `root/root_main.c:431`
+
+**Qué hace:** ejecuta `cpuid` con `eax = 1`, `ecx = 0` (igual que `cpuid1`, pero mirando el resultado) y devuelve el bit 31 de `ecx`: `(c >> 31) & 1`. Ese bit es el «hypervisor present» que un código de evasión de sandbox consulta primero.
+**Devuelve:** 1 si el `CPUID` que vio el hilo que la llama anuncia hipervisor; 0 si no.
+**Estado que toca:** ninguno (registros).
+**Usa:** — · **La usan:** `vtsc_thread` (el hilo con perfil virtual, guarda en `vt_hv`) y `vtsc_test` (la propia raíz, sin el flag, guarda en `raw_hv`). Es el mismo helper corrido desde los dos lados: bajo KVM con CPUID faulting la instrucción trampea y la emula `cpuid_emulate` ([[x86_64-cpuid.c]]), que responde según el perfil del hilo — de ahí que los dos valores deban diferir.
+
 ### `timing`
-`static void timing(volatile uint64_t *pair, volatile uint64_t *cpu)`  ·  `root/root_main.c:433`
+`static void timing(volatile uint64_t *pair, volatile uint64_t *cpu)`  ·  `root/root_main.c:434`
 
 **Qué hace:** el mínimo sobre 60 intentos («lo que usaría una comprobación de evasión»): en cada intento `a = rd(), b = rd()` y se guarda el menor `b - a`; luego `c = rd(); cpuid1(); d = rd()` y se guarda el menor `d - c`.
 **Parámetros:** `pair` — salida: mínimo de dos `RDTSC` seguidos · `cpu` — salida: mínimo de `RDTSC`/`CPUID`/`RDTSC`.
@@ -242,13 +250,13 @@ estado: completo
 **Usa:** `rd`, `cpuid1` · **La usan:** `vtsc_thread` (con `vt_pair`/`vt_cpuid`) y `vtsc_test` (con `raw_pair`/`raw_cpuid`).
 
 ### `vtsc_thread`
-`static void vtsc_thread(void)`  ·  `root/root_main.c:453`
+`static void vtsc_thread(void)`  ·  `root/root_main.c:454`
 
-**Qué hace:** cuerpo del hilo que `vtsc_test` marca con reloj virtual: `timing(&vt_pair, &vt_cpuid)`, `vt_done = 1`, `sot_exit(0)`.
-**Estado que toca:** `vt_pair`, `vt_cpuid`, `vt_done`. **Usa:** `timing`, `sot_exit` · **La usa:** `vtsc_test` (como entrada de `TCB_START`).
+**Qué hace:** cuerpo del hilo que `vtsc_test` marca con perfil virtual: `timing(&vt_pair, &vt_cpuid)`, `vt_hv = hv_bit()` (`root_main.c:457`: qué dijo `CPUID` de la hoja 1 a ESTE hilo), `vt_done = 1`, `sot_exit(0)`.
+**Estado que toca:** `vt_pair`, `vt_cpuid`, `vt_hv`, `vt_done`. **Usa:** `timing`, `hv_bit`, `sot_exit` · **La usa:** `vtsc_test` (como entrada de `TCB_START`).
 
 ### `vtsc_test`
-`static void vtsc_test(void)`  ·  `root/root_main.c:461`
+`static void vtsc_test(void)`  ·  `root/root_main.c:463`
 
 **Qué hace / prepara:** arena (110, 2 págs), TCB (111) con `SOT_OBJ_RETYPE` (`SOT_T_TCB`, 1, slot 111). `SOT_OBJ_TCB_FLAGS` con `a3 = 16` y resultado `& 16 == 16`: le da el reloj virtual. `TCB_FLAGS` con 32 -> `-SOT_EINVAL` (un flag que el kernel no conoce se rechaza). `TCB_START` en `vtsc_thread` con `STACK(3)` y prioridad 10. La raíz corre `timing(&raw_pair, &raw_cpuid)` ella misma (TSC real) y espera hasta 3000 `sot_sleep(1)` a que `vt_done` sea 1; imprime una línea `vtsc: real TSC: RDTSC pair ..., RDTSC/CPUID/RDTSC ...  |  virtual TSC: pair ..., with CPUID ...`.
 **Qué comprueba (11 `eq`):** arena y TCB creados; el flag 16 quedó puesto; un flag desconocido (32) se rechaza; el hilo arrancó; `vt_done == 1`; `vt_pair < 400` («two RDTSC in a row show native cost, not the trap's»); `vt_cpuid < 1500` («RDTSC / CPUID / RDTSC does not show a VM exit or a trap»); ambos `< 2^63` (el reloj no corrió hacia atrás: una resta negativa saldría enorme); `KILL` y `REAP` de la arena 110 (con `sot_sleep(2)` en medio).

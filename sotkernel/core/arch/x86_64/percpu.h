@@ -38,6 +38,7 @@ struct percpu {
 	volatile uint64_t iters;		/* progress counter for the deadlock watchdog */
 	volatile uint64_t shootdowns;		/* IPIs served */
 	uint8_t		tsd;			/* CR4.TSD is currently set on this CPU (the running thread has a virtual TSC) */
+	uint8_t		cpuidf;			/* CPUID faulting is currently on on this CPU (the running thread hides the hypervisor) */
 	uint8_t		ist_stack[3][IST_STACK] __attribute__((aligned(16)));
 	uint8_t		kstack[KSTACK_SIZE] __attribute__((aligned(16)));
 };

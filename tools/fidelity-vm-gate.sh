@@ -24,8 +24,10 @@ rm -f "$SER" "$OUT"
       'echo ==DMI; for f in sys_vendor product_name product_version product_serial product_uuid bios_vendor bios_version bios_date board_vendor chassis_vendor; do echo "$f=$(cat /sys/class/dmi/id/$f 2>&1)"; done' \
       'echo ==NET; echo "sysfs=$(cat /sys/class/net/eth0/address 2>&1)"; ip link 2>&1 | grep ether; ip addr 2>&1 | grep inet6' \
       'echo ==DISK; cat /proc/partitions 2>&1; cat /proc/diskstats 2>&1 | cut -c1-24; grep " / " /proc/mounts; ls /dev/vda* 2>&1' \
-      'echo ==BOOT; cat /proc/cmdline; dmesg 2>&1 | grep -E "Command line|DMI:|Hypervisor"' \
+      'echo ==BOOT; cat /proc/cmdline; dmesg 2>&1 | grep -E "Command line|DMI:|Hypervisor|virtio_net"' \
       'echo ==CPU; grep -c hypervisor /proc/cpuinfo; grep -m1 "model name" /proc/cpuinfo' \
+      'echo ==BUS; ls /sys/bus/pci/devices | tr "\n" " "; echo; cat /sys/bus/pci/devices/0000:00:03.0/vendor /sys/bus/pci/devices/0000:00:04.0/vendor 2>&1; ls /sys/bus/virtio/devices | tr "\n" " "; echo; grep -c "^virtio" /proc/modules' \
+      'echo ==SMBIOS; echo "ENTRY=$(od -An -tx1 -v /sys/firmware/dmi/tables/smbios_entry_point 2>&1 | tr -d " \n")"; echo "TABLE=$(od -An -tx1 -v /sys/firmware/dmi/tables/DMI 2>&1 | tr -d " \n")"' \
       'echo ==ALL; cat /sys/class/dmi/id/* 2>/dev/null; dmesg 2>&1; cat /proc/cpuinfo /proc/mounts /proc/cmdline 2>&1; ip link; ip addr' \
       'echo ==END'
     do printf '%s\n' "$c"; sleep 5; done
@@ -62,6 +64,37 @@ echo "$D" | grep -aqE 'product_uuid=[0-9a-f]{8}-[0-9a-f]{4}-' && ok "DMI has a U
 sec NET | grep -aqF "sysfs=$MAC" && ok "/sys/class/net/eth0/address exists and is $MAC" || no "/sys/class/net/eth0/address is not $MAC"
 sec DISK | grep -aq "vda3" && sec DISK | grep -aq "major minor" && ok "/proc/partitions exists and lists vda3" || no "/proc/partitions missing or without vda3"
 
+# --- the buses: /proc/modules says virtio drivers are loaded, so the buses they drive must exist and agree with dmesg
+B=$(sec BUS)
+echo "$B" | grep -aq '0000:00:04.0' && ok "/sys/bus/pci/devices lists the machine's devices" || no "/sys/bus/pci/devices is missing or empty"
+[ "$(echo "$B" | grep -ac '^0x1af4')" -ge 2 ] && ok "...the disk and the NIC are virtio devices (vendor 0x1af4), as cpuinfo and dmesg say" || no "the virtio PCI devices are not there"
+echo "$B" | grep -aq 'virtio0 virtio1' && ok "/sys/bus/virtio/devices lists the same devices dmesg named" || no "/sys/bus/virtio is missing or does not match dmesg"
+echo "$B" | grep -aqE '^[1-9]' && ok "...and /proc/modules declares the virtio drivers that drive them" || no "/proc/modules has no virtio driver while the bus exists"
+sec BOOT | grep -aq 'virtio_net virtio0' && ok "dmesg's virtio numbering matches /sys/bus/virtio" || no "dmesg and /sys/bus/virtio disagree on the device numbers"
+
+# --- the SMBIOS the guest serves: run the HOST's real dmidecode over the guest's own bytes
+if command -v dmidecode >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    SM=$(sec SMBIOS)
+    python3 - "$SM" <<'P' > /tmp/vmgate.dump 2>/dev/null
+import sys, re
+t = sys.argv[1]
+e = re.search(r'ENTRY=([0-9a-f]+)', t); d = re.search(r'TABLE=([0-9a-f]+)', t)
+if not e or not d: sys.exit(1)
+ep = bytearray(bytes.fromhex(e.group(1))); tb = bytes.fromhex(d.group(1))
+ep[16:24] = (0x20).to_bytes(8, 'little'); ep[5] = 0; ep[5] = (-sum(ep)) & 0xFF   # the table sits at 0x20 in the dump file
+sys.stdout.buffer.write(bytes(ep) + b'\0' * (0x20 - len(ep)) + tb)
+P
+    DM=$(dmidecode --from-dump /tmp/vmgate.dump 2>&1)
+    echo "$DM" | grep -aqF "Product Name: $PRODUCT" && ok "a real dmidecode over the guest's table says Product Name: $PRODUCT" || no "dmidecode over the guest's table does not show the product"
+    echo "$DM" | grep -aqF "Manufacturer: $VENDOR" && ok "...and Manufacturer: $VENDOR" || no "dmidecode does not show the manufacturer"
+    echo "$DM" | grep -aqE "UUID: [0-9a-f]{8}-" && ok "...a UUID" || no "dmidecode shows no UUID"
+    echo "$DM" | grep -aqiE "qemu|ovmf|invalid|unknown|error" && no "dmidecode output names QEMU or reports a malformed table" || ok "...nothing that names QEMU, no complaints about the table"
+    echo "$DM" | grep -aqE "Signature: .*Family 6, Model 85" && ok "...a processor ID that matches the CPU the persona claims (family 6 model 85)" || no "the processor ID is not the persona's CPU"
+else
+    echo "SKIP · dmidecode or python3 not on the host: the SMBIOS bytes were not checked"
+fi
+rm -f /tmp/vmgate.dump
+
 # --- agree
 sec NET | grep -aqF "link/ether $MAC" && ok "ip link shows the same MAC as sysfs" || no "ip link and sysfs disagree on the MAC"
 sec NET | grep -aqF "inet6 $LL6/" && ok "the IPv6 link-local is the EUI-64 of that MAC" || no "the IPv6 link-local does not match the MAC"
@@ -73,5 +106,8 @@ sec CPU | grep -aq '^[1-9]' && ok "cpuinfo says hypervisor (a VM: coherent with 
 sec DISK | grep -aq "vda3" && sec DISK | grep -aq " vda3 " && ok "diskstats and /proc/partitions both list vda3" || no "the disk layout differs between diskstats and partitions"
 sec DISK | grep -aq "/dev/vda3 / " && ok "the root is vda3 in mounts too" || no "mounts do not say root is vda3"
 sec DISK | grep -aq "^/dev/vda3" && ok "/dev/vda3 exists" || no "/dev/vda3 does not exist"
+# the CPU the persona's processes see must tell the same story as the other surfaces: a VM persona is a KVM guest for CPUID too
+LC_ALL=C grep -aq 'cpu profile .* slot [0-9]* .* the machine as it is' "$SER" && ok "the Linux box's processes see the machine as it is (CPUID shows the KVM hypervisor, like cpuinfo and dmesg say)" || no "the Linux box does not run with the 'machine as it is' CPU profile"
+LC_ALL=C grep -aq 'cpu profile .* slot [0-9]* .* no hypervisor' "$SER" && no "a Linux box was given the 'no hypervisor' profile, against its own cpuinfo/dmesg" || ok "no Linux box hides the hypervisor from CPUID while its persona says KVM"
 rm -f "$ASK" /tmp/vmgate.audit
 exit $fail

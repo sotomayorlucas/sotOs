@@ -55,6 +55,11 @@ if [ "${QEMU_KVM:-0}" = 1 ]; then      # CPUID faulting is a KVM feature: ring 3
     bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_CPUID_NOHIDE >/dev/null || fail=1
     out=$(boot /tmp/sotk-mut.elf -enable-kvm -cpu host -smp 2); RC=$?
     expect "broken kernel (MUT_CPUID_NOHIDE) shows the hypervisor: caught" 35 "$out" "PANIC: kassert failed: rc == 77"
+    out=$(boot /tmp/sotk-good.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
+    expect "the CPU profile is per thread: the machine as it is shows the hypervisor, the virtual profile does not (KVM)" 33 "$out" "CPUID hypervisor bit: the machine as it is 0x0000000000000001, a thread with the virtual profile 0x0000000000000000"
+    bash build_kernel.sh /tmp/sotk-mut.elf -DMUT_CPUID_ALWAYS_HIDE >/dev/null || fail=1
+    out=$(boot /tmp/sotk-mut.elf -initrd /tmp/sotk-root.elf -enable-kvm -cpu host -smp 2); RC=$?
+    expect "broken kernel (MUT_CPUID_ALWAYS_HIDE) hides the hypervisor from every thread: caught" 33 "$out" "the machine as it is 0x0000000000000000"
 fi
 if [ "${QEMU_KVM:-0}" = 1 ]; then
     out=$(boot /tmp/sotk-good.elf -enable-kvm -cpu host); RC=$?

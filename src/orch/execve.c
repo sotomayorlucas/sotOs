@@ -2302,7 +2302,7 @@ int64_t sotbox_execve(lucas_state_t *st, const char *path,
      * by lucas_client_setup.  This matches CLIENT_FAULT_EP_SLOT in client_setup.c.
      * Must pass 1 (not 0) so sotKernel keeps delivering faults to orch's shared EP.
      * Passing 0 would unbind the fault EP and cause "cap fault in send phase". */
-    int err = gt_set_space(st->client_tcb, st->client_cnode, st->client_vspace, 1 /* CLIENT_FAULT_EP_SLOT */);
+    int err = gt_set_space(st->client_tcb, st->client_cnode, st->client_vspace, 1 /* CLIENT_FAULT_EP_SLOT */, st->hide_vm);
     if (err) {
         printf("[execve] TCB_SetSpace failed (err=%d)\n", err);
         return -(int64_t)5;   /* -EIO */

@@ -34,6 +34,7 @@ no() { echo "FAIL · $1"; fail=1; }
 echo "── arranque normal ──"
 run "" normal
 grep -a "daVE/cpuevade:" "$LOG" | tr -d '\r' | sed 's/^/    /'
+grep -aq "cpu profile · slot .* · no hypervisor" "$LOG" && ok "la caja NT recibio el perfil 'sin hipervisor'" || no "la caja NT no recibio el perfil 'sin hipervisor'"
 grep -aq "daVE/cpuevade: BARE METAL" "$LOG" && ok "la muestra evasiva dice BARE METAL (el kernel oculta el hipervisor y el reloj)" || no "la muestra evasiva ve una VM"
 
 echo "── arranque con cpuid_raw=1 vtsc_raw=1 (sin ocultar) ──"
