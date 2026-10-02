@@ -49,13 +49,13 @@ Avanza `off += (size + 7) & ~7`.
 **Notas:** en PVH no se copia la línea de comandos (`cmdline_paddr` se ignora), por eso `cpus=N` solo funciona con Multiboot2; tampoco se rellena `fbinfo`. La magia de Multiboot2 no se verifica.
 
 ### `memmap_print`
-`void memmap_print(void)`  ·  `memmap.c:125`
+`void memmap_print(void)`  ·  `memmap.c:133`
 
 **Qué hace:** imprime una línea por región, `memmap[i] base..fin RAM|reserved` (`RAM` si `type == MEM_RAM`, `reserved` para cualquier otro tipo).
 **Estado que toca:** solo consola. **La usa:** `kmain`.
 
 ### `freemap_cut`
-`static void freemap_cut(uint64_t lo, uint64_t hi)`  ·  `memmap.c:136`
+`static void freemap_cut(uint64_t lo, uint64_t hi)`  ·  `memmap.c:144`
 
 **Qué hace:** quita el rango `[lo, hi)` de todos los rangos de `freemap[]`. Para cada rango `[b, e)` que se solape: si el corte cae en el medio (`lo > b && hi < e`) y hay lugar (`freemap_n < FREEMAP_MAX`) crea un segundo rango `[hi, e)` al final de la tabla y acorta el original a `[b, lo)`; si `lo > b` (sin lugar, o corta el final) lo acorta a `[b, lo)` (con la tabla llena se pierde la parte alta `[hi, e)`); si `hi < e` (corta el comienzo) lo deja `[hi, e)`; si lo cubre entero deja `size = 0`.
 **Estado que toca:** `freemap[]`, `freemap_n`.
@@ -63,7 +63,7 @@ Avanza `off += (size + 7) & ~7`.
 **La usa:** `freemap_build`.
 
 ### `freemap_build`
-`void freemap_build(uint64_t kernel_end)`  ·  `memmap.c:160`
+`void freemap_build(uint64_t kernel_end)`  ·  `memmap.c:168`
 
 **Qué hace:** arma el mapa libre = RAM del `memmap` por encima de 1 MiB, menos la imagen del kernel (`[1 MiB, kernel_end)`) y menos los módulos de arranque (cada uno redondeado a páginas), y elige el heap. (1) `freemap_n = 0`; para cada región con `type == MEM_RAM` y fin > 1 MiB, recorta la base a 1 MiB y la agrega (`{b, e-b, MEM_RAM}`, mientras haya lugar). (2) `freemap_cut(0x100000, kernel_end)`. (3) `freemap_cut` por cada módulo con base redondeada hacia abajo y fin hacia arriba a 4096. (4) Heap: `freemap_heap = FREEMAP_MAX` (centinela); el rango con `size >= need` y `base == kernel_end` (empieza justo donde acaba la imagen: lo que da QEMU) es el heap; `need = MEM_PAGES * 4096 + 4 MiB`. Si no hay, el rango más grande.
 **Parámetros:** `kernel_end` — dirección **física** del fin de la imagen, alineada a página.

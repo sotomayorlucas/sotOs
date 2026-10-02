@@ -56,7 +56,7 @@ estado: completo
 **Usa:** `user_run`, `KASSERT`, `cpuid_hide_on` · **La usa:** `kmain`.
 
 ### `cmdline_uint`
-`static unsigned cmdline_uint(const char *key, unsigned dflt)`  ·  `main.c:132`
+`static unsigned cmdline_uint(const char *key, unsigned dflt)`  ·  `main.c:142`
 
 **Qué hace:** busca en `boot_cmdline` una palabra `key=N` y devuelve N. Recorre cada posición `p` de la cadena; si `p` no es el comienzo de la cadena y el carácter anterior no es un espacio, la salta (la clave debe empezar una palabra: `xcpus=3` no coincide con `cpus`). Compara `key` carácter a carácter desde `p`; si `key` se agotó y el siguiente carácter es `=`, lee dígitos decimales (`v = v*10 + d`) mientras `v < 100000` (el valor queda acotado: una cadena larga de dígitos no puede dar la vuelta) y devuelve `v`. Si no hay coincidencia, `dflt`.
 **Parámetros:** `key` — nombre sin `=` (ej. `"cpus"`) · `dflt` — valor por omisión.
@@ -66,7 +66,7 @@ estado: completo
 **La usa:** `kmain` (`cpus`).
 
 ### `kmain`
-`void kmain(uint64_t start_info)`  ·  `main.c:155`
+`void kmain(uint64_t start_info)`  ·  `main.c:165`
 
 **Qué hace:** arranque del BSP. Pasos:
 1. `ka` = `v2p(__kernel_end)` redondeado a 4096 (fin físico de la imagen); `proto = boot_proto`.

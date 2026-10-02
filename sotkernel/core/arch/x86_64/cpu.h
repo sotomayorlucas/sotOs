@@ -57,8 +57,8 @@ extern int fsgsbase_enabled;		/* CR4.FSGSBASE is on: rdfsbase/wrfsbase work, in 
 
 extern int pcid_enabled;
 void	cpuid_hide_init(int enable);	/* boot CPU: probe CPUID faulting and, if wanted, hide the hypervisor from ring 3 */
-void	cpuid_hide_cpu(void);
-void	cpuid_switch(int hide);		/* per thread: CPUID faulting on this CPU follows the thread's profile */		/* every CPU: switch CPUID faulting on there */
+void	cpuid_hide_cpu(void);		/* every CPU, once: switch CPUID faulting on there */
+void	cpuid_switch(int hide);		/* per thread: CPUID faulting on this CPU follows the thread's profile */
 int	cpuid_emulate(struct trapframe *tf);	/* #GP from ring 3: was it a CPUID?  1 = answered */
 extern int cpuid_hide_on;
 extern int vtsc_enabled;

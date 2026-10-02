@@ -12,6 +12,10 @@ Una nota por archivo fuente de `sotkernel/`, con **una sección por función** (
 
 > **Sobre la fiabilidad:** describe lo que el código hace, no lo que debería hacer. Lo que no se pudo confirmar leyendo está marcado «(no verificado)». Las rarezas halladas al documentar están en [[Hallazgos de la documentación]].
 
+Los números de línea (`archivo.c:NN`) los mantiene `sotkernel/tools/doc_lines.py`: en modo informe dice cuántos quedaron
+desfasados y con `--fix` los reescribe resolviendo cada nombre contra su archivo. Un test del repo
+(`tests/host/repository/test_doc_code_lines.py`) falla si alguno apunta a otra función, que es peor que no llevar número.
+
 Esta sección es el **nivel de detalle** de lo que las secciones 01–12 cuentan en prosa: cada archivo de `sotkernel/`, función por función.
 Para el panorama conceptual, entrá por [[sotKernel y libsot]] (el kernel y su biblioteca), [[Hardware real]] (el arranque en una máquina),
 [[Modelo de capacidades]] (arenas y capacidades), [[Gates]] (cómo se prueba) y [[11 Formal/Indice|Formal]] (qué está verificado y en qué nivel).
