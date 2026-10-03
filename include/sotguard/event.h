@@ -148,6 +148,23 @@ typedef struct {
     uint16_t type;          /* sotguard_event_type_t */
     uint16_t conn_id;
     uint64_t timestamp;     /* monotonic counter · not wall-clock */
+    /* ── CAUSALIDAD · el id propio y el del evento que lo PRECEDE en su conexion ─────────────────────────────────
+     *
+     * Hasta aca el evento no tenia id ni padre: lo unico que relacionaba dos eventos era compartir `pid` (que es
+     * agrupacion, no causa) o `conn_id` (la clave de join que ya usan los consumidores de host), y el orden era por
+     * TSC, que ADMITE EMPATES -- el propio test lo dice. Un consumidor no podia reconstruir «esto paso por causa de
+     * aquello», que es lo que necesita un grafo de procedencia.
+     *
+     * `id` es global y monotonico: 0 no es un id valido, asi que `parent == 0` significa «no tiene padre» sin
+     * necesitar un centinela aparte.
+     *
+     * `parent` es EL ULTIMO EVENTO DE LA MISMA CONEXION. La conexion es el hilo de la historia de un atacante: se
+     * conecta, teclea, lee archivos, se mueve de lado. Por eso la cadena se arma por `conn_id` y no por hilo ni por
+     * pid -- un fork hereda la sesion y su cadena sigue siendo la misma conversacion. Un evento SIN conexion
+     * (arranque, servicios, lo que no nace de una sesion) no tiene padre, y eso se dice con 0 en vez de inventarle
+     * uno. Quien la arma es `ring_publish`, que es el unico punto por donde pasan todos los eventos. */
+    uint64_t id;
+    uint64_t parent;
     union {
         struct { uint64_t fd; uint64_t bytes; char path[64]; } fs;
         struct { uint32_t ip_be; uint16_t port_be; uint16_t pad; uint64_t len; } net;
@@ -176,9 +193,11 @@ typedef struct {
     } detail;
 } sotguard_event_t;
 
-_Static_assert(sizeof(sotguard_event_t) == 96,
-    "sotguard_event_t must stay 96B (16B header + 80B fs/dns union arm); "
-    "the sottrace syscall arm is 72B and must NOT grow the union");
+_Static_assert(sizeof(sotguard_event_t) == 112,
+    "sotguard_event_t must stay 112B (32B header + 80B fs/dns union arm); "
+    "the sottrace syscall arm is 72B and must NOT grow the union.  Era 96B antes de los campos de causalidad "
+    "(id/parent): el anillo general son 9x1024 entradas y el forense 9x256, asi que cada byte de aqui son ~11 KiB "
+    "de orch -- por eso la union no crece y por eso `probe` entra en 8B");
 
 #define SOTGUARD_RING_CAPACITY 256
 

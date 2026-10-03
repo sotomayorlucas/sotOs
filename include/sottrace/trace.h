@@ -181,6 +181,19 @@ void trace_emit_enter(int slot, uint32_t synthetic_pid, uint32_t sysno,
                       const uint64_t args[6], uint64_t rip);
 void trace_emit_exit (int slot, uint32_t synthetic_pid, uint32_t sysno,
                       int64_t ret, uint64_t rip);
+/* ── CAUSALIDAD ──────────────────────────────────────────────────────────────────────────────────────────────────
+ *
+ * `sottrace_set_slot_conn` le dice a sottrace a que CONEXION pertenece una celda, y desde ahi todos sus eventos la
+ * llevan -- no solo los 8 emisores que la reciben por parametro.  Sin esto la cadena causal (`parent` = el ultimo
+ * evento de la misma conexion) solo encadenaria los eventos de red, y lo que el atacante HACE (archivos, syscalls,
+ * el canario) quedaria sin padre.  `conn_id` 0 limpia la celda.
+ *
+ * `sottrace_conn_chain_breaks` son las cadenas CORTADAS por colision de ranura en la tabla de ultimos.  Se expone
+ * porque una cadena cortada en silencio hace que el grafo mienta: si esto no es 0, hay eventos cuyo padre existe y
+ * no se registro. */
+void sottrace_set_slot_conn(int slot, uint16_t conn_id);
+uint64_t sottrace_conn_chain_breaks(void);
+
 void trace_emit_tier (int slot, uint32_t synthetic_pid, uint32_t old_tier,
                       uint32_t new_tier);
 /* SONDEO DEL ENTORNO · lo que el hilo le pregunto al procesador sobre el hipervisor, ACUMULADO (lo lee

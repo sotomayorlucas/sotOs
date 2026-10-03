@@ -148,12 +148,78 @@ int main(void) {
                           && strchr(tiny, '\n') == NULL;
     }
 
-    int ok = loss_ok && dash_ok && lifecycle_ok && backpressure_ok && json_ok;
+    /* ── CAUSALIDAD · el padre es el ULTIMO EVENTO DE LA MISMA CONEXION ─────────────────────────────────────────
+     *
+     * Se arman dos conversaciones intercaladas y una celda sin conexion.  Lo que se exige:
+     *   - todo evento tiene id propio, y los ids crecen (0 no es un id valido);
+     *   - el primero de una conexion no tiene padre (0), y no se le inventa uno;
+     *   - el segundo apunta al primero AUNQUE EN MEDIO haya pasado otra conexion -- si la cadena fuera «el evento
+     *     anterior» en vez de «el anterior de esta conexion», aca se cruzarian las dos conversaciones;
+     *   - un evento sin conexion queda sin padre;
+     *   - la conexion de la CELDA alcanza a los emisores que no la reciben por parametro (un FS sale con conexion). */
+    int causal_ok = 0;
+    {
+        sotguard_event_t c[16];
+        uint32_t c_total = 0, c_n;
+        uint64_t a1 = 0, a2 = 0, b1 = 0, b2 = 0, fsid = 0, fsparent = 0;
+
+        /* slot 3 es la conexion 0x101; slot 4 es la 0x202 · intercaladas a proposito */
+        sottrace_set_slot_conn(3, 0x101);
+        sottrace_set_slot_conn(4, 0x202);
+        trace_emit_tier(3, 31, 0, 1);          /* A1 */
+        trace_emit_tier(4, 41, 0, 1);          /* B1 · otra conversacion en medio */
+        trace_emit_tier(3, 31, 1, 2);          /* A2 · su padre tiene que ser A1, no B1 */
+        trace_emit_tier(4, 41, 1, 2);          /* B2 */
+        trace_emit_fs(3, 31, SG_EV_FS_READ, 128, "/root/.ssh/id_rsa");  /* un emisor que NO recibe conn_id */
+        sottrace_set_slot_conn(5, 0);          /* celda sin conexion */
+        trace_emit_tier(5, 51, 0, 1);
+
+        c_n = sottrace_peek_recent(c, 16, &c_total);
+        for (uint32_t i = 0; i < c_n; ++i) {
+            if (c[i].pid == 31 && c[i].type == SG_EV_TIER_ASSIGN) {
+                if (c[i].detail.tier.new_tier == 1) a1 = c[i].id;
+                else { a2 = c[i].id; }
+            }
+            if (c[i].pid == 41 && c[i].type == SG_EV_TIER_ASSIGN) {
+                if (c[i].detail.tier.new_tier == 1) b1 = c[i].id;
+                else b2 = c[i].id;
+            }
+            if (c[i].pid == 31 && c[i].type == SG_EV_FS_READ) {
+                fsid = c[i].id; fsparent = c[i].parent;
+            }
+        }
+        uint64_t a2_parent = 0, b2_parent = 0, nocon_parent = 1, nocon_id = 0;
+        uint16_t fsconn = 0;
+        for (uint32_t i = 0; i < c_n; ++i) {
+            if (c[i].id == a2) a2_parent = c[i].parent;
+            if (c[i].id == b2) b2_parent = c[i].parent;
+            if (c[i].pid == 51) { nocon_parent = c[i].parent; nocon_id = c[i].id; }
+            if (c[i].id == fsid) fsconn = c[i].conn_id;
+        }
+        causal_ok = a1 && a2 && b1 && b2 && fsid && nocon_id      /* todos tienen id */
+                 && a2_parent == a1                               /* la cadena no se cruza */
+                 && b2_parent == b1
+                 && nocon_parent == 0                             /* sin conexion, sin padre */
+                 && fsconn == 0x101                               /* la celda le presto su conexion */
+                 && fsparent == a2                                /* y entro en la cadena de esa conexion */
+                 && sottrace_conn_chain_breaks() == 0;            /* sin colisiones en esta corrida */
+        if (!causal_ok)
+            fprintf(stderr, "causal: a1=%llu a2=%llu(p=%llu) b1=%llu b2=%llu(p=%llu) "
+                            "fs=%llu(p=%llu conn=%u) nocon=%llu(p=%llu) breaks=%llu\n",
+                    (unsigned long long)a1, (unsigned long long)a2, (unsigned long long)a2_parent,
+                    (unsigned long long)b1, (unsigned long long)b2, (unsigned long long)b2_parent,
+                    (unsigned long long)fsid, (unsigned long long)fsparent, fsconn,
+                    (unsigned long long)nocon_id, (unsigned long long)nocon_parent,
+                    (unsigned long long)sottrace_conn_chain_breaks());
+    }
+
+    int ok = loss_ok && dash_ok && lifecycle_ok && backpressure_ok && json_ok && causal_ok;
     /* final status to stderr (stdout was redirected to the capture file) */
     fprintf(stderr, "sottrace_unit %s\n",
             ok ? "OK (publish/peek/overflow/loss-report/dashboard verified)"
+               : (!causal_ok ? "FAIL (la cadena causal por conexion)"
                : (!loss_ok ? "FAIL (drain did not report loss)"
                             : (!backpressure_ok ? "FAIL (critical event lost under backpressure)"
-                                                : "FAIL (dashboard format)")));
+                                                : "FAIL (dashboard format)"))));
     return ok ? 0 : 1;
 }

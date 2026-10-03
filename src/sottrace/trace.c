@@ -51,8 +51,26 @@ static inline uint64_t sottrace_rdtsc(void) {
 
 static sottrace_ring_t g_trace_rings[SOTTRACE_NRINGS];
 static uint64_t        g_trace_tail[SOTTRACE_NRINGS];   /* live-drain owned cursors */
-static uint64_t __attribute__((unused))
-                       g_trace_seq = 0;         /* global monotonic order · no reader yet */
+/* ── CAUSALIDAD · el id propio y el ultimo evento de cada conexion ───────────────────────────────────────────────
+ *
+ * `g_trace_seq` estaba declarado `unused` con el comentario «no reader yet»: existia el contador y no lo usaba
+ * nadie, asi que el evento salia sin id y sin padre. Ahora es la fuente de ids. Arranca en 0 y se PRE-incrementa,
+ * o sea que el primer id es 1 y el 0 queda libre para significar «sin padre».
+ *
+ * La tabla de ultimos es de mapeo directo por `conn_id` y guarda el conn_id en la ranura para DETECTAR la colision:
+ * dos conexiones vivas cuyos ids difieran en un multiplo de SOTTRACE_CONN_SLOTS caerian en la misma ranura, y
+ * encadenar una a la otra seria peor que no encadenar nada -- cruzaria dos conversaciones distintas. Cuando pasa, la
+ * cadena de la conexion desalojada se corta (su proximo evento queda sin padre) y se CUENTA: una cadena cortada en
+ * silencio es justo lo que hace que un grafo mienta. 64 ranuras porque una sesion de honeypot tiene un puñado de
+ * conexiones, y la tabla entra en 1 KiB. */
+#define SOTTRACE_CONN_SLOTS 64u
+static uint64_t g_trace_seq;                    /* fuente de ids · 0 nunca es un id valido */
+static struct { uint16_t conn; uint64_t last; } g_conn_last[SOTTRACE_CONN_SLOTS];
+static uint64_t g_conn_chain_breaks;            /* cadenas cortadas por colision de ranura */
+/* La conexion de cada celda · lo que el emisor no dice, lo pone la celda: solo 8 de los 19 emisores llevan
+ * `conn_id`, asi que sin esto los eventos que importan (archivos, syscalls, el canario) saldrian sin conexion y la
+ * cadena solo tendria los de red.  Lo setea orch desde `cow_session`, que ES el conn_id de la sesion SSH. */
+static uint16_t g_slot_conn[SOTTRACE_NRINGS];
 
 /* Map any slot to a valid ring index; out-of-range → system ring. */
 static int ring_of(int slot) {
@@ -200,8 +218,39 @@ void sottrace_forensic_integrity(int ring_idx, uint64_t *emitted,
     if (chain_evicted) *chain_evicted = f->chain_evicted;
 }
 
-static void ring_publish(int ring_idx, const sotguard_event_t *ev) {
+/* Le pone al evento su conexion (si el emisor no la dijo), su id y su padre.  Corre dentro de ring_publish, que es
+ * el camino seguro-en-media-falta: solo aritmetica sobre arrays, sin printf, sin reserva, sin lock. */
+static void stamp_causal(int ring_idx, sotguard_event_t *ev) {
+    if (ev->conn_id == 0 && ring_idx >= 0 && ring_idx < SOTTRACE_NRINGS)
+        ev->conn_id = g_slot_conn[ring_idx];
+    ev->id = ++g_trace_seq;
+    if (ev->conn_id == 0) {
+        ev->parent = 0;                 /* sin conexion no hay cadena · no se le inventa un padre */
+        return;
+    }
+    unsigned i = (unsigned)ev->conn_id & (SOTTRACE_CONN_SLOTS - 1u);
+    if (g_conn_last[i].conn == ev->conn_id) {
+        ev->parent = g_conn_last[i].last;
+    } else {
+        if (g_conn_last[i].conn != 0)
+            g_conn_chain_breaks++;      /* otra conexion ocupaba la ranura: su cadena se corta, y se cuenta */
+        ev->parent = 0;                 /* primero de esta conexion */
+        g_conn_last[i].conn = ev->conn_id;
+    }
+    g_conn_last[i].last = ev->id;
+}
+
+void sottrace_set_slot_conn(int slot, uint16_t conn_id) {
+    int r = ring_of(slot);
+    if (r >= 0 && r < SOTTRACE_NRINGS)
+        g_slot_conn[r] = conn_id;
+}
+
+uint64_t sottrace_conn_chain_breaks(void) { return g_conn_chain_breaks; }
+
+static void ring_publish(int ring_idx, sotguard_event_t *ev) {
     sottrace_ring_t *r = &g_trace_rings[ring_idx];
+    stamp_causal(ring_idx, ev);         /* ANTES del fold: el id y el padre son parte de lo que la cadena protege */
     /* Aditivo: el ring general sigue recibiendo todo, sin cambios. El forense
      * recibe ademas lo que no es caudal, para que el material no dependa de
      * cuantas syscalls hizo el invitado. */
@@ -733,10 +782,11 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
           "{\"class_uid\":%u,\"class_name\":\"%s\","
           "\"activity_id\":%u,\"activity_name\":\"%s\","
           "\"category_uid\":%u,\"type_uid\":%u,\"severity_id\":%u,"
-          "\"metadata\":{\"version\":\"1.3.0\",\"product\":{\"name\":\"sotOS\","
+          "\"metadata\":{\"uid\":%llu,\"version\":\"1.3.0\",\"product\":{\"name\":\"sotOS\","
           "\"vendor_name\":\"BASE4\",\"feature\":{\"name\":\"sottrace\"}}},"
           "\"actor\":{\"process\":{\"pid\":%u}}",
-          cls, cname, act, aname, cls / 1000, cls * 100 + act, sev, e->pid);
+          cls, cname, act, aname, cls / 1000, cls * 100 + act, sev,
+          (unsigned long long)e->id, e->pid);
 
     switch (e->type) {
         case SG_EV_FS_OPEN: case SG_EV_FS_READ: case SG_EV_FS_WRITE:
@@ -844,8 +894,12 @@ void sottrace_format_json(char *buf, size_t n, const sotguard_event_t *e) {
 
     /* vendor block: the monotonic TSC (see the header on why no OCSF `time`),
      * the raw sotOS event kind, and the connection it belongs to. */
-    j_add(buf, n, &off, ",\"unmapped\":{\"tsc\":%llu,\"sot_kind\":%u,\"conn_id\":%u",
-          (unsigned long long)e->timestamp, e->type, e->conn_id);
+    /* `parent_uid` va en `unmapped` y no en una clave OCSF: OCSF no tiene causalidad evento-a-evento (su
+     * `metadata.correlation_uid` agrupa, no ordena), y forzarla en un campo que significa otra cosa seria describir
+     * mal el dato.  `metadata.uid` si es estandar y es el id propio.  parent 0 = sin padre. */
+    j_add(buf, n, &off, ",\"unmapped\":{\"tsc\":%llu,\"sot_kind\":%u,\"conn_id\":%u,\"parent_uid\":%llu",
+          (unsigned long long)e->timestamp, e->type, e->conn_id,
+          (unsigned long long)e->parent);
     if (e->type == SG_EV_TIER_ASSIGN || e->type == SG_EV_LIFECYCLE_STATE)
         j_add(buf, n, &off, ",\"old\":%u,\"new\":%u",
               e->detail.tier.old_tier, e->detail.tier.new_tier);

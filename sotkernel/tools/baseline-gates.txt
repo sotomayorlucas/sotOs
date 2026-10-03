@@ -31,3 +31,4 @@ tools/wal-torn-gate.sh
 tools/dave-cpuevade-gate.sh
 tools/fidelity-vm-gate.sh
 tools/dave-hwident-gate.sh
+tools/causal-chain-gate.sh

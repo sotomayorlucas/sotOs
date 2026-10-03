@@ -416,6 +416,12 @@ void orch_fault_loop(sot_cap_t shared_ep) {
 
         /* zero-leak · charge any client-vspace bookkeeping grown while serving
          * this fault (lazy mmap/brk/execve) to the faulting box's window+arena. */
+        /* LA CONEXION DE LA CELDA, antes de servir la falta · todo evento que se emita mientras la sirve lleva esta
+         * conexion, y de ahi sale su padre (el ultimo evento de la misma).  Se sincroniza ACA y no en los sitios
+         * que asignan `cow_session` -- son media docena, mas lo que heredan fork, execve y el pivot lateral, y
+         * olvidarse de uno significa eventos que pierden su conexion EN SILENCIO.  Es un store a un array por
+         * falta, que al lado de una falta no se mide. */
+        sottrace_set_slot_conn(st->slot_index, (uint16_t)st->cow_session);
         int result = lucas_handle_one_fault(st, &fault);
         /* SONDEO DEL ENTORNO · de a saltos, no en cada falta: leerlo siempre agregaria una syscall por falta.  Los
          * contadores son acumulativos, asi que saltear no pierde preguntas, solo demora el aviso -- y una rafaga de

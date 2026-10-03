@@ -128,6 +128,8 @@ import json, sys
 ok = bad = 0
 kinds = set()
 probes = []
+byid = {}
+links = []
 for line in open(sys.argv[1], errors="replace"):
     line = line.strip()
     if not line:
@@ -149,8 +151,37 @@ for line in open(sys.argv[1], errors="replace"):
         print("FAIL · missing unmapped.tsc"); bad += 1
     if o.get("unmapped", {}).get("sot_kind") == 30:        # SG_EV_ENV_PROBE
         probes.append(o)
+    uid = o.get("metadata", {}).get("uid")
+    if uid:
+        byid[uid] = o
+        par = o["unmapped"].get("parent_uid", 0)
+        if par:
+            links.append((uid, par, o["unmapped"].get("conn_id", 0)))
+    else:
+        print(f"FAIL · evento sin metadata.uid: {line[:110]}"); bad += 1
 print(f"{'PASS' if ok and not bad else 'FAIL'} · {ok} lines parsed by json.loads, {bad} malformed")
 print(f"INFO · OCSF classes seen: {sorted(k for k in kinds if k)}")
+# LA CADENA CAUSAL · cada evento lleva su id (metadata.uid) y el del ULTIMO EVENTO DE SU MISMA CONEXION
+# (unmapped.parent_uid).  Lo que se exige no es que haya enlaces, es que los que hay sean SANOS: el padre tiene que
+# existir en el mismo export, ser anterior (id menor) y ser de la MISMA conexion.  Un padre de otra conexion
+# significaria que la tabla de ultimos cruzo dos conversaciones, que es peor que no encadenar.
+if not links:
+    print("FAIL · ningun evento encadenado: parent_uid es 0 en todo el export"); bad += 1
+else:
+    cruzados = [(u, p) for (u, p, c) in links
+                if p in byid and byid[p]["unmapped"].get("conn_id", 0) != c]
+    huerfanos = [(u, p) for (u, p, c) in links if p not in byid]
+    alrevés = [(u, p) for (u, p, c) in links if p >= u]
+    if cruzados:
+        print(f"FAIL · {len(cruzados)} enlace(s) cruzan conexiones distintas: {cruzados[:3]}"); bad += 1
+    elif alrevés:
+        print(f"FAIL · {len(alrevés)} enlace(s) apuntan a un id posterior o a si mismos: {alrevés[:3]}"); bad += 1
+    else:
+        # un padre fuera del export es NORMAL: el anillo desaloja, y el export empieza cuando el operador lo
+        # enciende.  Se informa, no se falla.
+        print(f"PASS · {len(links)} enlace(s) causales sanos, todos dentro de su conexion"
+              f"{f' ({len(huerfanos)} con el padre fuera del export: el anillo desaloja)' if huerfanos else ''}")
+
 # EL SONDEO DEL ENTORNO · la pregunta mas delatora que hace un atacante tiene que dejar un hallazgo.  Se exige la
 # forma completa: clase 2004, severidad alta, el tipo propio y las dos cuentas crudas en `unmapped`.
 if not probes:

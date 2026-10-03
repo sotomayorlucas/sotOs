@@ -763,6 +763,17 @@ void sotbox_destroy(int slot) {
                (unsigned long long)fre,
                (unsigned long long)(fem > fre ? fem - fre : 0),
                (unsigned long long)fch, (unsigned long long)fev);
+        /* Y las CADENAS CAUSALES CORTADAS · el padre de un evento es el ultimo de su conexion, y la tabla de
+         * ultimos es de mapeo directo: dos conexiones vivas que caigan en la misma ranura se cortan la cadena una
+         * a la otra.  Es global, no por slot, asi que se imprime SOLO si hay alguna -- un cero no dice nada y una
+         * cadena cortada en silencio hace que el grafo de procedencia mienta.  Si esto aparece, la tabla quedo
+         * chica (SOTTRACE_CONN_SLOTS en src/sottrace/trace.c). */
+        extern uint64_t sottrace_conn_chain_breaks(void);
+        uint64_t cb = sottrace_conn_chain_breaks();
+        if (cb != 0)
+            printf("[forensic] cadenas causales cortadas por colision de ranura: %llu"
+                   " · la tabla de ultimos por conexion quedo chica\n",
+                   (unsigned long long)cb);
     }
     printf("[p2a] destroy slot=%d pid=%d · arena revoked\n", slot, st->synthetic_pid);
 
