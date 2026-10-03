@@ -1,0 +1,12 @@
+//! sothostd · daemon del host del plano de gestion de sotOs (Fase 1 del roadmap).
+//!
+//! Envuelve la VM (QEMU por QMP), sirve la consola web y deja un log de auditoria con hash encadenado.  Los
+//! contratos que cumple estan en `docs/management-plane.md`; el modelo de amenaza, en §2.
+
+pub mod api;
+pub mod audit;
+pub mod config;
+pub mod console;
+pub mod qmp;
+pub mod sanitize;
+pub mod vm;

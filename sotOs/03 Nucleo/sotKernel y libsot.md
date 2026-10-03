@@ -93,6 +93,20 @@ Los datos vienen **de arriba**, no de una tabla copiada en el kernel: `src/lucas
 
 Comprobado con un binario real: `cpuevade.exe` lee la marca dentro de daVE y ve «Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz», el mismo procesador que dice su tabla SMBIOS; arrancando con `cpuid_raw=1` ve el del anfitrión, que es la prueba de que la marca sale del perfil y no del hardware (`tools/dave-cpuevade-gate.sh`). Del lado Linux, `tools/fidelity-vm-gate.sh` comprueba que el procesador que nombra `/proc/cpuinfo` es el de la identidad (antes lo leía y no lo miraba), y `sandbox_tells.bin` suma una comprobación de coherencia que cruza CPUID con `/proc/cpuinfo` — **esa última está probada contra el host Linux, no observada todavía desde dentro del invitado**.
 
+## Plano de gestión: el daemon del host (Fase 1)
+
+`host/sothostd/` (Rust + axum, nombre provisional) envuelve la VM por QMP y sirve una consola web en `127.0.0.1`. Cumple el criterio de salida de la Fase 1 —*bootear, ver la consola, resetear y restaurar un snapshot desde el navegador sin abrir una terminal*— y lo prueba tres veces: 88 pruebas contra un QEMU de mentira que habla QMP de verdad, un gate contra la **VM real** (52 comprobaciones) y otro con la **página en un Chrome real** (26).
+
+Lo que decide cómo es:
+
+- **La VM sobrevive al daemon.** QEMU corre en su propio grupo de procesos y el daemon readopta una VM viva al arrancar (pidfile + QMP). Un honeypot que se apaga porque se reinició el panel de control es un tell (R7).
+- **Disco = overlay qcow2 por instancia.** QEMU solo hace snapshots sobre qcow2 y `sotfs.img` es raw. Además deja de escribir en la imagen dorada (los gates sí lo hacen), y si la dorada cambió desde que se creó el overlay **se niega a arrancar**: un overlay sobre otra base es un disco inconsistente que no avisa.
+- **«Restaurado» se mide, no se lee.** Se guarda con 3 asteriscos en el campo de contraseña del login, se teclean 5 más, se restaura, se teclea 1: dio **4, no 9**, por la API y desde la página.
+- **La consola al navegador pasa por una lista blanca.** Lo grave no es OSC 52 sino que, con la entrada habilitada, una consulta del terminal (`CSI c`, `CSI 6n`, `ESC Z`) hace que xterm.js **escriba la respuesta en la consola del operador**: un guest hostil teclea en ella sin que nadie toque nada. El primer filtro lo rompió un test de propiedad (`C2` + `ESC` + `C2` + `9B` dejaba `C2 9B`, un CSI de 8 bits, porque descartar bytes los agrupa); ahora decodifica UTF-8 de verdad. 900 000 flujos aleatorios, cero violaciones.
+- **Un servicio en loopback no está a salvo por estar en loopback**: cualquier página que el operador abra puede intentar hablarle. `Host` (DNS rebinding), `Origin`, token anti-CSRF y CSP viven en un solo middleware, para que ninguna ruta nueva se los olvide.
+
+Hallazgos dichos tal cual: el invitado **no atiende el apagado ACPI** (medido: 20 s sin apagarse), así que el único apagado limpio es teclear `poweroff` en la consola, que es `admin`; y **no hay autenticación hasta la Fase 7** —el token viaja en el HTML de `/`, frena a una página ajena pero no a otro usuario del mismo host—. Una de mis pruebas medía mal (657 bytes de «la entrada se filtra» que eran el login terminando de dibujarse): el defecto era de la prueba, y se arregló esperando a que la consola esté quieta.
+
 ## Plano de gestión: el contrato (Fase 0)
 
 La hoja de ruta del plano de gestión web y del pipeline hacia un SIEM abierto empieza por fijar tres contratos (eventos, amenaza, operaciones) y el protocolo del canal de control. Están en `docs/management-plane.md`; el de eventos es **ejecutable**: `tools/sottrace_schema.py` genera el JSON Schema (`docs/schemas/sottrace-event-v1.schema.json`) desde una tabla única, la sincroniza con el enum `SG_EV_*` de `event.h` y valida el flujo real, leyendo **bytes** con UTF-8 estricto (los otros chequeos abrían con `errors='replace'`, que esconde justo lo que este contrato existe para atrapar).

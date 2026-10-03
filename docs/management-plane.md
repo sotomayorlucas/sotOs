@@ -22,6 +22,8 @@
 | Catálogo de operaciones | **escrito** | §3 |
 | Protocolo del canal de control | **escrito, sin implementar** | §4 |
 
+**Fase 1 (daemon del host + QMP + consola web): hecha.** Estado, hallazgos y límites en §6.
+
 **La pregunta abierta de la Fase 0** («¿sottrace conservó la semántica causal tras la migración?») tiene respuesta:
 *nunca la tuvo.* El evento (`sotguard_event_t`) tenía cuatro campos (`pid`, `type`, `conn_id`, `timestamp`); la migración a
 sotKernel tocó sottrace en tres commits, todos de comentarios, un include y un `target_link_libraries`. La causalidad se
@@ -251,10 +253,14 @@ Tres cosas que esta tabla obliga a decir:
 |---|---|---|---|
 | `vm.status` | R | viewer | estado de QEMU por QMP |
 | `events.stream` / `events.query` | R | viewer | desde el almacén del daemon |
-| `console.view` | R | viewer | salida **filtrada** (R2/T1), sin entrada |
+| `console.view` | R | viewer | salida **filtrada** por una lista blanca (§6.2), sin entrada |
 | `audit.read` | R | admin | el log de auditoría del plano de gestión |
+| `vm.start` | W | operator | arranca QEMU sobre un overlay qcow2 por instancia; se niega si la imagen dorada cambió |
+| `vm.start{fresh}` | W | **admin** | destructivo: recrea el overlay y **borra el disco y todos los snapshots** |
 | `vm.pause` / `vm.resume` | W | operator | |
-| `vm.reset` / `vm.poweroff` | W | operator | confirmación explícita |
+| `vm.reset` | W | operator | confirmación explícita |
+| `vm.poweroff` | W | operator | ACPI; **el invitado de hoy no lo atiende** (§6.3): responde `stopped:false` y sugiere `kill`; no se fuerza |
+| `vm.kill` | W | operator | SIGKILL: el freno de emergencia. **No toma el candado de operaciones**: un snapshot colgado o un apagado esperando al invitado no pueden impedir matar la VM |
 | `vm.snapshot.save` | W | operator | `snapshot-save` de QMP (QEMU 10.2.1 lo ofrece, junto con `-load` y `-delete`) |
 | `vm.snapshot.load` | W | **admin** | destructivo: descarta el estado vivo y la evidencia en curso |
 | `vm.snapshot.delete` | W | admin | |
@@ -377,11 +383,71 @@ Con mi recomendación; la que cambia lo que se construye es la 2.
    objeto, `seq`, capacidades con generación), y no se exporta. Opciones: *(a)* adaptarlo al mismo sobre OCSF con un campo
    `personality`; *(b)* un esquema aparte. Recomiendo *(a)*: la roadmap pide **un solo pipe** y el grafo de la Fase 5
    se beneficia más de daVE que de lucAs. **Esto bloquea el campo «personalidad» del esquema.**
-3. **Daemon del host.** Rust + axum (la roadmap lo sugiere por consistencia con Graph Hunter). Nombre provisional
-   `sothostd`; cambiarlo es una línea. Rust 1.93 y crates.io están disponibles en esta máquina.
+3. **Daemon del host.** Implementado en Rust + axum (la roadmap lo sugiere por consistencia con Graph Hunter) con el
+   nombre provisional `sothostd`, en `host/sothostd/`. Cambiar el nombre es renombrar un directorio y el `name` del crate.
 4. **Contenido de `console.view`.** ¿Se muestra la consola de operador filtrada, o solo los eventos? Recomiendo eventos
    por defecto y consola solo bajo `admin`: la consola es la superficie de T1.
 5. **El `printf` de ancla en COM1** (lo lee `sottrace_correlate.py`): recomiendo mantenerlo hasta migrar ese consumidor.
 6. **Destino de los tipos 28 y 29** (`PRIVOP_ATTEMPT`, `CRED_CHANGE`): anillo de sottrace con su mapeo OCSF, o subir el tope
    de `sotguard_emit`. Ahora que existe la cadena causal son justo los eventos que uno querría ver colgando de una sesión.
 7. **Infraestructura del lab:** si el host de sotOs y el stack OpenSearch comparten máquina o no. Cambia el shipper (Fase 4).
+
+## 6. Fase 1 · estado de la implementación
+
+El daemon está en `host/sothostd/` (README allí). Cumple el criterio de salida de la Fase 1 —*bootear, ver la consola,
+resetear y restaurar un snapshot desde el navegador sin abrir una terminal*— y lo prueba tres veces, cada una cubriendo lo
+que la anterior no puede:
+
+| Prueba | Qué cubre | Qué NO cubre |
+|---|---|---|
+| `just test-sothostd` (88) | unidades + ciclo de vida contra un QEMU de mentira que habla QMP y abre los sockets de verdad | QEMU real |
+| `tools/sothostd-gate.sh` (52) | el daemon contra la **VM real** (KVM): snapshot que restaura de verdad, readopción, auditoría, imagen dorada intacta | que la página ande |
+| `tools/sothostd-ui-gate.sh` (26) | la **página** en Chrome headless: clic en Iniciar, teclear en xterm.js, restaurar un snapshot, sin terminal | otros navegadores |
+
+### 6.1 Lo que se midió, no se supuso
+
+- **Los snapshots restauran de verdad.** No basta con que `snapshot-load` diga OK: se guarda con N asteriscos en el campo de
+  contraseña del login, se teclean M más, se restaura, se teclea 1 y se cuenta. N+1 = restaurado; N+M+1 = el comando mintió.
+  Dio **4, no 9**, tanto por la API como desde la página.
+- **QEMU solo hace snapshots sobre qcow2**, y `sotfs.img` es raw. De ahí el overlay por instancia con nodos con nombre
+  (`disk0`) —los trabajos `snapshot-save`/`-load`/`-delete` los direccionan por nombre—. El efecto secundario es bueno: los
+  gates escriben directo en `build/images/sotfs.img`; la VM del daemon no la toca (comprobado: tamaño y mtime idénticos).
+- **El nested-virt del roadmap no aplica**: sotKernel no usa VT-x (cero instrucciones VMX). Lo que necesita de KVM es CPUID
+  faulting, que es KVM normal; por eso el perfil exige `accel = "kvm"` para el engaño de CPU.
+- **R7 funciona:** matar el daemon deja la VM viva, y el daemon nuevo la readopta (mismo pid). Con una excepción dicha en §6.4.
+
+### 6.2 El filtro de la consola (T1) y el defecto que encontró un test de propiedad
+
+La salida del guest llega al navegador del operador (A2 → A1), así que pasa por una **lista blanca** de secuencias de
+escape (`src/sanitize.rs`): SGR, movimiento de cursor, borrado y desplazamiento pasan; OSC/DCS/APC/PM/SOS, las consultas del
+terminal (`CSI c`, `CSI 5n`/`6n`, `ESC Z`, ENQ) y los modos de ratón se descartan. Lo grave no es OSC 52 (portapapeles): es
+que, con la entrada habilitada, **una consulta del terminal hace que xterm.js escriba la respuesta en la consola del
+operador**, o sea que un guest hostil teclea en ella sin que nadie toque nada.
+
+El primer filtro miraba solo el prefijo `C2` de los controles C1 en UTF-8, y un test de propiedad con entrada aleatoria lo
+rompió: `C2` (legítimo) + `ESC` + `C2` + `9B` dejaba `C2 9B` en la salida —U+009B, un CSI de 8 bits—, porque el `ESC` se
+traga al segundo `C2` y deja al `9B` pegado al primero. **Descartar bytes puede agrupar otros en algo peligroso.** El filtro
+ahora decodifica UTF-8 de verdad: una secuencia sale entera y validada, o no sale. 900 000 flujos aleatorios sobre tres
+semillas, cero violaciones.
+
+### 6.3 Hallazgo: el invitado no atiende el apagado ACPI
+
+`vm.poweroff` manda `system_powerdown` y espera. Medido contra la VM real: **no se apaga** en 20 s. Consecuencia: el único
+apagado limpio (el que hace `checkpoint + flush` del WAL) es escribir `poweroff` en la consola de operador, y eso es
+`console.input`, o sea `admin`. Hoy la web ofrece el apagado ACPI, que no funciona con este invitado, y `kill`, que pierde lo
+que no esté en disco. **Pendiente:** atender el botón de encendido ACPI en el invitado (sotKernel/orch) y llevarlo por el
+mismo camino que `poweroff`. No es un defecto del daemon: el daemon dice la verdad (`stopped:false` + nota) y no fuerza.
+
+### 6.4 Límites, dichos
+
+- **Sin autenticación (Fase 7).** `Host`, `Origin` y el token anti-CSRF frenan a una **página web ajena** (DNS rebinding,
+  CSRF); **no frenan a otro usuario del mismo host**: el token viaja en el HTML de `/`, y cualquier proceso que pueda hacer
+  una petición a loopback lo lee. Loopback no es un límite entre usuarios. En una laptop de un solo usuario no importa; en un
+  host compartido, sí.
+- Una VM readoptada pierde la consola que QEMU descartó mientras el daemon estaba caído (un `chardev` sin cliente tira lo que
+  recibe), y QEMU admite **un solo cliente** de consola: no se puede mirar con `socat` a la vez que el daemon.
+- Una instancia por daemon (la flota es la Fase 8).
+- La cadena del log de auditoría no detecta una cola truncada (§ del módulo `audit.rs`); `status` expone `audit.head` para
+  anclarlo afuera.
+- `kill` es SIGKILL: no hay apagado intermedio entre ACPI (que hoy no funciona, §6.3) y matar.
+- Probado en Chrome 154. No en Firefox ni Safari.

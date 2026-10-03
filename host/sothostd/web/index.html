@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{CSRF}}">
+<title>sotOs · panel</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/xterm.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header>
+  <h1>sotOs</h1>
+  <span id="vm-name" class="muted">{{VM}}</span>
+  <span id="state" class="badge" data-state="unknown">…</span>
+  <span id="meta" class="muted"></span>
+</header>
+
+<section id="controls" aria-label="Ciclo de vida">
+  <button type="button" data-op="start">Iniciar</button>
+  <button type="button" data-op="start-fresh" title="Recrea el disco desde la imagen dorada: se pierden los snapshots">Iniciar desde cero</button>
+  <button type="button" data-op="pause">Pausar</button>
+  <button type="button" data-op="resume">Reanudar</button>
+  <button type="button" data-op="reset" class="warn">Reiniciar</button>
+  <button type="button" data-op="poweroff" class="warn">Apagar (ACPI)</button>
+  <button type="button" data-op="kill" class="danger">Matar</button>
+  <span id="msg" role="status" aria-live="polite"></span>
+</section>
+
+<main>
+  <section id="console-panel" aria-label="Consola">
+    <div class="panel-head">
+      <h2>Consola</h2>
+      <span id="console-flag" class="muted"></span>
+    </div>
+    <div id="term"></div>
+  </section>
+
+  <aside>
+    <section aria-label="Snapshots">
+      <h2>Snapshots</h2>
+      <div class="row">
+        <input id="snap-tag" type="text" maxlength="64" placeholder="etiqueta (a-z 0-9 _ . -)" autocomplete="off" spellcheck="false">
+        <button type="button" id="snap-save">Guardar</button>
+      </div>
+      <ul id="snaps" class="list"></ul>
+    </section>
+    <section aria-label="Eventos">
+      <h2>Eventos</h2>
+      <ul id="events" class="list mono"></ul>
+    </section>
+  </aside>
+</main>
+
+<dialog id="confirm" aria-labelledby="c-title">
+  <h2 id="c-title"></h2>
+  <p id="c-text"></p>
+  <div class="row end">
+    <button type="button" id="c-cancel">Cancelar</button>
+    <button type="button" id="c-ok" class="danger">Confirmar</button>
+  </div>
+</dialog>
+
+<script src="/static/xterm.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

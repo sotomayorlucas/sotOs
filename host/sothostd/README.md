@@ -1,0 +1,62 @@
+# sothostd
+
+Daemon del host del plano de gestión de sotOs (Fase 1 del roadmap). Envuelve la VM —QEMU por QMP—, sirve una consola web
+y deja un log de auditoría con hash encadenado. **Nada de esto es visible desde lucAs ni daVE**: vive en el host.
+
+Los contratos y el modelo de amenaza están en [`docs/management-plane.md`](../../docs/management-plane.md); este README
+dice cómo se usa.
+
+## Uso
+
+```bash
+cd host/sothostd && cargo build --release          # la primera vez en un clon nuevo: `cargo fetch`
+./target/release/sothostd serve --profile ../profiles/lab.toml
+# → http://127.0.0.1:8480/
+```
+
+Escucha **solo en loopback** y no hay un flag para cambiarlo. Para acceso remoto: `ssh -L 8480:127.0.0.1:8480 host`.
+
+| Subcomando | Qué hace |
+|---|---|
+| `serve --profile P [--listen A] [--state-dir D]` | levanta el daemon (por defecto `127.0.0.1:8480`, estado en `~/.local/state/sothostd`) |
+| `qemu-args --profile P` | imprime la línea de QEMU que se usaría, y sale |
+| `audit-verify FILE` | verifica la cadena de hashes del log de auditoría |
+
+## Lo que hay que saber
+
+- **La VM sobrevive al daemon.** QEMU corre en su propio grupo de procesos; si el daemon muere, el honeypot sigue sirviendo.
+  Al volver, el daemon **readopta** la VM (pidfile + QMP). Un honeypot que se apaga porque se reinició el panel es un tell.
+- **El disco es un overlay qcow2 por instancia** sobre la imagen dorada. Habilita los snapshots (QEMU solo los hace sobre
+  qcow2) y evita escribir en `build/images/sotfs.img`. Si la imagen dorada cambió desde que se creó el overlay (un build, un
+  gate), **se niega a arrancar** —un overlay sobre otra base es un disco inconsistente que no avisa—; arrancá con
+  `fresh = true` (botón «Iniciar desde cero») para recrearlo.
+- **La consola nace de solo lectura.** `console.input` es `admin` en el contrato porque la consola de operador no tiene roles
+  internos: quien teclea ahí puede todo. Se habilita en el perfil (`[console] input = true`) y, apagada, el daemon **descarta**
+  lo que manda el navegador; no depende de que la UI lo oculte.
+- **Todo lo que viene del invitado es hostil.** La salida de la consola pasa por una **lista blanca** de secuencias de escape
+  (`src/sanitize.rs`) antes de llegar al navegador; en la UI todo texto entra con `textContent`.
+- **Sin autenticación en la Fase 1.** El control de acceso es el loopback más `Host`/`Origin`/token anti-CSRF (que frenan a una
+  página web ajena, no a otro usuario del mismo host). La autenticación y los roles son la Fase 7.
+
+## Pruebas
+
+```bash
+just test-sothostd                  # 88 pruebas: unitarias + ciclo de vida contra un QEMU de mentira (tests/fake_qemu.py)
+tools/sothostd-gate.sh              # el daemon contra la VM REAL (KVM): snapshot que restaura de verdad, readopción, auditoría
+tools/sothostd-ui-gate.sh           # la UI en Chrome headless: clic en Iniciar, teclear, restaurar un snapshot, sin terminal
+```
+
+`SOTHOSTD_FUZZ_ITERS=500000 SOTHOSTD_FUZZ_SEED=7 cargo test --release --lib propiedad` exprime el test de propiedad del filtro.
+
+## Estructura
+
+| Archivo | Qué es |
+|---|---|
+| `src/config.rs` | perfil TOML, validación y armado de la línea de QEMU (`hostfwd` siempre en loopback; sin stdio ni QMP por TCP) |
+| `src/qmp.rs` | cliente QMP: varias operaciones en vuelo, respuestas en cualquier orden, plazos |
+| `src/vm.rs` | supervisor: ciclo de vida, snapshots (trabajos de QMP), readopción, overlay |
+| `src/console.rs` | puente de COM1: scrollback acotado, difusión, entrada opcional |
+| `src/sanitize.rs` | el filtro de la consola (lista blanca; decodifica UTF-8 de verdad) |
+| `src/audit.rs` | log de auditoría append-only con hash encadenado |
+| `src/api.rs` | HTTP + WebSocket y el middleware de seguridad (Host, Origin, CSRF, CSP) |
+| `web/` | la UI (HTML, JS, CSS) y xterm.js vendorizado (MIT, sin CDN: la CSP no deja cargar nada de afuera) |

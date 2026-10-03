@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""sothostd · la UI web en un NAVEGADOR REAL (Chrome headless por el protocolo DevTools).
+
+`sothostd-gate.py` habla el protocolo del daemon como lo haria un navegador, pero NO ejecuta la pagina: no prueba que
+app.js ande, que xterm.js dibuje la consola, que la CSP no rompa nada, ni que los botones hagan lo que dicen.  Esto si:
+abre la pagina de verdad, hace clic en los botones de verdad y teclea en la terminal de verdad.
+
+Es el criterio de salida de la Fase 1 del roadmap, literal: «bootear, ver la consola, resetear y restaurar un snapshot
+desde el navegador sin abrir una terminal».
+
+Estado del invitado que se observa (el mismo que en sothostd-gate.py): el campo de contraseña del login del operador
+muestra un asterisco por tecla.  Se lee de la terminal de xterm.js (su DOM), no del WebSocket.
+
+Sin Chrome sale SKIP (exit 0).  Usage:
+  tools/sothostd-ui-gate.py --bin target/release/sothostd --profile host/profiles/lab.toml [--shots DIR]
+"""
+import argparse, base64, importlib.util, json, os, re, shutil, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("sg", os.path.join(HERE, "sothostd-gate.py"))
+sg = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sg)
+
+FAILS = sg.FAILS
+check = sg.check
+
+
+class CDP:
+    """Un cliente DevTools minimo sobre el WebSocket de una pestaña."""
+    def __init__(self, port):
+        import http.client
+        for _ in range(100):
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                c.request("GET", "/json/list")
+                tabs = json.loads(c.getresponse().read())
+                page = next(t for t in tabs if t.get("type") == "page")
+                break
+            except (OSError, StopIteration, ValueError):
+                time.sleep(0.2)
+        else:
+            raise SystemExit("Chrome no abrio el puerto de DevTools")
+        self.ws = sg.WS(port, page["webSocketDebuggerUrl"].split(str(port), 1)[1], origin=None)
+        self.ws.s.settimeout(150)
+        self.n = 0
+        self.events = []
+
+    def call(self, method, **params):
+        self.n += 1
+        mid = self.n
+        self.ws.send(json.dumps({"id": mid, "method": method, "params": params}).encode(), 0x1)
+        while True:
+            op, p = self.ws.recv()
+            if op != 1:
+                continue
+            m = json.loads(p)
+            if m.get("id") == mid:
+                if "error" in m:
+                    raise RuntimeError(f"{method}: {m['error']}")
+                return m.get("result", {})
+            if "method" in m:
+                self.events.append(m)
+
+    def drain(self):
+        """Eventos pendientes sin bloquear."""
+        self.ws.s.settimeout(0.3)
+        try:
+            while True:
+                op, p = self.ws.recv()
+                if op == 1:
+                    m = json.loads(p)
+                    if "method" in m:
+                        self.events.append(m)
+        except (OSError, EOFError):
+            pass
+        self.ws.s.settimeout(150)
+
+    def js(self, expr):
+        r = self.call("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)
+        if "exceptionDetails" in r:
+            raise RuntimeError(f"JS: {r['exceptionDetails'].get('text')} {r['exceptionDetails'].get('exception', {}).get('description', '')}")
+        return r["result"].get("value")
+
+    def shot(self, path):
+        d = self.call("Page.captureScreenshot", format="png")["data"]
+        open(path, "wb").write(base64.b64decode(d))
+
+    def type_text(self, text):
+        self.js("document.querySelector('.xterm-helper-textarea').focus()")
+        for ch in text:
+            self.call("Input.dispatchKeyEvent", type="keyDown", text=ch, key=ch, unmodifiedText=ch)
+            self.call("Input.dispatchKeyEvent", type="keyUp", key=ch)
+
+
+def wait_for(fn, timeout, step=0.3):
+    end = time.time() + timeout
+    v = None
+    while time.time() < end:
+        v = fn()
+        if v:
+            return v
+        time.sleep(step)
+    return v
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", required=True)
+    ap.add_argument("--profile", required=True)
+    ap.add_argument("--port", type=int, default=18490)
+    ap.add_argument("--shots", default=None, help="directorio donde guardar capturas de pantalla")
+    a = ap.parse_args()
+
+    chrome = shutil.which("google-chrome") or shutil.which("google-chrome-stable") or shutil.which("chromium") or shutil.which("chromium-browser")
+    if not chrome:
+        print("SKIP · no hay Chrome/Chromium")
+        sys.exit(0)
+
+    repo = os.path.dirname(HERE)
+    state = f"/tmp/shd-ui-gate-{os.getpid()}"
+    os.makedirs(state, exist_ok=True)
+    prof = f"{state}.toml"
+    open(prof, "w").write(open(a.profile).read().replace("input = false", "input = true")
+                          .replace("../../build/images", os.path.join(repo, "build/images")))
+    if a.shots:
+        os.makedirs(a.shots, exist_ok=True)
+    d = sg.Daemon(a.bin, prof, state, a.port, f"{state}.log")
+    api = d.start()
+    print(f"== daemon en 127.0.0.1:{a.port} · Chrome {subprocess.run([chrome, '--version'], capture_output=True, text=True).stdout.strip()}", flush=True)
+
+    cport = 9333 + os.getpid() % 500
+    cdir = f"{state}.chrome"
+    ch = subprocess.Popen([chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--disable-extensions",
+                           f"--remote-debugging-port={cport}", f"--user-data-dir={cdir}", "--window-size=1500,1100", "about:blank"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        c = CDP(cport)
+        for m in ("Page.enable", "Runtime.enable", "Log.enable"):
+            c.call(m)
+        c.call("Page.navigate", url=f"http://127.0.0.1:{a.port}/")
+        wait_for(lambda: c.js("document.readyState") == "complete", 30)
+        time.sleep(1.0)
+
+        check("la pagina carga y xterm.js define Terminal", c.js("typeof Terminal") == "function")
+        check("la terminal de xterm.js se dibuja en el DOM", c.js("!!document.querySelector('#term .xterm')"))
+        check("el tablero muestra el estado «stopped»", c.js("document.getElementById('state').textContent") == "stopped")
+        check("el boton Iniciar esta habilitado y Pausar no",
+              c.js("!document.querySelector('[data-op=start]').disabled && document.querySelector('[data-op=pause]').disabled"))
+        check("la consola dice que la entrada esta habilitada (perfil con input = true)",
+              wait_for(lambda: "entrada habilitada" in c.js("document.getElementById('console-flag').textContent"), 10))
+
+        # ── arrancar desde el navegador ──
+        c.js("document.querySelector('[data-op=start]').click()")
+        check("clic en Iniciar: el tablero pasa a «running»",
+              wait_for(lambda: c.js("document.getElementById('state').textContent") == "running", 60))
+        rows = lambda: c.js("document.querySelector('#term .xterm-rows').innerText")
+        check("la terminal muestra el login del operador (la consola llega al navegador, filtrada)",
+              wait_for(lambda: "Contrasena" in (rows() or ""), 150))
+        quiet, last = 0, None
+        for _ in range(60):
+            t = rows()
+            quiet = quiet + 1 if t == last else 0
+            last = t
+            if quiet >= 4:
+                break
+            time.sleep(1)
+        if a.shots:
+            c.shot(os.path.join(a.shots, "1-login.png"))
+
+        stars = lambda: (lambda m: len(m[-1]) if m else -1)(re.findall(r"Contrasena: (\*+)", rows() or ""))
+        def settle(n=3.0):
+            time.sleep(n)
+            return stars()
+
+        c.type_text("abc")
+        N = settle()
+        check("teclear EN LA TERMINAL DEL NAVEGADOR llega al invitado (3 teclas => 3 asteriscos)", N == 3, N)
+
+        # ── snapshot y restauracion desde la UI ──
+        c.js("document.getElementById('snap-tag').value = 'ui1'")
+        c.js("document.getElementById('snap-save').click()")
+        check("clic en Guardar: aparece «snapshot guardado»",
+              wait_for(lambda: "snapshot guardado" in c.js("document.getElementById('msg').textContent"), 30))
+        check("el snapshot aparece en el panel con su etiqueta",
+              wait_for(lambda: "ui1" in c.js("document.getElementById('snaps').innerText"), 15))
+        c.type_text("defgh")
+        M = settle()
+        check("el invitado cambio despues del snapshot (8 asteriscos)", M == 8, M)
+
+        c.js("[...document.querySelectorAll('#snaps button')].find(b => b.textContent === 'Restaurar').click()")
+        check("restaurar pide CONFIRMACION con un dialogo propio (no con confirm())",
+              wait_for(lambda: c.js("document.getElementById('confirm').open"), 10)
+              and "ui1" in c.js("document.getElementById('c-text').textContent"))
+        if a.shots:
+            c.shot(os.path.join(a.shots, "2-confirmar.png"))
+        c.js("document.getElementById('c-ok').click()")
+        check("confirmar: aparece «snapshot restaurado»",
+              wait_for(lambda: "snapshot restaurado" in c.js("document.getElementById('msg').textContent"), 60))
+        time.sleep(1.0)
+        c.type_text("z")
+        R = settle()
+        check(f"RESTAURADO DE VERDAD desde el navegador: {N + 1} asteriscos, no {M + 1}", R == N + 1, (N, M, R))
+        if a.shots:
+            c.shot(os.path.join(a.shots, "3-restaurado.png"))
+
+        # ── pausa, reanudacion, reinicio ──
+        c.js("document.querySelector('[data-op=pause]').click()")
+        check("clic en Pausar: «paused»", wait_for(lambda: c.js("document.getElementById('state').textContent") == "paused", 15))
+        check("en pausa el boton Reanudar esta habilitado",
+              c.js("!document.querySelector('[data-op=resume]').disabled && document.querySelector('[data-op=pause]').disabled"))
+        c.js("document.querySelector('[data-op=resume]').click()")
+        check("clic en Reanudar: «running»", wait_for(lambda: c.js("document.getElementById('state').textContent") == "running", 15))
+        c.js("document.querySelector('[data-op=reset]').click()")
+        check("Reiniciar pide confirmacion", wait_for(lambda: c.js("document.getElementById('confirm').open"), 10))
+        c.js("document.getElementById('c-ok').click()")
+        check("confirmar el reinicio: «reiniciada»",
+              wait_for(lambda: "reiniciada" in c.js("document.getElementById('msg').textContent"), 20))
+        check("el reinicio queda en el panel de eventos",
+              wait_for(lambda: "vm.reset" in c.js("document.getElementById('events').innerText"), 15))
+
+        # cancelar NO ejecuta
+        c.js("document.querySelector('[data-op=kill]').click()")
+        wait_for(lambda: c.js("document.getElementById('confirm').open"), 10)
+        c.js("document.getElementById('c-cancel').click()")
+        time.sleep(1.5)
+        check("cancelar el dialogo de «Matar» NO mata la VM", c.js("document.getElementById('state').textContent") == "running")
+
+        # ── borrar el snapshot y matar ──
+        c.js("[...document.querySelectorAll('#snaps button')].find(b => b.textContent === 'Borrar').click()")
+        wait_for(lambda: c.js("document.getElementById('confirm').open"), 10)
+        c.js("document.getElementById('c-ok').click()")
+        check("borrar el snapshot: la lista queda vacia",
+              wait_for(lambda: "sin snapshots" in c.js("document.getElementById('snaps').innerText"), 20))
+
+        c.js("document.querySelector('[data-op=kill]').click()")
+        wait_for(lambda: c.js("document.getElementById('confirm').open"), 10)
+        c.js("document.getElementById('c-ok').click()")
+        check("Matar (confirmado): «stopped»", wait_for(lambda: c.js("document.getElementById('state').textContent") == "stopped", 20))
+        check("con la VM detenida solo se ofrece Iniciar",
+              c.js("!document.querySelector('[data-op=start]').disabled && document.querySelector('[data-op=kill]').disabled"))
+
+        # ── la pagina no rompio nada ──
+        c.drain()
+        errs = []
+        for e in c.events:
+            if e["method"] == "Runtime.exceptionThrown":
+                errs.append(e["params"]["exceptionDetails"].get("text", "") + " " + str(e["params"]["exceptionDetails"].get("exception", {}).get("description", "")))
+            elif e["method"] == "Log.entryAdded" and e["params"]["entry"]["level"] == "error":
+                errs.append(e["params"]["entry"]["text"])
+            elif e["method"] == "Runtime.consoleAPICalled" and e["params"]["type"] == "error":
+                errs.append(str(e["params"]["args"][0].get("value", "")))
+        errs = [x for x in errs if "WebSocket connection" not in x]   # el daemon cierra WS al matar la VM; es ruido de reconexion
+        check("sin excepciones de JavaScript ni violaciones de CSP en la consola del navegador", not errs, errs[:3])
+        check("ningun elemento del DOM viene de HTML armado con datos (no hay <script> ni on* en el DOM vivo)",
+              c.js("document.querySelectorAll('script:not([src])').length === 0 && document.querySelectorAll('[onclick],[onload],[onerror]').length === 0"))
+    finally:
+        ch.terminate()
+        try:
+            ch.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            ch.kill()
+        api.call("POST", "/api/v1/vm/kill")
+        time.sleep(1)
+        d.stop()
+        subprocess.run(["rm", "-rf", state, f"{state}.toml", f"{state}.log", cdir])
+
+    print("=== SOTHOSTD UI: " + ("PASS" if not FAILS else f"FAIL ({len(FAILS)}): " + "; ".join(FAILS)) + " ===")
+    sys.exit(1 if FAILS else 0)
+
+
+if __name__ == "__main__":
+    main()

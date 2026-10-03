@@ -1,0 +1,530 @@
+//! Perfil declarativo de la VM (TOML) y armado de la linea de QEMU.
+//!
+//! El daemon NUNCA arma la linea de QEMU a mano ni acepta argumentos de QEMU del cliente: todo sale de un perfil que
+//! pasa por `validate`.  Eso importa porque QEMU es un limite de seguridad (QMP es equivalente a root sobre la VM, y
+//! desde ahi al host) y porque la linea de QEMU decide cosas que el engaño tiene que sostener -- por ejemplo, la MAC.
+//!
+//! Dos reglas que este modulo hace cumplir y que los gates del repo no cumplen:
+//!   * `hostfwd` se enlaza SIEMPRE a un loopback salvo `net.expose = true`: QEMU, sin direccion, enlaza 0.0.0.0, y un
+//!     `hostfwd=tcp::18022-:22` expone el SSH señuelo a toda la red del host.
+//!   * el disco es SIEMPRE un overlay qcow2 por instancia sobre la imagen dorada: habilita los snapshots (QEMU solo los
+//!     hace sobre qcow2) y evita que la VM escriba en `build/images/sotfs.img`.
+
+use serde::Deserialize;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+
+/// `sun_path` mide 108 bytes en Linux (107 + NUL); QEMU no avisa claro cuando un socket no entra.
+const UNIX_PATH_MAX: usize = 104;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub vm: VmCfg,
+    pub boot: BootCfg,
+    pub disk: DiskCfg,
+    #[serde(default)]
+    pub net: NetCfg,
+    #[serde(default)]
+    pub serial: SerialCfg,
+    #[serde(default)]
+    pub console: ConsoleCfg,
+    /// Directorio del perfil: contra el se resuelven las rutas relativas.  No viene del TOML.
+    #[serde(skip)]
+    pub base_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VmCfg {
+    pub name: String,
+    pub memory_mb: u32,
+    #[serde(default = "one")]
+    pub cpus: u32,
+    #[serde(default = "kvm")]
+    pub accel: String,
+    #[serde(default = "host")]
+    pub cpu: String,
+    #[serde(default)]
+    pub qemu_bin: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BootCfg {
+    pub kernel: String,
+    pub initrd: String,
+    #[serde(default)]
+    pub append: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiskCfg {
+    /// Imagen dorada, raw.  Nunca se escribe: la VM trabaja sobre un overlay.
+    pub image: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetCfg {
+    #[serde(default = "default_mac")]
+    pub mac: String,
+    /// Permite enlazar `forward` fuera de loopback.  Un honeypot expuesto a la red es una decision de despliegue,
+    /// nunca un valor por defecto.
+    #[serde(default)]
+    pub expose: bool,
+    #[serde(default)]
+    pub forward: Vec<Forward>,
+}
+
+impl Default for NetCfg {
+    fn default() -> Self {
+        NetCfg { mac: default_mac(), expose: false, forward: vec![] }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Forward {
+    #[serde(default = "tcp")]
+    pub proto: String,
+    #[serde(default = "loopback")]
+    pub host_addr: String,
+    pub host_port: u16,
+    pub guest_port: u16,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AuditMode {
+    None,
+    File,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SerialCfg {
+    /// ¡OJO! Un segundo puerto serie cambia el modo de arranque de sotOs: con COM2 presente `imode` pasa a 2 (login de
+    /// operador en lugar de la demo con guion) y el export estructurado se enciende solo.  Es el canal de auditoria.
+    #[serde(default = "audit_none")]
+    pub audit: AuditMode,
+}
+
+impl Default for SerialCfg {
+    fn default() -> Self {
+        SerialCfg { audit: AuditMode::None }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsoleCfg {
+    /// El contrato (docs/management-plane.md §3.1) pone `console.input` en `admin`: la consola de operador no tiene
+    /// roles internos, quien teclea ahi puede todo.  Por eso nace apagada.
+    #[serde(default)]
+    pub input: bool,
+    #[serde(default = "scrollback")]
+    pub scrollback_kib: u32,
+}
+
+impl Default for ConsoleCfg {
+    fn default() -> Self {
+        ConsoleCfg { input: false, scrollback_kib: scrollback() }
+    }
+}
+
+fn one() -> u32 { 1 }
+fn kvm() -> String { "kvm".into() }
+fn host() -> String { "host".into() }
+fn tcp() -> String { "tcp".into() }
+fn loopback() -> String { "127.0.0.1".into() }
+fn default_mac() -> String { "52:54:00:12:34:56".into() }
+fn audit_none() -> AuditMode { AuditMode::None }
+fn scrollback() -> u32 { 128 }
+
+/// Rutas de una instancia, todas dentro de su directorio (`0700`).
+#[derive(Debug, Clone)]
+pub struct InstancePaths {
+    pub dir: PathBuf,
+    pub overlay: PathBuf,
+    pub console_sock: PathBuf,
+    pub qmp_sock: PathBuf,
+    pub audit_file: PathBuf,
+    pub qemu_log: PathBuf,
+    pub meta: PathBuf,
+    pub pidfile: PathBuf,
+}
+
+impl InstancePaths {
+    pub fn new(state_dir: &Path, name: &str) -> Self {
+        let dir = state_dir.join(name);
+        InstancePaths {
+            overlay: dir.join("overlay.qcow2"),
+            console_sock: dir.join("console.sock"),
+            qmp_sock: dir.join("qmp.sock"),
+            audit_file: dir.join("audit.ndjson"),
+            qemu_log: dir.join("qemu.log"),
+            meta: dir.join("instance.json"),
+            pidfile: dir.join("qemu.pid"),
+            dir,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("no se pudo leer el perfil {0}: {1}")]
+    Read(String, String),
+    #[error("perfil invalido: {0}")]
+    Parse(String),
+    #[error("perfil invalido: {0}")]
+    Invalid(String),
+}
+
+impl Profile {
+    pub fn load(path: &Path) -> Result<Profile, ConfigError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| ConfigError::Read(path.display().to_string(), e.to_string()))?;
+        let mut p = Profile::parse(&text)?;
+        // Absoluto: los argumentos de QEMU y los mensajes de error no deben depender del directorio desde el que se lanzo.
+        p.base_dir = path
+            .canonicalize()
+            .ok()
+            .and_then(|c| c.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")));
+        Ok(p)
+    }
+
+    pub fn parse(text: &str) -> Result<Profile, ConfigError> {
+        let mut p: Profile = toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        p.base_dir = PathBuf::from(".");
+        p.validate()?;
+        Ok(p)
+    }
+
+    /// Validacion PURA (no toca el disco): cada regla es un test.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let bad = |m: String| Err(ConfigError::Invalid(m));
+        let n = &self.vm.name;
+        let ok_name = !n.is_empty()
+            && n.len() <= 32
+            && n.starts_with(|c: char| c.is_ascii_lowercase())
+            && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !ok_name {
+            return bad(format!("vm.name {n:?}: minusculas, digitos y guiones, empieza con letra, hasta 32 (se usa como nombre de directorio)"));
+        }
+        if !(256..=65536).contains(&self.vm.memory_mb) {
+            return bad(format!("vm.memory_mb {} fuera de 256..65536", self.vm.memory_mb));
+        }
+        if !(1..=64).contains(&self.vm.cpus) {
+            return bad(format!("vm.cpus {} fuera de 1..64", self.vm.cpus));
+        }
+        if self.vm.accel != "kvm" && self.vm.accel != "tcg" {
+            return bad(format!("vm.accel {:?}: kvm o tcg", self.vm.accel));
+        }
+        let c = &self.vm.cpu;
+        if c.is_empty() || c.len() > 64 || !c.chars().all(|ch| ch.is_ascii_alphanumeric() || "_.,=+-".contains(ch)) {
+            return bad(format!("vm.cpu {c:?}: caracteres no permitidos"));
+        }
+        if let Some(b) = &self.vm.qemu_bin {
+            if b.is_empty() || b.contains('\0') {
+                return bad("vm.qemu_bin vacio o con NUL".into());
+            }
+        }
+        if let Some(a) = &self.boot.append {
+            if a.len() > 1024 || a.chars().any(|ch| ch.is_control()) {
+                return bad("boot.append: hasta 1024 caracteres y sin caracteres de control".into());
+            }
+        }
+        for (k, v) in [("boot.kernel", &self.boot.kernel), ("boot.initrd", &self.boot.initrd), ("disk.image", &self.disk.image)] {
+            if v.is_empty() || v.contains('\0') || v.contains(',') {
+                // la coma es el separador de opciones de QEMU: una ruta con coma se partiria en dos opciones
+                return bad(format!("{k} {v:?}: vacio, con NUL o con coma (separador de opciones de QEMU)"));
+            }
+        }
+        self.validate_mac()?;
+        for f in &self.net.forward {
+            if f.proto != "tcp" && f.proto != "udp" {
+                return bad(format!("net.forward.proto {:?}: tcp o udp", f.proto));
+            }
+            if f.host_port == 0 || f.guest_port == 0 {
+                return bad("net.forward: los puertos son 1..65535".into());
+            }
+            let ip: IpAddr = f.host_addr.parse().map_err(|_| ConfigError::Invalid(format!("net.forward.host_addr {:?} no es una IP", f.host_addr)))?;
+            if !ip.is_loopback() && !self.net.expose {
+                return bad(format!(
+                    "net.forward {}:{}: {ip} no es loopback.  Exponer el honeypot a la red es una decision de despliegue: \
+                     pone `net.expose = true` a proposito.  (QEMU sin direccion enlaza 0.0.0.0; por eso aca es obligatoria.)",
+                    f.host_addr, f.host_port
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_mac(&self) -> Result<(), ConfigError> {
+        let parts: Vec<&str> = self.net.mac.split(':').collect();
+        let ok = parts.len() == 6 && parts.iter().all(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_hexdigit()));
+        if !ok {
+            return Err(ConfigError::Invalid(format!("net.mac {:?}: seis pares hex separados por ':'", self.net.mac)));
+        }
+        let first = u8::from_str_radix(parts[0], 16).unwrap_or(0xff);
+        if first & 1 == 1 {
+            return Err(ConfigError::Invalid(format!("net.mac {:?}: es multicast (bit 0 del primer byte)", self.net.mac)));
+        }
+        Ok(())
+    }
+
+    /// Ruta absoluta y normalizada LEXICAMENTE (sin `..` ni `.`), contra el directorio del perfil.  Lexica y no
+    /// `canonicalize` porque la ruta puede no existir todavia al validar (y `canonicalize` seguiria symlinks).
+    pub fn resolve(&self, p: &str) -> PathBuf {
+        use std::path::Component;
+        let pb = Path::new(p);
+        let joined = if pb.is_absolute() { pb.to_path_buf() } else { self.base_dir.join(pb) };
+        let mut out = PathBuf::new();
+        for c in joined.components() {
+            match c {
+                Component::ParentDir => {
+                    out.pop();
+                }
+                Component::CurDir => {}
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+
+    pub fn qemu_bin(&self) -> String {
+        self.vm.qemu_bin.clone().unwrap_or_else(|| "qemu-system-x86_64".into())
+    }
+
+    /// Los sockets tienen que caber en `sun_path`.
+    pub fn check_socket_paths(&self, paths: &InstancePaths) -> Result<(), ConfigError> {
+        for s in [&paths.console_sock, &paths.qmp_sock] {
+            let len = s.as_os_str().len();
+            if len >= UNIX_PATH_MAX {
+                return Err(ConfigError::Invalid(format!(
+                    "{} mide {len} bytes y un socket unix admite {UNIX_PATH_MAX}: usa un --state-dir mas corto",
+                    s.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// La linea de QEMU, argumento por argumento (no hay shell de por medio, asi que no hay inyeccion de argumentos
+    /// por espacios; las comas SI separan opciones de QEMU, y `validate` las rechaza en las rutas).
+    pub fn qemu_args(&self, paths: &InstancePaths) -> Result<Vec<String>, ConfigError> {
+        let utf8 = |p: &Path| -> Result<String, ConfigError> {
+            p.to_str().map(str::to_owned).ok_or_else(|| ConfigError::Invalid(format!("{} no es UTF-8", p.display())))
+        };
+        for p in [&paths.overlay, &paths.console_sock, &paths.qmp_sock, &paths.audit_file, &paths.pidfile] {
+            if utf8(p)?.contains(',') {
+                return Err(ConfigError::Invalid(format!("{}: la ruta de la instancia tiene una coma", p.display())));
+            }
+        }
+        let a = |s: &str| s.to_string();
+        let mut v: Vec<String> = vec![
+            a("-name"), format!("{},process=sothostd-{}", self.vm.name, self.vm.name),
+            a("-m"), self.vm.memory_mb.to_string(),
+            a("-smp"), self.vm.cpus.to_string(),
+            a("-display"), a("none"),
+            a("-monitor"), a("none"),
+            // El pidfile deja READOPTAR la VM si el daemon se reinicia: QEMU corre en su propio grupo de procesos y
+            // sobrevive al daemon (R7: una falla del plano de gestion no puede cambiar lo que ve el atacante).
+            a("-pidfile"), utf8(&paths.pidfile)?,
+        ];
+        if self.vm.accel == "kvm" {
+            v.extend([a("-enable-kvm"), a("-cpu"), self.vm.cpu.clone()]);
+        } else {
+            v.extend([a("-accel"), a("tcg"), a("-cpu"), self.vm.cpu.clone()]);
+        }
+        v.extend([a("-kernel"), utf8(&self.resolve(&self.boot.kernel))?, a("-initrd"), utf8(&self.resolve(&self.boot.initrd))?]);
+        if let Some(app) = &self.boot.append {
+            if !app.is_empty() {
+                v.extend([a("-append"), app.clone()]);
+            }
+        }
+        // El disco: overlay qcow2 con NODOS con nombre.  Los snapshots de QMP (`snapshot-save`) los direccionan por nombre.
+        v.extend([
+            a("-blockdev"), format!("driver=file,filename={},node-name=f0", utf8(&paths.overlay)?),
+            a("-blockdev"), a("driver=qcow2,file=f0,node-name=disk0"),
+            a("-device"), a("virtio-blk-pci,drive=disk0"),
+        ]);
+        let mut netdev = String::from("user,id=net0");
+        for f in &self.net.forward {
+            netdev.push_str(&format!(",hostfwd={}:{}:{}-:{}", f.proto, f.host_addr, f.host_port, f.guest_port));
+        }
+        v.extend([a("-netdev"), netdev, a("-device"), format!("virtio-net-pci,netdev=net0,mac={}", self.net.mac)]);
+        // COM1: la consola de operador.  Siempre un socket del daemon, nunca stdio.
+        v.extend([a("-serial"), format!("unix:{},server=on,wait=off", utf8(&paths.console_sock)?)]);
+        // COM2 SOLO si se pide: su presencia cambia el modo de arranque del invitado (ver SerialCfg).
+        if self.serial.audit == AuditMode::File {
+            v.extend([a("-serial"), format!("file:{}", utf8(&paths.audit_file)?)]);
+        }
+        // QMP: socket unix, jamas TCP.
+        v.extend([a("-qmp"), format!("unix:{},server=on,wait=off", utf8(&paths.qmp_sock)?)]);
+        Ok(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OK: &str = r#"
+[vm]
+name = "lab-01"
+memory_mb = 4096
+cpus = 2
+[boot]
+kernel = "k"
+initrd = "i"
+[disk]
+image = "d.img"
+"#;
+
+    fn with(extra: &str) -> Result<Profile, ConfigError> {
+        Profile::parse(&format!("{OK}\n{extra}"))
+    }
+
+    fn paths() -> InstancePaths {
+        InstancePaths::new(Path::new("/s"), "lab-01")
+    }
+
+    #[test]
+    fn perfil_minimo_valido_y_valores_por_defecto_seguros() {
+        let p = Profile::parse(OK).unwrap();
+        assert_eq!(p.vm.accel, "kvm");
+        assert!(!p.console.input, "la entrada de consola nace apagada (contrato: console.input es admin)");
+        assert_eq!(p.serial.audit, AuditMode::None, "COM2 cambia el modo de arranque: no se enciende solo");
+        assert!(p.net.forward.is_empty());
+        assert!(!p.net.expose);
+    }
+
+    #[test]
+    fn campos_desconocidos_se_rechazan() {
+        // un typo (`memory = ..`) no puede degradarse a «usar el valor por defecto» en silencio
+        assert!(Profile::parse(&OK.replace("memory_mb", "memory")).is_err());
+        assert!(with("[extra]\nx = 1").is_err());
+    }
+
+    #[test]
+    fn el_nombre_se_usa_como_directorio_y_no_puede_salirse() {
+        for mal in ["", "../x", "A", "a b", "a/b", "1abc", &"a".repeat(33), "a_b"] {
+            let t = OK.replace("lab-01", mal);
+            assert!(Profile::parse(&t).is_err(), "{mal:?} deberia rechazarse");
+        }
+    }
+
+    #[test]
+    fn rangos() {
+        assert!(Profile::parse(&OK.replace("4096", "64")).is_err());
+        assert!(Profile::parse(&OK.replace("cpus = 2", "cpus = 0")).is_err());
+        assert!(Profile::parse(&OK.replace("cpus = 2", "cpus = 65")).is_err());
+        assert!(with("").is_ok());
+    }
+
+    #[test]
+    fn hostfwd_sin_loopback_se_rechaza_salvo_expose() {
+        let f = |addr: &str| format!("[[net.forward]]\nhost_addr = \"{addr}\"\nhost_port = 18022\nguest_port = 22\n");
+        assert!(with(&f("127.0.0.1")).is_ok());
+        assert!(with(&f("::1")).is_ok());
+        assert!(with(&f("0.0.0.0")).is_err(), "0.0.0.0 expone el señuelo a toda la red del host");
+        assert!(with(&f("192.168.1.10")).is_err());
+        assert!(with(&f("no-es-una-ip")).is_err());
+        let expuesto = format!("[net]\nexpose = true\n[[net.forward]]\nhost_addr = \"0.0.0.0\"\nhost_port = 18022\nguest_port = 22\n");
+        assert!(with(&expuesto).is_ok(), "con expose = true a proposito, si");
+    }
+
+    #[test]
+    fn forward_sin_direccion_toma_loopback_nunca_0000() {
+        let p = with("[[net.forward]]\nhost_port = 18022\nguest_port = 22\n").unwrap();
+        let args = p.qemu_args(&paths()).unwrap();
+        let nd = args.iter().find(|a| a.starts_with("user,id=net0")).unwrap();
+        assert_eq!(nd, "user,id=net0,hostfwd=tcp:127.0.0.1:18022-:22");
+        assert!(!nd.contains("hostfwd=tcp::"), "sin direccion QEMU enlaza 0.0.0.0");
+    }
+
+    #[test]
+    fn mac_valida_y_unicast() {
+        assert!(with("[net]\nmac = \"52:54:00:12:34:56\"").is_ok());
+        assert!(with("[net]\nmac = \"52:54:00:12:34\"").is_err());
+        assert!(with("[net]\nmac = \"zz:54:00:12:34:56\"").is_err());
+        assert!(with("[net]\nmac = \"53:54:00:12:34:56\"").is_err(), "el bit 0 del primer byte es multicast");
+    }
+
+    #[test]
+    fn rutas_con_coma_se_rechazan() {
+        // la coma es el separador de opciones de QEMU: `filename=a,b` se partiria y `b` seria una opcion nueva
+        assert!(Profile::parse(&OK.replace("d.img", "d,x=y.img")).is_err());
+    }
+
+    #[test]
+    fn append_sin_caracteres_de_control() {
+        assert!(with("").is_ok());
+        let t = OK.replace("[boot]", "[boot]\nappend = \"a\\nb\"");
+        assert!(Profile::parse(&t).is_err());
+    }
+
+    #[test]
+    fn la_linea_de_qemu_es_la_esperada() {
+        let p = with("[serial]\naudit = \"file\"").unwrap();
+        let a = p.qemu_args(&paths()).unwrap();
+        let j = a.join(" ");
+        assert!(j.contains("-enable-kvm -cpu host"));
+        assert!(j.contains("-m 4096 -smp 2"));
+        assert!(j.contains("-blockdev driver=file,filename=/s/lab-01/overlay.qcow2,node-name=f0"));
+        assert!(j.contains("-blockdev driver=qcow2,file=f0,node-name=disk0"));
+        assert!(j.contains("-device virtio-blk-pci,drive=disk0"));
+        assert!(j.contains("-serial unix:/s/lab-01/console.sock,server=on,wait=off"));
+        assert!(j.contains("-serial file:/s/lab-01/audit.ndjson"));
+        assert!(j.contains("-qmp unix:/s/lab-01/qmp.sock,server=on,wait=off"));
+        assert!(j.contains("-monitor none"));
+        assert!(j.contains("-pidfile /s/lab-01/qemu.pid"), "sin pidfile no se puede readoptar la VM");
+        // el orden de los -serial IMPORTA: el primero es COM1 (consola), el segundo COM2 (auditoria)
+        let i_con = j.find("console.sock").unwrap();
+        let i_aud = j.find("audit.ndjson").unwrap();
+        assert!(i_con < i_aud, "COM1 tiene que ser la consola");
+    }
+
+    #[test]
+    fn sin_audit_no_hay_segundo_serial() {
+        let a = Profile::parse(OK).unwrap().qemu_args(&paths()).unwrap();
+        assert_eq!(a.iter().filter(|x| *x == "-serial").count(), 1, "COM2 cambia el modo de arranque del invitado");
+    }
+
+    #[test]
+    fn nunca_hay_stdio_ni_qmp_por_tcp() {
+        let j = with("[serial]\naudit = \"file\"").unwrap().qemu_args(&paths()).unwrap().join(" ");
+        assert!(!j.contains("stdio"));
+        assert!(!j.contains("tcp:") || j.contains("hostfwd"), "QMP jamas por TCP");
+        assert!(!j.contains("-qmp tcp"));
+    }
+
+    #[test]
+    fn tcg_no_pasa_enable_kvm() {
+        let t = OK.replace("cpus = 2", "cpus = 2\naccel = \"tcg\"\ncpu = \"max\"");
+        let j = Profile::parse(&t).unwrap().qemu_args(&paths()).unwrap().join(" ");
+        assert!(!j.contains("-enable-kvm") && j.contains("-accel tcg -cpu max"));
+    }
+
+    #[test]
+    fn socket_demasiado_largo_se_detecta() {
+        let p = Profile::parse(OK).unwrap();
+        let largo = InstancePaths::new(Path::new(&format!("/{}", "x".repeat(120))), "lab-01");
+        assert!(p.check_socket_paths(&largo).is_err());
+        assert!(p.check_socket_paths(&paths()).is_ok());
+    }
+
+    #[test]
+    fn las_rutas_relativas_se_resuelven_contra_el_perfil() {
+        let mut p = Profile::parse(OK).unwrap();
+        p.base_dir = PathBuf::from("/etc/sot");
+        assert_eq!(p.resolve("k"), PathBuf::from("/etc/sot/k"));
+        assert_eq!(p.resolve("/abs/k"), PathBuf::from("/abs/k"));
+        assert_eq!(p.resolve("../../build/x"), PathBuf::from("/build/x"), "sube por encima del perfil y se normaliza");
+        assert_eq!(p.resolve("./a/../b"), PathBuf::from("/etc/sot/b"));
+    }
+}

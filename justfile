@@ -1084,7 +1084,7 @@ test:
              test-mmap-watermark test-virtio-blk-completion test-udp-fixture \
              test-sottrace-chain \
              test-sotlibc-unit \
-             test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit \
+             test-sotnet-fp-unit test-ssh-kex-unit test-sottrace-unit test-sothostd \
              test-console-fb-unit test-virtio-input-unit test-virtio-modern-unit \
              test-fb-blit-unit test-virtio-mouse-unit test-tty-termios-unit \
              test-tty-session-unit test-tty-fg-unit test-clock-unit \
@@ -1584,6 +1584,12 @@ test-ssh-kex-unit:
     /tmp/ssh_kex_unit
 
 # Pillar 3 · host unit test for the sottrace ring + the v2.8 deception-monitor formatter.
+# sothostd · el daemon del host del plano de gestion (Fase 1): pruebas unitarias y de ciclo de vida contra un QEMU de
+# mentira.  La prueba contra la VM REAL y la del navegador son tools/sothostd-gate.sh y tools/sothostd-ui-gate.py.
+test-sothostd:
+    command -v cargo >/dev/null || { echo "SKIP · no hay cargo"; exit 0; }
+    cd host/sothostd && cargo test --offline
+
 test-sottrace-unit:
     # `-I sotkernel/include` hace falta desde que la migracion le puso <sot/io.h> a trace.c (325f8ab2): ese header
     # vive en sotkernel/include y la receta solo pasaba `-I include`, asi que este test NO COMPILABA -- o sea que el

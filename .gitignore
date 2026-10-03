@@ -124,3 +124,6 @@ docs/operations/arsenal-footage/
 *.pyc
 /.sot_cache/
 /tools/.par-*
+
+# sothostd (daemon del host del plano de gestion): artefactos de cargo.  Cargo.lock SI se commitea.
+host/sothostd/target/

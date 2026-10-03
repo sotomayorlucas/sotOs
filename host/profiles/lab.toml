@@ -1,0 +1,39 @@
+# Perfil de laboratorio de sotOs para sothostd.  Las rutas son relativas a ESTE archivo.
+#
+#   sothostd serve --profile host/profiles/lab.toml
+#
+# El daemon NO toca la imagen dorada: la VM trabaja sobre un overlay qcow2 por instancia (habilita los snapshots).
+
+[vm]
+name = "lab-01"
+memory_mb = 4096
+cpus = 1
+accel = "kvm"      # CPUID faulting (el perfil de CPU por celda, el sondeo del entorno) es una funcion de KVM
+cpu = "host"
+
+[boot]
+kernel = "../../build/images/kernel-x86_64-pc99"
+initrd = "../../build/images/sotOs-root-image-x86_64-pc99"
+
+[disk]
+image = "../../build/images/sotfs.img"
+
+[net]
+# La MAC que el invitado AFIRMA tener es HWID_MAC (src/lucas/hw_identity.h); la que sale al cable es la de ESTE perfil, y
+# hw_identity.h dice que en un despliegue real conviene igualarlas.  El 52:54:00 de los gates es el OUI de QEMU: un tell.
+mac = "da:3f:8b:61:2c:94"
+
+# El SSH señuelo, SOLO en loopback.  Exponerlo a la red es `expose = true` a proposito (ver docs/management-plane.md).
+[[net.forward]]
+host_port = 18022
+guest_port = 22
+
+[serial]
+# ¡OJO! COM2 presente cambia el modo de arranque de sotOs: `imode` pasa a 2 (login de operador en lugar de la demo con
+# guion) y el export estructurado se enciende solo.  Es lo que mantiene al invitado vivo esperando en el login.
+audit = "file"
+
+[console]
+# El contrato (docs/management-plane.md §3.1) pone console.input en `admin`: la consola de operador no tiene roles
+# internos, quien teclea ahi puede todo.  Por eso nace apagada.
+input = false
