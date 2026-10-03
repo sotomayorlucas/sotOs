@@ -10,6 +10,7 @@
  * the profile pointer through every backend op (deferred to L5-T2+).
  */
 
+#include <lucas/internal_names.h>
 #include <lucas/hw_identity.h>
 #include "../../dave/deception/smbios.h"
 #include <lucas/persona_identity.h>   /* SOTOS_PERSONA_HOSTNAME · per-installation decoy name */
@@ -3008,6 +3009,7 @@ static int persona_binstore_has(const char *path, uint64_t *size_out) {
         if (strncmp(path, bindirs[i], l) == 0) { base = path + l; break; }
     }
     if (!base || *base == '\0' || strchr(base, '/')) return 0;
+    if (lucas_binstore_name_is_internal(base)) return 0;   /* sotOs-mgmtd & co. no existen para el invitado (R1) */
 
     lucas_persona_t p;
     lucas_persona_for_profile((uint8_t)g_profile, &p);

@@ -6,6 +6,8 @@
 pub mod api;
 pub mod audit;
 pub mod config;
+pub mod ctl;
+pub mod ctl_proto;
 pub mod console;
 pub mod qmp;
 pub mod sanitize;

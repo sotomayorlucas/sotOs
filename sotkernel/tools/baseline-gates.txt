@@ -34,3 +34,6 @@ tools/dave-hwident-gate.sh
 tools/causal-chain-gate.sh
 tools/sothostd-gate.sh
 tools/sothostd-ui-gate.sh
+tools/mgmt-fuzz-gate.sh
+tools/mgmt-gate.sh
+tools/mgmt-invisibility-gate.sh

@@ -47,6 +47,7 @@
 #include "../../dave/nt/native/ntdll_native_blob.h"
 #include "../../dave/telemetry/detect.h"
 #include "../../dave/deception/policy.h"
+#include <mgmt/ro_wire.h>      /* RO_DAVE_* · la cadena de engaño vista por mgmtd (solo lectura) */
 #include "../../dave/nt_table.h"
 
 #include <stdio.h>
@@ -533,10 +534,63 @@ static dave_box_t *dave_box_acquire(void)
     return NULL;
 }
 
+_Static_assert(DAVE_HOOK_MAX == RO_DAVE_CATS, "ro_wire.h: RO_DAVE_CATS tiene que ser DAVE_HOOK_MAX");
+
+/* Lo que mintieron las cajas que YA terminaron.  Una caja vive segundos y su politica se va con ella: sin este acumulado, el plano de gestion
+ * solo veria la cadena de las cajas vivas (casi siempre ninguna) y no podria decir cuanto engaño sirvio daVE desde que arranco la maquina. */
+static uint64_t g_dave_cum_applied[DAVE_HOOK_MAX], g_dave_cum_mutated[DAVE_HOOK_MAX], g_dave_cum_overflow, g_dave_cum_boxes;
+
 static void dave_box_release(dave_box_t *b)
 {
     for (int i = 0; i < DAVE_BOX_POOL; ++i)
-        if (&g_box_pool[i] == b) { g_box_used[i] = 0; return; }
+        if (&g_box_pool[i] == b) {
+            if (b->policy_kind) {                 /* el unico embudo por el que sale una caja: aca se suma, una vez */
+                for (int c = 0; c < DAVE_HOOK_MAX; ++c) {
+                    g_dave_cum_applied[c] += b->policy.applied[c];
+                    g_dave_cum_mutated[c] += b->policy.mutated[c];
+                }
+                g_dave_cum_overflow += b->policy.overflow;
+            }
+            g_dave_cum_boxes++;
+            g_box_used[i] = 0;
+            return;
+        }
+}
+
+/* mgmtd · SOLO LECTURA · la cadena de engaño de daVE.  Escribe filas de RO_DAVE_ROW_WORDS palabras en `w`: una por cada caja en uso y, al final,
+ * la fila acumulada (RO_DAVE_BOX = RO_DAVE_BOX_TOTAL).  Devuelve cuantas filas escribio (<= max_rows).  No modifica nada. */
+int dave_chain_snapshot(uint64_t *w, int max_rows)
+{
+    int n = 0;
+    for (int i = 0; i < DAVE_BOX_POOL && n < max_rows; ++i) {
+        if (!g_box_used[i]) continue;
+        const dave_box_t *b = &g_box_pool[i];
+        uint64_t *r = w + (size_t)n * RO_DAVE_ROW_WORDS;
+        unsigned f = 0;
+        for (int c = 0; c < DAVE_HOOK_MAX; ++c) f += b->policy.n[c];
+        r[RO_DAVE_BOX] = (uint64_t)i;
+        r[RO_DAVE_POLICY] = (uint64_t)b->policy_kind;
+        r[RO_DAVE_FUNCTORS] = b->policy_kind ? f : 0;
+        r[RO_DAVE_OVERFLOW] = b->policy_kind ? b->policy.overflow : 0;
+        for (int c = 0; c < DAVE_HOOK_MAX; ++c) {
+            r[RO_DAVE_APPLIED + c] = b->policy_kind ? b->policy.applied[c] : 0;
+            r[RO_DAVE_MUTATED + c] = b->policy_kind ? b->policy.mutated[c] : 0;
+        }
+        n++;
+    }
+    if (n < max_rows) {
+        uint64_t *r = w + (size_t)n * RO_DAVE_ROW_WORDS;
+        r[RO_DAVE_BOX] = RO_DAVE_BOX_TOTAL;
+        r[RO_DAVE_POLICY] = g_dave_cum_boxes;
+        r[RO_DAVE_FUNCTORS] = 0;
+        r[RO_DAVE_OVERFLOW] = g_dave_cum_overflow;
+        for (int c = 0; c < DAVE_HOOK_MAX; ++c) {
+            r[RO_DAVE_APPLIED + c] = g_dave_cum_applied[c];
+            r[RO_DAVE_MUTATED + c] = g_dave_cum_mutated[c];
+        }
+        n++;
+    }
+    return n;
 }
 
 /* La llama el bucle de faults al reapear · sin esto la ranura no vuelve y la

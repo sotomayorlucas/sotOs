@@ -5,6 +5,9 @@
 #include <sto/status.h>
 #include <sto/cap_ext.h>
 #include <stdio.h>
+#include <mgmt/mgmt.h>
+#include <mgmt/ro_wire.h>
+#include <string.h>
 
 static sto_registry_t g_registry;
 
@@ -143,6 +146,79 @@ static void handle_invoke(const sot_msg_t *req) {
     reply_status(STO_OK);
 }
 
+
+/* ── el OBSERVADOR (mgmtd) ───────────────────────────────────────────────────────────────────────────────────────
+ *
+ * Un endpoint con el badge MGMT_BADGE_STO llega SOLO a esta funcion, antes del `switch` de las operaciones de
+ * transaccion: no hay camino de un mensaje con ese badge a BEGIN/READ/STAGE/COMMIT/ROLLBACK/WRAP/INVOKE.  Tiene dos
+ * ramas y las dos leen.  Todo lo demas se contesta DENIED porque aca no hay nada que ejecutar, no porque se compare. */
+static void observer_stats(void) {
+    uint64_t act = 0, com = 0, abo = 0, wl = 0, wr = 0;
+    for (size_t i = 0; i < STO_MAX_TX; ++i) {
+        switch (g_registry.active[i].phase) {
+            case STO_PHASE_ACTIVE:    act++; break;
+            case STO_PHASE_COMMITTED: com++; break;
+            case STO_PHASE_ABORTED:   abo++; break;
+            default: break;
+        }
+    }
+    for (size_t i = 0; i < STO_MAX_WRAPPED_CAPS; ++i) {
+        if (g_registry.wrapped_pool[i].id == 0) continue;
+        if (g_registry.wrapped_pool[i].revoked) wr++; else wl++;
+    }
+    sot_msg_t r;
+    memset(&r, 0, sizeof r);              /* ninguna palabra sin fijar: lo que sale es lo que se puso */
+    sot_msg_init(&r, MGMT_OK);
+    uint64_t v[RO_STO_STATS_WORDS] = {0};
+    v[RO_STO_ACTIVE] = act;          v[RO_STO_COMMITTED] = com;      v[RO_STO_ABORTED] = abo;
+    v[RO_STO_SLOTS] = STO_MAX_TX;    v[RO_STO_NEXT_TX_ID] = g_registry.next_tx_id;
+    v[RO_STO_COMMIT_LOG] = g_registry.commit_log_count;              v[RO_STO_COMMIT_LOG_MAX] = STO_MAX_COMMIT_LOG;
+    v[RO_STO_WRAPPED_LIVE] = wl;     v[RO_STO_WRAPPED_REVOKED] = wr; v[RO_STO_WRAPPED_MAX] = STO_MAX_WRAPPED_CAPS;
+    for (unsigned i = 0; i < RO_STO_STATS_WORDS; ++i) sot_msg_set(&r, i, v[i]);
+    sot_msg_reply(&r);
+}
+
+static void observer_list(const sot_msg_t *req) {
+    uint64_t cursor = sot_msg_get(req, 0);
+    const unsigned per_page = (SOT_MSG_WORDS - RO_PAGE_HDR) / RO_TX_ROW_WORDS;
+    uint64_t total = 0, seen = 0;
+    unsigned n = 0;
+    sot_msg_t r;
+    memset(&r, 0, sizeof r);
+    sot_msg_init(&r, MGMT_OK);
+    for (size_t i = 0; i < STO_MAX_TX; ++i) {
+        const sto_transaction_t *t = &g_registry.active[i];
+        if (t->phase == STO_PHASE_FREE) continue;
+        total++;
+        if (seen++ < cursor || n >= per_page) continue;
+        unsigned b = RO_PAGE_HDR + n * RO_TX_ROW_WORDS;
+        sot_msg_set(&r, b + RO_TX_ID, t->tx_id);
+        sot_msg_set(&r, b + RO_TX_OWNER_BADGE, t->owner_badge);
+        sot_msg_set(&r, b + RO_TX_PHASE, (uint64_t)t->phase);
+        sot_msg_set(&r, b + RO_TX_READS, t->read_set.count);
+        sot_msg_set(&r, b + RO_TX_WRITES, t->write_set.count);
+        sot_msg_set(&r, b + RO_TX_WRAPPED, t->wrapped_count);
+        n++;
+    }
+    sot_msg_set(&r, 0, total);
+    sot_msg_set(&r, 1, cursor);
+    sot_msg_set(&r, 2, n);
+    sot_msg_reply(&r);
+}
+
+static void serve_observer(const sot_msg_t *req) {
+    switch (req->label) {
+        case STO_OP_OBS_STATS: observer_stats();     break;
+        case STO_OP_OBS_LIST:  observer_list(req);   break;
+        default: {
+            sot_msg_t r;
+            sot_msg_init(&r, MGMT_E_DENIED);
+            sot_msg_reply(&r);
+            break;
+        }
+    }
+}
+
 void sto_serve(sot_cap_t listen_ep)
 {
     sto_registry_init(&g_registry);
@@ -153,6 +229,11 @@ void sto_serve(sot_cap_t listen_ep)
     sot_msg_recv(listen_ep, &req);
 
     while (1) {
+        if (req.badge == MGMT_BADGE_STO) {            /* el observador de mgmtd: lee, nada mas */
+            serve_observer(&req);
+            sot_msg_recv(listen_ep, &req);
+            continue;
+        }
         switch (req.label) {
             case STO_OP_BEGIN:    handle_begin(&req);    break;
             case STO_OP_READ:     handle_read(&req);     break;

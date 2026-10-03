@@ -236,6 +236,9 @@ typedef struct orch_bootstrap_info {
      * was live failed with err=9. So the two ports a child may hold have to be
      * carved OUT of orch's range, not duplicated from inside it.
      *
+     * ERRATA (Phase 2): the two facts above are the previous kernel's. sotKernel narrows by derivation (SOT_OBJ_IOPORT_MINT) and does not
+     * require disjoint ranges; orch_spawn_mgmtd narrows `lo` to 0x2E8-0x2EF at spawn time.
+     *
      * Hence: two single-port caps, and orch's own authority as the three
      * fragments around them. orch is copied all five (it drives the UART itself
      * in serial_aux.c and handlers_fs.c); a child is copied exactly two.

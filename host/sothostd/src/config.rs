@@ -29,6 +29,8 @@ pub struct Profile {
     pub serial: SerialCfg,
     #[serde(default)]
     pub console: ConsoleCfg,
+    #[serde(default)]
+    pub control: ControlCfg,
     /// Directorio del perfil: contra el se resuelven las rutas relativas.  No viene del TOML.
     #[serde(skip)]
     pub base_dir: PathBuf,
@@ -117,6 +119,17 @@ impl Default for SerialCfg {
     }
 }
 
+/// El canal de control (Fase 2): una UART NUEVA, bidireccional, solo para `mgmtd`.  Nace apagada.
+///
+/// Se enchufa en COM4 (`0x2E8`) SIN crear un COM3, y no cambia el modo de arranque (a diferencia de COM2, que pasa `imode` a 2):
+/// el guest la mira solo para decidir si lanza a `mgmtd`.  Un perfil sin `[control]` arranca la VM exactamente como antes.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ControlCfg {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConsoleCfg {
@@ -150,6 +163,8 @@ pub struct InstancePaths {
     pub overlay: PathBuf,
     pub console_sock: PathBuf,
     pub qmp_sock: PathBuf,
+    /// El socket del canal de control: lo CREA QEMU (servidor) y el daemon se conecta.  `0600` por el umask del directorio.
+    pub control_sock: PathBuf,
     pub audit_file: PathBuf,
     pub qemu_log: PathBuf,
     pub meta: PathBuf,
@@ -163,6 +178,7 @@ impl InstancePaths {
             overlay: dir.join("overlay.qcow2"),
             console_sock: dir.join("console.sock"),
             qmp_sock: dir.join("qmp.sock"),
+            control_sock: dir.join("control.sock"),
             audit_file: dir.join("audit.ndjson"),
             qemu_log: dir.join("qemu.log"),
             meta: dir.join("instance.json"),
@@ -301,7 +317,7 @@ impl Profile {
 
     /// Los sockets tienen que caber en `sun_path`.
     pub fn check_socket_paths(&self, paths: &InstancePaths) -> Result<(), ConfigError> {
-        for s in [&paths.console_sock, &paths.qmp_sock] {
+        for s in [&paths.console_sock, &paths.qmp_sock, &paths.control_sock] {
             let len = s.as_os_str().len();
             if len >= UNIX_PATH_MAX {
                 return Err(ConfigError::Invalid(format!(
@@ -319,7 +335,7 @@ impl Profile {
         let utf8 = |p: &Path| -> Result<String, ConfigError> {
             p.to_str().map(str::to_owned).ok_or_else(|| ConfigError::Invalid(format!("{} no es UTF-8", p.display())))
         };
-        for p in [&paths.overlay, &paths.console_sock, &paths.qmp_sock, &paths.audit_file, &paths.pidfile] {
+        for p in [&paths.overlay, &paths.console_sock, &paths.qmp_sock, &paths.control_sock, &paths.audit_file, &paths.pidfile] {
             if utf8(p)?.contains(',') {
                 return Err(ConfigError::Invalid(format!("{}: la ruta de la instancia tiene una coma", p.display())));
             }
@@ -362,6 +378,15 @@ impl Profile {
         // COM2 SOLO si se pide: su presencia cambia el modo de arranque del invitado (ver SerialCfg).
         if self.serial.audit == AuditMode::File {
             v.extend([a("-serial"), format!("file:{}", utf8(&paths.audit_file)?)]);
+        }
+        // Canal de control: una UART de verdad en COM4 (0x2E8), que el guest ve como hardware y mgmtd usa.  `isa-serial` con
+        // iobase explicito NO crea un COM3: el guest sigue viendo los mismos puertos que antes mas este.  Va ANTES de -qmp para
+        // que el orden de los -serial (COM1, COM2) no cambie nunca.
+        if self.control.enabled {
+            v.extend([
+                a("-chardev"), format!("socket,id=ctl0,path={},server=on,wait=off", utf8(&paths.control_sock)?),
+                a("-device"), a("isa-serial,chardev=ctl0,iobase=0x2e8,irq=3"),
+            ]);
         }
         // QMP: socket unix, jamas TCP.
         v.extend([a("-qmp"), format!("unix:{},server=on,wait=off", utf8(&paths.qmp_sock)?)]);
@@ -493,6 +518,44 @@ image = "d.img"
     fn sin_audit_no_hay_segundo_serial() {
         let a = Profile::parse(OK).unwrap().qemu_args(&paths()).unwrap();
         assert_eq!(a.iter().filter(|x| *x == "-serial").count(), 1, "COM2 cambia el modo de arranque del invitado");
+    }
+
+    #[test]
+    fn el_canal_de_control_nace_apagado_y_no_toca_la_linea_de_qemu() {
+        let apagado = Profile::parse(OK).unwrap();
+        assert!(!apagado.control.enabled, "un perfil sin [control] no agrega hardware a la VM");
+        let j = apagado.qemu_args(&paths()).unwrap().join(" ");
+        assert!(!j.contains("isa-serial") && !j.contains("0x2e8") && !j.contains("control.sock"));
+    }
+
+    #[test]
+    fn el_canal_de_control_es_una_uart_en_com4_y_no_cambia_los_serial() {
+        let con = with("[control]\nenabled = true").unwrap().qemu_args(&paths()).unwrap();
+        let sin = Profile::parse(OK).unwrap().qemu_args(&paths()).unwrap();
+        let j = con.join(" ");
+        assert!(j.contains("-chardev socket,id=ctl0,path=/s/lab-01/control.sock,server=on,wait=off"));
+        assert!(j.contains("-device isa-serial,chardev=ctl0,iobase=0x2e8,irq=3"));
+        // NO es un -serial: no ocupa un lugar en el orden COM1/COM2/COM3, y no puede cambiar `imode`
+        assert_eq!(con.iter().filter(|x| *x == "-serial").count(), sin.iter().filter(|x| *x == "-serial").count());
+        // el resto de la linea es identica: solo se AGREGAN los dos argumentos
+        let mut resto: Vec<String> = Vec::new();
+        let mut i = 0;
+        while i < con.len() {
+            let es_nuestro = i + 1 < con.len() && (con[i + 1].contains("ctl0") || con[i + 1].starts_with("isa-serial"));
+            if es_nuestro {
+                i += 2;          // la bandera y su valor
+            } else {
+                resto.push(con[i].clone());
+                i += 1;
+            }
+        }
+        assert_eq!(resto, sin, "habilitar el canal de control no puede tocar nada mas de la VM");
+    }
+
+    #[test]
+    fn control_rechaza_campos_desconocidos() {
+        assert!(with("[control]\nenabled = true\ntranspot = 1").is_err());
+        assert!(with("[control]\nenabled = \"si\"").is_err());
     }
 
     #[test]

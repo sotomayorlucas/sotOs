@@ -37,3 +37,8 @@ audit = "file"
 # El contrato (docs/management-plane.md §3.1) pone console.input en `admin`: la consola de operador no tiene roles
 # internos, quien teclea ahi puede todo.  Por eso nace apagada.
 input = false
+
+[control]
+# El canal de control (Fase 2): una UART NUEVA en COM4 (0x2E8) para mgmtd, el agente de solo lectura dentro del guest.
+# A diferencia de COM2 NO cambia el modo de arranque, y la persona no la ve (tests/ de invisibilidad: tools/mgmt-gate.sh).
+enabled = true

@@ -14,10 +14,11 @@
 //! No hay CORS: ningun origen ajeno recibe jamas `Access-Control-Allow-*`.
 
 use crate::console::ConsoleError;
+use crate::ctl::{self, CtlError};
 use crate::vm::{Vm, VmError};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::header::{self, HeaderValue};
 use axum::http::{Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -80,6 +81,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/v1/snapshots", get(snap_list).post(snap_save))
         .route("/api/v1/snapshots/{tag}/load", post(snap_load))
         .route("/api/v1/snapshots/{tag}", delete(snap_delete))
+        .route("/api/v1/guest", get(guest_status))
+        .route("/api/v1/guest/overview", get(guest_overview))
+        .route("/api/v1/guest/{what}", get(guest_read))
         .route("/api/v1/console/ws", get(console_ws))
         .route("/api/v1/events/ws", get(events_ws))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -161,6 +165,20 @@ impl From<VmError> for ApiError {
     }
 }
 
+impl From<CtlError> for ApiError {
+    fn from(e: CtlError) -> Self {
+        let (c, code) = match &e {
+            CtlError::Unreachable => (StatusCode::SERVICE_UNAVAILABLE, "control_unavailable"),
+            CtlError::Unresponsive => (StatusCode::GATEWAY_TIMEOUT, "guest_unresponsive"),
+            CtlError::Status(..) => (StatusCode::BAD_GATEWAY, "guest_status"),
+            CtlError::Protocol(_) => (StatusCode::BAD_GATEWAY, "protocol"),
+            CtlError::NotReadOnly(_) => (StatusCode::BAD_GATEWAY, "not_read_only"),
+            CtlError::BadOp(_) => (StatusCode::BAD_REQUEST, "bad_op"),
+        };
+        ApiError(c, code, e.to_string())
+    }
+}
+
 type ApiResult = Result<Json<Value>, ApiError>;
 
 fn body<T: DeserializeOwned + Default>(b: &Bytes) -> Result<T, ApiError> {
@@ -198,6 +216,63 @@ async fn static_file(Path(file): Path<String>) -> Response {
 }
 
 // ───────────────────────────── operaciones ─────────────────────────────
+
+/// El estado del enlace de control (conectado, no responde, autoridad medida del agente, contadores del canal).
+async fn guest_status(State(app): State<Arc<App>>) -> ApiResult {
+    match &app.vm.ctl {
+        Some(c) => Ok(Json(c.status_json())),
+        None => Err(ApiError(StatusCode::NOT_FOUND, "control_disabled", "el perfil no habilita [control]".into())),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct PageQ {
+    cursor: Option<u64>,
+}
+
+/// Todo lo que el panel muestra, en UNA respuesta.  A diferencia de `/guest/{what}`, **siempre es 200**: que el guest no este disponible (la VM
+/// esta reiniciando, mgmtd no arranco) es un DATO que el panel dibuja, no un error HTTP -- si fuera un 504 en cada sondeo, el navegador lo
+/// registraria como «Failed to load resource» en su consola cada 3 s mientras el guest reinicia, y una consola llena de errores esperados es
+/// una consola donde no se ve el inesperado.
+async fn guest_overview(State(app): State<Arc<App>>) -> ApiResult {
+    let c = app.vm.ctl.as_ref().ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "control_disabled", "el perfil no habilita [control]".into()))?;
+    let mut out = serde_json::Map::new();
+    let mut error = Value::Null;
+    for (key, op) in [
+        ("health", ctl::OP_HEALTH), ("sessions", ctl::OP_SESSIONS), ("processes", ctl::OP_PROCESSES),
+        ("chain", ctl::OP_CHAIN), ("dave", ctl::OP_CHAIN_DAVE), ("stos", ctl::OP_STOS),
+    ] {
+        match c.call(op, None).await {
+            Ok(b) => { out.insert(key.into(), ctl::to_json(op, &b)); }
+            Err(e) => {
+                let ApiError(_, code, message) = ApiError::from(e);
+                error = json!({"op": key, "code": code, "message": message});
+                break;
+            }
+        }
+    }
+    out.insert("available".into(), Value::Bool(error.is_null()));
+    out.insert("error".into(), error);
+    out.insert("link".into(), c.status_json());
+    Ok(Json(Value::Object(out)))
+}
+
+/// Lecturas del guest, por mgmtd.  Todas GET: no hay ninguna ruta de escritura hacia el guest en esta fase.
+async fn guest_read(State(app): State<Arc<App>>, Path(what): Path<String>, Query(q): Query<PageQ>) -> ApiResult {
+    let op = match what.as_str() {
+        "ping" => ctl::OP_PING,
+        "health" => ctl::OP_HEALTH,
+        "sessions" => ctl::OP_SESSIONS,
+        "processes" => ctl::OP_PROCESSES,
+        "chain" => ctl::OP_CHAIN,
+        "dave" => ctl::OP_CHAIN_DAVE,
+        "stos" => ctl::OP_STOS,
+        _ => return Err(ApiError(StatusCode::NOT_FOUND, "unknown_read", format!("no existe la lectura {what:?}"))),
+    };
+    let c = app.vm.ctl.as_ref().ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "control_disabled", "el perfil no habilita [control]".into()))?;
+    let body = c.call(op, q.cursor).await?;
+    Ok(Json(json!({ "op": what, "data": ctl::to_json(op, &body) })))
+}
 
 async fn vm_status(State(app): State<Arc<App>>) -> Json<Value> {
     Json(app.vm.status().await)
@@ -561,6 +636,96 @@ mod tests {
         let _ = code(&r, post("/api/v1/vm/reset").header("x-csrf-token", TOKEN).body(Body::empty()).unwrap()).await;
         let t = std::fs::read_to_string(d.path().join("audit.log")).unwrap();
         assert!(t.contains("\"op\":\"vm.reset\"") && t.contains("\"ok\":false"), "{t}");
+    }
+
+    fn app_con_control() -> (Router, tempfile::TempDir, Arc<crate::vm::Vm>) {
+        let d = tempfile::tempdir().unwrap();
+        let p = Profile::parse(
+            "[vm]\nname = \"t\"\nmemory_mb = 256\n[boot]\nkernel = \"k\"\ninitrd = \"i\"\n[disk]\nimage = \"d\"\n[control]\nenabled = true\n",
+        )
+        .unwrap();
+        let audit = Arc::new(Audit::open(&d.path().join("audit.log")).unwrap());
+        let vm = Vm::new(p, d.path(), audit).unwrap();
+        (router(App::new(vm.clone(), ADDR.parse().unwrap(), TOKEN.into())), d, vm)
+    }
+
+    #[tokio::test]
+    async fn sin_control_habilitado_no_hay_rutas_del_guest() {
+        let (r, _d) = app();
+        for path in ["/api/v1/guest", "/api/v1/guest/health", "/api/v1/guest/processes"] {
+            let (st, v) = json_of(&r, get(path).body(Body::empty()).unwrap()).await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(v["error"], "control_disabled");
+        }
+        let (_, vm) = json_of(&r, get("/api/v1/vm").body(Body::empty()).unwrap()).await;
+        assert_eq!(vm["control"], Value::Null, "vm.status no inventa un canal que el perfil no pidio");
+    }
+
+    #[tokio::test]
+    async fn las_lecturas_del_guest_llegan_con_nombres_y_el_estado_del_enlace_se_ve() {
+        let (r, _d, vm) = app_con_control();
+        let _g = crate::ctl::fake::serve(vm.paths.control_sock.clone(), crate::ctl::fake::Fake::new());
+        let (st, v) = json_of(&r, get("/api/v1/guest/health").body(Body::empty()).unwrap()).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!(v["op"], "health");
+        assert_eq!(v["data"]["uptime_ms"], 50);
+        let (_, v) = json_of(&r, get("/api/v1/guest/sessions?cursor=0").body(Body::empty()).unwrap()).await;
+        assert_eq!(v["data"]["sessions"][0]["persona"], "alpine-edge");
+        let (_, v) = json_of(&r, get("/api/v1/guest/chain").body(Body::empty()).unwrap()).await;
+        assert_eq!(v["data"]["sotboxes"][0]["functor"], "F_2");
+        let (_, v) = json_of(&r, get("/api/v1/guest").body(Body::empty()).unwrap()).await;
+        assert_eq!(v["connected"], true);
+        assert_eq!(v["caps"], json!(["ro"]));
+        assert_eq!(v["authority"], json!({"probes": 12, "denied": 12}));
+        // y vm.status lo trae
+        let (_, v) = json_of(&r, get("/api/v1/vm").body(Body::empty()).unwrap()).await;
+        assert_eq!(v["control"]["connected"], true);
+    }
+
+    #[tokio::test]
+    async fn el_resumen_para_el_panel_es_siempre_200_aunque_el_guest_no_este() {
+        let (r, _d, vm) = app_con_control();
+        // sin guest: 200 con available=false y la causa como dato (no un 5xx que ensucie la consola del navegador)
+        let (st, v) = json_of(&r, get("/api/v1/guest/overview").body(Body::empty()).unwrap()).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(v["available"], false);
+        assert_eq!(v["error"]["code"], "control_unavailable");
+        // con guest: todo junto
+        let _g = crate::ctl::fake::serve(vm.paths.control_sock.clone(), crate::ctl::fake::Fake::new());
+        let (st, v) = json_of(&r, get("/api/v1/guest/overview").body(Body::empty()).unwrap()).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!((v["available"].clone(), v["error"].clone()), (json!(true), Value::Null));
+        for k in ["health", "sessions", "processes", "chain", "dave", "stos"] {
+            assert!(v[k].is_object(), "{k}: {v}");
+        }
+        assert_eq!(v["link"]["connected"], true);
+        // y sin [control] en el perfil no existe
+        let (r2, _d2) = app();
+        assert_eq!(code(&r2, get("/api/v1/guest/overview").body(Body::empty()).unwrap()).await, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn no_hay_ruta_de_escritura_hacia_el_guest() {
+        let (r, _d, vm) = app_con_control();
+        let _g = crate::ctl::fake::serve(vm.paths.control_sock.clone(), crate::ctl::fake::Fake::new());
+        // ni POST/PUT/DELETE a las lecturas, ni una lectura con el nombre de una operacion CONTROL de sotabi
+        for m in ["POST", "PUT", "DELETE", "PATCH"] {
+            let req = Request::builder().method(m).uri("/api/v1/guest/health").header("host", ADDR).header("x-csrf-token", TOKEN).body(Body::empty()).unwrap();
+            assert_eq!(code(&r, req).await, StatusCode::METHOD_NOT_ALLOWED, "{m}");
+        }
+        for name in ["reap", "policy", "promote", "quarantine", "persona", "sentinel", "9", "10", "16", "overlay", "wal"] {
+            let (st, v) = json_of(&r, get(&format!("/api/v1/guest/{name}")).body(Body::empty()).unwrap()).await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{name}");
+            assert_eq!(v["error"], "unknown_read");
+        }
+    }
+
+    #[tokio::test]
+    async fn con_la_vm_apagada_el_canal_no_esta_disponible() {
+        let (r, _d, _vm) = app_con_control();
+        let (st, v) = json_of(&r, get("/api/v1/guest/health").body(Body::empty()).unwrap()).await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(v["error"], "control_unavailable");
     }
 
     #[test]

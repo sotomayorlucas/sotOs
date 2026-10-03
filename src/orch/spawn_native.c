@@ -26,9 +26,12 @@
 #include <orch/sotbox.h>
 #include <orch/proto.h>      /* BADGE_SOTSHELL_OPERATOR */
 #include <sotcron/proto.h>   /*  · PR 9 · BADGE_SOTCRON_OPERATOR */
+#include <mgmt/ro_wire.h>     /* MGMT_BADGE_ORCH / MGMT_BADGE_STO · el agente de gestion */
+#include <sot/io.h>
 
 /* From spawn.c / bootstrap.c */
 extern int          orch_env_init(void);
+extern sot_cap_t    orch_io_cap_for_port(uint16_t port);
 #define SOTUTILS_CSPACE_BITS_NATIVE 12        /* the default child CNode: 4096 slots */
 #define NPROC_SCRATCH_VA 0x6e0000000000ULL    /* a free page of orch's space for staging */
 
@@ -419,5 +422,83 @@ int orch_spawn_bench(const char *binname, const void *elf_bytes,
     printf("[orch] spawn_bench(%s) OK · sto_session_slot=%lu · badge=0x%lx · done_ep=%lu\n",
            binname, (unsigned long)sto_child_slot, (unsigned long)badge,
            (unsigned long)done_ep_slot);
+    return 0;
+}
+
+/*
+ * orch_spawn_mgmtd -- lanza al agente del plano de gestion (sotOs-mgmtd) con la autoridad MINIMA.
+ *
+ * Tres capacidades, y ninguna otra: lo que `orch_spawn_native` le da a cualquier binario (el EP de sotinit sin badge, el
+ * de sotcron con badge de operador, la UART del shell) aca NO se da.  Por eso esta funcion existe aparte en vez de ser otra
+ * rama de `wants_uart`: reusar la ruta general habria heredado, por ambiente, justo la escritura que mgmtd no debe tener.
+ *
+ *   argv[1]  EP hacia orch con badge MGMT_BADGE_ORCH.  Del otro lado esta orch_mgmt_poll(), un despachador SOLO de lectura.
+ *   argv[2]  el IOPort 0x2E8..0x2EF (8 puertos), estrechado desde el rango bajo que orch ya tenia con SOT_OBJ_IOPORT_MINT.
+ *            El kernel valida el rango en CADA acceso y no deja ensancharlo: mgmtd toca su UART y nada mas.
+ *   argv[3]  EP al servidor STO con badge MGMT_BADGE_STO (un observador: el servidor solo tiene dos ramas para ese badge).
+ *   argv[4]  identificador de este arranque (el TSC al lanzar), para que el host note que el guest se reinicio.
+ *
+ * Se imprime `io-authority ports=N` con el mismo formato que `orch_spawn_native`, para que el gate lo cuente: aca N es 8.
+ * Devuelve 0 y el EP por el que orch recibe (sin badge, el original) en *out_ep; -1 si algo falla (y entonces no queda un
+ * mgmtd a medias: sin UART o sin EP, no se lanza).
+ */
+int orch_spawn_mgmtd(const void *elf_bytes, unsigned long elf_size, sot_cap_t sto_listen_ep,
+                     uint64_t boot_id, sot_cap_t *out_ep)
+{
+    static const char name[] = "sotOs-mgmtd";
+    const uint16_t first = 0x2E8, last = 0x2EF;
+
+    if (orch_env_init() != 0) return -1;
+    sot_mem_t *nm = orch_native();
+    if (!nm) return -1;
+
+    const sot_cap_t lo = orch_io_cap_for_port(first);
+    if (lo == 0 || orch_io_cap_for_port(last) != lo) {
+        printf("[orch] spawn_native(%s): no hay un cap que cubra 0x%X-0x%X · no se lanza\n", name, first, last);
+        return -1;
+    }
+    uint64_t narrow = 0;
+    if (sot_slots_alloc(&nm->slots, &narrow) != 0) return -1;
+    if (SOT_OBJ_FN(SOT_OBJ_IOPORT_MINT, lo, narrow, first, last) < 0) {
+        (void)sot_slots_free(&nm->slots, narrow);
+        printf("[orch] spawn_native(%s): IOPORT_MINT 0x%X-0x%X fallo · no se lanza\n", name, first, last);
+        return -1;
+    }
+
+    uint64_t ep_slot = 0;
+    if (sot_obj_new(nm, SOT_T_ENDPOINT, 1, &ep_slot) != 0) {
+        printf("[orch] spawn_native(%s): endpoint alloc failed\n", name);
+        return -1;
+    }
+
+    nproc_t child;
+    if (nproc_configure(&child, name, elf_bytes, elf_size)) return -1;
+    if (elf_bytes != NULL)
+        printf("[spawn-native] '%s' from bytes · %lu bytes\n", name, elf_size);
+
+    const sot_cap_t ep_child   = nproc_give(&child, ep_slot, MGMT_BADGE_ORCH);
+    const sot_cap_t uart_child = nproc_give(&child, narrow, SOT_KEEP_BADGE);
+    const sot_cap_t sto_child  = sto_listen_ep ? nproc_give(&child, sto_listen_ep, MGMT_BADGE_STO) : 0;
+    if (ep_child == 0 || uart_child == 0) {
+        printf("[orch] spawn_native(%s): no se pudo dar el EP (%lu) o la UART (%lu) · no se lanza\n", name,
+               (unsigned long)ep_child, (unsigned long)uart_child);
+        return -1;
+    }
+    /* La cuenta se deriva de lo que REALMENTE se copio, como en orch_spawn_native. */
+    printf("[orch] spawn_native(%s): io-authority ports=%u (0x%X-0x%X)\n", name, (unsigned)(last - first + 1), first, last);
+
+    char a1[24], a2[24], a3[24], a4[24];
+    snprintf(a1, sizeof a1, "%lu", (unsigned long)ep_child);
+    snprintf(a2, sizeof a2, "%lu", (unsigned long)uart_child);
+    snprintf(a3, sizeof a3, "%lu", (unsigned long)sto_child);
+    snprintf(a4, sizeof a4, "%llu", (unsigned long long)boot_id);
+    char *argv[6] = { (char *)name, a1, a2, a3, a4, NULL };
+    if (nproc_launch(&child, 5, argv)) {
+        printf("[orch] spawn_native(%s): launch failed\n", name);
+        return -1;
+    }
+    printf("[orch] spawn_native(%s) OK · ep=%lu uart=%lu sto=%lu (solo lectura)\n", name,
+           (unsigned long)ep_child, (unsigned long)uart_child, (unsigned long)sto_child);
+    if (out_ep) *out_ep = (sot_cap_t)ep_slot;
     return 0;
 }

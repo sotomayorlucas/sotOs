@@ -297,6 +297,11 @@ sot_cap_t orch_get_sto_listen_ep(void) { return g_sto_listen_ep; }
  * sotKernel refuses to issue a range overlapping a live one (isIOPortRangeFree ->
  * sot_RevokeFirst) and offers no way to narrow a cap by derivation.
  *
+ * FE DE ERRATAS (Fase 2 del plano de gestion): lo de arriba describe al kernel anterior.  sotKernel SI estrecha un cap de IOPort por derivacion --
+ * SOT_OBJ_IOPORT_MINT (sotkernel/include/sotk/abi.h) escribe {first,last} dentro del cap fuente y rechaza ensancharlo-- y NO exige rangos disjuntos
+ * (no existe isIOPortRangeFree).  Medido: orch estrecha su fragmento `lo` a 0x2E8-0x2EF para mgmtd (spawn_native.c, orch_spawn_mgmtd) y el kernel
+ * le niega los 12 puertos ajenos que prueba.  Los cinco fragmentos de abajo siguen en pie por historia, no porque hagan falta.
+ *
  * The consequence worth keeping: a port orch was never given now resolves to 0,
  * so the access fails at the call site instead of succeeding quietly. The old
  * shape could not express "not allowed" at all. */

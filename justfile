@@ -1590,6 +1590,28 @@ test-sothostd:
     command -v cargo >/dev/null || { echo "SKIP · no hay cargo"; exit 0; }
     cd host/sothostd && cargo test --offline
 
+# Protocolo del canal de control (Fase 2): el parser en C bajo ASan+UBSan sobre los vectores de una implementacion
+# independiente en Python.  `tools/mgmt-fuzz-gate.sh` agrega el fuzzer; el lado Rust consume los mismos vectores (test-sothostd).
+test-mgmt-unit:
+    python3 tools/mgmt_vectors.py --check
+    mkdir -p /tmp/mgmt-unit
+    clang -std=c11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wpedantic -Werror -Iinclude src/mgmtd/mgmt_core.c src/test/mgmt_unit/mgmt_unit.c -o /tmp/mgmt-unit/mgmt_unit
+    /tmp/mgmt-unit/mgmt_unit
+    rm -rf /tmp/mgmt-unit
+
+# Fase 2 · el parser del canal de control bajo libFuzzer (+ vectores de Python, test unitario en C, regresiones).  Solo host.
+# Usage: just test-mgmt-fuzz [segundos]
+test-mgmt-fuzz secs="60":
+    tools/mgmt-fuzz-gate.sh {{secs}}
+
+# Fase 2 · mgmtd contra la VM real: UART COM4, solo lectura (DENIED en 9..16), robustez del canal, sesion de atacante viva.
+test-mgmt:
+    tools/mgmt-gate.sh
+
+# Fase 2 · R1 · el canal de control es invisible para lucAs y daVE (la VM arranca dos veces, con y sin la UART, y las sondas dan lo mismo).
+test-mgmt-invisibility:
+    tools/mgmt-invisibility-gate.sh
+
 test-sottrace-unit:
     # `-I sotkernel/include` hace falta desde que la migracion le puso <sot/io.h> a trace.c (325f8ab2): ese header
     # vive en sotkernel/include y la receta solo pasaba `-I include`, asi que este test NO COMPILABA -- o sea que el

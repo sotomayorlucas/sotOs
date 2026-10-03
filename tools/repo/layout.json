@@ -12,6 +12,7 @@
     "wayland-compositor": "src/servers/wayland-compositor",
     "sotshell": "src/bin/sotshell",
     "sotctl": "src/bin/sotctl",
+    "mgmtd": "src/bin/mgmtd",
     "wayland-canary": "tests/guest/wayland-canary",
     "bench": "bench",
     "lucas": "src/lib/lucas",

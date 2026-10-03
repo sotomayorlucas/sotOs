@@ -12,6 +12,7 @@
  * Other paths return -ENOENT.
  */
 
+#include <lucas/internal_names.h>
 #include <lucas/hw_identity.h>
 #include <lucas/gt.h>
 #include <lucas/gm.h>
@@ -452,7 +453,9 @@ static const void *resolve_path(lucas_state_t *st, const char *path, unsigned lo
      * + in-place-restart cache live below). */
     if (strcmp(base, "busybox-static.bin") != 0) {
         uint64_t off = 0;
-        long sz = binstore_lookup(base, &off);
+        /* Los nativos de sotOs (sotOs-mgmtd, sotOs-sto, sotOs-shell) comparten el binstore pero NO son del invitado: escribir su nombre no
+         * puede cargarlos ni distinguirse de un programa que no existe (R1).  Ver lucas/internal_names.h. */
+        long sz = lucas_binstore_name_is_internal(base) ? -1 : binstore_lookup(base, &off);
         /* PERSONA glibc · CUALQUIER binario importado como `<os_id>-<base>`, no
          * solo la lista cu[] de arriba: strace, tcpdump, nano, vim, file, gpg,
          * rsync, lsof, htop, ...  Asi todo lo bajado con persona-import.sh corre

@@ -251,6 +251,18 @@ def alive(pid):
         return False
 
 
+def wait_guest(api, secs):
+    """Espera a que mgmtd conteste por el canal de control; devuelve (status, json) de la ultima lectura de salud."""
+    end = time.time() + secs
+    st, j = None, None
+    while time.time() < end:
+        st, j = api.call("GET", "/api/v1/guest/health")
+        if st == 200:
+            break
+        time.sleep(2)
+    return st, j
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
@@ -311,6 +323,21 @@ def main():
     check("la consola real trae la TUI en color (secuencias CSI conservadas)", b"\x1b[" in raw, len(raw))
     bad = [m for m in (b"\x1b]", b"\x1bP", b"\x1b_", b"\x1b^", b"\x1bX") if m in raw]
     check("la consola NO trae OSC/DCS/APC/PM/SOS (filtradas por el servidor)", not bad, bad)
+    # ── B2 · el canal de control (Fase 2): COM4, mgmtd, solo lectura ─────────────────────────────────────────────
+    st, h = wait_guest(api, 90)
+    check("el canal de control: mgmtd contesta HEALTH por la UART nueva (COM4)", st == 200 and h and h["data"]["ram_total"] > 0, (st, h))
+    st, g = api.call("GET", "/api/v1/guest")
+    boot_id1 = (g or {}).get("boot_id")
+    check("el enlace anuncia solo lectura y la autoridad medida del agente (todos los puertos ajenos negados)",
+          st == 200 and g["caps"] == ["ro"] and g["authority"] and g["authority"]["probes"] >= 8 and g["authority"]["probes"] == g["authority"]["denied"], g)
+    for what in ("sessions", "processes", "chain", "stos"):
+        st, j = api.call("GET", "/api/v1/guest/" + what)
+        check(f"GET /guest/{what} devuelve datos con nombres", st == 200 and j and j["op"] == what, (st, str(j)[:200]))
+    st, j = api.call("POST", "/api/v1/guest/health")
+    check("no hay escritura hacia el guest: POST a una lectura da 405", st == 405, st)
+    st, j = api.call("GET", "/api/v1/guest/reap")
+    check("ni una «lectura» con el nombre de una operacion CONTROL de sotabi", st == 404, st)
+
     check("el servidor avisa que la entrada esta apagada", con.hello and con.hello.get("input_enabled") is False, con.hello)
 
     # El login TERMINA de dibujarse despues de que aparece «Contrasena»: medir en ese instante mide el dibujo, no la
@@ -346,6 +373,11 @@ def main():
     s = api.status()
     check("el daemon nuevo READOPTA la VM (mismo pid, adopted)", s["state"] == "running" and s["adopted"] is True and s["pid"] == pid1, (s["state"], s.get("adopted"), s.get("pid"), pid1))
 
+    st, h = wait_guest(api, 30)
+    st2, g = api.call("GET", "/api/v1/guest")
+    check("tras readoptar la VM el daemon nuevo restablece el canal de control (mismo guest: mismo boot_id)",
+          st == 200 and st2 == 200 and g["boot_id"] == boot_id1 and g["boots_seen"] == 1, (st, g and g.get("boot_id"), boot_id1))
+
     con = Console(a.port + 1)
     ev = Events(a.port + 1)
     check("la consola readoptada reconecta", con.alive, con.ws.status)
@@ -373,6 +405,10 @@ def main():
     R = con.stars()
     check(f"RESTAURADO DE VERDAD: tras restaurar y teclear 1 hay {N + 1} asteriscos, no {M + 1}", R == N + 1, (N, M, R))
     check("la consola avisa del snapshot restaurado", "restaurado" in con.text())
+    st, h = wait_guest(api, 30)
+    st2, g = api.call("GET", "/api/v1/guest")
+    check("tras restaurar el snapshot el canal de control vuelve a saludar y mgmtd es el MISMO (estaba en el snapshot)",
+          st == 200 and st2 == 200 and g["boot_id"] == boot_id1, (st, g and g.get("boot_id"), boot_id1))
 
     # ── E · pausa, reanudacion, reset, eventos ────────────────────────────────────────────────────────────────
     st, j = api.call("POST", "/api/v1/vm/pause")
@@ -383,6 +419,10 @@ def main():
     check("reset", st == 200, (st, j))
     check("el reset llega por el WebSocket de eventos (op)", ev.wait(10, type="op", op="vm.reset", ok=True))
     check("y el evento QMP RESET tambien", ev.wait(10, type="qmp", event="RESET"))
+    st, h = wait_guest(api, 120)
+    st2, g = api.call("GET", "/api/v1/guest")
+    check("tras el reset el guest arranca de nuevo: mgmtd vuelve, con OTRO boot_id, y el daemon lo nota (boots_seen=2)",
+          st == 200 and st2 == 200 and g["boot_id"] != boot_id1 and g["boots_seen"] == 2, (st, g and (g.get("boot_id"), g.get("boots_seen")), boot_id1))
 
     st, j = api.call("DELETE", "/api/v1/snapshots/t1")
     check("borrar el snapshot", st == 200, (st, j))

@@ -167,6 +167,26 @@ def main():
         if a.shots:
             c.shot(os.path.join(a.shots, "1-login.png"))
 
+        # ── el panel del guest (Fase 2): mgmtd, solo lectura, en la pagina ──
+        check("el panel «Guest · mgmtd» aparece (el perfil habilita [control])", wait_for(lambda: c.js("!document.getElementById('guest-panel').hidden"), 30))
+        check("el panel muestra el enlace conectado, con solo lectura y la autoridad medida",
+              wait_for(lambda: "conectado" in c.js("document.getElementById('guest-link').textContent")
+                       and "puertos ajenos negados 12/12" in c.js("document.getElementById('guest-link').textContent"), 90),
+              c.js("document.getElementById('guest-link').textContent"))
+        check("el panel muestra la salud del guest (RAM y uptime real)",
+              wait_for(lambda: "RAM" in c.js("document.getElementById('guest-health').innerText")
+                       and "uptime" in c.js("document.getElementById('guest-health').innerText"), 30),
+              c.js("document.getElementById('guest-health').innerText")[:120])
+        check("la tabla de procesos y la de STOs se llenan con datos del guest",
+              wait_for(lambda: c.js("document.querySelectorAll('#t-processes tbody tr').length") >= 1 and "tx" in c.js("document.getElementById('t-stos').innerText"), 30))
+        check("la cadena de engaño de daVE muestra el acumulado desde el arranque",
+              wait_for(lambda: "acumulado" in c.js("document.getElementById('t-dave').innerText"), 30),
+              c.js("document.getElementById('t-dave').innerText")[:160])
+        check("lo que viene del guest se pone como texto: ninguna celda de las tablas contiene elementos hijos",
+              c.js("[...document.querySelectorAll('#guest-panel td')].every(td => td.children.length === 0)"))
+        if a.shots:
+            c.shot(os.path.join(a.shots, "1b-guest.png"))
+
         stars = lambda: (lambda m: len(m[-1]) if m else -1)(re.findall(r"Contrasena: (\*+)", rows() or ""))
         def settle(n=3.0):
             time.sleep(n)

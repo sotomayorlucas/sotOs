@@ -15,6 +15,7 @@
 use crate::audit::Audit;
 use crate::config::{InstancePaths, Profile};
 use crate::console::Console;
+use crate::ctl::Ctl;
 use crate::qmp::{Qmp, QmpError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -94,6 +95,8 @@ pub struct Vm {
     pub paths: InstancePaths,
     pub console: Arc<Console>,
     pub audit: Arc<Audit>,
+    /// El canal de control hacia mgmtd (Fase 2), si el perfil lo habilita.  Solo lectura: no hay metodos de escritura.
+    pub ctl: Option<Arc<Ctl>>,
     events: broadcast::Sender<Value>,
     op: Mutex<()>,
     inner: Mutex<Inner>,
@@ -138,11 +141,13 @@ impl Vm {
         let (events, _) = broadcast::channel(256);
         let (exit_tx, _) = watch::channel(0u64);
         let console = Console::new(profile.console.scrollback_kib as usize, profile.console.input);
+        let ctl = profile.control.enabled.then(|| Arc::new(Ctl::new(paths.control_sock.clone())));
         Ok(Arc::new(Vm {
             profile,
             paths,
             console,
             audit,
+            ctl,
             events,
             op: Mutex::new(()),
             inner: Mutex::new(Inner { run: None, last_exit: None, meta, console_task: None }),
@@ -151,6 +156,13 @@ impl Vm {
             exit_tx,
             started: Instant::now(),
         }))
+    }
+
+    /// El guest cambio de estado (arranco, paro, se reinicio, volvio a un snapshot): el enlace de control viejo ya no vale.
+    async fn ctl_reset(&self) {
+        if let Some(c) = &self.ctl {
+            c.reset().await;
+        }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Value> {
@@ -200,7 +212,7 @@ impl Vm {
             }
         }
         self.prepare_overlay(&golden, fresh).await?;
-        for s in [&self.paths.qmp_sock, &self.paths.console_sock, &self.paths.pidfile] {
+        for s in [&self.paths.qmp_sock, &self.paths.console_sock, &self.paths.control_sock, &self.paths.pidfile] {
             let _ = std::fs::remove_file(s); // sobras de una corrida anterior; no hay VM viva (se comprobo arriba)
         }
 
@@ -251,6 +263,7 @@ impl Vm {
             i.last_exit = None;
         }
         self.spawn_event_forwarder(&qmp);
+        self.ctl_reset().await;
         self.emit(json!({"type": "state", "state": "running", "boot": boot, "ts_ms": now_ms()}));
         Ok(self.status().await)
     }
@@ -339,6 +352,7 @@ impl Vm {
             }
         }
         let _ = std::fs::remove_file(&self.paths.pidfile);
+        self.ctl_reset().await;
         let detail = format!("pid {pid}, codigo {code:?}, {}", if requested { "pedido por el operador" } else { "no lo pidio el operador" });
         let _ = self.audit.append("local", "vm.exited", json!({"pid": pid, "code": code, "requested": requested}), true, &detail);
         self.emit(json!({"type": "state", "state": "stopped", "code": code, "requested": requested, "ts_ms": now_ms()}));
@@ -391,6 +405,7 @@ impl Vm {
         };
         self.spawn_pid_watcher(pid);
         self.spawn_event_forwarder(&qmp);
+        self.ctl_reset().await;
         let _ = self.audit.append("local", "vm.adopt", json!({"pid": pid, "boot": boot}), true, "VM que sobrevivio al daemon");
         self.emit(json!({"type": "state", "state": "running", "adopted": true, "boot": boot, "ts_ms": now_ms()}));
         true
@@ -440,6 +455,7 @@ impl Vm {
                 "forwards": self.profile.net.forward.iter()
                     .map(|f| format!("{}:{}->{}", f.host_addr, f.host_port, f.guest_port)).collect::<Vec<_>>(),
             },
+            "control": self.ctl.as_ref().map(|c| c.status_json()),
             "audit": { "seq": aseq, "head": ahead },
             "daemon_uptime_s": self.started.elapsed().as_secs(),
         })
@@ -466,7 +482,11 @@ impl Vm {
         self.simple("vm.resume", "cont").await
     }
     pub async fn reset(&self) -> Result<Value, VmError> {
-        self.simple("vm.reset", "system_reset").await
+        let r = self.simple("vm.reset", "system_reset").await;
+        if r.is_ok() {
+            self.ctl_reset().await;
+        }
+        r
     }
 
     /// Apagado ACPI.  Si el invitado no lo atiende en `wait`, NO se fuerza: se informa y el operador decide `kill`.
@@ -580,6 +600,7 @@ impl Vm {
             self.job(&run.qmp, "snapshot-load", json!({"tag": tag, "vmstate": "disk0", "devices": ["disk0"]})).await?;
             // El invitado volvio a un instante anterior: lo que muestra el scrollback ya no es su pantalla.
             self.console.note(&format!("--- snapshot {tag:?} restaurado: la pantalla se redibuja con la proxima tecla ---"));
+            self.ctl_reset().await;          // mgmtd volvio a su estado de ese instante: hay que saludarlo de nuevo
             Ok(self.status().await)
         }
         .await;

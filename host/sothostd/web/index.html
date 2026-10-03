@@ -53,6 +53,21 @@
   </aside>
 </main>
 
+<section id="guest-panel" aria-label="Estado del guest" hidden>
+  <div class="panel-head">
+    <h2>Guest · mgmtd (solo lectura)</h2>
+    <span id="guest-link" class="muted"></span>
+  </div>
+  <div id="guest-health" class="kv mono"></div>
+  <div class="tables">
+    <div><h3>Sesiones</h3><table id="t-sessions"></table></div>
+    <div><h3>Procesos</h3><table id="t-processes"></table></div>
+    <div><h3>Cadena de functores (lucAs)</h3><table id="t-chain"></table></div>
+    <div><h3>Cadena de engaño de daVE</h3><table id="t-dave"></table></div>
+    <div><h3>STOs</h3><div id="sto-stats" class="kv mono"></div><table id="t-stos"></table></div>
+  </div>
+</section>
+
 <dialog id="confirm" aria-labelledby="c-title">
   <h2 id="c-title"></h2>
   <p id="c-text"></p>

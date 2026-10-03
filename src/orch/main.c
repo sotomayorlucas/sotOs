@@ -80,6 +80,8 @@ extern int orch_spawn_native(const char *binname, const void *elf_bytes,
                                sot_cap_t *out_shell_ep);
 /* sotFS--Phase-B · STO endpoint accessor from sotbox_table.c */
 extern void orch_set_sto_ep(sot_cap_t ep);
+extern void orch_mgmt_start(void);   /* mgmt_ro.c · lanza mgmtd si hay una UART de control en 0x2E8 */
+extern void orch_mgmt_poll(void);    /* mgmt_ro.c · atiende A LO SUMO una peticion de solo lectura, sin bloquear */
 /* L5: profile selector in the static VFS backend (typed per vfs.h). */
 #include <lucas/vfs.h>
 #include <lucas/clock.h>
@@ -1896,6 +1898,19 @@ static void orch_handle_dave(void)
             dave_run("hwident.exe", hw, hwsz, 2, "hwident.exe · politica HONEY");
         } else {
             printf("[dave] 'hwident.exe' no esta en el binstore · se salta\n");
+        }
+    }
+    /* ── mgmtprobe.exe · ¿se ve el canal de control desde Windows? ───────
+     * Criterio de salida de la Fase 2 (docs/management-plane.md §4.6): la UART de COM4 y mgmtd no los puede ver NINGUNA personalidad.  La sonda
+     * pregunta por todo lo que Windows tiene para enterarse de un puerto serie y de los procesos; tools/mgmt-invisibility-gate.sh compara su
+     * salida con y sin el canal habilitado, y COM4/Serial3 contra COM9/Serial9, que no existen en ninguna maquina. */
+    {
+        const void *mp = NULL; unsigned long mpsz = 0; const char *mpsrc = "?";
+        if (spawn_load_elf("mgmtprobe.exe", &mp, &mpsz, &mpsrc) == 0) {
+            printf("[dave] mgmtprobe.exe via %s · %lu bytes\n", mpsrc, mpsz);
+            dave_run("mgmtprobe.exe", mp, mpsz, 0, "mgmtprobe.exe · ¿se ve el canal de control?");
+        } else {
+            printf("[dave] 'mgmtprobe.exe' no esta en el binstore · se salta\n");
         }
     }
     /* ── EL CRITERIO GLOBAL · ransomware sobre el almacen ─────────────────
@@ -4666,6 +4681,7 @@ int main(int argc, char *argv[]) {
             /* P3 · BLOCKER-2 · stream inbound OS events even with no sotbox
              * faulting (self-gates on g_trace_live). */
             sottrace_drain_to_serial();
+            orch_mgmt_poll();
             { extern void lucas_timers_tick(void); lucas_timers_tick(); }   /* alarm/setitimer expiry */
             /* KVM host-CPU YIELD (the systemic fix) · while a guest is parked on a
              * blocking recvfrom on the wire (DNS answer / HTTP body), sot_Yield
@@ -5333,6 +5349,11 @@ int main(int argc, char *argv[]) {
                         }
                     }
 
+                    /* Plano de gestion · mgmtd, solo si el host le puso una UART de control en 0x2E8.  Va despues del servidor
+                     * STO (se le da un endpoint de observador a el) y no bloquea: orch lo atiende con orch_mgmt_poll() desde los tres
+                     * lugares donde ya espera sin bloquear.  Sin UART no se lanza nada y el arranque es el de siempre. */
+                    orch_mgmt_start();
+
                     /* L14a · Canary Screenshot pool · read the baked GNOME
                      * desktop asset straight out of orch's CPIO (zero-copy
                      * pointer into the archive) and install it RW in orch's own
@@ -5730,6 +5751,7 @@ int main(int argc, char *argv[]) {
                              * the shell command window (self-gates on
                              * g_trace_live). */
                             sottrace_drain_to_serial();
+                            orch_mgmt_poll();
                             sot_yield();
                             continue;
                         }

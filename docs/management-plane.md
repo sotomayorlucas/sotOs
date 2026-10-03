@@ -20,9 +20,11 @@
 | OCSF vs ECS | **ya decidido por el código: OCSF 1.3.0** | §1.6 |
 | Modelo de amenaza del plano de gestión | **escrito** | §2 |
 | Catálogo de operaciones | **escrito** | §3 |
-| Protocolo del canal de control | **escrito, sin implementar** | §4 |
+| Protocolo del canal de control | **implementado (Fase 2)**: C, Rust y Python, mismos vectores | §4 · §7 |
 
 **Fase 1 (daemon del host + QMP + consola web): hecha.** Estado, hallazgos y límites en §6.
+
+**Fase 2 (canal de control + `mgmtd` de solo lectura): hecha.** Estado, hallazgos y límites en §7.
 
 **La pregunta abierta de la Fase 0** («¿sottrace conservó la semántica causal tras la migración?») tiene respuesta:
 *nunca la tuvo.* El evento (`sotguard_event_t`) tenía cuatro campos (`pid`, `type`, `conn_id`, `timestamp`); la migración a
@@ -207,10 +209,10 @@ Tres cosas que esta tabla obliga a decir:
 ### 2.4 Reglas (R) y amenazas (T)
 
 - **R1 · El plano de gestión no existe para el engaño.** Ni dispositivo, ni puerto, ni entrada en `/dev`, `/proc`, `/sys`,
-  PCI o el registro de daVE. *Estado:* la invisibilidad hoy es **estructural, no verificada**: 0x2F8 está en el fragmento de
-  capacidades que root da solo a orch, y las personas sirven tablas sintéticas fijas (los 6 dispositivos PCI de lucAs son
-  ficción). **No hay ningún test que lo afirme**; el único gate cercano (`io-authority-gate`) cubre al shell del operador, no
-  a las personas. Es el criterio de salida de la Fase 2.
+  PCI o el registro de daVE. *Estado (Fase 2):* **probado de punta a punta**, y la prueba encontró un defecto real (§7.3):
+  `tools/mgmt-invisibility-gate.sh` arranca la VM dos veces, con y sin la UART de control, y las sondas de lucAs (por el SSH
+  señuelo, en dos personas) y de daVE (`mgmtprobe.exe`) tienen que dar la **misma** respuesta. Lo que **no** prueba está dicho
+  en §7.4: las personas son delgadas (casi todas esas rutas ni existen), así que la afirmación fuerte es la diferencial.
 - **R2 · Todo byte que viene del guest es dato hostil; nunca se interpreta.** Nunca como HTML, ANSI, SQL, ruta, ni comando.
   - **T1 · inyección por strings.** Una ruta `<img onerror=…>` en el stream de eventos es XSS en la UI; una secuencia ANSI/OSC
     en la consola de A2 llega a xterm.js (título, hiperenlaces, **OSC 52 escribe el portapapeles del operador**). *Mitigación:*
@@ -220,7 +222,10 @@ Tres cosas que esta tabla obliga a decir:
     `sottrace_unit`).
 - **R3 · Lectura por capacidad, no por promesa.** El `mgmtd` de la Fase 2 no tiene capacidades de escritura: aunque el daemon
   (o quien le robe el socket) mande una operación de escritura, el guest **no puede** ejecutarla. La verificación de roles del
-  daemon es defensa en profundidad, no la barrera.
+  daemon es defensa en profundidad, no la barrera. *Estado (Fase 2):* implementado y probado en la VM real con un alcance que
+  hay que decir con exactitud (§7.2): `mgmtd` tiene **tres** capacidades (su UART de 8 puertos, un endpoint a orch, un endpoint
+  de observador al servidor STO) y el kernel niega los puertos ajenos; del otro lado del endpoint hay un despachador sin ramas
+  de escritura. La separación **dentro de orch** es por estructura del código, no por espacio de direcciones.
 - **R4 · El daemon escucha en `127.0.0.1`, y comprueba `Host` y `Origin`.** Un servicio en loopback sin esa comprobación es
   alcanzable desde cualquier página que el operador abra.
   - **T3 · CSRF / DNS rebinding contra localhost.** *Mitigación:* validar `Host`, `Origin`, token anti-CSRF en toda operación de
@@ -234,7 +239,7 @@ Tres cosas que esta tabla obliga a decir:
   - **T5 · el drenaje es una señal de tiempo.** El sumidero de COM2 hace polling síncrono dentro de orch
     (`UART_THRE_SPINS` × `COM2_STALL_GIVEUP` iteraciones antes de rendirse), así que un canal lento roba tiempo al hilo que
     atiende las faltas de las celdas, y A2 puede *medir* esa latencia. **Riesgo residual real**; para las cajas NT el reloj
-    virtual lo oculta, para las Linux no. No está medido: tarea de la Fase 3.
+    virtual lo oculta, para las Linux no. No está medido: tarea de la Fase 3. (El costo del *canal de control* sí se midió, §7.3: indistinguible del ruido una vez arreglado un defecto del planificador.)
   - **T6 · la caída del canal degrada el engaño.** Si COM2 deja de drenar, el export cae a COM1 (la consola compartida) y las
     líneas JSON se parten. Se anuncia, pero ocurre.
 - **T7 · QMP expuesto.** *Mitigación:* socket unix, `0600`, directorio propio `0700`; **nunca** TCP; el daemon no reenvía
@@ -269,18 +274,22 @@ Tres cosas que esta tabla obliga a decir:
 
 ### 3.2 Guest (las atiende `mgmtd` por el canal de control)
 
-**Fase 2, solo lectura.** Se apoyan en operaciones que `sotabi` ya define (`include/sotabi/proto.h`), de las que `mgmtd` es un
-proxy acotado:
+**Fase 2, solo lectura.** Los números de operación 2–7 son los de `SOTABI_OP_*` (`include/sotabi/proto.h`): un número, una cosa.
+Las operaciones 9–16 son las CONTROL de sotabi, las que **mutan** al honeypot, y este canal no las tiene.
 
-| Operación | Tipo | Rol | Base existente |
-|---|---|---|---|
-| `guest.sessions` | R | viewer | `SOTABI_OP_SESSIONS` (2) |
-| `guest.processes` | R | viewer | `SOTABI_OP_PROCESS` (3) |
-| `guest.overlay` | R | viewer | `SOTABI_OP_OVERLAY` (4) |
-| `guest.anomaly` | R | viewer | `SOTABI_OP_ANOMALY` (5) |
-| `guest.trace` | R | viewer | `SOTABI_OP_TRACE` (6) |
-| `guest.wal` | R | viewer | `SOTABI_OP_WAL` (7) |
-| `guest.stos`, `guest.chain`, `guest.health` | R | viewer | **nuevas**: el registro de STOs, el estado de F₀→F₃ y la salud no tienen operación hoy |
+| Operación | Op | Estado | Qué devuelve (claves enteras del `body`, §4.3) |
+|---|---:|---|---|
+| `guest.ping` | 0 | **hecho** | `{0 boot_id, 1 atendidas, 2 tramas malas, 3 resincronizaciones, 4 bytes descartados, 5 overruns UART, 6 errores de línea, 7 bytes TX perdidos, 8 DENIED contados}` |
+| `guest.health` | 1 | **hecho** | `{0 RAM total, 1 en uso, 2 comprometida, 3 arenas libres, 4 sotboxes, 5 uptime_ms, 6 eventos emitidos, 7 retenidos, 8 cadenas cortadas, 9 WAL seq, 10 sesiones}` |
+| `guest.sessions` | 2 | **hecho** | página `{0 total, 1 cursor, 2 [{0 id, 1 tier, 2 overlay_bytes, 3 persona, 4 shell, 5 [pids]}]}` |
+| `guest.processes` | 3 | **hecho** | página `{…, 2 [{0 pid, 1 ppid, 2 estado, 3 tier, 4 sesión, 5 comm}]}` |
+| `guest.overlay` / `.anomaly` / `.trace` / `.wal` | 4–7 | **sin implementar → `BADOP`** | sotabi las rinde como **texto** (con bytes del atacante en las filas); exponerlas pide lectores estructurados (§7.4) |
+| `guest.stos` | 32 | **hecho** | `{0 {estadísticas del servidor STO}, 1 total, 2 cursor, 3 [{0 tx, 1 dueño, 2 fase, 3 lee, 4 escribe, 5 envueltas}]}` |
+| `guest.chain` | 33 | **hecho** | página `{…, 2 [{0 slot, 1 pid, 2 pid visible, 3 estado, 4 tier de lucAs, 5 escrituras silenciadas, 6 canarios, 7 anomalías, 8 violaciones de pledge, 9 alertas de curvatura}]}` — el **functor** F₀/F₁/F₂/F₀ₑ de cada sotbox vivo |
+| `guest.chain.dave` | 34 | **hecho** | página `{…, 2 [{0 caja (65535 = acumulado desde el arranque), 1 política (o cajas terminadas), 2 funtores, 3 overflow, 4 [aplicada ×7], 5 [mintió ×7]}]}` por categoría de hook de daVE |
+
+OJO con los nombres: el **tier 3 de lucAs** es F₀ₑ («egreso real»); el tier 3 de **procd** significa «revocado». `guest.chain` muestra el de
+lucAs. No existe `F₃` como tal en ninguno de los dos.
 
 **Fase 6, escritura.** `sotabi` ya separa las operaciones de *contenido* (2–8) de las marcadas *CONTROL — these MUTATE the
 deception host* (9–16), pero **nada hace cumplir la separación**. Esa lista es el punto de partida, no la clasificación:
@@ -315,6 +324,11 @@ La presencia se detecta por el *scratch register*, y **no debe tocar `imode`** (
 canal de control invisible no puede cambiar el modo de arranque). `fw_cfg` ya transporta configuración host→guest en el boot
 (`opt/sotos/egress`) y sirve para parámetros estáticos del canal.
 
+*Implementado (Fase 2):* QEMU lo recibe como `-chardev socket,id=ctl0,path=…/control.sock,server=on,wait=off -device isa-serial,chardev=ctl0,iobase=0x2e8,irq=3`
+(sin `-serial`: no ocupa un lugar en el orden COM1/COM2 y **no crea un COM3**). El perfil lo enciende con `[control] enabled = true`; sin esa
+sección la línea de QEMU es idéntica a la de antes (hay una prueba). Medido: con la UART presente y sin COM2 el arranque sigue siendo la demo con
+guion (`imode` no cambia). `orch` la detecta por el registro scratch y, si no está, **no lanza a `mgmtd`** y el guest arranca como siempre.
+
 **Pendiente de medir antes de pensar en vsock:** el techo real de COM2 (eventos/s sostenidos) y su costo en latencia de
 faltas (T5). vsock solo se justifica si ese número lo exige; hoy no hay código de vsock y el núcleo virtio moderno
 (`src/sotfs/virtio_pci_modern.c`) solo hace una petición síncrona en vuelo.
@@ -342,19 +356,30 @@ enteros chicos:
 
 | Clave | Campo |
 |---:|---|
-| 0 | `ver` · versión del protocolo (uint) |
-| 1 | `type` · 0 hello · 1 hello-ack · 2 req · 3 rsp · 4 err · 5 ping |
+| 0 | `ver` · versión del protocolo (uint, 1..65535) |
+| 1 | `type` · 0 hello · 1 hello-ack · 2 req · 3 rsp · 4 err |
 | 2 | `id` · id de petición (uint), el mismo en la respuesta |
-| 3 | `op` · número de operación (§3) |
-| 4 | `body` · argumentos / resultado |
-| 5 | `status` · 0 ok · 1 BADVER · 2 BADOP · 3 DENIED (falta capacidad) · 4 BADARGS · 5 BUSY · 6 INTERNAL · 7 TOO_LARGE |
+| 3 | `op` · número de operación (§3); solo en `req` y `rsp` |
+| 4 | `status` · solo en `rsp` y `err`: 0 ok · 1 BADVER · 2 BADOP · 3 DENIED (falta capacidad) · 4 BADARGS · 5 BUSY · 6 INTERNAL · 7 TOO_LARGE · 8 NOHELLO · 9 BADMSG |
+| 5 | `body` · argumentos / resultado (va **último**: un constructor lo escribe en streaming) |
+
+El `ping` no es un tipo de mensaje sino la operación 0. `err` es el error **de protocolo** (no se pudo ni leer el mensaje, falta el saludo,
+versión rara): lleva `id` 0 si ni el `id` se pudo leer. Un error **de operación** (BADOP, DENIED…) viaja como `rsp` con ese `status`.
+
+La codificación es canónica: cada valor tiene **una sola** representación en bytes, así que `decodificar → recodificar` devuelve exactamente la
+entrada. Eso hace fuzzeable el protocolo con un invariante fuerte (biyección) en lugar de «no se cayó».
 
 ### 4.4 Handshake y versión
 
-El host abre con `hello {ver_min, ver_max, features[], client}`; el guest contesta `hello-ack {ver, build, features, caps,
-nonce}` con la **mayor versión común**. Sin versión común → `err(BADVER)` y se corta (misma semántica que `SOTABI_E_BADVER`).
-`caps` anuncia lo que el guest *puede* hacer: en la Fase 2, `["ro"]`; el host **no debe** mandar escrituras y el guest las
-rechaza igual (R3). `nonce` debe coincidir con el id de instancia que el daemon lanzó, para no hablar con una VM equivocada.
+El host abre con `hello {0 ver_min, 1 ver_max, 2 client, 3 features[]}`; el guest contesta `hello-ack {0 ver, 1 build, 2 features, 3 caps, 4 boot_id,
+5 autoridad {0 sondas, 1 negadas}}` con la **mayor versión común**. Sin versión común → `err(BADVER)` y no se abre la sesión. Antes del saludo
+toda petición vuelve `err(NOHELLO)`. `caps` anuncia lo que el guest *puede* hacer: en la Fase 2, `["ro"]`; el cliente del host **se niega a usar**
+un guest que no anuncie `ro`.
+
+Dos desvíos del diseño original, dichos: (1) en lugar de un `nonce` que «debe coincidir con el id de instancia» —el guest no tiene cómo conocer ese id
+sin otro canal— el ack trae un `boot_id` (el TSC al lanzar a `mgmtd`), que cambia en cada arranque del guest y le permite al daemon **notar que el guest
+es otro**; (2) `autoridad` es nueva: `mgmtd` lee —nunca escribe— 12 puertos fuera de `0x2E8–0x2EF` al arrancar y cuenta cuántos negó el kernel; que
+`sondas == negadas` es la afirmación «solo tiene su UART» **medida**, no declarada.
 
 ### 4.5 Semántica
 
@@ -367,18 +392,18 @@ rechaza igual (R3). `nonce` debe coincidir con el id de instancia que el daemon 
 
 ### 4.6 Qué se prueba (criterio de salida de la Fase 2)
 
-1. **Invisibilidad** (R1), como test automatizado: una sonda desde lucAs que busque `/dev/ttyS*`, `/sys/class/tty`,
-   `/proc/ioports` y el 0x2E8 en la enumeración PCI; otra desde daVE (`SERIALCOMM`, `\Device\Serial*`).
-2. **Fuzzing** del decodificador CBOR y del reensamblado de tramas, en C (guest) y en Rust (host).
-3. **Capacidad**: `mgmtd` en modo lectura recibe un `op` de escritura y contesta `DENIED` *porque no tiene la capacidad*, no
-   porque lo compruebe.
+1. **Invisibilidad** (R1), automatizada: `tools/mgmt-invisibility-gate.sh` (§7.3).
+2. **Fuzzing** del decodificador CBOR y del reensamblado de tramas: en C con libFuzzer + ASan/UBSan (`tools/mgmt-fuzz-gate.sh`) y, en Rust, una
+   prueba de propiedades con semilla fija. Las tres implementaciones (C, Rust, Python) consumen los **mismos vectores**.
+3. **Capacidad**: una operación CONTROL de sotabi (9–16) vuelve `DENIED` —*porque el despachador del otro lado no tiene rama para ella*, no porque
+   `mgmtd` la compare contra una lista—. Probado en la VM real, las ocho (`tools/mgmt-gate.sh`).
 
 ## 5. Decisiones abiertas
 
 Con mi recomendación; la que cambia lo que se construye es la 2.
 
-1. **Canal de control.** *Recomendado:* UART nuevo (§4.1). *Alternativa:* multiplexar COM2 (rompe consumidores y mezcla
-   confianzas) o esperar vsock (no hay código, y todavía no hay un número que lo pida).
+1. ~~**Canal de control.**~~ **Decidido: UART nuevo (COM4), implementado en la Fase 2** (§4.1, §7). *Alternativas descartadas:* multiplexar COM2 (rompe
+   consumidores y mezcla confianzas) o esperar vsock (no hay código, y todavía no hay un número que lo pida).
 2. **¿Cómo entra daVE al pipe?** daVE tiene un plano de procedencia propio, más rico que el de sottrace (sujeto-predicado-
    objeto, `seq`, capacidades con generación), y no se exporta. Opciones: *(a)* adaptarlo al mismo sobre OCSF con un campo
    `personality`; *(b)* un esquema aparte. Recomiendo *(a)*: la roadmap pide **un solo pipe** y el grafo de la Fase 5
@@ -451,3 +476,107 @@ mismo camino que `poweroff`. No es un defecto del daemon: el daemon dice la verd
   anclarlo afuera.
 - `kill` es SIGKILL: no hay apagado intermedio entre ACPI (que hoy no funciona, §6.3) y matar.
 - Probado en Chrome 154. No en Firefox ni Safari.
+
+## 7. Fase 2 · estado de la implementación
+
+El canal de control está de punta a punta: el daemon del host (`host/sothostd/src/ctl.rs`) habla por un socket que QEMU expone como una **UART nueva en
+COM4 (`0x2E8`)** con `mgmtd` (`src/mgmtd/`), un proceso nativo dentro del guest, que **pide** el estado a quienes ya lo tienen y lo devuelve en CBOR canónico.
+
+```
+ navegador ──HTTP── sothostd ──socket unix── QEMU isa-serial 0x2E8 ──UART── mgmtd ──IPC solo-lectura──┬── orch  (src/orch/mgmt_ro.c: 5 lecturas, default = DENIED/BADOP)
+   /api/v1/guest/*   ctl.rs     control.sock     (no es un -serial)      (8 puertos)  (3 capacidades)  └── sto   (observador: 2 ramas; no puede abrir ni confirmar una tx)
+```
+
+### 7.1 Qué hay
+
+| Pieza | Dónde | Qué es |
+|---|---|---|
+| Protocolo | `include/mgmt/mgmt.h`, `src/mgmtd/mgmt_core.c` | C puro, sin libc ni asignación: trama (SYNC·LEN·CBOR·CRC32C), CBOR **canónico** (una sola codificación por valor), mensajes. 618 líneas. |
+| Vectores | `tools/mgmt_vectors.py` → `tests/vectors/*.tsv` | una **tercera** implementación independiente (Python) que genera 42 vectores válidos, 58 inválidos y 9 tramas. C y Rust los consumen. |
+| Cliente del host | `host/sothostd/src/{ctl_proto,ctl}.rs` | decodificador estricto propio (Rust), lockstep, plazo de 2 s, tres plazos ⇒ *no responde* (con un `PING` de recuperación cada 10 s), reconexión y nuevo saludo al cambiar el estado del guest. **Sin métodos de escritura.** |
+| API | `GET /api/v1/guest[/health\|sessions\|processes\|chain\|dave\|stos\|ping]` y `/guest/overview` | solo `GET`; el resumen del panel responde **siempre 200** (que el guest no esté es un dato, no un 504 en la consola del navegador). |
+| Agente | `src/mgmtd/{main.c,uart.h}` | el único parser de bytes del host dentro del guest. UART 16550 por sondeo, 64 KiB de pila, nada de `malloc`. |
+| Despachador | `src/orch/mgmt_ro.c`, `src/orch/spawn_native.c` (`orch_spawn_mgmtd`) | lo que contesta del lado de orch, y el lanzamiento con la autoridad mínima. |
+| Observador STO | `src/sto/ipc.c` | un badge propio (`0xA011`) que llega a *dos* ramas (estadísticas y lista) antes del `switch` de transacciones. |
+| Sonda de daVE | `src/test/dave-pe/mgmtprobe-src/` | un PE real de mingw-w64 (`mgmtprobe.exe`) que pregunta por todo lo que Windows tiene para enterarse de un puerto serie. |
+
+### 7.2 «Lectura por capacidad»: qué es y qué NO es
+
+`mgmtd` se lanza con **tres** capacidades y ninguna otra (no hereda lo que `orch_spawn_native` le da a cualquier binario: ni el endpoint de sotinit, ni el de
+sotcron, ni la UART del shell). Por eso `orch_spawn_mgmtd` existe aparte en vez de ser una rama de `wants_uart`:
+
+| Capacidad | Qué alcanza |
+|---|---|
+| IOPort `0x2E8–0x2EF` | **exactamente** 8 puertos, estrechado desde el fragmento `lo` con `SOT_OBJ_IOPORT_MINT`; el kernel valida el rango en *cada* acceso y no deja ensancharlo. Al arrancar `mgmtd` lee 12 puertos ajenos (`0x2E7 0x2F0 0x2F8 0x3F8 0x3FD 0x3E8 0xCF8 0xCFC 0x604 0x92 0x70 0x60`) y **el kernel negó 12/12**; el saludo lo anuncia. `io-authority-gate` ahora exige `ports=8` para `mgmtd` y `0` para todo lo demás. |
+| Endpoint a orch, badge `0xA010` | un despachador (`orch_mgmt_poll`) cuyo `switch` tiene cinco ramas de lectura y un `default`: las operaciones CONTROL de sotabi (9–16) vuelven `DENIED`, cualquier otra, `BADOP`. |
+| Endpoint al servidor STO, badge `0xA011` | un observador: estadísticas y lista de transacciones. |
+
+`mgmtd` **no compara** el `op` contra una lista de permitidos: reenvía a orch lo que no conoce, y es orch quien contesta `DENIED`. Probado en la VM real con
+las ocho (9..16).
+
+Lo que esto **no** es: el despachador vive *dentro de orch*, el mismo proceso que tiene las funciones que mutan. La separación es por estructura del código
+(esa función solo llama funciones de lectura) y por revisión, no por espacio de direcciones. Nivel de verificación: **L1** (probado en la VM real), sin
+verificación formal. Lo fuerte —que `mgmtd` no puede ascender— lo da el kernel (un cap ya con badge no se re-acuña); lo débil es que un defecto en el
+resto de orch no lo frena este diseño.
+
+### 7.3 Lo que se midió
+
+- **Tres implementaciones, un mismo conjunto de vectores.** El decodificador de Rust y el de C coincidieron con el generador de Python **a la primera**: 394
+  comprobaciones en C bajo ASan+UBSan, 7 pruebas del módulo de protocolo en Rust, y el invariante de biyección (`decodificar → recodificar` devuelve la entrada).
+- **Mutación del parser de C** (7 defectos reintroducidos a mano): 6 los atrapan los vectores directamente (enteros no mínimos, claves desordenadas, UTF-8 sin
+  validar, CRC ignorado, sin límite de profundidad, longitud indefinida). El séptimo (aceptar *tags*) sobrevivía por una barrera redundante; un mutante fiel,
+  que acepta tags de verdad, lo atrapan tres vectores de tags.
+- **Fuzzing (libFuzzer + ASan/UBSan): 3 307 804 ejecuciones en 10 min, 0 fallas.** A los 4 minutos de la primera corrida encontró un defecto: el constructor
+  `mgmt_msg_begin` escribía siempre `ver = 1` mientras el parser acepta 1..65535, así que *parsear y re-codificar* no devolvía la entrada. La entrada quedó como
+  regresión (`tests/fuzz/mgmt/regress/`).
+- **El tiempo del guest es el del host.** Dos lecturas de `HEALTH` separadas por 3 s dieron un avance de **3001 ms en el host y 3001 ms en el guest**.
+  (`uptime_ms` es desde que orch inicializó su reloj, no desde el encendido.)
+- **Ida y vuelta de `HEALTH`: 1,0 ms** (media de 20). La UART emulada por QEMU con un chardev de socket **no modela el baudio**; en un 16550 real a 115 200 un
+  cuerpo de 8 KiB tardaría ~0,7 s. No está medido en metal.
+- **T5 (¿se nota el sondeo como tiempo?) — medido, y la medición encontró un defecto del KERNEL.** Una carga de un syscall por vuelta dentro de la persona
+  (60 000 × `[ -e /etc/passwd ]` por el SSH señuelo; cada syscall es una falta que atiende orch) se cronometró con el reloj del host, **6 arranques con el canal y 6 sin él,
+  alternados** (`tools/mgmt-t5-experiment.py`; entre dos arranques iguales la carga varía 3–4 %, así que con uno por variante no se resuelve nada). Con el canal tardaba
+  **+4,5 %** (1,546 s contra 1,479 s; p = 0,13 por permutación, pero 5 de 6 pares a favor) ≈ 1,1 µs por syscall; la carga de CPU pura, **+0,1 %**. No era el sondeo de orch (se
+  redujo a una de cada 64 pasadas) ni los despertares de `mgmtd` (retroceso hasta 16 ms; con 1000 ms el efecto seguía): era `schedule()`, que **recorría los 64 bloques de
+  control en cada cambio de contexto mientras CUALQUIER hilo estuviera dormido** (`sotkernel/core/arch/x86_64/sched.c`). Un costo que aparece cuando un hilo duerme es una señal que
+  el guest puede medir. Ahora se guarda una cota inferior del primer despertar (`next_wake`) y se recorre solo cuando vence. Medido de nuevo: **1,437 s con el canal contra
+  1,454 s sin él, cociente 0,989 (p = 0,58)**: indistinguible. (El arreglo también acelera el arranque *sin* canal: 1,479 → 1,454 s.) Suite del kernel (`just test-sotkernel`, boot en QEMU
+  con 2 CPUs, 18 mutantes) en verde.
+- **El canal sobrevive a basura**, a una trama con el CRC roto y a una trama cortada seguida de una buena, y **lo cuenta** (`bad_frames`, `resyncs`,
+  `junk_bytes`, overruns de la UART, bytes de TX perdidos): nada se pierde en silencio (R6).
+- **Con un atacante vivo.** Con una sesión SSH abierta en el señuelo, `orch` está en su bucle de faltas y no en el principal; `mgmtd` siguió contestando
+  (10 de 10 `HEALTH` seguidos) porque `orch_mgmt_poll` está en **los tres** lugares donde orch espera sin bloquear. `SESSIONS` devolvió la sesión real
+  (`alpine-edge`, shell `busybox`, su pid), `CHAIN` el functor de su sotbox (F₂) y `PROCESSES` las filas con sesión ≠ 0.
+- **El saludo sobrevive a todo lo que le pasa a la VM:** readopción tras matar el daemon (mismo `boot_id`), restauración de un snapshot (el *mismo* `mgmtd`: estaba
+  en el snapshot) y reinicio del guest (otro `boot_id`, y el daemon lo anota: `boots_seen = 2`).
+- **Invisibilidad (R1), 58 comprobaciones, dos arranques.** Absolutas: `ttyS3` contesta como `ttyS9` (que no existe), `\??\COM4` como `\??\COM9`,
+  `\Device\Serial3` como `Serial9`, `sotOs-mgmtd` como `sotOs-fantasma`, y ninguna salida nombra al agente ni a `0x2E8`. Diferenciales: 29 sondas de lucAs
+  × 2 personas (Alpine y, tras el pivote lateral, Debian 13) y las 16 líneas de daVE son **idénticas** con y sin la UART.
+- **Y la prueba encontró un defecto real, no uno de la Fase 2: un oráculo de existencia.** `execve` y `stat`/`access`/`which` de las personas glibc resolvían el
+  nombre contra *todo* el binstore, así que `/bin/sotOs-mgmtd` (y `sotOs-shell`, `sotOs-sto`, desde siempre) hacía **aparecer un archivo con tamaño real** y,
+  con `execve`, **cargaba el ELF nativo como un proceso Linux** (que moría con `rc=139`, a diferencia del `applet not found` de un nombre inventado). Ahora
+  `lucas_binstore_name_is_internal` (`include/lucas/internal_names.h`) los esconde en las dos rutas. Se vio *en rojo* antes del arreglo y en verde después.
+
+### 7.4 Límites, dichos
+
+- **Las personas son delgadas, y eso debilita las sondas absolutas.** `/proc/ioports`, `/proc/interrupts`, `/sys/class/tty`, `/dev` en Debian… ni existen en
+  la persona (la respuesta es «No such file»), así que «no aparece COM4» es cierto casi por vacuidad. La afirmación fuerte es la **diferencial** (con y sin UART, mismas
+  respuestas), y solo vale para lo que se sondeó. Si algún día la persona gana un `/proc/ioports`, hay que agregarle a este gate la sonda de que no lista `02e8`.
+- **Una observación fuera de alcance que salió en el camino:** el señuelo tiene archivos llamados `/etc/.sotos-integrity` y `/etc/apt/apt.conf.d/99sotos` que cualquier
+  atacante ve. No tiene que ver con este canal (están igual con y sin él), pero nombran al proyecto.
+- **Sin implementar (→ `BADOP`): `OVERLAY`, `ANOMALY`, `TRACE`, `WAL`.** sotabi las rinde como *texto*, con bytes del atacante dentro de las filas (rutas, `comm`):
+  parsear ese texto en `mgmtd` sería tratar datos hostiles como estructura (R2). Hay que escribir lectores estructurados, como se hizo con las cinco que sí están.
+- **Si orch no sondea, `mgmtd` espera.** `sot_msg_call` no tiene plazo: durante una operación larga y bloqueante de orch `mgmtd` queda parado y el host ve *no responde* (el
+  plazo y los tres golpes están del lado del host). No se midió bajo carga. Y un **`mgmtd` que muere lo hace en silencio**: nadie escucha su endpoint de faltas.
+- **T5, medido y casi cerrado (§7.3).** Queda sin separar el costo de las lecturas de LSR de `mgmtd` (un VM-exit cada 1–16 ms): está por debajo de lo que el experimento resuelve
+  (±3 % entre arranques). Solo se midió la persona Linux por el SSH; el reloj virtual de las cajas NT lo oculta por construcción, pero **no se midió** con un PE.
+- **`mgmtd` es invisible también para el operador.** Los procesos nativos no están en la tabla de procd, así que `sotctl process` no lo lista. Decisión pendiente: ¿se
+  anuncia a procd con un `comm` propio (el filtro por sesión ya lo esconde del atacante)?
+- **daVE:** `CHAIN_DAVE` muestra la cadena por caja viva y el **acumulado** de las que terminaron (una caja vive segundos), pero el hook de daVE sigue siendo un
+  global (`g_hook/g_policy`): con dos cajas concurrentes se pisan. Y la máscara que arma el operador no llega a la caja (`install-en-box: pendiente`). No está resuelto
+  cómo entra daVE al pipe de telemetría (§5.2).
+- **STO:** las estadísticas son las del servidor real (ranuras por fase, log de confirmaciones, caps envueltas) y no se inventa nada. En un arranque normal el contador
+  `next_tx_id` llega a ~190 mientras las ranuras activas están en 0: algo abre y cierra transacciones, y **no se rastreó qué**. El observador cuenta lo que hay; qué lo genera
+  es una pregunta abierta.
+- **Un solo `mgmtd` por guest, una petición en vuelo, sin autenticación** (la autenticidad del canal es poseer el socket `0600`; la del panel es la Fase 7).
+- El número de operación **34 (`CHAIN_DAVE`)** salió después del primer diseño; las operaciones 35 en adelante están libres.

@@ -580,6 +580,9 @@ int main(void)
      * narrowed by derivation -- mint keeps [first,last] -- so every narrow cap
      * has to be born here, from IOPortControl, which only root holds.
      *
+     * ERRATA (management plane, Phase 2): the two claims above describe the previous kernel. sotKernel narrows an IOPort cap by derivation
+     * (SOT_OBJ_IOPORT_MINT) and has no isIOPortRangeFree; orch narrows its `lo` fragment to 0x2E8-0x2EF for mgmtd (orch_spawn_mgmtd).
+     *
      * Two single ports rather than the interval containing them: between 0x3F8
      * and 0x3FD sit IER/IIR/LCR/MCR, and an LCR write flips DLAB and turns
      * 0x3F8 into the baud divisor. The minimal interval containing two ports is

@@ -35,15 +35,22 @@ Escucha **solo en loopback** y no hay un flag para cambiarlo. Para acceso remoto
   lo que manda el navegador; no depende de que la UI lo oculte.
 - **Todo lo que viene del invitado es hostil.** La salida de la consola pasa por una **lista blanca** de secuencias de escape
   (`src/sanitize.rs`) antes de llegar al navegador; en la UI todo texto entra con `textContent`.
+- **El canal de control es de solo lectura (Fase 2).** Con `[control] enabled = true` el perfil agrega una UART nueva en COM4 (`0x2E8`) conectada a
+  `control.sock`; dentro del guest la atiende `mgmtd`. `src/ctl.rs` no tiene ningún método de escritura, las rutas `/api/v1/guest/*` son solo `GET`, y el
+  cliente se niega a usar un guest que no anuncie `ro`. Habilitarlo no cambia ningún otro argumento de la línea de QEMU (hay una prueba). Detalle y límites:
+  `docs/management-plane.md` §7.
 - **Sin autenticación en la Fase 1.** El control de acceso es el loopback más `Host`/`Origin`/token anti-CSRF (que frenan a una
   página web ajena, no a otro usuario del mismo host). La autenticación y los roles son la Fase 7.
 
 ## Pruebas
 
 ```bash
-just test-sothostd                  # 88 pruebas: unitarias + ciclo de vida contra un QEMU de mentira (tests/fake_qemu.py)
-tools/sothostd-gate.sh              # el daemon contra la VM REAL (KVM): snapshot que restaura de verdad, readopción, auditoría
-tools/sothostd-ui-gate.sh           # la UI en Chrome headless: clic en Iniciar, teclear, restaurar un snapshot, sin terminal
+just test-sothostd                  # 113 pruebas: unitarias + ciclo de vida contra un QEMU de mentira (tests/fake_qemu.py) y un guest de mentira (src/ctl.rs)
+tools/sothostd-gate.sh              # el daemon contra la VM REAL (KVM): snapshot que restaura de verdad, readopción, auditoría, canal de control
+tools/sothostd-ui-gate.sh           # la UI en Chrome headless: clic en Iniciar, teclear, restaurar un snapshot, el panel del guest, sin terminal
+tools/mgmt-gate.sh                  # Fase 2 · mgmtd contra la VM real: solo lectura, robustez del canal, sesión de atacante viva
+tools/mgmt-invisibility-gate.sh     # Fase 2 · R1 · COM4 y mgmtd son invisibles para lucAs y daVE (la VM arranca con y sin la UART)
+tools/mgmt-fuzz-gate.sh             # Fase 2 · el parser del canal bajo libFuzzer (solo host)
 ```
 
 `SOTHOSTD_FUZZ_ITERS=500000 SOTHOSTD_FUZZ_SEED=7 cargo test --release --lib propiedad` exprime el test de propiedad del filtro.
@@ -57,6 +64,8 @@ tools/sothostd-ui-gate.sh           # la UI en Chrome headless: clic en Iniciar,
 | `src/vm.rs` | supervisor: ciclo de vida, snapshots (trabajos de QMP), readopción, overlay |
 | `src/console.rs` | puente de COM1: scrollback acotado, difusión, entrada opcional |
 | `src/sanitize.rs` | el filtro de la consola (lista blanca; decodifica UTF-8 de verdad) |
+| `src/ctl_proto.rs` | el protocolo del canal de control (Rust): trama, CBOR canónico estricto, mensajes. Consume los mismos vectores que el lado C |
+| `src/ctl.rs` | el cliente de `mgmtd`: lockstep, plazos, «no responde», reconexión, de CBOR a JSON con nombres. Solo lectura |
 | `src/audit.rs` | log de auditoría append-only con hash encadenado |
 | `src/api.rs` | HTTP + WebSocket y el middleware de seguridad (Host, Origin, CSRF, CSP) |
 | `web/` | la UI (HTML, JS, CSS) y xterm.js vendorizado (MIT, sin CDN: la CSP no deja cargar nada de afuera) |

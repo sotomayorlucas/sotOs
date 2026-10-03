@@ -234,6 +234,7 @@ add_executable(sotOs-lucas-orch
     cap_invariants.c
     spawn.c
     spawn_native.c
+    mgmt_ro.c
     sotbox_table.c
     fork.c
     fault_loop.c

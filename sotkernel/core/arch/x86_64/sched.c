@@ -29,6 +29,12 @@ static uint8_t fpu_clean[512] __attribute__((aligned(16)));	/* the state a new t
 static int fpu_ready;
 static struct tref runq[SCHED_PRIOS][MAX_THREADS];	/* round-robin ring per priority: (id, gen), so a stale entry is skipped */
 static unsigned n_sleepers;
+/* A LOWER BOUND on the earliest wake_tick among the sleepers (meaningful only while n_sleepers != 0).  schedule() used to walk all MAX_THREADS
+ * control blocks on EVERY context switch whenever any thread was asleep; measured, that cost ~1 us per switch -- a syscall-heavy guest loop ran
+ * ~4.5 % slower just because mgmtd (the management agent) sleeps between UART polls.  A cost that appears when a thread sleeps is a timing signal
+ * the guest can measure.  The bound is exact right after a scan and only ever too EARLY afterwards (a sleeper that left is not subtracted), so the
+ * worst case is one superfluous scan, never a late wake. */
+static uint64_t next_wake;
 static unsigned rq_head[SCHED_PRIOS], rq_len[SCHED_PRIOS];
 static uint32_t prio_bitmap;
 static struct tcb *idle;
@@ -201,7 +207,8 @@ sched_block(struct tcb *t, uint64_t wake_tick)
 	t->wake_tick = wake_tick;
 	if (wake_tick != 0) {
 		t->wait_kind = W_SLEEP;
-		n_sleepers++;
+		if (n_sleepers++ == 0 || wake_tick < next_wake)
+			next_wake = wake_tick;
 	}
 }
 
@@ -240,10 +247,19 @@ sched_switch(struct trapframe *cur)
 		prev->state = TS_RUNNABLE;
 		rq_push(prev);				/* preempted or yielded: to the back of its priority */
 	}
-	if (n_sleepers != 0)				/* sleepers whose time has come */
-		for (unsigned i = 0; i < MAX_THREADS; i++)
-			if (pool[i].state == TS_BLOCKED && pool[i].wake_tick != 0 && pool[i].wake_tick <= sched_ticks)
+	if (n_sleepers != 0 && sched_ticks >= next_wake) {	/* sleepers whose time has come: scan only when the earliest one is due */
+		uint64_t earliest = ~(uint64_t)0;
+
+		for (unsigned i = 0; i < MAX_THREADS; i++) {
+			if (pool[i].state != TS_BLOCKED || pool[i].wake_tick == 0)
+				continue;
+			if (pool[i].wake_tick <= sched_ticks)
 				sched_wake(&pool[i]);
+			else if (pool[i].wake_tick < earliest)
+				earliest = pool[i].wake_tick;
+		}
+		next_wake = earliest;
+	}
 	next = rq_pop_best();
 	next->state = TS_RUNNING;
 	next->ticks_run++;

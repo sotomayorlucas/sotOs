@@ -65,6 +65,8 @@ timeout 300 qemu-system-x86_64 -m 4096 -display none -vga none \
   -device virtio-blk-pci,drive=sd0 \
   -netdev user,id=net0 \
   -device virtio-net-pci,netdev=net0,mac=52:54:00:12:34:56 \
+  -chardev "socket,id=ctl0,path=$OUT/control.sock,server=on,wait=off" \
+  -device isa-serial,chardev=ctl0,iobase=0x2e8,irq=3 \
   < "$IN" > "$L" 2>&1 &
 Q=$!
 exec 3>"$IN"
@@ -123,13 +125,34 @@ else
     fail=1
 fi
 
+# El gate arranca CON la UART de control (COM4, 0x2E8): asi mgmtd existe y se cuenta lo suyo aparte.  Cualquier OTRO binario con puertos falla.
 OTHERS_BAD=$(LC_ALL=C grep -ao "spawn_native(sotOs-[a-z]*): io-authority ports=[0-9]*" "$L" \
-             | grep -v "sotOs-shell" | grep -v "ports=0" | head -3)
+             | grep -v "sotOs-shell" | grep -v "sotOs-mgmtd" | grep -v "ports=0" | head -3)
 if [ -z "$OTHERS_BAD" ]; then
     echo "  CERO     · ningún otro binario nativo recibe puertos"
 else
     echo "FAIL · CERO · un binario que no es el shell recibió autoridad de I/O:"
     printf '%s\n' "$OTHERS_BAD" | sed 's/^/       /'
+    fail=1
+fi
+
+MGMT_PORTS=$(LC_ALL=C grep -ao "spawn_native(sotOs-mgmtd): io-authority ports=[0-9]*" "$L" | head -1 | grep -o '[0-9]*$')
+if [ -z "${MGMT_PORTS:-}" ]; then
+    echo "INCONCLUSIVE · mgmtd no se lanzó con la UART de control presente: no hay nada que contar."
+    exit 2
+elif [ "$MGMT_PORTS" -eq 8 ]; then
+    echo "  OCHO     · sotOs-mgmtd recibe exactamente 8 puertos (0x2E8-0x2EF, su UART) y ninguno más"
+else
+    echo "FAIL · OCHO · sotOs-mgmtd recibe $MGMT_PORTS puertos, no 8."
+    fail=1
+fi
+MG_AUTH=$(LC_ALL=C grep -ao "mgmtd\] arriba[^|]\{0,120\}autoridad: [0-9]*/[0-9]* puertos ajenos negados" "$L" | head -1)
+MG_DEN=$(printf '%s' "$MG_AUTH" | grep -o 'autoridad: [0-9]*/[0-9]*' | grep -o '[0-9]*' | sed -n 1p)
+MG_ALL=$(printf '%s' "$MG_AUTH" | grep -o 'autoridad: [0-9]*/[0-9]*' | grep -o '[0-9]*' | sed -n 2p)
+if [ -n "${MG_DEN:-}" ] && [ "$MG_DEN" = "$MG_ALL" ] && [ "$MG_ALL" -ge 8 ]; then
+    echo "  MGMTD    · $MG_DEN/$MG_ALL sondas de lectura fuera de 0x2E8-0x2EF negadas por el kernel (0x2E7 0x2F0 0x2F8 0x3F8 0x3FD 0x3E8 0xCF8 0xCFC ...)"
+else
+    echo "FAIL · MGMTD · mgmtd no reportó que el kernel le niega los puertos ajenos (${MG_AUTH:-sin línea})"
     fail=1
 fi
 
